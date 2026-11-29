@@ -25,6 +25,7 @@ type CropDragState struct {
 // [Crop] [Rotate 90°]   [ Semicircular Straighten Dial ]   [Annotate] [Compare]
 func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, imgH float32, insets app.SafeInsets) {
 	st := a.State
+	tr := a.tr()
 
 	wrap := myui.Row(c.Key("quickedit-dock-wrap")).
 		Absolute().Bottom(12).Left(0).Right(0).
@@ -37,16 +38,15 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 		leftGroup := glass.NewGroup(c.Key("qe-left-group"))
 		leftGroup.Radius = 21
 		leftGroup.Style = glass.Regular
-		leftGroup.Tint = myui.RGBA(24, 26, 32, 0.48)
-		leftGroup.Clarity = 0.35
+		leftGroup.Clarity = 0.25
 		leftGroup.Gap(12).AlignItems(myui.End).Children(func() {
-			if quickToolCircle(c, "qe-crop", IconCrop, "Crop", a.Recipe.CropActive).Clicked() {
+			if quickToolCircle(c, "qe-crop", IconCrop, tr.CropTool, a.Recipe.CropActive).Clicked() {
 				a.Recipe.CropActive = !a.Recipe.CropActive
 				if a.Recipe.CropActive {
 					a.Recipe.AnnotateActive = false
 				}
 			}
-			if quickToolCircle(c, "qe-rot90", IconRotate, "Rotate 90°", st.Viewport.Rotation90 != 0).Clicked() {
+			if quickToolCircle(c, "qe-rot90", IconRotate, tr.Rotate90Tool, st.Viewport.Rotation90 != 0).Clicked() {
 				st.Viewport.RotateCW()
 				a.Recipe.Crop = a.Recipe.Crop.RotateCW()
 			}
@@ -59,16 +59,15 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 		rightGroup := glass.NewGroup(c.Key("qe-right-group"))
 		rightGroup.Radius = 21
 		rightGroup.Style = glass.Regular
-		rightGroup.Tint = myui.RGBA(24, 26, 32, 0.48)
-		rightGroup.Clarity = 0.35
+		rightGroup.Clarity = 0.25
 		rightGroup.Gap(12).AlignItems(myui.End).Children(func() {
-			if quickToolCircle(c, "qe-annotate", IconAnnotate, "Annotate", a.Recipe.AnnotateActive).Clicked() {
+			if quickToolCircle(c, "qe-annotate", IconAnnotate, tr.AnnotateTool, a.Recipe.AnnotateActive).Clicked() {
 				a.Recipe.AnnotateActive = !a.Recipe.AnnotateActive
 				if a.Recipe.AnnotateActive {
 					a.Recipe.CropActive = false
 				}
 			}
-			if quickToolCircle(c, "qe-compare", IconCompare, "Compare", a.Recipe.SplitCompare).Clicked() {
+			if quickToolCircle(c, "qe-compare", IconCompare, tr.CompareTool, a.Recipe.SplitCompare).Clicked() {
 				a.Recipe.SplitCompare = !a.Recipe.SplitCompare
 			}
 		})
@@ -110,6 +109,7 @@ func quickToolCircle(c *myui.Context, key string, ico *myui.SVG, caption string,
 // Aspect (Free / 16:9 / 1:1 / 4:3) + Adjustments (Exposure, Contrast, Warmth) + Reset / Save Copy.
 func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, _ float32) {
 	st := a.State
+	tr := a.tr()
 	_, asset, _ := st.CurrentAsset()
 	var imgW, imgH float64 = 1600, 900
 	if asset != nil {
@@ -120,30 +120,31 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, _ float32) {
 	myui.Column(c.Key("qe-drawer-col")).Grow(1).FillWidth().Padding(4, 16, 16, 16).Gap(16).Children(func() {
 		// 1. Aspect Ratio Segmented Capsules
 		myui.Column(c).FillWidth().Gap(8).Children(func() {
-			myui.Text(c, "Aspect").FontSize(12).FontWeight(600).TextColor(ColorTextSecondary)
+			myui.Text(c, tr.AspectHeading).FontSize(12).FontWeight(600).TextColor(ColorTextSecondary)
 
 			segRow := myui.Row(c.Key("aspect-seg")).
-				FillWidth().Height(34).Padding(3).Gap(3).
-				Radius(10).
-				Background(myui.RGBA(255, 255, 255, 0.05)).
-				Border(1, ColorHairline)
+				FillWidth().Height(36).Padding(3).Gap(3).
+				Radius(18).
+				Background(ColorCardBg).
+				Border(1, ColorCardBorder)
 
 			presets := []struct {
 				preset editor.AspectPreset
+				key    string
 				label  string
 			}{
-				{editor.AspectFree, "Free"},
-				{editor.Aspect16x9, "16:9"},
-				{editor.Aspect1x1, "1:1"},
-				{editor.Aspect4x3, "4:3"},
+				{editor.AspectFree, "free", tr.AspectFree},
+				{editor.Aspect16x9, "16x9", "16:9"},
+				{editor.Aspect1x1, "1x1", "1:1"},
+				{editor.Aspect4x3, "4x3", "4:3"},
 			}
 
 			segRow.Children(func() {
 				for _, item := range presets {
 					item := item
 					active := a.Recipe.Aspect == item.preset
-					seg := myui.Box(c.Key("asp-"+item.label)).
-						Grow(1).FillHeight().Radius(7).Center().
+					seg := myui.Box(c.Key("asp-"+item.key)).
+						Grow(1).FillHeight().Radius(15).Center().
 						Cursor(myui.CursorPointer).
 						Label(item.label)
 					fg := ColorTextSecondary
@@ -174,9 +175,9 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, _ float32) {
 
 		// 2. Adjustments (Exposure, Contrast, Warmth)
 		myui.Column(c).FillWidth().Gap(16).Children(func() {
-			myui.Text(c, "Adjustments").FontSize(12).FontWeight(600).TextColor(ColorTextSecondary)
+			myui.Text(c, tr.AdjustHeading).FontSize(12).FontWeight(600).TextColor(ColorTextSecondary)
 
-			darkroomSlider(c, "sl-exposure", "Exposure", &a.Recipe.Exposure, -2.0, 2.0, func(v float64) string {
+			darkroomSlider(c, "sl-exposure", tr.Exposure, tr.SliderResetTip, &a.Recipe.Exposure, -2.0, 2.0, func(v float64) string {
 				if math.Abs(v) < 0.05 {
 					return "0.0"
 				}
@@ -186,7 +187,7 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, _ float32) {
 				return fmt.Sprintf("%.1f", v)
 			})
 
-			darkroomSlider(c, "sl-contrast", "Contrast", &a.Recipe.Contrast, -50, 50, func(v float64) string {
+			darkroomSlider(c, "sl-contrast", tr.Contrast, tr.SliderResetTip, &a.Recipe.Contrast, -50, 50, func(v float64) string {
 				iv := int(math.Round(v))
 				if iv > 0 {
 					return fmt.Sprintf("+%d", iv)
@@ -194,7 +195,7 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, _ float32) {
 				return fmt.Sprintf("%d", iv)
 			})
 
-			darkroomSlider(c, "sl-warmth", "Warmth", &a.Recipe.Warmth, -50, 50, func(v float64) string {
+			darkroomSlider(c, "sl-warmth", tr.Warmth, tr.SliderResetTip, &a.Recipe.Warmth, -50, 50, func(v float64) string {
 				iv := int(math.Round(v))
 				if iv > 0 {
 					return fmt.Sprintf("+%d", iv)
@@ -203,7 +204,7 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, _ float32) {
 			})
 		})
 
-		// Optional Annotation sub-controls when Annotate mode is active (Step 8 plugs in here!)
+		// Optional Annotation sub-controls when Annotate mode is active
 		if a.Recipe.AnnotateActive && a.buildAnnotatePanel != nil {
 			myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 			a.buildAnnotatePanel(c)
@@ -212,15 +213,15 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, _ float32) {
 		// Push Reset / Save Copy cleanly to bottom of drawer (matches Fig. 2)
 		myui.Spacer(c)
 
-		// 3. Bottom Footer: [Reset]  [Save Copy ⌘S]
+		// 3. Bottom Footer: [Reset]  [Save Copy ⌘S] — unified full pill radii
 		modified := a.Recipe.IsModified() || st.Viewport.Rotation90 != 0 || a.hasAnnotations()
 		myui.Row(c.Key("qe-footer")).FillWidth().Gap(8).AlignItems(myui.Center).Children(func() {
 			resetBtn := myui.Box(c.Key("qe-reset")).
-				Height(36).Padding(0, 14).Radius(10).Center().
-				Background(myui.RGBA(255, 255, 255, 0.06)).
-				Border(1, ColorHairline).
+				Height(36).Padding(0, 14).Radius(18).Center().
+				Background(ColorCardBg).
+				Border(1, ColorCardBorder).
 				Cursor(myui.CursorPointer).
-				Label("Reset")
+				Label(tr.Reset)
 			resetColor := ColorTextMuted
 			if modified {
 				resetColor = ColorTextPrimary
@@ -229,27 +230,23 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, _ float32) {
 				}
 			}
 			resetBtn.Children(func() {
-				myui.Text(c, "Reset").FontSize(12.5).FontWeight(500).TextColor(resetColor).SingleLine()
+				myui.Text(c, tr.Reset).FontSize(12.5).FontWeight(500).TextColor(resetColor).SingleLine()
 			})
 			if resetBtn.Clicked() && modified {
 				a.Recipe.Reset()
 				st.Viewport.Rotation90 = 0
 				a.clearAnnotations()
-				c.Toast("Reset edits")
+				c.Toast(tr.ToastResetEdits)
 			}
 
 			saveBtn := myui.Row(c.Key("qe-save-copy")).
-				Grow(1).Height(36).Padding(0, 12).Gap(6).
-				Center().Radius(10).
-				Background(myui.RGBA(56, 189, 248, 0.22)).
-				Border(1, myui.RGBA(56, 189, 248, 0.55)).
+				Grow(1).Height(36).Padding(0, 14).Gap(6).
+				Center().Radius(18).
+				Material(AccentGlass()).
 				Cursor(myui.CursorPointer).
-				Label("Save Copy")
-			if saveBtn.Hovered() {
-				saveBtn.Background(myui.RGBA(56, 189, 248, 0.34))
-			}
+				Label(tr.SaveCopy)
 			saveBtn.Children(func() {
-				myui.Text(c, "Save Copy").FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
+				myui.Text(c, tr.SaveCopy).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
 				myui.Text(c, cmdKeySymbol()+"S").FontSize(11).Font("monospace").TextColor(ColorAccentCyan).SingleLine()
 			})
 			if saveBtn.Clicked() && a.onSaveShortcut != nil {
@@ -259,12 +256,12 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, _ float32) {
 	})
 }
 
-func darkroomSlider(c *myui.Context, key, label string, value *float64, lo, hi float64, format func(float64) string) {
+func darkroomSlider(c *myui.Context, key, label, resetTip string, value *float64, lo, hi float64, format func(float64) string) {
 	col := myui.Column(c.Key(key)).FillWidth().Gap(7)
 	col.Children(func() {
 		// Header row: Label + tabular numeric readout (double-click resets to 0)
 		hdr := myui.Row(c.Key(key + "-hdr")).FillWidth().AlignItems(myui.Center).Cursor(myui.CursorPointer).
-			Tooltip("Double-click to reset to 0")
+			Tooltip(resetTip)
 		hdr.Children(func() {
 			myui.Text(c, label).FontSize(12.5).TextColor(ColorTextPrimary).SingleLine()
 			myui.Spacer(c)
@@ -392,13 +389,14 @@ func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float
 				p.Stroke(rect, ColorPillBorder, rect.H/2, 1)
 				p.RichText(bx+7, by+4, 0, sp)
 			}
+			tr := a.tr()
 			if splitX-dst.X > 76 {
-				drawBadge(r.X+dst.X+10, r.Y+dst.Y+10, "Original", false)
+				drawBadge(r.X+dst.X+10, r.Y+dst.Y+10, tr.OriginalBadge, false)
 			}
 			if (dst.X+dst.W)-splitX > 76 {
-				sp := myui.Span{Text: "Edited", Size: 10.5, Weight: 600, Color: ColorAccentCyan}
+				sp := myui.Span{Text: tr.EditedBadgeShort, Size: 10.5, Weight: 600, Color: ColorAccentCyan}
 				tw, _ := p.MeasureText(0, sp)
-				drawBadge(r.X+dst.X+dst.W-tw-24, r.Y+dst.Y+10, "Edited", true)
+				drawBadge(r.X+dst.X+dst.W-tw-24, r.Y+dst.Y+10, tr.EditedBadgeShort, true)
 			}
 		})
 	}

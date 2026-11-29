@@ -13,6 +13,7 @@ import (
 // and the top window drag zone inside the Stage column. Returns true if the pointer hovers the top strip.
 func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets app.SafeInsets) bool {
 	st := a.State
+	tr := a.tr()
 
 	// Invisible drag handle spanning the safe top margin so users can drag the frameless window easily.
 	dragStrip := myui.Box(c.Key("top-drag-strip")).
@@ -25,9 +26,9 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	}
 
 	// Top-left: Brand capsule ("aicsiy — All I Can See Is You")
-	brandTip := "Open image (Ctrl+O)"
+	brandTip := tr.OpenImageAction
 	if cur := st.Playlist.Current(); cur != "" {
-		brandTip = fmt.Sprintf("%s (%d / %d) — Click to open file", filepath.Base(cur), st.Playlist.Index()+1, st.Playlist.Len())
+		brandTip = fmt.Sprintf("%s (%d / %d)", filepath.Base(cur), st.Playlist.Index()+1, st.Playlist.Len())
 	}
 	brandPill := myui.Row(c.Key("brand-pill")).
 		Absolute().Top(12).Left(16).
@@ -44,15 +45,13 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	}
 	brandPill.Children(func() {
 		myui.Text(c, "aicsiy").FontSize(12.5).Bold().TextColor(ColorTextPrimary).SingleLine()
-		myui.Text(c, "— All I Can See Is You").FontSize(12).TextColor(ColorTextSecondary).SingleLine()
+		myui.Text(c, "— "+tr.BrandSubtitle).FontSize(12).TextColor(ColorTextSecondary).SingleLine()
 	})
 	if brandPill.Clicked() {
 		a.openFilePicker()
 	}
 
 	// Top-right action capsule inside the Stage.
-	// When the right sidebar is closed, leave 128 DIP on the right for the explicit [ - | □ | × ] window controls.
-	// When the right sidebar is open, window controls sit above the drawer, so action pill sits cleanly at Right(16).
 	rightOffset := float32(128)
 	if st.SidebarOpen {
 		rightOffset = 16
@@ -69,7 +68,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			Material(PillGlass(true)).
 			Border(1, ColorPillBorder).
 			Cursor(myui.CursorPointer).
-			Tooltip("Hold \\ key or press to compare unedited original")
+			Tooltip(tr.HoldOriginalTip)
 		if origPill.Hovered() {
 			topHovered = true
 		}
@@ -85,11 +84,11 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			if a.CompareHoldActive {
 				lblColor = ColorAccentCyan
 			}
-			myui.Text(c, "Hold").FontSize(12).TextColor(lblColor).SingleLine()
+			myui.Text(c, tr.HoldPrefix).FontSize(12).TextColor(lblColor).SingleLine()
 			myui.Box(c).Padding(1, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
 				myui.Text(c, `\`).FontSize(11.5).Font("monospace").TextColor(ColorTextPrimary).SingleLine()
 			})
-			myui.Text(c, "Original").FontSize(12).TextColor(ColorTextPrimary).SingleLine()
+			myui.Text(c, tr.HoldOriginal).FontSize(12).TextColor(ColorTextPrimary).SingleLine()
 		})
 		return topHovered
 	}
@@ -109,21 +108,21 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	isActual := !st.Viewport.FitMode && st.Viewport.Percent(stageW, st.StageH, imgW, imgH, insets) == 100
 
 	actionPill.Children(func() {
-		if pillTextBtn(c, "btn-fit", "Fit", st.Viewport.FitMode, false, "Fit to safe stage (0 / F)").Clicked() {
+		if pillTextBtn(c, "btn-fit", tr.Fit, st.Viewport.FitMode, false, tr.FitTip).Clicked() {
 			st.Viewport.Fit()
 		}
-		if pillTextBtn(c, "btn-1to1", "1:1", isActual, false, "Actual size 100% (1)").Clicked() {
+		if pillTextBtn(c, "btn-1to1", tr.ActualSize, isActual, false, tr.ActualSizeTip).Clicked() {
 			if imgW > 0 && imgH > 0 {
 				st.Viewport.SetActualSize(-1, -1, stageW, st.StageH, imgW, imgH, insets)
 			}
 		}
-		if pillTextBtn(c, "btn-rotate", "Rotate", st.Viewport.Rotation90 != 0, false, "Rotate 90° clockwise (R)").Clicked() {
+		if pillTextBtn(c, "btn-rotate", tr.Rotate, st.Viewport.Rotation90 != 0, false, tr.RotateTip).Clicked() {
 			st.Viewport.RotateCW()
 		}
-		if pillTextBtn(c, "btn-pin", "Pin", st.Pinned, st.Pinned, "Keep window always on top (P)").Clicked() {
+		if pillTextBtn(c, "btn-pin", tr.Pin, st.Pinned, st.Pinned, tr.PinTip).Clicked() {
 			st.TogglePin()
 		}
-		if pillTextBtn(c, "btn-edit", "Edit", st.Mode == app.ModeQuickEdit, false, "Quick Edit mode (E)").Clicked() {
+		if pillTextBtn(c, "btn-edit", tr.Edit, st.Mode == app.ModeQuickEdit, false, tr.EditTip).Clicked() {
 			st.ToggleQuickEdit()
 		}
 	})

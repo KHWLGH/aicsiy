@@ -77,8 +77,8 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 							Background(myui.Transparent).
 							Border(0, myui.Transparent).
 							FocusRingColor(myui.Transparent).
-							Placeholder("Jump to image or run command...").
-							Label("Command search")
+							Placeholder(a.tr().CmdSearchPlaceholder).
+							Label(a.tr().CommandsLabel)
 						if inp.Submitted() && len(entries) > 0 && a.paletteSelected < len(entries) {
 							act := entries[a.paletteSelected].run
 							st.PaletteOpen = false
@@ -100,7 +100,7 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 					myui.Column(c).FillWidth().Padding(8, 8, 12, 8).Gap(2).Children(func() {
 						if len(entries) == 0 {
 							myui.Box(c).FillWidth().Padding(20).Center().Children(func() {
-								myui.Text(c, "No matching commands or images").FontSize(12.5).TextColor(ColorTextMuted)
+								myui.Text(c, a.tr().CmdNoResults).FontSize(12.5).TextColor(ColorTextMuted)
 							})
 							return
 						}
@@ -157,67 +157,105 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 
 func (a *AppUI) buildPaletteEntries() []paletteEntry {
 	st := a.State
+	tr := a.tr()
 	q := strings.ToLower(strings.TrimSpace(a.paletteQuery))
 
 	allCmds := []paletteEntry{
 		{
-			id: "cmd-open", title: "Open Image...", shortcut: cmdKeySymbol() + "O",
+			id: "cmd-open", title: tr.CmdOpenImage, shortcut: cmdKeySymbol() + "O",
 			run: func(_ *myui.Context) { a.openFilePicker() },
 		},
 		{
-			id: "cmd-edit", title: "Toggle Quick Edit Mode", shortcut: "E",
+			id: "cmd-openfolder", title: tr.CmdOpenFolder,
+			run: func(_ *myui.Context) { a.openFolderPicker() },
+		},
+		{
+			id: "cmd-edit", title: tr.CmdToggleEdit, shortcut: "E",
 			run: func(_ *myui.Context) { st.ToggleQuickEdit() },
 		},
 		{
-			id: "cmd-pure", title: "Toggle Pure Canvas (All I Can See Is You)", shortcut: "Tab",
+			id: "cmd-pure", title: tr.CmdTogglePure, shortcut: "Tab",
 			run: func(_ *myui.Context) { st.TogglePureCanvas() },
 		},
 		{
-			id: "cmd-info", title: "Toggle Inspector Sidebar", shortcut: "I",
+			id: "cmd-info", title: tr.CmdToggleInspector, shortcut: "I",
 			run: func(_ *myui.Context) { st.ToggleSidebar() },
 		},
 		{
-			id: "cmd-pin", title: "Toggle Pin Always On Top", shortcut: "P",
-			run: func(_ *myui.Context) { st.TogglePin() },
-		},
-		{
-			id: "cmd-fit", title: "Fit to Safe Stage", shortcut: "0",
-			run: func(_ *myui.Context) { st.Viewport.Fit() },
-		},
-		{
-			id: "cmd-rot", title: "Rotate 90° Clockwise", shortcut: "R",
-			run: func(_ *myui.Context) { st.Viewport.RotateCW() },
-		},
-		{
-			id: "cmd-pix", title: "Toggle Pixelated Crisp Zoom", shortcut: "Z",
+			id: "cmd-pin", title: tr.CmdTogglePin, shortcut: "P",
 			run: func(c *myui.Context) {
-				st.Viewport.Pixelated = !st.Viewport.Pixelated
-				if st.Viewport.Pixelated {
-					c.Toast("Pixelated crisp zoom ON")
+				st.TogglePin()
+				if st.Pinned {
+					c.Toast(tr.ToastPinned)
 				} else {
-					c.Toast("Smooth zoom ON")
+					c.Toast(tr.ToastUnpinned)
 				}
 			},
 		},
 		{
-			id: "cmd-bg", title: "Cycle Darkroom Backdrop (Charcoal / Black / Checkerboard)", shortcut: "B",
-			run: func(_ *myui.Context) { st.CycleBgStyle() },
+			id: "cmd-fit", title: tr.CmdFitStage, shortcut: "0",
+			run: func(_ *myui.Context) { st.Viewport.Fit() },
 		},
 		{
-			id: "cmd-copy", title: "Copy Edited Image to Clipboard", shortcut: cmdKeySymbol() + "C",
+			id: "cmd-rot", title: tr.CmdRotateCW, shortcut: "R",
+			run: func(_ *myui.Context) { st.Viewport.RotateCW() },
+		},
+		{
+			id: "cmd-pix", title: tr.CmdTogglePixel, shortcut: "Z",
+			run: func(c *myui.Context) {
+				st.Viewport.Pixelated = !st.Viewport.Pixelated
+				if st.Viewport.Pixelated {
+					c.Toast(tr.ToastPixelOn)
+				} else {
+					c.Toast(tr.ToastPixelOff)
+				}
+			},
+		},
+		{
+			id: "cmd-bg", title: tr.CmdCycleBg, shortcut: "B",
+			run: func(c *myui.Context) {
+				st.CycleBgStyle()
+				c.Toast(fmt.Sprintf(tr.ToastBackdropFmt, a.bgLabel(st.BgStyle)))
+			},
+		},
+		{
+			id: "cmd-copy", title: tr.CmdCopyImage, shortcut: cmdKeySymbol() + "C",
 			run: func(c *myui.Context) { a.copyEditedToClipboard(c) },
 		},
 		{
-			id: "cmd-save", title: "Save Edited Copy...", shortcut: cmdKeySymbol() + "S",
+			id: "cmd-save", title: tr.CmdSaveCopy, shortcut: cmdKeySymbol() + "S",
 			run: func(c *myui.Context) { a.saveEditedCopy(c) },
 		},
 		{
-			id: "cmd-copypath", title: "Copy Current File Path",
+			id: "cmd-copypath", title: tr.CmdCopyPath,
 			run: func(c *myui.Context) {
 				if p := st.Playlist.Current(); p != "" {
 					c.WriteClipboard(p)
-					c.Toast("Copied file path")
+					c.Toast(tr.ToastCopiedPath)
 				}
+			},
+		},
+		{
+			id: "cmd-reveal", title: tr.CmdShowInFolder,
+			run: func(_ *myui.Context) {
+				if p := st.Playlist.Current(); p != "" && st.Host != nil {
+					st.Host.ShowInFolder(p)
+				}
+			},
+		},
+		{
+			id: "cmd-closeimg", title: tr.CmdCloseImage,
+			run: func(_ *myui.Context) { st.CloseImage() },
+		},
+		{
+			id: "cmd-trash", title: tr.CmdTrashFile,
+			run: func(c *myui.Context) { a.trashCurrentImage(c) },
+		},
+		{
+			id: "cmd-lang", title: tr.CmdSwitchLang, subtitle: st.Lang.DisplayName(),
+			run: func(c *myui.Context) {
+				st.ToggleLang()
+				c.Toast(a.tr().ToastLangSwitched)
 			},
 		},
 	}

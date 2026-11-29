@@ -72,13 +72,15 @@ func (cs *ChromeState) buildWindowControls(c *myui.Context, st *app.State, topBa
 
 	maximized := st.Host != nil && st.Host.IsMaximized()
 
+	tr := st.Strings()
+
 	pill.Children(func() {
 		// Minimize
 		minBtn := myui.Box(c.Key("win-btn-min")).
 			Size(30, 26).Radius(13).Center().
 			Cursor(myui.CursorPointer).
-			Tooltip("Minimize").
-			Label("Minimize")
+			Tooltip(tr.WinMinimize).
+			Label(tr.WinMinimize)
 		if minBtn.Hovered() {
 			minBtn.Background(ColorPillHover)
 		}
@@ -91,10 +93,10 @@ func (cs *ChromeState) buildWindowControls(c *myui.Context, st *app.State, topBa
 
 		// Maximize / Restore (with Windows 11 Snap Layouts via MaximizeButton!)
 		maxIcon := IconWinMax
-		maxTip := "Maximize"
+		maxTip := tr.WinMaximize
 		if maximized {
 			maxIcon = IconWinRestore
-			maxTip = "Restore"
+			maxTip = tr.WinRestore
 		}
 		maxBtn := myui.Box(c.Key("win-btn-max")).
 			Size(30, 26).Radius(13).Center().
@@ -116,8 +118,8 @@ func (cs *ChromeState) buildWindowControls(c *myui.Context, st *app.State, topBa
 		closeBtn := myui.Box(c.Key("win-btn-close")).
 			Size(30, 26).Radius(13).Center().
 			Cursor(myui.CursorPointer).
-			Tooltip("Close").
-			Label("Close")
+			Tooltip(tr.WinClose).
+			Label(tr.WinClose)
 		closeColor := ColorTextPrimary
 		if closeBtn.Hovered() {
 			closeBtn.Background(ColorDangerHover)

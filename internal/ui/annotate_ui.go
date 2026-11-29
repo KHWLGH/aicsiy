@@ -51,35 +51,37 @@ func (s *AnnotateUIState) currentColor() color.NRGBA {
 // buildAnnotatePanelView renders the annotation sub-toolbar inside the Quick Edit drawer
 // whenever Annotate mode is active.
 func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
+	tr := a.tr()
 	myui.Column(c.Key("annotate-panel")).FillWidth().Gap(10).Children(func() {
 		myui.Row(c).FillWidth().AlignItems(myui.Center).Children(func() {
-			myui.Text(c, "Annotate").FontSize(12).FontWeight(600).TextColor(ColorTextSecondary)
+			myui.Text(c, tr.AnnotateHeading).FontSize(12).FontWeight(600).TextColor(ColorTextSecondary)
 			myui.Spacer(c)
 			if n := len(a.Annotations.Items); n > 0 {
-				myui.Text(c, fmt.Sprintf("%d mark(s)", n)).FontSize(11).Font("monospace").TextColor(ColorAccentCyan)
+				myui.Text(c, fmt.Sprintf(tr.MarksCountFmt, n)).FontSize(11).Font("monospace").TextColor(ColorAccentCyan)
 			}
 		})
 
-		// Tool selector segmented strip
+		// Tool selector segmented strip (unified pill capsule)
 		tools := []struct {
 			kind  editor.AnnotateKind
+			key   string
 			label string
 		}{
-			{editor.AnnotateArrow, "Arrow"},
-			{editor.AnnotateRect, "Box"},
-			{editor.AnnotateHighlighter, "Marker"},
-			{editor.AnnotateMosaic, "Mosaic"},
+			{editor.AnnotateArrow, "arrow", tr.ToolArrow},
+			{editor.AnnotateRect, "box", tr.ToolBox},
+			{editor.AnnotateHighlighter, "marker", tr.ToolMarker},
+			{editor.AnnotateMosaic, "mosaic", tr.ToolMosaic},
 		}
 		myui.Row(c.Key("ann-tool-seg")).
-			FillWidth().Height(32).Padding(3).Gap(3).Radius(9).
-			Background(myui.RGBA(255, 255, 255, 0.05)).
-			Border(1, ColorHairline).
+			FillWidth().Height(34).Padding(3).Gap(3).Radius(17).
+			Background(ColorCardBg).
+			Border(1, ColorCardBorder).
 			Children(func() {
 				for _, t := range tools {
 					t := t
 					active := a.annotateUI.Tool == t.kind
-					btn := myui.Box(c.Key("anntool-"+t.label)).
-						Grow(1).FillHeight().Radius(6).Center().
+					btn := myui.Box(c.Key("anntool-"+t.key)).
+						Grow(1).FillHeight().Radius(14).Center().
 						Cursor(myui.CursorPointer).
 						Label(t.label)
 					fg := ColorTextSecondary
@@ -125,7 +127,7 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 				i, lbl := i, lbl
 				sel := a.annotateUI.StrokeStep == i
 				sb := myui.Box(c.Key("ann-sz-"+lbl)).
-					Size(22, 22).Radius(6).Center().
+					Size(22, 22).Radius(11).Center().
 					Cursor(myui.CursorPointer)
 				fg := ColorTextMuted
 				if sel {
@@ -143,15 +145,15 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 			}
 		})
 
-		// Undo / Redo / Clear micro-bar
+		// Undo / Redo / Clear / Done micro-bar
 		myui.Row(c).FillWidth().Gap(6).Children(func() {
-			if microBtn(c, "ann-undo", "Undo").Clicked() {
+			if microBtn(c, "ann-undo", tr.Undo).Clicked() {
 				a.Annotations.Undo()
 			}
-			if microBtn(c, "ann-redo", "Redo").Clicked() {
+			if microBtn(c, "ann-redo", tr.Redo).Clicked() {
 				a.Annotations.Redo()
 			}
-			if microBtn(c, "ann-clear", "Clear").Clicked() {
+			if microBtn(c, "ann-clear", tr.Clear).Clicked() {
 				a.Annotations.Clear()
 			}
 		})
@@ -160,9 +162,9 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 
 func microBtn(c *myui.Context, key, label string) myui.Element {
 	b := myui.Box(c.Key(key)).
-		Grow(1).Height(26).Radius(7).Center().
-		Background(myui.RGBA(255, 255, 255, 0.05)).
-		Border(1, ColorHairline).
+		Grow(1).Height(28).Radius(14).Center().
+		Background(ColorCardBg).
+		Border(1, ColorCardBorder).
 		Cursor(myui.CursorPointer).
 		Label(label)
 	if b.Hovered() {

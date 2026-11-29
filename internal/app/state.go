@@ -6,6 +6,7 @@ import (
 
 	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
+	"aicsiy/internal/i18n"
 )
 
 // Mode represents the primary workspace mode.
@@ -57,6 +58,7 @@ type State struct {
 	Pinned      bool
 	BgStyle     BgStyle
 	PaletteOpen bool
+	Lang        i18n.Lang
 
 	// Last stage dimensions (DIPs) captured during render for keyboard-triggered zooms.
 	StageW float32
@@ -268,6 +270,17 @@ func (s *State) RemoveCurrentFromPlaylist() {
 	s.Playlist.OpenList(remaining)
 	s.Playlist.Jump(nextIdx)
 	s.onActiveChanged()
+}
+
+// ToggleLang toggles UI language between Simplified Chinese and English.
+func (s *State) ToggleLang() i18n.Lang {
+	s.Lang = s.Lang.Next()
+	return s.Lang
+}
+
+// Strings returns the active localized UI string table.
+func (s *State) Strings() *i18n.Strings {
+	return i18n.Get(s.Lang)
 }
 
 // HasImage reports whether a file is loaded in the playlist.

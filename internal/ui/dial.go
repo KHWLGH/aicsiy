@@ -29,7 +29,7 @@ func (a *AppUI) buildStraightenDial(c *myui.Context) {
 	dial := myui.Box(c.Key("straighten-dial")).
 		Size(dialWidth, dialHeight).
 		Cursor(myui.CursorResizeEW).
-		Tooltip("Drag to straighten (-15° to +15°) · ±0.3° magnetic zero · Double-click to reset").
+		Tooltip(a.tr().StraightenDialTip).
 		Label("Straighten Dial")
 
 	// Limit pointer hit area cleanly to the semicircular dome (HitTest uses window coordinates like Draw).

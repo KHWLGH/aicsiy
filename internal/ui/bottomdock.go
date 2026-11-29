@@ -23,6 +23,7 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 
 	pct := st.Viewport.Percent(stageW, stageH, imgW, imgH, insets)
 	canNav := st.Playlist.Len() > 1
+	tr := a.tr()
 
 	// Centered bottom floating Liquid Glass pill (matches Blueprint Fig. 1)
 	wrapper := myui.Row(c.Key("bottom-dock-wrap")).
@@ -40,25 +41,25 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 
 		pill.Children(func() {
 			// Previous image (<)
-			if pillIconBtn(c, "nav-prev", IconChevronLeft, false, !canNav, "Previous image (← / A)").Clicked() && canNav {
+			if pillIconBtn(c, "nav-prev", IconChevronLeft, false, !canNav, tr.PrevImageTip).Clicked() && canNav {
 				st.PrevImage()
 			}
 			// Next image (>)
-			if pillIconBtn(c, "nav-next", IconChevronRight, false, !canNav, "Next image (→ / D)").Clicked() && canNav {
+			if pillIconBtn(c, "nav-next", IconChevronRight, false, !canNav, tr.NextImageTip).Clicked() && canNav {
 				st.NextImage()
 			}
 
 			pillDivider(c)
 
 			// Zoom out (-)
-			if pillIconBtn(c, "zoom-out", IconMinus, false, false, "Zoom out (-)").Clicked() && imgW > 0 {
+			if pillIconBtn(c, "zoom-out", IconMinus, false, false, tr.ZoomOutTip).Clicked() && imgW > 0 {
 				cx, cy := st.Viewport.AnchorCenter(stageW, stageH, imgW, imgH, insets)
 				st.Viewport.ZoomAt(cx, cy, stageW, stageH, imgW, imgH, 0.8, insets)
 			}
 
 			// Zoom percentage readout (click toggles Fit / 1:1)
 			zoomLbl := fmt.Sprintf("%d%%", pct)
-			zoomTip := fmt.Sprintf("%d / %d — Click to toggle Fit / 1:1", st.Playlist.Index()+1, st.Playlist.Len())
+			zoomTip := fmt.Sprintf("%d / %d — %s", st.Playlist.Index()+1, st.Playlist.Len(), tr.ZoomPctTip)
 			pctBtn := myui.Box(c.Key("zoom-pct")).
 				MinWidth(52).Height(28).Padding(0, 8).Radius(14).Center().
 				Cursor(myui.CursorPointer).
@@ -76,7 +77,7 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 			}
 
 			// Zoom in (+)
-			if pillIconBtn(c, "zoom-in", IconPlus, false, false, "Zoom in (+)").Clicked() && imgW > 0 {
+			if pillIconBtn(c, "zoom-in", IconPlus, false, false, tr.ZoomInTip).Clicked() && imgW > 0 {
 				cx, cy := st.Viewport.AnchorCenter(stageW, stageH, imgW, imgH, insets)
 				st.Viewport.ZoomAt(cx, cy, stageW, stageH, imgW, imgH, 1.25, insets)
 			}
@@ -84,7 +85,7 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 			pillDivider(c)
 
 			// Inspector drawer toggle (i)
-			if pillIconBtn(c, "toggle-info", IconInfo, st.SidebarOpen, false, "Toggle inspector sidebar (I)").Clicked() {
+			if pillIconBtn(c, "toggle-info", IconInfo, st.SidebarOpen, false, tr.InspectorTip).Clicked() {
 				st.ToggleSidebar()
 			}
 		})

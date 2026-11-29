@@ -105,25 +105,26 @@ func (a *AppUI) buildCanvasSurface(
 	if entryState == cache.StateLoading || entryState == cache.StateEmpty {
 		myui.Column(c.Key("stage-loading")).Fill().Center().Gap(10).DragWindow().Children(func() {
 			myui.Spinner(c)
-			myui.Text(c, "Decoding image...").FontSize(12.5).TextColor(ColorTextSecondary)
+			myui.Text(c, a.tr().DecodingImage).FontSize(12.5).TextColor(ColorTextSecondary)
 		})
 		return
 	}
 
 	if entryState == cache.StateError || asset == nil {
-		msg := "Failed to open image"
+		tr := a.tr()
+		msg := tr.DecodeFailed
 		if loadErr != nil {
 			msg = loadErr.Error()
 		}
 		myui.Column(c.Key("stage-error")).Fill().Center().Gap(10).DragWindow().Children(func() {
-			myui.Text(c, "Unable to decode image").FontSize(15).Bold().TextColor(ColorTextPrimary)
+			myui.Text(c, tr.DecodeFailed).FontSize(15).Bold().TextColor(ColorTextPrimary)
 			myui.Text(c, msg).FontSize(12).TextColor(ColorTextMuted)
 			openBtn := myui.Box(c.Key("err-open-btn")).
 				Margin(8, 0, 0, 0).Height(34).Padding(0, 16).Radius(17).Center().
-				Material(PillGlass(true)).Border(1, ColorPillBorder).
+				Material(PillGlass(true)).
 				Cursor(myui.CursorPointer)
 			openBtn.Children(func() {
-				myui.Text(c, "Choose Another File").FontSize(12.5).TextColor(ColorTextPrimary)
+				myui.Text(c, tr.ChooseAnother).FontSize(12.5).TextColor(ColorTextPrimary)
 			})
 			if openBtn.Clicked() {
 				a.openFilePicker()
@@ -296,37 +297,55 @@ func (a *AppUI) buildCanvasSurface(
 }
 
 func (a *AppUI) buildEmptyState(c *myui.Context) {
-	myui.Column(c.Key("empty-darkroom")).Fill().Center().Gap(14).DragWindow().Children(func() {
+	tr := a.tr()
+	myui.Column(c.Key("empty-darkroom")).Fill().Center().Gap(16).DragWindow().Children(func() {
 		if brandIconBitmap != nil {
-			myui.Image(c, brandIconBitmap).Size(84, 84)
+			myui.Image(c, brandIconBitmap).Size(88, 88)
 		} else {
-			myui.Image(c, IconBrandMark).Size(72, 72)
+			myui.Image(c, IconBrandMark).Size(76, 76)
 		}
 
-		myui.Column(c).AlignItems(myui.Center).Gap(4).Children(func() {
-			myui.Text(c, "aicsiy — All I Can See Is You").FontSize(18).Bold().TextColor(ColorTextPrimary)
-			myui.Text(c, "/ˈaɪ.siː/  ·  Zero-Occlusion Liquid Glass Darkroom Viewer").FontSize(12.5).TextColor(ColorTextSecondary)
+		myui.Column(c).AlignItems(myui.Center).Gap(5).Children(func() {
+			myui.Text(c, "aicsiy — "+tr.BrandSubtitle).FontSize(18).Bold().TextColor(ColorTextPrimary)
+			myui.Text(c, tr.WelcomeTagline).FontSize(12.5).TextColor(ColorTextSecondary)
 		})
 
-		openBtn := myui.Row(c.Key("welcome-open-btn")).
-			Margin(8, 0, 0, 0).Height(38).Padding(0, 20).Gap(8).
-			AlignItems(myui.Center).Radius(19).
-			Material(PillGlass(true)).
-			Border(1, ColorPillBorderHi).
-			Cursor(myui.CursorPointer)
-		openBtn.Children(func() {
-			myui.Icon(c, IconFolder).Size(15, 15).TextColor(ColorAccentCyan)
-			myui.Text(c, "Open Image or Drop Files Here").FontSize(13).FontWeight(500).TextColor(ColorTextPrimary)
+		myui.Row(c).Margin(6, 0, 0, 0).Gap(10).AlignItems(myui.Center).Children(func() {
+			openBtn := myui.Row(c.Key("welcome-open-btn")).
+				Height(40).Padding(0, 20).Gap(8).
+				AlignItems(myui.Center).Radius(20).
+				Material(PillGlass(true)).
+				Shadow(0, 8, 22, 0, ColorPillShadow).
+				Cursor(myui.CursorPointer).
+				Label(tr.OpenImageAction)
+			openBtn.Children(func() {
+				myui.Icon(c, IconFolder).Size(15, 15).TextColor(ColorAccentCyan)
+				myui.Text(c, tr.OpenImageAction).FontSize(13).FontWeight(500).TextColor(ColorTextPrimary)
+			})
+			if openBtn.Clicked() {
+				a.openFilePicker()
+			}
+
+			folderBtn := myui.Row(c.Key("welcome-folder-btn")).
+				Height(40).Padding(0, 16).Gap(6).
+				AlignItems(myui.Center).Radius(20).
+				Material(PillGlass(true)).
+				Shadow(0, 8, 22, 0, ColorPillShadow).
+				Cursor(myui.CursorPointer).
+				Label(tr.OpenFolderBtn)
+			folderBtn.Children(func() {
+				myui.Text(c, tr.OpenFolderBtn).FontSize(12.5).TextColor(ColorTextSecondary)
+			})
+			if folderBtn.Clicked() {
+				a.openFolderPicker()
+			}
 		})
-		if openBtn.Clicked() {
-			a.openFilePicker()
-		}
 
 		myui.Row(c).Margin(6, 0, 0, 0).Gap(16).AlignItems(myui.Center).Children(func() {
-			hintBadge(c, "Ctrl+O", "Open")
-			hintBadge(c, "Tab", "Pure Canvas")
-			hintBadge(c, "E", "Quick Edit")
-			hintBadge(c, "Ctrl+K", "Commands")
+			hintBadge(c, cmdKeySymbol()+"O", tr.HintOpen)
+			hintBadge(c, "Tab", tr.HintPureCanvas)
+			hintBadge(c, "E", tr.HintQuickEdit)
+			hintBadge(c, cmdKeySymbol()+"K", tr.HintCommands)
 		})
 	})
 }

@@ -12,6 +12,7 @@ import (
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/cache"
+	"aicsiy/internal/i18n"
 
 	myui "github.com/egoist/mygo/ui"
 )
@@ -96,6 +97,7 @@ func TestAppUIInspectFlowAndWindowControls(t *testing.T) {
 
 	host := &fakeHost{}
 	st := app.NewState(host)
+	st.Lang = i18n.LangEN
 	uiApp := NewAppUI(st)
 
 	if err := st.OpenPath(img1); err != nil {

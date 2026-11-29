@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
+	"aicsiy/internal/i18n"
 
 	myui "github.com/egoist/mygo/ui"
 )
@@ -99,12 +101,12 @@ func NewAppUI(state *app.State) *AppUI {
 	a.onSaveShortcut = a.saveEditedCopy
 	a.onUndoShortcut = func(c *myui.Context) {
 		if a.Annotations.Undo() {
-			c.Toast("Undo annotation")
+			c.Toast(a.tr().ToastUndoAnn)
 		}
 	}
 	a.onRedoShortcut = func(c *myui.Context) {
 		if a.Annotations.Redo() {
-			c.Toast("Redo annotation")
+			c.Toast(a.tr().ToastRedoAnn)
 		}
 	}
 
@@ -117,6 +119,24 @@ func NewAppUI(state *app.State) *AppUI {
 		}
 	}
 	return a
+}
+
+func (a *AppUI) tr() *i18n.Strings {
+	return a.State.Strings()
+}
+
+func (a *AppUI) bgLabel(bg app.BgStyle) string {
+	tr := a.tr()
+	switch bg {
+	case app.BgDarkroom:
+		return tr.BgDarkroom
+	case app.BgPureBlack:
+		return tr.BgPureBlack
+	case app.BgChecker:
+		return tr.BgChecker
+	default:
+		return tr.BgAmbient
+	}
 }
 
 func (a *AppUI) hasAnnotations() bool {
@@ -284,9 +304,9 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	if c.Shortcut(0, myui.KeyP) && !c.ShortcutRepeated() {
 		st.TogglePin()
 		if st.Pinned {
-			c.Toast("Pinned on top")
+			c.Toast(a.tr().ToastPinned)
 		} else {
-			c.Toast("Unpinned")
+			c.Toast(a.tr().ToastUnpinned)
 		}
 		return
 	}
@@ -301,9 +321,9 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	if c.Shortcut(0, myui.KeyZ) && !c.ShortcutRepeated() {
 		st.Viewport.Pixelated = !st.Viewport.Pixelated
 		if st.Viewport.Pixelated {
-			c.Toast("Pixelated crisp zoom ON")
+			c.Toast(a.tr().ToastPixelOn)
 		} else {
-			c.Toast("Smooth zoom ON")
+			c.Toast(a.tr().ToastPixelOff)
 		}
 		return
 	}
@@ -311,6 +331,9 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	// R / Shift+R: rotate 90° CW / CCW
 	if c.Shortcut(0, myui.KeyR) && !c.ShortcutRepeated() {
 		st.Viewport.RotateCW()
+		if st.Mode == app.ModeQuickEdit {
+			a.Recipe.Crop = a.Recipe.Crop.RotateCW()
+		}
 		return
 	}
 	if c.Shortcut(myui.Shift, myui.KeyR) && !c.ShortcutRepeated() {
@@ -318,9 +341,10 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	// B: cycle darkroom / pure black / transparency checkerboard
+	// B: cycle darkroom backdrop
 	if c.Shortcut(0, myui.KeyB) && !c.ShortcutRepeated() {
 		st.CycleBgStyle()
+		c.Toast(fmt.Sprintf(a.tr().ToastBackdropFmt, a.bgLabel(st.BgStyle)))
 		return
 	}
 
@@ -368,6 +392,31 @@ func (a *AppUI) openFilePicker() {
 	})
 }
 
+func (a *AppUI) openFolderPicker() {
+	if a.State.Host == nil {
+		return
+	}
+	a.State.Host.OpenFolderDialog(func(dir string) {
+		if dir != "" {
+			_ = a.State.OpenPath(dir)
+		}
+	})
+}
+
+func (a *AppUI) trashCurrentImage(c *myui.Context) {
+	cur := a.State.Playlist.Current()
+	if cur == "" || a.State.Host == nil {
+		return
+	}
+	name := filepath.Base(cur)
+	if err := a.State.Host.TrashFile(cur); err != nil {
+		c.Toast(a.tr().ToastTrashFailed + err.Error())
+		return
+	}
+	a.State.RemoveCurrentFromPlaylist()
+	c.Toast(fmt.Sprintf(a.tr().ToastTrashedFmt, name))
+}
+
 func (a *AppUI) pushToast(msg string) {
 	a.toastMu.Lock()
 	a.pendingToast = msg
@@ -385,25 +434,26 @@ func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
 	recipe := a.Recipe
 	rot90 := a.State.Viewport.Rotation90
 	anns := append([]editor.Annotation(nil), a.Annotations.Items...)
+	tr := a.tr()
 
-	c.Toast("Copying image...")
+	c.Toast(tr.ToastCopyingImg)
 	go func() {
 		src, _, err := decoder.DecodeSource(context.Background(), curPath)
 		if err != nil {
-			a.pushToast("Copy failed: " + err.Error())
+			a.pushToast(tr.ToastCopyFailed + err.Error())
 			return
 		}
 		rendered := editor.RenderEdited(src, recipe, rot90, anns)
 		pngBytes, err := editor.EncodeBytes(rendered, ".png")
 		if err != nil {
-			a.pushToast("Encode failed: " + err.Error())
+			a.pushToast(tr.ToastCopyFailed + err.Error())
 			return
 		}
 		if err := a.State.Host.WriteClipboardImage(pngBytes); err != nil {
-			a.pushToast("Clipboard failed: " + err.Error())
+			a.pushToast(tr.ToastCopyFailed + err.Error())
 			return
 		}
-		a.pushToast("Copied image to clipboard")
+		a.pushToast(tr.ToastCopiedImg)
 	}()
 }
 
@@ -416,30 +466,31 @@ func (a *AppUI) saveEditedCopy(c *myui.Context) {
 	rot90 := a.State.Viewport.Rotation90
 	anns := append([]editor.Annotation(nil), a.Annotations.Items...)
 	suggested := editor.SuggestCopyPath(curPath)
+	tr := a.tr()
 
 	a.State.Host.SaveFileDialog(suggested, func(dstPath string) {
 		if dstPath == "" {
 			return
 		}
-		a.pushToast("Saving copy...")
+		a.pushToast(tr.ToastSavingCopy)
 		go func() {
 			src, _, err := decoder.DecodeSource(context.Background(), curPath)
 			if err != nil {
-				a.pushToast("Save failed: " + err.Error())
+				a.pushToast(tr.ToastSaveFailed + err.Error())
 				return
 			}
 			rendered := editor.RenderEdited(src, recipe, rot90, anns)
 			data, err := editor.EncodeBytes(rendered, filepath.Ext(dstPath))
 			if err != nil {
-				a.pushToast("Encode failed: " + err.Error())
+				a.pushToast(tr.ToastSaveFailed + err.Error())
 				return
 			}
 			savedPath, err := editor.SaveCopyAtomic(curPath, dstPath, data)
 			if err != nil {
-				a.pushToast("Write failed: " + err.Error())
+				a.pushToast(tr.ToastSaveFailed + err.Error())
 				return
 			}
-			a.pushToast("Saved copy: " + filepath.Base(savedPath))
+			a.pushToast(fmt.Sprintf(tr.ToastSavedCopyFmt, filepath.Base(savedPath)))
 		}()
 	})
 }

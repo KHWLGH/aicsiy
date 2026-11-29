@@ -19,8 +19,11 @@ var (
 	ColorPillBg        = myui.RGBA(28, 30, 36, 0.62)
 	ColorPillBorder    = myui.RGBA(255, 255, 255, 0.14)
 	ColorPillBorderHi  = myui.RGBA(255, 255, 255, 0.24)
-	ColorPillHover     = myui.RGBA(255, 255, 255, 0.10)
-	ColorPillActive    = myui.RGBA(255, 255, 255, 0.16)
+	ColorPillHover     = myui.RGBA(255, 255, 255, 0.11)
+	ColorPillActive    = myui.RGBA(255, 255, 255, 0.18)
+	ColorPillShadow    = myui.RGBA(0, 0, 0, 0.42)
+	ColorCardBg        = myui.RGBA(255, 255, 255, 0.05)
+	ColorCardBorder    = myui.RGBA(255, 255, 255, 0.09)
 	ColorHairline      = myui.RGBA(255, 255, 255, 0.10)
 	ColorDrawerBg      = myui.RGBA(22, 23, 27, 0.86)
 	ColorDrawerBorder  = myui.RGBA(255, 255, 255, 0.09)
@@ -51,7 +54,17 @@ func DrawerGlass() glass.Glass {
 	}
 }
 
-// ModalGlass returns the Liquid Glass material for the Ctrl+K command palette.
+// AccentGlass returns an ice-cyan tinted interactive Liquid Glass material for primary actions (Save Copy, etc.).
+func AccentGlass() glass.Glass {
+	return glass.Glass{
+		Style:       glass.Regular,
+		Tint:        myui.RGBA(56, 189, 248, 0.30),
+		Clarity:     0.20,
+		Interactive: true,
+	}
+}
+
+// ModalGlass returns the Liquid Glass material for overlays (Command Palette & Context Menu).
 func ModalGlass() glass.Glass {
 	return glass.Glass{
 		Style:   glass.Regular,

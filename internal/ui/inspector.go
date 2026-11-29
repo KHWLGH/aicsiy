@@ -7,7 +7,6 @@ import (
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/cache"
-	"aicsiy/internal/decoder"
 
 	myui "github.com/egoist/mygo/ui"
 )
@@ -33,15 +32,14 @@ func (a *AppUI) buildDrawer(c *myui.Context, drawerW float32) {
 
 func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 	st := a.State
+	tr := a.tr()
 	_, asset, _ := st.CurrentAsset()
 	curPath := st.Playlist.Current()
 
 	var rec cache.MetaRecord
 	if curPath != "" {
-		var thumb = (*decoder.Asset)(nil)
-		thumb = asset
-		if thumb != nil && thumb.Thumb != nil {
-			rec = a.metaStore.Get(curPath, thumb.Thumb)
+		if asset != nil && asset.Thumb != nil {
+			rec = a.metaStore.Get(curPath, asset.Thumb)
 		} else {
 			rec = a.metaStore.Get(curPath, nil)
 		}
@@ -53,7 +51,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 			a.buildPaletteSwatches(c, rec.Swatches)
 
 			if asset == nil {
-				myui.Text(c, "Open an image to inspect colors & EXIF metadata.").FontSize(12).TextColor(ColorTextMuted)
+				myui.Text(c, tr.EmptyInspector).FontSize(12).TextColor(ColorTextMuted)
 				return
 			}
 
@@ -62,12 +60,12 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 
 			// 2. Monospace Metadata & EXIF rows (aligned with Fig. 1 card aesthetics)
 			myui.Column(c).FillWidth().Gap(8).Children(func() {
-				// Row 1: Resolution + Aspect / Tab badge
+				// Row 1: Resolution + Aspect badge
 				resStr := fmt.Sprintf("%d × %d", asset.Width, asset.Height)
 				aspect := cache.FormatAspectRatio(asset.Width, asset.Height)
-				infoRow(c, "meta-res", resStr, aspect, "Click to copy resolution", func() {
+				infoRow(c, "meta-res", resStr, aspect, tr.CopyResTip, func() {
 					c.WriteClipboard(resStr)
-					c.Toast("Copied " + resStr)
+					c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, resStr))
 				})
 
 				// Row 2: Format & File Size
@@ -78,10 +76,10 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 				} else if asset.AnimDecoder != nil {
 					badge = "ANIM"
 				}
-				infoRow(c, "meta-fmt", fmtSize, badge, "Click to copy file name", func() {
+				infoRow(c, "meta-fmt", fmtSize, badge, tr.CopyFilenameTip, func() {
 					name := filepath.Base(curPath)
 					c.WriteClipboard(name)
-					c.Toast("Copied " + name)
+					c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, name))
 				})
 
 				// Row 3: Camera Exposure (ISO · Aperture · Shutter) or Color Space
@@ -97,31 +95,31 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 				if rightMeta == "" {
 					rightMeta = fmt.Sprintf("%d/%d", st.Playlist.Index()+1, st.Playlist.Len())
 				}
-				infoRow(c, "meta-exif", expLine, rightMeta, "Camera exposure parameters", func() {
+				infoRow(c, "meta-exif", expLine, rightMeta, tr.ExposureParamsTip, func() {
 					c.WriteClipboard(expLine)
-					c.Toast("Copied " + expLine)
+					c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, expLine))
 				})
 
 				// Optional Camera Body / Lens / Date details when EXIF exists
 				if rec.Meta.Camera != "" {
-					infoSubtleRow(c, "Camera", rec.Meta.Camera)
+					infoSubtleRow(c, tr.CameraLabel, rec.Meta.Camera)
 				}
 				if rec.Meta.Lens != "" {
-					infoSubtleRow(c, "Lens", rec.Meta.Lens)
+					infoSubtleRow(c, tr.LensLabel, rec.Meta.Lens)
 				}
 				if rec.Meta.DateTaken != "" {
-					infoSubtleRow(c, "Captured", rec.Meta.DateTaken)
+					infoSubtleRow(c, tr.CapturedLabel, rec.Meta.DateTaken)
 				}
 
 				// File name row (clickable to copy full absolute path)
 				name := filepath.Base(curPath)
 				nameRow := myui.Row(c.Key("meta-filename")).
-					FillWidth().Padding(8, 10).Radius(8).Gap(8).
+					FillWidth().Padding(8, 10).Radius(10).Gap(8).
 					AlignItems(myui.Center).
-					Background(myui.RGBA(255, 255, 255, 0.035)).
-					Border(1, ColorHairline).
+					Background(ColorCardBg).
+					Border(1, ColorCardBorder).
 					Cursor(myui.CursorPointer).
-					Tooltip("Click to copy full path: " + curPath)
+					Tooltip(tr.CopyPathTip + curPath)
 				if nameRow.Hovered() {
 					nameRow.Background(ColorPillHover)
 				}
@@ -131,16 +129,16 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 				})
 				if nameRow.Clicked() {
 					c.WriteClipboard(curPath)
-					c.Toast("Copied file path")
+					c.Toast(tr.ToastCopiedPath)
 				}
 
 				// SVG unsupported feature notice if applicable
 				if len(asset.SVGUnsupported) > 0 {
-					myui.Box(c).FillWidth().Padding(8, 10).Radius(8).
+					myui.Box(c).FillWidth().Padding(8, 10).Radius(10).
 						Background(myui.RGBA(251, 191, 36, 0.10)).
 						Border(1, myui.RGBA(251, 191, 36, 0.25)).
 						Children(func() {
-							myui.Text(c, fmt.Sprintf("SVG note: %d unsupported feature(s)", len(asset.SVGUnsupported))).
+							myui.Text(c, fmt.Sprintf(tr.SVGNoteFmt, len(asset.SVGUnsupported))).
 								FontSize(11).TextColor(myui.Hex("#FCD34D"))
 						})
 				}
@@ -151,21 +149,33 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 
 			// 3. Keyboard Shortcuts quick action section (matching Fig. 1 bottom drawer)
 			myui.Column(c).FillWidth().Gap(6).Children(func() {
-				myui.Text(c, "Keyboard Shortcuts").FontSize(11.5).FontWeight(600).TextColor(ColorTextMuted)
+				myui.Text(c, tr.ShortcutsHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextMuted)
 
-				shortcutActionRow(c, "sc-pure", "Pure Canvas", "Tab", func() { st.TogglePureCanvas() })
-				shortcutActionRow(c, "sc-edit", "Quick Edit", "E", func() { st.ToggleQuickEdit() })
-				shortcutActionRow(c, "sc-pixel", "Pixelated Zoom", "Z", func() {
+				shortcutActionRow(c, "sc-pure", tr.PureCanvasLabel, "Tab", func() { st.TogglePureCanvas() })
+				shortcutActionRow(c, "sc-edit", tr.QuickEditLabel, "E", func() { st.ToggleQuickEdit() })
+				shortcutActionRow(c, "sc-pixel", tr.PixelZoomLabel, "Z", func() {
 					st.Viewport.Pixelated = !st.Viewport.Pixelated
+					if st.Viewport.Pixelated {
+						c.Toast(tr.ToastPixelOn)
+					} else {
+						c.Toast(tr.ToastPixelOff)
+					}
 				})
-				shortcutActionRow(c, "sc-bg", "Cycle Backdrop", "B", func() { st.CycleBgStyle() })
-				shortcutActionRow(c, "sc-cmd", "Command Palette", cmdKeySymbol()+"K", func() {
+				shortcutActionRow(c, "sc-bg", tr.BackdropLabel, "B", func() {
+					st.CycleBgStyle()
+					c.Toast(fmt.Sprintf(tr.ToastBackdropFmt, a.bgLabel(st.BgStyle)))
+				})
+				shortcutActionRow(c, "sc-cmd", tr.CommandsLabel, cmdKeySymbol()+"K", func() {
 					st.PaletteOpen = true
 				})
-				shortcutActionRow(c, "sc-copy", "Copy Image", cmdKeySymbol()+"C", func() {
+				shortcutActionRow(c, "sc-copy", tr.CopyImageLabel, cmdKeySymbol()+"C", func() {
 					if a.onCopyShortcut != nil {
 						a.onCopyShortcut(c)
 					}
+				})
+				shortcutActionRow(c, "sc-lang", tr.LanguageLabel, st.Lang.DisplayName(), func() {
+					st.ToggleLang()
+					c.Toast(a.tr().ToastLangSwitched)
 				})
 			})
 		})
@@ -186,17 +196,18 @@ func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch) {
 	}
 
 	myui.Row(c.Key("swatch-row")).FillWidth().Gap(6).Children(func() {
+		tr := a.tr()
 		for i, sw := range swatches {
 			sw := sw
 			col := myui.Column(c.Key(fmt.Sprintf("sw-%d", i))).
 				Grow(1).Gap(5).AlignItems(myui.Center).
 				Cursor(myui.CursorPointer).
-				Tooltip("Click to copy " + sw.Hex).
+				Tooltip(tr.CopySwatchTip + sw.Hex).
 				Label(sw.Hex)
 			hovered := col.Hovered()
 
 			col.Children(func() {
-				swatchBox := myui.Box(c).FillWidth().Height(38).Radius(7).
+				swatchBox := myui.Box(c).FillWidth().Height(38).Radius(8).
 					Background(myui.RGB(sw.R, sw.G, sw.B)).
 					Border(1, ColorPillBorder)
 				if hovered {
@@ -207,7 +218,7 @@ func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch) {
 
 			if col.Clicked() {
 				c.WriteClipboard(sw.Hex)
-				c.Toast("Copied " + sw.Hex)
+				c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, sw.Hex))
 			}
 		}
 	})

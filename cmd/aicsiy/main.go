@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/i18n"
 	appUI "aicsiy/internal/ui"
 	"aicsiy/resources"
 
@@ -198,6 +199,7 @@ func main() {
 
 	host := &mygoHost{}
 	state := app.NewState(host)
+	state.Lang = i18n.DetectFromTags(mygo.App.PreferredLanguages())
 	rootUI := appUI.NewAppUI(state)
 
 	var pendingMu sync.Mutex
