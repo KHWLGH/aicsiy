@@ -43,6 +43,8 @@ type WindowHost interface {
 	WriteClipboardImage(pngBytes []byte) error
 	ShowInFolder(path string)
 	TrashFile(path string) error
+	ToggleFullScreen()
+	IsFullScreen() bool
 }
 
 // State holds the complete application state of an aicsiy window.
@@ -52,13 +54,19 @@ type State struct {
 	Viewport Viewport
 	Cache    *cache.RingCache
 
-	Mode        Mode
-	PureCanvas  bool
-	SidebarOpen bool
-	Pinned      bool
-	BgStyle     BgStyle
-	PaletteOpen bool
-	Lang        i18n.Lang
+	Mode         Mode
+	EditTab      EditTab
+	PureCanvas   bool
+	SidebarOpen  bool
+	Pinned       bool
+	BgStyle      BgStyle
+	PaletteOpen  bool
+	SettingsOpen bool
+	SettingsCat  SettingsCat
+	Lang         i18n.Lang
+	Settings     Settings
+	SettingsPath string
+	OSLangTags   []string
 
 	// Last stage dimensions (DIPs) captured during render for keyboard-triggered zooms.
 	StageW float32
@@ -72,11 +80,15 @@ type State struct {
 
 // NewState initializes a new State with a sliding [i-2, i+2] prefetch pool.
 func NewState(host WindowHost) *State {
+	defCfg := DefaultSettings()
 	s := &State{
 		Host:     host,
 		Playlist: NewPlaylist(),
 		Viewport: NewViewport(),
 		Mode:     ModeInspect,
+		EditTab:  EditTabCrop,
+		BgStyle:  defCfg.BgStyle,
+		Settings: defCfg,
 	}
 	s.Cache = cache.NewRingCache(2, 2, decoder.Decode, func(path string) {
 		if s.OnAssetReady != nil {
@@ -89,13 +101,49 @@ func NewState(host WindowHost) *State {
 	return s
 }
 
+// LoadUserSettings loads persisted preferences from path and applies them to State.
+func (s *State) LoadUserSettings(path string, osTags []string) {
+	s.SettingsPath = path
+	s.OSLangTags = append([]string(nil), osTags...)
+	s.Settings = LoadSettings(path)
+	s.ApplySettings()
+}
+
+// ApplySettings synchronizes runtime State fields from s.Settings.
+func (s *State) ApplySettings() {
+	s.Settings.Sanitize()
+	s.BgStyle = s.Settings.BgStyle
+	s.Viewport.Pixelated = s.Settings.Pixelated
+	switch s.Settings.Language {
+	case "zh-Hans":
+		s.Lang = i18n.LangZH
+	case "en":
+		s.Lang = i18n.LangEN
+	default:
+		s.Lang = i18n.DetectFromTags(s.OSLangTags)
+	}
+}
+
+// PersistSettings saves s.Settings to s.SettingsPath if configured.
+func (s *State) PersistSettings() {
+	if s.SettingsPath != "" {
+		_ = SaveSettings(s.SettingsPath, s.Settings)
+	}
+}
+
 // ActiveInsets returns the Safe Stage Inset margins for the current mode.
 func (s *State) ActiveInsets() SafeInsets {
 	if s.PureCanvas {
 		return PureCanvasInsets()
 	}
 	if s.Mode == ModeQuickEdit {
-		return QuickEditInsets()
+		if s.EditTab == EditTabCrop {
+			return QuickEditInsets()
+		}
+		return SafeInsets{Top: 62, Bottom: 24, Left: 28, Right: 28}
+	}
+	if s.Settings.ShowFilmstrip && s.Playlist.Len() > 1 {
+		return SafeInsets{Top: 62, Bottom: 132, Left: 28, Right: 28}
 	}
 	return DefaultInspectInsets()
 }
@@ -157,6 +205,11 @@ func (s *State) JumpTo(idx int) bool {
 
 func (s *State) onActiveChanged() {
 	s.Viewport.Reset()
+	s.Viewport.Pixelated = s.Settings.Pixelated
+	if s.Settings.DefaultActual {
+		s.Viewport.FitMode = false
+		s.Viewport.Scale = 1.0
+	}
 	s.syncPrefetch()
 	cur := s.Playlist.Current()
 	if s.Host != nil && cur != "" {
@@ -212,17 +265,35 @@ func (s *State) ToggleQuickEdit() {
 	}
 	if s.Mode == ModeQuickEdit {
 		s.Mode = ModeInspect
+		s.Viewport.Fit()
 		return
 	}
 	s.PureCanvas = false
+	s.SettingsOpen = false
 	s.Mode = ModeQuickEdit
+	s.EditTab = EditTabAdjust
 	s.SidebarOpen = true
 	s.Viewport.Fit()
 }
 
-// CycleBgStyle cycles ambient darkroom -> strict charcoal -> pure black -> checkerboard.
+// EnterQuickEditTab opens Quick Edit directly on a chosen workspace tab.
+func (s *State) EnterQuickEditTab(tab EditTab) {
+	if s.Playlist.Current() == "" {
+		return
+	}
+	s.PureCanvas = false
+	s.SettingsOpen = false
+	s.Mode = ModeQuickEdit
+	s.EditTab = tab
+	s.SidebarOpen = true
+	s.Viewport.Fit()
+}
+
+// CycleBgStyle cycles ambient darkroom -> strict charcoal -> pure black -> checkerboard and persists.
 func (s *State) CycleBgStyle() {
 	s.BgStyle = (s.BgStyle + 1) % 4
+	s.Settings.BgStyle = s.BgStyle
+	s.PersistSettings()
 }
 
 // CloseImage closes the active image/folder and returns cleanly to the Welcome screen.
@@ -233,6 +304,7 @@ func (s *State) CloseImage() {
 	s.PaletteOpen = false
 	s.Playlist = NewPlaylist()
 	s.Viewport.Reset()
+	s.Viewport.Pixelated = s.Settings.Pixelated
 	s.Cache.Clear()
 	if s.Host != nil {
 		s.Host.SetTitle("aicsiy — All I Can See Is You")
@@ -242,11 +314,20 @@ func (s *State) CloseImage() {
 	}
 }
 
-// ExitQuickEdit leaves Quick Edit mode cleanly back to Inspect mode.
+// ExitQuickEdit leaves Quick Edit mode cleanly back to Inspect mode (preserving applied crop & edits).
 func (s *State) ExitQuickEdit() {
 	if s.Mode == ModeQuickEdit {
 		s.Mode = ModeInspect
+		s.Viewport.Fit()
 	}
+}
+
+// ToggleLang toggles UI language between Simplified Chinese and English and persists.
+func (s *State) ToggleLang() i18n.Lang {
+	s.Lang = s.Lang.Next()
+	s.Settings.Language = s.Lang.Code()
+	s.PersistSettings()
+	return s.Lang
 }
 
 // RemoveCurrentFromPlaylist deletes the active index after sending a file to Trash and advances cleanly.
@@ -256,12 +337,6 @@ func (s *State) RemoveCurrentFromPlaylist() {
 		return
 	}
 	s.onActiveChanged()
-}
-
-// ToggleLang toggles UI language between Simplified Chinese and English.
-func (s *State) ToggleLang() i18n.Lang {
-	s.Lang = s.Lang.Next()
-	return s.Lang
 }
 
 // Strings returns the active localized UI string table.

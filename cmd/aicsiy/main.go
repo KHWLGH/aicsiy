@@ -201,6 +201,19 @@ func (h *mygoHost) TrashFile(path string) error {
 	return mygo.Shell.TrashItem(path)
 }
 
+func (h *mygoHost) ToggleFullScreen() {
+	if w := h.window(); w != nil {
+		w.ToggleFullScreen()
+	}
+}
+
+func (h *mygoHost) IsFullScreen() bool {
+	if w := h.window(); w != nil {
+		return w.IsFullScreen()
+	}
+	return false
+}
+
 func firstCLIImageArg(args []string, workingDir string) string {
 	for _, a := range args {
 		if a == "" || strings.HasPrefix(a, "-") {
@@ -219,7 +232,7 @@ func firstCLIImageArg(args []string, workingDir string) string {
 
 func main() {
 	mygo.App.SetName("aicsiy")
-	mygo.App.SetVersion("0.5.0")
+	mygo.App.SetVersion("0.6.0")
 	mygo.App.SetLanguages("zh-Hans", "en")
 
 	if !mygo.App.RequestSingleInstanceLock() {
@@ -277,7 +290,7 @@ func main() {
 	}
 
 	mygo.App.WhenReady(func() {
-		state.Lang = i18n.DetectFromTags(mygo.App.PreferredLanguages())
+		state.LoadUserSettings(app.DefaultSettingsPath(), mygo.App.PreferredLanguages())
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:             "aicsiy — All I Can See Is You",
 			Width:             1280,

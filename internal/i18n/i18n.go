@@ -226,6 +226,93 @@ type Strings struct {
 	ToastCopyFailed    string
 	ToastSaveFailed    string
 	ToastTrashFailed   string
+
+	// v0.6 Workspace Hierarchy & Quick Edit 3-Tabs
+	TabCrop           string
+	TabAdjust         string
+	TabAnnotate       string
+	SettingsBtn       string
+	SettingsTip       string
+	InfoBtn           string
+	WelcomeFormats    string
+	WelcomeDropHint   string
+	HistogramHeading  string
+	PaletteHeading    string
+	MetadataHeading   string
+	TransformHeading  string
+	RotLeft           string
+	RotRight          string
+	FlipH             string
+	FlipV             string
+	AspectOrig        string
+	StraightenHeading string
+	ResetGeo          string
+	ApplyCrop         string
+	CroppedSizeFmt    string
+	PresetsHeading    string
+	PresetOrig        string
+	PresetVivid       string
+	PresetWarm        string
+	PresetCool        string
+	PresetMono        string
+	PresetPunch       string
+	Highlights        string
+	Shadows           string
+	Saturation        string
+	ToolEllipse       string
+	DeleteSelected    string
+	SelectAnnHint     string
+	SaveOverwrite     string
+	SaveOverwriteTip  string
+	ToastSavedOrigFmt string
+	ToastDeletedAnn   string
+	FilmstripTip      string
+	FullscreenTip     string
+
+	// Independent Settings Center
+	SettingsTitle        string
+	SettingsSubtitle     string
+	CatAppearance        string
+	CatViewing           string
+	CatExport            string
+	CatShortcuts         string
+	SetLangTitle         string
+	SetLangDesc          string
+	SetLangAuto          string
+	SetBgTitle           string
+	SetBgDesc            string
+	SetGlassTitle        string
+	SetGlassDesc         string
+	GlassStd             string
+	GlassVivid           string
+	GlassCrystal         string
+	SetPinTitle          string
+	SetPinDesc           string
+	SetWheelTitle        string
+	SetWheelDesc         string
+	WheelOptZoom         string
+	WheelOptNav          string
+	SetDefZoomTitle      string
+	SetDefZoomDesc       string
+	DefZoomFit           string
+	DefZoomActual        string
+	SetPixelTitle        string
+	SetPixelDesc         string
+	SetFilmstripTitle    string
+	SetFilmstripDesc     string
+	SetMinimapTitle      string
+	SetMinimapDesc       string
+	SetExportFmtTitle    string
+	SetExportFmtDesc     string
+	ExportFmtAuto        string
+	SetJpegQualTitle     string
+	SetJpegQualDesc      string
+	SetFormatsHeading    string
+	SetResetDefaults     string
+	ToastSettingsReset   string
+	MenuSettings         string
+	MenuFullscreen       string
+	MenuFilmstrip        string
 }
 
 var zhStrings = Strings{
@@ -390,6 +477,91 @@ var zhStrings = Strings{
 	ToastCopyFailed:   "复制失败：",
 	ToastSaveFailed:   "保存失败：",
 	ToastTrashFailed:  "删除失败：",
+
+	TabCrop:           "裁剪构图",
+	TabAdjust:         "光色调节",
+	TabAnnotate:       "矢量标注",
+	SettingsBtn:       "设置",
+	SettingsTip:       "打开独立设置中心 (Ctrl+,)",
+	InfoBtn:           "信息",
+	WelcomeFormats:    "原生零依赖支持 PNG · JPG · WebP · AVIF · HEIC · JXL · EXR · SVG · GIF/APNG · 9 大相机 RAW",
+	WelcomeDropHint:   "拖放任意图片或文件夹至此，瞬间开启 120Hz 暗房检视",
+	HistogramHeading:  "实时光色直方图",
+	PaletteHeading:    "Oklab 感知主色卡",
+	MetadataHeading:   "图像与 EXIF 参数",
+	TransformHeading:  "旋转与镜像",
+	RotLeft:           "左转 90°",
+	RotRight:          "右转 90°",
+	FlipH:             "水平翻转",
+	FlipV:             "垂直翻转",
+	AspectOrig:        "原比例",
+	StraightenHeading: "水平校直",
+	ResetGeo:          "重置裁剪与角度",
+	ApplyCrop:         "预览裁剪效果",
+	CroppedSizeFmt:    "输出画幅：%d × %d px",
+	PresetsHeading:    "暗房胶片预设",
+	PresetOrig:        "原片",
+	PresetVivid:       "通透",
+	PresetWarm:        "暖阳",
+	PresetCool:        "冷冽",
+	PresetMono:        "银盐黑白",
+	PresetPunch:       "高反差",
+	Highlights:        "高光",
+	Shadows:           "阴影",
+	Saturation:        "饱和度",
+	ToolEllipse:       "椭圆",
+	DeleteSelected:    "删除选中",
+	SelectAnnHint:     "提示：点击已有标注可选中拖拽移动，按 Delete 删除",
+	SaveOverwrite:     "覆盖原图",
+	SaveOverwriteTip:  "原子写入覆盖当前文件 (Ctrl+Shift+S)",
+	ToastSavedOrigFmt: "已安全覆盖保存：%s",
+	ToastDeletedAnn:   "已删除选中标注",
+	FilmstripTip:      "展开 / 收起底部胶片缩略图条 (T)",
+	FullscreenTip:     "切换沉浸全屏 (F11)",
+
+	SettingsTitle:      "设置中心",
+	SettingsSubtitle:   "自定义暗房外观、看图操控与导出偏好（自动持久保存）",
+	CatAppearance:      "外观与暗房",
+	CatViewing:         "看图与操控",
+	CatExport:          "快编与导出",
+	CatShortcuts:       "快捷键与格式",
+	SetLangTitle:       "界面语言",
+	SetLangDesc:        "即时切换全界面、右键菜单与系统对话框语言",
+	SetLangAuto:        "跟随系统",
+	SetBgTitle:         "暗房画布底色",
+	SetBgDesc:          "检视图片时的默认无色偏背景风格 (快捷键 B 循环切换)",
+	SetGlassTitle:      "液态玻璃光学质感",
+	SetGlassDesc:       "调节悬浮胶囊、抽屉与半圆透镜的折射清晰度与边光强度",
+	GlassStd:           "沉稳雾面",
+	GlassVivid:         "灵动折射",
+	GlassCrystal:       "冰晶高透",
+	SetPinTitle:        "窗口始终置顶",
+	SetPinDesc:         "将看图窗口固定在所有桌面窗口最前方作为参考图 (P)",
+	SetWheelTitle:      "鼠标滚轮默认行为",
+	SetWheelDesc:       "画布上直接滚动滚轮时的动作（按住 Ctrl+滚轮 始终缩放）",
+	WheelOptZoom:       "光标锚点缩放",
+	WheelOptNav:        "切换上下张图片",
+	SetDefZoomTitle:    "打开图片默认缩放",
+	SetDefZoomDesc:     "切换图片时的初始画幅适配策略",
+	DefZoomFit:         "适应安全画幅 (0% 遮挡)",
+	DefZoomActual:      "1:1 原始像素",
+	SetPixelTitle:      "像素风锐利放大",
+	SetPixelDesc:       "放大查看像素画或 UI 截图时禁用平滑插值，显示锐利像素晶格 (Z)",
+	SetFilmstripTitle:  "底部胶片缩略图条",
+	SetFilmstripDesc:   "浏览多图文件夹时在底部展示快速切图胶片预览栏 (T)",
+	SetMinimapTitle:    "放大漫游小地图",
+	SetMinimapDesc:     "放大超过画幅时在右下角显示可拖拽定位全局导航器",
+	SetExportFmtTitle:  "默认另存格式",
+	SetExportFmtDesc:   "快编另存副本时的首选编码格式",
+	ExportFmtAuto:      "跟随原图",
+	SetJpegQualTitle:   "JPEG 导出品质",
+	SetJpegQualDesc:    "导出 JPG 时的压缩质量百分比",
+	SetFormatsHeading:  "纯 Go 零 CGo 原生解码矩阵 (共 28 种格式)",
+	SetResetDefaults:   "恢复默认设置",
+	ToastSettingsReset: "已恢复全部默认设置",
+	MenuSettings:       "设置中心...",
+	MenuFullscreen:     "全屏模式",
+	MenuFilmstrip:      "底部胶片缩略图条",
 }
 
 var enStrings = Strings{
@@ -554,6 +726,91 @@ var enStrings = Strings{
 	ToastCopyFailed:   "Copy failed: ",
 	ToastSaveFailed:   "Save failed: ",
 	ToastTrashFailed:  "Trash failed: ",
+
+	TabCrop:           "Crop & Geo",
+	TabAdjust:         "Light & Color",
+	TabAnnotate:       "Annotate",
+	SettingsBtn:       "Settings",
+	SettingsTip:       "Open Settings Center (Ctrl+,)",
+	InfoBtn:           "Info",
+	WelcomeFormats:    "Zero-CGo Native Support: PNG · JPG · WebP · AVIF · HEIC · JXL · EXR · SVG · GIF/APNG · 9 Camera RAWs",
+	WelcomeDropHint:   "Drop any image or folder here for instant 120Hz darkroom inspection",
+	HistogramHeading:  "Live RGB Histogram",
+	PaletteHeading:    "Oklab Dominant Palette",
+	MetadataHeading:   "Image & EXIF Metadata",
+	TransformHeading:  "Rotate & Flip",
+	RotLeft:           "Rotate -90°",
+	RotRight:          "Rotate +90°",
+	FlipH:             "Flip H",
+	FlipV:             "Flip V",
+	AspectOrig:        "Original",
+	StraightenHeading: "Straighten",
+	ResetGeo:          "Reset Geometry",
+	ApplyCrop:         "Preview Crop",
+	CroppedSizeFmt:    "Output: %d × %d px",
+	PresetsHeading:    "Darkroom Presets",
+	PresetOrig:        "Original",
+	PresetVivid:       "Vivid",
+	PresetWarm:        "Golden",
+	PresetCool:        "Nordic",
+	PresetMono:        "Silver B&W",
+	PresetPunch:       "Punchy",
+	Highlights:        "Highlights",
+	Shadows:           "Shadows",
+	Saturation:        "Saturation",
+	ToolEllipse:       "Ellipse",
+	DeleteSelected:    "Delete",
+	SelectAnnHint:     "Tip: Click any mark to select & move, press Delete to remove",
+	SaveOverwrite:     "Overwrite",
+	SaveOverwriteTip:  "Atomically overwrite current file (Ctrl+Shift+S)",
+	ToastSavedOrigFmt: "Saved in place: %s",
+	ToastDeletedAnn:   "Deleted selected annotation",
+	FilmstripTip:      "Toggle bottom thumbnail filmstrip (T)",
+	FullscreenTip:     "Toggle fullscreen (F11)",
+
+	SettingsTitle:      "Settings",
+	SettingsSubtitle:   "Customize darkroom optics, navigation controls & export defaults (auto-saved)",
+	CatAppearance:      "Appearance",
+	CatViewing:         "Viewing & Input",
+	CatExport:          "Edit & Export",
+	CatShortcuts:       "Shortcuts & Codecs",
+	SetLangTitle:       "Interface Language",
+	SetLangDesc:        "Switch UI, context menus, and native dialogs immediately",
+	SetLangAuto:        "System Auto",
+	SetBgTitle:         "Darkroom Backdrop",
+	SetBgDesc:          "Default neutral canvas backdrop behind images (Shortcut: B)",
+	SetGlassTitle:      "Liquid Glass Optics",
+	SetGlassDesc:       "Adjust refraction clarity and specular rim brilliance across floating chrome",
+	GlassStd:           "Smoked Matte",
+	GlassVivid:         "Vivid Refraction",
+	GlassCrystal:       "Crystal Clear",
+	SetPinTitle:        "Always On Top",
+	SetPinDesc:         "Keep viewer pinned above other desktop windows as a reference board (P)",
+	SetWheelTitle:      "Mouse Wheel Action",
+	SetWheelDesc:       "Primary wheel gesture over the canvas (Ctrl+Wheel always zooms)",
+	WheelOptZoom:       "Cursor-Anchored Zoom",
+	WheelOptNav:        "Previous / Next Image",
+	SetDefZoomTitle:    "Initial Zoom Mode",
+	SetDefZoomDesc:     "Default framing strategy when opening or switching images",
+	DefZoomFit:         "Fit Safe Stage (0% Occlusion)",
+	DefZoomActual:      "1:1 Actual Pixels",
+	SetPixelTitle:      "Pixelated Crisp Upscale",
+	SetPixelDesc:       "Use nearest-neighbor crisp pixel grid instead of smooth interpolation (Z)",
+	SetFilmstripTitle:  "Bottom Filmstrip",
+	SetFilmstripDesc:   "Show floating thumbnail strip when browsing multi-image folders (T)",
+	SetMinimapTitle:    "Zoom Navigator Minimap",
+	SetMinimapDesc:     "Show interactive corner viewport minimap when zoomed beyond Fit",
+	SetExportFmtTitle:  "Default Export Format",
+	SetExportFmtDesc:   "Preferred file format when saving an edited copy",
+	ExportFmtAuto:      "Match Source",
+	SetJpegQualTitle:   "JPEG Export Quality",
+	SetJpegQualDesc:    "Compression quality percentage for JPEG exports",
+	SetFormatsHeading:  "Pure-Go Zero-CGo Codec Matrix (28 Formats)",
+	SetResetDefaults:   "Restore Defaults",
+	ToastSettingsReset: "Restored factory default settings",
+	MenuSettings:       "Settings...",
+	MenuFullscreen:     "Fullscreen",
+	MenuFilmstrip:      "Bottom Filmstrip",
 }
 
 // Get returns the full localized string table for lang.

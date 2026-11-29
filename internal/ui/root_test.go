@@ -31,6 +31,7 @@ type fakeHost struct {
 	openFolderCalled int
 	revealedPath     string
 	trashedPath      string
+	fullscreen       bool
 }
 
 func (f *fakeHost) Minimize()                                { f.minimized++ }
@@ -60,6 +61,8 @@ func (f *fakeHost) TrashFile(path string) error {
 	f.trashedPath = path
 	return nil
 }
+func (f *fakeHost) ToggleFullScreen()  { f.fullscreen = !f.fullscreen }
+func (f *fakeHost) IsFullScreen() bool { return f.fullscreen }
 
 func writeTestPNG(t *testing.T, path string, w, h int, c color.RGBA) {
 	t.Helper()
