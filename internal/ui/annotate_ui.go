@@ -306,20 +306,22 @@ func paintAnnotationPreview(p *myui.Painter, box myui.Rect, a editor.Annotation)
 	case editor.AnnotateArrow:
 		x0, y0 := toScr(a.X0, a.Y0)
 		x1, y1 := toScr(a.X1, a.Y1)
-		p.Line(x0, y0, x1, y1, strokeW, col)
+		shaft := (&myui.Path{}).MoveTo(x0, y0).LineTo(x1, y1).Cap(myui.RoundCap)
+		p.StrokePath(shaft, strokeW, col)
 		ang := math.Atan2(float64(y1-y0), float64(x1-x0))
 		headLen := math.Max(14.0, float64(strokeW)*4.0)
-		for _, delta := range []float64{2.62, -2.62} {
-			hx := x1 + float32(headLen*math.Cos(ang+delta))
-			hy := y1 + float32(headLen*math.Sin(ang+delta))
-			p.Line(x1, y1, hx, hy, strokeW, col)
-		}
+		hx0 := x1 + float32(headLen*math.Cos(ang+2.62))
+		hy0 := y1 + float32(headLen*math.Sin(ang+2.62))
+		hx1 := x1 + float32(headLen*math.Cos(ang-2.62))
+		hy1 := y1 + float32(headLen*math.Sin(ang-2.62))
+		head := (&myui.Path{}).MoveTo(hx0, hy0).LineTo(x1, y1).LineTo(hx1, hy1).Cap(myui.RoundCap).Join(myui.RoundJoin)
+		p.StrokePath(head, strokeW, col)
 
 	case editor.AnnotateHighlighter:
 		hlCol := myui.RGBA(a.Color.R, a.Color.G, a.Color.B, 0.42)
 		hlW := max(strokeW*2.6, 10)
 		if len(a.Points) >= 2 {
-			path := &myui.Path{}
+			path := (&myui.Path{}).Cap(myui.RoundCap).Join(myui.RoundJoin)
 			for i, pt := range a.Points {
 				px, py := toScr(pt[0], pt[1])
 				if i == 0 {
@@ -332,7 +334,8 @@ func paintAnnotationPreview(p *myui.Painter, box myui.Rect, a editor.Annotation)
 		} else {
 			x0, y0 := toScr(a.X0, a.Y0)
 			x1, y1 := toScr(a.X1, a.Y1)
-			p.Line(x0, y0, x1, y1, hlW, hlCol)
+			seg := (&myui.Path{}).MoveTo(x0, y0).LineTo(x1, y1).Cap(myui.RoundCap)
+			p.StrokePath(seg, hlW, hlCol)
 		}
 	}
 }

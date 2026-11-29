@@ -342,14 +342,36 @@ func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float
 		overlay.Draw(func(p *myui.Painter, r myui.Rect) {
 			x := r.X + splitX
 			p.Line(x, r.Y+dst.Y, x, r.Y+dst.Y+dst.H, 1.5, myui.RGBA(255, 255, 255, 0.85))
-			// Center glass pill handle
+			// Center glass pill handle with crisp vector chevrons (< >)
 			hy := r.Y + dst.Y + dst.H/2
-			p.Fill(myui.Rect{X: x - 14, Y: hy - 14, W: 28, H: 28}, myui.RGBA(22, 24, 30, 0.86), 14)
-			p.Stroke(myui.Rect{X: x - 14, Y: hy - 14, W: 28, H: 28}, myui.RGBA(255, 255, 255, 0.45), 14, 1.2)
-			p.Line(x-5, hy, x-2, hy-3, 1.4, ColorTextPrimary)
-			p.Line(x-5, hy, x-2, hy+3, 1.4, ColorTextPrimary)
-			p.Line(x+5, hy, x+2, hy-3, 1.4, ColorTextPrimary)
-			p.Line(x+5, hy, x+2, hy+3, 1.4, ColorTextPrimary)
+			p.Fill(myui.Rect{X: x - 15, Y: hy - 15, W: 30, H: 30}, myui.RGBA(22, 24, 30, 0.88), 15)
+			p.Stroke(myui.Rect{X: x - 15, Y: hy - 15, W: 30, H: 30}, myui.RGBA(255, 255, 255, 0.48), 15, 1.2)
+			leftChev := (&myui.Path{}).MoveTo(x-3, hy-4).LineTo(x-7, hy).LineTo(x-3, hy+4).Cap(myui.RoundCap).Join(myui.RoundJoin)
+			rightChev := (&myui.Path{}).MoveTo(x+3, hy-4).LineTo(x+7, hy).LineTo(x+3, hy+4).Cap(myui.RoundCap).Join(myui.RoundJoin)
+			p.StrokePath(leftChev, 1.6, ColorTextPrimary)
+			p.StrokePath(rightChev, 1.6, ColorTextPrimary)
+
+			// Crisp micro-badges for Original (left) and Edited (right)
+			drawBadge := func(bx, by float32, text string, accent bool) {
+				fg := ColorTextPrimary
+				if accent {
+					fg = ColorAccentCyan
+				}
+				sp := myui.Span{Text: text, Size: 10.5, Weight: 600, Color: fg}
+				tw, th := p.MeasureText(0, sp)
+				rect := myui.Rect{X: bx, Y: by, W: tw + 14, H: th + 8}
+				p.Fill(rect, myui.RGBA(18, 20, 26, 0.78), rect.H/2)
+				p.Stroke(rect, ColorPillBorder, rect.H/2, 1)
+				p.RichText(bx+7, by+4, 0, sp)
+			}
+			if splitX-dst.X > 76 {
+				drawBadge(r.X+dst.X+10, r.Y+dst.Y+10, "Original", false)
+			}
+			if (dst.X+dst.W)-splitX > 76 {
+				sp := myui.Span{Text: "Edited", Size: 10.5, Weight: 600, Color: ColorAccentCyan}
+				tw, _ := p.MeasureText(0, sp)
+				drawBadge(r.X+dst.X+dst.W-tw-24, r.Y+dst.Y+10, "Edited", true)
+			}
 		})
 
 		// Interactive drag hit strip around the vertical divider
@@ -517,21 +539,17 @@ func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float
 				p.Line(x0, y0+2*ch/3, x1, y0+2*ch/3, 1, gridCol)
 			}
 
-			// Signature white L-shaped corner brackets matching Blueprint Fig. 2
+			// Signature white L-shaped corner brackets using joined paths (zero corner notch!)
 			arm := min(float32(20), min((x1-x0)/3, (y1-y0)/3))
-			bw := float32(2.6)
-			// Top-left
-			p.Line(x0, y0, x0+arm, y0, bw, ColorCropBorder)
-			p.Line(x0, y0, x0, y0+arm, bw, ColorCropBorder)
-			// Top-right
-			p.Line(x1-arm, y0, x1, y0, bw, ColorCropBorder)
-			p.Line(x1, y0, x1, y0+arm, bw, ColorCropBorder)
-			// Bottom-left
-			p.Line(x0, y1-arm, x0, y1, bw, ColorCropBorder)
-			p.Line(x0, y1, x0+arm, y1, bw, ColorCropBorder)
-			// Bottom-right
-			p.Line(x1-arm, y1, x1, y1, bw, ColorCropBorder)
-			p.Line(x1, y1-arm, x1, y1, bw, ColorCropBorder)
+			bw := float32(2.8)
+			tl := (&myui.Path{}).MoveTo(x0, y0+arm).LineTo(x0, y0).LineTo(x0+arm, y0).Cap(myui.SquareCap).Join(myui.MiterJoin)
+			tr := (&myui.Path{}).MoveTo(x1-arm, y0).LineTo(x1, y0).LineTo(x1, y0+arm).Cap(myui.SquareCap).Join(myui.MiterJoin)
+			bl := (&myui.Path{}).MoveTo(x0, y1-arm).LineTo(x0, y1).LineTo(x0+arm, y1).Cap(myui.SquareCap).Join(myui.MiterJoin)
+			br := (&myui.Path{}).MoveTo(x1-arm, y1).LineTo(x1, y1).LineTo(x1, y1-arm).Cap(myui.SquareCap).Join(myui.MiterJoin)
+			p.StrokePath(tl, bw, ColorCropBorder)
+			p.StrokePath(tr, bw, ColorCropBorder)
+			p.StrokePath(bl, bw, ColorCropBorder)
+			p.StrokePath(br, bw, ColorCropBorder)
 		})
 	}
 

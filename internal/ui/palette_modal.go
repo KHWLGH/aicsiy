@@ -64,12 +64,15 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 			panel.Children(func() {
 				// Search input header
 				myui.Row(c.Key("cmd-search-row")).
-					FillWidth().Height(46).Padding(0, 14).Gap(10).
+					FillWidth().Height(48).Padding(0, 14).Gap(10).
 					AlignItems(myui.Center).
 					Children(func() {
 						myui.Icon(c, IconSearch).Size(15, 15).TextColor(ColorTextMuted)
 						inp := myui.TextInput(c.Key("cmd-search-input"), &a.paletteQuery).
 							Grow(1).AutoFocus().
+							Background(myui.Transparent).
+							Border(0, myui.Transparent).
+							FocusRingColor(myui.Transparent).
 							Placeholder("Jump to image or run command...").
 							Label("Command search")
 						if inp.Submitted() && len(entries) > 0 && a.paletteSelected < len(entries) {
@@ -90,7 +93,7 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 
 				// Results list
 				myui.Scroll(c.Key("cmd-results-scroll")).Grow(1).FillWidth().Shrink(1).Children(func() {
-					myui.Column(c).FillWidth().Padding(6).Gap(2).Children(func() {
+					myui.Column(c).FillWidth().Padding(8, 8, 12, 8).Gap(2).Children(func() {
 						if len(entries) == 0 {
 							myui.Box(c).FillWidth().Padding(20).Center().Children(func() {
 								myui.Text(c, "No matching commands or images").FontSize(12.5).TextColor(ColorTextMuted)

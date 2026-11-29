@@ -140,12 +140,14 @@ func (a *AppUI) buildStraightenDial(c *myui.Context) {
 				rInner := rOuter - tickLen
 				x0, y0 := cx+rOuter*cosA, cy+rOuter*sinA
 				x1, y1 := cx+rInner*cosA, cy+rInner*sinA
-				p.Line(x0, y0, x1, y1, tickW, tickColor)
+				tickPath := (&myui.Path{}).MoveTo(x0, y0).LineTo(x1, y1).Cap(myui.RoundCap)
+				p.StrokePath(tickPath, tickW, tickColor)
 			}
 
 			// Fixed top-center glowing index needle
 			needleTop := cy - outerR + 1
-			p.Line(cx, needleTop, cx, needleTop+18, 2.0, ColorAccentCyan)
+			needle := (&myui.Path{}).MoveTo(cx, needleTop).LineTo(cx, needleTop+19).Cap(myui.RoundCap)
+			p.StrokePath(needle, 2.2, ColorAccentCyan)
 
 			// Degree readouts inside the dial (-15°, current angle, +15°)
 			curText := fmt.Sprintf("%.1f°", angle)
@@ -158,15 +160,15 @@ func (a *AppUI) buildStraightenDial(c *myui.Context) {
 			}
 			curSpan := myui.Span{Text: curText, Size: 12.5, Weight: 600, Color: curColor, Font: "monospace"}
 			cw, _ := p.MeasureText(0, curSpan)
-			p.RichText(cx-cw/2, r.Y+34, 0, curSpan)
+			p.RichText(cx-cw/2, r.Y+37, 0, curSpan)
 
 			leftSpan := myui.Span{Text: "-15°", Size: 10.5, Color: ColorTextMuted, Font: "monospace"}
 			lw, _ := p.MeasureText(0, leftSpan)
-			p.RichText(cx-68-lw/2, r.Y+45, 0, leftSpan)
+			p.RichText(cx-72-lw/2, r.Y+48, 0, leftSpan)
 
 			rightSpan := myui.Span{Text: "+15°", Size: 10.5, Color: ColorTextMuted, Font: "monospace"}
 			rw, _ := p.MeasureText(0, rightSpan)
-			p.RichText(cx+68-rw/2, r.Y+45, 0, rightSpan)
+			p.RichText(cx+72-rw/2, r.Y+48, 0, rightSpan)
 		})
 	})
 }
