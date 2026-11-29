@@ -1,0 +1,21 @@
+# Build outputs
+/build/
+/dist/
+/tmp/
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# Logs & temporary captures
+*.log
+*.prof

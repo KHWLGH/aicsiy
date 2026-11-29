@@ -1,0 +1,46 @@
+{
+  "name": "aicsiy",
+  "slug": "aicsiy",
+  "identifier": "app.aicsiy.viewer",
+  "version": "0.1.0",
+  "copyright": "© 2026 aicsiy",
+  "license": "MIT",
+  "main": "./cmd/aicsiy",
+  "out": "build",
+  "icon": "resources/icon.png",
+  "windows": {
+    "displayName": "aicsiy"
+  },
+  "linux": {
+    "comment": "All I Can See Is You — Zero-occlusion Liquid Glass GPU image viewer",
+    "categories": ["Graphics", "Photography", "Viewer"],
+    "webview": false,
+    "command": "aicsiy"
+  },
+  "fileAssociations": [
+    {
+      "ext": ["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif", "apng", "svg"],
+      "name": "Standard Image",
+      "mimeType": "image/png",
+      "role": "Viewer"
+    },
+    {
+      "ext": ["avif", "heic", "heif", "jxl"],
+      "name": "Next-Gen Image",
+      "mimeType": "image/avif",
+      "role": "Viewer"
+    },
+    {
+      "ext": ["exr", "dds", "tga", "ico", "qoi", "kra", "jxr", "wdp", "hdp"],
+      "name": "Professional Graphics Asset",
+      "mimeType": "image/x-exr",
+      "role": "Viewer"
+    },
+    {
+      "ext": ["cr2", "cr3", "nef", "arw", "dng", "raf", "orf", "rw2", "pef"],
+      "name": "Camera RAW Preview",
+      "mimeType": "image/x-dcraw",
+      "role": "Viewer"
+    }
+  ]
+}
