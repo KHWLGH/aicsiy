@@ -226,10 +226,10 @@ func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch) {
 
 func infoRow(c *myui.Context, key, left, badge, tip string, onClick func()) {
 	row := myui.Row(c.Key(key)).
-		FillWidth().Height(36).Padding(0, 10).Gap(8).
-		AlignItems(myui.Center).Radius(8).
-		Background(myui.RGBA(255, 255, 255, 0.04)).
-		Border(1, ColorHairline).
+		FillWidth().Height(36).Padding(0, 12).Gap(8).
+		AlignItems(myui.Center).Radius(10).
+		Background(ColorCardBg).
+		Border(1, ColorCardBorder).
 		Cursor(myui.CursorPointer).
 		Tooltip(tip)
 	if row.Hovered() {

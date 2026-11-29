@@ -32,12 +32,16 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 		PassThrough()
 
 	wrapper.Children(func() {
+		mat := PillGlass(false)
+		if st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets) {
+			mat = ClearStageGlass(false)
+		}
 		pill := myui.Row(c.Key("bottom-nav-pill")).
-			Height(40).Padding(4, 8).Gap(4).
+			Height(42).Padding(4, 10).Gap(4).
 			AlignItems(myui.Center).
-			Radius(20).
-			Material(PillGlass(false)).
-			Border(1, ColorPillBorder)
+			Radius(21).
+			Material(mat).
+			Shadow(0, 10, 28, 0, ColorPillShadow)
 
 		pill.Children(func() {
 			// Previous image (<)

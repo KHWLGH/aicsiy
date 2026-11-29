@@ -176,13 +176,31 @@ func (a *AppUI) View(c *myui.Context) {
 	winW, winH := c.Size()
 
 	// Animate collapsible right drawer width smoothly (200ms ease-out).
-	root := myui.Box(c.Key("aicsiy-root")).Fill().Background(ColorDarkroomBg)
+	root := myui.Box(c.Key("aicsiy-root")).Fill().Background(stageBgColor(st.BgStyle))
 	targetDrawerW := float32(0)
 	if st.SidebarOpen && !st.PureCanvas {
 		targetDrawerW = DrawerExpandedWidth
 	}
 	drawerW := root.Animate("drawer-width", targetDrawerW, 200*time.Millisecond)
 	stageW := max(winW-drawerW, 240)
+
+	// Fetch active palette early so the ambient chromatic darkroom aura illuminates
+	// BOTH the stage periphery and the right Liquid Glass drawer seamlessly.
+	var ambientSwatches []cache.Swatch
+	if curPath := st.Playlist.Current(); curPath != "" {
+		_, asset, _ := st.CurrentAsset()
+		if asset != nil && asset.Thumb != nil {
+			ambientSwatches = a.metaStore.Get(curPath, asset.Thumb).Swatches
+		} else {
+			ambientSwatches = a.metaStore.Get(curPath, nil).Swatches
+		}
+	}
+
+	if st.BgStyle == app.BgAmbientDarkroom {
+		root.Draw(func(p *myui.Painter, r myui.Rect) {
+			paintAmbientDarkroomAura(p, r, ambientSwatches)
+		})
+	}
 
 	var (
 		imgW, imgH float32
@@ -191,22 +209,26 @@ func (a *AppUI) View(c *myui.Context) {
 	)
 
 	root.Children(func() {
-		// Main horizontal split: Left Safe Stage + Right Collapsible Glass Drawer
+		// Main horizontal split: Left Safe Stage + Right Collapsible Liquid Glass Drawer
 		myui.Row(c.Key("main-split")).Fill().AlignItems(myui.Stretch).Children(func() {
 			imgW, imgH, insets, topHovered = a.buildStage(c, stageW, winH)
 
 			if drawerW > 1 {
-				drawer := myui.Column(c.Key("right-drawer")).
+				// Genuine translucent Liquid Glass right drawer (refracts ambient backdrop seamlessly)
+				drawer := myui.Row(c.Key("right-drawer")).
 					Width(drawerW).FillHeight().Shrink(0).Clip().
-					Background(ColorDrawerBg).
-					Border(1, ColorDrawerBorder)
-				// Top 44 DIP strip inside the drawer aligns with the fixed top-right window controls & drags window.
+					Material(DrawerGlass())
 				drawer.Children(func() {
-					drag := myui.Box(c.Key("drawer-top-drag")).Height(44).FillWidth().Shrink(0).DragWindow()
-					if drag.Hovered() {
-						topHovered = true
-					}
-					a.buildDrawer(c, drawerW)
+					// Delicate 1px vertical specular frosted edge separator
+					myui.Box(c).Width(1).FillHeight().Shrink(0).Background(ColorDrawerSep)
+					myui.Column(c).Grow(1).FillHeight().Children(func() {
+						// Top 48 DIP strip inside drawer houses fixed top-right window controls & drags window
+						drag := myui.Box(c.Key("drawer-top-drag")).Height(48).FillWidth().Shrink(0).DragWindow()
+						if drag.Hovered() {
+							topHovered = true
+						}
+						a.buildDrawer(c, drawerW)
+					})
 				})
 			}
 		})
@@ -214,7 +236,7 @@ func (a *AppUI) View(c *myui.Context) {
 		// Fixed window top-right explicit fade-in controls: [ - | □ | × ]
 		a.chrome.buildWindowControls(c, st, topHovered)
 
-		// Command Palette overlay (Ctrl+K, implemented in Step 8)
+		// Command Palette overlay (Ctrl+K)
 		if st.PaletteOpen && a.buildPaletteHook != nil {
 			a.buildPaletteHook(c)
 		}

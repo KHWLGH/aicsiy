@@ -46,8 +46,10 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 	}
 
 	stage := myui.Box(c.Key("stage-root")).
-		Grow(1).FillHeight().Clip().
-		Background(stageBgColor(st.BgStyle))
+		Grow(1).FillHeight().Clip()
+	if st.BgStyle != app.BgAmbientDarkroom {
+		stage.Background(stageBgColor(st.BgStyle))
+	}
 
 	// Drag-and-drop image files directly onto the stage.
 	if files := stage.DroppedFiles(); len(files) > 0 {
@@ -222,14 +224,22 @@ func (a *AppUI) buildCanvasSurface(
 				H: dispRect.H,
 			}
 
+			// Soft gallery darkroom elevation shadow & hairline highlight behind Fit-mode photo
+			if !roaming && !st.PureCanvas {
+				p.Shadow(dst, 2, 0, 14, 36, 0, ColorPhotoShadow)
+			}
+
 			// Optional dark transparency checkerboard strictly behind the image bounds
 			if st.BgStyle == app.BgChecker {
 				drawCheckerboard(p, dst, 12)
 			}
 
-			// If custom GPU editor renderer is registered (Step 6+), delegate static bitmap drawing there
+			// If custom GPU editor renderer is registered, delegate static bitmap drawing there
 			if a.drawImageHook != nil && asset.Bitmap != nil {
 				a.drawImageHook(p, r, dst, asset)
+				if !roaming && !st.PureCanvas {
+					p.Stroke(dst, myui.RGBA(255, 255, 255, 0.08), 0, 1)
+				}
 				return
 			}
 

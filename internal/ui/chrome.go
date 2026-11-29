@@ -41,7 +41,7 @@ func (cs *ChromeState) buildWindowControls(c *myui.Context, st *app.State, topBa
 		AlignItems(myui.Center).
 		Radius(17).
 		Material(PillGlass(false)).
-		Border(1, ColorPillBorder)
+		Shadow(0, 6, 20, 0, ColorPillShadow)
 
 	isHotNow := topBarHovered || hotzoneHovered || pill.Hovered()
 	if isHotNow {

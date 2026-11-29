@@ -7,11 +7,69 @@ import (
 	"aicsiy/internal/editor"
 
 	myui "github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
 )
 
 const (
-	dialWidth  = float32(288)
-	dialHeight = float32(74)
+	dialWidth  = float32(296)
+	dialHeight = float32(78)
+)
+
+// dialGlassShader renders the semicircular straighten dome with real GPU backdrop blur,
+// curved lens rim refraction (n=1.5 bezel curve), luminous top specular glass highlight,
+// and subtle active cyan glow.
+var dialGlassShader = shader.MustCompile(`package main
+
+var Active float
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	rs := rectSize()
+	cx := rs.x * 0.5
+	cy := rs.y + 62.0
+	outerR := 136.0
+
+	d := pos - vec2(cx, cy)
+	dist := length(d)
+
+	// Smooth anti-aliased semicircular dome mask (discard outside dome)
+	edgeDist := outerR - dist
+	if edgeDist < -1.5 || pos.y > rs.y {
+		discard()
+	}
+	cov := smoothstep(-1.0, 1.0, edgeDist)
+	// Soft bottom feathering inside bottom 3px
+	botCov := smoothstep(0.0, 2.0, rs.y-pos.y)
+	cov = cov * botCov
+
+	// Lens bezel refraction near the curved outer arc rim (last 24 DIPs)
+	bezel := clamp(1.0-edgeDist/24.0, 0.0, 1.0)
+	dir := d / max(dist, 0.001)
+	refractPos := pos - dir*(bezel*bezel*14.0)
+	bg := backdropSample(refractPos)
+
+	// Dark-mode Apple Liquid Glass luminance compression + chroma vibrancy
+	luma := dot(bg.rgb, vec3(0.2126, 0.7152, 0.0722))
+	vib := mix(vec3(luma), bg.rgb, 1.65)
+	glassRGB := mix(vec3(0.11, 0.125, 0.16), clamp(vib*0.58+vec3(0.09, 0.105, 0.13), vec3(0.0), vec3(1.0)), 0.72)
+
+	// Top directional specular rim light (brightest at 12 o'clock apex of the dome)
+	upFactor := clamp(-dir.y, 0.0, 1.0)
+	rimLine := smoothstep(2.4, 0.0, abs(edgeDist-0.9)) * (0.28 + 0.55*upFactor*upFactor)
+	innerSheen := smoothstep(18.0, 0.0, edgeDist) * 0.10 * upFactor
+
+	glassRGB = glassRGB + vec3(0.82, 0.91, 1.0)*(rimLine+innerSheen)
+
+	// Subtle luminous ice-cyan glow near the top center index needle when straightening
+	centerProx := exp(-abs(pos.x-cx)/44.0) * exp(-max(edgeDist, 0.0)/28.0)
+	glassRGB = glassRGB + vec3(0.14, 0.54, 0.80)*(centerProx*(0.16+0.26*Active))
+
+	glassRGB = clamp(glassRGB, vec3(0.0), vec3(1.0))
+	return vec4(glassRGB*cov, cov)
+}
+`)
+
+var (
+	uDialActive = dialGlassShader.Uniform("Active")
 )
 
 // DialState tracks pointer scrubbing interaction on the semicircular straighten dial.
@@ -19,12 +77,16 @@ type DialState struct {
 	dragging   bool
 	startX     float32
 	startAngle float64
+	vals       *shader.Values
 }
 
-// buildStraightenDial renders the signature semicircular magnetic straighten dial (-15° ~ +15°)
-// matching Blueprint Fig. 2, with ±0.3° magnetic snap-to-zero and double-click reset.
+// buildStraightenDial renders the signature Liquid Glass semicircular magnetic straighten dial
+// (-15° ~ +15°) matching Blueprint Fig. 2, with ±0.3° magnetic snap-to-zero and double-click reset.
 func (a *AppUI) buildStraightenDial(c *myui.Context) {
 	angle := a.Recipe.StraightenDeg
+	if a.dial.vals == nil {
+		a.dial.vals = dialGlassShader.NewValues()
+	}
 
 	dial := myui.Box(c.Key("straighten-dial")).
 		Size(dialWidth, dialHeight).
@@ -86,36 +148,30 @@ func (a *AppUI) buildStraightenDial(c *myui.Context) {
 	dial.Draw(func(p *myui.Painter, r myui.Rect) {
 		cx := r.X + r.W/2
 		cy := r.Y + r.H + 62
-		outerR := float32(134)
+		outerR := float32(136)
 
-		// Build frosted semicircular dome polygon
 		dome := buildArcDomePath(cx, cy, outerR, r.Y+r.H, -62, 62)
 
-		// Subtle radial smoked glass fill
-		p.FillPath(dome, myui.RGBA(24, 26, 33, 0.78))
-		// Inner luminous highlight rim along the top arc
-		rim := buildArcStrokePath(cx, cy, outerR-0.5, -60, 60)
-		p.StrokePath(rim, 1.2, myui.RGBA(255, 255, 255, 0.22))
-
-		// Subtle ice-cyan glow halo under top center indicator when active or snapped
-		if math.Abs(angle) > 0.05 || a.dial.dragging {
-			p.FillRadialGradient(
-				myui.Rect{X: cx - 56, Y: r.Y, W: 112, H: 46},
-				myui.RadialGradient{
-					Stops: []myui.GradientStop{
-						{Color: myui.RGBA(56, 189, 248, 0.24), At: 0},
-						{Color: myui.Transparent, At: 1},
-					},
-					Oklab: true,
-				},
-				20,
-			)
+		// 1. Real GPU Liquid Glass dome with backdrop blur & curved lens refraction
+		if p.Accelerated() {
+			var active float32
+			if math.Abs(angle) > 0.05 || a.dial.dragging {
+				active = 1.0
+			}
+			a.dial.vals.Float(uDialActive, active)
+			dialGlassShader.Draw(p, r, shader.Options{
+				BackdropBlur: 14,
+				Values:       a.dial.vals,
+			})
+		} else {
+			p.FillPath(dome, myui.RGBA(28, 32, 42, 0.82))
+			rim := buildArcStrokePath(cx, cy, outerR-0.5, -60, 60)
+			p.StrokePath(rim, 1.3, myui.RGBA(255, 255, 255, 0.28))
 		}
 
-		// Clip mechanical tick marks strictly inside the dome
+		// 2. Clip precision curved mechanical ticks & degree labels inside the dome
 		p.ClipPath(dome, func() {
-			// Draw curved tick marks from -15° to +15° (rotating with -angle so scale slides under needle)
-			const degToArc = 2.75 // visual angular spacing per 1° of straighten
+			const degToArc = 2.75
 			for tick := -15; tick <= 15; tick++ {
 				visDeg := (float64(tick) - angle) * degToArc
 				if math.Abs(visDeg) > 56 {
@@ -128,16 +184,16 @@ func (a *AppUI) buildStraightenDial(c *myui.Context) {
 				rOuter := outerR - 8
 				tickLen := float32(8)
 				tickW := float32(1.0)
-				tickColor := myui.RGBA(255, 255, 255, 0.28)
+				tickColor := myui.RGBA(255, 255, 255, 0.32)
 
 				if tick == 0 {
 					tickLen = 15
-					tickW = 1.6
+					tickW = 1.7
 					tickColor = ColorAccentCyan
 				} else if tick%5 == 0 {
 					tickLen = 13
-					tickW = 1.3
-					tickColor = myui.RGBA(255, 255, 255, 0.58)
+					tickW = 1.35
+					tickColor = myui.RGBA(255, 255, 255, 0.65)
 				}
 
 				rInner := rOuter - tickLen
@@ -147,8 +203,8 @@ func (a *AppUI) buildStraightenDial(c *myui.Context) {
 				p.StrokePath(tickPath, tickW, tickColor)
 			}
 
-			// Fixed top-center glowing index needle
-			needleTop := cy - outerR + 1
+			// Fixed top-center glowing index needle + micro anchor dot
+			needleTop := cy - outerR + 2
 			needle := (&myui.Path{}).MoveTo(cx, needleTop).LineTo(cx, needleTop+19).Cap(myui.RoundCap)
 			p.StrokePath(needle, 2.2, ColorAccentCyan)
 
@@ -161,17 +217,17 @@ func (a *AppUI) buildStraightenDial(c *myui.Context) {
 			if math.Abs(angle) > 0.05 {
 				curColor = ColorAccentCyan
 			}
-			curSpan := myui.Span{Text: curText, Size: 12.5, Weight: 600, Color: curColor, Font: "monospace"}
+			curSpan := myui.Span{Text: curText, Size: 13, Weight: 600, Color: curColor, Font: "monospace"}
 			cw, _ := p.MeasureText(0, curSpan)
-			p.RichText(cx-cw/2, r.Y+37, 0, curSpan)
+			p.RichText(cx-cw/2, r.Y+38, 0, curSpan)
 
-			leftSpan := myui.Span{Text: "-15°", Size: 10.5, Color: ColorTextMuted, Font: "monospace"}
+			leftSpan := myui.Span{Text: "-15°", Size: 10.5, Color: ColorTextSecondary, Font: "monospace"}
 			lw, _ := p.MeasureText(0, leftSpan)
-			p.RichText(cx-72-lw/2, r.Y+48, 0, leftSpan)
+			p.RichText(cx-74-lw/2, r.Y+50, 0, leftSpan)
 
-			rightSpan := myui.Span{Text: "+15°", Size: 10.5, Color: ColorTextMuted, Font: "monospace"}
+			rightSpan := myui.Span{Text: "+15°", Size: 10.5, Color: ColorTextSecondary, Font: "monospace"}
 			rw, _ := p.MeasureText(0, rightSpan)
-			p.RichText(cx+72-rw/2, r.Y+48, 0, rightSpan)
+			p.RichText(cx+74-rw/2, r.Y+50, 0, rightSpan)
 		})
 	})
 }

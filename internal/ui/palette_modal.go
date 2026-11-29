@@ -41,9 +41,9 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 		backdrop.Children(func() {
 			panel := myui.Column(c.Key("cmd-palette-panel")).
 				Width(520).MaxHeight(420).
-				Radius(16).Clip().
+				Radius(18).Clip().
 				Material(ModalGlass()).
-				Border(1, ColorPillBorderHi).
+				Shadow(0, 20, 48, 0, ColorModalShadow).
 				Role(myui.RoleDialog).
 				Label("Command Palette").
 				ObserveInput(func(ev myui.InputEvent) {

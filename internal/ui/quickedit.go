@@ -82,16 +82,20 @@ func quickToolCircle(c *myui.Context, key string, ico *myui.SVG, caption string,
 	hovered := col.Hovered()
 
 	col.Children(func() {
-		circle := myui.Box(c).
-			Size(40, 40).Radius(20).Center().
-			Material(PillGlass(true)).
-			Border(1, ColorPillBorder)
+		mat := PillGlass(true)
 		fg := ColorTextPrimary
 		if active {
-			circle.Border(1.5, ColorAccentCyan).Background(ColorAccentSoft)
+			mat = AccentGlass()
 			fg = ColorAccentCyan
+		}
+		circle := myui.Box(c).
+			Size(42, 42).Radius(21).Center().
+			Material(mat).
+			Shadow(0, 8, 22, 0, ColorPillShadow)
+		if active {
+			circle.Border(1.2, myui.RGBA(56, 189, 248, 0.65))
 		} else if hovered {
-			circle.Border(1, ColorPillBorderHi).Background(ColorPillHover)
+			circle.Background(ColorPillHover)
 		}
 		circle.Children(func() {
 			myui.Icon(c, ico).Size(17, 17).TextColor(fg)
