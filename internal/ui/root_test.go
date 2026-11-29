@@ -1,0 +1,156 @@
+package ui
+
+import (
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"aicsiy/internal/app"
+	"aicsiy/internal/cache"
+
+	myui "github.com/egoist/mygo/ui"
+)
+
+type fakeHost struct {
+	minimized int
+	maxToggle int
+	maximized bool
+	closed    int
+	pinned    bool
+	title     string
+}
+
+func (f *fakeHost) Minimize()                                { f.minimized++ }
+func (f *fakeHost) ToggleMaximize()                          { f.maxToggle++; f.maximized = !f.maximized }
+func (f *fakeHost) IsMaximized() bool                        { return f.maximized }
+func (f *fakeHost) Close()                                   { f.closed++ }
+func (f *fakeHost) SetAlwaysOnTop(v bool)                    { f.pinned = v }
+func (f *fakeHost) SetTitle(title string)                    { f.title = title }
+func (f *fakeHost) Update(fn func())                         { fn() }
+func (f *fakeHost) OpenFileDialog(onPicked func([]string))   {}
+
+func writeTestPNG(t *testing.T, path string, w, h int, c color.RGBA) {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetRGBA(x, y, c)
+		}
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, img); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitReady(t *testing.T, st *app.State) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		s, asset, err := st.CurrentAsset()
+		if err != nil {
+			t.Fatalf("unexpected decode error: %v", err)
+		}
+		if s == cache.StateReady && asset != nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for current asset to decode")
+}
+
+func TestAppUIInspectFlowAndWindowControls(t *testing.T) {
+	dir := t.TempDir()
+	img1 := filepath.Join(dir, "01_moon.png")
+	img2 := filepath.Join(dir, "02_stars.png")
+	writeTestPNG(t, img1, 800, 500, color.RGBA{R: 20, G: 40, B: 90, A: 255})
+	writeTestPNG(t, img2, 600, 600, color.RGBA{R: 56, G: 189, B: 248, A: 255})
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	uiApp := NewAppUI(st)
+
+	if err := st.OpenPath(img1); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.Frame()
+
+	// Verify brand and action capsules render
+	if !tt.HasText("aicsiy") || !tt.HasText("Fit") || !tt.HasText("1:1") || !tt.HasText("Rotate") || !tt.HasText("Pin") || !tt.HasText("Edit") {
+		t.Fatalf("Missing top bar capsule texts; got texts: %v", tt.Texts())
+	}
+
+	// Test explicit window control buttons (hover top-right to trigger fade-in)
+	tt.Move(1260, 24)
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+
+	if err := tt.Click("Minimize"); err != nil {
+		t.Fatalf("Click Minimize failed: %v", err)
+	}
+	if host.minimized != 1 {
+		t.Fatalf("expected minimized=1, got %d", host.minimized)
+	}
+
+	if err := tt.Click("Maximize"); err != nil {
+		t.Fatalf("Click Maximize failed: %v", err)
+	}
+	if !host.maximized {
+		t.Fatalf("expected maximized=true")
+	}
+
+	// Test Pin shortcut (P)
+	tt.Key(0, myui.KeyP)
+	if !st.Pinned || !host.pinned {
+		t.Fatalf("expected P shortcut to toggle Pin on")
+	}
+
+	// Test Tab Pure Canvas mode
+	tt.Key(0, myui.KeyTab)
+	if !st.PureCanvas {
+		t.Fatalf("expected Tab to activate PureCanvas")
+	}
+	if tt.HasText("Fit") {
+		t.Fatalf("Fit capsule must be hidden in PureCanvas mode")
+	}
+	tt.Key(0, myui.KeyTab)
+	if st.PureCanvas {
+		t.Fatalf("expected second Tab to restore Inspect mode")
+	}
+
+	// Test Next image navigation via Right arrow
+	tt.Key(0, myui.KeyRight)
+	waitReady(t, st)
+	if filepath.Base(st.Playlist.Current()) != "02_stars.png" {
+		t.Fatalf("expected 02_stars.png after KeyRight, got %s", st.Playlist.Current())
+	}
+
+	// Test wheel zoom activates Decision 1A Roaming mode
+	tt.Frame()
+	for i := 0; i < 6; i++ {
+		tt.Wheel(640, 400, 0, -1)
+	}
+	if st.Viewport.FitMode {
+		t.Fatalf("expected wheel zoom to exit FitMode")
+	}
+	if !st.Viewport.IsRoaming(1280, 800, 600, 600, st.ActiveInsets()) {
+		t.Fatalf("expected 6 wheel-up notches to enter Roaming mode")
+	}
+
+	// Verify rendered frame is non-empty RGBA
+	rgba := tt.Image()
+	if rgba == nil || rgba.Bounds().Dx() != 1280 || rgba.Bounds().Dy() != 800 {
+		t.Fatalf("unexpected rendered frame bounds: %v", rgba.Bounds())
+	}
+}

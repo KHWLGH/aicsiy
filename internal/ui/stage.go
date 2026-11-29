@@ -1,0 +1,374 @@
+package ui
+
+import (
+	"fmt"
+	"math"
+
+	"aicsiy/internal/app"
+	"aicsiy/internal/cache"
+	"aicsiy/internal/decoder"
+
+	myui "github.com/egoist/mygo/ui"
+)
+
+// StageState stores ephemeral pointer gesture state for panning & double-click detection.
+type StageState struct {
+	panning     bool
+	lastX       float32
+	lastY       float32
+	displayedID string
+	drawnFrames int
+}
+
+// buildStage renders the darkroom stage, active image (respecting Safe Stage Inset in Fit mode
+// and full-bleed refraction roaming in Zoom > Fit mode per Decision 1A), welcome drop zone,
+// and custom hooks for GPU shader / crop / annotations.
+func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH float32, insets app.SafeInsets, topHovered bool) {
+	st := a.State
+	insets = st.ActiveInsets()
+	st.StageW = stageW
+	st.StageH = stageH
+
+	entryState, asset, loadErr := st.CurrentAsset()
+	if asset != nil {
+		imgW = float32(asset.Width)
+		imgH = float32(asset.Height)
+	}
+
+	// Track whether we already showed this asset for one frame so ReleasePixels() runs safely post-upload.
+	curPath := st.Playlist.Current()
+	if curPath != a.stage.displayedID {
+		a.stage.displayedID = curPath
+		a.stage.drawnFrames = 0
+	}
+
+	stage := myui.Box(c.Key("stage-root")).
+		Grow(1).FillHeight().Clip().
+		Background(stageBgColor(st.BgStyle))
+
+	// Drag-and-drop image files directly onto the stage.
+	if files := stage.DroppedFiles(); len(files) > 0 {
+		st.OpenPaths(files)
+	}
+	if stage.FileDragOver() {
+		stage.Border(2, ColorAccentCyan)
+	}
+
+	stage.Children(func() {
+		// 1. Canvas surface (image presentation + wheel/pinch/pan interaction)
+		a.buildCanvasSurface(c, stageW, stageH, imgW, imgH, insets, entryState, asset, loadErr)
+
+		// 2. Top floating chrome (brand pill + action pill + drag strip)
+		topHovered = a.buildTopBar(c, stageW, imgW, imgH, insets)
+
+		// 3. Bottom floating dock (Inspect pill or Quick Edit dial dock)
+		a.buildBottomDock(c, stageW, stageH, imgW, imgH, insets)
+	})
+
+	// After at least 1 painted frame of a static bitmap, release CPU pixel buffers cleanly on main thread.
+	if asset != nil && asset.Bitmap != nil {
+		if a.stage.drawnFrames >= 1 {
+			asset.MarkDisplayed()
+		}
+		a.stage.drawnFrames++
+	}
+
+	return imgW, imgH, insets, topHovered
+}
+
+func stageBgColor(bg app.BgStyle) myui.Color {
+	switch bg {
+	case app.BgPureBlack:
+		return ColorPureBlackBg
+	default:
+		return ColorDarkroomBg
+	}
+}
+
+func (a *AppUI) buildCanvasSurface(
+	c *myui.Context,
+	stageW, stageH, imgW, imgH float32,
+	insets app.SafeInsets,
+	entryState cache.EntryState,
+	asset *decoder.Asset,
+	loadErr error,
+) {
+	st := a.State
+	if !st.HasImage() {
+		a.buildEmptyState(c)
+		return
+	}
+
+	if entryState == cache.StateLoading || entryState == cache.StateEmpty {
+		myui.Column(c.Key("stage-loading")).Fill().Center().Gap(10).DragWindow().Children(func() {
+			myui.Spinner(c)
+			myui.Text(c, "Decoding image...").FontSize(12.5).TextColor(ColorTextSecondary)
+		})
+		return
+	}
+
+	if entryState == cache.StateError || asset == nil {
+		msg := "Failed to open image"
+		if loadErr != nil {
+			msg = loadErr.Error()
+		}
+		myui.Column(c.Key("stage-error")).Fill().Center().Gap(10).DragWindow().Children(func() {
+			myui.Text(c, "Unable to decode image").FontSize(15).Bold().TextColor(ColorTextPrimary)
+			myui.Text(c, msg).FontSize(12).TextColor(ColorTextMuted)
+			openBtn := myui.Box(c.Key("err-open-btn")).
+				Margin(8, 0, 0, 0).Height(34).Padding(0, 16).Radius(17).Center().
+				Material(PillGlass(true)).Border(1, ColorPillBorder).
+				Cursor(myui.CursorPointer)
+			openBtn.Children(func() {
+				myui.Text(c, "Choose Another File").FontSize(12.5).TextColor(ColorTextPrimary)
+			})
+			if openBtn.Clicked() {
+				a.openFilePicker()
+			}
+		})
+		return
+	}
+
+	roaming := st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets)
+	dispRect := st.Viewport.DisplayRect(stageW, stageH, imgW, imgH, insets)
+
+	// Interactive full-stage viewport canvas
+	canvas := myui.Box(c.Key("stage-canvas")).Absolute().Fill()
+	if !st.Viewport.FitMode && st.Mode == app.ModeInspect {
+		if a.stage.panning {
+			canvas.Cursor(myui.CursorGrabbing)
+		} else {
+			canvas.Cursor(myui.CursorGrab)
+		}
+	}
+
+	// Wheel, trackpad pinch, trackpad scroll, and drag panning
+	canvas.HandleInput(func(ev myui.InputEvent) bool {
+		if imgW <= 0 || imgH <= 0 {
+			return false
+		}
+		switch ev.Kind {
+		case myui.InputZoom:
+			if ev.Scale > 0 {
+				st.Viewport.ZoomAt(ev.X, ev.Y, stageW, stageH, imgW, imgH, ev.Scale, insets)
+			}
+			return true
+		case myui.InputScroll:
+			if !ev.Precise || ev.Mods&myui.Cmd != 0 || ev.Mods&myui.Ctrl != 0 {
+				// Mouse wheel notch or Ctrl+scroll -> Figma cursor-anchored zoom
+				var factor float32 = 1.0
+				if ev.DY < 0 {
+					factor = 1.18
+				} else if ev.DY > 0 {
+					factor = 1.0 / 1.18
+				}
+				if factor != 1.0 {
+					st.Viewport.ZoomAt(ev.X, ev.Y, stageW, stageH, imgW, imgH, factor, insets)
+				}
+				return true
+			}
+			// Precise touchpad scroll pans when zoomed in
+			if !st.Viewport.FitMode {
+				st.Viewport.Pan(-ev.DX, -ev.DY, stageW, stageH, imgW, imgH, insets)
+				return true
+			}
+			return false
+		case myui.InputPointerDown:
+			// Primary drag pans when zoomed in (in Inspect mode); middle button pans anytime
+			if (ev.Button == 0 && !st.Viewport.FitMode && st.Mode == app.ModeInspect) || ev.Button == 2 {
+				a.stage.panning = true
+				a.stage.lastX = ev.X
+				a.stage.lastY = ev.Y
+				return true
+			}
+		case myui.InputPointerMove:
+			if a.stage.panning {
+				dx := ev.X - a.stage.lastX
+				dy := ev.Y - a.stage.lastY
+				a.stage.lastX = ev.X
+				a.stage.lastY = ev.Y
+				st.Viewport.Pan(dx, dy, stageW, stageH, imgW, imgH, insets)
+				return true
+			}
+		case myui.InputPointerUp:
+			if a.stage.panning {
+				a.stage.panning = false
+				return true
+			}
+		}
+		return false
+	})
+
+	// Double-click toggles Fit <-> 1:1 anchored at cursor (in Inspect mode)
+	if st.Mode == app.ModeInspect && canvas.DoubleClicked() {
+		px, py, ok := canvas.PointerPosition()
+		if !ok {
+			px, py = stageW/2, stageH/2
+		}
+		st.Viewport.ToggleFitOrActual(px, py, stageW, stageH, imgW, imgH, insets)
+	}
+
+	// Draw static bitmap or SVG (and checkerboard backdrop if enabled)
+	canvas.Draw(func(p *myui.Painter, r myui.Rect) {
+		drawContent := func() {
+			dst := myui.Rect{
+				X: r.X + dispRect.X,
+				Y: r.Y + dispRect.Y,
+				W: dispRect.W,
+				H: dispRect.H,
+			}
+
+			// Optional dark transparency checkerboard strictly behind the image bounds
+			if st.BgStyle == app.BgChecker {
+				drawCheckerboard(p, dst, 12)
+			}
+
+			// If custom GPU editor renderer is registered (Step 6+), delegate static bitmap drawing there
+			if a.drawImageHook != nil && asset.Bitmap != nil {
+				a.drawImageHook(p, r, dst, asset)
+				return
+			}
+
+			// Default direct GPU presentation with rotation transform
+			cx := dst.X + dst.W/2
+			cy := dst.Y + dst.H/2
+			unrotW, unrotH := dst.W, dst.H
+			if st.Viewport.Rotation90 == 90 || st.Viewport.Rotation90 == 270 {
+				unrotW, unrotH = dst.H, dst.W
+			}
+			unrotRect := myui.Rect{
+				X: cx - unrotW/2,
+				Y: cy - unrotH/2,
+				W: unrotW,
+				H: unrotH,
+			}
+
+			paintAsset := func() {
+				if asset.Bitmap != nil {
+					p.Image(asset.Bitmap, unrotRect, myui.FillBox)
+				} else if asset.SVG != nil {
+					p.Image(asset.SVG, unrotRect, myui.FillBox)
+				}
+			}
+
+			if st.Viewport.Rotation90 != 0 {
+				p.Transform(myui.Rotation(float32(st.Viewport.Rotation90)), cx, cy, paintAsset)
+			} else {
+				paintAsset()
+			}
+		}
+
+		// Decision 1A: Fit mode strictly clips to SafeRect (0% occlusion);
+		// Zoom > Fit (roaming) unclips full stage so the image glides beneath Liquid Glass pills!
+		if !roaming && !st.PureCanvas {
+			safe := app.SafeRect(r.W, r.H, insets)
+			clipRect := myui.Rect{X: r.X + safe.X, Y: r.Y + safe.Y, W: safe.W, H: safe.H}
+			p.Clip(clipRect, 0, drawContent)
+		} else {
+			drawContent()
+		}
+	})
+
+	// If animated asset (GIF / APNG / animated JXL), mount ui.Video element on main thread.
+	if asset.AnimDecoder != nil {
+		if player := asset.EnsurePlayer(); player != nil {
+			canvas.Children(func() {
+				vid := myui.Video(c.Key("stage-anim-video"), player).
+					Absolute().
+					Left(dispRect.X).Top(dispRect.Y).
+					Size(dispRect.W, dispRect.H).
+					Fit(myui.FillBox).
+					PassThrough()
+				if st.Viewport.Rotation90 != 0 {
+					vid.Rotate(float32(st.Viewport.Rotation90))
+				}
+			})
+		}
+	}
+
+	// Optional interactive overlay hook (crop handles, split compare slider, vector annotations in Steps 6-8)
+	if a.buildStageOverlay != nil {
+		a.buildStageOverlay(c, stageW, stageH, dispRect, asset)
+	}
+}
+
+func (a *AppUI) buildEmptyState(c *myui.Context) {
+	myui.Column(c.Key("empty-darkroom")).Fill().Center().Gap(14).DragWindow().Children(func() {
+		myui.Image(c, IconBrandMark).Size(72, 72)
+
+		myui.Column(c).AlignItems(myui.Center).Gap(4).Children(func() {
+			myui.Text(c, "aicsiy — All I Can See Is You").FontSize(18).Bold().TextColor(ColorTextPrimary)
+			myui.Text(c, "/ˈaɪ.siː/  ·  Zero-Occlusion Liquid Glass Darkroom Viewer").FontSize(12.5).TextColor(ColorTextSecondary)
+		})
+
+		openBtn := myui.Row(c.Key("welcome-open-btn")).
+			Margin(8, 0, 0, 0).Height(38).Padding(0, 20).Gap(8).
+			AlignItems(myui.Center).Radius(19).
+			Material(PillGlass(true)).
+			Border(1, ColorPillBorderHi).
+			Cursor(myui.CursorPointer)
+		openBtn.Children(func() {
+			myui.Icon(c, IconFolder).Size(15, 15).TextColor(ColorAccentCyan)
+			myui.Text(c, "Open Image or Drop Files Here").FontSize(13).FontWeight(500).TextColor(ColorTextPrimary)
+		})
+		if openBtn.Clicked() {
+			a.openFilePicker()
+		}
+
+		myui.Row(c).Margin(6, 0, 0, 0).Gap(16).AlignItems(myui.Center).Children(func() {
+			hintBadge(c, "Ctrl+O", "Open")
+			hintBadge(c, "Tab", "Pure Canvas")
+			hintBadge(c, "E", "Quick Edit")
+			hintBadge(c, "Ctrl+K", "Commands")
+		})
+	})
+}
+
+func hintBadge(c *myui.Context, key, desc string) {
+	myui.Row(c).Gap(6).AlignItems(myui.Center).Children(func() {
+		myui.Box(c).Padding(2, 7).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
+			myui.Text(c, key).FontSize(11).Font("monospace").TextColor(ColorTextPrimary).SingleLine()
+		})
+		myui.Text(c, desc).FontSize(11.5).TextColor(ColorTextMuted).SingleLine()
+	})
+}
+
+func drawCheckerboard(p *myui.Painter, dst myui.Rect, tile float32) {
+	p.Fill(dst, ColorCheckerDark, 0)
+	cols := int(math.Ceil(float64(dst.W / tile)))
+	rows := int(math.Ceil(float64(dst.H / tile)))
+	// Cap tile count on extreme zoom-outs for constant 120Hz cost
+	if cols > 120 || rows > 120 {
+		tile = max(dst.W/80, dst.H/80)
+		cols = int(math.Ceil(float64(dst.W / tile)))
+		rows = int(math.Ceil(float64(dst.H / tile)))
+	}
+	for r := 0; r < rows; r++ {
+		for col := 0; col < cols; col++ {
+			if (r+col)%2 != 0 {
+				continue
+			}
+			x := dst.X + float32(col)*tile
+			y := dst.Y + float32(r)*tile
+			w := min(tile, dst.X+dst.W-x)
+			h := min(tile, dst.Y+dst.H-y)
+			if w > 0 && h > 0 {
+				p.Fill(myui.Rect{X: x, Y: y, W: w, H: h}, ColorCheckerLight, 0)
+			}
+		}
+	}
+}
+
+// FormatFileSize formats byte counts cleanly (e.g. "3.8 MB", "420 KB").
+func FormatFileSize(n int64) string {
+	switch {
+	case n >= 1024*1024*1024:
+		return fmt.Sprintf("%.2f GB", float64(n)/(1024*1024*1024))
+	case n >= 1024*1024:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+	case n >= 1024:
+		return fmt.Sprintf("%.0f KB", float64(n)/1024)
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}

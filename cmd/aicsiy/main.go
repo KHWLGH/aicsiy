@@ -3,10 +3,125 @@ package main
 import (
 	"log"
 	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"aicsiy/internal/app"
+	appUI "aicsiy/internal/ui"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
+
+type mygoHost struct {
+	mu  sync.RWMutex
+	win *mygo.Window
+}
+
+func (h *mygoHost) setWindow(w *mygo.Window) {
+	h.mu.Lock()
+	h.win = w
+	h.mu.Unlock()
+}
+
+func (h *mygoHost) window() *mygo.Window {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.win
+}
+
+func (h *mygoHost) Minimize() {
+	if w := h.window(); w != nil {
+		w.Minimize()
+	}
+}
+
+func (h *mygoHost) ToggleMaximize() {
+	if w := h.window(); w != nil {
+		w.ToggleMaximize()
+	}
+}
+
+func (h *mygoHost) IsMaximized() bool {
+	if w := h.window(); w != nil {
+		return w.IsMaximized()
+	}
+	return false
+}
+
+func (h *mygoHost) Close() {
+	if w := h.window(); w != nil {
+		w.Close()
+	}
+}
+
+func (h *mygoHost) SetAlwaysOnTop(v bool) {
+	if w := h.window(); w != nil {
+		w.SetAlwaysOnTop(v)
+	}
+}
+
+func (h *mygoHost) SetTitle(title string) {
+	if w := h.window(); w != nil {
+		w.SetTitle(title)
+	}
+}
+
+func (h *mygoHost) Update(fn func()) {
+	if w := h.window(); w != nil {
+		w.Update(fn)
+	}
+}
+
+func (h *mygoHost) OpenFileDialog(onPicked func(paths []string)) {
+	w := h.window()
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:   w,
+			Title:    "Open Image — aicsiy",
+			Multiple: true,
+			Filters: []mygo.FileFilter{
+				{
+					Name: "All Supported Images",
+					Extensions: []string{
+						"png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif", "apng", "svg",
+						"avif", "heic", "heif", "jxl",
+						"exr", "dds", "tga", "ico", "qoi", "kra", "jxr",
+						"cr2", "cr3", "nef", "arw", "dng", "raf", "orf", "rw2", "pef",
+					},
+				},
+				{Name: "All Files", Extensions: []string{"*"}},
+			},
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		if w != nil {
+			w.Update(func() {
+				onPicked(paths)
+			})
+		} else {
+			onPicked(paths)
+		}
+	}()
+}
+
+func firstCLIImageArg(args []string, workingDir string) string {
+	for _, a := range args {
+		if a == "" || strings.HasPrefix(a, "-") {
+			continue
+		}
+		p := a
+		if !filepath.IsAbs(p) && workingDir != "" {
+			p = filepath.Join(workingDir, p)
+		}
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return ""
+}
 
 func main() {
 	mygo.App.SetName("aicsiy")
@@ -16,37 +131,89 @@ func main() {
 		return
 	}
 
-	var win *mygo.Window
+	host := &mygoHost{}
+	state := app.NewState(host)
+	rootUI := appUI.NewAppUI(state)
+
+	var pendingMu sync.Mutex
+	var pendingPath string
+
+	openIncoming := func(path string) {
+		if path == "" {
+			return
+		}
+		if w := host.window(); w != nil {
+			w.Update(func() {
+				_ = state.OpenPath(path)
+				w.Restore()
+				w.Focus()
+			})
+			return
+		}
+		pendingMu.Lock()
+		pendingPath = path
+		pendingMu.Unlock()
+	}
+
+	mygo.App.OnOpenFile(func(path string) {
+		openIncoming(path)
+	})
 
 	mygo.App.OnSecondInstance(func(args []string, workingDir string) {
-		if win != nil {
-			win.Restore()
-			win.Focus()
+		if len(args) > 1 {
+			if p := firstCLIImageArg(args[1:], workingDir); p != "" {
+				openIncoming(p)
+				return
+			}
+		}
+		if w := host.window(); w != nil {
+			w.Restore()
+			w.Focus()
 		}
 	})
 
+	// Check initial CLI arguments before launching the window
+	if len(os.Args) > 1 {
+		wd, _ := os.Getwd()
+		if p := firstCLIImageArg(os.Args[1:], wd); p != "" {
+			pendingPath = p
+		}
+	}
+
 	mygo.App.WhenReady(func() {
-		win = mygo.NewWindow(mygo.WindowOptions{
+		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:             "aicsiy — All I Can See Is You",
 			Width:             1280,
-			Height:            800,
-			MinWidth:          720,
-			MinHeight:         480,
+			Height:            820,
+			MinWidth:          760,
+			MinHeight:         500,
 			StateKey:          "aicsiy-main",
 			TitleBarStyle:     mygo.TitleBarHidden,
 			HideWindowButtons: true,
 			BackgroundColor:   "#161618",
-			Content: ui.View(func(c *ui.Context) {
-				c.Root().Background(ui.Hex("#161618"))
-				ui.Column(c).Fill().Center().Gap(8).DragWindow().Children(func() {
-					ui.Text(c, "aicsiy — All I Can See Is You").FontSize(18).Bold().TextColor(ui.Hex("#F2F4F8"))
-					ui.Text(c, "Initializing darkroom engine...").FontSize(13).TextColor(ui.Hex("#8E929B"))
-				})
-			}),
+			Content:           ui.View(rootUI.View),
 		})
+		host.setWindow(win)
+
+		win.OnFileDrop(func(e *mygo.FileDropEvent) {
+			if len(e.Paths) > 0 {
+				win.Update(func() {
+					state.OpenPaths(e.Paths)
+				})
+			}
+		})
+
+		pendingMu.Lock()
+		initial := pendingPath
+		pendingPath = ""
+		pendingMu.Unlock()
+		if initial != "" {
+			win.Update(func() {
+				_ = state.OpenPath(initial)
+			})
+		}
 	})
 
-	_ = os.Args
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
 	}
