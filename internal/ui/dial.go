@@ -31,15 +31,9 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	d := pos - vec2(cx, cy)
 	dist := length(d)
 
-	// Smooth anti-aliased semicircular dome mask (discard outside dome)
+	// Smooth branch-free anti-aliased semicircular dome mask (zero HLSL discard hazards)
 	edgeDist := outerR - dist
-	if edgeDist < -1.5 || pos.y > rs.y {
-		discard()
-	}
-	cov := smoothstep(-1.0, 1.0, edgeDist)
-	// Soft bottom feathering inside bottom 3px
-	botCov := smoothstep(0.0, 2.0, rs.y-pos.y)
-	cov = cov * botCov
+	cov := smoothstep(-1.0, 1.0, edgeDist) * smoothstep(0.0, 2.0, rs.y-pos.y)
 
 	// Lens bezel refraction near the curved outer arc rim (last 24 DIPs)
 	bezel := clamp(1.0-edgeDist/24.0, 0.0, 1.0)
@@ -175,7 +169,7 @@ func (a *AppUI) buildStraightenDial(c *myui.Context) {
 			const degToArc = 2.75
 			for tick := -15; tick <= 15; tick++ {
 				visDeg := (float64(tick) - angle) * degToArc
-				if math.Abs(visDeg) > 56 {
+				if math.Abs(visDeg) > 48 {
 					continue
 				}
 				rad := (visDeg - 90.0) * math.Pi / 180.0
@@ -224,11 +218,11 @@ func (a *AppUI) buildStraightenDial(c *myui.Context) {
 
 			leftSpan := myui.Span{Text: "-15°", Size: 10.5, Color: ColorTextSecondary, Font: "monospace"}
 			lw, _ := p.MeasureText(0, leftSpan)
-			p.RichText(cx-74-lw/2, r.Y+50, 0, leftSpan)
+			p.RichText(cx-64-lw/2, r.Y+54, 0, leftSpan)
 
 			rightSpan := myui.Span{Text: "+15°", Size: 10.5, Color: ColorTextSecondary, Font: "monospace"}
 			rw, _ := p.MeasureText(0, rightSpan)
-			p.RichText(cx+74-rw/2, r.Y+50, 0, rightSpan)
+			p.RichText(cx+64-rw/2, r.Y+54, 0, rightSpan)
 		})
 	})
 }

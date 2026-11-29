@@ -13,12 +13,21 @@ import (
 	"aicsiy/resources"
 
 	"github.com/egoist/mygo"
+	_ "github.com/egoist/mygo/locales/zh-Hans"
 	"github.com/egoist/mygo/ui"
 )
 
 type mygoHost struct {
-	mu  sync.RWMutex
-	win *mygo.Window
+	mu    sync.RWMutex
+	win   *mygo.Window
+	state *app.State
+}
+
+func (h *mygoHost) isZH() bool {
+	h.mu.RLock()
+	st := h.state
+	h.mu.RUnlock()
+	return st == nil || st.Lang == i18n.LangZH
 }
 
 func (h *mygoHost) setWindow(w *mygo.Window) {
@@ -78,14 +87,23 @@ func (h *mygoHost) Update(fn func()) {
 
 func (h *mygoHost) OpenFileDialog(onPicked func(paths []string)) {
 	w := h.window()
+	zh := h.isZH()
+	title := "Open Image — aicsiy"
+	filterName := "All Supported Images"
+	allFiles := "All Files"
+	if zh {
+		title = "打开图片 — aicsiy"
+		filterName = "所有支持的图像格式"
+		allFiles = "所有文件"
+	}
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:   w,
-			Title:    "Open Image — aicsiy",
+			Title:    title,
 			Multiple: true,
 			Filters: []mygo.FileFilter{
 				{
-					Name: "All Supported Images",
+					Name: filterName,
 					Extensions: []string{
 						"png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif", "apng", "svg",
 						"avif", "heic", "heif", "jxl",
@@ -93,7 +111,7 @@ func (h *mygoHost) OpenFileDialog(onPicked func(paths []string)) {
 						"cr2", "cr3", "nef", "arw", "dng", "raf", "orf", "rw2", "pef",
 					},
 				},
-				{Name: "All Files", Extensions: []string{"*"}},
+				{Name: allFiles, Extensions: []string{"*"}},
 			},
 		})
 		if err != nil || len(paths) == 0 {
@@ -111,10 +129,14 @@ func (h *mygoHost) OpenFileDialog(onPicked func(paths []string)) {
 
 func (h *mygoHost) OpenFolderDialog(onPicked func(dir string)) {
 	w := h.window()
+	title := "Open Folder — aicsiy"
+	if h.isZH() {
+		title = "打开图片文件夹 — aicsiy"
+	}
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:    w,
-			Title:     "Open Folder — aicsiy",
+			Title:     title,
 			Directory: true,
 		})
 		if err != nil || len(paths) == 0 {
@@ -132,12 +154,18 @@ func (h *mygoHost) OpenFolderDialog(onPicked func(dir string)) {
 
 func (h *mygoHost) SaveFileDialog(defaultPath string, onPicked func(dstPath string)) {
 	w := h.window()
+	title := "Save Edited Copy — aicsiy"
+	btnLbl := "Save Copy"
+	if h.isZH() {
+		title = "另存编辑副本 — aicsiy"
+		btnLbl = "另存副本"
+	}
 	go func() {
 		dst, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 			Parent:      w,
-			Title:       "Save Edited Copy — aicsiy",
+			Title:       title,
 			DefaultPath: defaultPath,
-			ButtonLabel: "Save Copy",
+			ButtonLabel: btnLbl,
 			Filters: []mygo.FileFilter{
 				{Name: "PNG Image", Extensions: []string{"png"}},
 				{Name: "JPEG Image", Extensions: []string{"jpg", "jpeg"}},
@@ -191,7 +219,8 @@ func firstCLIImageArg(args []string, workingDir string) string {
 
 func main() {
 	mygo.App.SetName("aicsiy")
-	mygo.App.SetVersion("0.4.0")
+	mygo.App.SetVersion("0.5.0")
+	mygo.App.SetLanguages("zh-Hans", "en")
 
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
@@ -199,7 +228,7 @@ func main() {
 
 	host := &mygoHost{}
 	state := app.NewState(host)
-	state.Lang = i18n.DetectFromTags(mygo.App.PreferredLanguages())
+	host.state = state
 	rootUI := appUI.NewAppUI(state)
 
 	var pendingMu sync.Mutex
@@ -248,6 +277,7 @@ func main() {
 	}
 
 	mygo.App.WhenReady(func() {
+		state.Lang = i18n.DetectFromTags(mygo.App.PreferredLanguages())
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:             "aicsiy — All I Can See Is You",
 			Width:             1280,

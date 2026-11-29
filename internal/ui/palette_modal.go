@@ -40,7 +40,7 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 
 		backdrop.Children(func() {
 			panel := myui.Column(c.Key("cmd-palette-panel")).
-				Width(520).MaxHeight(420).
+				Width(520).MaxHeight(405).
 				Radius(18).Clip().
 				Material(ModalGlass()).
 				Shadow(0, 20, 48, 0, ColorModalShadow).
@@ -95,9 +95,9 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 
 				myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 
-				// Results list
+				// Results list (exact 9 full rows visible with clean 8px bottom breathing room)
 				myui.Scroll(c.Key("cmd-results-scroll")).Grow(1).FillWidth().Shrink(1).Children(func() {
-					myui.Column(c).FillWidth().Padding(8, 8, 12, 8).Gap(2).Children(func() {
+					myui.Column(c).FillWidth().Padding(8, 8, 8, 8).Gap(2).Children(func() {
 						if len(entries) == 0 {
 							myui.Box(c).FillWidth().Padding(20).Center().Children(func() {
 								myui.Text(c, a.tr().CmdNoResults).FontSize(12.5).TextColor(ColorTextMuted)

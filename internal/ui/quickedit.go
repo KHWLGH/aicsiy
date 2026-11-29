@@ -8,7 +8,6 @@ import (
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
 
-	"github.com/egoist/mygo/plugins/glass"
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -35,11 +34,7 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 
 	wrap.Children(func() {
 		// Left circular tool pair (Crop + Rotate 90°)
-		leftGroup := glass.NewGroup(c.Key("qe-left-group"))
-		leftGroup.Radius = 21
-		leftGroup.Style = glass.Regular
-		leftGroup.Clarity = 0.25
-		leftGroup.Gap(12).AlignItems(myui.End).Children(func() {
+		myui.Row(c.Key("qe-left-group")).Gap(12).AlignItems(myui.End).PassThrough().Children(func() {
 			if quickToolCircle(c, "qe-crop", IconCrop, tr.CropTool, a.Recipe.CropActive).Clicked() {
 				a.Recipe.CropActive = !a.Recipe.CropActive
 				if a.Recipe.CropActive {
@@ -56,11 +51,7 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 		a.buildStraightenDial(c)
 
 		// Right circular tool pair (Annotate + Compare)
-		rightGroup := glass.NewGroup(c.Key("qe-right-group"))
-		rightGroup.Radius = 21
-		rightGroup.Style = glass.Regular
-		rightGroup.Clarity = 0.25
-		rightGroup.Gap(12).AlignItems(myui.End).Children(func() {
+		myui.Row(c.Key("qe-right-group")).Gap(12).AlignItems(myui.End).PassThrough().Children(func() {
 			if quickToolCircle(c, "qe-annotate", IconAnnotate, tr.AnnotateTool, a.Recipe.AnnotateActive).Clicked() {
 				a.Recipe.AnnotateActive = !a.Recipe.AnnotateActive
 				if a.Recipe.AnnotateActive {
