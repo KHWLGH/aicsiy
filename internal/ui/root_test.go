@@ -108,9 +108,9 @@ func TestAppUIInspectFlowAndWindowControls(t *testing.T) {
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.Frame()
 
-	// Verify brand and action capsules render
-	if !tt.HasText("aicsiy") || !tt.HasText("Fit") || !tt.HasText("1:1") || !tt.HasText("Rotate") || !tt.HasText("Pin") || !tt.HasText("Edit") {
-		t.Fatalf("Missing top bar capsule texts; got texts: %v", tt.Texts())
+	// Verify current image filename title pill (User Decision #4) and action capsules render
+	if !tt.HasText("01_moon.png") || !tt.HasText("1/2") || !tt.HasText("Fit") || !tt.HasText("1:1") || !tt.HasText("Rotate") || !tt.HasText("Pin") || !tt.HasText("Edit") {
+		t.Fatalf("Missing top bar filename/action capsule texts; got texts: %v", tt.Texts())
 	}
 
 	// Test explicit window control buttons (hover top-right to trigger fade-in)

@@ -63,11 +63,17 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 		// 1. Canvas surface (image presentation + wheel/pinch/pan interaction)
 		a.buildCanvasSurface(c, stageW, stageH, imgW, imgH, insets, entryState, asset, loadErr)
 
-		// 2. Top floating chrome (brand pill + action pill + drag strip)
+		// 2. Top floating chrome (brand/filename pill + back button + action pill + drag strip)
 		topHovered = a.buildTopBar(c, stageW, imgW, imgH, insets)
 
-		// 3. Bottom floating dock (Inspect pill or Quick Edit dial dock)
-		a.buildBottomDock(c, stageW, stageH, imgW, imgH, insets)
+		// 3. Bottom floating dock (Inspect pill, Quick Edit dial dock, or Pure Canvas hover exit pill)
+		pureBottomHot := false
+		if st.PureCanvas {
+			if _, py, ok := stage.PointerPosition(); ok && py >= stageH-76 {
+				pureBottomHot = true
+			}
+		}
+		a.buildBottomDock(c, stageW, stageH, imgW, imgH, insets, pureBottomHot)
 	})
 
 	// After at least 1 painted frame of a static bitmap, release CPU pixel buffers cleanly on main thread.
@@ -216,19 +222,19 @@ func (a *AppUI) buildCanvasSurface(
 
 	// Draw static bitmap or SVG (and checkerboard backdrop if enabled)
 	canvas.Draw(func(p *myui.Painter, r myui.Rect) {
+		dst := myui.Rect{
+			X: r.X + dispRect.X,
+			Y: r.Y + dispRect.Y,
+			W: dispRect.W,
+			H: dispRect.H,
+		}
+
+		// Soft gallery darkroom elevation shadow painted BEFORE SafeRect clip so blur blooms naturally
+		if !roaming && !st.PureCanvas {
+			p.Shadow(dst, 2, 0, 14, 36, 0, ColorPhotoShadow)
+		}
+
 		drawContent := func() {
-			dst := myui.Rect{
-				X: r.X + dispRect.X,
-				Y: r.Y + dispRect.Y,
-				W: dispRect.W,
-				H: dispRect.H,
-			}
-
-			// Soft gallery darkroom elevation shadow & hairline highlight behind Fit-mode photo
-			if !roaming && !st.PureCanvas {
-				p.Shadow(dst, 2, 0, 14, 36, 0, ColorPhotoShadow)
-			}
-
 			// Optional dark transparency checkerboard strictly behind the image bounds
 			if st.BgStyle == app.BgChecker {
 				drawCheckerboard(p, dst, 12)

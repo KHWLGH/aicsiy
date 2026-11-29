@@ -2,17 +2,55 @@ package ui
 
 import (
 	"fmt"
+	"time"
 
 	"aicsiy/internal/app"
 
 	myui "github.com/egoist/mygo/ui"
 )
 
-// buildBottomDock renders the floating bottom pill in Inspect mode (< | > | - 100% + | i)
+// buildBottomDock renders the floating bottom pill in Inspect mode (< | > | - 100% + | i),
+// a hover-reveal exit pill in Pure Canvas mode (so mouse users are never trapped),
 // or delegates to the Quick Edit dock in Edit mode.
-func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH float32, insets app.SafeInsets) {
+func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH float32, insets app.SafeInsets, pureBottomHot bool) {
 	st := a.State
-	if st.PureCanvas || !st.HasImage() {
+	if !st.HasImage() {
+		return
+	}
+
+	// In Pure Canvas mode, keep 100% pure canvas at rest and reveal a subtle exit glass pill
+	// only when the cursor hovers near the bottom edge.
+	if st.PureCanvas {
+		tr := a.tr()
+		wrap := myui.Row(c.Key("pure-exit-wrap")).
+			Absolute().Bottom(18).Left(0).Right(0).
+			Justify(myui.Center).
+			PassThrough()
+		wrap.Children(func() {
+			exitBtn := myui.Row(c.Key("pure-exit-pill")).
+				Height(34).Padding(0, 14).Gap(6).
+				AlignItems(myui.Center).Radius(17).
+				Material(ClearStageGlass(true)).
+				Shadow(0, 8, 22, 0, ColorPillShadow).
+				Cursor(myui.CursorPointer).
+				Label(tr.ExitPureCanvas)
+			target := float32(0.0)
+			if pureBottomHot || exitBtn.Hovered() {
+				target = 1.0
+			}
+			alpha := exitBtn.Animate("pure-exit-alpha", target, 160*time.Millisecond)
+			exitBtn.Opacity(alpha)
+			if alpha < 0.05 {
+				exitBtn.IgnoreInput(true)
+			}
+			exitBtn.Children(func() {
+				myui.Icon(c, IconArrowLeft).Size(13, 13).TextColor(ColorAccentCyan)
+				myui.Text(c, tr.ExitPureCanvas).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
+			})
+			if exitBtn.Clicked() {
+				st.PureCanvas = false
+			}
+		})
 		return
 	}
 
