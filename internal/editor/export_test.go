@@ -1,0 +1,141 @@
+package editor
+
+import (
+	"image"
+	"image/color"
+	"math"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
+)
+
+// TestWYSIWYGShaderVsExportParity verifies that our Kage GPU fragment shader and our
+// CPU RenderEdited exporter produce identical RGB pixels (within <= 2/255) under
+// simultaneous Exposure, Contrast, and Warmth adjustments.
+func TestWYSIWYGShaderVsExportParity(t *testing.T) {
+	const sz = 24
+	src := image.NewNRGBA(image.Rect(0, 0, sz, sz))
+	for y := 0; y < sz; y++ {
+		for x := 0; x < sz; x++ {
+			src.SetNRGBA(x, y, color.NRGBA{
+				R: uint8(30 + x*8),
+				G: uint8(40 + y*7),
+				B: uint8(200 - x*5),
+				A: 255,
+			})
+		}
+	}
+
+	recipe := NewRecipe()
+	recipe.Exposure = 0.35
+	recipe.Contrast = 14
+	recipe.Warmth = -12
+
+	// 1. Export via RenderEdited (multi-core WYSIWYG pipeline)
+	exported := RenderEdited(src, recipe, 0, nil)
+
+	// 2. Render via the actual Kage GPU shader inside a tiny 24x24 ui.Tester
+	bmp := ui.NewBitmap(src)
+	vals := gradeShader.NewValues().
+		Float(uExposure, float32(recipe.Exposure)).
+		Float(uContrast, float32(recipe.Contrast)).
+		Float(uWarmth, float32(recipe.Warmth)).
+		Float(uStraightenRad, 0).
+		Float(uAutoZoom, 1).
+		Float(uRotSteps, 0).
+		Float(uPixelated, 0).
+		Float(uShowOriginal, 0).
+		Float(uSplitCompare, 0).
+		Float(uSplitPos, 0.5)
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
+			gradeShader.Draw(p, r, shader.Options{
+				Values: vals,
+				Images: [4]*ui.Bitmap{bmp},
+			})
+		})
+	}, sz, sz)
+	tt.Frame()
+	shaderImg := tt.Image()
+
+	// Compare every interior pixel: max channel drift must be <= 2 / 255
+	maxDiff := 0
+	for y := 2; y < sz-2; y++ {
+		for x := 2; x < sz-2; x++ {
+			e := exported.NRGBAAt(x, y)
+			s := shaderImg.RGBAAt(x, y)
+			dr := int(math.Abs(float64(e.R) - float64(s.R)))
+			dg := int(math.Abs(float64(e.G) - float64(s.G)))
+			db := int(math.Abs(float64(e.B) - float64(s.B)))
+			if d := max(dr, max(dg, db)); d > maxDiff {
+				maxDiff = d
+			}
+		}
+	}
+	if maxDiff > 2 {
+		t.Fatalf("WYSIWYG mismatch between Kage shader and RenderEdited: max channel diff = %d/255 (want <= 2)", maxDiff)
+	}
+}
+
+func TestExportStraightenCropAnnotateAndSaveAtomic(t *testing.T) {
+	dir := t.TempDir()
+	origPath := filepath.Join(dir, "moon.png")
+	if err := os.WriteFile(origPath, []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Solid bright sky image: rotating by 8° with AutoZoom must produce ZERO transparent/black corners.
+	src := image.NewNRGBA(image.Rect(0, 0, 160, 100))
+	for y := 0; y < 100; y++ {
+		for x := 0; x < 160; x++ {
+			src.SetNRGBA(x, y, color.NRGBA{R: 50, G: 110, B: 210, A: 255})
+		}
+	}
+
+	recipe := NewRecipe()
+	recipe.StraightenDeg = 8.0
+	recipe.Crop = FitCropToAspect(160, 100, 1.0) // 100x100 square
+
+	ann := []Annotation{
+		{Kind: AnnotateArrow, X0: 0.25, Y0: 0.25, X1: 0.75, Y1: 0.75, Color: color.NRGBA{R: 255, G: 80, B: 80, A: 255}, Width: 0.02},
+		{Kind: AnnotateMosaic, X0: 0.4, Y0: 0.4, X1: 0.6, Y1: 0.6},
+	}
+
+	out := RenderEdited(src, recipe, 0, ann)
+	if out.Bounds().Dx() != 100 || out.Bounds().Dy() != 100 {
+		t.Fatalf("Expected 100x100 cropped output, got %dx%d", out.Bounds().Dx(), out.Bounds().Dy())
+	}
+	// Corners must be opaque (no black/transparent triangles after straighten)
+	for _, pt := range [][2]int{{0, 0}, {99, 0}, {0, 99}, {99, 99}} {
+		c := out.NRGBAAt(pt[0], pt[1])
+		if c.A != 255 || c.B < 150 {
+			t.Fatalf("Corner %v leaked background after 8° straighten: %+v", pt, c)
+		}
+	}
+
+	// Verify multi-format encode (PNG, JPEG, AVIF)
+	for _, ext := range []string{".png", ".jpg", ".avif"} {
+		data, err := EncodeBytes(out, ext)
+		if err != nil || len(data) < 64 {
+			t.Fatalf("EncodeBytes(%s) failed: len=%d err=%v", ext, len(data), err)
+		}
+	}
+
+	// Verify SaveCopyAtomic refuses to overwrite origPath
+	pngBytes, _ := EncodeBytes(out, ".png")
+	saved, err := SaveCopyAtomic(origPath, origPath, pngBytes)
+	if err != nil {
+		t.Fatalf("SaveCopyAtomic failed: %v", err)
+	}
+	if saved == origPath {
+		t.Fatalf("SaveCopyAtomic must never overwrite original file!")
+	}
+	origBytes, _ := os.ReadFile(origPath)
+	if string(origBytes) != "original" {
+		t.Fatalf("Original file was mutated!")
+	}
+}

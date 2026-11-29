@@ -6,6 +6,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,12 +17,15 @@ import (
 )
 
 type fakeHost struct {
+	mu        sync.Mutex
 	minimized int
 	maxToggle int
 	maximized bool
 	closed    int
 	pinned    bool
 	title     string
+	clipImage []byte
+	saveDst   string
 }
 
 func (f *fakeHost) Minimize()                                { f.minimized++ }
@@ -32,6 +36,19 @@ func (f *fakeHost) SetAlwaysOnTop(v bool)                    { f.pinned = v }
 func (f *fakeHost) SetTitle(title string)                    { f.title = title }
 func (f *fakeHost) Update(fn func())                         { fn() }
 func (f *fakeHost) OpenFileDialog(onPicked func([]string))   {}
+func (f *fakeHost) SaveFileDialog(def string, onPicked func(string)) {
+	dst := f.saveDst
+	if dst == "" {
+		dst = def
+	}
+	onPicked(dst)
+}
+func (f *fakeHost) WriteClipboardImage(pngBytes []byte) error {
+	f.mu.Lock()
+	f.clipImage = append([]byte(nil), pngBytes...)
+	f.mu.Unlock()
+	return nil
+}
 
 func writeTestPNG(t *testing.T, path string, w, h int, c color.RGBA) {
 	t.Helper()
@@ -228,5 +245,41 @@ func TestAppUIInspectFlowAndWindowControls(t *testing.T) {
 	}
 	if uiApp.Recipe.IsModified() {
 		t.Fatalf("expected Recipe unmodified after Reset")
+	}
+
+	// Test Ctrl+C direct clipboard PNG synthesis
+	tt.Key(myui.Cmd, myui.KeyC)
+	clipDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(clipDeadline) {
+		host.mu.Lock()
+		n := len(host.clipImage)
+		host.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	host.mu.Lock()
+	clipLen := len(host.clipImage)
+	host.mu.Unlock()
+	if clipLen < 64 {
+		t.Fatalf("expected Ctrl+C to write valid PNG bytes to clipboard, got %d bytes", clipLen)
+	}
+
+	// Test Save Copy button creates a non-destructive edited sibling file
+	outCopy := filepath.Join(dir, "exported_copy.png")
+	host.saveDst = outCopy
+	if err := tt.Click("Save Copy"); err != nil {
+		t.Fatalf("Click Save Copy failed: %v", err)
+	}
+	saveDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(saveDeadline) {
+		if info, err := os.Stat(outCopy); err == nil && info.Size() > 64 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if info, err := os.Stat(outCopy); err != nil || info.Size() < 64 {
+		t.Fatalf("expected Save Copy to write %s, err=%v", outCopy, err)
 	}
 }

@@ -107,6 +107,39 @@ func (h *mygoHost) OpenFileDialog(onPicked func(paths []string)) {
 	}()
 }
 
+func (h *mygoHost) SaveFileDialog(defaultPath string, onPicked func(dstPath string)) {
+	w := h.window()
+	go func() {
+		dst, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+			Parent:      w,
+			Title:       "Save Edited Copy — aicsiy",
+			DefaultPath: defaultPath,
+			ButtonLabel: "Save Copy",
+			Filters: []mygo.FileFilter{
+				{Name: "PNG Image", Extensions: []string{"png"}},
+				{Name: "JPEG Image", Extensions: []string{"jpg", "jpeg"}},
+				{Name: "AVIF Image", Extensions: []string{"avif"}},
+				{Name: "JPEG XL Image", Extensions: []string{"jxl"}},
+				{Name: "HEIC Image", Extensions: []string{"heic"}},
+			},
+		})
+		if err != nil || dst == "" {
+			return
+		}
+		if w != nil {
+			w.Update(func() {
+				onPicked(dst)
+			})
+		} else {
+			onPicked(dst)
+		}
+	}()
+}
+
+func (h *mygoHost) WriteClipboardImage(pngBytes []byte) error {
+	return mygo.Clipboard.WriteImage(pngBytes)
+}
+
 func firstCLIImageArg(args []string, workingDir string) string {
 	for _, a := range args {
 		if a == "" || strings.HasPrefix(a, "-") {

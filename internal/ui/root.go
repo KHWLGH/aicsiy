@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"context"
+	"path/filepath"
+	"sync"
 	"time"
 
 	"aicsiy/internal/app"
@@ -22,12 +25,17 @@ type AppUI struct {
 	metaStore *cache.MetaStore
 
 	// Non-destructive Quick Edit state & 120Hz GPU shader
-	Recipe   editor.Recipe
-	grader   *editor.GPUGrader
-	dial     DialState
-	cropDrag CropDragState
+	Recipe      editor.Recipe
+	Annotations editor.AnnotationStack
+	grader      *editor.GPUGrader
+	dial        DialState
+	cropDrag    CropDragState
 
 	CompareHoldActive bool
+
+	// Pending toast messages sent from async export/clipboard workers to display on main UI thread
+	toastMu      sync.Mutex
+	pendingToast string
 
 	// Extension hooks populated in Steps 7-8 without coupling core chrome:
 	buildQuickEditDrawer func(c *myui.Context, drawerW float32)
@@ -75,6 +83,22 @@ func NewAppUI(state *app.State) *AppUI {
 	a.buildQuickEditDrawer = a.buildQuickEditDrawerView
 	a.buildStageOverlay = a.buildQuickEditStageOverlay
 
+	a.hasAnnotationsFn = func() bool { return len(a.Annotations.Items) > 0 }
+	a.clearAnnotationsFn = func() { a.Annotations.Clear() }
+
+	a.onCopyShortcut = a.copyEditedToClipboard
+	a.onSaveShortcut = a.saveEditedCopy
+	a.onUndoShortcut = func(c *myui.Context) {
+		if a.Annotations.Undo() {
+			c.Toast("Undo annotation")
+		}
+	}
+	a.onRedoShortcut = func(c *myui.Context) {
+		if a.Annotations.Redo() {
+			c.Toast("Redo annotation")
+		}
+	}
+
 	prevHook := state.OnImageChanged
 	state.OnImageChanged = func(path string) {
 		a.Recipe.Reset()
@@ -107,6 +131,15 @@ func (a *AppUI) View(c *myui.Context) {
 
 	// Clean up any evicted animated VideoPlayers safely on the main UI thread.
 	st.Cache.DrainEvicted()
+
+	// Flush any pending toast from async export/clipboard goroutines
+	a.toastMu.Lock()
+	toastMsg := a.pendingToast
+	a.pendingToast = ""
+	a.toastMu.Unlock()
+	if toastMsg != "" {
+		c.Toast(toastMsg)
+	}
 
 	winW, winH := c.Size()
 
@@ -317,5 +350,81 @@ func (a *AppUI) openFilePicker() {
 		if len(paths) > 0 {
 			a.State.OpenPaths(paths)
 		}
+	})
+}
+
+func (a *AppUI) pushToast(msg string) {
+	a.toastMu.Lock()
+	a.pendingToast = msg
+	a.toastMu.Unlock()
+	if a.State.Host != nil {
+		a.State.Host.Update(func() {})
+	}
+}
+
+func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
+	curPath := a.State.Playlist.Current()
+	if curPath == "" || a.State.Host == nil {
+		return
+	}
+	recipe := a.Recipe
+	rot90 := a.State.Viewport.Rotation90
+	anns := append([]editor.Annotation(nil), a.Annotations.Items...)
+
+	c.Toast("Copying image...")
+	go func() {
+		src, _, err := decoder.DecodeSource(context.Background(), curPath)
+		if err != nil {
+			a.pushToast("Copy failed: " + err.Error())
+			return
+		}
+		rendered := editor.RenderEdited(src, recipe, rot90, anns)
+		pngBytes, err := editor.EncodeBytes(rendered, ".png")
+		if err != nil {
+			a.pushToast("Encode failed: " + err.Error())
+			return
+		}
+		if err := a.State.Host.WriteClipboardImage(pngBytes); err != nil {
+			a.pushToast("Clipboard failed: " + err.Error())
+			return
+		}
+		a.pushToast("Copied image to clipboard")
+	}()
+}
+
+func (a *AppUI) saveEditedCopy(c *myui.Context) {
+	curPath := a.State.Playlist.Current()
+	if curPath == "" || a.State.Host == nil {
+		return
+	}
+	recipe := a.Recipe
+	rot90 := a.State.Viewport.Rotation90
+	anns := append([]editor.Annotation(nil), a.Annotations.Items...)
+	suggested := editor.SuggestCopyPath(curPath)
+
+	a.State.Host.SaveFileDialog(suggested, func(dstPath string) {
+		if dstPath == "" {
+			return
+		}
+		a.pushToast("Saving copy...")
+		go func() {
+			src, _, err := decoder.DecodeSource(context.Background(), curPath)
+			if err != nil {
+				a.pushToast("Save failed: " + err.Error())
+				return
+			}
+			rendered := editor.RenderEdited(src, recipe, rot90, anns)
+			data, err := editor.EncodeBytes(rendered, filepath.Ext(dstPath))
+			if err != nil {
+				a.pushToast("Encode failed: " + err.Error())
+				return
+			}
+			savedPath, err := editor.SaveCopyAtomic(curPath, dstPath, data)
+			if err != nil {
+				a.pushToast("Write failed: " + err.Error())
+				return
+			}
+			a.pushToast("Saved copy: " + filepath.Base(savedPath))
+		}()
 	})
 }

@@ -36,6 +36,8 @@ type WindowHost interface {
 	SetTitle(title string)
 	Update(fn func())
 	OpenFileDialog(onPicked func(paths []string))
+	SaveFileDialog(defaultPath string, onPicked func(dstPath string))
+	WriteClipboardImage(pngBytes []byte) error
 }
 
 // State holds the complete application state of an aicsiy window.
