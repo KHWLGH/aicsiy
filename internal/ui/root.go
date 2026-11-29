@@ -6,6 +6,7 @@ import (
 	"aicsiy/internal/app"
 	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
+	"aicsiy/internal/editor"
 
 	myui "github.com/egoist/mygo/ui"
 )
@@ -20,32 +21,82 @@ type AppUI struct {
 	stage     StageState
 	metaStore *cache.MetaStore
 
+	// Non-destructive Quick Edit state & 120Hz GPU shader
+	Recipe   editor.Recipe
+	grader   *editor.GPUGrader
+	dial     DialState
+	cropDrag CropDragState
+
 	CompareHoldActive bool
 
-	// Extension hooks populated in Steps 6-8 without coupling core chrome:
+	// Extension hooks populated in Steps 7-8 without coupling core chrome:
 	buildQuickEditDrawer func(c *myui.Context, drawerW float32)
 	buildQuickEditDock   func(c *myui.Context, stageW, stageH, imgW, imgH float32, insets app.SafeInsets)
 	drawImageHook        func(p *myui.Painter, stageRect, dst myui.Rect, asset *decoder.Asset)
 	buildStageOverlay    func(c *myui.Context, stageW, stageH float32, dst myui.Rect, asset *decoder.Asset)
+	buildAnnotatePanel   func(c *myui.Context)
+	buildAnnotateStage   func(c *myui.Context, dst myui.Rect, asset *decoder.Asset)
 	buildPaletteHook     func(c *myui.Context)
 	onCopyShortcut       func(c *myui.Context)
 	onSaveShortcut       func(c *myui.Context)
 	onUndoShortcut       func(c *myui.Context)
 	onRedoShortcut       func(c *myui.Context)
+	hasAnnotationsFn     func() bool
+	clearAnnotationsFn   func()
 }
 
 // NewAppUI creates a new root UI controller bound to state.
 func NewAppUI(state *app.State) *AppUI {
 	a := &AppUI{
-		State: state,
-		theme: DarkroomTheme(),
+		State:  state,
+		theme:  DarkroomTheme(),
+		Recipe: editor.NewRecipe(),
+		grader: editor.NewGPUGrader(),
 	}
 	a.metaStore = cache.NewMetaStore(func() {
 		if state.Host != nil {
 			state.Host.Update(func() {})
 		}
 	})
+
+	// Wire Quick Edit GPU renderer, bottom dial dock, right adjustments drawer & stage crop/split overlay.
+	a.drawImageHook = func(p *myui.Painter, _ myui.Rect, dst myui.Rect, asset *decoder.Asset) {
+		a.grader.DrawBitmap(
+			p,
+			dst,
+			asset.Bitmap,
+			a.Recipe,
+			a.State.Viewport.Rotation90,
+			a.State.Viewport.Pixelated,
+			a.CompareHoldActive,
+		)
+	}
+	a.buildQuickEditDock = a.buildQuickEditDockView
+	a.buildQuickEditDrawer = a.buildQuickEditDrawerView
+	a.buildStageOverlay = a.buildQuickEditStageOverlay
+
+	prevHook := state.OnImageChanged
+	state.OnImageChanged = func(path string) {
+		a.Recipe.Reset()
+		a.clearAnnotations()
+		if prevHook != nil {
+			prevHook(path)
+		}
+	}
 	return a
+}
+
+func (a *AppUI) hasAnnotations() bool {
+	if a.hasAnnotationsFn != nil {
+		return a.hasAnnotationsFn()
+	}
+	return false
+}
+
+func (a *AppUI) clearAnnotations() {
+	if a.clearAnnotationsFn != nil {
+		a.clearAnnotationsFn()
+	}
 }
 
 // View is the MyGo ui.View entry point invoked on the main UI thread.

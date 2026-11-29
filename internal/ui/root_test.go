@@ -180,4 +180,53 @@ func TestAppUIInspectFlowAndWindowControls(t *testing.T) {
 	if got := tt.Clipboard(); got != "#38BDF8" {
 		t.Fatalf("Clipboard after clicking swatch = %q, want #38BDF8", got)
 	}
+
+	// Test pressing E to enter Quick Edit mode (Fig. 2)
+	tt.Key(0, myui.KeyE)
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if st.Mode != app.ModeQuickEdit {
+		t.Fatalf("expected E shortcut to enter ModeQuickEdit")
+	}
+	for _, want := range []string{"Aspect", "Free", "16:9", "1:1", "Adjustments", "Exposure", "Contrast", "Warmth", "Reset", "Save Copy", "Crop", "Rotate 90°", "Annotate", "Compare"} {
+		if !tt.HasText(want) {
+			t.Fatalf("QuickEdit missing expected label %q; got texts: %v", want, tt.Texts())
+		}
+	}
+
+	// Click 16:9 aspect preset and verify crop updated
+	if err := tt.Click("16:9"); err != nil {
+		t.Fatalf("Click 16:9 failed: %v", err)
+	}
+	if uiApp.Recipe.Crop.IsFull() {
+		t.Fatalf("expected 16:9 crop on 600x600 image to crop top/bottom, got %+v", uiApp.Recipe.Crop)
+	}
+
+	// Toggle Compare split-curtain button
+	if err := tt.Click("Compare"); err != nil {
+		t.Fatalf("Click Compare failed: %v", err)
+	}
+	if !uiApp.Recipe.SplitCompare {
+		t.Fatalf("expected SplitCompare=true after clicking Compare")
+	}
+
+	// Hold backslash key to compare original
+	tt.KeyDown(myui.KeyBackslash)
+	tt.Frame()
+	if !uiApp.CompareHoldActive {
+		t.Fatalf("expected CompareHoldActive=true while holding KeyBackslash")
+	}
+	tt.KeyUp(myui.KeyBackslash)
+	tt.Frame()
+	if uiApp.CompareHoldActive {
+		t.Fatalf("expected CompareHoldActive=false after releasing KeyBackslash")
+	}
+
+	// Click Reset to restore unmodified state
+	if err := tt.Click("Reset"); err != nil {
+		t.Fatalf("Click Reset failed: %v", err)
+	}
+	if uiApp.Recipe.IsModified() {
+		t.Fatalf("expected Recipe unmodified after Reset")
+	}
 }
