@@ -94,7 +94,8 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 
 	maxTitleW := max(stageW-rightOffset-390, 120)
 	if st.Mode == app.ModeQuickEdit {
-		maxTitleW = max((stageW-rightOffset-340)*0.38, 110)
+		// Leave clean breathing room before the centered 3-workspace capsule
+		maxTitleW = max(stageW*0.5-268, 125)
 	}
 
 	leftCluster := myui.Row(c.Key("top-left-cluster")).
@@ -105,7 +106,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	leftCluster.Children(func() {
 		if st.Mode == app.ModeQuickEdit {
 			backBtn := myui.Row(c.Key("top-back-btn")).
-				Height(36).Padding(0, 13).Gap(6).
+				Height(36).Padding(0, 12).Gap(5).
 				AlignItems(myui.Center).
 				Radius(18).
 				Material(pillMat(true)).
@@ -117,7 +118,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 				topHovered = true
 			}
 			backBtn.Children(func() {
-				myui.Icon(c, IconArrowLeft).Size(14, 14).TextColor(ColorAccentCyan)
+				myui.Icon(c, IconArrowLeft).Size(13.5, 13.5).TextColor(ColorAccentCyan)
 				myui.Text(c, tr.BackToInspect).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
 			})
 			if backBtn.Clicked() {
@@ -145,7 +146,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 
 		titleTip := fmt.Sprintf("%s (%d / %d)\n%s", curPath, st.Playlist.Index()+1, st.Playlist.Len(), tr.TitleClickTip)
 		titlePill := myui.Row(c.Key("title-pill")).
-			Height(36).MaxWidth(maxTitleW).Padding(0, 13).Gap(7).
+			Height(36).MaxWidth(maxTitleW).Padding(0, 12).Gap(6).
 			AlignItems(myui.Center).
 			Radius(18).
 			Material(pillMat(true)).
@@ -156,20 +157,20 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			topHovered = true
 		}
 		titlePill.Children(func() {
-			if brandIconBitmap != nil {
-				myui.Image(c, brandIconBitmap).Size(16, 16).Radius(4)
+			if brandIconBitmap != nil && st.Mode != app.ModeQuickEdit {
+				myui.Image(c, brandIconBitmap).Size(16, 16).Radius(4).Shrink(0)
 			}
 			myui.Text(c, fileName).
 				FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).
 				SingleLine().TruncateMiddle().Shrink(1)
 			if st.Playlist.Len() > 1 {
 				myui.Text(c, fmt.Sprintf("%d/%d", st.Playlist.Index()+1, st.Playlist.Len())).
-					FontSize(11).Font("monospace").FontFeatures("tnum").TextColor(ColorTextMuted).SingleLine()
+					FontSize(11).Font("monospace").FontFeatures("tnum").TextColor(ColorTextMuted).SingleLine().Shrink(0)
 			}
 			if modified {
-				myui.Row(c).Padding(2, 7).Radius(9).Gap(4).AlignItems(myui.Center).Background(ColorAccentSoft).Children(func() {
-					myui.Box(c).Size(5, 5).Radius(2.5).Background(ColorAccentCyan)
-					myui.Text(c, tr.EditedBadge).FontSize(10).FontWeight(600).TextColor(ColorAccentCyan).SingleLine()
+				myui.Row(c).Padding(2, 7).Radius(9).Gap(4).AlignItems(myui.Center).Background(ColorAccentSoft).Shrink(0).Children(func() {
+					myui.Box(c).Size(5, 5).Radius(2.5).Background(ColorAccentCyan).Shrink(0)
+					myui.Text(c, tr.EditedBadge).FontSize(10).FontWeight(600).TextColor(ColorAccentCyan).SingleLine().Shrink(0)
 				})
 			}
 		})
@@ -182,8 +183,12 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	if st.Mode == app.ModeQuickEdit {
 		// Center 3-Workspace Segmented Liquid Glass Capsule: [ ✂ 裁剪构图 | ☀ 光色调节 | ✎ 矢量标注 ]
 		if stageW >= 620 {
+			centerLeft := float32(0)
+			if st.SidebarOpen {
+				centerLeft = 36
+			}
 			centerWrap := myui.Row(c.Key("qe-center-tabs-wrap")).
-				Absolute().Top(12).Left(0).Right(rightOffset - 16).
+				Absolute().Top(12).Left(centerLeft).Right(rightOffset - 16).
 				Justify(myui.Center).
 				PassThrough()
 			centerWrap.Children(func() {

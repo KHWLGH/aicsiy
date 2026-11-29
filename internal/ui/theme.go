@@ -153,9 +153,10 @@ func DrawOpticalGlassCard(p *myui.Painter, r myui.Rect, radius float32, active, 
 	}, radius)
 	p.Stroke(r, border, radius, 1)
 
-	// Top directional specular rim inside card crown
-	inset := max(radius*0.55, 4)
-	if r.W > inset*2+2 {
+	// Top directional specular rim strictly inside the flat crown (never overshooting pill corners)
+	effR := min(radius, min(r.W, r.H)*0.5)
+	inset := max(effR+1.5, 5)
+	if r.W > inset*2+4 {
 		p.Line(r.X+inset, r.Y+0.75, r.X+r.W-inset, r.Y+0.75, 1, specTop)
 	}
 }

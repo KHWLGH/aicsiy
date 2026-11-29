@@ -332,14 +332,44 @@ func (a *AppUI) buildCanvasSurface(
 
 func (a *AppUI) buildEmptyState(c *myui.Context) {
 	tr := a.tr()
-	myui.Column(c.Key("empty-darkroom")).Fill().Center().Padding(24).DragWindow().Children(func() {
+	empty := myui.Column(c.Key("empty-darkroom")).Fill().Center().Padding(24).DragWindow()
+	if a.State.BgStyle == app.BgAmbientDarkroom {
+		empty.Draw(func(p *myui.Painter, r myui.Rect) {
+			// Twin subtle sapphire/indigo optical lenses behind the Hero card so Liquid Glass refracts rich depth
+			p.FillRadialGradient(r, myui.RadialGradient{
+				Center: myui.Point{X: 0.36, Y: 0.36},
+				Radius: min(r.W, r.H) * 0.42,
+				Stops: []myui.GradientStop{
+					{Color: myui.RGBA(56, 189, 248, 0.22), At: 0},
+					{Color: myui.Transparent, At: 1},
+				},
+				Oklab: true,
+			}, 0)
+			p.FillRadialGradient(r, myui.RadialGradient{
+				Center: myui.Point{X: 0.64, Y: 0.66},
+				Radius: min(r.W, r.H) * 0.44,
+				Stops: []myui.GradientStop{
+					{Color: myui.RGBA(59, 130, 246, 0.20), At: 0},
+					{Color: myui.Transparent, At: 1},
+				},
+				Oklab: true,
+			}, 0)
+		})
+	}
+	empty.Children(func() {
 		// Flagship Liquid Glass Darkroom Hero Card
 		hero := myui.Column(c.Key("welcome-hero-card")).
 			Width(540).Padding(34, 36, 28, 36).Gap(18).
 			AlignItems(myui.Center).
 			Radius(26).
-			Material(a.pillGlass(false)).
+			Material(a.modalGlass()).
 			Shadow(0, 24, 60, 0, ColorModalShadow)
+		hero.Draw(func(p *myui.Painter, r myui.Rect) {
+			p.Stroke(r, myui.RGBA(255, 255, 255, 0.14), 26, 1)
+			if r.W > 60 {
+				p.Line(r.X+28, r.Y+0.75, r.X+r.W-28, r.Y+0.75, 1, myui.RGBA(186, 230, 253, 0.38))
+			}
+		})
 		hero.Children(func() {
 			// Glowing app emblem with subtle halo
 			iconWrap := myui.Box(c).Size(92, 92).Radius(24).Center().

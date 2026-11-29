@@ -103,7 +103,7 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, stageW float32) {
 		myui.Column(c.Key("qe-footer")).FillWidth().Padding(10, 16, 14, 16).Gap(8).Shrink(0).Children(func() {
 			myui.Row(c).FillWidth().Gap(6).AlignItems(myui.Center).Children(func() {
 				resetBtn := myui.Row(c.Key("qe-reset")).
-					Grow(1).Height(30).Padding(0, 10).Gap(4).Center().
+					Grow(0.82).Height(30).Padding(0, 6).Gap(4).Center().
 					Cursor(myui.CursorPointer).
 					Label(tr.Reset)
 				StyleGlassCard(resetBtn, 15, false, modified && resetBtn.Hovered())
@@ -112,7 +112,7 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, stageW float32) {
 					resetCol = ColorTextPrimary
 				}
 				resetBtn.Children(func() {
-					myui.Icon(c, IconReset).Size(12, 12).TextColor(resetCol)
+					myui.Icon(c, IconReset).Size(11.5, 11.5).TextColor(resetCol).Shrink(0)
 					myui.Text(c, tr.Reset).FontSize(11.5).TextColor(resetCol).SingleLine()
 				})
 				if resetBtn.Clicked() && modified {
@@ -125,13 +125,13 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, stageW float32) {
 				}
 
 				copyBtn := myui.Row(c.Key("qe-copy")).
-					Grow(1).Height(30).Padding(0, 10).Gap(4).Center().
+					Grow(1.18).Height(30).Padding(0, 6).Gap(4).Center().
 					Cursor(myui.CursorPointer).
 					Tooltip(cmdKeySymbol() + "C").
 					Label(tr.MenuCopyImage)
 				StyleGlassCard(copyBtn, 15, false, copyBtn.Hovered())
 				copyBtn.Children(func() {
-					myui.Icon(c, IconCopy).Size(12, 12).TextColor(ColorTextSecondary)
+					myui.Icon(c, IconCopy).Size(11.5, 11.5).TextColor(ColorTextSecondary).Shrink(0)
 					myui.Text(c, tr.MenuCopyImage).FontSize(11.5).TextColor(ColorTextPrimary).SingleLine()
 				})
 				if copyBtn.Clicked() && a.onCopyShortcut != nil {
@@ -139,7 +139,7 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, stageW float32) {
 				}
 
 				overBtn := myui.Row(c.Key("qe-overwrite")).
-					Grow(1).Height(30).Padding(0, 10).Center().
+					Grow(1.0).Height(30).Padding(0, 6).Center().
 					Cursor(myui.CursorPointer).
 					Tooltip(tr.SaveOverwriteTip).
 					Label(tr.SaveOverwrite)
