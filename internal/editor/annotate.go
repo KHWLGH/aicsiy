@@ -12,62 +12,153 @@ type AnnotateKind uint8
 const (
 	AnnotateArrow AnnotateKind = iota
 	AnnotateRect
+	AnnotateEllipse
 	AnnotateHighlighter
 	AnnotateMosaic
 )
 
-// Annotation stores one vector or regional annotation in normalized [0..1] oriented-image coordinates.
+// Annotation stores one vector or regional annotation in normalized [0..1] full oriented-image coordinates.
 type Annotation struct {
 	Kind   AnnotateKind
-	X0, Y0 float64 // Start point in [0..1]
-	X1, Y1 float64 // End point in [0..1]
-	Color  color.NRGBA
-	Width  float64 // Stroke thickness in normalized units (fraction of min(w,h), e.g. 0.008)
+	X0, Y0 float64      // Start point in [0..1] of oriented image
+	X1, Y1 float64      // End point in [0..1] of oriented image
+	Color  color.NRGBA  // Ink color
+	Width  float64      // Stroke thickness in normalized units (or mosaic block scale)
 	Points [][2]float64 // Freehand polyline for highlighter strokes
 }
 
-// AnnotationStack manages non-destructive annotations with full Undo/Redo history.
+// MoveBy shifts an annotation by (dx, dy) in normalized [0..1] oriented coordinates, clamped cleanly.
+func (a *Annotation) MoveBy(dx, dy float64) {
+	minX := math.Min(a.X0, a.X1)
+	maxX := math.Max(a.X0, a.X1)
+	minY := math.Min(a.Y0, a.Y1)
+	maxY := math.Max(a.Y0, a.Y1)
+	if len(a.Points) > 0 {
+		for _, pt := range a.Points {
+			minX = math.Min(minX, pt[0])
+			maxX = math.Max(maxX, pt[0])
+			minY = math.Min(minY, pt[1])
+			maxY = math.Max(maxY, pt[1])
+		}
+	}
+	if minX+dx < 0 {
+		dx = -minX
+	}
+	if maxX+dx > 1 {
+		dx = 1 - maxX
+	}
+	if minY+dy < 0 {
+		dy = -minY
+	}
+	if maxY+dy > 1 {
+		dy = 1 - maxY
+	}
+	a.X0 += dx
+	a.X1 += dx
+	a.Y0 += dy
+	a.Y1 += dy
+	for i := range a.Points {
+		a.Points[i][0] += dx
+		a.Points[i][1] += dy
+	}
+}
+
+// AnnotationStack manages non-destructive annotations with full snapshot Undo/Redo history.
 type AnnotationStack struct {
-	Items  []Annotation
-	undone []Annotation
+	Items   []Annotation
+	history [][]Annotation
+	future  [][]Annotation
 }
 
-// Push appends a completed annotation and clears the redo stack.
+func cloneAnnotations(src []Annotation) []Annotation {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]Annotation, len(src))
+	for i, a := range src {
+		out[i] = a
+		if len(a.Points) > 0 {
+			pts := make([][2]float64, len(a.Points))
+			copy(pts, a.Points)
+			out[i].Points = pts
+		}
+	}
+	return out
+}
+
+// RecordSnapshot saves current Items onto the undo stack before an interactive mutation (move/delete/clear).
+func (s *AnnotationStack) RecordSnapshot() {
+	s.history = append(s.history, cloneAnnotations(s.Items))
+	if len(s.history) > 64 {
+		s.history = s.history[1:]
+	}
+	s.future = nil
+}
+
+// Push appends a completed annotation and records undo history.
 func (s *AnnotationStack) Push(a Annotation) {
+	s.RecordSnapshot()
 	s.Items = append(s.Items, a)
-	s.undone = nil
 }
 
-// Undo pops the most recent annotation onto the redo stack.
+// DeleteAt removes annotation at idx with full Undo support.
+func (s *AnnotationStack) DeleteAt(idx int) bool {
+	if idx < 0 || idx >= len(s.Items) {
+		return false
+	}
+	s.RecordSnapshot()
+	s.Items = append(s.Items[:idx], s.Items[idx+1:]...)
+	return true
+}
+
+// Undo reverts the most recent annotation change.
 func (s *AnnotationStack) Undo() bool {
-	if len(s.Items) == 0 {
+	if len(s.history) == 0 {
 		return false
 	}
-	last := s.Items[len(s.Items)-1]
-	s.Items = s.Items[:len(s.Items)-1]
-	s.undone = append(s.undone, last)
+	s.future = append(s.future, cloneAnnotations(s.Items))
+	last := s.history[len(s.history)-1]
+	s.history = s.history[:len(s.history)-1]
+	s.Items = last
 	return true
 }
 
-// Redo restores the most recently undone annotation.
+// Redo restores the most recently undone annotation state.
 func (s *AnnotationStack) Redo() bool {
-	if len(s.undone) == 0 {
+	if len(s.future) == 0 {
 		return false
 	}
-	last := s.undone[len(s.undone)-1]
-	s.undone = s.undone[:len(s.undone)-1]
-	s.Items = append(s.Items, last)
+	s.history = append(s.history, cloneAnnotations(s.Items))
+	next := s.future[len(s.future)-1]
+	s.future = s.future[:len(s.future)-1]
+	s.Items = next
 	return true
 }
 
-// Clear removes all annotations and undo history.
+// Clear removes all annotations (recording Undo if non-empty).
 func (s *AnnotationStack) Clear() {
+	if len(s.Items) > 0 {
+		s.RecordSnapshot()
+	}
 	s.Items = nil
-	s.undone = nil
+}
+
+// ResetHard wipes all items and history (used when closing image).
+func (s *AnnotationStack) ResetHard() {
+	s.Items = nil
+	s.history = nil
+	s.future = nil
+}
+
+// Clone returns an independent deep copy of the stack for per-image session persistence.
+func (s *AnnotationStack) Clone() AnnotationStack {
+	return AnnotationStack{
+		Items: cloneAnnotations(s.Items),
+	}
 }
 
 // RasterizeAnnotations composites all annotations onto dst, transforming normalized
-// full-image coordinates into the cropped output pixel rectangle.
+// full-oriented coordinates into the cropped output pixel rectangle.
 func RasterizeAnnotations(dst *image.NRGBA, crop CropRect, items []Annotation) {
 	if dst == nil || len(items) == 0 {
 		return
@@ -91,7 +182,11 @@ func RasterizeAnnotations(dst *image.NRGBA, crop CropRect, items []Annotation) {
 		case AnnotateMosaic:
 			x0, y0 := toPX(math.Min(a.X0, a.X1), math.Min(a.Y0, a.Y1))
 			x1, y1 := toPX(math.Max(a.X0, a.X1), math.Max(a.Y0, a.Y1))
-			block := max(int(math.Round(baseScale*0.018)), 8)
+			mult := 2.2
+			if a.Width > 0 {
+				mult = a.Width * 250.0
+			}
+			block := max(int(math.Round(baseScale*0.008*mult)), 8)
 			applyMosaic(dst, int(x0), int(y0), int(x1), int(y1), block)
 
 		case AnnotateRect:
@@ -101,6 +196,11 @@ func RasterizeAnnotations(dst *image.NRGBA, crop CropRect, items []Annotation) {
 			drawThickSegment(dst, x1, y0, x1, y1, strokePx, a.Color)
 			drawThickSegment(dst, x1, y1, x0, y1, strokePx, a.Color)
 			drawThickSegment(dst, x0, y1, x0, y0, strokePx, a.Color)
+
+		case AnnotateEllipse:
+			x0, y0 := toPX(math.Min(a.X0, a.X1), math.Min(a.Y0, a.Y1))
+			x1, y1 := toPX(math.Max(a.X0, a.X1), math.Max(a.Y0, a.Y1))
+			drawThickEllipse(dst, x0, y0, x1, y1, strokePx, a.Color)
 
 		case AnnotateArrow:
 			x0, y0 := toPX(a.X0, a.Y0)
@@ -132,6 +232,26 @@ func RasterizeAnnotations(dst *image.NRGBA, crop CropRect, items []Annotation) {
 				drawThickSegment(dst, x0, y0, x1, y1, hlWidth, hl)
 			}
 		}
+	}
+}
+
+func drawThickEllipse(dst *image.NRGBA, x0, y0, x1, y1, width float64, col color.NRGBA) {
+	cx := (x0 + x1) * 0.5
+	cy := (y0 + y1) * 0.5
+	rx := (x1 - x0) * 0.5
+	ry := (y1 - y0) * 0.5
+	if rx < 1 || ry < 1 {
+		return
+	}
+	const segs = 72
+	prevX := cx + rx
+	prevY := cy
+	for i := 1; i <= segs; i++ {
+		ang := (float64(i) / float64(segs)) * 2.0 * math.Pi
+		nx := cx + rx*math.Cos(ang)
+		ny := cy + ry*math.Sin(ang)
+		drawThickSegment(dst, prevX, prevY, nx, ny, width, col)
+		prevX, prevY = nx, ny
 	}
 }
 
@@ -201,7 +321,6 @@ func drawThickSegment(dst *image.NRGBA, x0, y0, x1, y1, width float64, col color
 				cy := y0 + t*dy
 				dist = math.Hypot(px-cx, py-cy)
 			}
-			// Smooth 1px anti-aliased edge coverage
 			cov := clamp01(rad + 0.5 - dist)
 			if cov <= 0 {
 				continue

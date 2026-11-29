@@ -8,18 +8,27 @@ import (
 )
 
 // gradeShader renders the active image on the GPU in a single 120Hz pass:
-// - discrete Rotation90 + continuous StraightenRad + anti-black-corner AutoZoom
-// - crisp nearest-neighbor Pixelated toggle (Z) vs bilinear sampling
-// - Exposure / Warmth / Contrast matching EvalPixelSRGB bit-for-bit
-// - zero-latency Hold-\ Original bypass and SplitCompare vertical curtain
+// - Live Crop window (CropOrigin + CropSize) when viewing outside the Crop editor tab
+// - Discrete Rotation90 + FlipH / FlipV + continuous StraightenRad + anti-black-corner AutoZoom
+// - Crisp nearest-neighbor Pixelated toggle (Z) vs bilinear sampling
+// - 6-channel Exposure / Contrast / Highlights / Shadows / Warmth / Saturation matching EvalPixel6SRGB
+// - Zero-latency Hold-\ Original bypass and SplitCompare vertical curtain
 var gradeShader = shader.MustCompile(`package main
 
 var Exposure float
 var Contrast float
+var Highlights float
+var Shadows float
 var Warmth float
+var Saturation float
 var StraightenRad float
 var AutoZoom float
+var FullAspect float
 var RotSteps float
+var FlipH float
+var FlipV float
+var CropOrigin vec2
+var CropSize vec2
 var Pixelated float
 var ShowOriginal float
 var SplitCompare float
@@ -30,7 +39,7 @@ func clamp01(v float) float {
 }
 
 func gradeColor(rgb vec3) vec3 {
-	// 1. sRGB -> Linear (gamma 2.2, identical to EvalPixelSRGB)
+	// 1. sRGB -> Linear (gamma 2.2, identical to EvalPixel6SRGB)
 	lin := vec3(
 		pow(clamp01(rgb.r), 2.2),
 		pow(clamp01(rgb.g), 2.2),
@@ -54,12 +63,29 @@ func gradeColor(rgb vec3) vec3 {
 	sg := pow(lin.g, 1.0/2.2)
 	sb := pow(lin.b, 1.0/2.2)
 
-	// 5. Midtone-anchored Contrast
+	// 5. Smooth Highlights & Shadows tonal zones
+	lum := 0.2126*sr + 0.7152*sg + 0.0722*sb
+	invLum := 1.0 - lum
+	shDelta := (Shadows / 50.0) * 0.28 * (invLum * invLum) * (1.0 - lum*0.35)
+	hiDelta := (Highlights / 50.0) * 0.28 * (lum * lum) * (0.35 + lum*0.65)
+	td := shDelta + hiDelta
+	sr = clamp01(sr + td)
+	sg = clamp01(sg + td)
+	sb = clamp01(sb + td)
+
+	// 6. Midtone-anchored Contrast
 	cf := 1.0 + (Contrast/50.0)*0.65
+	sr = clamp01((sr-0.5)*cf + 0.5)
+	sg = clamp01((sg-0.5)*cf + 0.5)
+	sb = clamp01((sb-0.5)*cf + 0.5)
+
+	// 7. Perceptual Rec.709 Saturation
+	sat := 1.0 + (Saturation / 50.0)
+	lum2 := 0.2126*sr + 0.7152*sg + 0.0722*sb
 	return vec3(
-		clamp01((sr-0.5)*cf+0.5),
-		clamp01((sg-0.5)*cf+0.5),
-		clamp01((sb-0.5)*cf+0.5),
+		clamp01(lum2+(sr-lum2)*sat),
+		clamp01(lum2+(sg-lum2)*sat),
+		clamp01(lum2+(sb-lum2)*sat),
 	)
 }
 
@@ -72,11 +98,13 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 	isOrig := ShowOriginal > 0.5 || (SplitCompare > 0.5 && uv.x < SplitPos)
 
-	// Apply continuous straighten rotation & auto-zoom when viewing edited output
-	su := uv.x
-	sv := uv.y
-	if !isOrig && abs(StraightenRad) > 0.0001 {
-		aspect := rs.x / rs.y
+	// Map viewport UV into active crop sub-rect of the full oriented image
+	su := CropOrigin.x + uv.x*CropSize.x
+	sv := CropOrigin.y + uv.y*CropSize.y
+
+	// Apply continuous straighten rotation & auto-zoom around full oriented center (0.5, 0.5)
+	if abs(StraightenRad) > 0.0001 && !(ShowOriginal > 0.5 && CropSize.x > 0.999 && CropSize.y > 0.999) {
+		aspect := max(FullAspect, 0.01)
 		dx := (su - 0.5) * aspect
 		dy := sv - 0.5
 		invZoom := 1.0 / max(AutoZoom, 1.0)
@@ -94,19 +122,24 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		return vec4(0.0)
 	}
 
+	// Mirror in oriented display space before inverse 90-deg rotation
+	if FlipH > 0.5 {
+		su = 1.0 - su
+	}
+	if FlipV > 0.5 {
+		sv = 1.0 - sv
+	}
+
 	// Map oriented UV back to raw source texture UV via inverse discrete 90-degree rotation
 	srcU := su
 	srcV := sv
 	if RotSteps > 0.5 && RotSteps < 1.5 {
-		// 90 deg CW
 		srcU = sv
 		srcV = 1.0 - su
 	} else if RotSteps >= 1.5 && RotSteps < 2.5 {
-		// 180 deg
 		srcU = 1.0 - su
 		srcV = 1.0 - sv
 	} else if RotSteps >= 2.5 {
-		// 270 deg CW
 		srcU = 1.0 - sv
 		srcV = su
 	}
@@ -138,10 +171,18 @@ func Fragment(dst vec4, pos vec2) vec4 {
 var (
 	uExposure      = gradeShader.Uniform("Exposure")
 	uContrast      = gradeShader.Uniform("Contrast")
+	uHighlights    = gradeShader.Uniform("Highlights")
+	uShadows       = gradeShader.Uniform("Shadows")
 	uWarmth        = gradeShader.Uniform("Warmth")
+	uSaturation    = gradeShader.Uniform("Saturation")
 	uStraightenRad = gradeShader.Uniform("StraightenRad")
 	uAutoZoom      = gradeShader.Uniform("AutoZoom")
+	uFullAspect    = gradeShader.Uniform("FullAspect")
 	uRotSteps      = gradeShader.Uniform("RotSteps")
+	uFlipH         = gradeShader.Uniform("FlipH")
+	uFlipV         = gradeShader.Uniform("FlipV")
+	uCropOrigin    = gradeShader.Uniform("CropOrigin")
+	uCropSize      = gradeShader.Uniform("CropSize")
 	uPixelated     = gradeShader.Uniform("Pixelated")
 	uShowOriginal  = gradeShader.Uniform("ShowOriginal")
 	uSplitCompare  = gradeShader.Uniform("SplitCompare")
@@ -160,59 +201,79 @@ func NewGPUGrader() *GPUGrader {
 	}
 }
 
-// DrawBitmap renders bmp into dst using the single-pass GPU grading/straighten/pixelated shader
-// on accelerated GPU renderers, with a fast native bitmap path on CPU fallback / ui.Tester
-// (per MyGo shader guidelines: interpreted CPU shaders cost microseconds per pixel).
+// DrawBitmap renders bmp into dst using the single-pass GPU grading/crop/flip/straighten shader
+// on accelerated GPU renderers, with a fast software fallback for ui.Tester / CPU renderers.
+// When applyCrop is true, recipe.Crop is actively cropped into dst; when false (inside Crop tab),
+// the full oriented image fills dst so the user can drag crop handles over the entire photo.
 func (g *GPUGrader) DrawBitmap(
 	p *ui.Painter,
 	dst ui.Rect,
 	bmp *ui.Bitmap,
+	rawW, rawH int,
 	recipe Recipe,
 	rotation90 int,
 	pixelated bool,
 	showOriginal bool,
+	applyCrop bool,
 ) {
 	if bmp == nil || dst.W <= 0 || dst.H <= 0 {
 		return
 	}
 
+	rot := ((rotation90 % 360) + 360) % 360
+	ow, oh := float64(max(rawW, 1)), float64(max(rawH, 1))
+	if rot == 90 || rot == 270 {
+		ow, oh = oh, ow
+	}
+	fullAspect := ow / oh
+
+	crop := FullCrop()
+	if applyCrop {
+		crop = recipe.Crop
+		crop.Clamp()
+	}
+
 	// Fast path on non-accelerated software renderers (ui.Tester, WARP, llvmpipe)
-	// when no continuous straighten/grading shader pass is strictly required, or to keep
-	// interactive CPU software frames responsive.
 	if !p.Accelerated() {
-		cx := dst.X + dst.W/2
-		cy := dst.Y + dst.H/2
-		unrotW, unrotH := dst.W, dst.H
-		rot := ((rotation90 % 360) + 360) % 360
+		fullW := dst.W / float32(crop.Width())
+		fullH := dst.H / float32(crop.Height())
+		fullX := dst.X - float32(crop.Left)*fullW
+		fullY := dst.Y - float32(crop.Top)*fullH
+		cx := fullX + fullW/2
+		cy := fullY + fullH/2
+
+		unrotW, unrotH := fullW, fullH
 		if rot == 90 || rot == 270 {
-			unrotW, unrotH = dst.H, dst.W
+			unrotW, unrotH = fullH, fullW
 		}
 		unrotRect := ui.Rect{X: cx - unrotW/2, Y: cy - unrotH/2, W: unrotW, H: unrotH}
+
+		sx, sy := float32(1.0), float32(1.0)
+		if recipe.FlipH {
+			sx = -1.0
+		}
+		if recipe.FlipV {
+			sy = -1.0
+		}
 		totalDeg := float32(rot)
-		scale := float32(1.0)
+		zoom := float32(1.0)
 		if !showOriginal && math.Abs(recipe.StraightenDeg) > 0.01 {
 			totalDeg += float32(recipe.StraightenDeg)
-			scale = float32(StraightenZoom(recipe.StraightenDeg, float64(dst.W)/float64(dst.H)))
+			zoom = float32(StraightenZoom(recipe.StraightenDeg, fullAspect))
 		}
-		drawImg := func() {
-			p.Image(bmp, unrotRect, ui.FillBox)
-		}
-		if totalDeg != 0 || scale != 1 {
-			xform := ui.Scaling(scale, scale).Then(ui.Rotation(totalDeg))
-			p.Clip(dst, 0, func() {
-				p.Transform(xform, cx, cy, drawImg)
+		p.Clip(dst, 0, func() {
+			xform := ui.Rotation(totalDeg).Then(ui.Scaling(sx*zoom, sy*zoom))
+			p.Transform(xform, cx, cy, func() {
+				p.Image(bmp, unrotRect, ui.FillBox)
 			})
-		} else {
-			drawImg()
-		}
+		})
 		return
 	}
 
-	rotSteps := float32(((rotation90 % 360) + 360) % 360 / 90)
-	aspect := float64(dst.W) / float64(dst.H)
-	autoZoom := StraightenZoom(recipe.StraightenDeg, aspect)
+	rotSteps := float32(rot / 90)
+	autoZoom := StraightenZoom(recipe.StraightenDeg, fullAspect)
 
-	var pixFlag, origFlag, splitFlag float32
+	var pixFlag, origFlag, splitFlag, flipHFlag, flipVFlag float32
 	if pixelated {
 		pixFlag = 1
 	}
@@ -222,14 +283,28 @@ func (g *GPUGrader) DrawBitmap(
 	if recipe.SplitCompare && !showOriginal {
 		splitFlag = 1
 	}
+	if recipe.FlipH {
+		flipHFlag = 1
+	}
+	if recipe.FlipV {
+		flipVFlag = 1
+	}
 
 	g.vals.
 		Float(uExposure, float32(recipe.Exposure)).
 		Float(uContrast, float32(recipe.Contrast)).
+		Float(uHighlights, float32(recipe.Highlights)).
+		Float(uShadows, float32(recipe.Shadows)).
 		Float(uWarmth, float32(recipe.Warmth)).
+		Float(uSaturation, float32(recipe.Saturation)).
 		Float(uStraightenRad, float32(recipe.StraightenDeg*math.Pi/180.0)).
 		Float(uAutoZoom, float32(autoZoom)).
+		Float(uFullAspect, float32(fullAspect)).
 		Float(uRotSteps, rotSteps).
+		Float(uFlipH, flipHFlag).
+		Float(uFlipV, flipVFlag).
+		Vec2(uCropOrigin, float32(crop.Left), float32(crop.Top)).
+		Vec2(uCropSize, float32(crop.Width()), float32(crop.Height())).
 		Float(uPixelated, pixFlag).
 		Float(uShowOriginal, origFlag).
 		Float(uSplitCompare, splitFlag).

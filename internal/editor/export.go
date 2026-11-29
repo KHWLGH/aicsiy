@@ -20,8 +20,8 @@ import (
 )
 
 // RenderEdited synthesizes the final high-resolution output image using the exact
-// same rotation, anti-black-corner straighten transform, crop, and EvalPixelSRGB
-// transfer curve as our 120Hz Kage GPU shader, plus any non-destructive annotations.
+// same discrete rotation, mirror flip, anti-black-corner straighten transform, crop,
+// and 6-channel EvalGradeSRGB transfer curve as our 120Hz Kage GPU shader, plus annotations.
 func RenderEdited(src image.Image, recipe Recipe, rotation90 int, annotations []Annotation) *image.NRGBA {
 	if src == nil {
 		return nil
@@ -97,6 +97,13 @@ func RenderEdited(src image.Image, recipe Recipe, rotation90 int, annotations []
 						continue
 					}
 
+					if recipe.FlipH {
+						su = 1.0 - su
+					}
+					if recipe.FlipV {
+						sv = 1.0 - sv
+					}
+
 					// Inverse discrete 90° rotation matching gradeShader
 					var srcU, srcV float64
 					switch rotSteps {
@@ -112,7 +119,7 @@ func RenderEdited(src image.Image, recipe Recipe, rotation90 int, annotations []
 
 					r, g, b, a := sampleBilinearNRGBA(nrgba, srcU*float64(sw)-0.5, srcV*float64(sh)-0.5)
 					if a > 0.0001 && hasGrade {
-						r, g, b = EvalPixelSRGB(r, g, b, recipe.Exposure, recipe.Contrast, recipe.Warmth)
+						r, g, b = EvalGradeSRGB(r, g, b, recipe)
 					}
 
 					off := rowOff + ox*4
@@ -132,12 +139,20 @@ func RenderEdited(src image.Image, recipe Recipe, rotation90 int, annotations []
 	return dst
 }
 
-// EncodeBytes encodes img into PNG, JPEG, AVIF, JPEG XL, or HEIC based on file extension.
+// EncodeBytes encodes img into PNG, JPEG, AVIF, JPEG XL, or HEIC using default quality (94 for JPEG).
 func EncodeBytes(img image.Image, ext string) ([]byte, error) {
+	return EncodeBytesWithQuality(img, ext, 94)
+}
+
+// EncodeBytesWithQuality encodes img with customizable JPEG quality [60..100].
+func EncodeBytesWithQuality(img image.Image, ext string, jpegQuality int) ([]byte, error) {
+	if jpegQuality < 60 || jpegQuality > 100 {
+		jpegQuality = 92
+	}
 	var buf bytes.Buffer
 	switch strings.ToLower(strings.TrimSpace(ext)) {
 	case ".jpg", ".jpeg":
-		if err := jpeg.Encode(&buf, flattenForJPEG(img), &jpeg.Options{Quality: 94}); err != nil {
+		if err := jpeg.Encode(&buf, flattenForJPEG(img), &jpeg.Options{Quality: jpegQuality}); err != nil {
 			return nil, err
 		}
 	case ".avif":
@@ -168,39 +183,61 @@ func SaveCopyAtomic(srcPath, dstPath string, data []byte) (string, error) {
 	absSrc, _ := filepath.Abs(srcPath)
 	absDst, _ := filepath.Abs(dstPath)
 	if absSrc != "" && strings.EqualFold(absSrc, absDst) {
-		// Strictly non-destructive guarantee: never overwrite the original file.
-		dstPath = SuggestCopyPath(absDst)
+		dstPath = SuggestCopyPathWithFormat(absDst, "")
 		absDst = dstPath
 	}
+	if err := writeAtomic(absDst, data); err != nil {
+		return "", err
+	}
+	return absDst, nil
+}
 
+// SaveOverwriteAtomic atomically replaces dstPath via a sibling temp file + sync + rename.
+func SaveOverwriteAtomic(dstPath string, data []byte) error {
+	if dstPath == "" {
+		return fmt.Errorf("empty destination path")
+	}
+	absDst, err := filepath.Abs(dstPath)
+	if err != nil {
+		return err
+	}
+	return writeAtomic(absDst, data)
+}
+
+func writeAtomic(absDst string, data []byte) error {
 	dir := filepath.Dir(absDst)
 	tmp, err := os.CreateTemp(dir, ".aicsiy-export-*.tmp")
 	if err != nil {
-		return "", err
+		return err
 	}
 	tmpPath := tmp.Name()
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		_ = os.Remove(tmpPath)
-		return "", err
+		return err
 	}
+	_ = tmp.Sync()
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpPath)
-		return "", err
+		return err
 	}
 	if err := os.Rename(tmpPath, absDst); err != nil {
-		// On Windows, Rename fails if target already exists; remove existing destination copy first.
 		_ = os.Remove(absDst)
 		if err2 := os.Rename(tmpPath, absDst); err2 != nil {
 			_ = os.Remove(tmpPath)
-			return "", err2
+			return err2
 		}
 	}
-	return absDst, nil
+	return nil
 }
 
-// SuggestCopyPath returns a non-colliding sibling output path (e.g. photo_edited.png).
+// SuggestCopyPath returns a non-colliding sibling output path matching source format.
 func SuggestCopyPath(srcPath string) string {
+	return SuggestCopyPathWithFormat(srcPath, "")
+}
+
+// SuggestCopyPathWithFormat returns a non-colliding sibling path using preferredExt ("auto" or "" follows source).
+func SuggestCopyPathWithFormat(srcPath, preferredExt string) string {
 	if srcPath == "" {
 		return "aicsiy_edited.png"
 	}
@@ -209,15 +246,20 @@ func SuggestCopyPath(srcPath string) string {
 	stem := strings.TrimSuffix(filepath.Base(srcPath), filepath.Ext(srcPath))
 
 	outExt := ".png"
-	switch ext {
-	case ".jpg", ".jpeg":
-		outExt = ".jpg"
-	case ".avif":
-		outExt = ".avif"
-	case ".jxl":
-		outExt = ".jxl"
-	case ".heic":
-		outExt = ".heic"
+	switch preferredExt {
+	case ".png", ".jpg", ".avif", ".jxl":
+		outExt = preferredExt
+	default:
+		switch ext {
+		case ".jpg", ".jpeg":
+			outExt = ".jpg"
+		case ".avif":
+			outExt = ".avif"
+		case ".jxl":
+			outExt = ".jxl"
+		case ".heic":
+			outExt = ".heic"
+		}
 	}
 
 	cand := filepath.Join(dir, stem+"_edited"+outExt)
@@ -286,7 +328,6 @@ func flattenForJPEG(src image.Image) *image.RGBA {
 		for x := 0; x < b.Dx(); x++ {
 			c := color.NRGBAModel.Convert(src.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA)
 			a := float64(c.A) / 255.0
-			// Composite over neutral darkroom #161618 when exporting alpha image to JPEG
 			dst.SetRGBA(x, y, color.RGBA{
 				R: uint8(math.Round(float64(c.R)*a + 22*(1-a))),
 				G: uint8(math.Round(float64(c.G)*a + 22*(1-a))),

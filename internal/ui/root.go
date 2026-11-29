@@ -78,14 +78,18 @@ func NewAppUI(state *app.State) *AppUI {
 
 	// Wire Quick Edit GPU renderer, bottom dial dock, right adjustments drawer & stage crop/split overlay.
 	a.drawImageHook = func(p *myui.Painter, _ myui.Rect, dst myui.Rect, asset *decoder.Asset) {
+		applyCrop := !(a.State.Mode == app.ModeQuickEdit && a.State.EditTab == app.EditTabCrop)
 		a.grader.DrawBitmap(
 			p,
 			dst,
 			asset.Bitmap,
+			asset.Width,
+			asset.Height,
 			a.Recipe,
 			a.State.Viewport.Rotation90,
 			a.State.Viewport.Pixelated,
 			a.CompareHoldActive,
+			applyCrop,
 		)
 	}
 	a.buildQuickEditDock = a.buildQuickEditDockView

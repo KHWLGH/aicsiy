@@ -32,20 +32,34 @@ func TestWYSIWYGShaderVsExportParity(t *testing.T) {
 	recipe := NewRecipe()
 	recipe.Exposure = 0.35
 	recipe.Contrast = 14
+	recipe.Highlights = -12
+	recipe.Shadows = 16
 	recipe.Warmth = -12
+	recipe.Saturation = 18
+	recipe.FlipH = true
+	recipe.Crop = CropRect{Left: 0.125, Top: 0.125, Right: 0.875, Bottom: 0.875}
 
 	// 1. Export via RenderEdited (multi-core WYSIWYG pipeline)
 	exported := RenderEdited(src, recipe, 0, nil)
+	outW, outH := exported.Bounds().Dx(), exported.Bounds().Dy()
 
-	// 2. Render via the actual Kage GPU shader inside a tiny 24x24 ui.Tester
+	// 2. Render via the actual Kage GPU shader inside a matching outW x outH ui.Tester
 	bmp := ui.NewBitmap(src)
 	vals := gradeShader.NewValues().
 		Float(uExposure, float32(recipe.Exposure)).
 		Float(uContrast, float32(recipe.Contrast)).
+		Float(uHighlights, float32(recipe.Highlights)).
+		Float(uShadows, float32(recipe.Shadows)).
 		Float(uWarmth, float32(recipe.Warmth)).
+		Float(uSaturation, float32(recipe.Saturation)).
 		Float(uStraightenRad, 0).
 		Float(uAutoZoom, 1).
+		Float(uFullAspect, 1.0).
 		Float(uRotSteps, 0).
+		Float(uFlipH, 1).
+		Float(uFlipV, 0).
+		Vec2(uCropOrigin, float32(recipe.Crop.Left), float32(recipe.Crop.Top)).
+		Vec2(uCropSize, float32(recipe.Crop.Width()), float32(recipe.Crop.Height())).
 		Float(uPixelated, 0).
 		Float(uShowOriginal, 0).
 		Float(uSplitCompare, 0).
@@ -58,14 +72,14 @@ func TestWYSIWYGShaderVsExportParity(t *testing.T) {
 				Images: [4]*ui.Bitmap{bmp},
 			})
 		})
-	}, sz, sz)
+	}, outW, outH)
 	tt.Frame()
 	shaderImg := tt.Image()
 
 	// Compare every interior pixel: max channel drift must be <= 2 / 255
 	maxDiff := 0
-	for y := 2; y < sz-2; y++ {
-		for x := 2; x < sz-2; x++ {
+	for y := 2; y < outH-2; y++ {
+		for x := 2; x < outW-2; x++ {
 			e := exported.NRGBAAt(x, y)
 			s := shaderImg.RGBAAt(x, y)
 			dr := int(math.Abs(float64(e.R) - float64(s.R)))

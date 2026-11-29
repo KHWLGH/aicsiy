@@ -7,30 +7,69 @@ type AspectPreset int
 
 const (
 	AspectFree AspectPreset = iota
+	AspectOriginal
 	Aspect16x9
-	Aspect1x1
 	Aspect4x3
 	Aspect3x2
+	Aspect1x1
+	Aspect9x16
 )
 
-// Labels returns the UI segmented labels matching Blueprint Fig. 2.
-func AspectLabels() []string {
-	return []string{"Free", "16:9", "1:1", "4:3"}
-}
-
-// Ratio returns the target width/height ratio, or 0 for freeform.
-func (a AspectPreset) Ratio() float64 {
+// RatioFor returns the target width/height ratio for an oriented image of (imgW, imgH), or 0 for freeform.
+func (a AspectPreset) RatioFor(imgW, imgH float64) float64 {
 	switch a {
+	case AspectOriginal:
+		if imgW > 0 && imgH > 0 {
+			return imgW / imgH
+		}
+		return 0
 	case Aspect16x9:
 		return 16.0 / 9.0
-	case Aspect1x1:
-		return 1.0
 	case Aspect4x3:
 		return 4.0 / 3.0
 	case Aspect3x2:
 		return 3.0 / 2.0
+	case Aspect1x1:
+		return 1.0
+	case Aspect9x16:
+		return 9.0 / 16.0
 	default:
 		return 0
+	}
+}
+
+// Ratio returns the fixed aspect ratio (for presets independent of source size).
+func (a AspectPreset) Ratio() float64 {
+	return a.RatioFor(0, 0)
+}
+
+// FilmPreset identifies a one-click non-destructive darkroom grading look.
+type FilmPreset uint8
+
+const (
+	FilmOriginal FilmPreset = iota
+	FilmVivid
+	FilmGolden
+	FilmNordic
+	FilmSilverBW
+	FilmPunchy
+)
+
+// ApplyPreset sets the 6 tone & color sliders to a curated darkroom preset while keeping geometry intact.
+func (r *Recipe) ApplyPreset(p FilmPreset) {
+	switch p {
+	case FilmVivid:
+		r.Exposure, r.Contrast, r.Highlights, r.Shadows, r.Warmth, r.Saturation = 0.10, 12, -10, 14, 2, 16
+	case FilmGolden:
+		r.Exposure, r.Contrast, r.Highlights, r.Shadows, r.Warmth, r.Saturation = 0.15, 8, -8, 12, 22, 10
+	case FilmNordic:
+		r.Exposure, r.Contrast, r.Highlights, r.Shadows, r.Warmth, r.Saturation = 0.0, 14, -8, 6, -20, -8
+	case FilmSilverBW:
+		r.Exposure, r.Contrast, r.Highlights, r.Shadows, r.Warmth, r.Saturation = 0.05, 22, -12, 10, 0, -50
+	case FilmPunchy:
+		r.Exposure, r.Contrast, r.Highlights, r.Shadows, r.Warmth, r.Saturation = 0.0, 28, -14, -8, 0, 8
+	default:
+		r.ResetColor()
 	}
 }
 
@@ -79,16 +118,60 @@ func (c CropRect) RotateCW() CropRect {
 	return r
 }
 
-// Recipe stores all non-destructive quick-edit parameters for the current image.
+// RotateCCW rotates normalized crop coordinates 90 degrees counter-clockwise.
+func (c CropRect) RotateCCW() CropRect {
+	r := CropRect{
+		Left:   c.Top,
+		Top:    1.0 - c.Right,
+		Right:  c.Bottom,
+		Bottom: 1.0 - c.Left,
+	}
+	r.Clamp()
+	return r
+}
+
+// FlipHoriz mirrors normalized crop coordinates horizontally.
+func (c CropRect) FlipHoriz() CropRect {
+	r := CropRect{
+		Left:   1.0 - c.Right,
+		Top:    c.Top,
+		Right:  1.0 - c.Left,
+		Bottom: c.Bottom,
+	}
+	r.Clamp()
+	return r
+}
+
+// FlipVert mirrors normalized crop coordinates vertically.
+func (c CropRect) FlipVert() CropRect {
+	r := CropRect{
+		Left:   c.Left,
+		Top:    1.0 - c.Bottom,
+		Right:  c.Right,
+		Bottom: 1.0 - c.Top,
+	}
+	r.Clamp()
+	return r
+}
+
+// Recipe stores all non-destructive quick-edit parameters for an image.
 type Recipe struct {
-	Exposure      float64 // [-2.0, +2.0] EV
-	Contrast      float64 // [-50, +50]
-	Warmth        float64 // [-50, +50]
+	// 6-channel darkroom color & tone grading
+	Exposure   float64 // [-2.0, +2.0] EV
+	Contrast   float64 // [-50, +50]
+	Highlights float64 // [-50, +50]
+	Shadows    float64 // [-50, +50]
+	Warmth     float64 // [-50, +50]
+	Saturation float64 // [-50, +50] (-50 == monochrome 0.0, +50 == 2.0x)
+
+	// Geometry & Crop
 	StraightenDeg float64 // [-15.0, +15.0] degrees
+	FlipH         bool
+	FlipV         bool
 	Aspect        AspectPreset
 	Crop          CropRect
 
-	// Interactive UI flags inside Quick Edit
+	// Interactive UI flags
 	CropActive     bool
 	AnnotateActive bool
 	SplitCompare   bool
@@ -104,26 +187,51 @@ func NewRecipe() Recipe {
 	}
 }
 
-// Reset restores all grading, straighten, and crop parameters to identity.
-func (r *Recipe) Reset() {
+// ResetColor restores only the 6 tone & color sliders to zero.
+func (r *Recipe) ResetColor() {
 	r.Exposure = 0
 	r.Contrast = 0
+	r.Highlights = 0
+	r.Shadows = 0
 	r.Warmth = 0
+	r.Saturation = 0
+}
+
+// ResetGeometry restores straighten, flips, aspect, and crop to full uncropped state.
+func (r *Recipe) ResetGeometry() {
 	r.StraightenDeg = 0
+	r.FlipH = false
+	r.FlipV = false
 	r.Aspect = AspectFree
 	r.Crop = FullCrop()
+}
+
+// Reset restores all grading, straighten, flip, and crop parameters to identity.
+func (r *Recipe) Reset() {
+	r.ResetColor()
+	r.ResetGeometry()
 	r.SplitCompare = false
 	r.SplitPos = 0.5
 }
 
 // HasColorEdits reports whether any tone or color slider is non-zero.
 func (r Recipe) HasColorEdits() bool {
-	return math.Abs(r.Exposure) > 0.001 || math.Abs(r.Contrast) > 0.05 || math.Abs(r.Warmth) > 0.05
+	return math.Abs(r.Exposure) > 0.001 ||
+		math.Abs(r.Contrast) > 0.05 ||
+		math.Abs(r.Highlights) > 0.05 ||
+		math.Abs(r.Shadows) > 0.05 ||
+		math.Abs(r.Warmth) > 0.05 ||
+		math.Abs(r.Saturation) > 0.05
+}
+
+// HasGeometryEdits reports whether crop, straighten, or flip differs from original.
+func (r Recipe) HasGeometryEdits() bool {
+	return math.Abs(r.StraightenDeg) > 0.01 || r.FlipH || r.FlipV || !r.Crop.IsFull()
 }
 
 // IsModified reports whether any non-destructive edit differs from the original.
 func (r Recipe) IsModified() bool {
-	return r.HasColorEdits() || math.Abs(r.StraightenDeg) > 0.01 || !r.Crop.IsFull()
+	return r.HasColorEdits() || r.HasGeometryEdits()
 }
 
 func clampF(v, lo, hi float64) float64 {
