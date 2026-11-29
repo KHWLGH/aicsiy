@@ -401,24 +401,31 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 
 			myui.Box(c).FillWidth().Height(1).Margin(2, 0).Background(ColorHairline)
 
-			myui.Row(c).Gap(14).Wrap().Justify(myui.Center).AlignItems(myui.Center).Children(func() {
-				hintBadge(c, cmdKeySymbol()+"O", tr.HintOpen)
-				hintBadge(c, "Tab", tr.HintPureCanvas)
-				hintBadge(c, "E", tr.HintQuickEdit)
-				hintBadge(c, cmdKeySymbol()+"K", tr.HintCommands)
-				hintBadge(c, cmdKeySymbol()+",", tr.SettingsBtn)
+			myui.Row(c).Gap(10).Wrap().Justify(myui.Center).AlignItems(myui.Center).Children(func() {
+				hintBadge(c, "hb-open", cmdKeySymbol()+"O", tr.HintOpen, func() { a.openFilePicker() })
+				hintBadge(c, "hb-pure", "Tab", tr.HintPureCanvas, func() { a.State.TogglePureCanvas() })
+				hintBadge(c, "hb-edit", "E", tr.HintQuickEdit, func() { a.State.ToggleQuickEdit() })
+				hintBadge(c, "hb-cmd", cmdKeySymbol()+"K", tr.HintCommands, func() { a.State.PaletteOpen = true })
+				hintBadge(c, "hb-set", cmdKeySymbol()+",", tr.SettingsBtn, func() { a.State.SettingsOpen = true })
 			})
 		})
 	})
 }
 
-func hintBadge(c *myui.Context, key, desc string) {
-	myui.Row(c).Gap(6).AlignItems(myui.Center).Children(func() {
+func hintBadge(c *myui.Context, key, shortcut, desc string, onClick func()) {
+	row := myui.Row(c.Key(key)).Padding(3, 6).Radius(7).Gap(6).AlignItems(myui.Center).Cursor(myui.CursorPointer)
+	if row.Hovered() {
+		row.Background(ColorPillHover)
+	}
+	row.Children(func() {
 		myui.Box(c).Padding(2, 7).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
-			myui.Text(c, key).FontSize(11).Font("monospace").TextColor(ColorTextPrimary).SingleLine()
+			myui.Text(c, shortcut).FontSize(11).Font("monospace").TextColor(ColorTextPrimary).SingleLine()
 		})
-		myui.Text(c, desc).FontSize(11.5).TextColor(ColorTextMuted).SingleLine()
+		myui.Text(c, desc).FontSize(11.5).TextColor(ColorTextSecondary).SingleLine()
 	})
+	if row.Clicked() && onClick != nil {
+		onClick()
+	}
 }
 
 func drawCheckerboard(p *myui.Painter, dst myui.Rect, tile float32) {

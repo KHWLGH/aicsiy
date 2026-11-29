@@ -53,7 +53,7 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, stageW float32) {
 		fullOrientedW, fullOrientedH = float64(ew), float64(eh)
 	}
 
-	myui.Column(c.Key("qe-drawer-root")).Grow(1).FillWidth().Children(func() {
+	myui.Column(c.Key("qe-drawer-root")).Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
 		// Fallback compact workspace switcher inside drawer when window is narrow (<620 DIP stage)
 		if st.StageW < 620 {
 			myui.Row(c.Key("qe-narrow-tabs")).FillWidth().Padding(0, 14, 8, 14).Gap(4).Children(func() {
@@ -81,7 +81,7 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, stageW float32) {
 		}
 
 		// Scrollable workspace body (guarantees zero clipping at any window height!)
-		myui.Scroll(c.Key("qe-scroll")).Grow(1).FillWidth().Shrink(1).Children(func() {
+		myui.Scroll(c.Key("qe-scroll")).Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
 			myui.Column(c).FillWidth().Padding(4, 16, 16, 16).Gap(15).Children(func() {
 				switch st.EditTab {
 				case app.EditTabCrop:
