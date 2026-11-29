@@ -1,0 +1,243 @@
+package cache
+
+import (
+	"fmt"
+	"image"
+	"math"
+	"os"
+	"strings"
+	"sync"
+
+	"github.com/evanoberholster/imagemeta"
+)
+
+// ImageMeta holds formatted EXIF & visual metadata for the Inspector sidebar.
+type ImageMeta struct {
+	Camera      string // e.g. "Sony ILCE-7M4"
+	Lens        string // e.g. "FE 35mm F1.4 GM"
+	ISO         string // e.g. "ISO 100"
+	Aperture    string // e.g. "f/1.8"
+	Shutter     string // e.g. "1/250s"
+	FocalLength string // e.g. "35mm"
+	DateTaken   string // e.g. "2026-11-29 21:42"
+	ColorSpace  string // e.g. "sRGB" / "Adobe RGB"
+	HasEXIF     bool
+}
+
+// ExposureLine returns a compact photography readout such as "ISO 100 · f/1.8 · 1/250s".
+func (m ImageMeta) ExposureLine() string {
+	parts := make([]string, 0, 4)
+	if m.ISO != "" {
+		parts = append(parts, m.ISO)
+	}
+	if m.Aperture != "" {
+		parts = append(parts, m.Aperture)
+	}
+	if m.Shutter != "" {
+		parts = append(parts, m.Shutter)
+	}
+	if m.FocalLength != "" && len(parts) < 3 {
+		parts = append(parts, m.FocalLength)
+	}
+	return strings.Join(parts, " · ")
+}
+
+// MetaRecord bundles EXIF metadata and extracted Oklab color swatches for a file path.
+type MetaRecord struct {
+	Meta     ImageMeta
+	Swatches []Swatch
+	MetaDone bool
+	PalDone  bool
+}
+
+// MetaStore caches EXIF parsing and 5-color palette extraction asynchronously per path.
+type MetaStore struct {
+	mu       sync.Mutex
+	records  map[string]*MetaRecord
+	onUpdate func()
+}
+
+// NewMetaStore creates a new async metadata + palette cache.
+func NewMetaStore(onUpdate func()) *MetaStore {
+	return &MetaStore{
+		records:  make(map[string]*MetaRecord),
+		onUpdate: onUpdate,
+	}
+}
+
+// Get returns the current snapshot for path and triggers async EXIF / palette extraction if needed.
+func (ms *MetaStore) Get(path string, thumb image.Image) MetaRecord {
+	if path == "" {
+		return MetaRecord{}
+	}
+	ms.mu.Lock()
+	rec, ok := ms.records[path]
+	if !ok {
+		rec = &MetaRecord{}
+		ms.records[path] = rec
+	}
+	needMeta := !rec.MetaDone
+	needPal := !rec.PalDone && thumb != nil
+	if needMeta {
+		rec.MetaDone = true // mark scheduled
+	}
+	if needPal {
+		rec.PalDone = true // mark scheduled
+	}
+	snap := *rec
+	ms.mu.Unlock()
+
+	if needMeta {
+		go func(p string) {
+			meta := ReadEXIF(p)
+			ms.mu.Lock()
+			if r, exists := ms.records[p]; exists {
+				r.Meta = meta
+			}
+			cb := ms.onUpdate
+			ms.mu.Unlock()
+			if cb != nil {
+				cb()
+			}
+		}(path)
+	}
+
+	if needPal {
+		go func(p string, th image.Image) {
+			swatches := ExtractPalette(th, 5)
+			ms.mu.Lock()
+			if r, exists := ms.records[p]; exists {
+				r.Swatches = swatches
+			}
+			cb := ms.onUpdate
+			ms.mu.Unlock()
+			if cb != nil {
+				cb()
+			}
+		}(path, thumb)
+	}
+
+	return snap
+}
+
+// ReadEXIF parses EXIF/camera parameters from path using low-allocation imagemeta.
+func ReadEXIF(path string) ImageMeta {
+	f, err := os.Open(path)
+	if err != nil {
+		return ImageMeta{}
+	}
+	defer f.Close()
+
+	ex, err := imagemeta.Decode(f)
+	if err != nil {
+		return ImageMeta{}
+	}
+
+	var m ImageMeta
+	makeStr := strings.TrimSpace(ex.IFD0.Make)
+	modelStr := strings.TrimSpace(ex.IFD0.Model)
+	if modelStr != "" {
+		if makeStr != "" && !strings.HasPrefix(strings.ToLower(modelStr), strings.ToLower(makeStr)) {
+			m.Camera = makeStr + " " + modelStr
+		} else {
+			m.Camera = modelStr
+		}
+	} else if makeStr != "" {
+		m.Camera = makeStr
+	}
+
+	m.Lens = strings.TrimSpace(ex.ExifIFD.LensModel)
+
+	iso := ex.ExifIFD.ISOSpeedRatings
+	if iso == 0 {
+		iso = ex.ExifIFD.RecommendedExposureIndex
+	}
+	if iso > 0 {
+		m.ISO = fmt.Sprintf("ISO %d", iso)
+	}
+
+	if fn := float64(ex.ExifIFD.FNumber); fn > 0 {
+		m.Aperture = FormatAperture(fn)
+	}
+
+	if s := strings.TrimSpace(ex.ExifIFD.ExposureTime.String()); s != "" && s != "0" && s != "0/0" {
+		if !strings.HasSuffix(s, "s") {
+			s += "s"
+		}
+		m.Shutter = s
+	}
+
+	if fl := float64(ex.ExifIFD.FocalLength); fl > 0 {
+		m.FocalLength = fmt.Sprintf("%.0fmm", math.Round(fl))
+	}
+
+	if dt := ex.OriginalDate(); !dt.IsZero() {
+		m.DateTaken = dt.Format("2006-01-02 15:04")
+	}
+
+	switch ex.ExifIFD.ColorSpace {
+	case 1:
+		m.ColorSpace = "sRGB"
+	case 2:
+		m.ColorSpace = "Adobe RGB"
+	case 65535:
+		m.ColorSpace = "Uncalibrated"
+	}
+
+	m.HasEXIF = m.Camera != "" || m.ISO != "" || m.Aperture != "" || m.Shutter != "" || m.DateTaken != ""
+	return m
+}
+
+// FormatAperture formats an f-number cleanly (e.g., 1.8 -> "f/1.8", 8.0 -> "f/8").
+func FormatAperture(fn float64) string {
+	rounded := math.Round(fn*10) / 10
+	if math.Abs(rounded-math.Round(rounded)) < 0.01 {
+		return fmt.Sprintf("f/%.0f", math.Round(rounded))
+	}
+	return fmt.Sprintf("f/%.1f", rounded)
+}
+
+// FormatAspectRatio returns a recognizable aspect label ("16:9", "3:2", "4:3", "1:1", etc.).
+func FormatAspectRatio(w, h int) string {
+	if w <= 0 || h <= 0 {
+		return "—"
+	}
+	r := float64(w) / float64(h)
+	known := []struct {
+		ratio float64
+		label string
+	}{
+		{1.0, "1:1"},
+		{16.0 / 9.0, "16:9"},
+		{9.0 / 16.0, "9:16"},
+		{3.0 / 2.0, "3:2"},
+		{2.0 / 3.0, "2:3"},
+		{4.0 / 3.0, "4:3"},
+		{3.0 / 4.0, "3:4"},
+		{16.0 / 10.0, "16:10"},
+		{21.0 / 9.0, "21:9"},
+		{5.0 / 4.0, "5:4"},
+		{4.0 / 5.0, "4:5"},
+	}
+	for _, k := range known {
+		if math.Abs(r-k.ratio) < 0.025 {
+			return k.label
+		}
+	}
+	g := gcd(w, h)
+	rw, rh := w/g, h/g
+	if rw <= 24 && rh <= 24 {
+		return fmt.Sprintf("%d:%d", rw, rh)
+	}
+	return fmt.Sprintf("%.2f:1", r)
+}
+
+func gcd(a, b int) int {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	if a < 1 {
+		return 1
+	}
+	return a
+}

@@ -153,4 +153,31 @@ func TestAppUIInspectFlowAndWindowControls(t *testing.T) {
 	if rgba == nil || rgba.Bounds().Dx() != 1280 || rgba.Bounds().Dy() != 800 {
 		t.Fatalf("unexpected rendered frame bounds: %v", rgba.Bounds())
 	}
+
+	// Test opening Inspector drawer (I) and clicking an extracted Oklab palette swatch to copy HEX
+	tt.Key(0, myui.KeyI)
+	if !st.SidebarOpen {
+		t.Fatalf("expected I shortcut to open sidebar")
+	}
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+
+	// Wait briefly for async Oklab palette extraction to populate swatches
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if tt.HasText("#38BDF8") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !tt.HasText("#38BDF8") {
+		t.Fatalf("expected #38BDF8 swatch in Inspector drawer; got texts: %v", tt.Texts())
+	}
+	if err := tt.Click("#38BDF8"); err != nil {
+		t.Fatalf("Click swatch #38BDF8 failed: %v", err)
+	}
+	if got := tt.Clipboard(); got != "#38BDF8" {
+		t.Fatalf("Clipboard after clicking swatch = %q, want #38BDF8", got)
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
 
 	myui "github.com/egoist/mygo/ui"
@@ -13,31 +14,38 @@ const DrawerExpandedWidth = float32(272)
 
 // AppUI renders the entire aicsiy native GPU interface and dispatches keyboard/pointer interactions.
 type AppUI struct {
-	State  *app.State
-	theme  *myui.Theme
-	chrome ChromeState
-	stage  StageState
+	State     *app.State
+	theme     *myui.Theme
+	chrome    ChromeState
+	stage     StageState
+	metaStore *cache.MetaStore
 
 	CompareHoldActive bool
 
-	// Extension hooks populated in Steps 5-8 without coupling Step 3 core chrome:
-	buildDrawerHook    func(c *myui.Context, drawerW float32)
-	buildQuickEditDock func(c *myui.Context, stageW, stageH, imgW, imgH float32, insets app.SafeInsets)
-	drawImageHook      func(p *myui.Painter, stageRect, dst myui.Rect, asset *decoder.Asset)
-	buildStageOverlay  func(c *myui.Context, stageW, stageH float32, dst myui.Rect, asset *decoder.Asset)
-	buildPaletteHook   func(c *myui.Context)
-	onCopyShortcut     func(c *myui.Context)
-	onSaveShortcut     func(c *myui.Context)
-	onUndoShortcut     func(c *myui.Context)
-	onRedoShortcut     func(c *myui.Context)
+	// Extension hooks populated in Steps 6-8 without coupling core chrome:
+	buildQuickEditDrawer func(c *myui.Context, drawerW float32)
+	buildQuickEditDock   func(c *myui.Context, stageW, stageH, imgW, imgH float32, insets app.SafeInsets)
+	drawImageHook        func(p *myui.Painter, stageRect, dst myui.Rect, asset *decoder.Asset)
+	buildStageOverlay    func(c *myui.Context, stageW, stageH float32, dst myui.Rect, asset *decoder.Asset)
+	buildPaletteHook     func(c *myui.Context)
+	onCopyShortcut       func(c *myui.Context)
+	onSaveShortcut       func(c *myui.Context)
+	onUndoShortcut       func(c *myui.Context)
+	onRedoShortcut       func(c *myui.Context)
 }
 
 // NewAppUI creates a new root UI controller bound to state.
 func NewAppUI(state *app.State) *AppUI {
-	return &AppUI{
+	a := &AppUI{
 		State: state,
 		theme: DarkroomTheme(),
 	}
+	a.metaStore = cache.NewMetaStore(func() {
+		if state.Host != nil {
+			state.Host.Update(func() {})
+		}
+	})
+	return a
 }
 
 // View is the MyGo ui.View entry point invoked on the main UI thread.
@@ -82,11 +90,7 @@ func (a *AppUI) View(c *myui.Context) {
 					if drag.Hovered() {
 						topHovered = true
 					}
-					if a.buildDrawerHook != nil {
-						a.buildDrawerHook(c, drawerW)
-					} else {
-						a.buildPlaceholderDrawer(c)
-					}
+					a.buildDrawer(c, drawerW)
 				})
 			}
 		})
@@ -102,19 +106,6 @@ func (a *AppUI) View(c *myui.Context) {
 
 	// Handle global keyboard shortcuts (skipping single-key shortcuts while typing inside a search field).
 	a.handleShortcuts(c, stageW, winH, imgW, imgH, insets)
-}
-
-func (a *AppUI) buildPlaceholderDrawer(c *myui.Context) {
-	st := a.State
-	_, asset, _ := st.CurrentAsset()
-	myui.Column(c).Grow(1).Padding(8, 16, 16, 16).Gap(10).Children(func() {
-		myui.Text(c, "Inspector").FontSize(13).Bold().TextColor(ColorTextPrimary)
-		if asset != nil {
-			myui.Text(c, FormatFileSize(asset.FileSize)).FontSize(12).Font("monospace").TextColor(ColorTextSecondary)
-		} else {
-			myui.Text(c, "No image selected").FontSize(12).TextColor(ColorTextMuted)
-		}
-	})
 }
 
 func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH float32, insets app.SafeInsets) {

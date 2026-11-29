@@ -1,0 +1,244 @@
+package cache
+
+import (
+	"fmt"
+	"image"
+	"image/color"
+	"math"
+	"sort"
+)
+
+// Swatch represents one extracted dominant color in sRGB and Oklab coordinates.
+type Swatch struct {
+	R, G, B uint8
+	Hex     string
+	L       float64 // Oklab lightness [0..1]
+	Weight  float64 // Fraction of sampled pixels [0..1]
+}
+
+type oklab struct {
+	l, a, b float64
+}
+
+// ExtractPalette computes k perceptually distinct dominant swatches (typically 5)
+// using deterministic Oklab K-Means++ clustering, sorted from dark to bright.
+func ExtractPalette(img image.Image, k int) []Swatch {
+	if img == nil || k <= 0 {
+		return nil
+	}
+	bounds := img.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+
+	// Sample up to ~4096 pixels evenly across the thumbnail.
+	stepX := max(w/64, 1)
+	stepY := max(h/64, 1)
+	samples := make([]oklab, 0, 4096)
+	for y := bounds.Min.Y; y < bounds.Max.Y; y += stepY {
+		for x := bounds.Min.X; x < bounds.Max.X; x += stepX {
+			c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+			if c.A < 32 {
+				continue
+			}
+			samples = append(samples, srgbToOklab(c.R, c.G, c.B))
+		}
+	}
+	if len(samples) == 0 {
+		return nil
+	}
+
+	// Deduplicate / cap k to available samples
+	if len(samples) < k {
+		k = len(samples)
+	}
+
+	// Deterministic K-Means++ initialization:
+	// Pick first centroid as the darkest/most common anchor, then iteratively pick the
+	// farthest point in perceptual Oklab distance (with a small chroma boost so luminous
+	// accents like moonlight or highlights earn their own swatch).
+	centroids := make([]oklab, 0, k)
+	firstIdx := 0
+	minL := math.MaxFloat64
+	for i, s := range samples {
+		if s.l < minL {
+			minL = s.l
+			firstIdx = i
+		}
+	}
+	centroids = append(centroids, samples[firstIdx])
+
+	minDist := make([]float64, len(samples))
+	for i := range minDist {
+		minDist[i] = math.MaxFloat64
+	}
+
+	for len(centroids) < k {
+		last := centroids[len(centroids)-1]
+		bestIdx := -1
+		bestScore := -1.0
+		for i, s := range samples {
+			d := dist2Oklab(s, last)
+			if d < minDist[i] {
+				minDist[i] = d
+			}
+			chroma := math.Sqrt(s.a*s.a + s.b*s.b)
+			score := minDist[i] * (1.0 + 1.8*chroma)
+			if score > bestScore {
+				bestScore = score
+				bestIdx = i
+			}
+		}
+		if bestIdx < 0 || bestScore <= 1e-9 {
+			break
+		}
+		centroids = append(centroids, samples[bestIdx])
+	}
+
+	actualK := len(centroids)
+	counts := make([]int, actualK)
+	sums := make([]oklab, actualK)
+
+	// Run 12 iterations of Lloyd's K-Means in Oklab space.
+	for iter := 0; iter < 12; iter++ {
+		for j := 0; j < actualK; j++ {
+			counts[j] = 0
+			sums[j] = oklab{}
+		}
+		for _, s := range samples {
+			bestJ := 0
+			bestD := dist2Oklab(s, centroids[0])
+			for j := 1; j < actualK; j++ {
+				if d := dist2Oklab(s, centroids[j]); d < bestD {
+					bestD = d
+					bestJ = j
+				}
+			}
+			counts[bestJ]++
+			sums[bestJ].l += s.l
+			sums[bestJ].a += s.a
+			sums[bestJ].b += s.b
+		}
+		for j := 0; j < actualK; j++ {
+			if counts[j] > 0 {
+				inv := 1.0 / float64(counts[j])
+				centroids[j] = oklab{
+					l: sums[j].l * inv,
+					a: sums[j].a * inv,
+					b: sums[j].b * inv,
+				}
+			}
+		}
+	}
+
+	total := float64(len(samples))
+	swatches := make([]Swatch, 0, actualK)
+	seenHex := make(map[string]bool, actualK)
+	for j := 0; j < actualK; j++ {
+		if counts[j] == 0 {
+			continue
+		}
+		r, g, b := oklabToSRGB(centroids[j])
+		hex := fmt.Sprintf("#%02X%02X%02X", r, g, b)
+		if seenHex[hex] {
+			continue
+		}
+		seenHex[hex] = true
+		swatches = append(swatches, Swatch{
+			R:      r,
+			G:      g,
+			B:      b,
+			Hex:    hex,
+			L:      centroids[j].l,
+			Weight: float64(counts[j]) / total,
+		})
+	}
+
+	// Sort from darkest to lightest so swatches create a refined visual gradient like Fig. 1.
+	sort.Slice(swatches, func(i, j int) bool {
+		if math.Abs(swatches[i].L-swatches[j].L) > 0.002 {
+			return swatches[i].L < swatches[j].L
+		}
+		return swatches[i].Weight > swatches[j].Weight
+	})
+	return swatches
+}
+
+func dist2Oklab(x, y oklab) float64 {
+	dl := x.l - y.l
+	da := x.a - y.a
+	db := x.b - y.b
+	return dl*dl + da*da + db*db
+}
+
+func srgbToLinear(u uint8) float64 {
+	v := float64(u) / 255.0
+	if v <= 0.04045 {
+		return v / 12.92
+	}
+	return math.Pow((v+0.055)/1.055, 2.4)
+}
+
+func linearToSRGB(v float64) uint8 {
+	if v <= 0 {
+		return 0
+	}
+	if v >= 1 {
+		return 255
+	}
+	var s float64
+	if v <= 0.0031308 {
+		s = 12.92 * v
+	} else {
+		s = 1.055*math.Pow(v, 1.0/2.4) - 0.055
+	}
+	return uint8(math.Round(clamp01(s) * 255.0))
+}
+
+func clamp01(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+// Bjorn Ottosson's canonical sRGB -> Oklab transform.
+func srgbToOklab(r8, g8, b8 uint8) oklab {
+	r := srgbToLinear(r8)
+	g := srgbToLinear(g8)
+	b := srgbToLinear(b8)
+
+	l := 0.4122214708*r + 0.5363325363*g + 0.0514459929*b
+	m := 0.2119034982*r + 0.6806995451*g + 0.1073969566*b
+	s := 0.0883024619*r + 0.2817188376*g + 0.6299787005*b
+
+	l_ := math.Cbrt(l)
+	m_ := math.Cbrt(m)
+	s_ := math.Cbrt(s)
+
+	return oklab{
+		l: 0.2104542553*l_ + 0.7936177850*m_ - 0.0040720468*s_,
+		a: 1.9779984951*l_ - 2.4285922050*m_ + 0.4505937099*s_,
+		b: 0.0259040371*l_ + 0.7827717662*m_ - 0.8086757660*s_,
+	}
+}
+
+func oklabToSRGB(c oklab) (uint8, uint8, uint8) {
+	l_ := c.l + 0.3963377774*c.a + 0.2158037573*c.b
+	m_ := c.l - 0.1055613458*c.a - 0.0638541728*c.b
+	s_ := c.l - 0.0894841775*c.a - 1.2914855480*c.b
+
+	l := l_ * l_ * l_
+	m := m_ * m_ * m_
+	s := s_ * s_ * s_
+
+	r := +4.0767416621*l - 3.3077115913*m + 0.2309699292*s
+	g := -1.2684380046*l + 2.6097574011*m - 0.3413193965*s
+	b := -0.0041960863*l - 0.7034186147*m + 1.7076147010*s
+
+	return linearToSRGB(r), linearToSRGB(g), linearToSRGB(b)
+}
