@@ -42,7 +42,7 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 			panel := myui.Column(c.Key("cmd-palette-panel")).
 				Width(520).MaxHeight(405).
 				Radius(18).Clip().
-				Material(ModalGlass()).
+				Material(a.modalGlass()).
 				Shadow(0, 20, 48, 0, ColorModalShadow).
 				Role(myui.RoleDialog).
 				Label("Command Palette").
@@ -161,6 +161,10 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 	q := strings.ToLower(strings.TrimSpace(a.paletteQuery))
 
 	allCmds := []paletteEntry{
+		{
+			id: "cmd-settings", title: tr.MenuSettings, shortcut: cmdKeySymbol() + ",",
+			run: func(_ *myui.Context) { st.SettingsOpen = true },
+		},
 		{
 			id: "cmd-open", title: tr.CmdOpenImage, shortcut: cmdKeySymbol() + "O",
 			run: func(_ *myui.Context) { a.openFilePicker() },

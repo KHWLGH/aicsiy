@@ -9,9 +9,7 @@ import (
 )
 
 // buildStageContextMenu attaches a bespoke Apple Liquid Glass right-click context menu
-// to the stage surface using MyGo's headless ui.ContextMenuBase (providing native Windows
-// right-button-up activation, Shift+F10/Menu key, viewport edge clamping, keyboard Up/Down,
-// and submenu support with full custom Liquid Glass styling).
+// to the stage surface using MyGo's headless ui.ContextMenuBase.
 func (a *AppUI) buildStageContextMenu(
 	c *myui.Context,
 	target myui.Element,
@@ -23,8 +21,8 @@ func (a *AppUI) buildStageContextMenu(
 
 	menu := myui.ContextMenuBase(c, target, &a.ctxMenuOpen)
 	menu.Popup(func(panel myui.Element) {
-		panel.Width(240).Padding(5).Gap(1).Radius(14).
-			Material(ModalGlass()).
+		panel.Width(244).Padding(5).Gap(1).Radius(14).
+			Material(a.modalGlass()).
 			Shadow(0, 18, 44, 0, ColorModalShadow)
 
 		cmd := cmdKeySymbol()
@@ -51,6 +49,9 @@ func (a *AppUI) buildStageContextMenu(
 
 			ctxMenuSep(c)
 
+			if ctxMenuItem(c, menu.Item(), IconSettings, tr.MenuSettings, cmd+",", false, false).Clicked() {
+				st.SettingsOpen = true
+			}
 			if ctxMenuItem(c, menu.Item(), IconSearch, tr.MenuCommandPalette, cmd+"K", false, false).Clicked() {
 				st.PaletteOpen = true
 			}
@@ -61,12 +62,12 @@ func (a *AppUI) buildStageContextMenu(
 			return
 		}
 
-		// --- Group 1: View & Quick Edit (sleek compact top-level ~360px total height) ---
+		// --- Group 1: Quick Edit & View ---
 		editLbl := tr.MenuQuickEdit
 		if st.Mode == app.ModeQuickEdit {
 			editLbl = tr.MenuExitQuickEdit
 		}
-		if ctxMenuItem(c, menu.Item(), IconAnnotate, editLbl, "E", st.Mode == app.ModeQuickEdit, false).Clicked() {
+		if ctxMenuItem(c, menu.Item(), IconSliders, editLbl, "E", st.Mode == app.ModeQuickEdit, false).Clicked() {
 			st.ToggleQuickEdit()
 		}
 		if ctxMenuItem(c, menu.Item(), nil, tr.MenuFit, "0", st.Viewport.FitMode, false).Clicked() {
@@ -78,9 +79,7 @@ func (a *AppUI) buildStageContextMenu(
 		}
 		if ctxMenuItem(c, menu.Item(), IconRotate, tr.MenuRotateCW, "R", false, false).Clicked() {
 			st.Viewport.RotateCW()
-			if st.Mode == app.ModeQuickEdit {
-				a.Recipe.Crop = a.Recipe.Crop.RotateCW()
-			}
+			a.Recipe.Crop = a.Recipe.Crop.RotateCW()
 		}
 		a.buildViewDarkroomSubmenu(c, menu)
 
@@ -92,7 +91,7 @@ func (a *AppUI) buildStageContextMenu(
 				a.onCopyShortcut(c)
 			}
 		}
-		if ctxMenuItem(c, menu.Item(), nil, tr.MenuSaveCopy, cmd+"S", false, false).Clicked() {
+		if ctxMenuItem(c, menu.Item(), IconSave, tr.MenuSaveCopy, cmd+"S", false, false).Clicked() {
 			if a.onSaveShortcut != nil {
 				a.onSaveShortcut(c)
 			}
@@ -117,13 +116,12 @@ func (a *AppUI) buildStageContextMenu(
 
 		ctxMenuSep(c)
 
-		// --- Group 4: App, Navigation & Trash ---
+		// --- Group 4: Settings, Palette, Close & Trash ---
+		if ctxMenuItem(c, menu.Item(), IconSettings, tr.MenuSettings, cmd+",", false, false).Clicked() {
+			st.SettingsOpen = true
+		}
 		if ctxMenuItem(c, menu.Item(), IconSearch, tr.MenuCommandPalette, cmd+"K", false, false).Clicked() {
 			st.PaletteOpen = true
-		}
-		if ctxMenuItem(c, menu.Item(), IconGlobe, tr.MenuSwitchLang, "", false, false).Clicked() {
-			st.ToggleLang()
-			c.Toast(a.tr().ToastLangSwitched)
 		}
 		if ctxMenuItem(c, menu.Item(), IconArrowLeft, tr.MenuCloseImage, "", false, false).Clicked() {
 			st.CloseImage()
@@ -155,15 +153,18 @@ func (a *AppUI) buildViewDarkroomSubmenu(c *myui.Context, menu myui.MenuParts) {
 	})
 
 	menu.Submenu(sub, func(subPanel myui.Element) {
-		subPanel.Width(216).Padding(5).Gap(1).Radius(14).
-			Material(ModalGlass()).
+		subPanel.Width(220).Padding(5).Gap(1).Radius(14).
+			Material(a.modalGlass()).
 			Shadow(0, 16, 40, 0, ColorModalShadow)
 
-		if ctxMenuItem(c, menu.Item(), nil, tr.MenuRotateCCW, "Shift+R", false, false).Clicked() {
+		if ctxMenuItem(c, menu.Item(), IconRotateCCW, tr.MenuRotateCCW, "Shift+R", false, false).Clicked() {
 			st.Viewport.RotateCCW()
+			a.Recipe.Crop = a.Recipe.Crop.RotateCCW()
 		}
 		if ctxMenuCheckItem(c, menu.CheckItem(st.Viewport.Pixelated), tr.MenuPixelZoom, "Z", st.Viewport.Pixelated).Clicked() {
 			st.Viewport.Pixelated = !st.Viewport.Pixelated
+			st.Settings.Pixelated = st.Viewport.Pixelated
+			st.PersistSettings()
 			if st.Viewport.Pixelated {
 				c.Toast(tr.ToastPixelOn)
 			} else {
@@ -173,12 +174,21 @@ func (a *AppUI) buildViewDarkroomSubmenu(c *myui.Context, menu myui.MenuParts) {
 		if ctxMenuCheckItem(c, menu.CheckItem(st.SidebarOpen), tr.MenuInspector, "I", st.SidebarOpen).Clicked() {
 			st.ToggleSidebar()
 		}
+		if ctxMenuCheckItem(c, menu.CheckItem(st.Settings.ShowFilmstrip), tr.MenuFilmstrip, "T", st.Settings.ShowFilmstrip).Clicked() {
+			st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
+			st.PersistSettings()
+		}
 		pureLbl := tr.MenuPureCanvas
 		if st.PureCanvas {
 			pureLbl = tr.MenuExitPureCanvas
 		}
 		if ctxMenuItem(c, menu.Item(), nil, pureLbl, "Tab", st.PureCanvas, false).Clicked() {
 			st.TogglePureCanvas()
+		}
+		if ctxMenuItem(c, menu.Item(), IconFullscreen, tr.MenuFullscreen, "F11", st.Host != nil && st.Host.IsFullScreen(), false).Clicked() {
+			if st.Host != nil {
+				st.Host.ToggleFullScreen()
+			}
 		}
 		if ctxMenuCheckItem(c, menu.CheckItem(st.Pinned), tr.MenuPin, "P", st.Pinned).Clicked() {
 			st.TogglePin()
@@ -213,7 +223,7 @@ func (a *AppUI) buildBackdropSubmenu(c *myui.Context, menu myui.MenuParts, title
 
 	menu.Submenu(sub, func(subPanel myui.Element) {
 		subPanel.Width(196).Padding(5).Gap(1).Radius(14).
-			Material(ModalGlass()).
+			Material(a.modalGlass()).
 			Shadow(0, 14, 36, 0, ColorModalShadow)
 		a.buildBackdropRadios(c, menu)
 	})
@@ -255,6 +265,8 @@ func (a *AppUI) buildBackdropRadios(c *myui.Context, menu myui.MenuParts) {
 		})
 		if item.Clicked() {
 			st.BgStyle = opt.bg
+			st.Settings.BgStyle = opt.bg
+			st.PersistSettings()
 			c.Toast(fmt.Sprintf(tr.ToastBackdropFmt, opt.label))
 		}
 	}

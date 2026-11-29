@@ -113,6 +113,7 @@ func NewAppUI(state *app.State) *AppUI {
 	a.buildAnnotatePanel = a.buildAnnotatePanelView
 	a.buildAnnotateStage = a.buildAnnotateStageView
 	a.buildPaletteHook = a.buildCommandPalette
+	a.buildSettingsHook = a.buildSettingsCenter
 
 	a.hasAnnotationsFn = func() bool { return len(a.Annotations.Items) > 0 }
 	a.clearAnnotationsFn = func() { a.Annotations.Clear() }
