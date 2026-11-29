@@ -42,10 +42,11 @@ func (m ImageMeta) ExposureLine() string {
 	return strings.Join(parts, " · ")
 }
 
-// MetaRecord bundles EXIF metadata and extracted Oklab color swatches for a file path.
+// MetaRecord bundles EXIF metadata, extracted Oklab color swatches, and 64-bin RGB/Luma histogram.
 type MetaRecord struct {
 	Meta     ImageMeta
 	Swatches []Swatch
+	Hist     Histogram
 	MetaDone bool
 	PalDone  bool
 }
@@ -105,9 +106,11 @@ func (ms *MetaStore) Get(path string, thumb image.Image) MetaRecord {
 	if needPal {
 		go func(p string, th image.Image) {
 			swatches := ExtractPalette(th, 5)
+			hist := ComputeHistogram(th)
 			ms.mu.Lock()
 			if r, exists := ms.records[p]; exists {
 				r.Swatches = swatches
+				r.Hist = hist
 			}
 			cb := ms.onUpdate
 			ms.mu.Unlock()

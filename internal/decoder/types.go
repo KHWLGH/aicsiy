@@ -54,11 +54,27 @@ type Asset struct {
 	Warnings       []string
 	PreviewOnly    bool // True when decoded from embedded RAW JPEG preview
 
-	// Small downsampled thumbnail (<=128px) retained for fast Oklab palette extraction
-	// without keeping the full multi-megabyte CPU pixel buffer alive.
-	Thumb *image.NRGBA
+	// Small downsampled thumbnail (<=128px) retained for fast Oklab palette extraction,
+	// live histograms, filmstrip, and live mosaic preview without keeping multi-MB buffers alive.
+	Thumb       *image.NRGBA
+	ThumbBitmap *ui.Bitmap
 
 	pixelsReleased atomic.Bool
+}
+
+// EnsureThumbBitmap lazily uploads Thumb into a reusable GPU Bitmap on the main UI thread.
+func (a *Asset) EnsureThumbBitmap() *ui.Bitmap {
+	if a == nil {
+		return nil
+	}
+	if a.ThumbBitmap != nil {
+		return a.ThumbBitmap
+	}
+	if a.Thumb != nil {
+		a.ThumbBitmap = ui.NewBitmap(a.Thumb)
+		return a.ThumbBitmap
+	}
+	return a.Bitmap
 }
 
 // EnsurePlayer creates the ui.VideoPlayer on the main UI thread if this asset is animated.

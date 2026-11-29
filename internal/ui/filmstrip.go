@@ -1,0 +1,228 @@
+package ui
+
+import (
+	"fmt"
+	"path/filepath"
+
+	"aicsiy/internal/app"
+	"aicsiy/internal/decoder"
+
+	myui "github.com/egoist/mygo/ui"
+)
+
+// MinimapState tracks pointer dragging inside the corner zoom navigator minimap.
+type MinimapState struct {
+	dragging bool
+}
+
+// buildFilmstrip renders a sleek centered Liquid Glass thumbnail strip above the bottom dock
+// when browsing a multi-image folder in Inspect mode and Settings.ShowFilmstrip is enabled.
+func (a *AppUI) buildFilmstrip(c *myui.Context, stageW, imgW, imgH float32, insets app.SafeInsets) {
+	st := a.State
+	total := st.Playlist.Len()
+	if !st.Settings.ShowFilmstrip || total <= 1 || st.PureCanvas || st.Mode != app.ModeInspect {
+		return
+	}
+
+	curIdx := st.Playlist.Index()
+	// Show up to 9 centered neighbor slots (adapts gracefully to narrower windows)
+	maxVisible := min(total, max(int((stageW-120)/56), 3))
+	if maxVisible > 9 {
+		maxVisible = 9
+	}
+
+	startIdx := curIdx - maxVisible/2
+	if startIdx < 0 {
+		startIdx = 0
+	}
+	if startIdx+maxVisible > total {
+		startIdx = max(total-maxVisible, 0)
+	}
+
+	roaming := st.Viewport.IsRoaming(stageW, st.StageH, imgW, imgH, insets)
+	mat := a.pillGlass(false)
+	if roaming {
+		mat = a.clearStageGlass(false)
+	}
+
+	wrap := myui.Row(c.Key("filmstrip-wrap")).
+		Absolute().Bottom(66).Left(0).Right(0).
+		Justify(myui.Center).
+		PassThrough()
+
+	wrap.Children(func() {
+		strip := myui.Row(c.Key("filmstrip-bar")).
+			Height(50).Padding(5, 8).Gap(6).
+			AlignItems(myui.Center).
+			Radius(14).
+			Material(mat).
+			Shadow(0, 10, 26, 0, ColorPillShadow)
+
+		// Mouse wheel over the filmstrip scrubs rapidly through the folder!
+		strip.HandleInput(func(ev myui.InputEvent) bool {
+			if ev.Kind == myui.InputScroll {
+				if ev.DY > 0 || ev.DX > 0 {
+					st.NextImage()
+				} else if ev.DY < 0 || ev.DX < 0 {
+					st.PrevImage()
+				}
+				return true
+			}
+			return false
+		})
+
+		strip.Children(func() {
+			for idx := startIdx; idx < startIdx+maxVisible; idx++ {
+				idx := idx
+				p := st.Playlist.At(idx)
+				active := idx == curIdx
+				name := filepath.Base(p)
+
+				// Seed from RingCache if already resident, else load async via ThumbStore
+				var bmp *myui.Bitmap
+				if _, cachedAsset, _ := st.Cache.Get(p); cachedAsset != nil && cachedAsset.Thumb != nil {
+					a.thumbStore.Seed(p, cachedAsset.Thumb)
+					bmp = cachedAsset.EnsureThumbBitmap()
+				} else if a.thumbStore != nil {
+					bmp = a.thumbStore.Bitmap(p)
+				}
+
+				thumbW := float32(48)
+				thumbH := float32(38)
+				if active {
+					thumbW = 54
+					thumbH = 40
+				}
+
+				item := myui.Box(c.Key(fmt.Sprintf("fs-item-%d", idx))).
+					Size(thumbW, thumbH).Radius(7).Clip().
+					Cursor(myui.CursorPointer).
+					Tooltip(fmt.Sprintf("%d / %d · %s", idx+1, total, name)).
+					Label(fmt.Sprintf("Thumb %d", idx+1))
+
+				hovered := item.Hovered()
+				item.Draw(func(painter *myui.Painter, r myui.Rect) {
+					painter.Fill(r, myui.RGBA(18, 20, 26, 0.85), 7)
+					if bmp != nil {
+						painter.Clip(r, 7, func() {
+							painter.Image(bmp, r, myui.Cover)
+						})
+					}
+					if active {
+						painter.Stroke(r, ColorAccentCyan, 7, 2.0)
+					} else if hovered {
+						painter.Stroke(r, myui.RGBA(255, 255, 255, 0.48), 7, 1.2)
+					} else {
+						painter.Stroke(r, myui.RGBA(255, 255, 255, 0.14), 7, 1)
+					}
+				})
+
+				if item.Clicked() && idx != curIdx {
+					st.JumpTo(idx)
+				}
+			}
+		})
+	})
+}
+
+// buildZoomMinimap renders an interactive Liquid Glass corner viewport navigator in the
+// bottom-right of the stage whenever zoomed beyond Fit (and Settings.ShowMinimap is true).
+// Clicking or dragging inside the minimap pans the viewport instantaneously across large images.
+func (a *AppUI) buildZoomMinimap(
+	c *myui.Context,
+	stageW, stageH, dispImgW, dispImgH float32,
+	insets app.SafeInsets,
+	dispRect myui.Rect,
+	asset *decoder.Asset,
+) {
+	st := a.State
+	if !st.Settings.ShowMinimap || st.PureCanvas || st.Mode != app.ModeInspect || asset == nil {
+		return
+	}
+	if !st.Viewport.IsRoaming(stageW, stageH, dispImgW, dispImgH, insets) || dispImgW <= 0 || dispImgH <= 0 {
+		return
+	}
+
+	bmp := asset.EnsureThumbBitmap()
+	if bmp == nil {
+		return
+	}
+
+	// Fit minimap box within 132x96 while matching displayed aspect ratio
+	const maxW, maxH = float32(132), float32(96)
+	aspect := dispImgW / dispImgH
+	mapW := maxW
+	mapH := mapW / max(aspect, 0.1)
+	if mapH > maxH {
+		mapH = maxH
+		mapW = mapH * aspect
+	}
+	mapW = max(mapW, 48)
+	mapH = max(mapH, 36)
+
+	nav := myui.Box(c.Key("zoom-minimap")).
+		Absolute().Right(16).Bottom(16).
+		Size(mapW+10, mapH+10).Padding(5).
+		Radius(11).
+		Material(a.clearStageGlass(false)).
+		Shadow(0, 10, 28, 0, ColorPillShadow).
+		Cursor(myui.CursorPointer)
+
+	panToNorm := func(localX, localY float32) {
+		nx := clamp01F32((localX - 5) / mapW)
+		ny := clamp01F32((localY - 5) / mapH)
+		scale := st.Viewport.EffectiveScale(stageW, stageH, dispImgW, dispImgH, insets)
+		cx, cy := st.Viewport.AnchorCenter(stageW, stageH, dispImgW, dispImgH, insets)
+		fullW := dispImgW * scale
+		fullH := dispImgH * scale
+		// Center the chosen normalized image point (nx, ny) at the center of the stage!
+		st.Viewport.OffsetX = (stageW/2 - cx) + (0.5-nx)*fullW
+		st.Viewport.OffsetY = (stageH/2 - cy) + (0.5-ny)*fullH
+		st.Viewport.ClampPan(stageW, stageH, dispImgW, dispImgH, insets)
+	}
+
+	nav.HandleInput(func(ev myui.InputEvent) bool {
+		switch ev.Kind {
+		case myui.InputPointerDown:
+			if ev.Button == 0 {
+				a.minimap.dragging = true
+				panToNorm(ev.X, ev.Y)
+				return true
+			}
+		case myui.InputPointerMove:
+			if a.minimap.dragging {
+				panToNorm(ev.X, ev.Y)
+				return true
+			}
+		case myui.InputPointerUp:
+			if a.minimap.dragging {
+				a.minimap.dragging = false
+				return true
+			}
+		}
+		return false
+	})
+
+	nav.Draw(func(p *myui.Painter, r myui.Rect) {
+		inner := myui.Rect{X: r.X + 5, Y: r.Y + 5, W: mapW, H: mapH}
+		p.Clip(inner, 6, func() {
+			p.Fill(inner, myui.RGBA(12, 14, 18, 0.72), 6)
+			p.Image(bmp, inner, myui.FillBox)
+
+			// Compute visible stage viewport rectangle in normalized [0..1] image coords
+			vx0 := clamp01F32((0 - dispRect.X) / max(dispRect.W, 1))
+			vy0 := clamp01F32((0 - dispRect.Y) / max(dispRect.H, 1))
+			vx1 := clamp01F32((stageW - dispRect.X) / max(dispRect.W, 1))
+			vy1 := clamp01F32((stageH - dispRect.Y) / max(dispRect.H, 1))
+
+			vr := myui.Rect{
+				X: inner.X + vx0*inner.W,
+				Y: inner.Y + vy0*inner.H,
+				W: max((vx1-vx0)*inner.W, 6),
+				H: max((vy1-vy0)*inner.H, 6),
+			}
+			p.Fill(vr, myui.RGBA(56, 189, 248, 0.18), 3)
+			p.Stroke(vr, ColorAccentCyan, 3, 1.6)
+		})
+	})
+}

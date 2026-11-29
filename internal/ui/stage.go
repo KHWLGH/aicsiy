@@ -16,16 +16,17 @@ var brandIconBitmap, _ = myui.DecodeBitmapScaled(resources.IconPNG, 160)
 
 // StageState stores ephemeral pointer gesture state for panning & double-click detection.
 type StageState struct {
-	panning     bool
-	lastX       float32
-	lastY       float32
-	displayedID string
-	drawnFrames int
+	panning        bool
+	lastX          float32
+	lastY          float32
+	displayedID    string
+	drawnFrames    int
+	lastRotation90 int
 }
 
 // buildStage renders the darkroom stage, active image (respecting Safe Stage Inset in Fit mode
 // and full-bleed refraction roaming in Zoom > Fit mode per Decision 1A), welcome drop zone,
-// and custom hooks for GPU shader / crop / annotations.
+// filmstrip, corner minimap, and custom hooks for GPU shader / crop / annotations.
 func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH float32, insets app.SafeInsets, topHovered bool) {
 	st := a.State
 	insets = st.ActiveInsets()
@@ -34,8 +35,10 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 
 	entryState, asset, loadErr := st.CurrentAsset()
 	if asset != nil {
-		imgW = float32(asset.Width)
-		imgH = float32(asset.Height)
+		imgW, imgH = a.displayedBaseSize(float32(asset.Width), float32(asset.Height))
+		if asset.Thumb != nil && a.thumbStore != nil {
+			a.thumbStore.Seed(asset.Path, asset.Thumb)
+		}
 	}
 
 	// Track whether we already showed this asset for one frame so ReleasePixels() runs safely post-upload.
@@ -66,7 +69,10 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 		// 2. Top floating chrome (brand/filename pill + back button + action pill + drag strip)
 		topHovered = a.buildTopBar(c, stageW, imgW, imgH, insets)
 
-		// 3. Bottom floating dock (Inspect pill, Quick Edit dial dock, or Pure Canvas hover exit pill)
+		// 3. Bottom floating folder thumbnail filmstrip (when >1 image in Inspect mode)
+		a.buildFilmstrip(c, stageW, imgW, imgH, insets)
+
+		// 4. Bottom floating dock (Inspect pill, Quick Edit dial dock, or Pure Canvas hover exit pill)
 		pureBottomHot := false
 		if st.PureCanvas {
 			if _, py, ok := stage.PointerPosition(); ok && py >= stageH-76 {
@@ -169,7 +175,16 @@ func (a *AppUI) buildCanvasSurface(
 			}
 			return true
 		case myui.InputScroll:
-			if !ev.Precise || ev.Mods&myui.Cmd != 0 || ev.Mods&myui.Ctrl != 0 {
+			ctrlHeld := ev.Mods&myui.Cmd != 0 || ev.Mods&myui.Ctrl != 0
+			if !ev.Precise && !ctrlHeld && st.Settings.WheelMode == app.WheelNavigate && st.Mode == app.ModeInspect {
+				if ev.DY > 0 || ev.DX > 0 {
+					st.NextImage()
+				} else if ev.DY < 0 || ev.DX < 0 {
+					st.PrevImage()
+				}
+				return true
+			}
+			if !ev.Precise || ctrlHeld {
 				// Mouse wheel notch or Ctrl+scroll -> Figma cursor-anchored zoom
 				var factor float32 = 1.0
 				if ev.DY < 0 {
@@ -306,62 +321,93 @@ func (a *AppUI) buildCanvasSurface(
 		}
 	}
 
-	// Optional interactive overlay hook (crop handles, split compare slider, vector annotations in Steps 6-8)
+	// Optional interactive overlay hook (crop handles, split compare slider, vector annotations)
 	if a.buildStageOverlay != nil {
 		a.buildStageOverlay(c, stageW, stageH, dispRect, asset)
 	}
+
+	// Interactive corner zoom navigator minimap when roaming past Fit
+	a.buildZoomMinimap(c, stageW, stageH, imgW, imgH, insets, dispRect, asset)
 }
 
 func (a *AppUI) buildEmptyState(c *myui.Context) {
 	tr := a.tr()
-	myui.Column(c.Key("empty-darkroom")).Fill().Center().Gap(16).DragWindow().Children(func() {
-		if brandIconBitmap != nil {
-			myui.Image(c, brandIconBitmap).Size(88, 88)
-		} else {
-			myui.Image(c, IconBrandMark).Size(76, 76)
-		}
-
-		myui.Column(c).AlignItems(myui.Center).Gap(5).Children(func() {
-			myui.Text(c, "aicsiy — "+tr.BrandSubtitle).FontSize(18).Bold().TextColor(ColorTextPrimary)
-			myui.Text(c, tr.WelcomeTagline).FontSize(12.5).TextColor(ColorTextSecondary)
-		})
-
-		myui.Row(c).Margin(6, 0, 0, 0).Gap(10).AlignItems(myui.Center).Children(func() {
-			openBtn := myui.Row(c.Key("welcome-open-btn")).
-				Height(40).Padding(0, 20).Gap(8).
-				AlignItems(myui.Center).Radius(20).
-				Material(PillGlass(true)).
-				Shadow(0, 8, 22, 0, ColorPillShadow).
-				Cursor(myui.CursorPointer).
-				Label(tr.OpenImageAction)
-			openBtn.Children(func() {
-				myui.Icon(c, IconFolder).Size(15, 15).TextColor(ColorAccentCyan)
-				myui.Text(c, tr.OpenImageAction).FontSize(13).FontWeight(500).TextColor(ColorTextPrimary)
+	myui.Column(c.Key("empty-darkroom")).Fill().Center().Padding(24).DragWindow().Children(func() {
+		// Flagship Liquid Glass Darkroom Hero Card
+		hero := myui.Column(c.Key("welcome-hero-card")).
+			Width(540).Padding(34, 36, 28, 36).Gap(18).
+			AlignItems(myui.Center).
+			Radius(26).
+			Material(a.pillGlass(false)).
+			Shadow(0, 24, 60, 0, ColorModalShadow)
+		hero.Children(func() {
+			// Glowing app emblem with subtle halo
+			iconWrap := myui.Box(c).Size(92, 92).Radius(24).Center().
+				Shadow(0, 12, 32, 0, myui.RGBA(56, 189, 248, 0.28))
+			iconWrap.Children(func() {
+				if brandIconBitmap != nil {
+					myui.Image(c, brandIconBitmap).Size(88, 88)
+				} else {
+					myui.Image(c, IconBrandMark).Size(80, 80)
+				}
 			})
-			if openBtn.Clicked() {
-				a.openFilePicker()
-			}
 
-			folderBtn := myui.Row(c.Key("welcome-folder-btn")).
-				Height(40).Padding(0, 16).Gap(6).
-				AlignItems(myui.Center).Radius(20).
-				Material(PillGlass(true)).
-				Shadow(0, 8, 22, 0, ColorPillShadow).
-				Cursor(myui.CursorPointer).
-				Label(tr.OpenFolderBtn)
-			folderBtn.Children(func() {
-				myui.Text(c, tr.OpenFolderBtn).FontSize(12.5).TextColor(ColorTextSecondary)
+			myui.Column(c).AlignItems(myui.Center).Gap(6).Children(func() {
+				myui.Text(c, "aicsiy — "+tr.BrandSubtitle).FontSize(20).Bold().TextColor(ColorTextPrimary).SingleLine()
+				myui.Text(c, tr.WelcomeTagline).FontSize(13).TextColor(ColorTextSecondary).SingleLine()
 			})
-			if folderBtn.Clicked() {
-				a.openFolderPicker()
-			}
-		})
 
-		myui.Row(c).Margin(6, 0, 0, 0).Gap(16).AlignItems(myui.Center).Children(func() {
-			hintBadge(c, cmdKeySymbol()+"O", tr.HintOpen)
-			hintBadge(c, "Tab", tr.HintPureCanvas)
-			hintBadge(c, "E", tr.HintQuickEdit)
-			hintBadge(c, cmdKeySymbol()+"K", tr.HintCommands)
+			// Primary & Secondary CTAs with unmistakable visual hierarchy
+			myui.Row(c).Margin(4, 0, 2, 0).Gap(12).AlignItems(myui.Center).Children(func() {
+				openBtn := myui.Row(c.Key("welcome-open-btn")).
+					Height(42).Padding(0, 22).Gap(8).
+					AlignItems(myui.Center).Radius(21).
+					Material(AccentGlass()).
+					Shadow(0, 10, 26, 0, myui.RGBA(14, 165, 233, 0.32)).
+					Cursor(myui.CursorPointer).
+					Label(tr.OpenImageAction)
+				openBtn.Children(func() {
+					myui.Icon(c, IconFolder).Size(15, 15).TextColor(ColorAccentBright)
+					myui.Text(c, tr.OpenImageAction).FontSize(13).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
+				})
+				if openBtn.Clicked() {
+					a.openFilePicker()
+				}
+
+				folderBtn := myui.Row(c.Key("welcome-folder-btn")).
+					Height(42).Padding(0, 18).Gap(7).
+					AlignItems(myui.Center).
+					Cursor(myui.CursorPointer).
+					Label(tr.OpenFolderBtn)
+				StyleGlassCard(folderBtn, 21, false, folderBtn.Hovered())
+				folderBtn.Children(func() {
+					myui.Text(c, tr.OpenFolderBtn).FontSize(13).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
+				})
+				if folderBtn.Clicked() {
+					a.openFolderPicker()
+				}
+			})
+
+			// Zero-CGo Format Matrix Tag Strip
+			myui.Row(c).Gap(6).Wrap().Justify(myui.Center).Children(func() {
+				for _, tag := range []string{"PNG / JPG / WebP", "AVIF / HEIC / JXL", "SVG / GIF / APNG", "EXR / DDS / QOI / KRA", "RAW (CR3·NEF·ARW·DNG·RAF)"} {
+					pill := myui.Box(c).Height(22).Padding(0, 9).Center()
+					StyleGlassCard(pill, 11, false, false)
+					pill.Children(func() {
+						myui.Text(c, tag).FontSize(10.5).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
+					})
+				}
+			})
+
+			myui.Box(c).FillWidth().Height(1).Margin(2, 0).Background(ColorHairline)
+
+			myui.Row(c).Gap(14).Wrap().Justify(myui.Center).AlignItems(myui.Center).Children(func() {
+				hintBadge(c, cmdKeySymbol()+"O", tr.HintOpen)
+				hintBadge(c, "Tab", tr.HintPureCanvas)
+				hintBadge(c, "E", tr.HintQuickEdit)
+				hintBadge(c, cmdKeySymbol()+"K", tr.HintCommands)
+				hintBadge(c, cmdKeySymbol()+",", tr.SettingsBtn)
+			})
 		})
 	})
 }

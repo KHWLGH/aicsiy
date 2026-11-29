@@ -20,14 +20,19 @@ var annotateSwatches = []color.NRGBA{
 	{R: 0xFF, G: 0xFF, B: 0xFF, A: 255}, // Pure White
 }
 
-// AnnotateUIState tracks active tool, ink color, stroke size, and pointer drag draft.
+// AnnotateUIState tracks active tool, ink color, stroke size, selection, and pointer drag draft.
 type AnnotateUIState struct {
-	Tool       editor.AnnotateKind
-	ColorIdx   int
-	StrokeStep int // 0=S, 1=M, 2=L
+	Tool        editor.AnnotateKind
+	ColorIdx    int
+	StrokeStep  int // 0=S, 1=M, 2=L
+	SelectedIdx int // -1 when none selected
 
-	drawing bool
-	draft   editor.Annotation
+	drawing      bool
+	moving       bool
+	moveRecorded bool
+	moveLastNX   float64
+	moveLastNY   float64
+	draft        editor.Annotation
 }
 
 func (s *AnnotateUIState) strokeWidthNorm() float64 {
