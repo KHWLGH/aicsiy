@@ -325,7 +325,13 @@ func darkroomSlider(c *myui.Context, key, label string, value *float64, lo, hi f
 // buildQuickEditStageOverlay renders the crisp white corner-bracket Crop frame (Fig. 2)
 // and draggable vertical Split Compare curtain directly over the displayed image.
 func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float32, dst myui.Rect, asset *decoder.Asset) {
-	if a.State.Mode != app.ModeQuickEdit || asset == nil || dst.W <= 2 || dst.H <= 2 {
+	if asset == nil || dst.W <= 2 || dst.H <= 2 {
+		return
+	}
+	if a.State.Mode != app.ModeQuickEdit {
+		if a.buildAnnotateStage != nil && len(a.Annotations.Items) > 0 {
+			a.buildAnnotateStage(c, dst, asset)
+		}
 		return
 	}
 

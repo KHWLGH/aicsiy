@@ -27,9 +27,14 @@ type AppUI struct {
 	// Non-destructive Quick Edit state & 120Hz GPU shader
 	Recipe      editor.Recipe
 	Annotations editor.AnnotationStack
+	annotateUI  AnnotateUIState
 	grader      *editor.GPUGrader
 	dial        DialState
 	cropDrag    CropDragState
+
+	// Command Palette (Ctrl+K) state
+	paletteQuery    string
+	paletteSelected int
 
 	CompareHoldActive bool
 
@@ -82,6 +87,9 @@ func NewAppUI(state *app.State) *AppUI {
 	a.buildQuickEditDock = a.buildQuickEditDockView
 	a.buildQuickEditDrawer = a.buildQuickEditDrawerView
 	a.buildStageOverlay = a.buildQuickEditStageOverlay
+	a.buildAnnotatePanel = a.buildAnnotatePanelView
+	a.buildAnnotateStage = a.buildAnnotateStageView
+	a.buildPaletteHook = a.buildCommandPalette
 
 	a.hasAnnotationsFn = func() bool { return len(a.Annotations.Items) > 0 }
 	a.clearAnnotationsFn = func() { a.Annotations.Clear() }

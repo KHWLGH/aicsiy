@@ -282,4 +282,52 @@ func TestAppUIInspectFlowAndWindowControls(t *testing.T) {
 	if info, err := os.Stat(outCopy); err != nil || info.Size() < 64 {
 		t.Fatalf("expected Save Copy to write %s, err=%v", outCopy, err)
 	}
+
+	// Test Annotate mode: enable Annotate, draw an arrow stroke, Undo & Redo
+	if err := tt.Click("Annotate"); err != nil {
+		t.Fatalf("Click Annotate failed: %v", err)
+	}
+	if !uiApp.Recipe.AnnotateActive {
+		t.Fatalf("expected AnnotateActive=true")
+	}
+	if !tt.HasText("Arrow") || !tt.HasText("Box") || !tt.HasText("Marker") || !tt.HasText("Mosaic") {
+		t.Fatalf("expected Annotate tool strip in drawer; got texts: %v", tt.Texts())
+	}
+	// Drag arrow across center of stage (stage width = 1280 - 272 = 1008)
+	tt.Press(350, 300)
+	tt.Move(600, 450)
+	tt.Release(600, 450)
+	if len(uiApp.Annotations.Items) != 1 {
+		t.Fatalf("expected 1 committed arrow annotation, got %d", len(uiApp.Annotations.Items))
+	}
+	tt.Key(myui.Cmd, myui.KeyZ)
+	if len(uiApp.Annotations.Items) != 0 {
+		t.Fatalf("expected Undo to pop annotation")
+	}
+	tt.Key(myui.Cmd, myui.KeyY)
+	if len(uiApp.Annotations.Items) != 1 {
+		t.Fatalf("expected Redo to restore annotation")
+	}
+
+	// Test Ctrl+K Command Palette fuzzy jump back to 01_moon.png
+	tt.Key(myui.Cmd, myui.KeyK)
+	tt.Frame()
+	if !st.PaletteOpen {
+		t.Fatalf("expected Ctrl+K to open Command Palette")
+	}
+	tt.Type("01_moon")
+	tt.Frame()
+	if !tt.HasText("01_moon.png") {
+		t.Fatalf("expected fuzzy match 01_moon.png in command palette; got texts: %v", tt.Texts())
+	}
+	if err := tt.Click("01_moon.png"); err != nil {
+		t.Fatalf("Click 01_moon.png in palette failed: %v", err)
+	}
+	if st.PaletteOpen {
+		t.Fatalf("expected palette to close after selecting file")
+	}
+	waitReady(t, st)
+	if filepath.Base(st.Playlist.Current()) != "01_moon.png" {
+		t.Fatalf("expected jump to 01_moon.png, got %s", st.Playlist.Current())
+	}
 }
