@@ -7,9 +7,12 @@ import (
 	"aicsiy/internal/app"
 	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
+	"aicsiy/resources"
 
 	myui "github.com/egoist/mygo/ui"
 )
+
+var brandIconBitmap, _ = myui.DecodeBitmapScaled(resources.IconPNG, 160)
 
 // StageState stores ephemeral pointer gesture state for panning & double-click detection.
 type StageState struct {
@@ -294,7 +297,11 @@ func (a *AppUI) buildCanvasSurface(
 
 func (a *AppUI) buildEmptyState(c *myui.Context) {
 	myui.Column(c.Key("empty-darkroom")).Fill().Center().Gap(14).DragWindow().Children(func() {
-		myui.Image(c, IconBrandMark).Size(72, 72)
+		if brandIconBitmap != nil {
+			myui.Image(c, brandIconBitmap).Size(84, 84)
+		} else {
+			myui.Image(c, IconBrandMark).Size(72, 72)
+		}
 
 		myui.Column(c).AlignItems(myui.Center).Gap(4).Children(func() {
 			myui.Text(c, "aicsiy — All I Can See Is You").FontSize(18).Bold().TextColor(ColorTextPrimary)

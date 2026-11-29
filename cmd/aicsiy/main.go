@@ -9,6 +9,7 @@ import (
 
 	"aicsiy/internal/app"
 	appUI "aicsiy/internal/ui"
+	"aicsiy/resources"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -158,7 +159,7 @@ func firstCLIImageArg(args []string, workingDir string) string {
 
 func main() {
 	mygo.App.SetName("aicsiy")
-	mygo.App.SetVersion("0.1.0")
+	mygo.App.SetVersion("0.4.0")
 
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
@@ -227,6 +228,7 @@ func main() {
 			Content:           ui.View(rootUI.View),
 		})
 		host.setWindow(win)
+		_ = win.SetIcon(resources.IconPNG)
 
 		win.OnFileDrop(func(e *mygo.FileDropEvent) {
 			if len(e.Paths) > 0 {
