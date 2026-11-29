@@ -1,0 +1,105 @@
+package decoder
+
+import (
+	"image"
+	"sync/atomic"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// Format identifies a sniffed image container/codec.
+type Format string
+
+const (
+	FormatUnknown     Format = "unknown"
+	FormatPNG         Format = "PNG"
+	FormatAPNG        Format = "APNG"
+	FormatJPEG        Format = "JPEG"
+	FormatGIF         Format = "GIF"
+	FormatGIFAnimated Format = "GIF (Anim)"
+	FormatWebP        Format = "WebP"
+	FormatBMP         Format = "BMP"
+	FormatTIFF        Format = "TIFF"
+	FormatSVG         Format = "SVG"
+	FormatAVIF        Format = "AVIF"
+	FormatHEIC        Format = "HEIC"
+	FormatJXL         Format = "JPEG XL"
+	FormatEXR         Format = "OpenEXR"
+	FormatDDS         Format = "DDS"
+	FormatTGA         Format = "TGA"
+	FormatICO         Format = "ICO"
+	FormatQOI         Format = "QOI"
+	FormatKRA         Format = "Krita"
+	FormatJXR         Format = "JPEG XR"
+	FormatRAW         Format = "RAW"
+)
+
+// Asset holds a decoded image ready for GPU presentation in aicsiy.
+type Asset struct {
+	Path        string
+	Format      Format
+	FormatLabel string
+	FileSize    int64
+	Width       int
+	Height      int
+
+	// Exactly one primary visual representation is populated:
+	Bitmap      *ui.Bitmap      // Static raster image (GPU uploaded on first draw)
+	SVG         *ui.SVG         // Vector SVG (atlas-cached by MyGo)
+	AnimDecoder ui.VideoDecoder // Animated decoder (GIF/APNG/JXL/etc.); turned into Player on main thread
+	Player      *ui.VideoPlayer // Lazily initialized on main UI thread from AnimDecoder
+
+	// Optional metadata / diagnostics
+	SVGUnsupported []string
+	Warnings       []string
+	PreviewOnly    bool // True when decoded from embedded RAW JPEG preview
+
+	// Small downsampled thumbnail (<=128px) retained for fast Oklab palette extraction
+	// without keeping the full multi-megabyte CPU pixel buffer alive.
+	Thumb *image.NRGBA
+
+	pixelsReleased atomic.Bool
+}
+
+// EnsurePlayer creates the ui.VideoPlayer on the main UI thread if this asset is animated.
+func (a *Asset) EnsurePlayer() *ui.VideoPlayer {
+	if a == nil {
+		return nil
+	}
+	if a.Player != nil {
+		return a.Player
+	}
+	if a.AnimDecoder == nil {
+		return nil
+	}
+	p, err := ui.NewVideoPlayer(a.AnimDecoder)
+	if err != nil {
+		return nil
+	}
+	p.SetLoop(true).SetMuted(true)
+	a.Player = p
+	return p
+}
+
+// MarkDisplayed releases CPU pixel buffers once the bitmap has uploaded to GPU.
+// Must be called on the main UI thread after at least one rendered frame.
+func (a *Asset) MarkDisplayed() {
+	if a == nil || a.Bitmap == nil {
+		return
+	}
+	if a.pixelsReleased.CompareAndSwap(false, true) {
+		a.Bitmap.ReleasePixels()
+	}
+}
+
+// Close releases active resources (such as an animated VideoPlayer) on eviction.
+// Must be called on the main UI thread if Player != nil.
+func (a *Asset) Close() {
+	if a == nil {
+		return
+	}
+	if a.Player != nil {
+		a.Player.Close()
+		a.Player = nil
+	}
+}

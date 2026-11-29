@@ -1,0 +1,319 @@
+package app
+
+import (
+	"math"
+
+	"github.com/egoist/mygo/ui"
+)
+
+const (
+	MinZoomScale = 0.05
+	MaxZoomScale = 64.0
+)
+
+// SafeInsets defines the outer darkroom margins reserved for floating pills
+// so that Fit mode guarantees 0% pixel occlusion.
+type SafeInsets struct {
+	Top    float32
+	Bottom float32
+	Left   float32
+	Right  float32
+}
+
+// DefaultInspectInsets returns safe margins for default inspection mode
+// (top brand/action pills + bottom navigation/zoom pill).
+func DefaultInspectInsets() SafeInsets {
+	return SafeInsets{Top: 64, Bottom: 76, Left: 28, Right: 28}
+}
+
+// QuickEditInsets returns safe margins for Quick Edit mode
+// (expanded semicircular straighten dial + circular tool dock at bottom).
+func QuickEditInsets() SafeInsets {
+	return SafeInsets{Top: 64, Bottom: 112, Left: 28, Right: 28}
+}
+
+// PureCanvasInsets returns zero margins for Tab pure-canvas mode.
+func PureCanvasInsets() SafeInsets {
+	return SafeInsets{Top: 0, Bottom: 0, Left: 0, Right: 0}
+}
+
+// Viewport manages the image-to-stage transform with Safe Stage Inset framing,
+// Figma-style cursor-anchored zooming, Zoom > Fit full-bleed roaming (Decision 1A),
+// and discrete 90-degree viewing rotation.
+type Viewport struct {
+	FitMode    bool
+	Scale      float32 // DIPs per image pixel (1.0 == 100% / 1:1)
+	OffsetX    float32 // Pan offset from safe/stage center in DIPs
+	OffsetY    float32
+	Rotation90 int // 0, 90, 180, 270 clockwise
+	Pixelated  bool
+}
+
+// NewViewport creates a viewport defaulted to zero-occlusion Fit mode.
+func NewViewport() Viewport {
+	return Viewport{
+		FitMode: true,
+		Scale:   1.0,
+	}
+}
+
+// Reset returns to Fit mode with zero pan and zero rotation.
+func (v *Viewport) Reset() {
+	v.FitMode = true
+	v.Scale = 1.0
+	v.OffsetX = 0
+	v.OffsetY = 0
+	v.Rotation90 = 0
+}
+
+// Fit resets zoom and pan to Safe Stage Fit while preserving Rotation90 & Pixelated.
+func (v *Viewport) Fit() {
+	v.FitMode = true
+	v.OffsetX = 0
+	v.OffsetY = 0
+}
+
+// RotateCW rotates the display orientation 90 degrees clockwise and re-fits if in FitMode.
+func (v *Viewport) RotateCW() {
+	v.Rotation90 = (v.Rotation90 + 90) % 360
+	if v.FitMode {
+		v.OffsetX = 0
+		v.OffsetY = 0
+	}
+}
+
+// RotateCCW rotates 90 degrees counter-clockwise.
+func (v *Viewport) RotateCCW() {
+	v.Rotation90 = (v.Rotation90 + 270) % 360
+	if v.FitMode {
+		v.OffsetX = 0
+		v.OffsetY = 0
+	}
+}
+
+// EffectiveSize swaps width and height when rotated 90 or 270 degrees.
+func (v *Viewport) EffectiveSize(imgW, imgH float32) (float32, float32) {
+	if v.Rotation90 == 90 || v.Rotation90 == 270 {
+		return imgH, imgW
+	}
+	return imgW, imgH
+}
+
+// SafeRect computes the unobstructed safe box inside the stage.
+func SafeRect(stageW, stageH float32, insets SafeInsets) ui.Rect {
+	w := max(stageW-insets.Left-insets.Right, 1)
+	h := max(stageH-insets.Top-insets.Bottom, 1)
+	return ui.Rect{
+		X: insets.Left,
+		Y: insets.Top,
+		W: w,
+		H: h,
+	}
+}
+
+// FitScale computes the scale that fits the image inside the Safe Stage Inset.
+func (v *Viewport) FitScale(stageW, stageH, imgW, imgH float32, insets SafeInsets) float32 {
+	ew, eh := v.EffectiveSize(imgW, imgH)
+	if ew <= 0 || eh <= 0 {
+		return 1.0
+	}
+	safe := SafeRect(stageW, stageH, insets)
+	sx := safe.W / ew
+	sy := safe.H / eh
+	s := min(sx, sy)
+	if s <= 0 {
+		return 1.0
+	}
+	return s
+}
+
+// EffectiveScale returns the actual active scale (resolving FitMode dynamically).
+func (v *Viewport) EffectiveScale(stageW, stageH, imgW, imgH float32, insets SafeInsets) float32 {
+	if v.FitMode {
+		return v.FitScale(stageW, stageH, imgW, imgH, insets)
+	}
+	return clamp32(v.Scale, MinZoomScale, MaxZoomScale)
+}
+
+// IsRoaming reports whether the viewport is zoomed beyond FitScale (Decision 1A).
+// When true, the image is allowed to bleed across the full stage underneath the
+// floating Liquid Glass pills so that edge lens refraction activates naturally.
+func (v *Viewport) IsRoaming(stageW, stageH, imgW, imgH float32, insets SafeInsets) bool {
+	if v.FitMode {
+		return false
+	}
+	fit := v.FitScale(stageW, stageH, imgW, imgH, insets)
+	return v.Scale > fit*1.005
+}
+
+// AnchorCenter returns the visual center of the stage:
+// in Fit or <=Fit mode it centers within SafeRect; in Roaming mode it smoothly centers in full stage.
+func (v *Viewport) AnchorCenter(stageW, stageH, imgW, imgH float32, insets SafeInsets) (float32, float32) {
+	safe := SafeRect(stageW, stageH, insets)
+	return safe.X + safe.W/2, safe.Y + safe.H/2
+}
+
+// DisplayRect returns the exact destination rectangle (in stage-local DIPs) where the
+// oriented image should be painted.
+func (v *Viewport) DisplayRect(stageW, stageH, imgW, imgH float32, insets SafeInsets) ui.Rect {
+	ew, eh := v.EffectiveSize(imgW, imgH)
+	if ew <= 0 || eh <= 0 {
+		return ui.Rect{}
+	}
+	scale := v.EffectiveScale(stageW, stageH, imgW, imgH, insets)
+	cx, cy := v.AnchorCenter(stageW, stageH, imgW, imgH, insets)
+	w := ew * scale
+	h := eh * scale
+	return ui.Rect{
+		X: cx + v.OffsetX - w/2,
+		Y: cy + v.OffsetY - h/2,
+		W: w,
+		H: h,
+	}
+}
+
+// ZoomAt performs Figma-style cursor-anchored zooming, keeping the exact pixel under
+// (cursorX, cursorY) locked beneath the pointer.
+func (v *Viewport) ZoomAt(cursorX, cursorY, stageW, stageH, imgW, imgH, factor float32, insets SafeInsets) {
+	if factor <= 0 || math.IsNaN(float64(factor)) || math.IsInf(float64(factor), 0) {
+		return
+	}
+	oldScale := v.EffectiveScale(stageW, stageH, imgW, imgH, insets)
+	newScale := clamp32(oldScale*factor, MinZoomScale, MaxZoomScale)
+	if math.Abs(float64(newScale-oldScale)) < 1e-6 {
+		return
+	}
+
+	cx, cy := v.AnchorCenter(stageW, stageH, imgW, imgH, insets)
+	// Current image center in stage coords is (cx + OffsetX, cy + OffsetY).
+	// Keep (cursor - imgCenter) scaled by newScale/oldScale.
+	ratio := newScale / oldScale
+	imgCenterX := cx + v.OffsetX
+	imgCenterY := cy + v.OffsetY
+
+	newCenterX := cursorX - (cursorX-imgCenterX)*ratio
+	newCenterY := cursorY - (cursorY-imgCenterY)*ratio
+
+	v.FitMode = false
+	v.Scale = newScale
+	v.OffsetX = newCenterX - cx
+	v.OffsetY = newCenterY - cy
+
+	// Snap cleanly back to centered when zoomed down to or below FitScale.
+	fit := v.FitScale(stageW, stageH, imgW, imgH, insets)
+	if newScale <= fit*1.001 && factor < 1.0 && newScale >= fit*0.92 {
+		v.Fit()
+		return
+	}
+	v.ClampPan(stageW, stageH, imgW, imgH, insets)
+}
+
+// SetActualSize switches to 1:1 (100%) centered on (cursorX, cursorY), or stage center if negative.
+func (v *Viewport) SetActualSize(cursorX, cursorY, stageW, stageH, imgW, imgH float32, insets SafeInsets) {
+	oldScale := v.EffectiveScale(stageW, stageH, imgW, imgH, insets)
+	if cursorX < 0 || cursorY < 0 {
+		cx, cy := v.AnchorCenter(stageW, stageH, imgW, imgH, insets)
+		cursorX, cursorY = cx, cy
+	}
+	if oldScale <= 0 {
+		v.FitMode = false
+		v.Scale = 1.0
+		v.OffsetX = 0
+		v.OffsetY = 0
+		return
+	}
+	v.ZoomAt(cursorX, cursorY, stageW, stageH, imgW, imgH, 1.0/oldScale, insets)
+	v.FitMode = false
+	v.Scale = 1.0
+	v.ClampPan(stageW, stageH, imgW, imgH, insets)
+}
+
+// ToggleFitOrActual toggles between Fit mode and 1:1 actual pixel inspection.
+func (v *Viewport) ToggleFitOrActual(cursorX, cursorY, stageW, stageH, imgW, imgH float32, insets SafeInsets) {
+	if !v.FitMode {
+		v.Fit()
+		return
+	}
+	fit := v.FitScale(stageW, stageH, imgW, imgH, insets)
+	if math.Abs(float64(fit-1.0)) < 0.02 {
+		// Already roughly 1:1 at Fit -> zoom to 200% for meaningful inspection.
+		v.ZoomAt(cursorX, cursorY, stageW, stageH, imgW, imgH, 2.0, insets)
+		return
+	}
+	v.SetActualSize(cursorX, cursorY, stageW, stageH, imgW, imgH, insets)
+}
+
+// Pan shifts the image by (dx, dy) DIPs and clamps within sensible bounds.
+func (v *Viewport) Pan(dx, dy, stageW, stageH, imgW, imgH float32, insets SafeInsets) {
+	if v.FitMode {
+		return
+	}
+	v.OffsetX += dx
+	v.OffsetY += dy
+	v.ClampPan(stageW, stageH, imgW, imgH, insets)
+}
+
+// ClampPan ensures the image can never be dragged completely out of view, and
+// gently centers axes where the image is smaller than the viewport.
+func (v *Viewport) ClampPan(stageW, stageH, imgW, imgH float32, insets SafeInsets) {
+	if v.FitMode {
+		v.OffsetX = 0
+		v.OffsetY = 0
+		return
+	}
+	ew, eh := v.EffectiveSize(imgW, imgH)
+	if ew <= 0 || eh <= 0 {
+		return
+	}
+	scale := v.EffectiveScale(stageW, stageH, imgW, imgH, insets)
+	dispW, dispH := ew*scale, eh*scale
+
+	// In roaming mode (Decision 1A), allow panning across the entire stage.
+	// When not roaming, constrain gently inside the safe rect.
+	var boundW, boundH float32
+	if v.IsRoaming(stageW, stageH, imgW, imgH, insets) {
+		boundW, boundH = stageW, stageH
+	} else {
+		safe := SafeRect(stageW, stageH, insets)
+		boundW, boundH = safe.W, safe.H
+	}
+
+	cx, cy := v.AnchorCenter(stageW, stageH, imgW, imgH, insets)
+	// Keep center offset balanced relative to full stage center when roaming.
+	if dispW <= boundW {
+		v.OffsetX = stageW/2 - cx
+	} else {
+		halfOver := (dispW - boundW) / 2
+		minX := (stageW/2 - cx) - halfOver
+		maxX := (stageW/2 - cx) + halfOver
+		v.OffsetX = clamp32(v.OffsetX, minX, maxX)
+	}
+	if dispH <= boundH {
+		v.OffsetY = stageH/2 - cy
+	} else {
+		halfOver := (dispH - boundH) / 2
+		minY := (stageH/2 - cy) - halfOver
+		maxY := (stageH/2 - cy) + halfOver
+		v.OffsetY = clamp32(v.OffsetY, minY, maxY)
+	}
+}
+
+// Percent returns the zoom percentage rounded to nearest integer (e.g., 100 for 1:1).
+func (v *Viewport) Percent(stageW, stageH, imgW, imgH float32, insets SafeInsets) int {
+	s := v.EffectiveScale(stageW, stageH, imgW, imgH, insets)
+	p := int(math.Round(float64(s) * 100))
+	if p < 1 {
+		return 1
+	}
+	return p
+}
+
+func clamp32(v, lo, hi float32) float32 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}

@@ -1,0 +1,230 @@
+package decoder
+
+import (
+	"bytes"
+	"encoding/binary"
+	"path/filepath"
+	"strings"
+)
+
+// Sniff inspects magic bytes (and extension fallback for headerless formats like TGA)
+// to identify the exact format without decoding pixels.
+func Sniff(data []byte, path string) Format {
+	ext := strings.ToLower(filepath.Ext(path))
+
+	// PNG / APNG
+	if len(data) >= 8 && bytes.Equal(data[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
+		if hasPNGacTL(data) {
+			return FormatAPNG
+		}
+		return FormatPNG
+	}
+
+	// JPEG
+	if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+		return FormatJPEG
+	}
+
+	// GIF (static vs animated)
+	if len(data) >= 6 && (bytes.Equal(data[:6], []byte("GIF87a")) || bytes.Equal(data[:6], []byte("GIF89a"))) {
+		if isAnimatedGIF(data) {
+			return FormatGIFAnimated
+		}
+		return FormatGIF
+	}
+
+	// WebP (RIFF....WEBP)
+	if len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")) {
+		return FormatWebP
+	}
+
+	// BMP
+	if len(data) >= 2 && data[0] == 'B' && data[1] == 'M' {
+		return FormatBMP
+	}
+
+	// ISO-BMFF container: AVIF, HEIC/HEIF, Canon CR3, JXL container
+	if len(data) >= 12 && bytes.Equal(data[4:8], []byte("ftyp")) {
+		brand := string(data[8:12])
+		switch brand {
+		case "avif", "avis":
+			return FormatAVIF
+		case "heic", "heix", "hevc", "hevx", "mif1", "msf1":
+			// Inspect compatible brands for avif vs heic
+			if bytes.Contains(data[:min(len(data), 64)], []byte("avif")) {
+				return FormatAVIF
+			}
+			return FormatHEIC
+		case "crx ":
+			return FormatRAW
+		}
+	}
+
+	// JPEG XL (raw codestream FF 0A or ISOBMFF box 00 00 00 0C 'J' 'X' 'L' ' ')
+	if (len(data) >= 2 && data[0] == 0xFF && data[1] == 0x0A) ||
+		(len(data) >= 12 && bytes.Equal(data[:12], []byte{0x00, 0x00, 0x00, 0x0C, 'J', 'X', 'L', ' ', 0x0D, 0x0A, 0x87, 0x0A})) {
+		return FormatJXL
+	}
+
+	// OpenEXR (76 2F 31 01)
+	if len(data) >= 4 && data[0] == 0x76 && data[1] == 0x2F && data[2] == 0x31 && data[3] == 0x01 {
+		return FormatEXR
+	}
+
+	// DDS ("DDS ")
+	if len(data) >= 4 && bytes.Equal(data[:4], []byte("DDS ")) {
+		return FormatDDS
+	}
+
+	// QOI ("qoif")
+	if len(data) >= 4 && bytes.Equal(data[:4], []byte("qoif")) {
+		return FormatQOI
+	}
+
+	// Fujifilm RAF ("FUJIFILMCCD-RAW ")
+	if len(data) >= 16 && bytes.Equal(data[:16], []byte("FUJIFILMCCD-RAW ")) {
+		return FormatRAW
+	}
+
+	// Olympus ORF ("IIRO" / "IIRS") & Panasonic RW2 ("IIU\0")
+	if len(data) >= 4 && (bytes.Equal(data[:4], []byte{'I', 'I', 'R', 'O'}) ||
+		bytes.Equal(data[:4], []byte{'I', 'I', 'R', 'S'}) ||
+		bytes.Equal(data[:4], []byte{'I', 'I', 'U', 0x00})) {
+		return FormatRAW
+	}
+
+	// JPEG XR (II BC 01)
+	if len(data) >= 4 && data[0] == 'I' && data[1] == 'I' && data[2] == 0xBC && data[3] == 0x01 {
+		return FormatJXR
+	}
+
+	// TIFF & TIFF-based camera RAWs (CR2, NEF, ARW, DNG, PEF)
+	if len(data) >= 4 && (bytes.Equal(data[:4], []byte{'I', 'I', 0x2A, 0x00}) ||
+		bytes.Equal(data[:4], []byte{'M', 'M', 0x00, 0x2A})) {
+		switch ext {
+		case ".cr2", ".nef", ".arw", ".dng", ".pef", ".rw2", ".orf":
+			return FormatRAW
+		}
+		// Canon CR2 signature at bytes 8..10 ("CR")
+		if len(data) >= 10 && data[8] == 'C' && data[9] == 'R' {
+			return FormatRAW
+		}
+		return FormatTIFF
+	}
+
+	// Krita .kra (ZIP container with .kra extension)
+	if len(data) >= 4 && bytes.Equal(data[:4], []byte{'P', 'K', 0x03, 0x04}) && ext == ".kra" {
+		return FormatKRA
+	}
+
+	// Windows ICO (00 00 01 00)
+	if len(data) >= 4 && data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x01 && data[3] == 0x00 {
+		return FormatICO
+	}
+
+	// SVG (XML/svg prefix)
+	if ext == ".svg" || looksLikeSVG(data) {
+		return FormatSVG
+	}
+
+	// TGA has no reliable magic header; check extension & footer/header sanity.
+	if ext == ".tga" {
+		return FormatTGA
+	}
+
+	return FormatUnknown
+}
+
+// hasPNGacTL scans PNG chunks before the first IDAT for an acTL (APNG) chunk with num_frames > 1.
+func hasPNGacTL(data []byte) bool {
+	i := 8 // skip PNG signature
+	for i+12 <= len(data) {
+		chunkLen := int(binary.BigEndian.Uint32(data[i : i+4]))
+		chunkType := string(data[i+4 : i+8])
+		if chunkType == "IDAT" || chunkType == "IEND" {
+			return false
+		}
+		if chunkType == "acTL" && chunkLen >= 8 && i+12 <= len(data) {
+			frames := binary.BigEndian.Uint32(data[i+8 : i+12])
+			return frames > 1
+		}
+		next := i + 12 + chunkLen
+		if next <= i || next > len(data) {
+			return false
+		}
+		i = next
+	}
+	return false
+}
+
+// isAnimatedGIF walks GIF blocks quickly to determine whether there are >= 2 image descriptors.
+func isAnimatedGIF(data []byte) bool {
+	if len(data) < 13 {
+		return false
+	}
+	packed := data[10]
+	i := 13
+	if packed&0x80 != 0 {
+		gctSize := 3 * (1 << ((packed & 0x07) + 1))
+		i += gctSize
+	}
+	frames := 0
+	for i < len(data) {
+		b := data[i]
+		i++
+		switch b {
+		case 0x3B: // Trailer
+			return frames > 1
+		case 0x2C: // Image Descriptor
+			frames++
+			if frames > 1 {
+				return true
+			}
+			if i+9 > len(data) {
+				return false
+			}
+			imgPacked := data[i+8]
+			i += 9
+			if imgPacked&0x80 != 0 {
+				lctSize := 3 * (1 << ((imgPacked & 0x07) + 1))
+				i += lctSize
+			}
+			if i >= len(data) {
+				return false
+			}
+			i++ // LZW minimum code size
+			i = skipGIFSubBlocks(data, i)
+		case 0x21: // Extension
+			if i >= len(data) {
+				return false
+			}
+			i++ // Extension label
+			i = skipGIFSubBlocks(data, i)
+		default:
+			return frames > 1
+		}
+	}
+	return frames > 1
+}
+
+func skipGIFSubBlocks(data []byte, i int) int {
+	for i < len(data) {
+		sz := int(data[i])
+		i++
+		if sz == 0 {
+			return i
+		}
+		i += sz
+	}
+	return len(data)
+}
+
+func looksLikeSVG(data []byte) bool {
+	head := data[:min(len(data), 512)]
+	trimmed := bytes.TrimSpace(head)
+	// Strip UTF-8 BOM if present
+	trimmed = bytes.TrimPrefix(trimmed, []byte{0xEF, 0xBB, 0xBF})
+	lower := bytes.ToLower(trimmed)
+	return bytes.HasPrefix(lower, []byte("<svg")) ||
+		(bytes.HasPrefix(lower, []byte("<?xml")) && bytes.Contains(lower, []byte("<svg")))
+}

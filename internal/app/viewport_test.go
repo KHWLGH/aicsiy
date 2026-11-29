@@ -1,0 +1,72 @@
+package app
+
+import (
+	"math"
+	"testing"
+)
+
+func TestSafeStageFitZeroOcclusion(t *testing.T) {
+	vp := NewViewport()
+	insets := DefaultInspectInsets()
+	stageW, stageH := float32(1000), float32(700)
+	imgW, imgH := float32(3840), float32(2160)
+
+	r := vp.DisplayRect(stageW, stageH, imgW, imgH, insets)
+	safe := SafeRect(stageW, stageH, insets)
+
+	// Image must stay strictly inside SafeRect (0% occlusion)
+	if r.X < safe.X-0.01 || r.Y < safe.Y-0.01 {
+		t.Fatalf("DisplayRect top-left (%v,%v) intrudes past SafeRect (%v,%v)", r.X, r.Y, safe.X, safe.Y)
+	}
+	if r.X+r.W > safe.X+safe.W+0.01 || r.Y+r.H > safe.Y+safe.H+0.01 {
+		t.Fatalf("DisplayRect bottom-right (%v,%v) intrudes past SafeRect (%v,%v)", r.X+r.W, r.Y+r.H, safe.X+safe.W, safe.Y+safe.H)
+	}
+	if vp.IsRoaming(stageW, stageH, imgW, imgH, insets) {
+		t.Fatalf("Fit mode must not report roaming")
+	}
+}
+
+func TestFigmaCursorAnchoredZoomAndRoaming(t *testing.T) {
+	vp := NewViewport()
+	insets := DefaultInspectInsets()
+	stageW, stageH := float32(1200), float32(800)
+	imgW, imgH := float32(2000), float32(1000)
+
+	// Pick an off-center cursor point over the image
+	before := vp.DisplayRect(stageW, stageH, imgW, imgH, insets)
+	cursorX := before.X + before.W*0.75
+	cursorY := before.Y + before.H*0.25
+
+	// Normalized image coordinate under cursor before zoom
+	uBefore := (cursorX - before.X) / before.W
+	vBefore := (cursorY - before.Y) / before.H
+
+	// Zoom in 2x (well above FitScale -> triggers Decision 1A Roaming)
+	vp.ZoomAt(cursorX, cursorY, stageW, stageH, imgW, imgH, 2.0, insets)
+	if !vp.IsRoaming(stageW, stageH, imgW, imgH, insets) {
+		t.Fatalf("Zooming 2x past FitScale must activate Roaming (Decision 1A)")
+	}
+
+	after := vp.DisplayRect(stageW, stageH, imgW, imgH, insets)
+	uAfter := (cursorX - after.X) / after.W
+	vAfter := (cursorY - after.Y) / after.H
+
+	if math.Abs(float64(uAfter-uBefore)) > 0.002 || math.Abs(float64(vAfter-vBefore)) > 0.002 {
+		t.Fatalf("Cursor anchor drifted: before=(%.4f,%.4f), after=(%.4f,%.4f)", uBefore, vBefore, uAfter, vAfter)
+	}
+}
+
+func TestRotate90SwapsDimensions(t *testing.T) {
+	vp := NewViewport()
+	insets := DefaultInspectInsets()
+	r0 := vp.DisplayRect(1000, 700, 1600, 900, insets)
+	vp.RotateCW()
+	r90 := vp.DisplayRect(1000, 700, 1600, 900, insets)
+
+	if !(r0.W > r0.H) {
+		t.Fatalf("Expected landscape before rotation, got %vx%v", r0.W, r0.H)
+	}
+	if !(r90.H > r90.W) {
+		t.Fatalf("Expected portrait after 90° CW rotation, got %vx%v", r90.W, r90.H)
+	}
+}
