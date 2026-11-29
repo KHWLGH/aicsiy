@@ -35,7 +35,8 @@ func (f *fakeHost) Close()                                   { f.closed++ }
 func (f *fakeHost) SetAlwaysOnTop(v bool)                    { f.pinned = v }
 func (f *fakeHost) SetTitle(title string)                    { f.title = title }
 func (f *fakeHost) Update(fn func())                         { fn() }
-func (f *fakeHost) OpenFileDialog(onPicked func([]string))   {}
+func (f *fakeHost) OpenFileDialog(onPicked func([]string)) {}
+func (f *fakeHost) OpenFolderDialog(onPicked func(string)) {}
 func (f *fakeHost) SaveFileDialog(def string, onPicked func(string)) {
 	dst := f.saveDst
 	if dst == "" {
@@ -49,6 +50,8 @@ func (f *fakeHost) WriteClipboardImage(pngBytes []byte) error {
 	f.mu.Unlock()
 	return nil
 }
+func (f *fakeHost) ShowInFolder(path string)      {}
+func (f *fakeHost) TrashFile(path string) error   { return nil }
 
 func writeTestPNG(t *testing.T, path string, w, h int, c color.RGBA) {
 	t.Helper()

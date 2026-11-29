@@ -190,11 +190,11 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 		layer.PassThrough()
 	} else {
 		layer.Cursor(myui.CursorCrosshair)
-		layer.HitTest(func(x, y float32, _ myui.Rect) bool {
+		layer.HitTest(func(x, y float32, r myui.Rect) bool {
 			if a.annotateUI.drawing {
 				return true
 			}
-			return x >= dst.X && x <= dst.X+dst.W && y >= dst.Y && y <= dst.Y+dst.H
+			return x >= r.X+dst.X && x <= r.X+dst.X+dst.W && y >= r.Y+dst.Y && y <= r.Y+dst.Y+dst.H
 		})
 
 		toNorm := func(x, y float32) (float64, float64) {

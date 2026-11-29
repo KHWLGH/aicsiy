@@ -67,6 +67,18 @@ func (c *CropRect) Clamp() {
 	c.Bottom = clampF(c.Bottom, c.Top+minSpan, 1)
 }
 
+// RotateCW rotates normalized crop coordinates 90 degrees clockwise to stay aligned with the image.
+func (c CropRect) RotateCW() CropRect {
+	r := CropRect{
+		Left:   1.0 - c.Bottom,
+		Top:    c.Left,
+		Right:  1.0 - c.Top,
+		Bottom: c.Right,
+	}
+	r.Clamp()
+	return r
+}
+
 // Recipe stores all non-destructive quick-edit parameters for the current image.
 type Recipe struct {
 	Exposure      float64 // [-2.0, +2.0] EV

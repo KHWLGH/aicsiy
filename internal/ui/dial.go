@@ -32,15 +32,18 @@ func (a *AppUI) buildStraightenDial(c *myui.Context) {
 		Tooltip("Drag to straighten (-15° to +15°) · ±0.3° magnetic zero · Double-click to reset").
 		Label("Straighten Dial")
 
-	// Limit pointer hit area cleanly to the semicircular dome.
+	// Limit pointer hit area cleanly to the semicircular dome (HitTest uses window coordinates like Draw).
 	dial.HitTest(func(x, y float32, r myui.Rect) bool {
-		cx := r.W / 2
-		cy := r.H + 58 // center of the large gentle arc below the bottom edge
+		if a.dial.dragging {
+			return true
+		}
+		cx := r.X + r.W/2
+		cy := r.Y + r.H + 62
 		radius := float32(138)
 		dx := x - cx
 		dy := y - cy
 		dist := float32(math.Hypot(float64(dx), float64(dy)))
-		return dist <= radius+6 && y >= 4
+		return dist <= radius+8 && y >= r.Y+2 && y <= r.Y+r.H+4
 	})
 
 	dial.HandleInput(func(ev myui.InputEvent) bool {

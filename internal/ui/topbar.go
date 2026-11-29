@@ -73,7 +73,8 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 		if origPill.Hovered() {
 			topHovered = true
 		}
-		if holding || origPill.Pressed() {
+		a.origPillPressed = origPill.Pressed()
+		if holding || a.origPillPressed {
 			a.CompareHoldActive = true
 			origPill.Border(1, ColorAccentCyan)
 		} else {

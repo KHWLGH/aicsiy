@@ -37,6 +37,7 @@ type AppUI struct {
 	paletteSelected int
 
 	CompareHoldActive bool
+	origPillPressed   bool
 
 	// Pending toast messages sent from async export/clipboard workers to display on main UI thread
 	toastMu      sync.Mutex
@@ -139,6 +140,9 @@ func (a *AppUI) View(c *myui.Context) {
 
 	// Clean up any evicted animated VideoPlayers safely on the main UI thread.
 	st.Cache.DrainEvicted()
+
+	// Evaluate 0-frame original compare state BEFORE drawing stage so there is zero frame lag.
+	a.CompareHoldActive = st.Mode == app.ModeQuickEdit && (c.KeyDown(myui.KeyBackslash) || a.origPillPressed)
 
 	// Flush any pending toast from async export/clipboard goroutines
 	a.toastMu.Lock()
@@ -243,15 +247,18 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	// Escape closes overlays / exits QuickEdit / exits PureCanvas cleanly
+	// Escape cleanly unwinds one level up (Palette -> Annotate -> QuickEdit -> PureCanvas)
 	if c.Shortcut(0, myui.KeyEscape) && !c.ShortcutRepeated() {
 		switch {
 		case st.PaletteOpen:
 			st.PaletteOpen = false
 		case st.PureCanvas:
 			st.PureCanvas = false
+		case st.Mode == app.ModeQuickEdit && a.Recipe.AnnotateActive:
+			a.Recipe.AnnotateActive = false
+			a.Recipe.CropActive = true
 		case st.Mode == app.ModeQuickEdit:
-			st.Mode = app.ModeInspect
+			st.ExitQuickEdit()
 		}
 		return
 	}

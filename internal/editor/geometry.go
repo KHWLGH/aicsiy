@@ -105,6 +105,38 @@ func ConstrainCropResize(c CropRect, handle string, imgW, imgH, targetAspect flo
 		}
 		c.Right = c.Left + w
 		c.Bottom = c.Top + h
+	case "l", "r":
+		// Preserve vertical center when dragging left/right edge under locked aspect
+		w := c.Right - c.Left
+		h := w / normRatio
+		cy := (c.Top + c.Bottom) / 2
+		if h > 1 {
+			h = 1
+			w = h * normRatio
+			if handle == "l" {
+				c.Left = c.Right - w
+			} else {
+				c.Right = c.Left + w
+			}
+		}
+		c.Top = clampF(cy-h/2, 0, 1-h)
+		c.Bottom = c.Top + h
+	case "t", "b":
+		// Preserve horizontal center when dragging top/bottom edge under locked aspect
+		h := c.Bottom - c.Top
+		w := h * normRatio
+		cx := (c.Left + c.Right) / 2
+		if w > 1 {
+			w = 1
+			h = w / normRatio
+			if handle == "t" {
+				c.Top = c.Bottom - h
+			} else {
+				c.Bottom = c.Top + h
+			}
+		}
+		c.Left = clampF(cx-w/2, 0, 1-w)
+		c.Right = c.Left + w
 	}
 	c.Clamp()
 	return c

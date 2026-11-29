@@ -45,7 +45,17 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 				Material(ModalGlass()).
 				Border(1, ColorPillBorderHi).
 				Role(myui.RoleDialog).
-				Label("Command Palette")
+				Label("Command Palette").
+				ObserveInput(func(ev myui.InputEvent) {
+					if ev.Kind == myui.InputKeyDown && len(entries) > 0 {
+						switch ev.Key {
+						case myui.KeyDown:
+							a.paletteSelected = (a.paletteSelected + 1) % len(entries)
+						case myui.KeyUp:
+							a.paletteSelected = (a.paletteSelected - 1 + len(entries)) % len(entries)
+						}
+					}
+				})
 
 			// Keyboard navigation inside modal overlay
 			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
@@ -53,12 +63,6 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 				a.paletteQuery = ""
 				a.paletteSelected = 0
 				return
-			}
-			if backdrop.OverlayShortcut(0, myui.KeyDown) && len(entries) > 0 {
-				a.paletteSelected = (a.paletteSelected + 1) % len(entries)
-			}
-			if backdrop.OverlayShortcut(0, myui.KeyUp) && len(entries) > 0 {
-				a.paletteSelected = (a.paletteSelected - 1 + len(entries)) % len(entries)
 			}
 
 			panel.Children(func() {

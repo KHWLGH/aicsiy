@@ -108,6 +108,27 @@ func (h *mygoHost) OpenFileDialog(onPicked func(paths []string)) {
 	}()
 }
 
+func (h *mygoHost) OpenFolderDialog(onPicked func(dir string)) {
+	w := h.window()
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:    w,
+			Title:     "Open Folder — aicsiy",
+			Directory: true,
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		if w != nil {
+			w.Update(func() {
+				onPicked(paths[0])
+			})
+		} else {
+			onPicked(paths[0])
+		}
+	}()
+}
+
 func (h *mygoHost) SaveFileDialog(defaultPath string, onPicked func(dstPath string)) {
 	w := h.window()
 	go func() {
@@ -139,6 +160,16 @@ func (h *mygoHost) SaveFileDialog(defaultPath string, onPicked func(dstPath stri
 
 func (h *mygoHost) WriteClipboardImage(pngBytes []byte) error {
 	return mygo.Clipboard.WriteImage(pngBytes)
+}
+
+func (h *mygoHost) ShowInFolder(path string) {
+	if path != "" {
+		mygo.Shell.ShowItemInFolder(path)
+	}
+}
+
+func (h *mygoHost) TrashFile(path string) error {
+	return mygo.Shell.TrashItem(path)
 }
 
 func firstCLIImageArg(args []string, workingDir string) string {

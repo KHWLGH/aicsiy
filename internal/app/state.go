@@ -16,13 +16,14 @@ const (
 	ModeQuickEdit
 )
 
-// BgStyle selects the darkroom canvas backdrop behind transparent images.
+// BgStyle selects the darkroom canvas backdrop behind images.
 type BgStyle uint8
 
 const (
-	BgDarkroom BgStyle = iota // #161618 neutral charcoal (default)
-	BgPureBlack
-	BgChecker
+	BgAmbientDarkroom BgStyle = iota // #161618 charcoal with ultra-subtle image chromatic aura for rich Liquid Glass optics
+	BgDarkroom                       // Strict color-neutral #161618 charcoal
+	BgPureBlack                      // OLED pure black #0A0A0C
+	BgChecker                        // Dark transparency checkerboard
 )
 
 // WindowHost abstracts OS window and system dialog operations so the entire
@@ -36,8 +37,11 @@ type WindowHost interface {
 	SetTitle(title string)
 	Update(fn func())
 	OpenFileDialog(onPicked func(paths []string))
+	OpenFolderDialog(onPicked func(dir string))
 	SaveFileDialog(defaultPath string, onPicked func(dstPath string))
 	WriteClipboardImage(pngBytes []byte) error
+	ShowInFolder(path string)
+	TrashFile(path string) error
 }
 
 // State holds the complete application state of an aicsiy window.
@@ -214,9 +218,56 @@ func (s *State) ToggleQuickEdit() {
 	s.Viewport.Fit()
 }
 
-// CycleBgStyle cycles neutral darkroom -> pure black -> checkerboard.
+// CycleBgStyle cycles ambient darkroom -> strict charcoal -> pure black -> checkerboard.
 func (s *State) CycleBgStyle() {
-	s.BgStyle = (s.BgStyle + 1) % 3
+	s.BgStyle = (s.BgStyle + 1) % 4
+}
+
+// CloseImage closes the active image/folder and returns cleanly to the Welcome screen.
+func (s *State) CloseImage() {
+	s.Mode = ModeInspect
+	s.PureCanvas = false
+	s.SidebarOpen = false
+	s.PaletteOpen = false
+	s.Playlist = NewPlaylist()
+	s.Viewport.Reset()
+	s.Cache.Clear()
+	if s.Host != nil {
+		s.Host.SetTitle("aicsiy — All I Can See Is You")
+	}
+	if s.OnImageChanged != nil {
+		s.OnImageChanged("")
+	}
+}
+
+// ExitQuickEdit leaves Quick Edit mode cleanly back to Inspect mode.
+func (s *State) ExitQuickEdit() {
+	if s.Mode == ModeQuickEdit {
+		s.Mode = ModeInspect
+	}
+}
+
+// RemoveCurrentFromPlaylist deletes the active index after sending a file to Trash and advances cleanly.
+func (s *State) RemoveCurrentFromPlaylist() {
+	n := s.Playlist.Len()
+	idx := s.Playlist.Index()
+	if n == 0 || idx < 0 {
+		return
+	}
+	if n == 1 {
+		s.CloseImage()
+		return
+	}
+	files := s.Playlist.Files()
+	remaining := append(files[:idx], files[idx+1:]...)
+	nextIdx := idx
+	if nextIdx >= len(remaining) {
+		nextIdx = len(remaining) - 1
+	}
+	s.Playlist = NewPlaylist()
+	s.Playlist.OpenList(remaining)
+	s.Playlist.Jump(nextIdx)
+	s.onActiveChanged()
 }
 
 // HasImage reports whether a file is loaded in the playlist.

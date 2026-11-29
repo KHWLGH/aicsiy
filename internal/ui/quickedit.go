@@ -48,6 +48,7 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 			}
 			if quickToolCircle(c, "qe-rot90", IconRotate, "Rotate 90°", st.Viewport.Rotation90 != 0).Clicked() {
 				st.Viewport.RotateCW()
+				a.Recipe.Crop = a.Recipe.Crop.RotateCW()
 			}
 		})
 
@@ -277,9 +278,9 @@ func darkroomSlider(c *myui.Context, key, label string, value *float64, lo, hi f
 			*value = 0
 		}
 
-		// Custom tactile zero-centered darkroom track using MyGo SliderBase
+		// Custom tactile zero-centered darkroom track using MyGo SliderBase (Padding aligns hit range to thumb track)
 		sl := myui.SliderBase(c.Key(key+"-base"), value, lo, hi).
-			FillWidth().Height(20).
+			FillWidth().Height(22).Padding(0, 7).
 			Cursor(myui.CursorPointer).
 			Label(label)
 		if sl.DoubleClicked() {
@@ -335,10 +336,37 @@ func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float
 		return
 	}
 
-	// 1. Split Compare draggable curtain overlay
+	// 1. Split Compare draggable curtain overlay (fixed Fill overlay with window-coord HitTest = zero drag jitter)
 	if a.Recipe.SplitCompare && !a.CompareHoldActive {
 		splitX := dst.X + dst.W*float32(a.Recipe.SplitPos)
-		overlay := myui.Box(c.Key("split-overlay")).Absolute().Fill().PassThrough()
+		overlay := myui.Box(c.Key("split-overlay")).Absolute().Fill().Cursor(myui.CursorResizeEW)
+		overlay.HitTest(func(x, y float32, r myui.Rect) bool {
+			if a.cropDrag.handle == "split" {
+				return true
+			}
+			return math.Abs(float64(x-(r.X+splitX))) <= 22 && y >= r.Y+dst.Y && y <= r.Y+dst.Y+dst.H
+		})
+		overlay.HandleInput(func(ev myui.InputEvent) bool {
+			switch ev.Kind {
+			case myui.InputPointerDown:
+				if ev.Button == 0 {
+					a.cropDrag.handle = "split"
+					return true
+				}
+			case myui.InputPointerMove:
+				if a.cropDrag.handle == "split" {
+					ratio := float64((ev.X - dst.X) / dst.W)
+					a.Recipe.SplitPos = clampF64(ratio, 0.05, 0.95)
+					return true
+				}
+			case myui.InputPointerUp:
+				if a.cropDrag.handle == "split" {
+					a.cropDrag.handle = ""
+					return true
+				}
+			}
+			return false
+		})
 		overlay.Draw(func(p *myui.Painter, r myui.Rect) {
 			x := r.X + splitX
 			p.Line(x, r.Y+dst.Y, x, r.Y+dst.Y+dst.H, 1.5, myui.RGBA(255, 255, 255, 0.85))
@@ -373,44 +401,9 @@ func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float
 				drawBadge(r.X+dst.X+dst.W-tw-24, r.Y+dst.Y+10, "Edited", true)
 			}
 		})
-
-		// Interactive drag hit strip around the vertical divider
-		strip := myui.Box(c.Key("split-drag-strip")).
-			Absolute().Left(splitX-18).Top(dst.Y).Width(36).Height(dst.H).
-			Cursor(myui.CursorResizeEW)
-		strip.HandleInput(func(ev myui.InputEvent) bool {
-			switch ev.Kind {
-			case myui.InputPointerDown:
-				if ev.Button == 0 {
-					a.cropDrag.handle = "split"
-					a.cropDrag.startX = ev.X + (splitX - 18)
-					a.cropDrag.startSplit = a.Recipe.SplitPos
-					return true
-				}
-			case myui.InputPointerMove:
-				if a.cropDrag.handle == "split" {
-					curStageX := ev.X + (splitX - 18)
-					ratio := float64((curStageX - dst.X) / dst.W)
-					if ratio < 0.05 {
-						ratio = 0.05
-					}
-					if ratio > 0.95 {
-						ratio = 0.95
-					}
-					a.Recipe.SplitPos = ratio
-					return true
-				}
-			case myui.InputPointerUp:
-				if a.cropDrag.handle == "split" {
-					a.cropDrag.handle = ""
-					return true
-				}
-			}
-			return false
-		})
 	}
 
-	// 2. Interactive Crop Frame with iconic white L-brackets (matches Fig. 2!)
+	// 2. Interactive Crop Frame with iconic white L-brackets + 4 corners + 4 edges + interior drag
 	if a.Recipe.CropActive && !a.Recipe.AnnotateActive && !a.CompareHoldActive {
 		cr := a.Recipe.Crop
 		cx0 := dst.X + float32(cr.Left)*dst.W
@@ -419,13 +412,13 @@ func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float
 		cy1 := dst.Y + float32(cr.Bottom)*dst.H
 
 		cropLayer := myui.Box(c.Key("crop-overlay")).Absolute().Fill()
-		cropLayer.HitTest(func(x, y float32, _ myui.Rect) bool {
+		cropLayer.HitTest(func(x, y float32, r myui.Rect) bool {
 			if a.cropDrag.handle != "" && a.cropDrag.handle != "split" {
 				return true
 			}
-			// Hit corners or interior of crop box (leaving outer safe bands untouched)
-			const pad = 16
-			return x >= cx0-pad && x <= cx1+pad && y >= cy0-pad && y <= cy1+pad
+			// Hit corners, edges, or interior of crop box using window coordinates (r.X/r.Y)
+			const pad = 18
+			return x >= r.X+cx0-pad && x <= r.X+cx1+pad && y >= r.Y+cy0-pad && y <= r.Y+cy1+pad
 		})
 
 		cropLayer.HandleInput(func(ev myui.InputEvent) bool {
@@ -434,7 +427,8 @@ func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float
 				if ev.Button != 0 {
 					return false
 				}
-				const hitR = float32(18)
+				const hitR = float32(20)
+				const edgePad = float32(12)
 				switch {
 				case dist2D(ev.X, ev.Y, cx0, cy0) <= hitR:
 					a.cropDrag.handle = "tl"
@@ -444,6 +438,14 @@ func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float
 					a.cropDrag.handle = "bl"
 				case dist2D(ev.X, ev.Y, cx1, cy1) <= hitR:
 					a.cropDrag.handle = "br"
+				case math.Abs(float64(ev.X-cx0)) <= float64(edgePad) && ev.Y >= cy0 && ev.Y <= cy1:
+					a.cropDrag.handle = "l"
+				case math.Abs(float64(ev.X-cx1)) <= float64(edgePad) && ev.Y >= cy0 && ev.Y <= cy1:
+					a.cropDrag.handle = "r"
+				case math.Abs(float64(ev.Y-cy0)) <= float64(edgePad) && ev.X >= cx0 && ev.X <= cx1:
+					a.cropDrag.handle = "t"
+				case math.Abs(float64(ev.Y-cy1)) <= float64(edgePad) && ev.X >= cx0 && ev.X <= cx1:
+					a.cropDrag.handle = "b"
 				case !cr.IsFull() && ev.X >= cx0 && ev.X <= cx1 && ev.Y >= cy0 && ev.Y <= cy1:
 					a.cropDrag.handle = "move"
 				default:
@@ -473,6 +475,14 @@ func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float
 					next.Bottom += dy
 				case "br":
 					next.Right += dx
+					next.Bottom += dy
+				case "l":
+					next.Left += dx
+				case "r":
+					next.Right += dx
+				case "t":
+					next.Top += dy
+				case "b":
 					next.Bottom += dy
 				case "move":
 					w, h := next.Width(), next.Height()
