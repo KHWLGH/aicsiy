@@ -241,6 +241,26 @@ func (a *AppUI) View(c *myui.Context) {
 		if st.PaletteOpen && a.buildPaletteHook != nil {
 			a.buildPaletteHook(c)
 		}
+
+		// Unified Liquid Glass Toast Pills at top-center (never obscures bottom dock or context menus)
+		myui.ToastViewportBase(c, func(viewport myui.Element, toasts []myui.Toast) {
+			viewport.Padding(56, 16, 0, 16).Gap(6).
+				Justify(myui.Start).AlignItems(myui.Center).
+				PassThrough()
+			for _, t := range toasts {
+				tp := myui.ToastBase(c, t)
+				tp.Root.Row().
+					Height(32).Padding(0, 14).Gap(7).
+					AlignItems(myui.Center).Radius(16).
+					Material(PillGlass(false)).
+					Shadow(0, 10, 26, 0, ColorPillShadow).
+					IgnoreInput(true).
+					Children(func() {
+						myui.Box(c).Size(6, 6).Radius(3).Background(ColorAccentCyan)
+						myui.Text(c, t.Title).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
+					})
+			}
+		})
 	})
 
 	// Handle global keyboard shortcuts (skipping single-key shortcuts while typing inside a search field).

@@ -194,6 +194,7 @@ type Strings struct {
 	MenuExitPureCanvas string
 	MenuPin            string
 	MenuBackdrop       string
+	MenuViewDarkroom   string
 	MenuSwitchLang     string
 	MenuCommandPalette string
 	MenuCloseImage     string
@@ -359,6 +360,7 @@ var zhStrings = Strings{
 	MenuExitPureCanvas: "退出纯画布模式",
 	MenuPin:            "窗口置顶",
 	MenuBackdrop:       "切换暗房底色",
+	MenuViewDarkroom:   "视图与暗房",
 	MenuSwitchLang:     "Language: English",
 	MenuCommandPalette: "打开命令面板",
 	MenuCloseImage:     "关闭图片（返回主页）",
@@ -521,7 +523,8 @@ var enStrings = Strings{
 	MenuPureCanvas:     "Pure Canvas Mode",
 	MenuExitPureCanvas: "Exit Pure Canvas",
 	MenuPin:            "Pin Always On Top",
-	MenuBackdrop:       "Cycle Backdrop",
+	MenuBackdrop:       "Darkroom Backdrop",
+	MenuViewDarkroom:   "View & Darkroom",
 	MenuSwitchLang:     "切换语言：简体中文",
 	MenuCommandPalette: "Command Palette",
 	MenuCloseImage:     "Close Image (Home)",

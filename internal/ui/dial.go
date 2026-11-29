@@ -112,6 +112,11 @@ func (a *AppUI) buildStraightenDial(c *myui.Context) {
 		switch ev.Kind {
 		case myui.InputPointerDown:
 			if ev.Button == 0 {
+				if ev.Clicks >= 2 {
+					a.Recipe.StraightenDeg = 0
+					a.dial.dragging = false
+					return true
+				}
 				a.dial.dragging = true
 				a.dial.startX = ev.X
 				a.dial.startAngle = a.Recipe.StraightenDeg
@@ -140,10 +145,6 @@ func (a *AppUI) buildStraightenDial(c *myui.Context) {
 		}
 		return false
 	})
-
-	if dial.DoubleClicked() {
-		a.Recipe.StraightenDeg = 0
-	}
 
 	dial.Draw(func(p *myui.Painter, r myui.Rect) {
 		cx := r.X + r.W/2

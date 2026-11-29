@@ -251,24 +251,10 @@ func (s *State) ExitQuickEdit() {
 
 // RemoveCurrentFromPlaylist deletes the active index after sending a file to Trash and advances cleanly.
 func (s *State) RemoveCurrentFromPlaylist() {
-	n := s.Playlist.Len()
-	idx := s.Playlist.Index()
-	if n == 0 || idx < 0 {
-		return
-	}
-	if n == 1 {
+	if _, ok := s.Playlist.RemoveCurrent(); !ok {
 		s.CloseImage()
 		return
 	}
-	files := s.Playlist.Files()
-	remaining := append(files[:idx], files[idx+1:]...)
-	nextIdx := idx
-	if nextIdx >= len(remaining) {
-		nextIdx = len(remaining) - 1
-	}
-	s.Playlist = NewPlaylist()
-	s.Playlist.OpenList(remaining)
-	s.Playlist.Jump(nextIdx)
 	s.onActiveChanged()
 }
 

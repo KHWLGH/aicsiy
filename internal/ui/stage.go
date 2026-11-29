@@ -189,6 +189,12 @@ func (a *AppUI) buildCanvasSurface(
 			}
 			return false
 		case myui.InputPointerDown:
+			// Double-click toggles Fit <-> 1:1 anchored at cursor (handled directly here so panning never swallows it)
+			if ev.Button == 0 && ev.Clicks >= 2 && st.Mode == app.ModeInspect {
+				a.stage.panning = false
+				st.Viewport.ToggleFitOrActual(ev.X, ev.Y, stageW, stageH, imgW, imgH, insets)
+				return true
+			}
 			// Primary drag pans when zoomed in (in Inspect mode); middle button pans anytime
 			if (ev.Button == 0 && !st.Viewport.FitMode && st.Mode == app.ModeInspect) || ev.Button == 2 {
 				a.stage.panning = true
@@ -213,15 +219,6 @@ func (a *AppUI) buildCanvasSurface(
 		}
 		return false
 	})
-
-	// Double-click toggles Fit <-> 1:1 anchored at cursor (in Inspect mode)
-	if st.Mode == app.ModeInspect && canvas.DoubleClicked() {
-		px, py, ok := canvas.PointerPosition()
-		if !ok {
-			px, py = stageW/2, stageH/2
-		}
-		st.Viewport.ToggleFitOrActual(px, py, stageW, stageH, imgW, imgH, insets)
-	}
 
 	// Draw static bitmap or SVG (and checkerboard backdrop if enabled)
 	canvas.Draw(func(p *myui.Painter, r myui.Rect) {

@@ -337,75 +337,7 @@ func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float
 		return
 	}
 
-	// 1. Split Compare draggable curtain overlay (fixed Fill overlay with window-coord HitTest = zero drag jitter)
-	if a.Recipe.SplitCompare && !a.CompareHoldActive {
-		splitX := dst.X + dst.W*float32(a.Recipe.SplitPos)
-		overlay := myui.Box(c.Key("split-overlay")).Absolute().Fill().Cursor(myui.CursorResizeEW)
-		overlay.HitTest(func(x, y float32, r myui.Rect) bool {
-			if a.cropDrag.handle == "split" {
-				return true
-			}
-			return math.Abs(float64(x-(r.X+splitX))) <= 22 && y >= r.Y+dst.Y && y <= r.Y+dst.Y+dst.H
-		})
-		overlay.HandleInput(func(ev myui.InputEvent) bool {
-			switch ev.Kind {
-			case myui.InputPointerDown:
-				if ev.Button == 0 {
-					a.cropDrag.handle = "split"
-					return true
-				}
-			case myui.InputPointerMove:
-				if a.cropDrag.handle == "split" {
-					ratio := float64((ev.X - dst.X) / dst.W)
-					a.Recipe.SplitPos = clampF64(ratio, 0.05, 0.95)
-					return true
-				}
-			case myui.InputPointerUp:
-				if a.cropDrag.handle == "split" {
-					a.cropDrag.handle = ""
-					return true
-				}
-			}
-			return false
-		})
-		overlay.Draw(func(p *myui.Painter, r myui.Rect) {
-			x := r.X + splitX
-			p.Line(x, r.Y+dst.Y, x, r.Y+dst.Y+dst.H, 1.5, myui.RGBA(255, 255, 255, 0.85))
-			// Center glass pill handle with crisp vector chevrons (< >)
-			hy := r.Y + dst.Y + dst.H/2
-			p.Fill(myui.Rect{X: x - 15, Y: hy - 15, W: 30, H: 30}, myui.RGBA(22, 24, 30, 0.88), 15)
-			p.Stroke(myui.Rect{X: x - 15, Y: hy - 15, W: 30, H: 30}, myui.RGBA(255, 255, 255, 0.48), 15, 1.2)
-			leftChev := (&myui.Path{}).MoveTo(x-3, hy-4).LineTo(x-7, hy).LineTo(x-3, hy+4).Cap(myui.RoundCap).Join(myui.RoundJoin)
-			rightChev := (&myui.Path{}).MoveTo(x+3, hy-4).LineTo(x+7, hy).LineTo(x+3, hy+4).Cap(myui.RoundCap).Join(myui.RoundJoin)
-			p.StrokePath(leftChev, 1.6, ColorTextPrimary)
-			p.StrokePath(rightChev, 1.6, ColorTextPrimary)
-
-			// Crisp micro-badges for Original (left) and Edited (right)
-			drawBadge := func(bx, by float32, text string, accent bool) {
-				fg := ColorTextPrimary
-				if accent {
-					fg = ColorAccentCyan
-				}
-				sp := myui.Span{Text: text, Size: 10.5, Weight: 600, Color: fg}
-				tw, th := p.MeasureText(0, sp)
-				rect := myui.Rect{X: bx, Y: by, W: tw + 14, H: th + 8}
-				p.Fill(rect, myui.RGBA(18, 20, 26, 0.78), rect.H/2)
-				p.Stroke(rect, ColorPillBorder, rect.H/2, 1)
-				p.RichText(bx+7, by+4, 0, sp)
-			}
-			tr := a.tr()
-			if splitX-dst.X > 76 {
-				drawBadge(r.X+dst.X+10, r.Y+dst.Y+10, tr.OriginalBadge, false)
-			}
-			if (dst.X+dst.W)-splitX > 76 {
-				sp := myui.Span{Text: tr.EditedBadgeShort, Size: 10.5, Weight: 600, Color: ColorAccentCyan}
-				tw, _ := p.MeasureText(0, sp)
-				drawBadge(r.X+dst.X+dst.W-tw-24, r.Y+dst.Y+10, tr.EditedBadgeShort, true)
-			}
-		})
-	}
-
-	// 2. Interactive Crop Frame with iconic white L-brackets + 4 corners + 4 edges + interior drag
+	// 1. Interactive Crop Frame with iconic white L-brackets + 4 corners + 4 edges + interior drag
 	if a.Recipe.CropActive && !a.Recipe.AnnotateActive && !a.CompareHoldActive {
 		cr := a.Recipe.Crop
 		cx0 := dst.X + float32(cr.Left)*dst.W
@@ -418,9 +350,27 @@ func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float
 			if a.cropDrag.handle != "" && a.cropDrag.handle != "split" {
 				return true
 			}
-			// Hit corners, edges, or interior of crop box using window coordinates (r.X/r.Y)
-			const pad = 18
-			return x >= r.X+cx0-pad && x <= r.X+cx1+pad && y >= r.Y+cy0-pad && y <= r.Y+cy1+pad
+			// Translate window coordinates to stage-local coordinates
+			lx, ly := x-r.X, y-r.Y
+			const hitR = float32(20)
+			const edgePad = float32(12)
+			if dist2D(lx, ly, cx0, cy0) <= hitR ||
+				dist2D(lx, ly, cx1, cy0) <= hitR ||
+				dist2D(lx, ly, cx0, cy1) <= hitR ||
+				dist2D(lx, ly, cx1, cy1) <= hitR {
+				return true
+			}
+			if (math.Abs(float64(lx-cx0)) <= float64(edgePad) || math.Abs(float64(lx-cx1)) <= float64(edgePad)) && ly >= cy0 && ly <= cy1 {
+				return true
+			}
+			if (math.Abs(float64(ly-cy0)) <= float64(edgePad) || math.Abs(float64(ly-cy1)) <= float64(edgePad)) && lx >= cx0 && lx <= cx1 {
+				return true
+			}
+			// Interior moves the crop window only when actually cropped
+			if !cr.IsFull() && lx >= cx0 && lx <= cx1 && ly >= cy0 && ly <= cy1 {
+				return true
+			}
+			return false
 		})
 
 		cropLayer.HandleInput(func(ev myui.InputEvent) bool {
@@ -562,6 +512,74 @@ func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float
 			p.StrokePath(tr, bw, ColorCropBorder)
 			p.StrokePath(bl, bw, ColorCropBorder)
 			p.StrokePath(br, bw, ColorCropBorder)
+		})
+	}
+
+	// 2. Split Compare draggable curtain overlay (above crop so center divider is always easy to grab)
+	if a.Recipe.SplitCompare && !a.CompareHoldActive {
+		splitX := dst.X + dst.W*float32(a.Recipe.SplitPos)
+		overlay := myui.Box(c.Key("split-overlay")).Absolute().Fill().Cursor(myui.CursorResizeEW)
+		overlay.HitTest(func(x, y float32, r myui.Rect) bool {
+			if a.cropDrag.handle == "split" {
+				return true
+			}
+			return math.Abs(float64(x-(r.X+splitX))) <= 22 && y >= r.Y+dst.Y && y <= r.Y+dst.Y+dst.H
+		})
+		overlay.HandleInput(func(ev myui.InputEvent) bool {
+			switch ev.Kind {
+			case myui.InputPointerDown:
+				if ev.Button == 0 {
+					a.cropDrag.handle = "split"
+					return true
+				}
+			case myui.InputPointerMove:
+				if a.cropDrag.handle == "split" {
+					ratio := float64((ev.X - dst.X) / dst.W)
+					a.Recipe.SplitPos = clampF64(ratio, 0.05, 0.95)
+					return true
+				}
+			case myui.InputPointerUp:
+				if a.cropDrag.handle == "split" {
+					a.cropDrag.handle = ""
+					return true
+				}
+			}
+			return false
+		})
+		overlay.Draw(func(p *myui.Painter, r myui.Rect) {
+			x := r.X + splitX
+			p.Line(x, r.Y+dst.Y, x, r.Y+dst.Y+dst.H, 1.5, myui.RGBA(255, 255, 255, 0.85))
+			// Center glass pill handle with crisp vector chevrons (< >)
+			hy := r.Y + dst.Y + dst.H/2
+			p.Fill(myui.Rect{X: x - 15, Y: hy - 15, W: 30, H: 30}, myui.RGBA(22, 24, 30, 0.88), 15)
+			p.Stroke(myui.Rect{X: x - 15, Y: hy - 15, W: 30, H: 30}, myui.RGBA(255, 255, 255, 0.48), 15, 1.2)
+			leftChev := (&myui.Path{}).MoveTo(x-3, hy-4).LineTo(x-7, hy).LineTo(x-3, hy+4).Cap(myui.RoundCap).Join(myui.RoundJoin)
+			rightChev := (&myui.Path{}).MoveTo(x+3, hy-4).LineTo(x+7, hy).LineTo(x+3, hy+4).Cap(myui.RoundCap).Join(myui.RoundJoin)
+			p.StrokePath(leftChev, 1.6, ColorTextPrimary)
+			p.StrokePath(rightChev, 1.6, ColorTextPrimary)
+
+			// Crisp micro-badges for Original (left) and Edited (right)
+			drawBadge := func(bx, by float32, text string, accent bool) {
+				fg := ColorTextPrimary
+				if accent {
+					fg = ColorAccentCyan
+				}
+				sp := myui.Span{Text: text, Size: 10.5, Weight: 600, Color: fg}
+				tw, th := p.MeasureText(0, sp)
+				rect := myui.Rect{X: bx, Y: by, W: tw + 14, H: th + 8}
+				p.Fill(rect, myui.RGBA(18, 20, 26, 0.78), rect.H/2)
+				p.Stroke(rect, ColorPillBorder, rect.H/2, 1)
+				p.RichText(bx+7, by+4, 0, sp)
+			}
+			tr := a.tr()
+			if splitX-dst.X > 76 {
+				drawBadge(r.X+dst.X+10, r.Y+dst.Y+10, tr.OriginalBadge, false)
+			}
+			if (dst.X+dst.W)-splitX > 76 {
+				sp := myui.Span{Text: tr.EditedBadgeShort, Size: 10.5, Weight: 600, Color: ColorAccentCyan}
+				tw, _ := p.MeasureText(0, sp)
+				drawBadge(r.X+dst.X+dst.W-tw-24, r.Y+dst.Y+10, tr.EditedBadgeShort, true)
+			}
 		})
 	}
 
