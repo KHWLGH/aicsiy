@@ -76,6 +76,9 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 		a.buildBottomDock(c, stageW, stageH, imgW, imgH, insets, pureBottomHot)
 	})
 
+	// 4. Right-click Liquid Glass Context Menu anchored anywhere on the stage (Welcome, Inspect, QuickEdit, PureCanvas)
+	a.buildStageContextMenu(c, stage, stageW, stageH, imgW, imgH, insets)
+
 	// After at least 1 painted frame of a static bitmap, release CPU pixel buffers cleanly on main thread.
 	if asset != nil && asset.Bitmap != nil {
 		if a.stage.drawnFrames >= 1 {

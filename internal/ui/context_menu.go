@@ -1,0 +1,310 @@
+package ui
+
+import (
+	"fmt"
+	"path/filepath"
+
+	"aicsiy/internal/app"
+
+	myui "github.com/egoist/mygo/ui"
+)
+
+// buildStageContextMenu attaches a bespoke Apple Liquid Glass right-click context menu
+// to the stage surface using MyGo's headless ui.ContextMenuBase (providing native Windows
+// right-button-up activation, Shift+F10/Menu key, viewport edge clamping, keyboard Up/Down,
+// and submenu support with full custom Liquid Glass styling).
+func (a *AppUI) buildStageContextMenu(
+	c *myui.Context,
+	target myui.Element,
+	stageW, stageH, imgW, imgH float32,
+	insets app.SafeInsets,
+) {
+	st := a.State
+	tr := a.tr()
+
+	menu := myui.ContextMenuBase(c, target, &a.ctxMenuOpen)
+	menu.Popup(func(panel myui.Element) {
+		panel.Width(244).Padding(6).Gap(2).Radius(14).
+			Material(ModalGlass()).
+			Shadow(0, 18, 44, 0, ColorModalShadow)
+
+		cmd := cmdKeySymbol()
+
+		if !st.HasImage() {
+			if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuOpenImage, cmd+"O", false, false).Clicked() {
+				a.openFilePicker()
+			}
+			if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuOpenFolder, "", false, false).Clicked() {
+				a.openFolderPicker()
+			}
+
+			ctxMenuSep(c)
+
+			a.buildBackdropSubmenu(c, menu, tr.MenuBackdrop)
+			if ctxMenuCheckItem(c, menu.CheckItem(st.Pinned), tr.MenuPin, "P", st.Pinned).Clicked() {
+				st.TogglePin()
+				if st.Pinned {
+					c.Toast(tr.ToastPinned)
+				} else {
+					c.Toast(tr.ToastUnpinned)
+				}
+			}
+
+			ctxMenuSep(c)
+
+			if ctxMenuItem(c, menu.Item(), IconSearch, tr.MenuCommandPalette, cmd+"K", false, false).Clicked() {
+				st.PaletteOpen = true
+			}
+			if ctxMenuItem(c, menu.Item(), IconGlobe, tr.MenuSwitchLang, "", false, false).Clicked() {
+				st.ToggleLang()
+				c.Toast(a.tr().ToastLangSwitched)
+			}
+			return
+		}
+
+		// --- Group 1: View & Quick Edit ---
+		editLbl := tr.MenuQuickEdit
+		if st.Mode == app.ModeQuickEdit {
+			editLbl = tr.MenuExitQuickEdit
+		}
+		if ctxMenuItem(c, menu.Item(), IconAnnotate, editLbl, "E", st.Mode == app.ModeQuickEdit, false).Clicked() {
+			st.ToggleQuickEdit()
+		}
+		if ctxMenuItem(c, menu.Item(), nil, tr.MenuFit, "0", st.Viewport.FitMode, false).Clicked() {
+			st.Viewport.Fit()
+		}
+		isActual := !st.Viewport.FitMode && st.Viewport.Percent(stageW, stageH, imgW, imgH, insets) == 100
+		if ctxMenuItem(c, menu.Item(), nil, tr.MenuActual, "1", isActual, false).Clicked() && imgW > 0 {
+			st.Viewport.SetActualSize(-1, -1, stageW, stageH, imgW, imgH, insets)
+		}
+		if ctxMenuItem(c, menu.Item(), IconRotate, tr.MenuRotateCW, "R", false, false).Clicked() {
+			st.Viewport.RotateCW()
+			if st.Mode == app.ModeQuickEdit {
+				a.Recipe.Crop = a.Recipe.Crop.RotateCW()
+			}
+		}
+		if ctxMenuItem(c, menu.Item(), nil, tr.MenuRotateCCW, "Shift+R", false, false).Clicked() {
+			st.Viewport.RotateCCW()
+		}
+		if ctxMenuCheckItem(c, menu.CheckItem(st.Viewport.Pixelated), tr.MenuPixelZoom, "Z", st.Viewport.Pixelated).Clicked() {
+			st.Viewport.Pixelated = !st.Viewport.Pixelated
+			if st.Viewport.Pixelated {
+				c.Toast(tr.ToastPixelOn)
+			} else {
+				c.Toast(tr.ToastPixelOff)
+			}
+		}
+
+		ctxMenuSep(c)
+
+		// --- Group 2: Copy & Save ---
+		if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyImage, cmd+"C", false, false).Clicked() {
+			if a.onCopyShortcut != nil {
+				a.onCopyShortcut(c)
+			}
+		}
+		if ctxMenuItem(c, menu.Item(), nil, tr.MenuSaveCopy, cmd+"S", false, false).Clicked() {
+			if a.onSaveShortcut != nil {
+				a.onSaveShortcut(c)
+			}
+		}
+
+		ctxMenuSep(c)
+
+		// --- Group 3: Workspace & Darkroom ---
+		if ctxMenuCheckItem(c, menu.CheckItem(st.SidebarOpen), tr.MenuInspector, "I", st.SidebarOpen).Clicked() {
+			st.ToggleSidebar()
+		}
+		pureLbl := tr.MenuPureCanvas
+		if st.PureCanvas {
+			pureLbl = tr.MenuExitPureCanvas
+		}
+		if ctxMenuItem(c, menu.Item(), nil, pureLbl, "Tab", st.PureCanvas, false).Clicked() {
+			st.TogglePureCanvas()
+		}
+		if ctxMenuCheckItem(c, menu.CheckItem(st.Pinned), tr.MenuPin, "P", st.Pinned).Clicked() {
+			st.TogglePin()
+			if st.Pinned {
+				c.Toast(tr.ToastPinned)
+			} else {
+				c.Toast(tr.ToastUnpinned)
+			}
+		}
+		a.buildBackdropSubmenu(c, menu, tr.MenuBackdrop)
+
+		ctxMenuSep(c)
+
+		// --- Group 4: File & Explorer ---
+		curPath := st.Playlist.Current()
+		if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuShowInFolder, "", false, false).Clicked() {
+			if st.Host != nil && curPath != "" {
+				st.Host.ShowInFolder(curPath)
+			}
+		}
+		if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyPath, "", false, false).Clicked() && curPath != "" {
+			c.WriteClipboard(curPath)
+			c.Toast(tr.ToastCopiedPath)
+		}
+		if ctxMenuItem(c, menu.Item(), nil, tr.MenuCopyName, "", false, false).Clicked() && curPath != "" {
+			name := filepath.Base(curPath)
+			c.WriteClipboard(name)
+			c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, name))
+		}
+		if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuOpenImage, cmd+"O", false, false).Clicked() {
+			a.openFilePicker()
+		}
+		if ctxMenuItem(c, menu.Item(), nil, tr.MenuOpenFolder, "", false, false).Clicked() {
+			a.openFolderPicker()
+		}
+
+		ctxMenuSep(c)
+
+		// --- Group 5: App, Return Home & Trash ---
+		if ctxMenuItem(c, menu.Item(), IconSearch, tr.MenuCommandPalette, cmd+"K", false, false).Clicked() {
+			st.PaletteOpen = true
+		}
+		if ctxMenuItem(c, menu.Item(), IconGlobe, tr.MenuSwitchLang, "", false, false).Clicked() {
+			st.ToggleLang()
+			c.Toast(a.tr().ToastLangSwitched)
+		}
+		if ctxMenuItem(c, menu.Item(), IconArrowLeft, tr.MenuCloseImage, "", false, false).Clicked() {
+			st.CloseImage()
+		}
+		if ctxMenuItem(c, menu.Item(), IconTrash, tr.MenuMoveToTrash, "", false, true).Clicked() {
+			a.trashCurrentImage(c)
+		}
+	})
+}
+
+func (a *AppUI) buildBackdropSubmenu(c *myui.Context, menu myui.MenuParts, title string) {
+	st := a.State
+	tr := a.tr()
+
+	sub := menu.SubmenuItem().
+		Height(27).FillWidth().Padding(0, 8).Radius(8).
+		AlignItems(myui.Center).Gap(8).
+		Cursor(myui.CursorPointer).
+		Label(title)
+	if sub.Highlighted() {
+		sub.Background(ColorPillHover)
+	}
+	sub.Children(func() {
+		// Left icon gutter (16px) so all labels align cleanly down one vertical spine
+		myui.Box(c).Size(15, 15).Center().Children(func() {
+			myui.Box(c).Size(8, 8).Radius(4).Background(ColorAccentCyan)
+		})
+		myui.Text(c, title).FontSize(12).TextColor(ColorTextPrimary).Grow(1).SingleLine()
+		myui.Icon(c, IconChevronRight).Size(12, 12).TextColor(ColorTextMuted)
+	})
+
+	menu.Submenu(sub, func(subPanel myui.Element) {
+		subPanel.Width(196).Padding(6).Gap(2).Radius(14).
+			Material(ModalGlass()).
+			Shadow(0, 14, 36, 0, ColorModalShadow)
+
+		styles := []struct {
+			bg    app.BgStyle
+			label string
+		}{
+			{app.BgAmbientDarkroom, tr.BgAmbient},
+			{app.BgDarkroom, tr.BgDarkroom},
+			{app.BgPureBlack, tr.BgPureBlack},
+			{app.BgChecker, tr.BgChecker},
+		}
+		for _, opt := range styles {
+			selected := st.BgStyle == opt.bg
+			item := menu.RadioItem(selected).
+				Height(27).FillWidth().Padding(0, 8).Radius(8).
+				AlignItems(myui.Center).Gap(8).
+				Cursor(myui.CursorPointer).
+				Label(opt.label)
+			if item.Highlighted() {
+				item.Background(ColorPillHover)
+			}
+			item.Children(func() {
+				myui.Box(c).Size(15, 15).Center().Children(func() {
+					if selected {
+						myui.Icon(c, IconCheck).Size(13, 13).TextColor(ColorAccentCyan)
+					}
+				})
+				fg := ColorTextPrimary
+				if selected {
+					fg = ColorAccentCyan
+				}
+				myui.Text(c, opt.label).FontSize(12).TextColor(fg).Grow(1).SingleLine()
+			})
+			if item.Clicked() {
+				st.BgStyle = opt.bg
+				c.Toast(fmt.Sprintf(tr.ToastBackdropFmt, opt.label))
+			}
+		}
+	})
+}
+
+func ctxMenuItem(c *myui.Context, row myui.Element, ico *myui.SVG, label, shortcut string, accent, danger bool) myui.Element {
+	row.Height(27).FillWidth().Padding(0, 8).Radius(8).
+		AlignItems(myui.Center).Gap(8).
+		Cursor(myui.CursorPointer).
+		Label(label)
+
+	fg := ColorTextPrimary
+	icoColor := ColorTextSecondary
+	if danger {
+		fg = myui.RGB(248, 113, 113)
+		icoColor = fg
+	} else if accent {
+		fg = ColorAccentCyan
+		icoColor = ColorAccentCyan
+	}
+
+	if row.Highlighted() {
+		if danger {
+			row.Background(myui.RGBA(239, 68, 68, 0.22))
+		} else {
+			row.Background(ColorPillHover)
+		}
+	}
+
+	row.Children(func() {
+		myui.Box(c).Size(15, 15).Center().Children(func() {
+			if ico != nil {
+				myui.Icon(c, ico).Size(13.5, 13.5).TextColor(icoColor)
+			}
+		})
+		myui.Text(c, label).FontSize(12).TextColor(fg).Grow(1).SingleLine()
+		if shortcut != "" {
+			myui.Text(c, shortcut).FontSize(10.5).Font("monospace").TextColor(ColorTextMuted).SingleLine()
+		}
+	})
+	return row
+}
+
+func ctxMenuCheckItem(c *myui.Context, row myui.Element, label, shortcut string, checked bool) myui.Element {
+	row.Height(27).FillWidth().Padding(0, 8).Radius(8).
+		AlignItems(myui.Center).Gap(8).
+		Cursor(myui.CursorPointer).
+		Label(label)
+	if row.Highlighted() {
+		row.Background(ColorPillHover)
+	}
+	fg := ColorTextPrimary
+	if checked {
+		fg = ColorAccentCyan
+	}
+	row.Children(func() {
+		myui.Box(c).Size(15, 15).Center().Children(func() {
+			if checked {
+				myui.Icon(c, IconCheck).Size(13.5, 13.5).TextColor(ColorAccentCyan)
+			}
+		})
+		myui.Text(c, label).FontSize(12).TextColor(fg).Grow(1).SingleLine()
+		if shortcut != "" {
+			myui.Text(c, shortcut).FontSize(10.5).Font("monospace").TextColor(ColorTextMuted).SingleLine()
+		}
+	})
+	return row
+}
+
+func ctxMenuSep(c *myui.Context) {
+	myui.Box(c).Height(1).FillWidth().Margin(3, 6).Background(ColorHairline)
+}

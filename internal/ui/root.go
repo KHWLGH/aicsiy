@@ -34,9 +34,10 @@ type AppUI struct {
 	dial        DialState
 	cropDrag    CropDragState
 
-	// Command Palette (Ctrl+K) state
+	// Command Palette (Ctrl+K) & Right-Click Context Menu state
 	paletteQuery    string
 	paletteSelected int
+	ctxMenuOpen     bool
 
 	CompareHoldActive bool
 	origPillPressed   bool
@@ -289,9 +290,11 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	// Escape cleanly unwinds one level up (Palette -> Annotate -> QuickEdit -> PureCanvas)
+	// Escape cleanly unwinds one level up (ContextMenu -> Palette -> PureCanvas -> Annotate -> QuickEdit)
 	if c.Shortcut(0, myui.KeyEscape) && !c.ShortcutRepeated() {
 		switch {
+		case a.ctxMenuOpen:
+			a.ctxMenuOpen = false
 		case st.PaletteOpen:
 			st.PaletteOpen = false
 		case st.PureCanvas:
@@ -305,8 +308,8 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	// Never hijack single-key shortcuts while typing inside a text field (e.g. Command Palette search)
-	if c.FocusTakesText() || st.PaletteOpen {
+	// Never hijack single-key shortcuts while typing inside a text field or browsing menus
+	if c.FocusTakesText() || st.PaletteOpen || a.ctxMenuOpen {
 		return
 	}
 
