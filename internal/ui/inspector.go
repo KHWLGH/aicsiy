@@ -2,11 +2,13 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"path/filepath"
 	"runtime"
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/cache"
+	"aicsiy/internal/editor"
 
 	myui "github.com/egoist/mygo/ui"
 )
@@ -18,9 +20,9 @@ func cmdKeySymbol() string {
 	return "Ctrl+"
 }
 
-// buildDrawer renders the right dual-state collapsible glass drawer:
-// - Inspect mode: 5-swatch click-to-copy dominant Oklab palette + monospace EXIF & file specs + shortcut rows (Fig. 1)
-// - QuickEdit mode: delegates to buildQuickEditDrawerHook (Fig. 2)
+// buildDrawer renders the right dual-state collapsible Liquid Glass drawer:
+// - Inspect mode: Live RGB/Luma Histogram + 5-Swatch Oklab Palette + Optical Glass EXIF/Metadata cards
+// - QuickEdit mode: Focused 3-Workspace Quick Edit Studio
 func (a *AppUI) buildDrawer(c *myui.Context, drawerW float32) {
 	st := a.State
 	if st.Mode == app.ModeQuickEdit && a.buildQuickEditDrawer != nil {
@@ -45,32 +47,50 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 		}
 	}
 
-	myui.Scroll(c.Key("inspector-scroll")).Grow(1).FillWidth().Children(func() {
-		myui.Column(c).FillWidth().Padding(4, 16, 18, 16).Gap(14).Children(func() {
-			// 1. 5-Swatch Dominant Color Palette (matches Blueprint Fig. 1)
-			a.buildPaletteSwatches(c, rec.Swatches)
+	hist := rec.Hist
+	if asset != nil && asset.Thumb != nil && a.Recipe.HasColorEdits() {
+		recCopy := a.Recipe
+		hist = cache.ComputeTransformedHistogram(asset.Thumb, func(r, g, b float64) (float64, float64, float64) {
+			return editor.EvalGradeSRGB(r, g, b, recCopy)
+		})
+	}
 
+	myui.Scroll(c.Key("inspector-scroll")).Grow(1).FillWidth().Children(func() {
+		myui.Column(c).FillWidth().Padding(2, 16, 18, 16).Gap(14).Children(func() {
 			if asset == nil {
 				myui.Text(c, tr.EmptyInspector).FontSize(12).TextColor(ColorTextMuted)
 				return
 			}
 
-			// Hairline separator
+			// 1. Live RGB + Luminance Waveform Histogram
+			buildHistogramCard(c, "insp-hist", tr.HistogramHeading, hist)
+
+			// 2. 5-Swatch Perceptual Oklab Dominant Palette
+			myui.Column(c).FillWidth().Gap(7).Children(func() {
+				myui.Text(c, tr.PaletteHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
+				a.buildPaletteSwatches(c, rec.Swatches)
+			})
+
 			myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 
-			// 2. Monospace Metadata & EXIF rows (aligned with Fig. 1 card aesthetics)
+			// 3. Optical Glass Metadata & EXIF Cards
 			myui.Column(c).FillWidth().Gap(8).Children(func() {
-				// Row 1: Resolution + Aspect badge
-				resStr := fmt.Sprintf("%d × %d", asset.Width, asset.Height)
-				aspect := cache.FormatAspectRatio(asset.Width, asset.Height)
+				myui.Text(c, tr.MetadataHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
+
+				// Resolution (shows live cropped resolution when cropped!)
+				ew, eh := st.Viewport.EffectiveSize(float32(asset.Width), float32(asset.Height))
+				outW := int(math.Round(float64(ew) * a.Recipe.Crop.Width()))
+				outH := int(math.Round(float64(eh) * a.Recipe.Crop.Height()))
+				resStr := fmt.Sprintf("%d × %d", outW, outH)
+				aspect := cache.FormatAspectRatio(outW, outH)
 				infoRow(c, "meta-res", resStr, aspect, tr.CopyResTip, func() {
 					c.WriteClipboard(resStr)
 					c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, resStr))
 				})
 
-				// Row 2: Format & File Size
+				// Format & File Size
 				fmtSize := fmt.Sprintf("%s · %s", asset.FormatLabel, FormatFileSize(asset.FileSize))
-				badge := "I"
+				badge := "IMG"
 				if asset.PreviewOnly {
 					badge = "RAW"
 				} else if asset.AnimDecoder != nil {
@@ -82,7 +102,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 					c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, name))
 				})
 
-				// Row 3: Camera Exposure (ISO · Aperture · Shutter) or Color Space
+				// Exposure or ColorSpace
 				expLine := rec.Meta.ExposureLine()
 				if expLine == "" {
 					if rec.Meta.ColorSpace != "" {
@@ -100,7 +120,6 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 					c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, expLine))
 				})
 
-				// Optional Camera Body / Lens / Date details when EXIF exists
 				if rec.Meta.Camera != "" {
 					infoSubtleRow(c, tr.CameraLabel, rec.Meta.Camera)
 				}
@@ -111,28 +130,38 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 					infoSubtleRow(c, tr.CapturedLabel, rec.Meta.DateTaken)
 				}
 
-				// File name row (clickable to copy full absolute path)
+				// File name + Explorer reveal action row
 				name := filepath.Base(curPath)
-				nameRow := myui.Row(c.Key("meta-filename")).
-					FillWidth().Padding(8, 10).Radius(10).Gap(8).
-					AlignItems(myui.Center).
-					Background(ColorCardBg).
-					Border(1, ColorCardBorder).
-					Cursor(myui.CursorPointer).
-					Tooltip(tr.CopyPathTip + curPath)
-				if nameRow.Hovered() {
-					nameRow.Background(ColorPillHover)
-				}
-				nameRow.Children(func() {
-					myui.Text(c, name).Grow(1).FontSize(11.5).Font("monospace").TextColor(ColorTextSecondary).SingleLine().TruncateMiddle()
-					myui.Icon(c, IconCopy).Size(13, 13).TextColor(ColorTextMuted)
-				})
-				if nameRow.Clicked() {
-					c.WriteClipboard(curPath)
-					c.Toast(tr.ToastCopiedPath)
-				}
+				myui.Row(c).FillWidth().Gap(6).AlignItems(myui.Center).Children(func() {
+					nameRow := myui.Row(c.Key("meta-filename")).
+						Grow(1).Height(36).Padding(0, 10).Gap(6).
+						AlignItems(myui.Center).
+						Cursor(myui.CursorPointer).
+						Tooltip(tr.CopyPathTip + curPath)
+					StyleGlassCard(nameRow, 10, false, nameRow.Hovered())
+					nameRow.Children(func() {
+						myui.Text(c, name).Grow(1).FontSize(11.5).Font("monospace").TextColor(ColorTextSecondary).SingleLine().TruncateMiddle()
+						myui.Icon(c, IconCopy).Size(12.5, 12.5).TextColor(ColorTextMuted)
+					})
+					if nameRow.Clicked() {
+						c.WriteClipboard(curPath)
+						c.Toast(tr.ToastCopiedPath)
+					}
 
-				// SVG unsupported feature notice if applicable
+					revealBtn := myui.Box(c.Key("meta-reveal")).
+						Size(36, 36).Center().
+						Cursor(myui.CursorPointer).
+						Tooltip(tr.MenuShowInFolder).
+						Label(tr.MenuShowInFolder)
+					StyleGlassCard(revealBtn, 10, false, revealBtn.Hovered())
+					revealBtn.Children(func() {
+						myui.Icon(c, IconFolder).Size(14, 14).TextColor(ColorAccentCyan)
+					})
+					if revealBtn.Clicked() && st.Host != nil && curPath != "" {
+						st.Host.ShowInFolder(curPath)
+					}
+				})
+
 				if len(asset.SVGUnsupported) > 0 {
 					myui.Box(c).FillWidth().Padding(8, 10).Radius(10).
 						Background(myui.RGBA(251, 191, 36, 0.10)).
@@ -143,51 +172,15 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 						})
 				}
 			})
-
-			// Hairline separator
-			myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
-
-			// 3. Keyboard Shortcuts quick action section (matching Fig. 1 bottom drawer)
-			myui.Column(c).FillWidth().Gap(6).Children(func() {
-				myui.Text(c, tr.ShortcutsHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextMuted)
-
-				shortcutActionRow(c, "sc-pure", tr.PureCanvasLabel, "Tab", func() { st.TogglePureCanvas() })
-				shortcutActionRow(c, "sc-edit", tr.QuickEditLabel, "E", func() { st.ToggleQuickEdit() })
-				shortcutActionRow(c, "sc-pixel", tr.PixelZoomLabel, "Z", func() {
-					st.Viewport.Pixelated = !st.Viewport.Pixelated
-					if st.Viewport.Pixelated {
-						c.Toast(tr.ToastPixelOn)
-					} else {
-						c.Toast(tr.ToastPixelOff)
-					}
-				})
-				shortcutActionRow(c, "sc-bg", tr.BackdropLabel, "B", func() {
-					st.CycleBgStyle()
-					c.Toast(fmt.Sprintf(tr.ToastBackdropFmt, a.bgLabel(st.BgStyle)))
-				})
-				shortcutActionRow(c, "sc-cmd", tr.CommandsLabel, cmdKeySymbol()+"K", func() {
-					st.PaletteOpen = true
-				})
-				shortcutActionRow(c, "sc-copy", tr.CopyImageLabel, cmdKeySymbol()+"C", func() {
-					if a.onCopyShortcut != nil {
-						a.onCopyShortcut(c)
-					}
-				})
-				shortcutActionRow(c, "sc-lang", tr.LanguageLabel, st.Lang.DisplayName(), func() {
-					st.ToggleLang()
-					c.Toast(a.tr().ToastLangSwitched)
-				})
-			})
 		})
 	})
 }
 
 func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch) {
 	if len(swatches) == 0 {
-		// Placeholder skeleton while Oklab K-Means++ finishes (<2ms)
 		myui.Row(c.Key("swatch-row-empty")).FillWidth().Gap(6).Children(func() {
 			for i := 0; i < 5; i++ {
-				myui.Box(c.Key(i)).Grow(1).Height(38).Radius(7).
+				myui.Box(c.Key(i)).Grow(1).Height(36).Radius(8).
 					Background(myui.RGBA(255, 255, 255, 0.05)).
 					Border(1, ColorHairline)
 			}
@@ -200,20 +193,22 @@ func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch) {
 		for i, sw := range swatches {
 			sw := sw
 			col := myui.Column(c.Key(fmt.Sprintf("sw-%d", i))).
-				Grow(1).Gap(5).AlignItems(myui.Center).
+				Grow(1).Gap(4).AlignItems(myui.Center).
 				Cursor(myui.CursorPointer).
 				Tooltip(tr.CopySwatchTip + sw.Hex).
 				Label(sw.Hex)
 			hovered := col.Hovered()
 
 			col.Children(func() {
-				swatchBox := myui.Box(c).FillWidth().Height(38).Radius(8).
+				swatchBox := myui.Box(c).FillWidth().Height(36).Radius(8).
 					Background(myui.RGB(sw.R, sw.G, sw.B)).
-					Border(1, ColorPillBorder)
+					Shadow(0, 4, 10, 0, myui.RGBA(0, 0, 0, 0.28))
 				if hovered {
-					swatchBox.Border(1.5, ColorAccentCyan)
+					swatchBox.Border(1.6, ColorAccentCyan)
+				} else {
+					swatchBox.Border(1, myui.RGBA(255, 255, 255, 0.18))
 				}
-				myui.Text(c, sw.Hex).FontSize(9.2).Font("monospace").FontFeatures("tnum").TextColor(ColorTextMuted).SingleLine()
+				myui.Text(c, sw.Hex).FontSize(9.2).Font("monospace").FontFeatures("tnum").TextColor(ColorTextSecondary).SingleLine()
 			})
 
 			if col.Clicked() {
@@ -227,19 +222,15 @@ func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch) {
 func infoRow(c *myui.Context, key, left, badge, tip string, onClick func()) {
 	row := myui.Row(c.Key(key)).
 		FillWidth().Height(36).Padding(0, 12).Gap(8).
-		AlignItems(myui.Center).Radius(10).
-		Background(ColorCardBg).
-		Border(1, ColorCardBorder).
+		AlignItems(myui.Center).
 		Cursor(myui.CursorPointer).
 		Tooltip(tip)
-	if row.Hovered() {
-		row.Background(ColorPillHover)
-	}
+	StyleGlassCard(row, 10, false, row.Hovered())
 	row.Children(func() {
-		myui.Text(c, left).Grow(1).FontSize(12.5).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle()
+		myui.Text(c, left).Grow(1).FontSize(12).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle()
 		if badge != "" {
 			myui.Box(c).Padding(2, 7).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
-				myui.Text(c, badge).FontSize(10.5).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
+				myui.Text(c, badge).FontSize(10).Font("monospace").TextColor(ColorAccentBright).SingleLine()
 			})
 		}
 	})
@@ -254,23 +245,4 @@ func infoSubtleRow(c *myui.Context, label, value string) {
 		myui.Spacer(c)
 		myui.Text(c, value).FontSize(11.5).Font("monospace").TextColor(ColorTextSecondary).SingleLine().TruncateMiddle()
 	})
-}
-
-func shortcutActionRow(c *myui.Context, key, label, capText string, onClick func()) {
-	row := myui.Row(c.Key(key)).
-		FillWidth().Height(30).Padding(0, 8).Radius(7).
-		AlignItems(myui.Center).
-		Cursor(myui.CursorPointer)
-	if row.Hovered() {
-		row.Background(ColorPillHover)
-	}
-	row.Children(func() {
-		myui.Text(c, label).Grow(1).FontSize(12).TextColor(ColorTextSecondary).SingleLine()
-		myui.Box(c).Padding(2, 7).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
-			myui.Text(c, capText).FontSize(10.5).Font("monospace").TextColor(ColorTextPrimary).SingleLine()
-		})
-	})
-	if row.Clicked() && onClick != nil {
-		onClick()
-	}
 }
