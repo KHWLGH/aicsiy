@@ -562,8 +562,8 @@ func (a *AppUI) View(c *myui.Context) {
 		// Interactive: hover pauses auto-dismiss, clicking message copies text/error report, clicking × dismisses.
 		myui.ToastViewportBase(c, func(viewport myui.Element, toasts []myui.Toast) {
 			rightPad := float32(16)
-			if drawerW > 1 {
-				rightPad = drawerW + 16
+			if st.SidebarOpen && !st.PureCanvas {
+				rightPad = DrawerExpandedWidth + 16
 			}
 			topPad := float32(58)
 			if a.zoom.quickEditOpen || a.zoom.annotateOpen {
@@ -632,7 +632,7 @@ func (a *AppUI) View(c *myui.Context) {
 						Size(22, 22).Radius(11).Center().Shrink(0).
 						Cursor(myui.CursorPointer).
 						Tooltip(tr.ToastDismissTip).
-						Label(tr.ToastDismissTip)
+						Label(tr.ToastDismissTip + ": " + t.Title)
 					closeCol := ColorTextMuted
 					if closeBtn.Hovered() {
 						closeBtn.Background(ColorPillHover)

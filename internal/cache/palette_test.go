@@ -55,3 +55,36 @@ func TestFormatHelpers(t *testing.T) {
 		t.Errorf("FormatAspectRatio(1080,1080) = %s, want 1:1", got)
 	}
 }
+
+func TestHistogram128BinsAndTonalTelemetry(t *testing.T) {
+	if HistBins != 128 {
+		t.Fatalf("expected HistBins == 128, got %d", HistBins)
+	}
+	// Construct a 128x64 image: left half dark shadows (RGB=20), right half bright highlights (RGB=235)
+	img := image.NewNRGBA(image.Rect(0, 0, 128, 64))
+	for y := 0; y < 64; y++ {
+		for x := 0; x < 128; x++ {
+			if x < 64 {
+				img.SetNRGBA(x, y, color.NRGBA{R: 20, G: 20, B: 20, A: 255})
+			} else {
+				img.SetNRGBA(x, y, color.NRGBA{R: 235, G: 235, B: 235, A: 255})
+			}
+		}
+	}
+	h := ComputeHistogram(img)
+	if !h.Valid {
+		t.Fatalf("expected Valid histogram")
+	}
+	if h.MeanLuma < 45 || h.MeanLuma > 55 {
+		t.Fatalf("expected MeanLuma ~50%%, got %.1f%%", h.MeanLuma)
+	}
+	if h.ShadowsPct < 45 || h.ShadowsPct > 55 {
+		t.Fatalf("expected ShadowsPct ~50%%, got %.1f%%", h.ShadowsPct)
+	}
+	if h.HighlightsPct < 45 || h.HighlightsPct > 55 {
+		t.Fatalf("expected HighlightsPct ~50%%, got %.1f%%", h.HighlightsPct)
+	}
+	if h.Luma[9] < 0.8 || h.Luma[117] < 0.8 || h.Luma[64] > 0.05 {
+		t.Fatalf("expected bimodal column peaks near bin 9 & 117 with empty midtone bin 64, got [9]=%.2f [64]=%.2f [117]=%.2f", h.Luma[9], h.Luma[64], h.Luma[117])
+	}
+}

@@ -1489,3 +1489,129 @@ func TestEightUXRefinementsAcrylicZoomPopoverUndoAndReopenGuard(t *testing.T) {
 		t.Fatalf("expected img2 on disk to be atomically updated with rotated/graded pixels")
 	}
 }
+
+func TestQuickEditOverlayExclusivityInteractiveToastAndRichInspector(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "illust_2000x1428.png")
+	writeTestPNG(t, imgPath, 2000, 1428, color.RGBA{R: 120, G: 180, B: 230, A: 255})
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangZH
+	uiApp := NewAppUI(st)
+
+	if err := st.OpenPath(imgPath); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1280, 820)
+	tt.Frame()
+
+	// 1. Quick Edit CropActive vs SplitCompare strict mutual exclusion (re-enter + Undo)
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if !st.CropActive || uiApp.Recipe.SplitCompare {
+		t.Fatalf("initial Quick Edit must have CropActive=true, SplitCompare=false; got crop=%v split=%v", st.CropActive, uiApp.Recipe.SplitCompare)
+	}
+
+	// Enable Split Compare -> Crop must automatically deactivate
+	if err := tt.Click("对比"); err != nil {
+		t.Fatalf("Click 对比 failed: %v", err)
+	}
+	tt.Frame()
+	if !uiApp.Recipe.SplitCompare || st.CropActive {
+		t.Fatalf("enabling SplitCompare must deactivate CropActive; got crop=%v split=%v", st.CropActive, uiApp.Recipe.SplitCompare)
+	}
+
+	// Unmodified exit & re-enter Quick Edit -> SplitCompare must reset cleanly so both are NEVER active together!
+	if err := tt.Click("完成"); err != nil {
+		t.Fatalf("Click 完成 failed: %v", err)
+	}
+	tt.Frame()
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	if !st.CropActive || uiApp.Recipe.SplitCompare {
+		t.Fatalf("re-entering Quick Edit must not leave both Crop & Split active; got crop=%v split=%v", st.CropActive, uiApp.Recipe.SplitCompare)
+	}
+
+	// Enable SplitCompare, then click 16:9 aspect (activates Crop), then click Undo -> must NEVER leave both active!
+	if err := tt.Click("对比"); err != nil {
+		t.Fatalf("Click 对比 (2nd) failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("16:9"); err != nil {
+		t.Fatalf("Click 16:9 failed: %v", err)
+	}
+	tt.Frame()
+	if !st.CropActive || uiApp.Recipe.SplitCompare {
+		t.Fatalf("clicking 16:9 must activate Crop and disable SplitCompare; got crop=%v split=%v", st.CropActive, uiApp.Recipe.SplitCompare)
+	}
+	if err := tt.Click("撤销"); err != nil {
+		t.Fatalf("Click 撤销 failed: %v", err)
+	}
+	tt.Frame()
+	if st.CropActive && uiApp.Recipe.SplitCompare {
+		t.Fatalf("Undo must NEVER activate both CropActive and SplitCompare simultaneously")
+	}
+
+	// Discard & return to Inspect
+	uiApp.discardCurrentEdits()
+	st.ExitQuickEdit()
+	tt.Frame()
+
+	// 2. Upper-right HUD Toast: click message copies error report + shows "已复制", click × ("关闭提示") dismisses!
+	errMsg := "保存失败：磁盘空间不足 (ENOSPC)"
+	uiApp.pushToastError(errMsg)
+	tt.Frame()
+	if !tt.HasText(errMsg) {
+		t.Fatalf("expected error toast %q to appear; texts=%v", errMsg, tt.Texts())
+	}
+	if err := tt.Click(errMsg); err != nil {
+		t.Fatalf("Click toast message to copy failed: %v", err)
+	}
+	tt.Frame()
+	if uiApp.copiedToastID == "" || !tt.HasText("已复制") {
+		t.Fatalf("expected clicking toast to mark copied & show 已复制 badge; copiedID=%q texts=%v", uiApp.copiedToastID, tt.Texts())
+	}
+	if err := tt.Click(fmt.Sprintf("关闭提示: %s", errMsg)); err != nil {
+		t.Fatalf("Click toast dismiss button failed: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText(errMsg) {
+		t.Fatalf("expected toast %q to be dismissed after clicking 关闭提示; texts=%v", errMsg, tt.Texts())
+	}
+
+	// 3. True 128-bin Column Histogram channel selector & Rich Inspector Specs (non-EXIF image)
+	st.SidebarOpen = true
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+
+	// Wait briefly for async metaStore palette/histogram/stat computation
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if tt.HasText("平均亮度") && tt.HasText("修改时间") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	for _, want := range []string{"ALL", "L", "R", "G", "B", "平均亮度", "暗部占比", "亮部占比", "像素总量", "2.86 MP", "显存占用", "透明通道", "修改时间"} {
+		if !tt.HasText(want) {
+			t.Fatalf("Rich Inspector missing %q; got: %v", want, tt.Texts())
+		}
+	}
+
+	// Click "R" histogram channel button -> switches active channel to Red (2)
+	if err := tt.Click("R"); err != nil {
+		t.Fatalf("Click histogram channel R failed: %v", err)
+	}
+	tt.Frame()
+	if uiApp.histChannel != 2 {
+		t.Fatalf("expected histChannel=2 (R) after clicking R, got %d", uiApp.histChannel)
+	}
+}
