@@ -134,6 +134,31 @@ type Strings struct {
 	CapturedLabel     string
 	SVGNoteFmt        string
 	CopySwatchTip     string
+	HistMeanLuma      string
+	HistShadows       string
+	HistHighlights    string
+	SpecMegapixels    string
+	OrientLandscape   string
+	OrientPortrait    string
+	OrientSquare      string
+	SpecMemory        string
+	SpecAspectExact   string
+	SpecAlpha         string
+	AlphaYes          string
+	AlphaNo           string
+	SpecDPI           string
+	SpecModified      string
+	SpecSoftware      string
+	SpecArtist        string
+	SpecExpBias       string
+	SpecWB            string
+	WBAuto            string
+	WBManual          string
+	SpecMetering      string
+	SpecFocal35       string
+	SpecGPS           string
+	CopyPixelsTip     string
+	ClickCopyValueTip string
 
 	// Quick Edit Drawer & Blueprint Fig. 2 Bottom Dock
 	AspectHeading     string
@@ -478,6 +503,31 @@ var zhStrings = Strings{
 	CapturedLabel:     "时间",
 	SVGNoteFmt:        "SVG 提示：%d 项特性未渲染",
 	CopySwatchTip:     "点击复制色值 ",
+	HistMeanLuma:      "平均亮度",
+	HistShadows:       "暗部占比",
+	HistHighlights:    "亮部占比",
+	SpecMegapixels:    "像素总量",
+	OrientLandscape:   "横向",
+	OrientPortrait:    "纵向",
+	OrientSquare:      "方形",
+	SpecMemory:        "显存占用",
+	SpecAspectExact:   "宽高比例",
+	SpecAlpha:         "透明通道",
+	AlphaYes:          "包含透明",
+	AlphaNo:           "不透明",
+	SpecDPI:           "打印密度",
+	SpecModified:      "修改时间",
+	SpecSoftware:      "创作软件",
+	SpecArtist:        "作者署名",
+	SpecExpBias:       "曝光补偿",
+	SpecWB:            "白平衡",
+	WBAuto:            "自动",
+	WBManual:          "手动",
+	SpecMetering:      "测光模式",
+	SpecFocal35:       "等效焦距",
+	SpecGPS:           "拍摄坐标",
+	CopyPixelsTip:     "点击复制总像素数",
+	ClickCopyValueTip: "点击复制该参数",
 
 	AspectHeading:     "裁剪比例",
 	AspectFree:        "自由",
@@ -815,6 +865,31 @@ var enStrings = Strings{
 	CapturedLabel:     "Captured",
 	SVGNoteFmt:        "SVG note: %d unsupported feature(s)",
 	CopySwatchTip:     "Click to copy ",
+	HistMeanLuma:      "Avg Luma",
+	HistShadows:       "Shadows",
+	HistHighlights:    "Highlights",
+	SpecMegapixels:    "Megapixels",
+	OrientLandscape:   "Landscape",
+	OrientPortrait:    "Portrait",
+	OrientSquare:      "Square",
+	SpecMemory:        "VRAM / RAM",
+	SpecAspectExact:   "Aspect Ratio",
+	SpecAlpha:         "Alpha Channel",
+	AlphaYes:          "Present",
+	AlphaNo:           "Opaque",
+	SpecDPI:           "Density",
+	SpecModified:      "Modified",
+	SpecSoftware:      "Software",
+	SpecArtist:        "Artist",
+	SpecExpBias:       "Exposure Bias",
+	SpecWB:            "White Balance",
+	WBAuto:            "Auto",
+	WBManual:          "Manual",
+	SpecMetering:      "Metering",
+	SpecFocal35:       "35mm Equiv",
+	SpecGPS:           "GPS Coords",
+	CopyPixelsTip:     "Click to copy total pixel count",
+	ClickCopyValueTip: "Click to copy value",
 
 	AspectHeading:     "Aspect",
 	AspectFree:        "Free",

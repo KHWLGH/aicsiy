@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"fmt"
+
 	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
@@ -8,8 +10,8 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-// buildHistogramCard computes the active (or live color-graded) RGB/Luma histogram for asset
-// and renders it inside a calm Apple HIG matte card.
+// buildHistogramCard computes the active (or live color-graded) 128-bin RGB/Luma column histogram
+// for asset and renders it with interactive channel filtering and tonal telemetry.
 func (a *AppUI) buildHistogramCard(c *myui.Context, asset *decoder.Asset, compact bool) {
 	if asset == nil {
 		return
@@ -51,26 +53,60 @@ func (a *AppUI) buildHistogramCard(c *myui.Context, asset *decoder.Asset, compac
 			hc.valid = true
 		}
 	}
-	h := float32(72)
+	h := float32(84)
 	key := "insp-hist"
 	if compact {
-		h = 62
+		h = 68
 		key = "qe-hist"
 	}
-	renderHistogramCard(c, key, a.tr().HistogramHeading, hist, h)
+	a.renderHistogramCard(c, key, a.tr().HistogramHeading, hist, h, !compact)
 }
 
-func renderHistogramCard(c *myui.Context, key, heading string, hist cache.Histogram, height float32) {
+func (a *AppUI) renderHistogramCard(c *myui.Context, key, heading string, hist cache.Histogram, height float32, showStats bool) {
+	tr := a.tr()
+	ch := a.histChannel
+
 	myui.Column(c.Key(key)).FillWidth().Gap(6).Children(func() {
 		if heading != "" {
-			myui.Row(c).FillWidth().AlignItems(myui.Center).Children(func() {
-				myui.Text(c, heading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
+			myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(4).Children(func() {
+				myui.Text(c, heading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 				myui.Spacer(c)
-				myui.Row(c).Gap(5).AlignItems(myui.Center).Children(func() {
-					myui.Box(c).Size(5, 5).Radius(2.5).Background(myui.RGB(248, 113, 113))
-					myui.Box(c).Size(5, 5).Radius(2.5).Background(myui.RGB(52, 211, 153))
-					myui.Box(c).Size(5, 5).Radius(2.5).Background(myui.RGB(96, 165, 250))
-					myui.Box(c).Size(5, 5).Radius(2.5).Background(ColorTextPrimary)
+
+				type chOpt struct {
+					id    uint8
+					key   string
+					label string
+					col   myui.Color
+				}
+				opts := []chOpt{
+					{0, "all", "ALL", ColorTextPrimary},
+					{1, "l", "L", myui.RGB(241, 245, 249)},
+					{2, "r", "R", myui.RGB(248, 113, 113)},
+					{3, "g", "G", myui.RGB(52, 211, 153)},
+					{4, "b", "B", myui.RGB(96, 165, 250)},
+				}
+				myui.Row(c.Key(key + "-ch-bar")).Gap(2).AlignItems(myui.Center).Children(func() {
+					for _, opt := range opts {
+						opt := opt
+						act := ch == opt.id
+						b := myui.Box(c.Key(key + "-ch-" + opt.key)).
+							Height(18).Padding(0, 5).Center().
+							Cursor(myui.CursorPointer).
+							Label(opt.label)
+						StyleMattePill(b, 5, act, b.Hovered())
+						fg := ColorTextMuted
+						if act {
+							fg = opt.col
+						} else if b.Hovered() {
+							fg = ColorTextPrimary
+						}
+						b.Children(func() {
+							myui.Text(c, opt.label).FontSize(9).FontWeight(600).Font("monospace").TextColor(fg).NoWrap().Shrink(0)
+						})
+						if b.Clicked() {
+							a.histChannel = opt.id
+						}
+					}
 				})
 			})
 		}
@@ -86,42 +122,73 @@ func renderHistogramCard(c *myui.Context, key, heading string, hist cache.Histog
 			x0 := r.X + padX
 			yBase := r.Y + padTop + ph
 
-			gridCol := myui.RGBA(255, 255, 255, 0.05)
+			// Calibrated 4-zone tonal background grid (Blacks | Shadows | Highlights | Whites) + mid-level guide
+			gridCol := myui.RGBA(255, 255, 255, 0.06)
 			for _, frac := range []float32{0.25, 0.50, 0.75} {
 				gx := x0 + pw*frac
-				p.Line(gx, r.Y+4, gx, r.Y+r.H-4, 1, gridCol)
+				p.Line(gx, r.Y+4, gx, yBase, 1, gridCol)
 			}
+			p.Line(x0, yBase-ph*0.5, x0+pw, yBase-ph*0.5, 1, myui.RGBA(255, 255, 255, 0.04))
+			p.Line(x0, yBase, x0+pw, yBase, 1, myui.RGBA(255, 255, 255, 0.10))
 
 			if !hist.Valid {
 				return
 			}
 
-			drawChannel := func(bins *[cache.HistBins]float32, fillCol, strokeCol myui.Color, strokeW float32) {
-				area := &myui.Path{}
-				line := (&myui.Path{}).Cap(myui.RoundCap).Join(myui.RoundJoin)
-				area.MoveTo(x0, yBase)
+			step := pw / float32(cache.HistBins)
+			barW := max(step-0.35, 1.0)
+
+			drawBars := func(bins *[cache.HistBins]float32, fillCol, capCol myui.Color, drawCap bool) {
 				for i := 0; i < cache.HistBins; i++ {
-					tx := float32(i) / float32(cache.HistBins-1)
-					px := x0 + tx*pw
-					py := yBase - clamp01F32(bins[i])*ph
-					area.LineTo(px, py)
-					if i == 0 {
-						line.MoveTo(px, py)
-					} else {
-						line.LineTo(px, py)
+					v := clamp01F32(bins[i])
+					if v <= 0.008 {
+						continue
+					}
+					bh := max(v*ph, 1.0)
+					bx := x0 + float32(i)*step
+					by := yBase - bh
+					p.Fill(myui.Rect{X: bx, Y: by, W: barW, H: bh}, fillCol, 0)
+					if drawCap && bh >= 1.5 {
+						p.Fill(myui.Rect{X: bx, Y: by, W: barW, H: 1.2}, capCol, 0)
 					}
 				}
-				area.LineTo(x0+pw, yBase)
-				area.Close()
-				p.FillPath(area, fillCol)
-				p.StrokePath(line, strokeW, strokeCol)
 			}
 
-			drawChannel(&hist.B, myui.RGBA(59, 130, 246, 0.18), myui.RGBA(96, 165, 250, 0.62), 1.1)
-			drawChannel(&hist.G, myui.RGBA(16, 185, 129, 0.15), myui.RGBA(52, 211, 153, 0.60), 1.1)
-			drawChannel(&hist.R, myui.RGBA(239, 68, 68, 0.15), myui.RGBA(248, 113, 113, 0.60), 1.1)
-			drawChannel(&hist.Luma, myui.RGBA(224, 242, 254, 0.10), myui.RGBA(240, 249, 255, 0.88), 1.35)
+			switch ch {
+			case 1:
+				drawBars(&hist.Luma, myui.RGBA(226, 232, 240, 0.62), myui.RGBA(248, 250, 252, 0.95), true)
+			case 2:
+				drawBars(&hist.R, myui.RGBA(239, 68, 68, 0.65), myui.RGBA(252, 165, 165, 0.95), true)
+			case 3:
+				drawBars(&hist.G, myui.RGBA(16, 185, 129, 0.62), myui.RGBA(110, 231, 183, 0.95), true)
+			case 4:
+				drawBars(&hist.B, myui.RGBA(59, 130, 246, 0.65), myui.RGBA(147, 197, 253, 0.95), true)
+			default:
+				// Classic layered darkroom RGB + Luma column histogram
+				drawBars(&hist.B, myui.RGBA(59, 130, 246, 0.42), myui.Transparent, false)
+				drawBars(&hist.G, myui.RGBA(16, 185, 129, 0.38), myui.Transparent, false)
+				drawBars(&hist.R, myui.RGBA(239, 68, 68, 0.40), myui.Transparent, false)
+				drawBars(&hist.Luma, myui.RGBA(226, 232, 240, 0.42), myui.RGBA(248, 250, 252, 0.86), true)
+			}
 		})
+
+		if showStats && hist.Valid {
+			myui.Row(c.Key(key + "-stats")).FillWidth().Gap(6).Children(func() {
+				histStatChip(c, key+"-st-mean", tr.HistMeanLuma, fmt.Sprintf("%.0f%%", hist.MeanLuma))
+				histStatChip(c, key+"-st-shd", tr.HistShadows, fmt.Sprintf("%.0f%%", hist.ShadowsPct))
+				histStatChip(c, key+"-st-hi", tr.HistHighlights, fmt.Sprintf("%.0f%%", hist.HighlightsPct))
+			})
+		}
+	})
+}
+
+func histStatChip(c *myui.Context, key, label, value string) {
+	chip := myui.Row(c.Key(key)).Grow(1).Padding(4, 7).AlignItems(myui.Center).Gap(4)
+	StyleMatteCard(chip, 7)
+	chip.Children(func() {
+		myui.Text(c, label).FontSize(9.5).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+		myui.Spacer(c)
+		myui.Text(c, value).FontSize(10).FontWeight(600).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 	})
 }
 

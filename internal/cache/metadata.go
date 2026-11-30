@@ -11,17 +11,26 @@ import (
 	"github.com/evanoberholster/imagemeta"
 )
 
-// ImageMeta holds formatted EXIF & visual metadata for the Inspector sidebar.
+// ImageMeta holds formatted EXIF, photography & file metadata for the Inspector sidebar.
 type ImageMeta struct {
-	Camera      string // e.g. "Sony ILCE-7M4"
-	Lens        string // e.g. "FE 35mm F1.4 GM"
-	ISO         string // e.g. "ISO 100"
-	Aperture    string // e.g. "f/1.8"
-	Shutter     string // e.g. "1/250s"
-	FocalLength string // e.g. "35mm"
-	DateTaken   string // e.g. "2026-11-29 21:42"
-	ColorSpace  string // e.g. "sRGB" / "Adobe RGB"
-	HasEXIF     bool
+	Camera          string // e.g. "Sony ILCE-7M4"
+	Lens            string // e.g. "FE 35mm F1.4 GM"
+	ISO             string // e.g. "ISO 100"
+	Aperture        string // e.g. "f/1.8"
+	Shutter         string // e.g. "1/250s"
+	FocalLength     string // e.g. "35mm"
+	FocalLength35mm string // e.g. "52mm"
+	ExposureBias    string // e.g. "+0.3 EV"
+	WhiteBalance    string // "auto" / "manual"
+	MeteringMode    string // e.g. "Multi-segment"
+	Software        string // e.g. "Adobe Photoshop"
+	Artist          string // e.g. "Photographer / Copyright"
+	DPI             string // e.g. "300 DPI"
+	GPS             string // e.g. "35.6895° N, 139.6917° E"
+	DateTaken       string // e.g. "2026-11-29 21:42:10"
+	ModTime         string // File modification timestamp from os.Stat
+	ColorSpace      string // e.g. "sRGB" / "Adobe RGB"
+	HasEXIF         bool
 }
 
 // ExposureLine returns a compact photography readout such as "ISO 100 · f/1.8 · 1/250s".
@@ -123,20 +132,24 @@ func (ms *MetaStore) Get(path string, thumb image.Image) MetaRecord {
 	return snap
 }
 
-// ReadEXIF parses EXIF/camera parameters from path using low-allocation imagemeta.
+// ReadEXIF parses EXIF/camera parameters and filesystem metadata from path using low-allocation imagemeta.
 func ReadEXIF(path string) ImageMeta {
+	var m ImageMeta
+	if info, err := os.Stat(path); err == nil {
+		m.ModTime = info.ModTime().Format("2006-01-02 15:04:05")
+	}
+
 	f, err := os.Open(path)
 	if err != nil {
-		return ImageMeta{}
+		return m
 	}
 	defer f.Close()
 
 	ex, err := imagemeta.Decode(f)
 	if err != nil {
-		return ImageMeta{}
+		return m
 	}
 
-	var m ImageMeta
 	makeStr := strings.TrimSpace(ex.IFD0.Make)
 	modelStr := strings.TrimSpace(ex.IFD0.Model)
 	if modelStr != "" {
@@ -149,7 +162,17 @@ func ReadEXIF(path string) ImageMeta {
 		m.Camera = makeStr
 	}
 
-	m.Lens = strings.TrimSpace(ex.ExifIFD.LensModel)
+	lensMake := strings.TrimSpace(ex.ExifIFD.LensMake)
+	lensModel := strings.TrimSpace(ex.ExifIFD.LensModel)
+	if lensModel != "" {
+		if lensMake != "" && !strings.HasPrefix(strings.ToLower(lensModel), strings.ToLower(lensMake)) {
+			m.Lens = lensMake + " " + lensModel
+		} else {
+			m.Lens = lensModel
+		}
+	} else if lensMake != "" {
+		m.Lens = lensMake
+	}
 
 	iso := ex.ExifIFD.ISOSpeedRatings
 	if iso == 0 {
@@ -173,9 +196,53 @@ func ReadEXIF(path string) ImageMeta {
 	if fl := float64(ex.ExifIFD.FocalLength); fl > 0 {
 		m.FocalLength = fmt.Sprintf("%.0fmm", math.Round(fl))
 	}
+	if fl35 := float64(ex.ExifIFD.FocalLengthIn35mmFormat); fl35 > 0 {
+		f35Str := fmt.Sprintf("%.0fmm", math.Round(fl35))
+		if f35Str != m.FocalLength {
+			m.FocalLength35mm = f35Str
+		}
+	}
+
+	if eb := strings.TrimSpace(ex.ExifIFD.ExposureBias.String()); eb != "" && eb != "0/0" {
+		m.ExposureBias = eb + " EV"
+	}
+
+	switch ex.ExifIFD.WhiteBalance {
+	case 1:
+		m.WhiteBalance = "auto"
+	case 2:
+		m.WhiteBalance = "manual"
+	}
+	if mm := strings.TrimSpace(ex.ExifIFD.MeteringMode.String()); mm != "" && !strings.EqualFold(mm, "unknown") {
+		m.MeteringMode = mm
+	}
+
+	m.Software = strings.TrimSpace(ex.IFD0.Software)
+	m.Artist = strings.TrimSpace(ex.IFD0.Artist)
+	if m.Artist == "" {
+		m.Artist = strings.TrimSpace(ex.IFD0.Copyright)
+	}
+	if ex.IFD0.XResolution >= 1 && ex.IFD0.XResolution <= 10000 {
+		m.DPI = fmt.Sprintf("%.0f DPI", math.Round(ex.IFD0.XResolution))
+	}
+
+	lat, lon := ex.GPS.Latitude(), ex.GPS.Longitude()
+	if (lat != 0 || lon != 0) && !math.IsNaN(lat) && !math.IsNaN(lon) {
+		ns := "N"
+		if lat < 0 {
+			ns = "S"
+			lat = -lat
+		}
+		ew := "E"
+		if lon < 0 {
+			ew = "W"
+			lon = -lon
+		}
+		m.GPS = fmt.Sprintf("%.4f°%s, %.4f°%s", lat, ns, lon, ew)
+	}
 
 	if dt := ex.OriginalDate(); !dt.IsZero() {
-		m.DateTaken = dt.Format("2006-01-02 15:04")
+		m.DateTaken = dt.Format("2006-01-02 15:04:05")
 	}
 
 	switch ex.ExifIFD.ColorSpace {
@@ -187,7 +254,7 @@ func ReadEXIF(path string) ImageMeta {
 		m.ColorSpace = "Uncalibrated"
 	}
 
-	m.HasEXIF = m.Camera != "" || m.ISO != "" || m.Aperture != "" || m.Shutter != "" || m.DateTaken != ""
+	m.HasEXIF = m.Camera != "" || m.Lens != "" || m.ISO != "" || m.Aperture != "" || m.Shutter != "" || m.FocalLength != "" || m.DateTaken != "" || m.GPS != ""
 	return m
 }
 

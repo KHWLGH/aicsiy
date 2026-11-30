@@ -76,7 +76,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 
 			myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 
-			// 3. Structured 2×2 Image Specs Bento Grid (ZERO "文字 · 文字" concatenation)
+			// 3. Structured 3×2 Image Specs Bento Grid + Technical Details Card (ZERO "·" concatenation)
 			myui.Column(c.Key("insp-specs-sec")).FillWidth().Gap(7).Children(func() {
 				myui.Row(c).FillWidth().AlignItems(myui.Center).Children(func() {
 					myui.Text(c, tr.MetadataHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
@@ -90,16 +90,29 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 				})
 
 				ew, eh := st.Viewport.EffectiveSize(float32(asset.Width), float32(asset.Height))
-				outW := int(math.Round(float64(ew) * a.Recipe.Crop.Width()))
-				outH := int(math.Round(float64(eh) * a.Recipe.Crop.Height()))
+				outW := max(int(math.Round(float64(ew)*a.Recipe.Crop.Width())), 1)
+				outH := max(int(math.Round(float64(eh)*a.Recipe.Crop.Height())), 1)
 				resStr := fmt.Sprintf("%d × %d", outW, outH)
 				aspect := cache.FormatAspectRatio(outW, outH)
+				totalPx := int64(outW) * int64(outH)
+				mpStr := fmt.Sprintf("%.2f MP", float64(totalPx)/1e6)
+				if totalPx < 100000 {
+					mpStr = fmt.Sprintf("%.3f MP", float64(totalPx)/1e6)
+				}
+				orientBadge := tr.OrientLandscape
+				if outH > outW {
+					orientBadge = tr.OrientPortrait
+				} else if outW == outH {
+					orientBadge = tr.OrientSquare
+				}
 
 				badge := "IMG"
 				if asset.PreviewOnly {
 					badge = "RAW"
 				} else if asset.AnimDecoder != nil {
 					badge = "ANIM"
+				} else if asset.SVG != nil {
+					badge = "VEC"
 				}
 
 				colorSpace := rec.Meta.ColorSpace
@@ -107,35 +120,119 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 					colorSpace = "sRGB"
 				}
 				bitBadge := "8-bit"
-				if asset.FormatLabel == "EXR" || asset.PreviewOnly {
+				if asset.BitDepth == 16 {
+					bitBadge = "16-bit"
+				} else if asset.BitDepth >= 32 || asset.FormatLabel == "EXR" || asset.PreviewOnly {
 					bitBadge = "HDR"
 				}
 
-				// Row 1: Resolution + Format
+				bppBadge := ""
+				if asset.FileSize > 0 && totalPx > 0 {
+					bpp := float64(asset.FileSize*8) / float64(totalPx)
+					bppBadge = fmt.Sprintf("%.1f bpp", bpp)
+				}
+				vramStr := FormatFileSize(totalPx * 4)
+
+				// Row 1: Resolution + Megapixels
 				myui.Row(c).FillWidth().Gap(7).Children(func() {
 					bentoSpecCard(c, "meta-res", tr.SpecResolution, resStr, aspect, tr.CopyResTip, func() {
 						c.WriteClipboard(resStr)
 						c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, resStr))
 					})
+					bentoSpecCard(c, "meta-mp", tr.SpecMegapixels, mpStr, orientBadge, tr.CopyPixelsTip, func() {
+						pxTxt := fmt.Sprintf("%d px", totalPx)
+						c.WriteClipboard(pxTxt)
+						c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, pxTxt))
+					})
+				})
+
+				// Row 2: Format + Color Space
+				myui.Row(c).FillWidth().Gap(7).Children(func() {
 					bentoSpecCard(c, "meta-fmt", tr.SpecFormat, asset.FormatLabel, badge, tr.CopyFilenameTip, func() {
 						name := filepath.Base(curPath)
 						c.WriteClipboard(name)
 						c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, name))
 					})
+					bentoSpecCard(c, "meta-color", tr.SpecColor, colorSpace, bitBadge, "", nil)
 				})
 
-				// Row 2: File Size + Color Space
+				// Row 3: File Size (with bpp) + Uncompressed VRAM Footprint
 				myui.Row(c).FillWidth().Gap(7).Children(func() {
 					sizeStr := FormatFileSize(asset.FileSize)
-					bentoSpecCard(c, "meta-size", tr.SpecSize, sizeStr, "", "", nil)
-					bentoSpecCard(c, "meta-color", tr.SpecColor, colorSpace, bitBadge, "", nil)
+					bentoSpecCard(c, "meta-size", tr.SpecSize, sizeStr, bppBadge, "", nil)
+					bentoSpecCard(c, "meta-vram", tr.SpecMemory, vramStr, "RGBA8", "", nil)
+				})
+
+				// Technical & File Details Card (present for EVERY image, even without Camera EXIF)
+				alphaVal := tr.AlphaNo
+				if asset.HasAlpha {
+					alphaVal = tr.AlphaYes
+				}
+				exactAspect := fmt.Sprintf("%s (%.3f:1)", aspect, float64(outW)/float64(outH))
+				techRows := [][2]string{
+					{tr.SpecAspectExact, exactAspect},
+					{tr.SpecAlpha, alphaVal},
+				}
+				if rec.Meta.DPI != "" {
+					techRows = append(techRows, [2]string{tr.SpecDPI, rec.Meta.DPI})
+				}
+				if rec.Meta.Software != "" {
+					techRows = append(techRows, [2]string{tr.SpecSoftware, rec.Meta.Software})
+				}
+				if rec.Meta.Artist != "" {
+					techRows = append(techRows, [2]string{tr.SpecArtist, rec.Meta.Artist})
+				}
+				if rec.Meta.ModTime != "" {
+					techRows = append(techRows, [2]string{tr.SpecModified, rec.Meta.ModTime})
+				}
+
+				techCard := myui.Column(c.Key("insp-tech-card")).FillWidth().Padding(8, 11).Gap(6)
+				StyleMatteCard(techCard, 9)
+				techCard.Children(func() {
+					for i, pr := range techRows {
+						if i > 0 {
+							myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
+						}
+						infoCopyableRow(c, fmt.Sprintf("tech-row-%d", i), pr[0], pr[1], tr.ClickCopyValueTip, tr.ToastCopiedFmt)
+					}
 				})
 			})
 
-			// 4. Camera EXIF Section (structured exposure tiles + clean 2-column camera/lens/date card)
+			// 4. Camera EXIF Section (structured exposure tiles + detailed camera/lens/shooting card)
 			hasExposure := rec.Meta.Aperture != "" || rec.Meta.Shutter != "" || rec.Meta.ISO != "" || rec.Meta.FocalLength != ""
-			hasGear := rec.Meta.Camera != "" || rec.Meta.Lens != "" || rec.Meta.DateTaken != ""
-			if rec.Meta.HasEXIF || hasExposure || hasGear {
+			wbLabel := ""
+			switch rec.Meta.WhiteBalance {
+			case "auto":
+				wbLabel = tr.WBAuto
+			case "manual":
+				wbLabel = tr.WBManual
+			}
+			gearRows := make([][2]string, 0, 8)
+			if rec.Meta.Camera != "" {
+				gearRows = append(gearRows, [2]string{tr.CameraLabel, rec.Meta.Camera})
+			}
+			if rec.Meta.Lens != "" {
+				gearRows = append(gearRows, [2]string{tr.LensLabel, rec.Meta.Lens})
+			}
+			if rec.Meta.FocalLength35mm != "" {
+				gearRows = append(gearRows, [2]string{tr.SpecFocal35, rec.Meta.FocalLength35mm})
+			}
+			if rec.Meta.ExposureBias != "" {
+				gearRows = append(gearRows, [2]string{tr.SpecExpBias, rec.Meta.ExposureBias})
+			}
+			if wbLabel != "" {
+				gearRows = append(gearRows, [2]string{tr.SpecWB, wbLabel})
+			}
+			if rec.Meta.MeteringMode != "" {
+				gearRows = append(gearRows, [2]string{tr.SpecMetering, rec.Meta.MeteringMode})
+			}
+			if rec.Meta.DateTaken != "" {
+				gearRows = append(gearRows, [2]string{tr.CapturedLabel, rec.Meta.DateTaken})
+			}
+			if rec.Meta.GPS != "" {
+				gearRows = append(gearRows, [2]string{tr.SpecGPS, rec.Meta.GPS})
+			}
+			if rec.Meta.HasEXIF || hasExposure || len(gearRows) > 0 {
 				myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 
 				myui.Column(c.Key("insp-exif-sec")).FillWidth().Gap(7).Children(func() {
@@ -180,25 +277,15 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 						})
 					}
 
-					if hasGear {
+					if len(gearRows) > 0 {
 						gearCard := myui.Column(c.Key("insp-gear-card")).FillWidth().Padding(8, 11).Gap(6)
 						StyleMatteCard(gearCard, 9)
 						gearCard.Children(func() {
-							rows := make([][2]string, 0, 3)
-							if rec.Meta.Camera != "" {
-								rows = append(rows, [2]string{tr.CameraLabel, rec.Meta.Camera})
-							}
-							if rec.Meta.Lens != "" {
-								rows = append(rows, [2]string{tr.LensLabel, rec.Meta.Lens})
-							}
-							if rec.Meta.DateTaken != "" {
-								rows = append(rows, [2]string{tr.CapturedLabel, rec.Meta.DateTaken})
-							}
-							for i, pr := range rows {
+							for i, pr := range gearRows {
 								if i > 0 {
 									myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 								}
-								infoSubtleRow(c, pr[0], pr[1])
+								infoCopyableRow(c, fmt.Sprintf("exif-row-%d", i), pr[0], pr[1], tr.ClickCopyValueTip, tr.ToastCopiedFmt)
 							}
 						})
 					}
@@ -342,10 +429,22 @@ func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch) {
 	})
 }
 
-func infoSubtleRow(c *myui.Context, label, value string) {
-	myui.Row(c).FillWidth().Padding(1, 0).Gap(8).AlignItems(myui.Center).Children(func() {
-		myui.Text(c, label).FontSize(11).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+func infoCopyableRow(c *myui.Context, key, label, value, tip, copiedFmt string) {
+	row := myui.Row(c.Key(key)).
+		FillWidth().Padding(2, 4).Gap(8).Radius(5).
+		AlignItems(myui.Center).
+		Cursor(myui.CursorPointer).
+		Tooltip(tip)
+	if row.Hovered() {
+		row.Background(ColorPillHover)
+	}
+	row.Children(func() {
+		myui.Text(c, label).FontSize(10.5).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 		myui.Spacer(c)
-		myui.Text(c, value).FontSize(11.5).Font("monospace").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().MinWidth(0)
+		myui.Text(c, value).FontSize(11).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().MinWidth(0)
 	})
+	if row.Clicked() {
+		c.WriteClipboard(value)
+		c.Toast(fmt.Sprintf(copiedFmt, value))
+	}
 }

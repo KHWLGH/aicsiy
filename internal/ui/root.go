@@ -73,11 +73,12 @@ type AppUI struct {
 		hist       cache.Histogram
 	}
 
-	// Command Palette (Ctrl+K), Right-Click Context Menu, Fine-Zoom Popover & Save Confirmation Sheet state
+	// Command Palette (Ctrl+K), Right-Click Context Menu, Fine-Zoom Popover, Histogram Channel & Save Sheet state
 	paletteQuery        string
 	paletteSelected     int
 	ctxMenuOpen         bool
 	zoom                ZoomUIState
+	histChannel         uint8 // 0=All(RGB+Luma), 1=Luma, 2=R, 3=G, 4=B
 	savePrompt          savePromptMode
 	pendingSwitchAction func()
 

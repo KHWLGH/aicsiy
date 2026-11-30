@@ -159,8 +159,10 @@ func decodeStandardBitmap(path string, format Format, data []byte, size int64) (
 
 	// Build a tiny <=128px thumbnail for fast palette extraction without pinning full RGBA pixels.
 	var thumb *image.NRGBA
+	bitDepth, hasAlpha, channels := 8, false, 3
 	if src, _, err := image.Decode(bytes.NewReader(data)); err == nil {
 		thumb = MakeThumbnail(src, 128)
+		bitDepth, hasAlpha, channels = inspectImageChannels(src, format)
 	}
 
 	return &Asset{
@@ -170,6 +172,9 @@ func decodeStandardBitmap(path string, format Format, data []byte, size int64) (
 		FileSize:    size,
 		Width:       w,
 		Height:      h,
+		BitDepth:    bitDepth,
+		HasAlpha:    hasAlpha,
+		Channels:    channels,
 		Bitmap:      bmp,
 		Thumb:       thumb,
 	}, nil
@@ -204,6 +209,9 @@ func decodeSVG(path string, data []byte, size int64) (*Asset, error) {
 		FileSize:       size,
 		Width:          int(w),
 		Height:         int(h),
+		BitDepth:       8,
+		HasAlpha:       true,
+		Channels:       4,
 		SVG:            darkSVG,
 		SVGUnsupported: svg.Unsupported(),
 		Thumb:          thumb,
@@ -221,8 +229,10 @@ func decodeAnimatedGIF(path string, data []byte, size int64) (*Asset, error) {
 		return nil, err
 	}
 	var thumb *image.NRGBA
+	bitDepth, hasAlpha, channels := 8, true, 4
 	if first, _, err := image.Decode(bytes.NewReader(data)); err == nil {
 		thumb = MakeThumbnail(first, 128)
+		bitDepth, hasAlpha, channels = inspectImageChannels(first, FormatGIFAnimated)
 	}
 	return &Asset{
 		Path:        path,
@@ -231,6 +241,9 @@ func decodeAnimatedGIF(path string, data []byte, size int64) (*Asset, error) {
 		FileSize:    size,
 		Width:       cfg.Width,
 		Height:      cfg.Height,
+		BitDepth:    bitDepth,
+		HasAlpha:    hasAlpha,
+		Channels:    channels,
 		AnimDecoder: dec,
 		Thumb:       thumb,
 	}, nil
@@ -246,8 +259,10 @@ func decodeAnimatedPNG(path string, data []byte, size int64) (*Asset, error) {
 		return nil, err
 	}
 	var thumb *image.NRGBA
+	bitDepth, hasAlpha, channels := 8, true, 4
 	if first, _, err := image.Decode(bytes.NewReader(data)); err == nil {
 		thumb = MakeThumbnail(first, 128)
+		bitDepth, hasAlpha, channels = inspectImageChannels(first, FormatAPNG)
 	}
 	return &Asset{
 		Path:        path,
@@ -256,6 +271,9 @@ func decodeAnimatedPNG(path string, data []byte, size int64) (*Asset, error) {
 		FileSize:    size,
 		Width:       cfg.Width,
 		Height:      cfg.Height,
+		BitDepth:    bitDepth,
+		HasAlpha:    hasAlpha,
+		Channels:    channels,
 		AnimDecoder: dec,
 		Thumb:       thumb,
 	}, nil
@@ -265,6 +283,7 @@ func decodeAnimatedPNG(path string, data []byte, size int64) (*Asset, error) {
 func AssetFromImage(path string, format Format, label string, size int64, img image.Image) *Asset {
 	bmp := ui.NewBitmap(img)
 	w, h := bmp.Size()
+	bitDepth, hasAlpha, channels := inspectImageChannels(img, format)
 	return &Asset{
 		Path:        path,
 		Format:      format,
@@ -272,9 +291,56 @@ func AssetFromImage(path string, format Format, label string, size int64, img im
 		FileSize:    size,
 		Width:       w,
 		Height:      h,
+		BitDepth:    bitDepth,
+		HasAlpha:    hasAlpha,
+		Channels:    channels,
 		Bitmap:      bmp,
 		Thumb:       MakeThumbnail(img, 128),
 	}
+}
+
+func inspectImageChannels(src image.Image, format Format) (bitDepth int, hasAlpha bool, channels int) {
+	bitDepth = 8
+	channels = 3
+	if format == FormatEXR {
+		bitDepth = 32
+	}
+	if src == nil {
+		return bitDepth, false, channels
+	}
+	switch src.ColorModel() {
+	case color.RGBA64Model, color.NRGBA64Model:
+		if bitDepth < 16 {
+			bitDepth = 16
+		}
+	case color.Gray16Model:
+		if bitDepth < 16 {
+			bitDepth = 16
+		}
+		channels = 1
+	case color.GrayModel:
+		channels = 1
+	}
+	if op, ok := src.(interface{ Opaque() bool }); ok {
+		hasAlpha = !op.Opaque()
+	} else if format == FormatPNG || format == FormatAPNG || format == FormatWebP || format == FormatGIF || format == FormatGIFAnimated || format == FormatICO || format == FormatSVG {
+		b := src.Bounds()
+		stepX := max(b.Dx()/48, 1)
+		stepY := max(b.Dy()/48, 1)
+	scan:
+		for y := b.Min.Y; y < b.Max.Y; y += stepY {
+			for x := b.Min.X; x < b.Max.X; x += stepX {
+				if _, _, _, a := src.At(x, y).RGBA(); a < 0xFFFF {
+					hasAlpha = true
+					break scan
+				}
+			}
+		}
+	}
+	if hasAlpha && channels == 3 {
+		channels = 4
+	}
+	return bitDepth, hasAlpha, channels
 }
 
 // MakeThumbnail creates a compact <= maxSide NRGBA thumbnail using area/box sampling.

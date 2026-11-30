@@ -42,6 +42,9 @@ type Asset struct {
 	FileSize    int64
 	Width       int
 	Height      int
+	BitDepth    int  // Bits per channel (8, 16, or 32)
+	HasAlpha    bool // True when image contains transparency / alpha channel
+	Channels    int  // Channel count (3=RGB, 4=RGBA)
 
 	// Exactly one primary visual representation is populated:
 	Bitmap      *ui.Bitmap      // Static raster image (GPU uploaded on first draw)
