@@ -27,12 +27,13 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 		wrap.Children(func() {
 			exitBtn := myui.Row(c.Key("pure-exit-pill")).
 				Height(36).Padding(0, 16).Gap(6).
-				AlignItems(myui.Center).Radius(18).
-				Material(a.clearStageGlass(true)).
+				AlignItems(myui.Center).
 				Cursor(myui.CursorPointer).
 				Label(tr.ExitPureCanvas)
+			exitHov := exitBtn.Hovered()
+			a.styleStagePill(exitBtn, 18, true, exitHov, false)
 			target := float32(0.0)
-			if pureBottomHot || exitBtn.Hovered() {
+			if pureBottomHot || exitHov {
 				target = 1.0
 			}
 			alpha := exitBtn.Animate("pure-exit-alpha", target, 160*time.Millisecond)
@@ -71,20 +72,16 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 		PassThrough()
 
 	wrapper.Children(func() {
-		mat := a.pillGlass(false)
-		if st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets) {
-			mat = a.clearStageGlass(false)
-		}
+		roaming := st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets)
 		// Zero drop shadow per NSGlassEffectView HIG spec
 		pill := myui.Row(c.Key("bottom-nav-pill")).
 			Height(42).Padding(4, 10).Gap(4).
 			AlignItems(myui.Center).
-			Radius(21).
-			Material(mat).
 			Transition(myui.ElementTransition{
 				Duration: 180 * time.Millisecond,
 				Enter:    &myui.Motion{Y: 14, Opacity: 0},
 			})
+		a.styleStagePill(pill, 21, roaming, false, false)
 
 		pill.Children(func() {
 			if pillIconBtn(c, "nav-prev", IconChevronLeft, false, !canNav, tr.PrevImageTip).Clicked() && canNav {

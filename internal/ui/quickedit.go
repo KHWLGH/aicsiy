@@ -28,11 +28,6 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 	tr := a.tr()
 
 	roaming := st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets)
-	// Keep Interactive=false on container/visual glass so pointer events route cleanly to buttons.
-	btnMat := a.pillGlass(false)
-	if roaming {
-		btnMat = a.clearStageGlass(false)
-	}
 
 	wrap := myui.Row(c.Key("quickedit-dock-wrap")).
 		Absolute().Bottom(0).Left(16).Right(16).
@@ -47,7 +42,7 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 	wrap.Children(func() {
 		// Left group: [Crop] + unified dual-rotate capsule [↺ | ↻]
 		myui.Row(c.Key("qe-dock-left")).Gap(10).AlignItems(myui.Center).Margin(0, 0, 14, 0).PassThrough().Children(func() {
-			if qeDockIconBtn(c, "qe-btn-crop", IconCrop, tr.CropTool, st.CropActive, tr.CropToolTip, btnMat).Clicked() {
+			if a.qeDockIconBtn(c, "qe-btn-crop", IconCrop, tr.CropTool, st.CropActive, tr.CropToolTip, roaming).Clicked() {
 				a.commitPendingText()
 				st.CropActive = !st.CropActive
 				if st.CropActive {
@@ -57,15 +52,10 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 				st.Viewport.Fit()
 			}
 
-			rotBorder := myui.RGBA(255, 255, 255, 0.18)
-			if st.Viewport.Rotation90 != 0 {
-				rotBorder = ColorAccentBorder
-			}
 			rotBox := myui.Row(c.Key("qe-rotate-box")).
 				Height(42).Padding(4, 6).Gap(2).
-				AlignItems(myui.Center).Radius(21).
-				Material(btnMat).
-				Border(1, rotBorder)
+				AlignItems(myui.Center)
+			a.styleStagePill(rotBox, 21, roaming, rotBox.Hovered(), st.Viewport.Rotation90 != 0)
 			rotBox.Children(func() {
 				if qeDockPillSubBtn(c, "qe-btn-rot-ccw", IconRotateCCW, tr.RotateCCW, tr.RotateCCWTip, false).Clicked() {
 					a.commitPendingText()
@@ -81,18 +71,18 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 			})
 		})
 
-		// Center bottom-anchored CNC circular glass mechanical straighten wheel (-15° ~ +15°)
+		// Center bottom-anchored Liquid Glass straighten dial (-15° ~ +15°)
 		a.buildStraightenDial(c, stageW)
 
 		// Right group: [Annotate] [Compare] (icon-only circular Liquid Glass buttons with hover tooltips)
 		myui.Row(c.Key("qe-dock-right")).Gap(10).AlignItems(myui.Center).Margin(0, 0, 14, 0).PassThrough().Children(func() {
-			if qeDockIconBtn(c, "qe-btn-annotate", IconAnnotate, tr.AnnotateTool, st.Mode == app.ModeAnnotate, tr.AnnotateToolTip, btnMat).Clicked() {
+			if a.qeDockIconBtn(c, "qe-btn-annotate", IconAnnotate, tr.AnnotateTool, st.Mode == app.ModeAnnotate, tr.AnnotateToolTip, roaming).Clicked() {
 				a.commitPendingText()
 				a.Recipe.SplitCompare = false
 				st.EnterAnnotate()
 			}
 
-			if qeDockIconBtn(c, "qe-btn-compare", IconCompare, tr.CompareTool, a.Recipe.SplitCompare, tr.CompareToolTip, btnMat).Clicked() {
+			if a.qeDockIconBtn(c, "qe-btn-compare", IconCompare, tr.CompareTool, a.Recipe.SplitCompare, tr.CompareToolTip, roaming).Clicked() {
 				a.commitPendingText()
 				a.Recipe.SplitCompare = !a.Recipe.SplitCompare
 				if a.Recipe.SplitCompare {
@@ -108,22 +98,15 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 	})
 }
 
-func qeDockIconBtn(c *myui.Context, key string, ico *myui.SVG, label string, active bool, tip string, mat myui.Material) myui.Element {
+func (a *AppUI) qeDockIconBtn(c *myui.Context, key string, ico *myui.SVG, label string, active bool, tip string, roaming bool) myui.Element {
 	btn := myui.Box(c.Key(key)).
-		Size(42, 42).Radius(21).Center().
-		Material(mat).
+		Size(42, 42).Center().
 		Cursor(myui.CursorPointer).
 		Tooltip(tip).
 		Label(label)
 	hovered := btn.Hovered()
 	pressed := btn.Pressed()
-	if active {
-		btn.Border(1.5, ColorAccentBorder)
-	} else if pressed || hovered {
-		btn.Border(1.2, myui.RGBA(255, 255, 255, 0.34))
-	} else {
-		btn.Border(1.0, myui.RGBA(255, 255, 255, 0.18))
-	}
+	a.styleStagePill(btn, 21, roaming, hovered || pressed, active)
 	icoCol := myui.Hex("#F1F5F9")
 	if active {
 		icoCol = ColorAccentBright

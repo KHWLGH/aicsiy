@@ -41,10 +41,6 @@ func (a *AppUI) buildFilmstrip(c *myui.Context, stageW, imgW, imgH float32, inse
 	}
 
 	roaming := st.Viewport.IsRoaming(stageW, st.StageH, imgW, imgH, insets)
-	mat := a.pillGlass(false)
-	if roaming {
-		mat = a.clearStageGlass(false)
-	}
 
 	wrap := myui.Row(c.Key("filmstrip-wrap")).
 		Absolute().Bottom(66).Left(0).Right(0).
@@ -55,12 +51,11 @@ func (a *AppUI) buildFilmstrip(c *myui.Context, stageW, imgW, imgH float32, inse
 		strip := myui.Row(c.Key("filmstrip-bar")).
 			Height(50).Padding(5, 8).Gap(6).
 			AlignItems(myui.Center).
-			Radius(14).
-			Material(mat).
 			Transition(myui.ElementTransition{
 				Duration: 180 * time.Millisecond,
 				Enter:    &myui.Motion{Y: 10, Opacity: 0},
 			})
+		a.styleStagePill(strip, 14, roaming, false, false)
 
 		// Mouse wheel over the filmstrip scrubs rapidly through the folder!
 		strip.HandleInput(func(ev myui.InputEvent) bool {

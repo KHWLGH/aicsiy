@@ -38,16 +38,12 @@ func (a *AppUI) buildWindowControls(c *myui.Context, topBarHovered, roaming bool
 		Radius(18)
 
 	// Apple HIG Layering Rule:
-	// - When floating over the stage (!st.SidebarOpen), render as a genuine Liquid Glass capsule
-	//   (switching to Clear optical glass when roaming over zoomed imagery, zero muddy drop shadow).
+	// - When floating over the stage (!st.SidebarOpen || st.PureCanvas), render as a translucent 3D Liquid Glass
+	//   capsule (refracting zoomed imagery when roaming, or letting OS Dark Acrylic breathe through otherwise).
 	// - When docked inside the already-frosted right sidebar header (st.SidebarOpen && !st.PureCanvas),
 	//   use a clean borderless matte container so we NEVER stack Glass-on-Glass.
 	if !st.SidebarOpen || st.PureCanvas {
-		if roaming {
-			pill.Material(a.clearStageGlass(false))
-		} else {
-			pill.Material(a.pillGlass(false))
-		}
+		a.styleStagePill(pill, 18, roaming, false, false)
 	}
 
 	isHotNow := topBarHovered || hotzoneHovered || pill.Hovered()

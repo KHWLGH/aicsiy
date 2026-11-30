@@ -178,9 +178,9 @@ func (a *AppUI) buildCanvasSurface(
 			myui.Text(c, tr.DecodeFailed).FontSize(15).Bold().TextColor(ColorTextPrimary)
 			myui.Text(c, msg).FontSize(12).TextColor(ColorTextMuted)
 			openBtn := myui.Box(c.Key("err-open-btn")).
-				Margin(8, 0, 0, 0).Height(34).Padding(0, 16).Radius(17).Center().
-				Material(a.pillGlass(true)).
+				Margin(8, 0, 0, 0).Height(34).Padding(0, 16).Center().
 				Cursor(myui.CursorPointer)
+			a.styleStagePill(openBtn, 17, false, openBtn.Hovered(), false)
 			openBtn.Children(func() {
 				myui.Text(c, tr.ChooseAnother).FontSize(12.5).TextColor(ColorTextPrimary)
 			})

@@ -35,12 +35,6 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	}
 
 	roaming := st.HasImage() && st.Viewport.IsRoaming(stageW, st.StageH, imgW, imgH, insets)
-	pillMat := func(interactive bool) myui.Material {
-		if roaming {
-			return a.clearStageGlass(interactive)
-		}
-		return a.pillGlass(interactive)
-	}
 
 	// Leave 126 DIP on top-right for the always-visible [ - | □ | × ] capsule when drawer is closed,
 	// gliding smoothly down to 16 DIP in lockstep with the animated drawer width so capsules never overlap!
@@ -54,14 +48,14 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			Absolute().Top(12).Left(16).
 			Height(36).Padding(0, 14).Gap(8).
 			AlignItems(myui.Center).
-			Radius(18).
-			Material(a.pillGlass(true)).
 			Transition(topBarEnterTransition).
 			Cursor(myui.CursorPointer).
 			Tooltip(tr.OpenImageAction)
-		if brandPill.Hovered() {
+		brandHov := brandPill.Hovered()
+		if brandHov {
 			topHovered = true
 		}
+		a.styleStagePill(brandPill, 18, false, brandHov, false)
 		brandPill.Children(func() {
 			if brandIconBitmap != nil {
 				myui.Image(c, brandIconBitmap).Size(18, 18).Radius(4)
@@ -77,12 +71,11 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			Absolute().Top(12).Right(rightOffset).
 			Height(36).Padding(4, 6).Gap(2).
 			AlignItems(myui.Center).
-			Radius(18).
-			Material(a.pillGlass(false)).
 			Transition(topBarEnterTransition)
 		if utilPill.Hovered() {
 			topHovered = true
 		}
+		a.styleStagePill(utilPill, 18, false, false, false)
 		utilPill.Children(func() {
 			if pillTextBtn(c, "btn-open-top", tr.HintOpen, false, tr.OpenImageAction+" ("+cmdKeySymbol()+"O)").Clicked() {
 				a.openFilePicker()
@@ -119,15 +112,15 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			backBtn := myui.Row(c.Key("top-ann-back-btn")).
 				Height(36).Padding(0, 13).Gap(5).
 				AlignItems(myui.Center).
-				Radius(18).
-				Material(pillMat(true)).
 				Transition(topBarEnterTransition).
 				Cursor(myui.CursorPointer).
 				Tooltip(tr.BackToQuickEdit + " (Esc)").
 				Label(tr.BackToQuickEdit)
-			if backBtn.Hovered() {
+			backHov := backBtn.Hovered()
+			if backHov {
 				topHovered = true
 			}
+			a.styleStagePill(backBtn, 18, roaming, backHov, false)
 			backBtn.Children(func() {
 				myui.Icon(c, IconArrowLeft).Size(13.5, 13.5).TextColor(ColorAccentCyan)
 				myui.Text(c, tr.BackToQuickEdit).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
@@ -140,15 +133,15 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			backBtn := myui.Row(c.Key("top-back-btn")).
 				Height(36).Padding(0, 13).Gap(5).
 				AlignItems(myui.Center).
-				Radius(18).
-				Material(pillMat(true)).
 				Transition(topBarEnterTransition).
 				Cursor(myui.CursorPointer).
 				Tooltip(tr.BackToInspect + " (Esc)").
 				Label(tr.BackToInspect)
-			if backBtn.Hovered() {
+			backHov := backBtn.Hovered()
+			if backHov {
 				topHovered = true
 			}
+			a.styleStagePill(backBtn, 18, roaming, backHov, false)
 			backBtn.Children(func() {
 				myui.Icon(c, IconArrowLeft).Size(13.5, 13.5).TextColor(ColorAccentCyan)
 				myui.Text(c, tr.BackToInspect).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
@@ -158,15 +151,16 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			}
 		} else {
 			homeBtn := myui.Box(c.Key("top-home-btn")).
-				Size(36, 36).Radius(18).Center().
-				Material(pillMat(true)).
+				Size(36, 36).Center().
 				Transition(topBarEnterTransition).
 				Cursor(myui.CursorPointer).
 				Tooltip(tr.BackToHome).
 				Label(tr.BackToHome)
-			if homeBtn.Hovered() {
+			homeHov := homeBtn.Hovered()
+			if homeHov {
 				topHovered = true
 			}
+			a.styleStagePill(homeBtn, 18, roaming, homeHov, false)
 			homeBtn.Children(func() {
 				myui.Icon(c, IconArrowLeft).Size(14, 14).TextColor(ColorTextPrimary)
 			})
@@ -180,13 +174,13 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 		titlePill := myui.Row(c.Key("title-pill")).
 			Height(36).MaxWidth(maxTitleW).Padding(0, 13).Gap(7).
 			AlignItems(myui.Center).
-			Radius(18).
-			Material(pillMat(true)).
 			Cursor(myui.CursorPointer).
 			Tooltip(titleTip)
-		if titlePill.Hovered() {
+		titleHov := titlePill.Hovered()
+		if titleHov {
 			topHovered = true
 		}
+		a.styleStagePill(titlePill, 18, roaming, titleHov, false)
 		titlePill.Children(func() {
 			if brandIconBitmap != nil && st.Mode == app.ModeInspect {
 				myui.Image(c, brandIconBitmap).Size(16, 16).Radius(4).Shrink(0)
@@ -225,12 +219,11 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			Absolute().Top(12).Right(rightOffset).
 			Height(36).Padding(4, 6).Gap(2).
 			AlignItems(myui.Center).
-			Radius(18).
-			Material(pillMat(false)).
 			Transition(topBarEnterTransition)
 		if annRight.Hovered() {
 			topHovered = true
 		}
+		a.styleStagePill(annRight, 18, roaming, false, false)
 		annRight.Children(func() {
 			if pillTextBtn(c, "ann-btn-fit", tr.Fit, isFitAnn, tr.FitTip).Clicked() {
 				st.Viewport.Fit()
@@ -289,12 +282,11 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			Absolute().Top(12).Right(rightOffset).
 			Height(36).Padding(4, 6).Gap(3).
 			AlignItems(myui.Center).
-			Radius(18).
-			Material(pillMat(false)).
 			Transition(topBarEnterTransition)
 		if qeRight.Hovered() {
 			topHovered = true
 		}
+		a.styleStagePill(qeRight, 18, roaming, false, false)
 		qeRight.Children(func() {
 			origBtn := myui.Box(c.Key("orig-pill")).
 				Size(28, 28).Center().
@@ -330,12 +322,11 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 		Absolute().Top(12).Right(rightOffset).
 		Height(36).Padding(4, 6).Gap(2).
 		AlignItems(myui.Center).
-		Radius(18).
-		Material(pillMat(false)).
 		Transition(topBarEnterTransition)
 	if actionPill.Hovered() {
 		topHovered = true
 	}
+	a.styleStagePill(actionPill, 18, roaming, false, false)
 
 	isFit := st.Viewport.IsAtFit(stageW, st.StageH, imgW, imgH, insets)
 	isActual := !isFit && st.Viewport.Percent(stageW, st.StageH, imgW, imgH, insets) == 100

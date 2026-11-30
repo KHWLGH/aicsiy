@@ -145,10 +145,6 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 	}
 	insets := st.ActiveInsets()
 	roaming := imgW > 0 && st.Viewport.IsRoaming(st.StageW, st.StageH, imgW, imgH, insets)
-	mat := a.pillGlass(false)
-	if roaming {
-		mat = a.clearStageGlass(false)
-	}
 
 	wrap := myui.Row(c.Key("ann-bottom-dock-wrap")).
 		Absolute().Bottom(14).Left(14).Right(14).
@@ -159,12 +155,11 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 		bar := myui.Row(c.Key("ann-bottom-dock")).
 			Height(44).Padding(4, 10).Gap(3).
 			AlignItems(myui.Center).
-			Radius(22).
-			Material(mat).
 			Transition(myui.ElementTransition{
 				Duration: 180 * time.Millisecond,
 				Enter:    &myui.Motion{Y: 14, Opacity: 0},
 			})
+		a.styleStagePill(bar, 22, roaming, false, false)
 
 		tools := []struct {
 			kind  editor.AnnotateKind

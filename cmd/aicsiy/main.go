@@ -398,7 +398,6 @@ func main() {
 		})
 		host.setWindow(win)
 		win.SetWindowButtonsTheme(mygo.ThemeDark)
-		win.SetActiveAppearance(true)
 		_ = win.SetIcon(resources.IconPNG)
 		if state.BgStyle == app.BgDarkAcrylic {
 			platform.ApplyWindowAcrylic(win.NativeHandle(), true)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/glass"
 	myui "github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
 )
 
 const DrawerExpandedWidth = float32(288)
@@ -67,6 +68,12 @@ type AppUI struct {
 
 	CompareHoldActive bool
 	origPillPressed   bool
+
+	// Per-frame backdrop & focus state plus pooled shader uniforms for floating Liquid Glass capsules
+	hasOSAcrylic bool
+	winActive    bool
+	pillValsPool []*shader.Values
+	pillValsIdx  int
 
 	// Pending toast messages sent from async export/clipboard workers to display on main UI thread
 	toastMu      sync.Mutex
@@ -280,9 +287,15 @@ func (a *AppUI) View(c *myui.Context) {
 	winW, winH := c.Size()
 
 	// Platform-Adaptive Dark Acrylic vs Opaque Reference Backdrops:
-	// When BgDarkAcrylic is selected AND the OS provides window vibrancy (Windows 11 Dark Acrylic / macOS Vibrancy),
-	// keep Root transparent and apply a neutral charcoal veil so desktop depth breathes through without color cast.
+	// When BgDarkAcrylic is selected AND the OS provides window vibrancy (Windows Dark Acrylic / macOS Vibrancy),
+	// keep Root transparent and apply a whisper-light veil so desktop depth breathes through in BOTH foreground
+	// and unfocused background ("后台") windows without color cast.
 	hasOSAcrylic := st.BgStyle == app.BgDarkAcrylic && c.Vibrancy()
+	winActive := c.WindowActive()
+	a.hasOSAcrylic = hasOSAcrylic
+	a.winActive = winActive
+	a.pillValsIdx = 0
+
 	if hasOSAcrylic {
 		c.Root().Background(myui.Transparent)
 	} else if st.BgStyle == app.BgPureBlack {
@@ -294,7 +307,11 @@ func (a *AppUI) View(c *myui.Context) {
 	rootBg := ColorDarkroomBg
 	switch {
 	case hasOSAcrylic:
-		rootBg = ColorAcrylicVeil
+		if winActive {
+			rootBg = ColorAcrylicVeil
+		} else {
+			rootBg = ColorAcrylicVeilInactive
+		}
 	case st.BgStyle == app.BgPureBlack:
 		rootBg = ColorPureBlackBg
 	}
@@ -369,14 +386,13 @@ func (a *AppUI) View(c *myui.Context) {
 				tp := myui.ToastBase(c, t)
 				tp.Root.Row().
 					Height(36).Padding(0, 15).Gap(8).
-					AlignItems(myui.Center).Radius(18).
-					Material(a.pillGlass(false)).
-					Border(1, ColorPillBorder).
-					IgnoreInput(true).
-					Children(func() {
-						myui.Box(c).Size(6.5, 6.5).Radius(3.25).Background(ColorAccentCyan)
-						myui.Text(c, t.Title).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
-					})
+					AlignItems(myui.Center).
+					IgnoreInput(true)
+				a.styleStagePill(tp.Root, 18, roaming, false, false)
+				tp.Root.Children(func() {
+					myui.Box(c).Size(6.5, 6.5).Radius(3.25).Background(ColorAccentCyan)
+					myui.Text(c, t.Title).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
+				})
 			}
 		})
 	})
