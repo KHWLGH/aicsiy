@@ -475,24 +475,25 @@ func (a *AppUI) View(c *myui.Context) {
 	a.winActive = winActive
 	a.pillValsIdx = 0
 
+	baseVeil := clamp32F(float32(st.Settings.AcrylicOpacity)/100.0, 0.0, 0.85)
 	if hasOSAcrylic {
-		c.Root().Background(myui.Transparent)
+		// Set the translucent veil directly on c.Root() so D3D11 ClearRenderTargetView fills
+		// the entire oversized bw×bh DirectComposition resize buffer atomically — zero edge
+		// transparency flashes during live window drag-resize and zero 140ms restore lag!
+		c.Root().Background(myui.RGBA(12, 14, 20, baseVeil))
 	} else if st.BgStyle == app.BgPureBlack {
 		c.Root().Background(ColorPureBlackBg)
 	} else {
 		c.Root().Background(ColorDarkroomBg)
 	}
 
-	baseVeil := clamp32F(float32(st.Settings.AcrylicOpacity)/100.0, 0.0, 0.85)
 	root := myui.Box(c.Key("aicsiy-root")).Fill()
-	if hasOSAcrylic {
-		// Keep genuine DWM Dark Acrylic translucent in BOTH foreground and background windows!
-		veilA := root.Animate("acrylic-veil", baseVeil, 140*time.Millisecond)
-		root.Background(myui.RGBA(12, 14, 20, veilA))
-	} else if st.BgStyle == app.BgPureBlack {
-		root.Background(ColorPureBlackBg)
-	} else {
-		root.Background(ColorDarkroomBg)
+	if !hasOSAcrylic {
+		if st.BgStyle == app.BgPureBlack {
+			root.Background(ColorPureBlackBg)
+		} else {
+			root.Background(ColorDarkroomBg)
+		}
 	}
 
 	targetDrawerW := float32(0)
@@ -518,10 +519,8 @@ func (a *AppUI) View(c *myui.Context) {
 					Width(drawerW).FillHeight().Shrink(0).Clip()
 				if hasOSAcrylic {
 					// Layered translucent charcoal over native OS Dark Acrylic, scaled smoothly with AcrylicOpacity
-					drawerAlpha := clamp32F(0.24+baseVeil*0.65, 0.20, 0.88)
-					if !winActive {
-						drawerAlpha = min(drawerAlpha+0.04, 0.90)
-					}
+					// (held steady across focus & minimize transitions so sidebar opacity never jumps).
+					drawerAlpha := clamp32F(0.26+baseVeil*0.65, 0.22, 0.88)
 					drawer.Background(myui.RGBA(14, 16, 22, drawerAlpha))
 				} else {
 					drawer.Material(a.drawerGlass())

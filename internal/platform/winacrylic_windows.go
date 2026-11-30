@@ -14,22 +14,33 @@ var (
 	comctl32Acrylic              = syscall.NewLazyDLL("comctl32.dll")
 	procSetWindowCompositionAttr = user32Acrylic.NewProc("SetWindowCompositionAttribute")
 	procSendMessageWAcrylic      = user32Acrylic.NewProc("SendMessageW")
+	procIsIconicAcr              = user32Acrylic.NewProc("IsIconic")
 	procDwmSetWindowAttributeAcr = dwmapiAcrylic.NewProc("DwmSetWindowAttribute")
 	procSetWindowSubclassAcr     = comctl32Acrylic.NewProc("SetWindowSubclass")
 	procDefSubclassProcAcr       = comctl32Acrylic.NewProc("DefSubclassProc")
 
 	acrylicSubMu       sync.Mutex
-	acrylicActiveHWNDs = map[uintptr]bool{}
+	acrylicStates      = map[uintptr]*acrylicHWNDState{}
 	acrylicSubclassPtr = syscall.NewCallback(acrylicKeepActiveSubclassProc)
 )
+
+type acrylicHWNDState struct {
+	enabled    bool
+	minimizing bool
+	wasIconic  bool
+}
 
 const (
 	wcaAccentPolicy               = 19
 	accentDisabled                = 0
 	accentEnableAcrylicBlurBehind = 4
 
+	wmSize            = 0x0005
 	wmNCDestroy       = 0x0082
 	wmNCActivate      = 0x0086
+	wmSysCommand      = 0x0112
+	scMinimize        = 0xF020
+	sizeMinimized     = 1
 	acrylicSubclassID = uintptr(0xA1C517)
 
 	dwmwaUseImmersiveDarkMode   = 20
@@ -40,27 +51,65 @@ const (
 	dwmsbtTransientWindow       = 3
 )
 
-func isAcrylicActiveHWND(hwnd uintptr) bool {
+func getAcrylicState(hwnd uintptr, create bool) *acrylicHWNDState {
 	acrylicSubMu.Lock()
-	active := acrylicActiveHWNDs[hwnd]
-	acrylicSubMu.Unlock()
-	return active
+	defer acrylicSubMu.Unlock()
+	st := acrylicStates[hwnd]
+	if st == nil && create {
+		st = &acrylicHWNDState{}
+		acrylicStates[hwnd] = st
+	}
+	return st
+}
+
+func isWindowIconic(hwnd uintptr) bool {
+	if err := procIsIconicAcr.Find(); err != nil {
+		return false
+	}
+	r, _, _ := procIsIconicAcr.Call(hwnd)
+	return r != 0
 }
 
 // acrylicKeepActiveSubclassProc intercepts WM_NCACTIVATE(wParam=0) while OS Acrylic is enabled
-// and forwards it framed active (wParam=1, lParam=-1), matching Windows popup/flyout mechanics:
-// DWM keeps rendering genuine Dark Acrylic blur even when the window is in the background instead
-// of dropping to a flat opaque grey/black fallback, while normal WM_ACTIVATE focus still works.
+// and forwards it framed active (wParam=1, lParam=-1), matching Windows popup/flyout mechanics so
+// DWM keeps rendering genuine Dark Acrylic blur in unfocused background windows.
+// Crucially, it steps aside cleanly during SC_MINIMIZE and while minimized (IsIconic) so Windows'
+// native minimize/restore animation runs smoothly without DWM state jumps.
 func acrylicKeepActiveSubclassProc(hwnd, uMsg, wParam, lParam, uIdSubclass, dwRefData uintptr) uintptr {
 	switch uMsg {
+	case wmSysCommand:
+		if wParam&0xFFF0 == scMinimize {
+			if st := getAcrylicState(hwnd, false); st != nil {
+				acrylicSubMu.Lock()
+				st.minimizing = true
+				acrylicSubMu.Unlock()
+				r, _, _ := procDefSubclassProcAcr.Call(hwnd, uMsg, wParam, lParam)
+				acrylicSubMu.Lock()
+				st.minimizing = false
+				acrylicSubMu.Unlock()
+				return r
+			}
+		}
+	case wmSize:
+		if st := getAcrylicState(hwnd, false); st != nil {
+			acrylicSubMu.Lock()
+			st.wasIconic = wParam == sizeMinimized
+			acrylicSubMu.Unlock()
+		}
 	case wmNCActivate:
-		if wParam == 0 && isAcrylicActiveHWND(hwnd) {
-			r, _, _ := procDefSubclassProcAcr.Call(hwnd, uMsg, 1, ^uintptr(0))
-			return r
+		if wParam == 0 {
+			acrylicSubMu.Lock()
+			st := acrylicStates[hwnd]
+			keepActive := st != nil && st.enabled && !st.minimizing && !st.wasIconic
+			acrylicSubMu.Unlock()
+			if keepActive && !isWindowIconic(hwnd) {
+				r, _, _ := procDefSubclassProcAcr.Call(hwnd, uMsg, 1, ^uintptr(0))
+				return r
+			}
 		}
 	case wmNCDestroy:
 		acrylicSubMu.Lock()
-		delete(acrylicActiveHWNDs, hwnd)
+		delete(acrylicStates, hwnd)
 		acrylicSubMu.Unlock()
 	}
 	r, _, _ := procDefSubclassProcAcr.Call(hwnd, uMsg, wParam, lParam)
@@ -107,24 +156,16 @@ func ApplyWindowAcrylic(hwnd uintptr, enabled bool) {
 	)
 
 	if enabled {
+		st := getAcrylicState(hwnd, true)
 		acrylicSubMu.Lock()
-		acrylicActiveHWNDs[hwnd] = true
+		st.enabled = true
 		acrylicSubMu.Unlock()
 		if err := procSetWindowSubclassAcr.Find(); err == nil {
 			_, _, _ = procSetWindowSubclassAcr.Call(hwnd, acrylicSubclassPtr, acrylicSubclassID, 0)
 		}
 
-		// Clear any stale legacy WCA policy first so DWM system backdrop composes cleanly
-		off := accentPolicy{AccentState: accentDisabled}
-		offData := windowCompositionAttribData{
-			Attrib: wcaAccentPolicy,
-			PvData: unsafe.Pointer(&off),
-			CbData: unsafe.Sizeof(off),
-		}
-		if err := procSetWindowCompositionAttr.Find(); err == nil {
-			_, _, _ = procSetWindowCompositionAttr.Call(hwnd, uintptr(unsafe.Pointer(&offData)))
-		}
-
+		// Try native Windows 11 DWM Dark Acrylic first WITHOUT touching legacy SetWindowCompositionAttribute
+		// (calling undocumented WCA on Windows 11 22H2+ disturbs DWM's live resize/minimize backdrop state).
 		backdrop := uint32(dwmsbtTransientWindow)
 		hr, _, _ := procDwmSetWindowAttributeAcr.Call(
 			hwnd,
@@ -132,9 +173,10 @@ func ApplyWindowAcrylic(hwnd uintptr, enabled bool) {
 			uintptr(unsafe.Pointer(&backdrop)),
 			unsafe.Sizeof(backdrop),
 		)
-		// S_OK (0): native Windows 11 DWM Dark Acrylic is active — keep frame active even when unfocused!
 		if hr == 0 {
-			_, _, _ = procSendMessageWAcrylic.Call(hwnd, wmNCActivate, 1, ^uintptr(0))
+			if !isWindowIconic(hwnd) {
+				_, _, _ = procSendMessageWAcrylic.Call(hwnd, wmNCActivate, 1, ^uintptr(0))
+			}
 			return
 		}
 
@@ -155,9 +197,11 @@ func ApplyWindowAcrylic(hwnd uintptr, enabled bool) {
 		return
 	}
 
-	acrylicSubMu.Lock()
-	acrylicActiveHWNDs[hwnd] = false
-	acrylicSubMu.Unlock()
+	if st := getAcrylicState(hwnd, false); st != nil {
+		acrylicSubMu.Lock()
+		st.enabled = false
+		acrylicSubMu.Unlock()
+	}
 
 	backdrop := uint32(dwmsbtNone)
 	_, _, _ = procDwmSetWindowAttributeAcr.Call(

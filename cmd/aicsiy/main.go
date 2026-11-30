@@ -19,9 +19,11 @@ import (
 )
 
 type mygoHost struct {
-	mu    sync.RWMutex
-	win   *mygo.Window
-	state *app.State
+	mu           sync.RWMutex
+	win          *mygo.Window
+	state        *app.State
+	vibrancySet  bool
+	lastVibrancy bool
 }
 
 func (h *mygoHost) isZH() bool {
@@ -234,14 +236,21 @@ func (h *mygoHost) IsFullScreen() bool {
 }
 
 func (h *mygoHost) SetVibrancyEnabled(enabled bool) {
-	if w := h.window(); w != nil {
-		if enabled {
-			w.SetVibrancy(mygo.VibrancyAcrylic)
-			platform.ApplyWindowAcrylic(w.NativeHandle(), true)
-		} else {
-			platform.ApplyWindowAcrylic(w.NativeHandle(), false)
-			w.SetVibrancy(mygo.VibrancyNone)
-		}
+	h.mu.Lock()
+	w := h.win
+	if w == nil || (h.vibrancySet && h.lastVibrancy == enabled) {
+		h.mu.Unlock()
+		return
+	}
+	h.vibrancySet = true
+	h.lastVibrancy = enabled
+	h.mu.Unlock()
+	if enabled {
+		w.SetVibrancy(mygo.VibrancyAcrylic)
+		platform.ApplyWindowAcrylic(w.NativeHandle(), true)
+	} else {
+		platform.ApplyWindowAcrylic(w.NativeHandle(), false)
+		w.SetVibrancy(mygo.VibrancyNone)
 	}
 }
 
@@ -410,8 +419,16 @@ func main() {
 		win.SetWindowButtonsTheme(mygo.ThemeDark)
 		_ = win.SetIcon(resources.IconPNG)
 		if state.BgStyle == app.BgDarkAcrylic {
+			host.mu.Lock()
+			host.vibrancySet = true
+			host.lastVibrancy = true
+			host.mu.Unlock()
 			platform.ApplyWindowAcrylic(win.NativeHandle(), true)
 		} else {
+			host.mu.Lock()
+			host.vibrancySet = true
+			host.lastVibrancy = false
+			host.mu.Unlock()
 			platform.ApplyWindowAcrylic(win.NativeHandle(), false)
 			win.SetVibrancy(mygo.VibrancyNone)
 		}

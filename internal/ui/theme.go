@@ -40,8 +40,8 @@ var (
 	ColorModalBorder       = myui.RGBA(255, 255, 255, 0.16)   // Crisp frosted window perimeter hairline
 	ColorSettingsSidebarBg  = myui.RGBA(14, 16, 22, 0.44)      // Translucent smoked glass tint for Settings
 	ColorSettingsContentBg  = myui.Hex("#18191E")              // Calm darkroom fallback
-	ColorSettingsCardBg     = myui.RGBA(255, 255, 255, 0.055)  // Unified translucent frosted card inside Settings glass sheet
-	ColorSettingsCardBorder = myui.RGBA(255, 255, 255, 0.09)   // Crisp frosted card hairline inside Settings
+	ColorSettingsCardBg     = myui.RGBA(255, 255, 255, 0.055)  // Calm elevated card inside grounded Settings sheet
+	ColorSettingsCardBorder = myui.RGBA(255, 255, 255, 0.10)   // Crisp card hairline inside Settings
 	ColorSettingsDivider    = myui.RGBA(255, 255, 255, 0.065)  // Soft inset row divider inside Settings
 	ColorSettingsSplitSep   = myui.RGBA(255, 255, 255, 0.04)   // Subtle seam between left glass sidebar & right solid pane
 	ColorKeyCapBg          = myui.RGBA(255, 255, 255, 0.10)   // Keyboard shortcut badge fill

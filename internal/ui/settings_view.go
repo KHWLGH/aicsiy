@@ -23,7 +23,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 			Absolute().Fill().
 			Center().
 			Padding(28).
-			Background(myui.RGBA(6, 8, 12, 0.36)).
+			Background(myui.RGBA(6, 8, 12, 0.52)).
 			Transition(myui.ElementTransition{
 				Duration: 140 * time.Millisecond,
 				Enter:    &myui.Motion{Opacity: 0},
@@ -34,8 +34,8 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 			panel := myui.Row(c.Key("settings-panel")).
 				Width(708).Height(516).
 				Radius(16).Clip().
-				Border(1, myui.RGBA(255, 255, 255, 0.15)).
-				Shadow(0, 20, 56, 0, myui.RGBA(0, 0, 0, 0.45)).
+				Border(1, myui.RGBA(255, 255, 255, 0.14)).
+				Shadow(0, 20, 56, 0, myui.RGBA(0, 0, 0, 0.48)).
 				Transition(myui.ElementTransition{
 					Duration: 170 * time.Millisecond,
 					Enter:    &myui.Motion{Y: 8, Scale: 0.97, Opacity: 0},
@@ -47,19 +47,18 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 			}
 
 			baseVeil := clamp32F(float32(st.Settings.AcrylicOpacity)/100.0, 0.0, 0.85)
-			clarity := a.glassClarityFactor()
 			hasAcrylic := a.hasOSAcrylic
 			panel.Draw(func(p *myui.Painter, r myui.Rect) {
-				var bgAlpha float32
+				// Grounded unified dark frosted sheet so dense preferences stay effortlessly legible
+				// without distracting high-contrast photo details bleeding through.
+				bgAlpha := float32(0.95)
 				if hasAcrylic {
-					bgAlpha = clamp32F(0.68+baseVeil*0.24-clarity*0.10, 0.52, 0.90)
-				} else {
-					bgAlpha = clamp32F(0.90-clarity*0.08, 0.78, 0.94)
+					bgAlpha = clamp32F(0.91+baseVeil*0.06, 0.90, 0.96)
 				}
-				p.Fill(r, myui.RGBA(18, 20, 28, bgAlpha), 16)
+				p.Fill(r, myui.RGBA(20, 22, 29, bgAlpha), 16)
 				p.FillGradient(r, myui.LinearGradient{
 					Angle: 180,
-					From:  myui.RGBA(255, 255, 255, 0.055),
+					From:  myui.RGBA(255, 255, 255, 0.042),
 					To:    myui.Transparent,
 				}, 16)
 			})
@@ -70,11 +69,11 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 			}
 
 			panel.Children(func() {
-				// 1. Left Navigation Rail on the same unified glass surface
+				// 1. Left Navigation Rail on the same unified grounded sheet
 				rail := myui.Column(c.Key("settings-nav-rail")).
 					Width(196).FillHeight().Shrink(0).
 					Padding(16, 12, 16, 12).Gap(4).
-					Background(myui.RGBA(255, 255, 255, 0.02))
+					Background(myui.RGBA(0, 0, 0, 0.12))
 				rail.Children(func() {
 					myui.Row(c).FillWidth().Padding(2, 6, 12, 6).Gap(8).AlignItems(myui.Center).Children(func() {
 						if brandIconBitmap != nil {
