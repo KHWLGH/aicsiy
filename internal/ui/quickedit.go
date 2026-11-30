@@ -5,44 +5,130 @@ import (
 	"math"
 
 	"aicsiy/internal/app"
-	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
 
 	myui "github.com/egoist/mygo/ui"
 )
 
-// CropDragState tracks active dragging of a crop handle or the split-compare curtain.
+// CropDragState tracks active dragging of one of the 9 crop hit zones or the split-compare curtain.
 type CropDragState struct {
 	handle     string // "", "tl", "tr", "bl", "br", "l", "r", "t", "b", "move", "split"
-	hoverPart  string
 	startX     float32
 	startY     float32
 	startCrop  editor.CropRect
 	startSplit float64
 }
 
-// buildQuickEditDockView renders the bottom Semicircular Refractive Liquid Glass Straighten Dial
-// strictly when inside the Crop & Geometry workspace (leaving Light & Color and Annotate 100% unobstructed).
+// buildQuickEditDockView renders the exact Blueprint Fig. 2 Quick Edit bottom dock floating cleanly
+// inside the bottom safe band (14 DIP above the bottom window edge — never touching the bottom!):
+//   [ ✂ Crop ]  [ ↻ Rotate 90° ]    ( Semicircular Straighten Dial )    [ ✎ Annotate ]  [ ◫ Compare ]
 func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, imgH float32, insets app.SafeInsets) {
-	if a.State.EditTab != app.EditTabCrop {
-		return
+	st := a.State
+	tr := a.tr()
+
+	roaming := st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets)
+	btnMat := a.pillGlass(true)
+	if roaming {
+		btnMat = a.clearStageGlass(true)
 	}
+
 	wrap := myui.Row(c.Key("quickedit-dock-wrap")).
-		Absolute().Bottom(12).Left(0).Right(0).
+		Absolute().Bottom(14).Left(16).Right(16).
 		Justify(myui.Center).AlignItems(myui.End).
+		Gap(18).
 		PassThrough()
+
 	wrap.Children(func() {
-		a.buildStraightenDial(c)
+		// Left pair of circular Liquid Glass buttons: [Crop] [Rotate 90°]
+		myui.Row(c.Key("qe-dock-left")).Gap(12).AlignItems(myui.Center).Margin(0, 0, 4, 0).PassThrough().Children(func() {
+			if qeDockCircleBtn(c, "qe-btn-crop", IconCrop, tr.CropTool, st.CropActive, tr.CropToolTip, btnMat).Clicked() {
+				st.CropActive = !st.CropActive
+				st.Viewport.Fit()
+			}
+
+			rotCol := qeDockCircleWidget(c, "qe-btn-rotate", IconRotate, tr.Rotate90Tool, st.Viewport.Rotation90 != 0, tr.Rotate90ToolTip, btnMat)
+			rotCol.HandleInput(func(ev myui.InputEvent) bool {
+				if ev.Kind == myui.InputPointerDown {
+					if ev.Button == 1 || (ev.Button == 0 && ev.Mods&myui.Shift != 0) {
+						st.Viewport.RotateCCW()
+						a.Recipe.Crop = a.Recipe.Crop.RotateCCW()
+						return true
+					}
+					if ev.Button == 0 {
+						st.Viewport.RotateCW()
+						a.Recipe.Crop = a.Recipe.Crop.RotateCW()
+						return true
+					}
+				}
+				return false
+			})
+		})
+
+		// Center floating closed-chord semicircular straighten dial (-15° · 0.0° · +15°)
+		a.buildStraightenDial(c, stageW)
+
+		// Right pair of circular Liquid Glass buttons: [Annotate] [Compare]
+		myui.Row(c.Key("qe-dock-right")).Gap(12).AlignItems(myui.Center).Margin(0, 0, 4, 0).PassThrough().Children(func() {
+			if qeDockCircleBtn(c, "qe-btn-annotate", IconAnnotate, tr.AnnotateTool, st.AnnotateOpen, tr.AnnotateToolTip, btnMat).Clicked() {
+				st.AnnotateOpen = !st.AnnotateOpen
+				if st.AnnotateOpen && !a.Recipe.Crop.IsFull() {
+					// Frame the cropped region cleanly when entering annotation drawing
+					st.CropActive = false
+				}
+				st.Viewport.Fit()
+			}
+
+			if qeDockCircleBtn(c, "qe-btn-compare", IconCompare, tr.CompareTool, a.Recipe.SplitCompare, tr.CompareToolTip, btnMat).Clicked() {
+				a.Recipe.SplitCompare = !a.Recipe.SplitCompare
+			}
+		})
 	})
 }
 
-// buildQuickEditDrawerView renders the focused 3-Workspace Quick Edit Studio inside the right drawer:
-// - Tab 1 (Crop & Geo): Output size + Preview Crop CTA, Rotate/Flip 2x2 grid, 7 Aspect pills, Straighten slider
-// - Tab 2 (Light & Color): Live Graded RGB/Luma Histogram, 6 Film Presets, 6 Zero-Centered Sliders
-// - Tab 3 (Annotate): 5 Tools (incl. Ellipse & Real Live Mosaic), Ink Swatches, Stroke Sizes, Select/Delete/Undo
-// Plus a unified persistent footer ([Reset] [Copy] [Overwrite] + [Save Copy Ctrl+S]).
-func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, stageW float32) {
+func qeDockCircleBtn(c *myui.Context, key string, ico *myui.SVG, caption string, active bool, tip string, mat myui.Material) myui.Element {
+	return qeDockCircleWidget(c, key, ico, caption, active, tip, mat)
+}
+
+func qeDockCircleWidget(c *myui.Context, key string, ico *myui.SVG, caption string, active bool, tip string, mat myui.Material) myui.Element {
+	col := myui.Column(c.Key(key)).
+		AlignItems(myui.Center).Gap(4).
+		Cursor(myui.CursorPointer).
+		Tooltip(tip).
+		Label(caption)
+	hovered := col.Hovered()
+
+	col.Children(func() {
+		circle := myui.Box(c).
+			Size(42, 42).Radius(21).Center().
+			Material(mat)
+		if active {
+			circle.Border(1.4, ColorAccentBorder)
+		}
+		icoCol := ColorTextSecondary
+		lblCol := ColorTextMuted
+		if active {
+			icoCol = ColorAccentBright
+			lblCol = ColorAccentBright
+		} else if hovered {
+			icoCol = ColorTextPrimary
+			lblCol = ColorTextSecondary
+		}
+		circle.Children(func() {
+			myui.Icon(c, ico).Size(16.5, 16.5).TextColor(icoCol)
+		})
+		myui.Text(c, caption).FontSize(10.5).TextColor(lblCol).SingleLine()
+	})
+	return col
+}
+
+// buildQuickEditDrawerView renders the streamlined, zero-duplication Quick Edit right sidebar
+// faithful to Blueprint Fig. 2 & Apple HIG Content-Layer matte styling:
+//   - Live RGB/Luma Histogram
+//   - Aspect Segmented Control (+ compact H/V Mirror icons in header; NO duplicate rotate/straighten!)
+//   - Darkroom Adjustments (Film Presets + 6 Zero-Centered Sliders)
+//   - Clean Footer: [Reset] [Copy Icon] [Save Copy Ctrl+S]
+func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, _ float32) {
 	st := a.State
 	tr := a.tr()
 	_, asset, _ := st.CurrentAsset()
@@ -54,115 +140,76 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, stageW float32) {
 	}
 
 	myui.Column(c.Key("qe-drawer-root")).Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
-		// Fallback compact workspace switcher inside drawer when window is narrow (<620 DIP stage)
-		if st.StageW < 620 {
-			myui.Row(c.Key("qe-narrow-tabs")).FillWidth().Padding(0, 14, 8, 14).Gap(4).Children(func() {
-				for _, item := range []struct {
-					tab   app.EditTab
-					label string
-				}{
-					{app.EditTabCrop, tr.TabCrop},
-					{app.EditTabAdjust, tr.TabAdjust},
-					{app.EditTabAnnotate, tr.TabAnnotate},
-				} {
-					item := item
-					act := st.EditTab == item.tab
-					b := myui.Box(c.Key(fmt.Sprintf("ntab-%d", item.tab))).Grow(1).Height(28).Center().Cursor(myui.CursorPointer).Label(item.label)
-					StyleGlassCard(b, 14, act, b.Hovered())
-					b.Children(func() {
-						myui.Text(c, item.label).FontSize(11).TextColor(ColorTextPrimary).SingleLine()
-					})
-					if b.Clicked() {
-						st.EditTab = item.tab
-						st.Viewport.Fit()
-					}
-				}
-			})
-		}
-
-		// Scrollable workspace body (guarantees zero clipping at any window height!)
 		myui.Scroll(c.Key("qe-scroll")).Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
-			myui.Column(c).FillWidth().Padding(4, 16, 16, 16).Gap(15).Children(func() {
-				switch st.EditTab {
-				case app.EditTabCrop:
-					a.buildCropWorkspacePanel(c, fullOrientedW, fullOrientedH)
-				case app.EditTabAnnotate:
-					if a.buildAnnotatePanel != nil {
-						a.buildAnnotatePanel(c)
-					}
-				default:
-					a.buildAdjustWorkspacePanel(c, asset)
+			myui.Column(c).FillWidth().Padding(4, 16, 16, 16).Gap(16).Children(func() {
+				// 1. Live Graded RGB + Luma Histogram (calm matte card)
+				if asset != nil {
+					a.buildHistogramCard(c, asset, true)
 				}
+
+				// 2. Aspect Ratio Segmented Control + Inline Mirror Flip Icons (Blueprint Fig. 2)
+				a.buildAspectSection(c, fullOrientedW, fullOrientedH)
+
+				myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
+
+				// 3. Light & Color Adjustments (Film Presets + 6 Sliders)
+				a.buildAdjustmentsSection(c)
 			})
 		})
 
 		myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 
-		// Persistent Unified Export & Reset Footer
+		// 4. Clean Blueprint Fig. 2 Footer: [Reset] [❐] [Save Copy Ctrl+S]
 		modified := a.Recipe.IsModified() || st.Viewport.Rotation90 != 0 || a.hasAnnotations()
-		myui.Column(c.Key("qe-footer")).FillWidth().Padding(10, 16, 14, 16).Gap(8).Shrink(0).Children(func() {
-			myui.Row(c).FillWidth().Gap(6).AlignItems(myui.Center).Children(func() {
-				resetBtn := myui.Row(c.Key("qe-reset")).
-					Grow(0.82).Height(30).Padding(0, 6).Gap(4).Center().
-					Cursor(myui.CursorPointer).
-					Label(tr.Reset)
-				StyleGlassCard(resetBtn, 15, false, modified && resetBtn.Hovered())
-				resetCol := ColorTextMuted
-				if modified {
-					resetCol = ColorTextPrimary
-				}
-				resetBtn.Children(func() {
-					myui.Icon(c, IconReset).Size(11.5, 11.5).TextColor(resetCol).Shrink(0)
-					myui.Text(c, tr.Reset).FontSize(11.5).TextColor(resetCol).SingleLine()
-				})
-				if resetBtn.Clicked() && modified {
-					a.Recipe.Reset()
-					st.Viewport.Rotation90 = 0
-					a.Annotations.Clear()
-					a.annotateUI.SelectedIdx = -1
-					st.Viewport.Fit()
-					c.Toast(tr.ToastResetEdits)
-				}
-
-				copyBtn := myui.Row(c.Key("qe-copy")).
-					Grow(1.18).Height(30).Padding(0, 6).Gap(4).Center().
-					Cursor(myui.CursorPointer).
-					Tooltip(cmdKeySymbol() + "C").
-					Label(tr.MenuCopyImage)
-				StyleGlassCard(copyBtn, 15, false, copyBtn.Hovered())
-				copyBtn.Children(func() {
-					myui.Icon(c, IconCopy).Size(11.5, 11.5).TextColor(ColorTextSecondary).Shrink(0)
-					myui.Text(c, tr.MenuCopyImage).FontSize(11.5).TextColor(ColorTextPrimary).SingleLine()
-				})
-				if copyBtn.Clicked() && a.onCopyShortcut != nil {
-					a.onCopyShortcut(c)
-				}
-
-				overBtn := myui.Row(c.Key("qe-overwrite")).
-					Grow(1.0).Height(30).Padding(0, 6).Center().
-					Cursor(myui.CursorPointer).
-					Tooltip(tr.SaveOverwriteTip).
-					Label(tr.SaveOverwrite)
-				StyleGlassCard(overBtn, 15, false, overBtn.Hovered())
-				overBtn.Children(func() {
-					myui.Text(c, tr.SaveOverwrite).FontSize(11.5).TextColor(ColorTextSecondary).SingleLine()
-				})
-				if overBtn.Clicked() {
-					a.saveOverwriteCurrent(c)
-				}
+		myui.Row(c.Key("qe-footer")).FillWidth().Padding(12, 16, 14, 16).Gap(8).AlignItems(myui.Center).Shrink(0).Children(func() {
+			resetBtn := myui.Row(c.Key("qe-reset")).
+				Height(36).Padding(0, 14).Center().
+				Cursor(myui.CursorPointer).
+				Label(tr.Reset)
+			StyleSubtleBtn(resetBtn, 18, false, modified && resetBtn.Hovered())
+			resetCol := ColorTextMuted
+			if modified {
+				resetCol = ColorTextPrimary
+			}
+			resetBtn.Children(func() {
+				myui.Text(c, tr.Reset).FontSize(12).TextColor(resetCol).SingleLine()
 			})
+			if resetBtn.Clicked() && modified {
+				a.Recipe.Reset()
+				st.Viewport.Rotation90 = 0
+				a.Annotations.Clear()
+				a.annotateUI.SelectedIdx = -1
+				st.Viewport.Fit()
+				c.Toast(tr.ToastResetEdits)
+			}
+
+			copyBtn := myui.Box(c.Key("qe-copy")).
+				Size(36, 36).Center().
+				Cursor(myui.CursorPointer).
+				Tooltip(tr.MenuCopyImage + " (" + cmdKeySymbol() + "C)").
+				Label(tr.MenuCopyImage)
+			StyleSubtleBtn(copyBtn, 18, false, copyBtn.Hovered())
+			copyBtn.Children(func() {
+				myui.Icon(c, IconCopy).Size(14, 14).TextColor(ColorTextSecondary)
+			})
+			if copyBtn.Clicked() && a.onCopyShortcut != nil {
+				a.onCopyShortcut(c)
+			}
 
 			saveBtn := myui.Row(c.Key("qe-save-copy")).
-				FillWidth().Height(38).Padding(0, 16).Gap(7).
-				Center().Radius(19).
-				Material(AccentGlass()).
-				Shadow(0, 8, 22, 0, myui.RGBA(14, 165, 233, 0.28)).
+				Grow(1).Height(36).Padding(0, 14).Gap(6).
+				Center().Radius(18).
+				Background(myui.RGBA(255, 255, 255, 0.12)).
+				Border(1, myui.RGBA(255, 255, 255, 0.16)).
 				Cursor(myui.CursorPointer).
+				Tooltip(tr.SaveOverwriteTip).
 				Label(tr.SaveCopy)
+			if saveBtn.Hovered() {
+				saveBtn.Background(myui.RGBA(255, 255, 255, 0.18))
+			}
 			saveBtn.Children(func() {
-				myui.Icon(c, IconSave).Size(14, 14).TextColor(ColorAccentBright)
-				myui.Text(c, tr.SaveCopy).FontSize(13).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
-				myui.Text(c, cmdKeySymbol()+"S").FontSize(11).Font("monospace").TextColor(ColorAccentBright).SingleLine()
+				myui.Text(c, tr.SaveCopy).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
+				myui.Text(c, cmdKeySymbol()+"S").FontSize(11).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
 			})
 			if saveBtn.Clicked() && a.onSaveShortcut != nil {
 				a.onSaveShortcut(c)
@@ -171,243 +218,147 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, stageW float32) {
 	})
 }
 
-func (a *AppUI) buildCropWorkspacePanel(c *myui.Context, imgW, imgH float64) {
+func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 	st := a.State
 	tr := a.tr()
 
 	outW := max(int(math.Round(imgW*a.Recipe.Crop.Width())), 1)
 	outH := max(int(math.Round(imgH*a.Recipe.Crop.Height())), 1)
 
-	// 1. Live Output Dimensions Card + 1-Click "Preview Crop" CTA
-	summary := myui.Column(c.Key("crop-summary-card")).FillWidth().Padding(10, 12).Gap(8)
-	StyleGlassCard(summary, 12, false, false)
-	summary.Children(func() {
-		myui.Row(c).FillWidth().AlignItems(myui.Center).Children(func() {
-			myui.Text(c, fmt.Sprintf(tr.CroppedSizeFmt, outW, outH)).
-				FontSize(11.5).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine()
+	myui.Column(c.Key("qe-aspect-sec")).FillWidth().Gap(8).Children(func() {
+		// Header: "裁剪比例" + live pixel dimensions + compact H/V mirror icon buttons
+		myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(4).Children(func() {
+			myui.Text(c, tr.AspectHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
+			myui.Text(c, fmt.Sprintf("· "+tr.CroppedSizeFmt, outW, outH)).
+				FontSize(10.5).Font("monospace").FontFeatures("tnum").TextColor(ColorTextMuted).SingleLine()
 			myui.Spacer(c)
-			myui.Text(c, cache.FormatAspectRatio(outW, outH)).
-				FontSize(10.5).Font("monospace").TextColor(ColorAccentCyan).SingleLine()
-		})
 
-		applyBtn := myui.Row(c.Key("btn-apply-crop-preview")).
-			FillWidth().Height(30).Gap(6).Center().
-			Cursor(myui.CursorPointer).
-			Label(tr.ApplyCrop)
-		StyleGlassCard(applyBtn, 15, true, applyBtn.Hovered())
-		applyBtn.Children(func() {
-			myui.Icon(c, IconCheck).Size(13, 13).TextColor(ColorAccentBright)
-			myui.Text(c, tr.ApplyCrop).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
-		})
-		if applyBtn.Clicked() {
-			st.EditTab = app.EditTabAdjust
-			st.Viewport.Fit()
-		}
-	})
-
-	// 2. Rotate & Mirror 2x2 Grid
-	myui.Column(c).FillWidth().Gap(8).Children(func() {
-		myui.Text(c, tr.TransformHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
-		myui.Row(c).FillWidth().Gap(6).Children(func() {
-			if geoActionTile(c, "geo-rot-l", IconRotateCCW, tr.RotLeft, false).Clicked() {
-				st.Viewport.RotateCCW()
-				a.Recipe.Crop = a.Recipe.Crop.RotateCCW()
+			flipHBtn := myui.Box(c.Key("qe-fliph")).Size(24, 24).Center().Cursor(myui.CursorPointer).Tooltip(tr.FlipH).Label(tr.FlipH)
+			StyleMattePill(flipHBtn, 6, a.Recipe.FlipH, flipHBtn.Hovered())
+			flipHCol := ColorTextMuted
+			if a.Recipe.FlipH {
+				flipHCol = ColorAccentBright
+			} else if flipHBtn.Hovered() {
+				flipHCol = ColorTextPrimary
 			}
-			if geoActionTile(c, "geo-rot-r", IconRotate, tr.RotRight, false).Clicked() {
-				st.Viewport.RotateCW()
-				a.Recipe.Crop = a.Recipe.Crop.RotateCW()
-			}
-		})
-		myui.Row(c).FillWidth().Gap(6).Children(func() {
-			if geoActionTile(c, "geo-flip-h", IconFlipH, tr.FlipH, a.Recipe.FlipH).Clicked() {
+			flipHBtn.Children(func() { myui.Icon(c, IconFlipH).Size(13, 13).TextColor(flipHCol) })
+			if flipHBtn.Clicked() {
 				a.Recipe.FlipH = !a.Recipe.FlipH
-				a.Recipe.Crop = a.Recipe.Crop.FlipHoriz()
+				a.Recipe.Crop = a.Recipe.Crop.FlipHorizontal()
 			}
-			if geoActionTile(c, "geo-flip-v", IconFlipV, tr.FlipV, a.Recipe.FlipV).Clicked() {
+
+			flipVBtn := myui.Box(c.Key("qe-flipv")).Size(24, 24).Center().Cursor(myui.CursorPointer).Tooltip(tr.FlipV).Label(tr.FlipV)
+			StyleMattePill(flipVBtn, 6, a.Recipe.FlipV, flipVBtn.Hovered())
+			flipVCol := ColorTextMuted
+			if a.Recipe.FlipV {
+				flipVCol = ColorAccentBright
+			} else if flipVBtn.Hovered() {
+				flipVCol = ColorTextPrimary
+			}
+			flipVBtn.Children(func() { myui.Icon(c, IconFlipV).Size(13, 13).TextColor(flipVCol) })
+			if flipVBtn.Clicked() {
 				a.Recipe.FlipV = !a.Recipe.FlipV
-				a.Recipe.Crop = a.Recipe.Crop.FlipVert()
+				a.Recipe.Crop = a.Recipe.Crop.FlipVertical()
+			}
+		})
+
+		// Standard Apple HIG Recessed Matte Segmented Control: [Free | Orig | 16:9 | 4:3 | 1:1]
+		track := myui.Row(c.Key("aspect-segmented")).FillWidth().Padding(3).Gap(2)
+		StyleSegmentedTrack(track, 10)
+		presets := []struct {
+			preset editor.AspectPreset
+			label  string
+		}{
+			{editor.AspectFree, tr.AspectFree},
+			{editor.AspectOriginal, tr.AspectOrig},
+			{editor.Aspect16x9, "16:9"},
+			{editor.Aspect4x3, "4:3"},
+			{editor.Aspect1x1, "1:1"},
+		}
+		track.Children(func() {
+			for _, item := range presets {
+				item := item
+				active := a.Recipe.Aspect == item.preset
+				btn := myui.Box(c.Key("asp-"+item.label)).
+					Grow(1).Height(26).Center().
+					Cursor(myui.CursorPointer).
+					Label(item.label)
+				StyleMattePill(btn, 7, active, btn.Hovered())
+				fg := ColorTextSecondary
+				if active {
+					fg = ColorTextPrimary
+				}
+				btn.Children(func() {
+					t := myui.Text(c, item.label).FontSize(11).TextColor(fg).SingleLine()
+					if active {
+						t.FontWeight(600)
+					}
+				})
+				if btn.Clicked() {
+					st.CropActive = true
+					a.Recipe.Aspect = item.preset
+					if item.preset == editor.AspectFree {
+						if !st.CropActive {
+							st.Viewport.Fit()
+						}
+					} else {
+						ratio := item.preset.RatioFor(imgW, imgH)
+						a.Recipe.Crop = editor.FitCropToAspect(imgW, imgH, ratio)
+					}
+					st.Viewport.Fit()
+				}
 			}
 		})
 	})
-
-	// 3. Aspect Ratio Presets (7 options across 2 clean rows)
-	myui.Column(c).FillWidth().Gap(8).Children(func() {
-		myui.Text(c, tr.AspectHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
-
-		row1 := []struct {
-			preset editor.AspectPreset
-			key    string
-			label  string
-		}{
-			{editor.AspectFree, "free", tr.AspectFree},
-			{editor.AspectOriginal, "orig", tr.AspectOrig},
-			{editor.Aspect16x9, "16x9", "16:9"},
-		}
-		row2 := []struct {
-			preset editor.AspectPreset
-			key    string
-			label  string
-		}{
-			{editor.Aspect4x3, "4x3", "4:3"},
-			{editor.Aspect3x2, "3x2", "3:2"},
-			{editor.Aspect1x1, "1x1", "1:1"},
-			{editor.Aspect9x16, "9x16", "9:16"},
-		}
-
-		renderAspectRow := func(items []struct {
-			preset editor.AspectPreset
-			key    string
-			label  string
-		}) {
-			myui.Row(c).FillWidth().Gap(5).Children(func() {
-				for _, item := range items {
-					item := item
-					active := a.Recipe.Aspect == item.preset
-					seg := myui.Box(c.Key("asp-"+item.key)).
-						Grow(1).Height(30).Center().
-						Cursor(myui.CursorPointer).
-						Label(item.label)
-					StyleGlassCard(seg, 15, active, seg.Hovered())
-					fg := ColorTextSecondary
-					if active {
-						fg = ColorTextPrimary
-					}
-					seg.Children(func() {
-						t := myui.Text(c, item.label).FontSize(11.5).TextColor(fg).SingleLine()
-						if active {
-							t.FontWeight(600)
-						}
-					})
-					if seg.Clicked() {
-						a.Recipe.Aspect = item.preset
-						ratio := item.preset.RatioFor(imgW, imgH)
-						if item.preset == editor.AspectFree {
-							// Keep current crop bounds unlocked
-						} else {
-							a.Recipe.Crop = editor.FitCropToAspect(imgW, imgH, ratio)
-						}
-					}
-				}
-			})
-		}
-		renderAspectRow(row1)
-		renderAspectRow(row2)
-	})
-
-	// 4. Straighten Angle Fine Slider (synced live with bottom Liquid Glass Dial!)
-	darkroomSlider(c, "sl-straighten", tr.StraightenHeading, tr.SliderResetTip, &a.Recipe.StraightenDeg, -15.0, 15.0, func(v float64) string {
-		if math.Abs(v) < 0.05 {
-			return "0.0°"
-		}
-		if v > 0 {
-			return fmt.Sprintf("+%.1f°", v)
-		}
-		return fmt.Sprintf("%.1f°", v)
-	})
-
-	if a.Recipe.HasGeometryEdits() || st.Viewport.Rotation90 != 0 {
-		rstGeo := myui.Row(c.Key("btn-reset-geo")).
-			FillWidth().Height(30).Gap(5).Center().
-			Cursor(myui.CursorPointer).
-			Label(tr.ResetGeo)
-		StyleGlassCard(rstGeo, 15, false, rstGeo.Hovered())
-		rstGeo.Children(func() {
-			myui.Icon(c, IconReset).Size(12, 12).TextColor(ColorTextSecondary)
-			myui.Text(c, tr.ResetGeo).FontSize(11.5).TextColor(ColorTextSecondary).SingleLine()
-		})
-		if rstGeo.Clicked() {
-			a.Recipe.ResetGeometry()
-			st.Viewport.Rotation90 = 0
-		}
-	}
 }
 
-func geoActionTile(c *myui.Context, key string, ico *myui.SVG, label string, active bool) myui.Element {
-	tile := myui.Row(c.Key(key)).
-		Grow(1).Height(34).Padding(0, 10).Gap(6).
-		AlignItems(myui.Center).Justify(myui.Center).
-		Cursor(myui.CursorPointer).
-		Label(label)
-	StyleGlassCard(tile, 10, active, tile.Hovered())
-	fg := ColorTextPrimary
-	icoCol := ColorTextSecondary
-	if active {
-		icoCol = ColorAccentBright
-	}
-	tile.Children(func() {
-		myui.Icon(c, ico).Size(14, 14).TextColor(icoCol)
-		myui.Text(c, label).FontSize(11.5).TextColor(fg).SingleLine()
-	})
-	return tile
-}
-
-func (a *AppUI) buildAdjustWorkspacePanel(c *myui.Context, asset *decoder.Asset) {
+func (a *AppUI) buildAdjustmentsSection(c *myui.Context) {
 	tr := a.tr()
 
-	// 1. Live Real-Time Graded RGB/Luma Waveform Histogram
-	var hist cache.Histogram
-	if asset != nil && asset.Thumb != nil {
-		rec := a.Recipe
-		if rec.HasColorEdits() {
-			hist = cache.ComputeTransformedHistogram(asset.Thumb, func(r, g, b float64) (float64, float64, float64) {
-				return editor.EvalGradeSRGB(r, g, b, rec)
-			})
-		} else {
-			hist = a.metaStore.Get(asset.Path, asset.Thumb).Hist
-			if !hist.Valid {
-				hist = cache.ComputeHistogram(asset.Thumb)
-			}
-		}
-	}
-	buildHistogramCard(c, "qe-hist", tr.HistogramHeading, hist)
-
-	// 2. Curated Darkroom Film Presets (3x2 grid)
-	myui.Column(c).FillWidth().Gap(7).Children(func() {
-		myui.Text(c, tr.PresetsHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
-		presets := []struct {
-			p     editor.FilmPreset
-			key   string
-			label string
-		}{
-			{editor.FilmOriginal, "orig", tr.PresetOrig},
-			{editor.FilmVivid, "vivid", tr.PresetVivid},
-			{editor.FilmGolden, "warm", tr.PresetWarm},
-			{editor.FilmNordic, "cool", tr.PresetCool},
-			{editor.FilmSilverBW, "mono", tr.PresetMono},
-			{editor.FilmPunchy, "punch", tr.PresetPunch},
-		}
-		for rIdx := 0; rIdx < 2; rIdx++ {
-			slice := presets[rIdx*3 : rIdx*3+3]
-			myui.Row(c).FillWidth().Gap(5).Children(func() {
-				for _, item := range slice {
-					item := item
-					isOrigActive := item.p == editor.FilmOriginal && !a.Recipe.HasColorEdits()
-					isMonoActive := item.p == editor.FilmSilverBW && a.Recipe.Saturation <= -49.5
-					act := isOrigActive || isMonoActive
-					btn := myui.Box(c.Key("preset-"+item.key)).
-						Grow(1).Height(28).Center().
-						Cursor(myui.CursorPointer).
-						Label(item.label)
-					StyleGlassCard(btn, 14, act, btn.Hovered())
-					btn.Children(func() {
-						myui.Text(c, item.label).FontSize(11).TextColor(ColorTextPrimary).SingleLine()
-					})
-					if btn.Clicked() {
-						a.Recipe.ApplyPreset(item.p)
-					}
-				}
-			})
-		}
-	})
-
-	myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
-
-	// 3. 6-Channel Precision Zero-Centered GPU Sliders
-	myui.Column(c).FillWidth().Gap(12).Children(func() {
+	myui.Column(c.Key("qe-adjust-sec")).FillWidth().Gap(13).Children(func() {
 		myui.Text(c, tr.AdjustHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
 
+		// Compact Film Look Pills (5 clean presets in one single matte segmented bar)
+		presetTrack := myui.Row(c.Key("film-preset-bar")).FillWidth().Padding(3).Gap(2)
+		StyleSegmentedTrack(presetTrack, 10)
+		presets := []struct {
+			p   editor.FilmPreset
+			key string
+			lbl string
+		}{
+			{editor.PresetNone, "none", tr.PresetOrig},
+			{editor.PresetVivid, "vivid", tr.PresetVivid},
+			{editor.PresetWarm, "warm", tr.PresetWarm},
+			{editor.PresetCool, "cool", tr.PresetCool},
+			{editor.PresetMono, "mono", tr.PresetMono},
+		}
+		presetTrack.Children(func() {
+			for _, fp := range presets {
+				fp := fp
+				active := a.isPresetActive(fp.p)
+				b := myui.Box(c.Key("preset-"+fp.key)).
+					Grow(1).Height(25).Center().
+					Cursor(myui.CursorPointer).
+					Label(fp.lbl)
+				StyleMattePill(b, 7, active, b.Hovered())
+				fg := ColorTextSecondary
+				if active {
+					fg = ColorTextPrimary
+				}
+				b.Children(func() {
+					t := myui.Text(c, fp.lbl).FontSize(11).TextColor(fg).SingleLine()
+					if active {
+						t.FontWeight(600)
+					}
+				})
+				if b.Clicked() {
+					a.Recipe.ApplyPreset(fp.p)
+				}
+			}
+		})
+
 		fmtEV := func(v float64) string {
-			if math.Abs(v) < 0.03 {
+			if math.Abs(v) < 0.02 {
 				return "0.0"
 			}
 			if v > 0 {
@@ -432,31 +383,43 @@ func (a *AppUI) buildAdjustWorkspacePanel(c *myui.Context, asset *decoder.Asset)
 	})
 }
 
+func (a *AppUI) isPresetActive(p editor.FilmPreset) bool {
+	ref := editor.NewRecipe()
+	ref.ApplyPreset(p)
+	const eps = 0.05
+	return math.Abs(a.Recipe.Exposure-ref.Exposure) < eps &&
+		math.Abs(a.Recipe.Contrast-ref.Contrast) < 0.5 &&
+		math.Abs(a.Recipe.Highlights-ref.Highlights) < 0.5 &&
+		math.Abs(a.Recipe.Shadows-ref.Shadows) < 0.5 &&
+		math.Abs(a.Recipe.Warmth-ref.Warmth) < 0.5 &&
+		math.Abs(a.Recipe.Saturation-ref.Saturation) < 0.5
+}
+
 func darkroomSlider(c *myui.Context, key, label, resetTip string, value *float64, lo, hi float64, format func(float64) string) {
 	col := myui.Column(c.Key(key)).FillWidth().Gap(4)
 	nonZero := math.Abs(*value) > (hi-lo)*0.005
 
 	col.Children(func() {
-		hdr := myui.Row(c.Key(key + "-hdr")).FillWidth().AlignItems(myui.Center).Gap(6)
+		hdr := myui.Row(c.Key(key + "-hdr")).FillWidth().AlignItems(myui.Center).Gap(5)
 		hdr.Children(func() {
 			myui.Text(c, label).FontSize(12).TextColor(ColorTextPrimary).SingleLine()
 			myui.Spacer(c)
 			valColor := ColorTextMuted
 			if nonZero {
-				valColor = ColorAccentCyan
+				valColor = ColorAccentBright
 			}
 			myui.Text(c, format(*value)).FontSize(11.5).Font("monospace").FontFeatures("tnum").TextColor(valColor).SingleLine()
 
 			if nonZero {
 				rst := myui.Box(c.Key(key + "-rst")).
-					Size(18, 18).Radius(9).Center().
+					Size(16, 16).Radius(8).Center().
 					Cursor(myui.CursorPointer).
 					Tooltip(resetTip)
 				if rst.Hovered() {
 					rst.Background(ColorPillHover)
 				}
 				rst.Children(func() {
-					myui.Icon(c, IconReset).Size(10.5, 10.5).TextColor(ColorAccentCyan)
+					myui.Icon(c, IconReset).Size(10, 10).TextColor(ColorTextSecondary)
 				})
 				if rst.Clicked() {
 					*value = 0
@@ -468,13 +431,12 @@ func darkroomSlider(c *myui.Context, key, label, resetTip string, value *float64
 		}
 
 		sl := myui.SliderBase(c.Key(key+"-base"), value, lo, hi).
-			FillWidth().Height(22).Padding(0, 7).
+			FillWidth().Height(20).Padding(0, 6).
 			Cursor(myui.CursorPointer).
 			Label(label)
 		if sl.DoubleClicked() {
 			*value = 0
 		}
-		// Mouse wheel over slider nudges finely by 2% of range!
 		sl.HandleInput(func(ev myui.InputEvent) bool {
 			if ev.Kind == myui.InputScroll {
 				step := (hi - lo) * 0.02
@@ -491,16 +453,16 @@ func darkroomSlider(c *myui.Context, key, label, resetTip string, value *float64
 		hovered := sl.Hovered() || sl.Pressed()
 		sl.Draw(func(p *myui.Painter, r myui.Rect) {
 			midY := r.Y + r.H/2
-			trackH := float32(3.5)
-			pad := float32(7)
+			trackH := float32(3.0)
+			pad := float32(6)
 			trackW := max(r.W-2*pad, 1)
 			trackX := r.X + pad
 
-			p.Fill(myui.Rect{X: trackX, Y: midY - trackH/2, W: trackW, H: trackH}, myui.RGBA(255, 255, 255, 0.14), trackH/2)
+			p.Fill(myui.Rect{X: trackX, Y: midY - trackH/2, W: trackW, H: trackH}, myui.RGBA(255, 255, 255, 0.12), trackH/2)
 
 			zeroT := float32((0 - lo) / (hi - lo))
 			zeroX := trackX + zeroT*trackW
-			p.Fill(myui.Rect{X: zeroX - 0.75, Y: midY - 4.5, W: 1.5, H: 9}, myui.RGBA(255, 255, 255, 0.30), 0.75)
+			p.Fill(myui.Rect{X: zeroX - 0.75, Y: midY - 4, W: 1.5, H: 8}, myui.RGBA(255, 255, 255, 0.28), 0.75)
 
 			valT := float32((*value - lo) / (hi - lo))
 			thumbX := trackX + valT*trackW
@@ -510,22 +472,20 @@ func darkroomSlider(c *myui.Context, key, label, resetTip string, value *float64
 				p.Fill(myui.Rect{X: fillLeft, Y: midY - trackH/2, W: fillRight - fillLeft, H: trackH}, ColorAccentCyan, trackH/2)
 			}
 
-			knobR := float32(6.5)
+			knobR := float32(6.0)
 			if hovered {
-				knobR = 7.5
-				p.Fill(myui.Rect{X: thumbX - knobR - 3, Y: midY - knobR - 3, W: (knobR + 3) * 2, H: (knobR + 3) * 2}, ColorAccentSoft, knobR+3)
+				knobR = 7.0
 			}
 			p.Fill(myui.Rect{X: thumbX - knobR, Y: midY - knobR, W: knobR * 2, H: knobR * 2}, ColorTextPrimary, knobR)
-			p.Stroke(myui.Rect{X: thumbX - knobR, Y: midY - knobR, W: knobR * 2, H: knobR * 2}, myui.RGBA(0, 0, 0, 0.38), knobR, 1)
+			p.Stroke(myui.Rect{X: thumbX - knobR, Y: midY - knobR, W: knobR * 2, H: knobR * 2}, myui.RGBA(0, 0, 0, 0.35), knobR, 1)
 		})
 	})
 }
 
-// buildQuickEditStageOverlay mounts the clean non-overlapping stage layers for the active workspace:
-// - Inspect mode: read-only annotations (including live mosaic!)
-// - EditTabCrop: 8-handle interactive crop frame + read-only annotations + optional SplitCompare curtain
-// - EditTabAdjust: read-only annotations + optional SplitCompare curtain
-// - EditTabAnnotate: interactive vector/mosaic annotation canvas + optional SplitCompare curtain on top
+// buildQuickEditStageOverlay mounts the clean non-overlapping stage layers:
+//   - Crop 9-zone cursor-aware interactive overlay (when ModeQuickEdit && CropActive && !AnnotateOpen)
+//   - Vector/Step/Text/Mosaic Annotation layer (interactive when ModeQuickEdit && AnnotateOpen, read-only otherwise)
+//   - Split Compare draggable curtain (always mounted on top when SplitCompare is active)
 func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float32, dst myui.Rect, asset *decoder.Asset) {
 	if asset == nil || dst.W <= 2 || dst.H <= 2 {
 		return
@@ -537,146 +497,148 @@ func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float
 		return
 	}
 
-	// 1. Crop & Geometry interactive 8-handle overlay (strictly in EditTabCrop)
-	if a.State.EditTab == app.EditTabCrop && !a.CompareHoldActive {
+	if a.State.CropActive && !a.CompareHoldActive {
 		a.buildCropInteractiveOverlay(c, dst, asset)
 	}
 
-	// 2. Vector & Live Mosaic Annotation layer (interactive in EditTabAnnotate, read-only otherwise)
 	if a.buildAnnotateStage != nil {
 		a.buildAnnotateStage(c, dst, asset)
 	}
 
-	// 3. Split Compare draggable curtain ALWAYS mounted on top so the <> handle is never blocked!
 	if a.Recipe.SplitCompare && !a.CompareHoldActive {
 		a.buildSplitCompareOverlay(c, dst)
 	}
 }
 
+func cursorForCropHandle(part string) myui.Cursor {
+	switch part {
+	case "tl", "br":
+		return myui.CursorResizeNWSE
+	case "tr", "bl":
+		return myui.CursorResizeNESW
+	case "l", "r":
+		return myui.CursorResizeEW
+	case "t", "b":
+		return myui.CursorResizeNS
+	case "move":
+		return myui.CursorMove
+	default:
+		return myui.CursorDefault
+	}
+}
+
+// buildCropInteractiveOverlay renders the crop mask, rule-of-thirds grid, and 8 visual handles,
+// AND mounts 9 dedicated declarative child hit-target Boxes so MyGo's native hit-tester switches
+// OS mouse cursors (NWSE / NESW / EW / NS / Move) instantaneously on hover and drag!
 func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asset *decoder.Asset) {
 	cr := a.Recipe.Crop
 	cx0 := dst.X + float32(cr.Left)*dst.W
 	cy0 := dst.Y + float32(cr.Top)*dst.H
 	cx1 := dst.X + float32(cr.Right)*dst.W
 	cy1 := dst.Y + float32(cr.Bottom)*dst.H
-
-	classifyHandle := func(lx, ly float32) string {
-		const hitR = float32(20)
-		const edgePad = float32(12)
-		switch {
-		case dist2D(lx, ly, cx0, cy0) <= hitR:
-			return "tl"
-		case dist2D(lx, ly, cx1, cy0) <= hitR:
-			return "tr"
-		case dist2D(lx, ly, cx0, cy1) <= hitR:
-			return "bl"
-		case dist2D(lx, ly, cx1, cy1) <= hitR:
-			return "br"
-		case math.Abs(float64(lx-cx0)) <= float64(edgePad) && ly >= cy0 && ly <= cy1:
-			return "l"
-		case math.Abs(float64(lx-cx1)) <= float64(edgePad) && ly >= cy0 && ly <= cy1:
-			return "r"
-		case math.Abs(float64(ly-cy0)) <= float64(edgePad) && lx >= cx0 && lx <= cx1:
-			return "t"
-		case math.Abs(float64(ly-cy1)) <= float64(edgePad) && lx >= cx0 && lx <= cx1:
-			return "b"
-		case !cr.IsFull() && lx >= cx0 && lx <= cx1 && ly >= cy0 && ly <= cy1:
-			return "move"
-		default:
-			return ""
-		}
-	}
-
-	cropLayer := myui.Box(c.Key("crop-overlay")).Absolute().Fill()
-	activePart := a.cropDrag.handle
-	if activePart == "" {
-		activePart = a.cropDrag.hoverPart
-	}
-	switch activePart {
-	case "tl", "br":
-		cropLayer.Cursor(myui.CursorResizeNWSE)
-	case "tr", "bl":
-		cropLayer.Cursor(myui.CursorResizeNESW)
-	case "l", "r":
-		cropLayer.Cursor(myui.CursorResizeEW)
-	case "t", "b":
-		cropLayer.Cursor(myui.CursorResizeNS)
-	case "move":
-		cropLayer.Cursor(myui.CursorMove)
-	}
-
-	cropLayer.HitTest(func(x, y float32, r myui.Rect) bool {
-		if a.cropDrag.handle != "" && a.cropDrag.handle != "split" {
-			return true
-		}
-		return classifyHandle(x-r.X, y-r.Y) != ""
-	})
+	cw := max(cx1-cx0, 4)
+	ch := max(cy1-cy0, 4)
 
 	ew, eh := a.State.Viewport.EffectiveSize(float32(asset.Width), float32(asset.Height))
 	targetRatio := a.Recipe.Aspect.RatioFor(float64(ew), float64(eh))
 
-	cropLayer.HandleInput(func(ev myui.InputEvent) bool {
-		switch ev.Kind {
-		case myui.InputPointerMove:
-			if a.cropDrag.handle == "" || a.cropDrag.handle == "split" {
-				a.cropDrag.hoverPart = classifyHandle(ev.X, ev.Y)
-				return false
-			}
-			dx := float64(ev.X-a.cropDrag.startX) / float64(dst.W)
-			dy := float64(ev.Y-a.cropDrag.startY) / float64(dst.H)
-			next := a.cropDrag.startCrop
-			switch a.cropDrag.handle {
-			case "tl":
-				next.Left += dx
-				next.Top += dy
-			case "tr":
-				next.Right += dx
-				next.Top += dy
-			case "bl":
-				next.Left += dx
-				next.Bottom += dy
-			case "br":
-				next.Right += dx
-				next.Bottom += dy
-			case "l":
-				next.Left += dx
-			case "r":
-				next.Right += dx
-			case "t":
-				next.Top += dy
-			case "b":
-				next.Bottom += dy
-			case "move":
-				w, h := next.Width(), next.Height()
-				nl := clampF64(next.Left+dx, 0, 1-w)
-				nt := clampF64(next.Top+dy, 0, 1-h)
-				a.Recipe.Crop = editor.CropRect{Left: nl, Top: nt, Right: nl + w, Bottom: nt + h}
-				return true
-			}
-			a.Recipe.Crop = editor.ConstrainCropResize(next, a.cropDrag.handle, float64(dst.W), float64(dst.H), targetRatio)
-			return true
+	// Visual layer (PassThrough so non-handle areas let wheel zoom pass to canvas!)
+	cropLayer := myui.Box(c.Key("crop-overlay")).Absolute().Fill().PassThrough()
 
-		case myui.InputPointerDown:
-			if ev.Button != 0 {
-				return false
-			}
-			part := classifyHandle(ev.X, ev.Y)
-			if part == "" {
-				return false
-			}
-			a.cropDrag.handle = part
-			a.cropDrag.startX = ev.X
-			a.cropDrag.startY = ev.Y
-			a.cropDrag.startCrop = a.Recipe.Crop
-			return true
-
-		case myui.InputPointerUp:
-			if a.cropDrag.handle != "" && a.cropDrag.handle != "split" {
-				a.cropDrag.handle = ""
-				return true
-			}
+	applyCropDrag := func(winX, winY float32) {
+		dx := float64(winX-a.cropDrag.startX) / float64(max(dst.W, 1))
+		dy := float64(winY-a.cropDrag.startY) / float64(max(dst.H, 1))
+		next := a.cropDrag.startCrop
+		switch a.cropDrag.handle {
+		case "tl":
+			next.Left += dx
+			next.Top += dy
+		case "tr":
+			next.Right += dx
+			next.Top += dy
+		case "bl":
+			next.Left += dx
+			next.Bottom += dy
+		case "br":
+			next.Right += dx
+			next.Bottom += dy
+		case "l":
+			next.Left += dx
+		case "r":
+			next.Right += dx
+		case "t":
+			next.Top += dy
+		case "b":
+			next.Bottom += dy
+		case "move":
+			w, h := next.Width(), next.Height()
+			nl := clampF64(next.Left+dx, 0, 1-w)
+			nt := clampF64(next.Top+dy, 0, 1-h)
+			a.Recipe.Crop = editor.CropRect{Left: nl, Top: nt, Right: nl + w, Bottom: nt + h}
+			return
 		}
-		return false
+		a.Recipe.Crop = editor.ConstrainCropResize(next, a.cropDrag.handle, float64(dst.W), float64(dst.H), targetRatio)
+	}
+
+	// Mount 9 dedicated cursor-aware hit zones (interior -> 4 edges -> 4 corners on top)
+	mountZone := func(part string, x, y, w, h float32) {
+		if w <= 1 || h <= 1 {
+			return
+		}
+		cur := cursorForCropHandle(part)
+		zone := myui.Box(c.Key("crop-hit-" + part)).
+			Absolute().Left(x).Top(y).Size(w, h).
+			Cursor(cur)
+		zone.HandleInput(func(ev myui.InputEvent) bool {
+			switch ev.Kind {
+			case myui.InputPointerDown:
+				if ev.Button == 0 {
+					a.cropDrag.handle = part
+					// Convert zone-local ev.X/ev.Y to stage coords by adding zone origin (x, y)
+					a.cropDrag.startX = x + ev.X
+					a.cropDrag.startY = y + ev.Y
+					a.cropDrag.startCrop = a.Recipe.Crop
+					return true
+				}
+			case myui.InputPointerMove:
+				if a.cropDrag.handle == part {
+					applyCropDrag(x+ev.X, y+ev.Y)
+					return true
+				}
+			case myui.InputPointerUp:
+				if a.cropDrag.handle == part {
+					a.cropDrag.handle = ""
+					return true
+				}
+			}
+			return false
+		})
+	}
+
+	cropLayer.Children(func() {
+		const cornerSz = float32(28)
+		const halfCorner = cornerSz * 0.5
+		const edgeThick = float32(18)
+		const halfEdge = edgeThick * 0.5
+
+		// 1. Interior move zone (active whenever cropped smaller than full frame)
+		if !cr.IsFull() && cw > 32 && ch > 32 {
+			mountZone("move", cx0+12, cy0+12, cw-24, ch-24)
+		}
+		// 2. Four edge resize bars
+		if cw > cornerSz {
+			mountZone("t", cx0+halfCorner, cy0-halfEdge, cw-cornerSz, edgeThick)
+			mountZone("b", cx0+halfCorner, cy1-halfEdge, cw-cornerSz, edgeThick)
+		}
+		if ch > cornerSz {
+			mountZone("l", cx0-halfEdge, cy0+halfCorner, edgeThick, ch-cornerSz)
+			mountZone("r", cx1-halfEdge, cy0+halfCorner, edgeThick, ch-cornerSz)
+		}
+		// 3. Four corner L-bracket boxes (highest z-priority)
+		mountZone("tl", cx0-halfCorner, cy0-halfCorner, cornerSz, cornerSz)
+		mountZone("tr", cx1-halfCorner, cy0-halfCorner, cornerSz, cornerSz)
+		mountZone("bl", cx0-halfCorner, cy1-halfCorner, cornerSz, cornerSz)
+		mountZone("br", cx1-halfCorner, cy1-halfCorner, cornerSz, cornerSz)
 	})
 
 	cropLayer.Draw(func(p *myui.Painter, r myui.Rect) {
@@ -699,12 +661,11 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 			p.Fill(myui.Rect{X: x1, Y: y0, W: dx1 - x1, H: y1 - y0}, ColorCropMask, 0)
 		}
 
-		// Crisp perimeter + persistent subtle rule-of-thirds grid (brightens while dragging!)
-		p.Stroke(myui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}, myui.RGBA(255, 255, 255, 0.50), 0, 1)
-		cw, ch := x1-x0, y1-y0
-		gridAlpha := float32(0.14)
+		// Crisp perimeter + persistent rule-of-thirds grid matching Blueprint Fig. 2
+		p.Stroke(myui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}, myui.RGBA(255, 255, 255, 0.45), 0, 1)
+		gridAlpha := float32(0.18)
 		if (a.cropDrag.handle != "" && a.cropDrag.handle != "split") || a.dial.dragging {
-			gridAlpha = 0.30
+			gridAlpha = 0.34
 		}
 		gridCol := myui.RGBA(255, 255, 255, gridAlpha)
 		p.Line(x0+cw/3, y0, x0+cw/3, y1, 1, gridCol)
@@ -712,7 +673,7 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 		p.Line(x0, y0+ch/3, x1, y0+ch/3, 1, gridCol)
 		p.Line(x0, y0+2*ch/3, x1, y0+2*ch/3, 1, gridCol)
 
-		// 4 Corner L-brackets + 4 Edge Midpoint Pill Handles (all 8 handles visually unmistakable!)
+		// 4 Corner L-brackets + 4 Edge Midpoint Handles
 		arm := min(float32(20), min(cw/3, ch/3))
 		bw := float32(3.0)
 		tl := (&myui.Path{}).MoveTo(x0, y0+arm).LineTo(x0, y0).LineTo(x0+arm, y0).Cap(myui.SquareCap).Join(myui.MiterJoin)
@@ -724,28 +685,28 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 		p.StrokePath(bl, bw, ColorCropBorder)
 		p.StrokePath(br, bw, ColorCropBorder)
 
-		if cw > 72 {
+		if cw > 76 {
 			mx := (x0 + x1) * 0.5
-			p.Fill(myui.Rect{X: mx - 12, Y: y0 - 2, W: 24, H: 4}, ColorCropBorder, 2)
-			p.Fill(myui.Rect{X: mx - 12, Y: y1 - 2, W: 24, H: 4}, ColorCropBorder, 2)
+			p.Fill(myui.Rect{X: mx - 11, Y: y0 - 2, W: 22, H: 4}, ColorCropBorder, 2)
+			p.Fill(myui.Rect{X: mx - 11, Y: y1 - 2, W: 22, H: 4}, ColorCropBorder, 2)
 		}
-		if ch > 72 {
+		if ch > 76 {
 			my := (y0 + y1) * 0.5
-			p.Fill(myui.Rect{X: x0 - 2, Y: my - 12, W: 4, H: 24}, ColorCropBorder, 2)
-			p.Fill(myui.Rect{X: x1 - 2, Y: my - 12, W: 4, H: 24}, ColorCropBorder, 2)
+			p.Fill(myui.Rect{X: x0 - 2, Y: my - 11, W: 4, H: 22}, ColorCropBorder, 2)
+			p.Fill(myui.Rect{X: x1 - 2, Y: my - 11, W: 4, H: 22}, ColorCropBorder, 2)
 		}
 
-		// Live resolution pill badge inside top-left of crop box when actively cropped
+		// Compact resolution pill badge inside top-left of crop box when actively cropped
 		if !cr.IsFull() && cw > 110 && ch > 44 {
 			outW := max(int(math.Round(float64(ew)*cr.Width())), 1)
 			outH := max(int(math.Round(float64(eh)*cr.Height())), 1)
 			txt := fmt.Sprintf("%d × %d", outW, outH)
-			sp := myui.Span{Text: txt, Size: 10.5, Weight: 600, Color: ColorAccentBright, Font: "monospace"}
+			sp := myui.Span{Text: txt, Size: 10.5, Weight: 600, Color: ColorTextPrimary, Font: "monospace"}
 			tw, th := p.MeasureText(0, sp)
-			br := myui.Rect{X: x0 + 8, Y: y0 + 8, W: tw + 14, H: th + 8}
-			p.Fill(br, myui.RGBA(14, 17, 24, 0.82), br.H/2)
-			p.Stroke(br, myui.RGBA(56, 189, 248, 0.45), br.H/2, 1)
-			p.RichText(br.X+7, br.Y+4, 0, sp)
+			br := myui.Rect{X: x0 + 8, Y: y0 + 8, W: tw + 14, H: th + 6}
+			p.Fill(br, myui.RGBA(16, 18, 24, 0.80), br.H/2)
+			p.Stroke(br, ColorPillBorder, br.H/2, 1)
+			p.RichText(br.X+7, br.Y+3, 0, sp)
 		}
 	})
 }
@@ -768,7 +729,7 @@ func (a *AppUI) buildSplitCompareOverlay(c *myui.Context, dst myui.Rect) {
 			}
 		case myui.InputPointerMove:
 			if a.cropDrag.handle == "split" {
-				ratio := float64((ev.X - dst.X) / dst.W)
+				ratio := float64((ev.X - dst.X) / max(dst.W, 1))
 				a.Recipe.SplitPos = clampF64(ratio, 0.05, 0.95)
 				return true
 			}
@@ -784,13 +745,12 @@ func (a *AppUI) buildSplitCompareOverlay(c *myui.Context, dst myui.Rect) {
 		x := r.X + splitX
 		p.Line(x, r.Y+dst.Y, x, r.Y+dst.Y+dst.H, 1.5, myui.RGBA(255, 255, 255, 0.88))
 		hy := r.Y + dst.Y + dst.H/2
-		p.Shadow(myui.Rect{X: x - 16, Y: hy - 16, W: 32, H: 32}, 16, 0, 6, 18, 0, ColorPillShadow)
-		p.Fill(myui.Rect{X: x - 16, Y: hy - 16, W: 32, H: 32}, myui.RGBA(20, 23, 30, 0.90), 16)
-		p.Stroke(myui.Rect{X: x - 16, Y: hy - 16, W: 32, H: 32}, ColorAccentCyan, 16, 1.4)
+		p.Fill(myui.Rect{X: x - 16, Y: hy - 16, W: 32, H: 32}, myui.RGBA(20, 22, 28, 0.90), 16)
+		p.Stroke(myui.Rect{X: x - 16, Y: hy - 16, W: 32, H: 32}, myui.RGBA(255, 255, 255, 0.35), 16, 1.2)
 		leftChev := (&myui.Path{}).MoveTo(x-3, hy-4).LineTo(x-7.5, hy).LineTo(x-3, hy+4).Cap(myui.RoundCap).Join(myui.RoundJoin)
 		rightChev := (&myui.Path{}).MoveTo(x+3, hy-4).LineTo(x+7.5, hy).LineTo(x+3, hy+4).Cap(myui.RoundCap).Join(myui.RoundJoin)
-		p.StrokePath(leftChev, 1.6, ColorTextPrimary)
-		p.StrokePath(rightChev, 1.6, ColorTextPrimary)
+		p.StrokePath(leftChev, 1.5, ColorTextPrimary)
+		p.StrokePath(rightChev, 1.5, ColorTextPrimary)
 
 		drawBadge := func(bx, by float32, text string, accent bool) {
 			fg := ColorTextPrimary
@@ -800,7 +760,7 @@ func (a *AppUI) buildSplitCompareOverlay(c *myui.Context, dst myui.Rect) {
 			sp := myui.Span{Text: text, Size: 10.5, Weight: 600, Color: fg}
 			tw, th := p.MeasureText(0, sp)
 			rect := myui.Rect{X: bx, Y: by, W: tw + 14, H: th + 8}
-			p.Fill(rect, myui.RGBA(16, 18, 24, 0.82), rect.H/2)
+			p.Fill(rect, myui.RGBA(16, 18, 24, 0.80), rect.H/2)
 			p.Stroke(rect, ColorPillBorder, rect.H/2, 1)
 			p.RichText(bx+7, by+4, 0, sp)
 		}

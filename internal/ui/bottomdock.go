@@ -9,9 +9,9 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-// buildBottomDock renders the floating bottom pill in Inspect mode (< | > | - 100% + | Filmstrip | Info),
-// a hover-reveal exit pill in Pure Canvas mode (so mouse users are never trapped),
-// or delegates to the Quick Edit dock when in Crop & Geometry tab.
+// buildBottomDock renders the floating Apple HIG Navigation-Layer bottom capsule in Inspect mode
+// (< | > | - 100% + | Filmstrip | Info), a hover-reveal exit pill in Pure Canvas mode,
+// or delegates to Blueprint Fig. 2's Quick Edit dock (4 round buttons + floating semicircular dial).
 func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH float32, insets app.SafeInsets, pureBottomHot bool) {
 	st := a.State
 	if !st.HasImage() {
@@ -29,7 +29,6 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 				Height(36).Padding(0, 16).Gap(6).
 				AlignItems(myui.Center).Radius(18).
 				Material(a.clearStageGlass(true)).
-				Shadow(0, 8, 22, 0, ColorPillShadow).
 				Cursor(myui.CursorPointer).
 				Label(tr.ExitPureCanvas)
 			target := float32(0.0)
@@ -71,12 +70,12 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 		if st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets) {
 			mat = a.clearStageGlass(false)
 		}
+		// Zero drop shadow per NSGlassEffectView HIG spec
 		pill := myui.Row(c.Key("bottom-nav-pill")).
 			Height(42).Padding(4, 10).Gap(4).
 			AlignItems(myui.Center).
 			Radius(21).
-			Material(mat).
-			Shadow(0, 10, 28, 0, ColorPillShadow)
+			Material(mat)
 
 		pill.Children(func() {
 			if pillIconBtn(c, "nav-prev", IconChevronLeft, false, !canNav, tr.PrevImageTip).Clicked() && canNav {
@@ -149,13 +148,11 @@ func pillIconBtn(c *myui.Context, key string, ico *myui.SVG, active, disabled bo
 	if disabled {
 		btn.Radius(15)
 		fg = ColorTextMuted
-	} else if active {
-		StyleGlassCard(btn, 15, true, false)
-		fg = ColorAccentBright
-	} else if hovered {
-		btn.Radius(15).Background(ColorPillHover)
 	} else {
-		btn.Radius(15)
+		StyleMattePill(btn, 15, active, hovered)
+		if active {
+			fg = ColorAccentBright
+		}
 	}
 	btn.Center().Children(func() {
 		myui.Icon(c, ico).Size(15, 15).TextColor(fg)

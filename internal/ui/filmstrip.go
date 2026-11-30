@@ -55,8 +55,7 @@ func (a *AppUI) buildFilmstrip(c *myui.Context, stageW, imgW, imgH float32, inse
 			Height(50).Padding(5, 8).Gap(6).
 			AlignItems(myui.Center).
 			Radius(14).
-			Material(mat).
-			Shadow(0, 10, 26, 0, ColorPillShadow)
+			Material(mat)
 
 		// Mouse wheel over the filmstrip scrubs rapidly through the folder!
 		strip.HandleInput(func(ev myui.InputEvent) bool {
@@ -165,7 +164,6 @@ func (a *AppUI) buildZoomMinimap(
 		Size(mapW+10, mapH+10).Padding(5).
 		Radius(11).
 		Material(a.clearStageGlass(false)).
-		Shadow(0, 10, 28, 0, ColorPillShadow).
 		Cursor(myui.CursorPointer)
 
 	panToNorm := func(localX, localY float32) {
