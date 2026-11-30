@@ -17,15 +17,16 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
+// Fixed curated set of 8 high-contrast basic annotation colors (custom hues live in CustomColors / HSV picker).
 var annotateSwatches = []color.NRGBA{
-	{R: 0xF8, G: 0x71, B: 0x71, A: 255}, // Coral Red
-	{R: 0xFB, G: 0xBF, B: 0x24, A: 255}, // Amber Gold
-	{R: 0x34, G: 0xD3, B: 0x99, A: 255}, // Emerald
-	{R: 0x38, G: 0xBD, B: 0xF8, A: 255}, // Ice Cyan
-	{R: 0x60, G: 0xA5, B: 0xFA, A: 255}, // Royal Blue
-	{R: 0xC0, G: 0x84, B: 0xFC, A: 255}, // Violet
-	{R: 0xFF, G: 0xFF, B: 0xFF, A: 255}, // Pure White
-	{R: 0x1E, G: 0x20, B: 0x28, A: 255}, // Obsidian Dark
+	{R: 0xEF, G: 0x44, B: 0x44, A: 255}, // Red
+	{R: 0xF9, G: 0x73, B: 0x16, A: 255}, // Orange
+	{R: 0xFA, G: 0xCC, B: 0x15, A: 255}, // Yellow
+	{R: 0x22, G: 0xC5, B: 0x5E, A: 255}, // Green
+	{R: 0x3B, G: 0x82, B: 0xF6, A: 255}, // Blue
+	{R: 0xA8, G: 0x55, B: 0xF7, A: 255}, // Purple
+	{R: 0xFF, G: 0xFF, B: 0xFF, A: 255}, // White
+	{R: 0x11, G: 0x13, B: 0x18, A: 255}, // Black
 }
 
 type layerDragIdx int
@@ -285,20 +286,20 @@ func nrgbaToHSV(col color.NRGBA) (h, s, v float64) {
 }
 
 func parseHexColor(raw string) (color.NRGBA, bool) {
-	s := strings.TrimSpace(raw)
-	s = strings.TrimPrefix(s, "#")
-	if len(s) == 3 {
-		s = string([]byte{s[0], s[0], s[1], s[1], s[2], s[2]})
-	}
-	if len(s) != 6 {
-		return color.NRGBA{}, false
-	}
-	var r, g, b uint8
-	n, err := fmt.Sscanf(strings.ToUpper(s), "%02X%02X%02X", &r, &g, &b)
-	if err != nil || n != 3 {
+	r, g, b, _, ok := app.NormalizeHexColor(raw)
+	if !ok {
 		return color.NRGBA{}, false
 	}
 	return color.NRGBA{R: r, G: g, B: b, A: 255}, true
+}
+
+func basicSwatchIndex(col color.NRGBA) int {
+	for i, sw := range annotateSwatches {
+		if sw.R == col.R && sw.G == col.G && sw.B == col.B {
+			return i
+		}
+	}
+	return -1
 }
 
 func (s *AnnotateUIState) syncFromItem(it editor.Annotation) {
@@ -458,26 +459,6 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 					a.Annotations.Clear()
 				}
 			}
-
-			doneBtn := myui.Row(c.Key("ann-done-btn")).
-				Height(32).Padding(0, 13).Gap(5).
-				AlignItems(myui.Center).Radius(16).
-				Background(ColorAccentSoft).
-				Border(1, ColorAccentBorder).
-				Cursor(myui.CursorPointer).
-				Tooltip(tr.DoneAnnotate + " (Esc)").
-				Label(tr.DoneAnnotate)
-			if doneBtn.Hovered() {
-				doneBtn.Background(myui.RGBA(56, 189, 248, 0.24))
-			}
-			doneBtn.Children(func() {
-				myui.Icon(c, IconCheck).Size(13, 13).TextColor(ColorAccentBright).Shrink(0)
-				myui.Text(c, tr.DoneAnnotate).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
-			})
-			if doneBtn.Clicked() {
-				a.commitPendingText()
-				st.ExitAnnotate()
-			}
 		})
 	})
 }
@@ -513,13 +494,17 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 
 	myui.Column(c.Key("ann-drawer-root")).
 		Grow(1).Shrink(1).MinHeight(0).FillWidth().
-		Transition(myui.ElementTransition{
-			Duration: 160 * time.Millisecond,
-			Enter:    &myui.Motion{X: 10, Opacity: 0},
-		}).
 		Children(func() {
-			myui.Scroll(c.Key("ann-drawer-scroll")).Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
-				myui.Column(c).FillWidth().Padding(4, 16, 16, 16).Gap(14).Children(func() {
+			a.buildEditSidebarTabs(c)
+
+			myui.Scroll(c.Key("ann-drawer-scroll")).
+				Grow(1).Shrink(1).MinHeight(0).FillWidth().
+				Transition(myui.ElementTransition{
+					Duration: 140 * time.Millisecond,
+					Enter:    &myui.Motion{Y: 4, Opacity: 0},
+				}).
+				Children(func() {
+					myui.Column(c).FillWidth().Padding(6, 16, 16, 16).Gap(14).Children(func() {
 					// 1. Contextual Ink Color Swatches (8 curated colors + Custom HSV/Hex picker)
 					if showColorInspector {
 						myui.Column(c.Key("ann-sec-color")).FillWidth().Gap(8).Children(func() {
@@ -559,48 +544,46 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 								}
 							})
 
-							swatchCard := myui.Row(c).FillWidth().Padding(8, 8).Justify(myui.SpaceBetween).AlignItems(myui.Center)
+							swatchCard := myui.Column(c).FillWidth()
 							StyleMatteCard(swatchCard, 10)
 							swatchCard.Children(func() {
-								for i, sw := range annotateSwatches {
-									i, sw := i, sw
-									sel := !a.annotateUI.UseCustomColor && a.annotateUI.ColorIdx == i
-									dot := myui.Box(c.Key(fmt.Sprintf("ann-col-%d", i))).
-										Size(20, 20).Radius(10).
-										Background(myui.RGB(sw.R, sw.G, sw.B)).
-										Cursor(myui.CursorPointer)
-									if sel {
-										dot.Border(2.2, ColorAccentCyan)
-									} else {
-										dot.Border(1, myui.RGBA(255, 255, 255, 0.28))
+								basicRow := myui.Row(c).FillWidth().Padding(8, 8).Justify(myui.SpaceBetween).AlignItems(myui.Center)
+								basicRow.Children(func() {
+									for i, sw := range annotateSwatches {
+										i, sw := i, sw
+										sel := !a.annotateUI.UseCustomColor && a.annotateUI.ColorIdx == i
+										dot := myui.Box(c.Key(fmt.Sprintf("ann-col-%d", i))).
+											Size(20, 20).Radius(10).
+											Background(myui.RGB(sw.R, sw.G, sw.B)).
+											Cursor(myui.CursorPointer)
+										if sel {
+											dot.Border(2.2, ColorAccentCyan)
+										} else {
+											dot.Border(1, myui.RGBA(255, 255, 255, 0.32))
+										}
+										if dot.Clicked() {
+											a.annotateUI.UseCustomColor = false
+											a.annotateUI.ColorIdx = i
+											a.annotateUI.CustomColor = sw
+											a.annotateUI.CustomH, a.annotateUI.CustomS, a.annotateUI.CustomV = nrgbaToHSV(sw)
+											a.annotateUI.HexDraft = fmt.Sprintf("#%02X%02X%02X", sw.R, sw.G, sw.B)
+											applyColorToSelection(sw, true)
+										}
 									}
-									if dot.Clicked() {
-										a.annotateUI.UseCustomColor = false
-										a.annotateUI.ColorIdx = i
-										a.annotateUI.CustomColor = sw
-										a.annotateUI.CustomH, a.annotateUI.CustomS, a.annotateUI.CustomV = nrgbaToHSV(sw)
-										a.annotateUI.HexDraft = fmt.Sprintf("#%02X%02X%02X", sw.R, sw.G, sw.B)
-										applyColorToSelection(sw, true)
-									}
-								}
 
-								// 9th swatch: Custom color disc (rainbow sheen when preset active, custom ink when active)
-								custDot := myui.Box(c.Key("ann-col-custom")).
-									Size(20, 20).Radius(10).
-									Cursor(myui.CursorPointer).
-									Tooltip(tr.CustomColorBtn).
-									Label(tr.CustomColorBtn)
-								custCol := a.annotateUI.CustomColor
-								if custCol.A == 0 {
-									custCol = color.NRGBA{R: 0x38, G: 0xBD, B: 0xF8, A: 255}
-								}
-								useCust := a.annotateUI.UseCustomColor
-								custDot.Draw(func(p *myui.Painter, r myui.Rect) {
-									rad := r.W * 0.5
-									if useCust {
-										p.Fill(r, myui.RGB(custCol.R, custCol.G, custCol.B), rad)
-										p.Stroke(r, ColorAccentCyan, rad, 2.2)
-									} else {
+									// 9th swatch: Spectrum custom picker disc (keeps spectrum halo when active so basic presets stay distinct)
+									custDot := myui.Box(c.Key("ann-col-custom")).
+										Size(20, 20).Radius(10).
+										Cursor(myui.CursorPointer).
+										Tooltip(tr.CustomSwatchDotLabel).
+										Label(tr.CustomSwatchDotLabel)
+									custCol := a.annotateUI.CustomColor
+									if custCol.A == 0 {
+										custCol = color.NRGBA{R: 0x38, G: 0xBD, B: 0xF8, A: 255}
+									}
+									useCust := a.annotateUI.UseCustomColor
+									custDot.Draw(func(p *myui.Painter, r myui.Rect) {
+										rad := r.W * 0.5
 										p.Clip(r, rad, func() {
 											p.FillGradient(r, myui.LinearGradient{
 												Angle: 135,
@@ -613,27 +596,99 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 												To:    myui.RGBA(168, 85, 247, 0.65),
 											}, rad)
 										})
-										p.Stroke(r, myui.RGBA(255, 255, 255, 0.42), rad, 1.1)
+										if useCust {
+											inner := myui.Rect{X: r.X + 3.2, Y: r.Y + 3.2, W: r.W - 6.4, H: r.H - 6.4}
+											p.Fill(inner, myui.RGB(custCol.R, custCol.G, custCol.B), inner.W*0.5)
+											p.Stroke(inner, myui.RGBA(0, 0, 0, 0.45), inner.W*0.5, 0.9)
+											p.Stroke(r, ColorAccentCyan, rad, 1.8)
+										} else {
+											p.Stroke(r, myui.RGBA(255, 255, 255, 0.42), rad, 1.1)
+										}
+									})
+									if custDot.Clicked() {
+										if !a.annotateUI.UseCustomColor {
+											a.annotateUI.setCustomColor(custCol)
+											a.annotateUI.ColorPickerOpen = true
+											applyColorToSelection(a.annotateUI.CustomColor, true)
+										} else {
+											a.annotateUI.ColorPickerOpen = !a.annotateUI.ColorPickerOpen
+										}
 									}
 								})
-								if custDot.Clicked() {
-									if !a.annotateUI.UseCustomColor {
-										a.annotateUI.setCustomColor(custCol)
-										a.annotateUI.ColorPickerOpen = true
-										applyColorToSelection(a.annotateUI.CustomColor, true)
-									} else {
-										a.annotateUI.ColorPickerOpen = !a.annotateUI.ColorPickerOpen
+
+								if len(st.Settings.CustomColors) > 0 {
+									myui.Box(c).FillWidth().Padding(0, 8).Children(func() {
+										myui.Box(c).FillWidth().Height(1).Background(ColorSettingsDivider)
+									})
+									curHex := fmt.Sprintf("#%02X%02X%02X", curSw.R, curSw.G, curSw.B)
+									activeSavedIdx := -1
+									removeIdx := -1
+									custRow := myui.Row(c.Key("ann-saved-custom-row")).
+										FillWidth().Padding(6, 8, 8, 8).Gap(5).AlignItems(myui.Center)
+									custRow.Children(func() {
+										myui.Text(c, tr.CustomSwatchesLabel).FontSize(10).FontWeight(500).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+										for ci, hexStr := range st.Settings.CustomColors {
+											ci, hexStr := ci, hexStr
+											cc, ok := parseHexColor(hexStr)
+											if !ok {
+												continue
+											}
+											isAct := a.annotateUI.UseCustomColor && strings.EqualFold(curHex, hexStr)
+											if isAct {
+												activeSavedIdx = ci
+											}
+											sdot := myui.Box(c.Key(fmt.Sprintf("ann-saved-col-%d", ci))).
+												Size(18, 18).Radius(9).
+												Background(myui.RGB(cc.R, cc.G, cc.B)).
+												Cursor(myui.CursorPointer).
+												Tooltip(hexStr)
+											if isAct {
+												sdot.Border(2, ColorAccentCyan)
+											} else {
+												sdot.Border(1, myui.RGBA(255, 255, 255, 0.30))
+											}
+											sdot.HandleInput(func(ev myui.InputEvent) bool {
+												if ev.Kind == myui.InputPointerDown && ev.Button == 1 {
+													removeIdx = ci
+													return true
+												}
+												return false
+											})
+											if sdot.Clicked() {
+												a.annotateUI.setCustomColor(cc)
+												applyColorToSelection(cc, true)
+											}
+										}
+										myui.Spacer(c)
+										if activeSavedIdx >= 0 {
+											delBtn := myui.Box(c.Key("ann-col-del-custom")).
+												Size(18, 18).Radius(9).Center().Shrink(0).
+												Cursor(myui.CursorPointer).
+												Tooltip(tr.RemoveCustomColorTip).
+												Label(tr.RemoveCustomColorTip)
+											delFg := ColorTextMuted
+											if delBtn.Hovered() {
+												delBtn.Background(ColorDangerSoft)
+												delFg = ColorDangerText
+											}
+											delBtn.Children(func() {
+												myui.Icon(c, IconWinClose).Size(9, 9).TextColor(delFg)
+											})
+											if delBtn.Clicked() {
+												removeIdx = activeSavedIdx
+											}
+										}
+									})
+									if removeIdx >= 0 && removeIdx < len(st.Settings.CustomColors) {
+										st.Settings.CustomColors = append(st.Settings.CustomColors[:removeIdx], st.Settings.CustomColors[removeIdx+1:]...)
+										st.PersistSettings()
 									}
 								}
 							})
 
 							if a.annotateUI.ColorPickerOpen {
 								pickerCard := myui.Column(c.Key("ann-color-picker-card")).
-									FillWidth().Padding(10).Gap(8).
-									Transition(myui.ElementTransition{
-										Duration: 140 * time.Millisecond,
-										Enter:    &myui.Motion{Y: -6, Opacity: 0},
-									})
+									FillWidth().Padding(10).Gap(8)
 								StyleMatteCard(pickerCard, 10)
 								pickerCard.Children(func() {
 									// 2D Saturation x Value gradient pad
@@ -802,6 +857,41 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 												}
 											}
 										})
+										saveBtn := myui.Box(c.Key("ann-col-save-custom")).
+											Size(26, 26).Center().Shrink(0).
+											Cursor(myui.CursorPointer).
+											Tooltip(tr.SaveCustomColorTip).
+											Label(tr.SaveCustomColorTip)
+										curHex := fmt.Sprintf("#%02X%02X%02X", previewCol.R, previewCol.G, previewCol.B)
+										alreadySaved := basicSwatchIndex(previewCol) >= 0
+										if !alreadySaved {
+											for _, h := range st.Settings.CustomColors {
+												if strings.EqualFold(h, curHex) {
+													alreadySaved = true
+													break
+												}
+											}
+										}
+										StyleMattePill(saveBtn, 7, alreadySaved, saveBtn.Hovered())
+										saveIco := IconPlus
+										saveFg := ColorTextPrimary
+										if alreadySaved {
+											saveIco = IconCheck
+											saveFg = ColorAccentBright
+										}
+										saveBtn.Children(func() {
+											myui.Icon(c, saveIco).Size(12.5, 12.5).TextColor(saveFg)
+										})
+										if saveBtn.Clicked() && !alreadySaved {
+											if len(st.Settings.CustomColors) >= 6 {
+												st.Settings.CustomColors = append(st.Settings.CustomColors[1:], curHex)
+											} else {
+												st.Settings.CustomColors = append(st.Settings.CustomColors, curHex)
+											}
+											a.annotateUI.setCustomColor(previewCol)
+											st.Settings.Sanitize()
+											st.PersistSettings()
+										}
 									})
 								})
 							}
@@ -982,8 +1072,9 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 						})
 					}
 
-					// 5. Continuous Custom Brush / Mosaic / Eraser Size Slider (with live dot preview & [ / ] hotkeys)
+					// 5. Continuous Stroke / Mosaic / Eraser Size Slider (Mosaic omits ink color dot!)
 					if !showTextInspector {
+						isMosaic := !isEraser && activeKind == editor.AnnotateMosaic
 						sizeHeading := tr.AnnSizeHeading
 						minSz, maxSz := 2.0, 64.0
 						szVal := a.annotateUI.effectiveBrushSize()
@@ -991,7 +1082,18 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 							sizeHeading = tr.EraserSizeHeading
 							minSz, maxSz = 6.0, 80.0
 							szVal = a.annotateUI.effectiveEraserSize()
-						} else if selItem != nil && selItem.Width > 0 {
+						} else if isMosaic {
+							curMosaicShape := a.annotateUI.MosaicShape
+							if selItem != nil && selItem.Kind == editor.AnnotateMosaic {
+								curMosaicShape = selItem.MosaicShape
+							}
+							if curMosaicShape == editor.MosaicShapeBrush {
+								sizeHeading = tr.MosaicBrushHeading
+							} else {
+								sizeHeading = tr.MosaicGrainHeading
+							}
+						}
+						if !isEraser && selItem != nil && selItem.Width > 0 {
 							szVal = clampF64(math.Round(selItem.Width/0.00065), minSz, maxSz)
 						}
 						prevSz := szVal
@@ -1000,16 +1102,18 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 							myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(6).Children(func() {
 								myui.Text(c, sizeHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 								myui.Spacer(c)
-								previewWrap := myui.Box(c).Size(16, 16).Center().Shrink(0)
-								previewWrap.Children(func() {
-									dot := myui.Box(c).Size(dotD, dotD).Radius(dotD * 0.5)
-									if isEraser {
-										dot.Background(myui.RGBA(255, 255, 255, 0.14)).Border(1.2, ColorTextPrimary)
-									} else {
-										sw := a.annotateUI.currentColor()
-										dot.Background(myui.RGB(sw.R, sw.G, sw.B)).Border(1, myui.RGBA(255, 255, 255, 0.28))
-									}
-								})
+								if !isMosaic {
+									previewWrap := myui.Box(c).Size(16, 16).Center().Shrink(0)
+									previewWrap.Children(func() {
+										dot := myui.Box(c).Size(dotD, dotD).Radius(dotD * 0.5)
+										if isEraser {
+											dot.Background(myui.RGBA(255, 255, 255, 0.14)).Border(1.2, ColorTextPrimary)
+										} else {
+											sw := a.annotateUI.currentColor()
+											dot.Background(myui.RGB(sw.R, sw.G, sw.B)).Border(1, myui.RGBA(255, 255, 255, 0.28))
+										}
+									})
+								}
 								myui.Text(c, fmt.Sprintf("%d px", int(math.Round(szVal)))).
 									FontSize(11).Font("monospace").FontFeatures("tnum").TextColor(ColorAccentBright).NoWrap().Shrink(0)
 							})
@@ -1334,58 +1438,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 				})
 			})
 
-			myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
-
-			// Unified Export Footer: [Done] [❐] [Save Copy Ctrl+S]
-			myui.Row(c.Key("ann-drawer-footer")).FillWidth().Padding(12, 12, 14, 12).Gap(6).AlignItems(myui.Center).Shrink(0).Children(func() {
-				backQEBtn := myui.Row(c.Key("ann-footer-done")).
-					Height(36).Padding(0, 10).Center().Shrink(0).
-					Cursor(myui.CursorPointer).
-					Label(tr.BackToQuickEdit)
-				StyleSubtleBtn(backQEBtn, 18, false, backQEBtn.Hovered())
-				backQEBtn.Children(func() {
-					myui.Text(c, tr.BackToQuickEdit).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
-				})
-				if backQEBtn.Clicked() {
-					a.commitPendingText()
-					st.ExitAnnotate()
-				}
-
-				copyBtn := myui.Box(c.Key("ann-footer-copy")).
-					Size(34, 36).Center().Shrink(0).
-					Cursor(myui.CursorPointer).
-					Tooltip(tr.MenuCopyImage + " (" + cmdKeySymbol() + "C)").
-					Label(tr.MenuCopyImage)
-				StyleSubtleBtn(copyBtn, 17, false, copyBtn.Hovered())
-				copyBtn.Children(func() {
-					myui.Icon(c, IconCopy).Size(14, 14).TextColor(ColorTextPrimary)
-				})
-				if copyBtn.Clicked() && a.onCopyShortcut != nil {
-					a.commitPendingText()
-					a.onCopyShortcut(c)
-				}
-
-				saveBtn := myui.Row(c.Key("ann-footer-save")).
-					Grow(1).Height(36).Padding(0, 10).Gap(5).
-					Center().Radius(18).
-					Background(myui.RGBA(255, 255, 255, 0.16)).
-					Border(1, myui.RGBA(255, 255, 255, 0.26)).
-					Cursor(myui.CursorPointer).
-					Tooltip(tr.SaveActionTip).
-					Label(tr.SaveActionBtn)
-				if saveBtn.Hovered() {
-					saveBtn.Background(myui.RGBA(255, 255, 255, 0.24)).Border(1, myui.RGBA(255, 255, 255, 0.36))
-				}
-				saveBtn.Children(func() {
-					myui.Text(c, tr.SaveActionBtn).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
-					myui.Box(c).Padding(1, 5).Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
-						myui.Text(c, cmdKeySymbol()+"S").FontSize(10).Font("monospace").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
-					})
-				})
-				if saveBtn.Clicked() {
-					a.openSaveChoiceModal(c)
-				}
-			})
+			a.buildEditSidebarFooter(c)
 		})
 }
 
@@ -2148,6 +2201,65 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 		a.annotateUI.eraseNewStroke = false
 	}
 
+	hitResizeHandle := func(lx, ly float32) (string, myui.Cursor) {
+		selIdx := a.annotateUI.SelectedIdx
+		if selIdx < 0 || selIdx >= len(a.Annotations.Items) {
+			return "", myui.CursorDefault
+		}
+		sel := a.Annotations.Items[selIdx]
+		switch sel.Kind {
+		case editor.AnnotateArrow, editor.AnnotateLine:
+			p0x, p0y := toLocalScr(sel.X0, sel.Y0)
+			p1x, p1y := toLocalScr(sel.X1, sel.Y1)
+			if dist2D(lx, ly, p0x, p0y) <= 11 {
+				return "p0", myui.CursorMove
+			}
+			if dist2D(lx, ly, p1x, p1y) <= 11 {
+				return "p1", myui.CursorMove
+			}
+		case editor.AnnotateRect, editor.AnnotateEllipse, editor.AnnotateMosaic:
+			if sel.Kind == editor.AnnotateMosaic && sel.MosaicShape == editor.MosaicShapeBrush {
+				return "", myui.CursorDefault
+			}
+			minNX, maxNX := math.Min(sel.X0, sel.X1), math.Max(sel.X0, sel.X1)
+			minNY, maxNY := math.Min(sel.Y0, sel.Y1), math.Max(sel.Y0, sel.Y1)
+			sx0, sy0 := toLocalScr(minNX, minNY)
+			sx1, sy1 := toLocalScr(maxNX, maxNY)
+			if dist2D(lx, ly, sx0, sy0) <= 11 {
+				return "tl", myui.CursorResizeNWSE
+			}
+			if dist2D(lx, ly, sx1, sy1) <= 11 {
+				return "br", myui.CursorResizeNWSE
+			}
+			if dist2D(lx, ly, sx1, sy0) <= 11 {
+				return "tr", myui.CursorResizeNESW
+			}
+			if dist2D(lx, ly, sx0, sy1) <= 11 {
+				return "bl", myui.CursorResizeNESW
+			}
+		case editor.AnnotateText:
+			tr := textRects[selIdx]
+			hx, hy := tr.X+tr.W+4, tr.Y+tr.H+4
+			if dist2D(lx, ly, hx, hy) <= 11 {
+				return "text-scale", myui.CursorResizeNWSE
+			}
+		}
+		return "", myui.CursorDefault
+	}
+
+	cursorForResize := func(part string) myui.Cursor {
+		switch part {
+		case "tl", "br", "text-scale":
+			return myui.CursorResizeNWSE
+		case "tr", "bl":
+			return myui.CursorResizeNESW
+		case "p0", "p1":
+			return myui.CursorMove
+		default:
+			return myui.CursorDefault
+		}
+	}
+
 	layer := myui.Box(c.Key("annotate-stage-layer")).Absolute().Fill()
 	var ptrX, ptrY float32
 	var overLayer, overImage bool
@@ -2158,15 +2270,22 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 	if !interactive {
 		layer.PassThrough()
 	} else {
+		var hovHandle string
+		var hovHandleCur myui.Cursor
+		if overLayer && a.annotateUI.Tool != editor.AnnotateEraser && !a.annotateUI.EditingText {
+			hovHandle, hovHandleCur = hitResizeHandle(ptrX, ptrY)
+		}
 		switch {
 		case a.annotateUI.panningCanvas:
 			layer.Cursor(myui.CursorGrabbing)
 		case spaceHeld && !st.Viewport.FitMode:
 			layer.Cursor(myui.CursorGrab)
-		case a.annotateUI.resizing == "text-scale":
-			layer.Cursor(myui.CursorResizeNWSE)
+		case a.annotateUI.resizing != "":
+			layer.Cursor(cursorForResize(a.annotateUI.resizing))
 		case a.annotateUI.moving:
 			layer.Cursor(myui.CursorMove)
+		case hovHandle != "":
+			layer.Cursor(hovHandleCur)
 		case a.annotateUI.Tool == editor.AnnotateEraser:
 			if overImage || a.annotateUI.erasing {
 				layer.Cursor(myui.CursorNone)
@@ -2247,37 +2366,22 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				}
 
 				// Check endpoint/corner/scale resize handles on currently selected annotation first!
-				if selIdx := a.annotateUI.SelectedIdx; selIdx >= 0 && selIdx < len(a.Annotations.Items) {
-					sel := a.Annotations.Items[selIdx]
-					switch sel.Kind {
-					case editor.AnnotateArrow, editor.AnnotateLine, editor.AnnotateRect, editor.AnnotateEllipse, editor.AnnotateMosaic:
-						if sel.Kind == editor.AnnotateMosaic && sel.MosaicShape == editor.MosaicShapeBrush {
-							break
-						}
-						p0x, p0y := toLocalScr(sel.X0, sel.Y0)
-						p1x, p1y := toLocalScr(sel.X1, sel.Y1)
-						if dist2D(ev.X, ev.Y, p0x, p0y) <= 11 {
-							a.Annotations.RecordSnapshot()
-							a.annotateUI.resizing = "p0"
-							return true
-						}
-						if dist2D(ev.X, ev.Y, p1x, p1y) <= 11 {
-							a.Annotations.RecordSnapshot()
-							a.annotateUI.resizing = "p1"
-							return true
-						}
-					case editor.AnnotateText:
-						tr := textRects[selIdx]
-						hx, hy := tr.X+tr.W+4, tr.Y+tr.H+4
-						if dist2D(ev.X, ev.Y, hx, hy) <= 11 {
-							a.Annotations.RecordSnapshot()
-							a.annotateUI.resizing = "text-scale"
-							a.annotateUI.resizeStartX = ev.X
-							a.annotateUI.resizeStartY = ev.Y
-							a.annotateUI.resizeInitScale = sel.EffectiveTextScale()
-							return true
-						}
+				if handle, _ := hitResizeHandle(ev.X, ev.Y); handle != "" {
+					selIdx := a.annotateUI.SelectedIdx
+					sel := &a.Annotations.Items[selIdx]
+					a.Annotations.RecordSnapshot()
+					a.annotateUI.resizing = handle
+					if handle == "text-scale" {
+						a.annotateUI.resizeStartX = ev.X
+						a.annotateUI.resizeStartY = ev.Y
+						a.annotateUI.resizeInitScale = sel.EffectiveTextScale()
+					} else if handle == "tl" || handle == "tr" || handle == "bl" || handle == "br" {
+						minNX, maxNX := math.Min(sel.X0, sel.X1), math.Max(sel.X0, sel.X1)
+						minNY, maxNY := math.Min(sel.Y0, sel.Y1), math.Max(sel.Y0, sel.Y1)
+						sel.X0, sel.Y0 = minNX, minNY
+						sel.X1, sel.Y1 = maxNX, maxNY
 					}
+					return true
 				}
 
 				// Hit existing annotation -> select & drag-move (or double-click text to edit!)
@@ -2420,12 +2524,20 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 						return true
 					}
 					nx, ny := toNorm(ev.X, ev.Y)
-					if a.annotateUI.resizing == "p0" {
-						a.Annotations.Items[idx].X0 = nx
-						a.Annotations.Items[idx].Y0 = ny
-					} else {
-						a.Annotations.Items[idx].X1 = nx
-						a.Annotations.Items[idx].Y1 = ny
+					it := &a.Annotations.Items[idx]
+					switch a.annotateUI.resizing {
+					case "p0", "tl":
+						it.X0 = nx
+						it.Y0 = ny
+					case "tr":
+						it.X1 = nx
+						it.Y0 = ny
+					case "bl":
+						it.X0 = nx
+						it.Y1 = ny
+					default: // "p1", "br"
+						it.X1 = nx
+						it.Y1 = ny
 					}
 					return true
 				}
@@ -3016,8 +3128,8 @@ func paintAnnotationLive(
 	}
 
 	drawHandleDot := func(hx, hy float32) {
-		p.Fill(myui.Rect{X: hx - 4, Y: hy - 4, W: 8, H: 8}, ColorTextPrimary, 4)
-		p.Stroke(myui.Rect{X: hx - 4, Y: hy - 4, W: 8, H: 8}, ColorAccentCyan, 4, 1.4)
+		p.Fill(myui.Rect{X: hx - 4.5, Y: hy - 4.5, W: 9, H: 9}, ColorTextPrimary, 4.5)
+		p.Stroke(myui.Rect{X: hx - 4.5, Y: hy - 4.5, W: 9, H: 9}, ColorAccentCyan, 4.5, 1.5)
 	}
 
 	switch ann.Kind {
@@ -3039,22 +3151,35 @@ func paintAnnotationLive(
 				W: exactTextRect.W + pad*2,
 				H: exactTextRect.H + pad*2,
 			}
-			p.Stroke(selRect, ColorAccentCyan, 6, 1.2)
+			p.Stroke(selRect, ColorAccentCyan, 2, 1.2)
 			drawHandleDot(selRect.X+selRect.W, selRect.Y+selRect.H)
 		}
+	case editor.AnnotateRect, editor.AnnotateEllipse:
+		sx0, sy0 := toScr(math.Min(ann.X0, ann.X1), math.Min(ann.Y0, ann.Y1))
+		sx1, sy1 := toScr(math.Max(ann.X0, ann.X1), math.Max(ann.Y0, ann.Y1))
+		selRect := myui.Rect{X: sx0, Y: sy0, W: max(sx1-sx0, 2), H: max(sy1-sy0, 2)}
+		p.Stroke(selRect, ColorAccentCyan, 2, 1.2)
+		drawHandleDot(selRect.X, selRect.Y)
+		drawHandleDot(selRect.X+selRect.W, selRect.Y)
+		drawHandleDot(selRect.X, selRect.Y+selRect.H)
+		drawHandleDot(selRect.X+selRect.W, selRect.Y+selRect.H)
 	default:
-		bMinX, bMinY, bMaxX, bMaxY := ann.BoundsNorm()
-		sx0, sy0 := toScr(bMinX, bMinY)
-		sx1, sy1 := toScr(bMaxX, bMaxY)
-		pad := float32(5)
-		selRect := myui.Rect{X: sx0 - pad, Y: sy0 - pad, W: max(sx1-sx0, 4) + pad*2, H: max(sy1-sy0, 4) + pad*2}
-		p.Stroke(selRect, ColorAccentCyan, 6, 1.2)
-		if ann.Kind == editor.AnnotateRect || ann.Kind == editor.AnnotateEllipse ||
-			(ann.Kind == editor.AnnotateMosaic && ann.MosaicShape != editor.MosaicShapeBrush) {
-			p0x, p0y := toScr(ann.X0, ann.Y0)
-			p1x, p1y := toScr(ann.X1, ann.Y1)
-			drawHandleDot(p0x, p0y)
-			drawHandleDot(p1x, p1y)
+		if ann.Kind == editor.AnnotateMosaic && ann.MosaicShape != editor.MosaicShapeBrush {
+			sx0, sy0 := toScr(math.Min(ann.X0, ann.X1), math.Min(ann.Y0, ann.Y1))
+			sx1, sy1 := toScr(math.Max(ann.X0, ann.X1), math.Max(ann.Y0, ann.Y1))
+			selRect := myui.Rect{X: sx0, Y: sy0, W: max(sx1-sx0, 2), H: max(sy1-sy0, 2)}
+			p.Stroke(selRect, ColorAccentCyan, 2, 1.2)
+			drawHandleDot(selRect.X, selRect.Y)
+			drawHandleDot(selRect.X+selRect.W, selRect.Y)
+			drawHandleDot(selRect.X, selRect.Y+selRect.H)
+			drawHandleDot(selRect.X+selRect.W, selRect.Y+selRect.H)
+		} else {
+			bMinX, bMinY, bMaxX, bMaxY := ann.BoundsNorm()
+			sx0, sy0 := toScr(bMinX, bMinY)
+			sx1, sy1 := toScr(bMaxX, bMaxY)
+			pad := float32(5)
+			selRect := myui.Rect{X: sx0 - pad, Y: sy0 - pad, W: max(sx1-sx0, 4) + pad*2, H: max(sy1-sy0, 4) + pad*2}
+			p.Stroke(selRect, ColorAccentCyan, 4, 1.2)
 		}
 	}
 }

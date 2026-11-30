@@ -68,11 +68,11 @@ func (a *AppUI) buildStageContextMenu(
 
 		// --- Group 1: Quick Edit & View ---
 		editLbl := tr.MenuQuickEdit
-		if st.Mode == app.ModeQuickEdit {
+		if a.isEditingMode() {
 			editLbl = tr.MenuExitQuickEdit
 		}
-		if ctxMenuItem(c, menu.Item(), IconSliders, editLbl, "E", st.Mode == app.ModeQuickEdit, false).Clicked() {
-			if st.Mode == app.ModeQuickEdit {
+		if ctxMenuItem(c, menu.Item(), IconEditPen, editLbl, "E", a.isEditingMode(), false).Clicked() {
+			if a.isEditingMode() {
 				a.requestFinishEditing()
 			} else {
 				st.ToggleQuickEdit()

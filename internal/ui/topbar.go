@@ -101,10 +101,8 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	restingRightOff := max(126-restingDrawerW, 16)
 
 	maxTitleW := max(min(restingStageW-restingRightOff-420, 310), 130)
-	if st.Mode == app.ModeQuickEdit {
+	if a.isEditingMode() {
 		maxTitleW = max(min(restingStageW-restingRightOff-450, 260), 120)
-	} else if st.Mode == app.ModeAnnotate {
-		maxTitleW = max(min(restingStageW-restingRightOff-420, 260), 120)
 	}
 
 	leftCluster := myui.Row(c.Key("top-left-cluster")).
@@ -113,28 +111,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 		PassThrough()
 
 	leftCluster.Children(func() {
-		if st.Mode == app.ModeAnnotate {
-			backBtn := myui.Row(c.Key("top-ann-back-btn")).
-				Height(36).Padding(0, 13).Gap(5).
-				AlignItems(myui.Center).
-				Transition(topBarEnterTransition).
-				Cursor(myui.CursorPointer).
-				Tooltip(tr.BackToQuickEdit + " (Esc)").
-				Label(tr.BackToQuickEdit)
-			backHov := backBtn.Hovered()
-			if backHov {
-				topHovered = true
-			}
-			a.styleStagePill(backBtn, 18, roaming, backHov, false)
-			backBtn.Children(func() {
-				myui.Icon(c, IconArrowLeft).Size(13.5, 13.5).TextColor(ColorAccentCyan).Shrink(0)
-				myui.Text(c, tr.BackToQuickEdit).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
-			})
-			if backBtn.Clicked() {
-				a.commitPendingText()
-				st.ExitAnnotate()
-			}
-		} else if st.Mode == app.ModeQuickEdit {
+		if st.Mode == app.ModeQuickEdit || st.Mode == app.ModeAnnotate {
 			backBtn := myui.Row(c.Key("top-back-btn")).
 				Height(36).Padding(0, 13).Gap(5).
 				AlignItems(myui.Center).
@@ -206,25 +183,17 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 		}
 	})
 
-	// 3. Unified Quick Edit & Annotation Workspace Top-Right Capsule:
-	//    - QuickEdit: [46% | Undo | Redo | 👁 Hold Original | ⚙]
-	//    - Annotate:  [46% | Undo | Redo | ⚙]
+	// 3. Unified Quick Edit / Crop / Annotate Top-Right Capsule: [46% | Undo | Redo | Hold Original | ⚙]
+	// Keeps one constant key & anchor without enter animation so switching tabs never replays a capsule animation.
 	if st.Mode == app.ModeAnnotate || st.Mode == app.ModeQuickEdit {
-		isAnnotate := st.Mode == app.ModeAnnotate
-		anchorID := "quickedit"
-		pillKey := "qe-right-pill"
-		if isAnnotate {
-			anchorID = "annotate"
-			pillKey = "ann-right-pill"
-		}
+		const anchorID = "quickedit"
 		canUndo := a.canUndo()
 		canRedo := a.canRedo()
 
-		edRight := myui.Row(c.Key(pillKey)).
+		edRight := myui.Row(c.Key("edit-right-pill")).
 			Absolute().Top(12).Right(rightOffset).
 			Height(36).Padding(4, 6).Gap(2).
-			AlignItems(myui.Center).
-			Transition(topBarEnterTransition)
+			AlignItems(myui.Center)
 		if edRight.Hovered() {
 			topHovered = true
 		}
@@ -239,30 +208,28 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 				a.performRedo(c)
 			}
 			pillDivider(c)
-			if !isAnnotate {
-				holding := c.KeyDown(myui.KeyBackslash)
-				origBtn := myui.Box(c.Key("orig-pill")).
-					Size(28, 28).Center().
-					Cursor(myui.CursorPointer).
-					Tooltip(tr.HoldOriginalTip).
-					Label(tr.HoldOriginal)
-				a.origPillPressed = origBtn.Pressed()
-				activeHold := holding || a.origPillPressed
-				if activeHold {
-					a.CompareHoldActive = true
-				}
-				hovered := origBtn.Hovered()
-				StyleMattePill(origBtn, 14, activeHold, hovered)
-				icoCol := myui.Hex("#E8EDF5")
-				if activeHold {
-					icoCol = ColorAccentBright
-				} else if hovered {
-					icoCol = ColorTextPrimary
-				}
-				origBtn.Children(func() {
-					myui.Icon(c, IconEye).Size(14.5, 14.5).TextColor(icoCol)
-				})
+			holding := c.KeyDown(myui.KeyBackslash)
+			origBtn := myui.Box(c.Key("orig-pill")).
+				Size(28, 28).Center().
+				Cursor(myui.CursorPointer).
+				Tooltip(tr.HoldOriginalTip).
+				Label(tr.HoldOriginal)
+			a.origPillPressed = origBtn.Pressed()
+			activeHold := holding || a.origPillPressed
+			if activeHold {
+				a.CompareHoldActive = true
 			}
+			hovered := origBtn.Hovered()
+			StyleMattePill(origBtn, 14, activeHold, hovered)
+			icoCol := myui.Hex("#E8EDF5")
+			if activeHold {
+				icoCol = ColorAccentBright
+			} else if hovered {
+				icoCol = ColorTextPrimary
+			}
+			origBtn.Children(func() {
+				myui.Icon(c, IconEye).Size(14.5, 14.5).TextColor(icoCol)
+			})
 			if topIconBtn(c, "btn-"+anchorID+"-settings", IconSettings, st.SettingsOpen, tr.SettingsTip).Clicked() {
 				st.SettingsOpen = !st.SettingsOpen
 			}
@@ -296,7 +263,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 
 		myui.Box(c).Width(1).Height(15).Margin(0, 3).Background(ColorHairline)
 
-		if pillIconTextBtn(c, "btn-edit", IconSliders, tr.Edit, false, tr.EditTip).Clicked() {
+		if pillIconTextBtn(c, "btn-edit", IconEditPen, tr.Edit, false, tr.EditTip).Clicked() {
 			st.ToggleQuickEdit()
 		}
 		if topIconBtn(c, "btn-settings", IconSettings, st.SettingsOpen, tr.SettingsTip).Clicked() {

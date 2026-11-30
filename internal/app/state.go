@@ -28,6 +28,15 @@ const (
 	ModeAnnotate
 )
 
+// EditTab identifies the active tool tab inside the unified editing workspace.
+type EditTab uint8
+
+const (
+	EditTabAdjust   EditTab = iota // Default: Light, Color & Film Presets (clean stage, zero crop clutter)
+	EditTabCrop                    // Crop, Aspect Ratio, Rotate, Flip & Straighten Dial
+	EditTabAnnotate                // Vector, Step, Text, Mosaic & Eraser Annotations
+)
+
 // BgStyle selects the darkroom canvas backdrop behind images.
 type BgStyle uint8
 
@@ -71,8 +80,9 @@ type State struct {
 	Cache    *cache.RingCache
 
 	Mode               Mode
-	CropActive         bool // True when the 8-handle Crop framing overlay is active in Quick Edit (Blueprint Fig. 2)
-	AnnotateOpen       bool // True when the floating CleanShot-style Quick Annotation bar is expanded
+	EditTab            EditTab
+	CropActive         bool // True when the 8-handle Crop framing overlay is active in Quick Edit (EditTabCrop)
+	AnnotateOpen       bool // True when the Annotation tab is active
 	PureCanvas         bool
 	SidebarOpen        bool
 	preEditSidebarOpen bool // Remembers Inspect mode sidebar state so ExitQuickEdit restores it faithfully
@@ -110,7 +120,8 @@ func NewState(host WindowHost) *State {
 		Playlist:   NewPlaylist(),
 		Viewport:   NewViewport(),
 		Mode:       ModeInspect,
-		CropActive: true,
+		EditTab:    EditTabAdjust,
+		CropActive: false,
 		BgStyle:    defCfg.BgStyle,
 		Settings:   defCfg,
 	}
@@ -182,7 +193,10 @@ func (s *State) ActiveInsets() SafeInsets {
 		return PureCanvasInsets()
 	}
 	if s.Mode == ModeQuickEdit {
-		return QuickEditInsets()
+		if s.CropActive {
+			return QuickEditInsets()
+		}
+		return SafeInsets{Top: 64, Bottom: 76, Left: 28, Right: 28}
 	}
 	if s.Mode == ModeAnnotate {
 		return SafeInsets{Top: 64, Bottom: 76, Left: 28, Right: 28}
@@ -414,7 +428,55 @@ func (s *State) ToggleSidebar() {
 	s.SidebarOpen = !s.SidebarOpen
 }
 
-// ToggleQuickEdit morphs between Inspect and QuickEdit in place (Blueprint Fig. 2).
+// SetEditTab switches cleanly between Adjust (调色), Crop (裁剪), and Annotate (标注) tabs inside the unified editor.
+func (s *State) SetEditTab(tab EditTab) {
+	if s.Playlist.Current() == "" {
+		return
+	}
+	if s.Mode == ModeInspect {
+		s.preEditSidebarOpen = s.SidebarOpen
+	}
+	wasCrop := s.Mode == ModeQuickEdit && s.CropActive
+	wasInspect := s.Mode == ModeInspect
+
+	s.PureCanvas = false
+	s.SettingsOpen = false
+	s.SidebarOpen = true
+	s.EditTab = tab
+
+	switch tab {
+	case EditTabCrop:
+		s.Mode = ModeQuickEdit
+		s.CropActive = true
+		s.AnnotateOpen = false
+		if s.OnEnterQuickEdit != nil {
+			s.OnEnterQuickEdit()
+		}
+		s.Viewport.Fit()
+	case EditTabAnnotate:
+		s.Mode = ModeAnnotate
+		s.CropActive = false
+		s.AnnotateOpen = true
+		if s.OnEnterQuickEdit != nil {
+			s.OnEnterQuickEdit()
+		}
+		if wasInspect || wasCrop {
+			s.Viewport.Fit()
+		}
+	default: // EditTabAdjust
+		s.Mode = ModeQuickEdit
+		s.CropActive = false
+		s.AnnotateOpen = false
+		if wasInspect && s.OnEnterQuickEdit != nil {
+			s.OnEnterQuickEdit()
+		}
+		if wasInspect || wasCrop {
+			s.Viewport.Fit()
+		}
+	}
+}
+
+// ToggleQuickEdit morphs between Inspect and QuickEdit (defaulting cleanly to Adjust tab without auto-triggering Crop).
 func (s *State) ToggleQuickEdit() {
 	if s.Playlist.Current() == "" {
 		return
@@ -423,75 +485,38 @@ func (s *State) ToggleQuickEdit() {
 		s.ExitQuickEdit()
 		return
 	}
-	if s.Mode == ModeInspect {
-		s.preEditSidebarOpen = s.SidebarOpen
-	}
-	s.PureCanvas = false
-	s.SettingsOpen = false
-	s.Mode = ModeQuickEdit
-	s.AnnotateOpen = false
-	s.CropActive = true
-	s.SidebarOpen = true
-	if s.OnEnterQuickEdit != nil {
-		s.OnEnterQuickEdit()
-	}
-	s.Viewport.Fit()
+	s.SetEditTab(EditTabAdjust)
 }
 
-// EnterQuickEdit opens Quick Edit cleanly (or switches directly into the dedicated Annotate workspace).
+// EnterQuickEdit opens Quick Edit cleanly in Adjust tab (or switches directly into Annotate tab when openAnnotate is true).
 func (s *State) EnterQuickEdit(openAnnotate bool) {
 	if s.Playlist.Current() == "" {
 		return
 	}
 	if openAnnotate {
-		s.EnterAnnotate()
+		s.SetEditTab(EditTabAnnotate)
 		return
 	}
-	if s.Mode == ModeInspect {
-		s.preEditSidebarOpen = s.SidebarOpen
-	}
-	s.PureCanvas = false
-	s.SettingsOpen = false
-	s.Mode = ModeQuickEdit
-	s.AnnotateOpen = false
-	s.CropActive = true
-	s.SidebarOpen = true
-	if s.OnEnterQuickEdit != nil {
-		s.OnEnterQuickEdit()
-	}
-	s.Viewport.Fit()
+	s.SetEditTab(EditTabAdjust)
 }
 
-// EnterAnnotate switches into the dedicated Annotation Workspace (with full zoom & pan, zero stacked bars).
+// EnterAnnotate switches into the Annotation tab inside the unified editing workspace.
 func (s *State) EnterAnnotate() {
-	if s.Playlist.Current() == "" {
-		return
-	}
-	if s.Mode == ModeInspect {
-		s.preEditSidebarOpen = s.SidebarOpen
-	}
-	s.PureCanvas = false
-	s.SettingsOpen = false
-	s.Mode = ModeAnnotate
-	s.AnnotateOpen = true
-	s.CropActive = false
-	s.SidebarOpen = true
-	s.Viewport.Fit()
+	s.SetEditTab(EditTabAnnotate)
 }
 
-// ExitAnnotate returns from the dedicated Annotation Workspace back to Quick Edit (preserving annotations).
+// ExitAnnotate returns from the Annotation tab back to the Adjust tab (preserving annotations).
 func (s *State) ExitAnnotate() {
 	if s.Mode == ModeAnnotate {
-		s.Mode = ModeQuickEdit
-		s.AnnotateOpen = false
-		s.Viewport.Fit()
+		s.SetEditTab(EditTabAdjust)
 	}
 }
 
 // CloseImage closes the active image/folder and returns cleanly to the Welcome screen.
 func (s *State) CloseImage() {
 	s.Mode = ModeInspect
-	s.CropActive = true
+	s.EditTab = EditTabAdjust
+	s.CropActive = false
 	s.AnnotateOpen = false
 	s.PureCanvas = false
 	s.SidebarOpen = false
@@ -514,6 +539,8 @@ func (s *State) CloseImage() {
 func (s *State) ExitQuickEdit() {
 	if s.Mode == ModeQuickEdit || s.Mode == ModeAnnotate {
 		s.Mode = ModeInspect
+		s.EditTab = EditTabAdjust
+		s.CropActive = false
 		s.AnnotateOpen = false
 		s.SidebarOpen = s.preEditSidebarOpen
 		s.Viewport.Fit()

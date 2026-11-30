@@ -342,30 +342,21 @@ func (a *AppUI) recordEditSnapshot() {
 }
 
 func (a *AppUI) canUndo() bool {
-	if a.State.Mode == app.ModeAnnotate {
-		return a.Annotations.CanUndo()
-	}
 	return len(a.editUndo) > 0 || a.Annotations.CanUndo()
 }
 
 func (a *AppUI) canRedo() bool {
-	if a.State.Mode == app.ModeAnnotate {
-		return a.Annotations.CanRedo()
-	}
 	return len(a.editRedo) > 0 || a.Annotations.CanRedo()
 }
 
 func (a *AppUI) performUndo(c *myui.Context) bool {
 	a.commitPendingText()
-	if a.State.Mode == app.ModeAnnotate {
-		if a.Annotations.Undo() {
-			a.annotateUI.SelectedIdx = -1
-			if c != nil {
-				c.Toast(a.tr().ToastUndoAnn)
-			}
-			return true
+	if a.State.Mode == app.ModeAnnotate && a.Annotations.Undo() {
+		a.annotateUI.SelectedIdx = -1
+		if c != nil {
+			c.Toast(a.tr().ToastUndoAnn)
 		}
-		return false
+		return true
 	}
 	if len(a.editUndo) > 0 {
 		cur := editSnapshot{
@@ -402,15 +393,12 @@ func (a *AppUI) performUndo(c *myui.Context) bool {
 
 func (a *AppUI) performRedo(c *myui.Context) bool {
 	a.commitPendingText()
-	if a.State.Mode == app.ModeAnnotate {
-		if a.Annotations.Redo() {
-			a.annotateUI.SelectedIdx = -1
-			if c != nil {
-				c.Toast(a.tr().ToastRedoAnn)
-			}
-			return true
+	if a.State.Mode == app.ModeAnnotate && a.Annotations.Redo() {
+		a.annotateUI.SelectedIdx = -1
+		if c != nil {
+			c.Toast(a.tr().ToastRedoAnn)
 		}
-		return false
+		return true
 	}
 	if len(a.editRedo) > 0 {
 		cur := editSnapshot{
@@ -463,7 +451,16 @@ func (a *AppUI) View(c *myui.Context) {
 	if st.Mode == app.ModeQuickEdit && a.Recipe.SplitCompare && st.CropActive {
 		st.CropActive = false
 	}
-	a.CompareHoldActive = st.Mode == app.ModeQuickEdit && (c.KeyDown(myui.KeyBackslash) || a.origPillPressed)
+	if st.Mode == app.ModeAnnotate {
+		st.EditTab = app.EditTabAnnotate
+	} else if st.Mode == app.ModeQuickEdit {
+		if st.CropActive {
+			st.EditTab = app.EditTabCrop
+		} else {
+			st.EditTab = app.EditTabAdjust
+		}
+	}
+	a.CompareHoldActive = a.isEditingMode() && (c.KeyDown(myui.KeyBackslash) || a.origPillPressed)
 
 	a.toastMu.Lock()
 	queuedToasts := a.pendingToasts
@@ -777,6 +774,8 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		case st.Mode == app.ModeAnnotate:
 			a.commitPendingText()
 			st.ExitAnnotate()
+		case st.Mode == app.ModeQuickEdit && st.CropActive:
+			st.SetEditTab(app.EditTabAdjust)
 		case st.Mode == app.ModeQuickEdit:
 			a.requestFinishEditing()
 		}
@@ -785,6 +784,12 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 
 	// Never hijack single-key shortcuts while typing inside a text field or browsing modal screens
 	if c.FocusTakesText() || a.annotateUI.EditingText || st.PaletteOpen || st.SettingsOpen || a.ctxMenuOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 {
+		return
+	}
+
+	// Enter inside Crop tab confirms/applies crop framing and previews clean composition in Adjust tab
+	if c.Shortcut(0, myui.KeyEnter) && !c.ShortcutRepeated() && st.Mode == app.ModeQuickEdit && st.CropActive {
+		st.SetEditTab(app.EditTabAdjust)
 		return
 	}
 
@@ -847,12 +852,32 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 
 	// E: toggle Quick Edit mode (prompt to save when finishing with unsaved edits)
 	if c.Shortcut(0, myui.KeyE) && !c.ShortcutRepeated() {
-		if st.Mode == app.ModeQuickEdit {
+		if a.isEditingMode() {
 			a.requestFinishEditing()
 		} else {
 			st.ToggleQuickEdit()
 		}
 		return
+	}
+
+	// C / A inside Editing workspace: quick-switch to Crop (C) or Annotate (A)
+	if a.isEditingMode() {
+		if c.Shortcut(0, myui.KeyC) && !c.ShortcutRepeated() {
+			a.commitPendingText()
+			if st.Mode == app.ModeQuickEdit && st.CropActive {
+				st.SetEditTab(app.EditTabAdjust)
+			} else {
+				a.Recipe.SplitCompare = false
+				st.SetEditTab(app.EditTabCrop)
+			}
+			return
+		}
+		if c.Shortcut(0, myui.KeyA) && !c.ShortcutRepeated() && st.Mode != app.ModeAnnotate {
+			a.commitPendingText()
+			a.Recipe.SplitCompare = false
+			st.SetEditTab(app.EditTabAnnotate)
+			return
+		}
 	}
 
 	// Z: toggle crisp Pixelated scaling

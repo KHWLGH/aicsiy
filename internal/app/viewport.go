@@ -203,15 +203,23 @@ func (v *Viewport) ZoomAt(cursorX, cursorY, stageW, stageH, imgW, imgH, factor f
 		return
 	}
 
+	oldRect := v.DisplayRect(stageW, stageH, imgW, imgH, insets)
+	anchorX := cursorX
+	anchorY := cursorY
+	if oldRect.W > 0 && oldRect.H > 0 {
+		anchorX = clamp32(cursorX, oldRect.X, oldRect.X+oldRect.W)
+		anchorY = clamp32(cursorY, oldRect.Y, oldRect.Y+oldRect.H)
+	}
+
 	cx, cy := v.AnchorCenter(stageW, stageH, imgW, imgH, insets)
 	// Current image center in stage coords is (cx + OffsetX, cy + OffsetY).
-	// Keep (cursor - imgCenter) scaled by newScale/oldScale.
+	// Keep (anchor - imgCenter) scaled by newScale/oldScale so the exact pixel under the pointer never drifts.
 	ratio := newScale / oldScale
 	imgCenterX := cx + v.OffsetX
 	imgCenterY := cy + v.OffsetY
 
-	newCenterX := cursorX - (cursorX-imgCenterX)*ratio
-	newCenterY := cursorY - (cursorY-imgCenterY)*ratio
+	newCenterX := anchorX - (anchorX-imgCenterX)*ratio
+	newCenterY := anchorY - (anchorY-imgCenterY)*ratio
 
 	v.FitMode = false
 	v.Scale = newScale
@@ -256,11 +264,18 @@ func (v *Viewport) SetScaleContinuous(cursorX, cursorY, stageW, stageH, imgW, im
 		}
 	}
 
+	oldRect := v.DisplayRect(stageW, stageH, imgW, imgH, insets)
+	anchorX, anchorY := cursorX, cursorY
+	if oldRect.W > 0 && oldRect.H > 0 {
+		anchorX = clamp32(cursorX, oldRect.X, oldRect.X+oldRect.W)
+		anchorY = clamp32(cursorY, oldRect.Y, oldRect.Y+oldRect.H)
+	}
+
 	ratio := newScale / oldScale
 	imgCenterX := cx + v.OffsetX
 	imgCenterY := cy + v.OffsetY
-	newCenterX := cursorX - (cursorX-imgCenterX)*ratio
-	newCenterY := cursorY - (cursorY-imgCenterY)*ratio
+	newCenterX := anchorX - (anchorX-imgCenterX)*ratio
+	newCenterY := anchorY - (anchorY-imgCenterY)*ratio
 
 	v.FitMode = false
 	v.Scale = newScale
@@ -326,8 +341,8 @@ func (v *Viewport) Pan(dx, dy, stageW, stageH, imgW, imgH float32, insets SafeIn
 	v.ClampPan(stageW, stageH, imgW, imgH, insets)
 }
 
-// ClampPan ensures the image can never be dragged completely out of view, and
-// gently centers axes where the image is smaller than the viewport.
+// ClampPan ensures the image can never be dragged out of view while preserving C⁰ continuity
+// across Fit <-> Roaming and 0.00px cursor-anchor lock at every zoom level and aspect ratio.
 func (v *Viewport) ClampPan(stageW, stageH, imgW, imgH float32, insets SafeInsets) {
 	if v.FitMode {
 		v.OffsetX = 0
@@ -338,38 +353,21 @@ func (v *Viewport) ClampPan(stageW, stageH, imgW, imgH float32, insets SafeInset
 	if ew <= 0 || eh <= 0 {
 		return
 	}
+	if !v.IsRoaming(stageW, stageH, imgW, imgH, insets) {
+		v.OffsetX = 0
+		v.OffsetY = 0
+		return
+	}
+
 	scale := v.EffectiveScale(stageW, stageH, imgW, imgH, insets)
 	dispW, dispH := ew*scale, eh*scale
+	fitScale := v.FitScale(stageW, stageH, imgW, imgH, insets)
+	fitW, fitH := ew*fitScale, eh*fitScale
 
-	// In roaming mode (Decision 1A), allow panning across the entire stage centered at (stageW/2, stageH/2).
-	// When not roaming (<= FitScale), anchor strictly at SafeRect center (target offset = 0, 0) so the image
-	// never drifts downward into the bottom dock or separates from the crop frame!
-	roaming := v.IsRoaming(stageW, stageH, imgW, imgH, insets)
-	var boundW, boundH, targetOffX, targetOffY float32
-	cx, cy := v.AnchorCenter(stageW, stageH, imgW, imgH, insets)
-	if roaming {
-		boundW, boundH = stageW, stageH
-		targetOffX = stageW/2 - cx
-		targetOffY = stageH/2 - cy
-	} else {
-		safe := SafeRect(stageW, stageH, insets)
-		boundW, boundH = safe.W, safe.H
-		targetOffX = 0
-		targetOffY = 0
-	}
-
-	if dispW <= boundW {
-		v.OffsetX = targetOffX
-	} else {
-		halfOver := (dispW - boundW) / 2
-		v.OffsetX = clamp32(v.OffsetX, targetOffX-halfOver, targetOffX+halfOver)
-	}
-	if dispH <= boundH {
-		v.OffsetY = targetOffY
-	} else {
-		halfOver := (dispH - boundH) / 2
-		v.OffsetY = clamp32(v.OffsetY, targetOffY-halfOver, targetOffY+halfOver)
-	}
+	halfOverX := max((dispW-fitW)*0.5, 0)
+	halfOverY := max((dispH-fitH)*0.5, 0)
+	v.OffsetX = clamp32(v.OffsetX, -halfOverX, halfOverX)
+	v.OffsetY = clamp32(v.OffsetY, -halfOverY, halfOverY)
 }
 
 // Percent returns the zoom percentage rounded to nearest integer (e.g., 100 for 1:1).

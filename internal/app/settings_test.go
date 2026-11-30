@@ -145,3 +145,21 @@ func TestAppleLiquidGlassSettingsPersistenceAndMigration(t *testing.T) {
 		t.Fatalf("expected GlassTint clamped to 0, got %d", lo.GlassTint)
 	}
 }
+
+func TestCustomColorsSanitizeAndPersist(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "custom_colors.json")
+	cfg := DefaultSettings()
+	cfg.CustomColors = []string{"#f59", "badhex", "#FF5599", "00aabb", "#112233", "#445566", "#778899", "#AABBCC", "#DDEEFF"}
+	cfg.Sanitize()
+	want := []string{"#FF5599", "#00AABB", "#112233", "#445566", "#778899", "#AABBCC"}
+	if !reflect.DeepEqual(cfg.CustomColors, want) {
+		t.Fatalf("CustomColors Sanitize mismatch: got %v, want %v", cfg.CustomColors, want)
+	}
+	if err := SaveSettings(p, cfg); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := LoadSettings(p)
+	if !reflect.DeepEqual(reloaded.CustomColors, want) {
+		t.Fatalf("CustomColors persistence mismatch: got %v, want %v", reloaded.CustomColors, want)
+	}
+}

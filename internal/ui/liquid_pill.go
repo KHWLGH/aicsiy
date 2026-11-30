@@ -114,12 +114,26 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 		glassRGB = mix(overAcrRGB, overPhotoRGB, photoCov)
 		alpha = mix(overAcrA, overPhotoA, photoCov)
-	} else {
+	} else if Mode < 4.5 {
 		luma := dot(photoRGB, vec3(0.2126, 0.7152, 0.0722))
 		vib := mix(vec3(luma), photoRGB, 1.15)
 		smoked := mix(vec3(0.105, 0.118, 0.152), clamp(vib*0.50+vec3(0.060, 0.068, 0.092), vec3(0.0), vec3(1.0)), mix(0.38, 0.56, Clarity))
 		glassRGB = smoked + vec3(0.92, 0.96, 1.0)*(domeSheen*0.68+meniscus*0.50)
 		alpha = clamp(mix(0.92, 0.84, Clarity)+rim*0.16, 0.0, 0.98)
+	} else {
+		// Translucent modal Liquid Glass sheet rendered over an already-dimmed window scrim:
+		// keeps blurred image/desktop Acrylic gently visible behind crisp controls without heavy opacity.
+		luma := dot(photoRGB, vec3(0.2126, 0.7152, 0.0722))
+		vib := mix(vec3(luma), photoRGB, 1.12)
+		smoked := mix(vec3(0.085, 0.098, 0.128), clamp(vib*0.54+vec3(0.050, 0.058, 0.080), vec3(0.0), vec3(1.0)), mix(0.42, 0.65, Clarity))
+		overPhotoRGB := smoked + vec3(0.92, 0.96, 1.0)*(domeSheen*0.62+meniscus*0.48)
+		overPhotoA := clamp(mix(0.68, 0.42, Clarity)+rim*0.16, 0.0, 0.84)
+
+		overAcrRGB := vec3(0.115, 0.132, 0.172) + vec3(0.90, 0.95, 1.0)*(domeSheen*0.70+meniscus*0.56)
+		overAcrA := clamp(mix(0.54, 0.28, Clarity)+meniscus*0.18+rim*0.28, 0.0, 0.78)
+
+		glassRGB = mix(overAcrRGB, overPhotoRGB, photoCov)
+		alpha = mix(overAcrA, overPhotoA, photoCov)
 	}
 
 	rimCol := mix(vec3(0.92, 0.96, 1.0), vec3(0.32, 0.78, 0.99), Accent)
@@ -325,4 +339,60 @@ func (a *AppUI) styleFloatingMenuPanel(elem myui.Element, radius float32) myui.E
 		a.drawFloatingGlassPanel(p, r, radius)
 	})
 	return elem
+}
+
+// drawSettingsGlassPanel renders the translucent Liquid Glass surface for the Settings sheet
+// over an already-dimmed modal scrim, letting blurred imagery / OS Dark Acrylic breathe through
+// cleanly while preserving high legibility for controls (and solid fallback on ReduceTransparency).
+func (a *AppUI) drawSettingsGlassPanel(p *myui.Painter, r myui.Rect, radius float32) {
+	st := a.State
+	if st.Settings.ReduceTransparency {
+		p.Fill(r, myui.RGBA(24, 27, 35, 0.99), radius)
+		rim := myui.RGBA(255, 255, 255, 0.18)
+		if st.Settings.IncreaseContrast {
+			rim = myui.RGBA(255, 255, 255, 0.40)
+		}
+		p.Stroke(r, rim, radius, 1)
+		return
+	}
+
+	clarity := a.glassClarityFactor()
+	var winActF, contrastF float32
+	if a.winActive {
+		winActF = 1.0
+	}
+	if st.Settings.IncreaseContrast {
+		contrastF = 1.0
+	}
+	if p.Accelerated() {
+		vals := a.nextPillValues()
+		vals.
+			Float(uPillRadius, radius).
+			Float(uPillMode, 5.0).
+			Float(uPillClarity, clarity).
+			Float(uPillHover, 0).
+			Float(uPillWinActive, winActF).
+			Float(uPillAccent, 0).
+			Float(uPillContrast, contrastF)
+		stagePillGlassShader.Draw(p, r, shader.Options{
+			BackdropBlur: 26,
+			Values:       vals,
+		})
+		return
+	}
+
+	aTop := clamp32F(0.64-clarity*0.24, 0.36, 0.70)
+	aBot := clamp32F(0.68-clarity*0.24, 0.40, 0.74)
+	if a.hasOSAcrylic {
+		aTop -= 0.08
+		aBot -= 0.08
+	}
+	topCol := myui.RGBA(28, 32, 42, aTop)
+	botCol := myui.RGBA(18, 21, 30, aBot)
+	p.FillGradient(r, myui.LinearGradient{Angle: 180, From: topCol, To: botCol}, radius)
+	rim := myui.RGBA(255, 255, 255, 0.16)
+	if st.Settings.IncreaseContrast {
+		rim = myui.RGBA(255, 255, 255, 0.36)
+	}
+	p.Stroke(r, rim, radius, 1)
 }

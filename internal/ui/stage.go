@@ -14,7 +14,7 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-var brandIconBitmap, _ = myui.DecodeBitmapScaled(resources.IconPNG, 160)
+var brandIconBitmap, _ = myui.DecodeBitmapScaled(resources.IconPNG, 256)
 
 // StageState stores ephemeral pointer gesture state for panning & post-upload pixel release.
 type StageState struct {
@@ -361,16 +361,27 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 			})
 
 		col.Children(func() {
-			// 1. Clean Editorial Brand Header (echoing VS Code's open title + subtitle rhythm)
-			myui.Column(c.Key("welcome-header")).AlignItems(myui.Start).Gap(5).Children(func() {
-				myui.Text(c, "aicsiy").
-					FontSize(30).FontWeight(500).TextColor(ColorTextPrimary).
-					TextShadow(0, 1, 8, myui.RGBA(0, 0, 0, 0.45)).
-					NoWrap().Shrink(0)
-				myui.Text(c, tr.WelcomeHeroSub).
-					FontSize(16.5).FontWeight(400).TextColor(myui.Hex("#94A3B8")).
-					TextShadow(0, 1, 6, myui.RGBA(0, 0, 0, 0.38)).
-					NoWrap().Shrink(0)
+			// 1. Clean Editorial Brand Header: App Icon on the left + "aicsiy" & "All I Can See Is You" on the right
+			myui.Row(c.Key("welcome-header")).AlignItems(myui.Center).Gap(16).Children(func() {
+				if brandIconBitmap != nil {
+					myui.Box(c.Key("welcome-brand-icon")).
+						Size(56, 56).Radius(13).Shrink(0).
+						Border(1, myui.RGBA(255, 255, 255, 0.14)).
+						Shadow(0, 8, 22, 0, myui.RGBA(0, 0, 0, 0.36)).
+						Children(func() {
+							myui.Image(c, brandIconBitmap).Size(56, 56).Radius(13)
+						})
+				}
+				myui.Column(c.Key("welcome-brand-titles")).AlignItems(myui.Start).Gap(4).Children(func() {
+					myui.Text(c, "aicsiy").
+						FontSize(30).FontWeight(600).TextColor(ColorTextPrimary).
+						TextShadow(0, 1, 8, myui.RGBA(0, 0, 0, 0.45)).
+						NoWrap().Shrink(0)
+					myui.Text(c, tr.WelcomeHeroSub).
+						FontSize(15.5).FontWeight(400).TextColor(myui.Hex("#94A3B8")).
+						TextShadow(0, 1, 6, myui.RGBA(0, 0, 0, 0.38)).
+						NoWrap().Shrink(0)
+				})
 			})
 
 			// 2. "启动 / Start" Section: Viewer-native actions with aicsiy ice-cyan Liquid Glass hover pills

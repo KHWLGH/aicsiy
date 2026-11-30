@@ -169,3 +169,47 @@ func TestContinuousZoomAndOnePercentStepping(t *testing.T) {
 		t.Fatalf("expected StepPercent(-1) -> %d%%, got %d%%", fitPct+1, got)
 	}
 }
+
+func TestZeroDriftCursorZoomAcrossPortraitLandscapeAndEdges(t *testing.T) {
+	insetsList := []SafeInsets{
+		DefaultInspectInsets(),
+		QuickEditInsets(),
+		{Top: 64, Bottom: 132, Left: 28, Right: 28}, // Filmstrip asymmetric insets
+	}
+	sizes := [][2]float32{
+		{600, 1200},  // Portrait (dispW < stageW on early zoom steps!)
+		{2400, 1000}, // Wide landscape (dispH < stageH on early zoom steps!)
+		{1000, 1000}, // Square
+	}
+	pivots := [][2]float32{
+		{0.05, 0.05},
+		{0.95, 0.05},
+		{0.05, 0.95},
+		{0.95, 0.95},
+		{0.25, 0.80},
+	}
+
+	stageW, stageH := float32(1280), float32(820)
+	for _, ins := range insetsList {
+		for _, sz := range sizes {
+			for _, pv := range pivots {
+				vp := NewViewport()
+				before := vp.DisplayRect(stageW, stageH, sz[0], sz[1], ins)
+				cursorX := before.X + before.W*pv[0]
+				cursorY := before.Y + before.H*pv[1]
+
+				// Step through 4 consecutive 1.14x wheel notches (including the very first notch past Fit!)
+				for step := 0; step < 4; step++ {
+					vp.ZoomAt(cursorX, cursorY, stageW, stageH, sz[0], sz[1], 1.14, ins)
+					after := vp.DisplayRect(stageW, stageH, sz[0], sz[1], ins)
+					uAfter := (cursorX - after.X) / after.W
+					vAfter := (cursorY - after.Y) / after.H
+					if math.Abs(float64(uAfter-pv[0])) > 0.0005 || math.Abs(float64(vAfter-pv[1])) > 0.0005 {
+						t.Fatalf("cursor pivot drifted on img=%vx%v pivot=%v step=%d: want=(%.4f,%.4f) got=(%.4f,%.4f)",
+							sz[0], sz[1], pv, step+1, pv[0], pv[1], uAfter, vAfter)
+					}
+				}
+			}
+		}
+	}
+}

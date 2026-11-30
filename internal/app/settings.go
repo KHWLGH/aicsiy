@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -64,7 +65,25 @@ type Settings struct {
 	ShowMinimap       bool          `json:"show_minimap"`       // Show corner navigator minimap when zoomed > Fit
 	ExportFormat        string         `json:"export_format"`         // "auto", ".png", ".jpg", ".avif", ".jxl"
 	JPEGQuality         int            `json:"jpeg_quality"`          // 60..100 (default 92)
+	CustomColors        []string       `json:"custom_colors,omitempty"`
 	RecentFiles         []string       `json:"recent_files,omitempty"`
+}
+
+// NormalizeHexColor parses a #RGB / #RRGGBB hex string and returns uppercase #RRGGBB + RGB channels.
+func NormalizeHexColor(raw string) (r, g, b uint8, norm string, ok bool) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "#")
+	if len(s) == 3 {
+		s = string([]byte{s[0], s[0], s[1], s[1], s[2], s[2]})
+	}
+	if len(s) != 6 {
+		return 0, 0, 0, "", false
+	}
+	n, err := fmt.Sscanf(strings.ToUpper(s), "%02X%02X%02X", &r, &g, &b)
+	if err != nil || n != 3 {
+		return 0, 0, 0, "", false
+	}
+	return r, g, b, fmt.Sprintf("#%02X%02X%02X", r, g, b), true
 }
 
 // DefaultSettings returns factory default settings tuned for native Dark Acrylic & Apple HIG Liquid Glass.
@@ -162,6 +181,25 @@ func (s *Settings) Sanitize() {
 			}
 		}
 		s.RecentFiles = clean
+	}
+	if len(s.CustomColors) > 0 {
+		seenCol := make(map[string]struct{}, len(s.CustomColors))
+		cleanCol := make([]string, 0, min(len(s.CustomColors), 6))
+		for _, c := range s.CustomColors {
+			_, _, _, norm, ok := NormalizeHexColor(c)
+			if !ok {
+				continue
+			}
+			if _, exists := seenCol[norm]; exists {
+				continue
+			}
+			seenCol[norm] = struct{}{}
+			cleanCol = append(cleanCol, norm)
+			if len(cleanCol) >= 6 {
+				break
+			}
+		}
+		s.CustomColors = cleanCol
 	}
 }
 

@@ -227,26 +227,35 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 	waitReady(t, st)
 	tt.Frame()
 
-	// 5. Press E -> morphs in place into Quick Edit:
-	//    Verify icon-only dock buttons (Crop, [Rotate CCW | Rotate CW] capsule, Annotate, Compare) + rounder circular Straighten Dial!
+	// 5. Press E -> morphs in place into Quick Edit (EditTabAdjust by default — does NOT auto-trigger Crop!):
 	tt.Key(0, myui.KeyE)
 	tt.Frame()
 	tt.Advance(350 * time.Millisecond)
 	tt.Frame()
-	if st.Mode != app.ModeQuickEdit || !st.CropActive {
-		t.Fatalf("expected ModeQuickEdit with CropActive=true")
+	if st.Mode != app.ModeQuickEdit || st.CropActive || st.EditTab != app.EditTabAdjust {
+		t.Fatalf("expected ModeQuickEdit in EditTabAdjust (CropActive=false), got mode=%v crop=%v tab=%v", st.Mode, st.CropActive, st.EditTab)
 	}
-	if tt.HasText("Rotate 90°") {
-		t.Fatalf("Quick Edit dock should use two separate icon-only rotate buttons, not 'Rotate 90°'")
+	if _, dialOnAdjust := tt.Find("Straighten Dial"); dialOnAdjust {
+		t.Fatalf("Straighten Dial must NOT clutter the stage before entering Crop tab")
 	}
-	for _, want := range []string{"Crop", "Rotate CCW", "Rotate CW", "Annotate", "Compare", "Aspect", "Adjustments", "Exposure", "Tint", "Vibrance", "Vignette", "Save"} {
+	for _, want := range []string{"Adjust", "Crop", "Annotate", "Rotate CCW", "Rotate CW", "Compare", "Adjustments", "Exposure", "Tint", "Vibrance", "Vignette", "Save"} {
 		if !tt.HasText(want) {
-			t.Fatalf("Quick Edit missing %q; got: %v", want, tt.Texts())
+			t.Fatalf("Quick Edit Adjust tab missing %q; got: %v", want, tt.Texts())
 		}
+	}
+
+	// Switch to Crop tab via fixed sidebar switcher -> Straighten Dial + Aspect + Rotate/Flip appear!
+	if err := tt.Click("Crop"); err != nil {
+		t.Fatalf("Click Crop tab failed: %v", err)
+	}
+	tt.Advance(220 * time.Millisecond)
+	tt.Frame()
+	if !st.CropActive || st.EditTab != app.EditTabCrop {
+		t.Fatalf("expected CropActive=true in EditTabCrop")
 	}
 	dialRect, ok := tt.Find("Straighten Dial")
 	if !ok {
-		t.Fatalf("Straighten Dial not found")
+		t.Fatalf("Straighten Dial not found in Crop tab")
 	}
 	if math.Abs(float64((dialRect.Y+dialRect.H)-800)) > 1.0 {
 		t.Fatalf("Liquid Glass Straighten Dial must be hard-mounted flush at Bottom(0) (y+h=800), got %.1f", dialRect.Y+dialRect.H)
@@ -279,59 +288,59 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 		t.Fatalf("expected double-clicking mechanical wheel to reset StraightenDeg=0, got %.2f", uiApp.Recipe.StraightenDeg)
 	}
 
-	// 6. Click icon-only [Rotate CW] & [Rotate CCW] buttons inside the unified rotate box!
+	// 6. Click [Rotate CW] & [Rotate CCW] buttons!
 	if err := tt.Click("Rotate CW"); err != nil {
-		t.Fatalf("Click Quick Edit Rotate CW icon button failed: %v", err)
+		t.Fatalf("Click Quick Edit Rotate CW button failed: %v", err)
 	}
 	tt.Frame()
 	if st.Viewport.Rotation90 != 90 {
 		t.Fatalf("expected Rotation90=90 after Quick Edit Rotate CW, got %d", st.Viewport.Rotation90)
 	}
 	if err := tt.Click("Rotate CCW"); err != nil {
-		t.Fatalf("Click Quick Edit Rotate CCW icon button failed: %v", err)
+		t.Fatalf("Click Quick Edit Rotate CCW button failed: %v", err)
 	}
 	tt.Frame()
 	if st.Viewport.Rotation90 != 0 {
 		t.Fatalf("expected Rotation90=0 after Quick Edit Rotate CCW, got %d", st.Viewport.Rotation90)
 	}
 
-	// 7. Select 16:9 Aspect -> click icon-only [Crop] button off -> verifies live GPU cropped stage!
+	// 7. Select 16:9 Aspect -> click [Apply Crop] -> switches back to Adjust tab previewing cropped stage!
 	if err := tt.Click("16:9"); err != nil {
 		t.Fatalf("Click 16:9 failed: %v", err)
 	}
 	if uiApp.Recipe.Crop.IsFull() {
 		t.Fatalf("expected 16:9 crop to reduce 600x600 square")
 	}
-	if err := tt.Click("Crop"); err != nil {
-		t.Fatalf("Click Quick Edit Crop icon button failed: %v", err)
+	if err := tt.Click("Apply Crop"); err != nil {
+		t.Fatalf("Click Apply Crop button failed: %v", err)
 	}
 	tt.Frame()
 	if st.CropActive || !uiApp.isCropAppliedOnStage() {
-		t.Fatalf("clicking Crop icon failed to toggle CropActive off")
+		t.Fatalf("clicking Apply Crop failed to apply crop and exit CropActive")
 	}
 	cw, ch := uiApp.displayedBaseSize(600, 600)
 	if math.Abs(float64(cw/ch)-16.0/9.0) > 0.02 {
 		t.Fatalf("expected live displayed cropped ratio ~16:9, got %.2fx%.2f", cw, ch)
 	}
 
-	// 8. Click icon-only [Annotate] button -> switches into Dedicated Annotation Workspace!
+	// 8. Click [Annotate] tab in sidebar -> switches into Annotation tab with unified Save footer!
 	if err := tt.Click("Annotate"); err != nil {
-		t.Fatalf("Click Quick Edit Annotate icon button failed: %v", err)
+		t.Fatalf("Click Annotate tab failed: %v", err)
 	}
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 	if st.Mode != app.ModeAnnotate || st.CropActive {
-		t.Fatalf("clicking Annotate icon failed to enter ModeAnnotate: Mode=%v CropActive=%v", st.Mode, st.CropActive)
+		t.Fatalf("clicking Annotate tab failed to enter ModeAnnotate: Mode=%v CropActive=%v", st.Mode, st.CropActive)
 	}
 	if _, dialStillVisible := tt.Find("Straighten Dial"); dialStillVisible {
-		t.Fatalf("expected Straighten Dial to be replaced by dedicated Annotation bottom dock in ModeAnnotate")
+		t.Fatalf("expected Straighten Dial to be hidden in ModeAnnotate")
 	}
 	if tt.HasText("Canvas Zoom & Pan") {
 		t.Fatalf("expected duplicate Canvas Zoom & Pan section to be removed from Annotate sidebar")
 	}
-	for _, want := range []string{"Ink Color", "Stroke & Mosaic Size", "Annotations", "Done"} {
+	for _, want := range []string{"Adjust", "Crop", "Annotate", "Ink Color", "Stroke Size", "Annotations", "Save", "Done"} {
 		if !tt.HasText(want) {
-			t.Fatalf("Dedicated Annotation Workspace missing %q; got: %v", want, tt.Texts())
+			t.Fatalf("Unified Annotation tab missing %q; got: %v", want, tt.Texts())
 		}
 	}
 
@@ -433,14 +442,14 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 		t.Fatalf("expected Ctrl+Z to restore Line")
 	}
 
-	// Exit Annotation Workspace via bottom [Done] pill -> returns cleanly to Quick Edit, then click icon-only [Compare]!
-	if err := tt.Click("Done"); err != nil {
-		t.Fatalf("Click Done in Annotation bottom dock failed: %v", err)
+	// Switch directly from Annotate tab to Adjust tab via sidebar [Adjust], then click [Compare]!
+	if err := tt.Click("Adjust"); err != nil {
+		t.Fatalf("Click Adjust tab from Annotate failed: %v", err)
 	}
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
-	if st.Mode != app.ModeQuickEdit {
-		t.Fatalf("expected clicking Done to return to ModeQuickEdit, got %v", st.Mode)
+	if st.Mode != app.ModeQuickEdit || st.CropActive {
+		t.Fatalf("expected clicking Adjust tab to switch to ModeQuickEdit Adjust, got mode=%v crop=%v", st.Mode, st.CropActive)
 	}
 	if err := tt.Click("Compare"); err != nil {
 		t.Fatalf("Click Quick Edit Compare icon button failed: %v", err)
@@ -535,6 +544,14 @@ func TestCrop9ZonePointerDraggingAndDial(t *testing.T) {
 	tt.Frame()
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
+	if st.CropActive {
+		t.Fatalf("entering Quick Edit must NOT auto-trigger CropActive")
+	}
+	if err := tt.Click("裁剪"); err != nil {
+		t.Fatalf("Click 裁剪 tab failed: %v", err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
 
 	// 1. Drag Straighten Dial & double-click reset
 	dialRect, ok := tt.Find("Straighten Dial")
@@ -589,13 +606,20 @@ func TestCrop9ZonePointerDraggingAndDial(t *testing.T) {
 		t.Fatalf("expected interior drag to move crop box, got %+v", uiApp.Recipe.Crop)
 	}
 
-	// 3. Click bottom [对比] button & drag Split Compare curtain
+	// 3. Click [应用裁剪] (or [调色] tab) -> click bottom [对比] button & drag Split Compare curtain
+	if err := tt.Click("应用裁剪"); err != nil {
+		t.Fatalf("Click 应用裁剪 failed: %v", err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
 	if err := tt.Click("对比"); err != nil {
 		t.Fatalf("Click bottom 对比 button failed: %v", err)
 	}
 	tt.Frame()
-	splitX := dst.X + dst.W*0.5
-	splitY := dst.Y + dst.H*0.5
+	cwAdj, chAdj := uiApp.displayedBaseSize(800, 500)
+	adjDst := st.Viewport.DisplayRect(stageW, 800, cwAdj, chAdj, st.ActiveInsets())
+	splitX := adjDst.X + adjDst.W*0.5
+	splitY := adjDst.Y + adjDst.H*0.5
 	tt.Press(splitX, splitY)
 	tt.Move(splitX+120, splitY)
 	tt.Release(splitX+120, splitY)
@@ -745,9 +769,12 @@ func TestInspectorBentoHierarchyConciseSettingsAndZoomedCropAlignment(t *testing
 	st.SettingsOpen = false
 	tt.Frame()
 
-	// 4. Enter Quick Edit, zoom BELOW Fit and ABOVE Fit -> verify crop overlay never overhangs or drifts!
+	// 4. Enter Quick Edit, switch to Crop tab, zoom BELOW Fit and ABOVE Fit -> verify crop overlay never overhangs or drifts!
 	st.EnterQuickEdit(false)
 	tt.Frame()
+	if err := tt.Click("裁剪"); err != nil {
+		t.Fatalf("Click 裁剪 tab failed: %v", err)
+	}
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 
@@ -800,14 +827,22 @@ func TestDialExactImageCenterlineAndSaveConfirmationFlows(t *testing.T) {
 		t.Fatalf("Redesigned Welcome stage must not render legacy multi-box format wall")
 	}
 
-	// 2. Open image & enter Quick Edit -> verify Straighten Dial aligns strictly on the image's horizontal centerline!
+	// 2. Open image & enter Quick Edit -> switch to Crop tab -> verify Straighten Dial aligns strictly on the image's horizontal centerline!
 	if err := st.OpenPath(imgPath); err != nil {
 		t.Fatal(err)
 	}
 	waitReady(t, st)
 	st.EnterQuickEdit(false)
 	tt.Frame()
-	tt.Advance(350 * time.Millisecond)
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if st.CropActive {
+		t.Fatalf("Quick Edit entry must not auto-trigger CropActive")
+	}
+	if err := tt.Click("裁剪"); err != nil {
+		t.Fatalf("Click 裁剪 tab failed: %v", err)
+	}
+	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 
 	stageW := float32(1280) - DrawerExpandedWidth
@@ -1012,10 +1047,15 @@ func TestTenUXEnhancementsSidebarTextColorLayersAndMosaic(t *testing.T) {
 		t.Fatalf("expected ExitQuickEdit to restore SidebarOpen=true when previously open, mode=%v sidebar=%v", st.Mode, st.SidebarOpen)
 	}
 
-	// 2. Enlarged Liquid Glass straighten dial geometry & exact image centerline alignment
+	// 2. Enlarged Liquid Glass straighten dial geometry & exact image centerline alignment (in Crop tab)
 	st.EnterQuickEdit(false)
 	tt.Frame()
-	tt.Advance(350 * time.Millisecond)
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click("裁剪"); err != nil {
+		t.Fatalf("Click 裁剪 tab failed: %v", err)
+	}
+	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 	dialRect, ok := tt.Find("Straighten Dial")
 	if !ok {
@@ -1356,17 +1396,17 @@ func TestEightUXRefinementsAcrylicZoomPopoverUndoAndReopenGuard(t *testing.T) {
 		if got := st.Viewport.Percent(st.StageW, st.StageH, 2000, 1428, st.ActiveInsets()); got != 200 {
 			t.Fatalf("[%s] expected clicking 2× stop to set zoom 200%%, got %d%%", modeLabel, got)
 		}
-		// Drag the etched Zoom Vernier Dial left -> zooms in beyond 200%
+		// Drag the 1:1 Zoom Slider RIGHT -> zooms in beyond 200% with 0px thumb drift
 		dialRect, ok := tt.Find("Zoom Vernier Dial")
 		if !ok {
 			t.Fatalf("[%s] could not locate Zoom Vernier Dial", modeLabel)
 		}
-		tt.Press(dialRect.X+dialRect.W*0.65, dialRect.Y+dialRect.H*0.5)
-		tt.Move(dialRect.X+dialRect.W*0.30, dialRect.Y+dialRect.H*0.5)
-		tt.Release(dialRect.X+dialRect.W*0.30, dialRect.Y+dialRect.H*0.5)
+		tt.Press(dialRect.X+dialRect.W*0.55, dialRect.Y+dialRect.H*0.5)
+		tt.Move(dialRect.X+dialRect.W*0.82, dialRect.Y+dialRect.H*0.5)
+		tt.Release(dialRect.X+dialRect.W*0.82, dialRect.Y+dialRect.H*0.5)
 		tt.Frame()
 		if got := st.Viewport.Percent(st.StageW, st.StageH, 2000, 1428, st.ActiveInsets()); got <= 200 {
-			t.Fatalf("[%s] expected dragging Zoom Vernier Dial left to zoom in >200%%, got %d%%", modeLabel, got)
+			t.Fatalf("[%s] expected dragging Zoom Vernier Dial right to zoom in >200%%, got %d%%", modeLabel, got)
 		}
 		// Escape closes Zoom Scrubber cleanly without leaving editing mode
 		tt.Key(0, myui.KeyEscape)
@@ -1535,38 +1575,42 @@ func TestQuickEditOverlayExclusivityInteractiveToastAndRichInspector(t *testing.
 	tt := myui.NewTester(uiApp.View, 1280, 820)
 	tt.Frame()
 
-	// 1. Quick Edit CropActive vs SplitCompare strict mutual exclusion (re-enter + Undo)
+	// 1. Quick Edit defaults to Adjust (CropActive=false) and enforces CropActive vs SplitCompare mutual exclusion
 	st.EnterQuickEdit(false)
 	tt.Frame()
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
-	if !st.CropActive || uiApp.Recipe.SplitCompare {
-		t.Fatalf("initial Quick Edit must have CropActive=true, SplitCompare=false; got crop=%v split=%v", st.CropActive, uiApp.Recipe.SplitCompare)
+	if st.CropActive || uiApp.Recipe.SplitCompare {
+		t.Fatalf("initial Quick Edit must NOT auto-trigger Crop (CropActive=false, SplitCompare=false); got crop=%v split=%v", st.CropActive, uiApp.Recipe.SplitCompare)
 	}
 
-	// Enable Split Compare -> Crop must automatically deactivate
+	// Enable Split Compare in Adjust tab
 	if err := tt.Click("对比"); err != nil {
 		t.Fatalf("Click 对比 failed: %v", err)
 	}
 	tt.Frame()
 	if !uiApp.Recipe.SplitCompare || st.CropActive {
-		t.Fatalf("enabling SplitCompare must deactivate CropActive; got crop=%v split=%v", st.CropActive, uiApp.Recipe.SplitCompare)
+		t.Fatalf("enabling SplitCompare must keep CropActive=false; got crop=%v split=%v", st.CropActive, uiApp.Recipe.SplitCompare)
 	}
 
-	// Unmodified exit & re-enter Quick Edit -> SplitCompare must reset cleanly so both are NEVER active together!
+	// Unmodified exit & re-enter Quick Edit -> SplitCompare must reset cleanly!
 	if err := tt.Click("完成"); err != nil {
 		t.Fatalf("Click 完成 failed: %v", err)
 	}
 	tt.Frame()
 	st.EnterQuickEdit(false)
 	tt.Frame()
-	if !st.CropActive || uiApp.Recipe.SplitCompare {
-		t.Fatalf("re-entering Quick Edit must not leave both Crop & Split active; got crop=%v split=%v", st.CropActive, uiApp.Recipe.SplitCompare)
+	if st.CropActive || uiApp.Recipe.SplitCompare {
+		t.Fatalf("re-entering Quick Edit must start cleanly in Adjust tab; got crop=%v split=%v", st.CropActive, uiApp.Recipe.SplitCompare)
 	}
 
-	// Enable SplitCompare, then click 16:9 aspect (activates Crop), then click Undo -> must NEVER leave both active!
+	// Enable SplitCompare, then switch to 裁剪 tab and click 16:9 aspect (activates Crop & disables SplitCompare), then Undo -> never both active!
 	if err := tt.Click("对比"); err != nil {
 		t.Fatalf("Click 对比 (2nd) failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("裁剪"); err != nil {
+		t.Fatalf("Click 裁剪 tab failed: %v", err)
 	}
 	tt.Frame()
 	if err := tt.Click("16:9"); err != nil {
@@ -1574,7 +1618,7 @@ func TestQuickEditOverlayExclusivityInteractiveToastAndRichInspector(t *testing.
 	}
 	tt.Frame()
 	if !st.CropActive || uiApp.Recipe.SplitCompare {
-		t.Fatalf("clicking 16:9 must activate Crop and disable SplitCompare; got crop=%v split=%v", st.CropActive, uiApp.Recipe.SplitCompare)
+		t.Fatalf("clicking 16:9 in Crop tab must activate Crop and disable SplitCompare; got crop=%v split=%v", st.CropActive, uiApp.Recipe.SplitCompare)
 	}
 	if err := tt.Click("撤销"); err != nil {
 		t.Fatalf("Click 撤销 failed: %v", err)
@@ -2199,5 +2243,216 @@ func TestVSCodeWelcomeIOSZoomFastEraserCustomSizeAndFontSearch(t *testing.T) {
 	}
 	if uiApp.annotateUI.FontPickerOpen {
 		t.Fatalf("expected selecting font to close FontPickerOpen")
+	}
+}
+
+func TestWelcomeIconSettingsAlignmentZeroOffsetZoomAndStreamlinedEditTabs(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "sample.png")
+	writeTestPNG(t, imgPath, 1200, 800, color.RGBA{R: 60, G: 120, B: 190, A: 255})
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangZH
+	st.SettingsPath = filepath.Join(dir, "settings.json")
+	uiApp := NewAppUI(st)
+
+	tt := myui.NewTester(uiApp.View, 1280, 820)
+	tt.Frame()
+
+	// 1. Welcome page: subtitle is "All I Can See Is You" (even in Chinese) and icon sits on the left of title stack
+	if !tt.HasText("All I Can See Is You") || tt.HasText("暗房看图 · 轻量快编") {
+		t.Fatalf("expected Welcome subtitle 'All I Can See Is You'; texts=%v", tt.Texts())
+	}
+	titleRect, okTitle := tt.Find("All I Can See Is You")
+	if !okTitle {
+		t.Fatalf("could not locate 'All I Can See Is You' on Welcome screen")
+	}
+	// Because the 56x56 brand icon + 16px gap sits on the left inside welcome-header,
+	// titleRect.X must be indented ~72px to the right of the Start section heading ("启动")!
+	startRect, okStart := tt.Find("启动")
+	if !okStart || titleRect.X < startRect.X+60 {
+		t.Fatalf("expected Welcome brand icon on the left indenting title stack by ~72px; startX=%.1f titleX=%.1f", startRect.X, titleRect.X)
+	}
+
+	// 2. Settings layout & alignment: all Appearance sections & reset button fit cleanly inside dialog without clipping
+	st.SettingsOpen = true
+	tt.Frame()
+	dlgRect, okDlg := tt.Find("设置")
+	if !okDlg {
+		t.Fatalf("could not locate Settings dialog")
+	}
+	for _, sec := range []string{"常规", "液态玻璃", "材质风格", "画布背景", "亚克力浓淡", "恢复默认设置"} {
+		secRect, okSec := tt.Find(sec)
+		if !okSec {
+			t.Fatalf("Settings Appearance missing %q", sec)
+		}
+		if secRect.Y < dlgRect.Y || secRect.Y+secRect.H > dlgRect.Y+dlgRect.H {
+			t.Fatalf("Settings element %q (%+v) overflowed or clipped outside dialog (%+v)", sec, secRect, dlgRect)
+		}
+	}
+	st.SettingsOpen = false
+	tt.Frame()
+
+	// 3. 1:1 Direct-Manipulation Zoom Slider thumb alignment
+	if err := st.OpenPath(imgPath); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+	tt.Frame()
+
+	pctNow := st.Viewport.Percent(st.StageW, st.StageH, 1200, 800, st.ActiveInsets())
+	if err := tt.Click(fmt.Sprintf("%d%%", pctNow)); err != nil {
+		t.Fatalf("Click zoom pill failed: %v", err)
+	}
+	tt.Frame()
+	dialRect, ok := tt.Find("Zoom Vernier Dial")
+	if !ok {
+		t.Fatalf("Zoom Vernier Dial not found")
+	}
+	// Click at 75% of the inner zoom track -> resulting scaleToLogSlider(EffectiveScale) must equal 0.75 (0px thumb offset)!
+	tw := dialRect.W - 2*zoomTrackPad
+	wantT := 0.75
+	clickX := dialRect.X + zoomTrackPad + float32(wantT)*tw
+	tt.ClickAt(clickX, dialRect.Y+dialRect.H*0.5)
+	tt.Frame()
+	gotT := scaleToLogSlider(st.Viewport.EffectiveScale(st.StageW, st.StageH, 1200, 800, st.ActiveInsets()))
+	if math.Abs(gotT-wantT) > 0.01 {
+		t.Fatalf("zoom thumb dot misaligned with click position: want logT=%.3f, got %.3f", wantT, gotT)
+	}
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+
+	// 4. Streamlined Quick Edit tabs (E -> Adjust default, C -> Crop, Enter -> Apply Crop, A -> Annotate + 4-corner resize)
+	tt.Key(0, myui.KeyE)
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if st.CropActive || st.EditTab != app.EditTabAdjust {
+		t.Fatalf("entering Quick Edit must NOT auto-trigger Crop; crop=%v tab=%v", st.CropActive, st.EditTab)
+	}
+
+	// Press C -> enters Crop tab; select 4:3; press Enter -> applies crop and returns to Adjust!
+	tt.Key(0, myui.KeyC)
+	tt.Frame()
+	if !st.CropActive || st.EditTab != app.EditTabCrop {
+		t.Fatalf("expected C key to enter EditTabCrop")
+	}
+	if err := tt.Click("4:3"); err != nil {
+		t.Fatalf("Click 4:3 failed: %v", err)
+	}
+	tt.Key(0, myui.KeyEnter)
+	tt.Frame()
+	if st.CropActive || st.EditTab != app.EditTabAdjust || uiApp.Recipe.Crop.IsFull() {
+		t.Fatalf("expected Enter in Crop tab to apply 4:3 crop and return to Adjust")
+	}
+
+	// Press A -> enters Annotate tab; draw Rectangle and resize via TR corner dot!
+	tt.Key(0, myui.KeyA)
+	tt.Advance(220 * time.Millisecond)
+	tt.Frame()
+	if st.Mode != app.ModeAnnotate || st.EditTab != app.EditTabAnnotate {
+		t.Fatalf("expected A key to enter EditTabAnnotate")
+	}
+	cw, ch := uiApp.displayedBaseSize(1200, 800)
+	dst := st.Viewport.DisplayRect(st.StageW, st.StageH, cw, ch, st.ActiveInsets())
+	uiApp.Annotations.Push(editor.Annotation{
+		Kind:  editor.AnnotateRect,
+		X0:    0.30, Y0: 0.30, X1: 0.60, Y1: 0.60,
+		Width: 0.008,
+		Color: color.NRGBA{R: 56, G: 189, B: 248, A: 255},
+	})
+	uiApp.annotateUI.SelectedIdx = 0
+	tt.Frame()
+
+	// Drag Top-Right (tr) corner handle dot right on the exact corner of the shape!
+	vis := uiApp.Recipe.Crop
+	trX := dst.X + float32((0.60-vis.Left)/vis.Width())*dst.W
+	trY := dst.Y + float32((0.30-vis.Top)/vis.Height())*dst.H
+	tt.Press(trX, trY)
+	tt.Move(trX+60, trY-40)
+	tt.Release(trX+60, trY-40)
+	tt.Frame()
+	resized := uiApp.Annotations.Items[0]
+	if resized.X1 <= 0.63 || resized.Y0 >= 0.27 {
+		t.Fatalf("expected dragging TR corner dot to expand X1>0.63 and Y0<0.27, got %+v", resized)
+	}
+
+	// 5. Top-right capsule stability across all 3 modes (same bounds, zero enter animation jump on switch)
+	uiApp.annotateUI.SelectedIdx = -1
+	st.SetEditTab(app.EditTabAdjust)
+	tt.Frame()
+	undoAdj, okAdj := tt.Find("撤销")
+	st.SetEditTab(app.EditTabCrop)
+	tt.Frame()
+	undoCrop, okCrop := tt.Find("撤销")
+	st.SetEditTab(app.EditTabAnnotate)
+	tt.Frame()
+	undoAnn, okAnn := tt.Find("撤销")
+	if !okAdj || !okCrop || !okAnn ||
+		math.Abs(float64(undoAdj.Y-undoCrop.Y)) > 0.5 || math.Abs(float64(undoAdj.X-undoCrop.X)) > 0.5 ||
+		math.Abs(float64(undoAdj.Y-undoAnn.Y)) > 0.5 || math.Abs(float64(undoAdj.X-undoAnn.X)) > 0.5 {
+		t.Fatalf("expected top-right Undo button to stay pixel-locked across all 3 edit tabs without animation; adj=%+v crop=%+v ann=%+v", undoAdj, undoCrop, undoAnn)
+	}
+
+	// Verify 8 fixed basic annotation swatches exist + save & remove custom swatch without altering basic set
+	if len(annotateSwatches) != 8 {
+		t.Fatalf("expected 8 fixed basic swatches, got %d", len(annotateSwatches))
+	}
+	if err := tt.Click("箭头"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("笔触粗细") || tt.HasText("笔触粗细与粒度") {
+		t.Fatalf("expected Arrow tool to show '笔触粗细' (without mosaic text); texts=%v", tt.Texts())
+	}
+	if err := tt.Click("自定义"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	hexBox, okHex := tt.Find("色值")
+	if !okHex {
+		t.Fatalf("missing 色值 input")
+	}
+	tt.ClickAt(hexBox.X+hexBox.W+40, hexBox.Y+hexBox.H*0.5)
+	tt.Frame()
+	tt.Key(myui.Cmd, myui.KeyA)
+	tt.Key(0, myui.KeyBackspace)
+	tt.Type("#12C48A")
+	tt.Key(0, myui.KeyEnter)
+	tt.Frame()
+	if err := tt.Click("添加到自定义色板"); err != nil {
+		t.Fatalf("Click 添加到自定义色板 failed: %v", err)
+	}
+	tt.Frame()
+	if _, foundSavedRow := tt.Find("自定义色板"); !foundSavedRow || len(st.Settings.CustomColors) != 1 || st.Settings.CustomColors[0] != "#12C48A" {
+		t.Fatalf("expected saved custom swatch #12C48A in CustomColors, got %v", st.Settings.CustomColors)
+	}
+	if err := tt.Click("移除自定义颜色"); err != nil {
+		t.Fatalf("Click 移除自定义颜色 failed: %v", err)
+	}
+	tt.Frame()
+	if _, stillSavedRow := tt.Find("自定义色板"); stillSavedRow || len(st.Settings.CustomColors) != 0 {
+		t.Fatalf("expected 移除自定义颜色 to clear custom swatch row, got row=%v colors=%v", stillSavedRow, st.Settings.CustomColors)
+	}
+	if err := tt.Click("自定义"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	// Mosaic mode: displays mosaic-specific description ('马赛克粒度' / '马赛克笔刷与粒度')
+	if err := tt.Click("马赛克"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("马赛克粒度") || tt.HasText("笔触粗细") {
+		t.Fatalf("expected Rect Mosaic to display '马赛克粒度', texts=%v", tt.Texts())
+	}
+	if err := tt.Click("涂抹"); err != nil {
+		t.Fatalf("Click 涂抹 failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("马赛克笔刷与粒度") {
+		t.Fatalf("expected Brush Mosaic to display '马赛克笔刷与粒度', texts=%v", tt.Texts())
 	}
 }

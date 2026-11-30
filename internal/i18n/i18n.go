@@ -217,6 +217,15 @@ type Strings struct {
 	ToastDiscardedEdits    string
 	CropTool          string
 	CropToolTip       string
+	EditTabAdjust     string
+	AdjustTabTip      string
+	CropTabTip        string
+	AnnotateTabTip    string
+	TransformHeading  string
+	StraightenHeading string
+	ApplyCropBtn      string
+	ApplyCropTip      string
+	ResetCropBtn      string
 	Rotate90Tool      string
 	Rotate90ToolTip   string
 	AnnotateTool      string
@@ -234,11 +243,17 @@ type Strings struct {
 	AnnotateModeBadge string
 	AnnZoomHeading    string
 	AnnZoomHint       string
-	AnnColorHeading   string
-	CustomColorBtn    string
-	HexColorLabel     string
-	AnnSizeHeading    string
-	SizeThin          string
+	AnnColorHeading      string
+	CustomColorBtn       string
+	CustomSwatchDotLabel string
+	CustomSwatchesLabel  string
+	SaveCustomColorTip   string
+	RemoveCustomColorTip string
+	HexColorLabel        string
+	AnnSizeHeading       string
+	MosaicGrainHeading   string
+	MosaicBrushHeading   string
+	SizeThin             string
 	SizeMed           string
 	SizeBold          string
 	AnnLayersHeading  string
@@ -407,6 +422,7 @@ type Strings struct {
 	CatShortcuts       string
 	CatAbout           string
 	SetSecGeneral      string
+	SetSecBackdrop     string
 	SetSecSystem       string
 	AboutDesc          string
 	AboutVersionLabel  string
@@ -429,6 +445,7 @@ type Strings struct {
 	ZoomFineHeading        string
 	ZoomCustomLabel        string
 	SetGlassTitle       string
+	SetGlassModeTitle   string
 	SetGlassDesc        string
 	GlassClearOpt       string
 	GlassTintedOpt      string
@@ -476,6 +493,9 @@ type Strings struct {
 	SetResetDefaults   string
 	ToastSettingsReset string
 	ShortcutsHeading   string
+	SetScBrowse        string
+	SetScZoomStep      string
+	SetScRotate        string
 }
 
 var zhStrings = Strings{
@@ -485,7 +505,7 @@ var zhStrings = Strings{
 	WelcomeDropTitle:       "拖入图片或文件夹",
 	WelcomeDropSub:         "支持直接粘贴剪贴板截图，或浏览本地图库",
 	WelcomeDropHint:        "拖入图片或文件夹即刻检视  ·  原生支持 RAW · HEIC · AVIF · JXL 等 28 种格式",
-	WelcomeHeroSub:         "暗房看图 · 轻量快编",
+	WelcomeHeroSub:         "All I Can See Is You",
 	WelcomeStartHeading:    "启动",
 	WelcomeRecentHeading:   "最近",
 	WelcomeRecentClear:     "清空",
@@ -636,6 +656,15 @@ var zhStrings = Strings{
 	ToastDiscardedEdits:    "已放弃本次编辑修改",
 	CropTool:          "裁剪",
 	CropToolTip:       "显示 / 应用裁剪框（关闭即预览裁后构图）",
+	EditTabAdjust:     "调色",
+	AdjustTabTip:      "光影、色彩与胶片预设",
+	CropTabTip:        "裁剪比例、旋转翻转与水平校直 (C)",
+	AnnotateTabTip:    "图形、序号、文字与马赛克标注 (A)",
+	TransformHeading:  "旋转与翻转",
+	StraightenHeading: "水平校直",
+	ApplyCropBtn:      "应用裁剪",
+	ApplyCropTip:      "确认当前裁剪并预览画面 (Enter)",
+	ResetCropBtn:      "重置构图",
 	Rotate90Tool:      "旋转 90°",
 	Rotate90ToolTip:   "左键顺时针旋转 90°（右键或 Shift+点击逆时针）",
 	AnnotateTool:      "标注",
@@ -652,11 +681,17 @@ var zhStrings = Strings{
 	AnnotateModeBadge: "标注模式",
 	AnnZoomHeading:    "画布缩放与漫游",
 	AnnZoomHint:       "滚轮缩放，空格拖拽或选择工具平移",
-	AnnColorHeading:   "标注颜色",
-	CustomColorBtn:    "自定义",
-	HexColorLabel:     "色值",
-	AnnSizeHeading:    "笔触粗细与粒度",
-	SizeThin:          "细",
+	AnnColorHeading:      "标注颜色",
+	CustomColorBtn:       "自定义",
+	CustomSwatchDotLabel: "自定义取色器",
+	CustomSwatchesLabel:  "自定义色板",
+	SaveCustomColorTip:   "添加到自定义色板",
+	RemoveCustomColorTip: "移除自定义颜色",
+	HexColorLabel:        "色值",
+	AnnSizeHeading:       "笔触粗细",
+	MosaicGrainHeading:   "马赛克粒度",
+	MosaicBrushHeading:   "马赛克笔刷与粒度",
+	SizeThin:             "细",
 	SizeMed:           "标准",
 	SizeBold:          "粗",
 	AnnLayersHeading:  "已添加标注",
@@ -820,6 +855,7 @@ var zhStrings = Strings{
 	CatShortcuts:       "快捷键",
 	CatAbout:           "关于",
 	SetSecGeneral:      "常规",
+	SetSecBackdrop:     "画布背景",
 	SetSecSystem:       "系统集成",
 	AboutDesc:          "原生 GPU 图像查看与轻量快编工具",
 	AboutVersionLabel:  "当前版本",
@@ -842,6 +878,7 @@ var zhStrings = Strings{
 	ZoomFineHeading:        "缩放",
 	ZoomCustomLabel:        "倍率",
 	SetGlassTitle:       "液态玻璃",
+	SetGlassModeTitle:   "材质风格",
 	SetGlassDesc:        "参照系统液态玻璃偏好，选择透明折射或高对比色调，并微调着色浓度",
 	GlassClearOpt:       "透明",
 	GlassTintedOpt:      "色调",
@@ -889,6 +926,9 @@ var zhStrings = Strings{
 	SetResetDefaults:   "恢复默认设置",
 	ToastSettingsReset: "已恢复默认设置",
 	ShortcutsHeading:   "全局与快编快捷键",
+	SetScBrowse:        "切换上 / 下一张图片",
+	SetScZoomStep:      "适应窗口 / 原始 1:1",
+	SetScRotate:        "顺时针 / 逆时针旋转 90°",
 }
 
 var enStrings = Strings{
@@ -1049,6 +1089,15 @@ var enStrings = Strings{
 	ToastDiscardedEdits:    "Discarded unsaved edits",
 	CropTool:          "Crop",
 	CropToolTip:       "Toggle crop handles (turn off to preview cropped frame)",
+	EditTabAdjust:     "Adjust",
+	AdjustTabTip:      "Light, color & film presets",
+	CropTabTip:        "Crop, rotate, flip & straighten (C)",
+	AnnotateTabTip:    "Shapes, steps, text & mosaic markup (A)",
+	TransformHeading:  "Rotate & Flip",
+	StraightenHeading: "Straighten",
+	ApplyCropBtn:      "Apply Crop",
+	ApplyCropTip:      "Apply crop framing and preview (Enter)",
+	ResetCropBtn:      "Reset Crop",
 	Rotate90Tool:      "Rotate 90°",
 	Rotate90ToolTip:   "Click: 90° CW (Right-click or Shift+Click: 90° CCW)",
 	AnnotateTool:      "Annotate",
@@ -1065,11 +1114,17 @@ var enStrings = Strings{
 	AnnotateModeBadge: "Annotate",
 	AnnZoomHeading:    "Canvas Zoom & Pan",
 	AnnZoomHint:       "Scroll to zoom, Space+Drag or Select tool to pan",
-	AnnColorHeading:   "Ink Color",
-	CustomColorBtn:    "Custom",
-	HexColorLabel:     "Hex",
-	AnnSizeHeading:    "Stroke & Mosaic Size",
-	SizeThin:          "Thin",
+	AnnColorHeading:      "Ink Color",
+	CustomColorBtn:       "Custom",
+	CustomSwatchDotLabel: "Custom Color Picker",
+	CustomSwatchesLabel:  "Custom",
+	SaveCustomColorTip:   "Save to custom swatches",
+	RemoveCustomColorTip: "Remove custom swatch",
+	HexColorLabel:        "Hex",
+	AnnSizeHeading:       "Stroke Size",
+	MosaicGrainHeading:   "Mosaic Grain",
+	MosaicBrushHeading:   "Mosaic Brush & Grain",
+	SizeThin:             "Thin",
 	SizeMed:           "Medium",
 	SizeBold:          "Bold",
 	AnnLayersHeading:  "Annotations",
@@ -1233,6 +1288,7 @@ var enStrings = Strings{
 	CatShortcuts:       "Shortcuts",
 	CatAbout:           "About",
 	SetSecGeneral:      "General",
+	SetSecBackdrop:     "Canvas",
 	SetSecSystem:       "System",
 	AboutDesc:          "Native GPU image viewer and quick editor",
 	AboutVersionLabel:  "Version",
@@ -1255,6 +1311,7 @@ var enStrings = Strings{
 	ZoomFineHeading:        "Zoom",
 	ZoomCustomLabel:        "Scale",
 	SetGlassTitle:       "Liquid Glass",
+	SetGlassModeTitle:   "Material Style",
 	SetGlassDesc:        "Choose Clear or Tinted Liquid Glass appearance and fine-tune tint density",
 	GlassClearOpt:       "Clear",
 	GlassTintedOpt:      "Tinted",
@@ -1302,6 +1359,9 @@ var enStrings = Strings{
 	SetResetDefaults:   "Restore Defaults",
 	ToastSettingsReset: "Restored factory default settings",
 	ShortcutsHeading:   "Keyboard Shortcuts",
+	SetScBrowse:        "Previous / Next Image",
+	SetScZoomStep:      "Fit Stage / Actual 1:1",
+	SetScRotate:        "Rotate 90° CW / CCW",
 }
 
 // Get returns the full localized string table for lang.

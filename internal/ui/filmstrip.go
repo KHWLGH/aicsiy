@@ -178,12 +178,11 @@ func (a *AppUI) buildZoomMinimap(
 		nx := clamp01F32((localX - 5) / mapW)
 		ny := clamp01F32((localY - 5) / mapH)
 		scale := st.Viewport.EffectiveScale(stageW, stageH, dispImgW, dispImgH, insets)
-		cx, cy := st.Viewport.AnchorCenter(stageW, stageH, dispImgW, dispImgH, insets)
 		fullW := dispImgW * scale
 		fullH := dispImgH * scale
-		// Center the chosen normalized image point (nx, ny) at the center of the stage!
-		st.Viewport.OffsetX = (stageW/2 - cx) + (0.5-nx)*fullW
-		st.Viewport.OffsetY = (stageH/2 - cy) + (0.5-ny)*fullH
+		// Center the chosen normalized image point (nx, ny) cleanly at AnchorCenter!
+		st.Viewport.OffsetX = (0.5 - nx) * fullW
+		st.Viewport.OffsetY = (0.5 - ny) * fullH
 		st.Viewport.ClampPan(stageW, stageH, dispImgW, dispImgH, insets)
 	}
 

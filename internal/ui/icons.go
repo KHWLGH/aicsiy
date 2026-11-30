@@ -42,6 +42,7 @@ var (
 	// Quick Edit Dock & Action Icons
 	IconCrop       = strokeIcon(`<path d="M4.5 2v9.5H14"/><path d="M2 4.5h9.5V14"/>`)
 	IconSliders    = strokeIcon(`<path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="6" cy="4.5" r="1.5" fill="#161618"/><circle cx="10.5" cy="8" r="1.5" fill="#161618"/><circle cx="5" cy="11.5" r="1.5" fill="#161618"/>`)
+	IconEditPen    = strokeIcon(`<path d="M2.5 13.4l.9-3.1L11.2 2.5a1.56 1.56 0 0 1 2.2 2.2l-7.8 7.8-3.1.9z"/><path d="M9.7 4l2.2 2.2"/>`)
 	IconAnnotate   = strokeIcon(`<path d="M11.3 2.7l2 2-7.8 7.8-2.8.8.8-2.8 7.8-7.8z"/>`)
 	IconCompare    = strokeIcon(`<rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.6"/><path d="M8 2.8v10.4"/><path d="M8 5.2h3.2M8 8h3.2M8 10.8h3.2"/>`)
 	IconFolder     = strokeIcon(`<path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3l1.4 1.5h5.2A1.2 1.2 0 0 1 14 5.7v6.1a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 11.8V4.2z"/>`)

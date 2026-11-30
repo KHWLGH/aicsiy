@@ -14,11 +14,11 @@ const (
 	zoomSliderMinScale = 0.05  // 5% (0.05×)
 	zoomSliderMaxScale = 16.0  // 1600% (16×)
 	zoomSliderLogSpan  = 320.0 // 16.0 / 0.05
-	zoomVernierPixels  = 220.0 // Horizontal pixels across the full logarithmic dial span
+	zoomTrackPad       = float32(8.0)
 )
 
-// ZoomUIState tracks the minimalist iOS Camera-style zoom pill, inline percentage
-// scrubbing, and etched Liquid Glass tick scrubber dragging.
+// ZoomUIState tracks the minimalist zoom pill, inline percentage scrubbing,
+// and 1:1 direct-manipulation logarithmic zoom slider dragging.
 type ZoomUIState struct {
 	inspectOpen   bool
 	quickEditOpen bool
@@ -29,9 +29,8 @@ type ZoomUIState struct {
 	scrubStartX     float32
 	scrubStartScale float32
 
-	dialDragging  bool
-	dialStartX    float32
-	dialStartLogT float64
+	dialDragging bool
+	dialBoxW     float32
 }
 
 func (z *ZoomUIState) openPtr(anchorID string) *bool {
@@ -110,9 +109,9 @@ func logSliderToScale(t float64) float32 {
 	return float32(zoomSliderMinScale * math.Pow(zoomSliderLogSpan, t))
 }
 
-// buildZoomCluster renders a minimalist iOS Camera-style focal pill (e.g. "46%")
+// buildZoomCluster renders a minimalist focal percentage pill (e.g. "46%")
 // across Inspect (bottom dock), Quick Edit (top-right), and Annotate (top-right).
-//   - Click: unfurls a pure Liquid Glass iOS Camera zoom scrubber
+//   - Click: unfurls a pure Liquid Glass zoom popover with focal stops & 1:1 logarithmic zoom slider
 //   - Horizontal drag: stepless continuous zoom directly on the pill
 //   - Mouse wheel: ±1% micro-trim
 //   - Double-click: quick toggle between Fit and 100% (1:1)
@@ -127,14 +126,13 @@ func (a *AppUI) buildZoomCluster(
 	tr := a.tr()
 
 	pct := st.Viewport.Percent(stageW, stageH, imgW, imgH, insets)
-	curScale := st.Viewport.EffectiveScale(stageW, stageH, imgW, imgH, insets)
 	openPtr := a.zoom.openPtr(anchorID)
 
-	pctMinW := float32(50)
+	pctMinW := float32(54)
 	pctH := float32(30)
 	pctFont := float32(12)
 	if compact {
-		pctMinW = 46
+		pctMinW = 50
 		pctH = 26
 		pctFont = 11.5
 	}
@@ -211,23 +209,23 @@ func (a *AppUI) buildZoomCluster(
 		myui.Text(c, zoomLbl).FontSize(pctFont).FontWeight(600).FontFeatures("tnum").TextColor(fg).NoWrap().Shrink(0)
 	})
 
-	// Unfurled Minimalist iOS Camera Zoom Scrubber:
-	// One compact pure Liquid Glass pill (256 × ~62) containing ONLY:
-	//   1) Borderless iOS Camera focal stops: 适应 · 0.5× · 1× · 2× · 4×
-	//   2) Fine vertical ticks etched directly onto the glass + luminous cyan center line
+	// Unfurled Liquid Glass Zoom Popover:
+	//   1) Focal stops: 适应 · 0.5× · 1× · 2× · 4×
+	//   2) 1:1 Direct-Manipulation Logarithmic Zoom Track with etched ticks & zero-offset thumb dot
 	myui.PopoverBase(c, pctBtn, openPtr, func(panel myui.Element) {
 		if anchorID == "inspect" {
 			panel.AttachTo(pctBtn, myui.AnchorTop, myui.AnchorBottom).Margin(0, 0, 10, 0)
 		} else {
 			panel.AttachTo(pctBtn, myui.AnchorBottom, myui.AnchorTop).Margin(10, 0, 0, 0)
 		}
-		panel.Width(256).Padding(7, 12, 7, 12).Gap(4).
+		panel.Width(264).Padding(8, 12, 10, 12).Gap(6).
 			Label(tr.ZoomFineHeading)
-		a.styleFloatingMenuPanel(panel, 26)
+		a.styleFloatingMenuPanel(panel, 22)
 
 		isFit := st.Viewport.IsAtFit(stageW, stageH, imgW, imgH, insets)
+		curPct := st.Viewport.Percent(stageW, stageH, imgW, imgH, insets)
 
-		// Row 1: Borderless iOS Camera Focal Stops (适应 · 0.5× · 1× · 2× · 4×)
+		// Row 1: Focal Stops (适应 · 0.5× · 1× · 2× · 4×)
 		stops := []struct {
 			key   string
 			label string
@@ -240,18 +238,18 @@ func (a *AppUI) buildZoomCluster(
 			{"2x", "2×", false, 2.0},
 			{"4x", "4×", false, 4.0},
 		}
-		myui.Row(c.Key("zoom-cam-stops")).FillWidth().Justify(myui.SpaceBetween).AlignItems(myui.Center).Gap(2).Children(func() {
+		myui.Row(c.Key("zoom-cam-stops")).FillWidth().Justify(myui.SpaceBetween).AlignItems(myui.Center).Gap(3).Children(func() {
 			for _, pr := range stops {
 				pr := pr
-				act := (pr.fit && isFit) || (!pr.fit && !isFit && pct == int(math.Round(float64(pr.scale)*100)))
+				act := (pr.fit && isFit) || (!pr.fit && !isFit && curPct == int(math.Round(float64(pr.scale)*100)))
 				stopBtn := myui.Box(c.Key("zf-pre-" + pr.key)).
-					Grow(1).Height(22).Center().Radius(11).
+					Grow(1).Height(24).Center().Radius(12).
 					Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
 					Cursor(myui.CursorPointer).
 					Label(pr.label)
-				fg := myui.RGBA(226, 232, 240, 0.72)
+				fg := myui.RGBA(226, 232, 240, 0.76)
 				if act {
-					stopBtn.Background(myui.RGBA(255, 255, 255, 0.16))
+					stopBtn.Background(myui.RGBA(255, 255, 255, 0.16)).Border(1, myui.RGBA(255, 255, 255, 0.22))
 					fg = ColorAccentBright
 				} else if stopBtn.Hovered() {
 					stopBtn.Background(myui.RGBA(255, 255, 255, 0.08))
@@ -273,14 +271,36 @@ func (a *AppUI) buildZoomCluster(
 			}
 		})
 
-		// Row 2: Pure Etched Vertical Tick Scrubber (directly on the Liquid Glass surface)
+		// Row 2: 1:1 Direct-Manipulation Logarithmic Zoom Track & Zero-Offset Thumb Dot
 		fitScale := st.Viewport.FitScale(stageW, stageH, imgW, imgH, insets)
-		curLogT := scaleToLogSlider(curScale)
 		fitLogT := scaleToLogSlider(fitScale)
+		oneLogT := scaleToLogSlider(1.0)
+
+		applyTrackPointer := func(localX float32, mods myui.Modifiers) {
+			boxW := a.zoom.dialBoxW
+			if boxW <= 1 {
+				boxW = 240 // Exact content width of panel (264 - 2*12)
+			}
+			tw := max(boxW-2*zoomTrackPad, 1)
+			t := clampF64(float64(localX-zoomTrackPad)/float64(tw), 0, 1)
+			gentleSnap := mods&(myui.Shift|myui.Alt) == 0
+			if gentleSnap {
+				if math.Abs(t-fitLogT) <= 0.014 {
+					st.Viewport.Fit()
+					return
+				}
+				if math.Abs(t-oneLogT) <= 0.014 {
+					st.Viewport.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, 1.0, false, insets)
+					return
+				}
+			}
+			nextScale := logSliderToScale(t)
+			st.Viewport.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, nextScale, false, insets)
+		}
 
 		vernier := myui.Box(c.Key("zoom-vernier-dial")).
-			FillWidth().Height(26).
-			Cursor(myui.CursorResizeEW).
+			FillWidth().Height(24).
+			Cursor(myui.CursorPointer).
 			Label("Zoom Vernier Dial")
 
 		vernier.HandleInput(func(ev myui.InputEvent) bool {
@@ -298,22 +318,13 @@ func (a *AppUI) buildZoomCluster(
 					return true
 				}
 				a.zoom.dialDragging = true
-				a.zoom.dialStartX = ev.X
-				a.zoom.dialStartLogT = scaleToLogSlider(st.Viewport.EffectiveScale(stageW, stageH, imgW, imgH, insets))
+				applyTrackPointer(ev.X, ev.Mods)
 				return true
 			case myui.InputPointerMove:
 				if !a.zoom.dialDragging {
 					return false
 				}
-				// Dragging left scrubs toward higher magnification (zoom in); right zooms out.
-				dx := float64(ev.X - a.zoom.dialStartX)
-				nextT := clampF64(a.zoom.dialStartLogT-dx/zoomVernierPixels, 0, 1)
-				nextScale := logSliderToScale(nextT)
-				gentleSnap := ev.Mods&(myui.Shift|myui.Alt) == 0
-				if gentleSnap && math.Abs(float64(nextScale-1.0)) <= 0.028 {
-					nextScale = 1.0
-				}
-				st.Viewport.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, nextScale, gentleSnap, insets)
+				applyTrackPointer(ev.X, ev.Mods)
 				return true
 			case myui.InputPointerUp:
 				if a.zoom.dialDragging {
@@ -331,60 +342,65 @@ func (a *AppUI) buildZoomCluster(
 			return false
 		})
 
+		curScaleLive := st.Viewport.EffectiveScale(stageW, stageH, imgW, imgH, insets)
+		curLogT := scaleToLogSlider(curScaleLive)
+		hot := vernier.Hovered() || a.zoom.dialDragging
+
 		vernier.Draw(func(p *myui.Painter, r myui.Rect) {
-			cx := r.X + r.W*0.5
-			halfW := max(r.W*0.5-6, 1)
-			baseY := r.Y + r.H - 3
+			a.zoom.dialBoxW = r.W
+			midY := r.Y + r.H*0.5
+			tx := r.X + zoomTrackPad
+			tw := max(r.W-2*zoomTrackPad, 1)
 
-			p.Clip(r, 8, func() {
-				// Logarithmic octave ticks: 2^-4 (6.25%) to 2^4 (1600%), 5 subdivisions per octave
-				const subDiv = 5
-				for step := -4 * subDiv; step <= 4*subDiv; step++ {
-					oct := float64(step) / float64(subDiv)
-					sc := float32(math.Pow(2.0, oct))
-					if sc < zoomSliderMinScale || sc > zoomSliderMaxScale {
-						continue
-					}
-					t := scaleToLogSlider(sc)
-					x := cx + float32((t-curLogT)*zoomVernierPixels)
-					if x < r.X+2 || x > r.X+r.W-2 {
-						continue
-					}
-					edgeNorm := math.Abs(float64(x-cx)) / float64(halfW)
-					fade := float32(math.Cos(clampF64(edgeNorm, 0, 1) * math.Pi * 0.48))
-					if fade <= 0.06 {
-						continue
-					}
-
-					isMajor := step%subDiv == 0
-					isOne := step == 0
-					tickH := float32(7)
-					tickW := float32(1.0)
-					tickCol := myui.RGBA(241, 245, 249, 0.30*fade)
-					if isOne {
-						tickH = 14
-						tickW = 1.5
-						tickCol = myui.RGBA(125, 211, 252, 0.90*fade)
-					} else if isMajor {
-						tickH = 11.5
-						tickW = 1.25
-						tickCol = myui.RGBA(248, 250, 252, 0.78*fade)
-					}
-					tickPath := (&myui.Path{}).MoveTo(x, baseY-tickH).LineTo(x, baseY).Cap(myui.RoundCap)
-					p.StrokePath(tickPath, tickW, tickCol)
+			// 1. Etched logarithmic octave ticks centered cleanly along the track axis
+			const subDiv = 4
+			for step := -4 * subDiv; step <= 4*subDiv; step++ {
+				oct := float64(step) / float64(subDiv)
+				sc := float32(math.Pow(2.0, oct))
+				if sc < zoomSliderMinScale || sc > zoomSliderMaxScale {
+					continue
 				}
-
-				// Subtle cyan dot marking Fit position on the scale
-				fitX := cx + float32((fitLogT-curLogT)*zoomVernierPixels)
-				if fitX >= r.X+6 && fitX <= r.X+r.W-6 {
-					p.Fill(myui.Rect{X: fitX - 2, Y: r.Y + 2, W: 4, H: 4}, myui.RGBA(56, 189, 248, 0.72), 2)
+				t := float32(scaleToLogSlider(sc))
+				x := tx + t*tw
+				isMajor := step%subDiv == 0
+				isOne := step == 0
+				tickH := float32(5.0)
+				tickW := float32(1.0)
+				tickCol := myui.RGBA(241, 245, 249, 0.16)
+				if isOne {
+					tickH = 11.0
+					tickW = 1.3
+					tickCol = myui.RGBA(248, 250, 252, 0.45)
+				} else if isMajor {
+					tickH = 8.5
+					tickW = 1.1
+					tickCol = myui.RGBA(248, 250, 252, 0.30)
 				}
+				p.Line(x, midY-tickH*0.5, x, midY+tickH*0.5, tickW, tickCol)
+			}
 
-				// Crisp center indicator needle
-				needle := (&myui.Path{}).MoveTo(cx, r.Y+3).LineTo(cx, baseY+1).Cap(myui.RoundCap)
-				p.StrokePath(needle, 4.2, myui.RGBA(56, 189, 248, 0.22))
-				p.StrokePath(needle, 1.8, ColorAccentCyan)
-			})
+			// 2. Base recessed track + Fit reference notch
+			p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: tw, H: 3}, myui.RGBA(255, 255, 255, 0.18), 1.5)
+			fitX := tx + float32(fitLogT)*tw
+			p.Fill(myui.Rect{X: fitX - 0.75, Y: midY - 4.5, W: 1.5, H: 9}, myui.RGBA(125, 211, 252, 0.58), 0.75)
+
+			// 3. Active cyan zoom span from Fit to current thumb position
+			kx := tx + float32(curLogT)*tw
+			spanL := min(fitX, kx)
+			spanR := max(fitX, kx)
+			if spanR-spanL > 0.5 {
+				p.Fill(myui.Rect{X: spanL, Y: midY - 1.5, W: spanR - spanL, H: 3}, ColorAccentCyan, 1.5)
+			}
+
+			// 4. Crisp zero-offset circular Zoom Thumb Dot centered at (kx, midY)
+			knobR := float32(6.0)
+			if hot {
+				knobR = 7.0
+				p.Fill(myui.Rect{X: kx - 10, Y: midY - 10, W: 20, H: 20}, myui.RGBA(56, 189, 248, 0.20), 10)
+			}
+			knobRect := myui.Rect{X: kx - knobR, Y: midY - knobR, W: knobR * 2, H: knobR * 2}
+			p.Fill(knobRect, ColorTextPrimary, knobR)
+			p.Stroke(knobRect, myui.RGBA(0, 0, 0, 0.38), knobR, 1.0)
 		})
 	})
 }
