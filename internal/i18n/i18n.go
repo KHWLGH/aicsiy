@@ -267,10 +267,14 @@ type Strings struct {
 	StyleSolid       string
 	StyleOutline     string
 	StyleHighlight   string
-	FontSans         string
-	FontSerif        string
-	FontMono         string
-	TextSizeLabel    string
+	FontSans              string
+	FontSerif             string
+	FontMono              string
+	FontLabel             string
+	FontDefault           string
+	FontSearchPlaceholder string
+	FontNoMatch           string
+	TextSizeLabel         string
 	FillHeading      string
 	FillOutline      string
 	FillSoft         string
@@ -681,10 +685,14 @@ var zhStrings = Strings{
 	StyleSolid:       "实底",
 	StyleOutline:     "描边",
 	StyleHighlight:   "底纹",
-	FontSans:         "无衬线",
-	FontSerif:        "衬线",
-	FontMono:         "等宽",
-	TextSizeLabel:    "字号",
+	FontSans:              "无衬线",
+	FontSerif:             "衬线",
+	FontMono:              "等宽",
+	FontLabel:             "字体",
+	FontDefault:           "系统默认",
+	FontSearchPlaceholder: "搜索字体（支持中英文名称）...",
+	FontNoMatch:           "无匹配字体",
+	TextSizeLabel:         "字号",
 	FillHeading:      "图形填充",
 	FillOutline:      "仅描边",
 	FillSoft:         "半透明",
@@ -1090,10 +1098,14 @@ var enStrings = Strings{
 	StyleSolid:       "Solid",
 	StyleOutline:     "Outline",
 	StyleHighlight:   "Ribbon",
-	FontSans:         "Sans",
-	FontSerif:        "Serif",
-	FontMono:         "Mono",
-	TextSizeLabel:    "Size",
+	FontSans:              "Sans",
+	FontSerif:             "Serif",
+	FontMono:              "Mono",
+	FontLabel:             "Font",
+	FontDefault:           "System Default",
+	FontSearchPlaceholder: "Search fonts...",
+	FontNoMatch:           "No matching fonts",
+	TextSizeLabel:         "Size",
 	FillHeading:      "Shape Fill",
 	FillOutline:      "Stroke",
 	FillSoft:         "Soft Fill",

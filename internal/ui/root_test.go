@@ -395,12 +395,18 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 	if err := tt.Click("Solid"); err != nil {
 		t.Fatalf("Click TextStyle Solid in right sidebar failed: %v", err)
 	}
-	if err := tt.Click("Serif"); err != nil {
-		t.Fatalf("Click TextFont Serif in right sidebar failed: %v", err)
+	if err := tt.Click("System Default"); err != nil {
+		t.Fatalf("Click searchable Font Picker button in right sidebar failed: %v", err)
 	}
 	tt.Frame()
-	if uiApp.Annotations.Items[2].TextStyle != editor.TextStyleSolid || uiApp.Annotations.Items[2].TextFont != editor.TextFontSerif {
-		t.Fatalf("expected right sidebar to update text style=Solid font=Serif, got %+v", uiApp.Annotations.Items[2])
+	tt.Type("Georgia")
+	tt.Frame()
+	if err := tt.Click("Georgia"); err != nil {
+		t.Fatalf("Click Georgia in searchable Font Picker failed: %v", err)
+	}
+	tt.Frame()
+	if uiApp.Annotations.Items[2].TextStyle != editor.TextStyleSolid || uiApp.Annotations.Items[2].TextFontFamily() != "Georgia" {
+		t.Fatalf("expected right sidebar to update text style=Solid font=Georgia, got %+v", uiApp.Annotations.Items[2])
 	}
 
 	// Draw a straight Line annotation

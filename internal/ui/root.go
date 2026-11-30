@@ -128,6 +128,8 @@ func NewAppUI(state *app.State) *AppUI {
 	}
 	a.annotateUI.Tool = editor.AnnotateArrow
 	a.annotateUI.SelectedIdx = -1
+	a.annotateUI.BrushSize = 12
+	a.annotateUI.EraserSize = 26
 	a.annotateUI.TextStyle = editor.TextStylePlain
 	a.annotateUI.TextScale = 0.036
 	a.annotateUI.TextBold = true
@@ -213,6 +215,8 @@ func NewAppUI(state *app.State) *AppUI {
 		a.zoom.closeAll()
 		a.annotateUI.SelectedIdx = -1
 		a.annotateUI.EditingText = false
+		a.annotateUI.FontPickerOpen = false
+		a.annotateUI.FontSearchQuery = ""
 		a.annotateUI.drawing = false
 		a.annotateUI.erasing = false
 		a.annotateUI.moving = false
@@ -756,6 +760,9 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			// Closed Fine-Zoom Popover cleanly without unwinding editing mode
 		case a.ctxMenuOpen:
 			a.ctxMenuOpen = false
+		case a.annotateUI.FontPickerOpen:
+			a.annotateUI.FontPickerOpen = false
+			a.annotateUI.FontSearchQuery = ""
 		case a.annotateUI.EditingText:
 			a.annotateUI.EditingText = false
 			a.annotateUI.TextDraft = ""
@@ -792,6 +799,18 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		}
 		if st.Mode == app.ModeInspect && c.Shortcut(0, myui.KeyDelete) {
 			a.trashCurrentImage(c)
+			return
+		}
+	}
+
+	// [ and ]: step active Brush / Eraser size by ±2 in Annotation Workspace
+	if st.Mode == app.ModeAnnotate {
+		if c.Shortcut(0, myui.KeyBracketLeft) {
+			a.stepActiveAnnotateSize(-2)
+			return
+		}
+		if c.Shortcut(0, myui.KeyBracketRight) {
+			a.stepActiveAnnotateSize(+2)
 			return
 		}
 	}

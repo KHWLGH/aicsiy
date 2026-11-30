@@ -6,11 +6,13 @@ import (
 	"image/color"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
+	"aicsiy/internal/i18n"
 
 	myui "github.com/egoist/mygo/ui"
 )
@@ -39,32 +41,35 @@ type mosaicThumbKey struct {
 	gradeHash uint64
 }
 
-type mosaicPatchKey struct {
-	thumbGen  uint64
-	shape     editor.MosaicShape
-	mode      editor.MosaicMode
-	x0, y0    float64
-	x1, y1    float64
-	width     float64
-	ptsLen    int
-	ptsHash   uint64
-	eraseHash uint64
+type mosaicBaseKey struct {
+	thumbGen uint64
+	shape    editor.MosaicShape
+	mode     editor.MosaicMode
+	x0, y0   float64
+	x1, y1   float64
+	width    float64
+	ptsLen   int
+	ptsHash  uint64
 }
 
 type cachedMosaicPatch struct {
-	key    mosaicPatchKey
-	bmp    *myui.Bitmap
-	bounds image.Rectangle
-	tw, th int
+	baseKey   mosaicBaseKey
+	eraseHash uint64
+	baseImg   *image.NRGBA
+	bmp       *myui.Bitmap
+	bounds    image.Rectangle
+	tw, th    int
 }
 
-// AnnotateUIState tracks active tool, ink color, stroke size, text/shape/mosaic styles, selection,
-// endpoint/scale resizing, canvas panning, layer menus, live mosaic caches, and WYSIWYG inline text entry.
+// AnnotateUIState tracks active tool, ink color, custom brush/eraser sizes, searchable system fonts,
+// text/shape/mosaic styles, selection, endpoint/scale resizing, canvas panning, layer menus, live
+// 2-stage mosaic caches, and WYSIWYG inline text entry.
 type AnnotateUIState struct {
 	Tool        editor.AnnotateKind
 	ColorIdx    int
-	StrokeStep  int // 0=S, 1=M, 2=L
-	SelectedIdx int // -1 when none selected
+	BrushSize   float64 // Continuous custom brush / stroke / mosaic size [2..64], default 12
+	EraserSize  float64 // Continuous custom eraser radius size [6..80], default 26
+	SelectedIdx int     // -1 when none selected
 
 	// Custom HSV / Hex ink color picker state
 	UseCustomColor  bool
@@ -81,16 +86,19 @@ type AnnotateUIState struct {
 	hueBarW         float32
 
 	// Rich Text, Shape & Mosaic Style controls synced with Right Sidebar
-	TextStyle     editor.TextStyle
-	TextFont      editor.TextFont
-	TextScale     float64 // Normalized font height relative to image base [0.016..0.095]
-	TextBold      bool
-	TextItalic    bool
-	TextUnderline bool
-	FillMode      editor.ShapeFill
-	MosaicShape   editor.MosaicShape
-	MosaicMode    editor.MosaicMode
-	Opacity       float64 // [0.20..1.0]
+	TextStyle       editor.TextStyle
+	TextFont        editor.TextFont
+	TextFontFamily  string // Explicit system/user font family ("" = system default)
+	FontPickerOpen  bool
+	FontSearchQuery string
+	TextScale       float64 // Normalized font height relative to image base [0.016..0.095]
+	TextBold        bool
+	TextItalic      bool
+	TextUnderline   bool
+	FillMode        editor.ShapeFill
+	MosaicShape     editor.MosaicShape
+	MosaicMode      editor.MosaicMode
+	Opacity         float64 // [0.20..1.0]
 
 	// Per-layer right-click context menu open flags (pre-sized before row iteration so pointers never dangle)
 	layerMenuOpen []bool
@@ -128,34 +136,44 @@ type AnnotateUIState struct {
 	erasing              bool
 	eraseRecorded        bool
 	eraseNewStroke       bool
+	erasePartialHit      bool
 	eraseLastNX          float64
 	eraseLastNY          float64
 	eraseLastSX          float32
 	eraseLastSY          float32
-	pointerInStage       bool
-	pointerScrX          float32
-	pointerScrY          float32
+}
+
+func (s *AnnotateUIState) effectiveBrushSize() float64 {
+	if s.BrushSize <= 0 {
+		return 12
+	}
+	return clampF64(s.BrushSize, 2, 64)
+}
+
+func (s *AnnotateUIState) effectiveEraserSize() float64 {
+	if s.EraserSize <= 0 {
+		return 26
+	}
+	return clampF64(s.EraserSize, 6, 80)
 }
 
 func (s *AnnotateUIState) eraserRadiusNorm() float64 {
-	switch s.StrokeStep {
-	case 0:
-		return 0.014
-	case 2:
-		return 0.038
-	default:
-		return 0.024
-	}
+	return s.effectiveEraserSize() * 0.00095
 }
 
 func (s *AnnotateUIState) strokeWidthNorm() float64 {
-	switch s.StrokeStep {
-	case 0:
-		return 0.0045
-	case 2:
-		return 0.013
-	default:
-		return 0.008
+	return s.effectiveBrushSize() * 0.00065
+}
+
+func (a *AppUI) stepActiveAnnotateSize(delta float64) {
+	if a.annotateUI.Tool == editor.AnnotateEraser {
+		a.annotateUI.EraserSize = clampF64(math.Round(a.annotateUI.effectiveEraserSize()+delta), 6, 80)
+		return
+	}
+	a.annotateUI.BrushSize = clampF64(math.Round(a.annotateUI.effectiveBrushSize()+delta), 2, 64)
+	if idx := a.annotateUI.SelectedIdx; idx >= 0 && idx < len(a.Annotations.Items) && a.Annotations.Items[idx].Kind != editor.AnnotateText {
+		a.Annotations.RecordSnapshot()
+		a.Annotations.Items[idx].Width = a.annotateUI.strokeWidthNorm()
 	}
 }
 
@@ -299,13 +317,8 @@ func (s *AnnotateUIState) syncFromItem(it editor.Annotation) {
 	if !matched && it.Color.A > 0 {
 		s.setCustomColor(it.Color)
 	}
-	switch {
-	case it.Width > 0 && it.Width <= 0.0055:
-		s.StrokeStep = 0
-	case it.Width >= 0.011:
-		s.StrokeStep = 2
-	default:
-		s.StrokeStep = 1
+	if it.Width > 0 {
+		s.BrushSize = clampF64(math.Round(it.Width/0.00065), 2, 64)
 	}
 	if it.Opacity > 0 {
 		s.Opacity = clampF64(it.Opacity, 0.20, 1.0)
@@ -315,6 +328,7 @@ func (s *AnnotateUIState) syncFromItem(it editor.Annotation) {
 	if it.Kind == editor.AnnotateText {
 		s.TextStyle = it.TextStyle
 		s.TextFont = it.TextFont
+		s.TextFontFamily = it.TextFontFamily()
 		s.TextScale = it.EffectiveTextScale()
 		s.TextBold = it.Bold
 		s.TextItalic = it.Italic
@@ -968,46 +982,61 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 						})
 					}
 
-					// 5. Stroke, Mosaic Block & Eraser Size Segmented Control
+					// 5. Continuous Custom Brush / Mosaic / Eraser Size Slider (with live dot preview & [ / ] hotkeys)
 					if !showTextInspector {
 						sizeHeading := tr.AnnSizeHeading
+						minSz, maxSz := 2.0, 64.0
+						szVal := a.annotateUI.effectiveBrushSize()
 						if isEraser {
 							sizeHeading = tr.EraserSizeHeading
+							minSz, maxSz = 6.0, 80.0
+							szVal = a.annotateUI.effectiveEraserSize()
+						} else if selItem != nil && selItem.Width > 0 {
+							szVal = clampF64(math.Round(selItem.Width/0.00065), minSz, maxSz)
 						}
-						myui.Column(c.Key("ann-sec-size")).FillWidth().Gap(8).Children(func() {
-							myui.Text(c, sizeHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
-							szTrack := myui.Row(c).FillWidth().Padding(3).Gap(2)
-							StyleSegmentedTrack(szTrack, 10)
-							szLabels := []string{tr.SizeThin, tr.SizeMed, tr.SizeBold}
-							szKeys := []string{"S", "M", "L"}
-							dotRadii := []float32{2.0, 3.4, 4.8}
-							szTrack.Children(func() {
-								for i := 0; i < 3; i++ {
-									i := i
-									sel := a.annotateUI.StrokeStep == i
-									sb := myui.Row(c.Key("ann-sz-"+szKeys[i])).
-										Grow(1).Height(28).Gap(6).Center().
-										Cursor(myui.CursorPointer).
-										Label(szKeys[i])
-									StyleMattePill(sb, 7, sel, sb.Hovered())
-									fg := ColorTextSecondary
-									if sel {
-										fg = ColorTextPrimary
+						prevSz := szVal
+						dotD := clamp32F(float32(4.0+((szVal-minSz)/(maxSz-minSz))*11.0), 4.0, 15.0)
+						myui.Column(c.Key("ann-sec-size")).FillWidth().Gap(5).Children(func() {
+							myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(6).Children(func() {
+								myui.Text(c, sizeHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+								myui.Spacer(c)
+								previewWrap := myui.Box(c).Size(16, 16).Center().Shrink(0)
+								previewWrap.Children(func() {
+									dot := myui.Box(c).Size(dotD, dotD).Radius(dotD * 0.5)
+									if isEraser {
+										dot.Background(myui.RGBA(255, 255, 255, 0.14)).Border(1.2, ColorTextPrimary)
+									} else {
+										sw := a.annotateUI.currentColor()
+										dot.Background(myui.RGB(sw.R, sw.G, sw.B)).Border(1, myui.RGBA(255, 255, 255, 0.28))
 									}
-									rDot := dotRadii[i]
-									sb.Children(func() {
-										myui.Box(c).Size(rDot*2, rDot*2).Radius(rDot).Background(fg).Shrink(0)
-										myui.Text(c, szLabels[i]).FontSize(11.5).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
-									})
-									if sb.Clicked() {
-										a.annotateUI.StrokeStep = i
-										if idx := a.annotateUI.SelectedIdx; idx >= 0 && idx < len(a.Annotations.Items) {
-											a.Annotations.RecordSnapshot()
-											a.Annotations.Items[idx].Width = a.annotateUI.strokeWidthNorm()
-										}
+								})
+								myui.Text(c, fmt.Sprintf("%d px", int(math.Round(szVal)))).
+									FontSize(11).Font("monospace").FontFeatures("tnum").TextColor(ColorAccentBright).NoWrap().Shrink(0)
+							})
+							sl := myui.SliderBase(c.Key("ann-size-slider"), &szVal, minSz, maxSz).
+								FillWidth().Height(20).Padding(0, 6).Cursor(myui.CursorPointer).Label(sizeHeading)
+							sl.Draw(func(p *myui.Painter, r myui.Rect) {
+								midY := r.Y + r.H/2
+								pad := float32(6)
+								tw := max(r.W-2*pad, 1)
+								tx := r.X + pad
+								p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: tw, H: 3}, myui.RGBA(255, 255, 255, 0.14), 1.5)
+								t := float32((szVal - minSz) / (maxSz - minSz))
+								kx := tx + t*tw
+								p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: kx - tx, H: 3}, ColorAccentCyan, 1.5)
+								p.Fill(myui.Rect{X: kx - 5.5, Y: midY - 5.5, W: 11, H: 11}, ColorTextPrimary, 5.5)
+							})
+							if math.Abs(szVal-prevSz) > 0.15 {
+								rounded := math.Round(szVal)
+								if isEraser {
+									a.annotateUI.EraserSize = clampF64(rounded, minSz, maxSz)
+								} else {
+									a.annotateUI.BrushSize = clampF64(rounded, minSz, maxSz)
+									if hasSel && selItem != nil && selItem.Kind != editor.AnnotateText {
+										a.Annotations.Items[selIdx].Width = a.annotateUI.strokeWidthNorm()
 									}
 								}
-							})
+							}
 						})
 					}
 
@@ -1360,20 +1389,171 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 		})
 }
 
+type fontOption struct {
+	Name      string
+	DisplayZH string
+	Aliases   []string
+}
+
+var curatedFontOptions = []fontOption{
+	{Name: "Microsoft YaHei", DisplayZH: "微软雅黑", Aliases: []string{"微软雅黑", "雅黑", "yahei", "msyh", "sans", "无衬线"}},
+	{Name: "SimHei", DisplayZH: "黑体", Aliases: []string{"黑体", "heiti", "sans"}},
+	{Name: "SimSun", DisplayZH: "宋体", Aliases: []string{"宋体", "songti", "serif", "衬线"}},
+	{Name: "KaiTi", DisplayZH: "楷体", Aliases: []string{"楷体", "kaiti", "kai", "书法"}},
+	{Name: "FangSong", DisplayZH: "仿宋", Aliases: []string{"仿宋", "fangsong"}},
+	{Name: "DengXian", DisplayZH: "等线", Aliases: []string{"等线", "dengxian"}},
+	{Name: "PingFang SC", DisplayZH: "苹方", Aliases: []string{"苹方", "pingfang"}},
+	{Name: "Source Han Sans SC", DisplayZH: "思源黑体", Aliases: []string{"思源黑体", "思源", "siyuan", "noto"}},
+	{Name: "Source Han Serif SC", DisplayZH: "思源宋体", Aliases: []string{"思源宋体", "思源", "siyuan"}},
+	{Name: "Segoe UI", DisplayZH: "Segoe UI", Aliases: []string{"segoe", "无衬线", "sans"}},
+	{Name: "Arial", DisplayZH: "Arial", Aliases: []string{"arial", "sans", "无衬线"}},
+	{Name: "Georgia", DisplayZH: "Georgia", Aliases: []string{"georgia", "serif", "衬线"}},
+	{Name: "Times New Roman", DisplayZH: "Times New Roman", Aliases: []string{"times", "serif", "衬线"}},
+	{Name: "Consolas", DisplayZH: "Consolas", Aliases: []string{"consolas", "mono", "等宽", "代码"}},
+	{Name: "Cascadia Mono", DisplayZH: "Cascadia Mono", Aliases: []string{"cascadia", "mono", "等宽", "代码"}},
+	{Name: "Courier New", DisplayZH: "Courier New", Aliases: []string{"courier", "mono", "等宽"}},
+	{Name: "Impact", DisplayZH: "Impact", Aliases: []string{"impact", "海报", "粗体"}},
+}
+
+var fontAliasLookup = map[string]fontOption{
+	"microsoft yahei":     {Name: "Microsoft YaHei", DisplayZH: "微软雅黑", Aliases: []string{"微软雅黑", "雅黑", "yahei", "msyh"}},
+	"microsoft yahei ui":  {Name: "Microsoft YaHei UI", DisplayZH: "微软雅黑 UI", Aliases: []string{"微软雅黑", "雅黑", "yahei"}},
+	"simhei":              {Name: "SimHei", DisplayZH: "黑体", Aliases: []string{"黑体", "heiti"}},
+	"simsun":              {Name: "SimSun", DisplayZH: "宋体", Aliases: []string{"宋体", "songti"}},
+	"nsimsun":             {Name: "NSimSun", DisplayZH: "新宋体", Aliases: []string{"新宋体", "宋体", "songti"}},
+	"kaiti":               {Name: "KaiTi", DisplayZH: "楷体", Aliases: []string{"楷体", "kaiti"}},
+	"fangsong":            {Name: "FangSong", DisplayZH: "仿宋", Aliases: []string{"仿宋", "fangsong"}},
+	"dengxian":            {Name: "DengXian", DisplayZH: "等线", Aliases: []string{"等线", "dengxian"}},
+	"youyuan":             {Name: "YouYuan", DisplayZH: "幼圆", Aliases: []string{"幼圆", "youyuan"}},
+	"stsong":              {Name: "STSong", DisplayZH: "华文宋体", Aliases: []string{"华文宋体", "宋体"}},
+	"stkaiti":             {Name: "STKaiti", DisplayZH: "华文楷体", Aliases: []string{"华文楷体", "楷体"}},
+	"stheiti":             {Name: "STHeiti", DisplayZH: "华文黑体", Aliases: []string{"华文黑体", "黑体"}},
+	"stfangsong":          {Name: "STFangsong", DisplayZH: "华文仿宋", Aliases: []string{"华文仿宋", "仿宋"}},
+	"pingfang sc":         {Name: "PingFang SC", DisplayZH: "苹方", Aliases: []string{"苹方", "pingfang"}},
+	"source han sans sc":  {Name: "Source Han Sans SC", DisplayZH: "思源黑体", Aliases: []string{"思源黑体", "思源"}},
+	"source han serif sc": {Name: "Source Han Serif SC", DisplayZH: "思源宋体", Aliases: []string{"思源宋体", "思源"}},
+	"noto sans sc":        {Name: "Noto Sans SC", DisplayZH: "思源黑体 (Noto)", Aliases: []string{"思源黑体", "思源", "noto"}},
+	"noto serif sc":       {Name: "Noto Serif SC", DisplayZH: "思源宋体 (Noto)", Aliases: []string{"思源宋体", "思源", "noto"}},
+	"georgia":             {Name: "Georgia", DisplayZH: "Georgia", Aliases: []string{"serif", "衬线"}},
+	"times new roman":     {Name: "Times New Roman", DisplayZH: "Times New Roman", Aliases: []string{"serif", "衬线"}},
+	"consolas":            {Name: "Consolas", DisplayZH: "Consolas", Aliases: []string{"mono", "等宽"}},
+	"cascadia mono":       {Name: "Cascadia Mono", DisplayZH: "Cascadia Mono", Aliases: []string{"mono", "等宽"}},
+	"cascadia code":       {Name: "Cascadia Code", DisplayZH: "Cascadia Code", Aliases: []string{"mono", "等宽"}},
+	"jetbrains mono":      {Name: "JetBrains Mono", DisplayZH: "JetBrains Mono", Aliases: []string{"mono", "等宽"}},
+	"courier new":         {Name: "Courier New", DisplayZH: "Courier New", Aliases: []string{"mono", "等宽"}},
+}
+
+var (
+	sysFontsOnce sync.Once
+	sysFontsMu   sync.RWMutex
+	sysFontsList []fontOption
+)
+
+func loadSystemFontCatalog(notify func()) []fontOption {
+	sysFontsOnce.Do(func() {
+		go func() {
+			fams := myui.FontFamilies()
+			if len(fams) == 0 {
+				return
+			}
+			merged := make([]fontOption, 0, len(curatedFontOptions)+len(fams))
+			seen := make(map[string]bool, len(curatedFontOptions)+len(fams))
+			for _, cur := range curatedFontOptions {
+				key := strings.ToLower(cur.Name)
+				if !seen[key] {
+					seen[key] = true
+					merged = append(merged, cur)
+				}
+			}
+			for _, f := range fams {
+				name := strings.TrimSpace(f.Name)
+				if name == "" {
+					continue
+				}
+				key := strings.ToLower(name)
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				opt := fontOption{Name: name}
+				if meta, ok := fontAliasLookup[key]; ok {
+					opt.DisplayZH = meta.DisplayZH
+					opt.Aliases = meta.Aliases
+				}
+				if f.Monospaced {
+					opt.Aliases = append(opt.Aliases, "mono", "等宽")
+				}
+				merged = append(merged, opt)
+			}
+			sysFontsMu.Lock()
+			sysFontsList = merged
+			sysFontsMu.Unlock()
+			if notify != nil {
+				notify()
+			}
+		}()
+	})
+	sysFontsMu.RLock()
+	list := sysFontsList
+	sysFontsMu.RUnlock()
+	if len(list) > 0 {
+		return list
+	}
+	return curatedFontOptions
+}
+
+func fontOptionLabel(opt fontOption, isZH bool) string {
+	if isZH && opt.DisplayZH != "" && !strings.EqualFold(opt.DisplayZH, opt.Name) {
+		return fmt.Sprintf("%s (%s)", opt.DisplayZH, opt.Name)
+	}
+	return opt.Name
+}
+
+func fontFamilyDisplay(family string, defaultLbl string, isZH bool) string {
+	if strings.TrimSpace(family) == "" {
+		return defaultLbl
+	}
+	if isZH {
+		if meta, ok := fontAliasLookup[strings.ToLower(family)]; ok && meta.DisplayZH != "" {
+			return meta.DisplayZH
+		}
+	}
+	return family
+}
+
+func matchesFontOption(opt fontOption, q string) bool {
+	if q == "" {
+		return true
+	}
+	if strings.Contains(strings.ToLower(opt.Name), q) {
+		return true
+	}
+	if opt.DisplayZH != "" && strings.Contains(strings.ToLower(opt.DisplayZH), q) {
+		return true
+	}
+	for _, al := range opt.Aliases {
+		if strings.Contains(strings.ToLower(al), q) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor.Annotation) {
 	tr := a.tr()
+	isZH := a.State.Lang == i18n.LangZH
 	selIdx := a.annotateUI.SelectedIdx
 	isSelText := selItem != nil && selItem.Kind == editor.AnnotateText
 
 	curStyle := a.annotateUI.TextStyle
-	curFont := a.annotateUI.TextFont
+	curFontFamily := a.annotateUI.TextFontFamily
 	curScale := a.annotateUI.effectiveTextScale()
 	curBold := a.annotateUI.TextBold
 	curItalic := a.annotateUI.TextItalic
 	curUnderline := a.annotateUI.TextUnderline
 	if isSelText {
 		curStyle = selItem.TextStyle
-		curFont = selItem.TextFont
+		curFontFamily = selItem.TextFontFamily()
 		curScale = selItem.EffectiveTextScale()
 		curBold = selItem.Bold
 		curItalic = selItem.Italic
@@ -1436,41 +1616,32 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 			}
 		})
 
-		// 2. Font Family [Sans | Serif | Mono] + Format toggles [B | I | U]
+		// 2. Searchable System Font Picker Dropdown + Format toggles [B | I | U]
+		var fontBtn myui.Element
 		myui.Row(c).FillWidth().Gap(6).AlignItems(myui.Center).Children(func() {
-			fTrack := myui.Row(c.Key("ann-text-font-bar")).Grow(1).Padding(3).Gap(2)
-			StyleSegmentedTrack(fTrack, 9)
-			fonts := []struct {
-				f     editor.TextFont
-				key   string
-				label string
-			}{
-				{editor.TextFontSans, "sans", tr.FontSans},
-				{editor.TextFontSerif, "serif", tr.FontSerif},
-				{editor.TextFontMono, "mono", tr.FontMono},
-			}
-			fTrack.Children(func() {
-				for _, opt := range fonts {
-					opt := opt
-					act := curFont == opt.f
-					b := myui.Box(c.Key("ann-tfont-" + opt.key)).Grow(1).Height(24).Center().Cursor(myui.CursorPointer).Label(opt.label)
-					StyleMattePill(b, 6, act, b.Hovered())
-					fg := ColorTextSecondary
-					if act {
-						fg = ColorTextPrimary
-					}
-					b.Children(func() {
-						myui.Text(c, opt.label).FontSize(10.5).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
-					})
-					if b.Clicked() {
-						a.annotateUI.TextFont = opt.f
-						if isSelText {
-							a.Annotations.RecordSnapshot()
-							a.Annotations.Items[selIdx].TextFont = opt.f
-						}
-					}
+			activeFontLbl := fontFamilyDisplay(curFontFamily, tr.FontDefault, isZH)
+			fontBtn = myui.Row(c.Key("ann-font-picker-btn")).
+				Grow(1).Height(30).Padding(0, 9).Gap(6).
+				AlignItems(myui.Center).
+				Cursor(myui.CursorPointer).
+				Tooltip(tr.FontLabel).
+				Label(activeFontLbl)
+			StyleSubtleBtn(fontBtn, 9, a.annotateUI.FontPickerOpen, fontBtn.Hovered())
+			fontBtn.Children(func() {
+				ft := myui.Text(c, activeFontLbl).
+					FontSize(11).FontWeight(500).TextColor(ColorTextPrimary).
+					SingleLine().Grow(1)
+				if curFontFamily != "" {
+					ft.Font(curFontFamily)
 				}
+				myui.Icon(c, IconChevronDown).Size(11, 11).TextColor(ColorTextSecondary).Shrink(0)
 			})
+			if fontBtn.Clicked() {
+				a.annotateUI.FontPickerOpen = !a.annotateUI.FontPickerOpen
+				if a.annotateUI.FontPickerOpen {
+					a.annotateUI.FontSearchQuery = ""
+				}
+			}
 
 			fmtTrack := myui.Row(c.Key("ann-text-fmt-bar")).Padding(3).Gap(2).Shrink(0)
 			StyleSegmentedTrack(fmtTrack, 9)
@@ -1513,6 +1684,134 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 						a.Annotations.Items[selIdx].Underline = !curUnderline
 					}
 				}
+			})
+		})
+
+		// Anchored Liquid Glass Searchable Font Picker Popover
+		myui.PopoverBase(c, fontBtn, &a.annotateUI.FontPickerOpen, func(panel myui.Element) {
+			notify := func() {
+				if a.State.Host != nil {
+					a.State.Host.Update(func() {})
+				}
+			}
+			catalog := loadSystemFontCatalog(notify)
+
+			q := strings.ToLower(strings.TrimSpace(a.annotateUI.FontSearchQuery))
+			showDefault := q == "" || strings.Contains(strings.ToLower(tr.FontDefault), q) || strings.Contains("default", q) || strings.Contains("默认", q)
+			filtered := make([]fontOption, 0, 32)
+			maxShow := 80
+			if q != "" {
+				maxShow = 120
+			}
+			for _, opt := range catalog {
+				if matchesFontOption(opt, q) {
+					filtered = append(filtered, opt)
+					if len(filtered) >= maxShow {
+						break
+					}
+				}
+			}
+			rowCount := len(filtered)
+			if showDefault {
+				rowCount++
+			}
+			if rowCount == 0 {
+				rowCount = 2
+			}
+			panelH := clamp32F(float32(rowCount)*30+54, 96, 304)
+
+			panel.AttachTo(fontBtn, myui.AnchorBottom, myui.AnchorTop).
+				Margin(6, 0, 0, 0).
+				Width(252).Height(panelH).Padding(8).Gap(6).
+				Label(tr.FontLabel)
+			a.styleFloatingMenuPanel(panel, 14)
+
+			// Search Input Row
+			searchWrap := myui.Row(c.Key("ann-font-search-wrap")).
+				FillWidth().Height(30).Padding(0, 8).Gap(6).AlignItems(myui.Center).Shrink(0)
+			StyleSegmentedTrack(searchWrap, 9)
+			searchWrap.Children(func() {
+				myui.Icon(c, IconSearch).Size(12.5, 12.5).TextColor(ColorTextMuted).Shrink(0)
+				myui.TextInputBase(c.Key("ann-font-search-input"), &a.annotateUI.FontSearchQuery).
+					Grow(1).AutoFocus().
+					FontSize(11.5).Padding(0).
+					Background(myui.Transparent).
+					Border(0, myui.Transparent).
+					FocusRingColor(myui.Transparent).
+					TextColor(ColorTextPrimary).
+					Placeholder(tr.FontSearchPlaceholder).
+					Label(tr.FontSearchPlaceholder)
+				if a.annotateUI.FontSearchQuery != "" {
+					clr := myui.Box(c.Key("ann-font-search-clear")).Size(18, 18).Radius(9).Center().Cursor(myui.CursorPointer).Label("Clear")
+					if clr.Hovered() {
+						clr.Background(ColorPillHover)
+					}
+					clr.Children(func() {
+						myui.Icon(c, IconWinClose).Size(9, 9).TextColor(ColorTextSecondary)
+					})
+					if clr.Clicked() {
+						a.annotateUI.FontSearchQuery = ""
+					}
+				}
+			})
+
+			applyFont := func(fam string) {
+				a.annotateUI.TextFontFamily = fam
+				a.annotateUI.TextFont = editor.TextFontSans
+				if isSelText {
+					a.Annotations.RecordSnapshot()
+					a.Annotations.Items[selIdx].FontFamily = fam
+					a.Annotations.Items[selIdx].TextFont = editor.TextFontSans
+				}
+				a.annotateUI.FontPickerOpen = false
+				a.annotateUI.FontSearchQuery = ""
+			}
+
+			myui.Scroll(c.Key("ann-font-list-scroll")).Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
+				myui.Column(c).FillWidth().Gap(2).Children(func() {
+					if !showDefault && len(filtered) == 0 {
+						myui.Box(c).FillWidth().Padding(14, 8).Center().Children(func() {
+							myui.Text(c, tr.FontNoMatch).FontSize(11).TextColor(ColorTextMuted)
+						})
+						return
+					}
+					if showDefault {
+						act := curFontFamily == ""
+						row := myui.Row(c.Key("ann-font-opt-default")).
+							FillWidth().Height(28).Padding(0, 8).Gap(6).AlignItems(myui.Center).
+							Cursor(myui.CursorPointer).Label(tr.FontDefault)
+						StyleMattePill(row, 8, act, row.Hovered())
+						row.Children(func() {
+							myui.Text(c, tr.FontDefault).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).SingleLine().Grow(1)
+							if act {
+								myui.Icon(c, IconCheck).Size(12, 12).TextColor(ColorAccentBright).Shrink(0)
+							}
+						})
+						if row.Clicked() {
+							applyFont("")
+						}
+					}
+					for _, opt := range filtered {
+						opt := opt
+						act := strings.EqualFold(curFontFamily, opt.Name)
+						lbl := fontOptionLabel(opt, isZH)
+						row := myui.Row(c.Key("ann-font-opt-" + opt.Name)).
+							FillWidth().Height(28).Padding(0, 8).Gap(6).AlignItems(myui.Center).
+							Cursor(myui.CursorPointer).Label(lbl)
+						StyleMattePill(row, 8, act, row.Hovered())
+						row.Children(func() {
+							myui.Text(c, lbl).
+								Font(opt.Name).FontSize(12).TextColor(ColorTextPrimary).
+								SingleLine().Grow(1)
+							if act {
+								myui.Icon(c, IconCheck).Size(12, 12).TextColor(ColorAccentBright).Shrink(0)
+							}
+						})
+						if row.Clicked() {
+							applyFont(opt.Name)
+						}
+					}
+				})
 			})
 		})
 
@@ -1631,6 +1930,7 @@ func (a *AppUI) commitPendingText() {
 			it.Color = a.annotateUI.currentColor()
 			it.TextStyle = a.annotateUI.TextStyle
 			it.TextFont = a.annotateUI.TextFont
+			it.FontFamily = a.annotateUI.TextFontFamily
 			it.TextScale = a.annotateUI.effectiveTextScale()
 			it.Bold = a.annotateUI.TextBold
 			it.Italic = a.annotateUI.TextItalic
@@ -1639,21 +1939,22 @@ func (a *AppUI) commitPendingText() {
 			a.annotateUI.SelectedIdx = a.annotateUI.EditingIdx
 		} else {
 			a.Annotations.Push(editor.Annotation{
-				Kind:      editor.AnnotateText,
-				X0:        a.annotateUI.TextAnchorX,
-				Y0:        a.annotateUI.TextAnchorY,
-				X1:        a.annotateUI.TextAnchorX,
-				Y1:        a.annotateUI.TextAnchorY,
-				Color:     a.annotateUI.currentColor(),
-				Width:     a.annotateUI.strokeWidthNorm(),
-				Text:      txt,
-				TextStyle: a.annotateUI.TextStyle,
-				TextFont:  a.annotateUI.TextFont,
-				TextScale: a.annotateUI.effectiveTextScale(),
-				Bold:      a.annotateUI.TextBold,
-				Italic:    a.annotateUI.TextItalic,
-				Underline: a.annotateUI.TextUnderline,
-				Opacity:   a.annotateUI.effectiveOpacity(),
+				Kind:       editor.AnnotateText,
+				X0:         a.annotateUI.TextAnchorX,
+				Y0:         a.annotateUI.TextAnchorY,
+				X1:         a.annotateUI.TextAnchorX,
+				Y1:         a.annotateUI.TextAnchorY,
+				Color:      a.annotateUI.currentColor(),
+				Width:      a.annotateUI.strokeWidthNorm(),
+				Text:       txt,
+				TextStyle:  a.annotateUI.TextStyle,
+				TextFont:   a.annotateUI.TextFont,
+				FontFamily: a.annotateUI.TextFontFamily,
+				TextScale:  a.annotateUI.effectiveTextScale(),
+				Bold:       a.annotateUI.TextBold,
+				Italic:     a.annotateUI.TextItalic,
+				Underline:  a.annotateUI.TextUnderline,
+				Opacity:    a.annotateUI.effectiveOpacity(),
 			})
 			a.annotateUI.SelectedIdx = len(a.Annotations.Items) - 1
 		}
@@ -1794,7 +2095,9 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 		return -1
 	}
 	hitExisting := func(lx, ly float32) int { return hitObjectWithRadius(lx, ly, 0) }
-	eraserScrRad := max(float32(a.annotateUI.eraserRadiusNorm())*base, 8.0)
+	eraserScrRad := max(float32(a.annotateUI.eraserRadiusNorm())*base, 6.0)
+	scaleX := float64(dst.W) / (visCrop.Width() * float64(max(base, 1)))
+	scaleY := float64(dst.H) / (visCrop.Height() * float64(max(base, 1)))
 
 	applyEraserSegment := func(nx0, ny0, nx1, ny1 float64, sx0, sy0, sx1, sy1 float32) {
 		recordOnce := func() {
@@ -1826,13 +2129,32 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 			}
 			return
 		}
-		if a.Annotations.ErasePartialAtSegment(nx0, ny0, nx1, ny1, a.annotateUI.eraserRadiusNorm(), a.annotateUI.eraseNewStroke, recordOnce) {
+		if a.Annotations.ErasePartialAtSegment(nx0, ny0, nx1, ny1, a.annotateUI.eraserRadiusNorm(), scaleX, scaleY, a.annotateUI.eraseNewStroke, recordOnce) {
 			a.annotateUI.SelectedIdx = -1
+			a.annotateUI.erasePartialHit = true
+		} else if !a.annotateUI.erasePartialHit {
+			// Smart direct-object fallback: if clicking/rubbing an atomic vector shape directly with no brush/mosaic hit
+			idx := hitObjectWithRadius(sx1, sy1, eraserScrRad*0.65)
+			if idx >= 0 && idx < len(a.Annotations.Items) {
+				k := a.Annotations.Items[idx].Kind
+				if k != editor.AnnotatePen && k != editor.AnnotateHighlighter && k != editor.AnnotateMosaic {
+					recordOnce()
+					a.Annotations.Items = append(a.Annotations.Items[:idx], a.Annotations.Items[idx+1:]...)
+					delete(textRects, idx)
+					a.annotateUI.SelectedIdx = -1
+				}
+			}
 		}
 		a.annotateUI.eraseNewStroke = false
 	}
 
 	layer := myui.Box(c.Key("annotate-stage-layer")).Absolute().Fill()
+	var ptrX, ptrY float32
+	var overLayer, overImage bool
+	if interactive {
+		ptrX, ptrY, overLayer = layer.PointerPosition()
+		overImage = overLayer && ptrX >= dst.X && ptrX <= dst.X+dst.W && ptrY >= dst.Y && ptrY <= dst.Y+dst.H
+	}
 	if !interactive {
 		layer.PassThrough()
 	} else {
@@ -1845,6 +2167,12 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 			layer.Cursor(myui.CursorResizeNWSE)
 		case a.annotateUI.moving:
 			layer.Cursor(myui.CursorMove)
+		case a.annotateUI.Tool == editor.AnnotateEraser:
+			if overImage || a.annotateUI.erasing {
+				layer.Cursor(myui.CursorNone)
+			} else {
+				layer.Cursor(myui.CursorDefault)
+			}
 		case a.annotateUI.Tool == editor.AnnotateSelect:
 			if !st.Viewport.FitMode {
 				layer.Cursor(myui.CursorGrab)
@@ -1902,9 +2230,6 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				}
 
 				nx, ny := toNorm(ev.X, ev.Y)
-				a.annotateUI.pointerInStage = true
-				a.annotateUI.pointerScrX = ev.X
-				a.annotateUI.pointerScrY = ev.Y
 
 				// Conflict-free Dual-Mode Eraser: NEVER hijacks clicks to select/move existing items!
 				if a.annotateUI.Tool == editor.AnnotateEraser {
@@ -1912,6 +2237,7 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 					a.annotateUI.erasing = true
 					a.annotateUI.eraseRecorded = false
 					a.annotateUI.eraseNewStroke = true
+					a.annotateUI.erasePartialHit = false
 					a.annotateUI.eraseLastNX = nx
 					a.annotateUI.eraseLastNY = ny
 					a.annotateUI.eraseLastSX = ev.X
@@ -2011,16 +2337,17 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				if a.annotateUI.Tool == editor.AnnotateText {
 					fontSize := max(float32(a.annotateUI.effectiveTextScale())*base, 2.0)
 					sampleSp := editor.BuildAnnotationTextSpan(editor.Annotation{
-						Kind:      editor.AnnotateText,
-						Text:      "Ag",
-						Color:     a.annotateUI.currentColor(),
-						TextStyle: a.annotateUI.TextStyle,
-						TextFont:  a.annotateUI.TextFont,
-						TextScale: a.annotateUI.effectiveTextScale(),
-						Bold:      a.annotateUI.TextBold,
-						Italic:    a.annotateUI.TextItalic,
-						Underline: a.annotateUI.TextUnderline,
-						Opacity:   a.annotateUI.effectiveOpacity(),
+						Kind:       editor.AnnotateText,
+						Text:       "Ag",
+						Color:      a.annotateUI.currentColor(),
+						TextStyle:  a.annotateUI.TextStyle,
+						TextFont:   a.annotateUI.TextFont,
+						FontFamily: a.annotateUI.TextFontFamily,
+						TextScale:  a.annotateUI.effectiveTextScale(),
+						Bold:       a.annotateUI.TextBold,
+						Italic:     a.annotateUI.TextItalic,
+						Underline:  a.annotateUI.TextUnderline,
+						Opacity:    a.annotateUI.effectiveOpacity(),
 					}, fontSize)
 					_, sampleH := c.MeasureText(0, sampleSp)
 					estRect, _, _, _ := editor.AnnotationTextMetrics(fontSize*3, sampleH, 0, 0, fontSize, a.annotateUI.TextStyle)
@@ -2060,9 +2387,6 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				return true
 
 			case myui.InputPointerMove:
-				a.annotateUI.pointerInStage = true
-				a.annotateUI.pointerScrX = ev.X
-				a.annotateUI.pointerScrY = ev.Y
 				if a.annotateUI.erasing {
 					nx, ny := toNorm(ev.X, ev.Y)
 					applyEraserSegment(a.annotateUI.eraseLastNX, a.annotateUI.eraseLastNY, nx, ny, a.annotateUI.eraseLastSX, a.annotateUI.eraseLastSY, ev.X, ev.Y)
@@ -2213,18 +2537,19 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 			col := a.annotateUI.currentColor()
 			fontSize := max(float32(a.annotateUI.effectiveTextScale())*base, 2.0)
 			previewAnn := editor.Annotation{
-				Kind:      editor.AnnotateText,
-				X0:        a.annotateUI.TextAnchorX,
-				Y0:        a.annotateUI.TextAnchorY,
-				Color:     col,
-				Text:      a.annotateUI.TextDraft,
-				TextStyle: a.annotateUI.TextStyle,
-				TextFont:  a.annotateUI.TextFont,
-				TextScale: a.annotateUI.effectiveTextScale(),
-				Bold:      a.annotateUI.TextBold,
-				Italic:    a.annotateUI.TextItalic,
-				Underline: a.annotateUI.TextUnderline,
-				Opacity:   a.annotateUI.effectiveOpacity(),
+				Kind:       editor.AnnotateText,
+				X0:         a.annotateUI.TextAnchorX,
+				Y0:         a.annotateUI.TextAnchorY,
+				Color:      col,
+				Text:       a.annotateUI.TextDraft,
+				TextStyle:  a.annotateUI.TextStyle,
+				TextFont:   a.annotateUI.TextFont,
+				FontFamily: a.annotateUI.TextFontFamily,
+				TextScale:  a.annotateUI.effectiveTextScale(),
+				Bold:       a.annotateUI.TextBold,
+				Italic:     a.annotateUI.TextItalic,
+				Underline:  a.annotateUI.TextUnderline,
+				Opacity:    a.annotateUI.effectiveOpacity(),
 			}
 			sp := editor.BuildAnnotationTextSpan(previewAnn, fontSize)
 			measSp := sp
@@ -2356,10 +2681,14 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				}
 				paintAnnotationLive(p, fullBox, visCrop, a.annotateUI.draft, draftPatch, false, true, myui.Rect{})
 			}
-			// Crisp live circular Eraser brush ring preview on the canvas
-			if interactive && a.annotateUI.Tool == editor.AnnotateEraser && a.annotateUI.pointerInStage {
-				ex := r.X + a.annotateUI.pointerScrX
-				ey := r.Y + a.annotateUI.pointerScrY
+			// Crisp auto-hiding circular Eraser ring (appears ONLY while pointer is over the image or actively erasing!)
+			if interactive && a.annotateUI.Tool == editor.AnnotateEraser && (overImage || a.annotateUI.erasing) {
+				ex := r.X + ptrX
+				ey := r.Y + ptrY
+				if !overLayer {
+					ex = r.X + a.annotateUI.eraseLastSX
+					ey = r.Y + a.annotateUI.eraseLastSY
+				}
 				er := eraserScrRad
 				ringRect := myui.Rect{X: ex - er, Y: ey - er, W: er * 2, H: er * 2}
 				fillCol := myui.RGBA(255, 255, 255, 0.08)
@@ -2565,38 +2894,43 @@ func (a *AppUI) getCachedMosaicPatch(slot int, ann editor.Annotation, isDraft bo
 		entry = &a.annotateUI.mosaicPatches[slot]
 	}
 
-	key := mosaicPatchKey{
-		thumbGen:  a.annotateUI.mosaicThumbGen,
-		shape:     ann.MosaicShape,
-		mode:      ann.MosaicMode,
-		x0:        ann.X0,
-		y0:        ann.Y0,
-		x1:        ann.X1,
-		y1:        ann.Y1,
-		width:     ann.Width,
-		ptsLen:    len(ann.Points),
-		ptsHash:   pointsHash(ann.Points),
-		eraseHash: erasePathsHash(ann.ErasePaths),
+	bKey := mosaicBaseKey{
+		thumbGen: a.annotateUI.mosaicThumbGen,
+		shape:    ann.MosaicShape,
+		mode:     ann.MosaicMode,
+		x0:       ann.X0,
+		y0:       ann.Y0,
+		x1:       ann.X1,
+		y1:       ann.Y1,
+		width:    ann.Width,
+		ptsLen:   len(ann.Points),
+		ptsHash:  pointsHash(ann.Points),
 	}
-	if entry.bmp != nil && entry.key == key && !entry.bounds.Empty() {
+	eHash := erasePathsHash(ann.ErasePaths)
+	if entry.bmp != nil && entry.baseKey == bKey && entry.eraseHash == eHash && !entry.bounds.Empty() {
 		return entry
 	}
 
-	patch, bounds := editor.RenderMosaicPatch(gradedThumb, editor.FullCrop(), ann)
-	if patch == nil || bounds.Empty() {
-		entry.key = key
-		entry.bounds = image.Rectangle{}
+	if entry.baseImg == nil || entry.baseKey != bKey || entry.bounds.Empty() {
+		baseImg, bounds := editor.RenderMosaicBase(gradedThumb, editor.FullCrop(), ann)
+		entry.baseKey = bKey
+		entry.baseImg = baseImg
+		entry.bounds = bounds
+		entry.tw = gradedThumb.Bounds().Dx()
+		entry.th = gradedThumb.Bounds().Dy()
+	}
+	if entry.baseImg == nil || entry.bounds.Empty() {
+		entry.eraseHash = eHash
 		return nil
 	}
+
+	patch := editor.ApplyMosaicErasePaths(entry.baseImg, gradedThumb.Bounds(), entry.bounds, editor.FullCrop(), ann.ErasePaths)
 	if entry.bmp == nil {
 		entry.bmp = myui.NewBitmap(patch)
 	} else {
 		entry.bmp.Update(patch)
 	}
-	entry.key = key
-	entry.bounds = bounds
-	entry.tw = gradedThumb.Bounds().Dx()
-	entry.th = gradedThumb.Bounds().Dy()
+	entry.eraseHash = eHash
 	return entry
 }
 

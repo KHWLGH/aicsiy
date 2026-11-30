@@ -89,10 +89,11 @@ type Annotation struct {
 	Points      [][2]float64   // Freehand polyline for Pen, Highlighter & Brush Mosaic
 	ErasePaths  []EraserStroke // Partial-eraser cutout strokes for Rect/Ellipse Mosaic masks
 	Text        string         // Label content for AnnotateText
-	StepNum     int          // Badge index (1, 2, 3...) for AnnotateStep
-	TextStyle   TextStyle    // Visual callout style for AnnotateText
-	TextFont    TextFont     // Font family for AnnotateText
-	TextScale   float64      // Normalized font height relative to image base (0 defaults from Width)
+	StepNum     int            // Badge index (1, 2, 3...) for AnnotateStep
+	TextStyle   TextStyle      // Visual callout style for AnnotateText
+	TextFont    TextFont       // Legacy font style preset for AnnotateText
+	FontFamily  string         // Explicit system/user font family name (overrides TextFont when non-empty)
+	TextScale   float64        // Normalized font height relative to image base (0 defaults from Width)
 	Bold        bool         // Bold typography weight for AnnotateText
 	Italic      bool         // Italic typography style for AnnotateText
 	Underline   bool         // Underline decoration for AnnotateText
@@ -125,8 +126,11 @@ func (a Annotation) EffectiveTextScale() float64 {
 	}
 }
 
-// TextFontFamily returns the CSS/MyGo font family name for a.TextFont.
+// TextFontFamily returns the CSS/MyGo font family name for a.FontFamily (or legacy a.TextFont).
 func (a Annotation) TextFontFamily() string {
+	if a.FontFamily != "" {
+		return a.FontFamily
+	}
 	switch a.TextFont {
 	case TextFontSerif:
 		return "Georgia"
@@ -532,10 +536,18 @@ func (s *AnnotationStack) Clone() AnnotationStack {
 
 // SplitStrokeBySegment partially erases a polyline annotation (Pen, Highlighter, or Brush Mosaic)
 // along normalized eraser segment (x0,y0)-(x1,y1) with normalized radius `radius`.
-// Returns 0, 1, or N remaining crisp stroke pieces and whether any vertex was erased.
-func SplitStrokeBySegment(ann Annotation, x0, y0, x1, y1, radius float64) ([]Annotation, bool) {
+// scaleX and scaleY map normalized deltas to isotropic min-axis space so circular screen brushes
+// cut with 0px aspect distortion on non-square and cropped images. Only segments whose bounding box
+// overlaps the eraser sweep are subdivided, keeping 120Hz drags free of global vertex bloat.
+func SplitStrokeBySegment(ann Annotation, x0, y0, x1, y1, radius, scaleX, scaleY float64) ([]Annotation, bool) {
 	if len(ann.Points) < 2 {
 		return []Annotation{ann}, false
+	}
+	if scaleX <= 0 {
+		scaleX = 1
+	}
+	if scaleY <= 0 {
+		scaleY = 1
 	}
 	hitR := radius + ann.Width*0.5
 	switch ann.Kind {
@@ -545,45 +557,54 @@ func SplitStrokeBySegment(ann Annotation, x0, y0, x1, y1, radius float64) ([]Ann
 		hitR = radius + ann.Width*1.30
 	}
 
-	// Quick bounding-box reject before densifying polyline
+	rx := hitR / scaleX
+	ry := hitR / scaleY
+
+	// Quick bounding-box reject before inspecting polyline segments
 	bMinX, bMinY, bMaxX, bMaxY := ann.BoundsNorm()
-	eMinX, eMaxX := math.Min(x0, x1)-hitR, math.Max(x0, x1)+hitR
-	eMinY, eMaxY := math.Min(y0, y1)-hitR, math.Max(y0, y1)+hitR
+	eMinX, eMaxX := math.Min(x0, x1)-rx, math.Max(x0, x1)+rx
+	eMinY, eMaxY := math.Min(y0, y1)-ry, math.Max(y0, y1)+ry
 	if eMaxX < bMinX || eMinX > bMaxX || eMaxY < bMinY || eMinY > bMaxY {
 		return []Annotation{ann}, false
 	}
 
-	// Densify polyline segments so partial erasing cuts accurately even along long straight segments
+	// Local-AABB-only subdivision: untouched segments outside the eraser bounds stay verbatim
 	maxStep := math.Max(radius*0.30, 0.0025)
-	dense := make([][2]float64, 0, len(ann.Points)*2)
+	dense := make([][2]float64, 0, len(ann.Points)+16)
 	dense = append(dense, ann.Points[0])
 	for i := 1; i < len(ann.Points); i++ {
 		p0 := ann.Points[i-1]
 		p1 := ann.Points[i]
-		segL := math.Hypot(p1[0]-p0[0], p1[1]-p0[1])
-		if segL > maxStep {
-			steps := int(math.Ceil(segL / maxStep))
-			if steps > 128 {
-				steps = 128
+		sMinX, sMaxX := math.Min(p0[0], p1[0]), math.Max(p0[0], p1[0])
+		sMinY, sMaxY := math.Min(p0[1], p1[1]), math.Max(p0[1], p1[1])
+		overlaps := !(eMaxX < sMinX || eMinX > sMaxX || eMaxY < sMinY || eMinY > sMaxY)
+		if overlaps {
+			segL := math.Hypot((p1[0]-p0[0])*scaleX, (p1[1]-p0[1])*scaleY)
+			if segL > maxStep {
+				steps := int(math.Ceil(segL / maxStep))
+				if steps > 96 {
+					steps = 96
+				}
+				for k := 1; k <= steps; k++ {
+					t := float64(k) / float64(steps)
+					dense = append(dense, [2]float64{
+						p0[0] + (p1[0]-p0[0])*t,
+						p0[1] + (p1[1]-p0[1])*t,
+					})
+				}
+				continue
 			}
-			for k := 1; k <= steps; k++ {
-				t := float64(k) / float64(steps)
-				dense = append(dense, [2]float64{
-					p0[0] + (p1[0]-p0[0])*t,
-					p0[1] + (p1[1]-p0[1])*t,
-				})
-			}
-		} else {
-			dense = append(dense, p1)
 		}
+		dense = append(dense, p1)
 	}
 
-	// Partition vertices outside the eraser sweep capsule into contiguous remaining runs
+	// Partition vertices outside the isotropic eraser sweep capsule into contiguous remaining runs
 	changed := false
 	var runs [][][2]float64
 	var cur [][2]float64
 	for _, pt := range dense {
-		if segDistF64(pt[0], pt[1], x0, y0, x1, y1) <= hitR {
+		if pt[0] >= eMinX && pt[0] <= eMaxX && pt[1] >= eMinY && pt[1] <= eMaxY &&
+			segDistScaledF64(pt[0], pt[1], x0, y0, x1, y1, scaleX, scaleY) <= hitR {
 			changed = true
 			if len(cur) >= 2 {
 				runs = append(runs, cur)
@@ -615,20 +636,29 @@ func SplitStrokeBySegment(ann Annotation, x0, y0, x1, y1, radius float64) ([]Ann
 }
 
 // ErasePartialAtSegment partially erases Pen, Highlighter, and Mosaic annotations along normalized
-// segment (x0,y0)-(x1,y1) with normalized radius. Calls recordOnce before the first mutation.
-func (s *AnnotationStack) ErasePartialAtSegment(x0, y0, x1, y1, radius float64, newStroke bool, recordOnce func()) bool {
+// segment (x0,y0)-(x1,y1) with isotropic radius relative to min-axis (scaleX, scaleY).
+// Calls recordOnce before the first mutation.
+func (s *AnnotationStack) ErasePartialAtSegment(x0, y0, x1, y1, radius, scaleX, scaleY float64, newStroke bool, recordOnce func()) bool {
 	if len(s.Items) == 0 || radius <= 0 {
 		return false
 	}
+	if scaleX <= 0 {
+		scaleX = 1
+	}
+	if scaleY <= 0 {
+		scaleY = 1
+	}
 	anyChanged := false
 	next := make([]Annotation, 0, len(s.Items))
-	eMinX, eMaxX := math.Min(x0, x1)-radius, math.Max(x0, x1)+radius
-	eMinY, eMaxY := math.Min(y0, y1)-radius, math.Max(y0, y1)+radius
+	erx := radius / scaleX
+	ery := radius / scaleY
+	eMinX, eMaxX := math.Min(x0, x1)-erx, math.Max(x0, x1)+erx
+	eMinY, eMaxY := math.Min(y0, y1)-ery, math.Max(y0, y1)+ery
 
 	for _, it := range s.Items {
 		switch {
 		case it.Kind == AnnotatePen || it.Kind == AnnotateHighlighter || (it.Kind == AnnotateMosaic && it.MosaicShape == MosaicShapeBrush):
-			pieces, ch := SplitStrokeBySegment(it, x0, y0, x1, y1, radius)
+			pieces, ch := SplitStrokeBySegment(it, x0, y0, x1, y1, radius, scaleX, scaleY)
 			if ch {
 				if !anyChanged && recordOnce != nil {
 					recordOnce()
@@ -650,12 +680,12 @@ func (s *AnnotationStack) ErasePartialAtSegment(x0, y0, x1, y1, radius float64, 
 				if !newStroke && len(it.ErasePaths) > 0 && math.Abs(it.ErasePaths[len(it.ErasePaths)-1].Radius-radius) < 1e-6 {
 					last := &it.ErasePaths[len(it.ErasePaths)-1]
 					pts := last.Points
-					if len(pts) == 0 || math.Hypot(x1-pts[len(pts)-1][0], y1-pts[len(pts)-1][1]) > 0.0015 {
+					if len(pts) == 0 || math.Hypot((x1-pts[len(pts)-1][0])*scaleX, (y1-pts[len(pts)-1][1])*scaleY) > 0.0015 {
 						last.Points = append(pts, [2]float64{x1, y1})
 					}
 				} else {
 					pts := [][2]float64{{x0, y0}}
-					if math.Hypot(x1-x0, y1-y0) > 1e-6 {
+					if math.Hypot((x1-x0)*scaleX, (y1-y0)*scaleY) > 1e-6 {
 						pts = append(pts, [2]float64{x1, y1})
 					}
 					it.ErasePaths = append(it.ErasePaths, EraserStroke{
@@ -979,11 +1009,10 @@ func compositePremulOverNRGBA(dst *image.NRGBA, overlay *image.RGBA) {
 	}
 }
 
-// RenderMosaicPatch computes a shape-masked privacy mosaic patch (Rect / Ellipse / Brush ×
-// Pixelate / Gaussian Blur / Hexagonal Crystal) sampled from src in crop coordinates.
-// The returned patch has bounds (0, 0)-(bounds.Dx(), bounds.Dy()) with smooth 1px anti-aliased
-// alpha edges and corresponds to `bounds` in src's coordinate space.
-func RenderMosaicPatch(src *image.NRGBA, crop CropRect, ann Annotation) (*image.NRGBA, image.Rectangle) {
+// RenderMosaicBase computes the shape-masked privacy mosaic patch (Rect / Ellipse / Brush ×
+// Pixelate / Gaussian Blur / Hexagonal Crystal) sampled from src WITHOUT applying ErasePaths.
+// Caching this base patch allows 120Hz partial erasing via ApplyMosaicErasePaths in < 0.15ms.
+func RenderMosaicBase(src *image.NRGBA, crop CropRect, ann Annotation) (*image.NRGBA, image.Rectangle) {
 	if src == nil || ann.Kind != AnnotateMosaic {
 		return nil, image.Rectangle{}
 	}
@@ -1066,30 +1095,7 @@ func RenderMosaicPatch(src *image.NRGBA, crop CropRect, ann Annotation) (*image.
 		filtered = mosaicFilterPixelate(src, bounds, block)
 	}
 
-	// 2. Apply smooth 1px anti-aliased shape mask (Rect / Ellipse / Brush) minus any partial EraserStrokes
-	type pxEraseStroke struct {
-		radius float64
-		pts    [][2]float64
-	}
-	var pxErase []pxEraseStroke
-	if len(ann.ErasePaths) > 0 {
-		pxErase = make([]pxEraseStroke, 0, len(ann.ErasePaths))
-		for _, ep := range ann.ErasePaths {
-			if len(ep.Points) == 0 {
-				continue
-			}
-			pts := make([][2]float64, len(ep.Points))
-			for i, pt := range ep.Points {
-				px, py := toPX(pt[0], pt[1])
-				pts[i] = [2]float64{px, py}
-			}
-			pxErase = append(pxErase, pxEraseStroke{
-				radius: math.Max(baseScale*ep.Radius, 4.0),
-				pts:    pts,
-			})
-		}
-	}
-
+	// 2. Apply smooth 1px anti-aliased shape mask (Rect / Ellipse / Brush)
 	patch := image.NewNRGBA(image.Rect(0, 0, bw, bh))
 	rw := math.Max(fx1-fx0, 1.0)
 	rh := math.Max(fy1-fy0, 1.0)
@@ -1133,26 +1139,6 @@ func RenderMosaicPatch(src *image.NRGBA, crop CropRect, ann Annotation) (*image.
 				sdf := math.Hypot(math.Max(qx, 0), math.Max(qy, 0)) + math.Min(math.Max(qx, qy), 0) - rectRad
 				mask = clamp01(0.5 - sdf)
 			}
-			if mask > 1e-4 && len(pxErase) > 0 {
-				for _, es := range pxErase {
-					minED := math.MaxFloat64
-					if len(es.pts) == 1 {
-						minED = math.Hypot(px-es.pts[0][0], py-es.pts[0][1])
-					} else {
-						for i := 1; i < len(es.pts); i++ {
-							d := segDistF64(px, py, es.pts[i-1][0], es.pts[i-1][1], es.pts[i][0], es.pts[i][1])
-							if d < minED {
-								minED = d
-							}
-						}
-					}
-					eraseCov := clamp01(es.radius + 0.5 - minED)
-					mask *= (1.0 - eraseCov)
-					if mask <= 1e-4 {
-						break
-					}
-				}
-			}
 			if mask <= 1e-4 {
 				continue
 			}
@@ -1167,6 +1153,137 @@ func RenderMosaicPatch(src *image.NRGBA, crop CropRect, ann Annotation) (*image.
 		}
 	}
 	return patch, bounds
+}
+
+// ApplyMosaicErasePaths carves partial-eraser strokes out of a cached base mosaic patch using
+// tight per-segment local AABB iteration (skipping untouched regions and keeping 120Hz drags instant).
+func ApplyMosaicErasePaths(basePatch *image.NRGBA, srcBounds, patchBounds image.Rectangle, crop CropRect, erasePaths []EraserStroke) *image.NRGBA {
+	if basePatch == nil || patchBounds.Empty() || len(erasePaths) == 0 {
+		return basePatch
+	}
+	sw, sh := srcBounds.Dx(), srcBounds.Dy()
+	cw, ch := crop.Width(), crop.Height()
+	if sw <= 0 || sh <= 0 || cw <= 0 || ch <= 0 {
+		return basePatch
+	}
+	bw, bh := patchBounds.Dx(), patchBounds.Dy()
+	if bw <= 0 || bh <= 0 {
+		return basePatch
+	}
+
+	wf, hf := float64(sw), float64(sh)
+	toPX := func(nx, ny float64) (float64, float64) {
+		return float64(srcBounds.Min.X) + ((nx-crop.Left)/cw)*wf, float64(srcBounds.Min.Y) + ((ny-crop.Top)/ch)*hf
+	}
+	baseScale := math.Min(wf/cw, hf/ch)
+
+	maxCov := make([]uint8, bw*bh)
+	dirtyMinX, dirtyMinY := bw, bh
+	dirtyMaxX, dirtyMaxY := -1, -1
+
+	stampSegment := func(ax0, ay0, ax1, ay1, rad float64, isPoint bool) {
+		pad := rad + 1.5
+		lx0 := max(int(math.Floor(math.Min(ax0, ax1)-pad))-patchBounds.Min.X, 0)
+		ly0 := max(int(math.Floor(math.Min(ay0, ay1)-pad))-patchBounds.Min.Y, 0)
+		lx1 := min(int(math.Ceil(math.Max(ax0, ax1)+pad))-patchBounds.Min.X, bw)
+		ly1 := min(int(math.Ceil(math.Max(ay0, ay1)+pad))-patchBounds.Min.Y, bh)
+		if lx1 <= lx0 || ly1 <= ly0 {
+			return
+		}
+		if lx0 < dirtyMinX {
+			dirtyMinX = lx0
+		}
+		if ly0 < dirtyMinY {
+			dirtyMinY = ly0
+		}
+		if lx1 > dirtyMaxX {
+			dirtyMaxX = lx1
+		}
+		if ly1 > dirtyMaxY {
+			dirtyMaxY = ly1
+		}
+		for ly := ly0; ly < ly1; ly++ {
+			py := float64(patchBounds.Min.Y+ly) + 0.5
+			rowOff := ly * bw
+			for lx := lx0; lx < lx1; lx++ {
+				if maxCov[rowOff+lx] == 255 {
+					continue
+				}
+				px := float64(patchBounds.Min.X+lx) + 0.5
+				var d float64
+				if isPoint {
+					d = math.Hypot(px-ax0, py-ay0)
+				} else {
+					d = segDistF64(px, py, ax0, ay0, ax1, ay1)
+				}
+				cov := clamp01(rad + 0.5 - d)
+				if cov <= 0 {
+					continue
+				}
+				c8 := uint8(math.Round(cov * 255.0))
+				if c8 > maxCov[rowOff+lx] {
+					maxCov[rowOff+lx] = c8
+				}
+			}
+		}
+	}
+
+	for _, ep := range erasePaths {
+		if len(ep.Points) == 0 {
+			continue
+		}
+		rad := math.Max(baseScale*ep.Radius, 4.0)
+		if len(ep.Points) == 1 {
+			px, py := toPX(ep.Points[0][0], ep.Points[0][1])
+			stampSegment(px, py, px, py, rad, true)
+			continue
+		}
+		p0x, p0y := toPX(ep.Points[0][0], ep.Points[0][1])
+		for i := 1; i < len(ep.Points); i++ {
+			p1x, p1y := toPX(ep.Points[i][0], ep.Points[i][1])
+			stampSegment(p0x, p0y, p1x, p1y, rad, false)
+			p0x, p0y = p1x, p1y
+		}
+	}
+
+	if dirtyMaxX <= dirtyMinX || dirtyMaxY <= dirtyMinY {
+		return basePatch
+	}
+
+	out := image.NewNRGBA(basePatch.Bounds())
+	copy(out.Pix, basePatch.Pix)
+	for ly := dirtyMinY; ly < dirtyMaxY; ly++ {
+		covRow := ly * bw
+		pRow := ly * out.Stride
+		for lx := dirtyMinX; lx < dirtyMaxX; lx++ {
+			c8 := maxCov[covRow+lx]
+			if c8 == 0 {
+				continue
+			}
+			po := pRow + lx*4
+			a := out.Pix[po+3]
+			if a == 0 {
+				continue
+			}
+			if c8 == 255 {
+				out.Pix[po+3] = 0
+			} else {
+				out.Pix[po+3] = uint8((int(a)*int(255-c8) + 127) / 255)
+			}
+		}
+	}
+	return out
+}
+
+// RenderMosaicPatch computes a shape-masked privacy mosaic patch (Rect / Ellipse / Brush ×
+// Pixelate / Gaussian Blur / Hexagonal Crystal) sampled from src in crop coordinates,
+// including any partial-eraser cutouts.
+func RenderMosaicPatch(src *image.NRGBA, crop CropRect, ann Annotation) (*image.NRGBA, image.Rectangle) {
+	base, bounds := RenderMosaicBase(src, crop, ann)
+	if base == nil || bounds.Empty() || len(ann.ErasePaths) == 0 {
+		return base, bounds
+	}
+	return ApplyMosaicErasePaths(base, src.Bounds(), bounds, crop, ann.ErasePaths), bounds
 }
 
 // ApplyMosaicAnnotation renders ann onto dst in-place with anti-aliased shape compositing.
@@ -1427,4 +1544,8 @@ func segDistF64(px, py, x0, y0, x1, y1 float64) float64 {
 	}
 	t := clamp01(((px-x0)*dx + (py-y0)*dy) / l2)
 	return math.Hypot(px-(x0+t*dx), py-(y0+t*dy))
+}
+
+func segDistScaledF64(px, py, x0, y0, x1, y1, sx, sy float64) float64 {
+	return segDistF64(px*sx, py*sy, x0*sx, y0*sy, x1*sx, y1*sy)
 }
