@@ -166,7 +166,7 @@ func (s *State) ActiveInsets() SafeInsets {
 	}
 	if s.Mode == ModeQuickEdit {
 		insets := QuickEditInsets()
-		insets.Bottom = 118
+		insets.Bottom = 104
 		if s.AnnotateOpen {
 			insets.Top = 112
 		}

@@ -34,14 +34,14 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 	}
 
 	wrap := myui.Row(c.Key("quickedit-dock-wrap")).
-		Absolute().Bottom(14).Left(16).Right(16).
+		Absolute().Bottom(0).Left(16).Right(16).
 		Justify(myui.Center).AlignItems(myui.End).
 		Gap(18).
 		PassThrough()
 
 	wrap.Children(func() {
 		// Left pair of circular Liquid Glass buttons: [Crop] [Rotate 90°]
-		myui.Row(c.Key("qe-dock-left")).Gap(12).AlignItems(myui.Center).Margin(0, 0, 4, 0).PassThrough().Children(func() {
+		myui.Row(c.Key("qe-dock-left")).Gap(12).AlignItems(myui.Center).Margin(0, 0, 12, 0).PassThrough().Children(func() {
 			if qeDockCircleBtn(c, "qe-btn-crop", IconCrop, tr.CropTool, st.CropActive, tr.CropToolTip, btnMat).Clicked() {
 				st.CropActive = !st.CropActive
 				st.Viewport.Fit()
@@ -65,11 +65,11 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 			})
 		})
 
-		// Center floating closed-chord semicircular straighten dial (-15° · 0.0° · +15°)
+		// Center bottom-anchored CNC mechanical straighten wheel (-15° ~ +15°, hard-mounted at Bottom(0))
 		a.buildStraightenDial(c, stageW)
 
 		// Right pair of circular Liquid Glass buttons: [Annotate] [Compare]
-		myui.Row(c.Key("qe-dock-right")).Gap(12).AlignItems(myui.Center).Margin(0, 0, 4, 0).PassThrough().Children(func() {
+		myui.Row(c.Key("qe-dock-right")).Gap(12).AlignItems(myui.Center).Margin(0, 0, 12, 0).PassThrough().Children(func() {
 			if qeDockCircleBtn(c, "qe-btn-annotate", IconAnnotate, tr.AnnotateTool, st.AnnotateOpen, tr.AnnotateToolTip, btnMat).Clicked() {
 				st.AnnotateOpen = !st.AnnotateOpen
 				if st.AnnotateOpen && !a.Recipe.Crop.IsFull() {
