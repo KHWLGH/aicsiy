@@ -54,24 +54,44 @@ const (
 	ShapeFillSolid                  // Solid opaque fill (ideal for redaction / masking)
 )
 
+// MosaicShape selects the region mask geometry for an AnnotateMosaic layer.
+type MosaicShape uint8
+
+const (
+	MosaicShapeRect    MosaicShape = iota // Rounded rectangle privacy mask
+	MosaicShapeEllipse                    // Smooth ellipse / circle privacy mask
+	MosaicShapeBrush                      // Freehand brush capsule stroke mask
+)
+
+// MosaicMode selects the privacy filter algorithm for an AnnotateMosaic layer.
+type MosaicMode uint8
+
+const (
+	MosaicPixelate MosaicMode = iota // Crisp averaged square pixel blocks
+	MosaicBlur                       // Smooth 3-pass separable Gaussian frosted glass blur
+	MosaicCrystal                    // Staggered hexagonal crystal facets
+)
+
 // Annotation stores one vector, text, step, or mosaic annotation in normalized [0..1] full oriented-image coordinates.
 type Annotation struct {
-	Kind      AnnotateKind
-	X0, Y0    float64      // Start / anchor point in [0..1] of oriented image
-	X1, Y1    float64      // End point in [0..1] of oriented image
-	Color     color.NRGBA  // Primary ink / badge color
-	Width     float64      // Normalized stroke thickness (e.g. 0.0045=S, 0.008=M, 0.013=L)
-	Points    [][2]float64 // Freehand polyline for Pen & Highlighter
-	Text      string       // Label content for AnnotateText
-	StepNum   int          // Badge index (1, 2, 3...) for AnnotateStep
-	TextStyle TextStyle    // Visual callout style for AnnotateText
-	TextFont  TextFont     // Font family for AnnotateText
-	TextScale float64      // Normalized font height relative to image base (0 defaults from Width)
-	Bold      bool         // Bold typography weight for AnnotateText
-	Italic    bool         // Italic typography style for AnnotateText
-	Underline bool         // Underline decoration for AnnotateText
-	FillMode  ShapeFill    // Interior fill mode for Rect & Ellipse
-	Opacity   float64      // Opacity in [0.15..1.0]; 0 defaults to 1.0
+	Kind        AnnotateKind
+	X0, Y0      float64      // Start / anchor point in [0..1] of oriented image
+	X1, Y1      float64      // End point in [0..1] of oriented image
+	Color       color.NRGBA  // Primary ink / badge color
+	Width       float64      // Normalized stroke thickness (e.g. 0.0045=S, 0.008=M, 0.013=L)
+	Points      [][2]float64 // Freehand polyline for Pen, Highlighter & Brush Mosaic
+	Text        string       // Label content for AnnotateText
+	StepNum     int          // Badge index (1, 2, 3...) for AnnotateStep
+	TextStyle   TextStyle    // Visual callout style for AnnotateText
+	TextFont    TextFont     // Font family for AnnotateText
+	TextScale   float64      // Normalized font height relative to image base (0 defaults from Width)
+	Bold        bool         // Bold typography weight for AnnotateText
+	Italic      bool         // Italic typography style for AnnotateText
+	Underline   bool         // Underline decoration for AnnotateText
+	FillMode    ShapeFill    // Interior fill mode for Rect & Ellipse
+	MosaicShape MosaicShape  // Mask geometry for AnnotateMosaic
+	MosaicMode  MosaicMode   // Privacy filter algorithm for AnnotateMosaic
+	Opacity     float64      // Opacity in [0.15..1.0]; 0 defaults to 1.0
 }
 
 // EffectiveOpacity returns the active opacity multiplier in [0.15..1.0].
@@ -198,6 +218,23 @@ func (a *Annotation) BoundsNorm() (minX, minY, maxX, maxY float64) {
 				maxY = math.Max(maxY, pt[1])
 			}
 			return minX, minY, maxX, maxY
+		}
+	case AnnotateMosaic:
+		if a.MosaicShape == MosaicShapeBrush {
+			r := math.Max(a.Width*2.6, 0.018)
+			if len(a.Points) > 0 {
+				minX, maxX = a.Points[0][0], a.Points[0][0]
+				minY, maxY = a.Points[0][1], a.Points[0][1]
+				for _, pt := range a.Points[1:] {
+					minX = math.Min(minX, pt[0])
+					maxX = math.Max(maxX, pt[0])
+					minY = math.Min(minY, pt[1])
+					maxY = math.Max(maxY, pt[1])
+				}
+				return math.Max(0, minX-r), math.Max(0, minY-r), math.Min(1, maxX+r), math.Min(1, maxY+r)
+			}
+			return math.Max(0, math.Min(a.X0, a.X1)-r), math.Max(0, math.Min(a.Y0, a.Y1)-r),
+				math.Min(1, math.Max(a.X0, a.X1)+r), math.Min(1, math.Max(a.Y0, a.Y1)+r)
 		}
 	}
 	return math.Min(a.X0, a.X1), math.Min(a.Y0, a.Y1), math.Max(a.X0, a.X1), math.Max(a.Y0, a.Y1)
@@ -338,6 +375,51 @@ func (s *AnnotationStack) SendToBack(idx int) int {
 	copy(s.Items[1:idx+1], s.Items[:idx])
 	s.Items[0] = it
 	return 0
+}
+
+// MoveUp shifts annotation at idx one step higher in z-order (closer to front) and returns its new index.
+func (s *AnnotationStack) MoveUp(idx int) int {
+	if idx < 0 || idx >= len(s.Items)-1 {
+		return idx
+	}
+	s.RecordSnapshot()
+	s.Items[idx], s.Items[idx+1] = s.Items[idx+1], s.Items[idx]
+	return idx + 1
+}
+
+// MoveDown shifts annotation at idx one step lower in z-order (closer to back) and returns its new index.
+func (s *AnnotationStack) MoveDown(idx int) int {
+	if idx <= 0 || idx >= len(s.Items) {
+		return idx
+	}
+	s.RecordSnapshot()
+	s.Items[idx], s.Items[idx-1] = s.Items[idx-1], s.Items[idx]
+	return idx - 1
+}
+
+// MoveTo moves annotation from index `from` to index `to` in z-order and returns its new index.
+func (s *AnnotationStack) MoveTo(from, to int) int {
+	n := len(s.Items)
+	if from < 0 || from >= n {
+		return from
+	}
+	if to < 0 {
+		to = 0
+	} else if to >= n {
+		to = n - 1
+	}
+	if from == to {
+		return from
+	}
+	s.RecordSnapshot()
+	it := s.Items[from]
+	if from < to {
+		copy(s.Items[from:to], s.Items[from+1:to+1])
+	} else {
+		copy(s.Items[to+1:from+1], s.Items[to:from])
+	}
+	s.Items[to] = it
+	return to
 }
 
 // DuplicateAt clones annotation at idx, nudges it slightly, and returns the new item's index.
@@ -620,8 +702,8 @@ func PaintVectorAnnotation(p *ui.Painter, box ui.Rect, visCrop CropRect, ann Ann
 	}
 }
 
-// RasterizeAnnotations composites all annotations (Mosaic + Vector/Step/Text) onto dst,
-// guaranteeing 100% WYSIWYG parity with the live GPU stage.
+// RasterizeAnnotations composites all annotations (Mosaic + Vector/Step/Text) onto dst
+// in exact z-order (items[0..N-1]), guaranteeing 100% WYSIWYG parity with the live GPU stage.
 func RasterizeAnnotations(dst *image.NRGBA, crop CropRect, items []Annotation) {
 	if dst == nil || len(items) == 0 {
 		return
@@ -632,51 +714,46 @@ func RasterizeAnnotations(dst *image.NRGBA, crop CropRect, items []Annotation) {
 		return
 	}
 
-	cw := crop.Width()
-	ch := crop.Height()
-	wf, hf := float64(w), float64(h)
-	toPX := func(nx, ny float64) (float64, float64) {
-		return ((nx - crop.Left) / cw) * wf, ((ny - crop.Top) / ch) * hf
-	}
-	baseScale := math.Min(wf/cw, hf/ch)
-
-	// 1. Apply regional pixel-sampled Mosaic directly onto graded dst pixels in z-order,
-	// and collect vector/step/text annotations onto a transparent MyGo raster layer.
-	hasVector := false
-	for _, a := range items {
-		if a.Kind == AnnotateMosaic {
-			x0, y0 := toPX(math.Min(a.X0, a.X1), math.Min(a.Y0, a.Y1))
-			x1, y1 := toPX(math.Max(a.X0, a.X1), math.Max(a.Y0, a.Y1))
-			mult := 2.2
-			if a.Width > 0 {
-				mult = a.Width * 250.0
-			}
-			block := max(int(math.Round(baseScale*0.008*mult)), 8)
-			applyMosaic(dst, int(x0), int(y0), int(x1), int(y1), block)
-		} else if a.Kind != AnnotateSelect {
-			hasVector = true
+	flushVectors := func(run []Annotation) {
+		if len(run) == 0 {
+			return
 		}
-	}
-
-	if !hasVector {
-		return
-	}
-
-	// 2. Render all vector shapes, step counters, and Unicode/CJK text via MyGo's native rasterizer.
-	tt := ui.NewTester(func(c *ui.Context) {
-		c.Root().Background(ui.Transparent)
-		ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
-			for _, a := range items {
-				if a.Kind != AnnotateMosaic && a.Kind != AnnotateSelect {
+		tt := ui.NewTester(func(c *ui.Context) {
+			c.Root().Background(ui.Transparent)
+			ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
+				for _, a := range run {
 					PaintVectorAnnotation(p, r, crop, a)
 				}
-			}
-		})
-	}, w, h)
-	tt.Frame()
-	overlay := tt.Image() // premultiplied *image.RGBA
+			})
+		}, w, h)
+		tt.Frame()
+		overlay := tt.Image() // premultiplied *image.RGBA
+		compositePremulOverNRGBA(dst, overlay)
+	}
 
-	// 3. Premultiplied Porter-Duff SrcOver composite onto non-premultiplied dst *image.NRGBA
+	var vecRun []Annotation
+	for _, item := range items {
+		if item.Kind == AnnotateSelect {
+			continue
+		}
+		if item.Kind == AnnotateMosaic {
+			if len(vecRun) > 0 {
+				flushVectors(vecRun)
+				vecRun = vecRun[:0]
+			}
+			ApplyMosaicAnnotation(dst, crop, item)
+			continue
+		}
+		vecRun = append(vecRun, item)
+	}
+	if len(vecRun) > 0 {
+		flushVectors(vecRun)
+	}
+}
+
+func compositePremulOverNRGBA(dst *image.NRGBA, overlay *image.RGBA) {
+	w := dst.Bounds().Dx()
+	h := dst.Bounds().Dy()
 	for y := 0; y < h; y++ {
 		oRow := y * overlay.Stride
 		dRow := (dst.Bounds().Min.Y+y)*dst.Stride + dst.Bounds().Min.X*4
@@ -714,44 +791,409 @@ func RasterizeAnnotations(dst *image.NRGBA, crop CropRect, items []Annotation) {
 	}
 }
 
-func applyMosaic(dst *image.NRGBA, x0, y0, x1, y1, block int) {
-	b := dst.Bounds()
-	x0 = max(x0, b.Min.X)
-	y0 = max(y0, b.Min.Y)
-	x1 = min(x1, b.Max.X)
-	y1 = min(y1, b.Max.Y)
-	if x1 <= x0 || y1 <= y0 || block < 2 {
+// RenderMosaicPatch computes a shape-masked privacy mosaic patch (Rect / Ellipse / Brush ×
+// Pixelate / Gaussian Blur / Hexagonal Crystal) sampled from src in crop coordinates.
+// The returned patch has bounds (0, 0)-(bounds.Dx(), bounds.Dy()) with smooth 1px anti-aliased
+// alpha edges and corresponds to `bounds` in src's coordinate space.
+func RenderMosaicPatch(src *image.NRGBA, crop CropRect, ann Annotation) (*image.NRGBA, image.Rectangle) {
+	if src == nil || ann.Kind != AnnotateMosaic {
+		return nil, image.Rectangle{}
+	}
+	sb := src.Bounds()
+	sw, sh := sb.Dx(), sb.Dy()
+	cw, ch := crop.Width(), crop.Height()
+	if sw <= 0 || sh <= 0 || cw <= 0 || ch <= 0 {
+		return nil, image.Rectangle{}
+	}
+
+	wf, hf := float64(sw), float64(sh)
+	toPX := func(nx, ny float64) (float64, float64) {
+		return float64(sb.Min.X) + ((nx-crop.Left)/cw)*wf, float64(sb.Min.Y) + ((ny-crop.Top)/ch)*hf
+	}
+	baseScale := math.Min(wf/cw, hf/ch)
+	mult := 2.2
+	if ann.Width > 0 {
+		mult = ann.Width * 250.0
+	}
+	cell := math.Max(baseScale*0.008*mult, 5.0)
+	brushRadius := math.Max(baseScale*ann.Width*2.6, 8.0)
+
+	var fx0, fy0, fx1, fy1 float64
+	var brushPts [][2]float64
+	if ann.MosaicShape == MosaicShapeBrush {
+		if len(ann.Points) > 0 {
+			brushPts = make([][2]float64, len(ann.Points))
+			for i, pt := range ann.Points {
+				px, py := toPX(pt[0], pt[1])
+				brushPts[i] = [2]float64{px, py}
+				if i == 0 {
+					fx0, fx1 = px, px
+					fy0, fy1 = py, py
+				} else {
+					fx0 = math.Min(fx0, px)
+					fx1 = math.Max(fx1, px)
+					fy0 = math.Min(fy0, py)
+					fy1 = math.Max(fy1, py)
+				}
+			}
+		} else {
+			p0x, p0y := toPX(ann.X0, ann.Y0)
+			p1x, p1y := toPX(ann.X1, ann.Y1)
+			brushPts = [][2]float64{{p0x, p0y}, {p1x, p1y}}
+			fx0, fx1 = math.Min(p0x, p1x), math.Max(p0x, p1x)
+			fy0, fy1 = math.Min(p0y, p1y), math.Max(p0y, p1y)
+		}
+		pad := brushRadius + 2.0
+		fx0 -= pad
+		fy0 -= pad
+		fx1 += pad
+		fy1 += pad
+	} else {
+		p0x, p0y := toPX(ann.X0, ann.Y0)
+		p1x, p1y := toPX(ann.X1, ann.Y1)
+		fx0, fx1 = math.Min(p0x, p1x), math.Max(p0x, p1x)
+		fy0, fy1 = math.Min(p0y, p1y), math.Max(p0y, p1y)
+	}
+
+	ix0 := max(int(math.Floor(fx0)), sb.Min.X)
+	iy0 := max(int(math.Floor(fy0)), sb.Min.Y)
+	ix1 := min(int(math.Ceil(fx1)), sb.Max.X)
+	iy1 := min(int(math.Ceil(fy1)), sb.Max.Y)
+	if ix1 <= ix0 || iy1 <= iy0 {
+		return nil, image.Rectangle{}
+	}
+	bounds := image.Rect(ix0, iy0, ix1, iy1)
+	bw, bh := bounds.Dx(), bounds.Dy()
+
+	// 1. Compute filtered privacy buffer over `bounds`
+	var filtered *image.NRGBA
+	switch ann.MosaicMode {
+	case MosaicBlur:
+		rad := clampInt(int(math.Round(cell*0.85)), 3, 64)
+		filtered = mosaicFilterBlur(src, bounds, rad)
+	case MosaicCrystal:
+		filtered = mosaicFilterCrystal(src, bounds, math.Max(cell*1.15, 6.0))
+	default: // MosaicPixelate
+		block := max(int(math.Round(cell)), 4)
+		filtered = mosaicFilterPixelate(src, bounds, block)
+	}
+
+	// 2. Apply smooth 1px anti-aliased shape mask (Rect / Ellipse / Brush)
+	patch := image.NewNRGBA(image.Rect(0, 0, bw, bh))
+	rw := math.Max(fx1-fx0, 1.0)
+	rh := math.Max(fy1-fy0, 1.0)
+	cx := (fx0 + fx1) * 0.5
+	cy := (fy0 + fy1) * 0.5
+	halfW := rw * 0.5
+	halfH := rh * 0.5
+	rectRad := math.Min(math.Min(rw, rh)*0.08, 6.0)
+	ellRX := math.Max(halfW, 0.5)
+	ellRY := math.Max(halfH, 0.5)
+	ellMinR := math.Min(ellRX, ellRY)
+
+	for ly := 0; ly < bh; ly++ {
+		py := float64(bounds.Min.Y+ly) + 0.5
+		fRow := ly * filtered.Stride
+		pRow := ly * patch.Stride
+		sRow := (bounds.Min.Y+ly-sb.Min.Y)*src.Stride + (bounds.Min.X-sb.Min.X)*4
+		for lx := 0; lx < bw; lx++ {
+			px := float64(bounds.Min.X+lx) + 0.5
+			var mask float64
+			switch ann.MosaicShape {
+			case MosaicShapeEllipse:
+				d := math.Hypot((px-cx)/ellRX, (py-cy)/ellRY)
+				mask = clamp01((1.0-d)*ellMinR + 0.5)
+			case MosaicShapeBrush:
+				minD := math.MaxFloat64
+				if len(brushPts) == 1 {
+					minD = math.Hypot(px-brushPts[0][0], py-brushPts[0][1])
+				} else {
+					for i := 1; i < len(brushPts); i++ {
+						d := segDistF64(px, py, brushPts[i-1][0], brushPts[i-1][1], brushPts[i][0], brushPts[i][1])
+						if d < minD {
+							minD = d
+						}
+					}
+				}
+				mask = clamp01(brushRadius + 0.5 - minD)
+			default: // MosaicShapeRect (rounded rect SDF)
+				qx := math.Abs(px-cx) - (halfW - rectRad)
+				qy := math.Abs(py-cy) - (halfH - rectRad)
+				sdf := math.Hypot(math.Max(qx, 0), math.Max(qy, 0)) + math.Min(math.Max(qx, qy), 0) - rectRad
+				mask = clamp01(0.5 - sdf)
+			}
+			if mask <= 1e-4 {
+				continue
+			}
+			fo := fRow + lx*4
+			po := pRow + lx*4
+			so := sRow + lx*4
+			srcA := float64(src.Pix[so+3])
+			patch.Pix[po+0] = filtered.Pix[fo+0]
+			patch.Pix[po+1] = filtered.Pix[fo+1]
+			patch.Pix[po+2] = filtered.Pix[fo+2]
+			patch.Pix[po+3] = uint8(math.Round(srcA * mask))
+		}
+	}
+	return patch, bounds
+}
+
+// ApplyMosaicAnnotation renders ann onto dst in-place with anti-aliased shape compositing.
+func ApplyMosaicAnnotation(dst *image.NRGBA, crop CropRect, ann Annotation) {
+	patch, bounds := RenderMosaicPatch(dst, crop, ann)
+	if patch == nil || bounds.Empty() {
 		return
 	}
-	for by := y0; by < y1; by += block {
-		ye := min(by+block, y1)
-		for bx := x0; bx < x1; bx += block {
-			xe := min(bx+block, x1)
-			var sr, sg, sb, sa, cnt int64
-			for y := by; y < ye; y++ {
-				for x := bx; x < xe; x++ {
-					c := dst.NRGBAAt(x, y)
-					sr += int64(c.R)
-					sg += int64(c.G)
-					sb += int64(c.B)
-					sa += int64(c.A)
+	bw, bh := bounds.Dx(), bounds.Dy()
+	sb := dst.Bounds()
+	for ly := 0; ly < bh; ly++ {
+		pRow := ly * patch.Stride
+		dRow := (bounds.Min.Y+ly-sb.Min.Y)*dst.Stride + (bounds.Min.X-sb.Min.X)*4
+		for lx := 0; lx < bw; lx++ {
+			po := pRow + lx*4
+			pa := patch.Pix[po+3]
+			if pa == 0 {
+				continue
+			}
+			do := dRow + lx*4
+			if pa == 255 {
+				dst.Pix[do+0] = patch.Pix[po+0]
+				dst.Pix[do+1] = patch.Pix[po+1]
+				dst.Pix[do+2] = patch.Pix[po+2]
+				dst.Pix[do+3] = 255
+				continue
+			}
+			a := float64(pa) / 255.0
+			inv := 1.0 - a
+			dst.Pix[do+0] = uint8(math.Round(float64(patch.Pix[po+0])*a + float64(dst.Pix[do+0])*inv))
+			dst.Pix[do+1] = uint8(math.Round(float64(patch.Pix[po+1])*a + float64(dst.Pix[do+1])*inv))
+			dst.Pix[do+2] = uint8(math.Round(float64(patch.Pix[po+2])*a + float64(dst.Pix[do+2])*inv))
+		}
+	}
+}
+
+func mosaicFilterPixelate(src *image.NRGBA, bounds image.Rectangle, block int) *image.NRGBA {
+	bw, bh := bounds.Dx(), bounds.Dy()
+	out := image.NewNRGBA(image.Rect(0, 0, bw, bh))
+	sb := src.Bounds()
+	for by := 0; by < bh; by += block {
+		ye := min(by+block, bh)
+		for bx := 0; bx < bw; bx += block {
+			xe := min(bx+block, bw)
+			var sr, sg, sbSum, sa, cnt int64
+			for ly := by; ly < ye; ly++ {
+				sRow := (bounds.Min.Y+ly-sb.Min.Y)*src.Stride + (bounds.Min.X-sb.Min.X)*4
+				for lx := bx; lx < xe; lx++ {
+					so := sRow + lx*4
+					sr += int64(src.Pix[so+0])
+					sg += int64(src.Pix[so+1])
+					sbSum += int64(src.Pix[so+2])
+					sa += int64(src.Pix[so+3])
 					cnt++
 				}
 			}
 			if cnt == 0 {
 				continue
 			}
-			avg := color.NRGBA{
-				R: uint8(sr / cnt),
-				G: uint8(sg / cnt),
-				B: uint8(sb / cnt),
-				A: uint8(sa / cnt),
-			}
-			for y := by; y < ye; y++ {
-				for x := bx; x < xe; x++ {
-					dst.SetNRGBA(x, y, avg)
+			r8, g8, b8, a8 := uint8(sr/cnt), uint8(sg/cnt), uint8(sbSum/cnt), uint8(sa/cnt)
+			for ly := by; ly < ye; ly++ {
+				oRow := ly * out.Stride
+				for lx := bx; lx < xe; lx++ {
+					oo := oRow + lx*4
+					out.Pix[oo+0] = r8
+					out.Pix[oo+1] = g8
+					out.Pix[oo+2] = b8
+					out.Pix[oo+3] = a8
 				}
 			}
 		}
 	}
+	return out
+}
+
+func mosaicFilterBlur(src *image.NRGBA, bounds image.Rectangle, rad int) *image.NRGBA {
+	sb := src.Bounds()
+	halo := rad * 2
+	px0 := max(bounds.Min.X-halo, sb.Min.X)
+	py0 := max(bounds.Min.Y-halo, sb.Min.Y)
+	px1 := min(bounds.Max.X+halo, sb.Max.X)
+	py1 := min(bounds.Max.Y+halo, sb.Max.Y)
+	pw, ph := px1-px0, py1-py0
+	bufA := make([]uint8, pw*ph*4)
+	bufB := make([]uint8, pw*ph*4)
+
+	for y := 0; y < ph; y++ {
+		sOff := (py0+y-sb.Min.Y)*src.Stride + (px0-sb.Min.X)*4
+		dOff := y * pw * 4
+		copy(bufA[dOff:dOff+pw*4], src.Pix[sOff:sOff+pw*4])
+	}
+
+	// 3-pass separable sliding-window box blur approximates true Gaussian blur in O(W*H)
+	boxPassH := func(in, out []uint8, r int) {
+		win := r*2 + 1
+		for y := 0; y < ph; y++ {
+			row := y * pw * 4
+			var sr, sg, sbSum, sa int
+			for k := -r; k <= r; k++ {
+				cx := clampInt(k, 0, pw-1)
+				o := row + cx*4
+				sr += int(in[o+0])
+				sg += int(in[o+1])
+				sbSum += int(in[o+2])
+				sa += int(in[o+3])
+			}
+			for x := 0; x < pw; x++ {
+				o := row + x*4
+				out[o+0] = uint8(sr / win)
+				out[o+1] = uint8(sg / win)
+				out[o+2] = uint8(sbSum / win)
+				out[o+3] = uint8(sa / win)
+				rem := clampInt(x-r, 0, pw-1)
+				add := clampInt(x+r+1, 0, pw-1)
+				ro := row + rem*4
+				ao := row + add*4
+				sr += int(in[ao+0]) - int(in[ro+0])
+				sg += int(in[ao+1]) - int(in[ro+1])
+				sbSum += int(in[ao+2]) - int(in[ro+2])
+				sa += int(in[ao+3]) - int(in[ro+3])
+			}
+		}
+	}
+	boxPassV := func(in, out []uint8, r int) {
+		win := r*2 + 1
+		stride := pw * 4
+		for x := 0; x < pw; x++ {
+			col := x * 4
+			var sr, sg, sbSum, sa int
+			for k := -r; k <= r; k++ {
+				cy := clampInt(k, 0, ph-1)
+				o := cy*stride + col
+				sr += int(in[o+0])
+				sg += int(in[o+1])
+				sbSum += int(in[o+2])
+				sa += int(in[o+3])
+			}
+			for y := 0; y < ph; y++ {
+				o := y*stride + col
+				out[o+0] = uint8(sr / win)
+				out[o+1] = uint8(sg / win)
+				out[o+2] = uint8(sbSum / win)
+				out[o+3] = uint8(sa / win)
+				rem := clampInt(y-r, 0, ph-1)
+				add := clampInt(y+r+1, 0, ph-1)
+				ro := rem*stride + col
+				ao := add*stride + col
+				sr += int(in[ao+0]) - int(in[ro+0])
+				sg += int(in[ao+1]) - int(in[ro+1])
+				sbSum += int(in[ao+2]) - int(in[ro+2])
+				sa += int(in[ao+3]) - int(in[ro+3])
+			}
+		}
+	}
+
+	rPass := max(rad/2, 2)
+	for pass := 0; pass < 3; pass++ {
+		boxPassH(bufA, bufB, rPass)
+		boxPassV(bufB, bufA, rPass)
+	}
+
+	bw, bh := bounds.Dx(), bounds.Dy()
+	out := image.NewNRGBA(image.Rect(0, 0, bw, bh))
+	offX := bounds.Min.X - px0
+	offY := bounds.Min.Y - py0
+	for ly := 0; ly < bh; ly++ {
+		sOff := ((offY+ly)*pw + offX) * 4
+		dOff := ly * out.Stride
+		copy(out.Pix[dOff:dOff+bw*4], bufA[sOff:sOff+bw*4])
+	}
+	return out
+}
+
+func mosaicFilterCrystal(src *image.NRGBA, bounds image.Rectangle, hexW float64) *image.NRGBA {
+	bw, bh := bounds.Dx(), bounds.Dy()
+	out := image.NewNRGBA(image.Rect(0, 0, bw, bh))
+	sb := src.Bounds()
+	hexH := hexW * 0.8660254037844386
+	cols := int(math.Ceil(float64(bw)/hexW)) + 4
+	rows := int(math.Ceil(float64(bh)/hexH)) + 4
+
+	type hexAccum struct {
+		r, g, b, a, cnt int64
+	}
+	grid := make([]hexAccum, rows*cols)
+	assign := make([]int32, bw*bh)
+	facet := make([]float32, bw*bh)
+
+	for ly := 0; ly < bh; ly++ {
+		fy := float64(ly) + 0.5
+		baseR := int(math.Floor(fy / hexH))
+		sRow := (bounds.Min.Y+ly-sb.Min.Y)*src.Stride + (bounds.Min.X-sb.Min.X)*4
+		for lx := 0; lx < bw; lx++ {
+			fx := float64(lx) + 0.5
+			bestD2 := math.MaxFloat64
+			bestIdx := 0
+			var bestDX, bestDY float64
+			for dr := -1; dr <= 1; dr++ {
+				rr := baseR + dr
+				cy := (float64(rr) + 0.5) * hexH
+				shift := 0.0
+				if rr&1 != 0 {
+					shift = hexW * 0.5
+				}
+				baseC := int(math.Floor((fx - shift) / hexW))
+				for dc := -1; dc <= 1; dc++ {
+					cc := baseC + dc
+					cx := (float64(cc)+0.5)*hexW + shift
+					dx := fx - cx
+					dy := fy - cy
+					d2 := dx*dx + dy*dy
+					if d2 < bestD2 {
+						bestD2 = d2
+						gr := clampInt(rr+1, 0, rows-1)
+						gc := clampInt(cc+1, 0, cols-1)
+						bestIdx = gr*cols + gc
+						bestDX, bestDY = dx, dy
+					}
+				}
+			}
+			pixIdx := ly*bw + lx
+			assign[pixIdx] = int32(bestIdx)
+			facet[pixIdx] = float32(clampF((bestDX+bestDY)/(hexW*0.75), -1.0, 1.0) * 0.055)
+			so := sRow + lx*4
+			acc := &grid[bestIdx]
+			acc.r += int64(src.Pix[so+0])
+			acc.g += int64(src.Pix[so+1])
+			acc.b += int64(src.Pix[so+2])
+			acc.a += int64(src.Pix[so+3])
+			acc.cnt++
+		}
+	}
+
+	for ly := 0; ly < bh; ly++ {
+		oRow := ly * out.Stride
+		for lx := 0; lx < bw; lx++ {
+			pixIdx := ly*bw + lx
+			acc := grid[assign[pixIdx]]
+			if acc.cnt == 0 {
+				continue
+			}
+			f := 1.0 + float64(facet[pixIdx])
+			oo := oRow + lx*4
+			out.Pix[oo+0] = uint8(math.Round(clampF(float64(acc.r)/float64(acc.cnt)*f, 0, 255)))
+			out.Pix[oo+1] = uint8(math.Round(clampF(float64(acc.g)/float64(acc.cnt)*f, 0, 255)))
+			out.Pix[oo+2] = uint8(math.Round(clampF(float64(acc.b)/float64(acc.cnt)*f, 0, 255)))
+			out.Pix[oo+3] = uint8(acc.a / acc.cnt)
+		}
+	}
+	return out
+}
+
+func segDistF64(px, py, x0, y0, x1, y1 float64) float64 {
+	dx, dy := x1-x0, y1-y0
+	l2 := dx*dx + dy*dy
+	if l2 < 1e-6 {
+		return math.Hypot(px-x0, py-y0)
+	}
+	t := clamp01(((px-x0)*dx + (py-y0)*dy) / l2)
+	return math.Hypot(px-(x0+t*dx), py-(y0+t*dy))
 }

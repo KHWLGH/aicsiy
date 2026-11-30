@@ -240,6 +240,19 @@ type Strings struct {
 	LayerFront       string
 	LayerBack        string
 	LayerDuplicate   string
+	LayerMoveUp      string
+	LayerMoveDown    string
+	LayerEditText    string
+	LayerMenuDelete  string
+	LayerReorderHint string
+	MosaicShapeHeading string
+	MosaicShapeRect    string
+	MosaicShapeEllipse string
+	MosaicShapeBrush   string
+	MosaicModeHeading  string
+	MosaicModePixel    string
+	MosaicModeBlur     string
+	MosaicModeCrystal  string
 	Undo             string
 	Redo            string
 	Clear           string
@@ -559,11 +572,24 @@ var zhStrings = Strings{
 	FillOutline:      "仅描边",
 	FillSoft:         "半透明",
 	FillSolid:        "实心遮挡",
-	OpacityLabel:     "不透明度",
-	LayerFront:       "置顶",
-	LayerBack:        "置底",
-	LayerDuplicate:   "复制",
-	Undo:             "撤销",
+	OpacityLabel:       "不透明度",
+	LayerFront:         "置顶",
+	LayerBack:          "置底",
+	LayerDuplicate:     "复制",
+	LayerMoveUp:        "上移一层",
+	LayerMoveDown:      "下移一层",
+	LayerEditText:      "编辑文字",
+	LayerMenuDelete:    "删除图层",
+	LayerReorderHint:   "拖拽排序 · 右键菜单",
+	MosaicShapeHeading: "马赛克形状",
+	MosaicShapeRect:    "矩形",
+	MosaicShapeEllipse: "椭圆",
+	MosaicShapeBrush:   "涂抹",
+	MosaicModeHeading:  "马赛克样式",
+	MosaicModePixel:    "像素格",
+	MosaicModeBlur:     "高斯磨砂",
+	MosaicModeCrystal:  "蜂巢晶格",
+	Undo:               "撤销",
 	Redo:              "重做",
 	Clear:             "清空",
 	DeleteSelected:    "删除选中",
@@ -877,11 +903,24 @@ var enStrings = Strings{
 	FillOutline:      "Stroke",
 	FillSoft:         "Soft Fill",
 	FillSolid:        "Solid",
-	OpacityLabel:     "Opacity",
-	LayerFront:       "Front",
-	LayerBack:        "Back",
-	LayerDuplicate:   "Clone",
-	Undo:             "Undo",
+	OpacityLabel:       "Opacity",
+	LayerFront:         "Front",
+	LayerBack:          "Back",
+	LayerDuplicate:     "Clone",
+	LayerMoveUp:        "Move Up",
+	LayerMoveDown:      "Move Down",
+	LayerEditText:      "Edit Text",
+	LayerMenuDelete:    "Delete Layer",
+	LayerReorderHint:   "Drag reorder · Right-click menu",
+	MosaicShapeHeading: "Mosaic Shape",
+	MosaicShapeRect:    "Rect",
+	MosaicShapeEllipse: "Ellipse",
+	MosaicShapeBrush:   "Brush",
+	MosaicModeHeading:  "Mosaic Style",
+	MosaicModePixel:    "Pixelate",
+	MosaicModeBlur:     "Blur",
+	MosaicModeCrystal:  "Crystal",
+	Undo:               "Undo",
 	Redo:              "Redo",
 	Clear:             "Clear",
 	DeleteSelected:    "Delete",
