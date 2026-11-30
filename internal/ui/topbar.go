@@ -97,6 +97,8 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	maxTitleW := max(stageW-rightOffset-390, 140)
 	if st.Mode == app.ModeQuickEdit {
 		maxTitleW = max(stageW-rightOffset-280, 160)
+	} else if st.Mode == app.ModeAnnotate {
+		maxTitleW = max(stageW-rightOffset-360, 140)
 	}
 
 	leftCluster := myui.Row(c.Key("top-left-cluster")).
@@ -105,7 +107,27 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 		PassThrough()
 
 	leftCluster.Children(func() {
-		if st.Mode == app.ModeQuickEdit {
+		if st.Mode == app.ModeAnnotate {
+			backBtn := myui.Row(c.Key("top-ann-back-btn")).
+				Height(36).Padding(0, 13).Gap(5).
+				AlignItems(myui.Center).
+				Radius(18).
+				Material(pillMat(true)).
+				Cursor(myui.CursorPointer).
+				Tooltip(tr.BackToQuickEdit + " (Esc)").
+				Label(tr.BackToQuickEdit)
+			if backBtn.Hovered() {
+				topHovered = true
+			}
+			backBtn.Children(func() {
+				myui.Icon(c, IconArrowLeft).Size(13.5, 13.5).TextColor(ColorAccentCyan)
+				myui.Text(c, tr.BackToQuickEdit).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
+			})
+			if backBtn.Clicked() {
+				a.commitPendingText()
+				st.ExitAnnotate()
+			}
+		} else if st.Mode == app.ModeQuickEdit {
 			backBtn := myui.Row(c.Key("top-back-btn")).
 				Height(36).Padding(0, 13).Gap(5).
 				AlignItems(myui.Center).
@@ -155,7 +177,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			topHovered = true
 		}
 		titlePill.Children(func() {
-			if brandIconBitmap != nil && st.Mode != app.ModeQuickEdit {
+			if brandIconBitmap != nil && st.Mode == app.ModeInspect {
 				myui.Image(c, brandIconBitmap).Size(16, 16).Radius(4).Shrink(0)
 			}
 			myui.Text(c, fileName).
@@ -165,7 +187,12 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 				myui.Text(c, fmt.Sprintf("%d/%d", st.Playlist.Index()+1, st.Playlist.Len())).
 					FontSize(11).Font("monospace").FontFeatures("tnum").TextColor(ColorTextMuted).SingleLine().Shrink(0)
 			}
-			if modified {
+			if st.Mode == app.ModeAnnotate {
+				myui.Row(c).Padding(2, 7).Radius(9).Gap(4).AlignItems(myui.Center).Background(ColorAccentSoft).Shrink(0).Children(func() {
+					myui.Box(c).Size(5, 5).Radius(2.5).Background(ColorAccentCyan).Shrink(0)
+					myui.Text(c, tr.AnnotateModeBadge).FontSize(10).FontWeight(600).TextColor(ColorAccentBright).SingleLine().Shrink(0)
+				})
+			} else if modified {
 				myui.Row(c).Padding(2, 7).Radius(9).Gap(4).AlignItems(myui.Center).Background(ColorAccentSoft).Shrink(0).Children(func() {
 					myui.Box(c).Size(5, 5).Radius(2.5).Background(ColorAccentCyan).Shrink(0)
 					myui.Text(c, tr.EditedBadge).FontSize(10).FontWeight(600).TextColor(ColorAccentBright).SingleLine().Shrink(0)
@@ -176,6 +203,71 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			st.PaletteOpen = true
 		}
 	})
+
+	// 3a. Dedicated Annotation Workspace Top-Right Capsule (Single unified top bar — zero stacked second bar!):
+	//     [Fit | 1:1 | - 100% + | Undo | Redo | ⚙]
+	if st.Mode == app.ModeAnnotate {
+		pct := st.Viewport.Percent(stageW, st.StageH, imgW, imgH, insets)
+		isActualAnn := !st.Viewport.FitMode && pct == 100
+		annRight := myui.Row(c.Key("ann-right-pill")).
+			Absolute().Top(12).Right(rightOffset).
+			Height(36).Padding(4, 6).Gap(2).
+			AlignItems(myui.Center).
+			Radius(18).
+			Material(pillMat(false))
+		if annRight.Hovered() {
+			topHovered = true
+		}
+		annRight.Children(func() {
+			if pillTextBtn(c, "ann-btn-fit", tr.Fit, st.Viewport.FitMode, tr.FitTip).Clicked() {
+				st.Viewport.Fit()
+			}
+			if pillTextBtn(c, "ann-btn-1x", tr.ActualSize, isActualAnn, tr.ActualSizeTip).Clicked() && imgW > 0 {
+				st.Viewport.SetActualSize(-1, -1, stageW, st.StageH, imgW, imgH, insets)
+			}
+			pillDivider(c)
+			if topIconBtn(c, "ann-zoom-out", IconMinus, false, tr.ZoomOutTip).Clicked() && imgW > 0 {
+				cx, cy := st.Viewport.AnchorCenter(stageW, st.StageH, imgW, imgH, insets)
+				st.Viewport.ZoomAt(cx, cy, stageW, st.StageH, imgW, imgH, 0.8, insets)
+			}
+			zoomLbl := fmt.Sprintf("%d%%", pct)
+			pctBtn := myui.Box(c.Key("ann-zoom-pct")).
+				MinWidth(48).Height(26).Padding(0, 6).Radius(13).Center().
+				Cursor(myui.CursorPointer).
+				Tooltip(tr.ZoomPctTip).
+				Label(zoomLbl)
+			if pctBtn.Hovered() {
+				pctBtn.Background(ColorPillHover)
+			}
+			pctBtn.Children(func() {
+				myui.Text(c, zoomLbl).FontSize(11.5).FontWeight(600).FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine()
+			})
+			if pctBtn.Clicked() && imgW > 0 {
+				cx, cy := st.Viewport.AnchorCenter(stageW, st.StageH, imgW, imgH, insets)
+				st.Viewport.ToggleFitOrActual(cx, cy, stageW, st.StageH, imgW, imgH, insets)
+			}
+			if topIconBtn(c, "ann-zoom-in", IconPlus, false, tr.ZoomInTip).Clicked() && imgW > 0 {
+				cx, cy := st.Viewport.AnchorCenter(stageW, st.StageH, imgW, imgH, insets)
+				st.Viewport.ZoomAt(cx, cy, stageW, st.StageH, imgW, imgH, 1.25, insets)
+			}
+			pillDivider(c)
+			if topIconBtn(c, "ann-top-undo", IconUndo, false, tr.Undo+" ("+cmdKeySymbol()+"Z)").Clicked() {
+				a.commitPendingText()
+				a.Annotations.Undo()
+				a.annotateUI.SelectedIdx = -1
+			}
+			if topIconBtn(c, "ann-top-redo", IconRedo, false, tr.Redo+" ("+cmdKeySymbol()+"Y)").Clicked() {
+				a.commitPendingText()
+				a.Annotations.Redo()
+				a.annotateUI.SelectedIdx = -1
+			}
+			pillDivider(c)
+			if topIconBtn(c, "btn-ann-settings", IconSettings, st.SettingsOpen, tr.SettingsTip).Clicked() {
+				st.SettingsOpen = !st.SettingsOpen
+			}
+		})
+		return topHovered
+	}
 
 	// 3. Quick Edit Top-Right Capsule (Blueprint Fig. 2): [Hold \ Original | ⚙]
 	if st.Mode == app.ModeQuickEdit {

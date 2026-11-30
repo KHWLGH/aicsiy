@@ -65,15 +65,10 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 		// 2. Top floating chrome (brand/filename pill + back button + action pill + drag strip)
 		topHovered = a.buildTopBar(c, stageW, imgW, imgH, insets)
 
-		// 3. Floating horizontal CleanShot-style Quick Annotation Toolbar (when Annotate is toggled in Quick Edit)
-		if st.Mode == app.ModeQuickEdit && st.AnnotateOpen && !st.PureCanvas && a.buildAnnotatePanel != nil {
-			a.buildAnnotatePanel(c)
-		}
-
-		// 4. Bottom floating folder thumbnail filmstrip (when >1 image in Inspect mode)
+		// 3. Bottom floating folder thumbnail filmstrip (when >1 image in Inspect mode)
 		a.buildFilmstrip(c, stageW, imgW, imgH, insets)
 
-		// 5. Bottom floating dock (Inspect pill, Blueprint Fig. 2 Quick Edit dial + 4 round buttons, or Pure Canvas exit)
+		// 4. Bottom dock (Inspect pill, Quick Edit Glass-Wheel+Axle dock, Dedicated Annotate 10-tool dock, or Pure Canvas exit)
 		pureBottomHot := false
 		if st.PureCanvas {
 			if _, py, ok := stage.PointerPosition(); ok && py >= stageH-76 {
@@ -145,14 +140,14 @@ func (a *AppUI) buildCanvasSurface(
 
 	dispRect := st.Viewport.DisplayRect(stageW, stageH, imgW, imgH, insets)
 
-	// Interactive full-stage viewport canvas
+	// Interactive full-stage viewport canvas (supports zoom & pan across Inspect, QuickEdit, and Annotate!)
 	canvas := myui.Box(c.Key("stage-canvas")).Absolute().Fill()
-	if !st.Viewport.FitMode && st.Mode == app.ModeInspect {
-		if a.stage.panning {
-			canvas.Cursor(myui.CursorGrabbing)
-		} else {
-			canvas.Cursor(myui.CursorGrab)
-		}
+	spaceHeld := c.KeyDown(myui.KeySpace) && !a.annotateUI.EditingText && !c.FocusTakesText()
+	canPan := !st.Viewport.FitMode && (st.Mode == app.ModeInspect || spaceHeld || (st.Mode == app.ModeAnnotate && a.annotateUI.Tool == 0))
+	if a.stage.panning {
+		canvas.Cursor(myui.CursorGrabbing)
+	} else if canPan {
+		canvas.Cursor(myui.CursorGrab)
 	}
 
 	canvas.HandleInput(func(ev myui.InputEvent) bool {
@@ -167,6 +162,7 @@ func (a *AppUI) buildCanvasSurface(
 			return true
 		case myui.InputScroll:
 			ctrlHeld := ev.Mods&myui.Cmd != 0 || ev.Mods&myui.Ctrl != 0
+			// In QuickEdit & Annotate workspaces, mouse wheel ALWAYS zooms smoothly around cursor!
 			if !ev.Precise && !ctrlHeld && st.Settings.WheelMode == app.WheelNavigate && st.Mode == app.ModeInspect {
 				if ev.DY > 0 || ev.DX > 0 {
 					st.NextImage()
@@ -193,12 +189,12 @@ func (a *AppUI) buildCanvasSurface(
 			}
 			return false
 		case myui.InputPointerDown:
-			if ev.Button == 0 && ev.Clicks >= 2 && st.Mode == app.ModeInspect {
+			if ev.Button == 0 && ev.Clicks >= 2 && (st.Mode == app.ModeInspect || st.Mode == app.ModeAnnotate) {
 				a.stage.panning = false
 				st.Viewport.ToggleFitOrActual(ev.X, ev.Y, stageW, stageH, imgW, imgH, insets)
 				return true
 			}
-			if (ev.Button == 0 && !st.Viewport.FitMode && st.Mode == app.ModeInspect) || ev.Button == 2 {
+			if (ev.Button == 0 && !st.Viewport.FitMode && (st.Mode == app.ModeInspect || spaceHeld || st.Mode == app.ModeAnnotate)) || ev.Button == 2 {
 				a.stage.panning = true
 				a.stage.lastX = ev.X
 				a.stage.lastY = ev.Y

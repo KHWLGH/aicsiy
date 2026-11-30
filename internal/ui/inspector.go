@@ -24,6 +24,10 @@ func cmdKeySymbol() string {
 // - QuickEdit mode: Focused Aspect + Adjustments Studio (Blueprint Fig. 2)
 func (a *AppUI) buildDrawer(c *myui.Context, drawerW float32) {
 	st := a.State
+	if st.Mode == app.ModeAnnotate {
+		a.buildAnnotateDrawerView(c)
+		return
+	}
 	if st.Mode == app.ModeQuickEdit && a.buildQuickEditDrawer != nil {
 		a.buildQuickEditDrawer(c, drawerW)
 		return

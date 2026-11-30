@@ -51,6 +51,11 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
+	if st.Mode == app.ModeAnnotate && a.buildAnnotatePanel != nil {
+		a.buildAnnotatePanel(c)
+		return
+	}
+
 	if st.Mode == app.ModeQuickEdit && a.buildQuickEditDock != nil {
 		a.buildQuickEditDock(c, stageW, stageH, imgW, imgH, insets)
 		return

@@ -135,7 +135,7 @@ func (a *AppUI) buildZoomMinimap(
 	asset *decoder.Asset,
 ) {
 	st := a.State
-	if !st.Settings.ShowMinimap || st.PureCanvas || st.Mode != app.ModeInspect || asset == nil {
+	if !st.Settings.ShowMinimap || st.PureCanvas || (st.Mode != app.ModeInspect && st.Mode != app.ModeAnnotate) || asset == nil {
 		return
 	}
 	if !st.Viewport.IsRoaming(stageW, stageH, dispImgW, dispImgH, insets) || dispImgW <= 0 || dispImgH <= 0 {
@@ -159,8 +159,12 @@ func (a *AppUI) buildZoomMinimap(
 	mapW = max(mapW, 48)
 	mapH = max(mapH, 36)
 
+	botOff := float32(16)
+	if st.Mode == app.ModeAnnotate {
+		botOff = 70
+	}
 	nav := myui.Box(c.Key("zoom-minimap")).
-		Absolute().Right(16).Bottom(16).
+		Absolute().Right(16).Bottom(botOff).
 		Size(mapW+10, mapH+10).Padding(5).
 		Radius(11).
 		Material(a.clearStageGlass(false)).

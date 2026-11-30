@@ -75,16 +75,12 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 		// Center bottom-anchored CNC mechanical straighten wheel (-15° ~ +15°, hard-mounted at Bottom(0))
 		a.buildStraightenDial(c, stageW)
 
-		// Right pair of circular Liquid Glass buttons: [Annotate] [Compare]
+		// Right pair of circular Liquid Glass buttons: [Annotate Workspace] [Compare]
 		myui.Row(c.Key("qe-dock-right")).Gap(12).AlignItems(myui.Center).Margin(0, 0, 12, 0).PassThrough().Children(func() {
-			if qeDockCircleBtn(c, "qe-btn-annotate", IconAnnotate, tr.AnnotateTool, st.AnnotateOpen, tr.AnnotateToolTip, btnMat).Clicked() {
+			if qeDockCircleBtn(c, "qe-btn-annotate", IconAnnotate, tr.AnnotateTool, st.Mode == app.ModeAnnotate, tr.AnnotateToolTip, btnMat).Clicked() {
 				a.commitPendingText()
-				st.AnnotateOpen = !st.AnnotateOpen
-				if st.AnnotateOpen {
-					// Always dismiss Crop handles so crosshair annotation drawing owns the entire stage cleanly
-					st.CropActive = false
-				}
-				st.Viewport.Fit()
+				a.Recipe.SplitCompare = false
+				st.EnterAnnotate()
 			}
 
 			if qeDockCircleBtn(c, "qe-btn-compare", IconCompare, tr.CompareTool, a.Recipe.SplitCompare, tr.CompareToolTip, btnMat).Clicked() {
@@ -507,6 +503,12 @@ func darkroomSlider(c *myui.Context, key, label, resetTip string, value *float64
 //   - Split Compare draggable curtain (always mounted on top when SplitCompare is active)
 func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float32, dst myui.Rect, asset *decoder.Asset) {
 	if asset == nil || dst.W <= 2 || dst.H <= 2 {
+		return
+	}
+	if a.State.Mode == app.ModeAnnotate {
+		if a.buildAnnotateStage != nil {
+			a.buildAnnotateStage(c, dst, asset)
+		}
 		return
 	}
 	if a.State.Mode != app.ModeQuickEdit {

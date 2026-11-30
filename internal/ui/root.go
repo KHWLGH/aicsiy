@@ -444,10 +444,11 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			st.PaletteOpen = false
 		case st.PureCanvas:
 			st.PureCanvas = false
-		case st.Mode == app.ModeQuickEdit && a.annotateUI.SelectedIdx >= 0:
+		case (st.Mode == app.ModeAnnotate || st.Mode == app.ModeQuickEdit) && a.annotateUI.SelectedIdx >= 0:
 			a.annotateUI.SelectedIdx = -1
-		case st.Mode == app.ModeQuickEdit && st.AnnotateOpen:
-			st.AnnotateOpen = false
+		case st.Mode == app.ModeAnnotate:
+			a.commitPendingText()
+			st.ExitAnnotate()
 		case st.Mode == app.ModeQuickEdit:
 			st.ExitQuickEdit()
 		}
@@ -459,9 +460,9 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	// Delete / Backspace: delete selected annotation in Quick Edit, or move image to Recycle Bin in Inspect mode
+	// Delete / Backspace: delete selected annotation in Annotate / Quick Edit, or move image to Recycle Bin in Inspect mode
 	if (c.Shortcut(0, myui.KeyDelete) || c.Shortcut(0, myui.KeyBackspace)) && !c.ShortcutRepeated() {
-		if st.Mode == app.ModeQuickEdit && a.annotateUI.SelectedIdx >= 0 {
+		if (st.Mode == app.ModeAnnotate || st.Mode == app.ModeQuickEdit) && a.annotateUI.SelectedIdx >= 0 {
 			if a.Annotations.DeleteAt(a.annotateUI.SelectedIdx) {
 				a.annotateUI.SelectedIdx = -1
 				c.Toast(a.tr().ToastDeletedAnn)

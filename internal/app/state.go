@@ -17,6 +17,7 @@ type Mode uint8
 const (
 	ModeInspect Mode = iota
 	ModeQuickEdit
+	ModeAnnotate
 )
 
 // BgStyle selects the darkroom canvas backdrop behind images.
@@ -167,10 +168,10 @@ func (s *State) ActiveInsets() SafeInsets {
 	if s.Mode == ModeQuickEdit {
 		insets := QuickEditInsets()
 		insets.Bottom = 104
-		if s.AnnotateOpen {
-			insets.Top = 112
-		}
 		return insets
+	}
+	if s.Mode == ModeAnnotate {
+		return SafeInsets{Top: 64, Bottom: 76, Left: 28, Right: 28}
 	}
 	if s.Settings.ShowFilmstrip && s.Playlist.Len() > 1 {
 		return SafeInsets{Top: 64, Bottom: 132, Left: 28, Right: 28}
@@ -335,30 +336,58 @@ func (s *State) ToggleQuickEdit() {
 	if s.Playlist.Current() == "" {
 		return
 	}
-	if s.Mode == ModeQuickEdit {
+	if s.Mode == ModeQuickEdit || s.Mode == ModeAnnotate {
 		s.ExitQuickEdit()
 		return
 	}
 	s.PureCanvas = false
 	s.SettingsOpen = false
 	s.Mode = ModeQuickEdit
+	s.AnnotateOpen = false
 	s.CropActive = true
 	s.SidebarOpen = true
 	s.Viewport.Fit()
 }
 
-// EnterQuickEdit opens Quick Edit cleanly (optionally opening the floating Annotate bar).
+// EnterQuickEdit opens Quick Edit cleanly (or switches directly into the dedicated Annotate workspace).
 func (s *State) EnterQuickEdit(openAnnotate bool) {
 	if s.Playlist.Current() == "" {
+		return
+	}
+	if openAnnotate {
+		s.EnterAnnotate()
 		return
 	}
 	s.PureCanvas = false
 	s.SettingsOpen = false
 	s.Mode = ModeQuickEdit
-	s.AnnotateOpen = openAnnotate
-	s.CropActive = !openAnnotate
+	s.AnnotateOpen = false
+	s.CropActive = true
 	s.SidebarOpen = true
 	s.Viewport.Fit()
+}
+
+// EnterAnnotate switches into the dedicated Annotation Workspace (with full zoom & pan, zero stacked bars).
+func (s *State) EnterAnnotate() {
+	if s.Playlist.Current() == "" {
+		return
+	}
+	s.PureCanvas = false
+	s.SettingsOpen = false
+	s.Mode = ModeAnnotate
+	s.AnnotateOpen = true
+	s.CropActive = false
+	s.SidebarOpen = true
+	s.Viewport.Fit()
+}
+
+// ExitAnnotate returns from the dedicated Annotation Workspace back to Quick Edit (preserving annotations).
+func (s *State) ExitAnnotate() {
+	if s.Mode == ModeAnnotate {
+		s.Mode = ModeQuickEdit
+		s.AnnotateOpen = false
+		s.Viewport.Fit()
+	}
 }
 
 // CloseImage closes the active image/folder and returns cleanly to the Welcome screen.
@@ -381,9 +410,9 @@ func (s *State) CloseImage() {
 	}
 }
 
-// ExitQuickEdit leaves Quick Edit mode cleanly back to Inspect mode (preserving applied crop & edits).
+// ExitQuickEdit leaves Quick Edit / Annotate mode cleanly back to Inspect mode (preserving applied crop & edits).
 func (s *State) ExitQuickEdit() {
-	if s.Mode == ModeQuickEdit {
+	if s.Mode == ModeQuickEdit || s.Mode == ModeAnnotate {
 		s.Mode = ModeInspect
 		s.AnnotateOpen = false
 		s.Viewport.Fit()

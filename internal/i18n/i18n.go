@@ -161,9 +161,20 @@ type Strings struct {
 	EditedBadgeShort  string
 	CroppedSizeFmt    string
 
-	// Floating Quick Annotation Bar (10 Tools)
-	AnnotateHeading string
-	MarksCountFmt   string
+	// Dedicated Annotation Workspace (10 Tools + Zoom & Pan)
+	AnnotateHeading   string
+	BackToQuickEdit   string
+	AnnotateModeBadge string
+	AnnZoomHeading    string
+	AnnZoomHint       string
+	AnnColorHeading   string
+	AnnSizeHeading    string
+	SizeThin          string
+	SizeMed           string
+	SizeBold          string
+	AnnLayersHeading  string
+	AnnLayersEmpty    string
+	MarksCountFmt     string
 	ToolSelect      string
 	ToolArrow       string
 	ToolLine        string
@@ -421,25 +432,36 @@ var zhStrings = Strings{
 	EditedBadgeShort:  "调色后",
 	CroppedSizeFmt:    "%d × %d",
 
-	AnnotateHeading: "快速标注",
-	MarksCountFmt:   "%d 处",
-	ToolSelect:      "选择/移动",
-	ToolArrow:       "箭头",
-	ToolLine:        "直线",
-	ToolBox:         "矩形",
-	ToolEllipse:     "椭圆",
-	ToolPen:         "画笔",
-	ToolMarker:      "荧光笔",
-	ToolStep:        "序号",
-	ToolText:        "文字",
-	ToolMosaic:      "马赛克",
-	TextPrompt:      "输入标注文字（回车确认，Esc 取消）",
-	TextPlaceholder: "输入标注文字...",
-	Undo:            "撤销",
-	Redo:            "重做",
-	Clear:           "清空",
-	DeleteSelected:  "删除选中",
-	DoneAnnotate:    "收起标注",
+	AnnotateHeading:   "标注工作区",
+	BackToQuickEdit:   "返回快编",
+	AnnotateModeBadge: "标注模式",
+	AnnZoomHeading:    "画布缩放与漫游",
+	AnnZoomHint:       "滚轮自由缩放 · 空格拖拽或选择工具拖拽空白处平移",
+	AnnColorHeading:   "标注颜色",
+	AnnSizeHeading:    "笔触粗细与粒度",
+	SizeThin:          "细",
+	SizeMed:           "标准",
+	SizeBold:          "粗",
+	AnnLayersHeading:  "已添加标注",
+	AnnLayersEmpty:    "在画布上点击或拖拽添加标注，滚轮可放大精细位置",
+	MarksCountFmt:     "%d 处",
+	ToolSelect:        "选择/漫游",
+	ToolArrow:         "箭头",
+	ToolLine:          "直线",
+	ToolBox:           "矩形",
+	ToolEllipse:       "椭圆",
+	ToolPen:           "画笔",
+	ToolMarker:        "荧光笔",
+	ToolStep:          "序号",
+	ToolText:          "文字",
+	ToolMosaic:        "马赛克",
+	TextPrompt:        "输入标注文字（回车确认，Esc 取消）",
+	TextPlaceholder:   "输入标注文字...",
+	Undo:              "撤销",
+	Redo:              "重做",
+	Clear:             "清空",
+	DeleteSelected:    "删除选中",
+	DoneAnnotate:      "完成标注",
 
 	CmdSearchPlaceholder: "搜索同目录图片或输入命令...",
 	CmdNoResults:         "未找到匹配的命令或图片",
@@ -675,25 +697,36 @@ var enStrings = Strings{
 	EditedBadgeShort:  "Edited",
 	CroppedSizeFmt:    "%d × %d",
 
-	AnnotateHeading: "Annotate",
-	MarksCountFmt:   "%d",
-	ToolSelect:      "Select / Move",
-	ToolArrow:       "Arrow",
-	ToolLine:        "Line",
-	ToolBox:         "Rectangle",
-	ToolEllipse:     "Ellipse",
-	ToolPen:         "Freehand Pen",
-	ToolMarker:      "Highlighter",
-	ToolStep:        "Step Counter",
-	ToolText:        "Text",
-	ToolMosaic:      "Mosaic",
-	TextPrompt:      "Type annotation text (Enter to confirm, Esc to cancel)",
-	TextPlaceholder: "Type label...",
-	Undo:            "Undo",
-	Redo:            "Redo",
-	Clear:           "Clear",
-	DeleteSelected:  "Delete",
-	DoneAnnotate:    "Close Bar",
+	AnnotateHeading:   "Annotate",
+	BackToQuickEdit:   "Quick Edit",
+	AnnotateModeBadge: "Annotate",
+	AnnZoomHeading:    "Canvas Zoom & Pan",
+	AnnZoomHint:       "Scroll wheel to zoom · Space+Drag or Select tool to pan",
+	AnnColorHeading:   "Ink Color",
+	AnnSizeHeading:    "Stroke & Mosaic Size",
+	SizeThin:          "Thin",
+	SizeMed:           "Medium",
+	SizeBold:          "Bold",
+	AnnLayersHeading:  "Annotations",
+	AnnLayersEmpty:    "Click or drag on canvas to annotate · Wheel to zoom in",
+	MarksCountFmt:     "%d",
+	ToolSelect:        "Select / Pan",
+	ToolArrow:         "Arrow",
+	ToolLine:          "Line",
+	ToolBox:           "Rectangle",
+	ToolEllipse:       "Ellipse",
+	ToolPen:           "Freehand Pen",
+	ToolMarker:        "Highlighter",
+	ToolStep:          "Step Counter",
+	ToolText:          "Text",
+	ToolMosaic:        "Mosaic",
+	TextPrompt:        "Type annotation text (Enter to confirm, Esc to cancel)",
+	TextPlaceholder:   "Type label...",
+	Undo:              "Undo",
+	Redo:              "Redo",
+	Clear:             "Clear",
+	DeleteSelected:    "Delete",
+	DoneAnnotate:      "Done",
 
 	CmdSearchPlaceholder: "Jump to image or run command...",
 	CmdNoResults:         "No matching commands or images",

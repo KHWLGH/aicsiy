@@ -19,11 +19,13 @@ var annotateSwatches = []color.NRGBA{
 	{R: 0xFB, G: 0xBF, B: 0x24, A: 255}, // Amber Gold
 	{R: 0x34, G: 0xD3, B: 0x99, A: 255}, // Emerald
 	{R: 0x38, G: 0xBD, B: 0xF8, A: 255}, // Ice Cyan
+	{R: 0x60, G: 0xA5, B: 0xFA, A: 255}, // Royal Blue
 	{R: 0xC0, G: 0x84, B: 0xFC, A: 255}, // Violet
 	{R: 0xFF, G: 0xFF, B: 0xFF, A: 255}, // Pure White
+	{R: 0x1E, G: 0x20, B: 0x28, A: 255}, // Obsidian Dark
 }
 
-// AnnotateUIState tracks active tool, ink color, stroke size, selection, endpoint resizing, and inline text entry.
+// AnnotateUIState tracks active tool, ink color, stroke size, selection, endpoint resizing, panning, and inline text entry.
 type AnnotateUIState struct {
 	Tool        editor.AnnotateKind
 	ColorIdx    int
@@ -36,13 +38,16 @@ type AnnotateUIState struct {
 	TextAnchorY float64
 	TextDraft   string
 
-	drawing      bool
-	moving       bool
-	resizing     string // "", "p0", "p1"
-	moveRecorded bool
-	moveLastNX   float64
-	moveLastNY   float64
-	draft        editor.Annotation
+	drawing       bool
+	moving        bool
+	panningCanvas bool
+	panLastX      float32
+	panLastY      float32
+	resizing      string // "", "p0", "p1"
+	moveRecorded  bool
+	moveLastNX    float64
+	moveLastNY    float64
+	draft         editor.Annotation
 }
 
 func (s *AnnotateUIState) strokeWidthNorm() float64 {
@@ -63,25 +68,38 @@ func (s *AnnotateUIState) currentColor() color.NRGBA {
 	return annotateSwatches[s.ColorIdx]
 }
 
-// buildAnnotatePanelView renders the CleanShot X / Apple Markup inspired single-row horizontal
-// floating Liquid Glass Quick Annotation Bar right below the top bar inside the safe top margin.
+// buildAnnotatePanelView renders the dedicated Bottom Dock of the Annotation Workspace (at Bottom(14),
+// replacing the Quick Edit dial dock so there is NEVER a second stacked bar under the top bar!).
 func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
+	st := a.State
 	tr := a.tr()
 	if a.annotateUI.SelectedIdx >= len(a.Annotations.Items) {
 		a.annotateUI.SelectedIdx = -1
 	}
 
-	wrap := myui.Row(c.Key("ann-floating-wrap")).
-		Absolute().Top(56).Left(14).Right(14).
+	_, asset, _ := st.CurrentAsset()
+	var imgW, imgH float32
+	if asset != nil {
+		imgW, imgH = a.displayedBaseSize(float32(asset.Width), float32(asset.Height))
+	}
+	insets := st.ActiveInsets()
+	roaming := imgW > 0 && st.Viewport.IsRoaming(st.StageW, st.StageH, imgW, imgH, insets)
+	mat := a.pillGlass(false)
+	if roaming {
+		mat = a.clearStageGlass(false)
+	}
+
+	wrap := myui.Row(c.Key("ann-bottom-dock-wrap")).
+		Absolute().Bottom(14).Left(14).Right(14).
 		Justify(myui.Center).
 		PassThrough()
 
 	wrap.Children(func() {
-		bar := myui.Row(c.Key("ann-floating-bar")).
-			Height(42).Padding(4, 8).Gap(2).
+		bar := myui.Row(c.Key("ann-bottom-dock")).
+			Height(44).Padding(4, 10).Gap(3).
 			AlignItems(myui.Center).
-			Radius(21).
-			Material(a.pillGlass(false))
+			Radius(22).
+			Material(mat)
 
 		tools := []struct {
 			kind  editor.AnnotateKind
@@ -102,16 +120,15 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 		}
 
 		bar.Children(func() {
-			// 1. 10 Geometric / Text / Step / Mosaic Tool Icons
 			for _, item := range tools {
 				item := item
 				active := a.annotateUI.Tool == item.kind
 				btn := myui.Box(c.Key("anntool-" + item.key)).
-					Size(30, 30).Center().
+					Size(32, 32).Center().
 					Cursor(myui.CursorPointer).
 					Tooltip(item.label).
 					Label(item.label)
-				StyleMattePill(btn, 15, active, btn.Hovered())
+				StyleMattePill(btn, 16, active, btn.Hovered())
 				fg := ColorTextSecondary
 				if active {
 					fg = ColorAccentBright
@@ -119,7 +136,7 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 					fg = ColorTextPrimary
 				}
 				btn.Children(func() {
-					myui.Icon(c, item.ico).Size(14.5, 14.5).TextColor(fg)
+					myui.Icon(c, item.ico).Size(15, 15).TextColor(fg)
 				})
 				if btn.Clicked() {
 					a.commitPendingText()
@@ -129,73 +146,6 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 
 			myui.Box(c).Width(1).Height(18).Margin(0, 5).Background(ColorHairline)
 
-			// 2. 6 Ink Swatch Dots
-			myui.Row(c).Gap(5).AlignItems(myui.Center).Children(func() {
-				for i, sw := range annotateSwatches {
-					i, sw := i, sw
-					sel := a.annotateUI.ColorIdx == i
-					dot := myui.Box(c.Key(fmt.Sprintf("ann-col-%d", i))).
-						Size(18, 18).Radius(9).
-						Background(myui.RGB(sw.R, sw.G, sw.B)).
-						Cursor(myui.CursorPointer)
-					if sel {
-						dot.Border(2.2, ColorAccentCyan)
-					} else {
-						dot.Border(1, myui.RGBA(255, 255, 255, 0.25))
-					}
-					if dot.Clicked() {
-						a.annotateUI.ColorIdx = i
-						if idx := a.annotateUI.SelectedIdx; idx >= 0 && idx < len(a.Annotations.Items) {
-							a.Annotations.RecordSnapshot()
-							a.Annotations.Items[idx].Color = sw
-						}
-					}
-				}
-			})
-
-			myui.Box(c).Width(1).Height(18).Margin(0, 5).Background(ColorHairline)
-
-			// 3. Visual Stroke Thickness Dots (• / ● / ⬤)
-			dotRadii := []float32{2.2, 3.6, 5.2}
-			szKeys := []string{"S", "M", "L"}
-			for i := 0; i < 3; i++ {
-				i := i
-				sel := a.annotateUI.StrokeStep == i
-				sb := myui.Box(c.Key("ann-sz-" + szKeys[i])).
-					Size(26, 26).Center().
-					Cursor(myui.CursorPointer).
-					Label(szKeys[i])
-				StyleMattePill(sb, 13, sel, sb.Hovered())
-				rDot := dotRadii[i]
-				dotCol := ColorTextSecondary
-				if sel {
-					dotCol = ColorTextPrimary
-				}
-				sb.Children(func() {
-					myui.Box(c).Size(rDot*2, rDot*2).Radius(rDot).Background(dotCol)
-				})
-				if sb.Clicked() {
-					a.annotateUI.StrokeStep = i
-					if idx := a.annotateUI.SelectedIdx; idx >= 0 && idx < len(a.Annotations.Items) {
-						a.Annotations.RecordSnapshot()
-						a.Annotations.Items[idx].Width = a.annotateUI.strokeWidthNorm()
-					}
-				}
-			}
-
-			myui.Box(c).Width(1).Height(18).Margin(0, 5).Background(ColorHairline)
-
-			// 4. Undo / Redo / Delete Selected (or Clear) / Close Bar
-			if annActionIconBtn(c, "ann-undo", IconUndo, tr.Undo+" ("+cmdKeySymbol()+"Z)", false).Clicked() {
-				a.commitPendingText()
-				a.Annotations.Undo()
-				a.annotateUI.SelectedIdx = -1
-			}
-			if annActionIconBtn(c, "ann-redo", IconRedo, tr.Redo+" ("+cmdKeySymbol()+"Y)", false).Clicked() {
-				a.commitPendingText()
-				a.Annotations.Redo()
-				a.annotateUI.SelectedIdx = -1
-			}
 			hasSel := a.annotateUI.SelectedIdx >= 0 && a.annotateUI.SelectedIdx < len(a.Annotations.Items)
 			delTip := tr.Clear
 			if hasSel {
@@ -210,18 +160,332 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 					a.Annotations.Clear()
 				}
 			}
-			if annActionIconBtn(c, "ann-close", IconWinClose, tr.DoneAnnotate, false).Clicked() {
+
+			doneBtn := myui.Row(c.Key("ann-done-btn")).
+				Height(32).Padding(0, 13).Gap(5).
+				AlignItems(myui.Center).Radius(16).
+				Background(ColorAccentSoft).
+				Border(1, ColorAccentBorder).
+				Cursor(myui.CursorPointer).
+				Tooltip(tr.DoneAnnotate + " (Esc)").
+				Label(tr.DoneAnnotate)
+			if doneBtn.Hovered() {
+				doneBtn.Background(myui.RGBA(56, 189, 248, 0.24))
+			}
+			doneBtn.Children(func() {
+				myui.Icon(c, IconCheck).Size(13, 13).TextColor(ColorAccentBright)
+				myui.Text(c, tr.DoneAnnotate).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
+			})
+			if doneBtn.Clicked() {
 				a.commitPendingText()
-				a.State.AnnotateOpen = false
-				a.State.Viewport.Fit()
+				st.ExitAnnotate()
 			}
 		})
 	})
 }
 
+// buildAnnotateDrawerView renders the dedicated Right Sidebar of the Annotation Workspace:
+//   - Canvas Zoom & Pan controls (Fit / 1:1 / - % + / Space+Drag & Wheel Zoom hint)
+//   - 8 Curated Ink Color Swatches
+//   - Stroke & Mosaic Size Segmented Control (Thin / Medium / Bold)
+//   - Live Clickable Annotation Layer List + Export Footer
+func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
+	st := a.State
+	tr := a.tr()
+	_, asset, _ := st.CurrentAsset()
+
+	var imgW, imgH float32
+	if asset != nil {
+		imgW, imgH = a.displayedBaseSize(float32(asset.Width), float32(asset.Height))
+	}
+	insets := st.ActiveInsets()
+	pct := 100
+	if imgW > 0 && st.StageW > 0 && st.StageH > 0 {
+		pct = st.Viewport.Percent(st.StageW, st.StageH, imgW, imgH, insets)
+	}
+	isActual := !st.Viewport.FitMode && pct == 100
+
+	myui.Column(c.Key("ann-drawer-root")).Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
+		myui.Scroll(c.Key("ann-drawer-scroll")).Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
+			myui.Column(c).FillWidth().Padding(4, 16, 16, 16).Gap(16).Children(func() {
+				// 1. Canvas Zoom & Pan Section
+				myui.Column(c.Key("ann-sec-zoom")).FillWidth().Gap(8).Children(func() {
+					myui.Row(c).FillWidth().AlignItems(myui.Center).Children(func() {
+						myui.Text(c, tr.AnnZoomHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
+						myui.Spacer(c)
+						myui.Text(c, fmt.Sprintf("%d%%", pct)).FontSize(11).Font("monospace").FontFeatures("tnum").TextColor(ColorAccentBright)
+					})
+
+					zTrack := myui.Row(c).FillWidth().Padding(3).Gap(3)
+					StyleSegmentedTrack(zTrack, 10)
+					zTrack.Children(func() {
+						fitBtn := myui.Box(c.Key("ann-side-fit")).Grow(1).Height(26).Center().Cursor(myui.CursorPointer).Label(tr.Fit)
+						StyleMattePill(fitBtn, 7, st.Viewport.FitMode, fitBtn.Hovered())
+						fitBtn.Children(func() {
+							myui.Text(c, tr.Fit).FontSize(11.5).TextColor(ColorTextPrimary).SingleLine()
+						})
+						if fitBtn.Clicked() {
+							st.Viewport.Fit()
+						}
+
+						oneBtn := myui.Box(c.Key("ann-side-1x")).Grow(1).Height(26).Center().Cursor(myui.CursorPointer).Label(tr.ActualSize)
+						StyleMattePill(oneBtn, 7, isActual, oneBtn.Hovered())
+						oneBtn.Children(func() {
+							myui.Text(c, tr.ActualSize).FontSize(11.5).TextColor(ColorTextPrimary).SingleLine()
+						})
+						if oneBtn.Clicked() && imgW > 0 {
+							st.Viewport.SetActualSize(-1, -1, st.StageW, st.StageH, imgW, imgH, insets)
+						}
+
+						outBtn := myui.Box(c.Key("ann-side-zout")).Width(32).Height(26).Center().Cursor(myui.CursorPointer).Tooltip(tr.ZoomOutTip)
+						StyleMattePill(outBtn, 7, false, outBtn.Hovered())
+						outBtn.Children(func() { myui.Icon(c, IconMinus).Size(13, 13).TextColor(ColorTextSecondary) })
+						if outBtn.Clicked() && imgW > 0 {
+							cx, cy := st.Viewport.AnchorCenter(st.StageW, st.StageH, imgW, imgH, insets)
+							st.Viewport.ZoomAt(cx, cy, st.StageW, st.StageH, imgW, imgH, 0.8, insets)
+						}
+
+						inBtn := myui.Box(c.Key("ann-side-zin")).Width(32).Height(26).Center().Cursor(myui.CursorPointer).Tooltip(tr.ZoomInTip)
+						StyleMattePill(inBtn, 7, false, inBtn.Hovered())
+						inBtn.Children(func() { myui.Icon(c, IconPlus).Size(13, 13).TextColor(ColorTextSecondary) })
+						if inBtn.Clicked() && imgW > 0 {
+							cx, cy := st.Viewport.AnchorCenter(st.StageW, st.StageH, imgW, imgH, insets)
+							st.Viewport.ZoomAt(cx, cy, st.StageW, st.StageH, imgW, imgH, 1.25, insets)
+						}
+					})
+
+					myui.Text(c, tr.AnnZoomHint).FontSize(10.5).TextColor(ColorTextMuted)
+				})
+
+				myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
+
+				// 2. Ink Color Swatches (8 curated colors)
+				myui.Column(c.Key("ann-sec-color")).FillWidth().Gap(8).Children(func() {
+					curSw := a.annotateUI.currentColor()
+					myui.Row(c).FillWidth().AlignItems(myui.Center).Children(func() {
+						myui.Text(c, tr.AnnColorHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
+						myui.Spacer(c)
+						myui.Text(c, fmt.Sprintf("#%02X%02X%02X", curSw.R, curSw.G, curSw.B)).FontSize(10.5).Font("monospace").TextColor(ColorTextMuted)
+					})
+
+					swatchCard := myui.Row(c).FillWidth().Padding(8, 10).Justify(myui.SpaceBetween).AlignItems(myui.Center)
+					StyleMatteCard(swatchCard, 10)
+					swatchCard.Children(func() {
+						for i, sw := range annotateSwatches {
+							i, sw := i, sw
+							sel := a.annotateUI.ColorIdx == i
+							dot := myui.Box(c.Key(fmt.Sprintf("ann-col-%d", i))).
+								Size(22, 22).Radius(11).
+								Background(myui.RGB(sw.R, sw.G, sw.B)).
+								Cursor(myui.CursorPointer)
+							if sel {
+								dot.Border(2.4, ColorAccentCyan)
+							} else {
+								dot.Border(1, myui.RGBA(255, 255, 255, 0.28))
+							}
+							if dot.Clicked() {
+								a.annotateUI.ColorIdx = i
+								if idx := a.annotateUI.SelectedIdx; idx >= 0 && idx < len(a.Annotations.Items) {
+									a.Annotations.RecordSnapshot()
+									a.Annotations.Items[idx].Color = sw
+								}
+							}
+						}
+					})
+				})
+
+				// 3. Stroke & Mosaic Block Size Segmented Control
+				myui.Column(c.Key("ann-sec-size")).FillWidth().Gap(8).Children(func() {
+					myui.Text(c, tr.AnnSizeHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
+					szTrack := myui.Row(c).FillWidth().Padding(3).Gap(2)
+					StyleSegmentedTrack(szTrack, 10)
+					szLabels := []string{tr.SizeThin, tr.SizeMed, tr.SizeBold}
+					szKeys := []string{"S", "M", "L"}
+					dotRadii := []float32{2.0, 3.4, 4.8}
+					szTrack.Children(func() {
+						for i := 0; i < 3; i++ {
+							i := i
+							sel := a.annotateUI.StrokeStep == i
+							sb := myui.Row(c.Key("ann-sz-"+szKeys[i])).
+								Grow(1).Height(28).Gap(6).Center().
+								Cursor(myui.CursorPointer).
+								Label(szKeys[i])
+							StyleMattePill(sb, 7, sel, sb.Hovered())
+							fg := ColorTextSecondary
+							if sel {
+								fg = ColorTextPrimary
+							}
+							rDot := dotRadii[i]
+							sb.Children(func() {
+								myui.Box(c).Size(rDot*2, rDot*2).Radius(rDot).Background(fg)
+								myui.Text(c, szLabels[i]).FontSize(11.5).TextColor(fg).SingleLine()
+							})
+							if sb.Clicked() {
+								a.annotateUI.StrokeStep = i
+								if idx := a.annotateUI.SelectedIdx; idx >= 0 && idx < len(a.Annotations.Items) {
+									a.Annotations.RecordSnapshot()
+									a.Annotations.Items[idx].Width = a.annotateUI.strokeWidthNorm()
+								}
+							}
+						}
+					})
+				})
+
+				myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
+
+				// 4. Placed Annotation Layers List
+				myui.Column(c.Key("ann-sec-layers")).FillWidth().Gap(8).Children(func() {
+					count := len(a.Annotations.Items)
+					myui.Row(c).FillWidth().AlignItems(myui.Center).Children(func() {
+						myui.Text(c, tr.AnnLayersHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
+						if count > 0 {
+							myui.Text(c, " · "+fmt.Sprintf(tr.MarksCountFmt, count)).FontSize(11).TextColor(ColorTextMuted)
+						}
+						myui.Spacer(c)
+						if count > 0 {
+							clrBtn := myui.Box(c.Key("ann-drawer-clear-all")).Height(22).Padding(0, 8).Center().Cursor(myui.CursorPointer).Label(tr.Clear)
+							StyleMattePill(clrBtn, 6, false, clrBtn.Hovered())
+							clrBtn.Children(func() {
+								myui.Text(c, tr.Clear).FontSize(10.5).TextColor(ColorDangerText).SingleLine()
+							})
+							if clrBtn.Clicked() {
+								a.commitPendingText()
+								a.Annotations.Clear()
+								a.annotateUI.SelectedIdx = -1
+							}
+						}
+					})
+
+					if count == 0 {
+						emptyBox := myui.Box(c).FillWidth().Padding(14, 12)
+						StyleMatteCard(emptyBox, 10)
+						emptyBox.Children(func() {
+							myui.Text(c, tr.AnnLayersEmpty).FontSize(11).TextColor(ColorTextMuted)
+						})
+					} else {
+						myui.Column(c).FillWidth().Gap(5).Children(func() {
+							for i := count - 1; i >= 0; i-- {
+								idx := i
+								it := a.Annotations.Items[idx]
+								sel := a.annotateUI.SelectedIdx == idx
+								row := myui.Row(c.Key(fmt.Sprintf("ann-layer-row-%d", idx))).
+									FillWidth().Height(32).Padding(0, 10).Gap(8).
+									AlignItems(myui.Center).
+									Cursor(myui.CursorPointer)
+								StyleSubtleBtn(row, 8, sel, row.Hovered())
+								row.Children(func() {
+									myui.Box(c).Size(10, 10).Radius(5).Background(myui.RGB(it.Color.R, it.Color.G, it.Color.B)).Border(1, myui.RGBA(255, 255, 255, 0.3)).Shrink(0)
+									myui.Text(c, a.annotationItemSummary(idx, it)).FontSize(11.5).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().Grow(1)
+									delIco := myui.Box(c.Key(fmt.Sprintf("ann-layer-del-%d", idx))).Size(20, 20).Center().Radius(10).Cursor(myui.CursorPointer)
+									if delIco.Hovered() {
+										delIco.Background(ColorDangerSoft)
+									}
+									delIco.Children(func() {
+										myui.Icon(c, IconWinClose).Size(10, 10).TextColor(ColorTextMuted)
+									})
+									if delIco.Clicked() {
+										a.Annotations.DeleteAt(idx)
+										if a.annotateUI.SelectedIdx == idx {
+											a.annotateUI.SelectedIdx = -1
+										} else if a.annotateUI.SelectedIdx > idx {
+											a.annotateUI.SelectedIdx--
+										}
+									}
+								})
+								if row.Clicked() {
+									a.annotateUI.SelectedIdx = idx
+								}
+							}
+						})
+					}
+				})
+			})
+		})
+
+		myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
+
+		// Unified Export Footer: [Done] [❐] [Save Copy Ctrl+S]
+		myui.Row(c.Key("ann-drawer-footer")).FillWidth().Padding(12, 16, 14, 16).Gap(8).AlignItems(myui.Center).Shrink(0).Children(func() {
+			backQEBtn := myui.Row(c.Key("ann-footer-done")).
+				Height(36).Padding(0, 14).Center().
+				Cursor(myui.CursorPointer).
+				Label(tr.BackToQuickEdit)
+			StyleSubtleBtn(backQEBtn, 18, false, backQEBtn.Hovered())
+			backQEBtn.Children(func() {
+				myui.Text(c, tr.BackToQuickEdit).FontSize(12).TextColor(ColorTextPrimary).SingleLine()
+			})
+			if backQEBtn.Clicked() {
+				a.commitPendingText()
+				st.ExitAnnotate()
+			}
+
+			copyBtn := myui.Box(c.Key("ann-footer-copy")).
+				Size(36, 36).Center().
+				Cursor(myui.CursorPointer).
+				Tooltip(tr.MenuCopyImage + " (" + cmdKeySymbol() + "C)").
+				Label(tr.MenuCopyImage)
+			StyleSubtleBtn(copyBtn, 18, false, copyBtn.Hovered())
+			copyBtn.Children(func() {
+				myui.Icon(c, IconCopy).Size(14, 14).TextColor(ColorTextSecondary)
+			})
+			if copyBtn.Clicked() && a.onCopyShortcut != nil {
+				a.commitPendingText()
+				a.onCopyShortcut(c)
+			}
+
+			saveBtn := myui.Row(c.Key("ann-footer-save")).
+				Grow(1).Height(36).Padding(0, 14).Gap(6).
+				Center().Radius(18).
+				Background(myui.RGBA(255, 255, 255, 0.12)).
+				Border(1, myui.RGBA(255, 255, 255, 0.16)).
+				Cursor(myui.CursorPointer).
+				Tooltip(tr.SaveOverwriteTip).
+				Label(tr.SaveCopy)
+			if saveBtn.Hovered() {
+				saveBtn.Background(myui.RGBA(255, 255, 255, 0.18))
+			}
+			saveBtn.Children(func() {
+				myui.Text(c, tr.SaveCopy).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
+				myui.Text(c, cmdKeySymbol()+"S").FontSize(11).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
+			})
+			if saveBtn.Clicked() && a.onSaveShortcut != nil {
+				a.commitPendingText()
+				a.onSaveShortcut(c)
+			}
+		})
+	})
+}
+
+func (a *AppUI) annotationItemSummary(idx int, it editor.Annotation) string {
+	tr := a.tr()
+	prefix := fmt.Sprintf("#%d ", idx+1)
+	switch it.Kind {
+	case editor.AnnotateArrow:
+		return prefix + tr.ToolArrow
+	case editor.AnnotateLine:
+		return prefix + tr.ToolLine
+	case editor.AnnotateRect:
+		return prefix + tr.ToolBox
+	case editor.AnnotateEllipse:
+		return prefix + tr.ToolEllipse
+	case editor.AnnotatePen:
+		return prefix + tr.ToolPen
+	case editor.AnnotateHighlighter:
+		return prefix + tr.ToolMarker
+	case editor.AnnotateStep:
+		return fmt.Sprintf("%s%s (%d)", prefix, tr.ToolStep, it.StepNum)
+	case editor.AnnotateText:
+		return prefix + tr.ToolText + ": " + it.Text
+	case editor.AnnotateMosaic:
+		return prefix + tr.ToolMosaic
+	default:
+		return prefix + tr.AnnotateHeading
+	}
+}
+
 func annActionIconBtn(c *myui.Context, key string, ico *myui.SVG, tip string, danger bool) myui.Element {
 	b := myui.Box(c.Key(key)).
-		Size(28, 28).Center().
+		Size(30, 30).Center().
 		Cursor(myui.CursorPointer).
 		Tooltip(tip).
 		Label(tip)
@@ -230,18 +494,18 @@ func annActionIconBtn(c *myui.Context, key string, ico *myui.SVG, tip string, da
 	if danger {
 		fg = ColorDangerText
 		if hovered {
-			b.Radius(14).Background(ColorDangerSoft)
+			b.Radius(15).Background(ColorDangerSoft)
 		} else {
-			b.Radius(14)
+			b.Radius(15)
 		}
 	} else {
-		StyleMattePill(b, 14, false, hovered)
+		StyleMattePill(b, 15, false, hovered)
 		if hovered {
 			fg = ColorTextPrimary
 		}
 	}
 	b.Children(func() {
-		myui.Icon(c, ico).Size(13.5, 13.5).TextColor(fg)
+		myui.Icon(c, ico).Size(14, 14).TextColor(fg)
 	})
 	return b
 }
@@ -276,15 +540,22 @@ func (a *AppUI) commitPendingText() {
 }
 
 // buildAnnotateStageView renders all annotations (Vector, Step Counter, CJK Text & Live Mosaic)
-// and handles interactive drawing, selection, endpoint resizing, and inline text editing.
+// and handles interactive drawing, selection, endpoint resizing, inline text editing, AND full
+// Figma-style Zoom & Pan (Wheel/Pinch zoom passes straight through; Space+Drag, Middle-Drag, or
+// Select-tool empty-canvas drag pans around zoomed images seamlessly!).
 func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *decoder.Asset) {
 	if asset == nil || dst.W <= 2 || dst.H <= 2 || a.CompareHoldActive {
 		return
 	}
-	interactive := a.State.Mode == app.ModeQuickEdit && a.State.AnnotateOpen
+	st := a.State
+	interactive := st.Mode == app.ModeAnnotate
 	if !interactive && len(a.Annotations.Items) == 0 {
 		return
 	}
+
+	imgW, imgH := a.displayedBaseSize(float32(asset.Width), float32(asset.Height))
+	insets := st.ActiveInsets()
+	spaceHeld := c.KeyDown(myui.KeySpace) && !a.annotateUI.EditingText && !c.FocusTakesText()
 
 	visCrop := editor.FullCrop()
 	if a.isCropAppliedOnStage() {
@@ -355,10 +626,18 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 		layer.PassThrough()
 	} else {
 		switch {
+		case a.annotateUI.panningCanvas:
+			layer.Cursor(myui.CursorGrabbing)
+		case spaceHeld && !st.Viewport.FitMode:
+			layer.Cursor(myui.CursorGrab)
 		case a.annotateUI.moving:
 			layer.Cursor(myui.CursorMove)
 		case a.annotateUI.Tool == editor.AnnotateSelect:
-			layer.Cursor(myui.CursorDefault)
+			if !st.Viewport.FitMode {
+				layer.Cursor(myui.CursorGrab)
+			} else {
+				layer.Cursor(myui.CursorDefault)
+			}
 		case a.annotateUI.Tool == editor.AnnotateText:
 			layer.Cursor(myui.CursorText)
 		default:
@@ -366,7 +645,7 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 		}
 
 		layer.HitTest(func(x, y float32, r myui.Rect) bool {
-			if a.annotateUI.drawing || a.annotateUI.moving || a.annotateUI.resizing != "" || a.annotateUI.EditingText {
+			if a.annotateUI.drawing || a.annotateUI.moving || a.annotateUI.panningCanvas || a.annotateUI.resizing != "" || a.annotateUI.EditingText {
 				return true
 			}
 			return x >= r.X+dst.X && x <= r.X+dst.X+dst.W && y >= r.Y+dst.Y && y <= r.Y+dst.Y+dst.H
@@ -374,7 +653,18 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 
 		layer.HandleInput(func(ev myui.InputEvent) bool {
 			switch ev.Kind {
+			case myui.InputScroll, myui.InputZoom:
+				// Let Wheel & Trackpad Pinch pass directly to stage-canvas for 120Hz cursor-anchored Zoom!
+				return false
+
 			case myui.InputPointerDown:
+				// Middle-mouse OR Space+Left-Drag pans the zoomed canvas immediately!
+				if ev.Button == 2 || (ev.Button == 0 && spaceHeld) {
+					a.annotateUI.panningCanvas = true
+					a.annotateUI.panLastX = ev.X
+					a.annotateUI.panLastY = ev.Y
+					return true
+				}
 				if ev.Button != 0 {
 					return false
 				}
@@ -424,8 +714,18 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 					return true
 				}
 
+				// Select / Pan tool on empty canvas: deselect, double-click toggles Fit↔1:1, drag pans when zoomed!
 				if a.annotateUI.Tool == editor.AnnotateSelect {
 					a.annotateUI.SelectedIdx = -1
+					if ev.Clicks >= 2 && imgW > 0 {
+						st.Viewport.ToggleFitOrActual(ev.X, ev.Y, st.StageW, st.StageH, imgW, imgH, insets)
+						return true
+					}
+					if !st.Viewport.FitMode {
+						a.annotateUI.panningCanvas = true
+						a.annotateUI.panLastX = ev.X
+						a.annotateUI.panLastY = ev.Y
+					}
 					return true
 				}
 
@@ -474,6 +774,16 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				return true
 
 			case myui.InputPointerMove:
+				if a.annotateUI.panningCanvas {
+					dx := ev.X - a.annotateUI.panLastX
+					dy := ev.Y - a.annotateUI.panLastY
+					a.annotateUI.panLastX = ev.X
+					a.annotateUI.panLastY = ev.Y
+					if imgW > 0 {
+						st.Viewport.Pan(dx, dy, st.StageW, st.StageH, imgW, imgH, insets)
+					}
+					return true
+				}
 				if a.annotateUI.resizing != "" {
 					idx := a.annotateUI.SelectedIdx
 					if idx < 0 || idx >= len(a.Annotations.Items) {
@@ -498,7 +808,7 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 					}
 					nx, ny := toNorm(ev.X, ev.Y)
 					dx, dy := nx-a.annotateUI.moveLastNX, ny-a.annotateUI.moveLastNY
-					if math.Hypot(dx, dy) > 0.001 {
+					if math.Hypot(dx, dy) > 0.0005 {
 						if !a.annotateUI.moveRecorded {
 							a.Annotations.RecordSnapshot()
 							a.annotateUI.moveRecorded = true
@@ -528,13 +838,17 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				a.annotateUI.draft.Y1 = ny
 				if a.annotateUI.draft.Kind == editor.AnnotateHighlighter || a.annotateUI.draft.Kind == editor.AnnotatePen {
 					pts := a.annotateUI.draft.Points
-					if len(pts) == 0 || math.Hypot(nx-pts[len(pts)-1][0], ny-pts[len(pts)-1][1]) > 0.003 {
+					if len(pts) == 0 || math.Hypot(nx-pts[len(pts)-1][0], ny-pts[len(pts)-1][1]) > 0.002 {
 						a.annotateUI.draft.Points = append(pts, [2]float64{nx, ny})
 					}
 				}
 				return true
 
 			case myui.InputPointerUp:
+				if a.annotateUI.panningCanvas {
+					a.annotateUI.panningCanvas = false
+					return true
+				}
 				if a.annotateUI.resizing != "" {
 					a.annotateUI.resizing = ""
 					return true
@@ -567,8 +881,8 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 	if interactive && a.annotateUI.EditingText {
 		layer.Children(func() {
 			sx, sy := toLocalScr(a.annotateUI.TextAnchorX, a.annotateUI.TextAnchorY)
-			bx := clamp32F(sx, dst.X+8, max(dst.X+dst.W-204, dst.X+8))
-			by := clamp32F(sy, dst.Y+8, max(dst.Y+dst.H-42, dst.Y+8))
+			bx := clamp32F(sx, max(dst.X+8, 12), max(min(dst.X+dst.W, st.StageW)-204, 12))
+			by := clamp32F(sy, max(dst.Y+8, 56), max(min(dst.Y+dst.H, st.StageH)-68, 56))
 			col := a.annotateUI.currentColor()
 
 			editorBox := myui.Row(c.Key("ann-inline-text-box")).
@@ -592,7 +906,7 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 		})
 	}
 
-	rot90 := a.State.Viewport.Rotation90
+	rot90 := st.Viewport.Rotation90
 	rec := a.Recipe
 	rawAspect := float64(max(asset.Width, 1)) / float64(max(asset.Height, 1))
 	if rot90 == 90 || rot90 == 270 {
@@ -601,15 +915,19 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 
 	layer.Draw(func(p *myui.Painter, r myui.Rect) {
 		fullBox := myui.Rect{X: r.X + dst.X, Y: r.Y + dst.Y, W: dst.W, H: dst.H}
-		clipBox := fullBox
-		if a.State.Mode == app.ModeQuickEdit && a.Recipe.SplitCompare && !a.CompareHoldActive && !a.annotateUI.drawing {
+		clipBox := intersectRectUI(fullBox, r)
+		if st.Mode == app.ModeQuickEdit && a.Recipe.SplitCompare && !a.CompareHoldActive {
 			splitOffset := dst.W * float32(clampF64(a.Recipe.SplitPos, 0, 1))
-			clipBox = myui.Rect{
+			rightHalf := myui.Rect{
 				X: fullBox.X + splitOffset,
 				Y: fullBox.Y,
 				W: max(fullBox.W-splitOffset, 0),
 				H: fullBox.H,
 			}
+			clipBox = intersectRectUI(rightHalf, r)
+		}
+		if clipBox.W <= 0 || clipBox.H <= 0 {
+			return
 		}
 		p.Clip(clipBox, 0, func() {
 			for i, item := range a.Annotations.Items {
@@ -624,6 +942,17 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 			}
 		})
 	})
+}
+
+func intersectRectUI(a, b myui.Rect) myui.Rect {
+	x0 := max(a.X, b.X)
+	y0 := max(a.Y, b.Y)
+	x1 := min(a.X+a.W, b.X+b.W)
+	y1 := min(a.Y+a.H, b.Y+b.H)
+	if x1 <= x0 || y1 <= y0 {
+		return myui.Rect{}
+	}
+	return myui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
 }
 
 func paintAnnotationLive(
@@ -666,7 +995,6 @@ func paintAnnotationLive(
 			p.Stroke(rect, myui.RGBA(255, 255, 255, 0.26), 4, 1)
 		}
 	} else {
-		// Exact shared MyGo vector/step/text renderer (100% identical to CPU export!)
 		editor.PaintVectorAnnotation(p, box, visCrop, ann)
 	}
 
@@ -674,7 +1002,6 @@ func paintAnnotationLive(
 		return
 	}
 
-	// Crisp selection indicator & draggable endpoint/corner handles
 	drawHandleDot := func(hx, hy float32) {
 		p.Fill(myui.Rect{X: hx - 4, Y: hy - 4, W: 8, H: 8}, ColorTextPrimary, 4)
 		p.Stroke(myui.Rect{X: hx - 4, Y: hy - 4, W: 8, H: 8}, ColorAccentCyan, 4, 1.4)
@@ -769,8 +1096,7 @@ func drawLiveSampledMosaic(
 				ix := clampIntUI(int(srcU*float64(tw)), 0, tw-1)
 				iy := clampIntUI(int(srcV*float64(th)), 0, th-1)
 				c := thumb.NRGBAAt(thumb.Bounds().Min.X+ix, thumb.Bounds().Min.Y+iy)
-				r8, g8, b8 := c.R, c.B, c.B
-				r8, g8, b8 = c.R, c.G, c.B
+				r8, g8, b8 := c.R, c.G, c.B
 				if hasGrade {
 					rf, gf, bf := editor.EvalGradeSRGB(float64(r8)/255.0, float64(g8)/255.0, float64(b8)/255.0, rec)
 					r8 = uint8(math.Round(clampF64(rf, 0, 1) * 255))
