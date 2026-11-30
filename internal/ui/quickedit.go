@@ -38,7 +38,7 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 	wrap := myui.Row(c.Key("quickedit-dock-wrap")).
 		Absolute().Bottom(0).Left(16).Right(16).
 		Justify(myui.Center).AlignItems(myui.End).
-		Gap(18).
+		Gap(24).
 		PassThrough()
 
 	wrap.Children(func() {
@@ -105,7 +105,7 @@ func qeDockCircleBtn(c *myui.Context, key string, ico *myui.SVG, caption string,
 
 func qeDockCircleWidget(c *myui.Context, key string, ico *myui.SVG, caption string, active bool, tip string, mat myui.Material) myui.Element {
 	col := myui.Column(c.Key(key)).
-		AlignItems(myui.Center).Gap(4).
+		AlignItems(myui.Center).Gap(5).
 		Cursor(myui.CursorPointer).
 		Tooltip(tip).
 		Label(caption)
@@ -114,15 +114,17 @@ func qeDockCircleWidget(c *myui.Context, key string, ico *myui.SVG, caption stri
 
 	col.Children(func() {
 		circle := myui.Box(c).
-			Size(42, 42).Radius(21).Center().
+			Size(44, 44).Radius(22).Center().
 			Material(mat)
 		if active {
 			circle.Border(1.5, ColorAccentBorder)
 		} else if pressed || hovered {
-			circle.Border(1.2, myui.RGBA(255, 255, 255, 0.28))
+			circle.Border(1.2, myui.RGBA(255, 255, 255, 0.34))
+		} else {
+			circle.Border(1.0, myui.RGBA(255, 255, 255, 0.18))
 		}
-		icoCol := ColorTextSecondary
-		lblCol := ColorTextSecondary
+		icoCol := myui.Hex("#F1F5F9")
+		lblCol := myui.Hex("#E2E8F0")
 		if active {
 			icoCol = ColorAccentBright
 			lblCol = ColorAccentBright
@@ -131,9 +133,9 @@ func qeDockCircleWidget(c *myui.Context, key string, ico *myui.SVG, caption stri
 			lblCol = ColorTextPrimary
 		}
 		circle.Children(func() {
-			myui.Icon(c, ico).Size(16.5, 16.5).TextColor(icoCol)
+			myui.Icon(c, ico).Size(17, 17).TextColor(icoCol)
 		})
-		myui.Text(c, caption).FontSize(11).TextColor(lblCol).SingleLine()
+		myui.Text(c, caption).FontSize(11).FontWeight(500).TextColor(lblCol).SingleLine()
 	})
 	return col
 }
@@ -183,12 +185,12 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, _ float32) {
 				Cursor(myui.CursorPointer).
 				Label(tr.Reset)
 			StyleSubtleBtn(resetBtn, 18, false, modified && resetBtn.Hovered())
-			resetCol := ColorTextMuted
+			resetCol := ColorTextSecondary
 			if modified {
 				resetCol = ColorTextPrimary
 			}
 			resetBtn.Children(func() {
-				myui.Text(c, tr.Reset).FontSize(12).TextColor(resetCol).SingleLine()
+				myui.Text(c, tr.Reset).FontSize(12).FontWeight(500).TextColor(resetCol).SingleLine()
 			})
 			if resetBtn.Clicked() && modified {
 				a.Recipe.Reset()
@@ -206,26 +208,28 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, _ float32) {
 				Label(tr.MenuCopyImage)
 			StyleSubtleBtn(copyBtn, 18, false, copyBtn.Hovered())
 			copyBtn.Children(func() {
-				myui.Icon(c, IconCopy).Size(14, 14).TextColor(ColorTextSecondary)
+				myui.Icon(c, IconCopy).Size(14, 14).TextColor(ColorTextPrimary)
 			})
 			if copyBtn.Clicked() && a.onCopyShortcut != nil {
 				a.onCopyShortcut(c)
 			}
 
 			saveBtn := myui.Row(c.Key("qe-save-copy")).
-				Grow(1).Height(36).Padding(0, 14).Gap(6).
+				Grow(1).Height(36).Padding(0, 14).Gap(7).
 				Center().Radius(18).
-				Background(myui.RGBA(255, 255, 255, 0.12)).
-				Border(1, myui.RGBA(255, 255, 255, 0.16)).
+				Background(myui.RGBA(255, 255, 255, 0.16)).
+				Border(1, myui.RGBA(255, 255, 255, 0.26)).
 				Cursor(myui.CursorPointer).
 				Tooltip(tr.SaveOverwriteTip).
 				Label(tr.SaveCopy)
 			if saveBtn.Hovered() {
-				saveBtn.Background(myui.RGBA(255, 255, 255, 0.18))
+				saveBtn.Background(myui.RGBA(255, 255, 255, 0.24)).Border(1, myui.RGBA(255, 255, 255, 0.36))
 			}
 			saveBtn.Children(func() {
 				myui.Text(c, tr.SaveCopy).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
-				myui.Text(c, cmdKeySymbol()+"S").FontSize(11).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
+				myui.Box(c).Padding(1, 5).Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
+					myui.Text(c, cmdKeySymbol()+"S").FontSize(10).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
+				})
 			})
 			if saveBtn.Clicked() && a.onSaveShortcut != nil {
 				a.onSaveShortcut(c)
