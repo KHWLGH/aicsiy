@@ -1,6 +1,9 @@
 package i18n
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestLocaleDetectionAndCatalogs(t *testing.T) {
 	if got := DetectFromTags([]string{"zh-Hans-CN", "en-US"}); got != LangZH {
@@ -16,12 +19,16 @@ func TestLocaleDetectionAndCatalogs(t *testing.T) {
 		t.Fatalf("Lang.Next toggle broken")
 	}
 
-	zh := Get(LangZH)
-	en := Get(LangEN)
-	if zh.SaveCopy == "" || en.SaveCopy == "" || zh.SaveCopy == en.SaveCopy {
-		t.Fatalf("expected distinct localized SaveCopy labels, got zh=%q en=%q", zh.SaveCopy, en.SaveCopy)
-	}
-	if zh.BackToInspect == "" || en.BackToInspect == "" {
-		t.Fatalf("missing BackToInspect translation")
+	zhVal := reflect.ValueOf(*Get(LangZH))
+	enVal := reflect.ValueOf(*Get(LangEN))
+	typ := zhVal.Type()
+	for i := 0; i < typ.NumField(); i++ {
+		name := typ.Field(i).Name
+		if zhVal.Field(i).String() == "" {
+			t.Errorf("zhStrings.%s is empty", name)
+		}
+		if enVal.Field(i).String() == "" {
+			t.Errorf("enStrings.%s is empty", name)
+		}
 	}
 }

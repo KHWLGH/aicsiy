@@ -10,6 +10,9 @@ import (
 func TestSettingsPersistenceAndSanitize(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "aicsiy", "settings.json")
 	cfg := DefaultSettings()
+	if cfg.BgStyle != BgDarkAcrylic {
+		t.Fatalf("expected factory default BgDarkAcrylic, got %v", cfg.BgStyle)
+	}
 	cfg.Language = "zh-Hans"
 	cfg.BgStyle = BgPureBlack
 	cfg.GlassPreset = GlassCrystal
@@ -25,6 +28,13 @@ func TestSettingsPersistenceAndSanitize(t *testing.T) {
 	got := LoadSettings(p)
 	if got != cfg {
 		t.Fatalf("LoadSettings mismatch: got %+v, want %+v", got, cfg)
+	}
+
+	// Legacy removed BgChecker (value 3) must sanitize cleanly to BgDarkAcrylic (0)
+	legacy := Settings{BgStyle: BgStyle(3)}
+	legacy.Sanitize()
+	if legacy.BgStyle != BgDarkAcrylic {
+		t.Fatalf("expected legacy BgStyle(3) to sanitize to BgDarkAcrylic, got %v", legacy.BgStyle)
 	}
 
 	st := NewState(nil)

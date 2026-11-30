@@ -9,6 +9,7 @@ import (
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/i18n"
+	"aicsiy/internal/platform"
 	appUI "aicsiy/internal/ui"
 	"aicsiy/resources"
 
@@ -157,8 +158,8 @@ func (h *mygoHost) SaveFileDialog(defaultPath string, onPicked func(dstPath stri
 	title := "Save Edited Copy — aicsiy"
 	btnLbl := "Save Copy"
 	if h.isZH() {
-		title = "另存编辑副本 — aicsiy"
-		btnLbl = "另存副本"
+		title = "保存编辑副本 — aicsiy"
+		btnLbl = "保存副本"
 	}
 	go func() {
 		dst, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
@@ -191,6 +192,24 @@ func (h *mygoHost) WriteClipboardImage(pngBytes []byte) error {
 	return mygo.Clipboard.WriteImage(pngBytes)
 }
 
+func (h *mygoHost) ReadClipboardImageOrFiles() ([]byte, []string) {
+	if files, err := mygo.Clipboard.ReadFiles(); err == nil && len(files) > 0 {
+		valid := make([]string, 0, len(files))
+		for _, f := range files {
+			if app.IsSupportedExt(f) {
+				valid = append(valid, f)
+			}
+		}
+		if len(valid) > 0 {
+			return nil, valid
+		}
+	}
+	if pngBytes := mygo.Clipboard.ReadImage(); len(pngBytes) > 0 {
+		return pngBytes, nil
+	}
+	return nil, nil
+}
+
 func (h *mygoHost) ShowInFolder(path string) {
 	if path != "" {
 		mygo.Shell.ShowItemInFolder(path)
@@ -214,8 +233,28 @@ func (h *mygoHost) IsFullScreen() bool {
 	return false
 }
 
-func firstCLIImageArg(args []string, workingDir string) string {
+func (h *mygoHost) SetVibrancyEnabled(enabled bool) {
+	if w := h.window(); w != nil {
+		if enabled {
+			w.SetVibrancy(mygo.VibrancyAcrylic)
+		} else {
+			w.SetVibrancy(mygo.VibrancyNone)
+		}
+	}
+}
+
+func (h *mygoHost) IsFileAssociated() bool            { return platform.IsFileAssociated() }
+func (h *mygoHost) RegisterFileAssociations() error   { return platform.RegisterFileAssociations() }
+func (h *mygoHost) UnregisterFileAssociations() error { return platform.UnregisterFileAssociations() }
+
+func firstCLIImageArg(args []string, workingDir string) (path string, action string) {
 	for _, a := range args {
+		switch a {
+		case "--open":
+			return "", "open"
+		case "--open-folder":
+			return "", "open-folder"
+		}
 		if a == "" || strings.HasPrefix(a, "-") {
 			continue
 		}
@@ -224,16 +263,31 @@ func firstCLIImageArg(args []string, workingDir string) string {
 			p = filepath.Join(workingDir, p)
 		}
 		if _, err := os.Stat(p); err == nil {
-			return p
+			return p, ""
 		}
 	}
-	return ""
+	return "", ""
+}
+
+func configureWindowsJumpList(zh bool) {
+	openTitle, openDesc := "Open Image...", "Choose image files to inspect"
+	dirTitle, dirDesc := "Open Folder...", "Open an entire image folder"
+	if zh {
+		openTitle, openDesc = "打开图片...", "选择要查看或快编的图片"
+		dirTitle, dirDesc = "打开文件夹...", "浏览整个图片目录"
+	}
+	_ = mygo.App.JumpList.SetTasks([]mygo.JumpListTask{
+		{Title: openTitle, Description: openDesc, Args: []string{"--open"}},
+		{Title: dirTitle, Description: dirDesc, Args: []string{"--open-folder"}},
+	})
 }
 
 func main() {
 	mygo.App.SetName("aicsiy")
-	mygo.App.SetVersion("0.6.0")
+	mygo.App.SetVersion("0.7.0")
 	mygo.App.SetLanguages("zh-Hans", "en")
+	// Force native Dark Mode across Win32 dialogs, DWM borders, and Windows 11 Dark Acrylic
+	mygo.Theme.SetSource(mygo.ThemeDark)
 
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
@@ -242,10 +296,22 @@ func main() {
 	host := &mygoHost{}
 	state := app.NewState(host)
 	host.state = state
+
+	prevChanged := state.OnImageChanged
+	state.OnImageChanged = func(p string) {
+		if p != "" {
+			_ = mygo.App.AddRecentDocument(p)
+		}
+		if prevChanged != nil {
+			prevChanged(p)
+		}
+	}
+
 	rootUI := appUI.NewAppUI(state)
 
 	var pendingMu sync.Mutex
 	var pendingPath string
+	var pendingAction string
 
 	openIncoming := func(path string) {
 		if path == "" {
@@ -264,14 +330,34 @@ func main() {
 		pendingMu.Unlock()
 	}
 
+	triggerAction := func(act string) {
+		if w := host.window(); w != nil {
+			w.Restore()
+			w.Focus()
+			switch act {
+			case "open":
+				host.OpenFileDialog(state.OpenPaths)
+			case "open-folder":
+				host.OpenFolderDialog(func(dir string) { _ = state.OpenPath(dir) })
+			}
+			return
+		}
+		pendingMu.Lock()
+		pendingAction = act
+		pendingMu.Unlock()
+	}
+
 	mygo.App.OnOpenFile(func(path string) {
 		openIncoming(path)
 	})
 
 	mygo.App.OnSecondInstance(func(args []string, workingDir string) {
 		if len(args) > 1 {
-			if p := firstCLIImageArg(args[1:], workingDir); p != "" {
+			if p, act := firstCLIImageArg(args[1:], workingDir); p != "" {
 				openIncoming(p)
+				return
+			} else if act != "" {
+				triggerAction(act)
 				return
 			}
 		}
@@ -281,30 +367,41 @@ func main() {
 		}
 	})
 
-	// Check initial CLI arguments before launching the window
 	if len(os.Args) > 1 {
 		wd, _ := os.Getwd()
-		if p := firstCLIImageArg(os.Args[1:], wd); p != "" {
+		if p, act := firstCLIImageArg(os.Args[1:], wd); p != "" {
 			pendingPath = p
+		} else if act != "" {
+			pendingAction = act
 		}
 	}
 
 	mygo.App.WhenReady(func() {
 		state.LoadUserSettings(app.DefaultSettingsPath(), mygo.App.PreferredLanguages())
+		configureWindowsJumpList(state.Lang == i18n.LangZH)
+
+		// Always initialize with VibrancyAcrylic so Windows 11 enables DirectComposition no-redirection
+		// swapchain; if user chose an opaque backdrop, disable vibrancy right after creation.
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:             "aicsiy — All I Can See Is You",
 			Width:             1280,
 			Height:            820,
 			MinWidth:          760,
-			MinHeight:         500,
+			MinHeight:         520,
 			StateKey:          "aicsiy-main",
 			TitleBarStyle:     mygo.TitleBarHidden,
 			HideWindowButtons: true,
+			Transparent:       true,
+			Vibrancy:          mygo.VibrancyAcrylic,
 			BackgroundColor:   "#161618",
 			Content:           ui.View(rootUI.View),
 		})
 		host.setWindow(win)
+		win.SetWindowButtonsTheme(mygo.ThemeDark)
 		_ = win.SetIcon(resources.IconPNG)
+		if state.BgStyle != app.BgDarkAcrylic {
+			win.SetVibrancy(mygo.VibrancyNone)
+		}
 
 		win.OnFileDrop(func(e *mygo.FileDropEvent) {
 			if len(e.Paths) > 0 {
@@ -316,12 +413,16 @@ func main() {
 
 		pendingMu.Lock()
 		initial := pendingPath
+		act := pendingAction
 		pendingPath = ""
+		pendingAction = ""
 		pendingMu.Unlock()
 		if initial != "" {
 			win.Update(func() {
 				_ = state.OpenPath(initial)
 			})
+		} else if act != "" {
+			triggerAction(act)
 		}
 	})
 

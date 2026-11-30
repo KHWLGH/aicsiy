@@ -2,7 +2,9 @@ package app
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"time"
 
 	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
@@ -21,10 +23,9 @@ const (
 type BgStyle uint8
 
 const (
-	BgAmbientDarkroom BgStyle = iota // #161618 charcoal with ultra-subtle image chromatic aura for rich Liquid Glass optics
-	BgDarkroom                       // Strict color-neutral #161618 charcoal
-	BgPureBlack                      // OLED pure black #0A0A0C
-	BgChecker                        // Dark transparency checkerboard
+	BgDarkAcrylic BgStyle = iota // Default: platform-native Dark Acrylic (Windows 11 DWM / macOS Vibrancy, #161618 fallback)
+	BgDarkroom                   // Opaque neutral reference darkroom charcoal #161618
+	BgPureBlack                  // Opaque OLED pure black #0A0A0C
 )
 
 // WindowHost abstracts OS window and system dialog operations so the entire
@@ -41,10 +42,15 @@ type WindowHost interface {
 	OpenFolderDialog(onPicked func(dir string))
 	SaveFileDialog(defaultPath string, onPicked func(dstPath string))
 	WriteClipboardImage(pngBytes []byte) error
+	ReadClipboardImageOrFiles() (pngBytes []byte, filePaths []string)
 	ShowInFolder(path string)
 	TrashFile(path string) error
 	ToggleFullScreen()
 	IsFullScreen() bool
+	SetVibrancyEnabled(enabled bool)
+	IsFileAssociated() bool
+	RegisterFileAssociations() error
+	UnregisterFileAssociations() error
 }
 
 // State holds the complete application state of an aicsiy window.
@@ -55,7 +61,8 @@ type State struct {
 	Cache    *cache.RingCache
 
 	Mode         Mode
-	EditTab      EditTab
+	CropActive   bool // True when the 8-handle Crop framing overlay is active in Quick Edit (Blueprint Fig. 2)
+	AnnotateOpen bool // True when the floating CleanShot-style Quick Annotation bar is expanded
 	PureCanvas   bool
 	SidebarOpen  bool
 	Pinned       bool
@@ -82,13 +89,13 @@ type State struct {
 func NewState(host WindowHost) *State {
 	defCfg := DefaultSettings()
 	s := &State{
-		Host:     host,
-		Playlist: NewPlaylist(),
-		Viewport: NewViewport(),
-		Mode:     ModeInspect,
-		EditTab:  EditTabCrop,
-		BgStyle:  defCfg.BgStyle,
-		Settings: defCfg,
+		Host:       host,
+		Playlist:   NewPlaylist(),
+		Viewport:   NewViewport(),
+		Mode:       ModeInspect,
+		CropActive: true,
+		BgStyle:    defCfg.BgStyle,
+		Settings:   defCfg,
 	}
 	s.Cache = cache.NewRingCache(2, 2, decoder.Decode, func(path string) {
 		if s.OnAssetReady != nil {
@@ -114,6 +121,9 @@ func (s *State) ApplySettings() {
 	s.Settings.Sanitize()
 	s.BgStyle = s.Settings.BgStyle
 	s.Viewport.Pixelated = s.Settings.Pixelated
+	if s.Host != nil {
+		s.Host.SetVibrancyEnabled(s.BgStyle == BgDarkAcrylic)
+	}
 	switch s.Settings.Language {
 	case "zh-Hans":
 		s.Lang = i18n.LangZH
@@ -131,19 +141,39 @@ func (s *State) PersistSettings() {
 	}
 }
 
+// SetBgStyle sets the darkroom backdrop, updates platform Acrylic vibrancy live, and persists.
+func (s *State) SetBgStyle(bg BgStyle) {
+	if bg > BgPureBlack {
+		bg = BgDarkAcrylic
+	}
+	s.BgStyle = bg
+	s.Settings.BgStyle = bg
+	if s.Host != nil {
+		s.Host.SetVibrancyEnabled(bg == BgDarkAcrylic)
+	}
+	s.PersistSettings()
+}
+
+// CycleBgStyle cycles Dark Acrylic -> Neutral Charcoal -> Pure Black and persists.
+func (s *State) CycleBgStyle() {
+	s.SetBgStyle((s.BgStyle + 1) % 3)
+}
+
 // ActiveInsets returns the Safe Stage Inset margins for the current mode.
 func (s *State) ActiveInsets() SafeInsets {
 	if s.PureCanvas {
 		return PureCanvasInsets()
 	}
 	if s.Mode == ModeQuickEdit {
-		if s.EditTab == EditTabCrop {
-			return QuickEditInsets()
+		insets := QuickEditInsets()
+		insets.Bottom = 118
+		if s.AnnotateOpen {
+			insets.Top = 112
 		}
-		return SafeInsets{Top: 62, Bottom: 24, Left: 28, Right: 28}
+		return insets
 	}
 	if s.Settings.ShowFilmstrip && s.Playlist.Len() > 1 {
-		return SafeInsets{Top: 62, Bottom: 132, Left: 28, Right: 28}
+		return SafeInsets{Top: 64, Bottom: 132, Left: 28, Right: 28}
 	}
 	return DefaultInspectInsets()
 }
@@ -176,6 +206,35 @@ func (s *State) OpenPaths(paths []string) {
 	}
 }
 
+// PasteFromClipboard opens copied files or a copied screenshot/image from the system clipboard.
+// Returns true if an image or file list was successfully opened.
+func (s *State) PasteFromClipboard() bool {
+	if s.Host == nil {
+		return false
+	}
+	pngBytes, files := s.Host.ReadClipboardImageOrFiles()
+	if len(files) > 0 {
+		s.OpenPaths(files)
+		return s.HasImage()
+	}
+	if len(pngBytes) > 0 {
+		dir := filepath.Join(os.TempDir(), "aicsiy-clipboard")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return false
+		}
+		dst := filepath.Join(dir, fmt.Sprintf("clipboard-%s.png", time.Now().Format("20060102-150405.000")))
+		if err := os.WriteFile(dst, pngBytes, 0o644); err != nil {
+			return false
+		}
+		cur := s.Playlist.OpenList([]string{dst})
+		if cur != "" {
+			s.onActiveChanged()
+			return true
+		}
+	}
+	return false
+}
+
 // NextImage advances to the next image in the folder.
 func (s *State) NextImage() bool {
 	if _, ok := s.Playlist.Next(); !ok {
@@ -192,6 +251,19 @@ func (s *State) PrevImage() bool {
 	}
 	s.onActiveChanged()
 	return true
+}
+
+// FirstImage jumps to the first image in the playlist (Home key).
+func (s *State) FirstImage() bool {
+	return s.JumpTo(0)
+}
+
+// LastImage jumps to the last image in the playlist (End key).
+func (s *State) LastImage() bool {
+	if s.Playlist.Len() == 0 {
+		return false
+	}
+	return s.JumpTo(s.Playlist.Len() - 1)
 }
 
 // JumpTo switches directly to playlist index idx.
@@ -258,47 +330,42 @@ func (s *State) ToggleSidebar() {
 	s.SidebarOpen = !s.SidebarOpen
 }
 
-// ToggleQuickEdit switches between Inspect and QuickEdit in place.
+// ToggleQuickEdit morphs between Inspect and QuickEdit in place (Blueprint Fig. 2).
 func (s *State) ToggleQuickEdit() {
 	if s.Playlist.Current() == "" {
 		return
 	}
 	if s.Mode == ModeQuickEdit {
-		s.Mode = ModeInspect
-		s.Viewport.Fit()
+		s.ExitQuickEdit()
 		return
 	}
 	s.PureCanvas = false
 	s.SettingsOpen = false
 	s.Mode = ModeQuickEdit
-	s.EditTab = EditTabAdjust
+	s.CropActive = true
 	s.SidebarOpen = true
 	s.Viewport.Fit()
 }
 
-// EnterQuickEditTab opens Quick Edit directly on a chosen workspace tab.
-func (s *State) EnterQuickEditTab(tab EditTab) {
+// EnterQuickEdit opens Quick Edit cleanly (optionally opening the floating Annotate bar).
+func (s *State) EnterQuickEdit(openAnnotate bool) {
 	if s.Playlist.Current() == "" {
 		return
 	}
 	s.PureCanvas = false
 	s.SettingsOpen = false
 	s.Mode = ModeQuickEdit
-	s.EditTab = tab
+	s.AnnotateOpen = openAnnotate
+	s.CropActive = !openAnnotate
 	s.SidebarOpen = true
 	s.Viewport.Fit()
-}
-
-// CycleBgStyle cycles ambient darkroom -> strict charcoal -> pure black -> checkerboard and persists.
-func (s *State) CycleBgStyle() {
-	s.BgStyle = (s.BgStyle + 1) % 4
-	s.Settings.BgStyle = s.BgStyle
-	s.PersistSettings()
 }
 
 // CloseImage closes the active image/folder and returns cleanly to the Welcome screen.
 func (s *State) CloseImage() {
 	s.Mode = ModeInspect
+	s.CropActive = true
+	s.AnnotateOpen = false
 	s.PureCanvas = false
 	s.SidebarOpen = false
 	s.PaletteOpen = false
@@ -318,6 +385,7 @@ func (s *State) CloseImage() {
 func (s *State) ExitQuickEdit() {
 	if s.Mode == ModeQuickEdit {
 		s.Mode = ModeInspect
+		s.AnnotateOpen = false
 		s.Viewport.Fit()
 	}
 }
