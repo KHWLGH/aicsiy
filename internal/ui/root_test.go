@@ -469,8 +469,8 @@ func TestDarkAcrylicDefaultPasteClipboardAndSettingsCenter(t *testing.T) {
 		}
 	}
 
-	// Switch across Settings categories (left glass rail -> right solid content pane) smoothly
-	for _, cat := range []string{"看图与系统", "快编与导出", "快捷键与格式", "外观与暗房"} {
+	// Switch across Settings categories smoothly
+	for _, cat := range []string{"看图", "导出", "快捷键", "关于", "外观"} {
 		if err := tt.Click(cat); err != nil {
 			t.Fatalf("Click Settings category %q failed: %v", cat, err)
 		}
@@ -715,8 +715,8 @@ func TestInspectorBentoHierarchyConciseSettingsAndZoomedCropAlignment(t *testing
 			t.Fatalf("Concise Settings must NOT render redundant text %q", forbidden)
 		}
 	}
-	if err := tt.Click("关于软件"); err != nil {
-		t.Fatalf("Settings missing '关于软件' category: %v; got: %v", err, tt.Texts())
+	if err := tt.Click("关于"); err != nil {
+		t.Fatalf("Settings missing '关于' category: %v; got: %v", err, tt.Texts())
 	}
 	tt.Frame()
 	if !tt.HasText(app.VersionTag) {
@@ -1641,10 +1641,15 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.Frame()
 
-	// 1. Viewer-native Welcome screen: clean drop-zone card + format micro-badges, no duplicate top-bar "打开"
-	for _, want := range []string{"aicsiy", "拖入图片或文件夹", "打开图片", "打开文件夹", "粘贴", "RAW", "AVIF", "JXL"} {
+	// 1. High-contrast smoked Welcome viewfinder card: drop prompt & actions, NO redundant format list or duplicate top-bar "打开"
+	for _, want := range []string{"aicsiy", "拖入图片或文件夹", "打开图片", "打开文件夹", "粘贴"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Welcome screen missing %q; got: %v", want, tt.Texts())
+		}
+	}
+	for _, removed := range []string{"RAW", "HEIC", "AVIF", "JXL"} {
+		if tt.HasText(removed) {
+			t.Fatalf("Welcome screen should omit redundant format badge %q; texts=%v", removed, tt.Texts())
 		}
 	}
 	for _, txt := range tt.Texts() {
@@ -1682,7 +1687,7 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 	st.SettingsOpen = true
 	st.SettingsCat = app.SettingsAppearance
 	tt.Frame()
-	for _, want := range []string{"液态玻璃", "透明", "色调", "着色浓度", "减弱透明度", "增强对比度", "关于软件"} {
+	for _, want := range []string{"液态玻璃", "透明", "色调", "着色浓度", "减弱透明度", "增强对比度", "关于"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Settings Appearance missing %q; got: %v", want, tt.Texts())
 		}
@@ -1744,15 +1749,18 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 		t.Fatalf("expected ReduceTransparency=false, IncreaseContrast=true; got (%v, %v)", st.Settings.ReduceTransparency, st.Settings.IncreaseContrast)
 	}
 
-	// 4. Settings "关于软件" About page -> shows v0.9.0, engine, codecs, and working Copy Version Info button
-	if err := tt.Click("关于软件"); err != nil {
-		t.Fatalf("Click 关于软件 failed: %v", err)
+	// 4. Settings "关于" About page -> shows v0.9.0, engine, codecs, and working Copy Version Info button (zero AI buzzwords)
+	if err := tt.Click("关于"); err != nil {
+		t.Fatalf("Click 关于 failed: %v", err)
 	}
 	tt.Frame()
-	for _, want := range []string{app.VersionTag, "All I Can See Is You", "MyGo Native GPU · 纯 Go 零依赖", "28 种图像与相机 RAW 格式", "Dark Acrylic · Apple Liquid Glass", "复制版本信息", "定位配置文件"} {
+	for _, want := range []string{app.VersionTag, "原生 GPU 图像查看与轻量快编工具", "MyGo Native GPU · 纯 Go 零依赖", "复制版本信息", "定位配置文件"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Settings About page missing %q; got: %v", want, tt.Texts())
 		}
+	}
+	if tt.HasText("Dark Acrylic · Apple Liquid Glass") {
+		t.Fatalf("Settings About page should omit self-promotional design buzzword row")
 	}
 	if err := tt.Click("复制版本信息"); err != nil {
 		t.Fatalf("Click 复制版本信息 failed: %v", err)
