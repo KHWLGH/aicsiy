@@ -83,7 +83,7 @@ func ClearStageGlassFor(preset app.GlassPreset, interactive bool) glass.Glass {
 	}
 	return glass.Glass{
 		Style:       glass.Clear,
-		Tint:        myui.RGBA(16, 18, 24, 0.18),
+		Tint:        myui.RGBA(14, 16, 22, 0.38),
 		Clarity:     clarity,
 		Interactive: interactive,
 	}

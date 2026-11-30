@@ -293,11 +293,44 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 		t.Fatalf("expected live displayed cropped ratio ~16:9, got %.2fx%.2f", cw, ch)
 	}
 
-	// 8. Click 42x42 [Annotate] circle button -> opens floating 10-icon Quick Annotation Bar!
+	// 8. Click 42x42 [Annotate] circle button -> switches into Dedicated Annotation Workspace (zero stacked bars + full zoom)!
 	clickDockCircle("Annotate")
-	if !st.AnnotateOpen || st.CropActive || !tt.HasText("Adjustments") {
-		t.Fatalf("clicking 42x42 Annotate circle failed: AnnotateOpen=%v CropActive=%v", st.AnnotateOpen, st.CropActive)
+	if st.Mode != app.ModeAnnotate || st.CropActive {
+		t.Fatalf("clicking 42x42 Annotate circle failed to enter ModeAnnotate: Mode=%v CropActive=%v", st.Mode, st.CropActive)
 	}
+	if _, dialStillVisible := tt.Find("Straighten Dial"); dialStillVisible {
+		t.Fatalf("expected Straighten Dial to be replaced by dedicated Annotation bottom dock in ModeAnnotate")
+	}
+	for _, want := range []string{"Canvas Zoom & Pan", "Ink Color", "Stroke & Mosaic Size", "Annotations", "Done"} {
+		if !tt.HasText(want) {
+			t.Fatalf("Dedicated Annotation Workspace missing %q; got: %v", want, tt.Texts())
+		}
+	}
+
+	// Verify live mouse-wheel zoom inside Annotation Workspace!
+	tt.Scroll(450, 350, 0, -30)
+	tt.Scroll(450, 350, 0, -30)
+	tt.Frame()
+	if st.Viewport.FitMode {
+		t.Fatalf("expected mouse wheel scroll inside Annotation Workspace to zoom in (FitMode=false)")
+	}
+
+	// Pan zoomed canvas using Select / Pan tool on empty canvas, then reset to Fit for predictable drawing coords
+	if err := tt.Click("Select / Pan"); err != nil {
+		t.Fatalf("Click Select / Pan tool failed: %v", err)
+	}
+	prevOffX := st.Viewport.OffsetX
+	tt.Press(450, 350)
+	tt.Move(510, 350)
+	tt.Release(510, 350)
+	tt.Frame()
+	if math.Abs(float64(st.Viewport.OffsetX-prevOffX)) < 5 {
+		t.Fatalf("expected dragging empty canvas with Select / Pan tool while zoomed to pan viewport")
+	}
+	if err := tt.Click("Fit"); err != nil {
+		t.Fatalf("Click Fit in Annotation Workspace failed: %v", err)
+	}
+	tt.Frame()
 
 	// Place two Step Counter badges (①, ②) with 1 click each!
 	if err := tt.Click("Step Counter"); err != nil {
@@ -350,10 +383,13 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 		t.Fatalf("expected Ctrl+Z to restore Line")
 	}
 
-	// Close Annotate bar by clicking 42x42 [Annotate] circle, then click 42x42 [Compare] circle & scrub curtain!
-	clickDockCircle("Annotate")
-	if st.AnnotateOpen {
-		t.Fatalf("expected clicking 42x42 Annotate circle again to close Annotate bar")
+	// Exit Annotation Workspace via bottom [Done] pill -> returns cleanly to Quick Edit, then click 42x42 [Compare] circle!
+	if err := tt.Click("Done"); err != nil {
+		t.Fatalf("Click Done in Annotation bottom dock failed: %v", err)
+	}
+	tt.Frame()
+	if st.Mode != app.ModeQuickEdit {
+		t.Fatalf("expected clicking Done to return to ModeQuickEdit, got %v", st.Mode)
 	}
 	clickDockCircle("Compare")
 	if !uiApp.Recipe.SplitCompare || !tt.HasText("Original") {

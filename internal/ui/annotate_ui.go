@@ -653,9 +653,31 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 
 		layer.HandleInput(func(ev myui.InputEvent) bool {
 			switch ev.Kind {
-			case myui.InputScroll, myui.InputZoom:
-				// Let Wheel & Trackpad Pinch pass directly to stage-canvas for 120Hz cursor-anchored Zoom!
-				return false
+			case myui.InputZoom:
+				if ev.Scale > 0 && imgW > 0 {
+					st.Viewport.ZoomAt(ev.X, ev.Y, st.StageW, st.StageH, imgW, imgH, ev.Scale, insets)
+				}
+				return true
+
+			case myui.InputScroll:
+				if imgW <= 0 || imgH <= 0 {
+					return false
+				}
+				ctrlHeld := ev.Mods&myui.Cmd != 0 || ev.Mods&myui.Ctrl != 0
+				if !ev.Precise || ctrlHeld || st.Viewport.FitMode {
+					var factor float32 = 1.0
+					if ev.DY < 0 {
+						factor = 1.18
+					} else if ev.DY > 0 {
+						factor = 1.0 / 1.18
+					}
+					if factor != 1.0 {
+						st.Viewport.ZoomAt(ev.X, ev.Y, st.StageW, st.StageH, imgW, imgH, factor, insets)
+					}
+					return true
+				}
+				st.Viewport.Pan(-ev.DX, -ev.DY, st.StageW, st.StageH, imgW, imgH, insets)
+				return true
 
 			case myui.InputPointerDown:
 				// Middle-mouse OR Space+Left-Drag pans the zoomed canvas immediately!

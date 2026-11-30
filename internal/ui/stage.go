@@ -50,6 +50,46 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 	stage := myui.Box(c.Key("stage-root")).
 		Grow(1).FillHeight().Clip()
 
+	// Fallback stage-wide wheel/pinch zoom so scrolling over any stage overlay (Crop handles, Split curtain, etc.)
+	// zooms smoothly around the cursor even when sibling overlays sit above stage-canvas.
+	stage.HandleInput(func(ev myui.InputEvent) bool {
+		if !st.HasImage() || imgW <= 0 || imgH <= 0 {
+			return false
+		}
+		switch ev.Kind {
+		case myui.InputZoom:
+			if ev.Scale > 0 {
+				st.Viewport.ZoomAt(ev.X, ev.Y, stageW, stageH, imgW, imgH, ev.Scale, insets)
+			}
+			return true
+		case myui.InputScroll:
+			ctrlHeld := ev.Mods&myui.Cmd != 0 || ev.Mods&myui.Ctrl != 0
+			if !ev.Precise && !ctrlHeld && st.Settings.WheelMode == app.WheelNavigate && st.Mode == app.ModeInspect {
+				if ev.DY > 0 || ev.DX > 0 {
+					st.NextImage()
+				} else if ev.DY < 0 || ev.DX < 0 {
+					st.PrevImage()
+				}
+				return true
+			}
+			if !ev.Precise || ctrlHeld || st.Viewport.FitMode {
+				var factor float32 = 1.0
+				if ev.DY < 0 {
+					factor = 1.18
+				} else if ev.DY > 0 {
+					factor = 1.0 / 1.18
+				}
+				if factor != 1.0 {
+					st.Viewport.ZoomAt(ev.X, ev.Y, stageW, stageH, imgW, imgH, factor, insets)
+				}
+				return true
+			}
+			st.Viewport.Pan(-ev.DX, -ev.DY, stageW, stageH, imgW, imgH, insets)
+			return true
+		}
+		return false
+	})
+
 	// Drag-and-drop image files directly onto the stage.
 	if files := stage.DroppedFiles(); len(files) > 0 {
 		st.OpenPaths(files)
