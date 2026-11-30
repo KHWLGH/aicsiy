@@ -16,8 +16,8 @@ import (
 //   2. Content & Panel Interior Layer        -> Calm standard matte grouped surfaces (zero Glass-on-Glass)
 var (
 	ColorDarkroomBg          = myui.Hex("#161618")              // Reference neutral darkroom charcoal
-	ColorAcrylicVeil         = myui.RGBA(10, 12, 18, 0.08)      // Whisper-light 8% veil so genuine Dark Acrylic breathes through
-	ColorAcrylicVeilInactive = myui.RGBA(12, 14, 20, 0.16)      // Calm unfocused background Acrylic veil (stays translucent, never opaque)
+	ColorAcrylicVeil         = myui.RGBA(10, 12, 18, 0.03)      // Near-zero 3% veil so 97% genuine Windows 11 Dark Acrylic shines through
+	ColorAcrylicVeilInactive = myui.RGBA(16, 18, 24, 0.74)      // Harmonized unfocused darkroom slate masking DWM's flat #2B2B2B inactive fallback
 	ColorPureBlackBg       = myui.Hex("#0A0A0C")              // OLED pure black
 	ColorTextPrimary       = myui.Hex("#F8FAFC")              // High-contrast crisp white primary label
 	ColorTextSecondary     = myui.Hex("#CBD5E1")              // Clear readable secondary label

@@ -311,19 +311,19 @@ func (a *AppUI) View(c *myui.Context) {
 		c.Root().Background(ColorDarkroomBg)
 	}
 
-	rootBg := ColorDarkroomBg
-	switch {
-	case hasOSAcrylic:
-		if winActive {
-			rootBg = ColorAcrylicVeil
-		} else {
-			rootBg = ColorAcrylicVeilInactive
+	root := myui.Box(c.Key("aicsiy-root")).Fill()
+	if hasOSAcrylic {
+		targetVeil := float32(0.03)
+		if !winActive {
+			targetVeil = 0.74
 		}
-	case st.BgStyle == app.BgPureBlack:
-		rootBg = ColorPureBlackBg
+		veilA := root.Animate("acrylic-veil", targetVeil, 180*time.Millisecond)
+		root.Background(myui.RGBA(14, 16, 22, veilA))
+	} else if st.BgStyle == app.BgPureBlack {
+		root.Background(ColorPureBlackBg)
+	} else {
+		root.Background(ColorDarkroomBg)
 	}
-
-	root := myui.Box(c.Key("aicsiy-root")).Fill().Background(rootBg)
 
 	targetDrawerW := float32(0)
 	if st.SidebarOpen && !st.PureCanvas {
@@ -347,8 +347,12 @@ func (a *AppUI) View(c *myui.Context) {
 				drawer := myui.Row(c.Key("right-drawer")).
 					Width(drawerW).FillHeight().Shrink(0).Clip()
 				if hasOSAcrylic {
-					// Layered frosted charcoal over native OS Dark Acrylic so desktop depth breathes through softly
-					drawer.Background(myui.RGBA(14, 16, 22, 0.50))
+					// Layered translucent charcoal over native OS Dark Acrylic (harmonizes smoothly in background too)
+					drawerAlpha := float32(0.36)
+					if !winActive {
+						drawerAlpha = 0.78
+					}
+					drawer.Background(myui.RGBA(14, 16, 22, drawerAlpha))
 				} else {
 					drawer.Material(a.drawerGlass())
 				}

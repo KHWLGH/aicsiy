@@ -12,31 +12,29 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-func (a *AppUI) settingsRailTintAlpha() float32 {
+func (a *AppUI) settingsGlassAlphaRamp() (leftAlpha, midAlpha float32) {
 	if a.hasOSAcrylic {
 		switch a.State.Settings.GlassPreset {
 		case app.GlassVivid:
-			return 0.27
+			return 0.22, 0.58
 		case app.GlassCrystal:
-			return 0.20
+			return 0.16, 0.52
 		default:
-			return 0.34
+			return 0.26, 0.62
 		}
 	}
 	switch a.State.Settings.GlassPreset {
 	case app.GlassVivid:
-		return 0.52
+		return 0.36, 0.68
 	case app.GlassCrystal:
-		return 0.42
+		return 0.28, 0.62
 	default:
-		return 0.62
+		return 0.42, 0.74
 	}
 }
 
-// buildSettingsCenter renders the macOS-inspired half-glass / half-solid Settings sheet:
-//   - Left navigation sidebar: smooth Gaussian frosted glass (glass.Blur, zero 4-sided bezel rim collision)
-//     with a gentle right-edge feather blending organically into the right content surface
-//   - Right content pane: calm atmospheric dark surface with a clean inset hairline and zero seam artifacts
+// buildSettingsCenter renders the macOS-inspired half-glass / half-matte Settings sheet with a
+// C1-continuous Oklab horizontal translucency curve across the left glass sidebar and right content pane.
 func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
@@ -65,36 +63,34 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 				}).
 				Role(myui.RoleDialog).
 				Label(tr.SettingsTitle)
+			// Shared underlying backdrop blur across the whole panel so left glass melts smoothly into right content
+			if !a.hasOSAcrylic {
+				panel.Material(glass.Blur{Radius: 36})
+			}
 
 			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
 				st.SettingsOpen = false
 				return
 			}
 
+			leftAlpha, midAlpha := a.settingsGlassAlphaRamp()
+
 			panel.Children(func() {
-				// 1. Left Half: Artifact-Free Translucent Frosted Glass Navigation Sidebar
-				railAlpha := a.settingsRailTintAlpha()
+				// 1. Left Half: Airy Translucent Glass Rail ramping smoothly toward midAlpha at the seam
 				rail := myui.Column(c.Key("settings-nav-rail")).
 					Width(200).FillHeight().Shrink(0).
 					Padding(16, 12, 16, 12).Gap(4)
-				if !a.hasOSAcrylic {
-					rail.Material(glass.Blur{Radius: 28})
-				}
 				rail.Draw(func(p *myui.Painter, r myui.Rect) {
-					// Translucent smoked glass fill (OS Dark Acrylic breathes through when hasOSAcrylic)
-					p.Fill(r, myui.RGBA(16, 18, 25, railAlpha), 0)
-					// Delicate overhead glass sheen
+					p.FillGradient(r, myui.LinearGradient{
+						Angle: 90,
+						Oklab: true,
+						From:  myui.RGBA(16, 18, 25, leftAlpha),
+						To:    myui.RGBA(20, 22, 30, midAlpha),
+					}, 0)
 					p.FillGradient(r, myui.LinearGradient{
 						Angle: 180,
 						From:  myui.RGBA(255, 255, 255, 0.055),
 						To:    myui.Transparent,
-					}, 0)
-					// Smooth 28px right-edge gradient feather melting organically into the right pane
-					featherW := min(float32(28), r.W*0.25)
-					p.FillGradient(myui.Rect{X: r.X + r.W - featherW, Y: r.Y, W: featherW, H: r.H}, myui.LinearGradient{
-						Angle: 90,
-						From:  myui.Transparent,
-						To:    myui.RGBA(23, 25, 32, 0.56),
 					}, 0)
 				})
 				rail.Children(func() {
@@ -171,25 +167,21 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 					}
 				})
 
-				// 2. Right Half: Calm Atmospheric Dark Surface with Soft Left Transition & Clean Inset Hairline
+				// 2. Right Half: C1-Continuous Oklab Transition from Translucent Seam into Calm Matte Darkroom Surface
 				bodyCol := myui.Column(c.Key("settings-body-col")).Grow(1).FillHeight().MinHeight(0)
-				hasAcrylic := a.hasOSAcrylic
+				seamStartAlpha := min(midAlpha+0.02, 0.88)
 				bodyCol.Draw(func(p *myui.Painter, r myui.Rect) {
-					baseBg := myui.Hex("#181A21")
-					if hasAcrylic {
-						baseBg = myui.RGBA(23, 25, 32, 0.93)
-					}
-					p.Fill(r, baseBg, 0)
-					// Soft 20px ambient transition shadow along the left seam
-					blendW := min(float32(20), r.W*0.15)
-					p.FillGradient(myui.Rect{X: r.X, Y: r.Y, W: blendW, H: r.H}, myui.LinearGradient{
+					p.FillGradient(r, myui.LinearGradient{
 						Angle: 90,
-						From:  myui.RGBA(12, 14, 20, 0.24),
-						To:    myui.Transparent,
+						Oklab: true,
+						Start: 0.0,
+						End:   0.38,
+						From:  myui.RGBA(20, 22, 30, seamStartAlpha),
+						To:    myui.RGBA(22, 24, 31, 0.95),
 					}, 0)
-					// Clean 1px inset vertical hairline (tapered 14px top/bottom so it never collides with panel border)
-					if r.H > 28 {
-						p.Fill(myui.Rect{X: r.X, Y: r.Y + 14, W: 1, H: r.H - 28}, myui.RGBA(255, 255, 255, 0.055), 0.5)
+					// Whisper-delicate 1px inset vertical hairline so the seam is calm and artifact-free
+					if r.H > 32 {
+						p.Fill(myui.Rect{X: r.X, Y: r.Y + 16, W: 1, H: r.H - 32}, myui.RGBA(255, 255, 255, 0.042), 0.5)
 					}
 				})
 				bodyCol.Children(func() {

@@ -61,12 +61,13 @@ type State struct {
 	Viewport Viewport
 	Cache    *cache.RingCache
 
-	Mode         Mode
-	CropActive   bool // True when the 8-handle Crop framing overlay is active in Quick Edit (Blueprint Fig. 2)
-	AnnotateOpen bool // True when the floating CleanShot-style Quick Annotation bar is expanded
-	PureCanvas   bool
-	SidebarOpen  bool
-	Pinned       bool
+	Mode               Mode
+	CropActive         bool // True when the 8-handle Crop framing overlay is active in Quick Edit (Blueprint Fig. 2)
+	AnnotateOpen       bool // True when the floating CleanShot-style Quick Annotation bar is expanded
+	PureCanvas         bool
+	SidebarOpen        bool
+	preEditSidebarOpen bool // Remembers Inspect mode sidebar state so ExitQuickEdit restores it faithfully
+	Pinned             bool
 	BgStyle      BgStyle
 	PaletteOpen  bool
 	SettingsOpen bool
@@ -338,6 +339,9 @@ func (s *State) ToggleQuickEdit() {
 		s.ExitQuickEdit()
 		return
 	}
+	if s.Mode == ModeInspect {
+		s.preEditSidebarOpen = s.SidebarOpen
+	}
 	s.PureCanvas = false
 	s.SettingsOpen = false
 	s.Mode = ModeQuickEdit
@@ -356,6 +360,9 @@ func (s *State) EnterQuickEdit(openAnnotate bool) {
 		s.EnterAnnotate()
 		return
 	}
+	if s.Mode == ModeInspect {
+		s.preEditSidebarOpen = s.SidebarOpen
+	}
 	s.PureCanvas = false
 	s.SettingsOpen = false
 	s.Mode = ModeQuickEdit
@@ -369,6 +376,9 @@ func (s *State) EnterQuickEdit(openAnnotate bool) {
 func (s *State) EnterAnnotate() {
 	if s.Playlist.Current() == "" {
 		return
+	}
+	if s.Mode == ModeInspect {
+		s.preEditSidebarOpen = s.SidebarOpen
 	}
 	s.PureCanvas = false
 	s.SettingsOpen = false
@@ -395,6 +405,7 @@ func (s *State) CloseImage() {
 	s.AnnotateOpen = false
 	s.PureCanvas = false
 	s.SidebarOpen = false
+	s.preEditSidebarOpen = false
 	s.PaletteOpen = false
 	s.Playlist = NewPlaylist()
 	s.Viewport.Reset()
@@ -408,11 +419,13 @@ func (s *State) CloseImage() {
 	}
 }
 
-// ExitQuickEdit leaves Quick Edit / Annotate mode cleanly back to Inspect mode (preserving applied crop & edits).
+// ExitQuickEdit leaves Quick Edit / Annotate mode cleanly back to Inspect mode,
+// faithfully restoring the prior Inspect sidebar open/closed state.
 func (s *State) ExitQuickEdit() {
 	if s.Mode == ModeQuickEdit || s.Mode == ModeAnnotate {
 		s.Mode = ModeInspect
 		s.AnnotateOpen = false
+		s.SidebarOpen = s.preEditSidebarOpen
 		s.Viewport.Fit()
 	}
 }
