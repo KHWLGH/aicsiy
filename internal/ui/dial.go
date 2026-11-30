@@ -12,12 +12,12 @@ import (
 
 const dialDegToWheelDeg = 2.55
 
-// dialMechShader renders a flush bottom-mounted CNC-machined mechanical camera dial:
-//   - Outer micro-serrated knurled metal grip ring (180 teeth) that physically rotates with WheelRad
-//   - Recessed dark-anodized vernier scale track + brushed titanium/gunmetal cylindrical rotor
-//   - Rotating radial flutes & lathe rings under stationary overhead studio cylindrical lighting
-//   - Hard-connected bottom housing skirt bolted flush to y = rectSize().y (Bottom(0))
-var dialMechShader = shader.MustCompile(`package main
+// dialHybridShader renders the signature bottom-seamless "Mechanical Hard-Connected Axle + Liquid Glass Wheel":
+//   - Outer 44-DIP Annulus: Genuine translucent Liquid Glass wheel (BackdropBlur + n=1.5 curved bezel refraction +
+//     specular rim + subtle rotating optical glass prism facets) meeting y = rectSize().y (Bottom(0)) 100% seamlessly.
+//   - Inner Core (< OuterR - 44): Concentric CNC-machined dark-anodized titanium Mechanical Hard-Connected Axle
+//     bolted seamlessly to the bottom edge, with a coupled rotating mechanical drive collar that turns 1:1 with the glass wheel.
+var dialHybridShader = shader.MustCompile(`package main
 
 var WheelRad float
 var Active float
@@ -33,90 +33,85 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	dy := pos.y - CenterY
 	dist := length(vec2(dx, dy))
 
-	// Polar angle from 12 o'clock (0 at top dead center, negative left, positive right)
+	// Seamless circular outer silhouette meeting y = botY (Bottom(0)) with zero gap or protruding bar
+	outerEdge := OuterR - dist
+	cov := smoothstep(-0.85, 0.85, outerEdge) * step(pos.y, botY+0.5)
+
+	// Polar angle from 12 o'clock & rigid rotating wheel angle
 	sinT := clamp(dx/max(dist, 1.0), -1.0, 1.0)
 	theta := asin(sinT)
-
-	// Angle in the rigid rotating wheel's own coordinate frame!
 	wheelTheta := theta - WheelRad
 
-	// 180-tooth CNC knurled outer rim serrations (rotates 1:1 with the wheel!)
-	toothWave := sin(wheelTheta * 180.0)
-	toothCrest := smoothstep(-0.35, 0.65, toothWave)
-	rKnurlOuter := OuterR - 0.85 + 0.85*toothCrest
+	// Cylindrical studio lighting across curved wheel & axle
+	cylLight := pow(clamp(cos(theta*1.28), 0.0, 1.0), 1.3)
 
-	// Wheel drum coverage (clipped cleanly at bottom edge y <= botY)
-	drumEdge := rKnurlOuter - dist
-	drumCov := smoothstep(-0.85, 0.85, drumEdge) * step(pos.y, botY+0.5)
+	// --- OUTER RING: Translucent Refracting Liquid Glass Wheel (dist in [axleR .. OuterR]) ---
+	axleR := OuterR - 44.0
+	inGlass := smoothstep(axleR-0.9, axleR+0.9, dist)
 
-	// Hard-connected bottom chassis collar (y in [botY-7 .. botY], full width with 5px top shoulder chamfer)
-	collarH := 7.0
-	collarTop := botY - collarH
-	qx := abs(pos.x-cx) - (rs.x*0.5 - 5.0)
-	qy := (collarTop + 5.0) - pos.y
-	dCollarTop := min(max(qx, -qy), 0.0) + length(max(vec2(qx, -qy), vec2(0.0))) - 5.0
-	collarCov := smoothstep(0.8, -0.8, dCollarTop) * smoothstep(-0.5, 0.5, pos.y-collarTop)
+	// Outward radial normal & curved n=1.5 optical glass bezel refraction
+	nrm := vec2(dx, dy) / max(dist, 0.001)
+	bezel := clamp(1.0-outerEdge/24.0, 0.0, 1.0)
+	// Subtle rotating diamond-cut optical glass facets inside the glass rim (rotates 1:1 with wheelTheta!)
+	facetWave := sin(wheelTheta * 108.0)
+	refractOffset := nrm*(bezel*bezel*13.0) + vec2(cos(theta), sin(theta))*(facetWave*bezel*1.6)
+	bg := backdropSample(pos - refractOffset)
 
-	// Cylindrical 3D studio lighting across the curved drum (bright crown at 12 o'clock, shadowed flanks)
-	cylLight := pow(clamp(cos(theta*1.32), 0.0, 1.0), 1.35)
+	// Apple NSGlassEffectView dark vibrancy + luminous frosted clarity
+	luma := dot(bg.rgb, vec3(0.2126, 0.7152, 0.0722))
+	vib := mix(vec3(luma), bg.rgb, 1.38)
+	glassBase := mix(vec3(0.14, 0.16, 0.20), clamp(vib*0.62+vec3(0.09, 0.11, 0.14), vec3(0.0), vec3(1.0)), 0.74)
 
-	// Zone 1: Outer CNC Knurled Metal Grip Ring (dist in [OuterR-7.2 .. rKnurlOuter])
-	knurlBand := smoothstep(OuterR-7.8, OuterR-6.6, dist)
-	toothSlope := cos(wheelTheta * 180.0)
-	knurlLit := 0.20 + 0.34*cylLight + 0.22*toothCrest + 0.12*toothSlope
-	knurlRGB := vec3(0.92, 0.95, 1.0) * knurlLit
-	// Subtle ice-cyan anodized highlight on knurl crown when active
-	knurlRGB = mix(knurlRGB, knurlRGB+vec3(0.06, 0.22, 0.34)*cylLight, Active*0.55)
+	// Rotating internal etched glass prism shimmer + outer glass facet sparkle
+	prismShimmer := sin(wheelTheta*24.0)*0.018 + facetWave*bezel*0.028
+	glassRGB := glassBase + vec3(0.82, 0.90, 1.0)*prismShimmer
 
-	// Zone 2: Recessed Precision Anodized Scale Track (dist in [OuterR-27.5 .. OuterR-7.2])
-	scaleInner := OuterR - 27.5
-	inScaleTrack := smoothstep(scaleInner-0.8, scaleInner+0.8, dist) * (1.0 - knurlBand)
-	latheFine := sin(dist*3.2) * 0.008
-	trackRGB := vec3(0.082, 0.088, 0.106) + vec3(0.045, 0.050, 0.062)*cylLight + vec3(latheFine)
+	// Crisp 1.2px specular glass rim along the outer arc + inner glass-to-axle bevel highlight
+	outerRim := smoothstep(1.7, 0.0, abs(outerEdge-0.8)) * (0.30 + 0.52*cylLight)
+	innerGlassRim := smoothstep(1.5, 0.0, abs(dist-(axleR+0.9))) * (0.18 + 0.24*cylLight)
+	crownSheen := smoothstep(16.0, 0.0, outerEdge) * 0.07 * cylLight
+	glassRGB = glassRGB + vec3(0.88, 0.94, 1.0)*(outerRim+innerGlassRim+crownSheen)
 
-	// Zone 3: Inner Rotating Brushed Gunmetal Rotor Disc (dist < OuterR-27.5)
-	// Radial brushed micro-grain + 18 machined sector flutes that physically rotate with wheelTheta!
-	radialBrush := (sin(wheelTheta*240.0)*0.5 + sin(wheelTheta*397.0)*0.5) * 0.014
-	sectorFlute := sin(wheelTheta*28.0) * 0.022
-	concentricTurn := sin(dist*1.9) * 0.010
-	rotorBase := vec3(0.135, 0.144, 0.168) + vec3(0.095, 0.102, 0.118)*cylLight
-	rotorRGB := rotorBase + vec3(radialBrush+sectorFlute+concentricTurn)*(0.45+0.55*cylLight)
+	// Subtle ice-cyan optical refraction glow near 12 o'clock index when active
+	apexGlow := exp(-abs(dx)/40.0) * exp(-abs(outerEdge)/22.0)
+	glassRGB = glassRGB + vec3(0.14, 0.56, 0.84)*(apexGlow*(0.08+0.22*Active))
 
-	// Crisp machined step bevels between concentric rings
-	stepBevel1 := smoothstep(1.2, 0.0, abs(dist-(OuterR-7.2))) * (0.22 + 0.25*cylLight)
-	stepBevel2 := smoothstep(1.2, 0.0, abs(dist-scaleInner)) * (0.18 + 0.22*cylLight)
+	// Translucent glass alpha (lets blurred refracted stage & photo breathe through the glass wheel!)
+	glassAlpha := clamp(0.76+0.18*bezel+outerRim*0.25, 0.0, 0.96)
 
-	drumRGB := rotorRGB
-	drumRGB = mix(drumRGB, trackRGB, inScaleTrack)
-	drumRGB = mix(drumRGB, knurlRGB, knurlBand)
-	drumRGB = drumRGB + vec3(0.85, 0.90, 0.98)*(stepBevel1+stepBevel2)
+	// --- INNER CORE: Hard-Connected Machined Mechanical Axle Hub (dist < axleR, fused to Bottom(0)) ---
+	// 1) Coupled rotating mechanical drive collar (dist in [axleR-6.5 .. axleR]) that turns 1:1 with the glass wheel!
+	collarInner := axleR - 6.5
+	inRotorCollar := smoothstep(collarInner-0.8, collarInner+0.8, dist) * (1.0 - inGlass)
+	driveNotch := smoothstep(-0.2, 0.5, sin(wheelTheta*48.0))
+	collarLit := 0.15 + 0.22*cylLight + 0.11*driveNotch
+	collarRGB := vec3(0.86, 0.90, 0.96)*collarLit + vec3(0.05, 0.18, 0.28)*(driveNotch*Active*0.45)
 
-	// Ambient occlusion shadow where the rotating drum tucks into the bottom mount collar
-	slotAO := smoothstep(botY, botY-11.0, pos.y)
-	drumRGB = drumRGB * (0.68 + 0.32*slotAO)
+	// 2) Stationary hard-mounted brushed titanium stator hub (dist < collarInner, anchored flush to y = botY)
+	latheGrain := sin(dist*2.4)*0.009 + sin(pos.x*0.9)*0.005
+	vertGrad := clamp((botY-pos.y)/42.0, 0.0, 1.0)
+	statorRGB := mix(vec3(0.085, 0.090, 0.108), vec3(0.165, 0.176, 0.205), vertGrad*cylLight) + vec3(latheGrain)
+	statorBevel := smoothstep(1.3, 0.0, abs(dist-collarInner)) * (0.24 + 0.24*cylLight)
+	axleOuterChamfer := smoothstep(1.4, 0.0, abs(dist-axleR)) * (0.30 + 0.28*cylLight)
 
-	// Hard-mounted bottom anodized chassis flange shading
-	collarGrad := clamp((pos.y-collarTop)/max(collarH, 1.0), 0.0, 1.0)
-	collarRGB := mix(vec3(0.16, 0.17, 0.20), vec3(0.075, 0.080, 0.095), collarGrad)
-	collarChamfer := smoothstep(1.3, 0.0, abs(pos.y-(collarTop+0.8))) * (0.22 + 0.16*cylLight)
-	collarRGB = collarRGB + vec3(0.85, 0.90, 1.0)*collarChamfer
+	axleRGB := mix(statorRGB, collarRGB, inRotorCollar) + vec3(0.86, 0.91, 1.0)*(statorBevel+axleOuterChamfer)
 
-	// Composite hard bottom collar in front of the bottom 7px of the rotating drum
-	outCov := max(drumCov, collarCov)
-	outRGB := mix(drumRGB, collarRGB, collarCov)
-	outRGB = clamp(outRGB, vec3(0.0), vec3(1.0))
-	return vec4(outRGB*outCov, outCov)
+	// Composite solid mechanical axle (alpha = 0.98) with translucent Liquid Glass wheel (alpha = glassAlpha)
+	finalRGB := mix(axleRGB, glassRGB, inGlass)
+	finalAlpha := mix(0.98, glassAlpha, inGlass) * cov
+	finalRGB = clamp(finalRGB, vec3(0.0), vec3(1.0))
+	return vec4(finalRGB*finalAlpha, finalAlpha)
 }
 `)
 
 var (
-	uDialWheelRad = dialMechShader.Uniform("WheelRad")
-	uDialActive   = dialMechShader.Uniform("Active")
-	uDialOuterR   = dialMechShader.Uniform("OuterR")
-	uDialCenterY  = dialMechShader.Uniform("CenterY")
+	uDialWheelRad = dialHybridShader.Uniform("WheelRad")
+	uDialActive   = dialHybridShader.Uniform("Active")
+	uDialOuterR   = dialHybridShader.Uniform("OuterR")
+	uDialCenterY  = dialHybridShader.Uniform("CenterY")
 )
 
-// DialState tracks pointer scrubbing interaction on the bottom-mounted mechanical straighten wheel.
+// DialState tracks pointer scrubbing interaction on the bottom-seamless Glass Wheel + Mechanical Axle.
 type DialState struct {
 	dragging   bool
 	startX     float32
@@ -124,26 +119,27 @@ type DialState struct {
 	vals       *shader.Values
 }
 
-// responsiveDialMetrics computes proportional width, height, drum radius, and local center Y
-// for the bottom-mounted mechanical wheel (hard-connected at Bottom(0) with zero gap).
+// responsiveDialMetrics computes proportional width, height, wheel radius, and local center Y
+// for the seamless bottom-connected Glass Wheel + Mechanical Axle (flush at Bottom(0)).
 func responsiveDialMetrics(stageW float32) (dialW, dialH, outerR, localCY float32) {
-	dialW = clamp32F(stageW*0.38, 332, 412)
+	dialW = clamp32F(stageW*0.38, 336, 416)
 	dialH = 86
-	topPad := float32(5)
-	a := (dialW - 22) * 0.5
+	topPad := float32(4)
+	// Seamless chord right at y = dialH (zero bottom gap, zero protruding flange bar!)
+	a := (dialW - 6) * 0.5
 	h := dialH - topPad
 	outerR = (a*a + h*h) / (2 * h)
 	localCY = topPad + outerR
 	return
 }
 
-// buildStraightenDial renders the bottom-anchored CNC-machined mechanical straighten wheel (-15° ~ +15°):
-// bolted flush to the bottom edge of the stage, where dragging or scrolling rotates the ENTIRE physical
-// knurled wheel, rotor rivets, vernier ticks, and curved degree numerals together.
+// buildStraightenDial renders the seamless bottom-connected "Mechanical Hard-Connected Axle + Liquid Glass Wheel":
+//   - Outer Liquid Glass wheel meets the bottom edge directly with zero gap and rotates as a whole
+//   - Inner CNC mechanical axle hub is hard-mounted to the bottom center and coupled 1:1 to the glass wheel
 func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 	angle := a.Recipe.StraightenDeg
 	if a.dial.vals == nil {
-		a.dial.vals = dialMechShader.NewValues()
+		a.dial.vals = dialHybridShader.NewValues()
 	}
 
 	dialW, dialH, outerR, localCY := responsiveDialMetrics(stageW)
@@ -154,7 +150,7 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 		Tooltip(a.tr().StraightenDialTip).
 		Label("Straighten Dial")
 
-	// Hit-test inside the mechanical drum + bottom mount collar.
+	// Hit-test strictly inside the seamless semicircular wheel emerging from Bottom(0).
 	dial.HitTest(func(x, y float32, r myui.Rect) bool {
 		if a.dial.dragging {
 			return true
@@ -162,8 +158,7 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 		cx := r.X + r.W*0.5
 		cy := r.Y + localCY
 		dist := float32(math.Hypot(float64(x-cx), float64(y-cy)))
-		inCollar := y >= r.Y+r.H-8 && y <= r.Y+r.H && x >= r.X && x <= r.X+r.W
-		return inCollar || (dist <= outerR+3 && y >= r.Y && y <= r.Y+r.H)
+		return dist <= outerR+3 && y >= r.Y && y <= r.Y+r.H
 	})
 
 	dial.HandleInput(func(ev myui.InputEvent) bool {
@@ -183,8 +178,7 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 		case myui.InputPointerMove:
 			if a.dial.dragging {
 				dx := float64(ev.X - a.dial.startX)
-				// Exact 1:1 rigid-body wheel kinematics: grabbing any tooth on the wheel moves it
-				// pixel-for-pixel in the exact direction of the mouse cursor!
+				// 1:1 rigid wheel kinematics: grabbing any point on the glass wheel turns it in lockstep with cursor
 				radPerDeg := dialDegToWheelDeg * math.Pi / 180.0
 				sens := 1.0 / (float64(max(outerR, 180)) * radPerDeg)
 				raw := a.dial.startAngle - dx*sens
@@ -211,13 +205,14 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 		cx := r.X + r.W*0.5
 		cy := r.Y + localCY
 		botY := r.Y + r.H
+		axleR := outerR - 44.0
 
-		halfChord := (r.W - 22) * 0.5
+		halfChord := (r.W - 6) * 0.5
 		maxArcDeg := float32(math.Asin(math.Min(1.0, float64(halfChord/outerR))) * 180.0 / math.Pi)
 		wheelRad := float32(-angle * dialDegToWheelDeg * math.Pi / 180.0)
+		wheelDome := buildClosedDomePath(cx, cy, outerR, botY, -maxArcDeg, maxArcDeg)
 
-		// 1. GPU CNC-machined rotating knurled drum + flush bottom chassis collar (with CPU fallback)
-		innerClip := buildClosedDomePath(cx, cy, outerR-7.2, botY-7, -maxArcDeg, maxArcDeg)
+		// 1. GPU Translucent Liquid Glass Wheel + Hard-Connected Mechanical Axle (with CPU fallback)
 		if p.Accelerated() {
 			var active float32
 			if math.Abs(angle) > 0.05 || a.dial.dragging {
@@ -228,21 +223,25 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 				Float(uDialActive, active).
 				Float(uDialOuterR, outerR).
 				Float(uDialCenterY, localCY)
-			dialMechShader.Draw(p, r, shader.Options{
-				Values: a.dial.vals,
+			dialHybridShader.Draw(p, r, shader.Options{
+				BackdropBlur: 14,
+				Values:       a.dial.vals,
 			})
 		} else {
-			outerDome := buildClosedDomePath(cx, cy, outerR, botY, -maxArcDeg, maxArcDeg)
-			p.FillPath(outerDome, myui.Hex("#23252C"))
-			p.StrokePath(outerDome, 2.0, myui.RGBA(255, 255, 255, 0.28))
-			p.Fill(myui.Rect{X: r.X, Y: botY - 7, W: r.W, H: 7}, myui.Hex("#141519"), 2)
+			p.FillPath(wheelDome, myui.RGBA(30, 34, 44, 0.80))
+			p.StrokePath(wheelDome, 1.2, myui.RGBA(255, 255, 255, 0.28))
+			axleHalf := float32(math.Sqrt(math.Max(0, float64(axleR*axleR-(cy-botY)*(cy-botY)))))
+			axleArc := float32(math.Asin(math.Min(1.0, float64(axleHalf/axleR))) * 180.0 / math.Pi)
+			axleDome := buildClosedDomePath(cx, cy, axleR, botY, -axleArc, axleArc)
+			p.FillPath(axleDome, myui.Hex("#181A20"))
+			p.StrokePath(axleDome, 1.2, myui.RGBA(255, 255, 255, 0.22))
 		}
 
-		// 2. Rotating Scale Ticks, Rotating Rotor Detent Rivets & Rotating Curved Degree Numerals!
-		p.ClipPath(innerClip, func() {
-			tickVisLimit := float64(maxArcDeg) - 2.0
+		// 2. Rotating Etched Glass Prism Lines, Vernier Ticks, Curved Degree Numerals & Coupled Axle Pins!
+		p.ClipPath(wheelDome, func() {
+			tickVisLimit := float64(maxArcDeg) - 1.5
 
-			// 2a. Rotating machined radial spokes & hex detent rivets on the inner rotor disc
+			// 2a. Subtle etched frosted-glass radial dividers & coupled mechanical axle pins every 5°
 			for degMark := -25; degMark <= 25; degMark += 5 {
 				visDeg := (float64(degMark) - angle) * dialDegToWheelDeg
 				if math.Abs(visDeg) > tickVisLimit {
@@ -252,21 +251,24 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 				cosA := float32(math.Cos(rad))
 				sinA := float32(math.Sin(rad))
 
-				// Subtle radial machined groove line on the inner rotor
-				rSpoke0 := outerR - 29
-				rSpoke1 := outerR - 64
-				p.Line(cx+rSpoke0*cosA, cy+rSpoke0*sinA, cx+rSpoke1*cosA, cy+rSpoke1*sinA, 1.0, myui.RGBA(0, 0, 0, 0.28))
+				// Delicate etched radial prism line spanning across the translucent glass annulus
+				g0 := outerR - 2.5
+				g1 := axleR + 1.5
+				p.Line(cx+g0*cosA, cy+g0*sinA, cx+g1*cosA, cy+g1*sinA, 0.8, myui.RGBA(255, 255, 255, 0.09))
 
-				// Machined metallic rivet dimple at every 5° mark that physically orbits with the wheel!
-				rRivet := outerR - 50
-				rx, ry := cx+rRivet*cosA, cy+rRivet*sinA
-				if ry < botY-12 {
-					p.Fill(myui.Rect{X: rx - 2.2, Y: ry - 2.2, W: 4.4, H: 4.4}, myui.RGBA(12, 13, 16, 0.72), 2.2)
-					p.Stroke(myui.Rect{X: rx - 2.2, Y: ry - 2.2, W: 4.4, H: 4.4}, myui.RGBA(255, 255, 255, 0.22), 2.2, 0.9)
+				// Coupled precision metallic pin on the outer rotor ring of the mechanical axle!
+				rPin := axleR - 3.2
+				px, py := cx+rPin*cosA, cy+rPin*sinA
+				if py < botY-2 {
+					pinCol := myui.RGBA(220, 230, 245, 0.55)
+					if degMark == 0 {
+						pinCol = ColorAccentCyan
+					}
+					p.Fill(myui.Rect{X: px - 1.5, Y: py - 1.5, W: 3.0, H: 3.0}, pinCol, 1.5)
 				}
 			}
 
-			// 2b. Continuous rotating vernier scale (-24° .. +24° so ticks continuously emerge from bottom slot!)
+			// 2b. Rotating etched glass vernier ticks (-24° .. +24°) & curved glass degree labels
 			for tick := -24; tick <= 24; tick++ {
 				visDeg := (float64(tick) - angle) * dialDegToWheelDeg
 				if math.Abs(visDeg) > tickVisLimit {
@@ -276,42 +278,40 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 				cosA := float32(math.Cos(rad))
 				sinA := float32(math.Sin(rad))
 
-				// Fade ticks smoothly near extreme left/right cylindrical horizon
-				edgeFade := float32(math.Cos(math.Abs(visDeg) * math.Pi / 180.0 * 1.15))
-				if edgeFade < 0.15 {
-					edgeFade = 0.15
+				edgeFade := float32(math.Cos(math.Abs(visDeg) * math.Pi / 180.0 * 1.12))
+				if edgeFade < 0.18 {
+					edgeFade = 0.18
 				}
 
-				rOuter := outerR - 9.0
-				tickLen := float32(6.5)
+				rOuter := outerR - 5.5
+				tickLen := float32(7.0)
 				tickW := float32(1.0)
-				alpha := 0.36 * edgeFade
-				tickColor := myui.RGBA(235, 240, 248, alpha)
+				tickColor := myui.RGBA(240, 246, 255, 0.34*edgeFade)
 
 				if tick == 0 {
-					tickLen = 14.5
+					tickLen = 14.0
 					tickW = 1.8
 					tickColor = ColorAccentCyan
 				} else if tick%5 == 0 {
-					tickLen = 11.5
-					tickW = 1.4
-					tickColor = myui.RGBA(244, 246, 250, 0.78*edgeFade)
+					tickLen = 11.0
+					tickW = 1.35
+					tickColor = myui.RGBA(248, 250, 255, 0.82*edgeFade)
 				}
 
 				rInner := rOuter - tickLen
 				x0, y0 := cx+rOuter*cosA, cy+rOuter*sinA
 				x1, y1 := cx+rInner*cosA, cy+rInner*sinA
-				if y1 > botY-7 {
+				if y1 > botY-2 {
 					continue
 				}
 				tickPath := (&myui.Path{}).MoveTo(x0, y0).LineTo(x1, y1).Cap(myui.RoundCap)
 				p.StrokePath(tickPath, tickW, tickColor)
 
-				// 2c. Rotating degree numerals engraved directly onto the wheel (-20°, -15°, -10°, -5°, 0°, +5°, +10°, +15°, +20°)
+				// Curved degree labels etched inside the glass wheel annulus (-20° .. +20°)
 				if tick%5 == 0 && tick >= -20 && tick <= 20 {
-					rLbl := outerR - 36.5
+					rLbl := outerR - 29.5
 					lx, ly := cx+rLbl*cosA, cy+rLbl*sinA
-					if ly < botY-14 {
+					if ly < botY-6 {
 						var lbl string
 						switch {
 						case tick > 0:
@@ -321,7 +321,7 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 						default:
 							lbl = "0°"
 						}
-						lblCol := myui.RGBA(180, 188, 202, 0.78*edgeFade)
+						lblCol := myui.RGBA(226, 234, 248, 0.82*edgeFade)
 						if tick == 0 {
 							lblCol = ColorAccentBright
 						}
@@ -335,28 +335,31 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 			}
 		})
 
-		// 3. Stationary Precision Hardware Details:
-		// 3a. Two hex socket screws on the left & right bottom mounting flange shoulders
-		for _, sx := range []float32{r.X + 11, r.X + r.W - 11} {
-			sy := botY - 3.5
-			p.Fill(myui.Rect{X: sx - 2.2, Y: sy - 2.2, W: 4.4, H: 4.4}, myui.Hex("#0D0E11"), 2.2)
-			p.Stroke(myui.Rect{X: sx - 2.2, Y: sy - 2.2, W: 4.4, H: 4.4}, myui.RGBA(255, 255, 255, 0.22), 2.2, 0.8)
-		}
-
-		// 3b. Fixed 12 o'clock CNC triangular index fiducial pointer at top dead-center
-		apexY := cy - outerR
-		tri := (&myui.Path{}).
-			MoveTo(cx-5.0, apexY-1.0).
-			LineTo(cx+5.0, apexY-1.0).
-			LineTo(cx, apexY+6.5).
-			Close()
+		// 3. Hard-Connected Mechanical Axle Stator Details (bolted seamlessly at Bottom(0)):
+		// 3a. Machined stator index bridge extending from the mechanical axle up to the 12 o'clock glass scale
+		axleTopY := cy - axleR
+		wheelTopY := cy - outerR
 		fidCol := ColorTextPrimary
 		if math.Abs(angle) > 0.05 || a.dial.dragging {
 			fidCol = ColorAccentCyan
 		}
+		// Sleek mechanical index needle rising out of the axle crown across the glass ring
+		p.Line(cx, axleTopY+4, cx, wheelTopY+2, 1.8, fidCol)
+		tri := (&myui.Path{}).
+			MoveTo(cx-4.5, wheelTopY-0.5).
+			LineTo(cx+4.5, wheelTopY-0.5).
+			LineTo(cx, wheelTopY+6.0).
+			Close()
 		p.FillPath(tri, fidCol)
 
-		// 3c. Bottom-anchored recessed digital angle readout window (bolted flush to botY)
+		// 3b. Two subtle machined hex stator bolts anchoring the mechanical axle hub at the bottom
+		for _, sx := range []float32{cx - 46, cx + 46} {
+			sy := botY - 10
+			p.Fill(myui.Rect{X: sx - 2.3, Y: sy - 2.3, W: 4.6, H: 4.6}, myui.Hex("#0D0F14"), 2.3)
+			p.Stroke(myui.Rect{X: sx - 2.3, Y: sy - 2.3, W: 4.6, H: 4.6}, myui.RGBA(255, 255, 255, 0.24), 2.3, 0.9)
+		}
+
+		// 3c. Crisp digital angle readout engraved directly on the central hard-connected mechanical axle
 		curText := fmt.Sprintf("%.1f°", angle)
 		if angle > 0.05 {
 			curText = fmt.Sprintf("+%.1f°", angle)
@@ -365,14 +368,10 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 		if math.Abs(angle) > 0.05 {
 			curColor = ColorAccentBright
 		}
-		curSpan := myui.Span{Text: curText, Size: 11.5, Weight: 700, Color: curColor, Font: "monospace"}
+		curSpan := myui.Span{Text: curText, Size: 12.0, Weight: 700, Color: curColor, Font: "monospace"}
 		cw, ch := p.MeasureText(0, curSpan)
-		winW := max(cw+20, 62)
-		winH := ch + 7
-		winRect := myui.Rect{X: cx - winW*0.5, Y: botY - winH - 3, W: winW, H: winH}
-		p.Fill(winRect, myui.RGBA(12, 13, 17, 0.92), 6)
-		p.Stroke(winRect, myui.RGBA(255, 255, 255, 0.16), 6, 1)
-		p.RichText(cx-cw*0.5, winRect.Y+3.5, 0, curSpan)
+		axleReadoutY := axleTopY + (botY-axleTopY)*0.52 - ch*0.5
+		p.RichText(cx-cw*0.5, axleReadoutY, 0, curSpan)
 	})
 }
 
