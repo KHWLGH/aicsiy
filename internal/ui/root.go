@@ -305,8 +305,8 @@ func (a *AppUI) View(c *myui.Context) {
 				drawer := myui.Row(c.Key("right-drawer")).
 					Width(drawerW).FillHeight().Shrink(0).Clip()
 				if hasOSAcrylic {
-					// Over OS Dark Acrylic, tint the sidebar subtly darker instead of double-blurring
-					drawer.Background(myui.RGBA(18, 20, 25, 0.62))
+					// Over native OS Dark Acrylic, let Acrylic breathe through the sidebar with a light 42% tint
+					drawer.Background(myui.RGBA(16, 18, 24, 0.42))
 				} else {
 					drawer.Material(a.drawerGlass())
 				}

@@ -380,8 +380,8 @@ func main() {
 		state.LoadUserSettings(app.DefaultSettingsPath(), mygo.App.PreferredLanguages())
 		configureWindowsJumpList(state.Lang == i18n.LangZH)
 
-		// Always initialize with VibrancyAcrylic so Windows 11 enables DirectComposition no-redirection
-		// swapchain; if user chose an opaque backdrop, disable vibrancy right after creation.
+		// Initialize with VibrancyAcrylic (matching mygo examples/liquid-glass: no opaque BackgroundColor
+		// or raw Transparent override) so Windows 11 DWM renders genuine system Dark Acrylic behind the view.
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:             "aicsiy — All I Can See Is You",
 			Width:             1280,
@@ -391,9 +391,7 @@ func main() {
 			StateKey:          "aicsiy-main",
 			TitleBarStyle:     mygo.TitleBarHidden,
 			HideWindowButtons: true,
-			Transparent:       true,
 			Vibrancy:          mygo.VibrancyAcrylic,
-			BackgroundColor:   "#161618",
 			Content:           ui.View(rootUI.View),
 		})
 		host.setWindow(win)

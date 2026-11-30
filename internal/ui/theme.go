@@ -14,7 +14,7 @@ import (
 //   2. Content & Panel Interior Layer        -> Calm standard matte grouped surfaces (zero Glass-on-Glass)
 var (
 	ColorDarkroomBg     = myui.Hex("#161618")              // Reference neutral darkroom charcoal
-	ColorAcrylicVeil    = myui.RGBA(18, 19, 22, 0.88)      // Deep darkroom veil over OS Dark Acrylic / Vibrancy
+	ColorAcrylicVeil    = myui.RGBA(12, 13, 16, 0.14)      // Whisper-light 14% stabilizer so 86% native OS Dark Acrylic shines through!
 	ColorPureBlackBg    = myui.Hex("#0A0A0C")              // OLED pure black
 	ColorTextPrimary    = myui.Hex("#F4F6FA")              // Crisp primary label
 	ColorTextSecondary  = myui.Hex("#A8B0BE")              // Balanced secondary label
