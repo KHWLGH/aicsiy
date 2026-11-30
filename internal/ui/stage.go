@@ -99,7 +99,7 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 
 	// Drag-and-drop image files directly onto the stage.
 	if files := stage.DroppedFiles(); len(files) > 0 {
-		a.guardUnsavedBeforeSwitch(func() { st.OpenPaths(files) })
+		a.requestOpenTargets(files)
 	}
 	a.stage.dragOver = stage.FileDragOver()
 	if a.stage.dragOver {

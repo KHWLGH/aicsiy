@@ -259,29 +259,36 @@ func (h *mygoHost) IsFileAssociated() bool            { return platform.IsFileAs
 func (h *mygoHost) RegisterFileAssociations() error   { return platform.RegisterFileAssociations() }
 func (h *mygoHost) UnregisterFileAssociations() error { return platform.UnregisterFileAssociations() }
 
-func (h *mygoHost) SpawnNewWindow(path string) error {
+func (h *mygoHost) SpawnNewWindow(paths ...string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	var cmd *exec.Cmd
-	if path != "" {
-		cmd = exec.Command(exe, path)
-	} else {
-		cmd = exec.Command(exe)
+	args := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if p != "" {
+			args = append(args, p)
+		}
 	}
+	cmd := exec.Command(exe, args...)
 	return cmd.Start()
 }
 
-func firstCLIImageArg(args []string, workingDir string) (path string, action string) {
+func parseCLIImageArgs(args []string, workingDir string) (paths []string, action string) {
 	for _, a := range args {
 		switch a {
 		case "--open":
-			return "", "open"
+			if len(paths) == 0 {
+				action = "open"
+			}
+			continue
 		case "--open-folder":
-			return "", "open-folder"
+			if len(paths) == 0 {
+				action = "open-folder"
+			}
+			continue
 		case "--new-window":
-			return "", ""
+			continue
 		}
 		if a == "" || strings.HasPrefix(a, "-") {
 			continue
@@ -291,10 +298,13 @@ func firstCLIImageArg(args []string, workingDir string) (path string, action str
 			p = filepath.Join(workingDir, p)
 		}
 		if _, err := os.Stat(p); err == nil {
-			return p, ""
+			paths = append(paths, p)
 		}
 	}
-	return "", ""
+	if len(paths) > 0 {
+		action = ""
+	}
+	return paths, action
 }
 
 func configureWindowsJumpList(zh bool) {
@@ -338,8 +348,21 @@ func main() {
 	rootUI := appUI.NewAppUI(state)
 
 	var pendingMu sync.Mutex
-	var pendingPath string
+	var pendingPaths []string
 	var pendingAction string
+
+	dispatchPaths := func(paths []string) {
+		if len(paths) == 0 {
+			return
+		}
+		if state.OnOpenTargets != nil {
+			state.OnOpenTargets(paths)
+			return
+		}
+		state.RunExternalOpen(func() {
+			state.OpenPaths(paths)
+		})
+	}
 
 	openIncoming := func(path string) {
 		if path == "" {
@@ -347,16 +370,14 @@ func main() {
 		}
 		if w := host.window(); w != nil {
 			w.Update(func() {
-				state.RunExternalOpen(func() {
-					_ = state.OpenPath(path)
-				})
+				dispatchPaths([]string{path})
 				w.Restore()
 				w.Focus()
 			})
 			return
 		}
 		pendingMu.Lock()
-		pendingPath = path
+		pendingPaths = append(pendingPaths, path)
 		pendingMu.Unlock()
 	}
 
@@ -368,13 +389,13 @@ func main() {
 			case "open":
 				host.OpenFileDialog(func(paths []string) {
 					if len(paths) > 0 {
-						state.RunExternalOpen(func() { state.OpenPaths(paths) })
+						dispatchPaths(paths)
 					}
 				})
 			case "open-folder":
 				host.OpenFolderDialog(func(dir string) {
 					if dir != "" {
-						state.RunExternalOpen(func() { _ = state.OpenPath(dir) })
+						dispatchPaths([]string{dir})
 					}
 				})
 			}
@@ -391,8 +412,8 @@ func main() {
 
 	if len(os.Args) > 1 {
 		wd, _ := os.Getwd()
-		if p, act := firstCLIImageArg(os.Args[1:], wd); p != "" {
-			pendingPath = p
+		if ps, act := parseCLIImageArgs(os.Args[1:], wd); len(ps) > 0 {
+			pendingPaths = ps
 		} else if act != "" {
 			pendingAction = act
 		}
@@ -437,22 +458,24 @@ func main() {
 		win.OnFileDrop(func(e *mygo.FileDropEvent) {
 			if len(e.Paths) > 0 {
 				win.Update(func() {
-					state.RunExternalOpen(func() {
-						state.OpenPaths(e.Paths)
-					})
+					dispatchPaths(e.Paths)
 				})
 			}
 		})
 
 		pendingMu.Lock()
-		initial := pendingPath
+		initial := append([]string(nil), pendingPaths...)
 		act := pendingAction
-		pendingPath = ""
+		pendingPaths = nil
 		pendingAction = ""
 		pendingMu.Unlock()
-		if initial != "" {
+		if len(initial) == 1 {
 			win.Update(func() {
-				_ = state.OpenPath(initial)
+				_ = state.OpenPath(initial[0])
+			})
+		} else if len(initial) > 1 {
+			win.Update(func() {
+				state.OpenPaths(initial)
 			})
 		} else if act != "" {
 			triggerAction(act)

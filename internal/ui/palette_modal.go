@@ -177,6 +177,10 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			run: func(_ *myui.Context) { a.openFilePicker() },
 		},
 		{
+			id: "cmd-open-newwin", title: tr.MenuOpenInNewWin, shortcut: cmdKeySymbol() + "Shift+O",
+			run: func(c *myui.Context) { a.openFilePickerInNewWindow(c) },
+		},
+		{
 			id: "cmd-openfolder", title: tr.CmdOpenFolder,
 			run: func(_ *myui.Context) { a.openFolderPicker() },
 		},

@@ -348,6 +348,23 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context) {
 	myui.Column(c).FillWidth().Gap(6).Children(func() {
 		settingsSectionLabel(c, tr.CatViewing)
 		settingsGroup(c, "set-grp-nav", func() {
+			settingsInlineRow(c, "set-open-target", tr.SetOpenTargetTitle, func() {
+				settingsSegBar(c, 228, false, []settingsSegOption{
+					{key: "ot-opt-ask", label: tr.OpenOptAsk, active: st.Settings.OpenTarget == app.OpenAskEveryTime, onTap: func() {
+						st.Settings.OpenTarget = app.OpenAskEveryTime
+						st.PersistSettings()
+					}},
+					{key: "ot-opt-replace", label: tr.OpenOptReplace, active: st.Settings.OpenTarget == app.OpenReplaceCurrent, onTap: func() {
+						st.Settings.OpenTarget = app.OpenReplaceCurrent
+						st.PersistSettings()
+					}},
+					{key: "ot-opt-newwin", label: tr.OpenOptNewWin, active: st.Settings.OpenTarget == app.OpenInNewWindow, onTap: func() {
+						st.Settings.OpenTarget = app.OpenInNewWindow
+						st.PersistSettings()
+					}},
+				})
+			})
+			settingsDivider(c)
 			settingsInlineRow(c, "set-wheel", tr.SetWheelTitle, func() {
 				settingsSegBar(c, 196, false, []settingsSegOption{
 					{key: "wh-opt-zoom", label: tr.WheelOptZoom, active: st.Settings.WheelMode == app.WheelZoom, onTap: func() {

@@ -58,7 +58,7 @@ type WindowHost interface {
 	IsFileAssociated() bool
 	RegisterFileAssociations() error
 	UnregisterFileAssociations() error
-	SpawnNewWindow(path string) error
+	SpawnNewWindow(paths ...string) error
 }
 
 // State holds the complete application state of an aicsiy window.
@@ -94,6 +94,8 @@ type State struct {
 	OnAssetReady func(path string)
 	// Optional guard invoked before external open/drop actions replace the active image while editing.
 	RequestExternalOpen func(proceed func())
+	// Optional dispatcher invoked when external open/drop paths arrive (enables New Window vs Replace choice).
+	OnOpenTargets func(paths []string)
 	// Optional hook invoked when transitioning into Quick Edit so overlay modes reset cleanly.
 	OnEnterQuickEdit func()
 }
@@ -230,33 +232,47 @@ func (s *State) OpenPaths(paths []string) {
 	}
 }
 
-// PasteFromClipboard opens copied files or a copied screenshot/image from the system clipboard.
-// Returns true if an image or file list was successfully opened.
-func (s *State) PasteFromClipboard() bool {
+// MaterializeClipboardTargets reads image files or writes clipboard PNG bytes to a temp file,
+// returning local file paths that can be opened either in the current window or in a spawned window.
+func (s *State) MaterializeClipboardTargets() ([]string, bool) {
 	if s.Host == nil {
-		return false
+		return nil, false
 	}
 	pngBytes, files := s.Host.ReadClipboardImageOrFiles()
 	if len(files) > 0 {
-		s.OpenPaths(files)
-		return s.HasImage()
+		return files, true
 	}
 	if len(pngBytes) > 0 {
 		dir := filepath.Join(os.TempDir(), "aicsiy-clipboard")
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return false
+			return nil, false
 		}
 		dst := filepath.Join(dir, fmt.Sprintf("clipboard-%s.png", time.Now().Format("20060102-150405.000")))
 		if err := os.WriteFile(dst, pngBytes, 0o644); err != nil {
-			return false
+			return nil, false
 		}
-		cur := s.Playlist.OpenList([]string{dst})
+		return []string{dst}, true
+	}
+	return nil, false
+}
+
+// PasteFromClipboard opens copied files or a copied screenshot/image from the system clipboard.
+// Returns true if an image or file list was successfully opened.
+func (s *State) PasteFromClipboard() bool {
+	paths, ok := s.MaterializeClipboardTargets()
+	if !ok || len(paths) == 0 {
+		return false
+	}
+	if len(paths) == 1 && filepath.Dir(paths[0]) == filepath.Join(os.TempDir(), "aicsiy-clipboard") {
+		cur := s.Playlist.OpenList(paths)
 		if cur != "" {
 			s.onActiveChanged()
 			return true
 		}
+		return false
 	}
-	return false
+	s.OpenPaths(paths)
+	return s.HasImage()
 }
 
 // NextImage advances to the next image in the folder.

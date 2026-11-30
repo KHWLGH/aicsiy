@@ -43,6 +43,7 @@ type fakeHost struct {
 	associated       bool
 	spawnedWindows   int
 	lastSpawnedPath  string
+	spawnedArgs      [][]string
 }
 
 func (f *fakeHost) Minimize()                              { f.minimized++ }
@@ -94,9 +95,15 @@ func (f *fakeHost) UnregisterFileAssociations() error {
 	f.associated = false
 	return nil
 }
-func (f *fakeHost) SpawnNewWindow(path string) error {
+func (f *fakeHost) SpawnNewWindow(paths ...string) error {
 	f.spawnedWindows++
-	f.lastSpawnedPath = path
+	if len(paths) > 0 {
+		f.lastSpawnedPath = paths[0]
+		f.spawnedArgs = append(f.spawnedArgs, append([]string(nil), paths...))
+	} else {
+		f.lastSpawnedPath = ""
+		f.spawnedArgs = append(f.spawnedArgs, nil)
+	}
 	return nil
 }
 
@@ -1426,11 +1433,12 @@ func TestEightUXRefinementsAcrylicZoomPopoverUndoAndReopenGuard(t *testing.T) {
 	st.ExitAnnotate()
 	tt.Frame()
 
-	// 5. Re-open / switch image while Quick Edit has unsaved edits triggers Save Confirm Modal
+	// 5. Re-open / switch image while Quick Edit has unsaved edits triggers Save Confirm Modal (when replacing current)
 	// Ensure img1 is dirty (Exposure = 1.15)
 	if !uiApp.hasUnsavedEdits() {
 		t.Fatalf("expected img1 to have unsaved edits before testing reopen guard")
 	}
+	st.Settings.OpenTarget = app.OpenReplaceCurrent
 	host.openPaths = []string{img2}
 	uiApp.openFilePicker()
 	tt.Frame()

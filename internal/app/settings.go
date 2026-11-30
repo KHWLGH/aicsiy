@@ -23,6 +23,15 @@ const (
 	WheelNavigate                      // Switch previous / next image in folder
 )
 
+// OpenTargetMode controls what happens when opening new image(s) while an image is already loaded.
+type OpenTargetMode uint8
+
+const (
+	OpenAskEveryTime   OpenTargetMode = iota // Ask whether to open in a new window or replace current image (default)
+	OpenReplaceCurrent                       // Replace the active image in the current window
+	OpenInNewWindow                          // Launch an independent window and keep current image untouched
+)
+
 // SettingsCat identifies a section in the dedicated Settings Center screen.
 type SettingsCat uint8
 
@@ -45,8 +54,9 @@ type Settings struct {
 	GlassTintCustomized bool         `json:"glass_tint_customized"` // Distinguishes explicit 0% from legacy missing key
 	ReduceTransparency bool          `json:"reduce_transparency"`   // Apple Accessibility: replaces translucent glass with solid dark surfaces
 	IncreaseContrast   bool          `json:"increase_contrast"`     // Apple Accessibility: sharpens rims & hairline borders
-	WheelMode         WheelBehavior `json:"wheel_mode"`         // 0=Zoom, 1=Prev/Next Image
-	DefaultActual     bool          `json:"default_actual"`     // false=Fit Safe Stage, true=1:1 Actual Pixels
+	WheelMode          WheelBehavior  `json:"wheel_mode"`           // 0=Zoom, 1=Prev/Next Image
+	OpenTarget         OpenTargetMode `json:"open_target"`          // 0=Ask, 1=Replace Current, 2=New Window
+	DefaultActual      bool           `json:"default_actual"`       // false=Fit Safe Stage, true=1:1 Actual Pixels
 	Pixelated         bool          `json:"pixelated"`          // Nearest-neighbor crisp pixel zoom
 	ShowFilmstrip     bool          `json:"show_filmstrip"`     // Show bottom Liquid Glass thumbnail strip when folder > 1
 	ShowMinimap       bool          `json:"show_minimap"`       // Show corner navigator minimap when zoomed > Fit
@@ -66,8 +76,9 @@ func DefaultSettings() Settings {
 		GlassTintCustomized: true,
 		ReduceTransparency:  false,
 		IncreaseContrast:    false,
-		WheelMode:         WheelZoom,
-		DefaultActual:     false,
+		WheelMode:           WheelZoom,
+		OpenTarget:          OpenAskEveryTime,
+		DefaultActual:       false,
 		Pixelated:         false,
 		ShowFilmstrip:     true,
 		ShowMinimap:       true,
@@ -113,6 +124,9 @@ func (s *Settings) Sanitize() {
 	}
 	if s.WheelMode > WheelNavigate {
 		s.WheelMode = WheelZoom
+	}
+	if s.OpenTarget > OpenInNewWindow {
+		s.OpenTarget = OpenAskEveryTime
 	}
 	switch s.ExportFormat {
 	case "auto", ".png", ".jpg", ".avif", ".jxl":

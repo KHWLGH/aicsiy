@@ -135,6 +135,9 @@ func (a *AppUI) buildStageContextMenu(
 		if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuOpenImage, cmd+"O", false, false).Clicked() {
 			a.openFilePicker()
 		}
+		if ctxMenuItem(c, menu.Item(), IconNewWindow, tr.MenuOpenInNewWin, cmd+"Shift+O", false, false).Clicked() {
+			a.openFilePickerInNewWindow(c)
+		}
 		if ctxMenuItem(c, menu.Item(), IconPlus, tr.MenuNewWindow, cmd+"N", false, false).Clicked() {
 			a.openNewWindow(c)
 		}

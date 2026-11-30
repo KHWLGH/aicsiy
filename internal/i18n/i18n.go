@@ -314,6 +314,7 @@ type Strings struct {
 
 	// Context Menu
 	MenuOpenImage      string
+	MenuOpenInNewWin   string
 	MenuOpenFolder     string
 	MenuNewWindow      string
 	MenuPasteImage     string
@@ -425,10 +426,22 @@ type Strings struct {
 	SetWinAssocDesc    string
 	BtnRegisterAssoc   string
 	BtnUnregisterAssoc string
-	SetWheelTitle      string
-	SetWheelDesc       string
-	WheelOptZoom       string
-	WheelOptNav        string
+	SetWheelTitle         string
+	SetWheelDesc          string
+	WheelOptZoom          string
+	WheelOptNav           string
+	SetOpenTargetTitle    string
+	OpenOptAsk            string
+	OpenOptReplace        string
+	OpenOptNewWin         string
+	OpenChoiceTitle       string
+	OpenChoiceDescFmt     string
+	OpenChoiceMultiFmt    string
+	OpenChoiceNewWinBtn   string
+	OpenChoiceNewWinDesc  string
+	OpenChoiceReplaceBtn  string
+	OpenChoiceReplaceDesc string
+	OpenChoiceRemember    string
 	SetDefZoomTitle    string
 	SetDefZoomDesc     string
 	DefZoomFit         string
@@ -702,6 +715,7 @@ var zhStrings = Strings{
 	CmdSwitchLang:        "切换界面语言（简体中文 / English）",
 
 	MenuOpenImage:      "打开图片...",
+	MenuOpenInNewWin:   "在新窗口打开图片...",
 	MenuOpenFolder:     "打开文件夹...",
 	MenuNewWindow:      "新建窗口",
 	MenuPasteImage:     "粘贴图片",
@@ -810,10 +824,22 @@ var zhStrings = Strings{
 	SetWinAssocDesc:    "在当前用户下注册 28 种图像格式的右键「打开方式 -> aicsiy」（免管理员权限）",
 	BtnRegisterAssoc:   "立即注册",
 	BtnUnregisterAssoc: "取消关联",
-	SetWheelTitle:      "滚轮默认动作",
-	SetWheelDesc:       "在画布上滚动滚轮时的行为（按住 Ctrl+滚轮 始终锚点缩放）",
-	WheelOptZoom:       "光标缩放",
-	WheelOptNav:        "切换图片",
+	SetWheelTitle:         "滚轮默认动作",
+	SetWheelDesc:          "在画布上滚动滚轮时的行为（按住 Ctrl+滚轮 始终锚点缩放）",
+	WheelOptZoom:          "光标缩放",
+	WheelOptNav:           "切换图片",
+	SetOpenTargetTitle:    "打开新图片",
+	OpenOptAsk:            "每次询问",
+	OpenOptReplace:        "替换当前",
+	OpenOptNewWin:         "新建窗口",
+	OpenChoiceTitle:       "选择打开方式",
+	OpenChoiceDescFmt:     "当前窗口已有画面，如何打开「%s」？",
+	OpenChoiceMultiFmt:    "当前窗口已有画面，如何打开所选的 %d 项内容？",
+	OpenChoiceNewWinBtn:   "在新窗口中打开",
+	OpenChoiceNewWinDesc:  "保留当前图片不变，开启独立窗口并排查看",
+	OpenChoiceReplaceBtn:  "替换当前图片",
+	OpenChoiceReplaceDesc: "在当前窗口直接切换为此图片",
+	OpenChoiceRemember:    "记住我的选择（可在「设置 → 看图」中更改）",
 	SetDefZoomTitle:    "打开初始缩放",
 	SetDefZoomDesc:     "打开或切换图片时的默认适配策略",
 	DefZoomFit:         "适应窗口",
@@ -1087,6 +1113,7 @@ var enStrings = Strings{
 	CmdSwitchLang:        "Switch Language (简体中文 / English)",
 
 	MenuOpenImage:      "Open Image...",
+	MenuOpenInNewWin:   "Open Image in New Window...",
 	MenuOpenFolder:     "Open Folder...",
 	MenuNewWindow:      "New Window",
 	MenuPasteImage:     "Paste Image",
@@ -1195,10 +1222,22 @@ var enStrings = Strings{
 	SetWinAssocDesc:    "Register aicsiy for all 28 image formats under current user (no Admin required)",
 	BtnRegisterAssoc:   "Register",
 	BtnUnregisterAssoc: "Unregister",
-	SetWheelTitle:      "Scroll Wheel",
-	SetWheelDesc:       "Primary wheel gesture over the canvas (Ctrl+Wheel always zooms)",
-	WheelOptZoom:       "Zoom",
-	WheelOptNav:        "Switch Image",
+	SetWheelTitle:         "Scroll Wheel",
+	SetWheelDesc:          "Primary wheel gesture over the canvas (Ctrl+Wheel always zooms)",
+	WheelOptZoom:          "Zoom",
+	WheelOptNav:           "Switch Image",
+	SetOpenTargetTitle:    "Opening Images",
+	OpenOptAsk:            "Ask",
+	OpenOptReplace:        "Replace",
+	OpenOptNewWin:         "New Window",
+	OpenChoiceTitle:       "Open Image",
+	OpenChoiceDescFmt:     "An image is already open. How would you like to open \"%s\"?",
+	OpenChoiceMultiFmt:    "An image is already open. How would you like to open %d items?",
+	OpenChoiceNewWinBtn:   "Open in New Window",
+	OpenChoiceNewWinDesc:  "Keep the current image open and view side-by-side",
+	OpenChoiceReplaceBtn:  "Replace Current Image",
+	OpenChoiceReplaceDesc: "Switch to this image in the current window",
+	OpenChoiceRemember:    "Remember my choice (changeable in Settings → Viewing)",
 	SetDefZoomTitle:    "Initial Zoom",
 	SetDefZoomDesc:     "Default framing strategy when opening or switching images",
 	DefZoomFit:         "Fit Stage",

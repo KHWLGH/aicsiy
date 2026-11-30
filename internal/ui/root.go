@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"image/color"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -81,6 +82,8 @@ type AppUI struct {
 	histChannel         uint8 // 0=All(RGB+Luma), 1=Luma, 2=R, 3=G, 4=B
 	savePrompt          savePromptMode
 	pendingSwitchAction func()
+	pendingOpenPaths    []string
+	openChoiceRemember  bool
 
 	CompareHoldActive bool
 	origPillPressed   bool
@@ -187,6 +190,7 @@ func NewAppUI(state *app.State) *AppUI {
 	}
 
 	state.RequestExternalOpen = a.guardUnsavedBeforeSwitch
+	state.OnOpenTargets = a.requestOpenTargets
 	state.OnEnterQuickEdit = func() {
 		a.Recipe.SplitCompare = false
 	}
@@ -558,6 +562,11 @@ func (a *AppUI) View(c *myui.Context) {
 			a.buildSaveConfirmModal(c)
 		}
 
+		// Open Image Target choice sheet (New Window vs Replace Current when an image is already loaded)
+		if len(a.pendingOpenPaths) > 0 {
+			a.buildOpenChoiceModal(c)
+		}
+
 		// Upper-right Liquid Glass HUD Toast cleanly tucked below the top action bar (Top(58), Right(rightPad))
 		// Interactive: hover pauses auto-dismiss, clicking message copies text/error report, clicking × dismisses.
 		myui.ToastViewportBase(c, func(viewport myui.Element, toasts []myui.Toast) {
@@ -670,6 +679,10 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		st.ToggleSidebar()
 		return
 	}
+	if c.Shortcut(myui.Cmd|myui.Shift, myui.KeyO) && !c.ShortcutRepeated() {
+		a.openFilePickerInNewWindow(c)
+		return
+	}
 	if c.Shortcut(myui.Cmd, myui.KeyO) && !c.ShortcutRepeated() {
 		a.openFilePicker()
 		return
@@ -727,6 +740,9 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	// Escape cleanly unwinds one level up
 	if c.Shortcut(0, myui.KeyEscape) && !c.ShortcutRepeated() {
 		switch {
+		case len(a.pendingOpenPaths) > 0:
+			a.pendingOpenPaths = nil
+			a.openChoiceRemember = false
 		case a.savePrompt != savePromptNone:
 			a.clearSavePrompt()
 		case a.zoom.closeAll():
@@ -754,7 +770,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	}
 
 	// Never hijack single-key shortcuts while typing inside a text field or browsing modal screens
-	if c.FocusTakesText() || a.annotateUI.EditingText || st.PaletteOpen || st.SettingsOpen || a.ctxMenuOpen || a.savePrompt != savePromptNone {
+	if c.FocusTakesText() || a.annotateUI.EditingText || st.PaletteOpen || st.SettingsOpen || a.ctxMenuOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 {
 		return
 	}
 
@@ -896,28 +912,65 @@ func (a *AppUI) pasteFromClipboard(c *myui.Context) {
 	if a.State.Host == nil {
 		return
 	}
-	if a.isEditingMode() && a.hasUnsavedEdits() {
-		pngBytes, files := a.State.Host.ReadClipboardImageOrFiles()
-		if len(pngBytes) == 0 && len(files) == 0 {
-			c.Toast(a.tr().ToastClipboardEmpty)
-			return
-		}
-		a.guardUnsavedBeforeSwitch(func() {
-			if a.State.PasteFromClipboard() {
-				a.pushToast(a.tr().ToastPastedImg)
-			} else {
-				a.pushToast(a.tr().ToastClipboardEmpty)
-			}
-		})
+	paths, ok := a.State.MaterializeClipboardTargets()
+	if !ok || len(paths) == 0 {
+		c.Toast(a.tr().ToastClipboardEmpty)
 		return
 	}
-	if a.isEditingMode() {
-		a.State.ExitQuickEdit()
-	}
-	if a.State.PasteFromClipboard() {
+	if !a.State.HasImage() {
+		a.openTargetsInCurrentWindow(paths)
 		c.Toast(a.tr().ToastPastedImg)
-	} else {
-		c.Toast(a.tr().ToastClipboardEmpty)
+		return
+	}
+	a.requestOpenTargets(paths)
+}
+
+func (a *AppUI) openTargetsInCurrentWindow(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	if len(paths) == 1 && filepath.Dir(paths[0]) == filepath.Join(os.TempDir(), "aicsiy-clipboard") {
+		if a.State.Playlist.OpenList(paths) != "" {
+			// Refresh active asset/title cleanly via OpenPaths fallback if single clipboard file
+			_ = a.State.OpenPath(paths[0])
+		}
+		return
+	}
+	if len(paths) == 1 {
+		_ = a.State.OpenPath(paths[0])
+		return
+	}
+	a.State.OpenPaths(paths)
+}
+
+func (a *AppUI) replaceCurrentWithTargets(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	a.guardUnsavedBeforeSwitch(func() {
+		if a.isEditingMode() {
+			a.State.ExitQuickEdit()
+		}
+		a.openTargetsInCurrentWindow(paths)
+	})
+}
+
+func (a *AppUI) requestOpenTargets(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	if !a.State.HasImage() {
+		a.openTargetsInCurrentWindow(paths)
+		return
+	}
+	switch a.State.Settings.OpenTarget {
+	case app.OpenInNewWindow:
+		a.openNewWindow(nil, paths...)
+	case app.OpenReplaceCurrent:
+		a.replaceCurrentWithTargets(paths)
+	default: // app.OpenAskEveryTime
+		a.pendingOpenPaths = append([]string(nil), paths...)
+		a.openChoiceRemember = false
 	}
 }
 
@@ -927,9 +980,18 @@ func (a *AppUI) openFilePicker() {
 	}
 	a.State.Host.OpenFileDialog(func(paths []string) {
 		if len(paths) > 0 {
-			a.guardUnsavedBeforeSwitch(func() {
-				a.State.OpenPaths(paths)
-			})
+			a.requestOpenTargets(paths)
+		}
+	})
+}
+
+func (a *AppUI) openFilePickerInNewWindow(c *myui.Context) {
+	if a.State.Host == nil {
+		return
+	}
+	a.State.Host.OpenFileDialog(func(paths []string) {
+		if len(paths) > 0 {
+			a.openNewWindow(c, paths...)
 		}
 	})
 }
@@ -940,20 +1002,167 @@ func (a *AppUI) openFolderPicker() {
 	}
 	a.State.Host.OpenFolderDialog(func(dir string) {
 		if dir != "" {
-			a.guardUnsavedBeforeSwitch(func() {
-				_ = a.State.OpenPath(dir)
-			})
+			a.requestOpenTargets([]string{dir})
 		}
 	})
 }
 
-func (a *AppUI) openNewWindow(c *myui.Context) {
+func (a *AppUI) openNewWindow(c *myui.Context, paths ...string) {
 	if a.State.Host == nil {
 		return
 	}
-	if err := a.State.Host.SpawnNewWindow(""); err != nil {
+	if err := a.State.Host.SpawnNewWindow(paths...); err != nil {
 		a.toastError(c, a.tr().ToastNewWinFailed+err.Error())
 	}
+}
+
+func (a *AppUI) buildOpenChoiceModal(c *myui.Context) {
+	st := a.State
+	tr := a.tr()
+	paths := append([]string(nil), a.pendingOpenPaths...)
+	if len(paths) == 0 {
+		return
+	}
+
+	var desc string
+	if len(paths) == 1 {
+		desc = fmt.Sprintf(tr.OpenChoiceDescFmt, filepath.Base(paths[0]))
+	} else {
+		desc = fmt.Sprintf(tr.OpenChoiceMultiFmt, len(paths))
+	}
+
+	myui.Overlay(c, func() {
+		backdrop := myui.Column(c.Key("open-choice-backdrop")).
+			Absolute().Fill().Center().Padding(24).
+			Background(myui.RGBA(4, 5, 8, 0.56)).
+			Transition(myui.ElementTransition{
+				Duration: 130 * time.Millisecond,
+				Enter:    &myui.Motion{Opacity: 0},
+			}).
+			Modal()
+
+		backdrop.Children(func() {
+			panel := myui.Column(c.Key("open-choice-panel")).
+				Width(388).Padding(20, 20, 18, 20).Gap(14).
+				Radius(14).
+				Background(myui.RGBA(24, 26, 32, 0.98)).
+				Border(1, myui.RGBA(255, 255, 255, 0.11)).
+				Shadow(0, 20, 48, 0, myui.RGBA(0, 0, 0, 0.54)).
+				Transition(myui.ElementTransition{
+					Duration: 140 * time.Millisecond,
+					Enter:    &myui.Motion{Y: 6, Scale: 0.98, Opacity: 0},
+				}).
+				Role(myui.RoleDialog).
+				Label(tr.OpenChoiceTitle)
+
+			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
+				a.pendingOpenPaths = nil
+				a.openChoiceRemember = false
+				return
+			}
+
+			panel.Children(func() {
+				myui.Column(c).FillWidth().Gap(5).Children(func() {
+					myui.Text(c, tr.OpenChoiceTitle).FontSize(15).FontWeight(600).TextColor(ColorTextPrimary)
+					myui.Text(c, desc).FontSize(12).TextColor(myui.Hex("#94A3B8"))
+				})
+
+				myui.Column(c).FillWidth().Gap(8).Children(func() {
+					// Option 1: Open in New Window
+					newWinBtn := myui.Row(c.Key("open-choice-newwin")).
+						FillWidth().MinHeight(52).Padding(10, 13).Gap(11).
+						AlignItems(myui.Center).Radius(10).
+						Background(myui.RGBA(255, 255, 255, 0.11)).
+						Border(1, myui.RGBA(255, 255, 255, 0.18)).
+						Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
+						Cursor(myui.CursorPointer).
+						Label(tr.OpenChoiceNewWinBtn)
+					if newWinBtn.Hovered() {
+						newWinBtn.Background(myui.RGBA(255, 255, 255, 0.17)).Border(1, myui.RGBA(255, 255, 255, 0.28))
+					}
+					newWinBtn.Children(func() {
+						myui.Icon(c, IconNewWindow).Size(16, 16).TextColor(ColorTextPrimary).Shrink(0)
+						myui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+							myui.Text(c, tr.OpenChoiceNewWinBtn).FontSize(13).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
+							myui.Text(c, tr.OpenChoiceNewWinDesc).FontSize(11).TextColor(myui.Hex("#94A3B8")).SingleLine()
+						})
+					})
+					if newWinBtn.Clicked() {
+						if a.openChoiceRemember {
+							st.Settings.OpenTarget = app.OpenInNewWindow
+							st.PersistSettings()
+						}
+						a.pendingOpenPaths = nil
+						a.openChoiceRemember = false
+						a.openNewWindow(c, paths...)
+						return
+					}
+
+					// Option 2: Replace Current Image
+					replaceBtn := myui.Row(c.Key("open-choice-replace")).
+						FillWidth().MinHeight(52).Padding(10, 13).Gap(11).
+						AlignItems(myui.Center).Radius(10).
+						Background(myui.RGBA(255, 255, 255, 0.045)).
+						Border(1, myui.RGBA(255, 255, 255, 0.09)).
+						Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
+						Cursor(myui.CursorPointer).
+						Label(tr.OpenChoiceReplaceBtn)
+					if replaceBtn.Hovered() {
+						replaceBtn.Background(myui.RGBA(255, 255, 255, 0.10)).Border(1, myui.RGBA(255, 255, 255, 0.18))
+					}
+					replaceBtn.Children(func() {
+						myui.Icon(c, IconImageFrame).Size(16, 16).TextColor(myui.Hex("#CBD5E1")).Shrink(0)
+						myui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+							myui.Text(c, tr.OpenChoiceReplaceBtn).FontSize(13).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
+							myui.Text(c, tr.OpenChoiceReplaceDesc).FontSize(11).TextColor(myui.Hex("#94A3B8")).SingleLine()
+						})
+					})
+					if replaceBtn.Clicked() {
+						if a.openChoiceRemember {
+							st.Settings.OpenTarget = app.OpenReplaceCurrent
+							st.PersistSettings()
+						}
+						a.pendingOpenPaths = nil
+						a.openChoiceRemember = false
+						a.replaceCurrentWithTargets(paths)
+						return
+					}
+				})
+
+				// Remember my choice checkbox + Cancel row
+				myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(8).Children(func() {
+					remRow := myui.Row(c.Key("open-choice-remember")).
+						Grow(1).MinWidth(0).Height(28).Gap(8).
+						AlignItems(myui.Center).
+						Cursor(myui.CursorPointer).
+						Label(tr.OpenChoiceRemember)
+					remRow.Children(func() {
+						cb := myui.Box(c).Size(15, 15).Center().Radius(4).Shrink(0)
+						if a.openChoiceRemember {
+							cb.Background(myui.Hex("#0EA5E9"))
+						} else {
+							cb.Background(myui.RGBA(255, 255, 255, 0.06)).Border(1, myui.RGBA(255, 255, 255, 0.22))
+						}
+						cb.Children(func() {
+							if a.openChoiceRemember {
+								myui.Icon(c, IconCheck).Size(10.5, 10.5).TextColor(myui.RGB(255, 255, 255))
+							}
+						})
+						myui.Text(c, tr.OpenChoiceRemember).Grow(1).MinWidth(0).FontSize(11.5).TextColor(myui.Hex("#94A3B8")).SingleLine().TruncateMiddle()
+					})
+					if remRow.Clicked() {
+						a.openChoiceRemember = !a.openChoiceRemember
+					}
+
+					cancelBtn := settingsNeutralBtn(c, "open-choice-cancel", nil, tr.CancelBtn, 28)
+					if cancelBtn.Clicked() {
+						a.pendingOpenPaths = nil
+						a.openChoiceRemember = false
+					}
+				})
+			})
+		})
+	})
 }
 
 func (a *AppUI) trashCurrentImage(c *myui.Context) {
