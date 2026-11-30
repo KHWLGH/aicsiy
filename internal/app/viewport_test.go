@@ -140,3 +140,32 @@ func TestZoomFromSmallToFitSnapsAndRecognizesFit(t *testing.T) {
 		t.Fatalf("expected ToggleFitOrActual from Fit percentage to switch to 1:1, got fitMode=%v scale=%.3f", vp.FitMode, vp.Scale)
 	}
 }
+
+func TestContinuousZoomAndOnePercentStepping(t *testing.T) {
+	vp := NewViewport()
+	insets := DefaultInspectInsets()
+	stageW, stageH := float32(1200), float32(800)
+	imgW, imgH := float32(2000), float32(1428)
+	fit := vp.FitScale(stageW, stageH, imgW, imgH, insets)
+	fitPct := vp.Percent(stageW, stageH, imgW, imgH, insets)
+
+	// Without gentleFitSnap, setting Scale to Fit + 1% must NOT snap back into FitMode
+	target := float32(fitPct+1) / 100.0
+	vp.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, target, false, insets)
+	if vp.FitMode {
+		t.Fatalf("expected gentleFitSnap=false to allow exact %d%% right next to Fit (%d%%, fit=%.4f)", fitPct+1, fitPct, fit)
+	}
+	if got := vp.Percent(stageW, stageH, imgW, imgH, insets); got != fitPct+1 {
+		t.Fatalf("expected exact %d%%, got %d%%", fitPct+1, got)
+	}
+
+	// StepPercent +1 and -1 move by exact 1% increments
+	vp.StepPercent(stageW, stageH, imgW, imgH, +1, insets)
+	if got := vp.Percent(stageW, stageH, imgW, imgH, insets); got != fitPct+2 {
+		t.Fatalf("expected StepPercent(+1) -> %d%%, got %d%%", fitPct+2, got)
+	}
+	vp.StepPercent(stageW, stageH, imgW, imgH, -1, insets)
+	if got := vp.Percent(stageW, stageH, imgW, imgH, insets); got != fitPct+1 {
+		t.Fatalf("expected StepPercent(-1) -> %d%%, got %d%%", fitPct+1, got)
+	}
+}

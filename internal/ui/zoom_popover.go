@@ -263,7 +263,7 @@ func (a *AppUI) buildZoomCluster(
 			a.zoom.pctDraft = fmt.Sprintf("%d", pct)
 			a.zoom.lastSyncedPct = pct
 		}
-		if a.zoom.pctDraft == "" {
+		if a.zoom.pctDraft == "" && !c.FocusTakesText() {
 			a.zoom.pctDraft = fmt.Sprintf("%d", pct)
 			a.zoom.lastSyncedPct = pct
 		}

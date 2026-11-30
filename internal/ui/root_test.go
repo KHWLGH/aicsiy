@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -32,6 +33,7 @@ type fakeHost struct {
 	pastePNG         []byte
 	pasteFiles       []string
 	saveDst          string
+	openPaths        []string
 	openFileCalled   int
 	openFolderCalled int
 	revealedPath     string
@@ -48,7 +50,12 @@ func (f *fakeHost) Close()                                 { f.closed++ }
 func (f *fakeHost) SetAlwaysOnTop(v bool)                  { f.pinned = v }
 func (f *fakeHost) SetTitle(title string)                  { f.title = title }
 func (f *fakeHost) Update(fn func())                       { fn() }
-func (f *fakeHost) OpenFileDialog(onPicked func([]string)) { f.openFileCalled++ }
+func (f *fakeHost) OpenFileDialog(onPicked func([]string)) {
+	f.openFileCalled++
+	if len(f.openPaths) > 0 && onPicked != nil {
+		onPicked(f.openPaths)
+	}
+}
 func (f *fakeHost) OpenFolderDialog(onPicked func(string)) { f.openFolderCalled++ }
 func (f *fakeHost) SaveFileDialog(def string, onPicked func(string)) {
 	dst := f.saveDst
@@ -1231,5 +1238,254 @@ func TestTenUXEnhancementsSidebarTextColorLayersAndMosaic(t *testing.T) {
 	tt.Frame()
 	if len(uiApp.Annotations.Items) != 1 {
 		t.Fatalf("expected 1 item after deleting layer via inline delete button, got %d", len(uiApp.Annotations.Items))
+	}
+}
+
+func TestEightUXRefinementsAcrylicZoomPopoverUndoAndReopenGuard(t *testing.T) {
+	dir := t.TempDir()
+	img1 := filepath.Join(dir, "01_sky.png")
+	img2 := filepath.Join(dir, "02_forest.png")
+	writeTestPNG(t, img1, 2000, 1428, color.RGBA{R: 110, G: 170, B: 235, A: 255})
+	writeTestPNG(t, img2, 1600, 1200, color.RGBA{R: 70, G: 175, B: 110, A: 255})
+	settingsPath := filepath.Join(dir, "settings.json")
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.LoadUserSettings(settingsPath, []string{"zh-CN"})
+	st.Lang = i18n.LangZH
+	uiApp := NewAppUI(st)
+
+	if err := st.OpenPath(img1); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1280, 820)
+	tt.Frame()
+
+	// 1. Unified Settings panel + live Acrylic Tint (亚克力浓淡) slider persistence
+	st.SettingsOpen = true
+	st.SetBgStyle(app.BgDarkAcrylic)
+	tt.Frame()
+	if !tt.HasText("亚克力浓淡") {
+		t.Fatalf("Settings appearance pane missing 亚克力浓淡 slider; texts=%v", tt.Texts())
+	}
+	lblRect, ok := tt.Find("亚克力浓淡")
+	if !ok {
+		t.Fatalf("could not find 亚克力浓淡 label bounds")
+	}
+	valRect, ok := tt.Find("22%")
+	if !ok {
+		t.Fatalf("could not find 22%% readout bounds next to 亚克力浓淡 slider")
+	}
+	// Click inside the slider track (between label on left and 22% readout on right) toward ~75% of track
+	trackStart := lblRect.X + lblRect.W + 10
+	trackEnd := valRect.X - 10
+	clickX := trackStart + (trackEnd-trackStart)*0.75
+	tt.ClickAt(clickX, lblRect.Y+lblRect.H*0.5)
+	tt.Frame()
+	if !st.Settings.AcrylicCustomized || st.Settings.AcrylicOpacity == 22 {
+		t.Fatalf("expected dragging 亚克力浓淡 slider to update & customize AcrylicOpacity, got opacity=%d custom=%v", st.Settings.AcrylicOpacity, st.Settings.AcrylicCustomized)
+	}
+	reloaded := app.LoadSettings(settingsPath)
+	if reloaded.AcrylicOpacity != st.Settings.AcrylicOpacity {
+		t.Fatalf("expected persisted AcrylicOpacity=%d, reloaded=%d", st.Settings.AcrylicOpacity, reloaded.AcrylicOpacity)
+	}
+	st.SettingsOpen = false
+	tt.Frame()
+
+	// 2. Stepless Fine-Zoom Popover across Inspect, Quick Edit, and Annotate
+	checkFineZoom := func(modeLabel string) {
+		t.Helper()
+		insets := st.ActiveInsets()
+		pctBefore := st.Viewport.Percent(st.StageW, st.StageH, 2000, 1428, insets)
+		pctText := fmt.Sprintf("%d%%", pctBefore)
+		pctRect, ok := tt.Find(pctText)
+		if !ok {
+			t.Fatalf("[%s] could not locate zoom readout %q; texts=%v", modeLabel, pctText, tt.Texts())
+		}
+		tt.ClickAt(pctRect.X+pctRect.W*0.5, pctRect.Y+pctRect.H*0.5)
+		tt.Frame()
+		if !tt.HasText("缩放微调") {
+			t.Fatalf("[%s] clicking %q did not open Fine-Zoom Popover (缩放微调); texts=%v", modeLabel, pctText, tt.Texts())
+		}
+		// Click +1% micro-stepper
+		if err := tt.Click("+1%"); err != nil {
+			t.Fatalf("[%s] Click +1%% failed: %v", modeLabel, err)
+		}
+		tt.Frame()
+		pctPlus := st.Viewport.Percent(st.StageW, st.StageH, 2000, 1428, st.ActiveInsets())
+		if pctPlus != pctBefore+1 {
+			t.Fatalf("[%s] expected +1%% to step %d%% -> %d%%, got %d%%", modeLabel, pctBefore, pctBefore+1, pctPlus)
+		}
+		// Click -1% micro-stepper
+		if err := tt.Click("-1%"); err != nil {
+			t.Fatalf("[%s] Click -1%% failed: %v", modeLabel, err)
+		}
+		tt.Frame()
+		pctBack := st.Viewport.Percent(st.StageW, st.StageH, 2000, 1428, st.ActiveInsets())
+		if pctBack != pctBefore {
+			t.Fatalf("[%s] expected -1%% to return to %d%%, got %d%%", modeLabel, pctBefore, pctBack)
+		}
+		// Direct numeric input "73" + Enter
+		inpRect, ok := tt.Find("比例")
+		if !ok {
+			t.Fatalf("[%s] could not find 比例 numeric input inside Fine-Zoom Popover", modeLabel)
+		}
+		tt.ClickAt(inpRect.X+inpRect.W*0.5, inpRect.Y+inpRect.H*0.5)
+		tt.Frame()
+		tt.Key(myui.Cmd, myui.KeyA)
+		tt.Key(0, myui.KeyBackspace)
+		tt.Type("73")
+		tt.Key(0, myui.KeyEnter)
+		tt.Frame()
+		if got := st.Viewport.Percent(st.StageW, st.StageH, 2000, 1428, st.ActiveInsets()); got != 73 {
+			t.Fatalf("[%s] expected submitting 73 to set zoom 73%%, got %d%%", modeLabel, got)
+		}
+		// Escape closes Fine-Zoom Popover cleanly without leaving editing mode
+		tt.Key(0, myui.KeyEscape)
+		tt.Frame()
+		if uiApp.zoom.anyOpen() {
+			t.Fatalf("[%s] expected Escape to close Fine-Zoom Popover", modeLabel)
+		}
+		st.Viewport.Fit()
+		tt.Frame()
+	}
+
+	checkFineZoom("Inspect")
+
+	// Enter Quick Edit & verify Fine-Zoom Popover + Top-Right Undo/Redo
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	checkFineZoom("QuickEdit")
+	if st.Mode != app.ModeQuickEdit {
+		t.Fatalf("closing Fine-Zoom Popover via Escape must keep ModeQuickEdit, got %v", st.Mode)
+	}
+
+	// 3. Quick Edit Undo / Redo across Exposure + Rotate CW
+	uiApp.recordEditSnapshot()
+	uiApp.Recipe.Exposure = 1.15
+	tt.Frame()
+	uiApp.recordEditSnapshot()
+	st.Viewport.RotateCW()
+	tt.Frame()
+	if !uiApp.canUndo() {
+		t.Fatalf("expected Quick Edit canUndo() == true after Exposure + Rotate")
+	}
+	if err := tt.Click("撤销"); err != nil {
+		t.Fatalf("Click top-right 撤销 in Quick Edit failed: %v", err)
+	}
+	tt.Frame()
+	if st.Viewport.Rotation90 != 0 || math.Abs(uiApp.Recipe.Exposure-1.15) > 0.01 {
+		t.Fatalf("expected 1st Undo to revert Rotation90=0 while keeping Exposure=1.15, got rot=%d exp=%.2f", st.Viewport.Rotation90, uiApp.Recipe.Exposure)
+	}
+	if err := tt.Click("撤销"); err != nil {
+		t.Fatalf("Click 2nd 撤销 in Quick Edit failed: %v", err)
+	}
+	tt.Frame()
+	if math.Abs(uiApp.Recipe.Exposure) > 0.01 {
+		t.Fatalf("expected 2nd Undo to restore Exposure=0, got %.2f", uiApp.Recipe.Exposure)
+	}
+	if err := tt.Click("重做"); err != nil {
+		t.Fatalf("Click top-right 重做 in Quick Edit failed: %v", err)
+	}
+	tt.Frame()
+	if math.Abs(uiApp.Recipe.Exposure-1.15) > 0.01 {
+		t.Fatalf("expected Redo to reapply Exposure=1.15, got %.2f", uiApp.Recipe.Exposure)
+	}
+
+	// 4. Enter Annotate -> verify Fine-Zoom Popover works, duplicate sidebar zoom removed & redundant copy removed
+	st.EnterAnnotate()
+	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	if tt.HasText("画布缩放") {
+		t.Fatalf("duplicate 画布缩放 section must be removed from Annotate sidebar")
+	}
+	if tt.HasText("拖拽排序 · 右键菜单") {
+		t.Fatalf("redundant 拖拽排序 · 右键菜单 helper copy must be removed from Annotate sidebar")
+	}
+	checkFineZoom("Annotate")
+	st.ExitAnnotate()
+	tt.Frame()
+
+	// 5. Re-open / switch image while Quick Edit has unsaved edits triggers Save Confirm Modal
+	// Ensure img1 is dirty (Exposure = 1.15)
+	if !uiApp.hasUnsavedEdits() {
+		t.Fatalf("expected img1 to have unsaved edits before testing reopen guard")
+	}
+	host.openPaths = []string{img2}
+	uiApp.openFilePicker()
+	tt.Frame()
+	if uiApp.savePrompt != savePromptSwitch {
+		t.Fatalf("expected openFilePicker on dirty Quick Edit to open savePromptSwitch, got %v", uiApp.savePrompt)
+	}
+	if st.Playlist.Current() != img1 {
+		t.Fatalf("image must not switch before user responds to Save Prompt; cur=%s", st.Playlist.Current())
+	}
+
+	// 5a. Cancel stays on img1 in ModeQuickEdit with edits intact
+	if err := tt.Click("取消"); err != nil {
+		t.Fatalf("Click 取消 on reopen save prompt failed: %v", err)
+	}
+	tt.Frame()
+	if uiApp.savePrompt != savePromptNone || st.Mode != app.ModeQuickEdit || st.Playlist.Current() != img1 || math.Abs(uiApp.Recipe.Exposure-1.15) > 0.01 {
+		t.Fatalf("Cancel should keep img1 dirty in ModeQuickEdit; prompt=%v mode=%v cur=%s exp=%.2f", uiApp.savePrompt, st.Mode, st.Playlist.Current(), uiApp.Recipe.Exposure)
+	}
+
+	// 5b. Trigger external open (e.g. Explorer double-click / file drop) -> Don't Save discards edits & switches to img2
+	st.RunExternalOpen(func() { _ = st.OpenPath(img2) })
+	tt.Frame()
+	if uiApp.savePrompt != savePromptSwitch {
+		t.Fatalf("expected RunExternalOpen on dirty Quick Edit to open savePromptSwitch, got %v", uiApp.savePrompt)
+	}
+	if err := tt.Click("不保存"); err != nil {
+		t.Fatalf("Click 不保存 on reopen save prompt failed: %v", err)
+	}
+	tt.Frame()
+	if st.Mode != app.ModeInspect || st.Playlist.Current() != img2 {
+		t.Fatalf("expected 不保存 to exit Quick Edit and open img2; mode=%v cur=%s", st.Mode, st.Playlist.Current())
+	}
+	waitReady(t, st)
+	tt.Frame()
+
+	// 5c. Edit img2 in Quick Edit, trigger switch to img1 -> Save to This Image overwrites img2 on disk & opens img1
+	origInfo, err := os.ReadFile(img2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	uiApp.Recipe.Exposure = 1.4
+	st.Viewport.RotateCW()
+	tt.Frame()
+
+	st.RunExternalOpen(func() { _ = st.OpenPath(img1) })
+	tt.Frame()
+	if uiApp.savePrompt != savePromptSwitch {
+		t.Fatalf("expected savePromptSwitch when switching from dirty img2 to img1")
+	}
+	if err := tt.Click("保存到此图片"); err != nil {
+		t.Fatalf("Click 保存到此图片 failed: %v", err)
+	}
+	// Wait for async atomic overwrite + switch callback
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if st.Playlist.Current() == img1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if st.Playlist.Current() != img1 || st.Mode != app.ModeInspect {
+		t.Fatalf("expected 保存到此图片 to finish saving img2 and switch to img1 in ModeInspect; cur=%s mode=%v", st.Playlist.Current(), st.Mode)
+	}
+	afterBytes, err := os.ReadFile(img2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(origInfo, afterBytes) {
+		t.Fatalf("expected img2 on disk to be atomically updated with rotated/graded pixels")
 	}
 }
