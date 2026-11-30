@@ -570,7 +570,9 @@ func settingsGroup(c *myui.Context, key string, content func()) {
 }
 
 func settingsDivider(c *myui.Context) {
-	myui.Box(c).FillWidth().Height(1).Margin(0, 14).Background(ColorHairline)
+	myui.Box(c).FillWidth().Padding(0, 14).Children(func() {
+		myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
+	})
 }
 
 func settingsKeyCap(c *myui.Context, label string) {

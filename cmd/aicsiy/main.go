@@ -286,7 +286,7 @@ func configureWindowsJumpList(zh bool) {
 
 func main() {
 	mygo.App.SetName("aicsiy")
-	mygo.App.SetVersion("0.7.0")
+	mygo.App.SetVersion("0.8.0")
 	mygo.App.SetLanguages("zh-Hans", "en")
 	// Force native Dark Mode across Win32 dialogs, DWM borders, and Windows 11 Dark Acrylic
 	mygo.Theme.SetSource(mygo.ThemeDark)

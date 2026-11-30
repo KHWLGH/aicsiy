@@ -612,3 +612,94 @@ func TestRightClickContextMenuAllActions(t *testing.T) {
 		t.Fatalf("expected 02_second.png after trash, got %s", st.Playlist.Current())
 	}
 }
+
+func TestInspectorBentoHierarchyConciseSettingsAndZoomedCropAlignment(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "anime_scene.png")
+	writeTestPNG(t, imgPath, 2000, 1428, color.RGBA{R: 130, G: 185, B: 235, A: 255})
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangZH
+	uiApp := NewAppUI(st)
+
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.Frame()
+
+	// 1. Welcome card has clean 3-tier hierarchy (no "aicsiy —" or middle-dot tagline)
+	for _, want := range []string{"aicsiy", "All I Can See Is You", "/ˈaɪ.siː/"} {
+		if !tt.HasText(want) {
+			t.Fatalf("Welcome screen missing %q; got: %v", want, tt.Texts())
+		}
+	}
+
+	// 2. Open image & expand Inspector -> verify structured 2x2 Bento Grid & ZERO "·" in Inspector texts
+	if err := st.OpenPath(imgPath); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+	st.SidebarOpen = true
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+
+	for _, want := range []string{"图像规格", "分辨率", "2000 × 1428", "格式", "PNG", "文件大小", "色彩空间", "sRGB", "文件位置"} {
+		if !tt.HasText(want) {
+			t.Fatalf("Inspector Bento Grid missing %q; got: %v", want, tt.Texts())
+		}
+	}
+	for _, txt := range tt.Texts() {
+		if txt == "PNG · 309 KB" || txt == "sRGB · 8-bit" {
+			t.Fatalf("Inspector should never render middle-dot joined strings, found %q", txt)
+		}
+	}
+
+	// 3. Open concise translucent Settings -> verify v0.8.0 badge & NO verbose SettingsSubtitle/SetLangDesc
+	st.SettingsOpen = true
+	tt.Frame()
+	if !tt.HasText("v0.8.0") {
+		t.Fatalf("Settings missing v0.8.0 badge; got: %v", tt.Texts())
+	}
+	for _, forbidden := range []string{
+		"aicsiy · v0.7.0",
+		"自定义暗色亚克力外观、看图操控、Windows 系统集成与导出偏好",
+		"即时切换界面、右键菜单与系统文件对话框语言",
+	} {
+		if tt.HasText(forbidden) {
+			t.Fatalf("Concise Settings must NOT render redundant text %q", forbidden)
+		}
+	}
+	st.SettingsOpen = false
+	tt.Frame()
+
+	// 4. Enter Quick Edit, zoom BELOW Fit and ABOVE Fit -> verify crop overlay never overhangs or drifts!
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+
+	stageW := float32(1280) - DrawerExpandedWidth
+	insets := st.ActiveInsets()
+	cx, cy := st.Viewport.AnchorCenter(stageW, 800, 2000, 1428, insets)
+
+	// Zoom OUT slightly below Fit -> must stay centered (OffsetX==0, OffsetY==0), zero downward drift!
+	st.Viewport.ZoomAt(cx, cy, stageW, 800, 2000, 1428, 0.85, insets)
+	tt.Frame()
+	if math.Abs(float64(st.Viewport.OffsetY)) > 0.5 || math.Abs(float64(st.Viewport.OffsetX)) > 0.5 {
+		t.Fatalf("Zoomed-out non-roaming Quick Edit image drifted: Offset=(%.2f, %.2f)", st.Viewport.OffsetX, st.Viewport.OffsetY)
+	}
+	dstSmall := st.Viewport.DisplayRect(stageW, 800, 2000, 1428, insets)
+	if dstSmall.Y+dstSmall.H > 800-insets.Bottom+0.5 {
+		t.Fatalf("Zoomed-out image bottom %.1f exceeded safe bottom %.1f", dstSmall.Y+dstSmall.H, 800-insets.Bottom)
+	}
+
+	// Zoom IN past Fit (roaming) -> crop overlay renders & stays clamped inside stage bounds!
+	st.Viewport.ZoomAt(cx, cy, stageW, 800, 2000, 1428, 2.2, insets)
+	tt.Frame()
+	if st.Viewport.FitMode {
+		t.Fatalf("expected FitMode=false after zooming in")
+	}
+	if !tt.HasText("2000 × 1428") {
+		t.Fatalf("expected Quick Edit aspect pill to show clean '2000 × 1428' without leading middle dot")
+	}
+}

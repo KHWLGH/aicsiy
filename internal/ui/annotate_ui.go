@@ -411,14 +411,14 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 		myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 
 		// Unified Export Footer: [Done] [❐] [Save Copy Ctrl+S]
-		myui.Row(c.Key("ann-drawer-footer")).FillWidth().Padding(12, 16, 14, 16).Gap(8).AlignItems(myui.Center).Shrink(0).Children(func() {
+		myui.Row(c.Key("ann-drawer-footer")).FillWidth().Padding(12, 12, 14, 12).Gap(6).AlignItems(myui.Center).Shrink(0).Children(func() {
 			backQEBtn := myui.Row(c.Key("ann-footer-done")).
-				Height(36).Padding(0, 14).Center().
+				Height(36).Padding(0, 10).Center().Shrink(0).
 				Cursor(myui.CursorPointer).
 				Label(tr.BackToQuickEdit)
 			StyleSubtleBtn(backQEBtn, 18, false, backQEBtn.Hovered())
 			backQEBtn.Children(func() {
-				myui.Text(c, tr.BackToQuickEdit).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
+				myui.Text(c, tr.BackToQuickEdit).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
 			})
 			if backQEBtn.Clicked() {
 				a.commitPendingText()
@@ -426,11 +426,11 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 			}
 
 			copyBtn := myui.Box(c.Key("ann-footer-copy")).
-				Size(36, 36).Center().
+				Size(34, 36).Center().Shrink(0).
 				Cursor(myui.CursorPointer).
 				Tooltip(tr.MenuCopyImage + " (" + cmdKeySymbol() + "C)").
 				Label(tr.MenuCopyImage)
-			StyleSubtleBtn(copyBtn, 18, false, copyBtn.Hovered())
+			StyleSubtleBtn(copyBtn, 17, false, copyBtn.Hovered())
 			copyBtn.Children(func() {
 				myui.Icon(c, IconCopy).Size(14, 14).TextColor(ColorTextPrimary)
 			})
@@ -440,7 +440,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 			}
 
 			saveBtn := myui.Row(c.Key("ann-footer-save")).
-				Grow(1).Height(36).Padding(0, 14).Gap(6).
+				Grow(1).Height(36).Padding(0, 10).Gap(5).
 				Center().Radius(18).
 				Background(myui.RGBA(255, 255, 255, 0.16)).
 				Border(1, myui.RGBA(255, 255, 255, 0.26)).
@@ -451,8 +451,8 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 				saveBtn.Background(myui.RGBA(255, 255, 255, 0.24)).Border(1, myui.RGBA(255, 255, 255, 0.36))
 			}
 			saveBtn.Children(func() {
-				myui.Text(c, tr.SaveCopy).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
-				myui.Box(c).Padding(1, 5).Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
+				myui.Text(c, tr.SaveCopy).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
+				myui.Box(c).Padding(1, 5).Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
 					myui.Text(c, cmdKeySymbol()+"S").FontSize(10).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
 				})
 			})

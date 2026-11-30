@@ -254,20 +254,20 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 			cw, _ := p.MeasureText(0, curSpan)
 			p.RichText(cx-cw*0.5, r.Y+r.H*0.52, 0, curSpan)
 
-			// Flanking -15° and +15° tilted gently along the lower arc matching Blueprint Fig. 2
-			sideR := outerR - 36.0
+			// Flanking -15° and +15° gracefully positioned along the outer flanks matching Blueprint Fig. 2
+			sideR := outerR - 30.0
 			for _, mark := range []struct {
 				deg  float64
 				text string
 			}{{-15, "-15°"}, {15, "+15°"}} {
-				visDeg := clampF64((mark.deg-angle)*0.95, -float64(maxArcDeg)+10, float64(maxArcDeg)-10)
+				visDeg := clampF64((mark.deg-angle)*1.45, -24.5, 24.5)
 				rad := (visDeg - 90.0) * math.Pi / 180.0
 				lx := cx + sideR*float32(math.Cos(rad))
 				ly := cy + sideR*float32(math.Sin(rad))
-				if ly < botY-6 {
-					sp := myui.Span{Text: mark.text, Size: 11.0, Weight: 500, Color: ColorTextSecondary, Font: "monospace"}
+				if ly < botY-8 {
+					sp := myui.Span{Text: mark.text, Size: 10.5, Weight: 500, Color: ColorTextSecondary, Font: "monospace"}
 					tw, th := p.MeasureText(0, sp)
-					p.Transform(myui.Rotation(float32(visDeg*0.55)), lx, ly, func() {
+					p.Transform(myui.Rotation(float32(visDeg*0.48)), lx, ly, func() {
 						p.RichText(lx-tw*0.5, ly-th*0.5, 0, sp)
 					})
 				}
