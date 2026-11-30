@@ -14,7 +14,10 @@
 - **Apple 系统级液态玻璃调节（外观与暗房）**：参照 Apple iOS 26.1 / macOS 26 Tahoe 系统偏好，将液态玻璃选项重构为 **`透明 (Clear)` / `色调 (Tinted)`** 风格切换，新增 `0%–100%` 连续 **着色浓度 (Tint Level)** 滑块，并配套 **`减弱透明度 (Reduce Transparency)`** 与 **`增强对比度 (Increase Contrast)`** 开关，实时生效于 GPU 悬浮胶囊、右键菜单、弹窗与水平校直拨盘，且兼容迁移旧版配置。
 - **独立「关于软件」设置页**：新增「设置 → 关于软件」分类，集中展示版本号（`v0.9.0`）、渲染引擎、运行环境、解码能力、视觉体系与配置文件路径，并提供「复制版本信息」和「定位配置文件」快捷操作；同步移除设置左侧栏顶部的独立版本号角标。
 - **多实例并发看图（`Ctrl+N`）**：解除单实例进程锁限制，支持同时打开多个 `aicsiy` 窗口并排对比多张图片；新增 `Ctrl+N` 快捷键、右键菜单「新建窗口」、命令面板「新建看图窗口」、欢迎页右上角新建窗口按钮以及 Windows 任务栏 JumpList「新建窗口」入口。
-- **看图软件原生欢迎页**：重做空画布欢迎界面，去除突兀的光晕环、重复大图标与顶栏冗余文字按钮，改为简洁克制的居中拖放卡片（支持拖入高亮、打开图片、打开文件夹、粘贴剪贴板与格式微徽标）。
+- **高可读性暗房欢迎页与极简去 AI 味设置中心**：重做欢迎页为高对比度烟熏光学取景卡片并移除底部多余格式列表，解决透明亚克力背景下文字模糊的问题；设置中心全面重构为克制、简洁的原生石墨风格（`外观 / 看图 / 导出 / 快捷键 / 关于`），去除冗余角标与过度装饰。
+- **打开图片方式选择（新窗口 / 替换当前）**：已有图片打开时再次打开、拖入或粘贴图片，支持选择「在新窗口中打开」或「替换当前图片」（支持记住选择、右键菜单与 `Ctrl+Shift+O`，并在「设置 → 看图」提供 `每次询问 / 替换当前 / 新建窗口` 切换）。
+- **无冲突双模式标注橡皮擦**：在标注工作区新增「橡皮擦」工具，彻底隔离选区拖拽冲突；支持 **局部擦除**（精准切分画笔/荧光笔/涂抹马赛克，并在矩形/椭圆马赛克上实时平滑镂空）与 **对象擦除**（扫过即删除任意标注图层），支持圆形笔刷预览与单笔一键撤销。
+- **相机镜头式光学变焦拨轮**：将原有表单式缩放弹窗重构为仿 Leica / iOS 相机风格的 **镜头变焦拨轮**，集成倍率环（`适应 / 0.5× / 1× / 2× / 4×`）、可拖拽对数刻度镜筒尺与 `±1%` 微调按钮。
 - **双语项目文档**：新增简体中文说明文档 [README.zh-CN.md](README.zh-CN.md)、更新英文文档 [README.md](README.md) 至 `v0.9.0`，并建立双语更新日志 [CHANGELOG.md](CHANGELOG.md)。
 
 ### English
@@ -23,7 +26,10 @@
 - **Apple-Style Liquid Glass Controls**: Replaced the legacy 3-stop clarity presets with iOS 26.1 / macOS 26 Tahoe-inspired **`Clear` vs `Tinted`** selection, a continuous **`Tint Level` (`0%–100%`)** slider, and accessibility toggles **`Reduce Transparency`** (switches to solid dark surfaces and dims tint controls) and **`Increase Contrast`** (boosts specular rims & borders) across all GPU pills, floating menus, and the straighten dial, with automatic legacy JSON migration.
 - **Dedicated Settings "About" Page**: Moved the application version badge (`v0.9.0`) out of the Settings navigation rail into a dedicated **About** tab displaying version, rendering engine, runtime/arch, codec support, design system, config path, and one-click **Copy Version Info** / **Reveal Config** actions.
 - **Multi-Instance Window Support (`Ctrl+N`)**: Removed the single-instance lock so multiple independent `aicsiy` windows can run concurrently for side-by-side photo comparison. Added `Ctrl+N`, right-click **New Window**, Command Palette **New Viewer Window**, Welcome top-right button, and Windows Taskbar JumpList task.
-- **Viewer-Native Welcome Screen**: Replaced the glowing-ring shrine and duplicated top-bar buttons with a calm, tactile desktop drop-zone card featuring drag-over highlights, direct Open Image / Open Folder / Paste actions, and subtle format micro-badges.
+- **High-Contrast Viewfinder Welcome Card & Minimalist Settings**: Replaced the overly translucent welcome card with a smoked optical viewfinder card (removing the redundant format strip) for crisp legibility over bright Acrylic desktops, and redesigned Settings (`Appearance / Viewing / Export / Shortcuts / About`) into a calm, neutral native layout.
+- **Open-Image Target Selection (New Window vs Replace Current)**: Opening, dropping, or pasting images when an image is already loaded now lets users choose **Open in New Window** or **Replace Current Image** (with "Remember my choice", `Ctrl+Shift+O`, and an `Ask / Replace / New Window` preference in **Settings → Viewing**).
+- **Conflict-Free Dual-Mode Annotation Eraser**: Added an **Eraser** tool to the Annotate workspace that bypasses select/move hijacking and offers **Partial** mode (splits Pen/Highlighter/Brush Mosaic strokes and carves anti-aliased cutouts into Rect/Ellipse Mosaics) and **Object** mode (sweeps away whole annotations) with live circular brush preview and single-step Undo.
+- **Camera-Inspired Optical Zoom Dial**: Redesigned the zoom popover into a Leica / iOS Camera-inspired optical zoom wheel with focal magnification stops (`Fit / 0.5× / 1× / 2× / 4×`), a draggable logarithmic vernier lens-barrel scale, and `±1%` trim chevrons.
 - **Bilingual Documentation**: Added [README.zh-CN.md](README.zh-CN.md), updated [README.md](README.md) to `v0.9.0`, and introduced this bilingual [CHANGELOG.md](CHANGELOG.md).
 
 ---

@@ -1316,7 +1316,7 @@ func TestEightUXRefinementsAcrylicZoomPopoverUndoAndReopenGuard(t *testing.T) {
 	st.SettingsOpen = false
 	tt.Frame()
 
-	// 2. Stepless Fine-Zoom Popover across Inspect, Quick Edit, and Annotate
+	// 2. Camera-Inspired Optical Zoom Dial across Inspect, Quick Edit, and Annotate
 	checkFineZoom := func(modeLabel string) {
 		t.Helper()
 		insets := st.ActiveInsets()
@@ -1328,10 +1328,10 @@ func TestEightUXRefinementsAcrylicZoomPopoverUndoAndReopenGuard(t *testing.T) {
 		}
 		tt.ClickAt(pctRect.X+pctRect.W*0.5, pctRect.Y+pctRect.H*0.5)
 		tt.Frame()
-		if !tt.HasText("缩放微调") {
-			t.Fatalf("[%s] clicking %q did not open Fine-Zoom Popover (缩放微调); texts=%v", modeLabel, pctText, tt.Texts())
+		if !tt.HasText("镜头变焦") {
+			t.Fatalf("[%s] clicking %q did not open Camera Zoom Dial (镜头变焦); texts=%v", modeLabel, pctText, tt.Texts())
 		}
-		// Click +1% micro-stepper
+		// Click +1% micro-trim chevron
 		if err := tt.Click("+1%"); err != nil {
 			t.Fatalf("[%s] Click +1%% failed: %v", modeLabel, err)
 		}
@@ -1340,7 +1340,7 @@ func TestEightUXRefinementsAcrylicZoomPopoverUndoAndReopenGuard(t *testing.T) {
 		if pctPlus != pctBefore+1 {
 			t.Fatalf("[%s] expected +1%% to step %d%% -> %d%%, got %d%%", modeLabel, pctBefore, pctBefore+1, pctPlus)
 		}
-		// Click -1% micro-stepper
+		// Click -1% micro-trim chevron
 		if err := tt.Click("-1%"); err != nil {
 			t.Fatalf("[%s] Click -1%% failed: %v", modeLabel, err)
 		}
@@ -1349,26 +1349,31 @@ func TestEightUXRefinementsAcrylicZoomPopoverUndoAndReopenGuard(t *testing.T) {
 		if pctBack != pctBefore {
 			t.Fatalf("[%s] expected -1%% to return to %d%%, got %d%%", modeLabel, pctBefore, pctBack)
 		}
-		// Direct numeric input "73" + Enter
-		inpRect, ok := tt.Find("比例")
+		// Click camera optical magnification stop "2×" -> 200%
+		if err := tt.Click("2×"); err != nil {
+			t.Fatalf("[%s] Click 2× focal stop failed: %v", modeLabel, err)
+		}
+		tt.Frame()
+		if got := st.Viewport.Percent(st.StageW, st.StageH, 2000, 1428, st.ActiveInsets()); got != 200 {
+			t.Fatalf("[%s] expected clicking 2× stop to set zoom 200%%, got %d%%", modeLabel, got)
+		}
+		// Drag the Camera Lens Barrel Vernier Dial left -> zooms in beyond 200%
+		dialRect, ok := tt.Find("Zoom Vernier Dial")
 		if !ok {
-			t.Fatalf("[%s] could not find 比例 numeric input inside Fine-Zoom Popover", modeLabel)
+			t.Fatalf("[%s] could not locate Zoom Vernier Dial", modeLabel)
 		}
-		tt.ClickAt(inpRect.X+inpRect.W*0.5, inpRect.Y+inpRect.H*0.5)
+		tt.Press(dialRect.X+dialRect.W*0.65, dialRect.Y+dialRect.H*0.5)
+		tt.Move(dialRect.X+dialRect.W*0.30, dialRect.Y+dialRect.H*0.5)
+		tt.Release(dialRect.X+dialRect.W*0.30, dialRect.Y+dialRect.H*0.5)
 		tt.Frame()
-		tt.Key(myui.Cmd, myui.KeyA)
-		tt.Key(0, myui.KeyBackspace)
-		tt.Type("73")
-		tt.Key(0, myui.KeyEnter)
-		tt.Frame()
-		if got := st.Viewport.Percent(st.StageW, st.StageH, 2000, 1428, st.ActiveInsets()); got != 73 {
-			t.Fatalf("[%s] expected submitting 73 to set zoom 73%%, got %d%%", modeLabel, got)
+		if got := st.Viewport.Percent(st.StageW, st.StageH, 2000, 1428, st.ActiveInsets()); got <= 200 {
+			t.Fatalf("[%s] expected dragging Zoom Vernier Dial left to zoom in >200%%, got %d%%", modeLabel, got)
 		}
-		// Escape closes Fine-Zoom Popover cleanly without leaving editing mode
+		// Escape closes Camera Zoom Dial cleanly without leaving editing mode
 		tt.Key(0, myui.KeyEscape)
 		tt.Frame()
 		if uiApp.zoom.anyOpen() {
-			t.Fatalf("[%s] expected Escape to close Fine-Zoom Popover", modeLabel)
+			t.Fatalf("[%s] expected Escape to close Camera Zoom Dial", modeLabel)
 		}
 		st.Viewport.Fit()
 		tt.Frame()
@@ -1783,5 +1788,245 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 	tt.Frame()
 	if host.revealedPath != st.SettingsPath {
 		t.Fatalf("expected ShowInFolder(%q), got %q", st.SettingsPath, host.revealedPath)
+	}
+}
+
+func TestWelcomeReadabilityMinimalSettingsOpenChoiceEraserAndCameraZoom(t *testing.T) {
+	dir := t.TempDir()
+	img1 := filepath.Join(dir, "photo_a.png")
+	img2 := filepath.Join(dir, "photo_b.png")
+	writeTestPNG(t, img1, 1000, 700, color.RGBA{R: 120, G: 170, B: 220, A: 255})
+	writeTestPNG(t, img2, 800, 600, color.RGBA{R: 220, G: 140, B: 100, A: 255})
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangZH
+	st.SettingsPath = filepath.Join(t.TempDir(), "settings.json")
+	uiApp := NewAppUI(st)
+
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.Frame()
+
+	// 1. Welcome card omits redundant format list & renders crisp drop prompt + primary actions
+	for _, want := range []string{"拖入图片或文件夹", "打开图片", "打开文件夹", "粘贴"} {
+		if !tt.HasText(want) {
+			t.Fatalf("Welcome missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	for _, gone := range []string{"RAW", "HEIC", "AVIF", "JXL", "WebP"} {
+		if tt.HasText(gone) {
+			t.Fatalf("Welcome must NOT render redundant format badge %q", gone)
+		}
+	}
+
+	// 2. Open img1 on empty Welcome screen -> opens directly without Open Choice prompt
+	host.openPaths = []string{img1}
+	uiApp.openFilePicker()
+	waitReady(t, st)
+	tt.Frame()
+	if st.Playlist.Current() != img1 || len(uiApp.pendingOpenPaths) != 0 {
+		t.Fatalf("opening first image on empty stage should load directly; cur=%s pending=%v", st.Playlist.Current(), uiApp.pendingOpenPaths)
+	}
+
+	// 3. Open img2 while img1 is active (default OpenAskEveryTime) -> shows Open Choice modal!
+	host.openPaths = []string{img2}
+	uiApp.openFilePicker()
+	tt.Frame()
+	for _, want := range []string{"选择打开方式", "在新窗口中打开", "替换当前图片", "记住我的选择"} {
+		if !tt.HasText(want) {
+			t.Fatalf("Open Choice modal missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	// 3a. Choose "在新窗口中打开" -> spawns new window with img2 while keeping img1 untouched!
+	if err := tt.Click("在新窗口中打开"); err != nil {
+		t.Fatalf("Click 在新窗口中打开 failed: %v", err)
+	}
+	tt.Frame()
+	if host.spawnedWindows != 1 || host.lastSpawnedPath != img2 {
+		t.Fatalf("expected SpawnNewWindow(%q), got count=%d last=%q", img2, host.spawnedWindows, host.lastSpawnedPath)
+	}
+	if st.Playlist.Current() != img1 {
+		t.Fatalf("choosing New Window must keep current image %q, got %q", img1, st.Playlist.Current())
+	}
+
+	// 3b. Trigger open again, check "记住我的选择", click "替换当前图片" -> persists OpenReplaceCurrent & loads img2!
+	host.openPaths = []string{img2}
+	uiApp.openFilePicker()
+	tt.Frame()
+	if err := tt.Click("记住我的选择（可在「设置 → 看图」中更改）"); err != nil {
+		t.Fatalf("Click Remember choice failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("替换当前图片"); err != nil {
+		t.Fatalf("Click 替换当前图片 failed: %v", err)
+	}
+	waitReady(t, st)
+	tt.Frame()
+	if st.Playlist.Current() != img2 || st.Settings.OpenTarget != app.OpenReplaceCurrent {
+		t.Fatalf("expected Replace Current to load img2 & persist OpenReplaceCurrent; cur=%q target=%v", st.Playlist.Current(), st.Settings.OpenTarget)
+	}
+
+	// 3c. Verify "打开新图片" preference in Settings -> 看图 switches to 新建窗口
+	st.SettingsOpen = true
+	st.SettingsCat = app.SettingsViewing
+	tt.Frame()
+	if err := tt.Click("新建窗口"); err != nil {
+		t.Fatalf("Click 新建窗口 in Settings Viewing failed: %v", err)
+	}
+	tt.Frame()
+	if st.Settings.OpenTarget != app.OpenInNewWindow {
+		t.Fatalf("expected OpenTarget=OpenInNewWindow, got %v", st.Settings.OpenTarget)
+	}
+	st.SettingsOpen = false
+	tt.Frame()
+
+	// 4. Conflict-Free Dual-Mode Annotation Eraser (Partial split + Mosaic cutout + Undo + Object sweep)
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	st.EnterAnnotate()
+	tt.Frame()
+	tt.Advance(220 * time.Millisecond)
+	tt.Frame()
+
+	insets := st.ActiveInsets()
+	dst := st.Viewport.DisplayRect(st.StageW, st.StageH, 800, 600, insets)
+
+	// Push a horizontal Pen stroke, a Rect Mosaic, and an Arrow
+	uiApp.Annotations.Push(editor.Annotation{
+		Kind:  editor.AnnotatePen,
+		X0:    0.15, Y0: 0.50, X1: 0.85, Y1: 0.50,
+		Width: 0.008,
+		Color: color.NRGBA{R: 248, G: 113, B: 113, A: 255},
+		Points: [][2]float64{
+			{0.15, 0.50}, {0.35, 0.50}, {0.50, 0.50}, {0.65, 0.50}, {0.85, 0.50},
+		},
+	})
+	uiApp.Annotations.Push(editor.Annotation{
+		Kind:        editor.AnnotateMosaic,
+		X0:          0.25, Y0: 0.18, X1: 0.75, Y1: 0.38,
+		Width:       0.008,
+		MosaicShape: editor.MosaicShapeRect,
+		MosaicMode:  editor.MosaicPixelate,
+	})
+	uiApp.Annotations.Push(editor.Annotation{
+		Kind:  editor.AnnotateArrow,
+		X0:    0.20, Y0: 0.75, X1: 0.80, Y1: 0.75,
+		Width: 0.008,
+		Color: color.NRGBA{R: 56, G: 189, B: 248, A: 255},
+	})
+	tt.Frame()
+
+	// Click Eraser tool -> smart default picks Partial (局部擦除) because Pen & Mosaic exist!
+	if err := tt.Click("橡皮擦"); err != nil {
+		t.Fatalf("Click 橡皮擦 failed: %v", err)
+	}
+	tt.Frame()
+	if uiApp.annotateUI.Tool != editor.AnnotateEraser || uiApp.annotateUI.EraserObjectMode {
+		t.Fatalf("expected Eraser in Partial mode; tool=%v objMode=%v", uiApp.annotateUI.Tool, uiApp.annotateUI.EraserObjectMode)
+	}
+	if !tt.HasText("局部擦除") || !tt.HasText("对象擦除") {
+		t.Fatalf("Eraser sidebar missing mode controls; texts=%v", tt.Texts())
+	}
+
+	// 4a. Drag Eraser vertically across the middle of the Pen stroke (x=0.50, y=0.45..0.55)
+	// Must NOT select/move the stroke — must split 1 Pen stroke into 2 crisp Pen pieces!
+	midX := dst.X + dst.W*0.50
+	tt.Press(midX, dst.Y+dst.H*0.44)
+	tt.Move(midX, dst.Y+dst.H*0.56)
+	tt.Release(midX, dst.Y+dst.H*0.56)
+	tt.Frame()
+	penCount := 0
+	for _, it := range uiApp.Annotations.Items {
+		if it.Kind == editor.AnnotatePen {
+			penCount++
+		}
+	}
+	if penCount != 2 {
+		t.Fatalf("expected Partial Eraser to split 1 Pen stroke into 2 pieces, got %d (total=%d)", penCount, len(uiApp.Annotations.Items))
+	}
+
+	// 4b. Undo restores the original unsplit Pen stroke in ONE step!
+	if !uiApp.performUndo(nil) {
+		t.Fatalf("expected Undo after partial erase to succeed")
+	}
+	tt.Frame()
+	penCount = 0
+	for _, it := range uiApp.Annotations.Items {
+		if it.Kind == editor.AnnotatePen {
+			penCount++
+		}
+	}
+	if penCount != 1 {
+		t.Fatalf("expected single Undo to restore 1 unsplit Pen stroke, got %d", penCount)
+	}
+
+	// 4c. Partial Erase across the Rect Mosaic -> carves transparent cutout in RenderMosaicPatch!
+	tt.Press(dst.X+dst.W*0.45, dst.Y+dst.H*0.28)
+	tt.Move(dst.X+dst.W*0.55, dst.Y+dst.H*0.28)
+	tt.Release(dst.X+dst.W*0.55, dst.Y+dst.H*0.28)
+	tt.Frame()
+	var mosaicItem *editor.Annotation
+	for i := range uiApp.Annotations.Items {
+		if uiApp.Annotations.Items[i].Kind == editor.AnnotateMosaic {
+			mosaicItem = &uiApp.Annotations.Items[i]
+			break
+		}
+	}
+	if mosaicItem == nil || len(mosaicItem.ErasePaths) == 0 {
+		t.Fatalf("expected Partial Eraser to record ErasePaths cutout on Rect Mosaic")
+	}
+	srcBuf := image.NewNRGBA(image.Rect(0, 0, 400, 300))
+	for i := 0; i < len(srcBuf.Pix); i += 4 {
+		srcBuf.Pix[i], srcBuf.Pix[i+1], srcBuf.Pix[i+2], srcBuf.Pix[i+3] = 90, 140, 210, 255
+	}
+	patch, pBounds := editor.RenderMosaicPatch(srcBuf, editor.FullCrop(), *mosaicItem)
+	if patch == nil || pBounds.Empty() {
+		t.Fatalf("expected valid mosaic patch")
+	}
+	centerAlpha := patch.NRGBAAt(pBounds.Dx()/2, pBounds.Dy()/2).A
+	cornerAlpha := patch.NRGBAAt(4, 4).A
+	if centerAlpha != 0 || cornerAlpha == 0 {
+		t.Fatalf("expected erased mosaic center alpha=0 and intact corner alpha>0, got center=%d corner=%d", centerAlpha, cornerAlpha)
+	}
+
+	// 4d. Switch to Object Eraser (对象擦除) -> sweep over the Arrow -> deletes Arrow cleanly without drag-moving it!
+	if err := tt.Click("对象擦除"); err != nil {
+		t.Fatalf("Click 对象擦除 failed: %v", err)
+	}
+	tt.Frame()
+	tt.Press(dst.X+dst.W*0.45, dst.Y+dst.H*0.75)
+	tt.Move(dst.X+dst.W*0.55, dst.Y+dst.H*0.75)
+	tt.Release(dst.X+dst.W*0.55, dst.Y+dst.H*0.75)
+	tt.Frame()
+	for _, it := range uiApp.Annotations.Items {
+		if it.Kind == editor.AnnotateArrow {
+			t.Fatalf("expected Object Eraser sweep to delete Arrow cleanly")
+		}
+	}
+
+	// 5. Camera Optical Zoom Dial double-click vernier toggles Fit <-> 100%
+	pctNow := st.Viewport.Percent(st.StageW, st.StageH, 800, 600, st.ActiveInsets())
+	pctRect, ok := tt.Find(fmt.Sprintf("%d%%", pctNow))
+	if !ok {
+		t.Fatalf("could not find zoom pill %d%%", pctNow)
+	}
+	tt.ClickAt(pctRect.X+pctRect.W*0.5, pctRect.Y+pctRect.H*0.5)
+	tt.Frame()
+	if err := tt.Click("2×"); err != nil {
+		t.Fatalf("Click 2× optical stop failed: %v", err)
+	}
+	tt.Frame()
+	if got := st.Viewport.Percent(st.StageW, st.StageH, 800, 600, st.ActiveInsets()); got != 200 {
+		t.Fatalf("expected 200%% after clicking 2×, got %d%%", got)
+	}
+	dialRect, ok := tt.Find("Zoom Vernier Dial")
+	if !ok {
+		t.Fatalf("Zoom Vernier Dial missing")
+	}
+	tt.ClickAt(dialRect.X+dialRect.W*0.5, dialRect.Y+dialRect.H*0.5)
+	tt.ClickAt(dialRect.X+dialRect.W*0.5, dialRect.Y+dialRect.H*0.5)
+	tt.Frame()
+	if !st.Viewport.FitMode {
+		t.Fatalf("expected double-clicking Zoom Vernier Dial from 200%% to reset cleanly to FitMode")
 	}
 }
