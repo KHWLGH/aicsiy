@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image/color"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,6 +31,7 @@ type imageSession struct {
 type editSnapshot struct {
 	recipe      editor.Recipe
 	rotation90  int
+	cropActive  bool
 	annotations editor.AnnotationStack
 }
 
@@ -89,8 +91,10 @@ type AppUI struct {
 	pillValsIdx  int
 
 	// Pending toast messages sent from async export/clipboard workers to display on main UI thread
-	toastMu      sync.Mutex
-	pendingToast string
+	toastMu       sync.Mutex
+	pendingToasts []myui.Toast
+	copiedToastID string
+	copiedToastAt time.Time
 
 	// Extension hooks
 	buildQuickEditDrawer func(c *myui.Context, drawerW float32)
@@ -182,6 +186,9 @@ func NewAppUI(state *app.State) *AppUI {
 	}
 
 	state.RequestExternalOpen = a.guardUnsavedBeforeSwitch
+	state.OnEnterQuickEdit = func() {
+		a.Recipe.SplitCompare = false
+	}
 
 	prevHook := state.OnImageChanged
 	state.OnImageChanged = func(path string) {
@@ -213,6 +220,9 @@ func NewAppUI(state *app.State) *AppUI {
 			a.Recipe = saved.recipe
 			state.Viewport.Rotation90 = saved.rotation90
 			a.Annotations = saved.annotations.Clone()
+			if a.Recipe.SplitCompare && state.Mode == app.ModeQuickEdit {
+				state.CropActive = false
+			}
 		} else {
 			a.Recipe.Reset()
 			a.Annotations.ResetHard()
@@ -292,11 +302,12 @@ func (a *AppUI) recordEditSnapshot() {
 	snap := editSnapshot{
 		recipe:      a.Recipe,
 		rotation90:  a.State.Viewport.Rotation90,
+		cropActive:  a.State.CropActive,
 		annotations: a.Annotations.Clone(),
 	}
 	if n := len(a.editUndo); n > 0 {
 		top := a.editUndo[n-1]
-		if top.recipe == snap.recipe && top.rotation90 == snap.rotation90 && len(top.annotations.Items) == len(snap.annotations.Items) {
+		if top.recipe == snap.recipe && top.rotation90 == snap.rotation90 && top.cropActive == snap.cropActive && len(top.annotations.Items) == len(snap.annotations.Items) {
 			// Skip duplicate consecutive snapshots when nothing changed yet
 			same := true
 			for i := range top.annotations.Items {
@@ -350,6 +361,7 @@ func (a *AppUI) performUndo(c *myui.Context) bool {
 		cur := editSnapshot{
 			recipe:      a.Recipe,
 			rotation90:  a.State.Viewport.Rotation90,
+			cropActive:  a.State.CropActive,
 			annotations: a.Annotations.Clone(),
 		}
 		a.editRedo = append(a.editRedo, cur)
@@ -357,6 +369,10 @@ func (a *AppUI) performUndo(c *myui.Context) bool {
 		a.editUndo = a.editUndo[:len(a.editUndo)-1]
 		a.Recipe = last.recipe
 		a.State.Viewport.Rotation90 = last.rotation90
+		a.State.CropActive = last.cropActive
+		if a.Recipe.SplitCompare {
+			a.State.CropActive = false
+		}
 		a.Annotations = last.annotations.Clone()
 		a.annotateUI.SelectedIdx = -1
 		if c != nil {
@@ -390,6 +406,7 @@ func (a *AppUI) performRedo(c *myui.Context) bool {
 		cur := editSnapshot{
 			recipe:      a.Recipe,
 			rotation90:  a.State.Viewport.Rotation90,
+			cropActive:  a.State.CropActive,
 			annotations: a.Annotations.Clone(),
 		}
 		a.editUndo = append(a.editUndo, cur)
@@ -397,6 +414,10 @@ func (a *AppUI) performRedo(c *myui.Context) bool {
 		a.editRedo = a.editRedo[:len(a.editRedo)-1]
 		a.Recipe = next.recipe
 		a.State.Viewport.Rotation90 = next.rotation90
+		a.State.CropActive = next.cropActive
+		if a.Recipe.SplitCompare {
+			a.State.CropActive = false
+		}
 		a.Annotations = next.annotations.Clone()
 		a.annotateUI.SelectedIdx = -1
 		if c != nil {
@@ -429,14 +450,17 @@ func (a *AppUI) View(c *myui.Context) {
 	}
 
 	st.Cache.DrainEvicted()
+	if st.Mode == app.ModeQuickEdit && a.Recipe.SplitCompare && st.CropActive {
+		st.CropActive = false
+	}
 	a.CompareHoldActive = st.Mode == app.ModeQuickEdit && (c.KeyDown(myui.KeyBackslash) || a.origPillPressed)
 
 	a.toastMu.Lock()
-	toastMsg := a.pendingToast
-	a.pendingToast = ""
+	queuedToasts := a.pendingToasts
+	a.pendingToasts = nil
 	a.toastMu.Unlock()
-	if toastMsg != "" {
-		c.Toast(toastMsg)
+	for _, qt := range queuedToasts {
+		c.AddToast(qt)
 	}
 
 	winW, winH := c.Size()
@@ -535,25 +559,88 @@ func (a *AppUI) View(c *myui.Context) {
 		}
 
 		// Upper-right Liquid Glass HUD Toast cleanly tucked below the top action bar (Top(58), Right(rightPad))
-		// so it NEVER collides with long filenames in title-pill, window controls, bottom dial, or minimap!
+		// Interactive: hover pauses auto-dismiss, clicking message copies text/error report, clicking × dismisses.
 		myui.ToastViewportBase(c, func(viewport myui.Element, toasts []myui.Toast) {
 			rightPad := float32(16)
 			if drawerW > 1 {
 				rightPad = drawerW + 16
 			}
-			viewport.Padding(58, rightPad, 0, 16).Gap(6).
+			topPad := float32(58)
+			if a.zoom.quickEditOpen || a.zoom.annotateOpen {
+				topPad = 198
+			}
+			tr := a.tr()
+			viewport.Padding(topPad, rightPad, 0, 16).Gap(6).
 				Justify(myui.Start).AlignItems(myui.End).
 				PassThrough()
 			for _, t := range toasts {
+				t := t
+				isErr := a.isErrorToast(t)
+				fullText := t.Title
+				if t.Description != "" {
+					fullText += "\n" + t.Description
+				}
+				justCopied := a.copiedToastID == t.ID && c.Now().Sub(a.copiedToastAt) < 1500*time.Millisecond
+				if justCopied {
+					if rem := 1550*time.Millisecond - c.Now().Sub(a.copiedToastAt); rem > 0 {
+						c.After(rem)
+					}
+				}
+
 				tp := myui.ToastBase(c, t)
 				tp.Root.Row().
-					Height(34).Padding(0, 14).Gap(8).
-					AlignItems(myui.Center).
-					IgnoreInput(true)
-				a.styleStagePill(tp.Root, 17, roaming, false, false)
+					MinHeight(34).MaxWidth(388).Padding(6, 7, 6, 12).Gap(6).
+					AlignItems(myui.Center)
+				a.styleStagePill(tp.Root, 17, roaming, tp.Root.Hovered(), false)
 				tp.Root.Children(func() {
-					myui.Box(c).Size(6.5, 6.5).Radius(3.25).Background(ColorAccentCyan).Shrink(0)
-					myui.Text(c, t.Title).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+					copyRow := myui.Row(c.Key("toast-copy-" + t.ID)).
+						Grow(1).Shrink(1).MinWidth(0).Gap(8).
+						AlignItems(myui.Center).
+						Cursor(myui.CursorPointer).
+						Tooltip(tr.ToastClickCopyTip).
+						Label(fullText)
+					copyHov := copyRow.Hovered()
+					copyRow.Children(func() {
+						if justCopied {
+							myui.Icon(c, IconCheck).Size(12, 12).TextColor(ColorAccentBright).Shrink(0)
+						} else {
+							dotCol := ColorAccentCyan
+							if isErr {
+								dotCol = myui.Hex("#F87171")
+							}
+							myui.Box(c).Size(6.5, 6.5).Radius(3.25).Background(dotCol).Shrink(0)
+						}
+						myui.Text(c, fullText).Grow(1).Shrink(1).MinWidth(0).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary)
+						if justCopied {
+							myui.Text(c, tr.ToastCopiedBadge).FontSize(10.5).FontWeight(600).TextColor(ColorAccentBright).NoWrap().Shrink(0)
+						} else if copyHov || isErr {
+							icoCol := ColorTextMuted
+							if copyHov {
+								icoCol = ColorTextPrimary
+							}
+							myui.Icon(c, IconCopy).Size(11.5, 11.5).TextColor(icoCol).Shrink(0)
+						}
+					})
+					if copyRow.Clicked() {
+						c.WriteClipboard(fullText)
+						a.copiedToastID = t.ID
+						a.copiedToastAt = c.Now()
+						c.After(1550 * time.Millisecond)
+					}
+
+					closeBtn := tp.CloseButton().
+						Size(22, 22).Radius(11).Center().Shrink(0).
+						Cursor(myui.CursorPointer).
+						Tooltip(tr.ToastDismissTip).
+						Label(tr.ToastDismissTip)
+					closeCol := ColorTextMuted
+					if closeBtn.Hovered() {
+						closeBtn.Background(ColorPillHover)
+						closeCol = ColorTextPrimary
+					}
+					closeBtn.Children(func() {
+						myui.Icon(c, IconWinClose).Size(10, 10).TextColor(closeCol)
+					})
 				})
 			}
 		})
@@ -863,7 +950,7 @@ func (a *AppUI) trashCurrentImage(c *myui.Context) {
 	}
 	name := filepath.Base(cur)
 	if err := a.State.Host.TrashFile(cur); err != nil {
-		c.Toast(a.tr().ToastTrashFailed + err.Error())
+		a.toastError(c, a.tr().ToastTrashFailed+err.Error())
 		return
 	}
 	a.State.RemoveCurrentFromPlaylist()
@@ -871,12 +958,61 @@ func (a *AppUI) trashCurrentImage(c *myui.Context) {
 }
 
 func (a *AppUI) pushToast(msg string) {
+	if msg == "" {
+		return
+	}
 	a.toastMu.Lock()
-	a.pendingToast = msg
+	a.pendingToasts = append(a.pendingToasts, myui.Toast{ID: msg, Title: msg})
 	a.toastMu.Unlock()
 	if a.State.Host != nil {
 		a.State.Host.Update(func() {})
 	}
+}
+
+func (a *AppUI) pushToastError(msg string) {
+	if msg == "" {
+		return
+	}
+	a.toastMu.Lock()
+	a.pendingToasts = append(a.pendingToasts, myui.Toast{
+		ID:      msg,
+		Title:   msg,
+		Type:    "error",
+		Timeout: 9 * time.Second,
+	})
+	a.toastMu.Unlock()
+	if a.State.Host != nil {
+		a.State.Host.Update(func() {})
+	}
+}
+
+func (a *AppUI) toastError(c *myui.Context, msg string) {
+	if msg == "" {
+		return
+	}
+	if c == nil {
+		a.pushToastError(msg)
+		return
+	}
+	c.AddToast(myui.Toast{
+		ID:      msg,
+		Title:   msg,
+		Type:    "error",
+		Timeout: 9 * time.Second,
+	})
+}
+
+func (a *AppUI) isErrorToast(t myui.Toast) bool {
+	if t.Type == "error" {
+		return true
+	}
+	tr := a.tr()
+	for _, pfx := range []string{tr.ToastSaveFailed, tr.ToastCopyFailed, tr.ToastTrashFailed, tr.ToastAssocFailed} {
+		if pfx != "" && strings.HasPrefix(t.Title, pfx) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
@@ -893,17 +1029,17 @@ func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
 	go func() {
 		src, _, err := decoder.DecodeSource(context.Background(), curPath)
 		if err != nil {
-			a.pushToast(tr.ToastCopyFailed + err.Error())
+			a.pushToastError(tr.ToastCopyFailed + err.Error())
 			return
 		}
 		rendered := editor.RenderEdited(src, recipe, rot90, anns)
 		pngBytes, err := editor.EncodeBytes(rendered, ".png")
 		if err != nil {
-			a.pushToast(tr.ToastCopyFailed + err.Error())
+			a.pushToastError(tr.ToastCopyFailed + err.Error())
 			return
 		}
 		if err := a.State.Host.WriteClipboardImage(pngBytes); err != nil {
-			a.pushToast(tr.ToastCopyFailed + err.Error())
+			a.pushToastError(tr.ToastCopyFailed + err.Error())
 			return
 		}
 		a.pushToast(tr.ToastCopiedImg)
@@ -931,18 +1067,18 @@ func (a *AppUI) saveEditedCopy(c *myui.Context) {
 		go func() {
 			src, _, err := decoder.DecodeSource(context.Background(), curPath)
 			if err != nil {
-				a.pushToast(tr.ToastSaveFailed + err.Error())
+				a.pushToastError(tr.ToastSaveFailed + err.Error())
 				return
 			}
 			rendered := editor.RenderEdited(src, recipe, rot90, anns)
 			data, err := editor.EncodeBytesWithQuality(rendered, filepath.Ext(dstPath), jpegQ)
 			if err != nil {
-				a.pushToast(tr.ToastSaveFailed + err.Error())
+				a.pushToastError(tr.ToastSaveFailed + err.Error())
 				return
 			}
 			savedPath, err := editor.SaveCopyAtomic(curPath, dstPath, data)
 			if err != nil {
-				a.pushToast(tr.ToastSaveFailed + err.Error())
+				a.pushToastError(tr.ToastSaveFailed + err.Error())
 				return
 			}
 			a.pushToast(fmt.Sprintf(tr.ToastSavedCopyFmt, filepath.Base(savedPath)))
@@ -977,17 +1113,17 @@ func (a *AppUI) saveOverwriteCurrentThen(c *myui.Context, onDone func()) {
 	go func() {
 		src, _, err := decoder.DecodeSource(context.Background(), curPath)
 		if err != nil {
-			a.pushToast(tr.ToastSaveFailed + err.Error())
+			a.pushToastError(tr.ToastSaveFailed + err.Error())
 			return
 		}
 		rendered := editor.RenderEdited(src, recipe, rot90, anns)
 		data, err := editor.EncodeBytesWithQuality(rendered, ext, jpegQ)
 		if err != nil {
-			a.pushToast(tr.ToastSaveFailed + err.Error())
+			a.pushToastError(tr.ToastSaveFailed + err.Error())
 			return
 		}
 		if err := editor.SaveOverwriteAtomic(curPath, data); err != nil {
-			a.pushToast(tr.ToastSaveFailed + err.Error())
+			a.pushToastError(tr.ToastSaveFailed + err.Error())
 			return
 		}
 		finish := func() {

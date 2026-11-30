@@ -87,6 +87,8 @@ type State struct {
 	OnAssetReady func(path string)
 	// Optional guard invoked before external open/drop actions replace the active image while editing.
 	RequestExternalOpen func(proceed func())
+	// Optional hook invoked when transitioning into Quick Edit so overlay modes reset cleanly.
+	OnEnterQuickEdit func()
 }
 
 // NewState initializes a new State with a sliding [i-2, i+2] prefetch pool.
@@ -363,6 +365,9 @@ func (s *State) ToggleQuickEdit() {
 	s.AnnotateOpen = false
 	s.CropActive = true
 	s.SidebarOpen = true
+	if s.OnEnterQuickEdit != nil {
+		s.OnEnterQuickEdit()
+	}
 	s.Viewport.Fit()
 }
 
@@ -384,6 +389,9 @@ func (s *State) EnterQuickEdit(openAnnotate bool) {
 	s.AnnotateOpen = false
 	s.CropActive = true
 	s.SidebarOpen = true
+	if s.OnEnterQuickEdit != nil {
+		s.OnEnterQuickEdit()
+	}
 	s.Viewport.Fit()
 }
 

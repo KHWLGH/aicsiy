@@ -123,18 +123,18 @@ func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 		go func() {
 			src, _, err := decoder.DecodeSource(context.Background(), curPath)
 			if err != nil {
-				a.pushToast(tr.ToastSaveFailed + err.Error())
+				a.pushToastError(tr.ToastSaveFailed + err.Error())
 				return
 			}
 			rendered := editor.RenderEdited(src, recipe, rot90, anns)
 			data, err := editor.EncodeBytesWithQuality(rendered, filepath.Ext(dstPath), jpegQ)
 			if err != nil {
-				a.pushToast(tr.ToastSaveFailed + err.Error())
+				a.pushToastError(tr.ToastSaveFailed + err.Error())
 				return
 			}
 			savedPath, err := editor.SaveCopyAtomic(curPath, dstPath, data)
 			if err != nil {
-				a.pushToast(tr.ToastSaveFailed + err.Error())
+				a.pushToastError(tr.ToastSaveFailed + err.Error())
 				return
 			}
 			a.pushToast(fmt.Sprintf(tr.ToastSavedCopyFmt, filepath.Base(savedPath)))

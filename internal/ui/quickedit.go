@@ -208,6 +208,7 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, _ float32) {
 			if resetBtn.Clicked() && modified {
 				a.recordEditSnapshot()
 				a.Recipe.Reset()
+				st.CropActive = true
 				st.Viewport.Rotation90 = 0
 				a.Annotations.Clear()
 				a.annotateUI.SelectedIdx = -1
@@ -621,7 +622,10 @@ func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float
 		return
 	}
 
-	if a.State.CropActive && !a.CompareHoldActive {
+	if a.Recipe.SplitCompare && !a.CompareHoldActive {
+		a.State.CropActive = false
+	}
+	if a.State.CropActive && !a.Recipe.SplitCompare && !a.CompareHoldActive {
 		a.buildCropInteractiveOverlay(c, dst, asset)
 	}
 

@@ -345,6 +345,9 @@ type Strings struct {
 	ToastAssocDone     string
 	ToastAssocRemoved  string
 	ToastAssocFailed   string
+	ToastClickCopyTip  string
+	ToastCopiedBadge   string
+	ToastDismissTip    string
 
 	// Independent Settings Center
 	SettingsBtn        string
@@ -680,6 +683,9 @@ var zhStrings = Strings{
 	ToastAssocDone:      "已将 aicsiy 注册到 Windows「打开方式」菜单",
 	ToastAssocRemoved:   "已移除 Windows「打开方式」关联",
 	ToastAssocFailed:    "文件关联操作失败：",
+	ToastClickCopyTip:   "点击复制提示内容",
+	ToastCopiedBadge:    "已复制",
+	ToastDismissTip:     "关闭提示",
 
 	SettingsBtn:        "设置",
 	SettingsTip:        "打开设置 (Ctrl+,)",
@@ -1014,6 +1020,9 @@ var enStrings = Strings{
 	ToastAssocDone:      "Registered aicsiy in Windows 'Open With' menu",
 	ToastAssocRemoved:   "Removed Windows 'Open With' registration",
 	ToastAssocFailed:    "Association update failed: ",
+	ToastClickCopyTip:   "Click to copy message",
+	ToastCopiedBadge:    "Copied",
+	ToastDismissTip:     "Dismiss toast",
 
 	SettingsBtn:        "Settings",
 	SettingsTip:        "Open Settings (Ctrl+,)",

@@ -480,13 +480,13 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context) {
 				if btn.Clicked() {
 					if assoc {
 						if err := st.Host.UnregisterFileAssociations(); err != nil {
-							c.Toast(tr.ToastAssocFailed + err.Error())
+							a.toastError(c, tr.ToastAssocFailed+err.Error())
 						} else {
 							c.Toast(tr.ToastAssocRemoved)
 						}
 					} else {
 						if err := st.Host.RegisterFileAssociations(); err != nil {
-							c.Toast(tr.ToastAssocFailed + err.Error())
+							a.toastError(c, tr.ToastAssocFailed+err.Error())
 						} else {
 							c.Toast(tr.ToastAssocDone)
 						}
