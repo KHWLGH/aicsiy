@@ -207,8 +207,8 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	})
 
 	// 3. Unified Quick Edit & Annotation Workspace Top-Right Capsule:
-	//    - QuickEdit: [Fit | 1:1 | - 46% + | Undo | Redo | 👁 Hold Original | ⚙]
-	//    - Annotate:  [Fit | 1:1 | - 46% + | Undo | Redo | ⚙]
+	//    - QuickEdit: [46% | Undo | Redo | 👁 Hold Original | ⚙]
+	//    - Annotate:  [46% | Undo | Redo | ⚙]
 	if st.Mode == app.ModeAnnotate || st.Mode == app.ModeQuickEdit {
 		isAnnotate := st.Mode == app.ModeAnnotate
 		anchorID := "quickedit"
@@ -217,9 +217,6 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			anchorID = "annotate"
 			pillKey = "ann-right-pill"
 		}
-		pct := st.Viewport.Percent(stageW, st.StageH, imgW, imgH, insets)
-		isFitEd := st.Viewport.IsAtFit(stageW, st.StageH, imgW, imgH, insets)
-		isActualEd := !isFitEd && pct == 100
 		canUndo := a.canUndo()
 		canRedo := a.canRedo()
 
@@ -233,13 +230,6 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 		}
 		a.styleStagePill(edRight, 18, roaming, false, false)
 		edRight.Children(func() {
-			if pillTextBtn(c, anchorID+"-btn-fit", tr.Fit, isFitEd, tr.FitTip).Clicked() {
-				st.Viewport.Fit()
-			}
-			if pillTextBtn(c, anchorID+"-btn-1x", tr.ActualSize, isActualEd, tr.ActualSizeTip).Clicked() && imgW > 0 {
-				st.Viewport.SetActualSize(-1, -1, stageW, st.StageH, imgW, imgH, insets)
-			}
-			pillDivider(c)
 			a.buildZoomCluster(c, anchorID, stageW, st.StageH, imgW, imgH, insets, true)
 			pillDivider(c)
 			if topActionIconBtn(c, anchorID+"-top-undo", IconUndo, tr.Undo, !canUndo, tr.Undo+" ("+cmdKeySymbol()+"Z)").Clicked() && canUndo {

@@ -355,9 +355,15 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 	if math.Abs(float64(st.Viewport.OffsetX-prevOffX)) < 5 {
 		t.Fatalf("expected dragging empty canvas with Select / Pan tool while zoomed to pan viewport")
 	}
-	if err := tt.Click("Fit"); err != nil {
-		t.Fatalf("Click Fit in Annotation Workspace failed: %v", err)
+	pctLbl := fmt.Sprintf("%d%%", st.Viewport.Percent(st.StageW, st.StageH, 600, 400, st.ActiveInsets()))
+	if err := tt.Click(pctLbl); err != nil {
+		t.Fatalf("Click zoom pill %q in Annotation Workspace failed: %v", pctLbl, err)
 	}
+	tt.Frame()
+	if err := tt.Click("Fit"); err != nil {
+		t.Fatalf("Click Fit in Annotation Workspace zoom scrubber failed: %v", err)
+	}
+	tt.Key(0, myui.KeyEscape)
 	tt.Frame()
 
 	// Place two Step Counter badges (①, ②) with 1 click each!
@@ -1316,7 +1322,7 @@ func TestEightUXRefinementsAcrylicZoomPopoverUndoAndReopenGuard(t *testing.T) {
 	st.SettingsOpen = false
 	tt.Frame()
 
-	// 2. Camera-Inspired Optical Zoom Dial across Inspect, Quick Edit, and Annotate
+	// 2. Minimalist iOS Camera-style Zoom Scrubber across Inspect, Quick Edit, and Annotate
 	checkFineZoom := func(modeLabel string) {
 		t.Helper()
 		insets := st.ActiveInsets()
@@ -1328,28 +1334,15 @@ func TestEightUXRefinementsAcrylicZoomPopoverUndoAndReopenGuard(t *testing.T) {
 		}
 		tt.ClickAt(pctRect.X+pctRect.W*0.5, pctRect.Y+pctRect.H*0.5)
 		tt.Frame()
-		if !tt.HasText("镜头变焦") {
-			t.Fatalf("[%s] clicking %q did not open Camera Zoom Dial (镜头变焦); texts=%v", modeLabel, pctText, tt.Texts())
+		if tt.HasText("镜头变焦") {
+			t.Fatalf("[%s] minimalist iOS zoom scrubber must NOT render 镜头变焦 header; texts=%v", modeLabel, tt.Texts())
 		}
-		// Click +1% micro-trim chevron
-		if err := tt.Click("+1%"); err != nil {
-			t.Fatalf("[%s] Click +1%% failed: %v", modeLabel, err)
+		for _, wantStop := range []string{"0.5×", "1×", "2×", "4×"} {
+			if !tt.HasText(wantStop) {
+				t.Fatalf("[%s] clicking %q did not open iOS Camera zoom scrubber (%s missing); texts=%v", modeLabel, pctText, wantStop, tt.Texts())
+			}
 		}
-		tt.Frame()
-		pctPlus := st.Viewport.Percent(st.StageW, st.StageH, 2000, 1428, st.ActiveInsets())
-		if pctPlus != pctBefore+1 {
-			t.Fatalf("[%s] expected +1%% to step %d%% -> %d%%, got %d%%", modeLabel, pctBefore, pctBefore+1, pctPlus)
-		}
-		// Click -1% micro-trim chevron
-		if err := tt.Click("-1%"); err != nil {
-			t.Fatalf("[%s] Click -1%% failed: %v", modeLabel, err)
-		}
-		tt.Frame()
-		pctBack := st.Viewport.Percent(st.StageW, st.StageH, 2000, 1428, st.ActiveInsets())
-		if pctBack != pctBefore {
-			t.Fatalf("[%s] expected -1%% to return to %d%%, got %d%%", modeLabel, pctBefore, pctBack)
-		}
-		// Click camera optical magnification stop "2×" -> 200%
+		// Click focal stop "2×" -> 200%
 		if err := tt.Click("2×"); err != nil {
 			t.Fatalf("[%s] Click 2× focal stop failed: %v", modeLabel, err)
 		}
@@ -1357,7 +1350,7 @@ func TestEightUXRefinementsAcrylicZoomPopoverUndoAndReopenGuard(t *testing.T) {
 		if got := st.Viewport.Percent(st.StageW, st.StageH, 2000, 1428, st.ActiveInsets()); got != 200 {
 			t.Fatalf("[%s] expected clicking 2× stop to set zoom 200%%, got %d%%", modeLabel, got)
 		}
-		// Drag the Camera Lens Barrel Vernier Dial left -> zooms in beyond 200%
+		// Drag the etched Zoom Vernier Dial left -> zooms in beyond 200%
 		dialRect, ok := tt.Find("Zoom Vernier Dial")
 		if !ok {
 			t.Fatalf("[%s] could not locate Zoom Vernier Dial", modeLabel)
@@ -1369,7 +1362,7 @@ func TestEightUXRefinementsAcrylicZoomPopoverUndoAndReopenGuard(t *testing.T) {
 		if got := st.Viewport.Percent(st.StageW, st.StageH, 2000, 1428, st.ActiveInsets()); got <= 200 {
 			t.Fatalf("[%s] expected dragging Zoom Vernier Dial left to zoom in >200%%, got %d%%", modeLabel, got)
 		}
-		// Escape closes Camera Zoom Dial cleanly without leaving editing mode
+		// Escape closes Zoom Scrubber cleanly without leaving editing mode
 		tt.Key(0, myui.KeyEscape)
 		tt.Frame()
 		if uiApp.zoom.anyOpen() {
