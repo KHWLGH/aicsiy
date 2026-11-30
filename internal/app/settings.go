@@ -6,13 +6,13 @@ import (
 	"path/filepath"
 )
 
-// GlassPreset controls the optical translucency & clarity of floating Liquid Glass navigation chrome.
+// GlassPreset follows Apple iOS 26.1 / macOS 26 Tahoe Liquid Glass appearance:
+// Clear (luminous optical refraction) vs Tinted (deeper smoked opacity & higher contrast).
 type GlassPreset uint8
 
 const (
-	GlassStandard GlassPreset = iota // Authentic Apple NSGlassEffectView balanced translucency (default)
-	GlassVivid                       // Slightly clearer studio refraction
-	GlassCrystal                     // High-clarity optical glass
+	GlassClear  GlassPreset = iota // Apple "Clear" — high translucency & optical refraction (default)
+	GlassTinted                    // Apple "Tinted" — richer smoked tint for elevated contrast
 )
 
 // WheelBehavior controls plain mouse wheel notches over the canvas (Ctrl+Wheel always zooms).
@@ -40,7 +40,11 @@ type Settings struct {
 	BgStyle           BgStyle       `json:"bg_style"`           // 0=DarkAcrylic (default), 1=Charcoal (#161618), 2=PureBlack (#0A0A0C)
 	AcrylicOpacity    int           `json:"acrylic_opacity"`    // 0..85% dark veil density over OS Acrylic (default 22)
 	AcrylicCustomized bool          `json:"acrylic_customized"` // Distinguishes explicit 0% from legacy missing key
-	GlassPreset       GlassPreset   `json:"glass_preset"`       // 0=Standard, 1=Vivid, 2=Crystal
+	GlassPreset        GlassPreset   `json:"glass_preset"`          // 0=Clear (Apple default), 1=Tinted
+	GlassTint          int           `json:"glass_tint"`            // 0..100% continuous Clear(0%) <-> Tinted(100%) slider (default 24)
+	GlassTintCustomized bool         `json:"glass_tint_customized"` // Distinguishes explicit 0% from legacy missing key
+	ReduceTransparency bool          `json:"reduce_transparency"`   // Apple Accessibility: replaces translucent glass with solid dark surfaces
+	IncreaseContrast   bool          `json:"increase_contrast"`     // Apple Accessibility: sharpens rims & hairline borders
 	WheelMode         WheelBehavior `json:"wheel_mode"`         // 0=Zoom, 1=Prev/Next Image
 	DefaultActual     bool          `json:"default_actual"`     // false=Fit Safe Stage, true=1:1 Actual Pixels
 	Pixelated         bool          `json:"pixelated"`          // Nearest-neighbor crisp pixel zoom
@@ -55,9 +59,13 @@ func DefaultSettings() Settings {
 	return Settings{
 		Language:          "auto",
 		BgStyle:           BgDarkAcrylic,
-		AcrylicOpacity:    22,
-		AcrylicCustomized: true,
-		GlassPreset:       GlassStandard,
+		AcrylicOpacity:      22,
+		AcrylicCustomized:   true,
+		GlassPreset:         GlassClear,
+		GlassTint:           24,
+		GlassTintCustomized: true,
+		ReduceTransparency:  false,
+		IncreaseContrast:    false,
 		WheelMode:         WheelZoom,
 		DefaultActual:     false,
 		Pixelated:         false,
@@ -87,8 +95,21 @@ func (s *Settings) Sanitize() {
 	} else if s.AcrylicOpacity > 85 {
 		s.AcrylicOpacity = 85
 	}
-	if s.GlassPreset > GlassCrystal {
-		s.GlassPreset = GlassStandard
+	if s.GlassPreset > GlassTinted {
+		s.GlassPreset = GlassClear
+	}
+	if !s.GlassTintCustomized {
+		if s.GlassPreset == GlassTinted {
+			s.GlassTint = 72
+		} else {
+			s.GlassTint = 24
+		}
+		s.GlassTintCustomized = true
+	}
+	if s.GlassTint < 0 {
+		s.GlassTint = 0
+	} else if s.GlassTint > 100 {
+		s.GlassTint = 100
 	}
 	if s.WheelMode > WheelNavigate {
 		s.WheelMode = WheelZoom
@@ -124,9 +145,30 @@ func LoadSettings(path string) Settings {
 	}
 	cfg.AcrylicCustomized = false
 	cfg.AcrylicOpacity = -1
+	cfg.GlassTintCustomized = false
+	cfg.GlassTint = -1
 	_ = json.Unmarshal(data, &cfg)
 	if !cfg.AcrylicCustomized && cfg.AcrylicOpacity >= 0 {
 		cfg.AcrylicCustomized = true
+	}
+	if !cfg.GlassTintCustomized {
+		if cfg.GlassTint >= 0 {
+			cfg.GlassTintCustomized = true
+		} else {
+			// Migrate legacy 3-stop GlassPreset (0=Standard, 1=Vivid, 2=Crystal) into Apple Clear/Tinted + GlassTint.
+			switch cfg.GlassPreset {
+			case 1:
+				cfg.GlassPreset = GlassTinted
+				cfg.GlassTint = 72
+			case 2:
+				cfg.GlassPreset = GlassClear
+				cfg.GlassTint = 12
+			default:
+				cfg.GlassPreset = GlassClear
+				cfg.GlassTint = 24
+			}
+			cfg.GlassTintCustomized = true
+		}
 	}
 	cfg.Sanitize()
 	return cfg

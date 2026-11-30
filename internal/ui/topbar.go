@@ -76,11 +76,8 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 		}
 		a.styleStagePill(utilPill, 18, false, false, false)
 		utilPill.Children(func() {
-			if pillTextBtn(c, "btn-open-top", tr.HintOpen, false, tr.OpenImageAction+" ("+cmdKeySymbol()+"O)").Clicked() {
-				a.openFilePicker()
-			}
-			if pillIconTextBtn(c, "btn-paste-top", IconPaste, tr.PasteBtn, false, tr.PasteTip).Clicked() {
-				a.pasteFromClipboard(c)
+			if topIconBtn(c, "btn-newwin-welcome", IconNewWindow, false, tr.NewWindowTip).Clicked() {
+				a.openNewWindow(c)
 			}
 			if topIconBtn(c, "btn-settings-welcome", IconSettings, st.SettingsOpen, tr.SettingsTip).Clicked() {
 				st.SettingsOpen = !st.SettingsOpen

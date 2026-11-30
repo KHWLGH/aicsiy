@@ -53,44 +53,32 @@ var (
 	ColorCropMask       = myui.RGBA(10, 11, 14, 0.58)      // Dimmed area outside crop frame
 )
 
-// PillGlassFor returns high-contrast smoked Apple NSGlassEffectView Liquid Glass for floating bars & pills.
+// PillGlassFor returns Apple iOS 26.1 / macOS 26 Liquid Glass (Clear vs Tinted) for floating bars & pills.
 func PillGlassFor(preset app.GlassPreset, interactive bool) glass.Glass {
-	switch preset {
-	case app.GlassVivid:
+	if preset == app.GlassTinted {
 		return glass.Glass{
 			Style:       glass.Regular,
-			Tint:        myui.RGBA(12, 14, 20, 0.46),
-			Clarity:     0.44,
+			Tint:        myui.RGBA(12, 14, 20, 0.62),
+			Clarity:     0.26,
 			Interactive: interactive,
 		}
-	case app.GlassCrystal:
-		return glass.Glass{
-			Style:       glass.Regular,
-			Tint:        myui.RGBA(12, 14, 20, 0.36),
-			Clarity:     0.62,
-			Interactive: interactive,
-		}
-	default: // GlassStandard — rich dark smoked optical glass with high button legibility over bright wallpapers
-		return glass.Glass{
-			Style:       glass.Regular,
-			Tint:        myui.RGBA(12, 14, 20, 0.58),
-			Clarity:     0.28,
-			Interactive: interactive,
-		}
+	}
+	return glass.Glass{
+		Style:       glass.Regular,
+		Tint:        myui.RGBA(12, 14, 20, 0.36),
+		Clarity:     0.64,
+		Interactive: interactive,
 	}
 }
 
 // ClearStageGlassFor returns high-clarity refracting optical lens glass used when a zoomed photo
 // glides directly underneath floating navigation pills, preserving crisp white button contrast over bright skies.
 func ClearStageGlassFor(preset app.GlassPreset, interactive bool) glass.Glass {
-	clarity := float32(0.55)
-	tintA := float32(0.52)
-	if preset == app.GlassVivid {
-		clarity = 0.65
-		tintA = 0.44
-	} else if preset == app.GlassCrystal {
-		clarity = 0.76
-		tintA = 0.36
+	clarity := float32(0.74)
+	tintA := float32(0.38)
+	if preset == app.GlassTinted {
+		clarity = 0.42
+		tintA = 0.60
 	}
 	return glass.Glass{
 		Style:       glass.Regular,
@@ -103,32 +91,24 @@ func ClearStageGlassFor(preset app.GlassPreset, interactive bool) glass.Glass {
 // DrawerGlassFor returns the outer frosted sidebar material (used once on the drawer container;
 // inner children use translucent acrylic surfaces without nested Glass-on-Glass glare).
 func DrawerGlassFor(preset app.GlassPreset) glass.Glass {
-	switch preset {
-	case app.GlassVivid:
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(14, 16, 22, 0.68), Clarity: 0.38}
-	case app.GlassCrystal:
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(14, 16, 22, 0.60), Clarity: 0.52}
-	default:
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(14, 16, 22, 0.76), Clarity: 0.26}
+	if preset == app.GlassTinted {
+		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(14, 16, 22, 0.80), Clarity: 0.24}
 	}
+	return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(14, 16, 22, 0.62), Clarity: 0.48}
 }
 
 // ModalGlassFor returns the outer floating sheet material for Settings, Command Palette & Context Menus.
 func ModalGlassFor(preset app.GlassPreset) glass.Glass {
-	switch preset {
-	case app.GlassVivid:
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(18, 20, 26, 0.38), Clarity: 0.32}
-	case app.GlassCrystal:
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(18, 20, 26, 0.28), Clarity: 0.46}
-	default:
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(18, 20, 26, 0.48), Clarity: 0.20}
+	if preset == app.GlassTinted {
+		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(18, 20, 26, 0.56), Clarity: 0.18}
 	}
+	return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(18, 20, 26, 0.32), Clarity: 0.42}
 }
 
-func PillGlass(interactive bool) glass.Glass       { return PillGlassFor(app.GlassStandard, interactive) }
-func ClearStageGlass(interactive bool) glass.Glass { return ClearStageGlassFor(app.GlassStandard, interactive) }
-func DrawerGlass() glass.Glass                     { return DrawerGlassFor(app.GlassStandard) }
-func ModalGlass() glass.Glass                      { return ModalGlassFor(app.GlassStandard) }
+func PillGlass(interactive bool) glass.Glass       { return PillGlassFor(app.GlassClear, interactive) }
+func ClearStageGlass(interactive bool) glass.Glass { return ClearStageGlassFor(app.GlassClear, interactive) }
+func DrawerGlass() glass.Glass                     { return DrawerGlassFor(app.GlassClear) }
+func ModalGlass() glass.Glass                      { return ModalGlassFor(app.GlassClear) }
 
 // StyleMatteCard styles a Content-Layer grouped card with calm, non-reflective Apple HIG dark surface.
 func StyleMatteCard(elem myui.Element, radius float32) myui.Element {

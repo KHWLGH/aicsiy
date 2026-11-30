@@ -669,8 +669,8 @@ func TestInspectorBentoHierarchyConciseSettingsAndZoomedCropAlignment(t *testing
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.Frame()
 
-	// 1. Welcome card has clean concise hierarchy (no "aicsiy —" or phonetic badge)
-	for _, want := range []string{"aicsiy", "All I Can See Is You"} {
+	// 1. Welcome card renders calm viewer drop-zone hierarchy (brand pill + drop prompt, no phonetic badge)
+	for _, want := range []string{"aicsiy", "拖入图片或文件夹"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Welcome screen missing %q; got: %v", want, tt.Texts())
 		}
@@ -771,8 +771,8 @@ func TestDialExactImageCenterlineAndSaveConfirmationFlows(t *testing.T) {
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.Frame()
 
-	// 1. Open Liquid Glass Welcome stage has brand lockup & unified dock without legacy cluttered format tag wall
-	for _, want := range []string{"aicsiy", "All I Can See Is You", "打开图片", "打开文件夹", "粘贴"} {
+	// 1. Viewer-native Welcome drop-zone renders concise drop prompt & primary actions without legacy format tag wall
+	for _, want := range []string{"aicsiy", "拖入图片或文件夹", "打开图片", "打开文件夹", "粘贴"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Welcome stage missing %q; got: %v", want, tt.Texts())
 		}

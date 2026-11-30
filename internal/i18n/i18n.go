@@ -56,9 +56,12 @@ func DetectFromTags(tags []string) Lang {
 type Strings struct {
 	// Brand & Welcome
 	BrandSubtitle   string
-	WelcomeTagline  string
-	WelcomeOpenBtn  string
-	WelcomeDropHint string
+	WelcomeTagline   string
+	WelcomeOpenBtn   string
+	WelcomeDropTitle string
+	WelcomeDropSub   string
+	WelcomeDropHint  string
+	NewWindowTip     string
 	OpenImageAction string
 	OpenFolderBtn   string
 	PasteBtn        string
@@ -407,11 +410,13 @@ type Strings struct {
 	SetAcrylicOpacityTitle string
 	ZoomFineHeading        string
 	ZoomCustomLabel        string
-	SetGlassTitle          string
-	SetGlassDesc       string
-	GlassStd           string
-	GlassVivid         string
-	GlassCrystal       string
+	SetGlassTitle       string
+	SetGlassDesc        string
+	GlassClearOpt       string
+	GlassTintedOpt      string
+	SetGlassTintSlider  string
+	SetReduceTransTitle string
+	SetIncContrastTitle string
 	SetPinTitle        string
 	SetPinDesc         string
 	SetWinAssocTitle   string
@@ -445,9 +450,12 @@ type Strings struct {
 
 var zhStrings = Strings{
 	BrandSubtitle:   "All I Can See Is You",
-	WelcomeTagline:  "零遮挡暗色亚克力与液态玻璃看图器",
-	WelcomeOpenBtn:  "打开图片",
-	WelcomeDropHint: "拖入图片或文件夹即刻检视  ·  原生支持 RAW · HEIC · AVIF · JXL 等 28 种格式",
+	WelcomeTagline:   "零遮挡暗色亚克力与液态玻璃看图器",
+	WelcomeOpenBtn:   "打开图片",
+	WelcomeDropTitle: "拖入图片或文件夹",
+	WelcomeDropSub:   "支持直接粘贴剪贴板截图，或浏览本地图库",
+	WelcomeDropHint:  "拖入图片或文件夹即刻检视  ·  原生支持 RAW · HEIC · AVIF · JXL 等 28 种格式",
+	NewWindowTip:     "新建看图窗口 (Ctrl+N)",
 	OpenImageAction: "打开图片或直接拖入窗口",
 	OpenFolderBtn:   "打开文件夹",
 	PasteBtn:        "粘贴",
@@ -785,11 +793,13 @@ var zhStrings = Strings{
 	SetAcrylicOpacityTitle: "亚克力浓淡",
 	ZoomFineHeading:        "缩放微调",
 	ZoomCustomLabel:        "比例",
-	SetGlassTitle:          "液态玻璃清晰度",
-	SetGlassDesc:       "调节悬浮工具胶囊与拨盘的磨砂折射清晰度（遵循 Apple HIG 分层规范）",
-	GlassStd:           "标准磨砂",
-	GlassVivid:         "通透折射",
-	GlassCrystal:       "清澈高透",
+	SetGlassTitle:       "液态玻璃",
+	SetGlassDesc:        "参照系统液态玻璃偏好，选择透明折射或高对比色调，并微调着色浓度",
+	GlassClearOpt:       "透明",
+	GlassTintedOpt:      "色调",
+	SetGlassTintSlider:  "着色浓度",
+	SetReduceTransTitle: "减弱透明度",
+	SetIncContrastTitle: "增强对比度",
 	SetPinTitle:        "窗口始终置顶",
 	SetPinDesc:         "将看图窗口固定在桌面最前方作为参考画板 (P)",
 	SetWinAssocTitle:   "Windows 打开方式",
@@ -823,9 +833,12 @@ var zhStrings = Strings{
 
 var enStrings = Strings{
 	BrandSubtitle:   "All I Can See Is You",
-	WelcomeTagline:  "Zero-Occlusion Dark Acrylic & Liquid Glass Viewer",
-	WelcomeOpenBtn:  "Open Image",
-	WelcomeDropHint: "Drop any image or folder onto the stage  ·  28 native formats including RAW · HEIC · AVIF · JXL",
+	WelcomeTagline:   "Zero-Occlusion Dark Acrylic & Liquid Glass Viewer",
+	WelcomeOpenBtn:   "Open Image",
+	WelcomeDropTitle: "Drop Images or Folder Here",
+	WelcomeDropSub:   "Paste screenshots from clipboard or browse local files",
+	WelcomeDropHint:  "Drop any image or folder onto the stage  ·  28 native formats including RAW · HEIC · AVIF · JXL",
+	NewWindowTip:     "New Viewer Window (Ctrl+N)",
 	OpenImageAction: "Open Image or Drop Files Here",
 	OpenFolderBtn:   "Open Folder",
 	PasteBtn:        "Paste",
@@ -1163,11 +1176,13 @@ var enStrings = Strings{
 	SetAcrylicOpacityTitle: "Acrylic Tint",
 	ZoomFineHeading:        "Fine Zoom",
 	ZoomCustomLabel:        "Scale",
-	SetGlassTitle:          "Liquid Glass Clarity",
-	SetGlassDesc:       "Control refraction clarity on floating navigation bars & dial (Apple HIG compliant)",
-	GlassStd:           "Frosted",
-	GlassVivid:         "Refracted",
-	GlassCrystal:       "Crystal",
+	SetGlassTitle:       "Liquid Glass",
+	SetGlassDesc:        "Choose Clear or Tinted Liquid Glass appearance and fine-tune tint density",
+	GlassClearOpt:       "Clear",
+	GlassTintedOpt:      "Tinted",
+	SetGlassTintSlider:  "Tint Level",
+	SetReduceTransTitle: "Reduce Transparency",
+	SetIncContrastTitle: "Increase Contrast",
 	SetPinTitle:        "Always On Top",
 	SetPinDesc:         "Keep viewer pinned above other desktop windows as a reference board (P)",
 	SetWinAssocTitle:   "Windows Open With",

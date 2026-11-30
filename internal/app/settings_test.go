@@ -16,7 +16,10 @@ func TestSettingsPersistenceAndSanitize(t *testing.T) {
 	}
 	cfg.Language = "zh-Hans"
 	cfg.BgStyle = BgPureBlack
-	cfg.GlassPreset = GlassCrystal
+	cfg.GlassPreset = GlassTinted
+	cfg.GlassTint = 72
+	cfg.ReduceTransparency = true
+	cfg.IncreaseContrast = true
 	cfg.WheelMode = WheelNavigate
 	cfg.Pixelated = true
 	cfg.ShowFilmstrip = false

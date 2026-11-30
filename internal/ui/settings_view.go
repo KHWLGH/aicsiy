@@ -31,10 +31,14 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 			Modal()
 
 		backdrop.Children(func() {
+			panelBorder := myui.RGBA(255, 255, 255, 0.14)
+			if st.Settings.IncreaseContrast {
+				panelBorder = myui.RGBA(255, 255, 255, 0.30)
+			}
 			panel := myui.Row(c.Key("settings-panel")).
 				Width(708).Height(516).
 				Radius(16).Clip().
-				Border(1, myui.RGBA(255, 255, 255, 0.14)).
+				Border(1, panelBorder).
 				Shadow(0, 20, 56, 0, myui.RGBA(0, 0, 0, 0.48)).
 				Transition(myui.ElementTransition{
 					Duration: 170 * time.Millisecond,
@@ -42,25 +46,29 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 				}).
 				Role(myui.RoleDialog).
 				Label(tr.SettingsTitle)
-			if !a.hasOSAcrylic {
+			if !a.hasOSAcrylic && !st.Settings.ReduceTransparency {
 				panel.Material(glass.Blur{Radius: 32})
 			}
 
 			baseVeil := clamp32F(float32(st.Settings.AcrylicOpacity)/100.0, 0.0, 0.85)
 			hasAcrylic := a.hasOSAcrylic
+			reduceTrans := st.Settings.ReduceTransparency
 			panel.Draw(func(p *myui.Painter, r myui.Rect) {
-				// Grounded unified dark frosted sheet so dense preferences stay effortlessly legible
-				// without distracting high-contrast photo details bleeding through.
+				// Grounded unified dark frosted sheet (or solid surface when Reduce Transparency is active).
 				bgAlpha := float32(0.95)
-				if hasAcrylic {
+				if reduceTrans {
+					bgAlpha = 1.0
+				} else if hasAcrylic {
 					bgAlpha = clamp32F(0.91+baseVeil*0.06, 0.90, 0.96)
 				}
 				p.Fill(r, myui.RGBA(20, 22, 29, bgAlpha), 16)
-				p.FillGradient(r, myui.LinearGradient{
-					Angle: 180,
-					From:  myui.RGBA(255, 255, 255, 0.042),
-					To:    myui.Transparent,
-				}, 16)
+				if !reduceTrans {
+					p.FillGradient(r, myui.LinearGradient{
+						Angle: 180,
+						From:  myui.RGBA(255, 255, 255, 0.042),
+						To:    myui.Transparent,
+					}, 16)
+				}
 			})
 
 			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
@@ -214,7 +222,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
 
-	// Group 1: Language · Liquid Glass Clarity · Always On Top (compact single-row controls)
+	// Group 1: Language & Always On Top
 	settingsGroup(c, "set-grp-app", func() {
 		settingsInlineRow(c, "set-lang", tr.SetLangTitle, "", func() {
 			langs := []struct {
@@ -247,39 +255,116 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 
 		settingsDivider(c)
 
+		settingsToggleInlineRow(c, "set-pin", tr.SetPinTitle, "P", st.Pinned, func() {
+			st.TogglePin()
+		})
+	})
+
+	// Group 2: Apple iOS 26.1 / macOS 26 Tahoe-style Liquid Glass Customization
+	//   - Clear (透明) vs Tinted (色调) segmented switcher
+	//   - Continuous Tint Level (着色浓度 0%..100%) slider synced with Clear/Tinted
+	//   - Accessibility toggles: Reduce Transparency (减弱透明度) & Increase Contrast (增强对比度)
+	settingsGroup(c, "set-liquid-glass-card", func() {
+		glassDisabled := st.Settings.ReduceTransparency
+
 		settingsInlineRow(c, "set-glass", tr.SetGlassTitle, "", func() {
 			opts := []struct {
 				p     app.GlassPreset
+				tint  int
 				key   string
 				label string
 			}{
-				{app.GlassStandard, "std", tr.GlassStd},
-				{app.GlassVivid, "viv", tr.GlassVivid},
-				{app.GlassCrystal, "cry", tr.GlassCrystal},
+				{app.GlassClear, 24, "clear", tr.GlassClearOpt},
+				{app.GlassTinted, 72, "tinted", tr.GlassTintedOpt},
 			}
-			track := myui.Row(c).Width(240).Padding(3).Gap(2)
+			track := myui.Row(c).Width(212).Padding(3).Gap(2)
 			StyleSegmentedTrack(track, 9)
+			if glassDisabled {
+				track.Opacity(0.42)
+			}
 			track.Children(func() {
 				for _, opt := range opts {
 					opt := opt
-					act := st.Settings.GlassPreset == opt.p
-					b := myui.Box(c.Key("gl-opt-" + opt.key)).Grow(1).Height(26).Center().Cursor(myui.CursorPointer).Label(opt.label)
-					StyleMattePill(b, 7, act, b.Hovered())
+					act := !glassDisabled && st.Settings.GlassPreset == opt.p
+					b := myui.Box(c.Key("gl-opt-" + opt.key)).Grow(1).Height(26).Center().Label(opt.label)
+					if !glassDisabled {
+						b.Cursor(myui.CursorPointer)
+					}
+					StyleMattePill(b, 7, act, !glassDisabled && b.Hovered())
 					b.Children(func() {
 						myui.Text(c, opt.label).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 					})
-					if b.Clicked() {
+					if !glassDisabled && b.Clicked() {
 						st.Settings.GlassPreset = opt.p
+						st.Settings.GlassTint = opt.tint
+						st.Settings.GlassTintCustomized = true
 						st.PersistSettings()
 					}
 				}
 			})
 		})
 
-		settingsDivider(c)
+		if !glassDisabled {
+			settingsDivider(c)
+			tintVal := float64(st.Settings.GlassTint)
+			prevTint := st.Settings.GlassTint
+			myui.Row(c.Key("set-glass-tint")).FillWidth().MinHeight(44).Padding(8, 14).Gap(10).AlignItems(myui.Center).Children(func() {
+				myui.Text(c, tr.SetGlassTintSlider).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+				sl := myui.SliderBase(c.Key("set-glass-tint-slider"), &tintVal, 0, 100).
+					Grow(1).Height(22).Padding(0, 7).
+					Cursor(myui.CursorPointer).
+					Label(tr.SetGlassTintSlider)
+				if sl.DoubleClicked() {
+					tintVal = 24
+				}
+				sl.HandleInput(func(ev myui.InputEvent) bool {
+					if ev.Kind == myui.InputScroll {
+						if ev.DY > 0 || ev.DX < 0 {
+							tintVal = clampF64(tintVal-2, 0, 100)
+						} else if ev.DY < 0 || ev.DX > 0 {
+							tintVal = clampF64(tintVal+2, 0, 100)
+						}
+						return true
+					}
+					return false
+				})
+				sl.Draw(func(p *myui.Painter, r myui.Rect) {
+					midY := r.Y + r.H/2
+					pad := float32(7)
+					tw := max(r.W-2*pad, 1)
+					tx := r.X + pad
+					p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: tw, H: 3}, myui.RGBA(255, 255, 255, 0.16), 1.5)
+					t := float32(tintVal / 100.0)
+					kx := tx + t*tw
+					p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: kx - tx, H: 3}, ColorAccentCyan, 1.5)
+					p.Fill(myui.Rect{X: kx - 6, Y: midY - 6, W: 12, H: 12}, ColorTextPrimary, 6)
+				})
+				newTint := int(math.Round(clampF64(tintVal, 0, 100)))
+				if newTint != prevTint {
+					st.Settings.GlassTint = newTint
+					st.Settings.GlassTintCustomized = true
+					if newTint >= 50 {
+						st.Settings.GlassPreset = app.GlassTinted
+					} else {
+						st.Settings.GlassPreset = app.GlassClear
+					}
+					st.PersistSettings()
+				}
+				myui.Text(c, fmt.Sprintf("%d%%", st.Settings.GlassTint)).
+					MinWidth(42).FontSize(11.5).Font("monospace").FontFeatures("tnum").TextColor(ColorAccentBright).NoWrap().Shrink(0)
+			})
+		}
 
-		settingsToggleInlineRow(c, "set-pin", tr.SetPinTitle, "P", st.Pinned, func() {
-			st.TogglePin()
+		settingsDivider(c)
+		settingsToggleInlineRow(c, "set-reduce-trans", tr.SetReduceTransTitle, "", st.Settings.ReduceTransparency, func() {
+			st.Settings.ReduceTransparency = !st.Settings.ReduceTransparency
+			st.PersistSettings()
+		})
+
+		settingsDivider(c)
+		settingsToggleInlineRow(c, "set-inc-contrast", tr.SetIncContrastTitle, "", st.Settings.IncreaseContrast, func() {
+			st.Settings.IncreaseContrast = !st.Settings.IncreaseContrast
+			st.PersistSettings()
 		})
 	})
 

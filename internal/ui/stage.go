@@ -22,6 +22,7 @@ type StageState struct {
 	displayedID    string
 	drawnFrames    int
 	lastRotation90 int
+	dragOver       bool
 }
 
 // buildStage renders the darkroom stage (respecting Safe Stage Inset in Fit mode and full-bleed
@@ -100,7 +101,8 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 	if files := stage.DroppedFiles(); len(files) > 0 {
 		a.guardUnsavedBeforeSwitch(func() { st.OpenPaths(files) })
 	}
-	if stage.FileDragOver() {
+	a.stage.dragOver = stage.FileDragOver()
+	if a.stage.dragOver {
 		stage.Border(2, ColorAccentCyan)
 	}
 
@@ -335,114 +337,132 @@ func (a *AppUI) buildCanvasSurface(
 }
 
 func (a *AppUI) buildEmptyState(c *myui.Context) {
+	st := a.State
 	tr := a.tr()
+	dragOver := a.stage.dragOver
+
 	empty := myui.Column(c.Key("empty-darkroom")).Fill().Center().Padding(24).DragWindow()
-	// Whisper-subtle ambient optical lens halo floating directly on the open Dark Acrylic darkroom stage
-	empty.Draw(func(p *myui.Painter, r myui.Rect) {
-		cx := r.X + r.W*0.5
-		cy := r.Y + r.H*0.5 - 42
-		p.Fill(myui.Rect{X: cx - 128, Y: cy - 128, W: 256, H: 256}, myui.RGBA(56, 189, 248, 0.032), 128)
-		p.Fill(myui.Rect{X: cx - 78, Y: cy - 78, W: 156, H: 156}, myui.RGBA(186, 230, 253, 0.036), 78)
-		p.Stroke(myui.Rect{X: cx - 64, Y: cy - 64, W: 128, H: 128}, myui.RGBA(255, 255, 255, 0.045), 64, 1)
-	})
-
 	empty.Children(func() {
-		// Open, borderless, gallery-grade centerpiece honoring aicsiy's zero-occlusion Liquid Glass language
-		center := myui.Column(c.Key("welcome-centerpiece")).
+		// Calm, tactile desktop image-viewer drop zone modeled after Pixea / qView / ImageGlass 9
+		cardBg := myui.RGBA(255, 255, 255, 0.032)
+		cardBorder := myui.RGBA(255, 255, 255, 0.13)
+		if st.Settings.ReduceTransparency {
+			cardBg = myui.Hex("#1A1D25")
+		}
+		if st.Settings.IncreaseContrast {
+			cardBorder = myui.RGBA(255, 255, 255, 0.28)
+		}
+		if dragOver {
+			cardBg = myui.RGBA(56, 189, 248, 0.09)
+			cardBorder = ColorAccentCyan
+		}
+
+		dropCard := myui.Column(c.Key("welcome-drop-card")).
+			Width(432).
+			Padding(34, 30, 26, 30).
 			AlignItems(myui.Center).
-			Gap(20).
+			Gap(18).
+			Radius(18).
+			Background(cardBg).
+			Border(1, cardBorder).
 			Transition(myui.ElementTransition{
-				Duration: 200 * time.Millisecond,
-				Enter:    &myui.Motion{Y: 8, Opacity: 0},
+				Duration: 180 * time.Millisecond,
+				Enter:    &myui.Motion{Y: 6, Opacity: 0},
+				Colors:   true,
 			})
 
-		center.Children(func() {
-			// 1. Sculpted Liquid Glass Emblem Pedestal
-			pedestal := myui.Box(c.Key("welcome-emblem-pedestal")).Size(88, 88).Center()
-			a.styleStagePill(pedestal, 24, false, false, false)
-			pedestal.Children(func() {
-				if brandIconBitmap != nil {
-					myui.Image(c, brandIconBitmap).Size(64, 64).Radius(14)
-				} else {
-					myui.Image(c, IconBrandMark).Size(60, 60)
-				}
-			})
+		dropCard.Children(func() {
+			// 1. Clean monoline image-frame drop icon well (zero glowing rings or duplicate brand shrine)
+			wellBg := myui.RGBA(255, 255, 255, 0.055)
+			wellBorder := myui.RGBA(255, 255, 255, 0.11)
+			icoCol := ColorTextSecondary
+			if dragOver {
+				wellBg = myui.RGBA(56, 189, 248, 0.18)
+				wellBorder = ColorAccentBorder
+				icoCol = ColorAccentBright
+			}
+			myui.Box(c.Key("welcome-drop-icon")).
+				Size(58, 58).Center().Radius(15).
+				Background(wellBg).
+				Border(1, wellBorder).
+				Children(func() {
+					myui.Icon(c, IconImageFrame).Size(28, 28).TextColor(icoCol)
+				})
 
-			// 2. Refined Editorial Brand Lockup
+			// 2. Concise viewer drop prompt
 			myui.Column(c).AlignItems(myui.Center).Gap(6).Children(func() {
-				myui.Text(c, "aicsiy").FontSize(26).Bold().TextColor(ColorTextPrimary).NoWrap().Shrink(0)
-				myui.Text(c, tr.BrandSubtitle).FontSize(13).FontWeight(500).TextColor(myui.RGBA(203, 213, 225, 0.78)).NoWrap().Shrink(0)
+				myui.Text(c, tr.WelcomeDropTitle).FontSize(16).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+				myui.Text(c, tr.WelcomeDropSub).FontSize(12).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 			})
 
-			// 3. Unified Floating Liquid Glass Capsule Action Dock
-			actionDock := myui.Row(c.Key("welcome-action-dock")).
-				Height(46).Padding(5, 6).Gap(4).
-				AlignItems(myui.Center)
-			a.styleStagePill(actionDock, 23, false, false, false)
-			actionDock.Children(func() {
-				openBtn := myui.Row(c.Key("welcome-open-btn")).
-					Height(36).Padding(0, 18).Gap(7).
-					AlignItems(myui.Center).Radius(18).
-					Background(myui.RGBA(255, 255, 255, 0.15)).
-					Border(1, myui.RGBA(255, 255, 255, 0.26)).
-					Transition(myui.ElementTransition{Duration: 120 * time.Millisecond, Colors: true}).
-					Cursor(myui.CursorPointer).
-					Tooltip(tr.OpenImageAction + " (" + cmdKeySymbol() + "O)").
-					Label(tr.WelcomeOpenBtn)
-				if openBtn.Hovered() {
-					openBtn.Background(myui.RGBA(255, 255, 255, 0.23)).Border(1, myui.RGBA(255, 255, 255, 0.36))
-				}
-				openBtn.Children(func() {
-					myui.Icon(c, IconFolder).Size(14, 14).TextColor(ColorAccentBright).Shrink(0)
-					myui.Text(c, tr.WelcomeOpenBtn).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+			// 3. Direct desktop viewer action buttons: [打开图片] [打开文件夹] [粘贴]
+			myui.Row(c.Key("welcome-action-row")).
+				Gap(8).
+				AlignItems(myui.Center).
+				Children(func() {
+					openBtn := myui.Row(c.Key("welcome-open-btn")).
+						Height(36).Padding(0, 16).Gap(7).
+						AlignItems(myui.Center).Radius(10).
+						Background(myui.RGBA(56, 189, 248, 0.18)).
+						Border(1, myui.RGBA(125, 211, 252, 0.36)).
+						Transition(myui.ElementTransition{Duration: 120 * time.Millisecond, Colors: true}).
+						Cursor(myui.CursorPointer).
+						Tooltip(tr.OpenImageAction + " (" + cmdKeySymbol() + "O)").
+						Label(tr.WelcomeOpenBtn)
+					if openBtn.Hovered() {
+						openBtn.Background(myui.RGBA(56, 189, 248, 0.28)).Border(1, myui.RGBA(125, 211, 252, 0.56))
+					}
+					openBtn.Children(func() {
+						myui.Icon(c, IconFolder).Size(14, 14).TextColor(ColorAccentBright).Shrink(0)
+						myui.Text(c, tr.WelcomeOpenBtn).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+					})
+					if openBtn.Clicked() {
+						a.openFilePicker()
+					}
+
+					folderBtn := myui.Row(c.Key("welcome-folder-btn")).
+						Height(36).Padding(0, 14).
+						AlignItems(myui.Center).
+						Cursor(myui.CursorPointer).
+						Label(tr.OpenFolderBtn)
+					StyleSubtleBtn(folderBtn, 10, false, folderBtn.Hovered())
+					folderBtn.Children(func() {
+						myui.Text(c, tr.OpenFolderBtn).FontSize(12.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+					})
+					if folderBtn.Clicked() {
+						a.openFolderPicker()
+					}
+
+					pasteBtn := myui.Row(c.Key("welcome-paste-btn")).
+						Height(36).Padding(0, 13).Gap(5).
+						AlignItems(myui.Center).
+						Cursor(myui.CursorPointer).
+						Tooltip(tr.PasteTip).
+						Label(tr.PasteBtn)
+					StyleSubtleBtn(pasteBtn, 10, false, pasteBtn.Hovered())
+					pasteBtn.Children(func() {
+						myui.Icon(c, IconPaste).Size(13.5, 13.5).TextColor(ColorTextSecondary).Shrink(0)
+						myui.Text(c, tr.PasteBtn).FontSize(12.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+					})
+					if pasteBtn.Clicked() {
+						a.pasteFromClipboard(c)
+					}
 				})
-				if openBtn.Clicked() {
-					a.openFilePicker()
-				}
 
-				folderBtn := myui.Row(c.Key("welcome-folder-btn")).
-					Height(36).Padding(0, 15).
-					AlignItems(myui.Center).
-					Cursor(myui.CursorPointer).
-					Label(tr.OpenFolderBtn)
-				folderHov := folderBtn.Hovered()
-				StyleMattePill(folderBtn, 18, false, folderHov)
-				folderFg := ColorTextSecondary
-				if folderHov {
-					folderFg = ColorTextPrimary
-				}
-				folderBtn.Children(func() {
-					myui.Text(c, tr.OpenFolderBtn).FontSize(12.5).FontWeight(500).TextColor(folderFg).NoWrap().Shrink(0)
+			// 4. Subtle single-row format micro-badges
+			myui.Row(c.Key("welcome-format-strip")).
+				Margin(4, 0, 0, 0).Gap(5).
+				AlignItems(myui.Center).Justify(myui.Center).
+				Children(func() {
+					for _, badge := range []string{"RAW", "HEIC", "AVIF", "JXL", "WebP", "PNG", "JPG", "SVG"} {
+						myui.Box(c).Height(20).Padding(0, 6).Center().Radius(5).
+							Background(myui.RGBA(255, 255, 255, 0.04)).
+							Border(1, myui.RGBA(255, 255, 255, 0.075)).
+							Children(func() {
+								myui.Text(c, badge).FontSize(9.5).Font("monospace").TextColor(ColorTextMuted).NoWrap().Shrink(0)
+							})
+					}
 				})
-				if folderBtn.Clicked() {
-					a.openFolderPicker()
-				}
-
-				pillDivider(c)
-
-				pasteBtn := myui.Row(c.Key("welcome-paste-btn")).
-					Height(36).Padding(0, 14).Gap(5).
-					AlignItems(myui.Center).
-					Cursor(myui.CursorPointer).
-					Tooltip(tr.PasteTip).
-					Label(tr.PasteBtn)
-				pasteHov := pasteBtn.Hovered()
-				StyleMattePill(pasteBtn, 18, false, pasteHov)
-				pasteFg := ColorTextSecondary
-				if pasteHov {
-					pasteFg = ColorTextPrimary
-				}
-				pasteBtn.Children(func() {
-					myui.Icon(c, IconPaste).Size(13.5, 13.5).TextColor(pasteFg).Shrink(0)
-					myui.Text(c, tr.PasteBtn).FontSize(12.5).FontWeight(500).TextColor(pasteFg).NoWrap().Shrink(0)
-				})
-				if pasteBtn.Clicked() {
-					a.pasteFromClipboard(c)
-				}
-			})
-
-			// 4. Quiet Atmospheric Drop Whisper
-			myui.Text(c, tr.WelcomeDropHint).FontSize(11.5).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 		})
 	})
 }

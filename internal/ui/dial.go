@@ -27,6 +27,7 @@ var CenterY float
 var Mode float
 var Clarity float
 var WinActive float
+var Contrast float
 
 func Fragment(dst vec4, pos vec2) vec4 {
 	rs := rectSize()
@@ -55,7 +56,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	// Smooth pearlescent internal optical sheen (pure glass — zero mechanical grooves!)
 	domeSheen := smoothstep(rs.y, 0.0, pos.y) * (0.065 + 0.045*cylLight) * activeMod
 	meniscus := pow(bezelCurve, 2.0) * (0.075 + 0.14*cylLight) * activeMod
-	outerRim := smoothstep(1.5, 0.0, abs(outerEdge-0.75)) * (0.20 + 0.56*cylLight) * activeMod
+	outerRim := smoothstep(1.5+0.55*Contrast, 0.0, abs(outerEdge-0.75)) * (0.20 + 0.25*Contrast + 0.56*cylLight) * activeMod
 
 	// Subtle rotating caustic shimmer locked gently to wheel motion
 	wheelTheta := theta - WheelRad
@@ -114,6 +115,7 @@ var (
 	uDialMode      = dialFig2Shader.Uniform("Mode")
 	uDialClarity   = dialFig2Shader.Uniform("Clarity")
 	uDialWinActive = dialFig2Shader.Uniform("WinActive")
+	uDialContrast  = dialFig2Shader.Uniform("Contrast")
 )
 
 // DialState tracks pointer scrubbing interaction on the Liquid Glass arc dial.
@@ -230,9 +232,14 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 		mode = 1.0
 	}
 	clarity := a.glassClarityFactor()
-	var winAct float32
+	reduceTrans := a.State.Settings.ReduceTransparency
+	incContrast := a.State.Settings.IncreaseContrast
+	var winAct, contrastF float32
 	if a.winActive {
 		winAct = 1.0
+	}
+	if incContrast {
+		contrastF = 1.0
 	}
 
 	dial.Draw(func(p *myui.Painter, r myui.Rect) {
@@ -246,8 +253,15 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 		wheelRad := float32(-visAngle * dialDegToWheelDeg * math.Pi / 180.0)
 		wheelDome := buildClosedDomePath(cx, cy, outerR, botY, -maxArcDeg, maxArcDeg)
 
-		// 1. Pure Translucent Liquid Glass Optical Lens Arc (GPU shader + clean CPU fallback)
-		if p.Accelerated() {
+		// 1. Pure Translucent Liquid Glass Optical Lens Arc (or solid darkroom dome when Reduce Transparency is on)
+		if reduceTrans {
+			p.FillPath(wheelDome, myui.Hex("#1B1E27"))
+			rimCol := myui.RGBA(255, 255, 255, 0.22)
+			if incContrast {
+				rimCol = myui.RGBA(255, 255, 255, 0.42)
+			}
+			p.StrokePath(wheelDome, 1.25, rimCol)
+		} else if p.Accelerated() {
 			var active float32
 			if math.Abs(targetAngle) > 0.05 || a.dial.dragging {
 				active = 1.0
@@ -259,14 +273,19 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 				Float(uDialCenterY, localCY).
 				Float(uDialMode, mode).
 				Float(uDialClarity, clarity).
-				Float(uDialWinActive, winAct)
+				Float(uDialWinActive, winAct).
+				Float(uDialContrast, contrastF)
 			dialFig2Shader.Draw(p, r, shader.Options{
 				BackdropBlur: 22,
 				Values:       a.dial.vals,
 			})
 		} else {
 			p.FillPath(wheelDome, myui.RGBA(28, 33, 44, 0.72))
-			p.StrokePath(wheelDome, 1.15, myui.RGBA(255, 255, 255, 0.28))
+			rimCol := myui.RGBA(255, 255, 255, 0.28)
+			if incContrast {
+				rimCol = myui.RGBA(255, 255, 255, 0.45)
+			}
+			p.StrokePath(wheelDome, 1.15, rimCol)
 		}
 
 		// 2. Clean Glass-Etched Vernier Ticks, Subtle Scale Marks & Floating Live Readout

@@ -1,8 +1,6 @@
 package ui
 
 import (
-	"aicsiy/internal/app"
-
 	myui "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 )
@@ -19,6 +17,7 @@ var Clarity float
 var Hover float
 var WinActive float
 var Accent float
+var Contrast float
 
 func Fragment(dst vec4, pos vec2) vec4 {
 	rs := rectSize()
@@ -65,7 +64,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 	domeSheen := pow(clamp(1.0-pos.y/max(rs.y, 1.0), 0.0, 1.0), 1.45) * (0.068 + 0.025*Hover) * activeMod
 	meniscus := pow(bezelCurve, 1.85) * (0.065 + 0.145*rimDot + 0.055*bounceDot + 0.03*Hover) * activeMod
-	rim := smoothstep(1.35, 0.0, abs(inDist-0.65)) * (0.17 + 0.42*rimDot + 0.13*bounceDot + 0.12*Hover) * activeMod
+	rim := smoothstep(1.35+0.55*Contrast, 0.0, abs(inDist-0.65)) * (0.17 + 0.24*Contrast + 0.42*rimDot + 0.13*bounceDot + 0.12*Hover) * activeMod
 
 	// Base optical glass color & alpha across backdrop regimes (strictly alpha-aware!):
 	//   Mode < 0.5: OS Dark Acrylic pill (!roaming)  -> translucent alpha so desktop Acrylic blurs through
@@ -141,6 +140,7 @@ var (
 	uPillHover     = stagePillGlassShader.Uniform("Hover")
 	uPillWinActive = stagePillGlassShader.Uniform("WinActive")
 	uPillAccent    = stagePillGlassShader.Uniform("Accent")
+	uPillContrast  = stagePillGlassShader.Uniform("Contrast")
 )
 
 func (a *AppUI) nextPillValues() *shader.Values {
@@ -152,23 +152,45 @@ func (a *AppUI) nextPillValues() *shader.Values {
 	return v
 }
 
+// glassClarityFactor maps Apple-style continuous GlassTint (0% Clear <-> 100% Tinted) to shader Clarity.
 func (a *AppUI) glassClarityFactor() float32 {
-	switch a.State.Settings.GlassPreset {
-	case app.GlassVivid:
-		return 0.50
-	case app.GlassCrystal:
-		return 0.85
-	default:
-		return 0.18
-	}
+	tint := clamp32F(float32(a.State.Settings.GlassTint)/100.0, 0.0, 1.0)
+	return clamp32F(0.92-tint*0.87, 0.05, 0.92)
 }
 
 // styleStagePill applies aicsiy's true translucent 3D Liquid Glass capsule/button renderer:
+//   - ReduceTransparency: clean Apple Accessibility solid darkroom capsule with crisp border
 //   - Over OS Dark Acrylic (!roaming): translucent alpha so real desktop blur breathes through with 3D meniscus rim
 //   - Over Opaque Darkroom (!roaming): luminous sculpted frosted crystal glass (zero flat dark slab!)
 //   - Over Photo (roaming): curved optical lens refraction + crisp smoked legibility
 func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hovered, accent bool) myui.Element {
 	elem.Radius(radius)
+
+	st := a.State
+	reduceTrans := st.Settings.ReduceTransparency
+	incContrast := st.Settings.IncreaseContrast
+
+	if reduceTrans {
+		elem.Draw(func(p *myui.Painter, r myui.Rect) {
+			bg := myui.Hex("#1E212B")
+			if hovered {
+				bg = myui.Hex("#292D3A")
+			}
+			if accent {
+				bg = myui.Hex("#1A2D3C")
+			}
+			p.Fill(r, bg, radius)
+			borderCol := myui.RGBA(255, 255, 255, 0.18)
+			if incContrast {
+				borderCol = myui.RGBA(255, 255, 255, 0.42)
+			}
+			if accent {
+				borderCol = ColorAccentBorder
+			}
+			p.Stroke(r, borderCol, radius, 1)
+		})
+		return elem
+	}
 
 	var mode float32
 	switch {
@@ -180,7 +202,7 @@ func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hover
 		mode = 1.0
 	}
 	clarity := a.glassClarityFactor()
-	var hoverF, winActF, accentF float32
+	var hoverF, winActF, accentF, contrastF float32
 	if hovered {
 		hoverF = 1.0
 	}
@@ -189,6 +211,9 @@ func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hover
 	}
 	if accent {
 		accentF = 1.0
+	}
+	if incContrast {
+		contrastF = 1.0
 	}
 	vals := a.nextPillValues()
 	blur := float32(18)
@@ -204,7 +229,8 @@ func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hover
 				Float(uPillClarity, clarity).
 				Float(uPillHover, hoverF).
 				Float(uPillWinActive, winActF).
-				Float(uPillAccent, accentF)
+				Float(uPillAccent, accentF).
+				Float(uPillContrast, contrastF)
 			stagePillGlassShader.Draw(p, r, shader.Options{
 				BackdropBlur: blur,
 				Values:       vals,
@@ -221,6 +247,9 @@ func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hover
 		}
 		p.FillGradient(r, myui.LinearGradient{Angle: 180, From: topCol, To: botCol}, radius)
 		rimCol := myui.RGBA(255, 255, 255, 0.24)
+		if incContrast {
+			rimCol = myui.RGBA(255, 255, 255, 0.44)
+		}
 		if accent {
 			rimCol = ColorAccentBorder
 		} else if hovered {
@@ -236,14 +265,28 @@ func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hover
 // over opaque image regions (bg.a=1) with translucent Acrylic-compatible glass over transparent
 // OS Dark Acrylic regions (bg.a~0), eliminating black bands & black refracted borders!
 func (a *AppUI) drawFloatingGlassPanel(p *myui.Painter, r myui.Rect, radius float32) {
+	st := a.State
+	if st.Settings.ReduceTransparency {
+		p.Fill(r, myui.RGBA(24, 27, 35, 0.99), radius)
+		rim := myui.RGBA(255, 255, 255, 0.18)
+		if st.Settings.IncreaseContrast {
+			rim = myui.RGBA(255, 255, 255, 0.40)
+		}
+		p.Stroke(r, rim, radius, 1)
+		return
+	}
+
 	mode := float32(4.0)
 	if a.hasOSAcrylic {
 		mode = 3.0
 	}
 	clarity := a.glassClarityFactor()
-	var winActF float32
+	var winActF, contrastF float32
 	if a.winActive {
 		winActF = 1.0
+	}
+	if st.Settings.IncreaseContrast {
+		contrastF = 1.0
 	}
 	if p.Accelerated() {
 		vals := a.nextPillValues()
@@ -253,7 +296,8 @@ func (a *AppUI) drawFloatingGlassPanel(p *myui.Painter, r myui.Rect, radius floa
 			Float(uPillClarity, clarity).
 			Float(uPillHover, 0).
 			Float(uPillWinActive, winActF).
-			Float(uPillAccent, 0)
+			Float(uPillAccent, 0).
+			Float(uPillContrast, contrastF)
 		stagePillGlassShader.Draw(p, r, shader.Options{
 			BackdropBlur: 24,
 			Values:       vals,
@@ -267,7 +311,11 @@ func (a *AppUI) drawFloatingGlassPanel(p *myui.Painter, r myui.Rect, radius floa
 		botCol = myui.RGBA(20, 23, 32, 0.82)
 	}
 	p.FillGradient(r, myui.LinearGradient{Angle: 180, From: topCol, To: botCol}, radius)
-	p.Stroke(r, myui.RGBA(255, 255, 255, 0.16), radius, 1)
+	rim := myui.RGBA(255, 255, 255, 0.16)
+	if st.Settings.IncreaseContrast {
+		rim = myui.RGBA(255, 255, 255, 0.36)
+	}
+	p.Stroke(r, rim, radius, 1)
 }
 
 // styleFloatingMenuPanel attaches alpha-aware Liquid Glass + soft elevation shadow to floating menus & popovers.
