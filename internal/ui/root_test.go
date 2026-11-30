@@ -676,8 +676,8 @@ func TestInspectorBentoHierarchyConciseSettingsAndZoomedCropAlignment(t *testing
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.Frame()
 
-	// 1. Welcome card renders calm viewer drop-zone hierarchy (brand pill + drop prompt, no phonetic badge)
-	for _, want := range []string{"aicsiy", "拖入图片或文件夹"} {
+	// 1. Welcome renders open VS Code-style viewer layout (brand + Start + Recent, no phonetic badge)
+	for _, want := range []string{"aicsiy", "启动", "最近"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Welcome screen missing %q; got: %v", want, tt.Texts())
 		}
@@ -778,8 +778,8 @@ func TestDialExactImageCenterlineAndSaveConfirmationFlows(t *testing.T) {
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.Frame()
 
-	// 1. Viewer-native Welcome drop-zone renders concise drop prompt & primary actions without legacy format tag wall
-	for _, want := range []string{"aicsiy", "拖入图片或文件夹", "打开图片", "打开文件夹", "粘贴"} {
+	// 1. VS Code-style Welcome renders brand, Start actions & Recent without legacy format tag wall
+	for _, want := range []string{"aicsiy", "启动", "最近", "打开图片", "打开文件夹", "粘贴"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Welcome stage missing %q; got: %v", want, tt.Texts())
 		}
@@ -1654,8 +1654,8 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.Frame()
 
-	// 1. High-contrast smoked Welcome viewfinder card: drop prompt & actions, NO redundant format list or duplicate top-bar "打开"
-	for _, want := range []string{"aicsiy", "拖入图片或文件夹", "打开图片", "打开文件夹", "粘贴"} {
+	// 1. Open VS Code-style Welcome: Start & Recent sections, NO redundant format list or duplicate top-bar "打开"
+	for _, want := range []string{"aicsiy", "启动", "最近", "打开图片", "打开文件夹", "粘贴"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Welcome screen missing %q; got: %v", want, tt.Texts())
 		}
@@ -1807,8 +1807,8 @@ func TestWelcomeReadabilityMinimalSettingsOpenChoiceEraserAndCameraZoom(t *testi
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.Frame()
 
-	// 1. Welcome card omits redundant format list & renders crisp drop prompt + primary actions
-	for _, want := range []string{"拖入图片或文件夹", "打开图片", "打开文件夹", "粘贴"} {
+	// 1. VS Code-style Welcome omits redundant format list & renders Start + Recent + primary actions
+	for _, want := range []string{"启动", "最近", "打开图片", "打开文件夹", "粘贴"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Welcome missing %q; texts=%v", want, tt.Texts())
 		}

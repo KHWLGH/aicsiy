@@ -486,7 +486,13 @@ func (a *AppUI) View(c *myui.Context) {
 		// Set the translucent veil directly on c.Root() so D3D11 ClearRenderTargetView fills
 		// the entire oversized bw×bh DirectComposition resize buffer atomically — zero edge
 		// transparency flashes during live window drag-resize and zero 140ms restore lag!
-		c.Root().Background(myui.RGBA(12, 14, 20, baseVeil))
+		// On the open Welcome stage, enforce a gentle minimum darkroom veil so open typography
+		// stays effortlessly legible over bright desktop wallpapers while genuine Acrylic breathes through.
+		veil := baseVeil
+		if !st.HasImage() && veil < 0.34 {
+			veil = 0.34
+		}
+		c.Root().Background(myui.RGBA(12, 14, 20, veil))
 	} else if st.BgStyle == app.BgPureBlack {
 		c.Root().Background(ColorPureBlackBg)
 	} else {

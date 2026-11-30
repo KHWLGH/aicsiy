@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"aicsiy/internal/i18n"
@@ -30,7 +31,7 @@ func TestSettingsPersistenceAndSanitize(t *testing.T) {
 		t.Fatalf("SaveSettings failed: %v", err)
 	}
 	got := LoadSettings(p)
-	if got != cfg {
+	if !reflect.DeepEqual(got, cfg) {
 		t.Fatalf("LoadSettings mismatch: got %+v, want %+v", got, cfg)
 	}
 
@@ -128,7 +129,7 @@ func TestAppleLiquidGlassSettingsPersistenceAndMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	reloaded := LoadSettings(customPath)
-	if reloaded != cfg {
+	if !reflect.DeepEqual(reloaded, cfg) {
 		t.Fatalf("expected exact round-trip for Apple Liquid Glass settings: got %+v, want %+v", reloaded, cfg)
 	}
 

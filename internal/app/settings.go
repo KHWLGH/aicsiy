@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 )
 
 // GlassPreset follows Apple iOS 26.1 / macOS 26 Tahoe Liquid Glass appearance:
@@ -60,8 +62,9 @@ type Settings struct {
 	Pixelated         bool          `json:"pixelated"`          // Nearest-neighbor crisp pixel zoom
 	ShowFilmstrip     bool          `json:"show_filmstrip"`     // Show bottom Liquid Glass thumbnail strip when folder > 1
 	ShowMinimap       bool          `json:"show_minimap"`       // Show corner navigator minimap when zoomed > Fit
-	ExportFormat      string        `json:"export_format"`      // "auto", ".png", ".jpg", ".avif", ".jxl"
-	JPEGQuality       int           `json:"jpeg_quality"`       // 60..100 (default 92)
+	ExportFormat        string         `json:"export_format"`         // "auto", ".png", ".jpg", ".avif", ".jxl"
+	JPEGQuality         int            `json:"jpeg_quality"`          // 60..100 (default 92)
+	RecentFiles         []string       `json:"recent_files,omitempty"`
 }
 
 // DefaultSettings returns factory default settings tuned for native Dark Acrylic & Apple HIG Liquid Glass.
@@ -135,6 +138,30 @@ func (s *Settings) Sanitize() {
 	}
 	if s.JPEGQuality < 60 || s.JPEGQuality > 100 {
 		s.JPEGQuality = 92
+	}
+	if len(s.RecentFiles) > 0 {
+		seen := make(map[string]struct{}, len(s.RecentFiles))
+		clean := make([]string, 0, min(len(s.RecentFiles), 8))
+		for _, p := range s.RecentFiles {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			p = filepath.Clean(p)
+			key := p
+			if runtime.GOOS == "windows" {
+				key = strings.ToLower(p)
+			}
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			clean = append(clean, p)
+			if len(clean) >= 8 {
+				break
+			}
+		}
+		s.RecentFiles = clean
 	}
 }
 

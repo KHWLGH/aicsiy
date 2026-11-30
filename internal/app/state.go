@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 
 	"aicsiy/internal/cache"
@@ -324,12 +326,54 @@ func (s *State) onActiveChanged() {
 	}
 	s.syncPrefetch()
 	cur := s.Playlist.Current()
+	if cur != "" {
+		s.RecordRecentFile(cur)
+	}
 	if s.Host != nil && cur != "" {
 		s.Host.SetTitle(fmt.Sprintf("aicsiy — %s", filepath.Base(cur)))
 	}
 	if s.OnImageChanged != nil {
 		s.OnImageChanged(cur)
 	}
+}
+
+// RecordRecentFile prepends path to Settings.RecentFiles (ignoring temp clipboard snapshots), caps at 8, and persists.
+func (s *State) RecordRecentFile(path string) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return
+	}
+	path = filepath.Clean(path)
+	clipDir := filepath.Clean(filepath.Join(os.TempDir(), "aicsiy-clipboard"))
+	if strings.EqualFold(filepath.Dir(path), clipDir) {
+		return
+	}
+	keyOf := func(p string) string {
+		if runtime.GOOS == "windows" {
+			return strings.ToLower(filepath.Clean(p))
+		}
+		return filepath.Clean(p)
+	}
+	targetKey := keyOf(path)
+	next := make([]string, 0, min(len(s.Settings.RecentFiles)+1, 8))
+	next = append(next, path)
+	for _, existing := range s.Settings.RecentFiles {
+		if keyOf(existing) == targetKey {
+			continue
+		}
+		next = append(next, existing)
+		if len(next) >= 8 {
+			break
+		}
+	}
+	s.Settings.RecentFiles = next
+	s.PersistSettings()
+}
+
+// ClearRecentFiles clears the persisted recent images list.
+func (s *State) ClearRecentFiles() {
+	s.Settings.RecentFiles = nil
+	s.PersistSettings()
 }
 
 func (s *State) syncPrefetch() {

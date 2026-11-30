@@ -58,10 +58,16 @@ type Strings struct {
 	BrandSubtitle   string
 	WelcomeTagline   string
 	WelcomeOpenBtn   string
-	WelcomeDropTitle string
-	WelcomeDropSub   string
-	WelcomeDropHint  string
-	NewWindowTip     string
+	WelcomeDropTitle       string
+	WelcomeDropSub         string
+	WelcomeDropHint        string
+	WelcomeHeroSub         string
+	WelcomeStartHeading    string
+	WelcomeRecentHeading   string
+	WelcomeRecentClear     string
+	WelcomeRecentEmptyPre  string
+	WelcomeRecentEmptyPost string
+	NewWindowTip           string
 	OpenImageAction string
 	OpenFolderBtn   string
 	PasteBtn        string
@@ -472,10 +478,16 @@ var zhStrings = Strings{
 	BrandSubtitle:   "All I Can See Is You",
 	WelcomeTagline:   "零遮挡暗色亚克力与液态玻璃看图器",
 	WelcomeOpenBtn:   "打开图片",
-	WelcomeDropTitle: "拖入图片或文件夹",
-	WelcomeDropSub:   "支持直接粘贴剪贴板截图，或浏览本地图库",
-	WelcomeDropHint:  "拖入图片或文件夹即刻检视  ·  原生支持 RAW · HEIC · AVIF · JXL 等 28 种格式",
-	NewWindowTip:     "新建看图窗口 (Ctrl+N)",
+	WelcomeDropTitle:       "拖入图片或文件夹",
+	WelcomeDropSub:         "支持直接粘贴剪贴板截图，或浏览本地图库",
+	WelcomeDropHint:        "拖入图片或文件夹即刻检视  ·  原生支持 RAW · HEIC · AVIF · JXL 等 28 种格式",
+	WelcomeHeroSub:         "暗房看图 · 轻量快编",
+	WelcomeStartHeading:    "启动",
+	WelcomeRecentHeading:   "最近",
+	WelcomeRecentClear:     "清空",
+	WelcomeRecentEmptyPre:  "你没有最近打开的图片，点击 ",
+	WelcomeRecentEmptyPost: " 或直接拖入窗口以开始。",
+	NewWindowTip:           "新建看图窗口 (Ctrl+N)",
 	OpenImageAction: "打开图片或直接拖入窗口",
 	OpenFolderBtn:   "打开文件夹",
 	PasteBtn:        "粘贴",
@@ -875,10 +887,16 @@ var enStrings = Strings{
 	BrandSubtitle:   "All I Can See Is You",
 	WelcomeTagline:   "Zero-Occlusion Dark Acrylic & Liquid Glass Viewer",
 	WelcomeOpenBtn:   "Open Image",
-	WelcomeDropTitle: "Drop Images or Folder Here",
-	WelcomeDropSub:   "Paste screenshots from clipboard or browse local files",
-	WelcomeDropHint:  "Drop any image or folder onto the stage  ·  28 native formats including RAW · HEIC · AVIF · JXL",
-	NewWindowTip:     "New Viewer Window (Ctrl+N)",
+	WelcomeDropTitle:       "Drop Images or Folder Here",
+	WelcomeDropSub:         "Paste screenshots from clipboard or browse local files",
+	WelcomeDropHint:        "Drop any image or folder onto the stage  ·  28 native formats including RAW · HEIC · AVIF · JXL",
+	WelcomeHeroSub:         "All I Can See Is You",
+	WelcomeStartHeading:    "Start",
+	WelcomeRecentHeading:   "Recent",
+	WelcomeRecentClear:     "Clear",
+	WelcomeRecentEmptyPre:  "No recent images yet — ",
+	WelcomeRecentEmptyPost: " or drop images onto the window to begin.",
+	NewWindowTip:           "New Viewer Window (Ctrl+N)",
 	OpenImageAction: "Open Image or Drop Files Here",
 	OpenFolderBtn:   "Open Folder",
 	PasteBtn:        "Paste",

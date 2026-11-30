@@ -2,6 +2,8 @@ package ui
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	"aicsiy/internal/app"
@@ -339,161 +341,185 @@ func (a *AppUI) buildCanvasSurface(
 func (a *AppUI) buildEmptyState(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
-	dragOver := a.stage.dragOver
-	hasAcrylic := a.hasOSAcrylic
-	reduceTrans := st.Settings.ReduceTransparency
-	incContrast := st.Settings.IncreaseContrast
+	cmd := cmdKeySymbol()
 
-	empty := myui.Column(c.Key("empty-darkroom")).Fill().Center().Padding(24).DragWindow()
+	contentW := clamp32F(st.StageW-112, 340, 660)
+
+	// Open, borderless VS Code-inspired Viewer Welcome floating directly on aicsiy's Dark Acrylic canvas
+	empty := myui.Column(c.Key("empty-darkroom")).
+		Fill().Center().Padding(48, 32, 32, 32).
+		DragWindow()
+
 	empty.Children(func() {
-		// Grounded Smoked Optical Glass Viewfinder Card: guaranteed >12:1 legibility even over bright OS Acrylic desktop windows.
-		dropCard := myui.Column(c.Key("welcome-drop-card")).
-			Width(368).
-			Padding(30, 30, 28, 30).
-			AlignItems(myui.Center).
-			Gap(18).
-			Radius(20).
-			Shadow(0, 18, 44, 0, myui.RGBA(0, 0, 0, 0.44)).
+		col := myui.Column(c.Key("welcome-vscode-layout")).
+			Width(contentW).
+			AlignItems(myui.Start).
+			Gap(26).
 			Transition(myui.ElementTransition{
 				Duration: 180 * time.Millisecond,
 				Enter:    &myui.Motion{Y: 6, Opacity: 0},
 			})
 
-		dropCard.Draw(func(p *myui.Painter, r myui.Rect) {
-			bg := myui.RGBA(20, 22, 29, 0.90)
-			if reduceTrans {
-				bg = myui.Hex("#161820")
-			} else if hasAcrylic {
-				bg = myui.RGBA(16, 18, 24, 0.86)
-			}
-			if dragOver {
-				bg = myui.RGBA(20, 34, 48, 0.92)
-			}
-			p.Fill(r, bg, 20)
-			if !reduceTrans {
-				p.FillGradient(r, myui.LinearGradient{
-					Angle: 180,
-					From:  myui.RGBA(255, 255, 255, 0.045),
-					To:    myui.Transparent,
-				}, 20)
+		col.Children(func() {
+			// 1. Clean Editorial Brand Header (echoing VS Code's open title + subtitle rhythm)
+			myui.Column(c.Key("welcome-header")).AlignItems(myui.Start).Gap(5).Children(func() {
+				myui.Text(c, "aicsiy").
+					FontSize(30).FontWeight(500).TextColor(ColorTextPrimary).
+					TextShadow(0, 1, 8, myui.RGBA(0, 0, 0, 0.45)).
+					NoWrap().Shrink(0)
+				myui.Text(c, tr.WelcomeHeroSub).
+					FontSize(16.5).FontWeight(400).TextColor(myui.Hex("#94A3B8")).
+					TextShadow(0, 1, 6, myui.RGBA(0, 0, 0, 0.38)).
+					NoWrap().Shrink(0)
+			})
+
+			// 2. "启动 / Start" Section: Viewer-native actions with aicsiy ice-cyan Liquid Glass hover pills
+			myui.Column(c.Key("welcome-start-sec")).FillWidth().AlignItems(myui.Start).Gap(4).Children(func() {
+				myui.Text(c, tr.WelcomeStartHeading).
+					Margin(0, 0, 4, 0).
+					FontSize(13.5).FontWeight(600).TextColor(ColorTextPrimary).
+					TextShadow(0, 1, 5, myui.RGBA(0, 0, 0, 0.38)).
+					NoWrap()
+
+				startAction := func(key string, ico *myui.SVG, label, shortcut, tip string, onClick func()) {
+					row := myui.Row(c.Key(key)).
+						Height(30).Padding(0, 10, 0, 8).Margin(0, 0, 0, -8).Gap(9).
+						AlignItems(myui.Center).Radius(8).
+						Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
+						Cursor(myui.CursorPointer).
+						Label(label)
+					if tip != "" {
+						row.Tooltip(tip)
+					}
+					hov := row.Hovered()
+					txtCol := ColorAccentBright
+					icoCol := ColorAccentCyan
+					if hov {
+						row.Background(myui.RGBA(255, 255, 255, 0.10)).Border(1, myui.RGBA(255, 255, 255, 0.14))
+						txtCol = myui.Hex("#BAE6FD")
+						icoCol = ColorAccentBright
+					}
+					row.Children(func() {
+						myui.Icon(c, ico).Size(15, 15).TextColor(icoCol).Shrink(0)
+						myui.Text(c, label).FontSize(13).FontWeight(500).TextColor(txtCol).
+							TextShadow(0, 1, 4, myui.RGBA(0, 0, 0, 0.35)).NoWrap().Shrink(0)
+						if shortcut != "" && hov {
+							myui.Text(c, shortcut).Margin(0, 0, 0, 6).
+								FontSize(10.5).Font("monospace").TextColor(ColorTextMuted).NoWrap().Shrink(0)
+						}
+					})
+					if row.Clicked() && onClick != nil {
+						onClick()
+					}
+				}
+
+				startAction("welcome-open-btn", IconImageFrame, tr.WelcomeOpenBtn, cmd+"O", tr.OpenImageAction+" ("+cmd+"O)", func() {
+					a.openFilePicker()
+				})
+				startAction("welcome-folder-btn", IconFolder, tr.OpenFolderBtn, "", "", func() {
+					a.openFolderPicker()
+				})
+				startAction("welcome-paste-btn", IconPaste, tr.PasteBtn, cmd+"V", tr.PasteTip, func() {
+					a.pasteFromClipboard(c)
+				})
+				startAction("welcome-newwin-btn", IconNewWindow, tr.MenuNewWindow, cmd+"N", tr.NewWindowTip, func() {
+					a.openNewWindow(c)
+				})
+			})
+
+			// 3. "最近 / Recent" Section: Persistent recent images list (or clean VS Code-style empty prompt)
+			validRecents := make([]string, 0, 6)
+			for _, rp := range st.Settings.RecentFiles {
+				if rp == "" {
+					continue
+				}
+				if _, err := os.Stat(rp); err == nil {
+					validRecents = append(validRecents, rp)
+					if len(validRecents) >= 6 {
+						break
+					}
+				}
 			}
 
-			borderCol := myui.RGBA(255, 255, 255, 0.16)
-			if incContrast {
-				borderCol = myui.RGBA(255, 255, 255, 0.32)
-			}
-			if dragOver {
-				borderCol = ColorAccentCyan
-			}
-			p.Stroke(r, borderCol, 20, 1)
-
-			// Subtle camera viewfinder corner brackets inset cleanly inside the smoked optical card
-			brCol := myui.RGBA(255, 255, 255, 0.16)
-			if incContrast {
-				brCol = myui.RGBA(255, 255, 255, 0.30)
-			}
-			if dragOver {
-				brCol = ColorAccentCyan
-			}
-			const inset = float32(13)
-			const arm = float32(10)
-			x0, y0 := r.X+inset, r.Y+inset
-			x1, y1 := r.X+r.W-inset, r.Y+r.H-inset
-			corners := [4]*myui.Path{
-				(&myui.Path{}).MoveTo(x0, y0+arm).LineTo(x0, y0).LineTo(x0+arm, y0).Cap(myui.RoundCap).Join(myui.RoundJoin),
-				(&myui.Path{}).MoveTo(x1-arm, y0).LineTo(x1, y0).LineTo(x1, y0+arm).Cap(myui.RoundCap).Join(myui.RoundJoin),
-				(&myui.Path{}).MoveTo(x0, y1-arm).LineTo(x0, y1).LineTo(x0+arm, y1).Cap(myui.RoundCap).Join(myui.RoundJoin),
-				(&myui.Path{}).MoveTo(x1-arm, y1).LineTo(x1, y1).LineTo(x1, y1-arm).Cap(myui.RoundCap).Join(myui.RoundJoin),
-			}
-			for _, cp := range corners {
-				p.StrokePath(cp, 1.25, brCol)
-			}
-		})
-
-		dropCard.Children(func() {
-			// 1. Minimal circular optical frame glyph
-			wellBg := myui.RGBA(255, 255, 255, 0.07)
-			wellBorder := myui.RGBA(255, 255, 255, 0.14)
-			icoCol := myui.Hex("#F1F5F9")
-			if dragOver {
-				wellBg = myui.RGBA(56, 189, 248, 0.18)
-				wellBorder = ColorAccentBorder
-				icoCol = ColorAccentBright
-			}
-			myui.Box(c.Key("welcome-drop-icon")).
-				Size(48, 48).Center().Radius(24).
-				Background(wellBg).
-				Border(1, wellBorder).
-				Children(func() {
-					myui.Icon(c, IconImageFrame).Size(22, 22).TextColor(icoCol)
+			myui.Column(c.Key("welcome-recent-sec")).FillWidth().AlignItems(myui.Start).Gap(4).Children(func() {
+				myui.Row(c).FillWidth().Margin(0, 0, 4, 0).AlignItems(myui.Center).Gap(10).Children(func() {
+					myui.Text(c, tr.WelcomeRecentHeading).
+						FontSize(13.5).FontWeight(600).TextColor(ColorTextPrimary).
+						TextShadow(0, 1, 5, myui.RGBA(0, 0, 0, 0.38)).
+						NoWrap()
+					if len(validRecents) > 0 {
+						clrBtn := myui.Box(c.Key("welcome-recent-clear")).
+							Height(22).Padding(0, 7).Center().Radius(6).
+							Cursor(myui.CursorPointer).
+							Label(tr.WelcomeRecentClear)
+						clrFg := ColorTextMuted
+						if clrBtn.Hovered() {
+							clrBtn.Background(myui.RGBA(255, 255, 255, 0.09))
+							clrFg = ColorTextPrimary
+						}
+						clrBtn.Children(func() {
+							myui.Text(c, tr.WelcomeRecentClear).FontSize(11).TextColor(clrFg).NoWrap().Shrink(0)
+						})
+						if clrBtn.Clicked() {
+							st.ClearRecentFiles()
+						}
+					}
 				})
 
-			// 2. Single crisp high-contrast prompt (zero verbose subtitle or redundant format strip)
-			myui.Text(c, tr.WelcomeDropTitle).FontSize(15.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
-
-			// 3. Balanced high-contrast desktop actions: [打开图片] [打开文件夹] [粘贴]
-			myui.Row(c.Key("welcome-action-row")).
-				Gap(8).
-				AlignItems(myui.Center).
-				Children(func() {
-					openBtn := myui.Row(c.Key("welcome-open-btn")).
-						Height(36).Padding(0, 17).Gap(7).
-						AlignItems(myui.Center).Radius(10).
-						Background(myui.RGBA(255, 255, 255, 0.17)).
-						Border(1, myui.RGBA(255, 255, 255, 0.28)).
-						Transition(myui.ElementTransition{Duration: 120 * time.Millisecond, Colors: true}).
-						Cursor(myui.CursorPointer).
-						Tooltip(tr.OpenImageAction + " (" + cmdKeySymbol() + "O)").
-						Label(tr.WelcomeOpenBtn)
-					if openBtn.Hovered() {
-						openBtn.Background(myui.RGBA(255, 255, 255, 0.25)).Border(1, myui.RGBA(255, 255, 255, 0.40))
-					}
-					openBtn.Children(func() {
-						myui.Icon(c, IconFolder).Size(14, 14).TextColor(ColorTextPrimary).Shrink(0)
-						myui.Text(c, tr.WelcomeOpenBtn).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+				if len(validRecents) == 0 {
+					myui.Row(c.Key("welcome-recent-empty")).FillWidth().AlignItems(myui.Center).Wrap().Children(func() {
+						myui.Text(c, tr.WelcomeRecentEmptyPre).
+							FontSize(12.5).TextColor(myui.Hex("#94A3B8")).
+							TextShadow(0, 1, 4, myui.RGBA(0, 0, 0, 0.35)).NoWrap()
+						inlineOpen := myui.Box(c.Key("welcome-recent-open-inline")).
+							Padding(1, 4).Radius(5).
+							Cursor(myui.CursorPointer).
+							Label(tr.WelcomeOpenBtn)
+						inlineCol := ColorAccentBright
+						if inlineOpen.Hovered() {
+							inlineOpen.Background(myui.RGBA(255, 255, 255, 0.08))
+							inlineCol = myui.Hex("#BAE6FD")
+						}
+						inlineOpen.Children(func() {
+							myui.Text(c, tr.WelcomeOpenBtn).FontSize(12.5).FontWeight(500).TextColor(inlineCol).NoWrap()
+						})
+						if inlineOpen.Clicked() {
+							a.openFilePicker()
+						}
+						myui.Text(c, tr.WelcomeRecentEmptyPost).
+							FontSize(12.5).TextColor(myui.Hex("#94A3B8")).
+							TextShadow(0, 1, 4, myui.RGBA(0, 0, 0, 0.35)).NoWrap()
 					})
-					if openBtn.Clicked() {
-						a.openFilePicker()
+				} else {
+					for i, rp := range validRecents {
+						rp := rp
+						baseName := filepath.Base(rp)
+						parentDir := filepath.Dir(rp)
+						recRow := myui.Row(c.Key(fmt.Sprintf("welcome-recent-%d", i))).
+							FillWidth().Height(28).Padding(0, 8).Margin(0, 0, 0, -8).Gap(10).
+							AlignItems(myui.Center).Radius(7).
+							Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
+							Cursor(myui.CursorPointer).
+							Tooltip(rp).
+							Label(baseName)
+						hov := recRow.Hovered()
+						nameCol := ColorAccentBright
+						if hov {
+							recRow.Background(myui.RGBA(255, 255, 255, 0.09))
+							nameCol = myui.Hex("#BAE6FD")
+						}
+						recRow.Children(func() {
+							myui.Text(c, baseName).FontSize(12.5).FontWeight(500).TextColor(nameCol).
+								TextShadow(0, 1, 4, myui.RGBA(0, 0, 0, 0.32)).NoWrap().Shrink(0)
+							myui.Text(c, parentDir).Grow(1).MinWidth(0).FontSize(11.5).TextColor(myui.Hex("#8B95A5")).
+								SingleLine().TruncateMiddle()
+						})
+						if recRow.Clicked() {
+							a.requestOpenTargets([]string{rp})
+						}
 					}
-
-					folderBtn := myui.Row(c.Key("welcome-folder-btn")).
-						Height(36).Padding(0, 14).
-						AlignItems(myui.Center).Radius(10).
-						Background(myui.RGBA(255, 255, 255, 0.075)).
-						Border(1, myui.RGBA(255, 255, 255, 0.13)).
-						Transition(myui.ElementTransition{Duration: 120 * time.Millisecond, Colors: true}).
-						Cursor(myui.CursorPointer).
-						Label(tr.OpenFolderBtn)
-					if folderBtn.Hovered() {
-						folderBtn.Background(myui.RGBA(255, 255, 255, 0.14)).Border(1, myui.RGBA(255, 255, 255, 0.22))
-					}
-					folderBtn.Children(func() {
-						myui.Text(c, tr.OpenFolderBtn).FontSize(12.5).FontWeight(500).TextColor(myui.Hex("#E2E8F0")).NoWrap().Shrink(0)
-					})
-					if folderBtn.Clicked() {
-						a.openFolderPicker()
-					}
-
-					pasteBtn := myui.Row(c.Key("welcome-paste-btn")).
-						Height(36).Padding(0, 13).Gap(5).
-						AlignItems(myui.Center).Radius(10).
-						Background(myui.RGBA(255, 255, 255, 0.075)).
-						Border(1, myui.RGBA(255, 255, 255, 0.13)).
-						Transition(myui.ElementTransition{Duration: 120 * time.Millisecond, Colors: true}).
-						Cursor(myui.CursorPointer).
-						Tooltip(tr.PasteTip).
-						Label(tr.PasteBtn)
-					if pasteBtn.Hovered() {
-						pasteBtn.Background(myui.RGBA(255, 255, 255, 0.14)).Border(1, myui.RGBA(255, 255, 255, 0.22))
-					}
-					pasteBtn.Children(func() {
-						myui.Icon(c, IconPaste).Size(13.5, 13.5).TextColor(myui.Hex("#CBD5E1")).Shrink(0)
-						myui.Text(c, tr.PasteBtn).FontSize(12.5).FontWeight(500).TextColor(myui.Hex("#E2E8F0")).NoWrap().Shrink(0)
-					})
-					if pasteBtn.Clicked() {
-						a.pasteFromClipboard(c)
-					}
-				})
+				}
+			})
 		})
 	})
 }
