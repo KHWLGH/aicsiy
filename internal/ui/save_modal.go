@@ -1,0 +1,302 @@
+package ui
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"time"
+
+	"aicsiy/internal/app"
+	"aicsiy/internal/decoder"
+	"aicsiy/internal/editor"
+
+	"github.com/egoist/mygo/plugins/glass"
+	myui "github.com/egoist/mygo/ui"
+)
+
+type savePromptMode uint8
+
+const (
+	savePromptNone savePromptMode = iota
+	savePromptExit
+	savePromptSidebar
+)
+
+func (a *AppUI) hasUnsavedEdits() bool {
+	return a.Recipe.IsModified() || a.State.Viewport.Rotation90 != 0 || a.hasAnnotations()
+}
+
+func (a *AppUI) discardCurrentEdits() {
+	curPath := a.State.Playlist.Current()
+	a.Recipe.Reset()
+	a.State.Viewport.Rotation90 = 0
+	a.Annotations.ResetHard()
+	a.annotateUI.SelectedIdx = -1
+	a.annotateUI.EditingText = false
+	a.annotateUI.TextDraft = ""
+	if curPath != "" {
+		delete(a.sessionEdits, curPath)
+	}
+	a.State.Viewport.Fit()
+}
+
+// requestFinishEditing handles leaving Quick Edit ("完成" / Esc / E):
+//   - If unmodified, exits cleanly to Inspect with zero friction.
+//   - If modified, opens the Save / Save As / Don't Save confirmation sheet.
+func (a *AppUI) requestFinishEditing() {
+	a.commitPendingText()
+	if !a.hasUnsavedEdits() {
+		a.State.ExitQuickEdit()
+		return
+	}
+	a.savePrompt = savePromptExit
+}
+
+// openSaveChoiceModal opens the unified Save confirmation sheet from the right-sidebar Save button or Ctrl+S.
+func (a *AppUI) openSaveChoiceModal(_ *myui.Context) {
+	a.commitPendingText()
+	if !a.State.HasImage() {
+		return
+	}
+	a.savePrompt = savePromptSidebar
+}
+
+func (a *AppUI) saveOverwriteAndFinish(c *myui.Context) {
+	a.savePrompt = savePromptNone
+	a.State.ExitQuickEdit()
+	a.saveOverwriteCurrent(c)
+}
+
+func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
+	curPath := a.State.Playlist.Current()
+	if curPath == "" || a.State.Host == nil {
+		a.savePrompt = savePromptNone
+		return
+	}
+	recipe := a.Recipe
+	rot90 := a.State.Viewport.Rotation90
+	anns := append([]editor.Annotation(nil), a.Annotations.Items...)
+	prefFmt := a.State.Settings.ExportFormat
+	jpegQ := a.State.Settings.JPEGQuality
+	suggested := editor.SuggestCopyPathWithFormat(curPath, prefFmt)
+	tr := a.tr()
+
+	a.savePrompt = savePromptNone
+
+	a.State.Host.SaveFileDialog(suggested, func(dstPath string) {
+		if dstPath == "" {
+			return
+		}
+		a.discardCurrentEdits()
+		a.State.ExitQuickEdit()
+		a.pushToast(tr.ToastSavingCopy)
+		go func() {
+			src, _, err := decoder.DecodeSource(context.Background(), curPath)
+			if err != nil {
+				a.pushToast(tr.ToastSaveFailed + err.Error())
+				return
+			}
+			rendered := editor.RenderEdited(src, recipe, rot90, anns)
+			data, err := editor.EncodeBytesWithQuality(rendered, filepath.Ext(dstPath), jpegQ)
+			if err != nil {
+				a.pushToast(tr.ToastSaveFailed + err.Error())
+				return
+			}
+			savedPath, err := editor.SaveCopyAtomic(curPath, dstPath, data)
+			if err != nil {
+				a.pushToast(tr.ToastSaveFailed + err.Error())
+				return
+			}
+			a.pushToast(fmt.Sprintf(tr.ToastSavedCopyFmt, filepath.Base(savedPath)))
+		}()
+	})
+}
+
+func (a *AppUI) discardAndFinish(c *myui.Context) {
+	a.savePrompt = savePromptNone
+	a.discardCurrentEdits()
+	a.State.ExitQuickEdit()
+	c.Toast(a.tr().ToastDiscardedEdits)
+}
+
+// buildSaveConfirmModal renders the centered Liquid Glass confirmation sheet offering:
+//   1. Save to This Image (Overwrite Original)
+//   2. Save As... (Export Copy)
+//   3. Don't Save (Discard & Exit)
+//   4. Cancel (Stay in Editor)
+func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
+	if a.savePrompt == savePromptNone {
+		return
+	}
+	st := a.State
+	tr := a.tr()
+	fileName := filepath.Base(st.Playlist.Current())
+	dirty := a.hasUnsavedEdits()
+
+	title := tr.SavePromptExitTitle
+	if a.savePrompt == savePromptSidebar {
+		title = tr.SavePromptSidebarTitle
+	}
+	desc := fmt.Sprintf(tr.SavePromptDirtyDescFmt, fileName)
+	if !dirty {
+		desc = fmt.Sprintf(tr.SavePromptCleanDescFmt, fileName)
+	}
+
+	myui.Overlay(c, func() {
+		backdrop := myui.Column(c.Key("save-confirm-backdrop")).
+			Absolute().Fill().
+			Center().
+			Padding(24).
+			Background(myui.RGBA(6, 8, 12, 0.48)).
+			Transition(myui.ElementTransition{
+				Duration: 140 * time.Millisecond,
+				Enter:    &myui.Motion{Opacity: 0},
+			}).
+			Modal()
+
+		backdrop.Children(func() {
+			panel := myui.Column(c.Key("save-confirm-panel")).
+				Width(404).Padding(22, 22, 18, 22).Gap(16).
+				Radius(18).Clip().
+				Border(1, myui.RGBA(255, 255, 255, 0.14)).
+				Shadow(0, 24, 60, 0, ColorModalShadow).
+				Transition(myui.ElementTransition{
+					Duration: 165 * time.Millisecond,
+					Enter:    &myui.Motion{Y: 8, Scale: 0.96, Opacity: 0},
+				}).
+				Role(myui.RoleDialog).
+				Label(title)
+			if !a.hasOSAcrylic {
+				panel.Material(glass.Blur{Radius: 28})
+			}
+			hasAcrylic := a.hasOSAcrylic
+			panel.Draw(func(p *myui.Painter, r myui.Rect) {
+				bg := myui.RGBA(22, 24, 32, 0.90)
+				if hasAcrylic {
+					bg = myui.RGBA(20, 22, 30, 0.78)
+				}
+				p.Fill(r, bg, 18)
+				p.FillGradient(r, myui.LinearGradient{
+					Angle: 180,
+					From:  myui.RGBA(255, 255, 255, 0.06),
+					To:    myui.Transparent,
+				}, 18)
+			})
+
+			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
+				a.savePrompt = savePromptNone
+				return
+			}
+
+			panel.Children(func() {
+				// Header
+				myui.Row(c).FillWidth().Gap(12).AlignItems(myui.Center).Children(func() {
+					icoBox := myui.Box(c).Size(38, 38).Radius(11).Center().
+						Background(ColorAccentSoft).Border(1, ColorAccentBorder).Shrink(0)
+					icoBox.Children(func() {
+						myui.Icon(c, IconSave).Size(17, 17).TextColor(ColorAccentBright)
+					})
+					myui.Column(c).Grow(1).Gap(3).Children(func() {
+						myui.Text(c, title).FontSize(14.5).Bold().TextColor(ColorTextPrimary).SingleLine()
+						myui.Text(c, desc).FontSize(11.5).TextColor(ColorTextSecondary)
+					})
+				})
+
+				// Three Action Cards: [Save to This Image] / [Save As...] / [Don't Save]
+				myui.Column(c).FillWidth().Gap(8).Children(func() {
+					// 1. Save to This Image (Primary)
+					if saveModalOptionRow(c, "save-opt-overwrite", IconCheck, tr.SaveToCurrentBtn, tr.SaveToCurrentDesc, true, false).Clicked() {
+						a.saveOverwriteAndFinish(c)
+						return
+					}
+
+					// 2. Save As...
+					if saveModalOptionRow(c, "save-opt-save-as", IconSave, tr.SaveAsNewBtn, tr.SaveAsNewDesc, false, false).Clicked() {
+						a.saveAsCopyAndFinish(c)
+						return
+					}
+
+					// 3. Don't Save (Discard)
+					if saveModalOptionRow(c, "save-opt-discard", IconReset, tr.DontSaveBtn, tr.DontSaveDesc, false, true).Clicked() {
+						a.discardAndFinish(c)
+						return
+					}
+				})
+
+				// Footer Cancel Button
+				myui.Row(c).FillWidth().Justify(myui.End).Children(func() {
+					cancelBtn := myui.Box(c.Key("save-opt-cancel")).
+						Height(32).Padding(0, 16).Center().
+						Cursor(myui.CursorPointer).
+						Label(tr.CancelBtn)
+					StyleSubtleBtn(cancelBtn, 16, false, cancelBtn.Hovered())
+					cancelBtn.Children(func() {
+						myui.Text(c, tr.CancelBtn).FontSize(12).FontWeight(500).TextColor(ColorTextSecondary).SingleLine()
+					})
+					if cancelBtn.Clicked() {
+						a.savePrompt = savePromptNone
+					}
+				})
+			})
+		})
+	})
+}
+
+func saveModalOptionRow(c *myui.Context, key string, ico *myui.SVG, title, subtitle string, primary, danger bool) myui.Element {
+	row := myui.Row(c.Key(key)).
+		FillWidth().Padding(10, 12).Gap(11).
+		AlignItems(myui.Center).
+		Radius(12).
+		Transition(myui.ElementTransition{Duration: 120 * time.Millisecond, Colors: true}).
+		Cursor(myui.CursorPointer).
+		Label(title)
+	hov := row.Hovered()
+
+	var bg, border, icoCol, titleCol myui.Color
+	switch {
+	case primary:
+		bg = myui.RGBA(56, 189, 248, 0.18)
+		border = ColorAccentBorder
+		if hov {
+			bg = myui.RGBA(56, 189, 248, 0.28)
+			border = myui.RGBA(125, 211, 252, 0.72)
+		}
+		icoCol = ColorAccentBright
+		titleCol = ColorTextPrimary
+	case danger:
+		bg = myui.RGBA(239, 68, 68, 0.10)
+		border = myui.RGBA(239, 68, 68, 0.24)
+		if hov {
+			bg = myui.RGBA(239, 68, 68, 0.20)
+			border = myui.RGBA(248, 113, 113, 0.45)
+		}
+		icoCol = ColorDangerText
+		titleCol = ColorDangerText
+	default:
+		bg = myui.RGBA(255, 255, 255, 0.075)
+		border = myui.RGBA(255, 255, 255, 0.13)
+		if hov {
+			bg = myui.RGBA(255, 255, 255, 0.14)
+			border = myui.RGBA(255, 255, 255, 0.24)
+		}
+		icoCol = ColorTextPrimary
+		titleCol = ColorTextPrimary
+	}
+	row.Background(bg).Border(1, border)
+
+	row.Children(func() {
+		myui.Box(c).Size(28, 28).Radius(8).Center().Background(myui.RGBA(255, 255, 255, 0.06)).Shrink(0).Children(func() {
+			myui.Icon(c, ico).Size(14, 14).TextColor(icoCol)
+		})
+		myui.Column(c).Grow(1).Gap(2).Children(func() {
+			myui.Text(c, title).FontSize(12.5).FontWeight(600).TextColor(titleCol).SingleLine()
+			myui.Text(c, subtitle).FontSize(11).TextColor(ColorTextMuted).SingleLine()
+		})
+	})
+	return row
+}
+
+// isEditingMode reports whether Quick Edit or Annotate workspace is currently active.
+func (a *AppUI) isEditingMode() bool {
+	return a.State.Mode == app.ModeQuickEdit || a.State.Mode == app.ModeAnnotate
+}

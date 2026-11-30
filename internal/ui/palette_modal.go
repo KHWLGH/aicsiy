@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"aicsiy/internal/app"
+
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -185,7 +187,13 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 		{
 			id: "cmd-edit", title: tr.CmdToggleEdit, shortcut: "E",
-			run: func(_ *myui.Context) { st.ToggleQuickEdit() },
+			run: func(_ *myui.Context) {
+				if st.Mode == app.ModeQuickEdit {
+					a.requestFinishEditing()
+				} else {
+					st.ToggleQuickEdit()
+				}
+			},
 		},
 		{
 			id: "cmd-pure", title: tr.CmdTogglePure, shortcut: "Tab",
@@ -250,7 +258,11 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 		{
 			id: "cmd-save", title: tr.CmdSaveCopy, shortcut: cmdKeySymbol() + "S",
-			run: func(c *myui.Context) { a.saveEditedCopy(c) },
+			run: func(c *myui.Context) {
+				if a.onSaveShortcut != nil {
+					a.onSaveShortcut(c)
+				}
+			},
 		},
 		{
 			id: "cmd-copypath", title: tr.CmdCopyPath,

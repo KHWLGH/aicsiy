@@ -147,7 +147,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 				myui.Text(c, tr.BackToInspect).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
 			})
 			if backBtn.Clicked() {
-				st.ExitQuickEdit()
+				a.requestFinishEditing()
 			}
 		} else {
 			homeBtn := myui.Box(c.Key("top-home-btn")).

@@ -167,6 +167,20 @@ type Strings struct {
 	SaveCopy          string
 	SaveOverwrite     string
 	SaveOverwriteTip  string
+	SaveActionBtn          string
+	SaveActionTip          string
+	SavePromptExitTitle    string
+	SavePromptSidebarTitle string
+	SavePromptDirtyDescFmt string
+	SavePromptCleanDescFmt string
+	SaveToCurrentBtn       string
+	SaveToCurrentDesc      string
+	SaveAsNewBtn           string
+	SaveAsNewDesc          string
+	DontSaveBtn            string
+	DontSaveDesc           string
+	CancelBtn              string
+	ToastDiscardedEdits    string
 	CropTool          string
 	CropToolTip       string
 	Rotate90Tool      string
@@ -474,6 +488,20 @@ var zhStrings = Strings{
 	SaveCopy:          "保存副本",
 	SaveOverwrite:     "覆盖原图",
 	SaveOverwriteTip:  "原子写入覆盖当前原文件 (Ctrl+Shift+S)",
+	SaveActionBtn:          "保存",
+	SaveActionTip:          "保存到此图片、另存为或不保存 (Ctrl+S)",
+	SavePromptExitTitle:    "完成编辑并保存修改？",
+	SavePromptSidebarTitle: "选择保存方式",
+	SavePromptDirtyDescFmt: "「%s」包含未保存的编辑修改，请选择如何处理：",
+	SavePromptCleanDescFmt: "选择将「%s」直接覆盖保存或另存为新文件：",
+	SaveToCurrentBtn:       "保存到此图片",
+	SaveToCurrentDesc:      "安全原子写入并直接更新当前原图",
+	SaveAsNewBtn:           "另存为...",
+	SaveAsNewDesc:          "导出为新文件，保留原图不变",
+	DontSaveBtn:            "不保存",
+	DontSaveDesc:           "放弃本次修改并返回看图",
+	CancelBtn:              "取消",
+	ToastDiscardedEdits:    "已放弃本次编辑修改",
 	CropTool:          "裁剪",
 	CropToolTip:       "显示 / 应用裁剪框（关闭即预览裁后构图）",
 	Rotate90Tool:      "旋转 90°",
@@ -775,6 +803,20 @@ var enStrings = Strings{
 	SaveCopy:          "Save Copy",
 	SaveOverwrite:     "Overwrite",
 	SaveOverwriteTip:  "Atomically overwrite current file (Ctrl+Shift+S)",
+	SaveActionBtn:          "Save",
+	SaveActionTip:          "Save to this image, Save As..., or Don't Save (Ctrl+S)",
+	SavePromptExitTitle:    "Save changes to this image?",
+	SavePromptSidebarTitle: "Save Image",
+	SavePromptDirtyDescFmt: "Choose how to finish your edits to \"%s\":",
+	SavePromptCleanDescFmt: "Overwrite \"%s\" or export as a new file:",
+	SaveToCurrentBtn:       "Save to This Image",
+	SaveToCurrentDesc:      "Atomically update the current image file",
+	SaveAsNewBtn:           "Save As...",
+	SaveAsNewDesc:          "Export as a new file and keep original untouched",
+	DontSaveBtn:            "Don't Save",
+	DontSaveDesc:           "Discard unsaved edits and return to viewer",
+	CancelBtn:              "Cancel",
+	ToastDiscardedEdits:    "Discarded unsaved edits",
 	CropTool:          "Crop",
 	CropToolTip:       "Toggle crop handles (turn off to preview cropped frame)",
 	Rotate90Tool:      "Rotate 90°",

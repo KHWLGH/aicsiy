@@ -218,7 +218,7 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 	if tt.HasText("Rotate 90°") {
 		t.Fatalf("Quick Edit dock should use two separate icon-only rotate buttons, not 'Rotate 90°'")
 	}
-	for _, want := range []string{"Crop", "Rotate CCW", "Rotate CW", "Annotate", "Compare", "Aspect", "Adjustments", "Exposure", "Tint", "Vibrance", "Vignette", "Save Copy"} {
+	for _, want := range []string{"Crop", "Rotate CCW", "Rotate CW", "Annotate", "Compare", "Aspect", "Adjustments", "Exposure", "Tint", "Vibrance", "Vignette", "Save"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Quick Edit missing %q; got: %v", want, tt.Texts())
 		}

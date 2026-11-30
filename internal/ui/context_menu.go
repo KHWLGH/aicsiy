@@ -70,7 +70,11 @@ func (a *AppUI) buildStageContextMenu(
 			editLbl = tr.MenuExitQuickEdit
 		}
 		if ctxMenuItem(c, menu.Item(), IconSliders, editLbl, "E", st.Mode == app.ModeQuickEdit, false).Clicked() {
-			st.ToggleQuickEdit()
+			if st.Mode == app.ModeQuickEdit {
+				a.requestFinishEditing()
+			} else {
+				st.ToggleQuickEdit()
+			}
 		}
 		isFit := st.Viewport.IsAtFit(stageW, stageH, imgW, imgH, insets)
 		if ctxMenuItem(c, menu.Item(), nil, tr.MenuFit, "0", isFit, false).Clicked() {

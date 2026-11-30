@@ -61,10 +61,11 @@ type AppUI struct {
 		hist       cache.Histogram
 	}
 
-	// Command Palette (Ctrl+K) & Right-Click Context Menu state
+	// Command Palette (Ctrl+K), Right-Click Context Menu & Save Confirmation Sheet state
 	paletteQuery    string
 	paletteSelected int
 	ctxMenuOpen     bool
+	savePrompt      savePromptMode
 
 	CompareHoldActive bool
 	origPillPressed   bool
@@ -148,7 +149,13 @@ func NewAppUI(state *app.State) *AppUI {
 	a.clearAnnotationsFn = func() { a.Annotations.Clear() }
 
 	a.onCopyShortcut = a.copyEditedToClipboard
-	a.onSaveShortcut = a.saveEditedCopy
+	a.onSaveShortcut = func(c *myui.Context) {
+		if a.isEditingMode() || a.hasUnsavedEdits() {
+			a.openSaveChoiceModal(c)
+			return
+		}
+		a.saveEditedCopy(c)
+	}
 	a.onUndoShortcut = func(c *myui.Context) {
 		if a.Annotations.Undo() {
 			a.annotateUI.SelectedIdx = -1
@@ -372,6 +379,11 @@ func (a *AppUI) View(c *myui.Context) {
 			a.buildPaletteHook(c)
 		}
 
+		// Save / Save As / Don't Save confirmation sheet (on Done or Sidebar Save)
+		if a.savePrompt != savePromptNone {
+			a.buildSaveConfirmModal(c)
+		}
+
 		// Top-center Liquid Glass HUD Toast aligned cleanly inside the top safe strip (Top(12), Height(36))
 		// on the exact horizontal axis of the top bar capsules — 0% image occlusion!
 		myui.ToastViewportBase(c, func(viewport myui.Element, toasts []myui.Toast) {
@@ -474,6 +486,8 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	// Escape cleanly unwinds one level up
 	if c.Shortcut(0, myui.KeyEscape) && !c.ShortcutRepeated() {
 		switch {
+		case a.savePrompt != savePromptNone:
+			a.savePrompt = savePromptNone
 		case a.ctxMenuOpen:
 			a.ctxMenuOpen = false
 		case a.annotateUI.EditingText:
@@ -491,13 +505,13 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.commitPendingText()
 			st.ExitAnnotate()
 		case st.Mode == app.ModeQuickEdit:
-			st.ExitQuickEdit()
+			a.requestFinishEditing()
 		}
 		return
 	}
 
 	// Never hijack single-key shortcuts while typing inside a text field or browsing modal screens
-	if c.FocusTakesText() || a.annotateUI.EditingText || st.PaletteOpen || st.SettingsOpen || a.ctxMenuOpen {
+	if c.FocusTakesText() || a.annotateUI.EditingText || st.PaletteOpen || st.SettingsOpen || a.ctxMenuOpen || a.savePrompt != savePromptNone {
 		return
 	}
 
@@ -546,9 +560,13 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	// E: toggle Quick Edit mode
+	// E: toggle Quick Edit mode (prompt to save when finishing with unsaved edits)
 	if c.Shortcut(0, myui.KeyE) && !c.ShortcutRepeated() {
-		st.ToggleQuickEdit()
+		if st.Mode == app.ModeQuickEdit {
+			a.requestFinishEditing()
+		} else {
+			st.ToggleQuickEdit()
+		}
 		return
 	}
 

@@ -651,20 +651,19 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 					Background(myui.RGBA(255, 255, 255, 0.16)).
 					Border(1, myui.RGBA(255, 255, 255, 0.26)).
 					Cursor(myui.CursorPointer).
-					Tooltip(tr.SaveOverwriteTip).
-					Label(tr.SaveCopy)
+					Tooltip(tr.SaveActionTip).
+					Label(tr.SaveActionBtn)
 				if saveBtn.Hovered() {
 					saveBtn.Background(myui.RGBA(255, 255, 255, 0.24)).Border(1, myui.RGBA(255, 255, 255, 0.36))
 				}
 				saveBtn.Children(func() {
-					myui.Text(c, tr.SaveCopy).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
+					myui.Text(c, tr.SaveActionBtn).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
 					myui.Box(c).Padding(1, 5).Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
 						myui.Text(c, cmdKeySymbol()+"S").FontSize(10).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
 					})
 				})
-				if saveBtn.Clicked() && a.onSaveShortcut != nil {
-					a.commitPendingText()
-					a.onSaveShortcut(c)
+				if saveBtn.Clicked() {
+					a.openSaveChoiceModal(c)
 				}
 			})
 		})
