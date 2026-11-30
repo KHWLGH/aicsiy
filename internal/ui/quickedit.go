@@ -28,9 +28,11 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 	tr := a.tr()
 
 	roaming := st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets)
-	btnMat := a.pillGlass(true)
+	// IMPORTANT: Keep Interactive=false on inner circle visual material so it never sets flagClickable
+	// on the child Box and swallows pointer clicks meant for the outer button Column!
+	btnMat := a.pillGlass(false)
 	if roaming {
-		btnMat = a.clearStageGlass(true)
+		btnMat = a.clearStageGlass(false)
 	}
 
 	wrap := myui.Row(c.Key("quickedit-dock-wrap")).
@@ -43,7 +45,12 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 		// Left pair of circular Liquid Glass buttons: [Crop] [Rotate 90°]
 		myui.Row(c.Key("qe-dock-left")).Gap(12).AlignItems(myui.Center).Margin(0, 0, 12, 0).PassThrough().Children(func() {
 			if qeDockCircleBtn(c, "qe-btn-crop", IconCrop, tr.CropTool, st.CropActive, tr.CropToolTip, btnMat).Clicked() {
+				a.commitPendingText()
 				st.CropActive = !st.CropActive
+				if st.CropActive {
+					st.AnnotateOpen = false
+					a.Recipe.SplitCompare = false
+				}
 				st.Viewport.Fit()
 			}
 
@@ -71,16 +78,26 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 		// Right pair of circular Liquid Glass buttons: [Annotate] [Compare]
 		myui.Row(c.Key("qe-dock-right")).Gap(12).AlignItems(myui.Center).Margin(0, 0, 12, 0).PassThrough().Children(func() {
 			if qeDockCircleBtn(c, "qe-btn-annotate", IconAnnotate, tr.AnnotateTool, st.AnnotateOpen, tr.AnnotateToolTip, btnMat).Clicked() {
+				a.commitPendingText()
 				st.AnnotateOpen = !st.AnnotateOpen
-				if st.AnnotateOpen && !a.Recipe.Crop.IsFull() {
-					// Frame the cropped region cleanly when entering annotation drawing
+				if st.AnnotateOpen {
+					// Always dismiss Crop handles so crosshair annotation drawing owns the entire stage cleanly
 					st.CropActive = false
 				}
 				st.Viewport.Fit()
 			}
 
 			if qeDockCircleBtn(c, "qe-btn-compare", IconCompare, tr.CompareTool, a.Recipe.SplitCompare, tr.CompareToolTip, btnMat).Clicked() {
+				a.commitPendingText()
 				a.Recipe.SplitCompare = !a.Recipe.SplitCompare
+				if a.Recipe.SplitCompare {
+					// Frame the cropped composition cleanly without overlapping crop brackets/badges
+					st.CropActive = false
+					if a.Recipe.SplitPos < 0.05 || a.Recipe.SplitPos > 0.95 {
+						a.Recipe.SplitPos = 0.5
+					}
+				}
+				st.Viewport.Fit()
 			}
 		})
 	})
@@ -97,20 +114,23 @@ func qeDockCircleWidget(c *myui.Context, key string, ico *myui.SVG, caption stri
 		Tooltip(tip).
 		Label(caption)
 	hovered := col.Hovered()
+	pressed := col.Pressed()
 
 	col.Children(func() {
 		circle := myui.Box(c).
 			Size(42, 42).Radius(21).Center().
 			Material(mat)
 		if active {
-			circle.Border(1.4, ColorAccentBorder)
+			circle.Border(1.5, ColorAccentBorder)
+		} else if pressed || hovered {
+			circle.Border(1.2, myui.RGBA(255, 255, 255, 0.28))
 		}
 		icoCol := ColorTextSecondary
 		lblCol := ColorTextSecondary
 		if active {
 			icoCol = ColorAccentBright
 			lblCol = ColorAccentBright
-		} else if hovered {
+		} else if pressed || hovered {
 			icoCol = ColorTextPrimary
 			lblCol = ColorTextPrimary
 		}
@@ -295,13 +315,12 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 					}
 				})
 				if btn.Clicked() {
+					a.commitPendingText()
 					st.CropActive = true
+					st.AnnotateOpen = false
+					a.Recipe.SplitCompare = false
 					a.Recipe.Aspect = item.preset
-					if item.preset == editor.AspectFree {
-						if !st.CropActive {
-							st.Viewport.Fit()
-						}
-					} else {
+					if item.preset != editor.AspectFree {
 						ratio := item.preset.RatioFor(imgW, imgH)
 						a.Recipe.Crop = editor.FitCropToAspect(imgW, imgH, ratio)
 					}
@@ -718,13 +737,24 @@ func (a *AppUI) buildSplitCompareOverlay(c *myui.Context, dst myui.Rect) {
 		if a.cropDrag.handle == "split" {
 			return true
 		}
-		return math.Abs(float64(x-(r.X+splitX))) <= 22 && y >= r.Y+dst.Y && y <= r.Y+dst.Y+dst.H
+		inPhoto := x >= r.X+dst.X && x <= r.X+dst.X+dst.W && y >= r.Y+dst.Y && y <= r.Y+dst.Y+dst.H
+		if !inPhoto {
+			return false
+		}
+		// When Annotate is also open, capture ±22 DIP around the curtain handle so canvas drawing still works;
+		// otherwise allow clicking/dragging anywhere across the photo to scrub the split curtain effortlessly!
+		if a.State.AnnotateOpen {
+			return math.Abs(float64(x-(r.X+splitX))) <= 22
+		}
+		return true
 	})
 	overlay.HandleInput(func(ev myui.InputEvent) bool {
 		switch ev.Kind {
 		case myui.InputPointerDown:
 			if ev.Button == 0 {
 				a.cropDrag.handle = "split"
+				ratio := float64((ev.X - dst.X) / max(dst.W, 1))
+				a.Recipe.SplitPos = clampF64(ratio, 0.05, 0.95)
 				return true
 			}
 		case myui.InputPointerMove:

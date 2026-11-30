@@ -94,13 +94,17 @@ func NewAppUI(state *app.State) *AppUI {
 	a.thumbStore = cache.NewThumbStore(48, notify)
 
 	a.drawImageHook = func(p *myui.Painter, _ myui.Rect, dst myui.Rect, asset *decoder.Asset) {
+		rec := a.Recipe
+		if a.State.Mode != app.ModeQuickEdit {
+			rec.SplitCompare = false
+		}
 		a.grader.DrawBitmap(
 			p,
 			dst,
 			asset.Bitmap,
 			asset.Width,
 			asset.Height,
-			a.Recipe,
+			rec,
 			a.State.Viewport.Rotation90,
 			a.State.Viewport.Pixelated,
 			a.CompareHoldActive,

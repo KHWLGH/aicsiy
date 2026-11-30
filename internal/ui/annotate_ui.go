@@ -600,17 +600,27 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 	}
 
 	layer.Draw(func(p *myui.Painter, r myui.Rect) {
-		clipBox := myui.Rect{X: r.X + dst.X, Y: r.Y + dst.Y, W: dst.W, H: dst.H}
+		fullBox := myui.Rect{X: r.X + dst.X, Y: r.Y + dst.Y, W: dst.W, H: dst.H}
+		clipBox := fullBox
+		if a.State.Mode == app.ModeQuickEdit && a.Recipe.SplitCompare && !a.CompareHoldActive && !a.annotateUI.drawing {
+			splitOffset := dst.W * float32(clampF64(a.Recipe.SplitPos, 0, 1))
+			clipBox = myui.Rect{
+				X: fullBox.X + splitOffset,
+				Y: fullBox.Y,
+				W: max(fullBox.W-splitOffset, 0),
+				H: fullBox.H,
+			}
+		}
 		p.Clip(clipBox, 0, func() {
 			for i, item := range a.Annotations.Items {
 				if interactive && a.annotateUI.EditingText && i == a.annotateUI.EditingIdx {
 					continue
 				}
 				selected := interactive && i == a.annotateUI.SelectedIdx
-				paintAnnotationLive(p, clipBox, visCrop, item, asset.Thumb, rec, rot90, rawAspect, selected)
+				paintAnnotationLive(p, fullBox, visCrop, item, asset.Thumb, rec, rot90, rawAspect, selected)
 			}
 			if a.annotateUI.drawing {
-				paintAnnotationLive(p, clipBox, visCrop, a.annotateUI.draft, asset.Thumb, rec, rot90, rawAspect, false)
+				paintAnnotationLive(p, fullBox, visCrop, a.annotateUI.draft, asset.Thumb, rec, rot90, rawAspect, false)
 			}
 		})
 	})
