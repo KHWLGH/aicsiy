@@ -36,12 +36,11 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 		return a.pillGlass(interactive)
 	}
 
-	// Leave 126 DIP on top-right for the always-visible [ - | □ | × ] capsule when drawer is closed;
-	// 16 DIP when the drawer is open (since [ - | □ | × ] sits over the drawer header).
-	rightOffset := float32(126)
-	if st.SidebarOpen {
-		rightOffset = 16
-	}
+	// Leave 126 DIP on top-right for the always-visible [ - | □ | × ] capsule when drawer is closed,
+	// gliding smoothly down to 16 DIP in lockstep with the animated drawer width so capsules never overlap!
+	winW, _ := c.Size()
+	actualDrawerW := max(winW-stageW, 0)
+	rightOffset := max(126-actualDrawerW, 16)
 
 	// 1. Welcome Screen Top Bar
 	if !st.HasImage() {

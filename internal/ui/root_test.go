@@ -219,39 +219,84 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 	if !ok {
 		t.Fatalf("Straighten Dial not found")
 	}
-	if dialRect.Y+dialRect.H > 800-10 {
-		t.Fatalf("Straighten Dial must float above the bottom window edge (got bottom=%.1f in 800px window)", dialRect.Y+dialRect.H)
+	if math.Abs(float64((dialRect.Y+dialRect.H)-800)) > 1.0 {
+		t.Fatalf("Mechanical Straighten Dial must be hard-mounted flush at Bottom(0) (y+h=800), got %.1f", dialRect.Y+dialRect.H)
 	}
-	if dialRect.W < 305 {
-		t.Fatalf("expected responsive generous Straighten Dial width >= 305, got %.1f", dialRect.W)
+	if dialRect.W < 330 {
+		t.Fatalf("expected responsive generous Straighten Dial width >= 330, got %.1f", dialRect.W)
 	}
 
-	// 6. Select 16:9 Aspect -> toggle bottom [Crop] button off -> verifies live GPU cropped stage!
+	// Scrub mechanical wheel LEFT -> 1:1 rigid wheel rotation increases StraightenDeg > 0!
+	dialCX := dialRect.X + dialRect.W*0.5
+	dialCY := dialRect.Y + dialRect.H*0.45
+	tt.Press(dialCX, dialCY)
+	tt.Move(dialCX-50, dialCY)
+	tt.Release(dialCX-50, dialCY)
+	tt.Frame()
+	if uiApp.Recipe.StraightenDeg <= 1.0 {
+		t.Fatalf("expected dragging mechanical wheel left to rotate wheel & increase StraightenDeg > 1.0, got %.2f", uiApp.Recipe.StraightenDeg)
+	}
+	// Double-click dial resets to 0.0°
+	tt.ClickAt(dialCX, dialCY)
+	tt.ClickAt(dialCX, dialCY)
+	tt.Frame()
+	if math.Abs(uiApp.Recipe.StraightenDeg) > 0.01 {
+		t.Fatalf("expected double-clicking mechanical wheel to reset StraightenDeg=0, got %.2f", uiApp.Recipe.StraightenDeg)
+	}
+
+	// Helper that clicks the EXACT center of the 42x42 circular Liquid Glass button (above its caption text!)
+	clickDockCircle := func(label string) {
+		t.Helper()
+		r, found := tt.Find(label)
+		if !found {
+			t.Fatalf("Quick Edit dock button %q not found", label)
+		}
+		cx := r.X + r.W*0.5
+		cy := r.Y + 21
+		if r.H < 30 {
+			// Matched the bottom caption Text node; step up 25 DIP into the center of the 42x42 circle!
+			cy = r.Y - 25
+		}
+		tt.ClickAt(cx, cy)
+		tt.Frame()
+	}
+
+	// 6. Click [Rotate 90°] 42x42 circle twice (90 -> 180), then Shift-click twice back to 0!
+	clickDockCircle("Rotate 90°")
+	if st.Viewport.Rotation90 != 90 {
+		t.Fatalf("clicking 42x42 Rotate 90° circle failed: expected Rotation90=90, got %d", st.Viewport.Rotation90)
+	}
+	rRot, _ := tt.Find("Rotate 90°")
+	rotCX, rotCY := rRot.X+rRot.W*0.5, rRot.Y+21
+	if rRot.H < 30 {
+		rotCY = rRot.Y - 25
+	}
+	tt.ClickAtWith(myui.Shift, rotCX, rotCY)
+	tt.Frame()
+	if st.Viewport.Rotation90 != 0 {
+		t.Fatalf("Shift-clicking 42x42 Rotate 90° circle failed: expected Rotation90=0, got %d", st.Viewport.Rotation90)
+	}
+
+	// 7. Select 16:9 Aspect -> click 42x42 [Crop] circle button off -> verifies live GPU cropped stage!
 	if err := tt.Click("16:9"); err != nil {
 		t.Fatalf("Click 16:9 failed: %v", err)
 	}
 	if uiApp.Recipe.Crop.IsFull() {
 		t.Fatalf("expected 16:9 crop to reduce 600x600 square")
 	}
-	if err := tt.Click("Crop"); err != nil {
-		t.Fatalf("Click bottom Crop toggle button failed: %v", err)
-	}
-	tt.Frame()
+	clickDockCircle("Crop")
 	if st.CropActive || !uiApp.isCropAppliedOnStage() {
-		t.Fatalf("expected toggling Crop off to frame cropped composition live on stage")
+		t.Fatalf("clicking 42x42 Crop circle failed to toggle CropActive off")
 	}
 	cw, ch := uiApp.displayedBaseSize(600, 600)
 	if math.Abs(float64(cw/ch)-16.0/9.0) > 0.02 {
 		t.Fatalf("expected live displayed cropped ratio ~16:9, got %.2fx%.2f", cw, ch)
 	}
 
-	// 7. Click bottom [Annotate] button -> opens floating 10-icon Quick Annotation Bar WITHOUT hiding right Adjustments!
-	if err := tt.Click("Annotate"); err != nil {
-		t.Fatalf("Click bottom Annotate button failed: %v", err)
-	}
-	tt.Frame()
-	if !st.AnnotateOpen || !tt.HasText("Adjustments") {
-		t.Fatalf("expected floating Annotate bar to keep right Adjustments drawer visible")
+	// 8. Click 42x42 [Annotate] circle button -> opens floating 10-icon Quick Annotation Bar!
+	clickDockCircle("Annotate")
+	if !st.AnnotateOpen || st.CropActive || !tt.HasText("Adjustments") {
+		t.Fatalf("clicking 42x42 Annotate circle failed: AnnotateOpen=%v CropActive=%v", st.AnnotateOpen, st.CropActive)
 	}
 
 	// Place two Step Counter badges (①, ②) with 1 click each!
@@ -303,6 +348,23 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 	tt.Frame()
 	if len(uiApp.Annotations.Items) != 4 {
 		t.Fatalf("expected Ctrl+Z to restore Line")
+	}
+
+	// Close Annotate bar by clicking 42x42 [Annotate] circle, then click 42x42 [Compare] circle & scrub curtain!
+	clickDockCircle("Annotate")
+	if st.AnnotateOpen {
+		t.Fatalf("expected clicking 42x42 Annotate circle again to close Annotate bar")
+	}
+	clickDockCircle("Compare")
+	if !uiApp.Recipe.SplitCompare || !tt.HasText("Original") {
+		t.Fatalf("clicking 42x42 Compare circle failed to activate SplitCompare (SplitCompare=%v)", uiApp.Recipe.SplitCompare)
+	}
+	tt.Press(490, 360)
+	tt.Move(340, 360)
+	tt.Release(340, 360)
+	tt.Frame()
+	if uiApp.Recipe.SplitPos >= 0.45 {
+		t.Fatalf("expected dragging Split Compare curtain left to reduce SplitPos < 0.45, got %.2f", uiApp.Recipe.SplitPos)
 	}
 }
 
@@ -382,13 +444,23 @@ func TestCrop9ZonePointerDraggingAndDial(t *testing.T) {
 		t.Fatalf("could not locate Straighten Dial")
 	}
 	dx0, dy0 := dialRect.X+dialRect.W/2, dialRect.Y+dialRect.H*0.55
+	// Dragging mechanical wheel LEFT rotates +5°/+10° under top pointer (> +3°); dragging RIGHT (< -3°)
 	tt.Press(dx0, dy0)
-	tt.Move(dx0+70, dy0)
-	tt.Release(dx0+70, dy0)
+	tt.Move(dx0-70, dy0)
+	tt.Release(dx0-70, dy0)
 	tt.Frame()
 	if uiApp.Recipe.StraightenDeg < 3.0 {
-		t.Fatalf("expected StraightenDeg > 3°, got %.2f°", uiApp.Recipe.StraightenDeg)
+		t.Fatalf("expected dragging wheel left to give StraightenDeg > 3°, got %.2f°", uiApp.Recipe.StraightenDeg)
 	}
+	tt.Advance(600 * time.Millisecond)
+	tt.Press(dx0, dy0)
+	tt.Move(dx0+140, dy0)
+	tt.Release(dx0+140, dy0)
+	tt.Frame()
+	if uiApp.Recipe.StraightenDeg > -3.0 {
+		t.Fatalf("expected dragging wheel right to give StraightenDeg < -3°, got %.2f°", uiApp.Recipe.StraightenDeg)
+	}
+	tt.Advance(600 * time.Millisecond)
 	tt.ClickAt(dx0, dy0)
 	tt.ClickAt(dx0, dy0)
 	tt.Frame()
