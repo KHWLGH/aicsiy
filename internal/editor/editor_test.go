@@ -358,6 +358,80 @@ func TestPlainTextStyleAndMultiShapeModeMosaicZOrder(t *testing.T) {
 	}
 }
 
+func TestIsotropicStrokeSplitAndTwoStageMosaicErase(t *testing.T) {
+	// 1. Wide 2:1 image (scaleX=2.0, scaleY=1.0): circular radius=0.05 cuts +-0.025 in X (not +-0.05)
+	//    and leaves distant untouched segments completely un-subdivided.
+	pen := Annotation{
+		Kind:  AnnotatePen,
+		Width: 0.004,
+		Points: [][2]float64{
+			{0.05, 0.50}, // far left segment (untouched)
+			{0.25, 0.50}, // far left end
+			{0.40, 0.50}, // middle segment overlapping eraser
+			{0.60, 0.50},
+			{0.95, 0.50}, // far right segment (untouched)
+		},
+	}
+	pieces, changed := SplitStrokeBySegment(pen, 0.50, 0.48, 0.50, 0.52, 0.05, 2.0, 1.0)
+	if !changed || len(pieces) != 2 {
+		t.Fatalf("expected isotropic split into 2 pieces, changed=%v len=%d", changed, len(pieces))
+	}
+	// Left piece must still start at {0.05,0.50} followed directly by {0.25,0.50} (zero global vertex bloat!)
+	if len(pieces[0].Points) < 2 || pieces[0].Points[0][0] != 0.05 || pieces[0].Points[1][0] != 0.25 {
+		t.Fatalf("expected untouched left segment to keep original vertices, got %+v", pieces[0].Points[:min(4, len(pieces[0].Points))])
+	}
+	// Gap around x=0.50 should be ~(hitR / scaleX) = 0.026 on each side (x in [0.474..0.526]), NOT [0.448..0.552]
+	leftEnd := pieces[0].Points[len(pieces[0].Points)-1][0]
+	rightStart := pieces[1].Points[0][0]
+	if leftEnd < 0.46 || leftEnd > 0.485 || rightStart < 0.515 || rightStart > 0.54 {
+		t.Fatalf("expected isotropic 2:1 cut gap around 0.474..0.526, got leftEnd=%.4f rightStart=%.4f", leftEnd, rightStart)
+	}
+
+	// 2. 2-Stage Mosaic RenderMosaicBase + ApplyMosaicErasePaths preserves immutable basePatch
+	src := image.NewNRGBA(image.Rect(0, 0, 200, 100))
+	for i := 0; i < len(src.Pix); i += 4 {
+		src.Pix[i], src.Pix[i+1], src.Pix[i+2], src.Pix[i+3] = 80, 150, 220, 255
+	}
+	ann := Annotation{
+		Kind:        AnnotateMosaic,
+		X0:          0.20,
+		Y0:          0.20,
+		X1:          0.80,
+		Y1:          0.80,
+		Width:       0.010,
+		MosaicShape: MosaicShapeRect,
+		MosaicMode:  MosaicBlur,
+	}
+	basePatch, bounds := RenderMosaicBase(src, FullCrop(), ann)
+	if basePatch == nil || bounds.Empty() {
+		t.Fatalf("expected non-empty RenderMosaicBase patch")
+	}
+	cx, cy := bounds.Dx()/2, bounds.Dy()/2
+	if a := basePatch.NRGBAAt(cx, cy).A; a != 255 {
+		t.Fatalf("expected basePatch center opaque (255), got %d", a)
+	}
+
+	erased := ApplyMosaicErasePaths(basePatch, src.Bounds(), bounds, FullCrop(), []EraserStroke{
+		{Radius: 0.08, Points: [][2]float64{{0.45, 0.50}, {0.55, 0.50}}},
+	})
+	if a := erased.NRGBAAt(cx, cy).A; a != 0 {
+		t.Fatalf("expected erased mosaic center alpha=0, got %d", a)
+	}
+	if a := erased.NRGBAAt(4, 4).A; a == 0 {
+		t.Fatalf("expected untouched mosaic corner alpha>0, got 0")
+	}
+	// Cached basePatch MUST remain untouched so Undo & subsequent drags never corrupt it!
+	if a := basePatch.NRGBAAt(cx, cy).A; a != 255 {
+		t.Fatalf("ApplyMosaicErasePaths mutated cached basePatch! alpha=%d", a)
+	}
+
+	// 3. Explicit FontFamily overrides legacy TextFont enum
+	txt := Annotation{Kind: AnnotateText, TextFont: TextFontSerif, FontFamily: "KaiTi"}
+	if got := txt.TextFontFamily(); got != "KaiTi" {
+		t.Fatalf("expected explicit FontFamily KaiTi to take precedence, got %q", got)
+	}
+}
+
 func absInt(v int) int {
 	if v < 0 {
 		return -v

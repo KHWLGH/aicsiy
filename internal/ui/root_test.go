@@ -2029,3 +2029,175 @@ func TestWelcomeReadabilityMinimalSettingsOpenChoiceEraserAndCameraZoom(t *testi
 		t.Fatalf("expected double-clicking Zoom Vernier Dial from 200%% to reset cleanly to FitMode")
 	}
 }
+
+func TestVSCodeWelcomeIOSZoomFastEraserCustomSizeAndFontSearch(t *testing.T) {
+	dir := t.TempDir()
+	img1 := filepath.Join(dir, "recent_photo.png")
+	writeTestPNG(t, img1, 800, 400, color.RGBA{R: 50, G: 110, B: 170, A: 255})
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangZH
+	st.SettingsPath = filepath.Join(t.TempDir(), "settings.json")
+
+	uiApp := NewAppUI(st)
+	tt := myui.NewTester(uiApp.View, 1200, 760)
+	tt.Frame()
+
+	// 1. VS Code-inspired Welcome page (Start + empty Recent)
+	for _, want := range []string{"aicsiy", "启动", "打开图片", "打开文件夹", "粘贴", "新建窗口", "最近"} {
+		if !tt.HasText(want) {
+			t.Fatalf("VS Code welcome missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	if tt.HasText("镜头变焦") || tt.HasText("清空") {
+		t.Fatalf("empty welcome should not show 清空 before opening images; texts=%v", tt.Texts())
+	}
+
+	// Open image -> records in RecentFiles -> close image -> Recent list shows file & 清空
+	st.OpenPath(img1)
+	waitReady(t, st)
+	tt.Frame()
+	if len(st.Settings.RecentFiles) != 1 || st.Settings.RecentFiles[0] != img1 {
+		t.Fatalf("expected %q recorded in RecentFiles, got %v", img1, st.Settings.RecentFiles)
+	}
+	st.CloseImage()
+	tt.Frame()
+	if !tt.HasText("recent_photo.png") || !tt.HasText("清空") {
+		t.Fatalf("expected Recent list on Welcome to show recent_photo.png and 清空; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("清空"); err != nil {
+		t.Fatalf("Click 清空 recent files failed: %v", err)
+	}
+	tt.Frame()
+	if len(st.Settings.RecentFiles) != 0 || tt.HasText("recent_photo.png") {
+		t.Fatalf("expected 清空 to wipe RecentFiles, got %v", st.Settings.RecentFiles)
+	}
+
+	// Re-open image for Zoom, Eraser, Custom Size & Font Search checks
+	st.OpenPath(img1)
+	waitReady(t, st)
+	tt.Frame()
+
+	// 2. Minimalist iOS Camera Zoom Scrubber: single % pill, zero "镜头变焦", zero +1%/-1% buttons
+	pctNow := st.Viewport.Percent(st.StageW, st.StageH, 800, 400, st.ActiveInsets())
+	pctRect, ok := tt.Find(fmt.Sprintf("%d%%", pctNow))
+	if !ok {
+		t.Fatalf("could not locate single zoom pill %d%%", pctNow)
+	}
+	tt.ClickAt(pctRect.X+pctRect.W*0.5, pctRect.Y+pctRect.H*0.5)
+	tt.Frame()
+	for _, banned := range []string{"镜头变焦", "+1%", "-1%"} {
+		if tt.HasText(banned) {
+			t.Fatalf("minimalist iOS zoom scrubber must NOT contain %q; texts=%v", banned, tt.Texts())
+		}
+	}
+	for _, want := range []string{"适应", "0.5×", "1×", "2×", "4×"} {
+		if !tt.HasText(want) {
+			t.Fatalf("iOS zoom scrubber missing stop %q; texts=%v", want, tt.Texts())
+		}
+	}
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+
+	// 3. Enter Quick Edit -> top bar has no redundant Fit/1:1 beside % pill
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	tt.Advance(220 * time.Millisecond)
+	tt.Frame()
+	if tt.HasText("适应") {
+		t.Fatalf("Quick Edit top bar should not render duplicate 适应 button alongside iOS zoom pill; texts=%v", tt.Texts())
+	}
+
+	// 4. Enter Annotate -> Custom Brush & Eraser Size sliders + [ / ] hotkeys + Smart Partial Eraser + Auto-hide
+	st.EnterAnnotate()
+	tt.Frame()
+	tt.Advance(220 * time.Millisecond)
+	tt.Frame()
+
+	if !tt.HasText("12 px") {
+		t.Fatalf("expected default custom brush size 12 px; texts=%v", tt.Texts())
+	}
+	tt.Key(0, myui.KeyBracketRight)
+	tt.Frame()
+	if uiApp.annotateUI.BrushSize != 14 || !tt.HasText("14 px") {
+		t.Fatalf("expected ] hotkey to bump BrushSize to 14 px, got %.0f", uiApp.annotateUI.BrushSize)
+	}
+	tt.Key(0, myui.KeyBracketLeft)
+	tt.Frame()
+	if uiApp.annotateUI.BrushSize != 12 {
+		t.Fatalf("expected [ hotkey to return BrushSize to 12 px, got %.0f", uiApp.annotateUI.BrushSize)
+	}
+
+	// Push an atomic Arrow and erase it directly in Partial mode (smart direct-object fallback!)
+	insets := st.ActiveInsets()
+	dst := st.Viewport.DisplayRect(st.StageW, st.StageH, 800, 400, insets)
+	uiApp.Annotations.Push(editor.Annotation{
+		Kind:  editor.AnnotateArrow,
+		X0:    0.25, Y0: 0.50, X1: 0.75, Y1: 0.50,
+		Width: 0.008,
+		Color: color.NRGBA{R: 56, G: 189, B: 248, A: 255},
+	})
+	tt.Frame()
+
+	if err := tt.Click("橡皮擦"); err != nil {
+		t.Fatalf("Click 橡皮擦 failed: %v", err)
+	}
+	tt.Frame()
+	// Force Partial mode explicitly to verify direct-object fallback on Arrow
+	if err := tt.Click("局部擦除"); err != nil {
+		t.Fatalf("Click 局部擦除 failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("26 px") {
+		t.Fatalf("expected independent default EraserSize 26 px; texts=%v", tt.Texts())
+	}
+	tt.Key(0, myui.KeyBracketRight)
+	tt.Frame()
+	if uiApp.annotateUI.EraserSize != 28 || !tt.HasText("28 px") {
+		t.Fatalf("expected ] hotkey to bump EraserSize to 28 px, got %.0f", uiApp.annotateUI.EraserSize)
+	}
+
+	tt.Press(dst.X+dst.W*0.50, dst.Y+dst.H*0.50)
+	tt.Release(dst.X+dst.W*0.50, dst.Y+dst.H*0.50)
+	tt.Frame()
+	if len(uiApp.Annotations.Items) != 0 {
+		t.Fatalf("expected Partial Eraser direct-object fallback to erase atomic Arrow cleanly, got %d items", len(uiApp.Annotations.Items))
+	}
+	// Move pointer off the image onto the right sidebar to exercise PointerPosition auto-hiding
+	tt.Move(st.StageW-20, 200)
+	tt.Frame()
+
+	// 5. Searchable System Font Picker with CJK alias ("楷体" -> "KaiTi")
+	if err := tt.Click("文字"); err != nil {
+		t.Fatalf("Click 文字 tool failed: %v", err)
+	}
+	tt.Frame()
+	tt.ClickAt(dst.X+dst.W*0.40, dst.Y+dst.H*0.45)
+	tt.Frame()
+	tt.Type("字体搜索测试")
+	tt.Key(0, myui.KeyEnter)
+	tt.Frame()
+	if len(uiApp.Annotations.Items) != 1 || uiApp.Annotations.Items[0].Kind != editor.AnnotateText {
+		t.Fatalf("expected committed Text annotation, got %+v", uiApp.Annotations.Items)
+	}
+	if err := tt.Click("系统默认"); err != nil {
+		t.Fatalf("Click 系统默认 font picker button failed: %v", err)
+	}
+	tt.Frame()
+	tt.Type("楷体")
+	tt.Frame()
+	if !tt.HasText("楷体 (KaiTi)") {
+		t.Fatalf("expected searching 楷体 to match 楷体 (KaiTi); texts=%v", tt.Texts())
+	}
+	if err := tt.Click("楷体 (KaiTi)"); err != nil {
+		t.Fatalf("Click 楷体 (KaiTi) failed: %v", err)
+	}
+	tt.Frame()
+	if got := uiApp.Annotations.Items[0].TextFontFamily(); got != "KaiTi" {
+		t.Fatalf("expected Text annotation FontFamily=KaiTi, got %q", got)
+	}
+	if uiApp.annotateUI.FontPickerOpen {
+		t.Fatalf("expected selecting font to close FontPickerOpen")
+	}
+}
