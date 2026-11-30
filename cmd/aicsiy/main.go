@@ -321,7 +321,9 @@ func main() {
 		}
 		if w := host.window(); w != nil {
 			w.Update(func() {
-				_ = state.OpenPath(path)
+				state.RunExternalOpen(func() {
+					_ = state.OpenPath(path)
+				})
 				w.Restore()
 				w.Focus()
 			})
@@ -338,9 +340,17 @@ func main() {
 			w.Focus()
 			switch act {
 			case "open":
-				host.OpenFileDialog(state.OpenPaths)
+				host.OpenFileDialog(func(paths []string) {
+					if len(paths) > 0 {
+						state.RunExternalOpen(func() { state.OpenPaths(paths) })
+					}
+				})
 			case "open-folder":
-				host.OpenFolderDialog(func(dir string) { _ = state.OpenPath(dir) })
+				host.OpenFolderDialog(func(dir string) {
+					if dir != "" {
+						state.RunExternalOpen(func() { _ = state.OpenPath(dir) })
+					}
+				})
 			}
 			return
 		}
@@ -409,7 +419,9 @@ func main() {
 		win.OnFileDrop(func(e *mygo.FileDropEvent) {
 			if len(e.Paths) > 0 {
 				win.Update(func() {
-					state.OpenPaths(e.Paths)
+					state.RunExternalOpen(func() {
+						state.OpenPaths(e.Paths)
+					})
 				})
 			}
 		})

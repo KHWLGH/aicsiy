@@ -98,7 +98,7 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 
 	// Drag-and-drop image files directly onto the stage.
 	if files := stage.DroppedFiles(); len(files) > 0 {
-		st.OpenPaths(files)
+		a.guardUnsavedBeforeSwitch(func() { st.OpenPaths(files) })
 	}
 	if stage.FileDragOver() {
 		stage.Border(2, ColorAccentCyan)

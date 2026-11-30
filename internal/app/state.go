@@ -85,6 +85,8 @@ type State struct {
 	OnImageChanged func(path string)
 	// Optional hook invoked when an asset finishes decoding in the prefetch cache.
 	OnAssetReady func(path string)
+	// Optional guard invoked before external open/drop actions replace the active image while editing.
+	RequestExternalOpen func(proceed func())
 }
 
 // NewState initializes a new State with a sliding [i-2, i+2] prefetch pool.
@@ -176,6 +178,19 @@ func (s *State) ActiveInsets() SafeInsets {
 		return SafeInsets{Top: 64, Bottom: 132, Left: 28, Right: 28}
 	}
 	return DefaultInspectInsets()
+}
+
+// RunExternalOpen routes OS open-file, second-instance, JumpList, and window file-drop requests
+// through RequestExternalOpen so active editor sessions can prompt to save unsaved edits first.
+func (s *State) RunExternalOpen(proceed func()) {
+	if proceed == nil {
+		return
+	}
+	if s.RequestExternalOpen != nil {
+		s.RequestExternalOpen(proceed)
+		return
+	}
+	proceed()
 }
 
 // OpenPath opens a file or folder, scans sibling images, and primes [i-2, i+2].

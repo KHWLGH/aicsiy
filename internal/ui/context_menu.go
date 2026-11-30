@@ -143,7 +143,7 @@ func (a *AppUI) buildStageContextMenu(
 			st.PaletteOpen = true
 		}
 		if ctxMenuItem(c, menu.Item(), IconArrowLeft, tr.MenuCloseImage, "", false, false).Clicked() {
-			st.CloseImage()
+			a.guardUnsavedBeforeSwitch(func() { st.CloseImage() })
 		}
 		if ctxMenuItem(c, menu.Item(), IconTrash, tr.MenuMoveToTrash, "Del", false, true).Clicked() {
 			a.trashCurrentImage(c)

@@ -20,7 +20,31 @@ const (
 	savePromptNone savePromptMode = iota
 	savePromptExit
 	savePromptSidebar
+	savePromptSwitch
 )
+
+func (a *AppUI) clearSavePrompt() {
+	a.savePrompt = savePromptNone
+	a.pendingSwitchAction = nil
+}
+
+// guardUnsavedBeforeSwitch protects active Quick Edit / Annotate sessions before re-opening,
+// pasting, dropping, switching, or closing an image.
+func (a *AppUI) guardUnsavedBeforeSwitch(next func()) {
+	if next == nil {
+		return
+	}
+	a.commitPendingText()
+	if a.isEditingMode() && a.hasUnsavedEdits() {
+		a.pendingSwitchAction = next
+		a.savePrompt = savePromptSwitch
+		return
+	}
+	if a.isEditingMode() {
+		a.State.ExitQuickEdit()
+	}
+	next()
+}
 
 func (a *AppUI) hasUnsavedEdits() bool {
 	return a.Recipe.IsModified() || a.State.Viewport.Rotation90 != 0 || a.hasAnnotations()
@@ -63,15 +87,17 @@ func (a *AppUI) openSaveChoiceModal(_ *myui.Context) {
 }
 
 func (a *AppUI) saveOverwriteAndFinish(c *myui.Context) {
-	a.savePrompt = savePromptNone
+	next := a.pendingSwitchAction
+	a.clearSavePrompt()
 	a.State.ExitQuickEdit()
-	a.saveOverwriteCurrent(c)
+	a.saveOverwriteCurrentThen(c, next)
 }
 
 func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 	curPath := a.State.Playlist.Current()
+	next := a.pendingSwitchAction
 	if curPath == "" || a.State.Host == nil {
-		a.savePrompt = savePromptNone
+		a.clearSavePrompt()
 		return
 	}
 	recipe := a.Recipe
@@ -82,7 +108,7 @@ func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 	suggested := editor.SuggestCopyPathWithFormat(curPath, prefFmt)
 	tr := a.tr()
 
-	a.savePrompt = savePromptNone
+	a.clearSavePrompt()
 
 	a.State.Host.SaveFileDialog(suggested, func(dstPath string) {
 		if dstPath == "" {
@@ -90,6 +116,9 @@ func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 		}
 		a.discardCurrentEdits()
 		a.State.ExitQuickEdit()
+		if next != nil {
+			next()
+		}
 		a.pushToast(tr.ToastSavingCopy)
 		go func() {
 			src, _, err := decoder.DecodeSource(context.Background(), curPath)
@@ -114,10 +143,14 @@ func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 }
 
 func (a *AppUI) discardAndFinish(c *myui.Context) {
-	a.savePrompt = savePromptNone
+	next := a.pendingSwitchAction
+	a.clearSavePrompt()
 	a.discardCurrentEdits()
 	a.State.ExitQuickEdit()
 	c.Toast(a.tr().ToastDiscardedEdits)
+	if next != nil {
+		next()
+	}
 }
 
 // buildSaveConfirmModal renders the centered Liquid Glass confirmation sheet offering:
@@ -185,7 +218,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 			})
 
 			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
-				a.savePrompt = savePromptNone
+				a.clearSavePrompt()
 				return
 			}
 
@@ -235,7 +268,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 						myui.Text(c, tr.CancelBtn).FontSize(12).FontWeight(500).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 					})
 					if cancelBtn.Clicked() {
-						a.savePrompt = savePromptNone
+						a.clearSavePrompt()
 					}
 				})
 			})

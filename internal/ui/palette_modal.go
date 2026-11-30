@@ -282,7 +282,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 		{
 			id: "cmd-closeimg", title: tr.CmdCloseImage,
-			run: func(_ *myui.Context) { st.CloseImage() },
+			run: func(_ *myui.Context) { a.guardUnsavedBeforeSwitch(func() { st.CloseImage() }) },
 		},
 		{
 			id: "cmd-trash", title: tr.CmdTrashFile, shortcut: "Del",
@@ -308,7 +308,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 				subtitle: fmt.Sprintf("#%d", m.Index+1),
 				isFile:   true,
 				active:   m.Index == st.Playlist.Index(),
-				run:      func(_ *myui.Context) { st.JumpTo(m.Index) },
+				run:      func(_ *myui.Context) { a.guardUnsavedBeforeSwitch(func() { st.JumpTo(m.Index) }) },
 			})
 			if len(out) >= 16 {
 				break
@@ -331,7 +331,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 				subtitle: fmt.Sprintf("#%d", m.Index+1),
 				isFile:   true,
 				active:   m.Index == st.Playlist.Index(),
-				run:      func(_ *myui.Context) { st.JumpTo(m.Index) },
+				run:      func(_ *myui.Context) { a.guardUnsavedBeforeSwitch(func() { st.JumpTo(m.Index) }) },
 			})
 			if len(out) >= 32 {
 				break

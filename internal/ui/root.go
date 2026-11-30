@@ -72,11 +72,12 @@ type AppUI struct {
 	}
 
 	// Command Palette (Ctrl+K), Right-Click Context Menu, Fine-Zoom Popover & Save Confirmation Sheet state
-	paletteQuery    string
-	paletteSelected int
-	ctxMenuOpen     bool
-	zoom            ZoomUIState
-	savePrompt      savePromptMode
+	paletteQuery        string
+	paletteSelected     int
+	ctxMenuOpen         bool
+	zoom                ZoomUIState
+	savePrompt          savePromptMode
+	pendingSwitchAction func()
 
 	CompareHoldActive bool
 	origPillPressed   bool
@@ -179,6 +180,8 @@ func NewAppUI(state *app.State) *AppUI {
 	a.onRedoShortcut = func(c *myui.Context) {
 		a.performRedo(c)
 	}
+
+	state.RequestExternalOpen = a.guardUnsavedBeforeSwitch
 
 	prevHook := state.OnImageChanged
 	state.OnImageChanged = func(path string) {
@@ -634,7 +637,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	if c.Shortcut(0, myui.KeyEscape) && !c.ShortcutRepeated() {
 		switch {
 		case a.savePrompt != savePromptNone:
-			a.savePrompt = savePromptNone
+			a.clearSavePrompt()
 		case a.zoom.closeAll():
 			// Closed Fine-Zoom Popover cleanly without unwinding editing mode
 		case a.ctxMenuOpen:
@@ -799,6 +802,27 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 }
 
 func (a *AppUI) pasteFromClipboard(c *myui.Context) {
+	if a.State.Host == nil {
+		return
+	}
+	if a.isEditingMode() && a.hasUnsavedEdits() {
+		pngBytes, files := a.State.Host.ReadClipboardImageOrFiles()
+		if len(pngBytes) == 0 && len(files) == 0 {
+			c.Toast(a.tr().ToastClipboardEmpty)
+			return
+		}
+		a.guardUnsavedBeforeSwitch(func() {
+			if a.State.PasteFromClipboard() {
+				a.pushToast(a.tr().ToastPastedImg)
+			} else {
+				a.pushToast(a.tr().ToastClipboardEmpty)
+			}
+		})
+		return
+	}
+	if a.isEditingMode() {
+		a.State.ExitQuickEdit()
+	}
 	if a.State.PasteFromClipboard() {
 		c.Toast(a.tr().ToastPastedImg)
 	} else {
@@ -812,7 +836,9 @@ func (a *AppUI) openFilePicker() {
 	}
 	a.State.Host.OpenFileDialog(func(paths []string) {
 		if len(paths) > 0 {
-			a.State.OpenPaths(paths)
+			a.guardUnsavedBeforeSwitch(func() {
+				a.State.OpenPaths(paths)
+			})
 		}
 	})
 }
@@ -823,7 +849,9 @@ func (a *AppUI) openFolderPicker() {
 	}
 	a.State.Host.OpenFolderDialog(func(dir string) {
 		if dir != "" {
-			_ = a.State.OpenPath(dir)
+			a.guardUnsavedBeforeSwitch(func() {
+				_ = a.State.OpenPath(dir)
+			})
 		}
 	})
 }
@@ -923,8 +951,15 @@ func (a *AppUI) saveEditedCopy(c *myui.Context) {
 }
 
 func (a *AppUI) saveOverwriteCurrent(c *myui.Context) {
+	a.saveOverwriteCurrentThen(c, nil)
+}
+
+func (a *AppUI) saveOverwriteCurrentThen(c *myui.Context, onDone func()) {
 	curPath := a.State.Playlist.Current()
 	if curPath == "" {
+		if onDone != nil {
+			onDone()
+		}
 		return
 	}
 	ext := filepath.Ext(curPath)
@@ -934,7 +969,11 @@ func (a *AppUI) saveOverwriteCurrent(c *myui.Context) {
 	jpegQ := a.State.Settings.JPEGQuality
 	tr := a.tr()
 
-	c.Toast(tr.ToastSavingCopy)
+	if c != nil {
+		c.Toast(tr.ToastSavingCopy)
+	} else {
+		a.pushToast(tr.ToastSavingCopy)
+	}
 	go func() {
 		src, _, err := decoder.DecodeSource(context.Background(), curPath)
 		if err != nil {
@@ -951,15 +990,23 @@ func (a *AppUI) saveOverwriteCurrent(c *myui.Context) {
 			a.pushToast(tr.ToastSaveFailed + err.Error())
 			return
 		}
-		if a.State.Host != nil {
-			a.State.Host.Update(func() {
-				a.Recipe.Reset()
-				a.Annotations.ResetHard()
-				a.State.Viewport.Rotation90 = 0
-				delete(a.sessionEdits, curPath)
-				a.State.Cache.Clear()
+		finish := func() {
+			a.Recipe.Reset()
+			a.Annotations.ResetHard()
+			a.State.Viewport.Rotation90 = 0
+			a.clearEditHistory()
+			delete(a.sessionEdits, curPath)
+			a.State.Cache.Clear()
+			if onDone != nil {
+				onDone()
+			} else {
 				_ = a.State.OpenPath(curPath)
-			})
+			}
+		}
+		if a.State.Host != nil {
+			a.State.Host.Update(finish)
+		} else {
+			finish()
 		}
 		a.pushToast(fmt.Sprintf(tr.ToastSavedOrigFmt, filepath.Base(curPath)))
 	}()
