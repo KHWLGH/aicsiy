@@ -89,3 +89,58 @@ func TestAcrylicOpacityMigrationPersistenceAndClamp(t *testing.T) {
 		t.Fatalf("expected negative AcrylicOpacity clamped to 0, got %d", lo.AcrylicOpacity)
 	}
 }
+
+func TestAppleLiquidGlassSettingsPersistenceAndMigration(t *testing.T) {
+	def := DefaultSettings()
+	if def.GlassPreset != GlassClear || def.GlassTint != 24 || !def.GlassTintCustomized || def.ReduceTransparency || def.IncreaseContrast {
+		t.Fatalf("unexpected factory defaults for Apple Liquid Glass: %+v", def)
+	}
+
+	// Legacy JSON with old 3-stop GlassCrystal (2) migrates cleanly to GlassClear + GlassTint=12
+	legacyCrystal := filepath.Join(t.TempDir(), "legacy_crystal.json")
+	if err := os.WriteFile(legacyCrystal, []byte(`{"glass_preset":2}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gotCrystal := LoadSettings(legacyCrystal)
+	if gotCrystal.GlassPreset != GlassClear || gotCrystal.GlassTint != 12 || !gotCrystal.GlassTintCustomized {
+		t.Fatalf("expected legacy GlassPreset(2) to migrate to GlassClear/12, got %+v", gotCrystal)
+	}
+
+	// Legacy JSON with old GlassVivid (1) migrates cleanly to GlassTinted + GlassTint=72
+	legacyVivid := filepath.Join(t.TempDir(), "legacy_vivid.json")
+	if err := os.WriteFile(legacyVivid, []byte(`{"glass_preset":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gotVivid := LoadSettings(legacyVivid)
+	if gotVivid.GlassPreset != GlassTinted || gotVivid.GlassTint != 72 || !gotVivid.GlassTintCustomized {
+		t.Fatalf("expected legacy GlassPreset(1) to migrate to GlassTinted/72, got %+v", gotVivid)
+	}
+
+	// Explicit 0% GlassTint + ReduceTransparency + IncreaseContrast round-trips cleanly
+	customPath := filepath.Join(t.TempDir(), "glass_custom.json")
+	cfg := DefaultSettings()
+	cfg.GlassPreset = GlassClear
+	cfg.GlassTint = 0
+	cfg.GlassTintCustomized = true
+	cfg.ReduceTransparency = true
+	cfg.IncreaseContrast = true
+	if err := SaveSettings(customPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := LoadSettings(customPath)
+	if reloaded != cfg {
+		t.Fatalf("expected exact round-trip for Apple Liquid Glass settings: got %+v, want %+v", reloaded, cfg)
+	}
+
+	// Out-of-range GlassTint clamps cleanly to 0..100
+	hi := Settings{GlassTint: 150, GlassTintCustomized: true}
+	hi.Sanitize()
+	if hi.GlassTint != 100 {
+		t.Fatalf("expected GlassTint clamped to 100, got %d", hi.GlassTint)
+	}
+	lo := Settings{GlassTint: -20, GlassTintCustomized: true}
+	lo.Sanitize()
+	if lo.GlassTint != 0 {
+		t.Fatalf("expected GlassTint clamped to 0, got %d", lo.GlassTint)
+	}
+}

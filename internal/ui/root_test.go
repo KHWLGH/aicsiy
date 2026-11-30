@@ -1630,3 +1630,142 @@ func TestQuickEditOverlayExclusivityInteractiveToastAndRichInspector(t *testing.
 		t.Fatalf("expected histChannel=2 (R) after clicking R, got %d", uiApp.histChannel)
 	}
 }
+
+func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangZH
+	st.SettingsPath = filepath.Join(t.TempDir(), "settings.json")
+	uiApp := NewAppUI(st)
+
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.Frame()
+
+	// 1. Viewer-native Welcome screen: clean drop-zone card + format micro-badges, no duplicate top-bar "打开"
+	for _, want := range []string{"aicsiy", "拖入图片或文件夹", "打开图片", "打开文件夹", "粘贴", "RAW", "AVIF", "JXL"} {
+		if !tt.HasText(want) {
+			t.Fatalf("Welcome screen missing %q; got: %v", want, tt.Texts())
+		}
+	}
+	for _, txt := range tt.Texts() {
+		if txt == "打开" {
+			t.Fatalf("Welcome top-bar should no longer duplicate the '打开' text button; texts=%v", tt.Texts())
+		}
+	}
+
+	// 2. Multi-instance support: Ctrl+N, top-right New Window button, and right-click Context Menu "新建窗口"
+	tt.Key(myui.Cmd, myui.KeyN)
+	tt.Frame()
+	if host.spawnedWindows != 1 {
+		t.Fatalf("expected Ctrl+N to spawn 1 new window, got %d", host.spawnedWindows)
+	}
+
+	if err := tt.Click("新建看图窗口 (Ctrl+N)"); err != nil {
+		t.Fatalf("Click Welcome New Window icon button failed: %v", err)
+	}
+	tt.Frame()
+	if host.spawnedWindows != 2 {
+		t.Fatalf("expected Welcome New Window button to spawn 2nd window, got %d", host.spawnedWindows)
+	}
+
+	tt.RightClickAt(120, 260)
+	tt.Frame()
+	if err := tt.Click("新建窗口"); err != nil {
+		t.Fatalf("Click right-click context menu '新建窗口' failed: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+	if host.spawnedWindows != 3 {
+		t.Fatalf("expected right-click '新建窗口' to spawn 3rd window, got %d", host.spawnedWindows)
+	}
+
+	// 3. Apple Liquid Glass controls in Settings Appearance tab (Clear / Tinted, Tint Level, Reduce Transparency, Increase Contrast)
+	st.SettingsOpen = true
+	st.SettingsCat = app.SettingsAppearance
+	tt.Frame()
+	for _, want := range []string{"液态玻璃", "透明", "色调", "着色浓度", "减弱透明度", "增强对比度", "关于软件"} {
+		if !tt.HasText(want) {
+			t.Fatalf("Settings Appearance missing %q; got: %v", want, tt.Texts())
+		}
+	}
+	if tt.HasText(app.VersionTag) {
+		t.Fatalf("Version badge %q must NOT appear outside the About tab", app.VersionTag)
+	}
+
+	// Switch Clear -> Tinted
+	if err := tt.Click("色调"); err != nil {
+		t.Fatalf("Click 色调 failed: %v", err)
+	}
+	tt.Frame()
+	if st.Settings.GlassPreset != app.GlassTinted || st.Settings.GlassTint != 72 {
+		t.Fatalf("expected GlassTinted/72 after clicking 色调, got preset=%v tint=%d", st.Settings.GlassPreset, st.Settings.GlassTint)
+	}
+	tintedClarity := uiApp.glassClarityFactor()
+
+	// Switch Tinted -> Clear
+	if err := tt.Click("透明"); err != nil {
+		t.Fatalf("Click 透明 failed: %v", err)
+	}
+	tt.Frame()
+	if st.Settings.GlassPreset != app.GlassClear || st.Settings.GlassTint != 24 {
+		t.Fatalf("expected GlassClear/24 after clicking 透明, got preset=%v tint=%d", st.Settings.GlassPreset, st.Settings.GlassTint)
+	}
+	clearClarity := uiApp.glassClarityFactor()
+	if clearClarity <= tintedClarity {
+		t.Fatalf("expected Clear clarity (%.2f) > Tinted clarity (%.2f)", clearClarity, tintedClarity)
+	}
+
+	// Toggle Reduce Transparency ON -> hides Tint Level slider and locks Clear/Tinted switcher
+	if err := tt.Click("减弱透明度"); err != nil {
+		t.Fatalf("Click 减弱透明度 failed: %v", err)
+	}
+	tt.Frame()
+	if !st.Settings.ReduceTransparency {
+		t.Fatalf("expected ReduceTransparency=true")
+	}
+	if tt.HasText("着色浓度") {
+		t.Fatalf("expected Tint Level slider hidden while ReduceTransparency is active")
+	}
+	_ = tt.Click("色调")
+	tt.Frame()
+	if st.Settings.GlassPreset != app.GlassClear {
+		t.Fatalf("Clear/Tinted switcher must ignore clicks while ReduceTransparency is active")
+	}
+
+	// Toggle Reduce Transparency OFF and Increase Contrast ON
+	if err := tt.Click("减弱透明度"); err != nil {
+		t.Fatalf("Click 减弱透明度 (off) failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("增强对比度"); err != nil {
+		t.Fatalf("Click 增强对比度 failed: %v", err)
+	}
+	tt.Frame()
+	if st.Settings.ReduceTransparency || !st.Settings.IncreaseContrast {
+		t.Fatalf("expected ReduceTransparency=false, IncreaseContrast=true; got (%v, %v)", st.Settings.ReduceTransparency, st.Settings.IncreaseContrast)
+	}
+
+	// 4. Settings "关于软件" About page -> shows v0.9.0, engine, codecs, and working Copy Version Info button
+	if err := tt.Click("关于软件"); err != nil {
+		t.Fatalf("Click 关于软件 failed: %v", err)
+	}
+	tt.Frame()
+	for _, want := range []string{app.VersionTag, "All I Can See Is You", "MyGo Native GPU · 纯 Go 零依赖", "28 种图像与相机 RAW 格式", "Dark Acrylic · Apple Liquid Glass", "复制版本信息", "定位配置文件"} {
+		if !tt.HasText(want) {
+			t.Fatalf("Settings About page missing %q; got: %v", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("复制版本信息"); err != nil {
+		t.Fatalf("Click 复制版本信息 failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("已复制 aicsiy " + app.VersionTag) {
+		t.Fatalf("expected copy version toast; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("定位配置文件"); err != nil {
+		t.Fatalf("Click 定位配置文件 failed: %v", err)
+	}
+	tt.Frame()
+	if host.revealedPath != st.SettingsPath {
+		t.Fatalf("expected ShowInFolder(%q), got %q", st.SettingsPath, host.revealedPath)
+	}
+}
