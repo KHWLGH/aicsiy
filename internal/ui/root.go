@@ -214,6 +214,7 @@ func NewAppUI(state *app.State) *AppUI {
 		a.annotateUI.SelectedIdx = -1
 		a.annotateUI.EditingText = false
 		a.annotateUI.drawing = false
+		a.annotateUI.erasing = false
 		a.annotateUI.moving = false
 		a.annotateUI.resizing = ""
 		if path == "" {

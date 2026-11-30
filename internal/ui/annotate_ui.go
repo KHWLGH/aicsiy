@@ -40,14 +40,15 @@ type mosaicThumbKey struct {
 }
 
 type mosaicPatchKey struct {
-	thumbGen uint64
-	shape    editor.MosaicShape
-	mode     editor.MosaicMode
-	x0, y0   float64
-	x1, y1   float64
-	width    float64
-	ptsLen   int
-	ptsHash  uint64
+	thumbGen  uint64
+	shape     editor.MosaicShape
+	mode      editor.MosaicMode
+	x0, y0    float64
+	x1, y1    float64
+	width     float64
+	ptsLen    int
+	ptsHash   uint64
+	eraseHash uint64
 }
 
 type cachedMosaicPatch struct {
@@ -120,6 +121,31 @@ type AnnotateUIState struct {
 	moveLastNX      float64
 	moveLastNY      float64
 	draft           editor.Annotation
+
+	// Dual-mode non-destructive Eraser (Partial stroke/mosaic cutout vs Object sweep delete)
+	EraserObjectMode     bool
+	EraserModeCustomized bool
+	erasing              bool
+	eraseRecorded        bool
+	eraseNewStroke       bool
+	eraseLastNX          float64
+	eraseLastNY          float64
+	eraseLastSX          float32
+	eraseLastSY          float32
+	pointerInStage       bool
+	pointerScrX          float32
+	pointerScrY          float32
+}
+
+func (s *AnnotateUIState) eraserRadiusNorm() float64 {
+	switch s.StrokeStep {
+	case 0:
+		return 0.014
+	case 2:
+		return 0.038
+	default:
+		return 0.024
+	}
 }
 
 func (s *AnnotateUIState) strokeWidthNorm() float64 {
@@ -361,6 +387,7 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 			{editor.AnnotateStep, "step", IconToolStep, tr.ToolStep},
 			{editor.AnnotateText, "text", IconToolText, tr.ToolText},
 			{editor.AnnotateMosaic, "mosaic", IconToolMosaic, tr.ToolMosaic},
+			{editor.AnnotateEraser, "eraser", IconToolEraser, tr.ToolEraser},
 		}
 
 		bar.Children(func() {
@@ -385,6 +412,19 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 				if btn.Clicked() {
 					a.commitPendingText()
 					a.annotateUI.Tool = item.kind
+					if item.kind == editor.AnnotateEraser {
+						a.annotateUI.SelectedIdx = -1
+						if !a.annotateUI.EraserModeCustomized {
+							hasPartialTarget := false
+							for _, it := range a.Annotations.Items {
+								if it.Kind == editor.AnnotatePen || it.Kind == editor.AnnotateHighlighter || it.Kind == editor.AnnotateMosaic {
+									hasPartialTarget = true
+									break
+								}
+							}
+							a.annotateUI.EraserObjectMode = len(a.Annotations.Items) > 0 && !hasPartialTarget
+						}
+					}
 				}
 			}
 
@@ -449,12 +489,13 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 	if selItem != nil {
 		activeKind = selItem.Kind
 	}
-	showColorInspector := (activeKind != editor.AnnotateSelect && activeKind != editor.AnnotateMosaic) || a.annotateUI.EditingText
-	showTextInspector := a.annotateUI.Tool == editor.AnnotateText || a.annotateUI.EditingText || (selItem != nil && selItem.Kind == editor.AnnotateText)
-	showFillInspector := a.annotateUI.Tool == editor.AnnotateRect || a.annotateUI.Tool == editor.AnnotateEllipse ||
-		(selItem != nil && (selItem.Kind == editor.AnnotateRect || selItem.Kind == editor.AnnotateEllipse))
-	showMosaicInspector := activeKind == editor.AnnotateMosaic
-	showOpacity := a.annotateUI.Tool != editor.AnnotateMosaic && !(selItem != nil && selItem.Kind == editor.AnnotateMosaic)
+	isEraser := a.annotateUI.Tool == editor.AnnotateEraser
+	showColorInspector := !isEraser && ((activeKind != editor.AnnotateSelect && activeKind != editor.AnnotateMosaic) || a.annotateUI.EditingText)
+	showTextInspector := !isEraser && (a.annotateUI.Tool == editor.AnnotateText || a.annotateUI.EditingText || (selItem != nil && selItem.Kind == editor.AnnotateText))
+	showFillInspector := !isEraser && (a.annotateUI.Tool == editor.AnnotateRect || a.annotateUI.Tool == editor.AnnotateEllipse ||
+		(selItem != nil && (selItem.Kind == editor.AnnotateRect || selItem.Kind == editor.AnnotateEllipse)))
+	showMosaicInspector := !isEraser && activeKind == editor.AnnotateMosaic
+	showOpacity := !isEraser && a.annotateUI.Tool != editor.AnnotateMosaic && !(selItem != nil && selItem.Kind == editor.AnnotateMosaic)
 
 	myui.Column(c.Key("ann-drawer-root")).
 		Grow(1).Shrink(1).MinHeight(0).FillWidth().
@@ -891,10 +932,50 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 						})
 					}
 
-					// 5. Stroke & Mosaic Block Size Segmented Control
+					// 4c. Contextual Dual-Mode Eraser Controls (Partial stroke/mosaic vs Object sweep)
+					if isEraser {
+						myui.Column(c.Key("ann-sec-eraser")).FillWidth().Gap(7).Children(func() {
+							myui.Text(c, tr.EraserModeHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+							erTrack := myui.Row(c.Key("ann-eraser-mode-bar")).FillWidth().Padding(3).Gap(2)
+							StyleSegmentedTrack(erTrack, 10)
+							erModes := []struct {
+								obj   bool
+								key   string
+								label string
+							}{
+								{false, "partial", tr.EraserModePartial},
+								{true, "object", tr.EraserModeObject},
+							}
+							erTrack.Children(func() {
+								for _, opt := range erModes {
+									opt := opt
+									act := a.annotateUI.EraserObjectMode == opt.obj
+									b := myui.Box(c.Key("ann-ermode-" + opt.key)).Grow(1).Height(26).Center().Cursor(myui.CursorPointer).Label(opt.label)
+									StyleMattePill(b, 7, act, b.Hovered())
+									fg := ColorTextSecondary
+									if act {
+										fg = ColorTextPrimary
+									}
+									b.Children(func() {
+										myui.Text(c, opt.label).FontSize(11).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
+									})
+									if b.Clicked() {
+										a.annotateUI.EraserObjectMode = opt.obj
+										a.annotateUI.EraserModeCustomized = true
+									}
+								}
+							})
+						})
+					}
+
+					// 5. Stroke, Mosaic Block & Eraser Size Segmented Control
 					if !showTextInspector {
+						sizeHeading := tr.AnnSizeHeading
+						if isEraser {
+							sizeHeading = tr.EraserSizeHeading
+						}
 						myui.Column(c.Key("ann-sec-size")).FillWidth().Gap(8).Children(func() {
-							myui.Text(c, tr.AnnSizeHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
+							myui.Text(c, sizeHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
 							szTrack := myui.Row(c).FillWidth().Padding(3).Gap(2)
 							StyleSegmentedTrack(szTrack, 10)
 							szLabels := []string{tr.SizeThin, tr.SizeMed, tr.SizeBold}
@@ -1645,7 +1726,7 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 		}
 	}
 
-	hitExisting := func(lx, ly float32) int {
+	hitObjectWithRadius := func(lx, ly, extra float32) int {
 		for i := len(a.Annotations.Items) - 1; i >= 0; i-- {
 			it := a.Annotations.Items[i]
 			x0, y0 := toLocalScr(it.X0, it.Y0)
@@ -1654,13 +1735,13 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 			minY, maxY := min(y0, y1), max(y0, y1)
 			switch it.Kind {
 			case editor.AnnotateArrow, editor.AnnotateLine:
-				if segDist(lx, ly, x0, y0, x1, y1) <= 10 {
+				if segDist(lx, ly, x0, y0, x1, y1) <= 10+extra {
 					return i
 				}
 			case editor.AnnotateRect, editor.AnnotateEllipse:
-				if lx >= minX-8 && lx <= maxX+8 && ly >= minY-8 && ly <= maxY+8 {
-					inInterior := lx > minX+8 && lx < maxX-8 && ly > minY+8 && ly < maxY-8
-					if !inInterior || it.FillMode != editor.ShapeFillNone || a.annotateUI.Tool == editor.AnnotateSelect {
+				if lx >= minX-8-extra && lx <= maxX+8+extra && ly >= minY-8-extra && ly <= maxY+8+extra {
+					inInterior := lx > minX+8+extra && lx < maxX-8-extra && ly > minY+8+extra && ly < maxY-8-extra
+					if !inInterior || it.FillMode != editor.ShapeFillNone || a.annotateUI.Tool == editor.AnnotateSelect || extra > 0 {
 						return i
 					}
 				}
@@ -1668,12 +1749,12 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				switch it.MosaicShape {
 				case editor.MosaicShapeEllipse:
 					cx, cy := (minX+maxX)*0.5, (minY+maxY)*0.5
-					rx, ry := max((maxX-minX)*0.5, 6), max((maxY-minY)*0.5, 6)
+					rx, ry := max((maxX-minX)*0.5+extra, 6), max((maxY-minY)*0.5+extra, 6)
 					if math.Hypot(float64((lx-cx)/rx), float64((ly-cy)/ry)) <= 1.08 {
 						return i
 					}
 				case editor.MosaicShapeBrush:
-					br := max(float32(it.Width)*base*2.6, 12.0)
+					br := max(float32(it.Width)*base*2.6, 12.0) + extra
 					if len(it.Points) >= 2 {
 						for j := 1; j < len(it.Points); j++ {
 							px0, py0 := toLocalScr(it.Points[j-1][0], it.Points[j-1][1])
@@ -1686,31 +1767,69 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 						return i
 					}
 				default:
-					if lx >= minX-4 && lx <= maxX+4 && ly >= minY-4 && ly <= maxY+4 {
+					if lx >= minX-4-extra && lx <= maxX+4+extra && ly >= minY-4-extra && ly <= maxY+4+extra {
 						return i
 					}
 				}
 			case editor.AnnotateStep:
-				stepR := max(float32(it.Width)*base*2.6, 12.0)
+				stepR := max(float32(it.Width)*base*2.6, 12.0) + extra
 				if dist2D(lx, ly, x0, y0) <= stepR+6 {
 					return i
 				}
 			case editor.AnnotateText:
 				tr := textRects[i]
-				if lx >= tr.X-4 && lx <= tr.X+tr.W+4 && ly >= tr.Y-4 && ly <= tr.Y+tr.H+4 {
+				if lx >= tr.X-4-extra && lx <= tr.X+tr.W+4+extra && ly >= tr.Y-4-extra && ly <= tr.Y+tr.H+4+extra {
 					return i
 				}
 			case editor.AnnotatePen, editor.AnnotateHighlighter:
 				for j := 1; j < len(it.Points); j++ {
 					px0, py0 := toLocalScr(it.Points[j-1][0], it.Points[j-1][1])
 					px1, py1 := toLocalScr(it.Points[j][0], it.Points[j][1])
-					if segDist(lx, ly, px0, py0, px1, py1) <= 12 {
+					if segDist(lx, ly, px0, py0, px1, py1) <= 12+extra {
 						return i
 					}
 				}
 			}
 		}
 		return -1
+	}
+	hitExisting := func(lx, ly float32) int { return hitObjectWithRadius(lx, ly, 0) }
+	eraserScrRad := max(float32(a.annotateUI.eraserRadiusNorm())*base, 8.0)
+
+	applyEraserSegment := func(nx0, ny0, nx1, ny1 float64, sx0, sy0, sx1, sy1 float32) {
+		recordOnce := func() {
+			if !a.annotateUI.eraseRecorded {
+				a.Annotations.RecordSnapshot()
+				a.annotateUI.eraseRecorded = true
+			}
+		}
+		if a.annotateUI.EraserObjectMode {
+			dist := dist2D(sx0, sy0, sx1, sy1)
+			steps := max(int(math.Ceil(float64(dist)/max(float64(eraserScrRad)*0.45, 4.0))), 1)
+			if steps > 32 {
+				steps = 32
+			}
+			for k := 0; k <= steps; k++ {
+				t := float32(k) / float32(steps)
+				px := sx0 + (sx1-sx0)*t
+				py := sy0 + (sy1-sy0)*t
+				for {
+					idx := hitObjectWithRadius(px, py, eraserScrRad*0.75)
+					if idx < 0 {
+						break
+					}
+					recordOnce()
+					a.Annotations.Items = append(a.Annotations.Items[:idx], a.Annotations.Items[idx+1:]...)
+					delete(textRects, idx)
+					a.annotateUI.SelectedIdx = -1
+				}
+			}
+			return
+		}
+		if a.Annotations.ErasePartialAtSegment(nx0, ny0, nx1, ny1, a.annotateUI.eraserRadiusNorm(), a.annotateUI.eraseNewStroke, recordOnce) {
+			a.annotateUI.SelectedIdx = -1
+		}
+		a.annotateUI.eraseNewStroke = false
 	}
 
 	layer := myui.Box(c.Key("annotate-stage-layer")).Absolute().Fill()
@@ -1739,7 +1858,7 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 		}
 
 		layer.HitTest(func(x, y float32, r myui.Rect) bool {
-			if a.annotateUI.drawing || a.annotateUI.moving || a.annotateUI.panningCanvas || a.annotateUI.resizing != "" || a.annotateUI.EditingText {
+			if a.annotateUI.drawing || a.annotateUI.erasing || a.annotateUI.moving || a.annotateUI.panningCanvas || a.annotateUI.resizing != "" || a.annotateUI.EditingText {
 				return true
 			}
 			return x >= r.X+dst.X && x <= r.X+dst.X+dst.W && y >= r.Y+dst.Y && y <= r.Y+dst.Y+dst.H
@@ -1783,6 +1902,23 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				}
 
 				nx, ny := toNorm(ev.X, ev.Y)
+				a.annotateUI.pointerInStage = true
+				a.annotateUI.pointerScrX = ev.X
+				a.annotateUI.pointerScrY = ev.Y
+
+				// Conflict-free Dual-Mode Eraser: NEVER hijacks clicks to select/move existing items!
+				if a.annotateUI.Tool == editor.AnnotateEraser {
+					a.annotateUI.SelectedIdx = -1
+					a.annotateUI.erasing = true
+					a.annotateUI.eraseRecorded = false
+					a.annotateUI.eraseNewStroke = true
+					a.annotateUI.eraseLastNX = nx
+					a.annotateUI.eraseLastNY = ny
+					a.annotateUI.eraseLastSX = ev.X
+					a.annotateUI.eraseLastSY = ev.Y
+					applyEraserSegment(nx, ny, nx, ny, ev.X, ev.Y, ev.X, ev.Y)
+					return true
+				}
 
 				// Check endpoint/corner/scale resize handles on currently selected annotation first!
 				if selIdx := a.annotateUI.SelectedIdx; selIdx >= 0 && selIdx < len(a.Annotations.Items) {
@@ -1924,6 +2060,18 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				return true
 
 			case myui.InputPointerMove:
+				a.annotateUI.pointerInStage = true
+				a.annotateUI.pointerScrX = ev.X
+				a.annotateUI.pointerScrY = ev.Y
+				if a.annotateUI.erasing {
+					nx, ny := toNorm(ev.X, ev.Y)
+					applyEraserSegment(a.annotateUI.eraseLastNX, a.annotateUI.eraseLastNY, nx, ny, a.annotateUI.eraseLastSX, a.annotateUI.eraseLastSY, ev.X, ev.Y)
+					a.annotateUI.eraseLastNX = nx
+					a.annotateUI.eraseLastNY = ny
+					a.annotateUI.eraseLastSX = ev.X
+					a.annotateUI.eraseLastSY = ev.Y
+					return true
+				}
 				if a.annotateUI.panningCanvas {
 					dx := ev.X - a.annotateUI.panLastX
 					dy := ev.Y - a.annotateUI.panLastY
@@ -2018,6 +2166,12 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				return true
 
 			case myui.InputPointerUp:
+				if a.annotateUI.erasing {
+					a.annotateUI.erasing = false
+					a.annotateUI.eraseRecorded = false
+					a.annotateUI.eraseNewStroke = false
+					return true
+				}
 				if a.annotateUI.panningCanvas {
 					a.annotateUI.panningCanvas = false
 					return true
@@ -2202,6 +2356,22 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				}
 				paintAnnotationLive(p, fullBox, visCrop, a.annotateUI.draft, draftPatch, false, true, myui.Rect{})
 			}
+			// Crisp live circular Eraser brush ring preview on the canvas
+			if interactive && a.annotateUI.Tool == editor.AnnotateEraser && a.annotateUI.pointerInStage {
+				ex := r.X + a.annotateUI.pointerScrX
+				ey := r.Y + a.annotateUI.pointerScrY
+				er := eraserScrRad
+				ringRect := myui.Rect{X: ex - er, Y: ey - er, W: er * 2, H: er * 2}
+				fillCol := myui.RGBA(255, 255, 255, 0.08)
+				strokeCol := myui.RGBA(255, 255, 255, 0.88)
+				if a.annotateUI.EraserObjectMode {
+					fillCol = myui.RGBA(248, 113, 113, 0.10)
+					strokeCol = myui.RGBA(252, 165, 165, 0.92)
+				}
+				p.Fill(ringRect, fillCol, er)
+				p.Stroke(myui.Rect{X: ex - er - 1, Y: ey - er - 1, W: (er + 1) * 2, H: (er + 1) * 2}, myui.RGBA(0, 0, 0, 0.45), er+1, 1)
+				p.Stroke(ringRect, strokeCol, er, 1.3)
+			}
 		})
 	})
 }
@@ -2241,6 +2411,20 @@ func pointsHash(pts [][2]float64) uint64 {
 		h ^= math.Float64bits(pt[0])
 		h *= 1099511628211
 		h ^= math.Float64bits(pt[1])
+		h *= 1099511628211
+	}
+	return h
+}
+
+func erasePathsHash(eps []editor.EraserStroke) uint64 {
+	if len(eps) == 0 {
+		return 0
+	}
+	var h uint64 = 1469598103934665603
+	for _, ep := range eps {
+		h ^= math.Float64bits(ep.Radius)
+		h *= 1099511628211
+		h ^= pointsHash(ep.Points)
 		h *= 1099511628211
 	}
 	return h
@@ -2382,16 +2566,17 @@ func (a *AppUI) getCachedMosaicPatch(slot int, ann editor.Annotation, isDraft bo
 	}
 
 	key := mosaicPatchKey{
-		thumbGen: a.annotateUI.mosaicThumbGen,
-		shape:    ann.MosaicShape,
-		mode:     ann.MosaicMode,
-		x0:       ann.X0,
-		y0:       ann.Y0,
-		x1:       ann.X1,
-		y1:       ann.Y1,
-		width:    ann.Width,
-		ptsLen:   len(ann.Points),
-		ptsHash:  pointsHash(ann.Points),
+		thumbGen:  a.annotateUI.mosaicThumbGen,
+		shape:     ann.MosaicShape,
+		mode:      ann.MosaicMode,
+		x0:        ann.X0,
+		y0:        ann.Y0,
+		x1:        ann.X1,
+		y1:        ann.Y1,
+		width:     ann.Width,
+		ptsLen:    len(ann.Points),
+		ptsHash:   pointsHash(ann.Points),
+		eraseHash: erasePathsHash(ann.ErasePaths),
 	}
 	if entry.bmp != nil && entry.key == key && !entry.bounds.Empty() {
 		return entry

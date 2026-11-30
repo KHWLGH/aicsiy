@@ -248,6 +248,11 @@ type Strings struct {
 	ToolStep        string
 	ToolText        string
 	ToolMosaic      string
+	ToolEraser      string
+	EraserModeHeading string
+	EraserModePartial string
+	EraserModeObject  string
+	EraserSizeHeading string
 	TextPrompt       string
 	TextPlaceholder  string
 	TextStyleHeading string
@@ -651,6 +656,11 @@ var zhStrings = Strings{
 	ToolStep:          "序号",
 	ToolText:          "文字",
 	ToolMosaic:        "马赛克",
+	ToolEraser:        "橡皮擦",
+	EraserModeHeading: "橡皮擦模式",
+	EraserModePartial: "局部擦除",
+	EraserModeObject:  "对象擦除",
+	EraserSizeHeading: "橡皮大小",
 	TextPrompt:       "输入标注文字（回车确认，Esc 取消）",
 	TextPlaceholder:  "输入标注文字...",
 	TextStyleHeading: "文字样式与排版",
@@ -1049,6 +1059,11 @@ var enStrings = Strings{
 	ToolStep:          "Step Counter",
 	ToolText:          "Text",
 	ToolMosaic:        "Mosaic",
+	ToolEraser:        "Eraser",
+	EraserModeHeading: "Eraser Mode",
+	EraserModePartial: "Partial",
+	EraserModeObject:  "Object",
+	EraserSizeHeading: "Eraser Size",
 	TextPrompt:       "Type annotation text (Enter to confirm, Esc to cancel)",
 	TextPlaceholder:  "Type label...",
 	TextStyleHeading: "Text Style & Font",

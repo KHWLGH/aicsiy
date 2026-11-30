@@ -70,6 +70,7 @@ var (
 	IconToolStep    = strokeIcon(`<circle cx="8" cy="8" r="5.6"/><path d="M7.1 6.2L8.3 5.2v5.6M6.8 10.8h2.8"/>`)
 	IconToolText    = strokeIcon(`<path d="M3.2 3.5h9.6M8 3.5v9M5.8 12.5h4.4"/>`)
 	IconToolMosaic  = myui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor"><rect x="2" y="2" width="4" height="4" rx="0.6"/><rect x="10" y="2" width="4" height="4" rx="0.6"/><rect x="6" y="6" width="4" height="4" rx="0.6"/><rect x="2" y="10" width="4" height="4" rx="0.6"/><rect x="10" y="10" width="4" height="4" rx="0.6"/><rect x="6" y="2" width="4" height="4" fill-opacity="0.3"/><rect x="2" y="6" width="4" height="4" fill-opacity="0.3"/><rect x="10" y="6" width="4" height="4" fill-opacity="0.3"/><rect x="6" y="10" width="4" height="4" fill-opacity="0.3"/></svg>`))
+	IconToolEraser  = strokeIcon(`<path d="M9.6 2.8l3.6 3.6a1.4 1.4 0 0 1 0 2l-5.4 5.4H4.2l-1.6-1.6a1.4 1.4 0 0 1 0-2l5-5.4a1.4 1.4 0 0 1 2 0z"/><path d="M6.2 6.2l3.6 3.6"/><path d="M7.8 13.8h5.6"/>`)
 	IconEllipse     = IconToolEllipse
 
 	// Brand mark SVG echoing the blueprint app icon
