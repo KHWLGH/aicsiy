@@ -233,8 +233,8 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 				doneBtn.Background(myui.RGBA(56, 189, 248, 0.24))
 			}
 			doneBtn.Children(func() {
-				myui.Icon(c, IconCheck).Size(13, 13).TextColor(ColorAccentBright)
-				myui.Text(c, tr.DoneAnnotate).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
+				myui.Icon(c, IconCheck).Size(13, 13).TextColor(ColorAccentBright).Shrink(0)
+				myui.Text(c, tr.DoneAnnotate).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 			})
 			if doneBtn.Clicked() {
 				a.commitPendingText()
@@ -302,7 +302,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 							fitBtn := myui.Box(c.Key("ann-side-fit")).Grow(1).Height(26).Center().Cursor(myui.CursorPointer).Label(tr.Fit)
 							StyleMattePill(fitBtn, 7, isFit, fitBtn.Hovered())
 							fitBtn.Children(func() {
-								myui.Text(c, tr.Fit).FontSize(11.5).TextColor(ColorTextPrimary).SingleLine()
+								myui.Text(c, tr.Fit).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 							})
 							if fitBtn.Clicked() {
 								st.Viewport.Fit()
@@ -311,7 +311,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 							oneBtn := myui.Box(c.Key("ann-side-1x")).Grow(1).Height(26).Center().Cursor(myui.CursorPointer).Label(tr.ActualSize)
 							StyleMattePill(oneBtn, 7, isActual, oneBtn.Hovered())
 							oneBtn.Children(func() {
-								myui.Text(c, tr.ActualSize).FontSize(11.5).TextColor(ColorTextPrimary).SingleLine()
+								myui.Text(c, tr.ActualSize).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 							})
 							if oneBtn.Clicked() && imgW > 0 {
 								st.Viewport.SetActualSize(-1, -1, st.StageW, st.StageH, imgW, imgH, insets)
@@ -409,10 +409,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 										fg = ColorTextPrimary
 									}
 									b.Children(func() {
-										t := myui.Text(c, opt.label).FontSize(11).TextColor(fg).SingleLine()
-										if act {
-											t.FontWeight(600)
-										}
+										myui.Text(c, opt.label).FontSize(11).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
 									})
 									if b.Clicked() {
 										a.annotateUI.FillMode = opt.mode
@@ -450,8 +447,8 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 									}
 									rDot := dotRadii[i]
 									sb.Children(func() {
-										myui.Box(c).Size(rDot*2, rDot*2).Radius(rDot).Background(fg)
-										myui.Text(c, szLabels[i]).FontSize(11.5).TextColor(fg).SingleLine()
+										myui.Box(c).Size(rDot*2, rDot*2).Radius(rDot).Background(fg).Shrink(0)
+										myui.Text(c, szLabels[i]).FontSize(11.5).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
 									})
 									if sb.Clicked() {
 										a.annotateUI.StrokeStep = i
@@ -624,7 +621,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 					Label(tr.BackToQuickEdit)
 				StyleSubtleBtn(backQEBtn, 18, false, backQEBtn.Hovered())
 				backQEBtn.Children(func() {
-					myui.Text(c, tr.BackToQuickEdit).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
+					myui.Text(c, tr.BackToQuickEdit).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 				})
 				if backQEBtn.Clicked() {
 					a.commitPendingText()
@@ -657,9 +654,9 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 					saveBtn.Background(myui.RGBA(255, 255, 255, 0.24)).Border(1, myui.RGBA(255, 255, 255, 0.36))
 				}
 				saveBtn.Children(func() {
-					myui.Text(c, tr.SaveActionBtn).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
+					myui.Text(c, tr.SaveActionBtn).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 					myui.Box(c).Padding(1, 5).Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
-						myui.Text(c, cmdKeySymbol()+"S").FontSize(10).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
+						myui.Text(c, cmdKeySymbol()+"S").FontSize(10).Font("monospace").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 					})
 				})
 				if saveBtn.Clicked() {
@@ -771,10 +768,7 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 						fg = ColorTextPrimary
 					}
 					b.Children(func() {
-						t := myui.Text(c, opt.label).FontSize(10.5).TextColor(fg).SingleLine()
-						if act {
-							t.FontWeight(600)
-						}
+						myui.Text(c, opt.label).FontSize(10.5).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
 					})
 					if b.Clicked() {
 						a.annotateUI.TextFont = opt.f

@@ -42,8 +42,8 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 				exitBtn.IgnoreInput(true)
 			}
 			exitBtn.Children(func() {
-				myui.Icon(c, IconArrowLeft).Size(13, 13).TextColor(ColorAccentCyan)
-				myui.Text(c, tr.ExitPureCanvas).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
+				myui.Icon(c, IconArrowLeft).Size(13, 13).TextColor(ColorAccentCyan).Shrink(0)
+				myui.Text(c, tr.ExitPureCanvas).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 			})
 			if exitBtn.Clicked() {
 				st.PureCanvas = false
@@ -109,7 +109,7 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 				pctBtn.Background(ColorPillHover)
 			}
 			pctBtn.Children(func() {
-				myui.Text(c, zoomLbl).FontSize(12.5).FontWeight(600).FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine()
+				myui.Text(c, zoomLbl).FontSize(12.5).FontWeight(600).FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 			})
 			if pctBtn.Clicked() && imgW > 0 {
 				cx, cy := st.Viewport.AnchorCenter(stageW, stageH, imgW, imgH, insets)

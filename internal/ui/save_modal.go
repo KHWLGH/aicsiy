@@ -197,7 +197,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 						myui.Icon(c, IconSave).Size(17, 17).TextColor(ColorAccentBright)
 					})
 					myui.Column(c).Grow(1).Gap(3).Children(func() {
-						myui.Text(c, title).FontSize(14.5).Bold().TextColor(ColorTextPrimary).SingleLine()
+						myui.Text(c, title).FontSize(14.5).Bold().TextColor(ColorTextPrimary).NoWrap()
 						myui.Text(c, desc).FontSize(11.5).TextColor(ColorTextSecondary)
 					})
 				})
@@ -231,7 +231,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 						Label(tr.CancelBtn)
 					StyleSubtleBtn(cancelBtn, 16, false, cancelBtn.Hovered())
 					cancelBtn.Children(func() {
-						myui.Text(c, tr.CancelBtn).FontSize(12).FontWeight(500).TextColor(ColorTextSecondary).SingleLine()
+						myui.Text(c, tr.CancelBtn).FontSize(12).FontWeight(500).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 					})
 					if cancelBtn.Clicked() {
 						a.savePrompt = savePromptNone
@@ -289,8 +289,8 @@ func saveModalOptionRow(c *myui.Context, key string, ico *myui.SVG, title, subti
 			myui.Icon(c, ico).Size(14, 14).TextColor(icoCol)
 		})
 		myui.Column(c).Grow(1).Gap(2).Children(func() {
-			myui.Text(c, title).FontSize(12.5).FontWeight(600).TextColor(titleCol).SingleLine()
-			myui.Text(c, subtitle).FontSize(11).TextColor(ColorTextMuted).SingleLine()
+			myui.Text(c, title).FontSize(12.5).FontWeight(600).TextColor(titleCol).NoWrap()
+			myui.Text(c, subtitle).FontSize(11).TextColor(ColorTextMuted).NoWrap()
 		})
 	})
 	return row

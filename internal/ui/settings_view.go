@@ -96,12 +96,12 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 				rail.Children(func() {
 					myui.Row(c).FillWidth().Padding(2, 6, 12, 6).Gap(8).AlignItems(myui.Center).Children(func() {
 						if brandIconBitmap != nil {
-							myui.Image(c, brandIconBitmap).Size(24, 24).Radius(6)
+							myui.Image(c, brandIconBitmap).Size(24, 24).Radius(6).Shrink(0)
 						}
-						myui.Text(c, tr.SettingsTitle).FontSize(14.5).Bold().TextColor(ColorTextPrimary).SingleLine()
+						myui.Text(c, tr.SettingsTitle).FontSize(14.5).Bold().TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 						myui.Spacer(c)
-						myui.Box(c).Padding(1, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
-							myui.Text(c, "v0.8.0").FontSize(9.5).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
+						myui.Box(c).Padding(1, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
+							myui.Text(c, "v0.8.0").FontSize(9.5).Font("monospace").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 						})
 					})
 
@@ -136,11 +136,8 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 							icoCol = ColorTextPrimary
 						}
 						nav.Children(func() {
-							myui.Icon(c, item.ico).Size(14, 14).TextColor(icoCol)
-							t := myui.Text(c, item.label).FontSize(12.5).TextColor(fg).SingleLine()
-							if active {
-								t.FontWeight(600)
-							}
+							myui.Icon(c, item.ico).Size(14, 14).TextColor(icoCol).Shrink(0)
+							myui.Text(c, item.label).FontSize(12.5).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
 						})
 						if nav.Clicked() {
 							st.SettingsCat = item.cat
@@ -156,8 +153,8 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 						Label(tr.SetResetDefaults)
 					StyleSubtleBtn(rstBtn, 8, false, rstBtn.Hovered())
 					rstBtn.Children(func() {
-						myui.Icon(c, IconReset).Size(12, 12).TextColor(ColorTextPrimary)
-						myui.Text(c, tr.SetResetDefaults).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
+						myui.Icon(c, IconReset).Size(12, 12).TextColor(ColorTextPrimary).Shrink(0)
+						myui.Text(c, tr.SetResetDefaults).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 					})
 					if rstBtn.Clicked() {
 						st.Settings = app.DefaultSettings()
@@ -201,7 +198,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 						FillWidth().Height(50).Padding(4, 20, 0, 20).
 						AlignItems(myui.Center).Shrink(0).
 						Children(func() {
-							myui.Text(c, activeTitle).Grow(1).FontSize(15).Bold().TextColor(ColorTextPrimary).SingleLine()
+							myui.Text(c, activeTitle).Grow(1).FontSize(15).Bold().TextColor(ColorTextPrimary).NoWrap()
 
 							closeBtn := myui.Box(c.Key("settings-close-btn")).
 								Size(28, 28).Center().
@@ -267,10 +264,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 					b := myui.Box(c.Key("lang-opt-" + opt.code)).Grow(1).Height(26).Center().Cursor(myui.CursorPointer).Label(opt.label)
 					StyleMattePill(b, 7, act, b.Hovered())
 					b.Children(func() {
-						t := myui.Text(c, opt.label).FontSize(11.5).TextColor(ColorTextPrimary).SingleLine()
-						if act {
-							t.FontWeight(600)
-						}
+						myui.Text(c, opt.label).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 					})
 					if b.Clicked() {
 						st.Settings.Language = opt.code
@@ -302,10 +296,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 					b := myui.Box(c.Key("gl-opt-" + opt.key)).Grow(1).Height(26).Center().Cursor(myui.CursorPointer).Label(opt.label)
 					StyleMattePill(b, 7, act, b.Hovered())
 					b.Children(func() {
-						t := myui.Text(c, opt.label).FontSize(11.5).TextColor(ColorTextPrimary).SingleLine()
-						if act {
-							t.FontWeight(600)
-						}
+						myui.Text(c, opt.label).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 					})
 					if b.Clicked() {
 						st.Settings.GlassPreset = opt.p
@@ -327,7 +318,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 	StyleSettingsCard(bgCard, 12)
 	bgCard.Children(func() {
 		myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(7).Children(func() {
-			myui.Text(c, tr.SetBgTitle).FontSize(12.5).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
+			myui.Text(c, tr.SetBgTitle).FontSize(12.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 			settingsKeyCap(c, "B")
 		})
 		bgs := []struct {
@@ -361,10 +352,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 							}, 6)
 						})
 					}
-					t := myui.Text(c, opt.label).FontSize(11.5).TextColor(ColorTextPrimary).SingleLine()
-					if act {
-						t.FontWeight(600)
-					}
+					myui.Text(c, opt.label).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 				})
 				if card.Clicked() {
 					st.SetBgStyle(opt.bg)
@@ -398,10 +386,7 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context) {
 					b := myui.Box(c.Key("wh-opt-" + opt.key)).Grow(1).Height(26).Center().Cursor(myui.CursorPointer).Label(opt.label)
 					StyleMattePill(b, 7, act, b.Hovered())
 					b.Children(func() {
-						t := myui.Text(c, opt.label).FontSize(11.5).TextColor(ColorTextPrimary).SingleLine()
-						if act {
-							t.FontWeight(600)
-						}
+						myui.Text(c, opt.label).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 					})
 					if b.Clicked() {
 						st.Settings.WheelMode = opt.m
@@ -431,10 +416,7 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context) {
 					b := myui.Box(c.Key("dz-opt-" + opt.key)).Grow(1).Height(26).Center().Cursor(myui.CursorPointer).Label(opt.label)
 					StyleMattePill(b, 7, act, b.Hovered())
 					b.Children(func() {
-						t := myui.Text(c, opt.label).FontSize(11.5).TextColor(ColorTextPrimary).SingleLine()
-						if act {
-							t.FontWeight(600)
-						}
+						myui.Text(c, opt.label).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 					})
 					if b.Clicked() {
 						st.Settings.DefaultActual = opt.actual
@@ -476,7 +458,7 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context) {
 				btn := myui.Box(c.Key("btn-win-assoc")).Height(28).Padding(0, 14).Center().Cursor(myui.CursorPointer).Label(btnLbl)
 				StyleSubtleBtn(btn, 8, !assoc, btn.Hovered())
 				btn.Children(func() {
-					myui.Text(c, btnLbl).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
+					myui.Text(c, btnLbl).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 				})
 				if btn.Clicked() {
 					if assoc {
@@ -504,7 +486,7 @@ func (a *AppUI) buildSettingsExportPane(c *myui.Context) {
 
 	settingsGroup(c, "set-grp-export", func() {
 		myui.Column(c.Key("set-expfmt")).FillWidth().Padding(12, 14).Gap(9).Children(func() {
-			myui.Text(c, tr.SetExportFmtTitle).FontSize(12.5).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
+			myui.Text(c, tr.SetExportFmtTitle).FontSize(12.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 			fmts := []struct {
 				ext   string
 				label string
@@ -524,10 +506,7 @@ func (a *AppUI) buildSettingsExportPane(c *myui.Context) {
 					b := myui.Box(c.Key("ef-" + opt.ext)).Grow(1).Height(26).Center().Cursor(myui.CursorPointer).Label(opt.label)
 					StyleMattePill(b, 7, act, b.Hovered())
 					b.Children(func() {
-						t := myui.Text(c, opt.label).FontSize(11.5).TextColor(ColorTextPrimary).SingleLine()
-						if act {
-							t.FontWeight(600)
-						}
+						myui.Text(c, opt.label).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 					})
 					if b.Clicked() {
 						st.Settings.ExportFormat = opt.ext
@@ -564,7 +543,7 @@ func (a *AppUI) buildSettingsExportPane(c *myui.Context) {
 					st.PersistSettings()
 				}
 				myui.Text(c, fmt.Sprintf("%d%%", st.Settings.JPEGQuality)).
-					Width(36).FontSize(12).Font("monospace").FontFeatures("tnum").TextColor(ColorAccentBright).SingleLine()
+					MinWidth(44).FontSize(12).Font("monospace").FontFeatures("tnum").TextColor(ColorAccentBright).NoWrap().Shrink(0)
 			})
 		})
 	})
@@ -593,8 +572,8 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
 			if i > 0 {
 				myui.Box(c).FillWidth().Height(1).Background(myui.RGBA(255, 255, 255, 0.03))
 			}
-			myui.Row(c).FillWidth().Padding(3, 0).AlignItems(myui.Center).Children(func() {
-				myui.Text(c, pr[1]).Grow(1).FontSize(11.5).TextColor(ColorTextSecondary).SingleLine().TruncateMiddle()
+			myui.Row(c).FillWidth().Padding(3, 0).Gap(8).AlignItems(myui.Center).Children(func() {
+				myui.Text(c, pr[1]).Grow(1).MinWidth(0).FontSize(11.5).TextColor(ColorTextSecondary).SingleLine().TruncateMiddle()
 				settingsKeyCap(c, pr[0])
 			})
 		}
@@ -604,7 +583,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
 	StyleSettingsCard(fmtCard, 12)
 	fmtCard.Children(func() {
 		myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(7).Children(func() {
-			myui.Text(c, tr.SetFormatsHeading).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
+			myui.Text(c, tr.SetFormatsHeading).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 			settingsKeyCap(c, "28")
 		})
 		myui.Row(c).FillWidth().Gap(5).Wrap().Children(func() {
@@ -617,7 +596,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
 				b := myui.Box(c).Height(22).Padding(0, 7).Center()
 				StyleMatteCard(b, 5)
 				b.Children(func() {
-					myui.Text(c, ext).FontSize(10).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
+					myui.Text(c, ext).FontSize(10).Font("monospace").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 				})
 			}
 		})
@@ -640,8 +619,8 @@ func settingsKeyCap(c *myui.Context, label string) {
 	if label == "" {
 		return
 	}
-	myui.Box(c).Padding(1, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
-		myui.Text(c, label).FontSize(10).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
+	myui.Box(c).Padding(1, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
+		myui.Text(c, label).FontSize(10).Font("monospace").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 	})
 }
 
@@ -651,7 +630,7 @@ func settingsInlineRow(c *myui.Context, key, title, badge string, control func()
 		AlignItems(myui.Center).
 		Children(func() {
 			myui.Row(c).Grow(1).Gap(7).AlignItems(myui.Center).Children(func() {
-				myui.Text(c, title).FontSize(12.5).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
+				myui.Text(c, title).FontSize(12.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 				settingsKeyCap(c, badge)
 			})
 			control()
@@ -669,7 +648,7 @@ func settingsToggleInlineRow(c *myui.Context, key, title, badge string, checked 
 	}
 	row.Children(func() {
 		myui.Row(c).Grow(1).Gap(7).AlignItems(myui.Center).Children(func() {
-			myui.Text(c, title).FontSize(12.5).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
+			myui.Text(c, title).FontSize(12.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 			settingsKeyCap(c, badge)
 		})
 

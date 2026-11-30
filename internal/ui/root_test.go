@@ -230,8 +230,8 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 	if math.Abs(float64((dialRect.Y+dialRect.H)-800)) > 1.0 {
 		t.Fatalf("Liquid Glass Straighten Dial must be hard-mounted flush at Bottom(0) (y+h=800), got %.1f", dialRect.Y+dialRect.H)
 	}
-	if dialRect.W < 270 || dialRect.W > 330 || dialRect.H < 60 || dialRect.H > 72 {
-		t.Fatalf("expected sleek low-profile Liquid Glass arc dial (W in [270..330], H in [60..72]), got W=%.1f H=%.1f", dialRect.W, dialRect.H)
+	if dialRect.W < 310 || dialRect.W > 372 || dialRect.H < 82 || dialRect.H > 94 {
+		t.Fatalf("expected enlarged Liquid Glass arc dial (W in [310..372], H in [82..94]), got W=%.1f H=%.1f", dialRect.W, dialRect.H)
 	}
 	stageW := float32(1280) - DrawerExpandedWidth
 	dialCenterX := dialRect.X + dialRect.W*0.5

@@ -11,7 +11,7 @@ import (
 	"github.com/egoist/mygo/ui/shader"
 )
 
-const dialDegToWheelDeg = 2.6
+const dialDegToWheelDeg = 2.8
 
 // dialFig2Shader renders a pure, unified, translucent Apple Liquid Glass optical lens arc:
 //   - Zero heavy mechanical grooves, CNC knurling, or opaque dark inner hubs
@@ -117,11 +117,11 @@ type DialState struct {
 	vals       *shader.Values
 }
 
-// responsiveDialMetrics computes a sleek, coordinated low-profile circular lens arc
-// (height 66 DIP harmoniously proportioned with the 42px flanking dock buttons; chord radius ~180..232 DIP).
+// responsiveDialMetrics computes a generous, coordinated Liquid Glass circular lens arc
+// (width 316..368 DIP, height 88 DIP, chord radius ~208 DIP).
 func responsiveDialMetrics(stageW float32) (dialW, dialH, outerR, localCY float32) {
-	dialW = clamp32F(stageW*0.30, 276, 324)
-	dialH = 66
+	dialW = clamp32F(stageW*0.345, 316, 368)
+	dialH = 88
 	topPad := float32(4.0)
 	archH := dialH - topPad
 	halfW := dialW*0.5 - 4.0
@@ -275,26 +275,26 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 					edgeFade = 0.14
 				}
 
-				rOuter := outerR - 5.5
-				tickLen := float32(5.5)
-				tickW := float32(0.95)
-				tickColor := myui.RGBA(236, 244, 255, 0.34*edgeFade)
+				rOuter := outerR - 6.5
+				tickLen := float32(6.5)
+				tickW := float32(1.0)
+				tickColor := myui.RGBA(236, 244, 255, 0.36*edgeFade)
 
 				switch {
 				case tick == 0:
-					rOuter = outerR - 5.0
-					tickLen = 11.0
-					tickW = 1.65
+					rOuter = outerR - 5.5
+					tickLen = 13.0
+					tickW = 1.75
 					tickColor = ColorAccentCyan
 				case tick < -15 || tick > 15:
-					tickLen = 4.2
+					tickLen = 5.0
 					tickW = 0.85
 					tickColor = myui.RGBA(220, 232, 248, 0.14*edgeFade)
 				case tick%5 == 0:
-					rOuter = outerR - 5.2
-					tickLen = 9.5
-					tickW = 1.3
-					tickColor = myui.RGBA(248, 250, 255, 0.80*edgeFade)
+					rOuter = outerR - 6.0
+					tickLen = 11.0
+					tickW = 1.35
+					tickColor = myui.RGBA(248, 250, 255, 0.82*edgeFade)
 				}
 
 				rInner := rOuter - tickLen
@@ -308,7 +308,7 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 			}
 
 			// Whisper-light tangential scale numerals (-15, -10, -5, +5, +10, +15) riding along the glass arc
-			labelR := outerR - 21.5
+			labelR := outerR - 25.5
 			labelLimit := float64(maxArcDeg) - 6.5
 			for _, mark := range []struct {
 				deg  int
@@ -324,7 +324,7 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 				rad := (visDeg - 90.0) * math.Pi / 180.0
 				lx := cx + labelR*float32(math.Cos(rad))
 				ly := cy + labelR*float32(math.Sin(rad))
-				if ly > botY-10 {
+				if ly > botY-12 {
 					continue
 				}
 				edgeNorm := math.Abs(visDeg) / max(labelLimit, 1.0)
@@ -334,9 +334,9 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 				}
 				sp := myui.Span{
 					Text:     mark.text,
-					Size:     9.0,
+					Size:     9.5,
 					Weight:   500,
-					Color:    myui.RGBA(226, 236, 248, 0.62*fade),
+					Color:    myui.RGBA(226, 236, 248, 0.64*fade),
 					Font:     "monospace",
 					Features: "tnum",
 					Lang:     "en",
@@ -358,7 +358,7 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 			}
 			curSpan := myui.Span{
 				Text:     curText,
-				Size:     12.5,
+				Size:     13.5,
 				Weight:   600,
 				Color:    curColor,
 				Font:     "monospace",
@@ -366,10 +366,10 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 				Lang:     "en",
 			}
 			cw, ch := p.MeasureText(0, curSpan)
-			p.RichText(cx-cw*0.5, botY-15.0-ch*0.5, 0, curSpan)
+			p.RichText(cx-cw*0.5, botY-19.5-ch*0.5, 0, curSpan)
 
 			// Whisper-soft bottom glass anchor glow flush with Bottom(0)
-			p.Fill(myui.Rect{X: cx - 12, Y: botY - 2.0, W: 24, H: 1.5}, myui.RGBA(255, 255, 255, 0.16), 0.75)
+			p.Fill(myui.Rect{X: cx - 14, Y: botY - 2.0, W: 28, H: 1.5}, myui.RGBA(255, 255, 255, 0.16), 0.75)
 		})
 
 		// 3. Pure Luminous Liquid Glass Cyan Light-Index at 12 o'clock (zero mechanical bolt/screw cap!)
@@ -378,9 +378,9 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 		if math.Abs(targetAngle) <= 0.05 && !a.dial.dragging {
 			needleCol = myui.Hex("#BAE6FD")
 		}
-		needle := (&myui.Path{}).MoveTo(cx, apexY+1.5).LineTo(cx, apexY+15.0).Cap(myui.RoundCap)
-		p.StrokePath(needle, 5.0, myui.RGBA(56, 189, 248, 0.22))
-		p.StrokePath(needle, 1.8, needleCol)
+		needle := (&myui.Path{}).MoveTo(cx, apexY+1.5).LineTo(cx, apexY+17.5).Cap(myui.RoundCap)
+		p.StrokePath(needle, 5.2, myui.RGBA(56, 189, 248, 0.22))
+		p.StrokePath(needle, 1.9, needleCol)
 	})
 }
 

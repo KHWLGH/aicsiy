@@ -82,9 +82,9 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 					myui.Text(c, tr.MetadataHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
 					myui.Spacer(c)
 					if st.Playlist.Len() > 1 {
-						myui.Box(c).Padding(2, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
+						myui.Box(c).Padding(2, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
 							myui.Text(c, fmt.Sprintf("%d / %d", st.Playlist.Index()+1, st.Playlist.Len())).
-								FontSize(10).Font("monospace").FontFeatures("tnum").TextColor(ColorTextSecondary).SingleLine()
+								FontSize(10).Font("monospace").FontFeatures("tnum").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 						})
 					}
 				})
@@ -169,8 +169,8 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 									Tooltip(tr.ExposureParamsTip)
 								StyleSubtleBtn(tile, 8, false, tile.Hovered())
 								tile.Children(func() {
-									myui.Text(c, t.label).FontSize(9.5).TextColor(ColorTextMuted).SingleLine()
-									myui.Text(c, t.val).FontSize(11.5).FontWeight(600).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle()
+									myui.Text(c, t.label).FontSize(9.5).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+									myui.Text(c, t.val).FontSize(11.5).FontWeight(600).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().MinWidth(0)
 								})
 								if tile.Clicked() {
 									c.WriteClipboard(t.val)
@@ -217,8 +217,8 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 				StyleMatteCard(fileCard, 10)
 				fileCard.Children(func() {
 					myui.Column(c).FillWidth().Gap(2).Children(func() {
-						myui.Text(c, name).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle()
-						myui.Text(c, dir).FontSize(10.5).Font("monospace").TextColor(ColorTextMuted).SingleLine().TruncateMiddle()
+						myui.Text(c, name).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().MinWidth(0)
+						myui.Text(c, dir).FontSize(10.5).Font("monospace").TextColor(ColorTextMuted).SingleLine().TruncateMiddle().MinWidth(0)
 					})
 
 					myui.Row(c).FillWidth().Gap(6).AlignItems(myui.Center).Children(func() {
@@ -230,8 +230,8 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 							Label(tr.MenuCopyPath)
 						StyleSubtleBtn(copyPathBtn, 7, false, copyPathBtn.Hovered())
 						copyPathBtn.Children(func() {
-							myui.Icon(c, IconCopy).Size(12, 12).TextColor(ColorTextPrimary)
-							myui.Text(c, tr.MenuCopyPath).FontSize(11).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
+							myui.Icon(c, IconCopy).Size(12, 12).TextColor(ColorTextPrimary).Shrink(0)
+							myui.Text(c, tr.MenuCopyPath).FontSize(11).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 						})
 						if copyPathBtn.Clicked() {
 							c.WriteClipboard(curPath)
@@ -281,15 +281,15 @@ func bentoSpecCard(c *myui.Context, key, label, value, badge, tip string, onClic
 	}
 	card.Children(func() {
 		myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(4).Children(func() {
-			myui.Text(c, label).FontSize(10).TextColor(ColorTextMuted).SingleLine()
+			myui.Text(c, label).FontSize(10).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 			myui.Spacer(c)
 			if badge != "" {
-				myui.Box(c).Padding(1, 5).Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
-					myui.Text(c, badge).FontSize(9).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
+				myui.Box(c).Padding(1, 5).Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
+					myui.Text(c, badge).FontSize(9).Font("monospace").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 				})
 			}
 		})
-		myui.Text(c, value).FontSize(12.5).FontWeight(600).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle()
+		myui.Text(c, value).FontSize(12.5).FontWeight(600).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().MinWidth(0)
 	})
 	if onClick != nil && card.Clicked() {
 		onClick()
@@ -331,7 +331,7 @@ func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch) {
 				if hovered {
 					hexCol = ColorTextPrimary
 				}
-				myui.Text(c, sw.Hex).FontSize(9.5).Font("monospace").FontFeatures("tnum").TextColor(hexCol).SingleLine()
+				myui.Text(c, sw.Hex).FontSize(9.5).Font("monospace").FontFeatures("tnum").TextColor(hexCol).NoWrap().Shrink(0)
 			})
 
 			if col.Clicked() {
@@ -344,8 +344,8 @@ func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch) {
 
 func infoSubtleRow(c *myui.Context, label, value string) {
 	myui.Row(c).FillWidth().Padding(1, 0).Gap(8).AlignItems(myui.Center).Children(func() {
-		myui.Text(c, label).FontSize(11).TextColor(ColorTextMuted).SingleLine()
+		myui.Text(c, label).FontSize(11).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 		myui.Spacer(c)
-		myui.Text(c, value).FontSize(11.5).Font("monospace").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle()
+		myui.Text(c, value).FontSize(11.5).Font("monospace").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().MinWidth(0)
 	})
 }

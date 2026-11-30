@@ -58,10 +58,10 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 		a.styleStagePill(brandPill, 18, false, brandHov, false)
 		brandPill.Children(func() {
 			if brandIconBitmap != nil {
-				myui.Image(c, brandIconBitmap).Size(18, 18).Radius(4)
+				myui.Image(c, brandIconBitmap).Size(18, 18).Radius(4).Shrink(0)
 			}
-			myui.Text(c, "aicsiy").FontSize(13).Bold().TextColor(ColorTextPrimary).SingleLine()
-			myui.Text(c, "— "+tr.BrandSubtitle).FontSize(12).TextColor(ColorTextSecondary).SingleLine()
+			myui.Text(c, "aicsiy").FontSize(13).Bold().TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+			myui.Text(c, "— "+tr.BrandSubtitle).FontSize(12).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 		})
 		if brandPill.Clicked() {
 			a.openFilePicker()
@@ -95,11 +95,20 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	fileName := filepath.Base(curPath)
 	modified := a.Recipe.IsModified() || st.Viewport.Rotation90 != 0 || a.hasAnnotations()
 
-	maxTitleW := max(min(stageW-rightOffset-420, 310), 130)
+	// Compute maxTitleW from resting target stage width (NOT animated stageW) so opening/closing the
+	// right drawer never causes filename middle-truncation ("...") to jitter across intermediate frames!
+	restingDrawerW := float32(0)
+	if st.SidebarOpen && !st.PureCanvas {
+		restingDrawerW = DrawerExpandedWidth
+	}
+	restingStageW := max(winW-restingDrawerW, 240)
+	restingRightOff := max(126-restingDrawerW, 16)
+
+	maxTitleW := max(min(restingStageW-restingRightOff-420, 310), 130)
 	if st.Mode == app.ModeQuickEdit {
-		maxTitleW = max(min(stageW-rightOffset-320, 320), 140)
+		maxTitleW = max(min(restingStageW-restingRightOff-320, 320), 140)
 	} else if st.Mode == app.ModeAnnotate {
-		maxTitleW = max(min(stageW-rightOffset-400, 280), 130)
+		maxTitleW = max(min(restingStageW-restingRightOff-400, 280), 130)
 	}
 
 	leftCluster := myui.Row(c.Key("top-left-cluster")).
@@ -122,8 +131,8 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			}
 			a.styleStagePill(backBtn, 18, roaming, backHov, false)
 			backBtn.Children(func() {
-				myui.Icon(c, IconArrowLeft).Size(13.5, 13.5).TextColor(ColorAccentCyan)
-				myui.Text(c, tr.BackToQuickEdit).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
+				myui.Icon(c, IconArrowLeft).Size(13.5, 13.5).TextColor(ColorAccentCyan).Shrink(0)
+				myui.Text(c, tr.BackToQuickEdit).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 			})
 			if backBtn.Clicked() {
 				a.commitPendingText()
@@ -143,8 +152,8 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			}
 			a.styleStagePill(backBtn, 18, roaming, backHov, false)
 			backBtn.Children(func() {
-				myui.Icon(c, IconArrowLeft).Size(13.5, 13.5).TextColor(ColorAccentCyan)
-				myui.Text(c, tr.BackToInspect).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
+				myui.Icon(c, IconArrowLeft).Size(13.5, 13.5).TextColor(ColorAccentCyan).Shrink(0)
+				myui.Text(c, tr.BackToInspect).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 			})
 			if backBtn.Clicked() {
 				a.requestFinishEditing()
@@ -187,20 +196,20 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			}
 			myui.Text(c, fileName).
 				FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).
-				SingleLine().TruncateMiddle().Shrink(1)
+				SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
 			if st.Playlist.Len() > 1 {
 				myui.Text(c, fmt.Sprintf("%d/%d", st.Playlist.Index()+1, st.Playlist.Len())).
-					FontSize(11).Font("monospace").FontFeatures("tnum").TextColor(ColorTextMuted).SingleLine().Shrink(0)
+					FontSize(11).Font("monospace").FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap().Shrink(0)
 			}
 			if st.Mode == app.ModeAnnotate {
 				myui.Row(c).Padding(2, 7).Radius(9).Gap(4).AlignItems(myui.Center).Background(ColorAccentSoft).Shrink(0).Children(func() {
 					myui.Box(c).Size(5, 5).Radius(2.5).Background(ColorAccentCyan).Shrink(0)
-					myui.Text(c, tr.AnnotateModeBadge).FontSize(10).FontWeight(600).TextColor(ColorAccentBright).SingleLine().Shrink(0)
+					myui.Text(c, tr.AnnotateModeBadge).FontSize(10).FontWeight(600).TextColor(ColorAccentBright).NoWrap().Shrink(0)
 				})
 			} else if modified {
 				myui.Row(c).Padding(2, 7).Radius(9).Gap(4).AlignItems(myui.Center).Background(ColorAccentSoft).Shrink(0).Children(func() {
 					myui.Box(c).Size(5, 5).Radius(2.5).Background(ColorAccentCyan).Shrink(0)
-					myui.Text(c, tr.EditedBadge).FontSize(10).FontWeight(600).TextColor(ColorAccentBright).SingleLine().Shrink(0)
+					myui.Text(c, tr.EditedBadge).FontSize(10).FontWeight(600).TextColor(ColorAccentBright).NoWrap().Shrink(0)
 				})
 			}
 		})
@@ -246,7 +255,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 				pctBtn.Background(ColorPillHover)
 			}
 			pctBtn.Children(func() {
-				myui.Text(c, zoomLbl).FontSize(11.5).FontWeight(600).FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine()
+				myui.Text(c, zoomLbl).FontSize(11.5).FontWeight(600).FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 			})
 			if pctBtn.Clicked() && imgW > 0 {
 				cx, cy := st.Viewport.AnchorCenter(stageW, st.StageH, imgW, imgH, insets)
@@ -393,11 +402,8 @@ func pillIconTextBtn(c *myui.Context, key string, ico *myui.SVG, label string, a
 		icoCol = ColorTextPrimary
 	}
 	btn.Children(func() {
-		myui.Icon(c, ico).Size(13.5, 13.5).TextColor(icoCol)
-		t := myui.Text(c, label).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
-		if active {
-			t.FontWeight(600)
-		}
+		myui.Icon(c, ico).Size(13.5, 13.5).TextColor(icoCol).Shrink(0)
+		myui.Text(c, label).FontSize(12).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
 	})
 	return btn
 }
@@ -415,10 +421,7 @@ func pillTextBtn(c *myui.Context, key, label string, active bool, tip string) my
 		textColor = ColorTextPrimary
 	}
 	btn.Children(func() {
-		t := myui.Text(c, label).FontSize(12).FontWeight(500).TextColor(textColor).SingleLine()
-		if active {
-			t.FontWeight(600)
-		}
+		myui.Text(c, label).FontSize(12).FontWeight(500).TextColor(textColor).NoWrap().Shrink(0)
 	})
 	return btn
 }

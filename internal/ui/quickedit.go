@@ -32,7 +32,7 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 	wrap := myui.Row(c.Key("quickedit-dock-wrap")).
 		Absolute().Bottom(0).Left(0).Right(0).
 		Justify(myui.Center).AlignItems(myui.End).
-		Gap(18).
+		Gap(16).
 		Transition(myui.ElementTransition{
 			Duration: 190 * time.Millisecond,
 			Enter:    &myui.Motion{Y: 16, Opacity: 0},
@@ -40,9 +40,9 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 		PassThrough()
 
 	wrap.Children(func() {
-		// Left wing (exact symmetric 148px width matching qe-dock-right so the dial centers strictly on stageW*0.5 / image centerline!)
+		// Left wing (exact symmetric 144px width matching qe-dock-right so the dial centers strictly on stageW*0.5 / image centerline!)
 		myui.Row(c.Key("qe-dock-left")).
-			Width(148).Shrink(0).Justify(myui.End).
+			Width(144).Shrink(0).Justify(myui.End).
 			Gap(10).AlignItems(myui.Center).Margin(0, 0, 14, 0).
 			PassThrough().Children(func() {
 			if a.qeDockIconBtn(c, "qe-btn-crop", IconCrop, tr.CropTool, st.CropActive, tr.CropToolTip, roaming).Clicked() {
@@ -77,9 +77,9 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 		// Center bottom-anchored translucent Liquid Glass arc straighten dial (-15° ~ +15°)
 		a.buildStraightenDial(c, stageW, roaming)
 
-		// Right wing (exact symmetric 148px width matching qe-dock-left!)
+		// Right wing (exact symmetric 144px width matching qe-dock-left!)
 		myui.Row(c.Key("qe-dock-right")).
-			Width(148).Shrink(0).Justify(myui.Start).
+			Width(144).Shrink(0).Justify(myui.Start).
 			Gap(10).AlignItems(myui.Center).Margin(0, 0, 14, 0).
 			PassThrough().Children(func() {
 			if a.qeDockIconBtn(c, "qe-btn-annotate", IconAnnotate, tr.AnnotateTool, st.Mode == app.ModeAnnotate, tr.AnnotateToolTip, roaming).Clicked() {
@@ -201,7 +201,7 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, _ float32) {
 				resetCol = ColorTextPrimary
 			}
 			resetBtn.Children(func() {
-				myui.Text(c, tr.Reset).FontSize(12).FontWeight(500).TextColor(resetCol).SingleLine()
+				myui.Text(c, tr.Reset).FontSize(12).FontWeight(500).TextColor(resetCol).NoWrap().Shrink(0)
 			})
 			if resetBtn.Clicked() && modified {
 				a.Recipe.Reset()
@@ -237,9 +237,9 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, _ float32) {
 				saveBtn.Background(myui.RGBA(255, 255, 255, 0.24)).Border(1, myui.RGBA(255, 255, 255, 0.36))
 			}
 			saveBtn.Children(func() {
-				myui.Text(c, tr.SaveActionBtn).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
-				myui.Box(c).Padding(1, 5).Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
-					myui.Text(c, cmdKeySymbol()+"S").FontSize(10).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
+				myui.Text(c, tr.SaveActionBtn).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+				myui.Box(c).Padding(1, 5).Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
+					myui.Text(c, cmdKeySymbol()+"S").FontSize(10).Font("monospace").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 				})
 			})
 			if saveBtn.Clicked() {
@@ -259,10 +259,10 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 	myui.Column(c.Key("qe-aspect-sec")).FillWidth().Gap(8).Children(func() {
 		// Header: "裁剪比例" + recessed monospace dimension pill badge + Swap Aspect & H/V Mirror icon buttons
 		myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(5).Children(func() {
-			myui.Text(c, tr.AspectHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
-			myui.Box(c).Padding(1, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
+			myui.Text(c, tr.AspectHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+			myui.Box(c).Padding(1, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
 				myui.Text(c, fmt.Sprintf(tr.CroppedSizeFmt, outW, outH)).
-					FontSize(10).Font("monospace").FontFeatures("tnum").TextColor(ColorTextSecondary).SingleLine()
+					FontSize(10).Font("monospace").FontFeatures("tnum").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 			})
 			myui.Spacer(c)
 
@@ -359,10 +359,7 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 							fg = ColorTextPrimary
 						}
 						btn.Children(func() {
-							t := myui.Text(c, item.label).FontSize(11).TextColor(fg).SingleLine()
-							if active {
-								t.FontWeight(600)
-							}
+							myui.Text(c, item.label).FontSize(11).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
 						})
 						if btn.Clicked() {
 							a.commitPendingText()
@@ -425,10 +422,7 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context) {
 							fg = ColorTextPrimary
 						}
 						b.Children(func() {
-							t := myui.Text(c, fp.lbl).FontSize(11).TextColor(fg).SingleLine()
-							if active {
-								t.FontWeight(600)
-							}
+							myui.Text(c, fp.lbl).FontSize(11).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
 						})
 						if b.Clicked() {
 							a.Recipe.ApplyPreset(fp.p)
@@ -501,13 +495,13 @@ func darkroomSlider(c *myui.Context, key, label, resetTip string, value *float64
 	col.Children(func() {
 		hdr := myui.Row(c.Key(key + "-hdr")).FillWidth().AlignItems(myui.Center).Gap(5)
 		hdr.Children(func() {
-			myui.Text(c, label).FontSize(12).TextColor(ColorTextPrimary).SingleLine()
+			myui.Text(c, label).FontSize(12).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 			myui.Spacer(c)
 			valColor := ColorTextMuted
 			if nonZero {
 				valColor = ColorAccentBright
 			}
-			myui.Text(c, format(*value)).FontSize(11.5).Font("monospace").FontFeatures("tnum").TextColor(valColor).SingleLine()
+			myui.Text(c, format(*value)).FontSize(11.5).Font("monospace").FontFeatures("tnum").TextColor(valColor).NoWrap().Shrink(0)
 
 			if nonZero {
 				rst := myui.Box(c.Key(key + "-rst")).
@@ -688,7 +682,7 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 	// Mount 9 dedicated cursor-aware hit zones (clamped inside interactive stage band so zoomed crop handles
 	// never steal pointer clicks from the top bar or bottom dial dock!)
 	minStageY := float32(52)
-	maxStageY := max(a.State.StageH-76, minStageY+20)
+	maxStageY := max(a.State.StageH-90, minStageY+20)
 	maxStageX := max(a.State.StageW, 120)
 	mountZone := func(part string, x, y, w, h float32) {
 		origX, origY := x, y

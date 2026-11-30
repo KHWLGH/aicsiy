@@ -388,26 +388,26 @@ func (a *AppUI) View(c *myui.Context) {
 			a.buildSaveConfirmModal(c)
 		}
 
-		// Top-center Liquid Glass HUD Toast aligned cleanly inside the top safe strip (Top(12), Height(36))
-		// on the exact horizontal axis of the top bar capsules — 0% image occlusion!
+		// Upper-right Liquid Glass HUD Toast cleanly tucked below the top action bar (Top(58), Right(rightPad))
+		// so it NEVER collides with long filenames in title-pill, window controls, bottom dial, or minimap!
 		myui.ToastViewportBase(c, func(viewport myui.Element, toasts []myui.Toast) {
 			rightPad := float32(16)
 			if drawerW > 1 {
 				rightPad = drawerW + 16
 			}
-			viewport.Padding(12, rightPad, 0, 16).Gap(6).
-				Justify(myui.Start).AlignItems(myui.Center).
+			viewport.Padding(58, rightPad, 0, 16).Gap(6).
+				Justify(myui.Start).AlignItems(myui.End).
 				PassThrough()
 			for _, t := range toasts {
 				tp := myui.ToastBase(c, t)
 				tp.Root.Row().
-					Height(36).Padding(0, 15).Gap(8).
+					Height(34).Padding(0, 14).Gap(8).
 					AlignItems(myui.Center).
 					IgnoreInput(true)
-				a.styleStagePill(tp.Root, 18, roaming, false, false)
+				a.styleStagePill(tp.Root, 17, roaming, false, false)
 				tp.Root.Children(func() {
-					myui.Box(c).Size(6.5, 6.5).Radius(3.25).Background(ColorAccentCyan)
-					myui.Text(c, t.Title).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
+					myui.Box(c).Size(6.5, 6.5).Radius(3.25).Background(ColorAccentCyan).Shrink(0)
+					myui.Text(c, t.Title).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 				})
 			}
 		})

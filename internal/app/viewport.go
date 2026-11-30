@@ -27,9 +27,9 @@ func DefaultInspectInsets() SafeInsets {
 }
 
 // QuickEditInsets returns safe margins for Quick Edit mode
-// (sleek low-profile Liquid Glass arc straighten dial + icon dock at bottom).
+// (generous Liquid Glass arc straighten dial + icon dock at bottom).
 func QuickEditInsets() SafeInsets {
-	return SafeInsets{Top: 64, Bottom: 88, Left: 28, Right: 28}
+	return SafeInsets{Top: 64, Bottom: 104, Left: 28, Right: 28}
 }
 
 // PureCanvasInsets returns zero margins for Tab pure-canvas mode.

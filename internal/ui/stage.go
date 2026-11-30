@@ -385,15 +385,16 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 			// 2. Refined Editorial Brand Lockup
 			myui.Column(c).AlignItems(myui.Center).Gap(6).Children(func() {
 				myui.Row(c).Gap(8).AlignItems(myui.Center).Children(func() {
-					myui.Text(c, "aicsiy").FontSize(26).Bold().TextColor(ColorTextPrimary).SingleLine()
+					myui.Text(c, "aicsiy").FontSize(26).Bold().TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 					myui.Box(c).Padding(2, 8).Radius(10).
 						Background(myui.RGBA(56, 189, 248, 0.10)).
 						Border(1, myui.RGBA(125, 211, 252, 0.22)).
+						Shrink(0).
 						Children(func() {
-							myui.Text(c, "/ˈaɪ.siː/").FontSize(11).Font("monospace").TextColor(ColorAccentBright).SingleLine()
+							myui.Text(c, "/ˈaɪ.siː/").FontSize(11).Font("monospace").TextColor(ColorAccentBright).NoWrap().Shrink(0)
 						})
 				})
-				myui.Text(c, tr.BrandSubtitle).FontSize(13).FontWeight(500).TextColor(myui.RGBA(203, 213, 225, 0.78)).SingleLine()
+				myui.Text(c, tr.BrandSubtitle).FontSize(13).FontWeight(500).TextColor(myui.RGBA(203, 213, 225, 0.78)).NoWrap().Shrink(0)
 			})
 
 			// 3. Unified Floating Liquid Glass Capsule Action Dock
@@ -415,8 +416,8 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 					openBtn.Background(myui.RGBA(255, 255, 255, 0.23)).Border(1, myui.RGBA(255, 255, 255, 0.36))
 				}
 				openBtn.Children(func() {
-					myui.Icon(c, IconFolder).Size(14, 14).TextColor(ColorAccentBright)
-					myui.Text(c, tr.WelcomeOpenBtn).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
+					myui.Icon(c, IconFolder).Size(14, 14).TextColor(ColorAccentBright).Shrink(0)
+					myui.Text(c, tr.WelcomeOpenBtn).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 				})
 				if openBtn.Clicked() {
 					a.openFilePicker()
@@ -434,7 +435,7 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 					folderFg = ColorTextPrimary
 				}
 				folderBtn.Children(func() {
-					myui.Text(c, tr.OpenFolderBtn).FontSize(12.5).FontWeight(500).TextColor(folderFg).SingleLine()
+					myui.Text(c, tr.OpenFolderBtn).FontSize(12.5).FontWeight(500).TextColor(folderFg).NoWrap().Shrink(0)
 				})
 				if folderBtn.Clicked() {
 					a.openFolderPicker()
@@ -455,8 +456,8 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 					pasteFg = ColorTextPrimary
 				}
 				pasteBtn.Children(func() {
-					myui.Icon(c, IconPaste).Size(13.5, 13.5).TextColor(pasteFg)
-					myui.Text(c, tr.PasteBtn).FontSize(12.5).FontWeight(500).TextColor(pasteFg).SingleLine()
+					myui.Icon(c, IconPaste).Size(13.5, 13.5).TextColor(pasteFg).Shrink(0)
+					myui.Text(c, tr.PasteBtn).FontSize(12.5).FontWeight(500).TextColor(pasteFg).NoWrap().Shrink(0)
 				})
 				if pasteBtn.Clicked() {
 					a.pasteFromClipboard(c)
@@ -464,7 +465,7 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 			})
 
 			// 4. Quiet Atmospheric Drop Whisper
-			myui.Text(c, tr.WelcomeDropHint).FontSize(11.5).TextColor(ColorTextMuted).SingleLine()
+			myui.Text(c, tr.WelcomeDropHint).FontSize(11.5).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 		})
 	})
 }
