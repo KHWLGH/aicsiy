@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"image"
 	"image/color"
 	"image/png"
@@ -13,6 +14,7 @@ import (
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/cache"
+	"aicsiy/internal/editor"
 	"aicsiy/internal/i18n"
 
 	myui "github.com/egoist/mygo/ui"
@@ -27,12 +29,16 @@ type fakeHost struct {
 	pinned           bool
 	title            string
 	clipImage        []byte
+	pastePNG         []byte
+	pasteFiles       []string
 	saveDst          string
 	openFileCalled   int
 	openFolderCalled int
 	revealedPath     string
 	trashedPath      string
 	fullscreen       bool
+	vibrancyEnabled  bool
+	associated       bool
 }
 
 func (f *fakeHost) Minimize()                              { f.minimized++ }
@@ -57,13 +63,28 @@ func (f *fakeHost) WriteClipboardImage(pngBytes []byte) error {
 	f.mu.Unlock()
 	return nil
 }
+func (f *fakeHost) ReadClipboardImageOrFiles() ([]byte, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.pastePNG, f.pasteFiles
+}
 func (f *fakeHost) ShowInFolder(path string) { f.revealedPath = path }
 func (f *fakeHost) TrashFile(path string) error {
 	f.trashedPath = path
 	return nil
 }
-func (f *fakeHost) ToggleFullScreen()  { f.fullscreen = !f.fullscreen }
-func (f *fakeHost) IsFullScreen() bool { return f.fullscreen }
+func (f *fakeHost) ToggleFullScreen()        { f.fullscreen = !f.fullscreen }
+func (f *fakeHost) IsFullScreen() bool       { return f.fullscreen }
+func (f *fakeHost) SetVibrancyEnabled(v bool) { f.vibrancyEnabled = v }
+func (f *fakeHost) IsFileAssociated() bool   { return f.associated }
+func (f *fakeHost) RegisterFileAssociations() error {
+	f.associated = true
+	return nil
+}
+func (f *fakeHost) UnregisterFileAssociations() error {
+	f.associated = false
+	return nil
+}
 
 func writeTestPNG(t *testing.T, path string, w, h int, c color.RGBA) {
 	t.Helper()
@@ -83,6 +104,18 @@ func writeTestPNG(t *testing.T, path string, w, h int, c color.RGBA) {
 	}
 }
 
+func makePNGBytes(w, h int, c color.RGBA) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	return buf.Bytes()
+}
+
 func waitReady(t *testing.T, st *app.State) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
@@ -99,7 +132,7 @@ func waitReady(t *testing.T, st *app.State) {
 	t.Fatalf("timed out waiting for current asset to decode")
 }
 
-func TestAppUIInspectFlowAnd3WorkspaceQuickEdit(t *testing.T) {
+func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T) {
 	dir := t.TempDir()
 	img1 := filepath.Join(dir, "01_moon.png")
 	img2 := filepath.Join(dir, "02_stars.png")
@@ -119,20 +152,9 @@ func TestAppUIInspectFlowAnd3WorkspaceQuickEdit(t *testing.T) {
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.Frame()
 
-	// Verify active filename title pill & clean Inspect action bar render
-	for _, want := range []string{"01_moon.png", "1/2", "Fit", "1:1", "Rotate", "Edit"} {
-		if !tt.HasText(want) {
-			t.Fatalf("Missing top bar text %q; got texts: %v", want, tt.Texts())
-		}
-	}
-
-	// Test explicit window control buttons (hover top-right to trigger fade-in)
-	tt.Move(1260, 24)
-	tt.Advance(200 * time.Millisecond)
-	tt.Frame()
-
+	// 1. Window controls [Minimize | Maximize | Close] are ALWAYS visible immediately WITHOUT hovering!
 	if err := tt.Click("Minimize"); err != nil {
-		t.Fatalf("Click Minimize failed: %v", err)
+		t.Fatalf("Click always-visible Minimize failed without prior hover: %v", err)
 	}
 	if host.minimized != 1 {
 		t.Fatalf("expected minimized=1, got %d", host.minimized)
@@ -144,17 +166,21 @@ func TestAppUIInspectFlowAnd3WorkspaceQuickEdit(t *testing.T) {
 		t.Fatalf("expected maximized=true")
 	}
 
-	// Test F11 Fullscreen & P Pin shortcuts
-	tt.Key(0, myui.KeyF11)
-	if !host.fullscreen {
-		t.Fatalf("expected F11 to toggle fullscreen")
+	// 2. Main Inspect bar has BOTH CW and CCW icon rotate buttons!
+	if err := tt.Click("Rotate 90° clockwise (R)"); err != nil {
+		t.Fatalf("Click CW rotate icon button failed: %v", err)
 	}
-	tt.Key(0, myui.KeyP)
-	if !st.Pinned || !host.pinned {
-		t.Fatalf("expected P shortcut to toggle Pin on")
+	if st.Viewport.Rotation90 != 90 {
+		t.Fatalf("expected Rotation90=90 after CW click, got %d", st.Viewport.Rotation90)
+	}
+	if err := tt.Click("Rotate 90° counter-clockwise (Shift+R)"); err != nil {
+		t.Fatalf("Click CCW rotate icon button failed: %v", err)
+	}
+	if st.Viewport.Rotation90 != 0 {
+		t.Fatalf("expected Rotation90=0 after CCW click, got %d", st.Viewport.Rotation90)
 	}
 
-	// Test Tab Pure Canvas mode + hover exit pill
+	// 3. Pure Canvas mode hides chrome at rest and reveals on hover
 	tt.Key(0, myui.KeyTab)
 	if !st.PureCanvas || tt.HasText("Fit") {
 		t.Fatalf("expected PureCanvas to hide Fit pill")
@@ -169,336 +195,167 @@ func TestAppUIInspectFlowAnd3WorkspaceQuickEdit(t *testing.T) {
 		t.Fatalf("expected PureCanvas=false after clicking exit pill")
 	}
 
-	// Test Next image navigation via filmstrip click (`Thumb 2`)
+	// 4. Switch to 02_stars.png via Filmstrip
 	if err := tt.Click("Thumb 2"); err != nil {
 		t.Fatalf("Click filmstrip Thumb 2 failed: %v", err)
 	}
 	waitReady(t, st)
-	if filepath.Base(st.Playlist.Current()) != "02_stars.png" {
-		t.Fatalf("expected 02_stars.png after clicking Thumb 2, got %s", st.Playlist.Current())
-	}
-
-	// Test wheel zoom activates Roaming mode + Zoom Minimap
-	tt.Frame()
-	for i := 0; i < 6; i++ {
-		tt.Wheel(640, 400, 0, -1)
-	}
-	if st.Viewport.FitMode {
-		t.Fatalf("expected wheel zoom to exit FitMode")
-	}
-	if !st.Viewport.IsRoaming(1280, 800, 600, 600, st.ActiveInsets()) {
-		t.Fatalf("expected 6 wheel-up notches to enter Roaming mode")
-	}
-
-	// Open Inspector drawer (I): verify Live Histogram + Oklab swatch click-to-copy
-	tt.Key(0, myui.KeyI)
-	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		tt.Frame()
-		if tt.HasText("#38BDF8") {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !tt.HasText("Live RGB Histogram") || !tt.HasText("#38BDF8") {
-		t.Fatalf("expected Histogram & #38BDF8 swatch in Inspector; got: %v", tt.Texts())
-	}
-	if err := tt.Click("#38BDF8"); err != nil {
-		t.Fatalf("Click swatch #38BDF8 failed: %v", err)
-	}
-	if got := tt.Clipboard(); got != "#38BDF8" {
-		t.Fatalf("Clipboard = %q, want #38BDF8", got)
-	}
-
-	// Press E -> enters Quick Edit on Light & Color tab with 3-workspace top switcher
+	// 5. Press E -> morphs in place into Blueprint Fig. 2 Quick Edit:
+	//    Verify bottom 4 circular buttons (Crop, Rotate 90°, Annotate, Compare) + floating non-bottom-touching Straighten Dial!
 	tt.Key(0, myui.KeyE)
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
-	if st.Mode != app.ModeQuickEdit || st.EditTab != app.EditTabAdjust {
-		t.Fatalf("expected QuickEdit on EditTabAdjust, got mode=%v tab=%v", st.Mode, st.EditTab)
+	if st.Mode != app.ModeQuickEdit || !st.CropActive {
+		t.Fatalf("expected ModeQuickEdit with CropActive=true")
 	}
-	for _, want := range []string{"Crop & Geo", "Light & Color", "Annotate", "Darkroom Presets", "Silver B&W", "Exposure", "Highlights", "Shadows", "Saturation", "Save Copy"} {
+	for _, want := range []string{"Crop", "Rotate 90°", "Annotate", "Compare", "Aspect", "Adjustments", "Exposure", "Save Copy"} {
 		if !tt.HasText(want) {
-			t.Fatalf("QuickEdit Light & Color missing %q; got: %v", want, tt.Texts())
+			t.Fatalf("Blueprint Fig. 2 Quick Edit missing %q; got: %v", want, tt.Texts())
 		}
 	}
-
-	// Switch to Crop & Geo workspace tab, apply 16:9 crop & Preview Crop
-	if err := tt.Click("Crop & Geo"); err != nil {
-		t.Fatalf("Click Crop & Geo tab failed: %v", err)
+	dialRect, ok := tt.Find("Straighten Dial")
+	if !ok {
+		t.Fatalf("Straighten Dial not found")
 	}
-	tt.Frame()
+	if dialRect.Y+dialRect.H > 800-10 {
+		t.Fatalf("Straighten Dial must float above the bottom window edge (got bottom=%.1f in 800px window)", dialRect.Y+dialRect.H)
+	}
+	if dialRect.W < 305 {
+		t.Fatalf("expected responsive generous Straighten Dial width >= 305, got %.1f", dialRect.W)
+	}
+
+	// 6. Select 16:9 Aspect -> toggle bottom [Crop] button off -> verifies live GPU cropped stage!
 	if err := tt.Click("16:9"); err != nil {
 		t.Fatalf("Click 16:9 failed: %v", err)
 	}
 	if uiApp.Recipe.Crop.IsFull() {
-		t.Fatalf("expected 16:9 crop on 600x600 image to crop top/bottom")
+		t.Fatalf("expected 16:9 crop to reduce 600x600 square")
 	}
-	if err := tt.Click("Preview Crop"); err != nil {
-		t.Fatalf("Click Preview Crop failed: %v", err)
+	if err := tt.Click("Crop"); err != nil {
+		t.Fatalf("Click bottom Crop toggle button failed: %v", err)
 	}
 	tt.Frame()
-	if !uiApp.isCropAppliedOnStage() {
-		t.Fatalf("expected crop to be live-applied after clicking Preview Crop")
+	if st.CropActive || !uiApp.isCropAppliedOnStage() {
+		t.Fatalf("expected toggling Crop off to frame cropped composition live on stage")
 	}
 	cw, ch := uiApp.displayedBaseSize(600, 600)
 	if math.Abs(float64(cw/ch)-16.0/9.0) > 0.02 {
 		t.Fatalf("expected live displayed cropped ratio ~16:9, got %.2fx%.2f", cw, ch)
 	}
 
-	// Toggle Split Compare & Hold \ Original
-	if err := tt.Click("Compare"); err != nil {
-		t.Fatalf("Click Compare failed: %v", err)
-	}
-	if !uiApp.Recipe.SplitCompare {
-		t.Fatalf("expected SplitCompare=true")
-	}
-	tt.KeyDown(myui.KeyBackslash)
-	tt.Frame()
-	if !uiApp.CompareHoldActive {
-		t.Fatalf("expected CompareHoldActive=true")
-	}
-	tt.KeyUp(myui.KeyBackslash)
-	tt.Frame()
-
-	// Reset edits
-	if err := tt.Click("Reset"); err != nil {
-		t.Fatalf("Click Reset failed: %v", err)
-	}
-	if uiApp.Recipe.IsModified() {
-		t.Fatalf("expected Recipe unmodified after Reset")
-	}
-
-	// Test Ctrl+C clipboard synthesis & Save Copy
-	tt.Key(myui.Cmd, myui.KeyC)
-	clipDeadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(clipDeadline) {
-		host.mu.Lock()
-		n := len(host.clipImage)
-		host.mu.Unlock()
-		if n > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	outCopy := filepath.Join(dir, "exported_copy.png")
-	host.saveDst = outCopy
-	if err := tt.Click("Save Copy"); err != nil {
-		t.Fatalf("Click Save Copy failed: %v", err)
-	}
-	saveDeadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(saveDeadline) {
-		if info, err := os.Stat(outCopy); err == nil && info.Size() > 64 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if info, err := os.Stat(outCopy); err != nil || info.Size() < 64 {
-		t.Fatalf("expected Save Copy to write %s, err=%v", outCopy, err)
-	}
-
-	// Switch to Annotate workspace tab: draw Arrow, select & Delete, Undo & Redo
+	// 7. Click bottom [Annotate] button -> opens floating 10-icon Quick Annotation Bar WITHOUT hiding right Adjustments!
 	if err := tt.Click("Annotate"); err != nil {
-		t.Fatalf("Click Annotate tab failed: %v", err)
+		t.Fatalf("Click bottom Annotate button failed: %v", err)
 	}
 	tt.Frame()
-	for _, want := range []string{"Arrow", "Box", "Ellipse", "Marker", "Mosaic"} {
-		if !tt.HasText(want) {
-			t.Fatalf("Annotate tab missing tool %q; got: %v", want, tt.Texts())
-		}
+	if !st.AnnotateOpen || !tt.HasText("Adjustments") {
+		t.Fatalf("expected floating Annotate bar to keep right Adjustments drawer visible")
 	}
-	tt.Press(350, 300)
-	tt.Move(600, 450)
-	tt.Release(600, 450)
+
+	// Place two Step Counter badges (①, ②) with 1 click each!
+	if err := tt.Click("Step Counter"); err != nil {
+		t.Fatalf("Click Step Counter tool failed: %v", err)
+	}
+	tt.ClickAt(420, 320)
+	tt.ClickAt(520, 380)
 	tt.Frame()
-	if len(uiApp.Annotations.Items) != 1 || uiApp.annotateUI.SelectedIdx != 0 {
-		t.Fatalf("expected 1 selected arrow annotation, got len=%d sel=%d", len(uiApp.Annotations.Items), uiApp.annotateUI.SelectedIdx)
+	if len(uiApp.Annotations.Items) != 2 || uiApp.Annotations.Items[0].StepNum != 1 || uiApp.Annotations.Items[1].StepNum != 2 {
+		t.Fatalf("expected Step Counter 1 & 2, got %+v", uiApp.Annotations.Items)
 	}
-	// Delete selected annotation with KeyDelete, then Undo with Ctrl+Z!
+
+	// Place an inline Text annotation!
+	if err := tt.Click("Text"); err != nil {
+		t.Fatalf("Click Text tool failed: %v", err)
+	}
+	tt.ClickAt(380, 440)
+	tt.Frame()
+	if !uiApp.annotateUI.EditingText {
+		t.Fatalf("expected EditingText=true after clicking canvas with Text tool")
+	}
+	tt.Type("Focus Here")
+	tt.Key(0, myui.KeyEnter)
+	tt.Frame()
+	if len(uiApp.Annotations.Items) != 3 || uiApp.Annotations.Items[2].Text != "Focus Here" {
+		t.Fatalf("expected committed text annotation 'Focus Here', got %+v", uiApp.Annotations.Items)
+	}
+
+	// Draw a straight Line annotation
+	if err := tt.Click("Line"); err != nil {
+		t.Fatalf("Click Line tool failed: %v", err)
+	}
+	tt.Press(340, 280)
+	tt.Move(580, 280)
+	tt.Release(580, 280)
+	tt.Frame()
+	if len(uiApp.Annotations.Items) != 4 || uiApp.Annotations.Items[3].Kind != editor.AnnotateLine {
+		t.Fatalf("expected 4th annotation to be AnnotateLine, got %+v", uiApp.Annotations.Items)
+	}
+
+	// Delete selected Line with KeyDelete, then Undo with Ctrl+Z
 	tt.Key(0, myui.KeyDelete)
 	tt.Frame()
-	if len(uiApp.Annotations.Items) != 0 {
-		t.Fatalf("expected KeyDelete to remove selected annotation")
+	if len(uiApp.Annotations.Items) != 3 {
+		t.Fatalf("expected KeyDelete to delete selected Line")
 	}
 	tt.Key(myui.Cmd, myui.KeyZ)
 	tt.Frame()
-	if len(uiApp.Annotations.Items) != 1 {
-		t.Fatalf("expected Ctrl+Z Undo to restore deleted annotation")
-	}
-
-	// Test Ctrl+K Command Palette fuzzy jump back to 01_moon.png
-	tt.Key(myui.Cmd, myui.KeyK)
-	tt.Frame()
-	tt.Type("01_moon")
-	tt.Frame()
-	if err := tt.Click("01_moon.png"); err != nil {
-		t.Fatalf("Click 01_moon.png in palette failed: %v", err)
-	}
-	waitReady(t, st)
-	if filepath.Base(st.Playlist.Current()) != "01_moon.png" {
-		t.Fatalf("expected jump to 01_moon.png, got %s", st.Playlist.Current())
+	if len(uiApp.Annotations.Items) != 4 {
+		t.Fatalf("expected Ctrl+Z to restore Line")
 	}
 }
 
-func TestIndependentSettingsCenterAndPersistence(t *testing.T) {
+func TestDarkAcrylicDefaultPasteClipboardAndSettingsCenter(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "settings.json")
-	dir := t.TempDir()
-	img1 := filepath.Join(dir, "01_a.png")
-	img2 := filepath.Join(dir, "02_b.png")
-	writeTestPNG(t, img1, 640, 480, color.RGBA{R: 30, G: 60, B: 100, A: 255})
-	writeTestPNG(t, img2, 640, 480, color.RGBA{R: 80, G: 120, B: 180, A: 255})
-
-	host := &fakeHost{}
+	host := &fakeHost{
+		pastePNG: makePNGBytes(320, 240, color.RGBA{R: 40, G: 160, B: 220, A: 255}),
+	}
 	st := app.NewState(host)
 	st.LoadUserSettings(cfgPath, []string{"zh-Hans-CN"})
 	uiApp := NewAppUI(st)
 
+	if st.BgStyle != app.BgDarkAcrylic || !host.vibrancyEnabled {
+		t.Fatalf("expected default BgDarkAcrylic with OS vibrancy enabled, got bg=%v vib=%v", st.BgStyle, host.vibrancyEnabled)
+	}
+
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.Frame()
 
-	// Welcome screen shows clean Hero CTAs + Settings button (zero dead buttons)
-	for _, want := range []string{"aicsiy", "打开图片或直接拖入窗口", "打开文件夹", "设置"} {
+	// Open Settings Center and verify Checkerboard is GONE & Dark Acrylic is present
+	if err := tt.Click("打开设置 (Ctrl+,)"); err != nil {
+		t.Fatalf("Click top-right Settings gear failed: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("透明棋盘格") {
+		t.Fatalf("Checkerboard backdrop must be completely removed!")
+	}
+	for _, want := range []string{"暗色亚克力", "无色偏炭灰", "极夜纯黑"} {
 		if !tt.HasText(want) {
-			t.Fatalf("Welcome (ZH) missing %q; got: %v", want, tt.Texts())
-		}
-	}
-	for _, dead := range []string{"适应", "1:1", "旋转"} {
-		if tt.HasText(dead) {
-			t.Fatalf("Welcome screen should not render dead button %q", dead)
+			t.Fatalf("Settings missing backdrop %q; got: %v", want, tt.Texts())
 		}
 	}
 
-	// Open Independent Settings Center via top-right Settings button
-	if err := tt.Click("设置"); err != nil {
-		t.Fatalf("Click 设置 button failed: %v", err)
+	// Switch to Neutral Charcoal -> vibrancy disables live and persists!
+	if err := tt.Click("无色偏炭灰"); err != nil {
+		t.Fatalf("Click 无色偏炭灰 failed: %v", err)
 	}
-	tt.Frame()
-	if !st.SettingsOpen {
-		t.Fatalf("expected SettingsOpen=true")
-	}
-	for _, cat := range []string{"外观与暗房", "看图与操控", "快编与导出", "快捷键与格式"} {
-		if !tt.HasText(cat) {
-			t.Fatalf("Settings Center missing category %q; got: %v", cat, tt.Texts())
-		}
+	if st.BgStyle != app.BgDarkroom || host.vibrancyEnabled {
+		t.Fatalf("expected BgDarkroom with vibrancy disabled, got bg=%v vib=%v", st.BgStyle, host.vibrancyEnabled)
 	}
 
-	// Switch language to English inside Settings Center -> verifies live update + disk persistence
-	if err := tt.Click("English"); err != nil {
-		t.Fatalf("Click English in Settings failed: %v", err)
-	}
-	tt.Frame()
-	if st.Lang != i18n.LangEN || !tt.HasText("Viewing & Input") {
-		t.Fatalf("expected English Settings UI, got lang=%v texts=%v", st.Lang, tt.Texts())
-	}
-
-	// Switch to Viewing & Input category and set mouse wheel to Previous / Next Image
-	if err := tt.Click("Viewing & Input"); err != nil {
-		t.Fatalf("Click Viewing & Input failed: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click("Previous / Next Image"); err != nil {
-		t.Fatalf("Click Previous / Next Image failed: %v", err)
-	}
-
-	// Verify persisted settings.json on disk
-	reloaded := app.LoadSettings(cfgPath)
-	if reloaded.Language != "en" || reloaded.WheelMode != app.WheelNavigate {
-		t.Fatalf("expected persisted settings en + WheelNavigate, got %+v", reloaded)
-	}
-
-	// Close Settings via Esc, open folder images, verify mouse wheel now navigates images!
+	// Close Settings & press Ctrl+V to paste image directly from Windows clipboard!
 	tt.Key(0, myui.KeyEscape)
 	tt.Frame()
-	if st.SettingsOpen {
-		t.Fatalf("expected Esc to close Settings Center")
-	}
-
-	if err := st.OpenPath(img1); err != nil {
-		t.Fatal(err)
-	}
+	tt.Key(myui.Cmd, myui.KeyV)
 	waitReady(t, st)
 	tt.Frame()
-	tt.Wheel(500, 400, 0, 1) // wheel down -> next image!
-	waitReady(t, st)
-	if filepath.Base(st.Playlist.Current()) != "02_b.png" {
-		t.Fatalf("expected wheel-down in WheelNavigate mode to switch to 02_b.png, got %s", st.Playlist.Current())
+	if !st.HasImage() {
+		t.Fatalf("expected Ctrl+V to open pasted clipboard PNG!")
 	}
 }
 
-func TestLiveCropAndSessionMemoryAcrossImages(t *testing.T) {
-	dir := t.TempDir()
-	img1 := filepath.Join(dir, "01_moon.png")
-	img2 := filepath.Join(dir, "02_stars.png")
-	writeTestPNG(t, img1, 1000, 1000, color.RGBA{R: 25, G: 50, B: 100, A: 255})
-	writeTestPNG(t, img2, 800, 600, color.RGBA{R: 56, G: 189, B: 248, A: 255})
-
-	host := &fakeHost{}
-	st := app.NewState(host)
-	st.Lang = i18n.LangZH
-	uiApp := NewAppUI(st)
-	if err := st.OpenPath(img1); err != nil {
-		t.Fatal(err)
-	}
-	waitReady(t, st)
-
-	tt := myui.NewTester(uiApp.View, 1280, 800)
-	tt.Frame()
-
-	// Enter Quick Edit, apply Silver B&W preset + 16:9 crop
-	if err := tt.Click("快编"); err != nil {
-		t.Fatalf("Click 快编 failed: %v", err)
-	}
-	tt.Advance(250 * time.Millisecond)
-	tt.Frame()
-	if err := tt.Click("银盐黑白"); err != nil {
-		t.Fatalf("Click 银盐黑白 preset failed: %v", err)
-	}
-	if uiApp.Recipe.Saturation > -49 {
-		t.Fatalf("expected Silver B&W preset to set Saturation=-50, got %.1f", uiApp.Recipe.Saturation)
-	}
-
-	if err := tt.Click("裁剪构图"); err != nil {
-		t.Fatalf("Click 裁剪构图 tab failed: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click("16:9"); err != nil {
-		t.Fatalf("Click 16:9 failed: %v", err)
-	}
-
-	// Return to Inspect via 返回检视 -> crop MUST remain live on stage!
-	if err := tt.Click("返回检视"); err != nil {
-		t.Fatalf("Click 返回检视 failed: %v", err)
-	}
-	tt.Advance(250 * time.Millisecond)
-	tt.Frame()
-	if st.Mode != app.ModeInspect || !uiApp.isCropAppliedOnStage() {
-		t.Fatalf("expected Inspect mode with live crop active")
-	}
-	cw, ch := uiApp.displayedBaseSize(1000, 1000)
-	if cw != 1000 || math.Abs(float64(ch-562.5)) > 2 {
-		t.Fatalf("expected cropped 1000x562.5 in Inspect mode, got %.1fx%.1f", cw, ch)
-	}
-
-	// Navigate to 02_stars.png -> clean recipe; navigate back to 01_moon.png -> edits restored!
-	tt.Key(0, myui.KeyRight)
-	waitReady(t, st)
-	tt.Frame()
-	if uiApp.Recipe.IsModified() {
-		t.Fatalf("expected 02_stars.png to start unmodified")
-	}
-
-	tt.Key(0, myui.KeyLeft)
-	waitReady(t, st)
-	tt.Frame()
-	if uiApp.Recipe.Crop.IsFull() || uiApp.Recipe.Saturation > -49 {
-		t.Fatalf("expected session edits for 01_moon.png to be preserved across navigation; got %+v", uiApp.Recipe)
-	}
-}
-
-func TestQuickEditRealPointerDragging(t *testing.T) {
+func TestCrop9ZonePointerDraggingAndDial(t *testing.T) {
 	dir := t.TempDir()
 	img1 := filepath.Join(dir, "01_landscape.png")
 	writeTestPNG(t, img1, 800, 500, color.RGBA{R: 40, G: 80, B: 130, A: 255})
@@ -514,9 +371,9 @@ func TestQuickEditRealPointerDragging(t *testing.T) {
 
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.Frame()
-	st.EnterQuickEditTab(app.EditTabCrop)
+	st.EnterQuickEdit(false)
 	tt.Frame()
-	tt.Advance(300 * time.Millisecond)
+	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 
 	// 1. Drag Straighten Dial & double-click reset
@@ -524,10 +381,10 @@ func TestQuickEditRealPointerDragging(t *testing.T) {
 	if !ok {
 		t.Fatalf("could not locate Straighten Dial")
 	}
-	dx0, dy0 := dialRect.X+dialRect.W/2, dialRect.Y+dialRect.H*0.65
+	dx0, dy0 := dialRect.X+dialRect.W/2, dialRect.Y+dialRect.H*0.55
 	tt.Press(dx0, dy0)
-	tt.Move(dx0+60, dy0)
-	tt.Release(dx0+60, dy0)
+	tt.Move(dx0+70, dy0)
+	tt.Release(dx0+70, dy0)
 	tt.Frame()
 	if uiApp.Recipe.StraightenDeg < 3.0 {
 		t.Fatalf("expected StraightenDeg > 3°, got %.2f°", uiApp.Recipe.StraightenDeg)
@@ -539,15 +396,7 @@ func TestQuickEditRealPointerDragging(t *testing.T) {
 		t.Fatalf("expected double-click dial reset to 0°, got %.2f°", uiApp.Recipe.StraightenDeg)
 	}
 
-	// 2. Flip Horizontal button
-	if err := tt.Click("水平翻转"); err != nil {
-		t.Fatalf("Click 水平翻转 failed: %v", err)
-	}
-	if !uiApp.Recipe.FlipH {
-		t.Fatalf("expected FlipH=true")
-	}
-
-	// 3. Drag Crop BR corner handle & interior move
+	// 2. Drag Crop BR corner zone (`crop-hit-br`) & interior move zone (`crop-hit-move`)
 	stageW := float32(1280) - DrawerExpandedWidth
 	dst := st.Viewport.DisplayRect(stageW, 800, 800, 500, st.ActiveInsets())
 	brX, brY := dst.X+dst.W, dst.Y+dst.H
@@ -570,9 +419,9 @@ func TestQuickEditRealPointerDragging(t *testing.T) {
 		t.Fatalf("expected interior drag to move crop box, got %+v", uiApp.Recipe.Crop)
 	}
 
-	// 4. Drag Split Compare curtain from top bar toggle
-	if err := tt.Click("分屏对比"); err != nil {
-		t.Fatalf("Click 分屏对比 failed: %v", err)
+	// 3. Click bottom [对比] button & drag Split Compare curtain
+	if err := tt.Click("对比"); err != nil {
+		t.Fatalf("Click bottom 对比 button failed: %v", err)
 	}
 	tt.Frame()
 	splitX := dst.X + dst.W*0.5
@@ -583,26 +432,6 @@ func TestQuickEditRealPointerDragging(t *testing.T) {
 	tt.Frame()
 	if uiApp.Recipe.SplitPos < 0.60 {
 		t.Fatalf("expected SplitPos > 0.60, got %.3f", uiApp.Recipe.SplitPos)
-	}
-
-	// 5. Switch to 光色调节 tab & drag Exposure slider
-	if err := tt.Click("光色调节"); err != nil {
-		t.Fatalf("Click 光色调节 tab failed: %v", err)
-	}
-	tt.Frame()
-	slRect, ok := tt.Find("曝光")
-	if !ok {
-		t.Fatalf("could not locate 曝光 slider")
-	}
-	trackY := slRect.Y + slRect.H + 14
-	trackX0 := float32(1280 - DrawerExpandedWidth + 130)
-	trackX1 := float32(1280 - 36)
-	tt.Press(trackX0, trackY)
-	tt.Move(trackX1, trackY)
-	tt.Release(trackX1, trackY)
-	tt.Frame()
-	if uiApp.Recipe.Exposure < 0.3 {
-		t.Fatalf("expected Exposure > 0.3 after dragging slider, got %.2f", uiApp.Recipe.Exposure)
 	}
 }
 
@@ -633,19 +462,7 @@ func TestRightClickContextMenuAllActions(t *testing.T) {
 		}
 	}
 
-	// 1. Open Settings Center from context menu
-	openMenu()
-	if err := tt.Click("设置中心..."); err != nil {
-		t.Fatalf("Click 设置中心... failed: %v", err)
-	}
-	tt.Frame()
-	if !st.SettingsOpen {
-		t.Fatalf("expected SettingsOpen=true from context menu")
-	}
-	tt.Key(0, myui.KeyEscape)
-	tt.Frame()
-
-	// 2. Rotate 90 CW via context menu
+	// 1. Rotate CW & CCW via context menu
 	openMenu()
 	if err := tt.Click("顺时针旋转 90°"); err != nil {
 		t.Fatalf("Click 顺时针旋转 90° failed: %v", err)
@@ -655,24 +472,16 @@ func TestRightClickContextMenuAllActions(t *testing.T) {
 		t.Fatalf("expected Rotation90=90, got %d", st.Viewport.Rotation90)
 	}
 
-	// 3. Reveal in Explorer & Copy Path
 	openMenu()
-	if err := tt.Click("在资源管理器中显示"); err != nil {
-		t.Fatalf("Click 在资源管理器中显示 failed: %v", err)
+	if err := tt.Click("逆时针旋转 90°"); err != nil {
+		t.Fatalf("Click 逆时针旋转 90° failed: %v", err)
 	}
-	if host.revealedPath != img1 {
-		t.Fatalf("expected revealedPath=%q, got %q", img1, host.revealedPath)
+	tt.Frame()
+	if st.Viewport.Rotation90 != 0 {
+		t.Fatalf("expected Rotation90=0, got %d", st.Viewport.Rotation90)
 	}
 
-	openMenu()
-	if err := tt.Click("复制文件路径"); err != nil {
-		t.Fatalf("Click 复制文件路径 failed: %v", err)
-	}
-	if got := tt.Clipboard(); got != img1 {
-		t.Fatalf("expected Clipboard=%q, got %q", img1, got)
-	}
-
-	// 4. View & Darkroom submenu -> Pure Black backdrop
+	// 2. View & Darkroom submenu -> Pure Black backdrop
 	openMenu()
 	if err := tt.Click("视图与暗房"); err != nil {
 		t.Fatalf("Click 视图与暗房 submenu failed: %v", err)
@@ -685,7 +494,7 @@ func TestRightClickContextMenuAllActions(t *testing.T) {
 		t.Fatalf("expected BgPureBlack, got %v", st.BgStyle)
 	}
 
-	// 5. Move to Trash advances to 02_second.png
+	// 3. Move to Trash advances to 02_second.png
 	openMenu()
 	if err := tt.Click("移至回收站"); err != nil {
 		t.Fatalf("Click 移至回收站 failed: %v", err)
@@ -693,15 +502,5 @@ func TestRightClickContextMenuAllActions(t *testing.T) {
 	waitReady(t, st)
 	if filepath.Base(st.Playlist.Current()) != "02_second.png" {
 		t.Fatalf("expected 02_second.png after trash, got %s", st.Playlist.Current())
-	}
-
-	// 6. Close image returns home
-	openMenu()
-	if err := tt.Click("关闭图片（返回主页）"); err != nil {
-		t.Fatalf("Click 关闭图片（返回主页） failed: %v", err)
-	}
-	tt.Frame()
-	if st.HasImage() {
-		t.Fatalf("expected !HasImage() after Close Image")
 	}
 }

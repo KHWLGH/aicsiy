@@ -106,18 +106,18 @@ func qeDockCircleWidget(c *myui.Context, key string, ico *myui.SVG, caption stri
 			circle.Border(1.4, ColorAccentBorder)
 		}
 		icoCol := ColorTextSecondary
-		lblCol := ColorTextMuted
+		lblCol := ColorTextSecondary
 		if active {
 			icoCol = ColorAccentBright
 			lblCol = ColorAccentBright
 		} else if hovered {
 			icoCol = ColorTextPrimary
-			lblCol = ColorTextSecondary
+			lblCol = ColorTextPrimary
 		}
 		circle.Children(func() {
 			myui.Icon(c, ico).Size(16.5, 16.5).TextColor(icoCol)
 		})
-		myui.Text(c, caption).FontSize(10.5).TextColor(lblCol).SingleLine()
+		myui.Text(c, caption).FontSize(11).TextColor(lblCol).SingleLine()
 	})
 	return col
 }
