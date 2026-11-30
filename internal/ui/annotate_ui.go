@@ -1823,16 +1823,9 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 					return false
 				}
 				ctrlHeld := ev.Mods&myui.Cmd != 0 || ev.Mods&myui.Ctrl != 0
-				if !ev.Precise || ctrlHeld || st.Viewport.FitMode {
-					var factor float32 = 1.0
-					if ev.DY < 0 {
-						factor = 1.18
-					} else if ev.DY > 0 {
-						factor = 1.0 / 1.18
-					}
-					if factor != 1.0 {
-						st.Viewport.ZoomAt(ev.X, ev.Y, st.StageW, st.StageH, imgW, imgH, factor, insets)
-					}
+				altHeld := ev.Mods&myui.Alt != 0
+				if !ev.Precise || ctrlHeld || altHeld || st.Viewport.FitMode {
+					a.handleCanvasWheelZoom(ev, st.StageW, st.StageH, imgW, imgH, insets)
 					return true
 				}
 				st.Viewport.Pan(-ev.DX, -ev.DY, st.StageW, st.StageH, imgW, imgH, insets)

@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"time"
 
 	"aicsiy/internal/app"
@@ -62,7 +61,6 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	pct := st.Viewport.Percent(stageW, stageH, imgW, imgH, insets)
 	canNav := st.Playlist.Len() > 1
 	tr := a.tr()
 
@@ -93,33 +91,7 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 
 			pillDivider(c)
 
-			if pillIconBtn(c, "zoom-out", IconMinus, false, false, tr.ZoomOutTip).Clicked() && imgW > 0 {
-				cx, cy := st.Viewport.AnchorCenter(stageW, stageH, imgW, imgH, insets)
-				st.Viewport.ZoomAt(cx, cy, stageW, stageH, imgW, imgH, 0.8, insets)
-			}
-
-			zoomLbl := fmt.Sprintf("%d%%", pct)
-			zoomTip := fmt.Sprintf("%d / %d — %s", st.Playlist.Index()+1, st.Playlist.Len(), tr.ZoomPctTip)
-			pctBtn := myui.Box(c.Key("zoom-pct")).
-				MinWidth(54).Height(28).Padding(0, 8).Radius(14).Center().
-				Cursor(myui.CursorPointer).
-				Tooltip(zoomTip).
-				Label(zoomLbl)
-			if pctBtn.Hovered() {
-				pctBtn.Background(ColorPillHover)
-			}
-			pctBtn.Children(func() {
-				myui.Text(c, zoomLbl).FontSize(12.5).FontWeight(600).FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap().Shrink(0)
-			})
-			if pctBtn.Clicked() && imgW > 0 {
-				cx, cy := st.Viewport.AnchorCenter(stageW, stageH, imgW, imgH, insets)
-				st.Viewport.ToggleFitOrActual(cx, cy, stageW, stageH, imgW, imgH, insets)
-			}
-
-			if pillIconBtn(c, "zoom-in", IconPlus, false, false, tr.ZoomInTip).Clicked() && imgW > 0 {
-				cx, cy := st.Viewport.AnchorCenter(stageW, stageH, imgW, imgH, insets)
-				st.Viewport.ZoomAt(cx, cy, stageW, stageH, imgW, imgH, 1.25, insets)
-			}
+			a.buildZoomCluster(c, "inspect", stageW, stageH, imgW, imgH, insets, false)
 
 			pillDivider(c)
 

@@ -231,6 +231,56 @@ func (v *Viewport) ZoomAt(cursorX, cursorY, stageW, stageH, imgW, imgH, factor f
 	v.ClampPan(stageW, stageH, imgW, imgH, insets)
 }
 
+// SetScaleContinuous sets an exact target scale anchored at (cursorX, cursorY) — or safe center when
+// negative — for stepless logarithmic zoom sliders, scrubbing, exact % entry, and 1% fine wheel zooming.
+// When gentleFitSnap is false, zero Fit detent is applied so every 1% increment can be held cleanly.
+func (v *Viewport) SetScaleContinuous(cursorX, cursorY, stageW, stageH, imgW, imgH, targetScale float32, gentleFitSnap bool, insets SafeInsets) {
+	if targetScale <= 0 || math.IsNaN(float64(targetScale)) || math.IsInf(float64(targetScale), 0) {
+		return
+	}
+	oldScale := v.EffectiveScale(stageW, stageH, imgW, imgH, insets)
+	newScale := clamp32(targetScale, MinZoomScale, MaxZoomScale)
+	if oldScale <= 0 {
+		oldScale = 1.0
+	}
+	cx, cy := v.AnchorCenter(stageW, stageH, imgW, imgH, insets)
+	if cursorX < 0 || cursorY < 0 {
+		cursorX, cursorY = cx, cy
+	}
+
+	if gentleFitSnap {
+		fit := v.FitScale(stageW, stageH, imgW, imgH, insets)
+		if math.Abs(float64(newScale-fit)) <= float64(fit)*0.008 {
+			v.Fit()
+			return
+		}
+	}
+
+	ratio := newScale / oldScale
+	imgCenterX := cx + v.OffsetX
+	imgCenterY := cy + v.OffsetY
+	newCenterX := cursorX - (cursorX-imgCenterX)*ratio
+	newCenterY := cursorY - (cursorY-imgCenterY)*ratio
+
+	v.FitMode = false
+	v.Scale = newScale
+	v.OffsetX = newCenterX - cx
+	v.OffsetY = newCenterY - cy
+	v.ClampPan(stageW, stageH, imgW, imgH, insets)
+}
+
+// StepPercent nudges the zoom level by deltaPct percentage points (e.g. -1 or +1) with zero Fit snap deadzone.
+func (v *Viewport) StepPercent(stageW, stageH, imgW, imgH float32, deltaPct int, insets SafeInsets) {
+	curPct := v.Percent(stageW, stageH, imgW, imgH, insets)
+	nextPct := curPct + deltaPct
+	if nextPct < 5 {
+		nextPct = 5
+	} else if nextPct > 6400 {
+		nextPct = 6400
+	}
+	v.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, float32(nextPct)/100.0, false, insets)
+}
+
 // SetActualSize switches to 1:1 (100%) centered on (cursorX, cursorY), or stage center if negative.
 func (v *Viewport) SetActualSize(cursorX, cursorY, stageW, stageH, imgW, imgH float32, insets SafeInsets) {
 	oldScale := v.EffectiveScale(stageW, stageH, imgW, imgH, insets)

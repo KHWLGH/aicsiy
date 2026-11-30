@@ -62,10 +62,11 @@ type AppUI struct {
 		hist       cache.Histogram
 	}
 
-	// Command Palette (Ctrl+K), Right-Click Context Menu & Save Confirmation Sheet state
+	// Command Palette (Ctrl+K), Right-Click Context Menu, Fine-Zoom Popover & Save Confirmation Sheet state
 	paletteQuery    string
 	paletteSelected int
 	ctxMenuOpen     bool
+	zoom            ZoomUIState
 	savePrompt      savePromptMode
 
 	CompareHoldActive bool
@@ -497,6 +498,8 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		switch {
 		case a.savePrompt != savePromptNone:
 			a.savePrompt = savePromptNone
+		case a.zoom.closeAll():
+			// Closed Fine-Zoom Popover cleanly without unwinding editing mode
 		case a.ctxMenuOpen:
 			a.ctxMenuOpen = false
 		case a.annotateUI.EditingText:

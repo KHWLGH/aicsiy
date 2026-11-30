@@ -241,30 +241,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 				st.Viewport.SetActualSize(-1, -1, stageW, st.StageH, imgW, imgH, insets)
 			}
 			pillDivider(c)
-			if topIconBtn(c, "ann-zoom-out", IconMinus, false, tr.ZoomOutTip).Clicked() && imgW > 0 {
-				cx, cy := st.Viewport.AnchorCenter(stageW, st.StageH, imgW, imgH, insets)
-				st.Viewport.ZoomAt(cx, cy, stageW, st.StageH, imgW, imgH, 0.8, insets)
-			}
-			zoomLbl := fmt.Sprintf("%d%%", pct)
-			pctBtn := myui.Box(c.Key("ann-zoom-pct")).
-				MinWidth(48).Height(26).Padding(0, 6).Radius(13).Center().
-				Cursor(myui.CursorPointer).
-				Tooltip(tr.ZoomPctTip).
-				Label(zoomLbl)
-			if pctBtn.Hovered() {
-				pctBtn.Background(ColorPillHover)
-			}
-			pctBtn.Children(func() {
-				myui.Text(c, zoomLbl).FontSize(11.5).FontWeight(600).FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap().Shrink(0)
-			})
-			if pctBtn.Clicked() && imgW > 0 {
-				cx, cy := st.Viewport.AnchorCenter(stageW, st.StageH, imgW, imgH, insets)
-				st.Viewport.ToggleFitOrActual(cx, cy, stageW, st.StageH, imgW, imgH, insets)
-			}
-			if topIconBtn(c, "ann-zoom-in", IconPlus, false, tr.ZoomInTip).Clicked() && imgW > 0 {
-				cx, cy := st.Viewport.AnchorCenter(stageW, st.StageH, imgW, imgH, insets)
-				st.Viewport.ZoomAt(cx, cy, stageW, st.StageH, imgW, imgH, 1.25, insets)
-			}
+			a.buildZoomCluster(c, "annotate", stageW, st.StageH, imgW, imgH, insets, true)
 			pillDivider(c)
 			if topIconBtn(c, "ann-top-undo", IconUndo, false, tr.Undo+" ("+cmdKeySymbol()+"Z)").Clicked() {
 				a.commitPendingText()

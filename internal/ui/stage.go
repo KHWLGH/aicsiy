@@ -77,7 +77,8 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 			return true
 		case myui.InputScroll:
 			ctrlHeld := ev.Mods&myui.Cmd != 0 || ev.Mods&myui.Ctrl != 0
-			if !ev.Precise && !ctrlHeld && st.Settings.WheelMode == app.WheelNavigate && st.Mode == app.ModeInspect {
+			altHeld := ev.Mods&myui.Alt != 0
+			if !ev.Precise && !ctrlHeld && !altHeld && st.Settings.WheelMode == app.WheelNavigate && st.Mode == app.ModeInspect {
 				if ev.DY > 0 || ev.DX > 0 {
 					st.NextImage()
 				} else if ev.DY < 0 || ev.DX < 0 {
@@ -85,16 +86,8 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 				}
 				return true
 			}
-			if !ev.Precise || ctrlHeld || st.Viewport.FitMode {
-				var factor float32 = 1.0
-				if ev.DY < 0 {
-					factor = 1.18
-				} else if ev.DY > 0 {
-					factor = 1.0 / 1.18
-				}
-				if factor != 1.0 {
-					st.Viewport.ZoomAt(ev.X, ev.Y, stageW, stageH, imgW, imgH, factor, insets)
-				}
+			if !ev.Precise || ctrlHeld || altHeld || st.Viewport.FitMode {
+				a.handleCanvasWheelZoom(ev, stageW, stageH, imgW, imgH, insets)
 				return true
 			}
 			st.Viewport.Pan(-ev.DX, -ev.DY, stageW, stageH, imgW, imgH, insets)
@@ -215,8 +208,9 @@ func (a *AppUI) buildCanvasSurface(
 			return true
 		case myui.InputScroll:
 			ctrlHeld := ev.Mods&myui.Cmd != 0 || ev.Mods&myui.Ctrl != 0
+			altHeld := ev.Mods&myui.Alt != 0
 			// In QuickEdit & Annotate workspaces, mouse wheel ALWAYS zooms smoothly around cursor!
-			if !ev.Precise && !ctrlHeld && st.Settings.WheelMode == app.WheelNavigate && st.Mode == app.ModeInspect {
+			if !ev.Precise && !ctrlHeld && !altHeld && st.Settings.WheelMode == app.WheelNavigate && st.Mode == app.ModeInspect {
 				if ev.DY > 0 || ev.DX > 0 {
 					st.NextImage()
 				} else if ev.DY < 0 || ev.DX < 0 {
@@ -224,16 +218,8 @@ func (a *AppUI) buildCanvasSurface(
 				}
 				return true
 			}
-			if !ev.Precise || ctrlHeld {
-				var factor float32 = 1.0
-				if ev.DY < 0 {
-					factor = 1.18
-				} else if ev.DY > 0 {
-					factor = 1.0 / 1.18
-				}
-				if factor != 1.0 {
-					st.Viewport.ZoomAt(ev.X, ev.Y, stageW, stageH, imgW, imgH, factor, insets)
-				}
+			if !ev.Precise || ctrlHeld || altHeld {
+				a.handleCanvasWheelZoom(ev, stageW, stageH, imgW, imgH, insets)
 				return true
 			}
 			if !st.Viewport.FitMode {
