@@ -729,3 +729,177 @@ func TestInspectorBentoHierarchyConciseSettingsAndZoomedCropAlignment(t *testing
 		t.Fatalf("expected Quick Edit aspect pill to show clean '2000 × 1428' without leading middle dot")
 	}
 }
+
+func TestDialExactImageCenterlineAndSaveConfirmationFlows(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "portrait_test.png")
+	writeTestPNG(t, imgPath, 800, 500, color.RGBA{R: 60, G: 110, B: 170, A: 255})
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangZH
+	uiApp := NewAppUI(st)
+
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.Frame()
+
+	// 1. Open Liquid Glass Welcome stage has brand lockup & unified dock without legacy cluttered format tag wall
+	for _, want := range []string{"aicsiy", "All I Can See Is You", "/ˈaɪ.siː/", "打开图片", "打开文件夹", "粘贴"} {
+		if !tt.HasText(want) {
+			t.Fatalf("Welcome stage missing %q; got: %v", want, tt.Texts())
+		}
+	}
+	if tt.HasText("PNG / JPG / WebP") {
+		t.Fatalf("Redesigned Welcome stage must not render legacy multi-box format wall")
+	}
+
+	// 2. Open image & enter Quick Edit -> verify Straighten Dial aligns strictly on the image's horizontal centerline!
+	if err := st.OpenPath(imgPath); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	tt.Advance(350 * time.Millisecond)
+	tt.Frame()
+
+	stageW := float32(1280) - DrawerExpandedWidth
+	dispRect := st.Viewport.DisplayRect(stageW, 800, 800, 500, st.ActiveInsets())
+	dialRect, ok := tt.Find("Straighten Dial")
+	if !ok {
+		t.Fatalf("Straighten Dial not found")
+	}
+	imgCenterX := dispRect.X + dispRect.W*0.5
+	dialCenterX := dialRect.X + dialRect.W*0.5
+	if math.Abs(float64(dialCenterX-imgCenterX)) > 0.5 {
+		t.Fatalf("Straighten Dial center %.2f must match image horizontal centerline %.2f", dialCenterX, imgCenterX)
+	}
+
+	// 3. Unmodified Exit: clicking "完成" exits immediately with zero modal friction
+	if err := tt.Click("完成"); err != nil {
+		t.Fatalf("Click 完成 failed: %v", err)
+	}
+	tt.Frame()
+	if st.Mode != app.ModeInspect || uiApp.savePrompt != savePromptNone {
+		t.Fatalf("expected unmodified Done to exit directly to ModeInspect, mode=%v prompt=%v", st.Mode, uiApp.savePrompt)
+	}
+
+	// 4. Modified Exit -> Cancel keeps edits, then Esc -> "不保存" discards edits & exits
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	tt.Advance(350 * time.Millisecond)
+	tt.Frame()
+	uiApp.Recipe.Exposure = 0.75
+	tt.Frame()
+
+	if err := tt.Click("完成"); err != nil {
+		t.Fatalf("Click 完成 while modified failed: %v", err)
+	}
+	tt.Frame()
+	if uiApp.savePrompt != savePromptExit {
+		t.Fatalf("expected savePromptExit when finishing with unsaved edits")
+	}
+	for _, want := range []string{"保存到此图片", "另存为...", "不保存", "取消"} {
+		if !tt.HasText(want) {
+			t.Fatalf("Save confirmation modal missing %q; got: %v", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("取消"); err != nil {
+		t.Fatalf("Click 取消 failed: %v", err)
+	}
+	tt.Frame()
+	if st.Mode != app.ModeQuickEdit || uiApp.savePrompt != savePromptNone || math.Abs(uiApp.Recipe.Exposure-0.75) > 0.001 {
+		t.Fatalf("Cancel must keep user in Quick Edit with edits preserved")
+	}
+
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+	if uiApp.savePrompt != savePromptExit {
+		t.Fatalf("expected Esc in dirty Quick Edit to open save confirmation modal")
+	}
+	if err := tt.Click("不保存"); err != nil {
+		t.Fatalf("Click 不保存 failed: %v", err)
+	}
+	tt.Frame()
+	if st.Mode != app.ModeInspect || uiApp.Recipe.Exposure != 0 {
+		t.Fatalf("expected Don't Save to discard Exposure and return to ModeInspect, mode=%v exp=%.2f", st.Mode, uiApp.Recipe.Exposure)
+	}
+
+	// 5. Right-Sidebar "保存" button -> "另存为..." exports new file and returns cleanly to ModeInspect
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	tt.Advance(350 * time.Millisecond)
+	tt.Frame()
+	uiApp.Recipe.Warmth = 25
+	copyPath := filepath.Join(dir, "exported_copy.png")
+	host.saveDst = copyPath
+	tt.Frame()
+
+	if err := tt.Click("保存"); err != nil {
+		t.Fatalf("Click right-sidebar 保存 failed: %v", err)
+	}
+	tt.Frame()
+	if uiApp.savePrompt != savePromptSidebar {
+		t.Fatalf("expected savePromptSidebar after clicking sidebar 保存")
+	}
+	if err := tt.Click("另存为..."); err != nil {
+		t.Fatalf("Click 另存为... failed: %v", err)
+	}
+	tt.Frame()
+	if st.Mode != app.ModeInspect || uiApp.Recipe.Warmth != 0 {
+		t.Fatalf("expected Save As to finish editing cleanly, mode=%v warmth=%.1f", st.Mode, uiApp.Recipe.Warmth)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if info, err := os.Stat(copyPath); err == nil && info.Size() > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if info, err := os.Stat(copyPath); err != nil || info.Size() == 0 {
+		t.Fatalf("expected Save As to write %s cleanly, err=%v", copyPath, err)
+	}
+
+	// 6. Done -> "保存到此图片" atomically overwrites original image (800x500 rotated 90° CW -> 500x800 on disk!)
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	tt.Advance(350 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click("顺时针旋转"); err != nil {
+		t.Fatalf("Click Quick Edit 顺时针旋转 failed: %v", err)
+	}
+	tt.Frame()
+	if st.Viewport.Rotation90 != 90 {
+		t.Fatalf("expected Rotation90=90 before saving to original")
+	}
+	if err := tt.Click("完成"); err != nil {
+		t.Fatalf("Click 完成 after rotate failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("保存到此图片"); err != nil {
+		t.Fatalf("Click 保存到此图片 failed: %v", err)
+	}
+	tt.Frame()
+	if st.Mode != app.ModeInspect {
+		t.Fatalf("expected Save to This Image to return to ModeInspect, got %v", st.Mode)
+	}
+
+	var outW, outH int
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		f, err := os.Open(imgPath)
+		if err == nil {
+			cfg, decErr := png.DecodeConfig(f)
+			_ = f.Close()
+			if decErr == nil && cfg.Width == 500 && cfg.Height == 800 && st.Viewport.Rotation90 == 0 {
+				outW, outH = cfg.Width, cfg.Height
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if outW != 500 || outH != 800 {
+		t.Fatalf("expected overwritten original PNG on disk to be 500x800, got %dx%d", outW, outH)
+	}
+	waitReady(t, st)
+}
