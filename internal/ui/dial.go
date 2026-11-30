@@ -181,10 +181,14 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 		case myui.InputPointerDown:
 			if ev.Button == 0 {
 				if ev.Clicks >= 2 {
+					if math.Abs(a.Recipe.StraightenDeg) > 0.001 {
+						a.recordEditSnapshot()
+					}
 					a.Recipe.StraightenDeg = 0
 					a.dial.dragging = false
 					return true
 				}
+				a.recordEditSnapshot()
 				a.dial.dragging = true
 				a.dial.startX = ev.X
 				a.dial.startAngle = a.Recipe.StraightenDeg
@@ -205,6 +209,7 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 				return true
 			}
 		case myui.InputScroll:
+			a.recordEditSnapshot()
 			step := 0.5
 			if ev.DY > 0 || ev.DX < 0 {
 				step = -0.5

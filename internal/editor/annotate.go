@@ -442,6 +442,12 @@ func (s *AnnotationStack) DuplicateAt(idx int) int {
 	return len(s.Items) - 1
 }
 
+// CanUndo reports whether there is at least one snapshot on the undo history stack.
+func (s *AnnotationStack) CanUndo() bool { return len(s.history) > 0 }
+
+// CanRedo reports whether there is at least one snapshot on the redo stack.
+func (s *AnnotationStack) CanRedo() bool { return len(s.future) > 0 }
+
 // Undo reverts the most recent annotation change.
 func (s *AnnotationStack) Undo() bool {
 	if len(s.history) == 0 {

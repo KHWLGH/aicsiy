@@ -438,19 +438,6 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
-	_, asset, _ := st.CurrentAsset()
-
-	var imgW, imgH float32
-	if asset != nil {
-		imgW, imgH = a.displayedBaseSize(float32(asset.Width), float32(asset.Height))
-	}
-	insets := st.ActiveInsets()
-	pct := 100
-	if imgW > 0 && st.StageW > 0 && st.StageH > 0 {
-		pct = st.Viewport.Percent(st.StageW, st.StageH, imgW, imgH, insets)
-	}
-	isFit := st.Viewport.IsAtFit(st.StageW, st.StageH, imgW, imgH, insets)
-	isActual := !isFit && pct == 100
 
 	selIdx := a.annotateUI.SelectedIdx
 	hasSel := selIdx >= 0 && selIdx < len(a.Annotations.Items)
@@ -478,58 +465,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 		Children(func() {
 			myui.Scroll(c.Key("ann-drawer-scroll")).Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
 				myui.Column(c).FillWidth().Padding(4, 16, 16, 16).Gap(14).Children(func() {
-					// 1. Canvas Zoom & Pan Section
-					myui.Column(c.Key("ann-sec-zoom")).FillWidth().Gap(8).Children(func() {
-						myui.Row(c).FillWidth().AlignItems(myui.Center).Children(func() {
-							myui.Text(c, tr.AnnZoomHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
-							myui.Spacer(c)
-							myui.Text(c, fmt.Sprintf("%d%%", pct)).FontSize(11).Font("monospace").FontFeatures("tnum").TextColor(ColorAccentBright)
-						})
-
-						zTrack := myui.Row(c).FillWidth().Padding(3).Gap(3)
-						StyleSegmentedTrack(zTrack, 10)
-						zTrack.Children(func() {
-							fitBtn := myui.Box(c.Key("ann-side-fit")).Grow(1).Height(26).Center().Cursor(myui.CursorPointer).Label(tr.Fit)
-							StyleMattePill(fitBtn, 7, isFit, fitBtn.Hovered())
-							fitBtn.Children(func() {
-								myui.Text(c, tr.Fit).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
-							})
-							if fitBtn.Clicked() {
-								st.Viewport.Fit()
-							}
-
-							oneBtn := myui.Box(c.Key("ann-side-1x")).Grow(1).Height(26).Center().Cursor(myui.CursorPointer).Label(tr.ActualSize)
-							StyleMattePill(oneBtn, 7, isActual, oneBtn.Hovered())
-							oneBtn.Children(func() {
-								myui.Text(c, tr.ActualSize).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
-							})
-							if oneBtn.Clicked() && imgW > 0 {
-								st.Viewport.SetActualSize(-1, -1, st.StageW, st.StageH, imgW, imgH, insets)
-							}
-
-							outBtn := myui.Box(c.Key("ann-side-zout")).Width(32).Height(26).Center().Cursor(myui.CursorPointer).Tooltip(tr.ZoomOutTip)
-							StyleMattePill(outBtn, 7, false, outBtn.Hovered())
-							outBtn.Children(func() { myui.Icon(c, IconMinus).Size(13, 13).TextColor(ColorTextSecondary) })
-							if outBtn.Clicked() && imgW > 0 {
-								cx, cy := st.Viewport.AnchorCenter(st.StageW, st.StageH, imgW, imgH, insets)
-								st.Viewport.ZoomAt(cx, cy, st.StageW, st.StageH, imgW, imgH, 0.8, insets)
-							}
-
-							inBtn := myui.Box(c.Key("ann-side-zin")).Width(32).Height(26).Center().Cursor(myui.CursorPointer).Tooltip(tr.ZoomInTip)
-							StyleMattePill(inBtn, 7, false, inBtn.Hovered())
-							inBtn.Children(func() { myui.Icon(c, IconPlus).Size(13, 13).TextColor(ColorTextSecondary) })
-							if inBtn.Clicked() && imgW > 0 {
-								cx, cy := st.Viewport.AnchorCenter(st.StageW, st.StageH, imgW, imgH, insets)
-								st.Viewport.ZoomAt(cx, cy, st.StageW, st.StageH, imgW, imgH, 1.25, insets)
-							}
-						})
-
-						myui.Text(c, tr.AnnZoomHint).FontSize(10.5).TextColor(ColorTextMuted)
-					})
-
-					myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
-
-					// 2. Contextual Ink Color Swatches (8 curated colors + Custom HSV/Hex picker)
+					// 1. Contextual Ink Color Swatches (8 curated colors + Custom HSV/Hex picker)
 					if showColorInspector {
 						myui.Column(c.Key("ann-sec-color")).FillWidth().Gap(8).Children(func() {
 							curSw := a.annotateUI.currentColor()
@@ -1072,7 +1008,6 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 								myui.Text(c, tr.AnnLayersEmpty).FontSize(11).TextColor(ColorTextMuted)
 							})
 						} else {
-							myui.Text(c, tr.LayerReorderHint).FontSize(10).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 							myui.Column(c).FillWidth().Gap(5).Children(func() {
 								for i := count - 1; i >= 0; i-- {
 									idx := i

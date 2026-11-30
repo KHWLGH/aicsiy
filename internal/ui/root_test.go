@@ -305,7 +305,10 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 	if _, dialStillVisible := tt.Find("Straighten Dial"); dialStillVisible {
 		t.Fatalf("expected Straighten Dial to be replaced by dedicated Annotation bottom dock in ModeAnnotate")
 	}
-	for _, want := range []string{"Canvas Zoom & Pan", "Ink Color", "Stroke & Mosaic Size", "Annotations", "Done"} {
+	if tt.HasText("Canvas Zoom & Pan") {
+		t.Fatalf("expected duplicate Canvas Zoom & Pan section to be removed from Annotate sidebar")
+	}
+	for _, want := range []string{"Ink Color", "Stroke & Mosaic Size", "Annotations", "Done"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Dedicated Annotation Workspace missing %q; got: %v", want, tt.Texts())
 		}
@@ -652,11 +655,14 @@ func TestInspectorBentoHierarchyConciseSettingsAndZoomedCropAlignment(t *testing
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.Frame()
 
-	// 1. Welcome card has clean 3-tier hierarchy (no "aicsiy —" or middle-dot tagline)
-	for _, want := range []string{"aicsiy", "All I Can See Is You", "/ˈaɪ.siː/"} {
+	// 1. Welcome card has clean concise hierarchy (no "aicsiy —" or phonetic badge)
+	for _, want := range []string{"aicsiy", "All I Can See Is You"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Welcome screen missing %q; got: %v", want, tt.Texts())
 		}
+	}
+	if tt.HasText("/ˈaɪ.siː/") {
+		t.Fatalf("Welcome screen should omit redundant phonetic badge")
 	}
 
 	// 2. Open image & expand Inspector -> verify structured 2x2 Bento Grid & ZERO "·" in Inspector texts
@@ -744,7 +750,7 @@ func TestDialExactImageCenterlineAndSaveConfirmationFlows(t *testing.T) {
 	tt.Frame()
 
 	// 1. Open Liquid Glass Welcome stage has brand lockup & unified dock without legacy cluttered format tag wall
-	for _, want := range []string{"aicsiy", "All I Can See Is You", "/ˈaɪ.siː/", "打开图片", "打开文件夹", "粘贴"} {
+	for _, want := range []string{"aicsiy", "All I Can See Is You", "打开图片", "打开文件夹", "粘贴"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Welcome stage missing %q; got: %v", want, tt.Texts())
 		}

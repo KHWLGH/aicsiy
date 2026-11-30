@@ -370,16 +370,7 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 
 			// 2. Refined Editorial Brand Lockup
 			myui.Column(c).AlignItems(myui.Center).Gap(6).Children(func() {
-				myui.Row(c).Gap(8).AlignItems(myui.Center).Children(func() {
-					myui.Text(c, "aicsiy").FontSize(26).Bold().TextColor(ColorTextPrimary).NoWrap().Shrink(0)
-					myui.Box(c).Padding(2, 8).Radius(10).
-						Background(myui.RGBA(56, 189, 248, 0.10)).
-						Border(1, myui.RGBA(125, 211, 252, 0.22)).
-						Shrink(0).
-						Children(func() {
-							myui.Text(c, "/ˈaɪ.siː/").FontSize(11).Font("monospace").TextColor(ColorAccentBright).NoWrap().Shrink(0)
-						})
-				})
+				myui.Text(c, "aicsiy").FontSize(26).Bold().TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 				myui.Text(c, tr.BrandSubtitle).FontSize(13).FontWeight(500).TextColor(myui.RGBA(203, 213, 225, 0.78)).NoWrap().Shrink(0)
 			})
 

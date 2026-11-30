@@ -84,10 +84,16 @@ func (a *AppUI) buildStageContextMenu(
 			st.Viewport.SetActualSize(-1, -1, stageW, stageH, imgW, imgH, insets)
 		}
 		if ctxMenuItem(c, menu.Item(), IconRotate, tr.MenuRotateCW, "R", false, false).Clicked() {
+			if st.Mode == app.ModeQuickEdit {
+				a.recordEditSnapshot()
+			}
 			st.Viewport.RotateCW()
 			a.Recipe.Crop = a.Recipe.Crop.RotateCW()
 		}
 		if ctxMenuItem(c, menu.Item(), IconRotateCCW, tr.MenuRotateCCW, "Shift+R", false, false).Clicked() {
+			if st.Mode == app.ModeQuickEdit {
+				a.recordEditSnapshot()
+			}
 			st.Viewport.RotateCCW()
 			a.Recipe.Crop = a.Recipe.Crop.RotateCCW()
 		}

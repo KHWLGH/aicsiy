@@ -34,6 +34,7 @@ func (a *AppUI) discardCurrentEdits() {
 	a.annotateUI.SelectedIdx = -1
 	a.annotateUI.EditingText = false
 	a.annotateUI.TextDraft = ""
+	a.clearEditHistory()
 	if curPath != "" {
 		delete(a.sessionEdits, curPath)
 	}
@@ -288,10 +289,7 @@ func saveModalOptionRow(c *myui.Context, key string, ico *myui.SVG, title, subti
 		myui.Box(c).Size(28, 28).Radius(8).Center().Background(myui.RGBA(255, 255, 255, 0.06)).Shrink(0).Children(func() {
 			myui.Icon(c, ico).Size(14, 14).TextColor(icoCol)
 		})
-		myui.Column(c).Grow(1).Gap(2).Children(func() {
-			myui.Text(c, title).FontSize(12.5).FontWeight(600).TextColor(titleCol).NoWrap()
-			myui.Text(c, subtitle).FontSize(11).TextColor(ColorTextMuted).NoWrap()
-		})
+		myui.Text(c, title).Grow(1).FontSize(12.5).FontWeight(600).TextColor(titleCol).NoWrap()
 	})
 	return row
 }

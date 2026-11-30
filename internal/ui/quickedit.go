@@ -62,12 +62,14 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 			rotBox.Children(func() {
 				if qeDockPillSubBtn(c, "qe-btn-rot-ccw", IconRotateCCW, tr.RotateCCW, tr.RotateCCWTip, false).Clicked() {
 					a.commitPendingText()
+					a.recordEditSnapshot()
 					st.Viewport.RotateCCW()
 					a.Recipe.Crop = a.Recipe.Crop.RotateCCW()
 				}
 				myui.Box(c).Width(1).Height(16).Margin(0, 1).Background(ColorHairline)
 				if qeDockPillSubBtn(c, "qe-btn-rot-cw", IconRotate, tr.RotateCW, tr.RotateCWTip, false).Clicked() {
 					a.commitPendingText()
+					a.recordEditSnapshot()
 					st.Viewport.RotateCW()
 					a.Recipe.Crop = a.Recipe.Crop.RotateCW()
 				}
@@ -204,6 +206,7 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, _ float32) {
 				myui.Text(c, tr.Reset).FontSize(12).FontWeight(500).TextColor(resetCol).NoWrap().Shrink(0)
 			})
 			if resetBtn.Clicked() && modified {
+				a.recordEditSnapshot()
 				a.Recipe.Reset()
 				st.Viewport.Rotation90 = 0
 				a.Annotations.Clear()
@@ -275,6 +278,7 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 			swapBtn.Children(func() { myui.Icon(c, IconSwapAspect).Size(13, 13).TextColor(swapCol) })
 			if swapBtn.Clicked() {
 				a.commitPendingText()
+				a.recordEditSnapshot()
 				st.CropActive = true
 				st.AnnotateOpen = false
 				a.Recipe.SplitCompare = false
@@ -303,6 +307,7 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 			}
 			flipHBtn.Children(func() { myui.Icon(c, IconFlipH).Size(13, 13).TextColor(flipHCol) })
 			if flipHBtn.Clicked() {
+				a.recordEditSnapshot()
 				a.Recipe.FlipH = !a.Recipe.FlipH
 				a.Recipe.Crop = a.Recipe.Crop.FlipHoriz()
 			}
@@ -317,6 +322,7 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 			}
 			flipVBtn.Children(func() { myui.Icon(c, IconFlipV).Size(13, 13).TextColor(flipVCol) })
 			if flipVBtn.Clicked() {
+				a.recordEditSnapshot()
 				a.Recipe.FlipV = !a.Recipe.FlipV
 				a.Recipe.Crop = a.Recipe.Crop.FlipVert()
 			}
@@ -363,6 +369,7 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 						})
 						if btn.Clicked() {
 							a.commitPendingText()
+							a.recordEditSnapshot()
 							st.CropActive = true
 							st.AnnotateOpen = false
 							a.Recipe.SplitCompare = false
@@ -425,6 +432,7 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context) {
 							myui.Text(c, fp.lbl).FontSize(11).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
 						})
 						if b.Clicked() {
+							a.recordEditSnapshot()
 							a.Recipe.ApplyPreset(fp.p)
 						}
 					}
@@ -451,25 +459,25 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context) {
 
 		// Light Group
 		myui.Text(c, tr.LightGroupHeading).FontSize(10.5).FontWeight(600).TextColor(ColorTextMuted)
-		darkroomSlider(c, "sl-exposure", tr.Exposure, tr.SliderResetTip, &a.Recipe.Exposure, -2.0, 2.0, fmtEV)
-		darkroomSlider(c, "sl-contrast", tr.Contrast, tr.SliderResetTip, &a.Recipe.Contrast, -50, 50, fmtInt)
-		darkroomSlider(c, "sl-highlights", tr.Highlights, tr.SliderResetTip, &a.Recipe.Highlights, -50, 50, fmtInt)
-		darkroomSlider(c, "sl-shadows", tr.Shadows, tr.SliderResetTip, &a.Recipe.Shadows, -50, 50, fmtInt)
+		a.darkroomSlider(c, "sl-exposure", tr.Exposure, tr.SliderResetTip, &a.Recipe.Exposure, -2.0, 2.0, fmtEV)
+		a.darkroomSlider(c, "sl-contrast", tr.Contrast, tr.SliderResetTip, &a.Recipe.Contrast, -50, 50, fmtInt)
+		a.darkroomSlider(c, "sl-highlights", tr.Highlights, tr.SliderResetTip, &a.Recipe.Highlights, -50, 50, fmtInt)
+		a.darkroomSlider(c, "sl-shadows", tr.Shadows, tr.SliderResetTip, &a.Recipe.Shadows, -50, 50, fmtInt)
 
 		myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 
 		// Color Group
 		myui.Text(c, tr.ColorGroupHeading).FontSize(10.5).FontWeight(600).TextColor(ColorTextMuted)
-		darkroomSlider(c, "sl-warmth", tr.Warmth, tr.SliderResetTip, &a.Recipe.Warmth, -50, 50, fmtInt)
-		darkroomSlider(c, "sl-tint", tr.Tint, tr.SliderResetTip, &a.Recipe.Tint, -50, 50, fmtInt)
-		darkroomSlider(c, "sl-vibrance", tr.Vibrance, tr.SliderResetTip, &a.Recipe.Vibrance, -50, 50, fmtInt)
-		darkroomSlider(c, "sl-saturation", tr.Saturation, tr.SliderResetTip, &a.Recipe.Saturation, -50, 50, fmtInt)
+		a.darkroomSlider(c, "sl-warmth", tr.Warmth, tr.SliderResetTip, &a.Recipe.Warmth, -50, 50, fmtInt)
+		a.darkroomSlider(c, "sl-tint", tr.Tint, tr.SliderResetTip, &a.Recipe.Tint, -50, 50, fmtInt)
+		a.darkroomSlider(c, "sl-vibrance", tr.Vibrance, tr.SliderResetTip, &a.Recipe.Vibrance, -50, 50, fmtInt)
+		a.darkroomSlider(c, "sl-saturation", tr.Saturation, tr.SliderResetTip, &a.Recipe.Saturation, -50, 50, fmtInt)
 
 		myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 
 		// Optics Group
 		myui.Text(c, tr.OpticsGroupHeading).FontSize(10.5).FontWeight(600).TextColor(ColorTextMuted)
-		darkroomSlider(c, "sl-vignette", tr.Vignette, tr.SliderResetTip, &a.Recipe.Vignette, -50, 50, fmtInt)
+		a.darkroomSlider(c, "sl-vignette", tr.Vignette, tr.SliderResetTip, &a.Recipe.Vignette, -50, 50, fmtInt)
 	})
 }
 
@@ -488,7 +496,7 @@ func (a *AppUI) isPresetActive(p editor.FilmPreset) bool {
 		math.Abs(a.Recipe.Vignette-ref.Vignette) < 0.5
 }
 
-func darkroomSlider(c *myui.Context, key, label, resetTip string, value *float64, lo, hi float64, format func(float64) string) {
+func (a *AppUI) darkroomSlider(c *myui.Context, key, label, resetTip string, value *float64, lo, hi float64, format func(float64) string) {
 	col := myui.Column(c.Key(key)).FillWidth().Gap(4)
 	nonZero := math.Abs(*value) > (hi-lo)*0.005
 
@@ -515,23 +523,40 @@ func darkroomSlider(c *myui.Context, key, label, resetTip string, value *float64
 					myui.Icon(c, IconReset).Size(10, 10).TextColor(ColorTextSecondary)
 				})
 				if rst.Clicked() {
+					a.recordEditSnapshot()
 					*value = 0
 				}
 			}
 		})
-		if hdr.DoubleClicked() {
+		if hdr.DoubleClicked() && nonZero {
+			a.recordEditSnapshot()
 			*value = 0
 		}
 
+		prevVal := *value
 		sl := myui.SliderBase(c.Key(key+"-base"), value, lo, hi).
 			FillWidth().Height(20).Padding(0, 6).
 			Cursor(myui.CursorPointer).
 			Label(label)
-		if sl.DoubleClicked() {
+		if sl.Pressed() {
+			if a.activeSliderDrag != key {
+				// Record snapshot with value prior to this frame's slider drag mutation
+				cur := *value
+				*value = prevVal
+				a.recordEditSnapshot()
+				*value = cur
+				a.activeSliderDrag = key
+			}
+		} else if a.activeSliderDrag == key {
+			a.activeSliderDrag = ""
+		}
+		if sl.DoubleClicked() && math.Abs(*value) > (hi-lo)*0.001 {
+			a.recordEditSnapshot()
 			*value = 0
 		}
 		sl.HandleInput(func(ev myui.InputEvent) bool {
 			if ev.Kind == myui.InputScroll {
+				a.recordEditSnapshot()
 				step := (hi - lo) * 0.02
 				if ev.DY > 0 || ev.DX < 0 {
 					*value = clampF64(*value-step, lo, hi)
@@ -704,6 +729,7 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 			switch ev.Kind {
 			case myui.InputPointerDown:
 				if ev.Button == 0 {
+					a.recordEditSnapshot()
 					a.cropDrag.handle = part
 					a.cropDrag.startX = x0 + ev.X
 					a.cropDrag.startY = y0 + ev.Y

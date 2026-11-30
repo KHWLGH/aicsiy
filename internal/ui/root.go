@@ -27,6 +27,12 @@ type imageSession struct {
 	annotations editor.AnnotationStack
 }
 
+type editSnapshot struct {
+	recipe      editor.Recipe
+	rotation90  int
+	annotations editor.AnnotationStack
+}
+
 // AppUI renders the entire aicsiy native GPU interface and dispatches keyboard/pointer interactions.
 type AppUI struct {
 	State      *app.State
@@ -37,15 +43,18 @@ type AppUI struct {
 	thumbStore *cache.ThumbStore
 	minimap    MinimapState
 
-	// Non-destructive Quick Edit state & per-image session memory
-	Recipe         editor.Recipe
-	Annotations    editor.AnnotationStack
-	annotateUI     AnnotateUIState
-	grader         *editor.GPUGrader
-	dial           DialState
-	cropDrag       CropDragState
-	activeEditPath string
-	sessionEdits   map[string]*imageSession
+	// Non-destructive Quick Edit state, full Undo/Redo history & per-image session memory
+	Recipe           editor.Recipe
+	Annotations      editor.AnnotationStack
+	annotateUI       AnnotateUIState
+	grader           *editor.GPUGrader
+	dial             DialState
+	cropDrag         CropDragState
+	activeEditPath   string
+	sessionEdits     map[string]*imageSession
+	editUndo         []editSnapshot
+	editRedo         []editSnapshot
+	activeSliderDrag string
 
 	// Cached graded histogram to avoid recomputing CPU pixel histograms on non-grading frames
 	histCache struct {
@@ -165,16 +174,10 @@ func NewAppUI(state *app.State) *AppUI {
 		a.saveEditedCopy(c)
 	}
 	a.onUndoShortcut = func(c *myui.Context) {
-		if a.Annotations.Undo() {
-			a.annotateUI.SelectedIdx = -1
-			c.Toast(a.tr().ToastUndoAnn)
-		}
+		a.performUndo(c)
 	}
 	a.onRedoShortcut = func(c *myui.Context) {
-		if a.Annotations.Redo() {
-			a.annotateUI.SelectedIdx = -1
-			c.Toast(a.tr().ToastRedoAnn)
-		}
+		a.performRedo(c)
 	}
 
 	prevHook := state.OnImageChanged
@@ -191,6 +194,8 @@ func NewAppUI(state *app.State) *AppUI {
 			}
 		}
 		a.activeEditPath = path
+		a.clearEditHistory()
+		a.zoom.closeAll()
 		a.annotateUI.SelectedIdx = -1
 		a.annotateUI.EditingText = false
 		a.annotateUI.drawing = false
@@ -272,6 +277,138 @@ func (a *AppUI) bgLabel(bg app.BgStyle) string {
 
 func (a *AppUI) hasAnnotations() bool {
 	return a.hasAnnotationsFn != nil && a.hasAnnotationsFn()
+}
+
+func (a *AppUI) clearEditHistory() {
+	a.editUndo = nil
+	a.editRedo = nil
+	a.activeSliderDrag = ""
+}
+
+func (a *AppUI) recordEditSnapshot() {
+	snap := editSnapshot{
+		recipe:      a.Recipe,
+		rotation90:  a.State.Viewport.Rotation90,
+		annotations: a.Annotations.Clone(),
+	}
+	if n := len(a.editUndo); n > 0 {
+		top := a.editUndo[n-1]
+		if top.recipe == snap.recipe && top.rotation90 == snap.rotation90 && len(top.annotations.Items) == len(snap.annotations.Items) {
+			// Skip duplicate consecutive snapshots when nothing changed yet
+			same := true
+			for i := range top.annotations.Items {
+				if top.annotations.Items[i].Kind != snap.annotations.Items[i].Kind ||
+					top.annotations.Items[i].X0 != snap.annotations.Items[i].X0 ||
+					top.annotations.Items[i].Y0 != snap.annotations.Items[i].Y0 ||
+					top.annotations.Items[i].Text != snap.annotations.Items[i].Text {
+					same = false
+					break
+				}
+			}
+			if same {
+				return
+			}
+		}
+	}
+	a.editUndo = append(a.editUndo, snap)
+	if len(a.editUndo) > 64 {
+		a.editUndo = a.editUndo[1:]
+	}
+	a.editRedo = nil
+}
+
+func (a *AppUI) canUndo() bool {
+	if a.State.Mode == app.ModeAnnotate {
+		return a.Annotations.CanUndo()
+	}
+	return len(a.editUndo) > 0 || a.Annotations.CanUndo()
+}
+
+func (a *AppUI) canRedo() bool {
+	if a.State.Mode == app.ModeAnnotate {
+		return a.Annotations.CanRedo()
+	}
+	return len(a.editRedo) > 0 || a.Annotations.CanRedo()
+}
+
+func (a *AppUI) performUndo(c *myui.Context) bool {
+	a.commitPendingText()
+	if a.State.Mode == app.ModeAnnotate {
+		if a.Annotations.Undo() {
+			a.annotateUI.SelectedIdx = -1
+			if c != nil {
+				c.Toast(a.tr().ToastUndoAnn)
+			}
+			return true
+		}
+		return false
+	}
+	if len(a.editUndo) > 0 {
+		cur := editSnapshot{
+			recipe:      a.Recipe,
+			rotation90:  a.State.Viewport.Rotation90,
+			annotations: a.Annotations.Clone(),
+		}
+		a.editRedo = append(a.editRedo, cur)
+		last := a.editUndo[len(a.editUndo)-1]
+		a.editUndo = a.editUndo[:len(a.editUndo)-1]
+		a.Recipe = last.recipe
+		a.State.Viewport.Rotation90 = last.rotation90
+		a.Annotations = last.annotations.Clone()
+		a.annotateUI.SelectedIdx = -1
+		if c != nil {
+			c.Toast(a.tr().Undo)
+		}
+		return true
+	}
+	if a.Annotations.Undo() {
+		a.annotateUI.SelectedIdx = -1
+		if c != nil {
+			c.Toast(a.tr().ToastUndoAnn)
+		}
+		return true
+	}
+	return false
+}
+
+func (a *AppUI) performRedo(c *myui.Context) bool {
+	a.commitPendingText()
+	if a.State.Mode == app.ModeAnnotate {
+		if a.Annotations.Redo() {
+			a.annotateUI.SelectedIdx = -1
+			if c != nil {
+				c.Toast(a.tr().ToastRedoAnn)
+			}
+			return true
+		}
+		return false
+	}
+	if len(a.editRedo) > 0 {
+		cur := editSnapshot{
+			recipe:      a.Recipe,
+			rotation90:  a.State.Viewport.Rotation90,
+			annotations: a.Annotations.Clone(),
+		}
+		a.editUndo = append(a.editUndo, cur)
+		next := a.editRedo[len(a.editRedo)-1]
+		a.editRedo = a.editRedo[:len(a.editRedo)-1]
+		a.Recipe = next.recipe
+		a.State.Viewport.Rotation90 = next.rotation90
+		a.Annotations = next.annotations.Clone()
+		a.annotateUI.SelectedIdx = -1
+		if c != nil {
+			c.Toast(a.tr().Redo)
+		}
+		return true
+	}
+	if a.Annotations.Redo() {
+		a.annotateUI.SelectedIdx = -1
+		if c != nil {
+			c.Toast(a.tr().ToastRedoAnn)
+		}
+		return true
+	}
+	return false
 }
 
 // View is the root MyGo native GPU view builder invoked every frame.
@@ -597,11 +734,17 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 
 	// R / Shift+R: rotate 90° CW / CCW
 	if c.Shortcut(0, myui.KeyR) && !c.ShortcutRepeated() {
+		if st.Mode == app.ModeQuickEdit {
+			a.recordEditSnapshot()
+		}
 		st.Viewport.RotateCW()
 		a.Recipe.Crop = a.Recipe.Crop.RotateCW()
 		return
 	}
 	if c.Shortcut(myui.Shift, myui.KeyR) && !c.ShortcutRepeated() {
+		if st.Mode == app.ModeQuickEdit {
+			a.recordEditSnapshot()
+		}
 		st.Viewport.RotateCCW()
 		a.Recipe.Crop = a.Recipe.Crop.RotateCCW()
 		return
