@@ -358,9 +358,12 @@ type Strings struct {
 	SetLangTitle       string
 	SetLangDesc        string
 	SetLangAuto        string
-	SetBgTitle         string
-	SetBgDesc          string
-	SetGlassTitle      string
+	SetBgTitle             string
+	SetBgDesc              string
+	SetAcrylicOpacityTitle string
+	ZoomFineHeading        string
+	ZoomCustomLabel        string
+	SetGlassTitle          string
 	SetGlassDesc       string
 	GlassStd           string
 	GlassVivid         string
@@ -544,7 +547,7 @@ var zhStrings = Strings{
 	SizeMed:           "标准",
 	SizeBold:          "粗",
 	AnnLayersHeading:  "已添加标注",
-	AnnLayersEmpty:    "在画布上点击或拖拽添加标注，滚轮可放大精细位置",
+	AnnLayersEmpty:    "暂无标注",
 	MarksCountFmt:     "%d 处",
 	ToolSelect:        "选择/漫游",
 	ToolArrow:         "箭头",
@@ -689,9 +692,12 @@ var zhStrings = Strings{
 	SetLangTitle:       "界面语言",
 	SetLangDesc:        "即时切换界面、右键菜单与系统文件对话框语言",
 	SetLangAuto:        "跟随系统",
-	SetBgTitle:         "暗房画布底色",
-	SetBgDesc:          "默认采用平台原生暗色亚克力材质，也可切换纯色参考暗房 (快捷键 B)",
-	SetGlassTitle:      "液态玻璃清晰度",
+	SetBgTitle:             "暗房画布底色",
+	SetBgDesc:              "默认采用平台原生暗色亚克力材质，也可切换纯色参考暗房 (快捷键 B)",
+	SetAcrylicOpacityTitle: "亚克力浓淡",
+	ZoomFineHeading:        "缩放微调",
+	ZoomCustomLabel:        "比例",
+	SetGlassTitle:          "液态玻璃清晰度",
 	SetGlassDesc:       "调节悬浮工具胶囊与拨盘的磨砂折射清晰度（遵循 Apple HIG 分层规范）",
 	GlassStd:           "标准磨砂",
 	GlassVivid:         "通透折射",
@@ -875,7 +881,7 @@ var enStrings = Strings{
 	SizeMed:           "Medium",
 	SizeBold:          "Bold",
 	AnnLayersHeading:  "Annotations",
-	AnnLayersEmpty:    "Click or drag on canvas to annotate, scroll to zoom",
+	AnnLayersEmpty:    "No annotations",
 	MarksCountFmt:     "%d",
 	ToolSelect:        "Select / Pan",
 	ToolArrow:         "Arrow",
@@ -1020,9 +1026,12 @@ var enStrings = Strings{
 	SetLangTitle:       "Interface Language",
 	SetLangDesc:        "Switch UI, context menus, and native file dialogs immediately",
 	SetLangAuto:        "System Auto",
-	SetBgTitle:         "Darkroom Backdrop",
-	SetBgDesc:          "Native OS Dark Acrylic by default, or opaque neutral studio backdrops (Shortcut: B)",
-	SetGlassTitle:      "Liquid Glass Clarity",
+	SetBgTitle:             "Darkroom Backdrop",
+	SetBgDesc:              "Native OS Dark Acrylic by default, or opaque neutral studio backdrops (Shortcut: B)",
+	SetAcrylicOpacityTitle: "Acrylic Tint",
+	ZoomFineHeading:        "Fine Zoom",
+	ZoomCustomLabel:        "Scale",
+	SetGlassTitle:          "Liquid Glass Clarity",
 	SetGlassDesc:       "Control refraction clarity on floating navigation bars & dial (Apple HIG compliant)",
 	GlassStd:           "Frosted",
 	GlassVivid:         "Refracted",

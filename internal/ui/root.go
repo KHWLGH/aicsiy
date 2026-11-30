@@ -318,14 +318,12 @@ func (a *AppUI) View(c *myui.Context) {
 		c.Root().Background(ColorDarkroomBg)
 	}
 
+	baseVeil := clamp32F(float32(st.Settings.AcrylicOpacity)/100.0, 0.0, 0.85)
 	root := myui.Box(c.Key("aicsiy-root")).Fill()
 	if hasOSAcrylic {
-		targetVeil := float32(0.03)
-		if !winActive {
-			targetVeil = 0.74
-		}
-		veilA := root.Animate("acrylic-veil", targetVeil, 180*time.Millisecond)
-		root.Background(myui.RGBA(14, 16, 22, veilA))
+		// Keep genuine DWM Dark Acrylic translucent in BOTH foreground and background windows!
+		veilA := root.Animate("acrylic-veil", baseVeil, 140*time.Millisecond)
+		root.Background(myui.RGBA(12, 14, 20, veilA))
 	} else if st.BgStyle == app.BgPureBlack {
 		root.Background(ColorPureBlackBg)
 	} else {
@@ -354,10 +352,10 @@ func (a *AppUI) View(c *myui.Context) {
 				drawer := myui.Row(c.Key("right-drawer")).
 					Width(drawerW).FillHeight().Shrink(0).Clip()
 				if hasOSAcrylic {
-					// Layered translucent charcoal over native OS Dark Acrylic (harmonizes smoothly in background too)
-					drawerAlpha := float32(0.36)
+					// Layered translucent charcoal over native OS Dark Acrylic, scaled smoothly with AcrylicOpacity
+					drawerAlpha := clamp32F(0.24+baseVeil*0.65, 0.20, 0.88)
 					if !winActive {
-						drawerAlpha = 0.78
+						drawerAlpha = min(drawerAlpha+0.04, 0.90)
 					}
 					drawer.Background(myui.RGBA(14, 16, 22, drawerAlpha))
 				} else {

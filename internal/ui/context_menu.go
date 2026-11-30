@@ -20,9 +20,8 @@ func (a *AppUI) buildStageContextMenu(
 
 	menu := myui.ContextMenuBase(c, target, &a.ctxMenuOpen)
 	menu.Popup(func(panel myui.Element) {
-		panel.Width(244).Padding(5).Gap(1).Radius(13).
-			Material(a.modalGlass()).
-			Shadow(0, 16, 40, 0, ColorModalShadow)
+		panel.Width(244).Padding(5).Gap(1)
+		a.styleFloatingMenuPanel(panel, 13)
 
 		cmd := cmdKeySymbol()
 
@@ -167,9 +166,8 @@ func (a *AppUI) buildViewDarkroomSubmenu(c *myui.Context, menu myui.MenuParts) {
 	})
 
 	menu.Submenu(sub, func(subPanel myui.Element) {
-		subPanel.Width(220).Padding(5).Gap(1).Radius(13).
-			Material(a.modalGlass()).
-			Shadow(0, 16, 40, 0, ColorModalShadow)
+		subPanel.Width(220).Padding(5).Gap(1)
+		a.styleFloatingMenuPanel(subPanel, 13)
 
 		if ctxMenuCheckItem(c, menu.CheckItem(st.Viewport.Pixelated), tr.MenuPixelZoom, "Z", st.Viewport.Pixelated).Clicked() {
 			st.Viewport.Pixelated = !st.Viewport.Pixelated
@@ -232,9 +230,8 @@ func (a *AppUI) buildBackdropSubmenu(c *myui.Context, menu myui.MenuParts, title
 	})
 
 	menu.Submenu(sub, func(subPanel myui.Element) {
-		subPanel.Width(196).Padding(5).Gap(1).Radius(13).
-			Material(a.modalGlass()).
-			Shadow(0, 14, 36, 0, ColorModalShadow)
+		subPanel.Width(196).Padding(5).Gap(1)
+		a.styleFloatingMenuPanel(subPanel, 13)
 		a.buildBackdropRadios(c, menu)
 	})
 }

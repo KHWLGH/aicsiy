@@ -94,25 +94,29 @@ func (a *AppUI) buildFilmstrip(c *myui.Context, stageW, imgW, imgH float32, inse
 				}
 
 				item := myui.Box(c.Key(fmt.Sprintf("fs-item-%d", idx))).
-					Size(thumbW, thumbH).Radius(7).Clip().
+					Size(thumbW, thumbH).Radius(7).
 					Cursor(myui.CursorPointer).
 					Tooltip(fmt.Sprintf("%d / %d · %s", idx+1, total, name)).
 					Label(fmt.Sprintf("Thumb %d", idx+1))
 
 				hovered := item.Hovered()
 				item.Draw(func(painter *myui.Painter, r myui.Rect) {
-					painter.Fill(r, myui.RGBA(18, 20, 26, 0.85), 7)
 					if bmp != nil {
-						painter.Clip(r, 7, func() {
+						painter.Clip(r, 6.5, func() {
 							painter.Image(bmp, r, myui.Cover)
 						})
+					} else {
+						painter.Fill(r, myui.RGBA(255, 255, 255, 0.08), 6.5)
 					}
 					if active {
-						painter.Stroke(r, ColorAccentCyan, 7, 2.0)
+						in := myui.Rect{X: r.X + 1, Y: r.Y + 1, W: max(r.W-2, 1), H: max(r.H-2, 1)}
+						painter.Stroke(in, ColorAccentCyan, 6, 2.0)
 					} else if hovered {
-						painter.Stroke(r, myui.RGBA(255, 255, 255, 0.48), 7, 1.2)
+						in := myui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: max(r.W-1, 1), H: max(r.H-1, 1)}
+						painter.Stroke(in, myui.RGBA(255, 255, 255, 0.52), 6.5, 1.2)
 					} else {
-						painter.Stroke(r, myui.RGBA(255, 255, 255, 0.14), 7, 1)
+						in := myui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: max(r.W-1, 1), H: max(r.H-1, 1)}
+						painter.Stroke(in, myui.RGBA(255, 255, 255, 0.16), 6.5, 1)
 					}
 				})
 
@@ -167,7 +171,7 @@ func (a *AppUI) buildZoomMinimap(
 		Absolute().Right(16).Bottom(botOff).
 		Size(mapW+10, mapH+10).Padding(5).
 		Radius(11).
-		Material(a.clearStageGlass(false)).
+		Shadow(0, 10, 24, 0, myui.RGBA(0, 0, 0, 0.30)).
 		Cursor(myui.CursorPointer)
 
 	panToNorm := func(localX, localY float32) {
@@ -206,9 +210,9 @@ func (a *AppUI) buildZoomMinimap(
 	})
 
 	nav.Draw(func(p *myui.Painter, r myui.Rect) {
+		a.drawFloatingGlassPanel(p, r, 11)
 		inner := myui.Rect{X: r.X + 5, Y: r.Y + 5, W: mapW, H: mapH}
 		p.Clip(inner, 6, func() {
-			p.Fill(inner, myui.RGBA(12, 14, 18, 0.72), 6)
 			p.Image(bmp, inner, myui.FillBox)
 
 			// Compute visible stage viewport rectangle in normalized [0..1] image coords
@@ -226,5 +230,7 @@ func (a *AppUI) buildZoomMinimap(
 			p.Fill(vr, myui.RGBA(56, 189, 248, 0.18), 3)
 			p.Stroke(vr, ColorAccentCyan, 3, 1.6)
 		})
+		rim := myui.Rect{X: inner.X + 0.5, Y: inner.Y + 0.5, W: max(inner.W-1, 1), H: max(inner.H-1, 1)}
+		p.Stroke(rim, myui.RGBA(255, 255, 255, 0.18), 6, 1)
 	})
 }

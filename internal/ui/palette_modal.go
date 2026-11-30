@@ -48,9 +48,7 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 		backdrop.Children(func() {
 			panel := myui.Column(c.Key("cmd-palette-panel")).
 				Width(520).MaxHeight(405).
-				Radius(18).Clip().
-				Material(a.modalGlass()).
-				Shadow(0, 20, 48, 0, ColorModalShadow).
+				Clip().
 				Transition(myui.ElementTransition{
 					Duration: 170 * time.Millisecond,
 					Enter:    &myui.Motion{Y: 8, Scale: 0.97, Opacity: 0},
@@ -67,6 +65,7 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 						}
 					}
 				})
+			a.styleFloatingMenuPanel(panel, 18)
 
 			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
 				st.PaletteOpen = false

@@ -12,29 +12,8 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-func (a *AppUI) settingsGlassAlphaRamp() (leftAlpha, midAlpha float32) {
-	if a.hasOSAcrylic {
-		switch a.State.Settings.GlassPreset {
-		case app.GlassVivid:
-			return 0.22, 0.58
-		case app.GlassCrystal:
-			return 0.16, 0.52
-		default:
-			return 0.26, 0.62
-		}
-	}
-	switch a.State.Settings.GlassPreset {
-	case app.GlassVivid:
-		return 0.36, 0.68
-	case app.GlassCrystal:
-		return 0.28, 0.62
-	default:
-		return 0.42, 0.74
-	}
-}
-
-// buildSettingsCenter renders the macOS-inspired half-glass / half-matte Settings sheet with a
-// C1-continuous Oklab horizontal translucency curve across the left glass sidebar and right content pane.
+// buildSettingsCenter renders a single unified translucent Liquid Glass / Dark Acrylic Settings sheet
+// (no split two-material seam: left navigation and right content breathe on one cohesive frosted plane).
 func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
@@ -44,7 +23,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 			Absolute().Fill().
 			Center().
 			Padding(28).
-			Background(myui.RGBA(6, 8, 12, 0.42)).
+			Background(myui.RGBA(6, 8, 12, 0.36)).
 			Transition(myui.ElementTransition{
 				Duration: 140 * time.Millisecond,
 				Enter:    &myui.Motion{Opacity: 0},
@@ -53,46 +32,49 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 
 		backdrop.Children(func() {
 			panel := myui.Row(c.Key("settings-panel")).
-				Width(708).Height(496).
+				Width(708).Height(516).
 				Radius(16).Clip().
-				Border(1, myui.RGBA(255, 255, 255, 0.13)).
-				Shadow(0, 24, 64, 0, ColorModalShadow).
+				Border(1, myui.RGBA(255, 255, 255, 0.15)).
+				Shadow(0, 20, 56, 0, myui.RGBA(0, 0, 0, 0.45)).
 				Transition(myui.ElementTransition{
 					Duration: 170 * time.Millisecond,
 					Enter:    &myui.Motion{Y: 8, Scale: 0.97, Opacity: 0},
 				}).
 				Role(myui.RoleDialog).
 				Label(tr.SettingsTitle)
-			// Shared underlying backdrop blur across the whole panel so left glass melts smoothly into right content
 			if !a.hasOSAcrylic {
-				panel.Material(glass.Blur{Radius: 36})
+				panel.Material(glass.Blur{Radius: 32})
 			}
+
+			baseVeil := clamp32F(float32(st.Settings.AcrylicOpacity)/100.0, 0.0, 0.85)
+			clarity := a.glassClarityFactor()
+			hasAcrylic := a.hasOSAcrylic
+			panel.Draw(func(p *myui.Painter, r myui.Rect) {
+				var bgAlpha float32
+				if hasAcrylic {
+					bgAlpha = clamp32F(0.68+baseVeil*0.24-clarity*0.10, 0.52, 0.90)
+				} else {
+					bgAlpha = clamp32F(0.90-clarity*0.08, 0.78, 0.94)
+				}
+				p.Fill(r, myui.RGBA(18, 20, 28, bgAlpha), 16)
+				p.FillGradient(r, myui.LinearGradient{
+					Angle: 180,
+					From:  myui.RGBA(255, 255, 255, 0.055),
+					To:    myui.Transparent,
+				}, 16)
+			})
 
 			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
 				st.SettingsOpen = false
 				return
 			}
 
-			leftAlpha, midAlpha := a.settingsGlassAlphaRamp()
-
 			panel.Children(func() {
-				// 1. Left Half: Airy Translucent Glass Rail ramping smoothly toward midAlpha at the seam
+				// 1. Left Navigation Rail on the same unified glass surface
 				rail := myui.Column(c.Key("settings-nav-rail")).
-					Width(200).FillHeight().Shrink(0).
-					Padding(16, 12, 16, 12).Gap(4)
-				rail.Draw(func(p *myui.Painter, r myui.Rect) {
-					p.FillGradient(r, myui.LinearGradient{
-						Angle: 90,
-						Oklab: true,
-						From:  myui.RGBA(16, 18, 25, leftAlpha),
-						To:    myui.RGBA(20, 22, 30, midAlpha),
-					}, 0)
-					p.FillGradient(r, myui.LinearGradient{
-						Angle: 180,
-						From:  myui.RGBA(255, 255, 255, 0.055),
-						To:    myui.Transparent,
-					}, 0)
-				})
+					Width(196).FillHeight().Shrink(0).
+					Padding(16, 12, 16, 12).Gap(4).
+					Background(myui.RGBA(255, 255, 255, 0.02))
 				rail.Children(func() {
 					myui.Row(c).FillWidth().Padding(2, 6, 12, 6).Gap(8).AlignItems(myui.Center).Children(func() {
 						if brandIconBitmap != nil {
@@ -164,23 +146,11 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 					}
 				})
 
-				// 2. Right Half: C1-Continuous Oklab Transition from Translucent Seam into Calm Matte Darkroom Surface
+				// Unified whisper-soft hairline separating nav rail & content on the same glass pane
+				myui.Box(c).Width(1).FillHeight().Shrink(0).Background(ColorHairline)
+
+				// 2. Right Content Area sharing the exact same unified glass surface
 				bodyCol := myui.Column(c.Key("settings-body-col")).Grow(1).FillHeight().MinHeight(0)
-				seamStartAlpha := min(midAlpha+0.02, 0.88)
-				bodyCol.Draw(func(p *myui.Painter, r myui.Rect) {
-					p.FillGradient(r, myui.LinearGradient{
-						Angle: 90,
-						Oklab: true,
-						Start: 0.0,
-						End:   0.38,
-						From:  myui.RGBA(20, 22, 30, seamStartAlpha),
-						To:    myui.RGBA(22, 24, 31, 0.95),
-					}, 0)
-					// Whisper-delicate 1px inset vertical hairline so the seam is calm and artifact-free
-					if r.H > 32 {
-						p.Fill(myui.Rect{X: r.X, Y: r.Y + 16, W: 1, H: r.H - 32}, myui.RGBA(255, 255, 255, 0.042), 0.5)
-					}
-				})
 				bodyCol.Children(func() {
 					var activeTitle string
 					switch st.SettingsCat {
@@ -359,6 +329,53 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 				}
 			}
 		})
+
+		// Acrylic Tint Density slider (0%..85%) shown whenever Dark Acrylic backdrop is active
+		if st.BgStyle == app.BgDarkAcrylic {
+			myui.Box(c).FillWidth().Height(1).Margin(2, 0).Background(ColorSettingsDivider)
+			acrVal := float64(st.Settings.AcrylicOpacity)
+			prevAcr := st.Settings.AcrylicOpacity
+			myui.Row(c.Key("set-acrylic-opacity")).FillWidth().AlignItems(myui.Center).Gap(10).Children(func() {
+				myui.Text(c, tr.SetAcrylicOpacityTitle).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+				sl := myui.SliderBase(c.Key("set-acrylic-opacity-slider"), &acrVal, 0, 85).
+					Grow(1).Height(22).Padding(0, 7).
+					Cursor(myui.CursorPointer).
+					Label(tr.SetAcrylicOpacityTitle)
+				if sl.DoubleClicked() {
+					acrVal = 22
+				}
+				sl.HandleInput(func(ev myui.InputEvent) bool {
+					if ev.Kind == myui.InputScroll {
+						if ev.DY > 0 || ev.DX < 0 {
+							acrVal = clampF64(acrVal-2, 0, 85)
+						} else if ev.DY < 0 || ev.DX > 0 {
+							acrVal = clampF64(acrVal+2, 0, 85)
+						}
+						return true
+					}
+					return false
+				})
+				sl.Draw(func(p *myui.Painter, r myui.Rect) {
+					midY := r.Y + r.H/2
+					pad := float32(7)
+					tw := max(r.W-2*pad, 1)
+					tx := r.X + pad
+					p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: tw, H: 3}, myui.RGBA(255, 255, 255, 0.16), 1.5)
+					t := float32(acrVal / 85.0)
+					kx := tx + t*tw
+					p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: kx - tx, H: 3}, ColorAccentCyan, 1.5)
+					p.Fill(myui.Rect{X: kx - 6, Y: midY - 6, W: 12, H: 12}, ColorTextPrimary, 6)
+				})
+				newAcr := int(math.Round(clampF64(acrVal, 0, 85)))
+				if newAcr != prevAcr {
+					st.Settings.AcrylicOpacity = newAcr
+					st.Settings.AcrylicCustomized = true
+					st.PersistSettings()
+				}
+				myui.Text(c, fmt.Sprintf("%d%%", st.Settings.AcrylicOpacity)).
+					MinWidth(42).FontSize(11.5).Font("monospace").FontFeatures("tnum").TextColor(ColorAccentBright).NoWrap().Shrink(0)
+			})
+		}
 	})
 }
 

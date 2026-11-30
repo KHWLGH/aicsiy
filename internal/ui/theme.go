@@ -38,11 +38,11 @@ var (
 	ColorPhotoShadow       = myui.RGBA(0, 0, 0, 0.48)         // Gallery print shadow behind photo
 	ColorModalShadow       = myui.RGBA(0, 0, 0, 0.66)         // Elevation shadow strictly for modal windows
 	ColorModalBorder       = myui.RGBA(255, 255, 255, 0.16)   // Crisp frosted window perimeter hairline
-	ColorSettingsSidebarBg  = myui.RGBA(14, 16, 22, 0.44)      // Translucent smoked glass tint for left Settings rail
-	ColorSettingsContentBg  = myui.Hex("#18191E")              // Calm opaque normal dark background for right Settings pane
-	ColorSettingsCardBg     = myui.Hex("#202229")              // Elevated soft matte card inside Settings right pane
-	ColorSettingsCardBorder = myui.RGBA(255, 255, 255, 0.045)  // Whisper-soft card hairline inside Settings
-	ColorSettingsDivider    = myui.RGBA(255, 255, 255, 0.035)  // Ultra-soft inset row divider inside Settings
+	ColorSettingsSidebarBg  = myui.RGBA(14, 16, 22, 0.44)      // Translucent smoked glass tint for Settings
+	ColorSettingsContentBg  = myui.Hex("#18191E")              // Calm darkroom fallback
+	ColorSettingsCardBg     = myui.RGBA(255, 255, 255, 0.055)  // Unified translucent frosted card inside Settings glass sheet
+	ColorSettingsCardBorder = myui.RGBA(255, 255, 255, 0.09)   // Crisp frosted card hairline inside Settings
+	ColorSettingsDivider    = myui.RGBA(255, 255, 255, 0.065)  // Soft inset row divider inside Settings
 	ColorSettingsSplitSep   = myui.RGBA(255, 255, 255, 0.04)   // Subtle seam between left glass sidebar & right solid pane
 	ColorKeyCapBg          = myui.RGBA(255, 255, 255, 0.10)   // Keyboard shortcut badge fill
 	ColorKeyCapBorder      = myui.RGBA(255, 255, 255, 0.18)   // Keyboard shortcut badge border

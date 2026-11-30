@@ -1207,9 +1207,8 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 										a.annotateUI.SelectedIdx = idx
 									}
 									menu.Popup(func(panel myui.Element) {
-										panel.Width(196).Padding(5).Gap(1).Radius(12).
-											Material(a.modalGlass()).
-											Shadow(0, 14, 36, 0, ColorModalShadow)
+										panel.Width(196).Padding(5).Gap(1)
+										a.styleFloatingMenuPanel(panel, 12)
 
 										if ctxMenuItem(c, menu.Item(), IconChevronUp, tr.LayerMoveUp, "", false, false).Clicked() {
 											cur := idx

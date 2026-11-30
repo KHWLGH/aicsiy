@@ -35,31 +35,35 @@ const (
 
 // Settings stores persistent user preferences saved to settings.json.
 type Settings struct {
-	Language      string        `json:"language"`       // "auto", "zh-Hans", "en"
-	BgStyle       BgStyle       `json:"bg_style"`       // 0=DarkAcrylic (default), 1=Charcoal (#161618), 2=PureBlack (#0A0A0C)
-	GlassPreset   GlassPreset   `json:"glass_preset"`   // 0=Standard, 1=Vivid, 2=Crystal
-	WheelMode     WheelBehavior `json:"wheel_mode"`     // 0=Zoom, 1=Prev/Next Image
-	DefaultActual bool          `json:"default_actual"` // false=Fit Safe Stage, true=1:1 Actual Pixels
-	Pixelated     bool          `json:"pixelated"`      // Nearest-neighbor crisp pixel zoom
-	ShowFilmstrip bool          `json:"show_filmstrip"` // Show bottom Liquid Glass thumbnail strip when folder > 1
-	ShowMinimap   bool          `json:"show_minimap"`   // Show corner navigator minimap when zoomed > Fit
-	ExportFormat  string        `json:"export_format"`  // "auto", ".png", ".jpg", ".avif", ".jxl"
-	JPEGQuality   int           `json:"jpeg_quality"`   // 60..100 (default 92)
+	Language          string        `json:"language"`           // "auto", "zh-Hans", "en"
+	BgStyle           BgStyle       `json:"bg_style"`           // 0=DarkAcrylic (default), 1=Charcoal (#161618), 2=PureBlack (#0A0A0C)
+	AcrylicOpacity    int           `json:"acrylic_opacity"`    // 0..85% dark veil density over OS Acrylic (default 22)
+	AcrylicCustomized bool          `json:"acrylic_customized"` // Distinguishes explicit 0% from legacy missing key
+	GlassPreset       GlassPreset   `json:"glass_preset"`       // 0=Standard, 1=Vivid, 2=Crystal
+	WheelMode         WheelBehavior `json:"wheel_mode"`         // 0=Zoom, 1=Prev/Next Image
+	DefaultActual     bool          `json:"default_actual"`     // false=Fit Safe Stage, true=1:1 Actual Pixels
+	Pixelated         bool          `json:"pixelated"`          // Nearest-neighbor crisp pixel zoom
+	ShowFilmstrip     bool          `json:"show_filmstrip"`     // Show bottom Liquid Glass thumbnail strip when folder > 1
+	ShowMinimap       bool          `json:"show_minimap"`       // Show corner navigator minimap when zoomed > Fit
+	ExportFormat      string        `json:"export_format"`      // "auto", ".png", ".jpg", ".avif", ".jxl"
+	JPEGQuality       int           `json:"jpeg_quality"`       // 60..100 (default 92)
 }
 
 // DefaultSettings returns factory default settings tuned for native Dark Acrylic & Apple HIG Liquid Glass.
 func DefaultSettings() Settings {
 	return Settings{
-		Language:      "auto",
-		BgStyle:       BgDarkAcrylic,
-		GlassPreset:   GlassStandard,
-		WheelMode:     WheelZoom,
-		DefaultActual: false,
-		Pixelated:     false,
-		ShowFilmstrip: true,
-		ShowMinimap:   true,
-		ExportFormat:  "auto",
-		JPEGQuality:   92,
+		Language:          "auto",
+		BgStyle:           BgDarkAcrylic,
+		AcrylicOpacity:    22,
+		AcrylicCustomized: true,
+		GlassPreset:       GlassStandard,
+		WheelMode:         WheelZoom,
+		DefaultActual:     false,
+		Pixelated:         false,
+		ShowFilmstrip:     true,
+		ShowMinimap:       true,
+		ExportFormat:      "auto",
+		JPEGQuality:       92,
 	}
 }
 
@@ -72,6 +76,15 @@ func (s *Settings) Sanitize() {
 	}
 	if s.BgStyle > BgPureBlack {
 		s.BgStyle = BgDarkAcrylic
+	}
+	if !s.AcrylicCustomized {
+		s.AcrylicOpacity = 22
+		s.AcrylicCustomized = true
+	}
+	if s.AcrylicOpacity < 0 {
+		s.AcrylicOpacity = 0
+	} else if s.AcrylicOpacity > 85 {
+		s.AcrylicOpacity = 85
 	}
 	if s.GlassPreset > GlassCrystal {
 		s.GlassPreset = GlassStandard
@@ -108,7 +121,12 @@ func LoadSettings(path string) Settings {
 	if err != nil {
 		return cfg
 	}
+	cfg.AcrylicCustomized = false
+	cfg.AcrylicOpacity = -1
 	_ = json.Unmarshal(data, &cfg)
+	if !cfg.AcrylicCustomized && cfg.AcrylicOpacity >= 0 {
+		cfg.AcrylicCustomized = true
+	}
 	cfg.Sanitize()
 	return cfg
 }

@@ -67,10 +67,15 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	meniscus := pow(bezelCurve, 1.85) * (0.065 + 0.145*rimDot + 0.055*bounceDot + 0.03*Hover) * activeMod
 	rim := smoothstep(1.35, 0.0, abs(inDist-0.65)) * (0.17 + 0.42*rimDot + 0.13*bounceDot + 0.12*Hover) * activeMod
 
-	// Base optical glass color & alpha across 3 backdrop regimes:
-	//   Mode < 0.5: OS Dark Acrylic (!roaming) -> translucent alpha (< 1.0) so desktop Acrylic blurs through!
-	//   Mode < 1.5: Opaque Darkroom (!roaming) -> luminous sculpted frosted crystal slate over flat stage
-	//   Mode >= 1.5: Roaming over photo        -> vibrant refracted optical lens with crisp smoked contrast
+	// Base optical glass color & alpha across backdrop regimes (strictly alpha-aware!):
+	//   Mode < 0.5: OS Dark Acrylic pill (!roaming)  -> translucent alpha so desktop Acrylic blurs through
+	//   Mode < 1.5: Opaque Darkroom pill (!roaming)  -> sculpted frosted crystal slate
+	//   Mode < 2.5: Roaming pill over photo          -> per-pixel bg.a blend (photo refraction <-> translucent Acrylic)
+	//   Mode < 3.5: Floating menu/popover on Acrylic -> per-pixel bg.a blend (frosted photo <-> translucent Acrylic, ZERO black!)
+	//   Mode >=3.5: Floating menu/popover on Darkroom-> per-pixel bg.a blend over opaque darkroom slate
+	photoCov := smoothstep(0.05, 0.85, bg.a)
+	photoRGB := bg.rgb / max(bg.a, 0.001)
+
 	var glassRGB vec3
 	var alpha float
 	if Mode < 0.5 {
@@ -79,18 +84,43 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		baseAlpha := mix(0.42, 0.26, Clarity) + 0.07*Hover
 		alpha = clamp(baseAlpha+meniscus*0.48+rim*0.56, 0.0, 0.94)
 	} else if Mode < 1.5 {
-		luma := dot(bg.rgb, vec3(0.2126, 0.7152, 0.0722))
-		lifted := mix(bg.rgb, vec3(luma), 0.20) + vec3(0.072, 0.084, 0.112) + vec3(0.030)*Hover
+		luma := dot(photoRGB, vec3(0.2126, 0.7152, 0.0722))
+		lifted := mix(photoRGB, vec3(luma), 0.20) + vec3(0.072, 0.084, 0.112) + vec3(0.030)*Hover
 		glassRGB = lifted + vec3(0.90, 0.95, 1.0)*(domeSheen+meniscus)
 		baseAlpha := mix(0.88, 0.76, Clarity) + 0.05*Hover
 		alpha = clamp(baseAlpha+rim*0.20, 0.0, 0.98)
-	} else {
-		luma := dot(bg.rgb, vec3(0.2126, 0.7152, 0.0722))
-		vib := mix(vec3(luma), bg.rgb, 1.35)
+	} else if Mode < 2.5 {
+		luma := dot(photoRGB, vec3(0.2126, 0.7152, 0.0722))
+		vib := mix(vec3(luma), photoRGB, 1.35)
 		smoked := mix(vec3(0.085, 0.100, 0.135), clamp(vib*0.62+vec3(0.055, 0.068, 0.095), vec3(0.0), vec3(1.0)), mix(0.56, 0.78, Clarity))
-		glassRGB = smoked + vec3(0.030)*Hover + vec3(0.92, 0.96, 1.0)*(domeSheen+meniscus)
-		baseAlpha := mix(0.82, 0.68, Clarity) + 0.05*Hover
-		alpha = clamp(baseAlpha+rim*0.24, 0.0, 0.97)
+		roamRGB := smoked + vec3(0.030)*Hover + vec3(0.92, 0.96, 1.0)*(domeSheen+meniscus)
+		roamAlpha := clamp(mix(0.82, 0.68, Clarity)+0.05*Hover+rim*0.24, 0.0, 0.97)
+
+		acrRGB := vec3(0.145, 0.168, 0.220) + vec3(0.032)*Hover + vec3(0.90, 0.95, 1.0)*(domeSheen+meniscus)
+		acrAlpha := clamp(mix(0.44, 0.28, Clarity)+0.07*Hover+meniscus*0.48+rim*0.56, 0.0, 0.94)
+
+		glassRGB = mix(acrRGB, roamRGB, photoCov)
+		alpha = mix(acrAlpha, roamAlpha, photoCov)
+	} else if Mode < 3.5 {
+		// Floating menus, popovers & minimap frame over OS Dark Acrylic:
+		// seamless per-pixel transition where panel straddles photo (bg.a=1) & OS Acrylic (bg.a~0)
+		luma := dot(photoRGB, vec3(0.2126, 0.7152, 0.0722))
+		vib := mix(vec3(luma), photoRGB, 1.18)
+		smoked := mix(vec3(0.095, 0.108, 0.142), clamp(vib*0.52+vec3(0.055, 0.064, 0.088), vec3(0.0), vec3(1.0)), mix(0.42, 0.62, Clarity))
+		overPhotoRGB := smoked + vec3(0.92, 0.96, 1.0)*(domeSheen*0.72+meniscus*0.55)
+		overPhotoA := clamp(mix(0.88, 0.76, Clarity)+rim*0.18, 0.0, 0.96)
+
+		overAcrRGB := vec3(0.125, 0.142, 0.184) + vec3(0.90, 0.95, 1.0)*(domeSheen*0.80+meniscus*0.65)
+		overAcrA := clamp(mix(0.76, 0.60, Clarity)+meniscus*0.22+rim*0.36, 0.0, 0.92)
+
+		glassRGB = mix(overAcrRGB, overPhotoRGB, photoCov)
+		alpha = mix(overAcrA, overPhotoA, photoCov)
+	} else {
+		luma := dot(photoRGB, vec3(0.2126, 0.7152, 0.0722))
+		vib := mix(vec3(luma), photoRGB, 1.15)
+		smoked := mix(vec3(0.105, 0.118, 0.152), clamp(vib*0.50+vec3(0.060, 0.068, 0.092), vec3(0.0), vec3(1.0)), mix(0.38, 0.56, Clarity))
+		glassRGB = smoked + vec3(0.92, 0.96, 1.0)*(domeSheen*0.68+meniscus*0.50)
+		alpha = clamp(mix(0.92, 0.84, Clarity)+rim*0.16, 0.0, 0.98)
 	}
 
 	rimCol := mix(vec3(0.92, 0.96, 1.0), vec3(0.32, 0.78, 0.99), Accent)
@@ -197,6 +227,54 @@ func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hover
 			rimCol = myui.RGBA(255, 255, 255, 0.34)
 		}
 		p.Stroke(r, rimCol, radius, 1)
+	})
+	return elem
+}
+
+// drawFloatingGlassPanel paints an alpha-aware Liquid Glass surface for context menus,
+// zoom popovers, command palette, and minimap frames: seamlessly blends refracted photo glass
+// over opaque image regions (bg.a=1) with translucent Acrylic-compatible glass over transparent
+// OS Dark Acrylic regions (bg.a~0), eliminating black bands & black refracted borders!
+func (a *AppUI) drawFloatingGlassPanel(p *myui.Painter, r myui.Rect, radius float32) {
+	mode := float32(4.0)
+	if a.hasOSAcrylic {
+		mode = 3.0
+	}
+	clarity := a.glassClarityFactor()
+	var winActF float32
+	if a.winActive {
+		winActF = 1.0
+	}
+	if p.Accelerated() {
+		vals := a.nextPillValues()
+		vals.
+			Float(uPillRadius, radius).
+			Float(uPillMode, mode).
+			Float(uPillClarity, clarity).
+			Float(uPillHover, 0).
+			Float(uPillWinActive, winActF).
+			Float(uPillAccent, 0)
+		stagePillGlassShader.Draw(p, r, shader.Options{
+			BackdropBlur: 24,
+			Values:       vals,
+		})
+		return
+	}
+	topCol := myui.RGBA(34, 38, 48, 0.90)
+	botCol := myui.RGBA(22, 25, 34, 0.94)
+	if a.hasOSAcrylic {
+		topCol = myui.RGBA(30, 34, 44, 0.78)
+		botCol = myui.RGBA(20, 23, 32, 0.82)
+	}
+	p.FillGradient(r, myui.LinearGradient{Angle: 180, From: topCol, To: botCol}, radius)
+	p.Stroke(r, myui.RGBA(255, 255, 255, 0.16), radius, 1)
+}
+
+// styleFloatingMenuPanel attaches alpha-aware Liquid Glass + soft elevation shadow to floating menus & popovers.
+func (a *AppUI) styleFloatingMenuPanel(elem myui.Element, radius float32) myui.Element {
+	elem.Radius(radius).Shadow(0, 12, 28, 0, myui.RGBA(0, 0, 0, 0.34))
+	elem.Draw(func(p *myui.Painter, r myui.Rect) {
+		a.drawFloatingGlassPanel(p, r, radius)
 	})
 	return elem
 }

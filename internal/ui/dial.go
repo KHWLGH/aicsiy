@@ -77,13 +77,20 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		baseAlpha := mix(0.84, 0.70, Clarity)
 		alpha = clamp(baseAlpha+outerRim*0.24, 0.0, 0.94)
 	} else {
-		// Roaming over zoomed photo: vibrant optical refraction + clean smoked contrast
-		luma := dot(bg.rgb, vec3(0.2126, 0.7152, 0.0722))
-		vib := mix(vec3(luma), bg.rgb, 1.38)
+		// Roaming over zoomed photo: alpha-aware refraction so regions past photo edge never sample black!
+		photoCov := smoothstep(0.05, 0.85, bg.a)
+		photoRGB := bg.rgb / max(bg.a, 0.001)
+		luma := dot(photoRGB, vec3(0.2126, 0.7152, 0.0722))
+		vib := mix(vec3(luma), photoRGB, 1.38)
 		smoked := mix(vec3(0.088, 0.102, 0.138), clamp(vib*0.58+vec3(0.055, 0.068, 0.096), vec3(0.0), vec3(1.0)), mix(0.55, 0.76, Clarity))
-		glassRGB = smoked + vec3(0.92, 0.96, 1.0)*(domeSheen+meniscus+caustic)
-		baseAlpha := mix(0.80, 0.66, Clarity)
-		alpha = clamp(baseAlpha+outerRim*0.26, 0.0, 0.94)
+		roamRGB := smoked + vec3(0.92, 0.96, 1.0)*(domeSheen+meniscus+caustic)
+		roamA := clamp(mix(0.80, 0.66, Clarity)+outerRim*0.26, 0.0, 0.94)
+
+		acrRGB := vec3(0.145, 0.168, 0.222) + vec3(0.90, 0.96, 1.0)*(domeSheen+meniscus+caustic)
+		acrA := clamp(mix(0.46, 0.30, Clarity)+meniscus*0.42+outerRim*0.52, 0.0, 0.86)
+
+		glassRGB = mix(acrRGB, roamRGB, photoCov)
+		alpha = mix(acrA, roamA, photoCov)
 	}
 
 	// Luminous top-lit specular glass crown rim arc

@@ -3,21 +3,34 @@
 package platform
 
 import (
+	"sync"
 	"syscall"
 	"unsafe"
 )
 
 var (
-	user32Acrylic                 = syscall.NewLazyDLL("user32.dll")
-	dwmapiAcrylic                 = syscall.NewLazyDLL("dwmapi.dll")
-	procSetWindowCompositionAttr  = user32Acrylic.NewProc("SetWindowCompositionAttribute")
-	procDwmSetWindowAttributeAcr  = dwmapiAcrylic.NewProc("DwmSetWindowAttribute")
+	user32Acrylic                = syscall.NewLazyDLL("user32.dll")
+	dwmapiAcrylic                = syscall.NewLazyDLL("dwmapi.dll")
+	comctl32Acrylic              = syscall.NewLazyDLL("comctl32.dll")
+	procSetWindowCompositionAttr = user32Acrylic.NewProc("SetWindowCompositionAttribute")
+	procSendMessageWAcrylic      = user32Acrylic.NewProc("SendMessageW")
+	procDwmSetWindowAttributeAcr = dwmapiAcrylic.NewProc("DwmSetWindowAttribute")
+	procSetWindowSubclassAcr     = comctl32Acrylic.NewProc("SetWindowSubclass")
+	procDefSubclassProcAcr       = comctl32Acrylic.NewProc("DefSubclassProc")
+
+	acrylicSubMu       sync.Mutex
+	acrylicActiveHWNDs = map[uintptr]bool{}
+	acrylicSubclassPtr = syscall.NewCallback(acrylicKeepActiveSubclassProc)
 )
 
 const (
 	wcaAccentPolicy               = 19
 	accentDisabled                = 0
 	accentEnableAcrylicBlurBehind = 4
+
+	wmNCDestroy       = 0x0082
+	wmNCActivate      = 0x0086
+	acrylicSubclassID = uintptr(0xA1C517)
 
 	dwmwaUseImmersiveDarkMode   = 20
 	dwmwaWindowCornerPreference = 33
@@ -26,6 +39,33 @@ const (
 	dwmsbtNone                  = 1
 	dwmsbtTransientWindow       = 3
 )
+
+func isAcrylicActiveHWND(hwnd uintptr) bool {
+	acrylicSubMu.Lock()
+	active := acrylicActiveHWNDs[hwnd]
+	acrylicSubMu.Unlock()
+	return active
+}
+
+// acrylicKeepActiveSubclassProc intercepts WM_NCACTIVATE(wParam=0) while OS Acrylic is enabled
+// and forwards it framed active (wParam=1, lParam=-1), matching Windows popup/flyout mechanics:
+// DWM keeps rendering genuine Dark Acrylic blur even when the window is in the background instead
+// of dropping to a flat opaque grey/black fallback, while normal WM_ACTIVATE focus still works.
+func acrylicKeepActiveSubclassProc(hwnd, uMsg, wParam, lParam, uIdSubclass, dwRefData uintptr) uintptr {
+	switch uMsg {
+	case wmNCActivate:
+		if wParam == 0 && isAcrylicActiveHWND(hwnd) {
+			r, _, _ := procDefSubclassProcAcr.Call(hwnd, uMsg, 1, ^uintptr(0))
+			return r
+		}
+	case wmNCDestroy:
+		acrylicSubMu.Lock()
+		delete(acrylicActiveHWNDs, hwnd)
+		acrylicSubMu.Unlock()
+	}
+	r, _, _ := procDefSubclassProcAcr.Call(hwnd, uMsg, wParam, lParam)
+	return r
+}
 
 type accentPolicy struct {
 	AccentState   uint32
@@ -67,6 +107,13 @@ func ApplyWindowAcrylic(hwnd uintptr, enabled bool) {
 	)
 
 	if enabled {
+		acrylicSubMu.Lock()
+		acrylicActiveHWNDs[hwnd] = true
+		acrylicSubMu.Unlock()
+		if err := procSetWindowSubclassAcr.Find(); err == nil {
+			_, _, _ = procSetWindowSubclassAcr.Call(hwnd, acrylicSubclassPtr, acrylicSubclassID, 0)
+		}
+
 		// Clear any stale legacy WCA policy first so DWM system backdrop composes cleanly
 		off := accentPolicy{AccentState: accentDisabled}
 		offData := windowCompositionAttribData{
@@ -85,8 +132,9 @@ func ApplyWindowAcrylic(hwnd uintptr, enabled bool) {
 			uintptr(unsafe.Pointer(&backdrop)),
 			unsafe.Sizeof(backdrop),
 		)
-		// S_OK (0): native Windows 11 DWM Dark Acrylic is active — NEVER override with DWMSBT_NONE or WCA!
+		// S_OK (0): native Windows 11 DWM Dark Acrylic is active — keep frame active even when unfocused!
 		if hr == 0 {
+			_, _, _ = procSendMessageWAcrylic.Call(hwnd, wmNCActivate, 1, ^uintptr(0))
 			return
 		}
 
@@ -106,6 +154,10 @@ func ApplyWindowAcrylic(hwnd uintptr, enabled bool) {
 		}
 		return
 	}
+
+	acrylicSubMu.Lock()
+	acrylicActiveHWNDs[hwnd] = false
+	acrylicSubMu.Unlock()
 
 	backdrop := uint32(dwmsbtNone)
 	_, _, _ = procDwmSetWindowAttributeAcr.Call(
