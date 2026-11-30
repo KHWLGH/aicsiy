@@ -107,13 +107,8 @@ func (h *mygoHost) OpenFileDialog(onPicked func(paths []string)) {
 			Multiple: true,
 			Filters: []mygo.FileFilter{
 				{
-					Name: filterName,
-					Extensions: []string{
-						"png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif", "apng", "svg",
-						"avif", "heic", "heif", "jxl",
-						"exr", "dds", "tga", "ico", "qoi", "kra", "jxr",
-						"cr2", "cr3", "nef", "arw", "dng", "raf", "orf", "rw2", "pef",
-					},
+					Name:       filterName,
+					Extensions: app.SupportedExtensions(),
 				},
 				{Name: allFiles, Extensions: []string{"*"}},
 			},
@@ -271,27 +266,37 @@ func (h *mygoHost) SpawnNewWindow(paths ...string) error {
 		}
 	}
 	cmd := exec.Command(exe, args...)
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 func parseCLIImageArgs(args []string, workingDir string) (paths []string, action string) {
+	endOfFlags := false
 	for _, a := range args {
-		switch a {
-		case "--open":
-			if len(paths) == 0 {
-				action = "open"
-			}
-			continue
-		case "--open-folder":
-			if len(paths) == 0 {
-				action = "open-folder"
-			}
-			continue
-		case "--new-window":
+		if a == "" {
 			continue
 		}
-		if a == "" || strings.HasPrefix(a, "-") {
-			continue
+		if !endOfFlags {
+			switch a {
+			case "--":
+				endOfFlags = true
+				continue
+			case "--open":
+				if len(paths) == 0 {
+					action = "open"
+				}
+				continue
+			case "--open-folder":
+				if len(paths) == 0 {
+					action = "open-folder"
+				}
+				continue
+			case "--new-window":
+				continue
+			}
 		}
 		p := a
 		if !filepath.IsAbs(p) && workingDir != "" {
@@ -299,6 +304,8 @@ func parseCLIImageArgs(args []string, workingDir string) (paths []string, action
 		}
 		if _, err := os.Stat(p); err == nil {
 			paths = append(paths, p)
+		} else if !endOfFlags && strings.HasPrefix(a, "-") {
+			continue
 		}
 	}
 	if len(paths) > 0 {
@@ -337,7 +344,7 @@ func main() {
 
 	prevChanged := state.OnImageChanged
 	state.OnImageChanged = func(p string) {
-		if p != "" {
+		if p != "" && !app.IsTempClipboardPath(p) {
 			_ = mygo.App.AddRecentDocument(p)
 		}
 		if prevChanged != nil {
@@ -469,11 +476,7 @@ func main() {
 		pendingPaths = nil
 		pendingAction = ""
 		pendingMu.Unlock()
-		if len(initial) == 1 {
-			win.Update(func() {
-				_ = state.OpenPath(initial[0])
-			})
-		} else if len(initial) > 1 {
+		if len(initial) > 0 {
 			win.Update(func() {
 				state.OpenPaths(initial)
 			})

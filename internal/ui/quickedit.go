@@ -124,7 +124,8 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context) {
 			a.recordEditSnapshot()
 			a.Recipe.Reset()
 			st.Viewport.Rotation90 = 0
-			a.Annotations.Clear()
+			a.stage.lastRotation90 = 0
+			a.Annotations.Items = nil
 			a.annotateUI.SelectedIdx = -1
 			if st.Mode == app.ModeQuickEdit {
 				st.CropActive = st.EditTab == app.EditTabCrop
@@ -838,23 +839,35 @@ func (a *AppUI) darkroomSlider(c *myui.Context, key, label, resetTip string, val
 //   - Split Compare draggable curtain (always mounted on top when SplitCompare is active)
 func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float32, dst myui.Rect, asset *decoder.Asset) {
 	if asset == nil || dst.W <= 2 || dst.H <= 2 {
+		a.cropDrag.handle = ""
 		return
 	}
 	if a.State.Mode == app.ModeAnnotate {
+		a.cropDrag.handle = ""
 		if a.buildAnnotateStage != nil {
 			a.buildAnnotateStage(c, dst, asset)
 		}
 		return
 	}
 	if a.State.Mode != app.ModeQuickEdit {
+		a.cropDrag.handle = ""
 		if a.buildAnnotateStage != nil && len(a.Annotations.Items) > 0 {
 			a.buildAnnotateStage(c, dst, asset)
 		}
 		return
 	}
 
+	if a.CompareHoldActive {
+		a.cropDrag.handle = ""
+	}
 	if a.Recipe.SplitCompare && !a.CompareHoldActive {
 		a.State.CropActive = false
+	}
+	if !a.State.CropActive && a.cropDrag.handle != "split" {
+		a.cropDrag.handle = ""
+	}
+	if !a.Recipe.SplitCompare && a.cropDrag.handle == "split" {
+		a.cropDrag.handle = ""
 	}
 	if a.State.CropActive && !a.Recipe.SplitCompare && !a.CompareHoldActive {
 		a.buildCropInteractiveOverlay(c, dst, asset)
@@ -945,6 +958,7 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 	maxStageY := max(a.State.StageH-90, minStageY+20)
 	maxStageX := max(a.State.StageW, 120)
 	mountZone := func(part string, x, y, w, h float32) {
+		isActive := a.cropDrag.handle == part
 		origX, origY := x, y
 		x0 := clamp32F(x, 0, maxStageX)
 		y0 := clamp32F(y, minStageY, maxStageY)
@@ -952,7 +966,17 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 		y1 := clamp32F(y+h, minStageY, maxStageY)
 		w, h = x1-x0, y1-y0
 		if w <= 1 || h <= 1 {
-			return
+			if !isActive {
+				return
+			}
+			if x0 > maxStageX-2 {
+				x0 = maxStageX - 2
+			}
+			if y0 > maxStageY-2 {
+				y0 = maxStageY - 2
+			}
+			w = max(w, 2)
+			h = max(h, 2)
 		}
 		_ = origX
 		_ = origY
@@ -973,6 +997,10 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 				}
 			case myui.InputPointerMove:
 				if a.cropDrag.handle == part {
+					if ev.Button < 0 {
+						a.cropDrag.handle = ""
+						return false
+					}
 					applyCropDrag(x0+ev.X, y0+ev.Y)
 					return true
 				}
@@ -993,17 +1021,21 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 		const halfEdge = edgeThick * 0.5
 
 		// 1. Interior move zone (active whenever cropped smaller than full frame)
-		if !cr.IsFull() && cw > 32 && ch > 32 {
-			mountZone("move", cx0+12, cy0+12, cw-24, ch-24)
+		if !cr.IsFull() && ((cw > 32 && ch > 32) || a.cropDrag.handle == "move") {
+			mountZone("move", cx0+12, cy0+12, max(cw-24, 4), max(ch-24, 4))
 		}
 		// 2. Four edge resize bars
-		if cw > cornerSz {
-			mountZone("t", cx0+halfCorner, cy0-halfEdge, cw-cornerSz, edgeThick)
-			mountZone("b", cx0+halfCorner, cy1-halfEdge, cw-cornerSz, edgeThick)
+		if cw > cornerSz || a.cropDrag.handle == "t" {
+			mountZone("t", cx0+halfCorner, cy0-halfEdge, max(cw-cornerSz, 4), edgeThick)
 		}
-		if ch > cornerSz {
-			mountZone("l", cx0-halfEdge, cy0+halfCorner, edgeThick, ch-cornerSz)
-			mountZone("r", cx1-halfEdge, cy0+halfCorner, edgeThick, ch-cornerSz)
+		if cw > cornerSz || a.cropDrag.handle == "b" {
+			mountZone("b", cx0+halfCorner, cy1-halfEdge, max(cw-cornerSz, 4), edgeThick)
+		}
+		if ch > cornerSz || a.cropDrag.handle == "l" {
+			mountZone("l", cx0-halfEdge, cy0+halfCorner, edgeThick, max(ch-cornerSz, 4))
+		}
+		if ch > cornerSz || a.cropDrag.handle == "r" {
+			mountZone("r", cx1-halfEdge, cy0+halfCorner, edgeThick, max(ch-cornerSz, 4))
 		}
 		// 3. Four corner L-bracket boxes (highest z-priority)
 		mountZone("tl", cx0-halfCorner, cy0-halfCorner, cornerSz, cornerSz)
@@ -1113,6 +1145,10 @@ func (a *AppUI) buildSplitCompareOverlay(c *myui.Context, dst myui.Rect) {
 			}
 		case myui.InputPointerMove:
 			if a.cropDrag.handle == "split" {
+				if ev.Button < 0 {
+					a.cropDrag.handle = ""
+					return false
+				}
 				ratio := float64((ev.X - dst.X) / max(dst.W, 1))
 				a.Recipe.SplitPos = clampF64(ratio, 0.05, 0.95)
 				return true

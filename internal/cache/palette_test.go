@@ -3,7 +3,11 @@ package cache
 import (
 	"image"
 	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestExtractPaletteFiveDistinctColors(t *testing.T) {
@@ -86,5 +90,81 @@ func TestHistogram128BinsAndTonalTelemetry(t *testing.T) {
 	}
 	if h.Luma[9] < 0.8 || h.Luma[117] < 0.8 || h.Luma[64] > 0.05 {
 		t.Fatalf("expected bimodal column peaks near bin 9 & 117 with empty midtone bin 64, got [9]=%.2f [64]=%.2f [117]=%.2f", h.Luma[9], h.Luma[64], h.Luma[117])
+	}
+}
+
+func TestExtractPaletteDeterministicAndThumbStoreInvalidate(t *testing.T) {
+	// 1. Equal-lightness buckets must sort deterministically across repeated ExtractPalette calls
+	img := image.NewNRGBA(image.Rect(0, 0, 60, 20))
+	cols := []color.NRGBA{
+		{R: 220, G: 60, B: 60, A: 255},
+		{R: 60, G: 220, B: 60, A: 255},
+		{R: 60, G: 60, B: 220, A: 255},
+	}
+	for x := 0; x < 60; x++ {
+		c := cols[x/20]
+		for y := 0; y < 20; y++ {
+			img.SetNRGBA(x, y, c)
+		}
+	}
+	first := ExtractPalette(img, 3)
+	for run := 0; run < 5; run++ {
+		got := ExtractPalette(img, 3)
+		if len(got) != len(first) {
+			t.Fatalf("run %d len mismatch: got %d want %d", run, len(got), len(first))
+		}
+		for i := range first {
+			if got[i] != first[i] {
+				t.Fatalf("ExtractPalette nondeterministic at run %d[%d]: got %+v want %+v", run, i, got[i], first[i])
+			}
+		}
+	}
+
+	// 2. ThumbStore.Invalidate evicts cached entry so updated file re-decodes
+	dir := t.TempDir()
+	p := filepath.Join(dir, "thumb.png")
+	writePNG := func(col color.NRGBA) {
+		im := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+		for y := 0; y < 16; y++ {
+			for x := 0; x < 16; x++ {
+				im.SetNRGBA(x, y, col)
+			}
+		}
+		f, err := os.Create(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, im); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writePNG(color.NRGBA{R: 250, G: 10, B: 10, A: 255})
+	ts := NewThumbStore(16, nil)
+	waitBmp := func() {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if bmp := ts.Bitmap(p); bmp != nil {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for ThumbStore bitmap for %s", p)
+	}
+	waitBmp()
+	writePNG(color.NRGBA{R: 10, G: 10, B: 250, A: 255})
+	ts.Invalidate(p)
+	ts.mu.Lock()
+	_, stillCached := ts.entries[p]
+	ts.mu.Unlock()
+	if stillCached {
+		t.Fatalf("ThumbStore.Invalidate(%s) left stale entry in cache", p)
+	}
+	waitBmp()
+	ts.mu.Lock()
+	ent := ts.entries[p]
+	ts.mu.Unlock()
+	if ent == nil || ent.img == nil || ent.img.NRGBAAt(8, 8).B < 200 {
+		t.Fatalf("expected re-decoded blue thumb after Invalidate, got %+v", ent)
 	}
 }

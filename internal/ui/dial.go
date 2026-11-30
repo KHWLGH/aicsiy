@@ -30,6 +30,7 @@ var Frost float
 var WinActive float
 var Contrast float
 var RootVeil float
+var HasAcrylic float
 
 func dialMirrorBox(q vec2, rs vec2) vec2 {
 	hi := max(rs-vec2(1.0), vec2(1.0))
@@ -117,7 +118,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 	var glassRGB vec3
 	var alpha float
-	if Mode < 0.5 || (Mode > 1.5 && RootVeil > 0.001) {
+	if Mode < 0.5 || (Mode > 1.5 && HasAcrylic > 0.5) {
 		acrBase := mix(vec3(0.145, 0.168, 0.220), vec3(0.125, 0.144, 0.188), Frost)
 		acrRGB := mix(acrBase, smokedTint, Tint*0.65) + vec3(0.90, 0.96, 1.0)*(domeSheen+meniscus+caustic)
 		acrA := clamp(mix(0.18, 0.44, Frost)+Tint*mix(0.64, 0.46, Frost)+meniscus*0.52+outerRim*0.58, 0.0, 0.94)
@@ -150,8 +151,9 @@ var (
 	uDialTint      = dialFig2Shader.Uniform("Tint")
 	uDialFrost     = dialFig2Shader.Uniform("Frost")
 	uDialWinActive = dialFig2Shader.Uniform("WinActive")
-	uDialContrast  = dialFig2Shader.Uniform("Contrast")
-	uDialRootVeil  = dialFig2Shader.Uniform("RootVeil")
+	uDialContrast   = dialFig2Shader.Uniform("Contrast")
+	uDialRootVeil   = dialFig2Shader.Uniform("RootVeil")
+	uDialHasAcrylic = dialFig2Shader.Uniform("HasAcrylic")
 )
 
 // DialState tracks pointer scrubbing interaction on the Liquid Glass arc dial.
@@ -234,6 +236,10 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 			}
 		case myui.InputPointerMove:
 			if a.dial.dragging {
+				if ev.Button < 0 {
+					a.dial.dragging = false
+					return false
+				}
 				dx := float64(ev.X - a.dial.startX)
 				radPerDeg := dialDegToWheelDeg * math.Pi / 180.0
 				sens := 1.0 / (float64(max(outerR, 140)) * radPerDeg)
@@ -271,12 +277,15 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 	frost := a.glassFrostFactor()
 	reduceTrans := a.State.Settings.ReduceTransparency
 	incContrast := a.State.Settings.IncreaseContrast
-	var winAct, contrastF float32
+	var winAct, contrastF, hasAcrF float32
 	if a.winActive {
 		winAct = 1.0
 	}
 	if incContrast {
 		contrastF = 1.0
+	}
+	if a.hasOSAcrylic {
+		hasAcrF = 1.0
 	}
 	dialBlur := float32(0.45)
 	if frost > 0.5 {
@@ -317,7 +326,8 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 				Float(uDialFrost, frost).
 				Float(uDialWinActive, winAct).
 				Float(uDialContrast, contrastF).
-				Float(uDialRootVeil, a.activeRootVeil())
+				Float(uDialRootVeil, a.activeRootVeil()).
+				Float(uDialHasAcrylic, hasAcrF)
 			dialFig2Shader.Draw(p, r, shader.Options{
 				BackdropBlur: dialBlur,
 				Values:       a.dial.vals,

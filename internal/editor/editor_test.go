@@ -438,3 +438,89 @@ func absInt(v int) int {
 	}
 	return v
 }
+
+func TestCropAnchorAspectMosaicEraserAndColorMathRegression(t *testing.T) {
+	// 1. ConstrainCropResize keeps opposite anchor fixed and enforces locked aspect at minSpan
+	initCrop := CropRect{Left: 0.2, Top: 0.2, Right: 0.8, Bottom: 0.8}
+	shrunk := ConstrainCropResize(CropRect{Left: 0.79, Top: 0.79, Right: 0.8, Bottom: 0.8}, "tl", 1000, 1000, 1.0)
+	if math.Abs(shrunk.Right-initCrop.Right) > 1e-6 || math.Abs(shrunk.Bottom-initCrop.Bottom) > 1e-6 {
+		t.Fatalf("ConstrainCropResize(tl) moved opposite anchor: %+v", shrunk)
+	}
+	if shrunk.Width() < 0.049 || math.Abs(shrunk.Width()-shrunk.Height()) > 1e-5 {
+		t.Fatalf("ConstrainCropResize(tl) violated minSpan/aspect: %+v", shrunk)
+	}
+
+	// 2. ErasePartialAtSegment diagonal slash across Rect/Ellipse mosaic erases entry, center & exit
+	st := AnnotationStack{Items: []Annotation{
+		{
+			Kind:        AnnotateMosaic,
+			MosaicShape: MosaicShapeRect,
+			MosaicMode:  MosaicPixelate,
+			X0:          0.2,
+			Y0:          0.2,
+			X1:          0.8,
+			Y1:          0.8,
+			Width:       0.02,
+			Opacity:     1,
+		},
+	}}
+	recorded := 0
+	hit := st.ErasePartialAtSegment(0.15, 0.15, 0.85, 0.85, 0.04, 1, 1, true, func() { recorded++ })
+	if !hit || recorded != 1 || len(st.Items[0].ErasePaths) == 0 {
+		t.Fatalf("ErasePartialAtSegment failed on diagonal mosaic slash: hit=%v recorded=%d eps=%d", hit, recorded, len(st.Items[0].ErasePaths))
+	}
+	basePatch := image.NewNRGBA(image.Rect(0, 0, 100, 100))
+	for i := 0; i < len(basePatch.Pix); i += 4 {
+		basePatch.Pix[i], basePatch.Pix[i+1], basePatch.Pix[i+2], basePatch.Pix[i+3] = 90, 140, 210, 255
+	}
+	erased := ApplyMosaicErasePaths(basePatch, basePatch.Bounds(), basePatch.Bounds(), FullCrop(), st.Items[0].ErasePaths)
+	for _, pt := range [][2]int{{25, 25}, {50, 50}, {75, 75}} {
+		if a := erased.NRGBAAt(pt[0], pt[1]).A; a != 0 {
+			t.Fatalf("expected diagonal point (%d,%d) erased to alpha=0, got %d", pt[0], pt[1], a)
+		}
+	}
+	if a := erased.NRGBAAt(25, 75).A; a == 0 {
+		t.Fatalf("expected off-diagonal corner (25,75) untouched, got alpha=0")
+	}
+
+	// 3. SplitStrokeBySegment uses brush mosaic radius (2.60*Width) and handles 1-pt stroke fallback
+	brushAnn := Annotation{
+		Kind:        AnnotateMosaic,
+		MosaicShape: MosaicShapeBrush,
+		X0:          0.1,
+		Y0:          0.5,
+		X1:          0.9,
+		Y1:          0.5,
+		Width:       0.02,
+		Points:      [][2]float64{{0.1, 0.5}, {0.9, 0.5}},
+	}
+	// Y = 0.5 + 0.02*2.60 - epsilon = 0.55 - within 2.60*Width=0.052 + eraserRadius=0.005
+	splits, changed := SplitStrokeBySegment(brushAnn, 0.5, 0.55, 0.5, 0.55, 0.005, 1, 1)
+	if !changed || len(splits) != 2 {
+		t.Fatalf("expected brush mosaic split within 2.60*Width, got changed=%v len=%d", changed, len(splits))
+	}
+	onePt := Annotation{Kind: AnnotatePen, X0: 0.2, Y0: 0.5, X1: 0.2, Y1: 0.5, Width: 0.01, Points: [][2]float64{{0.2, 0.5}}}
+	oneSplits, oneChanged := SplitStrokeBySegment(onePt, 0.19, 0.49, 0.21, 0.51, 0.02, 1, 1)
+	if !oneChanged || len(oneSplits) != 0 {
+		t.Fatalf("expected 1-pt fallback stroke near eraser to be removed cleanly, got changed=%v len=%d", oneChanged, len(oneSplits))
+	}
+	zeroPt := Annotation{Kind: AnnotatePen, X0: 0.2, Y0: 0.5, X1: 0.6, Y1: 0.5, Width: 0.01}
+	zeroSplits, zeroChanged := SplitStrokeBySegment(zeroPt, 0.4, 0.45, 0.4, 0.55, 0.02, 1, 1)
+	if !zeroChanged || len(zeroSplits) != 0 {
+		t.Fatalf("expected 0-pt endpoint fallback stroke to be removed cleanly, got changed=%v len=%d", zeroChanged, len(zeroSplits))
+	}
+
+	// 4. fastLinToSRGB shadow accuracy (< 4/1024 matches gamma 1/2.2 curve) & NaN guards in EvalGradeSRGB/clamp01
+	v := 0.0005
+	wantSRGB := math.Pow(v, 1.0/2.2)
+	if got := fastLinToSRGB(v); math.Abs(got-wantSRGB) > 1e-9 {
+		t.Fatalf("fastLinToSRGB(%v) = %v, want %v", v, got, wantSRGB)
+	}
+	if got := clamp01(math.NaN()); got != 0 || math.IsNaN(got) {
+		t.Fatalf("clamp01(NaN) = %v, want 0", got)
+	}
+	r, g, b := EvalGradeSRGB(math.NaN(), 0.5, 0.5, Recipe{Exposure: 0.5, Contrast: math.NaN(), Saturation: 0.2})
+	if math.IsNaN(r) || math.IsNaN(g) || math.IsNaN(b) {
+		t.Fatalf("EvalGradeSRGB returned NaN: (%v, %v, %v)", r, g, b)
+	}
+}

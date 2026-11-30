@@ -1,12 +1,14 @@
 package app
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 // GlassPreset selects the surface texture of Liquid Glass (inspired by domestic Android OS & iOS Liquid Glass):
@@ -82,11 +84,11 @@ func NormalizeHexColor(raw string) (r, g, b uint8, norm string, ok bool) {
 	if len(s) != 6 {
 		return 0, 0, 0, "", false
 	}
-	n, err := fmt.Sscanf(strings.ToUpper(s), "%02X%02X%02X", &r, &g, &b)
-	if err != nil || n != 3 {
+	rawBytes, err := hex.DecodeString(s)
+	if err != nil || len(rawBytes) != 3 {
 		return 0, 0, 0, "", false
 	}
-	return r, g, b, fmt.Sprintf("#%02X%02X%02X", r, g, b), true
+	return rawBytes[0], rawBytes[1], rawBytes[2], fmt.Sprintf("#%02X%02X%02X", rawBytes[0], rawBytes[1], rawBytes[2]), true
 }
 
 // DefaultSettings returns factory default settings tuned for native Dark Acrylic & Apple HIG Liquid Glass.
@@ -277,16 +279,33 @@ func SaveSettings(path string, cfg Settings) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	tmp, err := os.CreateTemp(dir, ".settings-*.tmp")
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(path)
-		if err2 := os.Rename(tmp, path); err2 != nil {
-			_ = os.Remove(tmp)
-			return err2
-		}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
 	}
-	return nil
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	_ = os.Chmod(tmpPath, 0o644)
+	var renameErr error
+	for attempt := 0; attempt < 6; attempt++ {
+		if renameErr = os.Rename(tmpPath, path); renameErr == nil {
+			return nil
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	_ = os.Remove(tmpPath)
+	return renameErr
 }

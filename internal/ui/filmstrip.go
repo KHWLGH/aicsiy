@@ -151,9 +151,10 @@ func (a *AppUI) buildZoomMinimap(
 		return
 	}
 
-	// Fit minimap box within 132x96 while matching displayed aspect ratio
+	// Fit minimap box within 132x96 while matching displayed (oriented) aspect ratio
 	const maxW, maxH = float32(132), float32(96)
-	aspect := dispImgW / dispImgH
+	ew, eh := st.Viewport.EffectiveSize(dispImgW, dispImgH)
+	aspect := ew / max(eh, 1)
 	mapW := maxW
 	mapH := mapW / max(aspect, 0.1)
 	if mapH > maxH {
@@ -178,8 +179,8 @@ func (a *AppUI) buildZoomMinimap(
 		nx := clamp01F32((localX - 5) / mapW)
 		ny := clamp01F32((localY - 5) / mapH)
 		scale := st.Viewport.EffectiveScale(stageW, stageH, dispImgW, dispImgH, insets)
-		fullW := dispImgW * scale
-		fullH := dispImgH * scale
+		fullW := ew * scale
+		fullH := eh * scale
 		// Center the chosen normalized image point (nx, ny) cleanly at AnchorCenter!
 		st.Viewport.OffsetX = (0.5 - nx) * fullW
 		st.Viewport.OffsetY = (0.5 - ny) * fullH
@@ -196,6 +197,10 @@ func (a *AppUI) buildZoomMinimap(
 			}
 		case myui.InputPointerMove:
 			if a.minimap.dragging {
+				if ev.Button < 0 {
+					a.minimap.dragging = false
+					return false
+				}
 				panToNorm(ev.X, ev.Y)
 				return true
 			}
@@ -208,11 +213,25 @@ func (a *AppUI) buildZoomMinimap(
 		return false
 	})
 
+	rot90 := ((st.Viewport.Rotation90 % 360) + 360) % 360
 	nav.Draw(func(p *myui.Painter, r myui.Rect) {
 		a.drawFloatingGlassPanel(p, r, 11)
 		inner := myui.Rect{X: r.X + 5, Y: r.Y + 5, W: mapW, H: mapH}
 		p.Clip(inner, 6, func() {
-			p.Image(bmp, inner, myui.FillBox)
+			if rot90 != 0 {
+				cx := inner.X + inner.W*0.5
+				cy := inner.Y + inner.H*0.5
+				unrotW, unrotH := inner.W, inner.H
+				if rot90 == 90 || rot90 == 270 {
+					unrotW, unrotH = inner.H, inner.W
+				}
+				unrotRect := myui.Rect{X: cx - unrotW*0.5, Y: cy - unrotH*0.5, W: unrotW, H: unrotH}
+				p.Transform(myui.Rotation(float32(rot90)), cx, cy, func() {
+					p.Image(bmp, unrotRect, myui.FillBox)
+				})
+			} else {
+				p.Image(bmp, inner, myui.FillBox)
+			}
 
 			// Compute visible stage viewport rectangle in normalized [0..1] image coords
 			vx0 := clamp01F32((0 - dispRect.X) / max(dispRect.W, 1))

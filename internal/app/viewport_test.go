@@ -213,3 +213,45 @@ func TestZeroDriftCursorZoomAcrossPortraitLandscapeAndEdges(t *testing.T) {
 		}
 	}
 }
+
+func TestViewportSentinelsActualSizeAndSmallImageZoom(t *testing.T) {
+	ins := SafeInsets{}
+	stageW, stageH := float32(1000), float32(800)
+
+	// 1. ToggleFitOrActual with (-1, -1) sentinel zooms to 1:1 cleanly centered without NaN or off-canvas drift
+	vp := NewViewport()
+	vp.ToggleFitOrActual(-1, -1, stageW, stageH, 3000, 2000, ins)
+	if vp.FitMode || math.IsNaN(float64(vp.OffsetX)) || math.IsNaN(float64(vp.OffsetY)) {
+		t.Fatalf("ToggleFitOrActual(-1,-1) produced invalid state: %+v", vp)
+	}
+	r := vp.DisplayRect(stageW, stageH, 3000, 2000, ins)
+	if math.Abs(float64((r.X+r.W*0.5)-stageW*0.5)) > 1 || math.Abs(float64((r.Y+r.H*0.5)-stageH*0.5)) > 1 {
+		t.Fatalf("ToggleFitOrActual(-1,-1) did not center image: rect=%+v", r)
+	}
+
+	// 2. SetActualSize anchors under explicit cursor point
+	vp = NewViewport()
+	before := vp.DisplayRect(stageW, stageH, 3000, 2000, ins)
+	cx, cy := before.X+before.W*0.25, before.Y+before.H*0.75
+	vp.SetActualSize(cx, cy, stageW, stageH, 3000, 2000, ins)
+	after := vp.DisplayRect(stageW, stageH, 3000, 2000, ins)
+	u := (cx - after.X) / after.W
+	v := (cy - after.Y) / after.H
+	if math.Abs(float64(u-0.25)) > 0.002 || math.Abs(float64(v-0.75)) > 0.002 {
+		t.Fatalf("SetActualSize did not preserve cursor anchor: got (%.4f, %.4f)", u, v)
+	}
+
+	// 3. Small 16x16 image whose Fit scale exceeds MaxZoomScale zooms monotonically in the requested direction
+	vp = NewViewport()
+	fit := vp.FitScale(stageW, stageH, 16, 16, ins)
+	vp.ZoomAt(stageW*0.5, stageH*0.5, stageW, stageH, 16, 16, 0.85, ins)
+	sOut := vp.EffectiveScale(stageW, stageH, 16, 16, ins)
+	if sOut >= fit || sOut < fit*0.5 {
+		t.Fatalf("small image zoom out jumped unexpectedly: fit=%v got=%v", fit, sOut)
+	}
+	vp.ZoomAt(stageW*0.5, stageH*0.5, stageW, stageH, 16, 16, 1.3, ins)
+	sIn := vp.EffectiveScale(stageW, stageH, 16, 16, ins)
+	if sIn <= sOut {
+		t.Fatalf("small image zoom in did not increase from %v: got %v", sOut, sIn)
+	}
+}

@@ -17,12 +17,17 @@ var (
 	procIsIconicAcr              = user32Acrylic.NewProc("IsIconic")
 	procDwmSetWindowAttributeAcr = dwmapiAcrylic.NewProc("DwmSetWindowAttribute")
 	procSetWindowSubclassAcr     = comctl32Acrylic.NewProc("SetWindowSubclass")
+	procRemoveWindowSubclassAcr  = comctl32Acrylic.NewProc("RemoveWindowSubclass")
 	procDefSubclassProcAcr       = comctl32Acrylic.NewProc("DefSubclassProc")
 
 	acrylicSubMu       sync.Mutex
 	acrylicStates      = map[uintptr]*acrylicHWNDState{}
-	acrylicSubclassPtr = syscall.NewCallback(acrylicKeepActiveSubclassProc)
+	acrylicSubclassPtr uintptr
 )
+
+func init() {
+	acrylicSubclassPtr = syscall.NewCallback(acrylicKeepActiveSubclassProc)
+}
 
 type acrylicHWNDState struct {
 	enabled    bool
@@ -111,6 +116,9 @@ func acrylicKeepActiveSubclassProc(hwnd, uMsg, wParam, lParam, uIdSubclass, dwRe
 		acrylicSubMu.Lock()
 		delete(acrylicStates, hwnd)
 		acrylicSubMu.Unlock()
+		if err := procRemoveWindowSubclassAcr.Find(); err == nil {
+			_, _, _ = procRemoveWindowSubclassAcr.Call(hwnd, acrylicSubclassPtr, acrylicSubclassID)
+		}
 	}
 	r, _, _ := procDefSubclassProcAcr.Call(hwnd, uMsg, wParam, lParam)
 	return r
@@ -202,14 +210,20 @@ func ApplyWindowAcrylic(hwnd uintptr, enabled bool) {
 		st.enabled = false
 		acrylicSubMu.Unlock()
 	}
+	if err := procRemoveWindowSubclassAcr.Find(); err == nil {
+		_, _, _ = procRemoveWindowSubclassAcr.Call(hwnd, acrylicSubclassPtr, acrylicSubclassID)
+	}
 
 	backdrop := uint32(dwmsbtNone)
-	_, _, _ = procDwmSetWindowAttributeAcr.Call(
+	hr, _, _ := procDwmSetWindowAttributeAcr.Call(
 		hwnd,
 		dwmwaSystemBackdropType,
 		uintptr(unsafe.Pointer(&backdrop)),
 		unsafe.Sizeof(backdrop),
 	)
+	if hr == 0 {
+		return
+	}
 	policy := accentPolicy{
 		AccentState: accentDisabled,
 	}

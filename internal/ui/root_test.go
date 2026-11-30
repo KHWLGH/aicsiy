@@ -38,6 +38,7 @@ type fakeHost struct {
 	openFolderCalled int
 	revealedPath     string
 	trashedPath      string
+	trashCount       int
 	fullscreen       bool
 	vibrancyEnabled  bool
 	associated       bool
@@ -81,6 +82,7 @@ func (f *fakeHost) ReadClipboardImageOrFiles() ([]byte, []string) {
 func (f *fakeHost) ShowInFolder(path string) { f.revealedPath = path }
 func (f *fakeHost) TrashFile(path string) error {
 	f.trashedPath = path
+	f.trashCount++
 	return nil
 }
 func (f *fakeHost) ToggleFullScreen()        { f.fullscreen = !f.fullscreen }
@@ -927,16 +929,16 @@ func TestDialExactImageCenterlineAndSaveConfirmationFlows(t *testing.T) {
 	if err := tt.Click("另存为..."); err != nil {
 		t.Fatalf("Click 另存为... failed: %v", err)
 	}
-	tt.Frame()
-	if st.Mode != app.ModeInspect || uiApp.Recipe.Warmth != 0 {
-		t.Fatalf("expected Save As to finish editing cleanly, mode=%v warmth=%.1f", st.Mode, uiApp.Recipe.Warmth)
-	}
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if info, err := os.Stat(copyPath); err == nil && info.Size() > 0 {
+		if info, err := os.Stat(copyPath); err == nil && info.Size() > 0 && st.Mode == app.ModeInspect && uiApp.Recipe.Warmth == 0 {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
+	}
+	tt.Frame()
+	if st.Mode != app.ModeInspect || uiApp.Recipe.Warmth != 0 {
+		t.Fatalf("expected Save As to finish editing cleanly, mode=%v warmth=%.1f", st.Mode, uiApp.Recipe.Warmth)
 	}
 	if info, err := os.Stat(copyPath); err != nil || info.Size() == 0 {
 		t.Fatalf("expected Save As to write %s cleanly, err=%v", copyPath, err)
@@ -2565,5 +2567,200 @@ func TestSymmetricWelcomeGnomeSettingsFiveCanvasStylesAndAlphaGrid(t *testing.T)
 		if wantBg == app.BgAmbient && uiApp.stage.ambientBmp == nil {
 			t.Fatalf("expected BgAmbient to synthesize cached stage.ambientBmp from photo thumbnail")
 		}
+	}
+}
+
+func TestInspectDeleteRotationSessionCtrlWUnifiedUndoSettingsScrollAndEraserText(t *testing.T) {
+	dir := t.TempDir()
+	img1 := filepath.Join(dir, "01_one.png")
+	img2 := filepath.Join(dir, "02_two.png")
+	writeTestPNG(t, img1, 800, 600, color.RGBA{R: 40, G: 80, B: 140, A: 255})
+	writeTestPNG(t, img2, 600, 600, color.RGBA{R: 120, G: 160, B: 60, A: 255})
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangEN
+	uiApp := NewAppUI(st)
+
+	if err := st.OpenPath(img1); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.Frame()
+	tr := uiApp.tr()
+
+	// 1. KeyDelete in Inspect mode triggers TrashFile exactly once & advances to img2
+	tt.Key(0, myui.KeyDelete)
+	tt.Frame()
+	if host.trashCount != 1 || host.trashedPath != img1 {
+		t.Fatalf("KeyDelete in Inspect: trashCount=%d trashedPath=%q want count=1 path=%q", host.trashCount, host.trashedPath, img1)
+	}
+	waitReady(t, st)
+	tt.Frame()
+
+	// 2. Rotation-only session survives QuickEdit <-> Annotate switch & Done prompts savePromptExit
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	tt.Advance(350 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click(tr.RotateCW); err != nil {
+		t.Fatalf("Click %q failed: %v (texts=%v)", tr.RotateCW, err, tt.Texts())
+	}
+	tt.Frame()
+	if st.Viewport.Rotation90 != 90 {
+		t.Fatalf("expected Rotation90=90 after RotateCW, got %d", st.Viewport.Rotation90)
+	}
+	if err := tt.Click("Annotate"); err != nil {
+		t.Fatalf("Click Annotate failed: %v (texts=%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if st.Viewport.Rotation90 != 90 {
+		t.Fatalf("expected Rotation90=90 preserved across QuickEdit -> Annotate switch, got %d", st.Viewport.Rotation90)
+	}
+	if err := tt.Click(tr.BackToInspect); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.BackToInspect, err)
+	}
+	tt.Frame()
+	if uiApp.savePrompt != savePromptExit {
+		t.Fatalf("expected Done with rotation-only edit to show savePromptExit, got %v", uiApp.savePrompt)
+	}
+	// Cancel confirmation modal and verify Ctrl+W also prompts instead of closing while dirty
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+
+	// 3. Ctrl+W prompts unsaved confirmation instead of closing immediately when dirty
+	tt.Key(myui.Cmd, myui.KeyW)
+	tt.Frame()
+	if host.closed != 0 || uiApp.savePrompt != savePromptSwitch {
+		t.Fatalf("expected Ctrl+W when dirty to prompt savePromptSwitch without closing, closed=%d prompt=%v", host.closed, uiApp.savePrompt)
+	}
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+
+	// 4. Unified undo preserves annotation steps across QuickEdit <-> Annotate & single-step undo after Reset
+	if err := tt.Click(tr.ToolArrow); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.ToolArrow, err)
+	}
+	tt.Frame()
+	dst := st.Viewport.DisplayRect(st.StageW, st.StageH, 600, 600, st.ActiveInsets())
+	if dst.W <= 20 || dst.H <= 20 {
+		t.Fatalf("invalid stage rect: %+v", dst)
+	}
+	tt.Press(dst.X+dst.W*0.30, dst.Y+dst.H*0.30)
+	tt.Move(dst.X+dst.W*0.50, dst.Y+dst.H*0.50)
+	tt.Release(dst.X+dst.W*0.50, dst.Y+dst.H*0.50)
+	tt.Frame()
+	if len(uiApp.Annotations.Items) != 1 {
+		t.Fatalf("expected 1 Arrow annotation, got %d", len(uiApp.Annotations.Items))
+	}
+	if err := tt.Click(tr.EditTabAdjust); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.EditTabAdjust, err)
+	}
+	tt.Frame()
+	tt.Key(myui.Cmd, myui.KeyZ)
+	tt.Frame()
+	if len(uiApp.Annotations.Items) != 0 || st.Viewport.Rotation90 != 90 {
+		t.Fatalf("first Cmd+Z in Adjust should undo Arrow only: anns=%d rot=%d", len(uiApp.Annotations.Items), st.Viewport.Rotation90)
+	}
+	tt.Key(myui.Cmd, myui.KeyZ)
+	tt.Frame()
+	if st.Viewport.Rotation90 != 0 {
+		t.Fatalf("second Cmd+Z should undo RotateCW back to 0, got %d", st.Viewport.Rotation90)
+	}
+	tt.Key(myui.Cmd|myui.Shift, myui.KeyZ)
+	tt.Frame()
+	tt.Key(myui.Cmd|myui.Shift, myui.KeyZ)
+	tt.Frame()
+	if st.Viewport.Rotation90 != 90 || len(uiApp.Annotations.Items) != 1 {
+		t.Fatalf("expected Cmd+Shift+Z to redo Rotation90 & Arrow: rot=%d anns=%d", st.Viewport.Rotation90, len(uiApp.Annotations.Items))
+	}
+	if err := tt.Click(tr.Reset); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.Reset, err)
+	}
+	tt.Frame()
+	if st.Viewport.Rotation90 != 0 || len(uiApp.Annotations.Items) != 0 {
+		t.Fatalf("Reset did not clear Rotation90 & Annotations: rot=%d anns=%d", st.Viewport.Rotation90, len(uiApp.Annotations.Items))
+	}
+	tt.Key(myui.Cmd, myui.KeyZ)
+	tt.Frame()
+	if st.Viewport.Rotation90 != 90 || len(uiApp.Annotations.Items) != 1 {
+		t.Fatalf("single Cmd+Z after Reset must restore both Rotation90 & Annotations: rot=%d anns=%d", st.Viewport.Rotation90, len(uiApp.Annotations.Items))
+	}
+
+	// 5. Object Eraser with multiple Text items deletes targeted Text items without textRects index drift
+	if err := tt.Click("Annotate"); err != nil {
+		t.Fatalf("Click Annotate failed: %v", err)
+	}
+	tt.Frame()
+	uiApp.Annotations.Clear()
+	uiApp.Annotations.Push(editor.Annotation{
+		Kind:      editor.AnnotateText,
+		X0:        0.22,
+		Y0:        0.22,
+		X1:        0.22,
+		Y1:        0.22,
+		Text:      "First Label",
+		TextScale: 0.04,
+		Color:     color.NRGBA{R: 255, G: 255, B: 255, A: 255},
+		Opacity:   1,
+	})
+	uiApp.Annotations.Push(editor.Annotation{
+		Kind:      editor.AnnotateText,
+		X0:        0.60,
+		Y0:        0.65,
+		X1:        0.60,
+		Y1:        0.65,
+		Text:      "Second Label",
+		TextScale: 0.04,
+		Color:     color.NRGBA{R: 255, G: 255, B: 255, A: 255},
+		Opacity:   1,
+	})
+	tt.Frame()
+	if err := tt.Click(tr.ToolEraser); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.ToolEraser, err)
+	}
+	tt.Frame()
+	if err := tt.Click(tr.EraserModeObject); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.EraserModeObject, err)
+	}
+	tt.Frame()
+	dst = st.Viewport.DisplayRect(st.StageW, st.StageH, 600, 600, st.ActiveInsets())
+	// Sweep over First Label (near normalized (0.24, 0.24))
+	tt.Press(dst.X+dst.W*0.23, dst.Y+dst.H*0.24)
+	tt.Move(dst.X+dst.W*0.26, dst.Y+dst.H*0.24)
+	tt.Release(dst.X+dst.W*0.26, dst.Y+dst.H*0.24)
+	tt.Frame()
+	if len(uiApp.Annotations.Items) != 1 || uiApp.Annotations.Items[0].Text != "Second Label" {
+		t.Fatalf("expected deleting First Label to leave only Second Label, got %+v", uiApp.Annotations.Items)
+	}
+	// Sweep over Second Label (near normalized (0.62, 0.67)) — fails if textRects kept stale index 1 instead of 0
+	tt.Press(dst.X+dst.W*0.61, dst.Y+dst.H*0.67)
+	tt.Move(dst.X+dst.W*0.64, dst.Y+dst.H*0.67)
+	tt.Release(dst.X+dst.W*0.64, dst.Y+dst.H*0.67)
+	tt.Frame()
+	if len(uiApp.Annotations.Items) != 0 {
+		t.Fatalf("expected sweeping Second Label after index shift to delete it, got %+v", uiApp.Annotations.Items)
+	}
+
+	// 6. Settings slider scroll wheel (InputScroll) updates setting value
+	st.SettingsOpen = true
+	tt.Frame()
+	acrLblRect, ok := tt.Find(tr.SetAcrylicOpacityTitle)
+	if !ok {
+		t.Fatalf("could not find settings slider label %q", tr.SetAcrylicOpacityTitle)
+	}
+	acrValRect, ok := tt.Find("22%")
+	if !ok {
+		t.Fatalf("could not find 22%% readout next to %q", tr.SetAcrylicOpacityTitle)
+	}
+	beforeAcr := st.Settings.AcrylicOpacity
+	sliderX := (acrLblRect.X + acrLblRect.W + acrValRect.X) * 0.5
+	sliderY := acrLblRect.Y + acrLblRect.H*0.5
+	tt.Scroll(sliderX, sliderY, 0, -24)
+	tt.Frame()
+	if st.Settings.AcrylicOpacity == beforeAcr {
+		t.Fatalf("expected InputScroll on Settings slider to update AcrylicOpacity from %d", beforeAcr)
 	}
 }

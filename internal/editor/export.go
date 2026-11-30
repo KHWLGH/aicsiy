@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gen2brain/gav1d/avif"
 	"github.com/gen2brain/h265/heic"
@@ -140,6 +141,16 @@ func RenderEdited(src image.Image, recipe Recipe, rotation90 int, annotations []
 	return dst
 }
 
+// SupportsEncodeExt reports whether ext can be encoded cleanly by EncodeBytesWithQuality.
+func SupportsEncodeExt(ext string) bool {
+	switch strings.ToLower(strings.TrimSpace(ext)) {
+	case "", ".png", ".jpg", ".jpeg", ".avif", ".jxl", ".heic", ".heif":
+		return true
+	default:
+		return false
+	}
+}
+
 // EncodeBytes encodes img into PNG, JPEG, AVIF, JPEG XL, or HEIC using default quality (94 for JPEG).
 func EncodeBytes(img image.Image, ext string) ([]byte, error) {
 	return EncodeBytesWithQuality(img, ext, 94)
@@ -168,10 +179,12 @@ func EncodeBytesWithQuality(img image.Image, ext string, jpegQuality int) ([]byt
 		if err := heic.Encode(&buf, img, heic.EncodeOptions{Quality: 82}); err != nil {
 			return nil, err
 		}
-	default:
+	case "", ".png":
 		if err := png.Encode(&buf, img); err != nil {
 			return nil, err
 		}
+	default:
+		return nil, fmt.Errorf("unsupported export format %q", ext)
 	}
 	return buf.Bytes(), nil
 }
@@ -207,29 +220,39 @@ func SaveOverwriteAtomic(dstPath string, data []byte) error {
 
 func writeAtomic(absDst string, data []byte) error {
 	dir := filepath.Dir(absDst)
+	perm := os.FileMode(0o644)
+	if info, err := os.Stat(absDst); err == nil {
+		perm = info.Mode().Perm()
+	}
 	tmp, err := os.CreateTemp(dir, ".aicsiy-export-*.tmp")
 	if err != nil {
 		return err
 	}
 	tmpPath := tmp.Name()
 	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		_ = os.Remove(tmpPath)
 		return err
 	}
-	_ = tmp.Sync()
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpPath)
 		return err
 	}
-	if err := os.Rename(tmpPath, absDst); err != nil {
-		_ = os.Remove(absDst)
-		if err2 := os.Rename(tmpPath, absDst); err2 != nil {
-			_ = os.Remove(tmpPath)
-			return err2
+	_ = os.Chmod(tmpPath, perm)
+	var renameErr error
+	for attempt := 0; attempt < 6; attempt++ {
+		if renameErr = os.Rename(tmpPath, absDst); renameErr == nil {
+			return nil
 		}
+		time.Sleep(15 * time.Millisecond)
 	}
-	return nil
+	_ = os.Remove(tmpPath)
+	return renameErr
 }
 
 // SuggestCopyPath returns a non-colliding sibling output path matching source format.
@@ -246,10 +269,13 @@ func SuggestCopyPathWithFormat(srcPath, preferredExt string) string {
 	ext := strings.ToLower(filepath.Ext(srcPath))
 	stem := strings.TrimSuffix(filepath.Base(srcPath), filepath.Ext(srcPath))
 
+	preferredExt = strings.ToLower(strings.TrimSpace(preferredExt))
 	outExt := ".png"
 	switch preferredExt {
-	case ".png", ".jpg", ".avif", ".jxl":
+	case ".png", ".jpg", ".avif", ".jxl", ".heic", ".heif":
 		outExt = preferredExt
+	case ".jpeg":
+		outExt = ".jpg"
 	default:
 		switch ext {
 		case ".jpg", ".jpeg":
@@ -258,8 +284,8 @@ func SuggestCopyPathWithFormat(srcPath, preferredExt string) string {
 			outExt = ".avif"
 		case ".jxl":
 			outExt = ".jxl"
-		case ".heic":
-			outExt = ".heic"
+		case ".heic", ".heif":
+			outExt = ext
 		}
 	}
 
@@ -315,10 +341,23 @@ func sampleBilinearNRGBA(img *image.NRGBA, x, y float64) (r, g, b, a float64) {
 	w11 := fx * fy
 
 	const inv255 = 1.0 / 255.0
-	r = (float64(img.Pix[p00+0])*w00 + float64(img.Pix[p10+0])*w10 + float64(img.Pix[p01+0])*w01 + float64(img.Pix[p11+0])*w11) * inv255
-	g = (float64(img.Pix[p00+1])*w00 + float64(img.Pix[p10+1])*w10 + float64(img.Pix[p01+1])*w01 + float64(img.Pix[p11+1])*w11) * inv255
-	b = (float64(img.Pix[p00+2])*w00 + float64(img.Pix[p10+2])*w10 + float64(img.Pix[p01+2])*w01 + float64(img.Pix[p11+2])*w11) * inv255
-	a = (float64(img.Pix[p00+3])*w00 + float64(img.Pix[p10+3])*w10 + float64(img.Pix[p01+3])*w01 + float64(img.Pix[p11+3])*w11) * inv255
+	a00 := float64(img.Pix[p00+3]) * inv255
+	a10 := float64(img.Pix[p10+3]) * inv255
+	a01 := float64(img.Pix[p01+3]) * inv255
+	a11 := float64(img.Pix[p11+3]) * inv255
+
+	wa00 := w00 * a00
+	wa10 := w10 * a10
+	wa01 := w01 * a01
+	wa11 := w11 * a11
+	a = wa00 + wa10 + wa01 + wa11
+	if a <= 1e-6 {
+		return 0, 0, 0, 0
+	}
+	invA := inv255 / a
+	r = (float64(img.Pix[p00+0])*wa00 + float64(img.Pix[p10+0])*wa10 + float64(img.Pix[p01+0])*wa01 + float64(img.Pix[p11+0])*wa11) * invA
+	g = (float64(img.Pix[p00+1])*wa00 + float64(img.Pix[p10+1])*wa10 + float64(img.Pix[p01+1])*wa01 + float64(img.Pix[p11+1])*wa11) * invA
+	b = (float64(img.Pix[p00+2])*wa00 + float64(img.Pix[p10+2])*wa10 + float64(img.Pix[p01+2])*wa01 + float64(img.Pix[p11+2])*wa11) * invA
 	return
 }
 

@@ -164,3 +164,32 @@ func TestExportStraightenCropAnnotateAndSaveAtomic(t *testing.T) {
 		t.Fatalf("Original file was mutated!")
 	}
 }
+
+func TestEncodeBytesRejectsUnsupportedAndCompositeNonZeroMinBounds(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 12, 12))
+	for _, badExt := range []string{".webp", ".dng", ".bmp"} {
+		if _, err := EncodeBytesWithQuality(img, badExt, 90); err == nil {
+			t.Fatalf("expected EncodeBytesWithQuality(%q) to return an error", badExt)
+		}
+	}
+	for _, goodExt := range []string{"", ".png", ".jpg", ".avif"} {
+		if b, err := EncodeBytesWithQuality(img, goodExt, 90); err != nil || len(b) == 0 {
+			t.Fatalf("EncodeBytesWithQuality(%q) failed: len=%d err=%v", goodExt, len(b), err)
+		}
+	}
+
+	// Non-zero Bounds().Min must composite safely without panicking or out-of-bounds indexing
+	dst := image.NewNRGBA(image.Rect(10, 20, 26, 36))
+	for y := 20; y < 36; y++ {
+		for x := 10; x < 26; x++ {
+			dst.SetNRGBA(x, y, color.NRGBA{R: 10, G: 20, B: 30, A: 255})
+		}
+	}
+	ov := image.NewRGBA(image.Rect(10, 20, 26, 36))
+	ov.SetRGBA(15, 25, color.RGBA{R: 200, G: 100, B: 50, A: 255})
+	compositePremulOverNRGBA(dst, ov)
+	got := dst.NRGBAAt(15, 25)
+	if got.R != 200 || got.G != 100 || got.B != 50 || got.A != 255 {
+		t.Fatalf("compositePremulOverNRGBA non-zero Min got %+v, want {200 100 50 255}", got)
+	}
+}

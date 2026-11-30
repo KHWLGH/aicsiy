@@ -15,6 +15,7 @@ type thumbEntry struct {
 	bmp     *ui.Bitmap
 	loading bool
 	failed  bool
+	cancel  context.CancelFunc
 }
 
 // ThumbStore asynchronously loads lightweight thumbnails for the bottom folder filmstrip
@@ -50,8 +51,13 @@ func (ts *ThumbStore) Seed(path string, thumb *image.NRGBA) {
 	defer ts.mu.Unlock()
 	if e, ok := ts.entries[path]; ok {
 		if e.img == nil {
+			if e.cancel != nil {
+				e.cancel()
+				e.cancel = nil
+			}
 			e.img = thumb
 			e.loading = false
+			e.failed = false
 		}
 		return
 	}
@@ -84,31 +90,43 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 	}
 
 	ts.evictIfNeededLocked()
-	ts.entries[path] = &thumbEntry{loading: true}
+	ctx, cancel := context.WithCancel(context.Background())
+	entry := &thumbEntry{loading: true, cancel: cancel}
+	ts.entries[path] = entry
 	ts.order = append(ts.order, path)
 	ts.mu.Unlock()
 
-	go func(p string) {
-		ts.sem <- struct{}{}
-		defer func() { <-ts.sem }()
+	go func(p string, ctx context.Context, target *thumbEntry) {
+		select {
+		case ts.sem <- struct{}{}:
+			defer func() { <-ts.sem }()
+		case <-ctx.Done():
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
 
-		asset, err := decoder.Decode(context.Background(), p)
+		asset, err := decoder.Decode(ctx, p)
 		ts.mu.Lock()
 		ent, exists := ts.entries[p]
-		if exists {
+		updated := false
+		if exists && ent == target {
 			ent.loading = false
+			ent.cancel = nil
 			if err != nil || asset == nil || asset.Thumb == nil {
 				ent.failed = true
 			} else {
 				ent.img = asset.Thumb
 			}
+			updated = true
 		}
 		cb := ts.onUpdate
 		ts.mu.Unlock()
-		if cb != nil {
+		if updated && cb != nil {
 			cb()
 		}
-	}(path)
+	}(path, ctx, entry)
 
 	return nil
 }
@@ -117,13 +135,42 @@ func (ts *ThumbStore) evictIfNeededLocked() {
 	for len(ts.order) >= ts.maxItems {
 		oldest := ts.order[0]
 		ts.order = ts.order[1:]
+		if ent, ok := ts.entries[oldest]; ok && ent.cancel != nil {
+			ent.cancel()
+		}
 		delete(ts.entries, oldest)
 	}
+}
+
+// Invalidate removes and cancels a single cached thumbnail entry for path.
+func (ts *ThumbStore) Invalidate(path string) {
+	if path == "" {
+		return
+	}
+	ts.mu.Lock()
+	if ent, ok := ts.entries[path]; ok {
+		if ent.cancel != nil {
+			ent.cancel()
+		}
+		delete(ts.entries, path)
+	}
+	for i, p := range ts.order {
+		if p == path {
+			ts.order = append(ts.order[:i], ts.order[i+1:]...)
+			break
+		}
+	}
+	ts.mu.Unlock()
 }
 
 // Clear drops all cached filmstrip thumbnails.
 func (ts *ThumbStore) Clear() {
 	ts.mu.Lock()
+	for _, ent := range ts.entries {
+		if ent.cancel != nil {
+			ent.cancel()
+		}
+	}
 	ts.entries = make(map[string]*thumbEntry, ts.maxItems)
 	ts.order = ts.order[:0]
 	ts.mu.Unlock()

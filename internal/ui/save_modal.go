@@ -54,6 +54,7 @@ func (a *AppUI) discardCurrentEdits() {
 	curPath := a.State.Playlist.Current()
 	a.Recipe.Reset()
 	a.State.Viewport.Rotation90 = 0
+	a.stage.lastRotation90 = 0
 	a.Annotations.ResetHard()
 	a.annotateUI.SelectedIdx = -1
 	a.annotateUI.EditingText = false
@@ -87,6 +88,12 @@ func (a *AppUI) openSaveChoiceModal(_ *myui.Context) {
 }
 
 func (a *AppUI) saveOverwriteAndFinish(c *myui.Context) {
+	curPath := a.State.Playlist.Current()
+	ext := filepath.Ext(curPath)
+	if curPath != "" && !editor.SupportsEncodeExt(ext) {
+		a.toastError(c, a.tr().ToastSaveFailed+"unsupported format "+ext)
+		return
+	}
 	next := a.pendingSwitchAction
 	a.clearSavePrompt()
 	a.State.ExitQuickEdit()
@@ -102,7 +109,7 @@ func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 	}
 	recipe := a.Recipe
 	rot90 := a.State.Viewport.Rotation90
-	anns := append([]editor.Annotation(nil), a.Annotations.Items...)
+	anns := a.Annotations.Clone().Items
 	prefFmt := a.State.Settings.ExportFormat
 	jpegQ := a.State.Settings.JPEGQuality
 	suggested := editor.SuggestCopyPathWithFormat(curPath, prefFmt)
@@ -113,11 +120,6 @@ func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 	a.State.Host.SaveFileDialog(suggested, func(dstPath string) {
 		if dstPath == "" {
 			return
-		}
-		a.discardCurrentEdits()
-		a.State.ExitQuickEdit()
-		if next != nil {
-			next()
 		}
 		a.pushToast(tr.ToastSavingCopy)
 		go func() {
@@ -136,6 +138,21 @@ func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 			if err != nil {
 				a.pushToastError(tr.ToastSaveFailed + err.Error())
 				return
+			}
+			finish := func() {
+				delete(a.sessionEdits, curPath)
+				if a.State.Playlist.Current() == curPath {
+					a.discardCurrentEdits()
+					a.State.ExitQuickEdit()
+				}
+				if next != nil {
+					next()
+				}
+			}
+			if a.State.Host != nil {
+				a.State.Host.Update(finish)
+			} else {
+				finish()
 			}
 			a.pushToast(fmt.Sprintf(tr.ToastSavedCopyFmt, filepath.Base(savedPath)))
 		}()

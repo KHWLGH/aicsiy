@@ -83,3 +83,38 @@ func TestPlaylistOpenAndNavigation(t *testing.T) {
 		t.Fatalf("Filter(s10) = %+v, want shot10.png", matches)
 	}
 }
+
+func TestPlaylistEmptyDirPreservesExistingAndSingleItemOpenList(t *testing.T) {
+	dirA := t.TempDir()
+	a1 := filepath.Join(dirA, "a.png")
+	a2 := filepath.Join(dirA, "b.png")
+	emptyDir := t.TempDir()
+	for _, p := range []string{a1, a2} {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(emptyDir, "readme.txt"), []byte("nope"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pl := NewPlaylist()
+	if _, err := pl.Open(a2); err != nil {
+		t.Fatal(err)
+	}
+	cur, err := pl.Open(emptyDir)
+	if err != nil {
+		t.Fatalf("Open empty dir failed: %v", err)
+	}
+	if cur != "" {
+		t.Fatalf("expected empty cur from empty dir, got %q", cur)
+	}
+	if pl.Dir() != dirA || pl.Len() != 2 || filepath.Base(pl.Current()) != "b.png" {
+		t.Fatalf("Open empty dir mutated existing playlist: dir=%q len=%d cur=%q", pl.Dir(), pl.Len(), pl.Current())
+	}
+
+	pl.OpenList([]string{a1})
+	if pl.Len() != 1 || pl.Current() != a1 {
+		t.Fatalf("OpenList single item expanded siblings: len=%d cur=%q", pl.Len(), pl.Current())
+	}
+}

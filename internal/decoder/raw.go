@@ -41,7 +41,16 @@ func decodeRAWSource(_ context.Context, path string, data []byte) (image.Image, 
 		return nil, err
 	}
 	img, _, err := image.Decode(bytes.NewReader(jpegBytes))
-	return img, err
+	if err != nil {
+		return nil, err
+	}
+	if o := readEXIFOrientation(jpegBytes); o > 1 {
+		return orientImage(img, o), nil
+	}
+	if o := readEXIFOrientation(data); o > 1 {
+		return orientImage(img, o), nil
+	}
+	return img, nil
 }
 
 func rawFormatLabel(path string) string {
@@ -99,14 +108,13 @@ func extractFujifilmRAFPreview(data []byte) ([]byte, bool) {
 	if slice[0] != 0xFF || slice[1] != 0xD8 {
 		return nil, false
 	}
-	return slice, true
+	return bytes.Clone(slice), true
 }
 
 // scanLargestJPEG scans for embedded JPEG streams (e.g., Olympus ORF) and selects the largest valid one.
 func scanLargestJPEG(data []byte) ([]byte, bool) {
 	var best []byte
-	limit := min(len(data), 32*1024*1024)
-	for i := 0; i < limit-4; i++ {
+	for i := 0; i < len(data)-4; i++ {
 		if data[i] != 0xFF || data[i+1] != 0xD8 || data[i+2] != 0xFF {
 			continue
 		}
@@ -115,19 +123,84 @@ func scanLargestJPEG(data []byte) ([]byte, bool) {
 		if m != 0xE0 && m != 0xE1 && m != 0xDB && m != 0xC0 && m != 0xC2 {
 			continue
 		}
-		// Locate matching EOI (FF D9) after minimum plausible preview size
-		end := bytes.Index(data[i+4:limit], []byte{0xFF, 0xD9})
-		if end < 0 {
+		endPos := findJPEGEnd(data, i)
+		if endPos <= i+4 {
 			continue
 		}
-		cand := data[i : i+4+end+2]
-		if len(cand) > len(best) {
+		cand := data[i:endPos]
+		if len(cand) <= maxRawPreviewBytes && len(cand) > len(best) {
 			// Quickly verify Go's JPEG header parser accepts this stream
 			if cfg, _, err := image.DecodeConfig(bytes.NewReader(cand)); err == nil && cfg.Width >= 160 {
 				best = cand
 			}
 		}
-		i += 4 + end
+		i = endPos - 1
 	}
-	return best, len(best) > 0
+	if len(best) == 0 {
+		return nil, false
+	}
+	return bytes.Clone(best), true
+}
+
+func findJPEGEnd(data []byte, start int) int {
+	pos := start + 2
+	for pos+1 < len(data) {
+		if pos-start > maxRawPreviewBytes {
+			return -1
+		}
+		if data[pos] != 0xFF {
+			return -1
+		}
+		for pos < len(data) && data[pos] == 0xFF {
+			pos++
+		}
+		if pos >= len(data) {
+			return -1
+		}
+		marker := data[pos]
+		pos++
+		if marker == 0xD9 { // EOI
+			return pos
+		}
+		if marker == 0x00 || marker == 0xD8 {
+			return -1
+		}
+		if marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
+			continue
+		}
+		if pos+2 > len(data) {
+			return -1
+		}
+		segLen := int(binary.BigEndian.Uint16(data[pos : pos+2]))
+		if segLen < 2 || pos+segLen > len(data) {
+			return -1
+		}
+		pos += segLen
+		if marker == 0xDA { // SOS: scan entropy-coded data skipping byte-stuffed 0xFF 0x00 and RST0..RST7
+			for pos+1 < len(data) {
+				if pos-start > maxRawPreviewBytes {
+					return -1
+				}
+				if data[pos] != 0xFF {
+					pos++
+					continue
+				}
+				next := pos + 1
+				for next < len(data) && data[next] == 0xFF {
+					next++
+				}
+				if next >= len(data) {
+					return -1
+				}
+				m := data[next]
+				if m == 0x00 || (m >= 0xD0 && m <= 0xD7) {
+					pos = next + 1
+					continue
+				}
+				pos = next - 1
+				break
+			}
+		}
+	}
+	return -1
 }

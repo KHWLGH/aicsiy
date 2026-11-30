@@ -25,12 +25,6 @@ func (a *AppUI) buildWindowControls(c *myui.Context, topBarHovered, roaming bool
 	cs := &a.chrome
 	now := c.Now()
 
-	// Invisible top-right hover hotzone so Pure Canvas mode reveals controls smoothly on pointer approach.
-	hotzone := myui.Box(c.Key("win-ctrl-hotzone")).
-		Absolute().Top(0).Right(0).Width(148).Height(56).
-		PassThrough()
-	hotzoneHovered := hotzone.Hovered()
-
 	pill := myui.Row(c.Key("win-ctrl-pill")).
 		Absolute().Top(12).Right(14).
 		Height(36).Padding(4, 5).Gap(2).
@@ -46,7 +40,7 @@ func (a *AppUI) buildWindowControls(c *myui.Context, topBarHovered, roaming bool
 		a.styleStagePill(pill, 18, roaming, false, false)
 	}
 
-	isHotNow := topBarHovered || hotzoneHovered || pill.Hovered()
+	isHotNow := topBarHovered || pill.Hovered()
 	if isHotNow {
 		cs.hot = true
 		cs.lastHot = now
@@ -130,7 +124,7 @@ func (a *AppUI) buildWindowControls(c *myui.Context, topBarHovered, roaming bool
 			myui.Icon(c, IconWinClose).Size(12, 12).TextColor(closeColor)
 		})
 		if closeBtn.Clicked() && st.Host != nil {
-			st.Host.Close()
+			a.guardUnsavedBeforeSwitch(func() { st.Host.Close() })
 		}
 	})
 }

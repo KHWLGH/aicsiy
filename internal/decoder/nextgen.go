@@ -19,15 +19,22 @@ func init() {
 
 func decodeAVIF(_ context.Context, path string, data []byte) (*Asset, error) {
 	opts := avif.Options{AutoRotate: true}
-	// Try DecodeAll for image sequences (animated AVIF); falls back cleanly to single frame.
-	if seq, err := avif.DecodeAll(bytes.NewReader(data), opts); err == nil && len(seq.Image) > 1 {
+	if seq, err := avif.DecodeAll(bytes.NewReader(data), opts); err == nil && len(seq.Image) > 0 {
+		if len(seq.Image) == 1 {
+			return AssetFromImage(path, FormatAVIF, "AVIF", int64(len(data)), seq.Image[0]), nil
+		}
 		b := seq.Image[0].Bounds()
+		bitDepth, hasAlpha, channels := inspectImageChannels(seq.Image[0], FormatAVIF)
 		return &Asset{
 			Path:        path,
 			Format:      FormatAVIF,
 			FormatLabel: "AVIF (Anim)",
+			FileSize:    int64(len(data)),
 			Width:       b.Dx(),
 			Height:      b.Dy(),
+			BitDepth:    bitDepth,
+			HasAlpha:    hasAlpha,
+			Channels:    channels,
 			AnimDecoder: NewFrameSequenceDecoder(seq.Image, seq.Delay),
 			Thumb:       MakeThumbnail(seq.Image[0], 128),
 		}, nil
@@ -45,14 +52,22 @@ func decodeAVIFSource(_ context.Context, _ string, data []byte) (image.Image, er
 
 func decodeHEIC(_ context.Context, path string, data []byte) (*Asset, error) {
 	opts := heic.Options{AutoRotate: true}
-	if seq, err := heic.DecodeAll(bytes.NewReader(data), opts); err == nil && len(seq.Image) > 1 {
+	if seq, err := heic.DecodeAll(bytes.NewReader(data), opts); err == nil && len(seq.Image) > 0 {
+		if len(seq.Image) == 1 {
+			return AssetFromImage(path, FormatHEIC, "HEIC", int64(len(data)), seq.Image[0]), nil
+		}
 		b := seq.Image[0].Bounds()
+		bitDepth, hasAlpha, channels := inspectImageChannels(seq.Image[0], FormatHEIC)
 		return &Asset{
 			Path:        path,
 			Format:      FormatHEIC,
 			FormatLabel: "HEIC (Seq)",
+			FileSize:    int64(len(data)),
 			Width:       b.Dx(),
 			Height:      b.Dy(),
+			BitDepth:    bitDepth,
+			HasAlpha:    hasAlpha,
+			Channels:    channels,
 			AnimDecoder: NewFrameSequenceDecoder(seq.Image, seq.Delay),
 			Thumb:       MakeThumbnail(seq.Image[0], 128),
 		}, nil
@@ -69,14 +84,22 @@ func decodeHEICSource(_ context.Context, _ string, data []byte) (image.Image, er
 }
 
 func decodeJXL(_ context.Context, path string, data []byte) (*Asset, error) {
-	if seq, err := jxl.DecodeAll(bytes.NewReader(data)); err == nil && len(seq.Image) > 1 {
+	if seq, err := jxl.DecodeAll(bytes.NewReader(data)); err == nil && len(seq.Image) > 0 {
+		if len(seq.Image) == 1 {
+			return AssetFromImage(path, FormatJXL, "JPEG XL", int64(len(data)), seq.Image[0]), nil
+		}
 		b := seq.Image[0].Bounds()
+		bitDepth, hasAlpha, channels := inspectImageChannels(seq.Image[0], FormatJXL)
 		return &Asset{
 			Path:        path,
 			Format:      FormatJXL,
 			FormatLabel: "JXL (Anim)",
+			FileSize:    int64(len(data)),
 			Width:       b.Dx(),
 			Height:      b.Dy(),
+			BitDepth:    bitDepth,
+			HasAlpha:    hasAlpha,
+			Channels:    channels,
 			AnimDecoder: NewFrameSequenceDecoder(seq.Image, seq.Delay),
 			Thumb:       MakeThumbnail(seq.Image[0], 128),
 		}, nil

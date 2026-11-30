@@ -57,83 +57,120 @@ func FitCropToAspect(imgW, imgH, targetAspect float64) CropRect {
 // ConstrainCropResize adjusts a dragged corner handle to respect targetAspect (in pixel coordinates)
 // while keeping the opposite anchor fixed inside [0..1]^2.
 func ConstrainCropResize(c CropRect, handle string, imgW, imgH, targetAspect float64) CropRect {
-	c.Clamp()
+	const minSpan = 0.05
+	switch handle {
+	case "tl":
+		c.Right = clampF(c.Right, minSpan, 1)
+		c.Bottom = clampF(c.Bottom, minSpan, 1)
+		c.Left = clampF(c.Left, 0, c.Right-minSpan)
+		c.Top = clampF(c.Top, 0, c.Bottom-minSpan)
+	case "tr":
+		c.Left = clampF(c.Left, 0, 1-minSpan)
+		c.Bottom = clampF(c.Bottom, minSpan, 1)
+		c.Right = clampF(c.Right, c.Left+minSpan, 1)
+		c.Top = clampF(c.Top, 0, c.Bottom-minSpan)
+	case "bl":
+		c.Right = clampF(c.Right, minSpan, 1)
+		c.Top = clampF(c.Top, 0, 1-minSpan)
+		c.Left = clampF(c.Left, 0, c.Right-minSpan)
+		c.Bottom = clampF(c.Bottom, c.Top+minSpan, 1)
+	case "br":
+		c.Left = clampF(c.Left, 0, 1-minSpan)
+		c.Top = clampF(c.Top, 0, 1-minSpan)
+		c.Right = clampF(c.Right, c.Left+minSpan, 1)
+		c.Bottom = clampF(c.Bottom, c.Top+minSpan, 1)
+	case "l":
+		c.Right = clampF(c.Right, minSpan, 1)
+		c.Top = clampF(c.Top, 0, 1-minSpan)
+		c.Bottom = clampF(c.Bottom, c.Top+minSpan, 1)
+		c.Left = clampF(c.Left, 0, c.Right-minSpan)
+	case "r":
+		c.Left = clampF(c.Left, 0, 1-minSpan)
+		c.Top = clampF(c.Top, 0, 1-minSpan)
+		c.Bottom = clampF(c.Bottom, c.Top+minSpan, 1)
+		c.Right = clampF(c.Right, c.Left+minSpan, 1)
+	case "t":
+		c.Bottom = clampF(c.Bottom, minSpan, 1)
+		c.Left = clampF(c.Left, 0, 1-minSpan)
+		c.Right = clampF(c.Right, c.Left+minSpan, 1)
+		c.Top = clampF(c.Top, 0, c.Bottom-minSpan)
+	case "b":
+		c.Top = clampF(c.Top, 0, 1-minSpan)
+		c.Left = clampF(c.Left, 0, 1-minSpan)
+		c.Right = clampF(c.Right, c.Left+minSpan, 1)
+		c.Bottom = clampF(c.Bottom, c.Top+minSpan, 1)
+	default:
+		c.Clamp()
+	}
+
 	if targetAspect <= 0 || imgW <= 0 || imgH <= 0 {
 		return c
 	}
 	// In normalized coordinates: (w * imgW) / (h * imgH) = targetAspect => w / h = targetAspect * (imgH / imgW)
 	normRatio := targetAspect * (imgH / imgW)
+	minW := math.Max(minSpan, minSpan*normRatio)
+	minH := math.Max(minSpan, minSpan/normRatio)
 
 	switch handle {
 	case "tl":
 		// Anchor bottom-right
-		w := c.Right - c.Left
+		maxW := math.Min(c.Right, c.Bottom*normRatio)
+		w := clampF(c.Right-c.Left, math.Min(minW, maxW), maxW)
 		h := w / normRatio
-		if c.Bottom-h < 0 {
-			h = c.Bottom
-			w = h * normRatio
-		}
 		c.Left = c.Right - w
 		c.Top = c.Bottom - h
 	case "tr":
 		// Anchor bottom-left
-		w := c.Right - c.Left
+		maxW := math.Min(1-c.Left, c.Bottom*normRatio)
+		w := clampF(c.Right-c.Left, math.Min(minW, maxW), maxW)
 		h := w / normRatio
-		if c.Bottom-h < 0 {
-			h = c.Bottom
-			w = h * normRatio
-		}
 		c.Right = c.Left + w
 		c.Top = c.Bottom - h
 	case "bl":
 		// Anchor top-right
-		w := c.Right - c.Left
+		maxW := math.Min(c.Right, (1-c.Top)*normRatio)
+		w := clampF(c.Right-c.Left, math.Min(minW, maxW), maxW)
 		h := w / normRatio
-		if c.Top+h > 1 {
-			h = 1 - c.Top
-			w = h * normRatio
-		}
 		c.Left = c.Right - w
 		c.Bottom = c.Top + h
 	case "br":
 		// Anchor top-left
-		w := c.Right - c.Left
+		maxW := math.Min(1-c.Left, (1-c.Top)*normRatio)
+		w := clampF(c.Right-c.Left, math.Min(minW, maxW), maxW)
 		h := w / normRatio
-		if c.Top+h > 1 {
-			h = 1 - c.Top
-			w = h * normRatio
-		}
 		c.Right = c.Left + w
 		c.Bottom = c.Top + h
 	case "l", "r":
 		// Preserve vertical center when dragging left/right edge under locked aspect
-		w := c.Right - c.Left
-		h := w / normRatio
 		cy := (c.Top + c.Bottom) / 2
-		if h > 1 {
-			h = 1
-			w = h * normRatio
-			if handle == "l" {
-				c.Left = c.Right - w
-			} else {
-				c.Right = c.Left + w
-			}
+		availW := 1 - c.Left
+		if handle == "l" {
+			availW = c.Right
+		}
+		maxW := math.Min(availW, normRatio)
+		w := clampF(c.Right-c.Left, math.Min(minW, maxW), maxW)
+		h := w / normRatio
+		if handle == "l" {
+			c.Left = c.Right - w
+		} else {
+			c.Right = c.Left + w
 		}
 		c.Top = clampF(cy-h/2, 0, 1-h)
 		c.Bottom = c.Top + h
 	case "t", "b":
 		// Preserve horizontal center when dragging top/bottom edge under locked aspect
-		h := c.Bottom - c.Top
-		w := h * normRatio
 		cx := (c.Left + c.Right) / 2
-		if w > 1 {
-			w = 1
-			h = w / normRatio
-			if handle == "t" {
-				c.Top = c.Bottom - h
-			} else {
-				c.Bottom = c.Top + h
-			}
+		availH := 1 - c.Top
+		if handle == "t" {
+			availH = c.Bottom
+		}
+		maxH := math.Min(availH, 1.0/normRatio)
+		h := clampF(c.Bottom-c.Top, math.Min(minH, maxH), maxH)
+		w := h * normRatio
+		if handle == "t" {
+			c.Top = c.Bottom - h
+		} else {
+			c.Bottom = c.Top + h
 		}
 		c.Left = clampF(cx-w/2, 0, 1-w)
 		c.Right = c.Left + w

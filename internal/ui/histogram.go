@@ -26,6 +26,7 @@ func (a *AppUI) buildHistogramCard(c *myui.Context, asset *decoder.Asset, compac
 		hc := &a.histCache
 		if hc.valid &&
 			hc.path == curPath &&
+			hc.thumb == asset.Thumb &&
 			hc.exposure == rec.Exposure &&
 			hc.contrast == rec.Contrast &&
 			hc.highlights == rec.Highlights &&
@@ -41,6 +42,7 @@ func (a *AppUI) buildHistogramCard(c *myui.Context, asset *decoder.Asset, compac
 				return editor.EvalGradeSRGB(r, g, b, recCopy)
 			})
 			hc.path = curPath
+			hc.thumb = asset.Thumb
 			hc.exposure = rec.Exposure
 			hc.contrast = rec.Contrast
 			hc.highlights = rec.Highlights

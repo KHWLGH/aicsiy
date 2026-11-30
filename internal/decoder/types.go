@@ -93,6 +93,7 @@ func (a *Asset) EnsurePlayer() *ui.VideoPlayer {
 	}
 	p, err := ui.NewVideoPlayer(a.AnimDecoder)
 	if err != nil {
+		a.AnimDecoder = nil
 		return nil
 	}
 	p.SetLoop(true).SetMuted(true)

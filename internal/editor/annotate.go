@@ -314,9 +314,10 @@ func SnapSquareBox(x0, y0, x1, y1 float32) (float32, float32) {
 
 // AnnotationStack manages non-destructive annotations with full snapshot Undo/Redo history.
 type AnnotationStack struct {
-	Items   []Annotation
-	history [][]Annotation
-	future  [][]Annotation
+	Items      []Annotation
+	history    [][]Annotation
+	future     [][]Annotation
+	OnSnapshot func() // Optional unified timeline hook used by AppUI
 }
 
 func cloneErasePaths(src []EraserStroke) []EraserStroke {
@@ -367,6 +368,10 @@ func (s *AnnotationStack) NextStepNumber() int {
 
 // RecordSnapshot saves current Items onto the undo stack before an interactive mutation.
 func (s *AnnotationStack) RecordSnapshot() {
+	if s.OnSnapshot != nil {
+		s.OnSnapshot()
+		return
+	}
 	s.history = append(s.history, cloneAnnotations(s.Items))
 	if len(s.history) > 64 {
 		s.history = s.history[1:]
@@ -534,15 +539,53 @@ func (s *AnnotationStack) Clone() AnnotationStack {
 	}
 }
 
+// AnnotationsEqual reports whether two annotation slices are identical across all fields and points.
+func AnnotationsEqual(a, b []Annotation) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		x, y := a[i], b[i]
+		if x.Kind != y.Kind || x.X0 != y.X0 || x.Y0 != y.Y0 || x.X1 != y.X1 || x.Y1 != y.Y1 ||
+			x.Color != y.Color || x.Width != y.Width || x.Text != y.Text || x.StepNum != y.StepNum ||
+			x.TextStyle != y.TextStyle || x.TextFont != y.TextFont || x.FontFamily != y.FontFamily ||
+			x.TextScale != y.TextScale || x.Bold != y.Bold || x.Italic != y.Italic || x.Underline != y.Underline ||
+			x.FillMode != y.FillMode || x.MosaicShape != y.MosaicShape || x.MosaicMode != y.MosaicMode ||
+			x.Opacity != y.Opacity {
+			return false
+		}
+		if len(x.Points) != len(y.Points) {
+			return false
+		}
+		for j := range x.Points {
+			if x.Points[j] != y.Points[j] {
+				return false
+			}
+		}
+		if len(x.ErasePaths) != len(y.ErasePaths) {
+			return false
+		}
+		for j := range x.ErasePaths {
+			epx, epy := x.ErasePaths[j], y.ErasePaths[j]
+			if epx.Radius != epy.Radius || len(epx.Points) != len(epy.Points) {
+				return false
+			}
+			for k := range epx.Points {
+				if epx.Points[k] != epy.Points[k] {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 // SplitStrokeBySegment partially erases a polyline annotation (Pen, Highlighter, or Brush Mosaic)
 // along normalized eraser segment (x0,y0)-(x1,y1) with normalized radius `radius`.
 // scaleX and scaleY map normalized deltas to isotropic min-axis space so circular screen brushes
 // cut with 0px aspect distortion on non-square and cropped images. Only segments whose bounding box
 // overlaps the eraser sweep are subdivided, keeping 120Hz drags free of global vertex bloat.
 func SplitStrokeBySegment(ann Annotation, x0, y0, x1, y1, radius, scaleX, scaleY float64) ([]Annotation, bool) {
-	if len(ann.Points) < 2 {
-		return []Annotation{ann}, false
-	}
 	if scaleX <= 0 {
 		scaleX = 1
 	}
@@ -554,7 +597,20 @@ func SplitStrokeBySegment(ann Annotation, x0, y0, x1, y1, radius, scaleX, scaleY
 	case AnnotateHighlighter:
 		hitR = radius + ann.Width*1.35
 	case AnnotateMosaic:
-		hitR = radius + ann.Width*1.30
+		hitR = radius + ann.Width*2.60
+	}
+
+	if len(ann.Points) < 2 {
+		if len(ann.Points) == 1 {
+			if segDistScaledF64(ann.Points[0][0], ann.Points[0][1], x0, y0, x1, y1, scaleX, scaleY) <= hitR {
+				return nil, true
+			}
+			return []Annotation{ann}, false
+		}
+		if segPairDistScaledF64(ann.X0, ann.Y0, ann.X1, ann.Y1, x0, y0, x1, y1, scaleX, scaleY) <= hitR {
+			return nil, true
+		}
+		return []Annotation{ann}, false
 	}
 
 	rx := hitR / scaleX
@@ -568,29 +624,37 @@ func SplitStrokeBySegment(ann Annotation, x0, y0, x1, y1, radius, scaleX, scaleY
 		return []Annotation{ann}, false
 	}
 
-	// Local-AABB-only subdivision: untouched segments outside the eraser bounds stay verbatim
+	// Local-AABB-only subdivision: only the parameter interval overlapping the eraser AABB is subdivided
 	maxStep := math.Max(radius*0.30, 0.0025)
 	dense := make([][2]float64, 0, len(ann.Points)+16)
 	dense = append(dense, ann.Points[0])
 	for i := 1; i < len(ann.Points); i++ {
 		p0 := ann.Points[i-1]
 		p1 := ann.Points[i]
-		sMinX, sMaxX := math.Min(p0[0], p1[0]), math.Max(p0[0], p1[0])
-		sMinY, sMaxY := math.Min(p0[1], p1[1]), math.Max(p0[1], p1[1])
-		overlaps := !(eMaxX < sMinX || eMinX > sMaxX || eMaxY < sMinY || eMinY > sMaxY)
+		t0, t1, overlaps := segmentAABBTInterval(p0, p1, eMinX, eMinY, eMaxX, eMaxY)
 		if overlaps {
 			segL := math.Hypot((p1[0]-p0[0])*scaleX, (p1[1]-p0[1])*scaleY)
-			if segL > maxStep {
-				steps := int(math.Ceil(segL / maxStep))
-				if steps > 96 {
-					steps = 96
+			subLen := (t1 - t0) * segL
+			if subLen > maxStep {
+				steps := int(math.Ceil(subLen / maxStep))
+				if steps > 256 {
+					steps = 256
+				}
+				if t0 > 1e-6 {
+					dense = append(dense, [2]float64{
+						p0[0] + (p1[0]-p0[0])*t0,
+						p0[1] + (p1[1]-p0[1])*t0,
+					})
 				}
 				for k := 1; k <= steps; k++ {
-					t := float64(k) / float64(steps)
+					t := t0 + (t1-t0)*(float64(k)/float64(steps))
 					dense = append(dense, [2]float64{
 						p0[0] + (p1[0]-p0[0])*t,
 						p0[1] + (p1[1]-p0[1])*t,
 					})
+				}
+				if t1 < 1.0-1e-6 {
+					dense = append(dense, p1)
 				}
 				continue
 			}
@@ -677,7 +741,13 @@ func (s *AnnotationStack) ErasePartialAtSegment(x0, y0, x1, y1, radius, scaleX, 
 				}
 				anyChanged = true
 				it.ErasePaths = cloneErasePaths(it.ErasePaths)
-				if !newStroke && len(it.ErasePaths) > 0 && math.Abs(it.ErasePaths[len(it.ErasePaths)-1].Radius-radius) < 1e-6 {
+				canContinue := !newStroke && len(it.ErasePaths) > 0 && math.Abs(it.ErasePaths[len(it.ErasePaths)-1].Radius-radius) < 1e-6 && len(it.ErasePaths[len(it.ErasePaths)-1].Points) > 0
+				if canContinue {
+					lp := it.ErasePaths[len(it.ErasePaths)-1].Points
+					prev := lp[len(lp)-1]
+					canContinue = math.Hypot((x0-prev[0])*scaleX, (y0-prev[1])*scaleY) <= math.Max(radius*0.5, 0.005)
+				}
+				if canContinue {
 					last := &it.ErasePaths[len(it.ErasePaths)-1]
 					pts := last.Points
 					if len(pts) == 0 || math.Hypot((x1-pts[len(pts)-1][0])*scaleX, (y1-pts[len(pts)-1][1])*scaleY) > 0.0015 {
@@ -970,11 +1040,11 @@ func RasterizeAnnotations(dst *image.NRGBA, crop CropRect, items []Annotation) {
 }
 
 func compositePremulOverNRGBA(dst *image.NRGBA, overlay *image.RGBA) {
-	w := dst.Bounds().Dx()
-	h := dst.Bounds().Dy()
+	w := min(dst.Bounds().Dx(), overlay.Bounds().Dx())
+	h := min(dst.Bounds().Dy(), overlay.Bounds().Dy())
 	for y := 0; y < h; y++ {
 		oRow := y * overlay.Stride
-		dRow := (dst.Bounds().Min.Y+y)*dst.Stride + dst.Bounds().Min.X*4
+		dRow := y * dst.Stride
 		for x := 0; x < w; x++ {
 			oo := oRow + x*4
 			oa := overlay.Pix[oo+3]
@@ -1304,18 +1374,21 @@ func ApplyMosaicAnnotation(dst *image.NRGBA, crop CropRect, ann Annotation) {
 				continue
 			}
 			do := dRow + lx*4
-			if pa == 255 {
+			srcA := dst.Pix[do+3]
+			if srcA == 0 {
+				continue
+			}
+			maskFactor := clamp01(float64(pa) / float64(srcA))
+			if maskFactor >= 1.0-1e-4 {
 				dst.Pix[do+0] = patch.Pix[po+0]
 				dst.Pix[do+1] = patch.Pix[po+1]
 				dst.Pix[do+2] = patch.Pix[po+2]
-				dst.Pix[do+3] = 255
 				continue
 			}
-			a := float64(pa) / 255.0
-			inv := 1.0 - a
-			dst.Pix[do+0] = uint8(math.Round(float64(patch.Pix[po+0])*a + float64(dst.Pix[do+0])*inv))
-			dst.Pix[do+1] = uint8(math.Round(float64(patch.Pix[po+1])*a + float64(dst.Pix[do+1])*inv))
-			dst.Pix[do+2] = uint8(math.Round(float64(patch.Pix[po+2])*a + float64(dst.Pix[do+2])*inv))
+			inv := 1.0 - maskFactor
+			dst.Pix[do+0] = uint8(math.Round(float64(patch.Pix[po+0])*maskFactor + float64(dst.Pix[do+0])*inv))
+			dst.Pix[do+1] = uint8(math.Round(float64(patch.Pix[po+1])*maskFactor + float64(dst.Pix[do+1])*inv))
+			dst.Pix[do+2] = uint8(math.Round(float64(patch.Pix[po+2])*maskFactor + float64(dst.Pix[do+2])*inv))
 		}
 	}
 }
@@ -1333,17 +1406,24 @@ func mosaicFilterPixelate(src *image.NRGBA, bounds image.Rectangle, block int) *
 				sRow := (bounds.Min.Y+ly-sb.Min.Y)*src.Stride + (bounds.Min.X-sb.Min.X)*4
 				for lx := bx; lx < xe; lx++ {
 					so := sRow + lx*4
-					sr += int64(src.Pix[so+0])
-					sg += int64(src.Pix[so+1])
-					sbSum += int64(src.Pix[so+2])
-					sa += int64(src.Pix[so+3])
+					a := int64(src.Pix[so+3])
+					sr += int64(src.Pix[so+0]) * a
+					sg += int64(src.Pix[so+1]) * a
+					sbSum += int64(src.Pix[so+2]) * a
+					sa += a
 					cnt++
 				}
 			}
 			if cnt == 0 {
 				continue
 			}
-			r8, g8, b8, a8 := uint8(sr/cnt), uint8(sg/cnt), uint8(sbSum/cnt), uint8(sa/cnt)
+			var r8, g8, b8, a8 uint8
+			if sa > 0 {
+				r8 = uint8((sr + sa/2) / sa)
+				g8 = uint8((sg + sa/2) / sa)
+				b8 = uint8((sbSum + sa/2) / sa)
+				a8 = uint8((sa + cnt/2) / cnt)
+			}
 			for ly := by; ly < ye; ly++ {
 				oRow := ly * out.Stride
 				for lx := bx; lx < xe; lx++ {
@@ -1367,74 +1447,83 @@ func mosaicFilterBlur(src *image.NRGBA, bounds image.Rectangle, rad int) *image.
 	px1 := min(bounds.Max.X+halo, sb.Max.X)
 	py1 := min(bounds.Max.Y+halo, sb.Max.Y)
 	pw, ph := px1-px0, py1-py0
-	bufA := make([]uint8, pw*ph*4)
-	bufB := make([]uint8, pw*ph*4)
+	bufA := make([]float32, pw*ph*4)
+	bufB := make([]float32, pw*ph*4)
 
+	const inv255 = float32(1.0 / 255.0)
 	for y := 0; y < ph; y++ {
 		sOff := (py0+y-sb.Min.Y)*src.Stride + (px0-sb.Min.X)*4
 		dOff := y * pw * 4
-		copy(bufA[dOff:dOff+pw*4], src.Pix[sOff:sOff+pw*4])
+		for x := 0; x < pw; x++ {
+			so := sOff + x*4
+			do := dOff + x*4
+			a := float32(src.Pix[so+3]) * inv255
+			bufA[do+0] = float32(src.Pix[so+0]) * a
+			bufA[do+1] = float32(src.Pix[so+1]) * a
+			bufA[do+2] = float32(src.Pix[so+2]) * a
+			bufA[do+3] = a
+		}
 	}
 
 	// 3-pass separable sliding-window box blur approximates true Gaussian blur in O(W*H)
-	boxPassH := func(in, out []uint8, r int) {
-		win := r*2 + 1
+	boxPassH := func(in, out []float32, r int) {
+		invWin := float32(1.0) / float32(r*2+1)
 		for y := 0; y < ph; y++ {
 			row := y * pw * 4
-			var sr, sg, sbSum, sa int
+			var sr, sg, sbSum, sa float32
 			for k := -r; k <= r; k++ {
 				cx := clampInt(k, 0, pw-1)
 				o := row + cx*4
-				sr += int(in[o+0])
-				sg += int(in[o+1])
-				sbSum += int(in[o+2])
-				sa += int(in[o+3])
+				sr += in[o+0]
+				sg += in[o+1]
+				sbSum += in[o+2]
+				sa += in[o+3]
 			}
 			for x := 0; x < pw; x++ {
 				o := row + x*4
-				out[o+0] = uint8(sr / win)
-				out[o+1] = uint8(sg / win)
-				out[o+2] = uint8(sbSum / win)
-				out[o+3] = uint8(sa / win)
+				out[o+0] = sr * invWin
+				out[o+1] = sg * invWin
+				out[o+2] = sbSum * invWin
+				out[o+3] = sa * invWin
 				rem := clampInt(x-r, 0, pw-1)
 				add := clampInt(x+r+1, 0, pw-1)
 				ro := row + rem*4
 				ao := row + add*4
-				sr += int(in[ao+0]) - int(in[ro+0])
-				sg += int(in[ao+1]) - int(in[ro+1])
-				sbSum += int(in[ao+2]) - int(in[ro+2])
-				sa += int(in[ao+3]) - int(in[ro+3])
+				sr += in[ao+0] - in[ro+0]
+				sg += in[ao+1] - in[ro+1]
+				sbSum += in[ao+2] - in[ro+2]
+				sa += in[ao+3] - in[ro+3]
 			}
 		}
 	}
-	boxPassV := func(in, out []uint8, r int) {
-		win := r*2 + 1
+	boxPassV := func(in, out []float32, r int) {
+		invWin := float32(1.0) / float32(r*2+1)
 		stride := pw * 4
 		for x := 0; x < pw; x++ {
 			col := x * 4
-			var sr, sg, sbSum, sa int
+			var sr, sg, sbSum, sa float32
 			for k := -r; k <= r; k++ {
 				cy := clampInt(k, 0, ph-1)
 				o := cy*stride + col
-				sr += int(in[o+0])
-				sg += int(in[o+1])
-				sbSum += int(in[o+2])
-				sa += int(in[o+3])
+				sr += in[o+0]
+				sg += in[o+1]
+				sbSum += in[o+2]
+				sa += in[o+3]
 			}
 			for y := 0; y < ph; y++ {
 				o := y*stride + col
-				out[o+0] = uint8(sr / win)
-				out[o+1] = uint8(sg / win)
-				out[o+2] = uint8(sbSum / win)
-				out[o+3] = uint8(sa / win)
+				out[o+0] = sr * invWin
+				out[o+1] = sg * invWin
+				out[o+2] = sbSum * invWin
+				out[o+3] = sa * invWin
 				rem := clampInt(y-r, 0, ph-1)
 				add := clampInt(y+r+1, 0, ph-1)
 				ro := rem*stride + col
 				ao := add*stride + col
-				sr += int(in[ao+0]) - int(in[ro+0])
-				sg += int(in[ao+1]) - int(in[ro+1])
-				sbSum += int(in[ao+2]) - int(in[ro+2])
-				sa += int(in[ao+3]) - int(in[ro+3])
+				sr += in[ao+0] - in[ro+0]
+				sg += in[ao+1] - in[ro+1]
+				sbSum += in[ao+2] - in[ro+2]
+				sa += in[ao+3] - in[ro+3]
 			}
 		}
 	}
@@ -1452,7 +1541,19 @@ func mosaicFilterBlur(src *image.NRGBA, bounds image.Rectangle, rad int) *image.
 	for ly := 0; ly < bh; ly++ {
 		sOff := ((offY+ly)*pw + offX) * 4
 		dOff := ly * out.Stride
-		copy(out.Pix[dOff:dOff+bw*4], bufA[sOff:sOff+bw*4])
+		for lx := 0; lx < bw; lx++ {
+			so := sOff + lx*4
+			do := dOff + lx*4
+			a := bufA[so+3]
+			if a <= 1e-5 {
+				continue
+			}
+			invA := 1.0 / a
+			out.Pix[do+0] = uint8(math.Round(clampF(float64(bufA[so+0]*invA), 0, 255)))
+			out.Pix[do+1] = uint8(math.Round(clampF(float64(bufA[so+1]*invA), 0, 255)))
+			out.Pix[do+2] = uint8(math.Round(clampF(float64(bufA[so+2]*invA), 0, 255)))
+			out.Pix[do+3] = uint8(math.Round(clampF(float64(a*255.0), 0, 255)))
+		}
 	}
 	return out
 }
@@ -1466,7 +1567,8 @@ func mosaicFilterCrystal(src *image.NRGBA, bounds image.Rectangle, hexW float64)
 	rows := int(math.Ceil(float64(bh)/hexH)) + 4
 
 	type hexAccum struct {
-		r, g, b, a, cnt int64
+		r, g, b, a float64
+		cnt        int64
 	}
 	grid := make([]hexAccum, rows*cols)
 	assign := make([]int32, bw*bh)
@@ -1508,11 +1610,12 @@ func mosaicFilterCrystal(src *image.NRGBA, bounds image.Rectangle, hexW float64)
 			assign[pixIdx] = int32(bestIdx)
 			facet[pixIdx] = float32(clampF((bestDX+bestDY)/(hexW*0.75), -1.0, 1.0) * 0.055)
 			so := sRow + lx*4
+			fa := float64(src.Pix[so+3]) / 255.0
 			acc := &grid[bestIdx]
-			acc.r += int64(src.Pix[so+0])
-			acc.g += int64(src.Pix[so+1])
-			acc.b += int64(src.Pix[so+2])
-			acc.a += int64(src.Pix[so+3])
+			acc.r += float64(src.Pix[so+0]) * fa
+			acc.g += float64(src.Pix[so+1]) * fa
+			acc.b += float64(src.Pix[so+2]) * fa
+			acc.a += fa
 			acc.cnt++
 		}
 	}
@@ -1522,18 +1625,91 @@ func mosaicFilterCrystal(src *image.NRGBA, bounds image.Rectangle, hexW float64)
 		for lx := 0; lx < bw; lx++ {
 			pixIdx := ly*bw + lx
 			acc := grid[assign[pixIdx]]
-			if acc.cnt == 0 {
+			if acc.cnt == 0 || acc.a <= 1e-6 {
 				continue
 			}
 			f := 1.0 + float64(facet[pixIdx])
 			oo := oRow + lx*4
-			out.Pix[oo+0] = uint8(math.Round(clampF(float64(acc.r)/float64(acc.cnt)*f, 0, 255)))
-			out.Pix[oo+1] = uint8(math.Round(clampF(float64(acc.g)/float64(acc.cnt)*f, 0, 255)))
-			out.Pix[oo+2] = uint8(math.Round(clampF(float64(acc.b)/float64(acc.cnt)*f, 0, 255)))
-			out.Pix[oo+3] = uint8(acc.a / acc.cnt)
+			out.Pix[oo+0] = uint8(math.Round(clampF((acc.r/acc.a)*f, 0, 255)))
+			out.Pix[oo+1] = uint8(math.Round(clampF((acc.g/acc.a)*f, 0, 255)))
+			out.Pix[oo+2] = uint8(math.Round(clampF((acc.b/acc.a)*f, 0, 255)))
+			out.Pix[oo+3] = uint8(math.Round(clampF((acc.a/float64(acc.cnt))*255.0, 0, 255)))
 		}
 	}
 	return out
+}
+
+func segmentAABBTInterval(p0, p1 [2]float64, minX, minY, maxX, maxY float64) (t0, t1 float64, ok bool) {
+	t0, t1 = 0.0, 1.0
+	dx := p1[0] - p0[0]
+	if math.Abs(dx) < 1e-12 {
+		if p0[0] < minX || p0[0] > maxX {
+			return 0, 0, false
+		}
+	} else {
+		a := (minX - p0[0]) / dx
+		b := (maxX - p0[0]) / dx
+		if a > b {
+			a, b = b, a
+		}
+		t0 = math.Max(t0, a)
+		t1 = math.Min(t1, b)
+		if t0 > t1 {
+			return 0, 0, false
+		}
+	}
+	dy := p1[1] - p0[1]
+	if math.Abs(dy) < 1e-12 {
+		if p0[1] < minY || p0[1] > maxY {
+			return 0, 0, false
+		}
+	} else {
+		a := (minY - p0[1]) / dy
+		b := (maxY - p0[1]) / dy
+		if a > b {
+			a, b = b, a
+		}
+		t0 = math.Max(t0, a)
+		t1 = math.Min(t1, b)
+		if t0 > t1 {
+			return 0, 0, false
+		}
+	}
+	return t0, t1, true
+}
+
+func segPairDistScaledF64(ax0, ay0, ax1, ay1, bx0, by0, bx1, by1, sx, sy float64) float64 {
+	ax0, ay0, ax1, ay1 = ax0*sx, ay0*sy, ax1*sx, ay1*sy
+	bx0, by0, bx1, by1 = bx0*sx, by0*sy, bx1*sx, by1*sy
+	if segmentsIntersectF64(ax0, ay0, ax1, ay1, bx0, by0, bx1, by1) {
+		return 0
+	}
+	d1 := segDistF64(ax0, ay0, bx0, by0, bx1, by1)
+	d2 := segDistF64(ax1, ay1, bx0, by0, bx1, by1)
+	d3 := segDistF64(bx0, by0, ax0, ay0, ax1, ay1)
+	d4 := segDistF64(bx1, by1, ax0, ay0, ax1, ay1)
+	return math.Min(math.Min(d1, d2), math.Min(d3, d4))
+}
+
+func segmentsIntersectF64(ax0, ay0, ax1, ay1, bx0, by0, bx1, by1 float64) bool {
+	ccw := func(px, py, qx, qy, rx, ry float64) float64 {
+		return (qx-px)*(ry-py) - (qy-py)*(rx-px)
+	}
+	d1 := ccw(bx0, by0, bx1, by1, ax0, ay0)
+	d2 := ccw(bx0, by0, bx1, by1, ax1, ay1)
+	d3 := ccw(ax0, ay0, ax1, ay1, bx0, by0)
+	d4 := ccw(ax0, ay0, ax1, ay1, bx1, by1)
+	if ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0)) {
+		return true
+	}
+	onSeg := func(px, py, qx, qy, rx, ry float64) bool {
+		return rx >= math.Min(px, qx)-1e-9 && rx <= math.Max(px, qx)+1e-9 &&
+			ry >= math.Min(py, qy)-1e-9 && ry <= math.Max(py, qy)+1e-9
+	}
+	return (math.Abs(d1) < 1e-9 && onSeg(bx0, by0, bx1, by1, ax0, ay0)) ||
+		(math.Abs(d2) < 1e-9 && onSeg(bx0, by0, bx1, by1, ax1, ay1)) ||
+		(math.Abs(d3) < 1e-9 && onSeg(ax0, ay0, ax1, ay1, bx0, by0)) ||
+		(math.Abs(d4) < 1e-9 && onSeg(ax0, ay0, ax1, ay1, bx1, by1))
 }
 
 func segDistF64(px, py, x0, y0, x1, y1 float64) float64 {

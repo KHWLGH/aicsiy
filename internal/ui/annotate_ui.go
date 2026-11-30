@@ -33,6 +33,7 @@ type layerDragIdx int
 
 type mosaicThumbKey struct {
 	path      string
+	thumbPtr  *image.NRGBA
 	tw, th    int
 	rot90     int
 	flipH     bool
@@ -142,6 +143,38 @@ type AnnotateUIState struct {
 	eraseLastNY          float64
 	eraseLastSX          float32
 	eraseLastSY          float32
+	sideTextSnapIdx      int
+	sideTextSnapInit     bool
+	sideTextFocused      bool
+	sideTextDraft        string
+}
+
+func (s *AnnotateUIState) hasActiveGesture() bool {
+	return s.drawing || s.erasing || s.moving || s.resizing != "" || s.panningCanvas
+}
+
+func (s *AnnotateUIState) resetActiveGestures() {
+	s.drawing = false
+	s.erasing = false
+	s.eraseRecorded = false
+	s.eraseNewStroke = false
+	s.erasePartialHit = false
+	s.moving = false
+	s.moveRecorded = false
+	s.panningCanvas = false
+	s.resizing = ""
+	s.draggingSV = false
+	s.draggingHue = false
+	s.sideTextFocused = false
+	s.sideTextSnapInit = false
+	s.sideTextSnapIdx = -1
+}
+
+func (s *AnnotateUIState) clearMosaicCache() {
+	s.gradedThumb = nil
+	s.mosaicThumbKey = mosaicThumbKey{}
+	s.mosaicPatches = nil
+	s.draftPatch = cachedMosaicPatch{}
 }
 
 func (s *AnnotateUIState) effectiveBrushSize() float64 {
@@ -166,12 +199,25 @@ func (s *AnnotateUIState) strokeWidthNorm() float64 {
 	return s.effectiveBrushSize() * 0.00065
 }
 
+func (a *AppUI) recordAnnotateSliderSnapshot(key string, pressed, canMutate bool) {
+	if canMutate && (!pressed || a.activeSliderDrag != key) {
+		a.Annotations.RecordSnapshot()
+	}
+	if pressed {
+		a.activeSliderDrag = key
+	}
+}
+
 func (a *AppUI) stepActiveAnnotateSize(delta float64) {
 	if a.annotateUI.Tool == editor.AnnotateEraser {
 		a.annotateUI.EraserSize = clampF64(math.Round(a.annotateUI.effectiveEraserSize()+delta), 6, 80)
 		return
 	}
-	a.annotateUI.BrushSize = clampF64(math.Round(a.annotateUI.effectiveBrushSize()+delta), 2, 64)
+	next := clampF64(math.Round(a.annotateUI.effectiveBrushSize()+delta), 2, 64)
+	if next == a.annotateUI.BrushSize {
+		return
+	}
+	a.annotateUI.BrushSize = next
 	if idx := a.annotateUI.SelectedIdx; idx >= 0 && idx < len(a.Annotations.Items) && a.Annotations.Items[idx].Kind != editor.AnnotateText {
 		a.Annotations.RecordSnapshot()
 		a.Annotations.Items[idx].Width = a.annotateUI.strokeWidthNorm()
@@ -475,7 +521,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 	tr := a.tr()
 
 	selIdx := a.annotateUI.SelectedIdx
-	hasSel := selIdx >= 0 && selIdx < len(a.Annotations.Items)
+	hasSel := selIdx >= 0 && selIdx < len(a.Annotations.Items) && !(a.annotateUI.EditingText && a.annotateUI.EditingIdx < 0)
 	var selItem *editor.Annotation
 	if hasSel {
 		selItem = &a.Annotations.Items[selIdx]
@@ -486,11 +532,10 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 	}
 	isEraser := a.annotateUI.Tool == editor.AnnotateEraser
 	showColorInspector := !isEraser && ((activeKind != editor.AnnotateSelect && activeKind != editor.AnnotateMosaic) || a.annotateUI.EditingText)
-	showTextInspector := !isEraser && (a.annotateUI.Tool == editor.AnnotateText || a.annotateUI.EditingText || (selItem != nil && selItem.Kind == editor.AnnotateText))
-	showFillInspector := !isEraser && (a.annotateUI.Tool == editor.AnnotateRect || a.annotateUI.Tool == editor.AnnotateEllipse ||
-		(selItem != nil && (selItem.Kind == editor.AnnotateRect || selItem.Kind == editor.AnnotateEllipse)))
+	showTextInspector := !isEraser && (activeKind == editor.AnnotateText || a.annotateUI.EditingText)
+	showFillInspector := !isEraser && (activeKind == editor.AnnotateRect || activeKind == editor.AnnotateEllipse)
 	showMosaicInspector := !isEraser && activeKind == editor.AnnotateMosaic
-	showOpacity := !isEraser && a.annotateUI.Tool != editor.AnnotateMosaic && !(selItem != nil && selItem.Kind == editor.AnnotateMosaic)
+	showOpacity := !isEraser && activeKind != editor.AnnotateMosaic && (activeKind != editor.AnnotateSelect || a.annotateUI.EditingText)
 
 	myui.Column(c.Key("ann-drawer-root")).
 		Grow(1).Shrink(1).MinHeight(0).FillWidth().
@@ -647,13 +692,9 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 											} else {
 												sdot.Border(1, myui.RGBA(255, 255, 255, 0.30))
 											}
-											sdot.HandleInput(func(ev myui.InputEvent) bool {
-												if ev.Kind == myui.InputPointerDown && ev.Button == 1 {
-													removeIdx = ci
-													return true
-												}
-												return false
-											})
+											if sdot.RightClicked() {
+												removeIdx = ci
+											}
 											if sdot.Clicked() {
 												a.annotateUI.setCustomColor(cc)
 												applyColorToSelection(cc, true)
@@ -987,6 +1028,9 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 											if selItem != nil && selItem.Kind == editor.AnnotateMosaic {
 												a.Annotations.RecordSnapshot()
 												it := &a.Annotations.Items[selIdx]
+												if it.MosaicShape == editor.MosaicShapeBrush && opt.sh != editor.MosaicShapeBrush {
+													it.X0, it.Y0, it.X1, it.Y1 = it.BoundsNorm()
+												}
 												it.MosaicShape = opt.sh
 												if opt.sh == editor.MosaicShapeBrush && len(it.Points) < 2 {
 													it.Points = [][2]float64{{it.X0, it.Y0}, {it.X1, it.Y1}}
@@ -1119,6 +1163,9 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 							})
 							sl := myui.SliderBase(c.Key("ann-size-slider"), &szVal, minSz, maxSz).
 								FillWidth().Height(20).Padding(0, 6).Cursor(myui.CursorPointer).Label(sizeHeading)
+							if !sl.Pressed() && a.activeSliderDrag == "ann-size-slider" {
+								a.activeSliderDrag = ""
+							}
 							sl.Draw(func(p *myui.Painter, r myui.Rect) {
 								midY := r.Y + r.H/2
 								pad := float32(6)
@@ -1136,7 +1183,9 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 									a.annotateUI.EraserSize = clampF64(rounded, minSz, maxSz)
 								} else {
 									a.annotateUI.BrushSize = clampF64(rounded, minSz, maxSz)
-									if hasSel && selItem != nil && selItem.Kind != editor.AnnotateText {
+									canMutate := hasSel && selItem != nil && selItem.Kind != editor.AnnotateText
+									a.recordAnnotateSliderSnapshot("ann-size-slider", sl.Pressed(), canMutate)
+									if canMutate {
 										a.Annotations.Items[selIdx].Width = a.annotateUI.strokeWidthNorm()
 									}
 								}
@@ -1160,6 +1209,9 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 							})
 							sl := myui.SliderBase(c.Key("ann-opacity-slider"), &opVal, 20, 100).
 								FillWidth().Height(20).Padding(0, 6).Cursor(myui.CursorPointer).Label(tr.OpacityLabel)
+							if !sl.Pressed() && a.activeSliderDrag == "ann-opacity-slider" {
+								a.activeSliderDrag = ""
+							}
 							sl.Draw(func(p *myui.Painter, r myui.Rect) {
 								midY := r.Y + r.H/2
 								pad := float32(6)
@@ -1173,6 +1225,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 							})
 							if math.Abs(opVal-prevOp) > 0.2 {
 								a.annotateUI.Opacity = clampF64(opVal/100.0, 0.20, 1.0)
+								a.recordAnnotateSliderSnapshot("ann-opacity-slider", sl.Pressed(), hasSel)
 								if hasSel {
 									a.Annotations.Items[selIdx].Opacity = a.annotateUI.Opacity
 								}
@@ -1345,14 +1398,18 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 									})
 
 									if row.Clicked() {
-										a.annotateUI.SelectedIdx = idx
-										a.annotateUI.syncFromItem(it)
+										a.commitPendingText()
+										if idx >= 0 && idx < len(a.Annotations.Items) {
+											a.annotateUI.SelectedIdx = idx
+											a.annotateUI.syncFromItem(a.Annotations.Items[idx])
+										}
 									}
 
 									// Liquid Glass right-click context menu on every layer row
 									menuOpen := &a.annotateUI.layerMenuOpen[idx]
 									menu := myui.ContextMenuBase(c, row, menuOpen)
 									if *menuOpen {
+										a.commitPendingText()
 										a.annotateUI.SelectedIdx = idx
 									}
 									menu.Popup(func(panel myui.Element) {
@@ -1389,8 +1446,11 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 										if it.Kind == editor.AnnotateText {
 											if ctxMenuItem(c, menu.Item(), IconToolText, tr.LayerEditText, "", false, false).Clicked() {
 												cur := idx
-												curIt := it
 												pendingLayerOp = func() {
+													if cur < 0 || cur >= len(a.Annotations.Items) {
+														return
+													}
+													curIt := a.Annotations.Items[cur]
 													a.annotateUI.SelectedIdx = cur
 													a.annotateUI.syncFromItem(curIt)
 													a.annotateUI.EditingText = true
@@ -1432,6 +1492,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 						}
 
 						if pendingLayerOp != nil {
+							a.commitPendingText()
 							pendingLayerOp()
 						}
 					})
@@ -1618,10 +1679,17 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 
 		// Direct sidebar text content box when a Text annotation is selected or actively being typed
 		if isSelText && !a.annotateUI.EditingText {
+			if !a.annotateUI.sideTextFocused || a.annotateUI.sideTextSnapIdx != selIdx {
+				a.annotateUI.sideTextSnapIdx = selIdx
+				a.annotateUI.sideTextSnapInit = false
+				a.annotateUI.sideTextDraft = a.Annotations.Items[selIdx].Text
+			}
+			prevDraft := a.annotateUI.sideTextDraft
 			box := myui.Row(c.Key("ann-side-text-wrap")).FillWidth().Height(32).Padding(0, 9).AlignItems(myui.Center)
 			StyleMatteCard(box, 8)
+			var inp myui.Element
 			box.Children(func() {
-				myui.TextInput(c.Key("ann-side-text-input"), &a.Annotations.Items[selIdx].Text).
+				inp = myui.TextInput(c.Key("ann-side-text-input"), &a.annotateUI.sideTextDraft).
 					Grow(1).
 					Background(myui.Transparent).
 					Border(0, myui.Transparent).
@@ -1630,6 +1698,34 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 					Placeholder(tr.TextPlaceholder).
 					Label(tr.ToolText)
 			})
+			trimmed := strings.TrimSpace(a.annotateUI.sideTextDraft)
+			if a.annotateUI.sideTextDraft != prevDraft && trimmed != "" {
+				if !a.annotateUI.sideTextSnapInit {
+					a.Annotations.RecordSnapshot()
+					a.annotateUI.sideTextSnapInit = true
+				}
+				a.Annotations.Items[selIdx].Text = a.annotateUI.sideTextDraft
+			}
+			focused := inp.Focused()
+			if a.annotateUI.sideTextFocused && !focused {
+				if trimmed == "" {
+					a.annotateUI.sideTextDraft = a.Annotations.Items[selIdx].Text
+				} else {
+					if trimmed != a.Annotations.Items[selIdx].Text {
+						if !a.annotateUI.sideTextSnapInit {
+							a.Annotations.RecordSnapshot()
+						}
+						a.Annotations.Items[selIdx].Text = trimmed
+					}
+					a.annotateUI.sideTextDraft = trimmed
+				}
+				a.annotateUI.sideTextSnapInit = false
+			}
+			a.annotateUI.sideTextFocused = focused
+		} else {
+			a.annotateUI.sideTextFocused = false
+			a.annotateUI.sideTextSnapInit = false
+			a.annotateUI.sideTextSnapIdx = -1
 		}
 
 		// 1. 5 Visual Callout Styles: [Plain | Card | Solid | Outline | Ribbon]
@@ -1880,6 +1976,9 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 			})
 			sl := myui.SliderBase(c.Key("ann-text-size-slider"), &szVal, 16, 95).
 				FillWidth().Height(20).Padding(0, 6).Cursor(myui.CursorPointer).Label(tr.TextSizeLabel)
+			if !sl.Pressed() && a.activeSliderDrag == "ann-text-size-slider" {
+				a.activeSliderDrag = ""
+			}
 			sl.Draw(func(p *myui.Painter, r myui.Rect) {
 				midY := r.Y + r.H/2
 				pad := float32(6)
@@ -1894,6 +1993,7 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 			if math.Abs(szVal-prevSz) > 0.15 {
 				ns := clampF64(szVal/1000.0, 0.016, 0.095)
 				a.annotateUI.TextScale = ns
+				a.recordAnnotateSliderSnapshot("ann-text-size-slider", sl.Pressed(), isSelText)
 				if isSelText {
 					a.Annotations.Items[selIdx].TextScale = ns
 				}
@@ -2074,11 +2174,15 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 
 	// Pre-measure exact screen boxes for all text annotations once per frame (used by hit-testing & selection draw)
 	textRects := make(map[int]myui.Rect, 8)
-	for i, it := range a.Annotations.Items {
-		if it.Kind == editor.AnnotateText {
-			textRects[i] = measureTextBoxScr(c, dst, visCrop, it)
+	rebuildTextRects := func() {
+		clear(textRects)
+		for i, it := range a.Annotations.Items {
+			if it.Kind == editor.AnnotateText {
+				textRects[i] = measureTextBoxScr(c, dst, visCrop, it)
+			}
 		}
 	}
+	rebuildTextRects()
 
 	hitObjectWithRadius := func(lx, ly, extra float32) int {
 		for i := len(a.Annotations.Items) - 1; i >= 0; i-- {
@@ -2136,12 +2240,16 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 					return i
 				}
 			case editor.AnnotatePen, editor.AnnotateHighlighter:
-				for j := 1; j < len(it.Points); j++ {
-					px0, py0 := toLocalScr(it.Points[j-1][0], it.Points[j-1][1])
-					px1, py1 := toLocalScr(it.Points[j][0], it.Points[j][1])
-					if segDist(lx, ly, px0, py0, px1, py1) <= 12+extra {
-						return i
+				if len(it.Points) >= 2 {
+					for j := 1; j < len(it.Points); j++ {
+						px0, py0 := toLocalScr(it.Points[j-1][0], it.Points[j-1][1])
+						px1, py1 := toLocalScr(it.Points[j][0], it.Points[j][1])
+						if segDist(lx, ly, px0, py0, px1, py1) <= 12+extra {
+							return i
+						}
 					}
+				} else if segDist(lx, ly, x0, y0, x1, y1) <= 12+extra {
+					return i
 				}
 			}
 		}
@@ -2176,13 +2284,14 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 					}
 					recordOnce()
 					a.Annotations.Items = append(a.Annotations.Items[:idx], a.Annotations.Items[idx+1:]...)
-					delete(textRects, idx)
+					rebuildTextRects()
 					a.annotateUI.SelectedIdx = -1
 				}
 			}
 			return
 		}
 		if a.Annotations.ErasePartialAtSegment(nx0, ny0, nx1, ny1, a.annotateUI.eraserRadiusNorm(), scaleX, scaleY, a.annotateUI.eraseNewStroke, recordOnce) {
+			rebuildTextRects()
 			a.annotateUI.SelectedIdx = -1
 			a.annotateUI.erasePartialHit = true
 		} else if !a.annotateUI.erasePartialHit {
@@ -2193,7 +2302,7 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				if k != editor.AnnotatePen && k != editor.AnnotateHighlighter && k != editor.AnnotateMosaic {
 					recordOnce()
 					a.Annotations.Items = append(a.Annotations.Items[:idx], a.Annotations.Items[idx+1:]...)
-					delete(textRects, idx)
+					rebuildTextRects()
 					a.annotateUI.SelectedIdx = -1
 				}
 			}
@@ -2268,6 +2377,8 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 		overImage = overLayer && ptrX >= dst.X && ptrX <= dst.X+dst.W && ptrY >= dst.Y && ptrY <= dst.Y+dst.H
 	}
 	if !interactive {
+		a.annotateUI.resetActiveGestures()
+		a.annotateUI.SelectedIdx = -1
 		layer.PassThrough()
 	} else {
 		var hovHandle string
@@ -2460,6 +2571,7 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 					axScr := clamp32F(ev.X, dst.X+4, max(dst.X+dst.W-48, dst.X+4))
 					ayScr := clamp32F(ev.Y-estH*0.5, dst.Y+4, max(dst.Y+dst.H-estH-4, dst.Y+4))
 					anx, any := toNorm(axScr, ayScr)
+					a.annotateUI.SelectedIdx = -1
 					a.annotateUI.EditingText = true
 					a.annotateUI.EditingIdx = -1
 					a.annotateUI.TextAnchorX = anx
@@ -2491,6 +2603,10 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				return true
 
 			case myui.InputPointerMove:
+				if ev.Button < 0 && a.annotateUI.hasActiveGesture() {
+					a.annotateUI.resetActiveGestures()
+					return false
+				}
 				if a.annotateUI.erasing {
 					nx, ny := toNorm(ev.X, ev.Y)
 					applyEraserSegment(a.annotateUI.eraseLastNX, a.annotateUI.eraseLastNY, nx, ny, a.annotateUI.eraseLastSX, a.annotateUI.eraseLastSY, ev.X, ev.Y)
@@ -2629,6 +2745,11 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 					sx0, sy0 := toLocalScr(d.X0, d.Y0)
 					sx1, sy1 := toLocalScr(d.X1, d.Y1)
 					span := math.Hypot(float64(sx1-sx0), float64(sy1-sy0))
+					isBrushStroke := d.Kind == editor.AnnotatePen || d.Kind == editor.AnnotateHighlighter ||
+						(d.Kind == editor.AnnotateMosaic && d.MosaicShape == editor.MosaicShapeBrush)
+					if isBrushStroke && span >= 4 && len(d.Points) < 2 {
+						d.Points = append(d.Points, [2]float64{d.X1, d.Y1})
+					}
 					if span >= 4 || len(d.Points) >= 2 {
 						a.Annotations.Push(d)
 						a.annotateUI.SelectedIdx = len(a.Annotations.Items) - 1
@@ -2786,7 +2907,13 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				}
 				paintAnnotationLive(p, fullBox, visCrop, item, patch, selected, false, exactTextRect)
 			}
-			if a.annotateUI.drawing {
+			if mosaicSlot < len(a.annotateUI.mosaicPatches) {
+				for j := mosaicSlot; j < len(a.annotateUI.mosaicPatches); j++ {
+					a.annotateUI.mosaicPatches[j] = cachedMosaicPatch{}
+				}
+				a.annotateUI.mosaicPatches = a.annotateUI.mosaicPatches[:mosaicSlot]
+			}
+			if interactive && a.annotateUI.drawing {
 				var draftPatch *cachedMosaicPatch
 				if a.annotateUI.draft.Kind == editor.AnnotateMosaic {
 					draftPatch = a.getCachedMosaicPatch(-1, a.annotateUI.draft, true, gradedThumb)
@@ -2881,6 +3008,7 @@ func (a *AppUI) ensureGradedMosaicThumb(path string, thumb *image.NRGBA, rec edi
 	}
 	key := mosaicThumbKey{
 		path:      path,
+		thumbPtr:  thumb,
 		tw:        tw,
 		th:        th,
 		rot90:     rot90,

@@ -213,3 +213,17 @@ func TestThreeCanvasFormsCycleAndAlphaGridMigration(t *testing.T) {
 		t.Fatalf("expected explicit ShowAlphaGrid=false to persist, got %+v", reloaded)
 	}
 }
+
+func TestNormalizeHexColorValidation(t *testing.T) {
+	for _, bad := range []string{"", "#12", "#12345", "#ABCDEZ", "#12 3 4", "12345G", "#+12345"} {
+		if _, _, _, norm, ok := NormalizeHexColor(bad); ok {
+			t.Fatalf("NormalizeHexColor(%q) unexpectedly succeeded (%q)", bad, norm)
+		}
+	}
+	if r, g, b, norm, ok := NormalizeHexColor("#f8a"); !ok || norm != "#FF88AA" || r != 0xFF || g != 0x88 || b != 0xAA {
+		t.Fatalf("NormalizeHexColor(#f8a) = (%d,%d,%d,%q,%v)", r, g, b, norm, ok)
+	}
+	if r, g, b, norm, ok := NormalizeHexColor("  38bdf8 "); !ok || norm != "#38BDF8" || r != 0x38 || g != 0xBD || b != 0xF8 {
+		t.Fatalf("NormalizeHexColor(38bdf8) = (%d,%d,%d,%q,%v)", r, g, b, norm, ok)
+	}
+}

@@ -127,12 +127,18 @@ func (v *Viewport) FitScale(stageW, stageH, imgW, imgH float32, insets SafeInset
 	return s
 }
 
+func (v *Viewport) scaleBounds(stageW, stageH, imgW, imgH float32, insets SafeInsets) (float32, float32) {
+	fit := v.FitScale(stageW, stageH, imgW, imgH, insets)
+	return min(float32(MinZoomScale), fit), max(float32(MaxZoomScale), fit)
+}
+
 // EffectiveScale returns the actual active scale (resolving FitMode dynamically).
 func (v *Viewport) EffectiveScale(stageW, stageH, imgW, imgH float32, insets SafeInsets) float32 {
 	if v.FitMode {
 		return v.FitScale(stageW, stageH, imgW, imgH, insets)
 	}
-	return clamp32(v.Scale, MinZoomScale, MaxZoomScale)
+	lo, hi := v.scaleBounds(stageW, stageH, imgW, imgH, insets)
+	return clamp32(v.Scale, lo, hi)
 }
 
 // IsAtFit reports whether the viewport is currently in Fit mode or has zoomed/centered
@@ -197,10 +203,14 @@ func (v *Viewport) ZoomAt(cursorX, cursorY, stageW, stageH, imgW, imgH, factor f
 	if factor <= 0 || math.IsNaN(float64(factor)) || math.IsInf(float64(factor), 0) {
 		return
 	}
+	lo, hi := v.scaleBounds(stageW, stageH, imgW, imgH, insets)
 	oldScale := v.EffectiveScale(stageW, stageH, imgW, imgH, insets)
-	newScale := clamp32(oldScale*factor, MinZoomScale, MaxZoomScale)
+	newScale := clamp32(oldScale*factor, lo, hi)
 	if math.Abs(float64(newScale-oldScale)) < 1e-6 {
 		return
+	}
+	if cursorX < 0 || cursorY < 0 {
+		cursorX, cursorY = v.AnchorCenter(stageW, stageH, imgW, imgH, insets)
 	}
 
 	oldRect := v.DisplayRect(stageW, stageH, imgW, imgH, insets)
@@ -246,8 +256,9 @@ func (v *Viewport) SetScaleContinuous(cursorX, cursorY, stageW, stageH, imgW, im
 	if targetScale <= 0 || math.IsNaN(float64(targetScale)) || math.IsInf(float64(targetScale), 0) {
 		return
 	}
+	lo, hi := v.scaleBounds(stageW, stageH, imgW, imgH, insets)
 	oldScale := v.EffectiveScale(stageW, stageH, imgW, imgH, insets)
-	newScale := clamp32(targetScale, MinZoomScale, MaxZoomScale)
+	newScale := clamp32(targetScale, lo, hi)
 	if oldScale <= 0 {
 		oldScale = 1.0
 	}
@@ -287,33 +298,24 @@ func (v *Viewport) SetScaleContinuous(cursorX, cursorY, stageW, stageH, imgW, im
 // StepPercent nudges the zoom level by deltaPct percentage points (e.g. -1 or +1) with zero Fit snap deadzone.
 func (v *Viewport) StepPercent(stageW, stageH, imgW, imgH float32, deltaPct int, insets SafeInsets) {
 	curPct := v.Percent(stageW, stageH, imgW, imgH, insets)
+	lo, hi := v.scaleBounds(stageW, stageH, imgW, imgH, insets)
+	minPct := max(int(math.Floor(float64(lo)*100)), 1)
+	maxPct := max(int(math.Ceil(float64(hi)*100)), 6400)
 	nextPct := curPct + deltaPct
-	if nextPct < 5 {
-		nextPct = 5
-	} else if nextPct > 6400 {
-		nextPct = 6400
+	if nextPct < minPct {
+		nextPct = minPct
+	} else if nextPct > maxPct {
+		nextPct = maxPct
 	}
 	v.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, float32(nextPct)/100.0, false, insets)
 }
 
 // SetActualSize switches to 1:1 (100%) centered on (cursorX, cursorY), or stage center if negative.
 func (v *Viewport) SetActualSize(cursorX, cursorY, stageW, stageH, imgW, imgH float32, insets SafeInsets) {
-	oldScale := v.EffectiveScale(stageW, stageH, imgW, imgH, insets)
-	if cursorX < 0 || cursorY < 0 {
-		cx, cy := v.AnchorCenter(stageW, stageH, imgW, imgH, insets)
-		cursorX, cursorY = cx, cy
-	}
-	if oldScale <= 0 {
-		v.FitMode = false
-		v.Scale = 1.0
-		v.OffsetX = 0
-		v.OffsetY = 0
+	if stageW <= 0 || stageH <= 0 || imgW <= 0 || imgH <= 0 {
 		return
 	}
-	v.ZoomAt(cursorX, cursorY, stageW, stageH, imgW, imgH, 1.0/oldScale, insets)
-	v.FitMode = false
-	v.Scale = 1.0
-	v.ClampPan(stageW, stageH, imgW, imgH, insets)
+	v.SetScaleContinuous(cursorX, cursorY, stageW, stageH, imgW, imgH, 1.0, false, insets)
 }
 
 // ToggleFitOrActual toggles between Fit mode and 1:1 actual pixel inspection.
@@ -321,6 +323,9 @@ func (v *Viewport) ToggleFitOrActual(cursorX, cursorY, stageW, stageH, imgW, img
 	if !v.IsAtFit(stageW, stageH, imgW, imgH, insets) {
 		v.Fit()
 		return
+	}
+	if cursorX < 0 || cursorY < 0 {
+		cursorX, cursorY = v.AnchorCenter(stageW, stageH, imgW, imgH, insets)
 	}
 	fit := v.FitScale(stageW, stageH, imgW, imgH, insets)
 	if math.Abs(float64(fit-1.0)) < 0.02 {

@@ -11,13 +11,14 @@ import (
 )
 
 const (
-	hkeyCurrentUser = uintptr(0x80000001)
-	keyRead         = 0x20019
-	keyAllAccess    = 0xF003F
-	regSz           = 1
-	regNone         = 0
-	shcneAssocChg   = 0x08000000
-	shcnfIdList     = 0x0000
+	hkeyCurrentUser   = uintptr(0x80000001)
+	keyRead           = 0x20019
+	keySetValue       = 0x0002
+	errorFileNotFound = 2
+	regSz             = 1
+	regNone           = 0
+	shcneAssocChg     = 0x08000000
+	shcnfIdList       = 0x0000
 )
 
 var (
@@ -53,7 +54,7 @@ func regSetString(root uintptr, subKey, valueName, data string) error {
 		0,
 		0,
 		0,
-		keyAllAccess,
+		keySetValue,
 		0,
 		uintptr(unsafe.Pointer(&hKey)),
 		uintptr(unsafe.Pointer(&disp)),
@@ -99,7 +100,7 @@ func regSetEmptyNone(root uintptr, subKey, valueName string) error {
 		root,
 		uintptr(unsafe.Pointer(subPtr)),
 		0, 0, 0,
-		keyAllAccess,
+		keySetValue,
 		0,
 		uintptr(unsafe.Pointer(&hKey)),
 		uintptr(unsafe.Pointer(&disp)),
@@ -183,16 +184,30 @@ func RegisterFileAssociations() error {
 		return err
 	}
 
-	// 2. Register Applications\aicsiy.exe entry
-	appKey := `Software\Classes\Applications\aicsiy.exe`
-	_ = regSetString(hkeyCurrentUser, appKey, "FriendlyAppName", "aicsiy — All I Can See Is You")
-	_ = regSetString(hkeyCurrentUser, appKey+`\DefaultIcon`, "", ico)
-	_ = regSetString(hkeyCurrentUser, appKey+`\shell\open\command`, "", cmd)
+	// 2. Register Applications\<exeName> entry
+	exeName := filepath.Base(exePath)
+	if exeName == "" || exeName == "." || exeName == string(filepath.Separator) {
+		exeName = "aicsiy.exe"
+	}
+	appKey := `Software\Classes\Applications\` + exeName
+	if err := regSetString(hkeyCurrentUser, appKey, "FriendlyAppName", "aicsiy — All I Can See Is You"); err != nil {
+		return err
+	}
+	if err := regSetString(hkeyCurrentUser, appKey+`\DefaultIcon`, "", ico); err != nil {
+		return err
+	}
+	if err := regSetString(hkeyCurrentUser, appKey+`\shell\open\command`, "", cmd); err != nil {
+		return err
+	}
 
 	// 3. Add to SupportedTypes & per-extension OpenWithProgids
 	for _, ext := range supportedImageExtsWin {
-		_ = regSetString(hkeyCurrentUser, appKey+`\SupportedTypes`, ext, "")
-		_ = regSetEmptyNone(hkeyCurrentUser, `Software\Classes\`+ext+`\OpenWithProgids`, progID)
+		if err := regSetString(hkeyCurrentUser, appKey+`\SupportedTypes`, ext, ""); err != nil {
+			return err
+		}
+		if err := regSetEmptyNone(hkeyCurrentUser, `Software\Classes\`+ext+`\OpenWithProgids`, progID); err != nil {
+			return err
+		}
 	}
 
 	notifyShellAssocChanged()
@@ -201,6 +216,13 @@ func RegisterFileAssociations() error {
 
 // UnregisterFileAssociations cleanly removes aicsiy's HKCU "Open With" registration.
 func UnregisterFileAssociations() error {
+	var firstErr error
+	recordErr := func(r uintptr) {
+		if r != 0 && r != errorFileNotFound && firstErr == nil {
+			firstErr = syscall.Errno(r)
+		}
+	}
+
 	valPtr, _ := syscall.UTF16PtrFromString(progID)
 	for _, ext := range supportedImageExtsWin {
 		subPtr, err := syscall.UTF16PtrFromString(`Software\Classes\` + ext + `\OpenWithProgids`)
@@ -208,20 +230,30 @@ func UnregisterFileAssociations() error {
 			continue
 		}
 		var hKey uintptr
-		if r0, _, _ := procRegOpenKeyExW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(subPtr)), 0, keyAllAccess, uintptr(unsafe.Pointer(&hKey))); r0 == 0 {
-			procRegDeleteValueW.Call(hKey, uintptr(unsafe.Pointer(valPtr)))
+		r0, _, _ := procRegOpenKeyExW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(subPtr)), 0, keySetValue, uintptr(unsafe.Pointer(&hKey)))
+		if r0 == 0 {
+			r1, _, _ := procRegDeleteValueW.Call(hKey, uintptr(unsafe.Pointer(valPtr)))
+			recordErr(r1)
 			procRegCloseKey.Call(hKey)
+		} else {
+			recordErr(r0)
 		}
 	}
 
-	for _, key := range []string{
-		`Software\Classes\` + progID,
-		`Software\Classes\Applications\aicsiy.exe`,
-	} {
+	keys := []string{`Software\Classes\` + progID}
+	if exePath, err := os.Executable(); err == nil {
+		if exeName := filepath.Base(exePath); exeName != "" && exeName != "." && exeName != "aicsiy.exe" {
+			keys = append(keys, `Software\Classes\Applications\`+exeName)
+		}
+	}
+	keys = append(keys, `Software\Classes\Applications\aicsiy.exe`)
+
+	for _, key := range keys {
 		if kPtr, err := syscall.UTF16PtrFromString(key); err == nil {
-			procRegDeleteTreeW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(kPtr)))
+			r2, _, _ := procRegDeleteTreeW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(kPtr)))
+			recordErr(r2)
 		}
 	}
 	notifyShellAssocChanged()
-	return nil
+	return firstErr
 }

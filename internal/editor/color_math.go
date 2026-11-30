@@ -20,6 +20,9 @@ func fastSRGBToLin(v float64) float64 {
 	v = clamp01(v)
 	x := v * 255.0
 	i := int(x)
+	if i <= 0 {
+		return srgbToLinLUT[0]
+	}
 	if i >= 255 {
 		return srgbToLinLUT[255]
 	}
@@ -29,8 +32,14 @@ func fastSRGBToLin(v float64) float64 {
 
 func fastLinToSRGB(v float64) float64 {
 	v = clamp01(v)
+	if v < 4.0/1024.0 {
+		return math.Pow(v, 1.0/2.2)
+	}
 	x := v * 1024.0
 	i := int(x)
+	if i <= 0 {
+		return linToSRGBLUT[0]
+	}
 	if i >= 1024 {
 		return linToSRGBLUT[1024]
 	}
@@ -154,7 +163,7 @@ func ApplyVignetteSRGB(r, g, b, u, v, vignette float64) (float64, float64, float
 }
 
 func clamp01(v float64) float64 {
-	if v < 0 {
+	if !(v > 0) {
 		return 0
 	}
 	if v > 1 {

@@ -3,8 +3,8 @@ package ui
 import (
 	"context"
 	"fmt"
+	"image"
 	"image/color"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -62,6 +62,7 @@ type AppUI struct {
 	// Cached graded histogram to avoid recomputing CPU pixel histograms on non-grading frames
 	histCache struct {
 		path       string
+		thumb      *image.NRGBA
 		exposure   float64
 		contrast   float64
 		highlights float64
@@ -88,11 +89,10 @@ type AppUI struct {
 	CompareHoldActive bool
 	origPillPressed   bool
 
-	// Per-frame backdrop & focus state plus pooled shader uniforms for floating Liquid Glass capsules
+	// Per-frame backdrop & focus state plus reusable shader uniforms for floating Liquid Glass capsules
 	hasOSAcrylic bool
 	winActive    bool
-	pillValsPool []*shader.Values
-	pillValsIdx  int
+	pillVals     *shader.Values
 
 	// Pending toast messages sent from async export/clipboard workers to display on main UI thread
 	toastMu       sync.Mutex
@@ -173,6 +173,7 @@ func NewAppUI(state *app.State) *AppUI {
 	a.buildPaletteHook = a.buildCommandPalette
 	a.buildSettingsHook = a.buildSettingsCenter
 
+	a.Annotations.OnSnapshot = a.recordEditSnapshot
 	a.hasAnnotationsFn = func() bool { return len(a.Annotations.Items) > 0 }
 	a.clearAnnotationsFn = func() { a.Annotations.Clear() }
 
@@ -200,7 +201,7 @@ func NewAppUI(state *app.State) *AppUI {
 	prevHook := state.OnImageChanged
 	state.OnImageChanged = func(path string) {
 		if a.activeEditPath != "" && a.activeEditPath != path {
-			if a.Recipe.IsModified() || state.Viewport.Rotation90 != 0 || a.hasAnnotations() {
+			if a.Recipe.IsModified() || a.stage.lastRotation90 != 0 || a.hasAnnotations() {
 				a.sessionEdits[a.activeEditPath] = &imageSession{
 					recipe:      a.Recipe,
 					rotation90:  a.stage.lastRotation90,
@@ -217,24 +218,27 @@ func NewAppUI(state *app.State) *AppUI {
 		a.annotateUI.EditingText = false
 		a.annotateUI.FontPickerOpen = false
 		a.annotateUI.FontSearchQuery = ""
-		a.annotateUI.drawing = false
-		a.annotateUI.erasing = false
-		a.annotateUI.moving = false
-		a.annotateUI.resizing = ""
+		a.annotateUI.resetActiveGestures()
+		a.annotateUI.clearMosaicCache()
+		a.histCache.valid = false
 		if path == "" {
 			a.Recipe.Reset()
+			a.stage.lastRotation90 = 0
 			a.Annotations.ResetHard()
 			a.sessionEdits = make(map[string]*imageSession)
 			a.thumbStore.Clear()
 		} else if saved, ok := a.sessionEdits[path]; ok {
 			a.Recipe = saved.recipe
 			state.Viewport.Rotation90 = saved.rotation90
-			a.Annotations = saved.annotations.Clone()
+			a.stage.lastRotation90 = saved.rotation90
+			a.Annotations.ResetHard()
+			a.Annotations.Items = saved.annotations.Clone().Items
 			if a.Recipe.SplitCompare && state.Mode == app.ModeQuickEdit {
 				state.CropActive = false
 			}
 		} else {
 			a.Recipe.Reset()
+			a.stage.lastRotation90 = 0
 			a.Annotations.ResetHard()
 		}
 		if prevHook != nil {
@@ -317,21 +321,9 @@ func (a *AppUI) recordEditSnapshot() {
 	}
 	if n := len(a.editUndo); n > 0 {
 		top := a.editUndo[n-1]
-		if top.recipe == snap.recipe && top.rotation90 == snap.rotation90 && top.cropActive == snap.cropActive && len(top.annotations.Items) == len(snap.annotations.Items) {
-			// Skip duplicate consecutive snapshots when nothing changed yet
-			same := true
-			for i := range top.annotations.Items {
-				if top.annotations.Items[i].Kind != snap.annotations.Items[i].Kind ||
-					top.annotations.Items[i].X0 != snap.annotations.Items[i].X0 ||
-					top.annotations.Items[i].Y0 != snap.annotations.Items[i].Y0 ||
-					top.annotations.Items[i].Text != snap.annotations.Items[i].Text {
-					same = false
-					break
-				}
-			}
-			if same {
-				return
-			}
+		if top.recipe == snap.recipe && top.rotation90 == snap.rotation90 && top.cropActive == snap.cropActive &&
+			editor.AnnotationsEqual(top.annotations.Items, snap.annotations.Items) {
+			return
 		}
 	}
 	a.editUndo = append(a.editUndo, snap)
@@ -370,14 +362,19 @@ func (a *AppUI) performUndo(c *myui.Context) bool {
 		a.editUndo = a.editUndo[:len(a.editUndo)-1]
 		a.Recipe = last.recipe
 		a.State.Viewport.Rotation90 = last.rotation90
+		a.stage.lastRotation90 = last.rotation90
 		a.State.CropActive = last.cropActive
-		if a.Recipe.SplitCompare {
+		if a.Recipe.SplitCompare || a.State.Mode == app.ModeAnnotate {
 			a.State.CropActive = false
 		}
-		a.Annotations = last.annotations.Clone()
+		a.Annotations.Items = last.annotations.Clone().Items
 		a.annotateUI.SelectedIdx = -1
 		if c != nil {
-			c.Toast(a.tr().Undo)
+			if !editor.AnnotationsEqual(cur.annotations.Items, a.Annotations.Items) {
+				c.Toast(a.tr().ToastUndoAnn)
+			} else {
+				c.Toast(a.tr().Undo)
+			}
 		}
 		return true
 	}
@@ -412,14 +409,19 @@ func (a *AppUI) performRedo(c *myui.Context) bool {
 		a.editRedo = a.editRedo[:len(a.editRedo)-1]
 		a.Recipe = next.recipe
 		a.State.Viewport.Rotation90 = next.rotation90
+		a.stage.lastRotation90 = next.rotation90
 		a.State.CropActive = next.cropActive
-		if a.Recipe.SplitCompare {
+		if a.Recipe.SplitCompare || a.State.Mode == app.ModeAnnotate {
 			a.State.CropActive = false
 		}
-		a.Annotations = next.annotations.Clone()
+		a.Annotations.Items = next.annotations.Clone().Items
 		a.annotateUI.SelectedIdx = -1
 		if c != nil {
-			c.Toast(a.tr().Redo)
+			if !editor.AnnotationsEqual(cur.annotations.Items, a.Annotations.Items) {
+				c.Toast(a.tr().ToastRedoAnn)
+			} else {
+				c.Toast(a.tr().Redo)
+			}
 		}
 		return true
 	}
@@ -460,7 +462,18 @@ func (a *AppUI) View(c *myui.Context) {
 			st.EditTab = app.EditTabAdjust
 		}
 	}
-	a.CompareHoldActive = a.isEditingMode() && (c.KeyDown(myui.KeyBackslash) || a.origPillPressed)
+	if st.PureCanvas || !st.HasImage() {
+		a.zoom.closeAll()
+	} else if st.Mode == app.ModeInspect {
+		a.zoom.quickEditOpen = false
+		a.zoom.annotateOpen = false
+	} else {
+		a.zoom.inspectOpen = false
+	}
+	if !a.isEditingMode() {
+		a.origPillPressed = false
+	}
+	a.CompareHoldActive = a.isEditingMode() && ((!c.FocusTakesText() && !a.annotateUI.EditingText && c.KeyDown(myui.KeyBackslash)) || a.origPillPressed)
 
 	a.toastMu.Lock()
 	queuedToasts := a.pendingToasts
@@ -480,7 +493,6 @@ func (a *AppUI) View(c *myui.Context) {
 	winActive := c.WindowActive()
 	a.hasOSAcrylic = hasOSAcrylic
 	a.winActive = winActive
-	a.pillValsIdx = 0
 
 	baseVeil := clamp32F(float32(st.Settings.AcrylicOpacity)/100.0, 0.0, 0.85)
 	if hasOSAcrylic {
@@ -557,7 +569,13 @@ func (a *AppUI) View(c *myui.Context) {
 		})
 
 		// Always-visible Liquid Glass window controls [ - | □ | × ] (auto-hide strictly in Pure Canvas)
-		a.buildWindowControls(c, topHovered, roaming)
+		winCtrlHot := false
+		if st.PureCanvas {
+			if px, py, ok := root.PointerPosition(); ok && px >= winW-148 && py <= 56 {
+				winCtrlHot = true
+			}
+		}
+		a.buildWindowControls(c, topHovered || winCtrlHot, roaming)
 
 		// Independent Settings Center overlay (Ctrl+, or Gear icon)
 		if st.SettingsOpen && a.buildSettingsHook != nil {
@@ -709,7 +727,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	}
 	if c.Shortcut(myui.Cmd, myui.KeyW) && !c.ShortcutRepeated() {
 		if st.Host != nil {
-			st.Host.Close()
+			a.guardUnsavedBeforeSwitch(func() { st.Host.Close() })
 		}
 		return
 	}
@@ -773,7 +791,9 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			st.PaletteOpen = false
 		case st.PureCanvas:
 			st.PureCanvas = false
-		case (st.Mode == app.ModeAnnotate || st.Mode == app.ModeQuickEdit) && a.annotateUI.SelectedIdx >= 0:
+		case st.Mode == app.ModeAnnotate && a.annotateUI.hasActiveGesture():
+			a.annotateUI.resetActiveGestures()
+		case st.Mode == app.ModeAnnotate && a.annotateUI.SelectedIdx >= 0:
 			a.annotateUI.SelectedIdx = -1
 		case st.Mode == app.ModeAnnotate:
 			a.commitPendingText()
@@ -797,16 +817,18 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	// Delete / Backspace: delete selected annotation in Annotate / Quick Edit, or move image to Recycle Bin in Inspect mode
-	if (c.Shortcut(0, myui.KeyDelete) || c.Shortcut(0, myui.KeyBackspace)) && !c.ShortcutRepeated() {
-		if (st.Mode == app.ModeAnnotate || st.Mode == app.ModeQuickEdit) && a.annotateUI.SelectedIdx >= 0 {
+	// Delete / Backspace: delete selected annotation in Annotate, or move image to Recycle Bin in Inspect mode
+	delPressed := c.Shortcut(0, myui.KeyDelete)
+	bsPressed := c.Shortcut(0, myui.KeyBackspace)
+	if (delPressed || bsPressed) && !c.ShortcutRepeated() {
+		if st.Mode == app.ModeAnnotate && a.annotateUI.SelectedIdx >= 0 {
 			if a.Annotations.DeleteAt(a.annotateUI.SelectedIdx) {
 				a.annotateUI.SelectedIdx = -1
 				c.Toast(a.tr().ToastDeletedAnn)
 			}
 			return
 		}
-		if st.Mode == app.ModeInspect && c.Shortcut(0, myui.KeyDelete) {
+		if st.Mode == app.ModeInspect && delPressed {
 			a.trashCurrentImage(c)
 			return
 		}
@@ -844,7 +866,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	}
 
 	// P: toggle window AlwaysOnTop pin (in Inspect mode)
-	if c.Shortcut(0, myui.KeyP) && !c.ShortcutRepeated() && !(st.Mode == app.ModeQuickEdit && st.AnnotateOpen) {
+	if c.Shortcut(0, myui.KeyP) && !c.ShortcutRepeated() && st.Mode == app.ModeInspect {
 		st.TogglePin()
 		if st.Pinned {
 			c.Toast(a.tr().ToastPinned)
@@ -898,19 +920,23 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	}
 
 	// R / Shift+R: rotate 90° CW / CCW
-	if c.Shortcut(0, myui.KeyR) && !c.ShortcutRepeated() {
-		if st.Mode == app.ModeQuickEdit {
+	if c.Shortcut(0, myui.KeyR) && !c.ShortcutRepeated() && st.HasImage() {
+		if a.isEditingMode() {
+			a.commitPendingText()
 			a.recordEditSnapshot()
 		}
 		st.Viewport.RotateCW()
+		a.stage.lastRotation90 = st.Viewport.Rotation90
 		a.Recipe.Crop = a.Recipe.Crop.RotateCW()
 		return
 	}
-	if c.Shortcut(myui.Shift, myui.KeyR) && !c.ShortcutRepeated() {
-		if st.Mode == app.ModeQuickEdit {
+	if c.Shortcut(myui.Shift, myui.KeyR) && !c.ShortcutRepeated() && st.HasImage() {
+		if a.isEditingMode() {
+			a.commitPendingText()
 			a.recordEditSnapshot()
 		}
 		st.Viewport.RotateCCW()
+		a.stage.lastRotation90 = st.Viewport.Rotation90
 		a.Recipe.Crop = a.Recipe.Crop.RotateCCW()
 		return
 	}
@@ -984,17 +1010,6 @@ func (a *AppUI) openTargetsInCurrentWindow(paths []string) {
 	if len(paths) == 0 {
 		return
 	}
-	if len(paths) == 1 && filepath.Dir(paths[0]) == filepath.Join(os.TempDir(), "aicsiy-clipboard") {
-		if a.State.Playlist.OpenList(paths) != "" {
-			// Refresh active asset/title cleanly via OpenPaths fallback if single clipboard file
-			_ = a.State.OpenPath(paths[0])
-		}
-		return
-	}
-	if len(paths) == 1 {
-		_ = a.State.OpenPath(paths[0])
-		return
-	}
 	a.State.OpenPaths(paths)
 }
 
@@ -1040,13 +1055,13 @@ func (a *AppUI) openFilePicker() {
 	})
 }
 
-func (a *AppUI) openFilePickerInNewWindow(c *myui.Context) {
+func (a *AppUI) openFilePickerInNewWindow(_ *myui.Context) {
 	if a.State.Host == nil {
 		return
 	}
 	a.State.Host.OpenFileDialog(func(paths []string) {
 		if len(paths) > 0 {
-			a.openNewWindow(c, paths...)
+			a.openNewWindow(nil, paths...)
 		}
 	})
 }
@@ -1299,7 +1314,7 @@ func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
 	}
 	recipe := a.Recipe
 	rot90 := a.State.Viewport.Rotation90
-	anns := append([]editor.Annotation(nil), a.Annotations.Items...)
+	anns := a.Annotations.Clone().Items
 	tr := a.tr()
 
 	c.Toast(tr.ToastCopyingImg)
@@ -1330,7 +1345,7 @@ func (a *AppUI) saveEditedCopy(c *myui.Context) {
 	}
 	recipe := a.Recipe
 	rot90 := a.State.Viewport.Rotation90
-	anns := append([]editor.Annotation(nil), a.Annotations.Items...)
+	anns := a.Annotations.Clone().Items
 	prefFmt := a.State.Settings.ExportFormat
 	jpegQ := a.State.Settings.JPEGQuality
 	suggested := editor.SuggestCopyPathWithFormat(curPath, prefFmt)
@@ -1376,11 +1391,15 @@ func (a *AppUI) saveOverwriteCurrentThen(c *myui.Context, onDone func()) {
 		return
 	}
 	ext := filepath.Ext(curPath)
+	tr := a.tr()
+	if !editor.SupportsEncodeExt(ext) {
+		a.toastError(c, tr.ToastSaveFailed+"unsupported format "+ext)
+		return
+	}
 	recipe := a.Recipe
 	rot90 := a.State.Viewport.Rotation90
-	anns := append([]editor.Annotation(nil), a.Annotations.Items...)
+	anns := a.Annotations.Clone().Items
 	jpegQ := a.State.Settings.JPEGQuality
-	tr := a.tr()
 
 	if c != nil {
 		c.Toast(tr.ToastSavingCopy)
@@ -1404,16 +1423,27 @@ func (a *AppUI) saveOverwriteCurrentThen(c *myui.Context, onDone func()) {
 			return
 		}
 		finish := func() {
-			a.Recipe.Reset()
-			a.Annotations.ResetHard()
-			a.State.Viewport.Rotation90 = 0
-			a.clearEditHistory()
 			delete(a.sessionEdits, curPath)
+			a.metaStore.Invalidate(curPath)
+			a.thumbStore.Invalidate(curPath)
 			a.State.Cache.Clear()
-			if onDone != nil {
-				onDone()
-			} else {
-				_ = a.State.OpenPath(curPath)
+			if a.stage.ambientPath == curPath {
+				a.stage.ambientPath = ""
+				a.stage.ambientBmp = nil
+			}
+			a.histCache.valid = false
+			a.annotateUI.clearMosaicCache()
+			if a.State.Playlist.Current() == curPath {
+				a.Recipe.Reset()
+				a.Annotations.ResetHard()
+				a.State.Viewport.Rotation90 = 0
+				a.stage.lastRotation90 = 0
+				a.clearEditHistory()
+				if onDone != nil {
+					onDone()
+				} else {
+					_ = a.State.OpenPath(curPath)
+				}
 			}
 		}
 		if a.State.Host != nil {

@@ -5,8 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"aicsiy/internal/app"
-
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -67,10 +65,17 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 				})
 			a.styleFloatingMenuPanel(panel, 18)
 
-			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
+			if backdrop.OverlayShortcut(0, myui.KeyEscape) || backdrop.OverlayShortcut(myui.Cmd, myui.KeyK) || panel.PressedOutside() {
 				st.PaletteOpen = false
 				a.paletteQuery = ""
 				a.paletteSelected = 0
+				return
+			}
+			if backdrop.OverlayShortcut(myui.Cmd, myui.KeyComma) {
+				st.PaletteOpen = false
+				a.paletteQuery = ""
+				a.paletteSelected = 0
+				st.SettingsOpen = true
 				return
 			}
 
@@ -195,7 +200,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		{
 			id: "cmd-edit", title: tr.CmdToggleEdit, shortcut: "E",
 			run: func(_ *myui.Context) {
-				if st.Mode == app.ModeQuickEdit {
+				if a.isEditingMode() {
 					a.requestFinishEditing()
 				} else {
 					st.ToggleQuickEdit()
@@ -228,14 +233,30 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		{
 			id: "cmd-rot-cw", title: tr.CmdRotateCW, shortcut: "R",
 			run: func(_ *myui.Context) {
+				if !st.HasImage() {
+					return
+				}
+				if a.isEditingMode() {
+					a.commitPendingText()
+					a.recordEditSnapshot()
+				}
 				st.Viewport.RotateCW()
+				a.stage.lastRotation90 = st.Viewport.Rotation90
 				a.Recipe.Crop = a.Recipe.Crop.RotateCW()
 			},
 		},
 		{
 			id: "cmd-rot-ccw", title: tr.CmdRotateCCW, shortcut: "Shift+R",
 			run: func(_ *myui.Context) {
+				if !st.HasImage() {
+					return
+				}
+				if a.isEditingMode() {
+					a.commitPendingText()
+					a.recordEditSnapshot()
+				}
 				st.Viewport.RotateCCW()
+				a.stage.lastRotation90 = st.Viewport.Rotation90
 				a.Recipe.Crop = a.Recipe.Crop.RotateCCW()
 			},
 		},

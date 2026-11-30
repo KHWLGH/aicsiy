@@ -186,16 +186,18 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 				a.performRedo(c)
 			}
 			pillDivider(c)
-			holding := c.KeyDown(myui.KeyBackslash)
+			holding := !c.FocusTakesText() && !a.annotateUI.EditingText && c.KeyDown(myui.KeyBackslash)
 			origBtn := myui.Box(c.Key("orig-pill")).
 				Size(28, 28).Center().
 				Cursor(myui.CursorPointer).
 				Tooltip(tr.HoldOriginalTip).
 				Label(tr.HoldOriginal)
+			prevPressed := a.origPillPressed
 			a.origPillPressed = origBtn.Pressed()
 			activeHold := holding || a.origPillPressed
-			if activeHold {
-				a.CompareHoldActive = true
+			a.CompareHoldActive = activeHold
+			if a.origPillPressed != prevPressed {
+				c.After(0)
 			}
 			hovered := origBtn.Hovered()
 			StyleMattePill(origBtn, 14, activeHold, hovered)

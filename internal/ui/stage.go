@@ -452,6 +452,10 @@ func (a *AppUI) buildCanvasSurface(
 			}
 		case myui.InputPointerMove:
 			if a.stage.panning {
+				if ev.Button < 0 {
+					a.stage.panning = false
+					return false
+				}
 				dx := ev.X - a.stage.lastX
 				dy := ev.Y - a.stage.lastY
 				a.stage.lastX = ev.X
@@ -533,10 +537,16 @@ func (a *AppUI) buildCanvasSurface(
 	if asset.AnimDecoder != nil {
 		if player := asset.EnsurePlayer(); player != nil {
 			canvas.Children(func() {
+				unrotW, unrotH := dispRect.W, dispRect.H
+				if st.Viewport.Rotation90 == 90 || st.Viewport.Rotation90 == 270 {
+					unrotW, unrotH = dispRect.H, dispRect.W
+				}
+				cx := dispRect.X + dispRect.W/2
+				cy := dispRect.Y + dispRect.H/2
 				vid := myui.Video(c.Key("stage-anim-video"), player).
 					Absolute().
-					Left(dispRect.X).Top(dispRect.Y).
-					Size(dispRect.W, dispRect.H).
+					Left(cx - unrotW/2).Top(cy - unrotH/2).
+					Size(unrotW, unrotH).
 					Fit(myui.FillBox).
 					PassThrough()
 				if st.Viewport.Rotation90 != 0 {

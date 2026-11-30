@@ -285,14 +285,12 @@ func (g *GPUGrader) DrawBitmap(
 		if recipe.FlipV {
 			sy = -1.0
 		}
-		totalDeg := float32(rot)
-		zoom := float32(1.0)
+		xform := ui.Rotation(float32(rot)).Then(ui.Scaling(sx, sy))
 		if !showOriginal && math.Abs(recipe.StraightenDeg) > 0.01 {
-			totalDeg += float32(recipe.StraightenDeg)
-			zoom = float32(StraightenZoom(recipe.StraightenDeg, fullAspect))
+			zoom := float32(StraightenZoom(recipe.StraightenDeg, fullAspect))
+			xform = xform.Then(ui.Rotation(float32(recipe.StraightenDeg))).Then(ui.Scaling(zoom, zoom))
 		}
 		p.Clip(dst, 0, func() {
-			xform := ui.Rotation(totalDeg).Then(ui.Scaling(sx*zoom, sy*zoom))
 			p.Transform(xform, cx, cy, func() {
 				p.Image(bmp, unrotRect, ui.FillBox)
 			})

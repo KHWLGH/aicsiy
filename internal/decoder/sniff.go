@@ -50,9 +50,17 @@ func Sniff(data []byte, path string) Format {
 		case "avif", "avis":
 			return FormatAVIF
 		case "heic", "heix", "hevc", "hevx", "mif1", "msf1":
-			// Inspect compatible brands for avif vs heic
-			if bytes.Contains(data[:min(len(data), 64)], []byte("avif")) {
-				return FormatAVIF
+			// Inspect 4-byte aligned compatible brands inside the ftyp box for avif / avis.
+			ftypSize := int(binary.BigEndian.Uint32(data[0:4]))
+			if ftypSize < 16 {
+				ftypSize = 16
+			}
+			limit := min(len(data), min(ftypSize, 512))
+			for off := 16; off+4 <= limit; off += 4 {
+				compat := string(data[off : off+4])
+				if compat == "avif" || compat == "avis" {
+					return FormatAVIF
+				}
 			}
 			return FormatHEIC
 		case "crx ":
@@ -221,9 +229,9 @@ func skipGIFSubBlocks(data []byte, i int) int {
 
 func looksLikeSVG(data []byte) bool {
 	head := data[:min(len(data), 512)]
-	trimmed := bytes.TrimSpace(head)
-	// Strip UTF-8 BOM if present
-	trimmed = bytes.TrimPrefix(trimmed, []byte{0xEF, 0xBB, 0xBF})
+	// Strip UTF-8 BOM before trimming whitespace so BOM + whitespace + <svg still matches.
+	trimmed := bytes.TrimPrefix(head, []byte{0xEF, 0xBB, 0xBF})
+	trimmed = bytes.TrimSpace(trimmed)
 	lower := bytes.ToLower(trimmed)
 	return bytes.HasPrefix(lower, []byte("<svg")) ||
 		(bytes.HasPrefix(lower, []byte("<?xml")) && bytes.Contains(lower, []byte("<svg")))

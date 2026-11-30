@@ -58,6 +58,16 @@ func IsSupportedExt(path string) bool {
 	return supportedExts[strings.ToLower(filepath.Ext(path))]
 }
 
+// SupportedExtensions returns a sorted list of supported file extensions without leading dots.
+func SupportedExtensions() []string {
+	out := make([]string, 0, len(supportedExts))
+	for ext := range supportedExts {
+		out = append(out, strings.TrimPrefix(ext, "."))
+	}
+	sort.Strings(out)
+	return out
+}
+
 // Playlist tracks the ordered list of images in the active directory.
 type Playlist struct {
 	dir   string
@@ -125,13 +135,12 @@ func (p *Playlist) Open(target string) (string, error) {
 		return NaturalLess(filepath.Base(files[i]), filepath.Base(files[j]))
 	})
 
-	p.dir = dir
-	p.files = files
 	if len(files) == 0 {
-		p.index = -1
 		return "", nil
 	}
 
+	p.dir = dir
+	p.files = files
 	p.index = 0
 	if selected != "" {
 		for i, f := range files {
@@ -163,11 +172,6 @@ func (p *Playlist) OpenList(paths []string) string {
 	}
 	if len(cleaned) == 0 {
 		return ""
-	}
-	if len(cleaned) == 1 {
-		if opened, err := p.Open(cleaned[0]); err == nil && opened != "" {
-			return opened
-		}
 	}
 	sort.Slice(cleaned, func(i, j int) bool {
 		return NaturalLess(filepath.Base(cleaned[i]), filepath.Base(cleaned[j]))
@@ -257,6 +261,9 @@ func (p *Playlist) Jump(idx int) (string, bool) {
 // WindowIndices returns unique valid indices within [index-radius, index+radius]
 // ordered by proximity: 0, +1, -1, +2, -2, ...
 func (p *Playlist) WindowIndices(radius int) []int {
+	if radius < 0 {
+		radius = 0
+	}
 	n := len(p.files)
 	if n == 0 || p.index < 0 {
 		return nil

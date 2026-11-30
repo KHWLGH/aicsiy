@@ -63,7 +63,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 				a.drawSettingsGlassPanel(p, r, 16, settingsRailWidth)
 			})
 
-			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
+			if backdrop.OverlayShortcut(0, myui.KeyEscape) || backdrop.OverlayShortcut(myui.Cmd, myui.KeyComma) || panel.PressedOutside() {
 				st.SettingsOpen = false
 				return
 			}
@@ -310,16 +310,16 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 			if !glassDisabled {
 				settingsDivider(c)
 				tintVal := float64(st.Settings.GlassTint)
-				prevTint := st.Settings.GlassTint
 				settingsSliderRow(c, "set-glass-tint", "set-glass-tint-slider", tr.SetGlassTintSlider, &tintVal, 0, 100, 24, func(v float64) string {
 					return fmt.Sprintf("%d%%", int(math.Round(clampF64(v, 0, 100))))
+				}, func(v float64) {
+					newTint := int(math.Round(clampF64(v, 0, 100)))
+					if newTint != st.Settings.GlassTint || !st.Settings.GlassTintCustomized {
+						st.Settings.GlassTint = newTint
+						st.Settings.GlassTintCustomized = true
+						st.PersistSettings()
+					}
 				})
-				newTint := int(math.Round(clampF64(tintVal, 0, 100)))
-				if newTint != prevTint {
-					st.Settings.GlassTint = newTint
-					st.Settings.GlassTintCustomized = true
-					st.PersistSettings()
-				}
 			}
 
 			settingsDivider(c)
@@ -432,16 +432,16 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 			if st.BgStyle == app.BgDarkAcrylic {
 				settingsDivider(c)
 				acrVal := float64(st.Settings.AcrylicOpacity)
-				prevAcr := st.Settings.AcrylicOpacity
 				settingsSliderRow(c, "set-acrylic-opacity", "set-acrylic-opacity-slider", tr.SetAcrylicOpacityTitle, &acrVal, 0, 85, 22, func(v float64) string {
 					return fmt.Sprintf("%d%%", int(math.Round(clampF64(v, 0, 85))))
+				}, func(v float64) {
+					newAcr := int(math.Round(clampF64(v, 0, 85)))
+					if newAcr != st.Settings.AcrylicOpacity || !st.Settings.AcrylicCustomized {
+						st.Settings.AcrylicOpacity = newAcr
+						st.Settings.AcrylicCustomized = true
+						st.PersistSettings()
+					}
 				})
-				newAcr := int(math.Round(clampF64(acrVal, 0, 85)))
-				if newAcr != prevAcr {
-					st.Settings.AcrylicOpacity = newAcr
-					st.Settings.AcrylicCustomized = true
-					st.PersistSettings()
-				}
 			}
 
 			settingsDivider(c)
@@ -587,15 +587,15 @@ func (a *AppUI) buildSettingsExportPane(c *myui.Context) {
 		settingsDivider(c)
 
 		qf := float64(st.Settings.JPEGQuality)
-		prevQ := st.Settings.JPEGQuality
 		settingsSliderRow(c, "set-jpegq", "set-jpegq-slider", tr.SetJpegQualTitle, &qf, 60, 100, 92, func(v float64) string {
 			return fmt.Sprintf("%d%%", int(math.Round(clampF64(v, 60, 100))))
+		}, func(v float64) {
+			newQ := int(math.Round(clampF64(v, 60, 100)))
+			if newQ != st.Settings.JPEGQuality {
+				st.Settings.JPEGQuality = newQ
+				st.PersistSettings()
+			}
 		})
-		newQ := int(math.Round(clampF64(qf, 60, 100)))
-		if newQ != prevQ {
-			st.Settings.JPEGQuality = newQ
-			st.PersistSettings()
-		}
 	})
 }
 
@@ -855,17 +855,22 @@ func settingsSegBar(c *myui.Context, fullWidth bool, disabled bool, opts []setti
 	})
 }
 
-func settingsSliderRow(c *myui.Context, rowKey, sliderKey, title string, val *float64, minV, maxV, resetV float64, fmtReadout func(float64) string) {
+func settingsSliderRow(c *myui.Context, rowKey, sliderKey, title string, val *float64, minV, maxV, resetV float64, fmtReadout func(float64) string, onChange func(float64)) {
+	prev := *val
 	myui.Row(c.Key(rowKey)).FillWidth().Height(42).Padding(0, 16).Gap(14).AlignItems(myui.Center).Children(func() {
 		myui.Row(c).MinWidth(96).Shrink(0).AlignItems(myui.Center).Children(func() {
 			myui.Text(c, title).FontSize(13).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 		})
 		sl := myui.SliderBase(c.Key(sliderKey), val, minV, maxV).
+			Step(1).
 			Grow(1).Height(24).Padding(0, 7).
 			Cursor(myui.CursorPointer).
 			Label(title)
 		if sl.DoubleClicked() {
 			*val = resetV
+		}
+		if *val != prev && onChange != nil {
+			onChange(*val)
 		}
 		step := (maxV - minV) * 0.02
 		if step < 1 {
@@ -873,10 +878,15 @@ func settingsSliderRow(c *myui.Context, rowKey, sliderKey, title string, val *fl
 		}
 		sl.HandleInput(func(ev myui.InputEvent) bool {
 			if ev.Kind == myui.InputScroll {
+				curV := *val
 				if ev.DY > 0 || ev.DX < 0 {
-					*val = clampF64(*val-step, minV, maxV)
+					curV = clampF64(curV-step, minV, maxV)
 				} else if ev.DY < 0 || ev.DX > 0 {
-					*val = clampF64(*val+step, minV, maxV)
+					curV = clampF64(curV+step, minV, maxV)
+				}
+				*val = curV
+				if onChange != nil {
+					onChange(curV)
 				}
 				return true
 			}

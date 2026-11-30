@@ -29,8 +29,9 @@ type ZoomUIState struct {
 	scrubStartX     float32
 	scrubStartScale float32
 
-	dialDragging bool
-	dialBoxW     float32
+	dialDragging   bool
+	dialBoxW       float32
+	wasAtFitOnDown bool
 }
 
 func (z *ZoomUIState) openPtr(anchorID string) *bool {
@@ -157,7 +158,8 @@ func (a *AppUI) buildZoomCluster(
 				a.zoom.scrubbing = false
 				a.zoom.scrubMoved = false
 				a.zoom.closeAll()
-				st.Viewport.ToggleFitOrActual(-1, -1, stageW, stageH, imgW, imgH, insets)
+				cx, cy := st.Viewport.AnchorCenter(stageW, stageH, imgW, imgH, insets)
+				st.Viewport.ToggleFitOrActual(cx, cy, stageW, stageH, imgW, imgH, insets)
 				return true
 			}
 			a.zoom.scrubbing = true
@@ -167,6 +169,11 @@ func (a *AppUI) buildZoomCluster(
 			return true
 		case myui.InputPointerMove:
 			if !a.zoom.scrubbing {
+				return false
+			}
+			if ev.Button < 0 {
+				a.zoom.scrubbing = false
+				a.zoom.scrubMoved = false
 				return false
 			}
 			dx := ev.X - a.zoom.scrubStartX
@@ -314,14 +321,23 @@ func (a *AppUI) buildZoomCluster(
 				}
 				if ev.Clicks >= 2 {
 					a.zoom.dialDragging = false
-					st.Viewport.ToggleFitOrActual(-1, -1, stageW, stageH, imgW, imgH, insets)
+					cx, cy := st.Viewport.AnchorCenter(stageW, stageH, imgW, imgH, insets)
+					if a.zoom.wasAtFitOnDown {
+						st.Viewport.Fit()
+					}
+					st.Viewport.ToggleFitOrActual(cx, cy, stageW, stageH, imgW, imgH, insets)
 					return true
 				}
+				a.zoom.wasAtFitOnDown = st.Viewport.IsAtFit(stageW, stageH, imgW, imgH, insets)
 				a.zoom.dialDragging = true
 				applyTrackPointer(ev.X, ev.Mods)
 				return true
 			case myui.InputPointerMove:
 				if !a.zoom.dialDragging {
+					return false
+				}
+				if ev.Button < 0 {
+					a.zoom.dialDragging = false
 					return false
 				}
 				applyTrackPointer(ev.X, ev.Mods)

@@ -9,6 +9,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"math"
 	"os"
 	"sync"
 
@@ -124,6 +125,9 @@ func DecodeSource(ctx context.Context, path string) (image.Image, Format, error)
 		if err == nil && img != nil {
 			return img, format, nil
 		}
+		if format != FormatUnknown {
+			return nil, format, fmt.Errorf("decode %s (%s): %w", format, path, err)
+		}
 	}
 
 	switch format {
@@ -136,14 +140,29 @@ func DecodeSource(ctx context.Context, path string) (image.Image, Format, error)
 		if w <= 0 || h <= 0 {
 			w, h = 1024, 1024
 		}
-		img := svg.WithDark(true).Image(int(w), int(h), color.White)
+		const maxSVGSide = 8192.0
+		fw, fh := float64(w), float64(h)
+		if fw > maxSVGSide || fh > maxSVGSide {
+			scale := maxSVGSide / max(fw, fh)
+			fw *= scale
+			fh *= scale
+		}
+		iw := max(int(math.Ceil(fw)), 1)
+		ih := max(int(math.Ceil(fh)), 1)
+		img := svg.WithDark(true).Image(iw, ih, color.White)
 		return img, format, nil
 	case FormatTIFF:
 		img, err := tiff.Decode(bytes.NewReader(data))
-		return img, format, err
+		if err != nil {
+			return nil, format, err
+		}
+		return applyEXIFOrientation(img, data), format, nil
 	default:
 		img, _, err := image.Decode(bytes.NewReader(data))
-		return img, format, err
+		if err != nil {
+			return nil, format, err
+		}
+		return applyEXIFOrientation(img, data), format, nil
 	}
 }
 
@@ -161,6 +180,7 @@ func decodeStandardBitmap(path string, format Format, data []byte, size int64) (
 	var thumb *image.NRGBA
 	bitDepth, hasAlpha, channels := 8, false, 3
 	if src, _, err := image.Decode(bytes.NewReader(data)); err == nil {
+		src = applyEXIFOrientation(src, data)
 		thumb = MakeThumbnail(src, 128)
 		bitDepth, hasAlpha, channels = inspectImageChannels(src, format)
 	}
@@ -185,6 +205,7 @@ func decodeTIFF(path string, data []byte, size int64) (*Asset, error) {
 	if err != nil {
 		return nil, err
 	}
+	img = applyEXIFOrientation(img, data)
 	return AssetFromImage(path, FormatTIFF, "TIFF", size, img), nil
 }
 
@@ -198,8 +219,14 @@ func decodeSVG(path string, data []byte, size int64) (*Asset, error) {
 	if w <= 0 || h <= 0 {
 		w, h = 512, 512
 	}
+	tw, th := 128, 128
+	if w >= h {
+		th = max(int(math.Round(128*float64(h)/float64(w))), 1)
+	} else {
+		tw = max(int(math.Round(128*float64(w)/float64(h))), 1)
+	}
 	var thumb *image.NRGBA
-	if rendered := darkSVG.Image(128, max(int(128*h/w), 1), color.White); rendered != nil {
+	if rendered := darkSVG.Image(tw, th, color.White); rendered != nil {
 		thumb = MakeThumbnail(rendered, 128)
 	}
 	return &Asset{
@@ -207,8 +234,8 @@ func decodeSVG(path string, data []byte, size int64) (*Asset, error) {
 		Format:         FormatSVG,
 		FormatLabel:    "SVG",
 		FileSize:       size,
-		Width:          int(w),
-		Height:         int(h),
+		Width:          max(int(math.Ceil(float64(w))), 1),
+		Height:         max(int(math.Ceil(float64(h))), 1),
 		BitDepth:       8,
 		HasAlpha:       true,
 		Channels:       4,

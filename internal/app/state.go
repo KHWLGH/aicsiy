@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -245,19 +246,84 @@ func (s *State) OpenPath(target string) error {
 	return nil
 }
 
-// OpenPaths opens one or more dropped/selected file paths.
-func (s *State) OpenPaths(paths []string) {
-	if len(paths) == 0 {
+func tempClipboardDir() string {
+	return filepath.Clean(filepath.Join(os.TempDir(), "aicsiy-clipboard"))
+}
+
+// IsTempClipboardPath reports whether p is inside the temporary clipboard PNG directory.
+func IsTempClipboardPath(p string) bool {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return false
+	}
+	dir := filepath.Clean(filepath.Dir(filepath.Clean(p)))
+	clipDir := tempClipboardDir()
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(dir, clipDir)
+	}
+	return dir == clipDir
+}
+
+func pruneTempClipboardDir(dir string, maxKeep int) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
 		return
 	}
-	if len(paths) == 1 {
-		_ = s.OpenPath(paths[0])
+	type clipFile struct {
+		path string
+		mod  time.Time
+	}
+	cutoff := time.Now().Add(-24 * time.Hour)
+	var kept []clipFile
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasPrefix(name, "clipboard-") || !strings.HasSuffix(name, ".png") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		full := filepath.Join(dir, name)
+		if info.ModTime().Before(cutoff) {
+			_ = os.Remove(full)
+			continue
+		}
+		kept = append(kept, clipFile{path: full, mod: info.ModTime()})
+	}
+	if len(kept) <= maxKeep {
 		return
+	}
+	sort.Slice(kept, func(i, j int) bool {
+		return kept[i].mod.After(kept[j].mod)
+	})
+	for _, old := range kept[maxKeep:] {
+		_ = os.Remove(old.path)
+	}
+}
+
+// OpenPaths opens one or more dropped/selected file paths and returns whether an active image was loaded.
+func (s *State) OpenPaths(paths []string) bool {
+	if len(paths) == 0 {
+		return false
+	}
+	if len(paths) == 1 && !IsTempClipboardPath(paths[0]) {
+		cur, err := s.Playlist.Open(paths[0])
+		if err != nil || cur == "" {
+			return false
+		}
+		s.onActiveChanged()
+		return true
 	}
 	cur := s.Playlist.OpenList(paths)
-	if cur != "" {
-		s.onActiveChanged()
+	if cur == "" {
+		return false
 	}
+	s.onActiveChanged()
+	return true
 }
 
 // MaterializeClipboardTargets reads image files or writes clipboard PNG bytes to a temp file,
@@ -271,12 +337,23 @@ func (s *State) MaterializeClipboardTargets() ([]string, bool) {
 		return files, true
 	}
 	if len(pngBytes) > 0 {
-		dir := filepath.Join(os.TempDir(), "aicsiy-clipboard")
+		dir := tempClipboardDir()
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, false
 		}
-		dst := filepath.Join(dir, fmt.Sprintf("clipboard-%s.png", time.Now().Format("20060102-150405.000")))
-		if err := os.WriteFile(dst, pngBytes, 0o644); err != nil {
+		pruneTempClipboardDir(dir, 23)
+		f, err := os.CreateTemp(dir, "clipboard-*.png")
+		if err != nil {
+			return nil, false
+		}
+		dst := f.Name()
+		if _, err := f.Write(pngBytes); err != nil {
+			_ = f.Close()
+			_ = os.Remove(dst)
+			return nil, false
+		}
+		if err := f.Close(); err != nil {
+			_ = os.Remove(dst)
 			return nil, false
 		}
 		return []string{dst}, true
@@ -291,16 +368,7 @@ func (s *State) PasteFromClipboard() bool {
 	if !ok || len(paths) == 0 {
 		return false
 	}
-	if len(paths) == 1 && filepath.Dir(paths[0]) == filepath.Join(os.TempDir(), "aicsiy-clipboard") {
-		cur := s.Playlist.OpenList(paths)
-		if cur != "" {
-			s.onActiveChanged()
-			return true
-		}
-		return false
-	}
-	s.OpenPaths(paths)
-	return s.HasImage()
+	return s.OpenPaths(paths)
 }
 
 // NextImage advances to the next image in the folder.
@@ -370,8 +438,7 @@ func (s *State) RecordRecentFile(path string) {
 		return
 	}
 	path = filepath.Clean(path)
-	clipDir := filepath.Clean(filepath.Join(os.TempDir(), "aicsiy-clipboard"))
-	if strings.EqualFold(filepath.Dir(path), clipDir) {
+	if IsTempClipboardPath(path) {
 		return
 	}
 	keyOf := func(p string) string {

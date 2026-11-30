@@ -28,6 +28,7 @@ var Accent float
 var Contrast float
 var RootVeil float
 var RailW float
+var HasAcrylic float
 
 func mirrorBox(q vec2, rs vec2) vec2 {
 	hi := max(rs-vec2(1.0), vec2(1.0))
@@ -172,7 +173,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		overPhotoRGB := mix(baseTrans, smokedTint, tintWeight) + vec3(0.026)*Hover + vec3(0.93, 0.97, 1.0)*(domeSheen+meniscus)
 		overPhotoA := 1.0
 
-		if Mode < 0.5 || (Mode > 1.5 && RootVeil > 0.001) {
+		if Mode < 0.5 || (Mode > 1.5 && HasAcrylic > 0.5) {
 			acrBase := mix(vec3(0.145, 0.168, 0.220), vec3(0.125, 0.144, 0.188), Frost)
 			acrRGB := mix(acrBase, smokedTint, Tint*0.65) + vec3(0.028)*Hover + vec3(0.92, 0.96, 1.0)*(domeSheen+meniscus)
 			acrAlpha := clamp(mix(0.16, 0.42, Frost)+Tint*mix(0.66, 0.48, Frost)+0.05*Hover+meniscus*0.58+rim*0.62, 0.0, 0.95)
@@ -219,7 +220,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		railAcrA := clamp(mix(0.34, 0.58, Frost)+Tint*0.42+meniscus*0.26+rim*0.34, 0.0, 0.92)
 		railRGB := mix(railAcrRGB, railPhotoRGB, contentCov)
 		railA := mix(railAcrA, railPhotoA, contentCov)
-		if RootVeil <= 0.001 && Mode > 5.5 {
+		if HasAcrylic <= 0.5 && Mode > 5.5 {
 			railRGB = railPhotoRGB
 			railA = railPhotoA
 		}
@@ -230,7 +231,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		velvetRGB := clamp(vec3(targetL)+chroma*mix(0.18, 0.09, Tint)+vec3(0.006, 0.010, 0.018), vec3(0.095), vec3(0.195))
 		velvetRGB = velvetRGB + vec3(0.90, 0.95, 1.0)*(domeSheen*0.24+meniscus*0.26)
 		velvetA := 0.97
-		if RootVeil > 0.001 {
+		if HasAcrylic > 0.5 {
 			velvetA = mix(clamp(mix(0.84, 0.93, Frost)+Tint*0.08, 0.84, 0.96), 0.97, contentCov)
 		}
 
@@ -260,18 +261,17 @@ var (
 	uPillHover     = stagePillGlassShader.Uniform("Hover")
 	uPillWinActive = stagePillGlassShader.Uniform("WinActive")
 	uPillAccent    = stagePillGlassShader.Uniform("Accent")
-	uPillContrast  = stagePillGlassShader.Uniform("Contrast")
-	uPillRootVeil  = stagePillGlassShader.Uniform("RootVeil")
-	uPillRailW     = stagePillGlassShader.Uniform("RailW")
+	uPillContrast   = stagePillGlassShader.Uniform("Contrast")
+	uPillRootVeil   = stagePillGlassShader.Uniform("RootVeil")
+	uPillRailW      = stagePillGlassShader.Uniform("RailW")
+	uPillHasAcrylic = stagePillGlassShader.Uniform("HasAcrylic")
 )
 
-func (a *AppUI) nextPillValues() *shader.Values {
-	if a.pillValsIdx >= len(a.pillValsPool) {
-		a.pillValsPool = append(a.pillValsPool, stagePillGlassShader.NewValues())
+func (a *AppUI) scratchPillValues() *shader.Values {
+	if a.pillVals == nil {
+		a.pillVals = stagePillGlassShader.NewValues()
 	}
-	v := a.pillValsPool[a.pillValsIdx]
-	a.pillValsIdx++
-	return v
+	return a.pillVals
 }
 
 // glassTintFactor returns normalized [0..1] tint concentration ("着色浓度"), independent of Clear/Frosted mode.
@@ -346,7 +346,7 @@ func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hover
 	tint := a.glassTintFactor()
 	frost := a.glassFrostFactor()
 	rootVeil := a.activeRootVeil()
-	var hoverF, winActF, accentF, contrastF float32
+	var hoverF, winActF, accentF, contrastF, hasAcrF float32
 	if hovered {
 		hoverF = 1.0
 	}
@@ -359,7 +359,9 @@ func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hover
 	if incContrast {
 		contrastF = 1.0
 	}
-	vals := a.nextPillValues()
+	if a.hasOSAcrylic {
+		hasAcrF = 1.0
+	}
 	// "透明" (frost=0): razor-sharp 0.45 DIP crystal lens so strong Snell's-law refraction & dispersion shine!
 	// "磨砂" (frost=1): lush 16.0 DIP Gaussian matte frost!
 	blur := float32(0.45)
@@ -369,6 +371,7 @@ func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hover
 
 	elem.Draw(func(p *myui.Painter, r myui.Rect) {
 		if p.Accelerated() {
+			vals := a.scratchPillValues()
 			vals.
 				Float(uPillRadius, radius).
 				Float(uPillMode, mode).
@@ -379,7 +382,8 @@ func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hover
 				Float(uPillAccent, accentF).
 				Float(uPillContrast, contrastF).
 				Float(uPillRootVeil, rootVeil).
-				Float(uPillRailW, 0)
+				Float(uPillRailW, 0).
+				Float(uPillHasAcrylic, hasAcrF)
 			stagePillGlassShader.Draw(p, r, shader.Options{
 				BackdropBlur: blur,
 				Values:       vals,
@@ -426,19 +430,22 @@ func (a *AppUI) drawFloatingGlassPanel(p *myui.Painter, r myui.Rect, radius floa
 	}
 	tint := a.glassTintFactor()
 	frost := a.glassFrostFactor()
-	var winActF, contrastF float32
+	var winActF, contrastF, hasAcrF float32
 	if a.winActive {
 		winActF = 1.0
 	}
 	if st.Settings.IncreaseContrast {
 		contrastF = 1.0
 	}
+	if a.hasOSAcrylic {
+		hasAcrF = 1.0
+	}
 	blur := float32(2.0)
 	if frost > 0.5 {
 		blur = 20.0
 	}
 	if p.Accelerated() {
-		vals := a.nextPillValues()
+		vals := a.scratchPillValues()
 		vals.
 			Float(uPillRadius, radius).
 			Float(uPillMode, mode).
@@ -449,7 +456,8 @@ func (a *AppUI) drawFloatingGlassPanel(p *myui.Painter, r myui.Rect, radius floa
 			Float(uPillAccent, 0).
 			Float(uPillContrast, contrastF).
 			Float(uPillRootVeil, a.activeRootVeil()).
-			Float(uPillRailW, 0)
+			Float(uPillRailW, 0).
+			Float(uPillHasAcrylic, hasAcrF)
 		stagePillGlassShader.Draw(p, r, shader.Options{
 			BackdropBlur: blur,
 			Values:       vals,
@@ -504,19 +512,22 @@ func (a *AppUI) drawSettingsGlassPanel(p *myui.Painter, r myui.Rect, radius, rai
 	}
 	tint := a.glassTintFactor()
 	frost := a.glassFrostFactor()
-	var winActF, contrastF float32
+	var winActF, contrastF, hasAcrF float32
 	if a.winActive {
 		winActF = 1.0
 	}
 	if st.Settings.IncreaseContrast {
 		contrastF = 1.0
 	}
+	if a.hasOSAcrylic {
+		hasAcrF = 1.0
+	}
 	blur := float32(2.2)
 	if frost > 0.5 {
 		blur = 18.0
 	}
 	if p.Accelerated() {
-		vals := a.nextPillValues()
+		vals := a.scratchPillValues()
 		vals.
 			Float(uPillRadius, radius).
 			Float(uPillMode, mode).
@@ -527,7 +538,8 @@ func (a *AppUI) drawSettingsGlassPanel(p *myui.Painter, r myui.Rect, radius, rai
 			Float(uPillAccent, 0).
 			Float(uPillContrast, contrastF).
 			Float(uPillRootVeil, a.activeRootVeil()).
-			Float(uPillRailW, railW)
+			Float(uPillRailW, railW).
+			Float(uPillHasAcrylic, hasAcrF)
 		stagePillGlassShader.Draw(p, r, shader.Options{
 			BackdropBlur: blur,
 			Values:       vals,

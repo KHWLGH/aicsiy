@@ -157,8 +157,10 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 
 	// Sort from darkest to lightest so swatches create a refined visual gradient like Fig. 1.
 	sort.Slice(swatches, func(i, j int) bool {
-		if math.Abs(swatches[i].L-swatches[j].L) > 0.002 {
-			return swatches[i].L < swatches[j].L
+		li := math.Round(swatches[i].L * 500)
+		lj := math.Round(swatches[j].L * 500)
+		if li != lj {
+			return li < lj
 		}
 		return swatches[i].Weight > swatches[j].Weight
 	})

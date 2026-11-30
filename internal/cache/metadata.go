@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/evanoberholster/imagemeta"
+	"github.com/evanoberholster/imagemeta/meta"
 )
 
 // ImageMeta holds formatted EXIF, photography & file metadata for the Inspector sidebar.
@@ -75,6 +76,23 @@ func NewMetaStore(onUpdate func()) *MetaStore {
 	}
 }
 
+// Invalidate removes cached metadata and palette records for path so subsequent reads reload fresh data.
+func (ms *MetaStore) Invalidate(path string) {
+	if path == "" {
+		return
+	}
+	ms.mu.Lock()
+	delete(ms.records, path)
+	ms.mu.Unlock()
+}
+
+// Clear drops all cached metadata and palette records.
+func (ms *MetaStore) Clear() {
+	ms.mu.Lock()
+	ms.records = make(map[string]*MetaRecord)
+	ms.mu.Unlock()
+}
+
 // Get returns the current snapshot for path and triggers async EXIF / palette extraction if needed.
 func (ms *MetaStore) Get(path string, thumb image.Image) MetaRecord {
 	if path == "" {
@@ -98,35 +116,39 @@ func (ms *MetaStore) Get(path string, thumb image.Image) MetaRecord {
 	ms.mu.Unlock()
 
 	if needMeta {
-		go func(p string) {
+		go func(p string, target *MetaRecord) {
 			meta := ReadEXIF(p)
 			ms.mu.Lock()
-			if r, exists := ms.records[p]; exists {
+			updated := false
+			if r, exists := ms.records[p]; exists && r == target {
 				r.Meta = meta
+				updated = true
 			}
 			cb := ms.onUpdate
 			ms.mu.Unlock()
-			if cb != nil {
+			if updated && cb != nil {
 				cb()
 			}
-		}(path)
+		}(path, rec)
 	}
 
 	if needPal {
-		go func(p string, th image.Image) {
+		go func(p string, th image.Image, target *MetaRecord) {
 			swatches := ExtractPalette(th, 5)
 			hist := ComputeHistogram(th)
 			ms.mu.Lock()
-			if r, exists := ms.records[p]; exists {
+			updated := false
+			if r, exists := ms.records[p]; exists && r == target {
 				r.Swatches = swatches
 				r.Hist = hist
+				updated = true
 			}
 			cb := ms.onUpdate
 			ms.mu.Unlock()
-			if cb != nil {
+			if updated && cb != nil {
 				cb()
 			}
-		}(path, thumb)
+		}(path, thumb, rec)
 	}
 
 	return snap
@@ -209,9 +231,11 @@ func ReadEXIF(path string) ImageMeta {
 
 	switch ex.ExifIFD.WhiteBalance {
 	case 1:
-		m.WhiteBalance = "auto"
-	case 2:
 		m.WhiteBalance = "manual"
+	case 0:
+		if m.Camera != "" || m.ISO != "" || m.Aperture != "" || m.Shutter != "" || m.FocalLength != "" {
+			m.WhiteBalance = "auto"
+		}
 	}
 	if mm := strings.TrimSpace(ex.ExifIFD.MeteringMode.String()); mm != "" && !strings.EqualFold(mm, "unknown") {
 		m.MeteringMode = mm
@@ -222,8 +246,14 @@ func ReadEXIF(path string) ImageMeta {
 	if m.Artist == "" {
 		m.Artist = strings.TrimSpace(ex.IFD0.Copyright)
 	}
-	if ex.IFD0.XResolution >= 1 && ex.IFD0.XResolution <= 10000 {
-		m.DPI = fmt.Sprintf("%.0f DPI", math.Round(ex.IFD0.XResolution))
+	if ex.IFD0.XResolution > 0 && ex.IFD0.ResolutionUnit != meta.ResolutionUnitNone {
+		dpi := ex.IFD0.XResolution
+		if ex.IFD0.ResolutionUnit == meta.ResolutionUnitCentimeters {
+			dpi *= 2.54
+		}
+		if dpi >= 1 && dpi <= 10000 {
+			m.DPI = fmt.Sprintf("%.0f DPI", math.Round(dpi))
+		}
 	}
 
 	lat, lon := ex.GPS.Latitude(), ex.GPS.Longitude()
