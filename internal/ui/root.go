@@ -305,8 +305,8 @@ func (a *AppUI) View(c *myui.Context) {
 				drawer := myui.Row(c.Key("right-drawer")).
 					Width(drawerW).FillHeight().Shrink(0).Clip()
 				if hasOSAcrylic {
-					// Over native OS Dark Acrylic, let Acrylic breathe through the sidebar with a light 42% tint
-					drawer.Background(myui.RGBA(16, 18, 24, 0.42))
+					// Deep frosted charcoal over native OS Dark Acrylic so Inspector & Quick Edit stay crisp
+					drawer.Background(myui.RGBA(14, 16, 22, 0.74))
 				} else {
 					drawer.Material(a.drawerGlass())
 				}
@@ -336,20 +336,26 @@ func (a *AppUI) View(c *myui.Context) {
 			a.buildPaletteHook(c)
 		}
 
-		// Unified Liquid Glass Toast Pills at top-center (zero shadow per NSGlassEffectView spec)
+		// Top-center Liquid Glass HUD Toast aligned cleanly inside the top safe strip (Top(12), Height(36))
+		// on the exact horizontal axis of the top bar capsules — 0% image occlusion!
 		myui.ToastViewportBase(c, func(viewport myui.Element, toasts []myui.Toast) {
-			viewport.Padding(56, 16, 0, 16).Gap(6).
+			rightPad := float32(16)
+			if drawerW > 1 {
+				rightPad = drawerW + 16
+			}
+			viewport.Padding(12, rightPad, 0, 16).Gap(6).
 				Justify(myui.Start).AlignItems(myui.Center).
 				PassThrough()
 			for _, t := range toasts {
 				tp := myui.ToastBase(c, t)
 				tp.Root.Row().
-					Height(32).Padding(0, 14).Gap(7).
-					AlignItems(myui.Center).Radius(16).
+					Height(36).Padding(0, 15).Gap(8).
+					AlignItems(myui.Center).Radius(18).
 					Material(a.pillGlass(false)).
+					Border(1, ColorPillBorder).
 					IgnoreInput(true).
 					Children(func() {
-						myui.Box(c).Size(6, 6).Radius(3).Background(ColorAccentCyan)
+						myui.Box(c).Size(6.5, 6.5).Radius(3.25).Background(ColorAccentCyan)
 						myui.Text(c, t.Title).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
 					})
 			}

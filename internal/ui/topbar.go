@@ -94,11 +94,11 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	fileName := filepath.Base(curPath)
 	modified := a.Recipe.IsModified() || st.Viewport.Rotation90 != 0 || a.hasAnnotations()
 
-	maxTitleW := max(stageW-rightOffset-390, 140)
+	maxTitleW := max(min(stageW-rightOffset-420, 310), 130)
 	if st.Mode == app.ModeQuickEdit {
-		maxTitleW = max(stageW-rightOffset-280, 160)
+		maxTitleW = max(min(stageW-rightOffset-320, 320), 140)
 	} else if st.Mode == app.ModeAnnotate {
-		maxTitleW = max(stageW-rightOffset-360, 140)
+		maxTitleW = max(min(stageW-rightOffset-400, 280), 130)
 	}
 
 	leftCluster := myui.Row(c.Key("top-left-cluster")).
@@ -157,7 +157,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 				topHovered = true
 			}
 			homeBtn.Children(func() {
-				myui.Icon(c, IconArrowLeft).Size(14, 14).TextColor(ColorTextSecondary)
+				myui.Icon(c, IconArrowLeft).Size(14, 14).TextColor(ColorTextPrimary)
 			})
 			if homeBtn.Clicked() {
 				st.CloseImage()
@@ -294,10 +294,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			}
 			StyleMattePill(origBtn, 14, activeHold, origBtn.Hovered())
 			origBtn.Children(func() {
-				lblCol := ColorTextSecondary
-				if a.CompareHoldActive {
-					lblCol = ColorTextPrimary
-				}
+				lblCol := ColorTextPrimary
 				myui.Text(c, tr.HoldPrefix).FontSize(11.5).TextColor(lblCol).SingleLine()
 				myui.Box(c).Padding(1, 5).Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
 					myui.Text(c, `\`).FontSize(10.5).Font("monospace").TextColor(ColorTextPrimary).SingleLine()
@@ -370,8 +367,10 @@ func topIconBtn(c *myui.Context, key string, ico *myui.SVG, active bool, tip str
 		Label(tip)
 	hovered := btn.Hovered()
 	StyleMattePill(btn, 14, active, hovered)
-	fg := ColorTextSecondary
-	if active || hovered {
+	fg := myui.Hex("#E8EDF5")
+	if active {
+		fg = ColorAccentBright
+	} else if hovered {
 		fg = ColorTextPrimary
 	}
 	btn.Children(func() {
@@ -389,8 +388,8 @@ func pillIconTextBtn(c *myui.Context, key string, ico *myui.SVG, label string, a
 		Label(label)
 	hovered := btn.Hovered()
 	StyleMattePill(btn, 14, active, hovered)
-	fg := ColorTextSecondary
-	icoCol := ColorTextSecondary
+	fg := myui.Hex("#E8EDF5")
+	icoCol := myui.Hex("#E8EDF5")
 	if active {
 		fg = ColorTextPrimary
 		icoCol = ColorAccentBright
@@ -400,7 +399,7 @@ func pillIconTextBtn(c *myui.Context, key string, ico *myui.SVG, label string, a
 	}
 	btn.Children(func() {
 		myui.Icon(c, ico).Size(13.5, 13.5).TextColor(icoCol)
-		t := myui.Text(c, label).FontSize(12).TextColor(fg).SingleLine()
+		t := myui.Text(c, label).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
 		if active {
 			t.FontWeight(600)
 		}
@@ -416,12 +415,12 @@ func pillTextBtn(c *myui.Context, key, label string, active bool, tip string) my
 		Label(label)
 	hovered := btn.Hovered()
 	StyleMattePill(btn, 14, active, hovered)
-	textColor := ColorTextSecondary
+	textColor := myui.Hex("#E8EDF5")
 	if active || hovered {
 		textColor = ColorTextPrimary
 	}
 	btn.Children(func() {
-		t := myui.Text(c, label).FontSize(12).TextColor(textColor).SingleLine()
+		t := myui.Text(c, label).FontSize(12).FontWeight(500).TextColor(textColor).SingleLine()
 		if active {
 			t.FontWeight(600)
 		}

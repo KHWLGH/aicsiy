@@ -13,33 +13,33 @@ import (
 //   1. Navigation & Transient Floating Layer -> glass.Glass (Regular / Clear, zero muddy drop shadows)
 //   2. Content & Panel Interior Layer        -> Calm standard matte grouped surfaces (zero Glass-on-Glass)
 var (
-	ColorDarkroomBg     = myui.Hex("#161618")              // Reference neutral darkroom charcoal
-	ColorAcrylicVeil    = myui.RGBA(12, 13, 16, 0.14)      // Whisper-light 14% stabilizer so 86% native OS Dark Acrylic shines through!
-	ColorPureBlackBg    = myui.Hex("#0A0A0C")              // OLED pure black
-	ColorTextPrimary    = myui.Hex("#F4F6FA")              // Crisp primary label
-	ColorTextSecondary  = myui.Hex("#A8B0BE")              // Balanced secondary label
-	ColorTextMuted      = myui.Hex("#6E7685")              // Quiet metadata / hint label
-	ColorAccentCyan     = myui.Hex("#38BDF8")              // Signature subtle ice-cyan accent
-	ColorAccentBright   = myui.Hex("#7DD3FC")              // Highlighted accent text/icon
-	ColorAccentSoft     = myui.RGBA(56, 189, 248, 0.16)    // Subtle active tint
-	ColorAccentBorder   = myui.RGBA(56, 189, 248, 0.42)    // Subtle active border
-	ColorPillBorder     = myui.RGBA(255, 255, 255, 0.14)   // Hairline rim fallback
-	ColorPillHover      = myui.RGBA(255, 255, 255, 0.09)   // Standard subtle hover fill
-	ColorPillActive     = myui.RGBA(255, 255, 255, 0.15)   // Standard active segmented thumb fill
-	ColorMatteCardBg    = myui.RGBA(255, 255, 255, 0.045)  // Calm matte inner card surface (non-glass)
-	ColorMatteCardHover = myui.RGBA(255, 255, 255, 0.075)  // Calm matte card hover
-	ColorMatteTrackBg   = myui.RGBA(0, 0, 0, 0.24)         // Segmented control recessed track
-	ColorMatteBorder    = myui.RGBA(255, 255, 255, 0.065)  // Quiet hairline on matte cards
-	ColorHairline       = myui.RGBA(255, 255, 255, 0.075)  // Section divider
-	ColorDrawerSep      = myui.RGBA(255, 255, 255, 0.10)   // Vertical sidebar separator
+	ColorDarkroomBg        = myui.Hex("#161618")              // Reference neutral darkroom charcoal
+	ColorAcrylicVeil       = myui.RGBA(12, 13, 17, 0.56)      // Deep darkroom charcoal veil over foreground+background OS Acrylic
+	ColorPureBlackBg       = myui.Hex("#0A0A0C")              // OLED pure black
+	ColorTextPrimary       = myui.Hex("#F8FAFC")              // High-contrast crisp white primary label
+	ColorTextSecondary     = myui.Hex("#CBD5E1")              // Clear readable secondary label
+	ColorTextMuted         = myui.Hex("#8B95A5")              // Legible quiet metadata / hint label
+	ColorAccentCyan        = myui.Hex("#38BDF8")              // Signature subtle ice-cyan accent
+	ColorAccentBright      = myui.Hex("#7DD3FC")              // Highlighted accent text/icon
+	ColorAccentSoft        = myui.RGBA(56, 189, 248, 0.20)    // Subtle luminous active tint
+	ColorAccentBorder      = myui.RGBA(56, 189, 248, 0.50)    // Crisp active border
+	ColorPillBorder        = myui.RGBA(255, 255, 255, 0.18)   // Luminous hairline rim
+	ColorPillHover         = myui.RGBA(255, 255, 255, 0.12)   // Frosted hover fill
+	ColorPillActive        = myui.RGBA(255, 255, 255, 0.20)   // Luminous active glass thumb fill
+	ColorMatteCardBg       = myui.RGBA(255, 255, 255, 0.065)  // Translucent frosted card surface
+	ColorMatteCardHover    = myui.RGBA(255, 255, 255, 0.12)   // Frosted card hover
+	ColorMatteTrackBg      = myui.RGBA(0, 0, 0, 0.34)         // Recessed segmented control track
+	ColorMatteBorder       = myui.RGBA(255, 255, 255, 0.10)   // Crisp frosted card hairline
+	ColorHairline          = myui.RGBA(255, 255, 255, 0.09)   // Section divider
+	ColorDrawerSep         = myui.RGBA(255, 255, 255, 0.12)   // Vertical sidebar separator
 	ColorPhotoShadow       = myui.RGBA(0, 0, 0, 0.48)         // Gallery print shadow behind photo
 	ColorModalShadow       = myui.RGBA(0, 0, 0, 0.66)         // Elevation shadow strictly for modal windows
-	ColorModalBorder       = myui.RGBA(255, 255, 255, 0.13)   // Crisp macOS dark window perimeter hairline
-	ColorSettingsSidebarBg = myui.RGBA(37, 38, 43, 0.94)      // macOS System Settings dark sidebar vibrancy
-	ColorSettingsContentBg = myui.Hex("#1E1E22")              // 100% opaque macOS dark windowBackgroundColor (zero photo bleed)
-	ColorSettingsHeaderBg  = myui.Hex("#222328")              // Subtle macOS dark toolbar strip
-	ColorKeyCapBg       = myui.RGBA(255, 255, 255, 0.07)   // Keyboard shortcut badge fill
-	ColorKeyCapBorder   = myui.RGBA(255, 255, 255, 0.12)   // Keyboard shortcut badge border
+	ColorModalBorder       = myui.RGBA(255, 255, 255, 0.16)   // Crisp frosted window perimeter hairline
+	ColorSettingsSidebarBg = myui.RGBA(14, 16, 22, 0.72)      // Translucent deep smoked sidebar vibrancy
+	ColorSettingsContentBg = myui.RGBA(22, 24, 31, 0.76)      // Translucent smoked dark glass over heavy Gaussian blur
+	ColorSettingsHeaderBg  = myui.RGBA(28, 31, 40, 0.52)      // Subtle translucent settings header strip
+	ColorKeyCapBg          = myui.RGBA(255, 255, 255, 0.10)   // Keyboard shortcut badge fill
+	ColorKeyCapBorder      = myui.RGBA(255, 255, 255, 0.18)   // Keyboard shortcut badge border
 	ColorDangerHover    = myui.RGBA(239, 68, 68, 0.82)     // Window close button hover fill
 	ColorDangerSoft     = myui.RGBA(239, 68, 68, 0.16)     // Destructive action subtle fill
 	ColorDangerText     = myui.Hex("#FCA5A5")              // Destructive action text
@@ -47,58 +47,63 @@ var (
 	ColorCropMask       = myui.RGBA(10, 11, 14, 0.58)      // Dimmed area outside crop frame
 )
 
-// PillGlassFor returns authentic Apple NSGlassEffectView Liquid Glass for floating navigation bars & pills.
+// PillGlassFor returns high-contrast smoked Apple NSGlassEffectView Liquid Glass for floating bars & pills.
 func PillGlassFor(preset app.GlassPreset, interactive bool) glass.Glass {
 	switch preset {
 	case app.GlassVivid:
 		return glass.Glass{
 			Style:       glass.Regular,
-			Clarity:     0.28,
+			Tint:        myui.RGBA(12, 14, 20, 0.46),
+			Clarity:     0.44,
 			Interactive: interactive,
 		}
 	case app.GlassCrystal:
 		return glass.Glass{
-			Style:       glass.Clear,
-			Tint:        myui.RGBA(18, 20, 26, 0.16),
-			Clarity:     0.52,
+			Style:       glass.Regular,
+			Tint:        myui.RGBA(12, 14, 20, 0.36),
+			Clarity:     0.62,
 			Interactive: interactive,
 		}
-	default: // GlassStandard — exact macOS 26/27 NSGlassEffectView Regular calibration
+	default: // GlassStandard — rich dark smoked optical glass with high button legibility over bright wallpapers
 		return glass.Glass{
 			Style:       glass.Regular,
-			Clarity:     0.0,
+			Tint:        myui.RGBA(12, 14, 20, 0.58),
+			Clarity:     0.28,
 			Interactive: interactive,
 		}
 	}
 }
 
-// ClearStageGlassFor returns high-clarity optical lens glass used ONLY when a zoomed photo
-// glides directly underneath floating navigation pills.
+// ClearStageGlassFor returns high-clarity refracting optical lens glass used when a zoomed photo
+// glides directly underneath floating navigation pills, preserving crisp white button contrast over bright skies.
 func ClearStageGlassFor(preset app.GlassPreset, interactive bool) glass.Glass {
-	clarity := float32(0.42)
+	clarity := float32(0.55)
+	tintA := float32(0.52)
 	if preset == app.GlassVivid {
-		clarity = 0.56
+		clarity = 0.65
+		tintA = 0.44
 	} else if preset == app.GlassCrystal {
-		clarity = 0.72
+		clarity = 0.76
+		tintA = 0.36
 	}
 	return glass.Glass{
-		Style:       glass.Clear,
-		Tint:        myui.RGBA(14, 16, 22, 0.38),
+		Style:       glass.Regular,
+		Tint:        myui.RGBA(10, 12, 18, tintA),
 		Clarity:     clarity,
 		Interactive: interactive,
 	}
 }
 
 // DrawerGlassFor returns the outer frosted sidebar material (used once on the drawer container;
-// inner children strictly use matte standard surfaces to avoid Glass-on-Glass).
+// inner children use translucent acrylic surfaces without nested Glass-on-Glass glare).
 func DrawerGlassFor(preset app.GlassPreset) glass.Glass {
 	switch preset {
 	case app.GlassVivid:
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(20, 22, 28, 0.24), Clarity: 0.42}
+		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(14, 16, 22, 0.68), Clarity: 0.38}
 	case app.GlassCrystal:
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(20, 22, 28, 0.16), Clarity: 0.58}
+		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(14, 16, 22, 0.60), Clarity: 0.52}
 	default:
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(20, 22, 28, 0.32), Clarity: 0.24}
+		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(14, 16, 22, 0.76), Clarity: 0.26}
 	}
 }
 
@@ -129,29 +134,29 @@ func StyleSegmentedTrack(elem myui.Element, radius float32) myui.Element {
 	return elem.Radius(radius).Background(ColorMatteTrackBg).Border(1, ColorMatteBorder)
 }
 
-// StyleMattePill styles an interactive button or segmented item inside a panel or toolbar WITHOUT
-// stacking nested Liquid Glass or specular lines ("Avoid Glass-on-Glass").
+// StyleMattePill styles an interactive button or segmented item inside a Liquid Glass capsule or panel
+// with crisp luminous frosted feedback on hover and selection.
 func StyleMattePill(elem myui.Element, radius float32, active, hovered bool) myui.Element {
 	elem.Radius(radius)
 	if active {
-		return elem.Background(ColorPillActive).Border(1, myui.RGBA(255, 255, 255, 0.14))
+		return elem.Background(ColorPillActive).Border(1, myui.RGBA(255, 255, 255, 0.28))
 	}
 	if hovered {
-		return elem.Background(ColorPillHover)
+		return elem.Background(ColorPillHover).Border(1, myui.RGBA(255, 255, 255, 0.16))
 	}
 	return elem
 }
 
-// StyleSubtleBtn styles a standalone secondary button inside a panel (quiet matte fill + subtle border).
+// StyleSubtleBtn styles a standalone frosted acrylic/glass button inside a panel or modal.
 func StyleSubtleBtn(elem myui.Element, radius float32, active, hovered bool) myui.Element {
 	elem.Radius(radius)
 	if active {
 		return elem.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
 	}
 	if hovered {
-		return elem.Background(ColorMatteCardHover).Border(1, myui.RGBA(255, 255, 255, 0.12))
+		return elem.Background(myui.RGBA(255, 255, 255, 0.15)).Border(1, myui.RGBA(255, 255, 255, 0.24))
 	}
-	return elem.Background(ColorMatteCardBg).Border(1, ColorMatteBorder)
+	return elem.Background(myui.RGBA(255, 255, 255, 0.085)).Border(1, myui.RGBA(255, 255, 255, 0.14))
 }
 
 // StyleGlassCard aliases to StyleSubtleBtn so legacy callers never produce Glass-on-Glass glare.
