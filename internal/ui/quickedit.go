@@ -30,7 +30,7 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 	roaming := st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets)
 
 	wrap := myui.Row(c.Key("quickedit-dock-wrap")).
-		Absolute().Bottom(0).Left(16).Right(16).
+		Absolute().Bottom(0).Left(0).Right(0).
 		Justify(myui.Center).AlignItems(myui.End).
 		Gap(18).
 		Transition(myui.ElementTransition{
@@ -40,8 +40,11 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 		PassThrough()
 
 	wrap.Children(func() {
-		// Left group: [Crop] + unified dual-rotate capsule [↺ | ↻]
-		myui.Row(c.Key("qe-dock-left")).Gap(10).AlignItems(myui.Center).Margin(0, 0, 14, 0).PassThrough().Children(func() {
+		// Left wing (exact symmetric 148px width matching qe-dock-right so the dial centers strictly on stageW*0.5 / image centerline!)
+		myui.Row(c.Key("qe-dock-left")).
+			Width(148).Shrink(0).Justify(myui.End).
+			Gap(10).AlignItems(myui.Center).Margin(0, 0, 14, 0).
+			PassThrough().Children(func() {
 			if a.qeDockIconBtn(c, "qe-btn-crop", IconCrop, tr.CropTool, st.CropActive, tr.CropToolTip, roaming).Clicked() {
 				a.commitPendingText()
 				st.CropActive = !st.CropActive
@@ -71,11 +74,14 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 			})
 		})
 
-		// Center bottom-anchored Liquid Glass straighten dial (-15° ~ +15°)
-		a.buildStraightenDial(c, stageW)
+		// Center bottom-anchored translucent Liquid Glass arc straighten dial (-15° ~ +15°)
+		a.buildStraightenDial(c, stageW, roaming)
 
-		// Right group: [Annotate] [Compare] (icon-only circular Liquid Glass buttons with hover tooltips)
-		myui.Row(c.Key("qe-dock-right")).Gap(10).AlignItems(myui.Center).Margin(0, 0, 14, 0).PassThrough().Children(func() {
+		// Right wing (exact symmetric 148px width matching qe-dock-left!)
+		myui.Row(c.Key("qe-dock-right")).
+			Width(148).Shrink(0).Justify(myui.Start).
+			Gap(10).AlignItems(myui.Center).Margin(0, 0, 14, 0).
+			PassThrough().Children(func() {
 			if a.qeDockIconBtn(c, "qe-btn-annotate", IconAnnotate, tr.AnnotateTool, st.Mode == app.ModeAnnotate, tr.AnnotateToolTip, roaming).Clicked() {
 				a.commitPendingText()
 				a.Recipe.SplitCompare = false
@@ -682,7 +688,7 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 	// Mount 9 dedicated cursor-aware hit zones (clamped inside interactive stage band so zoomed crop handles
 	// never steal pointer clicks from the top bar or bottom dial dock!)
 	minStageY := float32(52)
-	maxStageY := max(a.State.StageH-92, minStageY+20)
+	maxStageY := max(a.State.StageH-76, minStageY+20)
 	maxStageX := max(a.State.StageW, 120)
 	mountZone := func(part string, x, y, w, h float32) {
 		origX, origY := x, y

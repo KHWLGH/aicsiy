@@ -209,7 +209,8 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 	// 5. Press E -> morphs in place into Quick Edit:
 	//    Verify icon-only dock buttons (Crop, [Rotate CCW | Rotate CW] capsule, Annotate, Compare) + rounder circular Straighten Dial!
 	tt.Key(0, myui.KeyE)
-	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	tt.Advance(350 * time.Millisecond)
 	tt.Frame()
 	if st.Mode != app.ModeQuickEdit || !st.CropActive {
 		t.Fatalf("expected ModeQuickEdit with CropActive=true")
@@ -227,11 +228,15 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 		t.Fatalf("Straighten Dial not found")
 	}
 	if math.Abs(float64((dialRect.Y+dialRect.H)-800)) > 1.0 {
-		t.Fatalf("Mechanical Straighten Dial must be hard-mounted flush at Bottom(0) (y+h=800), got %.1f", dialRect.Y+dialRect.H)
+		t.Fatalf("Liquid Glass Straighten Dial must be hard-mounted flush at Bottom(0) (y+h=800), got %.1f", dialRect.Y+dialRect.H)
 	}
-	roundness := (dialRect.W * 0.5) / max(dialRect.H, 1)
-	if dialRect.W < 200 || dialRect.W > 260 || roundness < 0.90 || roundness > 1.20 {
-		t.Fatalf("expected true circular Straighten Dial geometry (W in [200..260], R/H in [0.90..1.20]), got W=%.1f H=%.1f ratio=%.2f", dialRect.W, dialRect.H, roundness)
+	if dialRect.W < 270 || dialRect.W > 330 || dialRect.H < 60 || dialRect.H > 72 {
+		t.Fatalf("expected sleek low-profile Liquid Glass arc dial (W in [270..330], H in [60..72]), got W=%.1f H=%.1f", dialRect.W, dialRect.H)
+	}
+	stageW := float32(1280) - DrawerExpandedWidth
+	dialCenterX := dialRect.X + dialRect.W*0.5
+	if math.Abs(float64(dialCenterX-stageW*0.5)) > 0.5 {
+		t.Fatalf("expected Straighten Dial centered strictly on stage/image centerline %.2f, got %.2f", stageW*0.5, dialCenterX)
 	}
 
 	// Scrub mechanical wheel LEFT -> 1:1 rigid wheel rotation increases StraightenDeg > 0!
