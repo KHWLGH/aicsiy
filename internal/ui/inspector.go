@@ -5,6 +5,7 @@ import (
 	"math"
 	"path/filepath"
 	"runtime"
+	"time"
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/cache"
@@ -51,7 +52,13 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 		}
 	}
 
-	myui.Scroll(c.Key("inspector-scroll")).Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
+	myui.Scroll(c.Key("inspector-scroll")).
+		Grow(1).Shrink(1).MinHeight(0).FillWidth().
+		Transition(myui.ElementTransition{
+			Duration: 160 * time.Millisecond,
+			Enter:    &myui.Motion{X: 10, Opacity: 0},
+		}).
+		Children(func() {
 		myui.Column(c).FillWidth().Padding(2, 16, 18, 16).Gap(14).Children(func() {
 			if asset == nil {
 				myui.Text(c, tr.EmptyInspector).FontSize(12).TextColor(ColorTextMuted)

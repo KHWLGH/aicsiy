@@ -27,9 +27,9 @@ func DefaultInspectInsets() SafeInsets {
 }
 
 // QuickEditInsets returns safe margins for Quick Edit mode
-// (expanded semicircular straighten dial + circular tool dock at bottom).
+// (rounder circular glass mechanical straighten dial + icon dock at bottom).
 func QuickEditInsets() SafeInsets {
-	return SafeInsets{Top: 64, Bottom: 112, Left: 28, Right: 28}
+	return SafeInsets{Top: 64, Bottom: 122, Left: 28, Right: 28}
 }
 
 // PureCanvasInsets returns zero margins for Tab pure-canvas mode.
@@ -135,6 +135,25 @@ func (v *Viewport) EffectiveScale(stageW, stageH, imgW, imgH float32, insets Saf
 	return clamp32(v.Scale, MinZoomScale, MaxZoomScale)
 }
 
+// IsAtFit reports whether the viewport is currently in Fit mode or has zoomed/centered
+// directly onto the exact Fit scale percentage.
+func (v *Viewport) IsAtFit(stageW, stageH, imgW, imgH float32, insets SafeInsets) bool {
+	if v.FitMode {
+		return true
+	}
+	if imgW <= 0 || imgH <= 0 || stageW <= 0 || stageH <= 0 {
+		return false
+	}
+	fit := v.FitScale(stageW, stageH, imgW, imgH, insets)
+	fitPct := int(math.Round(float64(fit) * 100))
+	if fitPct < 1 {
+		fitPct = 1
+	}
+	curPct := v.Percent(stageW, stageH, imgW, imgH, insets)
+	scaleMatches := math.Abs(float64(v.Scale-fit)) <= float64(fit)*0.015 || curPct == fitPct
+	return scaleMatches && math.Abs(float64(v.OffsetX)) <= 1.5 && math.Abs(float64(v.OffsetY)) <= 1.5
+}
+
 // IsRoaming reports whether the viewport is zoomed beyond FitScale (Decision 1A).
 // When true, the image is allowed to bleed across the full stage underneath the
 // floating Liquid Glass pills so that edge lens refraction activates naturally.
@@ -199,9 +218,13 @@ func (v *Viewport) ZoomAt(cursorX, cursorY, stageW, stageH, imgW, imgH, factor f
 	v.OffsetX = newCenterX - cx
 	v.OffsetY = newCenterY - cy
 
-	// Snap cleanly back to centered when zoomed down to or below FitScale.
+	// Bidirectional Fit detent: snap cleanly into FitMode whether zooming down from > Fit,
+	// zooming up from < Fit across FitScale, or landing within ±1.5% of FitScale.
 	fit := v.FitScale(stageW, stageH, imgW, imgH, insets)
-	if newScale <= fit*1.001 && factor < 1.0 && newScale >= fit*0.92 {
+	nearFit := math.Abs(float64(newScale-fit)) <= float64(fit)*0.015
+	crossedDown := oldScale > fit*1.005 && factor < 1.0 && newScale <= fit*1.015 && newScale >= fit*0.76
+	crossedUp := oldScale < fit*0.995 && factor > 1.0 && newScale >= fit*0.985 && newScale <= fit*1.28
+	if nearFit || crossedDown || crossedUp {
 		v.Fit()
 		return
 	}
@@ -230,7 +253,7 @@ func (v *Viewport) SetActualSize(cursorX, cursorY, stageW, stageH, imgW, imgH fl
 
 // ToggleFitOrActual toggles between Fit mode and 1:1 actual pixel inspection.
 func (v *Viewport) ToggleFitOrActual(cursorX, cursorY, stageW, stageH, imgW, imgH float32, insets SafeInsets) {
-	if !v.FitMode {
+	if !v.IsAtFit(stageW, stageH, imgW, imgH, insets) {
 		v.Fit()
 		return
 	}

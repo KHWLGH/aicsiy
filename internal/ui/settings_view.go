@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"time"
 
 	"aicsiy/internal/app"
 
@@ -11,11 +12,20 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-// buildSettingsCenter renders the concise, translucent smoked-glass macOS System Settings sheet:
-//   - Genuine heavy Gaussian blur (`glass.Blur{Radius: 44}`) + deep charcoal translucency
-//     so color softly glows behind the sheet while every label maintains crisp high contrast.
-//   - Compact single-row grouped controls (left title + optional keycap badge, right inline control)
-//     with zero redundant explanatory paragraphs or header subtitles.
+func (a *AppUI) settingsSidebarGlass() glass.Glass {
+	switch a.State.Settings.GlassPreset {
+	case app.GlassVivid:
+		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(14, 16, 22, 0.36), Clarity: 0.44}
+	case app.GlassCrystal:
+		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(14, 16, 22, 0.28), Clarity: 0.56}
+	default:
+		return glass.Glass{Style: glass.Regular, Tint: ColorSettingsSidebarBg, Clarity: 0.34}
+	}
+}
+
+// buildSettingsCenter renders the macOS-inspired half-glass / half-solid Settings sheet:
+//   - Left navigation sidebar: genuine translucent Liquid Glass
+//   - Right content pane: calm opaque dark surface (#18191E) with whisper-soft inset dividers
 func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
@@ -26,15 +36,22 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 			Center().
 			Padding(28).
 			Background(myui.RGBA(6, 8, 12, 0.42)).
+			Transition(myui.ElementTransition{
+				Duration: 140 * time.Millisecond,
+				Enter:    &myui.Motion{Opacity: 0},
+			}).
 			Modal()
 
 		backdrop.Children(func() {
 			panel := myui.Row(c.Key("settings-panel")).
 				Width(708).Height(496).
 				Radius(16).Clip().
-				Material(glass.Blur{Radius: 44}).
-				Border(1, ColorModalBorder).
+				Border(1, myui.RGBA(255, 255, 255, 0.10)).
 				Shadow(0, 24, 64, 0, ColorModalShadow).
+				Transition(myui.ElementTransition{
+					Duration: 170 * time.Millisecond,
+					Enter:    &myui.Motion{Y: 8, Scale: 0.97, Opacity: 0},
+				}).
 				Role(myui.RoleDialog).
 				Label(tr.SettingsTitle)
 
@@ -44,11 +61,11 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 			}
 
 			panel.Children(func() {
-				// 1. Left Translucent Smoked-Glass Sidebar Rail
+				// 1. Left Half: Genuine Translucent Liquid Glass Navigation Sidebar
 				myui.Column(c.Key("settings-nav-rail")).
 					Width(196).FillHeight().Shrink(0).
 					Padding(16, 12, 16, 12).Gap(4).
-					Background(ColorSettingsSidebarBg).
+					Material(a.settingsSidebarGlass()).
 					Children(func() {
 						myui.Row(c).FillWidth().Padding(2, 6, 12, 6).Gap(8).AlignItems(myui.Center).Children(func() {
 							if brandIconBitmap != nil {
@@ -123,9 +140,9 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 						}
 					})
 
-				myui.Box(c).Width(1).FillHeight().Shrink(0).Background(ColorDrawerSep)
+				myui.Box(c).Width(1).FillHeight().Shrink(0).Background(ColorSettingsSplitSep)
 
-				// 2. Right Translucent Smoked-Glass Content Pane
+				// 2. Right Half: Calm Opaque Solid Background Content Pane
 				myui.Column(c.Key("settings-body-col")).Grow(1).FillHeight().MinHeight(0).Background(ColorSettingsContentBg).Children(func() {
 					var activeTitle string
 					switch st.SettingsCat {
@@ -140,9 +157,8 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 					}
 
 					myui.Row(c.Key("settings-hdr")).
-						FillWidth().Height(48).Padding(0, 20).
+						FillWidth().Height(50).Padding(4, 20, 0, 20).
 						AlignItems(myui.Center).Shrink(0).
-						Background(ColorSettingsHeaderBg).
 						Children(func() {
 							myui.Text(c, activeTitle).Grow(1).FontSize(15).Bold().TextColor(ColorTextPrimary).SingleLine()
 
@@ -160,21 +176,25 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 							}
 						})
 
-					myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
-
 					myui.Scroll(c.Key("settings-scroll")).Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
-						myui.Column(c).FillWidth().Padding(16, 20, 20, 20).Gap(12).Children(func() {
-							switch st.SettingsCat {
-							case app.SettingsViewing:
-								a.buildSettingsViewingPane(c)
-							case app.SettingsExport:
-								a.buildSettingsExportPane(c)
-							case app.SettingsShortcuts:
-								a.buildSettingsShortcutsPane(c)
-							default:
-								a.buildSettingsAppearancePane(c)
-							}
-						})
+						myui.Column(c.Key(fmt.Sprintf("set-cat-%d", st.SettingsCat))).
+							FillWidth().Padding(10, 20, 20, 20).Gap(12).
+							Transition(myui.ElementTransition{
+								Duration: 130 * time.Millisecond,
+								Enter:    &myui.Motion{Y: 5, Opacity: 0},
+							}).
+							Children(func() {
+								switch st.SettingsCat {
+								case app.SettingsViewing:
+									a.buildSettingsViewingPane(c)
+								case app.SettingsExport:
+									a.buildSettingsExportPane(c)
+								case app.SettingsShortcuts:
+									a.buildSettingsShortcutsPane(c)
+								default:
+									a.buildSettingsAppearancePane(c)
+								}
+							})
 					})
 				})
 			})
@@ -263,7 +283,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 
 	// Group 2: 3 Clean Darkroom Backdrops (swatch strip with zero redundant paragraph)
 	bgCard := myui.Column(c.Key("set-bg")).FillWidth().Padding(12, 14).Gap(10)
-	StyleMatteCard(bgCard, 12)
+	StyleSettingsCard(bgCard, 12)
 	bgCard.Children(func() {
 		myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(7).Children(func() {
 			myui.Text(c, tr.SetBgTitle).FontSize(12.5).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
@@ -514,7 +534,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
 	cmd := cmdKeySymbol()
 
 	scCard := myui.Column(c.Key("set-sc-card")).FillWidth().Padding(12, 14).Gap(6)
-	StyleMatteCard(scCard, 12)
+	StyleSettingsCard(scCard, 12)
 	scCard.Children(func() {
 		myui.Text(c, tr.ShortcutsHeading).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary)
 		pairs := [][2]string{
@@ -530,7 +550,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
 		}
 		for i, pr := range pairs {
 			if i > 0 {
-				myui.Box(c).FillWidth().Height(1).Background(myui.RGBA(255, 255, 255, 0.05))
+				myui.Box(c).FillWidth().Height(1).Background(myui.RGBA(255, 255, 255, 0.03))
 			}
 			myui.Row(c).FillWidth().Padding(3, 0).AlignItems(myui.Center).Children(func() {
 				myui.Text(c, pr[1]).Grow(1).FontSize(11.5).TextColor(ColorTextSecondary).SingleLine().TruncateMiddle()
@@ -540,7 +560,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
 	})
 
 	fmtCard := myui.Column(c.Key("set-fmt-card")).FillWidth().Padding(12, 14).Gap(9)
-	StyleMatteCard(fmtCard, 12)
+	StyleSettingsCard(fmtCard, 12)
 	fmtCard.Children(func() {
 		myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(7).Children(func() {
 			myui.Text(c, tr.SetFormatsHeading).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
@@ -565,13 +585,13 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
 
 func settingsGroup(c *myui.Context, key string, content func()) {
 	card := myui.Column(c.Key(key)).FillWidth()
-	StyleMatteCard(card, 12)
+	StyleSettingsCard(card, 12)
 	card.Children(content)
 }
 
 func settingsDivider(c *myui.Context) {
 	myui.Box(c).FillWidth().Padding(0, 14).Children(func() {
-		myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
+		myui.Box(c).FillWidth().Height(1).Background(ColorSettingsDivider)
 	})
 }
 
@@ -613,13 +633,14 @@ func settingsToggleInlineRow(c *myui.Context, key, title, badge string, checked 
 		})
 
 		sw := myui.Box(c.Key(key + "-switch")).Size(40, 22).Radius(11)
+		targetT := float32(0.0)
+		if checked {
+			targetT = 1.0
+		}
+		knobT := sw.Animate("knob", targetT, 140*time.Millisecond)
 		sw.Draw(func(p *myui.Painter, r myui.Rect) {
-			trackCol := myui.RGBA(255, 255, 255, 0.16)
-			knobX := r.X + 2.5
-			if checked {
-				trackCol = ColorAccentCyan
-				knobX = r.X + r.W - 19.5
-			}
+			trackCol := myui.RGBA(255, 255, 255, 0.16).Mix(ColorAccentCyan, knobT)
+			knobX := r.X + 2.5 + knobT*(r.W-22.0)
 			p.Fill(r, trackCol, 11)
 			p.Fill(myui.Rect{X: knobX, Y: r.Y + 2.5, W: 17, H: 17}, ColorTextPrimary, 8.5)
 		})

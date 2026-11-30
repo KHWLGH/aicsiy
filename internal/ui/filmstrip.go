@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"path/filepath"
+	"time"
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/decoder"
@@ -55,7 +56,11 @@ func (a *AppUI) buildFilmstrip(c *myui.Context, stageW, imgW, imgH float32, inse
 			Height(50).Padding(5, 8).Gap(6).
 			AlignItems(myui.Center).
 			Radius(14).
-			Material(mat)
+			Material(mat).
+			Transition(myui.ElementTransition{
+				Duration: 180 * time.Millisecond,
+				Enter:    &myui.Motion{Y: 10, Opacity: 0},
+			})
 
 		// Mouse wheel over the filmstrip scrubs rapidly through the folder!
 		strip.HandleInput(func(ev myui.InputEvent) bool {

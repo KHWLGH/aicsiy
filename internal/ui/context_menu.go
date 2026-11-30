@@ -72,10 +72,11 @@ func (a *AppUI) buildStageContextMenu(
 		if ctxMenuItem(c, menu.Item(), IconSliders, editLbl, "E", st.Mode == app.ModeQuickEdit, false).Clicked() {
 			st.ToggleQuickEdit()
 		}
-		if ctxMenuItem(c, menu.Item(), nil, tr.MenuFit, "0", st.Viewport.FitMode, false).Clicked() {
+		isFit := st.Viewport.IsAtFit(stageW, stageH, imgW, imgH, insets)
+		if ctxMenuItem(c, menu.Item(), nil, tr.MenuFit, "0", isFit, false).Clicked() {
 			st.Viewport.Fit()
 		}
-		isActual := !st.Viewport.FitMode && st.Viewport.Percent(stageW, stageH, imgW, imgH, insets) == 100
+		isActual := !isFit && st.Viewport.Percent(stageW, stageH, imgW, imgH, insets) == 100
 		if ctxMenuItem(c, menu.Item(), nil, tr.MenuActual, "1", isActual, false).Clicked() && imgW > 0 {
 			st.Viewport.SetActualSize(-1, -1, stageW, stageH, imgW, imgH, insets)
 		}

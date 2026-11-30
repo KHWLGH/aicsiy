@@ -15,14 +15,41 @@ func (a *AppUI) buildHistogramCard(c *myui.Context, asset *decoder.Asset, compac
 		return
 	}
 	var hist cache.Histogram
-	if curPath := a.State.Playlist.Current(); curPath != "" {
+	curPath := a.State.Playlist.Current()
+	if curPath != "" {
 		hist = a.metaStore.Get(curPath, asset.Thumb).Hist
 	}
 	if asset.Thumb != nil && a.Recipe.HasColorEdits() {
-		recCopy := a.Recipe
-		hist = cache.ComputeTransformedHistogram(asset.Thumb, func(r, g, b float64) (float64, float64, float64) {
-			return editor.EvalGradeSRGB(r, g, b, recCopy)
-		})
+		rec := a.Recipe
+		hc := &a.histCache
+		if hc.valid &&
+			hc.path == curPath &&
+			hc.exposure == rec.Exposure &&
+			hc.contrast == rec.Contrast &&
+			hc.highlights == rec.Highlights &&
+			hc.shadows == rec.Shadows &&
+			hc.warmth == rec.Warmth &&
+			hc.tint == rec.Tint &&
+			hc.vibrance == rec.Vibrance &&
+			hc.saturation == rec.Saturation {
+			hist = hc.hist
+		} else {
+			recCopy := rec
+			hist = cache.ComputeTransformedHistogram(asset.Thumb, func(r, g, b float64) (float64, float64, float64) {
+				return editor.EvalGradeSRGB(r, g, b, recCopy)
+			})
+			hc.path = curPath
+			hc.exposure = rec.Exposure
+			hc.contrast = rec.Contrast
+			hc.highlights = rec.Highlights
+			hc.shadows = rec.Shadows
+			hc.warmth = rec.Warmth
+			hc.tint = rec.Tint
+			hc.vibrance = rec.Vibrance
+			hc.saturation = rec.Saturation
+			hc.hist = hist
+			hc.valid = true
+		}
 	}
 	h := float32(72)
 	key := "insp-hist"

@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"time"
+
 	"aicsiy/internal/app"
 
 	"github.com/egoist/mygo/plugins/glass"
@@ -14,7 +16,7 @@ import (
 //   2. Content & Panel Interior Layer        -> Calm standard matte grouped surfaces (zero Glass-on-Glass)
 var (
 	ColorDarkroomBg        = myui.Hex("#161618")              // Reference neutral darkroom charcoal
-	ColorAcrylicVeil       = myui.RGBA(12, 13, 17, 0.56)      // Deep darkroom charcoal veil over foreground+background OS Acrylic
+	ColorAcrylicVeil       = myui.RGBA(10, 12, 18, 0.10)      // Whisper-light 10% veil so ~90% genuine Win11 Dark Acrylic breathes through
 	ColorPureBlackBg       = myui.Hex("#0A0A0C")              // OLED pure black
 	ColorTextPrimary       = myui.Hex("#F8FAFC")              // High-contrast crisp white primary label
 	ColorTextSecondary     = myui.Hex("#CBD5E1")              // Clear readable secondary label
@@ -35,9 +37,12 @@ var (
 	ColorPhotoShadow       = myui.RGBA(0, 0, 0, 0.48)         // Gallery print shadow behind photo
 	ColorModalShadow       = myui.RGBA(0, 0, 0, 0.66)         // Elevation shadow strictly for modal windows
 	ColorModalBorder       = myui.RGBA(255, 255, 255, 0.16)   // Crisp frosted window perimeter hairline
-	ColorSettingsSidebarBg = myui.RGBA(14, 16, 22, 0.72)      // Translucent deep smoked sidebar vibrancy
-	ColorSettingsContentBg = myui.RGBA(22, 24, 31, 0.76)      // Translucent smoked dark glass over heavy Gaussian blur
-	ColorSettingsHeaderBg  = myui.RGBA(28, 31, 40, 0.52)      // Subtle translucent settings header strip
+	ColorSettingsSidebarBg  = myui.RGBA(14, 16, 22, 0.44)      // Translucent smoked glass tint for left Settings rail
+	ColorSettingsContentBg  = myui.Hex("#18191E")              // Calm opaque normal dark background for right Settings pane
+	ColorSettingsCardBg     = myui.Hex("#202229")              // Elevated soft matte card inside Settings right pane
+	ColorSettingsCardBorder = myui.RGBA(255, 255, 255, 0.045)  // Whisper-soft card hairline inside Settings
+	ColorSettingsDivider    = myui.RGBA(255, 255, 255, 0.035)  // Ultra-soft inset row divider inside Settings
+	ColorSettingsSplitSep   = myui.RGBA(255, 255, 255, 0.04)   // Subtle seam between left glass sidebar & right solid pane
 	ColorKeyCapBg          = myui.RGBA(255, 255, 255, 0.10)   // Keyboard shortcut badge fill
 	ColorKeyCapBorder      = myui.RGBA(255, 255, 255, 0.18)   // Keyboard shortcut badge border
 	ColorDangerHover    = myui.RGBA(239, 68, 68, 0.82)     // Window close button hover fill
@@ -129,6 +134,11 @@ func StyleMatteCard(elem myui.Element, radius float32) myui.Element {
 	return elem.Radius(radius).Background(ColorMatteCardBg).Border(1, ColorMatteBorder)
 }
 
+// StyleSettingsCard styles a calm elevated matte group card on the solid Settings content pane.
+func StyleSettingsCard(elem myui.Element, radius float32) myui.Element {
+	return elem.Radius(radius).Background(ColorSettingsCardBg).Border(1, ColorSettingsCardBorder)
+}
+
 // StyleSegmentedTrack styles a recessed segmented control container inside a sidebar or modal.
 func StyleSegmentedTrack(elem myui.Element, radius float32) myui.Element {
 	return elem.Radius(radius).Background(ColorMatteTrackBg).Border(1, ColorMatteBorder)
@@ -137,7 +147,7 @@ func StyleSegmentedTrack(elem myui.Element, radius float32) myui.Element {
 // StyleMattePill styles an interactive button or segmented item inside a Liquid Glass capsule or panel
 // with crisp luminous frosted feedback on hover and selection.
 func StyleMattePill(elem myui.Element, radius float32, active, hovered bool) myui.Element {
-	elem.Radius(radius)
+	elem.Radius(radius).Transition(myui.ElementTransition{Duration: 120 * time.Millisecond, Colors: true})
 	if active {
 		return elem.Background(ColorPillActive).Border(1, myui.RGBA(255, 255, 255, 0.28))
 	}
@@ -149,7 +159,7 @@ func StyleMattePill(elem myui.Element, radius float32, active, hovered bool) myu
 
 // StyleSubtleBtn styles a standalone frosted acrylic/glass button inside a panel or modal.
 func StyleSubtleBtn(elem myui.Element, radius float32, active, hovered bool) myui.Element {
-	elem.Radius(radius)
+	elem.Radius(radius).Transition(myui.ElementTransition{Duration: 120 * time.Millisecond, Colors: true})
 	if active {
 		return elem.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
 	}

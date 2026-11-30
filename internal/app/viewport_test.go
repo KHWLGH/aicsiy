@@ -92,3 +92,51 @@ func TestViewportZoomBelowAndAboveFitNeverDriftsFromSafeCenter(t *testing.T) {
 		}
 	}
 }
+
+func TestZoomFromSmallToFitSnapsAndRecognizesFit(t *testing.T) {
+	vp := NewViewport()
+	insets := DefaultInspectInsets()
+	stageW, stageH := float32(1200), float32(800)
+	imgW, imgH := float32(2400), float32(1600)
+	cx, cy := vp.AnchorCenter(stageW, stageH, imgW, imgH, insets)
+	fit := vp.FitScale(stageW, stageH, imgW, imgH, insets)
+
+	// Start zoomed well below Fit (e.g. 55% of FitScale)
+	vp.FitMode = false
+	vp.Scale = fit * 0.55
+	if vp.IsAtFit(stageW, stageH, imgW, imgH, insets) {
+		t.Fatalf("expected IsAtFit=false at 0.55*fit")
+	}
+
+	// Step UP repeatedly with standard mouse wheel factor (1.18) -> must snap cleanly into FitMode!
+	snapped := false
+	for i := 0; i < 6; i++ {
+		vp.ZoomAt(cx, cy, stageW, stageH, imgW, imgH, 1.18, insets)
+		if vp.FitMode && vp.IsAtFit(stageW, stageH, imgW, imgH, insets) {
+			snapped = true
+			break
+		}
+	}
+	if !snapped {
+		t.Fatalf("expected zooming up from < Fit across FitScale to snap cleanly into FitMode (scale=%.4f fit=%.4f)", vp.Scale, fit)
+	}
+
+	// One more zoom-in step from Fit must smoothly enter zoomed roaming (> Fit)
+	vp.ZoomAt(cx, cy, stageW, stageH, imgW, imgH, 1.18, insets)
+	if vp.FitMode || vp.IsAtFit(stageW, stageH, imgW, imgH, insets) || !vp.IsRoaming(stageW, stageH, imgW, imgH, insets) {
+		t.Fatalf("expected zooming in past Fit to exit FitMode and start roaming (fitMode=%v scale=%.4f fit=%.4f)", vp.FitMode, vp.Scale, fit)
+	}
+
+	// Manually setting Scale == fit with FitMode=false must still be recognized by IsAtFit & ToggleFitOrActual
+	vp.FitMode = false
+	vp.Scale = fit
+	vp.OffsetX = 0
+	vp.OffsetY = 0
+	if !vp.IsAtFit(stageW, stageH, imgW, imgH, insets) {
+		t.Fatalf("expected IsAtFit=true when Scale matches FitScale and centered")
+	}
+	vp.ToggleFitOrActual(cx, cy, stageW, stageH, imgW, imgH, insets)
+	if vp.FitMode || math.Abs(float64(vp.Scale-1.0)) > 0.01 {
+		t.Fatalf("expected ToggleFitOrActual from Fit percentage to switch to 1:1, got fitMode=%v scale=%.3f", vp.FitMode, vp.Scale)
+	}
+}

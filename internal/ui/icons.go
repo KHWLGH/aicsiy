@@ -27,11 +27,13 @@ var (
 	IconTrash        = strokeIcon(`<path d="M3 4.5h10M6 4.5V3.2A1 1 0 0 1 7 2.2h2a1 1 0 0 1 1 1v1.3M4.5 4.5l.6 8.3a1.2 1.2 0 0 0 1.2 1.1h3.4a1.2 1.2 0 0 0 1.2-1.1l.6-8.3"/>`)
 	IconCheck        = strokeIcon(`<path d="M3.2 8.4L6.4 11.6L12.8 4.8"/>`)
 
-	// Rotate CW & CCW + Flip H & V
-	IconRotate    = strokeIcon(`<path d="M13 7.5A5.1 5.1 0 1 0 11.4 11.7"/><path d="M13 3.4v4.1H8.9"/>`)
-	IconRotateCCW = strokeIcon(`<path d="M3 7.5A5.1 5.1 0 1 1 4.6 11.7"/><path d="M3 3.4v4.1h4.1"/>`)
-	IconFlipH     = strokeIcon(`<path d="M8 2.2v11.6" stroke-dasharray="1.8 1.8"/><path d="M2.2 11.5L6 4.5v7z"/><path d="M13.8 11.5L10 4.5v7z"/>`)
-	IconFlipV     = strokeIcon(`<path d="M2.2 8h11.6" stroke-dasharray="1.8 1.8"/><path d="M4.5 2.2L11.5 6h-7z"/><path d="M4.5 13.8L11.5 10h-7z"/>`)
+	// Rotate CW & CCW + Flip H & V + Eye & Aspect Swap
+	IconRotate     = strokeIcon(`<path d="M13 7.5A5.1 5.1 0 1 0 11.4 11.7"/><path d="M13 3.4v4.1H8.9"/>`)
+	IconRotateCCW  = strokeIcon(`<path d="M3 7.5A5.1 5.1 0 1 1 4.6 11.7"/><path d="M3 3.4v4.1h4.1"/>`)
+	IconFlipH      = strokeIcon(`<path d="M8 2.2v11.6" stroke-dasharray="1.8 1.8"/><path d="M2.2 11.5L6 4.5v7z"/><path d="M13.8 11.5L10 4.5v7z"/>`)
+	IconFlipV      = strokeIcon(`<path d="M2.2 8h11.6" stroke-dasharray="1.8 1.8"/><path d="M4.5 2.2L11.5 6h-7z"/><path d="M4.5 13.8L11.5 10h-7z"/>`)
+	IconEye        = strokeIcon(`<path d="M1.8 8s2.3-4.2 6.2-4.2S14.2 8 14.2 8s-2.3 4.2-6.2 4.2S1.8 8 1.8 8z"/><circle cx="8" cy="8" r="2"/>`)
+	IconSwapAspect = strokeIcon(`<path d="M3.5 5.5h9M9.8 3L12.5 5.5 9.8 8M12.5 10.5h-9M6.2 8L3.5 10.5 6.2 13"/>`)
 
 	// Quick Edit Dock & Action Icons
 	IconCrop       = strokeIcon(`<path d="M4.5 2v9.5H14"/><path d="M2 4.5h9.5V14"/>`)

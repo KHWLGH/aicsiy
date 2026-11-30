@@ -45,6 +45,21 @@ type AppUI struct {
 	activeEditPath string
 	sessionEdits   map[string]*imageSession
 
+	// Cached graded histogram to avoid recomputing CPU pixel histograms on non-grading frames
+	histCache struct {
+		path       string
+		exposure   float64
+		contrast   float64
+		highlights float64
+		shadows    float64
+		warmth     float64
+		tint       float64
+		vibrance   float64
+		saturation float64
+		valid      bool
+		hist       cache.Histogram
+	}
+
 	// Command Palette (Ctrl+K) & Right-Click Context Menu state
 	paletteQuery    string
 	paletteSelected int
@@ -85,6 +100,9 @@ func NewAppUI(state *app.State) *AppUI {
 	}
 	a.annotateUI.Tool = editor.AnnotateArrow
 	a.annotateUI.SelectedIdx = -1
+	a.annotateUI.TextScale = 0.036
+	a.annotateUI.TextBold = true
+	a.annotateUI.Opacity = 1.0
 	notify := func() {
 		if state.Host != nil {
 			state.Host.Update(func() {})
@@ -287,7 +305,7 @@ func (a *AppUI) View(c *myui.Context) {
 	if st.SidebarOpen && !st.PureCanvas {
 		targetDrawerW = DrawerExpandedWidth
 	}
-	drawerW := root.Animate("drawer-width", targetDrawerW, 180*time.Millisecond)
+	drawerW := root.AnimateTo("drawer-width", targetDrawerW, myui.Animation{Duration: 200 * time.Millisecond, Ease: myui.EaseOut})
 	stageW := max(winW-drawerW, 240)
 
 	var (
@@ -305,19 +323,20 @@ func (a *AppUI) View(c *myui.Context) {
 				drawer := myui.Row(c.Key("right-drawer")).
 					Width(drawerW).FillHeight().Shrink(0).Clip()
 				if hasOSAcrylic {
-					// Deep frosted charcoal over native OS Dark Acrylic so Inspector & Quick Edit stay crisp
-					drawer.Background(myui.RGBA(14, 16, 22, 0.74))
+					// Layered frosted charcoal over native OS Dark Acrylic so desktop depth breathes through softly
+					drawer.Background(myui.RGBA(14, 16, 22, 0.50))
 				} else {
 					drawer.Material(a.drawerGlass())
 				}
 				drawer.Children(func() {
 					myui.Box(c).Width(1).FillHeight().Shrink(0).Background(ColorDrawerSep)
-					myui.Column(c).Grow(1).FillHeight().MinHeight(0).Children(func() {
+					// Fixed inner width avoids expensive text/slider reflow squishing while drawerW animates!
+					myui.Column(c).Width(DrawerExpandedWidth - 1).FillHeight().MinHeight(0).Shrink(0).Children(func() {
 						drag := myui.Box(c.Key("drawer-top-drag")).Height(52).FillWidth().Shrink(0).DragWindow()
 						if drag.Hovered() {
 							topHovered = true
 						}
-						a.buildDrawer(c, drawerW)
+						a.buildDrawer(c, DrawerExpandedWidth)
 					})
 				})
 			}

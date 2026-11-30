@@ -20,7 +20,10 @@ var Contrast float
 var Highlights float
 var Shadows float
 var Warmth float
+var Tint float
+var Vibrance float
 var Saturation float
+var Vignette float
 var StraightenRad float
 var AutoZoom float
 var FullAspect float
@@ -50,11 +53,16 @@ func gradeColor(rgb vec3) vec3 {
 	gain := exp2(Exposure)
 	lin = lin * gain
 
-	// 3. Luminance-balanced Warmth
+	// 3. Luminance-balanced Warmth & Green-Magenta Tint
 	w := Warmth / 50.0
 	lin.r = lin.r * (1.0 + 0.16*w)
 	lin.g = lin.g * (1.0 + 0.02*w)
 	lin.b = lin.b * (1.0 - 0.18*w)
+
+	t := Tint / 50.0
+	lin.r = lin.r * (1.0 + 0.07*t)
+	lin.g = lin.g * (1.0 - 0.14*t)
+	lin.b = lin.b * (1.0 + 0.07*t)
 
 	lin = clamp(lin, vec3(0.0), vec3(1.0))
 
@@ -79,7 +87,16 @@ func gradeColor(rgb vec3) vec3 {
 	sg = clamp01((sg-0.5)*cf + 0.5)
 	sb = clamp01((sb-0.5)*cf + 0.5)
 
-	// 7. Perceptual Rec.709 Saturation
+	// 7. Smart Vibrance
+	maxC := max(sr, max(sg, sb))
+	minC := min(sr, min(sg, sb))
+	vibBoost := (Vibrance / 50.0) * 0.75 * (1.0 - (maxC - minC))
+	lumV := 0.2126*sr + 0.7152*sg + 0.0722*sb
+	sr = clamp01(lumV + (sr-lumV)*(1.0+vibBoost))
+	sg = clamp01(lumV + (sg-lumV)*(1.0+vibBoost))
+	sb = clamp01(lumV + (sb-lumV)*(1.0+vibBoost))
+
+	// 8. Perceptual Rec.709 Saturation
 	sat := 1.0 + (Saturation / 50.0)
 	lum2 := 0.2126*sr + 0.7152*sg + 0.0722*sb
 	return vec3(
@@ -164,6 +181,16 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 	rgb := c.rgb / c.a
 	graded := gradeColor(rgb)
+	if abs(Vignette) > 0.05 {
+		vDist := length((uv - vec2(0.5)) * 2.0)
+		falloff := smoothstep(0.42, 1.42, vDist)
+		amount := (Vignette / 50.0) * 0.65 * falloff
+		if amount < 0.0 {
+			graded = graded * clamp01(1.0+amount)
+		} else {
+			graded = clamp(graded+(vec3(1.0)-graded)*(amount*0.75), vec3(0.0), vec3(1.0))
+		}
+	}
 	return vec4(graded*c.a, c.a)
 }
 `)
@@ -174,7 +201,10 @@ var (
 	uHighlights    = gradeShader.Uniform("Highlights")
 	uShadows       = gradeShader.Uniform("Shadows")
 	uWarmth        = gradeShader.Uniform("Warmth")
+	uTint          = gradeShader.Uniform("Tint")
+	uVibrance      = gradeShader.Uniform("Vibrance")
 	uSaturation    = gradeShader.Uniform("Saturation")
+	uVignette      = gradeShader.Uniform("Vignette")
 	uStraightenRad = gradeShader.Uniform("StraightenRad")
 	uAutoZoom      = gradeShader.Uniform("AutoZoom")
 	uFullAspect    = gradeShader.Uniform("FullAspect")
@@ -296,7 +326,10 @@ func (g *GPUGrader) DrawBitmap(
 		Float(uHighlights, float32(recipe.Highlights)).
 		Float(uShadows, float32(recipe.Shadows)).
 		Float(uWarmth, float32(recipe.Warmth)).
+		Float(uTint, float32(recipe.Tint)).
+		Float(uVibrance, float32(recipe.Vibrance)).
 		Float(uSaturation, float32(recipe.Saturation)).
+		Float(uVignette, float32(recipe.Vignette)).
 		Float(uStraightenRad, float32(recipe.StraightenDeg*math.Pi/180.0)).
 		Float(uAutoZoom, float32(autoZoom)).
 		Float(uFullAspect, float32(fullAspect)).

@@ -19,6 +19,7 @@ const (
 	accentDisabled                = 0
 	accentEnableAcrylicBlurBehind = 4
 
+	dwmwaUseImmersiveDarkMode   = 20
 	dwmwaWindowCornerPreference = 33
 	dwmwcpRound                 = 2
 	dwmwaSystemBackdropType     = 38
@@ -39,13 +40,22 @@ type windowCompositionAttribData struct {
 	CbData uintptr
 }
 
-// ApplyWindowAcrylic applies Windows Composition Acrylic blur that stays active in BOTH
-// foreground and unfocused background windows (unlike DWMWA_SYSTEMBACKDROP_TYPE=3, which
-// turns flat opaque grey when the window loses focus), while preserving Win11 rounded corners.
+// ApplyWindowAcrylic enables genuine Windows 11 DWM Dark Acrylic (DWMSBT_TRANSIENTWINDOW=3)
+// with immersive dark mode and native rounded corners over MyGo's DirectComposition window,
+// falling back to translucent WCA Acrylic only on legacy Windows 10 builds (< 22621).
 func ApplyWindowAcrylic(hwnd uintptr, enabled bool) {
 	if hwnd == 0 {
 		return
 	}
+
+	// Ensure DWM dark mode recipe (so Acrylic renders deep darkroom glass instead of milky white)
+	darkMode := uint32(1)
+	_, _, _ = procDwmSetWindowAttributeAcr.Call(
+		hwnd,
+		dwmwaUseImmersiveDarkMode,
+		uintptr(unsafe.Pointer(&darkMode)),
+		unsafe.Sizeof(darkMode),
+	)
 
 	// Preserve native Windows 11 rounded corners cleanly
 	cornerPref := uint32(dwmwcpRound)
@@ -56,7 +66,36 @@ func ApplyWindowAcrylic(hwnd uintptr, enabled bool) {
 		unsafe.Sizeof(cornerPref),
 	)
 
-	// Clear DWM's focus-sensitive system backdrop so our WCA accent controls blur consistently
+	if enabled {
+		backdrop := uint32(dwmsbtTransientWindow)
+		hr, _, _ := procDwmSetWindowAttributeAcr.Call(
+			hwnd,
+			dwmwaSystemBackdropType,
+			uintptr(unsafe.Pointer(&backdrop)),
+			unsafe.Sizeof(backdrop),
+		)
+		// S_OK (0): native Win11 DWM Acrylic is active — do NOT override with legacy WCA
+		if hr == 0 {
+			return
+		}
+
+		// Legacy Windows 10 fallback when DWMWA_SYSTEMBACKDROP_TYPE is unsupported
+		policy := accentPolicy{
+			AccentState:   accentEnableAcrylicBlurBehind,
+			AccentFlags:   2,
+			GradientColor: 0x66161311, // ~40% translucent dark charcoal fallback
+		}
+		data := windowCompositionAttribData{
+			Attrib: wcaAccentPolicy,
+			PvData: unsafe.Pointer(&policy),
+			CbData: unsafe.Sizeof(policy),
+		}
+		if err := procSetWindowCompositionAttr.Find(); err == nil {
+			_, _, _ = procSetWindowCompositionAttr.Call(hwnd, uintptr(unsafe.Pointer(&data)))
+		}
+		return
+	}
+
 	backdrop := uint32(dwmsbtNone)
 	_, _, _ = procDwmSetWindowAttributeAcr.Call(
 		hwnd,
@@ -64,40 +103,15 @@ func ApplyWindowAcrylic(hwnd uintptr, enabled bool) {
 		uintptr(unsafe.Pointer(&backdrop)),
 		unsafe.Sizeof(backdrop),
 	)
-
-	var policy accentPolicy
-	if enabled {
-		policy = accentPolicy{
-			AccentState:   accentEnableAcrylicBlurBehind,
-			AccentFlags:   2,
-			GradientColor: 0xB8181513, // ~72% deep neutral darkroom charcoal (#131518)
-		}
-	} else {
-		policy = accentPolicy{
-			AccentState: accentDisabled,
-		}
+	policy := accentPolicy{
+		AccentState: accentDisabled,
 	}
-
 	data := windowCompositionAttribData{
 		Attrib: wcaAccentPolicy,
 		PvData: unsafe.Pointer(&policy),
 		CbData: unsafe.Sizeof(policy),
 	}
 	if err := procSetWindowCompositionAttr.Find(); err == nil {
-		r, _, _ := procSetWindowCompositionAttr.Call(hwnd, uintptr(unsafe.Pointer(&data)))
-		if r != 0 {
-			return
-		}
-	}
-
-	// Fallback if SetWindowCompositionAttribute is unavailable on a future OS build
-	if enabled {
-		fb := uint32(dwmsbtTransientWindow)
-		_, _, _ = procDwmSetWindowAttributeAcr.Call(
-			hwnd,
-			dwmwaSystemBackdropType,
-			uintptr(unsafe.Pointer(&fb)),
-			unsafe.Sizeof(fb),
-		)
+		_, _, _ = procSetWindowCompositionAttr.Call(hwnd, uintptr(unsafe.Pointer(&data)))
 	}
 }

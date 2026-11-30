@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	myui "github.com/egoist/mygo/ui"
 )
@@ -36,6 +37,10 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 			AlignItems(myui.Center).
 			Padding(88, 24, 24, 24).
 			Background(myui.RGBA(8, 9, 12, 0.48)).
+			Transition(myui.ElementTransition{
+				Duration: 140 * time.Millisecond,
+				Enter:    &myui.Motion{Opacity: 0},
+			}).
 			Modal()
 
 		backdrop.Children(func() {
@@ -44,6 +49,10 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 				Radius(18).Clip().
 				Material(a.modalGlass()).
 				Shadow(0, 20, 48, 0, ColorModalShadow).
+				Transition(myui.ElementTransition{
+					Duration: 170 * time.Millisecond,
+					Enter:    &myui.Motion{Y: 8, Scale: 0.97, Opacity: 0},
+				}).
 				Role(myui.RoleDialog).
 				Label("Command Palette").
 				ObserveInput(func(ev myui.InputEvent) {

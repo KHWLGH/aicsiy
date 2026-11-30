@@ -120,6 +120,7 @@ func RenderEdited(src image.Image, recipe Recipe, rotation90 int, annotations []
 					r, g, b, a := sampleBilinearNRGBA(nrgba, srcU*float64(sw)-0.5, srcV*float64(sh)-0.5)
 					if a > 0.0001 && hasGrade {
 						r, g, b = EvalGradeSRGB(r, g, b, recipe)
+						r, g, b = ApplyVignetteSRGB(r, g, b, (float64(ox)+0.5)/float64(outW), (float64(oy)+0.5)/float64(outH), recipe.Vignette)
 					}
 
 					off := rowOff + ox*4

@@ -166,9 +166,7 @@ func (s *State) ActiveInsets() SafeInsets {
 		return PureCanvasInsets()
 	}
 	if s.Mode == ModeQuickEdit {
-		insets := QuickEditInsets()
-		insets.Bottom = 104
-		return insets
+		return QuickEditInsets()
 	}
 	if s.Mode == ModeAnnotate {
 		return SafeInsets{Top: 64, Bottom: 76, Left: 28, Right: 28}

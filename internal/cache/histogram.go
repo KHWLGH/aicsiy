@@ -36,8 +36,8 @@ func ComputeTransformedHistogram(img image.Image, fn func(r, g, b float64) (floa
 	}
 
 	var rCnt, gCnt, bCnt, lCnt [HistBins]float64
-	stepX := max(w/96, 1)
-	stepY := max(ht/96, 1)
+	stepX := max(w/72, 1)
+	stepY := max(ht/72, 1)
 	samples := 0
 
 	if nrgba, ok := img.(*image.NRGBA); ok {

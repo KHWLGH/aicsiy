@@ -152,7 +152,14 @@ type Strings struct {
 	Highlights        string
 	Shadows           string
 	Warmth            string
+	Tint              string
+	Vibrance          string
 	Saturation        string
+	Vignette          string
+	SwapAspectTip     string
+	LightGroupHeading string
+	ColorGroupHeading string
+	OpticsGroupHeading string
 	SliderResetTip    string
 	Reset             string
 	SaveCopy          string
@@ -195,9 +202,26 @@ type Strings struct {
 	ToolStep        string
 	ToolText        string
 	ToolMosaic      string
-	TextPrompt      string
-	TextPlaceholder string
-	Undo            string
+	TextPrompt       string
+	TextPlaceholder  string
+	TextStyleHeading string
+	StyleBadge       string
+	StyleSolid       string
+	StyleOutline     string
+	StyleHighlight   string
+	FontSans         string
+	FontSerif        string
+	FontMono         string
+	TextSizeLabel    string
+	FillHeading      string
+	FillOutline      string
+	FillSoft         string
+	FillSolid        string
+	OpacityLabel     string
+	LayerFront       string
+	LayerBack        string
+	LayerDuplicate   string
+	Undo             string
 	Redo            string
 	Clear           string
 	DeleteSelected  string
@@ -428,13 +452,20 @@ var zhStrings = Strings{
 	PresetMono:        "黑白",
 	PresetPunch:       "高反差",
 	AdjustHeading:     "光色调节",
-	Exposure:          "曝光",
-	Contrast:          "对比度",
-	Highlights:        "高光",
-	Shadows:           "阴影",
-	Warmth:            "色温",
-	Saturation:        "饱和度",
-	SliderResetTip:    "双击归零",
+	Exposure:           "曝光",
+	Contrast:           "对比度",
+	Highlights:         "高光",
+	Shadows:            "阴影",
+	Warmth:             "色温",
+	Tint:               "色调",
+	Vibrance:           "鲜艳度",
+	Saturation:         "饱和度",
+	Vignette:           "暗角",
+	SwapAspectTip:      "切换横竖构图比例",
+	LightGroupHeading:  "光影",
+	ColorGroupHeading:  "色彩",
+	OpticsGroupHeading: "光学效果",
+	SliderResetTip:     "双击归零",
 	Reset:             "重置",
 	SaveCopy:          "保存副本",
 	SaveOverwrite:     "覆盖原图",
@@ -475,9 +506,26 @@ var zhStrings = Strings{
 	ToolStep:          "序号",
 	ToolText:          "文字",
 	ToolMosaic:        "马赛克",
-	TextPrompt:        "输入标注文字（回车确认，Esc 取消）",
-	TextPlaceholder:   "输入标注文字...",
-	Undo:              "撤销",
+	TextPrompt:       "输入标注文字（回车确认，Esc 取消）",
+	TextPlaceholder:  "输入标注文字...",
+	TextStyleHeading: "文字样式与排版",
+	StyleBadge:       "卡片",
+	StyleSolid:       "实底",
+	StyleOutline:     "描边",
+	StyleHighlight:   "底纹",
+	FontSans:         "无衬线",
+	FontSerif:        "衬线",
+	FontMono:         "等宽",
+	TextSizeLabel:    "字号",
+	FillHeading:      "图形填充",
+	FillOutline:      "仅描边",
+	FillSoft:         "半透明",
+	FillSolid:        "实心遮挡",
+	OpacityLabel:     "不透明度",
+	LayerFront:       "置顶",
+	LayerBack:        "置底",
+	LayerDuplicate:   "复制",
+	Undo:             "撤销",
 	Redo:              "重做",
 	Clear:             "清空",
 	DeleteSelected:    "删除选中",
@@ -703,13 +751,20 @@ var enStrings = Strings{
 	PresetMono:        "Mono",
 	PresetPunch:       "Punchy",
 	AdjustHeading:     "Adjustments",
-	Exposure:          "Exposure",
-	Contrast:          "Contrast",
-	Highlights:        "Highlights",
-	Shadows:           "Shadows",
-	Warmth:            "Warmth",
-	Saturation:        "Saturation",
-	SliderResetTip:    "Double-click to reset to 0",
+	Exposure:           "Exposure",
+	Contrast:           "Contrast",
+	Highlights:         "Highlights",
+	Shadows:            "Shadows",
+	Warmth:             "Warmth",
+	Tint:               "Tint",
+	Vibrance:           "Vibrance",
+	Saturation:         "Saturation",
+	Vignette:           "Vignette",
+	SwapAspectTip:      "Swap landscape / portrait aspect",
+	LightGroupHeading:  "Light",
+	ColorGroupHeading:  "Color",
+	OpticsGroupHeading: "Optics",
+	SliderResetTip:     "Double-click to reset to 0",
 	Reset:             "Reset",
 	SaveCopy:          "Save Copy",
 	SaveOverwrite:     "Overwrite",
@@ -750,9 +805,26 @@ var enStrings = Strings{
 	ToolStep:          "Step Counter",
 	ToolText:          "Text",
 	ToolMosaic:        "Mosaic",
-	TextPrompt:        "Type annotation text (Enter to confirm, Esc to cancel)",
-	TextPlaceholder:   "Type label...",
-	Undo:              "Undo",
+	TextPrompt:       "Type annotation text (Enter to confirm, Esc to cancel)",
+	TextPlaceholder:  "Type label...",
+	TextStyleHeading: "Text Style & Font",
+	StyleBadge:       "Card",
+	StyleSolid:       "Solid",
+	StyleOutline:     "Outline",
+	StyleHighlight:   "Ribbon",
+	FontSans:         "Sans",
+	FontSerif:        "Serif",
+	FontMono:         "Mono",
+	TextSizeLabel:    "Size",
+	FillHeading:      "Shape Fill",
+	FillOutline:      "Stroke",
+	FillSoft:         "Soft Fill",
+	FillSolid:        "Solid",
+	OpacityLabel:     "Opacity",
+	LayerFront:       "Front",
+	LayerBack:        "Back",
+	LayerDuplicate:   "Clone",
+	Undo:             "Undo",
 	Redo:              "Redo",
 	Clear:             "Clear",
 	DeleteSelected:    "Delete",

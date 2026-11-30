@@ -166,7 +166,11 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 		t.Fatalf("expected maximized=true")
 	}
 
-	// 2. Main Inspect bar has BOTH CW and CCW icon rotate buttons!
+	// 2. Main Inspect bottom dock has BOTH CW and CCW icon rotate buttons (moved down from top bar!)
+	cwRect, foundCW := tt.Find("Rotate 90° clockwise (R)")
+	if !foundCW || cwRect.Y < 700 {
+		t.Fatalf("expected CW rotate button to live in bottom dock (Y>=700), found=%v rect=%+v", foundCW, cwRect)
+	}
 	if err := tt.Click("Rotate 90° clockwise (R)"); err != nil {
 		t.Fatalf("Click CW rotate icon button failed: %v", err)
 	}
@@ -202,17 +206,20 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 	waitReady(t, st)
 	tt.Frame()
 
-	// 5. Press E -> morphs in place into Blueprint Fig. 2 Quick Edit:
-	//    Verify bottom 4 circular buttons (Crop, Rotate 90°, Annotate, Compare) + floating non-bottom-touching Straighten Dial!
+	// 5. Press E -> morphs in place into Quick Edit:
+	//    Verify icon-only dock buttons (Crop, [Rotate CCW | Rotate CW] capsule, Annotate, Compare) + rounder circular Straighten Dial!
 	tt.Key(0, myui.KeyE)
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 	if st.Mode != app.ModeQuickEdit || !st.CropActive {
 		t.Fatalf("expected ModeQuickEdit with CropActive=true")
 	}
-	for _, want := range []string{"Crop", "Rotate 90°", "Annotate", "Compare", "Aspect", "Adjustments", "Exposure", "Save Copy"} {
+	if tt.HasText("Rotate 90°") {
+		t.Fatalf("Quick Edit dock should use two separate icon-only rotate buttons, not 'Rotate 90°'")
+	}
+	for _, want := range []string{"Crop", "Rotate CCW", "Rotate CW", "Annotate", "Compare", "Aspect", "Adjustments", "Exposure", "Tint", "Vibrance", "Vignette", "Save Copy"} {
 		if !tt.HasText(want) {
-			t.Fatalf("Blueprint Fig. 2 Quick Edit missing %q; got: %v", want, tt.Texts())
+			t.Fatalf("Quick Edit missing %q; got: %v", want, tt.Texts())
 		}
 	}
 	dialRect, ok := tt.Find("Straighten Dial")
@@ -222,8 +229,9 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 	if math.Abs(float64((dialRect.Y+dialRect.H)-800)) > 1.0 {
 		t.Fatalf("Mechanical Straighten Dial must be hard-mounted flush at Bottom(0) (y+h=800), got %.1f", dialRect.Y+dialRect.H)
 	}
-	if dialRect.W < 330 {
-		t.Fatalf("expected responsive generous Straighten Dial width >= 330, got %.1f", dialRect.W)
+	roundness := (dialRect.W * 0.5) / max(dialRect.H, 1)
+	if dialRect.W < 200 || dialRect.W > 260 || roundness < 0.90 || roundness > 1.20 {
+		t.Fatalf("expected true circular Straighten Dial geometry (W in [200..260], R/H in [0.90..1.20]), got W=%.1f H=%.1f ratio=%.2f", dialRect.W, dialRect.H, roundness)
 	}
 
 	// Scrub mechanical wheel LEFT -> 1:1 rigid wheel rotation increases StraightenDeg > 0!
@@ -239,64 +247,55 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 	// Double-click dial resets to 0.0°
 	tt.ClickAt(dialCX, dialCY)
 	tt.ClickAt(dialCX, dialCY)
+	tt.Advance(180 * time.Millisecond)
 	tt.Frame()
 	if math.Abs(uiApp.Recipe.StraightenDeg) > 0.01 {
 		t.Fatalf("expected double-clicking mechanical wheel to reset StraightenDeg=0, got %.2f", uiApp.Recipe.StraightenDeg)
 	}
 
-	// Helper that clicks the EXACT center of the 42x42 circular Liquid Glass button (above its caption text!)
-	clickDockCircle := func(label string) {
-		t.Helper()
-		r, found := tt.Find(label)
-		if !found {
-			t.Fatalf("Quick Edit dock button %q not found", label)
-		}
-		cx := r.X + r.W*0.5
-		cy := r.Y + 21
-		if r.H < 30 {
-			// Matched the bottom caption Text node; step up 25 DIP into the center of the 42x42 circle!
-			cy = r.Y - 25
-		}
-		tt.ClickAt(cx, cy)
-		tt.Frame()
+	// 6. Click icon-only [Rotate CW] & [Rotate CCW] buttons inside the unified rotate box!
+	if err := tt.Click("Rotate CW"); err != nil {
+		t.Fatalf("Click Quick Edit Rotate CW icon button failed: %v", err)
 	}
-
-	// 6. Click [Rotate 90°] 42x42 circle twice (90 -> 180), then Shift-click twice back to 0!
-	clickDockCircle("Rotate 90°")
+	tt.Frame()
 	if st.Viewport.Rotation90 != 90 {
-		t.Fatalf("clicking 42x42 Rotate 90° circle failed: expected Rotation90=90, got %d", st.Viewport.Rotation90)
+		t.Fatalf("expected Rotation90=90 after Quick Edit Rotate CW, got %d", st.Viewport.Rotation90)
 	}
-	rRot, _ := tt.Find("Rotate 90°")
-	rotCX, rotCY := rRot.X+rRot.W*0.5, rRot.Y+21
-	if rRot.H < 30 {
-		rotCY = rRot.Y - 25
+	if err := tt.Click("Rotate CCW"); err != nil {
+		t.Fatalf("Click Quick Edit Rotate CCW icon button failed: %v", err)
 	}
-	tt.ClickAtWith(myui.Shift, rotCX, rotCY)
 	tt.Frame()
 	if st.Viewport.Rotation90 != 0 {
-		t.Fatalf("Shift-clicking 42x42 Rotate 90° circle failed: expected Rotation90=0, got %d", st.Viewport.Rotation90)
+		t.Fatalf("expected Rotation90=0 after Quick Edit Rotate CCW, got %d", st.Viewport.Rotation90)
 	}
 
-	// 7. Select 16:9 Aspect -> click 42x42 [Crop] circle button off -> verifies live GPU cropped stage!
+	// 7. Select 16:9 Aspect -> click icon-only [Crop] button off -> verifies live GPU cropped stage!
 	if err := tt.Click("16:9"); err != nil {
 		t.Fatalf("Click 16:9 failed: %v", err)
 	}
 	if uiApp.Recipe.Crop.IsFull() {
 		t.Fatalf("expected 16:9 crop to reduce 600x600 square")
 	}
-	clickDockCircle("Crop")
+	if err := tt.Click("Crop"); err != nil {
+		t.Fatalf("Click Quick Edit Crop icon button failed: %v", err)
+	}
+	tt.Frame()
 	if st.CropActive || !uiApp.isCropAppliedOnStage() {
-		t.Fatalf("clicking 42x42 Crop circle failed to toggle CropActive off")
+		t.Fatalf("clicking Crop icon failed to toggle CropActive off")
 	}
 	cw, ch := uiApp.displayedBaseSize(600, 600)
 	if math.Abs(float64(cw/ch)-16.0/9.0) > 0.02 {
 		t.Fatalf("expected live displayed cropped ratio ~16:9, got %.2fx%.2f", cw, ch)
 	}
 
-	// 8. Click 42x42 [Annotate] circle button -> switches into Dedicated Annotation Workspace (zero stacked bars + full zoom)!
-	clickDockCircle("Annotate")
+	// 8. Click icon-only [Annotate] button -> switches into Dedicated Annotation Workspace!
+	if err := tt.Click("Annotate"); err != nil {
+		t.Fatalf("Click Quick Edit Annotate icon button failed: %v", err)
+	}
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
 	if st.Mode != app.ModeAnnotate || st.CropActive {
-		t.Fatalf("clicking 42x42 Annotate circle failed to enter ModeAnnotate: Mode=%v CropActive=%v", st.Mode, st.CropActive)
+		t.Fatalf("clicking Annotate icon failed to enter ModeAnnotate: Mode=%v CropActive=%v", st.Mode, st.CropActive)
 	}
 	if _, dialStillVisible := tt.Find("Straighten Dial"); dialStillVisible {
 		t.Fatalf("expected Straighten Dial to be replaced by dedicated Annotation bottom dock in ModeAnnotate")
@@ -343,7 +342,7 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 		t.Fatalf("expected Step Counter 1 & 2, got %+v", uiApp.Annotations.Items)
 	}
 
-	// Place an inline Text annotation!
+	// Place an inline Text annotation & switch its TextStyle / TextFont via the Right Sidebar!
 	if err := tt.Click("Text"); err != nil {
 		t.Fatalf("Click Text tool failed: %v", err)
 	}
@@ -357,6 +356,16 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 	tt.Frame()
 	if len(uiApp.Annotations.Items) != 3 || uiApp.Annotations.Items[2].Text != "Focus Here" {
 		t.Fatalf("expected committed text annotation 'Focus Here', got %+v", uiApp.Annotations.Items)
+	}
+	if err := tt.Click("Solid"); err != nil {
+		t.Fatalf("Click TextStyle Solid in right sidebar failed: %v", err)
+	}
+	if err := tt.Click("Serif"); err != nil {
+		t.Fatalf("Click TextFont Serif in right sidebar failed: %v", err)
+	}
+	tt.Frame()
+	if uiApp.Annotations.Items[2].TextStyle != editor.TextStyleSolid || uiApp.Annotations.Items[2].TextFont != editor.TextFontSerif {
+		t.Fatalf("expected right sidebar to update text style=Solid font=Serif, got %+v", uiApp.Annotations.Items[2])
 	}
 
 	// Draw a straight Line annotation
@@ -383,17 +392,21 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 		t.Fatalf("expected Ctrl+Z to restore Line")
 	}
 
-	// Exit Annotation Workspace via bottom [Done] pill -> returns cleanly to Quick Edit, then click 42x42 [Compare] circle!
+	// Exit Annotation Workspace via bottom [Done] pill -> returns cleanly to Quick Edit, then click icon-only [Compare]!
 	if err := tt.Click("Done"); err != nil {
 		t.Fatalf("Click Done in Annotation bottom dock failed: %v", err)
 	}
+	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 	if st.Mode != app.ModeQuickEdit {
 		t.Fatalf("expected clicking Done to return to ModeQuickEdit, got %v", st.Mode)
 	}
-	clickDockCircle("Compare")
+	if err := tt.Click("Compare"); err != nil {
+		t.Fatalf("Click Quick Edit Compare icon button failed: %v", err)
+	}
+	tt.Frame()
 	if !uiApp.Recipe.SplitCompare || !tt.HasText("Original") {
-		t.Fatalf("clicking 42x42 Compare circle failed to activate SplitCompare (SplitCompare=%v)", uiApp.Recipe.SplitCompare)
+		t.Fatalf("clicking Compare icon failed to activate SplitCompare (SplitCompare=%v)", uiApp.Recipe.SplitCompare)
 	}
 	tt.Press(490, 360)
 	tt.Move(340, 360)
@@ -434,6 +447,14 @@ func TestDarkAcrylicDefaultPasteClipboardAndSettingsCenter(t *testing.T) {
 		}
 	}
 
+	// Switch across Settings categories (left glass rail -> right solid content pane) smoothly
+	for _, cat := range []string{"看图与系统", "快编与导出", "快捷键与格式", "外观与暗房"} {
+		if err := tt.Click(cat); err != nil {
+			t.Fatalf("Click Settings category %q failed: %v", cat, err)
+		}
+		tt.Advance(180 * time.Millisecond)
+		tt.Frame()
+	}
 	// Switch to Neutral Charcoal -> vibrancy disables live and persists!
 	if err := tt.Click("无色偏炭灰"); err != nil {
 		t.Fatalf("Click 无色偏炭灰 failed: %v", err)

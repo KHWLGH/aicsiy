@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"time"
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/cache"
@@ -49,6 +50,18 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 
 	stage := myui.Box(c.Key("stage-root")).
 		Grow(1).FillHeight().Clip()
+
+	// Smoothly animate Safe Stage insets across Inspect / QuickEdit / Annotate / Filmstrip / PureCanvas
+	insetsAnim := myui.Animation{Duration: 160 * time.Millisecond, Ease: myui.EaseOut}
+	insets = app.SafeInsets{
+		Top:    stage.AnimateTo("inset-top", insets.Top, insetsAnim),
+		Bottom: stage.AnimateTo("inset-bottom", insets.Bottom, insetsAnim),
+		Left:   stage.AnimateTo("inset-left", insets.Left, insetsAnim),
+		Right:  stage.AnimateTo("inset-right", insets.Right, insetsAnim),
+	}
+	if asset != nil {
+		roaming = st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets)
+	}
 
 	// Fallback stage-wide wheel/pinch zoom so scrolling over any stage overlay (Crop handles, Split curtain, etc.)
 	// zooms smoothly around the cursor even when sibling overlays sit above stage-canvas.
@@ -339,14 +352,19 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 	tr := a.tr()
 	empty := myui.Column(c.Key("empty-darkroom")).Fill().Center().Padding(24).DragWindow()
 	empty.Children(func() {
-		// Clean, restrained Apple HIG Content-Layer welcome card (zero neon blobs, zero Glass-on-Glass)
+		// Clean, restrained Apple HIG welcome card that lets native Dark Acrylic breathe softly underneath
+		hasOSAcrylic := a.State.BgStyle == app.BgDarkAcrylic && c.Vibrancy()
 		hero := myui.Column(c.Key("welcome-hero-card")).
 			Width(520).Padding(34, 36, 28, 36).Gap(18).
 			AlignItems(myui.Center).
 			Radius(22).
-			Background(myui.RGBA(24, 26, 32, 0.76)).
-			Border(1, ColorMatteBorder).
+			Border(1, ColorPillBorder).
 			Shadow(0, 18, 44, 0, myui.RGBA(0, 0, 0, 0.36))
+		if hasOSAcrylic {
+			hero.Background(myui.RGBA(18, 20, 28, 0.52))
+		} else {
+			hero.Material(a.modalGlass())
+		}
 
 		hero.Children(func() {
 			iconWrap := myui.Box(c).Size(84, 84).Radius(20).Center()

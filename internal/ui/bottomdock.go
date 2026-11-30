@@ -80,7 +80,11 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 			Height(42).Padding(4, 10).Gap(4).
 			AlignItems(myui.Center).
 			Radius(21).
-			Material(mat)
+			Material(mat).
+			Transition(myui.ElementTransition{
+				Duration: 180 * time.Millisecond,
+				Enter:    &myui.Motion{Y: 14, Opacity: 0},
+			})
 
 		pill.Children(func() {
 			if pillIconBtn(c, "nav-prev", IconChevronLeft, false, !canNav, tr.PrevImageTip).Clicked() && canNav {
@@ -118,6 +122,17 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 			if pillIconBtn(c, "zoom-in", IconPlus, false, false, tr.ZoomInTip).Clicked() && imgW > 0 {
 				cx, cy := st.Viewport.AnchorCenter(stageW, stageH, imgW, imgH, insets)
 				st.Viewport.ZoomAt(cx, cy, stageW, stageH, imgW, imgH, 1.25, insets)
+			}
+
+			pillDivider(c)
+
+			if pillIconBtn(c, "btn-rotate-ccw", IconRotateCCW, false, false, tr.RotateCCWTip).Clicked() {
+				st.Viewport.RotateCCW()
+				a.Recipe.Crop = a.Recipe.Crop.RotateCCW()
+			}
+			if pillIconBtn(c, "btn-rotate-cw", IconRotate, false, false, tr.RotateCWTip).Clicked() {
+				st.Viewport.RotateCW()
+				a.Recipe.Crop = a.Recipe.Crop.RotateCW()
 			}
 
 			pillDivider(c)

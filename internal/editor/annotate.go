@@ -25,16 +25,151 @@ const (
 	AnnotateMosaic                          // Real pixel-sampled privacy mosaic
 )
 
+// TextStyle controls the visual presentation of an AnnotateText callout.
+type TextStyle uint8
+
+const (
+	TextStyleBadge     TextStyle = iota // Dark smoked rounded callout card + colored border
+	TextStyleSolid                      // Solid accent-colored tag pill + high-contrast text
+	TextStyleOutline                    // Pure floating text with contrasting outline halo & drop shadow
+	TextStyleHighlight                  // Soft translucent color-tinted ribbon behind crisp text
+)
+
+// TextFont selects the font family of an AnnotateText callout.
+type TextFont uint8
+
+const (
+	TextFontSans  TextFont = iota // Clean system sans-serif
+	TextFontSerif                 // Classic editorial serif
+	TextFontMono                  // Technical monospace
+)
+
+// ShapeFill controls interior fill for Rectangle and Ellipse annotations.
+type ShapeFill uint8
+
+const (
+	ShapeFillNone  ShapeFill = iota // Crisp outline only
+	ShapeFillSoft                   // Translucent 22% fill + crisp outline
+	ShapeFillSolid                  // Solid opaque fill (ideal for redaction / masking)
+)
+
 // Annotation stores one vector, text, step, or mosaic annotation in normalized [0..1] full oriented-image coordinates.
 type Annotation struct {
-	Kind    AnnotateKind
-	X0, Y0  float64      // Start / anchor point in [0..1] of oriented image
-	X1, Y1  float64      // End point in [0..1] of oriented image
-	Color   color.NRGBA  // Primary ink / badge color
-	Width   float64      // Normalized stroke thickness (e.g. 0.0045=S, 0.008=M, 0.013=L)
-	Points  [][2]float64 // Freehand polyline for Pen & Highlighter
-	Text    string       // Label content for AnnotateText
-	StepNum int          // Badge index (1, 2, 3...) for AnnotateStep
+	Kind      AnnotateKind
+	X0, Y0    float64      // Start / anchor point in [0..1] of oriented image
+	X1, Y1    float64      // End point in [0..1] of oriented image
+	Color     color.NRGBA  // Primary ink / badge color
+	Width     float64      // Normalized stroke thickness (e.g. 0.0045=S, 0.008=M, 0.013=L)
+	Points    [][2]float64 // Freehand polyline for Pen & Highlighter
+	Text      string       // Label content for AnnotateText
+	StepNum   int          // Badge index (1, 2, 3...) for AnnotateStep
+	TextStyle TextStyle    // Visual callout style for AnnotateText
+	TextFont  TextFont     // Font family for AnnotateText
+	TextScale float64      // Normalized font height relative to image base (0 defaults from Width)
+	Bold      bool         // Bold typography weight for AnnotateText
+	Italic    bool         // Italic typography style for AnnotateText
+	Underline bool         // Underline decoration for AnnotateText
+	FillMode  ShapeFill    // Interior fill mode for Rect & Ellipse
+	Opacity   float64      // Opacity in [0.15..1.0]; 0 defaults to 1.0
+}
+
+// EffectiveOpacity returns the active opacity multiplier in [0.15..1.0].
+func (a Annotation) EffectiveOpacity() float32 {
+	if a.Opacity <= 0 {
+		return 1.0
+	}
+	return float32(clampF(a.Opacity, 0.15, 1.0))
+}
+
+// EffectiveTextScale returns the normalized font height relative to min(imgW, imgH).
+func (a Annotation) EffectiveTextScale() float64 {
+	if a.TextScale > 0.005 {
+		return clampF(a.TextScale, 0.014, 0.14)
+	}
+	switch {
+	case a.Width > 0 && a.Width <= 0.0055:
+		return 0.025
+	case a.Width >= 0.011:
+		return 0.050
+	default:
+		return 0.036
+	}
+}
+
+// TextFontFamily returns the CSS/MyGo font family name for a.TextFont.
+func (a Annotation) TextFontFamily() string {
+	switch a.TextFont {
+	case TextFontSerif:
+		return "Georgia"
+	case TextFontMono:
+		return "monospace"
+	default:
+		return ""
+	}
+}
+
+// IsBrightColor reports whether c has high perceptual luminance (> 186/255).
+func IsBrightColor(c color.NRGBA) bool {
+	return int(c.R)*299+int(c.G)*587+int(c.B)*114 > 186000
+}
+
+// BuildAnnotationTextSpan constructs the exact ui.Span shared between hit-testing,
+// inline editing, live GPU stage painting, and high-res export rasterization.
+func BuildAnnotationTextSpan(ann Annotation, fontSize float32) ui.Span {
+	effA := ann.EffectiveOpacity() * (float32(ann.Color.A) / 255.0)
+	if ann.Color.A == 0 {
+		effA = ann.EffectiveOpacity()
+	}
+	txtCol := ui.RGBA(ann.Color.R, ann.Color.G, ann.Color.B, effA)
+	weight := 500
+	if ann.Bold || ann.TextStyle == TextStyleSolid {
+		weight = 700
+	}
+	var sh ui.TextShadow
+	switch ann.TextStyle {
+	case TextStyleSolid:
+		if IsBrightColor(ann.Color) {
+			txtCol = ui.RGBA(18, 20, 26, effA)
+		} else {
+			txtCol = ui.RGBA(255, 255, 255, effA)
+		}
+	case TextStyleOutline:
+		if IsBrightColor(ann.Color) {
+			sh = ui.NewTextShadow(0, max(fontSize*0.06, 1), max(fontSize*0.18, 2.5), ui.RGBA(0, 0, 0, 0.78*effA))
+		} else {
+			sh = ui.NewTextShadow(0, max(fontSize*0.05, 1), max(fontSize*0.16, 2.5), ui.RGBA(255, 255, 255, 0.72*effA))
+		}
+	case TextStyleHighlight:
+		if IsBrightColor(ann.Color) {
+			txtCol = ui.RGBA(255, 255, 255, effA)
+		} else {
+			txtCol = ui.RGBA(248, 250, 252, effA)
+		}
+	}
+	return ui.Span{
+		Text:      ann.Text,
+		Font:      ann.TextFontFamily(),
+		Size:      fontSize,
+		Weight:    weight,
+		Italic:    ann.Italic,
+		Underline: ann.Underline,
+		Color:     txtCol,
+		Shadow:    sh,
+	}
+}
+
+// AnnotationTextMetrics computes the exact outer bounding box, glyph origin, and corner radius
+// for a text annotation of measured text size (tw, th) anchored at (tx, ty).
+func AnnotationTextMetrics(tw, th, tx, ty, fontSize float32, style TextStyle) (bgRect ui.Rect, textX, textY, radius float32) {
+	padX, padY := fontSize*0.48, fontSize*0.24
+	if style == TextStyleOutline {
+		padX, padY = fontSize*0.16, fontSize*0.10
+	}
+	bgRect = ui.Rect{X: tx, Y: ty, W: tw + padX*2, H: th + padY*2}
+	textX = tx + padX
+	textY = ty + padY
+	radius = min(fontSize*0.42, bgRect.H*0.32)
+	return
 }
 
 // BoundsNorm returns the normalized [minX, minY, maxX, maxY] bounding box of an annotation.
@@ -44,11 +179,11 @@ func (a *Annotation) BoundsNorm() (minX, minY, maxX, maxY float64) {
 		r := math.Max(a.Width*2.2, 0.018)
 		return a.X0 - r, a.Y0 - r, a.X0 + r, a.Y0 + r
 	case AnnotateText:
-		// Approximate normalized bounds around anchor (X0, Y0)
-		h := math.Max(a.Width*3.4, 0.028)
+		// Fallback normalized bounds estimate (stage UI uses exact MeasureText via AnnotationTextMetrics)
+		h := a.EffectiveTextScale()
 		runes := max(len([]rune(a.Text)), 2)
-		w := float64(runes) * h * 0.62
-		return a.X0, a.Y0, math.Min(1, a.X0+w), math.Min(1, a.Y0+h*1.35)
+		w := float64(runes) * h * 0.72
+		return a.X0, a.Y0, math.Min(1, a.X0+w), math.Min(1, a.Y0+h*1.45)
 	case AnnotatePen, AnnotateHighlighter:
 		if len(a.Points) > 0 {
 			minX, maxX = a.Points[0][0], a.Points[0][0]
@@ -178,6 +313,50 @@ func (s *AnnotationStack) DeleteAt(idx int) bool {
 	return true
 }
 
+// BringToFront moves annotation at idx to the topmost z-order slot and returns its new index.
+func (s *AnnotationStack) BringToFront(idx int) int {
+	if idx < 0 || idx >= len(s.Items)-1 {
+		return idx
+	}
+	s.RecordSnapshot()
+	it := s.Items[idx]
+	copy(s.Items[idx:], s.Items[idx+1:])
+	s.Items[len(s.Items)-1] = it
+	return len(s.Items) - 1
+}
+
+// SendToBack moves annotation at idx to the bottommost z-order slot and returns its new index.
+func (s *AnnotationStack) SendToBack(idx int) int {
+	if idx <= 0 || idx >= len(s.Items) {
+		return idx
+	}
+	s.RecordSnapshot()
+	it := s.Items[idx]
+	copy(s.Items[1:idx+1], s.Items[:idx])
+	s.Items[0] = it
+	return 0
+}
+
+// DuplicateAt clones annotation at idx, nudges it slightly, and returns the new item's index.
+func (s *AnnotationStack) DuplicateAt(idx int) int {
+	if idx < 0 || idx >= len(s.Items) {
+		return -1
+	}
+	s.RecordSnapshot()
+	cp := s.Items[idx]
+	if len(cp.Points) > 0 {
+		pts := make([][2]float64, len(cp.Points))
+		copy(pts, cp.Points)
+		cp.Points = pts
+	}
+	if cp.Kind == AnnotateStep {
+		cp.StepNum = s.NextStepNumber()
+	}
+	cp.MoveBy(0.025, 0.025)
+	s.Items = append(s.Items, cp)
+	return len(s.Items) - 1
+}
+
 // Undo reverts the most recent annotation change.
 func (s *AnnotationStack) Undo() bool {
 	if len(s.history) == 0 {
@@ -238,9 +417,13 @@ func PaintVectorAnnotation(p *ui.Painter, box ui.Rect, visCrop CropRect, ann Ann
 		return box.X + float32(tx)*box.W, box.Y + float32(ty)*box.H
 	}
 	base := float32(math.Min(float64(box.W)/cw, float64(box.H)/ch))
-	strokeW := max(float32(ann.Width)*base, 2.0)
-	col := ui.RGBA(ann.Color.R, ann.Color.G, ann.Color.B, float32(ann.Color.A)/255.0)
-	shadowCol := ui.RGBA(0, 0, 0, 0.28)
+	strokeW := max(float32(ann.Width)*base, 1.2)
+	effA := ann.EffectiveOpacity() * (float32(ann.Color.A) / 255.0)
+	if ann.Color.A == 0 {
+		effA = ann.EffectiveOpacity()
+	}
+	col := ui.RGBA(ann.Color.R, ann.Color.G, ann.Color.B, effA)
+	shadowCol := ui.RGBA(0, 0, 0, 0.28*effA)
 
 	x0, y0 := toScr(math.Min(ann.X0, ann.X1), math.Min(ann.Y0, ann.Y1))
 	x1, y1 := toScr(math.Max(ann.X0, ann.X1), math.Max(ann.Y0, ann.Y1))
@@ -249,8 +432,17 @@ func PaintVectorAnnotation(p *ui.Painter, box ui.Rect, visCrop CropRect, ann Ann
 	case AnnotateRect:
 		rect := ui.Rect{X: x0, Y: y0, W: max(x1-x0, 1), H: max(y1-y0, 1)}
 		rad := min(float32(6), min(rect.W, rect.H)*0.2)
-		p.Stroke(ui.Rect{X: rect.X, Y: rect.Y + 1, W: rect.W, H: rect.H}, shadowCol, rad, strokeW+1)
-		p.Stroke(rect, col, rad, strokeW)
+		switch ann.FillMode {
+		case ShapeFillSoft:
+			p.Fill(rect, ui.RGBA(ann.Color.R, ann.Color.G, ann.Color.B, 0.22*effA), rad)
+			p.Stroke(ui.Rect{X: rect.X, Y: rect.Y + 1, W: rect.W, H: rect.H}, shadowCol, rad, strokeW+1)
+			p.Stroke(rect, col, rad, strokeW)
+		case ShapeFillSolid:
+			p.Fill(rect, col, rad)
+		default:
+			p.Stroke(ui.Rect{X: rect.X, Y: rect.Y + 1, W: rect.W, H: rect.H}, shadowCol, rad, strokeW+1)
+			p.Stroke(rect, col, rad, strokeW)
+		}
 
 	case AnnotateEllipse:
 		cx := (x0 + x1) * 0.5
@@ -273,8 +465,17 @@ func PaintVectorAnnotation(p *ui.Painter, box ui.Rect, visCrop CropRect, ann Ann
 			ep.Close()
 			return ep
 		}
-		p.StrokePath(buildEllipse(1), strokeW+1, shadowCol)
-		p.StrokePath(buildEllipse(0), strokeW, col)
+		switch ann.FillMode {
+		case ShapeFillSoft:
+			p.FillPath(buildEllipse(0), ui.RGBA(ann.Color.R, ann.Color.G, ann.Color.B, 0.22*effA))
+			p.StrokePath(buildEllipse(1), strokeW+1, shadowCol)
+			p.StrokePath(buildEllipse(0), strokeW, col)
+		case ShapeFillSolid:
+			p.FillPath(buildEllipse(0), col)
+		default:
+			p.StrokePath(buildEllipse(1), strokeW+1, shadowCol)
+			p.StrokePath(buildEllipse(0), strokeW, col)
+		}
 
 	case AnnotateLine:
 		ax0, ay0 := toScr(ann.X0, ann.Y0)
@@ -288,7 +489,7 @@ func PaintVectorAnnotation(p *ui.Painter, box ui.Rect, visCrop CropRect, ann Ann
 		ax0, ay0 := toScr(ann.X0, ann.Y0)
 		ax1, ay1 := toScr(ann.X1, ann.Y1)
 		ang := math.Atan2(float64(ay1-ay0), float64(ax1-ax0))
-		headLen := math.Max(14.0, float64(strokeW)*4.2)
+		headLen := math.Max(float64(strokeW)*4.2, float64(base)*0.014)
 		hx0 := ax1 + float32(headLen*math.Cos(ang+2.60))
 		hy0 := ay1 + float32(headLen*math.Sin(ang+2.60))
 		hx1 := ax1 + float32(headLen*math.Cos(ang-2.60))
@@ -326,8 +527,8 @@ func PaintVectorAnnotation(p *ui.Painter, box ui.Rect, visCrop CropRect, ann Ann
 		}
 
 	case AnnotateHighlighter:
-		hlCol := ui.RGBA(ann.Color.R, ann.Color.G, ann.Color.B, 0.42)
-		hlW := max(strokeW*2.7, 11)
+		hlCol := ui.RGBA(ann.Color.R, ann.Color.G, ann.Color.B, 0.42*effA)
+		hlW := max(strokeW*2.7, base*0.015)
 		if len(ann.Points) >= 2 {
 			path := (&ui.Path{}).Cap(ui.RoundCap).Join(ui.RoundJoin)
 			for i, pt := range ann.Points {
@@ -348,23 +549,23 @@ func PaintVectorAnnotation(p *ui.Painter, box ui.Rect, visCrop CropRect, ann Ann
 
 	case AnnotateStep:
 		cx, cy := toScr(ann.X0, ann.Y0)
-		r := max(strokeW*2.2, 13.0)
+		r := max(float32(ann.Width)*base*2.6, 4.0)
 		num := max(ann.StepNum, 1)
 		badgeRect := ui.Rect{X: cx - r, Y: cy - r, W: r * 2, H: r * 2}
-		p.Shadow(badgeRect, r, 0, 3, 10, 0, ui.RGBA(0, 0, 0, 0.42))
+		p.Shadow(badgeRect, r, 0, r*0.18, r*0.65, 0, ui.RGBA(0, 0, 0, 0.42*effA))
 		p.Fill(badgeRect, col, r)
-		p.Stroke(badgeRect, ui.RGBA(255, 255, 255, 0.92), r, max(1.6, r*0.10))
+		p.Stroke(badgeRect, ui.RGBA(255, 255, 255, 0.92*effA), r, max(1.2, r*0.10))
 
-		txtCol := ui.RGB(255, 255, 255)
-		// High-luminance yellow/white ink gets dark charcoal numeral for instant contrast
-		if int(ann.Color.R)*299+int(ann.Color.G)*587+int(ann.Color.B)*114 > 186000 {
-			txtCol = ui.RGB(20, 22, 28)
+		txtCol := ui.RGBA(255, 255, 255, effA)
+		if IsBrightColor(ann.Color) {
+			txtCol = ui.RGBA(20, 22, 28, effA)
 		}
 		sp := ui.Span{
 			Text:   fmt.Sprintf("%d", num),
-			Size:   max(r*1.05, 11),
+			Size:   max(r*1.05, 5),
 			Weight: 700,
 			Color:  txtCol,
+			Lang:   "en",
 		}
 		tw, th := p.MeasureText(0, sp)
 		p.RichText(cx-tw*0.5, cy-th*0.5, 0, sp)
@@ -374,21 +575,42 @@ func PaintVectorAnnotation(p *ui.Painter, box ui.Rect, visCrop CropRect, ann Ann
 			return
 		}
 		tx, ty := toScr(ann.X0, ann.Y0)
-		fontSize := max(strokeW*2.5, 15.0)
-		sp := ui.Span{
-			Text:   ann.Text,
-			Size:   fontSize,
-			Weight: 600,
-			Color:  col,
-		}
+		fontSize := max(float32(ann.EffectiveTextScale())*base, 2.0)
+		sp := BuildAnnotationTextSpan(ann, fontSize)
 		tw, th := p.MeasureText(0, sp)
-		padX, padY := fontSize*0.48, fontSize*0.24
-		bgRect := ui.Rect{X: tx, Y: ty, W: tw + padX*2, H: th + padY*2}
-		rad := min(float32(8), bgRect.H*0.28)
-		p.Shadow(bgRect, rad, 0, 4, 12, 0, ui.RGBA(0, 0, 0, 0.38))
-		p.Fill(bgRect, ui.RGBA(18, 20, 26, 0.82), rad)
-		p.Stroke(bgRect, ui.RGBA(ann.Color.R, ann.Color.G, ann.Color.B, 0.55), rad, 1.2)
-		p.RichText(tx+padX, ty+padY, 0, sp)
+		bgRect, textX, textY, rad := AnnotationTextMetrics(tw, th, tx, ty, fontSize, ann.TextStyle)
+
+		switch ann.TextStyle {
+		case TextStyleSolid:
+			p.Shadow(bgRect, rad, 0, max(fontSize*0.14, 2), max(fontSize*0.45, 6), 0, ui.RGBA(0, 0, 0, 0.34*effA))
+			p.Fill(bgRect, col, rad)
+			p.Stroke(bgRect, ui.RGBA(255, 255, 255, 0.24*effA), rad, max(fontSize*0.05, 1.0))
+			p.RichText(textX, textY, 0, sp)
+		case TextStyleOutline:
+			// 4-way crisp contrasting halo so floating text pops legibly on both bright & dark scenes
+			haloCol := ui.RGBA(12, 14, 18, 0.88*effA)
+			if !IsBrightColor(ann.Color) {
+				haloCol = ui.RGBA(248, 250, 252, 0.88*effA)
+			}
+			haloSp := sp
+			haloSp.Color = haloCol
+			haloSp.Shadow = ui.TextShadow{}
+			d := max(fontSize*0.055, 1.0)
+			p.RichText(textX-d, textY, 0, haloSp)
+			p.RichText(textX+d, textY, 0, haloSp)
+			p.RichText(textX, textY-d, 0, haloSp)
+			p.RichText(textX, textY+d, 0, haloSp)
+			p.RichText(textX, textY, 0, sp)
+		case TextStyleHighlight:
+			p.Fill(bgRect, ui.RGBA(ann.Color.R, ann.Color.G, ann.Color.B, 0.30*effA), rad)
+			p.Stroke(bgRect, ui.RGBA(ann.Color.R, ann.Color.G, ann.Color.B, 0.45*effA), rad, max(fontSize*0.045, 0.9))
+			p.RichText(textX, textY, 0, sp)
+		default: // TextStyleBadge
+			p.Shadow(bgRect, rad, 0, max(fontSize*0.14, 2), max(fontSize*0.45, 6), 0, ui.RGBA(0, 0, 0, 0.38*effA))
+			p.Fill(bgRect, ui.RGBA(18, 20, 26, 0.84*effA), rad)
+			p.Stroke(bgRect, ui.RGBA(ann.Color.R, ann.Color.G, ann.Color.B, 0.55*effA), rad, max(fontSize*0.055, 1.0))
+			p.RichText(textX, textY, 0, sp)
+		}
 	}
 }
 
