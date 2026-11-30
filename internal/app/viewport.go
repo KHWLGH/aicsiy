@@ -268,33 +268,34 @@ func (v *Viewport) ClampPan(stageW, stageH, imgW, imgH float32, insets SafeInset
 	scale := v.EffectiveScale(stageW, stageH, imgW, imgH, insets)
 	dispW, dispH := ew*scale, eh*scale
 
-	// In roaming mode (Decision 1A), allow panning across the entire stage.
-	// When not roaming, constrain gently inside the safe rect.
-	var boundW, boundH float32
-	if v.IsRoaming(stageW, stageH, imgW, imgH, insets) {
+	// In roaming mode (Decision 1A), allow panning across the entire stage centered at (stageW/2, stageH/2).
+	// When not roaming (<= FitScale), anchor strictly at SafeRect center (target offset = 0, 0) so the image
+	// never drifts downward into the bottom dock or separates from the crop frame!
+	roaming := v.IsRoaming(stageW, stageH, imgW, imgH, insets)
+	var boundW, boundH, targetOffX, targetOffY float32
+	cx, cy := v.AnchorCenter(stageW, stageH, imgW, imgH, insets)
+	if roaming {
 		boundW, boundH = stageW, stageH
+		targetOffX = stageW/2 - cx
+		targetOffY = stageH/2 - cy
 	} else {
 		safe := SafeRect(stageW, stageH, insets)
 		boundW, boundH = safe.W, safe.H
+		targetOffX = 0
+		targetOffY = 0
 	}
 
-	cx, cy := v.AnchorCenter(stageW, stageH, imgW, imgH, insets)
-	// Keep center offset balanced relative to full stage center when roaming.
 	if dispW <= boundW {
-		v.OffsetX = stageW/2 - cx
+		v.OffsetX = targetOffX
 	} else {
 		halfOver := (dispW - boundW) / 2
-		minX := (stageW/2 - cx) - halfOver
-		maxX := (stageW/2 - cx) + halfOver
-		v.OffsetX = clamp32(v.OffsetX, minX, maxX)
+		v.OffsetX = clamp32(v.OffsetX, targetOffX-halfOver, targetOffX+halfOver)
 	}
 	if dispH <= boundH {
-		v.OffsetY = stageH/2 - cy
+		v.OffsetY = targetOffY
 	} else {
 		halfOver := (dispH - boundH) / 2
-		minY := (stageH/2 - cy) - halfOver
-		maxY := (stageH/2 - cy) + halfOver
-		v.OffsetY = clamp32(v.OffsetY, minY, maxY)
+		v.OffsetY = clamp32(v.OffsetY, targetOffY-halfOver, targetOffY+halfOver)
 	}
 }
 

@@ -237,7 +237,9 @@ func (h *mygoHost) SetVibrancyEnabled(enabled bool) {
 	if w := h.window(); w != nil {
 		if enabled {
 			w.SetVibrancy(mygo.VibrancyAcrylic)
+			platform.ApplyWindowAcrylic(w.NativeHandle(), true)
 		} else {
+			platform.ApplyWindowAcrylic(w.NativeHandle(), false)
 			w.SetVibrancy(mygo.VibrancyNone)
 		}
 	}
@@ -396,8 +398,12 @@ func main() {
 		})
 		host.setWindow(win)
 		win.SetWindowButtonsTheme(mygo.ThemeDark)
+		win.SetActiveAppearance(true)
 		_ = win.SetIcon(resources.IconPNG)
-		if state.BgStyle != app.BgDarkAcrylic {
+		if state.BgStyle == app.BgDarkAcrylic {
+			platform.ApplyWindowAcrylic(win.NativeHandle(), true)
+		} else {
+			platform.ApplyWindowAcrylic(win.NativeHandle(), false)
 			win.SetVibrancy(mygo.VibrancyNone)
 		}
 

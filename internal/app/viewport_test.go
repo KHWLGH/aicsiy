@@ -70,3 +70,25 @@ func TestRotate90SwapsDimensions(t *testing.T) {
 		t.Fatalf("Expected portrait after 90° CW rotation, got %vx%v", r90.W, r90.H)
 	}
 }
+
+func TestViewportZoomBelowAndAboveFitNeverDriftsFromSafeCenter(t *testing.T) {
+	vp := NewViewport()
+	insets := QuickEditInsets()
+	stageW, stageH := float32(992), float32(820)
+	imgW, imgH := float32(2000), float32(1428)
+	safe := SafeRect(stageW, stageH, insets)
+	fit := vp.FitScale(stageW, stageH, imgW, imgH, insets)
+
+	for _, factor := range []float32{0.5, 0.95, 1.0} {
+		vp.FitMode = false
+		vp.Scale = fit * factor
+		vp.OffsetX = 30
+		vp.OffsetY = 40
+		vp.ClampPan(stageW, stageH, imgW, imgH, insets)
+
+		r := vp.DisplayRect(stageW, stageH, imgW, imgH, insets)
+		if r.X < safe.X-0.01 || r.Y < safe.Y-0.01 || r.X+r.W > safe.X+safe.W+0.01 || r.Y+r.H > safe.Y+safe.H+0.01 {
+			t.Fatalf("scale=%.2f*fit drifted outside SafeRect: disp=%+v safe=%+v (off=%.1f,%.1f)", factor, r, safe, vp.OffsetX, vp.OffsetY)
+		}
+	}
+}

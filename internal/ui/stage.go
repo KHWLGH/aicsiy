@@ -307,13 +307,9 @@ func (a *AppUI) buildCanvasSurface(
 			}
 		}
 
-		if !roaming && !st.PureCanvas {
-			safe := app.SafeRect(r.W, r.H, insets)
-			clipRect := myui.Rect{X: r.X + safe.X, Y: r.Y + safe.Y, W: safe.W, H: safe.H}
-			p.Clip(clipRect, 0, drawContent)
-		} else {
-			drawContent()
-		}
+		// Always draw the full image matching dispRect (stage-root already clips to stage bounds) so the
+		// image can never be chopped short of the crop frame or annotation overlay at any zoom level.
+		drawContent()
 	})
 
 	if asset.AnimDecoder != nil {

@@ -601,29 +601,40 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 		a.Recipe.Crop = editor.ConstrainCropResize(next, a.cropDrag.handle, float64(dst.W), float64(dst.H), targetRatio)
 	}
 
-	// Mount 9 dedicated cursor-aware hit zones (interior -> 4 edges -> 4 corners on top)
+	// Mount 9 dedicated cursor-aware hit zones (clamped inside interactive stage band so zoomed crop handles
+	// never steal pointer clicks from the top bar or bottom dial dock!)
+	minStageY := float32(52)
+	maxStageY := max(a.State.StageH-92, minStageY+20)
+	maxStageX := max(a.State.StageW, 120)
 	mountZone := func(part string, x, y, w, h float32) {
+		origX, origY := x, y
+		x0 := clamp32F(x, 0, maxStageX)
+		y0 := clamp32F(y, minStageY, maxStageY)
+		x1 := clamp32F(x+w, 0, maxStageX)
+		y1 := clamp32F(y+h, minStageY, maxStageY)
+		w, h = x1-x0, y1-y0
 		if w <= 1 || h <= 1 {
 			return
 		}
+		_ = origX
+		_ = origY
 		cur := cursorForCropHandle(part)
 		zone := myui.Box(c.Key("crop-hit-" + part)).
-			Absolute().Left(x).Top(y).Size(w, h).
+			Absolute().Left(x0).Top(y0).Size(w, h).
 			Cursor(cur)
 		zone.HandleInput(func(ev myui.InputEvent) bool {
 			switch ev.Kind {
 			case myui.InputPointerDown:
 				if ev.Button == 0 {
 					a.cropDrag.handle = part
-					// Convert zone-local ev.X/ev.Y to stage coords by adding zone origin (x, y)
-					a.cropDrag.startX = x + ev.X
-					a.cropDrag.startY = y + ev.Y
+					a.cropDrag.startX = x0 + ev.X
+					a.cropDrag.startY = y0 + ev.Y
 					a.cropDrag.startCrop = a.Recipe.Crop
 					return true
 				}
 			case myui.InputPointerMove:
 				if a.cropDrag.handle == part {
-					applyCropDrag(x+ev.X, y+ev.Y)
+					applyCropDrag(x0+ev.X, y0+ev.Y)
 					return true
 				}
 			case myui.InputPointerUp:
@@ -663,10 +674,11 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 	})
 
 	cropLayer.Draw(func(p *myui.Painter, r myui.Rect) {
-		x0, y0 := r.X+cx0, r.Y+cy0
-		x1, y1 := r.X+cx1, r.Y+cy1
-		dx0, dy0 := r.X+dst.X, r.Y+dst.Y
-		dx1, dy1 := dx0+dst.W, dy0+dst.H
+		p.Clip(r, 0, func() {
+			x0, y0 := r.X+cx0, r.Y+cy0
+			x1, y1 := r.X+cx1, r.Y+cy1
+			dx0, dy0 := r.X+dst.X, r.Y+dst.Y
+			dx1, dy1 := dx0+dst.W, dy0+dst.H
 
 		// Dimmed outer crop mask
 		if y0 > dy0 {
@@ -729,6 +741,7 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 			p.Stroke(br, ColorPillBorder, br.H/2, 1)
 			p.RichText(br.X+7, br.Y+3, 0, sp)
 		}
+		})
 	})
 }
 
