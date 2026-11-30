@@ -903,3 +903,327 @@ func TestDialExactImageCenterlineAndSaveConfirmationFlows(t *testing.T) {
 	}
 	waitReady(t, st)
 }
+
+func TestTenUXEnhancementsSidebarTextColorLayersAndMosaic(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "ux_ten_items.png")
+	// Rich multicolored image so Thumb & live mosaic rendering produce visible distinct patches
+	img := image.NewNRGBA(image.Rect(0, 0, 800, 500))
+	for y := 0; y < 500; y++ {
+		for x := 0; x < 800; x++ {
+			if ((x/16)+(y/16))%2 == 0 {
+				img.SetNRGBA(x, y, color.NRGBA{R: 220, G: 95, B: 85, A: 255})
+			} else {
+				img.SetNRGBA(x, y, color.NRGBA{R: 55, G: 135, B: 230, A: 255})
+			}
+		}
+	}
+	f, err := os.Create(imgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangZH
+	uiApp := NewAppUI(st)
+	if err := st.OpenPath(imgPath); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.Frame()
+
+	// 1. Sidebar state restoration on Quick Edit exit (both closed & open prior states)
+	if st.SidebarOpen {
+		t.Fatalf("expected initial Inspect SidebarOpen=false")
+	}
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	if !st.SidebarOpen || st.Mode != app.ModeQuickEdit {
+		t.Fatalf("expected QuickEdit to open edit drawer, mode=%v sidebar=%v", st.Mode, st.SidebarOpen)
+	}
+	st.ExitQuickEdit()
+	tt.Frame()
+	if st.Mode != app.ModeInspect || st.SidebarOpen {
+		t.Fatalf("expected ExitQuickEdit to restore SidebarOpen=false, mode=%v sidebar=%v", st.Mode, st.SidebarOpen)
+	}
+
+	st.SidebarOpen = true
+	tt.Frame()
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	st.ExitQuickEdit()
+	tt.Frame()
+	if st.Mode != app.ModeInspect || !st.SidebarOpen {
+		t.Fatalf("expected ExitQuickEdit to restore SidebarOpen=true when previously open, mode=%v sidebar=%v", st.Mode, st.SidebarOpen)
+	}
+
+	// 2. Enlarged Liquid Glass straighten dial geometry & exact image centerline alignment
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	tt.Advance(350 * time.Millisecond)
+	tt.Frame()
+	dialRect, ok := tt.Find("Straighten Dial")
+	if !ok {
+		t.Fatalf("could not locate Straighten Dial")
+	}
+	if dialRect.W < 310 || dialRect.W > 372 || dialRect.H < 82 || dialRect.H > 94 {
+		t.Fatalf("expected enlarged dial W=[310..372], H=[82..94], got %.1fx%.1f", dialRect.W, dialRect.H)
+	}
+	stageW := float32(1280) - DrawerExpandedWidth
+	imgDst := st.Viewport.DisplayRect(stageW, 800, 800, 500, st.ActiveInsets())
+	dialCenterX := dialRect.X + dialRect.W*0.5
+	imgCenterX := imgDst.X + imgDst.W*0.5
+	if math.Abs(float64(dialCenterX-imgCenterX)) > 1.0 {
+		t.Fatalf("expected enlarged dial centered on image midline %.2f, got %.2f", imgCenterX, dialCenterX)
+	}
+
+	// 3. Enter Annotate workspace: verify default TextStylePlain & 0px inline text alignment
+	st.EnterAnnotate()
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if uiApp.annotateUI.TextStyle != editor.TextStylePlain {
+		t.Fatalf("expected default TextStylePlain, got %v", uiApp.annotateUI.TextStyle)
+	}
+
+	if err := tt.Click("文字"); err != nil {
+		t.Fatalf("Click 文字 tool failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("纯字") {
+		t.Fatalf("expected Text style bar to include 纯字, texts=%v", tt.Texts())
+	}
+
+	// Click on stage to open inline WYSIWYG text box
+	annDst := st.Viewport.DisplayRect(stageW, 800, 800, 500, st.ActiveInsets())
+	clickX, clickY := annDst.X+annDst.W*0.35, annDst.Y+annDst.H*0.35
+	tt.ClickAt(clickX, clickY)
+	tt.Frame()
+	if !uiApp.annotateUI.EditingText {
+		t.Fatalf("expected clicking stage with Text tool to activate inline EditingText")
+	}
+	tt.Type("Hello纯字")
+	tt.Frame()
+
+	// Measure rendered Coral Red (#F87171) glyph bbox BEFORE Enter (live TextInputBase) vs AFTER Enter (PaintVectorAnnotation)!
+	findGlyphOrigin := func(rgba *image.RGBA, region myui.Rect) (minX, minY, count int) {
+		minX, minY = 1<<30, 1<<30
+		x0, y0 := max(int(region.X)-6, 0), max(int(region.Y)-6, 0)
+		x1, y1 := min(int(region.X+region.W)+180, rgba.Bounds().Dx()), min(int(region.Y+region.H)+48, rgba.Bounds().Dy())
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				o := y*rgba.Stride + x*4
+				r, g, b := rgba.Pix[o+0], rgba.Pix[o+1], rgba.Pix[o+2]
+				if r > 225 && g < 140 && b < 140 {
+					if x < minX {
+						minX = x
+					}
+					if y < minY {
+						minY = y
+					}
+					count++
+				}
+			}
+		}
+		return minX, minY, count
+	}
+	probeRegion := myui.Rect{X: clickX - 10, Y: clickY - 24, W: 160, H: 48}
+	liveMinX, liveMinY, liveCnt := findGlyphOrigin(tt.Image(), probeRegion)
+
+	// Verify the live TextInputBase glyph rect has 0px drift from committed PaintVectorAnnotation textX/textY!
+	anchorX, anchorY := uiApp.annotateUI.TextAnchorX, uiApp.annotateUI.TextAnchorY
+	tt.Key(0, myui.KeyEnter)
+	tt.Frame()
+	if uiApp.annotateUI.EditingText {
+		t.Fatalf("expected Enter to commit inline text")
+	}
+	if len(uiApp.Annotations.Items) != 1 {
+		t.Fatalf("expected 1 committed text annotation, got %d", len(uiApp.Annotations.Items))
+	}
+	txtItem := uiApp.Annotations.Items[0]
+	if txtItem.Kind != editor.AnnotateText || txtItem.Text != "Hello纯字" || txtItem.TextStyle != editor.TextStylePlain {
+		t.Fatalf("unexpected committed text item: %+v", txtItem)
+	}
+	if math.Abs(txtItem.X0-anchorX) > 1e-6 || math.Abs(txtItem.Y0-anchorY) > 1e-6 {
+		t.Fatalf("expected committed text anchor to match inline anchor exactly")
+	}
+	commitMinX, commitMinY, commitCnt := findGlyphOrigin(tt.Image(), probeRegion)
+	if liveCnt > 10 && commitCnt > 10 {
+		dx := math.Abs(float64(liveMinX - commitMinX))
+		dy := math.Abs(float64(liveMinY - commitMinY))
+		if dx > 1.5 || dy > 1.5 {
+			t.Fatalf("inline text glyph origin shifted on commit! live=(%d,%d) committed=(%d,%d) drift=(%.1f,%.1f)",
+				liveMinX, liveMinY, commitMinX, commitMinY, dx, dy)
+		}
+	}
+
+	// 4. Contextual hiding of Ink Color on Select (empty) & Mosaic, plus Custom #FF5599 Hex Color Picker
+	if err := tt.Click("选择/漫游"); err != nil {
+		t.Fatalf("Click 选择/漫游 failed: %v", err)
+	}
+	uiApp.annotateUI.SelectedIdx = -1
+	tt.Frame()
+	if tt.HasText("标注颜色") {
+		t.Fatalf("expected 标注颜色 section to be HIDDEN when Select tool has no selection")
+	}
+
+	if err := tt.Click("马赛克"); err != nil {
+		t.Fatalf("Click 马赛克 failed: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("标注颜色") {
+		t.Fatalf("expected 标注颜色 section to be HIDDEN when Mosaic tool is active")
+	}
+	if !tt.HasText("马赛克形状") || !tt.HasText("马赛克样式") {
+		t.Fatalf("expected Mosaic shape & style sections visible when Mosaic tool is active")
+	}
+
+	if err := tt.Click("箭头"); err != nil {
+		t.Fatalf("Click 箭头 failed: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("标注颜色") {
+		t.Fatalf("expected 标注颜色 section visible when Arrow tool is active")
+	}
+	if err := tt.Click("自定义"); err != nil {
+		t.Fatalf("Click 自定义 color toggle failed: %v", err)
+	}
+	tt.Frame()
+	if !uiApp.annotateUI.ColorPickerOpen {
+		t.Fatalf("expected ColorPickerOpen=true after clicking 自定义")
+	}
+	// Focus Hex input and enter custom color #FF5599
+	hexRect, ok := tt.Find("色值")
+	if !ok {
+		t.Fatalf("could not locate Hex input 色值")
+	}
+	tt.ClickAt(hexRect.X+hexRect.W+40, hexRect.Y+hexRect.H*0.5)
+	tt.Frame()
+	tt.Key(myui.Cmd, myui.KeyA)
+	tt.Key(0, myui.KeyBackspace)
+	tt.Type("#FF5599")
+	tt.Key(0, myui.KeyEnter)
+	tt.Frame()
+	gotCol := uiApp.annotateUI.currentColor()
+	wantCol := color.NRGBA{R: 0xFF, G: 0x55, B: 0x99, A: 255}
+	if !uiApp.annotateUI.UseCustomColor || gotCol != wantCol {
+		t.Fatalf("expected custom hex color %+v, got UseCustom=%v col=%+v (draft=%q)", wantCol, uiApp.annotateUI.UseCustomColor, gotCol, uiApp.annotateUI.HexDraft)
+	}
+	// Close color picker so layers list stays well within sidebar viewport
+	if err := tt.Click("自定义"); err != nil {
+		t.Fatalf("Click 自定义 to close picker failed: %v", err)
+	}
+	tt.Frame()
+
+	// 5. Multi-Shape x Multi-Mode Mosaic creation (Ellipse + Blur, Brush + Crystal)
+	if err := tt.Click("马赛克"); err != nil {
+		t.Fatalf("Click 马赛克 failed: %v", err)
+	}
+	tt.Frame()
+	shHead, ok := tt.Find("马赛克形状")
+	if !ok {
+		t.Fatalf("could not locate 马赛克形状 heading in sidebar")
+	}
+	// Click middle segment (椭圆) inside the 马赛克形状 bar (distinct from bottom-dock 椭圆 shape tool)
+	tt.ClickAt(shHead.X+114, shHead.Y+shHead.H+22)
+	tt.Frame()
+	if err := tt.Click("高斯磨砂"); err != nil {
+		t.Fatalf("Click 高斯磨砂 mosaic mode failed: %v", err)
+	}
+	tt.Frame()
+	mx0, my0 := annDst.X+annDst.W*0.20, annDst.Y+annDst.H*0.55
+	mx1, my1 := annDst.X+annDst.W*0.45, annDst.Y+annDst.H*0.80
+	tt.Press(mx0, my0)
+	tt.Move(mx1, my1)
+	tt.Release(mx1, my1)
+	tt.Frame()
+
+	if len(uiApp.Annotations.Items) != 2 {
+		t.Fatalf("expected 2 items after drawing ellipse mosaic, got %d", len(uiApp.Annotations.Items))
+	}
+	m1 := uiApp.Annotations.Items[1]
+	if m1.Kind != editor.AnnotateMosaic || m1.MosaicShape != editor.MosaicShapeEllipse || m1.MosaicMode != editor.MosaicBlur {
+		t.Fatalf("expected Ellipse+Blur mosaic, got %+v", m1)
+	}
+
+	// Switch to Brush + Crystal without modifying selected item: first deselect, then switch
+	uiApp.annotateUI.SelectedIdx = -1
+	tt.Frame()
+	if err := tt.Click("涂抹"); err != nil {
+		t.Fatalf("Click 涂抹 mosaic shape failed: %v", err)
+	}
+	if err := tt.Click("蜂巢晶格"); err != nil {
+		t.Fatalf("Click 蜂巢晶格 mosaic mode failed: %v", err)
+	}
+	tt.Frame()
+	bx0, by0 := annDst.X+annDst.W*0.55, annDst.Y+annDst.H*0.60
+	bx1, by1 := annDst.X+annDst.W*0.75, annDst.Y+annDst.H*0.68
+	tt.Press(bx0, by0)
+	tt.Move((bx0+bx1)*0.5, by0+10)
+	tt.Move(bx1, by1)
+	tt.Release(bx1, by1)
+	tt.Frame()
+
+	if len(uiApp.Annotations.Items) != 3 {
+		t.Fatalf("expected 3 items after drawing brush crystal mosaic, got %d", len(uiApp.Annotations.Items))
+	}
+	m2 := uiApp.Annotations.Items[2]
+	if m2.Kind != editor.AnnotateMosaic || m2.MosaicShape != editor.MosaicShapeBrush || m2.MosaicMode != editor.MosaicCrystal || len(m2.Points) < 2 {
+		t.Fatalf("expected Brush+Crystal mosaic with >=2 points, got %+v", m2)
+	}
+
+	// 6. Layer reorder ([↑]/[↓]), Right-Click Context Menu, and Crash-Free Deletion!
+	// Verify top 4-button action bar is GONE (moved into right-click menu)
+	if tt.HasText("置顶") {
+		t.Fatalf("expected old top ann-sel-actions bar (置顶) to be removed when context menu is closed")
+	}
+
+	// Currently items are: [0]=Text("Hello纯字"), [1]=Ellipse+Blur, [2]=Brush+Crystal
+	// Move top layer [2] down by clicking the first enabled "下移一层" button (topmost displayed row = idx 2)
+	if err := tt.Click("下移一层"); err != nil {
+		t.Fatalf("Click inline 下移一层 failed: %v", err)
+	}
+	tt.Frame()
+	if uiApp.Annotations.Items[1].MosaicShape != editor.MosaicShapeBrush || uiApp.Annotations.Items[2].MosaicShape != editor.MosaicShapeEllipse {
+		t.Fatalf("expected MoveDown on top layer to swap [1] and [2], got [1]=%+v [2]=%+v", uiApp.Annotations.Items[1].MosaicShape, uiApp.Annotations.Items[2].MosaicShape)
+	}
+
+	// Right-click on the Text layer row ("Hello纯字") to open its Liquid Glass context menu
+	rowRect, ok := tt.Find("Hello纯字")
+	if !ok {
+		t.Fatalf("could not locate Hello纯字 layer row in sidebar")
+	}
+	tt.RightClickAt(rowRect.X+rowRect.W*0.5, rowRect.Y+rowRect.H*0.5)
+	tt.Frame()
+	for _, want := range []string{"上移一层", "下移一层", "置顶", "置底", "编辑文字", "复制", "删除图层"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected layer right-click context menu to show %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	// Delete via right-click context menu — MUST NOT PANIC!
+	if err := tt.Click("删除图层"); err != nil {
+		t.Fatalf("Click 删除图层 in layer context menu failed: %v", err)
+	}
+	tt.Frame()
+	if len(uiApp.Annotations.Items) != 2 {
+		t.Fatalf("expected 2 items after deleting layer via right-click menu, got %d", len(uiApp.Annotations.Items))
+	}
+
+	// Delete another layer via inline delete icon button — MUST NOT PANIC!
+	if err := tt.Click("删除图层"); err != nil {
+		t.Fatalf("Click inline layer delete button failed: %v", err)
+	}
+	tt.Frame()
+	if len(uiApp.Annotations.Items) != 1 {
+		t.Fatalf("expected 1 item after deleting layer via inline delete button, got %d", len(uiApp.Annotations.Items))
+	}
+}

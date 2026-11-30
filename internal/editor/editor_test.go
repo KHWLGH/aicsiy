@@ -146,3 +146,221 @@ func TestTintVibranceVignetteAspectSwapAndTextStyles(t *testing.T) {
 		t.Fatalf("expected styled text/shapes & vignette to visibly rasterize onto export, changed=%d", changed)
 	}
 }
+
+func TestAnnotationStackReorderAndUndoRedo(t *testing.T) {
+	var st AnnotationStack
+	st.Push(Annotation{Kind: AnnotateRect, Text: "A"})
+	st.Push(Annotation{Kind: AnnotateArrow, Text: "B"})
+	st.Push(Annotation{Kind: AnnotateText, Text: "C"})
+
+	order := func() string {
+		s := ""
+		for _, it := range st.Items {
+			s += it.Text
+		}
+		return s
+	}
+
+	if got := st.MoveUp(0); got != 1 || order() != "BAC" {
+		t.Fatalf("MoveUp(0) => idx=%d order=%s, want 1 BAC", got, order())
+	}
+	if got := st.MoveUp(2); got != 2 || order() != "BAC" {
+		t.Fatalf("MoveUp(top) should be no-op, got idx=%d order=%s", got, order())
+	}
+	if got := st.MoveDown(2); got != 1 || order() != "BCA" {
+		t.Fatalf("MoveDown(2) => idx=%d order=%s, want 1 BCA", got, order())
+	}
+	if got := st.MoveTo(2, 0); got != 0 || order() != "ABC" {
+		t.Fatalf("MoveTo(2,0) => idx=%d order=%s, want 0 ABC", got, order())
+	}
+	if !st.Undo() || order() != "BCA" {
+		t.Fatalf("Undo MoveTo failed, order=%s", order())
+	}
+	if !st.Redo() || order() != "ABC" {
+		t.Fatalf("Redo MoveTo failed, order=%s", order())
+	}
+}
+
+func TestPlainTextStyleAndMultiShapeModeMosaicZOrder(t *testing.T) {
+	// 1. Plain text style renders pure glyphs with zero background fill
+	plainBg := image.NewNRGBA(image.Rect(0, 0, 240, 120))
+	for i := 0; i < len(plainBg.Pix); i += 4 {
+		plainBg.Pix[i+0], plainBg.Pix[i+1], plainBg.Pix[i+2], plainBg.Pix[i+3] = 20, 30, 40, 255
+	}
+	RasterizeAnnotations(plainBg, FullCrop(), []Annotation{
+		{
+			Kind:      AnnotateText,
+			X0:        0.15,
+			Y0:        0.25,
+			Color:     color.NRGBA{R: 255, G: 220, B: 80, A: 255},
+			Text:      "PLAIN",
+			TextStyle: TextStylePlain,
+			TextScale: 0.16,
+		},
+	})
+	glyphPixels := 0
+	for y := 0; y < 120; y++ {
+		for x := 0; x < 240; x++ {
+			c := plainBg.NRGBAAt(x, y)
+			if c.R > 120 && c.G > 100 {
+				glyphPixels++
+			}
+		}
+	}
+	if glyphPixels < 30 {
+		t.Fatalf("expected TextStylePlain to render visible glyphs, got %d pixels", glyphPixels)
+	}
+	// Verify corner of plain text bounding region has NO dark card fill (remains exact background 20,30,40)
+	if c := plainBg.NRGBAAt(2, 2); c.R != 20 || c.G != 30 || c.B != 40 {
+		t.Fatalf("expected background outside plain text untouched, got %+v", c)
+	}
+
+	// 2. Build a crisp 200x200 checkerboard source image for 3 shapes x 3 mosaic modes
+	makeChecker := func() *image.NRGBA {
+		img := image.NewNRGBA(image.Rect(0, 0, 200, 200))
+		for y := 0; y < 200; y++ {
+			for x := 0; x < 200; x++ {
+				if ((x/4)+(y/4))%2 == 0 {
+					img.SetNRGBA(x, y, color.NRGBA{R: 240, G: 60, B: 60, A: 255})
+				} else {
+					img.SetNRGBA(x, y, color.NRGBA{R: 30, G: 80, B: 230, A: 255})
+				}
+			}
+		}
+		return img
+	}
+
+	baseImg := makeChecker()
+	results := make(map[MosaicMode]*image.NRGBA)
+	for _, mode := range []MosaicMode{MosaicPixelate, MosaicBlur, MosaicCrystal} {
+		// Ellipse centered at [0.20..0.80] x [0.20..0.80]
+		dst := makeChecker()
+		ApplyMosaicAnnotation(dst, FullCrop(), Annotation{
+			Kind:        AnnotateMosaic,
+			X0:          0.20,
+			Y0:          0.20,
+			X1:          0.80,
+			Y1:          0.80,
+			Width:       0.012,
+			MosaicShape: MosaicShapeEllipse,
+			MosaicMode:  mode,
+		})
+		results[mode] = dst
+		// Corner of ellipse's bounding box (42, 42) is outside the ellipse and MUST remain untouched!
+		if got, want := dst.NRGBAAt(42, 42), baseImg.NRGBAAt(42, 42); got != want {
+			t.Fatalf("mode %d ellipse leaked outside perimeter at (42,42): got %+v want %+v", mode, got, want)
+		}
+		// Center of ellipse must change from the raw 4px checkerboard
+		diffCenter := 0
+		for y := 70; y < 130; y++ {
+			for x := 70; x < 130; x++ {
+				if dst.NRGBAAt(x, y) != baseImg.NRGBAAt(x, y) {
+					diffCenter++
+				}
+			}
+		}
+		if diffCenter < 500 {
+			t.Fatalf("mode %d ellipse barely modified center pixels (%d)", mode, diffCenter)
+		}
+	}
+
+	// Verify Pixelate, Blur, and Crystal produce distinct pixel outputs from each other
+	diffImgs := func(a, b *image.NRGBA) int {
+		d := 0
+		for y := 60; y < 140; y++ {
+			for x := 60; x < 140; x++ {
+				ca, cb := a.NRGBAAt(x, y), b.NRGBAAt(x, y)
+				if absInt(int(ca.R)-int(cb.R))+absInt(int(ca.G)-int(cb.G))+absInt(int(ca.B)-int(cb.B)) > 6 {
+					d++
+				}
+			}
+		}
+		return d
+	}
+	if d := diffImgs(results[MosaicPixelate], results[MosaicBlur]); d < 100 {
+		t.Fatalf("expected Pixelate and Blur outputs to differ visibly, diff=%d", d)
+	}
+	if d := diffImgs(results[MosaicPixelate], results[MosaicCrystal]); d < 100 {
+		t.Fatalf("expected Pixelate and Crystal outputs to differ visibly, diff=%d", d)
+	}
+	if d := diffImgs(results[MosaicBlur], results[MosaicCrystal]); d < 100 {
+		t.Fatalf("expected Blur and Crystal outputs to differ visibly, diff=%d", d)
+	}
+
+	// 3. Brush mosaic modifies pixels along stroke path and leaves distant pixels untouched
+	brushDst := makeChecker()
+	ApplyMosaicAnnotation(brushDst, FullCrop(), Annotation{
+		Kind:        AnnotateMosaic,
+		Width:       0.012,
+		MosaicShape: MosaicShapeBrush,
+		MosaicMode:  MosaicCrystal,
+		Points:      [][2]float64{{0.25, 0.50}, {0.75, 0.50}},
+	})
+	if got, want := brushDst.NRGBAAt(10, 10), baseImg.NRGBAAt(10, 10); got != want {
+		t.Fatalf("brush mosaic modified distant pixel (10,10): got %+v want %+v", got, want)
+	}
+	brushChanged := 0
+	for x := 55; x < 145; x++ {
+		if brushDst.NRGBAAt(x, 100) != baseImg.NRGBAAt(x, 100) {
+			brushChanged++
+		}
+	}
+	if brushChanged < 40 {
+		t.Fatalf("expected brush mosaic to transform pixels along stroke, changed=%d", brushChanged)
+	}
+
+	// 4. True Z-Order: z=0 red rect (under mosaic) gets mosaiced, z=2 green rect (above mosaic) stays pure green!
+	zDst := image.NewNRGBA(image.Rect(0, 0, 200, 200))
+	for i := 0; i < len(zDst.Pix); i += 4 {
+		zDst.Pix[i+0], zDst.Pix[i+1], zDst.Pix[i+2], zDst.Pix[i+3] = 10, 10, 10, 255
+	}
+	RasterizeAnnotations(zDst, FullCrop(), []Annotation{
+		{
+			Kind:     AnnotateRect,
+			X0:       0.10,
+			Y0:       0.10,
+			X1:       0.50,
+			Y1:       0.50,
+			Color:    color.NRGBA{R: 240, G: 20, B: 20, A: 255},
+			Width:    0.008,
+			FillMode: ShapeFillSolid,
+		},
+		{
+			Kind:        AnnotateMosaic,
+			X0:          0.05,
+			Y0:          0.05,
+			X1:          0.95,
+			Y1:          0.95,
+			Width:       0.013,
+			MosaicShape: MosaicShapeRect,
+			MosaicMode:  MosaicBlur,
+		},
+		{
+			Kind:     AnnotateRect,
+			X0:       0.55,
+			Y0:       0.55,
+			X1:       0.85,
+			Y1:       0.85,
+			Color:    color.NRGBA{R: 20, G: 235, B: 60, A: 255},
+			Width:    0.008,
+			FillMode: ShapeFillSolid,
+		},
+	})
+	// Above-mosaic green rect center (140, 140) stays crisp unblurred green
+	topCol := zDst.NRGBAAt(140, 140)
+	if topCol.G < 220 || topCol.R > 40 {
+		t.Fatalf("expected z=2 green rect above mosaic to stay crisp green, got %+v", topCol)
+	}
+	// Under-mosaic red rect edge (101, 60) outside rect gets blurred red halo from z=1 blur mosaic!
+	edgeCol := zDst.NRGBAAt(102, 60)
+	if edgeCol.R <= 25 {
+		t.Fatalf("expected z=1 blur mosaic to blur z=0 red rect across its boundary, got %+v", edgeCol)
+	}
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
