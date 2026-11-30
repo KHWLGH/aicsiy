@@ -7,12 +7,14 @@ import (
 
 	"aicsiy/internal/app"
 
+	"github.com/egoist/mygo/plugins/glass"
 	myui "github.com/egoist/mygo/ui"
 )
 
-// buildSettingsCenter renders the dedicated two-column Apple System Settings-style dialog:
-// outer shell uses ModalGlass (Navigation/Sheet layer), while ALL inner cards & segmented controls
-// strictly use calm standard matte surfaces (zero Glass-on-Glass per Apple HIG).
+// buildSettingsCenter renders the dedicated two-column macOS System Settings-style window:
+//   - Left navigation rail uses macOS high-opacity dark sidebar vibrancy (subtle depth, zero color bleed)
+//   - Right content pane uses 100% opaque macOS dark windowBackgroundColor (#1E1E22) + grouped matte cards
+//     so underlying bright/colorful photos never distract or bleed into preference controls.
 func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
@@ -22,15 +24,16 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 			Absolute().Fill().
 			Center().
 			Padding(28).
-			Background(myui.RGBA(8, 9, 12, 0.54)).
+			Background(myui.RGBA(8, 9, 12, 0.68)).
 			Modal()
 
 		backdrop.Children(func() {
 			panel := myui.Row(c.Key("settings-panel")).
 				Width(736).Height(528).
-				Radius(20).Clip().
-				Material(a.modalGlass()).
-				Shadow(0, 24, 60, 0, ColorModalShadow).
+				Radius(16).Clip().
+				Material(glass.Blur{Radius: 28}).
+				Border(1, ColorModalBorder).
+				Shadow(0, 26, 68, 0, ColorModalShadow).
 				Role(myui.RoleDialog).
 				Label(tr.SettingsTitle)
 
@@ -40,11 +43,11 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 			}
 
 			panel.Children(func() {
-				// 1. Left Category Sidebar
+				// 1. Left macOS Sidebar Rail (high-opacity dark vibrancy — zero bright photo interference)
 				myui.Column(c.Key("settings-nav-rail")).
-					Width(200).FillHeight().Shrink(0).
+					Width(204).FillHeight().Shrink(0).
 					Padding(18, 12, 16, 12).Gap(4).
-					Background(myui.RGBA(10, 12, 16, 0.26)).
+					Background(ColorSettingsSidebarBg).
 					Children(func() {
 						myui.Row(c).FillWidth().Padding(2, 8, 12, 8).Gap(9).AlignItems(myui.Center).Children(func() {
 							if brandIconBitmap != nil {
@@ -117,10 +120,10 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 						}
 					})
 
-				myui.Box(c).Width(1).FillHeight().Shrink(0).Background(ColorDrawerSep)
+				myui.Box(c).Width(1).FillHeight().Shrink(0).Background(myui.Hex("#111215"))
 
-				// 2. Right Scrollable Settings Content Pane
-				myui.Column(c.Key("settings-body-col")).Grow(1).FillHeight().MinHeight(0).Children(func() {
+				// 2. Right Opaque macOS Window Content Pane (#1E1E22 — zero bleed-through from stage photo)
+				myui.Column(c.Key("settings-body-col")).Grow(1).FillHeight().MinHeight(0).Background(ColorSettingsContentBg).Children(func() {
 					var activeTitle string
 					switch st.SettingsCat {
 					case app.SettingsViewing:
@@ -136,6 +139,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 					myui.Row(c.Key("settings-hdr")).
 						FillWidth().Height(54).Padding(0, 20).
 						AlignItems(myui.Center).Shrink(0).
+						Background(ColorSettingsHeaderBg).
 						Children(func() {
 							myui.Column(c).Gap(2).Grow(1).Children(func() {
 								myui.Text(c, activeTitle).FontSize(15).Bold().TextColor(ColorTextPrimary).SingleLine()

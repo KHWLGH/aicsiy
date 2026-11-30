@@ -32,8 +32,12 @@ var (
 	ColorMatteBorder    = myui.RGBA(255, 255, 255, 0.065)  // Quiet hairline on matte cards
 	ColorHairline       = myui.RGBA(255, 255, 255, 0.075)  // Section divider
 	ColorDrawerSep      = myui.RGBA(255, 255, 255, 0.10)   // Vertical sidebar separator
-	ColorPhotoShadow    = myui.RGBA(0, 0, 0, 0.48)         // Gallery print shadow behind photo
-	ColorModalShadow    = myui.RGBA(0, 0, 0, 0.56)         // Elevation shadow strictly for modal sheets
+	ColorPhotoShadow       = myui.RGBA(0, 0, 0, 0.48)         // Gallery print shadow behind photo
+	ColorModalShadow       = myui.RGBA(0, 0, 0, 0.66)         // Elevation shadow strictly for modal windows
+	ColorModalBorder       = myui.RGBA(255, 255, 255, 0.13)   // Crisp macOS dark window perimeter hairline
+	ColorSettingsSidebarBg = myui.RGBA(37, 38, 43, 0.94)      // macOS System Settings dark sidebar vibrancy
+	ColorSettingsContentBg = myui.Hex("#1E1E22")              // 100% opaque macOS dark windowBackgroundColor (zero photo bleed)
+	ColorSettingsHeaderBg  = myui.Hex("#222328")              // Subtle macOS dark toolbar strip
 	ColorKeyCapBg       = myui.RGBA(255, 255, 255, 0.07)   // Keyboard shortcut badge fill
 	ColorKeyCapBorder   = myui.RGBA(255, 255, 255, 0.12)   // Keyboard shortcut badge border
 	ColorDangerHover    = myui.RGBA(239, 68, 68, 0.82)     // Window close button hover fill
