@@ -1,45 +1,53 @@
 # aicsiy — All I Can See Is You
 
-> Recommended pronunciation: `/ˈaɪ.siː/` · Pure Go (`CGO_ENABLED=0`) Native GPU Image Viewer & 120Hz Quick Editor
+> **English** · [简体中文](README.zh-CN.md) · [Changelog / 更新日志](CHANGELOG.md)
+>
+> Recommended pronunciation: `/ˈaɪ.siː/` · Pure Go (`CGO_ENABLED=0`) Native GPU Image Viewer & 120Hz Quick-Edit Workstation (`v0.9.0`)
 
-Inspired by r-906's *"あなたしか見えないの" (All I Can See Is You)*, **aicsiy** is a zero-occlusion darkroom image viewer and 120Hz quick editor built in pure Go on top of [`egoist/mygo`](https://github.com/egoist/mygo) (`Direct3D 11` / `Metal` / `OpenGL`), its official `plugins/glass` Apple Liquid Glass renderer, and custom Kage GPU shaders.
+Inspired by r-906's *"あなたしか見えないの" (All I Can See Is You)*, **aicsiy** is a zero-occlusion darkroom image viewer and 120Hz quick-edit/annotation workstation built in pure Go on top of [`egoist/mygo`](https://github.com/egoist/mygo) (`Direct3D 11` / `Metal` / `OpenGL`) and custom Kage GPU shaders—delivering native Windows 11 Dark Acrylic and Apple Liquid Glass aesthetics with zero WebView2 or CGo dependencies.
 
-## Highlights (`v0.7.0`)
+---
 
-- **Strict Apple Liquid Glass HIG Layering & Always-Visible Window Controls**
-  - **Floating Navigation Layer (`NSGlassEffectView`)**: Top capsules, bottom dock, closed-chord semicircular straighten dial, floating 10-icon annotation bar, and modal outer shells use genuine optical refraction (`Regular` at rest, transitioning to high-clarity `Clear` lens glass when zoomed photos roam underneath) with zero muddy black drop shadows.
-  - **Calm Matte Content Layer**: Sidebars and the Settings Center strictly use calm Apple HIG matte grouped cards and recessed segmented tracks—eliminating *Glass-on-Glass* visual clutter.
-  - **Always-Visible Liquid Glass Window Controls (`[ — | □ | × ]`)**: Full-time `Height(36)` / `Radius(18)` Liquid Glass window capsule in normal modes (auto-hiding strictly in `Tab` Pure Canvas mode), seamlessly switching to borderless matte buttons over open sidebars, with native Windows 11 `MaximizeButton` Snap Layouts.
-- **Default Platform-Adaptive Dark Acrylic Backdrop (`暗色亚克力`)**
-  - Defaults to native OS Dark Acrylic / Vibrancy (`VibrancyAcrylic` with deep `#121316` darkroom veil), switchable live (`B` or Settings) with reference `无色偏炭灰 (#161618)` and `极夜纯黑 (#0A0A0C)`.
-- **Main Inspect Workspace & Dual-Direction Icon Rotation**
-  - Top capsules: `[←]` + `[文件名 1/N · 已编辑]` on left; `[适应 | 1:1 | ↺ | ↻ | 快编 | ⚙]` + `[ — | □ | × ]` on right (`↺` counter-clockwise `Shift+R` & `↻` clockwise `R`).
-  - Bottom dock `[< | > | - 100% + | 🎞 胶片条 | ⓘ 信息]`, floating **Thumbnail Filmstrip (`T`)**, corner **Zoom Navigator Minimap**, and pure **Image Inspector (`I`)** with 64-bin RGB/Luma histogram, Oklab K-Means++ palette, and matte EXIF cards.
-- **1:1 Blueprint `图 2` 120Hz Quick Edit Studio (`E`)**
-  - **Floating Bottom Dial Dock (`Bottom(14)`)**: **`[ ✂ 裁剪 ]` `[ ↻ 旋转 90° ]` `( -15° · 0.0° · +15° 悬空闭合圆角底弦半圆拨盘 )` `[ ✎ 标注 ]` `[ ◫ 对比 ]`** with responsive dial sizing (`308–388 DIP`) and custom Kage `sdDome` shader.
-  - **9-Zone Declarative Crop Cursors**: Dedicated hit zones (`NWSE`, `NESW`, `EW`, `NS`, `Move`) for instant OS cursor feedback while resizing or panning the non-destructive crop frame.
-  - **Zero-Duplication Right Sidebar**: Live graded RGB/Luma histogram, `裁剪比例` segmented control (`自由 / 原图 / 16:9 / 4:3 / 1:1`) with inline `[⇆][⇅]` mirror buttons, `光色调节` (5 film presets + 6 zero-centered 120Hz GPU sliders), and `[重置] [❐] [保存副本 Ctrl+S]`.
-- **10-Tool Floating Quick Annotation Bar**
-  - Single-row Liquid Glass bar (`选择/移动`, `箭头`, `直线` Shift 45°, `矩形` Shift square, `椭圆` Shift circle, `画笔`, `荧光笔`, `序号 ①②③`, `文字` inline CJK input, and live pixel-sampled `马赛克`), 6 ink dots, 3 visual stroke dots, endpoint/corner drag-resize, and `Ctrl+Z` / `Ctrl+Y` Undo/Redo.
-- **First-Class Windows 11 Integration & Multi-DPI `.exe` Icon**
-  - Embedded 7-size (`16–256px`) twin-prism icon, `PerMonitorV2` + `UTF-8` Win11 manifest, and `VS_VERSIONINFO` via pure-Go `.syso` generation (`scripts/genicon.go`).
-  - `Ctrl+V` clipboard screenshot/file paste, `Delete` to Recycle Bin, Taskbar `JumpList` + Recent Documents, and 1-click user-scope (`HKCU`, zero UAC) Windows `"Open With"` registration in Settings.
-  - Pure-Go 28-format decoder (PNG, JPEG, WebP, BMP, TIFF, SVG, GIF/APNG, AVIF, HEIC, JXL, EXR, DDS, TGA, ICO, QOI, KRA, JXR, and 8 camera RAW formats) + WYSIWYG CPU export (`Ctrl+C`, `Ctrl+S`, `Ctrl+Shift+S`).
+## Highlights (`v0.9.0`)
+
+- **Apple-Style Liquid Glass Customization & Persistent Dark Acrylic**
+  - Modeled after iOS 26.1 / macOS 26 Tahoe **Appearance → Liquid Glass**: switch between **`Clear`** (luminous optical refraction) and **`Tinted`** (higher smoked legibility contrast), fine-tune continuous **`Tint Level` (`0%–100%`)**, and toggle native accessibility options **`Reduce Transparency`** (solid high-legibility dark surfaces, automatically dimming glass tint controls) and **`Increase Contrast`** (crisp reinforced rims & borders) live across all capsules, menus, and the straighten dial.
+  - Platform-native **Dark Acrylic** stays translucent when unfocused, transitions smoothly across window resize/minimize without visual flashes, includes a continuous **`Acrylic Tint` (`0%–85%`)** slider, and switches cleanly (`B`) with **Neutral Charcoal (`#161618`)** and **Pure Black (`#0A0A0C`)**.
+- **True Multi-Instance Windows (`Ctrl+N`)**
+  - Run multiple independent `aicsiy` windows side-by-side to compare photos concurrently. Spawn new windows via `Ctrl+N`, right-click context menu (**New Window**), Command Palette, Welcome top-right button, or Windows Taskbar JumpList.
+- **Calm Viewer-Native Welcome Screen**
+  - Clean centered drop-zone card inspired by Pixea, qView, and ImageGlass 9: drag & drop images or folders, open files/folders, or paste clipboard screenshots (`Ctrl+V`), with subtle format micro-badges (`RAW · HEIC · AVIF · JXL · WebP · PNG · JPG · SVG`) and a quiet top bar.
+- **Stepless Logarithmic Zoom & Fine-Zoom Popover**
+  - Cursor-anchored wheel/pinch zoom plus a click-to-open **Fine-Zoom Popover** on the percentage readout across Inspect, Quick Edit, and Annotate workspaces—with a stepless logarithmic slider, quick presets (`25% / 50% / 100% / 200% / 400%`), and exact percentage entry.
+- **128-Bin Column Histogram & Rich 3×2 Bento Inspector (`I`)**
+  - Interactive 128-bin vertical column histogram with selectable **RGB / Luma / R / G / B** channels and shadow/highlight/mean-luma metrics.
+  - Oklab K-Means++ 5-swatch palette + click-to-copy 3×2 Bento spec cards (dimensions, megapixels, exact aspect, file size, VRAM/RAM estimate, color space, alpha channel, DPI, modified time) and rich camera EXIF (body, lens, aperture, shutter, ISO, focal length, 35mm equiv, exposure bias, white balance, metering, GPS).
+- **120Hz Quick Edit Studio (`E`) & Dedicated 10-Tool Annotation Workspace**
+  - Translucent Liquid Glass arc straighten dial aligned on the exact image centerline (`-15° ~ +15°`, zero-snap, double-click reset), mutually exclusive Crop handles and Split-Curtain comparison, 6 film presets, 9 real-time GPU sliders, top-bar zoom + Undo/Redo, and an unsaved-edits confirmation guard (**Save to This Image / Save As / Don't Save**) whenever finishing edits or switching/opening/pasting/dropping images.
+  - Dedicated zoomable 10-tool **Annotate** workspace featuring Select/Pan, Arrow, Line, Rectangle, Ellipse, Freehand Pen, Highlighter, Step Counter, multi-style inline CJK Text (including borderless Plain style with zero alignment drift), multi-shape/multi-mode **Mosaic** (`Rect / Ellipse / Brush` × `Pixelate / Blur / Crystal`), custom HSV/Hex color picker, and drag-reorderable layers with right-click menu.
+- **Interactive HUD Toasts, Dedicated Settings About Tab & 28 Native Formats**
+  - Click-to-copy and dismissible top-right HUD notifications (ideal for copying error details).
+  - Grounded unified Settings Center with **Appearance / Viewing & System / Edit & Export / Shortcuts & Codecs / About** (`v0.9.0` version badge, runtime/engine specs, one-click Copy Version Info, and Reveal Config).
+  - Pure-Go 28-format decoder (PNG, JPEG, WebP, BMP, TIFF, SVG, GIF, APNG, AVIF, HEIC, HEIF, JXL, EXR, DDS, TGA, ICO, QOI, KRA, JXR, plus CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2, PEF camera RAWs) and user-scope (`HKCU`, no Admin) Windows `"Open With"` registration.
+
+---
 
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
 | :--- | :--- |
-| `←` / `→`, `Home` / `End`, `PgUp` / `PgDn` | Previous / next / first / last image (preserving per-image session edits) |
-| Wheel / Pinch / Double-click | Figma cursor-anchored zoom (or prev/next image) / toggle `Fit` ↔ `1:1` |
-| `Ctrl+O` / `Ctrl+V` / Right-Click | Open image(s) / Paste screenshot or image from clipboard / Context menu |
+| `←` / `→`, `A` / `D`, `PgUp` / `PgDn`, `Home` / `End` | Previous / next / first / last image (preserving per-image session edits) |
+| Wheel / Pinch / Double-Click | Cursor-anchored stepless zoom (or navigate images) / toggle `Fit` ↔ `1:1` |
+| `Ctrl+N` / `Ctrl+O` / `Ctrl+V` / Right-Click | New window / Open image(s) / Paste clipboard image or file / Context menu |
 | `Tab` / `F11` / `P` | Pure Canvas mode / Fullscreen mode / Pin always on top |
 | `I` / `T` / `B` / `Z` / `Alt+Enter` | Toggle Inspector / Filmstrip / Darkroom backdrop / Crisp pixel zoom / Inspector |
-| `E` / `Esc` / Hold `\` | Toggle Quick Edit / step back one level / instant hold-to-compare Original |
+| `E` / `Esc` / Hold `\` | Toggle Quick Edit / unwind one level / instant hold-to-compare Original |
 | `R` / `Shift+R` | Rotate 90° clockwise (`↻`) / counter-clockwise (`↺`) |
-| `Ctrl+,` / `Ctrl+K` | Independent Settings Center / Command Palette |
-| `Ctrl+C` / `Ctrl+S` / `Ctrl+Shift+S` | Copy edited image / Save copy / Overwrite original |
-| `Ctrl+Z` / `Ctrl+Y` / `Delete` | Undo / Redo / Delete selected annotation (or move image to Recycle Bin in Inspect) |
+| `Ctrl+,` / `Ctrl+K` | Settings Center / Command Palette (fuzzy commands & same-folder jump) |
+| `Ctrl+C` / `Ctrl+S` / `Ctrl+Shift+S` | Copy edited image / Save prompt / Atomic overwrite original |
+| `Ctrl+Z` / `Ctrl+Y` / `Delete` | Undo / Redo / Delete selected annotation (or move to Recycle Bin in Inspect) |
+
+---
 
 ## Build & Test
 
@@ -47,13 +55,13 @@ Inspired by r-906's *"あなたしか見えないの" (All I Can See Is You)*, *
 # Regenerate multi-DPI icon.ico + Windows PE .syso resources (optional, already committed)
 go run scripts/genicon.go
 
-# Run full test suite (all 7 packages, including ui.Tester & WYSIWYG export parity tests)
+# Run full test suite (all 7 packages, including headless ui.Tester & WYSIWYG export parity tests)
 go test -count=1 ./...
 
 # Windows native GUI single-file build with embedded icon & manifest (zero CGo, no WebView2)
-go build -tags mygo_nowebview -ldflags="-s -w -H=windowsgui" -o build/aicsiy.exe ./cmd/aicsiy
+CGO_ENABLED=0 go build -tags mygo_nowebview -ldflags="-s -w -H=windowsgui" -o build/aicsiy.exe ./cmd/aicsiy
 
 # Cross-compile from any host (CGO_ENABLED=0)
-GOOS=darwin  GOARCH=arm64 go build -ldflags="-s -w" -o build/aicsiy-darwin-arm64 ./cmd/aicsiy
-GOOS=linux   GOARCH=amd64 go build -ldflags="-s -w" -o build/aicsiy-linux-amd64  ./cmd/aicsiy
+GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o build/aicsiy-darwin-arm64 ./cmd/aicsiy
+GOOS=linux  GOARCH=amd64 go build -ldflags="-s -w" -o build/aicsiy-linux-amd64  ./cmd/aicsiy
 ```
