@@ -41,6 +41,8 @@ type fakeHost struct {
 	fullscreen       bool
 	vibrancyEnabled  bool
 	associated       bool
+	spawnedWindows   int
+	lastSpawnedPath  string
 }
 
 func (f *fakeHost) Minimize()                              { f.minimized++ }
@@ -90,6 +92,11 @@ func (f *fakeHost) RegisterFileAssociations() error {
 }
 func (f *fakeHost) UnregisterFileAssociations() error {
 	f.associated = false
+	return nil
+}
+func (f *fakeHost) SpawnNewWindow(path string) error {
+	f.spawnedWindows++
+	f.lastSpawnedPath = path
 	return nil
 }
 
@@ -693,11 +700,11 @@ func TestInspectorBentoHierarchyConciseSettingsAndZoomedCropAlignment(t *testing
 		}
 	}
 
-	// 3. Open concise translucent Settings -> verify v0.8.0 badge & NO verbose SettingsSubtitle/SetLangDesc
+	// 3. Open concise translucent Settings -> verify version badge moved OUT of nav rail into About tab ("关于软件")
 	st.SettingsOpen = true
 	tt.Frame()
-	if !tt.HasText("v0.8.0") {
-		t.Fatalf("Settings missing v0.8.0 badge; got: %v", tt.Texts())
+	if tt.HasText("v0.8.0") || tt.HasText(app.VersionTag) {
+		t.Fatalf("Settings nav rail should not render version badge outside About tab; got: %v", tt.Texts())
 	}
 	for _, forbidden := range []string{
 		"aicsiy · v0.7.0",
@@ -708,6 +715,14 @@ func TestInspectorBentoHierarchyConciseSettingsAndZoomedCropAlignment(t *testing
 			t.Fatalf("Concise Settings must NOT render redundant text %q", forbidden)
 		}
 	}
+	if err := tt.Click("关于软件"); err != nil {
+		t.Fatalf("Settings missing '关于软件' category: %v; got: %v", err, tt.Texts())
+	}
+	tt.Frame()
+	if !tt.HasText(app.VersionTag) {
+		t.Fatalf("Settings About page missing %q; got: %v", app.VersionTag, tt.Texts())
+	}
+	st.SettingsCat = app.SettingsAppearance
 	st.SettingsOpen = false
 	tt.Frame()
 

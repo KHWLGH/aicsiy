@@ -32,6 +32,9 @@ func (a *AppUI) buildStageContextMenu(
 			if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuOpenFolder, "", false, false).Clicked() {
 				a.openFolderPicker()
 			}
+			if ctxMenuItem(c, menu.Item(), IconPlus, tr.MenuNewWindow, cmd+"N", false, false).Clicked() {
+				a.openNewWindow(c)
+			}
 			if ctxMenuItem(c, menu.Item(), IconPaste, tr.MenuPasteImage, cmd+"V", false, false).Clicked() {
 				a.pasteFromClipboard(c)
 			}
@@ -131,6 +134,9 @@ func (a *AppUI) buildStageContextMenu(
 		}
 		if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuOpenImage, cmd+"O", false, false).Clicked() {
 			a.openFilePicker()
+		}
+		if ctxMenuItem(c, menu.Item(), IconPlus, tr.MenuNewWindow, cmd+"N", false, false).Clicked() {
+			a.openNewWindow(c)
 		}
 
 		ctxMenuSep(c)

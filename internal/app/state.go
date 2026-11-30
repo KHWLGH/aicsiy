@@ -11,6 +11,12 @@ import (
 	"aicsiy/internal/i18n"
 )
 
+// Version and VersionTag identify the current aicsiy application release.
+const (
+	Version    = "0.9.0"
+	VersionTag = "v" + Version
+)
+
 // Mode represents the primary workspace mode.
 type Mode uint8
 
@@ -52,6 +58,7 @@ type WindowHost interface {
 	IsFileAssociated() bool
 	RegisterFileAssociations() error
 	UnregisterFileAssociations() error
+	SpawnNewWindow(path string) error
 }
 
 // State holds the complete application state of an aicsiy window.

@@ -181,6 +181,10 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			run: func(_ *myui.Context) { a.openFolderPicker() },
 		},
 		{
+			id: "cmd-newwin", title: tr.CmdNewWindow, shortcut: cmdKeySymbol() + "N",
+			run: func(c *myui.Context) { a.openNewWindow(c) },
+		},
+		{
 			id: "cmd-paste", title: tr.CmdPasteImage, shortcut: cmdKeySymbol() + "V",
 			run: func(c *myui.Context) { a.pasteFromClipboard(c) },
 		},

@@ -674,6 +674,10 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		a.openFilePicker()
 		return
 	}
+	if c.Shortcut(myui.Cmd, myui.KeyN) && !c.ShortcutRepeated() {
+		a.openNewWindow(c)
+		return
+	}
 	if c.Shortcut(myui.Cmd, myui.KeyV) && !c.ShortcutRepeated() && !c.FocusTakesText() && !a.annotateUI.EditingText {
 		a.pasteFromClipboard(c)
 		return
@@ -943,6 +947,15 @@ func (a *AppUI) openFolderPicker() {
 	})
 }
 
+func (a *AppUI) openNewWindow(c *myui.Context) {
+	if a.State.Host == nil {
+		return
+	}
+	if err := a.State.Host.SpawnNewWindow(""); err != nil {
+		a.toastError(c, a.tr().ToastNewWinFailed+err.Error())
+	}
+}
+
 func (a *AppUI) trashCurrentImage(c *myui.Context) {
 	cur := a.State.Playlist.Current()
 	if cur == "" || a.State.Host == nil {
@@ -1007,7 +1020,7 @@ func (a *AppUI) isErrorToast(t myui.Toast) bool {
 		return true
 	}
 	tr := a.tr()
-	for _, pfx := range []string{tr.ToastSaveFailed, tr.ToastCopyFailed, tr.ToastTrashFailed, tr.ToastAssocFailed} {
+	for _, pfx := range []string{tr.ToastSaveFailed, tr.ToastCopyFailed, tr.ToastTrashFailed, tr.ToastAssocFailed, tr.ToastNewWinFailed} {
 		if pfx != "" && strings.HasPrefix(t.Title, pfx) {
 			return true
 		}

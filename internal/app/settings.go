@@ -31,6 +31,7 @@ const (
 	SettingsViewing
 	SettingsExport
 	SettingsShortcuts
+	SettingsAbout
 )
 
 // Settings stores persistent user preferences saved to settings.json.

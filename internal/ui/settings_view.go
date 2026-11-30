@@ -80,10 +80,6 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 							myui.Image(c, brandIconBitmap).Size(24, 24).Radius(6).Shrink(0)
 						}
 						myui.Text(c, tr.SettingsTitle).FontSize(14.5).Bold().TextColor(ColorTextPrimary).NoWrap().Shrink(0)
-						myui.Spacer(c)
-						myui.Box(c).Padding(1, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
-							myui.Text(c, "v0.8.0").FontSize(9.5).Font("monospace").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
-						})
 					})
 
 					cats := []struct {
@@ -95,7 +91,8 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 						{app.SettingsAppearance, "cat-app", IconGlobe, tr.CatAppearance},
 						{app.SettingsViewing, "cat-view", IconFilmstrip, tr.CatViewing},
 						{app.SettingsExport, "cat-exp", IconSliders, tr.CatExport},
-						{app.SettingsShortcuts, "cat-sc", IconInfo, tr.CatShortcuts},
+						{app.SettingsShortcuts, "cat-sc", IconSearch, tr.CatShortcuts},
+						{app.SettingsAbout, "cat-about", IconInfo, tr.CatAbout},
 					}
 
 					for _, item := range cats {
@@ -159,6 +156,8 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 						activeTitle = tr.CatExport
 					case app.SettingsShortcuts:
 						activeTitle = tr.CatShortcuts
+					case app.SettingsAbout:
+						activeTitle = tr.CatAbout
 					default:
 						activeTitle = tr.CatAppearance
 					}
@@ -198,6 +197,8 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 									a.buildSettingsExportPane(c)
 								case app.SettingsShortcuts:
 									a.buildSettingsShortcutsPane(c)
+								case app.SettingsAbout:
+									a.buildSettingsAboutPane(c)
 								default:
 									a.buildSettingsAppearancePane(c)
 								}
@@ -582,6 +583,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
 			{"R / Shift+R", tr.RotateCW + " / " + tr.RotateCCW},
 			{"Z / B", tr.SetPixelTitle + " / " + tr.MenuBackdrop},
 			{cmd + "K / " + cmd + ",", tr.HintCommands + " / " + tr.SettingsTitle},
+			{cmd + "N", tr.MenuNewWindow},
 			{cmd + "C / " + cmd + "V / " + cmd + "S", tr.MenuCopyImage + " / " + tr.PasteBtn + " / " + tr.SaveCopy},
 		}
 		for i, pr := range pairs {
@@ -616,6 +618,119 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
 				})
 			}
 		})
+	})
+}
+
+func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
+	st := a.State
+	tr := a.tr()
+
+	cfgPath := st.SettingsPath
+	if cfgPath == "" {
+		cfgPath = app.DefaultSettingsPath()
+	}
+	runtimeInfo := fmt.Sprintf("%s / %s (%s)", runtime.GOOS, runtime.GOARCH, runtime.Version())
+
+	// 1. Hero Identity Card (App Icon + Brand + Version Badge + Description)
+	hero := myui.Column(c.Key("about-hero-card")).FillWidth().Padding(16, 16).Gap(12)
+	StyleSettingsCard(hero, 12)
+	hero.Children(func() {
+		myui.Row(c).FillWidth().Gap(14).AlignItems(myui.Center).Children(func() {
+			if brandIconBitmap != nil {
+				myui.Image(c, brandIconBitmap).Size(48, 48).Radius(12).Shrink(0)
+			}
+			myui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+				myui.Row(c).FillWidth().Gap(8).AlignItems(myui.Center).Children(func() {
+					myui.Text(c, "aicsiy").FontSize(17).Bold().TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+					myui.Box(c).Padding(2, 8).Radius(6).
+						Background(myui.RGBA(56, 189, 248, 0.16)).
+						Border(1, myui.RGBA(125, 211, 252, 0.34)).
+						Shrink(0).
+						Children(func() {
+							myui.Text(c, app.VersionTag).FontSize(11).Font("monospace").FontWeight(600).TextColor(ColorAccentBright).NoWrap().Shrink(0)
+						})
+				})
+				myui.Text(c, tr.BrandSubtitle).FontSize(11.5).FontWeight(500).TextColor(ColorTextSecondary).SingleLine()
+			})
+		})
+		myui.Text(c, tr.AboutDesc).FontSize(11.5).TextColor(ColorTextSecondary)
+	})
+
+	// 2. Technical Spec Sheet
+	specsCard := myui.Column(c.Key("about-specs-card")).FillWidth().Padding(4, 0)
+	StyleSettingsCard(specsCard, 12)
+	specsCard.Children(func() {
+		rows := []struct {
+			label string
+			val   string
+			mono  bool
+		}{
+			{tr.AboutVersionLabel, app.VersionTag, true},
+			{tr.AboutEngineLabel, tr.AboutEngineVal, false},
+			{tr.AboutArchLabel, runtimeInfo, true},
+			{tr.AboutCodecsLabel, tr.AboutCodecsVal, false},
+			{tr.AboutDesignLabel, tr.AboutDesignVal, false},
+		}
+		if cfgPath != "" {
+			rows = append(rows, struct {
+				label string
+				val   string
+				mono  bool
+			}{tr.AboutConfigLabel, cfgPath, true})
+		}
+		for i, rw := range rows {
+			if i > 0 {
+				settingsDivider(c)
+			}
+			myui.Row(c.Key(fmt.Sprintf("about-spec-%d", i))).
+				FillWidth().MinHeight(38).Padding(8, 14).Gap(12).
+				AlignItems(myui.Center).
+				Children(func() {
+					myui.Text(c, rw.label).Width(92).Shrink(0).FontSize(12).FontWeight(500).TextColor(ColorTextMuted).NoWrap()
+					tv := myui.Text(c, rw.val).Grow(1).MinWidth(0).FontSize(12).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle()
+					if rw.mono {
+						tv.Font("monospace")
+					}
+				})
+		}
+	})
+
+	// 3. Action Buttons (Copy Version Info / Reveal Config File)
+	myui.Row(c.Key("about-actions-row")).FillWidth().Gap(10).Children(func() {
+		copyBtn := myui.Row(c.Key("about-copy-ver-btn")).
+			Grow(1).Height(34).Padding(0, 12).Gap(7).
+			AlignItems(myui.Center).Justify(myui.Center).
+			Cursor(myui.CursorPointer).
+			Label(tr.AboutCopyVerBtn)
+		StyleSubtleBtn(copyBtn, 9, false, copyBtn.Hovered())
+		copyBtn.Children(func() {
+			myui.Icon(c, IconCopy).Size(12.5, 12.5).TextColor(ColorAccentBright).Shrink(0)
+			myui.Text(c, tr.AboutCopyVerBtn).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+		})
+		if copyBtn.Clicked() {
+			info := fmt.Sprintf("aicsiy %s (%s)\n%s: %s\n%s: %s",
+				app.VersionTag, tr.BrandSubtitle,
+				tr.AboutArchLabel, runtimeInfo,
+				tr.AboutEngineLabel, tr.AboutEngineVal)
+			c.WriteClipboard(info)
+			c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, "aicsiy "+app.VersionTag))
+		}
+
+		if cfgPath != "" && st.Host != nil {
+			cfgBtn := myui.Row(c.Key("about-open-cfg-btn")).
+				Grow(1).Height(34).Padding(0, 12).Gap(7).
+				AlignItems(myui.Center).Justify(myui.Center).
+				Cursor(myui.CursorPointer).
+				Label(tr.AboutOpenCfgBtn)
+			StyleSubtleBtn(cfgBtn, 9, false, cfgBtn.Hovered())
+			cfgBtn.Children(func() {
+				myui.Icon(c, IconFolder).Size(12.5, 12.5).TextColor(ColorTextSecondary).Shrink(0)
+				myui.Text(c, tr.AboutOpenCfgBtn).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+			})
+			if cfgBtn.Clicked() {
+				st.Host.ShowInFolder(cfgPath)
+			}
+		}
 	})
 }
 

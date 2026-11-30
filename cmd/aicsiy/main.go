@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -258,6 +259,20 @@ func (h *mygoHost) IsFileAssociated() bool            { return platform.IsFileAs
 func (h *mygoHost) RegisterFileAssociations() error   { return platform.RegisterFileAssociations() }
 func (h *mygoHost) UnregisterFileAssociations() error { return platform.UnregisterFileAssociations() }
 
+func (h *mygoHost) SpawnNewWindow(path string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	var cmd *exec.Cmd
+	if path != "" {
+		cmd = exec.Command(exe, path)
+	} else {
+		cmd = exec.Command(exe)
+	}
+	return cmd.Start()
+}
+
 func firstCLIImageArg(args []string, workingDir string) (path string, action string) {
 	for _, a := range args {
 		switch a {
@@ -265,6 +280,8 @@ func firstCLIImageArg(args []string, workingDir string) (path string, action str
 			return "", "open"
 		case "--open-folder":
 			return "", "open-folder"
+		case "--new-window":
+			return "", ""
 		}
 		if a == "" || strings.HasPrefix(a, "-") {
 			continue
@@ -281,13 +298,16 @@ func firstCLIImageArg(args []string, workingDir string) (path string, action str
 }
 
 func configureWindowsJumpList(zh bool) {
+	newWinTitle, newWinDesc := "New Window", "Open an independent aicsiy viewer window"
 	openTitle, openDesc := "Open Image...", "Choose image files to inspect"
 	dirTitle, dirDesc := "Open Folder...", "Open an entire image folder"
 	if zh {
+		newWinTitle, newWinDesc = "新建窗口", "开启独立看图窗口以便多图并排对比"
 		openTitle, openDesc = "打开图片...", "选择要查看或快编的图片"
 		dirTitle, dirDesc = "打开文件夹...", "浏览整个图片目录"
 	}
 	_ = mygo.App.JumpList.SetTasks([]mygo.JumpListTask{
+		{Title: newWinTitle, Description: newWinDesc, Args: []string{"--new-window"}},
 		{Title: openTitle, Description: openDesc, Args: []string{"--open"}},
 		{Title: dirTitle, Description: dirDesc, Args: []string{"--open-folder"}},
 	})
@@ -295,15 +315,12 @@ func configureWindowsJumpList(zh bool) {
 
 func main() {
 	mygo.App.SetName("aicsiy")
-	mygo.App.SetVersion("0.8.0")
+	mygo.App.SetVersion(app.Version)
 	mygo.App.SetLanguages("zh-Hans", "en")
 	// Force native Dark Mode across Win32 dialogs, DWM borders, and Windows 11 Dark Acrylic
 	mygo.Theme.SetSource(mygo.ThemeDark)
 
-	if !mygo.App.RequestSingleInstanceLock() {
-		return
-	}
-
+	// Multi-instance enabled: each launch opens an independent GPU viewer window for side-by-side comparison.
 	host := &mygoHost{}
 	state := app.NewState(host)
 	host.state = state
@@ -370,22 +387,6 @@ func main() {
 
 	mygo.App.OnOpenFile(func(path string) {
 		openIncoming(path)
-	})
-
-	mygo.App.OnSecondInstance(func(args []string, workingDir string) {
-		if len(args) > 1 {
-			if p, act := firstCLIImageArg(args[1:], workingDir); p != "" {
-				openIncoming(p)
-				return
-			} else if act != "" {
-				triggerAction(act)
-				return
-			}
-		}
-		if w := host.window(); w != nil {
-			w.Restore()
-			w.Focus()
-		}
 	})
 
 	if len(os.Args) > 1 {

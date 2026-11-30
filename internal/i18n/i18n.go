@@ -289,6 +289,7 @@ type Strings struct {
 	CmdNoResults         string
 	CmdOpenImage         string
 	CmdOpenFolder        string
+	CmdNewWindow         string
 	CmdPasteImage        string
 	CmdCloseImage        string
 	CmdToggleEdit        string
@@ -311,6 +312,7 @@ type Strings struct {
 	// Context Menu
 	MenuOpenImage      string
 	MenuOpenFolder     string
+	MenuNewWindow      string
 	MenuPasteImage     string
 	MenuShowInFolder   string
 	MenuCopyImage      string
@@ -370,6 +372,7 @@ type Strings struct {
 	ToastAssocDone     string
 	ToastAssocRemoved  string
 	ToastAssocFailed   string
+	ToastNewWinFailed  string
 	ToastClickCopyTip  string
 	ToastCopiedBadge   string
 	ToastDismissTip    string
@@ -383,6 +386,19 @@ type Strings struct {
 	CatViewing         string
 	CatExport          string
 	CatShortcuts       string
+	CatAbout           string
+	AboutDesc          string
+	AboutVersionLabel  string
+	AboutEngineLabel   string
+	AboutEngineVal     string
+	AboutArchLabel     string
+	AboutCodecsLabel   string
+	AboutCodecsVal     string
+	AboutDesignLabel   string
+	AboutDesignVal     string
+	AboutConfigLabel   string
+	AboutCopyVerBtn    string
+	AboutOpenCfgBtn    string
 	SetLangTitle       string
 	SetLangDesc        string
 	SetLangAuto        string
@@ -655,6 +671,7 @@ var zhStrings = Strings{
 	CmdNoResults:         "未找到匹配的命令或图片",
 	CmdOpenImage:         "打开图片...",
 	CmdOpenFolder:        "打开文件夹...",
+	CmdNewWindow:         "新建看图窗口",
 	CmdPasteImage:        "从剪贴板粘贴图片或文件",
 	CmdCloseImage:        "关闭当前图片（返回欢迎页）",
 	CmdToggleEdit:        "进入 / 退出轻量快编",
@@ -676,6 +693,7 @@ var zhStrings = Strings{
 
 	MenuOpenImage:      "打开图片...",
 	MenuOpenFolder:     "打开文件夹...",
+	MenuNewWindow:      "新建窗口",
 	MenuPasteImage:     "粘贴图片",
 	MenuShowInFolder:   "在资源管理器中显示",
 	MenuCopyImage:      "复制图片",
@@ -733,6 +751,7 @@ var zhStrings = Strings{
 	ToastAssocDone:      "已将 aicsiy 注册到 Windows「打开方式」菜单",
 	ToastAssocRemoved:   "已移除 Windows「打开方式」关联",
 	ToastAssocFailed:    "文件关联操作失败：",
+	ToastNewWinFailed:   "无法打开新窗口：",
 	ToastClickCopyTip:   "点击复制提示内容",
 	ToastCopiedBadge:    "已复制",
 	ToastDismissTip:     "关闭提示",
@@ -745,6 +764,19 @@ var zhStrings = Strings{
 	CatViewing:         "看图与系统",
 	CatExport:          "快编与导出",
 	CatShortcuts:       "快捷键与格式",
+	CatAbout:           "关于软件",
+	AboutDesc:          "零遮挡暗色亚克力与 Apple 液态玻璃原生看图与快编工作台，支持多窗口同时对比看图。",
+	AboutVersionLabel:  "当前版本",
+	AboutEngineLabel:   "渲染引擎",
+	AboutEngineVal:     "MyGo Native GPU · 纯 Go 零依赖",
+	AboutArchLabel:     "运行环境",
+	AboutCodecsLabel:   "解码能力",
+	AboutCodecsVal:     "28 种图像与相机 RAW 格式",
+	AboutDesignLabel:   "视觉体系",
+	AboutDesignVal:     "Dark Acrylic · Apple Liquid Glass",
+	AboutConfigLabel:   "配置文件",
+	AboutCopyVerBtn:    "复制版本信息",
+	AboutOpenCfgBtn:    "定位配置文件",
 	SetLangTitle:       "界面语言",
 	SetLangDesc:        "即时切换界面、右键菜单与系统文件对话框语言",
 	SetLangAuto:        "跟随系统",
@@ -1017,6 +1049,7 @@ var enStrings = Strings{
 	CmdNoResults:         "No matching commands or images",
 	CmdOpenImage:         "Open Image...",
 	CmdOpenFolder:        "Open Folder...",
+	CmdNewWindow:         "New Viewer Window",
 	CmdPasteImage:        "Paste Image or File from Clipboard",
 	CmdCloseImage:        "Close Image (Return Home)",
 	CmdToggleEdit:        "Toggle Quick Edit Mode",
@@ -1038,6 +1071,7 @@ var enStrings = Strings{
 
 	MenuOpenImage:      "Open Image...",
 	MenuOpenFolder:     "Open Folder...",
+	MenuNewWindow:      "New Window",
 	MenuPasteImage:     "Paste Image",
 	MenuShowInFolder:   "Reveal in Explorer",
 	MenuCopyImage:      "Copy Image",
@@ -1095,6 +1129,7 @@ var enStrings = Strings{
 	ToastAssocDone:      "Registered aicsiy in Windows 'Open With' menu",
 	ToastAssocRemoved:   "Removed Windows 'Open With' registration",
 	ToastAssocFailed:    "Association update failed: ",
+	ToastNewWinFailed:   "Unable to launch new window: ",
 	ToastClickCopyTip:   "Click to copy message",
 	ToastCopiedBadge:    "Copied",
 	ToastDismissTip:     "Dismiss toast",
@@ -1107,6 +1142,19 @@ var enStrings = Strings{
 	CatViewing:         "Viewing & System",
 	CatExport:          "Edit & Export",
 	CatShortcuts:       "Shortcuts & Codecs",
+	CatAbout:           "About",
+	AboutDesc:          "Zero-occlusion Dark Acrylic & Apple Liquid Glass native image viewer and quick-edit workstation with multi-window viewing.",
+	AboutVersionLabel:  "Version",
+	AboutEngineLabel:   "Engine",
+	AboutEngineVal:     "MyGo Native GPU · Pure Go",
+	AboutArchLabel:     "Runtime",
+	AboutCodecsLabel:   "Codecs",
+	AboutCodecsVal:     "28 Image & Camera RAW Formats",
+	AboutDesignLabel:   "Design",
+	AboutDesignVal:     "Dark Acrylic · Apple Liquid Glass",
+	AboutConfigLabel:   "Config Path",
+	AboutCopyVerBtn:    "Copy Version Info",
+	AboutOpenCfgBtn:    "Reveal Config",
 	SetLangTitle:       "Interface Language",
 	SetLangDesc:        "Switch UI, context menus, and native file dialogs immediately",
 	SetLangAuto:        "System Auto",
