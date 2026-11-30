@@ -488,10 +488,10 @@ func TestDarkAcrylicDefaultPasteClipboardAndSettingsCenter(t *testing.T) {
 		t.Fatalf("Click top-right Settings gear failed: %v", err)
 	}
 	tt.Frame()
-	if tt.HasText("透明棋盘格") {
-		t.Fatalf("Full-screen checkerboard backdrop must remain removed (replaced by in-bounds 透明区域棋盘格 switch)!")
+	if tt.HasText("透明棋盘格") || tt.HasText("画廊白卡") || tt.HasText("纯黑影院") {
+		t.Fatalf("Removed canvas styles (透明棋盘格 / 画廊白卡 / 纯黑影院) must not appear in Settings!")
 	}
-	for _, want := range []string{"暗色亚克力", "氛围流光", "暗房柔灰", "画廊白卡", "纯黑影院", "透明区域棋盘格"} {
+	for _, want := range []string{"暗色亚克力", "氛围流光", "暗房柔灰", "透明区域棋盘格"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Settings missing canvas option %q; got: %v", want, tt.Texts())
 		}
@@ -675,17 +675,17 @@ func TestRightClickContextMenuAllActions(t *testing.T) {
 		t.Fatalf("expected Rotation90=0, got %d", st.Viewport.Rotation90)
 	}
 
-	// 2. View & Darkroom submenu -> Pure Black backdrop
+	// 2. View & Darkroom submenu -> Ambient Glow backdrop
 	openMenu()
 	if err := tt.Click("视图与暗房"); err != nil {
 		t.Fatalf("Click 视图与暗房 submenu failed: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("纯黑影院"); err != nil {
-		t.Fatalf("Click 纯黑影院 failed: %v", err)
+	if err := tt.Click("氛围流光"); err != nil {
+		t.Fatalf("Click 氛围流光 failed: %v", err)
 	}
-	if st.BgStyle != app.BgPureBlack {
-		t.Fatalf("expected BgPureBlack, got %v", st.BgStyle)
+	if st.BgStyle != app.BgAmbient {
+		t.Fatalf("expected BgAmbient, got %v", st.BgStyle)
 	}
 
 	// 3. Move to Trash advances to 02_second.png
@@ -1739,43 +1739,48 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 		t.Fatalf("expected right-click '新建窗口' to spawn 3rd window, got %d", host.spawnedWindows)
 	}
 
-	// 3. Apple Liquid Glass controls in Settings Appearance tab (Clear / Tinted, Tint Level, Reduce Transparency, Increase Contrast)
+	// 3. Liquid Glass controls in Settings Appearance tab ("透明 / 磨砂", independent "着色浓度", Reduce Transparency, Increase Contrast)
 	st.SettingsOpen = true
 	st.SettingsCat = app.SettingsAppearance
 	tt.Frame()
-	for _, want := range []string{"液态玻璃", "透明", "色调", "着色浓度", "减弱透明度", "增强对比度", "关于"} {
+	for _, want := range []string{"液态玻璃", "透明", "磨砂", "着色浓度", "减弱透明度", "增强对比度", "关于"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Settings Appearance missing %q; got: %v", want, tt.Texts())
 		}
+	}
+	if tt.HasText("色调") {
+		t.Fatalf("Settings Appearance should replace legacy '色调' with '磨砂'")
 	}
 	if tt.HasText(app.VersionTag) {
 		t.Fatalf("Version badge %q must NOT appear outside the About tab", app.VersionTag)
 	}
 
-	// Switch Clear -> Tinted
-	if err := tt.Click("色调"); err != nil {
-		t.Fatalf("Click 色调 failed: %v", err)
+	// Switch Clear ("透明") -> Frosted ("磨砂"): must NOT alter GlassTint ("着色浓度" definition & value stay unchanged!)
+	if err := tt.Click("磨砂"); err != nil {
+		t.Fatalf("Click 磨砂 failed: %v", err)
 	}
 	tt.Frame()
-	if st.Settings.GlassPreset != app.GlassTinted || st.Settings.GlassTint != 72 {
-		t.Fatalf("expected GlassTinted/72 after clicking 色调, got preset=%v tint=%d", st.Settings.GlassPreset, st.Settings.GlassTint)
+	if st.Settings.GlassPreset != app.GlassFrosted || st.Settings.GlassTint != 24 || uiApp.glassFrostFactor() != 1.0 {
+		t.Fatalf("expected GlassFrosted with preserved GlassTint=24 after clicking 磨砂, got preset=%v tint=%d frost=%.1f", st.Settings.GlassPreset, st.Settings.GlassTint, uiApp.glassFrostFactor())
 	}
-	tintedClarity := uiApp.glassClarityFactor()
 
-	// Switch Tinted -> Clear
+	// Switch Frosted ("磨砂") -> Clear ("透明"): must preserve GlassTint unchanged as well
+	st.Settings.GlassTint = 68
+	tt.Frame()
 	if err := tt.Click("透明"); err != nil {
 		t.Fatalf("Click 透明 failed: %v", err)
 	}
 	tt.Frame()
-	if st.Settings.GlassPreset != app.GlassClear || st.Settings.GlassTint != 24 {
-		t.Fatalf("expected GlassClear/24 after clicking 透明, got preset=%v tint=%d", st.Settings.GlassPreset, st.Settings.GlassTint)
+	if st.Settings.GlassPreset != app.GlassClear || st.Settings.GlassTint != 68 || uiApp.glassFrostFactor() != 0.0 {
+		t.Fatalf("expected GlassClear with preserved GlassTint=68 after clicking 透明, got preset=%v tint=%d frost=%.1f", st.Settings.GlassPreset, st.Settings.GlassTint, uiApp.glassFrostFactor())
 	}
-	clearClarity := uiApp.glassClarityFactor()
-	if clearClarity <= tintedClarity {
-		t.Fatalf("expected Clear clarity (%.2f) > Tinted clarity (%.2f)", clearClarity, tintedClarity)
+	highTintClarity := uiApp.glassClarityFactor()
+	st.Settings.GlassTint = 24
+	if uiApp.glassClarityFactor() <= highTintClarity {
+		t.Fatalf("expected lower GlassTint (24%%) clarity > higher GlassTint (68%%) clarity")
 	}
 
-	// Toggle Reduce Transparency ON -> hides Tint Level slider and locks Clear/Tinted switcher
+	// Toggle Reduce Transparency ON -> hides Tint Level slider and locks Clear/Frosted switcher
 	if err := tt.Click("减弱透明度"); err != nil {
 		t.Fatalf("Click 减弱透明度 failed: %v", err)
 	}
@@ -1786,10 +1791,10 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 	if tt.HasText("着色浓度") {
 		t.Fatalf("expected Tint Level slider hidden while ReduceTransparency is active")
 	}
-	_ = tt.Click("色调")
+	_ = tt.Click("磨砂")
 	tt.Frame()
 	if st.Settings.GlassPreset != app.GlassClear {
-		t.Fatalf("Clear/Tinted switcher must ignore clicks while ReduceTransparency is active")
+		t.Fatalf("Clear/Frosted switcher must ignore clicks while ReduceTransparency is active")
 	}
 
 	// Toggle Reduce Transparency OFF and Increase Contrast ON
@@ -2501,14 +2506,14 @@ func TestSymmetricWelcomeGnomeSettingsFiveCanvasStylesAndAlphaGrid(t *testing.T)
 		t.Fatalf("expected symmetric side-by-side Start (left) and Recent (right): start=%+v recent=%+v", startRect, recentRect)
 	}
 
-	// 2. GNOME-style Settings: all 5 canvas presentation cards & Transparency Grid switch fit cleanly inside dialog
+	// 2. GNOME-style Settings: all 3 canvas presentation cards & Transparency Grid switch fit cleanly inside dialog
 	st.SettingsOpen = true
 	tt.Frame()
 	dlgRect, okDlg := tt.Find("设置")
 	if !okDlg {
 		t.Fatalf("could not locate Settings dialog")
 	}
-	for _, want := range []string{"暗色亚克力", "氛围流光", "暗房柔灰", "画廊白卡", "纯黑影院", "透明区域棋盘格"} {
+	for _, want := range []string{"暗色亚克力", "氛围流光", "暗房柔灰", "透明区域棋盘格"} {
 		r, ok := tt.Find(want)
 		if !ok {
 			t.Fatalf("Settings missing %q", want)
@@ -2536,7 +2541,7 @@ func TestSymmetricWelcomeGnomeSettingsFiveCanvasStylesAndAlphaGrid(t *testing.T)
 	st.SettingsOpen = false
 	tt.Frame()
 
-	// 3. Open translucent PNG & cycle all 5 canvas forms via 'B' key (including Ambient Glow & Gallery Light)
+	// 3. Open translucent PNG & cycle all 3 canvas forms via 'B' key (including Ambient Glow & Studio Matte)
 	if err := st.OpenPath(alphaPath); err != nil {
 		t.Fatal(err)
 	}
@@ -2549,8 +2554,6 @@ func TestSymmetricWelcomeGnomeSettingsFiveCanvasStylesAndAlphaGrid(t *testing.T)
 	wantOrder := []app.BgStyle{
 		app.BgAmbient,
 		app.BgDarkroom,
-		app.BgGalleryLight,
-		app.BgPureBlack,
 		app.BgDarkAcrylic,
 	}
 	for _, wantBg := range wantOrder {

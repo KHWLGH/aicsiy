@@ -16,8 +16,8 @@ func TestSettingsPersistenceAndSanitize(t *testing.T) {
 		t.Fatalf("expected factory default BgDarkAcrylic, got %v", cfg.BgStyle)
 	}
 	cfg.Language = "zh-Hans"
-	cfg.BgStyle = BgPureBlack
-	cfg.GlassPreset = GlassTinted
+	cfg.BgStyle = BgAmbient
+	cfg.GlassPreset = GlassFrosted
 	cfg.GlassTint = 72
 	cfg.ReduceTransparency = true
 	cfg.IncreaseContrast = true
@@ -35,8 +35,8 @@ func TestSettingsPersistenceAndSanitize(t *testing.T) {
 		t.Fatalf("LoadSettings mismatch: got %+v, want %+v", got, cfg)
 	}
 
-	// Out-of-range BgStyle values must sanitize cleanly to BgDarkAcrylic (0), while all 5 canvas forms remain valid
-	for _, valid := range []BgStyle{BgDarkAcrylic, BgAmbient, BgDarkroom, BgGalleryLight, BgPureBlack} {
+	// Out-of-range BgStyle values (e.g. removed styles >= 3) must sanitize cleanly to BgDarkAcrylic (0)
+	for _, valid := range []BgStyle{BgDarkAcrylic, BgAmbient, BgDarkroom} {
 		check := DefaultSettings()
 		check.BgStyle = valid
 		check.Sanitize()
@@ -44,15 +44,15 @@ func TestSettingsPersistenceAndSanitize(t *testing.T) {
 			t.Fatalf("expected valid BgStyle(%v) to survive Sanitize, got %v", valid, check.BgStyle)
 		}
 	}
-	legacy := Settings{BgStyle: BgStyle(9)}
+	legacy := Settings{BgStyle: BgStyle(3)}
 	legacy.Sanitize()
 	if legacy.BgStyle != BgDarkAcrylic {
-		t.Fatalf("expected out-of-range BgStyle(9) to sanitize to BgDarkAcrylic, got %v", legacy.BgStyle)
+		t.Fatalf("expected out-of-range BgStyle(3) to sanitize to BgDarkAcrylic, got %v", legacy.BgStyle)
 	}
 
 	st := NewState(nil)
 	st.LoadUserSettings(p, []string{"en-US"})
-	if st.Lang != i18n.LangZH || st.BgStyle != BgPureBlack || !st.Viewport.Pixelated {
+	if st.Lang != i18n.LangZH || st.BgStyle != BgAmbient || !st.Viewport.Pixelated {
 		t.Fatalf("ApplySettings did not propagate loaded settings: lang=%v bg=%v pix=%v", st.Lang, st.BgStyle, st.Viewport.Pixelated)
 	}
 }
@@ -115,14 +115,14 @@ func TestAppleLiquidGlassSettingsPersistenceAndMigration(t *testing.T) {
 		t.Fatalf("expected legacy GlassPreset(2) to migrate to GlassClear/12, got %+v", gotCrystal)
 	}
 
-	// Legacy JSON with old GlassVivid (1) migrates cleanly to GlassTinted + GlassTint=72
+	// Legacy JSON with old GlassVivid (1) migrates cleanly to GlassFrosted + GlassTint=72
 	legacyVivid := filepath.Join(t.TempDir(), "legacy_vivid.json")
 	if err := os.WriteFile(legacyVivid, []byte(`{"glass_preset":1}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	gotVivid := LoadSettings(legacyVivid)
-	if gotVivid.GlassPreset != GlassTinted || gotVivid.GlassTint != 72 || !gotVivid.GlassTintCustomized {
-		t.Fatalf("expected legacy GlassPreset(1) to migrate to GlassTinted/72, got %+v", gotVivid)
+	if gotVivid.GlassPreset != GlassFrosted || gotVivid.GlassTint != 72 || !gotVivid.GlassTintCustomized {
+		t.Fatalf("expected legacy GlassPreset(1) to migrate to GlassFrosted/72, got %+v", gotVivid)
 	}
 
 	// Explicit 0% GlassTint + ReduceTransparency + IncreaseContrast round-trips cleanly
@@ -172,12 +172,12 @@ func TestCustomColorsSanitizeAndPersist(t *testing.T) {
 	}
 }
 
-func TestFiveCanvasFormsCycleAndAlphaGridMigration(t *testing.T) {
+func TestThreeCanvasFormsCycleAndAlphaGridMigration(t *testing.T) {
 	st := NewState(nil)
 	if st.BgStyle != BgDarkAcrylic {
 		t.Fatalf("expected initial BgDarkAcrylic, got %v", st.BgStyle)
 	}
-	wantCycle := []BgStyle{BgAmbient, BgDarkroom, BgGalleryLight, BgPureBlack, BgDarkAcrylic}
+	wantCycle := []BgStyle{BgAmbient, BgDarkroom, BgDarkAcrylic}
 	for i, want := range wantCycle {
 		st.CycleBgStyle()
 		if st.BgStyle != want {

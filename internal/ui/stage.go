@@ -197,40 +197,22 @@ func (a *AppUI) drawStageBackdropForm(p *myui.Painter, r myui.Rect, asset *decod
 			From:  myui.Hex("#282C35"),
 			To:    myui.Hex("#181A21"),
 		}, 0)
-	case app.BgGalleryLight:
-		// Soft warm-neutral Gallery Light mat (#F2F4F8 -> #E4E8F0)
-		p.FillGradient(r, myui.LinearGradient{
-			Angle: 165,
-			From:  myui.Hex("#F2F4F8"),
-			To:    myui.Hex("#E3E7EF"),
-		}, 0)
-	case app.BgPureBlack:
-		p.Fill(r, ColorPureBlackBg, 0)
 	}
 }
 
 func (a *AppUI) drawInBoundsAlphaGrid(p *myui.Painter, dst myui.Rect) {
-	isLight := a.State.BgStyle == app.BgGalleryLight
 	if p.Accelerated() {
 		if a.stage.gridVals == nil {
 			a.stage.gridVals = alphaGridShader.NewValues()
 		}
-		var lf float32
-		if isLight {
-			lf = 1.0
-		}
 		a.stage.gridVals.
 			Float(uAlphaGridCell, 10.0).
-			Float(uAlphaGridLight, lf)
+			Float(uAlphaGridLight, 0.0)
 		alphaGridShader.Draw(p, dst, shader.Options{Values: a.stage.gridVals})
 		return
 	}
 	c0 := myui.Hex("#22252D")
 	c1 := myui.Hex("#2E323D")
-	if isLight {
-		c0 = myui.Hex("#F9FAFC")
-		c1 = myui.Hex("#E0E5ED")
-	}
 	p.Fill(dst, c0, 0)
 	p.Clip(dst, 0, func() {
 		const cell = float32(12)
@@ -377,20 +359,15 @@ func (a *AppUI) buildCanvasSurface(
 	roaming bool,
 ) {
 	st := a.State
-	isLight := st.BgStyle == app.BgGalleryLight
 	if !st.HasImage() {
 		a.buildEmptyState(c)
 		return
 	}
 
 	if entryState == cache.StateLoading || entryState == cache.StateEmpty {
-		fg := ColorTextSecondary
-		if isLight {
-			fg = myui.Hex("#475569")
-		}
 		myui.Column(c.Key("stage-loading")).Fill().Center().Gap(10).DragWindow().Children(func() {
 			myui.Spinner(c)
-			myui.Text(c, a.tr().DecodingImage).FontSize(12.5).TextColor(fg)
+			myui.Text(c, a.tr().DecodingImage).FontSize(12.5).TextColor(ColorTextSecondary)
 		})
 		return
 	}
@@ -401,15 +378,9 @@ func (a *AppUI) buildCanvasSurface(
 		if loadErr != nil {
 			msg = loadErr.Error()
 		}
-		titleFg := ColorTextPrimary
-		subFg := ColorTextMuted
-		if isLight {
-			titleFg = myui.Hex("#0F172A")
-			subFg = myui.Hex("#475569")
-		}
 		myui.Column(c.Key("stage-error")).Fill().Center().Gap(10).DragWindow().Children(func() {
-			myui.Text(c, tr.DecodeFailed).FontSize(15).Bold().TextColor(titleFg)
-			myui.Text(c, msg).FontSize(12).TextColor(subFg)
+			myui.Text(c, tr.DecodeFailed).FontSize(15).Bold().TextColor(ColorTextPrimary)
+			myui.Text(c, msg).FontSize(12).TextColor(ColorTextMuted)
 			openBtn := myui.Box(c.Key("err-open-btn")).
 				Margin(8, 0, 0, 0).Height(34).Padding(0, 16).Center().
 				Cursor(myui.CursorPointer)
@@ -507,11 +478,7 @@ func (a *AppUI) buildCanvasSurface(
 		}
 
 		if !roaming && !st.PureCanvas {
-			shadowCol := ColorPhotoShadow
-			if isLight {
-				shadowCol = myui.RGBA(15, 23, 42, 0.18)
-			}
-			p.Shadow(dst, 2, 0, 12, 32, 0, shadowCol)
+			p.Shadow(dst, 2, 0, 12, 32, 0, ColorPhotoShadow)
 		}
 
 		if showAlphaGrid {
@@ -519,9 +486,6 @@ func (a *AppUI) buildCanvasSurface(
 		}
 
 		frameRim := myui.RGBA(255, 255, 255, 0.08)
-		if isLight {
-			frameRim = myui.RGBA(15, 23, 42, 0.10)
-		}
 
 		drawContent := func() {
 			if a.drawImageHook != nil && asset.Bitmap != nil {
@@ -593,7 +557,6 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
 	cmd := cmdKeySymbol()
-	isLight := st.BgStyle == app.BgGalleryLight
 
 	contentW := clamp32F(st.StageW-104, 380, 720)
 
@@ -606,17 +569,6 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 	rowHovBg := myui.RGBA(255, 255, 255, 0.10)
 	rowHovBorder := myui.RGBA(255, 255, 255, 0.14)
 	shadowAlpha := float32(0.42)
-	if isLight {
-		primaryCol = myui.Hex("#0F172A")
-		subCol = myui.Hex("#475569")
-		mutedCol = myui.Hex("#64748B")
-		linkCol = myui.Hex("#0284C7")
-		linkHovCol = myui.Hex("#0369A1")
-		icoBaseCol = myui.Hex("#0284C7")
-		rowHovBg = myui.RGBA(15, 23, 42, 0.06)
-		rowHovBorder = myui.RGBA(15, 23, 42, 0.10)
-		shadowAlpha = 0.0
-	}
 
 	// Open, borderless Viewer Welcome with symmetric [ Start (Left) | Recent (Right) ] columns
 	empty := myui.Column(c.Key("empty-darkroom")).

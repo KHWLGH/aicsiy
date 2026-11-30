@@ -374,12 +374,10 @@ type Strings struct {
 	MenuCloseImage     string
 	MenuMoveToTrash    string
 
-	// 5 Canvas Presentation Forms + In-Bounds Alpha Grid
-	BgDarkAcrylic  string
-	BgAmbient      string
-	BgDarkroom     string
-	BgGalleryLight string
-	BgPureBlack    string
+	// 3 Canvas Presentation Forms + In-Bounds Alpha Grid
+	BgDarkAcrylic string
+	BgAmbient     string
+	BgDarkroom    string
 
 	// Toasts
 	ToastPinned        string
@@ -451,7 +449,7 @@ type Strings struct {
 	SetGlassModeTitle   string
 	SetGlassDesc        string
 	GlassClearOpt       string
-	GlassTintedOpt      string
+	GlassFrostedOpt     string
 	SetGlassTintSlider  string
 	SetReduceTransTitle string
 	SetIncContrastTitle string
@@ -774,7 +772,7 @@ var zhStrings = Strings{
 	CmdRotateCW:          "顺时针旋转 90°",
 	CmdRotateCCW:         "逆时针旋转 90°",
 	CmdTogglePixel:       "切换像素锐利放大",
-	CmdCycleBg:           "切换画布形式（暗色亚克力 / 氛围流光 / 暗房柔灰 / 画廊白卡 / 纯黑影院）",
+	CmdCycleBg:           "切换画布形式（暗色亚克力 / 氛围流光 / 暗房柔灰）",
 	CmdCopyImage:         "复制合成图到剪贴板",
 	CmdSaveCopy:          "保存编辑副本...",
 	CmdCopyPath:          "复制当前文件完整路径",
@@ -813,11 +811,9 @@ var zhStrings = Strings{
 	MenuCloseImage:     "关闭图片",
 	MenuMoveToTrash:    "移至回收站",
 
-	BgDarkAcrylic:  "暗色亚克力",
-	BgAmbient:      "氛围流光",
-	BgDarkroom:     "暗房柔灰",
-	BgGalleryLight: "画廊白卡",
-	BgPureBlack:    "纯黑影院",
+	BgDarkAcrylic: "暗色亚克力",
+	BgAmbient:     "氛围流光",
+	BgDarkroom:    "暗房柔灰",
 
 	ToastPinned:         "已开启窗口置顶",
 	ToastUnpinned:       "已取消窗口置顶",
@@ -885,9 +881,9 @@ var zhStrings = Strings{
 	ZoomCustomLabel:        "倍率",
 	SetGlassTitle:       "液态玻璃",
 	SetGlassModeTitle:   "材质风格",
-	SetGlassDesc:        "参照系统液态玻璃偏好，选择透明折射或高对比色调，并微调着色浓度",
+	SetGlassDesc:        "选择透明液态折射或细腻磨砂质感，并独立微调着色浓度",
 	GlassClearOpt:       "透明",
-	GlassTintedOpt:      "色调",
+	GlassFrostedOpt:     "磨砂",
 	SetGlassTintSlider:  "着色浓度",
 	SetReduceTransTitle: "减弱透明度",
 	SetIncContrastTitle: "增强对比度",
@@ -1210,7 +1206,7 @@ var enStrings = Strings{
 	CmdRotateCW:          "Rotate 90° Clockwise",
 	CmdRotateCCW:         "Rotate 90° Counter-Clockwise",
 	CmdTogglePixel:       "Toggle Pixelated Crisp Zoom",
-	CmdCycleBg:           "Cycle Canvas Style (Acrylic / Ambient / Studio / Light / Black)",
+	CmdCycleBg:           "Cycle Canvas Style (Dark Acrylic / Ambient Glow / Studio Matte)",
 	CmdCopyImage:         "Copy Edited Image to Clipboard",
 	CmdSaveCopy:          "Save Edited Copy...",
 	CmdCopyPath:          "Copy Current File Path",
@@ -1249,11 +1245,9 @@ var enStrings = Strings{
 	MenuCloseImage:     "Close Image",
 	MenuMoveToTrash:    "Move to Trash",
 
-	BgDarkAcrylic:  "Dark Acrylic",
-	BgAmbient:      "Ambient Glow",
-	BgDarkroom:     "Studio Matte",
-	BgGalleryLight: "Gallery Light",
-	BgPureBlack:    "Pure Black",
+	BgDarkAcrylic: "Dark Acrylic",
+	BgAmbient:     "Ambient Glow",
+	BgDarkroom:    "Studio Matte",
 
 	ToastPinned:         "Pinned always on top",
 	ToastUnpinned:       "Unpinned",
@@ -1321,9 +1315,9 @@ var enStrings = Strings{
 	ZoomCustomLabel:        "Scale",
 	SetGlassTitle:       "Liquid Glass",
 	SetGlassModeTitle:   "Material Style",
-	SetGlassDesc:        "Choose Clear or Tinted Liquid Glass appearance and fine-tune tint density",
+	SetGlassDesc:        "Choose Clear refractive Liquid Glass or Frosted matte texture, with independent tint level",
 	GlassClearOpt:       "Clear",
-	GlassTintedOpt:      "Tinted",
+	GlassFrostedOpt:     "Frosted",
 	SetGlassTintSlider:  "Tint Level",
 	SetReduceTransTitle: "Reduce Transparency",
 	SetIncContrastTitle: "Increase Contrast",

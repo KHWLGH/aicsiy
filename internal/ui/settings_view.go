@@ -289,7 +289,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 		})
 	})
 
-	// Group 2: Liquid Glass
+	// Group 2: Liquid Glass ("透明 / 磨砂" surface texture decoupled from "着色浓度" tint slider)
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
 		settingsSectionLabel(c, tr.SetGlassTitle)
 		settingsGroup(c, "set-liquid-glass-card", incContrast, func() {
@@ -298,14 +298,10 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 				settingsSegBar(c, false, glassDisabled, []settingsSegOption{
 					{key: "gl-opt-clear", label: tr.GlassClearOpt, active: st.Settings.GlassPreset == app.GlassClear, onTap: func() {
 						st.Settings.GlassPreset = app.GlassClear
-						st.Settings.GlassTint = 24
-						st.Settings.GlassTintCustomized = true
 						st.PersistSettings()
 					}},
-					{key: "gl-opt-tinted", label: tr.GlassTintedOpt, active: st.Settings.GlassPreset == app.GlassTinted, onTap: func() {
-						st.Settings.GlassPreset = app.GlassTinted
-						st.Settings.GlassTint = 72
-						st.Settings.GlassTintCustomized = true
+					{key: "gl-opt-frosted", label: tr.GlassFrostedOpt, active: st.Settings.GlassPreset == app.GlassFrosted, onTap: func() {
+						st.Settings.GlassPreset = app.GlassFrosted
 						st.PersistSettings()
 					}},
 				})
@@ -322,11 +318,6 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 				if newTint != prevTint {
 					st.Settings.GlassTint = newTint
 					st.Settings.GlassTintCustomized = true
-					if newTint >= 50 {
-						st.Settings.GlassPreset = app.GlassTinted
-					} else {
-						st.Settings.GlassPreset = app.GlassClear
-					}
 					st.PersistSettings()
 				}
 			}
@@ -344,7 +335,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 		})
 	})
 
-	// Group 3: Canvas Presentation Forms (5 visual mini-stage swatches + Acrylic Tint + Alpha Grid)
+	// Group 3: Canvas Presentation Forms (3 visual mini-stage swatches + Acrylic Tint + Alpha Grid)
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
 		settingsSectionLabel(c, tr.SetSecBackdrop)
 		settingsGroup(c, "set-bg", incContrast, func() {
@@ -359,17 +350,15 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 						{app.BgDarkAcrylic, "bg-opt-acrylic", tr.BgDarkAcrylic},
 						{app.BgAmbient, "bg-opt-ambient", tr.BgAmbient},
 						{app.BgDarkroom, "bg-opt-char", tr.BgDarkroom},
-						{app.BgGalleryLight, "bg-opt-light", tr.BgGalleryLight},
-						{app.BgPureBlack, "bg-opt-blk", tr.BgPureBlack},
 					}
 
-					myui.Row(c.Key("set-bg-swatch-row")).FillWidth().Gap(7).Children(func() {
+					myui.Row(c.Key("set-bg-swatch-row")).FillWidth().Gap(9).Children(func() {
 						for _, opt := range canvasStyles {
 							opt := opt
 							active := st.BgStyle == opt.bg
 							card := myui.Column(c.Key(opt.key)).
 								Grow(1).Basis(0).MinWidth(0).
-								Padding(5, 4, 6, 4).Gap(5).
+								Padding(6, 6, 7, 6).Gap(5).
 								AlignItems(myui.Center).
 								Radius(9).
 								Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
@@ -385,7 +374,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 							}
 
 							card.Children(func() {
-								preview := myui.Box(c).FillWidth().Height(28).Radius(6)
+								preview := myui.Box(c).FillWidth().Height(30).Radius(6)
 								preview.Draw(func(p *myui.Painter, r myui.Rect) {
 									p.Clip(r, 6, func() {
 										switch opt.bg {
@@ -408,33 +397,18 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 												From:  myui.Hex("#2E333E"),
 												To:    myui.Hex("#1A1D24"),
 											}, 6)
-										case app.BgGalleryLight:
-											p.FillGradient(r, myui.LinearGradient{
-												Angle: 165,
-												From:  myui.Hex("#F4F6FA"),
-												To:    myui.Hex("#DFE4ED"),
-											}, 6)
-										case app.BgPureBlack:
-											p.Fill(r, myui.Hex("#050507"), 6)
 										}
 										// Mini framed photo motif centered inside each canvas preview
-										pw := r.W * 0.44
+										pw := r.W * 0.42
 										ph := r.H * 0.56
 										pr := myui.Rect{X: r.X + (r.W-pw)*0.5, Y: r.Y + (r.H-ph)*0.5, W: pw, H: ph}
-										if opt.bg == app.BgGalleryLight {
-											p.Fill(myui.Rect{X: pr.X + 1, Y: pr.Y + 1.5, W: pr.W, H: pr.H}, myui.RGBA(15, 23, 42, 0.22), 2)
-										}
 										p.FillGradient(pr, myui.LinearGradient{
 											Angle: 140,
 											From:  myui.Hex("#7DD3FC"),
 											To:    myui.Hex("#38BDF8"),
 										}, 2)
 									})
-									rim := myui.RGBA(255, 255, 255, 0.12)
-									if opt.bg == app.BgGalleryLight {
-										rim = myui.RGBA(15, 23, 42, 0.16)
-									}
-									p.Stroke(r, rim, 6, 1)
+									p.Stroke(r, myui.RGBA(255, 255, 255, 0.12), 6, 1)
 								})
 
 								lblCol := myui.Hex("#CBD5E1")
@@ -445,7 +419,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 								} else if hov {
 									lblCol = ColorTextPrimary
 								}
-								myui.Text(c, opt.label).FontSize(11).FontWeight(lblWeight).TextColor(lblCol).SingleLine()
+								myui.Text(c, opt.label).FontSize(11.5).FontWeight(lblWeight).TextColor(lblCol).SingleLine()
 							})
 
 							if card.Clicked() {

@@ -41,19 +41,15 @@ const (
 type BgStyle uint8
 
 const (
-	BgDarkAcrylic  BgStyle = iota // Default: platform-native Dark Acrylic (Windows 11 DWM / macOS Vibrancy)
-	BgDarkroom                    // Studio Matte: vignetted neutral studio gray (#26282E -> #17191E)
-	BgPureBlack                   // Pure Black: zero-glow OLED black (#060608)
-	BgAmbient                     // Ambient Glow: color-matched blurred photo aura
-	BgGalleryLight                // Gallery Light: soft gallery paper stage (#ECEEF2)
+	BgDarkAcrylic BgStyle = iota // Default: platform-native Dark Acrylic (Windows 11 DWM / macOS Vibrancy)
+	BgDarkroom                   // Studio Matte: vignetted neutral studio gray (#282C35 -> #181A21)
+	BgAmbient                    // Ambient Glow: color-matched blurred photo aura
 )
 
 var bgCycleOrder = [...]BgStyle{
 	BgDarkAcrylic,
 	BgAmbient,
 	BgDarkroom,
-	BgGalleryLight,
-	BgPureBlack,
 }
 
 // WindowHost abstracts OS window and system dialog operations so the entire
@@ -181,7 +177,7 @@ func (s *State) PersistSettings() {
 
 // SetBgStyle sets the canvas presentation style, updates platform Acrylic vibrancy live, and persists.
 func (s *State) SetBgStyle(bg BgStyle) {
-	if bg > BgGalleryLight {
+	if bg > BgAmbient {
 		bg = BgDarkAcrylic
 	}
 	s.BgStyle = bg
@@ -192,7 +188,7 @@ func (s *State) SetBgStyle(bg BgStyle) {
 	s.PersistSettings()
 }
 
-// CycleBgStyle cycles through all 5 canvas presentation forms and persists.
+// CycleBgStyle cycles through all 3 canvas presentation forms and persists.
 func (s *State) CycleBgStyle() {
 	for i, b := range bgCycleOrder {
 		if b == s.BgStyle {

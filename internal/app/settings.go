@@ -9,13 +9,14 @@ import (
 	"strings"
 )
 
-// GlassPreset follows Apple iOS 26.1 / macOS 26 Tahoe Liquid Glass appearance:
-// Clear (luminous optical refraction) vs Tinted (deeper smoked opacity & higher contrast).
+// GlassPreset selects the surface texture of Liquid Glass (inspired by domestic Android OS & iOS Liquid Glass):
+// GlassClear ("透明" — crystal-clear strong iOS lens refraction) vs GlassFrosted ("磨砂" — silky matte Gaussian frost),
+// decoupled from continuous GlassTint ("着色浓度" 0..100%).
 type GlassPreset uint8
 
 const (
-	GlassClear  GlassPreset = iota // Apple "Clear" — high translucency & optical refraction (default)
-	GlassTinted                    // Apple "Tinted" — richer smoked tint for elevated contrast
+	GlassClear   GlassPreset = iota // "透明" (Clear) — crystal-clear wet lens with strong iOS optical refraction (default)
+	GlassFrosted                    // "磨砂" (Frosted) — silky matte microfacet blur with gentle edge refraction
 )
 
 // WheelBehavior controls plain mouse wheel notches over the canvas (Ctrl+Wheel always zooms).
@@ -49,12 +50,12 @@ const (
 // Settings stores persistent user preferences saved to settings.json.
 type Settings struct {
 	Language          string        `json:"language"`           // "auto", "zh-Hans", "en"
-	BgStyle           BgStyle       `json:"bg_style"`           // 0=DarkAcrylic (default), 1=Charcoal (#161618), 2=PureBlack (#0A0A0C)
+	BgStyle           BgStyle       `json:"bg_style"`           // 0=DarkAcrylic (default), 1=Darkroom, 2=Ambient
 	AcrylicOpacity    int           `json:"acrylic_opacity"`    // 0..85% dark veil density over OS Acrylic (default 22)
 	AcrylicCustomized bool          `json:"acrylic_customized"` // Distinguishes explicit 0% from legacy missing key
-	GlassPreset        GlassPreset   `json:"glass_preset"`          // 0=Clear (Apple default), 1=Tinted
-	GlassTint          int           `json:"glass_tint"`            // 0..100% continuous Clear(0%) <-> Tinted(100%) slider (default 24)
-	GlassTintCustomized bool         `json:"glass_tint_customized"` // Distinguishes explicit 0% from legacy missing key
+	GlassPreset         GlassPreset   `json:"glass_preset"`          // 0=Clear ("透明", default), 1=Frosted ("磨砂")
+	GlassTint           int           `json:"glass_tint"`            // 0..100% independent tint concentration ("着色浓度", default 24)
+	GlassTintCustomized bool          `json:"glass_tint_customized"` // Distinguishes explicit 0% from legacy missing key
 	ReduceTransparency bool          `json:"reduce_transparency"`   // Apple Accessibility: replaces translucent glass with solid dark surfaces
 	IncreaseContrast   bool          `json:"increase_contrast"`     // Apple Accessibility: sharpens rims & hairline borders
 	WheelMode          WheelBehavior  `json:"wheel_mode"`           // 0=Zoom, 1=Prev/Next Image
@@ -120,7 +121,7 @@ func (s *Settings) Sanitize() {
 	default:
 		s.Language = "auto"
 	}
-	if s.BgStyle > BgGalleryLight {
+	if s.BgStyle > BgAmbient {
 		s.BgStyle = BgDarkAcrylic
 	}
 	if !s.AlphaGridCustomized {
@@ -136,11 +137,11 @@ func (s *Settings) Sanitize() {
 	} else if s.AcrylicOpacity > 85 {
 		s.AcrylicOpacity = 85
 	}
-	if s.GlassPreset > GlassTinted {
+	if s.GlassPreset > GlassFrosted {
 		s.GlassPreset = GlassClear
 	}
 	if !s.GlassTintCustomized {
-		if s.GlassPreset == GlassTinted {
+		if s.GlassPreset == GlassFrosted {
 			s.GlassTint = 72
 		} else {
 			s.GlassTint = 24
@@ -243,10 +244,10 @@ func LoadSettings(path string) Settings {
 		if cfg.GlassTint >= 0 {
 			cfg.GlassTintCustomized = true
 		} else {
-			// Migrate legacy 3-stop GlassPreset (0=Standard, 1=Vivid, 2=Crystal) into Apple Clear/Tinted + GlassTint.
+			// Migrate legacy 3-stop GlassPreset (0=Standard, 1=Vivid, 2=Crystal) into Clear/Frosted + GlassTint.
 			switch cfg.GlassPreset {
 			case 1:
-				cfg.GlassPreset = GlassTinted
+				cfg.GlassPreset = GlassFrosted
 				cfg.GlassTint = 72
 			case 2:
 				cfg.GlassPreset = GlassClear

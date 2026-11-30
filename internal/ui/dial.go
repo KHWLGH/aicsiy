@@ -13,11 +13,11 @@ import (
 
 const dialDegToWheelDeg = 2.8
 
-// dialFig2Shader renders a pure, unified, translucent Apple Liquid Glass optical lens arc:
-//   - Zero heavy mechanical grooves, CNC knurling, or opaque dark inner hubs
-//   - Curved n=1.52 glass lens refraction & pearlescent overhead dome sheen
-//   - Translucent alpha over OS Dark Acrylic so real desktop blur flows right through the dial
-//   - Delicate top-lit 1.15px specular fresnel rim arc + soft ice-cyan optical bloom at 12 o'clock
+// dialFig2Shader renders an iOS-style 3D Liquid Glass ("透明") or matte Frosted Glass ("磨砂") optical lens arc:
+//   - "透明" (Frost=0): 0.45 DIP crystal transmission, plump circular-meniscus Snell's-law refraction,
+//     interior convex dome magnification, and per-channel R/G/B chromatic dispersion
+//   - "磨砂" (Frost=1): 15.5 DIP silky matte frosting with calm bevel depth
+//   - Full alpha=1.0 over stage imagery so 100% of background pixels refract through the lens without ghosting
 var dialFig2Shader = shader.MustCompile(`package main
 
 var WheelRad float
@@ -25,26 +25,35 @@ var Active float
 var OuterR float
 var CenterY float
 var Mode float
-var Clarity float
+var Tint float
+var Frost float
 var WinActive float
 var Contrast float
 var RootVeil float
-var LightStage float
 
-func dialGlassLens(t float, bezel float) float {
-	if bezel <= 0.0 || t >= bezel {
+func dialMirrorBox(q vec2, rs vec2) vec2 {
+	hi := max(rs-vec2(1.0), vec2(1.0))
+	p := abs(q - vec2(0.5))
+	over := max(p-(hi-vec2(0.5)), vec2(0.0))
+	return clamp(p-2.0*over+vec2(0.5), vec2(0.5), hi)
+}
+
+func dialLensShift(inDist float, bezel float, ior float, frost float) float {
+	if bezel <= 0.0 || inDist >= bezel {
 		return 0.0
 	}
-	u := 1.0 - max(t, 0.0)/bezel
-	v := 1.0 - u*u*u*u
-	a := sqrt(v * sqrt(v))
-	b := u * u * u
-	n := sqrt(a*a + b*b)
-	s := b / n
-	c := a / n
-	st := s / 1.5
-	ct := sqrt(1.0 - st*st)
-	return (s*ct - c*st) / (c*ct + s*st) / 1.1180340
+	u := clamp(1.0-max(inDist, 0.0)/bezel, 0.0, 0.992)
+	expK := mix(2.05, 3.10, frost)
+	uPow := pow(u, expK)
+	denom := max(sqrt(max(1.0-uPow, 0.0008)), 0.065)
+	slope := pow(u, expK-1.0) / denom
+	invLen := 1.0 / sqrt(1.0+slope*slope)
+	sinA := slope * invLen
+	cosA := invLen
+	sinB := clamp(sinA/ior, 0.0, 0.995)
+	cosB := sqrt(max(1.0-sinB*sinB, 0.001))
+	tanDelta := (sinA*cosB - cosA*sinB) / max(cosA*cosB+sinA*sinB, 0.06)
+	return bezel * mix(2.50, 0.95, frost) * tanDelta
 }
 
 func Fragment(dst vec4, pos vec2) vec4 {
@@ -59,53 +68,59 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	// Sleek circular lens arc rising gently from Bottom(0)
 	outerEdge := OuterR - dist
 	cov := smoothstep(-0.85, 0.85, outerEdge) * step(pos.y, botY+0.5)
+	inDist := max(outerEdge, 0.0)
 
 	// Polar angle from 12 o'clock for smooth overhead studio lighting
 	theta := atan2(dx, max(-dy, 0.001))
 	cylLight := pow(clamp(cos(theta*1.12), 0.0, 1.0), 1.35)
-	activeMod := 0.74 + 0.26*WinActive
+	activeMod := 0.76 + 0.24*WinActive
 
-	// Calibrated n=1.5 Snell's-law Liquid Glass meniscus refraction along outer 26 DIPs
+	// Plump iOS circular-meniscus Snell's-law refraction + radial convex magnification + RGB dispersion
 	nrm := vec2(dx, dy) / max(dist, 0.001)
-	bezelW := 26.0
-	bezelCurve := clamp(1.0-max(outerEdge, 0.0)/bezelW, 0.0, 1.0)
-	lens := dialGlassLens(max(outerEdge, 0.0), bezelW)
-	disp := nrm * (1.60 * bezelW * lens)
-	bgR := backdropSample(pos - disp*1.05)
-	bg := backdropSample(pos - disp)
-	bgB := backdropSample(pos - disp*0.95)
+	bezelW := 34.0
+	bezelCurve := clamp(1.0-inDist/bezelW, 0.0, 1.0)
+	domePull := vec2(dx/(max(rs.x*0.5, 1.0))*18.0, (pos.y-rs.y*0.55)*0.12) * (1.0 - Frost)
+
+	baseIOR := mix(1.62, 1.48, Frost)
+	spread := 0.092 * (1.0 - Frost)
+	sR := dialLensShift(inDist, bezelW, baseIOR-spread, Frost)
+	sG := dialLensShift(inDist, bezelW, baseIOR, Frost)
+	sB := dialLensShift(inDist, bezelW, baseIOR+spread*1.08, Frost)
+
+	bgR := backdropSample(dialMirrorBox(pos-domePull-nrm*sR, rs))
+	bg := backdropSample(dialMirrorBox(pos-domePull-nrm*sG, rs))
+	bgB := backdropSample(dialMirrorBox(pos-domePull-nrm*sB, rs))
 	photoRGB := clamp(vec3(bgR.r/max(bgR.a, 0.001), bg.g/max(bg.a, 0.001), bgB.b/max(bgB.a, 0.001)), vec3(0.0), vec3(1.0))
 
-	// Smooth pearlescent internal optical sheen (pure glass — zero mechanical grooves!)
-	domeSheen := smoothstep(rs.y, 0.0, pos.y) * (0.060 + 0.042*cylLight) * activeMod
-	meniscus := pow(bezelCurve, 1.85) * (0.075 + 0.15*cylLight) * activeMod
-	outerRim := smoothstep(1.5+0.55*Contrast, 0.0, abs(outerEdge-0.75)) * (0.22 + 0.25*Contrast + 0.56*cylLight) * activeMod
+	wetGloss := mix(1.0, 0.42, Frost)
+	domeSheen := smoothstep(rs.y, 0.0, pos.y) * (0.052 + 0.040*cylLight) * activeMod
+	meniscus := pow(bezelCurve, 1.65) * (0.085 + 0.22*cylLight*wetGloss) * activeMod
+	outerRim := smoothstep(1.5+0.55*Contrast, 0.0, abs(outerEdge-0.72)) * (0.24 + 0.26*Contrast + 0.62*cylLight*wetGloss) * activeMod
 
 	// Subtle rotating caustic shimmer locked gently to wheel motion
 	wheelTheta := theta - WheelRad
-	caustic := (sin(wheelTheta*18.0)*0.5 + 0.5) * 0.012 * cylLight * bezelCurve * activeMod
+	caustic := (sin(wheelTheta*18.0)*0.5 + 0.5) * 0.015 * cylLight * bezelCurve * wetGloss * activeMod
 
-	veilCeil := min(RootVeil+0.42, 0.90)
-	contentCov := smoothstep(RootVeil+0.03, max(veilCeil, RootVeil+0.08), bg.a)
+	veilCeil := min(RootVeil+0.38, 0.88)
+	contentCov := smoothstep(RootVeil+0.025, max(veilCeil, RootVeil+0.075), bg.a)
 	luma := dot(photoRGB, vec3(0.2126, 0.7152, 0.0722))
-	vib := mix(vec3(luma), photoRGB, 1.40)
+	vib := clamp(mix(vec3(luma), photoRGB, mix(1.22, 1.38, Frost)), vec3(0.0), vec3(1.0))
 
-	var roamBase vec3
-	var roamA float
-	if LightStage > 0.5 {
-		roamBase = mix(vec3(0.125, 0.140, 0.178), clamp(vib*0.48+vec3(0.05, 0.06, 0.08), vec3(0.0), vec3(1.0)), mix(0.32, 0.54, Clarity))
-		roamA = clamp(mix(0.86, 0.74, Clarity)+outerRim*0.22, 0.0, 0.96)
-	} else {
-		roamBase = mix(vec3(0.084, 0.098, 0.134), clamp(vib*0.68+vec3(0.048, 0.060, 0.086), vec3(0.0), vec3(1.0)), mix(0.56, 0.82, Clarity))
-		roamA = clamp(mix(0.80, 0.58, Clarity)+outerRim*0.26, 0.0, 0.94)
-	}
-	roamRGB := roamBase + vec3(0.92, 0.96, 1.0)*(domeSheen+meniscus+caustic)
+	brightGuard := smoothstep(0.66, 0.98, luma) * (0.18 * (1.0 - Tint*0.65) * (1.0 - Frost*0.4))
+	clearBase := clamp(vib*(0.96-brightGuard)+vec3(0.016, 0.020, 0.028), vec3(0.0), vec3(1.0))
+	frostBase := clamp(vib*0.76+vec3(0.092, 0.105, 0.135), vec3(0.0), vec3(1.0))
+	smokedTint := vec3(0.070, 0.082, 0.114)
+	tintWeight := clamp(mix(0.05, 0.16, Frost)+Tint*mix(0.83, 0.75, Frost), 0.05, 0.92)
+
+	roamRGB := mix(mix(clearBase, frostBase, Frost), smokedTint, tintWeight) + vec3(0.92, 0.96, 1.0)*(domeSheen+meniscus+caustic)
+	roamA := 1.0
 
 	var glassRGB vec3
 	var alpha float
 	if Mode < 0.5 || (Mode > 1.5 && RootVeil > 0.001) {
-		acrRGB := vec3(0.142, 0.165, 0.218) + vec3(0.90, 0.96, 1.0)*(domeSheen+meniscus+caustic)
-		acrA := clamp(mix(0.46, 0.28, Clarity)+meniscus*0.42+outerRim*0.52, 0.0, 0.88)
+		acrBase := mix(vec3(0.145, 0.168, 0.220), vec3(0.125, 0.144, 0.188), Frost)
+		acrRGB := mix(acrBase, smokedTint, Tint*0.65) + vec3(0.90, 0.96, 1.0)*(domeSheen+meniscus+caustic)
+		acrA := clamp(mix(0.18, 0.44, Frost)+Tint*mix(0.64, 0.46, Frost)+meniscus*0.52+outerRim*0.58, 0.0, 0.94)
 		glassRGB = mix(acrRGB, roamRGB, contentCov)
 		alpha = mix(acrA, roamA, contentCov)
 	} else {
@@ -117,7 +132,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	glassRGB = glassRGB + vec3(0.92, 0.97, 1.0)*outerRim
 
 	// Soft ice-cyan optical bloom beneath the 12 o'clock vernier index blade
-	apexGlow := exp(-abs(dx)/36.0) * exp(-max(outerEdge, 0.0)/28.0)
+	apexGlow := exp(-abs(dx)/36.0) * exp(-inDist/28.0)
 	glassRGB = glassRGB + vec3(0.18, 0.66, 0.96)*(apexGlow*(0.15+0.26*Active)*activeMod)
 
 	finalA := alpha * cov
@@ -132,11 +147,11 @@ var (
 	uDialOuterR    = dialFig2Shader.Uniform("OuterR")
 	uDialCenterY   = dialFig2Shader.Uniform("CenterY")
 	uDialMode      = dialFig2Shader.Uniform("Mode")
-	uDialClarity   = dialFig2Shader.Uniform("Clarity")
-	uDialWinActive  = dialFig2Shader.Uniform("WinActive")
-	uDialContrast   = dialFig2Shader.Uniform("Contrast")
-	uDialRootVeil   = dialFig2Shader.Uniform("RootVeil")
-	uDialLightStage = dialFig2Shader.Uniform("LightStage")
+	uDialTint      = dialFig2Shader.Uniform("Tint")
+	uDialFrost     = dialFig2Shader.Uniform("Frost")
+	uDialWinActive = dialFig2Shader.Uniform("WinActive")
+	uDialContrast  = dialFig2Shader.Uniform("Contrast")
+	uDialRootVeil  = dialFig2Shader.Uniform("RootVeil")
 )
 
 // DialState tracks pointer scrubbing interaction on the Liquid Glass arc dial.
@@ -252,7 +267,8 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 	default:
 		mode = 1.0
 	}
-	clarity := a.glassClarityFactor()
+	tint := a.glassTintFactor()
+	frost := a.glassFrostFactor()
 	reduceTrans := a.State.Settings.ReduceTransparency
 	incContrast := a.State.Settings.IncreaseContrast
 	var winAct, contrastF float32
@@ -261,6 +277,10 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 	}
 	if incContrast {
 		contrastF = 1.0
+	}
+	dialBlur := float32(0.45)
+	if frost > 0.5 {
+		dialBlur = 15.5
 	}
 
 	dial.Draw(func(p *myui.Painter, r myui.Rect) {
@@ -293,13 +313,13 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 				Float(uDialOuterR, outerR).
 				Float(uDialCenterY, localCY).
 				Float(uDialMode, mode).
-				Float(uDialClarity, clarity).
+				Float(uDialTint, tint).
+				Float(uDialFrost, frost).
 				Float(uDialWinActive, winAct).
 				Float(uDialContrast, contrastF).
-				Float(uDialRootVeil, a.activeRootVeil()).
-				Float(uDialLightStage, a.lightStageFlag())
+				Float(uDialRootVeil, a.activeRootVeil())
 			dialFig2Shader.Draw(p, r, shader.Options{
-				BackdropBlur: clamp32F(4.8-clarity*3.5, 1.3, 4.8),
+				BackdropBlur: dialBlur,
 				Values:       a.dial.vals,
 			})
 		} else {

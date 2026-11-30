@@ -18,9 +18,7 @@ var (
 	ColorDarkroomBg          = myui.Hex("#22252C")              // Studio Matte neutral mid-dark gray
 	ColorAcrylicVeil         = myui.RGBA(10, 12, 18, 0.03)      // Near-zero 3% veil so 97% genuine Windows 11 Dark Acrylic shines through
 	ColorAcrylicVeilInactive = myui.RGBA(16, 18, 24, 0.74)      // Harmonized unfocused darkroom slate masking DWM's flat #2B2B2B inactive fallback
-	ColorPureBlackBg         = myui.Hex("#060608")              // Zero-glow OLED pure black
 	ColorAmbientBaseBg       = myui.Hex("#141720")              // Base studio slate under Ambient Glow aura
-	ColorGalleryLightBg      = myui.Hex("#ECEEF2")              // Soft warm-neutral Gallery Light mat
 	ColorTextPrimary       = myui.Hex("#F8FAFC")              // High-contrast crisp white primary label
 	ColorTextSecondary     = myui.Hex("#CBD5E1")              // Clear readable secondary label
 	ColorTextMuted         = myui.Hex("#8B95A5")              // Legible quiet metadata / hint label
@@ -55,56 +53,57 @@ var (
 	ColorCropMask       = myui.RGBA(10, 11, 14, 0.58)      // Dimmed area outside crop frame
 )
 
-// PillGlassFor returns Apple iOS 26.1 / macOS 26 Liquid Glass (Clear vs Tinted) for floating bars & pills.
+// PillGlassFor returns Liquid Glass ("透明" Clear vs "磨砂" Frosted) for floating bars & pills.
 func PillGlassFor(preset app.GlassPreset, interactive bool) glass.Glass {
-	if preset == app.GlassTinted {
+	if preset == app.GlassFrosted {
 		return glass.Glass{
 			Style:       glass.Regular,
-			Tint:        myui.RGBA(12, 14, 20, 0.62),
-			Clarity:     0.26,
+			Tint:        myui.RGBA(12, 14, 20, 0.56),
+			Clarity:     0.18,
 			Interactive: interactive,
 		}
 	}
 	return glass.Glass{
-		Style:       glass.Regular,
-		Tint:        myui.RGBA(12, 14, 20, 0.36),
-		Clarity:     0.64,
+		Style:       glass.Clear,
+		Tint:        myui.RGBA(12, 14, 20, 0.28),
+		Clarity:     0.86,
 		Interactive: interactive,
 	}
 }
 
 // ClearStageGlassFor returns high-clarity refracting optical lens glass used when a zoomed photo
-// glides directly underneath floating navigation pills, preserving crisp white button contrast over bright skies.
+// glides directly underneath floating navigation pills.
 func ClearStageGlassFor(preset app.GlassPreset, interactive bool) glass.Glass {
-	clarity := float32(0.74)
-	tintA := float32(0.38)
-	if preset == app.GlassTinted {
-		clarity = 0.42
-		tintA = 0.60
+	if preset == app.GlassFrosted {
+		return glass.Glass{
+			Style:       glass.Regular,
+			Tint:        myui.RGBA(10, 12, 18, 0.54),
+			Clarity:     0.22,
+			Interactive: interactive,
+		}
 	}
 	return glass.Glass{
-		Style:       glass.Regular,
-		Tint:        myui.RGBA(10, 12, 18, tintA),
-		Clarity:     clarity,
+		Style:       glass.Clear,
+		Tint:        myui.RGBA(10, 12, 18, 0.26),
+		Clarity:     0.90,
 		Interactive: interactive,
 	}
 }
 
-// DrawerGlassFor returns the outer frosted sidebar material (used once on the drawer container;
-// inner children use translucent acrylic surfaces without nested Glass-on-Glass glare).
+// DrawerGlassFor returns the outer sidebar material (Clear translucent lens vs Frosted matte).
 func DrawerGlassFor(preset app.GlassPreset) glass.Glass {
-	if preset == app.GlassTinted {
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(14, 16, 22, 0.80), Clarity: 0.24}
+	if preset == app.GlassFrosted {
+		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(14, 16, 22, 0.78), Clarity: 0.16}
 	}
-	return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(14, 16, 22, 0.62), Clarity: 0.48}
+	return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(14, 16, 22, 0.58), Clarity: 0.64}
 }
 
 // ModalGlassFor returns the outer floating sheet material for Settings, Command Palette & Context Menus.
 func ModalGlassFor(preset app.GlassPreset) glass.Glass {
-	if preset == app.GlassTinted {
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(18, 20, 26, 0.56), Clarity: 0.18}
+	if preset == app.GlassFrosted {
+		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(18, 20, 26, 0.56), Clarity: 0.14}
 	}
-	return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(18, 20, 26, 0.32), Clarity: 0.42}
+	return glass.Glass{Style: glass.Clear, Tint: myui.RGBA(18, 20, 26, 0.30), Clarity: 0.78}
 }
 
 func PillGlass(interactive bool) glass.Glass       { return PillGlassFor(app.GlassClear, interactive) }

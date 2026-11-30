@@ -261,8 +261,6 @@ func (a *AppUI) buildBackdropRadios(c *myui.Context, menu myui.MenuParts) {
 		{app.BgDarkAcrylic, tr.BgDarkAcrylic},
 		{app.BgAmbient, tr.BgAmbient},
 		{app.BgDarkroom, tr.BgDarkroom},
-		{app.BgGalleryLight, tr.BgGalleryLight},
-		{app.BgPureBlack, tr.BgPureBlack},
 	}
 	for _, opt := range styles {
 		selected := st.BgStyle == opt.bg
