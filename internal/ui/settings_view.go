@@ -12,20 +12,31 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-func (a *AppUI) settingsSidebarGlass() glass.Glass {
+func (a *AppUI) settingsRailTintAlpha() float32 {
+	if a.hasOSAcrylic {
+		switch a.State.Settings.GlassPreset {
+		case app.GlassVivid:
+			return 0.27
+		case app.GlassCrystal:
+			return 0.20
+		default:
+			return 0.34
+		}
+	}
 	switch a.State.Settings.GlassPreset {
 	case app.GlassVivid:
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(14, 16, 22, 0.36), Clarity: 0.44}
+		return 0.52
 	case app.GlassCrystal:
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(14, 16, 22, 0.28), Clarity: 0.56}
+		return 0.42
 	default:
-		return glass.Glass{Style: glass.Regular, Tint: ColorSettingsSidebarBg, Clarity: 0.34}
+		return 0.62
 	}
 }
 
 // buildSettingsCenter renders the macOS-inspired half-glass / half-solid Settings sheet:
-//   - Left navigation sidebar: genuine translucent Liquid Glass
-//   - Right content pane: calm opaque dark surface (#18191E) with whisper-soft inset dividers
+//   - Left navigation sidebar: smooth Gaussian frosted glass (glass.Blur, zero 4-sided bezel rim collision)
+//     with a gentle right-edge feather blending organically into the right content surface
+//   - Right content pane: calm atmospheric dark surface with a clean inset hairline and zero seam artifacts
 func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
@@ -46,7 +57,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 			panel := myui.Row(c.Key("settings-panel")).
 				Width(708).Height(496).
 				Radius(16).Clip().
-				Border(1, myui.RGBA(255, 255, 255, 0.10)).
+				Border(1, myui.RGBA(255, 255, 255, 0.13)).
 				Shadow(0, 24, 64, 0, ColorModalShadow).
 				Transition(myui.ElementTransition{
 					Duration: 170 * time.Millisecond,
@@ -61,89 +72,127 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 			}
 
 			panel.Children(func() {
-				// 1. Left Half: Genuine Translucent Liquid Glass Navigation Sidebar
-				myui.Column(c.Key("settings-nav-rail")).
-					Width(196).FillHeight().Shrink(0).
-					Padding(16, 12, 16, 12).Gap(4).
-					Material(a.settingsSidebarGlass()).
-					Children(func() {
-						myui.Row(c).FillWidth().Padding(2, 6, 12, 6).Gap(8).AlignItems(myui.Center).Children(func() {
-							if brandIconBitmap != nil {
-								myui.Image(c, brandIconBitmap).Size(24, 24).Radius(6)
-							}
-							myui.Text(c, tr.SettingsTitle).FontSize(14.5).Bold().TextColor(ColorTextPrimary).SingleLine()
-							myui.Spacer(c)
-							myui.Box(c).Padding(1, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
-								myui.Text(c, "v0.8.0").FontSize(9.5).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
-							})
-						})
-
-						cats := []struct {
-							cat   app.SettingsCat
-							key   string
-							ico   *myui.SVG
-							label string
-						}{
-							{app.SettingsAppearance, "cat-app", IconGlobe, tr.CatAppearance},
-							{app.SettingsViewing, "cat-view", IconFilmstrip, tr.CatViewing},
-							{app.SettingsExport, "cat-exp", IconSliders, tr.CatExport},
-							{app.SettingsShortcuts, "cat-sc", IconInfo, tr.CatShortcuts},
+				// 1. Left Half: Artifact-Free Translucent Frosted Glass Navigation Sidebar
+				railAlpha := a.settingsRailTintAlpha()
+				rail := myui.Column(c.Key("settings-nav-rail")).
+					Width(200).FillHeight().Shrink(0).
+					Padding(16, 12, 16, 12).Gap(4)
+				if !a.hasOSAcrylic {
+					rail.Material(glass.Blur{Radius: 28})
+				}
+				rail.Draw(func(p *myui.Painter, r myui.Rect) {
+					// Translucent smoked glass fill (OS Dark Acrylic breathes through when hasOSAcrylic)
+					p.Fill(r, myui.RGBA(16, 18, 25, railAlpha), 0)
+					// Delicate overhead glass sheen
+					p.FillGradient(r, myui.LinearGradient{
+						Angle: 180,
+						From:  myui.RGBA(255, 255, 255, 0.055),
+						To:    myui.Transparent,
+					}, 0)
+					// Smooth 28px right-edge gradient feather melting organically into the right pane
+					featherW := min(float32(28), r.W*0.25)
+					p.FillGradient(myui.Rect{X: r.X + r.W - featherW, Y: r.Y, W: featherW, H: r.H}, myui.LinearGradient{
+						Angle: 90,
+						From:  myui.Transparent,
+						To:    myui.RGBA(23, 25, 32, 0.56),
+					}, 0)
+				})
+				rail.Children(func() {
+					myui.Row(c).FillWidth().Padding(2, 6, 12, 6).Gap(8).AlignItems(myui.Center).Children(func() {
+						if brandIconBitmap != nil {
+							myui.Image(c, brandIconBitmap).Size(24, 24).Radius(6)
 						}
-
-						for _, item := range cats {
-							item := item
-							active := st.SettingsCat == item.cat
-							nav := myui.Row(c.Key(item.key)).
-								FillWidth().Height(36).Padding(0, 11).Gap(9).
-								AlignItems(myui.Center).
-								Cursor(myui.CursorPointer).
-								Label(item.label)
-							StyleMattePill(nav, 9, active, nav.Hovered())
-							fg := ColorTextSecondary
-							icoCol := ColorTextSecondary
-							if active {
-								fg = ColorTextPrimary
-								icoCol = ColorAccentBright
-							} else if nav.Hovered() {
-								fg = ColorTextPrimary
-								icoCol = ColorTextPrimary
-							}
-							nav.Children(func() {
-								myui.Icon(c, item.ico).Size(14, 14).TextColor(icoCol)
-								t := myui.Text(c, item.label).FontSize(12.5).TextColor(fg).SingleLine()
-								if active {
-									t.FontWeight(600)
-								}
-							})
-							if nav.Clicked() {
-								st.SettingsCat = item.cat
-							}
-						}
-
+						myui.Text(c, tr.SettingsTitle).FontSize(14.5).Bold().TextColor(ColorTextPrimary).SingleLine()
 						myui.Spacer(c)
-
-						rstBtn := myui.Row(c.Key("settings-reset-btn")).
-							FillWidth().Height(32).Padding(0, 10).Gap(6).
-							AlignItems(myui.Center).Justify(myui.Center).
-							Cursor(myui.CursorPointer).
-							Label(tr.SetResetDefaults)
-						StyleSubtleBtn(rstBtn, 8, false, rstBtn.Hovered())
-						rstBtn.Children(func() {
-							myui.Icon(c, IconReset).Size(12, 12).TextColor(ColorTextPrimary)
-							myui.Text(c, tr.SetResetDefaults).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
+						myui.Box(c).Padding(1, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
+							myui.Text(c, "v0.8.0").FontSize(9.5).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
 						})
-						if rstBtn.Clicked() {
-							st.Settings = app.DefaultSettings()
-							st.ApplySettings()
-							st.PersistSettings()
-							c.Toast(a.tr().ToastSettingsReset)
-						}
 					})
 
-				myui.Box(c).Width(1).FillHeight().Shrink(0).Background(ColorSettingsSplitSep)
+					cats := []struct {
+						cat   app.SettingsCat
+						key   string
+						ico   *myui.SVG
+						label string
+					}{
+						{app.SettingsAppearance, "cat-app", IconGlobe, tr.CatAppearance},
+						{app.SettingsViewing, "cat-view", IconFilmstrip, tr.CatViewing},
+						{app.SettingsExport, "cat-exp", IconSliders, tr.CatExport},
+						{app.SettingsShortcuts, "cat-sc", IconInfo, tr.CatShortcuts},
+					}
 
-				// 2. Right Half: Calm Opaque Solid Background Content Pane
-				myui.Column(c.Key("settings-body-col")).Grow(1).FillHeight().MinHeight(0).Background(ColorSettingsContentBg).Children(func() {
+					for _, item := range cats {
+						item := item
+						active := st.SettingsCat == item.cat
+						nav := myui.Row(c.Key(item.key)).
+							FillWidth().Height(36).Padding(0, 11).Gap(9).
+							AlignItems(myui.Center).
+							Cursor(myui.CursorPointer).
+							Label(item.label)
+						StyleMattePill(nav, 9, active, nav.Hovered())
+						fg := ColorTextSecondary
+						icoCol := ColorTextSecondary
+						if active {
+							fg = ColorTextPrimary
+							icoCol = ColorAccentBright
+						} else if nav.Hovered() {
+							fg = ColorTextPrimary
+							icoCol = ColorTextPrimary
+						}
+						nav.Children(func() {
+							myui.Icon(c, item.ico).Size(14, 14).TextColor(icoCol)
+							t := myui.Text(c, item.label).FontSize(12.5).TextColor(fg).SingleLine()
+							if active {
+								t.FontWeight(600)
+							}
+						})
+						if nav.Clicked() {
+							st.SettingsCat = item.cat
+						}
+					}
+
+					myui.Spacer(c)
+
+					rstBtn := myui.Row(c.Key("settings-reset-btn")).
+						FillWidth().Height(32).Padding(0, 10).Gap(6).
+						AlignItems(myui.Center).Justify(myui.Center).
+						Cursor(myui.CursorPointer).
+						Label(tr.SetResetDefaults)
+					StyleSubtleBtn(rstBtn, 8, false, rstBtn.Hovered())
+					rstBtn.Children(func() {
+						myui.Icon(c, IconReset).Size(12, 12).TextColor(ColorTextPrimary)
+						myui.Text(c, tr.SetResetDefaults).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
+					})
+					if rstBtn.Clicked() {
+						st.Settings = app.DefaultSettings()
+						st.ApplySettings()
+						st.PersistSettings()
+						c.Toast(a.tr().ToastSettingsReset)
+					}
+				})
+
+				// 2. Right Half: Calm Atmospheric Dark Surface with Soft Left Transition & Clean Inset Hairline
+				bodyCol := myui.Column(c.Key("settings-body-col")).Grow(1).FillHeight().MinHeight(0)
+				hasAcrylic := a.hasOSAcrylic
+				bodyCol.Draw(func(p *myui.Painter, r myui.Rect) {
+					baseBg := myui.Hex("#181A21")
+					if hasAcrylic {
+						baseBg = myui.RGBA(23, 25, 32, 0.93)
+					}
+					p.Fill(r, baseBg, 0)
+					// Soft 20px ambient transition shadow along the left seam
+					blendW := min(float32(20), r.W*0.15)
+					p.FillGradient(myui.Rect{X: r.X, Y: r.Y, W: blendW, H: r.H}, myui.LinearGradient{
+						Angle: 90,
+						From:  myui.RGBA(12, 14, 20, 0.24),
+						To:    myui.Transparent,
+					}, 0)
+					// Clean 1px inset vertical hairline (tapered 14px top/bottom so it never collides with panel border)
+					if r.H > 28 {
+						p.Fill(myui.Rect{X: r.X, Y: r.Y + 14, W: 1, H: r.H - 28}, myui.RGBA(255, 255, 255, 0.055), 0.5)
+					}
+				})
+				bodyCol.Children(func() {
 					var activeTitle string
 					switch st.SettingsCat {
 					case app.SettingsViewing:

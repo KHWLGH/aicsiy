@@ -351,114 +351,122 @@ func (a *AppUI) buildCanvasSurface(
 func (a *AppUI) buildEmptyState(c *myui.Context) {
 	tr := a.tr()
 	empty := myui.Column(c.Key("empty-darkroom")).Fill().Center().Padding(24).DragWindow()
-	empty.Children(func() {
-		// Clean, restrained Apple HIG welcome card that lets native Dark Acrylic breathe softly underneath
-		hasOSAcrylic := a.State.BgStyle == app.BgDarkAcrylic && c.Vibrancy()
-		hero := myui.Column(c.Key("welcome-hero-card")).
-			Width(520).Padding(34, 36, 28, 36).Gap(18).
-			AlignItems(myui.Center).
-			Radius(22).
-			Border(1, ColorPillBorder).
-			Shadow(0, 18, 44, 0, myui.RGBA(0, 0, 0, 0.36))
-		if hasOSAcrylic {
-			hero.Background(myui.RGBA(18, 20, 28, 0.52))
-		} else {
-			hero.Material(a.modalGlass())
-		}
+	// Whisper-subtle ambient optical lens halo floating directly on the open Dark Acrylic darkroom stage
+	empty.Draw(func(p *myui.Painter, r myui.Rect) {
+		cx := r.X + r.W*0.5
+		cy := r.Y + r.H*0.5 - 42
+		p.Fill(myui.Rect{X: cx - 128, Y: cy - 128, W: 256, H: 256}, myui.RGBA(56, 189, 248, 0.032), 128)
+		p.Fill(myui.Rect{X: cx - 78, Y: cy - 78, W: 156, H: 156}, myui.RGBA(186, 230, 253, 0.036), 78)
+		p.Stroke(myui.Rect{X: cx - 64, Y: cy - 64, W: 128, H: 128}, myui.RGBA(255, 255, 255, 0.045), 64, 1)
+	})
 
-		hero.Children(func() {
-			iconWrap := myui.Box(c).Size(84, 84).Radius(20).Center()
-			iconWrap.Children(func() {
+	empty.Children(func() {
+		// Open, borderless, gallery-grade centerpiece honoring aicsiy's zero-occlusion Liquid Glass language
+		center := myui.Column(c.Key("welcome-centerpiece")).
+			AlignItems(myui.Center).
+			Gap(20).
+			Transition(myui.ElementTransition{
+				Duration: 200 * time.Millisecond,
+				Enter:    &myui.Motion{Y: 8, Opacity: 0},
+			})
+
+		center.Children(func() {
+			// 1. Sculpted Liquid Glass Emblem Pedestal
+			pedestal := myui.Box(c.Key("welcome-emblem-pedestal")).Size(88, 88).Center()
+			a.styleStagePill(pedestal, 24, false, false, false)
+			pedestal.Children(func() {
 				if brandIconBitmap != nil {
-					myui.Image(c, brandIconBitmap).Size(82, 82)
+					myui.Image(c, brandIconBitmap).Size(64, 64).Radius(14)
 				} else {
-					myui.Image(c, IconBrandMark).Size(76, 76)
+					myui.Image(c, IconBrandMark).Size(60, 60)
 				}
 			})
 
+			// 2. Refined Editorial Brand Lockup
 			myui.Column(c).AlignItems(myui.Center).Gap(6).Children(func() {
-				myui.Text(c, "aicsiy").FontSize(22).Bold().TextColor(ColorTextPrimary).SingleLine()
-				myui.Row(c).Gap(7).AlignItems(myui.Center).Children(func() {
-					myui.Text(c, tr.BrandSubtitle).FontSize(13).FontWeight(500).TextColor(ColorTextSecondary).SingleLine()
-					myui.Box(c).Padding(1, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
-						myui.Text(c, "/ˈaɪ.siː/").FontSize(10.5).Font("monospace").TextColor(ColorAccentBright).SingleLine()
-					})
+				myui.Row(c).Gap(8).AlignItems(myui.Center).Children(func() {
+					myui.Text(c, "aicsiy").FontSize(26).Bold().TextColor(ColorTextPrimary).SingleLine()
+					myui.Box(c).Padding(2, 8).Radius(10).
+						Background(myui.RGBA(56, 189, 248, 0.10)).
+						Border(1, myui.RGBA(125, 211, 252, 0.22)).
+						Children(func() {
+							myui.Text(c, "/ˈaɪ.siː/").FontSize(11).Font("monospace").TextColor(ColorAccentBright).SingleLine()
+						})
 				})
-				myui.Text(c, tr.WelcomeTagline).FontSize(12).TextColor(ColorTextMuted).SingleLine()
+				myui.Text(c, tr.BrandSubtitle).FontSize(13).FontWeight(500).TextColor(myui.RGBA(203, 213, 225, 0.78)).SingleLine()
 			})
 
-			// Primary & Secondary CTAs (clean matte/accent pills without stacked glass glare)
-			myui.Row(c).Margin(4, 0, 2, 0).Gap(10).AlignItems(myui.Center).Children(func() {
+			// 3. Unified Floating Liquid Glass Capsule Action Dock
+			actionDock := myui.Row(c.Key("welcome-action-dock")).
+				Height(46).Padding(5, 6).Gap(4).
+				AlignItems(myui.Center)
+			a.styleStagePill(actionDock, 23, false, false, false)
+			actionDock.Children(func() {
 				openBtn := myui.Row(c.Key("welcome-open-btn")).
-					Height(40).Padding(0, 20).Gap(8).
-					AlignItems(myui.Center).Radius(20).
-					Background(myui.RGBA(56, 189, 248, 0.20)).
-					Border(1, ColorAccentBorder).
+					Height(36).Padding(0, 18).Gap(7).
+					AlignItems(myui.Center).Radius(18).
+					Background(myui.RGBA(255, 255, 255, 0.15)).
+					Border(1, myui.RGBA(255, 255, 255, 0.26)).
+					Transition(myui.ElementTransition{Duration: 120 * time.Millisecond, Colors: true}).
 					Cursor(myui.CursorPointer).
-					Label(tr.OpenImageAction)
+					Tooltip(tr.OpenImageAction + " (" + cmdKeySymbol() + "O)").
+					Label(tr.WelcomeOpenBtn)
 				if openBtn.Hovered() {
-					openBtn.Background(myui.RGBA(56, 189, 248, 0.28))
+					openBtn.Background(myui.RGBA(255, 255, 255, 0.23)).Border(1, myui.RGBA(255, 255, 255, 0.36))
 				}
 				openBtn.Children(func() {
-					myui.Icon(c, IconFolder).Size(14.5, 14.5).TextColor(ColorAccentBright)
-					myui.Text(c, tr.OpenImageAction).FontSize(13).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
+					myui.Icon(c, IconFolder).Size(14, 14).TextColor(ColorAccentBright)
+					myui.Text(c, tr.WelcomeOpenBtn).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
 				})
 				if openBtn.Clicked() {
 					a.openFilePicker()
 				}
 
 				folderBtn := myui.Row(c.Key("welcome-folder-btn")).
-					Height(40).Padding(0, 16).Gap(6).
+					Height(36).Padding(0, 15).
 					AlignItems(myui.Center).
 					Cursor(myui.CursorPointer).
 					Label(tr.OpenFolderBtn)
-				StyleSubtleBtn(folderBtn, 20, false, folderBtn.Hovered())
+				folderHov := folderBtn.Hovered()
+				StyleMattePill(folderBtn, 18, false, folderHov)
+				folderFg := ColorTextSecondary
+				if folderHov {
+					folderFg = ColorTextPrimary
+				}
 				folderBtn.Children(func() {
-					myui.Text(c, tr.OpenFolderBtn).FontSize(12.5).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
+					myui.Text(c, tr.OpenFolderBtn).FontSize(12.5).FontWeight(500).TextColor(folderFg).SingleLine()
 				})
 				if folderBtn.Clicked() {
 					a.openFolderPicker()
 				}
-			})
 
-			// Calm format badge strip
-			myui.Row(c).Gap(6).Wrap().Justify(myui.Center).Children(func() {
-				for _, tag := range []string{"PNG / JPG / WebP", "AVIF / HEIC / JXL", "SVG / GIF / APNG", "EXR / DDS / QOI", "RAW / DNG / CR3"} {
-					pill := myui.Box(c).Height(22).Padding(0, 9).Center()
-					StyleMatteCard(pill, 6)
-					pill.Children(func() {
-						myui.Text(c, tag).FontSize(10.5).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
-					})
+				pillDivider(c)
+
+				pasteBtn := myui.Row(c.Key("welcome-paste-btn")).
+					Height(36).Padding(0, 14).Gap(5).
+					AlignItems(myui.Center).
+					Cursor(myui.CursorPointer).
+					Tooltip(tr.PasteTip).
+					Label(tr.PasteBtn)
+				pasteHov := pasteBtn.Hovered()
+				StyleMattePill(pasteBtn, 18, false, pasteHov)
+				pasteFg := ColorTextSecondary
+				if pasteHov {
+					pasteFg = ColorTextPrimary
+				}
+				pasteBtn.Children(func() {
+					myui.Icon(c, IconPaste).Size(13.5, 13.5).TextColor(pasteFg)
+					myui.Text(c, tr.PasteBtn).FontSize(12.5).FontWeight(500).TextColor(pasteFg).SingleLine()
+				})
+				if pasteBtn.Clicked() {
+					a.pasteFromClipboard(c)
 				}
 			})
 
-			myui.Box(c).FillWidth().Height(1).Margin(2, 0).Background(ColorHairline)
-
-			myui.Row(c).Gap(8).Wrap().Justify(myui.Center).AlignItems(myui.Center).Children(func() {
-				hintBadge(c, "hb-open", cmdKeySymbol()+"O", tr.HintOpen, func() { a.openFilePicker() })
-				hintBadge(c, "hb-paste", cmdKeySymbol()+"V", tr.HintPaste, func() { a.pasteFromClipboard(c) })
-				hintBadge(c, "hb-pure", "Tab", tr.HintPureCanvas, func() { a.State.TogglePureCanvas() })
-				hintBadge(c, "hb-cmd", cmdKeySymbol()+"K", tr.HintCommands, func() { a.State.PaletteOpen = true })
-				hintBadge(c, "hb-set", cmdKeySymbol()+",", tr.SettingsBtn, func() { a.State.SettingsOpen = true })
-			})
+			// 4. Quiet Atmospheric Drop Whisper
+			myui.Text(c, tr.WelcomeDropHint).FontSize(11.5).TextColor(ColorTextMuted).SingleLine()
 		})
 	})
-}
-
-func hintBadge(c *myui.Context, key, shortcut, desc string, onClick func()) {
-	row := myui.Row(c.Key(key)).Padding(3, 6).Radius(7).Gap(6).AlignItems(myui.Center).Cursor(myui.CursorPointer)
-	if row.Hovered() {
-		row.Background(ColorPillHover)
-	}
-	row.Children(func() {
-		myui.Box(c).Padding(2, 7).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
-			myui.Text(c, shortcut).FontSize(11).Font("monospace").TextColor(ColorTextPrimary).SingleLine()
-		})
-		myui.Text(c, desc).FontSize(11.5).TextColor(ColorTextSecondary).SingleLine()
-	})
-	if row.Clicked() && onClick != nil {
-		onClick()
-	}
 }
 
 // FormatFileSize formats byte counts cleanly (e.g. "3.8 MB", "420 KB").

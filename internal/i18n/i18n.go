@@ -57,6 +57,8 @@ type Strings struct {
 	// Brand & Welcome
 	BrandSubtitle   string
 	WelcomeTagline  string
+	WelcomeOpenBtn  string
+	WelcomeDropHint string
 	OpenImageAction string
 	OpenFolderBtn   string
 	PasteBtn        string
@@ -367,6 +369,8 @@ type Strings struct {
 var zhStrings = Strings{
 	BrandSubtitle:   "All I Can See Is You",
 	WelcomeTagline:  "零遮挡暗色亚克力与液态玻璃看图器",
+	WelcomeOpenBtn:  "打开图片",
+	WelcomeDropHint: "拖入图片或文件夹即刻检视  ·  原生支持 RAW · HEIC · AVIF · JXL 等 28 种格式",
 	OpenImageAction: "打开图片或直接拖入窗口",
 	OpenFolderBtn:   "打开文件夹",
 	PasteBtn:        "粘贴",
@@ -666,6 +670,8 @@ var zhStrings = Strings{
 var enStrings = Strings{
 	BrandSubtitle:   "All I Can See Is You",
 	WelcomeTagline:  "Zero-Occlusion Dark Acrylic & Liquid Glass Viewer",
+	WelcomeOpenBtn:  "Open Image",
+	WelcomeDropHint: "Drop any image or folder onto the stage  ·  28 native formats including RAW · HEIC · AVIF · JXL",
 	OpenImageAction: "Open Image or Drop Files Here",
 	OpenFolderBtn:   "Open Folder",
 	PasteBtn:        "Paste",
