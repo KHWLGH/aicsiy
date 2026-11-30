@@ -336,10 +336,12 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 				// 4. Placed Annotation Layers List
 				myui.Column(c.Key("ann-sec-layers")).FillWidth().Gap(8).Children(func() {
 					count := len(a.Annotations.Items)
-					myui.Row(c).FillWidth().AlignItems(myui.Center).Children(func() {
+					myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(6).Children(func() {
 						myui.Text(c, tr.AnnLayersHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
 						if count > 0 {
-							myui.Text(c, " · "+fmt.Sprintf(tr.MarksCountFmt, count)).FontSize(11).TextColor(ColorTextMuted)
+							myui.Box(c).Padding(1, 6).Radius(8).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
+								myui.Text(c, fmt.Sprintf("%d", count)).FontSize(10).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine()
+							})
 						}
 						myui.Spacer(c)
 						if count > 0 {
@@ -368,20 +370,24 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 								idx := i
 								it := a.Annotations.Items[idx]
 								sel := a.annotateUI.SelectedIdx == idx
+								kindBadge, detail := a.annotationItemParts(idx, it)
 								row := myui.Row(c.Key(fmt.Sprintf("ann-layer-row-%d", idx))).
-									FillWidth().Height(32).Padding(0, 10).Gap(8).
+									FillWidth().Height(32).Padding(0, 9).Gap(7).
 									AlignItems(myui.Center).
 									Cursor(myui.CursorPointer)
 								StyleSubtleBtn(row, 8, sel, row.Hovered())
 								row.Children(func() {
-									myui.Box(c).Size(10, 10).Radius(5).Background(myui.RGB(it.Color.R, it.Color.G, it.Color.B)).Border(1, myui.RGBA(255, 255, 255, 0.3)).Shrink(0)
-									myui.Text(c, a.annotationItemSummary(idx, it)).FontSize(11.5).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().Grow(1)
+									myui.Box(c).Size(9, 9).Radius(4.5).Background(myui.RGB(it.Color.R, it.Color.G, it.Color.B)).Border(1, myui.RGBA(255, 255, 255, 0.35)).Shrink(0)
+									myui.Box(c).Padding(1, 5).Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
+										myui.Text(c, kindBadge).FontSize(9.5).FontWeight(500).TextColor(ColorTextSecondary).SingleLine()
+									})
+									myui.Text(c, detail).FontSize(11.5).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().Grow(1)
 									delIco := myui.Box(c.Key(fmt.Sprintf("ann-layer-del-%d", idx))).Size(20, 20).Center().Radius(10).Cursor(myui.CursorPointer)
 									if delIco.Hovered() {
 										delIco.Background(ColorDangerSoft)
 									}
 									delIco.Children(func() {
-										myui.Icon(c, IconWinClose).Size(10, 10).TextColor(ColorTextMuted)
+										myui.Icon(c, IconWinClose).Size(10, 10).TextColor(ColorTextSecondary)
 									})
 									if delIco.Clicked() {
 										a.Annotations.DeleteAt(idx)
@@ -412,7 +418,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 				Label(tr.BackToQuickEdit)
 			StyleSubtleBtn(backQEBtn, 18, false, backQEBtn.Hovered())
 			backQEBtn.Children(func() {
-				myui.Text(c, tr.BackToQuickEdit).FontSize(12).TextColor(ColorTextPrimary).SingleLine()
+				myui.Text(c, tr.BackToQuickEdit).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
 			})
 			if backQEBtn.Clicked() {
 				a.commitPendingText()
@@ -426,7 +432,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 				Label(tr.MenuCopyImage)
 			StyleSubtleBtn(copyBtn, 18, false, copyBtn.Hovered())
 			copyBtn.Children(func() {
-				myui.Icon(c, IconCopy).Size(14, 14).TextColor(ColorTextSecondary)
+				myui.Icon(c, IconCopy).Size(14, 14).TextColor(ColorTextPrimary)
 			})
 			if copyBtn.Clicked() && a.onCopyShortcut != nil {
 				a.commitPendingText()
@@ -436,17 +442,19 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 			saveBtn := myui.Row(c.Key("ann-footer-save")).
 				Grow(1).Height(36).Padding(0, 14).Gap(6).
 				Center().Radius(18).
-				Background(myui.RGBA(255, 255, 255, 0.12)).
-				Border(1, myui.RGBA(255, 255, 255, 0.16)).
+				Background(myui.RGBA(255, 255, 255, 0.16)).
+				Border(1, myui.RGBA(255, 255, 255, 0.26)).
 				Cursor(myui.CursorPointer).
 				Tooltip(tr.SaveOverwriteTip).
 				Label(tr.SaveCopy)
 			if saveBtn.Hovered() {
-				saveBtn.Background(myui.RGBA(255, 255, 255, 0.18))
+				saveBtn.Background(myui.RGBA(255, 255, 255, 0.24)).Border(1, myui.RGBA(255, 255, 255, 0.36))
 			}
 			saveBtn.Children(func() {
 				myui.Text(c, tr.SaveCopy).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
-				myui.Text(c, cmdKeySymbol()+"S").FontSize(11).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
+				myui.Box(c).Padding(1, 5).Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
+					myui.Text(c, cmdKeySymbol()+"S").FontSize(10).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
+				})
 			})
 			if saveBtn.Clicked() && a.onSaveShortcut != nil {
 				a.commitPendingText()
@@ -456,30 +464,30 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 	})
 }
 
-func (a *AppUI) annotationItemSummary(idx int, it editor.Annotation) string {
+func (a *AppUI) annotationItemParts(idx int, it editor.Annotation) (badge, detail string) {
 	tr := a.tr()
-	prefix := fmt.Sprintf("#%d ", idx+1)
+	num := fmt.Sprintf("#%d", idx+1)
 	switch it.Kind {
 	case editor.AnnotateArrow:
-		return prefix + tr.ToolArrow
+		return tr.ToolArrow, num
 	case editor.AnnotateLine:
-		return prefix + tr.ToolLine
+		return tr.ToolLine, num
 	case editor.AnnotateRect:
-		return prefix + tr.ToolBox
+		return tr.ToolBox, num
 	case editor.AnnotateEllipse:
-		return prefix + tr.ToolEllipse
+		return tr.ToolEllipse, num
 	case editor.AnnotatePen:
-		return prefix + tr.ToolPen
+		return tr.ToolPen, num
 	case editor.AnnotateHighlighter:
-		return prefix + tr.ToolMarker
+		return tr.ToolMarker, num
 	case editor.AnnotateStep:
-		return fmt.Sprintf("%s%s (%d)", prefix, tr.ToolStep, it.StepNum)
+		return tr.ToolStep, fmt.Sprintf("%s (%d)", num, it.StepNum)
 	case editor.AnnotateText:
-		return prefix + tr.ToolText + ": " + it.Text
+		return tr.ToolText, it.Text
 	case editor.AnnotateMosaic:
-		return prefix + tr.ToolMosaic
+		return tr.ToolMosaic, num
 	default:
-		return prefix + tr.AnnotateHeading
+		return tr.AnnotateHeading, num
 	}
 }
 

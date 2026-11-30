@@ -359,8 +359,14 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 			})
 
 			myui.Column(c).AlignItems(myui.Center).Gap(6).Children(func() {
-				myui.Text(c, "aicsiy — "+tr.BrandSubtitle).FontSize(19.5).Bold().TextColor(ColorTextPrimary).SingleLine()
-				myui.Text(c, tr.WelcomeTagline).FontSize(12.5).TextColor(ColorTextSecondary).SingleLine()
+				myui.Text(c, "aicsiy").FontSize(22).Bold().TextColor(ColorTextPrimary).SingleLine()
+				myui.Row(c).Gap(7).AlignItems(myui.Center).Children(func() {
+					myui.Text(c, tr.BrandSubtitle).FontSize(13).FontWeight(500).TextColor(ColorTextSecondary).SingleLine()
+					myui.Box(c).Padding(1, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
+						myui.Text(c, "/ˈaɪ.siː/").FontSize(10.5).Font("monospace").TextColor(ColorAccentBright).SingleLine()
+					})
+				})
+				myui.Text(c, tr.WelcomeTagline).FontSize(12).TextColor(ColorTextMuted).SingleLine()
 			})
 
 			// Primary & Secondary CTAs (clean matte/accent pills without stacked glass glare)
@@ -399,7 +405,7 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 
 			// Calm format badge strip
 			myui.Row(c).Gap(6).Wrap().Justify(myui.Center).Children(func() {
-				for _, tag := range []string{"PNG / JPG / WebP", "AVIF / HEIC / JXL", "SVG / GIF / APNG", "EXR / DDS / QOI / KRA", "RAW (CR3·NEF·ARW·DNG·RAF)"} {
+				for _, tag := range []string{"PNG / JPG / WebP", "AVIF / HEIC / JXL", "SVG / GIF / APNG", "EXR / DDS / QOI", "RAW / DNG / CR3"} {
 					pill := myui.Box(c).Height(22).Padding(0, 9).Center()
 					StyleMatteCard(pill, 6)
 					pill.Children(func() {

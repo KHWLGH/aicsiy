@@ -246,16 +246,18 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 	outH := max(int(math.Round(imgH*a.Recipe.Crop.Height())), 1)
 
 	myui.Column(c.Key("qe-aspect-sec")).FillWidth().Gap(8).Children(func() {
-		// Header: "裁剪比例" + live pixel dimensions + compact H/V mirror icon buttons
-		myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(4).Children(func() {
+		// Header: "裁剪比例" + recessed monospace dimension pill badge + compact H/V mirror icon buttons
+		myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(6).Children(func() {
 			myui.Text(c, tr.AspectHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
-			myui.Text(c, fmt.Sprintf("· "+tr.CroppedSizeFmt, outW, outH)).
-				FontSize(10.5).Font("monospace").FontFeatures("tnum").TextColor(ColorTextMuted).SingleLine()
+			myui.Box(c).Padding(1, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
+				myui.Text(c, fmt.Sprintf(tr.CroppedSizeFmt, outW, outH)).
+					FontSize(10).Font("monospace").FontFeatures("tnum").TextColor(ColorTextSecondary).SingleLine()
+			})
 			myui.Spacer(c)
 
 			flipHBtn := myui.Box(c.Key("qe-fliph")).Size(24, 24).Center().Cursor(myui.CursorPointer).Tooltip(tr.FlipH).Label(tr.FlipH)
 			StyleMattePill(flipHBtn, 6, a.Recipe.FlipH, flipHBtn.Hovered())
-			flipHCol := ColorTextMuted
+			flipHCol := ColorTextSecondary
 			if a.Recipe.FlipH {
 				flipHCol = ColorAccentBright
 			} else if flipHBtn.Hovered() {
@@ -269,7 +271,7 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 
 			flipVBtn := myui.Box(c.Key("qe-flipv")).Size(24, 24).Center().Cursor(myui.CursorPointer).Tooltip(tr.FlipV).Label(tr.FlipV)
 			StyleMattePill(flipVBtn, 6, a.Recipe.FlipV, flipVBtn.Hovered())
-			flipVCol := ColorTextMuted
+			flipVCol := ColorTextSecondary
 			if a.Recipe.FlipV {
 				flipVCol = ColorAccentBright
 			} else if flipVBtn.Hovered() {

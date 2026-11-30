@@ -20,8 +20,9 @@ func cmdKeySymbol() string {
 }
 
 // buildDrawer renders the right dual-state collapsible sidebar:
-// - Inspect mode: Histogram + 5-Swatch Oklab Palette + calm matte EXIF/Metadata rows (Blueprint Fig. 1)
+// - Inspect mode: Histogram + 5-Swatch Oklab Palette + high-contrast 2x2 Bento Specs, Camera EXIF & File Location
 // - QuickEdit mode: Focused Aspect + Adjustments Studio (Blueprint Fig. 2)
+// - Annotate mode: Dedicated Zoomable Annotation Workspace sidebar
 func (a *AppUI) buildDrawer(c *myui.Context, drawerW float32) {
 	st := a.State
 	if st.Mode == app.ModeAnnotate {
@@ -57,7 +58,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 				return
 			}
 
-			// 1. Live RGB + Luminance Waveform Histogram (calm matte card)
+			// 1. Live RGB + Luminance Waveform Histogram
 			a.buildHistogramCard(c, asset, false)
 
 			// 2. 5-Swatch Perceptual Oklab Dominant Palette
@@ -68,95 +69,187 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 
 			myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 
-			// 3. Calm Apple HIG Matte Metadata & EXIF Rows (Blueprint Fig. 1)
-			myui.Column(c).FillWidth().Gap(7).Children(func() {
-				myui.Text(c, tr.MetadataHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
+			// 3. Structured 2×2 Image Specs Bento Grid (ZERO "文字 · 文字" concatenation)
+			myui.Column(c.Key("insp-specs-sec")).FillWidth().Gap(7).Children(func() {
+				myui.Row(c).FillWidth().AlignItems(myui.Center).Children(func() {
+					myui.Text(c, tr.MetadataHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
+					myui.Spacer(c)
+					if st.Playlist.Len() > 1 {
+						myui.Box(c).Padding(2, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
+							myui.Text(c, fmt.Sprintf("%d / %d", st.Playlist.Index()+1, st.Playlist.Len())).
+								FontSize(10).Font("monospace").FontFeatures("tnum").TextColor(ColorTextSecondary).SingleLine()
+						})
+					}
+				})
 
 				ew, eh := st.Viewport.EffectiveSize(float32(asset.Width), float32(asset.Height))
 				outW := int(math.Round(float64(ew) * a.Recipe.Crop.Width()))
 				outH := int(math.Round(float64(eh) * a.Recipe.Crop.Height()))
 				resStr := fmt.Sprintf("%d × %d", outW, outH)
 				aspect := cache.FormatAspectRatio(outW, outH)
-				infoRow(c, "meta-res", resStr, aspect, tr.CopyResTip, func() {
-					c.WriteClipboard(resStr)
-					c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, resStr))
-				})
 
-				fmtSize := fmt.Sprintf("%s · %s", asset.FormatLabel, FormatFileSize(asset.FileSize))
 				badge := "IMG"
 				if asset.PreviewOnly {
 					badge = "RAW"
 				} else if asset.AnimDecoder != nil {
 					badge = "ANIM"
 				}
-				infoRow(c, "meta-fmt", fmtSize, badge, tr.CopyFilenameTip, func() {
-					name := filepath.Base(curPath)
-					c.WriteClipboard(name)
-					c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, name))
+
+				colorSpace := rec.Meta.ColorSpace
+				if colorSpace == "" {
+					colorSpace = "sRGB"
+				}
+				bitBadge := "8-bit"
+				if asset.FormatLabel == "EXR" || asset.PreviewOnly {
+					bitBadge = "HDR"
+				}
+
+				// Row 1: Resolution + Format
+				myui.Row(c).FillWidth().Gap(7).Children(func() {
+					bentoSpecCard(c, "meta-res", tr.SpecResolution, resStr, aspect, tr.CopyResTip, func() {
+						c.WriteClipboard(resStr)
+						c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, resStr))
+					})
+					bentoSpecCard(c, "meta-fmt", tr.SpecFormat, asset.FormatLabel, badge, tr.CopyFilenameTip, func() {
+						name := filepath.Base(curPath)
+						c.WriteClipboard(name)
+						c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, name))
+					})
 				})
 
-				expLine := rec.Meta.ExposureLine()
-				if expLine == "" {
-					if rec.Meta.ColorSpace != "" {
-						expLine = rec.Meta.ColorSpace
-					} else {
-						expLine = "sRGB · 8-bit"
+				// Row 2: File Size + Color Space
+				myui.Row(c).FillWidth().Gap(7).Children(func() {
+					sizeStr := FormatFileSize(asset.FileSize)
+					bentoSpecCard(c, "meta-size", tr.SpecSize, sizeStr, "", "", nil)
+					bentoSpecCard(c, "meta-color", tr.SpecColor, colorSpace, bitBadge, "", nil)
+				})
+			})
+
+			// 4. Camera EXIF Section (structured exposure tiles + clean 2-column camera/lens/date card)
+			hasExposure := rec.Meta.Aperture != "" || rec.Meta.Shutter != "" || rec.Meta.ISO != "" || rec.Meta.FocalLength != ""
+			hasGear := rec.Meta.Camera != "" || rec.Meta.Lens != "" || rec.Meta.DateTaken != ""
+			if rec.Meta.HasEXIF || hasExposure || hasGear {
+				myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
+
+				myui.Column(c.Key("insp-exif-sec")).FillWidth().Gap(7).Children(func() {
+					myui.Text(c, tr.ExifHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
+
+					if hasExposure {
+						type expTile struct {
+							key   string
+							label string
+							val   string
+						}
+						tiles := make([]expTile, 0, 4)
+						if rec.Meta.Aperture != "" {
+							tiles = append(tiles, expTile{"ap", tr.SpecAperture, rec.Meta.Aperture})
+						}
+						if rec.Meta.Shutter != "" {
+							tiles = append(tiles, expTile{"sh", tr.SpecShutter, rec.Meta.Shutter})
+						}
+						if rec.Meta.ISO != "" {
+							tiles = append(tiles, expTile{"iso", tr.SpecISO, rec.Meta.ISO})
+						}
+						if rec.Meta.FocalLength != "" {
+							tiles = append(tiles, expTile{"fl", tr.SpecFocal, rec.Meta.FocalLength})
+						}
+						myui.Row(c).FillWidth().Gap(6).Children(func() {
+							for _, t := range tiles {
+								t := t
+								tile := myui.Column(c.Key("exif-" + t.key)).
+									Grow(1).Padding(7, 8).Gap(2).
+									Cursor(myui.CursorPointer).
+									Tooltip(tr.ExposureParamsTip)
+								StyleSubtleBtn(tile, 8, false, tile.Hovered())
+								tile.Children(func() {
+									myui.Text(c, t.label).FontSize(9.5).TextColor(ColorTextMuted).SingleLine()
+									myui.Text(c, t.val).FontSize(11.5).FontWeight(600).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle()
+								})
+								if tile.Clicked() {
+									c.WriteClipboard(t.val)
+									c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, t.val))
+								}
+							}
+						})
 					}
-				}
-				rightMeta := rec.Meta.FocalLength
-				if rightMeta == "" {
-					rightMeta = fmt.Sprintf("%d/%d", st.Playlist.Index()+1, st.Playlist.Len())
-				}
-				infoRow(c, "meta-exif", expLine, rightMeta, tr.ExposureParamsTip, func() {
-					c.WriteClipboard(expLine)
-					c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, expLine))
-				})
 
-				if rec.Meta.Camera != "" {
-					infoSubtleRow(c, tr.CameraLabel, rec.Meta.Camera)
-				}
-				if rec.Meta.Lens != "" {
-					infoSubtleRow(c, tr.LensLabel, rec.Meta.Lens)
-				}
-				if rec.Meta.DateTaken != "" {
-					infoSubtleRow(c, tr.CapturedLabel, rec.Meta.DateTaken)
-				}
+					if hasGear {
+						gearCard := myui.Column(c.Key("insp-gear-card")).FillWidth().Padding(8, 11).Gap(6)
+						StyleMatteCard(gearCard, 9)
+						gearCard.Children(func() {
+							rows := make([][2]string, 0, 3)
+							if rec.Meta.Camera != "" {
+								rows = append(rows, [2]string{tr.CameraLabel, rec.Meta.Camera})
+							}
+							if rec.Meta.Lens != "" {
+								rows = append(rows, [2]string{tr.LensLabel, rec.Meta.Lens})
+							}
+							if rec.Meta.DateTaken != "" {
+								rows = append(rows, [2]string{tr.CapturedLabel, rec.Meta.DateTaken})
+							}
+							for i, pr := range rows {
+								if i > 0 {
+									myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
+								}
+								infoSubtleRow(c, pr[0], pr[1])
+							}
+						})
+					}
+				})
+			}
+
+			myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
+
+			// 5. Structured File Location Card (2-tier Filename + Directory + Crisp Frosted Action Buttons)
+			myui.Column(c.Key("insp-file-sec")).FillWidth().Gap(7).Children(func() {
+				myui.Text(c, tr.FileHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
 
 				name := filepath.Base(curPath)
-				myui.Row(c).FillWidth().Gap(6).AlignItems(myui.Center).Children(func() {
-					nameRow := myui.Row(c.Key("meta-filename")).
-						Grow(1).Height(34).Padding(0, 10).Gap(6).
-						AlignItems(myui.Center).
-						Cursor(myui.CursorPointer).
-						Tooltip(tr.CopyPathTip + curPath)
-					StyleSubtleBtn(nameRow, 8, false, nameRow.Hovered())
-					nameRow.Children(func() {
-						myui.Text(c, name).Grow(1).FontSize(11.5).Font("monospace").TextColor(ColorTextSecondary).SingleLine().TruncateMiddle()
-						myui.Icon(c, IconCopy).Size(12, 12).TextColor(ColorTextMuted)
+				dir := filepath.Dir(curPath)
+				fileCard := myui.Column(c.Key("insp-file-card")).FillWidth().Padding(10, 12).Gap(8)
+				StyleMatteCard(fileCard, 10)
+				fileCard.Children(func() {
+					myui.Column(c).FillWidth().Gap(2).Children(func() {
+						myui.Text(c, name).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle()
+						myui.Text(c, dir).FontSize(10.5).Font("monospace").TextColor(ColorTextMuted).SingleLine().TruncateMiddle()
 					})
-					if nameRow.Clicked() {
-						c.WriteClipboard(curPath)
-						c.Toast(tr.ToastCopiedPath)
-					}
 
-					revealBtn := myui.Box(c.Key("meta-reveal")).
-						Size(34, 34).Center().
-						Cursor(myui.CursorPointer).
-						Tooltip(tr.MenuShowInFolder).
-						Label(tr.MenuShowInFolder)
-					StyleSubtleBtn(revealBtn, 8, false, revealBtn.Hovered())
-					revealBtn.Children(func() {
-						myui.Icon(c, IconFolder).Size(14, 14).TextColor(ColorTextSecondary)
+					myui.Row(c).FillWidth().Gap(6).AlignItems(myui.Center).Children(func() {
+						copyPathBtn := myui.Row(c.Key("meta-filename")).
+							Grow(1).Height(30).Padding(0, 10).Gap(6).
+							AlignItems(myui.Center).Justify(myui.Center).
+							Cursor(myui.CursorPointer).
+							Tooltip(tr.CopyPathTip + curPath).
+							Label(tr.MenuCopyPath)
+						StyleSubtleBtn(copyPathBtn, 7, false, copyPathBtn.Hovered())
+						copyPathBtn.Children(func() {
+							myui.Icon(c, IconCopy).Size(12, 12).TextColor(ColorTextPrimary)
+							myui.Text(c, tr.MenuCopyPath).FontSize(11).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
+						})
+						if copyPathBtn.Clicked() {
+							c.WriteClipboard(curPath)
+							c.Toast(tr.ToastCopiedPath)
+						}
+
+						revealBtn := myui.Box(c.Key("meta-reveal")).
+							Size(34, 30).Center().
+							Cursor(myui.CursorPointer).
+							Tooltip(tr.MenuShowInFolder).
+							Label(tr.MenuShowInFolder)
+						StyleSubtleBtn(revealBtn, 7, false, revealBtn.Hovered())
+						revealBtn.Children(func() {
+							myui.Icon(c, IconFolder).Size(13.5, 13.5).TextColor(ColorTextPrimary)
+						})
+						if revealBtn.Clicked() && st.Host != nil && curPath != "" {
+							st.Host.ShowInFolder(curPath)
+						}
 					})
-					if revealBtn.Clicked() && st.Host != nil && curPath != "" {
-						st.Host.ShowInFolder(curPath)
-					}
 				})
 
 				if len(asset.SVGUnsupported) > 0 {
 					myui.Box(c).FillWidth().Padding(8, 10).Radius(8).
-						Background(myui.RGBA(251, 191, 36, 0.08)).
-						Border(1, myui.RGBA(251, 191, 36, 0.22)).
+						Background(myui.RGBA(251, 191, 36, 0.10)).
+						Border(1, myui.RGBA(251, 191, 36, 0.28)).
 						Children(func() {
 							myui.Text(c, fmt.Sprintf(tr.SVGNoteFmt, len(asset.SVGUnsupported))).
 								FontSize(11).TextColor(myui.Hex("#FCD34D"))
@@ -165,6 +258,35 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 			})
 		})
 	})
+}
+
+func bentoSpecCard(c *myui.Context, key, label, value, badge, tip string, onClick func()) {
+	card := myui.Column(c.Key(key)).
+		Grow(1).Padding(9, 10).Gap(4)
+	if onClick != nil {
+		card.Cursor(myui.CursorPointer)
+		if tip != "" {
+			card.Tooltip(tip)
+		}
+		StyleSubtleBtn(card, 9, false, card.Hovered())
+	} else {
+		StyleMatteCard(card, 9)
+	}
+	card.Children(func() {
+		myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(4).Children(func() {
+			myui.Text(c, label).FontSize(10).TextColor(ColorTextMuted).SingleLine()
+			myui.Spacer(c)
+			if badge != "" {
+				myui.Box(c).Padding(1, 5).Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
+					myui.Text(c, badge).FontSize(9).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
+				})
+			}
+		})
+		myui.Text(c, value).FontSize(12.5).FontWeight(600).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle()
+	})
+	if onClick != nil && card.Clicked() {
+		onClick()
+	}
 }
 
 func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch) {
@@ -196,9 +318,13 @@ func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch) {
 				if hovered {
 					swatchBox.Border(1.5, ColorTextPrimary)
 				} else {
-					swatchBox.Border(1, myui.RGBA(255, 255, 255, 0.14))
+					swatchBox.Border(1, myui.RGBA(255, 255, 255, 0.18))
 				}
-				myui.Text(c, sw.Hex).FontSize(9).Font("monospace").FontFeatures("tnum").TextColor(ColorTextMuted).SingleLine()
+				hexCol := ColorTextSecondary
+				if hovered {
+					hexCol = ColorTextPrimary
+				}
+				myui.Text(c, sw.Hex).FontSize(9.5).Font("monospace").FontFeatures("tnum").TextColor(hexCol).SingleLine()
 			})
 
 			if col.Clicked() {
@@ -209,30 +335,10 @@ func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch) {
 	})
 }
 
-func infoRow(c *myui.Context, key, left, badge, tip string, onClick func()) {
-	row := myui.Row(c.Key(key)).
-		FillWidth().Height(34).Padding(0, 11).Gap(8).
-		AlignItems(myui.Center).
-		Cursor(myui.CursorPointer).
-		Tooltip(tip)
-	StyleSubtleBtn(row, 8, false, row.Hovered())
-	row.Children(func() {
-		myui.Text(c, left).Grow(1).FontSize(12).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle()
-		if badge != "" {
-			myui.Box(c).Padding(2, 6).Radius(4).Background(ColorKeyCapBg).Children(func() {
-				myui.Text(c, badge).FontSize(10).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
-			})
-		}
-	})
-	if row.Clicked() && onClick != nil {
-		onClick()
-	}
-}
-
 func infoSubtleRow(c *myui.Context, label, value string) {
-	myui.Row(c).FillWidth().Padding(2, 4).Gap(8).AlignItems(myui.Center).Children(func() {
-		myui.Text(c, label).FontSize(11.5).TextColor(ColorTextMuted).SingleLine()
+	myui.Row(c).FillWidth().Padding(1, 0).Gap(8).AlignItems(myui.Center).Children(func() {
+		myui.Text(c, label).FontSize(11).TextColor(ColorTextMuted).SingleLine()
 		myui.Spacer(c)
-		myui.Text(c, value).FontSize(11.5).Font("monospace").TextColor(ColorTextSecondary).SingleLine().TruncateMiddle()
+		myui.Text(c, value).FontSize(11.5).Font("monospace").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle()
 	})
 }
