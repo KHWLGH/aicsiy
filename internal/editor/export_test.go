@@ -116,12 +116,23 @@ func TestExportStraightenCropAnnotateAndSaveAtomic(t *testing.T) {
 
 	ann := []Annotation{
 		{Kind: AnnotateArrow, X0: 0.25, Y0: 0.25, X1: 0.75, Y1: 0.75, Color: color.NRGBA{R: 255, G: 80, B: 80, A: 255}, Width: 0.02},
+		{Kind: AnnotateLine, X0: 0.22, Y0: 0.75, X1: 0.78, Y1: 0.22, Color: color.NRGBA{R: 56, G: 189, B: 248, A: 255}, Width: 0.015},
+		{Kind: AnnotateRect, X0: 0.22, Y0: 0.22, X1: 0.45, Y1: 0.45, Color: color.NRGBA{R: 251, G: 191, B: 36, A: 255}, Width: 0.015},
+		{Kind: AnnotateEllipse, X0: 0.52, Y0: 0.22, X1: 0.76, Y1: 0.45, Color: color.NRGBA{R: 52, G: 211, B: 153, A: 255}, Width: 0.015},
+		{Kind: AnnotatePen, Points: [][2]float64{{0.25, 0.80}, {0.40, 0.84}, {0.55, 0.78}}, Color: color.NRGBA{R: 255, G: 255, B: 255, A: 255}, Width: 0.014},
+		{Kind: AnnotateStep, X0: 0.50, Y0: 0.50, StepNum: 1, Color: color.NRGBA{R: 248, G: 113, B: 113, A: 255}, Width: 0.012},
+		{Kind: AnnotateText, X0: 0.24, Y0: 0.58, Text: "重点细节", Color: color.NRGBA{R: 56, G: 189, B: 248, A: 255}, Width: 0.012},
 		{Kind: AnnotateMosaic, X0: 0.4, Y0: 0.4, X1: 0.6, Y1: 0.6},
 	}
 
 	out := RenderEdited(src, recipe, 0, ann)
 	if out.Bounds().Dx() != 100 || out.Bounds().Dy() != 100 {
 		t.Fatalf("Expected 100x100 cropped output, got %dx%d", out.Bounds().Dx(), out.Bounds().Dy())
+	}
+	// Verify Step badge at center (50, 50) actually painted coral red / white glyph pixels over sky blue!
+	centerPix := out.NRGBAAt(50, 50)
+	if centerPix.R < 180 {
+		t.Fatalf("Expected Step badge red/white pixels at center (50,50), got %+v", centerPix)
 	}
 	// Corners must be opaque (no black/transparent triangles after straighten)
 	for _, pt := range [][2]int{{0, 0}, {99, 0}, {0, 99}, {99, 99}} {

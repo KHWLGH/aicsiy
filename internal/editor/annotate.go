@@ -1,46 +1,73 @@
 package editor
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"math"
+
+	"github.com/egoist/mygo/ui"
 )
 
-// AnnotateKind identifies a lightweight non-destructive annotation tool (CleanShot X inspired).
+// AnnotateKind identifies a CleanShot X / Apple Markup inspired non-destructive annotation tool.
 type AnnotateKind uint8
 
 const (
-	AnnotateArrow AnnotateKind = iota
-	AnnotateRect
-	AnnotateEllipse
-	AnnotateHighlighter
-	AnnotateMosaic
+	AnnotateSelect      AnnotateKind = iota // Pointer tool: select, drag-move, or drag handles to resize
+	AnnotateArrow                           // Tapered directional arrow
+	AnnotateLine                            // Straight geometric line (Shift snaps to 45° increments)
+	AnnotateRect                            // Rounded rectangle (Shift snaps to square)
+	AnnotateEllipse                         // Smooth ellipse / circle (Shift snaps to circle)
+	AnnotatePen                             // Smooth opaque freehand ink stroke
+	AnnotateHighlighter                     // Translucent wide chisel highlighter stroke
+	AnnotateStep                            // Auto-incrementing numbered step badge (1, 2, 3...)
+	AnnotateText                            // Crisp inline text label (full Unicode / CJK support)
+	AnnotateMosaic                          // Real pixel-sampled privacy mosaic
 )
 
-// Annotation stores one vector or regional annotation in normalized [0..1] full oriented-image coordinates.
+// Annotation stores one vector, text, step, or mosaic annotation in normalized [0..1] full oriented-image coordinates.
 type Annotation struct {
-	Kind   AnnotateKind
-	X0, Y0 float64      // Start point in [0..1] of oriented image
-	X1, Y1 float64      // End point in [0..1] of oriented image
-	Color  color.NRGBA  // Ink color
-	Width  float64      // Stroke thickness in normalized units (or mosaic block scale)
-	Points [][2]float64 // Freehand polyline for highlighter strokes
+	Kind    AnnotateKind
+	X0, Y0  float64      // Start / anchor point in [0..1] of oriented image
+	X1, Y1  float64      // End point in [0..1] of oriented image
+	Color   color.NRGBA  // Primary ink / badge color
+	Width   float64      // Normalized stroke thickness (e.g. 0.0045=S, 0.008=M, 0.013=L)
+	Points  [][2]float64 // Freehand polyline for Pen & Highlighter
+	Text    string       // Label content for AnnotateText
+	StepNum int          // Badge index (1, 2, 3...) for AnnotateStep
+}
+
+// BoundsNorm returns the normalized [minX, minY, maxX, maxY] bounding box of an annotation.
+func (a *Annotation) BoundsNorm() (minX, minY, maxX, maxY float64) {
+	switch a.Kind {
+	case AnnotateStep:
+		r := math.Max(a.Width*2.2, 0.018)
+		return a.X0 - r, a.Y0 - r, a.X0 + r, a.Y0 + r
+	case AnnotateText:
+		// Approximate normalized bounds around anchor (X0, Y0)
+		h := math.Max(a.Width*3.4, 0.028)
+		runes := max(len([]rune(a.Text)), 2)
+		w := float64(runes) * h * 0.62
+		return a.X0, a.Y0, math.Min(1, a.X0+w), math.Min(1, a.Y0+h*1.35)
+	case AnnotatePen, AnnotateHighlighter:
+		if len(a.Points) > 0 {
+			minX, maxX = a.Points[0][0], a.Points[0][0]
+			minY, maxY = a.Points[0][1], a.Points[0][1]
+			for _, pt := range a.Points[1:] {
+				minX = math.Min(minX, pt[0])
+				maxX = math.Max(maxX, pt[0])
+				minY = math.Min(minY, pt[1])
+				maxY = math.Max(maxY, pt[1])
+			}
+			return minX, minY, maxX, maxY
+		}
+	}
+	return math.Min(a.X0, a.X1), math.Min(a.Y0, a.Y1), math.Max(a.X0, a.X1), math.Max(a.Y0, a.Y1)
 }
 
 // MoveBy shifts an annotation by (dx, dy) in normalized [0..1] oriented coordinates, clamped cleanly.
 func (a *Annotation) MoveBy(dx, dy float64) {
-	minX := math.Min(a.X0, a.X1)
-	maxX := math.Max(a.X0, a.X1)
-	minY := math.Min(a.Y0, a.Y1)
-	maxY := math.Max(a.Y0, a.Y1)
-	if len(a.Points) > 0 {
-		for _, pt := range a.Points {
-			minX = math.Min(minX, pt[0])
-			maxX = math.Max(maxX, pt[0])
-			minY = math.Min(minY, pt[1])
-			maxY = math.Max(maxY, pt[1])
-		}
-	}
+	minX, minY, maxX, maxY := a.BoundsNorm()
 	if minX+dx < 0 {
 		dx = -minX
 	}
@@ -61,6 +88,35 @@ func (a *Annotation) MoveBy(dx, dy float64) {
 		a.Points[i][0] += dx
 		a.Points[i][1] += dy
 	}
+}
+
+// SnapLine45 snaps (x1, y1) relative to (x0, y0) to the nearest 45° angle in screen pixel space.
+func SnapLine45(x0, y0, x1, y1 float32) (float32, float32) {
+	dx := float64(x1 - x0)
+	dy := float64(y1 - y0)
+	dist := math.Hypot(dx, dy)
+	if dist < 1e-3 {
+		return x1, y1
+	}
+	ang := math.Atan2(dy, dx)
+	step := math.Pi / 4.0
+	snapped := math.Round(ang/step) * step
+	return x0 + float32(dist*math.Cos(snapped)), y0 + float32(dist*math.Sin(snapped))
+}
+
+// SnapSquareBox constrains (x1, y1) relative to (x0, y0) so |x1-x0| == |y1-y0| in screen space.
+func SnapSquareBox(x0, y0, x1, y1 float32) (float32, float32) {
+	dx := x1 - x0
+	dy := y1 - y0
+	side := max(float32(math.Abs(float64(dx))), float32(math.Abs(float64(dy))))
+	var sx, sy float32 = 1, 1
+	if dx < 0 {
+		sx = -1
+	}
+	if dy < 0 {
+		sy = -1
+	}
+	return x0 + sx*side, y0 + sy*side
 }
 
 // AnnotationStack manages non-destructive annotations with full snapshot Undo/Redo history.
@@ -86,7 +142,18 @@ func cloneAnnotations(src []Annotation) []Annotation {
 	return out
 }
 
-// RecordSnapshot saves current Items onto the undo stack before an interactive mutation (move/delete/clear).
+// NextStepNumber returns the next sequential step counter (1, 2, 3...).
+func (s *AnnotationStack) NextStepNumber() int {
+	maxStep := 0
+	for _, it := range s.Items {
+		if it.Kind == AnnotateStep && it.StepNum > maxStep {
+			maxStep = it.StepNum
+		}
+	}
+	return maxStep + 1
+}
+
+// RecordSnapshot saves current Items onto the undo stack before an interactive mutation.
 func (s *AnnotationStack) RecordSnapshot() {
 	s.history = append(s.history, cloneAnnotations(s.Items))
 	if len(s.history) > 64 {
@@ -157,29 +224,199 @@ func (s *AnnotationStack) Clone() AnnotationStack {
 	}
 }
 
-// RasterizeAnnotations composites all annotations onto dst, transforming normalized
-// full-oriented coordinates into the cropped output pixel rectangle.
+// PaintVectorAnnotation draws any non-mosaic Annotation using MyGo's native Painter (shared identically
+// between the 120Hz live GPU stage and high-resolution CPU export!).
+func PaintVectorAnnotation(p *ui.Painter, box ui.Rect, visCrop CropRect, ann Annotation) {
+	cw := visCrop.Width()
+	ch := visCrop.Height()
+	if cw <= 0 || ch <= 0 || box.W <= 1 || box.H <= 1 {
+		return
+	}
+	toScr := func(nx, ny float64) (float32, float32) {
+		tx := (nx - visCrop.Left) / cw
+		ty := (ny - visCrop.Top) / ch
+		return box.X + float32(tx)*box.W, box.Y + float32(ty)*box.H
+	}
+	base := float32(math.Min(float64(box.W)/cw, float64(box.H)/ch))
+	strokeW := max(float32(ann.Width)*base, 2.0)
+	col := ui.RGBA(ann.Color.R, ann.Color.G, ann.Color.B, float32(ann.Color.A)/255.0)
+	shadowCol := ui.RGBA(0, 0, 0, 0.28)
+
+	x0, y0 := toScr(math.Min(ann.X0, ann.X1), math.Min(ann.Y0, ann.Y1))
+	x1, y1 := toScr(math.Max(ann.X0, ann.X1), math.Max(ann.Y0, ann.Y1))
+
+	switch ann.Kind {
+	case AnnotateRect:
+		rect := ui.Rect{X: x0, Y: y0, W: max(x1-x0, 1), H: max(y1-y0, 1)}
+		rad := min(float32(6), min(rect.W, rect.H)*0.2)
+		p.Stroke(ui.Rect{X: rect.X, Y: rect.Y + 1, W: rect.W, H: rect.H}, shadowCol, rad, strokeW+1)
+		p.Stroke(rect, col, rad, strokeW)
+
+	case AnnotateEllipse:
+		cx := (x0 + x1) * 0.5
+		cy := (y0 + y1) * 0.5
+		rx := max((x1-x0)*0.5, 1)
+		ry := max((y1-y0)*0.5, 1)
+		buildEllipse := func(offY float32) *ui.Path {
+			ep := &ui.Path{}
+			const segs = 64
+			for i := 0; i <= segs; i++ {
+				ang := (float64(i) / float64(segs)) * 2.0 * math.Pi
+				px := cx + rx*float32(math.Cos(ang))
+				py := cy + offY + ry*float32(math.Sin(ang))
+				if i == 0 {
+					ep.MoveTo(px, py)
+				} else {
+					ep.LineTo(px, py)
+				}
+			}
+			ep.Close()
+			return ep
+		}
+		p.StrokePath(buildEllipse(1), strokeW+1, shadowCol)
+		p.StrokePath(buildEllipse(0), strokeW, col)
+
+	case AnnotateLine:
+		ax0, ay0 := toScr(ann.X0, ann.Y0)
+		ax1, ay1 := toScr(ann.X1, ann.Y1)
+		sh := (&ui.Path{}).MoveTo(ax0, ay0+1).LineTo(ax1, ay1+1).Cap(ui.RoundCap)
+		ln := (&ui.Path{}).MoveTo(ax0, ay0).LineTo(ax1, ay1).Cap(ui.RoundCap)
+		p.StrokePath(sh, strokeW+1, shadowCol)
+		p.StrokePath(ln, strokeW, col)
+
+	case AnnotateArrow:
+		ax0, ay0 := toScr(ann.X0, ann.Y0)
+		ax1, ay1 := toScr(ann.X1, ann.Y1)
+		ang := math.Atan2(float64(ay1-ay0), float64(ax1-ax0))
+		headLen := math.Max(14.0, float64(strokeW)*4.2)
+		hx0 := ax1 + float32(headLen*math.Cos(ang+2.60))
+		hy0 := ay1 + float32(headLen*math.Sin(ang+2.60))
+		hx1 := ax1 + float32(headLen*math.Cos(ang-2.60))
+		hy1 := ay1 + float32(headLen*math.Sin(ang-2.60))
+
+		shShaft := (&ui.Path{}).MoveTo(ax0, ay0+1).LineTo(ax1, ay1+1).Cap(ui.RoundCap)
+		shHead := (&ui.Path{}).MoveTo(hx0, hy0+1).LineTo(ax1, ay1+1).LineTo(hx1, hy1+1).Cap(ui.RoundCap).Join(ui.RoundJoin)
+		p.StrokePath(shShaft, strokeW+1, shadowCol)
+		p.StrokePath(shHead, strokeW+1, shadowCol)
+
+		shaft := (&ui.Path{}).MoveTo(ax0, ay0).LineTo(ax1, ay1).Cap(ui.RoundCap)
+		head := (&ui.Path{}).MoveTo(hx0, hy0).LineTo(ax1, ay1).LineTo(hx1, hy1).Cap(ui.RoundCap).Join(ui.RoundJoin)
+		p.StrokePath(shaft, strokeW, col)
+		p.StrokePath(head, strokeW, col)
+
+	case AnnotatePen:
+		if len(ann.Points) >= 2 {
+			path := (&ui.Path{}).Cap(ui.RoundCap).Join(ui.RoundJoin)
+			sh := (&ui.Path{}).Cap(ui.RoundCap).Join(ui.RoundJoin)
+			for i, pt := range ann.Points {
+				px, py := toScr(pt[0], pt[1])
+				if i == 0 {
+					path.MoveTo(px, py)
+					sh.MoveTo(px, py+1)
+				} else {
+					path.LineTo(px, py)
+					sh.LineTo(px, py+1)
+				}
+			}
+			p.StrokePath(sh, strokeW+1, shadowCol)
+			p.StrokePath(path, strokeW, col)
+		} else {
+			ax0, ay0 := toScr(ann.X0, ann.Y0)
+			p.Fill(ui.Rect{X: ax0 - strokeW*0.5, Y: ay0 - strokeW*0.5, W: strokeW, H: strokeW}, col, strokeW*0.5)
+		}
+
+	case AnnotateHighlighter:
+		hlCol := ui.RGBA(ann.Color.R, ann.Color.G, ann.Color.B, 0.42)
+		hlW := max(strokeW*2.7, 11)
+		if len(ann.Points) >= 2 {
+			path := (&ui.Path{}).Cap(ui.RoundCap).Join(ui.RoundJoin)
+			for i, pt := range ann.Points {
+				px, py := toScr(pt[0], pt[1])
+				if i == 0 {
+					path.MoveTo(px, py)
+				} else {
+					path.LineTo(px, py)
+				}
+			}
+			p.StrokePath(path, hlW, hlCol)
+		} else {
+			ax0, ay0 := toScr(ann.X0, ann.Y0)
+			ax1, ay1 := toScr(ann.X1, ann.Y1)
+			seg := (&ui.Path{}).MoveTo(ax0, ay0).LineTo(ax1, ay1).Cap(ui.RoundCap)
+			p.StrokePath(seg, hlW, hlCol)
+		}
+
+	case AnnotateStep:
+		cx, cy := toScr(ann.X0, ann.Y0)
+		r := max(strokeW*2.2, 13.0)
+		num := max(ann.StepNum, 1)
+		badgeRect := ui.Rect{X: cx - r, Y: cy - r, W: r * 2, H: r * 2}
+		p.Shadow(badgeRect, r, 0, 3, 10, 0, ui.RGBA(0, 0, 0, 0.42))
+		p.Fill(badgeRect, col, r)
+		p.Stroke(badgeRect, ui.RGBA(255, 255, 255, 0.92), r, max(1.6, r*0.10))
+
+		txtCol := ui.RGB(255, 255, 255)
+		// High-luminance yellow/white ink gets dark charcoal numeral for instant contrast
+		if int(ann.Color.R)*299+int(ann.Color.G)*587+int(ann.Color.B)*114 > 186000 {
+			txtCol = ui.RGB(20, 22, 28)
+		}
+		sp := ui.Span{
+			Text:   fmt.Sprintf("%d", num),
+			Size:   max(r*1.05, 11),
+			Weight: 700,
+			Color:  txtCol,
+		}
+		tw, th := p.MeasureText(0, sp)
+		p.RichText(cx-tw*0.5, cy-th*0.5, 0, sp)
+
+	case AnnotateText:
+		if ann.Text == "" {
+			return
+		}
+		tx, ty := toScr(ann.X0, ann.Y0)
+		fontSize := max(strokeW*2.5, 15.0)
+		sp := ui.Span{
+			Text:   ann.Text,
+			Size:   fontSize,
+			Weight: 600,
+			Color:  col,
+		}
+		tw, th := p.MeasureText(0, sp)
+		padX, padY := fontSize*0.48, fontSize*0.24
+		bgRect := ui.Rect{X: tx, Y: ty, W: tw + padX*2, H: th + padY*2}
+		rad := min(float32(8), bgRect.H*0.28)
+		p.Shadow(bgRect, rad, 0, 4, 12, 0, ui.RGBA(0, 0, 0, 0.38))
+		p.Fill(bgRect, ui.RGBA(18, 20, 26, 0.82), rad)
+		p.Stroke(bgRect, ui.RGBA(ann.Color.R, ann.Color.G, ann.Color.B, 0.55), rad, 1.2)
+		p.RichText(tx+padX, ty+padY, 0, sp)
+	}
+}
+
+// RasterizeAnnotations composites all annotations (Mosaic + Vector/Step/Text) onto dst,
+// guaranteeing 100% WYSIWYG parity with the live GPU stage.
 func RasterizeAnnotations(dst *image.NRGBA, crop CropRect, items []Annotation) {
 	if dst == nil || len(items) == 0 {
 		return
 	}
-	w := float64(dst.Bounds().Dx())
-	h := float64(dst.Bounds().Dy())
+	w := dst.Bounds().Dx()
+	h := dst.Bounds().Dy()
 	if w <= 0 || h <= 0 {
 		return
 	}
 
 	cw := crop.Width()
 	ch := crop.Height()
+	wf, hf := float64(w), float64(h)
 	toPX := func(nx, ny float64) (float64, float64) {
-		return ((nx - crop.Left) / cw) * w, ((ny - crop.Top) / ch) * h
+		return ((nx - crop.Left) / cw) * wf, ((ny - crop.Top) / ch) * hf
 	}
-	baseScale := math.Min(w/cw, h/ch)
+	baseScale := math.Min(wf/cw, hf/ch)
 
+	// 1. Apply regional pixel-sampled Mosaic directly onto graded dst pixels in z-order,
+	// and collect vector/step/text annotations onto a transparent MyGo raster layer.
+	hasVector := false
 	for _, a := range items {
-		strokePx := math.Max(2.0, a.Width*baseScale)
-		switch a.Kind {
-		case AnnotateMosaic:
+		if a.Kind == AnnotateMosaic {
 			x0, y0 := toPX(math.Min(a.X0, a.X1), math.Min(a.Y0, a.Y1))
 			x1, y1 := toPX(math.Max(a.X0, a.X1), math.Max(a.Y0, a.Y1))
 			mult := 2.2
@@ -188,70 +425,64 @@ func RasterizeAnnotations(dst *image.NRGBA, crop CropRect, items []Annotation) {
 			}
 			block := max(int(math.Round(baseScale*0.008*mult)), 8)
 			applyMosaic(dst, int(x0), int(y0), int(x1), int(y1), block)
-
-		case AnnotateRect:
-			x0, y0 := toPX(math.Min(a.X0, a.X1), math.Min(a.Y0, a.Y1))
-			x1, y1 := toPX(math.Max(a.X0, a.X1), math.Max(a.Y0, a.Y1))
-			drawThickSegment(dst, x0, y0, x1, y0, strokePx, a.Color)
-			drawThickSegment(dst, x1, y0, x1, y1, strokePx, a.Color)
-			drawThickSegment(dst, x1, y1, x0, y1, strokePx, a.Color)
-			drawThickSegment(dst, x0, y1, x0, y0, strokePx, a.Color)
-
-		case AnnotateEllipse:
-			x0, y0 := toPX(math.Min(a.X0, a.X1), math.Min(a.Y0, a.Y1))
-			x1, y1 := toPX(math.Max(a.X0, a.X1), math.Max(a.Y0, a.Y1))
-			drawThickEllipse(dst, x0, y0, x1, y1, strokePx, a.Color)
-
-		case AnnotateArrow:
-			x0, y0 := toPX(a.X0, a.Y0)
-			x1, y1 := toPX(a.X1, a.Y1)
-			drawThickSegment(dst, x0, y0, x1, y1, strokePx, a.Color)
-			ang := math.Atan2(y1-y0, x1-x0)
-			headLen := math.Max(14.0, strokePx*4.2)
-			for _, delta := range []float64{2.62, -2.62} {
-				hx := x1 + headLen*math.Cos(ang+delta)
-				hy := y1 + headLen*math.Sin(ang+delta)
-				drawThickSegment(dst, x1, y1, hx, hy, strokePx, a.Color)
-			}
-
-		case AnnotateHighlighter:
-			hl := a.Color
-			if hl.A == 255 {
-				hl.A = 115
-			}
-			hlWidth := math.Max(10.0, strokePx*2.6)
-			if len(a.Points) >= 2 {
-				for i := 1; i < len(a.Points); i++ {
-					px0, py0 := toPX(a.Points[i-1][0], a.Points[i-1][1])
-					px1, py1 := toPX(a.Points[i][0], a.Points[i][1])
-					drawThickSegment(dst, px0, py0, px1, py1, hlWidth, hl)
-				}
-			} else {
-				x0, y0 := toPX(a.X0, a.Y0)
-				x1, y1 := toPX(a.X1, a.Y1)
-				drawThickSegment(dst, x0, y0, x1, y1, hlWidth, hl)
-			}
+		} else if a.Kind != AnnotateSelect {
+			hasVector = true
 		}
 	}
-}
 
-func drawThickEllipse(dst *image.NRGBA, x0, y0, x1, y1, width float64, col color.NRGBA) {
-	cx := (x0 + x1) * 0.5
-	cy := (y0 + y1) * 0.5
-	rx := (x1 - x0) * 0.5
-	ry := (y1 - y0) * 0.5
-	if rx < 1 || ry < 1 {
+	if !hasVector {
 		return
 	}
-	const segs = 72
-	prevX := cx + rx
-	prevY := cy
-	for i := 1; i <= segs; i++ {
-		ang := (float64(i) / float64(segs)) * 2.0 * math.Pi
-		nx := cx + rx*math.Cos(ang)
-		ny := cy + ry*math.Sin(ang)
-		drawThickSegment(dst, prevX, prevY, nx, ny, width, col)
-		prevX, prevY = nx, ny
+
+	// 2. Render all vector shapes, step counters, and Unicode/CJK text via MyGo's native rasterizer.
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.Root().Background(ui.Transparent)
+		ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
+			for _, a := range items {
+				if a.Kind != AnnotateMosaic && a.Kind != AnnotateSelect {
+					PaintVectorAnnotation(p, r, crop, a)
+				}
+			}
+		})
+	}, w, h)
+	tt.Frame()
+	overlay := tt.Image() // premultiplied *image.RGBA
+
+	// 3. Premultiplied Porter-Duff SrcOver composite onto non-premultiplied dst *image.NRGBA
+	for y := 0; y < h; y++ {
+		oRow := y * overlay.Stride
+		dRow := (dst.Bounds().Min.Y+y)*dst.Stride + dst.Bounds().Min.X*4
+		for x := 0; x < w; x++ {
+			oo := oRow + x*4
+			oa := overlay.Pix[oo+3]
+			if oa == 0 {
+				continue
+			}
+			sr := float64(overlay.Pix[oo+0]) / 255.0
+			sg := float64(overlay.Pix[oo+1]) / 255.0
+			sb := float64(overlay.Pix[oo+2]) / 255.0
+			sa := float64(oa) / 255.0
+
+			do := dRow + x*4
+			da := float64(dst.Pix[do+3]) / 255.0
+			dr := (float64(dst.Pix[do+0]) / 255.0) * da
+			dg := (float64(dst.Pix[do+1]) / 255.0) * da
+			db := (float64(dst.Pix[do+2]) / 255.0) * da
+
+			inv := 1.0 - sa
+			outA := sa + da*inv
+			if outA <= 1e-6 {
+				continue
+			}
+			outR := (sr + dr*inv) / outA
+			outG := (sg + dg*inv) / outA
+			outB := (sb + db*inv) / outA
+
+			dst.Pix[do+0] = uint8(math.Round(clamp01(outR) * 255.0))
+			dst.Pix[do+1] = uint8(math.Round(clamp01(outG) * 255.0))
+			dst.Pix[do+2] = uint8(math.Round(clamp01(outB) * 255.0))
+			dst.Pix[do+3] = uint8(math.Round(clamp01(outA) * 255.0))
+		}
 	}
 }
 
@@ -295,51 +526,4 @@ func applyMosaic(dst *image.NRGBA, x0, y0, x1, y1, block int) {
 			}
 		}
 	}
-}
-
-func drawThickSegment(dst *image.NRGBA, x0, y0, x1, y1, width float64, col color.NRGBA) {
-	b := dst.Bounds()
-	rad := width / 2.0
-	minX := max(b.Min.X, int(math.Floor(math.Min(x0, x1)-rad-1)))
-	maxX := min(b.Max.X-1, int(math.Ceil(math.Max(x0, x1)+rad+1)))
-	minY := max(b.Min.Y, int(math.Floor(math.Min(y0, y1)-rad-1)))
-	maxY := min(b.Max.Y-1, int(math.Ceil(math.Max(y0, y1)+rad+1)))
-
-	dx, dy := x1-x0, y1-y0
-	len2 := dx*dx + dy*dy
-
-	for y := minY; y <= maxY; y++ {
-		py := float64(y) + 0.5
-		for x := minX; x <= maxX; x++ {
-			px := float64(x) + 0.5
-			var dist float64
-			if len2 < 1e-6 {
-				dist = math.Hypot(px-x0, py-y0)
-			} else {
-				t := clamp01(((px-x0)*dx + (py-y0)*dy) / len2)
-				cx := x0 + t*dx
-				cy := y0 + t*dy
-				dist = math.Hypot(px-cx, py-cy)
-			}
-			cov := clamp01(rad + 0.5 - dist)
-			if cov <= 0 {
-				continue
-			}
-			alpha := (float64(col.A) / 255.0) * cov
-			blendPixel(dst, x, y, col.R, col.G, col.B, alpha)
-		}
-	}
-}
-
-func blendPixel(dst *image.NRGBA, x, y int, r, g, b uint8, a float64) {
-	if a <= 0 {
-		return
-	}
-	cur := dst.NRGBAAt(x, y)
-	inv := 1.0 - a
-	outR := uint8(math.Round(float64(r)*a + float64(cur.R)*inv))
-	outG := uint8(math.Round(float64(g)*a + float64(cur.G)*inv))
-	outB := uint8(math.Round(float64(b)*a + float64(cur.B)*inv))
-	outA := uint8(math.Round(clamp01(a+float64(cur.A)/255.0*inv) * 255.0))
-	dst.SetNRGBA(x, y, color.NRGBA{R: outR, G: outG, B: outB, A: outA})
 }
