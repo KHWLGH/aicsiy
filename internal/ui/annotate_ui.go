@@ -34,6 +34,20 @@ type AnnotateUIState struct {
 	StrokeStep  int // 0=S, 1=M, 2=L
 	SelectedIdx int // -1 when none selected
 
+	// Custom HSV / Hex ink color picker state
+	UseCustomColor  bool
+	CustomColor     color.NRGBA
+	ColorPickerOpen bool
+	CustomH         float64 // 0..360
+	CustomS         float64 // 0..1
+	CustomV         float64 // 0..1
+	HexDraft        string
+	draggingSV      bool
+	draggingHue     bool
+	svPadW          float32
+	svPadH          float32
+	hueBarW         float32
+
 	// Rich Text & Shape Style controls synced with Right Sidebar
 	TextStyle     editor.TextStyle
 	TextFont      editor.TextFont
@@ -91,18 +105,130 @@ func (s *AnnotateUIState) effectiveOpacity() float64 {
 }
 
 func (s *AnnotateUIState) currentColor() color.NRGBA {
+	if s.UseCustomColor {
+		c := s.CustomColor
+		if c.A == 0 {
+			c = color.NRGBA{R: 0x38, G: 0xBD, B: 0xF8, A: 255}
+		}
+		c.A = 255
+		return c
+	}
 	if s.ColorIdx < 0 || s.ColorIdx >= len(annotateSwatches) {
 		return annotateSwatches[0]
 	}
 	return annotateSwatches[s.ColorIdx]
 }
 
+func (s *AnnotateUIState) setCustomColor(col color.NRGBA) {
+	col.A = 255
+	s.UseCustomColor = true
+	s.CustomColor = col
+	s.CustomH, s.CustomS, s.CustomV = nrgbaToHSV(col)
+	s.HexDraft = fmt.Sprintf("#%02X%02X%02X", col.R, col.G, col.B)
+}
+
+func (s *AnnotateUIState) setHSV(h, sat, val float64) {
+	s.CustomH = clampF64(h, 0, 360)
+	s.CustomS = clampF64(sat, 0, 1)
+	s.CustomV = clampF64(val, 0, 1)
+	col := hsvToNRGBA(s.CustomH, s.CustomS, s.CustomV)
+	s.UseCustomColor = true
+	s.CustomColor = col
+	s.HexDraft = fmt.Sprintf("#%02X%02X%02X", col.R, col.G, col.B)
+}
+
+func hsvToNRGBA(h, s, v float64) color.NRGBA {
+	h = math.Mod(h, 360.0)
+	if h < 0 {
+		h += 360.0
+	}
+	s = clampF64(s, 0, 1)
+	v = clampF64(v, 0, 1)
+	c := v * s
+	x := c * (1.0 - math.Abs(math.Mod(h/60.0, 2.0)-1.0))
+	m := v - c
+	var rf, gf, bf float64
+	switch {
+	case h < 60:
+		rf, gf, bf = c, x, 0
+	case h < 120:
+		rf, gf, bf = x, c, 0
+	case h < 180:
+		rf, gf, bf = 0, c, x
+	case h < 240:
+		rf, gf, bf = 0, x, c
+	case h < 300:
+		rf, gf, bf = x, 0, c
+	default:
+		rf, gf, bf = c, 0, x
+	}
+	return color.NRGBA{
+		R: uint8(math.Round(clampF64(rf+m, 0, 1) * 255.0)),
+		G: uint8(math.Round(clampF64(gf+m, 0, 1) * 255.0)),
+		B: uint8(math.Round(clampF64(bf+m, 0, 1) * 255.0)),
+		A: 255,
+	}
+}
+
+func nrgbaToHSV(col color.NRGBA) (h, s, v float64) {
+	rf := float64(col.R) / 255.0
+	gf := float64(col.G) / 255.0
+	bf := float64(col.B) / 255.0
+	mx := math.Max(rf, math.Max(gf, bf))
+	mn := math.Min(rf, math.Min(gf, bf))
+	d := mx - mn
+	v = mx
+	if mx > 1e-6 {
+		s = d / mx
+	}
+	if d > 1e-6 {
+		switch mx {
+		case rf:
+			h = 60.0 * math.Mod((gf-bf)/d, 6.0)
+		case gf:
+			h = 60.0 * (((bf - rf) / d) + 2.0)
+		default:
+			h = 60.0 * (((rf - gf) / d) + 4.0)
+		}
+		if h < 0 {
+			h += 360.0
+		}
+	}
+	return h, s, v
+}
+
+func parseHexColor(raw string) (color.NRGBA, bool) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "#")
+	if len(s) == 3 {
+		s = string([]byte{s[0], s[0], s[1], s[1], s[2], s[2]})
+	}
+	if len(s) != 6 {
+		return color.NRGBA{}, false
+	}
+	var r, g, b uint8
+	n, err := fmt.Sscanf(strings.ToUpper(s), "%02X%02X%02X", &r, &g, &b)
+	if err != nil || n != 3 {
+		return color.NRGBA{}, false
+	}
+	return color.NRGBA{R: r, G: g, B: b, A: 255}, true
+}
+
 func (s *AnnotateUIState) syncFromItem(it editor.Annotation) {
+	matched := false
 	for i, sw := range annotateSwatches {
 		if sw.R == it.Color.R && sw.G == it.Color.G && sw.B == it.Color.B {
 			s.ColorIdx = i
+			s.UseCustomColor = false
+			s.CustomColor = sw
+			s.CustomH, s.CustomS, s.CustomV = nrgbaToHSV(sw)
+			s.HexDraft = fmt.Sprintf("#%02X%02X%02X", sw.R, sw.G, sw.B)
+			matched = true
 			break
 		}
+	}
+	if !matched && it.Color.A > 0 {
+		s.setCustomColor(it.Color)
 	}
 	switch {
 	case it.Width > 0 && it.Width <= 0.0055:
@@ -274,6 +400,11 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 	if hasSel {
 		selItem = &a.Annotations.Items[selIdx]
 	}
+	activeKind := a.annotateUI.Tool
+	if selItem != nil {
+		activeKind = selItem.Kind
+	}
+	showColorInspector := (activeKind != editor.AnnotateSelect && activeKind != editor.AnnotateMosaic) || a.annotateUI.EditingText
 	showTextInspector := a.annotateUI.Tool == editor.AnnotateText || a.annotateUI.EditingText || (selItem != nil && selItem.Kind == editor.AnnotateText)
 	showFillInspector := a.annotateUI.Tool == editor.AnnotateRect || a.annotateUI.Tool == editor.AnnotateEllipse ||
 		(selItem != nil && (selItem.Kind == editor.AnnotateRect || selItem.Kind == editor.AnnotateEllipse))
@@ -339,40 +470,293 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 
 					myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 
-					// 2. Ink Color Swatches (8 curated colors)
-					myui.Column(c.Key("ann-sec-color")).FillWidth().Gap(8).Children(func() {
-						curSw := a.annotateUI.currentColor()
-						myui.Row(c).FillWidth().AlignItems(myui.Center).Children(func() {
-							myui.Text(c, tr.AnnColorHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
-							myui.Spacer(c)
-							myui.Text(c, fmt.Sprintf("#%02X%02X%02X", curSw.R, curSw.G, curSw.B)).FontSize(10.5).Font("monospace").TextColor(ColorTextMuted)
-						})
-
-						swatchCard := myui.Row(c).FillWidth().Padding(8, 10).Justify(myui.SpaceBetween).AlignItems(myui.Center)
-						StyleMatteCard(swatchCard, 10)
-						swatchCard.Children(func() {
-							for i, sw := range annotateSwatches {
-								i, sw := i, sw
-								sel := a.annotateUI.ColorIdx == i
-								dot := myui.Box(c.Key(fmt.Sprintf("ann-col-%d", i))).
-									Size(22, 22).Radius(11).
-									Background(myui.RGB(sw.R, sw.G, sw.B)).
-									Cursor(myui.CursorPointer)
-								if sel {
-									dot.Border(2.4, ColorAccentCyan)
-								} else {
-									dot.Border(1, myui.RGBA(255, 255, 255, 0.28))
-								}
-								if dot.Clicked() {
-									a.annotateUI.ColorIdx = i
-									if idx := a.annotateUI.SelectedIdx; idx >= 0 && idx < len(a.Annotations.Items) {
-										a.Annotations.RecordSnapshot()
-										a.Annotations.Items[idx].Color = sw
+					// 2. Contextual Ink Color Swatches (8 curated colors + Custom HSV/Hex picker)
+					if showColorInspector {
+						myui.Column(c.Key("ann-sec-color")).FillWidth().Gap(8).Children(func() {
+							curSw := a.annotateUI.currentColor()
+							applyColorToSelection := func(col color.NRGBA, record bool) {
+								if idx := a.annotateUI.SelectedIdx; idx >= 0 && idx < len(a.Annotations.Items) {
+									if a.Annotations.Items[idx].Kind != editor.AnnotateMosaic {
+										if record {
+											a.Annotations.RecordSnapshot()
+										}
+										a.Annotations.Items[idx].Color = col
 									}
 								}
 							}
+							myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(6).Children(func() {
+								myui.Text(c, tr.AnnColorHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+								myui.Spacer(c)
+								myui.Text(c, fmt.Sprintf("#%02X%02X%02X", curSw.R, curSw.G, curSw.B)).FontSize(10.5).Font("monospace").FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap().Shrink(0)
+								customBtn := myui.Box(c.Key("ann-col-custom-toggle")).
+									Height(21).Padding(0, 7).Center().Shrink(0).
+									Cursor(myui.CursorPointer).Label(tr.CustomColorBtn)
+								StyleMattePill(customBtn, 6, a.annotateUI.ColorPickerOpen || a.annotateUI.UseCustomColor, customBtn.Hovered())
+								fg := ColorTextSecondary
+								if a.annotateUI.ColorPickerOpen || a.annotateUI.UseCustomColor {
+									fg = ColorTextPrimary
+								}
+								customBtn.Children(func() {
+									myui.Text(c, tr.CustomColorBtn).FontSize(10).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
+								})
+								if customBtn.Clicked() {
+									a.annotateUI.ColorPickerOpen = !a.annotateUI.ColorPickerOpen
+									if a.annotateUI.ColorPickerOpen && a.annotateUI.HexDraft == "" {
+										a.annotateUI.CustomColor = curSw
+										a.annotateUI.CustomH, a.annotateUI.CustomS, a.annotateUI.CustomV = nrgbaToHSV(curSw)
+										a.annotateUI.HexDraft = fmt.Sprintf("#%02X%02X%02X", curSw.R, curSw.G, curSw.B)
+									}
+								}
+							})
+
+							swatchCard := myui.Row(c).FillWidth().Padding(8, 8).Justify(myui.SpaceBetween).AlignItems(myui.Center)
+							StyleMatteCard(swatchCard, 10)
+							swatchCard.Children(func() {
+								for i, sw := range annotateSwatches {
+									i, sw := i, sw
+									sel := !a.annotateUI.UseCustomColor && a.annotateUI.ColorIdx == i
+									dot := myui.Box(c.Key(fmt.Sprintf("ann-col-%d", i))).
+										Size(20, 20).Radius(10).
+										Background(myui.RGB(sw.R, sw.G, sw.B)).
+										Cursor(myui.CursorPointer)
+									if sel {
+										dot.Border(2.2, ColorAccentCyan)
+									} else {
+										dot.Border(1, myui.RGBA(255, 255, 255, 0.28))
+									}
+									if dot.Clicked() {
+										a.annotateUI.UseCustomColor = false
+										a.annotateUI.ColorIdx = i
+										a.annotateUI.CustomColor = sw
+										a.annotateUI.CustomH, a.annotateUI.CustomS, a.annotateUI.CustomV = nrgbaToHSV(sw)
+										a.annotateUI.HexDraft = fmt.Sprintf("#%02X%02X%02X", sw.R, sw.G, sw.B)
+										applyColorToSelection(sw, true)
+									}
+								}
+
+								// 9th swatch: Custom color disc (rainbow sheen when preset active, custom ink when active)
+								custDot := myui.Box(c.Key("ann-col-custom")).
+									Size(20, 20).Radius(10).
+									Cursor(myui.CursorPointer).
+									Tooltip(tr.CustomColorBtn).
+									Label(tr.CustomColorBtn)
+								custCol := a.annotateUI.CustomColor
+								if custCol.A == 0 {
+									custCol = color.NRGBA{R: 0x38, G: 0xBD, B: 0xF8, A: 255}
+								}
+								useCust := a.annotateUI.UseCustomColor
+								custDot.Draw(func(p *myui.Painter, r myui.Rect) {
+									rad := r.W * 0.5
+									if useCust {
+										p.Fill(r, myui.RGB(custCol.R, custCol.G, custCol.B), rad)
+										p.Stroke(r, ColorAccentCyan, rad, 2.2)
+									} else {
+										p.Clip(r, rad, func() {
+											p.FillGradient(r, myui.LinearGradient{
+												Angle: 135,
+												From:  myui.RGB(244, 63, 94),
+												To:    myui.RGB(56, 189, 248),
+											}, rad)
+											p.FillGradient(r, myui.LinearGradient{
+												Angle: 225,
+												From:  myui.RGBA(250, 204, 21, 0.85),
+												To:    myui.RGBA(168, 85, 247, 0.65),
+											}, rad)
+										})
+										p.Stroke(r, myui.RGBA(255, 255, 255, 0.42), rad, 1.1)
+									}
+								})
+								if custDot.Clicked() {
+									if !a.annotateUI.UseCustomColor {
+										a.annotateUI.setCustomColor(custCol)
+										a.annotateUI.ColorPickerOpen = true
+										applyColorToSelection(a.annotateUI.CustomColor, true)
+									} else {
+										a.annotateUI.ColorPickerOpen = !a.annotateUI.ColorPickerOpen
+									}
+								}
+							})
+
+							if a.annotateUI.ColorPickerOpen {
+								pickerCard := myui.Column(c.Key("ann-color-picker-card")).
+									FillWidth().Padding(10).Gap(8).
+									Transition(myui.ElementTransition{
+										Duration: 140 * time.Millisecond,
+										Enter:    &myui.Motion{Y: -6, Opacity: 0},
+									})
+								StyleMatteCard(pickerCard, 10)
+								pickerCard.Children(func() {
+									// 2D Saturation x Value gradient pad
+									svPad := myui.Box(c.Key("ann-hsv-sv-pad")).
+										FillWidth().Height(112).Radius(7).
+										Cursor(myui.CursorCrosshair).
+										Label(tr.CustomColorBtn)
+									svPad.HandleInput(func(ev myui.InputEvent) bool {
+										w := a.annotateUI.svPadW
+										h := a.annotateUI.svPadH
+										if w <= 1 {
+											w = 208
+										}
+										if h <= 1 {
+											h = 112
+										}
+										switch ev.Kind {
+										case myui.InputPointerDown:
+											if ev.Button != 0 {
+												return false
+											}
+											a.annotateUI.draggingSV = true
+											sat := clampF64(float64(ev.X/w), 0, 1)
+											val := clampF64(1.0-float64(ev.Y/h), 0, 1)
+											a.annotateUI.setHSV(a.annotateUI.CustomH, sat, val)
+											applyColorToSelection(a.annotateUI.CustomColor, true)
+											return true
+										case myui.InputPointerMove:
+											if !a.annotateUI.draggingSV {
+												return false
+											}
+											sat := clampF64(float64(ev.X/w), 0, 1)
+											val := clampF64(1.0-float64(ev.Y/h), 0, 1)
+											a.annotateUI.setHSV(a.annotateUI.CustomH, sat, val)
+											applyColorToSelection(a.annotateUI.CustomColor, false)
+											return true
+										case myui.InputPointerUp:
+											if a.annotateUI.draggingSV {
+												a.annotateUI.draggingSV = false
+												return true
+											}
+										}
+										return false
+									})
+									pureHue := hsvToNRGBA(a.annotateUI.CustomH, 1.0, 1.0)
+									curS := float32(clampF64(a.annotateUI.CustomS, 0, 1))
+									curV := float32(clampF64(a.annotateUI.CustomV, 0, 1))
+									svPad.Draw(func(p *myui.Painter, r myui.Rect) {
+										a.annotateUI.svPadW = r.W
+										a.annotateUI.svPadH = r.H
+										p.Clip(r, 7, func() {
+											p.FillGradient(r, myui.LinearGradient{
+												Angle: 90,
+												From:  myui.RGB(255, 255, 255),
+												To:    myui.RGB(pureHue.R, pureHue.G, pureHue.B),
+											}, 7)
+											p.FillGradient(r, myui.LinearGradient{
+												Angle: 180,
+												From:  myui.RGBA(0, 0, 0, 0),
+												To:    myui.RGB(0, 0, 0),
+											}, 7)
+										})
+										p.Stroke(r, myui.RGBA(255, 255, 255, 0.16), 7, 1)
+										kx := r.X + curS*r.W
+										ky := r.Y + (1.0-curV)*r.H
+										p.Fill(myui.Rect{X: kx - 6, Y: ky - 6, W: 12, H: 12}, myui.RGBA(0, 0, 0, 0.45), 6)
+										p.Stroke(myui.Rect{X: kx - 5.5, Y: ky - 5.5, W: 11, H: 11}, ColorTextPrimary, 5.5, 1.8)
+									})
+
+									// Horizontal 0..360 Hue Rainbow Bar
+									hueBar := myui.Box(c.Key("ann-hsv-hue-bar")).
+										FillWidth().Height(14).Radius(7).
+										Cursor(myui.CursorPointer).
+										Label("Hue")
+									hueBar.HandleInput(func(ev myui.InputEvent) bool {
+										w := a.annotateUI.hueBarW
+										if w <= 1 {
+											w = 208
+										}
+										switch ev.Kind {
+										case myui.InputPointerDown:
+											if ev.Button != 0 {
+												return false
+											}
+											a.annotateUI.draggingHue = true
+											hue := clampF64(float64(ev.X/w)*360.0, 0, 359.9)
+											a.annotateUI.setHSV(hue, a.annotateUI.CustomS, a.annotateUI.CustomV)
+											applyColorToSelection(a.annotateUI.CustomColor, true)
+											return true
+										case myui.InputPointerMove:
+											if !a.annotateUI.draggingHue {
+												return false
+											}
+											hue := clampF64(float64(ev.X/w)*360.0, 0, 359.9)
+											a.annotateUI.setHSV(hue, a.annotateUI.CustomS, a.annotateUI.CustomV)
+											applyColorToSelection(a.annotateUI.CustomColor, false)
+											return true
+										case myui.InputPointerUp:
+											if a.annotateUI.draggingHue {
+												a.annotateUI.draggingHue = false
+												return true
+											}
+										}
+										return false
+									})
+									curHFrac := float32(clampF64(a.annotateUI.CustomH/360.0, 0, 1))
+									hueBar.Draw(func(p *myui.Painter, r myui.Rect) {
+										a.annotateUI.hueBarW = r.W
+										stops := []myui.Color{
+											myui.RGB(255, 0, 0),
+											myui.RGB(255, 255, 0),
+											myui.RGB(0, 255, 0),
+											myui.RGB(0, 255, 255),
+											myui.RGB(0, 0, 255),
+											myui.RGB(255, 0, 255),
+											myui.RGB(255, 0, 0),
+										}
+										p.Clip(r, 7, func() {
+											segW := r.W / 6.0
+											for i := 0; i < 6; i++ {
+												seg := myui.Rect{X: r.X + float32(i)*segW, Y: r.Y, W: segW + 0.6, H: r.H}
+												p.FillGradient(seg, myui.LinearGradient{
+													Angle: 90,
+													From:  stops[i],
+													To:    stops[i+1],
+												}, 0)
+											}
+										})
+										p.Stroke(r, myui.RGBA(255, 255, 255, 0.16), 7, 1)
+										tx := clamp32F(r.X+curHFrac*r.W, r.X+5, r.X+r.W-5)
+										p.Fill(myui.Rect{X: tx - 4.5, Y: r.Y + 1.5, W: 9, H: r.H - 3}, ColorTextPrimary, 4.5)
+										p.Stroke(myui.Rect{X: tx - 4.5, Y: r.Y + 1.5, W: 9, H: r.H - 3}, myui.RGBA(0, 0, 0, 0.55), 4.5, 1)
+									})
+
+									// Live Hex input row
+									prevHex := a.annotateUI.HexDraft
+									hexRow := myui.Row(c.Key("ann-hex-row")).FillWidth().Gap(8).AlignItems(myui.Center)
+									hexRow.Children(func() {
+										previewCol := a.annotateUI.currentColor()
+										myui.Box(c).Size(18, 18).Radius(9).Shrink(0).
+											Background(myui.RGB(previewCol.R, previewCol.G, previewCol.B)).
+											Border(1, myui.RGBA(255, 255, 255, 0.35))
+										myui.Text(c, tr.HexColorLabel).FontSize(10.5).FontWeight(500).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+										inpBox := myui.Row(c).Grow(1).Height(26).Padding(0, 8).AlignItems(myui.Center)
+										StyleSegmentedTrack(inpBox, 7)
+										inpBox.Children(func() {
+											hexInp := myui.TextInputBase(c.Key("ann-hex-input"), &a.annotateUI.HexDraft).
+												Grow(1).FontSize(11).Font("monospace").
+												Background(myui.Transparent).
+												Border(0, myui.Transparent).
+												Padding(0).
+												FocusRingColor(myui.Transparent).
+												TextColor(ColorTextPrimary).
+												Placeholder("#38BDF8").
+												Label(tr.HexColorLabel)
+											submitted := hexInp.Submitted()
+											if a.annotateUI.HexDraft != prevHex || submitted {
+												if parsed, ok := parseHexColor(a.annotateUI.HexDraft); ok {
+													a.annotateUI.UseCustomColor = true
+													a.annotateUI.CustomColor = parsed
+													a.annotateUI.CustomH, a.annotateUI.CustomS, a.annotateUI.CustomV = nrgbaToHSV(parsed)
+													if submitted {
+														a.annotateUI.HexDraft = fmt.Sprintf("#%02X%02X%02X", parsed.R, parsed.G, parsed.B)
+													}
+													applyColorToSelection(parsed, true)
+												}
+											}
+										})
+									})
+								})
+							}
 						})
-					})
+					}
 
 					// 3. Contextual Text Style, Typography & Direct Text Editor (Right Sidebar!)
 					if showTextInspector {
@@ -705,7 +1089,7 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 			})
 		}
 
-		// 1. 4 Visual Callout Styles: [Card | Solid | Outline | Ribbon]
+		// 1. 5 Visual Callout Styles: [Plain | Card | Solid | Outline | Ribbon]
 		stTrack := myui.Row(c.Key("ann-text-style-bar")).FillWidth().Padding(3).Gap(2)
 		StyleSegmentedTrack(stTrack, 10)
 		styles := []struct {
@@ -713,6 +1097,7 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 			key   string
 			label string
 		}{
+			{editor.TextStylePlain, "plain", tr.StylePlain},
 			{editor.TextStyleBadge, "badge", tr.StyleBadge},
 			{editor.TextStyleSolid, "solid", tr.StyleSolid},
 			{editor.TextStyleOutline, "outline", tr.StyleOutline},
@@ -729,10 +1114,7 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 					fg = ColorTextPrimary
 				}
 				b.Children(func() {
-					t := myui.Text(c, opt.label).FontSize(11).TextColor(fg).SingleLine()
-					if act {
-						t.FontWeight(600)
-					}
+					myui.Text(c, opt.label).FontSize(10.5).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
 				})
 				if b.Clicked() {
 					a.annotateUI.TextStyle = opt.st
@@ -786,7 +1168,7 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 				bBtn := myui.Box(c.Key("ann-tfmt-b")).Size(24, 24).Center().Cursor(myui.CursorPointer).Label("Bold")
 				StyleMattePill(bBtn, 6, curBold, bBtn.Hovered())
 				bBtn.Children(func() {
-					myui.Text(c, "B").FontSize(11.5).Bold().TextColor(ColorTextPrimary).SingleLine()
+					myui.Text(c, "B").FontSize(11.5).Bold().TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 				})
 				if bBtn.Clicked() {
 					a.annotateUI.TextBold = !curBold
@@ -799,7 +1181,7 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 				iBtn := myui.Box(c.Key("ann-tfmt-i")).Size(24, 24).Center().Cursor(myui.CursorPointer).Label("Italic")
 				StyleMattePill(iBtn, 6, curItalic, iBtn.Hovered())
 				iBtn.Children(func() {
-					myui.Text(c, "I").FontSize(11.5).Italic().TextColor(ColorTextPrimary).SingleLine()
+					myui.Text(c, "I").FontSize(11.5).Italic().TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 				})
 				if iBtn.Clicked() {
 					a.annotateUI.TextItalic = !curItalic
@@ -812,7 +1194,7 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 				uBtn := myui.Box(c.Key("ann-tfmt-u")).Size(24, 24).Center().Cursor(myui.CursorPointer).Label("Underline")
 				StyleMattePill(uBtn, 6, curUnderline, uBtn.Hovered())
 				uBtn.Children(func() {
-					myui.Text(c, "U").FontSize(11.5).Underline().TextColor(ColorTextPrimary).SingleLine()
+					myui.Text(c, "U").FontSize(11.5).Underline().TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 				})
 				if uBtn.Clicked() {
 					a.annotateUI.TextUnderline = !curUnderline
@@ -1231,11 +1613,21 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				// 1-Click WYSIWYG Inline Text Callout (0px anchor mismatch between editor & committed render!)
 				if a.annotateUI.Tool == editor.AnnotateText {
 					fontSize := max(float32(a.annotateUI.effectiveTextScale())*base, 2.0)
-					padY := fontSize * 0.24
-					if a.annotateUI.TextStyle == editor.TextStyleOutline {
-						padY = fontSize * 0.10
-					}
-					estH := fontSize*1.25 + padY*2
+					sampleSp := editor.BuildAnnotationTextSpan(editor.Annotation{
+						Kind:      editor.AnnotateText,
+						Text:      "Ag",
+						Color:     a.annotateUI.currentColor(),
+						TextStyle: a.annotateUI.TextStyle,
+						TextFont:  a.annotateUI.TextFont,
+						TextScale: a.annotateUI.effectiveTextScale(),
+						Bold:      a.annotateUI.TextBold,
+						Italic:    a.annotateUI.TextItalic,
+						Underline: a.annotateUI.TextUnderline,
+						Opacity:   a.annotateUI.effectiveOpacity(),
+					}, fontSize)
+					_, sampleH := c.MeasureText(0, sampleSp)
+					estRect, _, _, _ := editor.AnnotationTextMetrics(fontSize*3, sampleH, 0, 0, fontSize, a.annotateUI.TextStyle)
+					estH := estRect.H
 					// Anchor vertically centered on cursor click and clamp inside image so inline box == committed box!
 					axScr := clamp32F(ev.X, dst.X+4, max(dst.X+dst.W-48, dst.X+4))
 					ayScr := clamp32F(ev.Y-estH*0.5, dst.Y+4, max(dst.Y+dst.H-estH-4, dst.Y+4))
@@ -1390,11 +1782,13 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 	}
 
 	// Mount WYSIWYG inline text editor positioned at EXACT (sx, sy) with matching font, size, padding & style!
+	// Uses TextInputBase (zero hidden padding/border) + custom Draw backdrop (zero layout border inset)
+	// so the live glyph origin (sx+padX, sy+padY) matches committed PaintVectorAnnotation with 0.00px drift.
 	if interactive && a.annotateUI.EditingText {
 		layer.Children(func() {
 			sx, sy := toLocalScr(a.annotateUI.TextAnchorX, a.annotateUI.TextAnchorY)
 			col := a.annotateUI.currentColor()
-			fontSize := max(float32(a.annotateUI.effectiveTextScale())*base, 11.0)
+			fontSize := max(float32(a.annotateUI.effectiveTextScale())*base, 2.0)
 			previewAnn := editor.Annotation{
 				Kind:      editor.AnnotateText,
 				X0:        a.annotateUI.TextAnchorX,
@@ -1415,35 +1809,44 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				measSp.Text = a.tr().TextPlaceholder
 			}
 			tw, th := c.MeasureText(0, measSp)
-			bgRect, _, _, rad := editor.AnnotationTextMetrics(tw, th, sx, sy, fontSize, previewAnn.TextStyle)
-			padX := (bgRect.W - tw) * 0.5
-			padY := (bgRect.H - th) * 0.5
+			bgRect, textX, textY, rad := editor.AnnotationTextMetrics(tw, th, sx, sy, fontSize, previewAnn.TextStyle)
+			padX := textX - sx
+			padY := textY - sy
 			boxW := clamp32F(bgRect.W+24, 128, max(st.StageW-sx-12, 128))
+			effA := previewAnn.EffectiveOpacity()
 
 			editorBox := myui.Row(c.Key("ann-inline-text-box")).
 				Absolute().Left(sx).Top(sy).
-				Width(boxW).Height(max(bgRect.H, 28)).
+				Width(boxW).Height(bgRect.H).
 				Padding(padY, padX).
-				AlignItems(myui.Center).Radius(rad)
-			switch previewAnn.TextStyle {
-			case editor.TextStyleSolid:
-				editorBox.Background(myui.RGBA(col.R, col.G, col.B, previewAnn.EffectiveOpacity())).
-					Border(1.2, myui.RGBA(255, 255, 255, 0.35))
-			case editor.TextStyleOutline:
-				editorBox.Background(myui.RGBA(12, 14, 18, 0.36)).
-					Border(1.0, ColorAccentBorder)
-			case editor.TextStyleHighlight:
-				editorBox.Background(myui.RGBA(col.R, col.G, col.B, 0.30*previewAnn.EffectiveOpacity())).
-					Border(1.0, myui.RGBA(col.R, col.G, col.B, 0.65))
-			default: // TextStyleBadge
-				editorBox.Background(myui.RGBA(18, 20, 26, 0.88)).
-					Border(1.2, myui.RGBA(col.R, col.G, col.B, 0.80))
-			}
+				AlignItems(myui.Start)
+
+			styleKind := previewAnn.TextStyle
+			editorBox.Draw(func(p *myui.Painter, r myui.Rect) {
+				switch styleKind {
+				case editor.TextStylePlain:
+					// Pure borderless/backgroundless text: only paint a hair-thin focus guide outside the glyph box while editing
+					p.Stroke(myui.Rect{X: r.X - 1, Y: r.Y - 1, W: r.W + 2, H: r.H + 2}, myui.RGBA(56, 189, 248, 0.55), 4, 1.0)
+				case editor.TextStyleSolid:
+					p.Fill(r, myui.RGBA(col.R, col.G, col.B, effA), rad)
+					p.Stroke(r, myui.RGBA(255, 255, 255, 0.30*effA), rad, max(fontSize*0.05, 1.0))
+				case editor.TextStyleOutline:
+					p.Stroke(myui.Rect{X: r.X - 1, Y: r.Y - 1, W: r.W + 2, H: r.H + 2}, ColorAccentBorder, 4, 1.0)
+				case editor.TextStyleHighlight:
+					p.Fill(r, myui.RGBA(col.R, col.G, col.B, 0.30*effA), rad)
+					p.Stroke(r, myui.RGBA(col.R, col.G, col.B, 0.45*effA), rad, max(fontSize*0.045, 0.9))
+				default: // TextStyleBadge
+					p.Fill(r, myui.RGBA(18, 20, 26, 0.84*effA), rad)
+					p.Stroke(r, myui.RGBA(col.R, col.G, col.B, 0.55*effA), rad, max(fontSize*0.055, 1.0))
+				}
+			})
 
 			editorBox.Children(func() {
-				inp := myui.TextInput(c.Key("ann-inline-text-input"), &a.annotateUI.TextDraft).
+				inp := myui.TextInputBase(c.Key("ann-inline-text-input"), &a.annotateUI.TextDraft).
 					Grow(1).AutoFocus().
 					FontSize(fontSize).
+					FontWeight(sp.Weight).
+					Padding(0).
 					Background(myui.Transparent).
 					Border(0, myui.Transparent).
 					FocusRingColor(myui.Transparent).
@@ -1453,11 +1856,11 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				if previewAnn.TextFontFamily() != "" {
 					inp.Font(previewAnn.TextFontFamily())
 				}
-				if previewAnn.Bold || previewAnn.TextStyle == editor.TextStyleSolid {
-					inp.FontWeight(700)
-				}
 				if previewAnn.Italic {
 					inp.Italic()
+				}
+				if previewAnn.Underline {
+					inp.Underline()
 				}
 				if inp.Submitted() {
 					a.commitPendingText()

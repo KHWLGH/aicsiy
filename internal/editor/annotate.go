@@ -33,6 +33,7 @@ const (
 	TextStyleSolid                      // Solid accent-colored tag pill + high-contrast text
 	TextStyleOutline                    // Pure floating text with contrasting outline halo & drop shadow
 	TextStyleHighlight                  // Soft translucent color-tinted ribbon behind crisp text
+	TextStylePlain                      // Pure floating text with zero background, zero border, and zero halo
 )
 
 // TextFont selects the font family of an AnnotateText callout.
@@ -145,6 +146,8 @@ func BuildAnnotationTextSpan(ann Annotation, fontSize float32) ui.Span {
 		} else {
 			txtCol = ui.RGBA(248, 250, 252, effA)
 		}
+	case TextStylePlain:
+		// Keep exact pure ink color with zero shadow or halo
 	}
 	return ui.Span{
 		Text:      ann.Text,
@@ -162,8 +165,8 @@ func BuildAnnotationTextSpan(ann Annotation, fontSize float32) ui.Span {
 // for a text annotation of measured text size (tw, th) anchored at (tx, ty).
 func AnnotationTextMetrics(tw, th, tx, ty, fontSize float32, style TextStyle) (bgRect ui.Rect, textX, textY, radius float32) {
 	padX, padY := fontSize*0.48, fontSize*0.24
-	if style == TextStyleOutline {
-		padX, padY = fontSize*0.16, fontSize*0.10
+	if style == TextStyleOutline || style == TextStylePlain {
+		padX, padY = fontSize*0.12, fontSize*0.08
 	}
 	bgRect = ui.Rect{X: tx, Y: ty, W: tw + padX*2, H: th + padY*2}
 	textX = tx + padX
@@ -581,6 +584,9 @@ func PaintVectorAnnotation(p *ui.Painter, box ui.Rect, visCrop CropRect, ann Ann
 		bgRect, textX, textY, rad := AnnotationTextMetrics(tw, th, tx, ty, fontSize, ann.TextStyle)
 
 		switch ann.TextStyle {
+		case TextStylePlain:
+			// Pure borderless, backgroundless text — zero fill, zero stroke, zero halo
+			p.RichText(textX, textY, 0, sp)
 		case TextStyleSolid:
 			p.Shadow(bgRect, rad, 0, max(fontSize*0.14, 2), max(fontSize*0.45, 6), 0, ui.RGBA(0, 0, 0, 0.34*effA))
 			p.Fill(bgRect, col, rad)

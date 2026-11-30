@@ -201,6 +201,8 @@ type Strings struct {
 	AnnZoomHeading    string
 	AnnZoomHint       string
 	AnnColorHeading   string
+	CustomColorBtn    string
+	HexColorLabel     string
 	AnnSizeHeading    string
 	SizeThin          string
 	SizeMed           string
@@ -221,6 +223,7 @@ type Strings struct {
 	TextPrompt       string
 	TextPlaceholder  string
 	TextStyleHeading string
+	StylePlain       string
 	StyleBadge       string
 	StyleSolid       string
 	StyleOutline     string
@@ -521,6 +524,8 @@ var zhStrings = Strings{
 	AnnZoomHeading:    "画布缩放与漫游",
 	AnnZoomHint:       "滚轮缩放，空格拖拽或选择工具平移",
 	AnnColorHeading:   "标注颜色",
+	CustomColorBtn:    "自定义",
+	HexColorLabel:     "色值",
 	AnnSizeHeading:    "笔触粗细与粒度",
 	SizeThin:          "细",
 	SizeMed:           "标准",
@@ -541,6 +546,7 @@ var zhStrings = Strings{
 	TextPrompt:       "输入标注文字（回车确认，Esc 取消）",
 	TextPlaceholder:  "输入标注文字...",
 	TextStyleHeading: "文字样式与排版",
+	StylePlain:       "纯字",
 	StyleBadge:       "卡片",
 	StyleSolid:       "实底",
 	StyleOutline:     "描边",
@@ -836,6 +842,8 @@ var enStrings = Strings{
 	AnnZoomHeading:    "Canvas Zoom & Pan",
 	AnnZoomHint:       "Scroll to zoom, Space+Drag or Select tool to pan",
 	AnnColorHeading:   "Ink Color",
+	CustomColorBtn:    "Custom",
+	HexColorLabel:     "Hex",
 	AnnSizeHeading:    "Stroke & Mosaic Size",
 	SizeThin:          "Thin",
 	SizeMed:           "Medium",
@@ -856,6 +864,7 @@ var enStrings = Strings{
 	TextPrompt:       "Type annotation text (Enter to confirm, Esc to cancel)",
 	TextPlaceholder:  "Type label...",
 	TextStyleHeading: "Text Style & Font",
+	StylePlain:       "Plain",
 	StyleBadge:       "Card",
 	StyleSolid:       "Solid",
 	StyleOutline:     "Outline",

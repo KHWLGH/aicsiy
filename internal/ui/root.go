@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"image/color"
 	"path/filepath"
 	"sync"
 	"time"
@@ -108,9 +109,15 @@ func NewAppUI(state *app.State) *AppUI {
 	}
 	a.annotateUI.Tool = editor.AnnotateArrow
 	a.annotateUI.SelectedIdx = -1
+	a.annotateUI.TextStyle = editor.TextStylePlain
 	a.annotateUI.TextScale = 0.036
 	a.annotateUI.TextBold = true
 	a.annotateUI.Opacity = 1.0
+	a.annotateUI.CustomColor = color.NRGBA{R: 0x38, G: 0xBD, B: 0xF8, A: 255}
+	a.annotateUI.CustomH = 199
+	a.annotateUI.CustomS = 0.77
+	a.annotateUI.CustomV = 0.97
+	a.annotateUI.HexDraft = "#38BDF8"
 	notify := func() {
 		if state.Host != nil {
 			state.Host.Update(func() {})
