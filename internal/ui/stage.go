@@ -14,7 +14,7 @@ import (
 
 var brandIconBitmap, _ = myui.DecodeBitmapScaled(resources.IconPNG, 160)
 
-// StageState stores ephemeral pointer gesture state for panning & double-click detection.
+// StageState stores ephemeral pointer gesture state for panning & post-upload pixel release.
 type StageState struct {
 	panning        bool
 	lastX          float32
@@ -24,10 +24,10 @@ type StageState struct {
 	lastRotation90 int
 }
 
-// buildStage renders the darkroom stage, active image (respecting Safe Stage Inset in Fit mode
-// and full-bleed refraction roaming in Zoom > Fit mode per Decision 1A), welcome drop zone,
-// filmstrip, corner minimap, and custom hooks for GPU shader / crop / annotations.
-func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH float32, insets app.SafeInsets, topHovered bool) {
+// buildStage renders the darkroom stage (respecting Safe Stage Inset in Fit mode and full-bleed
+// refraction roaming in Zoom > Fit mode), welcome drop zone, floating annotation bar, filmstrip,
+// corner minimap, and bottom navigation / Quick Edit dial dock.
+func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH float32, insets app.SafeInsets, topHovered, roaming bool) {
 	st := a.State
 	insets = st.ActiveInsets()
 	st.StageW = stageW
@@ -39,9 +39,9 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 		if asset.Thumb != nil && a.thumbStore != nil {
 			a.thumbStore.Seed(asset.Path, asset.Thumb)
 		}
+		roaming = st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets)
 	}
 
-	// Track whether we already showed this asset for one frame so ReleasePixels() runs safely post-upload.
 	curPath := st.Playlist.Current()
 	if curPath != a.stage.displayedID {
 		a.stage.displayedID = curPath
@@ -50,9 +50,6 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 
 	stage := myui.Box(c.Key("stage-root")).
 		Grow(1).FillHeight().Clip()
-	if st.BgStyle != app.BgAmbientDarkroom {
-		stage.Background(stageBgColor(st.BgStyle))
-	}
 
 	// Drag-and-drop image files directly onto the stage.
 	if files := stage.DroppedFiles(); len(files) > 0 {
@@ -63,16 +60,21 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 	}
 
 	stage.Children(func() {
-		// 1. Canvas surface (image presentation + wheel/pinch/pan interaction)
-		a.buildCanvasSurface(c, stageW, stageH, imgW, imgH, insets, entryState, asset, loadErr)
+		// 1. Canvas surface (image presentation + wheel/pinch/pan + crop/split/annotation overlays)
+		a.buildCanvasSurface(c, stageW, stageH, imgW, imgH, insets, entryState, asset, loadErr, roaming)
 
 		// 2. Top floating chrome (brand/filename pill + back button + action pill + drag strip)
 		topHovered = a.buildTopBar(c, stageW, imgW, imgH, insets)
 
-		// 3. Bottom floating folder thumbnail filmstrip (when >1 image in Inspect mode)
+		// 3. Floating horizontal CleanShot-style Quick Annotation Toolbar (when Annotate is toggled in Quick Edit)
+		if st.Mode == app.ModeQuickEdit && st.AnnotateOpen && !st.PureCanvas && a.buildAnnotatePanel != nil {
+			a.buildAnnotatePanel(c)
+		}
+
+		// 4. Bottom floating folder thumbnail filmstrip (when >1 image in Inspect mode)
 		a.buildFilmstrip(c, stageW, imgW, imgH, insets)
 
-		// 4. Bottom floating dock (Inspect pill, Quick Edit dial dock, or Pure Canvas hover exit pill)
+		// 5. Bottom floating dock (Inspect pill, Blueprint Fig. 2 Quick Edit dial + 4 round buttons, or Pure Canvas exit)
 		pureBottomHot := false
 		if st.PureCanvas {
 			if _, py, ok := stage.PointerPosition(); ok && py >= stageH-76 {
@@ -82,7 +84,7 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 		a.buildBottomDock(c, stageW, stageH, imgW, imgH, insets, pureBottomHot)
 	})
 
-	// 4. Right-click Liquid Glass Context Menu anchored anywhere on the stage (Welcome, Inspect, QuickEdit, PureCanvas)
+	// 6. Right-click Liquid Glass Context Menu anchored anywhere on the stage
 	a.buildStageContextMenu(c, stage, stageW, stageH, imgW, imgH, insets)
 
 	// After at least 1 painted frame of a static bitmap, release CPU pixel buffers cleanly on main thread.
@@ -93,16 +95,7 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 		a.stage.drawnFrames++
 	}
 
-	return imgW, imgH, insets, topHovered
-}
-
-func stageBgColor(bg app.BgStyle) myui.Color {
-	switch bg {
-	case app.BgPureBlack:
-		return ColorPureBlackBg
-	default:
-		return ColorDarkroomBg
-	}
+	return imgW, imgH, insets, topHovered, roaming
 }
 
 func (a *AppUI) buildCanvasSurface(
@@ -112,6 +105,7 @@ func (a *AppUI) buildCanvasSurface(
 	entryState cache.EntryState,
 	asset *decoder.Asset,
 	loadErr error,
+	roaming bool,
 ) {
 	st := a.State
 	if !st.HasImage() {
@@ -138,7 +132,7 @@ func (a *AppUI) buildCanvasSurface(
 			myui.Text(c, msg).FontSize(12).TextColor(ColorTextMuted)
 			openBtn := myui.Box(c.Key("err-open-btn")).
 				Margin(8, 0, 0, 0).Height(34).Padding(0, 16).Radius(17).Center().
-				Material(PillGlass(true)).
+				Material(a.pillGlass(true)).
 				Cursor(myui.CursorPointer)
 			openBtn.Children(func() {
 				myui.Text(c, tr.ChooseAnother).FontSize(12.5).TextColor(ColorTextPrimary)
@@ -150,7 +144,6 @@ func (a *AppUI) buildCanvasSurface(
 		return
 	}
 
-	roaming := st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets)
 	dispRect := st.Viewport.DisplayRect(stageW, stageH, imgW, imgH, insets)
 
 	// Interactive full-stage viewport canvas
@@ -163,7 +156,6 @@ func (a *AppUI) buildCanvasSurface(
 		}
 	}
 
-	// Wheel, trackpad pinch, trackpad scroll, and drag panning
 	canvas.HandleInput(func(ev myui.InputEvent) bool {
 		if imgW <= 0 || imgH <= 0 {
 			return false
@@ -185,7 +177,6 @@ func (a *AppUI) buildCanvasSurface(
 				return true
 			}
 			if !ev.Precise || ctrlHeld {
-				// Mouse wheel notch or Ctrl+scroll -> Figma cursor-anchored zoom
 				var factor float32 = 1.0
 				if ev.DY < 0 {
 					factor = 1.18
@@ -197,20 +188,17 @@ func (a *AppUI) buildCanvasSurface(
 				}
 				return true
 			}
-			// Precise touchpad scroll pans when zoomed in
 			if !st.Viewport.FitMode {
 				st.Viewport.Pan(-ev.DX, -ev.DY, stageW, stageH, imgW, imgH, insets)
 				return true
 			}
 			return false
 		case myui.InputPointerDown:
-			// Double-click toggles Fit <-> 1:1 anchored at cursor (handled directly here so panning never swallows it)
 			if ev.Button == 0 && ev.Clicks >= 2 && st.Mode == app.ModeInspect {
 				a.stage.panning = false
 				st.Viewport.ToggleFitOrActual(ev.X, ev.Y, stageW, stageH, imgW, imgH, insets)
 				return true
 			}
-			// Primary drag pans when zoomed in (in Inspect mode); middle button pans anytime
 			if (ev.Button == 0 && !st.Viewport.FitMode && st.Mode == app.ModeInspect) || ev.Button == 2 {
 				a.stage.panning = true
 				a.stage.lastX = ev.X
@@ -235,7 +223,6 @@ func (a *AppUI) buildCanvasSurface(
 		return false
 	})
 
-	// Draw static bitmap or SVG (and checkerboard backdrop if enabled)
 	canvas.Draw(func(p *myui.Painter, r myui.Rect) {
 		dst := myui.Rect{
 			X: r.X + dispRect.X,
@@ -244,18 +231,11 @@ func (a *AppUI) buildCanvasSurface(
 			H: dispRect.H,
 		}
 
-		// Soft gallery darkroom elevation shadow painted BEFORE SafeRect clip so blur blooms naturally
 		if !roaming && !st.PureCanvas {
-			p.Shadow(dst, 2, 0, 14, 36, 0, ColorPhotoShadow)
+			p.Shadow(dst, 2, 0, 12, 32, 0, ColorPhotoShadow)
 		}
 
 		drawContent := func() {
-			// Optional dark transparency checkerboard strictly behind the image bounds
-			if st.BgStyle == app.BgChecker {
-				drawCheckerboard(p, dst, 12)
-			}
-
-			// If custom GPU editor renderer is registered, delegate static bitmap drawing there
 			if a.drawImageHook != nil && asset.Bitmap != nil {
 				a.drawImageHook(p, r, dst, asset)
 				if !roaming && !st.PureCanvas {
@@ -264,7 +244,6 @@ func (a *AppUI) buildCanvasSurface(
 				return
 			}
 
-			// Default direct GPU presentation with rotation transform
 			cx := dst.X + dst.W/2
 			cy := dst.Y + dst.H/2
 			unrotW, unrotH := dst.W, dst.H
@@ -293,8 +272,6 @@ func (a *AppUI) buildCanvasSurface(
 			}
 		}
 
-		// Decision 1A: Fit mode strictly clips to SafeRect (0% occlusion);
-		// Zoom > Fit (roaming) unclips full stage so the image glides beneath Liquid Glass pills!
 		if !roaming && !st.PureCanvas {
 			safe := app.SafeRect(r.W, r.H, insets)
 			clipRect := myui.Rect{X: r.X + safe.X, Y: r.Y + safe.Y, W: safe.W, H: safe.H}
@@ -304,7 +281,6 @@ func (a *AppUI) buildCanvasSurface(
 		}
 	})
 
-	// If animated asset (GIF / APNG / animated JXL), mount ui.Video element on main thread.
 	if asset.AnimDecoder != nil {
 		if player := asset.EnsurePlayer(); player != nil {
 			canvas.Children(func() {
@@ -321,83 +297,55 @@ func (a *AppUI) buildCanvasSurface(
 		}
 	}
 
-	// Optional interactive overlay hook (crop handles, split compare slider, vector annotations)
 	if a.buildStageOverlay != nil {
 		a.buildStageOverlay(c, stageW, stageH, dispRect, asset)
 	}
 
-	// Interactive corner zoom navigator minimap when roaming past Fit
 	a.buildZoomMinimap(c, stageW, stageH, imgW, imgH, insets, dispRect, asset)
 }
 
 func (a *AppUI) buildEmptyState(c *myui.Context) {
 	tr := a.tr()
 	empty := myui.Column(c.Key("empty-darkroom")).Fill().Center().Padding(24).DragWindow()
-	if a.State.BgStyle == app.BgAmbientDarkroom {
-		empty.Draw(func(p *myui.Painter, r myui.Rect) {
-			// Twin subtle sapphire/indigo optical lenses behind the Hero card so Liquid Glass refracts rich depth
-			p.FillRadialGradient(r, myui.RadialGradient{
-				Center: myui.Point{X: 0.36, Y: 0.36},
-				Radius: min(r.W, r.H) * 0.42,
-				Stops: []myui.GradientStop{
-					{Color: myui.RGBA(56, 189, 248, 0.22), At: 0},
-					{Color: myui.Transparent, At: 1},
-				},
-				Oklab: true,
-			}, 0)
-			p.FillRadialGradient(r, myui.RadialGradient{
-				Center: myui.Point{X: 0.64, Y: 0.66},
-				Radius: min(r.W, r.H) * 0.44,
-				Stops: []myui.GradientStop{
-					{Color: myui.RGBA(59, 130, 246, 0.20), At: 0},
-					{Color: myui.Transparent, At: 1},
-				},
-				Oklab: true,
-			}, 0)
-		})
-	}
 	empty.Children(func() {
-		// Flagship Liquid Glass Darkroom Hero Card
+		// Clean, restrained Apple HIG Content-Layer welcome card (zero neon blobs, zero Glass-on-Glass)
 		hero := myui.Column(c.Key("welcome-hero-card")).
-			Width(540).Padding(34, 36, 28, 36).Gap(18).
+			Width(520).Padding(34, 36, 28, 36).Gap(18).
 			AlignItems(myui.Center).
-			Radius(26).
-			Material(a.modalGlass()).
-			Shadow(0, 24, 60, 0, ColorModalShadow)
-		hero.Draw(func(p *myui.Painter, r myui.Rect) {
-			p.Stroke(r, myui.RGBA(255, 255, 255, 0.14), 26, 1)
-			if r.W > 60 {
-				p.Line(r.X+28, r.Y+0.75, r.X+r.W-28, r.Y+0.75, 1, myui.RGBA(186, 230, 253, 0.38))
-			}
-		})
+			Radius(22).
+			Background(myui.RGBA(24, 26, 32, 0.76)).
+			Border(1, ColorMatteBorder).
+			Shadow(0, 18, 44, 0, myui.RGBA(0, 0, 0, 0.36))
+
 		hero.Children(func() {
-			// Glowing app emblem with subtle halo
-			iconWrap := myui.Box(c).Size(92, 92).Radius(24).Center().
-				Shadow(0, 12, 32, 0, myui.RGBA(56, 189, 248, 0.28))
+			iconWrap := myui.Box(c).Size(84, 84).Radius(20).Center()
 			iconWrap.Children(func() {
 				if brandIconBitmap != nil {
-					myui.Image(c, brandIconBitmap).Size(88, 88)
+					myui.Image(c, brandIconBitmap).Size(82, 82)
 				} else {
-					myui.Image(c, IconBrandMark).Size(80, 80)
+					myui.Image(c, IconBrandMark).Size(76, 76)
 				}
 			})
 
 			myui.Column(c).AlignItems(myui.Center).Gap(6).Children(func() {
-				myui.Text(c, "aicsiy — "+tr.BrandSubtitle).FontSize(20).Bold().TextColor(ColorTextPrimary).SingleLine()
-				myui.Text(c, tr.WelcomeTagline).FontSize(13).TextColor(ColorTextSecondary).SingleLine()
+				myui.Text(c, "aicsiy — "+tr.BrandSubtitle).FontSize(19.5).Bold().TextColor(ColorTextPrimary).SingleLine()
+				myui.Text(c, tr.WelcomeTagline).FontSize(12.5).TextColor(ColorTextSecondary).SingleLine()
 			})
 
-			// Primary & Secondary CTAs with unmistakable visual hierarchy
-			myui.Row(c).Margin(4, 0, 2, 0).Gap(12).AlignItems(myui.Center).Children(func() {
+			// Primary & Secondary CTAs (clean matte/accent pills without stacked glass glare)
+			myui.Row(c).Margin(4, 0, 2, 0).Gap(10).AlignItems(myui.Center).Children(func() {
 				openBtn := myui.Row(c.Key("welcome-open-btn")).
-					Height(42).Padding(0, 22).Gap(8).
-					AlignItems(myui.Center).Radius(21).
-					Material(AccentGlass()).
-					Shadow(0, 10, 26, 0, myui.RGBA(14, 165, 233, 0.32)).
+					Height(40).Padding(0, 20).Gap(8).
+					AlignItems(myui.Center).Radius(20).
+					Background(myui.RGBA(56, 189, 248, 0.20)).
+					Border(1, ColorAccentBorder).
 					Cursor(myui.CursorPointer).
 					Label(tr.OpenImageAction)
+				if openBtn.Hovered() {
+					openBtn.Background(myui.RGBA(56, 189, 248, 0.28))
+				}
 				openBtn.Children(func() {
-					myui.Icon(c, IconFolder).Size(15, 15).TextColor(ColorAccentBright)
+					myui.Icon(c, IconFolder).Size(14.5, 14.5).TextColor(ColorAccentBright)
 					myui.Text(c, tr.OpenImageAction).FontSize(13).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
 				})
 				if openBtn.Clicked() {
@@ -405,24 +353,24 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 				}
 
 				folderBtn := myui.Row(c.Key("welcome-folder-btn")).
-					Height(42).Padding(0, 18).Gap(7).
+					Height(40).Padding(0, 16).Gap(6).
 					AlignItems(myui.Center).
 					Cursor(myui.CursorPointer).
 					Label(tr.OpenFolderBtn)
-				StyleGlassCard(folderBtn, 21, false, folderBtn.Hovered())
+				StyleSubtleBtn(folderBtn, 20, false, folderBtn.Hovered())
 				folderBtn.Children(func() {
-					myui.Text(c, tr.OpenFolderBtn).FontSize(13).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
+					myui.Text(c, tr.OpenFolderBtn).FontSize(12.5).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
 				})
 				if folderBtn.Clicked() {
 					a.openFolderPicker()
 				}
 			})
 
-			// Zero-CGo Format Matrix Tag Strip
+			// Calm format badge strip
 			myui.Row(c).Gap(6).Wrap().Justify(myui.Center).Children(func() {
 				for _, tag := range []string{"PNG / JPG / WebP", "AVIF / HEIC / JXL", "SVG / GIF / APNG", "EXR / DDS / QOI / KRA", "RAW (CR3·NEF·ARW·DNG·RAF)"} {
 					pill := myui.Box(c).Height(22).Padding(0, 9).Center()
-					StyleGlassCard(pill, 11, false, false)
+					StyleMatteCard(pill, 6)
 					pill.Children(func() {
 						myui.Text(c, tag).FontSize(10.5).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
 					})
@@ -431,10 +379,10 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 
 			myui.Box(c).FillWidth().Height(1).Margin(2, 0).Background(ColorHairline)
 
-			myui.Row(c).Gap(10).Wrap().Justify(myui.Center).AlignItems(myui.Center).Children(func() {
+			myui.Row(c).Gap(8).Wrap().Justify(myui.Center).AlignItems(myui.Center).Children(func() {
 				hintBadge(c, "hb-open", cmdKeySymbol()+"O", tr.HintOpen, func() { a.openFilePicker() })
+				hintBadge(c, "hb-paste", cmdKeySymbol()+"V", tr.HintPaste, func() { a.pasteFromClipboard(c) })
 				hintBadge(c, "hb-pure", "Tab", tr.HintPureCanvas, func() { a.State.TogglePureCanvas() })
-				hintBadge(c, "hb-edit", "E", tr.HintQuickEdit, func() { a.State.ToggleQuickEdit() })
 				hintBadge(c, "hb-cmd", cmdKeySymbol()+"K", tr.HintCommands, func() { a.State.PaletteOpen = true })
 				hintBadge(c, "hb-set", cmdKeySymbol()+",", tr.SettingsBtn, func() { a.State.SettingsOpen = true })
 			})
@@ -455,32 +403,6 @@ func hintBadge(c *myui.Context, key, shortcut, desc string, onClick func()) {
 	})
 	if row.Clicked() && onClick != nil {
 		onClick()
-	}
-}
-
-func drawCheckerboard(p *myui.Painter, dst myui.Rect, tile float32) {
-	p.Fill(dst, ColorCheckerDark, 0)
-	cols := int(math.Ceil(float64(dst.W / tile)))
-	rows := int(math.Ceil(float64(dst.H / tile)))
-	// Cap tile count on extreme zoom-outs for constant 120Hz cost
-	if cols > 120 || rows > 120 {
-		tile = max(dst.W/80, dst.H/80)
-		cols = int(math.Ceil(float64(dst.W / tile)))
-		rows = int(math.Ceil(float64(dst.H / tile)))
-	}
-	for r := 0; r < rows; r++ {
-		for col := 0; col < cols; col++ {
-			if (r+col)%2 != 0 {
-				continue
-			}
-			x := dst.X + float32(col)*tile
-			y := dst.Y + float32(r)*tile
-			w := min(tile, dst.X+dst.W-x)
-			h := min(tile, dst.Y+dst.H-y)
-			if w > 0 && h > 0 {
-				p.Fill(myui.Rect{X: x, Y: y, W: w, H: h}, ColorCheckerLight, 0)
-			}
-		}
 	}
 }
 

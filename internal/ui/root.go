@@ -17,7 +17,7 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-const DrawerExpandedWidth = float32(284)
+const DrawerExpandedWidth = float32(288)
 
 type imageSession struct {
 	recipe      editor.Recipe
@@ -83,6 +83,7 @@ func NewAppUI(state *app.State) *AppUI {
 		grader:       editor.NewGPUGrader(),
 		sessionEdits: make(map[string]*imageSession),
 	}
+	a.annotateUI.Tool = editor.AnnotateArrow
 	a.annotateUI.SelectedIdx = -1
 	notify := func() {
 		if state.Host != nil {
@@ -92,7 +93,6 @@ func NewAppUI(state *app.State) *AppUI {
 	a.metaStore = cache.NewMetaStore(notify)
 	a.thumbStore = cache.NewThumbStore(48, notify)
 
-	// Wire Quick Edit GPU renderer, bottom dial dock, right adjustments drawer & stage crop/split overlay.
 	a.drawImageHook = func(p *myui.Painter, _ myui.Rect, dst myui.Rect, asset *decoder.Asset) {
 		a.grader.DrawBitmap(
 			p,
@@ -122,18 +122,19 @@ func NewAppUI(state *app.State) *AppUI {
 	a.onSaveShortcut = a.saveEditedCopy
 	a.onUndoShortcut = func(c *myui.Context) {
 		if a.Annotations.Undo() {
+			a.annotateUI.SelectedIdx = -1
 			c.Toast(a.tr().ToastUndoAnn)
 		}
 	}
 	a.onRedoShortcut = func(c *myui.Context) {
 		if a.Annotations.Redo() {
+			a.annotateUI.SelectedIdx = -1
 			c.Toast(a.tr().ToastRedoAnn)
 		}
 	}
 
 	prevHook := state.OnImageChanged
 	state.OnImageChanged = func(path string) {
-		// Save current non-destructive session edits before switching images
 		if a.activeEditPath != "" && a.activeEditPath != path {
 			if a.Recipe.IsModified() || state.Viewport.Rotation90 != 0 || a.hasAnnotations() {
 				a.sessionEdits[a.activeEditPath] = &imageSession{
@@ -147,8 +148,10 @@ func NewAppUI(state *app.State) *AppUI {
 		}
 		a.activeEditPath = path
 		a.annotateUI.SelectedIdx = -1
+		a.annotateUI.EditingText = false
 		a.annotateUI.drawing = false
 		a.annotateUI.moving = false
+		a.annotateUI.resizing = ""
 		if path == "" {
 			a.Recipe.Reset()
 			a.Annotations.ResetHard()
@@ -186,10 +189,9 @@ func (a *AppUI) modalGlass() glass.Glass {
 }
 
 // isCropAppliedOnStage reports whether the active viewport & GPU shader should frame ONLY the
-// cropped sub-region (true in Inspect mode, Light & Color tab, and Annotate tab; false inside
-// the Crop & Geometry tab where the user sees the full image beneath the dimmed crop mask).
+// cropped sub-region (true in Inspect mode, and in Quick Edit whenever CropActive is toggled off).
 func (a *AppUI) isCropAppliedOnStage() bool {
-	return !(a.State.Mode == app.ModeQuickEdit && a.State.EditTab == app.EditTabCrop)
+	return !(a.State.Mode == app.ModeQuickEdit && a.State.CropActive)
 }
 
 // displayedBaseSize returns the pre-rotation (w, h) to feed into Viewport so that when
@@ -219,47 +221,32 @@ func (a *AppUI) bgLabel(bg app.BgStyle) string {
 		return tr.BgDarkroom
 	case app.BgPureBlack:
 		return tr.BgPureBlack
-	case app.BgChecker:
-		return tr.BgChecker
 	default:
-		return tr.BgAmbient
+		return tr.BgDarkAcrylic
 	}
 }
 
 func (a *AppUI) hasAnnotations() bool {
-	if a.hasAnnotationsFn != nil {
-		return a.hasAnnotationsFn()
-	}
-	return false
+	return a.hasAnnotationsFn != nil && a.hasAnnotationsFn()
 }
 
-func (a *AppUI) clearAnnotations() {
-	if a.clearAnnotationsFn != nil {
-		a.clearAnnotationsFn()
-	}
-}
-
-// View is the MyGo ui.View entry point invoked on the main UI thread.
+// View is the root MyGo native GPU view builder invoked every frame.
 func (a *AppUI) View(c *myui.Context) {
-	st := a.State
 	c.SetTheme(a.theme)
-	c.Root().Background(ColorDarkroomBg)
-	if !c.FocusTakesText() {
-		// Ensure single-key shortcuts (E, I, R, Z, B, T, F, P) work even when a Chinese IME is active!
-		c.Root().InputMethod(false)
-	}
+
+	// Enable OS IME strictly when a text field (Command Palette or Text Annotation) takes focus;
+	// keep IME disabled otherwise so single-key viewer shortcuts work seamlessly under Chinese IMEs!
+	c.Root().InputMethod(c.FocusTakesText() || a.annotateUI.EditingText)
+
+	st := a.State
 	a.stage.lastRotation90 = st.Viewport.Rotation90
 	if a.activeEditPath == "" && st.Playlist.Current() != "" {
 		a.activeEditPath = st.Playlist.Current()
 	}
 
-	// Clean up any evicted animated VideoPlayers safely on the main UI thread.
 	st.Cache.DrainEvicted()
-
-	// Evaluate 0-frame original compare state BEFORE drawing stage so there is zero frame lag.
 	a.CompareHoldActive = st.Mode == app.ModeQuickEdit && (c.KeyDown(myui.KeyBackslash) || a.origPillPressed)
 
-	// Flush any pending toast from async export/clipboard goroutines
 	a.toastMu.Lock()
 	toastMsg := a.pendingToast
 	a.pendingToast = ""
@@ -270,55 +257,59 @@ func (a *AppUI) View(c *myui.Context) {
 
 	winW, winH := c.Size()
 
-	// Animate collapsible right drawer width smoothly (200ms ease-out).
-	root := myui.Box(c.Key("aicsiy-root")).Fill().Background(stageBgColor(st.BgStyle))
+	// Platform-Adaptive Dark Acrylic vs Opaque Reference Backdrops:
+	// When BgDarkAcrylic is selected AND the OS provides window vibrancy (Windows 11 Dark Acrylic / macOS Vibrancy),
+	// keep Root transparent and apply a neutral charcoal veil so desktop depth breathes through without color cast.
+	hasOSAcrylic := st.BgStyle == app.BgDarkAcrylic && c.Vibrancy()
+	if hasOSAcrylic {
+		c.Root().Background(myui.Transparent)
+	} else if st.BgStyle == app.BgPureBlack {
+		c.Root().Background(ColorPureBlackBg)
+	} else {
+		c.Root().Background(ColorDarkroomBg)
+	}
+
+	rootBg := ColorDarkroomBg
+	switch {
+	case hasOSAcrylic:
+		rootBg = ColorAcrylicVeil
+	case st.BgStyle == app.BgPureBlack:
+		rootBg = ColorPureBlackBg
+	}
+
+	root := myui.Box(c.Key("aicsiy-root")).Fill().Background(rootBg)
+
 	targetDrawerW := float32(0)
 	if st.SidebarOpen && !st.PureCanvas {
 		targetDrawerW = DrawerExpandedWidth
 	}
-	drawerW := root.Animate("drawer-width", targetDrawerW, 200*time.Millisecond)
+	drawerW := root.Animate("drawer-width", targetDrawerW, 180*time.Millisecond)
 	stageW := max(winW-drawerW, 240)
-
-	// Fetch active palette early so the ambient chromatic darkroom aura illuminates
-	// BOTH the stage periphery and the right Liquid Glass drawer seamlessly.
-	var ambientSwatches []cache.Swatch
-	if curPath := st.Playlist.Current(); curPath != "" {
-		_, asset, _ := st.CurrentAsset()
-		if asset != nil && asset.Thumb != nil {
-			ambientSwatches = a.metaStore.Get(curPath, asset.Thumb).Swatches
-		} else {
-			ambientSwatches = a.metaStore.Get(curPath, nil).Swatches
-		}
-	}
-
-	if st.BgStyle == app.BgAmbientDarkroom {
-		root.Draw(func(p *myui.Painter, r myui.Rect) {
-			paintAmbientDarkroomAura(p, r, ambientSwatches, st.Settings.GlassPreset)
-		})
-	}
 
 	var (
 		imgW, imgH float32
 		insets     app.SafeInsets
 		topHovered bool
+		roaming    bool
 	)
 
 	root.Children(func() {
-		// Main horizontal split: Left Safe Stage + Right Collapsible Liquid Glass Drawer
 		myui.Row(c.Key("main-split")).Fill().AlignItems(myui.Stretch).Children(func() {
-			imgW, imgH, insets, topHovered = a.buildStage(c, stageW, winH)
+			imgW, imgH, insets, topHovered, roaming = a.buildStage(c, stageW, winH)
 
 			if drawerW > 1 {
-				// Genuine translucent Liquid Glass right drawer (refracts ambient backdrop seamlessly)
 				drawer := myui.Row(c.Key("right-drawer")).
-					Width(drawerW).FillHeight().Shrink(0).Clip().
-					Material(a.drawerGlass())
+					Width(drawerW).FillHeight().Shrink(0).Clip()
+				if hasOSAcrylic {
+					// Over OS Dark Acrylic, tint the sidebar subtly darker instead of double-blurring
+					drawer.Background(myui.RGBA(18, 20, 25, 0.62))
+				} else {
+					drawer.Material(a.drawerGlass())
+				}
 				drawer.Children(func() {
-					// Delicate 1px vertical specular frosted edge separator
 					myui.Box(c).Width(1).FillHeight().Shrink(0).Background(ColorDrawerSep)
-					myui.Column(c).Grow(1).FillHeight().Children(func() {
-						// Top 48 DIP strip inside drawer houses fixed top-right window controls & drags window
-						drag := myui.Box(c.Key("drawer-top-drag")).Height(48).FillWidth().Shrink(0).DragWindow()
+					myui.Column(c).Grow(1).FillHeight().MinHeight(0).Children(func() {
+						drag := myui.Box(c.Key("drawer-top-drag")).Height(52).FillWidth().Shrink(0).DragWindow()
 						if drag.Hovered() {
 							topHovered = true
 						}
@@ -328,8 +319,8 @@ func (a *AppUI) View(c *myui.Context) {
 			}
 		})
 
-		// Fixed window top-right explicit fade-in controls: [ - | □ | × ]
-		a.chrome.buildWindowControls(c, st, topHovered)
+		// Always-visible Liquid Glass window controls [ - | □ | × ] (auto-hide strictly in Pure Canvas)
+		a.buildWindowControls(c, topHovered, roaming)
 
 		// Independent Settings Center overlay (Ctrl+, or Gear icon)
 		if st.SettingsOpen && a.buildSettingsHook != nil {
@@ -341,7 +332,7 @@ func (a *AppUI) View(c *myui.Context) {
 			a.buildPaletteHook(c)
 		}
 
-		// Unified Liquid Glass Toast Pills at top-center (never obscures bottom dock or context menus)
+		// Unified Liquid Glass Toast Pills at top-center (zero shadow per NSGlassEffectView spec)
 		myui.ToastViewportBase(c, func(viewport myui.Element, toasts []myui.Toast) {
 			viewport.Padding(56, 16, 0, 16).Gap(6).
 				Justify(myui.Start).AlignItems(myui.Center).
@@ -352,7 +343,6 @@ func (a *AppUI) View(c *myui.Context) {
 					Height(32).Padding(0, 14).Gap(7).
 					AlignItems(myui.Center).Radius(16).
 					Material(a.pillGlass(false)).
-					Shadow(0, 10, 26, 0, ColorPillShadow).
 					IgnoreInput(true).
 					Children(func() {
 						myui.Box(c).Size(6, 6).Radius(3).Background(ColorAccentCyan)
@@ -362,14 +352,13 @@ func (a *AppUI) View(c *myui.Context) {
 		})
 	})
 
-	// Handle global keyboard shortcuts (skipping single-key shortcuts while typing inside a search field).
 	a.handleShortcuts(c, stageW, winH, imgW, imgH, insets)
 }
 
 func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH float32, insets app.SafeInsets) {
 	st := a.State
 
-	// Always-active modifier shortcuts
+	// Modifier & Function shortcuts
 	if c.Shortcut(myui.Cmd, myui.KeyComma) && !c.ShortcutRepeated() {
 		st.SettingsOpen = !st.SettingsOpen
 		if st.SettingsOpen {
@@ -383,8 +372,16 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		}
 		return
 	}
+	if c.Shortcut(myui.Alt, myui.KeyEnter) && !c.ShortcutRepeated() {
+		st.ToggleSidebar()
+		return
+	}
 	if c.Shortcut(myui.Cmd, myui.KeyO) && !c.ShortcutRepeated() {
 		a.openFilePicker()
+		return
+	}
+	if c.Shortcut(myui.Cmd, myui.KeyV) && !c.ShortcutRepeated() && !c.FocusTakesText() && !a.annotateUI.EditingText {
+		a.pasteFromClipboard(c)
 		return
 	}
 	if c.Shortcut(myui.Cmd, myui.KeyW) && !c.ShortcutRepeated() {
@@ -400,7 +397,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		}
 		return
 	}
-	if c.Shortcut(myui.Cmd, myui.KeyC) && !c.ShortcutRepeated() {
+	if c.Shortcut(myui.Cmd, myui.KeyC) && !c.ShortcutRepeated() && !c.FocusTakesText() && !a.annotateUI.EditingText {
 		if a.onCopyShortcut != nil {
 			a.onCopyShortcut(c)
 		}
@@ -416,32 +413,37 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		}
 		return
 	}
-	if c.Shortcut(myui.Cmd, myui.KeyZ) && !c.ShortcutRepeated() {
+	if c.Shortcut(myui.Cmd, myui.KeyZ) && !c.ShortcutRepeated() && !c.FocusTakesText() && !a.annotateUI.EditingText {
 		if a.onUndoShortcut != nil {
 			a.onUndoShortcut(c)
 		}
 		return
 	}
-	if (c.Shortcut(myui.Cmd|myui.Shift, myui.KeyZ) || c.Shortcut(myui.Cmd, myui.KeyY)) && !c.ShortcutRepeated() {
+	if (c.Shortcut(myui.Cmd|myui.Shift, myui.KeyZ) || c.Shortcut(myui.Cmd, myui.KeyY)) && !c.ShortcutRepeated() && !c.FocusTakesText() && !a.annotateUI.EditingText {
 		if a.onRedoShortcut != nil {
 			a.onRedoShortcut(c)
 		}
 		return
 	}
 
-	// Escape cleanly unwinds one level up (ContextMenu -> Settings -> Palette -> PureCanvas -> QuickEdit)
+	// Escape cleanly unwinds one level up
 	if c.Shortcut(0, myui.KeyEscape) && !c.ShortcutRepeated() {
 		switch {
 		case a.ctxMenuOpen:
 			a.ctxMenuOpen = false
+		case a.annotateUI.EditingText:
+			a.annotateUI.EditingText = false
+			a.annotateUI.TextDraft = ""
 		case st.SettingsOpen:
 			st.SettingsOpen = false
 		case st.PaletteOpen:
 			st.PaletteOpen = false
 		case st.PureCanvas:
 			st.PureCanvas = false
-		case st.Mode == app.ModeQuickEdit && st.EditTab == app.EditTabAnnotate && a.annotateUI.SelectedIdx >= 0:
+		case st.Mode == app.ModeQuickEdit && a.annotateUI.SelectedIdx >= 0:
 			a.annotateUI.SelectedIdx = -1
+		case st.Mode == app.ModeQuickEdit && st.AnnotateOpen:
+			st.AnnotateOpen = false
 		case st.Mode == app.ModeQuickEdit:
 			st.ExitQuickEdit()
 		}
@@ -449,29 +451,33 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	}
 
 	// Never hijack single-key shortcuts while typing inside a text field or browsing modal screens
-	if c.FocusTakesText() || st.PaletteOpen || st.SettingsOpen || a.ctxMenuOpen {
+	if c.FocusTakesText() || a.annotateUI.EditingText || st.PaletteOpen || st.SettingsOpen || a.ctxMenuOpen {
 		return
 	}
 
-	// Delete / Backspace removes selected annotation in Annotate workspace
+	// Delete / Backspace: delete selected annotation in Quick Edit, or move image to Recycle Bin in Inspect mode
 	if (c.Shortcut(0, myui.KeyDelete) || c.Shortcut(0, myui.KeyBackspace)) && !c.ShortcutRepeated() {
-		if st.Mode == app.ModeQuickEdit && st.EditTab == app.EditTabAnnotate && a.annotateUI.SelectedIdx >= 0 {
+		if st.Mode == app.ModeQuickEdit && a.annotateUI.SelectedIdx >= 0 {
 			if a.Annotations.DeleteAt(a.annotateUI.SelectedIdx) {
 				a.annotateUI.SelectedIdx = -1
 				c.Toast(a.tr().ToastDeletedAnn)
 			}
 			return
 		}
+		if st.Mode == app.ModeInspect && c.Shortcut(0, myui.KeyDelete) {
+			a.trashCurrentImage(c)
+			return
+		}
 	}
 
-	// T: toggle bottom folder thumbnail filmstrip
-	if c.Shortcut(0, myui.KeyT) && !c.ShortcutRepeated() {
+	// T: toggle bottom folder thumbnail filmstrip (in Inspect mode)
+	if c.Shortcut(0, myui.KeyT) && !c.ShortcutRepeated() && st.Mode == app.ModeInspect {
 		st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
 		st.PersistSettings()
 		return
 	}
 
-	// Tab: All I Can See Is You pure canvas mode
+	// Tab: Pure Canvas mode
 	if c.Shortcut(0, myui.KeyTab) && !c.ShortcutRepeated() {
 		st.TogglePureCanvas()
 		return
@@ -483,8 +489,8 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	// P: toggle window AlwaysOnTop pin
-	if c.Shortcut(0, myui.KeyP) && !c.ShortcutRepeated() {
+	// P: toggle window AlwaysOnTop pin (in Inspect mode)
+	if c.Shortcut(0, myui.KeyP) && !c.ShortcutRepeated() && !(st.Mode == app.ModeQuickEdit && st.AnnotateOpen) {
 		st.TogglePin()
 		if st.Pinned {
 			c.Toast(a.tr().ToastPinned)
@@ -513,7 +519,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	// R / Shift+R: rotate 90° CW / CCW (keeping CropRect aligned!)
+	// R / Shift+R: rotate 90° CW / CCW
 	if c.Shortcut(0, myui.KeyR) && !c.ShortcutRepeated() {
 		st.Viewport.RotateCW()
 		a.Recipe.Crop = a.Recipe.Crop.RotateCW()
@@ -552,16 +558,32 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	// Image navigation (Inspect mode): Left/Right or A/D
+	// Windows / Desktop Image Navigation (Inspect mode): Left/Right, A/D, PageUp/PageDown, Home/End
 	if st.Mode == app.ModeInspect {
-		if c.Shortcut(0, myui.KeyRight) || c.Shortcut(0, myui.KeyD) {
+		if c.Shortcut(0, myui.KeyRight) || c.Shortcut(0, myui.KeyD) || c.Shortcut(0, myui.KeyPageDown) {
 			st.NextImage()
 			return
 		}
-		if c.Shortcut(0, myui.KeyLeft) || c.Shortcut(0, myui.KeyA) {
+		if c.Shortcut(0, myui.KeyLeft) || c.Shortcut(0, myui.KeyA) || c.Shortcut(0, myui.KeyPageUp) {
 			st.PrevImage()
 			return
 		}
+		if c.Shortcut(0, myui.KeyHome) && !c.ShortcutRepeated() {
+			st.FirstImage()
+			return
+		}
+		if c.Shortcut(0, myui.KeyEnd) && !c.ShortcutRepeated() {
+			st.LastImage()
+			return
+		}
+	}
+}
+
+func (a *AppUI) pasteFromClipboard(c *myui.Context) {
+	if a.State.PasteFromClipboard() {
+		c.Toast(a.tr().ToastPastedImg)
+	} else {
+		c.Toast(a.tr().ToastClipboardEmpty)
 	}
 }
 

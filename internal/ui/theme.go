@@ -2,170 +2,157 @@ package ui
 
 import (
 	"aicsiy/internal/app"
-	"aicsiy/internal/cache"
 
 	"github.com/egoist/mygo/plugins/glass"
 	myui "github.com/egoist/mygo/ui"
 )
 
-// Unified aicsiy Liquid Glass & Darkroom design tokens.
+// Unified aicsiy Apple HIG Liquid Glass & Darkroom design tokens.
+//
+// Layering Principle (Apple Human Interface Guidelines):
+//   1. Navigation & Transient Floating Layer -> glass.Glass (Regular / Clear, zero muddy drop shadows)
+//   2. Content & Panel Interior Layer        -> Calm standard matte grouped surfaces (zero Glass-on-Glass)
 var (
-	ColorDarkroomBg    = myui.Hex("#161618") // Zero color-cast neutral charcoal
-	ColorPureBlackBg   = myui.Hex("#0A0A0C")
-	ColorCheckerDark   = myui.Hex("#1A1A1E")
-	ColorCheckerLight  = myui.Hex("#242429")
-	ColorTextPrimary   = myui.Hex("#F5F7FB")
-	ColorTextSecondary = myui.Hex("#B2BAC8")
-	ColorTextMuted     = myui.Hex("#788090")
-	ColorAccentCyan    = myui.Hex("#38BDF8") // Signature ice-cyan backlight accent
-	ColorAccentBright  = myui.Hex("#7DD3FC")
-	ColorAccentSoft    = myui.RGBA(56, 189, 248, 0.22)
-	ColorAccentGlow    = myui.RGBA(56, 189, 248, 0.42)
-	ColorPillBorder    = myui.RGBA(255, 255, 255, 0.17)
-	ColorPillBorderHi  = myui.RGBA(255, 255, 255, 0.30)
-	ColorPillHover     = myui.RGBA(255, 255, 255, 0.12)
-	ColorPillActive    = myui.RGBA(255, 255, 255, 0.20)
-	ColorPillShadow    = myui.RGBA(0, 0, 0, 0.48)
-	ColorModalShadow   = myui.RGBA(0, 0, 0, 0.65)
-	ColorPhotoShadow   = myui.RGBA(0, 0, 0, 0.58)
-	ColorCardBg        = myui.RGBA(255, 255, 255, 0.058)
-	ColorCardBorder    = myui.RGBA(255, 255, 255, 0.115)
-	ColorHairline      = myui.RGBA(255, 255, 255, 0.095)
-	ColorDrawerSep     = myui.RGBA(255, 255, 255, 0.13)
-	ColorKeyCapBg      = myui.RGBA(255, 255, 255, 0.09)
-	ColorKeyCapBorder  = myui.RGBA(255, 255, 255, 0.16)
-	ColorDangerHover   = myui.RGBA(239, 68, 68, 0.44)
-	ColorDangerText    = myui.Hex("#FCA5A5")
-	ColorCropBorder    = myui.RGBA(255, 255, 255, 0.96)
-	ColorCropMask      = myui.RGBA(8, 9, 12, 0.58)
+	ColorDarkroomBg     = myui.Hex("#161618")              // Reference neutral darkroom charcoal
+	ColorAcrylicVeil    = myui.RGBA(18, 19, 22, 0.54)      // Neutral dark veil over OS Dark Acrylic / Vibrancy
+	ColorPureBlackBg    = myui.Hex("#0A0A0C")              // OLED pure black
+	ColorTextPrimary    = myui.Hex("#F4F6FA")              // Crisp primary label
+	ColorTextSecondary  = myui.Hex("#A8B0BE")              // Balanced secondary label
+	ColorTextMuted      = myui.Hex("#6E7685")              // Quiet metadata / hint label
+	ColorAccentCyan     = myui.Hex("#38BDF8")              // Signature subtle ice-cyan accent
+	ColorAccentBright   = myui.Hex("#7DD3FC")              // Highlighted accent text/icon
+	ColorAccentSoft     = myui.RGBA(56, 189, 248, 0.16)    // Subtle active tint
+	ColorAccentBorder   = myui.RGBA(56, 189, 248, 0.42)    // Subtle active border
+	ColorPillBorder     = myui.RGBA(255, 255, 255, 0.14)   // Hairline rim fallback
+	ColorPillHover      = myui.RGBA(255, 255, 255, 0.09)   // Standard subtle hover fill
+	ColorPillActive     = myui.RGBA(255, 255, 255, 0.15)   // Standard active segmented thumb fill
+	ColorMatteCardBg    = myui.RGBA(255, 255, 255, 0.045)  // Calm matte inner card surface (non-glass)
+	ColorMatteCardHover = myui.RGBA(255, 255, 255, 0.075)  // Calm matte card hover
+	ColorMatteTrackBg   = myui.RGBA(0, 0, 0, 0.24)         // Segmented control recessed track
+	ColorMatteBorder    = myui.RGBA(255, 255, 255, 0.065)  // Quiet hairline on matte cards
+	ColorHairline       = myui.RGBA(255, 255, 255, 0.075)  // Section divider
+	ColorDrawerSep      = myui.RGBA(255, 255, 255, 0.10)   // Vertical sidebar separator
+	ColorPhotoShadow    = myui.RGBA(0, 0, 0, 0.48)         // Gallery print shadow behind photo
+	ColorModalShadow    = myui.RGBA(0, 0, 0, 0.56)         // Elevation shadow strictly for modal sheets
+	ColorKeyCapBg       = myui.RGBA(255, 255, 255, 0.07)   // Keyboard shortcut badge fill
+	ColorKeyCapBorder   = myui.RGBA(255, 255, 255, 0.12)   // Keyboard shortcut badge border
+	ColorDangerHover    = myui.RGBA(239, 68, 68, 0.82)     // Window close button hover fill
+	ColorDangerSoft     = myui.RGBA(239, 68, 68, 0.16)     // Destructive action subtle fill
+	ColorDangerText     = myui.Hex("#FCA5A5")              // Destructive action text
+	ColorCropBorder     = myui.RGBA(255, 255, 255, 0.96)   // Crisp white crop bracket
+	ColorCropMask       = myui.RGBA(10, 11, 14, 0.58)      // Dimmed area outside crop frame
 )
 
-// PillGlassFor returns Apple-style Liquid Glass tuned by the user's GlassPreset.
+// PillGlassFor returns authentic Apple NSGlassEffectView Liquid Glass for floating navigation bars & pills.
 func PillGlassFor(preset app.GlassPreset, interactive bool) glass.Glass {
 	switch preset {
-	case app.GlassStandard:
+	case app.GlassVivid:
 		return glass.Glass{
 			Style:       glass.Regular,
-			Tint:        myui.RGBA(18, 20, 26, 0.22),
-			Clarity:     0.18,
+			Clarity:     0.28,
 			Interactive: interactive,
 		}
 	case app.GlassCrystal:
 		return glass.Glass{
 			Style:       glass.Clear,
-			Tint:        myui.RGBA(255, 255, 255, 0.045),
-			Clarity:     0.50,
+			Tint:        myui.RGBA(18, 20, 26, 0.16),
+			Clarity:     0.52,
 			Interactive: interactive,
 		}
-	default: // GlassVivid
+	default: // GlassStandard — exact macOS 26/27 NSGlassEffectView Regular calibration
 		return glass.Glass{
 			Style:       glass.Regular,
-			Tint:        myui.RGBA(255, 255, 255, 0.035),
-			Clarity:     0.28,
+			Clarity:     0.0,
 			Interactive: interactive,
 		}
 	}
 }
 
-// ClearStageGlassFor returns high-refraction optical lens glass for roaming controls over photos.
+// ClearStageGlassFor returns high-clarity optical lens glass used ONLY when a zoomed photo
+// glides directly underneath floating navigation pills.
 func ClearStageGlassFor(preset app.GlassPreset, interactive bool) glass.Glass {
-	clarity := float32(0.46)
-	if preset == app.GlassStandard {
-		clarity = 0.30
+	clarity := float32(0.42)
+	if preset == app.GlassVivid {
+		clarity = 0.56
 	} else if preset == app.GlassCrystal {
-		clarity = 0.62
+		clarity = 0.72
 	}
 	return glass.Glass{
 		Style:       glass.Clear,
-		Tint:        myui.RGBA(255, 255, 255, 0.045),
+		Tint:        myui.RGBA(16, 18, 24, 0.18),
 		Clarity:     clarity,
 		Interactive: interactive,
 	}
 }
 
-// DrawerGlassFor returns frosted Liquid Glass for the right collapsible Inspector & Quick Edit drawer.
+// DrawerGlassFor returns the outer frosted sidebar material (used once on the drawer container;
+// inner children strictly use matte standard surfaces to avoid Glass-on-Glass).
 func DrawerGlassFor(preset app.GlassPreset) glass.Glass {
 	switch preset {
-	case app.GlassStandard:
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(18, 20, 26, 0.36), Clarity: 0.34}
+	case app.GlassVivid:
+		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(20, 22, 28, 0.24), Clarity: 0.42}
 	case app.GlassCrystal:
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(22, 25, 34, 0.16), Clarity: 0.62}
+		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(20, 22, 28, 0.16), Clarity: 0.58}
 	default:
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(18, 21, 28, 0.22), Clarity: 0.50}
+		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(20, 22, 28, 0.32), Clarity: 0.24}
 	}
 }
 
-// ModalGlassFor returns high-legibility floating Liquid Glass for Settings, Command Palette & Context Menus.
+// ModalGlassFor returns the outer floating sheet material for Settings, Command Palette & Context Menus.
 func ModalGlassFor(preset app.GlassPreset) glass.Glass {
 	switch preset {
-	case app.GlassStandard:
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(16, 18, 24, 0.48), Clarity: 0.28}
+	case app.GlassVivid:
+		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(18, 20, 26, 0.38), Clarity: 0.32}
 	case app.GlassCrystal:
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(18, 20, 28, 0.28), Clarity: 0.48}
+		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(18, 20, 26, 0.28), Clarity: 0.46}
 	default:
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(16, 19, 26, 0.34), Clarity: 0.38}
+		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(18, 20, 26, 0.48), Clarity: 0.20}
 	}
 }
 
-// Convenience wrappers defaulting to GlassVivid.
-func PillGlass(interactive bool) glass.Glass       { return PillGlassFor(app.GlassVivid, interactive) }
-func ClearStageGlass(interactive bool) glass.Glass { return ClearStageGlassFor(app.GlassVivid, interactive) }
-func DrawerGlass() glass.Glass                     { return DrawerGlassFor(app.GlassVivid) }
-func ModalGlass() glass.Glass                      { return ModalGlassFor(app.GlassVivid) }
+func PillGlass(interactive bool) glass.Glass       { return PillGlassFor(app.GlassStandard, interactive) }
+func ClearStageGlass(interactive bool) glass.Glass { return ClearStageGlassFor(app.GlassStandard, interactive) }
+func DrawerGlass() glass.Glass                     { return DrawerGlassFor(app.GlassStandard) }
+func ModalGlass() glass.Glass                      { return ModalGlassFor(app.GlassStandard) }
 
-// AccentGlass returns an ice-cyan backlit interactive Liquid Glass material for primary CTAs.
-func AccentGlass() glass.Glass {
-	return glass.Glass{
-		Style:       glass.Regular,
-		Tint:        myui.RGBA(56, 189, 248, 0.38),
-		Clarity:     0.24,
-		Interactive: true,
-	}
+// StyleMatteCard styles a Content-Layer grouped card with calm, non-reflective Apple HIG dark surface.
+func StyleMatteCard(elem myui.Element, radius float32) myui.Element {
+	return elem.Radius(radius).Background(ColorMatteCardBg).Border(1, ColorMatteBorder)
 }
 
-// DrawOpticalGlassCard paints a precision-milled smoked glass card with vertical inner sheen
-// and a directional 1px top specular catchlight so inner controls never look like flat plastic.
-func DrawOpticalGlassCard(p *myui.Painter, r myui.Rect, radius float32, active, hovered bool) {
-	if r.W <= 1 || r.H <= 1 {
-		return
-	}
-	topFill := myui.RGBA(255, 255, 255, 0.088)
-	botFill := myui.RGBA(255, 255, 255, 0.032)
-	border := myui.RGBA(255, 255, 255, 0.12)
-	specTop := myui.RGBA(255, 255, 255, 0.24)
+// StyleSegmentedTrack styles a recessed segmented control container inside a sidebar or modal.
+func StyleSegmentedTrack(elem myui.Element, radius float32) myui.Element {
+	return elem.Radius(radius).Background(ColorMatteTrackBg).Border(1, ColorMatteBorder)
+}
 
+// StyleMattePill styles an interactive button or segmented item inside a panel or toolbar WITHOUT
+// stacking nested Liquid Glass or specular lines ("Avoid Glass-on-Glass").
+func StyleMattePill(elem myui.Element, radius float32, active, hovered bool) myui.Element {
+	elem.Radius(radius)
 	if active {
-		topFill = myui.RGBA(56, 189, 248, 0.28)
-		botFill = myui.RGBA(14, 116, 180, 0.14)
-		border = myui.RGBA(96, 205, 252, 0.58)
-		specTop = myui.RGBA(186, 230, 253, 0.50)
-	} else if hovered {
-		topFill = myui.RGBA(255, 255, 255, 0.135)
-		botFill = myui.RGBA(255, 255, 255, 0.055)
-		border = myui.RGBA(255, 255, 255, 0.20)
-		specTop = myui.RGBA(255, 255, 255, 0.34)
+		return elem.Background(ColorPillActive).Border(1, myui.RGBA(255, 255, 255, 0.14))
 	}
-
-	p.FillGradient(r, myui.LinearGradient{
-		Angle: 180,
-		From:  topFill,
-		To:    botFill,
-	}, radius)
-	p.Stroke(r, border, radius, 1)
-
-	// Top directional specular rim strictly inside the flat crown (never overshooting pill corners)
-	effR := min(radius, min(r.W, r.H)*0.5)
-	inset := max(effR+1.5, 5)
-	if r.W > inset*2+4 {
-		p.Line(r.X+inset, r.Y+0.75, r.X+r.W-inset, r.Y+0.75, 1, specTop)
+	if hovered {
+		return elem.Background(ColorPillHover)
 	}
+	return elem
 }
 
-// StyleGlassCard attaches DrawOpticalGlassCard to elem and returns elem for fluent chaining.
+// StyleSubtleBtn styles a standalone secondary button inside a panel (quiet matte fill + subtle border).
+func StyleSubtleBtn(elem myui.Element, radius float32, active, hovered bool) myui.Element {
+	elem.Radius(radius)
+	if active {
+		return elem.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
+	}
+	if hovered {
+		return elem.Background(ColorMatteCardHover).Border(1, myui.RGBA(255, 255, 255, 0.12))
+	}
+	return elem.Background(ColorMatteCardBg).Border(1, ColorMatteBorder)
+}
+
+// StyleGlassCard aliases to StyleSubtleBtn so legacy callers never produce Glass-on-Glass glare.
 func StyleGlassCard(elem myui.Element, radius float32, active, hovered bool) myui.Element {
-	return elem.Radius(radius).Draw(func(p *myui.Painter, r myui.Rect) {
-		DrawOpticalGlassCard(p, r, radius, active, hovered)
-	})
+	return StyleSubtleBtn(elem, radius, active, hovered)
 }
 
 // DarkroomTheme builds the custom MyGo ui.Theme tailored for aicsiy.
@@ -174,9 +161,9 @@ func DarkroomTheme() *myui.Theme {
 	t.Dark = true
 	t.Background = ColorDarkroomBg
 	t.Surface = myui.Hex("#1E2026")
-	t.SurfaceHover = myui.Hex("#282C35")
-	t.SurfacePressed = myui.Hex("#323742")
-	t.Border = ColorPillBorder
+	t.SurfaceHover = myui.Hex("#282B33")
+	t.SurfacePressed = myui.Hex("#323640")
+	t.Border = ColorMatteBorder
 	t.Text = ColorTextPrimary
 	t.TextMuted = ColorTextSecondary
 	t.Accent = ColorAccentCyan
@@ -184,70 +171,7 @@ func DarkroomTheme() *myui.Theme {
 	t.AccentPressed = myui.Hex("#0EA5E9")
 	t.AccentText = myui.Hex("#0B1117")
 	t.InactiveAccent = ColorAccentCyan
-	t.Radius = 12
+	t.Radius = 10
 	t.FontSize = 13
 	return t
-}
-
-// paintAmbientDarkroomAura renders a multi-layered Oklab atmospheric chromatic aura across
-// the #161618 darkroom canvas derived from the active image's dominant swatches (or a rich
-// midnight cyan/indigo aurora on the Welcome screen), giving all Liquid Glass surfaces genuine
-// light and chroma gradients to refract.
-func paintAmbientDarkroomAura(p *myui.Painter, r myui.Rect, swatches []cache.Swatch, preset app.GlassPreset) {
-	gain := float32(1.0)
-	if preset == app.GlassStandard {
-		gain = 0.65
-	} else if preset == app.GlassCrystal {
-		gain = 1.25
-	}
-
-	primary := myui.RGBA(56, 189, 248, 0.16*gain)
-	secondary := myui.RGBA(37, 99, 235, 0.18*gain)
-	accent := myui.RGBA(14, 165, 233, 0.12*gain)
-
-	if len(swatches) >= 4 {
-		sMid := swatches[len(swatches)/2]
-		sHi := swatches[len(swatches)-2]
-		sLo := swatches[1]
-		primary = myui.RGBA(sHi.R, sHi.G, sHi.B, 0.20*gain)
-		secondary = myui.RGBA(sMid.R, sMid.G, sMid.B, 0.24*gain)
-		accent = myui.RGBA(sLo.R, sLo.G, sLo.B, 0.18*gain)
-	} else if len(swatches) > 0 {
-		s := swatches[len(swatches)/2]
-		primary = myui.RGBA(s.R, s.G, s.B, 0.20*gain)
-		secondary = myui.RGBA(s.R, s.G, s.B, 0.15*gain)
-	}
-
-	// Upper-right crown wash (illuminates top action capsules & right Liquid Glass drawer)
-	p.FillRadialGradient(r, myui.RadialGradient{
-		Center: myui.Point{X: 0.74, Y: 0.14},
-		Radius: max(r.W, r.H) * 0.65,
-		Stops: []myui.GradientStop{
-			{Color: primary, At: 0},
-			{Color: myui.Transparent, At: 1},
-		},
-		Oklab: true,
-	}, 0)
-
-	// Bottom-center stage glow (illuminates bottom Liquid Glass dock, filmstrip & semicircular dial)
-	p.FillRadialGradient(r, myui.RadialGradient{
-		Center: myui.Point{X: 0.44, Y: 0.90},
-		Radius: max(r.W, r.H) * 0.58,
-		Stops: []myui.GradientStop{
-			{Color: secondary, At: 0},
-			{Color: myui.Transparent, At: 1},
-		},
-		Oklab: true,
-	}, 0)
-
-	// Upper-left quiet atmospheric counterweight (illuminates top-left filename pill)
-	p.FillRadialGradient(r, myui.RadialGradient{
-		Center: myui.Point{X: 0.14, Y: 0.12},
-		Radius: max(r.W, r.H) * 0.45,
-		Stops: []myui.GradientStop{
-			{Color: accent, At: 0},
-			{Color: myui.Transparent, At: 1},
-		},
-		Oklab: true,
-	}, 0)
 }

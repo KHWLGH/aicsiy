@@ -9,39 +9,48 @@ import (
 )
 
 const (
-	windowControlsWidth = 104
+	windowControlsWidth = 108
 	topStripHeight      = 54
 	chromeHideDelay     = 180 * time.Millisecond
 )
 
-// ChromeState tracks smooth hover fade-in/out for the explicit window control buttons.
+// ChromeState tracks hover reveal strictly for Tab Pure Canvas mode.
+// In all normal modes (Welcome, Inspect, Quick Edit), the [ - | □ | × ] Liquid Glass
+// window controls remain 100% visible at full optical fidelity.
 type ChromeState struct {
 	lastHot time.Time
 	hot     bool
 }
 
-// buildWindowControls renders the explicit Minimize / Maximize(Restore) / Close
-// Liquid Glass capsule fixed at the window's top-right corner.
-// It stays subtly dimmed (or hidden in Pure Canvas mode) at rest and fades smoothly
-// to full opacity when the pointer enters the top-right hotzone or top chrome strip.
-func (cs *ChromeState) buildWindowControls(c *myui.Context, st *app.State, topBarHovered bool) {
+func (a *AppUI) buildWindowControls(c *myui.Context, topBarHovered, roaming bool) {
+	st := a.State
+	cs := &a.chrome
 	now := c.Now()
 
-	// Invisible top-right hover hotzone (covers Pure Canvas mode too so the user is never trapped).
+	// Invisible top-right hover hotzone so Pure Canvas mode reveals controls smoothly on pointer approach.
 	hotzone := myui.Box(c.Key("win-ctrl-hotzone")).
-		Absolute().Top(0).Right(0).Width(156).Height(56).
+		Absolute().Top(0).Right(0).Width(148).Height(56).
 		PassThrough()
 	hotzoneHovered := hotzone.Hovered()
 
-	// Build the explicit [ - | □ | × ] Liquid Glass capsule.
-	// We evaluate hovered state on the capsule as well so moving onto buttons keeps it lit.
 	pill := myui.Row(c.Key("win-ctrl-pill")).
 		Absolute().Top(12).Right(14).
-		Height(34).Padding(3, 4).Gap(2).
+		Height(36).Padding(4, 5).Gap(2).
 		AlignItems(myui.Center).
-		Radius(17).
-		Material(PillGlass(false)).
-		Shadow(0, 6, 20, 0, ColorPillShadow)
+		Radius(18)
+
+	// Apple HIG Layering Rule:
+	// - When floating over the stage (!st.SidebarOpen), render as a genuine Liquid Glass capsule
+	//   (switching to Clear optical glass when roaming over zoomed imagery, zero muddy drop shadow).
+	// - When docked inside the already-frosted right sidebar header (st.SidebarOpen && !st.PureCanvas),
+	//   use a clean borderless matte container so we NEVER stack Glass-on-Glass.
+	if !st.SidebarOpen || st.PureCanvas {
+		if roaming {
+			pill.Material(a.clearStageGlass(false))
+		} else {
+			pill.Material(a.pillGlass(false))
+		}
+	}
 
 	isHotNow := topBarHovered || hotzoneHovered || pill.Hovered()
 	if isHotNow {
@@ -56,28 +65,26 @@ func (cs *ChromeState) buildWindowControls(c *myui.Context, st *app.State, topBa
 		}
 	}
 
-	targetAlpha := float32(0.24)
-	if st.PureCanvas {
+	// Normal mode: ALWAYS 1.0 (never washed out at 0.24!). Pure Canvas: 0.0 until hovered.
+	targetAlpha := float32(1.0)
+	if st.PureCanvas && !cs.hot {
 		targetAlpha = 0.0
 	}
-	if cs.hot {
-		targetAlpha = 1.0
+	alpha := pill.Animate("win-ctrl-alpha", targetAlpha, 140*time.Millisecond)
+	if alpha < 0.999 {
+		pill.Opacity(alpha)
 	}
-	alpha := pill.Animate("win-ctrl-alpha", targetAlpha, 150*time.Millisecond)
-	pill.Opacity(alpha)
-	// When virtually invisible in Pure Canvas mode, keep clickable on hover-enter via hotzone above.
 	if st.PureCanvas && alpha < 0.04 {
 		pill.IgnoreInput(true)
 	}
 
 	maximized := st.Host != nil && st.Host.IsMaximized()
-
 	tr := st.Strings()
 
 	pill.Children(func() {
 		// Minimize
 		minBtn := myui.Box(c.Key("win-btn-min")).
-			Size(30, 26).Radius(13).Center().
+			Size(30, 28).Radius(14).Center().
 			Cursor(myui.CursorPointer).
 			Tooltip(tr.WinMinimize).
 			Label(tr.WinMinimize)
@@ -85,13 +92,13 @@ func (cs *ChromeState) buildWindowControls(c *myui.Context, st *app.State, topBa
 			minBtn.Background(ColorPillHover)
 		}
 		minBtn.Children(func() {
-			myui.Icon(c, IconWinMin).Size(13, 13).TextColor(ColorTextPrimary)
+			myui.Icon(c, IconWinMin).Size(12.5, 12.5).TextColor(ColorTextPrimary)
 		})
 		if minBtn.Clicked() && st.Host != nil {
 			st.Host.Minimize()
 		}
 
-		// Maximize / Restore (with Windows 11 Snap Layouts via MaximizeButton!)
+		// Maximize / Restore (with native Windows 11 Snap Layouts via MaximizeButton!)
 		maxIcon := IconWinMax
 		maxTip := tr.WinMaximize
 		if maximized {
@@ -99,7 +106,7 @@ func (cs *ChromeState) buildWindowControls(c *myui.Context, st *app.State, topBa
 			maxTip = tr.WinRestore
 		}
 		maxBtn := myui.Box(c.Key("win-btn-max")).
-			Size(30, 26).Radius(13).Center().
+			Size(30, 28).Radius(14).Center().
 			Cursor(myui.CursorPointer).
 			MaximizeButton().
 			Tooltip(maxTip).
@@ -116,14 +123,14 @@ func (cs *ChromeState) buildWindowControls(c *myui.Context, st *app.State, topBa
 
 		// Close
 		closeBtn := myui.Box(c.Key("win-btn-close")).
-			Size(30, 26).Radius(13).Center().
+			Size(30, 28).Radius(14).Center().
 			Cursor(myui.CursorPointer).
 			Tooltip(tr.WinClose).
 			Label(tr.WinClose)
 		closeColor := ColorTextPrimary
 		if closeBtn.Hovered() {
 			closeBtn.Background(ColorDangerHover)
-			closeColor = ColorDangerText
+			closeColor = myui.RGB(255, 255, 255)
 		}
 		closeBtn.Children(func() {
 			myui.Icon(c, IconWinClose).Size(12, 12).TextColor(closeColor)

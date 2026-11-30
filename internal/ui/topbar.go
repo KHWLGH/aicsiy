@@ -9,15 +9,16 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-// buildTopBar renders the unified 3-level workspace top bar:
-// - Welcome: [Brand Pill] ....................................... [Open Image | Settings] [Window Controls]
-// - Inspect: [← Home] [Filename 1/N · Edited] ................... [Fit | 1:1 | Rotate | Edit | ⚙] [Window Controls]
-// - QuickEdit: [← Done] [Filename] ... [✂ Crop | ☀ Color | ✎ Annotate] ... [Hold \ | Split | ⚙] [Window Controls]
+// buildTopBar renders the clean Apple HIG Navigation-Layer Liquid Glass top capsules
+// faithful to Blueprint Fig. 1 & Fig. 2:
+// - Welcome:   [Brand Pill] ......................................... [Open | Paste | ⚙] [ - | □ | × ]
+// - Inspect:   [←] [Filename 1/N · Edited] .............. [Fit | 1:1 | ↺ | ↻ | Edit | ⚙] [ - | □ | × ]
+// - QuickEdit: [← Done] [Filename 1/N · Edited] ........................ [Hold \ | ⚙]    [ - | □ | × ]
 func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets app.SafeInsets) bool {
 	st := a.State
 	tr := a.tr()
 
-	// Invisible drag handle spanning the safe top margin so users can drag the frameless window easily.
+	// Invisible drag handle spanning the safe top strip (double-click maximizes/restores naturally on Windows).
 	dragStrip := myui.Box(c.Key("top-drag-strip")).
 		Absolute().Top(0).Left(0).Right(0).Height(topStripHeight).
 		DragWindow()
@@ -35,8 +36,9 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 		return a.pillGlass(interactive)
 	}
 
-	// Top-right offset: leave 128 DIP for [ - | □ | × ] when drawer is closed; 16 DIP when drawer is open.
-	rightOffset := float32(128)
+	// Leave 126 DIP on top-right for the always-visible [ - | □ | × ] capsule when drawer is closed;
+	// 16 DIP when the drawer is open (since [ - | □ | × ] sits over the drawer header).
+	rightOffset := float32(126)
 	if st.SidebarOpen {
 		rightOffset = 16
 	}
@@ -49,7 +51,6 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			AlignItems(myui.Center).
 			Radius(18).
 			Material(a.pillGlass(true)).
-			Shadow(0, 8, 24, 0, ColorPillShadow).
 			Cursor(myui.CursorPointer).
 			Tooltip(tr.OpenImageAction)
 		if brandPill.Hovered() {
@@ -68,34 +69,35 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 
 		utilPill := myui.Row(c.Key("welcome-util-pill")).
 			Absolute().Top(12).Right(rightOffset).
-			Height(36).Padding(4, 6).Gap(4).
+			Height(36).Padding(4, 6).Gap(2).
 			AlignItems(myui.Center).
 			Radius(18).
-			Material(a.pillGlass(false)).
-			Shadow(0, 8, 24, 0, ColorPillShadow)
+			Material(a.pillGlass(false))
 		if utilPill.Hovered() {
 			topHovered = true
 		}
 		utilPill.Children(func() {
-			if pillTextBtn(c, "btn-open-top", tr.HintOpen, false, false, tr.OpenImageAction+" ("+cmdKeySymbol()+"O)").Clicked() {
+			if pillTextBtn(c, "btn-open-top", tr.HintOpen, false, tr.OpenImageAction+" ("+cmdKeySymbol()+"O)").Clicked() {
 				a.openFilePicker()
 			}
-			if pillIconTextBtn(c, "btn-settings-welcome", IconSettings, tr.SettingsBtn, st.SettingsOpen, tr.SettingsTip).Clicked() {
+			if pillIconTextBtn(c, "btn-paste-top", IconPaste, tr.PasteBtn, false, tr.PasteTip).Clicked() {
+				a.pasteFromClipboard(c)
+			}
+			if topIconBtn(c, "btn-settings-welcome", IconSettings, st.SettingsOpen, tr.SettingsTip).Clicked() {
 				st.SettingsOpen = !st.SettingsOpen
 			}
 		})
 		return topHovered
 	}
 
-	// 2. Active Image Top-Left Cluster: [Hierarchical Back] + [Image Filename Pill]
+	// 2. Active Image Top-Left Cluster: [Back] + [Image Filename Pill]
 	curPath := st.Playlist.Current()
 	fileName := filepath.Base(curPath)
 	modified := a.Recipe.IsModified() || st.Viewport.Rotation90 != 0 || a.hasAnnotations()
 
-	maxTitleW := max(stageW-rightOffset-390, 120)
+	maxTitleW := max(stageW-rightOffset-390, 140)
 	if st.Mode == app.ModeQuickEdit {
-		// Leave clean breathing room before the centered 3-workspace capsule
-		maxTitleW = max(stageW*0.5-268, 125)
+		maxTitleW = max(stageW-rightOffset-280, 160)
 	}
 
 	leftCluster := myui.Row(c.Key("top-left-cluster")).
@@ -106,11 +108,10 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	leftCluster.Children(func() {
 		if st.Mode == app.ModeQuickEdit {
 			backBtn := myui.Row(c.Key("top-back-btn")).
-				Height(36).Padding(0, 12).Gap(5).
+				Height(36).Padding(0, 13).Gap(5).
 				AlignItems(myui.Center).
 				Radius(18).
 				Material(pillMat(true)).
-				Shadow(0, 8, 24, 0, ColorPillShadow).
 				Cursor(myui.CursorPointer).
 				Tooltip(tr.BackToInspect + " (Esc)").
 				Label(tr.BackToInspect)
@@ -119,7 +120,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			}
 			backBtn.Children(func() {
 				myui.Icon(c, IconArrowLeft).Size(13.5, 13.5).TextColor(ColorAccentCyan)
-				myui.Text(c, tr.BackToInspect).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
+				myui.Text(c, tr.BackToInspect).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
 			})
 			if backBtn.Clicked() {
 				st.ExitQuickEdit()
@@ -128,7 +129,6 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			homeBtn := myui.Box(c.Key("top-home-btn")).
 				Size(36, 36).Radius(18).Center().
 				Material(pillMat(true)).
-				Shadow(0, 8, 24, 0, ColorPillShadow).
 				Cursor(myui.CursorPointer).
 				Tooltip(tr.BackToHome).
 				Label(tr.BackToHome)
@@ -146,11 +146,10 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 
 		titleTip := fmt.Sprintf("%s (%d / %d)\n%s", curPath, st.Playlist.Index()+1, st.Playlist.Len(), tr.TitleClickTip)
 		titlePill := myui.Row(c.Key("title-pill")).
-			Height(36).MaxWidth(maxTitleW).Padding(0, 12).Gap(6).
+			Height(36).MaxWidth(maxTitleW).Padding(0, 13).Gap(7).
 			AlignItems(myui.Center).
 			Radius(18).
 			Material(pillMat(true)).
-			Shadow(0, 8, 24, 0, ColorPillShadow).
 			Cursor(myui.CursorPointer).
 			Tooltip(titleTip)
 		if titlePill.Hovered() {
@@ -170,7 +169,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			if modified {
 				myui.Row(c).Padding(2, 7).Radius(9).Gap(4).AlignItems(myui.Center).Background(ColorAccentSoft).Shrink(0).Children(func() {
 					myui.Box(c).Size(5, 5).Radius(2.5).Background(ColorAccentCyan).Shrink(0)
-					myui.Text(c, tr.EditedBadge).FontSize(10).FontWeight(600).TextColor(ColorAccentCyan).SingleLine().Shrink(0)
+					myui.Text(c, tr.EditedBadge).FontSize(10).FontWeight(600).TextColor(ColorAccentBright).SingleLine().Shrink(0)
 				})
 			}
 		})
@@ -179,132 +178,57 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 		}
 	})
 
-	// 3. Quick Edit Center 3-Workspace Switcher + Right Compare/Settings Bar
+	// 3. Quick Edit Top-Right Capsule (Blueprint Fig. 2): [Hold \ Original | ⚙]
 	if st.Mode == app.ModeQuickEdit {
-		// Center 3-Workspace Segmented Liquid Glass Capsule: [ ✂ 裁剪构图 | ☀ 光色调节 | ✎ 矢量标注 ]
-		if stageW >= 620 {
-			centerLeft := float32(0)
-			if st.SidebarOpen {
-				centerLeft = 36
-			}
-			centerWrap := myui.Row(c.Key("qe-center-tabs-wrap")).
-				Absolute().Top(12).Left(centerLeft).Right(rightOffset - 16).
-				Justify(myui.Center).
-				PassThrough()
-			centerWrap.Children(func() {
-				tabsPill := myui.Row(c.Key("qe-workspace-tabs")).
-					Height(36).Padding(3, 4).Gap(3).
-					AlignItems(myui.Center).
-					Radius(18).
-					Material(pillMat(false)).
-					Shadow(0, 10, 26, 0, ColorPillShadow)
-				if tabsPill.Hovered() {
-					topHovered = true
-				}
-				tabs := []struct {
-					tab   app.EditTab
-					key   string
-					ico   *myui.SVG
-					label string
-				}{
-					{app.EditTabCrop, "tab-crop", IconCrop, tr.TabCrop},
-					{app.EditTabAdjust, "tab-adjust", IconSliders, tr.TabAdjust},
-					{app.EditTabAnnotate, "tab-annotate", IconAnnotate, tr.TabAnnotate},
-				}
-				tabsPill.Children(func() {
-					for _, item := range tabs {
-						item := item
-						active := st.EditTab == item.tab
-						btn := myui.Row(c.Key(item.key)).
-							Height(28).Padding(0, 12).Gap(6).
-							AlignItems(myui.Center).
-							Cursor(myui.CursorPointer).
-							Label(item.label)
-						hovered := btn.Hovered()
-						if active || hovered {
-							StyleGlassCard(btn, 14, active, hovered)
-						} else {
-							btn.Radius(14)
-						}
-						fg := ColorTextSecondary
-						icoCol := ColorTextSecondary
-						if active {
-							fg = ColorTextPrimary
-							icoCol = ColorAccentBright
-						} else if hovered {
-							fg = ColorTextPrimary
-						}
-						btn.Children(func() {
-							myui.Icon(c, item.ico).Size(13.5, 13.5).TextColor(icoCol)
-							t := myui.Text(c, item.label).FontSize(12).TextColor(fg).SingleLine()
-							if active {
-								t.FontWeight(600)
-							}
-						})
-						if btn.Clicked() && st.EditTab != item.tab {
-							st.EditTab = item.tab
-							a.annotateUI.SelectedIdx = -1
-							st.Viewport.Fit()
-						}
-					}
-				})
-			})
-		}
-
-		// Top-Right Quick Edit Utility Capsule: [Hold \ Original | Compare | ⚙]
 		holding := c.KeyDown(myui.KeyBackslash)
 		qeRight := myui.Row(c.Key("qe-right-pill")).
 			Absolute().Top(12).Right(rightOffset).
 			Height(36).Padding(4, 6).Gap(3).
 			AlignItems(myui.Center).
 			Radius(18).
-			Material(pillMat(false)).
-			Shadow(0, 8, 24, 0, ColorPillShadow)
+			Material(pillMat(false))
 		if qeRight.Hovered() {
 			topHovered = true
 		}
 		qeRight.Children(func() {
 			origBtn := myui.Row(c.Key("orig-pill")).
-				Height(28).Padding(0, 10).Gap(5).
-				AlignItems(myui.Center).Radius(14).
+				Height(28).Padding(0, 10).Gap(6).
+				AlignItems(myui.Center).
 				Cursor(myui.CursorPointer).
 				Tooltip(tr.HoldOriginalTip)
 			a.origPillPressed = origBtn.Pressed()
-			if holding || a.origPillPressed {
+			activeHold := holding || a.origPillPressed
+			if activeHold {
 				a.CompareHoldActive = true
-				StyleGlassCard(origBtn, 14, true, false)
-			} else if origBtn.Hovered() {
-				origBtn.Background(ColorPillHover)
 			}
+			StyleMattePill(origBtn, 14, activeHold, origBtn.Hovered())
 			origBtn.Children(func() {
 				lblCol := ColorTextSecondary
 				if a.CompareHoldActive {
-					lblCol = ColorAccentBright
+					lblCol = ColorTextPrimary
 				}
+				myui.Text(c, tr.HoldPrefix).FontSize(11.5).TextColor(lblCol).SingleLine()
 				myui.Box(c).Padding(1, 5).Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
 					myui.Text(c, `\`).FontSize(10.5).Font("monospace").TextColor(ColorTextPrimary).SingleLine()
 				})
 				myui.Text(c, tr.HoldOriginal).FontSize(11.5).TextColor(lblCol).SingleLine()
 			})
 
-			if pillIconTextBtn(c, "btn-qe-split", IconCompare, tr.CompareTool, a.Recipe.SplitCompare, tr.CompareTool).Clicked() {
-				a.Recipe.SplitCompare = !a.Recipe.SplitCompare
-			}
-			if topGearBtn(c, "btn-qe-settings", st.SettingsOpen, tr.SettingsTip).Clicked() {
+			if topIconBtn(c, "btn-qe-settings", IconSettings, st.SettingsOpen, tr.SettingsTip).Clicked() {
 				st.SettingsOpen = !st.SettingsOpen
 			}
 		})
 		return topHovered
 	}
 
-	// 4. Inspect Mode Top-Right Capsule: [Fit | 1:1 | Rotate | Edit | ⚙]
+	// 4. Inspect Mode Top-Right Capsule (Blueprint Fig. 1 + Dual Icon CW/CCW Rotate):
+	//    [Fit | 1:1 | ↺ | ↻ | Edit | ⚙]
 	actionPill := myui.Row(c.Key("action-pill")).
 		Absolute().Top(12).Right(rightOffset).
 		Height(36).Padding(4, 6).Gap(2).
 		AlignItems(myui.Center).
 		Radius(18).
-		Material(pillMat(false)).
-		Shadow(0, 8, 24, 0, ColorPillShadow)
+		Material(pillMat(false))
 	if actionPill.Hovered() {
 		topHovered = true
 	}
@@ -312,23 +236,34 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	isActual := !st.Viewport.FitMode && st.Viewport.Percent(stageW, st.StageH, imgW, imgH, insets) == 100
 
 	actionPill.Children(func() {
-		if pillTextBtn(c, "btn-fit", tr.Fit, st.Viewport.FitMode, false, tr.FitTip).Clicked() {
+		if pillTextBtn(c, "btn-fit", tr.Fit, st.Viewport.FitMode, tr.FitTip).Clicked() {
 			st.Viewport.Fit()
 		}
-		if pillTextBtn(c, "btn-1to1", tr.ActualSize, isActual, false, tr.ActualSizeTip).Clicked() {
+		if pillTextBtn(c, "btn-1to1", tr.ActualSize, isActual, tr.ActualSizeTip).Clicked() {
 			if imgW > 0 && imgH > 0 {
 				st.Viewport.SetActualSize(-1, -1, stageW, st.StageH, imgW, imgH, insets)
 			}
 		}
-		if pillTextBtn(c, "btn-rotate", tr.Rotate, st.Viewport.Rotation90 != 0, false, tr.RotateTip).Clicked() {
+
+		myui.Box(c).Width(1).Height(15).Margin(0, 3).Background(ColorHairline)
+
+		// Counter-Clockwise 90° Icon Button [↺]
+		if topIconBtn(c, "btn-rotate-ccw", IconRotateCCW, false, tr.RotateCCWTip).Clicked() {
+			st.Viewport.RotateCCW()
+			a.Recipe.Crop = a.Recipe.Crop.RotateCCW()
+		}
+		// Clockwise 90° Icon Button [↻]
+		if topIconBtn(c, "btn-rotate-cw", IconRotate, false, tr.RotateCWTip).Clicked() {
 			st.Viewport.RotateCW()
 			a.Recipe.Crop = a.Recipe.Crop.RotateCW()
 		}
+
 		myui.Box(c).Width(1).Height(15).Margin(0, 3).Background(ColorHairline)
+
 		if pillIconTextBtn(c, "btn-edit", IconSliders, tr.Edit, false, tr.EditTip).Clicked() {
 			st.ToggleQuickEdit()
 		}
-		if topGearBtn(c, "btn-settings", st.SettingsOpen, tr.SettingsTip).Clicked() {
+		if topIconBtn(c, "btn-settings", IconSettings, st.SettingsOpen, tr.SettingsTip).Clicked() {
 			st.SettingsOpen = !st.SettingsOpen
 		}
 	})
@@ -336,22 +271,20 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	return topHovered
 }
 
-func topGearBtn(c *myui.Context, key string, active bool, tip string) myui.Element {
+func topIconBtn(c *myui.Context, key string, ico *myui.SVG, active bool, tip string) myui.Element {
 	btn := myui.Box(c.Key(key)).
-		Size(28, 28).Radius(14).Center().
+		Size(28, 28).Center().
 		Cursor(myui.CursorPointer).
 		Tooltip(tip).
 		Label(tip)
+	hovered := btn.Hovered()
+	StyleMattePill(btn, 14, active, hovered)
 	fg := ColorTextSecondary
-	if active {
-		StyleGlassCard(btn, 14, true, false)
-		fg = ColorAccentBright
-	} else if btn.Hovered() {
-		btn.Background(ColorPillHover)
+	if active || hovered {
 		fg = ColorTextPrimary
 	}
 	btn.Children(func() {
-		myui.Icon(c, IconSettings).Size(14.5, 14.5).TextColor(fg)
+		myui.Icon(c, ico).Size(14, 14).TextColor(fg)
 	})
 	return btn
 }
@@ -364,11 +297,7 @@ func pillIconTextBtn(c *myui.Context, key string, ico *myui.SVG, label string, a
 		Tooltip(tip).
 		Label(label)
 	hovered := btn.Hovered()
-	if active || hovered {
-		StyleGlassCard(btn, 14, active, hovered)
-	} else {
-		btn.Radius(14)
-	}
+	StyleMattePill(btn, 14, active, hovered)
 	fg := ColorTextSecondary
 	icoCol := ColorTextSecondary
 	if active {
@@ -376,7 +305,7 @@ func pillIconTextBtn(c *myui.Context, key string, ico *myui.SVG, label string, a
 		icoCol = ColorAccentBright
 	} else if hovered {
 		fg = ColorTextPrimary
-		icoCol = ColorAccentCyan
+		icoCol = ColorTextPrimary
 	}
 	btn.Children(func() {
 		myui.Icon(c, ico).Size(13.5, 13.5).TextColor(icoCol)
@@ -388,26 +317,17 @@ func pillIconTextBtn(c *myui.Context, key string, ico *myui.SVG, label string, a
 	return btn
 }
 
-func pillTextBtn(c *myui.Context, key, label string, active, accent bool, tip string) myui.Element {
+func pillTextBtn(c *myui.Context, key, label string, active bool, tip string) myui.Element {
 	btn := myui.Box(c.Key(key)).
 		Height(28).Padding(0, 10).Center().
 		Cursor(myui.CursorPointer).
 		Tooltip(tip).
 		Label(label)
 	hovered := btn.Hovered()
+	StyleMattePill(btn, 14, active, hovered)
 	textColor := ColorTextSecondary
-	if active {
-		StyleGlassCard(btn, 14, accent || true, false)
-		if accent {
-			textColor = ColorAccentBright
-		} else {
-			textColor = ColorTextPrimary
-		}
-	} else if hovered {
-		btn.Radius(14).Background(ColorPillHover)
+	if active || hovered {
 		textColor = ColorTextPrimary
-	} else {
-		btn.Radius(14)
 	}
 	btn.Children(func() {
 		t := myui.Text(c, label).FontSize(12).TextColor(textColor).SingleLine()
