@@ -3,8 +3,6 @@ package ui
 import (
 	"time"
 
-	"aicsiy/internal/app"
-
 	myui "github.com/egoist/mygo/ui"
 )
 

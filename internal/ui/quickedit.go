@@ -244,7 +244,7 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 			flipHBtn.Children(func() { myui.Icon(c, IconFlipH).Size(13, 13).TextColor(flipHCol) })
 			if flipHBtn.Clicked() {
 				a.Recipe.FlipH = !a.Recipe.FlipH
-				a.Recipe.Crop = a.Recipe.Crop.FlipHorizontal()
+				a.Recipe.Crop = a.Recipe.Crop.FlipHoriz()
 			}
 
 			flipVBtn := myui.Box(c.Key("qe-flipv")).Size(24, 24).Center().Cursor(myui.CursorPointer).Tooltip(tr.FlipV).Label(tr.FlipV)
@@ -258,7 +258,7 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 			flipVBtn.Children(func() { myui.Icon(c, IconFlipV).Size(13, 13).TextColor(flipVCol) })
 			if flipVBtn.Clicked() {
 				a.Recipe.FlipV = !a.Recipe.FlipV
-				a.Recipe.Crop = a.Recipe.Crop.FlipVertical()
+				a.Recipe.Crop = a.Recipe.Crop.FlipVert()
 			}
 		})
 
@@ -326,11 +326,11 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context) {
 			key string
 			lbl string
 		}{
-			{editor.PresetNone, "none", tr.PresetOrig},
-			{editor.PresetVivid, "vivid", tr.PresetVivid},
-			{editor.PresetWarm, "warm", tr.PresetWarm},
-			{editor.PresetCool, "cool", tr.PresetCool},
-			{editor.PresetMono, "mono", tr.PresetMono},
+			{editor.FilmOriginal, "none", tr.PresetOrig},
+			{editor.FilmVivid, "vivid", tr.PresetVivid},
+			{editor.FilmGolden, "warm", tr.PresetWarm},
+			{editor.FilmNordic, "cool", tr.PresetCool},
+			{editor.FilmSilverBW, "mono", tr.PresetMono},
 		}
 		presetTrack.Children(func() {
 			for _, fp := range presets {

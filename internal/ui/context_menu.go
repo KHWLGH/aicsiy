@@ -8,8 +8,7 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-// buildStageContextMenu attaches a bespoke Apple Liquid Glass right-click context menu
-// to the stage surface using MyGo's headless ui.ContextMenuBase.
+// buildStageContextMenu attaches an Apple Liquid Glass right-click context menu to the stage.
 func (a *AppUI) buildStageContextMenu(
 	c *myui.Context,
 	target myui.Element,
@@ -21,9 +20,9 @@ func (a *AppUI) buildStageContextMenu(
 
 	menu := myui.ContextMenuBase(c, target, &a.ctxMenuOpen)
 	menu.Popup(func(panel myui.Element) {
-		panel.Width(244).Padding(5).Gap(1).Radius(14).
+		panel.Width(244).Padding(5).Gap(1).Radius(13).
 			Material(a.modalGlass()).
-			Shadow(0, 18, 44, 0, ColorModalShadow)
+			Shadow(0, 16, 40, 0, ColorModalShadow)
 
 		cmd := cmdKeySymbol()
 
@@ -33,6 +32,9 @@ func (a *AppUI) buildStageContextMenu(
 			}
 			if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuOpenFolder, "", false, false).Clicked() {
 				a.openFolderPicker()
+			}
+			if ctxMenuItem(c, menu.Item(), IconPaste, tr.MenuPasteImage, cmd+"V", false, false).Clicked() {
+				a.pasteFromClipboard(c)
 			}
 
 			ctxMenuSep(c)
@@ -81,15 +83,22 @@ func (a *AppUI) buildStageContextMenu(
 			st.Viewport.RotateCW()
 			a.Recipe.Crop = a.Recipe.Crop.RotateCW()
 		}
+		if ctxMenuItem(c, menu.Item(), IconRotateCCW, tr.MenuRotateCCW, "Shift+R", false, false).Clicked() {
+			st.Viewport.RotateCCW()
+			a.Recipe.Crop = a.Recipe.Crop.RotateCCW()
+		}
 		a.buildViewDarkroomSubmenu(c, menu)
 
 		ctxMenuSep(c)
 
-		// --- Group 2: Output ---
+		// --- Group 2: Clipboard & Output ---
 		if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyImage, cmd+"C", false, false).Clicked() {
 			if a.onCopyShortcut != nil {
 				a.onCopyShortcut(c)
 			}
+		}
+		if ctxMenuItem(c, menu.Item(), IconPaste, tr.MenuPasteImage, cmd+"V", false, false).Clicked() {
+			a.pasteFromClipboard(c)
 		}
 		if ctxMenuItem(c, menu.Item(), IconSave, tr.MenuSaveCopy, cmd+"S", false, false).Clicked() {
 			if a.onSaveShortcut != nil {
@@ -126,7 +135,7 @@ func (a *AppUI) buildStageContextMenu(
 		if ctxMenuItem(c, menu.Item(), IconArrowLeft, tr.MenuCloseImage, "", false, false).Clicked() {
 			st.CloseImage()
 		}
-		if ctxMenuItem(c, menu.Item(), IconTrash, tr.MenuMoveToTrash, "", false, true).Clicked() {
+		if ctxMenuItem(c, menu.Item(), IconTrash, tr.MenuMoveToTrash, "Del", false, true).Clicked() {
 			a.trashCurrentImage(c)
 		}
 	})
@@ -137,7 +146,7 @@ func (a *AppUI) buildViewDarkroomSubmenu(c *myui.Context, menu myui.MenuParts) {
 	tr := a.tr()
 
 	sub := menu.SubmenuItem().
-		Height(26).FillWidth().Padding(0, 8).Radius(8).
+		Height(26).FillWidth().Padding(0, 8).Radius(7).
 		AlignItems(myui.Center).Gap(8).
 		Cursor(myui.CursorPointer).
 		Label(tr.MenuViewDarkroom)
@@ -146,21 +155,17 @@ func (a *AppUI) buildViewDarkroomSubmenu(c *myui.Context, menu myui.MenuParts) {
 	}
 	sub.Children(func() {
 		myui.Box(c).Size(15, 15).Center().Children(func() {
-			myui.Box(c).Size(7, 7).Radius(3.5).Background(ColorAccentCyan)
+			myui.Box(c).Size(6, 6).Radius(3).Background(ColorAccentCyan)
 		})
 		myui.Text(c, tr.MenuViewDarkroom).FontSize(12).TextColor(ColorTextPrimary).Grow(1).SingleLine()
 		myui.Icon(c, IconChevronRight).Size(12, 12).TextColor(ColorTextMuted)
 	})
 
 	menu.Submenu(sub, func(subPanel myui.Element) {
-		subPanel.Width(220).Padding(5).Gap(1).Radius(14).
+		subPanel.Width(220).Padding(5).Gap(1).Radius(13).
 			Material(a.modalGlass()).
 			Shadow(0, 16, 40, 0, ColorModalShadow)
 
-		if ctxMenuItem(c, menu.Item(), IconRotateCCW, tr.MenuRotateCCW, "Shift+R", false, false).Clicked() {
-			st.Viewport.RotateCCW()
-			a.Recipe.Crop = a.Recipe.Crop.RotateCCW()
-		}
 		if ctxMenuCheckItem(c, menu.CheckItem(st.Viewport.Pixelated), tr.MenuPixelZoom, "Z", st.Viewport.Pixelated).Clicked() {
 			st.Viewport.Pixelated = !st.Viewport.Pixelated
 			st.Settings.Pixelated = st.Viewport.Pixelated
@@ -206,7 +211,7 @@ func (a *AppUI) buildViewDarkroomSubmenu(c *myui.Context, menu myui.MenuParts) {
 
 func (a *AppUI) buildBackdropSubmenu(c *myui.Context, menu myui.MenuParts, title string) {
 	sub := menu.SubmenuItem().
-		Height(26).FillWidth().Padding(0, 8).Radius(8).
+		Height(26).FillWidth().Padding(0, 8).Radius(7).
 		AlignItems(myui.Center).Gap(8).
 		Cursor(myui.CursorPointer).
 		Label(title)
@@ -215,14 +220,14 @@ func (a *AppUI) buildBackdropSubmenu(c *myui.Context, menu myui.MenuParts, title
 	}
 	sub.Children(func() {
 		myui.Box(c).Size(15, 15).Center().Children(func() {
-			myui.Box(c).Size(7, 7).Radius(3.5).Background(ColorAccentCyan)
+			myui.Box(c).Size(6, 6).Radius(3).Background(ColorAccentCyan)
 		})
 		myui.Text(c, title).FontSize(12).TextColor(ColorTextPrimary).Grow(1).SingleLine()
 		myui.Icon(c, IconChevronRight).Size(12, 12).TextColor(ColorTextMuted)
 	})
 
 	menu.Submenu(sub, func(subPanel myui.Element) {
-		subPanel.Width(196).Padding(5).Gap(1).Radius(14).
+		subPanel.Width(196).Padding(5).Gap(1).Radius(13).
 			Material(a.modalGlass()).
 			Shadow(0, 14, 36, 0, ColorModalShadow)
 		a.buildBackdropRadios(c, menu)
@@ -236,15 +241,14 @@ func (a *AppUI) buildBackdropRadios(c *myui.Context, menu myui.MenuParts) {
 		bg    app.BgStyle
 		label string
 	}{
-		{app.BgAmbientDarkroom, tr.BgAmbient},
+		{app.BgDarkAcrylic, tr.BgDarkAcrylic},
 		{app.BgDarkroom, tr.BgDarkroom},
 		{app.BgPureBlack, tr.BgPureBlack},
-		{app.BgChecker, tr.BgChecker},
 	}
 	for _, opt := range styles {
 		selected := st.BgStyle == opt.bg
 		item := menu.RadioItem(selected).
-			Height(26).FillWidth().Padding(0, 8).Radius(8).
+			Height(26).FillWidth().Padding(0, 8).Radius(7).
 			AlignItems(myui.Center).Gap(8).
 			Cursor(myui.CursorPointer).
 			Label(opt.label)
@@ -259,21 +263,19 @@ func (a *AppUI) buildBackdropRadios(c *myui.Context, menu myui.MenuParts) {
 			})
 			fg := ColorTextPrimary
 			if selected {
-				fg = ColorAccentCyan
+				fg = ColorAccentBright
 			}
 			myui.Text(c, opt.label).FontSize(12).TextColor(fg).Grow(1).SingleLine()
 		})
 		if item.Clicked() {
-			st.BgStyle = opt.bg
-			st.Settings.BgStyle = opt.bg
-			st.PersistSettings()
+			st.SetBgStyle(opt.bg)
 			c.Toast(fmt.Sprintf(tr.ToastBackdropFmt, opt.label))
 		}
 	}
 }
 
 func ctxMenuItem(c *myui.Context, row myui.Element, ico *myui.SVG, label, shortcut string, accent, danger bool) myui.Element {
-	row.Height(26).FillWidth().Padding(0, 8).Radius(8).
+	row.Height(26).FillWidth().Padding(0, 8).Radius(7).
 		AlignItems(myui.Center).Gap(8).
 		Cursor(myui.CursorPointer).
 		Label(label)
@@ -284,8 +286,8 @@ func ctxMenuItem(c *myui.Context, row myui.Element, ico *myui.SVG, label, shortc
 		fg = myui.RGB(248, 113, 113)
 		icoColor = fg
 	} else if accent {
-		fg = ColorAccentCyan
-		icoColor = ColorAccentCyan
+		fg = ColorAccentBright
+		icoColor = ColorAccentBright
 	}
 
 	if row.Highlighted() {
@@ -304,14 +306,14 @@ func ctxMenuItem(c *myui.Context, row myui.Element, ico *myui.SVG, label, shortc
 		})
 		myui.Text(c, label).FontSize(12).TextColor(fg).Grow(1).SingleLine()
 		if shortcut != "" {
-			myui.Text(c, shortcut).FontSize(10.5).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
+			myui.Text(c, shortcut).FontSize(10.5).Font("monospace").TextColor(ColorTextMuted).SingleLine()
 		}
 	})
 	return row
 }
 
 func ctxMenuCheckItem(c *myui.Context, row myui.Element, label, shortcut string, checked bool) myui.Element {
-	row.Height(26).FillWidth().Padding(0, 8).Radius(8).
+	row.Height(26).FillWidth().Padding(0, 8).Radius(7).
 		AlignItems(myui.Center).Gap(8).
 		Cursor(myui.CursorPointer).
 		Label(label)
@@ -320,7 +322,7 @@ func ctxMenuCheckItem(c *myui.Context, row myui.Element, label, shortcut string,
 	}
 	fg := ColorTextPrimary
 	if checked {
-		fg = ColorAccentCyan
+		fg = ColorAccentBright
 	}
 	row.Children(func() {
 		myui.Box(c).Size(15, 15).Center().Children(func() {
@@ -330,7 +332,7 @@ func ctxMenuCheckItem(c *myui.Context, row myui.Element, label, shortcut string,
 		})
 		myui.Text(c, label).FontSize(12).TextColor(fg).Grow(1).SingleLine()
 		if shortcut != "" {
-			myui.Text(c, shortcut).FontSize(10.5).Font("monospace").TextColor(ColorTextSecondary).SingleLine()
+			myui.Text(c, shortcut).FontSize(10.5).Font("monospace").TextColor(ColorTextMuted).SingleLine()
 		}
 	})
 	return row

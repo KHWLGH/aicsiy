@@ -17,8 +17,8 @@ type paletteEntry struct {
 	run      func(c *myui.Context)
 }
 
-// buildCommandPalette renders the Raycast-inspired floating Liquid Glass command palette (Ctrl+K)
-// built on MyGo ui.Overlay + Modal backdrop for rapid actions & fuzzy folder image jump.
+// buildCommandPalette renders the Raycast-inspired floating command palette (Ctrl+K):
+// outer shell uses ModalGlass, inner rows use calm standard matte surfaces.
 func (a *AppUI) buildCommandPalette(c *myui.Context) {
 	st := a.State
 	entries := a.buildPaletteEntries()
@@ -57,7 +57,6 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 					}
 				})
 
-			// Keyboard navigation inside modal overlay
 			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
 				st.PaletteOpen = false
 				a.paletteQuery = ""
@@ -66,7 +65,6 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 			}
 
 			panel.Children(func() {
-				// Search input header
 				myui.Row(c.Key("cmd-search-row")).
 					FillWidth().Height(48).Padding(0, 14).Gap(10).
 					AlignItems(myui.Center).
@@ -78,7 +76,7 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 							Border(0, myui.Transparent).
 							FocusRingColor(myui.Transparent).
 							Placeholder(a.tr().CmdSearchPlaceholder).
-							Label(a.tr().CommandsLabel)
+							Label(a.tr().HintCommands)
 						if inp.Submitted() && len(entries) > 0 && a.paletteSelected < len(entries) {
 							act := entries[a.paletteSelected].run
 							st.PaletteOpen = false
@@ -95,9 +93,8 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 
 				myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 
-				// Results list (exact 9 full rows visible with clean 8px bottom breathing room)
-				myui.Scroll(c.Key("cmd-results-scroll")).Grow(1).FillWidth().Shrink(1).Children(func() {
-					myui.Column(c).FillWidth().Padding(8, 8, 8, 8).Gap(2).Children(func() {
+				myui.Scroll(c.Key("cmd-results-scroll")).Grow(1).FillWidth().Shrink(1).MinHeight(0).Children(func() {
+					myui.Column(c).FillWidth().Padding(8).Gap(2).Children(func() {
 						if len(entries) == 0 {
 							myui.Box(c).FillWidth().Padding(20).Center().Children(func() {
 								myui.Text(c, a.tr().CmdNoResults).FontSize(12.5).TextColor(ColorTextMuted)
@@ -108,14 +105,14 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 						for i, item := range entries {
 							i, item := i, item
 							selected := i == a.paletteSelected
-							row := myui.Row(c.Key("pal-"+item.id)).
+							row := myui.Row(c.Key("pal-" + item.id)).
 								FillWidth().Height(36).Padding(0, 10).Gap(10).
 								AlignItems(myui.Center).Radius(8).
 								Cursor(myui.CursorPointer).
 								Label(item.title)
 
 							if selected {
-								row.Background(ColorAccentSoft).Border(1, myui.RGBA(56, 189, 248, 0.35))
+								row.Background(ColorPillActive)
 							} else if row.Hovered() {
 								row.Background(ColorPillHover)
 							}
@@ -174,6 +171,10 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			run: func(_ *myui.Context) { a.openFolderPicker() },
 		},
 		{
+			id: "cmd-paste", title: tr.CmdPasteImage, shortcut: cmdKeySymbol() + "V",
+			run: func(c *myui.Context) { a.pasteFromClipboard(c) },
+		},
+		{
 			id: "cmd-edit", title: tr.CmdToggleEdit, shortcut: "E",
 			run: func(_ *myui.Context) { st.ToggleQuickEdit() },
 		},
@@ -201,13 +202,25 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			run: func(_ *myui.Context) { st.Viewport.Fit() },
 		},
 		{
-			id: "cmd-rot", title: tr.CmdRotateCW, shortcut: "R",
-			run: func(_ *myui.Context) { st.Viewport.RotateCW() },
+			id: "cmd-rot-cw", title: tr.CmdRotateCW, shortcut: "R",
+			run: func(_ *myui.Context) {
+				st.Viewport.RotateCW()
+				a.Recipe.Crop = a.Recipe.Crop.RotateCW()
+			},
+		},
+		{
+			id: "cmd-rot-ccw", title: tr.CmdRotateCCW, shortcut: "Shift+R",
+			run: func(_ *myui.Context) {
+				st.Viewport.RotateCCW()
+				a.Recipe.Crop = a.Recipe.Crop.RotateCCW()
+			},
 		},
 		{
 			id: "cmd-pix", title: tr.CmdTogglePixel, shortcut: "Z",
 			run: func(c *myui.Context) {
 				st.Viewport.Pixelated = !st.Viewport.Pixelated
+				st.Settings.Pixelated = st.Viewport.Pixelated
+				st.PersistSettings()
 				if st.Viewport.Pixelated {
 					c.Toast(tr.ToastPixelOn)
 				} else {
@@ -252,7 +265,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			run: func(_ *myui.Context) { st.CloseImage() },
 		},
 		{
-			id: "cmd-trash", title: tr.CmdTrashFile,
+			id: "cmd-trash", title: tr.CmdTrashFile, shortcut: "Del",
 			run: func(c *myui.Context) { a.trashCurrentImage(c) },
 		},
 		{
@@ -265,7 +278,6 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 	}
 
 	out := make([]paletteEntry, 0, 32)
-	// When query is non-empty, prioritize matching folder images right at the top for instant jump!
 	matches := st.Playlist.Filter(q)
 	if q != "" {
 		for _, m := range matches {

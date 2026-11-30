@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"math"
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/cache"
