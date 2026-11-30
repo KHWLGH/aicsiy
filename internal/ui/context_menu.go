@@ -259,7 +259,9 @@ func (a *AppUI) buildBackdropRadios(c *myui.Context, menu myui.MenuParts) {
 		label string
 	}{
 		{app.BgDarkAcrylic, tr.BgDarkAcrylic},
+		{app.BgAmbient, tr.BgAmbient},
 		{app.BgDarkroom, tr.BgDarkroom},
+		{app.BgGalleryLight, tr.BgGalleryLight},
 		{app.BgPureBlack, tr.BgPureBlack},
 	}
 	for _, opt := range styles {
@@ -288,6 +290,13 @@ func (a *AppUI) buildBackdropRadios(c *myui.Context, menu myui.MenuParts) {
 			st.SetBgStyle(opt.bg)
 			c.Toast(fmt.Sprintf(tr.ToastBackdropFmt, opt.label))
 		}
+	}
+
+	ctxMenuSep(c)
+	if ctxMenuCheckItem(c, menu.CheckItem(st.Settings.ShowAlphaGrid), tr.SetAlphaGridTitle, "", st.Settings.ShowAlphaGrid).Clicked() {
+		st.Settings.ShowAlphaGrid = !st.Settings.ShowAlphaGrid
+		st.Settings.AlphaGridCustomized = true
+		st.PersistSettings()
 	}
 }
 

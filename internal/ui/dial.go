@@ -28,6 +28,24 @@ var Mode float
 var Clarity float
 var WinActive float
 var Contrast float
+var RootVeil float
+var LightStage float
+
+func dialGlassLens(t float, bezel float) float {
+	if bezel <= 0.0 || t >= bezel {
+		return 0.0
+	}
+	u := 1.0 - max(t, 0.0)/bezel
+	v := 1.0 - u*u*u*u
+	a := sqrt(v * sqrt(v))
+	b := u * u * u
+	n := sqrt(a*a + b*b)
+	s := b / n
+	c := a / n
+	st := s / 1.5
+	ct := sqrt(1.0 - st*st)
+	return (s*ct - c*st) / (c*ct + s*st) / 1.1180340
+}
 
 func Fragment(dst vec4, pos vec2) vec4 {
 	rs := rectSize()
@@ -47,51 +65,52 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	cylLight := pow(clamp(cos(theta*1.12), 0.0, 1.0), 1.35)
 	activeMod := 0.74 + 0.26*WinActive
 
-	// Curved n=1.52 Liquid Glass meniscus refraction along outer 22 DIPs
+	// Calibrated n=1.5 Snell's-law Liquid Glass meniscus refraction along outer 26 DIPs
 	nrm := vec2(dx, dy) / max(dist, 0.001)
-	bezelCurve := clamp(1.0-outerEdge/22.0, 0.0, 1.0)
-	refractPos := pos - nrm*(bezelCurve*bezelCurve*14.0)
-	bg := backdropSample(refractPos)
+	bezelW := 26.0
+	bezelCurve := clamp(1.0-max(outerEdge, 0.0)/bezelW, 0.0, 1.0)
+	lens := dialGlassLens(max(outerEdge, 0.0), bezelW)
+	disp := nrm * (1.60 * bezelW * lens)
+	bgR := backdropSample(pos - disp*1.05)
+	bg := backdropSample(pos - disp)
+	bgB := backdropSample(pos - disp*0.95)
+	photoRGB := clamp(vec3(bgR.r/max(bgR.a, 0.001), bg.g/max(bg.a, 0.001), bgB.b/max(bgB.a, 0.001)), vec3(0.0), vec3(1.0))
 
 	// Smooth pearlescent internal optical sheen (pure glass — zero mechanical grooves!)
-	domeSheen := smoothstep(rs.y, 0.0, pos.y) * (0.065 + 0.045*cylLight) * activeMod
-	meniscus := pow(bezelCurve, 2.0) * (0.075 + 0.14*cylLight) * activeMod
-	outerRim := smoothstep(1.5+0.55*Contrast, 0.0, abs(outerEdge-0.75)) * (0.20 + 0.25*Contrast + 0.56*cylLight) * activeMod
+	domeSheen := smoothstep(rs.y, 0.0, pos.y) * (0.060 + 0.042*cylLight) * activeMod
+	meniscus := pow(bezelCurve, 1.85) * (0.075 + 0.15*cylLight) * activeMod
+	outerRim := smoothstep(1.5+0.55*Contrast, 0.0, abs(outerEdge-0.75)) * (0.22 + 0.25*Contrast + 0.56*cylLight) * activeMod
 
 	// Subtle rotating caustic shimmer locked gently to wheel motion
 	wheelTheta := theta - WheelRad
 	caustic := (sin(wheelTheta*18.0)*0.5 + 0.5) * 0.012 * cylLight * bezelCurve * activeMod
 
+	veilCeil := min(RootVeil+0.42, 0.90)
+	contentCov := smoothstep(RootVeil+0.03, max(veilCeil, RootVeil+0.08), bg.a)
+	luma := dot(photoRGB, vec3(0.2126, 0.7152, 0.0722))
+	vib := mix(vec3(luma), photoRGB, 1.40)
+
+	var roamBase vec3
+	var roamA float
+	if LightStage > 0.5 {
+		roamBase = mix(vec3(0.125, 0.140, 0.178), clamp(vib*0.48+vec3(0.05, 0.06, 0.08), vec3(0.0), vec3(1.0)), mix(0.32, 0.54, Clarity))
+		roamA = clamp(mix(0.86, 0.74, Clarity)+outerRim*0.22, 0.0, 0.96)
+	} else {
+		roamBase = mix(vec3(0.084, 0.098, 0.134), clamp(vib*0.68+vec3(0.048, 0.060, 0.086), vec3(0.0), vec3(1.0)), mix(0.56, 0.82, Clarity))
+		roamA = clamp(mix(0.80, 0.58, Clarity)+outerRim*0.26, 0.0, 0.94)
+	}
+	roamRGB := roamBase + vec3(0.92, 0.96, 1.0)*(domeSheen+meniscus+caustic)
+
 	var glassRGB vec3
 	var alpha float
-	if Mode < 0.5 {
-		// Over OS Dark Acrylic (!roaming): translucent alpha so real desktop blur breathes through
-		baseRGB := vec3(0.145, 0.168, 0.222)
-		glassRGB = baseRGB + vec3(0.90, 0.96, 1.0)*(domeSheen+meniscus+caustic)
-		baseAlpha := mix(0.46, 0.30, Clarity)
-		alpha = clamp(baseAlpha+meniscus*0.42+outerRim*0.52, 0.0, 0.86)
-	} else if Mode < 1.5 {
-		// Over solid Darkroom / Pure Black (!roaming): sculpted translucent smoked crystal
-		luma := dot(bg.rgb, vec3(0.2126, 0.7152, 0.0722))
-		lifted := mix(bg.rgb, vec3(luma), 0.18) + vec3(0.075, 0.088, 0.118)
-		glassRGB = lifted + vec3(0.90, 0.96, 1.0)*(domeSheen+meniscus+caustic)
-		baseAlpha := mix(0.84, 0.70, Clarity)
-		alpha = clamp(baseAlpha+outerRim*0.24, 0.0, 0.94)
+	if Mode < 0.5 || (Mode > 1.5 && RootVeil > 0.001) {
+		acrRGB := vec3(0.142, 0.165, 0.218) + vec3(0.90, 0.96, 1.0)*(domeSheen+meniscus+caustic)
+		acrA := clamp(mix(0.46, 0.28, Clarity)+meniscus*0.42+outerRim*0.52, 0.0, 0.88)
+		glassRGB = mix(acrRGB, roamRGB, contentCov)
+		alpha = mix(acrA, roamA, contentCov)
 	} else {
-		// Roaming over zoomed photo: alpha-aware refraction so regions past photo edge never sample black!
-		photoCov := smoothstep(0.05, 0.85, bg.a)
-		photoRGB := bg.rgb / max(bg.a, 0.001)
-		luma := dot(photoRGB, vec3(0.2126, 0.7152, 0.0722))
-		vib := mix(vec3(luma), photoRGB, 1.38)
-		smoked := mix(vec3(0.088, 0.102, 0.138), clamp(vib*0.58+vec3(0.055, 0.068, 0.096), vec3(0.0), vec3(1.0)), mix(0.55, 0.76, Clarity))
-		roamRGB := smoked + vec3(0.92, 0.96, 1.0)*(domeSheen+meniscus+caustic)
-		roamA := clamp(mix(0.80, 0.66, Clarity)+outerRim*0.26, 0.0, 0.94)
-
-		acrRGB := vec3(0.145, 0.168, 0.222) + vec3(0.90, 0.96, 1.0)*(domeSheen+meniscus+caustic)
-		acrA := clamp(mix(0.46, 0.30, Clarity)+meniscus*0.42+outerRim*0.52, 0.0, 0.86)
-
-		glassRGB = mix(acrRGB, roamRGB, photoCov)
-		alpha = mix(acrA, roamA, photoCov)
+		glassRGB = roamRGB
+		alpha = roamA
 	}
 
 	// Luminous top-lit specular glass crown rim arc
@@ -114,8 +133,10 @@ var (
 	uDialCenterY   = dialFig2Shader.Uniform("CenterY")
 	uDialMode      = dialFig2Shader.Uniform("Mode")
 	uDialClarity   = dialFig2Shader.Uniform("Clarity")
-	uDialWinActive = dialFig2Shader.Uniform("WinActive")
-	uDialContrast  = dialFig2Shader.Uniform("Contrast")
+	uDialWinActive  = dialFig2Shader.Uniform("WinActive")
+	uDialContrast   = dialFig2Shader.Uniform("Contrast")
+	uDialRootVeil   = dialFig2Shader.Uniform("RootVeil")
+	uDialLightStage = dialFig2Shader.Uniform("LightStage")
 )
 
 // DialState tracks pointer scrubbing interaction on the Liquid Glass arc dial.
@@ -274,9 +295,11 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 				Float(uDialMode, mode).
 				Float(uDialClarity, clarity).
 				Float(uDialWinActive, winAct).
-				Float(uDialContrast, contrastF)
+				Float(uDialContrast, contrastF).
+				Float(uDialRootVeil, a.activeRootVeil()).
+				Float(uDialLightStage, a.lightStageFlag())
 			dialFig2Shader.Draw(p, r, shader.Options{
-				BackdropBlur: 22,
+				BackdropBlur: clamp32F(4.8-clarity*3.5, 1.3, 4.8),
 				Values:       a.dial.vals,
 			})
 		} else {

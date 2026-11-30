@@ -289,8 +289,12 @@ func (a *AppUI) tr() *i18n.Strings {
 func (a *AppUI) bgLabel(bg app.BgStyle) string {
 	tr := a.tr()
 	switch bg {
+	case app.BgAmbient:
+		return tr.BgAmbient
 	case app.BgDarkroom:
 		return tr.BgDarkroom
+	case app.BgGalleryLight:
+		return tr.BgGalleryLight
 	case app.BgPureBlack:
 		return tr.BgPureBlack
 	default:
@@ -494,17 +498,29 @@ func (a *AppUI) View(c *myui.Context) {
 			veil = 0.34
 		}
 		c.Root().Background(myui.RGBA(12, 14, 20, veil))
-	} else if st.BgStyle == app.BgPureBlack {
-		c.Root().Background(ColorPureBlackBg)
 	} else {
-		c.Root().Background(ColorDarkroomBg)
+		switch st.BgStyle {
+		case app.BgPureBlack:
+			c.Root().Background(ColorPureBlackBg)
+		case app.BgGalleryLight:
+			c.Root().Background(ColorGalleryLightBg)
+		case app.BgAmbient:
+			c.Root().Background(ColorAmbientBaseBg)
+		default:
+			c.Root().Background(ColorDarkroomBg)
+		}
 	}
 
 	root := myui.Box(c.Key("aicsiy-root")).Fill()
 	if !hasOSAcrylic {
-		if st.BgStyle == app.BgPureBlack {
+		switch st.BgStyle {
+		case app.BgPureBlack:
 			root.Background(ColorPureBlackBg)
-		} else {
+		case app.BgGalleryLight:
+			root.Background(ColorGalleryLightBg)
+		case app.BgAmbient:
+			root.Background(ColorAmbientBaseBg)
+		default:
 			root.Background(ColorDarkroomBg)
 		}
 	}
@@ -535,6 +551,8 @@ func (a *AppUI) View(c *myui.Context) {
 					// (held steady across focus & minimize transitions so sidebar opacity never jumps).
 					drawerAlpha := clamp32F(0.26+baseVeil*0.65, 0.22, 0.88)
 					drawer.Background(myui.RGBA(14, 16, 22, drawerAlpha))
+				} else if st.BgStyle == app.BgGalleryLight {
+					drawer.Background(myui.RGBA(20, 23, 30, 0.96))
 				} else {
 					drawer.Material(a.drawerGlass())
 				}

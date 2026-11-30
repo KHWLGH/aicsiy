@@ -374,10 +374,12 @@ type Strings struct {
 	MenuCloseImage     string
 	MenuMoveToTrash    string
 
-	// 3 Clean Darkroom Backdrops (Checkerboard Removed)
-	BgDarkAcrylic string
-	BgDarkroom    string
-	BgPureBlack   string
+	// 5 Canvas Presentation Forms + In-Bounds Alpha Grid
+	BgDarkAcrylic  string
+	BgAmbient      string
+	BgDarkroom     string
+	BgGalleryLight string
+	BgPureBlack    string
 
 	// Toasts
 	ToastPinned        string
@@ -442,6 +444,7 @@ type Strings struct {
 	SetBgTitle             string
 	SetBgDesc              string
 	SetAcrylicOpacityTitle string
+	SetAlphaGridTitle      string
 	ZoomFineHeading        string
 	ZoomCustomLabel        string
 	SetGlassTitle       string
@@ -771,7 +774,7 @@ var zhStrings = Strings{
 	CmdRotateCW:          "顺时针旋转 90°",
 	CmdRotateCCW:         "逆时针旋转 90°",
 	CmdTogglePixel:       "切换像素锐利放大",
-	CmdCycleBg:           "切换暗房底色（暗色亚克力 / 无色偏炭灰 / 极夜纯黑）",
+	CmdCycleBg:           "切换画布形式（暗色亚克力 / 氛围流光 / 暗房柔灰 / 画廊白卡 / 纯黑影院）",
 	CmdCopyImage:         "复制合成图到剪贴板",
 	CmdSaveCopy:          "保存编辑副本...",
 	CmdCopyPath:          "复制当前文件完整路径",
@@ -810,9 +813,11 @@ var zhStrings = Strings{
 	MenuCloseImage:     "关闭图片",
 	MenuMoveToTrash:    "移至回收站",
 
-	BgDarkAcrylic: "暗色亚克力",
-	BgDarkroom:    "无色偏炭灰",
-	BgPureBlack:   "极夜纯黑",
+	BgDarkAcrylic:  "暗色亚克力",
+	BgAmbient:      "氛围流光",
+	BgDarkroom:     "暗房柔灰",
+	BgGalleryLight: "画廊白卡",
+	BgPureBlack:    "纯黑影院",
 
 	ToastPinned:         "已开启窗口置顶",
 	ToastUnpinned:       "已取消窗口置顶",
@@ -872,9 +877,10 @@ var zhStrings = Strings{
 	SetLangTitle:       "界面语言",
 	SetLangDesc:        "即时切换界面、右键菜单与系统文件对话框语言",
 	SetLangAuto:        "跟随系统",
-	SetBgTitle:             "暗房画布底色",
-	SetBgDesc:              "默认采用平台原生暗色亚克力材质，也可切换纯色参考暗房 (快捷键 B)",
+	SetBgTitle:             "画布形式",
+	SetBgDesc:              "选择看图画布的呈现质感（快捷键 B 循环切换）",
 	SetAcrylicOpacityTitle: "亚克力浓淡",
+	SetAlphaGridTitle:      "透明区域棋盘格",
 	ZoomFineHeading:        "缩放",
 	ZoomCustomLabel:        "倍率",
 	SetGlassTitle:       "液态玻璃",
@@ -1204,7 +1210,7 @@ var enStrings = Strings{
 	CmdRotateCW:          "Rotate 90° Clockwise",
 	CmdRotateCCW:         "Rotate 90° Counter-Clockwise",
 	CmdTogglePixel:       "Toggle Pixelated Crisp Zoom",
-	CmdCycleBg:           "Cycle Backdrop (Dark Acrylic / Charcoal / Pure Black)",
+	CmdCycleBg:           "Cycle Canvas Style (Acrylic / Ambient / Studio / Light / Black)",
 	CmdCopyImage:         "Copy Edited Image to Clipboard",
 	CmdSaveCopy:          "Save Edited Copy...",
 	CmdCopyPath:          "Copy Current File Path",
@@ -1243,9 +1249,11 @@ var enStrings = Strings{
 	MenuCloseImage:     "Close Image",
 	MenuMoveToTrash:    "Move to Trash",
 
-	BgDarkAcrylic: "Dark Acrylic",
-	BgDarkroom:    "Neutral Charcoal",
-	BgPureBlack:   "Pure Black",
+	BgDarkAcrylic:  "Dark Acrylic",
+	BgAmbient:      "Ambient Glow",
+	BgDarkroom:     "Studio Matte",
+	BgGalleryLight: "Gallery Light",
+	BgPureBlack:    "Pure Black",
 
 	ToastPinned:         "Pinned always on top",
 	ToastUnpinned:       "Unpinned",
@@ -1305,9 +1313,10 @@ var enStrings = Strings{
 	SetLangTitle:       "Interface Language",
 	SetLangDesc:        "Switch UI, context menus, and native file dialogs immediately",
 	SetLangAuto:        "System Auto",
-	SetBgTitle:             "Darkroom Backdrop",
-	SetBgDesc:              "Native OS Dark Acrylic by default, or opaque neutral studio backdrops (Shortcut: B)",
+	SetBgTitle:             "Canvas Style",
+	SetBgDesc:              "Choose canvas presentation style (Shortcut: B)",
 	SetAcrylicOpacityTitle: "Acrylic Tint",
+	SetAlphaGridTitle:      "Transparency Grid",
 	ZoomFineHeading:        "Zoom",
 	ZoomCustomLabel:        "Scale",
 	SetGlassTitle:       "Liquid Glass",

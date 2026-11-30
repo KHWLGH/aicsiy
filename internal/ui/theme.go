@@ -15,10 +15,12 @@ import (
 //   1. Navigation & Transient Floating Layer -> glass.Glass (Regular / Clear, zero muddy drop shadows)
 //   2. Content & Panel Interior Layer        -> Calm standard matte grouped surfaces (zero Glass-on-Glass)
 var (
-	ColorDarkroomBg          = myui.Hex("#161618")              // Reference neutral darkroom charcoal
+	ColorDarkroomBg          = myui.Hex("#22252C")              // Studio Matte neutral mid-dark gray
 	ColorAcrylicVeil         = myui.RGBA(10, 12, 18, 0.03)      // Near-zero 3% veil so 97% genuine Windows 11 Dark Acrylic shines through
 	ColorAcrylicVeilInactive = myui.RGBA(16, 18, 24, 0.74)      // Harmonized unfocused darkroom slate masking DWM's flat #2B2B2B inactive fallback
-	ColorPureBlackBg       = myui.Hex("#0A0A0C")              // OLED pure black
+	ColorPureBlackBg         = myui.Hex("#060608")              // Zero-glow OLED pure black
+	ColorAmbientBaseBg       = myui.Hex("#141720")              // Base studio slate under Ambient Glow aura
+	ColorGalleryLightBg      = myui.Hex("#ECEEF2")              // Soft warm-neutral Gallery Light mat
 	ColorTextPrimary       = myui.Hex("#F8FAFC")              // High-contrast crisp white primary label
 	ColorTextSecondary     = myui.Hex("#CBD5E1")              // Clear readable secondary label
 	ColorTextMuted         = myui.Hex("#8B95A5")              // Legible quiet metadata / hint label

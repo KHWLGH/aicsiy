@@ -12,6 +12,8 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
+const settingsRailWidth = float32(196)
+
 type settingsSegOption struct {
 	key    string
 	label  string
@@ -19,49 +21,46 @@ type settingsSegOption struct {
 	onTap  func()
 }
 
-// buildSettingsCenter renders a clean, balanced two-pane Settings modal:
-//   - Left navigation rail and right content header share an exact 52px baseline (zero vertical drift)
-//   - Clipped rounded preference cards with uniform 46px row rhythm and flush-right controls
-//   - Auto-sized segmented pills that never clip CJK or English labels
-//   - Consistent slider column alignment with live right-aligned tabular readouts
+// buildSettingsCenter renders aicsiy's GNOME libadwaita-inspired Settings window paired with
+// a split-material optical surface:
+//   - Left AdwNavigationSplitView sidebar (196px): borderless flat HeaderBar, semantic category clusters,
+//     and borderless tonal selection pills over translucent refractive Liquid Glass
+//   - Right AdwPreferencesPage: flat centered-title HeaderBar with circular close pill, AdwClamp centered
+//     column, and borderless .boxed-list elevated cards over luminance-clamped dark velvet (>=9:1 contrast)
 func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
 	winW, winH := c.Size()
-	panelW := clamp32F(winW-56, 600, 728)
-	panelH := clamp32F(winH-48, 460, 556)
+	panelW := clamp32F(winW-48, 616, 744)
+	panelH := clamp32F(winH-40, 480, 608)
 
 	myui.Overlay(c, func() {
+		// Gentle ambient focus veil so canvas backdrop & Liquid Glass updates remain clearly visible live!
 		backdrop := myui.Column(c.Key("settings-backdrop")).
 			Absolute().Fill().
 			Center().
-			Padding(24).
-			Background(myui.RGBA(4, 5, 8, 0.44)).
+			Padding(20).
+			Background(myui.RGBA(4, 6, 10, 0.24)).
 			Transition(myui.ElementTransition{
-				Duration: 130 * time.Millisecond,
+				Duration: 125 * time.Millisecond,
 				Enter:    &myui.Motion{Opacity: 0},
 			}).
 			Modal()
 
 		backdrop.Children(func() {
-			panelBorder := myui.RGBA(255, 255, 255, 0.12)
-			if st.Settings.IncreaseContrast {
-				panelBorder = myui.RGBA(255, 255, 255, 0.28)
-			}
 			panel := myui.Row(c.Key("settings-panel")).
 				Width(panelW).Height(panelH).
 				Radius(16).Clip().
-				Border(1, panelBorder).
-				Shadow(0, 24, 60, 0, myui.RGBA(0, 0, 0, 0.46)).
+				Shadow(0, 22, 56, 0, myui.RGBA(0, 0, 0, 0.48)).
 				Transition(myui.ElementTransition{
-					Duration: 155 * time.Millisecond,
-					Enter:    &myui.Motion{Y: 6, Scale: 0.98, Opacity: 0},
+					Duration: 150 * time.Millisecond,
+					Enter:    &myui.Motion{Y: 6, Scale: 0.985, Opacity: 0},
 				}).
 				Role(myui.RoleDialog).
 				Label(tr.SettingsTitle)
 
 			panel.Draw(func(p *myui.Painter, r myui.Rect) {
-				a.drawSettingsGlassPanel(p, r, 16)
+				a.drawSettingsGlassPanel(p, r, 16, settingsRailWidth)
 			})
 
 			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
@@ -70,89 +69,101 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 			}
 
 			panel.Children(func() {
-				// 1. Left Navigation Rail (flush full-height, zero margin overflow!)
+				// 1. GNOME AdwNavigationSplitView Left Sidebar (borderless headerbar + grouped tonal pills)
 				rail := myui.Column(c.Key("settings-nav-rail")).
-					Width(180).FillHeight().Shrink(0).
-					Background(myui.RGBA(6, 8, 13, 0.22))
+					Width(settingsRailWidth).FillHeight().Shrink(0)
 				rail.Children(func() {
-					// Top title bar aligned strictly to the 52px right-pane header
+					// Flat borderless HeaderBar with centered "Settings" title
 					myui.Row(c.Key("settings-rail-hdr")).
-						FillWidth().Height(52).Padding(0, 16).Gap(9).
-						AlignItems(myui.Center).Shrink(0).
+						FillWidth().Height(48).Padding(0, 14).
+						Center().Shrink(0).
+						DragWindow().
 						Children(func() {
-							myui.Box(c).Size(18, 18).Center().Shrink(0).Children(func() {
-								myui.Icon(c, IconSettings).Size(14.5, 14.5).TextColor(ColorAccentBright)
-							})
 							myui.Text(c, tr.SettingsTitle).
 								FontSize(13.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 						})
 
-					myui.Box(c).FillWidth().Height(1).Shrink(0).Background(myui.RGBA(255, 255, 255, 0.06))
-
-					// Category list + bottom reset button
 					myui.Column(c.Key("settings-rail-list")).
 						Grow(1).FillWidth().MinHeight(0).
-						Padding(10, 10, 12, 10).Gap(3).
+						Padding(4, 10, 12, 10).Gap(2).
 						Children(func() {
-							cats := []struct {
+							type navCat struct {
 								cat   app.SettingsCat
 								key   string
 								ico   *myui.SVG
 								label string
-							}{
-								{app.SettingsAppearance, "cat-app", IconGlobe, tr.CatAppearance},
-								{app.SettingsViewing, "cat-view", IconFilmstrip, tr.CatViewing},
-								{app.SettingsExport, "cat-exp", IconSliders, tr.CatExport},
-								{app.SettingsShortcuts, "cat-sc", IconSearch, tr.CatShortcuts},
-								{app.SettingsAbout, "cat-about", IconInfo, tr.CatAbout},
 							}
-
-							for _, item := range cats {
-								item := item
+							renderNavItem := func(item navCat) {
 								active := st.SettingsCat == item.cat
 								nav := myui.Row(c.Key(item.key)).
-									FillWidth().Height(36).Padding(0, 11).Gap(10).
+									FillWidth().Height(38).Padding(0, 12).Gap(11).
 									AlignItems(myui.Center).
+									Radius(9).
+									Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
 									Cursor(myui.CursorPointer).
 									Label(item.label)
-								StyleMattePill(nav, 9, active, nav.Hovered())
-								fg := ColorTextSecondary
-								icoCol := ColorTextMuted
+								hov := nav.Hovered()
+								fg := myui.Hex("#D0D7E2")
+								icoCol := myui.Hex("#9AA5B6")
+								weight := 500
 								if active {
-									fg = ColorTextPrimary
-									icoCol = ColorAccentBright
-								} else if nav.Hovered() {
+									nav.Background(myui.RGBA(255, 255, 255, 0.135))
+									if st.Settings.IncreaseContrast {
+										nav.Border(1, myui.RGBA(255, 255, 255, 0.32))
+									}
 									fg = ColorTextPrimary
 									icoCol = ColorTextPrimary
+									weight = 600
+								} else if hov {
+									nav.Background(myui.RGBA(255, 255, 255, 0.065))
+									fg = ColorTextPrimary
+									icoCol = myui.Hex("#D8E0EC")
 								}
 								nav.Children(func() {
 									myui.Box(c).Size(18, 18).Center().Shrink(0).Children(func() {
-										myui.Icon(c, item.ico).Size(14.5, 14.5).TextColor(icoCol)
+										myui.Icon(c, item.ico).Size(15, 15).TextColor(icoCol)
 									})
-									myui.Text(c, item.label).FontSize(12.5).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
+									myui.Text(c, item.label).FontSize(13).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
 								})
 								if nav.Clicked() {
 									st.SettingsCat = item.cat
 								}
 							}
 
+							// Semantic Cluster 1: Core Preferences
+							renderNavItem(navCat{app.SettingsAppearance, "cat-app", IconGlobe, tr.CatAppearance})
+							renderNavItem(navCat{app.SettingsViewing, "cat-view", IconFilmstrip, tr.CatViewing})
+							renderNavItem(navCat{app.SettingsExport, "cat-exp", IconSliders, tr.CatExport})
+
+							// Subtle GNOME sidebar cluster divider
+							myui.Box(c).FillWidth().Padding(6, 10).Shrink(0).Children(func() {
+								myui.Box(c).FillWidth().Height(1).Background(myui.RGBA(255, 255, 255, 0.07))
+							})
+
+							// Semantic Cluster 2: Reference & About
+							renderNavItem(navCat{app.SettingsShortcuts, "cat-sc", IconSearch, tr.CatShortcuts})
+							renderNavItem(navCat{app.SettingsAbout, "cat-about", IconInfo, tr.CatAbout})
+
 							myui.Spacer(c)
 
+							// Quiet flat GNOME bottom action button
 							rstBtn := myui.Row(c.Key("settings-reset-btn")).
-								FillWidth().Height(34).Padding(0, 11).Gap(8).
+								FillWidth().Height(36).Padding(0, 12).Gap(9).
 								AlignItems(myui.Center).
+								Radius(9).
+								Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
 								Cursor(myui.CursorPointer).
 								Label(tr.SetResetDefaults)
-							StyleMattePill(rstBtn, 9, false, rstBtn.Hovered())
-							rstCol := ColorTextMuted
+							rstCol := myui.Hex("#9AA5B6")
 							if rstBtn.Hovered() {
+								rstBtn.Background(myui.RGBA(255, 255, 255, 0.08))
 								rstCol = ColorTextPrimary
 							}
 							rstBtn.Children(func() {
 								myui.Box(c).Size(18, 18).Center().Shrink(0).Children(func() {
-									myui.Icon(c, IconReset).Size(12.5, 12.5).TextColor(rstCol)
+									myui.Icon(c, IconReset).Size(13, 13).TextColor(rstCol)
 								})
-								myui.Text(c, tr.SetResetDefaults).FontSize(12).FontWeight(500).TextColor(rstCol).NoWrap().Shrink(0)
+								myui.Text(c, tr.SetResetDefaults).FontSize(12.5).FontWeight(500).TextColor(rstCol).NoWrap().Shrink(0)
 							})
 							if rstBtn.Clicked() {
 								st.Settings = app.DefaultSettings()
@@ -163,10 +174,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 						})
 				})
 
-				// Crisp vertical separator
-				myui.Box(c).Width(1).FillHeight().Shrink(0).Background(myui.RGBA(255, 255, 255, 0.08))
-
-				// 2. Right Content Column
+				// 2. GNOME AdwPreferencesPage Right Content Pane (centered flat HeaderBar + AdwClamp .boxed-list)
 				bodyCol := myui.Column(c.Key("settings-body-col")).Grow(1).FillHeight().MinWidth(0).MinHeight(0)
 				bodyCol.Children(func() {
 					var activeTitle string
@@ -183,55 +191,62 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 						activeTitle = tr.CatAppearance
 					}
 
-					// Symmetric 52px header matching settings-rail-hdr
+					// Flat borderless GNOME HeaderBar: symmetric spacer + centered page title + circular close pill
 					myui.Row(c.Key("settings-hdr")).
-						FillWidth().Height(52).Padding(0, 18, 0, 24).
+						FillWidth().Height(48).Padding(0, 14).
 						AlignItems(myui.Center).Shrink(0).
+						DragWindow().
 						Children(func() {
-							myui.Text(c, activeTitle).Grow(1).FontSize(15.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap()
+							myui.Box(c).Size(26, 26).Shrink(0)
+							myui.Row(c).Grow(1).Center().PassThrough().Children(func() {
+								myui.Text(c, activeTitle).FontSize(14).FontWeight(600).TextColor(ColorTextPrimary).NoWrap()
+							})
 
 							closeBtn := myui.Box(c.Key("settings-close-btn")).
-								Size(28, 28).Center().Radius(8).
+								Size(26, 26).Center().Radius(13).Shrink(0).
+								Background(myui.RGBA(255, 255, 255, 0.08)).
 								Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
 								Cursor(myui.CursorPointer).
 								Tooltip(tr.WinClose + " (Esc)").
 								Label(tr.WinClose)
-							closeCol := ColorTextMuted
+							closeCol := myui.Hex("#CBD5E1")
 							if closeBtn.Hovered() {
-								closeBtn.Background(myui.RGBA(255, 255, 255, 0.10))
+								closeBtn.Background(myui.RGBA(255, 255, 255, 0.16))
 								closeCol = ColorTextPrimary
 							}
 							closeBtn.Children(func() {
-								myui.Icon(c, IconWinClose).Size(11.5, 11.5).TextColor(closeCol)
+								myui.Icon(c, IconWinClose).Size(10.5, 10.5).TextColor(closeCol)
 							})
 							if closeBtn.Clicked() {
 								st.SettingsOpen = false
 							}
 						})
 
-					myui.Box(c).FillWidth().Height(1).Shrink(0).Background(myui.RGBA(255, 255, 255, 0.06))
-
+					// Scrollable AdwClamp body
 					myui.Scroll(c.Key("settings-scroll")).Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
-						myui.Column(c.Key(fmt.Sprintf("set-cat-%d", st.SettingsCat))).
-							FillWidth().Padding(14, 24, 18, 24).Gap(14).
-							Transition(myui.ElementTransition{
-								Duration: 110 * time.Millisecond,
-								Enter:    &myui.Motion{Y: 4, Opacity: 0},
-							}).
-							Children(func() {
-								switch st.SettingsCat {
-								case app.SettingsViewing:
-									a.buildSettingsViewingPane(c)
-								case app.SettingsExport:
-									a.buildSettingsExportPane(c)
-								case app.SettingsShortcuts:
-									a.buildSettingsShortcutsPane(c)
-								case app.SettingsAbout:
-									a.buildSettingsAboutPane(c)
-								default:
-									a.buildSettingsAppearancePane(c)
-								}
-							})
+						myui.Column(c).FillWidth().AlignItems(myui.Center).Padding(4, 24, 20, 24).Children(func() {
+							myui.Column(c.Key(fmt.Sprintf("set-cat-%d", st.SettingsCat))).
+								FillWidth().MaxWidth(492).Gap(16).
+								Transition(myui.ElementTransition{
+									Duration: 110 * time.Millisecond,
+									Colors:   true,
+									Enter:    &myui.Motion{Y: 4, Opacity: 0},
+								}).
+								Children(func() {
+									switch st.SettingsCat {
+									case app.SettingsViewing:
+										a.buildSettingsViewingPane(c)
+									case app.SettingsExport:
+										a.buildSettingsExportPane(c)
+									case app.SettingsShortcuts:
+										a.buildSettingsShortcutsPane(c)
+									case app.SettingsAbout:
+										a.buildSettingsAboutPane(c)
+									default:
+										a.buildSettingsAppearancePane(c)
+									}
+								})
+						})
 					})
 				})
 			})
@@ -242,11 +257,12 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
+	incContrast := st.Settings.IncreaseContrast
 
-	// Section 1: General (Language + Always On Top)
+	// Group 1: General (Language + Always On Top)
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
 		settingsSectionLabel(c, tr.SetSecGeneral)
-		settingsGroup(c, "set-grp-app", func() {
+		settingsGroup(c, "set-grp-app", incContrast, func() {
 			settingsInlineRow(c, "set-lang", tr.SetLangTitle, func() {
 				settingsSegBar(c, false, false, []settingsSegOption{
 					{key: "lang-opt-auto", label: tr.SetLangAuto, active: st.Settings.Language == "auto", onTap: func() {
@@ -273,10 +289,10 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 		})
 	})
 
-	// Section 2: Liquid Glass
+	// Group 2: Liquid Glass
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
 		settingsSectionLabel(c, tr.SetGlassTitle)
-		settingsGroup(c, "set-liquid-glass-card", func() {
+		settingsGroup(c, "set-liquid-glass-card", incContrast, func() {
 			glassDisabled := st.Settings.ReduceTransparency
 			settingsInlineRow(c, "set-glass", tr.SetGlassModeTitle, func() {
 				settingsSegBar(c, false, glassDisabled, []settingsSegOption{
@@ -328,23 +344,116 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 		})
 	})
 
-	// Section 3: Canvas Backdrop
+	// Group 3: Canvas Presentation Forms (5 visual mini-stage swatches + Acrylic Tint + Alpha Grid)
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
 		settingsSectionLabel(c, tr.SetSecBackdrop)
-		settingsGroup(c, "set-bg", func() {
-			settingsInlineRow(c, "set-bg-row", tr.SetBgTitle, func() {
-				settingsSegBar(c, false, false, []settingsSegOption{
-					{key: "bg-opt-acrylic", label: tr.BgDarkAcrylic, active: st.BgStyle == app.BgDarkAcrylic, onTap: func() {
-						st.SetBgStyle(app.BgDarkAcrylic)
-					}},
-					{key: "bg-opt-char", label: tr.BgDarkroom, active: st.BgStyle == app.BgDarkroom, onTap: func() {
-						st.SetBgStyle(app.BgDarkroom)
-					}},
-					{key: "bg-opt-blk", label: tr.BgPureBlack, active: st.BgStyle == app.BgPureBlack, onTap: func() {
-						st.SetBgStyle(app.BgPureBlack)
-					}},
+		settingsGroup(c, "set-bg", incContrast, func() {
+			myui.Column(c.Key("set-bg-cards-wrap")).
+				FillWidth().Padding(10, 14).Gap(8).
+				Children(func() {
+					canvasStyles := []struct {
+						bg    app.BgStyle
+						key   string
+						label string
+					}{
+						{app.BgDarkAcrylic, "bg-opt-acrylic", tr.BgDarkAcrylic},
+						{app.BgAmbient, "bg-opt-ambient", tr.BgAmbient},
+						{app.BgDarkroom, "bg-opt-char", tr.BgDarkroom},
+						{app.BgGalleryLight, "bg-opt-light", tr.BgGalleryLight},
+						{app.BgPureBlack, "bg-opt-blk", tr.BgPureBlack},
+					}
+
+					myui.Row(c.Key("set-bg-swatch-row")).FillWidth().Gap(7).Children(func() {
+						for _, opt := range canvasStyles {
+							opt := opt
+							active := st.BgStyle == opt.bg
+							card := myui.Column(c.Key(opt.key)).
+								Grow(1).Basis(0).MinWidth(0).
+								Padding(5, 4, 6, 4).Gap(5).
+								AlignItems(myui.Center).
+								Radius(9).
+								Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
+								Cursor(myui.CursorPointer).
+								Label(opt.label)
+							hov := card.Hovered()
+							if active {
+								card.Background(myui.RGBA(56, 189, 248, 0.14)).Border(1.5, ColorAccentCyan)
+							} else if hov {
+								card.Background(myui.RGBA(255, 255, 255, 0.08))
+							} else {
+								card.Background(myui.RGBA(255, 255, 255, 0.03))
+							}
+
+							card.Children(func() {
+								preview := myui.Box(c).FillWidth().Height(28).Radius(6)
+								preview.Draw(func(p *myui.Painter, r myui.Rect) {
+									p.Clip(r, 6, func() {
+										switch opt.bg {
+										case app.BgDarkAcrylic:
+											p.FillGradient(r, myui.LinearGradient{
+												Angle: 130,
+												From:  myui.Hex("#25364C"),
+												To:    myui.Hex("#1A1F2E"),
+											}, 6)
+											p.Fill(myui.Rect{X: r.X, Y: r.Y, W: r.W * 0.52, H: r.H}, myui.RGBA(125, 211, 252, 0.14), 0)
+										case app.BgAmbient:
+											p.FillGradient(r, myui.LinearGradient{
+												Angle: 135,
+												From:  myui.Hex("#4B2E4E"),
+												To:    myui.Hex("#1C3B57"),
+											}, 6)
+										case app.BgDarkroom:
+											p.FillGradient(r, myui.LinearGradient{
+												Angle: 165,
+												From:  myui.Hex("#2E333E"),
+												To:    myui.Hex("#1A1D24"),
+											}, 6)
+										case app.BgGalleryLight:
+											p.FillGradient(r, myui.LinearGradient{
+												Angle: 165,
+												From:  myui.Hex("#F4F6FA"),
+												To:    myui.Hex("#DFE4ED"),
+											}, 6)
+										case app.BgPureBlack:
+											p.Fill(r, myui.Hex("#050507"), 6)
+										}
+										// Mini framed photo motif centered inside each canvas preview
+										pw := r.W * 0.44
+										ph := r.H * 0.56
+										pr := myui.Rect{X: r.X + (r.W-pw)*0.5, Y: r.Y + (r.H-ph)*0.5, W: pw, H: ph}
+										if opt.bg == app.BgGalleryLight {
+											p.Fill(myui.Rect{X: pr.X + 1, Y: pr.Y + 1.5, W: pr.W, H: pr.H}, myui.RGBA(15, 23, 42, 0.22), 2)
+										}
+										p.FillGradient(pr, myui.LinearGradient{
+											Angle: 140,
+											From:  myui.Hex("#7DD3FC"),
+											To:    myui.Hex("#38BDF8"),
+										}, 2)
+									})
+									rim := myui.RGBA(255, 255, 255, 0.12)
+									if opt.bg == app.BgGalleryLight {
+										rim = myui.RGBA(15, 23, 42, 0.16)
+									}
+									p.Stroke(r, rim, 6, 1)
+								})
+
+								lblCol := myui.Hex("#CBD5E1")
+								lblWeight := 500
+								if active {
+									lblCol = ColorTextPrimary
+									lblWeight = 600
+								} else if hov {
+									lblCol = ColorTextPrimary
+								}
+								myui.Text(c, opt.label).FontSize(11).FontWeight(lblWeight).TextColor(lblCol).SingleLine()
+							})
+
+							if card.Clicked() {
+								st.SetBgStyle(opt.bg)
+							}
+						}
+					})
 				})
-			})
 
 			if st.BgStyle == app.BgDarkAcrylic {
 				settingsDivider(c)
@@ -360,6 +469,13 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 					st.PersistSettings()
 				}
 			}
+
+			settingsDivider(c)
+			settingsToggleRow(c, "set-alpha-grid", tr.SetAlphaGridTitle, st.Settings.ShowAlphaGrid, func() {
+				st.Settings.ShowAlphaGrid = !st.Settings.ShowAlphaGrid
+				st.Settings.AlphaGridCustomized = true
+				st.PersistSettings()
+			})
 		})
 	})
 }
@@ -367,8 +483,9 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 func (a *AppUI) buildSettingsViewingPane(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
+	incContrast := st.Settings.IncreaseContrast
 
-	settingsGroup(c, "set-grp-nav", func() {
+	settingsGroup(c, "set-grp-nav", incContrast, func() {
 		settingsInlineRow(c, "set-open-target", tr.SetOpenTargetTitle, func() {
 			settingsSegBar(c, false, false, []settingsSegOption{
 				{key: "ot-opt-ask", label: tr.OpenOptAsk, active: st.Settings.OpenTarget == app.OpenAskEveryTime, onTap: func() {
@@ -433,7 +550,7 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context) {
 		assoc := st.Host.IsFileAssociated()
 		myui.Column(c).FillWidth().Gap(7).Children(func() {
 			settingsSectionLabel(c, tr.SetSecSystem)
-			settingsGroup(c, "set-grp-win", func() {
+			settingsGroup(c, "set-grp-win", incContrast, func() {
 				settingsInlineRow(c, "set-win-assoc", tr.SetWinAssocTitle, func() {
 					btnLbl := tr.BtnRegisterAssoc
 					if assoc {
@@ -465,7 +582,7 @@ func (a *AppUI) buildSettingsExportPane(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
 
-	settingsGroup(c, "set-grp-export", func() {
+	settingsGroup(c, "set-grp-export", st.Settings.IncreaseContrast, func() {
 		fmts := []struct {
 			ext   string
 			label string
@@ -509,7 +626,9 @@ func (a *AppUI) buildSettingsExportPane(c *myui.Context) {
 }
 
 func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
+	st := a.State
 	tr := a.tr()
+	incContrast := st.Settings.IncreaseContrast
 	cmd := strings.TrimSuffix(cmdKeySymbol(), "+")
 	joinCmd := func(k string) string {
 		if cmd == "⌘" {
@@ -549,16 +668,16 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
 	}
 
 	renderShortcutCard := func(cardKey string, rows []scRow) {
-		settingsGroup(c, cardKey, func() {
+		settingsGroup(c, cardKey, incContrast, func() {
 			for i, rw := range rows {
 				if i > 0 {
 					settingsDivider(c)
 				}
 				myui.Row(c.Key(fmt.Sprintf("%s-%d", cardKey, i))).
-					FillWidth().Height(38).Padding(0, 16).Gap(12).
+					FillWidth().Height(40).Padding(0, 16).Gap(12).
 					AlignItems(myui.Center).
 					Children(func() {
-						myui.Text(c, rw.label).Grow(1).MinWidth(0).FontSize(12.5).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle()
+						myui.Text(c, rw.label).Grow(1).MinWidth(0).FontSize(13).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle()
 						myui.Row(c).Gap(5).AlignItems(myui.Center).Shrink(0).Children(func() {
 							for _, k := range rw.keys {
 								settingsKeyCap(c, k)
@@ -583,6 +702,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
 func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
+	incContrast := st.Settings.IncreaseContrast
 
 	cfgPath := st.SettingsPath
 	if cfgPath == "" {
@@ -591,25 +711,25 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 	runtimeInfo := fmt.Sprintf("%s / %s · %s", runtime.GOOS, runtime.GOARCH, runtime.Version())
 
 	// 1. Identity Card
-	settingsGroup(c, "about-hero-card", func() {
-		myui.Row(c).FillWidth().Padding(14, 16).Gap(14).AlignItems(myui.Center).Children(func() {
+	settingsGroup(c, "about-hero-card", incContrast, func() {
+		myui.Row(c).FillWidth().Padding(16, 18).Gap(14).AlignItems(myui.Center).Children(func() {
 			if brandIconBitmap != nil {
-				myui.Image(c, brandIconBitmap).Size(46, 46).Radius(11).Shrink(0)
+				myui.Image(c, brandIconBitmap).Size(48, 48).Radius(11).Shrink(0)
 			}
-			myui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+			myui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
 				myui.Row(c).FillWidth().Gap(8).AlignItems(myui.Center).Children(func() {
 					myui.Text(c, "aicsiy").FontSize(16.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
-					myui.Box(c).Padding(1, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
+					myui.Box(c).Padding(1, 7).Radius(6).Background(myui.RGBA(56, 189, 248, 0.14)).Shrink(0).Children(func() {
 						myui.Text(c, app.VersionTag).FontSize(11).Font("monospace").TextColor(ColorAccentBright).NoWrap().Shrink(0)
 					})
 				})
-				myui.Text(c, tr.AboutDesc).FontSize(12).TextColor(myui.Hex("#94A3B8")).SingleLine()
+				myui.Text(c, tr.AboutDesc).FontSize(12).TextColor(myui.Hex("#A8B4C6")).SingleLine()
 			})
 		})
 	})
 
-	// 2. Factual Specification Card
-	settingsGroup(c, "about-specs-card", func() {
+	// 2. Factual Specification Card (.boxed-list property rows)
+	settingsGroup(c, "about-specs-card", incContrast, func() {
 		rows := []struct {
 			label string
 			val   string
@@ -632,11 +752,11 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 				settingsDivider(c)
 			}
 			myui.Row(c.Key(fmt.Sprintf("about-spec-%d", i))).
-				FillWidth().MinHeight(40).Padding(8, 16).Gap(14).
+				FillWidth().MinHeight(42).Padding(8, 16).Gap(14).
 				AlignItems(myui.Center).
 				Children(func() {
-					myui.Text(c, rw.label).Width(84).Shrink(0).FontSize(12).TextColor(ColorTextMuted).NoWrap()
-					tv := myui.Text(c, rw.val).Grow(1).MinWidth(0).FontSize(12).TextColor(myui.Hex("#E2E8F0")).SingleLine().TruncateMiddle()
+					myui.Text(c, rw.label).Width(84).Shrink(0).FontSize(12.5).TextColor(myui.Hex("#9AA5B6")).NoWrap()
+					tv := myui.Text(c, rw.val).Grow(1).MinWidth(0).FontSize(12.5).TextColor(myui.Hex("#EDF2F7")).SingleLine().TruncateMiddle()
 					if rw.mono {
 						tv.Font("monospace")
 					}
@@ -644,9 +764,9 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 		}
 	})
 
-	// 3. Action Buttons
+	// 3. Action Pill Buttons
 	myui.Row(c.Key("about-actions-row")).FillWidth().Gap(10).Children(func() {
-		copyBtn := settingsNeutralBtn(c, "about-copy-ver-btn", IconCopy, tr.AboutCopyVerBtn, 34)
+		copyBtn := settingsNeutralBtn(c, "about-copy-ver-btn", IconCopy, tr.AboutCopyVerBtn, 36)
 		copyBtn.Grow(1)
 		if copyBtn.Clicked() {
 			info := fmt.Sprintf("aicsiy %s\n%s: %s\n%s: %s",
@@ -658,7 +778,7 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 		}
 
 		if cfgPath != "" && st.Host != nil {
-			cfgBtn := settingsNeutralBtn(c, "about-open-cfg-btn", IconFolder, tr.AboutOpenCfgBtn, 34)
+			cfgBtn := settingsNeutralBtn(c, "about-open-cfg-btn", IconFolder, tr.AboutOpenCfgBtn, 36)
 			cfgBtn.Grow(1)
 			if cfgBtn.Clicked() {
 				st.Host.ShowInFolder(cfgPath)
@@ -668,46 +788,53 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 }
 
 func settingsSectionLabel(c *myui.Context, title string) {
-	myui.Text(c, title).Padding(0, 0, 0, 2).FontSize(11.5).FontWeight(600).TextColor(ColorTextMuted).NoWrap()
+	myui.Text(c, title).Padding(0, 0, 0, 2).FontSize(12.5).FontWeight(600).TextColor(myui.Hex("#DCE4F0")).NoWrap()
 }
 
-func settingsGroup(c *myui.Context, key string, content func()) {
-	card := myui.Column(c.Key(key)).FillWidth().Clip()
-	StyleSettingsCard(card, 12)
+// settingsGroup implements GNOME libadwaita's .boxed-list container:
+// soft elevated tonal surface + subtle drop shadow without harsh bright white outer borders.
+func settingsGroup(c *myui.Context, key string, increaseContrast bool, content func()) {
+	card := myui.Column(c.Key(key)).
+		FillWidth().
+		Radius(12).
+		Clip().
+		Background(myui.RGBA(255, 255, 255, 0.062)).
+		Shadow(0, 1, 3, 0, myui.RGBA(0, 0, 0, 0.24))
+	if increaseContrast {
+		card.Border(1, myui.RGBA(255, 255, 255, 0.24))
+	}
 	card.Children(content)
 }
 
+// settingsDivider draws a full-bleed 1px row separator matching GTK4 .boxed-list rows.
 func settingsDivider(c *myui.Context) {
-	myui.Box(c).FillWidth().Padding(0, 16).Children(func() {
-		myui.Box(c).FillWidth().Height(1).Background(ColorSettingsDivider)
-	})
+	myui.Box(c).FillWidth().Height(1).Background(myui.RGBA(255, 255, 255, 0.062))
 }
 
 func settingsKeyCap(c *myui.Context, label string) {
 	myui.Box(c).
 		MinWidth(24).Height(22).Padding(0, 7).Center().
 		Radius(5).
-		Background(ColorKeyCapBg).
-		Border(1, ColorKeyCapBorder).
+		Background(myui.RGBA(255, 255, 255, 0.09)).
 		Shrink(0).
 		Children(func() {
-			myui.Text(c, label).FontSize(10.5).Font("monospace").FontFeatures("tnum").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+			myui.Text(c, label).FontSize(10.5).Font("monospace").FontFeatures("tnum").TextColor(myui.Hex("#D8E0EC")).NoWrap().Shrink(0)
 		})
 }
 
 func settingsInlineRow(c *myui.Context, key, title string, control func()) {
 	myui.Row(c.Key(key)).
-		FillWidth().MinHeight(42).Padding(6, 16).Gap(14).
+		FillWidth().MinHeight(44).Padding(6, 16).Gap(14).
 		AlignItems(myui.Center).
 		Children(func() {
-			myui.Text(c, title).Grow(1).MinWidth(0).FontSize(12.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
+			myui.Text(c, title).Grow(1).MinWidth(0).FontSize(13).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
 			control()
 		})
 }
 
+// settingsSegBar renders a calm borderless GNOME inline switcher (zero nested white border clutter).
 func settingsSegBar(c *myui.Context, fullWidth bool, disabled bool, opts []settingsSegOption) {
-	track := myui.Row(c).Padding(3).Gap(2)
-	StyleSegmentedTrack(track, 9)
+	track := myui.Row(c).Padding(3).Gap(2).Radius(9).Background(myui.RGBA(0, 0, 0, 0.28))
 	if fullWidth {
 		track.FillWidth()
 	} else {
@@ -722,6 +849,8 @@ func settingsSegBar(c *myui.Context, fullWidth bool, disabled bool, opts []setti
 			act := !disabled && opt.active
 			b := myui.Box(c.Key(opt.key)).
 				Height(26).Padding(0, 11).Center().
+				Radius(7).
+				Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
 				Label(opt.label)
 			if fullWidth {
 				b.Grow(1)
@@ -731,15 +860,19 @@ func settingsSegBar(c *myui.Context, fullWidth bool, disabled bool, opts []setti
 			if !disabled {
 				b.Cursor(myui.CursorPointer)
 			}
-			StyleMattePill(b, 7, act, !disabled && b.Hovered())
-			fg := ColorTextSecondary
+			hov := !disabled && b.Hovered()
+			fg := myui.Hex("#B8C3D4")
+			weight := 500
 			if act {
+				b.Background(myui.RGBA(255, 255, 255, 0.18))
 				fg = ColorTextPrimary
-			} else if !disabled && b.Hovered() {
+				weight = 600
+			} else if hov {
+				b.Background(myui.RGBA(255, 255, 255, 0.08))
 				fg = ColorTextPrimary
 			}
 			b.Children(func() {
-				myui.Text(c, opt.label).FontSize(11.5).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
+				myui.Text(c, opt.label).FontSize(11.5).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
 			})
 			if !disabled && b.Clicked() && opt.onTap != nil {
 				opt.onTap()
@@ -751,7 +884,7 @@ func settingsSegBar(c *myui.Context, fullWidth bool, disabled bool, opts []setti
 func settingsSliderRow(c *myui.Context, rowKey, sliderKey, title string, val *float64, minV, maxV, resetV float64, fmtReadout func(float64) string) {
 	myui.Row(c.Key(rowKey)).FillWidth().Height(42).Padding(0, 16).Gap(14).AlignItems(myui.Center).Children(func() {
 		myui.Row(c).MinWidth(96).Shrink(0).AlignItems(myui.Center).Children(func() {
-			myui.Text(c, title).FontSize(12.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+			myui.Text(c, title).FontSize(13).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 		})
 		sl := myui.SliderBase(c.Key(sliderKey), val, minV, maxV).
 			Grow(1).Height(24).Padding(0, 7).
@@ -795,7 +928,7 @@ func settingsSliderRow(c *myui.Context, rowKey, sliderKey, title string, val *fl
 			}
 			knobRect := myui.Rect{X: kx - knobR, Y: midY - knobR, W: knobR * 2, H: knobR * 2}
 			p.Fill(knobRect, ColorTextPrimary, knobR)
-			p.Stroke(knobRect, myui.RGBA(0, 0, 0, 0.35), knobR, 1)
+			p.Stroke(knobRect, myui.RGBA(0, 0, 0, 0.30), knobR, 1)
 		})
 		myui.Row(c).Width(42).Shrink(0).Justify(myui.End).AlignItems(myui.Center).Children(func() {
 			myui.Text(c, fmtReadout(*val)).
@@ -806,17 +939,18 @@ func settingsSliderRow(c *myui.Context, rowKey, sliderKey, title string, val *fl
 
 func settingsToggleRow(c *myui.Context, key, title string, checked bool, onToggle func()) {
 	row := myui.Row(c.Key(key)).
-		FillWidth().Height(42).Padding(0, 16).Gap(14).
+		FillWidth().Height(44).Padding(0, 16).Gap(14).
 		AlignItems(myui.Center).
+		Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
 		Cursor(myui.CursorPointer).
 		Label(title)
 	if row.Hovered() {
 		row.Background(myui.RGBA(255, 255, 255, 0.04))
 	}
 	row.Children(func() {
-		myui.Text(c, title).Grow(1).MinWidth(0).FontSize(12.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
+		myui.Text(c, title).Grow(1).MinWidth(0).FontSize(13).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
 
-		sw := myui.Box(c.Key(key + "-switch")).Size(38, 22).Radius(11).Shrink(0)
+		sw := myui.Box(c.Key(key + "-switch")).Size(40, 22).Radius(11).Shrink(0)
 		targetT := float32(0.0)
 		if checked {
 			targetT = 1.0
@@ -828,7 +962,7 @@ func settingsToggleRow(c *myui.Context, key, title string, checked bool, onToggl
 			p.Fill(r, trackCol, 11)
 			knobRect := myui.Rect{X: knobX, Y: r.Y + 2, W: 18, H: 18}
 			p.Fill(knobRect, ColorTextPrimary, 9)
-			p.Stroke(knobRect, myui.RGBA(0, 0, 0, 0.25), 9, 1)
+			p.Stroke(knobRect, myui.RGBA(0, 0, 0, 0.22), 9, 1)
 		})
 	})
 	if row.Clicked() && onToggle != nil {
@@ -838,16 +972,22 @@ func settingsToggleRow(c *myui.Context, key, title string, checked bool, onToggl
 
 func settingsNeutralBtn(c *myui.Context, key string, ico *myui.SVG, label string, height float32) myui.Element {
 	btn := myui.Row(c.Key(key)).
-		Height(height).Padding(0, 13).Gap(7).
+		Height(height).Padding(0, 14).Gap(7).
 		AlignItems(myui.Center).Justify(myui.Center).
+		Radius(9).
+		Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
 		Cursor(myui.CursorPointer).
 		Label(label)
-	StyleSubtleBtn(btn, 9, false, btn.Hovered())
+	if btn.Hovered() {
+		btn.Background(myui.RGBA(255, 255, 255, 0.14))
+	} else {
+		btn.Background(myui.RGBA(255, 255, 255, 0.08))
+	}
 	btn.Children(func() {
 		if ico != nil {
-			myui.Icon(c, ico).Size(12.5, 12.5).TextColor(ColorTextSecondary).Shrink(0)
+			myui.Icon(c, ico).Size(13, 13).TextColor(ColorTextSecondary).Shrink(0)
 		}
-		myui.Text(c, label).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+		myui.Text(c, label).FontSize(12.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 	})
 	return btn
 }

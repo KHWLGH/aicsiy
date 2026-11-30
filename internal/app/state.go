@@ -37,14 +37,24 @@ const (
 	EditTabAnnotate                // Vector, Step, Text, Mosaic & Eraser Annotations
 )
 
-// BgStyle selects the darkroom canvas backdrop behind images.
+// BgStyle selects the canvas presentation style behind images.
 type BgStyle uint8
 
 const (
-	BgDarkAcrylic BgStyle = iota // Default: platform-native Dark Acrylic (Windows 11 DWM / macOS Vibrancy, #161618 fallback)
-	BgDarkroom                   // Opaque neutral reference darkroom charcoal #161618
-	BgPureBlack                  // Opaque OLED pure black #0A0A0C
+	BgDarkAcrylic  BgStyle = iota // Default: platform-native Dark Acrylic (Windows 11 DWM / macOS Vibrancy)
+	BgDarkroom                    // Studio Matte: vignetted neutral studio gray (#26282E -> #17191E)
+	BgPureBlack                   // Pure Black: zero-glow OLED black (#060608)
+	BgAmbient                     // Ambient Glow: color-matched blurred photo aura
+	BgGalleryLight                // Gallery Light: soft gallery paper stage (#ECEEF2)
 )
+
+var bgCycleOrder = [...]BgStyle{
+	BgDarkAcrylic,
+	BgAmbient,
+	BgDarkroom,
+	BgGalleryLight,
+	BgPureBlack,
+}
 
 // WindowHost abstracts OS window and system dialog operations so the entire
 // UI can be tested headlessly under ui.Tester as well as driven by *mygo.Window.
@@ -169,9 +179,9 @@ func (s *State) PersistSettings() {
 	}
 }
 
-// SetBgStyle sets the darkroom backdrop, updates platform Acrylic vibrancy live, and persists.
+// SetBgStyle sets the canvas presentation style, updates platform Acrylic vibrancy live, and persists.
 func (s *State) SetBgStyle(bg BgStyle) {
-	if bg > BgPureBlack {
+	if bg > BgGalleryLight {
 		bg = BgDarkAcrylic
 	}
 	s.BgStyle = bg
@@ -182,9 +192,15 @@ func (s *State) SetBgStyle(bg BgStyle) {
 	s.PersistSettings()
 }
 
-// CycleBgStyle cycles Dark Acrylic -> Neutral Charcoal -> Pure Black and persists.
+// CycleBgStyle cycles through all 5 canvas presentation forms and persists.
 func (s *State) CycleBgStyle() {
-	s.SetBgStyle((s.BgStyle + 1) % 3)
+	for i, b := range bgCycleOrder {
+		if b == s.BgStyle {
+			s.SetBgStyle(bgCycleOrder[(i+1)%len(bgCycleOrder)])
+			return
+		}
+	}
+	s.SetBgStyle(BgDarkAcrylic)
 }
 
 // ActiveInsets returns the Safe Stage Inset margins for the current mode.

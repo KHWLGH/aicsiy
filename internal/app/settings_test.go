@@ -35,11 +35,19 @@ func TestSettingsPersistenceAndSanitize(t *testing.T) {
 		t.Fatalf("LoadSettings mismatch: got %+v, want %+v", got, cfg)
 	}
 
-	// Legacy removed BgChecker (value 3) must sanitize cleanly to BgDarkAcrylic (0)
-	legacy := Settings{BgStyle: BgStyle(3)}
+	// Out-of-range BgStyle values must sanitize cleanly to BgDarkAcrylic (0), while all 5 canvas forms remain valid
+	for _, valid := range []BgStyle{BgDarkAcrylic, BgAmbient, BgDarkroom, BgGalleryLight, BgPureBlack} {
+		check := DefaultSettings()
+		check.BgStyle = valid
+		check.Sanitize()
+		if check.BgStyle != valid {
+			t.Fatalf("expected valid BgStyle(%v) to survive Sanitize, got %v", valid, check.BgStyle)
+		}
+	}
+	legacy := Settings{BgStyle: BgStyle(9)}
 	legacy.Sanitize()
 	if legacy.BgStyle != BgDarkAcrylic {
-		t.Fatalf("expected legacy BgStyle(3) to sanitize to BgDarkAcrylic, got %v", legacy.BgStyle)
+		t.Fatalf("expected out-of-range BgStyle(9) to sanitize to BgDarkAcrylic, got %v", legacy.BgStyle)
 	}
 
 	st := NewState(nil)
@@ -161,5 +169,47 @@ func TestCustomColorsSanitizeAndPersist(t *testing.T) {
 	reloaded := LoadSettings(p)
 	if !reflect.DeepEqual(reloaded.CustomColors, want) {
 		t.Fatalf("CustomColors persistence mismatch: got %v, want %v", reloaded.CustomColors, want)
+	}
+}
+
+func TestFiveCanvasFormsCycleAndAlphaGridMigration(t *testing.T) {
+	st := NewState(nil)
+	if st.BgStyle != BgDarkAcrylic {
+		t.Fatalf("expected initial BgDarkAcrylic, got %v", st.BgStyle)
+	}
+	wantCycle := []BgStyle{BgAmbient, BgDarkroom, BgGalleryLight, BgPureBlack, BgDarkAcrylic}
+	for i, want := range wantCycle {
+		st.CycleBgStyle()
+		if st.BgStyle != want {
+			t.Fatalf("CycleBgStyle step %d: got %v, want %v", i, st.BgStyle, want)
+		}
+	}
+
+	def := DefaultSettings()
+	if !def.ShowAlphaGrid || !def.AlphaGridCustomized {
+		t.Fatalf("expected ShowAlphaGrid=true by default, got %+v", def)
+	}
+
+	// Legacy JSON without alpha_grid_customized must migrate cleanly to ShowAlphaGrid=true
+	legacyPath := filepath.Join(t.TempDir(), "legacy_alpha.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"language":"zh-Hans","bg_style":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	migrated := LoadSettings(legacyPath)
+	if !migrated.ShowAlphaGrid || !migrated.AlphaGridCustomized {
+		t.Fatalf("expected legacy JSON to migrate ShowAlphaGrid=true, got %+v", migrated)
+	}
+
+	// Explicit ShowAlphaGrid=false with AlphaGridCustomized=true must persist as false
+	offPath := filepath.Join(t.TempDir(), "alpha_off.json")
+	cfg := DefaultSettings()
+	cfg.ShowAlphaGrid = false
+	cfg.AlphaGridCustomized = true
+	if err := SaveSettings(offPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := LoadSettings(offPath)
+	if reloaded.ShowAlphaGrid || !reloaded.AlphaGridCustomized {
+		t.Fatalf("expected explicit ShowAlphaGrid=false to persist, got %+v", reloaded)
 	}
 }

@@ -489,11 +489,11 @@ func TestDarkAcrylicDefaultPasteClipboardAndSettingsCenter(t *testing.T) {
 	}
 	tt.Frame()
 	if tt.HasText("透明棋盘格") {
-		t.Fatalf("Checkerboard backdrop must be completely removed!")
+		t.Fatalf("Full-screen checkerboard backdrop must remain removed (replaced by in-bounds 透明区域棋盘格 switch)!")
 	}
-	for _, want := range []string{"暗色亚克力", "无色偏炭灰", "极夜纯黑"} {
+	for _, want := range []string{"暗色亚克力", "氛围流光", "暗房柔灰", "画廊白卡", "纯黑影院", "透明区域棋盘格"} {
 		if !tt.HasText(want) {
-			t.Fatalf("Settings missing backdrop %q; got: %v", want, tt.Texts())
+			t.Fatalf("Settings missing canvas option %q; got: %v", want, tt.Texts())
 		}
 	}
 
@@ -505,9 +505,9 @@ func TestDarkAcrylicDefaultPasteClipboardAndSettingsCenter(t *testing.T) {
 		tt.Advance(180 * time.Millisecond)
 		tt.Frame()
 	}
-	// Switch to Neutral Charcoal -> vibrancy disables live and persists!
-	if err := tt.Click("无色偏炭灰"); err != nil {
-		t.Fatalf("Click 无色偏炭灰 failed: %v", err)
+	// Switch to Studio Matte (暗房柔灰) -> vibrancy disables live and persists!
+	if err := tt.Click("暗房柔灰"); err != nil {
+		t.Fatalf("Click 暗房柔灰 failed: %v", err)
 	}
 	if st.BgStyle != app.BgDarkroom || host.vibrancyEnabled {
 		t.Fatalf("expected BgDarkroom with vibrancy disabled, got bg=%v vib=%v", st.BgStyle, host.vibrancyEnabled)
@@ -681,8 +681,8 @@ func TestRightClickContextMenuAllActions(t *testing.T) {
 		t.Fatalf("Click 视图与暗房 submenu failed: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("极夜纯黑"); err != nil {
-		t.Fatalf("Click 极夜纯黑 failed: %v", err)
+	if err := tt.Click("纯黑影院"); err != nil {
+		t.Fatalf("Click 纯黑影院 failed: %v", err)
 	}
 	if st.BgStyle != app.BgPureBlack {
 		t.Fatalf("expected BgPureBlack, got %v", st.BgStyle)
@@ -2454,5 +2454,113 @@ func TestWelcomeIconSettingsAlignmentZeroOffsetZoomAndStreamlinedEditTabs(t *tes
 	tt.Frame()
 	if !tt.HasText("马赛克笔刷与粒度") {
 		t.Fatalf("expected Brush Mosaic to display '马赛克笔刷与粒度', texts=%v", tt.Texts())
+	}
+}
+
+func TestSymmetricWelcomeGnomeSettingsFiveCanvasStylesAndAlphaGrid(t *testing.T) {
+	dir := t.TempDir()
+	alphaPath := filepath.Join(dir, "translucent_badge.png")
+	alphaImg := image.NewNRGBA(image.Rect(0, 0, 640, 480))
+	for y := 0; y < 480; y++ {
+		for x := 0; x < 640; x++ {
+			a := uint8(255)
+			if (x+y)%5 == 0 {
+				a = 96
+			}
+			alphaImg.SetNRGBA(x, y, color.NRGBA{R: uint8((x * 255) / 640), G: 110, B: uint8((y * 255) / 480), A: a})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, alphaImg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(alphaPath, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangZH
+	st.SettingsPath = filepath.Join(dir, "settings.json")
+	st.Settings.RecentFiles = []string{alphaPath}
+	uiApp := NewAppUI(st)
+
+	tt := myui.NewTester(uiApp.View, 1280, 820)
+	tt.Frame()
+
+	// 1. Welcome page: top-left brand-pill must be absent, and Start (left) + Recent (right) must sit symmetrically side-by-side
+	if _, hasBrandPill := tt.Find("返回空暗房欢迎页"); hasBrandPill {
+		t.Fatalf("Welcome screen must NOT render redundant top-left brand-pill")
+	}
+	startRect, okStart := tt.Find("启动")
+	recentRect, okRecent := tt.Find("最近")
+	if !okStart || !okRecent {
+		t.Fatalf("expected both '启动' and '最近' on Welcome screen; start=%v recent=%v", okStart, okRecent)
+	}
+	if math.Abs(float64(startRect.Y-recentRect.Y)) > 2.0 || recentRect.X < startRect.X+180 {
+		t.Fatalf("expected symmetric side-by-side Start (left) and Recent (right): start=%+v recent=%+v", startRect, recentRect)
+	}
+
+	// 2. GNOME-style Settings: all 5 canvas presentation cards & Transparency Grid switch fit cleanly inside dialog
+	st.SettingsOpen = true
+	tt.Frame()
+	dlgRect, okDlg := tt.Find("设置")
+	if !okDlg {
+		t.Fatalf("could not locate Settings dialog")
+	}
+	for _, want := range []string{"暗色亚克力", "氛围流光", "暗房柔灰", "画廊白卡", "纯黑影院", "透明区域棋盘格"} {
+		r, ok := tt.Find(want)
+		if !ok {
+			t.Fatalf("Settings missing %q", want)
+		}
+		if r.Y < dlgRect.Y || r.Y+r.H > dlgRect.Y+dlgRect.H {
+			t.Fatalf("Settings item %q (%+v) clipped outside dialog (%+v)", want, r, dlgRect)
+		}
+	}
+
+	// Toggle Transparency Grid off and back on -> persists cleanly
+	if err := tt.Click("透明区域棋盘格"); err != nil {
+		t.Fatalf("Click 透明区域棋盘格 failed: %v", err)
+	}
+	tt.Frame()
+	if st.Settings.ShowAlphaGrid {
+		t.Fatalf("expected ShowAlphaGrid=false after toggling switch")
+	}
+	if err := tt.Click("透明区域棋盘格"); err != nil {
+		t.Fatalf("second Click 透明区域棋盘格 failed: %v", err)
+	}
+	tt.Frame()
+	if !st.Settings.ShowAlphaGrid {
+		t.Fatalf("expected ShowAlphaGrid=true after toggling switch back")
+	}
+	st.SettingsOpen = false
+	tt.Frame()
+
+	// 3. Open translucent PNG & cycle all 5 canvas forms via 'B' key (including Ambient Glow & Gallery Light)
+	if err := st.OpenPath(alphaPath); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+	tt.Frame()
+	if _, cur, _ := st.CurrentAsset(); cur == nil || !cur.HasAlpha {
+		t.Fatalf("expected decoded asset with HasAlpha=true, got %+v", cur)
+	}
+
+	wantOrder := []app.BgStyle{
+		app.BgAmbient,
+		app.BgDarkroom,
+		app.BgGalleryLight,
+		app.BgPureBlack,
+		app.BgDarkAcrylic,
+	}
+	for _, wantBg := range wantOrder {
+		tt.Key(0, myui.KeyB)
+		tt.Frame()
+		if st.BgStyle != wantBg {
+			t.Fatalf("B key canvas cycle mismatch: got %v, want %v", st.BgStyle, wantBg)
+		}
+		if wantBg == app.BgAmbient && uiApp.stage.ambientBmp == nil {
+			t.Fatalf("expected BgAmbient to synthesize cached stage.ambientBmp from photo thumbnail")
+		}
 	}
 }

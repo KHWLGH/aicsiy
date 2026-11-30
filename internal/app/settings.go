@@ -60,8 +60,10 @@ type Settings struct {
 	WheelMode          WheelBehavior  `json:"wheel_mode"`           // 0=Zoom, 1=Prev/Next Image
 	OpenTarget         OpenTargetMode `json:"open_target"`          // 0=Ask, 1=Replace Current, 2=New Window
 	DefaultActual      bool           `json:"default_actual"`       // false=Fit Safe Stage, true=1:1 Actual Pixels
-	Pixelated         bool          `json:"pixelated"`          // Nearest-neighbor crisp pixel zoom
-	ShowFilmstrip     bool          `json:"show_filmstrip"`     // Show bottom Liquid Glass thumbnail strip when folder > 1
+	Pixelated           bool           `json:"pixelated"`             // Nearest-neighbor crisp pixel zoom
+	ShowAlphaGrid       bool           `json:"show_alpha_grid"`       // Show subtle checkerboard strictly inside transparent image bounds
+	AlphaGridCustomized bool           `json:"alpha_grid_customized"` // Distinguishes explicit false from legacy missing key
+	ShowFilmstrip       bool           `json:"show_filmstrip"`        // Show bottom Liquid Glass thumbnail strip when folder > 1
 	ShowMinimap       bool          `json:"show_minimap"`       // Show corner navigator minimap when zoomed > Fit
 	ExportFormat        string         `json:"export_format"`         // "auto", ".png", ".jpg", ".avif", ".jxl"
 	JPEGQuality         int            `json:"jpeg_quality"`          // 60..100 (default 92)
@@ -101,8 +103,10 @@ func DefaultSettings() Settings {
 		WheelMode:           WheelZoom,
 		OpenTarget:          OpenAskEveryTime,
 		DefaultActual:       false,
-		Pixelated:         false,
-		ShowFilmstrip:     true,
+		Pixelated:           false,
+		ShowAlphaGrid:       true,
+		AlphaGridCustomized: true,
+		ShowFilmstrip:       true,
 		ShowMinimap:       true,
 		ExportFormat:      "auto",
 		JPEGQuality:       92,
@@ -116,8 +120,12 @@ func (s *Settings) Sanitize() {
 	default:
 		s.Language = "auto"
 	}
-	if s.BgStyle > BgPureBlack {
+	if s.BgStyle > BgGalleryLight {
 		s.BgStyle = BgDarkAcrylic
+	}
+	if !s.AlphaGridCustomized {
+		s.ShowAlphaGrid = true
+		s.AlphaGridCustomized = true
 	}
 	if !s.AcrylicCustomized {
 		s.AcrylicOpacity = 22
@@ -226,6 +234,7 @@ func LoadSettings(path string) Settings {
 	cfg.AcrylicOpacity = -1
 	cfg.GlassTintCustomized = false
 	cfg.GlassTint = -1
+	cfg.AlphaGridCustomized = false
 	_ = json.Unmarshal(data, &cfg)
 	if !cfg.AcrylicCustomized && cfg.AcrylicOpacity >= 0 {
 		cfg.AcrylicCustomized = true
