@@ -15,6 +15,13 @@ const (
 	Aspect9x16
 	Aspect3x4
 	Aspect2x3
+	Aspect21x9
+	Aspect9x21
+	Aspect235
+	Aspect100x235
+	Aspect4x5
+	Aspect5x4
+	AspectCustom
 )
 
 // RatioFor returns the target width/height ratio for an oriented image of (imgW, imgH), or 0 for freeform.
@@ -39,12 +46,24 @@ func (a AspectPreset) RatioFor(imgW, imgH float64) float64 {
 		return 3.0 / 4.0
 	case Aspect2x3:
 		return 2.0 / 3.0
+	case Aspect21x9:
+		return 21.0 / 9.0
+	case Aspect9x21:
+		return 9.0 / 21.0
+	case Aspect235:
+		return 2.35
+	case Aspect100x235:
+		return 1.0 / 2.35
+	case Aspect4x5:
+		return 4.0 / 5.0
+	case Aspect5x4:
+		return 5.0 / 4.0
 	default:
 		return 0
 	}
 }
 
-// SwapOrientation swaps landscape/portrait aspect presets (16:9 <-> 9:16, 4:3 <-> 3:4, 3:2 <-> 2:3).
+// SwapOrientation swaps landscape/portrait aspect presets (16:9 <-> 9:16, 4:3 <-> 3:4, 3:2 <-> 2:3, etc.).
 func (a AspectPreset) SwapOrientation() AspectPreset {
 	switch a {
 	case Aspect16x9:
@@ -59,6 +78,18 @@ func (a AspectPreset) SwapOrientation() AspectPreset {
 		return Aspect2x3
 	case Aspect2x3:
 		return Aspect3x2
+	case Aspect21x9:
+		return Aspect9x21
+	case Aspect9x21:
+		return Aspect21x9
+	case Aspect235:
+		return Aspect100x235
+	case Aspect100x235:
+		return Aspect235
+	case Aspect4x5:
+		return Aspect5x4
+	case Aspect5x4:
+		return Aspect4x5
 	default:
 		return a
 	}
@@ -125,18 +156,61 @@ func (c CropRect) IsFull() bool {
 }
 
 // Width returns the normalized width.
-func (c CropRect) Width() float64 { return max(c.Right-c.Left, 0.01) }
+func (c CropRect) Width() float64 { return max(c.Right-c.Left, 0.005) }
 
 // Height returns the normalized height.
-func (c CropRect) Height() float64 { return max(c.Bottom-c.Top, 0.01) }
+func (c CropRect) Height() float64 { return max(c.Bottom-c.Top, 0.005) }
 
-// Clamp enforces valid [0..1] ordering with minimum 5% box size.
+// IsValid reports whether the crop rectangle defines a non-empty valid sub-box in [0..1]^2.
+func (c CropRect) IsValid() bool {
+	return c.Right > c.Left+0.001 && c.Bottom > c.Top+0.001 &&
+		c.Left >= -0.001 && c.Top >= -0.001 && c.Right <= 1.001 && c.Bottom <= 1.001
+}
+
+// EqualApprox reports whether two crop rects match within visual rounding tolerance.
+func (c CropRect) EqualApprox(o CropRect) bool {
+	return math.Abs(c.Left-o.Left) <= 0.0015 &&
+		math.Abs(c.Top-o.Top) <= 0.0015 &&
+		math.Abs(c.Right-o.Right) <= 0.0015 &&
+		math.Abs(c.Bottom-o.Bottom) <= 0.0015
+}
+
+// Clamp enforces valid [0..1] ordering with minimum 0.5% box size so multi-pass crops remain unconstrained.
 func (c *CropRect) Clamp() {
-	const minSpan = 0.05
+	const minSpan = 0.005
 	c.Left = clampF(c.Left, 0, 1-minSpan)
 	c.Top = clampF(c.Top, 0, 1-minSpan)
 	c.Right = clampF(c.Right, c.Left+minSpan, 1)
 	c.Bottom = clampF(c.Bottom, c.Top+minSpan, 1)
+}
+
+// SubCrop maps a local [0..1]^2 rectangle expressed within receiver c into full-image [0..1]^2 coordinates.
+func (c CropRect) SubCrop(local CropRect) CropRect {
+	w := c.Width()
+	h := c.Height()
+	r := CropRect{
+		Left:   c.Left + local.Left*w,
+		Top:    c.Top + local.Top*h,
+		Right:  c.Left + local.Right*w,
+		Bottom: c.Top + local.Bottom*h,
+	}
+	r.Clamp()
+	r.Left = clampF(r.Left, c.Left, max(c.Right-0.005, c.Left))
+	r.Top = clampF(r.Top, c.Top, max(c.Bottom-0.005, c.Top))
+	r.Right = clampF(r.Right, min(r.Left+0.005, c.Right), c.Right)
+	r.Bottom = clampF(r.Bottom, min(r.Top+0.005, c.Bottom), c.Bottom)
+	return r
+}
+
+// Relativize maps a full-image sub-rectangle into [0..1]^2 coordinates relative to receiver c.
+func (c CropRect) Relativize(sub CropRect) CropRect {
+	w := c.Width()
+	h := c.Height()
+	l := clampF((sub.Left-c.Left)/w, 0, 1-0.01)
+	t := clampF((sub.Top-c.Top)/h, 0, 1-0.01)
+	r := clampF((sub.Right-c.Left)/w, l+0.01, 1)
+	b := clampF((sub.Bottom-c.Top)/h, t+0.01, 1)
+	return CropRect{Left: l, Top: t, Right: r, Bottom: b}
 }
 
 // RotateCW rotates normalized crop coordinates 90 degrees clockwise to stay aligned with the image.
@@ -205,6 +279,8 @@ type Recipe struct {
 	FlipH         bool
 	FlipV         bool
 	Aspect        AspectPreset
+	CustomAspect  float64  // Positive W/H ratio when Aspect == AspectCustom
+	CropBase      CropRect // Active frame displayed in the Crop stage for iterative multi-pass cropping
 	Crop          CropRect
 
 	// Interactive UI flags
@@ -217,6 +293,7 @@ type Recipe struct {
 // NewRecipe creates a clean, unmodified non-destructive recipe.
 func NewRecipe() Recipe {
 	return Recipe{
+		CropBase:   FullCrop(),
 		Crop:       FullCrop(),
 		CropActive: true,
 		SplitPos:   0.5,
@@ -242,7 +319,89 @@ func (r *Recipe) ResetGeometry() {
 	r.FlipH = false
 	r.FlipV = false
 	r.Aspect = AspectFree
+	r.CustomAspect = 0
+	r.CropBase = FullCrop()
 	r.Crop = FullCrop()
+}
+
+// EffectiveAspectRatio returns the constrained crop ratio (W/H) for the active preset or CustomAspect.
+func (r Recipe) EffectiveAspectRatio(baseW, baseH, fullOrientedW, fullOrientedH float64) float64 {
+	switch r.Aspect {
+	case AspectOriginal:
+		if fullOrientedH > 0 {
+			return fullOrientedW / fullOrientedH
+		}
+		return 0
+	case AspectCustom:
+		if r.CustomAspect > 0 {
+			return r.CustomAspect
+		}
+		return 0
+	default:
+		return r.Aspect.RatioFor(baseW, baseH)
+	}
+}
+
+// EffectiveCropBase returns the normalized sub-region displayed on stage during iterative cropping.
+func (r Recipe) EffectiveCropBase() CropRect {
+	if !r.CropBase.IsValid() {
+		return FullCrop()
+	}
+	b := r.CropBase
+	b.Clamp()
+	if r.Crop.IsValid() &&
+		(r.Crop.Left < b.Left-0.002 || r.Crop.Top < b.Top-0.002 ||
+			r.Crop.Right > b.Right+0.002 || r.Crop.Bottom > b.Bottom+0.002) {
+		return FullCrop()
+	}
+	return b
+}
+
+// RotateCW90 rotates both CropBase and Crop 90 degrees clockwise.
+func (r *Recipe) RotateCW90() {
+	r.CropBase = r.EffectiveCropBase().RotateCW()
+	r.Crop = r.Crop.RotateCW()
+}
+
+// RotateCCW90 rotates both CropBase and Crop 90 degrees counter-clockwise.
+func (r *Recipe) RotateCCW90() {
+	r.CropBase = r.EffectiveCropBase().RotateCCW()
+	r.Crop = r.Crop.RotateCCW()
+}
+
+// ToggleFlipH mirrors horizontally and synchronizes both CropBase and Crop.
+func (r *Recipe) ToggleFlipH() {
+	r.FlipH = !r.FlipH
+	r.CropBase = r.EffectiveCropBase().FlipHoriz()
+	r.Crop = r.Crop.FlipHoriz()
+}
+
+// ToggleFlipV mirrors vertically and synchronizes both CropBase and Crop.
+func (r *Recipe) ToggleFlipV() {
+	r.FlipV = !r.FlipV
+	r.CropBase = r.EffectiveCropBase().FlipVert()
+	r.Crop = r.Crop.FlipVert()
+}
+
+// CommitCropPass locks the current Crop as the new CropBase so subsequent Crop opens allow iterative sub-cropping.
+func (r *Recipe) CommitCropPass() bool {
+	base := r.EffectiveCropBase()
+	r.Crop.Clamp()
+	changed := !base.EqualApprox(r.Crop)
+	r.CropBase = r.Crop
+	r.Aspect = AspectFree
+	return changed
+}
+
+// ExpandCropBaseToFull non-destructively expands CropBase back to FullCrop while preserving Crop.
+func (r *Recipe) ExpandCropBaseToFull() bool {
+	base := r.EffectiveCropBase()
+	if base.IsFull() {
+		return false
+	}
+	r.CropBase = FullCrop()
+	r.Aspect = AspectFree
+	return true
 }
 
 // Reset restores all grading, straighten, flip, and crop parameters to identity.

@@ -306,19 +306,23 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 		t.Fatalf("expected Rotation90=0 after Quick Edit Rotate CCW, got %d", st.Viewport.Rotation90)
 	}
 
-	// 7. Select 16:9 Aspect -> click [Apply Crop] -> switches back to Adjust tab previewing cropped stage!
+	// 7. Select 16:9 Aspect (pending preview only) -> click [Apply Crop] -> commits crop while staying in Crop tab!
 	if err := tt.Click("16:9"); err != nil {
 		t.Fatalf("Click 16:9 failed: %v", err)
 	}
-	if uiApp.Recipe.Crop.IsFull() {
-		t.Fatalf("expected 16:9 crop to reduce 600x600 square")
+	tt.Frame()
+	if !uiApp.Recipe.Crop.IsFull() || !uiApp.hasPendingCrop() {
+		t.Fatalf("selecting 16:9 must create pending crop without mutating Recipe.Crop until Apply Crop: crop=%+v pending=%v", uiApp.Recipe.Crop, uiApp.hasPendingCrop())
 	}
 	if err := tt.Click("Apply Crop"); err != nil {
 		t.Fatalf("Click Apply Crop button failed: %v", err)
 	}
 	tt.Frame()
-	if st.CropActive || !uiApp.isCropAppliedOnStage() {
-		t.Fatalf("clicking Apply Crop failed to apply crop and exit CropActive")
+	if !st.CropActive || st.EditTab != app.EditTabCrop {
+		t.Fatalf("clicking Apply Crop must keep user in Crop tab: cropActive=%v tab=%v", st.CropActive, st.EditTab)
+	}
+	if uiApp.Recipe.Crop.IsFull() || uiApp.hasPendingCrop() {
+		t.Fatalf("clicking Apply Crop failed to commit crop and clear pending flag: crop=%+v pending=%v", uiApp.Recipe.Crop, uiApp.hasPendingCrop())
 	}
 	cw, ch := uiApp.displayedBaseSize(600, 600)
 	if math.Abs(float64(cw/ch)-16.0/9.0) > 0.02 {
@@ -585,7 +589,7 @@ func TestCrop9ZonePointerDraggingAndDial(t *testing.T) {
 		t.Fatalf("expected double-click dial reset to 0°, got %.2f°", uiApp.Recipe.StraightenDeg)
 	}
 
-	// 2. Drag Crop BR corner zone (`crop-hit-br`) & interior move zone (`crop-hit-move`)
+	// 2. Drag Crop BR corner zone (`crop-hit-br`) & interior move zone (`crop-hit-move`) updates draft crop until 应用裁剪
 	stageW := float32(1280) - DrawerExpandedWidth
 	dst := st.Viewport.DisplayRect(stageW, 800, 800, 500, st.ActiveInsets())
 	brX, brY := dst.X+dst.W, dst.Y+dst.H
@@ -593,24 +597,33 @@ func TestCrop9ZonePointerDraggingAndDial(t *testing.T) {
 	tt.Move(brX-140, brY-90)
 	tt.Release(brX-140, brY-90)
 	tt.Frame()
-	if uiApp.Recipe.Crop.Right > 0.88 || uiApp.Recipe.Crop.Bottom > 0.88 {
-		t.Fatalf("expected BR crop drag to shrink crop, got %+v", uiApp.Recipe.Crop)
+	draft := uiApp.effectiveDraftCrop()
+	if draft.Right > 0.88 || draft.Bottom > 0.88 || !uiApp.Recipe.Crop.IsFull() {
+		t.Fatalf("expected BR crop drag to shrink draft while Recipe.Crop remains unapplied: draft=%+v crop=%+v", draft, uiApp.Recipe.Crop)
 	}
 
-	prevLeft := uiApp.Recipe.Crop.Left
-	midX := dst.X + float32((uiApp.Recipe.Crop.Left+uiApp.Recipe.Crop.Right)/2)*dst.W
-	midY := dst.Y + float32((uiApp.Recipe.Crop.Top+uiApp.Recipe.Crop.Bottom)/2)*dst.H
+	prevLeft := draft.Left
+	midX := dst.X + float32((draft.Left+draft.Right)/2)*dst.W
+	midY := dst.Y + float32((draft.Top+draft.Bottom)/2)*dst.H
 	tt.Press(midX, midY)
 	tt.Move(midX+50, midY+30)
 	tt.Release(midX+50, midY+30)
 	tt.Frame()
-	if uiApp.Recipe.Crop.Left <= prevLeft+0.02 {
-		t.Fatalf("expected interior drag to move crop box, got %+v", uiApp.Recipe.Crop)
+	draft = uiApp.effectiveDraftCrop()
+	if draft.Left <= prevLeft+0.02 || !uiApp.Recipe.Crop.IsFull() {
+		t.Fatalf("expected interior drag to move draft crop box: draft=%+v crop=%+v", draft, uiApp.Recipe.Crop)
 	}
 
-	// 3. Click [应用裁剪] (or [调色] tab) -> click bottom [对比] button & drag Split Compare curtain
+	// 3. Click [应用裁剪] (stays in Crop & commits) -> switch to [调色] tab -> click bottom [对比] button & drag Split Compare curtain
 	if err := tt.Click("应用裁剪"); err != nil {
 		t.Fatalf("Click 应用裁剪 failed: %v", err)
+	}
+	tt.Frame()
+	if !st.CropActive || uiApp.Recipe.Crop.IsFull() || uiApp.hasPendingCrop() {
+		t.Fatalf("expected 应用裁剪 to stay in Crop tab and commit crop: active=%v crop=%+v pending=%v", st.CropActive, uiApp.Recipe.Crop, uiApp.hasPendingCrop())
+	}
+	if err := tt.Click("调色"); err != nil {
+		t.Fatalf("Click 调色 tab failed: %v", err)
 	}
 	tt.Advance(200 * time.Millisecond)
 	tt.Frame()
@@ -2339,7 +2352,7 @@ func TestWelcomeIconSettingsAlignmentZeroOffsetZoomAndStreamlinedEditTabs(t *tes
 		t.Fatalf("entering Quick Edit must NOT auto-trigger Crop; crop=%v tab=%v", st.CropActive, st.EditTab)
 	}
 
-	// Press C -> enters Crop tab; select 4:3; press Enter -> applies crop and returns to Adjust!
+	// Press C -> enters Crop tab; select 4:3 (draft only); press Enter -> commits crop while staying in Crop tab!
 	tt.Key(0, myui.KeyC)
 	tt.Frame()
 	if !st.CropActive || st.EditTab != app.EditTabCrop {
@@ -2348,10 +2361,14 @@ func TestWelcomeIconSettingsAlignmentZeroOffsetZoomAndStreamlinedEditTabs(t *tes
 	if err := tt.Click("4:3"); err != nil {
 		t.Fatalf("Click 4:3 failed: %v", err)
 	}
+	tt.Frame()
+	if !uiApp.Recipe.Crop.IsFull() || !uiApp.hasPendingCrop() {
+		t.Fatalf("expected 4:3 selection to remain pending draft until Enter/Apply Crop: crop=%+v pending=%v", uiApp.Recipe.Crop, uiApp.hasPendingCrop())
+	}
 	tt.Key(0, myui.KeyEnter)
 	tt.Frame()
-	if st.CropActive || st.EditTab != app.EditTabAdjust || uiApp.Recipe.Crop.IsFull() {
-		t.Fatalf("expected Enter in Crop tab to apply 4:3 crop and return to Adjust")
+	if !st.CropActive || st.EditTab != app.EditTabCrop || uiApp.Recipe.Crop.IsFull() || uiApp.hasPendingCrop() {
+		t.Fatalf("expected Enter in Crop tab to apply 4:3 crop while remaining in EditTabCrop: active=%v tab=%v crop=%+v pending=%v", st.CropActive, st.EditTab, uiApp.Recipe.Crop, uiApp.hasPendingCrop())
 	}
 
 	// Press A -> enters Annotate tab; draw Rectangle and resize via TR corner dot!
@@ -2762,5 +2779,326 @@ func TestInspectDeleteRotationSessionCtrlWUnifiedUndoSettingsScrollAndEraserText
 	tt.Frame()
 	if st.Settings.AcrylicOpacity == beforeAcr {
 		t.Fatalf("expected InputScroll on Settings slider to update AcrylicOpacity from %d", beforeAcr)
+	}
+}
+
+func TestDeduplicatedUIMultiPassCropAndEditHistory(t *testing.T) {
+	dir := t.TempDir()
+	img1 := filepath.Join(dir, "01_wide.png")
+	img2 := filepath.Join(dir, "02_square.png")
+	writeTestPNG(t, img1, 1200, 800, color.RGBA{R: 50, G: 110, B: 180, A: 255})
+	writeTestPNG(t, img2, 1000, 1000, color.RGBA{R: 160, G: 120, B: 60, A: 255})
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangEN
+	uiApp := NewAppUI(st)
+
+	if err := st.OpenPath(img1); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.Frame()
+	tr := uiApp.tr()
+
+	// 1. UI Deduplication in Inspect mode: no Fit/1:1 on top bar, no duplicate 1/2 in Inspector specs header
+	if tt.HasText(tr.Fit) || tt.HasText(tr.ActualSize) {
+		t.Fatalf("Inspect top bar must not duplicate %q/%q alongside bottom zoom pill; texts=%v", tr.Fit, tr.ActualSize, tt.Texts())
+	}
+	idxCount := 0
+	for _, s := range tt.Texts() {
+		if s == "1 / 2" || s == "1/2" {
+			idxCount++
+		}
+	}
+	if idxCount != 1 {
+		t.Fatalf("expected image index indicator once (title pill only), found %d times in %v", idxCount, tt.Texts())
+	}
+
+	// 2. UI Deduplication in Crop tab: Rotate/Flip/Straighten/ResetCrop consolidated in centered bottom dock; none duplicated in right sidebar
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	tt.Advance(350 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click(tr.CropTool); err != nil {
+		t.Fatalf("Click %q tab failed: %v", tr.CropTool, err)
+	}
+	tt.Frame()
+	tt.Advance(350 * time.Millisecond)
+	tt.Frame()
+
+	for _, dockLbl := range []string{tr.FlipH, tr.FlipV, tr.ResetCropBtn, tr.RotateCW, tr.RotateCCW, tr.ApplyCropBtn} {
+		r, ok := tt.Find(dockLbl)
+		if !ok || r.Y < 700 {
+			t.Fatalf("expected Crop control %q in bottom dock (Y>=700), ok=%v rect=%+v", dockLbl, ok, r)
+		}
+	}
+	stageW := float32(1280) - DrawerExpandedWidth
+	dialRect, ok := tt.Find("Straighten Dial")
+	if !ok {
+		t.Fatalf("Straighten Dial missing in Crop tab")
+	}
+	if diff := math.Abs(float64(dialRect.X+dialRect.W*0.5 - stageW*0.5)); diff > 0.5 {
+		t.Fatalf("Straighten Dial off-center with Flip/ResetCrop wings: diff=%.2f", diff)
+	}
+	if tt.HasText(tr.TransformHeading) || tt.HasText("0.0°") {
+		t.Fatalf("Right Crop sidebar must not duplicate dock Transform/Straighten controls; texts=%v", tt.Texts())
+	}
+	for _, wantStudio := range []string{tr.AspectHeading, "1200 × 800", "21:9", "2.35:1", "4:5", tr.ExactCropHeading, tr.CropAlignHeading, tr.ExpandFullCropBtn, tr.CropGridLabel, tr.GridGolden} {
+		if !tt.HasText(wantStudio) {
+			t.Fatalf("Crop sidebar missing %q; texts=%v", wantStudio, tt.Texts())
+		}
+	}
+	for _, unwanted := range []string{"Mask", "Blackout", "外框遮罩", "Pixels", "像素 px", "定格画幅", "Lock Frame"} {
+		if tt.HasText(unwanted) {
+			t.Fatalf("Crop sidebar must not contain removed clutter %q; texts=%v", unwanted, tt.Texts())
+		}
+	}
+
+	// Uncropped initial state: Apply Crop is inactive (no-op click)
+	if uiApp.hasPendingCrop() {
+		t.Fatalf("expected initial uncropped state to have no pending crop")
+	}
+	if err := tt.Click(tr.ApplyCropBtn); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.ApplyCropBtn, err)
+	}
+	tt.Frame()
+	if len(uiApp.editUndo) != 0 || !uiApp.Recipe.Crop.IsFull() {
+		t.Fatalf("expected Apply Crop when uncropped to be inactive no-op: undo=%d crop=%+v", len(uiApp.editUndo), uiApp.Recipe.Crop)
+	}
+
+	// Exact Pixel Crop (800 x 500 -> Set) + Quick Align (Center Box) + Grid mode updates draft only until Apply Crop!
+	if err := tt.Click("Exact Width"); err != nil {
+		t.Fatalf("Click Exact Width failed: %v", err)
+	}
+	tt.Key(myui.Cmd, myui.KeyA)
+	tt.Type("800")
+	tt.Frame()
+	if err := tt.Click("Exact Height"); err != nil {
+		t.Fatalf("Click Exact Height failed: %v", err)
+	}
+	tt.Key(myui.Cmd, myui.KeyA)
+	tt.Type("500")
+	tt.Frame()
+	if err := tt.Click(tr.ExactApplyBtn); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.ExactApplyBtn, err)
+	}
+	tt.Frame()
+	draft := uiApp.effectiveDraftCrop()
+	if gotW, gotH := int(math.Round(1200*draft.Width())), int(math.Round(800*draft.Height())); gotW != 800 || gotH != 500 {
+		t.Fatalf("Exact Pixel Crop draft got %dx%d, want 800x500", gotW, gotH)
+	}
+	if !uiApp.Recipe.Crop.IsFull() || !uiApp.hasPendingCrop() {
+		t.Fatalf("expected Exact Pixel Crop to stay pending until Apply Crop: recipe=%+v pending=%v", uiApp.Recipe.Crop, uiApp.hasPendingCrop())
+	}
+	if err := tt.Click(tr.GridGolden); err != nil {
+		t.Fatalf("Click %q grid mode failed: %v", tr.GridGolden, err)
+	}
+	tt.Frame()
+	if uiApp.cropUI.gridMode != 1 {
+		t.Fatalf("expected gridMode=1, got %d", uiApp.cropUI.gridMode)
+	}
+	if err := tt.Click(tr.CropCenterBtn); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.CropCenterBtn, err)
+	}
+	tt.Frame()
+	draft = uiApp.effectiveDraftCrop()
+	if math.Abs((draft.Left+draft.Right)*0.5-0.5) > 0.01 {
+		t.Fatalf("expected Center Box to center draft crop horizontally: %+v", draft)
+	}
+
+	// Leaving Crop tab without clicking Apply Crop discards pending crop box cleanly
+	if err := tt.Click(tr.EditTabAdjust); err != nil {
+		t.Fatalf("Click %q tab failed: %v", tr.EditTabAdjust, err)
+	}
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if st.CropActive || !uiApp.Recipe.Crop.IsFull() {
+		t.Fatalf("expected leaving Crop tab without Apply Crop to leave Recipe.Crop full: active=%v crop=%+v", st.CropActive, uiApp.Recipe.Crop)
+	}
+	if err := tt.Click(tr.CropTool); err != nil {
+		t.Fatalf("Re-enter %q tab failed: %v", tr.CropTool, err)
+	}
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if uiApp.hasPendingCrop() {
+		t.Fatalf("expected pending crop draft to reset cleanly upon re-entering Crop tab")
+	}
+
+	// 3. Multi-Pass Non-Destructive Cropping inside Crop tab (Pass 1: 16:9 -> Apply (stays in Crop) -> Pass 2: 1:1 -> Apply -> Full Image)
+	if err := tt.Click("16:9"); err != nil {
+		t.Fatalf("Click 16:9 failed: %v", err)
+	}
+	tt.Frame()
+	pass1Draft := uiApp.effectiveDraftCrop()
+	if !uiApp.Recipe.Crop.IsFull() || !uiApp.hasPendingCrop() {
+		t.Fatalf("expected 16:9 selection to set pending draft while Recipe.Crop remains full")
+	}
+	if err := tt.Click(tr.ApplyCropBtn); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.ApplyCropBtn, err)
+	}
+	tt.Frame()
+	if !st.CropActive || st.EditTab != app.EditTabCrop {
+		t.Fatalf("expected Apply Crop to stay in Crop tab: active=%v tab=%v", st.CropActive, st.EditTab)
+	}
+	if !uiApp.Recipe.Crop.EqualApprox(pass1Draft) || !uiApp.Recipe.EffectiveCropBase().EqualApprox(pass1Draft) || uiApp.hasPendingCrop() {
+		t.Fatalf("expected Apply Crop to commit Pass 1 %+v and lock CropBase without pending draft: crop=%+v base=%+v pending=%v",
+			pass1Draft, uiApp.Recipe.Crop, uiApp.Recipe.EffectiveCropBase(), uiApp.hasPendingCrop())
+	}
+	bw, bh := uiApp.displayedBaseSize(1200, 800)
+	if math.Abs(float64(bw-1200)) > 2 || math.Abs(float64(bh-675)) > 2 {
+		t.Fatalf("expected displayedBaseSize after 16:9 pass1 ~1200x675, got %.1fx%.1f", bw, bh)
+	}
+
+	// Pass 2 directly inside Crop tab: 1:1 narrows inside 16:9 -> Apply Crop commits Pass 2 and resets Apply button state!
+	if err := tt.Click("1:1"); err != nil {
+		t.Fatalf("Click 1:1 for Pass 2 failed: %v", err)
+	}
+	tt.Frame()
+	pass2Draft := uiApp.effectiveDraftCrop()
+	if pass2Draft.Width() >= pass1Draft.Width()-0.05 {
+		t.Fatalf("expected 1:1 Pass 2 inside 16:9 Pass 1 to narrow horizontal crop: pass1=%+v pass2=%+v", pass1Draft, pass2Draft)
+	}
+	if !uiApp.Recipe.Crop.EqualApprox(pass1Draft) || !uiApp.hasPendingCrop() {
+		t.Fatalf("expected Pass 2 draft to stay pending before Apply Crop: crop=%+v pending=%v", uiApp.Recipe.Crop, uiApp.hasPendingCrop())
+	}
+	if err := tt.Click(tr.ApplyCropBtn); err != nil {
+		t.Fatalf("Click %q for Pass 2 failed: %v", tr.ApplyCropBtn, err)
+	}
+	tt.Frame()
+	if !st.CropActive || !uiApp.Recipe.Crop.EqualApprox(pass2Draft) || !uiApp.Recipe.EffectiveCropBase().EqualApprox(pass2Draft) || uiApp.hasPendingCrop() {
+		t.Fatalf("expected Pass 2 Apply Crop to commit %+v and stay in Crop tab: active=%v crop=%+v base=%+v pending=%v",
+			pass2Draft, st.CropActive, uiApp.Recipe.Crop, uiApp.Recipe.EffectiveCropBase(), uiApp.hasPendingCrop())
+	}
+	// Clicking Apply Crop when already committed (no pending delta) is a no-op
+	undoCountAfterPass2 := len(uiApp.editUndo)
+	if err := tt.Click(tr.ApplyCropBtn); err != nil {
+		t.Fatalf("Click %q when clean failed: %v", tr.ApplyCropBtn, err)
+	}
+	tt.Frame()
+	if len(uiApp.editUndo) != undoCountAfterPass2 {
+		t.Fatalf("expected inactive Apply Crop click to record no history snapshot: got %d want %d", len(uiApp.editUndo), undoCountAfterPass2)
+	}
+	if err := tt.Click(tr.ExpandFullCropBtn); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.ExpandFullCropBtn, err)
+	}
+	tt.Frame()
+	if !uiApp.Recipe.EffectiveCropBase().IsFull() || !uiApp.Recipe.Crop.EqualApprox(pass2Draft) || uiApp.hasPendingCrop() {
+		t.Fatalf("Full Image should reveal full bounds while preserving Pass 2 Crop: base=%+v crop=%+v pending=%v", uiApp.Recipe.CropBase, uiApp.Recipe.Crop, uiApp.hasPendingCrop())
+	}
+
+	// 4. UI Deduplication in Annotate bottom dock (no Clear icon in dock) + Interactive Edit History timeline jumps
+	if err := tt.Click(tr.Reset); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.Reset, err)
+	}
+	tt.Frame()
+	// Reset leaves 1 history step ("Reset All"); re-open clean session via Discard + re-enter QuickEdit
+	uiApp.discardCurrentEdits()
+	uiApp.State.EnterQuickEdit(false)
+	tt.Frame()
+	tt.Advance(350 * time.Millisecond)
+	tt.Frame()
+
+	// Step 1: Rotate CW in Adjust dock
+	if err := tt.Click(tr.RotateCW); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.RotateCW, err)
+	}
+	tt.Frame()
+
+	// Step 2: Crop 1:1 & Apply Crop (stays in Crop tab) -> click Adjust tab
+	if err := tt.Click(tr.CropTool); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.CropTool, err)
+	}
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click("1:1"); err != nil {
+		t.Fatalf("Click 1:1 failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click(tr.ApplyCropBtn); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.ApplyCropBtn, err)
+	}
+	tt.Frame()
+	if err := tt.Click(tr.EditTabAdjust); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.EditTabAdjust, err)
+	}
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+
+	// Step 3: Adjust Exposure slider via scroll wheel
+	expLblRect, ok := tt.Find(tr.Exposure)
+	if !ok {
+		t.Fatalf("could not find %q slider label in Adjust tab", tr.Exposure)
+	}
+	tt.Scroll(expLblRect.X+80, expLblRect.Y+expLblRect.H+12, 0, -24)
+	tt.Frame()
+	if math.Abs(uiApp.Recipe.Exposure) < 0.01 {
+		t.Fatalf("expected scroll on Exposure slider to change Recipe.Exposure, got %.3f", uiApp.Recipe.Exposure)
+	}
+
+	// Step 4: Switch to Annotate tab, add Arrow & verify bottom dock has no duplicate Clear button
+	if err := tt.Click(tr.AnnotateTool); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.AnnotateTool, err)
+	}
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	dst := st.Viewport.DisplayRect(st.StageW, st.StageH, 800, 800, st.ActiveInsets())
+	tt.Press(dst.X+dst.W*0.25, dst.Y+dst.H*0.25)
+	tt.Move(dst.X+dst.W*0.65, dst.Y+dst.H*0.65)
+	tt.Release(dst.X+dst.W*0.65, dst.Y+dst.H*0.65)
+	tt.Frame()
+	if len(uiApp.Annotations.Items) != 1 {
+		t.Fatalf("expected 1 Arrow annotation before testing Edit History, got %d", len(uiApp.Annotations.Items))
+	}
+	if clrRect, hasClr := tt.Find(tr.Clear); !hasClr || clrRect.X < stageW || clrRect.Y >= 700 {
+		t.Fatalf("expected single %q button in right sidebar only (X>=%.0f, Y<700), got has=%v rect=%+v", tr.Clear, stageW, hasClr, clrRect)
+	}
+
+	// Open Top-Right Edit History Popover (NOT inside right sidebar) -> jump to Initial, then forward to Add Arrow, then Esc
+	histBtnRect, hasHist := tt.Find(tr.HistoryHeading)
+	if !hasHist || histBtnRect.Y >= 60 || histBtnRect.X >= stageW {
+		t.Fatalf("expected %q button in top-right stage capsule (Y<60, X<%.0f), has=%v rect=%+v", tr.HistoryHeading, stageW, hasHist, histBtnRect)
+	}
+	if err := tt.Click(tr.HistoryHeading); err != nil {
+		t.Fatalf("Click %q popover button failed: %v", tr.HistoryHeading, err)
+	}
+	tt.Frame()
+	if !uiApp.historyPopoverOpen {
+		t.Fatalf("expected clicking %q button to open top-right Edit History popover", tr.HistoryHeading)
+	}
+	addArrowLbl := fmt.Sprintf(tr.HistoryAddAnnFmt, tr.ToolArrow)
+	for _, want := range []string{tr.HistoryOriginal, tr.RotateCW, tr.HistoryCropFmt, tr.Exposure, addArrowLbl} {
+		if !tt.HasText(want) {
+			t.Fatalf("Edit History missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+
+	if err := tt.Click(tr.HistoryOriginal); err != nil {
+		t.Fatalf("Click %q in Edit History failed: %v", tr.HistoryOriginal, err)
+	}
+	tt.Frame()
+	if st.Viewport.Rotation90 != 0 || !uiApp.Recipe.Crop.IsFull() || math.Abs(uiApp.Recipe.Exposure) > 0.005 || len(uiApp.Annotations.Items) != 0 {
+		t.Fatalf("jumping to %q did not restore original state: rot=%d crop=%+v exp=%.3f anns=%d", tr.HistoryOriginal, st.Viewport.Rotation90, uiApp.Recipe.Crop, uiApp.Recipe.Exposure, len(uiApp.Annotations.Items))
+	}
+
+	if err := tt.Click(addArrowLbl); err != nil {
+		t.Fatalf("Click %q in Edit History failed: %v", addArrowLbl, err)
+	}
+	tt.Frame()
+	if st.Viewport.Rotation90 != 90 || uiApp.Recipe.Crop.IsFull() || math.Abs(uiApp.Recipe.Exposure) < 0.01 || len(uiApp.Annotations.Items) != 1 {
+		t.Fatalf("jumping forward to %q did not restore full edit state: rot=%d crop=%+v exp=%.3f anns=%d", addArrowLbl, st.Viewport.Rotation90, uiApp.Recipe.Crop, uiApp.Recipe.Exposure, len(uiApp.Annotations.Items))
+	}
+
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+	if uiApp.historyPopoverOpen || st.Mode != app.ModeAnnotate {
+		t.Fatalf("expected Escape to close Edit History popover without exiting Annotate mode: open=%v mode=%v", uiApp.historyPopoverOpen, st.Mode)
 	}
 }

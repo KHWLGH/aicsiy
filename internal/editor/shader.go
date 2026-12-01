@@ -257,11 +257,11 @@ func (g *GPUGrader) DrawBitmap(
 	}
 	fullAspect := ow / oh
 
-	crop := FullCrop()
+	crop := recipe.EffectiveCropBase()
 	if applyCrop {
 		crop = recipe.Crop
-		crop.Clamp()
 	}
+	crop.Clamp()
 
 	// Fast path on non-accelerated software renderers (ui.Tester, WARP, llvmpipe)
 	if !p.Accelerated() {

@@ -60,6 +60,7 @@ func (a *AppUI) discardCurrentEdits() {
 	a.annotateUI.EditingText = false
 	a.annotateUI.TextDraft = ""
 	a.clearEditHistory()
+	a.syncCropDraftFromRecipe()
 	if curPath != "" {
 		delete(a.sessionEdits, curPath)
 	}

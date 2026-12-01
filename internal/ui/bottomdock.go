@@ -96,12 +96,10 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 			pillDivider(c)
 
 			if pillIconBtn(c, "btn-rotate-ccw", IconRotateCCW, false, false, tr.RotateCCWTip).Clicked() {
-				st.Viewport.RotateCCW()
-				a.Recipe.Crop = a.Recipe.Crop.RotateCCW()
+				a.rotateCCW()
 			}
 			if pillIconBtn(c, "btn-rotate-cw", IconRotate, false, false, tr.RotateCWTip).Clicked() {
-				st.Viewport.RotateCW()
-				a.Recipe.Crop = a.Recipe.Crop.RotateCW()
+				a.rotateCW()
 			}
 
 			pillDivider(c)

@@ -236,6 +236,35 @@ type Strings struct {
 	OriginalBadge     string
 	EditedBadgeShort  string
 	CroppedSizeFmt    string
+	ExpandFullCropBtn string
+	ExpandFullCropTip string
+
+	// Edit History Timeline
+	HistoryHeading    string
+	HistoryOriginal   string
+	HistoryPresetFmt  string
+	HistoryCropFmt    string
+	HistoryExpandCrop string
+	HistoryAddAnnFmt  string
+	HistoryModifyAnn  string
+	HistoryDeleteAnn  string
+	HistoryClearAnn   string
+	HistoryResetEdits string
+	HistoryTip        string
+
+	// Crop Studio Sidebar
+	ExactCropHeading  string
+	ExactApplyBtn     string
+	ExactApplyTip     string
+	CropAlignHeading  string
+	CropCenterBtn     string
+	CropFillCanvasBtn string
+	CropGridLabel     string
+	GridThirds        string
+	GridGolden        string
+	GridDiag          string
+	GridCenter        string
+	GridNone          string
 
 	// Dedicated Annotation Workspace (10 Tools + Zoom & Pan)
 	AnnotateHeading   string
@@ -664,7 +693,7 @@ var zhStrings = Strings{
 	TransformHeading:  "旋转与翻转",
 	StraightenHeading: "水平校直",
 	ApplyCropBtn:      "应用裁剪",
-	ApplyCropTip:      "确认当前裁剪并预览画面 (Enter)",
+	ApplyCropTip:      "应用当前裁剪画幅 (Enter)",
 	ResetCropBtn:      "重置构图",
 	Rotate90Tool:      "旋转 90°",
 	Rotate90ToolTip:   "左键顺时针旋转 90°（右键或 Shift+点击逆时针）",
@@ -676,6 +705,33 @@ var zhStrings = Strings{
 	OriginalBadge:     "原图",
 	EditedBadgeShort:  "调色后",
 	CroppedSizeFmt:    "%d × %d",
+	ExpandFullCropBtn: "完整原图",
+	ExpandFullCropTip: "无损展开完整原图边界，重新调整裁剪范围",
+
+	HistoryHeading:    "编辑记录",
+	HistoryOriginal:   "初始原图",
+	HistoryPresetFmt:  "预设 · %s",
+	HistoryCropFmt:    "裁剪画面",
+	HistoryExpandCrop: "展开裁剪画幅",
+	HistoryAddAnnFmt:  "添加%s",
+	HistoryModifyAnn:  "调整标注",
+	HistoryDeleteAnn:  "擦除/删除标注",
+	HistoryClearAnn:   "清空标注",
+	HistoryResetEdits: "重置全部修改",
+	HistoryTip:        "查看编辑记录并无损跳转步骤",
+
+	ExactCropHeading:  "裁剪尺寸",
+	ExactApplyBtn:     "应用尺寸",
+	ExactApplyTip:     "按输入的像素宽高设置裁剪框 (Enter)",
+	CropAlignHeading:  "画幅操作",
+	CropCenterBtn:     "画面居中",
+	CropFillCanvasBtn: "铺满画布",
+	CropGridLabel:     "构图网格",
+	GridThirds:        "九宫",
+	GridGolden:        "黄金",
+	GridDiag:          "对角",
+	GridCenter:        "十字",
+	GridNone:          "无",
 
 	AnnotateHeading:   "标注工作区",
 	BackToQuickEdit:   "返回快编",
@@ -1098,7 +1154,7 @@ var enStrings = Strings{
 	TransformHeading:  "Rotate & Flip",
 	StraightenHeading: "Straighten",
 	ApplyCropBtn:      "Apply Crop",
-	ApplyCropTip:      "Apply crop framing and preview (Enter)",
+	ApplyCropTip:      "Apply current crop frame (Enter)",
 	ResetCropBtn:      "Reset Crop",
 	Rotate90Tool:      "Rotate 90°",
 	Rotate90ToolTip:   "Click: 90° CW (Right-click or Shift+Click: 90° CCW)",
@@ -1110,6 +1166,33 @@ var enStrings = Strings{
 	OriginalBadge:     "Original",
 	EditedBadgeShort:  "Edited",
 	CroppedSizeFmt:    "%d × %d",
+	ExpandFullCropBtn: "Full Image",
+	ExpandFullCropTip: "Non-destructively reveal full original image bounds",
+
+	HistoryHeading:    "Edit History",
+	HistoryOriginal:   "Initial",
+	HistoryPresetFmt:  "Preset · %s",
+	HistoryCropFmt:    "Crop Frame",
+	HistoryExpandCrop: "Expand Crop Canvas",
+	HistoryAddAnnFmt:  "Add %s",
+	HistoryModifyAnn:  "Modify Markup",
+	HistoryDeleteAnn:  "Delete Markup",
+	HistoryClearAnn:   "Clear Markup",
+	HistoryResetEdits: "Reset All",
+	HistoryTip:        "View edit history and jump to any step",
+
+	ExactCropHeading:  "Dimensions",
+	ExactApplyBtn:     "Set Size",
+	ExactApplyTip:     "Set crop box to exact pixel width and height (Enter)",
+	CropAlignHeading:  "Framing",
+	CropCenterBtn:     "Center",
+	CropFillCanvasBtn: "Fill Canvas",
+	CropGridLabel:     "Grid",
+	GridThirds:        "Thirds",
+	GridGolden:        "Golden",
+	GridDiag:          "Diag",
+	GridCenter:        "Cross",
+	GridNone:          "Off",
 
 	AnnotateHeading:   "Annotate",
 	BackToQuickEdit:   "Quick Edit",

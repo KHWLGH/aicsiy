@@ -488,23 +488,6 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 					}
 				}
 			}
-
-			myui.Box(c).Width(1).Height(18).Margin(0, 5).Background(ColorHairline)
-
-			hasSel := a.annotateUI.SelectedIdx >= 0 && a.annotateUI.SelectedIdx < len(a.Annotations.Items)
-			delTip := tr.Clear
-			if hasSel {
-				delTip = tr.DeleteSelected + " (Del)"
-			}
-			if annActionIconBtn(c, "ann-clear", IconTrash, delTip, hasSel).Clicked() {
-				a.commitPendingText()
-				if hasSel {
-					a.Annotations.DeleteAt(a.annotateUI.SelectedIdx)
-					a.annotateUI.SelectedIdx = -1
-				} else {
-					a.Annotations.Clear()
-				}
-			}
 		})
 	})
 }
@@ -2154,11 +2137,8 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 	insets := st.ActiveInsets()
 	spaceHeld := c.KeyDown(myui.KeySpace) && !a.annotateUI.EditingText && !c.FocusTakesText()
 
-	visCrop := editor.FullCrop()
-	if a.isCropAppliedOnStage() {
-		visCrop = a.Recipe.Crop
-		visCrop.Clamp()
-	}
+	visCrop := a.stageDisplayCrop()
+	visCrop.Clamp()
 	base := float32(math.Min(float64(dst.W)/visCrop.Width(), float64(dst.H)/visCrop.Height()))
 
 	toNorm := func(x, y float32) (float64, float64) {

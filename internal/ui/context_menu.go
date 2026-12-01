@@ -91,18 +91,14 @@ func (a *AppUI) buildStageContextMenu(
 				a.commitPendingText()
 				a.recordEditSnapshot()
 			}
-			st.Viewport.RotateCW()
-			a.stage.lastRotation90 = st.Viewport.Rotation90
-			a.Recipe.Crop = a.Recipe.Crop.RotateCW()
+			a.rotateCW()
 		}
 		if ctxMenuItem(c, menu.Item(), IconRotateCCW, tr.MenuRotateCCW, "Shift+R", false, false).Clicked() && st.HasImage() {
 			if a.isEditingMode() {
 				a.commitPendingText()
 				a.recordEditSnapshot()
 			}
-			st.Viewport.RotateCCW()
-			a.stage.lastRotation90 = st.Viewport.Rotation90
-			a.Recipe.Crop = a.Recipe.Crop.RotateCCW()
+			a.rotateCCW()
 		}
 		a.buildViewDarkroomSubmenu(c, menu)
 

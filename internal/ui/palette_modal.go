@@ -240,9 +240,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 					a.commitPendingText()
 					a.recordEditSnapshot()
 				}
-				st.Viewport.RotateCW()
-				a.stage.lastRotation90 = st.Viewport.Rotation90
-				a.Recipe.Crop = a.Recipe.Crop.RotateCW()
+				a.rotateCW()
 			},
 		},
 		{
@@ -255,9 +253,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 					a.commitPendingText()
 					a.recordEditSnapshot()
 				}
-				st.Viewport.RotateCCW()
-				a.stage.lastRotation90 = st.Viewport.Rotation90
-				a.Recipe.Crop = a.Recipe.Crop.RotateCCW()
+				a.rotateCCW()
 			},
 		},
 		{

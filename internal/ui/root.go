@@ -53,11 +53,14 @@ type AppUI struct {
 	grader           *editor.GPUGrader
 	dial             DialState
 	cropDrag         CropDragState
-	activeEditPath   string
-	sessionEdits     map[string]*imageSession
-	editUndo         []editSnapshot
-	editRedo         []editSnapshot
-	activeSliderDrag string
+	activeEditPath     string
+	sessionEdits       map[string]*imageSession
+	editUndo           []editSnapshot
+	editRedo           []editSnapshot
+	activeSliderDrag   string
+	historyPopoverOpen bool
+	wasCropActive      bool
+	cropUI             CropUIState
 
 	// Cached graded histogram to avoid recomputing CPU pixel histograms on non-grading frames
 	histCache struct {
@@ -214,6 +217,8 @@ func NewAppUI(state *app.State) *AppUI {
 		a.activeEditPath = path
 		a.clearEditHistory()
 		a.zoom.closeAll()
+		a.historyPopoverOpen = false
+		a.cropUI.resetDrafts()
 		a.annotateUI.SelectedIdx = -1
 		a.annotateUI.EditingText = false
 		a.annotateUI.FontPickerOpen = false
@@ -241,6 +246,8 @@ func NewAppUI(state *app.State) *AppUI {
 			a.stage.lastRotation90 = 0
 			a.Annotations.ResetHard()
 		}
+		a.syncCropDraftFromRecipe()
+		a.wasCropActive = state.Mode == app.ModeQuickEdit && state.CropActive
 		if prevHook != nil {
 			prevHook(path)
 		}
@@ -270,15 +277,108 @@ func (a *AppUI) isCropAppliedOnStage() bool {
 	return !(a.State.Mode == app.ModeQuickEdit && a.State.CropActive)
 }
 
+func (a *AppUI) stageDisplayCrop() editor.CropRect {
+	if a.isCropAppliedOnStage() {
+		c := a.Recipe.Crop
+		c.Clamp()
+		return c
+	}
+	return a.Recipe.EffectiveCropBase()
+}
+
+func (a *AppUI) effectiveDraftCrop() editor.CropRect {
+	if !a.cropUI.draftValid || !a.cropUI.draftCrop.IsValid() {
+		c := a.Recipe.Crop
+		c.Clamp()
+		return c
+	}
+	c := a.cropUI.draftCrop
+	c.Clamp()
+	return c
+}
+
+func (a *AppUI) setDraftCrop(c editor.CropRect) {
+	c.Clamp()
+	a.cropUI.draftCrop = c
+	a.cropUI.draftValid = true
+}
+
+func (a *AppUI) hasPendingCrop() bool {
+	return !a.effectiveDraftCrop().EqualApprox(a.Recipe.Crop)
+}
+
+func (a *AppUI) syncCropDraftFromRecipe() {
+	a.Recipe.Crop.Clamp()
+	a.Recipe.CropBase = a.Recipe.Crop
+	a.Recipe.Aspect = editor.AspectFree
+	a.Recipe.CustomAspect = 0
+	a.cropUI.draftCrop = a.Recipe.Crop
+	a.cropUI.draftValid = true
+	a.cropUI.resetDrafts()
+}
+
+// applyCrop commits the pending draft crop box as the active Recipe.Crop and locks CropBase
+// to that frame for multi-pass cropping while remaining inside the Crop tab.
+func (a *AppUI) applyCrop() bool {
+	if !a.hasPendingCrop() {
+		return false
+	}
+	a.commitPendingText()
+	a.recordEditSnapshot()
+	next := a.effectiveDraftCrop()
+	a.Recipe.Crop = next
+	a.Recipe.CropBase = next
+	a.Recipe.Aspect = editor.AspectFree
+	a.Recipe.CustomAspect = 0
+	a.cropUI.draftCrop = next
+	a.cropUI.draftValid = true
+	a.cropUI.resetDrafts()
+	a.State.Viewport.Fit()
+	return true
+}
+
+func (a *AppUI) rotateCW() {
+	a.State.Viewport.RotateCW()
+	a.stage.lastRotation90 = a.State.Viewport.Rotation90
+	a.Recipe.RotateCW90()
+	if a.cropUI.draftValid {
+		a.cropUI.draftCrop = a.cropUI.draftCrop.RotateCW()
+	}
+}
+
+func (a *AppUI) rotateCCW() {
+	a.State.Viewport.RotateCCW()
+	a.stage.lastRotation90 = a.State.Viewport.Rotation90
+	a.Recipe.RotateCCW90()
+	if a.cropUI.draftValid {
+		a.cropUI.draftCrop = a.cropUI.draftCrop.RotateCCW()
+	}
+}
+
+func (a *AppUI) toggleFlipH() {
+	a.Recipe.ToggleFlipH()
+	if a.cropUI.draftValid {
+		a.cropUI.draftCrop = a.cropUI.draftCrop.FlipHoriz()
+	}
+}
+
+func (a *AppUI) toggleFlipV() {
+	a.Recipe.ToggleFlipV()
+	if a.cropUI.draftValid {
+		a.cropUI.draftCrop = a.cropUI.draftCrop.FlipVert()
+	}
+}
+
 // displayedBaseSize returns the pre-rotation (w, h) to feed into Viewport so that when
 // Viewport.EffectiveSize applies Rotation90, the resulting oriented dimensions match the active crop.
 func (a *AppUI) displayedBaseSize(rawW, rawH float32) (float32, float32) {
-	if rawW <= 0 || rawH <= 0 || !a.isCropAppliedOnStage() || a.Recipe.Crop.IsFull() {
+	sc := a.stageDisplayCrop()
+	if rawW <= 0 || rawH <= 0 || sc.IsFull() {
 		return rawW, rawH
 	}
 	ew, eh := a.State.Viewport.EffectiveSize(rawW, rawH)
-	cw := ew * float32(a.Recipe.Crop.Width())
-	ch := eh * float32(a.Recipe.Crop.Height())
+	cw := ew * float32(sc.Width())
+	ch := eh * float32(sc.Height())
 	rot := ((a.State.Viewport.Rotation90 % 360) + 360) % 360
 	if rot == 90 || rot == 270 {
 		return ch, cw
@@ -310,19 +410,13 @@ func (a *AppUI) clearEditHistory() {
 	a.editUndo = nil
 	a.editRedo = nil
 	a.activeSliderDrag = ""
+	a.historyPopoverOpen = false
 }
 
 func (a *AppUI) recordEditSnapshot() {
-	snap := editSnapshot{
-		recipe:      a.Recipe,
-		rotation90:  a.State.Viewport.Rotation90,
-		cropActive:  a.State.CropActive,
-		annotations: a.Annotations.Clone(),
-	}
+	snap := a.currentEditSnapshot()
 	if n := len(a.editUndo); n > 0 {
-		top := a.editUndo[n-1]
-		if top.recipe == snap.recipe && top.rotation90 == snap.rotation90 && top.cropActive == snap.cropActive &&
-			editor.AnnotationsEqual(top.annotations.Items, snap.annotations.Items) {
+		if a.snapshotsEqual(a.editUndo[n-1], snap) {
 			return
 		}
 	}
@@ -334,6 +428,10 @@ func (a *AppUI) recordEditSnapshot() {
 }
 
 func (a *AppUI) canUndo() bool {
+	if a.State.Mode == app.ModeQuickEdit && a.State.CropActive &&
+		(a.hasPendingCrop() || !a.Recipe.EffectiveCropBase().EqualApprox(a.Recipe.Crop)) {
+		return true
+	}
 	return len(a.editUndo) > 0 || a.Annotations.CanUndo()
 }
 
@@ -343,6 +441,15 @@ func (a *AppUI) canRedo() bool {
 
 func (a *AppUI) performUndo(c *myui.Context) bool {
 	a.commitPendingText()
+	if a.State.Mode == app.ModeQuickEdit && a.State.CropActive &&
+		(a.hasPendingCrop() || !a.Recipe.EffectiveCropBase().EqualApprox(a.Recipe.Crop)) {
+		a.syncCropDraftFromRecipe()
+		a.State.Viewport.Fit()
+		if c != nil {
+			c.Toast(a.tr().Undo)
+		}
+		return true
+	}
 	if a.State.Mode == app.ModeAnnotate && a.Annotations.Undo() {
 		a.annotateUI.SelectedIdx = -1
 		if c != nil {
@@ -351,24 +458,11 @@ func (a *AppUI) performUndo(c *myui.Context) bool {
 		return true
 	}
 	if len(a.editUndo) > 0 {
-		cur := editSnapshot{
-			recipe:      a.Recipe,
-			rotation90:  a.State.Viewport.Rotation90,
-			cropActive:  a.State.CropActive,
-			annotations: a.Annotations.Clone(),
-		}
+		cur := a.currentEditSnapshot()
 		a.editRedo = append(a.editRedo, cur)
 		last := a.editUndo[len(a.editUndo)-1]
 		a.editUndo = a.editUndo[:len(a.editUndo)-1]
-		a.Recipe = last.recipe
-		a.State.Viewport.Rotation90 = last.rotation90
-		a.stage.lastRotation90 = last.rotation90
-		a.State.CropActive = last.cropActive
-		if a.Recipe.SplitCompare || a.State.Mode == app.ModeAnnotate {
-			a.State.CropActive = false
-		}
-		a.Annotations.Items = last.annotations.Clone().Items
-		a.annotateUI.SelectedIdx = -1
+		a.applyEditSnapshot(last, true)
 		if c != nil {
 			if !editor.AnnotationsEqual(cur.annotations.Items, a.Annotations.Items) {
 				c.Toast(a.tr().ToastUndoAnn)
@@ -398,24 +492,11 @@ func (a *AppUI) performRedo(c *myui.Context) bool {
 		return true
 	}
 	if len(a.editRedo) > 0 {
-		cur := editSnapshot{
-			recipe:      a.Recipe,
-			rotation90:  a.State.Viewport.Rotation90,
-			cropActive:  a.State.CropActive,
-			annotations: a.Annotations.Clone(),
-		}
+		cur := a.currentEditSnapshot()
 		a.editUndo = append(a.editUndo, cur)
 		next := a.editRedo[len(a.editRedo)-1]
 		a.editRedo = a.editRedo[:len(a.editRedo)-1]
-		a.Recipe = next.recipe
-		a.State.Viewport.Rotation90 = next.rotation90
-		a.stage.lastRotation90 = next.rotation90
-		a.State.CropActive = next.cropActive
-		if a.Recipe.SplitCompare || a.State.Mode == app.ModeAnnotate {
-			a.State.CropActive = false
-		}
-		a.Annotations.Items = next.annotations.Clone().Items
-		a.annotateUI.SelectedIdx = -1
+		a.applyEditSnapshot(next, true)
 		if c != nil {
 			if !editor.AnnotationsEqual(cur.annotations.Items, a.Annotations.Items) {
 				c.Toast(a.tr().ToastRedoAnn)
@@ -462,6 +543,11 @@ func (a *AppUI) View(c *myui.Context) {
 			st.EditTab = app.EditTabAdjust
 		}
 	}
+	inCropTab := st.Mode == app.ModeQuickEdit && st.CropActive
+	if inCropTab != a.wasCropActive {
+		a.wasCropActive = inCropTab
+		a.syncCropDraftFromRecipe()
+	}
 	if st.PureCanvas || !st.HasImage() {
 		a.zoom.closeAll()
 	} else if st.Mode == app.ModeInspect {
@@ -470,8 +556,9 @@ func (a *AppUI) View(c *myui.Context) {
 	} else {
 		a.zoom.inspectOpen = false
 	}
-	if !a.isEditingMode() {
+	if !a.isEditingMode() || st.PureCanvas || !st.HasImage() {
 		a.origPillPressed = false
+		a.historyPopoverOpen = false
 	}
 	a.CompareHoldActive = a.isEditingMode() && ((!c.FocusTakesText() && !a.annotateUI.EditingText && c.KeyDown(myui.KeyBackslash)) || a.origPillPressed)
 
@@ -777,6 +864,8 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.clearSavePrompt()
 		case a.zoom.closeAll():
 			// Closed Fine-Zoom Popover cleanly without unwinding editing mode
+		case a.historyPopoverOpen:
+			a.historyPopoverOpen = false
 		case a.ctxMenuOpen:
 			a.ctxMenuOpen = false
 		case a.annotateUI.FontPickerOpen:
@@ -799,7 +888,12 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.commitPendingText()
 			st.ExitAnnotate()
 		case st.Mode == app.ModeQuickEdit && st.CropActive:
-			st.SetEditTab(app.EditTabAdjust)
+			if a.hasPendingCrop() || !a.Recipe.EffectiveCropBase().EqualApprox(a.Recipe.Crop) {
+				a.syncCropDraftFromRecipe()
+				st.Viewport.Fit()
+			} else {
+				st.SetEditTab(app.EditTabAdjust)
+			}
 		case st.Mode == app.ModeQuickEdit:
 			a.requestFinishEditing()
 		}
@@ -811,9 +905,9 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	// Enter inside Crop tab confirms/applies crop framing and previews clean composition in Adjust tab
+	// Enter inside Crop tab commits the pending crop frame when cropped (no-op when uncropped)
 	if c.Shortcut(0, myui.KeyEnter) && !c.ShortcutRepeated() && st.Mode == app.ModeQuickEdit && st.CropActive {
-		st.SetEditTab(app.EditTabAdjust)
+		a.applyCrop()
 		return
 	}
 
@@ -925,9 +1019,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.commitPendingText()
 			a.recordEditSnapshot()
 		}
-		st.Viewport.RotateCW()
-		a.stage.lastRotation90 = st.Viewport.Rotation90
-		a.Recipe.Crop = a.Recipe.Crop.RotateCW()
+		a.rotateCW()
 		return
 	}
 	if c.Shortcut(myui.Shift, myui.KeyR) && !c.ShortcutRepeated() && st.HasImage() {
@@ -935,9 +1027,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.commitPendingText()
 			a.recordEditSnapshot()
 		}
-		st.Viewport.RotateCCW()
-		a.stage.lastRotation90 = st.Viewport.Rotation90
-		a.Recipe.Crop = a.Recipe.Crop.RotateCCW()
+		a.rotateCCW()
 		return
 	}
 
@@ -1439,6 +1529,7 @@ func (a *AppUI) saveOverwriteCurrentThen(c *myui.Context, onDone func()) {
 				a.State.Viewport.Rotation90 = 0
 				a.stage.lastRotation90 = 0
 				a.clearEditHistory()
+				a.syncCropDraftFromRecipe()
 				if onDone != nil {
 					onDone()
 				} else {

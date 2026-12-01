@@ -524,3 +524,57 @@ func TestCropAnchorAspectMosaicEraserAndColorMathRegression(t *testing.T) {
 		t.Fatalf("EvalGradeSRGB returned NaN: (%v, %v, %v)", r, g, b)
 	}
 }
+
+func TestMultiPassCropSubCropRelativizeAndRotateSync(t *testing.T) {
+	// 1. SubCrop and Relativize compose and invert across nested passes, supporting <5% spans
+	pass1 := CropRect{Left: 0.2, Top: 0.25, Right: 0.8, Bottom: 0.75}
+	localPass2 := CropRect{Left: 0.25, Top: 0.2, Right: 0.75, Bottom: 0.8}
+	pass2 := pass1.SubCrop(localPass2)
+	if !pass2.EqualApprox(CropRect{Left: 0.35, Top: 0.35, Right: 0.65, Bottom: 0.65}) {
+		t.Fatalf("SubCrop mismatch: got %+v", pass2)
+	}
+	back := pass1.Relativize(pass2)
+	if !back.EqualApprox(localPass2) {
+		t.Fatalf("Relativize round-trip mismatch: got %+v want %+v", back, localPass2)
+	}
+
+	tiny := CropRect{Left: 0.4, Top: 0.4, Right: 0.42, Bottom: 0.42}
+	tiny.Clamp()
+	if math.Abs(tiny.Width()-0.02) > 1e-6 || math.Abs(tiny.Height()-0.02) > 1e-6 {
+		t.Fatalf("expected Clamp to allow multi-pass tiny crop 0.02, got %+v", tiny)
+	}
+
+	// 2. Multi-pass CommitCropPass -> RotateCW90 -> ToggleFlipH -> ExpandCropBaseToFull
+	rec := NewRecipe()
+	rec.Crop = CropRect{Left: 0.2, Top: 0.2, Right: 0.8, Bottom: 0.8}
+	if !rec.CommitCropPass() {
+		t.Fatalf("expected CommitCropPass to report changed base")
+	}
+	if !rec.EffectiveCropBase().EqualApprox(rec.Crop) || rec.Aspect != AspectFree {
+		t.Fatalf("CommitCropPass did not lock CropBase and reset AspectFree: base=%+v crop=%+v aspect=%v", rec.CropBase, rec.Crop, rec.Aspect)
+	}
+
+	rec.Crop = rec.EffectiveCropBase().SubCrop(CropRect{Left: 0.25, Top: 0.25, Right: 0.75, Bottom: 0.75})
+	if !rec.CommitCropPass() {
+		t.Fatalf("expected second CommitCropPass to report change")
+	}
+	wantPass2 := CropRect{Left: 0.35, Top: 0.35, Right: 0.65, Bottom: 0.65}
+	if !rec.Crop.EqualApprox(wantPass2) || !rec.EffectiveCropBase().EqualApprox(wantPass2) {
+		t.Fatalf("expected second pass crop 0.35..0.65, got crop=%+v base=%+v", rec.Crop, rec.CropBase)
+	}
+
+	// RotateCW90 & ToggleFlipH keep CropBase & Crop synchronized
+	rec.RotateCW90()
+	rec.ToggleFlipH()
+	if !rec.EffectiveCropBase().EqualApprox(rec.Crop) || !rec.FlipH {
+		t.Fatalf("RotateCW90/ToggleFlipH desynchronized CropBase (%+v) from Crop (%+v)", rec.CropBase, rec.Crop)
+	}
+
+	// ExpandCropBaseToFull reveals full image while keeping Crop intact
+	if !rec.ExpandCropBaseToFull() {
+		t.Fatalf("expected ExpandCropBaseToFull to return true")
+	}
+	if !rec.EffectiveCropBase().IsFull() || rec.Crop.IsFull() {
+		t.Fatalf("ExpandCropBaseToFull mismatch: base=%+v crop=%+v", rec.CropBase, rec.Crop)
+	}
+}

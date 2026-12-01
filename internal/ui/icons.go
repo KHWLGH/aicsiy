@@ -37,7 +37,8 @@ var (
 	IconFlipH      = strokeIcon(`<path d="M8 2.2v11.6" stroke-dasharray="1.8 1.8"/><path d="M2.2 11.5L6 4.5v7z"/><path d="M13.8 11.5L10 4.5v7z"/>`)
 	IconFlipV      = strokeIcon(`<path d="M2.2 8h11.6" stroke-dasharray="1.8 1.8"/><path d="M4.5 2.2L11.5 6h-7z"/><path d="M4.5 13.8L11.5 10h-7z"/>`)
 	IconEye        = strokeIcon(`<path d="M1.8 8s2.3-4.2 6.2-4.2S14.2 8 14.2 8s-2.3 4.2-6.2 4.2S1.8 8 1.8 8z"/><circle cx="8" cy="8" r="2"/>`)
-	IconSwapAspect = strokeIcon(`<path d="M3.5 5.5h9M9.8 3L12.5 5.5 9.8 8M12.5 10.5h-9M6.2 8L3.5 10.5 6.2 13"/>`)
+	IconSwapAspect  = strokeIcon(`<path d="M3.5 5.5h9M9.8 3L12.5 5.5 9.8 8M12.5 10.5h-9M6.2 8L3.5 10.5 6.2 13"/>`)
+	IconAlignCenter = strokeIcon(`<rect x="4.2" y="4.2" width="7.6" height="7.6" rx="1.4"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6"/>`)
 
 	// Quick Edit Dock & Action Icons
 	IconCrop       = strokeIcon(`<path d="M4.5 2v9.5H14"/><path d="M2 4.5h9.5V14"/>`)
@@ -52,6 +53,7 @@ var (
 	IconCopy       = strokeIcon(`<rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.5"/><path d="M3.5 10.5H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1h6.5a1 1 0 0 1 1 1v.5"/>`)
 	IconSave       = strokeIcon(`<path d="M3.2 2.5h7.8l2.5 2.5v7.8a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 12.8V3.7a1.2 1.2 0 0 1 1.2-1.2z"/><path d="M5.2 2.5v3.6h5.2V2.5"/><path d="M4.8 13.5V9.5h6.4v4"/>`)
 	IconReset      = strokeIcon(`<path d="M3.2 8a4.8 4.8 0 1 0 1.4-3.4L3 6.2"/><path d="M3 3v3.2h3.2"/>`)
+	IconHistory    = strokeIcon(`<path d="M3.1 8a4.9 4.9 0 1 0 1.3-3.4L2.9 6.1"/><path d="M2.8 3.2v3h3"/><path d="M8 5.2V8l2 1.2"/>`)
 	IconUndo       = strokeIcon(`<path d="M3.2 6.2h6.2a3.6 3.6 0 1 1 0 7.2H6.5"/><path d="M5.8 3.6L3.2 6.2l2.6 2.6"/>`)
 	IconRedo       = strokeIcon(`<path d="M12.8 6.2H6.6a3.6 3.6 0 1 0 0 7.2h2.9"/><path d="M10.2 3.6l2.6 2.6-2.6 2.6"/>`)
 	IconFilmstrip  = strokeIcon(`<rect x="2" y="3.2" width="12" height="9.6" rx="1.6"/><path d="M5.5 3.2v9.6M10.5 3.2v9.6"/>`)

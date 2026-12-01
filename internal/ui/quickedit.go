@@ -3,6 +3,8 @@ package ui
 import (
 	"fmt"
 	"math"
+	"strconv"
+	"strings"
 	"time"
 
 	"aicsiy/internal/app"
@@ -11,6 +13,28 @@ import (
 
 	myui "github.com/egoist/mygo/ui"
 )
+
+// CropUIState stores transient Crop sidebar & pending crop box state until Apply Crop commits it.
+type CropUIState struct {
+	draftValid   bool
+	draftCrop    editor.CropRect
+	wDraft       string
+	hDraft       string
+	lastSyncOutW int
+	lastSyncOutH int
+	wFocused     bool
+	hFocused     bool
+	gridMode     uint8 // 0=Thirds, 1=Golden, 2=Diagonal, 3=CenterCross, 4=None
+}
+
+func (s *CropUIState) resetDrafts() {
+	s.wDraft = ""
+	s.hDraft = ""
+	s.lastSyncOutW = 0
+	s.lastSyncOutH = 0
+	s.wFocused = false
+	s.hFocused = false
+}
 
 // CropDragState tracks active dragging of one of the 9 crop hit zones or the split-compare curtain.
 type CropDragState struct {
@@ -85,6 +109,9 @@ func (a *AppUI) buildEditSidebarTabs(c *myui.Context) {
 					})
 					if btn.Clicked() && !act {
 						a.commitPendingText()
+						if curTab == app.EditTabCrop && item.tab != app.EditTabCrop {
+							a.syncCropDraftFromRecipe()
+						}
 						if item.tab != app.EditTabAdjust {
 							a.Recipe.SplitCompare = false
 						}
@@ -125,6 +152,7 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context) {
 			a.Recipe.Reset()
 			st.Viewport.Rotation90 = 0
 			a.stage.lastRotation90 = 0
+			a.syncCropDraftFromRecipe()
 			a.Annotations.Items = nil
 			a.annotateUI.SelectedIdx = -1
 			if st.Mode == app.ModeQuickEdit {
@@ -212,14 +240,12 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 				if qeDockPillSubBtn(c, "qe-btn-rot-ccw", IconRotateCCW, tr.RotateCCW, tr.RotateCCWTip, false).Clicked() {
 					a.commitPendingText()
 					a.recordEditSnapshot()
-					st.Viewport.RotateCCW()
-					a.Recipe.Crop = a.Recipe.Crop.RotateCCW()
+					a.rotateCCW()
 				}
 				if qeDockPillSubBtn(c, "qe-btn-rot-cw", IconRotate, tr.RotateCW, tr.RotateCWTip, false).Clicked() {
 					a.commitPendingText()
 					a.recordEditSnapshot()
-					st.Viewport.RotateCW()
-					a.Recipe.Crop = a.Recipe.Crop.RotateCW()
+					a.rotateCW()
 				}
 
 				pillDivider(c)
@@ -257,10 +283,16 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 	}
 
 	// 2. Crop Tab: Symmetric wings flanking the bottom-mounted Liquid Glass Straighten Dial on stageW*0.5
+	dialW, _, _, _ := responsiveDialMetrics(stageW)
+	const dockGap = float32(12)
+	wingW := max(clamp32F((stageW-dialW-dockGap*2)*0.5, 154, 176), 148)
+	hasCommittedGeo := a.Recipe.HasGeometryEdits() || st.Viewport.Rotation90 != 0
+	canResetGeo := hasCommittedGeo || a.hasPendingCrop() || !a.Recipe.EffectiveCropBase().EqualApprox(a.Recipe.Crop)
+
 	wrap := myui.Row(c.Key("quickedit-dock-wrap")).
 		Absolute().Bottom(0).Left(0).Right(0).
 		Justify(myui.Center).AlignItems(myui.End).
-		Gap(16).
+		Gap(dockGap).
 		Transition(myui.ElementTransition{
 			Duration: 190 * time.Millisecond,
 			Enter:    &myui.Motion{Y: 16, Opacity: 0},
@@ -268,28 +300,37 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 		PassThrough()
 
 	wrap.Children(func() {
-		// Left wing (exact symmetric 148px width matching qe-dock-right so the dial centers strictly on stageW*0.5!)
+		// Left wing (exact symmetric wingW matching qe-dock-right so the dial centers strictly on stageW*0.5!)
 		myui.Row(c.Key("qe-dock-left")).
-			Width(148).Shrink(0).Justify(myui.End).
+			Width(wingW).Shrink(0).Justify(myui.End).
 			Gap(10).AlignItems(myui.Center).Margin(0, 0, 14, 0).
 			PassThrough().Children(func() {
+			rotActive := st.Viewport.Rotation90 != 0 || a.Recipe.FlipH || a.Recipe.FlipV
 			rotBox := myui.Row(c.Key("qe-rotate-box")).
 				Height(42).Padding(4, 6).Gap(2).
 				AlignItems(myui.Center)
-			a.styleStagePill(rotBox, 21, roaming, rotBox.Hovered(), st.Viewport.Rotation90 != 0)
+			a.styleStagePill(rotBox, 21, roaming, rotBox.Hovered(), rotActive)
 			rotBox.Children(func() {
 				if qeDockPillSubBtn(c, "qe-btn-rot-ccw", IconRotateCCW, tr.RotateCCW, tr.RotateCCWTip, false).Clicked() {
 					a.commitPendingText()
 					a.recordEditSnapshot()
-					st.Viewport.RotateCCW()
-					a.Recipe.Crop = a.Recipe.Crop.RotateCCW()
+					a.rotateCCW()
 				}
-				myui.Box(c).Width(1).Height(16).Margin(0, 1).Background(ColorHairline)
 				if qeDockPillSubBtn(c, "qe-btn-rot-cw", IconRotate, tr.RotateCW, tr.RotateCWTip, false).Clicked() {
 					a.commitPendingText()
 					a.recordEditSnapshot()
-					st.Viewport.RotateCW()
-					a.Recipe.Crop = a.Recipe.Crop.RotateCW()
+					a.rotateCW()
+				}
+				myui.Box(c).Width(1).Height(16).Margin(0, 1).Background(ColorHairline)
+				if qeDockPillSubBtn(c, "qe-btn-fliph", IconFlipH, tr.FlipH, tr.FlipH, a.Recipe.FlipH).Clicked() {
+					a.commitPendingText()
+					a.recordEditSnapshot()
+					a.toggleFlipH()
+				}
+				if qeDockPillSubBtn(c, "qe-btn-flipv", IconFlipV, tr.FlipV, tr.FlipV, a.Recipe.FlipV).Clicked() {
+					a.commitPendingText()
+					a.recordEditSnapshot()
+					a.toggleFlipV()
 				}
 			})
 		})
@@ -297,24 +338,60 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 		// Center bottom-anchored translucent Liquid Glass arc straighten dial (-15° ~ +15°)
 		a.buildStraightenDial(c, stageW, roaming)
 
-		// Right wing (exact symmetric 148px width matching qe-dock-left!)
+		// Right wing (exact symmetric wingW matching qe-dock-left!)
 		myui.Row(c.Key("qe-dock-right")).
-			Width(148).Shrink(0).Justify(myui.Start).
-			Gap(10).AlignItems(myui.Center).Margin(0, 0, 14, 0).
+			Width(wingW).Shrink(0).Justify(myui.Start).
+			Gap(8).AlignItems(myui.Center).Margin(0, 0, 14, 0).
 			PassThrough().Children(func() {
+			rstBtn := myui.Box(c.Key("qe-reset-crop")).
+				Size(42, 42).Center().Shrink(0).
+				Tooltip(tr.ResetCropBtn).
+				Label(tr.ResetCropBtn)
+			if canResetGeo {
+				rstBtn.Cursor(myui.CursorPointer)
+			}
+			a.styleStagePill(rstBtn, 21, roaming, canResetGeo && rstBtn.Hovered(), false)
+			rstIcoCol := ColorTextMuted
+			if canResetGeo {
+				rstIcoCol = ColorTextPrimary
+			}
+			rstBtn.Children(func() {
+				myui.Icon(c, IconReset).Size(15, 15).TextColor(rstIcoCol)
+			})
+			if rstBtn.Clicked() && canResetGeo {
+				a.commitPendingText()
+				if hasCommittedGeo {
+					a.recordEditSnapshot()
+					a.Recipe.ResetGeometry()
+					st.Viewport.Rotation90 = 0
+					a.stage.lastRotation90 = 0
+				}
+				a.syncCropDraftFromRecipe()
+				st.Viewport.Fit()
+			}
+
+			canApply := a.hasPendingCrop()
 			applyBtn := myui.Row(c.Key("qe-btn-apply-crop")).
-				Height(42).Padding(0, 15).Gap(6).
+				Height(42).Padding(0, 14).Gap(6).
 				AlignItems(myui.Center).
-				Cursor(myui.CursorPointer).
 				Tooltip(tr.ApplyCropTip).
 				Label(tr.ApplyCropBtn)
-			a.styleStagePill(applyBtn, 21, roaming, applyBtn.Hovered() || applyBtn.Pressed(), true)
+			if canApply {
+				applyBtn.Cursor(myui.CursorPointer)
+			}
+			a.styleStagePill(applyBtn, 21, roaming, canApply && (applyBtn.Hovered() || applyBtn.Pressed()), canApply)
+			applyIcoCol := ColorTextMuted
+			applyTxtCol := ColorTextMuted
+			if canApply {
+				applyIcoCol = ColorAccentBright
+				applyTxtCol = ColorTextPrimary
+			}
 			applyBtn.Children(func() {
-				myui.Icon(c, IconCheck).Size(14.5, 14.5).TextColor(ColorAccentBright).Shrink(0)
-				myui.Text(c, tr.ApplyCropBtn).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+				myui.Icon(c, IconCheck).Size(14, 14).TextColor(applyIcoCol).Shrink(0)
+				myui.Text(c, tr.ApplyCropBtn).FontSize(12).FontWeight(600).TextColor(applyTxtCol).NoWrap().Shrink(0)
 			})
-			if applyBtn.Clicked() {
-				st.SetEditTab(app.EditTabAdjust)
+			if canApply && applyBtn.Clicked() {
+				a.applyCrop()
 			}
 		})
 	})
@@ -322,12 +399,12 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 
 func qeDockPillSubBtn(c *myui.Context, key string, ico *myui.SVG, label, tip string, active bool) myui.Element {
 	btn := myui.Box(c.Key(key)).
-		Size(34, 34).Center().
+		Size(30, 30).Center().
 		Cursor(myui.CursorPointer).
 		Tooltip(tip).
 		Label(label)
 	hovered := btn.Hovered()
-	StyleMattePill(btn, 17, active, hovered)
+	StyleMattePill(btn, 15, active, hovered)
 	icoCol := myui.Hex("#F1F5F9")
 	if active {
 		icoCol = ColorAccentBright
@@ -335,14 +412,14 @@ func qeDockPillSubBtn(c *myui.Context, key string, ico *myui.SVG, label, tip str
 		icoCol = ColorTextPrimary
 	}
 	btn.Children(func() {
-		myui.Icon(c, ico).Size(16, 16).TextColor(icoCol)
+		myui.Icon(c, ico).Size(15, 15).TextColor(icoCol)
 	})
 	return btn
 }
 
 // buildQuickEditDrawerView renders the streamlined right editing sidebar with:
 //   - Fixed top [ 调色 | 裁剪 | 标注 ] workspace switcher
-//   - Contextual Adjust panel (Histogram + Presets + Light/Color Sliders) OR Crop panel (Aspect + Rotate/Flip + Straighten)
+//   - Contextual Adjust panel (Histogram + Presets + Light/Color Sliders) OR Crop sidebar (Aspect + Exact Size + Framing + Grid)
 //   - Persistent bottom [Reset] [❐] [Save Ctrl+S] footer
 func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, _ float32) {
 	st := a.State
@@ -387,151 +464,44 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, _ float32) {
 }
 
 func (a *AppUI) buildCropDrawerBody(c *myui.Context, fullOrientedW, fullOrientedH float64) {
-	st := a.State
-	tr := a.tr()
-
-	// 1. Aspect Ratio & Output Dimensions
 	a.buildAspectSection(c, fullOrientedW, fullOrientedH)
 
 	myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 
-	// 2. 90° Rotate & Horizontal/Vertical Mirror Grid
-	myui.Column(c.Key("qe-transform-sec")).FillWidth().Gap(8).Children(func() {
-		myui.Text(c, tr.TransformHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
-
-		transformBtn := func(key string, ico *myui.SVG, label, tip string, active bool, onClick func()) {
-			btn := myui.Row(c.Key(key)).
-				Grow(1).Height(32).Padding(0, 8).Gap(6).
-				AlignItems(myui.Center).Justify(myui.Center).
-				Cursor(myui.CursorPointer).
-				Tooltip(tip).
-				Label(label)
-			StyleSubtleBtn(btn, 8, active, btn.Hovered())
-			icoCol := ColorTextSecondary
-			txtCol := ColorTextPrimary
-			if active {
-				icoCol = ColorAccentBright
-				txtCol = ColorAccentBright
-			} else if btn.Hovered() {
-				icoCol = ColorTextPrimary
-			}
-			btn.Children(func() {
-				myui.Icon(c, ico).Size(13.5, 13.5).TextColor(icoCol).Shrink(0)
-				myui.Text(c, label).FontSize(11.5).FontWeight(500).TextColor(txtCol).NoWrap().Shrink(0)
-			})
-			if btn.Clicked() && onClick != nil {
-				onClick()
-			}
-		}
-
-		myui.Row(c).FillWidth().Gap(6).Children(func() {
-			transformBtn("qe-side-rot-ccw", IconRotateCCW, tr.RotateCCW, tr.RotateCCWTip, false, func() {
-				a.recordEditSnapshot()
-				st.Viewport.RotateCCW()
-				a.Recipe.Crop = a.Recipe.Crop.RotateCCW()
-			})
-			transformBtn("qe-side-rot-cw", IconRotate, tr.RotateCW, tr.RotateCWTip, false, func() {
-				a.recordEditSnapshot()
-				st.Viewport.RotateCW()
-				a.Recipe.Crop = a.Recipe.Crop.RotateCW()
-			})
-		})
-		myui.Row(c).FillWidth().Gap(6).Children(func() {
-			transformBtn("qe-fliph", IconFlipH, tr.FlipH, tr.FlipH, a.Recipe.FlipH, func() {
-				a.recordEditSnapshot()
-				a.Recipe.FlipH = !a.Recipe.FlipH
-				a.Recipe.Crop = a.Recipe.Crop.FlipHoriz()
-			})
-			transformBtn("qe-flipv", IconFlipV, tr.FlipV, tr.FlipV, a.Recipe.FlipV, func() {
-				a.recordEditSnapshot()
-				a.Recipe.FlipV = !a.Recipe.FlipV
-				a.Recipe.Crop = a.Recipe.Crop.FlipVert()
-			})
-		})
-	})
+	a.buildExactCropSection(c, fullOrientedW, fullOrientedH)
 
 	myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 
-	// 3. Straighten Slider (synced 1:1 with the stage Liquid Glass Straighten Dial)
-	myui.Column(c.Key("qe-straighten-sec")).FillWidth().Gap(6).Children(func() {
-		fmtDeg := func(v float64) string {
-			if math.Abs(v) < 0.05 {
-				return "0.0°"
-			}
-			if v > 0 {
-				return fmt.Sprintf("+%.1f°", v)
-			}
-			return fmt.Sprintf("%.1f°", v)
-		}
-		prevDeg := a.Recipe.StraightenDeg
-		a.darkroomSlider(c, "sl-straighten", tr.StraightenHeading, tr.SliderResetTip, &a.Recipe.StraightenDeg, -15.0, 15.0, fmtDeg)
-		if math.Abs(a.Recipe.StraightenDeg-prevDeg) > 0.001 {
-			a.Recipe.StraightenDeg = editor.SnapStraighten(a.Recipe.StraightenDeg)
-		}
-	})
+	a.buildCropFramingSection(c)
 
 	myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 
-	// 4. Explicit Crop Actions: [Reset Crop] + [✓ Apply Crop]
-	hasGeo := !a.Recipe.Crop.IsFull() || math.Abs(a.Recipe.StraightenDeg) > 0.05 || a.Recipe.FlipH || a.Recipe.FlipV || st.Viewport.Rotation90 != 0
-	myui.Row(c.Key("qe-crop-actions")).FillWidth().Gap(8).AlignItems(myui.Center).Children(func() {
-		rstCropBtn := myui.Row(c.Key("qe-reset-crop")).
-			Height(34).Padding(0, 12).Center().Shrink(0).
-			Cursor(myui.CursorPointer).
-			Label(tr.ResetCropBtn)
-		StyleSubtleBtn(rstCropBtn, 9, false, hasGeo && rstCropBtn.Hovered())
-		rstCol := ColorTextMuted
-		if hasGeo {
-			rstCol = ColorTextPrimary
-		}
-		rstCropBtn.Children(func() {
-			myui.Text(c, tr.ResetCropBtn).FontSize(12).FontWeight(500).TextColor(rstCol).NoWrap().Shrink(0)
-		})
-		if rstCropBtn.Clicked() && hasGeo {
-			a.recordEditSnapshot()
-			a.Recipe.ResetGeometry()
-			st.Viewport.Rotation90 = 0
-			st.Viewport.Fit()
-		}
-
-		applyCropBtn := myui.Row(c.Key("qe-side-apply-crop")).
-			Grow(1).Height(34).Padding(0, 12).Gap(6).
-			AlignItems(myui.Center).Justify(myui.Center).
-			Radius(9).
-			Background(ColorAccentSoft).
-			Border(1, ColorAccentBorder).
-			Cursor(myui.CursorPointer).
-			Tooltip(tr.ApplyCropTip).
-			Label(tr.ApplyCropBtn)
-		if applyCropBtn.Hovered() {
-			applyCropBtn.Background(myui.RGBA(56, 189, 248, 0.28))
-		}
-		applyCropBtn.Children(func() {
-			myui.Icon(c, IconCheck).Size(13, 13).TextColor(ColorAccentBright).Shrink(0)
-			myui.Text(c, tr.ApplyCropBtn).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
-		})
-		if applyCropBtn.Clicked() {
-			st.SetEditTab(app.EditTabAdjust)
-		}
-	})
+	a.buildCropGridSection(c)
 }
 
 func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 	st := a.State
 	tr := a.tr()
 
-	outW := max(int(math.Round(imgW*a.Recipe.Crop.Width())), 1)
-	outH := max(int(math.Round(imgH*a.Recipe.Crop.Height())), 1)
+	base := a.Recipe.EffectiveCropBase()
+	draft := a.effectiveDraftCrop()
+	baseW := imgW * base.Width()
+	baseH := imgH * base.Height()
+	outW := max(int(math.Round(imgW*draft.Width())), 1)
+	outH := max(int(math.Round(imgH*draft.Height())), 1)
 
 	myui.Column(c.Key("qe-aspect-sec")).FillWidth().Gap(8).Children(func() {
-		// Header: "裁剪比例" + recessed monospace dimension pill badge + Swap Aspect icon button
 		myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(6).Children(func() {
 			myui.Text(c, tr.AspectHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
-			myui.Box(c).Padding(1, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
-				myui.Text(c, fmt.Sprintf(tr.CroppedSizeFmt, outW, outH)).
-					FontSize(10).Font("monospace").FontFeatures("tnum").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
-			})
 			myui.Spacer(c)
+
+			dimCol := ColorTextMuted
+			if a.hasPendingCrop() || !draft.IsFull() {
+				dimCol = ColorAccentBright
+			}
+			myui.Text(c, fmt.Sprintf(tr.CroppedSizeFmt, outW, outH)).
+				FontSize(11.5).Font("monospace").FontFeatures("tnum").
+				TextColor(dimCol).NoWrap().Shrink(0)
 
 			swapBtn := myui.Box(c.Key("qe-swap-aspect")).Size(24, 24).Center().Cursor(myui.CursorPointer).Tooltip(tr.SwapAspectTip).Label(tr.SwapAspectTip)
 			StyleMattePill(swapBtn, 6, false, swapBtn.Hovered())
@@ -542,26 +512,36 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 			swapBtn.Children(func() { myui.Icon(c, IconSwapAspect).Size(13, 13).TextColor(swapCol) })
 			if swapBtn.Clicked() {
 				a.commitPendingText()
-				a.recordEditSnapshot()
 				st.SetEditTab(app.EditTabCrop)
 				a.Recipe.SplitCompare = false
-				swapped := a.Recipe.Aspect.SwapOrientation()
-				if swapped != a.Recipe.Aspect {
-					a.Recipe.Aspect = swapped
-					ratio := swapped.RatioFor(imgW, imgH)
-					a.Recipe.Crop = editor.FitCropToAspect(imgW, imgH, ratio)
-				} else if imgW > 0 && imgH > 0 {
-					curW := imgW * a.Recipe.Crop.Width()
-					curH := imgH * a.Recipe.Crop.Height()
-					if curW > 0 && curH > 0 {
-						a.Recipe.Crop = editor.FitCropToAspect(imgW, imgH, curH/curW)
+				if a.Recipe.Aspect == editor.AspectCustom && a.Recipe.CustomAspect > 0 {
+					a.Recipe.CustomAspect = 1.0 / a.Recipe.CustomAspect
+					fitted := editor.FitCropToAspect(baseW, baseH, a.Recipe.CustomAspect)
+					a.setDraftCrop(base.SubCrop(fitted))
+				} else {
+					swapped := a.Recipe.Aspect.SwapOrientation()
+					if swapped != a.Recipe.Aspect {
+						a.Recipe.Aspect = swapped
+						ratio := swapped.RatioFor(baseW, baseH)
+						if swapped == editor.AspectOriginal && imgH > 0 {
+							ratio = imgW / imgH
+						}
+						fitted := editor.FitCropToAspect(baseW, baseH, ratio)
+						a.setDraftCrop(base.SubCrop(fitted))
+					} else if baseW > 0 && baseH > 0 {
+						curW := imgW * draft.Width()
+						curH := imgH * draft.Height()
+						if curW > 0 && curH > 0 {
+							fitted := editor.FitCropToAspect(baseW, baseH, curH/curW)
+							a.setDraftCrop(base.SubCrop(fitted))
+						}
 					}
 				}
+				a.cropUI.resetDrafts()
 				st.Viewport.Fit()
 			}
 		})
 
-		// Two clean 4-item segmented rows: [Free | Orig | 1:1 | 16:9] and [4:3 | 3:2 | 9:16 | 3:4]
 		type aspectItem struct {
 			preset editor.AspectPreset
 			label  string
@@ -579,6 +559,12 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 				{editor.Aspect9x16, "9:16"},
 				{editor.Aspect3x4, "3:4"},
 			},
+			{
+				{editor.Aspect21x9, "21:9"},
+				{editor.Aspect235, "2.35:1"},
+				{editor.Aspect4x5, "4:5"},
+				{editor.Aspect2x3, "2:3"},
+			},
 		}
 		myui.Column(c.Key("aspect-segmented-grid")).FillWidth().Gap(4).Children(func() {
 			for ri, items := range rows {
@@ -589,7 +575,7 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 						item := item
 						active := a.Recipe.Aspect == item.preset
 						btn := myui.Box(c.Key("asp-"+item.label)).
-							Grow(1).Height(25).Center().
+							Grow(1).Height(26).Center().
 							Cursor(myui.CursorPointer).
 							Label(item.label)
 						StyleMattePill(btn, 6, active, btn.Hovered())
@@ -602,19 +588,242 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 						})
 						if btn.Clicked() {
 							a.commitPendingText()
-							a.recordEditSnapshot()
 							st.CropActive = true
 							st.AnnotateOpen = false
 							a.Recipe.SplitCompare = false
 							a.Recipe.Aspect = item.preset
+							a.Recipe.CustomAspect = 0
 							if item.preset != editor.AspectFree {
-								ratio := item.preset.RatioFor(imgW, imgH)
-								a.Recipe.Crop = editor.FitCropToAspect(imgW, imgH, ratio)
+								ratio := item.preset.RatioFor(baseW, baseH)
+								if item.preset == editor.AspectOriginal && imgH > 0 {
+									ratio = imgW / imgH
+								}
+								fitted := editor.FitCropToAspect(baseW, baseH, ratio)
+								a.setDraftCrop(base.SubCrop(fitted))
 							}
+							a.cropUI.resetDrafts()
 							st.Viewport.Fit()
 						}
 					}
 				})
+			}
+		})
+	})
+}
+
+func (a *AppUI) buildExactCropSection(c *myui.Context, imgW, imgH float64) {
+	st := a.State
+	tr := a.tr()
+
+	base := a.Recipe.EffectiveCropBase()
+	draft := a.effectiveDraftCrop()
+	outW := max(int(math.Round(imgW*draft.Width())), 1)
+	outH := max(int(math.Round(imgH*draft.Height())), 1)
+
+	if !a.cropUI.wFocused && !a.cropUI.hFocused &&
+		(a.cropUI.wDraft == "" || a.cropUI.hDraft == "" || outW != a.cropUI.lastSyncOutW || outH != a.cropUI.lastSyncOutH) {
+		a.cropUI.wDraft = strconv.Itoa(outW)
+		a.cropUI.hDraft = strconv.Itoa(outH)
+		a.cropUI.lastSyncOutW = outW
+		a.cropUI.lastSyncOutH = outH
+	}
+
+	myui.Column(c.Key("qe-exact-crop-sec")).FillWidth().Gap(8).Children(func() {
+		myui.Text(c, tr.ExactCropHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
+
+		var submittedW, submittedH, focusedW, focusedH bool
+		var applyBtn myui.Element
+
+		myui.Row(c.Key("qe-exact-row")).FillWidth().Gap(6).AlignItems(myui.Center).Children(func() {
+			wBox := myui.Row(c.Key("qe-exact-wbox")).Grow(1).Height(32).Padding(0, 9).Gap(5).AlignItems(myui.Center)
+			StyleMatteCard(wBox, 8)
+			wBox.Children(func() {
+				myui.Text(c, "W").FontSize(10.5).Font("monospace").FontWeight(600).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+				wInp := myui.TextInputBase(c.Key("qe-exact-w-px"), &a.cropUI.wDraft).
+					Grow(1).FontSize(11.5).Font("monospace").
+					Padding(0).
+					Background(myui.Transparent).
+					Border(0, myui.Transparent).
+					FocusRingColor(myui.Transparent).
+					TextColor(ColorTextPrimary).
+					Label("Exact Width")
+				submittedW = wInp.Submitted()
+				focusedW = wInp.Focused()
+			})
+
+			myui.Text(c, "×").FontSize(11.5).Font("monospace").TextColor(ColorTextMuted).NoWrap().Shrink(0)
+
+			hBox := myui.Row(c.Key("qe-exact-hbox")).Grow(1).Height(32).Padding(0, 9).Gap(5).AlignItems(myui.Center)
+			StyleMatteCard(hBox, 8)
+			hBox.Children(func() {
+				myui.Text(c, "H").FontSize(10.5).Font("monospace").FontWeight(600).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+				hInp := myui.TextInputBase(c.Key("qe-exact-h-px"), &a.cropUI.hDraft).
+					Grow(1).FontSize(11.5).Font("monospace").
+					Padding(0).
+					Background(myui.Transparent).
+					Border(0, myui.Transparent).
+					FocusRingColor(myui.Transparent).
+					TextColor(ColorTextPrimary).
+					Label("Exact Height")
+				submittedH = hInp.Submitted()
+				focusedH = hInp.Focused()
+			})
+
+			applyBtn = myui.Box(c.Key("qe-exact-apply")).
+				Size(32, 32).Center().Shrink(0).
+				Cursor(myui.CursorPointer).
+				Tooltip(tr.ExactApplyTip).
+				Label(tr.ExactApplyBtn)
+			StyleSubtleBtn(applyBtn, 8, false, applyBtn.Hovered())
+			applyBtn.Children(func() {
+				myui.Icon(c, IconCheck).Size(14, 14).TextColor(ColorAccentBright)
+			})
+		})
+
+		a.cropUI.wFocused = focusedW
+		a.cropUI.hFocused = focusedH
+		if applyBtn.Clicked() || submittedW || submittedH {
+			tw, err1 := strconv.Atoi(strings.TrimSpace(a.cropUI.wDraft))
+			th, err2 := strconv.Atoi(strings.TrimSpace(a.cropUI.hDraft))
+			if err1 == nil && err2 == nil && tw >= 1 && th >= 1 && imgW > 0 && imgH > 0 {
+				tw = min(tw, max(int(math.Round(imgW)), 1))
+				th = min(th, max(int(math.Round(imgH)), 1))
+				nw := clampF64(float64(tw)/imgW, 0.005, 1.0)
+				nh := clampF64(float64(th)/imgH, 0.005, 1.0)
+				cx := (draft.Left + draft.Right) * 0.5
+				cy := (draft.Top + draft.Bottom) * 0.5
+				nl := clampF64(cx-nw*0.5, 0, 1.0-nw)
+				nt := clampF64(cy-nh*0.5, 0, 1.0-nh)
+				next := editor.CropRect{Left: nl, Top: nt, Right: nl + nw, Bottom: nt + nh}
+				next.Clamp()
+
+				a.Recipe.Aspect = editor.AspectFree
+				a.Recipe.CustomAspect = 0
+				if next.Left < base.Left-0.001 || next.Top < base.Top-0.001 || next.Right > base.Right+0.001 || next.Bottom > base.Bottom+0.001 {
+					a.Recipe.CropBase = editor.FullCrop()
+				}
+				a.setDraftCrop(next)
+				a.cropUI.lastSyncOutW = tw
+				a.cropUI.lastSyncOutH = th
+				a.cropUI.wDraft = strconv.Itoa(tw)
+				a.cropUI.hDraft = strconv.Itoa(th)
+				a.cropUI.wFocused = false
+				a.cropUI.hFocused = false
+				st.Viewport.Fit()
+			}
+		}
+	})
+}
+
+func (a *AppUI) buildCropFramingSection(c *myui.Context) {
+	st := a.State
+	tr := a.tr()
+
+	base := a.Recipe.EffectiveCropBase()
+	draft := a.effectiveDraftCrop()
+	local := base.Relativize(draft)
+	canMove := !local.IsFull()
+	canExpand := !base.IsFull()
+
+	cropActionBtn := func(key string, ico *myui.SVG, label, tip string, enabled, accent bool) bool {
+		btn := myui.Row(c.Key(key)).
+			Grow(1).Height(32).Padding(0, 8).Gap(6).
+			AlignItems(myui.Center).Justify(myui.Center).
+			Tooltip(tip).
+			Label(label)
+		hov := enabled && btn.Hovered()
+		if enabled {
+			btn.Cursor(myui.CursorPointer)
+			StyleSubtleBtn(btn, 8, accent, hov)
+		} else {
+			StyleMatteCard(btn, 8)
+		}
+		txtCol := ColorTextMuted
+		icoCol := ColorTextMuted
+		if enabled {
+			txtCol = ColorTextPrimary
+			icoCol = ColorTextSecondary
+			if accent {
+				icoCol = ColorAccentBright
+			} else if hov {
+				icoCol = ColorTextPrimary
+			}
+		}
+		btn.Children(func() {
+			myui.Icon(c, ico).Size(13, 13).TextColor(icoCol).Shrink(0)
+			myui.Text(c, label).FontSize(11).FontWeight(500).TextColor(txtCol).SingleLine().MinWidth(0)
+		})
+		return enabled && btn.Clicked()
+	}
+
+	myui.Column(c.Key("qe-framing-sec")).FillWidth().Gap(8).Children(func() {
+		myui.Text(c, tr.CropAlignHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
+
+		myui.Column(c.Key("qe-framing-grid")).FillWidth().Gap(6).Children(func() {
+			myui.Row(c.Key("qe-framing-r1")).FillWidth().Gap(6).Children(func() {
+				if cropActionBtn("qe-align-center", IconAlignCenter, tr.CropCenterBtn, tr.CropCenterBtn, canMove, false) {
+					tl := 0.5 * (1.0 - local.Width())
+					tt := 0.5 * (1.0 - local.Height())
+					a.setDraftCrop(base.SubCrop(editor.CropRect{
+						Left:   tl,
+						Top:    tt,
+						Right:  tl + local.Width(),
+						Bottom: tt + local.Height(),
+					}))
+					st.Viewport.Fit()
+				}
+				if cropActionBtn("qe-fill-canvas", IconFullscreen, tr.CropFillCanvasBtn, tr.CropFillCanvasBtn, canMove, false) {
+					a.Recipe.Aspect = editor.AspectFree
+					a.Recipe.CustomAspect = 0
+					a.setDraftCrop(base)
+					st.Viewport.Fit()
+				}
+			})
+
+			myui.Row(c.Key("qe-framing-r2")).FillWidth().Gap(6).Children(func() {
+				if cropActionBtn("qe-expand-crop-base", IconImageFrame, tr.ExpandFullCropBtn, tr.ExpandFullCropTip, canExpand, false) {
+					a.Recipe.ExpandCropBaseToFull()
+					a.setDraftCrop(draft)
+					st.Viewport.Fit()
+				}
+			})
+		})
+	})
+}
+
+func (a *AppUI) buildCropGridSection(c *myui.Context) {
+	tr := a.tr()
+
+	myui.Column(c.Key("qe-grid-sec")).FillWidth().Gap(8).Children(func() {
+		myui.Text(c, tr.CropGridLabel).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
+		track := myui.Row(c.Key("qe-grid-track")).FillWidth().Padding(3).Gap(2)
+		StyleSegmentedTrack(track, 9)
+		track.Children(func() {
+			grids := []struct {
+				m   uint8
+				lbl string
+			}{
+				{0, tr.GridThirds},
+				{1, tr.GridGolden},
+				{2, tr.GridDiag},
+				{3, tr.GridCenter},
+				{4, tr.GridNone},
+			}
+			for _, g := range grids {
+				g := g
+				act := a.cropUI.gridMode == g.m
+				b := myui.Box(c.Key(fmt.Sprintf("qe-grid-%d", g.m))).Grow(1).Height(26).Center().Cursor(myui.CursorPointer).Label(g.lbl)
+				StyleMattePill(b, 6, act, b.Hovered())
+				fg := ColorTextSecondary
+				if act {
+					fg = ColorTextPrimary
+				}
+				b.Children(func() {
+					myui.Text(c, g.lbl).FontSize(11).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
+				})
+				if b.Clicked() {
+					a.cropUI.gridMode = g.m
+				}
 			}
 		})
 	})
@@ -782,6 +991,7 @@ func (a *AppUI) darkroomSlider(c *myui.Context, key, label, resetTip string, val
 			}
 		} else if a.activeSliderDrag == key {
 			a.activeSliderDrag = ""
+			a.pruneNoopTopSnapshot()
 		}
 		if sl.DoubleClicked() && math.Abs(*value) > (hi-lo)*0.001 {
 			a.recordEditSnapshot()
@@ -903,7 +1113,9 @@ func cursorForCropHandle(part string) myui.Cursor {
 // AND mounts 9 dedicated declarative child hit-target Boxes so MyGo's native hit-tester switches
 // OS mouse cursors (NWSE / NESW / EW / NS / Move) instantaneously on hover and drag!
 func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asset *decoder.Asset) {
-	cr := a.Recipe.Crop
+	base := a.Recipe.EffectiveCropBase()
+	draft := a.effectiveDraftCrop()
+	cr := base.Relativize(draft)
 	cx0 := dst.X + float32(cr.Left)*dst.W
 	cy0 := dst.Y + float32(cr.Top)*dst.H
 	cx1 := dst.X + float32(cr.Right)*dst.W
@@ -912,7 +1124,9 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 	ch := max(cy1-cy0, 4)
 
 	ew, eh := a.State.Viewport.EffectiveSize(float32(asset.Width), float32(asset.Height))
-	targetRatio := a.Recipe.Aspect.RatioFor(float64(ew), float64(eh))
+	baseW := float64(ew) * base.Width()
+	baseH := float64(eh) * base.Height()
+	targetRatio := a.Recipe.EffectiveAspectRatio(baseW, baseH, float64(ew), float64(eh))
 
 	// Visual layer (PassThrough so non-handle areas let wheel zoom pass to canvas!)
 	cropLayer := myui.Box(c.Key("crop-overlay")).Absolute().Fill().PassThrough()
@@ -946,10 +1160,11 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 			w, h := next.Width(), next.Height()
 			nl := clampF64(next.Left+dx, 0, 1-w)
 			nt := clampF64(next.Top+dy, 0, 1-h)
-			a.Recipe.Crop = editor.CropRect{Left: nl, Top: nt, Right: nl + w, Bottom: nt + h}
+			a.setDraftCrop(base.SubCrop(editor.CropRect{Left: nl, Top: nt, Right: nl + w, Bottom: nt + h}))
 			return
 		}
-		a.Recipe.Crop = editor.ConstrainCropResize(next, a.cropDrag.handle, float64(dst.W), float64(dst.H), targetRatio)
+		constrained := editor.ConstrainCropResize(next, a.cropDrag.handle, float64(dst.W), float64(dst.H), targetRatio)
+		a.setDraftCrop(base.SubCrop(constrained))
 	}
 
 	// Mount 9 dedicated cursor-aware hit zones (clamped inside interactive stage band so zoomed crop handles
@@ -988,11 +1203,10 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 			switch ev.Kind {
 			case myui.InputPointerDown:
 				if ev.Button == 0 {
-					a.recordEditSnapshot()
 					a.cropDrag.handle = part
 					a.cropDrag.startX = x0 + ev.X
 					a.cropDrag.startY = y0 + ev.Y
-					a.cropDrag.startCrop = a.Recipe.Crop
+					a.cropDrag.startCrop = base.Relativize(a.effectiveDraftCrop())
 					return true
 				}
 			case myui.InputPointerMove:
@@ -1065,17 +1279,34 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 			p.Fill(myui.Rect{X: x1, Y: y0, W: dx1 - x1, H: y1 - y0}, ColorCropMask, 0)
 		}
 
-		// Crisp perimeter + persistent rule-of-thirds grid matching Blueprint Fig. 2
+		// Crisp perimeter + selectable viewfinder composition guide lines
 		p.Stroke(myui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}, myui.RGBA(255, 255, 255, 0.45), 0, 1)
 		gridAlpha := float32(0.18)
 		if (a.cropDrag.handle != "" && a.cropDrag.handle != "split") || a.dial.dragging {
 			gridAlpha = 0.34
 		}
 		gridCol := myui.RGBA(255, 255, 255, gridAlpha)
-		p.Line(x0+cw/3, y0, x0+cw/3, y1, 1, gridCol)
-		p.Line(x0+2*cw/3, y0, x0+2*cw/3, y1, 1, gridCol)
-		p.Line(x0, y0+ch/3, x1, y0+ch/3, 1, gridCol)
-		p.Line(x0, y0+2*ch/3, x1, y0+2*ch/3, 1, gridCol)
+		switch a.cropUI.gridMode {
+		case 0: // Rule of thirds
+			p.Line(x0+cw/3, y0, x0+cw/3, y1, 1, gridCol)
+			p.Line(x0+2*cw/3, y0, x0+2*cw/3, y1, 1, gridCol)
+			p.Line(x0, y0+ch/3, x1, y0+ch/3, 1, gridCol)
+			p.Line(x0, y0+2*ch/3, x1, y0+2*ch/3, 1, gridCol)
+		case 1: // Golden ratio (phi ~ 0.382 / 0.618)
+			const phi1, phi2 = float32(0.381966), float32(0.618034)
+			p.Line(x0+cw*phi1, y0, x0+cw*phi1, y1, 1, gridCol)
+			p.Line(x0+cw*phi2, y0, x0+cw*phi2, y1, 1, gridCol)
+			p.Line(x0, y0+ch*phi1, x1, y0+ch*phi1, 1, gridCol)
+			p.Line(x0, y0+ch*phi2, x1, y0+ch*phi2, 1, gridCol)
+		case 2: // Diagonals
+			p.Line(x0, y0, x1, y1, 1, gridCol)
+			p.Line(x0, y1, x1, y0, 1, gridCol)
+		case 3: // Center crosshair + reticle
+			mx, my := (x0+x1)*0.5, (y0+y1)*0.5
+			p.Line(mx, y0, mx, y1, 1, gridCol)
+			p.Line(x0, my, x1, my, 1, gridCol)
+			p.Stroke(myui.Rect{X: mx - 6, Y: my - 6, W: 12, H: 12}, gridCol, 6, 1)
+		}
 
 		// 4 Corner L-brackets + 4 Edge Midpoint Handles
 		arm := min(float32(20), min(cw/3, ch/3))
@@ -1101,9 +1332,9 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 		}
 
 		// Compact resolution pill badge inside top-left of crop box when actively cropped
-		if !cr.IsFull() && cw > 110 && ch > 44 {
-			outW := max(int(math.Round(float64(ew)*cr.Width())), 1)
-			outH := max(int(math.Round(float64(eh)*cr.Height())), 1)
+		if (!cr.IsFull() || !base.IsFull()) && cw > 110 && ch > 44 {
+			outW := max(int(math.Round(float64(ew)*draft.Width())), 1)
+			outH := max(int(math.Round(float64(eh)*draft.Height())), 1)
 			txt := fmt.Sprintf("%d × %d", outW, outH)
 			sp := myui.Span{Text: txt, Size: 10.5, Weight: 600, Color: ColorTextPrimary, Font: "monospace"}
 			tw, th := p.MeasureText(0, sp)

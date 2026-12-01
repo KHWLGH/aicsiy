@@ -250,6 +250,7 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 		case myui.InputPointerUp:
 			if a.dial.dragging {
 				a.dial.dragging = false
+				a.pruneNoopTopSnapshot()
 				return true
 			}
 		case myui.InputScroll:

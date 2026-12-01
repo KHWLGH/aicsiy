@@ -78,9 +78,9 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	restingStageW := max(winW-restingDrawerW, 240)
 	restingRightOff := max(126-restingDrawerW, 16)
 
-	maxTitleW := max(min(restingStageW-restingRightOff-420, 310), 130)
+	maxTitleW := max(min(restingStageW-restingRightOff-310, 340), 140)
 	if a.isEditingMode() {
-		maxTitleW = max(min(restingStageW-restingRightOff-450, 260), 120)
+		maxTitleW = max(min(restingStageW-restingRightOff-484, 260), 115)
 	}
 
 	leftCluster := myui.Row(c.Key("top-left-cluster")).
@@ -185,6 +185,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			if topActionIconBtn(c, anchorID+"-top-redo", IconRedo, tr.Redo, !canRedo, tr.Redo+" ("+cmdKeySymbol()+"Y)").Clicked() && canRedo {
 				a.performRedo(c)
 			}
+			a.buildHistoryPopoverButton(c)
 			pillDivider(c)
 			holding := !c.FocusTakesText() && !a.annotateUI.EditingText && c.KeyDown(myui.KeyBackslash)
 			origBtn := myui.Box(c.Key("orig-pill")).
@@ -217,7 +218,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 		return topHovered
 	}
 
-	// 4. Inspect Mode Top-Right Capsule: [Fit | 1:1 | Edit | ⚙]
+	// 4. Inspect Mode Top-Right Capsule: [Edit | ⚙] (zoom controls live cleanly in the bottom dock pill)
 	actionPill := myui.Row(c.Key("action-pill")).
 		Absolute().Top(12).Right(rightOffset).
 		Height(36).Padding(4, 6).Gap(2).
@@ -228,21 +229,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	}
 	a.styleStagePill(actionPill, 18, roaming, false, false)
 
-	isFit := st.Viewport.IsAtFit(stageW, st.StageH, imgW, imgH, insets)
-	isActual := !isFit && st.Viewport.Percent(stageW, st.StageH, imgW, imgH, insets) == 100
-
 	actionPill.Children(func() {
-		if pillTextBtn(c, "btn-fit", tr.Fit, isFit, tr.FitTip).Clicked() {
-			st.Viewport.Fit()
-		}
-		if pillTextBtn(c, "btn-1to1", tr.ActualSize, isActual, tr.ActualSizeTip).Clicked() {
-			if imgW > 0 && imgH > 0 {
-				st.Viewport.SetActualSize(-1, -1, stageW, st.StageH, imgW, imgH, insets)
-			}
-		}
-
-		myui.Box(c).Width(1).Height(15).Margin(0, 3).Background(ColorHairline)
-
 		if pillIconTextBtn(c, "btn-edit", IconEditPen, tr.Edit, false, tr.EditTip).Clicked() {
 			st.ToggleQuickEdit()
 		}
@@ -318,24 +305,6 @@ func pillIconTextBtn(c *myui.Context, key string, ico *myui.SVG, label string, a
 	btn.Children(func() {
 		myui.Icon(c, ico).Size(13.5, 13.5).TextColor(icoCol).Shrink(0)
 		myui.Text(c, label).FontSize(12).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
-	})
-	return btn
-}
-
-func pillTextBtn(c *myui.Context, key, label string, active bool, tip string) myui.Element {
-	btn := myui.Box(c.Key(key)).
-		Height(28).Padding(0, 10).Center().
-		Cursor(myui.CursorPointer).
-		Tooltip(tip).
-		Label(label)
-	hovered := btn.Hovered()
-	StyleMattePill(btn, 14, active, hovered)
-	textColor := myui.Hex("#E8EDF5")
-	if active || hovered {
-		textColor = ColorTextPrimary
-	}
-	btn.Children(func() {
-		myui.Text(c, label).FontSize(12).FontWeight(500).TextColor(textColor).NoWrap().Shrink(0)
 	})
 	return btn
 }

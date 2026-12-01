@@ -195,6 +195,9 @@ func (a *AppUI) buildZoomCluster(
 			if !moved && !ev.Canceled {
 				want := !*openPtr
 				a.zoom.closeAll()
+				if want {
+					a.historyPopoverOpen = false
+				}
 				*openPtr = want
 			}
 			return true

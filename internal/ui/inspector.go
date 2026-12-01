@@ -78,16 +78,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 
 			// 3. Structured 3×2 Image Specs Bento Grid + Technical Details Card (ZERO "·" concatenation)
 			myui.Column(c.Key("insp-specs-sec")).FillWidth().Gap(7).Children(func() {
-				myui.Row(c).FillWidth().AlignItems(myui.Center).Children(func() {
-					myui.Text(c, tr.MetadataHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
-					myui.Spacer(c)
-					if st.Playlist.Len() > 1 {
-						myui.Box(c).Padding(2, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
-							myui.Text(c, fmt.Sprintf("%d / %d", st.Playlist.Index()+1, st.Playlist.Len())).
-								FontSize(10).Font("monospace").FontFeatures("tnum").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
-						})
-					}
-				})
+				myui.Text(c, tr.MetadataHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
 
 				ew, eh := st.Viewport.EffectiveSize(float32(asset.Width), float32(asset.Height))
 				outW := max(int(math.Round(float64(ew)*a.Recipe.Crop.Width())), 1)
