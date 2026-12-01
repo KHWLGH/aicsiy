@@ -9,13 +9,13 @@ import (
 
 // stagePillGlassShader renders physical iOS-style 3D Liquid Glass ("透明") and domestic-Android-inspired
 // matte Frosted Glass ("磨砂"), with independent Tint Concentration ("着色浓度"):
-//   - "透明" (Frost = 0): Razor-sharp backdrop (0.45 DIP), plump circular-meniscus Snell's-law refraction
-//     (IOR 1.62), interior convex droplet magnification, wavelength-dependent R/G/B chromatic dispersion,
-//     mirror-folded total internal reflection at grazing rims, and dual-corner Schlick Fresnel specular glints.
-//   - "磨砂" (Frost = 1): Lush Gaussian frosted backdrop (16..20 DIP), calm bevel depth, zero rainbow dispersion,
-//     and silky satin rim diffusion.
-//   - Over painted content (photos, ambient glow, darkroom backdrop), alpha reaches 1.0 so 100% of rays pass
-//     through the refracted lens without unrefracted double-exposure ghosting.
+//   - "透明" (Frost = 0): Razor-sharp backdrop (0.45 DIP), bounded Snell's-law bezel refraction
+//     (0.85x bezel, IOR 1.5), interior convex droplet magnification, subtle +/-3.5% R/G/B chromatic
+//     dispersion, smooth corner-continuous normals, and dual-corner Schlick Fresnel specular glints.
+//   - "磨砂" (Frost = 1): Lush Gaussian frosted backdrop (16..20 DIP), calm bevel depth (0.45x bezel),
+//     zero rainbow dispersion, and silky satin rim diffusion.
+//   - Over painted content (or where the direct backdrop behind the glass is painted), alpha reaches 1.0
+//     so rays refract cleanly without unrefracted double-exposure ghosting.
 var stagePillGlassShader = shader.MustCompile(`package main
 
 var Radius float
@@ -29,34 +29,7 @@ var Contrast float
 var RootVeil float
 var RailW float
 var HasAcrylic float
-
-func mirrorBox(q vec2, rs vec2) vec2 {
-	hi := max(rs-vec2(1.0), vec2(1.0))
-	p := abs(q - vec2(0.5))
-	over := max(p-(hi-vec2(0.5)), vec2(0.0))
-	return clamp(p-2.0*over+vec2(0.5), vec2(0.5), hi)
-}
-
-func iosLensShift(inDist float, bezel float, ior float, frost float) float {
-	if bezel <= 0.0 || inDist >= bezel {
-		return 0.0
-	}
-	u := clamp(1.0-max(inDist, 0.0)/bezel, 0.0, 0.992)
-	// Plump circular/liquid-droplet meniscus in Clear mode (exp ~2.05) vs gentler bevel in Frosted mode
-	expK := mix(2.05, 3.10, frost)
-	uPow := pow(u, expK)
-	denom := max(sqrt(max(1.0-uPow, 0.0008)), 0.065)
-	slope := pow(u, expK-1.0) / denom
-	invLen := 1.0 / sqrt(1.0+slope*slope)
-	sinA := slope * invLen
-	cosA := invLen
-	sinB := clamp(sinA/ior, 0.0, 0.995)
-	cosB := sqrt(max(1.0-sinB*sinB, 0.001))
-	tanDelta := (sinA*cosB - cosA*sinB) / max(cosA*cosB+sinA*sinB, 0.06)
-	strength := mix(2.55, 0.95, frost)
-	return bezel * strength * tanDelta
-}
-
+` + glassOpticsKage + `
 func Fragment(dst vec4, pos vec2) vec4 {
 	rs := rectSize()
 	half := rs * 0.5
@@ -71,7 +44,17 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	cov := smoothstep(0.75, -0.75, sd)
 	inDist := max(-sd, 0.0)
 
-	// Smooth squircle-biased outward normal field (continuous across straight-to-corner joins)
+	// Generous curved liquid bezel + convex droplet center magnification in Clear ("透明") mode
+	maxBezel := 28.0
+	if Mode >= 2.5 && Mode < 4.5 {
+		maxBezel = 32.0
+	} else if Mode >= 4.5 {
+		maxBezel = 26.0
+	}
+	bezelW := min(maxBezel, min(rs.x, rs.y)*0.50)
+	bezelCurve := clamp(1.0-inDist/max(bezelW, 1.0), 0.0, 1.0)
+
+	// Smooth squircle-biased outward normal field (continuous across straight-to-corner joins and full bezel)
 	sx := 1.0
 	if pRel.x < 0.0 {
 		sx = -1.0
@@ -80,7 +63,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	if pRel.y < 0.0 {
 		sy = -1.0
 	}
-	normRad := min(rad*1.45, min(half.x, half.y))
+	normRad := min(max(rad*1.45, bezelW), min(half.x, half.y))
 	normInner := max(half-vec2(normRad), vec2(0.0))
 	nq := abs(pRel) - normInner
 	nout := max(nq, vec2(0.0))
@@ -94,42 +77,30 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		grad = vec2(0.0, sy)
 	}
 
-	// Generous iOS curved liquid bezel + convex droplet center magnification in Clear ("透明") mode
-	maxBezel := 28.0
-	if Mode >= 2.5 && Mode < 4.5 {
-		maxBezel = 32.0
-	} else if Mode >= 4.5 {
-		maxBezel = 26.0
-	}
-	bezelW := min(maxBezel, min(rs.x, rs.y)*0.50)
-	bezelCurve := clamp(1.0-inDist/max(bezelW, 1.0), 0.0, 1.0)
+	// Bounded Snell's-law bezel refraction + subtle R/G/B dispersion + clamped convex droplet magnification
+	refrK := mix(0.85, 0.45, Frost)
+	disp := 0.035 * (1.0 - Frost)
+	shiftG := bezelW * refrK * glassLens(inDist, bezelW)
+	shiftR := shiftG * (1.0 + disp)
+	shiftB := shiftG * (1.0 - disp)
 
-	// Plano-convex liquid droplet magnification across the interior in Clear mode
 	magScale := 0.145 * (1.0 - Frost)
 	if Mode >= 2.5 {
 		magScale = 0.045 * (1.0 - Frost)
 	}
-	domePull := (pRel / max(half, vec2(1.0))) * min(half, vec2(26.0)) * magScale
+	maxPull := max(half-vec2(bezelW*refrK*(1.0+disp)), vec2(0.0))
+	pullAmt := min(min(half, vec2(26.0))*magScale, maxPull)
+	domePull := (pRel / max(half, vec2(1.0))) * pullAmt
 
-	// Per-channel Cauchy/Khronos wavelength dispersion in Clear mode (collapses cleanly in Frosted mode)
-	baseIOR := mix(1.62, 1.48, Frost)
-	spread := 0.095 * (1.0 - Frost)
-	shiftR := iosLensShift(inDist, bezelW, baseIOR-spread, Frost)
-	shiftG := iosLensShift(inDist, bezelW, baseIOR, Frost)
-	shiftB := iosLensShift(inDist, bezelW, baseIOR+spread*1.08, Frost)
-
-	uvR := mirrorBox(pos-domePull-grad*shiftR, rs)
-	uvG := mirrorBox(pos-domePull-grad*shiftG, rs)
-	uvB := mirrorBox(pos-domePull-grad*shiftB, rs)
+	uvR := glassMirrorBox(pos-domePull-grad*shiftR, rs)
+	uvG := glassMirrorBox(pos-domePull-grad*shiftG, rs)
+	uvB := glassMirrorBox(pos-domePull-grad*shiftB, rs)
 
 	bgR := backdropSample(uvR)
 	bg := backdropSample(uvG)
 	bgB := backdropSample(uvB)
-
-	rCh := bgR.r / max(bgR.a, 0.001)
-	gCh := bg.g / max(bg.a, 0.001)
-	bCh := bgB.b / max(bgB.a, 0.001)
-	photoRGB := clamp(vec3(rCh, gCh, bCh), vec3(0.0), vec3(1.0))
+	direct := backdropSample(pos)
+	photoRGB := glassUnpremulRGB(bgR, bg, bgB)
 
 	// 3D surface normal tilt & Schlick Fresnel + iOS dual-corner wet specular highlights
 	uRim := clamp(1.0-inDist/max(bezelW, 1.0), 0.0, 0.99)
@@ -143,16 +114,19 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	activeMod := 0.76 + 0.24*WinActive
 
 	wetGloss := mix(1.0, 0.42, Frost)
+	bezelTilt := smoothstep(0.0, 0.22, uRim)
 	domeSheen := pow(clamp(1.0-pos.y/max(rs.y, 1.0), 0.0, 1.0), 1.65) * (0.048 + 0.026*Hover) * activeMod
-	meniscus := fresnel * (0.09 + 0.28*pow(keyDot, 1.6)*wetGloss + 0.14*pow(causticDot, 2.0)*wetGloss + 0.04*Hover) * activeMod
+	meniscus := fresnel * (0.09 + (0.28*pow(keyDot, 1.6)+0.14*pow(causticDot, 2.0))*wetGloss*bezelTilt + 0.04*Hover) * activeMod
 	rim := smoothstep(1.35+0.55*Contrast, 0.0, abs(inDist-0.60)) * (0.24 + 0.26*Contrast + 0.56*keyDot*wetGloss + 0.26*causticDot*wetGloss + 0.14*Hover) * activeMod
 
 	// Subtle internal thickness shadow just inside the bevel to anchor 3D physical volume
 	innerDepth := smoothstep(0.0, bezelW*0.45, inDist) * (1.0 - smoothstep(bezelW*0.45, bezelW, inDist)) * 0.085 * (1.0 - Frost*0.5)
 
-	// Detect painted stage content vs bare translucent OS Dark Acrylic veil
-	veilCeil := min(RootVeil+0.38, 0.88)
-	contentCov := smoothstep(RootVeil+0.025, max(veilCeil, RootVeil+0.075), bg.a)
+	// Detect painted stage content vs bare translucent OS Dark Acrylic veil.
+	// Use solidCov (max of refracted & direct) for opacity so unrefracted imagery never ghosts through.
+	contentCov := glassContentCov(bg.a, RootVeil)
+	directCov := glassContentCov(direct.a, RootVeil)
+	solidCov := max(contentCov, directCov)
 	luma := dot(photoRGB, vec3(0.2126, 0.7152, 0.0722))
 
 	var glassRGB vec3
@@ -178,7 +152,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 			acrRGB := mix(acrBase, smokedTint, Tint*0.65) + vec3(0.028)*Hover + vec3(0.92, 0.96, 1.0)*(domeSheen+meniscus)
 			acrAlpha := clamp(mix(0.16, 0.42, Frost)+Tint*mix(0.66, 0.48, Frost)+0.05*Hover+meniscus*0.58+rim*0.62, 0.0, 0.95)
 			glassRGB = mix(acrRGB, overPhotoRGB, contentCov)
-			alpha = mix(acrAlpha, overPhotoA, contentCov)
+			alpha = mix(acrAlpha, overPhotoA, solidCov)
 		} else {
 			glassRGB = overPhotoRGB
 			alpha = overPhotoA
@@ -197,7 +171,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 			overAcrRGB := mix(vec3(0.125, 0.142, 0.184), vec3(0.075, 0.086, 0.116), Tint*0.60) + vec3(0.90, 0.95, 1.0)*(domeSheen*0.76+meniscus*0.65)
 			overAcrA := clamp(mix(0.52, 0.72, Frost)+Tint*0.32+meniscus*0.28+rim*0.38, 0.0, 0.95)
 			glassRGB = mix(overAcrRGB, overPhotoRGB, contentCov)
-			alpha = mix(overAcrA, overPhotoA, contentCov)
+			alpha = mix(overAcrA, overPhotoA, solidCov)
 		} else {
 			glassRGB = overPhotoRGB
 			alpha = 1.0
@@ -219,7 +193,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		railAcrRGB := mix(vec3(0.128, 0.146, 0.188), vec3(0.078, 0.090, 0.120), Tint*0.58) + vec3(0.90, 0.95, 1.0)*(domeSheen*0.72+meniscus*0.60)
 		railAcrA := clamp(mix(0.34, 0.58, Frost)+Tint*0.42+meniscus*0.26+rim*0.34, 0.0, 0.92)
 		railRGB := mix(railAcrRGB, railPhotoRGB, contentCov)
-		railA := mix(railAcrA, railPhotoA, contentCov)
+		railA := mix(railAcrA, railPhotoA, solidCov)
 		if HasAcrylic <= 0.5 && Mode > 5.5 {
 			railRGB = railPhotoRGB
 			railA = railPhotoA
@@ -232,7 +206,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		velvetRGB = velvetRGB + vec3(0.90, 0.95, 1.0)*(domeSheen*0.24+meniscus*0.26)
 		velvetA := 0.97
 		if HasAcrylic > 0.5 {
-			velvetA = mix(clamp(mix(0.84, 0.93, Frost)+Tint*0.08, 0.84, 0.96), 0.97, contentCov)
+			velvetA = mix(clamp(mix(0.84, 0.93, Frost)+Tint*0.08, 0.84, 0.96), 0.97, solidCov)
 		}
 
 		glassRGB = mix(railRGB, velvetRGB, splitT)

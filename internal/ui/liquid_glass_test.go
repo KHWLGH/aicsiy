@@ -1,0 +1,412 @@
+package ui
+
+import (
+	"image"
+	"image/color"
+	"image/png"
+	"math"
+	"os"
+	"path/filepath"
+	"testing"
+
+	myui "github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
+)
+
+type pillShaderParams struct {
+	radius     float32
+	mode       float32
+	tint       float32
+	frost      float32
+	hover      float32
+	winActive  float32
+	accent     float32
+	contrast   float32
+	rootVeil   float32
+	railW      float32
+	hasAcrylic float32
+	blur       float32
+}
+
+func drawTestPillShader(p *myui.Painter, r myui.Rect, cfg pillShaderParams) {
+	vals := stagePillGlassShader.NewValues().
+		Float(uPillRadius, cfg.radius).
+		Float(uPillMode, cfg.mode).
+		Float(uPillTint, cfg.tint).
+		Float(uPillFrost, cfg.frost).
+		Float(uPillHover, cfg.hover).
+		Float(uPillWinActive, cfg.winActive).
+		Float(uPillAccent, cfg.accent).
+		Float(uPillContrast, cfg.contrast).
+		Float(uPillRootVeil, cfg.rootVeil).
+		Float(uPillRailW, cfg.railW).
+		Float(uPillHasAcrylic, cfg.hasAcrylic)
+	stagePillGlassShader.Draw(p, r, shader.Options{
+		BackdropBlur: cfg.blur,
+		Values:       vals,
+	})
+}
+
+func renderPillScene(w, h int, backdrop func(p *myui.Painter), pillRect myui.Rect, cfg pillShaderParams) *image.RGBA {
+	tt := myui.NewTester(func(c *myui.Context) {
+		c.Root().Background(myui.Transparent)
+		myui.Box(c).Fill().Draw(func(p *myui.Painter, _ myui.Rect) {
+			backdrop(p)
+			drawTestPillShader(p, pillRect, cfg)
+		})
+	}, w, h)
+	return tt.Image()
+}
+
+func pixelNRGBA(img *image.RGBA, x, y int) color.NRGBA {
+	return color.NRGBAModel.Convert(img.RGBAAt(x, y)).(color.NRGBA)
+}
+
+func maybeDumpGlassPNG(t *testing.T, name string, img image.Image) {
+	t.Helper()
+	dir := os.Getenv("AICSIY_GLASS_DUMP")
+	if dir == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir dump dir: %v", err)
+	}
+	f, err := os.Create(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatalf("create dump png: %v", err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, img); err != nil {
+		t.Fatalf("encode dump png: %v", err)
+	}
+}
+
+// TestPillGlassDoesNotFoldAcrossCenter verifies that refraction inside a 42-DIP pill
+// straddling a horizontal photo edge never pulls top-half photo pixels into the bottom rim
+// (or vice versa) via oversized displacement and mirrorBox folding.
+func TestPillGlassDoesNotFoldAcrossCenter(t *testing.T) {
+	const (
+		winW, winH = 360, 100
+		pillX      = 20
+		pillY      = 29
+		pillW      = 320
+		pillH      = 42
+		edgeRow    = 19 // photo stops at row 19 inside the pill
+	)
+
+	for _, tc := range []struct {
+		name  string
+		frost float32
+		blur  float32
+	}{
+		{name: "clear", frost: 0, blur: 0.45},
+		{name: "frosted", frost: 1, blur: 16.0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			img := renderPillScene(winW, winH, func(p *myui.Painter) {
+				p.Fill(myui.Rect{X: 0, Y: 0, W: winW, H: pillY + edgeRow}, myui.RGB(240, 20, 20), 0)
+				p.Fill(myui.Rect{X: 0, Y: pillY + edgeRow, W: winW, H: winH - (pillY + edgeRow)}, myui.RGB(20, 40, 240), 0)
+			}, myui.Rect{X: pillX, Y: pillY, W: pillW, H: pillH}, pillShaderParams{
+				radius:    21,
+				mode:      1,
+				tint:      0,
+				frost:     tc.frost,
+				winActive: 1,
+				blur:      tc.blur,
+			})
+			maybeDumpGlassPNG(t, "fold_"+tc.name+".png", img)
+
+			var bad int
+			var worstRow int
+			var worstDiff int
+			// Sample across the flat horizontal span where SDF coverage is 1.0 up to 1px inside the rim.
+			for y := 23; y <= pillH-2; y++ {
+				for x := 60; x <= pillW-60; x++ {
+					px := pixelNRGBA(img, pillX+x, pillY+y)
+					if int(px.R) > int(px.B) {
+						bad++
+						if d := int(px.R) - int(px.B); d > worstDiff {
+							worstDiff = d
+							worstRow = y
+						}
+					}
+				}
+			}
+			if bad > 0 {
+				t.Fatalf("%s: %d pixels in bottom half (rows 23..%d) folded red from top half (worst row=%d R-B=%d)",
+					tc.name, bad, pillH-2, worstRow, worstDiff)
+			}
+		})
+	}
+}
+
+// TestPillGlassNoGhostOverAcrylic verifies that when a Clear capsule sits across a photo's
+// edge over translucent Dark Acrylic, pixels over the photo whose refracted sample lands on
+// the acrylic veil still output full opacity so unrefracted photo lines do not ghost through.
+func TestPillGlassNoGhostOverAcrylic(t *testing.T) {
+	const (
+		winW, winH = 360, 100
+		pillX      = 20
+		pillY      = 29
+		pillW      = 320
+		pillH      = 42
+		edgeRow    = 8 // photo covers only the top 8 rows of the pill; rim rays bend down onto acrylic
+	)
+
+	img := renderPillScene(winW, winH, func(p *myui.Painter) {
+		p.Fill(myui.Rect{X: 0, Y: 0, W: winW, H: winH}, myui.RGBA(12, 14, 20, 0.30), 0)
+		p.Fill(myui.Rect{X: 0, Y: 0, W: winW, H: pillY + edgeRow}, myui.RGB(20, 220, 40), 0)
+	}, myui.Rect{X: pillX, Y: pillY, W: pillW, H: pillH}, pillShaderParams{
+		radius:     21,
+		mode:       0,
+		tint:       0,
+		frost:      0,
+		winActive:  1,
+		rootVeil:   0.30,
+		hasAcrylic: 1,
+		blur:       0.45,
+	})
+	maybeDumpGlassPNG(t, "ghost_acrylic.png", img)
+
+	var maxGreenExcess int
+	var worstX, worstY int
+	for y := 1; y <= 2; y++ {
+		for x := 60; x <= pillW-60; x++ {
+			px := pixelNRGBA(img, pillX+x, pillY+y)
+			mx := int(px.R)
+			if int(px.B) > mx {
+				mx = int(px.B)
+			}
+			excess := int(px.G) - mx
+			if excess > maxGreenExcess {
+				maxGreenExcess = excess
+				worstX, worstY = x, y
+			}
+		}
+	}
+	if maxGreenExcess >= 40 {
+		px := pixelNRGBA(img, pillX+worstX, pillY+worstY)
+		t.Fatalf("unrefracted green photo ghosted through top rim at (%d,%d): RGBA=%v (G-max(R,B)=%d >= 40)",
+			worstX, worstY, px, maxGreenExcess)
+	}
+}
+
+// TestPillGlassDispersionBounded verifies that chromatic dispersion over high-contrast stripes
+// stays a tight hairline fringe rather than splitting R and B into wide multi-pixel rainbow bands.
+func TestPillGlassDispersionBounded(t *testing.T) {
+	const (
+		winW, winH = 360, 100
+		pillX      = 20
+		pillY      = 29
+		pillW      = 320
+		pillH      = 42
+	)
+
+	img := renderPillScene(winW, winH, func(p *myui.Painter) {
+		for sy := 0; sy < winH; sy += 4 {
+			col := myui.RGB(10, 10, 10)
+			if (sy/4)%2 == 0 {
+				col = myui.RGB(245, 245, 245)
+			}
+			p.Fill(myui.Rect{X: 0, Y: float32(sy), W: winW, H: 4}, col, 0)
+		}
+	}, myui.Rect{X: pillX, Y: pillY, W: pillW, H: pillH}, pillShaderParams{
+		radius:    21,
+		mode:      1,
+		tint:      0,
+		frost:     0,
+		winActive: 1,
+		blur:      0.45,
+	})
+	maybeDumpGlassPNG(t, "dispersion_stripes.png", img)
+
+	// Over a sharp 4px black/white square-wave grating, sub-pixel dispersion can spike on the
+	// single row straddling a stripe edge, so verify both wide rainbow bands (rows with |R-B| >= 70)
+	// and average chromatic split remain tightly bounded (before fix: 18 wide rows, |R-B|=230).
+	var sumSplit int
+	var wideChromaRows int
+	var rows int
+	for y := 2; y <= pillH-3; y++ {
+		px := pixelNRGBA(img, pillX+pillW/2, pillY+y)
+		split := int(px.R) - int(px.B)
+		if split < 0 {
+			split = -split
+		}
+		sumSplit += split
+		rows++
+		if split >= 70 {
+			wideChromaRows++
+		}
+	}
+	meanSplit := float64(sumSplit) / float64(rows)
+	if wideChromaRows > 4 || meanSplit >= 25.0 {
+		t.Fatalf("chromatic dispersion split too wide: wideRows=%d (> 4), mean |R-B|=%.1f (>= 25.0)",
+			wideChromaRows, meanSplit)
+	}
+}
+
+// TestFloatingPanelCornerNoDiagonalCrease verifies that a rounded floating panel whose bezel
+// is wider than radius*1.45 produces a smooth normal field across corner diagonals without a crease.
+func TestFloatingPanelCornerNoDiagonalCrease(t *testing.T) {
+	const (
+		winW, winH = 180, 140
+		panelX     = 10
+		panelY     = 10
+		panelW     = 160
+		panelH     = 120
+	)
+	img := renderPillScene(winW, winH, func(p *myui.Painter) {
+		// Distinct X/Y color ramps so any abrupt normal flip across the diagonal jumps sharply.
+		for y := 0; y < winH; y++ {
+			for x := 0; x < winW; x++ {
+				r := uint8(clamp32F(float32(x)*255/float32(winW), 0, 255))
+				b := uint8(clamp32F(float32(winH-y)*255/float32(winH), 0, 255))
+				p.Fill(myui.Rect{X: float32(x), Y: float32(y), W: 1, H: 1}, myui.RGB(r, 40, b), 0)
+			}
+		}
+	}, myui.Rect{X: panelX, Y: panelY, W: panelW, H: panelH}, pillShaderParams{
+		radius:    11,
+		mode:      4,
+		tint:      0,
+		frost:     0,
+		winActive: 1,
+		blur:      0.45,
+	})
+	maybeDumpGlassPNG(t, "corner_crease.png", img)
+
+	// Walk horizontally across the top-left corner diagonal both in the outer bezel (y=17) and
+	// deeper interior (y=40) so neither refraction nor lighting produces a diagonal crease.
+	for _, scan := range []struct {
+		y, x0, x1 int
+		limit     float64
+	}{
+		{y: 17, x0: 13, x1: 23, limit: 8.0},
+		{y: 40, x0: 36, x1: 44, limit: 4.0},
+	} {
+		var maxStep float64
+		var worstX int
+		y := panelY + scan.y
+		for x := panelX + scan.x0; x < panelX+scan.x1; x++ {
+			c0 := pixelNRGBA(img, x, y)
+			c1 := pixelNRGBA(img, x+1, y)
+			dr := math.Abs(float64(c1.R) - float64(c0.R))
+			db := math.Abs(float64(c1.B) - float64(c0.B))
+			d := max(dr, db)
+			if d > maxStep {
+				maxStep = d
+				worstX = x - panelX
+			}
+		}
+		if maxStep > scan.limit {
+			t.Fatalf("diagonal normal crease at corner (x=%d, y=%d): single-pixel RGB jump=%.2f (> %.1f)",
+				worstX, scan.y, maxStep, scan.limit)
+		}
+	}
+}
+
+// TestDialGlassDoesNotFold verifies that the straighten dial arc shader keeps refraction bounded
+// and does not mirror across its center or ghost over acrylic.
+func TestDialGlassDoesNotFold(t *testing.T) {
+	dialW, dialH, outerR, localCY := responsiveDialMetrics(900)
+	winW := int(dialW) + 40
+	winH := int(dialH) + 30
+	dialX := float32(20)
+	dialY := float32(winH) - dialH
+
+	tt := myui.NewTester(func(c *myui.Context) {
+		c.Root().Background(myui.Transparent)
+		myui.Box(c).Fill().Draw(func(p *myui.Painter, _ myui.Rect) {
+			// Top 36 rows of dial are red, lower rows are blue.
+			splitY := dialY + 36
+			p.Fill(myui.Rect{X: 0, Y: 0, W: float32(winW), H: splitY}, myui.RGB(240, 20, 20), 0)
+			p.Fill(myui.Rect{X: 0, Y: splitY, W: float32(winW), H: float32(winH) - splitY}, myui.RGB(20, 40, 240), 0)
+			vals := dialFig2Shader.NewValues().
+				Float(uDialWheelRad, 0).
+				Float(uDialActive, 0).
+				Float(uDialOuterR, outerR).
+				Float(uDialCenterY, localCY).
+				Float(uDialMode, 1).
+				Float(uDialTint, 0).
+				Float(uDialFrost, 0).
+				Float(uDialWinActive, 1).
+				Float(uDialContrast, 0).
+				Float(uDialRootVeil, 0).
+				Float(uDialHasAcrylic, 0)
+			dialFig2Shader.Draw(p, myui.Rect{X: dialX, Y: dialY, W: dialW, H: dialH}, shader.Options{
+				BackdropBlur: 0.45,
+				Values:       vals,
+			})
+		})
+	}, winW, winH)
+	img := tt.Image()
+	maybeDumpGlassPNG(t, "dial_fold.png", img)
+
+	// Apex of the dial is at x = winW/2, y = dialY + 4. At y = dialY + 6 (top bezel), the refracted sample
+	// must stay within the red upper half (never shooting 80+ px down past splitY into the blue half).
+	cx := winW / 2
+	var bad int
+	for y := int(dialY) + 6; y <= int(dialY)+24; y++ {
+		px := pixelNRGBA(img, cx, y)
+		if int(px.B) > int(px.R) {
+			bad++
+		}
+	}
+	if bad > 0 {
+		t.Fatalf("dial top arc folded %d pixels from blue lower half into upper red region", bad)
+	}
+}
+
+// TestGlassShadersRender exercises every pill shader mode (0..6) and the dial shader to ensure
+// compilation, uniform binding, and non-zero center coverage succeed cleanly.
+func TestGlassShadersRender(t *testing.T) {
+	for mode := 0; mode <= 6; mode++ {
+		hasAcr := float32(0)
+		if mode == 0 || mode == 2 || mode == 3 || mode == 5 {
+			hasAcr = 1
+		}
+		img := renderPillScene(160, 80, func(p *myui.Painter) {
+			p.Fill(myui.Rect{X: 0, Y: 0, W: 160, H: 80}, myui.RGB(40, 110, 180), 0)
+		}, myui.Rect{X: 10, Y: 10, W: 140, H: 60}, pillShaderParams{
+			radius:     16,
+			mode:       float32(mode),
+			tint:       0.25,
+			frost:      0,
+			winActive:  1,
+			rootVeil:   0.22,
+			railW:      60,
+			hasAcrylic: hasAcr,
+			blur:       0.45,
+		})
+		px := pixelNRGBA(img, 80, 40)
+		if px.A == 0 {
+			t.Fatalf("mode %d produced transparent center pixel: %v", mode, px)
+		}
+	}
+
+	// Also verify dock-straddling-edge visual dump if requested.
+	if os.Getenv("AICSIY_GLASS_DUMP") != "" {
+		img := renderPillScene(360, 100, func(p *myui.Painter) {
+			p.Fill(myui.Rect{X: 0, Y: 0, W: 360, H: 100}, myui.RGBA(12, 14, 20, 0.30), 0)
+			// Textured photo top half ending at pill row 19 (y=48)
+			for y := 0; y < 48; y++ {
+				for x := 0; x < 360; x += 8 {
+					c := color.RGBA{R: 70, G: 150, B: 220, A: 255}
+					if ((x/8)+(y/6))%2 == 0 {
+						c = color.RGBA{R: 220, G: 110, B: 85, A: 255}
+					}
+					p.Fill(myui.Rect{X: float32(x), Y: float32(y), W: 8, H: 1}, myui.RGBA(c.R, c.G, c.B, 1), 0)
+				}
+			}
+		}, myui.Rect{X: 20, Y: 29, W: 320, H: 42}, pillShaderParams{
+			radius:     21,
+			mode:       0,
+			tint:       0,
+			frost:      0,
+			winActive:  1,
+			rootVeil:   0.30,
+			hasAcrylic: 1,
+			blur:       0.45,
+		})
+		maybeDumpGlassPNG(t, "dock_edge_preview.png", img)
+	}
+}

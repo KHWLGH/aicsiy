@@ -14,10 +14,10 @@ import (
 const dialDegToWheelDeg = 2.8
 
 // dialFig2Shader renders an iOS-style 3D Liquid Glass ("透明") or matte Frosted Glass ("磨砂") optical lens arc:
-//   - "透明" (Frost=0): 0.45 DIP crystal transmission, plump circular-meniscus Snell's-law refraction,
-//     interior convex dome magnification, and per-channel R/G/B chromatic dispersion
-//   - "磨砂" (Frost=1): 15.5 DIP silky matte frosting with calm bevel depth
-//   - Full alpha=1.0 over stage imagery so 100% of background pixels refract through the lens without ghosting
+//   - "透明" (Frost=0): 0.45 DIP crystal transmission, bounded Snell's-law bezel refraction (0.85x bezel),
+//     interior convex dome magnification, and subtle +/-3.5% R/G/B chromatic dispersion
+//   - "磨砂" (Frost=1): 15.5 DIP silky matte frosting with calm bevel depth (0.45x bezel)
+//   - Full alpha=1.0 over painted stage imagery (including direct-sample guard) so rays refract without ghosting
 var dialFig2Shader = shader.MustCompile(`package main
 
 var WheelRad float
@@ -31,32 +31,7 @@ var WinActive float
 var Contrast float
 var RootVeil float
 var HasAcrylic float
-
-func dialMirrorBox(q vec2, rs vec2) vec2 {
-	hi := max(rs-vec2(1.0), vec2(1.0))
-	p := abs(q - vec2(0.5))
-	over := max(p-(hi-vec2(0.5)), vec2(0.0))
-	return clamp(p-2.0*over+vec2(0.5), vec2(0.5), hi)
-}
-
-func dialLensShift(inDist float, bezel float, ior float, frost float) float {
-	if bezel <= 0.0 || inDist >= bezel {
-		return 0.0
-	}
-	u := clamp(1.0-max(inDist, 0.0)/bezel, 0.0, 0.992)
-	expK := mix(2.05, 3.10, frost)
-	uPow := pow(u, expK)
-	denom := max(sqrt(max(1.0-uPow, 0.0008)), 0.065)
-	slope := pow(u, expK-1.0) / denom
-	invLen := 1.0 / sqrt(1.0+slope*slope)
-	sinA := slope * invLen
-	cosA := invLen
-	sinB := clamp(sinA/ior, 0.0, 0.995)
-	cosB := sqrt(max(1.0-sinB*sinB, 0.001))
-	tanDelta := (sinA*cosB - cosA*sinB) / max(cosA*cosB+sinA*sinB, 0.06)
-	return bezel * mix(2.50, 0.95, frost) * tanDelta
-}
-
+` + glassOpticsKage + `
 func Fragment(dst vec4, pos vec2) vec4 {
 	rs := rectSize()
 	cx := rs.x * 0.5
@@ -76,22 +51,25 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	cylLight := pow(clamp(cos(theta*1.12), 0.0, 1.0), 1.35)
 	activeMod := 0.76 + 0.24*WinActive
 
-	// Plump iOS circular-meniscus Snell's-law refraction + radial convex magnification + RGB dispersion
+	// Bounded Snell's-law bezel refraction + radial convex magnification + subtle R/G/B dispersion
 	nrm := vec2(dx, dy) / max(dist, 0.001)
-	bezelW := 34.0
-	bezelCurve := clamp(1.0-inDist/bezelW, 0.0, 1.0)
-	domePull := vec2(dx/(max(rs.x*0.5, 1.0))*18.0, (pos.y-rs.y*0.55)*0.12) * (1.0 - Frost)
+	bezelW := min(34.0, min(rs.x, rs.y)*0.50)
+	bezelCurve := clamp(1.0-inDist/max(bezelW, 1.0), 0.0, 1.0)
+	refrK := mix(0.85, 0.45, Frost)
+	disp := 0.035 * (1.0 - Frost)
+	sG := bezelW * refrK * glassLens(inDist, bezelW)
+	sR := sG * (1.0 + disp)
+	sB := sG * (1.0 - disp)
 
-	baseIOR := mix(1.62, 1.48, Frost)
-	spread := 0.092 * (1.0 - Frost)
-	sR := dialLensShift(inDist, bezelW, baseIOR-spread, Frost)
-	sG := dialLensShift(inDist, bezelW, baseIOR, Frost)
-	sB := dialLensShift(inDist, bezelW, baseIOR+spread*1.08, Frost)
+	maxPull := max(rs*0.5-vec2(bezelW*refrK*(1.0+disp)), vec2(0.0))
+	rawPull := vec2(dx/(max(rs.x*0.5, 1.0))*18.0, (pos.y-rs.y*0.55)*0.12) * (1.0 - Frost)
+	domePull := clamp(rawPull, -maxPull, maxPull)
 
-	bgR := backdropSample(dialMirrorBox(pos-domePull-nrm*sR, rs))
-	bg := backdropSample(dialMirrorBox(pos-domePull-nrm*sG, rs))
-	bgB := backdropSample(dialMirrorBox(pos-domePull-nrm*sB, rs))
-	photoRGB := clamp(vec3(bgR.r/max(bgR.a, 0.001), bg.g/max(bg.a, 0.001), bgB.b/max(bgB.a, 0.001)), vec3(0.0), vec3(1.0))
+	bgR := backdropSample(glassMirrorBox(pos-domePull-nrm*sR, rs))
+	bg := backdropSample(glassMirrorBox(pos-domePull-nrm*sG, rs))
+	bgB := backdropSample(glassMirrorBox(pos-domePull-nrm*sB, rs))
+	direct := backdropSample(pos)
+	photoRGB := glassUnpremulRGB(bgR, bg, bgB)
 
 	wetGloss := mix(1.0, 0.42, Frost)
 	domeSheen := smoothstep(rs.y, 0.0, pos.y) * (0.052 + 0.040*cylLight) * activeMod
@@ -102,8 +80,9 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	wheelTheta := theta - WheelRad
 	caustic := (sin(wheelTheta*18.0)*0.5 + 0.5) * 0.015 * cylLight * bezelCurve * wetGloss * activeMod
 
-	veilCeil := min(RootVeil+0.38, 0.88)
-	contentCov := smoothstep(RootVeil+0.025, max(veilCeil, RootVeil+0.075), bg.a)
+	contentCov := glassContentCov(bg.a, RootVeil)
+	directCov := glassContentCov(direct.a, RootVeil)
+	solidCov := max(contentCov, directCov)
 	luma := dot(photoRGB, vec3(0.2126, 0.7152, 0.0722))
 	vib := clamp(mix(vec3(luma), photoRGB, mix(1.22, 1.38, Frost)), vec3(0.0), vec3(1.0))
 
@@ -123,7 +102,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		acrRGB := mix(acrBase, smokedTint, Tint*0.65) + vec3(0.90, 0.96, 1.0)*(domeSheen+meniscus+caustic)
 		acrA := clamp(mix(0.18, 0.44, Frost)+Tint*mix(0.64, 0.46, Frost)+meniscus*0.52+outerRim*0.58, 0.0, 0.94)
 		glassRGB = mix(acrRGB, roamRGB, contentCov)
-		alpha = mix(acrA, roamA, contentCov)
+		alpha = mix(acrA, roamA, solidCov)
 	} else {
 		glassRGB = roamRGB
 		alpha = roamA
