@@ -62,7 +62,27 @@ type Asset struct {
 	Thumb       *image.NRGBA
 	ThumbBitmap *ui.Bitmap
 
+	// Antialiased <=512px overview (MakePreview) for the crisp corner zoom minimap.
+	Preview       *image.NRGBA
+	PreviewBitmap *ui.Bitmap
+
 	pixelsReleased atomic.Bool
+}
+
+// EnsurePreviewBitmap lazily uploads Preview into a reusable GPU Bitmap on the main UI thread,
+// falling back to the small thumbnail when no preview exists.
+func (a *Asset) EnsurePreviewBitmap() *ui.Bitmap {
+	if a == nil {
+		return nil
+	}
+	if a.PreviewBitmap != nil {
+		return a.PreviewBitmap
+	}
+	if a.Preview != nil {
+		a.PreviewBitmap = ui.NewBitmap(a.Preview)
+		return a.PreviewBitmap
+	}
+	return a.EnsureThumbBitmap()
 }
 
 // EnsureThumbBitmap lazily uploads Thumb into a reusable GPU Bitmap on the main UI thread.

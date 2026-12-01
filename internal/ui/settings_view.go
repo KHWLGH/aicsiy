@@ -878,12 +878,12 @@ func settingsSliderRow(c *myui.Context, rowKey, sliderKey, title string, val *fl
 		}
 		sl.HandleInput(func(ev myui.InputEvent) bool {
 			if ev.Kind == myui.InputScroll {
-				curV := *val
-				if ev.DY > 0 || ev.DX < 0 {
-					curV = clampF64(curV-step, minV, maxV)
-				} else if ev.DY < 0 || ev.DX > 0 {
-					curV = clampF64(curV+step, minV, maxV)
+				// One step per wheel notch; one step per 20 DIPs of touchpad travel (integer settings).
+				steps := settingsSliderAccum(sliderKey).Steps(ev, dominantScroll(ev, -1), 20)
+				if steps == 0 {
+					return true
 				}
+				curV := clampF64(*val-step*float64(steps), minV, maxV)
 				*val = curV
 				if onChange != nil {
 					onChange(curV)

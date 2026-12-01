@@ -286,6 +286,7 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 			}
 			return true
 		case myui.InputScroll:
+			ev = a.normalizeScroll(ev)
 			ctrlHeld := ev.Mods&myui.Cmd != 0 || ev.Mods&myui.Ctrl != 0
 			altHeld := ev.Mods&myui.Alt != 0
 			if !ev.Precise && !ctrlHeld && !altHeld && st.Settings.WheelMode == app.WheelNavigate && st.Mode == app.ModeInspect {
@@ -296,8 +297,12 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 				}
 				return true
 			}
-			if !ev.Precise || ctrlHeld || altHeld || st.Viewport.FitMode {
+			if !ev.Precise || ctrlHeld || altHeld {
 				a.handleCanvasWheelZoom(ev, stageW, stageH, imgW, imgH, insets)
+				return true
+			}
+			// Touchpad two-finger scroll: pans when zoomed; in Fit it never zooms (pinch to zoom).
+			if st.Viewport.FitMode {
 				return true
 			}
 			st.Viewport.Pan(-ev.DX, -ev.DY, stageW, stageH, imgW, imgH, insets)
@@ -418,6 +423,7 @@ func (a *AppUI) buildCanvasSurface(
 			}
 			return true
 		case myui.InputScroll:
+			ev = a.normalizeScroll(ev)
 			ctrlHeld := ev.Mods&myui.Cmd != 0 || ev.Mods&myui.Ctrl != 0
 			altHeld := ev.Mods&myui.Alt != 0
 			// In QuickEdit & Annotate workspaces, mouse wheel ALWAYS zooms smoothly around cursor!
@@ -437,7 +443,7 @@ func (a *AppUI) buildCanvasSurface(
 				st.Viewport.Pan(-ev.DX, -ev.DY, stageW, stageH, imgW, imgH, insets)
 				return true
 			}
-			return false
+			return true // touchpad two-finger scroll never zooms in Fit (pinch zooms)
 		case myui.InputPointerDown:
 			if ev.Button == 0 && ev.Clicks >= 2 && (st.Mode == app.ModeInspect || st.Mode == app.ModeAnnotate) {
 				a.stage.panning = false

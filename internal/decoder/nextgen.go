@@ -37,6 +37,7 @@ func decodeAVIF(_ context.Context, path string, data []byte) (*Asset, error) {
 			Channels:    channels,
 			AnimDecoder: NewFrameSequenceDecoder(seq.Image, seq.Delay),
 			Thumb:       MakeThumbnail(seq.Image[0], 128),
+			Preview:     MakePreview(seq.Image[0], PreviewMaxSide),
 		}, nil
 	}
 	img, err := avif.Decode(bytes.NewReader(data), opts)
@@ -70,6 +71,7 @@ func decodeHEIC(_ context.Context, path string, data []byte) (*Asset, error) {
 			Channels:    channels,
 			AnimDecoder: NewFrameSequenceDecoder(seq.Image, seq.Delay),
 			Thumb:       MakeThumbnail(seq.Image[0], 128),
+			Preview:     MakePreview(seq.Image[0], PreviewMaxSide),
 		}, nil
 	}
 	img, err := heic.Decode(bytes.NewReader(data), opts)
@@ -102,6 +104,7 @@ func decodeJXL(_ context.Context, path string, data []byte) (*Asset, error) {
 			Channels:    channels,
 			AnimDecoder: NewFrameSequenceDecoder(seq.Image, seq.Delay),
 			Thumb:       MakeThumbnail(seq.Image[0], 128),
+			Preview:     MakePreview(seq.Image[0], PreviewMaxSide),
 		}, nil
 	}
 	img, err := jxl.Decode(bytes.NewReader(data))

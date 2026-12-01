@@ -57,12 +57,16 @@ func (a *AppUI) buildFilmstrip(c *myui.Context, stageW, imgW, imgH float32, inse
 			})
 		a.styleStagePill(strip, 14, roaming, false, false)
 
-		// Mouse wheel over the filmstrip scrubs rapidly through the folder!
+		// Mouse wheel over the filmstrip scrubs through the folder: one image per notch, or one per
+		// 60 DIPs of touchpad travel (instead of one per tiny touchpad event).
 		strip.HandleInput(func(ev myui.InputEvent) bool {
 			if ev.Kind == myui.InputScroll {
-				if ev.DY > 0 || ev.DX > 0 {
+				ev = a.normalizeScroll(ev)
+				steps := a.touchpad.filmstrip.Steps(ev, dominantScroll(ev, 1), 60)
+				for ; steps > 0; steps-- {
 					st.NextImage()
-				} else if ev.DY < 0 || ev.DX < 0 {
+				}
+				for ; steps < 0; steps++ {
 					st.PrevImage()
 				}
 				return true
@@ -146,7 +150,8 @@ func (a *AppUI) buildZoomMinimap(
 		return
 	}
 
-	bmp := asset.EnsureThumbBitmap()
+	// Antialiased <=512px overview (falls back to the 128px thumbnail) so the minimap stays crisp on HiDPI
+	bmp := asset.EnsurePreviewBitmap()
 	if bmp == nil {
 		return
 	}

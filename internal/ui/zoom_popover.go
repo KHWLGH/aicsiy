@@ -202,11 +202,7 @@ func (a *AppUI) buildZoomCluster(
 			}
 			return true
 		case myui.InputScroll:
-			if ev.DY < 0 || ev.DX > 0 {
-				st.Viewport.StepPercent(stageW, stageH, imgW, imgH, +1, insets)
-			} else if ev.DY > 0 || ev.DX < 0 {
-				st.Viewport.StepPercent(stageW, stageH, imgW, imgH, -1, insets)
-			}
+			a.stepZoomPillByScroll(ev, stageW, stageH, imgW, imgH, insets)
 			return true
 		}
 		return false
@@ -351,11 +347,7 @@ func (a *AppUI) buildZoomCluster(
 					return true
 				}
 			case myui.InputScroll:
-				if ev.DY < 0 || ev.DX > 0 {
-					st.Viewport.StepPercent(stageW, stageH, imgW, imgH, +1, insets)
-				} else if ev.DY > 0 || ev.DX < 0 {
-					st.Viewport.StepPercent(stageW, stageH, imgW, imgH, -1, insets)
-				}
+				a.stepZoomPillByScroll(ev, stageW, stageH, imgW, imgH, insets)
 				return true
 			}
 			return false

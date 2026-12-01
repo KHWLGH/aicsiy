@@ -999,13 +999,15 @@ func (a *AppUI) darkroomSlider(c *myui.Context, key, label, resetTip string, val
 		}
 		sl.HandleInput(func(ev myui.InputEvent) bool {
 			if ev.Kind == myui.InputScroll {
+				ev = a.normalizeScroll(ev)
+				// 2% of the range per wheel notch; proportional to travel for a touchpad.
+				f := preciseSliderFactor(ev, dominantScroll(ev, -1))
+				if f == 0 {
+					return true
+				}
 				a.recordEditSnapshot()
 				step := (hi - lo) * 0.02
-				if ev.DY > 0 || ev.DX < 0 {
-					*value = clampF64(*value-step, lo, hi)
-				} else if ev.DY < 0 || ev.DX > 0 {
-					*value = clampF64(*value+step, lo, hi)
-				}
+				*value = clampF64(*value-step*f, lo, hi)
 				return true
 			}
 			return false

@@ -45,6 +45,7 @@ type AppUI struct {
 	metaStore  *cache.MetaStore
 	thumbStore *cache.ThumbStore
 	minimap    MinimapState
+	touchpad   TouchpadState
 
 	// Non-destructive Quick Edit state, full Undo/Redo history & per-image session memory
 	Recipe           editor.Recipe

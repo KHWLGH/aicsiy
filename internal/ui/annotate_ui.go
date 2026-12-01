@@ -131,6 +131,7 @@ type AnnotateUIState struct {
 	moveLastNX      float64
 	moveLastNY      float64
 	draft           editor.Annotation
+	inkForceNew     bool // "New Layer": the next Pen / Highlighter stroke starts a fresh ink layer
 
 	// Dual-mode non-destructive Eraser (Partial stroke/mosaic cutout vs Object sweep delete)
 	EraserObjectMode     bool
@@ -473,6 +474,9 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 				if btn.Clicked() {
 					a.commitPendingText()
 					a.annotateUI.Tool = item.kind
+					if item.kind == editor.AnnotatePen || item.kind == editor.AnnotateHighlighter {
+						a.annotateUI.SelectedIdx = -1
+					}
 					if item.kind == editor.AnnotateEraser {
 						a.annotateUI.SelectedIdx = -1
 						if !a.annotateUI.EraserModeCustomized {
@@ -1214,6 +1218,26 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 								}
 							}
 						})
+					}
+
+					// 6b. Photoshop-style "New Layer" for freehand ink (next stroke starts a fresh ink layer)
+					if !hasSel && (a.annotateUI.Tool == editor.AnnotatePen || a.annotateUI.Tool == editor.AnnotateHighlighter) {
+						pending := a.annotateUI.inkForceNew
+						nlBtn := myui.Row(c.Key("ann-ink-new-layer")).FillWidth().Height(28).Gap(6).
+							AlignItems(myui.Center).Justify(myui.Center).Cursor(myui.CursorPointer).
+							Label(tr.AnnNewInkLayer).Tooltip(tr.AnnNewInkLayerTip)
+						StyleMattePill(nlBtn, 8, pending, nlBtn.Hovered())
+						nlBtn.Children(func() {
+							fg := ColorTextSecondary
+							if pending {
+								fg = ColorAccentBright
+							}
+							myui.Text(c, "+").FontSize(13).FontWeight(600).TextColor(fg).NoWrap().Shrink(0)
+							myui.Text(c, tr.AnnNewInkLayer).FontSize(11).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
+						})
+						if nlBtn.Clicked() {
+							a.annotateUI.inkForceNew = !pending
+						}
 					}
 
 					myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
@@ -1998,9 +2022,9 @@ func (a *AppUI) annotationItemParts(idx int, it editor.Annotation) (badge, detai
 	case editor.AnnotateEllipse:
 		return tr.ToolEllipse, num
 	case editor.AnnotatePen:
-		return tr.ToolPen, num
+		return tr.ToolPen, fmt.Sprintf("%s · "+tr.AnnInkStrokes, num, it.InkStrokeCount())
 	case editor.AnnotateHighlighter:
-		return tr.ToolMarker, num
+		return tr.ToolMarker, fmt.Sprintf("%s · "+tr.AnnInkStrokes, num, it.InkStrokeCount())
 	case editor.AnnotateStep:
 		return tr.ToolStep, fmt.Sprintf("%s (%d)", num, it.StepNum)
 	case editor.AnnotateText:
@@ -2220,16 +2244,32 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 					return i
 				}
 			case editor.AnnotatePen, editor.AnnotateHighlighter:
-				if len(it.Points) >= 2 {
-					for j := 1; j < len(it.Points); j++ {
-						px0, py0 := toLocalScr(it.Points[j-1][0], it.Points[j-1][1])
-						px1, py1 := toLocalScr(it.Points[j][0], it.Points[j][1])
-						if segDist(lx, ly, px0, py0, px1, py1) <= 12+extra {
+				inkR := float32(12)
+				if it.Kind == editor.AnnotateHighlighter {
+					inkR = max(inkR, editor.InkScreenWidth(it.Kind, it.Width, base)*0.5+4)
+				}
+				strokes := it.InkStrokes()
+				if len(strokes) == 0 {
+					if segDist(lx, ly, x0, y0, x1, y1) <= inkR+extra {
+						return i
+					}
+					continue
+				}
+				for _, s := range strokes {
+					if len(s) == 1 {
+						px, py := toLocalScr(s[0][0], s[0][1])
+						if dist2D(lx, ly, px, py) <= inkR+extra {
+							return i
+						}
+						continue
+					}
+					for j := 1; j < len(s); j++ {
+						px0, py0 := toLocalScr(s[j-1][0], s[j-1][1])
+						px1, py1 := toLocalScr(s[j][0], s[j][1])
+						if segDist(lx, ly, px0, py0, px1, py1) <= inkR+extra {
 							return i
 						}
 					}
-				} else if segDist(lx, ly, x0, y0, x1, y1) <= 12+extra {
-					return i
 				}
 			}
 		}
@@ -2350,6 +2390,8 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 	}
 
 	layer := myui.Box(c.Key("annotate-stage-layer")).Absolute().Fill()
+	brushToolActive := a.annotateUI.Tool == editor.AnnotatePen || a.annotateUI.Tool == editor.AnnotateHighlighter
+	brushScrDiam := editor.InkScreenWidth(a.annotateUI.Tool, a.annotateUI.strokeWidthNorm(), base)
 	var ptrX, ptrY float32
 	var overLayer, overImage bool
 	if interactive {
@@ -2363,7 +2405,7 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 	} else {
 		var hovHandle string
 		var hovHandleCur myui.Cursor
-		if overLayer && a.annotateUI.Tool != editor.AnnotateEraser && !a.annotateUI.EditingText {
+		if overLayer && a.annotateUI.Tool != editor.AnnotateEraser && !brushToolActive && !a.annotateUI.EditingText {
 			hovHandle, hovHandleCur = hitResizeHandle(ptrX, ptrY)
 		}
 		switch {
@@ -2391,6 +2433,9 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 			}
 		case a.annotateUI.Tool == editor.AnnotateText:
 			layer.Cursor(myui.CursorText)
+		case brushToolActive && (overImage || a.annotateUI.drawing) && brushScrDiam >= 6:
+			// Live brush-size ring is painted in layer.Draw (like the Eraser ring)
+			layer.Cursor(myui.CursorNone)
 		default:
 			layer.Cursor(myui.CursorCrosshair)
 		}
@@ -2414,11 +2459,15 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				if imgW <= 0 || imgH <= 0 {
 					return false
 				}
+				ev = a.normalizeScroll(ev)
 				ctrlHeld := ev.Mods&myui.Cmd != 0 || ev.Mods&myui.Ctrl != 0
 				altHeld := ev.Mods&myui.Alt != 0
-				if !ev.Precise || ctrlHeld || altHeld || st.Viewport.FitMode {
+				if !ev.Precise || ctrlHeld || altHeld {
 					a.handleCanvasWheelZoom(ev, st.StageW, st.StageH, imgW, imgH, insets)
 					return true
+				}
+				if st.Viewport.FitMode {
+					return true // touchpad two-finger scroll never zooms in Fit (pinch zooms)
 				}
 				st.Viewport.Pan(-ev.DX, -ev.DY, st.StageW, st.StageH, imgW, imgH, insets)
 				return true
@@ -2456,8 +2505,12 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 					return true
 				}
 
+				// Brush tools (Pen / Highlighter) ALWAYS paint, as in Photoshop, Snagit, CleanShot & Markup:
+				// a press never grabs, resizes or selects an existing annotation.
+				brushTool := a.annotateUI.Tool == editor.AnnotatePen || a.annotateUI.Tool == editor.AnnotateHighlighter
+
 				// Check endpoint/corner/scale resize handles on currently selected annotation first!
-				if handle, _ := hitResizeHandle(ev.X, ev.Y); handle != "" {
+				if handle, _ := hitResizeHandle(ev.X, ev.Y); handle != "" && !brushTool {
 					selIdx := a.annotateUI.SelectedIdx
 					sel := &a.Annotations.Items[selIdx]
 					a.Annotations.RecordSnapshot()
@@ -2476,7 +2529,7 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				}
 
 				// Hit existing annotation -> select & drag-move (or double-click text to edit!)
-				if hitIdx := hitExisting(ev.X, ev.Y); hitIdx >= 0 {
+				if hitIdx := hitExisting(ev.X, ev.Y); hitIdx >= 0 && !brushTool {
 					a.annotateUI.SelectedIdx = hitIdx
 					it := a.Annotations.Items[hitIdx]
 					a.annotateUI.syncFromItem(it)
@@ -2688,8 +2741,18 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				nx, ny := toNorm(sx1, sy1)
 				a.annotateUI.draft.X1 = nx
 				a.annotateUI.draft.Y1 = ny
-				if a.annotateUI.draft.Kind == editor.AnnotateHighlighter || a.annotateUI.draft.Kind == editor.AnnotatePen ||
-					(a.annotateUI.draft.Kind == editor.AnnotateMosaic && a.annotateUI.draft.MosaicShape == editor.MosaicShapeBrush) {
+				if a.annotateUI.draft.Kind == editor.AnnotateHighlighter || a.annotateUI.draft.Kind == editor.AnnotatePen {
+					// Sample freehand ink by SCREEN distance (1.5px) so strokes stay silky at any zoom level
+					pts := a.annotateUI.draft.Points
+					if len(pts) == 0 {
+						a.annotateUI.draft.Points = append(pts, [2]float64{nx, ny})
+					} else {
+						lx, ly := toLocalScr(pts[len(pts)-1][0], pts[len(pts)-1][1])
+						if dist2D(sx1, sy1, lx, ly) >= 1.5 {
+							a.annotateUI.draft.Points = append(pts, [2]float64{nx, ny})
+						}
+					}
+				} else if a.annotateUI.draft.Kind == editor.AnnotateMosaic && a.annotateUI.draft.MosaicShape == editor.MosaicShapeBrush {
 					pts := a.annotateUI.draft.Points
 					if len(pts) == 0 || math.Hypot(nx-pts[len(pts)-1][0], ny-pts[len(pts)-1][1]) > 0.002 {
 						a.annotateUI.draft.Points = append(pts, [2]float64{nx, ny})
@@ -2730,7 +2793,20 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 					if isBrushStroke && span >= 4 && len(d.Points) < 2 {
 						d.Points = append(d.Points, [2]float64{d.X1, d.Y1})
 					}
-					if span >= 4 || len(d.Points) >= 2 {
+					if d.Kind == editor.AnnotatePen || d.Kind == editor.AnnotateHighlighter {
+						// Photoshop-style ink layer: a click leaves a dot, and consecutive same-style strokes
+						// merge into the topmost ink layer. Never auto-select, so painting just continues.
+						if len(d.Points) > 0 {
+							top := len(a.Annotations.Items) - 1
+							if !a.annotateUI.inkForceNew && top >= 0 && a.Annotations.Items[top].CanMergeInk(d) {
+								a.Annotations.AppendInkStroke(top, d.Points)
+							} else {
+								a.Annotations.Push(editor.NewInkLayer(d))
+							}
+							a.annotateUI.inkForceNew = false
+						}
+						a.annotateUI.SelectedIdx = -1
+					} else if span >= 4 || len(d.Points) >= 2 {
 						a.Annotations.Push(d)
 						a.annotateUI.SelectedIdx = len(a.Annotations.Items) - 1
 					}
@@ -2919,6 +2995,16 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				p.Fill(ringRect, fillCol, er)
 				p.Stroke(myui.Rect{X: ex - er - 1, Y: ey - er - 1, W: (er + 1) * 2, H: (er + 1) * 2}, myui.RGBA(0, 0, 0, 0.45), er+1, 1)
 				p.Stroke(ringRect, strokeCol, er, 1.3)
+			}
+			// Live brush-size ring for Pen / Highlighter (matches the exact stroke diameter on screen)
+			if interactive && brushToolActive && brushScrDiam >= 6 && (overImage || a.annotateUI.drawing) && overLayer &&
+				!a.annotateUI.panningCanvas && !(spaceHeld && !st.Viewport.FitMode) {
+				bx, by := r.X+ptrX, r.Y+ptrY
+				br := brushScrDiam * 0.5
+				ink := a.annotateUI.currentColor()
+				p.Stroke(myui.Rect{X: bx - br - 1, Y: by - br - 1, W: (br + 1) * 2, H: (br + 1) * 2}, myui.RGBA(0, 0, 0, 0.50), br+1, 1)
+				p.Stroke(myui.Rect{X: bx - br, Y: by - br, W: br * 2, H: br * 2}, myui.RGBA(ink.R, ink.G, ink.B, 0.95), br, 1.3)
+				p.Fill(myui.Rect{X: bx - 1.25, Y: by - 1.25, W: 2.5, H: 2.5}, myui.RGBA(255, 255, 255, 0.92), 1.25)
 			}
 		})
 	})

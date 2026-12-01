@@ -350,12 +350,18 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 		}
 	}
 
-	// Verify live mouse-wheel zoom inside Annotation Workspace!
-	tt.Scroll(450, 350, 0, -30)
+	// Touchpad two-finger scroll in Fit must NOT zoom any more (pinch is the touchpad zoom gesture)
 	tt.Scroll(450, 350, 0, -30)
 	tt.Frame()
+	if !st.Viewport.FitMode {
+		t.Fatalf("expected touchpad two-finger scroll in Fit NOT to zoom the Annotation Workspace")
+	}
+	// Verify live touchpad pinch zoom inside Annotation Workspace!
+	tt.Pinch(450, 350, 1.25)
+	tt.Pinch(450, 350, 1.25)
+	tt.Frame()
 	if st.Viewport.FitMode {
-		t.Fatalf("expected mouse wheel scroll inside Annotation Workspace to zoom in (FitMode=false)")
+		t.Fatalf("expected pinch inside Annotation Workspace to zoom in (FitMode=false)")
 	}
 
 	// Pan zoomed canvas using Select / Pan tool on empty canvas, then reset to Fit for predictable drawing coords
@@ -1992,20 +1998,21 @@ func TestWelcomeReadabilityMinimalSettingsOpenChoiceEraserAndCameraZoom(t *testi
 	}
 
 	// 4a. Drag Eraser vertically across the middle of the Pen stroke (x=0.50, y=0.45..0.55)
-	// Must NOT select/move the stroke — must split 1 Pen stroke into 2 crisp Pen pieces!
+	// Must NOT select/move the stroke — must cut the Pen ink layer into 2 strokes, still ONE layer!
 	midX := dst.X + dst.W*0.50
 	tt.Press(midX, dst.Y+dst.H*0.44)
 	tt.Move(midX, dst.Y+dst.H*0.56)
 	tt.Release(midX, dst.Y+dst.H*0.56)
 	tt.Frame()
-	penCount := 0
+	penCount, penStrokes := 0, 0
 	for _, it := range uiApp.Annotations.Items {
 		if it.Kind == editor.AnnotatePen {
 			penCount++
+			penStrokes += it.InkStrokeCount()
 		}
 	}
-	if penCount != 2 {
-		t.Fatalf("expected Partial Eraser to split 1 Pen stroke into 2 pieces, got %d (total=%d)", penCount, len(uiApp.Annotations.Items))
+	if penCount != 1 || penStrokes != 2 {
+		t.Fatalf("expected Partial Eraser to cut the Pen layer into 2 strokes of 1 layer, got layers=%d strokes=%d (total=%d)", penCount, penStrokes, len(uiApp.Annotations.Items))
 	}
 
 	// 4b. Undo restores the original unsplit Pen stroke in ONE step!
@@ -2013,14 +2020,15 @@ func TestWelcomeReadabilityMinimalSettingsOpenChoiceEraserAndCameraZoom(t *testi
 		t.Fatalf("expected Undo after partial erase to succeed")
 	}
 	tt.Frame()
-	penCount = 0
+	penCount, penStrokes = 0, 0
 	for _, it := range uiApp.Annotations.Items {
 		if it.Kind == editor.AnnotatePen {
 			penCount++
+			penStrokes += it.InkStrokeCount()
 		}
 	}
-	if penCount != 1 {
-		t.Fatalf("expected single Undo to restore 1 unsplit Pen stroke, got %d", penCount)
+	if penCount != 1 || penStrokes != 1 {
+		t.Fatalf("expected single Undo to restore 1 unsplit Pen stroke, got layers=%d strokes=%d", penCount, penStrokes)
 	}
 
 	// 4c. Partial Erase across the Rect Mosaic -> carves transparent cutout in RenderMosaicPatch!

@@ -287,6 +287,9 @@ type Strings struct {
 	SizeBold          string
 	AnnLayersHeading  string
 	AnnLayersEmpty    string
+	AnnInkStrokes     string
+	AnnNewInkLayer    string
+	AnnNewInkLayerTip string
 	MarksCountFmt     string
 	ToolSelect      string
 	ToolArrow       string
@@ -753,6 +756,9 @@ var zhStrings = Strings{
 	SizeBold:          "粗",
 	AnnLayersHeading:  "已添加标注",
 	AnnLayersEmpty:    "暂无标注",
+	AnnInkStrokes:     "%d 笔",
+	AnnNewInkLayer:    "新建图层",
+	AnnNewInkLayerTip: "下一笔画在新的墨迹图层上",
 	MarksCountFmt:     "%d 处",
 	ToolSelect:        "选择/漫游",
 	ToolArrow:         "箭头",
@@ -1214,6 +1220,9 @@ var enStrings = Strings{
 	SizeBold:          "Bold",
 	AnnLayersHeading:  "Annotations",
 	AnnLayersEmpty:    "No annotations",
+	AnnInkStrokes:     "%d strokes",
+	AnnNewInkLayer:    "New Layer",
+	AnnNewInkLayerTip: "Start the next stroke on a fresh ink layer",
 	MarksCountFmt:     "%d",
 	ToolSelect:        "Select / Pan",
 	ToolArrow:         "Arrow",

@@ -1,0 +1,139 @@
+package decoder
+
+import (
+	"image"
+	"image/color"
+	"math"
+)
+
+// PreviewMaxSide is the longest side of Asset.Preview, the antialiased overview used by the corner
+// zoom minimap (132×96 DIPs: crisp up to 3× displays; MyGo mipmaps it down on lower densities).
+const PreviewMaxSide = 512
+
+// MakePreview creates a high-quality antialiased <= maxSide NRGBA overview of src. Each output pixel
+// averages a k×k grid (k <= 4) of premultiplied samples spread evenly across its source footprint, so
+// downscaled detail blends smoothly instead of aliasing like nearest-neighbor point sampling.
+// Fast paths read *image.YCbCr, *image.NRGBA, *image.RGBA and *image.Gray directly.
+func MakePreview(src image.Image, maxSide int) *image.NRGBA {
+	if src == nil || maxSide <= 0 {
+		return nil
+	}
+	b := src.Bounds()
+	sw, sh := b.Dx(), b.Dy()
+	if sw <= 0 || sh <= 0 {
+		return nil
+	}
+	dw, dh := sw, sh
+	if sw > maxSide || sh > maxSide {
+		if sw >= sh {
+			dw = maxSide
+			dh = max(int(math.Round(float64(sh)*float64(maxSide)/float64(sw))), 1)
+		} else {
+			dh = maxSide
+			dw = max(int(math.Round(float64(sw)*float64(maxSide)/float64(sh))), 1)
+		}
+	}
+	ratio := math.Max(float64(sw)/float64(dw), float64(sh)/float64(dh))
+	k := int(math.Ceil(ratio))
+	if k < 1 {
+		k = 1
+	}
+	if k > 4 {
+		k = 4
+	}
+	sample := previewSampler(src)
+	fx := float64(sw) / float64(dw)
+	fy := float64(sh) / float64(dh)
+	inv := 1.0 / float64(k*k)
+
+	// Precompute the source columns sampled for every output column.
+	cols := make([]int, dw*k)
+	for ox := 0; ox < dw; ox++ {
+		for i := 0; i < k; i++ {
+			x := int((float64(ox) + (float64(i)+0.5)/float64(k)) * fx)
+			cols[ox*k+i] = b.Min.X + min(x, sw-1)
+		}
+	}
+	rows := make([]int, k)
+
+	dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
+	for oy := 0; oy < dh; oy++ {
+		for j := 0; j < k; j++ {
+			y := int((float64(oy) + (float64(j)+0.5)/float64(k)) * fy)
+			rows[j] = b.Min.Y + min(y, sh-1)
+		}
+		dRow := dst.Pix[oy*dst.Stride:]
+		for ox := 0; ox < dw; ox++ {
+			var r, g, bl, a float64
+			for _, sy := range rows {
+				for _, sx := range cols[ox*k : ox*k+k] {
+					pr, pg, pb, pa := sample(sx, sy)
+					r += pr
+					g += pg
+					bl += pb
+					a += pa
+				}
+			}
+			a *= inv
+			o := ox * 4
+			if a <= 0 {
+				dRow[o+0], dRow[o+1], dRow[o+2], dRow[o+3] = 0, 0, 0, 0
+				continue
+			}
+			// Un-premultiply the averaged color back to straight NRGBA.
+			s := inv / a
+			dRow[o+0] = to8(r * s)
+			dRow[o+1] = to8(g * s)
+			dRow[o+2] = to8(bl * s)
+			dRow[o+3] = to8(a)
+		}
+	}
+	return dst
+}
+
+func to8(v float64) uint8 {
+	if v <= 0 {
+		return 0
+	}
+	if v >= 1 {
+		return 255
+	}
+	return uint8(v*255 + 0.5)
+}
+
+// previewSampler returns a premultiplied [0..1] RGBA reader for src, with fast paths for the pixel
+// layouts decoders produce most.
+func previewSampler(src image.Image) func(x, y int) (r, g, b, a float64) {
+	const n8 = 1.0 / 255.0
+	switch m := src.(type) {
+	case *image.YCbCr:
+		return func(x, y int) (float64, float64, float64, float64) {
+			yi := m.YOffset(x, y)
+			ci := m.COffset(x, y)
+			rr, gg, bb := color.YCbCrToRGB(m.Y[yi], m.Cb[ci], m.Cr[ci])
+			return float64(rr) * n8, float64(gg) * n8, float64(bb) * n8, 1
+		}
+	case *image.NRGBA:
+		return func(x, y int) (float64, float64, float64, float64) {
+			p := m.Pix[m.PixOffset(x, y):]
+			a := float64(p[3]) * n8
+			return float64(p[0]) * n8 * a, float64(p[1]) * n8 * a, float64(p[2]) * n8 * a, a
+		}
+	case *image.RGBA:
+		return func(x, y int) (float64, float64, float64, float64) {
+			p := m.Pix[m.PixOffset(x, y):]
+			return float64(p[0]) * n8, float64(p[1]) * n8, float64(p[2]) * n8, float64(p[3]) * n8
+		}
+	case *image.Gray:
+		return func(x, y int) (float64, float64, float64, float64) {
+			v := float64(m.Pix[m.PixOffset(x, y)]) * n8
+			return v, v, v, 1
+		}
+	default:
+		const n16 = 1.0 / 65535.0
+		return func(x, y int) (float64, float64, float64, float64) {
+			r, g, b, a := src.At(x, y).RGBA() // premultiplied 16-bit
+			return float64(r) * n16, float64(g) * n16, float64(b) * n16, float64(a) * n16
+		}
+	}
+}

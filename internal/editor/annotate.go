@@ -86,7 +86,8 @@ type Annotation struct {
 	X1, Y1      float64        // End point in [0..1] of oriented image
 	Color       color.NRGBA    // Primary ink / badge color
 	Width       float64        // Normalized stroke thickness (e.g. 0.0045=S, 0.008=M, 0.013=L)
-	Points      [][2]float64   // Freehand polyline for Pen, Highlighter & Brush Mosaic
+	Points      [][2]float64   // Freehand polyline for Brush Mosaic, the live Pen/Highlighter draft, or a legacy single-stroke ink item
+	Strokes     [][][2]float64 // Photoshop-style ink layer: every freehand Pen/Highlighter stroke merged into this layer
 	ErasePaths  []EraserStroke // Partial-eraser cutout strokes for Rect/Ellipse Mosaic masks
 	Text        string         // Label content for AnnotateText
 	StepNum     int            // Badge index (1, 2, 3...) for AnnotateStep
@@ -109,6 +110,97 @@ func (a Annotation) EffectiveOpacity() float32 {
 		return 1.0
 	}
 	return float32(clampF(a.Opacity, 0.15, 1.0))
+}
+
+// IsInk reports whether the annotation is a freehand Pen / Highlighter ink layer.
+func (a Annotation) IsInk() bool {
+	return a.Kind == AnnotatePen || a.Kind == AnnotateHighlighter
+}
+
+// InkStrokes returns every freehand stroke of an ink layer (legacy single-stroke Points included).
+func (a *Annotation) InkStrokes() [][][2]float64 {
+	if len(a.Strokes) > 0 {
+		return a.Strokes
+	}
+	if len(a.Points) > 0 {
+		return [][][2]float64{a.Points}
+	}
+	return nil
+}
+
+// InkStrokeCount returns how many freehand strokes the ink layer holds.
+func (a *Annotation) InkStrokeCount() int {
+	if len(a.Strokes) > 0 {
+		return len(a.Strokes)
+	}
+	if len(a.Points) > 0 {
+		return 1
+	}
+	return 0
+}
+
+// CanMergeInk reports whether a freshly drawn ink stroke o may join this ink layer: same tool and
+// identical ink style (color, width & opacity), exactly as Photoshop paints onto the active layer.
+func (a *Annotation) CanMergeInk(o Annotation) bool {
+	return a.IsInk() && a.Kind == o.Kind && a.Color == o.Color && a.Width == o.Width &&
+		a.EffectiveOpacity() == o.EffectiveOpacity() && a.InkStrokeCount() > 0
+}
+
+// normalizeInk folds a legacy single-stroke Points polyline into Strokes.
+func (a *Annotation) normalizeInk() {
+	if len(a.Strokes) == 0 && len(a.Points) > 0 {
+		a.Strokes = [][][2]float64{a.Points}
+	}
+	a.Points = nil
+}
+
+// syncInkEndpoints keeps X0/Y0 (first stroke start) and X1/Y1 (last stroke end) in step with Strokes.
+func (a *Annotation) syncInkEndpoints() {
+	if len(a.Strokes) == 0 {
+		return
+	}
+	first := a.Strokes[0]
+	last := a.Strokes[len(a.Strokes)-1]
+	if len(first) > 0 {
+		a.X0, a.Y0 = first[0][0], first[0][1]
+	}
+	if len(last) > 0 {
+		a.X1, a.Y1 = last[len(last)-1][0], last[len(last)-1][1]
+	}
+}
+
+// NewInkLayer converts a finished draft stroke (in Points) into a one-stroke ink layer.
+func NewInkLayer(draft Annotation) Annotation {
+	out := draft
+	pts := make([][2]float64, len(draft.Points))
+	copy(pts, draft.Points)
+	out.Points = nil
+	out.Strokes = [][][2]float64{pts}
+	out.syncInkEndpoints()
+	return out
+}
+
+// InkScreenWidth returns the on-screen stroke diameter of a Pen / Highlighter of normalized width
+// on a stage whose image base (min-axis pixels per normalized unit) is base.
+func InkScreenWidth(kind AnnotateKind, width float64, base float32) float32 {
+	strokeW := max(float32(width)*base, 1.2)
+	if kind == AnnotateHighlighter {
+		return max(strokeW*2.7, base*0.015)
+	}
+	return strokeW
+}
+
+func cloneStrokes(src [][][2]float64) [][][2]float64 {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([][][2]float64, len(src))
+	for i, s := range src {
+		pts := make([][2]float64, len(s))
+		copy(pts, s)
+		out[i] = pts
+	}
+	return out
 }
 
 // EffectiveTextScale returns the normalized font height relative to min(imgW, imgH).
@@ -220,15 +312,21 @@ func (a *Annotation) BoundsNorm() (minX, minY, maxX, maxY float64) {
 		w := float64(runes) * h * 0.72
 		return a.X0, a.Y0, math.Min(1, a.X0+w), math.Min(1, a.Y0+h*1.45)
 	case AnnotatePen, AnnotateHighlighter:
-		if len(a.Points) > 0 {
-			minX, maxX = a.Points[0][0], a.Points[0][0]
-			minY, maxY = a.Points[0][1], a.Points[0][1]
-			for _, pt := range a.Points[1:] {
+		found := false
+		for _, s := range a.InkStrokes() {
+			for _, pt := range s {
+				if !found {
+					minX, maxX, minY, maxY = pt[0], pt[0], pt[1], pt[1]
+					found = true
+					continue
+				}
 				minX = math.Min(minX, pt[0])
 				maxX = math.Max(maxX, pt[0])
 				minY = math.Min(minY, pt[1])
 				maxY = math.Max(maxY, pt[1])
 			}
+		}
+		if found {
 			return minX, minY, maxX, maxY
 		}
 	case AnnotateMosaic:
@@ -274,6 +372,12 @@ func (a *Annotation) MoveBy(dx, dy float64) {
 	for i := range a.Points {
 		a.Points[i][0] += dx
 		a.Points[i][1] += dy
+	}
+	for i := range a.Strokes {
+		for j := range a.Strokes[i] {
+			a.Strokes[i][j][0] += dx
+			a.Strokes[i][j][1] += dy
+		}
 	}
 	for i := range a.ErasePaths {
 		for j := range a.ErasePaths[i].Points {
@@ -348,6 +452,9 @@ func cloneAnnotations(src []Annotation) []Annotation {
 			copy(pts, a.Points)
 			out[i].Points = pts
 		}
+		if len(a.Strokes) > 0 {
+			out[i].Strokes = cloneStrokes(a.Strokes)
+		}
 		if len(a.ErasePaths) > 0 {
 			out[i].ErasePaths = cloneErasePaths(a.ErasePaths)
 		}
@@ -383,6 +490,25 @@ func (s *AnnotationStack) RecordSnapshot() {
 func (s *AnnotationStack) Push(a Annotation) {
 	s.RecordSnapshot()
 	s.Items = append(s.Items, a)
+}
+
+// AppendInkStroke merges one finished freehand stroke into the ink layer at idx, recording exactly
+// one undo step per stroke (so Ctrl+Z peels strokes off one at a time, as in Photoshop).
+func (s *AnnotationStack) AppendInkStroke(idx int, pts [][2]float64) bool {
+	if idx < 0 || idx >= len(s.Items) || len(pts) == 0 || !s.Items[idx].IsInk() {
+		return false
+	}
+	s.RecordSnapshot()
+	it := &s.Items[idx]
+	it.normalizeInk()
+	cp := make([][2]float64, len(pts))
+	copy(cp, pts)
+	// Copy-on-write the outer slice so earlier undo snapshots never share its backing array.
+	strokes := make([][][2]float64, len(it.Strokes), len(it.Strokes)+1)
+	copy(strokes, it.Strokes)
+	it.Strokes = append(strokes, cp)
+	it.syncInkEndpoints()
+	return true
 }
 
 // DeleteAt removes annotation at idx with full Undo support.
@@ -476,6 +602,9 @@ func (s *AnnotationStack) DuplicateAt(idx int) int {
 		copy(pts, cp.Points)
 		cp.Points = pts
 	}
+	if len(cp.Strokes) > 0 {
+		cp.Strokes = cloneStrokes(cp.Strokes)
+	}
 	if len(cp.ErasePaths) > 0 {
 		cp.ErasePaths = cloneErasePaths(cp.ErasePaths)
 	}
@@ -562,6 +691,19 @@ func AnnotationsEqual(a, b []Annotation) bool {
 				return false
 			}
 		}
+		if len(x.Strokes) != len(y.Strokes) {
+			return false
+		}
+		for j := range x.Strokes {
+			if len(x.Strokes[j]) != len(y.Strokes[j]) {
+				return false
+			}
+			for k := range x.Strokes[j] {
+				if x.Strokes[j][k] != y.Strokes[j][k] {
+					return false
+				}
+			}
+		}
 		if len(x.ErasePaths) != len(y.ErasePaths) {
 			return false
 		}
@@ -585,6 +727,9 @@ func AnnotationsEqual(a, b []Annotation) bool {
 // scaleX and scaleY map normalized deltas to isotropic min-axis space so circular screen brushes
 // cut with 0px aspect distortion on non-square and cropped images. Only segments whose bounding box
 // overlaps the eraser sweep are subdivided, keeping 120Hz drags free of global vertex bloat.
+//
+// Pen / Highlighter ink layers stay ONE layer: the surviving pieces of every stroke are kept as
+// strokes of the same annotation (nil once nothing remains). Brush Mosaic splits into pieces.
 func SplitStrokeBySegment(ann Annotation, x0, y0, x1, y1, radius, scaleX, scaleY float64) ([]Annotation, bool) {
 	if scaleX <= 0 {
 		scaleX = 1
@@ -600,6 +745,29 @@ func SplitStrokeBySegment(ann Annotation, x0, y0, x1, y1, radius, scaleX, scaleY
 		hitR = radius + ann.Width*2.60
 	}
 
+	if ann.IsInk() && ann.InkStrokeCount() > 0 {
+		var kept [][][2]float64
+		anyChanged := false
+		for _, s := range ann.InkStrokes() {
+			runs, changed := splitPolyline(s, x0, y0, x1, y1, radius, hitR, scaleX, scaleY)
+			if changed {
+				anyChanged = true
+			}
+			kept = append(kept, runs...)
+		}
+		if !anyChanged {
+			return []Annotation{ann}, false
+		}
+		if len(kept) == 0 {
+			return nil, true
+		}
+		out := ann
+		out.Points = nil
+		out.Strokes = kept
+		out.syncInkEndpoints()
+		return []Annotation{out}, true
+	}
+
 	if len(ann.Points) < 2 {
 		if len(ann.Points) == 1 {
 			if segDistScaledF64(ann.Points[0][0], ann.Points[0][1], x0, y0, x1, y1, scaleX, scaleY) <= hitR {
@@ -613,24 +781,61 @@ func SplitStrokeBySegment(ann Annotation, x0, y0, x1, y1, radius, scaleX, scaleY
 		return []Annotation{ann}, false
 	}
 
+	runs, changed := splitPolyline(ann.Points, x0, y0, x1, y1, radius, hitR, scaleX, scaleY)
+	if !changed {
+		return []Annotation{ann}, false
+	}
+	if len(runs) == 0 {
+		return nil, true
+	}
+	out := make([]Annotation, 0, len(runs))
+	for _, pts := range runs {
+		piece := ann
+		piece.Points = pts
+		piece.X0, piece.Y0 = pts[0][0], pts[0][1]
+		piece.X1, piece.Y1 = pts[len(pts)-1][0], pts[len(pts)-1][1]
+		out = append(out, piece)
+	}
+	return out, true
+}
+
+// splitPolyline cuts the isotropic eraser capsule (x0,y0)-(x1,y1) of radius hitR out of polyline
+// pts and returns the surviving runs (each >= 2 points; an untouched single-point dot is kept as is).
+func splitPolyline(pts [][2]float64, x0, y0, x1, y1, radius, hitR, scaleX, scaleY float64) ([][][2]float64, bool) {
+	if len(pts) == 0 {
+		return nil, false
+	}
+	if len(pts) == 1 {
+		if segDistScaledF64(pts[0][0], pts[0][1], x0, y0, x1, y1, scaleX, scaleY) <= hitR {
+			return nil, true
+		}
+		return [][][2]float64{pts}, false
+	}
+
 	rx := hitR / scaleX
 	ry := hitR / scaleY
 
 	// Quick bounding-box reject before inspecting polyline segments
-	bMinX, bMinY, bMaxX, bMaxY := ann.BoundsNorm()
+	bMinX, bMinY, bMaxX, bMaxY := pts[0][0], pts[0][1], pts[0][0], pts[0][1]
+	for _, pt := range pts[1:] {
+		bMinX = math.Min(bMinX, pt[0])
+		bMaxX = math.Max(bMaxX, pt[0])
+		bMinY = math.Min(bMinY, pt[1])
+		bMaxY = math.Max(bMaxY, pt[1])
+	}
 	eMinX, eMaxX := math.Min(x0, x1)-rx, math.Max(x0, x1)+rx
 	eMinY, eMaxY := math.Min(y0, y1)-ry, math.Max(y0, y1)+ry
 	if eMaxX < bMinX || eMinX > bMaxX || eMaxY < bMinY || eMinY > bMaxY {
-		return []Annotation{ann}, false
+		return [][][2]float64{pts}, false
 	}
 
 	// Local-AABB-only subdivision: only the parameter interval overlapping the eraser AABB is subdivided
 	maxStep := math.Max(radius*0.30, 0.0025)
-	dense := make([][2]float64, 0, len(ann.Points)+16)
-	dense = append(dense, ann.Points[0])
-	for i := 1; i < len(ann.Points); i++ {
-		p0 := ann.Points[i-1]
-		p1 := ann.Points[i]
+	dense := make([][2]float64, 0, len(pts)+16)
+	dense = append(dense, pts[0])
+	for i := 1; i < len(pts); i++ {
+		p0 := pts[i-1]
+		p1 := pts[i]
 		t0, t1, overlaps := segmentAABBTInterval(p0, p1, eMinX, eMinY, eMaxX, eMaxY)
 		if overlaps {
 			segL := math.Hypot((p1[0]-p0[0])*scaleX, (p1[1]-p0[1])*scaleY)
@@ -682,21 +887,9 @@ func SplitStrokeBySegment(ann Annotation, x0, y0, x1, y1, radius, scaleX, scaleY
 		runs = append(runs, cur)
 	}
 	if !changed {
-		return []Annotation{ann}, false
+		return [][][2]float64{pts}, false
 	}
-	if len(runs) == 0 {
-		return nil, true
-	}
-
-	out := make([]Annotation, 0, len(runs))
-	for _, pts := range runs {
-		piece := ann
-		piece.Points = pts
-		piece.X0, piece.Y0 = pts[0][0], pts[0][1]
-		piece.X1, piece.Y1 = pts[len(pts)-1][0], pts[len(pts)-1][1]
-		out = append(out, piece)
-	}
-	return out, true
+	return runs, true
 }
 
 // ErasePartialAtSegment partially erases Pen, Highlighter, and Mosaic annotations along normalized
@@ -879,19 +1072,11 @@ func PaintVectorAnnotation(p *ui.Painter, box ui.Rect, visCrop CropRect, ann Ann
 		p.StrokePath(head, strokeW, col)
 
 	case AnnotatePen:
-		if len(ann.Points) >= 2 {
-			path := (&ui.Path{}).Cap(ui.RoundCap).Join(ui.RoundJoin)
-			sh := (&ui.Path{}).Cap(ui.RoundCap).Join(ui.RoundJoin)
-			for i, pt := range ann.Points {
-				px, py := toScr(pt[0], pt[1])
-				if i == 0 {
-					path.MoveTo(px, py)
-					sh.MoveTo(px, py+1)
-				} else {
-					path.LineTo(px, py)
-					sh.LineTo(px, py+1)
-				}
-			}
+		if strokes := ann.InkStrokes(); len(strokes) > 0 {
+			// Every stroke of the ink layer lives in ONE path (one MoveTo sub-path per stroke), so the
+			// whole layer is covered by a single mask: overlaps never double-blend.
+			sh := buildSmoothInkPath(strokes, toScr, 1)
+			path := buildSmoothInkPath(strokes, toScr, 0)
 			p.StrokePath(sh, strokeW+1, shadowCol)
 			p.StrokePath(path, strokeW, col)
 		} else {
@@ -901,18 +1086,11 @@ func PaintVectorAnnotation(p *ui.Painter, box ui.Rect, visCrop CropRect, ann Ann
 
 	case AnnotateHighlighter:
 		hlCol := ui.RGBA(ann.Color.R, ann.Color.G, ann.Color.B, 0.42*effA)
-		hlW := max(strokeW*2.7, base*0.015)
-		if len(ann.Points) >= 2 {
-			path := (&ui.Path{}).Cap(ui.RoundCap).Join(ui.RoundJoin)
-			for i, pt := range ann.Points {
-				px, py := toScr(pt[0], pt[1])
-				if i == 0 {
-					path.MoveTo(px, py)
-				} else {
-					path.LineTo(px, py)
-				}
-			}
-			p.StrokePath(path, hlW, hlCol)
+		hlW := InkScreenWidth(AnnotateHighlighter, ann.Width, base)
+		if strokes := ann.InkStrokes(); len(strokes) > 0 {
+			// Single mask for the whole layer: crossing marker strokes stay one even translucent tint,
+			// exactly like a real highlighter / a Photoshop layer with layer opacity.
+			p.StrokePath(buildSmoothInkPath(strokes, toScr, 0), hlW, hlCol)
 		} else {
 			ax0, ay0 := toScr(ann.X0, ann.Y0)
 			ax1, ay1 := toScr(ann.X1, ann.Y1)
@@ -988,6 +1166,40 @@ func PaintVectorAnnotation(p *ui.Painter, box ui.Rect, visCrop CropRect, ann Ann
 			p.RichText(textX, textY, 0, sp)
 		}
 	}
+}
+
+// buildSmoothInkPath builds one round-capped path holding every freehand stroke as its own sub-path,
+// smoothed with quadratic Béziers through segment midpoints (control = each sampled vertex), offset
+// down by offY screen pixels (for the soft drop shadow). A single-point stroke becomes a round dot.
+func buildSmoothInkPath(strokes [][][2]float64, toScr func(nx, ny float64) (float32, float32), offY float32) *ui.Path {
+	path := (&ui.Path{}).Cap(ui.RoundCap).Join(ui.RoundJoin)
+	for _, s := range strokes {
+		n := len(s)
+		if n == 0 {
+			continue
+		}
+		x0, y0 := toScr(s[0][0], s[0][1])
+		y0 += offY
+		path.MoveTo(x0, y0)
+		switch n {
+		case 1:
+			path.LineTo(x0+0.01, y0)
+		case 2:
+			x1, y1 := toScr(s[1][0], s[1][1])
+			path.LineTo(x1, y1+offY)
+		default:
+			for i := 1; i < n-1; i++ {
+				cx, cy := toScr(s[i][0], s[i][1])
+				nx, ny := toScr(s[i+1][0], s[i+1][1])
+				cy += offY
+				ny += offY
+				path.QuadTo(cx, cy, (cx+nx)*0.5, (cy+ny)*0.5)
+			}
+			lx, ly := toScr(s[n-1][0], s[n-1][1])
+			path.LineTo(lx, ly+offY)
+		}
+	}
+	return path
 }
 
 // RasterizeAnnotations composites all annotations (Mosaic + Vector/Step/Text) onto dst

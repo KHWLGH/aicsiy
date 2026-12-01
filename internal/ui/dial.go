@@ -254,12 +254,15 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 				return true
 			}
 		case myui.InputScroll:
-			a.recordEditSnapshot()
-			step := 0.5
-			if ev.DY > 0 || ev.DX < 0 {
-				step = -0.5
+			ev = a.normalizeScroll(ev)
+			// 0.5° per wheel notch, or per 12 DIPs of touchpad travel (accumulated so tiny touchpad
+			// deltas are not snapped back to 0 by SnapStraighten).
+			steps := a.touchpad.dial.Steps(ev, dominantScroll(ev, -1), 12)
+			if steps == 0 {
+				return true
 			}
-			a.Recipe.StraightenDeg = editor.SnapStraighten(a.Recipe.StraightenDeg + step)
+			a.recordEditSnapshot()
+			a.Recipe.StraightenDeg = editor.SnapStraighten(a.Recipe.StraightenDeg - 0.5*float64(steps))
 			return true
 		}
 		return false

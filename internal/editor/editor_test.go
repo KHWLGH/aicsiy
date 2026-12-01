@@ -373,16 +373,18 @@ func TestIsotropicStrokeSplitAndTwoStageMosaicErase(t *testing.T) {
 		},
 	}
 	pieces, changed := SplitStrokeBySegment(pen, 0.50, 0.48, 0.50, 0.52, 0.05, 2.0, 1.0)
-	if !changed || len(pieces) != 2 {
-		t.Fatalf("expected isotropic split into 2 pieces, changed=%v len=%d", changed, len(pieces))
+	// Ink layers stay ONE layer: the cut leaves 2 strokes inside the same annotation.
+	if !changed || len(pieces) != 1 || len(pieces[0].Strokes) != 2 || len(pieces[0].Points) != 0 {
+		t.Fatalf("expected isotropic split into 1 ink layer with 2 strokes, changed=%v len=%d", changed, len(pieces))
 	}
+	left, right := pieces[0].Strokes[0], pieces[0].Strokes[1]
 	// Left piece must still start at {0.05,0.50} followed directly by {0.25,0.50} (zero global vertex bloat!)
-	if len(pieces[0].Points) < 2 || pieces[0].Points[0][0] != 0.05 || pieces[0].Points[1][0] != 0.25 {
-		t.Fatalf("expected untouched left segment to keep original vertices, got %+v", pieces[0].Points[:min(4, len(pieces[0].Points))])
+	if len(left) < 2 || left[0][0] != 0.05 || left[1][0] != 0.25 {
+		t.Fatalf("expected untouched left segment to keep original vertices, got %+v", left[:min(4, len(left))])
 	}
 	// Gap around x=0.50 should be ~(hitR / scaleX) = 0.026 on each side (x in [0.474..0.526]), NOT [0.448..0.552]
-	leftEnd := pieces[0].Points[len(pieces[0].Points)-1][0]
-	rightStart := pieces[1].Points[0][0]
+	leftEnd := left[len(left)-1][0]
+	rightStart := right[0][0]
 	if leftEnd < 0.46 || leftEnd > 0.485 || rightStart < 0.515 || rightStart > 0.54 {
 		t.Fatalf("expected isotropic 2:1 cut gap around 0.474..0.526, got leftEnd=%.4f rightStart=%.4f", leftEnd, rightStart)
 	}

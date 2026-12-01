@@ -176,12 +176,14 @@ func decodeStandardBitmap(path string, format Format, data []byte, size int64) (
 		format = FormatPNG
 	}
 
-	// Build a tiny <=128px thumbnail for fast palette extraction without pinning full RGBA pixels.
-	var thumb *image.NRGBA
+	// Build a tiny <=128px thumbnail for fast palette extraction without pinning full RGBA pixels,
+	// plus an antialiased <=512px Preview for the crisp corner minimap.
+	var thumb, preview *image.NRGBA
 	bitDepth, hasAlpha, channels := 8, false, 3
 	if src, _, err := image.Decode(bytes.NewReader(data)); err == nil {
 		src = applyEXIFOrientation(src, data)
 		thumb = MakeThumbnail(src, 128)
+		preview = MakePreview(src, PreviewMaxSide)
 		bitDepth, hasAlpha, channels = inspectImageChannels(src, format)
 	}
 
@@ -197,6 +199,7 @@ func decodeStandardBitmap(path string, format Format, data []byte, size int64) (
 		Channels:    channels,
 		Bitmap:      bmp,
 		Thumb:       thumb,
+		Preview:     preview,
 	}, nil
 }
 
@@ -225,9 +228,19 @@ func decodeSVG(path string, data []byte, size int64) (*Asset, error) {
 	} else {
 		tw = max(int(math.Round(128*float64(w)/float64(h))), 1)
 	}
-	var thumb *image.NRGBA
+	var thumb, preview *image.NRGBA
 	if rendered := darkSVG.Image(tw, th, color.White); rendered != nil {
 		thumb = MakeThumbnail(rendered, 128)
+	}
+	// Crisp antialiased minimap overview rendered straight from the vector source
+	pw, ph := PreviewMaxSide, PreviewMaxSide
+	if w >= h {
+		ph = max(int(math.Round(float64(PreviewMaxSide)*float64(h)/float64(w))), 1)
+	} else {
+		pw = max(int(math.Round(float64(PreviewMaxSide)*float64(w)/float64(h))), 1)
+	}
+	if rendered := darkSVG.Image(pw, ph, color.White); rendered != nil {
+		preview = MakePreview(rendered, PreviewMaxSide)
 	}
 	return &Asset{
 		Path:           path,
@@ -242,6 +255,7 @@ func decodeSVG(path string, data []byte, size int64) (*Asset, error) {
 		SVG:            darkSVG,
 		SVGUnsupported: svg.Unsupported(),
 		Thumb:          thumb,
+		Preview:        preview,
 	}, nil
 }
 
@@ -255,10 +269,11 @@ func decodeAnimatedGIF(path string, data []byte, size int64) (*Asset, error) {
 	if err != nil {
 		return nil, err
 	}
-	var thumb *image.NRGBA
+	var thumb, preview *image.NRGBA
 	bitDepth, hasAlpha, channels := 8, true, 4
 	if first, _, err := image.Decode(bytes.NewReader(data)); err == nil {
 		thumb = MakeThumbnail(first, 128)
+		preview = MakePreview(first, PreviewMaxSide)
 		bitDepth, hasAlpha, channels = inspectImageChannels(first, FormatGIFAnimated)
 	}
 	return &Asset{
@@ -273,6 +288,7 @@ func decodeAnimatedGIF(path string, data []byte, size int64) (*Asset, error) {
 		Channels:    channels,
 		AnimDecoder: dec,
 		Thumb:       thumb,
+		Preview:     preview,
 	}, nil
 }
 
@@ -285,10 +301,11 @@ func decodeAnimatedPNG(path string, data []byte, size int64) (*Asset, error) {
 	if err != nil {
 		return nil, err
 	}
-	var thumb *image.NRGBA
+	var thumb, preview *image.NRGBA
 	bitDepth, hasAlpha, channels := 8, true, 4
 	if first, _, err := image.Decode(bytes.NewReader(data)); err == nil {
 		thumb = MakeThumbnail(first, 128)
+		preview = MakePreview(first, PreviewMaxSide)
 		bitDepth, hasAlpha, channels = inspectImageChannels(first, FormatAPNG)
 	}
 	return &Asset{
@@ -303,6 +320,7 @@ func decodeAnimatedPNG(path string, data []byte, size int64) (*Asset, error) {
 		Channels:    channels,
 		AnimDecoder: dec,
 		Thumb:       thumb,
+		Preview:     preview,
 	}, nil
 }
 
@@ -323,6 +341,7 @@ func AssetFromImage(path string, format Format, label string, size int64, img im
 		Channels:    channels,
 		Bitmap:      bmp,
 		Thumb:       MakeThumbnail(img, 128),
+		Preview:     MakePreview(img, PreviewMaxSide),
 	}
 }
 
