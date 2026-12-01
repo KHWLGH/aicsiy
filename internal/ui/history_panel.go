@@ -21,16 +21,10 @@ func (a *AppUI) currentEditSnapshot() editSnapshot {
 }
 
 func (a *AppUI) snapshotsEqual(x, y editSnapshot) bool {
-	return math.Abs(x.recipe.Exposure-y.recipe.Exposure) <= 1e-6 &&
-		math.Abs(x.recipe.Contrast-y.recipe.Contrast) <= 1e-6 &&
-		math.Abs(x.recipe.Highlights-y.recipe.Highlights) <= 1e-6 &&
-		math.Abs(x.recipe.Shadows-y.recipe.Shadows) <= 1e-6 &&
-		math.Abs(x.recipe.Warmth-y.recipe.Warmth) <= 1e-6 &&
-		math.Abs(x.recipe.Tint-y.recipe.Tint) <= 1e-6 &&
-		math.Abs(x.recipe.Vibrance-y.recipe.Vibrance) <= 1e-6 &&
-		math.Abs(x.recipe.Saturation-y.recipe.Saturation) <= 1e-6 &&
-		math.Abs(x.recipe.Vignette-y.recipe.Vignette) <= 1e-6 &&
+	return x.recipe.ColorEqualApprox(y.recipe) &&
 		math.Abs(x.recipe.StraightenDeg-y.recipe.StraightenDeg) <= 1e-6 &&
+		math.Abs(x.recipe.PerspectiveV-y.recipe.PerspectiveV) <= 1e-6 &&
+		math.Abs(x.recipe.PerspectiveH-y.recipe.PerspectiveH) <= 1e-6 &&
 		x.recipe.FlipH == y.recipe.FlipH &&
 		x.recipe.FlipV == y.recipe.FlipV &&
 		x.recipe.Crop.EqualApprox(y.recipe.Crop) &&
@@ -61,6 +55,10 @@ func (a *AppUI) applyEditSnapshot(snap editSnapshot, fitIfGeomChanged bool) {
 		rec.SplitCompare = false
 	}
 	a.Recipe = rec
+	a.adjustUI.autoActive = false
+	a.adjustUI.resetTransient()
+	a.cropUI.rulerActive = false
+	a.cropUI.rulerDragging = false
 	a.State.Viewport.Rotation90 = snap.rotation90
 	a.stage.lastRotation90 = snap.rotation90
 	a.Annotations.Items = snap.annotations.Clone().Items
@@ -182,12 +180,14 @@ func describeHistoryStep(tr *i18n.Strings, prev, cur editSnapshot, rawW, rawH in
 		return tr.HistoryResetEdits, ""
 	}
 
-	// Preset detection (all 9 color channels changed to a preset with unchanged geometry/annotations)
+	// Preset / Multi-channel grading detection (with unchanged geometry/annotations)
 	if prev.rotation90 == cur.rotation90 &&
 		prev.recipe.Crop.EqualApprox(cur.recipe.Crop) &&
 		prev.recipe.FlipH == cur.recipe.FlipH &&
 		prev.recipe.FlipV == cur.recipe.FlipV &&
 		math.Abs(prev.recipe.StraightenDeg-cur.recipe.StraightenDeg) <= 0.01 &&
+		math.Abs(prev.recipe.PerspectiveV-cur.recipe.PerspectiveV) <= 0.01 &&
+		math.Abs(prev.recipe.PerspectiveH-cur.recipe.PerspectiveH) <= 0.01 &&
 		editor.AnnotationsEqual(prev.annotations.Items, cur.annotations.Items) {
 		presets := []struct {
 			p   editor.FilmPreset
@@ -199,39 +199,50 @@ func describeHistoryStep(tr *i18n.Strings, prev, cur editSnapshot, rawW, rawH in
 			{editor.FilmNordic, tr.PresetCool},
 			{editor.FilmSilverBW, tr.PresetMono},
 			{editor.FilmPunchy, tr.PresetPunch},
+			{editor.FilmFuji, tr.PresetFuji},
+			{editor.FilmCinemaTeal, tr.PresetCinema},
 		}
+		if cur.recipe.ActivePreset != editor.FilmOriginal &&
+			(cur.recipe.ActivePreset != prev.recipe.ActivePreset || math.Abs(cur.recipe.PresetAmount-prev.recipe.PresetAmount) > 0.5) {
+			for _, fp := range presets {
+				if fp.p == cur.recipe.ActivePreset {
+					det := ""
+					if math.Abs(cur.recipe.PresetAmount-100) > 0.5 {
+						det = fmt.Sprintf("%.0f%%", cur.recipe.PresetAmount)
+					}
+					return fmt.Sprintf(tr.HistoryPresetFmt, fp.lbl), det
+				}
+			}
+		}
+
 		changedSliderCount := 0
 		for _, pair := range [][2]float64{
 			{prev.recipe.Exposure, cur.recipe.Exposure},
 			{prev.recipe.Contrast, cur.recipe.Contrast},
 			{prev.recipe.Highlights, cur.recipe.Highlights},
 			{prev.recipe.Shadows, cur.recipe.Shadows},
+			{prev.recipe.Whites, cur.recipe.Whites},
+			{prev.recipe.Blacks, cur.recipe.Blacks},
 			{prev.recipe.Warmth, cur.recipe.Warmth},
 			{prev.recipe.Tint, cur.recipe.Tint},
 			{prev.recipe.Vibrance, cur.recipe.Vibrance},
 			{prev.recipe.Saturation, cur.recipe.Saturation},
+			{prev.recipe.Clarity, cur.recipe.Clarity},
+			{prev.recipe.Dehaze, cur.recipe.Dehaze},
+			{prev.recipe.Sharpness, cur.recipe.Sharpness},
 			{prev.recipe.Vignette, cur.recipe.Vignette},
 		} {
 			if math.Abs(pair[0]-pair[1]) > 0.01 {
 				changedSliderCount++
 			}
 		}
-		if changedSliderCount >= 2 {
-			for _, fp := range presets {
-				ref := prev.recipe
-				ref.ApplyPreset(fp.p)
-				if math.Abs(cur.recipe.Exposure-ref.Exposure) < 0.01 &&
-					math.Abs(cur.recipe.Contrast-ref.Contrast) < 0.05 &&
-					math.Abs(cur.recipe.Highlights-ref.Highlights) < 0.05 &&
-					math.Abs(cur.recipe.Shadows-ref.Shadows) < 0.05 &&
-					math.Abs(cur.recipe.Warmth-ref.Warmth) < 0.05 &&
-					math.Abs(cur.recipe.Tint-ref.Tint) < 0.05 &&
-					math.Abs(cur.recipe.Vibrance-ref.Vibrance) < 0.05 &&
-					math.Abs(cur.recipe.Saturation-ref.Saturation) < 0.05 &&
-					math.Abs(cur.recipe.Vignette-ref.Vignette) < 0.05 {
-					return fmt.Sprintf(tr.HistoryPresetFmt, fp.lbl), ""
-				}
-			}
+		if changedSliderCount == 2 &&
+			math.Abs(prev.recipe.Warmth-cur.recipe.Warmth) > 0.05 &&
+			math.Abs(prev.recipe.Tint-cur.recipe.Tint) > 0.05 {
+			return tr.HistoryWBPick, fmt.Sprintf("%+d/%+d", int(math.Round(cur.recipe.Warmth)), int(math.Round(cur.recipe.Tint)))
+		}
+		if changedSliderCount >= 3 {
+			return tr.HistoryAutoEnhance, ""
 		}
 	}
 
@@ -269,6 +280,12 @@ func describeHistoryStep(tr *i18n.Strings, prev, cur editSnapshot, rawW, rawH in
 		}
 		return tr.StraightenHeading, d
 	}
+	if math.Abs(prev.recipe.PerspectiveV-cur.recipe.PerspectiveV) > 0.01 {
+		return tr.PerspectiveVTitle, fmtSignedFloat(cur.recipe.PerspectiveV, 0)
+	}
+	if math.Abs(prev.recipe.PerspectiveH-cur.recipe.PerspectiveH) > 0.01 {
+		return tr.PerspectiveHTitle, fmtSignedFloat(cur.recipe.PerspectiveH, 0)
+	}
 
 	if !prev.recipe.EffectiveCropBase().EqualApprox(cur.recipe.EffectiveCropBase()) &&
 		cur.recipe.EffectiveCropBase().IsFull() &&
@@ -304,6 +321,18 @@ func describeHistoryStep(tr *i18n.Strings, prev, cur editSnapshot, rawW, rawH in
 		}
 	}
 
+	if !prev.recipe.CurveMaster.EqualApprox(cur.recipe.CurveMaster) ||
+		!prev.recipe.CurveR.EqualApprox(cur.recipe.CurveR) ||
+		!prev.recipe.CurveG.EqualApprox(cur.recipe.CurveG) ||
+		!prev.recipe.CurveB.EqualApprox(cur.recipe.CurveB) {
+		return tr.HistoryCurveEdit, ""
+	}
+	for i := 0; i < editor.HSLBandCount; i++ {
+		if !prev.recipe.HSL[i].EqualApprox(cur.recipe.HSL[i]) {
+			return tr.HistoryHSLEdit, ""
+		}
+	}
+
 	type sliderInfo struct {
 		name string
 		oldV float64
@@ -315,10 +344,15 @@ func describeHistoryStep(tr *i18n.Strings, prev, cur editSnapshot, rawW, rawH in
 		{tr.Contrast, prev.recipe.Contrast, cur.recipe.Contrast, 0},
 		{tr.Highlights, prev.recipe.Highlights, cur.recipe.Highlights, 0},
 		{tr.Shadows, prev.recipe.Shadows, cur.recipe.Shadows, 0},
+		{tr.Whites, prev.recipe.Whites, cur.recipe.Whites, 0},
+		{tr.Blacks, prev.recipe.Blacks, cur.recipe.Blacks, 0},
 		{tr.Warmth, prev.recipe.Warmth, cur.recipe.Warmth, 0},
 		{tr.Tint, prev.recipe.Tint, cur.recipe.Tint, 0},
 		{tr.Vibrance, prev.recipe.Vibrance, cur.recipe.Vibrance, 0},
 		{tr.Saturation, prev.recipe.Saturation, cur.recipe.Saturation, 0},
+		{tr.Clarity, prev.recipe.Clarity, cur.recipe.Clarity, 0},
+		{tr.Dehaze, prev.recipe.Dehaze, cur.recipe.Dehaze, 0},
+		{tr.Sharpness, prev.recipe.Sharpness, cur.recipe.Sharpness, 0},
 		{tr.Vignette, prev.recipe.Vignette, cur.recipe.Vignette, 0},
 	}
 	for _, sl := range sliders {

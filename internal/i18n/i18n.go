@@ -170,37 +170,83 @@ type Strings struct {
 	ClickCopyValueTip string
 
 	// Quick Edit Drawer & Blueprint Fig. 2 Bottom Dock
-	AspectHeading     string
-	AspectFree        string
-	AspectOrig        string
-	FlipH             string
-	FlipV             string
-	PresetsHeading    string
-	PresetOrig        string
-	PresetVivid       string
-	PresetWarm        string
-	PresetCool        string
-	PresetMono        string
-	PresetPunch       string
-	AdjustHeading     string
-	Exposure          string
-	Contrast          string
-	Highlights        string
-	Shadows           string
-	Warmth            string
-	Tint              string
-	Vibrance          string
-	Saturation        string
-	Vignette          string
-	SwapAspectTip     string
-	LightGroupHeading string
-	ColorGroupHeading string
+	AspectHeading      string
+	AspectFree         string
+	AspectOrig         string
+	AspectCustomLbl    string
+	AspectLandscapeLbl string
+	AspectPortraitLbl  string
+	CustomRatioApply   string
+	LockAspectTip      string
+	FlipH              string
+	FlipV              string
+	PresetsHeading     string
+	PresetOrig         string
+	PresetVivid        string
+	PresetWarm         string
+	PresetCool         string
+	PresetMono         string
+	PresetPunch        string
+	PresetFuji         string
+	PresetCinema       string
+	PresetStrength     string
+	AdjustHeading      string
+	AutoEnhanceBtn     string
+	AutoEnhanceTip     string
+	ToastAutoEnhanced  string
+	ToastAutoRestored  string
+	WBEyedropperBtn    string
+	WBEyedropperTip    string
+	WBEyedropperHint   string
+	ToastWBPicked      string
+	ClipWarnBtn        string
+	ClipWarnTip        string
+	BlackClipTip       string
+	WhiteClipTip       string
+	CopyRecipeBtn      string
+	CopyRecipeTip      string
+	PasteRecipeBtn     string
+	PasteRecipeTip     string
+	ToastCopiedRecipe  string
+	ToastPastedRecipe  string
+	Exposure           string
+	Contrast           string
+	Highlights         string
+	Shadows            string
+	Whites             string
+	Blacks             string
+	Warmth             string
+	Tint               string
+	Vibrance           string
+	Saturation         string
+	Clarity            string
+	Dehaze             string
+	Sharpness          string
+	Vignette           string
+	SwapAspectTip      string
+	LightGroupHeading  string
+	ColorGroupHeading  string
 	OpticsGroupHeading string
-	SliderResetTip    string
-	Reset             string
-	SaveCopy          string
-	SaveOverwrite     string
-	SaveOverwriteTip  string
+	CurveHSLHeading    string
+	ResetGroupTip      string
+	ToneCurveTab       string
+	HSLMixerTab        string
+	CurveResetTip      string
+	CurveHint          string
+	HSLHue             string
+	HSLSat             string
+	HSLLum             string
+	ColorRed           string
+	ColorOrange        string
+	ColorYellow        string
+	ColorGreen         string
+	ColorAqua          string
+	ColorBlue          string
+	SliderResetTip     string
+	Reset              string
+	SaveCopy           string
+	SaveOverwrite      string
+	SaveOverwriteTip   string
 	SaveActionBtn          string
 	SaveActionTip          string
 	SavePromptExitTitle    string
@@ -223,6 +269,15 @@ type Strings struct {
 	AnnotateTabTip    string
 	TransformHeading  string
 	StraightenHeading string
+	PerspectiveVTitle string
+	PerspectiveHTitle string
+	DialModeLevelTip  string
+	DialModePerspVTip string
+	DialModePerspHTip string
+	RulerToolBtn      string
+	RulerToolTip      string
+	RulerStageHint    string
+	ToastRulerLeveled string
 	ApplyCropBtn      string
 	ApplyCropTip      string
 	ResetCropBtn      string
@@ -240,17 +295,22 @@ type Strings struct {
 	ExpandFullCropTip string
 
 	// Edit History Timeline
-	HistoryHeading    string
-	HistoryOriginal   string
-	HistoryPresetFmt  string
-	HistoryCropFmt    string
-	HistoryExpandCrop string
-	HistoryAddAnnFmt  string
-	HistoryModifyAnn  string
-	HistoryDeleteAnn  string
-	HistoryClearAnn   string
-	HistoryResetEdits string
-	HistoryTip        string
+	HistoryHeading     string
+	HistoryOriginal    string
+	HistoryPresetFmt   string
+	HistoryAutoEnhance string
+	HistoryWBPick      string
+	HistoryPasteRecipe string
+	HistoryCurveEdit   string
+	HistoryHSLEdit     string
+	HistoryCropFmt     string
+	HistoryExpandCrop  string
+	HistoryAddAnnFmt   string
+	HistoryModifyAnn   string
+	HistoryDeleteAnn   string
+	HistoryClearAnn    string
+	HistoryResetEdits  string
+	HistoryTip         string
 
 	// Crop Studio Sidebar
 	ExactCropHeading  string
@@ -262,6 +322,7 @@ type Strings struct {
 	CropGridLabel     string
 	GridThirds        string
 	GridGolden        string
+	GridSpiral        string
 	GridDiag          string
 	GridCenter        string
 	GridNone          string
@@ -642,37 +703,83 @@ var zhStrings = Strings{
 	CopyPixelsTip:     "点击复制总像素数",
 	ClickCopyValueTip: "点击复制该参数",
 
-	AspectHeading:     "裁剪比例",
-	AspectFree:        "自由",
-	AspectOrig:        "原图",
-	FlipH:             "水平翻转",
-	FlipV:             "垂直翻转",
-	PresetsHeading:    "胶片预设",
-	PresetOrig:        "原片",
-	PresetVivid:       "通透",
-	PresetWarm:        "暖阳",
-	PresetCool:        "冷冽",
-	PresetMono:        "黑白",
-	PresetPunch:       "高反差",
-	AdjustHeading:     "光色调节",
+	AspectHeading:      "裁剪比例",
+	AspectFree:         "自由",
+	AspectOrig:         "原图",
+	AspectCustomLbl:    "自定义",
+	AspectLandscapeLbl: "横构图",
+	AspectPortraitLbl:  "竖构图",
+	CustomRatioApply:   "应用比例",
+	LockAspectTip:      "锁定 / 解锁像素宽高比",
+	FlipH:              "水平翻转",
+	FlipV:              "垂直翻转",
+	PresetsHeading:     "胶片预设",
+	PresetOrig:         "原片",
+	PresetVivid:        "通透",
+	PresetWarm:         "暖阳",
+	PresetCool:         "冷冽",
+	PresetMono:         "黑白",
+	PresetPunch:        "高反差",
+	PresetFuji:         "胶片",
+	PresetCinema:       "青橙",
+	PresetStrength:     "滤镜强度",
+	AdjustHeading:      "光色调节",
+	AutoEnhanceBtn:     "自动",
+	AutoEnhanceTip:     "智能均衡光影与色偏（再次点击还原）",
+	ToastAutoEnhanced:  "已应用智能光色优化",
+	ToastAutoRestored:  "已还原自动优化前状态",
+	WBEyedropperBtn:    "吸管",
+	WBEyedropperTip:    "白平衡吸管：点击画面中性灰或白色区域消除色偏",
+	WBEyedropperHint:   "点击白色或中性灰区域校准白平衡",
+	ToastWBPicked:      "已校准白平衡 (色温 %+d · 色调 %+d)",
+	ClipWarnBtn:        "溢出",
+	ClipWarnTip:        "开启 / 关闭高光过曝与暗部死黑警告 (J)",
+	BlackClipTip:       "暗部死黑溢出：%.1f%%（点击或按 J 切换画布提示）",
+	WhiteClipTip:       "高光过曝溢出：%.1f%%（点击或按 J 切换画布提示）",
+	CopyRecipeBtn:      "复制调色配方",
+	CopyRecipeTip:      "复制当前光色配方，可跨图粘贴 (Ctrl+Shift+C)",
+	PasteRecipeBtn:     "粘贴调色配方",
+	PasteRecipeTip:     "粘贴已复制的光色配方 (Ctrl+Shift+V)",
+	ToastCopiedRecipe:  "已复制当前调色配方",
+	ToastPastedRecipe:  "已粘贴调色配方",
 	Exposure:           "曝光",
 	Contrast:           "对比度",
 	Highlights:         "高光",
 	Shadows:            "阴影",
+	Whites:             "白场",
+	Blacks:             "黑场",
 	Warmth:             "色温",
 	Tint:               "色调",
 	Vibrance:           "鲜艳度",
 	Saturation:         "饱和度",
+	Clarity:            "清晰度",
+	Dehaze:             "去雾",
+	Sharpness:          "锐化",
 	Vignette:           "暗角",
-	SwapAspectTip:      "切换横竖构图比例",
+	SwapAspectTip:      "切换横竖构图比例 (X)",
 	LightGroupHeading:  "光影",
 	ColorGroupHeading:  "色彩",
-	OpticsGroupHeading: "光学效果",
+	OpticsGroupHeading: "质感与光学",
+	CurveHSLHeading:    "曲线与混色",
+	ResetGroupTip:      "重置本组参数",
+	ToneCurveTab:       "曲线",
+	HSLMixerTab:        "混色 HSL",
+	CurveResetTip:      "重置当前通道曲线",
+	CurveHint:          "单击添加锚点，拖拽塑形，双击删除锚点",
+	HSLHue:             "色相",
+	HSLSat:             "饱和度",
+	HSLLum:             "明度",
+	ColorRed:           "红",
+	ColorOrange:        "橙",
+	ColorYellow:        "黄",
+	ColorGreen:         "绿",
+	ColorAqua:          "青",
+	ColorBlue:          "蓝",
 	SliderResetTip:     "双击归零",
-	Reset:             "重置",
-	SaveCopy:          "保存副本",
-	SaveOverwrite:     "覆盖原图",
-	SaveOverwriteTip:  "原子写入覆盖当前原文件 (Ctrl+Shift+S)",
+	Reset:              "重置",
+	SaveCopy:           "保存副本",
+	SaveOverwrite:      "覆盖原图",
+	SaveOverwriteTip:   "原子写入覆盖当前原文件 (Ctrl+Shift+S)",
 	SaveActionBtn:          "保存",
 	SaveActionTip:          "保存到此图片、另存为或不保存 (Ctrl+S)",
 	SavePromptExitTitle:    "完成编辑并保存修改？",
@@ -691,10 +798,19 @@ var zhStrings = Strings{
 	CropToolTip:       "显示 / 应用裁剪框（关闭即预览裁后构图）",
 	EditTabAdjust:     "调色",
 	AdjustTabTip:      "光影、色彩与胶片预设",
-	CropTabTip:        "裁剪比例、旋转翻转与水平校直 (C)",
+	CropTabTip:        "裁剪比例、旋转翻转、透视与校直 (C)",
 	AnnotateTabTip:    "图形、序号、文字与马赛克标注 (A)",
 	TransformHeading:  "旋转与翻转",
 	StraightenHeading: "水平校直",
+	PerspectiveVTitle: "垂直透视",
+	PerspectiveHTitle: "水平透视",
+	DialModeLevelTip:  "水平校直 (-45° ~ +45°)",
+	DialModePerspVTip: "垂直透视校正（修正建筑仰拍倾倒）",
+	DialModePerspHTip: "水平透视校正（修正侧面斜拍畸变）",
+	RulerToolBtn:      "拉直",
+	RulerToolTip:      "画线拉直：沿地平线或垂直边缘拉一条线自动扶正",
+	RulerStageHint:    "沿水平或垂直基准线拖拽即可扶正",
+	ToastRulerLeveled: "已按基准线自动校直 (%+.1f°)",
 	ApplyCropBtn:      "应用裁剪",
 	ApplyCropTip:      "应用当前裁剪画幅 (Enter)",
 	ResetCropBtn:      "重置构图",
@@ -704,24 +820,29 @@ var zhStrings = Strings{
 	AnnotateToolTip:   "展开 / 收起快速图形与文字标注栏",
 	CompareTool:       "对比",
 	CompareToolTip:    "开启 / 关闭前后分屏对比卷帘",
-	StraightenDialTip: "左右拖动水平校直 (-15° ~ +15°)，零点自动磁吸，双击归零",
+	StraightenDialTip: "左右拖动调节 (-45° ~ +45° / 透视 ±30)，零点磁吸，双击归零",
 	OriginalBadge:     "原图",
 	EditedBadgeShort:  "调色后",
 	CroppedSizeFmt:    "%d × %d",
 	ExpandFullCropBtn: "完整原图",
 	ExpandFullCropTip: "无损展开完整原图边界，重新调整裁剪范围",
 
-	HistoryHeading:    "编辑记录",
-	HistoryOriginal:   "初始原图",
-	HistoryPresetFmt:  "预设 · %s",
-	HistoryCropFmt:    "裁剪画面",
-	HistoryExpandCrop: "展开裁剪画幅",
-	HistoryAddAnnFmt:  "添加%s",
-	HistoryModifyAnn:  "调整标注",
-	HistoryDeleteAnn:  "擦除/删除标注",
-	HistoryClearAnn:   "清空标注",
-	HistoryResetEdits: "重置全部修改",
-	HistoryTip:        "查看编辑记录并无损跳转步骤",
+	HistoryHeading:     "编辑记录",
+	HistoryOriginal:    "初始原图",
+	HistoryPresetFmt:   "预设 · %s",
+	HistoryAutoEnhance: "智能自动调色",
+	HistoryWBPick:      "吸管白平衡",
+	HistoryPasteRecipe: "粘贴调色配方",
+	HistoryCurveEdit:   "调整曲线",
+	HistoryHSLEdit:     "调整混色 HSL",
+	HistoryCropFmt:     "裁剪画面",
+	HistoryExpandCrop:  "展开裁剪画幅",
+	HistoryAddAnnFmt:   "添加%s",
+	HistoryModifyAnn:   "调整标注",
+	HistoryDeleteAnn:   "擦除/删除标注",
+	HistoryClearAnn:    "清空标注",
+	HistoryResetEdits:  "重置全部修改",
+	HistoryTip:         "查看编辑记录并无损跳转步骤",
 
 	ExactCropHeading:  "裁剪尺寸",
 	ExactApplyBtn:     "应用尺寸",
@@ -732,6 +853,7 @@ var zhStrings = Strings{
 	CropGridLabel:     "构图网格",
 	GridThirds:        "九宫",
 	GridGolden:        "黄金",
+	GridSpiral:        "螺旋",
 	GridDiag:          "对角",
 	GridCenter:        "十字",
 	GridNone:          "无",
@@ -1106,37 +1228,83 @@ var enStrings = Strings{
 	CopyPixelsTip:     "Click to copy total pixel count",
 	ClickCopyValueTip: "Click to copy value",
 
-	AspectHeading:     "Aspect",
-	AspectFree:        "Free",
-	AspectOrig:        "Orig",
-	FlipH:             "Flip Horizontal",
-	FlipV:             "Flip Vertical",
-	PresetsHeading:    "Presets",
-	PresetOrig:        "Original",
-	PresetVivid:       "Vivid",
-	PresetWarm:        "Golden",
-	PresetCool:        "Nordic",
-	PresetMono:        "Mono",
-	PresetPunch:       "Punchy",
-	AdjustHeading:     "Adjustments",
+	AspectHeading:      "Aspect",
+	AspectFree:         "Free",
+	AspectOrig:         "Orig",
+	AspectCustomLbl:    "Custom",
+	AspectLandscapeLbl: "Landscape",
+	AspectPortraitLbl:  "Portrait",
+	CustomRatioApply:   "Apply Ratio",
+	LockAspectTip:      "Lock / unlock pixel aspect ratio",
+	FlipH:              "Flip Horizontal",
+	FlipV:              "Flip Vertical",
+	PresetsHeading:     "Presets",
+	PresetOrig:         "Original",
+	PresetVivid:        "Vivid",
+	PresetWarm:         "Golden",
+	PresetCool:         "Nordic",
+	PresetMono:         "Mono",
+	PresetPunch:        "Punchy",
+	PresetFuji:         "Fuji",
+	PresetCinema:       "Teal & Orange",
+	PresetStrength:     "Intensity",
+	AdjustHeading:      "Adjustments",
+	AutoEnhanceBtn:     "Auto",
+	AutoEnhanceTip:     "Auto-balance exposure, dynamic range & color cast (click again to restore)",
+	ToastAutoEnhanced:  "Applied Auto Enhance",
+	ToastAutoRestored:  "Restored pre-Auto adjustments",
+	WBEyedropperBtn:    "Picker",
+	WBEyedropperTip:    "White Balance Picker: click a neutral gray or white area on the photo",
+	WBEyedropperHint:   "Click a neutral white or gray spot to balance",
+	ToastWBPicked:      "White balance calibrated (Warmth %+d · Tint %+d)",
+	ClipWarnBtn:        "Clip",
+	ClipWarnTip:        "Toggle highlight & shadow clipping warning overlay (J)",
+	BlackClipTip:       "Shadow clipping: %.1f%% (click or press J to toggle overlay)",
+	WhiteClipTip:       "Highlight clipping: %.1f%% (click or press J to toggle overlay)",
+	CopyRecipeBtn:      "Copy Grading Recipe",
+	CopyRecipeTip:      "Copy color & tone adjustments to paste onto other images (Ctrl+Shift+C)",
+	PasteRecipeBtn:     "Paste Grading Recipe",
+	PasteRecipeTip:     "Paste copied color & tone adjustments (Ctrl+Shift+V)",
+	ToastCopiedRecipe:  "Copied color grading recipe",
+	ToastPastedRecipe:  "Pasted color grading recipe",
 	Exposure:           "Exposure",
 	Contrast:           "Contrast",
 	Highlights:         "Highlights",
 	Shadows:            "Shadows",
+	Whites:             "Whites",
+	Blacks:             "Blacks",
 	Warmth:             "Warmth",
 	Tint:               "Tint",
 	Vibrance:           "Vibrance",
 	Saturation:         "Saturation",
+	Clarity:            "Clarity",
+	Dehaze:             "Dehaze",
+	Sharpness:          "Sharpness",
 	Vignette:           "Vignette",
-	SwapAspectTip:      "Swap landscape / portrait aspect",
+	SwapAspectTip:      "Swap landscape / portrait aspect (X)",
 	LightGroupHeading:  "Light",
 	ColorGroupHeading:  "Color",
-	OpticsGroupHeading: "Optics",
+	OpticsGroupHeading: "Detail & Optics",
+	CurveHSLHeading:    "Curve & HSL",
+	ResetGroupTip:      "Reset this group",
+	ToneCurveTab:       "Curve",
+	HSLMixerTab:        "HSL Mix",
+	CurveResetTip:      "Reset active curve channel",
+	CurveHint:          "Click to add point, drag to shape, double-click point to remove",
+	HSLHue:             "Hue",
+	HSLSat:             "Saturation",
+	HSLLum:             "Luminance",
+	ColorRed:           "Red",
+	ColorOrange:        "Orange",
+	ColorYellow:        "Yellow",
+	ColorGreen:         "Green",
+	ColorAqua:          "Aqua",
+	ColorBlue:          "Blue",
 	SliderResetTip:     "Double-click to reset to 0",
-	Reset:             "Reset",
-	SaveCopy:          "Save Copy",
-	SaveOverwrite:     "Overwrite",
-	SaveOverwriteTip:  "Atomically overwrite current file (Ctrl+Shift+S)",
+	Reset:              "Reset",
+	SaveCopy:           "Save Copy",
+	SaveOverwrite:      "Overwrite",
+	SaveOverwriteTip:   "Atomically overwrite current file (Ctrl+Shift+S)",
 	SaveActionBtn:          "Save",
 	SaveActionTip:          "Save to this image, Save As..., or Don't Save (Ctrl+S)",
 	SavePromptExitTitle:    "Save changes to this image?",
@@ -1155,10 +1323,19 @@ var enStrings = Strings{
 	CropToolTip:       "Toggle crop handles (turn off to preview cropped frame)",
 	EditTabAdjust:     "Adjust",
 	AdjustTabTip:      "Light, color & film presets",
-	CropTabTip:        "Crop, rotate, flip & straighten (C)",
+	CropTabTip:        "Crop, rotate, flip, perspective & straighten (C)",
 	AnnotateTabTip:    "Shapes, steps, text & mosaic markup (A)",
 	TransformHeading:  "Rotate & Flip",
 	StraightenHeading: "Straighten",
+	PerspectiveVTitle: "Vertical Perspective",
+	PerspectiveHTitle: "Horizontal Perspective",
+	DialModeLevelTip:  "Straighten horizon (-45° to +45°)",
+	DialModePerspVTip: "Vertical perspective (fix converging verticals)",
+	DialModePerspHTip: "Horizontal perspective (fix angled horizontal skew)",
+	RulerToolBtn:      "Level",
+	RulerToolTip:      "Straighten Ruler: drag along a horizon or vertical edge to auto-level",
+	RulerStageHint:    "Drag along a horizon or vertical edge to level",
+	ToastRulerLeveled: "Auto-leveled along reference line (%+.1f°)",
 	ApplyCropBtn:      "Apply Crop",
 	ApplyCropTip:      "Apply current crop frame (Enter)",
 	ResetCropBtn:      "Reset Crop",
@@ -1168,24 +1345,29 @@ var enStrings = Strings{
 	AnnotateToolTip:   "Toggle floating shape & text annotation bar",
 	CompareTool:       "Compare",
 	CompareToolTip:    "Toggle before/after split curtain",
-	StraightenDialTip: "Drag to straighten (-15° to +15°), snaps at 0°, double-click to reset",
+	StraightenDialTip: "Drag to adjust (-45° to +45° / Perspective ±30), snaps at 0, double-click to reset",
 	OriginalBadge:     "Original",
 	EditedBadgeShort:  "Edited",
 	CroppedSizeFmt:    "%d × %d",
 	ExpandFullCropBtn: "Full Image",
 	ExpandFullCropTip: "Non-destructively reveal full original image bounds",
 
-	HistoryHeading:    "Edit History",
-	HistoryOriginal:   "Initial",
-	HistoryPresetFmt:  "Preset · %s",
-	HistoryCropFmt:    "Crop Frame",
-	HistoryExpandCrop: "Expand Crop Canvas",
-	HistoryAddAnnFmt:  "Add %s",
-	HistoryModifyAnn:  "Modify Markup",
-	HistoryDeleteAnn:  "Delete Markup",
-	HistoryClearAnn:   "Clear Markup",
-	HistoryResetEdits: "Reset All",
-	HistoryTip:        "View edit history and jump to any step",
+	HistoryHeading:     "Edit History",
+	HistoryOriginal:    "Initial",
+	HistoryPresetFmt:   "Preset · %s",
+	HistoryAutoEnhance: "Auto Enhance",
+	HistoryWBPick:      "WB Picker",
+	HistoryPasteRecipe: "Paste Recipe",
+	HistoryCurveEdit:   "Tone Curve",
+	HistoryHSLEdit:     "HSL Mixer",
+	HistoryCropFmt:     "Crop Frame",
+	HistoryExpandCrop:  "Expand Crop Canvas",
+	HistoryAddAnnFmt:   "Add %s",
+	HistoryModifyAnn:   "Modify Markup",
+	HistoryDeleteAnn:   "Delete Markup",
+	HistoryClearAnn:    "Clear Markup",
+	HistoryResetEdits:  "Reset All",
+	HistoryTip:         "View edit history and jump to any step",
 
 	ExactCropHeading:  "Dimensions",
 	ExactApplyBtn:     "Set Size",
@@ -1196,6 +1378,7 @@ var enStrings = Strings{
 	CropGridLabel:     "Grid",
 	GridThirds:        "Thirds",
 	GridGolden:        "Golden",
+	GridSpiral:        "Spiral",
 	GridDiag:          "Diag",
 	GridCenter:        "Cross",
 	GridNone:          "Off",

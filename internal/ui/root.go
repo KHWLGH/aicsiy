@@ -63,21 +63,18 @@ type AppUI struct {
 	historyPopoverOpen bool
 	wasCropActive      bool
 	cropUI             CropUIState
+	adjustUI           AdjustUIState
+	lastCurvePlotW     float32
+	copiedRecipe       editor.Recipe
+	hasCopiedRecipe    bool
 
 	// Cached graded histogram to avoid recomputing CPU pixel histograms on non-grading frames
 	histCache struct {
-		path       string
-		thumb      *image.NRGBA
-		exposure   float64
-		contrast   float64
-		highlights float64
-		shadows    float64
-		warmth     float64
-		tint       float64
-		vibrance   float64
-		saturation float64
-		valid      bool
-		hist       cache.Histogram
+		path   string
+		thumb  *image.NRGBA
+		recipe editor.Recipe
+		valid  bool
+		hist   cache.Histogram
 	}
 
 	// Command Palette (Ctrl+K), Right-Click Context Menu, Fine-Zoom Popover, Histogram Channel & Save Sheet state
@@ -148,6 +145,7 @@ func NewAppUI(state *app.State) *AppUI {
 	a.annotateUI.CustomS = 0.77
 	a.annotateUI.CustomV = 0.97
 	a.annotateUI.HexDraft = "#38BDF8"
+	a.adjustUI.curveDragKnot = -1
 	notify := func() {
 		if state.Host != nil {
 			state.Host.Update(func() {})
@@ -210,6 +208,11 @@ func NewAppUI(state *app.State) *AppUI {
 	prevHook := state.OnImageChanged
 	state.OnImageChanged = func(path string) {
 		if a.activeEditPath != "" && a.activeEditPath != path {
+			if state.Mode == app.ModeQuickEdit && state.CropActive && a.hasPendingCrop() {
+				next := a.effectiveDraftCrop()
+				a.Recipe.Crop = next
+				a.Recipe.CropBase = next
+			}
 			if a.Recipe.IsModified() || a.stage.lastRotation90 != 0 || a.hasAnnotations() {
 				a.sessionEdits[a.activeEditPath] = &imageSession{
 					recipe:      a.Recipe,
@@ -225,6 +228,11 @@ func NewAppUI(state *app.State) *AppUI {
 		a.zoom.closeAll()
 		a.historyPopoverOpen = false
 		a.cropUI.resetDrafts()
+		a.cropUI.rulerActive = false
+		a.cropUI.rulerDragging = false
+		a.adjustUI.autoActive = false
+		a.adjustUI.resetTransient()
+		a.dial.mode = DialModeStraighten
 		a.annotateUI.SelectedIdx = -1
 		a.annotateUI.EditingText = false
 		a.annotateUI.FontPickerOpen = false
@@ -551,8 +559,12 @@ func (a *AppUI) View(c *myui.Context) {
 	}
 	inCropTab := st.Mode == app.ModeQuickEdit && st.CropActive
 	if inCropTab != a.wasCropActive {
+		if a.wasCropActive && !inCropTab && a.hasPendingCrop() {
+			a.applyCrop()
+		} else {
+			a.syncCropDraftFromRecipe()
+		}
 		a.wasCropActive = inCropTab
-		a.syncCropDraftFromRecipe()
 	}
 	if st.PureCanvas || !st.HasImage() {
 		a.zoom.closeAll()
@@ -608,6 +620,7 @@ func (a *AppUI) View(c *myui.Context) {
 		}
 	}
 
+	_, rootAsset, _ := st.CurrentAsset()
 	root := myui.Box(c.Key("aicsiy-root")).Fill()
 	if !hasOSAcrylic {
 		switch st.BgStyle {
@@ -632,26 +645,30 @@ func (a *AppUI) View(c *myui.Context) {
 			}
 		}()
 	}
-	if a.gpuWarmState.Load() == 2 {
-		root.Draw(func(p *myui.Painter, _ myui.Rect) {
-			if !a.gpuWarmState.CompareAndSwap(2, 3) {
-				return
+	// Paint full-window Ambient Glow / Studio Matte across the ENTIRE root (including underneath
+	// the right sidebar!) so BgAmbient color wash flows seamlessly behind the translucent drawer.
+	if !hasOSAcrylic || a.gpuWarmState.Load() == 2 {
+		root.Draw(func(p *myui.Painter, r myui.Rect) {
+			if !hasOSAcrylic {
+				a.drawStageBackdropForm(p, r, rootAsset)
 			}
-			_, _ = p.MeasureText(0, myui.Span{
-				Text:     "+0.0°",
-				Size:     11.5,
-				Weight:   600,
-				Font:     "monospace",
-				Features: "tnum",
-				Lang:     "en",
-			})
-			if p.Accelerated() {
-				a.grader.WarmupGPU(p)
-				dv := a.dial.ensureVals().Float(uDialOuterR, -10)
-				dialFig2Shader.Draw(p, myui.Rect{X: 0, Y: 0, W: 1, H: 1}, shader.Options{
-					BackdropBlur: 0,
-					Values:       dv,
+			if a.gpuWarmState.CompareAndSwap(2, 3) {
+				_, _ = p.MeasureText(0, myui.Span{
+					Text:     "+0.0°",
+					Size:     11.5,
+					Weight:   600,
+					Font:     "monospace",
+					Features: "tnum",
+					Lang:     "en",
 				})
+				if p.Accelerated() {
+					a.grader.WarmupGPU(p)
+					dv := a.dial.ensureVals().Float(uDialOuterR, -10)
+					dialFig2Shader.Draw(p, myui.Rect{X: 0, Y: 0, W: 1, H: 1}, shader.Options{
+						BackdropBlur: 0,
+						Values:       dv,
+					})
+				}
 			}
 		})
 	}
@@ -677,18 +694,46 @@ func (a *AppUI) View(c *myui.Context) {
 			if drawerW > 1 {
 				drawer := myui.Row(c.Key("right-drawer")).
 					Width(drawerW).FillHeight().Shrink(0).Clip()
-				if hasOSAcrylic {
-					// Layered translucent charcoal over native OS Dark Acrylic, scaled smoothly with AcrylicOpacity
-					// (held steady across focus & minimize transitions so sidebar opacity never jumps).
-					drawerAlpha := clamp32F(0.26+baseVeil*0.65, 0.22, 0.88)
+				frosted := st.Settings.GlassPreset == app.GlassFrosted
+				var innerTint myui.Color
+				switch {
+				case st.Settings.ReduceTransparency:
+					drawer.Background(myui.Hex("#1E2129"))
+				case hasOSAcrylic:
+					// Whisper-light 14% neutral veil over native OS Dark Acrylic so the sidebar shares the exact
+					// airy Acrylic translucency of the stage (never a heavy black slab), scaled gently with AcrylicOpacity.
+					baseTint := float32(0.14)
+					if frosted {
+						baseTint = 0.22
+					}
+					drawerAlpha := clamp32F(baseTint+baseVeil*0.66, 0.12, 0.84)
 					drawer.Background(myui.RGBA(14, 16, 22, drawerAlpha))
-				} else {
-					drawer.Material(a.drawerGlass())
+				case st.BgStyle == app.BgAmbient:
+					// Full-window photo aura flows directly beneath right-drawer; use rimless backdrop blur (in Frosted)
+					// + gentle 20% veil so rich ambient colors permeate the sidebar without 4-edge capsule rim glare.
+					if frosted {
+						drawer.Material(glass.Blur{Radius: 20})
+						innerTint = myui.RGBA(10, 12, 18, 0.28)
+					} else {
+						drawer.Background(myui.RGBA(10, 12, 18, 0.20))
+					}
+				default:
+					// Studio Matte ("暗房柔灰"): seamless subtle step over the full-window studio gradient
+					if frosted {
+						drawer.Material(glass.Blur{Radius: 16})
+						innerTint = myui.RGBA(12, 14, 19, 0.32)
+					} else {
+						drawer.Background(myui.RGBA(12, 14, 19, 0.22))
+					}
 				}
 				drawer.Children(func() {
 					myui.Box(c).Width(1).FillHeight().Shrink(0).Background(ColorDrawerSep)
 					// Fixed inner width avoids expensive text/slider reflow squishing while drawerW animates!
-					myui.Column(c).Width(DrawerExpandedWidth - 1).FillHeight().MinHeight(0).Shrink(0).Children(func() {
+					innerCol := myui.Column(c).Width(DrawerExpandedWidth - 1).FillHeight().MinHeight(0).Shrink(0)
+					if innerTint.A > 0 {
+						innerCol.Background(innerTint)
+					}
+					innerCol.Children(func() {
 						drag := myui.Box(c.Key("drawer-top-drag")).Height(52).FillWidth().Shrink(0).DragWindow()
 						if drag.Hovered() {
 							topHovered = true
@@ -854,6 +899,10 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		a.openNewWindow(c)
 		return
 	}
+	if c.Shortcut(myui.Cmd|myui.Shift, myui.KeyV) && !c.ShortcutRepeated() && !c.FocusTakesText() && !a.annotateUI.EditingText {
+		a.pasteColorRecipe(c)
+		return
+	}
 	if c.Shortcut(myui.Cmd, myui.KeyV) && !c.ShortcutRepeated() && !c.FocusTakesText() && !a.annotateUI.EditingText {
 		a.pasteFromClipboard(c)
 		return
@@ -869,6 +918,10 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		if st.PaletteOpen {
 			st.SettingsOpen = false
 		}
+		return
+	}
+	if c.Shortcut(myui.Cmd|myui.Shift, myui.KeyC) && !c.ShortcutRepeated() && !c.FocusTakesText() && !a.annotateUI.EditingText {
+		a.copyColorRecipe(c)
 		return
 	}
 	if c.Shortcut(myui.Cmd, myui.KeyC) && !c.ShortcutRepeated() && !c.FocusTakesText() && !a.annotateUI.EditingText {
@@ -926,6 +979,12 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			st.PaletteOpen = false
 		case st.PureCanvas:
 			st.PureCanvas = false
+		case a.adjustUI.wbPickerActive:
+			a.adjustUI.wbPickerActive = false
+			a.adjustUI.wbHoverValid = false
+		case a.cropUI.rulerActive:
+			a.cropUI.rulerActive = false
+			a.cropUI.rulerDragging = false
 		case st.Mode == app.ModeAnnotate && a.annotateUI.hasActiveGesture():
 			a.annotateUI.resetActiveGestures()
 		case st.Mode == app.ModeAnnotate && a.annotateUI.SelectedIdx >= 0:
@@ -955,6 +1014,65 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	if c.Shortcut(0, myui.KeyEnter) && !c.ShortcutRepeated() && st.Mode == app.ModeQuickEdit && st.CropActive {
 		a.applyCrop()
 		return
+	}
+
+	// J inside Quick Edit: toggle Highlight / Shadow Clipping Zebra Warning
+	if c.Shortcut(0, myui.KeyJ) && !c.ShortcutRepeated() && st.Mode == app.ModeQuickEdit && a.grader != nil {
+		a.grader.ShowClip = !a.grader.ShowClip
+		return
+	}
+
+	// Crop-specific precision shortcuts: X (Swap Orientation), O / Shift+O (Cycle Grid / Flip Spiral), Arrow Keys (Nudge Crop Box)
+	if st.Mode == app.ModeQuickEdit && st.CropActive {
+		if c.Shortcut(0, myui.KeyX) && !c.ShortcutRepeated() {
+			a.swapCropAspectOrientation()
+			return
+		}
+		if c.Shortcut(myui.Shift, myui.KeyO) && !c.ShortcutRepeated() {
+			a.cycleCropGridOverlay(true)
+			return
+		}
+		if c.Shortcut(0, myui.KeyO) && !c.ShortcutRepeated() {
+			a.cycleCropGridOverlay(false)
+			return
+		}
+		step := 0.0025
+		if c.Shortcut(myui.Shift, myui.KeyLeft) {
+			if a.nudgeDraftCrop(-step*5, 0) {
+				return
+			}
+		} else if c.Shortcut(0, myui.KeyLeft) {
+			if a.nudgeDraftCrop(-step, 0) {
+				return
+			}
+		}
+		if c.Shortcut(myui.Shift, myui.KeyRight) {
+			if a.nudgeDraftCrop(step*5, 0) {
+				return
+			}
+		} else if c.Shortcut(0, myui.KeyRight) {
+			if a.nudgeDraftCrop(step, 0) {
+				return
+			}
+		}
+		if c.Shortcut(myui.Shift, myui.KeyUp) {
+			if a.nudgeDraftCrop(0, -step*5) {
+				return
+			}
+		} else if c.Shortcut(0, myui.KeyUp) {
+			if a.nudgeDraftCrop(0, -step) {
+				return
+			}
+		}
+		if c.Shortcut(myui.Shift, myui.KeyDown) {
+			if a.nudgeDraftCrop(0, step*5) {
+				return
+			}
+		} else if c.Shortcut(0, myui.KeyDown) {
+			if a.nudgeDraftCrop(0, step) {
+				return
+			}
+		}
 	}
 
 	// Delete / Backspace: delete selected annotation in Annotate, or move image to Recycle Bin in Inspect mode
@@ -1026,11 +1144,16 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	// C / A inside Editing workspace: quick-switch to Crop (C) or Annotate (A)
+	// C / A inside Editing workspace: quick-switch to Crop (C) or Annotate (A), auto-committing pending crops
 	if a.isEditingMode() {
 		if c.Shortcut(0, myui.KeyC) && !c.ShortcutRepeated() {
 			a.commitPendingText()
+			a.adjustUI.wbPickerActive = false
+			a.cropUI.rulerActive = false
 			if st.Mode == app.ModeQuickEdit && st.CropActive {
+				if a.hasPendingCrop() {
+					a.applyCrop()
+				}
 				st.SetEditTab(app.EditTabAdjust)
 			} else {
 				a.Recipe.SplitCompare = false
@@ -1040,6 +1163,11 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		}
 		if c.Shortcut(0, myui.KeyA) && !c.ShortcutRepeated() && st.Mode != app.ModeAnnotate {
 			a.commitPendingText()
+			a.adjustUI.wbPickerActive = false
+			a.cropUI.rulerActive = false
+			if st.Mode == app.ModeQuickEdit && st.CropActive && a.hasPendingCrop() {
+				a.applyCrop()
+			}
 			a.Recipe.SplitCompare = false
 			st.SetEditTab(app.EditTabAnnotate)
 			return
@@ -1443,7 +1571,14 @@ func (a *AppUI) isErrorToast(t myui.Toast) bool {
 	return false
 }
 
+func (a *AppUI) commitPendingCropIfActive() {
+	if a.State.Mode == app.ModeQuickEdit && a.State.CropActive && a.hasPendingCrop() {
+		a.applyCrop()
+	}
+}
+
 func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
+	a.commitPendingCropIfActive()
 	curPath := a.State.Playlist.Current()
 	if curPath == "" || a.State.Host == nil {
 		return
@@ -1475,6 +1610,7 @@ func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
 }
 
 func (a *AppUI) saveEditedCopy(c *myui.Context) {
+	a.commitPendingCropIfActive()
 	curPath := a.State.Playlist.Current()
 	if curPath == "" || a.State.Host == nil {
 		return
@@ -1519,6 +1655,7 @@ func (a *AppUI) saveOverwriteCurrent(c *myui.Context) {
 }
 
 func (a *AppUI) saveOverwriteCurrentThen(c *myui.Context, onDone func()) {
+	a.commitPendingCropIfActive()
 	curPath := a.State.Playlist.Current()
 	if curPath == "" {
 		if onDone != nil {

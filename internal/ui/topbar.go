@@ -239,6 +239,24 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 				st.SettingsOpen = !st.SettingsOpen
 			}
 		})
+
+		if st.Mode == app.ModeQuickEdit && !a.CompareHoldActive {
+			if st.CropActive && a.cropUI.rulerActive && !a.cropUI.rulerDragging {
+				if a.buildStageToolPromptPill(c, "ruler-stage-hint-pill", stageW, roaming, IconRuler, tr.RulerStageHint, func() {
+					a.cropUI.rulerActive = false
+					a.cropUI.rulerDragging = false
+				}) {
+					topHovered = true
+				}
+			} else if !st.CropActive && a.adjustUI.wbPickerActive {
+				if a.buildStageToolPromptPill(c, "wb-stage-hint-pill", stageW, roaming, IconEyedropper, tr.WBEyedropperHint, func() {
+					a.adjustUI.wbPickerActive = false
+					a.adjustUI.wbHoverValid = false
+				}) {
+					topHovered = true
+				}
+			}
+		}
 		return topHovered
 	}
 

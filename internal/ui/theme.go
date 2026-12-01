@@ -20,8 +20,8 @@ var (
 	ColorAcrylicVeilInactive = myui.RGBA(16, 18, 24, 0.74)      // Harmonized unfocused darkroom slate masking DWM's flat #2B2B2B inactive fallback
 	ColorAmbientBaseBg       = myui.Hex("#141720")              // Base studio slate under Ambient Glow aura
 	ColorTextPrimary       = myui.Hex("#F8FAFC")              // High-contrast crisp white primary label
-	ColorTextSecondary     = myui.Hex("#CBD5E1")              // Clear readable secondary label
-	ColorTextMuted         = myui.Hex("#8B95A5")              // Legible quiet metadata / hint label
+	ColorTextSecondary     = myui.Hex("#E4ECF6")              // Clear readable secondary label
+	ColorTextMuted         = myui.Hex("#C6D2E2")              // Luminous silver metadata label (legible on airy Acrylic & Ambient Glow)
 	ColorAccentCyan        = myui.Hex("#38BDF8")              // Signature subtle ice-cyan accent
 	ColorAccentBright      = myui.Hex("#7DD3FC")              // Highlighted accent text/icon
 	ColorAccentSoft        = myui.RGBA(56, 189, 248, 0.20)    // Subtle luminous active tint
@@ -29,10 +29,10 @@ var (
 	ColorPillBorder        = myui.RGBA(255, 255, 255, 0.18)   // Luminous hairline rim
 	ColorPillHover         = myui.RGBA(255, 255, 255, 0.12)   // Frosted hover fill
 	ColorPillActive        = myui.RGBA(255, 255, 255, 0.20)   // Luminous active glass thumb fill
-	ColorMatteCardBg       = myui.RGBA(255, 255, 255, 0.065)  // Translucent frosted card surface
+	ColorMatteCardBg       = myui.RGBA(10, 12, 18, 0.10)      // Feather-light 10% inset surface preserving Acrylic & Ambient translucency
 	ColorMatteCardHover    = myui.RGBA(255, 255, 255, 0.12)   // Frosted card hover
-	ColorMatteTrackBg      = myui.RGBA(0, 0, 0, 0.34)         // Recessed segmented control track
-	ColorMatteBorder       = myui.RGBA(255, 255, 255, 0.10)   // Crisp frosted card hairline
+	ColorMatteTrackBg      = myui.RGBA(8, 10, 16, 0.20)       // Gentle recessed segmented control track
+	ColorMatteBorder       = myui.RGBA(255, 255, 255, 0.13)   // Crisp frosted card hairline
 	ColorHairline          = myui.RGBA(255, 255, 255, 0.09)   // Section divider
 	ColorDrawerSep         = myui.RGBA(255, 255, 255, 0.12)   // Vertical sidebar separator
 	ColorPhotoShadow       = myui.RGBA(0, 0, 0, 0.48)         // Gallery print shadow behind photo
@@ -91,11 +91,21 @@ func ClearStageGlassFor(preset app.GlassPreset, interactive bool) glass.Glass {
 }
 
 // DrawerGlassFor returns the outer sidebar material (Clear translucent lens vs Frosted matte).
+// DrawerGlassFor returns the outer sidebar material for Studio Matte ("暗房柔灰") mode.
 func DrawerGlassFor(preset app.GlassPreset) glass.Glass {
 	if preset == app.GlassFrosted {
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(14, 16, 22, 0.78), Clarity: 0.16}
+		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(14, 16, 22, 0.42), Clarity: 0.20}
 	}
-	return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(14, 16, 22, 0.58), Clarity: 0.64}
+	return glass.Glass{Style: glass.Clear, Tint: myui.RGBA(14, 16, 22, 0.24), Clarity: 0.72}
+}
+
+// AmbientDrawerGlassFor returns a high-translucency sidebar material for Ambient Glow ("氛围流光")
+// so the full-window photo color aura flows vividly beneath the right panel.
+func AmbientDrawerGlassFor(preset app.GlassPreset) glass.Glass {
+	if preset == app.GlassFrosted {
+		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(10, 12, 18, 0.28), Clarity: 0.26}
+	}
+	return glass.Glass{Style: glass.Clear, Tint: myui.RGBA(10, 12, 18, 0.16), Clarity: 0.84}
 }
 
 // ModalGlassFor returns the outer floating sheet material for Settings, Command Palette & Context Menus.
@@ -146,9 +156,9 @@ func StyleSubtleBtn(elem myui.Element, radius float32, active, hovered bool) myu
 		return elem.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
 	}
 	if hovered {
-		return elem.Background(myui.RGBA(255, 255, 255, 0.15)).Border(1, myui.RGBA(255, 255, 255, 0.24))
+		return elem.Background(myui.RGBA(255, 255, 255, 0.14)).Border(1, myui.RGBA(255, 255, 255, 0.24))
 	}
-	return elem.Background(myui.RGBA(255, 255, 255, 0.085)).Border(1, myui.RGBA(255, 255, 255, 0.14))
+	return elem.Background(myui.RGBA(10, 12, 18, 0.10)).Border(1, myui.RGBA(255, 255, 255, 0.15))
 }
 
 // StyleGlassCard aliases to StyleSubtleBtn so legacy callers never produce Glass-on-Glass glare.

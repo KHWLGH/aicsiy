@@ -277,6 +277,25 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			run: func(c *myui.Context) { a.copyEditedToClipboard(c) },
 		},
 		{
+			id: "cmd-copy-recipe", title: tr.CopyRecipeBtn, shortcut: cmdKeySymbol() + "Shift+C",
+			run: func(c *myui.Context) { a.copyColorRecipe(c) },
+		},
+		{
+			id: "cmd-paste-recipe", title: tr.PasteRecipeBtn, shortcut: cmdKeySymbol() + "Shift+V",
+			run: func(c *myui.Context) { a.pasteColorRecipe(c) },
+		},
+		{
+			id: "cmd-auto-enhance", title: tr.HistoryAutoEnhance,
+			run: func(c *myui.Context) {
+				if st.HasImage() {
+					if !a.isEditingMode() {
+						st.EnterQuickEdit(false)
+					}
+					a.toggleAutoEnhance(c)
+				}
+			},
+		},
+		{
 			id: "cmd-save", title: tr.CmdSaveCopy, shortcut: cmdKeySymbol() + "S",
 			run: func(c *myui.Context) {
 				if a.onSaveShortcut != nil {

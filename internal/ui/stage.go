@@ -152,22 +152,22 @@ func (s *StageState) ensureAmbientAura(path string, thumb *image.NRGBA) *myui.Bi
 			nx := (float64(x)+0.5)/float64(N)*2.0 - 1.0
 			c := buf[y*N+x]
 			luma := 0.2126*c[0] + 0.7152*c[1] + 0.0722*c[2]
-			// Boost chroma gently while clamping luminance into a rich darkroom glow [0.08..0.34]
-			r := luma + (c[0]-luma)*1.32
-			g := luma + (c[1]-luma)*1.32
-			b := luma + (c[2]-luma)*1.32
-			targetL := 0.095 + 0.245*(1.0-math.Pow(math.Max(1.0-luma, 0.0), 1.4))
+			// Boost chroma for a lush ambient wash while keeping luminance in a comfortable darkroom range
+			r := luma + (c[0]-luma)*1.40
+			g := luma + (c[1]-luma)*1.40
+			b := luma + (c[2]-luma)*1.40
+			targetL := 0.105 + 0.255*(1.0-math.Pow(math.Max(1.0-luma, 0.0), 1.4))
 			scale := targetL / math.Max(luma, 0.035)
 			if luma < 0.035 {
 				r, g, b = 0.085, 0.098, 0.132
 			} else {
-				r = r*scale*0.76 + 0.028
-				g = g*scale*0.76 + 0.032
-				b = b*scale*0.76 + 0.044
+				r = r*scale*0.78 + 0.028
+				g = g*scale*0.78 + 0.032
+				b = b*scale*0.78 + 0.044
 			}
-			// Soft gallery corner vignette
+			// Gentle gallery corner vignette (keeps right-edge colors alive behind the translucent sidebar!)
 			dist2 := nx*nx + ny*ny
-			vig := 1.0 - 0.34*math.Min(dist2*0.62, 1.0)
+			vig := 1.0 - 0.22*math.Min(dist2*0.58, 1.0)
 			r = math.Min(math.Max(r*vig, 0.04), 0.48)
 			g = math.Min(math.Max(g*vig, 0.04), 0.48)
 			b = math.Min(math.Max(b*vig, 0.05), 0.52)
@@ -270,9 +270,6 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 
 	stage := myui.Box(c.Key("stage-root")).
 		Grow(1).FillHeight().Clip()
-	stage.Draw(func(p *myui.Painter, r myui.Rect) {
-		a.drawStageBackdropForm(p, r, asset)
-	})
 
 	// Smoothly animate Safe Stage insets across Inspect / QuickEdit / Annotate / Filmstrip / PureCanvas
 	insetsAnim := myui.Animation{Duration: 160 * time.Millisecond, Ease: myui.EaseOut}
@@ -356,8 +353,9 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 	// 6. Right-click Liquid Glass Context Menu anchored anywhere on the stage
 	a.buildStageContextMenu(c, stage, stageW, stageH, imgW, imgH, insets)
 
-	// After at least 1 painted frame of a static bitmap, release CPU pixel buffers cleanly on main thread.
-	if asset != nil && asset.Bitmap != nil {
+	// After at least 1 painted frame of a static raster-only bitmap, release CPU pixel buffers cleanly on main thread.
+	// Hybrid SVG assets retain their fallback bitmap until needed for Quick Edit shader grading or >4096px zoom.
+	if asset != nil && asset.Bitmap != nil && asset.SVG == nil {
 		if a.stage.drawnFrames >= 1 {
 			asset.MarkDisplayed()
 		}
@@ -493,6 +491,7 @@ func (a *AppUI) buildCanvasSurface(
 
 	showAlphaGrid := st.Settings.ShowAlphaGrid && (asset.HasAlpha || asset.Format == decoder.FormatSVG)
 	canvas.Draw(func(p *myui.Painter, r myui.Rect) {
+		dpiScale := max(p.Scale(), 1.0)
 		dst := myui.Rect{
 			X: r.X + dispRect.X,
 			Y: r.Y + dispRect.Y,
@@ -511,7 +510,15 @@ func (a *AppUI) buildCanvasSurface(
 		frameRim := myui.RGBA(255, 255, 255, 0.08)
 
 		drawContent := func() {
-			if a.drawImageHook != nil && asset.Bitmap != nil {
+			// For unmodified SVGs in Inspect/Annotate within MyGo's 4096px vector atlas cap,
+			// render true resolution-independent vector geometry; otherwise grade/render via GPU Bitmap!
+			preferLiveVectorSVG := asset.SVG != nil &&
+				st.Mode != app.ModeQuickEdit &&
+				!a.Recipe.IsModified() &&
+				dst.W*dpiScale <= 4080 &&
+				dst.H*dpiScale <= 4080
+
+			if !preferLiveVectorSVG && a.drawImageHook != nil && asset.Bitmap != nil {
 				a.drawImageHook(p, r, dst, asset)
 				if !roaming && !st.PureCanvas {
 					p.Stroke(dst, frameRim, 0, 1)
@@ -533,7 +540,9 @@ func (a *AppUI) buildCanvasSurface(
 			}
 
 			paintAsset := func() {
-				if asset.Bitmap != nil {
+				if asset.SVG != nil && unrotW*dpiScale <= 4080 && unrotH*dpiScale <= 4080 {
+					p.Image(asset.SVG, unrotRect, myui.FillBox)
+				} else if asset.Bitmap != nil {
 					p.Image(asset.Bitmap, unrotRect, myui.FillBox)
 				} else if asset.SVG != nil {
 					p.Image(asset.SVG, unrotRect, myui.FillBox)

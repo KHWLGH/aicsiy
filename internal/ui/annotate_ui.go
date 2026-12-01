@@ -2386,14 +2386,20 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 	}
 
 	layer := myui.Box(c.Key("annotate-stage-layer")).Absolute().Fill()
-	brushToolActive := a.annotateUI.Tool == editor.AnnotatePen || a.annotateUI.Tool == editor.AnnotateHighlighter
+	pureInkTool := a.annotateUI.Tool == editor.AnnotatePen || a.annotateUI.Tool == editor.AnnotateHighlighter
+	mosaicBrushTool := a.annotateUI.Tool == editor.AnnotateMosaic && a.annotateUI.MosaicShape == editor.MosaicShapeBrush
+	brushToolActive := pureInkTool || mosaicBrushTool
 	brushScrDiam := editor.InkScreenWidth(a.annotateUI.Tool, a.annotateUI.strokeWidthNorm(), base)
+	if mosaicBrushTool {
+		brushScrDiam = max(base*float32(a.annotateUI.strokeWidthNorm())*5.2, 16.0)
+	}
 	var ptrX, ptrY float32
 	var overLayer, overImage bool
 	if interactive {
 		ptrX, ptrY, overLayer = layer.PointerPosition()
 		overImage = overLayer && ptrX >= dst.X && ptrX <= dst.X+dst.W && ptrY >= dst.Y && ptrY <= dst.Y+dst.H
 	}
+	var useCustomReticle bool
 	if !interactive {
 		a.annotateUI.resetActiveGestures()
 		a.annotateUI.SelectedIdx = -1
@@ -2401,8 +2407,12 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 	} else {
 		var hovHandle string
 		var hovHandleCur myui.Cursor
-		if overLayer && a.annotateUI.Tool != editor.AnnotateEraser && !brushToolActive && !a.annotateUI.EditingText {
+		hovExisting := false
+		if overLayer && a.annotateUI.Tool != editor.AnnotateEraser && !pureInkTool && !a.annotateUI.EditingText {
 			hovHandle, hovHandleCur = hitResizeHandle(ptrX, ptrY)
+			if hovHandle == "" && overImage && !a.annotateUI.drawing {
+				hovExisting = hitExisting(ptrX, ptrY) >= 0
+			}
 		}
 		switch {
 		case a.annotateUI.panningCanvas:
@@ -2415,6 +2425,8 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 			layer.Cursor(myui.CursorMove)
 		case hovHandle != "":
 			layer.Cursor(hovHandleCur)
+		case hovExisting && a.annotateUI.Tool == editor.AnnotateSelect:
+			layer.Cursor(myui.CursorMove)
 		case a.annotateUI.Tool == editor.AnnotateEraser:
 			if overImage || a.annotateUI.erasing {
 				layer.Cursor(myui.CursorNone)
@@ -2428,12 +2440,28 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				layer.Cursor(myui.CursorDefault)
 			}
 		case a.annotateUI.Tool == editor.AnnotateText:
-			layer.Cursor(myui.CursorText)
-		case brushToolActive && (overImage || a.annotateUI.drawing) && brushScrDiam >= 6:
-			// Live brush-size ring is painted in layer.Draw (like the Eraser ring)
-			layer.Cursor(myui.CursorNone)
+			if overImage {
+				layer.Cursor(myui.CursorText)
+			} else {
+				layer.Cursor(myui.CursorDefault)
+			}
+		case brushToolActive:
+			if overImage || a.annotateUI.drawing {
+				// Single-layer vector brush ring painted in layer.Draw (OS cursor hidden cleanly)
+				layer.Cursor(myui.CursorNone)
+			} else {
+				layer.Cursor(myui.CursorDefault)
+			}
 		default:
-			layer.Cursor(myui.CursorCrosshair)
+			if hovExisting {
+				layer.Cursor(myui.CursorMove)
+			} else if overImage || a.annotateUI.drawing {
+				// Single-layer antialiased hairline reticle without Win32 IDC_CROSS center-dot artifacts
+				useCustomReticle = true
+				layer.Cursor(myui.CursorNone)
+			} else {
+				layer.Cursor(myui.CursorDefault)
+			}
 		}
 
 		layer.HitTest(func(x, y float32, r myui.Rect) bool {
@@ -2992,15 +3020,23 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				p.Stroke(myui.Rect{X: ex - er - 1, Y: ey - er - 1, W: (er + 1) * 2, H: (er + 1) * 2}, myui.RGBA(0, 0, 0, 0.45), er+1, 1)
 				p.Stroke(ringRect, strokeCol, er, 1.3)
 			}
-			// Live brush-size ring for Pen / Highlighter (matches the exact stroke diameter on screen)
-			if interactive && brushToolActive && brushScrDiam >= 6 && (overImage || a.annotateUI.drawing) && overLayer &&
-				!a.annotateUI.panningCanvas && !(spaceHeld && !st.Viewport.FitMode) {
+			// Single-layer brush-size ring for Pen / Highlighter / Mosaic Brush (zero extra center dot)
+			if interactive && brushToolActive && (overImage || a.annotateUI.drawing) && overLayer &&
+				!a.annotateUI.panningCanvas && !(spaceHeld && !st.Viewport.FitMode) && a.annotateUI.resizing == "" && !a.annotateUI.moving {
 				bx, by := r.X+ptrX, r.Y+ptrY
-				br := brushScrDiam * 0.5
-				ink := a.annotateUI.currentColor()
-				p.Stroke(myui.Rect{X: bx - br - 1, Y: by - br - 1, W: (br + 1) * 2, H: (br + 1) * 2}, myui.RGBA(0, 0, 0, 0.50), br+1, 1)
-				p.Stroke(myui.Rect{X: bx - br, Y: by - br, W: br * 2, H: br * 2}, myui.RGBA(ink.R, ink.G, ink.B, 0.95), br, 1.3)
-				p.Fill(myui.Rect{X: bx - 1.25, Y: by - 1.25, W: 2.5, H: 2.5}, myui.RGBA(255, 255, 255, 0.92), 1.25)
+				br := max(brushScrDiam*0.5, 3.5)
+				ringCol := myui.RGBA(255, 255, 255, 0.92)
+				if !mosaicBrushTool {
+					ink := a.annotateUI.currentColor()
+					ringCol = myui.RGBA(ink.R, ink.G, ink.B, 0.95)
+				} else {
+					p.Fill(myui.Rect{X: bx - br, Y: by - br, W: br * 2, H: br * 2}, myui.RGBA(255, 255, 255, 0.07), br)
+				}
+				p.Stroke(myui.Rect{X: bx - br - 1, Y: by - br - 1, W: (br + 1) * 2, H: (br + 1) * 2}, myui.RGBA(0, 0, 0, 0.48), br+1, 1)
+				p.Stroke(myui.Rect{X: bx - br, Y: by - br, W: br * 2, H: br * 2}, ringCol, br, 1.3)
+			} else if interactive && useCustomReticle && overLayer &&
+				!a.annotateUI.panningCanvas && !(spaceHeld && !st.Viewport.FitMode) {
+				drawPrecisionReticle(p, r.X+ptrX, r.Y+ptrY)
 			}
 		})
 	})

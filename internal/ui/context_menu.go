@@ -104,7 +104,7 @@ func (a *AppUI) buildStageContextMenu(
 
 		ctxMenuSep(c)
 
-		// --- Group 2: Clipboard & Output ---
+		// --- Group 2: Clipboard, Grading Recipe & Output ---
 		if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyImage, cmd+"C", false, false).Clicked() {
 			if a.onCopyShortcut != nil {
 				a.onCopyShortcut(c)
@@ -112,6 +112,14 @@ func (a *AppUI) buildStageContextMenu(
 		}
 		if ctxMenuItem(c, menu.Item(), IconPaste, tr.MenuPasteImage, cmd+"V", false, false).Clicked() {
 			a.pasteFromClipboard(c)
+		}
+		if ctxMenuItem(c, menu.Item(), IconSliders, tr.CopyRecipeBtn, cmd+"Shift+C", false, false).Clicked() {
+			a.copyColorRecipe(c)
+		}
+		if a.hasCopiedRecipe {
+			if ctxMenuItem(c, menu.Item(), IconPasteGrade, tr.PasteRecipeBtn, cmd+"Shift+V", false, false).Clicked() {
+				a.pasteColorRecipe(c)
+			}
 		}
 		if ctxMenuItem(c, menu.Item(), IconSave, tr.MenuSaveCopy, cmd+"S", false, false).Clicked() {
 			if a.onSaveShortcut != nil {

@@ -3,17 +3,47 @@ package editor
 import "math"
 
 const (
-	MaxStraightenDeg     = 15.0
-	MagneticZeroSnapDeg  = 0.30 // ±0.3° magnetic snap-to-zero per blueprint
+	MaxStraightenDeg    = 45.0
+	MaxPerspectiveVal   = 30.0
+	MagneticZeroSnapDeg = 0.30 // ±0.3° magnetic snap-to-zero
+	MagneticZeroSnapKey = 0.45 // magnetic snap-to-zero on keystone dial
 )
 
-// SnapStraighten clamps angleDeg to [-15°, +15°] and applies ±0.3° magnetic snap to 0.0°.
+// SnapStraighten clamps angleDeg to [-45°, +45°] and applies ±0.3° magnetic snap to 0.0°.
 func SnapStraighten(angleDeg float64) float64 {
 	clamped := clampF(angleDeg, -MaxStraightenDeg, MaxStraightenDeg)
 	if math.Abs(clamped) <= MagneticZeroSnapDeg {
 		return 0.0
 	}
 	return math.Round(clamped*10) / 10
+}
+
+// SnapPerspective clamps perspective v to [-30, +30] and applies magnetic snap to 0.0.
+func SnapPerspective(v float64) float64 {
+	clamped := clampF(v, -MaxPerspectiveVal, MaxPerspectiveVal)
+	if math.Abs(clamped) <= MagneticZeroSnapKey {
+		return 0.0
+	}
+	return math.Round(clamped*10) / 10
+}
+
+// AngleFromRulerLine computes the corrective delta angle (in degrees) needed to level a user-drawn line
+// (dx, dy in screen/oriented pixel coordinates). Lines closer to horizontal level to 0°; lines closer to
+// vertical plumb to 90° so architectural verticals and horizons both work seamlessly.
+func AngleFromRulerLine(dx, dy float64) float64 {
+	if math.Hypot(dx, dy) < 1e-4 {
+		return 0
+	}
+	if math.Abs(dx) >= math.Abs(dy) {
+		if dx < 0 {
+			dx, dy = -dx, -dy
+		}
+		return -math.Atan2(dy, dx) * 180.0 / math.Pi
+	}
+	if dy < 0 {
+		dx, dy = -dx, -dy
+	}
+	return math.Atan2(dx, dy) * 180.0 / math.Pi
 }
 
 // StraightenZoom computes the exact minimum auto-zoom scale factor so rotating an image
@@ -32,6 +62,166 @@ func StraightenZoom(angleDeg, aspect float64) float64 {
 	return math.Cos(rad) + rMax*math.Sin(rad)
 }
 
+// BuildUVHomography synthesizes the exact 3x3 projective homography rows [H0, H1, H2] mapping
+// oriented normalized UV [su, sv, 1]^T -> source oriented UV [su', sv', 1] (after perspective divide)
+// for combined StraightenDeg [-45..+45], PerspectiveV [-30..+30], and PerspectiveH [-30..+30],
+// automatically computing the exact minimum center-anchored AutoZoom so all 4 frame corners remain
+// strictly inside [0..1]^2 with zero black border triangles.
+func BuildUVHomography(straightenDeg, perspV, perspH, aspect float64) (h0, h1, h2 [3]float64, autoZoom float64) {
+	if aspect <= 0.01 || math.IsNaN(aspect) {
+		aspect = 1.0
+	}
+	hasRoll := math.Abs(straightenDeg) > 1e-4
+	hasPersp := math.Abs(perspV) > 1e-3 || math.Abs(perspH) > 1e-3
+	if !hasRoll && !hasPersp {
+		return [3]float64{1, 0, 0}, [3]float64{0, 1, 0}, [3]float64{0, 0, 1}, 1.0
+	}
+
+	// Pure 2D roll fast path (100% identical to StraightenZoom)
+	if !hasPersp {
+		z := StraightenZoom(straightenDeg, aspect)
+		invZ := 1.0 / math.Max(z, 1.0)
+		rad := -straightenDeg * math.Pi / 180.0
+		cs, sn := math.Cos(rad), math.Sin(rad)
+		// dx = (su - 0.5) * aspect * invZ, dy = (sv - 0.5) * invZ
+		// su' = (dx*cs - dy*sn)/aspect + 0.5 = (su - 0.5)*(invZ*cs) - (sv - 0.5)*(invZ*sn/aspect) + 0.5
+		// sv' = (dx*sn + dy*cs) + 0.5        = (su - 0.5)*(aspect*invZ*sn) + (sv - 0.5)*(invZ*cs) + 0.5
+		a00 := invZ * cs
+		a01 := -invZ * sn / aspect
+		a02 := 0.5 - 0.5*a00 - 0.5*a01
+
+		a10 := aspect * invZ * sn
+		a11 := invZ * cs
+		a12 := 0.5 - 0.5*a10 - 0.5*a11
+		return [3]float64{a00, a01, a02}, [3]float64{a10, a11, a12}, [3]float64{0, 0, 1}, z
+	}
+
+	// Full 3D center-pivoted plane-intersection homography: R = R_z(roll) * R_x(pitch) * R_y(yaw)
+	roll := straightenDeg * math.Pi / 180.0
+	pitch := (clampF(perspV, -MaxPerspectiveVal, MaxPerspectiveVal) / MaxPerspectiveVal) * (18.0 * math.Pi / 180.0)
+	yaw := -(clampF(perspH, -MaxPerspectiveVal, MaxPerspectiveVal) / MaxPerspectiveVal) * (18.0 * math.Pi / 180.0)
+
+	cr, sr := math.Cos(roll), math.Sin(roll)
+	cp, sp := math.Cos(pitch), math.Sin(pitch)
+	cy, sy := math.Cos(yaw), math.Sin(yaw)
+
+	// R_x(pitch) * R_y(yaw):
+	// [ cy,       0,   sy    ]
+	// [ sp*sy,   cp,  -sp*cy ]
+	// [ -cp*sy,  sp,   cp*cy ]
+	b00, b01, b02 := cy, 0.0, sy
+	b10, b11, b12 := sp*sy, cp, -sp*cy
+	b20, b21, b22 := -cp*sy, sp, cp*cy
+
+	// R = R_z(roll) * B:
+	r00 := cr*b00 - sr*b10
+	r01 := cr*b01 - sr*b11
+	r02 := cr*b02 - sr*b12
+	r10 := sr*b00 + cr*b10
+	r11 := sr*b01 + cr*b11
+	r12 := sr*b02 + cr*b12
+	r20, r21, r22 := b20, b21, b22
+
+	// q(x0, y0) = R^T * [x0, y0, f]^T:
+	// q.x = r00*x0 + r10*y0 + r20*f
+	// q.y = r01*x0 + r11*y0 + r21*f
+	// q.z = r02*x0 + r12*y0 + r22*f
+	// c   = R^T * [0, 0, f]^T = [r20*f, r21*f, r22*f]
+	// X = (c.z * q.x - c.x * q.z) / q.z
+	// Y = (c.z * q.y - c.y * q.z) / q.z
+	f := 1.65 * math.Max(aspect, 1.0)
+	cx, cy3, cz := r20*f, r21*f, r22*f
+
+	// Linear numerator coefficients in (x0, y0):
+	// numX = nxX*x0 + nxY*y0   (constant term vanishes identically because (0,0) is an exact fixed point!)
+	// numY = nyX*x0 + nyY*y0
+	// den  = r02*x0 + r12*y0 + cz
+	nxX := cz*r00 - cx*r02
+	nxY := cz*r10 - cx*r12
+	nyX := cz*r01 - cy3*r02
+	nyY := cz*r11 - cy3*r12
+
+	halfX := 0.5 * aspect
+	halfY := 0.5
+	corners := [4][2]float64{
+		{-halfX, -halfY},
+		{halfX, -halfY},
+		{-halfX, halfY},
+		{halfX, halfY},
+	}
+
+	fits := func(zoom float64) bool {
+		inv := 1.0 / zoom
+		for _, pt := range corners {
+			x0 := pt[0] * inv
+			y0 := pt[1] * inv
+			den := r02*x0 + r12*y0 + cz
+			if den <= 1e-4 {
+				return false
+			}
+			X := (nxX*x0 + nxY*y0) / den
+			Y := (nyX*x0 + nyY*y0) / den
+			if math.Abs(X) > halfX-1e-7 || math.Abs(Y) > halfY-1e-7 {
+				return false
+			}
+		}
+		return true
+	}
+
+	autoZoom = 1.0
+	if !fits(1.0) {
+		lo, hi := 1.0, 8.0
+		for !fits(hi) && hi < 64.0 {
+			hi *= 2.0
+		}
+		for iter := 0; iter < 28; iter++ {
+			mid := 0.5 * (lo + hi)
+			if fits(mid) {
+				hi = mid
+			} else {
+				lo = mid
+			}
+		}
+		autoZoom = hi * 1.0005 // microscopic safety margin against float32 rounding at corners
+	}
+
+	invZ := 1.0 / autoZoom
+	// Express x0 = (su - 0.5) * aspect * invZ = kx * su - 0.5 * kx
+	//         y0 = (sv - 0.5) * invZ          = ky * sv - 0.5 * ky
+	kx := aspect * invZ
+	ky := invZ
+
+	// den(su, sv) = dU*su + dV*sv + dC
+	dU := r02 * kx
+	dV := r12 * ky
+	dC := cz - 0.5*dU - 0.5*dV
+
+	// X(su, sv) = (xU*su + xV*sv + xC) / den;  su' = X/aspect + 0.5 = ((xU/aspect + 0.5*dU)*su + ...) / den
+	xU := nxX * kx
+	xV := nxY * ky
+	xC := -0.5*xU - 0.5*xV
+
+	yU := nyX * kx
+	yV := nyY * ky
+	yC := -0.5*yU - 0.5*yV
+
+	invAsp := 1.0 / aspect
+	h0 = [3]float64{xU*invAsp + 0.5*dU, xV*invAsp + 0.5*dV, xC*invAsp + 0.5*dC}
+	h1 = [3]float64{yU + 0.5*dU, yV + 0.5*dV, yC + 0.5*dC}
+	h2 = [3]float64{dU, dV, dC}
+	return h0, h1, h2, autoZoom
+}
+
+// EvalUVHomography applies (h0, h1, h2) to normalized oriented coordinates (su, sv).
+func EvalUVHomography(h0, h1, h2 [3]float64, su, sv float64) (float64, float64) {
+	w := h2[0]*su + h2[1]*sv + h2[2]
+	if w <= 1e-6 {
+		return -1, -1
+	}
+	invW := 1.0 / w
+	return (h0[0]*su + h0[1]*sv + h0[2]) * invW, (h1[0]*su + h1[1]*sv + h1[2]) * invW
+}
+
 // FitCropToAspect computes the largest centered CropRect inside an image of dimensions (imgW, imgH)
 // matching targetAspect (width/height). If targetAspect <= 0, returns FullCrop().
 func FitCropToAspect(imgW, imgH, targetAspect float64) CropRect {
@@ -43,21 +233,63 @@ func FitCropToAspect(imgW, imgH, targetAspect float64) CropRect {
 		return FullCrop()
 	}
 	if targetAspect > curAspect {
-		// Target is wider -> crop vertically
 		hFrac := curAspect / targetAspect
 		margin := (1.0 - hFrac) / 2.0
 		return CropRect{Left: 0, Top: margin, Right: 1, Bottom: 1 - margin}
 	}
-	// Target is taller -> crop horizontally
 	wFrac := targetAspect / curAspect
 	margin := (1.0 - wFrac) / 2.0
 	return CropRect{Left: margin, Top: 0, Right: 1 - margin, Bottom: 1}
 }
 
-// ConstrainCropResize adjusts a dragged corner handle to respect targetAspect (in pixel coordinates)
+// ConstrainCropResize adjusts a dragged corner/edge handle to respect targetAspect (in pixel coordinates)
 // while keeping the opposite anchor fixed inside [0..1]^2.
 func ConstrainCropResize(c CropRect, handle string, imgW, imgH, targetAspect float64) CropRect {
+	return ConstrainCropResizeSymmetric(c, CropRect{}, handle, imgW, imgH, targetAspect, false)
+}
+
+// ConstrainCropResizeSymmetric supports both opposite-corner anchoring and Alt-held center-symmetric resizing.
+func ConstrainCropResizeSymmetric(c, start CropRect, handle string, imgW, imgH, targetAspect float64, symmetric bool) CropRect {
 	const minSpan = 0.05
+	if symmetric && start.IsValid() {
+		cx := 0.5 * (start.Left + start.Right)
+		cy := 0.5 * (start.Top + start.Bottom)
+		maxHalfW := math.Min(cx, 1.0-cx)
+		maxHalfH := math.Min(cy, 1.0-cy)
+
+		var halfW, halfH float64
+		switch handle {
+		case "tl", "bl", "l":
+			halfW = clampF(cx-c.Left, minSpan*0.5, maxHalfW)
+		case "tr", "br", "r":
+			halfW = clampF(c.Right-cx, minSpan*0.5, maxHalfW)
+		default:
+			halfW = 0.5 * start.Width()
+		}
+		switch handle {
+		case "tl", "tr", "t":
+			halfH = clampF(cy-c.Top, minSpan*0.5, maxHalfH)
+		case "bl", "br", "b":
+			halfH = clampF(c.Bottom-cy, minSpan*0.5, maxHalfH)
+		default:
+			halfH = 0.5 * start.Height()
+		}
+
+		if targetAspect > 0 && imgW > 0 && imgH > 0 {
+			normRatio := targetAspect * (imgH / imgW)
+			limHalfW := math.Min(maxHalfW, maxHalfH*normRatio)
+			if handle == "t" || handle == "b" {
+				halfW = clampF(halfH*normRatio, math.Min(minSpan*0.5, limHalfW), limHalfW)
+			} else {
+				halfW = clampF(halfW, math.Min(minSpan*0.5, limHalfW), limHalfW)
+			}
+			halfH = halfW / normRatio
+		}
+		out := CropRect{Left: cx - halfW, Top: cy - halfH, Right: cx + halfW, Bottom: cy + halfH}
+		out.Clamp()
+		return out
+	}
+
 	switch handle {
 	case "tl":
 		c.Right = clampF(c.Right, minSpan, 1)
@@ -106,42 +338,36 @@ func ConstrainCropResize(c CropRect, handle string, imgW, imgH, targetAspect flo
 	if targetAspect <= 0 || imgW <= 0 || imgH <= 0 {
 		return c
 	}
-	// In normalized coordinates: (w * imgW) / (h * imgH) = targetAspect => w / h = targetAspect * (imgH / imgW)
 	normRatio := targetAspect * (imgH / imgW)
 	minW := math.Max(minSpan, minSpan*normRatio)
 	minH := math.Max(minSpan, minSpan/normRatio)
 
 	switch handle {
 	case "tl":
-		// Anchor bottom-right
 		maxW := math.Min(c.Right, c.Bottom*normRatio)
 		w := clampF(c.Right-c.Left, math.Min(minW, maxW), maxW)
 		h := w / normRatio
 		c.Left = c.Right - w
 		c.Top = c.Bottom - h
 	case "tr":
-		// Anchor bottom-left
 		maxW := math.Min(1-c.Left, c.Bottom*normRatio)
 		w := clampF(c.Right-c.Left, math.Min(minW, maxW), maxW)
 		h := w / normRatio
 		c.Right = c.Left + w
 		c.Top = c.Bottom - h
 	case "bl":
-		// Anchor top-right
 		maxW := math.Min(c.Right, (1-c.Top)*normRatio)
 		w := clampF(c.Right-c.Left, math.Min(minW, maxW), maxW)
 		h := w / normRatio
 		c.Left = c.Right - w
 		c.Bottom = c.Top + h
 	case "br":
-		// Anchor top-left
 		maxW := math.Min(1-c.Left, (1-c.Top)*normRatio)
 		w := clampF(c.Right-c.Left, math.Min(minW, maxW), maxW)
 		h := w / normRatio
 		c.Right = c.Left + w
 		c.Bottom = c.Top + h
 	case "l", "r":
-		// Preserve vertical center when dragging left/right edge under locked aspect
 		cy := (c.Top + c.Bottom) / 2
 		availW := 1 - c.Left
 		if handle == "l" {
@@ -158,7 +384,6 @@ func ConstrainCropResize(c CropRect, handle string, imgW, imgH, targetAspect flo
 		c.Top = clampF(cy-h/2, 0, 1-h)
 		c.Bottom = c.Top + h
 	case "t", "b":
-		// Preserve horizontal center when dragging top/bottom edge under locked aspect
 		cx := (c.Left + c.Right) / 2
 		availH := 1 - c.Top
 		if handle == "t" {

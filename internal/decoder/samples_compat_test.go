@@ -52,6 +52,14 @@ func TestRepositoryHighResFormatSamplesCompatibility(t *testing.T) {
 			if asset.Bitmap == nil && asset.SVG == nil && asset.AnimDecoder == nil {
 				t.Fatalf("no visual representation decoded for %s: %+v", name, asset)
 			}
+			if ext == ".svg" {
+				if asset.SVG == nil || asset.Bitmap == nil {
+					t.Fatalf("expected both live vector SVG and fallback Bitmap for %s", name)
+				}
+				if len(asset.SVGUnsupported) > 0 {
+					t.Fatalf("expected 0 unrendered SVG features for %s, got %v", name, asset.SVGUnsupported)
+				}
+			}
 			if ext == ".gif" || ext == ".apng" {
 				if asset.AnimDecoder == nil {
 					t.Fatalf("expected multi-frame AnimDecoder for %s, got format=%s", name, asset.Format)

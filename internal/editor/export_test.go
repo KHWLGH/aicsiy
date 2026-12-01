@@ -44,33 +44,15 @@ func TestWYSIWYGShaderVsExportParity(t *testing.T) {
 	outW, outH := exported.Bounds().Dx(), exported.Bounds().Dy()
 
 	// 2. Render via the actual Kage GPU shader inside a matching outW x outH ui.Tester
-	ensureGradeShader()
+	grader := NewGPUGrader()
 	bmp := ui.NewBitmap(src)
-	vals := gradeShader.NewValues().
-		Float(uExposure, float32(recipe.Exposure)).
-		Float(uContrast, float32(recipe.Contrast)).
-		Float(uHighlights, float32(recipe.Highlights)).
-		Float(uShadows, float32(recipe.Shadows)).
-		Float(uWarmth, float32(recipe.Warmth)).
-		Float(uSaturation, float32(recipe.Saturation)).
-		Float(uStraightenRad, 0).
-		Float(uAutoZoom, 1).
-		Float(uFullAspect, 1.0).
-		Float(uRotSteps, 0).
-		Float(uFlipH, 1).
-		Float(uFlipV, 0).
-		Vec2(uCropOrigin, float32(recipe.Crop.Left), float32(recipe.Crop.Top)).
-		Vec2(uCropSize, float32(recipe.Crop.Width()), float32(recipe.Crop.Height())).
-		Float(uPixelated, 0).
-		Float(uShowOriginal, 0).
-		Float(uSplitCompare, 0).
-		Float(uSplitPos, 0.5)
+	sh, vals, imgs := grader.PopulateShaderInputs(bmp, sz, sz, recipe, 0, false, false, recipe.Crop)
 
 	tt := ui.NewTester(func(c *ui.Context) {
 		ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
-			gradeShader.Draw(p, r, shader.Options{
+			sh.Draw(p, r, shader.Options{
 				Values: vals,
-				Images: [4]*ui.Bitmap{bmp},
+				Images: imgs,
 			})
 		})
 	}, outW, outH)
@@ -93,6 +75,84 @@ func TestWYSIWYGShaderVsExportParity(t *testing.T) {
 	}
 	if maxDiff > 2 {
 		t.Fatalf("WYSIWYG mismatch between Kage shader and RenderEdited: max channel diff = %d/255 (want <= 2)", maxDiff)
+	}
+}
+
+func TestWYSIWYGFullProPipelineParity(t *testing.T) {
+	const w, h = 40, 30
+	src := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			src.SetNRGBA(x, y, color.NRGBA{
+				R: uint8(40 + (x*5)%190),
+				G: uint8(55 + (y*6)%175),
+				B: uint8(215 - (x*4)%170),
+				A: 255,
+			})
+		}
+	}
+
+	recipe := NewRecipe()
+	recipe.Exposure = 0.45
+	recipe.Contrast = 18
+	recipe.Highlights = -24
+	recipe.Shadows = 16
+	recipe.Whites = 10
+	recipe.Blacks = 8
+	recipe.Warmth = 10
+	recipe.Tint = -6
+	recipe.Dehaze = 14
+	recipe.Clarity = 18
+	recipe.Sharpness = 28
+	recipe.Vibrance = 12
+	recipe.Saturation = 8
+	recipe.Vignette = -16
+	recipe.CurveMaster.AddOrSelectKnot(0.25, 0.20)
+	recipe.CurveMaster.AddOrSelectKnot(0.75, 0.82)
+	recipe.CurveB.AddOrSelectKnot(0.50, 0.56)
+	recipe.HSL[HSLBlue] = HSLShift{Hue: -10, Sat: 16, Lum: -12}
+	recipe.HSL[HSLOrange] = HSLShift{Hue: 4, Sat: 10, Lum: 8}
+	recipe.StraightenDeg = 18.5
+	recipe.PerspectiveV = 14.0
+	recipe.PerspectiveH = -10.0
+	recipe.Crop = CropRect{Left: 0.1, Top: 0.1, Right: 0.9, Bottom: 0.9}
+
+	exported := RenderEdited(src, recipe, 0, nil)
+	outW, outH := exported.Bounds().Dx(), exported.Bounds().Dy()
+
+	grader := NewGPUGrader()
+	bmp := ui.NewBitmap(src)
+	sh, vals, imgs := grader.PopulateShaderInputs(bmp, w, h, recipe, 0, false, false, recipe.Crop)
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
+			sh.Draw(p, r, shader.Options{
+				Values: vals,
+				Images: imgs,
+			})
+		})
+	}, outW, outH)
+	tt.Frame()
+	shaderImg := tt.Image()
+
+	maxDiff := 0
+	for y := 2; y < outH-2; y++ {
+		for x := 2; x < outW-2; x++ {
+			e := exported.NRGBAAt(x, y)
+			s := shaderImg.RGBAAt(x, y)
+			if e.A != 255 || s.A != 255 {
+				t.Fatalf("unexpected transparent corner pixel at (%d,%d): export=%+v shader=%+v", x, y, e, s)
+			}
+			dr := int(math.Abs(float64(e.R) - float64(s.R)))
+			dg := int(math.Abs(float64(e.G) - float64(s.G)))
+			db := int(math.Abs(float64(e.B) - float64(s.B)))
+			if d := max(dr, max(dg, db)); d > maxDiff {
+				maxDiff = d
+			}
+		}
+	}
+	if maxDiff > 2 {
+		t.Fatalf("Full Pro Pipeline WYSIWYG drift = %d/255 (want <= 2)", maxDiff)
 	}
 }
 

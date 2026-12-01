@@ -21,8 +21,8 @@ import (
 )
 
 // RenderEdited synthesizes the final high-resolution output image using the exact
-// same discrete rotation, mirror flip, anti-black-corner straighten transform, crop,
-// and 6-channel EvalGradeSRGB transfer curve as our 120Hz Kage GPU shader, plus annotations.
+// same discrete rotation, mirror flip, anti-black-corner homography (straighten + perspective),
+// crop, spatial detail (clarity/sharpness), and EvalGradeSRGBWithLUT pipeline as our 120Hz Kage GPU shader.
 func RenderEdited(src image.Image, recipe Recipe, rotation90 int, annotations []Annotation) *image.NRGBA {
 	if src == nil {
 		return nil
@@ -51,12 +51,26 @@ func RenderEdited(src image.Image, recipe Recipe, rotation90 int, annotations []
 	dst := image.NewNRGBA(image.Rect(0, 0, outW, outH))
 
 	aspect := float64(ow) / float64(oh)
-	autoZoom := StraightenZoom(recipe.StraightenDeg, aspect)
-	invZoom := 1.0 / math.Max(autoZoom, 1.0)
-	rad := -recipe.StraightenDeg * math.Pi / 180.0
-	hasStraighten := math.Abs(recipe.StraightenDeg) > 0.005
-	cs, sn := math.Cos(rad), math.Sin(rad)
+	hasWarp := math.Abs(recipe.StraightenDeg) > 0.005 || recipe.HasPerspectiveEdits()
+	h0, h1, h2, _ := BuildUVHomography(recipe.StraightenDeg, recipe.PerspectiveV, recipe.PerspectiveH, aspect)
+
 	hasGrade := recipe.HasColorEdits()
+	hasSpatial := recipe.HasSpatialDetailEdits()
+	rClar := clampF(math.Min(float64(sw), float64(sh))*0.006, 1.5, 10.0)
+
+	var curveLUT *CurveLUT256
+	if hasGrade && recipe.HasCurveEdits() {
+		built := BuildCurveLUT256(recipe)
+		curveLUT = &built
+	}
+
+	sampleLumaAt := func(x, y float64) float64 {
+		nr, ng, nb, na := sampleBilinearNRGBA(nrgba, x, y)
+		if na <= 0.0001 {
+			return 0
+		}
+		return 0.2126*nr + 0.7152*ng + 0.0722*nb
+	}
 
 	workers := runtime.GOMAXPROCS(0)
 	if workers > outH {
@@ -85,13 +99,8 @@ func RenderEdited(src image.Image, recipe Recipe, rotation90 int, annotations []
 					u := crop.Left + ((float64(ox)+0.5)/float64(outW))*crop.Width()
 
 					su, sv := u, v
-					if hasStraighten {
-						dx := (su - 0.5) * aspect * invZoom
-						dy := (sv - 0.5) * invZoom
-						rx := dx*cs - dy*sn
-						ry := dx*sn + dy*cs
-						su = rx/aspect + 0.5
-						sv = ry + 0.5
+					if hasWarp {
+						su, sv = EvalUVHomography(h0, h1, h2, su, sv)
 					}
 
 					if su < 0 || su > 1 || sv < 0 || sv > 1 {
@@ -105,7 +114,6 @@ func RenderEdited(src image.Image, recipe Recipe, rotation90 int, annotations []
 						sv = 1.0 - sv
 					}
 
-					// Inverse discrete 90° rotation matching gradeShader
 					var srcU, srcV float64
 					switch rotSteps {
 					case 1:
@@ -118,9 +126,21 @@ func RenderEdited(src image.Image, recipe Recipe, rotation90 int, annotations []
 						srcU, srcV = su, sv
 					}
 
-					r, g, b, a := sampleBilinearNRGBA(nrgba, srcU*float64(sw)-0.5, srcV*float64(sh)-0.5)
+					sx := srcU*float64(sw) - 0.5
+					sy := srcV*float64(sh) - 0.5
+					r, g, b, a := sampleBilinearNRGBA(nrgba, sx, sy)
 					if a > 0.0001 && hasGrade {
-						r, g, b = EvalGradeSRGB(r, g, b, recipe)
+						if hasSpatial {
+							var lumCross, lumDiag float64
+							if recipe.Sharpness > 0.05 {
+								lumCross = 0.25 * (sampleLumaAt(sx-1, sy) + sampleLumaAt(sx+1, sy) + sampleLumaAt(sx, sy-1) + sampleLumaAt(sx, sy+1))
+							}
+							if math.Abs(recipe.Clarity) > 0.05 {
+								lumDiag = 0.25 * (sampleLumaAt(sx-rClar, sy-rClar) + sampleLumaAt(sx+rClar, sy-rClar) + sampleLumaAt(sx-rClar, sy+rClar) + sampleLumaAt(sx+rClar, sy+rClar))
+							}
+							r, g, b = ApplySpatialDetailSRGB(r, g, b, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
+						}
+						r, g, b = EvalGradeSRGBWithLUT(r, g, b, recipe, curveLUT)
 						r, g, b = ApplyVignetteSRGB(r, g, b, (float64(ox)+0.5)/float64(outW), (float64(oy)+0.5)/float64(outH), recipe.Vignette)
 					}
 

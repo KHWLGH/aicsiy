@@ -203,7 +203,7 @@ func DecodeThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGB
 	format = Sniff(data, path)
 
 	if format == FormatSVG {
-		svg, err := ui.ParseSVG(data)
+		svg, err := ui.ParseSVG(normalizeSVGData(data))
 		if err != nil {
 			return nil, err
 		}
@@ -283,7 +283,7 @@ func DecodeSource(ctx context.Context, path string) (image.Image, Format, error)
 
 	switch format {
 	case FormatSVG:
-		svg, err := ui.ParseSVG(data)
+		svg, err := ui.ParseSVG(normalizeSVGData(data))
 		if err != nil {
 			return nil, format, err
 		}
@@ -405,7 +405,7 @@ func decodeTIFF(path string, data []byte, size int64) (*Asset, error) {
 }
 
 func decodeSVG(path string, data []byte, size int64) (*Asset, error) {
-	svg, err := ui.ParseSVG(data)
+	svg, err := ui.ParseSVG(normalizeSVGData(data))
 	if err != nil {
 		return nil, err
 	}
@@ -433,6 +433,23 @@ func decodeSVG(path string, data []byte, size int64) (*Asset, error) {
 	if rendered := darkSVG.Image(pw, ph, color.White); rendered != nil {
 		preview = toNRGBAFast(rendered)
 	}
+	// Rasterize a high-resolution GPU Bitmap alongside the live vector SVG so Quick Edit color/crop
+	// shader grading and >4096px deep zoom work seamlessly without disappearing.
+	const maxRasterSide = 2560.0
+	rw, rh := float64(w), float64(h)
+	if rw > maxRasterSide || rh > maxRasterSide {
+		scale := maxRasterSide / max(rw, rh)
+		rw *= scale
+		rh *= scale
+	} else if max(rw, rh) < 1024.0 {
+		scale := 1024.0 / max(rw, rh)
+		rw *= scale
+		rh *= scale
+	}
+	var bmp *ui.Bitmap
+	if raster := darkSVG.Image(max(int(math.Round(rw)), 1), max(int(math.Round(rh)), 1), color.White); raster != nil {
+		bmp = ui.NewBitmap(raster)
+	}
 	return &Asset{
 		Path:           path,
 		Format:         FormatSVG,
@@ -443,6 +460,7 @@ func decodeSVG(path string, data []byte, size int64) (*Asset, error) {
 		BitDepth:       8,
 		HasAlpha:       true,
 		Channels:       4,
+		Bitmap:         bmp,
 		SVG:            darkSVG,
 		SVGUnsupported: svg.Unsupported(),
 		Thumb:          thumb,

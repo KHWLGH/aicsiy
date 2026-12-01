@@ -139,14 +139,23 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 						c.WriteClipboard(name)
 						c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, name))
 					})
-					bentoSpecCard(c, "meta-color", tr.SpecColor, colorSpace, bitBadge, "", nil)
+					bentoSpecCard(c, "meta-color", tr.SpecColor, colorSpace, bitBadge, tr.ClickCopyValueTip, func() {
+						c.WriteClipboard(colorSpace)
+						c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, colorSpace))
+					})
 				})
 
 				// Row 3: File Size (with bpp) + Uncompressed VRAM Footprint
 				myui.Row(c).FillWidth().Gap(7).Children(func() {
 					sizeStr := FormatFileSize(asset.FileSize)
-					bentoSpecCard(c, "meta-size", tr.SpecSize, sizeStr, bppBadge, "", nil)
-					bentoSpecCard(c, "meta-vram", tr.SpecMemory, vramStr, "RGBA8", "", nil)
+					bentoSpecCard(c, "meta-size", tr.SpecSize, sizeStr, bppBadge, tr.ClickCopyValueTip, func() {
+						c.WriteClipboard(sizeStr)
+						c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, sizeStr))
+					})
+					bentoSpecCard(c, "meta-vram", tr.SpecMemory, vramStr, "RGBA8", tr.ClickCopyValueTip, func() {
+						c.WriteClipboard(vramStr)
+						c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, vramStr))
+					})
 				})
 
 				// Technical & File Details Card (present for EVERY image, even without Camera EXIF)
@@ -243,24 +252,37 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 						if rec.Meta.FocalLength != "" {
 							tiles = append(tiles, expTile{"fl", tr.SpecFocal, rec.Meta.FocalLength})
 						}
-						myui.Row(c).FillWidth().Gap(6).Children(func() {
-							for _, t := range tiles {
-								t := t
-								tile := myui.Column(c.Key("exif-" + t.key)).
-									Grow(1).Padding(7, 8).Gap(2).
-									Cursor(myui.CursorPointer).
-									Tooltip(tr.ExposureParamsTip)
-								StyleSubtleBtn(tile, 8, false, tile.Hovered())
-								tile.Children(func() {
-									myui.Text(c, t.label).FontSize(9.5).TextColor(ColorTextMuted).NoWrap().Shrink(0)
-									myui.Text(c, t.val).FontSize(11.5).FontWeight(600).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().MinWidth(0)
-								})
-								if tile.Clicked() {
-									c.WriteClipboard(t.val)
-									c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, t.val))
+						renderExpRow := func(rowKey string, rowItems []expTile) {
+							myui.Row(c.Key(rowKey)).FillWidth().Gap(7).Children(func() {
+								for _, t := range rowItems {
+									t := t
+									tile := myui.Column(c.Key("exif-" + t.key)).
+										Grow(1).Padding(8, 10).Gap(3).
+										Cursor(myui.CursorPointer).
+										Tooltip(tr.ExposureParamsTip)
+									if tile.Hovered() {
+										StyleSubtleBtn(tile, 9, false, true)
+									} else {
+										StyleMatteCard(tile, 9)
+									}
+									tile.Children(func() {
+										myui.Text(c, t.label).FontSize(10.5).FontWeight(500).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+										myui.Text(c, t.val).FontSize(12).FontWeight(600).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().MinWidth(0)
+									})
+									if tile.Clicked() {
+										c.WriteClipboard(t.val)
+										c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, t.val))
+									}
 								}
-							}
-						})
+							})
+						}
+						// 2-column Bento layout prevents `ISO 100` / `1/4000s` from ever truncating in narrow 4-up tiles
+						if len(tiles) > 2 {
+							renderExpRow("exif-exp-r1", tiles[:2])
+							renderExpRow("exif-exp-r2", tiles[2:])
+						} else {
+							renderExpRow("exif-exp-r1", tiles)
+						}
 					}
 
 					if len(gearRows) > 0 {
@@ -348,13 +370,17 @@ func bentoSpecCard(c *myui.Context, key, label, value, badge, tip string, onClic
 		if tip != "" {
 			card.Tooltip(tip)
 		}
-		StyleSubtleBtn(card, 9, false, card.Hovered())
+		if card.Hovered() {
+			StyleSubtleBtn(card, 9, false, true)
+		} else {
+			StyleMatteCard(card, 9)
+		}
 	} else {
 		StyleMatteCard(card, 9)
 	}
 	card.Children(func() {
 		myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(4).Children(func() {
-			myui.Text(c, label).FontSize(10).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+			myui.Text(c, label).FontSize(10.5).FontWeight(500).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 			myui.Spacer(c)
 			if badge != "" {
 				myui.Box(c).Padding(1, 5).Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
@@ -425,7 +451,7 @@ func infoCopyableRow(c *myui.Context, key, label, value, tip, copiedFmt string) 
 		row.Background(ColorPillHover)
 	}
 	row.Children(func() {
-		myui.Text(c, label).FontSize(10.5).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+		myui.Text(c, label).FontSize(11).FontWeight(500).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 		myui.Spacer(c)
 		myui.Text(c, value).FontSize(11).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().MinWidth(0)
 	})

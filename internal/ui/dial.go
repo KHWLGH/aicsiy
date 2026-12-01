@@ -12,14 +12,34 @@ import (
 	"github.com/egoist/mygo/ui/shader"
 )
 
-const dialDegToWheelDeg = 2.8
+const (
+	dialDegToWheelDeg = 2.8
+	dialKeyToWheelDeg = 2.6
+)
 
-var dialScaleMarks = [...]struct {
-	deg  int
+// DialMode selects which geometric axis the centered Liquid Glass arc dial drives.
+type DialMode uint8
+
+const (
+	DialModeStraighten DialMode = iota // Horizon roll (-45° .. +45°)
+	DialModePerspV                     // Vertical keystone (-30 .. +30)
+	DialModePerspH                     // Horizontal keystone (-30 .. +30)
+)
+
+var dialStraightenMarks = [...]struct {
+	val  int
 	text string
 }{
-	{-15, "-15"}, {-10, "-10"}, {-5, "-5"},
-	{5, "+5"}, {10, "+10"}, {15, "+15"},
+	{-45, "-45"}, {-35, "-35"}, {-25, "-25"}, {-15, "-15"}, {-10, "-10"}, {-5, "-5"},
+	{5, "+5"}, {10, "+10"}, {15, "+15"}, {25, "+25"}, {35, "+35"}, {45, "+45"},
+}
+
+var dialKeystoneMarks = [...]struct {
+	val  int
+	text string
+}{
+	{-30, "-30"}, {-20, "-20"}, {-10, "-10"}, {-5, "-5"},
+	{5, "+5"}, {10, "+10"}, {20, "+20"}, {30, "+30"},
 }
 
 const dialFig2ShaderSrc = `package main
@@ -117,14 +137,13 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 	// Luminous top-lit specular glass crown rim arc
 	glassRGB = glassRGB + vec3(0.92, 0.97, 1.0)*outerRim
-
-	// Soft ice-cyan optical bloom beneath the 12 o'clock vernier index blade
-	apexGlow := exp(-abs(dx)/36.0) * exp(-inDist/28.0)
-	glassRGB = glassRGB + vec3(0.18, 0.66, 0.96)*(apexGlow*(0.15+0.26*Active)*activeMod)
-
-	finalA := alpha * cov
+	if Active > 0.5 {
+		crown := smoothstep(26.0, 0.0, abs(dx)) * smoothstep(3.0, 0.0, inDist) * 0.22
+		glassRGB = glassRGB + vec3(0.22, 0.74, 0.98)*crown
+	}
 	glassRGB = clamp(glassRGB, vec3(0.0), vec3(1.0))
-	return vec4(glassRGB*finalA, finalA)
+	outA := alpha * cov
+	return vec4(glassRGB*outA, outA)
 }
 `
 
@@ -161,11 +180,12 @@ func ensureDialShader() {
 	})
 }
 
-// DialState tracks pointer scrubbing interaction on the Liquid Glass arc dial.
+// DialState tracks pointer scrubbing & active axis mode on the Liquid Glass arc dial.
 type DialState struct {
+	mode       DialMode
 	dragging   bool
 	startX     float32
-	startAngle float64
+	startValue float64
 	vals       *shader.Values
 }
 
@@ -178,7 +198,7 @@ func (d *DialState) ensureVals() *shader.Values {
 }
 
 // responsiveDialMetrics computes a generous, coordinated Liquid Glass circular lens arc
-// (width 316..368 DIP, height 88 DIP, chord radius ~208 DIP).
+// (width 316..368 DIP, height 88 DIP, chord radius ~208 DIP — zero extra vertical intrusion).
 func responsiveDialMetrics(stageW float32) (dialW, dialH, outerR, localCY float32) {
 	dialW = clamp32F(stageW*0.345, 316, 368)
 	dialH = 88
@@ -190,11 +210,41 @@ func responsiveDialMetrics(stageW float32) (dialW, dialH, outerR, localCY float3
 	return
 }
 
-// buildStraightenDial renders the sleek translucent Liquid Glass arc straighten dial (-15° ~ +15°),
-// aligned strictly on the image horizontal centerline via symmetric dock wings.
+func (a *AppUI) activeDialValue() float64 {
+	switch a.dial.mode {
+	case DialModePerspV:
+		return a.Recipe.PerspectiveV
+	case DialModePerspH:
+		return a.Recipe.PerspectiveH
+	default:
+		return a.Recipe.StraightenDeg
+	}
+}
+
+func (a *AppUI) setActiveDialValue(raw float64) {
+	switch a.dial.mode {
+	case DialModePerspV:
+		a.Recipe.PerspectiveV = editor.SnapPerspective(raw)
+	case DialModePerspH:
+		a.Recipe.PerspectiveH = editor.SnapPerspective(raw)
+	default:
+		a.Recipe.StraightenDeg = editor.SnapStraighten(raw)
+	}
+}
+
+// buildStraightenDial renders the sleek translucent Liquid Glass arc dial (-45° ~ +45° Straighten,
+// or ±30 Vertical / Horizontal Perspective), aligned strictly on the image horizontal centerline.
 func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming bool) {
-	targetAngle := a.Recipe.StraightenDeg
+	dMode := a.dial.mode
+	targetVal := a.activeDialValue()
 	dialW, dialH, outerR, localCY := responsiveDialMetrics(stageW)
+
+	unitToWheelDeg := dialDegToWheelDeg
+	maxTick := 45
+	if dMode != DialModeStraighten {
+		unitToWheelDeg = dialKeyToWheelDeg
+		maxTick = 30
+	}
 
 	dial := myui.Box(c.Key("straighten-dial")).
 		Size(dialW, dialH).
@@ -202,14 +252,14 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 		Tooltip(a.tr().StraightenDialTip).
 		Label("Straighten Dial")
 
-	visAngle := targetAngle
 	animDur := 130 * time.Millisecond
 	if a.dial.dragging {
 		animDur = 0
 	}
-	visAngle = float64(dial.Animate("dial-angle", float32(targetAngle), animDur))
+	animKey := fmt.Sprintf("dial-angle-%d", dMode)
+	visVal := float64(dial.Animate(animKey, float32(targetVal), animDur))
 	if a.dial.dragging {
-		visAngle = targetAngle
+		visVal = targetVal
 	}
 
 	dial.HitTest(func(x, y float32, r myui.Rect) bool {
@@ -227,17 +277,17 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 		case myui.InputPointerDown:
 			if ev.Button == 0 {
 				if ev.Clicks >= 2 {
-					if math.Abs(a.Recipe.StraightenDeg) > 0.001 {
+					if math.Abs(a.activeDialValue()) > 0.001 {
 						a.recordEditSnapshot()
 					}
-					a.Recipe.StraightenDeg = 0
+					a.setActiveDialValue(0)
 					a.dial.dragging = false
 					return true
 				}
 				a.recordEditSnapshot()
 				a.dial.dragging = true
 				a.dial.startX = ev.X
-				a.dial.startAngle = a.Recipe.StraightenDeg
+				a.dial.startValue = a.activeDialValue()
 				return true
 			}
 		case myui.InputPointerMove:
@@ -247,10 +297,10 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 					return false
 				}
 				dx := float64(ev.X - a.dial.startX)
-				radPerDeg := dialDegToWheelDeg * math.Pi / 180.0
-				sens := 1.0 / (float64(max(outerR, 140)) * radPerDeg)
-				raw := a.dial.startAngle - dx*sens
-				a.Recipe.StraightenDeg = editor.SnapStraighten(raw)
+				radPerUnit := unitToWheelDeg * math.Pi / 180.0
+				sens := 1.0 / (float64(max(outerR, 140)) * radPerUnit)
+				raw := a.dial.startValue - dx*sens
+				a.setActiveDialValue(raw)
 				return true
 			}
 		case myui.InputPointerUp:
@@ -266,7 +316,7 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 				return true
 			}
 			a.recordEditSnapshot()
-			a.Recipe.StraightenDeg = editor.SnapStraighten(a.Recipe.StraightenDeg - 0.5*float64(steps))
+			a.setActiveDialValue(a.activeDialValue() - 0.5*float64(steps))
 			return true
 		}
 		return false
@@ -308,12 +358,12 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 		dyBot := max(cy-botY, 0)
 		halfChord := float32(math.Sqrt(math.Max(0, float64(outerR*outerR-dyBot*dyBot))))
 		maxArcDeg := float32(math.Asin(math.Min(1.0, float64(halfChord/max(outerR, 1)))) * 180.0 / math.Pi)
-		wheelRad := float32(-visAngle * dialDegToWheelDeg * math.Pi / 180.0)
+		wheelRad := float32(-visVal * unitToWheelDeg * math.Pi / 180.0)
 
-		// 1. Pure Translucent Liquid Glass Optical Lens Arc (zero CPU dome path build on GPU path!)
+		// 1. Pure Translucent Liquid Glass Optical Lens Arc
 		if !reduceTrans && p.Accelerated() {
 			var active float32
-			if math.Abs(targetAngle) > 0.05 || a.dial.dragging {
+			if math.Abs(targetVal) > 0.05 || a.dial.dragging {
 				active = 1.0
 			}
 			vals := a.dial.ensureVals()
@@ -352,12 +402,13 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 			}
 		}
 
-		// 2. Analytic hardware scissor clip (replaces 74-vertex CPU ClipPath MaskAtlas upload every frame!)
+		// 2. Analytic hardware scissor clip for scale ticks & digital readout
 		p.Clip(r, 0, func() {
 			tickVisLimit := float64(maxArcDeg) - 2.5
 			var tickPath myui.Path
-			for tick := -20; tick <= 20; tick++ {
-				visDeg := (float64(tick) - visAngle) * dialDegToWheelDeg
+			tickRange := maxTick + 5
+			for tick := -tickRange; tick <= tickRange; tick++ {
+				visDeg := (float64(tick) - visVal) * unitToWheelDeg
 				if math.Abs(visDeg) > tickVisLimit {
 					continue
 				}
@@ -382,7 +433,7 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 					tickLen = 13.0
 					tickW = 1.75
 					tickColor = ColorAccentCyan
-				case tick < -15 || tick > 15:
+				case tick < -maxTick || tick > maxTick:
 					tickLen = 5.0
 					tickW = 0.85
 					tickColor = myui.RGBA(220, 232, 248, 0.14*edgeFade)
@@ -404,20 +455,20 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 				p.StrokePath(&tickPath, tickW, tickColor)
 			}
 
-			// Hardware glyph-atlas scale numerals (-15, -10, -5, +5, +10, +15) riding cleanly along the arc
+			// Scale numerals riding along the arc
 			labelR := outerR - 25.5
 			labelLimit := float64(maxArcDeg) - 6.5
-			for _, mark := range dialScaleMarks {
-				visDeg := (float64(mark.deg) - visAngle) * dialDegToWheelDeg
+			drawMark := func(mVal int, mText string) {
+				visDeg := (float64(mVal) - visVal) * unitToWheelDeg
 				if math.Abs(visDeg) > labelLimit {
-					continue
+					return
 				}
 				rad := (visDeg - 90.0) * math.Pi / 180.0
 				sinA, cosA := math.Sincos(rad)
 				lx := cx + labelR*float32(cosA)
 				ly := cy + labelR*float32(sinA)
 				if ly > botY-12 {
-					continue
+					return
 				}
 				edgeNorm := math.Abs(visDeg) / max(labelLimit, 1.0)
 				fade := float32(math.Cos(edgeNorm * math.Pi * 0.45))
@@ -425,7 +476,7 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 					fade = 0.18
 				}
 				sp := myui.Span{
-					Text:     mark.text,
+					Text:     mText,
 					Size:     9.5,
 					Weight:   500,
 					Color:    myui.RGBA(226, 236, 248, 0.64*fade),
@@ -436,16 +487,43 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 				tw, th := p.MeasureText(0, sp)
 				p.RichText(lx-tw*0.5, ly-th*0.5, 0, sp)
 			}
+			if dMode == DialModeStraighten {
+				for _, mark := range dialStraightenMarks {
+					drawMark(mark.val, mark.text)
+				}
+			} else {
+				for _, mark := range dialKeystoneMarks {
+					drawMark(mark.val, mark.text)
+				}
+			}
 
-			// Floating crisp digital angle readout centered cleanly in the lower glass arc
-			curText := "0.0°"
-			if targetAngle > 0.05 {
-				curText = fmt.Sprintf("+%.1f°", targetAngle)
-			} else if targetAngle < -0.05 {
-				curText = fmt.Sprintf("%.1f°", targetAngle)
+			// Floating crisp digital readout centered cleanly in the lower glass arc
+			var curText string
+			switch dMode {
+			case DialModePerspV:
+				curText = "V 0.0"
+				if targetVal > 0.05 {
+					curText = fmt.Sprintf("V +%.1f", targetVal)
+				} else if targetVal < -0.05 {
+					curText = fmt.Sprintf("V %.1f", targetVal)
+				}
+			case DialModePerspH:
+				curText = "H 0.0"
+				if targetVal > 0.05 {
+					curText = fmt.Sprintf("H +%.1f", targetVal)
+				} else if targetVal < -0.05 {
+					curText = fmt.Sprintf("H %.1f", targetVal)
+				}
+			default:
+				curText = "0.0°"
+				if targetVal > 0.05 {
+					curText = fmt.Sprintf("+%.1f°", targetVal)
+				} else if targetVal < -0.05 {
+					curText = fmt.Sprintf("%.1f°", targetVal)
+				}
 			}
 			curColor := ColorTextPrimary
-			if math.Abs(targetAngle) > 0.05 {
+			if math.Abs(targetVal) > 0.05 {
 				curColor = ColorAccentBright
 			}
 			curSpan := myui.Span{
@@ -467,7 +545,7 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 		// 3. Pure Luminous Liquid Glass Cyan Light-Index at 12 o'clock
 		apexY := cy - outerR
 		needleCol := ColorAccentCyan
-		if math.Abs(targetAngle) <= 0.05 && !a.dial.dragging {
+		if math.Abs(targetVal) <= 0.05 && !a.dial.dragging {
 			needleCol = myui.Hex("#BAE6FD")
 		}
 		var needle myui.Path

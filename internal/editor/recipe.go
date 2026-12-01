@@ -21,6 +21,8 @@ const (
 	Aspect100x235
 	Aspect4x5
 	Aspect5x4
+	AspectA4
+	AspectA4Portrait
 	AspectCustom
 )
 
@@ -58,6 +60,10 @@ func (a AspectPreset) RatioFor(imgW, imgH float64) float64 {
 		return 4.0 / 5.0
 	case Aspect5x4:
 		return 5.0 / 4.0
+	case AspectA4:
+		return math.Sqrt2
+	case AspectA4Portrait:
+		return 1.0 / math.Sqrt2
 	default:
 		return 0
 	}
@@ -90,9 +96,34 @@ func (a AspectPreset) SwapOrientation() AspectPreset {
 		return Aspect5x4
 	case Aspect5x4:
 		return Aspect4x5
+	case AspectA4:
+		return AspectA4Portrait
+	case AspectA4Portrait:
+		return AspectA4
 	default:
 		return a
 	}
+}
+
+// IsPortrait reports whether a directional preset is taller than wide.
+func (a AspectPreset) IsPortrait() bool {
+	switch a {
+	case Aspect9x16, Aspect3x4, Aspect2x3, Aspect9x21, Aspect100x235, Aspect4x5, AspectA4Portrait:
+		return true
+	default:
+		return false
+	}
+}
+
+// WithPortrait returns the portrait or landscape counterpart of directional presets.
+func (a AspectPreset) WithPortrait(portrait bool) AspectPreset {
+	if a == AspectFree || a == AspectOriginal || a == Aspect1x1 || a == AspectCustom {
+		return a
+	}
+	if a.IsPortrait() != portrait {
+		return a.SwapOrientation()
+	}
+	return a
 }
 
 // Ratio returns the fixed aspect ratio (for presets independent of source size).
@@ -110,30 +141,196 @@ const (
 	FilmNordic
 	FilmSilverBW
 	FilmPunchy
+	FilmFuji
+	FilmCinemaTeal
 )
 
-// ApplyPreset sets the tone, color & vignette sliders to a curated darkroom preset while keeping geometry intact.
-func (r *Recipe) ApplyPreset(p FilmPreset) {
-	r.Tint, r.Vibrance, r.Vignette = 0, 0, 0
+// MaxCurveKnots is the fixed maximum number of control points per tone curve channel.
+const MaxCurveKnots = 8
+
+// CurveKnot is a normalized [0..1]x[0..1] spline control point.
+type CurveKnot struct {
+	X float32
+	Y float32
+}
+
+// CurveChannel stores up to MaxCurveKnots sorted control points as a pure value type (zero heap allocation).
+// A zero-initialized CurveChannel (Len == 0) represents the linear identity [(0,0), (1,1)].
+type CurveChannel struct {
+	Len   uint8
+	Knots [MaxCurveKnots]CurveKnot
+}
+
+// Reset restores the channel to the linear identity diagonal.
+func (cc *CurveChannel) Reset() {
+	*cc = CurveChannel{}
+}
+
+// IsIdentity reports whether the curve matches the linear y = x diagonal within visual tolerance.
+func (cc CurveChannel) IsIdentity() bool {
+	if cc.Len == 0 {
+		return true
+	}
+	n := int(min(cc.Len, MaxCurveKnots))
+	if n == 2 {
+		return math.Abs(float64(cc.Knots[0].X)) <= 0.002 &&
+			math.Abs(float64(cc.Knots[0].Y)) <= 0.002 &&
+			math.Abs(float64(cc.Knots[1].X-1)) <= 0.002 &&
+			math.Abs(float64(cc.Knots[1].Y-1)) <= 0.002
+	}
+	for i := 0; i < n; i++ {
+		if math.Abs(float64(cc.Knots[i].Y-cc.Knots[i].X)) > 0.003 {
+			return false
+		}
+	}
+	return math.Abs(float64(cc.Knots[0].X)) <= 0.002 && math.Abs(float64(cc.Knots[n-1].X-1)) <= 0.002
+}
+
+// EqualApprox reports whether two curve channels have identical control knots within tolerance.
+func (cc CurveChannel) EqualApprox(o CurveChannel) bool {
+	if cc.IsIdentity() && o.IsIdentity() {
+		return true
+	}
+	a := cc.NormalizedKnots()
+	b := o.NormalizedKnots()
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if math.Abs(float64(a[i].X-b[i].X)) > 0.0015 || math.Abs(float64(a[i].Y-b[i].Y)) > 0.0015 {
+			return false
+		}
+	}
+	return true
+}
+
+// NormalizedKnots returns between 2 and MaxCurveKnots sorted control points.
+func (cc CurveChannel) NormalizedKnots() []CurveKnot {
+	if cc.Len < 2 {
+		return []CurveKnot{{X: 0, Y: 0}, {X: 1, Y: 1}}
+	}
+	n := int(min(cc.Len, MaxCurveKnots))
+	out := make([]CurveKnot, n)
+	for i := 0; i < n; i++ {
+		out[i] = CurveKnot{
+			X: float32(clampF(float64(cc.Knots[i].X), 0, 1)),
+			Y: float32(clampF(float64(cc.Knots[i].Y), 0, 1)),
+		}
+	}
+	return out
+}
+
+// HSLBandCount is the number of targeted photographic color bands (Red, Orange, Yellow, Green, Aqua, Blue).
+const HSLBandCount = 6
+
+const (
+	HSLRed = iota
+	HSLOrange
+	HSLYellow
+	HSLGreen
+	HSLAqua
+	HSLBlue
+)
+
+// HSLShift stores targeted adjustments for a single hue band.
+type HSLShift struct {
+	Hue float64 // [-50, +50] (~ -28° .. +28°)
+	Sat float64 // [-50, +50]
+	Lum float64 // [-50, +50]
+}
+
+func (s HSLShift) IsZero() bool {
+	return math.Abs(s.Hue) <= 0.05 && math.Abs(s.Sat) <= 0.05 && math.Abs(s.Lum) <= 0.05
+}
+
+func (s HSLShift) EqualApprox(o HSLShift) bool {
+	return math.Abs(s.Hue-o.Hue) <= 1e-4 && math.Abs(s.Sat-o.Sat) <= 1e-4 && math.Abs(s.Lum-o.Lum) <= 1e-4
+}
+
+// PresetBaseRecipe returns the canonical 100%-strength Recipe parameters for preset p.
+func PresetBaseRecipe(p FilmPreset) Recipe {
+	r := NewRecipe()
+	r.ActivePreset = p
+	r.PresetAmount = 100
 	switch p {
 	case FilmVivid:
-		r.Exposure, r.Contrast, r.Highlights, r.Shadows, r.Warmth, r.Saturation = 0.10, 12, -10, 14, 2, 12
-		r.Vibrance = 14
+		r.Exposure, r.Contrast, r.Highlights, r.Shadows = 0.10, 12, -10, 14
+		r.Whites, r.Blacks = 6, -6
+		r.Warmth, r.Saturation, r.Vibrance, r.Clarity = 2, 12, 14, 8
 	case FilmGolden:
-		r.Exposure, r.Contrast, r.Highlights, r.Shadows, r.Warmth, r.Saturation = 0.15, 8, -8, 12, 22, 10
-		r.Tint = 4
+		r.Exposure, r.Contrast, r.Highlights, r.Shadows = 0.15, 8, -8, 12
+		r.Whites, r.Blacks = 4, 2
+		r.Warmth, r.Tint, r.Saturation, r.Vibrance = 22, 4, 10, 8
 	case FilmNordic:
-		r.Exposure, r.Contrast, r.Highlights, r.Shadows, r.Warmth, r.Saturation = 0.0, 14, -8, 6, -20, -8
-		r.Tint = -4
+		r.Exposure, r.Contrast, r.Highlights, r.Shadows = 0.0, 14, -10, 6
+		r.Blacks = -8
+		r.Warmth, r.Tint, r.Saturation, r.Clarity = -20, -4, -8, 10
 	case FilmSilverBW:
-		r.Exposure, r.Contrast, r.Highlights, r.Shadows, r.Warmth, r.Saturation = 0.05, 22, -12, 10, 0, -50
-		r.Vignette = -8
+		r.Exposure, r.Contrast, r.Highlights, r.Shadows = 0.05, 22, -12, 10
+		r.Whites, r.Blacks = 10, -12
+		r.Saturation, r.Clarity, r.Vignette = -50, 14, -8
 	case FilmPunchy:
-		r.Exposure, r.Contrast, r.Highlights, r.Shadows, r.Warmth, r.Saturation = 0.0, 28, -14, -8, 0, 8
-		r.Vibrance = 10
-		r.Vignette = -10
+		r.Exposure, r.Contrast, r.Highlights, r.Shadows = 0.0, 28, -14, -8
+		r.Whites, r.Blacks = 8, -10
+		r.Saturation, r.Vibrance, r.Clarity, r.Vignette = 8, 10, 12, -10
+	case FilmFuji:
+		r.Exposure, r.Contrast, r.Highlights, r.Shadows = 0.12, 6, -14, 16
+		r.Whites, r.Blacks = -4, 16 // Signature airy matte lifted black point
+		r.Warmth, r.Tint, r.Vibrance, r.Saturation = 4, -5, 12, -4
+		r.HSL[HSLGreen] = HSLShift{Hue: 12, Sat: -10, Lum: 6}
+		r.HSL[HSLAqua] = HSLShift{Hue: -8, Sat: 10, Lum: 4}
+	case FilmCinemaTeal:
+		r.Exposure, r.Contrast, r.Highlights, r.Shadows = 0.0, 18, -16, 10
+		r.Whites, r.Blacks = 4, -8
+		r.Warmth, r.Vibrance, r.Clarity, r.Vignette = -4, 10, 8, -8
+		r.HSL[HSLOrange] = HSLShift{Hue: -4, Sat: 14, Lum: 6}
+		r.HSL[HSLAqua] = HSLShift{Hue: -10, Sat: 18, Lum: -6}
+		r.HSL[HSLBlue] = HSLShift{Hue: -16, Sat: 12, Lum: -10}
 	default:
+		r.ActivePreset = FilmOriginal
+	}
+	return r
+}
+
+// ApplyPreset sets the tone, color, detail, HSL & vignette sliders to a curated darkroom preset at 100% strength while keeping geometry intact.
+func (r *Recipe) ApplyPreset(p FilmPreset) {
+	r.ApplyPresetWithAmount(p, 100)
+}
+
+// ApplyPresetWithAmount interpolates all color/tone parameters between neutral 0% and canonical preset p at amount [0..100]%.
+func (r *Recipe) ApplyPresetWithAmount(p FilmPreset, amount float64) {
+	if p == FilmOriginal {
 		r.ResetColor()
+		return
+	}
+	amt := clampF(amount, 0, 100)
+	t := amt / 100.0
+	base := PresetBaseRecipe(p)
+
+	r.ResetCurvesAndHSL()
+	r.ActivePreset = p
+	r.PresetAmount = amt
+
+	r.Exposure = base.Exposure * t
+	r.Contrast = base.Contrast * t
+	r.Highlights = base.Highlights * t
+	r.Shadows = base.Shadows * t
+	r.Whites = base.Whites * t
+	r.Blacks = base.Blacks * t
+	r.Warmth = base.Warmth * t
+	r.Tint = base.Tint * t
+	r.Vibrance = base.Vibrance * t
+	r.Saturation = base.Saturation * t
+	r.Clarity = base.Clarity * t
+	r.Dehaze = base.Dehaze * t
+	r.Sharpness = base.Sharpness * t
+	r.Vignette = base.Vignette * t
+	for i := 0; i < HSLBandCount; i++ {
+		r.HSL[i] = HSLShift{
+			Hue: base.HSL[i].Hue * t,
+			Sat: base.HSL[i].Sat * t,
+			Lum: base.HSL[i].Lum * t,
+		}
 	}
 }
 
@@ -261,21 +458,43 @@ func (c CropRect) FlipVert() CropRect {
 	return r
 }
 
-// Recipe stores all non-destructive quick-edit parameters for an image.
+// Recipe stores all non-destructive quick-edit parameters for an image as a pure copy-by-value struct.
 type Recipe struct {
-	// 9-channel darkroom color, tone & optics grading
+	// Light (6 channels)
 	Exposure   float64 // [-2.0, +2.0] EV
-	Contrast   float64 // [-50, +50]
-	Highlights float64 // [-50, +50]
-	Shadows    float64 // [-50, +50]
-	Warmth     float64 // [-50, +50]
+	Contrast   float64 // [-50, +50] S-curve contrast
+	Highlights float64 // [-50, +50] Soft-knee highlight recovery / boost
+	Shadows    float64 // [-50, +50] Shadow recovery / deepen
+	Whites     float64 // [-50, +50] Upper white point anchor
+	Blacks     float64 // [-50, +50] Deep black crush (-) / matte film lift (+)
+
+	// Color (4 channels)
+	Warmth     float64 // [-50, +50] Cool (-) <-> Amber (+)
 	Tint       float64 // [-50, +50] Green (-) <-> Magenta (+)
 	Vibrance   float64 // [-50, +50] Skin-safe smart saturation
 	Saturation float64 // [-50, +50] (-50 == monochrome 0.0, +50 == 2.0x)
-	Vignette   float64 // [-50, +50] Edge darkening (-) / brightening (+)
 
-	// Geometry & Crop
-	StraightenDeg float64 // [-15.0, +15.0] degrees
+	// Detail & Optics (4 channels)
+	Clarity   float64 // [-50, +50] Local midtone structure / definition
+	Dehaze    float64 // [-50, +50] Atmospheric veil removal / bloom
+	Sharpness float64 // [0, +100] Edge-adaptive crispness
+	Vignette  float64 // [-50, +50] Edge darkening (-) / brightening (+)
+
+	// Active Film Preset & Blend Strength
+	ActivePreset FilmPreset
+	PresetAmount float64 // [0..100]%
+
+	// Tone Curves & 6-Band HSL Color Mixer
+	CurveMaster CurveChannel
+	CurveR      CurveChannel
+	CurveG      CurveChannel
+	CurveB      CurveChannel
+	HSL         [HSLBandCount]HSLShift
+
+	// Geometry, Perspective & Crop
+	StraightenDeg float64 // [-45.0, +45.0] degrees
+	PerspectiveV  float64 // [-30.0, +30.0] vertical keystone correction
+	PerspectiveH  float64 // [-30.0, +30.0] horizontal keystone correction
 	FlipH         bool
 	FlipV         bool
 	Aspect        AspectPreset
@@ -293,29 +512,92 @@ type Recipe struct {
 // NewRecipe creates a clean, unmodified non-destructive recipe.
 func NewRecipe() Recipe {
 	return Recipe{
-		CropBase:   FullCrop(),
-		Crop:       FullCrop(),
-		CropActive: true,
-		SplitPos:   0.5,
+		PresetAmount: 100,
+		CropBase:     FullCrop(),
+		Crop:         FullCrop(),
+		CropActive:   true,
+		SplitPos:     0.5,
 	}
 }
 
-// ResetColor restores all tone, color & vignette sliders to zero.
-func (r *Recipe) ResetColor() {
+// ResetLight restores the 6 Light sliders to zero.
+func (r *Recipe) ResetLight() {
 	r.Exposure = 0
 	r.Contrast = 0
 	r.Highlights = 0
 	r.Shadows = 0
+	r.Whites = 0
+	r.Blacks = 0
+	r.ActivePreset = FilmOriginal
+}
+
+// ResetColorGroup restores Warmth, Tint, Vibrance, and Saturation to zero.
+func (r *Recipe) ResetColorGroup() {
 	r.Warmth = 0
 	r.Tint = 0
 	r.Vibrance = 0
 	r.Saturation = 0
-	r.Vignette = 0
+	r.ActivePreset = FilmOriginal
 }
 
-// ResetGeometry restores straighten, flips, aspect, and crop to full uncropped state.
+// ResetDetailOptics restores Clarity, Dehaze, Sharpness, and Vignette to zero.
+func (r *Recipe) ResetDetailOptics() {
+	r.Clarity = 0
+	r.Dehaze = 0
+	r.Sharpness = 0
+	r.Vignette = 0
+	r.ActivePreset = FilmOriginal
+}
+
+// ResetCurvesAndHSL restores all 4 tone curves and all 6 HSL bands to identity.
+func (r *Recipe) ResetCurvesAndHSL() {
+	r.CurveMaster.Reset()
+	r.CurveR.Reset()
+	r.CurveG.Reset()
+	r.CurveB.Reset()
+	r.HSL = [HSLBandCount]HSLShift{}
+}
+
+// ResetColor restores all light, color, detail, vignette, preset, curve, and HSL parameters to identity.
+func (r *Recipe) ResetColor() {
+	r.ResetLight()
+	r.ResetColorGroup()
+	r.ResetDetailOptics()
+	r.ResetCurvesAndHSL()
+	r.ActivePreset = FilmOriginal
+	r.PresetAmount = 100
+}
+
+// CopyColorGradeFrom copies all non-geometric color/tone/detail/curve/HSL/preset adjustments from src.
+func (r *Recipe) CopyColorGradeFrom(src Recipe) {
+	r.Exposure = src.Exposure
+	r.Contrast = src.Contrast
+	r.Highlights = src.Highlights
+	r.Shadows = src.Shadows
+	r.Whites = src.Whites
+	r.Blacks = src.Blacks
+	r.Warmth = src.Warmth
+	r.Tint = src.Tint
+	r.Vibrance = src.Vibrance
+	r.Saturation = src.Saturation
+	r.Clarity = src.Clarity
+	r.Dehaze = src.Dehaze
+	r.Sharpness = src.Sharpness
+	r.Vignette = src.Vignette
+	r.ActivePreset = src.ActivePreset
+	r.PresetAmount = src.PresetAmount
+	r.CurveMaster = src.CurveMaster
+	r.CurveR = src.CurveR
+	r.CurveG = src.CurveG
+	r.CurveB = src.CurveB
+	r.HSL = src.HSL
+}
+
+// ResetGeometry restores straighten, perspective, flips, aspect, and crop to full uncropped state.
 func (r *Recipe) ResetGeometry() {
 	r.StraightenDeg = 0
+	r.PerspectiveV = 0
+	r.PerspectiveH = 0
 	r.FlipH = false
 	r.FlipV = false
 	r.Aspect = AspectFree
@@ -404,7 +686,7 @@ func (r *Recipe) ExpandCropBaseToFull() bool {
 	return true
 }
 
-// Reset restores all grading, straighten, flip, and crop parameters to identity.
+// Reset restores all grading, straighten, perspective, flip, and crop parameters to identity.
 func (r *Recipe) Reset() {
 	r.ResetColor()
 	r.ResetGeometry()
@@ -412,27 +694,110 @@ func (r *Recipe) Reset() {
 	r.SplitPos = 0.5
 }
 
-// HasColorEdits reports whether any tone, color, or vignette slider is non-zero.
-func (r Recipe) HasColorEdits() bool {
+// HasLightEdits reports whether any Light slider is non-zero.
+func (r Recipe) HasLightEdits() bool {
 	return math.Abs(r.Exposure) > 0.001 ||
 		math.Abs(r.Contrast) > 0.05 ||
 		math.Abs(r.Highlights) > 0.05 ||
 		math.Abs(r.Shadows) > 0.05 ||
-		math.Abs(r.Warmth) > 0.05 ||
+		math.Abs(r.Whites) > 0.05 ||
+		math.Abs(r.Blacks) > 0.05
+}
+
+// HasColorGroupEdits reports whether Warmth, Tint, Vibrance, or Saturation is non-zero.
+func (r Recipe) HasColorGroupEdits() bool {
+	return math.Abs(r.Warmth) > 0.05 ||
 		math.Abs(r.Tint) > 0.05 ||
 		math.Abs(r.Vibrance) > 0.05 ||
-		math.Abs(r.Saturation) > 0.05 ||
+		math.Abs(r.Saturation) > 0.05
+}
+
+// HasSpatialDetailEdits reports whether neighborhood-sampling Clarity or Sharpness is active.
+func (r Recipe) HasSpatialDetailEdits() bool {
+	return math.Abs(r.Clarity) > 0.05 || r.Sharpness > 0.05
+}
+
+// HasDetailEdits reports whether Clarity, Dehaze, Sharpness, or Vignette is non-zero.
+func (r Recipe) HasDetailEdits() bool {
+	return math.Abs(r.Clarity) > 0.05 ||
+		math.Abs(r.Dehaze) > 0.05 ||
+		r.Sharpness > 0.05 ||
 		math.Abs(r.Vignette) > 0.05
 }
 
-// HasGeometryEdits reports whether crop, straighten, or flip differs from original.
+// HasCurveEdits reports whether any of the 4 tone curve channels deviates from the linear diagonal.
+func (r Recipe) HasCurveEdits() bool {
+	return !r.CurveMaster.IsIdentity() ||
+		!r.CurveR.IsIdentity() ||
+		!r.CurveG.IsIdentity() ||
+		!r.CurveB.IsIdentity()
+}
+
+// HasHSLEdits reports whether any of the 6 HSL color bands is non-zero.
+func (r Recipe) HasHSLEdits() bool {
+	for i := 0; i < HSLBandCount; i++ {
+		if !r.HSL[i].IsZero() {
+			return true
+		}
+	}
+	return false
+}
+
+// HasCurveOrHSLEdits reports whether either Tone Curves or HSL Mixer is modified.
+func (r Recipe) HasCurveOrHSLEdits() bool {
+	return r.HasCurveEdits() || r.HasHSLEdits()
+}
+
+// HasColorEdits reports whether any tone, color, detail, curve, HSL, or vignette parameter is active.
+func (r Recipe) HasColorEdits() bool {
+	return r.HasLightEdits() || r.HasColorGroupEdits() || r.HasDetailEdits() || r.HasCurveEdits() || r.HasHSLEdits()
+}
+
+// HasPerspectiveEdits reports whether vertical or horizontal perspective correction is active.
+func (r Recipe) HasPerspectiveEdits() bool {
+	return math.Abs(r.PerspectiveV) > 0.05 || math.Abs(r.PerspectiveH) > 0.05
+}
+
+// HasGeometryEdits reports whether crop, straighten, perspective, or flip differs from original.
 func (r Recipe) HasGeometryEdits() bool {
-	return math.Abs(r.StraightenDeg) > 0.01 || r.FlipH || r.FlipV || !r.Crop.IsFull()
+	return math.Abs(r.StraightenDeg) > 0.01 || r.HasPerspectiveEdits() || r.FlipH || r.FlipV || !r.Crop.IsFull()
 }
 
 // IsModified reports whether any non-destructive edit differs from the original.
 func (r Recipe) IsModified() bool {
 	return r.HasColorEdits() || r.HasGeometryEdits()
+}
+
+// ColorEqualApprox reports whether all grading parameters of two recipes match within epsilon.
+func (r Recipe) ColorEqualApprox(o Recipe) bool {
+	if math.Abs(r.Exposure-o.Exposure) > 1e-4 ||
+		math.Abs(r.Contrast-o.Contrast) > 1e-4 ||
+		math.Abs(r.Highlights-o.Highlights) > 1e-4 ||
+		math.Abs(r.Shadows-o.Shadows) > 1e-4 ||
+		math.Abs(r.Whites-o.Whites) > 1e-4 ||
+		math.Abs(r.Blacks-o.Blacks) > 1e-4 ||
+		math.Abs(r.Warmth-o.Warmth) > 1e-4 ||
+		math.Abs(r.Tint-o.Tint) > 1e-4 ||
+		math.Abs(r.Vibrance-o.Vibrance) > 1e-4 ||
+		math.Abs(r.Saturation-o.Saturation) > 1e-4 ||
+		math.Abs(r.Clarity-o.Clarity) > 1e-4 ||
+		math.Abs(r.Dehaze-o.Dehaze) > 1e-4 ||
+		math.Abs(r.Sharpness-o.Sharpness) > 1e-4 ||
+		math.Abs(r.Vignette-o.Vignette) > 1e-4 {
+		return false
+	}
+	if !r.CurveMaster.EqualApprox(o.CurveMaster) ||
+		!r.CurveR.EqualApprox(o.CurveR) ||
+		!r.CurveG.EqualApprox(o.CurveG) ||
+		!r.CurveB.EqualApprox(o.CurveB) {
+		return false
+	}
+	for i := 0; i < HSLBandCount; i++ {
+		if !r.HSL[i].EqualApprox(o.HSL[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func clampF(v, lo, hi float64) float64 {

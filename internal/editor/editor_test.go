@@ -17,8 +17,11 @@ func TestSnapStraightenMagneticZero(t *testing.T) {
 	if got := SnapStraighten(3.44); got != 3.4 {
 		t.Errorf("SnapStraighten(3.44) = %v, want 3.4", got)
 	}
-	if got := SnapStraighten(22.0); got != 15.0 {
-		t.Errorf("SnapStraighten(22.0) = %v, want 15.0 clamp", got)
+	if got := SnapStraighten(22.0); got != 22.0 {
+		t.Errorf("SnapStraighten(22.0) = %v, want 22.0", got)
+	}
+	if got := SnapStraighten(52.0); got != 45.0 {
+		t.Errorf("SnapStraighten(52.0) = %v, want 45.0 clamp", got)
 	}
 }
 
@@ -578,5 +581,98 @@ func TestMultiPassCropSubCropRelativizeAndRotateSync(t *testing.T) {
 	}
 	if !rec.EffectiveCropBase().IsFull() || rec.Crop.IsFull() {
 		t.Fatalf("ExpandCropBaseToFull mismatch: base=%+v crop=%+v", rec.CropBase, rec.Crop)
+	}
+}
+
+func TestSoftKneeHighlightRecoveryAutoEnhanceWBAndHomography(t *testing.T) {
+	// 1. Overexposed blue sky (+1.0 EV) recovered via Highlights = -40 must preserve sky blue chroma instead of dead gray
+	rec := NewRecipe()
+	rec.Exposure = 1.0
+	rec.Highlights = -40
+	r, g, b := EvalGradeSRGB(0.65, 0.78, 0.94, rec)
+	if !(b > g && g > r && (b-r) > 0.20 && b < 0.99) {
+		t.Fatalf("expected Highlight recovery after +1 EV to preserve sky blue chroma, got (%v, %v, %v)", r, g, b)
+	}
+
+	// 2. Fujifilm matte Blacks lift (+25) lifts pure black smoothly; Whites & Dehaze behave monotonically
+	recMatte := NewRecipe()
+	recMatte.Blacks = 25
+	mr, mg, mb := EvalGradeSRGB(0, 0, 0, recMatte)
+	if mr < 0.06 || math.Abs(mr-mg) > 1e-5 || math.Abs(mg-mb) > 1e-5 {
+		t.Fatalf("expected Blacks=+25 to lift (0,0,0) into neutral matte charcoal >0.06, got (%v,%v,%v)", mr, mg, mb)
+	}
+
+	// 3. Closed-form White Balance Eyedropper neutralizes indoor warm/green cast accurately
+	wSolve, tSolve := SolveWhiteBalanceEyedropper(0.70, 0.64, 0.56)
+	recWB := NewRecipe()
+	recWB.Warmth = wSolve
+	recWB.Tint = tSolve
+	wr, wg, wb := EvalGradeSRGB(0.70, 0.64, 0.56, recWB)
+	if math.Abs(wr-wg) > 0.012 || math.Abs(wb-wg) > 0.012 {
+		t.Fatalf("WB Eyedropper failed to neutralize (0.70,0.64,0.56) with w=%.1f t=%.1f -> (%v,%v,%v)", wSolve, tSolve, wr, wg, wb)
+	}
+
+	// 4. AnalyzeAutoEnhance on a dark, hazy, warm-tinted image produces balanced corrective sliders
+	dimWarm := image.NewNRGBA(image.Rect(0, 0, 64, 64))
+	for y := 0; y < 64; y++ {
+		for x := 0; x < 64; x++ {
+			v := uint8(28 + (x+y)/2)
+			dimWarm.SetNRGBA(x, y, color.NRGBA{R: v + 18, G: v + 6, B: v, A: 255})
+		}
+	}
+	autoRec := AnalyzeAutoEnhance(dimWarm, NewRecipe())
+	if autoRec.Exposure <= 0.1 || autoRec.Blacks >= 0 || autoRec.Warmth >= 0 || autoRec.Vibrance <= 0 {
+		t.Fatalf("unexpected AnalyzeAutoEnhance result on dim hazy warm image: %+v", autoRec)
+	}
+
+	// 5. Monotone cubic Tone Curve & 6-Band selective HSL isolation
+	var cc CurveChannel
+	cc.AddOrSelectKnot(0.25, 0.16)
+	cc.AddOrSelectKnot(0.75, 0.84)
+	prevY := 0.0
+	for i := 0; i <= 100; i++ {
+		y := EvalCurveChannel(cc, float64(i)/100.0)
+		if y < prevY-1e-6 || y < 0 || y > 1 {
+			t.Fatalf("EvalCurveChannel non-monotonic at step %d: prev=%v cur=%v", i, prevY, y)
+		}
+		prevY = y
+	}
+
+	var hsl [HSLBandCount]HSLShift
+	hsl[HSLBlue] = HSLShift{Hue: -15, Sat: 30, Lum: -25}
+	// Pure skin/orange tone should remain untouched when only Blue band is shifted
+	orR, orG, orB := EvalHSL6SRGB(0.85, 0.52, 0.34, hsl)
+	if math.Abs(orR-0.85) > 0.005 || math.Abs(orG-0.52) > 0.005 || math.Abs(orB-0.34) > 0.005 {
+		t.Fatalf("Blue HSL shift leaked into orange skin tone: (%v,%v,%v)", orR, orG, orB)
+	}
+	blR, blG, blB := EvalHSL6SRGB(0.20, 0.45, 0.88, hsl)
+	origLum := 0.2126*0.20 + 0.7152*0.45 + 0.0722*0.88
+	newLum := 0.2126*blR + 0.7152*blG + 0.0722*blB
+	if !(newLum < origLum-0.04 && blB < 0.88) {
+		t.Fatalf("expected negative Blue HSL Luminance to darken sky blue (origLum=%.3f newLum=%.3f), got (%v,%v,%v)", origLum, newLum, blR, blG, blB)
+	}
+
+	// 6. 3D Homography (45° Straighten + Vertical & Horizontal Perspective) pins center & guarantees zero black corners
+	h0, h1, h2, zoom := BuildUVHomography(32.0, 24.0, -18.0, 16.0/9.0)
+	if zoom <= 1.1 {
+		t.Fatalf("expected AutoZoom > 1.1 under 32° roll + keystone, got %v", zoom)
+	}
+	cu, cv := EvalUVHomography(h0, h1, h2, 0.5, 0.5)
+	if math.Abs(cu-0.5) > 1e-6 || math.Abs(cv-0.5) > 1e-6 {
+		t.Fatalf("expected homography center fixed point (0.5,0.5), got (%v,%v)", cu, cv)
+	}
+	for _, corner := range [][2]float64{{0, 0}, {1, 0}, {0, 1}, {1, 1}} {
+		su, sv := EvalUVHomography(h0, h1, h2, corner[0], corner[1])
+		if su < -1e-5 || su > 1+1e-5 || sv < -1e-5 || sv > 1+1e-5 {
+			t.Fatalf("homography corner %v escaped [0..1]^2 -> (%v,%v)", corner, su, sv)
+		}
+	}
+
+	// 7. Straighten Ruler auto-detects horizontal vs vertical reference lines
+	if gotH := AngleFromRulerLine(100, 10); math.Abs(gotH - (-5.71)) > 0.1 {
+		t.Fatalf("AngleFromRulerLine horizontal got %.2f°, want ~-5.71°", gotH)
+	}
+	if gotV := AngleFromRulerLine(10, 100); math.Abs(gotV - 5.71) > 0.1 {
+		t.Fatalf("AngleFromRulerLine vertical got %.2f°, want ~+5.71°", gotV)
 	}
 }

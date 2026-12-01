@@ -2927,24 +2927,40 @@ func TestDeduplicatedUIMultiPassCropAndEditHistory(t *testing.T) {
 		t.Fatalf("expected Center Box to center draft crop horizontally: %+v", draft)
 	}
 
-	// Leaving Crop tab without clicking Apply Crop discards pending crop box cleanly
+	// Pressing Esc inside Crop tab cancels an uncommitted draft cleanly; whereas switching tabs auto-commits so user crops are never lost!
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+	if !st.CropActive || !uiApp.Recipe.Crop.IsFull() || uiApp.hasPendingCrop() {
+		t.Fatalf("expected Esc inside Crop tab to cancel pending draft cleanly: active=%v crop=%+v pending=%v", st.CropActive, uiApp.Recipe.Crop, uiApp.hasPendingCrop())
+	}
+	if err := tt.Click("16:9"); err != nil {
+		t.Fatalf("Click 16:9 before tab switch failed: %v", err)
+	}
+	tt.Frame()
+	if !uiApp.hasPendingCrop() {
+		t.Fatalf("expected 16:9 to stage a pending crop")
+	}
 	if err := tt.Click(tr.EditTabAdjust); err != nil {
 		t.Fatalf("Click %q tab failed: %v", tr.EditTabAdjust, err)
 	}
 	tt.Frame()
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
-	if st.CropActive || !uiApp.Recipe.Crop.IsFull() {
-		t.Fatalf("expected leaving Crop tab without Apply Crop to leave Recipe.Crop full: active=%v crop=%+v", st.CropActive, uiApp.Recipe.Crop)
+	if st.CropActive || uiApp.Recipe.Crop.IsFull() {
+		t.Fatalf("expected switching from Crop to Adjust tab to auto-commit pending crop: active=%v crop=%+v", st.CropActive, uiApp.Recipe.Crop)
 	}
+	// Reset back to full uncropped canvas for the Multi-Pass cropping scenario below
+	uiApp.discardCurrentEdits()
+	st.EnterQuickEdit(false)
+	tt.Frame()
 	if err := tt.Click(tr.CropTool); err != nil {
 		t.Fatalf("Re-enter %q tab failed: %v", tr.CropTool, err)
 	}
 	tt.Frame()
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
-	if uiApp.hasPendingCrop() {
-		t.Fatalf("expected pending crop draft to reset cleanly upon re-entering Crop tab")
+	if uiApp.hasPendingCrop() || !uiApp.Recipe.Crop.IsFull() {
+		t.Fatalf("expected clean uncropped state upon fresh Crop tab entry")
 	}
 
 	// 3. Multi-Pass Non-Destructive Cropping inside Crop tab (Pass 1: 16:9 -> Apply (stays in Crop) -> Pass 2: 1:1 -> Apply -> Full Image)
@@ -3119,4 +3135,438 @@ func TestDeduplicatedUIMultiPassCropAndEditHistory(t *testing.T) {
 	if uiApp.historyPopoverOpen || st.Mode != app.ModeAnnotate {
 		t.Fatalf("expected Escape to close Edit History popover without exiting Annotate mode: open=%v mode=%v", uiApp.historyPopoverOpen, st.Mode)
 	}
+}
+
+func TestProQuickEditDarkroomDockPerspectiveCurveHSLAndCrossImageRecipe(t *testing.T) {
+	dir := t.TempDir()
+	img1 := filepath.Join(dir, "01_warm_hazy.png")
+	img2 := filepath.Join(dir, "02_second.png")
+	writeTestPNG(t, img1, 1000, 700, color.RGBA{R: 185, G: 155, B: 115, A: 255})
+	writeTestPNG(t, img2, 1000, 700, color.RGBA{R: 90, G: 120, B: 160, A: 255})
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangZH
+	uiApp := NewAppUI(st)
+	if err := st.OpenPath(img1); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.Frame()
+	tr := uiApp.tr()
+
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+
+	// 1. Verify Adjust 4-cluster bottom Darkroom Console & progressive-disclosure sidebar (Curve & HSL collapsed by default!)
+	for _, dockItem := range []string{tr.AutoEnhanceBtn, tr.WBEyedropperBtn, tr.ClipWarnBtn, tr.CompareTool, tr.CopyRecipeBtn} {
+		r, ok := tt.Find(dockItem)
+		if !ok || r.Y < 700 {
+			t.Fatalf("expected Adjust bottom dock item %q at Y>=700, ok=%v rect=%+v", dockItem, ok, r)
+		}
+	}
+	if _, expanded := tt.Find("Tone Curve Plot"); expanded {
+		t.Fatalf("expected Curve & HSL group to stay collapsed by default for an uncluttered sidebar")
+	}
+
+	// 2. Auto Enhance toggle & WB Eyedropper stage click calibration
+	if err := tt.Click(tr.AutoEnhanceBtn); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.AutoEnhanceBtn, err)
+	}
+	tt.Frame()
+	if !uiApp.adjustUI.autoActive || !uiApp.Recipe.HasColorEdits() {
+		t.Fatalf("expected Auto Enhance to populate color recipe")
+	}
+	// Clicking Auto again restores clean pre-Auto state
+	if err := tt.Click(tr.AutoEnhanceBtn); err != nil {
+		t.Fatalf("Second click %q failed: %v", tr.AutoEnhanceBtn, err)
+	}
+	tt.Frame()
+	if uiApp.adjustUI.autoActive || uiApp.Recipe.HasColorEdits() {
+		t.Fatalf("expected second Auto Enhance click to restore original sliders")
+	}
+
+	// WB Picker: click bottom [吸管] -> click center of warm-cast image -> Warmth becomes negative (cooler) to neutralize!
+	if err := tt.Click(tr.WBEyedropperBtn); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.WBEyedropperBtn, err)
+	}
+	tt.Frame()
+	stageW := float32(1280) - DrawerExpandedWidth
+	dst := st.Viewport.DisplayRect(stageW, 800, 1000, 700, st.ActiveInsets())
+	tt.ClickAt(dst.X+dst.W*0.5, dst.Y+dst.H*0.5)
+	tt.Frame()
+	if uiApp.adjustUI.wbPickerActive || uiApp.Recipe.Warmth >= -5 {
+		t.Fatalf("expected WB Eyedropper click on warm image to calibrate negative Warmth and close picker: active=%v warmth=%.1f",
+			uiApp.adjustUI.wbPickerActive, uiApp.Recipe.Warmth)
+	}
+
+	// 3. Fuji Film Preset unfolds contextual Intensity slider; unfolding Curve & HSL enables Curve & HSL edits
+	if err := tt.Click(tr.PresetFuji); err != nil {
+		t.Fatalf("Click %q preset failed: %v", tr.PresetFuji, err)
+	}
+	tt.Frame()
+	if !tt.HasText(tr.PresetStrength) || uiApp.Recipe.Blacks < 10 {
+		t.Fatalf("expected Fuji preset to reveal %q slider and lift Blacks (got %.1f)", tr.PresetStrength, uiApp.Recipe.Blacks)
+	}
+	if err := tt.Click(tr.ToneCurveTab); err != nil {
+		t.Fatalf("Click %q sub-tab failed: %v", tr.ToneCurveTab, err)
+	}
+	tt.Frame()
+	curveRect, ok := tt.Find("Tone Curve Plot")
+	if !ok {
+		t.Fatalf("expected unfolding Curve & HSL to mount Tone Curve Plot")
+	}
+	// Click-drag on upper-right quadrant of Curve plot to add an S-curve highlight boost knot
+	kx, ky := curveRect.X+curveRect.W*0.72, curveRect.Y+curveRect.H*0.20
+	tt.Press(kx, ky)
+	tt.Move(kx, ky-12)
+	tt.Release(kx, ky-12)
+	tt.Frame()
+	if !uiApp.Recipe.HasCurveEdits() {
+		t.Fatalf("expected dragging inside Tone Curve Plot to create non-identity CurveMaster")
+	}
+
+	// 4. Cross-image Copy Recipe (Ctrl+Shift+C) -> Next Image in Adjust dock -> Paste Recipe (Ctrl+Shift+V)
+	tt.Key(myui.Cmd|myui.Shift, myui.KeyC)
+	tt.Frame()
+	if !uiApp.hasCopiedRecipe {
+		t.Fatalf("expected Ctrl+Shift+C to copy active color recipe")
+	}
+	if err := tt.Click(tr.NextImageTip); err != nil {
+		t.Fatalf("Click NextImage in Adjust dock failed: %v", err)
+	}
+	waitReady(t, st)
+	tt.Frame()
+	if uiApp.Recipe.HasColorEdits() {
+		t.Fatalf("expected second image to start unedited")
+	}
+	tt.Key(myui.Cmd|myui.Shift, myui.KeyV)
+	tt.Frame()
+	if !uiApp.Recipe.HasCurveEdits() || uiApp.Recipe.Blacks < 10 {
+		t.Fatalf("expected Ctrl+Shift+V on second image to paste Fuji + Curve recipe: blacks=%.1f curve=%v",
+			uiApp.Recipe.Blacks, uiApp.Recipe.HasCurveEdits())
+	}
+
+	// 5. Crop Tab: Zero-vertical-intrusion Tri-Mode Dial (Vertical Perspective) + Straighten Ruler + Golden Spiral (O) + Swap (X)
+	if err := tt.Click(tr.CropTool); err != nil {
+		t.Fatalf("Click %q tab failed: %v", tr.CropTool, err)
+	}
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+
+	if gotInsets := st.ActiveInsets(); gotInsets.Bottom != 104 {
+		t.Fatalf("Crop bottom inset must remain 104 DIP (zero vertical intrusion), got %.1f", gotInsets.Bottom)
+	}
+	dialRect, ok := tt.Find("Straighten Dial")
+	if !ok || math.Abs(float64(dialRect.X+dialRect.W*0.5-stageW*0.5)) > 0.5 {
+		t.Fatalf("Straighten Dial must remain centered on stageW*0.5: rect=%+v stageW=%.1f", dialRect, stageW)
+	}
+
+	// Switch dial to Vertical Perspective & drag
+	if err := tt.Click(tr.PerspectiveVTitle); err != nil {
+		t.Fatalf("Click %q mode failed: %v", tr.PerspectiveVTitle, err)
+	}
+	tt.Frame()
+	dx0, dy0 := dialRect.X+dialRect.W*0.5, dialRect.Y+dialRect.H*0.55
+	tt.Press(dx0, dy0)
+	tt.Move(dx0-60, dy0)
+	tt.Release(dx0-60, dy0)
+	tt.Frame()
+	if uiApp.Recipe.PerspectiveV < 2.0 {
+		t.Fatalf("expected dragging dial in Vertical Perspective mode to set PerspectiveV > 2.0, got %.2f", uiApp.Recipe.PerspectiveV)
+	}
+
+	// Straighten Ruler: click [拉直] -> drag tilted line across canvas -> auto-levels StraightenDeg!
+	if err := tt.Click(tr.RulerToolBtn); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.RulerToolBtn, err)
+	}
+	tt.Frame()
+	cropDst := st.Viewport.DisplayRect(stageW, 800, 1000, 700, st.ActiveInsets())
+	rx0, ry0 := cropDst.X+cropDst.W*0.25, cropDst.Y+cropDst.H*0.50
+	tt.Press(rx0, ry0)
+	tt.Move(rx0+180, ry0+32)
+	tt.Release(rx0+180, ry0+32)
+	tt.Frame()
+	if uiApp.cropUI.rulerActive || math.Abs(uiApp.Recipe.StraightenDeg) < 5.0 {
+		t.Fatalf("expected Straighten Ruler drag to level StraightenDeg (got %.2f°) and exit ruler mode", uiApp.Recipe.StraightenDeg)
+	}
+
+	// Select 16:9 -> press X to swap to portrait 9:16 -> press Shift+O twice to engage & flip Golden Spiral
+	if err := tt.Click("16:9"); err != nil {
+		t.Fatalf("Click 16:9 failed: %v", err)
+	}
+	tt.Frame()
+	tt.Key(0, myui.KeyX)
+	tt.Frame()
+	if uiApp.Recipe.Aspect != editor.Aspect9x16 {
+		t.Fatalf("expected X key to swap 16:9 to 9:16, got %v", uiApp.Recipe.Aspect)
+	}
+	tt.Key(myui.Shift, myui.KeyO)
+	tt.Frame()
+	tt.Key(myui.Shift, myui.KeyO)
+	tt.Frame()
+	if uiApp.cropUI.gridMode != 2 || uiApp.cropUI.spiralFlip != 1 {
+		t.Fatalf("expected Shift+O to activate Golden Spiral (mode=2) and rotate orientation (flip=1), got mode=%d flip=%d",
+			uiApp.cropUI.gridMode, uiApp.cropUI.spiralFlip)
+	}
+}
+
+func TestPolishFixesCursorsDiagonalsLayoutInspectorAndSVG(t *testing.T) {
+	samplesDir := filepath.Clean(filepath.Join("..", "..", "testdata", "samples"))
+	svgPath := filepath.Join(samplesDir, "06_bird_wing_skeleton.svg")
+	pefPath := filepath.Join(samplesDir, "28_pentax_k200d.pef")
+	if _, err := os.Stat(svgPath); err != nil {
+		t.Skipf("sample suite not present: %v", err)
+	}
+
+	shotDir := os.Getenv("AICSIY_DUMP_POLISH_SHOTS")
+	dumpShot := func(tt *myui.Tester, name string) {
+		if shotDir == "" {
+			return
+		}
+		img := tt.Image()
+		if img == nil {
+			return
+		}
+		// Composite over a realistic mid-gray Windows 11 Acrylic desktop backdrop (#62656B) when alpha < 255
+		// so screenshots faithfully reproduce translucent Dark Acrylic contrast!
+		w, h := img.Bounds().Dx(), img.Bounds().Dy()
+		out := image.NewNRGBA(image.Rect(0, 0, w, h))
+		const bgR, bgG, bgB = 98.0, 101.0, 107.0
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				o := y*img.Stride + x*4
+				pr, pg, pb, pa := float64(img.Pix[o+0]), float64(img.Pix[o+1]), float64(img.Pix[o+2]), float64(img.Pix[o+3])/255.0
+				out.Pix[o+0] = uint8(math.Round(min(pr+bgR*(1.0-pa), 255)))
+				out.Pix[o+1] = uint8(math.Round(min(pg+bgG*(1.0-pa), 255)))
+				out.Pix[o+2] = uint8(math.Round(min(pb+bgB*(1.0-pa), 255)))
+				out.Pix[o+3] = 255
+			}
+		}
+		f, err := os.Create(filepath.Join(shotDir, name))
+		if err != nil {
+			t.Fatalf("create screenshot %s: %v", name, err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, out); err != nil {
+			t.Fatalf("encode screenshot %s: %v", name, err)
+		}
+	}
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangZH
+	st.SidebarOpen = true
+	uiApp := NewAppUI(st)
+	uiApp.hasOSAcrylic = true
+
+	tt := myui.NewTester(uiApp.View, 1360, 860)
+	tt.SetDark(true)
+	tt.SetVibrancy(true)
+	tr := uiApp.tr()
+
+	// 1. Test SVG sample: 0 unrendered features (no yellow warning banner) + live Quick Edit support
+	if err := st.OpenPath(svgPath); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+	for range 6 {
+		tt.Advance(60 * time.Millisecond)
+		tt.Frame()
+	}
+	_, svgAsset, _ := st.CurrentAsset()
+	if svgAsset == nil || len(svgAsset.SVGUnsupported) > 0 {
+		t.Fatalf("expected 0 unrendered SVG features for 06_bird_wing_skeleton.svg, got %+v", svgAsset)
+	}
+	if tt.HasText("部分 SVG 高级特性未渲染") {
+		t.Fatalf("unexpected unrendered SVG warning banner in Inspector")
+	}
+	dumpShot(tt, "fix6_svg_inspect.png")
+
+	// 2. Test RAW Inspector on 28_pentax_k200d.pef: full "ISO 100" (never truncated to "ISO...00") & 2x2 EXIF grid
+	if err := st.OpenPath(pefPath); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+	for i := 0; i < 40; i++ {
+		tt.Advance(50 * time.Millisecond)
+		tt.Frame()
+		if tt.HasText("ISO 100") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !tt.HasText("ISO 100") {
+		t.Fatalf("expected full 'ISO 100' in Inspector without middle-truncation, texts=%v", tt.Texts())
+	}
+	dumpShot(tt, "fix5_inspector_contrast.png")
+
+	// Verify Ambient Glow (BgAmbient) flows continuously beneath the right sidebar (not dead flat #141720!)
+	sunsetPath := filepath.Join(samplesDir, "11_sunset_mountains.heif")
+	if err := st.OpenPath(sunsetPath); err == nil {
+		waitReady(t, st)
+		st.BgStyle = app.BgAmbient
+		for range 4 {
+			tt.Advance(40 * time.Millisecond)
+			tt.Frame()
+		}
+		if ambImg := tt.Image(); ambImg != nil {
+			// Sample clean header strip of right drawer (X=1120, Y=24) — warm sunset aura should tint R > B!
+			px := ambImg.RGBAAt(1120, 24)
+			if int(px.R) <= int(px.B) && int(px.R) < 28 {
+				t.Fatalf("expected Ambient Glow right sidebar to pick up warm sunset aura, got RGB(%d,%d,%d)", px.R, px.G, px.B)
+			}
+		}
+		dumpShot(tt, "backdrop_ambient_sunset.png")
+		st.BgStyle = app.BgDarkroom
+		tt.Frame()
+		dumpShot(tt, "backdrop_darkroom.png")
+		st.BgStyle = app.BgDarkAcrylic
+		_ = st.OpenPath(pefPath)
+		waitReady(t, st)
+		tt.Frame()
+	}
+
+	// 3. Enter Quick Edit: verify compact group headers (zero 31px empty gap) + WB Eyedropper single-layer cursor
+	st.EnterQuickEdit(false)
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+
+	lightHdr, okL := tt.Find(tr.LightGroupHeading)
+	presetOrig, okP := tt.Find(tr.PresetCinema)
+	if !okL || !okP {
+		t.Fatalf("missing PresetCinema (%v) or LightGroupHeading (%v)", okP, okL)
+	}
+	if gap := lightHdr.Y - (presetOrig.Y + presetOrig.H); gap > 32 {
+		t.Fatalf("expected compact spacing above Light group header (<=32 DIP), got %.1f DIP", gap)
+	}
+	dumpShot(tt, "fix2_adjust_sliders.png")
+
+	// Switch to Curve & HSL sub-tabs: verify Light / Color sections stay mounted underneath (zero blank void)
+	if err := tt.Click(tr.ToneCurveTab); err != nil {
+		t.Fatalf("Click ToneCurveTab: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText(tr.LightGroupHeading) || !tt.HasText(tr.Exposure) {
+		t.Fatalf("expected Light controls mounted beneath Tone Curve to eliminate empty sidebar void")
+	}
+	dumpShot(tt, "fix2_adjust_curve_filled.png")
+
+	if err := tt.Click(tr.HSLMixerTab); err != nil {
+		t.Fatalf("Click HSLMixerTab: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText(tr.ColorGroupHeading) || !tt.HasText(tr.PresetsHeading) {
+		t.Fatalf("expected Color & Presets mounted beneath HSL Mixer to eliminate empty sidebar void")
+	}
+	dumpShot(tt, "fix2_adjust_hsl_filled.png")
+
+	// Activate WB Eyedropper -> move over photo -> Cursor must be CursorNone (single concentric sampler ring!)
+	if err := tt.Click(tr.WBEyedropperBtn); err != nil {
+		t.Fatalf("Click WBEyedropperBtn: %v", err)
+	}
+	tt.Advance(160 * time.Millisecond)
+	tt.Frame()
+	stageW := float32(1360) - DrawerExpandedWidth
+	dst := st.Viewport.DisplayRect(stageW, 860, float32(svgAsset.Width), float32(svgAsset.Height), st.ActiveInsets())
+	_, pefAsset, _ := st.CurrentAsset()
+	if pefAsset != nil {
+		dst = st.Viewport.DisplayRect(stageW, 860, float32(pefAsset.Width), float32(pefAsset.Height), st.ActiveInsets())
+	}
+	cx, cy := dst.X+dst.W*0.52, dst.Y+dst.H*0.36
+	tt.Move(cx, cy)
+	tt.Frame()
+	if got := tt.Cursor(); got != myui.CursorNone {
+		t.Fatalf("expected WB Eyedropper over image to hide OS cursor (CursorNone), got %v", got)
+	}
+	if !tt.HasText(tr.WBEyedropperHint) || !tt.HasText("Esc") {
+		t.Fatalf("expected Liquid Glass WB stage prompt capsule with Esc badge")
+	}
+	dumpShot(tt, "fix1_wb_eyedropper_cursor.png")
+	// Dismiss WB Eyedropper via Esc keycap pill
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+
+	// 4. Crop Tab: Diagonal Grid lines + Straighten Ruler Liquid Glass prompt capsule
+	if err := tt.Click(tr.CropTool); err != nil {
+		t.Fatalf("Click CropTool: %v", err)
+	}
+	tt.Advance(220 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click(tr.GridDiag); err != nil {
+		t.Fatalf("Click GridDiag: %v", err)
+	}
+	tt.Frame()
+	// Verify diagonal pixels at 30% along top-left -> bottom-right diagonal differ from a pure un-stroked frame
+	diagImg := tt.Image()
+	if err := tt.Click(tr.GridNone); err != nil {
+		t.Fatalf("Click GridNone: %v", err)
+	}
+	tt.Frame()
+	noneImg := tt.Image()
+	if err := tt.Click(tr.GridDiag); err != nil {
+		t.Fatalf("Re-click GridDiag: %v", err)
+	}
+	tt.Frame()
+	dumpShot(tt, "fix3_crop_diagonals.png")
+
+	if diagImg != nil && noneImg != nil && pefAsset != nil {
+		cdst := st.Viewport.DisplayRect(stageW, 860, float32(pefAsset.Width), float32(pefAsset.Height), st.ActiveInsets())
+		diffCount := 0
+		for _, frac := range []float32{0.22, 0.35, 0.65, 0.78} {
+			px := int(math.Round(float64(cdst.X + cdst.W*frac)))
+			py := int(math.Round(float64(cdst.Y + cdst.H*frac)))
+			for dy := -2; dy <= 2; dy++ {
+				for dx := -2; dx <= 2; dx++ {
+					c1 := diagImg.RGBAAt(px+dx, py+dy)
+					c0 := noneImg.RGBAAt(px+dx, py+dy)
+					if c1 != c0 {
+						diffCount++
+					}
+				}
+			}
+		}
+		if diffCount == 0 {
+			t.Fatalf("expected Crop Diagonal grid (GridDiag) to draw visible diagonal pixels across crop frame")
+		}
+	}
+
+	// Activate Straighten Ruler -> verify Liquid Glass prompt capsule + CursorNone + slanted drag line
+	if err := tt.Click(tr.RulerToolBtn); err != nil {
+		t.Fatalf("Click RulerToolBtn: %v", err)
+	}
+	tt.Advance(180 * time.Millisecond)
+	tt.Frame()
+	tt.Move(cx, cy)
+	tt.Frame()
+	if got := tt.Cursor(); got != myui.CursorNone {
+		t.Fatalf("expected Straighten Ruler over image to use CursorNone + custom reticle, got %v", got)
+	}
+	if !tt.HasText(tr.RulerStageHint) {
+		t.Fatalf("expected Liquid Glass Straighten Ruler prompt capsule")
+	}
+	dumpShot(tt, "fix4_ruler_glass_prompt.png")
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+
+	// 5. Annotate Tab: Pen & Arrow single-layer cursors (CursorNone over image, zero extra dot)
+	if err := tt.Click(tr.AnnotateTool); err != nil {
+		t.Fatalf("Click AnnotateTool: %v", err)
+	}
+	tt.Advance(220 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click(tr.ToolPen); err != nil {
+		t.Fatalf("Click ToolPen: %v", err)
+	}
+	tt.Frame()
+	tt.Move(cx, cy)
+	tt.Frame()
+	if got := tt.Cursor(); got != myui.CursorNone {
+		t.Fatalf("expected Annotate Pen over image to use CursorNone + clean brush ring, got %v", got)
+	}
+	dumpShot(tt, "fix1_annotate_pen_cursor.png")
 }

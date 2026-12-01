@@ -35,6 +35,7 @@ func (a *AppUI) guardUnsavedBeforeSwitch(next func()) {
 		return
 	}
 	a.commitPendingText()
+	a.commitPendingCropIfActive()
 	if a.isEditingMode() && a.hasUnsavedEdits() {
 		a.pendingSwitchAction = next
 		a.savePrompt = savePromptSwitch
@@ -47,12 +48,17 @@ func (a *AppUI) guardUnsavedBeforeSwitch(next func()) {
 }
 
 func (a *AppUI) hasUnsavedEdits() bool {
-	return a.Recipe.IsModified() || a.State.Viewport.Rotation90 != 0 || a.hasAnnotations()
+	return a.Recipe.IsModified() || a.hasPendingCrop() || a.State.Viewport.Rotation90 != 0 || a.hasAnnotations()
 }
 
 func (a *AppUI) discardCurrentEdits() {
 	curPath := a.State.Playlist.Current()
 	a.Recipe.Reset()
+	a.adjustUI.autoActive = false
+	a.adjustUI.resetTransient()
+	a.cropUI.rulerActive = false
+	a.cropUI.rulerDragging = false
+	a.dial.mode = DialModeStraighten
 	a.State.Viewport.Rotation90 = 0
 	a.stage.lastRotation90 = 0
 	a.Annotations.ResetHard()
@@ -72,6 +78,7 @@ func (a *AppUI) discardCurrentEdits() {
 //   - If modified, opens the Save / Save As / Don't Save confirmation sheet.
 func (a *AppUI) requestFinishEditing() {
 	a.commitPendingText()
+	a.commitPendingCropIfActive()
 	if !a.hasUnsavedEdits() {
 		a.State.ExitQuickEdit()
 		return
@@ -82,6 +89,7 @@ func (a *AppUI) requestFinishEditing() {
 // openSaveChoiceModal opens the unified Save confirmation sheet from the right-sidebar Save button or Ctrl+S.
 func (a *AppUI) openSaveChoiceModal(_ *myui.Context) {
 	a.commitPendingText()
+	a.commitPendingCropIfActive()
 	if !a.State.HasImage() {
 		return
 	}

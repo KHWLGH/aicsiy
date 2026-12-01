@@ -11,7 +11,7 @@ import (
 )
 
 // buildHistogramCard computes the active (or live color-graded) 128-bin RGB/Luma column histogram
-// for asset and renders it with interactive channel filtering and tonal telemetry.
+// for asset and renders it with interactive channel filtering, clipping indicators, and tonal telemetry.
 func (a *AppUI) buildHistogramCard(c *myui.Context, asset *decoder.Asset, compact bool) {
 	if asset == nil {
 		return
@@ -27,30 +27,42 @@ func (a *AppUI) buildHistogramCard(c *myui.Context, asset *decoder.Asset, compac
 		if hc.valid &&
 			hc.path == curPath &&
 			hc.thumb == asset.Thumb &&
-			hc.exposure == rec.Exposure &&
-			hc.contrast == rec.Contrast &&
-			hc.highlights == rec.Highlights &&
-			hc.shadows == rec.Shadows &&
-			hc.warmth == rec.Warmth &&
-			hc.tint == rec.Tint &&
-			hc.vibrance == rec.Vibrance &&
-			hc.saturation == rec.Saturation {
+			hc.recipe.ColorEqualApprox(rec) {
 			hist = hc.hist
 		} else {
 			recCopy := rec
-			hist = cache.ComputeTransformedHistogram(asset.Thumb, func(r, g, b float64) (float64, float64, float64) {
-				return editor.EvalGradeSRGB(r, g, b, recCopy)
-			})
+			var lutPtr *editor.CurveLUT256
+			if recCopy.HasCurveEdits() {
+				built := editor.BuildCurveLUT256(recCopy)
+				lutPtr = &built
+			}
+			tb := asset.Thumb.Bounds()
+			tw, th := max(tb.Dx(), 1), max(tb.Dy(), 1)
+			hasVig := recCopy.Vignette < -0.05 || recCopy.Vignette > 0.05
+			if !hasVig {
+				hist = cache.ComputeTransformedHistogram(asset.Thumb, func(r, g, b float64) (float64, float64, float64) {
+					return editor.EvalGradeSRGBWithLUT(r, g, b, recCopy, lutPtr)
+				})
+			} else {
+				// Sample with spatial UV when Vignette is active so histogram reflects edge darkening/brightening too
+				idx := 0
+				stepX := max(tw/96, 1)
+				cols := max((tw+stepX-1)/stepX, 1)
+				stepY := max(th/96, 1)
+				rows := max((th+stepY-1)/stepY, 1)
+				hist = cache.ComputeTransformedHistogram(asset.Thumb, func(r, g, b float64) (float64, float64, float64) {
+					col := idx % cols
+					row := idx / cols
+					idx++
+					u := (float64(col) + 0.5) / float64(cols)
+					v := (float64(min(row, rows-1)) + 0.5) / float64(rows)
+					gr, gg, gb := editor.EvalGradeSRGBWithLUT(r, g, b, recCopy, lutPtr)
+					return editor.ApplyVignetteSRGB(gr, gg, gb, u, v, recCopy.Vignette)
+				})
+			}
 			hc.path = curPath
 			hc.thumb = asset.Thumb
-			hc.exposure = rec.Exposure
-			hc.contrast = rec.Contrast
-			hc.highlights = rec.Highlights
-			hc.shadows = rec.Shadows
-			hc.warmth = rec.Warmth
-			hc.tint = rec.Tint
-			hc.vibrance = rec.Vibrance
-			hc.saturation = rec.Saturation
+			hc.recipe = recCopy
 			hc.hist = hist
 			hc.valid = true
 		}
@@ -61,10 +73,10 @@ func (a *AppUI) buildHistogramCard(c *myui.Context, asset *decoder.Asset, compac
 		h = 68
 		key = "qe-hist"
 	}
-	a.renderHistogramCard(c, key, a.tr().HistogramHeading, hist, h, !compact)
+	a.renderHistogramCard(c, key, a.tr().HistogramHeading, hist, h, !compact, compact)
 }
 
-func (a *AppUI) renderHistogramCard(c *myui.Context, key, heading string, hist cache.Histogram, height float32, showStats bool) {
+func (a *AppUI) renderHistogramCard(c *myui.Context, key, heading string, hist cache.Histogram, height float32, showStats, showClipCorners bool) {
 	tr := a.tr()
 	ch := a.histChannel
 
@@ -166,13 +178,83 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, key, heading string, hist c
 			case 4:
 				drawBars(&hist.B, myui.RGBA(59, 130, 246, 0.65), myui.RGBA(147, 197, 253, 0.95), true)
 			default:
-				// Classic layered darkroom RGB + Luma column histogram
 				drawBars(&hist.B, myui.RGBA(59, 130, 246, 0.42), myui.Transparent, false)
 				drawBars(&hist.G, myui.RGBA(16, 185, 129, 0.38), myui.Transparent, false)
 				drawBars(&hist.R, myui.RGBA(239, 68, 68, 0.40), myui.Transparent, false)
 				drawBars(&hist.Luma, myui.RGBA(226, 232, 240, 0.42), myui.RGBA(248, 250, 252, 0.86), true)
 			}
 		})
+
+		// Lightroom-style embedded top-left (Blacks) & top-right (Whites) clipping indicators (zero extra height!)
+		if showClipCorners && hist.Valid {
+			box.Children(func() {
+				clipOn := a.grader != nil && a.grader.ShowClip
+				hasBlk := hist.BlackClipPct >= 0.15
+				hasWht := hist.WhiteClipPct >= 0.15
+
+				blkBtn := myui.Box(c.Key(key + "-clip-blk")).
+					Absolute().Top(5).Left(5).Size(15, 15).Radius(4).
+					Cursor(myui.CursorPointer).
+					Tooltip(fmt.Sprintf(tr.BlackClipTip, hist.BlackClipPct))
+				blkHov := blkBtn.Hovered()
+				blkBtn.Draw(func(p *myui.Painter, r myui.Rect) {
+					if clipOn || blkHov {
+						p.Fill(r, myui.RGBA(14, 18, 26, 0.78), 4)
+						bdr := myui.RGBA(255, 255, 255, 0.24)
+						if clipOn {
+							bdr = myui.RGBA(96, 165, 250, 0.72)
+						}
+						p.Stroke(r, bdr, 4, 1)
+					}
+					col := myui.RGBA(255, 255, 255, 0.22)
+					if hasBlk {
+						col = myui.RGB(96, 165, 250) // Ice-blue shadow crush indicator
+					} else if clipOn || blkHov {
+						col = myui.RGBA(255, 255, 255, 0.55)
+					}
+					tri := (&myui.Path{}).
+						MoveTo(r.X+3.5, r.Y+3.5).
+						LineTo(r.X+11.5, r.Y+3.5).
+						LineTo(r.X+3.5, r.Y+11.5).
+						Close()
+					p.FillPath(tri, col)
+				})
+				if blkBtn.Clicked() && a.grader != nil {
+					a.grader.ShowClip = !a.grader.ShowClip
+				}
+
+				whtBtn := myui.Box(c.Key(key + "-clip-wht")).
+					Absolute().Top(5).Right(5).Size(15, 15).Radius(4).
+					Cursor(myui.CursorPointer).
+					Tooltip(fmt.Sprintf(tr.WhiteClipTip, hist.WhiteClipPct))
+				whtHov := whtBtn.Hovered()
+				whtBtn.Draw(func(p *myui.Painter, r myui.Rect) {
+					if clipOn || whtHov {
+						p.Fill(r, myui.RGBA(14, 18, 26, 0.78), 4)
+						bdr := myui.RGBA(255, 255, 255, 0.24)
+						if clipOn {
+							bdr = myui.RGBA(248, 113, 113, 0.72)
+						}
+						p.Stroke(r, bdr, 4, 1)
+					}
+					col := myui.RGBA(255, 255, 255, 0.22)
+					if hasWht {
+						col = myui.RGB(248, 113, 113) // Coral-red highlight blow indicator
+					} else if clipOn || whtHov {
+						col = myui.RGBA(255, 255, 255, 0.55)
+					}
+					tri := (&myui.Path{}).
+						MoveTo(r.X+3.5, r.Y+3.5).
+						LineTo(r.X+11.5, r.Y+3.5).
+						LineTo(r.X+11.5, r.Y+11.5).
+						Close()
+					p.FillPath(tri, col)
+				})
+				if whtBtn.Clicked() && a.grader != nil {
+					a.grader.ShowClip = !a.grader.ShowClip
+				}
+			})
+		}
 
 		if showStats && hist.Valid {
 			myui.Row(c.Key(key + "-stats")).FillWidth().Gap(6).Children(func() {
@@ -188,9 +270,9 @@ func histStatChip(c *myui.Context, key, label, value string) {
 	chip := myui.Row(c.Key(key)).Grow(1).Padding(4, 7).AlignItems(myui.Center).Gap(4)
 	StyleMatteCard(chip, 7)
 	chip.Children(func() {
-		myui.Text(c, label).FontSize(9.5).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+		myui.Text(c, label).FontSize(10).FontWeight(500).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 		myui.Spacer(c)
-		myui.Text(c, value).FontSize(10).FontWeight(600).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+		myui.Text(c, value).FontSize(10.5).FontWeight(600).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 	})
 }
 
