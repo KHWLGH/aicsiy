@@ -42,8 +42,30 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	actualDrawerW := max(winW-stageW, 0)
 	rightOffset := max(126-actualDrawerW, 16)
 
-	// 1. Welcome Screen Top Bar (top-left left completely open — no duplicate brand pill!)
+	// 1. Welcome Screen Top Bar: [Brand Icon + Name Pill] .................... [New Win | ⚙] [ - | □ | × ]
 	if !st.HasImage() {
+		brandPill := myui.Row(c.Key("brand-pill")).
+			Absolute().Top(12).Left(16).
+			Height(36).Padding(0, 14).Gap(8).
+			AlignItems(myui.Center).
+			Transition(topBarEnterTransition).
+			Cursor(myui.CursorPointer).
+			Tooltip(tr.OpenImageAction)
+		brandHov := brandPill.Hovered()
+		if brandHov {
+			topHovered = true
+		}
+		a.styleStagePill(brandPill, 18, false, brandHov, false)
+		brandPill.Children(func() {
+			if brandIconBitmap != nil {
+				myui.Image(c, brandIconBitmap).Size(18, 18).Radius(4).Shrink(0)
+			}
+			myui.Text(c, "aicsiy").FontSize(13).Bold().TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+		})
+		if brandPill.Clicked() {
+			a.openFilePicker()
+		}
+
 		utilPill := myui.Row(c.Key("welcome-util-pill")).
 			Absolute().Top(12).Right(rightOffset).
 			Height(36).Padding(4, 6).Gap(2).

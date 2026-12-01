@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"image"
 	"math"
-	"os"
-	"path/filepath"
 	"time"
 
 	"aicsiy/internal/app"
@@ -574,241 +572,140 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 	tr := a.tr()
 	cmd := cmdKeySymbol()
 
-	contentW := clamp32F(st.StageW-104, 380, 720)
+	compact := st.StageW < 520
+	pillH := float32(42) // shared diameter for both the hero capsule and the 2 circular icon buttons
+	outerPad := float32(6)
+	innerGap := float32(6)
+	heroMinW := float32(180)
+	heroPadX := float32(28)
+	heroIco := float32(18)
+	heroFont := float32(14.5)
+	circleIco := float32(17)
 
-	primaryCol := ColorTextPrimary
-	subCol := myui.Hex("#94A3B8")
-	mutedCol := myui.Hex("#8B95A5")
-	linkCol := ColorAccentBright
-	linkHovCol := myui.Hex("#BAE6FD")
-	icoBaseCol := ColorAccentCyan
-	rowHovBg := myui.RGBA(255, 255, 255, 0.10)
-	rowHovBorder := myui.RGBA(255, 255, 255, 0.14)
-	shadowAlpha := float32(0.42)
+	if compact {
+		pillH = 36
+		outerPad = 5
+		innerGap = 5
+		heroMinW = 136
+		heroPadX = 20
+		heroIco = 16
+		heroFont = 13.5
+		circleIco = 15
+	}
 
-	// Open, borderless Viewer Welcome with symmetric [ Start (Left) | Recent (Right) ] columns
+	barH := pillH + outerPad*2
+	barRadius := barH * 0.5
+	pillRadius := pillH * 0.5
+	useTextShadow := !st.Settings.ReduceTransparency
+
+	// Asymmetric Centered Nested-Capsule Welcome Bar:
+	// [       🖼 打开图片       ]  ( 📁 )  ( 📋 )
 	empty := myui.Column(c.Key("empty-darkroom")).
-		Fill().Center().Padding(36, 32, 32, 32).
+		Fill().Center().Padding(44, 24, 32, 24).
 		DragWindow()
 
 	empty.Children(func() {
-		col := myui.Column(c.Key("welcome-vscode-layout")).
-			Width(contentW).
-			AlignItems(myui.Start).
-			Gap(30).
+		bar := myui.Row(c.Key("welcome-glass-actions")).
+			Height(barH).
+			Padding(outerPad).
+			Gap(innerGap).
+			AlignItems(myui.Center).
+			Justify(myui.Center).
 			Transition(myui.ElementTransition{
 				Duration: 180 * time.Millisecond,
-				Enter:    &myui.Motion{Y: 6, Opacity: 0},
+				Enter:    &myui.Motion{Y: 8, Opacity: 0},
 			})
+		a.styleStagePill(bar, barRadius, false, false, false)
 
-		col.Children(func() {
-			// 1. Clean Editorial Brand Header: App Icon on the left + "aicsiy" & "All I Can See Is You" on the right
-			myui.Row(c.Key("welcome-header")).AlignItems(myui.Center).Gap(16).Children(func() {
-				if brandIconBitmap != nil {
-					myui.Box(c.Key("welcome-brand-icon")).
-						Size(56, 56).Radius(13).Shrink(0).
-						Border(1, myui.RGBA(255, 255, 255, 0.14)).
-						Shadow(0, 8, 22, 0, myui.RGBA(0, 0, 0, 0.30)).
-						Children(func() {
-							myui.Image(c, brandIconBitmap).Size(56, 56).Radius(13)
-						})
+		bar.Children(func() {
+			// 1. Primary Hero Nested Capsule: 打开图片
+			hero := myui.Row(c.Key("welcome-open-btn")).
+				Height(pillH).
+				MinWidth(heroMinW).
+				Padding(0, heroPadX).
+				Gap(9).
+				AlignItems(myui.Center).
+				Justify(myui.Center).
+				Shrink(0).
+				Radius(pillRadius).
+				Transition(myui.ElementTransition{Duration: 120 * time.Millisecond, Colors: true}).
+				Cursor(myui.CursorPointer).
+				Tooltip(tr.OpenImageAction + " (" + cmd + "O)").
+				Label(tr.WelcomeOpenBtn)
+
+			heroHov := hero.Hovered()
+			heroBg := myui.RGBA(56, 189, 248, 0.15)
+			heroBorder := myui.RGBA(125, 211, 252, 0.34)
+			heroIcoCol := ColorAccentBright
+			heroTxtCol := ColorTextPrimary
+			if st.Settings.IncreaseContrast {
+				heroBorder = myui.RGBA(125, 211, 252, 0.55)
+			}
+			if heroHov {
+				heroBg = myui.RGBA(56, 189, 248, 0.24)
+				heroBorder = myui.RGBA(186, 230, 253, 0.56)
+				heroIcoCol = myui.Hex("#E0F2FE")
+				heroTxtCol = myui.Hex("#FFFFFF")
+			}
+			hero.Background(heroBg).Border(1, heroBorder)
+			hero.Children(func() {
+				myui.Icon(c, IconImageFrame).Size(heroIco, heroIco).TextColor(heroIcoCol).Shrink(0)
+				txt := myui.Text(c, tr.WelcomeOpenBtn).
+					FontSize(heroFont).
+					FontWeight(600).
+					TextColor(heroTxtCol).
+					NoWrap().
+					Shrink(0)
+				if useTextShadow {
+					txt.TextShadow(0, 1, 5, myui.RGBA(0, 0, 0, 0.34))
 				}
-				myui.Column(c.Key("welcome-brand-titles")).AlignItems(myui.Start).Gap(4).Children(func() {
-					t1 := myui.Text(c, "aicsiy").
-						FontSize(30).FontWeight(600).TextColor(primaryCol).
-						NoWrap().Shrink(0)
-					t2 := myui.Text(c, tr.WelcomeHeroSub).
-						FontSize(15.5).FontWeight(400).TextColor(subCol).
-						NoWrap().Shrink(0)
-					if shadowAlpha > 0 {
-						t1.TextShadow(0, 1, 8, myui.RGBA(0, 0, 0, shadowAlpha))
-						t2.TextShadow(0, 1, 6, myui.RGBA(0, 0, 0, shadowAlpha*0.85))
-					}
+			})
+			if hero.Clicked() {
+				a.openFilePicker()
+			}
+
+			// 2. Secondary Circular Nested Capsules (icon-only, exact same diameter pillH)
+			circleBtn := func(key string, ico *myui.SVG, label, tip string, onClick func()) {
+				btn := myui.Box(c.Key(key)).
+					Size(pillH, pillH).
+					Center().
+					Shrink(0).
+					Radius(pillRadius).
+					Transition(myui.ElementTransition{Duration: 120 * time.Millisecond, Colors: true}).
+					Cursor(myui.CursorPointer).
+					Tooltip(tip).
+					Label(label)
+
+				hov := btn.Hovered()
+				bg := myui.RGBA(255, 255, 255, 0.065)
+				border := myui.RGBA(255, 255, 255, 0.12)
+				icoCol := ColorTextSecondary
+				if st.Settings.IncreaseContrast {
+					border = myui.RGBA(255, 255, 255, 0.28)
+					icoCol = ColorTextPrimary
+				}
+				if hov {
+					bg = myui.RGBA(255, 255, 255, 0.14)
+					border = myui.RGBA(125, 211, 252, 0.40)
+					icoCol = ColorAccentBright
+				}
+				btn.Background(bg).Border(1, border)
+
+				btn.Children(func() {
+					myui.Icon(c, ico).Size(circleIco, circleIco).TextColor(icoCol).Shrink(0)
 				})
-			})
 
-			buildStartColumn := func() {
-				myui.Column(c.Key("welcome-start-sec")).
-					Grow(1).Shrink(1).Basis(0).MinWidth(180).
-					AlignItems(myui.Start).Gap(4).
-					Children(func() {
-						sh := myui.Text(c, tr.WelcomeStartHeading).
-							Margin(0, 0, 4, 0).
-							FontSize(13.5).FontWeight(600).TextColor(primaryCol).
-							NoWrap()
-						if shadowAlpha > 0 {
-							sh.TextShadow(0, 1, 5, myui.RGBA(0, 0, 0, shadowAlpha*0.85))
-						}
-
-						startAction := func(key string, ico *myui.SVG, label, shortcut, tip string, onClick func()) {
-							row := myui.Row(c.Key(key)).
-								Height(30).Padding(0, 10, 0, 8).Margin(0, 0, 0, -8).Gap(9).
-								AlignItems(myui.Center).Radius(8).
-								Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
-								Cursor(myui.CursorPointer).
-								Label(label)
-							if tip != "" {
-								row.Tooltip(tip)
-							}
-							hov := row.Hovered()
-							txtCol := linkCol
-							icoCol := icoBaseCol
-							if hov {
-								row.Background(rowHovBg).Border(1, rowHovBorder)
-								txtCol = linkHovCol
-								icoCol = linkHovCol
-							}
-							row.Children(func() {
-								myui.Icon(c, ico).Size(15, 15).TextColor(icoCol).Shrink(0)
-								lt := myui.Text(c, label).FontSize(13).FontWeight(500).TextColor(txtCol).NoWrap().Shrink(0)
-								if shadowAlpha > 0 {
-									lt.TextShadow(0, 1, 4, myui.RGBA(0, 0, 0, shadowAlpha*0.75))
-								}
-								if shortcut != "" && hov {
-									myui.Text(c, shortcut).Margin(0, 0, 0, 6).
-										FontSize(10.5).Font("monospace").TextColor(mutedCol).NoWrap().Shrink(0)
-								}
-							})
-							if row.Clicked() && onClick != nil {
-								onClick()
-							}
-						}
-
-						startAction("welcome-open-btn", IconImageFrame, tr.WelcomeOpenBtn, cmd+"O", tr.OpenImageAction+" ("+cmd+"O)", func() {
-							a.openFilePicker()
-						})
-						startAction("welcome-folder-btn", IconFolder, tr.OpenFolderBtn, "", "", func() {
-							a.openFolderPicker()
-						})
-						startAction("welcome-paste-btn", IconPaste, tr.PasteBtn, cmd+"V", tr.PasteTip, func() {
-							a.pasteFromClipboard(c)
-						})
-						startAction("welcome-newwin-btn", IconNewWindow, tr.MenuNewWindow, cmd+"N", tr.NewWindowTip, func() {
-							a.openNewWindow(c)
-						})
-					})
-			}
-
-			buildRecentColumn := func() {
-				validRecents := make([]string, 0, 6)
-				for _, rp := range st.Settings.RecentFiles {
-					if rp == "" {
-						continue
-					}
-					if _, err := os.Stat(rp); err == nil {
-						validRecents = append(validRecents, rp)
-						if len(validRecents) >= 6 {
-							break
-						}
-					}
+				if btn.Clicked() && onClick != nil {
+					onClick()
 				}
-
-				myui.Column(c.Key("welcome-recent-sec")).
-					Grow(1).Shrink(1).Basis(0).MinWidth(200).
-					AlignItems(myui.Start).Gap(4).
-					Children(func() {
-						myui.Row(c).FillWidth().Margin(0, 0, 4, 0).AlignItems(myui.Center).Gap(10).Children(func() {
-							rh := myui.Text(c, tr.WelcomeRecentHeading).
-								FontSize(13.5).FontWeight(600).TextColor(primaryCol).
-								NoWrap()
-							if shadowAlpha > 0 {
-								rh.TextShadow(0, 1, 5, myui.RGBA(0, 0, 0, shadowAlpha*0.85))
-							}
-							if len(validRecents) > 0 {
-								clrBtn := myui.Box(c.Key("welcome-recent-clear")).
-									Height(22).Padding(0, 7).Center().Radius(6).
-									Cursor(myui.CursorPointer).
-									Label(tr.WelcomeRecentClear)
-								clrFg := mutedCol
-								if clrBtn.Hovered() {
-									clrBtn.Background(rowHovBg)
-									clrFg = primaryCol
-								}
-								clrBtn.Children(func() {
-									myui.Text(c, tr.WelcomeRecentClear).FontSize(11).TextColor(clrFg).NoWrap().Shrink(0)
-								})
-								if clrBtn.Clicked() {
-									st.ClearRecentFiles()
-								}
-							}
-						})
-
-						if len(validRecents) == 0 {
-							myui.Row(c.Key("welcome-recent-empty")).FillWidth().AlignItems(myui.Center).Wrap().Children(func() {
-								p1 := myui.Text(c, tr.WelcomeRecentEmptyPre).
-									FontSize(12.5).TextColor(subCol)
-								inlineOpen := myui.Box(c.Key("welcome-recent-open-inline")).
-									Padding(1, 4).Radius(5).
-									Cursor(myui.CursorPointer).
-									Label(tr.WelcomeOpenBtn)
-								inlineCol := linkCol
-								if inlineOpen.Hovered() {
-									inlineOpen.Background(rowHovBg)
-									inlineCol = linkHovCol
-								}
-								inlineOpen.Children(func() {
-									myui.Text(c, tr.WelcomeOpenBtn).FontSize(12.5).FontWeight(500).TextColor(inlineCol).NoWrap()
-								})
-								if inlineOpen.Clicked() {
-									a.openFilePicker()
-								}
-								p2 := myui.Text(c, tr.WelcomeRecentEmptyPost).
-									FontSize(12.5).TextColor(subCol)
-								if shadowAlpha > 0 {
-									p1.TextShadow(0, 1, 4, myui.RGBA(0, 0, 0, shadowAlpha*0.75))
-									p2.TextShadow(0, 1, 4, myui.RGBA(0, 0, 0, shadowAlpha*0.75))
-								}
-							})
-						} else {
-							for i, rp := range validRecents {
-								rp := rp
-								baseName := filepath.Base(rp)
-								parentDir := filepath.Dir(rp)
-								recRow := myui.Row(c.Key(fmt.Sprintf("welcome-recent-%d", i))).
-									FillWidth().Height(28).Padding(0, 8).Margin(0, 0, 0, -8).Gap(8).
-									AlignItems(myui.Center).Radius(7).
-									Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
-									Cursor(myui.CursorPointer).
-									Tooltip(rp).
-									Label(baseName)
-								hov := recRow.Hovered()
-								nameCol := linkCol
-								if hov {
-									recRow.Background(rowHovBg)
-									nameCol = linkHovCol
-								}
-								recRow.Children(func() {
-									nt := myui.Text(c, baseName).FontSize(12.5).FontWeight(500).TextColor(nameCol).NoWrap().Shrink(0)
-									if shadowAlpha > 0 {
-										nt.TextShadow(0, 1, 4, myui.RGBA(0, 0, 0, shadowAlpha*0.75))
-									}
-									myui.Text(c, parentDir).Grow(1).MinWidth(0).FontSize(11.5).TextColor(mutedCol).
-										SingleLine().TruncateMiddle()
-								})
-								if recRow.Clicked() {
-									a.requestOpenTargets([]string{rp})
-								}
-							}
-						}
-					})
 			}
 
-			// 2. Symmetric Two-Column Body: [ Start (Left) | Recent (Right) ]
-			if st.StageW >= 540 {
-				myui.Row(c.Key("welcome-body-row")).
-					FillWidth().AlignItems(myui.Start).Gap(44).
-					Children(func() {
-						buildStartColumn()
-						buildRecentColumn()
-					})
-			} else {
-				myui.Column(c.Key("welcome-body-col")).
-					FillWidth().AlignItems(myui.Start).Gap(22).
-					Children(func() {
-						buildStartColumn()
-						buildRecentColumn()
-					})
-			}
+			circleBtn("welcome-folder-btn", IconFolder, tr.OpenFolderBtn, tr.OpenFolderBtn, func() {
+				a.openFolderPicker()
+			})
+			circleBtn("welcome-paste-btn", IconPaste, tr.PasteBtn, tr.PasteTip, func() {
+				a.pasteFromClipboard(c)
+			})
 		})
 	})
 }

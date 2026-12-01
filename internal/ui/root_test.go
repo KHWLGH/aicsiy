@@ -733,14 +733,14 @@ func TestInspectorBentoHierarchyConciseSettingsAndZoomedCropAlignment(t *testing
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.Frame()
 
-	// 1. Welcome renders open VS Code-style viewer layout (brand + Start + Recent, no phonetic badge)
-	for _, want := range []string{"aicsiy", "启动", "最近"} {
+	// 1. Welcome renders top-left brand capsule + 3 large horizontal Liquid Glass actions (no phonetic badge or Start/Recent clutter)
+	for _, want := range []string{"aicsiy", "打开图片", "打开文件夹", "粘贴"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Welcome screen missing %q; got: %v", want, tt.Texts())
 		}
 	}
-	if tt.HasText("/ˈaɪ.siː/") {
-		t.Fatalf("Welcome screen should omit redundant phonetic badge")
+	if tt.HasText("/ˈaɪ.siː/") || tt.HasText("启动") || tt.HasText("最近") {
+		t.Fatalf("Welcome screen should omit redundant badges/sections; got: %v", tt.Texts())
 	}
 
 	// 2. Open image & expand Inspector -> verify structured 2x2 Bento Grid & ZERO "·" in Inspector texts
@@ -838,14 +838,14 @@ func TestDialExactImageCenterlineAndSaveConfirmationFlows(t *testing.T) {
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.Frame()
 
-	// 1. VS Code-style Welcome renders brand, Start actions & Recent without legacy format tag wall
-	for _, want := range []string{"aicsiy", "启动", "最近", "打开图片", "打开文件夹", "粘贴"} {
+	// 1. Welcome renders top-left brand capsule & 3 horizontal Liquid Glass actions without legacy format wall or Start/Recent columns
+	for _, want := range []string{"aicsiy", "打开图片", "打开文件夹", "粘贴"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Welcome stage missing %q; got: %v", want, tt.Texts())
 		}
 	}
-	if tt.HasText("PNG / JPG / WebP") {
-		t.Fatalf("Redesigned Welcome stage must not render legacy multi-box format wall")
+	if tt.HasText("PNG / JPG / WebP") || tt.HasText("启动") || tt.HasText("最近") {
+		t.Fatalf("Redesigned Welcome stage must not render legacy format wall or Start/Recent sections")
 	}
 
 	// 2. Open image & enter Quick Edit -> switch to Crop tab -> verify Straighten Dial aligns strictly on the image's horizontal centerline!
@@ -1718,15 +1718,15 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.Frame()
 
-	// 1. Open VS Code-style Welcome: Start & Recent sections, NO redundant format list or duplicate top-bar "打开"
-	for _, want := range []string{"aicsiy", "启动", "最近", "打开图片", "打开文件夹", "粘贴"} {
+	// 1. Minimalist Liquid Glass Welcome: top-left brand pill + 3 large horizontal actions, NO redundant format list or Start/Recent
+	for _, want := range []string{"aicsiy", "打开图片", "打开文件夹", "粘贴"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Welcome screen missing %q; got: %v", want, tt.Texts())
 		}
 	}
-	for _, removed := range []string{"RAW", "HEIC", "AVIF", "JXL"} {
+	for _, removed := range []string{"RAW", "HEIC", "AVIF", "JXL", "启动", "最近"} {
 		if tt.HasText(removed) {
-			t.Fatalf("Welcome screen should omit redundant format badge %q; texts=%v", removed, tt.Texts())
+			t.Fatalf("Welcome screen should omit redundant element %q; texts=%v", removed, tt.Texts())
 		}
 	}
 	for _, txt := range tt.Texts() {
@@ -1876,15 +1876,15 @@ func TestWelcomeReadabilityMinimalSettingsOpenChoiceEraserAndCameraZoom(t *testi
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.Frame()
 
-	// 1. VS Code-style Welcome omits redundant format list & renders Start + Recent + primary actions
-	for _, want := range []string{"启动", "最近", "打开图片", "打开文件夹", "粘贴"} {
+	// 1. Liquid Glass Welcome omits redundant format list & Start/Recent, rendering only primary actions
+	for _, want := range []string{"aicsiy", "打开图片", "打开文件夹", "粘贴"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Welcome missing %q; texts=%v", want, tt.Texts())
 		}
 	}
-	for _, gone := range []string{"RAW", "HEIC", "AVIF", "JXL", "WebP"} {
+	for _, gone := range []string{"RAW", "HEIC", "AVIF", "JXL", "WebP", "启动", "最近"} {
 		if tt.HasText(gone) {
-			t.Fatalf("Welcome must NOT render redundant format badge %q", gone)
+			t.Fatalf("Welcome must NOT render redundant element %q", gone)
 		}
 	}
 
@@ -2116,17 +2116,19 @@ func TestVSCodeWelcomeIOSZoomFastEraserCustomSizeAndFontSearch(t *testing.T) {
 	tt := myui.NewTester(uiApp.View, 1200, 760)
 	tt.Frame()
 
-	// 1. VS Code-inspired Welcome page (Start + empty Recent)
-	for _, want := range []string{"aicsiy", "启动", "打开图片", "打开文件夹", "粘贴", "新建窗口", "最近"} {
+	// 1. Minimalist Liquid Glass Welcome page (top-left brand pill + 3 horizontal actions, no Start/Recent/Clear)
+	for _, want := range []string{"aicsiy", "打开图片", "打开文件夹", "粘贴"} {
 		if !tt.HasText(want) {
-			t.Fatalf("VS Code welcome missing %q; texts=%v", want, tt.Texts())
+			t.Fatalf("Welcome missing %q; texts=%v", want, tt.Texts())
 		}
 	}
-	if tt.HasText("镜头变焦") || tt.HasText("清空") {
-		t.Fatalf("empty welcome should not show 清空 before opening images; texts=%v", tt.Texts())
+	for _, gone := range []string{"镜头变焦", "启动", "最近", "清空", "All I Can See Is You"} {
+		if tt.HasText(gone) {
+			t.Fatalf("Welcome should not show %q; texts=%v", gone, tt.Texts())
+		}
 	}
 
-	// Open image -> records in RecentFiles -> close image -> Recent list shows file & 清空
+	// Open image -> records in RecentFiles -> close image -> Welcome stays clean without Recent clutter
 	st.OpenPath(img1)
 	waitReady(t, st)
 	tt.Frame()
@@ -2135,15 +2137,12 @@ func TestVSCodeWelcomeIOSZoomFastEraserCustomSizeAndFontSearch(t *testing.T) {
 	}
 	st.CloseImage()
 	tt.Frame()
-	if !tt.HasText("recent_photo.png") || !tt.HasText("清空") {
-		t.Fatalf("expected Recent list on Welcome to show recent_photo.png and 清空; texts=%v", tt.Texts())
+	if tt.HasText("recent_photo.png") || tt.HasText("清空") {
+		t.Fatalf("Welcome should only retain the 3 horizontal actions without recent file list; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("清空"); err != nil {
-		t.Fatalf("Click 清空 recent files failed: %v", err)
-	}
-	tt.Frame()
-	if len(st.Settings.RecentFiles) != 0 || tt.HasText("recent_photo.png") {
-		t.Fatalf("expected 清空 to wipe RecentFiles, got %v", st.Settings.RecentFiles)
+	st.ClearRecentFiles()
+	if len(st.Settings.RecentFiles) != 0 {
+		t.Fatalf("expected ClearRecentFiles to wipe RecentFiles, got %v", st.Settings.RecentFiles)
 	}
 
 	// Re-open image for Zoom, Eraser, Custom Size & Font Search checks
@@ -2288,19 +2287,13 @@ func TestWelcomeIconSettingsAlignmentZeroOffsetZoomAndStreamlinedEditTabs(t *tes
 	tt := myui.NewTester(uiApp.View, 1280, 820)
 	tt.Frame()
 
-	// 1. Welcome page: subtitle is "All I Can See Is You" (even in Chinese) and icon sits on the left of title stack
-	if !tt.HasText("All I Can See Is You") || tt.HasText("暗房看图 · 轻量快编") {
-		t.Fatalf("expected Welcome subtitle 'All I Can See Is You'; texts=%v", tt.Texts())
+	// 1. Welcome page: top-left brand-pill ("aicsiy") is anchored in the top-left corner, and no center hero subtitle remains
+	if tt.HasText("All I Can See Is You") || tt.HasText("暗房看图 · 轻量快编") {
+		t.Fatalf("Welcome should omit center hero subtitle; texts=%v", tt.Texts())
 	}
-	titleRect, okTitle := tt.Find("All I Can See Is You")
-	if !okTitle {
-		t.Fatalf("could not locate 'All I Can See Is You' on Welcome screen")
-	}
-	// Because the 56x56 brand icon + 16px gap sits on the left inside welcome-header,
-	// titleRect.X must be indented ~72px to the right of the Start section heading ("启动")!
-	startRect, okStart := tt.Find("启动")
-	if !okStart || titleRect.X < startRect.X+60 {
-		t.Fatalf("expected Welcome brand icon on the left indenting title stack by ~72px; startX=%.1f titleX=%.1f", startRect.X, titleRect.X)
+	brandRect, okBrand := tt.Find("aicsiy")
+	if !okBrand || brandRect.X > 80 || brandRect.Y > 40 {
+		t.Fatalf("expected top-left brand-pill 'aicsiy' near (16,12); found=%v rect=%+v", okBrand, brandRect)
 	}
 
 	// 2. Settings layout & alignment: all Appearance sections & reset button fit cleanly inside dialog without clipping
@@ -2520,17 +2513,34 @@ func TestSymmetricWelcomeGnomeSettingsFiveCanvasStylesAndAlphaGrid(t *testing.T)
 	tt := myui.NewTester(uiApp.View, 1280, 820)
 	tt.Frame()
 
-	// 1. Welcome page: top-left brand-pill must be absent, and Start (left) + Recent (right) must sit symmetrically side-by-side
-	if _, hasBrandPill := tt.Find("返回空暗房欢迎页"); hasBrandPill {
-		t.Fatalf("Welcome screen must NOT render redundant top-left brand-pill")
+	// 1. Welcome page: top-left brand-pill ("aicsiy") + centered horizontal Liquid Glass bar with 3 nested capsules
+	brandRect, okBrand := tt.Find("aicsiy")
+	if !okBrand || brandRect.X > 80 || brandRect.Y > 40 {
+		t.Fatalf("expected top-left brand-pill 'aicsiy', got ok=%v rect=%+v", okBrand, brandRect)
 	}
-	startRect, okStart := tt.Find("启动")
-	recentRect, okRecent := tt.Find("最近")
-	if !okStart || !okRecent {
-		t.Fatalf("expected both '启动' and '最近' on Welcome screen; start=%v recent=%v", okStart, okRecent)
+	openRect, okOpen := tt.Find("打开图片")
+	folderRect, okFolder := tt.Find("打开文件夹")
+	pasteRect, okPaste := tt.Find("粘贴")
+	if !okOpen || !okFolder || !okPaste {
+		t.Fatalf("expected 3 Welcome nested capsules (打开图片, 打开文件夹, 粘贴); got (%v, %v, %v)", okOpen, okFolder, okPaste)
 	}
-	if math.Abs(float64(startRect.Y-recentRect.Y)) > 2.0 || recentRect.X < startRect.X+180 {
-		t.Fatalf("expected symmetric side-by-side Start (left) and Recent (right): start=%+v recent=%+v", startRect, recentRect)
+	if math.Abs(float64(openRect.H-folderRect.H)) > 1.0 || math.Abs(float64(openRect.H-pasteRect.H)) > 1.0 ||
+		math.Abs(float64(folderRect.W-folderRect.H)) > 1.0 || math.Abs(float64(pasteRect.W-pasteRect.H)) > 1.0 ||
+		openRect.W < folderRect.W+100 {
+		t.Fatalf("expected asymmetric nested bar ([wide 打开图片] + 2 circular icon buttons of same diameter), got open=%+v folder=%+v paste=%+v", openRect, folderRect, pasteRect)
+	}
+	openCY := openRect.Y + openRect.H*0.5
+	folderCY := folderRect.Y + folderRect.H*0.5
+	pasteCY := pasteRect.Y + pasteRect.H*0.5
+	if math.Abs(float64(openCY-folderCY)) > 1.0 || math.Abs(float64(folderCY-pasteCY)) > 1.0 ||
+		!(openRect.X < folderRect.X && folderRect.X < pasteRect.X) {
+		t.Fatalf("expected horizontal centerline-aligned row [打开图片 | 打开文件夹 | 粘贴], got open=%+v folder=%+v paste=%+v", openRect, folderRect, pasteRect)
+	}
+	if err := tt.Click("打开文件夹"); err != nil {
+		t.Fatalf("Click 打开文件夹 card failed: %v", err)
+	}
+	if host.openFolderCalled != 1 {
+		t.Fatalf("expected clicking 打开文件夹 card to invoke OpenFolderDialog once, got %d", host.openFolderCalled)
 	}
 
 	// 2. GNOME-style Settings: all 3 canvas presentation cards & Transparency Grid switch fit cleanly inside dialog

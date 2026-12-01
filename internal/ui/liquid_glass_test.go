@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"aicsiy/internal/app"
+	"aicsiy/internal/i18n"
+
 	myui "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 )
@@ -408,5 +411,65 @@ func TestGlassShadersRender(t *testing.T) {
 			blur:       0.45,
 		})
 		maybeDumpGlassPNG(t, "dock_edge_preview.png", img)
+	}
+}
+
+func TestWelcomeHorizontalLiquidGlassLayout(t *testing.T) {
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangZH
+	uiApp := NewAppUI(st)
+
+	tt := myui.NewTester(uiApp.View, 1120, 720)
+	tt.Frame()
+
+	brandRect, okBrand := tt.Find("aicsiy")
+	openRect, okOpen := tt.Find("打开图片")
+	folderRect, okFolder := tt.Find("打开文件夹")
+	pasteRect, okPaste := tt.Find("粘贴")
+	if !okBrand || !okOpen || !okFolder || !okPaste {
+		t.Fatalf("missing welcome elements: brand=%v open=%v folder=%v paste=%v", okBrand, okOpen, okFolder, okPaste)
+	}
+	if brandRect.X > 80 || brandRect.Y > 40 {
+		t.Fatalf("brand pill not in top-left corner: %+v", brandRect)
+	}
+	openCY := openRect.Y + openRect.H*0.5
+	folderCY := folderRect.Y + folderRect.H*0.5
+	pasteCY := pasteRect.Y + pasteRect.H*0.5
+	if math.Abs(float64(openRect.H-folderRect.H)) > 1.0 || math.Abs(float64(openRect.H-pasteRect.H)) > 1.0 ||
+		math.Abs(float64(folderRect.W-folderRect.H)) > 1.0 || math.Abs(float64(pasteRect.W-pasteRect.H)) > 1.0 ||
+		openRect.W < folderRect.W+100 {
+		t.Fatalf("expected asymmetric sizing (wide 打开图片 + 2 equal-diameter circular icon buttons): open=%+v folder=%+v paste=%+v", openRect, folderRect, pasteRect)
+	}
+	if math.Abs(float64(openCY-folderCY)) > 1 || math.Abs(float64(folderCY-pasteCY)) > 1 ||
+		!(openRect.X+openRect.W < folderRect.X && folderRect.X+folderRect.W < pasteRect.X) {
+		t.Fatalf("expected non-overlapping horizontal row: open=%+v folder=%+v paste=%+v", openRect, folderRect, pasteRect)
+	}
+
+	// Dump resting visual state & test clicking brand-pill + cards.
+	maybeDumpGlassPNG(t, "welcome_preview.png", tt.Image())
+
+	tt.ClickAt(brandRect.X+brandRect.W*0.5, brandRect.Y+brandRect.H*0.5)
+	if host.openFileCalled != 1 {
+		t.Fatalf("expected clicking top-left brand pill to open file dialog, got %d", host.openFileCalled)
+	}
+	if err := tt.Click("打开图片"); err != nil || host.openFileCalled != 2 {
+		t.Fatalf("expected clicking 打开图片 card to open file dialog (count=2), err=%v count=%d", err, host.openFileCalled)
+	}
+	if err := tt.Click("打开文件夹"); err != nil || host.openFolderCalled != 1 {
+		t.Fatalf("expected clicking 打开文件夹 card to open folder dialog, err=%v count=%d", err, host.openFolderCalled)
+	}
+
+	// Compact window check: all 3 cards remain horizontally side-by-side inside bounds.
+	ttCompact := myui.NewTester(uiApp.View, 560, 480)
+	ttCompact.Frame()
+	cOpen, ok1 := ttCompact.Find("打开图片")
+	cFolder, ok2 := ttCompact.Find("打开文件夹")
+	cPaste, ok3 := ttCompact.Find("粘贴")
+	if !ok1 || !ok2 || !ok3 || cOpen.X < 0 || cPaste.X+cPaste.W > 560 ||
+		cOpen.W < cFolder.W+80 || math.Abs(float64(cOpen.H-cFolder.H)) > 1 ||
+		math.Abs(float64(cFolder.W-cFolder.H)) > 1 || math.Abs(float64(cPaste.W-cPaste.H)) > 1 ||
+		math.Abs(float64((cOpen.Y+cOpen.H*0.5)-(cPaste.Y+cPaste.H*0.5))) > 1 {
+		t.Fatalf("compact welcome cards overflowed or broke geometry: open=%+v folder=%+v paste=%+v", cOpen, cFolder, cPaste)
 	}
 }
