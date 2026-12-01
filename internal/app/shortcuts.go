@@ -1,0 +1,525 @@
+package app
+
+import (
+	"runtime"
+	"strings"
+
+	myui "github.com/egoist/mygo/ui"
+)
+
+// ShortcutID uniquely identifies a customizable keyboard action across aicsiy.
+type ShortcutID string
+
+const (
+	// Group 1: Viewing & Stage
+	ShortcutPrevImage     ShortcutID = "prev_image"
+	ShortcutNextImage     ShortcutID = "next_image"
+	ShortcutFitStage      ShortcutID = "fit_stage"
+	ShortcutActualSize    ShortcutID = "actual_size"
+	ShortcutZoomIn        ShortcutID = "zoom_in"
+	ShortcutZoomOut       ShortcutID = "zoom_out"
+	ShortcutPureCanvas    ShortcutID = "pure_canvas"
+	ShortcutFullscreen    ShortcutID = "fullscreen"
+	ShortcutInspector     ShortcutID = "inspector"
+	ShortcutFilmstrip     ShortcutID = "filmstrip"
+	ShortcutPin           ShortcutID = "pin"
+	ShortcutPixelZoom     ShortcutID = "pixel_zoom"
+	ShortcutCycleBackdrop ShortcutID = "cycle_backdrop"
+	ShortcutTrashFile     ShortcutID = "trash_file"
+
+	// Group 2: Quick Edit & Annotate
+	ShortcutQuickEdit    ShortcutID = "quick_edit"
+	ShortcutCropTab      ShortcutID = "crop_tab"
+	ShortcutAnnotateTab  ShortcutID = "annotate_tab"
+	ShortcutHoldOriginal ShortcutID = "hold_original"
+	ShortcutClipWarn     ShortcutID = "clip_warn"
+	ShortcutSwapAspect   ShortcutID = "swap_aspect"
+	ShortcutCycleGrid    ShortcutID = "cycle_grid"
+	ShortcutRotateCW     ShortcutID = "rotate_cw"
+	ShortcutRotateCCW    ShortcutID = "rotate_ccw"
+	ShortcutCopyRecipe   ShortcutID = "copy_recipe"
+	ShortcutPasteRecipe  ShortcutID = "paste_recipe"
+
+	// Group 3: File & System
+	ShortcutOpenImage      ShortcutID = "open_image"
+	ShortcutOpenNewWin     ShortcutID = "open_new_win"
+	ShortcutNewWindow      ShortcutID = "new_window"
+	ShortcutCloseWindow    ShortcutID = "close_window"
+	ShortcutSave           ShortcutID = "save"
+	ShortcutSaveOverwrite  ShortcutID = "save_overwrite"
+	ShortcutCopyImage      ShortcutID = "copy_image"
+	ShortcutPasteImage     ShortcutID = "paste_image"
+	ShortcutUndo           ShortcutID = "undo"
+	ShortcutRedo           ShortcutID = "redo"
+	ShortcutCommandPalette ShortcutID = "command_palette"
+	ShortcutSettings       ShortcutID = "settings"
+)
+
+// ShortcutUnboundSpec marks an explicitly deleted / unbound shortcut in settings.json.
+const ShortcutUnboundSpec = "none"
+
+// ShortcutScope defines which workspace contexts an action listens in, for smart conflict resolution.
+type ShortcutScope uint8
+
+const (
+	ScopeGlobal ShortcutScope = iota
+	ScopeInspect
+	ScopeEditing
+	ScopeCrop
+)
+
+func scopesOverlap(a, b ShortcutScope) bool {
+	if a == ScopeGlobal || b == ScopeGlobal || a == b {
+		return true
+	}
+	if (a == ScopeEditing && b == ScopeCrop) || (a == ScopeCrop && b == ScopeEditing) {
+		return true
+	}
+	return false
+}
+
+// KeyChord represents a normalized (Modifiers, Key) combination.
+type KeyChord struct {
+	Mods myui.Modifiers
+	Key  myui.Key
+}
+
+func (kc KeyChord) IsEmpty() bool {
+	return kc.Key == myui.KeyUnknown
+}
+
+// ShortcutDef describes the factory default binding and scope of a ShortcutID.
+type ShortcutDef struct {
+	ID          ShortcutID
+	Scope       ShortcutScope
+	DefaultSpec string
+}
+
+var allShortcutDefs = []ShortcutDef{
+	// Viewing & Stage
+	{ShortcutPrevImage, ScopeInspect, "Left"},
+	{ShortcutNextImage, ScopeInspect, "Right"},
+	{ShortcutFitStage, ScopeGlobal, "0"},
+	{ShortcutActualSize, ScopeGlobal, "1"},
+	{ShortcutZoomIn, ScopeGlobal, "Equal"},
+	{ShortcutZoomOut, ScopeGlobal, "Minus"},
+	{ShortcutPureCanvas, ScopeGlobal, "Tab"},
+	{ShortcutFullscreen, ScopeGlobal, "F11"},
+	{ShortcutInspector, ScopeGlobal, "I"},
+	{ShortcutFilmstrip, ScopeInspect, "T"},
+	{ShortcutPin, ScopeInspect, "P"},
+	{ShortcutPixelZoom, ScopeGlobal, "Z"},
+	{ShortcutCycleBackdrop, ScopeGlobal, "B"},
+	{ShortcutTrashFile, ScopeInspect, "Delete"},
+
+	// Quick Edit & Annotate
+	{ShortcutQuickEdit, ScopeGlobal, "E"},
+	{ShortcutCropTab, ScopeEditing, "C"},
+	{ShortcutAnnotateTab, ScopeEditing, "A"},
+	{ShortcutHoldOriginal, ScopeEditing, "Backslash"},
+	{ShortcutClipWarn, ScopeEditing, "J"},
+	{ShortcutSwapAspect, ScopeCrop, "X"},
+	{ShortcutCycleGrid, ScopeCrop, "O"},
+	{ShortcutRotateCW, ScopeGlobal, "R"},
+	{ShortcutRotateCCW, ScopeGlobal, "Shift+R"},
+	{ShortcutCopyRecipe, ScopeGlobal, "Mod+Shift+C"},
+	{ShortcutPasteRecipe, ScopeGlobal, "Mod+Shift+V"},
+
+	// File & System
+	{ShortcutOpenImage, ScopeGlobal, "Mod+O"},
+	{ShortcutOpenNewWin, ScopeGlobal, "Mod+Shift+O"},
+	{ShortcutNewWindow, ScopeGlobal, "Mod+N"},
+	{ShortcutCloseWindow, ScopeGlobal, "Mod+W"},
+	{ShortcutSave, ScopeGlobal, "Mod+S"},
+	{ShortcutSaveOverwrite, ScopeGlobal, "Mod+Shift+S"},
+	{ShortcutCopyImage, ScopeGlobal, "Mod+C"},
+	{ShortcutPasteImage, ScopeGlobal, "Mod+V"},
+	{ShortcutUndo, ScopeGlobal, "Mod+Z"},
+	{ShortcutRedo, ScopeGlobal, "Mod+Y"},
+	{ShortcutCommandPalette, ScopeGlobal, "Mod+K"},
+	{ShortcutSettings, ScopeGlobal, "Mod+Comma"},
+}
+
+var shortcutDefMap = func() map[ShortcutID]ShortcutDef {
+	m := make(map[ShortcutID]ShortcutDef, len(allShortcutDefs))
+	for _, d := range allShortcutDefs {
+		m[d.ID] = d
+	}
+	return m
+}()
+
+// AllShortcutDefs returns the ordered catalog of customizable shortcuts.
+func AllShortcutDefs() []ShortcutDef {
+	return allShortcutDefs
+}
+
+// LookupShortcutDef returns the definition of id.
+func LookupShortcutDef(id ShortcutID) (ShortcutDef, bool) {
+	d, ok := shortcutDefMap[id]
+	return d, ok
+}
+
+type keyTokenEntry struct {
+	key     myui.Key
+	canon   string
+	display string
+}
+
+var keyTokenTable = []keyTokenEntry{
+	{myui.KeyA, "A", "A"},
+	{myui.KeyB, "B", "B"},
+	{myui.KeyC, "C", "C"},
+	{myui.KeyD, "D", "D"},
+	{myui.KeyE, "E", "E"},
+	{myui.KeyF, "F", "F"},
+	{myui.KeyG, "G", "G"},
+	{myui.KeyH, "H", "H"},
+	{myui.KeyI, "I", "I"},
+	{myui.KeyJ, "J", "J"},
+	{myui.KeyK, "K", "K"},
+	{myui.KeyL, "L", "L"},
+	{myui.KeyM, "M", "M"},
+	{myui.KeyN, "N", "N"},
+	{myui.KeyO, "O", "O"},
+	{myui.KeyP, "P", "P"},
+	{myui.KeyQ, "Q", "Q"},
+	{myui.KeyR, "R", "R"},
+	{myui.KeyS, "S", "S"},
+	{myui.KeyT, "T", "T"},
+	{myui.KeyU, "U", "U"},
+	{myui.KeyV, "V", "V"},
+	{myui.KeyW, "W", "W"},
+	{myui.KeyX, "X", "X"},
+	{myui.KeyY, "Y", "Y"},
+	{myui.KeyZ, "Z", "Z"},
+	{myui.Key0, "0", "0"},
+	{myui.Key1, "1", "1"},
+	{myui.Key2, "2", "2"},
+	{myui.Key3, "3", "3"},
+	{myui.Key4, "4", "4"},
+	{myui.Key5, "5", "5"},
+	{myui.Key6, "6", "6"},
+	{myui.Key7, "7", "7"},
+	{myui.Key8, "8", "8"},
+	{myui.Key9, "9", "9"},
+	{myui.KeyF1, "F1", "F1"},
+	{myui.KeyF2, "F2", "F2"},
+	{myui.KeyF3, "F3", "F3"},
+	{myui.KeyF4, "F4", "F4"},
+	{myui.KeyF5, "F5", "F5"},
+	{myui.KeyF6, "F6", "F6"},
+	{myui.KeyF7, "F7", "F7"},
+	{myui.KeyF8, "F8", "F8"},
+	{myui.KeyF9, "F9", "F9"},
+	{myui.KeyF10, "F10", "F10"},
+	{myui.KeyF11, "F11", "F11"},
+	{myui.KeyF12, "F12", "F12"},
+	{myui.KeyEnter, "Enter", "Enter"},
+	{myui.KeyTab, "Tab", "Tab"},
+	{myui.KeySpace, "Space", "Space"},
+	{myui.KeyBackspace, "Backspace", "Backspace"},
+	{myui.KeyDelete, "Delete", "Del"},
+	{myui.KeyInsert, "Insert", "Ins"},
+	{myui.KeyHome, "Home", "Home"},
+	{myui.KeyEnd, "End", "End"},
+	{myui.KeyPageUp, "PageUp", "PgUp"},
+	{myui.KeyPageDown, "PageDown", "PgDn"},
+	{myui.KeyLeft, "Left", "←"},
+	{myui.KeyRight, "Right", "→"},
+	{myui.KeyUp, "Up", "↑"},
+	{myui.KeyDown, "Down", "↓"},
+	{myui.KeyMinus, "Minus", "-"},
+	{myui.KeyEqual, "Equal", "+"},
+	{myui.KeyComma, "Comma", ","},
+	{myui.KeyPeriod, "Period", "."},
+	{myui.KeySlash, "Slash", "/"},
+	{myui.KeySemicolon, "Semicolon", ";"},
+	{myui.KeyQuote, "Quote", "'"},
+	{myui.KeyBracketLeft, "BracketLeft", "["},
+	{myui.KeyBracketRight, "BracketRight", "]"},
+	{myui.KeyBackslash, "Backslash", "\\"},
+	{myui.KeyBackquote, "Backquote", "`"},
+}
+
+var (
+	keyByCanonLower = func() map[string]keyTokenEntry {
+		m := make(map[string]keyTokenEntry, len(keyTokenTable)+16)
+		for _, e := range keyTokenTable {
+			m[strings.ToLower(e.canon)] = e
+			m[strings.ToLower(e.display)] = e
+		}
+		m["="] = keyTokenEntry{myui.KeyEqual, "Equal", "+"}
+		m["del"] = keyTokenEntry{myui.KeyDelete, "Delete", "Del"}
+		m["pgup"] = keyTokenEntry{myui.KeyPageUp, "PageUp", "PgUp"}
+		m["pgdn"] = keyTokenEntry{myui.KeyPageDown, "PageDown", "PgDn"}
+		return m
+	}()
+	entryByKey = func() map[myui.Key]keyTokenEntry {
+		m := make(map[myui.Key]keyTokenEntry, len(keyTokenTable))
+		for _, e := range keyTokenTable {
+			m[e.key] = e
+		}
+		return m
+	}()
+)
+
+// IsBindableKey reports whether k can serve as the main trigger key of a custom shortcut.
+func IsBindableKey(k myui.Key) bool {
+	if k == myui.KeyUnknown || k == myui.KeyEscape {
+		return false
+	}
+	_, ok := entryByKey[k]
+	return ok
+}
+
+// ParseKeySpec parses a serialized spec (e.g. "Mod+Shift+C", "F11", "none") into a KeyChord.
+func ParseKeySpec(spec string) (chord KeyChord, unbound bool, valid bool) {
+	s := strings.TrimSpace(spec)
+	if s == "" {
+		return KeyChord{}, false, false
+	}
+	if strings.EqualFold(s, ShortcutUnboundSpec) {
+		return KeyChord{}, true, true
+	}
+	parts := strings.Split(s, "+")
+	var mods myui.Modifiers
+	var mainTok string
+	for i, raw := range parts {
+		p := strings.TrimSpace(raw)
+		if p == "" && i == len(parts)-1 && strings.HasSuffix(s, "++") {
+			mainTok = "+"
+			continue
+		}
+		pl := strings.ToLower(p)
+		if i < len(parts)-1 {
+			switch pl {
+			case "mod", "cmdorctrl":
+				mods |= myui.Cmd
+			case "ctrl", "control":
+				mods |= myui.Ctrl
+			case "alt", "opt", "option":
+				mods |= myui.Alt
+			case "shift":
+				mods |= myui.Shift
+			case "super", "win", "meta", "cmd", "command":
+				mods |= myui.Super
+			default:
+				return KeyChord{}, false, false
+			}
+		} else {
+			mainTok = p
+		}
+	}
+	ent, ok := keyByCanonLower[strings.ToLower(mainTok)]
+	if !ok {
+		return KeyChord{}, false, false
+	}
+	return KeyChord{Mods: mods, Key: ent.key}, false, true
+}
+
+// FormatKeySpec converts a KeyChord into a canonical portable config string (using "Mod" for platform Cmd).
+func FormatKeySpec(kc KeyChord) string {
+	ent, ok := entryByKey[kc.Key]
+	if !ok {
+		return ""
+	}
+	var parts []string
+	mods := kc.Mods
+	if mods&myui.Cmd != 0 {
+		parts = append(parts, "Mod")
+		mods &^= myui.Cmd
+	}
+	if mods&myui.Ctrl != 0 {
+		parts = append(parts, "Ctrl")
+	}
+	if mods&myui.Alt != 0 {
+		parts = append(parts, "Alt")
+	}
+	if mods&myui.Shift != 0 {
+		parts = append(parts, "Shift")
+	}
+	if mods&myui.Super != 0 {
+		parts = append(parts, "Super")
+	}
+	parts = append(parts, ent.canon)
+	return strings.Join(parts, "+")
+}
+
+// FormatChordDisplay formats a KeyChord for human-readable UI badges, menus & tooltips
+// (e.g. "Ctrl+Shift+C" on Windows/Linux, "⌘⇧C" or "⌘+Shift+C" clean platform style).
+func FormatChordDisplay(kc KeyChord) string {
+	ent, ok := entryByKey[kc.Key]
+	if !ok {
+		return ""
+	}
+	if runtime.GOOS == "darwin" {
+		var b strings.Builder
+		if kc.Mods&myui.Ctrl != 0 {
+			b.WriteString("⌃")
+		}
+		if kc.Mods&myui.Alt != 0 {
+			b.WriteString("⌥")
+		}
+		if kc.Mods&myui.Shift != 0 {
+			b.WriteString("⇧")
+		}
+		if kc.Mods&myui.Super != 0 {
+			b.WriteString("⌘")
+		}
+		b.WriteString(ent.display)
+		return b.String()
+	}
+	var parts []string
+	if kc.Mods&myui.Ctrl != 0 {
+		parts = append(parts, "Ctrl")
+	}
+	if kc.Mods&myui.Alt != 0 {
+		parts = append(parts, "Alt")
+	}
+	if kc.Mods&myui.Shift != 0 {
+		parts = append(parts, "Shift")
+	}
+	if kc.Mods&myui.Super != 0 {
+		parts = append(parts, "Win")
+	}
+	parts = append(parts, ent.display)
+	return strings.Join(parts, "+")
+}
+
+// EffectiveShortcutSpec returns the active canonical spec for id ("none" if unbound, or custom/default spec).
+func (s *Settings) EffectiveShortcutSpec(id ShortcutID) string {
+	def, ok := shortcutDefMap[id]
+	if !ok {
+		return ""
+	}
+	if s != nil && len(s.Keybindings) > 0 {
+		if raw, exists := s.Keybindings[string(id)]; exists {
+			if _, unbound, valid := ParseKeySpec(raw); valid {
+				if unbound {
+					return ShortcutUnboundSpec
+				}
+				return raw
+			}
+		}
+	}
+	return def.DefaultSpec
+}
+
+// ShortcutChord returns the active KeyChord for id, whether it is unbound, and whether it uses the factory default.
+func (s *Settings) ShortcutChord(id ShortcutID) (chord KeyChord, unbound bool, isDefault bool) {
+	def, ok := shortcutDefMap[id]
+	if !ok {
+		return KeyChord{}, true, true
+	}
+	if s != nil && len(s.Keybindings) > 0 {
+		if raw, exists := s.Keybindings[string(id)]; exists {
+			if kc, ub, valid := ParseKeySpec(raw); valid {
+				defKC, _, _ := ParseKeySpec(def.DefaultSpec)
+				if !ub && kc == defKC {
+					return kc, false, true
+				}
+				return kc, ub, false
+			}
+		}
+	}
+	kc, _, _ := ParseKeySpec(def.DefaultSpec)
+	return kc, false, true
+}
+
+// ShortcutLabel returns the live UI display string for id (or "" when deleted/unbound).
+func (s *Settings) ShortcutLabel(id ShortcutID) string {
+	kc, unbound, _ := s.ShortcutChord(id)
+	if unbound || kc.IsEmpty() {
+		return ""
+	}
+	return FormatChordDisplay(kc)
+}
+
+// IsShortcutModified reports whether id differs from its factory default (custom bound or deleted).
+func (s *Settings) IsShortcutModified(id ShortcutID) bool {
+	_, _, isDef := s.ShortcutChord(id)
+	return !isDef
+}
+
+// HasCustomShortcuts reports whether any shortcut has been customized or deleted.
+func (s *Settings) HasCustomShortcuts() bool {
+	if s == nil || len(s.Keybindings) == 0 {
+		return false
+	}
+	for _, def := range allShortcutDefs {
+		if s.IsShortcutModified(def.ID) {
+			return true
+		}
+	}
+	return false
+}
+
+// SetShortcut assigns chord to id, automatically unbinding any conflicting action in an overlapping scope.
+// Returns the displaced ShortcutID (if any) so the caller can surface a clear toast notification.
+func (s *Settings) SetShortcut(id ShortcutID, chord KeyChord) (displaced ShortcutID) {
+	def, ok := shortcutDefMap[id]
+	if !ok || !IsBindableKey(chord.Key) {
+		return ""
+	}
+	if s.Keybindings == nil {
+		s.Keybindings = make(map[string]string)
+	}
+
+	// Detect & unbind conflicting shortcut in overlapping scopes
+	for _, other := range allShortcutDefs {
+		if other.ID == id || !scopesOverlap(def.Scope, other.Scope) {
+			continue
+		}
+		otherKC, otherUnbound, _ := s.ShortcutChord(other.ID)
+		if !otherUnbound && otherKC == chord {
+			s.Keybindings[string(other.ID)] = ShortcutUnboundSpec
+			if displaced == "" {
+				displaced = other.ID
+			}
+		}
+	}
+
+	defKC, _, _ := ParseKeySpec(def.DefaultSpec)
+	if chord == defKC {
+		delete(s.Keybindings, string(id))
+	} else {
+		s.Keybindings[string(id)] = FormatKeySpec(chord)
+	}
+	if len(s.Keybindings) == 0 {
+		s.Keybindings = nil
+	}
+	return displaced
+}
+
+// DeleteShortcut unbinds id ("none") so pressing its old key no longer triggers the action.
+func (s *Settings) DeleteShortcut(id ShortcutID) {
+	if _, ok := shortcutDefMap[id]; !ok {
+		return
+	}
+	if s.Keybindings == nil {
+		s.Keybindings = make(map[string]string)
+	}
+	s.Keybindings[string(id)] = ShortcutUnboundSpec
+}
+
+// ResetShortcut restores id back to its factory default keybinding (clearing any conflict with that default).
+func (s *Settings) ResetShortcut(id ShortcutID) (displaced ShortcutID) {
+	def, ok := shortcutDefMap[id]
+	if !ok {
+		return ""
+	}
+	defKC, _, valid := ParseKeySpec(def.DefaultSpec)
+	if !valid {
+		delete(s.Keybindings, string(id))
+		return ""
+	}
+	return s.SetShortcut(id, defKC)
+}
+
+// ResetAllShortcuts restores every shortcut back to factory defaults.
+func (s *Settings) ResetAllShortcuts() {
+	if s == nil {
+		return
+	}
+	s.Keybindings = nil
+}

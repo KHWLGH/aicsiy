@@ -1,0 +1,576 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"aicsiy/internal/app"
+
+	myui "github.com/egoist/mygo/ui"
+)
+
+// scLabel returns the active user-configured display string for id (or "" when unbound).
+func (a *AppUI) scLabel(id app.ShortcutID) string {
+	if a == nil || a.State == nil {
+		return ""
+	}
+	return a.State.Settings.ShortcutLabel(id)
+}
+
+// stripTrailingShortcutSuffix removes a trailing " (...)" parenthetical from a localized tooltip
+// so live rebinding or unbinding replaces hardcoded factory shortcut suffixes cleanly.
+func stripTrailingShortcutSuffix(s string) string {
+	s = strings.TrimSpace(s)
+	if strings.HasSuffix(s, ")") {
+		if idx := strings.LastIndex(s, " ("); idx > 0 {
+			return s[:idx]
+		}
+	}
+	return s
+}
+
+// tipSC formats a localized tooltip or button label with the current live shortcut(s),
+// omitting the parenthetical completely when all referenced shortcuts are unbound/deleted.
+func (a *AppUI) tipSC(base string, ids ...app.ShortcutID) string {
+	stem := stripTrailingShortcutSuffix(base)
+	if len(ids) == 0 {
+		return stem
+	}
+	// Preserve legacy secondary aliases in default tooltips so factory-state labels stay 100% familiar,
+	// while custom or deleted bindings immediately display the exact configured shortcut.
+	if len(ids) == 1 {
+		id := ids[0]
+		lbl := a.scLabel(id)
+		_, unbound, isDef := a.State.Settings.ShortcutChord(id)
+		if unbound || lbl == "" {
+			return stem
+		}
+		if isDef {
+			return base
+		}
+		return stem + " (" + lbl + ")"
+	}
+	var parts []string
+	for _, id := range ids {
+		if lbl := a.scLabel(id); lbl != "" {
+			parts = append(parts, lbl)
+		}
+	}
+	if len(parts) == 0 {
+		return stem
+	}
+	return stem + " (" + strings.Join(parts, " / ") + ")"
+}
+
+// holdOriginalTip formats HoldOriginalTip with the live HoldOriginal shortcut (or omits the key mention when unbound).
+func (a *AppUI) holdOriginalTip() string {
+	tr := a.tr()
+	lbl := a.scLabel(app.ShortcutHoldOriginal)
+	_, unbound, isDef := a.State.Settings.ShortcutChord(app.ShortcutHoldOriginal)
+	if isDef && !unbound {
+		return tr.HoldOriginalTip
+	}
+	if unbound || lbl == "" {
+		s := strings.ReplaceAll(tr.HoldOriginalTip, "按住 \\ 键或", "")
+		s = strings.ReplaceAll(s, "\\ key or ", "")
+		return s
+	}
+	return strings.ReplaceAll(tr.HoldOriginalTip, "\\", lbl)
+}
+
+// clipCornerTip formats BlackClipTip / WhiteClipTip with the live ClipWarn shortcut.
+func (a *AppUI) clipCornerTip(baseFmt string, pct float32) string {
+	base := fmt.Sprintf(baseFmt, pct)
+	lbl := a.scLabel(app.ShortcutClipWarn)
+	_, unbound, isDef := a.State.Settings.ShortcutChord(app.ShortcutClipWarn)
+	if isDef && !unbound {
+		return base
+	}
+	if unbound || lbl == "" {
+		s := strings.ReplaceAll(base, "或按 J ", "")
+		s = strings.ReplaceAll(s, " or press J", "")
+		return s
+	}
+	s := strings.ReplaceAll(base, "按 J", "按 "+lbl)
+	s = strings.ReplaceAll(s, "press J", "press "+lbl)
+	return s
+}
+
+// shortcutActionTitle returns the human-readable localized title for any ShortcutID.
+func (a *AppUI) shortcutActionTitle(id app.ShortcutID) string {
+	tr := a.tr()
+	switch id {
+	case app.ShortcutPrevImage:
+		return tr.ScPrevImage
+	case app.ShortcutNextImage:
+		return tr.ScNextImage
+	case app.ShortcutFitStage:
+		return tr.MenuFit
+	case app.ShortcutActualSize:
+		return tr.MenuActual
+	case app.ShortcutZoomIn:
+		return tr.ScZoomIn
+	case app.ShortcutZoomOut:
+		return tr.ScZoomOut
+	case app.ShortcutPureCanvas:
+		return tr.HintPureCanvas
+	case app.ShortcutFullscreen:
+		return tr.MenuFullscreen
+	case app.ShortcutInspector:
+		return tr.MenuInspector
+	case app.ShortcutFilmstrip:
+		return tr.MenuFilmstrip
+	case app.ShortcutPin:
+		return tr.Pin
+	case app.ShortcutPixelZoom:
+		return tr.SetPixelTitle
+	case app.ShortcutCycleBackdrop:
+		return tr.MenuBackdrop
+	case app.ShortcutTrashFile:
+		return tr.MenuMoveToTrash
+	case app.ShortcutQuickEdit:
+		return tr.HintQuickEdit
+	case app.ShortcutCropTab:
+		return tr.CropTool
+	case app.ShortcutAnnotateTab:
+		return tr.AnnotateTool
+	case app.ShortcutHoldOriginal:
+		return tr.HoldOriginal
+	case app.ShortcutClipWarn:
+		return tr.ClipWarnBtn
+	case app.ShortcutSwapAspect:
+		return stripTrailingShortcutSuffix(tr.SwapAspectTip)
+	case app.ShortcutCycleGrid:
+		return tr.CropGridLabel
+	case app.ShortcutRotateCW:
+		return tr.MenuRotateCW
+	case app.ShortcutRotateCCW:
+		return tr.MenuRotateCCW
+	case app.ShortcutCopyRecipe:
+		return tr.CopyRecipeBtn
+	case app.ShortcutPasteRecipe:
+		return tr.PasteRecipeBtn
+	case app.ShortcutOpenImage:
+		return tr.MenuOpenImage
+	case app.ShortcutOpenNewWin:
+		return tr.MenuOpenInNewWin
+	case app.ShortcutNewWindow:
+		return tr.MenuNewWindow
+	case app.ShortcutCloseWindow:
+		return tr.ScCloseWindow
+	case app.ShortcutSave:
+		return tr.SaveActionBtn
+	case app.ShortcutSaveOverwrite:
+		return tr.SaveOverwrite
+	case app.ShortcutCopyImage:
+		return tr.MenuCopyImage
+	case app.ShortcutPasteImage:
+		return tr.PasteBtn
+	case app.ShortcutUndo:
+		return tr.Undo
+	case app.ShortcutRedo:
+		return tr.Redo
+	case app.ShortcutCommandPalette:
+		return tr.HintCommands
+	case app.ShortcutSettings:
+		return tr.SettingsTitle
+	default:
+		return string(id)
+	}
+}
+
+// matchShortcut checks whether id's active binding (or factory-default ergonomic aliases) fired on this frame.
+func (a *AppUI) matchShortcut(c *myui.Context, id app.ShortcutID, allowRepeat bool) bool {
+	if !allowRepeat && c.ShortcutRepeated() {
+		return false
+	}
+	kc, unbound, isDef := a.State.Settings.ShortcutChord(id)
+	if unbound || kc.IsEmpty() {
+		return false
+	}
+	inText := c.FocusTakesText() || a.annotateUI.EditingText
+	hasSysMod := kc.Mods&(myui.Ctrl|myui.Alt|myui.Super) != 0
+	if (!inText || hasSysMod) && c.Shortcut(kc.Mods, kc.Key) {
+		return true
+	}
+	if !isDef {
+		return false
+	}
+	// Built-in ergonomic secondary keys active strictly when the shortcut remains at factory default:
+	switch id {
+	case app.ShortcutInspector:
+		return c.Shortcut(myui.Alt, myui.KeyEnter)
+	case app.ShortcutRedo:
+		return !inText && c.Shortcut(myui.Cmd|myui.Shift, myui.KeyZ)
+	case app.ShortcutFitStage:
+		return !inText && c.Shortcut(0, myui.KeyF)
+	case app.ShortcutPrevImage:
+		return !inText && (c.Shortcut(0, myui.KeyA) || c.Shortcut(0, myui.KeyPageUp))
+	case app.ShortcutNextImage:
+		return !inText && (c.Shortcut(0, myui.KeyD) || c.Shortcut(0, myui.KeyPageDown))
+	}
+	return false
+}
+
+// matchOverlayShortcut checks whether an overlay backdrop received the active shortcut for id.
+func (a *AppUI) matchOverlayShortcut(backdrop myui.Element, id app.ShortcutID) bool {
+	kc, unbound, _ := a.State.Settings.ShortcutChord(id)
+	if unbound || kc.IsEmpty() {
+		return false
+	}
+	return backdrop.OverlayShortcut(kc.Mods, kc.Key)
+}
+
+// matchCycleGridReverse checks Shift + the CycleGrid key (used to flip Golden Spiral orientation).
+func (a *AppUI) matchCycleGridReverse(c *myui.Context) bool {
+	if c.ShortcutRepeated() {
+		return false
+	}
+	kc, unbound, _ := a.State.Settings.ShortcutChord(app.ShortcutCycleGrid)
+	if unbound || kc.IsEmpty() || kc.Mods&myui.Shift != 0 {
+		return false
+	}
+	return c.Shortcut(kc.Mods|myui.Shift, kc.Key)
+}
+
+// isHoldOriginalKeyDown reports whether the user is holding the configured Hold-Original key.
+func (a *AppUI) isHoldOriginalKeyDown(c *myui.Context) bool {
+	if c.FocusTakesText() || a.annotateUI.EditingText || a.recordingShortcut != "" {
+		return false
+	}
+	kc, unbound, _ := a.State.Settings.ShortcutChord(app.ShortcutHoldOriginal)
+	if unbound || kc.IsEmpty() {
+		return false
+	}
+	return kc.Mods == 0 && c.KeyDown(kc.Key)
+}
+
+// toastShortcut updates a single coalesced toast (ID "shortcut-cfg") so rapid edits never stack multiple banners.
+func (a *AppUI) toastShortcut(c *myui.Context, msg string) {
+	t := myui.Toast{ID: "shortcut-cfg", Title: msg}
+	if c != nil {
+		c.AddToast(t)
+		return
+	}
+	a.toastMu.Lock()
+	replaced := false
+	for i := range a.pendingToasts {
+		if a.pendingToasts[i].ID == "shortcut-cfg" {
+			a.pendingToasts[i] = t
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		a.pendingToasts = append(a.pendingToasts, t)
+	}
+	a.toastMu.Unlock()
+}
+
+func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
+	st := a.State
+	tr := a.tr()
+	incContrast := st.Settings.IncreaseContrast
+
+	// Top filter & global Reset-All toolbar
+	myui.Row(c.Key("set-sc-toolbar")).FillWidth().Gap(8).AlignItems(myui.Center).Children(func() {
+		searchBox := myui.Row(c.Key("set-sc-search-box")).
+			Grow(1).Height(34).Padding(0, 11).Gap(8).
+			AlignItems(myui.Center).
+			Radius(9).
+			Background(myui.RGBA(0, 0, 0, 0.26)).
+			Border(1, myui.RGBA(255, 255, 255, 0.09))
+		if searchBox.Pressed() && a.recordingShortcut != "" {
+			a.recordingShortcut = ""
+		}
+		searchBox.Children(func() {
+			myui.Icon(c, IconSearch).Size(13.5, 13.5).TextColor(ColorTextMuted).Shrink(0)
+			myui.TextInputBase(c.Key("set-sc-search-inp"), &a.shortcutFilter).
+				Grow(1).FontSize(12.5).Padding(0).
+				Background(myui.Transparent).
+				Border(0, myui.Transparent).
+				FocusRingColor(myui.Transparent).
+				TextColor(ColorTextPrimary).
+				Placeholder(tr.ScSearchHint).
+				Label(tr.ScSearchHint)
+			if a.shortcutFilter != "" {
+				clr := myui.Box(c.Key("set-sc-search-clr")).
+					Size(18, 18).Radius(9).Center().
+					Cursor(myui.CursorPointer)
+				if clr.Hovered() {
+					clr.Background(ColorPillHover)
+				}
+				clr.Children(func() {
+					myui.Icon(c, IconWinClose).Size(9, 9).TextColor(ColorTextMuted)
+				})
+				if clr.Clicked() {
+					a.shortcutFilter = ""
+				}
+			}
+		})
+
+		hasCustom := st.Settings.HasCustomShortcuts()
+		rstAll := myui.Row(c.Key("set-sc-reset-all")).
+			Height(34).Padding(0, 12).Gap(6).
+			AlignItems(myui.Center).
+			Radius(9).Shrink(0).
+			Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
+			Label(tr.ScResetAllBtn)
+		if hasCustom {
+			rstAll.Cursor(myui.CursorPointer)
+			if rstAll.Hovered() {
+				rstAll.Background(myui.RGBA(255, 255, 255, 0.14)).Border(1, myui.RGBA(255, 255, 255, 0.22))
+			} else {
+				rstAll.Background(myui.RGBA(255, 255, 255, 0.08)).Border(1, myui.RGBA(255, 255, 255, 0.12))
+			}
+		} else {
+			rstAll.Background(myui.RGBA(255, 255, 255, 0.035)).Opacity(0.45)
+		}
+		rstAll.Children(func() {
+			myui.Icon(c, IconReset).Size(12, 12).TextColor(ColorTextSecondary).Shrink(0)
+			myui.Text(c, tr.ScResetAllBtn).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+		})
+		if hasCustom && rstAll.Clicked() {
+			a.recordingShortcut = ""
+			st.Settings.ResetAllShortcuts()
+			st.PersistSettings()
+			a.toastShortcut(c, tr.ToastScResetAll)
+		}
+	})
+
+	viewGroup := []app.ShortcutID{
+		app.ShortcutPrevImage,
+		app.ShortcutNextImage,
+		app.ShortcutFitStage,
+		app.ShortcutActualSize,
+		app.ShortcutZoomIn,
+		app.ShortcutZoomOut,
+		app.ShortcutPureCanvas,
+		app.ShortcutFullscreen,
+		app.ShortcutInspector,
+		app.ShortcutFilmstrip,
+		app.ShortcutPin,
+		app.ShortcutPixelZoom,
+		app.ShortcutCycleBackdrop,
+		app.ShortcutTrashFile,
+	}
+	editGroup := []app.ShortcutID{
+		app.ShortcutQuickEdit,
+		app.ShortcutCropTab,
+		app.ShortcutAnnotateTab,
+		app.ShortcutHoldOriginal,
+		app.ShortcutClipWarn,
+		app.ShortcutSwapAspect,
+		app.ShortcutCycleGrid,
+		app.ShortcutRotateCW,
+		app.ShortcutRotateCCW,
+		app.ShortcutCopyRecipe,
+		app.ShortcutPasteRecipe,
+	}
+	sysGroup := []app.ShortcutID{
+		app.ShortcutOpenImage,
+		app.ShortcutOpenNewWin,
+		app.ShortcutNewWindow,
+		app.ShortcutCloseWindow,
+		app.ShortcutSave,
+		app.ShortcutSaveOverwrite,
+		app.ShortcutCopyImage,
+		app.ShortcutPasteImage,
+		app.ShortcutUndo,
+		app.ShortcutRedo,
+		app.ShortcutCommandPalette,
+		app.ShortcutSettings,
+	}
+
+	q := strings.ToLower(strings.TrimSpace(a.shortcutFilter))
+	matchesFilter := func(id app.ShortcutID) bool {
+		if q == "" {
+			return true
+		}
+		title := strings.ToLower(a.shortcutActionTitle(id))
+		lbl := strings.ToLower(st.Settings.ShortcutLabel(id))
+		return strings.Contains(title, q) || strings.Contains(lbl, q) || strings.Contains(string(id), q)
+	}
+
+	renderShortcutGroup := func(secTitle, cardKey string, ids []app.ShortcutID) {
+		visible := make([]app.ShortcutID, 0, len(ids))
+		for _, id := range ids {
+			if matchesFilter(id) {
+				visible = append(visible, id)
+			}
+		}
+		if len(visible) == 0 {
+			return
+		}
+		myui.Column(c.Key(cardKey + "-sec")).FillWidth().Gap(7).Children(func() {
+			settingsSectionLabel(c, secTitle)
+			settingsGroup(c, cardKey, incContrast, func() {
+				for i, id := range visible {
+					id := id
+					if i > 0 {
+						settingsDivider(c)
+					}
+					title := a.shortcutActionTitle(id)
+					_, unbound, isDef := st.Settings.ShortcutChord(id)
+					modified := !isDef
+					disp := st.Settings.ShortcutLabel(id)
+					recording := a.recordingShortcut == id
+
+					row := myui.Row(c.Key("sc-row-" + string(id))).
+						FillWidth().Height(42).Padding(0, 14, 0, 16).Gap(8).
+						AlignItems(myui.Center)
+					rowHov := row.Hovered()
+					if recording {
+						row.Background(myui.RGBA(56, 189, 248, 0.08))
+					} else if rowHov {
+						row.Background(myui.RGBA(255, 255, 255, 0.035))
+					}
+
+					row.Children(func() {
+						// Left: Action name + subtle cyan modified indicator dot
+						myui.Row(c).Grow(1).MinWidth(0).Gap(7).AlignItems(myui.Center).Children(func() {
+							myui.Text(c, title).FontSize(13).FontWeight(500).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().MinWidth(0)
+							if modified {
+								myui.Box(c).Size(5.5, 5.5).Radius(3).Background(ColorAccentCyan).Shrink(0)
+							}
+						})
+
+						// Per-row Reset to Default button (visible whenever modified or unbound)
+						if modified {
+							rstBtn := myui.Box(c.Key("sc-rst-" + string(id))).
+								Size(24, 24).Radius(6).Center().Shrink(0).
+								Cursor(myui.CursorPointer).
+								Tooltip(tr.ScResetItemTip).
+								Label(tr.ScResetItemTip + ": " + title)
+							rstCol := ColorTextMuted
+							if rstBtn.Hovered() {
+								rstBtn.Background(myui.RGBA(255, 255, 255, 0.12))
+								rstCol = ColorTextPrimary
+							}
+							rstBtn.Children(func() {
+								myui.Icon(c, IconReset).Size(11.5, 11.5).TextColor(rstCol)
+							})
+							if rstBtn.Clicked() {
+								a.recordingShortcut = ""
+								displaced := st.Settings.ResetShortcut(id)
+								st.PersistSettings()
+								newDisp := st.Settings.ShortcutLabel(id)
+								if displaced != "" {
+									a.toastShortcut(c, fmt.Sprintf(tr.ToastScConflictFmt, title, newDisp, a.shortcutActionTitle(displaced)))
+								} else {
+									a.toastShortcut(c, fmt.Sprintf(tr.ToastScReboundFmt, title, newDisp))
+								}
+							}
+						}
+
+						// Per-row Delete / Unbind button (available whenever currently bound)
+						if !unbound {
+							delBtn := myui.Box(c.Key("sc-del-" + string(id))).
+								Size(24, 24).Radius(6).Center().Shrink(0).
+								Cursor(myui.CursorPointer).
+								Tooltip(tr.ScDeleteItemTip).
+								Label(tr.ScDeleteItemTip + ": " + title)
+							delHov := delBtn.Hovered()
+							delCol := myui.RGBA(182, 194, 210, 0.52)
+							if delHov {
+								delBtn.Background(ColorDangerSoft)
+								delCol = ColorDangerText
+							} else if rowHov || modified {
+								delCol = ColorTextMuted
+							}
+							delBtn.Children(func() {
+								myui.Icon(c, IconWinClose).Size(9.5, 9.5).TextColor(delCol)
+							})
+							if delBtn.Clicked() {
+								a.recordingShortcut = ""
+								st.Settings.DeleteShortcut(id)
+								st.PersistSettings()
+								a.toastShortcut(c, fmt.Sprintf(tr.ToastScDeletedFmt, title))
+							}
+						}
+
+						// Interactive Keycap Recorder Pill
+						bindKey := "sc-bind-" + string(id)
+						if recording {
+							bindKey = "sc-bind-rec-" + string(id)
+						}
+						bindBtn := myui.Row(c.Key(bindKey)).
+							MinWidth(96).Height(27).Padding(0, 10).Gap(4).
+							AlignItems(myui.Center).Justify(myui.Center).Shrink(0).
+							Radius(7).
+							Focusable().InputMethod(false).
+							FocusRingColor(myui.Transparent).
+							Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
+							Cursor(myui.CursorPointer).
+							Tooltip(tr.ScClickToBind).
+							Label(title + " Shortcut")
+						bindHov := bindBtn.Hovered()
+						switch {
+						case recording:
+							bindBtn.Background(ColorAccentSoft).Border(1.5, ColorAccentCyan).
+								AutoFocus().
+								HandleInput(func(ev myui.InputEvent) bool {
+									if ev.Kind != myui.InputKeyDown {
+										return false
+									}
+									if ev.Key == myui.KeyEscape {
+										a.recordingShortcut = ""
+										return true
+									}
+									if !app.IsBindableKey(ev.Key) {
+										// Ignore standalone modifier keydowns while waiting for main key
+										return true
+									}
+									chord := app.KeyChord{Mods: ev.Mods, Key: ev.Key}
+									displaced := st.Settings.SetShortcut(id, chord)
+									st.PersistSettings()
+									a.recordingShortcut = ""
+									newDisp := st.Settings.ShortcutLabel(id)
+									if displaced != "" {
+										a.toastShortcut(nil, fmt.Sprintf(tr.ToastScConflictFmt, title, newDisp, a.shortcutActionTitle(displaced)))
+									} else {
+										a.toastShortcut(nil, fmt.Sprintf(tr.ToastScReboundFmt, title, newDisp))
+									}
+									return true
+								})
+						case unbound:
+							if bindHov {
+								bindBtn.Background(myui.RGBA(255, 255, 255, 0.09)).Border(1, myui.RGBA(255, 255, 255, 0.20))
+							} else {
+								bindBtn.Background(myui.RGBA(0, 0, 0, 0.22)).Border(1, myui.RGBA(255, 255, 255, 0.08))
+							}
+						default:
+							if bindHov {
+								bindBtn.Background(myui.RGBA(255, 255, 255, 0.15)).Border(1, myui.RGBA(255, 255, 255, 0.24))
+							} else {
+								bindBtn.Background(myui.RGBA(255, 255, 255, 0.085)).Border(1, myui.RGBA(255, 255, 255, 0.13))
+							}
+						}
+						bindBtn.Children(func() {
+							switch {
+							case recording:
+								myui.Text(c, tr.ScPressNewKey).FontSize(11).FontWeight(600).TextColor(ColorAccentBright).NoWrap().Shrink(0)
+							case unbound:
+								myui.Text(c, tr.ScUnbound).FontSize(11).FontWeight(500).TextColor(myui.RGBA(198, 210, 226, 0.48)).NoWrap().Shrink(0)
+							default:
+								myui.Text(c, disp).FontSize(11).FontWeight(600).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+							}
+						})
+						if bindBtn.Clicked() {
+							if a.recordingShortcut == id {
+								a.recordingShortcut = ""
+							} else {
+								a.recordingShortcut = id
+							}
+						}
+					})
+				}
+			})
+		})
+	}
+
+	renderShortcutGroup(tr.CatViewing, "set-sc-view", viewGroup)
+	renderShortcutGroup(tr.HintQuickEdit, "set-sc-edit", editGroup)
+	renderShortcutGroup(tr.SetSecFileSystem, "set-sc-sys", sysGroup)
+}

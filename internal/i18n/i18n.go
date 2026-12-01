@@ -590,6 +590,26 @@ type Strings struct {
 	SetScBrowse        string
 	SetScZoomStep      string
 	SetScRotate        string
+	SetSecNavZoom      string
+	SetSecViewAid      string
+	SetSecExportPref   string
+	SetSecFileSystem   string
+	ScSearchHint       string
+	ScPressNewKey      string
+	ScUnbound          string
+	ScClickToBind      string
+	ScResetItemTip     string
+	ScDeleteItemTip    string
+	ScResetAllBtn      string
+	ToastScResetAll    string
+	ToastScReboundFmt  string
+	ToastScConflictFmt string
+	ToastScDeletedFmt  string
+	ScPrevImage        string
+	ScNextImage        string
+	ScZoomIn           string
+	ScZoomOut          string
+	ScCloseWindow      string
 }
 
 var zhStrings = Strings{
@@ -1115,6 +1135,26 @@ var zhStrings = Strings{
 	SetScBrowse:        "切换上 / 下一张图片",
 	SetScZoomStep:      "适应窗口 / 原始 1:1",
 	SetScRotate:        "顺时针 / 逆时针旋转 90°",
+	SetSecNavZoom:      "浏览与交互",
+	SetSecViewAid:      "画布与辅助",
+	SetSecExportPref:   "导出参数",
+	SetSecFileSystem:   "文件与系统",
+	ScSearchHint:       "搜索功能或快捷键...",
+	ScPressNewKey:      "按下快捷键...",
+	ScUnbound:          "未绑定",
+	ScClickToBind:      "点击录制快捷键（Esc 取消）",
+	ScResetItemTip:     "恢复此项默认快捷键",
+	ScDeleteItemTip:    "删除 / 解绑此快捷键",
+	ScResetAllBtn:      "恢复全部默认",
+	ToastScResetAll:    "已恢复全部默认快捷键",
+	ToastScReboundFmt:  "已将「%s」快捷键设为 %s",
+	ToastScConflictFmt: "已将「%s」设为 %s（原「%s」已解除绑定）",
+	ToastScDeletedFmt:  "已解除「%s」的快捷键绑定",
+	ScPrevImage:        "上一张图片",
+	ScNextImage:        "下一张图片",
+	ScZoomIn:           "放大画面",
+	ScZoomOut:          "缩小画面",
+	ScCloseWindow:      "关闭当前窗口",
 }
 
 var enStrings = Strings{
@@ -1640,6 +1680,26 @@ var enStrings = Strings{
 	SetScBrowse:        "Previous / Next Image",
 	SetScZoomStep:      "Fit Stage / Actual 1:1",
 	SetScRotate:        "Rotate 90° CW / CCW",
+	SetSecNavZoom:      "Navigation & Interaction",
+	SetSecViewAid:      "Canvas & Overlays",
+	SetSecExportPref:   "Export Preferences",
+	SetSecFileSystem:   "File & System",
+	ScSearchHint:       "Filter actions or keys...",
+	ScPressNewKey:      "Press keys...",
+	ScUnbound:          "Unbound",
+	ScClickToBind:      "Click to record shortcut (Esc to cancel)",
+	ScResetItemTip:     "Reset to default shortcut",
+	ScDeleteItemTip:    "Delete / unbind shortcut",
+	ScResetAllBtn:      "Reset All",
+	ToastScResetAll:    "Restored all default shortcuts",
+	ToastScReboundFmt:  "Bound \"%s\" to %s",
+	ToastScConflictFmt: "Bound \"%s\" to %s (unbound \"%s\")",
+	ToastScDeletedFmt:  "Unbound shortcut for \"%s\"",
+	ScPrevImage:        "Previous Image",
+	ScNextImage:        "Next Image",
+	ScZoomIn:           "Zoom In",
+	ScZoomOut:          "Zoom Out",
+	ScCloseWindow:      "Close Window",
 }
 
 // Get returns the full localized string table for lang.

@@ -23,26 +23,24 @@ func (a *AppUI) buildStageContextMenu(
 		panel.Width(244).Padding(5).Gap(1)
 		a.styleFloatingMenuPanel(panel, 13)
 
-		cmd := cmdKeySymbol()
-
 		if !st.HasImage() {
-			if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuOpenImage, cmd+"O", false, false).Clicked() {
+			if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuOpenImage, a.scLabel(app.ShortcutOpenImage), false, false).Clicked() {
 				a.openFilePicker()
 			}
 			if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuOpenFolder, "", false, false).Clicked() {
 				a.openFolderPicker()
 			}
-			if ctxMenuItem(c, menu.Item(), IconPlus, tr.MenuNewWindow, cmd+"N", false, false).Clicked() {
+			if ctxMenuItem(c, menu.Item(), IconPlus, tr.MenuNewWindow, a.scLabel(app.ShortcutNewWindow), false, false).Clicked() {
 				a.openNewWindow(c)
 			}
-			if ctxMenuItem(c, menu.Item(), IconPaste, tr.MenuPasteImage, cmd+"V", false, false).Clicked() {
+			if ctxMenuItem(c, menu.Item(), IconPaste, tr.MenuPasteImage, a.scLabel(app.ShortcutPasteImage), false, false).Clicked() {
 				a.pasteFromClipboard(c)
 			}
 
 			ctxMenuSep(c)
 
 			a.buildBackdropSubmenu(c, menu, tr.MenuBackdrop)
-			if ctxMenuCheckItem(c, menu.CheckItem(st.Pinned), tr.MenuPin, "P", st.Pinned).Clicked() {
+			if ctxMenuCheckItem(c, menu.CheckItem(st.Pinned), tr.MenuPin, a.scLabel(app.ShortcutPin), st.Pinned).Clicked() {
 				st.TogglePin()
 				if st.Pinned {
 					c.Toast(tr.ToastPinned)
@@ -53,10 +51,10 @@ func (a *AppUI) buildStageContextMenu(
 
 			ctxMenuSep(c)
 
-			if ctxMenuItem(c, menu.Item(), IconSettings, tr.MenuSettings, cmd+",", false, false).Clicked() {
+			if ctxMenuItem(c, menu.Item(), IconSettings, tr.MenuSettings, a.scLabel(app.ShortcutSettings), false, false).Clicked() {
 				st.SettingsOpen = true
 			}
-			if ctxMenuItem(c, menu.Item(), IconSearch, tr.MenuCommandPalette, cmd+"K", false, false).Clicked() {
+			if ctxMenuItem(c, menu.Item(), IconSearch, tr.MenuCommandPalette, a.scLabel(app.ShortcutCommandPalette), false, false).Clicked() {
 				st.PaletteOpen = true
 			}
 			if ctxMenuItem(c, menu.Item(), IconGlobe, tr.MenuSwitchLang, "", false, false).Clicked() {
@@ -71,7 +69,7 @@ func (a *AppUI) buildStageContextMenu(
 		if a.isEditingMode() {
 			editLbl = tr.MenuExitQuickEdit
 		}
-		if ctxMenuItem(c, menu.Item(), IconEditPen, editLbl, "E", a.isEditingMode(), false).Clicked() {
+		if ctxMenuItem(c, menu.Item(), IconEditPen, editLbl, a.scLabel(app.ShortcutQuickEdit), a.isEditingMode(), false).Clicked() {
 			if a.isEditingMode() {
 				a.requestFinishEditing()
 			} else {
@@ -79,21 +77,21 @@ func (a *AppUI) buildStageContextMenu(
 			}
 		}
 		isFit := st.Viewport.IsAtFit(stageW, stageH, imgW, imgH, insets)
-		if ctxMenuItem(c, menu.Item(), nil, tr.MenuFit, "0", isFit, false).Clicked() {
+		if ctxMenuItem(c, menu.Item(), nil, tr.MenuFit, a.scLabel(app.ShortcutFitStage), isFit, false).Clicked() {
 			st.Viewport.Fit()
 		}
 		isActual := !isFit && st.Viewport.Percent(stageW, stageH, imgW, imgH, insets) == 100
-		if ctxMenuItem(c, menu.Item(), nil, tr.MenuActual, "1", isActual, false).Clicked() && imgW > 0 {
+		if ctxMenuItem(c, menu.Item(), nil, tr.MenuActual, a.scLabel(app.ShortcutActualSize), isActual, false).Clicked() && imgW > 0 {
 			st.Viewport.SetActualSize(-1, -1, stageW, stageH, imgW, imgH, insets)
 		}
-		if ctxMenuItem(c, menu.Item(), IconRotate, tr.MenuRotateCW, "R", false, false).Clicked() && st.HasImage() {
+		if ctxMenuItem(c, menu.Item(), IconRotate, tr.MenuRotateCW, a.scLabel(app.ShortcutRotateCW), false, false).Clicked() && st.HasImage() {
 			if a.isEditingMode() {
 				a.commitPendingText()
 				a.recordEditSnapshot()
 			}
 			a.rotateCW()
 		}
-		if ctxMenuItem(c, menu.Item(), IconRotateCCW, tr.MenuRotateCCW, "Shift+R", false, false).Clicked() && st.HasImage() {
+		if ctxMenuItem(c, menu.Item(), IconRotateCCW, tr.MenuRotateCCW, a.scLabel(app.ShortcutRotateCCW), false, false).Clicked() && st.HasImage() {
 			if a.isEditingMode() {
 				a.commitPendingText()
 				a.recordEditSnapshot()
@@ -105,23 +103,23 @@ func (a *AppUI) buildStageContextMenu(
 		ctxMenuSep(c)
 
 		// --- Group 2: Clipboard, Grading Recipe & Output ---
-		if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyImage, cmd+"C", false, false).Clicked() {
+		if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyImage, a.scLabel(app.ShortcutCopyImage), false, false).Clicked() {
 			if a.onCopyShortcut != nil {
 				a.onCopyShortcut(c)
 			}
 		}
-		if ctxMenuItem(c, menu.Item(), IconPaste, tr.MenuPasteImage, cmd+"V", false, false).Clicked() {
+		if ctxMenuItem(c, menu.Item(), IconPaste, tr.MenuPasteImage, a.scLabel(app.ShortcutPasteImage), false, false).Clicked() {
 			a.pasteFromClipboard(c)
 		}
-		if ctxMenuItem(c, menu.Item(), IconSliders, tr.CopyRecipeBtn, cmd+"Shift+C", false, false).Clicked() {
+		if ctxMenuItem(c, menu.Item(), IconSliders, tr.CopyRecipeBtn, a.scLabel(app.ShortcutCopyRecipe), false, false).Clicked() {
 			a.copyColorRecipe(c)
 		}
 		if a.hasCopiedRecipe {
-			if ctxMenuItem(c, menu.Item(), IconPasteGrade, tr.PasteRecipeBtn, cmd+"Shift+V", false, false).Clicked() {
+			if ctxMenuItem(c, menu.Item(), IconPasteGrade, tr.PasteRecipeBtn, a.scLabel(app.ShortcutPasteRecipe), false, false).Clicked() {
 				a.pasteColorRecipe(c)
 			}
 		}
-		if ctxMenuItem(c, menu.Item(), IconSave, tr.MenuSaveCopy, cmd+"S", false, false).Clicked() {
+		if ctxMenuItem(c, menu.Item(), IconSave, tr.MenuSaveCopy, a.scLabel(app.ShortcutSave), false, false).Clicked() {
 			if a.onSaveShortcut != nil {
 				a.onSaveShortcut(c)
 			}
@@ -140,29 +138,29 @@ func (a *AppUI) buildStageContextMenu(
 			c.WriteClipboard(curPath)
 			c.Toast(tr.ToastCopiedPath)
 		}
-		if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuOpenImage, cmd+"O", false, false).Clicked() {
+		if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuOpenImage, a.scLabel(app.ShortcutOpenImage), false, false).Clicked() {
 			a.openFilePicker()
 		}
-		if ctxMenuItem(c, menu.Item(), IconNewWindow, tr.MenuOpenInNewWin, cmd+"Shift+O", false, false).Clicked() {
+		if ctxMenuItem(c, menu.Item(), IconNewWindow, tr.MenuOpenInNewWin, a.scLabel(app.ShortcutOpenNewWin), false, false).Clicked() {
 			a.openFilePickerInNewWindow(c)
 		}
-		if ctxMenuItem(c, menu.Item(), IconPlus, tr.MenuNewWindow, cmd+"N", false, false).Clicked() {
+		if ctxMenuItem(c, menu.Item(), IconPlus, tr.MenuNewWindow, a.scLabel(app.ShortcutNewWindow), false, false).Clicked() {
 			a.openNewWindow(c)
 		}
 
 		ctxMenuSep(c)
 
 		// --- Group 4: Settings, Palette, Close & Trash ---
-		if ctxMenuItem(c, menu.Item(), IconSettings, tr.MenuSettings, cmd+",", false, false).Clicked() {
+		if ctxMenuItem(c, menu.Item(), IconSettings, tr.MenuSettings, a.scLabel(app.ShortcutSettings), false, false).Clicked() {
 			st.SettingsOpen = true
 		}
-		if ctxMenuItem(c, menu.Item(), IconSearch, tr.MenuCommandPalette, cmd+"K", false, false).Clicked() {
+		if ctxMenuItem(c, menu.Item(), IconSearch, tr.MenuCommandPalette, a.scLabel(app.ShortcutCommandPalette), false, false).Clicked() {
 			st.PaletteOpen = true
 		}
 		if ctxMenuItem(c, menu.Item(), IconArrowLeft, tr.MenuCloseImage, "", false, false).Clicked() {
 			a.guardUnsavedBeforeSwitch(func() { st.CloseImage() })
 		}
-		if ctxMenuItem(c, menu.Item(), IconTrash, tr.MenuMoveToTrash, "Del", false, true).Clicked() {
+		if ctxMenuItem(c, menu.Item(), IconTrash, tr.MenuMoveToTrash, a.scLabel(app.ShortcutTrashFile), false, true).Clicked() {
 			a.trashCurrentImage(c)
 		}
 	})
@@ -192,7 +190,7 @@ func (a *AppUI) buildViewDarkroomSubmenu(c *myui.Context, menu myui.MenuParts) {
 		subPanel.Width(220).Padding(5).Gap(1)
 		a.styleFloatingMenuPanel(subPanel, 13)
 
-		if ctxMenuCheckItem(c, menu.CheckItem(st.Viewport.Pixelated), tr.MenuPixelZoom, "Z", st.Viewport.Pixelated).Clicked() {
+		if ctxMenuCheckItem(c, menu.CheckItem(st.Viewport.Pixelated), tr.MenuPixelZoom, a.scLabel(app.ShortcutPixelZoom), st.Viewport.Pixelated).Clicked() {
 			st.Viewport.Pixelated = !st.Viewport.Pixelated
 			st.Settings.Pixelated = st.Viewport.Pixelated
 			st.PersistSettings()
@@ -202,10 +200,10 @@ func (a *AppUI) buildViewDarkroomSubmenu(c *myui.Context, menu myui.MenuParts) {
 				c.Toast(tr.ToastPixelOff)
 			}
 		}
-		if ctxMenuCheckItem(c, menu.CheckItem(st.SidebarOpen), tr.MenuInspector, "I", st.SidebarOpen).Clicked() {
+		if ctxMenuCheckItem(c, menu.CheckItem(st.SidebarOpen), tr.MenuInspector, a.scLabel(app.ShortcutInspector), st.SidebarOpen).Clicked() {
 			st.ToggleSidebar()
 		}
-		if ctxMenuCheckItem(c, menu.CheckItem(st.Settings.ShowFilmstrip), tr.MenuFilmstrip, "T", st.Settings.ShowFilmstrip).Clicked() {
+		if ctxMenuCheckItem(c, menu.CheckItem(st.Settings.ShowFilmstrip), tr.MenuFilmstrip, a.scLabel(app.ShortcutFilmstrip), st.Settings.ShowFilmstrip).Clicked() {
 			st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
 			st.PersistSettings()
 		}
@@ -213,15 +211,15 @@ func (a *AppUI) buildViewDarkroomSubmenu(c *myui.Context, menu myui.MenuParts) {
 		if st.PureCanvas {
 			pureLbl = tr.MenuExitPureCanvas
 		}
-		if ctxMenuItem(c, menu.Item(), nil, pureLbl, "Tab", st.PureCanvas, false).Clicked() {
+		if ctxMenuItem(c, menu.Item(), nil, pureLbl, a.scLabel(app.ShortcutPureCanvas), st.PureCanvas, false).Clicked() {
 			st.TogglePureCanvas()
 		}
-		if ctxMenuItem(c, menu.Item(), IconFullscreen, tr.MenuFullscreen, "F11", st.Host != nil && st.Host.IsFullScreen(), false).Clicked() {
+		if ctxMenuItem(c, menu.Item(), IconFullscreen, tr.MenuFullscreen, a.scLabel(app.ShortcutFullscreen), st.Host != nil && st.Host.IsFullScreen(), false).Clicked() {
 			if st.Host != nil {
 				st.Host.ToggleFullScreen()
 			}
 		}
-		if ctxMenuCheckItem(c, menu.CheckItem(st.Pinned), tr.MenuPin, "P", st.Pinned).Clicked() {
+		if ctxMenuCheckItem(c, menu.CheckItem(st.Pinned), tr.MenuPin, a.scLabel(app.ShortcutPin), st.Pinned).Clicked() {
 			st.TogglePin()
 			if st.Pinned {
 				c.Toast(tr.ToastPinned)

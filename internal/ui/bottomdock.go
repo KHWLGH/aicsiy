@@ -19,6 +19,7 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 
 	if st.PureCanvas {
 		tr := a.tr()
+		exitLbl := a.tipSC(tr.ExitPureCanvas, app.ShortcutPureCanvas)
 		wrap := myui.Row(c.Key("pure-exit-wrap")).
 			Absolute().Bottom(18).Left(0).Right(0).
 			Justify(myui.Center).
@@ -28,7 +29,7 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 				Height(36).Padding(0, 16).Gap(6).
 				AlignItems(myui.Center).
 				Cursor(myui.CursorPointer).
-				Label(tr.ExitPureCanvas)
+				Label(exitLbl)
 			exitHov := exitBtn.Hovered()
 			a.styleStagePill(exitBtn, 18, true, exitHov, false)
 			target := float32(0.0)
@@ -42,7 +43,7 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 			}
 			exitBtn.Children(func() {
 				myui.Icon(c, IconArrowLeft).Size(13, 13).TextColor(ColorAccentCyan).Shrink(0)
-				myui.Text(c, tr.ExitPureCanvas).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+				myui.Text(c, exitLbl).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 			})
 			if exitBtn.Clicked() {
 				st.PureCanvas = false
@@ -82,10 +83,10 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 		a.styleStagePill(pill, 21, roaming, false, false)
 
 		pill.Children(func() {
-			if pillIconBtn(c, "nav-prev", IconChevronLeft, false, !canNav, tr.PrevImageTip).Clicked() && canNav {
+			if pillIconBtn(c, "nav-prev", IconChevronLeft, false, !canNav, a.tipSC(tr.PrevImageTip, app.ShortcutPrevImage)).Clicked() && canNav {
 				st.PrevImage()
 			}
-			if pillIconBtn(c, "nav-next", IconChevronRight, false, !canNav, tr.NextImageTip).Clicked() && canNav {
+			if pillIconBtn(c, "nav-next", IconChevronRight, false, !canNav, a.tipSC(tr.NextImageTip, app.ShortcutNextImage)).Clicked() && canNav {
 				st.NextImage()
 			}
 
@@ -95,23 +96,23 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 
 			pillDivider(c)
 
-			if pillIconBtn(c, "btn-rotate-ccw", IconRotateCCW, false, false, tr.RotateCCWTip).Clicked() {
+			if pillIconBtn(c, "btn-rotate-ccw", IconRotateCCW, false, false, a.tipSC(tr.RotateCCWTip, app.ShortcutRotateCCW)).Clicked() {
 				a.rotateCCW()
 			}
-			if pillIconBtn(c, "btn-rotate-cw", IconRotate, false, false, tr.RotateCWTip).Clicked() {
+			if pillIconBtn(c, "btn-rotate-cw", IconRotate, false, false, a.tipSC(tr.RotateCWTip, app.ShortcutRotateCW)).Clicked() {
 				a.rotateCW()
 			}
 
 			pillDivider(c)
 
 			if canNav {
-				if pillIconBtn(c, "toggle-filmstrip", IconFilmstrip, st.Settings.ShowFilmstrip, false, tr.FilmstripTip).Clicked() {
+				if pillIconBtn(c, "toggle-filmstrip", IconFilmstrip, st.Settings.ShowFilmstrip, false, a.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip)).Clicked() {
 					st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
 					st.PersistSettings()
 				}
 			}
 
-			if pillIconBtn(c, "toggle-info", IconInfo, st.SidebarOpen, false, tr.InspectorTip).Clicked() {
+			if pillIconBtn(c, "toggle-info", IconInfo, st.SidebarOpen, false, a.tipSC(tr.InspectorTip, app.ShortcutInspector)).Clicked() {
 				st.ToggleSidebar()
 			}
 		})

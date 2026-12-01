@@ -80,6 +80,8 @@ type AppUI struct {
 	// Command Palette (Ctrl+K), Right-Click Context Menu, Fine-Zoom Popover, Histogram Channel & Save Sheet state
 	paletteQuery        string
 	paletteSelected     int
+	recordingShortcut   app.ShortcutID
+	shortcutFilter      string
 	ctxMenuOpen         bool
 	zoom                ZoomUIState
 	histChannel         uint8 // 0=All(RGB+Luma), 1=Luma, 2=R, 3=G, 4=B
@@ -578,7 +580,7 @@ func (a *AppUI) View(c *myui.Context) {
 		a.origPillPressed = false
 		a.historyPopoverOpen = false
 	}
-	a.CompareHoldActive = a.isEditingMode() && ((!c.FocusTakesText() && !a.annotateUI.EditingText && c.KeyDown(myui.KeyBackslash)) || a.origPillPressed)
+	a.CompareHoldActive = a.isEditingMode() && (a.isHoldOriginalKeyDown(c) || a.origPillPressed)
 
 	a.toastMu.Lock()
 	queuedToasts := a.pendingToasts
@@ -758,6 +760,7 @@ func (a *AppUI) View(c *myui.Context) {
 			a.buildSettingsHook(c)
 		} else {
 			a.fileAssocValid = false
+			a.recordingShortcut = ""
 		}
 
 		// Command Palette overlay (Ctrl+K)
@@ -868,85 +871,84 @@ func (a *AppUI) View(c *myui.Context) {
 
 func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH float32, insets app.SafeInsets) {
 	st := a.State
+	if a.recordingShortcut != "" {
+		return
+	}
 
-	// Modifier & Function shortcuts
-	if c.Shortcut(myui.Cmd, myui.KeyComma) && !c.ShortcutRepeated() {
+	// Global / System shortcuts (matchShortcut guards plain single keys when typing inside text inputs)
+	if a.matchShortcut(c, app.ShortcutSettings, false) {
 		st.SettingsOpen = !st.SettingsOpen
 		if st.SettingsOpen {
 			st.PaletteOpen = false
 		}
 		return
 	}
-	if c.Shortcut(0, myui.KeyF11) && !c.ShortcutRepeated() {
+	if a.matchShortcut(c, app.ShortcutFullscreen, false) {
 		if st.Host != nil {
 			st.Host.ToggleFullScreen()
 		}
 		return
 	}
-	if c.Shortcut(myui.Alt, myui.KeyEnter) && !c.ShortcutRepeated() {
-		st.ToggleSidebar()
-		return
-	}
-	if c.Shortcut(myui.Cmd|myui.Shift, myui.KeyO) && !c.ShortcutRepeated() {
+	if a.matchShortcut(c, app.ShortcutOpenNewWin, false) {
 		a.openFilePickerInNewWindow(c)
 		return
 	}
-	if c.Shortcut(myui.Cmd, myui.KeyO) && !c.ShortcutRepeated() {
+	if a.matchShortcut(c, app.ShortcutOpenImage, false) {
 		a.openFilePicker()
 		return
 	}
-	if c.Shortcut(myui.Cmd, myui.KeyN) && !c.ShortcutRepeated() {
+	if a.matchShortcut(c, app.ShortcutNewWindow, false) {
 		a.openNewWindow(c)
 		return
 	}
-	if c.Shortcut(myui.Cmd|myui.Shift, myui.KeyV) && !c.ShortcutRepeated() && !c.FocusTakesText() && !a.annotateUI.EditingText {
+	if a.matchShortcut(c, app.ShortcutPasteRecipe, false) {
 		a.pasteColorRecipe(c)
 		return
 	}
-	if c.Shortcut(myui.Cmd, myui.KeyV) && !c.ShortcutRepeated() && !c.FocusTakesText() && !a.annotateUI.EditingText {
+	if a.matchShortcut(c, app.ShortcutPasteImage, false) {
 		a.pasteFromClipboard(c)
 		return
 	}
-	if c.Shortcut(myui.Cmd, myui.KeyW) && !c.ShortcutRepeated() {
+	if a.matchShortcut(c, app.ShortcutCloseWindow, false) {
 		if st.Host != nil {
 			a.guardUnsavedBeforeSwitch(func() { st.Host.Close() })
 		}
 		return
 	}
-	if c.Shortcut(myui.Cmd, myui.KeyK) && !c.ShortcutRepeated() {
+	if a.matchShortcut(c, app.ShortcutCommandPalette, false) {
 		st.PaletteOpen = !st.PaletteOpen
 		if st.PaletteOpen {
 			st.SettingsOpen = false
 		}
 		return
 	}
-	if c.Shortcut(myui.Cmd|myui.Shift, myui.KeyC) && !c.ShortcutRepeated() && !c.FocusTakesText() && !a.annotateUI.EditingText {
+	if a.matchShortcut(c, app.ShortcutCopyRecipe, false) {
 		a.copyColorRecipe(c)
 		return
 	}
-	if c.Shortcut(myui.Cmd, myui.KeyC) && !c.ShortcutRepeated() && !c.FocusTakesText() && !a.annotateUI.EditingText {
+	if a.matchShortcut(c, app.ShortcutCopyImage, false) {
 		if a.onCopyShortcut != nil {
 			a.onCopyShortcut(c)
 		}
 		return
 	}
-	if c.Shortcut(myui.Cmd|myui.Shift, myui.KeyS) && !c.ShortcutRepeated() {
+	if a.matchShortcut(c, app.ShortcutSaveOverwrite, false) {
 		a.saveOverwriteCurrent(c)
 		return
 	}
-	if c.Shortcut(myui.Cmd, myui.KeyS) && !c.ShortcutRepeated() {
+	if a.matchShortcut(c, app.ShortcutSave, false) {
 		if a.onSaveShortcut != nil {
 			a.onSaveShortcut(c)
 		}
 		return
 	}
-	if c.Shortcut(myui.Cmd, myui.KeyZ) && !c.ShortcutRepeated() && !c.FocusTakesText() && !a.annotateUI.EditingText {
+	if a.matchShortcut(c, app.ShortcutUndo, false) {
 		if a.onUndoShortcut != nil {
 			a.onUndoShortcut(c)
 		}
 		return
 	}
-	if (c.Shortcut(myui.Cmd|myui.Shift, myui.KeyZ) || c.Shortcut(myui.Cmd, myui.KeyY)) && !c.ShortcutRepeated() && !c.FocusTakesText() && !a.annotateUI.EditingText {
+	if a.matchShortcut(c, app.ShortcutRedo, false) {
 		if a.onRedoShortcut != nil {
 			a.onRedoShortcut(c)
 		}
@@ -1005,34 +1007,40 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	// Never hijack single-key shortcuts while typing inside a text field or browsing modal screens
+	// Never hijack stage/workspace shortcuts while typing inside a text field or browsing modal screens
 	if c.FocusTakesText() || a.annotateUI.EditingText || st.PaletteOpen || st.SettingsOpen || a.ctxMenuOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 {
 		return
 	}
 
-	// Enter inside Crop tab commits the pending crop frame when cropped (no-op when uncropped)
+	// Inspector drawer toggle (supports both configured key and default Alt+Enter)
+	if a.matchShortcut(c, app.ShortcutInspector, false) {
+		st.ToggleSidebar()
+		return
+	}
+
+	// Enter inside Crop tab commits the pending crop frame when cropped
 	if c.Shortcut(0, myui.KeyEnter) && !c.ShortcutRepeated() && st.Mode == app.ModeQuickEdit && st.CropActive {
 		a.applyCrop()
 		return
 	}
 
-	// J inside Quick Edit: toggle Highlight / Shadow Clipping Zebra Warning
-	if c.Shortcut(0, myui.KeyJ) && !c.ShortcutRepeated() && st.Mode == app.ModeQuickEdit && a.grader != nil {
+	// Clipping Zebra Warning inside Quick Edit
+	if st.Mode == app.ModeQuickEdit && a.grader != nil && a.matchShortcut(c, app.ShortcutClipWarn, false) {
 		a.grader.ShowClip = !a.grader.ShowClip
 		return
 	}
 
-	// Crop-specific precision shortcuts: X (Swap Orientation), O / Shift+O (Cycle Grid / Flip Spiral), Arrow Keys (Nudge Crop Box)
+	// Crop-specific precision shortcuts: Swap Orientation, Cycle Grid / Flip Spiral, Arrow Keys (Nudge Crop Box)
 	if st.Mode == app.ModeQuickEdit && st.CropActive {
-		if c.Shortcut(0, myui.KeyX) && !c.ShortcutRepeated() {
+		if a.matchShortcut(c, app.ShortcutSwapAspect, false) {
 			a.swapCropAspectOrientation()
 			return
 		}
-		if c.Shortcut(myui.Shift, myui.KeyO) && !c.ShortcutRepeated() {
+		if a.matchCycleGridReverse(c) {
 			a.cycleCropGridOverlay(true)
 			return
 		}
-		if c.Shortcut(0, myui.KeyO) && !c.ShortcutRepeated() {
+		if a.matchShortcut(c, app.ShortcutCycleGrid, false) {
 			a.cycleCropGridOverlay(false)
 			return
 		}
@@ -1075,21 +1083,18 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		}
 	}
 
-	// Delete / Backspace: delete selected annotation in Annotate, or move image to Recycle Bin in Inspect mode
-	delPressed := c.Shortcut(0, myui.KeyDelete)
-	bsPressed := c.Shortcut(0, myui.KeyBackspace)
-	if (delPressed || bsPressed) && !c.ShortcutRepeated() {
-		if st.Mode == app.ModeAnnotate && a.annotateUI.SelectedIdx >= 0 {
-			if a.Annotations.DeleteAt(a.annotateUI.SelectedIdx) {
-				a.annotateUI.SelectedIdx = -1
-				c.Toast(a.tr().ToastDeletedAnn)
-			}
-			return
+	// Delete selected annotation in Annotate, or Trash file via configured ShortcutTrashFile in Inspect mode
+	if st.Mode == app.ModeAnnotate && a.annotateUI.SelectedIdx >= 0 &&
+		(c.Shortcut(0, myui.KeyDelete) || c.Shortcut(0, myui.KeyBackspace)) && !c.ShortcutRepeated() {
+		if a.Annotations.DeleteAt(a.annotateUI.SelectedIdx) {
+			a.annotateUI.SelectedIdx = -1
+			c.Toast(a.tr().ToastDeletedAnn)
 		}
-		if st.Mode == app.ModeInspect && delPressed {
-			a.trashCurrentImage(c)
-			return
-		}
+		return
+	}
+	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutTrashFile, false) {
+		a.trashCurrentImage(c)
+		return
 	}
 
 	// [ and ]: step active Brush / Eraser size by ±2 in Annotation Workspace
@@ -1104,27 +1109,21 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		}
 	}
 
-	// T: toggle bottom folder thumbnail filmstrip (in Inspect mode)
-	if c.Shortcut(0, myui.KeyT) && !c.ShortcutRepeated() && st.Mode == app.ModeInspect {
+	// Toggle bottom folder thumbnail filmstrip (in Inspect mode)
+	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutFilmstrip, false) {
 		st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
 		st.PersistSettings()
 		return
 	}
 
-	// Tab: Pure Canvas mode
-	if c.Shortcut(0, myui.KeyTab) && !c.ShortcutRepeated() {
+	// Pure Canvas mode
+	if a.matchShortcut(c, app.ShortcutPureCanvas, false) {
 		st.TogglePureCanvas()
 		return
 	}
 
-	// I: toggle right inspector drawer
-	if c.Shortcut(0, myui.KeyI) && !c.ShortcutRepeated() {
-		st.ToggleSidebar()
-		return
-	}
-
-	// P: toggle window AlwaysOnTop pin (in Inspect mode)
-	if c.Shortcut(0, myui.KeyP) && !c.ShortcutRepeated() && st.Mode == app.ModeInspect {
+	// Toggle window AlwaysOnTop pin (in Inspect mode)
+	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutPin, false) {
 		st.TogglePin()
 		if st.Pinned {
 			c.Toast(a.tr().ToastPinned)
@@ -1134,8 +1133,8 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	// E: toggle Quick Edit mode (prompt to save when finishing with unsaved edits)
-	if c.Shortcut(0, myui.KeyE) && !c.ShortcutRepeated() {
+	// Toggle Quick Edit mode (prompt to save when finishing with unsaved edits)
+	if a.matchShortcut(c, app.ShortcutQuickEdit, false) {
 		if a.isEditingMode() {
 			a.requestFinishEditing()
 		} else {
@@ -1144,9 +1143,9 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	// C / A inside Editing workspace: quick-switch to Crop (C) or Annotate (A), auto-committing pending crops
+	// Editing workspace tab switches (Crop & Annotate), auto-committing pending crops
 	if a.isEditingMode() {
-		if c.Shortcut(0, myui.KeyC) && !c.ShortcutRepeated() {
+		if a.matchShortcut(c, app.ShortcutCropTab, false) {
 			a.commitPendingText()
 			a.adjustUI.wbPickerActive = false
 			a.cropUI.rulerActive = false
@@ -1161,7 +1160,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			}
 			return
 		}
-		if c.Shortcut(0, myui.KeyA) && !c.ShortcutRepeated() && st.Mode != app.ModeAnnotate {
+		if st.Mode != app.ModeAnnotate && a.matchShortcut(c, app.ShortcutAnnotateTab, false) {
 			a.commitPendingText()
 			a.adjustUI.wbPickerActive = false
 			a.cropUI.rulerActive = false
@@ -1174,8 +1173,8 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		}
 	}
 
-	// Z: toggle crisp Pixelated scaling
-	if c.Shortcut(0, myui.KeyZ) && !c.ShortcutRepeated() {
+	// Toggle crisp Pixelated scaling
+	if a.matchShortcut(c, app.ShortcutPixelZoom, false) {
 		st.Viewport.Pixelated = !st.Viewport.Pixelated
 		st.Settings.Pixelated = st.Viewport.Pixelated
 		st.PersistSettings()
@@ -1187,8 +1186,8 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	// R / Shift+R: rotate 90° CW / CCW
-	if c.Shortcut(0, myui.KeyR) && !c.ShortcutRepeated() && st.HasImage() {
+	// Rotate 90° CW / CCW
+	if st.HasImage() && a.matchShortcut(c, app.ShortcutRotateCW, false) {
 		if a.isEditingMode() {
 			a.commitPendingText()
 			a.recordEditSnapshot()
@@ -1196,7 +1195,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		a.rotateCW()
 		return
 	}
-	if c.Shortcut(myui.Shift, myui.KeyR) && !c.ShortcutRepeated() && st.HasImage() {
+	if st.HasImage() && a.matchShortcut(c, app.ShortcutRotateCCW, false) {
 		if a.isEditingMode() {
 			a.commitPendingText()
 			a.recordEditSnapshot()
@@ -1205,40 +1204,40 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	// B: cycle darkroom backdrop
-	if c.Shortcut(0, myui.KeyB) && !c.ShortcutRepeated() {
+	// Cycle darkroom backdrop
+	if a.matchShortcut(c, app.ShortcutCycleBackdrop, false) {
 		st.CycleBgStyle()
 		c.Toast(fmt.Sprintf(a.tr().ToastBackdropFmt, a.bgLabel(st.BgStyle)))
 		return
 	}
 
-	// 0 / F: Fit; 1: 1:1 Actual Size; =/+ and -: zoom step
-	if (c.Shortcut(0, myui.Key0) || c.Shortcut(0, myui.KeyF)) && !c.ShortcutRepeated() {
+	// Fit / 1:1 Actual Size / Zoom In / Zoom Out
+	if a.matchShortcut(c, app.ShortcutFitStage, false) {
 		st.Viewport.Fit()
 		return
 	}
-	if c.Shortcut(0, myui.Key1) && !c.ShortcutRepeated() && imgW > 0 {
+	if imgW > 0 && a.matchShortcut(c, app.ShortcutActualSize, false) {
 		st.Viewport.SetActualSize(-1, -1, stageW, stageH, imgW, imgH, insets)
 		return
 	}
-	if c.Shortcut(0, myui.KeyEqual) && imgW > 0 {
+	if imgW > 0 && a.matchShortcut(c, app.ShortcutZoomIn, true) {
 		cx, cy := st.Viewport.AnchorCenter(stageW, stageH, imgW, imgH, insets)
 		st.Viewport.ZoomAt(cx, cy, stageW, stageH, imgW, imgH, 1.25, insets)
 		return
 	}
-	if c.Shortcut(0, myui.KeyMinus) && imgW > 0 {
+	if imgW > 0 && a.matchShortcut(c, app.ShortcutZoomOut, true) {
 		cx, cy := st.Viewport.AnchorCenter(stageW, stageH, imgW, imgH, insets)
 		st.Viewport.ZoomAt(cx, cy, stageW, stageH, imgW, imgH, 0.8, insets)
 		return
 	}
 
-	// Windows / Desktop Image Navigation (Inspect mode): Left/Right, A/D, PageUp/PageDown, Home/End
+	// Image Navigation (Inspect mode): Prev / Next (plus Home/End)
 	if st.Mode == app.ModeInspect {
-		if c.Shortcut(0, myui.KeyRight) || c.Shortcut(0, myui.KeyD) || c.Shortcut(0, myui.KeyPageDown) {
+		if a.matchShortcut(c, app.ShortcutNextImage, true) {
 			st.NextImage()
 			return
 		}
-		if c.Shortcut(0, myui.KeyLeft) || c.Shortcut(0, myui.KeyA) || c.Shortcut(0, myui.KeyPageUp) {
+		if a.matchShortcut(c, app.ShortcutPrevImage, true) {
 			st.PrevImage()
 			return
 		}

@@ -243,6 +243,10 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 				a.clearSavePrompt()
 				return
 			}
+			if a.matchOverlayShortcut(backdrop, app.ShortcutSaveOverwrite) {
+				a.saveOverwriteAndFinish(c)
+				return
+			}
 
 			panel.Children(func() {
 				// Header
@@ -261,19 +265,19 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 				// Three Action Cards: [Save to This Image] / [Save As...] / [Don't Save]
 				myui.Column(c).FillWidth().Gap(8).Children(func() {
 					// 1. Save to This Image (Primary)
-					if saveModalOptionRow(c, "save-opt-overwrite", IconCheck, tr.SaveToCurrentBtn, tr.SaveToCurrentDesc, true, false).Clicked() {
+					if saveModalOptionRow(c, "save-opt-overwrite", IconCheck, tr.SaveToCurrentBtn, a.scLabel(app.ShortcutSaveOverwrite), true, false).Clicked() {
 						a.saveOverwriteAndFinish(c)
 						return
 					}
 
 					// 2. Save As...
-					if saveModalOptionRow(c, "save-opt-save-as", IconSave, tr.SaveAsNewBtn, tr.SaveAsNewDesc, false, false).Clicked() {
+					if saveModalOptionRow(c, "save-opt-save-as", IconSave, tr.SaveAsNewBtn, "", false, false).Clicked() {
 						a.saveAsCopyAndFinish(c)
 						return
 					}
 
 					// 3. Don't Save (Discard)
-					if saveModalOptionRow(c, "save-opt-discard", IconReset, tr.DontSaveBtn, tr.DontSaveDesc, false, true).Clicked() {
+					if saveModalOptionRow(c, "save-opt-discard", IconReset, tr.DontSaveBtn, "", false, true).Clicked() {
 						a.discardAndFinish(c)
 						return
 					}
@@ -298,7 +302,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 	})
 }
 
-func saveModalOptionRow(c *myui.Context, key string, ico *myui.SVG, title, subtitle string, primary, danger bool) myui.Element {
+func saveModalOptionRow(c *myui.Context, key string, ico *myui.SVG, title, shortcut string, primary, danger bool) myui.Element {
 	row := myui.Row(c.Key(key)).
 		FillWidth().Padding(10, 12).Gap(11).
 		AlignItems(myui.Center).
@@ -345,6 +349,11 @@ func saveModalOptionRow(c *myui.Context, key string, ico *myui.SVG, title, subti
 			myui.Icon(c, ico).Size(14, 14).TextColor(icoCol)
 		})
 		myui.Text(c, title).Grow(1).FontSize(12.5).FontWeight(600).TextColor(titleCol).NoWrap()
+		if shortcut != "" {
+			myui.Box(c).Padding(2, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
+				myui.Text(c, shortcut).FontSize(10).Font("monospace").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+			})
+		}
 	})
 	return row
 }

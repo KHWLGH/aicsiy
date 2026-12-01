@@ -3570,3 +3570,324 @@ func TestPolishFixesCursorsDiagonalsLayoutInspectorAndSVG(t *testing.T) {
 	}
 	dumpShot(tt, "fix1_annotate_pen_cursor.png")
 }
+
+func TestSettingsAlignedSegmentedLayoutAndCustomizableShortcutsSync(t *testing.T) {
+	shotDir := os.Getenv("AICSIY_DUMP_POLISH_SHOTS")
+	dumpShot := func(tt *myui.Tester, name string) {
+		if shotDir == "" {
+			return
+		}
+		img := tt.Image()
+		if img == nil {
+			return
+		}
+		w, h := img.Bounds().Dx(), img.Bounds().Dy()
+		out := image.NewNRGBA(image.Rect(0, 0, w, h))
+		const bgR, bgG, bgB = 98.0, 101.0, 107.0
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				o := y*img.Stride + x*4
+				pr, pg, pb, pa := float64(img.Pix[o+0]), float64(img.Pix[o+1]), float64(img.Pix[o+2]), float64(img.Pix[o+3])/255.0
+				out.Pix[o+0] = uint8(math.Round(min(pr+bgR*(1.0-pa), 255)))
+				out.Pix[o+1] = uint8(math.Round(min(pg+bgG*(1.0-pa), 255)))
+				out.Pix[o+2] = uint8(math.Round(min(pb+bgB*(1.0-pa), 255)))
+				out.Pix[o+3] = 255
+			}
+		}
+		f, err := os.Create(filepath.Join(shotDir, name))
+		if err != nil {
+			t.Fatalf("create screenshot %s: %v", name, err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, out); err != nil {
+			t.Fatalf("encode screenshot %s: %v", name, err)
+		}
+	}
+
+	tmpDir := t.TempDir()
+	imgPath := filepath.Join(tmpDir, "photo.png")
+	srcImg := image.NewNRGBA(image.Rect(0, 0, 960, 640))
+	for y := 0; y < 640; y++ {
+		for x := 0; x < 960; x++ {
+			srcImg.SetNRGBA(x, y, color.NRGBA{
+				R: uint8(40 + x*160/960),
+				G: uint8(70 + y*130/640),
+				B: uint8(135),
+				A: 255,
+			})
+		}
+	}
+	f, err := os.Create(imgPath)
+	if err != nil {
+		t.Fatalf("create test png: %v", err)
+	}
+	if err := png.Encode(f, srcImg); err != nil {
+		f.Close()
+		t.Fatalf("encode test png: %v", err)
+	}
+	f.Close()
+
+	settingsPath := filepath.Join(tmpDir, "settings.json")
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.SettingsPath = settingsPath
+	st.Lang = i18n.LangZH
+	st.Settings.Language = "zh-Hans"
+	uiApp := NewAppUI(st)
+	uiApp.hasOSAcrylic = true
+
+	const winW, winH = 1280, 820
+	tt := myui.NewTester(uiApp.View, winW, winH)
+	tt.SetDark(true)
+	tt.SetVibrancy(true)
+	tt.Frame()
+
+	tr := uiApp.tr()
+
+	// 1. Open Settings -> 看图 over Welcome screen and verify strict 0px vertical alignment across all 3 segmented bars!
+	st.SettingsOpen = true
+	st.SettingsCat = app.SettingsViewing
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+
+	if !tt.HasText(tr.SetSecNavZoom) || !tt.HasText(tr.SetSecViewAid) {
+		t.Fatalf("expected semantic section headings %q and %q in Settings -> Viewing", tr.SetSecNavZoom, tr.SetSecViewAid)
+	}
+
+	rAsk, ok1 := tt.Find(tr.OpenOptAsk)
+	rNewWin, ok2 := tt.Find(tr.OpenOptNewWin)
+	rWheelZoom, ok3 := tt.Find(tr.WheelOptZoom)
+	rWheelNav, ok4 := tt.Find(tr.WheelOptNav)
+	rInitFit, ok5 := tt.Find(tr.DefZoomFit)
+	rInitActual, ok6 := tt.Find(tr.DefZoomActual)
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 {
+		t.Fatalf("missing segmented option pills in Settings -> Viewing: %v %v %v %v %v %v", ok1, ok2, ok3, ok4, ok5, ok6)
+	}
+	if math.Abs(float64(rAsk.X-rWheelZoom.X)) > 1.5 || math.Abs(float64(rAsk.X-rInitFit.X)) > 1.5 {
+		t.Fatalf("segmented bars left edge misaligned (staircase regression): ask.X=%.1f wheel.X=%.1f init.X=%.1f", rAsk.X, rWheelZoom.X, rInitFit.X)
+	}
+	right1 := rNewWin.X + rNewWin.W
+	right2 := rWheelNav.X + rWheelNav.W
+	right3 := rInitActual.X + rInitActual.W
+	if math.Abs(float64(right1-right2)) > 1.5 || math.Abs(float64(right1-right3)) > 1.5 {
+		t.Fatalf("segmented bars right edge misaligned: r1=%.1f r2=%.1f r3=%.1f", right1, right2, right3)
+	}
+	if math.Abs(float64(rWheelZoom.W-rWheelNav.W)) > 1.5 || math.Abs(float64(rInitFit.W-rInitActual.W)) > 1.5 {
+		t.Fatalf("expected equal segment widths inside each segmented bar: wheel=(%.1f, %.1f) init=(%.1f, %.1f)",
+			rWheelZoom.W, rWheelNav.W, rInitFit.W, rInitActual.W)
+	}
+	dumpShot(tt, "settings_viewing_aligned.png")
+
+	// 2. Switch to Settings -> 快捷键: test Esc cancel, live rebinding, conflict resolution, delete, reset & full-UI sync!
+	if err := tt.Click(tr.CatShortcuts); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.CatShortcuts, err)
+	}
+	tt.Advance(160 * time.Millisecond)
+	tt.Frame()
+
+	// Filter to "保存" so ShortcutSave is right at the top
+	uiApp.shortcutFilter = tr.SaveActionBtn
+	tt.Frame()
+
+	savePillLbl := tr.SaveActionBtn + " Shortcut"
+	if err := tt.Click(savePillLbl); err != nil {
+		t.Fatalf("Click %q failed: %v", savePillLbl, err)
+	}
+	tt.Frame()
+	if uiApp.recordingShortcut != app.ShortcutSave || !tt.HasText(tr.ScPressNewKey) {
+		t.Fatalf("expected recording state for ShortcutSave, got rec=%q", uiApp.recordingShortcut)
+	}
+
+	// Pressing Escape while recording cancels recording WITHOUT closing Settings!
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+	if uiApp.recordingShortcut != "" || !st.SettingsOpen {
+		t.Fatalf("expected Escape during recording to cancel recording while keeping Settings open: rec=%q open=%v", uiApp.recordingShortcut, st.SettingsOpen)
+	}
+
+	// Rebind ShortcutSave ("Ctrl+S") -> "F2"
+	if err := tt.Click(savePillLbl); err != nil {
+		t.Fatalf("Re-click %q failed: %v", savePillLbl, err)
+	}
+	tt.Frame()
+	tt.Key(0, myui.KeyF2)
+	tt.Frame()
+	if got := st.Settings.ShortcutLabel(app.ShortcutSave); got != "F2" {
+		t.Fatalf("expected ShortcutSave rebound to F2, got %q", got)
+	}
+	app.FlushPendingSettings()
+	loadedDisk := app.LoadSettings(settingsPath)
+	if got := loadedDisk.ShortcutLabel(app.ShortcutSave); got != "F2" {
+		t.Fatalf("expected persisted settings.json to store F2 for ShortcutSave, got %q", got)
+	}
+
+	// Clear filter: showcase modified ("F3" + cyan dot + Reset + Delete), unbound ("未绑定" + Reset), and recording ("请按键…") right in top viewport!
+	uiApp.shortcutFilter = ""
+	tt.Frame()
+	if err := tt.Click(tr.HintPureCanvas + " Shortcut"); err != nil {
+		t.Fatalf("Click PureCanvas shortcut pill failed: %v", err)
+	}
+	tt.Frame()
+	tt.Key(0, myui.KeyF3)
+	tt.Frame()
+	if got := st.Settings.ShortcutLabel(app.ShortcutPureCanvas); got != "F3" {
+		t.Fatalf("expected ShortcutPureCanvas rebound to F3, got %q", got)
+	}
+	if err := tt.Click(tr.ScDeleteItemTip + ": " + tr.MenuFullscreen); err != nil {
+		t.Fatalf("Delete ShortcutFullscreen failed: %v", err)
+	}
+	tt.Frame()
+	if got := st.Settings.ShortcutLabel(app.ShortcutFullscreen); got != "" {
+		t.Fatalf("expected ShortcutFullscreen deleted/unbound, got %q", got)
+	}
+	if err := tt.Click(tr.MenuFit + " Shortcut"); err != nil {
+		t.Fatalf("Click FitStage shortcut pill failed: %v", err)
+	}
+	tt.Frame()
+	dumpShot(tt, "settings_shortcuts_custom.png")
+	// Cancel FitStage recording with Escape, then test per-row Reset on PureCanvas!
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+	if err := tt.Click(tr.ScResetItemTip + ": " + tr.HintPureCanvas); err != nil {
+		t.Fatalf("Per-row Reset on PureCanvas failed: %v", err)
+	}
+	tt.Frame()
+	if got := st.Settings.ShortcutLabel(app.ShortcutPureCanvas); got != "Tab" {
+		t.Fatalf("expected per-row Reset to restore PureCanvas to Tab, got %q", got)
+	}
+
+	// 3. Load image & verify EVERY UI surface dynamically reflects ShortcutSave == "F2"!
+	st.SettingsOpen = false
+	tt.Advance(5 * time.Second)
+	tt.Frame()
+	if err := st.OpenPath(imgPath); err != nil {
+		t.Fatalf("OpenPath: %v", err)
+	}
+	waitReady(t, st)
+	for range 4 {
+		tt.Advance(50 * time.Millisecond)
+		tt.Frame()
+	}
+
+	// Enter Quick Edit via "E" -> verify right-sidebar Save button badge shows "F2" (not "Ctrl+S")!
+	tt.Key(0, myui.KeyE)
+	tt.Advance(220 * time.Millisecond)
+	tt.Frame()
+	if st.Mode != app.ModeQuickEdit {
+		t.Fatalf("expected E to enter QuickEdit, got mode=%v", st.Mode)
+	}
+	if !tt.HasText("F2") {
+		t.Fatalf("expected QuickEdit right-sidebar Save button badge to dynamically display 'F2'")
+	}
+	if tt.HasText(cmdKeySymbol() + "S") {
+		t.Fatalf("stale '%sS' badge still visible after rebinding Save to F2", cmdKeySymbol())
+	}
+
+	// Pressing F2 triggers Save confirmation modal!
+	tt.Key(0, myui.KeyF2)
+	tt.Frame()
+	if uiApp.savePrompt == savePromptNone {
+		t.Fatalf("expected pressing rebound F2 shortcut to open Save confirmation modal")
+	}
+	uiApp.clearSavePrompt()
+	tt.Frame()
+
+	// Open Command Palette (Ctrl+K) filtered to "保存" -> verify BOTH Command Palette row AND sidebar Save button display "F2"!
+	st.PaletteOpen = true
+	uiApp.paletteQuery = tr.SaveActionBtn
+	tt.Advance(150 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("F2") || !tt.HasText(tr.CmdSaveCopy) {
+		t.Fatalf("expected Command Palette to dynamically show 'F2' for %q", tr.CmdSaveCopy)
+	}
+	dumpShot(tt, "quickedit_shortcut_synced.png")
+	st.PaletteOpen = false
+	uiApp.paletteQuery = ""
+	tt.Frame()
+
+	// Open Stage Context Menu -> verify Save menu row also displays "F2"!
+	uiApp.ctxMenuOpen = true
+	tt.Frame()
+	if !tt.HasText("F2") {
+		t.Fatalf("expected Stage Context Menu to dynamically show 'F2' for Save")
+	}
+	uiApp.ctxMenuOpen = false
+	tt.Frame()
+
+	// 4. Test Scope Conflict Resolution + Unbound Badge Hiding:
+	// Rebind ShortcutQuickEdit ("E") to "F2" -> conflicts with global ShortcutSave ("F2"), automatically unbinding ShortcutSave!
+	displaced := st.Settings.SetShortcut(app.ShortcutQuickEdit, app.KeyChord{Key: myui.KeyF2})
+	if displaced != app.ShortcutSave {
+		t.Fatalf("expected rebinding QuickEdit to F2 to displace ShortcutSave, got %q", displaced)
+	}
+	if st.Settings.ShortcutLabel(app.ShortcutSave) != "" {
+		t.Fatalf("expected displaced ShortcutSave to become unbound")
+	}
+	tt.Frame()
+	// Now that ShortcutSave is unbound, the Save button keycap badge in QuickEdit must vanish cleanly!
+	if tt.HasText("F2") || tt.HasText(cmdKeySymbol()+"S") {
+		t.Fatalf("expected unbound ShortcutSave to hide keycap badge on QuickEdit Save button")
+	}
+
+	// Exit QuickEdit via new F2 shortcut!
+	tt.Key(0, myui.KeyF2)
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	if st.Mode != app.ModeInspect {
+		t.Fatalf("expected rebound F2 to exit QuickEdit to Inspect, got mode=%v", st.Mode)
+	}
+	// Hover Inspect top-right [快编] button and verify its live Tooltip synced from "(E)" to "(F2)"!
+	rEdit, okEdit := tt.Find(tr.Edit)
+	if !okEdit {
+		t.Fatalf("expected to find %q button in Inspect top bar", tr.Edit)
+	}
+	tt.Move(rEdit.X+rEdit.W*0.5, rEdit.Y+rEdit.H*0.5)
+	tt.Advance(800 * time.Millisecond)
+	tt.Frame()
+	wantEditTipF2 := stripTrailingShortcutSuffix(tr.EditTip) + " (F2)"
+	if !tt.HasText(wantEditTipF2) {
+		t.Fatalf("expected Inspect Edit button hover tooltip to sync to %q, texts=%v", wantEditTipF2, tt.Texts())
+	}
+	tt.Move(10, 400)
+	tt.Frame()
+
+	// Delete ShortcutQuickEdit & ShortcutRotateCW -> verify pressing E / F2 does NOT enter QuickEdit,
+	// and both TopBar tooltip and BottomDock button label omit the "(...)" parenthetical!
+	st.Settings.DeleteShortcut(app.ShortcutQuickEdit)
+	st.Settings.DeleteShortcut(app.ShortcutRotateCW)
+	tt.Frame()
+	tt.Key(0, myui.KeyE)
+	tt.Key(0, myui.KeyF2)
+	tt.Frame()
+	if st.Mode != app.ModeInspect {
+		t.Fatalf("expected deleted QuickEdit shortcut not to trigger on E or F2")
+	}
+	if _, ok := tt.Find(stripTrailingShortcutSuffix(tr.RotateCWTip)); !ok {
+		t.Fatalf("expected BottomDock RotateCW button label to strip '(R)' when unbound")
+	}
+	tt.Move(rEdit.X+rEdit.W*0.5, rEdit.Y+rEdit.H*0.5)
+	tt.Advance(800 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText(stripTrailingShortcutSuffix(tr.EditTip)) || tt.HasText(wantEditTipF2) || tt.HasText(tr.EditTip) {
+		t.Fatalf("expected Inspect Edit tooltip to omit shortcut suffix when unbound, texts=%v", tt.Texts())
+	}
+	tt.Move(10, 400)
+	tt.Frame()
+
+	// 5. Open Settings -> 快捷键 -> click "恢复全部默认" and verify factory defaults + full UI restoration!
+	st.SettingsOpen = true
+	st.SettingsCat = app.SettingsShortcuts
+	tt.Frame()
+	if err := tt.Click(tr.ScResetAllBtn); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.ScResetAllBtn, err)
+	}
+	tt.Frame()
+	if st.Settings.HasCustomShortcuts() {
+		t.Fatalf("expected Reset All Shortcuts to clear all custom bindings")
+	}
+	st.SettingsOpen = false
+	tt.Frame()
+	if _, ok := tt.Find(tr.RotateCWTip); !ok {
+		t.Fatalf("expected BottomDock RotateCW button label to restore factory %q after Reset All", tr.RotateCWTip)
+	}
+}

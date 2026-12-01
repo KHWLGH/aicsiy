@@ -594,7 +594,6 @@ func (a *AppUI) buildCanvasSurface(
 func (a *AppUI) buildEmptyState(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
-	cmd := cmdKeySymbol()
 
 	compact := st.StageW < 520
 	pillH := float32(42) // shared diameter for both the hero capsule and the 2 circular icon buttons
@@ -654,7 +653,7 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 				Radius(pillRadius).
 				Transition(myui.ElementTransition{Duration: 120 * time.Millisecond, Colors: true}).
 				Cursor(myui.CursorPointer).
-				Tooltip(tr.OpenImageAction + " (" + cmd + "O)").
+				Tooltip(a.tipSC(tr.OpenImageAction+" ("+cmdKeySymbol()+"O)", app.ShortcutOpenImage)).
 				Label(tr.WelcomeOpenBtn)
 
 			heroHov := hero.Hovered()
@@ -727,7 +726,7 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 			circleBtn("welcome-folder-btn", IconFolder, tr.OpenFolderBtn, tr.OpenFolderBtn, func() {
 				a.openFolderPicker()
 			})
-			circleBtn("welcome-paste-btn", IconPaste, tr.PasteBtn, tr.PasteTip, func() {
+			circleBtn("welcome-paste-btn", IconPaste, tr.PasteBtn, a.tipSC(tr.PasteTip, app.ShortcutPasteImage), func() {
 				a.pasteFromClipboard(c)
 			})
 		})

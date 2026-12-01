@@ -195,7 +195,7 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, key, heading string, hist c
 				blkBtn := myui.Box(c.Key(key + "-clip-blk")).
 					Absolute().Top(5).Left(5).Size(15, 15).Radius(4).
 					Cursor(myui.CursorPointer).
-					Tooltip(fmt.Sprintf(tr.BlackClipTip, hist.BlackClipPct))
+					Tooltip(a.clipCornerTip(tr.BlackClipTip, hist.BlackClipPct))
 				blkHov := blkBtn.Hovered()
 				blkBtn.Draw(func(p *myui.Painter, r myui.Rect) {
 					if clipOn || blkHov {
@@ -226,7 +226,7 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, key, heading string, hist c
 				whtBtn := myui.Box(c.Key(key + "-clip-wht")).
 					Absolute().Top(5).Right(5).Size(15, 15).Radius(4).
 					Cursor(myui.CursorPointer).
-					Tooltip(fmt.Sprintf(tr.WhiteClipTip, hist.WhiteClipPct))
+					Tooltip(a.clipCornerTip(tr.WhiteClipTip, hist.WhiteClipPct))
 				whtHov := whtBtn.Hovered()
 				whtBtn.Draw(func(p *myui.Painter, r myui.Rect) {
 					if clipOn || whtHov {

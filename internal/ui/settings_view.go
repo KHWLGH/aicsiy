@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"runtime"
-	"strings"
 	"time"
 
 	"aicsiy/internal/app"
@@ -12,7 +11,11 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-const settingsRailWidth = float32(196)
+const (
+	settingsRailWidth     = float32(196)
+	settingsSegStdWidth   = float32(226)
+	settingsSegWideWidth  = float32(276)
+)
 
 type settingsSegOption struct {
 	key    string
@@ -59,9 +62,16 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 				a.drawSettingsGlassPanel(p, r, 16, settingsRailWidth)
 			})
 
-			if backdrop.OverlayShortcut(0, myui.KeyEscape) || backdrop.OverlayShortcut(myui.Cmd, myui.KeyComma) || panel.PressedOutside() {
+			if panel.PressedOutside() {
+				a.recordingShortcut = ""
 				st.SettingsOpen = false
 				return
+			}
+			if a.recordingShortcut == "" {
+				if backdrop.OverlayShortcut(0, myui.KeyEscape) || a.matchOverlayShortcut(backdrop, app.ShortcutSettings) {
+					st.SettingsOpen = false
+					return
+				}
 			}
 
 			panel.Children(func() {
@@ -122,6 +132,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 									myui.Text(c, item.label).FontSize(13).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
 								})
 								if nav.Clicked() {
+									a.recordingShortcut = ""
 									st.SettingsCat = item.cat
 								}
 							}
@@ -162,6 +173,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 								myui.Text(c, tr.SetResetDefaults).FontSize(12.5).FontWeight(500).TextColor(rstCol).NoWrap().Shrink(0)
 							})
 							if rstBtn.Clicked() {
+								a.recordingShortcut = ""
 								st.Settings = app.DefaultSettings()
 								st.ApplySettings()
 								st.PersistSettings()
@@ -214,6 +226,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 								myui.Icon(c, IconWinClose).Size(10.5, 10.5).TextColor(closeCol)
 							})
 							if closeBtn.Clicked() {
+								a.recordingShortcut = ""
 								st.SettingsOpen = false
 							}
 						})
@@ -255,7 +268,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 		settingsSectionLabel(c, tr.SetSecGeneral)
 		settingsGroup(c, "set-grp-app", incContrast, func() {
 			settingsInlineRow(c, "set-lang", tr.SetLangTitle, func() {
-				settingsSegBar(c, false, false, []settingsSegOption{
+				settingsSegBar(c, settingsSegStdWidth, false, []settingsSegOption{
 					{key: "lang-opt-auto", label: tr.SetLangAuto, active: st.Settings.Language == "auto", onTap: func() {
 						st.Settings.Language = "auto"
 						st.ApplySettings()
@@ -286,7 +299,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 		settingsGroup(c, "set-liquid-glass-card", incContrast, func() {
 			glassDisabled := st.Settings.ReduceTransparency
 			settingsInlineRow(c, "set-glass", tr.SetGlassModeTitle, func() {
-				settingsSegBar(c, false, glassDisabled, []settingsSegOption{
+				settingsSegBar(c, settingsSegStdWidth, glassDisabled, []settingsSegOption{
 					{key: "gl-opt-clear", label: tr.GlassClearOpt, active: st.Settings.GlassPreset == app.GlassClear, onTap: func() {
 						st.Settings.GlassPreset = app.GlassClear
 						st.PersistSettings()
@@ -450,64 +463,74 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context) {
 	tr := a.tr()
 	incContrast := st.Settings.IncreaseContrast
 
-	settingsGroup(c, "set-grp-nav", incContrast, func() {
-		settingsInlineRow(c, "set-open-target", tr.SetOpenTargetTitle, func() {
-			settingsSegBar(c, false, false, []settingsSegOption{
-				{key: "ot-opt-ask", label: tr.OpenOptAsk, active: st.Settings.OpenTarget == app.OpenAskEveryTime, onTap: func() {
-					st.Settings.OpenTarget = app.OpenAskEveryTime
-					st.PersistSettings()
-				}},
-				{key: "ot-opt-replace", label: tr.OpenOptReplace, active: st.Settings.OpenTarget == app.OpenReplaceCurrent, onTap: func() {
-					st.Settings.OpenTarget = app.OpenReplaceCurrent
-					st.PersistSettings()
-				}},
-				{key: "ot-opt-newwin", label: tr.OpenOptNewWin, active: st.Settings.OpenTarget == app.OpenInNewWindow, onTap: func() {
-					st.Settings.OpenTarget = app.OpenInNewWindow
-					st.PersistSettings()
-				}},
+	// Group 1: Navigation & Interaction (uniformly aligned 226px segmented controls — zero ragged staircase!)
+	myui.Column(c).FillWidth().Gap(7).Children(func() {
+		settingsSectionLabel(c, tr.SetSecNavZoom)
+		settingsGroup(c, "set-grp-nav", incContrast, func() {
+			settingsInlineRow(c, "set-open-target", tr.SetOpenTargetTitle, func() {
+				settingsSegBar(c, settingsSegStdWidth, false, []settingsSegOption{
+					{key: "ot-opt-ask", label: tr.OpenOptAsk, active: st.Settings.OpenTarget == app.OpenAskEveryTime, onTap: func() {
+						st.Settings.OpenTarget = app.OpenAskEveryTime
+						st.PersistSettings()
+					}},
+					{key: "ot-opt-replace", label: tr.OpenOptReplace, active: st.Settings.OpenTarget == app.OpenReplaceCurrent, onTap: func() {
+						st.Settings.OpenTarget = app.OpenReplaceCurrent
+						st.PersistSettings()
+					}},
+					{key: "ot-opt-newwin", label: tr.OpenOptNewWin, active: st.Settings.OpenTarget == app.OpenInNewWindow, onTap: func() {
+						st.Settings.OpenTarget = app.OpenInNewWindow
+						st.PersistSettings()
+					}},
+				})
+			})
+			settingsDivider(c)
+			settingsInlineRow(c, "set-wheel", tr.SetWheelTitle, func() {
+				settingsSegBar(c, settingsSegStdWidth, false, []settingsSegOption{
+					{key: "wh-opt-zoom", label: tr.WheelOptZoom, active: st.Settings.WheelMode == app.WheelZoom, onTap: func() {
+						st.Settings.WheelMode = app.WheelZoom
+						st.PersistSettings()
+					}},
+					{key: "wh-opt-nav", label: tr.WheelOptNav, active: st.Settings.WheelMode == app.WheelNavigate, onTap: func() {
+						st.Settings.WheelMode = app.WheelNavigate
+						st.PersistSettings()
+					}},
+				})
+			})
+			settingsDivider(c)
+			settingsInlineRow(c, "set-defzoom", tr.SetDefZoomTitle, func() {
+				settingsSegBar(c, settingsSegStdWidth, false, []settingsSegOption{
+					{key: "dz-opt-fit", label: tr.DefZoomFit, active: !st.Settings.DefaultActual, onTap: func() {
+						st.Settings.DefaultActual = false
+						st.PersistSettings()
+					}},
+					{key: "dz-opt-1to1", label: tr.DefZoomActual, active: st.Settings.DefaultActual, onTap: func() {
+						st.Settings.DefaultActual = true
+						st.PersistSettings()
+					}},
+				})
 			})
 		})
-		settingsDivider(c)
-		settingsInlineRow(c, "set-wheel", tr.SetWheelTitle, func() {
-			settingsSegBar(c, false, false, []settingsSegOption{
-				{key: "wh-opt-zoom", label: tr.WheelOptZoom, active: st.Settings.WheelMode == app.WheelZoom, onTap: func() {
-					st.Settings.WheelMode = app.WheelZoom
-					st.PersistSettings()
-				}},
-				{key: "wh-opt-nav", label: tr.WheelOptNav, active: st.Settings.WheelMode == app.WheelNavigate, onTap: func() {
-					st.Settings.WheelMode = app.WheelNavigate
-					st.PersistSettings()
-				}},
+	})
+
+	// Group 2: Stage Overlays & Rendering Switches (dedicated switch card separated cleanly from segmented rows)
+	myui.Column(c).FillWidth().Gap(7).Children(func() {
+		settingsSectionLabel(c, tr.SetSecViewAid)
+		settingsGroup(c, "set-grp-view-aid", incContrast, func() {
+			settingsToggleRow(c, "set-pixel", tr.SetPixelTitle, st.Settings.Pixelated, func() {
+				st.Settings.Pixelated = !st.Settings.Pixelated
+				st.Viewport.Pixelated = st.Settings.Pixelated
+				st.PersistSettings()
 			})
-		})
-		settingsDivider(c)
-		settingsInlineRow(c, "set-defzoom", tr.SetDefZoomTitle, func() {
-			settingsSegBar(c, false, false, []settingsSegOption{
-				{key: "dz-opt-fit", label: tr.DefZoomFit, active: !st.Settings.DefaultActual, onTap: func() {
-					st.Settings.DefaultActual = false
-					st.PersistSettings()
-				}},
-				{key: "dz-opt-1to1", label: tr.DefZoomActual, active: st.Settings.DefaultActual, onTap: func() {
-					st.Settings.DefaultActual = true
-					st.PersistSettings()
-				}},
+			settingsDivider(c)
+			settingsToggleRow(c, "set-filmstrip", tr.SetFilmstripTitle, st.Settings.ShowFilmstrip, func() {
+				st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
+				st.PersistSettings()
 			})
-		})
-		settingsDivider(c)
-		settingsToggleRow(c, "set-pixel", tr.SetPixelTitle, st.Settings.Pixelated, func() {
-			st.Settings.Pixelated = !st.Settings.Pixelated
-			st.Viewport.Pixelated = st.Settings.Pixelated
-			st.PersistSettings()
-		})
-		settingsDivider(c)
-		settingsToggleRow(c, "set-filmstrip", tr.SetFilmstripTitle, st.Settings.ShowFilmstrip, func() {
-			st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
-			st.PersistSettings()
-		})
-		settingsDivider(c)
-		settingsToggleRow(c, "set-minimap", tr.SetMinimapTitle, st.Settings.ShowMinimap, func() {
-			st.Settings.ShowMinimap = !st.Settings.ShowMinimap
-			st.PersistSettings()
+			settingsDivider(c)
+			settingsToggleRow(c, "set-minimap", tr.SetMinimapTitle, st.Settings.ShowMinimap, func() {
+				st.Settings.ShowMinimap = !st.Settings.ShowMinimap
+				st.PersistSettings()
+			})
 		})
 	})
 
@@ -553,120 +576,49 @@ func (a *AppUI) buildSettingsExportPane(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
 
-	settingsGroup(c, "set-grp-export", st.Settings.IncreaseContrast, func() {
-		fmts := []struct {
-			ext   string
-			label string
-		}{
-			{"auto", tr.ExportFmtAuto},
-			{".png", "PNG"},
-			{".jpg", "JPEG"},
-			{".avif", "AVIF"},
-			{".jxl", "JXL"},
-		}
-		opts := make([]settingsSegOption, 0, len(fmts))
-		for _, opt := range fmts {
-			opt := opt
-			opts = append(opts, settingsSegOption{
-				key:    "ef-" + opt.ext,
-				label:  opt.label,
-				active: st.Settings.ExportFormat == opt.ext,
-				onTap: func() {
-					st.Settings.ExportFormat = opt.ext
-					st.PersistSettings()
-				},
+	myui.Column(c).FillWidth().Gap(7).Children(func() {
+		settingsSectionLabel(c, tr.SetSecExportPref)
+		settingsGroup(c, "set-grp-export", st.Settings.IncreaseContrast, func() {
+			fmts := []struct {
+				ext   string
+				label string
+			}{
+				{"auto", tr.ExportFmtAuto},
+				{".png", "PNG"},
+				{".jpg", "JPEG"},
+				{".avif", "AVIF"},
+				{".jxl", "JXL"},
+			}
+			opts := make([]settingsSegOption, 0, len(fmts))
+			for _, opt := range fmts {
+				opt := opt
+				opts = append(opts, settingsSegOption{
+					key:    "ef-" + opt.ext,
+					label:  opt.label,
+					active: st.Settings.ExportFormat == opt.ext,
+					onTap: func() {
+						st.Settings.ExportFormat = opt.ext
+						st.PersistSettings()
+					},
+				})
+			}
+			settingsInlineRow(c, "set-expfmt", tr.SetExportFmtTitle, func() {
+				settingsSegBar(c, settingsSegWideWidth, false, opts)
 			})
-		}
-		settingsInlineRow(c, "set-expfmt", tr.SetExportFmtTitle, func() {
-			settingsSegBar(c, false, false, opts)
-		})
 
-		settingsDivider(c)
+			settingsDivider(c)
 
-		qf := float64(st.Settings.JPEGQuality)
-		settingsSliderRow(c, "set-jpegq", "set-jpegq-slider", tr.SetJpegQualTitle, &qf, 60, 100, 92, func(v float64) string {
-			return fmt.Sprintf("%d%%", int(math.Round(clampF64(v, 60, 100))))
-		}, func(v float64) {
-			newQ := int(math.Round(clampF64(v, 60, 100)))
-			if newQ != st.Settings.JPEGQuality {
-				st.Settings.JPEGQuality = newQ
-				st.PersistSettings()
-			}
-		})
-	})
-}
-
-func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
-	st := a.State
-	tr := a.tr()
-	incContrast := st.Settings.IncreaseContrast
-	cmd := strings.TrimSuffix(cmdKeySymbol(), "+")
-	joinCmd := func(k string) string {
-		if cmd == "⌘" {
-			return "⌘" + k
-		}
-		return cmd + "+" + k
-	}
-
-	type scRow struct {
-		label string
-		keys  []string
-	}
-
-	viewShortcuts := []scRow{
-		{tr.SetScBrowse, []string{"←", "→"}},
-		{tr.SetScZoomStep, []string{"0", "1"}},
-		{tr.HintPureCanvas, []string{"Tab"}},
-		{tr.MenuFullscreen, []string{"F11"}},
-		{tr.MenuInspector, []string{"I"}},
-		{tr.MenuFilmstrip, []string{"T"}},
-		{tr.Pin, []string{"P"}},
-		{tr.SetPixelTitle, []string{"Z"}},
-		{tr.MenuBackdrop, []string{"B"}},
-	}
-	editAndSysShortcuts := []scRow{
-		{tr.HintQuickEdit, []string{"E"}},
-		{tr.CropTool, []string{"C"}},
-		{tr.AnnotateTool, []string{"A"}},
-		{tr.HoldOriginal, []string{"\\"}},
-		{tr.SetScRotate, []string{"R", "Shift+R"}},
-		{tr.Undo + " / " + tr.Redo, []string{joinCmd("Z"), joinCmd("Y")}},
-		{tr.SaveActionBtn, []string{joinCmd("S")}},
-		{tr.MenuCopyImage + " / " + tr.PasteBtn, []string{joinCmd("C"), joinCmd("V")}},
-		{tr.MenuNewWindow, []string{joinCmd("N")}},
-		{tr.HintCommands, []string{joinCmd("K")}},
-		{tr.SettingsTitle, []string{joinCmd(",")}},
-	}
-
-	renderShortcutCard := func(cardKey string, rows []scRow) {
-		settingsGroup(c, cardKey, incContrast, func() {
-			for i, rw := range rows {
-				if i > 0 {
-					settingsDivider(c)
+			qf := float64(st.Settings.JPEGQuality)
+			settingsSliderRow(c, "set-jpegq", "set-jpegq-slider", tr.SetJpegQualTitle, &qf, 60, 100, 92, func(v float64) string {
+				return fmt.Sprintf("%d%%", int(math.Round(clampF64(v, 60, 100))))
+			}, func(v float64) {
+				newQ := int(math.Round(clampF64(v, 60, 100)))
+				if newQ != st.Settings.JPEGQuality {
+					st.Settings.JPEGQuality = newQ
+					st.PersistSettings()
 				}
-				myui.Row(c.Key(fmt.Sprintf("%s-%d", cardKey, i))).
-					FillWidth().Height(40).Padding(0, 16).Gap(12).
-					AlignItems(myui.Center).
-					Children(func() {
-						myui.Text(c, rw.label).Grow(1).MinWidth(0).FontSize(13).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle()
-						myui.Row(c).Gap(5).AlignItems(myui.Center).Shrink(0).Children(func() {
-							for _, k := range rw.keys {
-								settingsKeyCap(c, k)
-							}
-						})
-					})
-			}
+			})
 		})
-	}
-
-	myui.Column(c).FillWidth().Gap(7).Children(func() {
-		settingsSectionLabel(c, tr.CatViewing)
-		renderShortcutCard("set-sc-view", viewShortcuts)
-	})
-
-	myui.Column(c).FillWidth().Gap(7).Children(func() {
-		settingsSectionLabel(c, tr.HintQuickEdit)
-		renderShortcutCard("set-sc-edit", editAndSysShortcuts)
 	})
 }
 
@@ -803,44 +755,59 @@ func settingsInlineRow(c *myui.Context, key, title string, control func()) {
 		})
 }
 
-// settingsSegBar renders a calm borderless GNOME inline switcher (zero nested white border clutter).
-func settingsSegBar(c *myui.Context, fullWidth bool, disabled bool, opts []settingsSegOption) {
-	track := myui.Row(c).Padding(3).Gap(2).Radius(9).Background(myui.RGBA(0, 0, 0, 0.28))
-	if fullWidth {
-		track.FillWidth()
+// settingsSegBar renders a calibrated fixed-grid segmented control with equal-width options,
+// delicate vertical inner dividers between inactive items, and a crisp elevated active thumb.
+func settingsSegBar(c *myui.Context, trackW float32, disabled bool, opts []settingsSegOption) {
+	track := myui.Row(c).
+		Padding(3).Gap(0).
+		AlignItems(myui.Center).
+		Radius(9).
+		Background(myui.RGBA(0, 0, 0, 0.30)).
+		Border(1, myui.RGBA(255, 255, 255, 0.08))
+	if trackW > 0 {
+		track.Width(trackW).Shrink(0)
 	} else {
-		track.Shrink(0)
+		track.FillWidth()
 	}
 	if disabled {
 		track.Opacity(0.42)
 	}
 	track.Children(func() {
-		for _, opt := range opts {
+		for i, opt := range opts {
 			opt := opt
 			act := !disabled && opt.active
+			if i > 0 {
+				prevAct := !disabled && opts[i-1].active
+				sepCol := myui.RGBA(255, 255, 255, 0.08)
+				if act || prevAct {
+					sepCol = myui.Transparent
+				}
+				myui.Box(c).Width(1).Height(13).Background(sepCol).Shrink(0)
+			}
 			b := myui.Box(c.Key(opt.key)).
-				Height(26).Padding(0, 11).Center().
-				Radius(7).
+				Grow(1).Basis(0).MinWidth(0).
+				Height(27).Padding(0, 6).Center().
+				Radius(6.5).
 				Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
 				Label(opt.label)
-			if fullWidth {
-				b.Grow(1)
-			} else {
-				b.MinWidth(52).Shrink(0)
-			}
 			if !disabled {
 				b.Cursor(myui.CursorPointer)
 			}
 			hov := !disabled && b.Hovered()
-			fg := myui.Hex("#B8C3D4")
+			fg := myui.Hex("#B8C4D6")
 			weight := 500
 			if act {
-				b.Background(myui.RGBA(255, 255, 255, 0.18))
+				b.Background(myui.RGBA(255, 255, 255, 0.19)).
+					Border(1, myui.RGBA(255, 255, 255, 0.18)).
+					Shadow(0, 1, 2, 0, myui.RGBA(0, 0, 0, 0.24))
 				fg = ColorTextPrimary
 				weight = 600
 			} else if hov {
-				b.Background(myui.RGBA(255, 255, 255, 0.08))
+				b.Background(myui.RGBA(255, 255, 255, 0.08)).
+					Border(1, myui.Transparent)
 				fg = ColorTextPrimary
+			} else {
+				b.Border(1, myui.Transparent)
 			}
 			b.Children(func() {
 				myui.Text(c, opt.label).FontSize(11.5).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)

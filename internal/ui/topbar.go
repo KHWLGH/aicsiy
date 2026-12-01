@@ -76,10 +76,10 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 		}
 		a.styleStagePill(utilPill, 18, false, false, false)
 		utilPill.Children(func() {
-			if topIconBtn(c, "btn-newwin-welcome", IconNewWindow, false, tr.NewWindowTip).Clicked() {
+			if topIconBtn(c, "btn-newwin-welcome", IconNewWindow, false, a.tipSC(tr.NewWindowTip, app.ShortcutNewWindow)).Clicked() {
 				a.openNewWindow(c)
 			}
-			if topIconBtn(c, "btn-settings-welcome", IconSettings, st.SettingsOpen, tr.SettingsTip).Clicked() {
+			if topIconBtn(c, "btn-settings-welcome", IconSettings, st.SettingsOpen, a.tipSC(tr.SettingsTip, app.ShortcutSettings)).Clicked() {
 				st.SettingsOpen = !st.SettingsOpen
 			}
 		})
@@ -152,7 +152,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			}
 		}
 
-		titleTip := fmt.Sprintf("%s (%d / %d)\n%s", curPath, st.Playlist.Index()+1, st.Playlist.Len(), tr.TitleClickTip)
+		titleTip := fmt.Sprintf("%s (%d / %d)\n%s", curPath, st.Playlist.Index()+1, st.Playlist.Len(), a.tipSC(tr.TitleClickTip, app.ShortcutCommandPalette))
 		titlePill := myui.Row(c.Key("title-pill")).
 			Height(36).MaxWidth(maxTitleW).Padding(0, 13).Gap(7).
 			AlignItems(myui.Center).
@@ -203,19 +203,19 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 		edRight.Children(func() {
 			a.buildZoomCluster(c, anchorID, stageW, st.StageH, imgW, imgH, insets, true)
 			pillDivider(c)
-			if topActionIconBtn(c, anchorID+"-top-undo", IconUndo, tr.Undo, !canUndo, tr.Undo+" ("+cmdKeySymbol()+"Z)").Clicked() && canUndo {
+			if topActionIconBtn(c, anchorID+"-top-undo", IconUndo, tr.Undo, !canUndo, a.tipSC(tr.Undo+" ("+cmdKeySymbol()+"Z)", app.ShortcutUndo)).Clicked() && canUndo {
 				a.performUndo(c)
 			}
-			if topActionIconBtn(c, anchorID+"-top-redo", IconRedo, tr.Redo, !canRedo, tr.Redo+" ("+cmdKeySymbol()+"Y)").Clicked() && canRedo {
+			if topActionIconBtn(c, anchorID+"-top-redo", IconRedo, tr.Redo, !canRedo, a.tipSC(tr.Redo+" ("+cmdKeySymbol()+"Y)", app.ShortcutRedo)).Clicked() && canRedo {
 				a.performRedo(c)
 			}
 			a.buildHistoryPopoverButton(c)
 			pillDivider(c)
-			holding := !c.FocusTakesText() && !a.annotateUI.EditingText && c.KeyDown(myui.KeyBackslash)
+			holding := a.isHoldOriginalKeyDown(c)
 			origBtn := myui.Box(c.Key("orig-pill")).
 				Size(28, 28).Center().
 				Cursor(myui.CursorPointer).
-				Tooltip(tr.HoldOriginalTip).
+				Tooltip(a.holdOriginalTip()).
 				Label(tr.HoldOriginal)
 			prevPressed := a.origPillPressed
 			a.origPillPressed = origBtn.Pressed()
@@ -235,7 +235,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			origBtn.Children(func() {
 				myui.Icon(c, IconEye).Size(14.5, 14.5).TextColor(icoCol)
 			})
-			if topIconBtn(c, "btn-"+anchorID+"-settings", IconSettings, st.SettingsOpen, tr.SettingsTip).Clicked() {
+			if topIconBtn(c, "btn-"+anchorID+"-settings", IconSettings, st.SettingsOpen, a.tipSC(tr.SettingsTip, app.ShortcutSettings)).Clicked() {
 				st.SettingsOpen = !st.SettingsOpen
 			}
 		})
@@ -272,10 +272,10 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	a.styleStagePill(actionPill, 18, roaming, false, false)
 
 	actionPill.Children(func() {
-		if pillIconTextBtn(c, "btn-edit", IconEditPen, tr.Edit, false, tr.EditTip).Clicked() {
+		if pillIconTextBtn(c, "btn-edit", IconEditPen, tr.Edit, false, a.tipSC(tr.EditTip, app.ShortcutQuickEdit)).Clicked() {
 			st.ToggleQuickEdit()
 		}
-		if topIconBtn(c, "btn-settings", IconSettings, st.SettingsOpen, tr.SettingsTip).Clicked() {
+		if topIconBtn(c, "btn-settings", IconSettings, st.SettingsOpen, a.tipSC(tr.SettingsTip, app.ShortcutSettings)).Clicked() {
 			st.SettingsOpen = !st.SettingsOpen
 		}
 	})

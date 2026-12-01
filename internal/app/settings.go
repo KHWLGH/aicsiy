@@ -69,10 +69,11 @@ type Settings struct {
 	AlphaGridCustomized bool           `json:"alpha_grid_customized"` // Distinguishes explicit false from legacy missing key
 	ShowFilmstrip       bool           `json:"show_filmstrip"`        // Show bottom Liquid Glass thumbnail strip when folder > 1
 	ShowMinimap       bool          `json:"show_minimap"`       // Show corner navigator minimap when zoomed > Fit
-	ExportFormat        string         `json:"export_format"`         // "auto", ".png", ".jpg", ".avif", ".jxl"
-	JPEGQuality         int            `json:"jpeg_quality"`          // 60..100 (default 92)
-	CustomColors        []string       `json:"custom_colors,omitempty"`
-	RecentFiles         []string       `json:"recent_files,omitempty"`
+	ExportFormat        string            `json:"export_format"`         // "auto", ".png", ".jpg", ".avif", ".jxl"
+	JPEGQuality         int               `json:"jpeg_quality"`          // 60..100 (default 92)
+	Keybindings         map[string]string `json:"keybindings,omitempty"` // Custom shortcut overrides ("none" = unbound)
+	CustomColors        []string          `json:"custom_colors,omitempty"`
+	RecentFiles         []string          `json:"recent_files,omitempty"`
 }
 
 // NormalizeHexColor parses a #RGB / #RRGGBB hex string and returns uppercase #RRGGBB + RGB channels.
@@ -213,6 +214,32 @@ func (s *Settings) Sanitize() {
 		}
 		s.CustomColors = cleanCol
 	}
+	if len(s.Keybindings) > 0 {
+		cleanKB := make(map[string]string, len(s.Keybindings))
+		for rawID, spec := range s.Keybindings {
+			def, ok := LookupShortcutDef(ShortcutID(rawID))
+			if !ok {
+				continue
+			}
+			kc, unbound, valid := ParseKeySpec(spec)
+			if !valid {
+				continue
+			}
+			if unbound {
+				cleanKB[rawID] = ShortcutUnboundSpec
+				continue
+			}
+			defKC, _, _ := ParseKeySpec(def.DefaultSpec)
+			if kc != defKC {
+				cleanKB[rawID] = FormatKeySpec(kc)
+			}
+		}
+		if len(cleanKB) == 0 {
+			s.Keybindings = nil
+		} else {
+			s.Keybindings = cleanKB
+		}
+	}
 }
 
 // DefaultSettingsPath returns the OS user config path for aicsiy settings.json.
@@ -241,6 +268,13 @@ var (
 func cloneSettings(cfg Settings) Settings {
 	cfg.RecentFiles = append([]string(nil), cfg.RecentFiles...)
 	cfg.CustomColors = append([]string(nil), cfg.CustomColors...)
+	if len(cfg.Keybindings) > 0 {
+		kb := make(map[string]string, len(cfg.Keybindings))
+		for k, v := range cfg.Keybindings {
+			kb[k] = v
+		}
+		cfg.Keybindings = kb
+	}
 	return cfg
 }
 

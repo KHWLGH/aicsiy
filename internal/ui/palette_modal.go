@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"aicsiy/internal/app"
+
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -61,13 +63,13 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 				})
 			a.styleFloatingMenuPanel(panel, 18)
 
-			if backdrop.OverlayShortcut(0, myui.KeyEscape) || backdrop.OverlayShortcut(myui.Cmd, myui.KeyK) || panel.PressedOutside() {
+			if backdrop.OverlayShortcut(0, myui.KeyEscape) || a.matchOverlayShortcut(backdrop, app.ShortcutCommandPalette) || panel.PressedOutside() {
 				st.PaletteOpen = false
 				a.paletteQuery = ""
 				a.paletteSelected = 0
 				return
 			}
-			if backdrop.OverlayShortcut(myui.Cmd, myui.KeyComma) {
+			if a.matchOverlayShortcut(backdrop, app.ShortcutSettings) {
 				st.PaletteOpen = false
 				a.paletteQuery = ""
 				a.paletteSelected = 0
@@ -170,15 +172,15 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 
 	allCmds := []paletteEntry{
 		{
-			id: "cmd-settings", title: tr.MenuSettings, shortcut: cmdKeySymbol() + ",",
+			id: "cmd-settings", title: tr.MenuSettings, shortcut: a.scLabel(app.ShortcutSettings),
 			run: func(_ *myui.Context) { st.SettingsOpen = true },
 		},
 		{
-			id: "cmd-open", title: tr.CmdOpenImage, shortcut: cmdKeySymbol() + "O",
+			id: "cmd-open", title: tr.CmdOpenImage, shortcut: a.scLabel(app.ShortcutOpenImage),
 			run: func(_ *myui.Context) { a.openFilePicker() },
 		},
 		{
-			id: "cmd-open-newwin", title: tr.MenuOpenInNewWin, shortcut: cmdKeySymbol() + "Shift+O",
+			id: "cmd-open-newwin", title: tr.MenuOpenInNewWin, shortcut: a.scLabel(app.ShortcutOpenNewWin),
 			run: func(c *myui.Context) { a.openFilePickerInNewWindow(c) },
 		},
 		{
@@ -186,15 +188,15 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			run: func(_ *myui.Context) { a.openFolderPicker() },
 		},
 		{
-			id: "cmd-newwin", title: tr.CmdNewWindow, shortcut: cmdKeySymbol() + "N",
+			id: "cmd-newwin", title: tr.CmdNewWindow, shortcut: a.scLabel(app.ShortcutNewWindow),
 			run: func(c *myui.Context) { a.openNewWindow(c) },
 		},
 		{
-			id: "cmd-paste", title: tr.CmdPasteImage, shortcut: cmdKeySymbol() + "V",
+			id: "cmd-paste", title: tr.CmdPasteImage, shortcut: a.scLabel(app.ShortcutPasteImage),
 			run: func(c *myui.Context) { a.pasteFromClipboard(c) },
 		},
 		{
-			id: "cmd-edit", title: tr.CmdToggleEdit, shortcut: "E",
+			id: "cmd-edit", title: tr.CmdToggleEdit, shortcut: a.scLabel(app.ShortcutQuickEdit),
 			run: func(_ *myui.Context) {
 				if a.isEditingMode() {
 					a.requestFinishEditing()
@@ -204,15 +206,15 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			},
 		},
 		{
-			id: "cmd-pure", title: tr.CmdTogglePure, shortcut: "Tab",
+			id: "cmd-pure", title: tr.CmdTogglePure, shortcut: a.scLabel(app.ShortcutPureCanvas),
 			run: func(_ *myui.Context) { st.TogglePureCanvas() },
 		},
 		{
-			id: "cmd-info", title: tr.CmdToggleInspector, shortcut: "I",
+			id: "cmd-info", title: tr.CmdToggleInspector, shortcut: a.scLabel(app.ShortcutInspector),
 			run: func(_ *myui.Context) { st.ToggleSidebar() },
 		},
 		{
-			id: "cmd-pin", title: tr.CmdTogglePin, shortcut: "P",
+			id: "cmd-pin", title: tr.CmdTogglePin, shortcut: a.scLabel(app.ShortcutPin),
 			run: func(c *myui.Context) {
 				st.TogglePin()
 				if st.Pinned {
@@ -223,11 +225,11 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			},
 		},
 		{
-			id: "cmd-fit", title: tr.CmdFitStage, shortcut: "0",
+			id: "cmd-fit", title: tr.CmdFitStage, shortcut: a.scLabel(app.ShortcutFitStage),
 			run: func(_ *myui.Context) { st.Viewport.Fit() },
 		},
 		{
-			id: "cmd-rot-cw", title: tr.CmdRotateCW, shortcut: "R",
+			id: "cmd-rot-cw", title: tr.CmdRotateCW, shortcut: a.scLabel(app.ShortcutRotateCW),
 			run: func(_ *myui.Context) {
 				if !st.HasImage() {
 					return
@@ -240,7 +242,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			},
 		},
 		{
-			id: "cmd-rot-ccw", title: tr.CmdRotateCCW, shortcut: "Shift+R",
+			id: "cmd-rot-ccw", title: tr.CmdRotateCCW, shortcut: a.scLabel(app.ShortcutRotateCCW),
 			run: func(_ *myui.Context) {
 				if !st.HasImage() {
 					return
@@ -253,7 +255,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			},
 		},
 		{
-			id: "cmd-pix", title: tr.CmdTogglePixel, shortcut: "Z",
+			id: "cmd-pix", title: tr.CmdTogglePixel, shortcut: a.scLabel(app.ShortcutPixelZoom),
 			run: func(c *myui.Context) {
 				st.Viewport.Pixelated = !st.Viewport.Pixelated
 				st.Settings.Pixelated = st.Viewport.Pixelated
@@ -266,22 +268,22 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			},
 		},
 		{
-			id: "cmd-bg", title: tr.CmdCycleBg, shortcut: "B",
+			id: "cmd-bg", title: tr.CmdCycleBg, shortcut: a.scLabel(app.ShortcutCycleBackdrop),
 			run: func(c *myui.Context) {
 				st.CycleBgStyle()
 				c.Toast(fmt.Sprintf(tr.ToastBackdropFmt, a.bgLabel(st.BgStyle)))
 			},
 		},
 		{
-			id: "cmd-copy", title: tr.CmdCopyImage, shortcut: cmdKeySymbol() + "C",
+			id: "cmd-copy", title: tr.CmdCopyImage, shortcut: a.scLabel(app.ShortcutCopyImage),
 			run: func(c *myui.Context) { a.copyEditedToClipboard(c) },
 		},
 		{
-			id: "cmd-copy-recipe", title: tr.CopyRecipeBtn, shortcut: cmdKeySymbol() + "Shift+C",
+			id: "cmd-copy-recipe", title: tr.CopyRecipeBtn, shortcut: a.scLabel(app.ShortcutCopyRecipe),
 			run: func(c *myui.Context) { a.copyColorRecipe(c) },
 		},
 		{
-			id: "cmd-paste-recipe", title: tr.PasteRecipeBtn, shortcut: cmdKeySymbol() + "Shift+V",
+			id: "cmd-paste-recipe", title: tr.PasteRecipeBtn, shortcut: a.scLabel(app.ShortcutPasteRecipe),
 			run: func(c *myui.Context) { a.pasteColorRecipe(c) },
 		},
 		{
@@ -296,7 +298,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			},
 		},
 		{
-			id: "cmd-save", title: tr.CmdSaveCopy, shortcut: cmdKeySymbol() + "S",
+			id: "cmd-save", title: tr.CmdSaveCopy, shortcut: a.scLabel(app.ShortcutSave),
 			run: func(c *myui.Context) {
 				if a.onSaveShortcut != nil {
 					a.onSaveShortcut(c)
@@ -325,7 +327,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			run: func(_ *myui.Context) { a.guardUnsavedBeforeSwitch(func() { st.CloseImage() }) },
 		},
 		{
-			id: "cmd-trash", title: tr.CmdTrashFile, shortcut: "Del",
+			id: "cmd-trash", title: tr.CmdTrashFile, shortcut: a.scLabel(app.ShortcutTrashFile),
 			run: func(c *myui.Context) { a.trashCurrentImage(c) },
 		},
 		{

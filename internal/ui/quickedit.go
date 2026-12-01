@@ -220,8 +220,8 @@ func (a *AppUI) buildEditSidebarTabs(c *myui.Context) {
 		modified bool
 	}{
 		{app.EditTabAdjust, "edtab-adjust", IconSliders, tr.EditTabAdjust, tr.AdjustTabTip, hasColor},
-		{app.EditTabCrop, "edtab-crop", IconCrop, tr.CropTool, tr.CropTabTip, hasGeo},
-		{app.EditTabAnnotate, "edtab-annotate", IconAnnotate, tr.AnnotateTool, tr.AnnotateTabTip, hasAnn},
+		{app.EditTabCrop, "edtab-crop", IconCrop, tr.CropTool, a.tipSC(tr.CropTabTip, app.ShortcutCropTab), hasGeo},
+		{app.EditTabAnnotate, "edtab-annotate", IconAnnotate, tr.AnnotateTool, a.tipSC(tr.AnnotateTabTip, app.ShortcutAnnotateTab), hasAnn},
 	}
 
 	myui.Column(c.Key("qe-sidebar-tabs-hdr")).FillWidth().Shrink(0).Children(func() {
@@ -327,7 +327,7 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context) {
 		copyBtn := myui.Box(c.Key("qe-copy")).
 			Size(36, 36).Center().Shrink(0).
 			Cursor(myui.CursorPointer).
-			Tooltip(tr.MenuCopyImage + " (" + cmdKeySymbol() + "C)").
+			Tooltip(a.tipSC(tr.MenuCopyImage+" ("+cmdKeySymbol()+"C)", app.ShortcutCopyImage)).
 			Label(tr.MenuCopyImage)
 		StyleSubtleBtn(copyBtn, 18, false, copyBtn.Hovered())
 		copyBtn.Children(func() {
@@ -347,6 +347,7 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context) {
 			saveBg = myui.RGBA(56, 189, 248, 0.22)
 			saveBorder = ColorAccentBorder
 		}
+		saveSC := a.scLabel(app.ShortcutSave)
 		saveBtn := myui.Row(c.Key("qe-save-copy")).
 			Grow(1).Height(36).Padding(0, 12).Gap(6).
 			Center().Radius(18).
@@ -354,7 +355,7 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context) {
 			Border(1, saveBorder).
 			Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
 			Cursor(myui.CursorPointer).
-			Tooltip(tr.SaveActionTip).
+			Tooltip(a.tipSC(tr.SaveActionTip, app.ShortcutSave)).
 			Label(tr.SaveActionBtn)
 		if saveBtn.Hovered() {
 			if modified {
@@ -365,9 +366,11 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context) {
 		}
 		saveBtn.Children(func() {
 			myui.Text(c, tr.SaveActionBtn).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
-			myui.Box(c).Padding(1, 5).Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
-				myui.Text(c, cmdKeySymbol()+"S").FontSize(10).Font("monospace").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
-			})
+			if saveSC != "" {
+				myui.Box(c).Padding(1, 5).Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
+					myui.Text(c, saveSC).FontSize(10).Font("monospace").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+				})
+			}
 		})
 		if saveBtn.Clicked() {
 			a.openSaveChoiceModal(c)
@@ -407,11 +410,13 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 			pill.Children(func() {
 				// Cluster 1: Multi-image navigation inside Quick Edit (preserves per-image sessionEdits!)
 				if canNav {
-					if qeDockPillSubBtn(c, "qe-nav-prev", IconChevronLeft, tr.PrevImageTip, tr.PrevImageTip, false).Clicked() {
+					prevTip := a.tipSC(tr.PrevImageTip, app.ShortcutPrevImage)
+					nextTip := a.tipSC(tr.NextImageTip, app.ShortcutNextImage)
+					if qeDockPillSubBtn(c, "qe-nav-prev", IconChevronLeft, prevTip, prevTip, false).Clicked() {
 						a.commitPendingText()
 						st.PrevImage()
 					}
-					if qeDockPillSubBtn(c, "qe-nav-next", IconChevronRight, tr.NextImageTip, tr.NextImageTip, false).Clicked() {
+					if qeDockPillSubBtn(c, "qe-nav-next", IconChevronRight, nextTip, nextTip, false).Clicked() {
 						a.commitPendingText()
 						st.NextImage()
 					}
@@ -433,17 +438,17 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 				pillDivider(c)
 
 				// Cluster 3: Orientation & Darkroom Stage Inspection (Clipping Zebra + Split Curtain)
-				if qeDockPillSubBtn(c, "qe-btn-rot-ccw", IconRotateCCW, tr.RotateCCW, tr.RotateCCWTip, false).Clicked() {
+				if qeDockPillSubBtn(c, "qe-btn-rot-ccw", IconRotateCCW, tr.RotateCCW, a.tipSC(tr.RotateCCWTip, app.ShortcutRotateCCW), false).Clicked() {
 					a.commitPendingText()
 					a.recordEditSnapshot()
 					a.rotateCCW()
 				}
-				if qeDockPillSubBtn(c, "qe-btn-rot-cw", IconRotate, tr.RotateCW, tr.RotateCWTip, false).Clicked() {
+				if qeDockPillSubBtn(c, "qe-btn-rot-cw", IconRotate, tr.RotateCW, a.tipSC(tr.RotateCWTip, app.ShortcutRotateCW), false).Clicked() {
 					a.commitPendingText()
 					a.recordEditSnapshot()
 					a.rotateCW()
 				}
-				if qeDockPillSubBtn(c, "qe-btn-clip-warn", IconClipWarn, tr.ClipWarnBtn, tr.ClipWarnTip, clipOn).Clicked() && a.grader != nil {
+				if qeDockPillSubBtn(c, "qe-btn-clip-warn", IconClipWarn, tr.ClipWarnBtn, a.tipSC(tr.ClipWarnTip, app.ShortcutClipWarn), clipOn).Clicked() && a.grader != nil {
 					a.grader.ShowClip = !a.grader.ShowClip
 				}
 				if qeDockLabeledBtn(c, "qe-btn-compare", IconCompare, tr.CompareTool, tr.CompareToolTip, a.Recipe.SplitCompare).Clicked() {
@@ -459,10 +464,10 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 				pillDivider(c)
 
 				// Cluster 4: Cross-Image Grading Recipe Copy / Paste
-				if qeDockPillSubBtn(c, "qe-btn-copy-recipe", IconCopy, tr.CopyRecipeBtn, tr.CopyRecipeTip, false).Clicked() {
+				if qeDockPillSubBtn(c, "qe-btn-copy-recipe", IconCopy, tr.CopyRecipeBtn, a.tipSC(tr.CopyRecipeTip, app.ShortcutCopyRecipe), false).Clicked() {
 					a.copyColorRecipe(c)
 				}
-				pasteBtn := qeDockPillSubBtnDisabled(c, "qe-btn-paste-recipe", IconPasteGrade, tr.PasteRecipeBtn, tr.PasteRecipeTip, false, !a.hasCopiedRecipe)
+				pasteBtn := qeDockPillSubBtnDisabled(c, "qe-btn-paste-recipe", IconPasteGrade, tr.PasteRecipeBtn, a.tipSC(tr.PasteRecipeTip, app.ShortcutPasteRecipe), false, !a.hasCopiedRecipe)
 				if a.hasCopiedRecipe && pasteBtn.Clicked() {
 					a.pasteColorRecipe(c)
 				}
@@ -502,12 +507,12 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 				AlignItems(myui.Center)
 			a.styleStagePill(rotBox, 21, roaming, rotBox.Hovered(), rotActive)
 			rotBox.Children(func() {
-				if qeDockPillSubBtn(c, "qe-btn-rot-ccw", IconRotateCCW, tr.RotateCCW, tr.RotateCCWTip, false).Clicked() {
+				if qeDockPillSubBtn(c, "qe-btn-rot-ccw", IconRotateCCW, tr.RotateCCW, a.tipSC(tr.RotateCCWTip, app.ShortcutRotateCCW), false).Clicked() {
 					a.commitPendingText()
 					a.recordEditSnapshot()
 					a.rotateCCW()
 				}
-				if qeDockPillSubBtn(c, "qe-btn-rot-cw", IconRotate, tr.RotateCW, tr.RotateCWTip, false).Clicked() {
+				if qeDockPillSubBtn(c, "qe-btn-rot-cw", IconRotate, tr.RotateCW, a.tipSC(tr.RotateCWTip, app.ShortcutRotateCW), false).Clicked() {
 					a.commitPendingText()
 					a.recordEditSnapshot()
 					a.rotateCW()
@@ -809,7 +814,8 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 				FontSize(11.5).Font("monospace").FontFeatures("tnum").
 				TextColor(dimCol).NoWrap().Shrink(0)
 
-			swapBtn := myui.Box(c.Key("qe-swap-aspect")).Size(24, 24).Center().Cursor(myui.CursorPointer).Tooltip(tr.SwapAspectTip).Label(tr.SwapAspectTip)
+			swapTip := a.tipSC(tr.SwapAspectTip, app.ShortcutSwapAspect)
+			swapBtn := myui.Box(c.Key("qe-swap-aspect")).Size(24, 24).Center().Cursor(myui.CursorPointer).Tooltip(swapTip).Label(swapTip)
 			StyleMattePill(swapBtn, 6, isPortrait && a.Recipe.Aspect != editor.AspectFree && a.Recipe.Aspect != editor.AspectOriginal && a.Recipe.Aspect != editor.Aspect1x1, swapBtn.Hovered())
 			swapCol := ColorTextSecondary
 			if swapBtn.Hovered() {
@@ -1200,7 +1206,9 @@ func (a *AppUI) buildCropGridSection(c *myui.Context) {
 		myui.Row(c).FillWidth().AlignItems(myui.Center).Children(func() {
 			myui.Text(c, tr.CropGridLabel).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
 			myui.Spacer(c)
-			myui.Text(c, "O").FontSize(10).Font("monospace").TextColor(ColorTextMuted)
+			if gridSC := a.scLabel(app.ShortcutCycleGrid); gridSC != "" {
+				myui.Text(c, gridSC).FontSize(10).Font("monospace").TextColor(ColorTextMuted)
+			}
 		})
 		track := myui.Row(c.Key("qe-grid-track")).FillWidth().Padding(3).Gap(2)
 		StyleSegmentedTrack(track, 9)
