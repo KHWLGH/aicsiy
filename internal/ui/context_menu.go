@@ -336,7 +336,7 @@ func ctxMenuItem(c *myui.Context, row myui.Element, ico *myui.SVG, label, shortc
 		})
 		myui.Text(c, label).FontSize(12).TextColor(fg).Grow(1).NoWrap()
 		if shortcut != "" {
-			myui.Text(c, shortcut).FontSize(10.5).Font("monospace").TextColor(ColorTextMuted).NoWrap().Shrink(0)
+			myui.Text(c, shortcut).FontSize(10.5).Font(FontMono).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 		}
 	})
 	return row
@@ -362,7 +362,7 @@ func ctxMenuCheckItem(c *myui.Context, row myui.Element, label, shortcut string,
 		})
 		myui.Text(c, label).FontSize(12).TextColor(fg).Grow(1).NoWrap()
 		if shortcut != "" {
-			myui.Text(c, shortcut).FontSize(10.5).Font("monospace").TextColor(ColorTextMuted).NoWrap().Shrink(0)
+			myui.Text(c, shortcut).FontSize(10.5).Font(FontMono).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 		}
 	})
 	return row

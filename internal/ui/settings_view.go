@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	settingsRailWidth     = float32(196)
+	settingsRailWidth     = float32(208)
 	settingsSegStdWidth   = float32(288)
 	settingsSegWideWidth  = float32(316)
 )
@@ -34,7 +34,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
 	winW, winH := c.Size()
-	panelW := clamp32F(winW-48, 616, 744)
+	panelW := clamp32F(winW-48, 628, 760)
 	panelH := clamp32F(winH-40, 480, 608)
 
 	myui.Overlay(c, func() {
@@ -57,6 +57,9 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 				}).
 				Role(myui.RoleDialog).
 				Label(tr.SettingsTitle)
+			if st.Settings.ReduceTransparency {
+				panel.Background(myui.Hex("#20222A"))
+			}
 
 			panel.Draw(func(p *myui.Painter, r myui.Rect) {
 				a.drawSettingsGlassPanel(p, r, 16, settingsRailWidth)
@@ -81,7 +84,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 				rail.Children(func() {
 					// Flat borderless HeaderBar with centered "Settings" title
 					myui.Row(c.Key("settings-rail-hdr")).
-						FillWidth().Height(48).Padding(0, 14).
+						FillWidth().Height(48).Padding(0, 16).
 						Center().Shrink(0).
 						DragWindow().
 						Children(func() {
@@ -91,7 +94,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 
 					myui.Column(c.Key("settings-rail-list")).
 						Grow(1).FillWidth().MinHeight(0).
-						Padding(4, 10, 12, 10).Gap(2).
+						Padding(6, 14, 14, 14).Gap(6).
 						Children(func() {
 							type navCat struct {
 								cat   app.SettingsCat
@@ -102,7 +105,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 							renderNavItem := func(item navCat) {
 								active := st.SettingsCat == item.cat
 								nav := myui.Row(c.Key(item.key)).
-									FillWidth().Height(38).Padding(0, 12).Gap(11).
+									FillWidth().Height(38).Padding(0, 13).Gap(11).
 									AlignItems(myui.Center).
 									Radius(9).
 									Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
@@ -143,7 +146,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 							renderNavItem(navCat{app.SettingsExport, "cat-exp", IconSliders, tr.CatExport})
 
 							// Subtle GNOME sidebar cluster divider
-							myui.Box(c).FillWidth().Padding(6, 10).Shrink(0).Children(func() {
+							myui.Box(c).FillWidth().Padding(7, 8).Shrink(0).Children(func() {
 								myui.Box(c).FillWidth().Height(1).Background(myui.RGBA(255, 255, 255, 0.07))
 							})
 
@@ -155,7 +158,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 
 							// Quiet flat GNOME bottom action button
 							rstBtn := myui.Row(c.Key("settings-reset-btn")).
-								FillWidth().Height(36).Padding(0, 12).Gap(9).
+								FillWidth().Height(36).Padding(0, 13).Gap(9).
 								AlignItems(myui.Center).
 								Radius(9).
 								Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
@@ -643,7 +646,7 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 				myui.Row(c).FillWidth().Gap(8).AlignItems(myui.Center).Children(func() {
 					myui.Text(c, "aicsiy").FontSize(16.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 					myui.Box(c).Padding(1, 7).Radius(6).Background(myui.RGBA(56, 189, 248, 0.14)).Shrink(0).Children(func() {
-						myui.Text(c, app.VersionTag).FontSize(11).Font("monospace").TextColor(ColorAccentBright).NoWrap().Shrink(0)
+						myui.Text(c, app.VersionTag).FontSize(11).Font(FontMono).TextColor(ColorAccentBright).NoWrap().Shrink(0)
 					})
 				})
 				myui.Text(c, tr.AboutDesc).FontSize(12).TextColor(myui.Hex("#A8B4C6")).SingleLine()
@@ -679,9 +682,9 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 				AlignItems(myui.Center).
 				Children(func() {
 					myui.Text(c, rw.label).Width(84).Shrink(0).FontSize(12.5).TextColor(myui.Hex("#9AA5B6")).NoWrap()
-					tv := myui.Text(c, rw.val).Grow(1).MinWidth(0).FontSize(12.5).TextColor(myui.Hex("#EDF2F7")).SingleLine().TruncateMiddle()
+					tv := myui.Text(c, rw.val).Grow(1).MinWidth(0).FontSize(12.5).LineHeight(1.35).TextColor(myui.Hex("#EDF2F7"))
 					if rw.mono {
-						tv.Font("monospace")
+						tv.Font(FontMono)
 					}
 				})
 		}
@@ -741,7 +744,7 @@ func settingsKeyCap(c *myui.Context, label string) {
 		Background(myui.RGBA(255, 255, 255, 0.09)).
 		Shrink(0).
 		Children(func() {
-			myui.Text(c, label).FontSize(10.5).Font("monospace").FontFeatures("tnum").TextColor(myui.Hex("#D8E0EC")).NoWrap().Shrink(0)
+			myui.Text(c, label).FontSize(10.5).Font(FontMono).FontFeatures("tnum").TextColor(myui.Hex("#D8E0EC")).NoWrap().Shrink(0)
 		})
 }
 
@@ -865,7 +868,7 @@ func settingsSliderRow(c *myui.Context, rowKey, sliderKey, title string, val *fl
 		})
 		myui.Row(c).Width(42).Shrink(0).Justify(myui.End).AlignItems(myui.Center).Children(func() {
 			myui.Text(c, fmtReadout(*val)).
-				FontSize(11.5).Font("monospace").FontFeatures("tnum").TextColor(ColorAccentBright).NoWrap().Shrink(0)
+				FontSize(11.5).Font(FontMono).FontFeatures("tnum").TextColor(ColorAccentBright).NoWrap().Shrink(0)
 		})
 	})
 }

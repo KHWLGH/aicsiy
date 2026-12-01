@@ -230,6 +230,7 @@ func (a *AppUI) buildZoomCluster(
 
 		isFit := st.Viewport.IsAtFit(stageW, stageH, imgW, imgH, insets)
 		curPct := st.Viewport.Percent(stageW, stageH, imgW, imgH, insets)
+		ds := st.Viewport.DeviceRatio()
 
 		// Row 1: Focal Stops (适应 · 0.5× · 1× · 2× · 4×)
 		stops := []struct {
@@ -264,22 +265,22 @@ func (a *AppUI) buildZoomCluster(
 				stopBtn.Children(func() {
 					tv := myui.Text(c, pr.label).FontSize(11).FontWeight(600).TextColor(fg).NoWrap().Shrink(0)
 					if !pr.fit {
-						tv.Font("monospace").FontFeatures("tnum")
+						tv.Font(FontMono).FontFeatures("tnum")
 					}
 				})
 				if stopBtn.Clicked() && imgW > 0 {
 					if pr.fit {
 						st.Viewport.Fit()
 					} else {
-						st.Viewport.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, pr.scale, false, insets)
+						st.Viewport.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, pr.scale/ds, false, insets)
 					}
 				}
 			}
 		})
 
 		// Row 2: 1:1 Direct-Manipulation Logarithmic Zoom Track & Zero-Offset Thumb Dot
-		fitScale := st.Viewport.FitScale(stageW, stageH, imgW, imgH, insets)
-		fitLogT := scaleToLogSlider(fitScale)
+		fitScalePhys := st.Viewport.FitScale(stageW, stageH, imgW, imgH, insets) * ds
+		fitLogT := scaleToLogSlider(fitScalePhys)
 		oneLogT := scaleToLogSlider(1.0)
 
 		applyTrackPointer := func(localX float32, mods myui.Modifiers) {
@@ -296,12 +297,12 @@ func (a *AppUI) buildZoomCluster(
 					return
 				}
 				if math.Abs(t-oneLogT) <= 0.014 {
-					st.Viewport.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, 1.0, false, insets)
+					st.Viewport.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, st.Viewport.ActualScale(), false, insets)
 					return
 				}
 			}
-			nextScale := logSliderToScale(t)
-			st.Viewport.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, nextScale, false, insets)
+			nextPhysScale := logSliderToScale(t)
+			st.Viewport.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, nextPhysScale/ds, false, insets)
 		}
 
 		vernier := myui.Box(c.Key("zoom-vernier-dial")).
@@ -353,8 +354,8 @@ func (a *AppUI) buildZoomCluster(
 			return false
 		})
 
-		curScaleLive := st.Viewport.EffectiveScale(stageW, stageH, imgW, imgH, insets)
-		curLogT := scaleToLogSlider(curScaleLive)
+		curScalePhys := st.Viewport.EffectiveScale(stageW, stageH, imgW, imgH, insets) * ds
+		curLogT := scaleToLogSlider(curScalePhys)
 		hot := vernier.Hovered() || a.zoom.dialDragging
 
 		vernier.Draw(func(p *myui.Painter, r myui.Rect) {

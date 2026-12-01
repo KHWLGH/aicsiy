@@ -492,11 +492,28 @@ func (a *AppUI) buildCanvasSurface(
 	showAlphaGrid := st.Settings.ShowAlphaGrid && (asset.HasAlpha || asset.Format == decoder.FormatSVG)
 	canvas.Draw(func(p *myui.Painter, r myui.Rect) {
 		dpiScale := max(p.Scale(), 1.0)
+		if st.Viewport.SyncDeviceScale(dpiScale) {
+			p.After(0)
+		}
 		dst := myui.Rect{
 			X: r.X + dispRect.X,
 			Y: r.Y + dispRect.Y,
 			W: dispRect.W,
 			H: dispRect.H,
+		}
+		// Snap resting stage destination rectangle to exact physical device pixels so 1:1 and Fit
+		// views (especially odd-dimensioned photos) never straddle half-texels on HiDPI displays.
+		if !a.stage.panning && !a.zoom.scrubbing && !a.zoom.dialDragging {
+			px0 := float32(math.Round(float64(dst.X * dpiScale)))
+			py0 := float32(math.Round(float64(dst.Y * dpiScale)))
+			pw := max(float32(math.Round(float64(dst.W*dpiScale))), 1)
+			ph := max(float32(math.Round(float64(dst.H*dpiScale))), 1)
+			dst = myui.Rect{
+				X: px0 / dpiScale,
+				Y: py0 / dpiScale,
+				W: pw / dpiScale,
+				H: ph / dpiScale,
+			}
 		}
 
 		if !roaming && !st.PureCanvas {

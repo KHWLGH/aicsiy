@@ -2,13 +2,16 @@ package ui
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -3889,5 +3892,144 @@ func TestSettingsAlignedSegmentedLayoutAndCustomizableShortcutsSync(t *testing.T
 	tt.Frame()
 	if _, ok := tt.Find(tr.RotateCWTip); !ok {
 		t.Fatalf("expected BottomDock RotateCW button label to restore factory %q after Reset All", tr.RotateCWTip)
+	}
+}
+
+func TestInspectorFullTextWrapSettingsRailSpacingAndHiDPIZoomStops(t *testing.T) {
+	tmpDir := t.TempDir()
+	imgPath := filepath.Join(tmpDir, "05_lions_head_dusk_long_filename_sample.jpg")
+	srcImg := image.NewNRGBA(image.Rect(0, 0, 2048, 1371))
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 32; x++ {
+			srcImg.SetNRGBA(x, y, color.NRGBA{R: 60, G: 110, B: 170, A: 255})
+		}
+	}
+	var rawJPG bytes.Buffer
+	if err := jpeg.Encode(&rawJPG, srcImg, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatalf("encode test jpeg: %v", err)
+	}
+	const fullSoftware = "Adobe Photoshop 25.9 (Macintosh)"
+	softBytes := append([]byte(fullSoftware), 0)
+	var tiffBuf bytes.Buffer
+	tiffBuf.Write([]byte{'I', 'I', 0x2A, 0x00})
+	_ = binary.Write(&tiffBuf, binary.LittleEndian, uint32(8))          // IFD0 offset
+	_ = binary.Write(&tiffBuf, binary.LittleEndian, uint16(1))          // 1 IFD entry
+	_ = binary.Write(&tiffBuf, binary.LittleEndian, uint16(0x0131))     // Tag: Software
+	_ = binary.Write(&tiffBuf, binary.LittleEndian, uint16(2))          // Type: ASCII
+	_ = binary.Write(&tiffBuf, binary.LittleEndian, uint32(len(softBytes)))
+	_ = binary.Write(&tiffBuf, binary.LittleEndian, uint32(8+2+12+4))   // Value offset = 26
+	_ = binary.Write(&tiffBuf, binary.LittleEndian, uint32(0))          // Next IFD = 0
+	tiffBuf.Write(softBytes)
+
+	app1Payload := append([]byte("Exif\x00\x00"), tiffBuf.Bytes()...)
+	var exifJPG bytes.Buffer
+	jpgBytes := rawJPG.Bytes()
+	exifJPG.Write(jpgBytes[:2]) // SOI (FF D8)
+	exifJPG.Write([]byte{0xFF, 0xE1})
+	_ = binary.Write(&exifJPG, binary.BigEndian, uint16(len(app1Payload)+2))
+	exifJPG.Write(app1Payload)
+	exifJPG.Write(jpgBytes[2:])
+	if err := os.WriteFile(imgPath, exifJPG.Bytes(), 0644); err != nil {
+		t.Fatalf("write test jpeg with EXIF: %v", err)
+	}
+
+	st := app.NewState(&fakeHost{})
+	st.Lang = i18n.LangZH
+	st.Settings.Language = "zh-Hans"
+	uiApp := NewAppUI(st)
+
+	const winW, winH = 1280, 820
+	tt := myui.NewTester(uiApp.View, winW, winH)
+	tt.SetScale(2.0) // Genuine 200% HiDPI display scale (matching 3200x2000 @ 192 DPI)
+	tt.SetDark(true)
+	tt.Frame()
+
+	if err := st.OpenPath(imgPath); err != nil {
+		t.Fatalf("OpenPath: %v", err)
+	}
+	waitReady(t, st)
+	_, asset, _ := st.CurrentAsset()
+	if asset == nil {
+		t.Fatalf("expected decoded asset")
+	}
+
+	// 1. Open Inspector drawer: wait for async MetaStore parse, then verify full Software string renders without '…'!
+	st.SidebarOpen = true
+	tr := uiApp.tr()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Advance(40 * time.Millisecond)
+		tt.Frame()
+		if tt.HasText(fullSoftware) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Let the 200ms right-drawer open animation settle to its resting position
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText(fullSoftware) {
+		t.Fatalf("expected Inspector to display full Software %q without truncation; texts=%v", fullSoftware, tt.Texts())
+	}
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, "Photos…") || strings.Contains(txt, "Photos...") {
+			t.Fatalf("Inspector still truncated Software text: %q", txt)
+		}
+	}
+	lblRect, okLbl := tt.Find(tr.SpecSoftware)
+	valRect, okVal := tt.Find(fullSoftware)
+	if !okLbl || !okVal {
+		t.Fatalf("expected to locate both %q and %q in Inspector", tr.SpecSoftware, fullSoftware)
+	}
+	if valRect.X < lblRect.X+lblRect.W+4 {
+		t.Fatalf("Inspector Software value overlapped label: lbl=%+v val=%+v", lblRect, valRect)
+	}
+	if valRect.X+valRect.W > float32(winW)-4 {
+		t.Fatalf("Inspector Software value overflowed window right edge: val=%+v winW=%d", valRect, winW)
+	}
+
+	// 2. Verify Settings left navigation rail horizontal inset (>=12 DIP) and vertical item spacing (>=5 DIP)!
+	st.SidebarOpen = false
+	st.SettingsOpen = true
+	st.SettingsCat = app.SettingsAppearance
+	for range 3 {
+		tt.Advance(60 * time.Millisecond)
+		tt.Frame()
+	}
+	panelRect, okPanel := tt.Find(tr.SettingsTitle)
+	navApp, okApp := tt.Find(tr.CatAppearance)
+	navView, okView := tt.Find(tr.CatViewing)
+	if !okPanel || !okApp || !okView {
+		t.Fatalf("expected to find Settings panel and rail items: panel=%v app=%v view=%v", okPanel, okApp, okView)
+	}
+	leftInset := navApp.X - panelRect.X
+	if leftInset < 12.0 {
+		t.Fatalf("Settings left rail horizontal padding too narrow: got %.1f DIP, want >= 12.0 DIP", leftInset)
+	}
+	itemGap := navView.Y - (navApp.Y + navApp.H)
+	if itemGap < 5.0 {
+		t.Fatalf("Settings left rail vertical pill gap too cramped: got %.1f DIP, want >= 5.0 DIP", itemGap)
+	}
+	st.SettingsOpen = false
+	tt.Frame()
+
+	// 3. Verify 200% HiDPI Zoom Popover "1×" stop maps to true 1:1 physical pixels (100%, Scale == 0.5 DIP/px)!
+	pctFit := st.Viewport.Percent(st.StageW, st.StageH, float32(asset.Width), float32(asset.Height), st.ActiveInsets())
+	if pctFit < 75 {
+		t.Fatalf("expected 2048x1371 Fit zoom on 200%% HiDPI 1280x820 window to report physical ~117%%/86%% (>=75%%), got %d%%", pctFit)
+	}
+	if err := tt.Click(fmt.Sprintf("%d%%", pctFit)); err != nil {
+		t.Fatalf("Click zoom pill: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("1×"); err != nil {
+		t.Fatalf("Click 1× zoom stop: %v", err)
+	}
+	tt.Frame()
+	if st.Viewport.FitMode || math.Abs(float64(st.Viewport.Scale-0.5)) > 1e-3 {
+		t.Fatalf("expected clicking 1× on 200%% HiDPI to set Scale=0.5 DIPs/px, got fit=%v scale=%.4f", st.Viewport.FitMode, st.Viewport.Scale)
+	}
+	if got := st.Viewport.Percent(st.StageW, st.StageH, float32(asset.Width), float32(asset.Height), st.ActiveInsets()); got != 100 {
+		t.Fatalf("expected 100%% readout after clicking 1× on 200%% HiDPI, got %d%%", got)
 	}
 }

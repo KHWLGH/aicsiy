@@ -100,7 +100,7 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 							}
 						}
 						myui.Box(c).Padding(2, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
-							myui.Text(c, "Esc").FontSize(10.5).Font("monospace").TextColor(ColorTextMuted).SingleLine()
+							myui.Text(c, "Esc").FontSize(10.5).Font(FontMono).TextColor(ColorTextMuted).SingleLine()
 						})
 					})
 
@@ -140,11 +140,11 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 								}
 								myui.Text(c, item.title).Grow(1).MinWidth(0).FontSize(12.5).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle()
 								if item.subtitle != "" {
-									myui.Text(c, item.subtitle).FontSize(11).Font("monospace").TextColor(ColorTextMuted).NoWrap().Shrink(0)
+									myui.Text(c, item.subtitle).FontSize(11).Font(FontMono).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 								}
 								if item.shortcut != "" {
 									myui.Box(c).Padding(2, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
-										myui.Text(c, item.shortcut).FontSize(10.5).Font("monospace").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+										myui.Text(c, item.shortcut).FontSize(10.5).Font(FontMono).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 									})
 								}
 							})

@@ -15,6 +15,8 @@ var (
 	procSetWindowCompositionAttr = user32Acrylic.NewProc("SetWindowCompositionAttribute")
 	procSendMessageWAcrylic      = user32Acrylic.NewProc("SendMessageW")
 	procIsIconicAcr              = user32Acrylic.NewProc("IsIconic")
+	procGetDpiForWindowAcr       = user32Acrylic.NewProc("GetDpiForWindow")
+	procGetDpiForSystemAcr       = user32Acrylic.NewProc("GetDpiForSystem")
 	procDwmSetWindowAttributeAcr = dwmapiAcrylic.NewProc("DwmSetWindowAttribute")
 	procSetWindowSubclassAcr     = comctl32Acrylic.NewProc("SetWindowSubclass")
 	procRemoveWindowSubclassAcr  = comctl32Acrylic.NewProc("RemoveWindowSubclass")
@@ -235,4 +237,24 @@ func ApplyWindowAcrylic(hwnd uintptr, enabled bool) {
 	if err := procSetWindowCompositionAttr.Find(); err == nil {
 		_, _, _ = procSetWindowCompositionAttr.Call(hwnd, uintptr(unsafe.Pointer(&data)))
 	}
+}
+
+// WindowScale queries the Win32 Per-Monitor v2 DPI of hwnd (or system DPI when hwnd == 0)
+// and returns physical pixels per DIP (e.g. 2.0 on 192 DPI / 200% scaling).
+func WindowScale(hwnd uintptr) float32 {
+	if hwnd != 0 {
+		if err := procGetDpiForWindowAcr.Find(); err == nil {
+			dpi, _, _ := procGetDpiForWindowAcr.Call(hwnd)
+			if dpi >= 48 && dpi <= 960 {
+				return float32(dpi) / 96.0
+			}
+		}
+	}
+	if err := procGetDpiForSystemAcr.Find(); err == nil {
+		dpi, _, _ := procGetDpiForSystemAcr.Call()
+		if dpi >= 48 && dpi <= 960 {
+			return float32(dpi) / 96.0
+		}
+	}
+	return 1.0
 }

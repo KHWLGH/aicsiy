@@ -44,6 +44,7 @@ var FlipV float
 var CropOrigin vec2
 var CropSize vec2
 var Pixelated float
+var HQResample float
 var ShowOriginal float
 var SplitCompare float
 var SplitPos float
@@ -285,14 +286,8 @@ func gradeColor(rgb vec3) vec3 {
 	return vec3(sr, sg, sb)
 }
 
-func Fragment(dst vec4, pos vec2) vec4 {
-	rs := rectSize()
-	if rs.x <= 0.0 || rs.y <= 0.0 {
-		return vec4(0.0)
-	}
-	uv := pos / rs
-
-	isOrig := ShowOriginal > 0.5 || (SplitCompare > 0.5 && uv.x < SplitPos)
+func mapPosToSrcPx(pDIP vec2, rs vec2, sz vec2) vec3 {
+	uv := pDIP / rs
 
 	// Map viewport UV into active crop sub-rect of the full oriented image
 	su := CropOrigin.x + uv.x*CropSize.x
@@ -306,8 +301,9 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		sv = dot(Homog1, pt) / w
 	}
 
+	valid := 1.0
 	if su < 0.0 || su > 1.0 || sv < 0.0 || sv > 1.0 {
-		return vec4(0.0)
+		valid = 0.0
 	}
 
 	// Mirror in oriented display space before inverse 90-deg rotation
@@ -332,11 +328,142 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		srcV = su
 	}
 
+	return vec3(srcU*sz.x, srcV*sz.y, valid)
+}
+
+// sampleCatmullRom9 evaluates an exact 4x4 Catmull-Rom bicubic filter using 9 hardware-bilinear
+// texture fetches plus a soft 2x2 neighborhood anti-ringing clamp for crisp detail without halos.
+func sampleCatmullRom9(px vec2, sz vec2) vec4 {
+	minB := vec2(0.5)
+	maxB := max(sz-vec2(0.5), vec2(0.5))
+	tc := px - vec2(0.5)
+	base := floor(tc)
+	f := tc - base
+	f2 := f * f
+	f3 := f2 * f
+
+	w0 := -0.5*f3 + f2 - 0.5*f
+	w1 := 1.5*f3 - 2.5*f2 + vec2(1.0)
+	w2 := -1.5*f3 + 2.0*f2 + 0.5*f
+	w3 := 0.5*f3 - 0.5*f2
+
+	w12 := w1 + w2
+	p0 := clamp(base-vec2(0.5), minB, maxB)
+	p12 := clamp(base+vec2(0.5)+w2/max(w12, vec2(0.0001)), minB, maxB)
+	p3 := clamp(base+vec2(2.5), minB, maxB)
+
+	r0 := image0Sample(vec2(p0.x, p0.y))*w0.x + image0Sample(vec2(p12.x, p0.y))*w12.x + image0Sample(vec2(p3.x, p0.y))*w3.x
+	r12 := image0Sample(vec2(p0.x, p12.y))*w0.x + image0Sample(vec2(p12.x, p12.y))*w12.x + image0Sample(vec2(p3.x, p12.y))*w3.x
+	r3 := image0Sample(vec2(p0.x, p3.y))*w0.x + image0Sample(vec2(p12.x, p3.y))*w12.x + image0Sample(vec2(p3.x, p3.y))*w3.x
+	acc := r0*w0.y + r12*w12.y + r3*w3.y
+
+	maxIdx := max(sz-vec2(1.0), vec2(0.0))
+	i0 := clamp(base, vec2(0.0), maxIdx)
+	i1 := clamp(base+vec2(1.0), vec2(0.0), maxIdx)
+	t00 := image0At(vec2(i0.x, i0.y))
+	t10 := image0At(vec2(i1.x, i0.y))
+	t01 := image0At(vec2(i0.x, i1.y))
+	t11 := image0At(vec2(i1.x, i1.y))
+	lo4 := min(min(t00, t10), min(t01, t11))
+	hi4 := max(max(t00, t10), max(t01, t11))
+
+	res := mix(clamp(acc, lo4, hi4), clamp(acc, vec4(0.0), vec4(1.0)), 0.18)
+	res.a = clamp(res.a, 0.0, 1.0)
+	res.rgb = clamp(res.rgb, vec3(0.0), vec3(res.a))
+	return res
+}
+
+// sampleDownscale16 evaluates an anisotropic 4x4 Catmull-Rom / Lanczos-2 footprint filter
+// along the physical screen pixel Jacobian vectors (dxPx, dyPx), preserving micro-contrast
+// during Fit / zoomed-out viewing without skipping source texels or aliasing.
+func sampleDownscale16(px vec2, dxPx vec2, dyPx vec2, sz vec2) vec4 {
+	minB := vec2(0.5)
+	maxB := max(sz-vec2(0.5), vec2(0.5))
+
+	y0 := px - 0.75*dyPx
+	y1 := px - 0.25*dyPx
+	y2 := px + 0.25*dyPx
+	y3 := px + 0.75*dyPx
+
+	xFar := 0.75 * dxPx
+	xNear := 0.25 * dxPx
+
+	c00 := image0Sample(clamp(y0-xFar, minB, maxB))
+	c10 := image0Sample(clamp(y0-xNear, minB, maxB))
+	c20 := image0Sample(clamp(y0+xNear, minB, maxB))
+	c30 := image0Sample(clamp(y0+xFar, minB, maxB))
+
+	c01 := image0Sample(clamp(y1-xFar, minB, maxB))
+	c11 := image0Sample(clamp(y1-xNear, minB, maxB))
+	c21 := image0Sample(clamp(y1+xNear, minB, maxB))
+	c31 := image0Sample(clamp(y1+xFar, minB, maxB))
+
+	c02 := image0Sample(clamp(y2-xFar, minB, maxB))
+	c12 := image0Sample(clamp(y2-xNear, minB, maxB))
+	c22 := image0Sample(clamp(y2+xNear, minB, maxB))
+	c32 := image0Sample(clamp(y2+xFar, minB, maxB))
+
+	c03 := image0Sample(clamp(y3-xFar, minB, maxB))
+	c13 := image0Sample(clamp(y3-xNear, minB, maxB))
+	c23 := image0Sample(clamp(y3+xNear, minB, maxB))
+	c33 := image0Sample(clamp(y3+xFar, minB, maxB))
+
+	r0 := -0.0625*(c00+c30) + 0.5625*(c10+c20)
+	r1 := -0.0625*(c01+c31) + 0.5625*(c11+c21)
+	r2 := -0.0625*(c02+c32) + 0.5625*(c12+c22)
+	r3 := -0.0625*(c03+c33) + 0.5625*(c13+c23)
+	acc := -0.0625*(r0+r3) + 0.5625*(r1+r2)
+
+	lo4 := min(min(c11, c21), min(c12, c22))
+	hi4 := max(max(c11, c21), max(c12, c22))
+	res := mix(clamp(acc, lo4, hi4), clamp(acc, vec4(0.0), vec4(1.0)), 0.20)
+	res.a = clamp(res.a, 0.0, 1.0)
+	res.rgb = clamp(res.rgb, vec3(0.0), vec3(res.a))
+	return res
+}
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	rs := rectSize()
+	if rs.x <= 0.0 || rs.y <= 0.0 {
+		return vec4(0.0)
+	}
+	uv := pos / rs
+	isOrig := ShowOriginal > 0.5 || (SplitCompare > 0.5 && uv.x < SplitPos)
+
 	sz := image0Size()
-	px := vec2(srcU*sz.x, srcV*sz.y)
+	m0 := mapPosToSrcPx(pos, rs, sz)
+	if m0.z < 0.5 {
+		return vec4(0.0)
+	}
+	px := m0.xy
 
 	var c vec4
-	if Pixelated > 0.5 {
+	if HQResample > 0.5 {
+		stepDIP := 1.0 / max(pixelScale(), 1.0)
+		dxPx := mapPosToSrcPx(pos+vec2(stepDIP, 0.0), rs, sz).xy - px
+		dyPx := mapPosToSrcPx(pos+vec2(0.0, stepDIP), rs, sz).xy - px
+		lenX := length(dxPx)
+		lenY := length(dyPx)
+		maxFoot := max(lenX, lenY)
+		fracPx := px - floor(px)
+
+		if Pixelated > 0.5 {
+			if maxFoot <= 1.05 {
+				c = image0At(clamp(floor(px), vec2(0.0), max(sz-vec2(1.0), vec2(0.0))))
+			} else {
+				c = sampleDownscale16(px, dxPx, dyPx, sz)
+			}
+		} else if HasHomog < 0.5 && abs(lenX-1.0) < 0.015 && abs(lenY-1.0) < 0.015 && abs(fracPx.x-0.5) < 0.02 && abs(fracPx.y-0.5) < 0.02 {
+			c = image0At(clamp(floor(px), vec2(0.0), max(sz-vec2(1.0), vec2(0.0))))
+		} else if maxFoot <= 1.25 {
+			c = sampleCatmullRom9(px, sz)
+		} else if maxFoot >= 1.75 {
+			c = sampleDownscale16(px, dxPx, dyPx, sz)
+		} else {
+			blend := smoothstep(1.25, 1.75, maxFoot)
+			c = mix(sampleCatmullRom9(px, sz), sampleDownscale16(px, dxPx, dyPx, sz), blend)
+		}
+	} else if Pixelated > 0.5 {
 		c = image0At(floor(px))
 	} else {
 		c = image0Sample(px)
@@ -448,6 +575,7 @@ var (
 	uCropOrigin     shader.Uniform
 	uCropSize       shader.Uniform
 	uPixelated      shader.Uniform
+	uHQResample     shader.Uniform
 	uShowOriginal   shader.Uniform
 	uSplitCompare   shader.Uniform
 	uSplitPos       shader.Uniform
@@ -493,6 +621,7 @@ func ensureGradeShader() {
 		uCropOrigin = gradeShader.Uniform("CropOrigin")
 		uCropSize = gradeShader.Uniform("CropSize")
 		uPixelated = gradeShader.Uniform("Pixelated")
+		uHQResample = gradeShader.Uniform("HQResample")
 		uShowOriginal = gradeShader.Uniform("ShowOriginal")
 		uSplitCompare = gradeShader.Uniform("SplitCompare")
 		uSplitPos = gradeShader.Uniform("SplitPos")
@@ -666,6 +795,7 @@ func (g *GPUGrader) PopulateShaderInputs(
 		Vec2(uCropOrigin, float32(crop.Left), float32(crop.Top)).
 		Vec2(uCropSize, float32(crop.Width()), float32(crop.Height())).
 		Float(uPixelated, pixFlag).
+		Float(uHQResample, 0).
 		Float(uShowOriginal, origFlag).
 		Float(uSplitCompare, splitFlag).
 		Float(uSplitPos, float32(recipe.SplitPos)).
@@ -674,10 +804,23 @@ func (g *GPUGrader) PopulateShaderInputs(
 	return gradeShader, vals, [4]*ui.Bitmap{bmp, curveBmp}
 }
 
-// DrawBitmap renders bmp into dst. When no pixel-shader-specific edits are active (unedited Inspect,
-// initial Quick Edit / Crop / Annotate frames, discrete 90-deg rotations, or simple mirror flips),
-// it routes directly through MyGo's hardware-mipmapped quad pipeline (16x-64x less VRAM bandwidth and
-// zero moire). Otherwise it runs the single-pass GPU grading/perspective/straighten/crop shader.
+// SetHQResample toggles GPU Catmull-Rom bicubic / 16-tap area prefiltering on vals.
+func SetHQResample(vals *shader.Values, enabled bool) {
+	ensureGradeShader()
+	if vals == nil {
+		return
+	}
+	if enabled {
+		vals.Float(uHQResample, 1)
+	} else {
+		vals.Float(uHQResample, 0)
+	}
+}
+
+// DrawBitmap renders bmp into dst. On GPU-accelerated backends, viewing at >=20% physical scale
+// (shrink <= 5x) as well as any edited/cropped/pixelated state runs through the high-sharpness
+// Catmull-Rom bicubic / 16-tap footprint-filtered shader so Fit and zoomed views stay razor-sharp;
+// extreme zoom-out thumbnails (shrink > 5x) when unedited route through MyGo's mipmapped quad path.
 func (g *GPUGrader) DrawBitmap(
 	p *ui.Painter,
 	dst ui.Rect,
@@ -711,8 +854,13 @@ func (g *GPUGrader) DrawBitmap(
 		(math.Abs(recipe.StraightenDeg) > 0.005 || recipe.HasPerspectiveEdits())
 	showClip := g.ShowClip && !showOriginal
 
-	// Hardware-mipmapped native quad fast path (also used by non-accelerated software renderers):
-	if !p.Accelerated() || (!hasColor && !hasWarp && !pixelated && !showClip && crop.IsFull()) {
+	dpiScale := float64(max(p.Scale(), 1.0))
+	physW := max(float64(dst.W)*dpiScale, 1.0)
+	physH := max(float64(dst.H)*dpiScale, 1.0)
+	shrink := max((ow*crop.Width())/physW, (oh*crop.Height())/physH)
+
+	// Non-accelerated software fallback OR unedited extreme zoom-out (>5x shrink, multi-level mipmap):
+	if !p.Accelerated() || (!hasColor && !hasWarp && !pixelated && !showClip && crop.IsFull() && shrink > 5.0) {
 		if !p.Accelerated() {
 			fullW := dst.W / float32(crop.Width())
 			fullH := dst.H / float32(crop.Height())
@@ -773,6 +921,7 @@ func (g *GPUGrader) DrawBitmap(
 	}
 
 	sh, vals, imgs := g.PopulateShaderInputs(bmp, rawW, rawH, recipe, rotation90, pixelated, showOriginal, crop)
+	vals.Float(uHQResample, 1)
 	sh.Draw(p, dst, shader.Options{
 		Values: vals,
 		Images: imgs,

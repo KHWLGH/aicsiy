@@ -472,6 +472,9 @@ func (a *AppUI) drawFloatingGlassPanel(p *myui.Painter, r myui.Rect, radius floa
 // styleFloatingMenuPanel attaches alpha-aware Liquid Glass + soft elevation shadow to floating menus & popovers.
 func (a *AppUI) styleFloatingMenuPanel(elem myui.Element, radius float32) myui.Element {
 	elem.Radius(radius).Shadow(0, 12, 28, 0, myui.RGBA(0, 0, 0, 0.34))
+	if a.State != nil && a.State.Settings.ReduceTransparency {
+		elem.Background(myui.RGB(24, 27, 35))
+	}
 	elem.Draw(func(p *myui.Painter, r myui.Rect) {
 		a.drawFloatingGlassPanel(p, r, radius)
 	})

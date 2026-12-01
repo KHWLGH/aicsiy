@@ -554,7 +554,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
 							case unbound:
 								myui.Text(c, tr.ScUnbound).FontSize(11).FontWeight(500).TextColor(myui.RGBA(198, 210, 226, 0.48)).NoWrap().Shrink(0)
 							default:
-								myui.Text(c, disp).FontSize(11).FontWeight(600).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+								myui.Text(c, disp).FontSize(11).FontWeight(600).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 							}
 						})
 						if bindBtn.Clicked() {

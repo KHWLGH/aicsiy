@@ -480,7 +480,7 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 					Size:     9.5,
 					Weight:   500,
 					Color:    myui.RGBA(226, 236, 248, 0.64*fade),
-					Font:     "monospace",
+					Font:     FontMono,
 					Features: "tnum",
 					Lang:     "en",
 				}
@@ -531,7 +531,7 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 				Size:     13.5,
 				Weight:   600,
 				Color:    curColor,
-				Font:     "monospace",
+				Font:     FontMono,
 				Features: "tnum",
 				Lang:     "en",
 			}

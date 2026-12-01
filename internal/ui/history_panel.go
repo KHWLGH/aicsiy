@@ -391,7 +391,7 @@ func (a *AppUI) buildHistoryPopoverButton(c *myui.Context) {
 		myui.Icon(c, IconHistory).Size(13.5, 13.5).TextColor(icoCol).Shrink(0)
 		if editsCount > 0 {
 			myui.Text(c, fmt.Sprintf("%d", editsCount)).
-				FontSize(10.5).Font("monospace").FontWeight(600).FontFeatures("tnum").
+				FontSize(10.5).Font(FontMono).FontWeight(600).FontFeatures("tnum").
 				TextColor(icoCol).NoWrap().Shrink(0)
 		}
 	})
@@ -416,7 +416,7 @@ func (a *AppUI) buildHistoryPopoverButton(c *myui.Context) {
 			if editsCount > 0 {
 				myui.Box(c).Padding(1, 7).Radius(8).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
 					myui.Text(c, fmt.Sprintf("%d", editsCount)).
-						FontSize(10).Font("monospace").FontFeatures("tnum").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+						FontSize(10).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 				})
 			}
 		})
@@ -467,7 +467,7 @@ func (a *AppUI) buildHistoryPopoverButton(c *myui.Context) {
 							SingleLine().TruncateMiddle().Grow(1).MinWidth(0)
 						if detail != "" {
 							myui.Text(c, detail).
-								FontSize(10).Font("monospace").FontFeatures("tnum").TextColor(detCol).
+								FontSize(10).Font(FontMono).FontFeatures("tnum").TextColor(detCol).
 								NoWrap().Shrink(0)
 						}
 					})

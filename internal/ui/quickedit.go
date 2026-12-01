@@ -368,7 +368,7 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context) {
 			myui.Text(c, tr.SaveActionBtn).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 			if saveSC != "" {
 				myui.Box(c).Padding(1, 5).Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
-					myui.Text(c, saveSC).FontSize(10).Font("monospace").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+					myui.Text(c, saveSC).FontSize(10).Font(FontMono).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 				})
 			}
 		})
@@ -811,7 +811,7 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 				dimCol = ColorAccentBright
 			}
 			myui.Text(c, fmt.Sprintf(tr.CroppedSizeFmt, outW, outH)).
-				FontSize(11.5).Font("monospace").FontFeatures("tnum").
+				FontSize(11.5).Font(FontMono).FontFeatures("tnum").
 				TextColor(dimCol).NoWrap().Shrink(0)
 
 			swapTip := a.tipSC(tr.SwapAspectTip, app.ShortcutSwapAspect)
@@ -939,18 +939,18 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 				StyleMatteCard(cwBox, 7)
 				cwBox.Children(func() {
 					inp := myui.TextInputBase(c.Key("qe-cust-w"), &a.cropUI.customWDraft).
-						Grow(1).FontSize(11.5).Font("monospace").Padding(0).
+						Grow(1).FontSize(11.5).Font(FontMono).Padding(0).
 						Background(myui.Transparent).Border(0, myui.Transparent).
 						FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
 						Label("Custom Ratio W")
 					subCW = inp.Submitted()
 				})
-				myui.Text(c, ":").FontSize(12).Font("monospace").FontWeight(600).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+				myui.Text(c, ":").FontSize(12).Font(FontMono).FontWeight(600).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 				chBox := myui.Row(c.Key("qe-cust-hbox")).Grow(1).Height(30).Padding(0, 8).AlignItems(myui.Center)
 				StyleMatteCard(chBox, 7)
 				chBox.Children(func() {
 					inp := myui.TextInputBase(c.Key("qe-cust-h"), &a.cropUI.customHDraft).
-						Grow(1).FontSize(11.5).Font("monospace").Padding(0).
+						Grow(1).FontSize(11.5).Font(FontMono).Padding(0).
 						Background(myui.Transparent).Border(0, myui.Transparent).
 						FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
 						Label("Custom Ratio H")
@@ -1032,9 +1032,9 @@ func (a *AppUI) buildExactCropSection(c *myui.Context, imgW, imgH float64) {
 			wBox := myui.Row(c.Key("qe-exact-wbox")).Grow(1).Height(32).Padding(0, 9).Gap(5).AlignItems(myui.Center)
 			StyleMatteCard(wBox, 8)
 			wBox.Children(func() {
-				myui.Text(c, "W").FontSize(10.5).Font("monospace").FontWeight(600).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+				myui.Text(c, "W").FontSize(10.5).Font(FontMono).FontWeight(600).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 				wInp := myui.TextInputBase(c.Key("qe-exact-w-px"), &a.cropUI.wDraft).
-					Grow(1).FontSize(11.5).Font("monospace").
+					Grow(1).FontSize(11.5).Font(FontMono).
 					Padding(0).
 					Background(myui.Transparent).
 					Border(0, myui.Transparent).
@@ -1045,14 +1045,14 @@ func (a *AppUI) buildExactCropSection(c *myui.Context, imgW, imgH float64) {
 				focusedW = wInp.Focused()
 			})
 
-			myui.Text(c, "×").FontSize(11.5).Font("monospace").TextColor(ColorTextMuted).NoWrap().Shrink(0)
+			myui.Text(c, "×").FontSize(11.5).Font(FontMono).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 
 			hBox := myui.Row(c.Key("qe-exact-hbox")).Grow(1).Height(32).Padding(0, 9).Gap(5).AlignItems(myui.Center)
 			StyleMatteCard(hBox, 8)
 			hBox.Children(func() {
-				myui.Text(c, "H").FontSize(10.5).Font("monospace").FontWeight(600).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+				myui.Text(c, "H").FontSize(10.5).Font(FontMono).FontWeight(600).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 				hInp := myui.TextInputBase(c.Key("qe-exact-h-px"), &a.cropUI.hDraft).
-					Grow(1).FontSize(11.5).Font("monospace").
+					Grow(1).FontSize(11.5).Font(FontMono).
 					Padding(0).
 					Background(myui.Transparent).
 					Border(0, myui.Transparent).
@@ -1207,7 +1207,7 @@ func (a *AppUI) buildCropGridSection(c *myui.Context) {
 			myui.Text(c, tr.CropGridLabel).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
 			myui.Spacer(c)
 			if gridSC := a.scLabel(app.ShortcutCycleGrid); gridSC != "" {
-				myui.Text(c, gridSC).FontSize(10).Font("monospace").TextColor(ColorTextMuted)
+				myui.Text(c, gridSC).FontSize(10).Font(FontMono).TextColor(ColorTextMuted)
 			}
 		})
 		track := myui.Row(c.Key("qe-grid-track")).FillWidth().Padding(3).Gap(2)
@@ -1506,7 +1506,7 @@ func (a *AppUI) presetStrengthSlider(c *myui.Context, key, label string, value *
 			myui.Text(c, label).FontSize(11.5).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 			myui.Spacer(c)
 			myui.Text(c, fmt.Sprintf("%d%%", int(math.Round(*value)))).
-				FontSize(11).Font("monospace").FontFeatures("tnum").TextColor(ColorAccentBright).NoWrap().Shrink(0)
+				FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorAccentBright).NoWrap().Shrink(0)
 		})
 		prevVal := *value
 		sl := myui.SliderBase(c.Key(key+"-base"), value, 0, 100).
@@ -1576,7 +1576,7 @@ func (a *AppUI) darkroomSliderTinted(
 			if nonZero {
 				valColor = ColorAccentBright
 			}
-			myui.Text(c, format(*value)).FontSize(11.5).Font("monospace").FontFeatures("tnum").TextColor(valColor).NoWrap().Shrink(0)
+			myui.Text(c, format(*value)).FontSize(11.5).Font(FontMono).FontFeatures("tnum").TextColor(valColor).NoWrap().Shrink(0)
 
 			if nonZero {
 				rst := myui.Box(c.Key(key + "-rst")).
@@ -1907,7 +1907,7 @@ func (a *AppUI) buildStageToolPromptPill(c *myui.Context, key string, stageW flo
 				closeBtn.Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder)
 			}
 			closeBtn.Children(func() {
-				myui.Text(c, "Esc").FontSize(9.5).Font("monospace").FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+				myui.Text(c, "Esc").FontSize(9.5).Font(FontMono).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 			})
 			if closeBtn.Clicked() && onCancel != nil {
 				onCancel()
@@ -2078,7 +2078,7 @@ func (a *AppUI) buildCropRulerOverlay(c *myui.Context, dst myui.Rect, _ *decoder
 			dx, dy := float64(x1-x0), float64(y1-y0)
 			if math.Hypot(dx, dy) >= 8 {
 				delta := editor.AngleFromRulerLine(dx, dy)
-				angSp := myui.Span{Text: fmt.Sprintf("%+.1f°", delta), Size: 11, Weight: 600, Font: "monospace", Color: ColorTextPrimary}
+				angSp := myui.Span{Text: fmt.Sprintf("%+.1f°", delta), Size: 11, Weight: 600, Font: FontMono, Color: ColorTextPrimary}
 				aw, ah := p.MeasureText(0, angSp)
 				mx, my := (x0+x1)*0.5+10, (y0+y1)*0.5-ah-12
 				ab := myui.Rect{X: mx, Y: my, W: aw + 14, H: ah + 7}
@@ -2437,7 +2437,7 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 				outW := max(int(math.Round(float64(ew)*draft.Width())), 1)
 				outH := max(int(math.Round(float64(eh)*draft.Height())), 1)
 				txt := fmt.Sprintf("%d × %d", outW, outH)
-				sp := myui.Span{Text: txt, Size: 10.5, Weight: 600, Color: ColorTextPrimary, Font: "monospace"}
+				sp := myui.Span{Text: txt, Size: 10.5, Weight: 600, Color: ColorTextPrimary, Font: FontMono}
 				tw, th := p.MeasureText(0, sp)
 				br := myui.Rect{X: x0 + 8, Y: y0 + 8, W: tw + 14, H: th + 6}
 				p.Fill(br, myui.RGBA(16, 18, 24, 0.80), br.H/2)
@@ -2588,7 +2588,7 @@ func (a *AppUI) buildSplitCompareOverlay(c *myui.Context, dst myui.Rect) {
 			if accent {
 				fg = ColorAccentBright
 			}
-			sp := myui.Span{Text: text, Size: 10.5, Weight: 600, Color: fg}
+			sp := myui.Span{Text: text, Font: FontUI, Size: 10.5, Weight: 600, Color: fg}
 			tw, th := p.MeasureText(0, sp)
 			rect := myui.Rect{X: bx, Y: by, W: tw + 14, H: th + 8}
 			p.Fill(rect, myui.RGBA(16, 18, 24, 0.80), rect.H/2)
@@ -2600,7 +2600,7 @@ func (a *AppUI) buildSplitCompareOverlay(c *myui.Context, dst myui.Rect) {
 			drawBadge(r.X+dst.X+10, r.Y+dst.Y+10, tr.OriginalBadge, false)
 		}
 		if (dst.X+dst.W)-splitX > 76 {
-			sp := myui.Span{Text: tr.EditedBadgeShort, Size: 10.5, Weight: 600, Color: ColorAccentBright}
+			sp := myui.Span{Text: tr.EditedBadgeShort, Font: FontUI, Size: 10.5, Weight: 600, Color: ColorAccentBright}
 			tw, _ := p.MeasureText(0, sp)
 			drawBadge(r.X+dst.X+dst.W-tw-24, r.Y+dst.Y+10, tr.EditedBadgeShort, true)
 		}

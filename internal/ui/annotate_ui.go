@@ -550,7 +550,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 							myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(6).Children(func() {
 								myui.Text(c, tr.AnnColorHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 								myui.Spacer(c)
-								myui.Text(c, fmt.Sprintf("#%02X%02X%02X", curSw.R, curSw.G, curSw.B)).FontSize(10.5).Font("monospace").FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap().Shrink(0)
+								myui.Text(c, fmt.Sprintf("#%02X%02X%02X", curSw.R, curSw.G, curSw.B)).FontSize(10.5).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap().Shrink(0)
 								customBtn := myui.Box(c.Key("ann-col-custom-toggle")).
 									Height(21).Padding(0, 7).Center().Shrink(0).
 									Cursor(myui.CursorPointer).Label(tr.CustomColorBtn)
@@ -860,7 +860,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 										StyleSegmentedTrack(inpBox, 7)
 										inpBox.Children(func() {
 											hexInp := myui.TextInputBase(c.Key("ann-hex-input"), &a.annotateUI.HexDraft).
-												Grow(1).FontSize(11).Font("monospace").
+												Grow(1).FontSize(11).Font(FontMono).
 												Background(myui.Transparent).
 												Border(0, myui.Transparent).
 												Padding(0).
@@ -1142,7 +1142,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 									})
 								}
 								myui.Text(c, fmt.Sprintf("%d px", int(math.Round(szVal)))).
-									FontSize(11).Font("monospace").FontFeatures("tnum").TextColor(ColorAccentBright).NoWrap().Shrink(0)
+									FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorAccentBright).NoWrap().Shrink(0)
 							})
 							sl := myui.SliderBase(c.Key("ann-size-slider"), &szVal, minSz, maxSz).
 								FillWidth().Height(20).Padding(0, 6).Cursor(myui.CursorPointer).Label(sizeHeading)
@@ -1188,7 +1188,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 								myui.Text(c, tr.OpacityLabel).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
 								myui.Spacer(c)
 								myui.Text(c, fmt.Sprintf("%d%%", int(math.Round(opVal)))).
-									FontSize(11).Font("monospace").FontFeatures("tnum").TextColor(ColorAccentBright)
+									FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorAccentBright)
 							})
 							sl := myui.SliderBase(c.Key("ann-opacity-slider"), &opVal, 20, 100).
 								FillWidth().Height(20).Padding(0, 6).Cursor(myui.CursorPointer).Label(tr.OpacityLabel)
@@ -1248,7 +1248,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 							myui.Text(c, tr.AnnLayersHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 							if count > 0 {
 								myui.Box(c).Padding(1, 6).Radius(8).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
-									myui.Text(c, fmt.Sprintf("%d", count)).FontSize(10).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+									myui.Text(c, fmt.Sprintf("%d", count)).FontSize(10).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 								})
 							}
 							myui.Spacer(c)
@@ -1975,7 +1975,7 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 				myui.Text(c, tr.TextSizeLabel).FontSize(11).TextColor(ColorTextMuted)
 				myui.Spacer(c)
 				myui.Text(c, fmt.Sprintf("%d", int(math.Round(szVal)))).
-					FontSize(11).Font("monospace").FontFeatures("tnum").TextColor(ColorAccentBright)
+					FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorAccentBright)
 			})
 			sl := myui.SliderBase(c.Key("ann-text-size-slider"), &szVal, 16, 95).
 				FillWidth().Height(20).Padding(0, 6).Cursor(myui.CursorPointer).Label(tr.TextSizeLabel)

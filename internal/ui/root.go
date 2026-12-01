@@ -22,7 +22,7 @@ import (
 	"github.com/egoist/mygo/ui/shader"
 )
 
-const DrawerExpandedWidth = float32(288)
+const DrawerExpandedWidth = float32(300)
 
 type imageSession struct {
 	recipe      editor.Recipe
@@ -648,32 +648,34 @@ func (a *AppUI) View(c *myui.Context) {
 		}()
 	}
 	// Paint full-window Ambient Glow / Studio Matte across the ENTIRE root (including underneath
-	// the right sidebar!) so BgAmbient color wash flows seamlessly behind the translucent drawer.
-	if !hasOSAcrylic || a.gpuWarmState.Load() == 2 {
-		root.Draw(func(p *myui.Painter, r myui.Rect) {
-			if !hasOSAcrylic {
-				a.drawStageBackdropForm(p, r, rootAsset)
-			}
-			if a.gpuWarmState.CompareAndSwap(2, 3) {
-				_, _ = p.MeasureText(0, myui.Span{
-					Text:     "+0.0°",
-					Size:     11.5,
-					Weight:   600,
-					Font:     "monospace",
-					Features: "tnum",
-					Lang:     "en",
+	// the right sidebar!) so BgAmbient color wash flows seamlessly behind the translucent drawer,
+	// while keeping Viewport.DeviceScale synced to the live monitor DPI scale.
+	root.Draw(func(p *myui.Painter, r myui.Rect) {
+		if st.Viewport.SyncDeviceScale(max(p.Scale(), 1.0)) {
+			p.After(0)
+		}
+		if !hasOSAcrylic {
+			a.drawStageBackdropForm(p, r, rootAsset)
+		}
+		if a.gpuWarmState.CompareAndSwap(2, 3) {
+			_, _ = p.MeasureText(0, myui.Span{
+				Text:     "+0.0°",
+				Size:     11.5,
+				Weight:   600,
+				Font:     FontMono,
+				Features: "tnum",
+				Lang:     "en",
+			})
+			if p.Accelerated() {
+				a.grader.WarmupGPU(p)
+				dv := a.dial.ensureVals().Float(uDialOuterR, -10)
+				dialFig2Shader.Draw(p, myui.Rect{X: 0, Y: 0, W: 1, H: 1}, shader.Options{
+					BackdropBlur: 0,
+					Values:       dv,
 				})
-				if p.Accelerated() {
-					a.grader.WarmupGPU(p)
-					dv := a.dial.ensureVals().Float(uDialOuterR, -10)
-					dialFig2Shader.Draw(p, myui.Rect{X: 0, Y: 0, W: 1, H: 1}, shader.Options{
-						BackdropBlur: 0,
-						Values:       dv,
-					})
-				}
 			}
-		})
-	}
+		}
+	})
 
 	targetDrawerW := float32(0)
 	if st.SidebarOpen && !st.PureCanvas {

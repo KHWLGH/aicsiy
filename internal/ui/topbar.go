@@ -174,7 +174,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 				SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
 			if st.Playlist.Len() > 1 {
 				myui.Text(c, fmt.Sprintf("%d/%d", st.Playlist.Index()+1, st.Playlist.Len())).
-					FontSize(11).Font("monospace").FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap().Shrink(0)
+					FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap().Shrink(0)
 			}
 			if modified {
 				myui.Box(c).Size(6, 6).Radius(3).Background(ColorAccentCyan).Shrink(0)

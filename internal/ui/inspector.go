@@ -159,26 +159,31 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 				})
 
 				// Technical & File Details Card (present for EVERY image, even without Camera EXIF)
+				type infoRowSpec struct {
+					label string
+					val   string
+					mono  bool
+				}
 				alphaVal := tr.AlphaNo
 				if asset.HasAlpha {
 					alphaVal = tr.AlphaYes
 				}
 				exactAspect := fmt.Sprintf("%s (%.3f:1)", aspect, float64(outW)/float64(outH))
-				techRows := [][2]string{
-					{tr.SpecAspectExact, exactAspect},
-					{tr.SpecAlpha, alphaVal},
+				techRows := []infoRowSpec{
+					{tr.SpecAspectExact, exactAspect, true},
+					{tr.SpecAlpha, alphaVal, false},
 				}
 				if rec.Meta.DPI != "" {
-					techRows = append(techRows, [2]string{tr.SpecDPI, rec.Meta.DPI})
+					techRows = append(techRows, infoRowSpec{tr.SpecDPI, rec.Meta.DPI, true})
 				}
 				if rec.Meta.Software != "" {
-					techRows = append(techRows, [2]string{tr.SpecSoftware, rec.Meta.Software})
+					techRows = append(techRows, infoRowSpec{tr.SpecSoftware, rec.Meta.Software, false})
 				}
 				if rec.Meta.Artist != "" {
-					techRows = append(techRows, [2]string{tr.SpecArtist, rec.Meta.Artist})
+					techRows = append(techRows, infoRowSpec{tr.SpecArtist, rec.Meta.Artist, false})
 				}
 				if rec.Meta.ModTime != "" {
-					techRows = append(techRows, [2]string{tr.SpecModified, rec.Meta.ModTime})
+					techRows = append(techRows, infoRowSpec{tr.SpecModified, rec.Meta.ModTime, true})
 				}
 
 				techCard := myui.Column(c.Key("insp-tech-card")).FillWidth().Padding(8, 11).Gap(6)
@@ -188,7 +193,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 						if i > 0 {
 							myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 						}
-						infoCopyableRow(c, fmt.Sprintf("tech-row-%d", i), pr[0], pr[1], tr.ClickCopyValueTip, tr.ToastCopiedFmt)
+						infoCopyableRow(c, fmt.Sprintf("tech-row-%d", i), pr.label, pr.val, pr.mono, tr.ClickCopyValueTip, tr.ToastCopiedFmt)
 					}
 				})
 			})
@@ -202,30 +207,35 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 			case "manual":
 				wbLabel = tr.WBManual
 			}
-			gearRows := make([][2]string, 0, 8)
+			type gearRowSpec struct {
+				label string
+				val   string
+				mono  bool
+			}
+			gearRows := make([]gearRowSpec, 0, 8)
 			if rec.Meta.Camera != "" {
-				gearRows = append(gearRows, [2]string{tr.CameraLabel, rec.Meta.Camera})
+				gearRows = append(gearRows, gearRowSpec{tr.CameraLabel, rec.Meta.Camera, false})
 			}
 			if rec.Meta.Lens != "" {
-				gearRows = append(gearRows, [2]string{tr.LensLabel, rec.Meta.Lens})
+				gearRows = append(gearRows, gearRowSpec{tr.LensLabel, rec.Meta.Lens, false})
 			}
 			if rec.Meta.FocalLength35mm != "" {
-				gearRows = append(gearRows, [2]string{tr.SpecFocal35, rec.Meta.FocalLength35mm})
+				gearRows = append(gearRows, gearRowSpec{tr.SpecFocal35, rec.Meta.FocalLength35mm, true})
 			}
 			if rec.Meta.ExposureBias != "" {
-				gearRows = append(gearRows, [2]string{tr.SpecExpBias, rec.Meta.ExposureBias})
+				gearRows = append(gearRows, gearRowSpec{tr.SpecExpBias, rec.Meta.ExposureBias, true})
 			}
 			if wbLabel != "" {
-				gearRows = append(gearRows, [2]string{tr.SpecWB, wbLabel})
+				gearRows = append(gearRows, gearRowSpec{tr.SpecWB, wbLabel, false})
 			}
 			if rec.Meta.MeteringMode != "" {
-				gearRows = append(gearRows, [2]string{tr.SpecMetering, rec.Meta.MeteringMode})
+				gearRows = append(gearRows, gearRowSpec{tr.SpecMetering, rec.Meta.MeteringMode, false})
 			}
 			if rec.Meta.DateTaken != "" {
-				gearRows = append(gearRows, [2]string{tr.CapturedLabel, rec.Meta.DateTaken})
+				gearRows = append(gearRows, gearRowSpec{tr.CapturedLabel, rec.Meta.DateTaken, true})
 			}
 			if rec.Meta.GPS != "" {
-				gearRows = append(gearRows, [2]string{tr.SpecGPS, rec.Meta.GPS})
+				gearRows = append(gearRows, gearRowSpec{tr.SpecGPS, rec.Meta.GPS, true})
 			}
 			if rec.Meta.HasEXIF || hasExposure || len(gearRows) > 0 {
 				myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
@@ -257,9 +267,9 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 								for _, t := range rowItems {
 									t := t
 									tile := myui.Column(c.Key("exif-" + t.key)).
-										Grow(1).Padding(8, 10).Gap(3).
+										Grow(1).Basis(0).MinWidth(0).Padding(8, 10).Gap(3).
 										Cursor(myui.CursorPointer).
-										Tooltip(tr.ExposureParamsTip)
+										Tooltip(fmt.Sprintf("%s: %s\n%s", t.label, t.val, tr.ExposureParamsTip))
 									if tile.Hovered() {
 										StyleSubtleBtn(tile, 9, false, true)
 									} else {
@@ -267,7 +277,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 									}
 									tile.Children(func() {
 										myui.Text(c, t.label).FontSize(10.5).FontWeight(500).TextColor(ColorTextMuted).NoWrap().Shrink(0)
-										myui.Text(c, t.val).FontSize(12).FontWeight(600).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().MinWidth(0)
+										myui.Text(c, t.val).FontSize(12).FontWeight(600).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextPrimary).FillWidth().MinWidth(0)
 									})
 									if tile.Clicked() {
 										c.WriteClipboard(t.val)
@@ -293,7 +303,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 								if i > 0 {
 									myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 								}
-								infoCopyableRow(c, fmt.Sprintf("exif-row-%d", i), pr[0], pr[1], tr.ClickCopyValueTip, tr.ToastCopiedFmt)
+								infoCopyableRow(c, fmt.Sprintf("exif-row-%d", i), pr.label, pr.val, pr.mono, tr.ClickCopyValueTip, tr.ToastCopiedFmt)
 							}
 						})
 					}
@@ -311,9 +321,9 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 				fileCard := myui.Column(c.Key("insp-file-card")).FillWidth().Padding(10, 12).Gap(8)
 				StyleMatteCard(fileCard, 10)
 				fileCard.Children(func() {
-					myui.Column(c).FillWidth().Gap(2).Children(func() {
-						myui.Text(c, name).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().MinWidth(0)
-						myui.Text(c, dir).FontSize(10.5).Font("monospace").TextColor(ColorTextMuted).SingleLine().TruncateMiddle().MinWidth(0)
+					myui.Column(c).FillWidth().Gap(3).Children(func() {
+						myui.Text(c, name).FontSize(12).FontWeight(600).LineHeight(1.35).TextColor(ColorTextPrimary).FillWidth().MinWidth(0)
+						myui.Text(c, dir).FontSize(10.5).Font(FontMono).LineHeight(1.35).TextColor(ColorTextMuted).FillWidth().MinWidth(0)
 					})
 
 					myui.Row(c).FillWidth().Gap(6).AlignItems(myui.Center).Children(func() {
@@ -364,12 +374,14 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 
 func bentoSpecCard(c *myui.Context, key, label, value, badge, tip string, onClick func()) {
 	card := myui.Column(c.Key(key)).
-		Grow(1).Padding(9, 10).Gap(4)
+		Grow(1).Basis(0).MinWidth(0).Padding(9, 10).Gap(4)
 	if onClick != nil {
 		card.Cursor(myui.CursorPointer)
+		fullTip := fmt.Sprintf("%s: %s", label, value)
 		if tip != "" {
-			card.Tooltip(tip)
+			fullTip += "\n" + tip
 		}
+		card.Tooltip(fullTip)
 		if card.Hovered() {
 			StyleSubtleBtn(card, 9, false, true)
 		} else {
@@ -384,11 +396,11 @@ func bentoSpecCard(c *myui.Context, key, label, value, badge, tip string, onClic
 			myui.Spacer(c)
 			if badge != "" {
 				myui.Box(c).Padding(1, 5).Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
-					myui.Text(c, badge).FontSize(9).Font("monospace").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+					myui.Text(c, badge).FontSize(9.5).FontWeight(500).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 				})
 			}
 		})
-		myui.Text(c, value).FontSize(12.5).FontWeight(600).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().MinWidth(0)
+		myui.Text(c, value).FontSize(12.5).FontWeight(600).Font(FontMono).FontFeatures("tnum").LineHeight(1.25).TextColor(ColorTextPrimary).FillWidth().MinWidth(0)
 	})
 	if onClick != nil && card.Clicked() {
 		onClick()
@@ -430,7 +442,7 @@ func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch) {
 				if hovered {
 					hexCol = ColorTextPrimary
 				}
-				myui.Text(c, sw.Hex).FontSize(9.5).Font("monospace").FontFeatures("tnum").TextColor(hexCol).NoWrap().Shrink(0)
+				myui.Text(c, sw.Hex).FontSize(9.5).Font(FontMono).FontFeatures("tnum").TextColor(hexCol).NoWrap().Shrink(0)
 			})
 
 			if col.Clicked() {
@@ -441,19 +453,29 @@ func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch) {
 	})
 }
 
-func infoCopyableRow(c *myui.Context, key, label, value, tip, copiedFmt string) {
+func infoCopyableRow(c *myui.Context, key, label, value string, mono bool, tip, copiedFmt string) {
+	fullTip := fmt.Sprintf("%s: %s", label, value)
+	if tip != "" {
+		fullTip += "\n" + tip
+	}
 	row := myui.Row(c.Key(key)).
-		FillWidth().Padding(2, 4).Gap(8).Radius(5).
-		AlignItems(myui.Center).
+		FillWidth().Padding(3, 4).Gap(10).Radius(5).
+		AlignItems(myui.Start).
 		Cursor(myui.CursorPointer).
-		Tooltip(tip)
+		Tooltip(fullTip)
 	if row.Hovered() {
 		row.Background(ColorPillHover)
 	}
 	row.Children(func() {
-		myui.Text(c, label).FontSize(11).FontWeight(500).TextColor(ColorTextMuted).NoWrap().Shrink(0)
-		myui.Spacer(c)
-		myui.Text(c, value).FontSize(11).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().MinWidth(0)
+		myui.Text(c, label).FontSize(11.5).FontWeight(500).LineHeight(1.35).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+		valTxt := myui.Text(c, value).
+			Grow(1).Shrink(1).Basis(0).MinWidth(0).
+			FontSize(11.5).FontFeatures("tnum").LineHeight(1.35).
+			TextAlign(myui.End).
+			TextColor(ColorTextPrimary)
+		if mono {
+			valTxt.Font(FontMono)
+		}
 	})
 	if row.Clicked() {
 		c.WriteClipboard(value)

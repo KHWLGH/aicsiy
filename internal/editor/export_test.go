@@ -254,3 +254,75 @@ func TestEncodeBytesRejectsUnsupportedAndCompositeNonZeroMinBounds(t *testing.T)
 		t.Fatalf("compositePremulOverNRGBA non-zero Min got %+v, want {200 100 50 255}", got)
 	}
 }
+
+func TestHQResampleCatmullRomAndAreaDownscaleSharpness(t *testing.T) {
+	// 1. Sub-pixel step edge upscaled 4x (20 -> 80): Catmull-Rom (HQResample=1) must produce
+	// a noticeably steeper transition slope than plain bilinear (HQResample=0) without wild ringing.
+	const srcW, srcH = 20, 12
+	stepSrc := image.NewNRGBA(image.Rect(0, 0, srcW, srcH))
+	for y := 0; y < srcH; y++ {
+		for x := 0; x < srcW; x++ {
+			v := uint8(32)
+			if x >= srcW/2 {
+				v = 224
+			}
+			stepSrc.SetNRGBA(x, y, color.NRGBA{R: v, G: v, B: v, A: 255})
+		}
+	}
+
+	renderWithHQ := func(img *image.NRGBA, outW, outH int, hq bool) *image.RGBA {
+		grader := NewGPUGrader()
+		bmp := ui.NewBitmap(img)
+		rec := NewRecipe()
+		sh, vals, imgs := grader.PopulateShaderInputs(bmp, img.Bounds().Dx(), img.Bounds().Dy(), rec, 0, false, false, rec.Crop)
+		SetHQResample(vals, hq)
+		tt := ui.NewTester(func(c *ui.Context) {
+			ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
+				sh.Draw(p, r, shader.Options{Values: vals, Images: imgs})
+			})
+		}, outW, outH)
+		tt.Frame()
+		return tt.Image()
+	}
+
+	const upW, upH = 80, 24
+	bilinUp := renderWithHQ(stepSrc, upW, upH, false)
+	hqUp := renderWithHQ(stepSrc, upW, upH, true)
+
+	midY := upH / 2
+	// Directly adjacent to the step center (x=39 vs x=40), Catmull-Rom has steeper gradient than bilinear
+	bilinJump := int(bilinUp.RGBAAt(41, midY).R) - int(bilinUp.RGBAAt(38, midY).R)
+	hqJump := int(hqUp.RGBAAt(41, midY).R) - int(hqUp.RGBAAt(38, midY).R)
+	if hqJump <= bilinJump {
+		t.Fatalf("expected HQ Catmull-Rom upscale edge jump (%d) > bilinear jump (%d)", hqJump, bilinJump)
+	}
+	for x := 0; x < upW; x++ {
+		px := hqUp.RGBAAt(x, midY)
+		if px.A != 255 || px.R < 26 || px.R > 230 {
+			t.Fatalf("unexpected halo/alpha out of anti-ringing bounds at x=%d: %+v", x, px)
+		}
+	}
+
+	// 2. 3x downscale (48x24 -> 16x8) of a 1px bright vertical line at x=25 (which single-tap bilinear
+	// completely misses or attenuates unevenly): 16-tap footprint filter must capture energy cleanly.
+	fineSrc := image.NewNRGBA(image.Rect(0, 0, 48, 24))
+	for y := 0; y < 24; y++ {
+		for x := 0; x < 48; x++ {
+			v := uint8(20)
+			if x == 25 {
+				v = 250
+			}
+			fineSrc.SetNRGBA(x, y, color.NRGBA{R: v, G: v, B: v, A: 255})
+		}
+	}
+	hqDown := renderWithHQ(fineSrc, 16, 8, true)
+	maxLineR := uint8(0)
+	for x := 0; x < 16; x++ {
+		if r := hqDown.RGBAAt(x, 4).R; r > maxLineR {
+			maxLineR = r
+		}
+	}
+	if maxLineR <= 40 {
+		t.Fatalf("expected 16-tap area downscale to preserve 1px bright feature energy (got max R=%d)", maxLineR)
+	}
+}

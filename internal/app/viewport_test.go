@@ -255,3 +255,52 @@ func TestViewportSentinelsActualSizeAndSmallImageZoom(t *testing.T) {
 		t.Fatalf("small image zoom in did not increase from %v: got %v", sOut, sIn)
 	}
 }
+
+func TestHiDPIPhysicalPixelActualSizeAndMonitorSync(t *testing.T) {
+	ins := DefaultInspectInsets()
+	// 1280x820 DIP window on a 200% HiDPI monitor (2560x1640 physical pixels)
+	// Safe stage: (1280-56)=1224 x (820-140)=680 DIPs -> 2448 x 1360 physical pixels
+	stageW, stageH := float32(940), float32(731) // Safe: 884 x 591 DIPs (1768 x 1182 physical px)
+	imgW, imgH := float32(2048), float32(1371)
+
+	vp := NewViewport()
+	if !vp.SyncDeviceScale(2.0) {
+		t.Fatalf("expected SyncDeviceScale(2.0) to report change from initial 1.0")
+	}
+
+	// 1. Fit percentage must reflect physical screen pixel ratio (~86%), NOT half-size DIP ratio (43%)!
+	gotFitPct := vp.Percent(stageW, stageH, imgW, imgH, ins)
+	if gotFitPct != 86 {
+		t.Fatalf("expected HiDPI Fit percentage 86%% on 200%% scale, got %d%%", gotFitPct)
+	}
+
+	// 2. ToggleFitOrActual / SetActualSize must map 1 image pixel -> 1 physical screen pixel (Scale=0.5 DIPs/px)
+	vp.ToggleFitOrActual(-1, -1, stageW, stageH, imgW, imgH, ins)
+	if vp.FitMode || math.Abs(float64(vp.Scale-0.5)) > 1e-4 {
+		t.Fatalf("expected 1:1 on 200%% HiDPI to set Scale=0.5 DIPs/px, got fit=%v scale=%.4f", vp.FitMode, vp.Scale)
+	}
+	if got := vp.Percent(stageW, stageH, imgW, imgH, ins); got != 100 {
+		t.Fatalf("expected 1:1 physical zoom to report 100%%, got %d%%", got)
+	}
+	r := vp.DisplayRect(stageW, stageH, imgW, imgH, ins)
+	if math.Abs(float64(r.W*vp.DeviceRatio()-imgW)) > 0.01 || math.Abs(float64(r.H*vp.DeviceRatio()-imgH)) > 0.01 {
+		t.Fatalf("expected physical size %.0fx%.0f at 1:1, got %.2fx%.2f", imgW, imgH, r.W*vp.DeviceRatio(), r.H*vp.DeviceRatio())
+	}
+
+	// 3. StepPercent(+1) steps physical percentage to 101%, and moving to a 100% monitor preserves 101%
+	vp.StepPercent(stageW, stageH, imgW, imgH, +1, ins)
+	if got := vp.Percent(stageW, stageH, imgW, imgH, ins); got != 101 {
+		t.Fatalf("expected StepPercent(+1) on HiDPI to reach 101%%, got %d%%", got)
+	}
+	vp.Pan(40, -25, stageW, stageH, imgW, imgH, ins)
+	offPhysX := vp.OffsetX * vp.DeviceRatio()
+	if !vp.SyncDeviceScale(1.0) {
+		t.Fatalf("expected SyncDeviceScale(1.0) to report monitor DPI change")
+	}
+	if got := vp.Percent(stageW, stageH, imgW, imgH, ins); got != 101 {
+		t.Fatalf("expected monitor DPI switch 2.0->1.0 to preserve 101%% zoom, got %d%%", got)
+	}
+	if math.Abs(float64(vp.OffsetX-offPhysX)) > 0.01 {
+		t.Fatalf("expected monitor DPI switch to preserve physical pixel pan offset %.2f, got %.2f", offPhysX, vp.OffsetX)
+	}
+}

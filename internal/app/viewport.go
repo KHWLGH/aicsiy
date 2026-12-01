@@ -41,12 +41,13 @@ func PureCanvasInsets() SafeInsets {
 // Figma-style cursor-anchored zooming, Zoom > Fit full-bleed roaming (Decision 1A),
 // and discrete 90-degree viewing rotation.
 type Viewport struct {
-	FitMode    bool
-	Scale      float32 // DIPs per image pixel (1.0 == 100% / 1:1)
-	OffsetX    float32 // Pan offset from safe/stage center in DIPs
-	OffsetY    float32
-	Rotation90 int // 0, 90, 180, 270 clockwise
-	Pixelated  bool
+	FitMode     bool
+	Scale       float32 // DIPs per image pixel (1/DeviceRatio() == 100% / 1:1 physical pixel)
+	DeviceScale float32 // Physical screen pixels per DIP (e.g. 2.0 on 200% HiDPI; <=0 treated as 1.0)
+	OffsetX     float32 // Pan offset from safe/stage center in DIPs
+	OffsetY     float32
+	Rotation90  int // 0, 90, 180, 270 clockwise
+	Pixelated   bool
 }
 
 // NewViewport creates a viewport defaulted to zero-occlusion Fit mode.
@@ -57,10 +58,44 @@ func NewViewport() Viewport {
 	}
 }
 
-// Reset returns to Fit mode with zero pan and zero rotation.
+// DeviceRatio returns the active physical-pixels-per-DIP ratio, defaulting to 1.0 when unset.
+func (v *Viewport) DeviceRatio() float32 {
+	if v.DeviceScale <= 0 || math.IsNaN(float64(v.DeviceScale)) || math.IsInf(float64(v.DeviceScale), 0) {
+		return 1.0
+	}
+	return v.DeviceScale
+}
+
+// ActualScale returns the DIPs-per-image-pixel scale where 1 image pixel maps to 1 physical screen pixel (100%).
+func (v *Viewport) ActualScale() float32 {
+	return 1.0 / v.DeviceRatio()
+}
+
+// SyncDeviceScale updates the physical-pixels-per-DIP ratio and preserves the physical zoom
+// percentage and centered pixel anchor when moving across monitors of different DPI.
+func (v *Viewport) SyncDeviceScale(scale float32) bool {
+	if scale <= 0 || math.IsNaN(float64(scale)) || math.IsInf(float64(scale), 0) {
+		return false
+	}
+	prev := v.DeviceRatio()
+	if v.DeviceScale > 0 && math.Abs(float64(v.DeviceScale-scale)) < 1e-4 {
+		return false
+	}
+	v.DeviceScale = scale
+	changed := math.Abs(float64(prev-scale)) >= 1e-4
+	if !v.FitMode && changed {
+		ratio := prev / scale
+		v.Scale *= ratio
+		v.OffsetX *= ratio
+		v.OffsetY *= ratio
+	}
+	return changed
+}
+
+// Reset returns to Fit mode with zero pan and zero rotation while preserving DeviceScale.
 func (v *Viewport) Reset() {
 	v.FitMode = true
-	v.Scale = 1.0
+	v.Scale = v.ActualScale()
 	v.OffsetX = 0
 	v.OffsetY = 0
 	v.Rotation90 = 0
@@ -129,7 +164,8 @@ func (v *Viewport) FitScale(stageW, stageH, imgW, imgH float32, insets SafeInset
 
 func (v *Viewport) scaleBounds(stageW, stageH, imgW, imgH float32, insets SafeInsets) (float32, float32) {
 	fit := v.FitScale(stageW, stageH, imgW, imgH, insets)
-	return min(float32(MinZoomScale), fit), max(float32(MaxZoomScale), fit)
+	dr := v.DeviceRatio()
+	return min(float32(MinZoomScale)/dr, fit), max(float32(MaxZoomScale)/dr, fit)
 }
 
 // EffectiveScale returns the actual active scale (resolving FitMode dynamically).
@@ -151,7 +187,7 @@ func (v *Viewport) IsAtFit(stageW, stageH, imgW, imgH float32, insets SafeInsets
 		return false
 	}
 	fit := v.FitScale(stageW, stageH, imgW, imgH, insets)
-	fitPct := int(math.Round(float64(fit) * 100))
+	fitPct := int(math.Round(float64(fit*v.DeviceRatio()) * 100))
 	if fitPct < 1 {
 		fitPct = 1
 	}
@@ -297,25 +333,26 @@ func (v *Viewport) SetScaleContinuous(cursorX, cursorY, stageW, stageH, imgW, im
 
 // StepPercent nudges the zoom level by deltaPct percentage points (e.g. -1 or +1) with zero Fit snap deadzone.
 func (v *Viewport) StepPercent(stageW, stageH, imgW, imgH float32, deltaPct int, insets SafeInsets) {
+	dr := v.DeviceRatio()
 	curPct := v.Percent(stageW, stageH, imgW, imgH, insets)
 	lo, hi := v.scaleBounds(stageW, stageH, imgW, imgH, insets)
-	minPct := max(int(math.Floor(float64(lo)*100)), 1)
-	maxPct := max(int(math.Ceil(float64(hi)*100)), 6400)
+	minPct := max(int(math.Floor(float64(lo*dr)*100)), 1)
+	maxPct := max(int(math.Ceil(float64(hi*dr)*100)), 6400)
 	nextPct := curPct + deltaPct
 	if nextPct < minPct {
 		nextPct = minPct
 	} else if nextPct > maxPct {
 		nextPct = maxPct
 	}
-	v.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, float32(nextPct)/100.0, false, insets)
+	v.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, (float32(nextPct)/100.0)/dr, false, insets)
 }
 
-// SetActualSize switches to 1:1 (100%) centered on (cursorX, cursorY), or stage center if negative.
+// SetActualSize switches to 1:1 (100% physical pixels) centered on (cursorX, cursorY), or stage center if negative.
 func (v *Viewport) SetActualSize(cursorX, cursorY, stageW, stageH, imgW, imgH float32, insets SafeInsets) {
 	if stageW <= 0 || stageH <= 0 || imgW <= 0 || imgH <= 0 {
 		return
 	}
-	v.SetScaleContinuous(cursorX, cursorY, stageW, stageH, imgW, imgH, 1.0, false, insets)
+	v.SetScaleContinuous(cursorX, cursorY, stageW, stageH, imgW, imgH, v.ActualScale(), false, insets)
 }
 
 // ToggleFitOrActual toggles between Fit mode and 1:1 actual pixel inspection.
@@ -328,7 +365,8 @@ func (v *Viewport) ToggleFitOrActual(cursorX, cursorY, stageW, stageH, imgW, img
 		cursorX, cursorY = v.AnchorCenter(stageW, stageH, imgW, imgH, insets)
 	}
 	fit := v.FitScale(stageW, stageH, imgW, imgH, insets)
-	if math.Abs(float64(fit-1.0)) < 0.02 {
+	actual := v.ActualScale()
+	if math.Abs(float64(fit-actual)) < float64(actual)*0.02 {
 		// Already roughly 1:1 at Fit -> zoom to 200% for meaningful inspection.
 		v.ZoomAt(cursorX, cursorY, stageW, stageH, imgW, imgH, 2.0, insets)
 		return
@@ -375,9 +413,9 @@ func (v *Viewport) ClampPan(stageW, stageH, imgW, imgH float32, insets SafeInset
 	v.OffsetY = clamp32(v.OffsetY, -halfOverY, halfOverY)
 }
 
-// Percent returns the zoom percentage rounded to nearest integer (e.g., 100 for 1:1).
+// Percent returns the physical zoom percentage rounded to nearest integer (e.g., 100 for 1:1 physical pixel).
 func (v *Viewport) Percent(stageW, stageH, imgW, imgH float32, insets SafeInsets) int {
-	s := v.EffectiveScale(stageW, stageH, imgW, imgH, insets)
+	s := v.EffectiveScale(stageW, stageH, imgW, imgH, insets) * v.DeviceRatio()
 	p := int(math.Round(float64(s) * 100))
 	if p < 1 {
 		return 1

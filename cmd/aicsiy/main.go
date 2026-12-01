@@ -358,6 +358,7 @@ func main() {
 
 	// Load persisted settings early so CLI image decoding can start in parallel BEFORE Win32/D3D11 init!
 	state.LoadUserSettings(app.DefaultSettingsPath(), nil)
+	state.Viewport.SyncDeviceScale(platform.WindowScale(0))
 
 	rootUI := appUI.NewAppUI(state)
 
@@ -465,6 +466,7 @@ func main() {
 			Content:           ui.View(rootUI.View),
 		})
 		host.setWindow(win)
+		state.Viewport.SyncDeviceScale(platform.WindowScale(win.NativeHandle()))
 		win.SetWindowButtonsTheme(mygo.ThemeDark)
 		// On Windows, rsrc_windows_*.syso already registers multi-size RT_GROUP_ICON #1 on the window class.
 		if runtime.GOOS != "windows" {

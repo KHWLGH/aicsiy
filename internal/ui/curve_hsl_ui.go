@@ -134,7 +134,7 @@ func (a *AppUI) buildToneCurveEditor(c *myui.Context, hist cache.Histogram) {
 			}
 			pill.Children(func() {
 				myui.Box(c).Size(6, 6).Radius(3).Background(ch.dot).Shrink(0)
-				myui.Text(c, ch.label).FontSize(10).FontWeight(600).Font("monospace").TextColor(fg).NoWrap().Shrink(0)
+				myui.Text(c, ch.label).FontSize(10).FontWeight(600).Font(FontMono).TextColor(fg).NoWrap().Shrink(0)
 				if !act && ch.mod {
 					myui.Box(c).Size(4, 4).Radius(2).Background(ColorAccentCyan).Shrink(0)
 				}

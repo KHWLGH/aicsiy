@@ -416,7 +416,7 @@ func (s *State) onActiveChanged() {
 	s.Viewport.Pixelated = s.Settings.Pixelated
 	if s.Settings.DefaultActual {
 		s.Viewport.FitMode = false
-		s.Viewport.Scale = 1.0
+		s.Viewport.Scale = s.Viewport.ActualScale()
 	}
 	s.syncPrefetch()
 	cur := s.Playlist.Current()

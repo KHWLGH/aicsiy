@@ -115,7 +115,7 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, key, heading string, hist c
 							fg = ColorTextPrimary
 						}
 						b.Children(func() {
-							myui.Text(c, opt.label).FontSize(9).FontWeight(600).Font("monospace").TextColor(fg).NoWrap().Shrink(0)
+							myui.Text(c, opt.label).FontSize(9).FontWeight(600).Font(FontMono).TextColor(fg).NoWrap().Shrink(0)
 						})
 						if b.Clicked() {
 							a.histChannel = opt.id
@@ -272,7 +272,7 @@ func histStatChip(c *myui.Context, key, label, value string) {
 	chip.Children(func() {
 		myui.Text(c, label).FontSize(10).FontWeight(500).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 		myui.Spacer(c)
-		myui.Text(c, value).FontSize(10.5).FontWeight(600).Font("monospace").FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+		myui.Text(c, value).FontSize(10.5).FontWeight(600).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 	})
 }
 

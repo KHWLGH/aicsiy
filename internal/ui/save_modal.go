@@ -351,7 +351,7 @@ func saveModalOptionRow(c *myui.Context, key string, ico *myui.SVG, title, short
 		myui.Text(c, title).Grow(1).FontSize(12.5).FontWeight(600).TextColor(titleCol).NoWrap()
 		if shortcut != "" {
 			myui.Box(c).Padding(2, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
-				myui.Text(c, shortcut).FontSize(10).Font("monospace").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+				myui.Text(c, shortcut).FontSize(10).Font(FontMono).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 			})
 		}
 	})

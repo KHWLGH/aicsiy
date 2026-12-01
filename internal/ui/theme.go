@@ -53,6 +53,15 @@ var (
 	ColorCropMask       = myui.RGBA(10, 11, 14, 0.58)      // Dimmed area outside crop frame
 )
 
+// Platform-tuned crisp UI & monospace font stacks:
+//   - FontUI prioritizes Windows 11 Segoe UI Variable Text + Microsoft YaHei UI (and Apple SF/PingFang on macOS)
+//   - FontMono pairs Cascadia Mono / SF Mono / Consolas with Microsoft YaHei UI / PingFang SC so CJK characters
+//     inside paths, badges, or metadata values never fall back to blurry legacy SimSun / NSimSun.
+const (
+	FontUI   = "Segoe UI Variable Text, Segoe UI, -apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei UI, Noto Sans CJK SC, sans-serif"
+	FontMono = "Cascadia Mono, SF Mono, Consolas, Menlo, PingFang SC, Microsoft YaHei UI, Noto Sans CJK SC, monospace"
+)
+
 // PillGlassFor returns Liquid Glass ("透明" Clear vs "磨砂" Frosted) for floating bars & pills.
 func PillGlassFor(preset app.GlassPreset, interactive bool) glass.Glass {
 	if preset == app.GlassFrosted {
@@ -184,5 +193,6 @@ func DarkroomTheme() *myui.Theme {
 	t.InactiveAccent = ColorAccentCyan
 	t.Radius = 10
 	t.FontSize = 13
+	t.Font = FontUI
 	return t
 }

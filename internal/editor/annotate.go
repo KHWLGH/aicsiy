@@ -273,9 +273,16 @@ func BuildAnnotationTextSpan(ann Annotation, fontSize float32) ui.Span {
 	case TextStylePlain:
 		// Keep exact pure ink color with zero shadow or halo
 	}
+	fontFam := ann.TextFontFamily()
+	switch fontFam {
+	case "":
+		fontFam = "Segoe UI Variable Text, Segoe UI, -apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei UI, Noto Sans CJK SC, sans-serif"
+	case "monospace":
+		fontFam = "Cascadia Mono, SF Mono, Consolas, Menlo, PingFang SC, Microsoft YaHei UI, Noto Sans CJK SC, monospace"
+	}
 	return ui.Span{
 		Text:      ann.Text,
-		Font:      ann.TextFontFamily(),
+		Font:      fontFam,
 		Size:      fontSize,
 		Weight:    weight,
 		Italic:    ann.Italic,
