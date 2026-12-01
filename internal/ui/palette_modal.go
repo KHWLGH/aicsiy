@@ -37,10 +37,6 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 			AlignItems(myui.Center).
 			Padding(88, 24, 24, 24).
 			Background(myui.RGBA(8, 9, 12, 0.48)).
-			Transition(myui.ElementTransition{
-				Duration: 140 * time.Millisecond,
-				Enter:    &myui.Motion{Opacity: 0},
-			}).
 			Modal()
 
 		backdrop.Children(func() {
@@ -48,8 +44,8 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 				Width(520).MaxHeight(405).
 				Clip().
 				Transition(myui.ElementTransition{
-					Duration: 170 * time.Millisecond,
-					Enter:    &myui.Motion{Y: 8, Scale: 0.97, Opacity: 0},
+					Duration: 120 * time.Millisecond,
+					Enter:    &myui.Motion{Y: 6},
 				}).
 				Role(myui.RoleDialog).
 				Label("Command Palette").

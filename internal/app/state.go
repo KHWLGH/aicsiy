@@ -132,7 +132,7 @@ func NewState(host WindowHost) *State {
 		BgStyle:    defCfg.BgStyle,
 		Settings:   defCfg,
 	}
-	s.Cache = cache.NewRingCache(2, 2, decoder.Decode, func(path string) {
+	s.Cache = cache.NewRingCache(2, 1, decoder.Decode, func(path string) {
 		if s.OnAssetReady != nil {
 			s.OnAssetReady(path)
 		}
@@ -169,10 +169,10 @@ func (s *State) ApplySettings() {
 	}
 }
 
-// PersistSettings saves s.Settings to s.SettingsPath if configured.
+// PersistSettings saves s.Settings asynchronously to s.SettingsPath if configured.
 func (s *State) PersistSettings() {
 	if s.SettingsPath != "" {
-		_ = SaveSettings(s.SettingsPath, s.Settings)
+		SaveSettingsAsync(s.SettingsPath, s.Settings)
 	}
 }
 

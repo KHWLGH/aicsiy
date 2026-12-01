@@ -428,8 +428,8 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 			Height(44).Padding(4, 10).Gap(3).
 			AlignItems(myui.Center).
 			Transition(myui.ElementTransition{
-				Duration: 180 * time.Millisecond,
-				Enter:    &myui.Motion{Y: 14, Opacity: 0},
+				Duration: 140 * time.Millisecond,
+				Enter:    &myui.Motion{Y: 10},
 			})
 		a.styleStagePill(bar, 22, roaming, false, false)
 
@@ -531,10 +531,6 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 
 			myui.Scroll(c.Key("ann-drawer-scroll")).
 				Grow(1).Shrink(1).MinHeight(0).FillWidth().
-				Transition(myui.ElementTransition{
-					Duration: 140 * time.Millisecond,
-					Enter:    &myui.Motion{Y: 4, Opacity: 0},
-				}).
 				Children(func() {
 					myui.Column(c).FillWidth().Padding(6, 16, 16, 16).Gap(14).Children(func() {
 					// 1. Contextual Ink Color Swatches (8 curated colors + Custom HSV/Hex picker)

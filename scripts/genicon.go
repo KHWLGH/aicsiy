@@ -190,10 +190,11 @@ func resizePremul(img *image.NRGBA, dstSize int) *image.NRGBA {
 }
 
 func encodeMultiPNGs(master *image.NRGBA) ([][]byte, error) {
+	enc := png.Encoder{CompressionLevel: png.BestCompression}
 	frames := make([][]byte, len(winIconSizes))
 	for i, s := range winIconSizes {
 		var buf bytes.Buffer
-		if err := png.Encode(&buf, resizePremul(master, s)); err != nil {
+		if err := enc.Encode(&buf, resizePremul(master, s)); err != nil {
 			return nil, err
 		}
 		frames[i] = buf.Bytes()
@@ -254,7 +255,7 @@ func (n verNode) encode() []byte {
 }
 
 func buildVersionInfo() []byte {
-	v := [4]uint16{0, 7, 0, 0}
+	v := [4]uint16{0, 9, 0, 0}
 	fixed := make([]byte, 52)
 	le := binary.LittleEndian
 	le.PutUint32(fixed[0:], 0xFEEF04BD)
@@ -282,12 +283,12 @@ func buildVersionInfo() []byte {
 		for _, kv := range [][2]string{
 			{"CompanyName", "aicsiy"},
 			{"FileDescription", l.desc},
-			{"FileVersion", "0.7.0.0"},
+			{"FileVersion", "0.9.0.0"},
 			{"InternalName", "aicsiy.exe"},
 			{"LegalCopyright", "Copyright (c) 2026 aicsiy"},
 			{"OriginalFilename", "aicsiy.exe"},
 			{"ProductName", "aicsiy"},
-			{"ProductVersion", "0.7.0"},
+			{"ProductVersion", "0.9.0"},
 			{"MyGoIdentifier", "dev.aicsiy.app"},
 		} {
 			text := utf16.Encode([]rune(kv[1] + "\x00"))
@@ -316,7 +317,7 @@ func buildVersionInfo() []byte {
 func buildManifestXML() []byte {
 	return []byte(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="dev.aicsiy.app" version="0.7.0.0" processorArchitecture="*"/>
+  <assemblyIdentity type="win32" name="dev.aicsiy.app" version="0.9.0.0" processorArchitecture="*"/>
   <dependency>
     <dependentAssembly>
       <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
@@ -478,18 +479,20 @@ func buildWinResSyso(frames [][]byte, goarch string) ([]byte, error) {
 func main() {
 	master := renderMasterIcon()
 
+	const embedIconSize = 128
 	pngPath := filepath.Join("resources", "icon.png")
 	if err := os.MkdirAll(filepath.Dir(pngPath), 0o755); err != nil {
 		log.Fatal(err)
 	}
 	var pngBuf bytes.Buffer
-	if err := png.Encode(&pngBuf, master); err != nil {
+	enc := png.Encoder{CompressionLevel: png.BestCompression}
+	if err := enc.Encode(&pngBuf, resizePremul(master, embedIconSize)); err != nil {
 		log.Fatal(err)
 	}
 	if err := os.WriteFile(pngPath, pngBuf.Bytes(), 0o644); err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("Generated %s (%dx%d, %d bytes)", pngPath, size, size, pngBuf.Len())
+	log.Printf("Generated %s (%dx%d, %d bytes)", pngPath, embedIconSize, embedIconSize, pngBuf.Len())
 
 	frames, err := encodeMultiPNGs(master)
 	if err != nil {

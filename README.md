@@ -59,10 +59,12 @@ go run scripts/genicon.go
 # Run full test suite (all 7 packages, including headless ui.Tester & WYSIWYG export parity tests)
 go test -count=1 ./...
 
-# Windows native GUI single-file build with embedded icon & manifest (zero CGo, no WebView2)
-CGO_ENABLED=0 go build -tags mygo_nowebview -ldflags="-s -w -H=windowsgui" -o build/aicsiy.exe ./cmd/aicsiy
+# Windows native GUI single-file production build with embedded icon & manifest (zero CGo, no WebView2/Inspector bloat)
+powershell -ExecutionPolicy Bypass -File scripts/build.ps1
+# Or directly via go build:
+CGO_ENABLED=0 go build -trimpath -tags "mygo_nowebview,mygo_noinspector,mygo_nodownload" -ldflags="-s -w -H=windowsgui" -o build/aicsiy.exe ./cmd/aicsiy
 
 # Cross-compile from any host (CGO_ENABLED=0)
-GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o build/aicsiy-darwin-arm64 ./cmd/aicsiy
-GOOS=linux  GOARCH=amd64 go build -ldflags="-s -w" -o build/aicsiy-linux-amd64  ./cmd/aicsiy
+GOOS=darwin GOARCH=arm64 go build -trimpath -tags "mygo_noinspector,mygo_nodownload" -ldflags="-s -w" -o build/aicsiy-darwin-arm64 ./cmd/aicsiy
+GOOS=linux  GOARCH=amd64 go build -trimpath -tags "mygo_noinspector,mygo_nodownload" -ldflags="-s -w" -o build/aicsiy-linux-amd64  ./cmd/aicsiy
 ```

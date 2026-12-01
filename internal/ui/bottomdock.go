@@ -76,8 +76,8 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 			Height(42).Padding(4, 10).Gap(4).
 			AlignItems(myui.Center).
 			Transition(myui.ElementTransition{
-				Duration: 180 * time.Millisecond,
-				Enter:    &myui.Motion{Y: 14, Opacity: 0},
+				Duration: 140 * time.Millisecond,
+				Enter:    &myui.Motion{Y: 10},
 			})
 		a.styleStagePill(pill, 21, roaming, false, false)
 

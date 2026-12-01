@@ -10,14 +10,13 @@ import (
 	"codeberg.org/rabenauge/picsetgo/formats/ico"
 	"codeberg.org/rabenauge/picsetgo/formats/jpegxr"
 	"codeberg.org/rabenauge/picsetgo/formats/krita"
-	"codeberg.org/rabenauge/picsetgo/formats/openexr"
 	"codeberg.org/rabenauge/picsetgo/formats/qoi"
 	"codeberg.org/rabenauge/picsetgo/formats/tga"
 )
 
 func init() {
-	// L3 Professional Graphics & Game Texture Assets (selective pure-Go subpackages)
-	registerPicset(FormatEXR, "OpenEXR", openexr.Decode)
+	// L3 Professional Graphics & Game Texture Assets (pure-Go zero-CGo codecs)
+	registerPicset(FormatEXR, "OpenEXR", decodeEXR)
 	registerPicset(FormatDDS, "DDS", dds.Decode)
 	registerPicset(FormatTGA, "TGA", tga.Decode)
 	registerPicset(FormatICO, "ICO", ico.Decode)

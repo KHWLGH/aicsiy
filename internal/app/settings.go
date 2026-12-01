@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -223,12 +224,110 @@ func DefaultSettingsPath() string {
 	return filepath.Join(dir, "aicsiy", "settings.json")
 }
 
+type pendingSaveEntry struct {
+	path string
+	cfg  Settings
+	gen  uint64
+}
+
+var (
+	pendingSaveMu     sync.Mutex
+	pendingSaves      = map[string]pendingSaveEntry{}
+	pendingSaveGen    uint64
+	pendingSaveSignal = make(chan struct{}, 1)
+	pendingSaveOnce   sync.Once
+)
+
+func cloneSettings(cfg Settings) Settings {
+	cfg.RecentFiles = append([]string(nil), cfg.RecentFiles...)
+	cfg.CustomColors = append([]string(nil), cfg.CustomColors...)
+	return cfg
+}
+
+func settingsMapKey(path string) string {
+	clean := filepath.Clean(path)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(clean)
+	}
+	return clean
+}
+
+func startAsyncSettingsWriter() {
+	go func() {
+		for range pendingSaveSignal {
+			// Coalesce burst updates (e.g. 165Hz slider dragging or rapid wheel photo navigation)
+			time.Sleep(45 * time.Millisecond)
+			flushAllPendingSettings()
+		}
+	}()
+}
+
+func flushAllPendingSettings() {
+	for {
+		pendingSaveMu.Lock()
+		if len(pendingSaves) == 0 {
+			pendingSaveMu.Unlock()
+			return
+		}
+		batch := make([]pendingSaveEntry, 0, len(pendingSaves))
+		for _, e := range pendingSaves {
+			batch = append(batch, e)
+		}
+		pendingSaveMu.Unlock()
+
+		for _, item := range batch {
+			_ = writeSettingsToDisk(item.path, item.cfg)
+			key := settingsMapKey(item.path)
+			pendingSaveMu.Lock()
+			if cur, ok := pendingSaves[key]; ok && cur.gen == item.gen {
+				delete(pendingSaves, key)
+			}
+			pendingSaveMu.Unlock()
+		}
+	}
+}
+
+// SaveSettingsAsync enqueues a non-blocking, coalesced atomic settings write off the UI thread.
+func SaveSettingsAsync(path string, cfg Settings) {
+	if path == "" {
+		return
+	}
+	cfg.Sanitize()
+	snap := cloneSettings(cfg)
+	key := settingsMapKey(path)
+
+	pendingSaveOnce.Do(startAsyncSettingsWriter)
+	pendingSaveMu.Lock()
+	pendingSaveGen++
+	pendingSaves[key] = pendingSaveEntry{path: path, cfg: snap, gen: pendingSaveGen}
+	pendingSaveMu.Unlock()
+
+	select {
+	case pendingSaveSignal <- struct{}{}:
+	default:
+	}
+}
+
+// FlushPendingSettings synchronously writes all queued async settings updates (e.g. before app exit).
+func FlushPendingSettings() {
+	flushAllPendingSettings()
+}
+
 // LoadSettings reads settings from path, falling back cleanly to DefaultSettings on any error.
 func LoadSettings(path string) Settings {
 	cfg := DefaultSettings()
 	if path == "" {
 		return cfg
 	}
+	key := settingsMapKey(path)
+	pendingSaveMu.Lock()
+	if pend, ok := pendingSaves[key]; ok {
+		out := cloneSettings(pend.cfg)
+		pendingSaveMu.Unlock()
+		return out
+	}
+	pendingSaveMu.Unlock()
+
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return cfg
@@ -271,6 +370,14 @@ func SaveSettings(path string, cfg Settings) error {
 		return nil
 	}
 	cfg.Sanitize()
+	key := settingsMapKey(path)
+	pendingSaveMu.Lock()
+	delete(pendingSaves, key)
+	pendingSaveMu.Unlock()
+	return writeSettingsToDisk(path, cfg)
+}
+
+func writeSettingsToDisk(path string, cfg Settings) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err

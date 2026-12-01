@@ -41,10 +41,6 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 			Center().
 			Padding(20).
 			Background(myui.RGBA(4, 6, 10, 0.24)).
-			Transition(myui.ElementTransition{
-				Duration: 125 * time.Millisecond,
-				Enter:    &myui.Motion{Opacity: 0},
-			}).
 			Modal()
 
 		backdrop.Children(func() {
@@ -53,8 +49,8 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 				Radius(16).Clip().
 				Shadow(0, 22, 56, 0, myui.RGBA(0, 0, 0, 0.48)).
 				Transition(myui.ElementTransition{
-					Duration: 150 * time.Millisecond,
-					Enter:    &myui.Motion{Y: 6, Scale: 0.985, Opacity: 0},
+					Duration: 120 * time.Millisecond,
+					Enter:    &myui.Motion{Y: 6},
 				}).
 				Role(myui.RoleDialog).
 				Label(tr.SettingsTitle)
@@ -227,11 +223,6 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 						myui.Column(c).FillWidth().AlignItems(myui.Center).Padding(4, 24, 20, 24).Children(func() {
 							myui.Column(c.Key(fmt.Sprintf("set-cat-%d", st.SettingsCat))).
 								FillWidth().MaxWidth(492).Gap(16).
-								Transition(myui.ElementTransition{
-									Duration: 110 * time.Millisecond,
-									Colors:   true,
-									Enter:    &myui.Motion{Y: 4, Opacity: 0},
-								}).
 								Children(func() {
 									switch st.SettingsCat {
 									case app.SettingsViewing:
@@ -521,7 +512,11 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context) {
 	})
 
 	if runtime.GOOS == "windows" && st.Host != nil {
-		assoc := st.Host.IsFileAssociated()
+		if !a.fileAssocValid {
+			a.fileAssocCached = st.Host.IsFileAssociated()
+			a.fileAssocValid = true
+		}
+		assoc := a.fileAssocCached
 		myui.Column(c).FillWidth().Gap(7).Children(func() {
 			settingsSectionLabel(c, tr.SetSecSystem)
 			settingsGroup(c, "set-grp-win", incContrast, func() {
@@ -545,6 +540,8 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context) {
 								c.Toast(tr.ToastAssocDone)
 							}
 						}
+						a.fileAssocCached = st.Host.IsFileAssociated()
+						a.fileAssocValid = true
 					}
 				})
 			})
@@ -687,8 +684,8 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 	// 1. Identity Card
 	settingsGroup(c, "about-hero-card", incContrast, func() {
 		myui.Row(c).FillWidth().Padding(16, 18).Gap(14).AlignItems(myui.Center).Children(func() {
-			if brandIconBitmap != nil {
-				myui.Image(c, brandIconBitmap).Size(48, 48).Radius(11).Shrink(0)
+			if ico := getBrandIconBitmap(); ico != nil {
+				myui.Image(c, ico).Size(48, 48).Radius(11).Shrink(0)
 			}
 			myui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
 				myui.Row(c).FillWidth().Gap(8).AlignItems(myui.Center).Children(func() {

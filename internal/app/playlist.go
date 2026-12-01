@@ -55,7 +55,30 @@ var supportedExts = map[string]bool{
 
 // IsSupportedExt reports whether a file path has a recognized image extension.
 func IsSupportedExt(path string) bool {
-	return supportedExts[strings.ToLower(filepath.Ext(path))]
+	dot := -1
+	for i := len(path) - 1; i >= 0 && i >= len(path)-8; i-- {
+		c := path[i]
+		if c == '/' || c == '\\' {
+			return false
+		}
+		if c == '.' {
+			dot = i
+			break
+		}
+	}
+	if dot < 0 || len(path)-dot > 6 {
+		return false
+	}
+	var buf [6]byte
+	n := len(path) - dot
+	for i := 0; i < n; i++ {
+		c := path[dot+i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		buf[i] = c
+	}
+	return supportedExts[string(buf[:n])]
 }
 
 // SupportedExtensions returns a sorted list of supported file extensions without leading dots.
@@ -108,8 +131,12 @@ func (p *Playlist) Open(target string) (string, error) {
 		return "", err
 	}
 
-	files := make([]string, 0, len(entries))
-	selectedLower := strings.ToLower(selected)
+	type fileItem struct {
+		full string
+		base string
+	}
+	items := make([]fileItem, 0, len(entries))
+	selectedBase := filepath.Base(selected)
 	selectedFound := false
 
 	for _, e := range entries {
@@ -117,10 +144,13 @@ func (p *Playlist) Open(target string) (string, error) {
 			continue
 		}
 		name := e.Name()
-		full := filepath.Join(dir, name)
-		isSelected := selected != "" && strings.ToLower(full) == selectedLower
+		isSelected := selected != "" && strings.EqualFold(name, selectedBase)
 		if IsSupportedExt(name) || isSelected {
-			files = append(files, full)
+			full := filepath.Join(dir, name)
+			if isSelected && !strings.EqualFold(full, selected) {
+				isSelected = false
+			}
+			items = append(items, fileItem{full: full, base: name})
 			if isSelected {
 				selectedFound = true
 			}
@@ -128,28 +158,27 @@ func (p *Playlist) Open(target string) (string, error) {
 	}
 
 	if selected != "" && !selectedFound {
-		files = append(files, selected)
+		items = append(items, fileItem{full: selected, base: selectedBase})
 	}
 
-	sort.Slice(files, func(i, j int) bool {
-		return NaturalLess(filepath.Base(files[i]), filepath.Base(files[j]))
-	})
-
-	if len(files) == 0 {
+	if len(items) == 0 {
 		return "", nil
 	}
 
-	p.dir = dir
-	p.files = files
+	sort.Slice(items, func(i, j int) bool {
+		return NaturalLess(items[i].base, items[j].base)
+	})
+
+	files := make([]string, len(items))
 	p.index = 0
-	if selected != "" {
-		for i, f := range files {
-			if strings.ToLower(f) == selectedLower {
-				p.index = i
-				break
-			}
+	for i, it := range items {
+		files[i] = it.full
+		if selected != "" && strings.EqualFold(it.full, selected) {
+			p.index = i
 		}
 	}
+	p.dir = dir
+	p.files = files
 	return p.files[p.index], nil
 }
 
@@ -325,6 +354,73 @@ func fuzzyMatch(text, pattern string) bool {
 // NaturalLess compares strings like modern file explorers: case-insensitive
 // with embedded multi-digit numbers compared by numeric value.
 func NaturalLess(a, b string) bool {
+	if isASCII(a) && isASCII(b) {
+		return naturalLessASCII(a, b)
+	}
+	return naturalLessRunes(a, b)
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func naturalLessASCII(a, b string) bool {
+	ia, ib := 0, 0
+	for ia < len(a) && ib < len(b) {
+		ca, cb := a[ia], b[ib]
+		if ca >= '0' && ca <= '9' && cb >= '0' && cb <= '9' {
+			za, zb := ia, ib
+			for ia < len(a) && a[ia] == '0' {
+				ia++
+			}
+			for ib < len(b) && b[ib] == '0' {
+				ib++
+			}
+			da, db := ia, ib
+			for ia < len(a) && a[ia] >= '0' && a[ia] <= '9' {
+				ia++
+			}
+			for ib < len(b) && b[ib] >= '0' && b[ib] <= '9' {
+				ib++
+			}
+			lenA, lenB := ia-da, ib-db
+			if lenA != lenB {
+				return lenA < lenB
+			}
+			for k := 0; k < lenA; k++ {
+				if a[da+k] != b[db+k] {
+					return a[da+k] < b[db+k]
+				}
+			}
+			if (ia - za) != (ib - zb) {
+				return (ia - za) < (ib - zb)
+			}
+			continue
+		}
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return ca < cb
+		}
+		ia++
+		ib++
+	}
+	if len(a) != len(b) {
+		return len(a) < len(b)
+	}
+	return a < b
+}
+
+func naturalLessRunes(a, b string) bool {
 	ra, rb := []rune(a), []rune(b)
 	ia, ib := 0, 0
 	for ia < len(ra) && ib < len(rb) {

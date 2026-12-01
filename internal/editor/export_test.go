@@ -44,6 +44,7 @@ func TestWYSIWYGShaderVsExportParity(t *testing.T) {
 	outW, outH := exported.Bounds().Dx(), exported.Bounds().Dy()
 
 	// 2. Render via the actual Kage GPU shader inside a matching outW x outH ui.Tester
+	ensureGradeShader()
 	bmp := ui.NewBitmap(src)
 	vals := gradeShader.NewValues().
 		Float(uExposure, float32(recipe.Exposure)).

@@ -75,10 +75,12 @@ go run scripts/genicon.go
 # 运行完整测试套件（覆盖 7 个包、UI 交互测试与导出一致性验证）
 go test -count=1 ./...
 
-# Windows 纯 Go 单文件原生 GUI 编译（零 CGo、零 WebView2）
-CGO_ENABLED=0 go build -tags mygo_nowebview -ldflags="-s -w -H=windowsgui" -o build/aicsiy.exe ./cmd/aicsiy
+# Windows 纯 Go 单文件生产版编译（零 CGo、剔除 WebView2 与开发调试器冗余体积）
+powershell -ExecutionPolicy Bypass -File scripts/build.ps1
+# 或直接使用 go build：
+CGO_ENABLED=0 go build -trimpath -tags "mygo_nowebview,mygo_noinspector,mygo_nodownload" -ldflags="-s -w -H=windowsgui" -o build/aicsiy.exe ./cmd/aicsiy
 
 # 跨平台编译示例（CGO_ENABLED=0）
-GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o build/aicsiy-darwin-arm64 ./cmd/aicsiy
-GOOS=linux  GOARCH=amd64 go build -ldflags="-s -w" -o build/aicsiy-linux-amd64  ./cmd/aicsiy
+GOOS=darwin GOARCH=arm64 go build -trimpath -tags "mygo_noinspector,mygo_nodownload" -ldflags="-s -w" -o build/aicsiy-darwin-arm64 ./cmd/aicsiy
+GOOS=linux  GOARCH=amd64 go build -trimpath -tags "mygo_noinspector,mygo_nodownload" -ldflags="-s -w" -o build/aicsiy-linux-amd64  ./cmd/aicsiy
 ```

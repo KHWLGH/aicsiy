@@ -7,10 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"os"
 	"path/filepath"
 	"strings"
 
-	"github.com/evanoberholster/imagemeta"
+	"aicsiy/internal/imgmeta"
 )
 
 const maxRawPreviewBytes = 64 * 1024 * 1024
@@ -24,8 +25,47 @@ func decodeRAW(_ context.Context, path string, data []byte) (*Asset, error) {
 	if err != nil {
 		return nil, err
 	}
+	return buildRAWAsset(path, jpegBytes, data, int64(len(data)))
+}
+
+func decodeRAWFile(_ context.Context, path string, fileSize int64) (*Asset, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	if jpegBytes, err := imgmeta.ExtractRAWPreviewReader(f, fileSize, maxRawPreviewBytes); err == nil && len(jpegBytes) > 0 {
+		var rawOrient int
+		if meta, ok := imgmeta.Read(f, fileSize); ok {
+			rawOrient = meta.Orientation
+		}
+		return buildRAWAssetWithOrient(path, jpegBytes, rawOrient, fileSize)
+	}
+
+	// Fallback for formats requiring full stream scan (e.g. legacy Olympus ORF without IFD pointers)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	jpegBytes, err := ExtractRAWPreview(data, path)
+	if err != nil {
+		return nil, err
+	}
+	return buildRAWAsset(path, jpegBytes, data, fileSize)
+}
+
+func buildRAWAsset(path string, jpegBytes, rawData []byte, fileSize int64) (*Asset, error) {
+	var rawOrient int
+	if len(rawData) > 0 {
+		rawOrient = readEXIFOrientation(rawData)
+	}
+	return buildRAWAssetWithOrient(path, jpegBytes, rawOrient, fileSize)
+}
+
+func buildRAWAssetWithOrient(path string, jpegBytes []byte, fallbackOrient int, fileSize int64) (*Asset, error) {
 	label := rawFormatLabel(path)
-	asset, err := decodeStandardBitmap(path, FormatRAW, jpegBytes, int64(len(data)))
+	asset, err := decodeStandardBitmapWithFallbackOrient(path, FormatRAW, jpegBytes, fileSize, fallbackOrient)
 	if err != nil {
 		return nil, fmt.Errorf("decode embedded %s preview: %w", label, err)
 	}
@@ -68,47 +108,16 @@ func ExtractRAWPreview(data []byte, path string) ([]byte, error) {
 		return nil, errors.New("raw file too short")
 	}
 
-	// 1. Fujifilm RAF: 16-byte magic "FUJIFILMCCD-RAW ", big-endian JPEG offset @ 0x54, length @ 0x58.
-	if bytes.Equal(data[:16], []byte("FUJIFILMCCD-RAW ")) {
-		if b, ok := extractFujifilmRAFPreview(data); ok {
-			return b, nil
-		}
-	}
-
-	// 2. Canon CR3 (ISO-BMFF brand "crx ")
-	if bytes.Equal(data[4:8], []byte("ftyp")) && bytes.Equal(data[8:12], []byte("crx ")) {
-		if b, err := imagemeta.PreviewCR3(bytes.NewReader(data)); err == nil && len(b) > 0 {
-			return b, nil
-		}
-	}
-
-	// 3. Standard TIFF-based RAWs (CR2, NEF, ARW, DNG, PEF, RW2)
-	if b, err := imagemeta.PreviewTIFF(bytes.NewReader(data), imagemeta.WithMaxPreviewLength(maxRawPreviewBytes)); err == nil && len(b) > 0 {
+	if b, err := imgmeta.ExtractRAWPreviewReader(bytes.NewReader(data), int64(len(data)), maxRawPreviewBytes); err == nil && len(b) > 0 {
 		return b, nil
 	}
 
-	// 4. Olympus ORF ("IIRO"/"IIRS") or fallback JPEG SOI..EOI stream scan for largest baseline/progressive JPEG
+	// Olympus ORF ("IIRO"/"IIRS") or fallback JPEG SOI..EOI stream scan for largest baseline/progressive JPEG
 	if b, ok := scanLargestJPEG(data); ok {
 		return b, nil
 	}
 
 	return nil, fmt.Errorf("no embedded JPEG preview found in %s", filepath.Base(path))
-}
-
-func extractFujifilmRAFPreview(data []byte) ([]byte, bool) {
-	if len(data) < 0x5C {
-		return nil, false
-	}
-	offset := uint64(binary.BigEndian.Uint32(data[0x54:0x58]))
-	length := uint64(binary.BigEndian.Uint32(data[0x58:0x5C]))
-	if offset == 0 || length < 4 || length > maxRawPreviewBytes || offset+length > uint64(len(data)) {
-		return nil, false
-	}
-	slice := data[offset : offset+length]
-	if slice[0] != 0xFF || slice[1] != 0xD8 {
-		return nil, false
-	}
-	return bytes.Clone(slice), true
 }
 
 // scanLargestJPEG scans for embedded JPEG streams (e.g., Olympus ORF) and selects the largest valid one.
@@ -118,7 +127,6 @@ func scanLargestJPEG(data []byte) ([]byte, bool) {
 		if data[i] != 0xFF || data[i+1] != 0xD8 || data[i+2] != 0xFF {
 			continue
 		}
-		// Ensure JPEG APP0/APP1/DQT/SOF marker immediately follows
 		m := data[i+3]
 		if m != 0xE0 && m != 0xE1 && m != 0xDB && m != 0xC0 && m != 0xC2 {
 			continue
@@ -129,7 +137,6 @@ func scanLargestJPEG(data []byte) ([]byte, bool) {
 		}
 		cand := data[i:endPos]
 		if len(cand) <= maxRawPreviewBytes && len(cand) > len(best) {
-			// Quickly verify Go's JPEG header parser accepts this stream
 			if cfg, _, err := image.DecodeConfig(bytes.NewReader(cand)); err == nil && cfg.Width >= 160 {
 				best = cand
 			}
@@ -176,7 +183,7 @@ func findJPEGEnd(data []byte, start int) int {
 			return -1
 		}
 		pos += segLen
-		if marker == 0xDA { // SOS: scan entropy-coded data skipping byte-stuffed 0xFF 0x00 and RST0..RST7
+		if marker == 0xDA { // SOS
 			for pos+1 < len(data) {
 				if pos-start > maxRawPreviewBytes {
 					return -1

@@ -9,9 +9,12 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"math"
 	"os"
 	"sync"
+
+	"aicsiy/internal/imgmeta"
 
 	"github.com/egoist/mygo/ui"
 	_ "golang.org/x/image/bmp"
@@ -53,6 +56,19 @@ func Decode(ctx context.Context, path string) (*Asset, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	// Fast-path Camera RAW files via seekable stream so 40-100MB sensor payloads are never read into RAM.
+	if isRAWCandidateExt(path) || info.Size() > 8*1024*1024 {
+		if f, err := os.Open(path); err == nil {
+			var head [32]byte
+			n, _ := io.ReadFull(f, head[:])
+			_ = f.Close()
+			if n > 0 && Sniff(head[:n], path) == FormatRAW {
+				return decodeRAWFile(ctx, path, info.Size())
+			}
+		}
+	}
+
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -97,12 +113,147 @@ func Decode(ctx context.Context, path string) (*Asset, error) {
 	case FormatPNG, FormatJPEG, FormatWebP, FormatBMP, FormatGIF:
 		return decodeStandardBitmap(path, format, data, info.Size())
 	default:
-		// Best-effort fallback through MyGo DecodeBitmap / Go image.Decode
 		if asset, err := decodeStandardBitmap(path, format, data, info.Size()); err == nil {
 			return asset, nil
 		}
 		return nil, fmt.Errorf("unsupported image format %q: %s", format, path)
 	}
+}
+
+// DecodeThumbnail decodes a lightweight <=maxSide thumbnail without allocating a full-resolution
+// GPU ui.Bitmap or 512px Preview, using embedded EXIF/RAW thumbnails when valid.
+func DecodeThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGBA, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if maxSide <= 0 {
+		maxSide = 128
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	info, statErr := f.Stat()
+	if statErr != nil {
+		_ = f.Close()
+		return nil, statErr
+	}
+	size := info.Size()
+	var head [32]byte
+	n, _ := io.ReadFull(f, head[:])
+	format := Sniff(head[:n], path)
+
+	switch format {
+	case FormatJPEG:
+		// Try embedded EXIF IFD1 thumbnail first (~15 KB vs multi-MB full photo) when aspect ratio matches.
+		if thumbBytes, mainOrient := imgmeta.ExtractEmbeddedThumbReader(f, size); len(thumbBytes) > 0 {
+			_, _ = f.Seek(0, io.SeekStart)
+			mainCfg, _, errMain := image.DecodeConfig(f)
+			thumbImg, _, errThumb := image.Decode(bytes.NewReader(thumbBytes))
+			if errMain == nil && errThumb == nil && mainCfg.Width > 0 && mainCfg.Height > 0 {
+				tb := thumbImg.Bounds()
+				tw, th := tb.Dx(), tb.Dy()
+				if tw >= 80 && th >= 80 {
+					mainAspect := float64(mainCfg.Width) / float64(mainCfg.Height)
+					thumbAspect := float64(tw) / float64(th)
+					if math.Abs(mainAspect-thumbAspect)/max(mainAspect, 0.01) < 0.06 {
+						_ = f.Close()
+						o := readEXIFOrientation(thumbBytes)
+						if o <= 1 {
+							o = mainOrient
+						}
+						if o > 1 {
+							thumbImg = orientToNRGBA(thumbImg, o)
+						}
+						return MakePreview(thumbImg, maxSide), nil
+					}
+				}
+			}
+		}
+	case FormatRAW:
+		if jpgBytes, err := imgmeta.ExtractRAWPreviewReader(f, size, maxRawPreviewBytes); err == nil && len(jpgBytes) > 0 {
+			var rawOrient int
+			if meta, ok := imgmeta.Read(f, size); ok {
+				rawOrient = meta.Orientation
+			}
+			_ = f.Close()
+			img, _, err := image.Decode(bytes.NewReader(jpgBytes))
+			if err != nil {
+				return nil, err
+			}
+			o := readEXIFOrientation(jpgBytes)
+			if o <= 1 {
+				o = rawOrient
+			}
+			if o > 1 {
+				img = orientToNRGBA(img, o)
+			}
+			return MakePreview(img, maxSide), nil
+		}
+	}
+	_ = f.Close()
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	format = Sniff(data, path)
+
+	if format == FormatSVG {
+		svg, err := ui.ParseSVG(data)
+		if err != nil {
+			return nil, err
+		}
+		darkSVG := svg.WithDark(true)
+		w, h := ui.ImageSize(darkSVG)
+		if w <= 0 || h <= 0 {
+			w, h = 512, 512
+		}
+		tw, th := maxSide, maxSide
+		if w >= h {
+			th = max(int(math.Round(float64(maxSide)*float64(h)/float64(w))), 1)
+		} else {
+			tw = max(int(math.Round(float64(maxSide)*float64(w)/float64(h))), 1)
+		}
+		if rendered := darkSVG.Image(tw, th, color.White); rendered != nil {
+			return toNRGBAFast(rendered), nil
+		}
+		return nil, fmt.Errorf("render SVG thumbnail failed: %s", path)
+	}
+
+	if format == FormatTIFF {
+		img, err := tiff.Decode(bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+		if o := readEXIFOrientation(data); o > 1 {
+			img = orientToNRGBA(img, o)
+		}
+		return MakePreview(img, maxSide), nil
+	}
+
+	registryMu.RLock()
+	sh := sourceDecoders[format]
+	registryMu.RUnlock()
+	if sh != nil {
+		img, err := sh(ctx, path, data)
+		if err != nil {
+			return nil, err
+		}
+		return MakePreview(img, maxSide), nil
+	}
+
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if o := readEXIFOrientation(data); o > 1 {
+		img = orientToNRGBA(img, o)
+	}
+	return MakePreview(img, maxSide), nil
 }
 
 // DecodeSource decodes an image file into a standard Go image.Image for high-fidelity
@@ -167,25 +318,47 @@ func DecodeSource(ctx context.Context, path string) (image.Image, Format, error)
 }
 
 func decodeStandardBitmap(path string, format Format, data []byte, size int64) (*Asset, error) {
-	bmp, err := ui.DecodeBitmap(data)
-	if err != nil {
-		return nil, err
-	}
-	w, h := bmp.Size()
+	return decodeStandardBitmapWithFallbackOrient(path, format, data, size, 0)
+}
+
+func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []byte, size int64, fallbackOrient int) (*Asset, error) {
 	if format == FormatUnknown {
 		format = FormatPNG
 	}
 
-	// Build a tiny <=128px thumbnail for fast palette extraction without pinning full RGBA pixels,
-	// plus an antialiased <=512px Preview for the crisp corner minimap.
-	var thumb, preview *image.NRGBA
-	bitDepth, hasAlpha, channels := 8, false, 3
-	if src, _, err := image.Decode(bytes.NewReader(data)); err == nil {
-		src = applyEXIFOrientation(src, data)
-		thumb = MakeThumbnail(src, 128)
-		preview = MakePreview(src, PreviewMaxSide)
-		bitDepth, hasAlpha, channels = inspectImageChannels(src, format)
+	// Single-decode pipeline: decode once via Go stdlib/x-image, orient & convert in parallel to
+	// premultiplied *image.RGBA, wrap zero-copy in ui.NewBitmap, and downsample Preview + Thumb in integer math.
+	src, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		bmp, berr := ui.DecodeBitmap(data)
+		if berr != nil {
+			return nil, err
+		}
+		w, h := bmp.Size()
+		return &Asset{
+			Path:        path,
+			Format:      format,
+			FormatLabel: string(format),
+			FileSize:    size,
+			Width:       w,
+			Height:      h,
+			BitDepth:    8,
+			Channels:    3,
+			Bitmap:      bmp,
+		}, nil
 	}
+
+	bitDepth, hasAlpha, channels := inspectImageChannels(src, format)
+	o := readEXIFOrientation(data)
+	if o <= 1 && fallbackOrient > 1 {
+		o = fallbackOrient
+	}
+
+	rgba := orientToRGBA(src, o)
+	bmp := ui.NewBitmap(rgba)
+	w, h := bmp.Size()
+	preview := MakePreview(rgba, PreviewMaxSide)
+	thumb := MakePreview(preview, 128)
 
 	return &Asset{
 		Path:        path,
@@ -208,8 +381,27 @@ func decodeTIFF(path string, data []byte, size int64) (*Asset, error) {
 	if err != nil {
 		return nil, err
 	}
-	img = applyEXIFOrientation(img, data)
-	return AssetFromImage(path, FormatTIFF, "TIFF", size, img), nil
+	o := readEXIFOrientation(data)
+	rgba := orientToRGBA(img, o)
+	bitDepth, hasAlpha, channels := inspectImageChannels(img, FormatTIFF)
+	bmp := ui.NewBitmap(rgba)
+	w, h := bmp.Size()
+	preview := MakePreview(rgba, PreviewMaxSide)
+	thumb := MakePreview(preview, 128)
+	return &Asset{
+		Path:        path,
+		Format:      FormatTIFF,
+		FormatLabel: "TIFF",
+		FileSize:    size,
+		Width:       w,
+		Height:      h,
+		BitDepth:    bitDepth,
+		HasAlpha:    hasAlpha,
+		Channels:    channels,
+		Bitmap:      bmp,
+		Thumb:       thumb,
+		Preview:     preview,
+	}, nil
 }
 
 func decodeSVG(path string, data []byte, size int64) (*Asset, error) {
@@ -230,9 +422,8 @@ func decodeSVG(path string, data []byte, size int64) (*Asset, error) {
 	}
 	var thumb, preview *image.NRGBA
 	if rendered := darkSVG.Image(tw, th, color.White); rendered != nil {
-		thumb = MakeThumbnail(rendered, 128)
+		thumb = toNRGBAFast(rendered)
 	}
-	// Crisp antialiased minimap overview rendered straight from the vector source
 	pw, ph := PreviewMaxSide, PreviewMaxSide
 	if w >= h {
 		ph = max(int(math.Round(float64(PreviewMaxSide)*float64(h)/float64(w))), 1)
@@ -240,7 +431,7 @@ func decodeSVG(path string, data []byte, size int64) (*Asset, error) {
 		pw = max(int(math.Round(float64(PreviewMaxSide)*float64(w)/float64(h))), 1)
 	}
 	if rendered := darkSVG.Image(pw, ph, color.White); rendered != nil {
-		preview = MakePreview(rendered, PreviewMaxSide)
+		preview = toNRGBAFast(rendered)
 	}
 	return &Asset{
 		Path:           path,
@@ -262,7 +453,6 @@ func decodeSVG(path string, data []byte, size int64) (*Asset, error) {
 func decodeAnimatedGIF(path string, data []byte, size int64) (*Asset, error) {
 	dec, err := ui.NewGIFDecoder(data)
 	if err != nil {
-		// Fall back to static first frame
 		return decodeStandardBitmap(path, FormatGIF, data, size)
 	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
@@ -272,9 +462,10 @@ func decodeAnimatedGIF(path string, data []byte, size int64) (*Asset, error) {
 	var thumb, preview *image.NRGBA
 	bitDepth, hasAlpha, channels := 8, true, 4
 	if first, _, err := image.Decode(bytes.NewReader(data)); err == nil {
-		thumb = MakeThumbnail(first, 128)
-		preview = MakePreview(first, PreviewMaxSide)
 		bitDepth, hasAlpha, channels = inspectImageChannels(first, FormatGIFAnimated)
+		rgba := orientToRGBA(first, 1)
+		preview = MakePreview(rgba, PreviewMaxSide)
+		thumb = MakePreview(preview, 128)
 	}
 	return &Asset{
 		Path:        path,
@@ -304,9 +495,10 @@ func decodeAnimatedPNG(path string, data []byte, size int64) (*Asset, error) {
 	var thumb, preview *image.NRGBA
 	bitDepth, hasAlpha, channels := 8, true, 4
 	if first, _, err := image.Decode(bytes.NewReader(data)); err == nil {
-		thumb = MakeThumbnail(first, 128)
-		preview = MakePreview(first, PreviewMaxSide)
 		bitDepth, hasAlpha, channels = inspectImageChannels(first, FormatAPNG)
+		rgba := orientToRGBA(first, 1)
+		preview = MakePreview(rgba, PreviewMaxSide)
+		thumb = MakePreview(preview, 128)
 	}
 	return &Asset{
 		Path:        path,
@@ -324,11 +516,14 @@ func decodeAnimatedPNG(path string, data []byte, size int64) (*Asset, error) {
 	}, nil
 }
 
-// AssetFromImage wraps any decoded image.Image into an Asset with a GPU bitmap and thumbnail.
+// AssetFromImage wraps any decoded image.Image into an Asset with a zero-copy GPU bitmap and thumbnail.
 func AssetFromImage(path string, format Format, label string, size int64, img image.Image) *Asset {
-	bmp := ui.NewBitmap(img)
-	w, h := bmp.Size()
 	bitDepth, hasAlpha, channels := inspectImageChannels(img, format)
+	rgba := orientToRGBA(img, 1)
+	bmp := ui.NewBitmap(rgba)
+	w, h := bmp.Size()
+	preview := MakePreview(rgba, PreviewMaxSide)
+	thumb := MakePreview(preview, 128)
 	return &Asset{
 		Path:        path,
 		Format:      format,
@@ -340,8 +535,8 @@ func AssetFromImage(path string, format Format, label string, size int64, img im
 		HasAlpha:    hasAlpha,
 		Channels:    channels,
 		Bitmap:      bmp,
-		Thumb:       MakeThumbnail(img, 128),
-		Preview:     MakePreview(img, PreviewMaxSide),
+		Thumb:       thumb,
+		Preview:     preview,
 	}
 }
 
@@ -367,21 +562,18 @@ func inspectImageChannels(src image.Image, format Format) (bitDepth int, hasAlph
 	case color.GrayModel:
 		channels = 1
 	}
+	if format == FormatJPEG || format == FormatBMP || format == FormatRAW {
+		return bitDepth, false, channels
+	}
 	if op, ok := src.(interface{ Opaque() bool }); ok {
-		hasAlpha = !op.Opaque()
-	} else if format == FormatPNG || format == FormatAPNG || format == FormatWebP || format == FormatGIF || format == FormatGIFAnimated || format == FormatICO || format == FormatSVG {
 		b := src.Bounds()
-		stepX := max(b.Dx()/48, 1)
-		stepY := max(b.Dy()/48, 1)
-	scan:
-		for y := b.Min.Y; y < b.Max.Y; y += stepY {
-			for x := b.Min.X; x < b.Max.X; x += stepX {
-				if _, _, _, a := src.At(x, y).RGBA(); a < 0xFFFF {
-					hasAlpha = true
-					break scan
-				}
-			}
+		if b.Dx()*b.Dy() > 512*512 && sampleAlphaGrid(src, b) {
+			hasAlpha = true
+		} else {
+			hasAlpha = !op.Opaque()
 		}
+	} else if format == FormatPNG || format == FormatAPNG || format == FormatWebP || format == FormatGIF || format == FormatGIFAnimated || format == FormatICO || format == FormatSVG {
+		hasAlpha = sampleAlphaGrid(src, src.Bounds())
 	}
 	if hasAlpha && channels == 3 {
 		channels = 4
@@ -389,34 +581,61 @@ func inspectImageChannels(src image.Image, format Format) (bitDepth int, hasAlph
 	return bitDepth, hasAlpha, channels
 }
 
+func sampleAlphaGrid(src image.Image, b image.Rectangle) bool {
+	stepX := max(b.Dx()/64, 1)
+	stepY := max(b.Dy()/64, 1)
+	switch s := src.(type) {
+	case *image.NRGBA:
+		for y := b.Min.Y; y < b.Max.Y; y += stepY {
+			row := s.Pix[(y-s.Rect.Min.Y)*s.Stride:]
+			for x := b.Min.X; x < b.Max.X; x += stepX {
+				if row[(x-s.Rect.Min.X)*4+3] < 0xFF {
+					return true
+				}
+			}
+		}
+		return false
+	case *image.RGBA:
+		for y := b.Min.Y; y < b.Max.Y; y += stepY {
+			row := s.Pix[(y-s.Rect.Min.Y)*s.Stride:]
+			for x := b.Min.X; x < b.Max.X; x += stepX {
+				if row[(x-s.Rect.Min.X)*4+3] < 0xFF {
+					return true
+				}
+			}
+		}
+		return false
+	default:
+		for y := b.Min.Y; y < b.Max.Y; y += stepY {
+			for x := b.Min.X; x < b.Max.X; x += stepX {
+				if _, _, _, a := src.At(x, y).RGBA(); a < 0xFFFF {
+					return true
+				}
+			}
+		}
+		return false
+	}
+}
+
+func isRAWCandidateExt(path string) bool {
+	if len(path) < 4 {
+		return false
+	}
+	for i := len(path) - 1; i >= 0 && i >= len(path)-6; i-- {
+		if path[i] == '.' {
+			ext := path[i:]
+			switch ext {
+			case ".cr2", ".CR2", ".cr3", ".CR3", ".nef", ".NEF", ".arw", ".ARW",
+				".dng", ".DNG", ".raf", ".RAF", ".orf", ".ORF", ".rw2", ".RW2", ".pef", ".PEF":
+				return true
+			}
+			return false
+		}
+	}
+	return false
+}
+
 // MakeThumbnail creates a compact <= maxSide NRGBA thumbnail using area/box sampling.
 func MakeThumbnail(src image.Image, maxSide int) *image.NRGBA {
-	if src == nil || maxSide <= 0 {
-		return nil
-	}
-	b := src.Bounds()
-	sw, sh := b.Dx(), b.Dy()
-	if sw <= 0 || sh <= 0 {
-		return nil
-	}
-	dw, dh := sw, sh
-	if sw > maxSide || sh > maxSide {
-		if sw >= sh {
-			dw = maxSide
-			dh = max(sh*maxSide/sw, 1)
-		} else {
-			dh = maxSide
-			dw = max(sw*maxSide/sh, 1)
-		}
-	}
-	dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
-	for y := 0; y < dh; y++ {
-		sy := b.Min.Y + (y*sh)/dh
-		for x := 0; x < dw; x++ {
-			sx := b.Min.X + (x*sw)/dw
-			c := color.NRGBAModel.Convert(src.At(sx, sy)).(color.NRGBA)
-			dst.SetNRGBA(x, y, c)
-		}
-	}
-	return dst
+	return MakePreview(src, maxSide)
 }

@@ -309,6 +309,51 @@ func toNRGBA(src image.Image) *image.NRGBA {
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
 	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+	switch s := src.(type) {
+	case *image.NRGBA:
+		for y := 0; y < h; y++ {
+			soff := (b.Min.Y+y-s.Rect.Min.Y)*s.Stride + (b.Min.X-s.Rect.Min.X)*4
+			copy(dst.Pix[y*dst.Stride:y*dst.Stride+w*4], s.Pix[soff:soff+w*4])
+		}
+		return dst
+	case *image.RGBA:
+		for y := 0; y < h; y++ {
+			srow := s.Pix[(b.Min.Y+y-s.Rect.Min.Y)*s.Stride:]
+			drow := dst.Pix[y*dst.Stride:]
+			for x := 0; x < w; x++ {
+				soff := (b.Min.X + x - s.Rect.Min.X) * 4
+				r, g, bl, a := srow[soff+0], srow[soff+1], srow[soff+2], srow[soff+3]
+				doff := x * 4
+				switch a {
+				case 0xFF:
+					drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+				case 0:
+					drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = 0, 0, 0, 0
+				default:
+					a32 := uint32(a)
+					drow[doff+0] = uint8(min((uint32(r)*255+a32/2)/a32, 255))
+					drow[doff+1] = uint8(min((uint32(g)*255+a32/2)/a32, 255))
+					drow[doff+2] = uint8(min((uint32(bl)*255+a32/2)/a32, 255))
+					drow[doff+3] = a
+				}
+			}
+		}
+		return dst
+	case *image.YCbCr:
+		for y := 0; y < h; y++ {
+			py := b.Min.Y + y
+			yiBase := (py-s.Rect.Min.Y)*s.YStride + (b.Min.X - s.Rect.Min.X)
+			drow := dst.Pix[y*dst.Stride:]
+			for x := 0; x < w; x++ {
+				px := b.Min.X + x
+				ci := s.COffset(px, py)
+				r, g, bl := color.YCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
+				doff := x * 4
+				drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+			}
+		}
+		return dst
+	}
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
 			dst.SetNRGBA(x, y, color.NRGBAModel.Convert(src.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA))
@@ -362,18 +407,26 @@ func sampleBilinearNRGBA(img *image.NRGBA, x, y float64) (r, g, b, a float64) {
 }
 
 func flattenForJPEG(src image.Image) *image.RGBA {
-	b := src.Bounds()
-	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-	for y := 0; y < b.Dy(); y++ {
-		for x := 0; x < b.Dx(); x++ {
-			c := color.NRGBAModel.Convert(src.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA)
-			a := float64(c.A) / 255.0
-			dst.SetRGBA(x, y, color.RGBA{
-				R: uint8(math.Round(float64(c.R)*a + 22*(1-a))),
-				G: uint8(math.Round(float64(c.G)*a + 22*(1-a))),
-				B: uint8(math.Round(float64(c.B)*a + 24*(1-a))),
-				A: 255,
-			})
+	nrgba := toNRGBA(src)
+	b := nrgba.Bounds()
+	w, h := b.Dx(), b.Dy()
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		srow := nrgba.Pix[(b.Min.Y+y-nrgba.Rect.Min.Y)*nrgba.Stride:]
+		drow := dst.Pix[y*dst.Stride:]
+		for x := 0; x < w; x++ {
+			soff := (b.Min.X + x - nrgba.Rect.Min.X) * 4
+			r, g, bl, a := uint32(srow[soff+0]), uint32(srow[soff+1]), uint32(srow[soff+2]), uint32(srow[soff+3])
+			doff := x * 4
+			if a == 0xFF {
+				drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = uint8(r), uint8(g), uint8(bl), 0xFF
+				continue
+			}
+			inv := 255 - a
+			drow[doff+0] = uint8((r*a + 22*inv + 127) / 255)
+			drow[doff+1] = uint8((g*a + 22*inv + 127) / 255)
+			drow[doff+2] = uint8((bl*a + 24*inv + 127) / 255)
+			drow[doff+3] = 0xFF
 		}
 	}
 	return dst

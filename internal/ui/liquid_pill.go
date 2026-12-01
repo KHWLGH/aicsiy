@@ -1,22 +1,17 @@
 package ui
 
 import (
+	"sync"
+
 	"aicsiy/internal/app"
 
 	myui "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 )
 
-// stagePillGlassShader renders physical iOS-style 3D Liquid Glass ("透明") and domestic-Android-inspired
-// matte Frosted Glass ("磨砂"), with independent Tint Concentration ("着色浓度"):
-//   - "透明" (Frost = 0): Razor-sharp backdrop (0.45 DIP), bounded Snell's-law bezel refraction
-//     (0.85x bezel, IOR 1.5), interior convex droplet magnification, subtle +/-3.5% R/G/B chromatic
-//     dispersion, smooth corner-continuous normals, and dual-corner Schlick Fresnel specular glints.
-//   - "磨砂" (Frost = 1): Lush Gaussian frosted backdrop (16..20 DIP), calm bevel depth (0.45x bezel),
-//     zero rainbow dispersion, and silky satin rim diffusion.
-//   - Over painted content (or where the direct backdrop behind the glass is painted), alpha reaches 1.0
-//     so rays refract cleanly without unrefracted double-exposure ghosting.
-var stagePillGlassShader = shader.MustCompile(`package main
+// stagePillGlassShaderSrc renders physical iOS-style 3D Liquid Glass ("透明") and domestic-Android-inspired
+// matte Frosted Glass ("磨砂"), with independent Tint Concentration ("着色浓度").
+const stagePillGlassShaderSrc = `package main
 
 var Radius float
 var Mode float
@@ -107,7 +102,9 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	slope3D := (uRim / max(sqrt(1.0-uRim*uRim), 0.09)) * mix(1.35, 0.65, Frost)
 	n3 := normalize(vec3(grad*slope3D, 1.0))
 	cosI := clamp(n3.z, 0.0, 1.0)
-	fresnel := 0.055 + 0.945*pow(1.0-cosI, 4.0)
+	t4 := 1.0 - cosI
+	t42 := t4 * t4
+	fresnel := 0.055 + 0.945*(t42*t42)
 
 	keyDot := clamp(dot(grad, vec2(-0.38, -0.925)), 0.0, 1.0)
 	causticDot := clamp(dot(grad, vec2(0.36, 0.933)), 0.0, 1.0)
@@ -116,7 +113,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	wetGloss := mix(1.0, 0.42, Frost)
 	bezelTilt := smoothstep(0.0, 0.22, uRim)
 	domeSheen := pow(clamp(1.0-pos.y/max(rs.y, 1.0), 0.0, 1.0), 1.65) * (0.048 + 0.026*Hover) * activeMod
-	meniscus := fresnel * (0.09 + (0.28*pow(keyDot, 1.6)+0.14*pow(causticDot, 2.0))*wetGloss*bezelTilt + 0.04*Hover) * activeMod
+	meniscus := fresnel * (0.09 + (0.28*pow(keyDot, 1.6)+0.14*(causticDot*causticDot))*wetGloss*bezelTilt + 0.04*Hover) * activeMod
 	rim := smoothstep(1.35+0.55*Contrast, 0.0, abs(inDist-0.60)) * (0.24 + 0.26*Contrast + 0.56*keyDot*wetGloss + 0.26*causticDot*wetGloss + 0.14*Hover) * activeMod
 
 	// Subtle internal thickness shadow just inside the bevel to anchor 3D physical volume
@@ -225,23 +222,43 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	finalA := alpha * cov
 	return vec4(glassRGB*finalA, finalA)
 }
-`)
+`
 
 var (
-	uPillRadius    = stagePillGlassShader.Uniform("Radius")
-	uPillMode      = stagePillGlassShader.Uniform("Mode")
-	uPillTint      = stagePillGlassShader.Uniform("Tint")
-	uPillFrost     = stagePillGlassShader.Uniform("Frost")
-	uPillHover     = stagePillGlassShader.Uniform("Hover")
-	uPillWinActive = stagePillGlassShader.Uniform("WinActive")
-	uPillAccent    = stagePillGlassShader.Uniform("Accent")
-	uPillContrast   = stagePillGlassShader.Uniform("Contrast")
-	uPillRootVeil   = stagePillGlassShader.Uniform("RootVeil")
-	uPillRailW      = stagePillGlassShader.Uniform("RailW")
-	uPillHasAcrylic = stagePillGlassShader.Uniform("HasAcrylic")
+	pillShaderOnce       sync.Once
+	stagePillGlassShader *shader.Shader
+	uPillRadius          shader.Uniform
+	uPillMode            shader.Uniform
+	uPillTint            shader.Uniform
+	uPillFrost           shader.Uniform
+	uPillHover           shader.Uniform
+	uPillWinActive       shader.Uniform
+	uPillAccent          shader.Uniform
+	uPillContrast        shader.Uniform
+	uPillRootVeil        shader.Uniform
+	uPillRailW           shader.Uniform
+	uPillHasAcrylic      shader.Uniform
 )
 
+func ensureStagePillShader() {
+	pillShaderOnce.Do(func() {
+		stagePillGlassShader = shader.MustCompile(stagePillGlassShaderSrc)
+		uPillRadius = stagePillGlassShader.Uniform("Radius")
+		uPillMode = stagePillGlassShader.Uniform("Mode")
+		uPillTint = stagePillGlassShader.Uniform("Tint")
+		uPillFrost = stagePillGlassShader.Uniform("Frost")
+		uPillHover = stagePillGlassShader.Uniform("Hover")
+		uPillWinActive = stagePillGlassShader.Uniform("WinActive")
+		uPillAccent = stagePillGlassShader.Uniform("Accent")
+		uPillContrast = stagePillGlassShader.Uniform("Contrast")
+		uPillRootVeil = stagePillGlassShader.Uniform("RootVeil")
+		uPillRailW = stagePillGlassShader.Uniform("RailW")
+		uPillHasAcrylic = stagePillGlassShader.Uniform("HasAcrylic")
+	})
+}
+
 func (a *AppUI) scratchPillValues() *shader.Values {
+	ensureStagePillShader()
 	if a.pillVals == nil {
 		a.pillVals = stagePillGlassShader.NewValues()
 	}
@@ -336,9 +353,9 @@ func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hover
 	if a.hasOSAcrylic {
 		hasAcrF = 1.0
 	}
-	// "透明" (frost=0): razor-sharp 0.45 DIP crystal lens so strong Snell's-law refraction & dispersion shine!
+	// "透明" (frost=0): direct 1:1 crystal backdrop (0 blur -> skips 2 redundant GPU blur RT passes per pill!)
 	// "磨砂" (frost=1): lush 16.0 DIP Gaussian matte frost!
-	blur := float32(0.45)
+	blur := float32(0)
 	if frost > 0.5 {
 		blur = 16.0
 	}
@@ -414,7 +431,7 @@ func (a *AppUI) drawFloatingGlassPanel(p *myui.Painter, r myui.Rect, radius floa
 	if a.hasOSAcrylic {
 		hasAcrF = 1.0
 	}
-	blur := float32(2.0)
+	blur := float32(0)
 	if frost > 0.5 {
 		blur = 20.0
 	}
@@ -496,7 +513,7 @@ func (a *AppUI) drawSettingsGlassPanel(p *myui.Painter, r myui.Rect, radius, rai
 	if a.hasOSAcrylic {
 		hasAcrF = 1.0
 	}
-	blur := float32(2.2)
+	blur := float32(0)
 	if frost > 0.5 {
 		blur = 18.0
 	}

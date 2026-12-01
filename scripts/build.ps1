@@ -1,0 +1,26 @@
+$ErrorActionPreference = "Stop"
+$env:CGO_ENABLED = "0"
+
+New-Item -ItemType Directory -Force -Path "build" | Out-Null
+
+go build `
+  -trimpath `
+  -tags "mygo_nowebview,mygo_noinspector,mygo_nodownload" `
+  -gcflags="all=-l" `
+  -gcflags="aicsiy/internal/decoder=" `
+  -gcflags="aicsiy/internal/editor=" `
+  -gcflags="aicsiy/internal/cache=" `
+  -gcflags="aicsiy/internal/imgmeta=" `
+  -gcflags="github.com/gen2brain/gav1d/...=" `
+  -gcflags="github.com/gen2brain/h265/...=" `
+  -gcflags="github.com/gen2brain/jxl/...=" `
+  -gcflags="github.com/egoist/mygo/internal/raster=" `
+  -gcflags="github.com/egoist/mygo/internal/gpu/...=" `
+  -gcflags="image/...=" `
+  -gcflags="golang.org/x/image/...=" `
+  -ldflags="-s -w -H=windowsgui" `
+  -o "build/aicsiy.exe" `
+  ./cmd/aicsiy
+
+$item = Get-Item "build/aicsiy.exe"
+Write-Host ("Built {0} ({1:N2} MB / {2:N0} bytes)" -f $item.FullName, ($item.Length / 1MB), $item.Length)

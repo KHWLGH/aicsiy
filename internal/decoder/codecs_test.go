@@ -123,4 +123,60 @@ func TestL3TGAAndL4FujifilmRAFPreview(t *testing.T) {
 	if asset.Format != FormatRAW || !asset.PreviewOnly || asset.Width != 320 || asset.Height != 240 || asset.FormatLabel != "RAF RAW" {
 		t.Fatalf("Unexpected RAF asset: %+v", asset)
 	}
+
+	// Synthetic uncompressed HALF-float OpenEXR (4x2 RGB)
+	exrPath := filepath.Join(dir, "render.exr")
+	var exr bytes.Buffer
+	exr.Write([]byte{0x76, 0x2F, 0x31, 0x01, 0x02, 0x00, 0x00, 0x00})
+	writeAttr := func(name, typ string, val []byte) {
+		exr.WriteString(name)
+		exr.WriteByte(0)
+		exr.WriteString(typ)
+		exr.WriteByte(0)
+		_ = binary.Write(&exr, binary.LittleEndian, uint32(len(val)))
+		exr.Write(val)
+	}
+	var chVal bytes.Buffer
+	for _, cn := range []string{"B", "G", "R"} {
+		chVal.WriteString(cn)
+		chVal.WriteByte(0)
+		_ = binary.Write(&chVal, binary.LittleEndian, int32(1))  // HALF
+		_ = binary.Write(&chVal, binary.LittleEndian, uint32(0)) // pLinear + reserved
+		_ = binary.Write(&chVal, binary.LittleEndian, int32(1))  // xSampling
+		_ = binary.Write(&chVal, binary.LittleEndian, int32(1))  // ySampling
+	}
+	chVal.WriteByte(0)
+	writeAttr("channels", "chlist", chVal.Bytes())
+	writeAttr("compression", "compression", []byte{0}) // NO_COMPRESSION
+	var dw bytes.Buffer
+	_ = binary.Write(&dw, binary.LittleEndian, [4]int32{0, 0, 3, 1}) // 4x2
+	writeAttr("dataWindow", "box2i", dw.Bytes())
+	writeAttr("displayWindow", "box2i", dw.Bytes())
+	exr.WriteByte(0) // end of header
+
+	tableStart := exr.Len()
+	lineBytes := 4 * 3 * 2 // 4 pixels * 3 channels * 2 bytes
+	off0 := uint64(tableStart + 16)
+	off1 := off0 + uint64(8+lineBytes)
+	_ = binary.Write(&exr, binary.LittleEndian, off0)
+	_ = binary.Write(&exr, binary.LittleEndian, off1)
+	for y := int32(0); y < 2; y++ {
+		_ = binary.Write(&exr, binary.LittleEndian, y)
+		_ = binary.Write(&exr, binary.LittleEndian, uint32(lineBytes))
+		for c := 0; c < 3; c++ {
+			for x := 0; x < 4; x++ {
+				_ = binary.Write(&exr, binary.LittleEndian, uint16(0x3C00)) // 1.0 in IEEE binary16
+			}
+		}
+	}
+	if err := os.WriteFile(exrPath, exr.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exrAsset, err := Decode(context.Background(), exrPath)
+	if err != nil {
+		t.Fatalf("Decode OpenEXR failed: %v", err)
+	}
+	if exrAsset.Format != FormatEXR || exrAsset.Width != 4 || exrAsset.Height != 2 || exrAsset.Bitmap == nil {
+		t.Fatalf("Unexpected OpenEXR asset: %+v", exrAsset)
+	}
 }

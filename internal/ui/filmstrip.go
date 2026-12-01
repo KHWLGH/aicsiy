@@ -52,8 +52,8 @@ func (a *AppUI) buildFilmstrip(c *myui.Context, stageW, imgW, imgH float32, inse
 			Height(50).Padding(5, 8).Gap(6).
 			AlignItems(myui.Center).
 			Transition(myui.ElementTransition{
-				Duration: 180 * time.Millisecond,
-				Enter:    &myui.Motion{Y: 10, Opacity: 0},
+				Duration: 140 * time.Millisecond,
+				Enter:    &myui.Motion{Y: 10},
 			})
 		a.styleStagePill(strip, 14, roaming, false, false)
 

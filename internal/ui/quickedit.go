@@ -231,8 +231,8 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 				Height(42).Padding(4, 8).Gap(3).
 				AlignItems(myui.Center).
 				Transition(myui.ElementTransition{
-					Duration: 170 * time.Millisecond,
-					Enter:    &myui.Motion{Y: 12, Opacity: 0},
+					Duration: 135 * time.Millisecond,
+					Enter:    &myui.Motion{Y: 10},
 				})
 			a.styleStagePill(pill, 21, roaming, false, false)
 
@@ -294,8 +294,8 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 		Justify(myui.Center).AlignItems(myui.End).
 		Gap(dockGap).
 		Transition(myui.ElementTransition{
-			Duration: 190 * time.Millisecond,
-			Enter:    &myui.Motion{Y: 16, Opacity: 0},
+			Duration: 145 * time.Millisecond,
+			Enter:    &myui.Motion{Y: 12},
 		}).
 		PassThrough()
 
@@ -442,10 +442,6 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, _ float32) {
 			}
 			myui.Scroll(c.Key(scrollKey)).
 				Grow(1).Shrink(1).MinHeight(0).FillWidth().
-				Transition(myui.ElementTransition{
-					Duration: 140 * time.Millisecond,
-					Enter:    &myui.Motion{Y: 4, Opacity: 0},
-				}).
 				Children(func() {
 					myui.Column(c).FillWidth().Padding(8, 16, 16, 16).Gap(16).Children(func() {
 						if st.CropActive {

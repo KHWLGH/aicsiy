@@ -1,90 +1,16 @@
 package decoder
 
 import (
-	"bytes"
-	"encoding/binary"
 	"image"
 	"image/color"
+	"runtime"
+	"sync"
 
-	"github.com/evanoberholster/imagemeta"
+	"aicsiy/internal/imgmeta"
 )
 
 func readEXIFOrientation(data []byte) int {
-	if len(data) < 4 {
-		return 0
-	}
-	if ex, err := imagemeta.Decode(bytes.NewReader(data)); err == nil {
-		o := int(ex.IFD0.Orientation)
-		if o >= 1 && o <= 8 {
-			return o
-		}
-	}
-	if data[0] == 0xFF && data[1] == 0xD8 {
-		return parseJPEGEXIFOrientation(data)
-	}
-	return parseTIFFOrientation(data)
-}
-
-func parseJPEGEXIFOrientation(jpg []byte) int {
-	for i := 2; i+4 <= len(jpg); {
-		if jpg[i] != 0xFF {
-			return 0
-		}
-		for i < len(jpg) && jpg[i] == 0xFF {
-			i++
-		}
-		if i+3 > len(jpg) {
-			return 0
-		}
-		marker := jpg[i]
-		i++
-		if marker == 0xDA || marker == 0xD9 {
-			return 0
-		}
-		if marker == 0x00 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8) {
-			continue
-		}
-		size := int(binary.BigEndian.Uint16(jpg[i : i+2]))
-		if size < 2 || i+size > len(jpg) {
-			return 0
-		}
-		seg := jpg[i+2 : i+size]
-		if marker == 0xE1 && len(seg) > 14 && string(seg[:6]) == "Exif\x00\x00" {
-			return parseTIFFOrientation(seg[6:])
-		}
-		i += size
-	}
-	return 0
-}
-
-func parseTIFFOrientation(t []byte) int {
-	if len(t) < 8 {
-		return 0
-	}
-	var bo binary.ByteOrder
-	switch string(t[:2]) {
-	case "II":
-		bo = binary.LittleEndian
-	case "MM":
-		bo = binary.BigEndian
-	default:
-		return 0
-	}
-	ifd := int(bo.Uint32(t[4:8]))
-	if ifd < 8 || ifd+2 > len(t) {
-		return 0
-	}
-	n := int(bo.Uint16(t[ifd : ifd+2]))
-	for e := ifd + 2; e+12 <= len(t) && n > 0; e, n = e+12, n-1 {
-		if bo.Uint16(t[e:e+2]) == 0x0112 && bo.Uint16(t[e+2:e+4]) == 3 {
-			o := int(bo.Uint16(t[e+8 : e+10]))
-			if o >= 1 && o <= 8 {
-				return o
-			}
-			return 0
-		}
-	}
-	return 0
+	return imgmeta.ReadOrientation(data)
 }
 
 func applyEXIFOrientation(img image.Image, data []byte) image.Image {
@@ -99,38 +25,521 @@ func orientImage(img image.Image, o int) image.Image {
 	if img == nil || o <= 1 || o > 8 {
 		return img
 	}
+	return orientToNRGBA(img, o)
+}
+
+// orientToRGBA converts any image.Image and applies EXIF orientation o (1..8) in a single
+// multi-core pass directly into premultiplied *image.RGBA (which ui.NewBitmap wraps with zero copy).
+func orientToRGBA(img image.Image, o int) *image.RGBA {
+	if img == nil {
+		return nil
+	}
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if w <= 0 || h <= 0 {
-		return img
+		return image.NewRGBA(image.Rect(0, 0, 0, 0))
+	}
+	if o < 1 || o > 8 {
+		o = 1
+	}
+	if o == 1 {
+		if rgba, ok := img.(*image.RGBA); ok && b.Min.X == 0 && b.Min.Y == 0 && rgba.Stride == 4*w {
+			return rgba
+		}
+	}
+	dw, dh := w, h
+	if o >= 5 {
+		dw, dh = h, w
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+
+	workers := runtime.GOMAXPROCS(0)
+	if dw*dh < 262144 {
+		workers = 1
+	} else if workers > dh {
+		workers = dh
+	}
+	if workers < 1 {
+		workers = 1
+	}
+
+	runRows := func(fn func(y0, y1 int)) {
+		if workers == 1 {
+			fn(0, dh)
+			return
+		}
+		var wg sync.WaitGroup
+		chunk := (dh + workers - 1) / workers
+		for wi := 0; wi < workers; wi++ {
+			y0 := wi * chunk
+			y1 := min(y0+chunk, dh)
+			if y0 >= y1 {
+				break
+			}
+			wg.Add(1)
+			go func(a, b int) {
+				defer wg.Done()
+				fn(a, b)
+			}(y0, y1)
+		}
+		wg.Wait()
+	}
+
+	switch s := img.(type) {
+	case *image.RGBA:
+		baseX := b.Min.X - s.Rect.Min.X
+		baseY := b.Min.Y - s.Rect.Min.Y
+		if o == 1 {
+			runRows(func(y0, y1 int) {
+				for y := y0; y < y1; y++ {
+					srcOff := (baseY+y)*s.Stride + baseX*4
+					dstOff := y * dst.Stride
+					copy(dst.Pix[dstOff:dstOff+dw*4], s.Pix[srcOff:srcOff+dw*4])
+				}
+			})
+			return dst
+		}
+		runRows(func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				for x := 0; x < dw; x++ {
+					sx, sy := mapOrientCoord(x, y, w, h, o)
+					soff := (baseY+sy)*s.Stride + (baseX+sx)*4
+					doff := x * 4
+					drow[doff+0] = s.Pix[soff+0]
+					drow[doff+1] = s.Pix[soff+1]
+					drow[doff+2] = s.Pix[soff+2]
+					drow[doff+3] = s.Pix[soff+3]
+				}
+			}
+		})
+		return dst
+
+	case *image.NRGBA:
+		baseX := b.Min.X - s.Rect.Min.X
+		baseY := b.Min.Y - s.Rect.Min.Y
+		runRows(func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				for x := 0; x < dw; x++ {
+					sx, sy := x, y
+					if o > 1 {
+						sx, sy = mapOrientCoord(x, y, w, h, o)
+					}
+					soff := (baseY+sy)*s.Stride + (baseX+sx)*4
+					r, g, bl, a := s.Pix[soff+0], s.Pix[soff+1], s.Pix[soff+2], s.Pix[soff+3]
+					doff := x * 4
+					switch a {
+					case 0xFF:
+						drow[doff+0] = r
+						drow[doff+1] = g
+						drow[doff+2] = bl
+						drow[doff+3] = 0xFF
+					case 0:
+						drow[doff+0] = 0
+						drow[doff+1] = 0
+						drow[doff+2] = 0
+						drow[doff+3] = 0
+					default:
+						a32 := uint32(a)
+						drow[doff+0] = uint8((uint32(r)*a32 + 127) / 255)
+						drow[doff+1] = uint8((uint32(g)*a32 + 127) / 255)
+						drow[doff+2] = uint8((uint32(bl)*a32 + 127) / 255)
+						drow[doff+3] = a
+					}
+				}
+			}
+		})
+		return dst
+
+	case *image.YCbCr:
+		runRows(func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				if o == 1 {
+					py := b.Min.Y + y
+					yiBase := (py-s.Rect.Min.Y)*s.YStride + (b.Min.X - s.Rect.Min.X)
+					for x := 0; x < dw; x++ {
+						px := b.Min.X + x
+						ci := s.COffset(px, py)
+						r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
+						doff := x * 4
+						drow[doff+0] = r
+						drow[doff+1] = g
+						drow[doff+2] = bl
+						drow[doff+3] = 0xFF
+					}
+					continue
+				}
+				for x := 0; x < dw; x++ {
+					sx, sy := mapOrientCoord(x, y, w, h, o)
+					px, py := b.Min.X+sx, b.Min.Y+sy
+					yi := s.YOffset(px, py)
+					ci := s.COffset(px, py)
+					r, g, bl := fastYCbCrToRGB(s.Y[yi], s.Cb[ci], s.Cr[ci])
+					doff := x * 4
+					drow[doff+0] = r
+					drow[doff+1] = g
+					drow[doff+2] = bl
+					drow[doff+3] = 0xFF
+				}
+			}
+		})
+		return dst
+
+	case *image.Gray:
+		baseX := b.Min.X - s.Rect.Min.X
+		baseY := b.Min.Y - s.Rect.Min.Y
+		runRows(func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				for x := 0; x < dw; x++ {
+					sx, sy := x, y
+					if o > 1 {
+						sx, sy = mapOrientCoord(x, y, w, h, o)
+					}
+					v := s.Pix[(baseY+sy)*s.Stride+(baseX+sx)]
+					doff := x * 4
+					drow[doff+0] = v
+					drow[doff+1] = v
+					drow[doff+2] = v
+					drow[doff+3] = 0xFF
+				}
+			}
+		})
+		return dst
+
+	case *image.Paletted:
+		var lut [256][4]uint8
+		for i, c := range s.Palette {
+			if i >= 256 {
+				break
+			}
+			rc := color.RGBAModel.Convert(c).(color.RGBA)
+			lut[i] = [4]uint8{rc.R, rc.G, rc.B, rc.A}
+		}
+		baseX := b.Min.X - s.Rect.Min.X
+		baseY := b.Min.Y - s.Rect.Min.Y
+		runRows(func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				for x := 0; x < dw; x++ {
+					sx, sy := x, y
+					if o > 1 {
+						sx, sy = mapOrientCoord(x, y, w, h, o)
+					}
+					px := lut[s.Pix[(baseY+sy)*s.Stride+(baseX+sx)]]
+					doff := x * 4
+					drow[doff+0] = px[0]
+					drow[doff+1] = px[1]
+					drow[doff+2] = px[2]
+					drow[doff+3] = px[3]
+				}
+			}
+		})
+		return dst
+	}
+
+	runRows(func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			drow := dst.Pix[y*dst.Stride:]
+			for x := 0; x < dw; x++ {
+				sx, sy := x, y
+				if o > 1 {
+					sx, sy = mapOrientCoord(x, y, w, h, o)
+				}
+				r16, g16, b16, a16 := img.At(b.Min.X+sx, b.Min.Y+sy).RGBA()
+				doff := x * 4
+				drow[doff+0] = uint8(r16 >> 8)
+				drow[doff+1] = uint8(g16 >> 8)
+				drow[doff+2] = uint8(b16 >> 8)
+				drow[doff+3] = uint8(a16 >> 8)
+			}
+		}
+	})
+	return dst
+}
+
+// toNRGBAFast converts any image.Image to *image.NRGBA with zero per-pixel interface boxing
+// on common pixel types (*image.NRGBA, *image.RGBA, *image.YCbCr, *image.Gray, *image.Paletted).
+func toNRGBAFast(img image.Image) *image.NRGBA {
+	if img == nil {
+		return nil
+	}
+	b := img.Bounds()
+	if n, ok := img.(*image.NRGBA); ok && b.Min.X == 0 && b.Min.Y == 0 {
+		return n
+	}
+	return orientToNRGBA(img, 1)
+}
+
+func orientToNRGBA(img image.Image, o int) *image.NRGBA {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return image.NewNRGBA(image.Rect(0, 0, 0, 0))
+	}
+	if o < 1 || o > 8 {
+		o = 1
 	}
 	dw, dh := w, h
 	if o >= 5 {
 		dw, dh = h, w
 	}
 	dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
-	for y := 0; y < dh; y++ {
-		for x := 0; x < dw; x++ {
-			var sx, sy int
-			switch o {
-			case 2:
-				sx, sy = w-1-x, y
-			case 3:
-				sx, sy = w-1-x, h-1-y
-			case 4:
-				sx, sy = x, h-1-y
-			case 5:
-				sx, sy = y, x
-			case 6:
-				sx, sy = y, h-1-x
-			case 7:
-				sx, sy = w-1-y, h-1-x
-			case 8:
-				sx, sy = w-1-y, x
-			}
-			c := color.NRGBAModel.Convert(img.At(b.Min.X+sx, b.Min.Y+sy)).(color.NRGBA)
-			dst.SetNRGBA(x, y, c)
-		}
+
+	workers := runtime.GOMAXPROCS(0)
+	if dw*dh < 262144 {
+		workers = 1
+	} else if workers > dh {
+		workers = dh
 	}
+	if workers < 1 {
+		workers = 1
+	}
+
+	runRows := func(fn func(y0, y1 int)) {
+		if workers == 1 {
+			fn(0, dh)
+			return
+		}
+		var wg sync.WaitGroup
+		chunk := (dh + workers - 1) / workers
+		for wi := 0; wi < workers; wi++ {
+			y0 := wi * chunk
+			y1 := min(y0+chunk, dh)
+			if y0 >= y1 {
+				break
+			}
+			wg.Add(1)
+			go func(a, b int) {
+				defer wg.Done()
+				fn(a, b)
+			}(y0, y1)
+		}
+		wg.Wait()
+	}
+
+	switch s := img.(type) {
+	case *image.NRGBA:
+		if o == 1 {
+			runRows(func(y0, y1 int) {
+				for y := y0; y < y1; y++ {
+					srcOff := (b.Min.Y+y-s.Rect.Min.Y)*s.Stride + (b.Min.X-s.Rect.Min.X)*4
+					dstOff := y * dst.Stride
+					copy(dst.Pix[dstOff:dstOff+dw*4], s.Pix[srcOff:srcOff+dw*4])
+				}
+			})
+			return dst
+		}
+		baseX := b.Min.X - s.Rect.Min.X
+		baseY := b.Min.Y - s.Rect.Min.Y
+		runRows(func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				for x := 0; x < dw; x++ {
+					sx, sy := mapOrientCoord(x, y, w, h, o)
+					soff := (baseY+sy)*s.Stride + (baseX+sx)*4
+					doff := x * 4
+					drow[doff+0] = s.Pix[soff+0]
+					drow[doff+1] = s.Pix[soff+1]
+					drow[doff+2] = s.Pix[soff+2]
+					drow[doff+3] = s.Pix[soff+3]
+				}
+			}
+		})
+		return dst
+
+	case *image.RGBA:
+		baseX := b.Min.X - s.Rect.Min.X
+		baseY := b.Min.Y - s.Rect.Min.Y
+		runRows(func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				for x := 0; x < dw; x++ {
+					sx, sy := x, y
+					if o > 1 {
+						sx, sy = mapOrientCoord(x, y, w, h, o)
+					}
+					soff := (baseY+sy)*s.Stride + (baseX+sx)*4
+					r, g, bl, a := s.Pix[soff+0], s.Pix[soff+1], s.Pix[soff+2], s.Pix[soff+3]
+					doff := x * 4
+					switch a {
+					case 0xFF:
+						drow[doff+0] = r
+						drow[doff+1] = g
+						drow[doff+2] = bl
+						drow[doff+3] = 0xFF
+					case 0:
+						drow[doff+0] = 0
+						drow[doff+1] = 0
+						drow[doff+2] = 0
+						drow[doff+3] = 0
+					default:
+						a32 := uint32(a)
+						drow[doff+0] = uint8(min((uint32(r)*255+a32/2)/a32, 255))
+						drow[doff+1] = uint8(min((uint32(g)*255+a32/2)/a32, 255))
+						drow[doff+2] = uint8(min((uint32(bl)*255+a32/2)/a32, 255))
+						drow[doff+3] = a
+					}
+				}
+			}
+		})
+		return dst
+
+	case *image.YCbCr:
+		runRows(func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				if o == 1 {
+					py := b.Min.Y + y
+					yiBase := (py-s.Rect.Min.Y)*s.YStride + (b.Min.X - s.Rect.Min.X)
+					for x := 0; x < dw; x++ {
+						px := b.Min.X + x
+						ci := s.COffset(px, py)
+						r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
+						doff := x * 4
+						drow[doff+0] = r
+						drow[doff+1] = g
+						drow[doff+2] = bl
+						drow[doff+3] = 0xFF
+					}
+					continue
+				}
+				for x := 0; x < dw; x++ {
+					sx, sy := mapOrientCoord(x, y, w, h, o)
+					px, py := b.Min.X+sx, b.Min.Y+sy
+					yi := s.YOffset(px, py)
+					ci := s.COffset(px, py)
+					r, g, bl := fastYCbCrToRGB(s.Y[yi], s.Cb[ci], s.Cr[ci])
+					doff := x * 4
+					drow[doff+0] = r
+					drow[doff+1] = g
+					drow[doff+2] = bl
+					drow[doff+3] = 0xFF
+				}
+			}
+		})
+		return dst
+
+	case *image.Gray:
+		baseX := b.Min.X - s.Rect.Min.X
+		baseY := b.Min.Y - s.Rect.Min.Y
+		runRows(func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				for x := 0; x < dw; x++ {
+					sx, sy := x, y
+					if o > 1 {
+						sx, sy = mapOrientCoord(x, y, w, h, o)
+					}
+					v := s.Pix[(baseY+sy)*s.Stride+(baseX+sx)]
+					doff := x * 4
+					drow[doff+0] = v
+					drow[doff+1] = v
+					drow[doff+2] = v
+					drow[doff+3] = 0xFF
+				}
+			}
+		})
+		return dst
+
+	case *image.Paletted:
+		var lut [256][4]uint8
+		for i, c := range s.Palette {
+			if i >= 256 {
+				break
+			}
+			nc := color.NRGBAModel.Convert(c).(color.NRGBA)
+			lut[i] = [4]uint8{nc.R, nc.G, nc.B, nc.A}
+		}
+		baseX := b.Min.X - s.Rect.Min.X
+		baseY := b.Min.Y - s.Rect.Min.Y
+		runRows(func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				for x := 0; x < dw; x++ {
+					sx, sy := x, y
+					if o > 1 {
+						sx, sy = mapOrientCoord(x, y, w, h, o)
+					}
+					px := lut[s.Pix[(baseY+sy)*s.Stride+(baseX+sx)]]
+					doff := x * 4
+					drow[doff+0] = px[0]
+					drow[doff+1] = px[1]
+					drow[doff+2] = px[2]
+					drow[doff+3] = px[3]
+				}
+			}
+		})
+		return dst
+	}
+
+	runRows(func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			drow := dst.Pix[y*dst.Stride:]
+			for x := 0; x < dw; x++ {
+				sx, sy := x, y
+				if o > 1 {
+					sx, sy = mapOrientCoord(x, y, w, h, o)
+				}
+				c := color.NRGBAModel.Convert(img.At(b.Min.X+sx, b.Min.Y+sy)).(color.NRGBA)
+				doff := x * 4
+				drow[doff+0] = c.R
+				drow[doff+1] = c.G
+				drow[doff+2] = c.B
+				drow[doff+3] = c.A
+			}
+		}
+	})
 	return dst
+}
+
+func mapOrientCoord(x, y, w, h, o int) (int, int) {
+	switch o {
+	case 2:
+		return w - 1 - x, y
+	case 3:
+		return w - 1 - x, h - 1 - y
+	case 4:
+		return x, h - 1 - y
+	case 5:
+		return y, x
+	case 6:
+		return y, h - 1 - x
+	case 7:
+		return w - 1 - y, h - 1 - x
+	case 8:
+		return w - 1 - y, x
+	default:
+		return x, y
+	}
+}
+
+func fastYCbCrToRGB(y, cb, cr uint8) (uint8, uint8, uint8) {
+	yy1 := int32(y) * 0x10101
+	cb1 := int32(cb) - 128
+	cr1 := int32(cr) - 128
+
+	r := yy1 + 91881*cr1
+	if uint32(r)&0xff000000 == 0 {
+		r >>= 16
+	} else {
+		r = ^(r >> 31) & 0xff
+	}
+
+	g := yy1 - 22554*cb1 - 46802*cr1
+	if uint32(g)&0xff000000 == 0 {
+		g >>= 16
+	} else {
+		g = ^(g >> 31) & 0xff
+	}
+
+	b := yy1 + 116130*cb1
+	if uint32(b)&0xff000000 == 0 {
+		b >>= 16
+	} else {
+		b = ^(b >> 31) & 0xff
+	}
+	return uint8(r), uint8(g), uint8(b)
 }

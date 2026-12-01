@@ -24,15 +24,25 @@ type Entry struct {
 	Asset *decoder.Asset
 	Err   error
 
-	cancel context.CancelFunc
+	cancel   context.CancelFunc
+	done     chan struct{}
+	promote  chan struct{}
+	promoted bool
+}
+
+func (e *Entry) markPromotedLocked() {
+	if !e.promoted {
+		e.promoted = true
+		close(e.promote)
+	}
 }
 
 // DecodeFunc decodes a file path into an Asset. Defaults to decoder.Decode.
 type DecodeFunc func(ctx context.Context, path string) (*decoder.Asset, error)
 
 // RingCache maintains a sliding [i-radius, i+radius] GPU-ready prefetch pool.
-// Entries outside the window have their in-flight decodes canceled and their
-// assets queued for main-thread cleanup.
+// The active primary slot (targetPaths[0]) always executes immediately on an uncontended
+// fast lane before neighbor prefetches (+1, -1, +2, -2) consume worker slots.
 type RingCache struct {
 	mu      sync.Mutex
 	radius  int
@@ -44,7 +54,7 @@ type RingCache struct {
 }
 
 // NewRingCache creates a prefetch cache with sliding radius (e.g. 2 for [i-2, i+2])
-// and bounded decode concurrency.
+// and bounded neighbor decode concurrency.
 func NewRingCache(radius, maxWorkers int, decode DecodeFunc, onReady func(path string)) *RingCache {
 	if radius < 0 {
 		radius = 2
@@ -72,11 +82,23 @@ func (rc *RingCache) Radius() int { return rc.radius }
 // targetPaths are canceled and evicted.
 func (rc *RingCache) SyncWindow(targetPaths []string) {
 	keep := make(map[string]bool, len(targetPaths))
+	var primaryPath string
 	for _, p := range targetPaths {
 		if p != "" {
 			keep[p] = true
+			if primaryPath == "" {
+				primaryPath = p
+			}
 		}
 	}
+
+	type pendingTask struct {
+		ctx    context.Context
+		entry  *Entry
+		waitCh <-chan struct{}
+	}
+	var primaryTask *pendingTask
+	var neighborTasks []pendingTask
 
 	rc.mu.Lock()
 	for p, entry := range rc.entries {
@@ -92,43 +114,113 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 		}
 	}
 
-	var toStart []string
+	var primaryDone <-chan struct{}
+	if primaryPath != "" {
+		if existing, ok := rc.entries[primaryPath]; ok {
+			if existing.State == StateLoading {
+				existing.markPromotedLocked()
+				primaryDone = existing.done
+			}
+		} else {
+			ctx, cancel := context.WithCancel(context.Background())
+			ent := &Entry{
+				Path:     primaryPath,
+				State:    StateLoading,
+				cancel:   cancel,
+				done:     make(chan struct{}),
+				promote:  make(chan struct{}),
+				promoted: true,
+			}
+			close(ent.promote)
+			rc.entries[primaryPath] = ent
+			primaryDone = ent.done
+			t := pendingTask{ctx: ctx, entry: ent}
+			primaryTask = &t
+		}
+	}
+
 	for _, p := range targetPaths {
-		if p == "" {
+		if p == "" || p == primaryPath {
 			continue
 		}
 		if _, exists := rc.entries[p]; !exists {
 			ctx, cancel := context.WithCancel(context.Background())
-			rc.entries[p] = &Entry{
-				Path:   p,
-				State:  StateLoading,
-				cancel: cancel,
+			ent := &Entry{
+				Path:    p,
+				State:   StateLoading,
+				cancel:  cancel,
+				done:    make(chan struct{}),
+				promote: make(chan struct{}),
 			}
-			toStart = append(toStart, p)
-			go rc.loadAsync(ctx, p)
+			rc.entries[p] = ent
+			neighborTasks = append(neighborTasks, pendingTask{
+				ctx:    ctx,
+				entry:  ent,
+				waitCh: primaryDone,
+			})
 		}
 	}
 	rc.mu.Unlock()
-	_ = toStart
+
+	if primaryTask != nil {
+		go rc.loadAsync(primaryTask.ctx, primaryTask.entry, nil)
+	}
+	if len(neighborTasks) > 0 {
+		go func(tasks []pendingTask) {
+			for _, t := range tasks {
+				go rc.loadAsync(t.ctx, t.entry, t.waitCh)
+			}
+		}(neighborTasks)
+	}
 }
 
-func (rc *RingCache) loadAsync(ctx context.Context, path string) {
+func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, waitCh <-chan struct{}) {
+	defer close(target.done)
+
+	isPrimary := false
 	select {
-	case rc.sem <- struct{}{}:
-		defer func() { <-rc.sem }()
-	case <-ctx.Done():
-		return
+	case <-target.promote:
+		isPrimary = true
+	default:
 	}
+
+	if !isPrimary && waitCh != nil {
+		select {
+		case <-waitCh:
+		case <-target.promote:
+			isPrimary = true
+		case <-ctx.Done():
+			return
+		}
+	}
+
+	if !isPrimary {
+		select {
+		case <-target.promote:
+			isPrimary = true
+		default:
+		}
+	}
+
+	if !isPrimary {
+		select {
+		case rc.sem <- struct{}{}:
+			defer func() { <-rc.sem }()
+		case <-target.promote:
+		case <-ctx.Done():
+			return
+		}
+	}
+
 	if ctx.Err() != nil {
 		return
 	}
 
-	asset, err := rc.decode(ctx, path)
+	asset, err := rc.decode(ctx, target.Path)
 
 	rc.mu.Lock()
-	entry, ok := rc.entries[path]
-	if !ok || ctx.Err() != nil {
-		// Evicted while decoding
+	entry, ok := rc.entries[target.Path]
+	if !ok || entry != target || ctx.Err() != nil {
 		if asset != nil {
 			rc.evicted = append(rc.evicted, asset)
 		}
@@ -147,7 +239,7 @@ func (rc *RingCache) loadAsync(ctx context.Context, path string) {
 	rc.mu.Unlock()
 
 	if cb != nil {
-		cb(path)
+		cb(target.Path)
 	}
 }
 

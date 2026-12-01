@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"aicsiy/internal/app"
@@ -94,9 +95,13 @@ type AppUI struct {
 	origPillPressed   bool
 
 	// Per-frame backdrop & focus state plus reusable shader uniforms for floating Liquid Glass capsules
-	hasOSAcrylic bool
-	winActive    bool
-	pillVals     *shader.Values
+	hasOSAcrylic    bool
+	winActive       bool
+	pillVals        *shader.Values
+	viewFrames      uint32
+	gpuWarmState    atomic.Uint32 // 0=cold, 1=compiling AST async, 2=ready for 1x1 GPU warmup, 3=warmed
+	fileAssocCached bool
+	fileAssocValid  bool
 
 	// Pending toast messages sent from async export/clipboard workers to display on main UI thread
 	toastMu       sync.Mutex
@@ -613,6 +618,44 @@ func (a *AppUI) View(c *myui.Context) {
 		}
 	}
 
+	a.viewFrames++
+	if a.viewFrames == 1 && a.gpuWarmState.CompareAndSwap(0, 1) {
+		go func() {
+			time.Sleep(20 * time.Millisecond)
+			editor.PrecompileShaders()
+			ensureDialShader()
+			ensureAlphaGridShader()
+			ensureStagePillShader()
+			a.gpuWarmState.Store(2)
+			if st.Host != nil {
+				st.Host.Update(func() {})
+			}
+		}()
+	}
+	if a.gpuWarmState.Load() == 2 {
+		root.Draw(func(p *myui.Painter, _ myui.Rect) {
+			if !a.gpuWarmState.CompareAndSwap(2, 3) {
+				return
+			}
+			_, _ = p.MeasureText(0, myui.Span{
+				Text:     "+0.0°",
+				Size:     11.5,
+				Weight:   600,
+				Font:     "monospace",
+				Features: "tnum",
+				Lang:     "en",
+			})
+			if p.Accelerated() {
+				a.grader.WarmupGPU(p)
+				dv := a.dial.ensureVals().Float(uDialOuterR, -10)
+				dialFig2Shader.Draw(p, myui.Rect{X: 0, Y: 0, W: 1, H: 1}, shader.Options{
+					BackdropBlur: 0,
+					Values:       dv,
+				})
+			}
+		})
+	}
+
 	targetDrawerW := float32(0)
 	if st.SidebarOpen && !st.PureCanvas {
 		targetDrawerW = DrawerExpandedWidth
@@ -668,6 +711,8 @@ func (a *AppUI) View(c *myui.Context) {
 		// Independent Settings Center overlay (Ctrl+, or Gear icon)
 		if st.SettingsOpen && a.buildSettingsHook != nil {
 			a.buildSettingsHook(c)
+		} else {
+			a.fileAssocValid = false
 		}
 
 		// Command Palette overlay (Ctrl+K)

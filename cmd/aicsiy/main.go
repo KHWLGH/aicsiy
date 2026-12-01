@@ -5,8 +5,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/i18n"
@@ -345,12 +347,17 @@ func main() {
 	prevChanged := state.OnImageChanged
 	state.OnImageChanged = func(p string) {
 		if p != "" && !app.IsTempClipboardPath(p) {
-			_ = mygo.App.AddRecentDocument(p)
+			go func(recentPath string) {
+				_ = mygo.App.AddRecentDocument(recentPath)
+			}(p)
 		}
 		if prevChanged != nil {
 			prevChanged(p)
 		}
 	}
+
+	// Load persisted settings early so CLI image decoding can start in parallel BEFORE Win32/D3D11 init!
+	state.LoadUserSettings(app.DefaultSettingsPath(), nil)
 
 	rootUI := appUI.NewAppUI(state)
 
@@ -417,23 +424,36 @@ func main() {
 		openIncoming(path)
 	})
 
+	mygo.App.OnBeforeQuit(func(_ *mygo.QuitEvent) {
+		app.FlushPendingSettings()
+	})
+
+	var earlyOpened bool
 	if len(os.Args) > 1 {
 		wd, _ := os.Getwd()
 		if ps, act := parseCLIImageArgs(os.Args[1:], wd); len(ps) > 0 {
-			pendingPaths = ps
+			// Kick off folder scan & parallel primary image decode BEFORE mygo.App.Run()!
+			earlyOpened = state.OpenPaths(ps)
+			if !earlyOpened {
+				pendingPaths = ps
+			}
 		} else if act != "" {
 			pendingAction = act
 		}
 	}
 
 	mygo.App.WhenReady(func() {
-		state.LoadUserSettings(app.DefaultSettingsPath(), mygo.App.PreferredLanguages())
-		configureWindowsJumpList(state.Lang == i18n.LangZH)
+		state.OSLangTags = mygo.App.PreferredLanguages()
+		state.ApplySettings()
 
 		// Initialize with VibrancyAcrylic (matching mygo examples/liquid-glass: no opaque BackgroundColor
 		// or raw Transparent override) so Windows 11 DWM renders genuine system Dark Acrylic behind the view.
+		initTitle := "aicsiy — All I Can See Is You"
+		if cur := state.Playlist.Current(); cur != "" {
+			initTitle = "aicsiy — " + filepath.Base(cur)
+		}
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:             "aicsiy — All I Can See Is You",
+			Title:             initTitle,
 			Width:             1280,
 			Height:            820,
 			MinWidth:          760,
@@ -446,7 +466,10 @@ func main() {
 		})
 		host.setWindow(win)
 		win.SetWindowButtonsTheme(mygo.ThemeDark)
-		_ = win.SetIcon(resources.IconPNG)
+		// On Windows, rsrc_windows_*.syso already registers multi-size RT_GROUP_ICON #1 on the window class.
+		if runtime.GOOS != "windows" {
+			_ = win.SetIcon(resources.IconPNG)
+		}
 		if state.BgStyle == app.BgDarkAcrylic {
 			host.mu.Lock()
 			host.vibrancySet = true
@@ -483,6 +506,13 @@ func main() {
 		} else if act != "" {
 			triggerAction(act)
 		}
+
+		// Register Explorer JumpList asynchronously AFTER first frame so COM IPC (~100-180ms) never delays startup!
+		isZH := state.Lang == i18n.LangZH
+		go func() {
+			time.Sleep(250 * time.Millisecond)
+			configureWindowsJumpList(isZH)
+		}()
 	})
 
 	if err := mygo.App.Run(); err != nil {

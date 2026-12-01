@@ -1,19 +1,15 @@
 package editor
 
 import (
+	"image"
 	"math"
+	"sync"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 )
 
-// gradeShader renders the active image on the GPU in a single 120Hz pass:
-// - Live Crop window (CropOrigin + CropSize) when viewing outside the Crop editor tab
-// - Discrete Rotation90 + FlipH / FlipV + continuous StraightenRad + anti-black-corner AutoZoom
-// - Crisp nearest-neighbor Pixelated toggle (Z) vs bilinear sampling
-// - 6-channel Exposure / Contrast / Highlights / Shadows / Warmth / Saturation matching EvalPixel6SRGB
-// - Zero-latency Hold-\ Original bypass and SplitCompare vertical curtain
-var gradeShader = shader.MustCompile(`package main
+const gradeShaderSrc = `package main
 
 var Exposure float
 var Contrast float
@@ -24,6 +20,7 @@ var Tint float
 var Vibrance float
 var Saturation float
 var Vignette float
+var SkipColorGrade float
 var StraightenRad float
 var AutoZoom float
 var FullAspect float
@@ -175,7 +172,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		return vec4(0.0)
 	}
 
-	if isOrig {
+	if isOrig || SkipColorGrade > 0.5 {
 		return c
 	}
 
@@ -193,48 +190,113 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	}
 	return vec4(graded*c.a, c.a)
 }
-`)
+`
 
 var (
-	uExposure      = gradeShader.Uniform("Exposure")
-	uContrast      = gradeShader.Uniform("Contrast")
-	uHighlights    = gradeShader.Uniform("Highlights")
-	uShadows       = gradeShader.Uniform("Shadows")
-	uWarmth        = gradeShader.Uniform("Warmth")
-	uTint          = gradeShader.Uniform("Tint")
-	uVibrance      = gradeShader.Uniform("Vibrance")
-	uSaturation    = gradeShader.Uniform("Saturation")
-	uVignette      = gradeShader.Uniform("Vignette")
-	uStraightenRad = gradeShader.Uniform("StraightenRad")
-	uAutoZoom      = gradeShader.Uniform("AutoZoom")
-	uFullAspect    = gradeShader.Uniform("FullAspect")
-	uRotSteps      = gradeShader.Uniform("RotSteps")
-	uFlipH         = gradeShader.Uniform("FlipH")
-	uFlipV         = gradeShader.Uniform("FlipV")
-	uCropOrigin    = gradeShader.Uniform("CropOrigin")
-	uCropSize      = gradeShader.Uniform("CropSize")
-	uPixelated     = gradeShader.Uniform("Pixelated")
-	uShowOriginal  = gradeShader.Uniform("ShowOriginal")
-	uSplitCompare  = gradeShader.Uniform("SplitCompare")
-	uSplitPos      = gradeShader.Uniform("SplitPos")
+	gradeShaderOnce sync.Once
+	gradeShader     *shader.Shader
+	uExposure       shader.Uniform
+	uContrast       shader.Uniform
+	uHighlights     shader.Uniform
+	uShadows        shader.Uniform
+	uWarmth         shader.Uniform
+	uTint           shader.Uniform
+	uVibrance       shader.Uniform
+	uSaturation     shader.Uniform
+	uVignette       shader.Uniform
+	uSkipColorGrade shader.Uniform
+	uStraightenRad  shader.Uniform
+	uAutoZoom       shader.Uniform
+	uFullAspect     shader.Uniform
+	uRotSteps       shader.Uniform
+	uFlipH          shader.Uniform
+	uFlipV          shader.Uniform
+	uCropOrigin     shader.Uniform
+	uCropSize       shader.Uniform
+	uPixelated      shader.Uniform
+	uShowOriginal   shader.Uniform
+	uSplitCompare   shader.Uniform
+	uSplitPos       shader.Uniform
+
+	warmupDummyOnce sync.Once
+	warmupDummyBmp  *ui.Bitmap
 )
 
-// GPUGrader holds pre-allocated zero-allocation uniform Values for 120Hz shader rendering.
+func ensureGradeShader() {
+	gradeShaderOnce.Do(func() {
+		gradeShader = shader.MustCompile(gradeShaderSrc)
+		uExposure = gradeShader.Uniform("Exposure")
+		uContrast = gradeShader.Uniform("Contrast")
+		uHighlights = gradeShader.Uniform("Highlights")
+		uShadows = gradeShader.Uniform("Shadows")
+		uWarmth = gradeShader.Uniform("Warmth")
+		uTint = gradeShader.Uniform("Tint")
+		uVibrance = gradeShader.Uniform("Vibrance")
+		uSaturation = gradeShader.Uniform("Saturation")
+		uVignette = gradeShader.Uniform("Vignette")
+		uSkipColorGrade = gradeShader.Uniform("SkipColorGrade")
+		uStraightenRad = gradeShader.Uniform("StraightenRad")
+		uAutoZoom = gradeShader.Uniform("AutoZoom")
+		uFullAspect = gradeShader.Uniform("FullAspect")
+		uRotSteps = gradeShader.Uniform("RotSteps")
+		uFlipH = gradeShader.Uniform("FlipH")
+		uFlipV = gradeShader.Uniform("FlipV")
+		uCropOrigin = gradeShader.Uniform("CropOrigin")
+		uCropSize = gradeShader.Uniform("CropSize")
+		uPixelated = gradeShader.Uniform("Pixelated")
+		uShowOriginal = gradeShader.Uniform("ShowOriginal")
+		uSplitCompare = gradeShader.Uniform("SplitCompare")
+		uSplitPos = gradeShader.Uniform("SplitPos")
+	})
+}
+
+// PrecompileShaders compiles the Kage grading AST/HLSL off the main startup path.
+func PrecompileShaders() {
+	ensureGradeShader()
+}
+
+// GPUGrader holds pre-allocated zero-allocation uniform Values for 120Hz+ shader rendering.
 type GPUGrader struct {
 	vals *shader.Values
 }
 
-// NewGPUGrader creates a reusable GPU shader uniform buffer.
+// NewGPUGrader creates a reusable GPU shader uniform buffer (lazily initialized on first shader draw).
 func NewGPUGrader() *GPUGrader {
-	return &GPUGrader{
-		vals: gradeShader.NewValues(),
-	}
+	return &GPUGrader{}
 }
 
-// DrawBitmap renders bmp into dst using the single-pass GPU grading/crop/flip/straighten shader
-// on accelerated GPU renderers, with a fast software fallback for ui.Tester / CPU renderers.
-// When applyCrop is true, recipe.Crop is actively cropped into dst; when false (inside Crop tab),
-// the full oriented image fills dst so the user can drag crop handles over the entire photo.
+func (g *GPUGrader) ensureVals() *shader.Values {
+	ensureGradeShader()
+	if g.vals == nil {
+		g.vals = gradeShader.NewValues()
+	}
+	return g.vals
+}
+
+// WarmupGPU triggers a 1x1 transparent draw on accelerated backends so D3D11/Metal/OpenGL compiles
+// the native pixel shader during post-startup idle time instead of on the first slider/dial drag.
+func (g *GPUGrader) WarmupGPU(p *ui.Painter) {
+	if !p.Accelerated() {
+		return
+	}
+	warmupDummyOnce.Do(func() {
+		warmupDummyBmp = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
+	})
+	vals := g.ensureVals()
+	vals.
+		Vec2(uCropOrigin, -2, -2).
+		Vec2(uCropSize, 1, 1).
+		Float(uShowOriginal, 1)
+	gradeShader.Draw(p, ui.Rect{X: 0, Y: 0, W: 1, H: 1}, shader.Options{
+		Values: vals,
+		Images: [4]*ui.Bitmap{warmupDummyBmp},
+	})
+}
+
+// DrawBitmap renders bmp into dst. When no pixel-shader-specific edits are active (unedited Inspect,
+// initial Quick Edit / Crop / Annotate frames, discrete 90-deg rotations, or simple mirror flips),
+// it routes directly through MyGo's hardware-mipmapped quad pipeline (16x-64x less VRAM bandwidth and
+// zero moire). Otherwise it runs the single-pass GPU grading/straighten/crop shader.
 func (g *GPUGrader) DrawBitmap(
 	p *ui.Painter,
 	dst ui.Rect,
@@ -263,21 +325,58 @@ func (g *GPUGrader) DrawBitmap(
 	}
 	crop.Clamp()
 
-	// Fast path on non-accelerated software renderers (ui.Tester, WARP, llvmpipe)
-	if !p.Accelerated() {
-		fullW := dst.W / float32(crop.Width())
-		fullH := dst.H / float32(crop.Height())
-		fullX := dst.X - float32(crop.Left)*fullW
-		fullY := dst.Y - float32(crop.Top)*fullH
-		cx := fullX + fullW/2
-		cy := fullY + fullH/2
+	hasColor := !showOriginal && recipe.HasColorEdits()
+	hasStraighten := !(showOriginal && crop.IsFull()) && math.Abs(recipe.StraightenDeg) > 0.005
 
-		unrotW, unrotH := fullW, fullH
-		if rot == 90 || rot == 270 {
-			unrotW, unrotH = fullH, fullW
+	// Hardware-mipmapped native quad fast path (also used by non-accelerated software renderers):
+	// When no color grading, no pixelated nearest-neighbor override, no straighten angle, and full crop
+	// are active, draw directly via p.Image so b.smaller(shrink) provides smooth box-filtered mipmaps!
+	if !p.Accelerated() || (!hasColor && !hasStraighten && !pixelated && crop.IsFull()) {
+		if !p.Accelerated() {
+			fullW := dst.W / float32(crop.Width())
+			fullH := dst.H / float32(crop.Height())
+			fullX := dst.X - float32(crop.Left)*fullW
+			fullY := dst.Y - float32(crop.Top)*fullH
+			cx := fullX + fullW/2
+			cy := fullY + fullH/2
+
+			unrotW, unrotH := fullW, fullH
+			if rot == 90 || rot == 270 {
+				unrotW, unrotH = fullH, fullW
+			}
+			unrotRect := ui.Rect{X: cx - unrotW/2, Y: cy - unrotH/2, W: unrotW, H: unrotH}
+
+			sx, sy := float32(1.0), float32(1.0)
+			if recipe.FlipH {
+				sx = -1.0
+			}
+			if recipe.FlipV {
+				sy = -1.0
+			}
+			xform := ui.Rotation(float32(rot)).Then(ui.Scaling(sx, sy))
+			if !showOriginal && math.Abs(recipe.StraightenDeg) > 0.01 {
+				zoom := float32(StraightenZoom(recipe.StraightenDeg, fullAspect))
+				xform = xform.Then(ui.Rotation(float32(recipe.StraightenDeg))).Then(ui.Scaling(zoom, zoom))
+			}
+			p.Clip(dst, 0, func() {
+				p.Transform(xform, cx, cy, func() {
+					p.Image(bmp, unrotRect, ui.FillBox)
+				})
+			})
+			return
 		}
-		unrotRect := ui.Rect{X: cx - unrotW/2, Y: cy - unrotH/2, W: unrotW, H: unrotH}
 
+		if rot == 0 && !recipe.FlipH && !recipe.FlipV {
+			p.Image(bmp, dst, ui.FillBox)
+			return
+		}
+		cx := dst.X + dst.W*0.5
+		cy := dst.Y + dst.H*0.5
+		unrotW, unrotH := dst.W, dst.H
+		if rot == 90 || rot == 270 {
+			unrotW, unrotH = dst.H, dst.W
+		}
+		unrotRect := ui.Rect{X: cx - unrotW*0.5, Y: cy - unrotH*0.5, W: unrotW, H: unrotH}
 		sx, sy := float32(1.0), float32(1.0)
 		if recipe.FlipH {
 			sx = -1.0
@@ -286,14 +385,8 @@ func (g *GPUGrader) DrawBitmap(
 			sy = -1.0
 		}
 		xform := ui.Rotation(float32(rot)).Then(ui.Scaling(sx, sy))
-		if !showOriginal && math.Abs(recipe.StraightenDeg) > 0.01 {
-			zoom := float32(StraightenZoom(recipe.StraightenDeg, fullAspect))
-			xform = xform.Then(ui.Rotation(float32(recipe.StraightenDeg))).Then(ui.Scaling(zoom, zoom))
-		}
-		p.Clip(dst, 0, func() {
-			p.Transform(xform, cx, cy, func() {
-				p.Image(bmp, unrotRect, ui.FillBox)
-			})
+		p.Transform(xform, cx, cy, func() {
+			p.Image(bmp, unrotRect, ui.FillBox)
 		})
 		return
 	}
@@ -301,7 +394,10 @@ func (g *GPUGrader) DrawBitmap(
 	rotSteps := float32(rot / 90)
 	autoZoom := StraightenZoom(recipe.StraightenDeg, fullAspect)
 
-	var pixFlag, origFlag, splitFlag, flipHFlag, flipVFlag float32
+	var skipGradeFlag, pixFlag, origFlag, splitFlag, flipHFlag, flipVFlag float32
+	if !hasColor {
+		skipGradeFlag = 1
+	}
 	if pixelated {
 		pixFlag = 1
 	}
@@ -318,7 +414,8 @@ func (g *GPUGrader) DrawBitmap(
 		flipVFlag = 1
 	}
 
-	g.vals.
+	vals := g.ensureVals()
+	vals.
 		Float(uExposure, float32(recipe.Exposure)).
 		Float(uContrast, float32(recipe.Contrast)).
 		Float(uHighlights, float32(recipe.Highlights)).
@@ -328,6 +425,7 @@ func (g *GPUGrader) DrawBitmap(
 		Float(uVibrance, float32(recipe.Vibrance)).
 		Float(uSaturation, float32(recipe.Saturation)).
 		Float(uVignette, float32(recipe.Vignette)).
+		Float(uSkipColorGrade, skipGradeFlag).
 		Float(uStraightenRad, float32(recipe.StraightenDeg*math.Pi/180.0)).
 		Float(uAutoZoom, float32(autoZoom)).
 		Float(uFullAspect, float32(fullAspect)).
@@ -342,7 +440,7 @@ func (g *GPUGrader) DrawBitmap(
 		Float(uSplitPos, float32(recipe.SplitPos))
 
 	gradeShader.Draw(p, dst, shader.Options{
-		Values: g.vals,
+		Values: vals,
 		Images: [4]*ui.Bitmap{bmp},
 	})
 }

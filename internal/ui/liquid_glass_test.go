@@ -32,6 +32,7 @@ type pillShaderParams struct {
 }
 
 func drawTestPillShader(p *myui.Painter, r myui.Rect, cfg pillShaderParams) {
+	ensureStagePillShader()
 	vals := stagePillGlassShader.NewValues().
 		Float(uPillRadius, cfg.radius).
 		Float(uPillMode, cfg.mode).
@@ -323,6 +324,7 @@ func TestDialGlassDoesNotFold(t *testing.T) {
 			splitY := dialY + 36
 			p.Fill(myui.Rect{X: 0, Y: 0, W: float32(winW), H: splitY}, myui.RGB(240, 20, 20), 0)
 			p.Fill(myui.Rect{X: 0, Y: splitY, W: float32(winW), H: float32(winH) - splitY}, myui.RGB(20, 40, 240), 0)
+			ensureDialShader()
 			vals := dialFig2Shader.NewValues().
 				Float(uDialWheelRad, 0).
 				Float(uDialActive, 0).

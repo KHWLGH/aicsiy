@@ -107,17 +107,17 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 			return
 		}
 
-		asset, err := decoder.Decode(ctx, p)
+		thumb, err := decoder.DecodeThumbnail(ctx, p, 128)
 		ts.mu.Lock()
 		ent, exists := ts.entries[p]
 		updated := false
 		if exists && ent == target {
 			ent.loading = false
 			ent.cancel = nil
-			if err != nil || asset == nil || asset.Thumb == nil {
+			if err != nil || thumb == nil {
 				ent.failed = true
 			} else {
-				ent.img = asset.Thumb
+				ent.img = thumb
 			}
 			updated = true
 		}

@@ -11,8 +11,8 @@ import (
 )
 
 var topBarEnterTransition = myui.ElementTransition{
-	Duration: 170 * time.Millisecond,
-	Enter:    &myui.Motion{Y: -8, Opacity: 0},
+	Duration: 140 * time.Millisecond,
+	Enter:    &myui.Motion{Y: -6},
 }
 
 // buildTopBar renders the clean Apple HIG Navigation-Layer Liquid Glass top capsules
@@ -57,8 +57,8 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 		}
 		a.styleStagePill(brandPill, 18, false, brandHov, false)
 		brandPill.Children(func() {
-			if brandIconBitmap != nil {
-				myui.Image(c, brandIconBitmap).Size(18, 18).Radius(4).Shrink(0)
+			if ico := getBrandIconBitmap(); ico != nil {
+				myui.Image(c, ico).Size(18, 18).Radius(4).Shrink(0)
 			}
 			myui.Text(c, "aicsiy").FontSize(13).Bold().TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 		})
@@ -164,8 +164,10 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 		}
 		a.styleStagePill(titlePill, 18, roaming, titleHov, false)
 		titlePill.Children(func() {
-			if brandIconBitmap != nil && st.Mode == app.ModeInspect {
-				myui.Image(c, brandIconBitmap).Size(16, 16).Radius(4).Shrink(0)
+			if st.Mode == app.ModeInspect {
+				if ico := getBrandIconBitmap(); ico != nil {
+					myui.Image(c, ico).Size(16, 16).Radius(4).Shrink(0)
+				}
 			}
 			myui.Text(c, fileName).
 				FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"sync"
 	"time"
 
 	"aicsiy/internal/app"
@@ -15,11 +16,14 @@ import (
 	"github.com/egoist/mygo/ui/shader"
 )
 
-var brandIconBitmap, _ = myui.DecodeBitmapScaled(resources.IconPNG, 256)
+var getBrandIconBitmap = sync.OnceValue(func() *myui.Bitmap {
+	bmp, _ := myui.DecodeBitmap(resources.IconPNG)
+	return bmp
+})
 
 // alphaGridShader renders a crisp, subtle transparency checkerboard strictly inside an image's
 // display bounds (never across the outer stage margin!) in a single 120Hz GPU pass.
-var alphaGridShader = shader.MustCompile(`package main
+const alphaGridShaderSrc = `package main
 
 var CellSize float
 var Light float
@@ -41,12 +45,22 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	col := mix(c0, c1, step(0.5, odd))
 	return vec4(col, 1.0)
 }
-`)
+`
 
 var (
-	uAlphaGridCell  = alphaGridShader.Uniform("CellSize")
-	uAlphaGridLight = alphaGridShader.Uniform("Light")
+	alphaGridOnce   sync.Once
+	alphaGridShader *shader.Shader
+	uAlphaGridCell  shader.Uniform
+	uAlphaGridLight shader.Uniform
 )
+
+func ensureAlphaGridShader() {
+	alphaGridOnce.Do(func() {
+		alphaGridShader = shader.MustCompile(alphaGridShaderSrc)
+		uAlphaGridCell = alphaGridShader.Uniform("CellSize")
+		uAlphaGridLight = alphaGridShader.Uniform("Light")
+	})
+}
 
 // StageState stores ephemeral pointer gesture state, ambient aura cache, & post-upload pixel release.
 type StageState struct {
@@ -200,6 +214,7 @@ func (a *AppUI) drawStageBackdropForm(p *myui.Painter, r myui.Rect, asset *decod
 
 func (a *AppUI) drawInBoundsAlphaGrid(p *myui.Painter, dst myui.Rect) {
 	if p.Accelerated() {
+		ensureAlphaGridShader()
 		if a.stage.gridVals == nil {
 			a.stage.gridVals = alphaGridShader.NewValues()
 		}
@@ -612,8 +627,8 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 			AlignItems(myui.Center).
 			Justify(myui.Center).
 			Transition(myui.ElementTransition{
-				Duration: 180 * time.Millisecond,
-				Enter:    &myui.Motion{Y: 8, Opacity: 0},
+				Duration: 150 * time.Millisecond,
+				Enter:    &myui.Motion{Y: 8},
 			})
 		a.styleStagePill(bar, barRadius, false, false, false)
 

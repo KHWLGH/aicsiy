@@ -200,10 +200,6 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 			Center().
 			Padding(24).
 			Background(myui.RGBA(6, 8, 12, 0.48)).
-			Transition(myui.ElementTransition{
-				Duration: 140 * time.Millisecond,
-				Enter:    &myui.Motion{Opacity: 0},
-			}).
 			Modal()
 
 		backdrop.Children(func() {
@@ -213,8 +209,8 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 				Border(1, myui.RGBA(255, 255, 255, 0.14)).
 				Shadow(0, 24, 60, 0, ColorModalShadow).
 				Transition(myui.ElementTransition{
-					Duration: 165 * time.Millisecond,
-					Enter:    &myui.Motion{Y: 8, Scale: 0.96, Opacity: 0},
+					Duration: 125 * time.Millisecond,
+					Enter:    &myui.Motion{Y: 6},
 				}).
 				Role(myui.RoleDialog).
 				Label(title)
