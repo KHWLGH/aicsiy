@@ -13,8 +13,8 @@ import (
 
 const (
 	settingsRailWidth     = float32(196)
-	settingsSegStdWidth   = float32(226)
-	settingsSegWideWidth  = float32(276)
+	settingsSegStdWidth   = float32(288)
+	settingsSegWideWidth  = float32(316)
 )
 
 type settingsSegOption struct {
@@ -755,15 +755,13 @@ func settingsInlineRow(c *myui.Context, key, title string, control func()) {
 		})
 }
 
-// settingsSegBar renders a calibrated fixed-grid segmented control with equal-width options,
-// delicate vertical inner dividers between inactive items, and a crisp elevated active thumb.
+// settingsSegBar renders a calibrated fixed-grid segmented control matching Quick Edit's mode selector:
+// generous inter-segment gap, equal-width pills, and crisp frosted active/hover capsules without cramped dividers.
 func settingsSegBar(c *myui.Context, trackW float32, disabled bool, opts []settingsSegOption) {
 	track := myui.Row(c).
-		Padding(3).Gap(0).
-		AlignItems(myui.Center).
-		Radius(9).
-		Background(myui.RGBA(0, 0, 0, 0.30)).
-		Border(1, myui.RGBA(255, 255, 255, 0.08))
+		Padding(3.5).Gap(6).
+		AlignItems(myui.Center)
+	StyleSegmentedTrack(track, 11)
 	if trackW > 0 {
 		track.Width(trackW).Shrink(0)
 	} else {
@@ -773,44 +771,31 @@ func settingsSegBar(c *myui.Context, trackW float32, disabled bool, opts []setti
 		track.Opacity(0.42)
 	}
 	track.Children(func() {
-		for i, opt := range opts {
+		for _, opt := range opts {
 			opt := opt
 			act := !disabled && opt.active
-			if i > 0 {
-				prevAct := !disabled && opts[i-1].active
-				sepCol := myui.RGBA(255, 255, 255, 0.08)
-				if act || prevAct {
-					sepCol = myui.Transparent
-				}
-				myui.Box(c).Width(1).Height(13).Background(sepCol).Shrink(0)
-			}
 			b := myui.Box(c.Key(opt.key)).
 				Grow(1).Basis(0).MinWidth(0).
-				Height(27).Padding(0, 6).Center().
-				Radius(6.5).
-				Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
+				Height(28).Padding(0, 8).Center().
 				Label(opt.label)
 			if !disabled {
 				b.Cursor(myui.CursorPointer)
 			}
 			hov := !disabled && b.Hovered()
-			fg := myui.Hex("#B8C4D6")
+			StyleMattePill(b, 8, act, hov)
+			if !act && !hov {
+				b.Border(1, myui.Transparent)
+			}
+			fg := ColorTextSecondary
 			weight := 500
 			if act {
-				b.Background(myui.RGBA(255, 255, 255, 0.19)).
-					Border(1, myui.RGBA(255, 255, 255, 0.18)).
-					Shadow(0, 1, 2, 0, myui.RGBA(0, 0, 0, 0.24))
 				fg = ColorTextPrimary
 				weight = 600
 			} else if hov {
-				b.Background(myui.RGBA(255, 255, 255, 0.08)).
-					Border(1, myui.Transparent)
 				fg = ColorTextPrimary
-			} else {
-				b.Border(1, myui.Transparent)
 			}
 			b.Children(func() {
-				myui.Text(c, opt.label).FontSize(11.5).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
+				myui.Text(c, opt.label).FontSize(12).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
 			})
 			if !disabled && b.Clicked() && opt.onTap != nil {
 				opt.onTap()

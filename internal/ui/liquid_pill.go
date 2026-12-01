@@ -197,13 +197,13 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		}
 
 		// 2. Right Content Velvet Material (tone-mapped luminance clamp + subtle ambient color)
-		targetL := 0.112 + 0.012*(1.0-pow(max(1.0-luma, 0.0), 1.8))
-		chroma := clamp(photoRGB-vec3(luma), vec3(-0.35), vec3(-0.35)+0.70)
-		velvetRGB := clamp(vec3(targetL)+chroma*mix(0.08, 0.04, Tint)+vec3(0.006, 0.010, 0.018), vec3(0.095), vec3(0.185))
+		targetL := 0.112 + 0.042*(1.0-pow(max(1.0-luma, 0.0), 1.8))
+		chroma := clamp(photoRGB-vec3(luma), vec3(-0.35), vec3(0.35))
+		velvetRGB := clamp(vec3(targetL)+chroma*mix(0.18, 0.09, Tint)+vec3(0.006, 0.010, 0.018), vec3(0.095), vec3(0.195))
 		velvetRGB = velvetRGB + vec3(0.90, 0.95, 1.0)*(domeSheen*0.24+meniscus*0.26)
-		velvetA := 0.98
+		velvetA := 0.97
 		if HasAcrylic > 0.5 {
-			velvetA = mix(clamp(mix(0.92, 0.96, Frost)+Tint*0.05, 0.92, 0.98), 0.985, solidCov)
+			velvetA = mix(clamp(mix(0.84, 0.93, Frost)+Tint*0.08, 0.84, 0.96), 0.97, solidCov)
 		}
 
 		glassRGB = mix(railRGB, velvetRGB, splitT)
@@ -513,9 +513,9 @@ func (a *AppUI) drawSettingsGlassPanel(p *myui.Painter, r myui.Rect, radius, rai
 	if a.hasOSAcrylic {
 		hasAcrF = 1.0
 	}
-	blur := float32(32.0)
+	blur := float32(0)
 	if frost > 0.5 {
-		blur = 40.0
+		blur = 18.0
 	}
 	if p.Accelerated() {
 		vals := a.scratchPillValues()
