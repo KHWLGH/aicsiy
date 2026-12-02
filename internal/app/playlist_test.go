@@ -1,9 +1,12 @@
 package app
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
+	"time"
 )
 
 func TestNaturalLess(t *testing.T) {
@@ -116,5 +119,70 @@ func TestPlaylistEmptyDirPreservesExistingAndSingleItemOpenList(t *testing.T) {
 	pl.OpenList([]string{a1})
 	if pl.Len() != 1 || pl.Current() != a1 {
 		t.Fatalf("OpenList single item expanded siblings: len=%d cur=%q", pl.Len(), pl.Current())
+	}
+}
+
+func TestPlaylistWindowIndicesDir(t *testing.T) {
+	dir := t.TempDir()
+	var paths []string
+	for i := 1; i <= 10; i++ {
+		p := filepath.Join(dir, fmt.Sprintf("img_%02d.png", i))
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, p)
+	}
+	pl := NewPlaylist()
+	if _, err := pl.Open(paths[4]); err != nil { // index 4
+		t.Fatal(err)
+	}
+	gotFwd := pl.WindowIndicesDir(4, 2, +1)
+	wantFwd := []int{4, 5, 6, 3, 7, 8, 2}
+	if !reflect.DeepEqual(gotFwd, wantFwd) {
+		t.Fatalf("WindowIndicesDir(+1) = %v, want %v", gotFwd, wantFwd)
+	}
+	gotRev := pl.WindowIndicesDir(4, 2, -1)
+	wantRev := []int{4, 3, 2, 5, 1, 0, 6}
+	if !reflect.DeepEqual(gotRev, wantRev) {
+		t.Fatalf("WindowIndicesDir(-1) = %v, want %v", gotRev, wantRev)
+	}
+}
+
+func TestOpenPathsFastAsyncHydration(t *testing.T) {
+	dir := t.TempDir()
+	var paths []string
+	for i := 1; i <= 10; i++ {
+		p := filepath.Join(dir, fmt.Sprintf("photo_%02d.png", i))
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, p)
+	}
+
+	st := NewState(nil)
+	if !st.OpenPathsFast([]string{paths[4]}) {
+		t.Fatalf("OpenPathsFast returned false")
+	}
+	if st.Playlist.Current() != paths[4] {
+		t.Fatalf("immediate Current() = %q, want %q", st.Playlist.Current(), paths[4])
+	}
+
+	// Wait for background sibling directory hydration to complete and apply on UI thread.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		st.ApplyPendingHydration()
+		if st.Playlist.Len() == 10 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if st.Playlist.Len() != 10 {
+		t.Fatalf("hydrated Len() = %d, want 10", st.Playlist.Len())
+	}
+	if st.Playlist.Current() != paths[4] || st.Playlist.Index() != 4 {
+		t.Fatalf("hydrated Current()=%q Index()=%d, want %q (4)", st.Playlist.Current(), st.Playlist.Index(), paths[4])
+	}
+	if !st.NextImage() || st.Playlist.Current() != paths[5] {
+		t.Fatalf("NextImage() after hydration -> %q, want %q", st.Playlist.Current(), paths[5])
 	}
 }

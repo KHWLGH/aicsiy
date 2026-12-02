@@ -192,7 +192,7 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 	rc.mu.Unlock()
 
 	if firstPaint != nil && rc.preview != nil {
-		go rc.loadPreview(firstPaint, true)
+		go rc.loadPreview(firstPaint, true, true)
 	}
 	if primaryTask != nil {
 		go rc.loadAsync(primaryTask.ctx, primaryTask.entry, nil, nil, nil)
@@ -201,22 +201,26 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 		for _, t := range neighborTasks {
 			t := t
 			if t.wantPreview && rc.preview != nil {
-				go rc.loadPreview(t.entry, false)
+				go rc.loadPreview(t.entry, false, false)
 			}
 			go rc.loadAsync(t.ctx, t.entry, t.waitCh, t.prevStarted, t.started)
 		}
 	}
 }
 
-func (rc *RingCache) loadPreview(target *Entry, notify bool) {
+func (rc *RingCache) loadPreview(target *Entry, notify, primary bool) {
 	ctx := target.ctx
-	select {
-	case rc.previewGate <- struct{}{}:
-		defer func() { <-rc.previewGate }()
-	case <-ctx.Done():
-		return
-	case <-target.done:
-		return
+	if !primary {
+		select {
+		case rc.previewGate <- struct{}{}:
+			defer func() { <-rc.previewGate }()
+		case <-target.promote:
+			// Promoted to active image: run immediately without waiting behind another neighbor preview.
+		case <-ctx.Done():
+			return
+		case <-target.done:
+			return
+		}
 	}
 	if ctx.Err() != nil {
 		return

@@ -57,46 +57,59 @@ func MakePreview(src image.Image, maxSide int) *image.NRGBA {
 
 	dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
 
-	// Ultra-fast integer direct slice path for premultiplied *image.RGBA (zero closures, zero float divides per pixel).
+	// Ultra-fast parallel integer direct slice path for premultiplied *image.RGBA (zero closures, zero float divides per pixel).
 	if rgba, ok := src.(*image.RGBA); ok {
 		nSamples := uint32(k * k)
-		var rows [4]int
-		for oy := 0; oy < dh; oy++ {
-			for j := 0; j < k; j++ {
-				y := int((float64(oy) + (float64(j)+0.5)/float64(k)) * fy)
-				rows[j] = (b.Min.Y + min(y, sh-1) - rgba.Rect.Min.Y) * rgba.Stride
-			}
-			dRow := dst.Pix[oy*dst.Stride:]
-			for ox := 0; ox < dw; ox++ {
-				var sr, sg, sb, sa uint32
-				cSlice := cols[ox*k : ox*k+k]
+		opaqueTarget := 255 * nSamples
+		colOffs := make([]int, dw*k)
+		for i, sx := range cols {
+			colOffs[i] = (sx - rgba.Rect.Min.X) * 4
+		}
+		processRows := func(y0, y1 int) {
+			var rows [4]int
+			pix := rgba.Pix
+			for oy := y0; oy < y1; oy++ {
 				for j := 0; j < k; j++ {
-					rBase := rows[j]
-					for _, sx := range cSlice {
-						off := rBase + (sx-rgba.Rect.Min.X)*4
-						sr += uint32(rgba.Pix[off+0])
-						sg += uint32(rgba.Pix[off+1])
-						sb += uint32(rgba.Pix[off+2])
-						sa += uint32(rgba.Pix[off+3])
+					y := int((float64(oy) + (float64(j)+0.5)/float64(k)) * fy)
+					rows[j] = (b.Min.Y + min(y, sh-1) - rgba.Rect.Min.Y) * rgba.Stride
+				}
+				dRow := dst.Pix[oy*dst.Stride : oy*dst.Stride+dw*4]
+				for ox := 0; ox < dw; ox++ {
+					var sr, sg, sb, sa uint32
+					cSlice := colOffs[ox*k : ox*k+k]
+					for j := 0; j < k; j++ {
+						rBase := rows[j]
+						for _, coff := range cSlice {
+							off := rBase + coff
+							sr += uint32(pix[off+0])
+							sg += uint32(pix[off+1])
+							sb += uint32(pix[off+2])
+							sa += uint32(pix[off+3])
+						}
 					}
+					o := ox * 4
+					if sa == 0 {
+						dRow[o+0], dRow[o+1], dRow[o+2], dRow[o+3] = 0, 0, 0, 0
+						continue
+					}
+					if sa == opaqueTarget {
+						dRow[o+0] = uint8((sr + nSamples/2) / nSamples)
+						dRow[o+1] = uint8((sg + nSamples/2) / nSamples)
+						dRow[o+2] = uint8((sb + nSamples/2) / nSamples)
+						dRow[o+3] = 255
+						continue
+					}
+					dRow[o+0] = uint8(min((sr*255+sa/2)/sa, 255))
+					dRow[o+1] = uint8(min((sg*255+sa/2)/sa, 255))
+					dRow[o+2] = uint8(min((sb*255+sa/2)/sa, 255))
+					dRow[o+3] = uint8((sa + nSamples/2) / nSamples)
 				}
-				o := ox * 4
-				if sa == 0 {
-					dRow[o+0], dRow[o+1], dRow[o+2], dRow[o+3] = 0, 0, 0, 0
-					continue
-				}
-				if sa == 255*nSamples {
-					dRow[o+0] = uint8((sr + nSamples/2) / nSamples)
-					dRow[o+1] = uint8((sg + nSamples/2) / nSamples)
-					dRow[o+2] = uint8((sb + nSamples/2) / nSamples)
-					dRow[o+3] = 255
-					continue
-				}
-				dRow[o+0] = uint8(min((sr*255+sa/2)/sa, 255))
-				dRow[o+1] = uint8(min((sg*255+sa/2)/sa, 255))
-				dRow[o+2] = uint8(min((sb*255+sa/2)/sa, 255))
-				dRow[o+3] = uint8((sa + nSamples/2) / nSamples)
 			}
+		}
+		if dw*dh >= 32768 {
+			runRowsRange(dh, processRows)
+		} else {
+			processRows(0, dh)
 		}
 		return dst
 	}

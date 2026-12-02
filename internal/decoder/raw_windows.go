@@ -49,145 +49,120 @@ func developWithWIC(ctx context.Context, path string, data []byte) image.Image {
 	}
 	defer runtime.KeepAlive(data)
 
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-
-	hr, _, _ := ole.NewProc("CoInitializeEx").Call(0, 0)
-	if !wincom.Failed(hr) {
-		defer ole.NewProc("CoUninitialize").Call()
-	} else if uint32(hr) != 0x80010106 {
-		return nil
-	}
-
-	var factory uintptr
-	hr, _, _ = ole.NewProc("CoCreateInstance").Call(
-		uintptr(unsafe.Pointer(&wicFactory)),
-		0,
-		1,
-		uintptr(unsafe.Pointer(&iidWIC)),
-		uintptr(unsafe.Pointer(&factory)),
-	)
-	if wincom.Failed(hr) {
-		return nil
-	}
-	defer wincom.Release(factory)
-
-	dec := openWICRawDecoder(factory, data)
-	if dec == 0 {
-		return nil
-	}
-	defer wincom.Release(dec)
-
-	var frame uintptr
-	if wincom.Failed(wincom.Call(dec, 13, 0, uintptr(unsafe.Pointer(&frame)))) {
-		return nil
-	}
-	defer wincom.Release(frame)
-
-	var w, h uint32
-	if wincom.Failed(wincom.Call(frame, 3, uintptr(unsafe.Pointer(&w)), uintptr(unsafe.Pointer(&h)))) ||
-		w == 0 || h == 0 || uint64(w)*uint64(h) > 128<<20 {
-		return nil
-	}
-
-	var pf syscall.GUID
-	if wincom.Failed(wincom.Call(frame, 4, uintptr(unsafe.Pointer(&pf)))) {
-		return nil
-	}
-
-	// Fast zero-intermediate path for 24bppRGB / 24bppBGR (native output of Microsoft Raw Image Decoder):
-	// reads strips directly into premultiplied *image.RGBA wrapped zero-copy by ui.NewBitmap.
-	if pf == wicPix24bppRGB || pf == wicPix24bppBGR {
-		isBGR := pf == wicPix24bppBGR
-		out := image.NewRGBA(image.Rect(0, 0, int(w), int(h)))
-		const stripRows = 128
-		rowBytes := int(w) * 3
-		strip := make([]byte, rowBytes*min(int(h), stripRows))
-		for y := 0; y < int(h); y += stripRows {
-			if ctx.Err() != nil {
-				return nil
-			}
-			rows := min(stripRows, int(h)-y)
-			rect := [4]int32{0, int32(y), int32(w), int32(rows)}
-			if wincom.Failed(wincom.Call(frame, 7, uintptr(unsafe.Pointer(&rect)), uintptr(rowBytes), uintptr(rowBytes*rows), uintptr(unsafe.Pointer(&strip[0])))) {
-				return nil
-			}
-			dst := out.Pix[y*out.Stride:]
-			n := int(w) * rows
-			if isBGR {
-				for i := 0; i < n; i++ {
-					si, di := i*3, i*4
-					dst[di+0], dst[di+1], dst[di+2], dst[di+3] = strip[si+2], strip[si+1], strip[si+0], 255
-				}
-			} else {
-				for i := 0; i < n; i++ {
-					si, di := i*3, i*4
-					dst[di+0], dst[di+1], dst[di+2], dst[di+3] = strip[si+0], strip[si+1], strip[si+2], 255
-				}
-			}
+	var result image.Image
+	withWICFactory(func(factory uintptr) {
+		if ctx.Err() != nil {
+			return
 		}
-		return out
-	}
+		dec := openWICRawDecoder(factory, data)
+		if dec == 0 {
+			return
+		}
+		defer wincom.Release(dec)
 
-	// High-bit-depth path (>=48bpp native WIC codecs) or general format conversion via IWICFormatConverter:
-	highDepth := pf.Data1 == wicPix48bppRGB.Data1 && pf.Data2 == wicPix48bppRGB.Data2 && pf.Data4[7] >= 0x15
-	var converter uintptr
-	if wincom.Failed(wincom.Call(factory, 10, uintptr(unsafe.Pointer(&converter)))) {
-		return nil
-	}
-	defer wincom.Release(converter)
+		var frame uintptr
+		if wincom.Failed(wincom.Call(dec, 13, 0, uintptr(unsafe.Pointer(&frame)))) {
+			return
+		}
+		defer wincom.Release(frame)
 
-	if highDepth && !wincom.Failed(wincom.Call(converter, 8, frame, uintptr(unsafe.Pointer(&wicPix48bppRGB)), 0, 0, 0, 0)) {
-		out := image.NewNRGBA64(image.Rect(0, 0, int(w), int(h)))
-		const stripRows = 64
-		rowBytes := int(w) * 6
-		strip := make([]byte, rowBytes*min(int(h), stripRows))
+		var w, h uint32
+		if wincom.Failed(wincom.Call(frame, 3, uintptr(unsafe.Pointer(&w)), uintptr(unsafe.Pointer(&h)))) ||
+			w == 0 || h == 0 || uint64(w)*uint64(h) > 128<<20 {
+			return
+		}
+
+		var pf syscall.GUID
+		if wincom.Failed(wincom.Call(frame, 4, uintptr(unsafe.Pointer(&pf)))) {
+			return
+		}
+
+		// Fast zero-intermediate path for 24bppRGB / 24bppBGR (native output of Microsoft Raw Image Decoder):
+		// streams L3-hot pooled strips and unpacks rows in parallel into premultiplied *image.RGBA.
+		if pf == wicPix24bppRGB || pf == wicPix24bppBGR {
+			isBGR := pf == wicPix24bppBGR
+			out := image.NewRGBA(image.Rect(0, 0, int(w), int(h)))
+			const stripRows = 256
+			rowBytes := int(w) * 3
+			bp := getStripBuf(rowBytes * min(int(h), stripRows))
+			defer putStripBuf(bp)
+			strip := *bp
+			for y := 0; y < int(h); y += stripRows {
+				if ctx.Err() != nil {
+					return
+				}
+				rows := min(stripRows, int(h)-y)
+				rect := [4]int32{0, int32(y), int32(w), int32(rows)}
+				if wincom.Failed(wincom.Call(frame, 7, uintptr(unsafe.Pointer(&rect)), uintptr(rowBytes), uintptr(rowBytes*rows), uintptr(unsafe.Pointer(&strip[0])))) {
+					return
+				}
+				unpack24Strip(strip, out.Pix[y*out.Stride:], int(w), rows, rowBytes, out.Stride, isBGR)
+			}
+			result = out
+			return
+		}
+
+		// High-bit-depth path (>=48bpp native WIC codecs) or general format conversion via IWICFormatConverter:
+		highDepth := pf.Data1 == wicPix48bppRGB.Data1 && pf.Data2 == wicPix48bppRGB.Data2 && pf.Data4[7] >= 0x15
+		var converter uintptr
+		if wincom.Failed(wincom.Call(factory, 10, uintptr(unsafe.Pointer(&converter)))) {
+			return
+		}
+		defer wincom.Release(converter)
+
+		if highDepth && !wincom.Failed(wincom.Call(converter, 8, frame, uintptr(unsafe.Pointer(&wicPix48bppRGB)), 0, 0, 0, 0)) {
+			out := image.NewNRGBA64(image.Rect(0, 0, int(w), int(h)))
+			const stripRows = 64
+			rowBytes := int(w) * 6
+			bp := getStripBuf(rowBytes * min(int(h), stripRows))
+			defer putStripBuf(bp)
+			strip := *bp
+			for y := 0; y < int(h); y += stripRows {
+				if ctx.Err() != nil {
+					return
+				}
+				rows := min(stripRows, int(h)-y)
+				rect := [4]int32{0, int32(y), int32(w), int32(rows)}
+				if wincom.Failed(wincom.Call(converter, 7, uintptr(unsafe.Pointer(&rect)), uintptr(rowBytes), uintptr(rowBytes*rows), uintptr(unsafe.Pointer(&strip[0])))) {
+					return
+				}
+				dst := out.Pix[y*out.Stride:]
+				n := int(w) * rows
+				for i := 0; i < n; i++ {
+					si, di := i*6, i*8
+					dst[di+0], dst[di+1] = strip[si+1], strip[si+0]
+					dst[di+2], dst[di+3] = strip[si+3], strip[si+2]
+					dst[di+4], dst[di+5] = strip[si+5], strip[si+4]
+					dst[di+6], dst[di+7] = 255, 255
+				}
+			}
+			result = out
+			return
+		}
+
+		if wincom.Failed(wincom.Call(converter, 8, frame, uintptr(unsafe.Pointer(&wicPix24bppRGB)), 0, 0, 0, 0)) {
+			return
+		}
+		out := image.NewRGBA(image.Rect(0, 0, int(w), int(h)))
+		const stripRows = 256
+		rowBytes := int(w) * 3
+		bp := getStripBuf(rowBytes * min(int(h), stripRows))
+		defer putStripBuf(bp)
+		strip := *bp
 		for y := 0; y < int(h); y += stripRows {
 			if ctx.Err() != nil {
-				return nil
+				return
 			}
 			rows := min(stripRows, int(h)-y)
 			rect := [4]int32{0, int32(y), int32(w), int32(rows)}
 			if wincom.Failed(wincom.Call(converter, 7, uintptr(unsafe.Pointer(&rect)), uintptr(rowBytes), uintptr(rowBytes*rows), uintptr(unsafe.Pointer(&strip[0])))) {
-				return nil
+				return
 			}
-			dst := out.Pix[y*out.Stride:]
-			n := int(w) * rows
-			for i := 0; i < n; i++ {
-				si, di := i*6, i*8
-				dst[di+0], dst[di+1] = strip[si+1], strip[si+0]
-				dst[di+2], dst[di+3] = strip[si+3], strip[si+2]
-				dst[di+4], dst[di+5] = strip[si+5], strip[si+4]
-				dst[di+6], dst[di+7] = 255, 255
-			}
+			unpack24Strip(strip, out.Pix[y*out.Stride:], int(w), rows, rowBytes, out.Stride, false)
 		}
-		return out
-	}
-
-	if wincom.Failed(wincom.Call(converter, 8, frame, uintptr(unsafe.Pointer(&wicPix24bppRGB)), 0, 0, 0, 0)) {
-		return nil
-	}
-	out := image.NewRGBA(image.Rect(0, 0, int(w), int(h)))
-	const stripRows = 128
-	rowBytes := int(w) * 3
-	strip := make([]byte, rowBytes*min(int(h), stripRows))
-	for y := 0; y < int(h); y += stripRows {
-		if ctx.Err() != nil {
-			return nil
-		}
-		rows := min(stripRows, int(h)-y)
-		rect := [4]int32{0, int32(y), int32(w), int32(rows)}
-		if wincom.Failed(wincom.Call(converter, 7, uintptr(unsafe.Pointer(&rect)), uintptr(rowBytes), uintptr(rowBytes*rows), uintptr(unsafe.Pointer(&strip[0])))) {
-			return nil
-		}
-		dst := out.Pix[y*out.Stride:]
-		n := int(w) * rows
-		for i := 0; i < n; i++ {
-			si, di := i*3, i*4
-			dst[di+0], dst[di+1], dst[di+2], dst[di+3] = strip[si+0], strip[si+1], strip[si+2], 255
-		}
-	}
-	return out
+		result = out
+	})
+	return result
 }
 
 // openWICRawDecoder initializes WIC from an in-memory buffer (closing the OS file handle

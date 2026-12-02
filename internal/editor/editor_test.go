@@ -676,3 +676,53 @@ func TestSoftKneeHighlightRecoveryAutoEnhanceWBAndHomography(t *testing.T) {
 		t.Fatalf("AngleFromRulerLine vertical got %.2f°, want ~+5.71°", gotV)
 	}
 }
+
+func TestGradeEvaluatorParity(t *testing.T) {
+	recipes := []Recipe{
+		NewRecipe(),
+		func() Recipe {
+			r := NewRecipe()
+			r.Contrast = 24
+			r.Shadows = 30
+			r.Highlights = -20
+			r.Vibrance = 18
+			return r
+		}(),
+		func() Recipe {
+			r := NewRecipe()
+			r.Exposure = 0.65
+			r.Warmth = 16
+			r.Tint = -10
+			r.Dehaze = 22
+			r.Saturation = -15
+			r.CurveMaster.AddOrSelectKnot(0.3, 0.22)
+			r.CurveMaster.AddOrSelectKnot(0.7, 0.80)
+			r.HSL[HSLBlue] = HSLShift{Hue: -12, Sat: 20, Lum: -18}
+			return r
+		}(),
+	}
+	samples := [][3]float64{
+		{0, 0, 0},
+		{1, 1, 1},
+		{0.002, 0.001, 0.003},
+		{0.18, 0.42, 0.85},
+		{0.82, 0.56, 0.24},
+		{0.97, 0.94, 0.92},
+	}
+	for ri, rec := range recipes {
+		var lutPtr *CurveLUT256
+		if rec.HasCurveEdits() {
+			lut := BuildCurveLUT256(rec)
+			lutPtr = &lut
+		}
+		ev := NewGradeEvaluator(rec, lutPtr)
+		for _, s := range samples {
+			r1, g1, b1 := EvalGradeSRGBWithLUT(s[0], s[1], s[2], rec, lutPtr)
+			r2, g2, b2 := ev.Eval(s[0], s[1], s[2])
+			if math.Abs(r1-r2) > 1e-12 || math.Abs(g1-g2) > 1e-12 || math.Abs(b1-b2) > 1e-12 {
+				t.Fatalf("recipe %d sample %v mismatch: EvalGradeSRGB=(%v,%v,%v) GradeEvaluator=(%v,%v,%v)",
+					ri, s, r1, g1, b1, r2, g2, b2)
+			}
+		}
+	}
+}

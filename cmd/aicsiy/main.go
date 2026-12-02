@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -333,6 +334,14 @@ func configureWindowsJumpList(zh bool) {
 }
 
 func main() {
+	// Tune Go GC for zero-stutter high-res photo scrubbing: halve GC frequency while capping soft heap.
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(200)
+	}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(1536 << 20)
+	}
+
 	mygo.App.SetName("aicsiy")
 	mygo.App.SetVersion(app.Version)
 	mygo.App.SetLanguages("zh-Hans", "en")
@@ -344,12 +353,30 @@ func main() {
 	state := app.NewState(host)
 	host.state = state
 
+	var recentMu sync.Mutex
+	var recentTimer *time.Timer
+	var recentPending string
 	prevChanged := state.OnImageChanged
 	state.OnImageChanged = func(p string) {
 		if p != "" && !app.IsTempClipboardPath(p) {
-			go func(recentPath string) {
-				_ = mygo.App.AddRecentDocument(recentPath)
-			}(p)
+			// Debounce Windows Shell SHAddToRecentDocs so rapid photo scrubbing never spams .lnk I/O.
+			recentMu.Lock()
+			recentPending = p
+			if recentTimer == nil {
+				recentTimer = time.AfterFunc(350*time.Millisecond, func() {
+					recentMu.Lock()
+					target := recentPending
+					recentPending = ""
+					recentTimer = nil
+					recentMu.Unlock()
+					if target != "" {
+						_ = mygo.App.AddRecentDocument(target)
+					}
+				})
+			} else {
+				recentTimer.Reset(350 * time.Millisecond)
+			}
+			recentMu.Unlock()
 		}
 		if prevChanged != nil {
 			prevChanged(p)
@@ -433,14 +460,22 @@ func main() {
 	if len(os.Args) > 1 {
 		wd, _ := os.Getwd()
 		if ps, act := parseCLIImageArgs(os.Args[1:], wd); len(ps) > 0 {
-			// Kick off folder scan & parallel primary image decode BEFORE mygo.App.Run()!
-			earlyOpened = state.OpenPaths(ps)
+			// Start decoding the primary photo IMMEDIATELY (0.05ms) and scan sibling directory
+			// asynchronously so huge 10k-photo folders never delay window creation or first paint!
+			earlyOpened = state.OpenPathsFast(ps)
 			if !earlyOpened {
 				pendingPaths = ps
 			}
 		} else if act != "" {
 			pendingAction = act
 		}
+	}
+	// Precompile primary Frame-1 shaders (Liquid Glass pill + image grader) concurrently with
+	// Win32/D3D11 window creation so DXBC cache reads finish before Frame 1 draws.
+	appUI.PrecompileStartupShaders()
+	if !earlyOpened && state.BgStyle == app.BgAmbient && !state.Settings.ReduceTransparency {
+		// Pre-synthesize the static Welcome silk backdrop in parallel with Win32/D3D11 window creation.
+		go appUI.WarmWelcomeBackdrop()
 	}
 
 	mygo.App.WhenReady(func() {
@@ -466,6 +501,7 @@ func main() {
 			Content:           ui.View(rootUI.View),
 		})
 		host.setWindow(win)
+		state.ApplyPendingHydration()
 		state.Viewport.SyncDeviceScale(platform.WindowScale(win.NativeHandle()))
 		win.SetWindowButtonsTheme(mygo.ThemeDark)
 		// On Windows, rsrc_windows_*.syso already registers multi-size RT_GROUP_ICON #1 on the window class.

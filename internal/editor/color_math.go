@@ -18,6 +18,9 @@ func init() {
 
 func fastSRGBToLin(v float64) float64 {
 	v = clamp01(v)
+	if v == 0 {
+		return 0
+	}
 	x := v * 255.0
 	i := int(x)
 	if i == 0 {
@@ -32,6 +35,9 @@ func fastSRGBToLin(v float64) float64 {
 
 func fastLinToSRGB(v float64) float64 {
 	v = clamp01(v)
+	if v == 0 {
+		return 0
+	}
 	if v < 4.0/1024.0 {
 		return math.Pow(v, 1.0/2.2)
 	}
@@ -96,13 +102,34 @@ func EvalGradeSRGB(r, g, b float64, rec Recipe) (float64, float64, float64) {
 	return EvalGradeSRGBWithLUT(r, g, b, rec, lutPtr)
 }
 
-// EvalGradeSRGBWithLUT evaluates the complete per-pixel color pipeline using a precomputed CurveLUT256
-// so multi-megapixel CPU exports and live histograms never rebuild spline tables per pixel.
-func EvalGradeSRGBWithLUT(r, g, b float64, rec Recipe, curveLUT *CurveLUT256) (float64, float64, float64) {
-	r = clamp01(r)
-	g = clamp01(g)
-	b = clamp01(b)
+// GradeEvaluator holds precomputed per-recipe invariants so high-frequency pixel loops
+// (120Hz live QuickEdit histograms, multi-megapixel CPU exports, and graded mosaic previews)
+// avoid redundant per-pixel Exp2/NaN/HSL-presence checks and skip linear gamma round-trips when unused.
+type GradeEvaluator struct {
+	needLinear    bool
+	gainR, gainG  float64
+	gainB         float64
+	hasToneZones  bool
+	highlights    float64
+	shScale       float64
+	hiScale       float64
+	whScale       float64
+	bkScale       float64
+	hasDehaze     bool
+	dh            float64
+	hasContrast   bool
+	cNorm         float64
+	curveLUT      *CurveLUT256
+	hasHSL        bool
+	hsl           [HSLBandCount]HSLShift
+	hasVibrance   bool
+	vibScale      float64
+	hasSaturation bool
+	satScale      float64
+}
 
+// NewGradeEvaluator precomputes all per-recipe grading constants once outside pixel loops.
+func NewGradeEvaluator(rec Recipe, curveLUT *CurveLUT256) GradeEvaluator {
 	exposure := cleanParam(rec.Exposure)
 	contrast := cleanParam(rec.Contrast)
 	highlights := cleanParam(rec.Highlights)
@@ -115,60 +142,92 @@ func EvalGradeSRGBWithLUT(r, g, b float64, rec Recipe, curveLUT *CurveLUT256) (f
 	vibrance := cleanParam(rec.Vibrance)
 	saturation := cleanParam(rec.Saturation)
 
-	// 1. sRGB -> Linear light (unclamped above 1.0 after Exposure & WB so highlight color ratios survive!)
-	lr := fastSRGBToLin(r)
-	lg := fastSRGBToLin(g)
-	lb := fastSRGBToLin(b)
-
-	// 2. Exposure in photographic stops: 2^EV
-	if exposure != 0 {
-		gain := math.Exp2(exposure)
-		lr *= gain
-		lg *= gain
-		lb *= gain
+	ev := GradeEvaluator{
+		gainR:         1.0,
+		gainG:         1.0,
+		gainB:         1.0,
+		hasToneZones:  shadows != 0 || highlights != 0 || whites != 0 || blacks != 0,
+		highlights:    highlights,
+		shScale:       (shadows / 50.0) * 0.28,
+		hiScale:       highlights / 50.0,
+		whScale:       (whites / 50.0) * 0.22,
+		bkScale:       (blacks / 50.0) * 0.16,
+		hasDehaze:     math.Abs(dehaze) > 0.05,
+		dh:            dehaze / 50.0,
+		hasContrast:   math.Abs(contrast) > 0.05,
+		cNorm:         clampF(contrast/50.0, -1.0, 1.0),
+		hasHSL:        rec.HasHSLEdits(),
+		hsl:           rec.HSL,
+		hasVibrance:   math.Abs(vibrance) > 0.05,
+		vibScale:      (vibrance / 50.0) * 0.75,
+		hasSaturation: math.Abs(saturation) > 0.05,
+		satScale:      1.0 + (saturation / 50.0),
 	}
-
-	// 3. Perceptually balanced Warmth & Green-Magenta Tint
-	if warmth != 0 {
-		w := warmth / 50.0
-		lr *= 1.0 + 0.24*w
-		lg *= 1.0 + 0.02*w
-		lb *= 1.0 - 0.26*w
+	if curveLUT != nil && curveLUT.Active {
+		ev.curveLUT = curveLUT
 	}
-	if tint != 0 {
-		t := tint / 50.0
-		lr *= 1.0 + 0.10*t
-		lg *= 1.0 - 0.18*t
-		lb *= 1.0 + 0.10*t
+	if exposure != 0 || warmth != 0 || tint != 0 {
+		ev.needLinear = true
+		if exposure != 0 {
+			gain := math.Exp2(exposure)
+			ev.gainR *= gain
+			ev.gainG *= gain
+			ev.gainB *= gain
+		}
+		if warmth != 0 {
+			w := warmth / 50.0
+			ev.gainR *= 1.0 + 0.24*w
+			ev.gainG *= 1.0 + 0.02*w
+			ev.gainB *= 1.0 - 0.26*w
+		}
+		if tint != 0 {
+			t := tint / 50.0
+			ev.gainR *= 1.0 + 0.10*t
+			ev.gainG *= 1.0 - 0.18*t
+			ev.gainB *= 1.0 + 0.10*t
+		}
 	}
+	return ev
+}
 
-	// 4. Linear -> Extended sRGB (>= 0, preserving super-white values > 1.0 for highlight recovery)
-	sr := extendedLinToSRGB(lr)
-	sg := extendedLinToSRGB(lg)
-	sb := extendedLinToSRGB(lb)
+// Eval evaluates the prepared color-grading pipeline for one sRGB pixel in [0..1]^3.
+func (ev *GradeEvaluator) Eval(r, g, b float64) (float64, float64, float64) {
+	sr := clamp01(r)
+	sg := clamp01(g)
+	sb := clamp01(b)
+
+	// 1-4. Linear Exposure & WB (skipped cleanly when exposure==warmth==tint==0)
+	if ev.needLinear {
+		lr := fastSRGBToLin(sr) * ev.gainR
+		lg := fastSRGBToLin(sg) * ev.gainG
+		lb := fastSRGBToLin(sb) * ev.gainB
+		sr = extendedLinToSRGB(lr)
+		sg = extendedLinToSRGB(lg)
+		sb = extendedLinToSRGB(lb)
+	}
 
 	// 5. Ratio-preserving Highlights / Shadows / Whites / Blacks tonal zones + filmic soft-shoulder rolloff
-	if shadows != 0 || highlights != 0 || whites != 0 || blacks != 0 {
+	if ev.hasToneZones {
 		lum := 0.2126*sr + 0.7152*sg + 0.0722*sb
 		lum01 := clamp01(lum)
 		invLum := 1.0 - lum01
 
-		shDelta := (shadows / 50.0) * 0.28 * (invLum * invLum) * (1.0 - lum01*0.35)
+		shDelta := ev.shScale * (invLum * invLum) * (1.0 - lum01*0.35)
 
 		lumCap := math.Min(math.Max(lum, 0.0), 2.5)
 		hiZone := smoothstepF(0.28, 1.05, math.Min(lumCap, 2.0))
-		hiScale := 0.28
-		if highlights < 0 {
-			hiScale += 0.36 * math.Max(lumCap-0.85, 0.0)
+		hiMul := 0.28
+		if ev.highlights < 0 {
+			hiMul += 0.36 * math.Max(lumCap-0.85, 0.0)
 		}
-		hiDelta := (highlights / 50.0) * hiScale * hiZone
+		hiDelta := ev.hiScale * hiMul * hiZone
 
-		whDelta := (whites / 50.0) * 0.22 * smoothstepF(0.50, 1.00, lum01)
+		whDelta := ev.whScale * smoothstepF(0.50, 1.00, lum01)
 		bkBase := 1.0 - smoothstepF(0.0, 0.42, lum01)
-		bkDelta := (blacks / 50.0) * 0.16 * (bkBase * bkBase)
+		bkDelta := ev.bkScale * (bkBase * bkBase)
 
 		td := shDelta + hiDelta + whDelta + bkDelta
-		if math.Abs(td) > 1e-6 {
+		if td > 1e-6 || td < -1e-6 {
 			targetLum := math.Max(lum+td, 0.0)
 			ratioMix := smoothstepF(0.02, 0.18, lum)
 			ratio := targetLum / math.Max(lum, 0.001)
@@ -179,7 +238,13 @@ func EvalGradeSRGBWithLUT(r, g, b float64, rec Recipe, curveLUT *CurveLUT256) (f
 	}
 
 	// Hue-preserving filmic highlight shoulder for any residual super-whites (> 0.96)
-	maxPost := math.Max(sr, math.Max(sg, sb))
+	maxPost := sr
+	if sg > maxPost {
+		maxPost = sg
+	}
+	if sb > maxPost {
+		maxPost = sb
+	}
 	if maxPost > 0.96 {
 		excess := maxPost - 0.96
 		rolled := 0.96 + 0.04*(excess/(excess+0.08))
@@ -192,18 +257,23 @@ func EvalGradeSRGBWithLUT(r, g, b float64, rec Recipe, curveLUT *CurveLUT256) (f
 	sg = clamp01(sg)
 	sb = clamp01(sb)
 
-	// 6. Atmospheric Dehaze (> 0 cuts haze via dark-channel veil; < 0 adds soft atmospheric mist)
-	if math.Abs(dehaze) > 0.05 {
-		dh := dehaze / 50.0
-		if dh > 0 {
-			minCh := math.Min(sr, math.Min(sg, sb))
-			veil := minCh * 0.36 * dh
+	// 6. Atmospheric Dehaze
+	if ev.hasDehaze {
+		if ev.dh > 0 {
+			minCh := sr
+			if sg < minCh {
+				minCh = sg
+			}
+			if sb < minCh {
+				minCh = sb
+			}
+			veil := minCh * 0.36 * ev.dh
 			invT := 1.0 / math.Max(1.0-veil, 0.35)
 			sr = clamp01((sr - veil) * invT)
 			sg = clamp01((sg - veil) * invT)
 			sb = clamp01((sb - veil) * invT)
 		} else {
-			mist := (-dh) * 0.26
+			mist := (-ev.dh) * 0.26
 			lumD := 0.2126*sr + 0.7152*sg + 0.0722*sb
 			mw := mist * (1.0 - lumD*0.35)
 			sr = clamp01(sr + (0.88-sr)*mw)
@@ -213,45 +283,62 @@ func EvalGradeSRGBWithLUT(r, g, b float64, rec Recipe, curveLUT *CurveLUT256) (f
 	}
 
 	// 7. Smooth Sigmoidal S-Curve Contrast anchored at 0.5
-	if math.Abs(contrast) > 0.05 {
-		cNorm := clampF(contrast/50.0, -1.0, 1.0)
-		sr = evalSCurveContrast(sr, cNorm)
-		sg = evalSCurveContrast(sg, cNorm)
-		sb = evalSCurveContrast(sb, cNorm)
+	if ev.hasContrast {
+		sr = evalSCurveContrast(sr, ev.cNorm)
+		sg = evalSCurveContrast(sg, ev.cNorm)
+		sb = evalSCurveContrast(sb, ev.cNorm)
 	}
 
 	// 8. Monotone Cubic Spline Tone Curves (Master + R/G/B 256-step LUT)
-	if curveLUT != nil && curveLUT.Active {
-		sr, sg, sb = curveLUT.Sample(sr, sg, sb)
+	if ev.curveLUT != nil {
+		sr, sg, sb = ev.curveLUT.Sample(sr, sg, sb)
 	}
 
 	// 9. 6-Band HSL Color Mixer
-	if rec.HasHSLEdits() {
-		sr, sg, sb = EvalHSL6SRGB(sr, sg, sb, rec.HSL)
+	if ev.hasHSL {
+		sr, sg, sb = EvalHSL6SRGB(sr, sg, sb, ev.hsl)
 	}
 
-	// 10. Smart Vibrance (boosts muted colors while protecting saturated tones)
-	if math.Abs(vibrance) > 0.05 {
-		maxC := math.Max(sr, math.Max(sg, sb))
-		minC := math.Min(sr, math.Min(sg, sb))
-		chroma := maxC - minC
-		vibBoost := (vibrance / 50.0) * 0.75 * (1.0 - chroma)
+	// 10. Smart Vibrance
+	if ev.hasVibrance {
+		maxC := sr
+		if sg > maxC {
+			maxC = sg
+		}
+		if sb > maxC {
+			maxC = sb
+		}
+		minC := sr
+		if sg < minC {
+			minC = sg
+		}
+		if sb < minC {
+			minC = sb
+		}
+		vibBoost := ev.vibScale * (1.0 - (maxC - minC))
 		lumV := 0.2126*sr + 0.7152*sg + 0.0722*sb
-		sr = clamp01(lumV + (sr-lumV)*(1.0+vibBoost))
-		sg = clamp01(lumV + (sg-lumV)*(1.0+vibBoost))
-		sb = clamp01(lumV + (sb-lumV)*(1.0+vibBoost))
+		scale := 1.0 + vibBoost
+		sr = clamp01(lumV + (sr-lumV)*scale)
+		sg = clamp01(lumV + (sg-lumV)*scale)
+		sb = clamp01(lumV + (sb-lumV)*scale)
 	}
 
-	// 11. Perceptual Rec.709 Saturation (-50 -> 0.0 pure silver B&W, +50 -> 2.0x)
-	if math.Abs(saturation) > 0.05 {
-		sat := 1.0 + (saturation / 50.0)
+	// 11. Perceptual Rec.709 Saturation
+	if ev.hasSaturation {
 		lum2 := 0.2126*sr + 0.7152*sg + 0.0722*sb
-		sr = clamp01(lum2 + (sr-lum2)*sat)
-		sg = clamp01(lum2 + (sg-lum2)*sat)
-		sb = clamp01(lum2 + (sb-lum2)*sat)
+		sr = clamp01(lum2 + (sr-lum2)*ev.satScale)
+		sg = clamp01(lum2 + (sg-lum2)*ev.satScale)
+		sb = clamp01(lum2 + (sb-lum2)*ev.satScale)
 	}
 
 	return sr, sg, sb
+}
+
+// EvalGradeSRGBWithLUT evaluates the complete per-pixel color pipeline using a precomputed CurveLUT256
+// so multi-megapixel CPU exports and live histograms never rebuild spline tables per pixel.
+func EvalGradeSRGBWithLUT(r, g, b float64, rec Recipe, curveLUT *CurveLUT256) (float64, float64, float64) {
+	ev := NewGradeEvaluator(rec, curveLUT)
+	return ev.Eval(r, g, b)
 }
 
 // ApplySpatialDetailSRGB applies local midtone Clarity [-50..+50] and edge-adaptive Sharpness [0..100]

@@ -9,6 +9,7 @@ import (
 
 	"aicsiy/internal/radiance"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/gen2brain/gav1d/avif"
 	"github.com/gen2brain/h265/heic"
 	"github.com/gen2brain/jxl"
@@ -182,6 +183,32 @@ func decodeHEIC(ctx context.Context, path string, data []byte) (*Asset, error) {
 				Preview:     MakePreview(seq.Image[0], PreviewMaxSide),
 			}, nil
 		}
+	}
+	// Fast Windows native hardware/SIMD WIC path for single-frame 8-bit SDR HEIC/HEIF
+	// (when Windows HEIF Image Extensions are installed; HDR PQ/HLG & sequences stay on pure-Go h265).
+	if nativeRGBA, hasAlpha, channels := decodeFastNativeRGBA(data, FormatHEIC); nativeRGBA != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		bmp := ui.NewBitmap(nativeRGBA)
+		w, h := bmp.Size()
+		asset := &Asset{
+			Path:        path,
+			Format:      FormatHEIC,
+			FormatLabel: "HEIC",
+			FileSize:    int64(len(data)),
+			Width:       w,
+			Height:      h,
+			BitDepth:    8,
+			HasAlpha:    hasAlpha,
+			Channels:    channels,
+			Bitmap:      bmp,
+			base:        nativeRGBA,
+		}
+		previewSrc := asset.PrepareDisplayLevels()
+		asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
+		asset.Thumb = MakePreview(asset.Preview, 128)
+		return asset, nil
 	}
 	img, ci, err := heic.DecodeColor(bytes.NewReader(data), opts)
 	if err != nil {

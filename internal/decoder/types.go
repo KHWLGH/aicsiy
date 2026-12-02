@@ -175,14 +175,20 @@ func (a *Asset) EnsurePlayer() *ui.VideoPlayer {
 	return p
 }
 
-// MarkDisplayed releases CPU pixel buffers once the bitmap has uploaded to GPU.
+// MarkDisplayed releases redundant CPU pixel copies once the bitmap has uploaded to GPU.
 // Must be called on the main UI thread after at least one rendered frame.
 func (a *Asset) MarkDisplayed() {
 	if a == nil || a.Bitmap == nil {
 		return
 	}
 	if a.pixelsReleased.CompareAndSwap(false, true) {
-		a.Bitmap.ReleasePixels()
+		// Bitmaps wrapped around a.base share its RGBA backing slice without copying; calling
+		// ReleasePixels on them while a.base is still alive promotes the weak reference into a
+		// permanent closure and forces a Restore() copy on zoom-in without freeing any RAM.
+		// Only release bitmaps backed by compressed data or separate GPU16 staging buffers.
+		if a.base == nil {
+			a.Bitmap.ReleasePixels()
+		}
 		if b0 := a.floatLevels[0]; b0 != nil {
 			b0.ReleasePixels()
 		}

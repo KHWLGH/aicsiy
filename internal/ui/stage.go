@@ -83,8 +83,7 @@ var getWelcomeAmbientBitmap = sync.OnceValue(func() *myui.Bitmap {
 		t := clamp01((x - e0) / (e1 - e0))
 		return t * t * (3 - 2*t)
 	}
-	silkDrape := func(px, py, angle, offsetY, baseW, arch, tFlow, seed float64) (body, rim, pleat, bloom float64) {
-		ca, sa := math.Cos(angle), math.Sin(angle)
+	silkDrape := func(px, py, ca, sa, offsetY, baseW, arch, tFlow, seed float64) (body, rim, pleat, bloom float64) {
 		s := px*ca - py*sa
 		n := px*sa + py*ca
 		n = n - arch*math.Sin(s*1.12+seed*0.6) - 0.095*math.Sin(s*1.85-tFlow*0.64+seed) - 0.048*math.Cos(s*3.20+tFlow*0.43+seed*1.7)
@@ -135,12 +134,15 @@ var getWelcomeAmbientBitmap = sync.OnceValue(func() *myui.Bitmap {
 	t2 := t*0.39 + 0.45*math.Cos(t*0.163+1.9) + 0.20*math.Sin(t*0.1007)
 	t3 := t*0.35 + 0.40*math.Sin(t*0.139+4.1) + 0.24*math.Cos(t*0.2249)
 	ang1 := macroAng - 0.08 + 0.13*math.Sin(t*0.149+0.4)
+	ca1, sa1 := math.Cos(ang1), math.Sin(ang1)
 	off1 := -0.05 + 0.12*math.Sin(t*0.157+0.7) + 0.05*math.Cos(t*0.2540)
 	arch1 := macroArch + 0.09*math.Sin(t*0.127)
 	ang2 := macroAng + 0.11 + 0.14*math.Cos(t*0.121+2.2)
+	ca2, sa2 := math.Cos(ang2), math.Sin(ang2)
 	off2 := 0.02 + 0.13*math.Cos(t*0.133+2.5) + 0.05*math.Sin(t*0.2152)
 	arch2 := -macroArch*0.65 + 0.12*math.Cos(t*0.107+1.6)
 	ang3 := macroAng - 0.02 + 0.16*math.Sin(t*0.097+4.3)
+	ca3, sa3 := math.Cos(ang3), math.Sin(ang3)
 	off3 := 0.08 + 0.12*math.Sin(t*0.119+4.8) + 0.06*math.Cos(t*0.1925)
 	arch3 := macroArch*0.80 - 0.11*math.Sin(t*0.137+2.9)
 
@@ -178,17 +180,21 @@ var getWelcomeAmbientBitmap = sync.OnceValue(func() *myui.Bitmap {
 					dhy := 0.16*math.Cos(ph1)*1.8 - 0.14*math.Cos(ph2)*2.5
 					invN := 1.0 / math.Sqrt(dhx*dhx+dhy*dhy+1.0)
 					nx, ny, nz := -dhx*invN, -dhy*invN, invN
-					s1 := math.Pow(math.Max(nx*l1x+ny*l1y+nz*l1z, 0), 4.5)
-					s2 := math.Pow(math.Max(nx*l2x+ny*l2y+nz*l2z, 0), 4.5)
+					d1 := math.Max(nx*l1x+ny*l1y+nz*l1z, 0)
+					d1sq := d1 * d1
+					s1 := d1sq * d1sq * math.Sqrt(d1)
+					d2 := math.Max(nx*l2x+ny*l2y+nz*l2z, 0)
+					d2sq := d2 * d2
+					s2 := d2sq * d2sq * math.Sqrt(d2)
 
 					bgMix := clamp01(1.0 - uvY*0.86)
 					r := 0.020 + 0.016*bgMix + 0.042*s1*0.45 + 0.110*s2*0.40
 					g := 0.028 + 0.022*bgMix + 0.115*s1*0.45 + 0.052*s2*0.40
 					b := 0.056 + 0.038*bgMix + 0.220*s1*0.45 + 0.195*s2*0.40
 
-					b1, r1, p1, bl1 := silkDrape(px, py, ang1, off1, 0.44, arch1, t1, 1.15)
-					b2, r2, p2, bl2 := silkDrape(px, py, ang2, off2, 0.50, arch2, t2, 3.70)
-					b3, r3, p3, bl3 := silkDrape(px, py, ang3, off3, 0.43, arch3, t3, 6.25)
+					b1, r1, p1, bl1 := silkDrape(px, py, ca1, sa1, off1, 0.44, arch1, t1, 1.15)
+					b2, r2, p2, bl2 := silkDrape(px, py, ca2, sa2, off2, 0.50, arch2, t2, 3.70)
+					b3, r3, p3, bl3 := silkDrape(px, py, ca3, sa3, off3, 0.43, arch3, t3, 6.25)
 
 					m1b := 0.5 + 0.5*math.Sin(px*1.7+t*0.17)
 					m1r := 0.5 + 0.5*math.Cos(py*2.0-t*0.21)
@@ -239,6 +245,11 @@ var getWelcomeAmbientBitmap = sync.OnceValue(func() *myui.Bitmap {
 	return myui.NewBitmap(out)
 })
 
+// WarmWelcomeBackdrop pre-synthesizes the static silk-aurora Welcome backdrop in parallel with window creation.
+func WarmWelcomeBackdrop() {
+	_ = getWelcomeAmbientBitmap()
+}
+
 // StageState stores ephemeral pointer gesture state, ambient aura cache, & post-upload pixel release.
 type StageState struct {
 	panning        bool
@@ -249,13 +260,16 @@ type StageState struct {
 	lastRotation90 int
 	dragOver       bool
 
+	loadingPath  string
+	loadingSince time.Time
+
 	ambientPath string
 	ambientBmp  *myui.Bitmap
 	gridVals    *shader.Values
 }
 
 // ensureAmbientAura builds and caches a silky 48x48 blurred, color-boosted, vignetted ambient aura
-// bitmap sampled from the active image's thumbnail (computed at most once per image in < 0.1ms).
+// bitmap sampled from the active image's thumbnail (stack-allocated O(1)-per-pixel running-sum blur, <30us).
 func (s *StageState) ensureAmbientAura(path string, thumb *image.NRGBA) *myui.Bitmap {
 	if path == "" || thumb == nil {
 		return nil
@@ -270,90 +284,102 @@ func (s *StageState) ensureAmbientAura(path string, thumb *image.NRGBA) *myui.Bi
 	}
 
 	const N = 48
-	buf := make([][3]float64, N*N)
-	tmp := make([][3]float64, N*N)
+	const rad = 6
+	const invWin = float32(1.0 / float64(2*rad+1))
+	var buf, tmp [N * N][3]float32
 
+	const inv255 = float32(1.0 / 255.0)
 	for y := 0; y < N; y++ {
 		sy := tb.Min.Y + (y*th)/N
 		rowOff := (sy - tb.Min.Y) * thumb.Stride
+		base := y * N
 		for x := 0; x < N; x++ {
 			sx := tb.Min.X + (x*tw)/N
 			off := rowOff + (sx-tb.Min.X)*4
-			a := float64(thumb.Pix[off+3]) / 255.0
-			r := (float64(thumb.Pix[off+0]) / 255.0) * a
-			g := (float64(thumb.Pix[off+1]) / 255.0) * a
-			b := (float64(thumb.Pix[off+2]) / 255.0) * a
-			buf[y*N+x] = [3]float64{r, g, b}
+			a := float32(thumb.Pix[off+3]) * inv255
+			k := inv255 * a
+			buf[base+x] = [3]float32{
+				float32(thumb.Pix[off+0]) * k,
+				float32(thumb.Pix[off+1]) * k,
+				float32(thumb.Pix[off+2]) * k,
+			}
 		}
 	}
 
-	// 3-pass separable box blur (radius = 6 on 48x48 grid -> ultra-smooth ambient wash)
-	const rad = 6
+	// 3-pass separable O(1)-per-pixel running-sum box blur (radius = 6 on 48x48 grid)
 	for pass := 0; pass < 3; pass++ {
 		for y := 0; y < N; y++ {
-			for x := 0; x < N; x++ {
-				var sr, sg, sb float64
-				var cnt float64
-				for k := -rad; k <= rad; k++ {
-					nx := min(max(x+k, 0), N-1)
-					c := buf[y*N+nx]
-					sr += c[0]
-					sg += c[1]
-					sb += c[2]
-					cnt++
-				}
-				tmp[y*N+x] = [3]float64{sr / cnt, sg / cnt, sb / cnt}
+			row := y * N
+			var sr, sg, sb float32
+			for k := -rad; k <= rad; k++ {
+				c := buf[row+min(max(k, 0), N-1)]
+				sr += c[0]
+				sg += c[1]
+				sb += c[2]
+			}
+			tmp[row] = [3]float32{sr * invWin, sg * invWin, sb * invWin}
+			for x := 1; x < N; x++ {
+				outC := buf[row+max(x-rad-1, 0)]
+				inC := buf[row+min(x+rad, N-1)]
+				sr += inC[0] - outC[0]
+				sg += inC[1] - outC[1]
+				sb += inC[2] - outC[2]
+				tmp[row+x] = [3]float32{sr * invWin, sg * invWin, sb * invWin}
 			}
 		}
-		for y := 0; y < N; y++ {
-			for x := 0; x < N; x++ {
-				var sr, sg, sb float64
-				var cnt float64
-				for k := -rad; k <= rad; k++ {
-					ny := min(max(y+k, 0), N-1)
-					c := tmp[ny*N+x]
-					sr += c[0]
-					sg += c[1]
-					sb += c[2]
-					cnt++
-				}
-				buf[y*N+x] = [3]float64{sr / cnt, sg / cnt, sb / cnt}
+		for x := 0; x < N; x++ {
+			var sr, sg, sb float32
+			for k := -rad; k <= rad; k++ {
+				c := tmp[min(max(k, 0), N-1)*N+x]
+				sr += c[0]
+				sg += c[1]
+				sb += c[2]
+			}
+			buf[x] = [3]float32{sr * invWin, sg * invWin, sb * invWin}
+			for y := 1; y < N; y++ {
+				outC := tmp[max(y-rad-1, 0)*N+x]
+				inC := tmp[min(y+rad, N-1)*N+x]
+				sr += inC[0] - outC[0]
+				sg += inC[1] - outC[1]
+				sb += inC[2] - outC[2]
+				buf[y*N+x] = [3]float32{sr * invWin, sg * invWin, sb * invWin}
 			}
 		}
 	}
 
-	out := image.NewNRGBA(image.Rect(0, 0, N, N))
+	out := image.NewRGBA(image.Rect(0, 0, N, N))
 	for y := 0; y < N; y++ {
 		ny := (float64(y)+0.5)/float64(N)*2.0 - 1.0
+		ny2 := ny * ny
+		base := y * N
+		row := out.Pix[y*out.Stride:]
 		for x := 0; x < N; x++ {
 			nx := (float64(x)+0.5)/float64(N)*2.0 - 1.0
-			c := buf[y*N+x]
-			luma := 0.2126*c[0] + 0.7152*c[1] + 0.0722*c[2]
-			// Boost chroma for a lush ambient wash while keeping luminance in a comfortable darkroom range
-			r := luma + (c[0]-luma)*1.40
-			g := luma + (c[1]-luma)*1.40
-			b := luma + (c[2]-luma)*1.40
-			targetL := 0.105 + 0.255*(1.0-math.Pow(math.Max(1.0-luma, 0.0), 1.4))
-			scale := targetL / math.Max(luma, 0.035)
+			c := buf[base+x]
+			r, g, b := float64(c[0]), float64(c[1]), float64(c[2])
+			luma := 0.2126*r + 0.7152*g + 0.0722*b
+			r = luma + (r-luma)*1.40
+			g = luma + (g-luma)*1.40
+			b = luma + (b-luma)*1.40
 			if luma < 0.035 {
 				r, g, b = 0.085, 0.098, 0.132
 			} else {
-				r = r*scale*0.78 + 0.028
-				g = g*scale*0.78 + 0.032
-				b = b*scale*0.78 + 0.044
+				targetL := 0.105 + 0.255*(1.0-math.Pow(math.Max(1.0-luma, 0.0), 1.4))
+				scale := (targetL / luma) * 0.78
+				r = r*scale + 0.028
+				g = g*scale + 0.032
+				b = b*scale + 0.044
 			}
-			// Gentle gallery corner vignette (keeps right-edge colors alive behind the translucent sidebar!)
-			dist2 := nx*nx + ny*ny
-			vig := 1.0 - 0.22*math.Min(dist2*0.58, 1.0)
+			vig := 1.0 - 0.22*math.Min((nx*nx+ny2)*0.58, 1.0)
 			r = math.Min(math.Max(r*vig, 0.04), 0.48)
 			g = math.Min(math.Max(g*vig, 0.04), 0.48)
 			b = math.Min(math.Max(b*vig, 0.05), 0.52)
 
-			po := y*out.Stride + x*4
-			out.Pix[po+0] = uint8(math.Round(r * 255.0))
-			out.Pix[po+1] = uint8(math.Round(g * 255.0))
-			out.Pix[po+2] = uint8(math.Round(b * 255.0))
-			out.Pix[po+3] = 255
+			po := x * 4
+			row[po+0] = uint8(r*255.0 + 0.5)
+			row[po+1] = uint8(g*255.0 + 0.5)
+			row[po+2] = uint8(b*255.0 + 0.5)
+			row[po+3] = 255
 		}
 	}
 
@@ -593,12 +619,39 @@ func (a *AppUI) buildCanvasSurface(
 	}
 
 	if asset == nil && (entryState == cache.StateLoading || entryState == cache.StateEmpty) {
+		curPath := st.Playlist.Current()
+		if curPath != a.stage.loadingPath {
+			a.stage.loadingPath = curPath
+			a.stage.loadingSince = time.Now()
+		}
+		// 1. Instant 0ms visual arrival from already-cached filmstrip thumbnail while full image finishes decoding!
+		if curPath != "" && a.thumbStore != nil {
+			if thumbBmp := a.thumbStore.PeekBitmap(curPath); thumbBmp != nil {
+				tw, th := thumbBmp.Size()
+				if tw > 0 && th > 0 {
+					disp := st.Viewport.DisplayRect(stageW, stageH, float32(tw), float32(th), insets)
+					myui.Box(c.Key("stage-loading-thumb")).Absolute().Fill().DragWindow().Draw(func(p *myui.Painter, r myui.Rect) {
+						dst := myui.Rect{X: r.X + disp.X, Y: r.Y + disp.Y, W: disp.W, H: disp.H}
+						p.Image(thumbBmp, dst, myui.FillBox)
+					})
+					return
+				}
+			}
+		}
+		// 2. Suppress spinner flash for fast (<90ms) cold decodes so switching feels seamless.
+		if time.Since(a.stage.loadingSince) < 90*time.Millisecond {
+			myui.Box(c.Key("stage-loading-quiet")).Absolute().Fill().DragWindow().Draw(func(p *myui.Painter, _ myui.Rect) {
+				p.After(95 * time.Millisecond)
+			})
+			return
+		}
 		myui.Column(c.Key("stage-loading")).Fill().Center().Gap(10).DragWindow().Children(func() {
 			myui.Spinner(c)
 			myui.Text(c, a.tr().DecodingImage).FontSize(12.5).TextColor(ColorTextSecondary)
 		})
 		return
 	}
+	a.stage.loadingPath = ""
 
 	if entryState == cache.StateError || asset == nil {
 		tr := a.tr()

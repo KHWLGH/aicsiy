@@ -1,8 +1,8 @@
 package ui
 
 import (
-	"fmt"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"aicsiy/internal/app"
@@ -107,11 +107,12 @@ func (a *AppUI) buildFilmstrip(c *myui.Context, stageW, imgW, imgH float32, inse
 					thumbH = 40
 				}
 
-				item := myui.Box(c.Key(fmt.Sprintf("fs-item-%d", idx))).
+				idxStr := strconv.Itoa(idx + 1)
+				item := myui.Box(c.Key("fs-item-" + strconv.Itoa(idx))).
 					Size(thumbW, thumbH).Radius(7).
 					Cursor(myui.CursorPointer).
-					Tooltip(fmt.Sprintf("%d / %d · %s", idx+1, total, name)).
-					Label(fmt.Sprintf("Thumb %d", idx+1))
+					Tooltip(idxStr + " / " + strconv.Itoa(total) + " · " + name).
+					Label("Thumb " + idxStr)
 
 				hovered := item.Hovered()
 				item.Draw(func(painter *myui.Painter, r myui.Rect) {

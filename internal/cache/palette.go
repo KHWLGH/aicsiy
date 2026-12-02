@@ -32,17 +32,51 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 		return nil
 	}
 
-	// Sample up to ~4096 pixels evenly across the thumbnail.
+	// Sample up to ~4096 pixels evenly across the thumbnail (zero-boxing direct slice fast paths).
 	stepX := max(w/64, 1)
 	stepY := max(h/64, 1)
 	samples := make([]oklab, 0, 4096)
-	for y := bounds.Min.Y; y < bounds.Max.Y; y += stepY {
-		for x := bounds.Min.X; x < bounds.Max.X; x += stepX {
-			c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
-			if c.A < 32 {
-				continue
+	switch m := img.(type) {
+	case *image.NRGBA:
+		for y := bounds.Min.Y; y < bounds.Max.Y; y += stepY {
+			row := m.Pix[(y-m.Rect.Min.Y)*m.Stride:]
+			for x := bounds.Min.X; x < bounds.Max.X; x += stepX {
+				off := (x - m.Rect.Min.X) * 4
+				if row[off+3] < 32 {
+					continue
+				}
+				samples = append(samples, srgbToOklab(row[off+0], row[off+1], row[off+2]))
 			}
-			samples = append(samples, srgbToOklab(c.R, c.G, c.B))
+		}
+	case *image.RGBA:
+		for y := bounds.Min.Y; y < bounds.Max.Y; y += stepY {
+			row := m.Pix[(y-m.Rect.Min.Y)*m.Stride:]
+			for x := bounds.Min.X; x < bounds.Max.X; x += stepX {
+				off := (x - m.Rect.Min.X) * 4
+				a := row[off+3]
+				if a < 32 {
+					continue
+				}
+				if a == 255 {
+					samples = append(samples, srgbToOklab(row[off+0], row[off+1], row[off+2]))
+				} else {
+					a32 := uint32(a)
+					r := uint8(min((uint32(row[off+0])*255+a32/2)/a32, 255))
+					g := uint8(min((uint32(row[off+1])*255+a32/2)/a32, 255))
+					b := uint8(min((uint32(row[off+2])*255+a32/2)/a32, 255))
+					samples = append(samples, srgbToOklab(r, g, b))
+				}
+			}
+		}
+	default:
+		for y := bounds.Min.Y; y < bounds.Max.Y; y += stepY {
+			for x := bounds.Min.X; x < bounds.Max.X; x += stepX {
+				c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+				if c.A < 32 {
+					continue
+				}
+				samples = append(samples, srgbToOklab(c.R, c.G, c.B))
+			}
 		}
 	}
 	if len(samples) == 0 {
@@ -174,12 +208,21 @@ func dist2Oklab(x, y oklab) float64 {
 	return dl*dl + da*da + db*db
 }
 
-func srgbToLinear(u uint8) float64 {
-	v := float64(u) / 255.0
-	if v <= 0.04045 {
-		return v / 12.92
+var srgbToLinearLUT = func() [256]float64 {
+	var t [256]float64
+	for i := 0; i < 256; i++ {
+		v := float64(i) / 255.0
+		if v <= 0.04045 {
+			t[i] = v / 12.92
+		} else {
+			t[i] = math.Pow((v+0.055)/1.055, 2.4)
+		}
 	}
-	return math.Pow((v+0.055)/1.055, 2.4)
+	return t
+}()
+
+func srgbToLinear(u uint8) float64 {
+	return srgbToLinearLUT[u]
 }
 
 func linearToSRGB(v float64) uint8 {

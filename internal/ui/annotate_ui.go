@@ -3166,6 +3166,15 @@ func (a *AppUI) ensureGradedMosaicThumb(path string, thumb *image.NRGBA, rec edi
 		return ch(0), ch(1), ch(2), ch(3)
 	}
 
+	var gradeEval editor.GradeEvaluator
+	if hasGrade {
+		var lutPtr *editor.CurveLUT256
+		if rec.HasCurveEdits() {
+			built := editor.BuildCurveLUT256(rec)
+			lutPtr = &built
+		}
+		gradeEval = editor.NewGradeEvaluator(rec, lutPtr)
+	}
 	for oy := 0; oy < oh; oy++ {
 		v := (float64(oy) + 0.5) / float64(oh)
 		dRow := oy * out.Stride
@@ -3199,7 +3208,7 @@ func (a *AppUI) ensureGradedMosaicThumb(path string, thumb *image.NRGBA, rec edi
 			}
 			r8, g8, b8, a8 := sampleBilinear(srcU, srcV)
 			if hasGrade {
-				rf, gf, bf := editor.EvalGradeSRGB(float64(r8)/255.0, float64(g8)/255.0, float64(b8)/255.0, rec)
+				rf, gf, bf := gradeEval.Eval(float64(r8)/255.0, float64(g8)/255.0, float64(b8)/255.0)
 				r8 = uint8(math.Round(clampF64(rf, 0, 1) * 255))
 				g8 = uint8(math.Round(clampF64(gf, 0, 1) * 255))
 				b8 = uint8(math.Round(clampF64(bf, 0, 1) * 255))

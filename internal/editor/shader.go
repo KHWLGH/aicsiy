@@ -5,6 +5,7 @@ import (
 	"image"
 	"math"
 	"sync"
+	"sync/atomic"
 
 	"aicsiy/internal/decoder"
 
@@ -16,8 +17,9 @@ import (
 var gradeShaderSrc string
 
 var (
-	gradeShaderOnce sync.Once
-	gradeShader     *shader.Shader
+	gradeShaderOnce  sync.Once
+	gradeShader      *shader.Shader
+	gradeShaderReady atomic.Bool
 	uHDRInput       shader.Uniform
 	uCICPPrimaries  shader.Uniform
 	uCICPTransfer   shader.Uniform
@@ -122,7 +124,13 @@ func ensureGradeShader() {
 		uSplitCompare = gradeShader.Uniform("SplitCompare")
 		uSplitPos = gradeShader.Uniform("SplitPos")
 		uShowClipping = gradeShader.Uniform("ShowClipping")
+		gradeShaderReady.Store(true)
 	})
+}
+
+// GradeShaderReady reports whether the grading shader AST/HLSL precompilation has finished.
+func GradeShaderReady() bool {
+	return gradeShaderReady.Load()
 }
 
 // PrecompileShaders compiles the Kage grading AST/HLSL off the main startup path.
@@ -390,7 +398,7 @@ func (g *GPUGrader) DrawBitmap(
 	physH := max(float64(dst.H)*dpiScale, 1.0)
 	shrink := max((ow*crop.Width())/physW, (oh*crop.Height())/physH)
 
-	if !p.Accelerated() || (g.FloatMode == 0 && !g.HDRInput && !hasColor && !hasWarp && !pixelated && !showClip && crop.IsFull() && shrink > 5.0) {
+	if !p.Accelerated() || (g.FloatMode == 0 && !g.HDRInput && !hasColor && !hasWarp && !pixelated && !showClip && crop.IsFull() && (shrink > 5.0 || !gradeShaderReady.Load())) {
 		if !p.Accelerated() {
 			fullW := dst.W / float32(crop.Width())
 			fullH := dst.H / float32(crop.Height())

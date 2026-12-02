@@ -109,6 +109,10 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 		built := BuildCurveLUT256(recipe)
 		curveLUT = &built
 	}
+	var gradeEval GradeEvaluator
+	if hasGrade {
+		gradeEval = NewGradeEvaluator(recipe, curveLUT)
+	}
 
 	sampleLumaAt := func(x, y, headroom float64) float64 {
 		nr, ng, nb, na := sample(x, y)
@@ -197,7 +201,7 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 							}
 							r, g, b = ApplySpatialDetailSRGB(r, g, b, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
 						}
-						r, g, b = EvalGradeSRGBWithLUT(r, g, b, recipe, curveLUT)
+						r, g, b = gradeEval.Eval(r, g, b)
 						r, g, b = ApplyVignetteSRGB(r, g, b, (float64(ox)+0.5)/float64(outW), (float64(oy)+0.5)/float64(outH), recipe.Vignette)
 						if isHDR {
 							r, g, b = radiance.Linear(r)*headroom, radiance.Linear(g)*headroom, radiance.Linear(b)*headroom

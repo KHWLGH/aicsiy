@@ -290,7 +290,8 @@ func startAsyncSettingsWriter() {
 	go func() {
 		for range pendingSaveSignal {
 			// Coalesce burst updates (e.g. 165Hz slider dragging or rapid wheel photo navigation)
-			time.Sleep(45 * time.Millisecond)
+			// so scrubbing never triggers repeated SSD fsync storms; OnBeforeQuit flushes synchronously.
+			time.Sleep(350 * time.Millisecond)
 			flushAllPendingSettings()
 		}
 	}()

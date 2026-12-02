@@ -126,6 +126,14 @@ type AppUI struct {
 	clearAnnotationsFn   func()
 }
 
+// PrecompileStartupShaders kicks off concurrent Kage->HLSL + DXBC disk-cache/D3DCompile
+// precompilation for the two primary Frame-1 shaders (Liquid Glass pill & image grader) on
+// background goroutines so Win32/D3D11 window creation overlaps shader warmup with zero Frame-1 stall.
+func PrecompileStartupShaders() {
+	go ensureStagePillShader()
+	go editor.PrecompileShaders()
+}
+
 // NewAppUI creates a new root UI controller bound to state.
 func NewAppUI(state *app.State) *AppUI {
 	a := &AppUI{
@@ -599,6 +607,7 @@ func (a *AppUI) View(c *myui.Context) {
 	c.Root().InputMethod(c.FocusTakesText() || a.annotateUI.EditingText)
 
 	st := a.State
+	st.ApplyPendingHydration()
 	a.stage.lastRotation90 = st.Viewport.Rotation90
 	if a.activeEditPath == "" && st.Playlist.Current() != "" {
 		a.activeEditPath = st.Playlist.Current()
@@ -694,14 +703,13 @@ func (a *AppUI) View(c *myui.Context) {
 	a.viewFrames++
 	if a.viewFrames == 1 && a.gpuWarmState.CompareAndSwap(0, 1) {
 		go func() {
-			// Delay background shader AST/DXBC precompilation until after Frame 1 and initial
-			// image decode settle. mygo's PrecompileEffect compiles & disk-caches DXBC completely
-			// off the main UI thread so startup never blocks on D3DCompile.
-			time.Sleep(220 * time.Millisecond)
+			// Primary Frame-1 shaders (stagePill & grade) are already precompiled in parallel at
+			// startup; warm secondary shaders (dial & alphaGrid) shortly after Frame 1 settles.
+			time.Sleep(60 * time.Millisecond)
+			ensureStagePillShader()
 			editor.PrecompileShaders()
 			ensureDialShader()
 			ensureAlphaGridShader()
-			ensureStagePillShader()
 			a.gpuWarmState.Store(2)
 		}()
 	}
@@ -716,6 +724,7 @@ func (a *AppUI) View(c *myui.Context) {
 			a.drawStageBackdropForm(p, r, rootAsset)
 		}
 		if a.gpuWarmState.CompareAndSwap(2, 3) {
+			a.grader.WarmupGPU(p)
 			_, _ = p.MeasureText(0, myui.Span{
 				Text:     "+0.0°",
 				Size:     11.5,

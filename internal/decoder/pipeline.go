@@ -249,6 +249,9 @@ func decodeThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGB
 	}
 
 	if format == FormatTIFF {
+		if fast := decodeThumbFastNative(data, FormatTIFF, maxSide, 0); fast != nil {
+			return fast, nil
+		}
 		img, err := tiff.Decode(bytes.NewReader(data))
 		if err != nil {
 			return nil, err
@@ -261,6 +264,11 @@ func decodeThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGB
 
 	switch format {
 	case FormatAVIF, FormatHEIC, FormatJXL:
+		if format == FormatHEIC {
+			if fast := decodeThumbFastNative(data, FormatHEIC, maxSide, 0); fast != nil {
+				return fast, nil
+			}
+		}
 		img, prim, tr, err := decodeNextGenThumbSource(format, data)
 		if err != nil {
 			return nil, err
@@ -271,7 +279,7 @@ func decodeThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGB
 		return MakePreview(img, maxSide), nil
 	}
 
-	if format == FormatJPEG || format == FormatJXR {
+	if format == FormatJPEG || format == FormatJXR || format == FormatWebP {
 		if fast := decodeThumbFastNative(data, format, maxSide, 0); fast != nil {
 			return fast, nil
 		}
@@ -399,8 +407,8 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 		}
 	}
 
-	// Fast Windows native SIMD WIC path for 8-bit SDR JPEG / PNG (3x-6x faster than scalar Go codecs).
-	if format == FormatJPEG || format == FormatPNG {
+	// Fast Windows native SIMD WIC path for 8-bit SDR JPEG / PNG / WebP (3x-10x faster than scalar Go codecs).
+	if format == FormatJPEG || format == FormatPNG || format == FormatWebP {
 		if nativeRGBA, hasAlpha, channels := decodeFastNativeRGBA(data, format); nativeRGBA != nil {
 			o := readEXIFOrientation(data)
 			if o <= 1 && fallbackOrient > 1 {
@@ -489,6 +497,32 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 }
 
 func decodeTIFF(path string, data []byte, size int64) (*Asset, error) {
+	if nativeRGBA, hasAlpha, channels := decodeFastNativeRGBA(data, FormatTIFF); nativeRGBA != nil {
+		o := readEXIFOrientation(data)
+		rgba := nativeRGBA
+		if o > 1 {
+			rgba = orientToRGBA(nativeRGBA, o)
+		}
+		bmp := ui.NewBitmap(rgba)
+		w, h := bmp.Size()
+		asset := &Asset{
+			Path:        path,
+			Format:      FormatTIFF,
+			FormatLabel: "TIFF",
+			FileSize:    size,
+			Width:       w,
+			Height:      h,
+			BitDepth:    8,
+			HasAlpha:    hasAlpha,
+			Channels:    channels,
+			Bitmap:      bmp,
+			base:        rgba,
+		}
+		previewSrc := asset.PrepareDisplayLevels()
+		asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
+		asset.Thumb = MakePreview(asset.Preview, 128)
+		return asset, nil
+	}
 	img, err := tiff.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, err

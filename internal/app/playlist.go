@@ -138,6 +138,10 @@ func (p *Playlist) Open(target string) (string, error) {
 	items := make([]fileItem, 0, len(entries))
 	selectedBase := filepath.Base(selected)
 	selectedFound := false
+	dirPrefix := dir
+	if !strings.HasSuffix(dirPrefix, string(os.PathSeparator)) {
+		dirPrefix += string(os.PathSeparator)
+	}
 
 	for _, e := range entries {
 		if e.IsDir() {
@@ -146,7 +150,7 @@ func (p *Playlist) Open(target string) (string, error) {
 		name := e.Name()
 		isSelected := selected != "" && strings.EqualFold(name, selectedBase)
 		if IsSupportedExt(name) || isSelected {
-			full := filepath.Join(dir, name)
+			full := dirPrefix + name
 			if isSelected && !strings.EqualFold(full, selected) {
 				isSelected = false
 			}
@@ -180,6 +184,27 @@ func (p *Playlist) Open(target string) (string, error) {
 	p.dir = dir
 	p.files = files
 	return p.files[p.index], nil
+}
+
+// OpenSingle primes the playlist with a single known absolute file path immediately (zero directory scan),
+// allowing full-resolution decoding to start in parallel while sibling files are discovered asynchronously.
+func (p *Playlist) OpenSingle(abs string) {
+	if abs == "" {
+		return
+	}
+	p.dir = filepath.Dir(abs)
+	p.files = []string{abs}
+	p.index = 0
+}
+
+// Adopt replaces the playlist contents with scanned while preserving the active file selection.
+func (p *Playlist) Adopt(scanned *Playlist) {
+	if scanned == nil || len(scanned.files) == 0 {
+		return
+	}
+	p.dir = scanned.dir
+	p.files = scanned.files
+	p.index = scanned.index
 }
 
 // OpenList replaces the playlist with an explicit list of image paths.
@@ -285,6 +310,54 @@ func (p *Playlist) Jump(idx int) (string, bool) {
 	}
 	p.index = idx
 	return p.files[p.index], true
+}
+
+// WindowIndicesDir returns unique valid indices ordered by browsing momentum:
+// ahead slots in the active travel direction (dir >= 0 forward, dir < 0 backward) are prioritized
+// first alongside the immediate opposite neighbor so rapid scrubbing stays 100% cache-resident.
+func (p *Playlist) WindowIndicesDir(ahead, behind, dir int) []int {
+	if ahead < 0 {
+		ahead = 0
+	}
+	if behind < 0 {
+		behind = 0
+	}
+	n := len(p.files)
+	if n == 0 || p.index < 0 {
+		return nil
+	}
+	step := 1
+	if dir < 0 {
+		step = -1
+	}
+	capN := ahead + behind + 1
+	seen := make(map[int]bool, capN)
+	out := make([]int, 0, capN)
+	add := func(idx int) {
+		idx = ((idx % n) + n) % n
+		if !seen[idx] {
+			seen[idx] = true
+			out = append(out, idx)
+		}
+	}
+	add(p.index)
+	// Prioritize +1, +2 in travel direction, then -1 (instant bounce-back), then +3..+ahead and -2..-behind.
+	if ahead >= 1 {
+		add(p.index + step)
+	}
+	if ahead >= 2 {
+		add(p.index + 2*step)
+	}
+	if behind >= 1 {
+		add(p.index - step)
+	}
+	for d := 3; d <= ahead; d++ {
+		add(p.index + d*step)
+	}
+	for d := 2; d <= behind; d++ {
+		add(p.index - d*step)
+	}
+	return out
 }
 
 // WindowIndices returns unique valid indices within [index-radius, index+radius]

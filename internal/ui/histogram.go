@@ -36,19 +36,20 @@ func (a *AppUI) buildHistogramCard(c *myui.Context, asset *decoder.Asset, compac
 				built := editor.BuildCurveLUT256(recCopy)
 				lutPtr = &built
 			}
+			gradeEval := editor.NewGradeEvaluator(recCopy, lutPtr)
 			tb := asset.Thumb.Bounds()
 			tw, th := max(tb.Dx(), 1), max(tb.Dy(), 1)
 			hasVig := recCopy.Vignette < -0.05 || recCopy.Vignette > 0.05
 			if !hasVig {
 				hist = cache.ComputeTransformedHistogram(asset.Thumb, func(r, g, b float64) (float64, float64, float64) {
-					return editor.EvalGradeSRGBWithLUT(r, g, b, recCopy, lutPtr)
+					return gradeEval.Eval(r, g, b)
 				})
 			} else {
 				// Sample with spatial UV when Vignette is active so histogram reflects edge darkening/brightening too
 				idx := 0
-				stepX := max(tw/96, 1)
+				stepX := max(tw/64, 1)
 				cols := max((tw+stepX-1)/stepX, 1)
-				stepY := max(th/96, 1)
+				stepY := max(th/64, 1)
 				rows := max((th+stepY-1)/stepY, 1)
 				hist = cache.ComputeTransformedHistogram(asset.Thumb, func(r, g, b float64) (float64, float64, float64) {
 					col := idx % cols
@@ -56,7 +57,7 @@ func (a *AppUI) buildHistogramCard(c *myui.Context, asset *decoder.Asset, compac
 					idx++
 					u := (float64(col) + 0.5) / float64(cols)
 					v := (float64(min(row, rows-1)) + 0.5) / float64(rows)
-					gr, gg, gb := editor.EvalGradeSRGBWithLUT(r, g, b, recCopy, lutPtr)
+					gr, gg, gb := gradeEval.Eval(r, g, b)
 					return editor.ApplyVignetteSRGB(gr, gg, gb, u, v, recCopy.Vignette)
 				})
 			}
