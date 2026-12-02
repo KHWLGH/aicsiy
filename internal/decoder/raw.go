@@ -20,7 +20,39 @@ func init() {
 	Register(FormatRAW, decodeRAW, decodeRAWSource)
 }
 
-func decodeRAW(_ context.Context, path string, data []byte) (*Asset, error) {
+// OpenRAWPreview extracts only the embedded JPEG preview from a Camera RAW file (<10ms)
+// so the active canvas displays an immediate image while full sensor demosaicing runs in
+// the background. Non-RAW files return (nil, nil) immediately with zero I/O.
+func OpenRAWPreview(ctx context.Context, path string) (*Asset, error) {
+	if !isRAWCandidateExt(path) || ctx.Err() != nil {
+		return nil, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	jpg, err := imgmeta.ExtractRAWPreviewReader(f, st.Size(), maxRawPreviewBytes)
+	if err != nil || len(jpg) == 0 || ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	var orient int
+	if meta, ok := imgmeta.Read(f, st.Size()); ok {
+		orient = meta.Orientation
+	}
+	return buildRAWAssetWithOrient(path, jpg, orient, st.Size())
+}
+
+func decodeRAW(ctx context.Context, path string, data []byte) (*Asset, error) {
+	if img, err := developBufferOrFile(ctx, path, data); err != nil {
+		return nil, err
+	} else if img != nil {
+		return AssetFromImage(path, FormatRAW, rawFormatLabel(path), int64(len(data)), img), nil
+	}
 	jpegBytes, err := ExtractRAWPreview(data, path)
 	if err != nil {
 		return nil, err
@@ -28,7 +60,13 @@ func decodeRAW(_ context.Context, path string, data []byte) (*Asset, error) {
 	return buildRAWAsset(path, jpegBytes, data, int64(len(data)))
 }
 
-func decodeRAWFile(_ context.Context, path string, fileSize int64) (*Asset, error) {
+func decodeRAWFile(ctx context.Context, path string, fileSize int64) (*Asset, error) {
+	if img, err := developBufferOrFile(ctx, path, nil); err != nil {
+		return nil, err
+	} else if img != nil {
+		return AssetFromImage(path, FormatRAW, rawFormatLabel(path), fileSize, img), nil
+	}
+
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -43,7 +81,6 @@ func decodeRAWFile(_ context.Context, path string, fileSize int64) (*Asset, erro
 		return buildRAWAssetWithOrient(path, jpegBytes, rawOrient, fileSize)
 	}
 
-	// Fallback for formats requiring full stream scan (e.g. legacy Olympus ORF without IFD pointers)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -75,7 +112,12 @@ func buildRAWAssetWithOrient(path string, jpegBytes []byte, fallbackOrient int, 
 	return asset, nil
 }
 
-func decodeRAWSource(_ context.Context, path string, data []byte) (image.Image, error) {
+func decodeRAWSource(ctx context.Context, path string, data []byte) (image.Image, error) {
+	if img, err := developBufferOrFile(ctx, path, data); err != nil {
+		return nil, err
+	} else if img != nil {
+		return img, nil
+	}
 	jpegBytes, err := ExtractRAWPreview(data, path)
 	if err != nil {
 		return nil, err
@@ -91,6 +133,52 @@ func decodeRAWSource(_ context.Context, path string, data []byte) (image.Image, 
 		return orientImage(img, o), nil
 	}
 	return img, nil
+}
+
+// developFile develops full-sensor RAW pixels from path when supported by the OS codec.
+func developFile(ctx context.Context, path string) (image.Image, error) {
+	return developBufferOrFile(ctx, path, nil)
+}
+
+func developBufferOrFile(ctx context.Context, path string, data []byte) (image.Image, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(data) == 0 && path != "" {
+		b, err := os.ReadFile(path)
+		if err == nil && len(b) > 0 {
+			data = b
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	img := developRAW(ctx, path, data)
+	if img == nil {
+		return nil, ctx.Err()
+	}
+	var orient int
+	if len(data) > 0 {
+		if meta, ok := imgmeta.Read(bytes.NewReader(data), int64(len(data))); ok {
+			orient = meta.Orientation
+		}
+		if orient <= 1 {
+			orient = readEXIFOrientation(data)
+		}
+	} else if path != "" {
+		if f, err := os.Open(path); err == nil {
+			if st, serr := f.Stat(); serr == nil {
+				if meta, ok := imgmeta.Read(f, st.Size()); ok {
+					orient = meta.Orientation
+				}
+			}
+			_ = f.Close()
+		}
+	}
+	if orient > 1 {
+		img = orientImage(img, orient)
+	}
+	return img, ctx.Err()
 }
 
 func rawFormatLabel(path string) string {

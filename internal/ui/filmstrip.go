@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
 
 	myui "github.com/egoist/mygo/ui"
@@ -74,6 +75,9 @@ func (a *AppUI) buildFilmstrip(c *myui.Context, stageW, imgW, imgH float32, inse
 			return false
 		})
 
+		curState, curAsset, _ := st.CurrentAsset()
+		primaryLoading := curState == cache.StateLoading && curAsset == nil
+
 		strip.Children(func() {
 			for idx := startIdx; idx < startIdx+maxVisible; idx++ {
 				idx := idx
@@ -81,13 +85,19 @@ func (a *AppUI) buildFilmstrip(c *myui.Context, stageW, imgW, imgH float32, inse
 				active := idx == curIdx
 				name := filepath.Base(p)
 
-				// Seed from RingCache if already resident, else load async via ThumbStore
+				// Seed from RingCache if already resident (including progressive RAW preview),
+				// and avoid scheduling new background thumbnail decodes while the active photo is still loading.
 				var bmp *myui.Bitmap
-				if _, cachedAsset, _ := st.Cache.Get(p); cachedAsset != nil && cachedAsset.Thumb != nil {
+				_, cachedAsset, _ := st.Cache.Get(p)
+				if cachedAsset != nil && cachedAsset.Thumb != nil {
 					a.thumbStore.Seed(p, cachedAsset.Thumb)
 					bmp = cachedAsset.EnsureThumbBitmap()
 				} else if a.thumbStore != nil {
-					bmp = a.thumbStore.Bitmap(p)
+					if primaryLoading {
+						bmp = a.thumbStore.PeekBitmap(p)
+					} else {
+						bmp = a.thumbStore.Bitmap(p)
+					}
 				}
 
 				thumbW := float32(48)

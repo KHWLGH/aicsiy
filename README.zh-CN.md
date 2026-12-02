@@ -2,9 +2,9 @@
 
 > [English](README.md) · **简体中文** · [更新日志 / Changelog](CHANGELOG.md)
 >
-> 推荐读音：`/ˈaɪ.siː/` · 纯 Go（`CGO_ENABLED=0`）原生 GPU 看图与 120Hz 快编标注工作台（`v0.9.0`）
+> 推荐读音：`/ˈaɪ.siː/` · Go 原生 GPU 看图与 120Hz 快编标注工作台（`v0.9.0`）
 
-灵感源自 r-906 的歌曲 *《あなたしか見えないの》(All I Can See Is You)*，**aicsiy** 是一款追求「眼里只有画面本身」的零遮挡暗房看图与 120Hz 轻量快编标注软件。它完全使用纯 Go 基于 [`egoist/mygo`](https://github.com/egoist/mygo)（`Direct3D 11` / `Metal` / `OpenGL`）与自定义 Kage GPU 着色器构建，无需 WebView2 或任何 CGo 依赖，即可呈现 Windows 11 原生暗色亚克力与 Apple 液态玻璃折射质感。
+灵感源自 r-906 的歌曲 *《あなたしか見えないの》(All I Can See Is You)*，**aicsiy** 是一款追求「眼里只有画面本身」的零遮挡暗房看图与 120Hz 轻量快编标注软件。它基于 [`egoist/mygo`](https://github.com/egoist/mygo)（`Direct3D 11` / `Metal` / `OpenGL`）与自定义 Kage GPU 着色器构建，使用原生绘制，即可呈现 Windows 11 原生暗色亚克力与 Apple 液态玻璃折射质感。
 
 ---
 
@@ -45,7 +45,8 @@
 ### 5. 交互式 HUD 通知与 28 种原生格式支持
 - **可复制 / 可关闭 HUD 提示**：右上角液态玻璃提示卡片支持单击直接复制提示内容（排查保存或报错信息尤其实用）与独立关闭按钮。
 - **独立设置中心与关于软件**：采用高可读性统一磨砂面板，包含「外观与暗房 / 看图与系统 / 快编与导出 / 快捷键与格式 / 关于软件」五大分类，版本号与运行环境、配置文件定位集中收纳于「关于软件」。
-- **28 种原生纯 Go 解码格式**：支持 PNG、JPEG、WebP、BMP、TIFF、SVG、GIF、APNG、AVIF、HEIC、HEIF、JXL、EXR、DDS、TGA、ICO、QOI、KRA、JXR，以及 CR2、CR3、NEF、ARW、DNG、RAF、ORF、RW2、PEF 等主流相机 RAW 格式，并在 Windows 上支持免管理员权限一键注册右键「打开方式」。
+- **图像格式与 RAW**。全程 `CGO_ENABLED=0` 纯 Go 实现，支持 PNG、JPEG、WebP、BMP、TIFF、SVG、GIF、APNG、AVIF、HEIC、HEIF、JXL、EXR、DDS、TGA、ICO、QOI、KRA、JXR 及九种相机 RAW 格式。打开 RAW 时先瞬时呈现机内预览（`<10ms`），随后通过 Windows 原生 `Microsoft Raw Image Decoder` / WIC 在同一画布无缝替换为全尺寸传感器显影原图（无可用系统解码器时回退至内嵌 JPEG 并在信息栏标明预览）；Windows 支持免管理员权限注册「打开方式」。
+- **HDR 查看、编辑与保存**。在 Windows 开启显示器 HDR 后，线性 EXR、带 PQ/HLG 标记的图片与增益图 AVIF 由 GPU 着色器直解并在 FP16 scRGB 交换链上实时呈现；缩放、裁剪、曝光、调色和分屏对比均以 120Hz 即时响应。SDR 屏幕自动应用色调映射；另存为 PNG 保留 16 位 BT.2020/PQ，JPEG 等 SDR 导出应用色调映射。
 
 ---
 
@@ -75,9 +76,10 @@ go run scripts/genicon.go
 # 运行完整测试套件（覆盖 7 个包、UI 交互测试与导出一致性验证）
 go test -count=1 ./...
 
-# Windows 纯 Go 单文件生产版编译（零 CGo、剔除 WebView2 与开发调试器冗余体积）
+# Windows 单文件纯 Go 构建（CGO_ENABLED=0，自动在系统缓存应用 patches/mygo-hdr.patch，无需任何 C/C++ 工具链）
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
-# 或直接使用 go build：
+
+# 标准零补丁直编（开箱即用，自动回退至标准交换链）
 CGO_ENABLED=0 go build -trimpath -tags "mygo_nowebview,mygo_noinspector,mygo_nodownload" -ldflags="-s -w -H=windowsgui" -o build/aicsiy.exe ./cmd/aicsiy
 
 # 跨平台编译示例（CGO_ENABLED=0）

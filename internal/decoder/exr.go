@@ -3,6 +3,7 @@ package decoder
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -10,6 +11,8 @@ import (
 	"io"
 	"math"
 	"strings"
+
+	"aicsiy/internal/radiance"
 )
 
 const (
@@ -67,18 +70,10 @@ func (h *exrHeader) scanlinesPerChunk() int {
 	}
 }
 
-func decodeEXR(r io.Reader) (image.Image, error) {
-	data, err := io.ReadAll(io.LimitReader(r, exrMaxBytes+1))
-	if err != nil {
-		return nil, err
-	}
+func decodeEXRBytes(ctx context.Context, data []byte) (image.Image, error) {
 	if len(data) > exrMaxBytes {
 		return nil, errors.New("OpenEXR file exceeds size limit")
 	}
-	return decodeEXRBytes(data)
-}
-
-func decodeEXRBytes(data []byte) (image.Image, error) {
 	if len(data) < 32 || data[0] != 0x76 || data[1] != 0x2F || data[2] != 0x31 || data[3] != 0x01 {
 		return nil, errors.New("not a valid OpenEXR file")
 	}
@@ -97,6 +92,7 @@ func decodeEXRBytes(data []byte) (image.Image, error) {
 	}
 	_ = flagLongNames
 
+	var chroma *[8]float64
 	var h exrHeader
 	h.tiled = verFlags&flagTiled != 0
 	pos := 8
@@ -134,6 +130,13 @@ func decodeEXRBytes(data []byte) (image.Image, error) {
 				return nil, err
 			}
 			h.channels = chs
+		case "chromaticities":
+			if attrType == "chromaticities" && len(val) == 32 {
+				chroma = new([8]float64)
+				for i := range chroma {
+					chroma[i] = float64(math.Float32frombits(binary.LittleEndian.Uint32(val[4*i:])))
+				}
+			}
 		case "compression":
 			if len(val) >= 1 {
 				h.compression = val[0]
@@ -198,6 +201,9 @@ func decodeEXRBytes(data []byte) (image.Image, error) {
 
 	chunkIdx := 0
 	for cy := 0; cy < height; cy += chunkH {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		for cx := 0; cx < width; cx += chunkW {
 			off := uint64(binary.LittleEndian.Uint64(data[pos+chunkIdx*8:]))
 			chunkIdx++
@@ -209,6 +215,9 @@ func decodeEXRBytes(data []byte) (image.Image, error) {
 			if h.tiled {
 				tx := int(int32(binary.LittleEndian.Uint32(hdrSlice[0:4])))
 				ty := int(int32(binary.LittleEndian.Uint32(hdrSlice[4:8])))
+				if tx < 0 || ty < 0 || tx >= nxChunks || ty >= nyChunks {
+					return nil, errors.New("invalid EXR tile coordinates")
+				}
 				dstX = tx * chunkW
 				dstY = ty * chunkH
 			} else {
@@ -247,7 +256,7 @@ func decodeEXRBytes(data []byte) (image.Image, error) {
 			chOff := 0
 			for ci, ch := range h.channels {
 				ss := ch.sampleSize()
-				var target []float32
+
 				isR, isG, isB, isA := ci == idxR, ci == idxG, ci == idxB, ci == idxA
 				if isR || isG || isB || isA {
 					for row := 0; row < ht; row++ {
@@ -270,32 +279,23 @@ func decodeEXRBytes(data []byte) (image.Image, error) {
 						}
 					}
 				}
-				_ = target
+
 				chOff += w * ss
 			}
 		}
 	}
 
-	out := image.NewNRGBA(image.Rect(0, 0, width, height))
-	for y := 0; y < height; y++ {
-		drow := out.Pix[y*out.Stride:]
-		pOff := y * width
-		for x := 0; x < width; x++ {
-			a := float32(1.0)
-			if planeA != nil {
-				a = sanitizeEXRAlpha(planeA[pOff+x])
-			}
-			r := tonemapEXRToSRGB8(planeR[pOff+x], a)
-			g := tonemapEXRToSRGB8(planeG[pOff+x], a)
-			b := tonemapEXRToSRGB8(planeB[pOff+x], a)
-			doff := x * 4
-			drow[doff+0] = r
-			drow[doff+1] = g
-			drow[doff+2] = b
-			drow[doff+3] = uint8(math.Round(float64(a) * 255.0))
+	depth := 16
+	for _, i := range []int{idxR, idxG, idxB, idxA} {
+		if i >= 0 && h.channels[i].typ != exrPixelHalf {
+			depth = 32
 		}
 	}
-	return out, nil
+	im := &radiance.Image{W: width, H: height, Depth: depth, R: planeR, G: planeG, B: planeB, A: planeA}
+	if chroma != nil && !im.ConvertChromaticities(*chroma) {
+		return nil, errors.New("invalid EXR chromaticities")
+	}
+	return im, nil
 }
 
 func readCString(b []byte, pos, maxLen int) (string, int, bool) {
@@ -611,43 +611,4 @@ func halfToFloat32(h uint16) float32 {
 	default:
 		return math.Float32frombits(sign | ((exp + (127 - 15)) << 23) | (mant << 13))
 	}
-}
-
-func sanitizeEXRAlpha(a float32) float32 {
-	if math.IsNaN(float64(a)) || a < 0 {
-		return 0
-	}
-	if a > 1 || math.IsInf(float64(a), 1) {
-		return 1
-	}
-	return a
-}
-
-// tonemapEXRToSRGB8 converts premultiplied linear HDR OpenEXR channel v to unpremultiplied 8-bit sRGB
-// via Reinhard tonemapping + exact sRGB transfer curve.
-func tonemapEXRToSRGB8(v, alpha float32) uint8 {
-	fv := float64(v)
-	if math.IsNaN(fv) || fv <= 0 {
-		return 0
-	}
-	if math.IsInf(fv, 1) {
-		return 255
-	}
-	if alpha > 1e-5 && alpha < 1.0 {
-		fv /= float64(alpha)
-	}
-	mapped := fv / (1.0 + fv)
-	var srgb float64
-	if mapped <= 0.0031308 {
-		srgb = 12.92 * mapped
-	} else {
-		srgb = 1.055*math.Pow(mapped, 1.0/2.4) - 0.055
-	}
-	if srgb <= 0 {
-		return 0
-	}
-	if srgb >= 1 {
-		return 255
-	}
-	return uint8(srgb*255.0 + 0.5)
 }

@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"aicsiy/internal/radiance"
+
 	"github.com/gen2brain/gav1d/avif"
 	"github.com/gen2brain/h265/heic"
 	"github.com/gen2brain/jxl"
@@ -27,13 +29,22 @@ func RenderEdited(src image.Image, recipe Recipe, rotation90 int, annotations []
 	if src == nil {
 		return nil
 	}
-	nrgba := toNRGBA(src)
-	sb := nrgba.Bounds()
+	return toNRGBA(RenderOutput(src, recipe, rotation90, annotations))
+}
+
+// RenderOutput retains the working precision through geometry, grading and export.
+func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []Annotation) image.Image {
+	if src == nil {
+		return nil
+	}
+	sb := src.Bounds()
 	sw, sh := sb.Dx(), sb.Dy()
 	if sw <= 0 || sh <= 0 {
-		return nrgba
+		return src
 	}
-
+	if rotation90%360 == 0 && !recipe.IsModified() && len(annotations) == 0 {
+		return src
+	}
 	rot := ((rotation90 % 360) + 360) % 360
 	rotSteps := rot / 90
 
@@ -48,7 +59,42 @@ func RenderEdited(src image.Image, recipe Recipe, rotation90 int, annotations []
 	outW := max(int(math.Round(float64(ow)*crop.Width())), 1)
 	outH := max(int(math.Round(float64(oh)*crop.Height())), 1)
 
-	dst := image.NewNRGBA(image.Rect(0, 0, outW, outH))
+	bounds := image.Rect(0, 0, outW, outH)
+	var dst image.Image
+	var sample func(x, y float64) (float64, float64, float64, float64)
+	var write func(x, y int, r, g, b, a float64)
+	linear, isHDR := src.(*radiance.Image)
+	deep := src.ColorModel() == color.NRGBA64Model || src.ColorModel() == color.RGBA64Model || src.ColorModel() == color.Gray16Model
+	switch {
+	case isHDR:
+		out := radiance.New(outW, outH)
+		dst = out
+		sample = wideSampler(sw, sh, linear.Straight)
+		write = func(x, y int, r, g, b, a float64) { out.Set(y*outW+x, r, g, b, a) }
+	case deep:
+		out := image.NewNRGBA64(bounds)
+		dst = out
+		read := radiance.StraightSampler(src)
+		sample = wideSampler(sw, sh, func(i int) (float64, float64, float64, float64) {
+			p := read(sb.Min.X+i%sw, sb.Min.Y+i/sw)
+			return float64(p.R) / 65535, float64(p.G) / 65535, float64(p.B) / 65535, float64(p.A) / 65535
+		})
+		write = func(x, y int, r, g, b, a float64) {
+			out.SetNRGBA64(x, y, color.NRGBA64{R: uint16(clamp01(r)*65535 + .5), G: uint16(clamp01(g)*65535 + .5), B: uint16(clamp01(b)*65535 + .5), A: uint16(clamp01(a)*65535 + .5)})
+		}
+	default:
+		out := image.NewNRGBA(bounds)
+		dst = out
+		input := toNRGBA(src)
+		sample = func(x, y float64) (float64, float64, float64, float64) { return sampleBilinearNRGBA(input, x, y) }
+		write = func(x, y int, r, g, b, a float64) {
+			out.SetNRGBA(x, y, color.NRGBA{R: uint8(clamp01(r)*255 + .5), G: uint8(clamp01(g)*255 + .5), B: uint8(clamp01(b)*255 + .5), A: uint8(clamp01(a)*255 + .5)})
+		}
+	}
+	exposure := math.Exp2(recipe.Exposure)
+	if isHDR {
+		recipe.Exposure = 0
+	}
 
 	aspect := float64(ow) / float64(oh)
 	hasWarp := math.Abs(recipe.StraightenDeg) > 0.005 || recipe.HasPerspectiveEdits()
@@ -64,10 +110,13 @@ func RenderEdited(src image.Image, recipe Recipe, rotation90 int, annotations []
 		curveLUT = &built
 	}
 
-	sampleLumaAt := func(x, y float64) float64 {
-		nr, ng, nb, na := sampleBilinearNRGBA(nrgba, x, y)
+	sampleLumaAt := func(x, y, headroom float64) float64 {
+		nr, ng, nb, na := sample(x, y)
 		if na <= 0.0001 {
 			return 0
+		}
+		if isHDR {
+			nr, ng, nb = radiance.SRGB(max(0, nr*exposure/headroom)), radiance.SRGB(max(0, ng*exposure/headroom)), radiance.SRGB(max(0, nb*exposure/headroom))
 		}
 		return 0.2126*nr + 0.7152*ng + 0.0722*nb
 	}
@@ -94,7 +143,7 @@ func RenderEdited(src image.Image, recipe Recipe, rotation90 int, annotations []
 			defer wg.Done()
 			for oy := y0; oy < y1; oy++ {
 				v := crop.Top + ((float64(oy)+0.5)/float64(outH))*crop.Height()
-				rowOff := oy * dst.Stride
+
 				for ox := 0; ox < outW; ox++ {
 					u := crop.Left + ((float64(ox)+0.5)/float64(outW))*crop.Width()
 
@@ -128,27 +177,33 @@ func RenderEdited(src image.Image, recipe Recipe, rotation90 int, annotations []
 
 					sx := srcU*float64(sw) - 0.5
 					sy := srcV*float64(sh) - 0.5
-					r, g, b, a := sampleBilinearNRGBA(nrgba, sx, sy)
+					r, g, b, a := sample(sx, sy)
+					if isHDR {
+						r, g, b = r*exposure, g*exposure, b*exposure
+					}
 					if a > 0.0001 && hasGrade {
+						headroom := 1.0
+						if isHDR {
+							headroom = max(1, r, g, b)
+							r, g, b = radiance.SRGB(max(0, r/headroom)), radiance.SRGB(max(0, g/headroom)), radiance.SRGB(max(0, b/headroom))
+						}
 						if hasSpatial {
 							var lumCross, lumDiag float64
 							if recipe.Sharpness > 0.05 {
-								lumCross = 0.25 * (sampleLumaAt(sx-1, sy) + sampleLumaAt(sx+1, sy) + sampleLumaAt(sx, sy-1) + sampleLumaAt(sx, sy+1))
+								lumCross = 0.25 * (sampleLumaAt(sx-1, sy, headroom) + sampleLumaAt(sx+1, sy, headroom) + sampleLumaAt(sx, sy-1, headroom) + sampleLumaAt(sx, sy+1, headroom))
 							}
 							if math.Abs(recipe.Clarity) > 0.05 {
-								lumDiag = 0.25 * (sampleLumaAt(sx-rClar, sy-rClar) + sampleLumaAt(sx+rClar, sy-rClar) + sampleLumaAt(sx-rClar, sy+rClar) + sampleLumaAt(sx+rClar, sy+rClar))
+								lumDiag = 0.25 * (sampleLumaAt(sx-rClar, sy-rClar, headroom) + sampleLumaAt(sx+rClar, sy-rClar, headroom) + sampleLumaAt(sx-rClar, sy+rClar, headroom) + sampleLumaAt(sx+rClar, sy+rClar, headroom))
 							}
 							r, g, b = ApplySpatialDetailSRGB(r, g, b, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
 						}
 						r, g, b = EvalGradeSRGBWithLUT(r, g, b, recipe, curveLUT)
 						r, g, b = ApplyVignetteSRGB(r, g, b, (float64(ox)+0.5)/float64(outW), (float64(oy)+0.5)/float64(outH), recipe.Vignette)
+						if isHDR {
+							r, g, b = radiance.Linear(r)*headroom, radiance.Linear(g)*headroom, radiance.Linear(b)*headroom
+						}
 					}
-
-					off := rowOff + ox*4
-					dst.Pix[off+0] = uint8(math.Round(clamp01(r) * 255.0))
-					dst.Pix[off+1] = uint8(math.Round(clamp01(g) * 255.0))
-					dst.Pix[off+2] = uint8(math.Round(clamp01(b) * 255.0))
-					dst.Pix[off+3] = uint8(math.Round(clamp01(a) * 255.0))
+					write(ox, oy, r, g, b, a)
 				}
 			}
 		}(yStart, yEnd)
@@ -156,7 +211,7 @@ func RenderEdited(src image.Image, recipe Recipe, rotation90 int, annotations []
 	wg.Wait()
 
 	if len(annotations) > 0 {
-		RasterizeAnnotations(dst, crop, annotations)
+		applyOutputAnnotations(dst, crop, annotations)
 	}
 	return dst
 }
@@ -182,6 +237,12 @@ func EncodeBytesWithQuality(img image.Image, ext string, jpegQuality int) ([]byt
 		jpegQuality = 92
 	}
 	var buf bytes.Buffer
+	hdr, wide := img.(*radiance.Image)
+	ext = strings.ToLower(strings.TrimSpace(ext))
+	pngOut := ext == "" || ext == ".png"
+	if wide && pngOut {
+		img = hdr.PQImage()
+	}
 	switch strings.ToLower(strings.TrimSpace(ext)) {
 	case ".jpg", ".jpeg":
 		if err := jpeg.Encode(&buf, flattenForJPEG(img), &jpeg.Options{Quality: jpegQuality}); err != nil {
@@ -196,7 +257,12 @@ func EncodeBytesWithQuality(img image.Image, ext string, jpegQuality int) ([]byt
 			return nil, err
 		}
 	case ".heic", ".heif":
-		if err := heic.Encode(&buf, img, heic.EncodeOptions{Quality: 82}); err != nil {
+		opts := heic.EncodeOptions{Quality: 82}
+		switch img.ColorModel() {
+		case color.NRGBA64Model, color.RGBA64Model, color.Gray16Model:
+			opts.BitDepth = 12
+		}
+		if err := heic.Encode(&buf, img, opts); err != nil {
 			return nil, err
 		}
 	case "", ".png":
@@ -205,6 +271,9 @@ func EncodeBytesWithQuality(img image.Image, ext string, jpegQuality int) ([]byt
 		}
 	default:
 		return nil, fmt.Errorf("unsupported export format %q", ext)
+	}
+	if wide && pngOut {
+		return radiance.TagPNG(buf.Bytes()), nil
 	}
 	return buf.Bytes(), nil
 }

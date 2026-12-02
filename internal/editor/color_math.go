@@ -20,8 +20,8 @@ func fastSRGBToLin(v float64) float64 {
 	v = clamp01(v)
 	x := v * 255.0
 	i := int(x)
-	if i <= 0 {
-		return srgbToLinLUT[0]
+	if i == 0 {
+		return math.Pow(v, 2.2)
 	}
 	if i >= 255 {
 		return srgbToLinLUT[255]

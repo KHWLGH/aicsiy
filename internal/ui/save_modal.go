@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"aicsiy/internal/app"
@@ -99,6 +100,10 @@ func (a *AppUI) openSaveChoiceModal(_ *myui.Context) {
 func (a *AppUI) saveOverwriteAndFinish(c *myui.Context) {
 	curPath := a.State.Playlist.Current()
 	ext := filepath.Ext(curPath)
+	if a.needsHDRCopy(ext) {
+		a.saveAsCopyAndFinish(c)
+		return
+	}
 	if curPath != "" && !editor.SupportsEncodeExt(ext) {
 		a.toastError(c, a.tr().ToastSaveFailed+"unsupported format "+ext)
 		return
@@ -119,9 +124,8 @@ func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 	recipe := a.Recipe
 	rot90 := a.State.Viewport.Rotation90
 	anns := a.Annotations.Clone().Items
-	prefFmt := a.State.Settings.ExportFormat
 	jpegQ := a.State.Settings.JPEGQuality
-	suggested := editor.SuggestCopyPathWithFormat(curPath, prefFmt)
+	suggested := a.suggestCopyPath(curPath)
 	tr := a.tr()
 
 	a.clearSavePrompt()
@@ -137,7 +141,7 @@ func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 				a.pushToastError(tr.ToastSaveFailed + err.Error())
 				return
 			}
-			rendered := editor.RenderEdited(src, recipe, rot90, anns)
+			rendered := editor.RenderOutput(src, recipe, rot90, anns)
 			data, err := editor.EncodeBytesWithQuality(rendered, filepath.Ext(dstPath), jpegQ)
 			if err != nil {
 				a.pushToastError(tr.ToastSaveFailed + err.Error())
@@ -166,6 +170,19 @@ func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 			a.pushToast(fmt.Sprintf(tr.ToastSavedCopyFmt, filepath.Base(savedPath)))
 		}()
 	})
+}
+
+func (a *AppUI) needsHDRCopy(ext string) bool {
+	_, asset, _ := a.State.CurrentAsset()
+	return asset != nil && asset.IsHDR() && !strings.EqualFold(ext, ".png")
+}
+
+func (a *AppUI) suggestCopyPath(path string) string {
+	format := a.State.Settings.ExportFormat
+	if (format == "" || format == "auto") && a.needsHDRCopy(filepath.Ext(path)) {
+		format = ".png"
+	}
+	return editor.SuggestCopyPathWithFormat(path, format)
 }
 
 func (a *AppUI) discardAndFinish(c *myui.Context) {

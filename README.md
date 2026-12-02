@@ -2,9 +2,9 @@
 
 > **English** · [简体中文](README.zh-CN.md) · [Changelog / 更新日志](CHANGELOG.md)
 >
-> Recommended pronunciation: `/ˈaɪ.siː/` · Pure Go (`CGO_ENABLED=0`) Native GPU Image Viewer & 120Hz Quick-Edit Workstation (`v0.9.0`)
+> Recommended pronunciation: `/ˈaɪ.siː/` · Go Native GPU Image Viewer & 120Hz Quick-Edit Workstation (`v0.9.0`)
 
-Inspired by r-906's *"あなたしか見えないの" (All I Can See Is You)*, **aicsiy** is a zero-occlusion darkroom image viewer and 120Hz quick-edit/annotation workstation built in pure Go on top of [`egoist/mygo`](https://github.com/egoist/mygo) (`Direct3D 11` / `Metal` / `OpenGL`) and custom Kage GPU shaders—delivering native Windows 11 Dark Acrylic and Apple Liquid Glass aesthetics with zero WebView2 or CGo dependencies.
+Inspired by r-906's *"あなたしか見えないの" (All I Can See Is You)*, **aicsiy** is a zero-occlusion darkroom image viewer and 120Hz quick-edit/annotation workstation built on top of [`egoist/mygo`](https://github.com/egoist/mygo) (`Direct3D 11` / `Metal` / `OpenGL`) and custom Kage GPU shaders—delivering native Windows 11 Dark Acrylic and Apple Liquid Glass aesthetics using native graphics APIs.
 
 ---
 
@@ -29,7 +29,8 @@ Inspired by r-906's *"あなたしか見えないの" (All I Can See Is You)*, *
 - **Interactive HUD Toasts, Dedicated Settings About Tab & 28 Native Formats**
   - Click-to-copy and dismissible top-right HUD notifications (ideal for copying error details).
   - Grounded unified Settings Center with **Appearance / Viewing & System / Edit & Export / Shortcuts & Codecs / About** (`v0.9.0` version badge, runtime/engine specs, one-click Copy Version Info, and Reveal Config).
-  - Pure-Go 28-format decoder (PNG, JPEG, WebP, BMP, TIFF, SVG, GIF, APNG, AVIF, HEIC, HEIF, JXL, EXR, DDS, TGA, ICO, QOI, KRA, JXR, plus CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2, PEF camera RAWs) and user-scope (`HKCU`, no Admin) Windows `"Open With"` registration.
+  - Image decoding covers PNG, JPEG, WebP, BMP, TIFF, SVG, GIF, APNG, AVIF, HEIC, HEIF, JXL, EXR, DDS, TGA, ICO, QOI, KRA, JXR and nine camera RAW formats (`CGO_ENABLED=0`, zero C/C++ dependencies). Opening a RAW file displays the embedded camera preview immediately (`<10ms`) and upgrades the same canvas in-place to the full-resolution sensor image via Windows' native `Microsoft Raw Image Decoder` / WIC codecs (falling back to the embedded JPEG only when no OS codec is available). Windows file associations use `HKCU`.
+  - Windows displays static HDR photos (linear EXR, CICP PQ/HLG PNG/HEIC/AVIF/JXL, and ISO 21496-1 Gain-Map AVIF) directly on the main canvas via GPU shader decoding and FP16 scRGB composition. Exposure, color, crop, zoom and split comparison update live at 120Hz. HDR PNG export writes 16-bit BT.2020/PQ samples with a `cICP` tag; JPEG and other SDR exports apply tone mapping.
 
 ---
 
@@ -59,9 +60,10 @@ go run scripts/genicon.go
 # Run full test suite (all 7 packages, including headless ui.Tester & WYSIWYG export parity tests)
 go test -count=1 ./...
 
-# Windows native GUI single-file production build with embedded icon & manifest (zero CGo, no WebView2/Inspector bloat)
+# Windows single-executable pure-Go release (CGO_ENABLED=0; applies patches/mygo-hdr.patch into OS cache)
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
-# Or directly via go build:
+
+# Plain standard Go build (also works out of the box without any local patch step)
 CGO_ENABLED=0 go build -trimpath -tags "mygo_nowebview,mygo_noinspector,mygo_nodownload" -ldflags="-s -w -H=windowsgui" -o build/aicsiy.exe ./cmd/aicsiy
 
 # Cross-compile from any host (CGO_ENABLED=0)

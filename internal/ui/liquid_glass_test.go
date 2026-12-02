@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"image"
 	"image/color"
 	"image/png"
@@ -10,6 +11,8 @@ import (
 	"testing"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/cache"
+	"aicsiy/internal/decoder"
 	"aicsiy/internal/i18n"
 
 	myui "github.com/egoist/mygo/ui"
@@ -475,3 +478,151 @@ func TestWelcomeHorizontalLiquidGlassLayout(t *testing.T) {
 		t.Fatalf("compact welcome cards overflowed or broke geometry: open=%+v folder=%+v paste=%+v", cOpen, cFolder, cPaste)
 	}
 }
+
+// TestWelcomeStaticAmbientSilkAndNoSwitchFlash verifies that:
+// 1. BgAmbient ("氛围流光") on the Welcome screen renders a rich static multi-hue silk-aurora
+//    backdrop (zero GPU shader compilation, zero animation loop) with darkroom text contrast.
+// 2. Switching from one image to a still-loading image in BgAmbient holds the previous photo's
+//    ambient aura (or uses the cached filmstrip thumbnail) and NEVER flashes back to the Welcome backdrop.
+func TestWelcomeStaticAmbientSilkAndNoSwitchFlash(t *testing.T) {
+	// 1. Static Welcome silk-aurora backdrop check
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangZH
+	st.BgStyle = app.BgAmbient
+	uiAmb := NewAppUI(st)
+	ttAmb := myui.NewTester(uiAmb.View, 960, 620)
+	ttAmb.Frame()
+	ambImg := ttAmb.Image()
+	maybeDumpGlassPNG(t, "welcome_static_ambient.png", ambImg)
+
+	var (
+		coolDominant int
+		warmRich     int
+		maxLuma      float64
+		minLuma      = 1.0
+	)
+	for y := 70; y < 560; y += 12 {
+		for x := 40; x < 920; x += 16 {
+			// Skip center welcome pill bounds
+			if x > 300 && x < 660 && y > 260 && y < 370 {
+				continue
+			}
+			px := pixelNRGBA(ambImg, x, y)
+			if px.A != 255 {
+				t.Fatalf("expected opaque static ambient backdrop at (%d,%d), got %v", x, y, px)
+			}
+			if int(px.B) > int(px.R)+18 && int(px.G) > int(px.R)+6 {
+				coolDominant++
+			}
+			if int(px.R) > int(px.G)+8 && int(px.B) > int(px.G)+18 {
+				warmRich++
+			}
+			luma := (0.2126*float64(px.R) + 0.7152*float64(px.G) + 0.0722*float64(px.B)) / 255.0
+			if luma > maxLuma {
+				maxLuma = luma
+			}
+			if luma < minLuma {
+				minLuma = luma
+			}
+		}
+	}
+	if coolDominant < 25 || warmRich < 25 {
+		t.Fatalf("expected static silk-aurora multi-hue cyan+violet flow, got coolDominant=%d warmRich=%d", coolDominant, warmRich)
+	}
+	if maxLuma-minLuma < 0.14 {
+		t.Fatalf("expected sculpted static silk luminance relief (>=0.14), got min=%.3f max=%.3f", minLuma, maxLuma)
+	}
+	if maxLuma > 0.64 {
+		t.Fatalf("static ambient backdrop too bright for darkroom text legibility: maxLuma=%.3f", maxLuma)
+	}
+
+	stDark := app.NewState(&fakeHost{})
+	stDark.Lang = i18n.LangZH
+	stDark.BgStyle = app.BgDarkroom
+	uiDark := NewAppUI(stDark)
+	ttDark := myui.NewTester(uiDark.View, 960, 620)
+	ttDark.Frame()
+	darkImg := ttDark.Image()
+
+	chromaMean := func(im *image.RGBA) float64 {
+		var sum float64
+		var n int
+		for y := 80; y < 540; y += 20 {
+			for x := 80; x < 880; x += 24 {
+				px := pixelNRGBA(im, x, y)
+				mx := max(max(int(px.R), int(px.G)), int(px.B))
+				mn := min(min(int(px.R), int(px.G)), int(px.B))
+				sum += float64(mx - mn)
+				n++
+			}
+		}
+		return sum / float64(n)
+	}
+	if ambC, darkC := chromaMean(ambImg), chromaMean(darkImg); ambC < darkC+18.0 {
+		t.Fatalf("expected BgAmbient static Welcome backdrop to be significantly richer than BgDarkroom: amb=%.1f dark=%.1f", ambC, darkC)
+	}
+
+	// 2. Switching from a warm red-orange photo to a still-loading next photo must NEVER flash Welcome backdrop!
+	dir := t.TempDir()
+	pathA := filepath.Join(dir, "photoA.png")
+	pathB := filepath.Join(dir, "photoB.png")
+	if err := os.WriteFile(pathA, []byte{1}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pathB, []byte{1}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	warmImg := image.NewNRGBA(image.Rect(0, 0, 64, 64))
+	for y := 0; y < 64; y++ {
+		for x := 0; x < 64; x++ {
+			warmImg.SetNRGBA(x, y, color.NRGBA{R: 230, G: 70, B: 20, A: 255})
+		}
+	}
+	warmAsset := decoder.AssetFromImage(pathA, decoder.FormatPNG, "PNG", 1024, warmImg)
+
+	blockNext := make(chan struct{})
+	defer close(blockNext)
+	readyA := make(chan struct{}, 1)
+	stSwitch := app.NewState(&fakeHost{})
+	stSwitch.BgStyle = app.BgAmbient
+	stSwitch.Cache = cache.NewRingCache(1, 1, func(ctx context.Context, p string) (*decoder.Asset, error) {
+		if p == pathA {
+			return warmAsset, nil
+		}
+		select {
+		case <-blockNext:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return warmAsset, nil
+	}, func(p string) {
+		if p == pathA {
+			select {
+			case readyA <- struct{}{}:
+			default:
+			}
+		}
+	})
+	stSwitch.OpenPaths([]string{pathA, pathB})
+	<-readyA
+
+	uiSw := NewAppUI(stSwitch)
+	ttSw := myui.NewTester(uiSw.View, 640, 400)
+	ttSw.Frame()
+	if uiSw.stage.ambientBmp == nil {
+		t.Fatal("expected photoA warm ambient aura to be cached")
+	}
+
+	// Now switch to photoB (which is blocked in StateLoading with asset == nil)
+	stSwitch.NextImage()
+	ttSw.Frame()
+	loadingImg := ttSw.Image()
+	// Sample upper-left corner stage margin (far from spinner/topbar): must stay warm red-amber (R > B + 20),
+	// NOT jump back to the blue/cyan Welcome silk backdrop (where B > R)!
+	bgPx := pixelNRGBA(loadingImg, 24, 120)
+	if int(bgPx.R) <= int(bgPx.B)+15 {
+		t.Fatalf("switching to loading photo flashed cool Welcome backdrop instead of holding previous warm aura: px=%v", bgPx)
+	}
+}
+

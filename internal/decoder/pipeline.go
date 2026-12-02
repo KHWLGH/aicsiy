@@ -15,8 +15,11 @@ import (
 	"sync"
 
 	"aicsiy/internal/imgmeta"
+	"aicsiy/internal/radiance"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/gen2brain/gav1d/avif"
+	"github.com/gen2brain/h265/heic"
 	_ "golang.org/x/image/bmp"
 	"golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
@@ -126,6 +129,12 @@ func DecodeThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGB
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	return decodeThumbnail(ctx, path, maxSide)
+}
+func decodeThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGBA, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if maxSide <= 0 {
 		maxSide = 128
 	}
@@ -144,6 +153,18 @@ func DecodeThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGB
 	format := Sniff(head[:n], path)
 
 	switch format {
+	case FormatAVIF, FormatHEIC:
+		_, _ = f.Seek(0, io.SeekStart)
+		var embedded image.Image
+		if format == FormatHEIC {
+			embedded, err = heic.DecodeThumbnail(f, heic.Options{AutoRotate: true})
+		} else {
+			embedded, err = avif.DecodeThumbnail(f, avif.Options{AutoRotate: true})
+		}
+		if err == nil && embedded != nil {
+			_ = f.Close()
+			return MakePreview(embedded, maxSide), nil
+		}
 	case FormatJPEG:
 		// Try embedded EXIF IFD1 thumbnail first (~15 KB vs multi-MB full photo) when aspect ratio matches.
 		if thumbBytes, mainOrient := imgmeta.ExtractEmbeddedThumbReader(f, size); len(thumbBytes) > 0 {
@@ -177,6 +198,9 @@ func DecodeThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGB
 				rawOrient = meta.Orientation
 			}
 			_ = f.Close()
+			if fast := decodeThumbFastNative(jpgBytes, FormatJPEG, maxSide, rawOrient); fast != nil {
+				return fast, nil
+			}
 			img, _, err := image.Decode(bytes.NewReader(jpgBytes))
 			if err != nil {
 				return nil, err
@@ -235,6 +259,33 @@ func DecodeThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGB
 		return MakePreview(img, maxSide), nil
 	}
 
+	switch format {
+	case FormatAVIF, FormatHEIC, FormatJXL:
+		img, prim, tr, err := decodeNextGenThumbSource(format, data)
+		if err != nil {
+			return nil, err
+		}
+		if tr == 16 || tr == 18 {
+			return MakePreview(radiance.CICPToSDRRGBA(MakePreview(img, maxSide), prim, tr), maxSide), nil
+		}
+		return MakePreview(img, maxSide), nil
+	}
+
+	if format == FormatJPEG || format == FormatJXR {
+		if fast := decodeThumbFastNative(data, format, maxSide, 0); fast != nil {
+			return fast, nil
+		}
+	}
+	if format == FormatPNG {
+		if prim, tr := radiance.PNGColor(data); tr != 16 && tr != 18 {
+			if fast := decodeThumbFastNative(data, FormatPNG, maxSide, 0); fast != nil {
+				return fast, nil
+			}
+		} else {
+			_ = prim
+		}
+	}
+
 	registryMu.RLock()
 	sh := sourceDecoders[format]
 	registryMu.RUnlock()
@@ -250,8 +301,11 @@ func DecodeThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGB
 	if err != nil {
 		return nil, err
 	}
-	if o := readEXIFOrientation(data); o > 1 {
-		img = orientToNRGBA(img, o)
+	img = applyEXIFOrientation(img, data)
+	if format == FormatPNG {
+		if prim, tr := radiance.PNGColor(data); tr == 16 || tr == 18 {
+			return MakePreview(radiance.CICPToSDRRGBA(MakePreview(img, maxSide), prim, tr), maxSide), nil
+		}
 	}
 	return MakePreview(img, maxSide), nil
 }
@@ -261,6 +315,11 @@ func DecodeThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGB
 func DecodeSource(ctx context.Context, path string) (image.Image, Format, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, FormatUnknown, err
+	}
+	if isRAWCandidateExt(path) {
+		if img, err := developFile(ctx, path); err != nil || img != nil {
+			return img, FormatRAW, err
+		}
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -313,7 +372,12 @@ func DecodeSource(ctx context.Context, path string) (image.Image, Format, error)
 		if err != nil {
 			return nil, format, err
 		}
-		return applyEXIFOrientation(img, data), format, nil
+		img = applyEXIFOrientation(img, data)
+		if format == FormatPNG {
+			prim, tr := radiance.PNGColor(data)
+			img = radiance.FromCICP(img, prim, tr)
+		}
+		return img, format, nil
 	}
 }
 
@@ -324,6 +388,48 @@ func decodeStandardBitmap(path string, format Format, data []byte, size int64) (
 func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []byte, size int64, fallbackOrient int) (*Asset, error) {
 	if format == FormatUnknown {
 		format = FormatPNG
+	}
+
+	if format == FormatPNG {
+		if prim, tr := radiance.PNGColor(data); tr == 16 || tr == 18 {
+			src, _, err := image.Decode(bytes.NewReader(data))
+			if err == nil {
+				return AssetFromCICP(path, format, string(format), size, applyEXIFOrientation(src, data), prim, tr), nil
+			}
+		}
+	}
+
+	// Fast Windows native SIMD WIC path for 8-bit SDR JPEG / PNG (3x-6x faster than scalar Go codecs).
+	if format == FormatJPEG || format == FormatPNG {
+		if nativeRGBA, hasAlpha, channels := decodeFastNativeRGBA(data, format); nativeRGBA != nil {
+			o := readEXIFOrientation(data)
+			if o <= 1 && fallbackOrient > 1 {
+				o = fallbackOrient
+			}
+			rgba := nativeRGBA
+			if o > 1 {
+				rgba = orientToRGBA(nativeRGBA, o)
+			}
+			bmp := ui.NewBitmap(rgba)
+			w, h := bmp.Size()
+			asset := &Asset{
+				Path:        path,
+				Format:      format,
+				FormatLabel: string(format),
+				FileSize:    size,
+				Width:       w,
+				Height:      h,
+				BitDepth:    8,
+				HasAlpha:    hasAlpha,
+				Channels:    channels,
+				Bitmap:      bmp,
+				base:        rgba,
+			}
+			previewSrc := asset.PrepareDisplayLevels()
+			asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
+			asset.Thumb = MakePreview(asset.Preview, 128)
+			return asset, nil
+		}
 	}
 
 	// Single-decode pipeline: decode once via Go stdlib/x-image, orient & convert in parallel to
@@ -357,10 +463,13 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 	rgba := orientToRGBA(src, o)
 	bmp := ui.NewBitmap(rgba)
 	w, h := bmp.Size()
-	preview := MakePreview(rgba, PreviewMaxSide)
-	thumb := MakePreview(preview, 128)
 
-	return &Asset{
+	var precision image.Image
+	if bitDepth > 8 {
+		precision = orientImage(src, o)
+	}
+	asset := &Asset{
+		wideSource:  precision,
 		Path:        path,
 		Format:      format,
 		FormatLabel: string(format),
@@ -371,9 +480,12 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 		HasAlpha:    hasAlpha,
 		Channels:    channels,
 		Bitmap:      bmp,
-		Thumb:       thumb,
-		Preview:     preview,
-	}, nil
+		base:        rgba,
+	}
+	previewSrc := asset.PrepareDisplayLevels()
+	asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
+	asset.Thumb = MakePreview(asset.Preview, 128)
+	return asset, nil
 }
 
 func decodeTIFF(path string, data []byte, size int64) (*Asset, error) {
@@ -386,9 +498,12 @@ func decodeTIFF(path string, data []byte, size int64) (*Asset, error) {
 	bitDepth, hasAlpha, channels := inspectImageChannels(img, FormatTIFF)
 	bmp := ui.NewBitmap(rgba)
 	w, h := bmp.Size()
-	preview := MakePreview(rgba, PreviewMaxSide)
-	thumb := MakePreview(preview, 128)
-	return &Asset{
+	var precision image.Image
+	if bitDepth > 8 {
+		precision = orientImage(img, o)
+	}
+	asset := &Asset{
+		wideSource:  precision,
 		Path:        path,
 		Format:      FormatTIFF,
 		FormatLabel: "TIFF",
@@ -399,13 +514,17 @@ func decodeTIFF(path string, data []byte, size int64) (*Asset, error) {
 		HasAlpha:    hasAlpha,
 		Channels:    channels,
 		Bitmap:      bmp,
-		Thumb:       thumb,
-		Preview:     preview,
-	}, nil
+		base:        rgba,
+	}
+	previewSrc := asset.PrepareDisplayLevels()
+	asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
+	asset.Thumb = MakePreview(asset.Preview, 128)
+	return asset, nil
 }
 
 func decodeSVG(path string, data []byte, size int64) (*Asset, error) {
-	svg, err := ui.ParseSVG(normalizeSVGData(data))
+	normalized := normalizeSVGData(data)
+	svg, err := ui.ParseSVG(normalized)
 	if err != nil {
 		return nil, err
 	}
@@ -462,6 +581,7 @@ func decodeSVG(path string, data []byte, size int64) (*Asset, error) {
 		Channels:       4,
 		Bitmap:         bmp,
 		SVG:            darkSVG,
+		svgData:        normalized,
 		SVGUnsupported: svg.Unsupported(),
 		Thumb:          thumb,
 		Preview:        preview,
@@ -536,13 +656,12 @@ func decodeAnimatedPNG(path string, data []byte, size int64) (*Asset, error) {
 
 // AssetFromImage wraps any decoded image.Image into an Asset with a zero-copy GPU bitmap and thumbnail.
 func AssetFromImage(path string, format Format, label string, size int64, img image.Image) *Asset {
+	wide, _ := img.(*radiance.Image)
 	bitDepth, hasAlpha, channels := inspectImageChannels(img, format)
 	rgba := orientToRGBA(img, 1)
 	bmp := ui.NewBitmap(rgba)
 	w, h := bmp.Size()
-	preview := MakePreview(rgba, PreviewMaxSide)
-	thumb := MakePreview(preview, 128)
-	return &Asset{
+	asset := &Asset{
 		Path:        path,
 		Format:      format,
 		FormatLabel: label,
@@ -553,16 +672,67 @@ func AssetFromImage(path string, format Format, label string, size int64, img im
 		HasAlpha:    hasAlpha,
 		Channels:    channels,
 		Bitmap:      bmp,
-		Thumb:       thumb,
-		Preview:     preview,
+		base:        rgba,
+		Linear:      wide,
 	}
+	previewSrc := asset.PrepareDisplayLevels()
+	asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
+	asset.Thumb = MakePreview(asset.Preview, 128)
+	if bitDepth > 8 || wide != nil {
+		asset.wideSource = img
+	}
+	// Pre-pack fit-view FP16 levels on background worker so UI thread never stalls on EXR open.
+	if wide != nil && hasNativeGPU16(bmp) {
+		asset.FloatBitmap(1)
+		if max(w, h) > 2560 {
+			asset.FloatBitmap(2)
+		}
+	}
+	return asset
+}
+
+// AssetFromCICP wraps a PQ (transfer=16) or HLG (transfer=18) image without CPU float32 planes:
+// GPU shader decodes PQ/HLG directly from the integer texture; SDR fallback uses fast LUTs.
+func AssetFromCICP(path string, format Format, label string, size int64, img image.Image, primaries, transfer uint16) *Asset {
+	if transfer != 16 && transfer != 18 {
+		return AssetFromImage(path, format, label, size, img)
+	}
+	bitDepth, hasAlpha, channels := inspectImageChannels(img, format)
+	rgba := radiance.CICPToSDRRGBA(img, primaries, transfer)
+	bmp := ui.NewBitmap(rgba)
+	w, h := bmp.Size()
+	asset := &Asset{
+		Path:          path,
+		Format:        format,
+		FormatLabel:   label,
+		FileSize:      size,
+		Width:         w,
+		Height:        h,
+		BitDepth:      bitDepth,
+		HasAlpha:      hasAlpha,
+		Channels:      channels,
+		Bitmap:        bmp,
+		base:          rgba,
+		CICPPrimaries: primaries,
+		CICPTransfer:  transfer,
+		wideSource:    img,
+	}
+	previewSrc := asset.PrepareDisplayLevels()
+	asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
+	asset.Thumb = MakePreview(asset.Preview, 128)
+	// Pre-pack fit-view RGBA16_UNORM levels on background worker so first frame is 0ms.
+	asset.CICPBitmap(1)
+	if max(w, h) > 2560 {
+		asset.CICPBitmap(2)
+	}
+	return asset
 }
 
 func inspectImageChannels(src image.Image, format Format) (bitDepth int, hasAlpha bool, channels int) {
 	bitDepth = 8
 	channels = 3
-	if format == FormatEXR {
-		bitDepth = 32
+	if wide, ok := src.(*radiance.Image); ok {
+		return wide.Depth, wide.A != nil, 3 + btoi(wide.A != nil)
 	}
 	if src == nil {
 		return bitDepth, false, channels
@@ -656,4 +826,11 @@ func isRAWCandidateExt(path string) bool {
 // MakeThumbnail creates a compact <= maxSide NRGBA thumbnail using area/box sampling.
 func MakeThumbnail(src image.Image, maxSide int) *image.NRGBA {
 	return MakePreview(src, maxSide)
+}
+
+func btoi(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
 }

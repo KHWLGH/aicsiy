@@ -16,6 +16,7 @@ import (
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
 	"aicsiy/internal/i18n"
+	"aicsiy/internal/radiance"
 
 	"github.com/egoist/mygo/plugins/glass"
 	myui "github.com/egoist/mygo/ui"
@@ -49,12 +50,12 @@ type AppUI struct {
 	touchpad   TouchpadState
 
 	// Non-destructive Quick Edit state, full Undo/Redo history & per-image session memory
-	Recipe           editor.Recipe
-	Annotations      editor.AnnotationStack
-	annotateUI       AnnotateUIState
-	grader           *editor.GPUGrader
-	dial             DialState
-	cropDrag         CropDragState
+	Recipe             editor.Recipe
+	Annotations        editor.AnnotationStack
+	annotateUI         AnnotateUIState
+	grader             *editor.GPUGrader
+	dial               DialState
+	cropDrag           CropDragState
 	activeEditPath     string
 	sessionEdits       map[string]*imageSession
 	editUndo           []editSnapshot
@@ -154,17 +155,74 @@ func NewAppUI(state *app.State) *AppUI {
 		}
 	}
 	a.metaStore = cache.NewMetaStore(notify)
-	a.thumbStore = cache.NewThumbStore(48, notify)
+	a.thumbStore = cache.NewThumbStore(128, notify)
 
 	a.drawImageHook = func(p *myui.Painter, _ myui.Rect, dst myui.Rect, asset *decoder.Asset) {
 		rec := a.Recipe
 		if a.State.Mode != app.ModeQuickEdit {
 			rec.SplitCompare = false
 		}
+		crop := rec.EffectiveCropBase()
+		if a.isCropAppliedOnStage() {
+			crop = rec.Crop
+		}
+		w, h := float64(asset.Width), float64(asset.Height)
+		if a.State.Viewport.Rotation90%180 != 0 {
+			w, h = h, w
+		}
+		dpi := float64(max(p.Scale(), 1))
+		shrink := min(w*crop.Width()/max(1, float64(dst.W)*dpi), h*crop.Height()/max(1, float64(dst.H)*dpi))
+		a.grader.FloatMode = 0
+		a.grader.HDRInput = false
+		a.grader.CICPPrimaries = 0
+		a.grader.CICPTransfer = 0
+		a.grader.GainMap = nil
+		var bmp *myui.Bitmap
+		if asset.IsHDR() && p.Accelerated() {
+			if fc, ok := any(p).(interface{ FloatCanvas() (bool, bool) }); ok {
+				if fp, hdr := fc.FloatCanvas(); fp {
+					mode := 3
+					if hdr {
+						mode = 2
+					}
+					switch {
+					case asset.Linear != nil:
+						a.grader.FloatMode = mode
+						bmp = asset.FloatBitmap(shrink)
+					case asset.CICPTransfer != 0:
+						a.grader.FloatMode = mode
+						a.grader.CICPPrimaries = asset.CICPPrimaries
+						a.grader.CICPTransfer = asset.CICPTransfer
+						bmp = asset.CICPBitmap(shrink)
+					case asset.GainMap != nil:
+						if hdr || rec.HasColorEdits() {
+							asset.EnsureGainMapBitmap()
+							a.grader.FloatMode = mode
+							a.grader.GainMap = asset.GainMap
+						}
+						bmp = asset.DisplayBitmap(shrink)
+					}
+				}
+			}
+		}
+		if bmp == nil {
+			if asset.IsHDR() && rec.HasColorEdits() && !a.CompareHoldActive && p.Accelerated() {
+				a.grader.HDRInput = true
+				a.grader.CICPPrimaries = asset.CICPPrimaries
+				a.grader.CICPTransfer = asset.CICPTransfer
+				if asset.GainMap != nil {
+					asset.EnsureGainMapBitmap()
+					a.grader.GainMap = asset.GainMap
+				}
+				bmp = asset.ProofBitmap(shrink)
+			} else {
+				bmp = asset.DisplayBitmap(shrink)
+			}
+		}
 		a.grader.DrawBitmap(
 			p,
 			dst,
-			asset.Bitmap,
+			bmp,
 			asset.Width,
 			asset.Height,
 			rec,
@@ -636,15 +694,15 @@ func (a *AppUI) View(c *myui.Context) {
 	a.viewFrames++
 	if a.viewFrames == 1 && a.gpuWarmState.CompareAndSwap(0, 1) {
 		go func() {
-			time.Sleep(20 * time.Millisecond)
+			// Delay background shader AST/DXBC precompilation until after Frame 1 and initial
+			// image decode settle. mygo's PrecompileEffect compiles & disk-caches DXBC completely
+			// off the main UI thread so startup never blocks on D3DCompile.
+			time.Sleep(220 * time.Millisecond)
 			editor.PrecompileShaders()
 			ensureDialShader()
 			ensureAlphaGridShader()
 			ensureStagePillShader()
 			a.gpuWarmState.Store(2)
-			if st.Host != nil {
-				st.Host.Update(func() {})
-			}
 		}()
 	}
 	// Paint full-window Ambient Glow / Studio Matte across the ENTIRE root (including underneath
@@ -666,14 +724,6 @@ func (a *AppUI) View(c *myui.Context) {
 				Features: "tnum",
 				Lang:     "en",
 			})
-			if p.Accelerated() {
-				a.grader.WarmupGPU(p)
-				dv := a.dial.ensureVals().Float(uDialOuterR, -10)
-				dialFig2Shader.Draw(p, myui.Rect{X: 0, Y: 0, W: 1, H: 1}, shader.Options{
-					BackdropBlur: 0,
-					Values:       dv,
-				})
-			}
 		}
 	})
 
@@ -1596,7 +1646,7 @@ func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
 			a.pushToastError(tr.ToastCopyFailed + err.Error())
 			return
 		}
-		rendered := editor.RenderEdited(src, recipe, rot90, anns)
+		rendered := editor.RenderOutput(src, recipe, rot90, anns)
 		pngBytes, err := editor.EncodeBytes(rendered, ".png")
 		if err != nil {
 			a.pushToastError(tr.ToastCopyFailed + err.Error())
@@ -1619,9 +1669,8 @@ func (a *AppUI) saveEditedCopy(c *myui.Context) {
 	recipe := a.Recipe
 	rot90 := a.State.Viewport.Rotation90
 	anns := a.Annotations.Clone().Items
-	prefFmt := a.State.Settings.ExportFormat
 	jpegQ := a.State.Settings.JPEGQuality
-	suggested := editor.SuggestCopyPathWithFormat(curPath, prefFmt)
+	suggested := a.suggestCopyPath(curPath)
 	tr := a.tr()
 
 	a.State.Host.SaveFileDialog(suggested, func(dstPath string) {
@@ -1635,7 +1684,7 @@ func (a *AppUI) saveEditedCopy(c *myui.Context) {
 				a.pushToastError(tr.ToastSaveFailed + err.Error())
 				return
 			}
-			rendered := editor.RenderEdited(src, recipe, rot90, anns)
+			rendered := editor.RenderOutput(src, recipe, rot90, anns)
 			data, err := editor.EncodeBytesWithQuality(rendered, filepath.Ext(dstPath), jpegQ)
 			if err != nil {
 				a.pushToastError(tr.ToastSaveFailed + err.Error())
@@ -1652,6 +1701,10 @@ func (a *AppUI) saveEditedCopy(c *myui.Context) {
 }
 
 func (a *AppUI) saveOverwriteCurrent(c *myui.Context) {
+	if a.needsHDRCopy(filepath.Ext(a.State.Playlist.Current())) {
+		a.saveEditedCopy(c)
+		return
+	}
 	a.saveOverwriteCurrentThen(c, nil)
 }
 
@@ -1686,7 +1739,11 @@ func (a *AppUI) saveOverwriteCurrentThen(c *myui.Context, onDone func()) {
 			a.pushToastError(tr.ToastSaveFailed + err.Error())
 			return
 		}
-		rendered := editor.RenderEdited(src, recipe, rot90, anns)
+		if _, hdr := src.(*radiance.Image); hdr && !strings.EqualFold(ext, ".png") {
+			a.pushToastError(tr.ToastSaveFailed + "HDR → PNG")
+			return
+		}
+		rendered := editor.RenderOutput(src, recipe, rot90, anns)
 		data, err := editor.EncodeBytesWithQuality(rendered, ext, jpegQ)
 		if err != nil {
 			a.pushToastError(tr.ToastSaveFailed + err.Error())

@@ -7,6 +7,7 @@ import (
 	"runtime"
 
 	"aicsiy/internal/app"
+ "aicsiy/internal/i18n"
 	"aicsiy/internal/cache"
 
 	myui "github.com/egoist/mygo/ui"
@@ -94,7 +95,10 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 
 				badge := "IMG"
 				if asset.PreviewOnly {
-					badge = "RAW"
+					badge = "JPEG preview"
+					if st.Lang == i18n.LangZH {
+						badge = "JPEG 预览"
+					}
 				} else if asset.AnimDecoder != nil {
 					badge = "ANIM"
 				} else if asset.SVG != nil {
@@ -105,11 +109,12 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 				if colorSpace == "" {
 					colorSpace = "sRGB"
 				}
-				bitBadge := "8-bit"
-				if asset.BitDepth == 16 {
-					bitBadge = "16-bit"
-				} else if asset.BitDepth >= 32 || asset.FormatLabel == "EXR" || asset.PreviewOnly {
-					bitBadge = "HDR"
+				bitBadge := fmt.Sprintf("%d-bit", asset.BitDepth)
+				if asset.IsHDR() {
+					colorSpace = "HDR"
+				}
+				if len(asset.Warnings) > 0 {
+					badge = asset.Warnings[0]
 				}
 
 				bppBadge := ""

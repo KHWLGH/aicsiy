@@ -132,14 +132,15 @@ func NewState(host WindowHost) *State {
 		BgStyle:    defCfg.BgStyle,
 		Settings:   defCfg,
 	}
-	s.Cache = cache.NewRingCache(2, 1, decoder.Decode, func(path string) {
+	workers := min(max(runtime.GOMAXPROCS(0)/2, 2), 3)
+	s.Cache = cache.NewRingCache(2, workers, decoder.Decode, func(path string) {
 		if s.OnAssetReady != nil {
 			s.OnAssetReady(path)
 		}
 		if s.Host != nil {
 			s.Host.Update(func() {})
 		}
-	})
+	}, decoder.OpenRAWPreview)
 	return s
 }
 

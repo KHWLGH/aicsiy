@@ -1,0 +1,490 @@
+// Package radiance stores scene-linear RGB in sRGB primaries. One unit is
+// reference white (203 cd/m² for PQ/HLG interchange).
+package radiance
+
+import (
+	"encoding/binary"
+	"hash/crc32"
+	"image"
+	"image/color"
+	"math"
+	"runtime"
+	"sync"
+)
+
+const White = 203.0
+
+// Image planes hold premultiplied light. An absent alpha plane means opaque.
+type Image struct {
+	W, H, Depth int
+	R, G, B, A  []float32
+	SDRSource   bool
+}
+
+func New(w, h int) *Image {
+	n := w * h
+	return &Image{
+		W: w, H: h, Depth: 32,
+		R: make([]float32, n),
+		G: make([]float32, n),
+		B: make([]float32, n),
+		A: make([]float32, n),
+	}
+}
+
+func (im *Image) Bounds() image.Rectangle { return image.Rect(0, 0, im.W, im.H) }
+func (im *Image) ColorModel() color.Model { return color.NRGBA64Model }
+
+func (im *Image) Alpha(i int) float64 {
+	if im.A == nil {
+		return 1
+	}
+	return Clamp(float64(im.A[i]))
+}
+
+func (im *Image) Straight(i int) (r, g, b, a float64) {
+	a = im.Alpha(i)
+	if a == 0 {
+		return
+	}
+	return float64(im.R[i]) / a, float64(im.G[i]) / a, float64(im.B[i]) / a, a
+}
+
+func (im *Image) Set(i int, r, g, b, a float64) {
+	im.R[i], im.G[i], im.B[i] = float32(r*a), float32(g*a), float32(b*a)
+	if im.A == nil {
+		if a == 1 {
+			return
+		}
+		im.A = make([]float32, len(im.R))
+		for j := range im.A {
+			im.A[j] = 1
+		}
+	}
+	im.A[i] = float32(a)
+}
+
+func Clamp(v float64) float64 {
+	if !(v > 0) {
+		return 0
+	}
+	return min(v, 1)
+}
+
+func SRGB(v float64) float64 {
+	if v <= 0.0031308 {
+		return 12.92 * v
+	}
+	return 1.055*math.Pow(v, 1/2.4) - 0.055
+}
+
+func Linear(v float64) float64 {
+	if v <= 0.04045 {
+		return v / 12.92
+	}
+	return math.Pow((v+0.055)/1.055, 2.4)
+}
+
+// SDR maps scene-linear sRGB to [0..1] sRGB with a luminance-preserving Reinhard shoulder.
+func SDR(r, g, b float64) (float64, float64, float64) {
+	k := 1 / (1 + max(0, 0.2126*r+0.7152*g+0.0722*b))
+	return Clamp(SRGB(r * k)), Clamp(SRGB(g * k)), Clamp(SRGB(b * k))
+}
+
+func u16(v float64) uint16                { return uint16(Clamp(v)*65535 + 0.5) }
+func (im *Image) At(x, y int) color.Color { return im.NRGBA64At(x, y) }
+
+func (im *Image) RGBA64At(x, y int) color.RGBA64 {
+	r, g, b, a := im.NRGBA64At(x, y).RGBA()
+	return color.RGBA64{R: uint16(r), G: uint16(g), B: uint16(b), A: uint16(a)}
+}
+
+func (im *Image) NRGBA64At(x, y int) color.NRGBA64 {
+	if !image.Pt(x, y).In(im.Bounds()) {
+		return color.NRGBA64{}
+	}
+	r, g, b, a := im.Straight(y*im.W + x)
+	r, g, b = SDR(r, g, b)
+	return color.NRGBA64{R: u16(r), G: u16(g), B: u16(b), A: u16(a)}
+}
+
+const (
+	m1 = 2610.0 / 16384
+	m2 = 2523.0 / 32
+	c1 = 3424.0 / 4096
+	c2 = 2413.0 / 128
+	c3 = 2392.0 / 128
+)
+
+func PQToLinear(v float64) float64 {
+	p := math.Pow(Clamp(v), 1/m2)
+	return 10000 / White * math.Pow(max(p-c1, 0)/(c2-c3*p), 1/m1)
+}
+
+func ToPQ(v float64) float64 {
+	p := math.Pow(Clamp(v*White/10000), m1)
+	return math.Pow((c1+c2*p)/(1+c3*p), m2)
+}
+
+func hlgInvOETF(v float64) float64 {
+	if v <= 0.5 {
+		return v * v / 3
+	}
+	return (math.Exp((v-0.55991073)/0.17883277) + 0.28466892) / 12
+}
+
+var decodePQTable = sync.OnceValue(func() *[65536]float32 {
+	var table [65536]float32
+	for i := range table {
+		table[i] = float32(PQToLinear(float64(i) / 65535))
+	}
+	return &table
+})
+
+var decodeHLGTable = sync.OnceValue(func() *[65536]float32 {
+	var table [65536]float32
+	for i := range table {
+		table[i] = float32(hlgInvOETF(float64(i) / 65535))
+	}
+	return &table
+})
+
+// srgbByteLUT maps linear [0..1] (quantized to 8192 steps) to 8-bit sRGB with zero math.Pow calls.
+var srgbByteLUT = sync.OnceValue(func() *[8193]uint8 {
+	var lut [8193]uint8
+	for i := range lut {
+		lut[i] = uint8(Clamp(SRGB(float64(i)/8192.0))*255.0 + 0.5)
+	}
+	return &lut
+})
+
+var proxyPQTable = sync.OnceValue(func() *[65536]float32 {
+	var table [65536]float32
+	for i := range table {
+		v := float64(i) / 65535
+		table[i] = float32(ToPQ(v * v * (10000 / White)))
+	}
+	return &table
+})
+
+func parallelRows(h int, fn func(y0, y1 int)) {
+	if h <= 0 {
+		return
+	}
+	workers := min(runtime.GOMAXPROCS(0), max(1, h/32))
+	if workers <= 1 {
+		fn(0, h)
+		return
+	}
+	rows := (h + workers - 1) / workers
+	var wg sync.WaitGroup
+	for y0 := 0; y0 < h; y0 += rows {
+		y1 := min(h, y0+rows)
+		wg.Add(1)
+		go func(a, b int) {
+			defer wg.Done()
+			fn(a, b)
+		}(y0, y1)
+	}
+	wg.Wait()
+}
+
+// ToSDRRGBA tone-maps a linear radiance.Image into a premultiplied 8-bit RGBA buffer
+// in parallel using LUTs (zero per-pixel math.Pow calls).
+func ToSDRRGBA(im *Image) *image.RGBA {
+	if im == nil {
+		return nil
+	}
+	w, h := im.W, im.H
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	lut := srgbByteLUT()
+	hasA := im.A != nil
+
+	parallelRows(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			row := dst.Pix[y*dst.Stride:]
+			base := y * w
+			for x := 0; x < w; x++ {
+				i := base + x
+				a := float32(1)
+				if hasA {
+					a = min(max(im.A[i], 0), 1)
+				}
+				if a <= 0 {
+					clear(row[4*x : 4*x+4])
+					continue
+				}
+				invA := 1 / a
+				r := max(im.R[i]*invA, 0)
+				g := max(im.G[i]*invA, 0)
+				b := max(im.B[i]*invA, 0)
+				k := 1 / (1 + 0.2126*r + 0.7152*g + 0.0722*b)
+				sr := lut[min(int(r*k*8192+0.5), 8192)]
+				sg := lut[min(int(g*k*8192+0.5), 8192)]
+				sb := lut[min(int(b*k*8192+0.5), 8192)]
+				if a >= 0.9999 {
+					row[4*x], row[4*x+1], row[4*x+2], row[4*x+3] = sr, sg, sb, 255
+				} else {
+					ab := uint8(a*255 + 0.5)
+					row[4*x] = uint8((uint32(sr)*uint32(ab) + 127) / 255)
+					row[4*x+1] = uint8((uint32(sg)*uint32(ab) + 127) / 255)
+					row[4*x+2] = uint8((uint32(sb)*uint32(ab) + 127) / 255)
+					row[4*x+3] = ab
+				}
+			}
+		}
+	})
+	return dst
+}
+
+// CICPToSDRRGBA tone-maps a PQ (transfer=16) or HLG (transfer=18) image directly to
+// premultiplied 8-bit SDR RGBA in parallel using LUTs without allocating float32 planes.
+func CICPToSDRRGBA(src image.Image, primaries, transfer uint16) *image.RGBA {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	if w <= 0 || h <= 0 {
+		return dst
+	}
+	var trLUT *[65536]float32
+	if transfer == 16 {
+		trLUT = decodePQTable()
+	} else {
+		trLUT = decodeHLGTable()
+	}
+	srgbLUT := srgbByteLUT()
+	read := StraightSampler(src)
+
+	parallelRows(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			row := dst.Pix[y*dst.Stride:]
+			sy := b.Min.Y + y
+			for x := 0; x < w; x++ {
+				p := read(b.Min.X+x, sy)
+				if p.A == 0 {
+					clear(row[4*x : 4*x+4])
+					continue
+				}
+				r, g, bl := trLUT[p.R], trLUT[p.G], trLUT[p.B]
+				switch primaries {
+				case 9:
+					r, g, bl = 1.660491*r-.587641*g-.072850*bl, -.124550*r+1.132900*g-.008349*bl, -.018151*r-.100579*g+1.118730*bl
+				case 12:
+					r, g, bl = 1.224745*r-.224904*g, -.042058*r+1.042081*g, -.019642*r-.078655*g+1.098537*bl
+				}
+				if transfer == 18 {
+					lum := max(float32(0), 0.2126*r+0.7152*g+0.0722*bl)
+					if lum > 0 {
+						// Fast x^0.2 via exp(0.2*log) only once per pixel for HLG OOTF
+						scale := float32((1000.0 / White) * math.Pow(float64(lum), 0.2))
+						r, g, bl = r*scale, g*scale, bl*scale
+					}
+				}
+				r, g, bl = max(r, 0), max(g, 0), max(bl, 0)
+				k := 1 / (1 + 0.2126*r + 0.7152*g + 0.0722*bl)
+				sr := srgbLUT[min(int(r*k*8192+0.5), 8192)]
+				sg := srgbLUT[min(int(g*k*8192+0.5), 8192)]
+				sb := srgbLUT[min(int(bl*k*8192+0.5), 8192)]
+				if p.A == 65535 {
+					row[4*x], row[4*x+1], row[4*x+2], row[4*x+3] = sr, sg, sb, 255
+				} else {
+					ab := uint8((uint32(p.A) + 128) / 257)
+					row[4*x] = uint8((uint32(sr)*uint32(ab) + 127) / 255)
+					row[4*x+1] = uint8((uint32(sg)*uint32(ab) + 127) / 255)
+					row[4*x+2] = uint8((uint32(sb)*uint32(ab) + 127) / 255)
+					row[4*x+3] = ab
+				}
+			}
+		}
+	})
+	return dst
+}
+
+func (im *Image) PQProxy() *image.RGBA {
+	dst := image.NewRGBA(im.Bounds())
+	table := proxyPQTable()
+	w := im.W
+	parallelRows(im.H, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			for x := 0; x < w; x++ {
+				i := y*w + x
+				r, g, b, a := im.Straight(i)
+				r, g, b = toBT2020(r, g, b)
+				a255 := a * 255
+				code := func(light float64) byte {
+					idx := int(math.Sqrt(Clamp(light*(White/10000)))*65535 + 0.5)
+					return byte(float64(table[idx])*a255 + 0.5)
+				}
+				dst.Pix[4*i] = code(r)
+				dst.Pix[4*i+1] = code(g)
+				dst.Pix[4*i+2] = code(b)
+				dst.Pix[4*i+3] = byte(a255 + 0.5)
+			}
+		}
+	})
+	return dst
+}
+
+func toBT2020(r, g, b float64) (float64, float64, float64) {
+	return .627404*r + .329283*g + .043313*b, .069097*r + .919540*g + .011362*b, .016391*r + .088013*g + .895595*b
+}
+
+// StraightSampler avoids boxing each high-depth pixel through color.Color.
+func StraightSampler(src image.Image) func(int, int) color.NRGBA64 {
+	switch im := src.(type) {
+	case *image.NRGBA64:
+		return im.NRGBA64At
+	case *image.NRGBA:
+		return func(x, y int) color.NRGBA64 {
+			c := im.NRGBAAt(x, y)
+			return color.NRGBA64{
+				R: uint16(c.R) * 257,
+				G: uint16(c.G) * 257,
+				B: uint16(c.B) * 257,
+				A: uint16(c.A) * 257,
+			}
+		}
+	case *image.RGBA:
+		return func(x, y int) color.NRGBA64 {
+			c := im.RGBAAt(x, y)
+			if c.A == 0 {
+				return color.NRGBA64{}
+			}
+			if c.A == 255 {
+				return color.NRGBA64{R: uint16(c.R) * 257, G: uint16(c.G) * 257, B: uint16(c.B) * 257, A: 65535}
+			}
+			a := uint32(c.A)
+			return color.NRGBA64{
+				R: uint16(min((uint32(c.R)*65535+a/2)/a, 65535)),
+				G: uint16(min((uint32(c.G)*65535+a/2)/a, 65535)),
+				B: uint16(min((uint32(c.B)*65535+a/2)/a, 65535)),
+				A: uint16(a * 257),
+			}
+		}
+	case *image.Gray16:
+		return func(x, y int) color.NRGBA64 {
+			v := im.Gray16At(x, y).Y
+			return color.NRGBA64{R: v, G: v, B: v, A: 65535}
+		}
+	case interface{ NRGBA64At(int, int) color.NRGBA64 }:
+		return im.NRGBA64At
+	}
+	return func(x, y int) color.NRGBA64 {
+		return color.NRGBA64Model.Convert(src.At(x, y)).(color.NRGBA64)
+	}
+}
+
+// FromCICP converts a PQ (16) or HLG (18) image into scene-linear sRGB for high-precision export.
+func FromCICP(src image.Image, primaries, transfer uint16) image.Image {
+	if transfer != 16 && transfer != 18 {
+		return src
+	}
+	b := src.Bounds()
+	im := New(b.Dx(), b.Dy())
+	im.Depth = 8
+	switch src.ColorModel() {
+	case color.NRGBA64Model, color.RGBA64Model, color.Gray16Model:
+		im.Depth = 16
+	}
+	read := StraightSampler(src)
+	var pq *[65536]float32
+	var hlg *[65536]float32
+	if transfer == 16 {
+		pq = decodePQTable()
+	} else {
+		hlg = decodeHLGTable()
+	}
+
+	var anyTransparent bool
+	var mu sync.Mutex
+	parallelRows(im.H, func(y0, y1 int) {
+		localTrans := false
+		for y := y0; y < y1; y++ {
+			for x := 0; x < im.W; x++ {
+				p := read(b.Min.X+x, b.Min.Y+y)
+				if p.A != 65535 {
+					localTrans = true
+				}
+				var r, g, bl float64
+				if transfer == 16 {
+					r, g, bl = float64(pq[p.R]), float64(pq[p.G]), float64(pq[p.B])
+				} else {
+					r, g, bl = float64(hlg[p.R]), float64(hlg[p.G]), float64(hlg[p.B])
+				}
+				switch primaries {
+				case 9:
+					r, g, bl = 1.660491*r-.587641*g-.072850*bl, -.124550*r+1.132900*g-.008349*bl, -.018151*r-.100579*g+1.118730*bl
+				case 12:
+					r, g, bl = 1.224745*r-.224904*g, -.042058*r+1.042081*g, -.019642*r-.078655*g+1.098537*bl
+				}
+				if transfer == 18 {
+					k := 1000 / White * math.Pow(max(0, .2126*r+.7152*g+.0722*bl), .2)
+					r, g, bl = r*k, g*k, bl*k
+				}
+				a := float64(p.A) / 65535
+				i := y*im.W + x
+				im.R[i], im.G[i], im.B[i] = float32(r*a), float32(g*a), float32(bl*a)
+				im.A[i] = float32(a)
+			}
+		}
+		if localTrans {
+			mu.Lock()
+			anyTransparent = true
+			mu.Unlock()
+		}
+	})
+	if !anyTransparent {
+		im.A = nil
+	}
+	return im
+}
+
+// PQImage is a straight-alpha, BT.2020/PQ 16-bit interchange image.
+func (im *Image) PQImage() *image.NRGBA64 {
+	dst := image.NewNRGBA64(im.Bounds())
+	w := im.W
+	parallelRows(im.H, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			row := dst.Pix[y*dst.Stride:]
+			for x := 0; x < w; x++ {
+				r, g, b, a := im.Straight(y*w + x)
+				r, g, b = toBT2020(r, g, b)
+				rq, gq, bq, aq := u16(ToPQ(r)), u16(ToPQ(g)), u16(ToPQ(b)), u16(a)
+				i := x * 8
+				row[i], row[i+1] = uint8(rq>>8), uint8(rq)
+				row[i+2], row[i+3] = uint8(gq>>8), uint8(gq)
+				row[i+4], row[i+5] = uint8(bq>>8), uint8(bq)
+				row[i+6], row[i+7] = uint8(aq>>8), uint8(aq)
+			}
+		}
+	})
+	return dst
+}
+
+func TagPNG(data []byte) []byte {
+	chunk := []byte{0, 0, 0, 4, 'c', 'I', 'C', 'P', 9, 16, 0, 1, 0, 0, 0, 0}
+	binary.BigEndian.PutUint32(chunk[12:], crc32.ChecksumIEEE(chunk[4:12]))
+	out := make([]byte, 0, len(data)+16)
+	out = append(out, data[:33]...)
+	out = append(out, chunk...)
+	return append(out, data[33:]...)
+}
+
+func PNGColor(data []byte) (uint16, uint16) {
+	for p := 8; p+12 <= len(data); {
+		n := int64(binary.BigEndian.Uint32(data[p:]))
+		if n > int64(len(data)-p-12) {
+			break
+		}
+		switch string(data[p+4 : p+8]) {
+		case "IDAT":
+			return 0, 0
+		case "cICP":
+			if n == 4 && data[p+10] == 0 && data[p+11] == 1 && crc32.ChecksumIEEE(data[p+4:p+12]) == binary.BigEndian.Uint32(data[p+12:]) {
+				return uint16(data[p+8]), uint16(data[p+9])
+			}
+		}
+		p += int(n) + 12
+	}
+	return 0, 0
+}

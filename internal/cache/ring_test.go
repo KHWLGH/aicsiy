@@ -65,3 +65,36 @@ func TestRingCachePrefetchAndEviction(t *testing.T) {
 		t.Fatalf("Len() after slide = %d, want 5", rc.Len())
 	}
 }
+
+func TestProgressiveRAWOpen(t *testing.T) {
+	preview, full := &decoder.Asset{PreviewOnly: true, Width: 852}, &decoder.Asset{Width: 4032}
+	release := make(chan struct{})
+	events := make(chan string, 4)
+	rc := NewRingCache(0, 1, func(ctx context.Context, _ string) (*decoder.Asset, error) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-release:
+			return full, nil
+		}
+	}, func(p string) { events <- p }, func(context.Context, string) (*decoder.Asset, error) { return preview, nil })
+
+	rc.SyncWindow([]string{"photo.dng"})
+	wait := func() {
+		t.Helper()
+		select {
+		case <-events:
+		case <-time.After(time.Second):
+			t.Fatal("timeout waiting for image")
+		}
+	}
+	wait()
+	if st, img, _ := rc.Get("photo.dng"); st != StateLoading || img != preview {
+		t.Fatal("first frame not available while developing")
+	}
+	close(release)
+	wait()
+	if st, img, _ := rc.Get("photo.dng"); st != StateReady || img != full {
+		t.Fatal("final full-sensor image not published")
+	}
+}

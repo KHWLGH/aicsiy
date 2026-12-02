@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"sync"
+	"time"
 
 	"aicsiy/internal/decoder"
 )
@@ -24,6 +25,7 @@ type Entry struct {
 	Asset *decoder.Asset
 	Err   error
 
+	ctx      context.Context
 	cancel   context.CancelFunc
 	done     chan struct{}
 	promote  chan struct{}
@@ -44,18 +46,21 @@ type DecodeFunc func(ctx context.Context, path string) (*decoder.Asset, error)
 // The active primary slot (targetPaths[0]) always executes immediately on an uncontended
 // fast lane before neighbor prefetches (+1, -1, +2, -2) consume worker slots.
 type RingCache struct {
-	mu      sync.Mutex
-	radius  int
-	decode  DecodeFunc
-	onReady func(path string)
-	sem     chan struct{}
-	entries map[string]*Entry
-	evicted []*decoder.Asset
+	mu          sync.Mutex
+	radius      int
+	previewGate chan struct{}
+	preview     DecodeFunc
+	decode      DecodeFunc
+	onReady     func(path string)
+	sem         chan struct{}
+	entries     map[string]*Entry
+	evicted     []*decoder.Asset
 }
 
 // NewRingCache creates a prefetch cache with sliding radius (e.g. 2 for [i-2, i+2])
-// and bounded neighbor decode concurrency.
-func NewRingCache(radius, maxWorkers int, decode DecodeFunc, onReady func(path string)) *RingCache {
+// and bounded neighbor decode concurrency, plus an optional fast interim preview hook
+// (used exclusively for Camera RAW progressive first-paint before sensor development completes).
+func NewRingCache(radius, maxWorkers int, decode DecodeFunc, onReady func(path string), preview ...DecodeFunc) *RingCache {
 	if radius < 0 {
 		radius = 2
 	}
@@ -65,12 +70,18 @@ func NewRingCache(radius, maxWorkers int, decode DecodeFunc, onReady func(path s
 	if decode == nil {
 		decode = decoder.Decode
 	}
+	var first DecodeFunc
+	if len(preview) > 0 {
+		first = preview[0]
+	}
 	return &RingCache{
-		radius:  radius,
-		decode:  decode,
-		onReady: onReady,
-		sem:     make(chan struct{}, maxWorkers),
-		entries: make(map[string]*Entry, 2*radius+2),
+		preview:     first,
+		previewGate: make(chan struct{}, 1),
+		radius:      radius,
+		decode:      decode,
+		onReady:     onReady,
+		sem:         make(chan struct{}, maxWorkers),
+		entries:     make(map[string]*Entry, 2*radius+2),
 	}
 }
 
@@ -93,10 +104,14 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 	}
 
 	type pendingTask struct {
-		ctx    context.Context
-		entry  *Entry
-		waitCh <-chan struct{}
+		ctx         context.Context
+		entry       *Entry
+		waitCh      <-chan struct{}
+		prevStarted <-chan struct{}
+		started     chan struct{}
+		wantPreview bool
 	}
+	var firstPaint *Entry
 	var primaryTask *pendingTask
 	var neighborTasks []pendingTask
 
@@ -118,6 +133,9 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 	if primaryPath != "" {
 		if existing, ok := rc.entries[primaryPath]; ok {
 			if existing.State == StateLoading {
+				if !existing.promoted && existing.Asset == nil {
+					firstPaint = existing
+				}
 				existing.markPromotedLocked()
 				primaryDone = existing.done
 			}
@@ -126,6 +144,7 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 			ent := &Entry{
 				Path:     primaryPath,
 				State:    StateLoading,
+				ctx:      ctx,
 				cancel:   cancel,
 				done:     make(chan struct{}),
 				promote:  make(chan struct{}),
@@ -133,12 +152,15 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 			}
 			close(ent.promote)
 			rc.entries[primaryPath] = ent
+			firstPaint = ent
 			primaryDone = ent.done
 			t := pendingTask{ctx: ctx, entry: ent}
 			primaryTask = &t
 		}
 	}
 
+	var prevStarted <-chan struct{}
+	neighborOrder := 0
 	for _, p := range targetPaths {
 		if p == "" || p == primaryPath {
 			continue
@@ -148,34 +170,85 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 			ent := &Entry{
 				Path:    p,
 				State:   StateLoading,
+				ctx:     ctx,
 				cancel:  cancel,
 				done:    make(chan struct{}),
 				promote: make(chan struct{}),
 			}
 			rc.entries[p] = ent
+			started := make(chan struct{})
 			neighborTasks = append(neighborTasks, pendingTask{
-				ctx:    ctx,
-				entry:  ent,
-				waitCh: primaryDone,
+				ctx:         ctx,
+				entry:       ent,
+				waitCh:      primaryDone,
+				prevStarted: prevStarted,
+				started:     started,
+				wantPreview: neighborOrder < 2, // +1 and -1 get instant RAW preview prefetch
 			})
+			prevStarted = started
+			neighborOrder++
 		}
 	}
 	rc.mu.Unlock()
 
+	if firstPaint != nil && rc.preview != nil {
+		go rc.loadPreview(firstPaint, true)
+	}
 	if primaryTask != nil {
-		go rc.loadAsync(primaryTask.ctx, primaryTask.entry, nil)
+		go rc.loadAsync(primaryTask.ctx, primaryTask.entry, nil, nil, nil)
 	}
 	if len(neighborTasks) > 0 {
-		go func(tasks []pendingTask) {
-			for _, t := range tasks {
-				go rc.loadAsync(t.ctx, t.entry, t.waitCh)
+		for _, t := range neighborTasks {
+			t := t
+			if t.wantPreview && rc.preview != nil {
+				go rc.loadPreview(t.entry, false)
 			}
-		}(neighborTasks)
+			go rc.loadAsync(t.ctx, t.entry, t.waitCh, t.prevStarted, t.started)
+		}
 	}
 }
 
-func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, waitCh <-chan struct{}) {
+func (rc *RingCache) loadPreview(target *Entry, notify bool) {
+	ctx := target.ctx
+	select {
+	case rc.previewGate <- struct{}{}:
+		defer func() { <-rc.previewGate }()
+	case <-ctx.Done():
+		return
+	case <-target.done:
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	img, _ := rc.preview(ctx, target.Path)
+	if img == nil {
+		return
+	}
+	rc.mu.Lock()
+	current := rc.entries[target.Path] == target && target.State == StateLoading && target.Asset == nil && ctx.Err() == nil
+	if current {
+		target.Asset = img
+	} else {
+		rc.evicted = append(rc.evicted, img)
+	}
+	shouldNotify := current && (notify || target.promoted)
+	cb := rc.onReady
+	rc.mu.Unlock()
+	if shouldNotify && cb != nil {
+		cb(target.Path)
+	}
+}
+
+func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, waitCh, prevStarted <-chan struct{}, started chan struct{}) {
 	defer close(target.done)
+	signalStarted := func() {
+		if started != nil {
+			close(started)
+			started = nil
+		}
+	}
+	defer signalStarted()
 
 	isPrimary := false
 	select {
@@ -194,11 +267,42 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, waitCh <-chan
 		}
 	}
 
+	// Preserve strict priority order (+1 before -1 before +2 before -2) when claiming prefetch slots.
+	if !isPrimary && prevStarted != nil {
+		select {
+		case <-prevStarted:
+		case <-target.promote:
+			isPrimary = true
+		case <-ctx.Done():
+			return
+		}
+	}
+
 	if !isPrimary {
 		select {
 		case <-target.promote:
 			isPrimary = true
 		default:
+		}
+	}
+
+	if !isPrimary {
+		// If a neighbor RAW already has an instant preview ready, briefly yield before starting
+		// heavy full-sensor demosaicing so rapid scrubbing never clogs workers with canceled RAWs.
+		rc.mu.Lock()
+		hasPreview := target.Asset != nil
+		rc.mu.Unlock()
+		if hasPreview {
+			timer := time.NewTimer(110 * time.Millisecond)
+			select {
+			case <-timer.C:
+			case <-target.promote:
+				isPrimary = true
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			}
+			timer.Stop()
 		}
 	}
 
@@ -211,6 +315,7 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, waitCh <-chan
 			return
 		}
 	}
+	signalStarted()
 
 	if ctx.Err() != nil {
 		return
@@ -227,7 +332,14 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, waitCh <-chan
 		rc.mu.Unlock()
 		return
 	}
-	entry.cancel = nil
+	if entry.Asset != nil {
+		rc.evicted = append(rc.evicted, entry.Asset)
+		entry.Asset = nil
+	}
+	if entry.cancel != nil {
+		entry.cancel()
+		entry.cancel = nil
+	}
 	if err != nil {
 		entry.State = StateError
 		entry.Err = err

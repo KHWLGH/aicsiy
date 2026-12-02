@@ -1,0 +1,13 @@
+//go:build !windows
+
+package decoder
+
+import "image"
+
+func decodeFastNativeRGBA(_ []byte, _ Format) (*image.RGBA, bool, int) {
+	return nil, false, 0
+}
+
+func decodeThumbFastNative(_ []byte, _ Format, _, _ int) *image.NRGBA {
+	return nil
+}

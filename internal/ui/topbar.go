@@ -180,6 +180,10 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 				myui.Box(c).Size(6, 6).Radius(3).Background(ColorAccentCyan).Shrink(0)
 			}
 		})
+		if _, asset, _ := st.CurrentAsset(); asset != nil && asset.IsHDR() {
+			myui.Text(c, "HDR").FontSize(12).TextColor(ColorTextSecondary)
+		}
+
 		if titlePill.Clicked() {
 			st.PaletteOpen = true
 		}

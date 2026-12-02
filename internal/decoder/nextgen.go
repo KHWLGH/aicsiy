@@ -4,6 +4,10 @@ import (
 	"bytes"
 	"context"
 	"image"
+	"image/draw"
+	"math"
+
+	"aicsiy/internal/radiance"
 
 	"github.com/gen2brain/gav1d/avif"
 	"github.com/gen2brain/h265/heic"
@@ -17,78 +21,198 @@ func init() {
 	Register(FormatJXL, decodeJXL, decodeJXLSource)
 }
 
-func decodeAVIF(_ context.Context, path string, data []byte) (*Asset, error) {
+func decodeAVIF(ctx context.Context, path string, data []byte) (*Asset, error) {
 	opts := avif.Options{AutoRotate: true}
-	if seq, err := avif.DecodeAll(bytes.NewReader(data), opts); err == nil && len(seq.Image) > 0 {
-		if len(seq.Image) == 1 {
-			return AssetFromImage(path, FormatAVIF, "AVIF", int64(len(data)), seq.Image[0]), nil
-		}
-		b := seq.Image[0].Bounds()
-		bitDepth, hasAlpha, channels := inspectImageChannels(seq.Image[0], FormatAVIF)
-		return &Asset{
-			Path:        path,
-			Format:      FormatAVIF,
-			FormatLabel: "AVIF (Anim)",
-			FileSize:    int64(len(data)),
-			Width:       b.Dx(),
-			Height:      b.Dy(),
-			BitDepth:    bitDepth,
-			HasAlpha:    hasAlpha,
-			Channels:    channels,
-			AnimDecoder: NewFrameSequenceDecoder(seq.Image, seq.Delay),
-			Thumb:       MakeThumbnail(seq.Image[0], 128),
-			Preview:     MakePreview(seq.Image[0], PreviewMaxSide),
-		}, nil
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	img, err := avif.Decode(bytes.NewReader(data), opts)
+
+	// Fast single-decode path for Gain-Map HDR AVIF (avoids decoding the AV1 base image twice
+	// and moves ISO 21496-1 gain map reconstruction into the 120Hz GPU shader).
+	if bytes.Contains(data, []byte("tmap")) {
+		baseImg, gm, err := avif.DecodeGainMap(bytes.NewReader(data), opts)
+		if err == nil && baseImg != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			asset := AssetFromImage(path, FormatAVIF, "AVIF", int64(len(data)), baseImg)
+			if spec := buildGainMapSpec(gm, 1); spec != nil {
+				asset.GainMap = spec
+				asset.EnsureGainMapBitmap()
+			}
+			return asset, nil
+		}
+	}
+
+	// Animated AVIF container ("avis" / "moov")
+	if bytes.Contains(data, []byte("avis")) || bytes.Contains(data, []byte("moov")) {
+		cfg, _ := avif.DecodeConfig(bytes.NewReader(data))
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		opts.MaxFrames = frameBudget(cfg)
+		if seq, err := avif.DecodeAll(bytes.NewReader(data), opts); err == nil && len(seq.Image) > 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if len(seq.Image) == 1 {
+				return AssetFromCICP(path, FormatAVIF, "AVIF", int64(len(data)), seq.Image[0], seq.Color.Primaries, seq.Color.Transfer), nil
+			}
+			b := seq.Image[0].Bounds()
+			bitDepth, hasAlpha, channels := inspectImageChannels(seq.Image[0], FormatAVIF)
+			return &Asset{
+				Path:        path,
+				Format:      FormatAVIF,
+				FormatLabel: "AVIF (Anim)",
+				FileSize:    int64(len(data)),
+				Width:       b.Dx(),
+				Height:      b.Dy(),
+				BitDepth:    bitDepth,
+				HasAlpha:    hasAlpha,
+				Channels:    channels,
+				AnimDecoder: NewFrameSequenceDecoder(seq.Image, seq.Delay),
+				Thumb:       MakeThumbnail(seq.Image[0], 128),
+				Preview:     MakePreview(seq.Image[0], PreviewMaxSide),
+			}, nil
+		}
+	}
+
+	img, ci, err := avif.DecodeColor(bytes.NewReader(data), opts)
 	if err != nil {
 		return nil, err
 	}
-	return AssetFromImage(path, FormatAVIF, "AVIF", int64(len(data)), img), nil
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return AssetFromCICP(path, FormatAVIF, "AVIF", int64(len(data)), img, ci.Primaries, ci.Transfer), nil
 }
 
 func decodeAVIFSource(_ context.Context, _ string, data []byte) (image.Image, error) {
-	return avif.Decode(bytes.NewReader(data), avif.Options{AutoRotate: true})
-}
-
-func decodeHEIC(_ context.Context, path string, data []byte) (*Asset, error) {
-	opts := heic.Options{AutoRotate: true}
-	if seq, err := heic.DecodeAll(bytes.NewReader(data), opts); err == nil && len(seq.Image) > 0 {
-		if len(seq.Image) == 1 {
-			return AssetFromImage(path, FormatHEIC, "HEIC", int64(len(data)), seq.Image[0]), nil
+	opts := avif.Options{AutoRotate: true}
+	if bytes.Contains(data, []byte("tmap")) {
+		baseImg, gm, err := avif.DecodeGainMap(bytes.NewReader(data), opts)
+		if err == nil && baseImg != nil && gm != nil && gm.AlternateHDRHeadroom.D != 0 {
+			head := gm.AlternateHDRHeadroom.Float()
+			if head > 0 && !math.IsInf(head, 0) {
+				b := baseImg.Bounds()
+				base64 := image.NewNRGBA64(b)
+				draw.Draw(base64, b, baseImg, b.Min, draw.Src)
+				out := avif.ColorInfo{Primaries: 9, Transfer: 16, FullRange: true}
+				baseCI := avif.ColorInfo{Primaries: 1, Transfer: 13, FullRange: true}
+				if mapped, err := avif.ApplyGainMap(base64, baseCI, gm, head, out); err == nil {
+					return radiance.FromCICP(mapped, 9, 16), nil
+				}
+			}
 		}
-		b := seq.Image[0].Bounds()
-		bitDepth, hasAlpha, channels := inspectImageChannels(seq.Image[0], FormatHEIC)
-		return &Asset{
-			Path:        path,
-			Format:      FormatHEIC,
-			FormatLabel: "HEIC (Seq)",
-			FileSize:    int64(len(data)),
-			Width:       b.Dx(),
-			Height:      b.Dy(),
-			BitDepth:    bitDepth,
-			HasAlpha:    hasAlpha,
-			Channels:    channels,
-			AnimDecoder: NewFrameSequenceDecoder(seq.Image, seq.Delay),
-			Thumb:       MakeThumbnail(seq.Image[0], 128),
-			Preview:     MakePreview(seq.Image[0], PreviewMaxSide),
-		}, nil
+		if err == nil && baseImg != nil {
+			return baseImg, nil
+		}
 	}
-	img, err := heic.Decode(bytes.NewReader(data), opts)
+	img, ci, err := avif.DecodeColor(bytes.NewReader(data), opts)
 	if err != nil {
 		return nil, err
 	}
-	return AssetFromImage(path, FormatHEIC, "HEIC", int64(len(data)), img), nil
+	return radiance.FromCICP(img, ci.Primaries, ci.Transfer), nil
+}
+
+func buildGainMapSpec(gm *avif.GainMap, basePrimaries uint16) *GainMapSpec {
+	if gm == nil || gm.Image == nil || gm.AlternateHDRHeadroom.D == 0 {
+		return nil
+	}
+	head := gm.AlternateHDRHeadroom.Float()
+	if !(head > 0) || math.IsInf(head, 0) {
+		return nil
+	}
+	mathPrim := basePrimaries
+	if !gm.UseBaseColorSpace && gm.Alt.Primaries != 0 && gm.Alt.Primaries != 2 {
+		mathPrim = gm.Alt.Primaries
+	}
+	spec := &GainMapSpec{
+		Image:         gm.Image,
+		Headroom:      float32(head),
+		BasePrimaries: basePrimaries,
+		MathPrimaries: mathPrim,
+	}
+	for c := 0; c < 3; c++ {
+		g := gm.Gamma[c].Float()
+		if g <= 0 {
+			return nil
+		}
+		spec.GammaInv[c] = float32(1.0 / g)
+		spec.Min[c] = float32(gm.Min[c].Float())
+		spec.Max[c] = float32(gm.Max[c].Float())
+		spec.BaseOffset[c] = float32(gm.BaseOffset[c].Float())
+		spec.AltOffset[c] = float32(gm.AlternateOffset[c].Float())
+	}
+	return spec
+}
+
+func decodeHEIC(ctx context.Context, path string, data []byte) (*Asset, error) {
+	opts := heic.Options{AutoRotate: true}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if bytes.Contains(data, []byte("hevc")) && bytes.Contains(data, []byte("moov")) {
+		cfg, _ := heic.DecodeConfig(bytes.NewReader(data))
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		opts.MaxFrames = frameBudget(cfg)
+		if seq, err := heic.DecodeAll(bytes.NewReader(data), opts); err == nil && len(seq.Image) > 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if len(seq.Image) == 1 {
+				return AssetFromCICP(path, FormatHEIC, "HEIC", int64(len(data)), seq.Image[0], seq.Color.Primaries, seq.Color.Transfer), nil
+			}
+			b := seq.Image[0].Bounds()
+			bitDepth, hasAlpha, channels := inspectImageChannels(seq.Image[0], FormatHEIC)
+			return &Asset{
+				Path:        path,
+				Format:      FormatHEIC,
+				FormatLabel: "HEIC (Seq)",
+				FileSize:    int64(len(data)),
+				Width:       b.Dx(),
+				Height:      b.Dy(),
+				BitDepth:    bitDepth,
+				HasAlpha:    hasAlpha,
+				Channels:    channels,
+				AnimDecoder: NewFrameSequenceDecoder(seq.Image, seq.Delay),
+				Thumb:       MakeThumbnail(seq.Image[0], 128),
+				Preview:     MakePreview(seq.Image[0], PreviewMaxSide),
+			}, nil
+		}
+	}
+	img, ci, err := heic.DecodeColor(bytes.NewReader(data), opts)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return AssetFromCICP(path, FormatHEIC, "HEIC", int64(len(data)), img, ci.Primaries, ci.Transfer), nil
 }
 
 func decodeHEICSource(_ context.Context, _ string, data []byte) (image.Image, error) {
-	return heic.Decode(bytes.NewReader(data), heic.Options{AutoRotate: true})
+	img, ci, err := heic.DecodeColor(bytes.NewReader(data), heic.Options{AutoRotate: true})
+	if err != nil {
+		return nil, err
+	}
+	return radiance.FromCICP(img, ci.Primaries, ci.Transfer), nil
 }
 
-func decodeJXL(_ context.Context, path string, data []byte) (*Asset, error) {
-	if seq, err := jxl.DecodeAll(bytes.NewReader(data)); err == nil && len(seq.Image) > 0 {
+func decodeJXL(ctx context.Context, path string, data []byte) (*Asset, error) {
+	cfg, _ := jxl.DecodeConfig(bytes.NewReader(data))
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	opts := jxl.Options{MaxFrames: frameBudget(cfg)}
+	if seq, err := jxl.DecodeAll(bytes.NewReader(data), opts); err == nil && len(seq.Image) > 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if len(seq.Image) == 1 {
-			return AssetFromImage(path, FormatJXL, "JPEG XL", int64(len(data)), seq.Image[0]), nil
+			return AssetFromCICP(path, FormatJXL, "JPEG XL", int64(len(data)), seq.Image[0], seq.Color.Primaries, seq.Color.Transfer), nil
 		}
 		b := seq.Image[0].Bounds()
 		bitDepth, hasAlpha, channels := inspectImageChannels(seq.Image[0], FormatJXL)
@@ -107,13 +231,47 @@ func decodeJXL(_ context.Context, path string, data []byte) (*Asset, error) {
 			Preview:     MakePreview(seq.Image[0], PreviewMaxSide),
 		}, nil
 	}
-	img, err := jxl.Decode(bytes.NewReader(data))
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	img, ci, err := jxl.DecodeColor(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
-	return AssetFromImage(path, FormatJXL, "JPEG XL", int64(len(data)), img), nil
+	asset := AssetFromCICP(path, FormatJXL, "JPEG XL", int64(len(data)), img, ci.Primaries, ci.Transfer)
+	asset.Warnings = append(asset.Warnings, "First frame only")
+	return asset, nil
 }
 
 func decodeJXLSource(_ context.Context, _ string, data []byte) (image.Image, error) {
-	return jxl.Decode(bytes.NewReader(data))
+	img, ci, err := jxl.DecodeColor(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	return radiance.FromCICP(img, ci.Primaries, ci.Transfer), nil
+}
+
+// decodeNextGenThumbSource decodes a single frame without running full-image HDR float or gain-map math.
+func decodeNextGenThumbSource(format Format, data []byte) (image.Image, uint16, uint16, error) {
+	switch format {
+	case FormatAVIF:
+		img, ci, err := avif.DecodeColor(bytes.NewReader(data), avif.Options{AutoRotate: true})
+		return img, ci.Primaries, ci.Transfer, err
+	case FormatHEIC:
+		img, ci, err := heic.DecodeColor(bytes.NewReader(data), heic.Options{AutoRotate: true})
+		return img, ci.Primaries, ci.Transfer, err
+	case FormatJXL:
+		img, ci, err := jxl.DecodeColor(bytes.NewReader(data))
+		return img, ci.Primaries, ci.Transfer, err
+	default:
+		img, _, err := image.Decode(bytes.NewReader(data))
+		return img, 0, 0, err
+	}
+}
+
+func frameBudget(cfg image.Config) int {
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return 1
+	}
+	return int(max(1, min(1024, (128<<20)/int64(cfg.Width)/int64(cfg.Height)/8)))
 }

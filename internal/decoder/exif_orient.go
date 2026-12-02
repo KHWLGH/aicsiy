@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"aicsiy/internal/imgmeta"
+	"aicsiy/internal/radiance"
 )
 
 func readEXIFOrientation(data []byte) int {
@@ -24,6 +25,32 @@ func applyEXIFOrientation(img image.Image, data []byte) image.Image {
 func orientImage(img image.Image, o int) image.Image {
 	if img == nil || o <= 1 || o > 8 {
 		return img
+	}
+	switch img.ColorModel() {
+	case color.NRGBA64Model, color.RGBA64Model, color.Gray16Model:
+		b := img.Bounds()
+		w, h := b.Dx(), b.Dy()
+		dw, dh := w, h
+		if o >= 5 {
+			dw, dh = h, w
+		}
+		out := image.NewNRGBA64(image.Rect(0, 0, dw, dh))
+		read := radiance.StraightSampler(img)
+		runRowsRange(dh, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				row := out.Pix[y*out.Stride:]
+				for x := 0; x < dw; x++ {
+					sx, sy := mapOrientCoord(x, y, w, h, o)
+					p := read(b.Min.X+sx, b.Min.Y+sy)
+					i := x * 8
+					row[i+0], row[i+1] = uint8(p.R>>8), uint8(p.R)
+					row[i+2], row[i+3] = uint8(p.G>>8), uint8(p.G)
+					row[i+4], row[i+5] = uint8(p.B>>8), uint8(p.B)
+					row[i+6], row[i+7] = uint8(p.A>>8), uint8(p.A)
+				}
+			}
+		})
+		return out
 	}
 	return orientToNRGBA(img, o)
 }
@@ -238,8 +265,104 @@ func orientToRGBA(img image.Image, o int) *image.RGBA {
 			}
 		})
 		return dst
+
+	case *radiance.Image:
+		sdr := radiance.ToSDRRGBA(s)
+		if o <= 1 {
+			return sdr
+		}
+		return orientToRGBA(sdr, o)
+
+	case *image.NRGBA64:
+		baseX := b.Min.X - s.Rect.Min.X
+		baseY := b.Min.Y - s.Rect.Min.Y
+		runRows(func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				for x := 0; x < dw; x++ {
+					sx, sy := x, y
+					if o > 1 {
+						sx, sy = mapOrientCoord(x, y, w, h, o)
+					}
+					soff := (baseY+sy)*s.Stride + (baseX+sx)*8
+					r16 := uint32(s.Pix[soff])<<8 | uint32(s.Pix[soff+1])
+					g16 := uint32(s.Pix[soff+2])<<8 | uint32(s.Pix[soff+3])
+					b16 := uint32(s.Pix[soff+4])<<8 | uint32(s.Pix[soff+5])
+					a16 := uint32(s.Pix[soff+6])<<8 | uint32(s.Pix[soff+7])
+					d := bayer4[(sy&3)*4+(sx&3)]
+					doff := x * 4
+					switch a16 {
+					case 0xFFFF:
+						drow[doff+0] = quantize16(r16, d)
+						drow[doff+1] = quantize16(g16, d)
+						drow[doff+2] = quantize16(b16, d)
+						drow[doff+3] = 0xFF
+					case 0:
+						clear(drow[doff : doff+4])
+					default:
+						alpha := uint8((a16 + 128) / 257)
+						drow[doff+0] = min(quantize16((r16*a16+32767)/65535, d), alpha)
+						drow[doff+1] = min(quantize16((g16*a16+32767)/65535, d), alpha)
+						drow[doff+2] = min(quantize16((b16*a16+32767)/65535, d), alpha)
+						drow[doff+3] = alpha
+					}
+				}
+			}
+		})
+		return dst
+
+	case *image.RGBA64:
+		baseX := b.Min.X - s.Rect.Min.X
+		baseY := b.Min.Y - s.Rect.Min.Y
+		runRows(func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				for x := 0; x < dw; x++ {
+					sx, sy := x, y
+					if o > 1 {
+						sx, sy = mapOrientCoord(x, y, w, h, o)
+					}
+					soff := (baseY+sy)*s.Stride + (baseX+sx)*8
+					r16 := uint32(s.Pix[soff])<<8 | uint32(s.Pix[soff+1])
+					g16 := uint32(s.Pix[soff+2])<<8 | uint32(s.Pix[soff+3])
+					b16 := uint32(s.Pix[soff+4])<<8 | uint32(s.Pix[soff+5])
+					a16 := uint32(s.Pix[soff+6])<<8 | uint32(s.Pix[soff+7])
+					d := bayer4[(sy&3)*4+(sx&3)]
+					alpha := uint8((a16 + 128) / 257)
+					doff := x * 4
+					drow[doff+0] = min(quantize16(r16, d), alpha)
+					drow[doff+1] = min(quantize16(g16, d), alpha)
+					drow[doff+2] = min(quantize16(b16, d), alpha)
+					drow[doff+3] = alpha
+				}
+			}
+		})
+		return dst
+
+	case *image.Gray16:
+		baseX := b.Min.X - s.Rect.Min.X
+		baseY := b.Min.Y - s.Rect.Min.Y
+		runRows(func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				for x := 0; x < dw; x++ {
+					sx, sy := x, y
+					if o > 1 {
+						sx, sy = mapOrientCoord(x, y, w, h, o)
+					}
+					soff := (baseY+sy)*s.Stride + (baseX+sx)*2
+					v16 := uint32(s.Pix[soff])<<8 | uint32(s.Pix[soff+1])
+					v := quantize16(v16, bayer4[(sy&3)*4+(sx&3)])
+					doff := x * 4
+					drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = v, v, v, 0xFF
+				}
+			}
+		})
+		return dst
 	}
 
+	deep := img.ColorModel() == color.NRGBA64Model || img.ColorModel() == color.RGBA64Model || img.ColorModel() == color.Gray16Model
+	highRes, _ := img.(image.RGBA64Image)
 	runRows(func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
 			drow := dst.Pix[y*dst.Stride:]
@@ -248,8 +371,19 @@ func orientToRGBA(img image.Image, o int) *image.RGBA {
 				if o > 1 {
 					sx, sy = mapOrientCoord(x, y, w, h, o)
 				}
-				r16, g16, b16, a16 := img.At(b.Min.X+sx, b.Min.Y+sy).RGBA()
+				var r16, g16, b16, a16 uint32
+				if deep && highRes != nil {
+					r16, g16, b16, a16 = highRes.RGBA64At(b.Min.X+sx, b.Min.Y+sy).RGBA()
+				} else {
+					r16, g16, b16, a16 = img.At(b.Min.X+sx, b.Min.Y+sy).RGBA()
+				}
 				doff := x * 4
+				if deep {
+					d := bayer4[(sy&3)*4+(sx&3)]
+					alpha := uint8((a16 + 128) / 257)
+					drow[doff], drow[doff+1], drow[doff+2], drow[doff+3] = min(quantize16(r16, d), alpha), min(quantize16(g16, d), alpha), min(quantize16(b16, d), alpha), alpha
+					continue
+				}
 				drow[doff+0] = uint8(r16 >> 8)
 				drow[doff+1] = uint8(g16 >> 8)
 				drow[doff+2] = uint8(b16 >> 8)
@@ -473,6 +607,57 @@ func orientToNRGBA(img image.Image, o int) *image.NRGBA {
 			}
 		})
 		return dst
+
+	case *radiance.Image:
+		return orientToNRGBA(radiance.ToSDRRGBA(s), o)
+
+	case *image.NRGBA64:
+		baseX := b.Min.X - s.Rect.Min.X
+		baseY := b.Min.Y - s.Rect.Min.Y
+		runRows(func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				for x := 0; x < dw; x++ {
+					sx, sy := x, y
+					if o > 1 {
+						sx, sy = mapOrientCoord(x, y, w, h, o)
+					}
+					soff := (baseY+sy)*s.Stride + (baseX+sx)*8
+					r16 := uint32(s.Pix[soff])<<8 | uint32(s.Pix[soff+1])
+					g16 := uint32(s.Pix[soff+2])<<8 | uint32(s.Pix[soff+3])
+					b16 := uint32(s.Pix[soff+4])<<8 | uint32(s.Pix[soff+5])
+					a16 := uint32(s.Pix[soff+6])<<8 | uint32(s.Pix[soff+7])
+					d := bayer4[(sy&3)*4+(sx&3)]
+					doff := x * 4
+					drow[doff+0] = quantize16(r16, d)
+					drow[doff+1] = quantize16(g16, d)
+					drow[doff+2] = quantize16(b16, d)
+					drow[doff+3] = uint8((a16 + 128) / 257)
+				}
+			}
+		})
+		return dst
+
+	case *image.Gray16:
+		baseX := b.Min.X - s.Rect.Min.X
+		baseY := b.Min.Y - s.Rect.Min.Y
+		runRows(func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				for x := 0; x < dw; x++ {
+					sx, sy := x, y
+					if o > 1 {
+						sx, sy = mapOrientCoord(x, y, w, h, o)
+					}
+					soff := (baseY+sy)*s.Stride + (baseX+sx)*2
+					v16 := uint32(s.Pix[soff])<<8 | uint32(s.Pix[soff+1])
+					v := quantize16(v16, bayer4[(sy&3)*4+(sx&3)])
+					doff := x * 4
+					drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = v, v, v, 0xFF
+				}
+			}
+		})
+		return dst
 	}
 
 	runRows(func(y0, y1 int) {
@@ -543,3 +728,8 @@ func fastYCbCrToRGB(y, cb, cr uint8) (uint8, uint8, uint8) {
 	}
 	return uint8(r), uint8(g), uint8(b)
 }
+
+// Ordered dithering preserves local average intensity on the SDR display surface.
+var bayer4 = [16]uint32{0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5}
+
+func quantize16(v, threshold uint32) uint8 { return uint8(min(255, (v+(threshold*16+8))/257)) }

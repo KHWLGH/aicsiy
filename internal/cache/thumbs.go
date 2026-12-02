@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"image"
+	"runtime"
 	"sync"
 
 	"aicsiy/internal/decoder"
@@ -37,7 +38,7 @@ func NewThumbStore(maxItems int, onUpdate func()) *ThumbStore {
 	return &ThumbStore{
 		entries:  make(map[string]*thumbEntry, maxItems),
 		maxItems: maxItems,
-		sem:      make(chan struct{}, 2), // at most 2 background thumb decodes at once
+		sem:      make(chan struct{}, min(max(runtime.GOMAXPROCS(0)/4, 2), 3)),
 		onUpdate: onUpdate,
 	}
 }
@@ -64,6 +65,40 @@ func (ts *ThumbStore) Seed(path string, thumb *image.NRGBA) {
 	ts.evictIfNeededLocked()
 	ts.entries[path] = &thumbEntry{img: thumb}
 	ts.order = append(ts.order, path)
+}
+
+// Image returns the cached *image.NRGBA thumbnail for path if already loaded (never blocks or triggers decode).
+func (ts *ThumbStore) Image(path string) *image.NRGBA {
+	if path == "" {
+		return nil
+	}
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if e, ok := ts.entries[path]; ok {
+		return e.img
+	}
+	return nil
+}
+
+// PeekBitmap returns a GPU-ready *ui.Bitmap if already cached without scheduling a new background decode.
+func (ts *ThumbStore) PeekBitmap(path string) *ui.Bitmap {
+	if path == "" {
+		return nil
+	}
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	e, ok := ts.entries[path]
+	if !ok {
+		return nil
+	}
+	if e.bmp != nil {
+		return e.bmp
+	}
+	if e.img != nil {
+		e.bmp = ui.NewBitmap(e.img)
+		return e.bmp
+	}
+	return nil
 }
 
 // Bitmap returns a GPU-ready *ui.Bitmap on the main UI thread if available, or schedules
@@ -111,7 +146,7 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 		ts.mu.Lock()
 		ent, exists := ts.entries[p]
 		updated := false
-		if exists && ent == target {
+		if exists && ent == target && ent.loading && ctx.Err() == nil {
 			ent.loading = false
 			ent.cancel = nil
 			if err != nil || thumb == nil {

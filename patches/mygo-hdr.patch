@@ -1,0 +1,376 @@
+--- a/internal/scene/scene.go
++++ b/internal/scene/scene.go
+@@ -458,6 +458,9 @@ type Image struct {
+ 	// 4*W bytes.
+ 	W, H int
+ 	Pix  []byte
++	// RGBA16F and RGBA16U hold optional immutable 8-byte-per-pixel GPU texels.
++	RGBA16F []byte
++	RGBA16U []byte
+ 	// Scene, in a canvas (NewCanvas), is what the image shows: renderers
+ 	// draw it into the image's texture whenever the version changes,
+ 	// rather than upload Pix, which the CPU renderer draws it into, and
+@@ -556,6 +559,7 @@ func (m *Image) Pixels() []byte {
+ // drop again.
+ func (m *Image) Uploaded() {
+ 	if m.Dropped != nil {
++		m.RGBA16F, m.RGBA16U = nil, nil
+ 		m.Dropped()
+ 	}
+ }
+--- a/ui/bitmap.go
++++ b/ui/bitmap.go
+@@ -75,6 +75,19 @@ func NewBitmap(img image.Image) *Bitmap {
+ 	return &Bitmap{img: s, w: s.W, h: s.H, source: weakImage(img)}
+ }
+ 
++// SetGPU16 attaches an immutable 8-byte-per-pixel RGBA16 GPU payload to b
++// (IEEE-754 binary16 float when floatTex is true, or uint16 UNORM when false).
++func (b *Bitmap) SetGPU16(pixels []byte, floatTex bool) {
++	if b == nil || b.img == nil || len(pixels) != b.w*b.h*8 {
++		return
++	}
++	if floatTex {
++		b.img.RGBA16F = pixels
++	} else {
++		b.img.RGBA16U = pixels
++	}
++}
++
+ // weakImage returns a function returning img while something else keeps
+ // it, and nil once nothing does, for the image types of package image;
+ // nil for others.
+--- a/ui/paint.go
++++ b/ui/paint.go
+@@ -149,6 +149,20 @@ func (p *Painter) Accelerated() bool {
+ 	return ok && a.accelerated()
+ }
+ 
++// FloatCanvas enables high-precision composition for this window on demand.
++// The second result reports whether the current monitor has HDR enabled.
++func (p *Painter) FloatCanvas() (bool, bool) {
++	h, ok := p.rt.host.(*windowHost)
++	if !ok || !h.accelerated() {
++		return false, false
++	}
++	r, ok := h.gpu.(interface{ FloatCanvas() (bool, bool) })
++	if !ok {
++		return false, false
++	}
++	return r.FloatCanvas()
++}
++
+ // AnimationFrame asks for the element to be painted again as soon as the
+ // display can show it, for a drawing that moves with Now while the layout
+ // stays, as a spinner's: unless something else changed meanwhile, the next
+--- a/internal/gpu/d3d11/d3d11.go
++++ b/internal/gpu/d3d11/d3d11.go
+@@ -281,6 +281,7 @@ type canvasTexture struct {
+ 
+ // Renderer draws scenes into a window.
+ type Renderer struct {
++	hdr  hdrCanvas
+ 	hwnd uintptr
+ 	// dev is the device the renderers share (shared.go), whose objects
+ 	// device, ctx, ctx1, factory, the shaders, the input layout, the states
+@@ -542,6 +543,10 @@ func (r *Renderer) settleDue() bool {
+ // buffers makes the swap chain n buffers of bw×bh pixels, which shows w×h
+ // of them.
+ func (r *Renderer) buffers(w, h, bw, bh, n int) error {
++	if r.hdr.enabled {
++		r.unbindBuffers()
++	}
++	r.releaseHDRTargets()
+ 	free(&r.rtv)
+ 	r.held = false
+ 	if r.uncapped {
+@@ -625,6 +630,15 @@ func (r *Renderer) viewBuffers(w, h, bw, bh int) error {
+ 	if hr := call(r.device, devCreateRenderTargetView, back, 0, uintptr(unsafe.Pointer(&r.rtv))); failed(hr) {
+ 		return fmt.Errorf("d3d11: cannot create the render target view: %#x", uint32(hr))
+ 	}
++	if r.hdr.enabled {
++		r.hdr.back = r.rtv
++		r.rtv = 0
++		if err := r.newTarget(&r.hdr.scene, bw, bh, true); err != nil {
++			return err
++		}
++		r.rtv = r.hdr.scene.rtv
++		r.hdr.scene.rtv = 0
++	}
+ 	r.w, r.h = w, h
+ 	return nil
+ }
+@@ -819,6 +833,8 @@ func (r *Renderer) Release() {
+ 	}
+ 	r.pending, r.refreshing, r.wake, r.unpresented = false, false, nil, false
+ 	r.gaveUp = false
++	r.releaseHDRTargets()
++	free(&r.hdr.ps)
+ 	r.lat.release()
+ 	r.cost.release()
+ 	r.b.Release()
+@@ -938,7 +954,13 @@ func (r *Renderer) imageView(img *scene.Image) uintptr {
+ 			return 0
+ 		}
+ 		t = &texture{}
+-		if err := r.newTexture(t, img.W, img.H, formatR8G8B8A8Unorm, pix, 4); err != nil {
++		format, bpp := uint32(formatR8G8B8A8Unorm), 4
++		if img.RGBA16F != nil {
++			pix, format, bpp = img.RGBA16F, 10, 8
++		} else if img.RGBA16U != nil {
++			pix, format, bpp = img.RGBA16U, 11, 8
++		}
++		if err := r.newTexture(t, img.W, img.H, format, pix, bpp); err != nil {
+ 			return 0
+ 		}
+ 		t.ver = img.Version()
+@@ -1131,6 +1153,9 @@ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
+ 	if err := r.drawBuilt(built, &r.b, r.rtv, part); err != nil {
+ 		return false, err
+ 	}
++	if r.hdr.enabled {
++		r.resolveHDR()
++	}
+ 	if r.ctx1 != 0 {
+ 		r.diff.Remember(s)
+ 		r.pipelines.Remember()
+@@ -1651,6 +1676,9 @@ func (r *Renderer) newTarget(t *texture, w, h int, drawn bool) error {
+ 	*t = texture{}
+ 	desc := texture2DDesc{Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1, Format: formatB8G8R8A8Unorm, SampleCount: 1,
+ 		Usage: usageDefault, BindFlags: bindShaderResource}
++	if r.hdr.enabled {
++		desc.Format = 10
++	}
+ 	if drawn {
+ 		desc.BindFlags |= bindRenderTarget
+ 	}
+--- /dev/null
++++ b/internal/gpu/d3d11/hdr_windows.go
+@@ -0,0 +1,164 @@
++//go:build windows
++
++package d3d11
++
++import (
++	"sync"
++	"time"
++	"unsafe"
++
++	"github.com/egoist/mygo/internal/gpu"
++)
++
++const formatRGBA16Float = 10
++
++var swap3ID = guid{0x94d99bdb, 0xf1f8, 0x4ab0, [8]byte{0xb2, 0x36, 0x7d, 0xa0, 0x17, 0xe, 0xda, 0xb1}}
++var output6ID = guid{0x068346e8, 0xaaec, 0x4b84, [8]byte{0xad, 0xd7, 0x13, 0x7f, 0x51, 0x3f, 0x77, 0xa1}}
++var monitorFromWindow = user32.NewProc("MonitorFromWindow")
++
++type hdrCanvas struct {
++	enabled, failed, monitorHDR bool
++	monitor                     uintptr
++	checked                     time.Time
++	back, ps                    uintptr
++	scene                       texture
++}
++
++// Window scenes blend in extended sRGB, retaining the conventions of UI
++// materials. Only the final pass converts to linear premultiplied scRGB.
++var resolveCode = sync.OnceValues(func() ([]byte, error) {
++	return compile(`Texture2D frame:register(t4);
++float linearChannel(float x){float v=abs(x);return sign(x)*(v<=0.04045?v/12.92:pow((v+0.055)/1.055,2.4));}
++float4 main(float4 pos:SV_Position):SV_Target {float4 c=frame.Load(int3(pos.xy,0)); if(c.a<=0)return 0; float3 rgb=c.rgb/c.a;return float4(float3(linearChannel(rgb.r),linearChannel(rgb.g),linearChannel(rgb.b))*c.a,c.a);}`, "main", "ps_4_0")
++})
++
++// FloatCanvas upgrades this window's existing flip chain once. Normal photos
++// never pay for the FP16 scene buffer or its output pass before this point.
++func (r *Renderer) FloatCanvas() (bool, bool) {
++	if r.hdr.failed || r.warp || r.aside != "" || r.pending {
++		return r.hdr.enabled, r.hdr.monitorHDR
++	}
++	if !r.hdr.enabled {
++		if !r.enableFloat() {
++			return false, false
++		}
++	}
++	mon, _, _ := monitorFromWindow.Call(r.hwnd, 2)
++	if mon != r.hdr.monitor || time.Since(r.hdr.checked) > 2*time.Second {
++		r.hdr.checked = time.Now()
++		r.hdr.monitor = mon
++		r.hdr.monitorHDR = r.displayHDR(mon)
++	}
++	return true, r.hdr.monitorHDR
++}
++
++func (r *Renderer) enableFloat() bool {
++	if r.swapChain == 0 {
++		if err := r.resize(1, 1); err != nil {
++			return false
++		}
++	}
++	var sc3 uintptr
++	if failed(call(r.swapChain, 0, uintptr(unsafe.Pointer(&swap3ID)), uintptr(unsafe.Pointer(&sc3)))) {
++		r.hdr.failed = true
++		return false
++	}
++	defer free(&sc3)
++	code, err := resolveCode()
++	if err != nil || failed(call(r.device, devCreatePixelShader, uintptr(unsafe.Pointer(&code[0])), uintptr(len(code)), 0, uintptr(unsafe.Pointer(&r.hdr.ps)))) {
++		r.hdr.failed = true
++		return false
++	}
++	call(r.ctx, ctxOMSetRenderTargets, 0, 0, 0)
++	free(&r.rtv)
++	r.held = false
++	flags := uintptr(r.swapChainFlags())
++	hr := call(r.swapChain, scResizeBuffers, 0, uintptr(r.bw), uintptr(r.bh), formatRGBA16Float, flags)
++	if !failed(hr) {
++		var support uint32
++		r.hdr.enabled = !failed(call(sc3, 37, 1, uintptr(unsafe.Pointer(&support)))) && support&1 != 0 && !failed(call(sc3, 38, 1))
++	}
++	if r.hdr.enabled {
++		for _, t := range []*texture{&r.grab, &r.backdrop[0], &r.backdrop[1], &r.blurTmp[0], &r.blurTmp[1]} {
++			releaseTarget(t)
++		}
++		for i := range r.blurred {
++			releaseTarget(&r.blurred[i])
++		}
++		r.blurred = nil
++		for _, c := range r.canvases {
++			freeCanvas(c)
++		}
++		r.canvases = nil
++		if err := r.viewBuffers(r.w, r.h, r.bw, r.bh); err == nil {
++			return true
++		}
++	}
++	r.hdr.enabled = false
++	r.hdr.failed = true
++	r.releaseHDRTargets()
++	free(&r.rtv)
++	free(&r.hdr.ps)
++	if !failed(hr) {
++		call(r.swapChain, scResizeBuffers, 0, uintptr(r.bw), uintptr(r.bh), formatB8G8R8A8Unorm, flags)
++		call(sc3, 38, 0)
++	}
++	if err := r.viewBuffers(r.w, r.h, r.bw, r.bh); err != nil {
++		r.failed = err
++	}
++	return false
++}
++
++func releaseTarget(t *texture)         { free(&t.rtv); free(&t.srv); free(&t.tex); *t = texture{} }
++func (r *Renderer) releaseHDRTargets() { free(&r.hdr.back); releaseTarget(&r.hdr.scene) }
++
++func (r *Renderer) resolveHDR() {
++	ctx := r.ctx
++	call(ctx, ctxOMSetBlendState, 0, 0, 0xffffffff)
++	call(ctx, ctxIASetInputLayout, 0)
++	call(ctx, ctxIASetPrimitiveTopology, topologyTriangleStrip)
++	call(ctx, ctxVSSetShader, r.passVS, 0, 0)
++	r.pass(r.hdr.ps, r.hdr.scene.srv, &texture{rtv: r.hdr.back, w: r.bw, h: r.bh}, r.bw, r.bh, gpu.Pass{})
++}
++
++func (r *Renderer) displayHDR(monitor uintptr) bool {
++	for a := uintptr(0); ; a++ {
++		var adapter uintptr
++		if failed(call(r.factory, 7, a, uintptr(unsafe.Pointer(&adapter)))) {
++			return false
++		}
++		found, hdr := adapterHDR(adapter, monitor)
++		free(&adapter)
++		if found {
++			return hdr
++		}
++	}
++}
++
++func adapterHDR(adapter, monitor uintptr) (bool, bool) {
++	for i := uintptr(0); ; i++ {
++		var output, six uintptr
++		if failed(call(adapter, 7, i, uintptr(unsafe.Pointer(&output)))) {
++			return false, false
++		}
++		hr := call(output, 0, uintptr(unsafe.Pointer(&output6ID)), uintptr(unsafe.Pointer(&six)))
++		free(&output)
++		if failed(hr) {
++			continue
++		}
++		var d struct {
++			Name               [32]uint16
++			Rect               [4]int32
++			Attached, Rotation uint32
++			Monitor            uintptr
++			Bits, Space        uint32
++			Colorimetry        [11]float32
++		}
++		hr = call(six, 27, uintptr(unsafe.Pointer(&d)))
++		free(&six)
++		if !failed(hr) && d.Monitor == monitor {
++			return true, d.Space == 12
++		}
++	}
++}
+--- /dev/null
++++ b/internal/gpu/d3d11/hdr_capture_windows.go
+@@ -0,0 +1,50 @@
++//go:build windows && aicsiy_hdrtest
++
++package d3d11
++
++import (
++	"fmt"
++	"runtime"
++	"unsafe"
++
++	"github.com/egoist/mygo/internal/scene"
++)
++
++// CaptureFloat draws a real UI scene through the composed window swap chain and
++// returns the first scanline's scRGB FP16 texels to the integration test.
++func CaptureFloat(s *scene.Scene) ([]uint16, error) {
++	runtime.LockOSThread()
++	defer runtime.UnlockOSThread()
++	hwnd, err := newHiddenWindow(s.Width, s.Height)
++	if err != nil {
++		return nil, err
++	}
++	defer destroyWindow(hwnd)
++	r, err := NewComposed(hwnd)
++	if err != nil {
++		return nil, err
++	}
++	defer r.Release()
++	if ok, _ := r.FloatCanvas(); !ok {
++		return nil, fmt.Errorf("cannot enable FP16")
++	}
++	if err = r.draw(s); err != nil {
++		return nil, err
++	}
++	var back, staging uintptr
++	if failed(call(r.swapChain, scGetBuffer, 0, uintptr(unsafe.Pointer(&iidID3D11Texture2D)), uintptr(unsafe.Pointer(&back)))) {
++		return nil, fmt.Errorf("GetBuffer")
++	}
++	defer free(&back)
++	desc := texture2DDesc{Width: uint32(r.bw), Height: uint32(r.bh), MipLevels: 1, ArraySize: 1, Format: formatRGBA16Float, SampleCount: 1, Usage: 3, CPUAccessFlags: 0x20000}
++	if failed(call(r.device, devCreateTexture2D, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&staging)))) {
++		return nil, fmt.Errorf("create staging texture")
++	}
++	defer free(&staging)
++	call(r.ctx, 47, staging, back)
++	var m mapped
++	if failed(call(r.ctx, ctxMap, staging, 0, 1, 0, uintptr(unsafe.Pointer(&m)))) {
++		return nil, fmt.Errorf("map")
++	}
++	defer call(r.ctx, ctxUnmap, staging, 0)
++	return append([]uint16(nil), unsafe.Slice((*uint16)(ptr(m.Data)), s.Width*4)...), nil
++}
+--- /dev/null
++++ b/ui/hdr_capture_windows.go
+@@ -0,0 +1,7 @@
++//go:build windows && aicsiy_hdrtest
++
++package ui
++
++import "github.com/egoist/mygo/internal/gpu/d3d11"
++
++func (t *Tester) CaptureFloat() ([]uint16, error) { return d3d11.CaptureFloat(t.h.last) }

@@ -73,8 +73,8 @@ func TestRepositoryHighResFormatSamplesCompatibility(t *testing.T) {
 
 			var camInfo string
 			if isRAWCandidateExt(fullPath) {
-				if !asset.PreviewOnly {
-					t.Fatalf("expected PreviewOnly=true for RAW sample %s", name)
+				if !asset.PreviewOnly && max(asset.Width, asset.Height) < 2000 {
+					t.Fatalf("developed RAW should have full sensor resolution for %s, got %dx%d", name, asset.Width, asset.Height)
 				}
 				f, err := os.Open(fullPath)
 				if err != nil {
