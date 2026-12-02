@@ -1,123 +1,59 @@
-# 更新日志 / Changelog
+# Changelog / 更新日志
 
-> 本文档同时提供 **简体中文** 与 **English** 双语版本，记录 `aicsiy` 各重要版本的功能演进与体验修复。
+> 本文档同时提供 **简体中文** 与 **English** 双语记录。项目当前处于早期活跃开发阶段，所有功能演进统一归入 `v0.1.0` 基线版本。
 >
-> All notable changes to **aicsiy** are documented here in both **Simplified Chinese** and **English**.
+> All notable changes to **aicsiy** are documented here in **Simplified Chinese** and **English**. While under active initial development, changes are consolidated under `v0.1.0`.
 
 ---
 
-## [v0.9.0] — 2026-11-30
+## [v0.1.0] — Development Baseline / 开发基线
 
 ### 简体中文
 
-#### 新增功能
-- **Apple 系统级液态玻璃调节（外观与暗房）**：参照 Apple iOS 26.1 / macOS 26 Tahoe 系统偏好，将液态玻璃选项重构为 **`透明 (Clear)` / `色调 (Tinted)`** 风格切换，新增 `0%–100%` 连续 **着色浓度 (Tint Level)** 滑块，并配套 **`减弱透明度 (Reduce Transparency)`** 与 **`增强对比度 (Increase Contrast)`** 开关，实时生效于 GPU 悬浮胶囊、右键菜单、弹窗与水平校直拨盘，且兼容迁移旧版配置。
-- **独立「关于软件」设置页**：新增「设置 → 关于软件」分类，集中展示版本号（`v0.9.0`）、渲染引擎、运行环境、解码能力、视觉体系与配置文件路径，并提供「复制版本信息」和「定位配置文件」快捷操作；同步移除设置左侧栏顶部的独立版本号角标。
-- **多实例并发看图（`Ctrl+N`）**：解除单实例进程锁限制，支持同时打开多个 `aicsiy` 窗口并排对比多张图片；新增 `Ctrl+N` 快捷键、右键菜单「新建窗口」、命令面板「新建看图窗口」、欢迎页右上角新建窗口按钮以及 Windows 任务栏 JumpList「新建窗口」入口。
-- **VS Code 风格看图欢迎页与液态玻璃统一设置中心**：参考 VS Code 启动页重构为开放式暗色亚克力欢迎页，提供 `启动`（打开图片、打开文件夹、粘贴、新建窗口）与持久化的 `最近` 看图记录（支持一键清空与直点重开）；设置中心全面回归 `aicsiy` 液态玻璃 + 悬浮内嵌侧栏 + 冰青点缀设计语言，兼顾清晰可读与克制质感。
-- **打开图片方式选择（新窗口 / 替换当前）**：已有图片打开时再次打开、拖入或粘贴图片，支持选择「在新窗口中打开」或「替换当前图片」（支持记住选择、右键菜单与 `Ctrl+Shift+O`，并在「设置 → 看图」提供 `每次询问 / 替换当前 / 新建窗口` 切换）。
-- **120Hz 跟手自动隐藏橡皮擦、自定义笔刷/橡皮尺寸与可搜索系统字体**：
-  - 橡皮擦改用 `PointerPosition()` 实时追踪，离开图片或悬停工具栏即自动隐藏圆形光标；引入各向同性圆形裁切、局部 AABB 细分与两阶段马赛克缓存（拖擦镂空 `< 0.15ms`），并支持局部模式直击矢量对象的智能回退。
-  - 笔刷粗细（`2–64 px`）与橡皮大小（`6–80 px`）升级为独立无级滑块并支持 `[` / `]` 快捷键微调。
-  - 文字标注内置 **可搜索系统字体选择器**（异步加载系统字体并支持中英文双向别名检索，如输入 `楷体` 匹配 `KaiTi`）。
-- **iOS 相机风格极简缩放拨尺**：精简顶/底栏为单一 `%` 胶囊（移除多余 `- / +` 与重复 `适应 / 1:1` 按钮），点击展开纯液态玻璃极简悬浮拨尺（仅保留无边框 `适应 · 0.5× · 1× · 2× · 4×` 倍率与直刻竖向刻度线，去除「镜头变焦」文字与多余微调框）。
-- **双语项目文档**：新增简体中文说明文档 [README.zh-CN.md](README.zh-CN.md)、更新英文文档 [README.md](README.md) 至 `v0.9.0`，并建立双语更新日志 [CHANGELOG.md](CHANGELOG.md)。
+#### 界面与暗房体验
+- **三种暗房背景模式（`B` 切换）**：
+  - **暗色亚克力 (Dark Acrylic)**：原生 Windows 11 DWM 暗色亚克力透光，窗口失焦与拖拽缩放时保持稳定通透不闪烁，支持 `0%–85%` 亚克力浓淡调节。
+  - **氛围流光 (Ambient Glow)**：看图时根据当前照片主色生成柔和无级环境光晕（切图过程平滑承接，不闪回欢迎页）；欢迎页呈现静态丝绸极光流光底图（零空闲 GPU/CPU 占用）。
+  - **暗房柔灰 (Studio Matte)**：无色偏暗房工作室中灰渐变底色，适合严谨校色审片。
+- **液态玻璃分层视觉体系**：悬浮顶/底栏、胶片条、校直拨盘与弹窗采用严格分层的 GPU 液态玻璃材质，支持 **`透明 (Clear)` / `磨砂 (Frosted)`** 风格、`0%–100%` 连续着色浓度，以及 **`减弱透明度`** 与 **`增强对比度`** 无障碍开关。
+- **零遮挡交互与多窗口**：常驻窗口控制胶囊（支持 Windows 11 原生贴靠布局）、居中极简欢迎栏（打开图片 / 打开文件夹 / 粘贴）、纯画布模式（`Tab`）、iOS 相机风格极简缩放拨尺、多实例独立窗口（`Ctrl+N`）与可配置的打开方式（新窗口 / 替换当前 / 每次询问）、可自定义快捷键与中英双语即时切换。
 
-### English
+#### 解码、RAW 与原生 HDR 管线（纯 Go `CGO_ENABLED=0`）
+- **28 种原生格式零 C/C++ 依赖**：完整覆盖常规光栅、动图（GIF / APNG / 动图 WebP）、矢量（SVG 瓦片清晰缩放）、次世代（AVIF / HEIC / HEIF / JPEG XL）、专业格式（OpenEXR / DDS / TGA / QOI / KRA / JPEG XR）与 **9 种相机 RAW（CR2 / CR3 / NEF / ARW / DNG / RAF / ORF / RW2 / PEF）**。
+- **RAW 渐进式原图显影**：打开相机 RAW 时 `<10ms` 瞬时呈现内嵌高清预览，后台无缝调用 Windows 原生 `Microsoft Raw Image Decoder` / WIC 将同一画布就地升级为全尺寸传感器显影原图（无系统解码器时自动回退内嵌预览并标注提示）。
+- **Windows 原生 HDR 直显与导出**：通过本地精简补丁 `patches/mygo-hdr.patch` 驱动 FP16 scRGB 交换链，GPU 着色器直解线性 OpenEXR、CICP PQ/HLG（PNG / HEIC / AVIF / JXL）与 ISO 21496-1 Gain-Map AVIF；缩放、裁剪、曝光、调色与分屏对比全程 120Hz 实时响应；HDR PNG 导出保留 16 位 BT.2020/PQ 与 `cICP` 标记，SDR 显示器与常规导出自动色调映射。
 
-#### Added
-- **Apple-Style Liquid Glass Controls**: Replaced the legacy 3-stop clarity presets with iOS 26.1 / macOS 26 Tahoe-inspired **`Clear` vs `Tinted`** selection, a continuous **`Tint Level` (`0%–100%`)** slider, and accessibility toggles **`Reduce Transparency`** (switches to solid dark surfaces and dims tint controls) and **`Increase Contrast`** (boosts specular rims & borders) across all GPU pills, floating menus, and the straighten dial, with automatic legacy JSON migration.
-- **Dedicated Settings "About" Page**: Moved the application version badge (`v0.9.0`) out of the Settings navigation rail into a dedicated **About** tab displaying version, rendering engine, runtime/arch, codec support, design system, config path, and one-click **Copy Version Info** / **Reveal Config** actions.
-- **Multi-Instance Window Support (`Ctrl+N`)**: Removed the single-instance lock so multiple independent `aicsiy` windows can run concurrently for side-by-side photo comparison. Added `Ctrl+N`, right-click **New Window**, Command Palette **New Viewer Window**, Welcome top-right button, and Windows Taskbar JumpList task.
-- **VS Code-Style Viewer Welcome & Unified Liquid Glass Settings**: Rebuilt the Welcome page into an open Dark Acrylic layout inspired by VS Code (**Start** icon-links + persistent **Recent** images with Clear & empty-state prompt), and restored `aicsiy`'s Liquid Glass sheet with an inset floating frosted sidebar and ice-cyan accents in Settings.
-- **Open-Image Target Selection (New Window vs Replace Current)**: Opening, dropping, or pasting images when an image is already loaded now lets users choose **Open in New Window** or **Replace Current Image** (with "Remember my choice", `Ctrl+Shift+O`, and an `Ask / Replace / New Window` preference in **Settings → Viewing**).
-- **120Hz Auto-Hiding Eraser, Continuous Size Sliders & Searchable Font Picker**:
-  - Switched eraser ring visibility to live `PointerPosition()` auto-hiding whenever leaving the photo, added isotropic aspect-matched stroke splitting with local-AABB-only subdivision, split Mosaic rendering into cached base + `< 0.15ms` local-AABB cutout erasure, and added smart direct-object fallback in Partial mode.
-  - Replaced 3-stop stroke sizing with independent continuous **Brush (`2–64 px`)** and **Eraser (`6–80 px`)** sliders plus `[` / `]` hotkeys.
-  - Added an anchored Liquid Glass **Searchable System Font Picker** powered by `ui.FontFamilies()` with bidirectional CJK/English alias search (e.g. `楷体` ↔ `KaiTi`).
-- **Minimalist iOS Camera-Style Zoom Scrubber**: Collapsed bar zoom controls into a single `%` pill (removing `-` / `+` and duplicate Quick Edit/Annotate `Fit | 1:1` buttons) that unfurls a single Liquid Glass pill with borderless stops (`Fit · 0.5× · 1× · 2× · 4×`) and directly etched vertical ticks (zero "Optical Zoom" header or extra buttons).
-- **Bilingual Documentation**: Added [README.zh-CN.md](README.zh-CN.md), updated [README.md](README.md) to `v0.9.0`, and introduced this bilingual [CHANGELOG.md](CHANGELOG.md).
+#### 极速性能架构
+- **无感冷启动与首帧显示**：启动即并行预编译首帧 Shader（液态玻璃胶囊 + `grade.kage`）并命中 `.dxbc` 磁盘缓存；万图目录单图秒开（`0.05ms` 即刻启动解码，同目录列表异步水合）；设置落盘与系统最近文档防抖合并。
+- **极速解码与零白屏切图**：常驻 WIC COM 线程池 + L3 缓存友好 256 行分带流式解包，覆盖 JPEG / PNG / TIFF / HEIC / WebP / JPEG XR / RAW；后台预建 Fit 级 Mipmap 至 `≤1280px`（主线程缩放耗时 `0s`）；按浏览方向非对称预取 `[+1..+4, -1..-2]`；切图瞬间 0ms 缩略图承接与 `<90ms` 静默加载抑制。
+
+#### 120Hz 快编、标注与图像检查器
+- **同窗 120Hz 轻量快编（`E`）**：居中液态玻璃弧形校直拨盘、水平校准标尺、3D 透视矫正、多比例裁剪与镜像翻转；14 项实时 GPU 光影/色彩/细节滑块、RGB/亮度样条曲线、6 色域 HSL 混色器、7 款可调强度胶片预设、配方复制/粘贴（`Ctrl+Shift+C/V`）、过曝/欠曝警示（`J`）、分屏卷帘与按住 `\` 瞬时对比原图；未保存安全守卫与原子覆写/另存为。
+- **独立 11 工具标注工作区（`A`）**：选择/漫游、箭头、直线、矩形、椭圆、画笔、荧光笔、序号、多样式内联排版文字（含无边框纯字样式与中英文双向别名可搜索系统字体选择器）、3 形状 × 3 样式马赛克（矩形/椭圆/涂抹 × 像素/磨砂/晶格）、120Hz 跟手自动隐藏双模式橡皮擦、独立连续笔刷/橡皮滑块（`[` / `]`）、自定义 HSV/Hex 取色器与可拖拽排序图层面板。
+- **专业图像信息检查器（`I`）**：128-bin 实时柱状光色直方图（RGB / Luma / R / G / B 通道切换与暗/中/亮部统计）、Oklab K-Means++ 5 色主调色卡与可单击复制的 3×2 Bento 规格及完整相机 EXIF 卡片。
 
 ---
 
-## [v0.8.5] — 2026-11-30
-
-### 简体中文
-
-#### 新增功能
-- **128-bin 柱状直方图与高信息密度检查器**：右侧详情栏升级为 128 级柱状光色直方图（支持 RGB / Luma / R / G / B 通道切换与平均亮度、暗部/亮部占比），扩展为 3×2 Bento 规格卡片与完整 EXIF 参数（像素总量、显存估算、透明通道、DPI、修改时间、等效焦距、曝光补偿、白平衡、测光模式、GPS 等，均支持点击复制）。
-- **无级对数缩放与精细调节浮层**：全界面（看图 / 快编 / 标注）升级为无级缩放，点击百分比数字弹出液态玻璃 **缩放微调浮层**（对数滑块 + 预设档位 + 精确比例输入）。
-- **交互式 HUD 通知**：右上角通知支持单击复制提示内容（便于复制保存路径或错误详情）以及独立关闭按钮。
-- **快编顶栏缩放与撤销/重做**：快编模式顶栏集成缩放控件与撤销/重做按钮，移除标注侧边栏重复缩放区，并精简冗余说明文案。
-- **未保存编辑守卫**：在快编或标注存在未保存修改时，重新打开文件、粘贴、拖入或切换图片均自动弹出「保存到此图片 / 另存为 / 不保存」确认。
-- **后台暗色亚克力浓淡调节**：后台失焦时持续保持 Windows 11 暗色亚克力质感，并新增 `0%–85%` 亚克力浓淡滑块。
-
-#### 修复与优化
-- 强制 **裁剪框** 与 **前后分屏对比卷帘** 互斥，修复两者在快编画面同时叠加显示的问题。
-- 消除窗口拖拽缩放与最小化恢复时的亚克力闪烁与跳变；优化统一磨砂设置面板的底层不透明度以提升阅读清晰度。
-- 修复右键菜单与底部缩略图在透明亚克力边缘出现错误黑边的问题。
-
 ### English
 
-#### Added
-- **128-Bin Column Histogram & Rich Bento Inspector**: Upgraded the Inspector to a 128-bin vertical column histogram with interactive RGB / Luma / R / G / B channel selector and luma/shadow/highlight stats, paired with expanded 3×2 Bento spec cards and extended click-to-copy EXIF fields (megapixels, VRAM estimate, alpha, DPI, modified time, 35mm equiv, exposure bias, WB, metering, GPS).
-- **Stepless Logarithmic Zoom & Fine-Zoom Popover**: Enabled stepless zoom and click-percentage Fine-Zoom Popover across Inspect, Quick Edit, and Annotate workspaces.
-- **Copyable & Dismissible HUD Toasts**: Top-right notifications now support one-click clipboard copy (helpful for error diagnostics) and dedicated dismiss buttons.
-- **Quick Edit Top-Bar Zoom & Undo/Redo**: Unified zoom and Undo/Redo in the Quick Edit top bar, removed duplicate sidebar zoom controls, and trimmed redundant UI copy.
-- **Reopen / Switch Save Guard**: Opening, pasting, dropping, or switching images while unsaved edits exist prompts to save, save as, or discard.
-- **Persistent Background Dark Acrylic + Tint Slider**: Kept Dark Acrylic translucent in unfocused windows with an adjustable `0%–85%` Acrylic Tint slider.
+#### Darkroom Aesthetics & Interface
+- **Three Darkroom Backdrops (`B` to cycle)**:
+  - **Dark Acrylic**: Native Windows 11 DWM Dark Acrylic translucency that remains stable when unfocused or resizing, with a continuous `0%–85%` Acrylic Tint slider.
+  - **Ambient Glow**: Soft color aura extracted from the active photo (carried seamlessly across image switches without flashing back to Welcome), paired with a static silk-aurora Welcome backdrop (0% idle GPU/CPU usage).
+  - **Studio Matte**: Color-neutral studio dark gray gradient for critical color inspection.
+- **Apple-Inspired Liquid Glass Layering**: Optical Liquid Glass for floating capsules, filmstrip, straighten dial, and popovers paired with calm matte drawers—featuring **`Clear` / `Frosted`** styles, continuous `0%–100%` Tint Level, **`Reduce Transparency`**, and **`Increase Contrast`** accessibility toggles.
+- **Zero-Occlusion Workflow & Multi-Window**: Always-visible window controls with Windows 11 Snap Layouts, minimalist centered nested-capsule Welcome bar, Pure Canvas mode (`Tab`), minimalist iOS camera-style zoom scrubber, multi-instance windows (`Ctrl+N`) with configurable open-target behavior, customizable keyboard shortcuts, and instant EN/ZH localization.
 
-#### Fixed
-- Enforced mutual exclusion between Crop overlay and Split-Curtain Compare in Quick Edit.
-- Eliminated Acrylic flashing/jumping during window resize and minimize/restore, and grounded Settings sheet opacity for crisp legibility.
-- Fixed black border artifacts on right-click menus and filmstrip thumbnails over transparent Acrylic regions.
+#### Pure-Go (`CGO_ENABLED=0`) Decoder, RAW & Native HDR Pipeline
+- **28 Native Formats with Zero C/C++ Dependencies**: Covers raster, animated (GIF / APNG / animated WebP), tiled sharp SVG, next-gen (AVIF / HEIC / HEIF / JPEG XL), pro formats (OpenEXR / DDS / TGA / QOI / KRA / JPEG XR), and **9 camera RAW formats (CR2 / CR3 / NEF / ARW / DNG / RAF / ORF / RW2 / PEF)**.
+- **Progressive Full-Sensor Camera RAW**: Displays embedded previews in `<10ms`, then seamlessly upgrades the same canvas in-place to full-resolution sensor development via Windows' native `Microsoft Raw Image Decoder` / WIC codecs (gracefully falling back to embedded JPEG when no OS codec is present).
+- **Native Windows HDR Display & Export**: Powered by a lean local patch (`patches/mygo-hdr.patch`) driving an FP16 scRGB swap chain; GPU shaders directly decode linear OpenEXR, CICP PQ/HLG (PNG / HEIC / AVIF / JXL), and ISO 21496-1 Gain-Map AVIF at 120Hz with live exposure, color, crop, and split-compare. HDR PNG exports preserve 16-bit BT.2020/PQ with a `cICP` chunk; SDR displays and standard exports apply tone mapping automatically.
 
----
+#### Extreme Pure-Go Performance Architecture
+- **Instant Cold Start & Zero Frame-1 Stalls**: Concurrent startup shader precompilation (`stagePill` + `grade.kage` with `.dxbc` disk cache), `0.05ms` single-file prime with async sibling directory hydration for massive folders (`OpenPathsFast`), and coalesced `350ms` settings / recent-document debouncing.
+- **High-Throughput Decoding & Seamless Switching**: Persistent WIC COM worker pool with L3-cache-friendly 256-row pooled strip decoding (`JPEG / PNG / TIFF / HEIC / WebP / JXR / RAW`), background Fit mipmaps down to `≤1280px` (`0s` main-thread `DisplayBitmap`), directional momentum prefetch (`[+1..+4, -1..-2]`), 0ms cached-thumbnail switch bridging, and `<90ms` quiet loading suppression.
 
-## [v0.8.0] — 2026-11-30
-
-### 简体中文
-
-#### 新增功能
-- **独立可缩放标注工作区与图层管理**：将标注模式重构为独立缩放/漫游工作区，支持图层拖拽排序、右键菜单（置顶/置底/上移/下移/复制/编辑文字/删除），并修复删除选中标注时的崩溃问题。
-- **文字纯字样式与自定义取色器**：新增无背景无边框的 **纯字 (Plain)** 文字样式、修复内联文字编辑偏移，并加入按需显示的自定义 HSV/Hex 取色器。
-- **多形状多样式马赛克**：支持矩形、椭圆、画笔涂抹三种形状以及像素格、高斯磨砂、蜂巢晶格三种马赛克效果。
-- **液态玻璃弧形校直拨盘与保存确认流程**：重绘居中对齐图像中线的半透明液态玻璃校直拨盘，并在「完成 / 保存」时提供「保存到此图片 / 另存为 / 不保存」三态确认。
-- **结构化 Bento 检查器与状态保持**：快编退出时忠实恢复进入前的侧边栏展开状态，消除单行文本省略号与字重跳变，并将 HUD 通知移至顶栏下方避免与标题重叠。
-
-### English
-
-#### Added
-- **Dedicated Zoomable Annotate Workspace & Layer Manager**: Converted Annotate into a dedicated zoom/pan workspace with drag-to-reorder layers, layer context menu, and crash-safe selection deletion.
-- **Plain Text Style & Contextual Custom Color Picker**: Added borderless Plain text style, fixed 0px inline text alignment, and added an on-demand HSV/Hex custom color picker.
-- **Multi-Shape, Multi-Mode Mosaic**: Added Rectangle, Ellipse, and Brush shapes paired with Pixelate, Gaussian Blur, and Crystal mosaic modes.
-- **Centerline Liquid Glass Arc Dial & Save Confirmation**: Crafted the translucent Liquid Glass arc straighten dial aligned on the exact image centerline, with atomic Save to Original / Save As / Don't Save confirmation.
-- **Structured Bento Inspector & State Preservation**: Restored prior sidebar state on Quick Edit exit, eliminated SingleLine truncation/weight jitter, and repositioned HUD toasts below the top-right bar.
-
----
-
-## [v0.7.0] — 2026-11-30
-
-### 简体中文
-
-- **严格 Apple Liquid Glass HIG 分层架构**：顶栏、底栏、校直拨盘与悬浮窗采用真光学液态玻璃折射，侧边栏与设置页采用克制雾面分层，杜绝「玻璃叠玻璃」眩光。
-- **常驻液态玻璃窗口控制胶囊**（`[ — | □ | × ]`）及 Windows 11 原生 `MaximizeButton` 贴靠布局支持。
-- **默认平台原生暗色亚克力画布**、10 工具快速标注引擎（共享 WYSIWYG CPU 导出光栅化）与 Windows PE 多分辨率 `.syso` 图标及免管理员权限「打开方式」注册。
-
-### English
-
-- **Strict Apple Liquid Glass HIG Layering**: Optical Liquid Glass for floating navigation chrome paired with calm matte content panels (zero Glass-on-Glass clutter).
-- **Always-Visible Liquid Glass Window Controls** (`[ — | □ | × ]`) with native Windows 11 Snap Layouts.
-- **Default Native Dark Acrylic Backdrop**, 10-tool Quick Annotation engine with WYSIWYG export parity, embedded multi-DPI Windows `.syso` icon/manifest, and zero-UAC HKCU `"Open With"` registration.
-
----
-
-## [v0.5.0] — [v0.6.0] — 2026-11-30
-
-### 简体中文
-
-- 首次构建纯 Go（`CGO_ENABLED=0`）原生 GPU 看图与快编架构：支持 28 种图像与相机 RAW 格式解码、环形内存缓存、120Hz 实时 GPU 调色/裁剪/翻转/预设、底部胶片缩略图条、漫游小地图、持久化 JSON 设置中心与中英双语即时切换。
-
-### English
-
-- Initial pure-Go (`CGO_ENABLED=0`) native GPU image viewer & quick-edit architecture: 28 image & camera RAW codecs, ring cache, 120Hz GPU grading/crop/flip/presets, folder filmstrip, zoom minimap, persistent JSON Settings Center, and live ZH/EN localization.
+#### 120Hz Quick Edit, Annotate & Inspector
+- **120Hz Quick Edit Studio (`E`)**: Centerline Liquid Glass arc straighten dial, Straighten Ruler, 3D perspective keystone correction, crop & flip; 14 live GPU sliders, monotone cubic Tone Curves, 6-Band HSL Color Mixer, 7 adjustable-intensity film presets, recipe copy/paste (`Ctrl+Shift+C/V`), clipping warnings (`J`), split-curtain compare, hold `\` for Original, and atomic Save / Save As / Unsaved Guard.
+- **Dedicated 11-Tool Annotate Workspace (`A`)**: Select/Pan, Arrow, Line, Rectangle, Ellipse, Pen, Highlighter, Step Counter, multi-style inline Text (Plain style + searchable CJK/EN System Font Picker), 3×3 multi-shape/multi-mode Mosaic, 120Hz isotropic auto-hiding dual-mode Eraser, continuous Brush/Eraser size sliders (`[` / `]`), HSV/Hex color picker, and drag-reorderable layer stack.
+- **Image Inspector (`I`)**: Live 128-bin RGB/Luma column histogram with tonal telemetry, Oklab K-Means++ 5-swatch palette, and click-to-copy 3×2 Bento spec & full camera EXIF cards.

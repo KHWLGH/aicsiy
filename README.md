@@ -1,72 +1,143 @@
-# aicsiy — All I Can See Is You
+<p align="center">
+  <img src="resources/icon.png" width="84" alt="aicsiy icon" />
+</p>
 
-> **English** · [简体中文](README.zh-CN.md) · [Changelog / 更新日志](CHANGELOG.md)
->
-> Recommended pronunciation: `/ˈaɪ.siː/` · Go Native GPU Image Viewer & 120Hz Quick-Edit Workstation (`v0.9.0`)
+<h1 align="center">aicsiy</h1>
 
-Inspired by r-906's *"あなたしか見えないの" (All I Can See Is You)*, **aicsiy** is a zero-occlusion darkroom image viewer and 120Hz quick-edit/annotation workstation built on top of [`egoist/mygo`](https://github.com/egoist/mygo) (`Direct3D 11` / `Metal` / `OpenGL`) and custom Kage GPU shaders—delivering native Windows 11 Dark Acrylic and Apple Liquid Glass aesthetics using native graphics APIs.
+<p align="center">
+  <strong>All I Can See Is You</strong> · <code>/ˈaɪ.siː/</code><br />
+  A zero-occlusion darkroom image viewer &amp; 120Hz quick-edit workstation built in pure Go.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Go-Pure%20Go%20(CGO__ENABLED%3D0)-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Pure Go" />
+  <img src="https://img.shields.io/badge/GPU-Direct3D%2011%20%7C%20Metal%20%7C%20OpenGL-1E293B?style=flat-square" alt="Native GPU" />
+  <img src="https://img.shields.io/badge/Formats-28%20Native%20%C2%B7%209%20RAW%20%C2%B7%20HDR-0EA5E9?style=flat-square" alt="Formats" />
+  <img src="https://img.shields.io/badge/Version-v0.1.0--dev-334155?style=flat-square" alt="Version" />
+</p>
+
+<p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="CHANGELOG.md">Changelog / 更新日志</a>
+</p>
 
 ---
 
-## Highlights (`v0.9.0`)
+Inspired by r-906's *"あなたしか見えないの" (All I Can See Is You)*, **aicsiy** puts the photograph first: no heavy toolbars, no Electron/WebView overhead, and zero C/C++ toolchains. Built on [`egoist/mygo`](https://github.com/egoist/mygo) with custom Kage GPU shaders, it ships as a single ~17.5 MB pure-Go binary delivering native **Windows 11 Dark Acrylic**, **Liquid Glass** optics, **full-sensor RAW**, **FP16 HDR**, and **120Hz** editing.
 
-- **Apple-Style Liquid Glass Customization & Persistent Dark Acrylic**
-  - Modeled after iOS 26.1 / macOS 26 Tahoe **Appearance → Liquid Glass**: switch between **`Clear`** (luminous optical refraction) and **`Tinted`** (higher smoked legibility contrast), fine-tune continuous **`Tint Level` (`0%–100%`)**, and toggle native accessibility options **`Reduce Transparency`** (solid high-legibility dark surfaces, automatically dimming glass tint controls) and **`Increase Contrast`** (crisp reinforced rims & borders) live across all capsules, menus, and the straighten dial.
-  - Platform-native **Dark Acrylic** stays translucent when unfocused, transitions smoothly across window resize/minimize without visual flashes, includes a continuous **`Acrylic Tint` (`0%–85%`)** slider, and switches cleanly (`B`) with **Neutral Charcoal (`#161618`)** and **Pure Black (`#0A0A0C`)**.
-- **True Multi-Instance Windows & Configurable Open Target (`Ctrl+N` / `Ctrl+Shift+O`)**
-  - Run multiple independent `aicsiy` windows side-by-side to compare photos concurrently. When opening, dropping, or pasting images into an active window, choose between **Open in New Window** or **Replace Current Image** (with "Remember my choice" and an `Ask / Replace / New Window` preference in **Settings → Viewing**).
-- **VS Code-Style Viewer Welcome & Unified Liquid Glass Settings**
-  - Open left-aligned Dark Acrylic Welcome page tailored for image viewing (**Start**: Open Image, Open Folder, Paste, New Window; **Recent**: persistent list of recently viewed images with one-click Clear) backed by a soft readability veil.
-  - Liquid Glass Settings window (`Appearance / Viewing / Export / Shortcuts / About`) with floating macOS Tahoe-style inset frosted sidebar and zero AI-slop clutter.
-- **Minimalist iOS Camera-Style Zoom Scrubber**
-  - Streamlined into a single `%` focal pill across Inspect, Quick Edit, and Annotate (click to expand, drag to scrub, scroll for `±1%`, double-click for `Fit ↔ 1:1`); clicking unfurls a compact Liquid Glass pill with borderless stops (`Fit · 0.5× · 1× · 2× · 4×`) and directly etched vertical ticks.
-- **128-Bin Column Histogram & Rich 3×2 Bento Inspector (`I`)**
-  - Interactive 128-bin vertical column histogram with selectable **RGB / Luma / R / G / B** channels and shadow/highlight/mean-luma metrics.
-  - Oklab K-Means++ 5-swatch palette + click-to-copy 3×2 Bento spec cards (dimensions, megapixels, exact aspect, file size, VRAM/RAM estimate, color space, alpha channel, DPI, modified time) and rich camera EXIF (body, lens, aperture, shutter, ISO, focal length, 35mm equiv, exposure bias, white balance, metering, GPS).
-- **120Hz Quick Edit Studio (`E`) & Dedicated 10-Tool Annotation Workspace**
-  - Translucent Liquid Glass arc straighten dial aligned on the exact image centerline (`-15° ~ +15°`, zero-snap, double-click reset), mutually exclusive Crop handles and Split-Curtain comparison, 6 film presets, 9 real-time GPU sliders, top-bar zoom + Undo/Redo, and an unsaved-edits confirmation guard (**Save to This Image / Save As / Don't Save**) whenever finishing edits or switching/opening/pasting/dropping images.
-  - Dedicated zoomable 11-tool **Annotate** workspace featuring Select/Pan, Arrow, Line, Rectangle, Ellipse, Freehand Pen, Highlighter, Step Counter, multi-style inline CJK Text (borderless Plain style, zero alignment drift, and a **searchable system Font Picker** with CJK/English alias matching), multi-shape/multi-mode **Mosaic** (`Rect / Ellipse / Brush` × `Pixelate / Blur / Crystal`), a **120Hz isotropic auto-hiding Eraser** (two-stage cached mosaic cutouts + Partial/Object modes), independent continuous **Brush (`2–64 px`) & Eraser (`6–80 px`) size sliders** (`[` / `]` hotkeys), custom HSV/Hex color picker, and drag-reorderable layers with right-click menu.
-- **Interactive HUD Toasts, Dedicated Settings About Tab & 28 Native Formats**
-  - Click-to-copy and dismissible top-right HUD notifications (ideal for copying error details).
-  - Grounded unified Settings Center with **Appearance / Viewing & System / Edit & Export / Shortcuts & Codecs / About** (`v0.9.0` version badge, runtime/engine specs, one-click Copy Version Info, and Reveal Config).
-  - Image decoding covers PNG, JPEG, WebP, BMP, TIFF, SVG, GIF, APNG, AVIF, HEIC, HEIF, JXL, EXR, DDS, TGA, ICO, QOI, KRA, JXR and nine camera RAW formats (`CGO_ENABLED=0`, zero C/C++ dependencies). Opening a RAW file displays the embedded camera preview immediately (`<10ms`) and upgrades the same canvas in-place to the full-resolution sensor image via Windows' native `Microsoft Raw Image Decoder` / WIC codecs (falling back to the embedded JPEG only when no OS codec is available). Windows file associations use `HKCU`.
-  - Windows displays static HDR photos (linear EXR, CICP PQ/HLG PNG/HEIC/AVIF/JXL, and ISO 21496-1 Gain-Map AVIF) directly on the main canvas via GPU shader decoding and FP16 scRGB composition. Exposure, color, crop, zoom and split comparison update live at 120Hz. HDR PNG export writes 16-bit BT.2020/PQ samples with a `cICP` tag; JPEG and other SDR exports apply tone mapping.
+---
+
+## Core Capabilities
+
+| Pillar | What You Get |
+| :--- | :--- |
+| **Darkroom & Liquid Glass** | Three backdrops (`Dark Acrylic`, `Ambient Glow` with photo color aura & static silk welcome, `Studio Matte`), GPU Liquid Glass (`Clear` / `Frosted`, continuous tint, `Reduce Transparency`, `Increase Contrast`), Pure Canvas (`Tab`), iOS camera-style zoom scrubber, and true multi-instance windows (`Ctrl+N`). |
+| **28 Formats · RAW · HDR** | Pure-Go (`CGO_ENABLED=0`) decoding across 28 formats including AVIF, HEIC, JXL, OpenEXR, SVG, and 9 camera RAWs; `<10ms` RAW preview upgrading seamlessly in-place to full-sensor WIC RAW; native Windows FP16 scRGB HDR display & 16-bit BT.2020/PQ PNG export. |
+| **120Hz Quick Edit (`E`)** | Centerline Liquid Glass straighten dial, Straighten Ruler, 3D perspective keystone, crop & flip; 14 live GPU sliders, monotone cubic Tone Curves, 6-Band HSL mixer, 7 intensity-adjustable film presets, recipe copy/paste, clipping warning (`J`), split-curtain & hold-`\` compare. |
+| **11-Tool Annotate (`A`)** | Dedicated zoomable annotation workspace with Select, Arrow, Line, Rect, Ellipse, Pen, Highlighter, Step Counter, searchable CJK/EN System Font Text, 3×3 multi-shape/mode Mosaic, 120Hz auto-hiding dual-mode Eraser, continuous Brush/Eraser sizing, and drag-reorderable layers. |
+| **Pro Inspector (`I`)** | Live 128-bin RGB/Luma column histogram (updates at 120Hz while grading), Oklab K-Means++ 5-swatch palette, and click-to-copy 3×2 Bento spec & full camera EXIF cards (lens, exposure, 35mm equiv, WB, metering, GPS, VRAM estimate). |
+
+---
+
+## Supported Formats (28 Native · Zero CGO)
+
+| Category | Formats | Notes |
+| :--- | :--- | :--- |
+| **Standard Raster** | `JPEG`, `PNG`, `WebP`, `BMP`, `TIFF`, `ICO` | Native Windows WIC SIMD strip acceleration for SDR `JPEG / PNG / TIFF / WebP` with automatic pure-Go fallback. |
+| **Animated & Vector** | `GIF`, `APNG`, `Animated WebP`, `SVG` | Hardware-accelerated playback; zoom-invariant tiled SVG rendering. |
+| **Next-Gen & Pro** | `AVIF`, `HEIC`, `HEIF`, `JPEG XL (JXL)`, `OpenEXR`, `JPEG XR (JXR)`, `DDS`, `TGA`, `QOI`, `Krita (KRA)` | Native WIC acceleration for 8-bit SDR `HEIC / JXR`; pure-Go `gav1d` / `h265` / `jxl` for 10/12-bit, sequences & HDR. |
+| **Native HDR** | Linear `EXR`, CICP `PQ / HLG` (`PNG / HEIC / AVIF / JXL`), ISO 21496-1 `Gain-Map AVIF` | Direct GPU shader decoding on FP16 scRGB swap chain (Windows HDR); automatic tone mapping on SDR displays. |
+| **Camera RAW (9)** | `CR2`, `CR3`, `NEF`, `ARW`, `DNG`, `RAF`, `ORF`, `RW2`, `PEF` | Instant `<10ms` embedded preview -> seamless in-place full-sensor development via Windows `Microsoft Raw Image Decoder` / WIC. |
+
+---
+
+## Performance Architecture
+
+Every millisecond between double-clicking a photo and pixel-on-screen is engineered for zero perceived latency—strictly in pure Go:
+
+- **Concurrent Cold Start**: Primary Frame-1 shaders (`stagePill` + `grade.kage`) precompile & load `.dxbc` disk caches in parallel with Win32/D3D11 window creation; unmodified SDR photos fall back to a 0ms hardware texture path if shader compilation is still warming.
+- **0.05ms Huge-Folder Open**: Opening a photo inside a 10,000-image directory primes and decodes the active photo immediately while scanning sibling files asynchronously (`OpenPathsFast`).
+- **Persistent WIC Pool & L3 Strip Streaming**: Locked-thread COM worker pool reuses `IWICImagingFactory` and pooled 256-row strip buffers (`sync.Pool`) with bounds-check-eliminated parallel unpacking—decoding a 5K JPEG (`5278×3519`) in **~48ms** (`3.1×` faster than Go stdlib) and generating thumbnails in **~1ms**.
+- **Directional Prefetch & Zero-Flash Switching**: Asymmetric momentum window (`[0, +1, +2, -1, +3, +4, -2]`) adapts to navigation direction; background Fit mipmaps (`≤1280px`) keep main-thread `DisplayBitmap` at `0ms`; cached thumbnails bridge cold switches at `0ms` with `<90ms` quiet spinner suppression.
+- **120Hz Grading Telemetry**: Precomputed `GradeEvaluator` hoists recipe constants outside pixel loops, keeping live graded 128-bin histograms at **~0.5ms** per frame.
 
 ---
 
 ## Keyboard Shortcuts
 
-| Shortcut | Action |
-| :--- | :--- |
-| `←` / `→`, `A` / `D`, `PgUp` / `PgDn`, `Home` / `End` | Previous / next / first / last image (preserving per-image session edits) |
-| Wheel / Pinch / Double-Click | Cursor-anchored stepless zoom (or navigate images) / toggle `Fit` ↔ `1:1` |
-| `Ctrl+N` / `Ctrl+O` / `Ctrl+V` / Right-Click | New window / Open image(s) / Paste clipboard image or file / Context menu |
-| `Tab` / `F11` / `P` | Pure Canvas mode / Fullscreen mode / Pin always on top |
-| `I` / `T` / `B` / `Z` / `Alt+Enter` | Toggle Inspector / Filmstrip / Darkroom backdrop / Crisp pixel zoom / Inspector |
-| `E` / `Esc` / Hold `\` | Toggle Quick Edit / unwind one level / instant hold-to-compare Original |
-| `R` / `Shift+R` | Rotate 90° clockwise (`↻`) / counter-clockwise (`↺`) |
-| `Ctrl+,` / `Ctrl+K` | Settings Center / Command Palette (fuzzy commands & same-folder jump) |
-| `Ctrl+C` / `Ctrl+S` / `Ctrl+Shift+S` | Copy edited image / Save prompt / Atomic overwrite original |
-| `Ctrl+Z` / `Ctrl+Y` / `Delete` | Undo / Redo / Delete selected annotation (or move to Recycle Bin in Inspect) |
+All shortcuts can be inspected or customized in **Settings → Shortcuts (`Ctrl+,`)**.
+
+| Category | Shortcut | Action |
+| :--- | :--- | :--- |
+| **Navigation & Zoom** | `←` / `→`, `PgUp` / `PgDn`, `Home` / `End` | Previous / next / first / last image (preserves per-image edits) |
+| | `Wheel` / `Pinch` / `Double-Click` | Cursor-anchored stepless zoom / toggle `Fit ↔ 1:1` |
+| | `0` / `1` / `+` / `-` / `Z` | Fit stage / Actual size (1:1) / Zoom in & out / Crisp pixel zoom |
+| **View & Windows** | `Tab` / `F11` / `P` | Pure Canvas / Fullscreen / Pin always on top |
+| | `I` / `T` / `B` | Toggle Inspector / Folder filmstrip / Cycle darkroom backdrop |
+| | `Ctrl+N` / `Ctrl+W` / `Ctrl+K` / `Ctrl+,` | New window / Close window / Command Palette / Settings |
+| **Quick Edit & Annotate** | `E` / `C` / `A` / `Esc` | Toggle Quick Edit / Crop tab / Annotate workspace / Back one level |
+| | `R` / `Shift+R` / `X` / `O` | Rotate 90° CW / CCW / Swap crop aspect / Cycle crop grid |
+| | Hold `\` / `J` / `[` `]` | Hold to compare Original / Clipping warning / Brush & Eraser size |
+| | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / paste color grading recipe across images |
+| **File & Clipboard** | `Ctrl+O` / `Ctrl+Shift+O` / `Ctrl+V` | Open image / Open in new window / Paste image or file |
+| | `Ctrl+C` / `Ctrl+S` / `Ctrl+Shift+S` | Copy edited image / Save prompt / Atomic overwrite original |
+| | `Ctrl+Z` / `Ctrl+Y` / `Delete` | Undo / Redo / Delete annotation (or Recycle Bin in Inspect) |
 
 ---
 
 ## Build & Test
 
-```bash
-# Regenerate multi-DPI icon.ico + Windows PE .syso resources (optional, already committed)
-go run scripts/genicon.go
+### Requirements
+- **Go 1.24+** (`CGO_ENABLED=0` — no GCC, MinGW, MSVC, or CMake required)
+- **Windows 10/11** recommended for full D3D11 Dark Acrylic, WIC RAW/HEIC/JXR acceleration, and FP16 HDR
 
-# Run full test suite (all 7 packages, including headless ui.Tester & WYSIWYG export parity tests)
-go test -count=1 ./...
-
-# Windows single-executable pure-Go release (CGO_ENABLED=0; applies patches/mygo-hdr.patch into OS cache)
+```powershell
+# 1. Windows pure-Go release with native HDR support (applies patches/mygo-hdr.patch into OS cache)
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
-# Plain standard Go build (also works out of the box without any local patch step)
+# 2. Run full test suite (all packages, headless UI tests, 28-format compatibility & export parity)
+$env:CGO_ENABLED = "0"
+go test -modfile build/go.hdr.mod -count=1 ./...
+go test -modfile build/go.hdr.mod -tags aicsiy_hdrtest ./internal/editor
+```
+
+```bash
+# Standard zero-patch build (works out of the box without running build.ps1)
 CGO_ENABLED=0 go build -trimpath -tags "mygo_nowebview,mygo_noinspector,mygo_nodownload" -ldflags="-s -w -H=windowsgui" -o build/aicsiy.exe ./cmd/aicsiy
 
-# Cross-compile from any host (CGO_ENABLED=0)
-GOOS=darwin GOARCH=arm64 go build -trimpath -tags "mygo_noinspector,mygo_nodownload" -ldflags="-s -w" -o build/aicsiy-darwin-arm64 ./cmd/aicsiy
-GOOS=linux  GOARCH=amd64 go build -trimpath -tags "mygo_noinspector,mygo_nodownload" -ldflags="-s -w" -o build/aicsiy-linux-amd64  ./cmd/aicsiy
+# Cross-compile for macOS / Linux (CGO_ENABLED=0)
+GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -tags "mygo_noinspector,mygo_nodownload" -ldflags="-s -w" -o build/aicsiy-darwin-arm64 ./cmd/aicsiy
+GOOS=linux  GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -tags "mygo_noinspector,mygo_nodownload" -ldflags="-s -w" -o build/aicsiy-linux-amd64  ./cmd/aicsiy
+
+# Optional: regenerate multi-DPI icon.ico and Windows PE .syso resources
+go run scripts/genicon.go
 ```
+
+---
+
+## Project Structure
+
+```text
+aicsiy/
+├── cmd/aicsiy/          # Entry point, window lifecycle, CLI fast-open & Windows JumpList
+├── internal/
+│   ├── app/             # Application state, async playlist hydration, settings & shortcuts
+│   ├── cache/           # Directional RingCache, async ThumbStore, Oklab palette & histograms
+│   ├── decoder/         # 28-format pipeline, persistent WIC pool, RAW & mipmap pyramids
+│   ├── editor/          # 120Hz Kage GPU grading shader, WYSIWYG CPU export & annotations
+│   ├── imgmeta/         # Zero-dependency EXIF, RAW preview & embedded thumbnail parser
+│   ├── radiance/        # CICP / PQ / HLG / OpenEXR / Gain-Map linear color science
+│   ├── ui/              # Liquid Glass chrome, darkroom stage, Quick Edit, Annotate & Settings
+│   ├── i18n/            # Live Simplified Chinese & English localization
+│   ├── platform/        # OS file dialogs, clipboard, Recycle Bin & HKCU file associations
+│   └── wincom/          # Minimal pure-Go COM vtable helpers for Windows WIC
+├── patches/             # Lean local patch (mygo-hdr.patch) for FP16 HDR & GPU16 textures
+├── resources/           # Embedded application icon & Windows PE resources
+└── scripts/             # Pure-Go patch applier, release build & icon generator
+```
+
+---
+
+## Credits
+
+- Built with [`egoist/mygo`](https://github.com/egoist/mygo) — native Go GPU UI framework.
+- Title inspired by r-906 — *"あなたしか見えないの" (All I Can See Is You)*.

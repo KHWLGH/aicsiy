@@ -1,88 +1,143 @@
-# aicsiy — All I Can See Is You
+<p align="center">
+  <img src="resources/icon.png" width="84" alt="aicsiy 图标" />
+</p>
 
-> [English](README.md) · **简体中文** · [更新日志 / Changelog](CHANGELOG.md)
->
-> 推荐读音：`/ˈaɪ.siː/` · Go 原生 GPU 看图与 120Hz 快编标注工作台（`v0.9.0`）
+<h1 align="center">aicsiy</h1>
 
-灵感源自 r-906 的歌曲 *《あなたしか見えないの》(All I Can See Is You)*，**aicsiy** 是一款追求「眼里只有画面本身」的零遮挡暗房看图与 120Hz 轻量快编标注软件。它基于 [`egoist/mygo`](https://github.com/egoist/mygo)（`Direct3D 11` / `Metal` / `OpenGL`）与自定义 Kage GPU 着色器构建，使用原生绘制，即可呈现 Windows 11 原生暗色亚克力与 Apple 液态玻璃折射质感。
+<p align="center">
+  <strong>All I Can See Is You</strong> · <code>/ˈaɪ.siː/</code><br />
+  眼里只有画面本身的纯 Go 原生 GPU 暗房看图与 120Hz 轻量快编工作台
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Go-纯%20Go%20(CGO__ENABLED%3D0)-00ADD8?style=flat-square&logo=go&logoColor=white" alt="纯 Go" />
+  <img src="https://img.shields.io/badge/GPU-Direct3D%2011%20%7C%20Metal%20%7C%20OpenGL-1E293B?style=flat-square" alt="原生 GPU" />
+  <img src="https://img.shields.io/badge/格式支持-28%20种原生%20%C2%B7%209%20种%20RAW%20%C2%B7%20HDR-0EA5E9?style=flat-square" alt="格式支持" />
+  <img src="https://img.shields.io/badge/版本-v0.1.0--dev-334155?style=flat-square" alt="版本" />
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> · <strong>简体中文</strong> · <a href="CHANGELOG.md">更新日志 / Changelog</a>
+</p>
 
 ---
 
-## 核心特性（`v0.9.0`）
+灵感源自 r-906 的歌曲 *《あなたしか見えないの》(All I Can See Is You)*，**aicsiy** 专注于零遮挡的纯粹看图体验与同窗 120Hz 轻量修图。基于 [`egoist/mygo`](https://github.com/egoist/mygo) 与自定义 Kage GPU 着色器构建，全程 `CGO_ENABLED=0` 零 C/C++ 依赖，编译为单一约 **17.5 MB** 可执行文件，开箱即享 **Windows 11 原生暗色亚克力**、**液态玻璃折射**、**全尺寸相机 RAW** 与 **原生 FP16 HDR** 直显。
 
-### 1. Apple 系统级液态玻璃与暗色亚克力暗房
-- **仿 iOS 26.1 / macOS 26 Tahoe 液态玻璃调节**：
-  - 在「设置 → 外观与暗房」中支持 **`透明 (Clear)` / `色调 (Tinted)`** 风格切换，并提供 `0%–100%` 连续 **着色浓度 (Tint Level)** 滑块，实时驱动悬浮胶囊、菜单、弹窗与水平校直拨盘的 GPU 折射清晰度。
-  - 原生配套无障碍视觉开关：**`减弱透明度 (Reduce Transparency)`**（一键切换高可读性实色暗房胶囊并自动置灰折射选项）与 **`增强对比度 (Increase Contrast)`**（实时强化玻璃高光边缘与描边层次）。
-- **实时稳定的 Windows 11 暗色亚克力**：
-  - 默认启用平台原生暗色亚克力材质，窗口切至后台时依旧保持暗色磨砂不发黑，窗口缩放/最小化恢复过程平滑不跳变，并支持 `0%–85%` **亚克力浓淡** 连续微调，也可按 `B` 键一键切换 **无色偏炭灰 (`#161618`)** 与 **极夜纯黑 (`#0A0A0C`)**。
-- **VS Code 风格暗色亚克力欢迎页**：
-  - 摒弃厚重孤立卡片，采用开放式左对齐暗色亚克力欢迎页（`启动` 快捷入口：打开图片、打开文件夹、粘贴、新建窗口；`最近` 持久记录最近查看的 8 张图片并支持一键清空），搭配柔光底衬保证在明亮壁纸下同样锐利易读。
+---
 
-### 2. 多实例并发看图与 iOS 相机风格极简缩放
-- **真正的多窗口并发对比与打开方式选择（`Ctrl+N` / `Ctrl+Shift+O`）**：
-  - 移除单实例锁限制，支持同时开启多个独立 `aicsiy` 窗口并排比对多图。
-  - 已有图片打开时再次打开/拖入/粘贴新图，支持选择 **「在新窗口中打开」** 或 **「替换当前图片」**（可勾选记住选择，或在「设置 → 看图」中切换 `每次询问 / 替换当前 / 新建窗口`）。
-- **iOS 相机风格极简液态玻璃缩放拨尺**：
-  - 滚轮 / 双指捏合以光标为锚点平滑缩放；栏内精简为单一百分比胶囊（支持拖拽即调、滚轮微调与双击复位），点击即可展开纯液态玻璃悬浮拨尺——仅保留无边框焦段倍率（`适应 · 0.5× · 1× · 2× · 4×`）与玻璃表面直刻竖向对数刻度线，干净利落无冗余按钮。
+## 核心能力一览
 
-### 3. 专业级图像信息检查器（`I`）
-- **128-bin 柱状光色直方图**：
-  - 实时绘制专业 128 级柱状直方图，支持点击切换 **RGB 合成 / 亮度 (Luma) / 红 / 绿 / 蓝** 通道，并附带平均亮度、暗部占比与亮部占比统计。
-- **Oklab K-Means++ 主色调与 3×2 Bento 参数面板**：
-  - 自动提取 5 色主色卡（点击一键复制十六进制色值）；3×2 结构化规格卡片展示分辨率、像素总量、宽高比、文件大小、显存估算、色彩空间、透明通道、DPI 与修改时间，以及完整相机 EXIF（机身、镜头、光圈、快门、ISO、焦距、等效 35mm、曝光补偿、白平衡、测光模式、GPS 坐标等），所有参数均支持点击复制。
+| 模块 | 能力特性 |
+| :--- | :--- |
+| **暗房与液态玻璃** | 三种暗房底色（`暗色亚克力`、`氛围流光` 照片环境光晕 + 静态丝绸欢迎页、`暗房柔灰`），GPU 液态玻璃（`透明` / `磨砂`、连续着色浓度、`减弱透明度`、`增强对比度`），纯画布模式（`Tab`），iOS 相机风格极简缩放拨尺，以及真多实例并发窗口（`Ctrl+N`）。 |
+| **28 格式 · RAW · HDR** | 纯 Go（`CGO_ENABLED=0`）原生覆盖 AVIF / HEIC / JXL / OpenEXR / SVG 等 28 种格式与 9 种相机 RAW；RAW `<10ms` 秒开预览并原地无缝升级为全尺寸传感器显影原图；Windows 原生 FP16 scRGB HDR 直显与 16 位 BT.2020/PQ PNG 导出。 |
+| **120Hz 轻量快编（`E`）** | 画面中线对齐的液态玻璃弧形校直拨盘、水平校准标尺、3D 透视矫正、多比例裁剪与翻转；14 项实时 GPU 光影色彩滑块、RGB/亮度样条曲线、6 色域 HSL、7 款可调强度胶片预设、配方复制粘贴、过曝/欠曝警示（`J`）、分屏卷帘与按住 `\` 瞬时对比原图。 |
+| **11 工具标注（`A`）** | 独立可缩放标注工作区：选择/漫游、箭头、直线、矩形、椭圆、画笔、荧光笔、序号、中英文双向别名可搜索系统字体文字、3 形状 × 3 样式马赛克、120Hz 跟手自动隐藏双模式橡皮擦、连续笔刷/橡皮尺寸滑块及拖拽排序图层。 |
+| **专业检查器（`I`）** | 128-bin 实时柱状光色直方图（调色时 120Hz 联动）、Oklab K-Means++ 5 色主色卡，以及单击即可复制的 3×2 Bento 规格卡片与完整相机 EXIF（镜头、曝光、等效焦距、白平衡、测光、GPS、显存估算）。 |
 
-### 4. 同窗 120Hz 快编工作台（`E`）与独立标注模式
-- **零重影悬浮液态玻璃校直拨盘**：
-  - 底部拨盘精准对齐画面中线，支持 `-15° ~ +15°` 丝滑旋转、零点磁吸与双击归零；两侧配备裁剪、90° 双向旋转、标注与分屏对比按钮（裁剪框与前后分屏卷帘自动互斥，避免叠加干扰）。
-- **120Hz 实时 GPU 调色与安全保存守卫**：
-  - 内置 6 款胶片预设与 9 项光影/色彩/光学滑块（曝光、对比度、高光、阴影、色温、色调、鲜艳度、饱和度、暗角），支持快编顶栏缩放、撤销/重做（`Ctrl+Z` / `Ctrl+Y`）与按住 `\` 瞬时对比原图。
-  - 点击「完成」、「保存」或在未保存状态下切图、粘贴、拖入新图时，自动弹出安全保存确认（**保存到此图片（原子覆盖）/ 另存为 / 不保存**）。
-- **独立 11 工具标注工作区（120Hz 跟手橡皮擦、自定义尺寸与可搜索字体）**：
-  - 支持选择/漫游、箭头、直线、矩形、椭圆、画笔、荧光笔、序号、多风格排版文字（含无边框纯字样式、零偏移实时内联编辑与 **可搜索系统字体选择器**，支持中英文别名如 `楷体` / `微软雅黑` / `Georgia` 实时检索与字体预览）、**多形状多样式马赛克**（矩形 / 椭圆 / 涂抹 × 像素格 / 高斯磨砂 / 蜂巢晶格）以及 **120Hz 等比跟手双模式橡皮擦**（两阶段缓存加速局部镂空，离开图片自动隐藏笔刷圆圈）。
-  - 笔刷粗细（`2–64 px`）与橡皮大小（`6–80 px`）支持独立无级滑块自定义与 `[` / `]` 快捷键调节；提供 HSV/Hex 自定义取色器及图层拖拽排序与右键菜单。
+---
 
-### 5. 交互式 HUD 通知与 28 种原生格式支持
-- **可复制 / 可关闭 HUD 提示**：右上角液态玻璃提示卡片支持单击直接复制提示内容（排查保存或报错信息尤其实用）与独立关闭按钮。
-- **独立设置中心与关于软件**：采用高可读性统一磨砂面板，包含「外观与暗房 / 看图与系统 / 快编与导出 / 快捷键与格式 / 关于软件」五大分类，版本号与运行环境、配置文件定位集中收纳于「关于软件」。
-- **图像格式与 RAW**。全程 `CGO_ENABLED=0` 纯 Go 实现，支持 PNG、JPEG、WebP、BMP、TIFF、SVG、GIF、APNG、AVIF、HEIC、HEIF、JXL、EXR、DDS、TGA、ICO、QOI、KRA、JXR 及九种相机 RAW 格式。打开 RAW 时先瞬时呈现机内预览（`<10ms`），随后通过 Windows 原生 `Microsoft Raw Image Decoder` / WIC 在同一画布无缝替换为全尺寸传感器显影原图（无可用系统解码器时回退至内嵌 JPEG 并在信息栏标明预览）；Windows 支持免管理员权限注册「打开方式」。
-- **HDR 查看、编辑与保存**。在 Windows 开启显示器 HDR 后，线性 EXR、带 PQ/HLG 标记的图片与增益图 AVIF 由 GPU 着色器直解并在 FP16 scRGB 交换链上实时呈现；缩放、裁剪、曝光、调色和分屏对比均以 120Hz 即时响应。SDR 屏幕自动应用色调映射；另存为 PNG 保留 16 位 BT.2020/PQ，JPEG 等 SDR 导出应用色调映射。
+## 支持格式（28 种原生 · 零 CGO）
+
+| 分类 | 格式列表 | 说明 |
+| :--- | :--- | :--- |
+| **常规光栅** | `JPEG`, `PNG`, `WebP`, `BMP`, `TIFF`, `ICO` | Windows 下对 8-bit SDR 的 `JPEG / PNG / TIFF / WebP` 走原生 WIC SIMD 分带加速，自动无缝回退纯 Go。 |
+| **动图与矢量** | `GIF`, `APNG`, `动图 WebP`, `SVG` | 硬件加速流畅播放；SVG 支持按缩放倍率动态瓦片光栅化，任意放大皆锐利。 |
+| **次世代与专业** | `AVIF`, `HEIC`, `HEIF`, `JPEG XL (JXL)`, `OpenEXR`, `JPEG XR (JXR)`, `DDS`, `TGA`, `QOI`, `Krita (KRA)` | 8-bit SDR `HEIC / JXR` 支持 WIC 硬件/SIMD 加速；10/12-bit、序列与 HDR 自动走纯 Go `gav1d` / `h265` / `jxl`。 |
+| **原生 HDR** | 线性 `EXR`、CICP `PQ / HLG`（`PNG / HEIC / AVIF / JXL`）、ISO 21496-1 `Gain-Map AVIF` | Windows 开启 HDR 后由 GPU 着色器在 FP16 scRGB 交换链直出；SDR 屏幕自动平滑色调映射。 |
+| **相机 RAW（9）** | `CR2`, `CR3`, `NEF`, `ARW`, `DNG`, `RAF`, `ORF`, `RW2`, `PEF` | `<10ms` 瞬时呈现机内预览，后台通过 Windows 原生 `Microsoft Raw Image Decoder` / WIC 就地升级为全尺寸原图。 |
+
+---
+
+## 纯 Go 极速性能架构
+
+为了在纯 Go 架构下尽可能做到冷启动与切图“无感”：
+
+- **零首帧卡顿冷启动**：启动瞬间并发预编译首帧着色器（液态玻璃胶囊 + `grade.kage`）并命中 `.dxbc` 磁盘缓存；常规 SDR 照片在 Shader 预热前直走 0ms 硬件纹理通道，绝不阻塞首帧呈现。
+- **万图文件夹 0.05ms 秒开**：双击大目录内的照片时立即开解目标图片，同目录扫描与自然排序在后台异步水合（`OpenPathsFast`）。
+- **常驻 WIC 线程池 + L3 分带流式解码**：复用锁定 OS 线程的 `IWICImagingFactory` 与 `sync.Pool` 256 行条带缓冲，配合消除边界检查的 `uint32` 并行解包——5K JPEG（`5278×3519`）完整解码约 **48ms**（较 Go 标准库快 **3.1×**），缩略图仅 **~1ms**。
+- **方向动量预取与零白屏切图**：按浏览方向动态非对称预取 `[0, +1, +2, -1, +3, +4, -2]`；后台预建 Fit 级 Mipmap 至 `≤1280px` 使主线程 `DisplayBitmap` 耗时 `0ms`；切图瞬间优先用缓存缩略图 0ms 过渡，`<90ms` 冷解码静默不闪 Loading 转圈。
+- **120Hz 实时调色与导出加速**：`GradeEvaluator` 将配方常量与 `Exp2`/色温矩阵外提到像素循环外，拖拽滑块时 128-bin 实时直方图仅需 **~0.5ms**。
 
 ---
 
 ## 常用快捷键
 
-| 快捷键 | 功能说明 |
-| :--- | :--- |
-| `←` / `→`、`A` / `D`、`PgUp` / `PgDn`、`Home` / `End` | 切换上一张 / 下一张 / 首张 / 末张图片（保留单图编辑会话） |
-| 滚轮 / 双指捏合 / 双击画布 | 光标锚点无级缩放（或设为切图）/ 切换「适应窗口 ↔ 1:1」 |
-| `Ctrl+N` / `Ctrl+O` / `Ctrl+V` / 右键画布 | 新建独立窗口 / 打开图片 / 粘贴剪贴板图片或文件 / 右键菜单 |
-| `Tab` / `F11` / `P` | 纯画布模式（眼里只有画面）/ 全屏模式 / 窗口始终置顶 |
-| `I` / `T` / `B` / `Z` / `Alt+Enter` | 切换右侧信息栏 / 底部胶片条 / 暗房底色 / 像素锐利放大 / 信息栏 |
-| `E` / `Esc` / 按住 `\` | 进入或退出轻量快编 / 逐级返回 / 按住瞬时对比未修原图 |
-| `R` / `Shift+R` | 顺时针旋转 90° / 逆时针旋转 90° |
-| `Ctrl+,` / `Ctrl+K` | 打开设置中心 / 打开命令面板（支持模糊搜索命令与同目录切图） |
-| `Ctrl+C` / `Ctrl+S` / `Ctrl+Shift+S` | 复制合成图 / 保存（或另存为）/ 原子覆盖原图 |
-| `Ctrl+Z` / `Ctrl+Y` / `Delete` | 撤销 / 重做 / 删除选中标注（看图模式下将图片移至回收站） |
+所有快捷键均可在 **「设置 → 快捷键」（`Ctrl+,`）** 中查看与自定义。
+
+| 分类 | 快捷键 | 功能说明 |
+| :--- | :--- | :--- |
+| **导航与缩放** | `←` / `→`、`PgUp` / `PgDn`、`Home` / `End` | 上一张 / 下一张 / 首张 / 末张（保留每张图的编辑会话） |
+| | 滚轮 / 双指捏合 / 双击画布 | 光标锚点无级缩放 / 切换「适应窗口 ↔ 1:1」 |
+| | `0` / `1` / `+` / `-` / `Z` | 适应窗口 / 1:1 原尺寸 / 放大与缩小 / 像素锐利放大 |
+| **视图与窗口** | `Tab` / `F11` / `P` | 纯画布模式 / 全屏模式 / 窗口始终置顶 |
+| | `I` / `T` / `B` | 切换右侧检查器 / 底部胶片条 / 循环切换暗房底色 |
+| | `Ctrl+N` / `Ctrl+W` / `Ctrl+K` / `Ctrl+,` | 新建独立窗口 / 关闭窗口 / 命令面板 / 设置中心 |
+| **快编与标注** | `E` / `C` / `A` / `Esc` | 进入或退出快编 / 裁剪页 / 独立标注工作区 / 逐级返回 |
+| | `R` / `Shift+R` / `X` / `O` | 顺时针 / 逆时针旋转 90° / 交换裁剪比例 / 切换构图网格 |
+| | 按住 `\` / `J` / `[` `]` | 瞬时对比原图 / 高光阴影溢出警示 / 调节笔刷与橡皮大小 |
+| | `Ctrl+Shift+C` / `Ctrl+Shift+V` | 复制 / 粘贴调色配方到其他图片 |
+| **文件与剪贴板** | `Ctrl+O` / `Ctrl+Shift+O` / `Ctrl+V` | 打开图片 / 在新窗口打开 / 粘贴剪贴板图片或文件 |
+| | `Ctrl+C` / `Ctrl+S` / `Ctrl+Shift+S` | 复制合成图 / 保存（或另存为）/ 原子覆盖原图 |
+| | `Ctrl+Z` / `Ctrl+Y` / `Delete` | 撤销 / 重做 / 删除选中标注（看图模式下移至回收站） |
 
 ---
 
 ## 构建与测试
 
-```bash
-# 重新生成多尺寸 icon.ico 与 Windows PE .syso 资源（可选，仓库已包含）
-go run scripts/genicon.go
+### 环境要求
+- **Go 1.24+**（全程 `CGO_ENABLED=0`，无需 GCC / MinGW / MSVC / CMake）
+- 推荐 **Windows 10/11** 以获得完整 D3D11 暗色亚克力、WIC RAW/HEIC/JXR 加速与原生 FP16 HDR 体验
 
-# 运行完整测试套件（覆盖 7 个包、UI 交互测试与导出一致性验证）
-go test -count=1 ./...
-
-# Windows 单文件纯 Go 构建（CGO_ENABLED=0，自动在系统缓存应用 patches/mygo-hdr.patch，无需任何 C/C++ 工具链）
+```powershell
+# 1. Windows 纯 Go 完整版构建（自动将 patches/mygo-hdr.patch 应用至系统缓存，开启原生 HDR）
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
-# 标准零补丁直编（开箱即用，自动回退至标准交换链）
+# 2. 运行全量测试套件（覆盖所有核心包、无头 UI 测试、28 格式兼容性与导出一致性）
+$env:CGO_ENABLED = "0"
+go test -modfile build/go.hdr.mod -count=1 ./...
+go test -modfile build/go.hdr.mod -tags aicsiy_hdrtest ./internal/editor
+```
+
+```bash
+# 标准零补丁直编（无需执行 build.ps1，开箱即用）
 CGO_ENABLED=0 go build -trimpath -tags "mygo_nowebview,mygo_noinspector,mygo_nodownload" -ldflags="-s -w -H=windowsgui" -o build/aicsiy.exe ./cmd/aicsiy
 
-# 跨平台编译示例（CGO_ENABLED=0）
-GOOS=darwin GOARCH=arm64 go build -trimpath -tags "mygo_noinspector,mygo_nodownload" -ldflags="-s -w" -o build/aicsiy-darwin-arm64 ./cmd/aicsiy
-GOOS=linux  GOARCH=amd64 go build -trimpath -tags "mygo_noinspector,mygo_nodownload" -ldflags="-s -w" -o build/aicsiy-linux-amd64  ./cmd/aicsiy
+# 跨平台编译（macOS / Linux，纯 Go）
+GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -tags "mygo_noinspector,mygo_nodownload" -ldflags="-s -w" -o build/aicsiy-darwin-arm64 ./cmd/aicsiy
+GOOS=linux  GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -tags "mygo_noinspector,mygo_nodownload" -ldflags="-s -w" -o build/aicsiy-linux-amd64  ./cmd/aicsiy
+
+# 可选：重新生成多尺寸 icon.ico 与 Windows PE .syso 资源
+go run scripts/genicon.go
 ```
+
+---
+
+## 目录结构
+
+```text
+aicsiy/
+├── cmd/aicsiy/          # 程序入口、窗口生命周期、CLI 极速启动与 Windows JumpList
+├── internal/
+│   ├── app/             # 应用状态、异步目录水合播放列表、配置与快捷键系统
+│   ├── cache/           # 方向动量 RingCache、异步缩略图库、Oklab 色卡与直方图
+│   ├── decoder/         # 28 格式解码管线、常驻 WIC 线程池、RAW 与 Mipmap 金字塔
+│   ├── editor/          # 120Hz Kage GPU 调色着色器、WYSIWYG CPU 导出与标注引擎
+│   ├── imgmeta/         # 零依赖 EXIF、RAW 预览与内嵌缩略图解析器
+│   ├── radiance/        # CICP / PQ / HLG / OpenEXR / Gain-Map 线性色彩科学
+│   ├── ui/              # 液态玻璃控件、暗房舞台、快编工作台、标注与设置中心
+│   ├── i18n/            # 简体中文 / English 实时双语本地化
+│   ├── platform/        # 原生文件框、剪贴板、回收站与免管理员 HKCU 文件关联
+│   └── wincom/          # 极简纯 Go Windows COM vtable 调用封装
+├── patches/             # 本地精简补丁（mygo-hdr.patch，提供 FP16 HDR 与 GPU16 纹理）
+├── resources/           # 内嵌应用图标与 Windows PE 资源
+└── scripts/             # 纯 Go 补丁脚本、Windows 构建脚本与图标生成工具
+```
+
+---
+
+## 致谢
+
+- 底层原生 GPU UI 驱动：[`egoist/mygo`](https://github.com/egoist/mygo)
+- 命名灵感：r-906 — *《あなたしか見えないの》(All I Can See Is You)*
