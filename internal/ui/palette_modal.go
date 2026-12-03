@@ -24,6 +24,7 @@ type paletteEntry struct {
 // outer shell uses ModalGlass, inner rows use calm standard matte surfaces.
 func (a *AppUI) buildCommandPalette(c *myui.Context) {
 	st := a.State
+	winW, winH := c.Size()
 	entries := a.buildPaletteEntries()
 
 	if a.paletteSelected >= len(entries) {
@@ -37,13 +38,14 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 		backdrop := myui.Column(c.Key("cmd-palette-backdrop")).
 			Absolute().Fill().
 			AlignItems(myui.Center).
-			Padding(88, 24, 24, 24).
+			Padding(min(float32(88), max(winH*0.10, 24)), 16, 24, 16).
 			Background(myui.RGBA(8, 9, 12, 0.48)).
 			Modal()
 
 		backdrop.Children(func() {
 			panel := myui.Column(c.Key("cmd-palette-panel")).
-				Width(520).MaxHeight(405).
+				Width(min(float32(520), max(winW-32, 280))).
+				MaxHeight(min(float32(405), max(winH-100, 220))).
 				Clip().
 				Transition(myui.ElementTransition{
 					Duration: 120 * time.Millisecond,
@@ -118,7 +120,7 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 						for i, item := range entries {
 							i, item := i, item
 							selected := i == a.paletteSelected
-							row := myui.Row(c.Key("pal-" + item.id)).
+							row := myui.Row(c.Key("pal-"+item.id)).
 								FillWidth().Height(36).Padding(0, 10).Gap(10).
 								AlignItems(myui.Center).Radius(8).
 								Cursor(myui.CursorPointer).

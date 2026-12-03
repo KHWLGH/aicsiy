@@ -418,6 +418,10 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 	insets := st.ActiveInsets()
 	roaming := imgW > 0 && st.Viewport.IsRoaming(st.StageW, st.StageH, imgW, imgH, insets)
 
+	dockH, dockPadY, dockPadX, toolSize := float32(40), float32(4), float32(8), float32(30)
+	if st.StageW < 440 {
+		dockH, dockPadY, dockPadX, toolSize = 36, 3, 6, 26
+	}
 	wrap := myui.Row(c.Key("ann-bottom-dock-wrap")).
 		Absolute().Bottom(14).Left(14).Right(14).
 		Justify(myui.Center).
@@ -425,13 +429,13 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 
 	wrap.Children(func() {
 		bar := myui.Row(c.Key("ann-bottom-dock")).
-			Height(44).Padding(4, 10).Gap(3).
+			Height(dockH).Padding(dockPadY, dockPadX).Gap(2).
 			AlignItems(myui.Center).
 			Transition(myui.ElementTransition{
 				Duration: 140 * time.Millisecond,
 				Enter:    &myui.Motion{Y: 10},
 			})
-		a.styleStagePill(bar, 22, roaming, false, false)
+		a.styleStagePill(bar, dockH/2, roaming, false, false)
 
 		tools := []struct {
 			kind  editor.AnnotateKind
@@ -457,11 +461,11 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 				item := item
 				active := a.annotateUI.Tool == item.kind
 				btn := myui.Box(c.Key("anntool-" + item.key)).
-					Size(32, 32).Center().
+					Size(toolSize, toolSize).Center().
 					Cursor(myui.CursorPointer).
 					Tooltip(item.label).
 					Label(item.label)
-				StyleMattePill(btn, 16, active, btn.Hovered())
+				StyleMattePill(btn, toolSize/2, active, btn.Hovered())
 				fg := ColorTextSecondary
 				if active {
 					fg = ColorAccentBright
@@ -503,7 +507,12 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 //   - Contextual Shape Fill Mode (Outline / Soft Fill / Solid Redact)
 //   - Stroke / Mosaic Size & Opacity Sliders
 //   - Live Clickable Annotation Layers + Layer Quick Actions (Front / Back / Clone / Delete)
-func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
+func (a *AppUI) buildAnnotateDrawerView(c *myui.Context, drawerW float32) {
+	sidePad := drawerSidePadding(drawerW)
+	dotSize := float32(20)
+	if drawerW < 268 {
+		dotSize = 18
+	}
 	st := a.State
 	tr := a.tr()
 
@@ -527,12 +536,12 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 	myui.Column(c.Key("ann-drawer-root")).
 		Grow(1).Shrink(1).MinHeight(0).FillWidth().
 		Children(func() {
-			a.buildEditSidebarTabs(c)
+			a.buildEditSidebarTabs(c, drawerW)
 
 			myui.Scroll(c.Key("ann-drawer-scroll")).
 				Grow(1).Shrink(1).MinHeight(0).FillWidth().
 				Children(func() {
-					myui.Column(c).FillWidth().Padding(6, 16, 16, 16).Gap(14).Children(func() {
+					myui.Column(c).FillWidth().Padding(6, sidePad, 16, sidePad).Gap(14).Children(func() {
 					// 1. Contextual Ink Color Swatches (8 curated colors + Custom HSV/Hex picker)
 					if showColorInspector {
 						myui.Column(c.Key("ann-sec-color")).FillWidth().Gap(8).Children(func() {
@@ -581,7 +590,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 										i, sw := i, sw
 										sel := !a.annotateUI.UseCustomColor && a.annotateUI.ColorIdx == i
 										dot := myui.Box(c.Key(fmt.Sprintf("ann-col-%d", i))).
-											Size(20, 20).Radius(10).
+											Size(dotSize, dotSize).Radius(dotSize / 2).
 											Background(myui.RGB(sw.R, sw.G, sw.B)).
 											Cursor(myui.CursorPointer)
 										if sel {
@@ -601,7 +610,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 
 									// 9th swatch: Spectrum custom picker disc (keeps spectrum halo when active so basic presets stay distinct)
 									custDot := myui.Box(c.Key("ann-col-custom")).
-										Size(20, 20).Radius(10).
+										Size(dotSize, dotSize).Radius(dotSize / 2).
 										Cursor(myui.CursorPointer).
 										Tooltip(tr.CustomSwatchDotLabel).
 										Label(tr.CustomSwatchDotLabel)
@@ -1502,7 +1511,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context) {
 				})
 			})
 
-			a.buildEditSidebarFooter(c)
+			a.buildEditSidebarFooter(c, drawerW)
 		})
 }
 

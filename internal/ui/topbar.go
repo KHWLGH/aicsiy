@@ -50,7 +50,8 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			AlignItems(myui.Center).
 			Transition(topBarEnterTransition).
 			Cursor(myui.CursorPointer).
-			Tooltip(tr.OpenImageAction)
+			Tooltip(tr.OpenImageAction).
+			Label("aicsiy")
 		brandHov := brandPill.Hovered()
 		if brandHov {
 			topHovered = true
@@ -76,10 +77,10 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 		}
 		a.styleStagePill(utilPill, 18, false, false, false)
 		utilPill.Children(func() {
-			if topIconBtn(c, "btn-newwin-welcome", IconNewWindow, false, a.tipSC(tr.NewWindowTip, app.ShortcutNewWindow)).Clicked() {
+			if topIconBtn(c, "btn-newwin-welcome", IconNewWindow, 28, false, a.tipSC(tr.NewWindowTip, app.ShortcutNewWindow)).Clicked() {
 				a.openNewWindow(c)
 			}
-			if topIconBtn(c, "btn-settings-welcome", IconSettings, st.SettingsOpen, a.tipSC(tr.SettingsTip, app.ShortcutSettings)).Clicked() {
+			if topIconBtn(c, "btn-settings-welcome", IconSettings, 28, st.SettingsOpen, a.tipSC(tr.SettingsTip, app.ShortcutSettings)).Clicked() {
 				st.SettingsOpen = !st.SettingsOpen
 			}
 		})
@@ -91,18 +92,40 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	fileName := filepath.Base(curPath)
 	modified := a.Recipe.IsModified() || st.Viewport.Rotation90 != 0 || a.hasAnnotations()
 
-	// Compute maxTitleW from resting target stage width (NOT animated stageW) so opening/closing the
-	// right drawer never causes filename middle-truncation ("...") to jitter across intermediate frames!
 	restingDrawerW := float32(0)
 	if st.SidebarOpen && !st.PureCanvas {
-		restingDrawerW = DrawerExpandedWidth
+		restingDrawerW = responsiveDrawerWidth(winW)
 	}
 	restingStageW := max(winW-restingDrawerW, 240)
 	restingRightOff := max(126-restingDrawerW, 16)
-
-	maxTitleW := max(min(restingStageW-restingRightOff-310, 340), 140)
-	if a.isEditingMode() {
-		maxTitleW = max(min(restingStageW-restingRightOff-484, 260), 115)
+	// Use the tighter budget while the drawer is still closing.
+	topSpan := min(restingStageW-restingRightOff, stageW-rightOffset)
+	layoutStageW := min(restingStageW, stageW)
+	editing := a.isEditingMode()
+	compactBack := layoutStageW < 560
+	compactEdit := layoutStageW < 620
+	editPad, editGap, editIconSize, dividerMargin := float32(6), float32(2), float32(28), float32(4)
+	if compactEdit {
+		editPad, editGap, editIconSize, dividerMargin = 5, 1, 26, 2
+	}
+	const zoomSlotW, historySlotW = float32(60), float32(46)
+	editPadX := float32(10)
+	if layoutStageW < 420 {
+		editPadX = 8
+	}
+	editLabelW, _ := c.MeasureText(0, myui.Span{Text: tr.Edit, Size: 12, Weight: 500})
+	actionPillEstW := 12 + 2 + 28 + 2*editPadX + 13.5 + 5 + editLabelW + 2
+	availTitle := topSpan - 16 - 36 - 8 - actionPillEstW - 10
+	minTitleW, maxTitleW, counterThreshold := float32(84), float32(340), float32(140)
+	if editing {
+		backW := float32(36)
+		if !compactBack {
+			backLabelW, _ := c.MeasureText(0, myui.Span{Text: tr.BackToInspect, Size: 12.5, Weight: 600})
+			backW = 26 + 13.5 + 5 + backLabelW + 2
+		}
+		rightCapsuleEstW := 2*editPad + 7*editGap + 4*editIconSize + 2*(1+2*dividerMargin) + zoomSlotW + historySlotW
+		availTitle = topSpan - 16 - backW - 8 - rightCapsuleEstW - 10
+		minTitleW, maxTitleW, counterThreshold = 76, 260, 148
 	}
 
 	leftCluster := myui.Row(c.Key("top-left-cluster")).
@@ -111,7 +134,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 		PassThrough()
 
 	leftCluster.Children(func() {
-		if st.Mode == app.ModeQuickEdit || st.Mode == app.ModeAnnotate {
+		if editing {
 			backBtn := myui.Row(c.Key("top-back-btn")).
 				Height(36).Padding(0, 13).Gap(5).
 				AlignItems(myui.Center).
@@ -119,6 +142,9 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 				Cursor(myui.CursorPointer).
 				Tooltip(tr.BackToInspect + " (Esc)").
 				Label(tr.BackToInspect)
+			if compactBack {
+				backBtn.Width(36).Padding(0).Gap(0).Justify(myui.Center)
+			}
 			backHov := backBtn.Hovered()
 			if backHov {
 				topHovered = true
@@ -126,7 +152,9 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			a.styleStagePill(backBtn, 18, roaming, backHov, false)
 			backBtn.Children(func() {
 				myui.Icon(c, IconArrowLeft).Size(13.5, 13.5).TextColor(ColorAccentCyan).Shrink(0)
+				if !compactBack {
 				myui.Text(c, tr.BackToInspect).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+				}
 			})
 			if backBtn.Clicked() {
 				a.requestFinishEditing()
@@ -152,19 +180,25 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			}
 		}
 
+		if availTitle < minTitleW {
+			return
+		}
 		titleTip := fmt.Sprintf("%s (%d / %d)\n%s", curPath, st.Playlist.Index()+1, st.Playlist.Len(), a.tipSC(tr.TitleClickTip, app.ShortcutCommandPalette))
 		titlePill := myui.Row(c.Key("title-pill")).
-			Height(36).MaxWidth(maxTitleW).Padding(0, 13).Gap(7).
+			Height(36).MaxWidth(clamp32F(availTitle, minTitleW, maxTitleW)).Padding(0, 13).Gap(7).
 			AlignItems(myui.Center).
 			Cursor(myui.CursorPointer).
-			Tooltip(titleTip)
+			Tooltip(titleTip).Label(curPath)
+		if availTitle < 148 {
+			titlePill.Padding(0, 9).Gap(5)
+		}
 		titleHov := titlePill.Hovered()
 		if titleHov {
 			topHovered = true
 		}
 		a.styleStagePill(titlePill, 18, roaming, titleHov, false)
 		titlePill.Children(func() {
-			if st.Mode == app.ModeInspect {
+			if !editing && availTitle >= 190 {
 				if ico := getBrandIconBitmap(); ico != nil {
 					myui.Image(c, ico).Size(16, 16).Radius(4).Shrink(0)
 				}
@@ -172,17 +206,19 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			myui.Text(c, fileName).
 				FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).
 				SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
-			if st.Playlist.Len() > 1 {
+			if st.Playlist.Len() > 1 && availTitle >= counterThreshold {
 				myui.Text(c, fmt.Sprintf("%d/%d", st.Playlist.Index()+1, st.Playlist.Len())).
 					FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap().Shrink(0)
 			}
 			if modified {
 				myui.Box(c).Size(6, 6).Radius(3).Background(ColorAccentCyan).Shrink(0)
 			}
+			if _, asset, _ := st.CurrentAsset(); asset != nil && asset.IsHDR() {
+				myui.Box(c).Padding(1, 5).Radius(5).Background(myui.RGBA(56, 189, 248, 0.16)).Shrink(0).Children(func() {
+					myui.Text(c, "HDR").FontSize(9.5).FontWeight(700).Font(FontMono).TextColor(ColorAccentBright).NoWrap()
 		})
-		if _, asset, _ := st.CurrentAsset(); asset != nil && asset.IsHDR() {
-			myui.Text(c, "HDR").FontSize(12).TextColor(ColorTextSecondary)
 		}
+		})
 
 		if titlePill.Clicked() {
 			st.PaletteOpen = true
@@ -191,33 +227,37 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 
 	// 3. Unified Quick Edit / Crop / Annotate Top-Right Capsule: [46% | Undo | Redo | Hold Original | ⚙]
 	// Keeps one constant key & anchor without enter animation so switching tabs never replays a capsule animation.
-	if st.Mode == app.ModeAnnotate || st.Mode == app.ModeQuickEdit {
+	if editing {
 		const anchorID = "quickedit"
 		canUndo := a.canUndo()
 		canRedo := a.canRedo()
 
 		edRight := myui.Row(c.Key("edit-right-pill")).
 			Absolute().Top(12).Right(rightOffset).
-			Height(36).Padding(4, 6).Gap(2).
+			Height(36).Padding(4, editPad).Gap(editGap).
 			AlignItems(myui.Center)
 		if edRight.Hovered() {
 			topHovered = true
 		}
 		a.styleStagePill(edRight, 18, roaming, false, false)
 		edRight.Children(func() {
+			myui.Row(c).Width(zoomSlotW).Shrink(0).Justify(myui.Center).Children(func() {
 			a.buildZoomCluster(c, anchorID, stageW, st.StageH, imgW, imgH, insets, true)
-			pillDivider(c)
-			if topActionIconBtn(c, anchorID+"-top-undo", IconUndo, tr.Undo, !canUndo, a.tipSC(tr.Undo+" ("+cmdKeySymbol()+"Z)", app.ShortcutUndo)).Clicked() && canUndo {
+			})
+			pillDivider(c, dividerMargin)
+			if topActionIconBtn(c, anchorID+"-top-undo", IconUndo, editIconSize, tr.Undo, !canUndo, a.tipSC(tr.Undo+" ("+cmdKeySymbol()+"Z)", app.ShortcutUndo)).Clicked() && canUndo {
 				a.performUndo(c)
 			}
-			if topActionIconBtn(c, anchorID+"-top-redo", IconRedo, tr.Redo, !canRedo, a.tipSC(tr.Redo+" ("+cmdKeySymbol()+"Y)", app.ShortcutRedo)).Clicked() && canRedo {
+			if topActionIconBtn(c, anchorID+"-top-redo", IconRedo, editIconSize, tr.Redo, !canRedo, a.tipSC(tr.Redo+" ("+cmdKeySymbol()+"Y)", app.ShortcutRedo)).Clicked() && canRedo {
 				a.performRedo(c)
 			}
+			myui.Row(c).Width(historySlotW).Shrink(0).Justify(myui.Center).Children(func() {
 			a.buildHistoryPopoverButton(c)
-			pillDivider(c)
+			})
+			pillDivider(c, dividerMargin)
 			holding := a.isHoldOriginalKeyDown(c)
 			origBtn := myui.Box(c.Key("orig-pill")).
-				Size(28, 28).Center().
+				Size(editIconSize, editIconSize).Center().
 				Cursor(myui.CursorPointer).
 				Tooltip(a.holdOriginalTip()).
 				Label(tr.HoldOriginal)
@@ -229,7 +269,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 				c.After(0)
 			}
 			hovered := origBtn.Hovered()
-			StyleMattePill(origBtn, 14, activeHold, hovered)
+			StyleMattePill(origBtn, editIconSize/2, activeHold, hovered)
 			icoCol := myui.Hex("#E8EDF5")
 			if activeHold {
 				icoCol = ColorAccentBright
@@ -239,7 +279,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			origBtn.Children(func() {
 				myui.Icon(c, IconEye).Size(14.5, 14.5).TextColor(icoCol)
 			})
-			if topIconBtn(c, "btn-"+anchorID+"-settings", IconSettings, st.SettingsOpen, a.tipSC(tr.SettingsTip, app.ShortcutSettings)).Clicked() {
+			if topIconBtn(c, "btn-"+anchorID+"-settings", IconSettings, editIconSize, st.SettingsOpen, a.tipSC(tr.SettingsTip, app.ShortcutSettings)).Clicked() {
 				st.SettingsOpen = !st.SettingsOpen
 			}
 		})
@@ -276,10 +316,10 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	a.styleStagePill(actionPill, 18, roaming, false, false)
 
 	actionPill.Children(func() {
-		if pillIconTextBtn(c, "btn-edit", IconEditPen, tr.Edit, false, a.tipSC(tr.EditTip, app.ShortcutQuickEdit)).Clicked() {
+		if pillIconTextBtn(c, "btn-edit", IconEditPen, editPadX, tr.Edit, false, a.tipSC(tr.EditTip, app.ShortcutQuickEdit)).Clicked() {
 			st.ToggleQuickEdit()
 		}
-		if topIconBtn(c, "btn-settings", IconSettings, st.SettingsOpen, a.tipSC(tr.SettingsTip, app.ShortcutSettings)).Clicked() {
+		if topIconBtn(c, "btn-settings", IconSettings, 28, st.SettingsOpen, a.tipSC(tr.SettingsTip, app.ShortcutSettings)).Clicked() {
 			st.SettingsOpen = !st.SettingsOpen
 		}
 	})
@@ -287,14 +327,14 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	return topHovered
 }
 
-func topIconBtn(c *myui.Context, key string, ico *myui.SVG, active bool, tip string) myui.Element {
+func topIconBtn(c *myui.Context, key string, ico *myui.SVG, size float32, active bool, tip string) myui.Element {
 	btn := myui.Box(c.Key(key)).
-		Size(28, 28).Center().
+		Size(size, size).Center().
 		Cursor(myui.CursorPointer).
 		Tooltip(tip).
 		Label(tip)
 	hovered := btn.Hovered()
-	StyleMattePill(btn, 14, active, hovered)
+	StyleMattePill(btn, size/2, active, hovered)
 	fg := myui.Hex("#E8EDF5")
 	if active {
 		fg = ColorAccentBright
@@ -307,19 +347,19 @@ func topIconBtn(c *myui.Context, key string, ico *myui.SVG, active bool, tip str
 	return btn
 }
 
-func topActionIconBtn(c *myui.Context, key string, ico *myui.SVG, label string, disabled bool, tip string) myui.Element {
+func topActionIconBtn(c *myui.Context, key string, ico *myui.SVG, size float32, label string, disabled bool, tip string) myui.Element {
 	btn := myui.Box(c.Key(key)).
-		Size(28, 28).Center().
+		Size(size, size).Center().
 		Tooltip(tip).
 		Label(label)
 	fg := myui.Hex("#E8EDF5")
 	if disabled {
-		btn.Radius(14)
+		btn.Radius(size / 2)
 		fg = myui.RGBA(148, 163, 184, 0.38)
 	} else {
 		btn.Cursor(myui.CursorPointer)
 		hov := btn.Hovered()
-		StyleMattePill(btn, 14, false, hov)
+		StyleMattePill(btn, size/2, false, hov)
 		if hov {
 			fg = ColorTextPrimary
 		}
@@ -330,9 +370,9 @@ func topActionIconBtn(c *myui.Context, key string, ico *myui.SVG, label string, 
 	return btn
 }
 
-func pillIconTextBtn(c *myui.Context, key string, ico *myui.SVG, label string, active bool, tip string) myui.Element {
+func pillIconTextBtn(c *myui.Context, key string, ico *myui.SVG, padX float32, label string, active bool, tip string) myui.Element {
 	btn := myui.Row(c.Key(key)).
-		Height(28).Padding(0, 10).Gap(5).
+		Height(28).Padding(0, padX).Gap(5).
 		AlignItems(myui.Center).
 		Cursor(myui.CursorPointer).
 		Tooltip(tip).

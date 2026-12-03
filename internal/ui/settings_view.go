@@ -12,9 +12,9 @@ import (
 )
 
 const (
-	settingsRailWidth     = float32(208)
-	settingsSegStdWidth   = float32(288)
-	settingsSegWideWidth  = float32(316)
+	settingsRailWidth    = float32(208)
+	settingsSegStdWidth  = float32(288)
+	settingsSegWideWidth = float32(316)
 )
 
 type settingsSegOption struct {
@@ -26,7 +26,7 @@ type settingsSegOption struct {
 
 // buildSettingsCenter renders aicsiy's GNOME libadwaita-inspired Settings window paired with
 // a split-material optical surface:
-//   - Left AdwNavigationSplitView sidebar (196px): borderless flat HeaderBar, semantic category clusters,
+//   - Left AdwNavigationSplitView sidebar: borderless flat HeaderBar, semantic category clusters,
 //     and borderless tonal selection pills over translucent refractive Liquid Glass
 //   - Right AdwPreferencesPage: flat centered-title HeaderBar with circular close pill, AdwClamp centered
 //     column, and borderless .boxed-list elevated cards over luminance-clamped dark velvet (>=9:1 contrast)
@@ -34,16 +34,40 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
 	winW, winH := c.Size()
-	panelW := clamp32F(winW-48, 628, 760)
-	panelH := clamp32F(winH-40, 480, 608)
+	panelW := min(clamp32F(winW-32, 320, 760), max(winW-20, 280))
+	panelH := min(clamp32F(winH-32, 320, 608), max(winH-20, 280))
+	railW := settingsRailWidth
+	switch {
+	case panelW < 560:
+		railW = 144
+	case panelW < 680:
+		railW = 164
+	}
+	navItemInset := float32(0)
+	if railW == settingsRailWidth {
+		navItemInset = 2
+	}
+	bodyPadX := float32(24)
+	if panelW < 660 {
+		bodyPadX = 16
+	}
+	bodyInnerW := min(panelW-railW-bodyPadX*2, 492)
+	segStdW, segWideW := settingsSegStdWidth, settingsSegWideWidth
+	switch {
+	case bodyInnerW < 360:
+		segStdW, segWideW = 0, 0
+	case bodyInnerW < 430:
+		segStdW = clamp32F(bodyInnerW-152, 196, 288)
+		segWideW = clamp32F(bodyInnerW-132, 224, 316)
+	}
 
 	myui.Overlay(c, func() {
 		// Gentle ambient focus veil so canvas backdrop & Liquid Glass updates remain clearly visible live!
 		backdrop := myui.Column(c.Key("settings-backdrop")).
 			Absolute().Fill().
 			Center().
-			Padding(20).
-			Background(myui.RGBA(4, 6, 10, 0.24)).
+			Padding(10).
+			Background(myui.RGBA(4, 6, 10, 0.40)).
 			Modal()
 
 		backdrop.Children(func() {
@@ -62,7 +86,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 			}
 
 			panel.Draw(func(p *myui.Painter, r myui.Rect) {
-				a.drawSettingsGlassPanel(p, r, 16, settingsRailWidth)
+				a.drawSettingsGlassPanel(p, r, 16, railW)
 			})
 
 			if panel.PressedOutside() {
@@ -80,7 +104,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 			panel.Children(func() {
 				// 1. GNOME AdwNavigationSplitView Left Sidebar (borderless headerbar + grouped tonal pills)
 				rail := myui.Column(c.Key("settings-nav-rail")).
-					Width(settingsRailWidth).FillHeight().Shrink(0)
+					Width(railW).FillHeight().Shrink(0)
 				rail.Children(func() {
 					// Flat borderless HeaderBar with centered "Settings" title
 					myui.Row(c.Key("settings-rail-hdr")).
@@ -94,7 +118,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 
 					myui.Column(c.Key("settings-rail-list")).
 						Grow(1).FillWidth().MinHeight(0).
-						Padding(6, 14, 14, 14).Gap(6).
+						Padding(6, 10, 12, 10).Gap(6).
 						Children(func() {
 							type navCat struct {
 								cat   app.SettingsCat
@@ -105,7 +129,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 							renderNavItem := func(item navCat) {
 								active := st.SettingsCat == item.cat
 								nav := myui.Row(c.Key(item.key)).
-									FillWidth().Height(38).Padding(0, 13).Gap(11).
+									FillWidth().Height(38).Margin(0, navItemInset).Padding(0, 13).Gap(11).
 									AlignItems(myui.Center).
 									Radius(9).
 									Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
@@ -158,7 +182,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 
 							// Quiet flat GNOME bottom action button
 							rstBtn := myui.Row(c.Key("settings-reset-btn")).
-								FillWidth().Height(36).Padding(0, 13).Gap(9).
+								FillWidth().Height(36).Margin(0, navItemInset).Padding(0, 8).Gap(7).
 								AlignItems(myui.Center).
 								Radius(9).
 								Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
@@ -173,7 +197,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 								myui.Box(c).Size(18, 18).Center().Shrink(0).Children(func() {
 									myui.Icon(c, IconReset).Size(13, 13).TextColor(rstCol)
 								})
-								myui.Text(c, tr.SetResetDefaults).FontSize(12.5).FontWeight(500).TextColor(rstCol).NoWrap().Shrink(0)
+								myui.Text(c, tr.SetResetDefaults).MinWidth(0).FontSize(12.5).FontWeight(500).TextColor(rstCol)
 							})
 							if rstBtn.Clicked() {
 								a.recordingShortcut = ""
@@ -236,21 +260,21 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 
 					// Scrollable AdwClamp body
 					myui.Scroll(c.Key("settings-scroll")).Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
-						myui.Column(c).FillWidth().AlignItems(myui.Center).Padding(4, 24, 20, 24).Children(func() {
+						myui.Column(c).FillWidth().AlignItems(myui.Center).Padding(4, bodyPadX, 20, bodyPadX).Children(func() {
 							myui.Column(c.Key(fmt.Sprintf("set-cat-%d", st.SettingsCat))).
 								FillWidth().MaxWidth(492).Gap(16).
 								Children(func() {
 									switch st.SettingsCat {
 									case app.SettingsViewing:
-										a.buildSettingsViewingPane(c)
+										a.buildSettingsViewingPane(c, segStdW)
 									case app.SettingsExport:
-										a.buildSettingsExportPane(c)
+										a.buildSettingsExportPane(c, segWideW)
 									case app.SettingsShortcuts:
-										a.buildSettingsShortcutsPane(c)
+										a.buildSettingsShortcutsPane(c, bodyInnerW)
 									case app.SettingsAbout:
 										a.buildSettingsAboutPane(c)
 									default:
-										a.buildSettingsAppearancePane(c)
+										a.buildSettingsAppearancePane(c, segStdW)
 									}
 								})
 						})
@@ -261,7 +285,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 	})
 }
 
-func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
+func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
 	st := a.State
 	tr := a.tr()
 	incContrast := st.Settings.IncreaseContrast
@@ -270,8 +294,8 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
 		settingsSectionLabel(c, tr.SetSecGeneral)
 		settingsGroup(c, "set-grp-app", incContrast, func() {
-			settingsInlineRow(c, "set-lang", tr.SetLangTitle, func() {
-				settingsSegBar(c, settingsSegStdWidth, false, []settingsSegOption{
+			settingsControlRow(c, "set-lang", tr.SetLangTitle, segStdW == 0, func() {
+				settingsSegBar(c, segStdW, false, []settingsSegOption{
 					{key: "lang-opt-auto", label: tr.SetLangAuto, active: st.Settings.Language == "auto", onTap: func() {
 						st.Settings.Language = "auto"
 						st.ApplySettings()
@@ -301,8 +325,8 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 		settingsSectionLabel(c, tr.SetGlassTitle)
 		settingsGroup(c, "set-liquid-glass-card", incContrast, func() {
 			glassDisabled := st.Settings.ReduceTransparency
-			settingsInlineRow(c, "set-glass", tr.SetGlassModeTitle, func() {
-				settingsSegBar(c, settingsSegStdWidth, glassDisabled, []settingsSegOption{
+			settingsControlRow(c, "set-glass", tr.SetGlassModeTitle, segStdW == 0, func() {
+				settingsSegBar(c, segStdW, glassDisabled, []settingsSegOption{
 					{key: "gl-opt-clear", label: tr.GlassClearOpt, active: st.Settings.GlassPreset == app.GlassClear, onTap: func() {
 						st.Settings.GlassPreset = app.GlassClear
 						st.PersistSettings()
@@ -395,8 +419,8 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 										case app.BgAmbient:
 											p.FillGradient(r, myui.LinearGradient{
 												Angle: 135,
-												From:  myui.Hex("#4B2E4E"),
-												To:    myui.Hex("#1C3B57"),
+												From:  myui.Hex("#263A4E"),
+												To:    myui.Hex("#1A2033"),
 											}, 6)
 										case app.BgDarkroom:
 											p.FillGradient(r, myui.LinearGradient{
@@ -461,17 +485,17 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context) {
 	})
 }
 
-func (a *AppUI) buildSettingsViewingPane(c *myui.Context) {
+func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 	st := a.State
 	tr := a.tr()
 	incContrast := st.Settings.IncreaseContrast
 
-	// Group 1: Navigation & Interaction (uniformly aligned 226px segmented controls — zero ragged staircase!)
+	// Group 1: Navigation & Interaction
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
 		settingsSectionLabel(c, tr.SetSecNavZoom)
 		settingsGroup(c, "set-grp-nav", incContrast, func() {
-			settingsInlineRow(c, "set-open-target", tr.SetOpenTargetTitle, func() {
-				settingsSegBar(c, settingsSegStdWidth, false, []settingsSegOption{
+			settingsControlRow(c, "set-open-target", tr.SetOpenTargetTitle, segStdW == 0, func() {
+				settingsSegBar(c, segStdW, false, []settingsSegOption{
 					{key: "ot-opt-ask", label: tr.OpenOptAsk, active: st.Settings.OpenTarget == app.OpenAskEveryTime, onTap: func() {
 						st.Settings.OpenTarget = app.OpenAskEveryTime
 						st.PersistSettings()
@@ -487,8 +511,8 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context) {
 				})
 			})
 			settingsDivider(c)
-			settingsInlineRow(c, "set-wheel", tr.SetWheelTitle, func() {
-				settingsSegBar(c, settingsSegStdWidth, false, []settingsSegOption{
+			settingsControlRow(c, "set-wheel", tr.SetWheelTitle, segStdW == 0, func() {
+				settingsSegBar(c, segStdW, false, []settingsSegOption{
 					{key: "wh-opt-zoom", label: tr.WheelOptZoom, active: st.Settings.WheelMode == app.WheelZoom, onTap: func() {
 						st.Settings.WheelMode = app.WheelZoom
 						st.PersistSettings()
@@ -500,8 +524,8 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context) {
 				})
 			})
 			settingsDivider(c)
-			settingsInlineRow(c, "set-defzoom", tr.SetDefZoomTitle, func() {
-				settingsSegBar(c, settingsSegStdWidth, false, []settingsSegOption{
+			settingsControlRow(c, "set-defzoom", tr.SetDefZoomTitle, segStdW == 0, func() {
+				settingsSegBar(c, segStdW, false, []settingsSegOption{
 					{key: "dz-opt-fit", label: tr.DefZoomFit, active: !st.Settings.DefaultActual, onTap: func() {
 						st.Settings.DefaultActual = false
 						st.PersistSettings()
@@ -546,7 +570,7 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context) {
 		myui.Column(c).FillWidth().Gap(7).Children(func() {
 			settingsSectionLabel(c, tr.SetSecSystem)
 			settingsGroup(c, "set-grp-win", incContrast, func() {
-				settingsInlineRow(c, "set-win-assoc", tr.SetWinAssocTitle, func() {
+				settingsControlRow(c, "set-win-assoc", tr.SetWinAssocTitle, segStdW == 0, func() {
 					btnLbl := tr.BtnRegisterAssoc
 					if assoc {
 						btnLbl = tr.BtnUnregisterAssoc
@@ -575,7 +599,7 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context) {
 	}
 }
 
-func (a *AppUI) buildSettingsExportPane(c *myui.Context) {
+func (a *AppUI) buildSettingsExportPane(c *myui.Context, segWideW float32) {
 	st := a.State
 	tr := a.tr()
 
@@ -605,8 +629,8 @@ func (a *AppUI) buildSettingsExportPane(c *myui.Context) {
 					},
 				})
 			}
-			settingsInlineRow(c, "set-expfmt", tr.SetExportFmtTitle, func() {
-				settingsSegBar(c, settingsSegWideWidth, false, opts)
+			settingsControlRow(c, "set-expfmt", tr.SetExportFmtTitle, segWideW == 0, func() {
+				settingsSegBar(c, segWideW, false, opts)
 			})
 
 			settingsDivider(c)
@@ -748,14 +772,20 @@ func settingsKeyCap(c *myui.Context, label string) {
 		})
 }
 
-func settingsInlineRow(c *myui.Context, key, title string, control func()) {
-	myui.Row(c.Key(key)).
-		FillWidth().MinHeight(44).Padding(6, 16).Gap(14).
-		AlignItems(myui.Center).
-		Children(func() {
-			myui.Text(c, title).Grow(1).MinWidth(0).FontSize(13).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
-			control()
-		})
+func settingsControlRow(c *myui.Context, key, title string, stacked bool, control func()) {
+	container := myui.Row
+	gap, align := float32(14), myui.Center
+	if stacked {
+		container = myui.Column
+		gap, align = 6, myui.Start
+	}
+	container(c.Key(key)).FillWidth().MinHeight(44).Padding(6, 16).Gap(gap).AlignItems(align).Children(func() {
+		label := myui.Text(c, title).MinWidth(0).FontSize(13).FontWeight(500).TextColor(ColorTextPrimary)
+		if !stacked {
+			label.Grow(1)
+		}
+		control()
+	})
 }
 
 // settingsSegBar renders a calibrated fixed-grid segmented control matching Quick Edit's mode selector:
@@ -765,10 +795,15 @@ func settingsSegBar(c *myui.Context, trackW float32, disabled bool, opts []setti
 		Padding(3.5).Gap(6).
 		AlignItems(myui.Center)
 	StyleSegmentedTrack(track, 11)
+	padX := float32(8)
 	if trackW > 0 {
 		track.Width(trackW).Shrink(0)
 	} else {
 		track.FillWidth()
+	}
+	if trackW < settingsSegStdWidth {
+		padX = 4
+		track.Gap(4)
 	}
 	if disabled {
 		track.Opacity(0.42)
@@ -779,7 +814,7 @@ func settingsSegBar(c *myui.Context, trackW float32, disabled bool, opts []setti
 			act := !disabled && opt.active
 			b := myui.Box(c.Key(opt.key)).
 				Grow(1).Basis(0).MinWidth(0).
-				Height(28).Padding(0, 8).Center().
+				Height(28).Padding(0, padX).Center().
 				Label(opt.label)
 			if !disabled {
 				b.Cursor(myui.CursorPointer)
@@ -886,7 +921,7 @@ func settingsToggleRow(c *myui.Context, key, title string, checked bool, onToggl
 	row.Children(func() {
 		myui.Text(c, title).Grow(1).MinWidth(0).FontSize(13).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
 
-		sw := myui.Box(c.Key(key + "-switch")).Size(40, 22).Radius(11).Shrink(0)
+		sw := myui.Box(c.Key(key+"-switch")).Size(40, 22).Radius(11).Shrink(0)
 		targetT := float32(0.0)
 		if checked {
 			targetT = 1.0

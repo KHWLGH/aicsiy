@@ -7,7 +7,7 @@ import (
 	"runtime"
 
 	"aicsiy/internal/app"
- "aicsiy/internal/i18n"
+	"aicsiy/internal/i18n"
 	"aicsiy/internal/cache"
 
 	myui "github.com/egoist/mygo/ui"
@@ -27,17 +27,22 @@ func cmdKeySymbol() string {
 func (a *AppUI) buildDrawer(c *myui.Context, drawerW float32) {
 	st := a.State
 	if st.Mode == app.ModeAnnotate {
-		a.buildAnnotateDrawerView(c)
+		a.buildAnnotateDrawerView(c, drawerW)
 		return
 	}
 	if st.Mode == app.ModeQuickEdit && a.buildQuickEditDrawer != nil {
 		a.buildQuickEditDrawer(c, drawerW)
 		return
 	}
-	a.buildInspectDrawer(c)
+	a.buildInspectDrawer(c, drawerW)
 }
 
-func (a *AppUI) buildInspectDrawer(c *myui.Context) {
+func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
+	sidePad := drawerSidePadding(drawerW)
+	cardPad := float32(10)
+	if drawerW < 268 {
+		cardPad = 8
+	}
 	st := a.State
 	tr := a.tr()
 	_, asset, _ := st.CurrentAsset()
@@ -55,19 +60,22 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 	myui.Scroll(c.Key("inspector-scroll")).
 		Grow(1).Shrink(1).MinHeight(0).FillWidth().
 		Children(func() {
-		myui.Column(c).FillWidth().Padding(2, 16, 18, 16).Gap(14).Children(func() {
+		myui.Column(c).FillWidth().Padding(2, sidePad, 18, sidePad).Gap(14).Children(func() {
 			if asset == nil {
 				myui.Text(c, tr.EmptyInspector).FontSize(12).TextColor(ColorTextMuted)
 				return
 			}
 
-			// 1. Live RGB + Luminance Waveform Histogram
-			a.buildHistogramCard(c, asset, false)
+			if drawerW < 268 {
+				a.buildHistogramCardForLayout(c, asset, histogramNarrowInspector)
+			} else {
+				a.buildHistogramCard(c, asset, false)
+			}
 
 			// 2. 5-Swatch Perceptual Oklab Dominant Palette
 			myui.Column(c).FillWidth().Gap(7).Children(func() {
 				myui.Text(c, tr.PaletteHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
-				a.buildPaletteSwatches(c, rec.Swatches)
+				a.buildPaletteSwatches(c, rec.Swatches, drawerW)
 			})
 
 			myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
@@ -126,11 +134,11 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 
 				// Row 1: Resolution + Megapixels
 				myui.Row(c).FillWidth().Gap(7).Children(func() {
-					bentoSpecCard(c, "meta-res", tr.SpecResolution, resStr, aspect, tr.CopyResTip, func() {
+					bentoSpecCard(c, cardPad, "meta-res", tr.SpecResolution, resStr, aspect, tr.CopyResTip, func() {
 						c.WriteClipboard(resStr)
 						c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, resStr))
 					})
-					bentoSpecCard(c, "meta-mp", tr.SpecMegapixels, mpStr, orientBadge, tr.CopyPixelsTip, func() {
+					bentoSpecCard(c, cardPad, "meta-mp", tr.SpecMegapixels, mpStr, orientBadge, tr.CopyPixelsTip, func() {
 						pxTxt := fmt.Sprintf("%d px", totalPx)
 						c.WriteClipboard(pxTxt)
 						c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, pxTxt))
@@ -139,12 +147,12 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 
 				// Row 2: Format + Color Space
 				myui.Row(c).FillWidth().Gap(7).Children(func() {
-					bentoSpecCard(c, "meta-fmt", tr.SpecFormat, asset.FormatLabel, badge, tr.CopyFilenameTip, func() {
+					bentoSpecCard(c, cardPad, "meta-fmt", tr.SpecFormat, asset.FormatLabel, badge, tr.CopyFilenameTip, func() {
 						name := filepath.Base(curPath)
 						c.WriteClipboard(name)
 						c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, name))
 					})
-					bentoSpecCard(c, "meta-color", tr.SpecColor, colorSpace, bitBadge, tr.ClickCopyValueTip, func() {
+					bentoSpecCard(c, cardPad, "meta-color", tr.SpecColor, colorSpace, bitBadge, tr.ClickCopyValueTip, func() {
 						c.WriteClipboard(colorSpace)
 						c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, colorSpace))
 					})
@@ -153,11 +161,11 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 				// Row 3: File Size (with bpp) + Uncompressed VRAM Footprint
 				myui.Row(c).FillWidth().Gap(7).Children(func() {
 					sizeStr := FormatFileSize(asset.FileSize)
-					bentoSpecCard(c, "meta-size", tr.SpecSize, sizeStr, bppBadge, tr.ClickCopyValueTip, func() {
+					bentoSpecCard(c, cardPad, "meta-size", tr.SpecSize, sizeStr, bppBadge, tr.ClickCopyValueTip, func() {
 						c.WriteClipboard(sizeStr)
 						c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, sizeStr))
 					})
-					bentoSpecCard(c, "meta-vram", tr.SpecMemory, vramStr, "RGBA8", tr.ClickCopyValueTip, func() {
+					bentoSpecCard(c, cardPad, "meta-vram", tr.SpecMemory, vramStr, "RGBA8", tr.ClickCopyValueTip, func() {
 						c.WriteClipboard(vramStr)
 						c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, vramStr))
 					})
@@ -377,9 +385,17 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context) {
 	})
 }
 
-func bentoSpecCard(c *myui.Context, key, label, value, badge, tip string, onClick func()) {
+func bentoSpecCard(c *myui.Context, padX float32, key, label, value, badge, tip string, onClick func()) {
 	card := myui.Column(c.Key(key)).
-		Grow(1).Basis(0).MinWidth(0).Padding(9, 10).Gap(4)
+		Grow(1).Basis(0).MinWidth(0).Padding(9, padX).Gap(4)
+	narrow := padX < 10
+	headerGap := float32(4)
+	labelSize, badgeSize, valueSize := float32(10.5), float32(9.5), float32(12.5)
+	if narrow {
+		card.Padding(8, 7)
+		headerGap = 2
+		labelSize, badgeSize, valueSize = 9.5, 8.5, 11.5
+	}
 	if onClick != nil {
 		card.Cursor(myui.CursorPointer)
 		fullTip := fmt.Sprintf("%s: %s", label, value)
@@ -396,23 +412,37 @@ func bentoSpecCard(c *myui.Context, key, label, value, badge, tip string, onClic
 		StyleMatteCard(card, 9)
 	}
 	card.Children(func() {
-		myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(4).Children(func() {
-			myui.Text(c, label).FontSize(10.5).FontWeight(500).TextColor(ColorTextMuted).NoWrap().Shrink(0)
-			myui.Spacer(c)
+		myui.Row(c).FillWidth().AlignItems(myui.Center).Justify(myui.SpaceBetween).Gap(headerGap).Children(func() {
+			labelText := myui.Text(c, label).FontSize(labelSize).FontWeight(500).TextColor(ColorTextMuted)
+			if narrow {
+				labelText.NoWrap().Shrink(0)
+			} else {
+				labelText.MinWidth(0).Shrink(1)
+			}
 			if badge != "" {
-				myui.Box(c).Padding(1, 5).Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
-					myui.Text(c, badge).FontSize(9.5).FontWeight(500).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+				badgeBox := myui.Box(c).Radius(4).Background(myui.RGBA(255, 255, 255, 0.075))
+				if narrow {
+					badgeBox.Padding(1, 4).MinWidth(0).Shrink(1)
+				} else {
+					badgeBox.Padding(1, 5).MaxWidthPercent(55).Shrink(0)
+				}
+				badgeBox.Children(func() {
+					myui.Text(c, badge).FontSize(badgeSize).FontWeight(500).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextSecondary).SingleLine().TruncateMiddle().MinWidth(0)
 				})
 			}
 		})
-		myui.Text(c, value).FontSize(12.5).FontWeight(600).Font(FontMono).FontFeatures("tnum").LineHeight(1.25).TextColor(ColorTextPrimary).FillWidth().MinWidth(0)
+		myui.Text(c, value).FontSize(valueSize).FontWeight(600).Font(FontMono).FontFeatures("tnum").LineHeight(1.25).TextColor(ColorTextPrimary).FillWidth().MinWidth(0)
 	})
 	if onClick != nil && card.Clicked() {
 		onClick()
 	}
 }
 
-func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch) {
+func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch, drawerW float32) {
+	hexSize := float32(9.5)
+	if drawerW < 268 {
+		hexSize = 8.5
+	}
 	if len(swatches) == 0 {
 		myui.Row(c.Key("swatch-row-empty")).FillWidth().Gap(6).Children(func() {
 			for i := 0; i < 5; i++ {
@@ -447,7 +477,7 @@ func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch) {
 				if hovered {
 					hexCol = ColorTextPrimary
 				}
-				myui.Text(c, sw.Hex).FontSize(9.5).Font(FontMono).FontFeatures("tnum").TextColor(hexCol).NoWrap().Shrink(0)
+				myui.Text(c, sw.Hex).FontSize(hexSize).Font(FontMono).FontFeatures("tnum").TextColor(hexCol).NoWrap().Shrink(0)
 			})
 
 			if col.Clicked() {

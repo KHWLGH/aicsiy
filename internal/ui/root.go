@@ -25,6 +25,20 @@ import (
 
 const DrawerExpandedWidth = float32(300)
 
+func responsiveDrawerWidth(winW float32) float32 {
+	if winW >= 1040 {
+		return DrawerExpandedWidth
+	}
+	return clamp32F(winW*0.32, 236, DrawerExpandedWidth)
+}
+
+func drawerSidePadding(drawerW float32) float32 {
+	if drawerW < 268 {
+		return 12
+	}
+	return 16
+}
+
 type imageSession struct {
 	recipe      editor.Recipe
 	rotation90  int
@@ -736,11 +750,12 @@ func (a *AppUI) View(c *myui.Context) {
 		}
 	})
 
-	targetDrawerW := float32(0)
+	expandedDrawerW := responsiveDrawerWidth(winW)
+	restingDrawerW := float32(0)
 	if st.SidebarOpen && !st.PureCanvas {
-		targetDrawerW = DrawerExpandedWidth
+		restingDrawerW = expandedDrawerW
 	}
-	drawerW := root.AnimateTo("drawer-width", targetDrawerW, myui.Animation{Duration: 200 * time.Millisecond, Ease: myui.EaseOut})
+	drawerW := root.AnimateTo("drawer-width", restingDrawerW, myui.Animation{Duration: 200 * time.Millisecond, Ease: myui.EaseOut})
 	stageW := max(winW-drawerW, 240)
 
 	var (
@@ -763,36 +778,32 @@ func (a *AppUI) View(c *myui.Context) {
 				case st.Settings.ReduceTransparency:
 					drawer.Background(myui.Hex("#1E2129"))
 				case hasOSAcrylic:
-					// Whisper-light 14% neutral veil over native OS Dark Acrylic so the sidebar shares the exact
-					// airy Acrylic translucency of the stage (never a heavy black slab), scaled gently with AcrylicOpacity.
-					baseTint := float32(0.14)
+					baseTint := float32(0.17)
 					if frosted {
-						baseTint = 0.22
+						baseTint = 0.25
 					}
 					drawerAlpha := clamp32F(baseTint+baseVeil*0.66, 0.12, 0.84)
 					drawer.Background(myui.RGBA(14, 16, 22, drawerAlpha))
 				case st.BgStyle == app.BgAmbient:
-					// Full-window photo aura flows directly beneath right-drawer; use rimless backdrop blur (in Frosted)
-					// + gentle 20% veil so rich ambient colors permeate the sidebar without 4-edge capsule rim glare.
 					if frosted {
 						drawer.Material(glass.Blur{Radius: 20})
-						innerTint = myui.RGBA(10, 12, 18, 0.28)
+						innerTint = myui.RGBA(10, 12, 18, 0.32)
 					} else {
-						drawer.Background(myui.RGBA(10, 12, 18, 0.20))
+						drawer.Background(myui.RGBA(10, 12, 18, 0.25))
 					}
 				default:
 					// Studio Matte ("暗房柔灰"): seamless subtle step over the full-window studio gradient
 					if frosted {
 						drawer.Material(glass.Blur{Radius: 16})
-						innerTint = myui.RGBA(12, 14, 19, 0.32)
+						innerTint = myui.RGBA(12, 14, 19, 0.34)
 					} else {
-						drawer.Background(myui.RGBA(12, 14, 19, 0.22))
+						drawer.Background(myui.RGBA(12, 14, 19, 0.24))
 					}
 				}
 				drawer.Children(func() {
 					myui.Box(c).Width(1).FillHeight().Shrink(0).Background(ColorDrawerSep)
 					// Fixed inner width avoids expensive text/slider reflow squishing while drawerW animates!
-					innerCol := myui.Column(c).Width(DrawerExpandedWidth - 1).FillHeight().MinHeight(0).Shrink(0)
+					innerCol := myui.Column(c).Width(expandedDrawerW - 1).FillHeight().MinHeight(0).Shrink(0)
 					if innerTint.A > 0 {
 						innerCol.Background(innerTint)
 					}
@@ -801,7 +812,15 @@ func (a *AppUI) View(c *myui.Context) {
 						if drag.Hovered() {
 							topHovered = true
 						}
-						a.buildDrawer(c, DrawerExpandedWidth)
+						if st.Mode == app.ModeInspect {
+							drag.Padding(12, 120, 4, drawerSidePadding(expandedDrawerW)).Children(func() {
+								myui.Row(c).FillWidth().Height(36).AlignItems(myui.Center).Children(func() {
+									myui.Text(c, a.tr().InspectorTitle).FontSize(12.5).FontWeight(600).TextColor(ColorTextSecondary).NoWrap()
+								})
+							})
+							myui.Box(c).FillWidth().Height(1).Shrink(0).Background(ColorHairline)
+						}
+						a.buildDrawer(c, expandedDrawerW)
 					})
 				})
 			}
@@ -842,10 +861,7 @@ func (a *AppUI) View(c *myui.Context) {
 		// Upper-right Liquid Glass HUD Toast cleanly tucked below the top action bar (Top(58), Right(rightPad))
 		// Interactive: hover pauses auto-dismiss, clicking message copies text/error report, clicking × dismisses.
 		myui.ToastViewportBase(c, func(viewport myui.Element, toasts []myui.Toast) {
-			rightPad := float32(16)
-			if st.SidebarOpen && !st.PureCanvas {
-				rightPad = DrawerExpandedWidth + 16
-			}
+			rightPad := restingDrawerW + 16
 			topPad := float32(58)
 			if a.zoom.quickEditOpen || a.zoom.annotateOpen {
 				topPad = 198
@@ -870,7 +886,7 @@ func (a *AppUI) View(c *myui.Context) {
 
 				tp := myui.ToastBase(c, t)
 				tp.Root.Row().
-					MinHeight(34).MaxWidth(388).Padding(6, 7, 6, 12).Gap(6).
+					MinHeight(34).MaxWidth(min(388, max(stageW-32, 200))).Padding(6, 7, 6, 12).Gap(6).
 					AlignItems(myui.Center)
 				a.styleStagePill(tp.Root, 17, roaming, tp.Root.Hovered(), false)
 				tp.Root.Children(func() {
@@ -1413,6 +1429,7 @@ func (a *AppUI) openNewWindow(c *myui.Context, paths ...string) {
 func (a *AppUI) buildOpenChoiceModal(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
+	winW, _ := c.Size()
 	paths := append([]string(nil), a.pendingOpenPaths...)
 	if len(paths) == 0 {
 		return
@@ -1437,17 +1454,14 @@ func (a *AppUI) buildOpenChoiceModal(c *myui.Context) {
 
 		backdrop.Children(func() {
 			panel := myui.Column(c.Key("open-choice-panel")).
-				Width(388).Padding(20, 20, 18, 20).Gap(14).
-				Radius(14).
-				Background(myui.RGBA(24, 26, 32, 0.98)).
-				Border(1, myui.RGBA(255, 255, 255, 0.11)).
-				Shadow(0, 20, 48, 0, myui.RGBA(0, 0, 0, 0.54)).
+				Width(min(388, max(winW-32, 280))).Padding(20, 20, 18, 20).Gap(14).
 				Transition(myui.ElementTransition{
 					Duration: 140 * time.Millisecond,
 					Enter:    &myui.Motion{Y: 6, Scale: 0.98, Opacity: 0},
 				}).
 				Role(myui.RoleDialog).
 				Label(tr.OpenChoiceTitle)
+			a.styleFloatingMenuPanel(panel, 16)
 
 			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
 				a.pendingOpenPaths = nil

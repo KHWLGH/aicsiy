@@ -102,7 +102,7 @@ func buildRAWAsset(path string, jpegBytes, rawData []byte, fileSize int64) (*Ass
 
 func buildRAWAssetWithOrient(path string, jpegBytes []byte, fallbackOrient int, fileSize int64) (*Asset, error) {
 	label := rawFormatLabel(path)
-	asset, err := decodeStandardBitmapWithFallbackOrient(path, FormatRAW, jpegBytes, fileSize, fallbackOrient)
+	asset, err := decodeStandardBitmapWithFallbackOrient(path, FormatJPEG, jpegBytes, fileSize, fallbackOrient)
 	if err != nil {
 		return nil, fmt.Errorf("decode embedded %s preview: %w", label, err)
 	}

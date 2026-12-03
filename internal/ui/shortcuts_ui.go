@@ -268,15 +268,23 @@ func (a *AppUI) toastShortcut(c *myui.Context, msg string) {
 	a.toastMu.Unlock()
 }
 
-func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
+func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 	st := a.State
 	tr := a.tr()
 	incContrast := st.Settings.IncreaseContrast
+	bindMinW := float32(96)
+	searchPad, resetPad := float32(11), float32(12)
+	rowPadLeft, rowPadRight, rowGap := float32(16), float32(14), float32(8)
+	if bodyW < 430 {
+		bindMinW = 82
+		searchPad, resetPad = 8, 8
+		rowPadLeft, rowPadRight, rowGap = 10, 8, 6
+	}
 
 	// Top filter & global Reset-All toolbar
 	myui.Row(c.Key("set-sc-toolbar")).FillWidth().Gap(8).AlignItems(myui.Center).Children(func() {
 		searchBox := myui.Row(c.Key("set-sc-search-box")).
-			Grow(1).Height(34).Padding(0, 11).Gap(8).
+			Grow(1).MinWidth(0).Height(34).Padding(0, searchPad).Gap(8).
 			AlignItems(myui.Center).
 			Radius(9).
 			Background(myui.RGBA(0, 0, 0, 0.26)).
@@ -287,7 +295,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
 		searchBox.Children(func() {
 			myui.Icon(c, IconSearch).Size(13.5, 13.5).TextColor(ColorTextMuted).Shrink(0)
 			myui.TextInputBase(c.Key("set-sc-search-inp"), &a.shortcutFilter).
-				Grow(1).FontSize(12.5).Padding(0).
+				Grow(1).MinWidth(0).FontSize(12.5).Padding(0).
 				Background(myui.Transparent).
 				Border(0, myui.Transparent).
 				FocusRingColor(myui.Transparent).
@@ -296,7 +304,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
 				Label(tr.ScSearchHint)
 			if a.shortcutFilter != "" {
 				clr := myui.Box(c.Key("set-sc-search-clr")).
-					Size(18, 18).Radius(9).Center().
+					Size(18, 18).Radius(9).Center().Shrink(0).
 					Cursor(myui.CursorPointer)
 				if clr.Hovered() {
 					clr.Background(ColorPillHover)
@@ -312,11 +320,14 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
 
 		hasCustom := st.Settings.HasCustomShortcuts()
 		rstAll := myui.Row(c.Key("set-sc-reset-all")).
-			Height(34).Padding(0, 12).Gap(6).
+			Height(34).Padding(0, resetPad).Gap(6).
 			AlignItems(myui.Center).
 			Radius(9).Shrink(0).
 			Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
 			Label(tr.ScResetAllBtn)
+		if bodyW < 240 {
+			rstAll.Tooltip(tr.ScResetAllBtn)
+		}
 		if hasCustom {
 			rstAll.Cursor(myui.CursorPointer)
 			if rstAll.Hovered() {
@@ -329,7 +340,9 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
 		}
 		rstAll.Children(func() {
 			myui.Icon(c, IconReset).Size(12, 12).TextColor(ColorTextSecondary).Shrink(0)
-			myui.Text(c, tr.ScResetAllBtn).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+			if bodyW >= 240 {
+				myui.Text(c, tr.ScResetAllBtn).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+			}
 		})
 		if hasCustom && rstAll.Clicked() {
 			a.recordingShortcut = ""
@@ -417,8 +430,8 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
 					disp := st.Settings.ShortcutLabel(id)
 					recording := a.recordingShortcut == id
 
-					row := myui.Row(c.Key("sc-row-" + string(id))).
-						FillWidth().Height(42).Padding(0, 14, 0, 16).Gap(8).
+					row := myui.Row(c.Key("sc-row-"+string(id))).
+						FillWidth().Height(42).Padding(0, rowPadRight, 0, rowPadLeft).Gap(rowGap).
 						AlignItems(myui.Center)
 					rowHov := row.Hovered()
 					if recording {
@@ -438,7 +451,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
 
 						// Per-row Reset to Default button (visible whenever modified or unbound)
 						if modified {
-							rstBtn := myui.Box(c.Key("sc-rst-" + string(id))).
+							rstBtn := myui.Box(c.Key("sc-rst-"+string(id))).
 								Size(24, 24).Radius(6).Center().Shrink(0).
 								Cursor(myui.CursorPointer).
 								Tooltip(tr.ScResetItemTip).
@@ -466,7 +479,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
 
 						// Per-row Delete / Unbind button (available whenever currently bound)
 						if !unbound {
-							delBtn := myui.Box(c.Key("sc-del-" + string(id))).
+							delBtn := myui.Box(c.Key("sc-del-"+string(id))).
 								Size(24, 24).Radius(6).Center().Shrink(0).
 								Cursor(myui.CursorPointer).
 								Tooltip(tr.ScDeleteItemTip).
@@ -496,7 +509,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
 							bindKey = "sc-bind-rec-" + string(id)
 						}
 						bindBtn := myui.Row(c.Key(bindKey)).
-							MinWidth(96).Height(27).Padding(0, 10).Gap(4).
+							MinWidth(bindMinW).Height(27).Padding(0, 10).Gap(4).
 							AlignItems(myui.Center).Justify(myui.Center).Shrink(0).
 							Radius(7).
 							Focusable().InputMethod(false).
@@ -505,6 +518,12 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
 							Cursor(myui.CursorPointer).
 							Tooltip(tr.ScClickToBind).
 							Label(title + " Shortcut")
+						if bodyW < 430 {
+							bindBtn.MaxWidth(max(bindMinW, bodyW*0.36))
+							if disp != "" && !recording {
+								bindBtn.Tooltip(disp + " · " + tr.ScClickToBind)
+							}
+						}
 						bindHov := bindBtn.Hovered()
 						switch {
 						case recording:
@@ -550,11 +569,11 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context) {
 						bindBtn.Children(func() {
 							switch {
 							case recording:
-								myui.Text(c, tr.ScPressNewKey).FontSize(11).FontWeight(600).TextColor(ColorAccentBright).NoWrap().Shrink(0)
+								myui.Text(c, tr.ScPressNewKey).FontSize(11).FontWeight(600).TextColor(ColorAccentBright).SingleLine().MinWidth(0)
 							case unbound:
 								myui.Text(c, tr.ScUnbound).FontSize(11).FontWeight(500).TextColor(myui.RGBA(198, 210, 226, 0.48)).NoWrap().Shrink(0)
 							default:
-								myui.Text(c, disp).FontSize(11).FontWeight(600).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+								myui.Text(c, disp).FontSize(11).FontWeight(600).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().MinWidth(0)
 							}
 						})
 						if bindBtn.Clicked() {

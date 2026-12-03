@@ -198,21 +198,7 @@ func decodeThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGB
 				rawOrient = meta.Orientation
 			}
 			_ = f.Close()
-			if fast := decodeThumbFastNative(jpgBytes, FormatJPEG, maxSide, rawOrient); fast != nil {
-				return fast, nil
-			}
-			img, _, err := image.Decode(bytes.NewReader(jpgBytes))
-			if err != nil {
-				return nil, err
-			}
-			o := readEXIFOrientation(jpgBytes)
-			if o <= 1 {
-				o = rawOrient
-			}
-			if o > 1 {
-				img = orientToNRGBA(img, o)
-			}
-			return MakePreview(img, maxSide), nil
+			return decodeRAWPreviewThumb(jpgBytes, maxSide, rawOrient)
 		}
 	}
 	_ = f.Close()
@@ -225,6 +211,22 @@ func decodeThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGB
 		return nil, err
 	}
 	format = Sniff(data, path)
+
+	if format == FormatRAW {
+		// Some RAW files keep the embedded JPEG outside the offsets the reader knows about.
+		if jpgBytes, err := ExtractRAWPreview(data, path); err == nil && len(jpgBytes) > 0 {
+			var rawOrient int
+			if meta, ok := imgmeta.ReadBytes(data); ok {
+				rawOrient = meta.Orientation
+			}
+			if rawOrient <= 1 {
+				rawOrient = readEXIFOrientation(data)
+			}
+			if thumb, err := decodeRAWPreviewThumb(jpgBytes, maxSide, rawOrient); err == nil && thumb != nil {
+				return thumb, nil
+			}
+		}
+	}
 
 	if format == FormatSVG {
 		svg, err := ui.ParseSVG(normalizeSVGData(data))
@@ -314,6 +316,24 @@ func decodeThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGB
 		if prim, tr := radiance.PNGColor(data); tr == 16 || tr == 18 {
 			return MakePreview(radiance.CICPToSDRRGBA(MakePreview(img, maxSide), prim, tr), maxSide), nil
 		}
+	}
+	return MakePreview(img, maxSide), nil
+}
+
+func decodeRAWPreviewThumb(jpgBytes []byte, maxSide, rawOrient int) (*image.NRGBA, error) {
+	if fast := decodeThumbFastNative(jpgBytes, FormatJPEG, maxSide, rawOrient); fast != nil {
+		return fast, nil
+	}
+	img, _, err := image.Decode(bytes.NewReader(jpgBytes))
+	if err != nil {
+		return nil, err
+	}
+	orient := readEXIFOrientation(jpgBytes)
+	if orient <= 1 {
+		orient = rawOrient
+	}
+	if orient > 1 {
+		img = orientToNRGBA(img, orient)
 	}
 	return MakePreview(img, maxSide), nil
 }

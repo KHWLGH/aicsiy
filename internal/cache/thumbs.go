@@ -80,6 +80,19 @@ func (ts *ThumbStore) Image(path string) *image.NRGBA {
 	return nil
 }
 
+// Failed reports whether a background thumbnail decode for path permanently failed.
+func (ts *ThumbStore) Failed(path string) bool {
+	if path == "" {
+		return false
+	}
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if e, ok := ts.entries[path]; ok {
+		return e.failed && e.img == nil && !e.loading
+	}
+	return false
+}
+
 // PeekBitmap returns a GPU-ready *ui.Bitmap if already cached without scheduling a new background decode.
 func (ts *ThumbStore) PeekBitmap(path string) *ui.Bitmap {
 	if path == "" {

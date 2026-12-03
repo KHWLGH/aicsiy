@@ -88,6 +88,7 @@ type Strings struct {
 	WinClose    string
 
 	// Top bar & Navigation
+	InspectorTitle  string
 	BackToInspect   string
 	BackToHome      string
 	EditedBadge     string
@@ -644,6 +645,7 @@ var zhStrings = Strings{
 	WinRestore:  "向下还原",
 	WinClose:    "关闭",
 
+	InspectorTitle:  "照片信息",
 	BackToInspect:   "完成",
 	BackToHome:      "关闭图片并返回主页",
 	EditedBadge:     "已编辑",
@@ -1189,6 +1191,7 @@ var enStrings = Strings{
 	WinRestore:  "Restore Down",
 	WinClose:    "Close",
 
+	InspectorTitle:  "Inspector",
 	BackToInspect:   "Done",
 	BackToHome:      "Close image & return home",
 	EditedBadge:     "Edited",

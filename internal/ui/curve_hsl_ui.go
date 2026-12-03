@@ -98,7 +98,7 @@ func (a *AppUI) buildAdjustSubModeBar(c *myui.Context) {
 	})
 }
 
-func (a *AppUI) buildToneCurveEditor(c *myui.Context, hist cache.Histogram) {
+func (a *AppUI) buildToneCurveEditor(c *myui.Context, hist cache.Histogram, drawerW float32) {
 	tr := a.tr()
 
 	chanDefs := []struct {
@@ -180,7 +180,7 @@ func (a *AppUI) buildToneCurveEditor(c *myui.Context, hist cache.Histogram) {
 		Label("Tone Curve Plot")
 	StyleMatteCard(plot, 10)
 
-	var plotW float32 = DrawerExpandedWidth - 32 // updated dynamically during Draw, fallback ~256
+	plotW := drawerW - 1 - 2*drawerSidePadding(drawerW) // Draw records the actual plot width.
 	if a.lastCurvePlotW > 40 {
 		plotW = a.lastCurvePlotW
 	}

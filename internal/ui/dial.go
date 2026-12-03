@@ -101,7 +101,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	wetGloss := mix(1.0, 0.42, Frost)
 	domeSheen := smoothstep(rs.y, 0.0, pos.y) * (0.052 + 0.040*cylLight) * activeMod
 	meniscus := pow(bezelCurve, 1.65) * (0.085 + 0.22*cylLight*wetGloss) * activeMod
-	outerRim := smoothstep(1.5+0.55*Contrast, 0.0, abs(outerEdge-0.72)) * (0.24 + 0.26*Contrast + 0.62*cylLight*wetGloss) * activeMod
+	outerRim := smoothstep(1.5+0.55*Contrast, 0.0, abs(outerEdge-0.72)) * (0.204 + 0.26*Contrast + 0.527*cylLight*wetGloss) * activeMod
 
 	// Subtle rotating caustic shimmer locked gently to wheel motion
 	wheelTheta := theta - WheelRad
@@ -202,6 +202,13 @@ func (d *DialState) ensureVals() *shader.Values {
 func responsiveDialMetrics(stageW float32) (dialW, dialH, outerR, localCY float32) {
 	dialW = clamp32F(stageW*0.345, 316, 368)
 	dialH = 88
+	if stageW < 660 {
+		dialW = clamp32F(stageW*0.44, 176, 248)
+		dialH = 68
+	} else if stageW < 820 {
+		dialW = clamp32F(stageW*0.34, 176, 316)
+		dialH = clamp32F(68+(stageW-480)/340*20, 68, 88)
+	}
 	topPad := float32(4.0)
 	archH := dialH - topPad
 	halfW := dialW*0.5 - 4.0

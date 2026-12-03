@@ -183,12 +183,12 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		vibRail := clamp(mix(vec3(luma), photoRGB, 1.24), vec3(0.0), vec3(1.0))
 		railClear := clamp(vibRail*0.84+vec3(0.028, 0.034, 0.048), vec3(0.0), vec3(1.0))
 		railFrost := clamp(vibRail*0.68+vec3(0.088, 0.100, 0.130), vec3(0.0), vec3(1.0))
-		railTintW := clamp(mix(0.24, 0.40, Frost)+Tint*0.56, 0.20, 0.92)
+		railTintW := clamp(mix(0.42, 0.56, Frost)+Tint*0.44, 0.38, 0.94)
 		railPhotoRGB := mix(mix(railClear, railFrost, Frost), vec3(0.075, 0.088, 0.118), railTintW) + vec3(0.92, 0.96, 1.0)*(domeSheen*0.68+meniscus*0.60)
 		railPhotoA := 1.0
 
 		railAcrRGB := mix(vec3(0.128, 0.146, 0.188), vec3(0.078, 0.090, 0.120), Tint*0.58) + vec3(0.90, 0.95, 1.0)*(domeSheen*0.72+meniscus*0.60)
-		railAcrA := clamp(mix(0.34, 0.58, Frost)+Tint*0.42+meniscus*0.26+rim*0.34, 0.0, 0.92)
+		railAcrA := clamp(mix(0.48, 0.68, Frost)+Tint*0.34+meniscus*0.26+rim*0.34, 0.0, 0.94)
 		railRGB := mix(railAcrRGB, railPhotoRGB, contentCov)
 		railA := mix(railAcrA, railPhotoA, solidCov)
 		if HasAcrylic <= 0.5 && Mode > 5.5 {
@@ -214,7 +214,8 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	}
 
 	rimCol := mix(vec3(0.93, 0.97, 1.0), vec3(0.32, 0.78, 0.99), Accent)
-	glassRGB = glassRGB + rimCol*(rim*(1.0+0.35*Accent))
+	rimBrightness := mix(0.82, 1.0, max(Hover, Contrast))
+	glassRGB = glassRGB + rimCol*(rim*rimBrightness*(1.0+0.35*Accent))
 	if Accent > 0.5 {
 		glassRGB = glassRGB + vec3(0.06, 0.24, 0.36)*(0.18+0.24*bezelCurve)
 	}
@@ -313,12 +314,14 @@ func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hover
 				bg = myui.Hex("#1A2D3C")
 			}
 			p.Fill(r, bg, radius)
-			borderCol := myui.RGBA(255, 255, 255, 0.18)
-			if incContrast {
-				borderCol = myui.RGBA(255, 255, 255, 0.42)
-			}
-			if accent {
+			borderCol := myui.RGBA(255, 255, 255, 0.15)
+			switch {
+			case accent:
 				borderCol = ColorAccentBorder
+			case incContrast:
+				borderCol = myui.RGBA(255, 255, 255, 0.42)
+			case hovered:
+				borderCol = myui.RGBA(255, 255, 255, 0.18)
 			}
 			p.Stroke(r, borderCol, radius, 1)
 		})
@@ -387,13 +390,13 @@ func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hover
 		topCol := myui.RGBA(42, 48, 62, baseA)
 		botCol := myui.RGBA(24, 28, 38, min(baseA+0.08, 0.94))
 		p.FillGradient(r, myui.LinearGradient{Angle: 180, From: topCol, To: botCol}, radius)
-		rimCol := myui.RGBA(255, 255, 255, 0.24)
-		if incContrast {
-			rimCol = myui.RGBA(255, 255, 255, 0.44)
-		}
-		if accent {
+		rimCol := myui.RGBA(255, 255, 255, 0.20)
+		switch {
+		case accent:
 			rimCol = ColorAccentBorder
-		} else if hovered {
+		case incContrast:
+			rimCol = myui.RGBA(255, 255, 255, 0.44)
+		case hovered:
 			rimCol = myui.RGBA(255, 255, 255, 0.34)
 		}
 		p.Stroke(r, rimCol, radius, 1)

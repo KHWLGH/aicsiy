@@ -62,6 +62,11 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
+	compact := stageW < 420
+	pad, gap, dividerMargin, iconSize := float32(9), float32(3), float32(4), float32(30)
+	if compact {
+		pad, gap, dividerMargin, iconSize = 6, 1, 2, 28
+	}
 	canNav := st.Playlist.Len() > 1
 	tr := a.tr()
 
@@ -74,58 +79,61 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 		roaming := st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets)
 		// Zero drop shadow per NSGlassEffectView HIG spec
 		pill := myui.Row(c.Key("bottom-nav-pill")).
-			Height(42).Padding(4, 10).Gap(4).
+			Height(40).Padding(4, pad).Gap(gap).
 			AlignItems(myui.Center).
 			Transition(myui.ElementTransition{
 				Duration: 140 * time.Millisecond,
 				Enter:    &myui.Motion{Y: 10},
 			})
-		a.styleStagePill(pill, 21, roaming, false, false)
+		if compact {
+			pill.Padding(3, pad)
+		}
+		a.styleStagePill(pill, 20, roaming, false, false)
 
 		pill.Children(func() {
-			if pillIconBtn(c, "nav-prev", IconChevronLeft, false, !canNav, a.tipSC(tr.PrevImageTip, app.ShortcutPrevImage)).Clicked() && canNav {
+			if pillIconBtn(c, "nav-prev", IconChevronLeft, iconSize, false, !canNav, a.tipSC(tr.PrevImageTip, app.ShortcutPrevImage)).Clicked() && canNav {
 				st.PrevImage()
 			}
-			if pillIconBtn(c, "nav-next", IconChevronRight, false, !canNav, a.tipSC(tr.NextImageTip, app.ShortcutNextImage)).Clicked() && canNav {
+			if pillIconBtn(c, "nav-next", IconChevronRight, iconSize, false, !canNav, a.tipSC(tr.NextImageTip, app.ShortcutNextImage)).Clicked() && canNav {
 				st.NextImage()
 			}
 
-			pillDivider(c)
+			pillDivider(c, dividerMargin)
 
-			a.buildZoomCluster(c, "inspect", stageW, stageH, imgW, imgH, insets, false)
+			a.buildZoomCluster(c, "inspect", stageW, stageH, imgW, imgH, insets, compact)
 
-			pillDivider(c)
+			pillDivider(c, dividerMargin)
 
-			if pillIconBtn(c, "btn-rotate-ccw", IconRotateCCW, false, false, a.tipSC(tr.RotateCCWTip, app.ShortcutRotateCCW)).Clicked() {
+			if pillIconBtn(c, "btn-rotate-ccw", IconRotateCCW, iconSize, false, false, a.tipSC(tr.RotateCCWTip, app.ShortcutRotateCCW)).Clicked() {
 				a.rotateCCW()
 			}
-			if pillIconBtn(c, "btn-rotate-cw", IconRotate, false, false, a.tipSC(tr.RotateCWTip, app.ShortcutRotateCW)).Clicked() {
+			if pillIconBtn(c, "btn-rotate-cw", IconRotate, iconSize, false, false, a.tipSC(tr.RotateCWTip, app.ShortcutRotateCW)).Clicked() {
 				a.rotateCW()
 			}
 
-			pillDivider(c)
+			pillDivider(c, dividerMargin)
 
 			if canNav {
-				if pillIconBtn(c, "toggle-filmstrip", IconFilmstrip, st.Settings.ShowFilmstrip, false, a.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip)).Clicked() {
+				if pillIconBtn(c, "toggle-filmstrip", IconFilmstrip, iconSize, st.Settings.ShowFilmstrip, false, a.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip)).Clicked() {
 					st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
 					st.PersistSettings()
 				}
 			}
 
-			if pillIconBtn(c, "toggle-info", IconInfo, st.SidebarOpen, false, a.tipSC(tr.InspectorTip, app.ShortcutInspector)).Clicked() {
+			if pillIconBtn(c, "toggle-info", IconInfo, iconSize, st.SidebarOpen, false, a.tipSC(tr.InspectorTip, app.ShortcutInspector)).Clicked() {
 				st.ToggleSidebar()
 			}
 		})
 	})
 }
 
-func pillDivider(c *myui.Context) {
-	myui.Box(c).Width(1).Height(16).Margin(0, 4).Background(ColorHairline)
+func pillDivider(c *myui.Context, margin float32) {
+	myui.Box(c).Width(1).Height(15).Margin(0, margin).Background(myui.RGBA(255, 255, 255, 0.14))
 }
 
-func pillIconBtn(c *myui.Context, key string, ico *myui.SVG, active, disabled bool, tip string) myui.Element {
+func pillIconBtn(c *myui.Context, key string, ico *myui.SVG, size float32, active, disabled bool, tip string) myui.Element {
 	btn := myui.Box(c.Key(key)).
-		Size(30, 30).
+		Size(size, size).
 		Tooltip(tip).
 		Label(tip)
 	if !disabled {
@@ -134,10 +142,10 @@ func pillIconBtn(c *myui.Context, key string, ico *myui.SVG, active, disabled bo
 	hovered := !disabled && btn.Hovered()
 	fg := ColorTextPrimary
 	if disabled {
-		btn.Radius(15)
+		btn.Radius(size / 2)
 		fg = ColorTextMuted
 	} else {
-		StyleMattePill(btn, 15, active, hovered)
+		StyleMattePill(btn, size/2, active, hovered)
 		if active {
 			fg = ColorAccentBright
 		}

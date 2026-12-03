@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/cache"
@@ -480,12 +482,12 @@ func TestWelcomeHorizontalLiquidGlassLayout(t *testing.T) {
 }
 
 // TestWelcomeStaticAmbientSilkAndNoSwitchFlash verifies that:
-// 1. BgAmbient ("氛围流光") on the Welcome screen renders a rich static multi-hue silk-aurora
-//    backdrop (zero GPU shader compilation, zero animation loop) with darkroom text contrast.
-// 2. Switching from one image to a still-loading image in BgAmbient holds the previous photo's
-//    ambient aura (or uses the cached filmstrip thumbnail) and NEVER flashes back to the Welcome backdrop.
+//  1. BgAmbient ("氛围流光") on the Welcome screen renders an opaque, softly diffused color wash
+//     with darkroom text contrast.
+//  2. Switching from one image to a still-loading image in BgAmbient holds the previous photo's
+//     ambient aura (or uses the cached filmstrip thumbnail) and NEVER flashes back to the Welcome backdrop.
 func TestWelcomeStaticAmbientSilkAndNoSwitchFlash(t *testing.T) {
-	// 1. Static Welcome silk-aurora backdrop check
+	// 1. Static Welcome ambient wash
 	host := &fakeHost{}
 	st := app.NewState(host)
 	st.Lang = i18n.LangZH
@@ -496,44 +498,41 @@ func TestWelcomeStaticAmbientSilkAndNoSwitchFlash(t *testing.T) {
 	ambImg := ttAmb.Image()
 	maybeDumpGlassPNG(t, "welcome_static_ambient.png", ambImg)
 
-	var (
-		coolDominant int
-		warmRich     int
-		maxLuma      float64
-		minLuma      = 1.0
-	)
-	for y := 70; y < 560; y += 12 {
-		for x := 40; x < 920; x += 16 {
-			// Skip center welcome pill bounds
-			if x > 300 && x < 660 && y > 260 && y < 370 {
+	// Sample around the Welcome bar and its shadow.
+	outsideBar := func(x, y int) bool {
+		return x <= 280 || x >= 680 || y <= 240 || y >= 400
+	}
+	lumaAt := func(x, y int) float64 {
+		px := pixelNRGBA(ambImg, x, y)
+		return (0.2126*float64(px.R) + 0.7152*float64(px.G) + 0.0722*float64(px.B)) / 255.0
+	}
+	const stepX, stepY = 16, 12
+	minLuma, maxLuma := 1.0, 0.0
+	for y := 70; y < 560; y += stepY {
+		for x := 40; x < 920; x += stepX {
+			if !outsideBar(x, y) {
 				continue
 			}
 			px := pixelNRGBA(ambImg, x, y)
 			if px.A != 255 {
 				t.Fatalf("expected opaque static ambient backdrop at (%d,%d), got %v", x, y, px)
 			}
-			if int(px.B) > int(px.R)+18 && int(px.G) > int(px.R)+6 {
-				coolDominant++
-			}
-			if int(px.R) > int(px.G)+8 && int(px.B) > int(px.G)+18 {
-				warmRich++
-			}
-			luma := (0.2126*float64(px.R) + 0.7152*float64(px.G) + 0.0722*float64(px.B)) / 255.0
-			if luma > maxLuma {
-				maxLuma = luma
-			}
-			if luma < minLuma {
-				minLuma = luma
+			luma := lumaAt(x, y)
+			minLuma, maxLuma = min(minLuma, luma), max(maxLuma, luma)
+			for _, neighbor := range [2]image.Point{{X: x + stepX, Y: y}, {X: x, Y: y + stepY}} {
+				if neighbor.X >= 920 || neighbor.Y >= 560 || !outsideBar(neighbor.X, neighbor.Y) {
+					continue
+				}
+				if jump := math.Abs(lumaAt(neighbor.X, neighbor.Y) - luma); jump > 0.018 {
+					t.Fatalf("expected a smooth ambient wash at (%d,%d) to %v, got luminance step %.3f", x, y, neighbor, jump)
+				}
 			}
 		}
 	}
-	if coolDominant < 25 || warmRich < 25 {
-		t.Fatalf("expected static silk-aurora multi-hue cyan+violet flow, got coolDominant=%d warmRich=%d", coolDominant, warmRich)
+	if span := maxLuma - minLuma; span < 0.035 || span > 0.24 {
+		t.Fatalf("expected subtle ambient luminance variation, got span=%.3f (min=%.3f max=%.3f)", span, minLuma, maxLuma)
 	}
-	if maxLuma-minLuma < 0.14 {
-		t.Fatalf("expected sculpted static silk luminance relief (>=0.14), got min=%.3f max=%.3f", minLuma, maxLuma)
-	}
-	if maxLuma > 0.64 {
+	if maxLuma > 0.36 {
 		t.Fatalf("static ambient backdrop too bright for darkroom text legibility: maxLuma=%.3f", maxLuma)
 	}
 
@@ -550,6 +549,9 @@ func TestWelcomeStaticAmbientSilkAndNoSwitchFlash(t *testing.T) {
 		var n int
 		for y := 80; y < 540; y += 20 {
 			for x := 80; x < 880; x += 24 {
+				if !outsideBar(x, y) {
+					continue
+				}
 				px := pixelNRGBA(im, x, y)
 				mx := max(max(int(px.R), int(px.G)), int(px.B))
 				mn := min(min(int(px.R), int(px.G)), int(px.B))
@@ -559,8 +561,8 @@ func TestWelcomeStaticAmbientSilkAndNoSwitchFlash(t *testing.T) {
 		}
 		return sum / float64(n)
 	}
-	if ambC, darkC := chromaMean(ambImg), chromaMean(darkImg); ambC < darkC+18.0 {
-		t.Fatalf("expected BgAmbient static Welcome backdrop to be significantly richer than BgDarkroom: amb=%.1f dark=%.1f", ambC, darkC)
+	if ambC, darkC := chromaMean(ambImg), chromaMean(darkImg); ambC <= darkC+6.0 {
+		t.Fatalf("expected BgAmbient Welcome backdrop to have more chroma than BgDarkroom: amb=%.1f dark=%.1f", ambC, darkC)
 	}
 
 	// 2. Switching from a warm red-orange photo to a still-loading next photo must NEVER flash Welcome backdrop!
@@ -626,3 +628,57 @@ func TestWelcomeStaticAmbientSilkAndNoSwitchFlash(t *testing.T) {
 	}
 }
 
+func TestSettingsResponsiveExportSegments(t *testing.T) {
+	for _, tc := range []struct {
+		width, height  int
+		panelW, panelH float32
+		stacked        bool
+	}{
+		{760, 520, 728, 488, false},
+		{640, 480, 608, 448, false},
+		{540, 420, 508, 388, true},
+	} {
+		t.Run(fmt.Sprintf("%dx%d", tc.width, tc.height), func(t *testing.T) {
+			st := app.NewState(&fakeHost{})
+			st.Lang = i18n.LangEN
+			st.SettingsOpen = true
+			st.SettingsCat = app.SettingsExport
+			uiApp := NewAppUI(st)
+			tr := uiApp.tr()
+			tt := myui.NewTester(uiApp.View, tc.width, tc.height)
+			tt.Frame()
+			tt.Advance(150 * time.Millisecond)
+			tt.Frame()
+
+			find := func(label string) myui.Rect {
+				t.Helper()
+				r, ok := tt.Find(label)
+				if !ok {
+					t.Fatalf("missing %q", label)
+				}
+				return r
+			}
+			panel := find(tr.SettingsTitle)
+			if panel.W != tc.panelW || panel.H != tc.panelH || panel.X < 0 || panel.Y < 0 ||
+				panel.X+panel.W > float32(tc.width) || panel.Y+panel.H > float32(tc.height) {
+				t.Fatalf("incorrect responsive panel bounds: %+v", panel)
+			}
+			title := find(tr.SetExportFmtTitle)
+			prev := title
+			for i, label := range []string{tr.ExportFmtAuto, "PNG", "JPEG", "AVIF", "JXL"} {
+				option := find(label)
+				if option.W <= 0 || option.X+option.W > panel.X+panel.W {
+					t.Fatalf("format %q exceeds panel bounds: %+v", label, option)
+				}
+				if i == 0 && tc.stacked {
+					if option.Y < title.Y+title.H {
+						t.Fatalf("expected segmented controls below title: title=%+v option=%+v", title, option)
+					}
+				} else if option.X < prev.X+prev.W {
+					t.Fatalf("format %q overlaps previous element: prev=%+v option=%+v", label, prev, option)
+				}
+				prev = option
+			}
+		})
+	}
+}

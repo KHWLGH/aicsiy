@@ -10,9 +10,25 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
+type histogramLayout uint8
+
+const (
+	histogramInspector histogramLayout = iota
+	histogramNarrowInspector
+	histogramQuickEdit
+)
+
 // buildHistogramCard computes the active (or live color-graded) 128-bin RGB/Luma column histogram
 // for asset and renders it with interactive channel filtering, clipping indicators, and tonal telemetry.
 func (a *AppUI) buildHistogramCard(c *myui.Context, asset *decoder.Asset, compact bool) {
+	layout := histogramInspector
+	if compact {
+		layout = histogramQuickEdit
+	}
+	a.buildHistogramCardForLayout(c, asset, layout)
+}
+
+func (a *AppUI) buildHistogramCardForLayout(c *myui.Context, asset *decoder.Asset, layout histogramLayout) {
 	if asset == nil {
 		return
 	}
@@ -68,21 +84,22 @@ func (a *AppUI) buildHistogramCard(c *myui.Context, asset *decoder.Asset, compac
 			hc.valid = true
 		}
 	}
-	h := float32(84)
-	key := "insp-hist"
-	if compact {
-		h = 68
-		key = "qe-hist"
-	}
-	a.renderHistogramCard(c, key, a.tr().HistogramHeading, hist, h, !compact, compact)
+	a.renderHistogramCard(c, hist, layout)
 }
 
-func (a *AppUI) renderHistogramCard(c *myui.Context, key, heading string, hist cache.Histogram, height float32, showStats, showClipCorners bool) {
+func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layout histogramLayout) {
 	tr := a.tr()
 	ch := a.histChannel
+	key, height := "insp-hist", float32(84)
+	switch layout {
+	case histogramNarrowInspector:
+		height = 76
+	case histogramQuickEdit:
+		key, height = "qe-hist", 68
+	}
 
 	myui.Column(c.Key(key)).FillWidth().Gap(6).Children(func() {
-		if heading != "" {
+		if heading := tr.HistogramHeading; heading != "" {
 			myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(4).Children(func() {
 				myui.Text(c, heading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 				myui.Spacer(c)
@@ -187,7 +204,7 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, key, heading string, hist c
 		})
 
 		// Lightroom-style embedded top-left (Blacks) & top-right (Whites) clipping indicators (zero extra height!)
-		if showClipCorners && hist.Valid {
+		if layout == histogramQuickEdit && hist.Valid {
 			box.Children(func() {
 				clipOn := a.grader != nil && a.grader.ShowClip
 				hasBlk := hist.BlackClipPct >= 0.15
@@ -257,11 +274,15 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, key, heading string, hist c
 			})
 		}
 
-		if showStats && hist.Valid {
-			myui.Row(c.Key(key + "-stats")).FillWidth().Gap(6).Children(func() {
-				histStatChip(c, key+"-st-mean", tr.HistMeanLuma, fmt.Sprintf("%.0f%%", hist.MeanLuma))
-				histStatChip(c, key+"-st-shd", tr.HistShadows, fmt.Sprintf("%.0f%%", hist.ShadowsPct))
-				histStatChip(c, key+"-st-hi", tr.HistHighlights, fmt.Sprintf("%.0f%%", hist.HighlightsPct))
+		if layout != histogramQuickEdit && hist.Valid {
+			statChip, gap := histStatChip, float32(6)
+			if layout == histogramNarrowInspector {
+				statChip, gap = narrowHistStatChip, 5
+			}
+			myui.Row(c.Key(key + "-stats")).FillWidth().Gap(gap).Children(func() {
+				statChip(c, key+"-st-mean", tr.HistMeanLuma, fmt.Sprintf("%.0f%%", hist.MeanLuma))
+				statChip(c, key+"-st-shd", tr.HistShadows, fmt.Sprintf("%.0f%%", hist.ShadowsPct))
+				statChip(c, key+"-st-hi", tr.HistHighlights, fmt.Sprintf("%.0f%%", hist.HighlightsPct))
 			})
 		}
 	})
@@ -274,6 +295,15 @@ func histStatChip(c *myui.Context, key, label, value string) {
 		myui.Text(c, label).FontSize(10).FontWeight(500).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 		myui.Spacer(c)
 		myui.Text(c, value).FontSize(10.5).FontWeight(600).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+	})
+}
+
+func narrowHistStatChip(c *myui.Context, key, label, value string) {
+	chip := myui.Column(c.Key(key)).Grow(1).Basis(0).MinWidth(0).Padding(5, 4).Gap(2).AlignItems(myui.Center)
+	StyleMatteCard(chip, 7)
+	chip.Children(func() {
+		myui.Text(c, label).FontSize(9.5).FontWeight(500).TextColor(ColorTextMuted).NoWrap()
+		myui.Text(c, value).FontSize(11).FontWeight(600).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap()
 	})
 }
 

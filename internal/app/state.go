@@ -216,19 +216,20 @@ func (s *State) ActiveInsets() SafeInsets {
 	if s.PureCanvas {
 		return PureCanvasInsets()
 	}
-	if s.Mode == ModeQuickEdit {
-		if s.CropActive {
-			return QuickEditInsets()
+	insets := DefaultInspectInsets()
+	cropping := s.Mode == ModeQuickEdit && s.CropActive
+	if cropping {
+		insets = QuickEditInsets()
+	} else if s.Mode == ModeInspect && s.Settings.ShowFilmstrip && s.Playlist.Len() > 1 {
+		insets.Bottom = 124
 		}
-		return SafeInsets{Top: 64, Bottom: 76, Left: 28, Right: 28}
+	if s.StageW > 0 && s.StageW < 660 {
+		insets.Left, insets.Right = 18, 18
+		if cropping {
+			insets.Bottom = 124
 	}
-	if s.Mode == ModeAnnotate {
-		return SafeInsets{Top: 64, Bottom: 76, Left: 28, Right: 28}
 	}
-	if s.Settings.ShowFilmstrip && s.Playlist.Len() > 1 {
-		return SafeInsets{Top: 64, Bottom: 132, Left: 28, Right: 28}
-	}
-	return DefaultInspectInsets()
+	return insets
 }
 
 // RunExternalOpen routes OS open-file, second-instance, JumpList, and window file-drop requests

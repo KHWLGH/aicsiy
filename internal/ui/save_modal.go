@@ -11,7 +11,6 @@ import (
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
 
-	"github.com/egoist/mygo/plugins/glass"
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -197,16 +196,17 @@ func (a *AppUI) discardAndFinish(c *myui.Context) {
 }
 
 // buildSaveConfirmModal renders the centered Liquid Glass confirmation sheet offering:
-//   1. Save to This Image (Overwrite Original)
-//   2. Save As... (Export Copy)
-//   3. Don't Save (Discard & Exit)
-//   4. Cancel (Stay in Editor)
+//  1. Save to This Image (Overwrite Original)
+//  2. Save As... (Export Copy)
+//  3. Don't Save (Discard & Exit)
+//  4. Cancel (Stay in Editor)
 func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 	if a.savePrompt == savePromptNone {
 		return
 	}
 	st := a.State
 	tr := a.tr()
+	winW, _ := c.Size()
 	fileName := filepath.Base(st.Playlist.Current())
 	dirty := a.hasUnsavedEdits()
 
@@ -223,38 +223,21 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 		backdrop := myui.Column(c.Key("save-confirm-backdrop")).
 			Absolute().Fill().
 			Center().
-			Padding(24).
+			Padding(24, 16).
 			Background(myui.RGBA(6, 8, 12, 0.48)).
 			Modal()
 
 		backdrop.Children(func() {
 			panel := myui.Column(c.Key("save-confirm-panel")).
-				Width(404).Padding(22, 22, 18, 22).Gap(16).
-				Radius(18).Clip().
-				Border(1, myui.RGBA(255, 255, 255, 0.14)).
-				Shadow(0, 24, 60, 0, ColorModalShadow).
+				Width(min(float32(404), max(winW-32, 280))).Padding(22, 22, 18, 22).Gap(16).
+				Clip().
 				Transition(myui.ElementTransition{
 					Duration: 125 * time.Millisecond,
 					Enter:    &myui.Motion{Y: 6},
 				}).
 				Role(myui.RoleDialog).
 				Label(title)
-			if !a.hasOSAcrylic {
-				panel.Material(glass.Blur{Radius: 28})
-			}
-			hasAcrylic := a.hasOSAcrylic
-			panel.Draw(func(p *myui.Painter, r myui.Rect) {
-				bg := myui.RGBA(22, 24, 32, 0.90)
-				if hasAcrylic {
-					bg = myui.RGBA(20, 22, 30, 0.78)
-				}
-				p.Fill(r, bg, 18)
-				p.FillGradient(r, myui.LinearGradient{
-					Angle: 180,
-					From:  myui.RGBA(255, 255, 255, 0.06),
-					To:    myui.Transparent,
-				}, 18)
-			})
+			a.styleFloatingMenuPanel(panel, 16)
 
 			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
 				a.clearSavePrompt()

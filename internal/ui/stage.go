@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"image"
 	"math"
-	"runtime"
 	"sync"
 	"time"
 
@@ -63,189 +62,45 @@ func ensureAlphaGridShader() {
 	})
 }
 
-// getWelcomeAmbientBitmap lazily synthesizes a static silk-aurora backdrop once in ~2ms
-// (zero GPU shader compilation, zero background animation, 0% idle GPU/CPU usage) for
-// BgAmbient ("氛围流光") on the Welcome screen.
+// getWelcomeAmbientBitmap caches the low-resolution Welcome wash for bilinear upscaling.
 var getWelcomeAmbientBitmap = sync.OnceValue(func() *myui.Bitmap {
-	const w, h = 384, 240
+	const w, h = 64, 40
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
 
-	clamp01 := func(v float64) float64 {
-		if v <= 0 {
-			return 0
-		}
-		if v >= 1 {
-			return 1
-		}
-		return v
+	gaussian := func(x, y, cx, cy, sigmaX, sigmaY float64) float64 {
+		dx, dy := (x-cx)/sigmaX, (y-cy)/sigmaY
+		return math.Exp(-0.5 * (dx*dx + dy*dy))
 	}
-	smoothstep := func(e0, e1, x float64) float64 {
-		t := clamp01((x - e0) / (e1 - e0))
-		return t * t * (3 - 2*t)
+	bayer := [4][4]float64{
+		{0, 8, 2, 10},
+		{12, 4, 14, 6},
+		{3, 11, 1, 9},
+		{15, 7, 13, 5},
 	}
-	silkDrape := func(px, py, ca, sa, offsetY, baseW, arch, tFlow, seed float64) (body, rim, pleat, bloom float64) {
-		s := px*ca - py*sa
-		n := px*sa + py*ca
-		n = n - arch*math.Sin(s*1.12+seed*0.6) - 0.095*math.Sin(s*1.85-tFlow*0.64+seed) - 0.048*math.Cos(s*3.20+tFlow*0.43+seed*1.7)
-		s = s + 0.095*math.Sin(n*2.35+tFlow*0.38+seed*0.9)
+	for y := 0; y < h; y++ {
+		v := (float64(y) + 0.5) / h
+		ny := 2*v - 1
+		row := out.Pix[y*out.Stride:]
+		for x := 0; x < w; x++ {
+			u := (float64(x) + 0.5) / w
+			nx := 2*u - 1
+			ice := gaussian(u, v, 0.27, 0.26, 0.32, 0.34)
+			indigo := gaussian(u, v, 0.79, 0.74, 0.29, 0.37)
+			vig := 1.0 - 0.22*math.Min((nx*nx+ny*ny)*0.58, 1.0)
 
-		spine := offsetY + 0.09*math.Sin(s*1.55-tFlow*0.74+math.Sin(tFlow*0.33+seed)*0.90+seed*2.3)
-		twist := 1.25*math.Sin(s*1.28-tFlow*0.52+seed*3.1) + 0.65*math.Cos(s*2.25+tFlow*0.34-seed*1.4)
-		tau := twist / math.Sqrt(1.0+twist*twist)
-
-		wMod := 0.82 + 0.24*math.Sin(s*1.18+tFlow*0.41+seed*0.7)
-		halfW := baseW * wMod * (0.56 + 0.44*math.Sqrt(tau*tau+0.12))
-		if halfW < 0.04 {
-			halfW = 0.04
+			// Offset quantization by less than half a channel step to soften banding.
+			d := (bayer[y%4][x%4] + 0.5) / 16
+			o := x * 4
+			row[o+0] = uint8((18+20*ice+12*indigo)*vig + d)
+			row[o+1] = uint8((22+43*ice+9*indigo)*vig + d)
+			row[o+2] = uint8((34+55*ice+27*indigo)*vig + d)
+			row[o+3] = 255
 		}
-
-		u := (n - spine) / halfW
-		uA := (u + 1.0) * 0.5
-		uB := (1.0 - u) * 0.5
-
-		onA := smoothstep(-0.030, 0.018, uA)
-		tailA := clamp01(1.0 - uA)
-		bodyA := onA * math.Pow(tailA, 1.60)
-		rimA := onA * math.Exp(-math.Max(uA, 0)*17.0) * smoothstep(-0.025, 0.009, uA)
-		pwA1 := 0.5 + 0.5*math.Sin(uA*15.5-s*2.1+tFlow*0.82+seed*4.2)
-		pwA2 := 0.5 + 0.5*math.Cos(uA*7.6+s*1.3-tFlow*0.54+seed*2.1)
-		pleatA := onA * math.Pow(tailA, 1.18) * (pwA1*pwA1*pwA1*0.65 + math.Pow(pwA2, 2.3)*0.35) * smoothstep(0.0, 0.09, uA)
-
-		onB := smoothstep(-0.030, 0.018, uB)
-		tailB := clamp01(1.0 - uB)
-		bodyB := onB * math.Pow(tailB, 1.60)
-		rimB := onB * math.Exp(-math.Max(uB, 0)*17.0) * smoothstep(-0.025, 0.009, uB)
-		pwB1 := 0.5 + 0.5*math.Sin(uB*15.5+s*2.1-tFlow*0.78+seed*5.1)
-		pwB2 := 0.5 + 0.5*math.Cos(uB*7.6-s*1.3+tFlow*0.51+seed*2.9)
-		pleatB := onB * math.Pow(tailB, 1.18) * (pwB1*pwB1*pwB1*0.65 + math.Pow(pwB2, 2.3)*0.35) * smoothstep(0.0, 0.09, uB)
-
-		kA := 0.5 + 0.5*tau
-		kB := 0.5 - 0.5*tau
-		waist := math.Exp(-twist*twist*2.2) * math.Exp(-u*u*2.6) * 0.36
-		envS := smoothstep(1.85, 0.48, math.Abs(s-0.18*math.Sin(tFlow*0.24+seed)))
-		return (kA*bodyA + kB*bodyB) * envS, (kA*rimA + kB*rimB + waist) * envS, (kA*pleatA + kB*pleatB) * envS, math.Exp(-(u*u)*1.15) * envS
 	}
-
-	// Curated balanced S-drape silk posture (glacial cyan, royal sapphire, and twilight orchid-violet)
-	const t = 25.3
-	macroAng := -0.20 + 0.22*math.Sin(t*0.103) + 0.11*math.Cos(t*0.0637)
-	macroArch := 0.22*math.Sin(t*0.089+0.8) + 0.10*math.Cos(t*0.1440)
-	t1 := t*0.46 + 0.42*math.Sin(t*0.197) + 0.22*math.Cos(t*0.1218)
-	t2 := t*0.39 + 0.45*math.Cos(t*0.163+1.9) + 0.20*math.Sin(t*0.1007)
-	t3 := t*0.35 + 0.40*math.Sin(t*0.139+4.1) + 0.24*math.Cos(t*0.2249)
-	ang1 := macroAng - 0.08 + 0.13*math.Sin(t*0.149+0.4)
-	ca1, sa1 := math.Cos(ang1), math.Sin(ang1)
-	off1 := -0.05 + 0.12*math.Sin(t*0.157+0.7) + 0.05*math.Cos(t*0.2540)
-	arch1 := macroArch + 0.09*math.Sin(t*0.127)
-	ang2 := macroAng + 0.11 + 0.14*math.Cos(t*0.121+2.2)
-	ca2, sa2 := math.Cos(ang2), math.Sin(ang2)
-	off2 := 0.02 + 0.13*math.Cos(t*0.133+2.5) + 0.05*math.Sin(t*0.2152)
-	arch2 := -macroArch*0.65 + 0.12*math.Cos(t*0.107+1.6)
-	ang3 := macroAng - 0.02 + 0.16*math.Sin(t*0.097+4.3)
-	ca3, sa3 := math.Cos(ang3), math.Sin(ang3)
-	off3 := 0.08 + 0.12*math.Sin(t*0.119+4.8) + 0.06*math.Cos(t*0.1925)
-	arch3 := macroArch*0.80 - 0.11*math.Sin(t*0.137+2.9)
-
-	l1x, l1y, l1z := math.Sin(t*0.11)*0.55-0.30, -0.42, 0.74
-	l1n := math.Sqrt(l1x*l1x + l1y*l1y + l1z*l1z)
-	l1x, l1y, l1z = l1x/l1n, l1y/l1n, l1z/l1n
-	l2x, l2y, l2z := 0.42, math.Cos(t*0.09)*0.48+0.28, 0.76
-	l2n := math.Sqrt(l2x*l2x + l2y*l2y + l2z*l2z)
-	l2x, l2y, l2z = l2x/l2n, l2y/l2n, l2z/l2n
-
-	workers := min(max(runtime.GOMAXPROCS(0), 1), 8)
-	var wg sync.WaitGroup
-	rowsPer := (h + workers - 1) / workers
-	for wi := 0; wi < workers; wi++ {
-		y0 := wi * rowsPer
-		y1 := min(y0+rowsPer, h)
-		if y0 >= y1 {
-			continue
-		}
-		wg.Add(1)
-		go func(y0, y1 int) {
-			defer wg.Done()
-			const aspect = 1.6
-			for y := y0; y < y1; y++ {
-				uvY := (float64(y) + 0.5) / float64(h)
-				py := uvY - 0.5
-				row := out.Pix[y*out.Stride:]
-				for x := 0; x < w; x++ {
-					uvX := (float64(x) + 0.5) / float64(w)
-					px := (uvX - 0.5) * aspect
-
-					ph1 := px*2.3 + py*1.8 - t*0.21 + 0.55*math.Sin(py*2.0+t*0.15)
-					ph2 := px*1.6 - py*2.5 + t*0.17 + 0.55*math.Cos(px*1.9-t*0.13)
-					dhx := 0.16*math.Cos(ph1)*2.3 + 0.14*math.Cos(ph2)*1.6
-					dhy := 0.16*math.Cos(ph1)*1.8 - 0.14*math.Cos(ph2)*2.5
-					invN := 1.0 / math.Sqrt(dhx*dhx+dhy*dhy+1.0)
-					nx, ny, nz := -dhx*invN, -dhy*invN, invN
-					d1 := math.Max(nx*l1x+ny*l1y+nz*l1z, 0)
-					d1sq := d1 * d1
-					s1 := d1sq * d1sq * math.Sqrt(d1)
-					d2 := math.Max(nx*l2x+ny*l2y+nz*l2z, 0)
-					d2sq := d2 * d2
-					s2 := d2sq * d2sq * math.Sqrt(d2)
-
-					bgMix := clamp01(1.0 - uvY*0.86)
-					r := 0.020 + 0.016*bgMix + 0.042*s1*0.45 + 0.110*s2*0.40
-					g := 0.028 + 0.022*bgMix + 0.115*s1*0.45 + 0.052*s2*0.40
-					b := 0.056 + 0.038*bgMix + 0.220*s1*0.45 + 0.195*s2*0.40
-
-					b1, r1, p1, bl1 := silkDrape(px, py, ca1, sa1, off1, 0.44, arch1, t1, 1.15)
-					b2, r2, p2, bl2 := silkDrape(px, py, ca2, sa2, off2, 0.50, arch2, t2, 3.70)
-					b3, r3, p3, bl3 := silkDrape(px, py, ca3, sa3, off3, 0.43, arch3, t3, 6.25)
-
-					m1b := 0.5 + 0.5*math.Sin(px*1.7+t*0.17)
-					m1r := 0.5 + 0.5*math.Cos(py*2.0-t*0.21)
-					w1b := bl1*0.15 + b1*0.30 + p1*0.22
-					w1r := r1*0.38 + p1*0.09
-					r += (0.03+0.06*m1b)*w1b + (0.44+0.18*m1r)*w1r
-					g += (0.52+0.28*m1b)*w1b + (0.90+0.08*m1r)*w1r
-					b += (0.90-0.12*m1b)*w1b + (1.00-0.06*m1r)*w1r
-
-					m2b := 0.5 + 0.5*math.Cos(px*1.5-t*0.15)
-					m2r := 0.5 + 0.5*math.Sin(py*1.8+t*0.19)
-					w2b := bl2*0.14 + b2*0.27 + p2*0.20
-					w2r := r2*0.32 + p2*0.08
-					r += (0.15+0.23*m2b)*w2b + (0.50+0.20*m2r)*w2r
-					g += (0.30-0.08*m2b)*w2b + (0.66-0.10*m2r)*w2r
-					b += (0.88+0.02*m2b)*w2b + 1.00*w2r
-
-					m3b := 0.5 + 0.5*math.Sin(py*1.9-t*0.16)
-					m3r := 0.5 + 0.5*math.Cos(px*1.6+t*0.14)
-					w3b := bl3*0.13 + b3*0.26 + p3*0.19
-					w3r := r3*0.33 + p3*0.08
-					r += (0.52+0.36*m3b)*w3b + (0.86+0.14*m3r)*w3r
-					g += (0.20+0.06*m3b)*w3b + (0.58+0.04*m3r)*w3r
-					b += (0.86-0.26*m3b)*w3b + (1.00-0.18*m3r)*w3r
-
-					shimmer := clamp01((b1*b2+b1*b3+b2*b3)*0.42+(r1*b2+r2*b3+r3*b1)*0.36) * 0.18
-					r += 0.54 * shimmer
-					g += 0.86 * shimmer
-					b += 1.00 * shimmer
-
-					edgeD := ((uvX-0.5)*(uvX-0.5) + (uvY-0.5)*(uvY-0.5)) * 2.0
-					vig := 1.0 - 0.25*clamp01(edgeD*0.86)
-					r, g, b = r*vig, g*vig, b*vig
-					r, g, b = r/(1+r*0.78), g/(1+g*0.78), b/(1+b*0.78)
-
-					// Subtle deterministic ordered dither to prevent 8-bit darkroom gradient banding
-					d := (float64(((x*17+y*31)&15)) - 7.5) / (16.0 * 255.0)
-					o := x * 4
-					row[o+0] = uint8(clamp01(r+d)*255.0 + 0.5)
-					row[o+1] = uint8(clamp01(g+d)*255.0 + 0.5)
-					row[o+2] = uint8(clamp01(b+d)*255.0 + 0.5)
-					row[o+3] = 255
-				}
-			}
-		}(y0, y1)
-	}
-	wg.Wait()
 	return myui.NewBitmap(out)
 })
 
-// WarmWelcomeBackdrop pre-synthesizes the static silk-aurora Welcome backdrop in parallel with window creation.
+// WarmWelcomeBackdrop precomputes the static Welcome wash during window creation.
 func WarmWelcomeBackdrop() {
 	_ = getWelcomeAmbientBitmap()
 }
@@ -420,32 +275,23 @@ func (a *AppUI) drawStageBackdropForm(p *myui.Painter, r myui.Rect, asset *decod
 			p.Fill(r, ColorAmbientBaseBg, 0)
 			return
 		}
-		// Welcome screen (!HasImage): drop stale photo aura and paint static silk-aurora Welcome backdrop
+		// Release the cached photo aura when returning to the Welcome screen.
 		a.stage.ambientPath = ""
 		a.stage.ambientBmp = nil
-		if a.State.Settings.ReduceTransparency {
-			p.FillGradient(r, myui.LinearGradient{
-				Angle: 138,
-				From:  myui.Hex("#13283B"),
-				To:    myui.Hex("#1A152C"),
-			}, 0)
-			return
-		}
-		if bmp := getWelcomeAmbientBitmap(); bmp != nil {
-			p.Image(bmp, r, myui.FillBox)
+		if !a.State.Settings.ReduceTransparency {
+			p.Image(getWelcomeAmbientBitmap(), r, myui.FillBox)
 			return
 		}
 		p.FillGradient(r, myui.LinearGradient{
-			Angle: 145,
-			From:  myui.Hex("#1C2536"),
-			To:    myui.Hex("#11141E"),
+			Angle: 138,
+			From:  myui.Hex("#182230"),
+			To:    myui.Hex("#141722"),
 		}, 0)
 	case app.BgDarkroom:
-		// Vignetted Studio Matte (#282C35 center-top -> #191B22 outer studio shadow)
 		p.FillGradient(r, myui.LinearGradient{
 			Angle: 165,
-			From:  myui.Hex("#282C35"),
-			To:    myui.Hex("#181A21"),
+			From:  myui.Hex("#21242B"),
+			To:    myui.Hex("#15171D"),
 		}, 0)
 	}
 }
@@ -487,14 +333,14 @@ func (a *AppUI) drawInBoundsAlphaGrid(p *myui.Painter, dst myui.Rect) {
 // corner minimap, and bottom navigation / Quick Edit dial dock.
 func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH float32, insets app.SafeInsets, topHovered, roaming bool) {
 	st := a.State
-	insets = st.ActiveInsets()
 	st.StageW = stageW
 	st.StageH = stageH
+	insets = st.ActiveInsets()
 
 	entryState, asset, loadErr := st.CurrentAsset()
 	if asset != nil {
 		imgW, imgH = a.displayedBaseSize(float32(asset.Width), float32(asset.Height))
-		if entryState == cache.StateReady && asset.Thumb != nil && a.thumbStore != nil {
+		if canSeedFilmstripThumb(asset) && a.thumbStore != nil {
 			a.thumbStore.Seed(asset.Path, asset.Thumb)
 		}
 		roaming = st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets)
@@ -932,7 +778,7 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 			})
 		a.styleStagePill(bar, barRadius, false, false, false)
 		if st.BgStyle == app.BgAmbient && !st.Settings.ReduceTransparency {
-			bar.Shadow(0, 14, 44, 0, myui.RGBA(44, 168, 248, 0.22))
+			bar.Shadow(0, 14, 44, 0, myui.RGBA(0, 0, 0, 0.26))
 		}
 
 		bar.Children(func() {
@@ -952,24 +798,20 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 				Label(tr.WelcomeOpenBtn)
 
 			heroHov := hero.Hovered()
-			heroBg := myui.RGBA(56, 189, 248, 0.15)
-			heroBorder := myui.RGBA(125, 211, 252, 0.34)
-			if st.BgStyle == app.BgAmbient && !st.Settings.ReduceTransparency {
-				heroBg = myui.RGBA(56, 189, 248, 0.19)
-				heroBorder = myui.RGBA(147, 220, 254, 0.44)
-			}
+			heroBg := myui.RGBA(56, 189, 248, 0.18)
+			heroBorderAlpha := float32(0.28)
 			heroIcoCol := ColorAccentBright
 			heroTxtCol := ColorTextPrimary
-			if st.Settings.IncreaseContrast {
-				heroBorder = myui.RGBA(125, 211, 252, 0.55)
-			}
 			if heroHov {
-				heroBg = myui.RGBA(56, 189, 248, 0.24)
-				heroBorder = myui.RGBA(186, 230, 253, 0.56)
+				heroBg = myui.RGBA(56, 189, 248, 0.26)
+				heroBorderAlpha = 0.48
 				heroIcoCol = myui.Hex("#E0F2FE")
 				heroTxtCol = myui.Hex("#FFFFFF")
 			}
-			hero.Background(heroBg).Border(1, heroBorder)
+			if st.Settings.IncreaseContrast {
+				heroBorderAlpha += 0.24
+			}
+			hero.Background(heroBg).Border(1, myui.RGBA(125, 211, 252, heroBorderAlpha))
 			hero.Children(func() {
 				myui.Icon(c, IconImageFrame).Size(heroIco, heroIco).TextColor(heroIcoCol).Shrink(0)
 				txt := myui.Text(c, tr.WelcomeOpenBtn).
@@ -999,19 +841,17 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 					Label(label)
 
 				hov := btn.Hovered()
-				bg := myui.RGBA(255, 255, 255, 0.065)
-				border := myui.RGBA(255, 255, 255, 0.12)
+				bg := myui.RGBA(255, 255, 255, 0.075)
 				icoCol := ColorTextSecondary
 				if st.Settings.IncreaseContrast {
-					border = myui.RGBA(255, 255, 255, 0.28)
+					btn.Border(1, myui.RGBA(255, 255, 255, 0.28))
 					icoCol = ColorTextPrimary
 				}
 				if hov {
-					bg = myui.RGBA(255, 255, 255, 0.14)
-					border = myui.RGBA(125, 211, 252, 0.40)
+					bg = myui.RGBA(255, 255, 255, 0.15)
 					icoCol = ColorAccentBright
 				}
-				btn.Background(bg).Border(1, border)
+				btn.Background(bg)
 
 				btn.Children(func() {
 					myui.Icon(c, ico).Size(circleIco, circleIco).TextColor(icoCol).Shrink(0)
