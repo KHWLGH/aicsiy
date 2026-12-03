@@ -22,6 +22,14 @@ import (
 	"github.com/gen2brain/jxl"
 )
 
+var exportU8ToF64 = func() [256]float64 {
+	var lut [256]float64
+	for i := range lut {
+		lut[i] = float64(i) / 255.0
+	}
+	return lut
+}()
+
 // RenderEdited synthesizes the final high-resolution output image using the exact
 // same discrete rotation, mirror flip, anti-black-corner homography (straighten + perspective),
 // crop, spatial detail (clarity/sharpness), and EvalGradeSRGBWithLUT pipeline as our 120Hz Kage GPU shader.
@@ -63,6 +71,7 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 	var dst image.Image
 	var sample func(x, y float64) (float64, float64, float64, float64)
 	var write func(x, y int, r, g, b, a float64)
+	var input, out8 *image.NRGBA
 	linear, isHDR := src.(*radiance.Image)
 	deep := src.ColorModel() == color.NRGBA64Model || src.ColorModel() == color.RGBA64Model || src.ColorModel() == color.Gray16Model
 	switch {
@@ -83,13 +92,9 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 			out.SetNRGBA64(x, y, color.NRGBA64{R: uint16(clamp01(r)*65535 + .5), G: uint16(clamp01(g)*65535 + .5), B: uint16(clamp01(b)*65535 + .5), A: uint16(clamp01(a)*65535 + .5)})
 		}
 	default:
-		out := image.NewNRGBA(bounds)
-		dst = out
-		input := toNRGBA(src)
-		sample = func(x, y float64) (float64, float64, float64, float64) { return sampleBilinearNRGBA(input, x, y) }
-		write = func(x, y int, r, g, b, a float64) {
-			out.SetNRGBA(x, y, color.NRGBA{R: uint8(clamp01(r)*255 + .5), G: uint8(clamp01(g)*255 + .5), B: uint8(clamp01(b)*255 + .5), A: uint8(clamp01(a)*255 + .5)})
-		}
+		input = toNRGBA(src)
+		out8 = image.NewNRGBA(bounds)
+		dst = out8
 	}
 	exposure := math.Exp2(recipe.Exposure)
 	if isHDR {
@@ -102,7 +107,11 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 
 	hasGrade := recipe.HasColorEdits()
 	hasSpatial := recipe.HasSpatialDetailEdits()
+	hasSharpness := recipe.Sharpness > 0.05
+	hasClarity := math.Abs(recipe.Clarity) > 0.05
 	rClar := clampF(math.Min(float64(sw), float64(sh))*0.006, 1.5, 10.0)
+	// IsFull also accepts small insets, which still require resampling.
+	aligned := out8 != nil && !hasWarp && crop == FullCrop() && outW == ow && outH == oh
 
 	var curveLUT *CurveLUT256
 	if hasGrade && recipe.HasCurveEdits() {
@@ -145,11 +154,21 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 		wg.Add(1)
 		go func(y0, y1 int) {
 			defer wg.Done()
+			if aligned {
+				renderAlignedNRGBARows(out8, input, recipe, rotSteps, gradeEval, hasGrade, rClar, y0, y1)
+				return
+			}
 			for oy := y0; oy < y1; oy++ {
-				v := crop.Top + ((float64(oy)+0.5)/float64(outH))*crop.Height()
+				outV := (float64(oy) + 0.5) / float64(outH)
+				v := crop.Top + outV*crop.Height()
+				var row []byte
+				if out8 != nil {
+					row = out8.Pix[oy*out8.Stride:][:outW*4]
+				}
 
 				for ox := 0; ox < outW; ox++ {
-					u := crop.Left + ((float64(ox)+0.5)/float64(outW))*crop.Width()
+					outU := (float64(ox) + 0.5) / float64(outW)
+					u := crop.Left + outU*crop.Width()
 
 					su, sv := u, v
 					if hasWarp {
@@ -181,6 +200,29 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 
 					sx := srcU*float64(sw) - 0.5
 					sy := srcV*float64(sh) - 0.5
+					if out8 != nil {
+						r, g, b, a := sampleBilinearNRGBA(input, sx, sy)
+						if a > 0.0001 && hasGrade {
+							if hasSpatial {
+								var lumCross, lumDiag float64
+								if hasSharpness {
+									lumCross = 0.25 * (sampleExportLuma(input, sx-1, sy) + sampleExportLuma(input, sx+1, sy) + sampleExportLuma(input, sx, sy-1) + sampleExportLuma(input, sx, sy+1))
+								}
+								if hasClarity {
+									lumDiag = sampleExportClarity(input, sx, sy, rClar)
+								}
+								r, g, b = ApplySpatialDetailSRGB(r, g, b, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
+							}
+							r, g, b = gradeEval.Eval(r, g, b)
+							r, g, b = ApplyVignetteSRGB(r, g, b, outU, outV, recipe.Vignette)
+						}
+						p := row[ox*4:][:4]
+						p[0] = uint8(clamp01(r)*255 + .5)
+						p[1] = uint8(clamp01(g)*255 + .5)
+						p[2] = uint8(clamp01(b)*255 + .5)
+						p[3] = uint8(clamp01(a)*255 + .5)
+						continue
+					}
 					r, g, b, a := sample(sx, sy)
 					if isHDR {
 						r, g, b = r*exposure, g*exposure, b*exposure
@@ -218,6 +260,101 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 		applyOutputAnnotations(dst, crop, annotations)
 	}
 	return dst
+}
+
+func renderAlignedNRGBARows(dst, input *image.NRGBA, recipe Recipe, rotSteps int, gradeEval GradeEvaluator, hasGrade bool, rClar float64, y0, y1 int) {
+	sw, sh := input.Rect.Dx(), input.Rect.Dy()
+	ow, oh := dst.Rect.Dx(), dst.Rect.Dy()
+	// Map output (0, 0) and the two output axes into source pixel coordinates.
+	origin, stepX, stepY := image.Pt(0, 0), image.Pt(1, 0), image.Pt(0, 1)
+	switch rotSteps {
+	case 1:
+		origin, stepX, stepY = image.Pt(0, sh-1), image.Pt(0, -1), image.Pt(1, 0)
+	case 2:
+		origin, stepX, stepY = image.Pt(sw-1, sh-1), image.Pt(-1, 0), image.Pt(0, -1)
+	case 3:
+		origin, stepX, stepY = image.Pt(sw-1, 0), image.Pt(0, 1), image.Pt(-1, 0)
+	}
+	if recipe.FlipH {
+		origin = origin.Add(stepX.Mul(ow - 1))
+		stepX = stepX.Mul(-1)
+	}
+	if recipe.FlipV {
+		origin = origin.Add(stepY.Mul(oh - 1))
+		stepY = stepY.Mul(-1)
+	}
+	hasSpatial := recipe.HasSpatialDetailEdits()
+	if !hasGrade && !hasSpatial {
+		step := stepX.X*4 + stepX.Y*input.Stride
+		for oy := y0; oy < y1; oy++ {
+			start := origin.Add(stepY.Mul(oy))
+			si := start.Y*input.Stride + start.X*4
+			row := dst.Pix[oy*dst.Stride:][:ow*4]
+			if step == 4 {
+				copy(row, input.Pix[si:si+len(row)])
+				continue
+			}
+			for di := 0; di < len(row); di += 4 {
+				copy(row[di:di+4], input.Pix[si:si+4])
+				si += step
+			}
+		}
+		return
+	}
+
+	hasSharpness := recipe.Sharpness > 0.05
+	hasClarity := math.Abs(recipe.Clarity) > 0.05
+	for oy := y0; oy < y1; oy++ {
+		v := (float64(oy) + 0.5) / float64(oh)
+		row := dst.Pix[oy*dst.Stride:][:ow*4]
+		start := origin.Add(stepY.Mul(oy))
+		for ox, sx, sy := 0, start.X, start.Y; ox < ow; ox, sx, sy = ox+1, sx+stepX.X, sy+stepX.Y {
+			si := sy*input.Stride + sx*4
+			p := input.Pix[si : si+4]
+			if p[3] == 0 {
+				continue
+			}
+			r, g, b, a := exportU8ToF64[p[0]], exportU8ToF64[p[1]], exportU8ToF64[p[2]], exportU8ToF64[p[3]]
+			if hasSpatial {
+				var lumCross, lumDiag float64
+				if hasSharpness {
+					lumCross = 0.25 * (alignedExportLuma(input, max(sx-1, 0), sy) + alignedExportLuma(input, min(sx+1, sw-1), sy) + alignedExportLuma(input, sx, max(sy-1, 0)) + alignedExportLuma(input, sx, min(sy+1, sh-1)))
+				}
+				if hasClarity {
+					lumDiag = sampleExportClarity(input, float64(sx), float64(sy), rClar)
+				}
+				r, g, b = ApplySpatialDetailSRGB(r, g, b, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
+			}
+			r, g, b = gradeEval.Eval(r, g, b)
+			r, g, b = ApplyVignetteSRGB(r, g, b, (float64(ox)+0.5)/float64(ow), v, recipe.Vignette)
+			out := row[ox*4:][:4]
+			out[0] = uint8(clamp01(r)*255 + .5)
+			out[1] = uint8(clamp01(g)*255 + .5)
+			out[2] = uint8(clamp01(b)*255 + .5)
+			out[3] = uint8(clamp01(a)*255 + .5)
+		}
+	}
+}
+
+func alignedExportLuma(input *image.NRGBA, x, y int) float64 {
+	i := y*input.Stride + x*4
+	p := input.Pix[i : i+4]
+	if p[3] == 0 {
+		return 0
+	}
+	return 0.2126*exportU8ToF64[p[0]] + 0.7152*exportU8ToF64[p[1]] + 0.0722*exportU8ToF64[p[2]]
+}
+
+func sampleExportLuma(input *image.NRGBA, x, y float64) float64 {
+	r, g, b, a := sampleBilinearNRGBA(input, x, y)
+	if a <= 0.0001 {
+		return 0
+	}
+	return 0.2126*r + 0.7152*g + 0.0722*b
+}
+
+func sampleExportClarity(input *image.NRGBA, x, y, radius float64) float64 {
+	return 0.25 * (sampleExportLuma(input, x-radius, y-radius) + sampleExportLuma(input, x+radius, y-radius) + sampleExportLuma(input, x-radius, y+radius) + sampleExportLuma(input, x+radius, y+radius))
 }
 
 // SupportsEncodeExt reports whether ext can be encoded cleanly by EncodeBytesWithQuality.
@@ -277,6 +414,23 @@ func EncodeBytesWithQuality(img image.Image, ext string, jpegQuality int) ([]byt
 		return nil, fmt.Errorf("unsupported export format %q", ext)
 	}
 	if wide && pngOut {
+		return radiance.TagPNG(buf.Bytes()), nil
+	}
+	return buf.Bytes(), nil
+}
+
+// EncodeClipboardPNG encodes a lossless PNG with a compression level tuned for speed.
+func EncodeClipboardPNG(img image.Image) ([]byte, error) {
+	var buf bytes.Buffer
+	hdr, wide := img.(*radiance.Image)
+	if wide {
+		img = hdr.PQImage()
+	}
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := enc.Encode(&buf, img); err != nil {
+		return nil, err
+	}
+	if wide {
 		return radiance.TagPNG(buf.Bytes()), nil
 	}
 	return buf.Bytes(), nil
@@ -402,57 +556,70 @@ func toNRGBA(src image.Image) *image.NRGBA {
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
 	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
-	switch s := src.(type) {
-	case *image.NRGBA:
-		for y := 0; y < h; y++ {
-			soff := (b.Min.Y+y-s.Rect.Min.Y)*s.Stride + (b.Min.X-s.Rect.Min.X)*4
-			copy(dst.Pix[y*dst.Stride:y*dst.Stride+w*4], s.Pix[soff:soff+w*4])
-		}
-		return dst
-	case *image.RGBA:
-		for y := 0; y < h; y++ {
-			srow := s.Pix[(b.Min.Y+y-s.Rect.Min.Y)*s.Stride:]
-			drow := dst.Pix[y*dst.Stride:]
-			for x := 0; x < w; x++ {
-				soff := (b.Min.X + x - s.Rect.Min.X) * 4
-				r, g, bl, a := srow[soff+0], srow[soff+1], srow[soff+2], srow[soff+3]
-				doff := x * 4
-				switch a {
-				case 0xFF:
-					drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
-				case 0:
-					drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = 0, 0, 0, 0
-				default:
-					a32 := uint32(a)
-					drow[doff+0] = uint8(min((uint32(r)*255+a32/2)/a32, 255))
-					drow[doff+1] = uint8(min((uint32(g)*255+a32/2)/a32, 255))
-					drow[doff+2] = uint8(min((uint32(bl)*255+a32/2)/a32, 255))
-					drow[doff+3] = a
+	parallelExportRows(w, h, func(y0, y1 int) {
+		switch s := src.(type) {
+		case *image.NRGBA:
+			for y := y0; y < y1; y++ {
+				copy(dst.Pix[y*dst.Stride:][:w*4], s.Pix[y*s.Stride:][:w*4])
+			}
+		case *image.RGBA:
+			for y := y0; y < y1; y++ {
+				srow := s.Pix[y*s.Stride:][:w*4]
+				drow := dst.Pix[y*dst.Stride:][:w*4]
+				for i := 0; i < len(drow); i += 4 {
+					_ = srow[i+3]
+					_ = drow[i+3]
+					r, g, bl, a := srow[i], srow[i+1], srow[i+2], srow[i+3]
+					switch a {
+					case 0xFF:
+						drow[i], drow[i+1], drow[i+2], drow[i+3] = r, g, bl, a
+					case 0:
+						// The destination already contains a transparent black pixel.
+					default:
+						a32 := uint32(a)
+						drow[i] = uint8(min((uint32(r)*255+a32/2)/a32, 255))
+						drow[i+1] = uint8(min((uint32(g)*255+a32/2)/a32, 255))
+						drow[i+2] = uint8(min((uint32(bl)*255+a32/2)/a32, 255))
+						drow[i+3] = a
+					}
+				}
+			}
+		case *image.YCbCr:
+			for y := y0; y < y1; y++ {
+				py := b.Min.Y + y
+				yrow := s.Y[y*s.YStride:][:w]
+				drow := dst.Pix[y*dst.Stride:][:w*4]
+				for x, luma := range yrow {
+					ci := s.COffset(b.Min.X+x, py)
+					r, g, bl := color.YCbCrToRGB(luma, s.Cb[ci], s.Cr[ci])
+					i := x * 4
+					_ = drow[i+3]
+					drow[i], drow[i+1], drow[i+2], drow[i+3] = r, g, bl, 0xFF
+				}
+			}
+		default:
+			for y := y0; y < y1; y++ {
+				for x := 0; x < w; x++ {
+					dst.SetNRGBA(x, y, color.NRGBAModel.Convert(src.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA))
 				}
 			}
 		}
-		return dst
-	case *image.YCbCr:
-		for y := 0; y < h; y++ {
-			py := b.Min.Y + y
-			yiBase := (py-s.Rect.Min.Y)*s.YStride + (b.Min.X - s.Rect.Min.X)
-			drow := dst.Pix[y*dst.Stride:]
-			for x := 0; x < w; x++ {
-				px := b.Min.X + x
-				ci := s.COffset(px, py)
-				r, g, bl := color.YCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
-				doff := x * 4
-				drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
-			}
-		}
-		return dst
-	}
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			dst.SetNRGBA(x, y, color.NRGBAModel.Convert(src.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA))
-		}
-	}
+	})
 	return dst
+}
+
+func parallelExportRows(w, h int, run func(y0, y1 int)) {
+	workers := min(runtime.GOMAXPROCS(0), max(1, h/32))
+	if w*h < 262144 || workers == 1 {
+		run(0, h)
+		return
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		y0, y1 := i*h/workers, (i+1)*h/workers
+		wg.Go(func() { run(y0, y1) })
+	}
+	wg.Wait()
 }
 
 func sampleBilinearNRGBA(img *image.NRGBA, x, y float64) (r, g, b, a float64) {
@@ -472,6 +639,10 @@ func sampleBilinearNRGBA(img *image.NRGBA, x, y float64) (r, g, b, a float64) {
 	p10 := img.PixOffset(x1, y0)
 	p01 := img.PixOffset(x0, y1)
 	p11 := img.PixOffset(x1, y1)
+	c00 := img.Pix[p00 : p00+4]
+	c10 := img.Pix[p10 : p10+4]
+	c01 := img.Pix[p01 : p01+4]
+	c11 := img.Pix[p11 : p11+4]
 
 	w00 := (1 - fx) * (1 - fy)
 	w10 := fx * (1 - fy)
@@ -479,49 +650,53 @@ func sampleBilinearNRGBA(img *image.NRGBA, x, y float64) (r, g, b, a float64) {
 	w11 := fx * fy
 
 	const inv255 = 1.0 / 255.0
-	a00 := float64(img.Pix[p00+3]) * inv255
-	a10 := float64(img.Pix[p10+3]) * inv255
-	a01 := float64(img.Pix[p01+3]) * inv255
-	a11 := float64(img.Pix[p11+3]) * inv255
+	a00, a10, a01, a11 := c00[3], c10[3], c01[3], c11[3]
+	if a00&a10&a01&a11 == 255 {
+		r = (float64(c00[0])*w00 + float64(c10[0])*w10 + float64(c01[0])*w01 + float64(c11[0])*w11) * inv255
+		g = (float64(c00[1])*w00 + float64(c10[1])*w10 + float64(c01[1])*w01 + float64(c11[1])*w11) * inv255
+		b = (float64(c00[2])*w00 + float64(c10[2])*w10 + float64(c01[2])*w01 + float64(c11[2])*w11) * inv255
+		return r, g, b, 1
+	}
 
-	wa00 := w00 * a00
-	wa10 := w10 * a10
-	wa01 := w01 * a01
-	wa11 := w11 * a11
+	wa00 := w00 * (float64(a00) * inv255)
+	wa10 := w10 * (float64(a10) * inv255)
+	wa01 := w01 * (float64(a01) * inv255)
+	wa11 := w11 * (float64(a11) * inv255)
 	a = wa00 + wa10 + wa01 + wa11
 	if a <= 1e-6 {
 		return 0, 0, 0, 0
 	}
 	invA := inv255 / a
-	r = (float64(img.Pix[p00+0])*wa00 + float64(img.Pix[p10+0])*wa10 + float64(img.Pix[p01+0])*wa01 + float64(img.Pix[p11+0])*wa11) * invA
-	g = (float64(img.Pix[p00+1])*wa00 + float64(img.Pix[p10+1])*wa10 + float64(img.Pix[p01+1])*wa01 + float64(img.Pix[p11+1])*wa11) * invA
-	b = (float64(img.Pix[p00+2])*wa00 + float64(img.Pix[p10+2])*wa10 + float64(img.Pix[p01+2])*wa01 + float64(img.Pix[p11+2])*wa11) * invA
+	r = (float64(c00[0])*wa00 + float64(c10[0])*wa10 + float64(c01[0])*wa01 + float64(c11[0])*wa11) * invA
+	g = (float64(c00[1])*wa00 + float64(c10[1])*wa10 + float64(c01[1])*wa01 + float64(c11[1])*wa11) * invA
+	b = (float64(c00[2])*wa00 + float64(c10[2])*wa10 + float64(c01[2])*wa01 + float64(c11[2])*wa11) * invA
 	return
 }
 
 func flattenForJPEG(src image.Image) *image.RGBA {
 	nrgba := toNRGBA(src)
-	b := nrgba.Bounds()
-	w, h := b.Dx(), b.Dy()
+	w, h := nrgba.Rect.Dx(), nrgba.Rect.Dy()
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		srow := nrgba.Pix[(b.Min.Y+y-nrgba.Rect.Min.Y)*nrgba.Stride:]
-		drow := dst.Pix[y*dst.Stride:]
-		for x := 0; x < w; x++ {
-			soff := (b.Min.X + x - nrgba.Rect.Min.X) * 4
-			r, g, bl, a := uint32(srow[soff+0]), uint32(srow[soff+1]), uint32(srow[soff+2]), uint32(srow[soff+3])
-			doff := x * 4
-			if a == 0xFF {
-				drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = uint8(r), uint8(g), uint8(bl), 0xFF
-				continue
+	parallelExportRows(w, h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			srow := nrgba.Pix[y*nrgba.Stride:][:w*4]
+			drow := dst.Pix[y*dst.Stride:][:w*4]
+			for i := 0; i < len(drow); i += 4 {
+				_ = srow[i+3]
+				_ = drow[i+3]
+				a := uint32(srow[i+3])
+				if a == 0xFF {
+					drow[i], drow[i+1], drow[i+2], drow[i+3] = srow[i], srow[i+1], srow[i+2], 0xFF
+					continue
+				}
+				inv := 255 - a
+				drow[i] = uint8((uint32(srow[i])*a + 22*inv + 127) / 255)
+				drow[i+1] = uint8((uint32(srow[i+1])*a + 22*inv + 127) / 255)
+				drow[i+2] = uint8((uint32(srow[i+2])*a + 24*inv + 127) / 255)
+				drow[i+3] = 0xFF
 			}
-			inv := 255 - a
-			drow[doff+0] = uint8((r*a + 22*inv + 127) / 255)
-			drow[doff+1] = uint8((g*a + 22*inv + 127) / 255)
-			drow[doff+2] = uint8((bl*a + 24*inv + 127) / 255)
-			drow[doff+3] = 0xFF
 		}
-	}
+	})
 	return dst
 }
 

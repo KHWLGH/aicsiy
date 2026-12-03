@@ -96,12 +96,30 @@ func evalHSL6(rgb vec3) vec3 {
 
 	chromaGate := smoothstep(0.02, 0.12, delta)
 
-	w0 := hslBandWeight(hDeg, 0.0, 42.0)
-	w1 := hslBandWeight(hDeg, 28.0, 34.0)
-	w2 := hslBandWeight(hDeg, 58.0, 36.0)
-	w3 := hslBandWeight(hDeg, 120.0, 62.0)
-	w4 := hslBandWeight(hDeg, 184.0, 52.0)
-	w5 := hslBandWeight(hDeg, 238.0, 68.0)
+	w0 := 0.0
+	if abs(HSL0.x) > 0.01 || abs(HSL0.y) > 0.01 || abs(HSL0.z) > 0.01 {
+		w0 = hslBandWeight(hDeg, 0.0, 42.0)
+	}
+	w1 := 0.0
+	if abs(HSL1.x) > 0.01 || abs(HSL1.y) > 0.01 || abs(HSL1.z) > 0.01 {
+		w1 = hslBandWeight(hDeg, 28.0, 34.0)
+	}
+	w2 := 0.0
+	if abs(HSL2.x) > 0.01 || abs(HSL2.y) > 0.01 || abs(HSL2.z) > 0.01 {
+		w2 = hslBandWeight(hDeg, 58.0, 36.0)
+	}
+	w3 := 0.0
+	if abs(HSL3.x) > 0.01 || abs(HSL3.y) > 0.01 || abs(HSL3.z) > 0.01 {
+		w3 = hslBandWeight(hDeg, 120.0, 62.0)
+	}
+	w4 := 0.0
+	if abs(HSL4.x) > 0.01 || abs(HSL4.y) > 0.01 || abs(HSL4.z) > 0.01 {
+		w4 = hslBandWeight(hDeg, 184.0, 52.0)
+	}
+	w5 := 0.0
+	if abs(HSL5.x) > 0.01 || abs(HSL5.y) > 0.01 || abs(HSL5.z) > 0.01 {
+		w5 = hslBandWeight(hDeg, 238.0, 68.0)
+	}
 
 	dHue := (w0*HSL0.x + w1*HSL1.x + w2*HSL2.x + w3*HSL3.x + w4*HSL4.x + w5*HSL5.x) * (28.0 / 50.0)
 	dSat := (w0*HSL0.y + w1*HSL1.y + w2*HSL2.y + w3*HSL3.y + w4*HSL4.y + w5*HSL5.y) / 50.0
@@ -253,34 +271,35 @@ func sampleUnpremulLuma(uvPx vec2, sz vec2, headroom float) float {
 }
 
 func gradeColor(rgb vec3) vec3 {
-	// 1. sRGB -> Linear (unclamped above 1.0 so Exposure/WB preserve highlight color ratios)
-	lin := vec3(
-		pow(clamp01(rgb.r), 2.2),
-		pow(clamp01(rgb.g), 2.2),
-		pow(clamp01(rgb.b), 2.2),
-	)
+	effExp := Exposure * (1.0 - step(0.5, HDRInput)*(1.0-step(3.5, HDRInput)))
+	sr := clamp01(rgb.r)
+	sg := clamp01(rgb.g)
+	sb := clamp01(rgb.b)
+	if abs(effExp) > 0.0001 || abs(Warmth) > 0.01 || abs(Tint) > 0.01 {
+		// 1. sRGB -> Linear (unclamped above 1.0 so Exposure/WB preserve highlight color ratios)
+		lin := vec3(pow(sr, 2.2), pow(sg, 2.2), pow(sb, 2.2))
 
-	// 2. Photographic Exposure (2^EV)
-	gain := exp2(Exposure * (1.0 - step(0.5, HDRInput)*(1.0-step(3.5, HDRInput))))
-	lin = lin * gain
+		// 2. Photographic Exposure (2^EV)
+		lin = lin * exp2(effExp)
 
-	// 3. Luminance-balanced Warmth & Green-Magenta Tint
-	w := Warmth / 50.0
-	lin.r = lin.r * (1.0 + 0.24*w)
-	lin.g = lin.g * (1.0 + 0.02*w)
-	lin.b = lin.b * (1.0 - 0.26*w)
+		// 3. Luminance-balanced Warmth & Green-Magenta Tint
+		w := Warmth / 50.0
+		lin.r = lin.r * (1.0 + 0.24*w)
+		lin.g = lin.g * (1.0 + 0.02*w)
+		lin.b = lin.b * (1.0 - 0.26*w)
 
-	t := Tint / 50.0
-	lin.r = lin.r * (1.0 + 0.10*t)
-	lin.g = lin.g * (1.0 - 0.18*t)
-	lin.b = lin.b * (1.0 + 0.10*t)
+		t := Tint / 50.0
+		lin.r = lin.r * (1.0 + 0.10*t)
+		lin.g = lin.g * (1.0 - 0.18*t)
+		lin.b = lin.b * (1.0 + 0.10*t)
 
-	lin = max(lin, vec3(0.0))
+		lin = max(lin, vec3(0.0))
 
-	// 4. Linear -> Extended sRGB (>= 0)
-	sr := pow(lin.r, 1.0/2.2)
-	sg := pow(lin.g, 1.0/2.2)
-	sb := pow(lin.b, 1.0/2.2)
+		// 4. Linear -> Extended sRGB (>= 0)
+		sr = pow(lin.r, 1.0/2.2)
+		sg = pow(lin.g, 1.0/2.2)
+		sb = pow(lin.b, 1.0/2.2)
+	}
 
 	// 5. Ratio-preserving Highlights / Shadows / Whites / Blacks + filmic soft-shoulder rolloff
 	if abs(Shadows) > 0.01 || abs(Highlights) > 0.01 || abs(Whites) > 0.01 || abs(Blacks) > 0.01 {

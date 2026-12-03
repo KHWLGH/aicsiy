@@ -4,15 +4,20 @@ package decoder
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"image"
+	"image/color"
 	"math"
 	"runtime"
 	"sync"
 	"syscall"
 	"unsafe"
 
+	"aicsiy/internal/radiance"
 	"aicsiy/internal/wincom"
+
+	"github.com/gen2brain/h265/heic"
 )
 
 var (
@@ -132,7 +137,8 @@ func canUseFastNative(data []byte, format Format) bool {
 		// Keep 16-bit and sub-8-bit/HDR PNGs on Go stdlib for full 16-bit precision.
 		return len(data) >= 26 && data[24] == 8
 	case FormatWebP:
-		return !bytes.Contains(data[:min(len(data), 128)], []byte("ANIM"))
+		// Extended WebP advertises animation in the VP8X flags.
+		return len(data) < 21 || string(data[12:16]) != "VP8X" || data[20]&0x02 == 0
 	case FormatTIFF:
 		return true
 	case FormatHEIC:
@@ -143,22 +149,21 @@ func canUseFastNative(data []byte, format Format) bool {
 }
 
 func isWICHighBitDepth(pf syscall.GUID) bool {
-	// Standard WIC 16bpc/float formats live in the 6fddc324 family with last byte >= 0x15 (48bppRGB/64bppRGBA/etc.)
-	// or 16bppGray (0x0b), or 32bppRGBE/128bppRGBAFloat (0x1b..0x3f).
+	// Most high-precision formats use the standard WIC GUID family.
 	if pf.Data1 == wicPix48bppRGB.Data1 && pf.Data2 == wicPix48bppRGB.Data2 && pf.Data3 == wicPix48bppRGB.Data3 {
 		tag := pf.Data4[7]
-		return tag == 0x0b || tag >= 0x15
+		return tag == 0x0b || tag >= 0x11
+	}
+	switch pf.Data1 {
+	case 0xe605a384, 0xa1182111, 0x1562ff7c, 0x8c518e8e, // 48bpp BGR and 64bpp RGB/BGRA/PBGRA
+		0x49ca140e, 0x356de33c, 0xe3fed78f, 0x58ad26c2, // extended fixed-point and float
+		0x25238d72, 0x00de6b9a, 0x604e1bb5, 0x9c215c5d: // packed 10-bit
+		return true
 	}
 	return false
 }
 
-// decodeFastNativeRGBA decodes 8-bit SDR JPEG / PNG / WebP / TIFF / HEIC / JPEG XR via Windows native
-// SIMD WIC straight into premultiplied *image.RGBA (3x-25x faster than pure-Go scalar decoders, zero CGO).
-// Returns nil on any unsupported/high-bit-depth/missing-extension input so callers seamlessly fall back.
-func decodeFastNativeRGBA(data []byte, format Format) (out *image.RGBA, hasAlpha bool, channels int) {
-	if !canUseFastNative(data, format) {
-		return nil, false, 0
-	}
+func withWICFrame(data []byte, fn func(factory, frame uintptr)) {
 	defer runtime.KeepAlive(data)
 
 	withWICFactory(func(factory uintptr) {
@@ -183,7 +188,15 @@ func decodeFastNativeRGBA(data []byte, format Format) (out *image.RGBA, hasAlpha
 			return
 		}
 		defer wincom.Release(frame)
+		fn(factory, frame)
+	})
+}
 
+func withWICSDRFrame(data []byte, format Format, fn func(factory, frame uintptr, w, h int, pf syscall.GUID)) {
+	if !canUseFastNative(data, format) {
+		return
+	}
+	withWICFrame(data, func(factory, frame uintptr) {
 		var w, h uint32
 		if wincom.Failed(wincom.Call(frame, 3, uintptr(unsafe.Pointer(&w)), uintptr(unsafe.Pointer(&h)))) ||
 			w == 0 || h == 0 || uint64(w)*uint64(h) > 128<<20 {
@@ -191,23 +204,26 @@ func decodeFastNativeRGBA(data []byte, format Format) (out *image.RGBA, hasAlpha
 		}
 
 		var pf syscall.GUID
-		if wincom.Failed(wincom.Call(frame, 4, uintptr(unsafe.Pointer(&pf)))) {
+		if wincom.Failed(wincom.Call(frame, 4, uintptr(unsafe.Pointer(&pf)))) || isWICHighBitDepth(pf) {
 			return
 		}
-		if isWICHighBitDepth(pf) {
-			return
-		}
+		fn(factory, frame, int(w), int(h), pf)
+	})
+}
 
+// decodeFastNativeRGBA decodes 8-bit SDR images through WIC into premultiplied RGBA.
+func decodeFastNativeRGBA(data []byte, format Format) (out *image.RGBA, hasAlpha bool, channels int) {
+	withWICSDRFrame(data, format, func(factory, frame uintptr, w, h int, pf syscall.GUID) {
 		var rgba *image.RGBA
 		switch pf {
 		case wicPix24bppBGR:
-			rgba = copyWIC24StripToRGBA(frame, int(w), int(h), true)
+			rgba = copyWIC24StripToRGBA(frame, w, h, true)
 		case wicPix24bppRGB:
-			rgba = copyWIC24StripToRGBA(frame, int(w), int(h), false)
+			rgba = copyWIC24StripToRGBA(frame, w, h, false)
 		case wicPix32bppPRGBA, wicPix32bppPBGRA, wicPix32bppBGRA, wicPix32bppRGBA, wicPix32bppBGR:
-			rgba = copyWIC32ToRGBA(frame, int(w), int(h), pf)
+			rgba = copyWIC32ToRGBA(frame, w, h, pf)
 		default:
-			rgba = copyWICSourceToRGBA(factory, frame, int(w), int(h))
+			rgba = copyWICSourceToRGBA(factory, frame, w, h)
 		}
 		if rgba == nil {
 			return
@@ -228,71 +244,86 @@ func decodeFastNativeRGBA(data []byte, format Format) (out *image.RGBA, hasAlpha
 	return out, hasAlpha, channels
 }
 
+// decodeFastNativeNRGBA decodes 8-bit SDR images through WIC into straight-alpha NRGBA.
+func decodeFastNativeNRGBA(data []byte, format Format) (out *image.NRGBA) {
+	if format == FormatPNG {
+		if _, transfer := radiance.PNGColor(data); transfer == 16 || transfer == 18 || hasPNGacTL(data) {
+			return nil
+		}
+	}
+	withWICSDRFrame(data, format, func(factory, frame uintptr, w, h int, pf syscall.GUID) {
+		if format == FormatHEIC {
+			// Some WIC codecs expose an 8-bit pixel format for higher-depth HEIF sources.
+			cfg, err := heic.DecodeConfig(bytes.NewReader(data))
+			if err != nil || cfg.ColorModel != color.NRGBAModel {
+				return
+			}
+		}
+		src := frame
+		switch pf {
+		case wicPix24bppBGR, wicPix24bppRGB:
+			img := image.NewNRGBA(image.Rect(0, 0, w, h))
+			if copyWIC24Strips(context.Background(), src, img.Pix, w, h, (w*3+3)&^3, img.Stride, pf == wicPix24bppBGR) {
+				out = img
+			}
+			return
+		case wicPix32bppRGBA, wicPix32bppBGRA, wicPix32bppBGR:
+		default:
+			var converter uintptr
+			if wincom.Failed(wincom.Call(factory, 10, uintptr(unsafe.Pointer(&converter)))) {
+				return
+			}
+			defer wincom.Release(converter)
+			pf = wicPix32bppRGBA
+			if wincom.Failed(wincom.Call(converter, 8, src, uintptr(unsafe.Pointer(&wicPix32bppRGBA)), 0, 0, 0, 0)) {
+				pf = wicPix32bppBGRA
+				if wincom.Failed(wincom.Call(converter, 8, src, uintptr(unsafe.Pointer(&wicPix32bppBGRA)), 0, 0, 0, 0)) {
+					return
+				}
+			}
+			src = converter
+		}
+
+		img := image.NewNRGBA(image.Rect(0, 0, w, h))
+		if wincom.Failed(wincom.Call(src, 7, 0, uintptr(img.Stride), uintptr(len(img.Pix)), uintptr(unsafe.Pointer(&img.Pix[0])))) {
+			return
+		}
+		if pf != wicPix32bppRGBA {
+			swapWICRedBlue(img.Pix, img.Stride, h, pf == wicPix32bppBGR)
+		}
+		out = img
+	})
+	return out
+}
+
 // decodeThumbFastNative decodes and scales SDR thumbnails inside WIC using Fant area averaging
 // so large images thumbnail in ~8-20ms without allocating full-res Go RGBA buffers.
 func decodeThumbFastNative(data []byte, format Format, maxSide, fallbackOrient int) *image.NRGBA {
 	if maxSide <= 0 || !canUseFastNative(data, format) {
 		return nil
 	}
-	defer runtime.KeepAlive(data)
-
 	var rgba *image.RGBA
-	withWICFactory(func(factory uintptr) {
-		var stream uintptr
-		if wincom.Failed(wincom.Call(factory, 14, uintptr(unsafe.Pointer(&stream)))) {
-			return
-		}
-		defer wincom.Release(stream)
-
-		if wincom.Failed(wincom.Call(stream, 16, uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)))) {
-			return
-		}
-
-		var dec uintptr
-		if wincom.Failed(wincom.Call(factory, 4, stream, 0, 0, uintptr(unsafe.Pointer(&dec)))) {
-			return
-		}
-		defer wincom.Release(dec)
-
-		var frame uintptr
-		if wincom.Failed(wincom.Call(dec, 13, 0, uintptr(unsafe.Pointer(&frame)))) {
-			return
-		}
-		defer wincom.Release(frame)
-
+	withWICFrame(data, func(factory, frame uintptr) {
 		var sw, sh uint32
 		if wincom.Failed(wincom.Call(frame, 3, uintptr(unsafe.Pointer(&sw)), uintptr(unsafe.Pointer(&sh)))) || sw == 0 || sh == 0 {
 			return
 		}
 
-		dw, dh := int(sw), int(sh)
-		if dw > maxSide || dh > maxSide {
-			if dw >= dh {
-				dw = maxSide
-				dh = max(int(math.Round(float64(sh)*float64(maxSide)/float64(sw))), 1)
-			} else {
-				dh = maxSide
-				dw = max(int(math.Round(float64(sw)*float64(maxSide)/float64(sh))), 1)
-			}
-		}
-
-		src := frame
-		if dw != int(sw) || dh != int(sh) {
-			var scaler uintptr
-			if !wincom.Failed(wincom.Call(factory, 11, uintptr(unsafe.Pointer(&scaler)))) {
-				defer wincom.Release(scaler)
-				// WICBitmapInterpolationModeFant (3) provides box/area antialiasing during downscale.
-				if !wincom.Failed(wincom.Call(scaler, 8, frame, uintptr(dw), uintptr(dh), 3)) {
-					src = scaler
-				} else {
-					dw, dh = int(sw), int(sh)
+		var thumbSrc uintptr
+		if !wincom.Failed(wincom.Call(frame, 10, uintptr(unsafe.Pointer(&thumbSrc)))) && thumbSrc != 0 {
+			defer wincom.Release(thumbSrc)
+			var tw, th uint32
+			if !wincom.Failed(wincom.Call(thumbSrc, 3, uintptr(unsafe.Pointer(&tw)), uintptr(unsafe.Pointer(&th)))) && tw >= 80 && th >= 80 {
+				mainAspect := float64(sw) / float64(sh)
+				thumbAspect := float64(tw) / float64(th)
+				if math.Abs(mainAspect-thumbAspect)/max(mainAspect, 0.01) < 0.06 {
+					rgba = scaleWICThumbnail(factory, thumbSrc, int(tw), int(th), maxSide)
 				}
-			} else {
-				dw, dh = int(sw), int(sh)
 			}
 		}
-
-		rgba = copyWICSourceToRGBA(factory, src, dw, dh)
+		if rgba == nil {
+			rgba = scaleWICThumbnail(factory, frame, int(sw), int(sh), maxSide)
+		}
 	})
 	if rgba == nil {
 		return nil
@@ -307,27 +338,73 @@ func decodeThumbFastNative(data []byte, format Format, maxSide, fallbackOrient i
 	return orientToNRGBA(rgba, o)
 }
 
-// copyWIC24StripToRGBA streams 24bpp strips through a pooled L3-cache-hot buffer and unpacks
-// rows in parallel directly into out.Pix (zero 56MB intermediate allocation on 5K JPEGs!).
-func copyWIC24StripToRGBA(frame uintptr, w, h int, isBGR bool) *image.RGBA {
-	const stripRows = 256
-	rowBytes := (w*3 + 3) &^ 3
-	maxRows := min(h, stripRows)
-	bp := getStripBuf(rowBytes * maxRows)
-	defer putStripBuf(bp)
-	strip := *bp
-
-	out := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y += stripRows {
-		rows := min(stripRows, h-y)
-		rect := [4]int32{0, int32(y), int32(w), int32(rows)}
-		if wincom.Failed(wincom.Call(frame, 7, uintptr(unsafe.Pointer(&rect)), uintptr(rowBytes), uintptr(rowBytes*rows), uintptr(unsafe.Pointer(&strip[0])))) {
-			return nil
+func scaleWICThumbnail(factory, src uintptr, sw, sh, maxSide int) *image.RGBA {
+	if sw <= maxSide && sh <= maxSide {
+		return copyWICSourceToRGBA(factory, src, sw, sh)
+	}
+	dw, dh := maxSide, maxSide
+	if sw >= sh {
+		dh = max(int(math.Round(float64(sh)*float64(maxSide)/float64(sw))), 1)
+	} else {
+		dw = max(int(math.Round(float64(sw)*float64(maxSide)/float64(sh))), 1)
+	}
+	var scaler uintptr
+	if !wincom.Failed(wincom.Call(factory, 11, uintptr(unsafe.Pointer(&scaler)))) {
+		defer wincom.Release(scaler)
+		// WICBitmapInterpolationModeFant (3) provides area antialiasing.
+		if !wincom.Failed(wincom.Call(scaler, 8, src, uintptr(dw), uintptr(dh), 3)) {
+			return copyWICSourceToRGBA(factory, scaler, dw, dh)
 		}
-		dstBase := out.Pix[y*out.Stride:]
-		unpack24Strip(strip, dstBase, w, rows, rowBytes, out.Stride, isBGR)
+	}
+	return copyWICSourceToRGBA(factory, src, sw, sh)
+}
+
+func copyWIC24StripToRGBA(frame uintptr, w, h int, isBGR bool) *image.RGBA {
+	out := image.NewRGBA(image.Rect(0, 0, w, h))
+	if !copyWIC24Strips(context.Background(), frame, out.Pix, w, h, (w*3+3)&^3, out.Stride, isBGR) {
+		return nil
 	}
 	return out
+}
+
+// copyWIC24Strips overlaps CopyPixels on the COM thread with unpacking the previous strip.
+func copyWIC24Strips(ctx context.Context, src uintptr, pix []byte, w, h, rowBytes, stride int, isBGR bool) bool {
+	const stripRows = 256
+	size := rowBytes * min(h, stripRows)
+	bp0 := getStripBuf(size)
+	defer putStripBuf(bp0)
+	bp1 := bp0
+	if h > stripRows {
+		bp1 = getStripBuf(size)
+		defer putStripBuf(bp1)
+	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+
+	bp, next := bp0, bp1
+	for y := 0; y < h; y += stripRows {
+		if ctx.Err() != nil {
+			return false
+		}
+		rows := min(stripRows, h-y)
+		strip := (*bp)[:rowBytes*rows]
+		rect := [4]int32{0, int32(y), int32(w), int32(rows)}
+		if wincom.Failed(wincom.Call(src, 7, uintptr(unsafe.Pointer(&rect)), uintptr(rowBytes), uintptr(len(strip)), uintptr(unsafe.Pointer(&strip[0])))) {
+			return false
+		}
+		wg.Wait()
+		if ctx.Err() != nil {
+			return false
+		}
+		dst := pix[y*stride : (y+rows)*stride]
+		if y+rows == h {
+			unpack24Strip(strip, dst, w, rows, rowBytes, stride, isBGR)
+			break
+		}
+		wg.Go(func() { unpack24Strip(strip, dst, w, rows, rowBytes, stride, isBGR) })
+		bp, next = next, bp
+	}
+	return ctx.Err() == nil
 }
 
 func unpack24Strip(strip, dstBase []byte, w, rows, srcStride, dstStride int, isBGR bool) {
@@ -369,32 +446,8 @@ func copyWIC32ToRGBA(frame uintptr, w, h int, pf syscall.GUID) *image.RGBA {
 	switch pf {
 	case wicPix32bppPRGBA:
 		return out
-	case wicPix32bppPBGRA:
-		runRowsRange(h, func(y0, y1 int) {
-			for y := y0; y < y1; y++ {
-				row := out.Pix[y*out.Stride : y*out.Stride+w*4]
-				if len(row) < 4 {
-					continue
-				}
-				_ = row[len(row)-1]
-				for i := 0; i < len(row); i += 4 {
-					row[i+0], row[i+2] = row[i+2], row[i+0]
-				}
-			}
-		})
-	case wicPix32bppBGR:
-		runRowsRange(h, func(y0, y1 int) {
-			for y := y0; y < y1; y++ {
-				row := out.Pix[y*out.Stride : y*out.Stride+w*4]
-				if len(row) < 4 {
-					continue
-				}
-				_ = row[len(row)-1]
-				for i := 0; i < len(row); i += 4 {
-					row[i+0], row[i+2], row[i+3] = row[i+2], row[i+0], 255
-				}
-			}
-		})
+	case wicPix32bppPBGRA, wicPix32bppBGR:
+		swapWICRedBlue(out.Pix, out.Stride, h, pf == wicPix32bppBGR)
 	case wicPix32bppBGRA:
 		runRowsRange(h, func(y0, y1 int) {
 			for y := y0; y < y1; y++ {
@@ -448,6 +501,23 @@ func copyWIC32ToRGBA(frame uintptr, w, h int, pf syscall.GUID) *image.RGBA {
 	return out
 }
 
+func swapWICRedBlue(pix []byte, stride, h int, opaque bool) {
+	runRowsRange(h, func(y0, y1 int) {
+		rows := pix[y0*stride : y1*stride]
+		if opaque {
+			for len(rows) >= 4 {
+				rows[0], rows[2], rows[3] = rows[2], rows[0], 255
+				rows = rows[4:]
+			}
+			return
+		}
+		for len(rows) >= 4 {
+			rows[0], rows[2] = rows[2], rows[0]
+			rows = rows[4:]
+		}
+	})
+}
+
 func copyWICSourceToRGBA(factory, src uintptr, w, h int) *image.RGBA {
 	var converter uintptr
 	if wincom.Failed(wincom.Call(factory, 10, uintptr(unsafe.Pointer(&converter)))) {
@@ -468,14 +538,7 @@ func copyWICSourceToRGBA(factory, src uintptr, w, h int) *image.RGBA {
 		return nil
 	}
 	if swapRB {
-		runRowsRange(h, func(y0, y1 int) {
-			for y := y0; y < y1; y++ {
-				row := out.Pix[y*out.Stride : y*out.Stride+w*4]
-				for i := 0; i < len(row); i += 4 {
-					row[i+0], row[i+2] = row[i+2], row[i+0]
-				}
-			}
-		})
+		swapWICRedBlue(out.Pix, out.Stride, h, false)
 	}
 	return out
 }

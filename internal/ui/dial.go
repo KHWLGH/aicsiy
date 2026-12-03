@@ -85,18 +85,30 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	refrK := mix(0.85, 0.45, Frost)
 	disp := 0.035 * (1.0 - Frost)
 	sG := bezelW * refrK * glassLens(inDist, bezelW)
-	sR := sG * (1.0 + disp)
-	sB := sG * (1.0 - disp)
 
 	maxPull := max(rs*0.5-vec2(bezelW*refrK*(1.0+disp)), vec2(0.0))
 	rawPull := vec2(dx/(max(rs.x*0.5, 1.0))*18.0, (pos.y-rs.y*0.55)*0.12) * (1.0 - Frost)
 	domePull := clamp(rawPull, -maxPull, maxPull)
 
-	bgR := backdropSample(glassMirrorBox(pos-domePull-nrm*sR, rs))
-	bg := backdropSample(glassMirrorBox(pos-domePull-nrm*sG, rs))
-	bgB := backdropSample(glassMirrorBox(pos-domePull-nrm*sB, rs))
-	direct := backdropSample(pos)
-	photoRGB := glassUnpremulRGB(bgR, bg, bgB)
+	uvG := glassMirrorBox(pos-domePull-nrm*sG, rs)
+	bg := backdropSample(uvG)
+	var photoRGB vec3
+	if sG > 0.001 && disp > 0.001 {
+		sR := sG * (1.0 + disp)
+		sB := sG * (1.0 - disp)
+		uvR := glassMirrorBox(pos-domePull-nrm*sR, rs)
+		uvB := glassMirrorBox(pos-domePull-nrm*sB, rs)
+		bgR := backdropSample(uvR)
+		bgB := backdropSample(uvB)
+		photoRGB = glassUnpremulRGB(bgR, bg, bgB)
+	} else {
+		photoRGB = clamp(bg.rgb/max(bg.a, 0.001), vec3(0.0), vec3(1.0))
+	}
+	direct := bg
+	// Mirroring can also move the sample at the edges of the rect.
+	if sG > 0.001 || abs(domePull.x) > 0.001 || abs(domePull.y) > 0.001 || uvG.x != pos.x || uvG.y != pos.y {
+		direct = backdropSample(pos)
+	}
 
 	wetGloss := mix(1.0, 0.42, Frost)
 	domeSheen := smoothstep(rs.y, 0.0, pos.y) * (0.052 + 0.040*cylLight) * activeMod

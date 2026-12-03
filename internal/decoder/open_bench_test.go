@@ -3,12 +3,19 @@ package decoder
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"image"
 	"image/color"
+	"image/png"
+	"math"
+	"math/rand"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
+
+	"aicsiy/internal/radiance"
 
 	"github.com/gen2brain/h265/heic"
 	"golang.org/x/image/tiff"
@@ -82,7 +89,8 @@ func TestWICParityAndThumbBreakdown(t *testing.T) {
 			t.Fatalf("%s thumb failed: %v", tc.name, err)
 		}
 		native, _, _ := decodeFastNativeRGBA(data, tc.fmt)
-		if native == nil {
+		straight := decodeFastNativeNRGBA(data, tc.fmt)
+		if native == nil && straight == nil {
 			t.Logf("%s: WIC not available (skipped parity), thumb=%v", tc.name, dThumb)
 			continue
 		}
@@ -99,6 +107,14 @@ func TestWICParityAndThumbBreakdown(t *testing.T) {
 		}
 		if err != nil {
 			t.Fatalf("%s ref decode failed: %v", tc.name, err)
+		}
+		if straight != nil {
+			checkWICStraightParity(t, tc.name, tc.fmt, straight, ref)
+		} else if native != nil {
+			t.Errorf("%s: WIC RGBA succeeded but NRGBA failed", tc.name)
+		}
+		if native == nil {
+			continue
 		}
 		nb, rb := native.Bounds(), ref.Bounds()
 		if nb.Dx() != rb.Dx() || nb.Dy() != rb.Dy() {
@@ -140,6 +156,208 @@ func TestWICParityAndThumbBreakdown(t *testing.T) {
 		if meanDiff > maxDiff {
 			t.Errorf("%s WIC vs pure-Go meanRGBDiff=%.2f exceeds %.1f (possible orientation or channel swap!)", tc.name, meanDiff, maxDiff)
 		}
+	}
+}
+
+func checkWICStraightParity(t *testing.T, name string, format Format, got *image.NRGBA, ref image.Image) {
+	t.Helper()
+	b := ref.Bounds()
+	if got.Rect.Size() != b.Size() {
+		t.Fatalf("%s straight bounds: WIC=%v ref=%v", name, got.Rect, b)
+	}
+	const grid = 16
+	var sumDiff float64
+	for gy := range grid {
+		for gx := range grid {
+			x, y := (2*gx+1)*b.Dx()/(2*grid), (2*gy+1)*b.Dy()/(2*grid)
+			a := got.NRGBAAt(x, y)
+			want := color.NRGBAModel.Convert(ref.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA)
+			if a.A != want.A || ((format == FormatPNG || format == FormatTIFF) && a != want) {
+				t.Fatalf("%s straight pixel (%d,%d): got %v, want %v", name, x, y, a, want)
+			}
+			sumDiff += math.Abs(float64(a.R)-float64(want.R)) + math.Abs(float64(a.G)-float64(want.G)) + math.Abs(float64(a.B)-float64(want.B))
+		}
+	}
+	maxDiff := 8.0
+	if format == FormatWebP {
+		maxDiff = 12
+	}
+	if diff := sumDiff / (3 * grid * grid); diff > maxDiff {
+		t.Errorf("%s WIC straight mean RGB difference %.2f exceeds %.1f", name, diff, maxDiff)
+	}
+}
+
+func TestFastNativeNRGBAStraightAlpha(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("requires Windows WIC")
+	}
+	src := image.NewNRGBA(image.Rect(0, 0, 3, 1))
+	src.SetNRGBA(0, 0, color.NRGBA{R: 200, G: 100, B: 50, A: 64})
+	src.SetNRGBA(1, 0, color.NRGBA{R: 50, G: 100, B: 200, A: 0})
+	src.SetNRGBA(2, 0, color.NRGBA{R: 30, G: 80, B: 250, A: 255})
+	var data bytes.Buffer
+	if err := png.Encode(&data, src); err != nil {
+		t.Fatal(err)
+	}
+	got := decodeFastNativeNRGBA(data.Bytes(), FormatPNG)
+	if got == nil || !bytes.Equal(got.Pix, src.Pix) {
+		t.Fatalf("WIC must preserve straight PNG pixels %v, got %v", src.Pix, got)
+	}
+
+	wide := image.NewNRGBA64(image.Rect(0, 0, 2, 1))
+	wide.SetNRGBA64(0, 0, color.NRGBA64{R: 0x1234, G: 0x5678, B: 0x9abc, A: 0xdef0})
+	for _, format := range []Format{FormatPNG, FormatTIFF} {
+		data.Reset()
+		var err error
+		if format == FormatPNG {
+			err = png.Encode(&data, wide)
+		} else {
+			err = tiff.Encode(&data, wide, nil)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := decodeFastNativeNRGBA(data.Bytes(), format); got != nil {
+			t.Errorf("WIC reduced 16-bit %s to 8 bits", format)
+		}
+	}
+}
+
+func TestHalveRGBABitExact(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+	for _, size := range []image.Point{{1, 1}, {1, 6}, {6, 1}, {6, 6}, {7, 6}, {6, 7}, {257, 129}} {
+		parent := image.NewRGBA(image.Rect(-2, -3, size.X+2, size.Y+3))
+		_, _ = rng.Read(parent.Pix)
+		src := parent.SubImage(image.Rectangle{Max: size}).(*image.RGBA)
+		got := halveRGBA(src)
+		wantSize := image.Pt((size.X+1)/2, (size.Y+1)/2)
+		if got.Rect.Size() != wantSize {
+			t.Fatalf("size %v: got %v, want %v", size, got.Rect.Size(), wantSize)
+		}
+		for y := range wantSize.Y {
+			for x := range wantSize.X {
+				a := src.RGBAAt(2*x, 2*y)
+				b := src.RGBAAt(min(2*x+1, size.X-1), 2*y)
+				c := src.RGBAAt(2*x, min(2*y+1, size.Y-1))
+				d := src.RGBAAt(min(2*x+1, size.X-1), min(2*y+1, size.Y-1))
+				avg := func(a, b, c, d uint8) uint8 { return uint8((int(a) + int(b) + int(c) + int(d) + 2) / 4) }
+				want := color.RGBA{R: avg(a.R, b.R, c.R, d.R), G: avg(a.G, b.G, c.G, d.G), B: avg(a.B, b.B, c.B, d.B), A: avg(a.A, b.A, c.A, d.A)}
+				if got := got.RGBAAt(x, y); got != want {
+					t.Fatalf("size %v pixel (%d,%d): got %v, want %v", size, x, y, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestMakePreviewNRGBAParity(t *testing.T) {
+	rng := rand.New(rand.NewSource(2))
+	parent := image.NewNRGBA(image.Rect(0, 0, 906, 695))
+	_, _ = rng.Read(parent.Pix)
+	src := parent.SubImage(image.Rect(3, 7, 903, 689)).(*image.NRGBA)
+	src.SetNRGBA(3, 7, color.NRGBA{R: 255})
+	for _, tc := range []struct{ side, w, h, k int }{{900, 900, 682, 1}, {512, 512, 388, 2}, {331, 331, 251, 3}, {128, 128, 97, 4}} {
+		got := MakePreview(src, tc.side)
+		if got.Rect.Size() != image.Pt(tc.w, tc.h) {
+			t.Fatalf("side %d: got %v", tc.side, got.Rect.Size())
+		}
+		b := src.Rect
+		fx, fy := float64(b.Dx())/float64(tc.w), float64(b.Dy())/float64(tc.h)
+		for y := range tc.h {
+			for x := range tc.w {
+				var r, g, blue, a float64
+				for sy := range tc.k {
+					yy := b.Min.Y + int((float64(y)+(float64(sy)+0.5)/float64(tc.k))*fy)
+					for sx := range tc.k {
+						xx := b.Min.X + int((float64(x)+(float64(sx)+0.5)/float64(tc.k))*fx)
+						p := src.NRGBAAt(xx, yy)
+						r += float64(p.R) * float64(p.A)
+						g += float64(p.G) * float64(p.A)
+						blue += float64(p.B) * float64(p.A)
+						a += float64(p.A)
+					}
+				}
+				var want color.NRGBA
+				if a > 0 {
+					want = color.NRGBA{R: uint8(math.Round(r / a)), G: uint8(math.Round(g / a)), B: uint8(math.Round(blue / a)), A: uint8(math.Round(a / float64(tc.k*tc.k)))}
+				}
+				if got := got.NRGBAAt(x, y); got != want {
+					t.Fatalf("side %d pixel (%d,%d): got %v, want %v", tc.side, x, y, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestEXRParallelChunksBitExact(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "samples", "13_hdr_carrots_aswf.exr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	previous := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(previous)
+	serial, err := decodeEXRBytes(ctx, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.GOMAXPROCS(max(previous, 2))
+	parallel, err := decodeEXRBytes(ctx, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := serial.(*radiance.Image), parallel.(*radiance.Image)
+	for i, pair := range [][2][]float32{{a.R, b.R}, {a.G, b.G}, {a.B, b.B}, {a.A, b.A}} {
+		for j, v := range pair[0] {
+			if math.Float32bits(v) != math.Float32bits(pair[1][j]) {
+				t.Fatalf("plane %d sample %d: serial=%v parallel=%v", i, j, v, pair[1][j])
+			}
+		}
+	}
+}
+
+func TestEXROverlappingChunksUseTableOrder(t *testing.T) {
+	// Two 2-row scanline chunks overlap on row 1. The second chunk replaces it.
+	data := make([]byte, 40)
+	binary.LittleEndian.PutUint64(data[0:], 16)
+	binary.LittleEndian.PutUint64(data[8:], 28)
+	binary.LittleEndian.PutUint32(data[20:], 4)
+	binary.LittleEndian.PutUint16(data[24:], 0x3c00) // 1
+	binary.LittleEndian.PutUint16(data[26:], 0x4000) // 2
+	binary.LittleEndian.PutUint32(data[28:], 1)
+	binary.LittleEndian.PutUint32(data[32:], 4)
+	binary.LittleEndian.PutUint16(data[36:], 0x4200) // 3
+	binary.LittleEndian.PutUint16(data[38:], 0x4400) // 4
+
+	ctx := context.Background()
+	h := exrHeader{channels: []exrChannel{{name: "Y", typ: exrPixelHalf}}}
+	chunks, overlap, err := readEXRChunks(ctx, data, 0, &h, 1, 3, 1, 2, 1, 2, 8)
+	if err != nil || !overlap {
+		t.Fatalf("expected overlapping chunks, overlap=%v, err=%v", overlap, err)
+	}
+	var plane [3]float32
+	d := exrChunkDecoder{header: &h, width: 1, sampleBytes: 2, indices: [4]int{0, -1, -1, -1}, planes: [4][]float32{plane[:]}}
+	if err := d.decodeChunks(ctx, data, chunks, overlap); err != nil {
+		t.Fatal(err)
+	}
+	if want := [3]float32{1, 3, 4}; plane != want {
+		t.Fatalf("got %v, want %v", plane, want)
+	}
+}
+
+func BenchmarkHalveRGBA(b *testing.B) {
+	src := image.NewRGBA(image.Rect(0, 0, 5278, 3519))
+	_, _ = rand.New(rand.NewSource(3)).Read(src.Pix)
+	for b.Loop() {
+		halveRGBA(src)
+	}
+}
+
+func BenchmarkMakePreviewNRGBA(b *testing.B) {
+	src := image.NewNRGBA(image.Rect(0, 0, 5278, 3519))
+	_, _ = rand.New(rand.NewSource(4)).Read(src.Pix)
+	for b.Loop() {
+		MakePreview(src, PreviewMaxSide)
 	}
 }
 

@@ -369,6 +369,16 @@ func DecodeSource(ctx context.Context, path string) (image.Image, Format, error)
 	}
 
 	switch format {
+	case FormatTIFF, FormatJPEG, FormatWebP, FormatPNG:
+		if img := decodeFastNativeNRGBA(data, format); img != nil {
+			if o := readEXIFOrientation(data); o > 1 {
+				img = orientToNRGBA(img, o)
+			}
+			return img, format, nil
+		}
+	}
+
+	switch format {
 	case FormatSVG:
 		svg, err := ui.ParseSVG(normalizeSVGData(data))
 		if err != nil {

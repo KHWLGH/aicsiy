@@ -10,7 +10,10 @@ import (
 	"image"
 	"io"
 	"math"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"aicsiy/internal/radiance"
 )
@@ -191,6 +194,11 @@ func decodeEXRBytes(ctx context.Context, data []byte) (image.Image, error) {
 		return nil, errors.New("truncated OpenEXR offset table")
 	}
 
+	chunks, overlap, headerErr := readEXRChunks(ctx, data, pos, &h, width, height, chunkW, chunkH, nxChunks, nyChunks, chunkHdrLen)
+	if len(chunks) == 0 && headerErr != nil {
+		return nil, headerErr
+	}
+
 	planeR := make([]float32, width*height)
 	planeG := make([]float32, width*height)
 	planeB := make([]float32, width*height)
@@ -199,94 +207,28 @@ func decodeEXRBytes(ctx context.Context, data []byte) (image.Image, error) {
 		planeA = make([]float32, width*height)
 	}
 
-	chunkIdx := 0
-	for cy := 0; cy < height; cy += chunkH {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	indices := [4]int{idxR, idxG, idxB, idxA}
+	decoder := exrChunkDecoder{
+		header: &h, width: width, indices: indices,
+		planes: [4][]float32{planeR, planeG, planeB, planeA},
+	}
+	for _, ch := range h.channels {
+		decoder.sampleBytes += ch.sampleSize()
+		decoder.pxrSampleBytes += ch.sampleSize()
+		if ch.typ == exrPixelFloat {
+			decoder.pxrSampleBytes--
 		}
-		for cx := 0; cx < width; cx += chunkW {
-			off := uint64(binary.LittleEndian.Uint64(data[pos+chunkIdx*8:]))
-			chunkIdx++
-			if off > uint64(len(data)) || int(off)+chunkHdrLen > len(data) {
-				return nil, errors.New("OpenEXR chunk offset out of bounds")
-			}
-			hdrSlice := data[int(off) : int(off)+chunkHdrLen]
-			dstX, dstY := cx, cy
-			if h.tiled {
-				tx := int(int32(binary.LittleEndian.Uint32(hdrSlice[0:4])))
-				ty := int(int32(binary.LittleEndian.Uint32(hdrSlice[4:8])))
-				if tx < 0 || ty < 0 || tx >= nxChunks || ty >= nyChunks {
-					return nil, errors.New("invalid EXR tile coordinates")
-				}
-				dstX = tx * chunkW
-				dstY = ty * chunkH
-			} else {
-				lineY := int(int32(binary.LittleEndian.Uint32(hdrSlice[0:4])) - h.dataWin.minY)
-				if lineY >= 0 && lineY < height {
-					dstY = lineY
-				}
-			}
-			w := min(chunkW, width-dstX)
-			ht := min(chunkH, height-dstY)
-			if w <= 0 || ht <= 0 {
-				continue
-			}
-
-			packedSz := int(binary.LittleEndian.Uint32(hdrSlice[chunkHdrLen-4 : chunkHdrLen]))
-			payloadPos := int(off) + chunkHdrLen
-			if packedSz < 0 || payloadPos+packedSz > len(data) {
-				return nil, errors.New("OpenEXR chunk payload out of bounds")
-			}
-			packed := data[payloadPos : payloadPos+packedSz]
-
-			raw, err := unpackEXRChunk(packed, &h, w, ht)
-			if err != nil {
-				return nil, err
-			}
-
-			if h.compression == exrCompPXR24 && len(packed) != len(raw) {
-				decodeEXRPXR24Chunk(raw, &h, w, ht, dstX, dstY, width, idxR, idxG, idxB, idxA, planeR, planeG, planeB, planeA)
-				continue
-			}
-
-			rowBytes := 0
-			for _, ch := range h.channels {
-				rowBytes += w * ch.sampleSize()
-			}
-			chOff := 0
-			for ci, ch := range h.channels {
-				ss := ch.sampleSize()
-
-				isR, isG, isB, isA := ci == idxR, ci == idxG, ci == idxB, ci == idxA
-				if isR || isG || isB || isA {
-					for row := 0; row < ht; row++ {
-						srcBase := row*rowBytes + chOff
-						dstBase := (dstY+row)*width + dstX
-						for col := 0; col < w; col++ {
-							v := decodeEXRSample(raw[srcBase+col*ss:], ch.typ)
-							if isR {
-								planeR[dstBase+col] = v
-							}
-							if isG {
-								planeG[dstBase+col] = v
-							}
-							if isB {
-								planeB[dstBase+col] = v
-							}
-							if isA && planeA != nil {
-								planeA[dstBase+col] = v
-							}
-						}
-					}
-				}
-
-				chOff += w * ss
-			}
-		}
+	}
+	if err := decoder.decodeChunks(ctx, data, chunks, overlap); err != nil {
+		return nil, err
+	}
+	// An earlier chunk's decode error takes precedence over a later malformed header.
+	if headerErr != nil {
+		return nil, headerErr
 	}
 
 	depth := 16
-	for _, i := range []int{idxR, idxG, idxB, idxA} {
+	for _, i := range indices {
 		if i >= 0 && h.channels[i].typ != exrPixelHalf {
 			depth = 32
 		}
@@ -296,6 +238,187 @@ func decodeEXRBytes(ctx context.Context, data []byte) (image.Image, error) {
 		return nil, errors.New("invalid EXR chromaticities")
 	}
 	return im, nil
+}
+
+type exrChunk struct {
+	x, y, w, h uint16
+	start, end uint32
+}
+
+func readEXRChunks(ctx context.Context, data []byte, pos int, h *exrHeader, width, height, chunkW, chunkH, nx, ny, headerLen int) ([]exrChunk, bool, error) {
+	count := nx * ny
+	chunks := make([]exrChunk, 0, min(count, 4096))
+	// Tiled chunks occupy one fixed grid cell. Scanline chunks can start at any row.
+	slots := height
+	if h.tiled {
+		slots = count
+	}
+	covered := make([]bool, slots)
+	overlap := false
+	for i := 0; i < count; i++ {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		off := binary.LittleEndian.Uint64(data[pos+i*8:])
+		if off > uint64(len(data)-headerLen) {
+			return chunks, overlap, errors.New("OpenEXR chunk offset out of bounds")
+		}
+		start := int(off) + headerLen
+		header := data[int(off):start]
+		x, y, slot := 0, i*chunkH, 0
+		if h.tiled {
+			tx := int(int32(binary.LittleEndian.Uint32(header[0:4])))
+			ty := int(int32(binary.LittleEndian.Uint32(header[4:8])))
+			if tx < 0 || ty < 0 || tx >= nx || ty >= ny {
+				return chunks, overlap, errors.New("invalid EXR tile coordinates")
+			}
+			x, y, slot = tx*chunkW, ty*chunkH, ty*nx+tx
+		} else {
+			line := int64(int32(binary.LittleEndian.Uint32(header[0:4]))) - int64(h.dataWin.minY)
+			if line >= 0 && line < int64(height) {
+				y = int(line)
+			}
+		}
+		w, ht := min(chunkW, width-x), min(chunkH, height-y)
+		packed := binary.LittleEndian.Uint32(header[headerLen-4:])
+		if uint64(packed) > uint64(len(data)-start) {
+			return chunks, overlap, errors.New("OpenEXR chunk payload out of bounds")
+		}
+		chunks = append(chunks, exrChunk{uint16(x), uint16(y), uint16(w), uint16(ht), uint32(start), uint32(start) + packed})
+		if !overlap {
+			first, last := y, y+ht
+			if h.tiled {
+				first, last = slot, slot+1
+			}
+			for j := first; j < last; j++ {
+				if covered[j] {
+					overlap = true
+					break
+				}
+				covered[j] = true
+			}
+		}
+	}
+	return chunks, overlap, nil
+}
+
+type exrChunkDecoder struct {
+	header                      *exrHeader
+	width                       int
+	sampleBytes, pxrSampleBytes int
+	indices                     [4]int
+	planes                      [4][]float32
+}
+
+func (d *exrChunkDecoder) decodeChunks(ctx context.Context, data []byte, chunks []exrChunk, overlap bool) error {
+	workers := min(runtime.GOMAXPROCS(0), len(chunks))
+	if overlap || workers <= 1 {
+		scratch := getEXRScratch()
+		defer putEXRScratch(scratch)
+		for _, chunk := range chunks {
+			if err := d.decodeChunk(ctx, data, chunk, scratch); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	type failure struct {
+		index int
+		err   error
+	}
+	failures := make([]failure, workers)
+	var next atomic.Uint32
+	var failed atomic.Bool
+	var wg sync.WaitGroup
+	for worker := range workers {
+		wg.Go(func() {
+			scratch := getEXRScratch()
+			defer putEXRScratch(scratch)
+			for !failed.Load() {
+				i := int(next.Add(1) - 1)
+				if i >= len(chunks) {
+					return
+				}
+				if err := d.decodeChunk(ctx, data, chunks[i], scratch); err != nil {
+					failures[worker] = failure{i, err}
+					failed.Store(true)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	// Every earlier chunk was already claimed when a worker reported a failure.
+	first := failure{index: len(chunks)}
+	for _, f := range failures {
+		if f.err != nil && f.index < first.index {
+			first = f
+		}
+	}
+	return first.err
+}
+
+func (d *exrChunkDecoder) decodeChunk(ctx context.Context, data []byte, c exrChunk, scratch *exrScratch) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	w, ht, x, y := int(c.w), int(c.h), int(c.x), int(c.y)
+	packed := data[c.start:c.end]
+	rowBytes := w * d.sampleBytes
+	expected := ht * rowBytes
+	raw, err := scratch.unpack(packed, d.header.compression, expected, w*ht*d.pxrSampleBytes)
+	if err != nil {
+		return err
+	}
+	if d.header.compression == exrCompPXR24 && len(packed) != expected {
+		idx, p := d.indices, d.planes
+		decodeEXRPXR24Chunk(raw, d.header, w, ht, x, y, d.width, idx[0], idx[1], idx[2], idx[3], p[0], p[1], p[2], p[3])
+		return nil
+	}
+
+	chOff := 0
+	for ci, ch := range d.header.channels {
+		chBytes := w * ch.sampleSize()
+		var targets [4][]float32
+		n := 0
+		for i, idx := range d.indices {
+			if idx == ci {
+				targets[n] = d.planes[i]
+				n++
+			}
+		}
+		if n > 0 {
+			var half *[65536]float32
+			if ch.typ == exrPixelHalf {
+				half = exrHalfToF32LUT()
+			}
+			for row := 0; row < ht; row++ {
+				srcBase, dstBase := row*rowBytes+chOff, (y+row)*d.width+x
+				src := raw[srcBase : srcBase+chBytes]
+				dst := targets[0][dstBase : dstBase+w]
+				switch ch.typ {
+				case exrPixelHalf:
+					for col := range dst {
+						dst[col] = half[binary.LittleEndian.Uint16(src[2*col:])]
+					}
+				case exrPixelFloat:
+					for col := range dst {
+						dst[col] = math.Float32frombits(binary.LittleEndian.Uint32(src[4*col:]))
+					}
+				case exrPixelUint:
+					for col := range dst {
+						dst[col] = float32(binary.LittleEndian.Uint32(src[4*col:])) / 4294967295.0
+					}
+				}
+				for _, target := range targets[1:n] {
+					copy(target[dstBase:dstBase+w], dst)
+				}
+			}
+		}
+		chOff += chBytes
+	}
+	return nil
 }
 
 func readCString(b []byte, pos, maxLen int) (string, int, bool) {
@@ -385,47 +508,70 @@ func selectEXRChannelIndices(chs []exrChannel) (idxR, idxG, idxB, idxA int) {
 	return idxR, idxG, idxB, idxA
 }
 
-func unpackEXRChunk(src []byte, h *exrHeader, w, ht int) ([]byte, error) {
-	expected := 0
-	for _, ch := range h.channels {
-		expected += w * ht * ch.sampleSize()
+type exrScratch struct {
+	pred, raw []byte
+}
+
+var exrScratchPool sync.Pool
+
+func getEXRScratch() *exrScratch {
+	if s := exrScratchPool.Get(); s != nil {
+		return s.(*exrScratch)
 	}
-	if len(src) == expected || h.compression == exrCompNone {
+	return new(exrScratch)
+}
+
+func putEXRScratch(s *exrScratch) {
+	const maxPooledBuffer = 16 << 20
+	if cap(s.pred) > maxPooledBuffer {
+		s.pred = nil
+	}
+	if cap(s.raw) > maxPooledBuffer {
+		s.raw = nil
+	}
+	exrScratchPool.Put(s)
+}
+
+func resizeEXRBuffer(buf []byte, n int) []byte {
+	if cap(buf) >= n {
+		return buf[:n]
+	}
+	return make([]byte, n)
+}
+
+func (s *exrScratch) unpack(src []byte, compression byte, expected, pxrExpected int) ([]byte, error) {
+	if len(src) == expected || compression == exrCompNone {
 		if len(src) != expected {
 			return nil, errors.New("unexpected OpenEXR uncompressed chunk size")
 		}
 		return src, nil
 	}
-	switch h.compression {
+	var err error
+	switch compression {
 	case exrCompRLE:
-		pred, err := decompressEXRRLE(src, expected)
-		if err != nil {
-			return nil, err
-		}
-		return reconstructEXRBytes(pred), nil
+		s.pred = resizeEXRBuffer(s.pred, expected)
+		err = decompressEXRRLE(src, s.pred)
 	case exrCompZIPS, exrCompZIP:
-		pred, err := decompressEXRZlib(src, expected)
-		if err != nil {
+		err = decompressEXRZlib(src, &s.pred, expected)
+	case exrCompPXR24:
+		if err := decompressEXRZlib(src, &s.pred, pxrExpected); err != nil {
 			return nil, err
 		}
-		return reconstructEXRBytes(pred), nil
-	case exrCompPXR24:
-		pxrExpected := 0
-		for _, ch := range h.channels {
-			if ch.typ == exrPixelFloat {
-				pxrExpected += w * ht * 3
-			} else {
-				pxrExpected += w * ht * ch.sampleSize()
-			}
-		}
-		return decompressEXRZlib(src, pxrExpected)
+		return s.pred, nil
 	default:
-		return nil, fmt.Errorf("unsupported OpenEXR compression mode %d", h.compression)
+		return nil, fmt.Errorf("unsupported OpenEXR compression mode %d", compression)
 	}
+	if err != nil {
+		return nil, err
+	}
+	s.raw = resizeEXRBuffer(s.raw, expected)
+	reconstructEXRBytes(s.pred, s.raw)
+	return s.raw, nil
 }
 
-func decompressEXRRLE(src []byte, expected int) ([]byte, error) {
-	out := make([]byte, 0, expected)
+func decompressEXRRLE(src, dst []byte) error {
+	expected := len(dst)
+	out := dst[:0]
 	i := 0
 	for i < len(src) {
 		count := int(int8(src[i]))
@@ -433,14 +579,14 @@ func decompressEXRRLE(src []byte, expected int) ([]byte, error) {
 		if count < 0 {
 			n := -count
 			if i+n > len(src) || len(out)+n > expected {
-				return nil, errors.New("corrupt OpenEXR RLE literal run")
+				return errors.New("corrupt OpenEXR RLE literal run")
 			}
 			out = append(out, src[i:i+n]...)
 			i += n
 		} else {
 			n := count + 1
 			if i >= len(src) || len(out)+n > expected {
-				return nil, errors.New("corrupt OpenEXR RLE repeat run")
+				return errors.New("corrupt OpenEXR RLE repeat run")
 			}
 			b := src[i]
 			i++
@@ -450,29 +596,44 @@ func decompressEXRRLE(src []byte, expected int) ([]byte, error) {
 		}
 	}
 	if len(out) != expected {
-		return nil, errors.New("OpenEXR RLE length mismatch")
+		return errors.New("OpenEXR RLE length mismatch")
 	}
-	return out, nil
+	return nil
 }
 
-func decompressEXRZlib(src []byte, expected int) ([]byte, error) {
-	zr, err := zlib.NewReader(bytes.NewReader(src))
-	if err != nil {
-		return nil, err
-	}
-	defer zr.Close()
-	out := make([]byte, expected)
-	if _, err := io.ReadFull(zr, out); err != nil {
-		return nil, err
-	}
-	return out, nil
+type exrZlibReader struct {
+	input bytes.Reader
+	zlib  io.ReadCloser
 }
 
-func reconstructEXRBytes(pred []byte) []byte {
+var exrZlibPool = sync.Pool{New: func() any { return new(exrZlibReader) }}
+
+func decompressEXRZlib(src []byte, dst *[]byte, expected int) error {
+	zr := exrZlibPool.Get().(*exrZlibReader)
+	zr.input.Reset(src)
+	defer func() {
+		zr.input.Reset(nil)
+		exrZlibPool.Put(zr)
+	}()
+	if zr.zlib == nil {
+		var err error
+		zr.zlib, err = zlib.NewReader(&zr.input)
+		if err != nil {
+			return err
+		}
+	} else if err := zr.zlib.(zlib.Resetter).Reset(&zr.input, nil); err != nil {
+		return err
+	}
+	defer zr.zlib.Close()
+	*dst = resizeEXRBuffer(*dst, expected)
+	_, err := io.ReadFull(zr.zlib, *dst)
+	return err
+}
+
+func reconstructEXRBytes(pred, raw []byte) {
 	for i := 1; i < len(pred); i++ {
 		pred[i] = pred[i] + pred[i-1] - 128
 	}
-	raw := make([]byte, len(pred))
 	split := (len(pred) + 1) / 2
 	for i := 0; i < split; i++ {
 		raw[2*i] = pred[i]
@@ -480,7 +641,6 @@ func reconstructEXRBytes(pred []byte) []byte {
 			raw[2*i+1] = pred[split+i]
 		}
 	}
-	return raw
 }
 
 func decodeEXRPXR24Chunk(
@@ -490,6 +650,13 @@ func decodeEXRPXR24Chunk(
 	idxR, idxG, idxB, idxA int,
 	planeR, planeG, planeB, planeA []float32,
 ) {
+	var half *[65536]float32
+	for _, ch := range h.channels {
+		if ch.typ == exrPixelHalf {
+			half = exrHalfToF32LUT()
+			break
+		}
+	}
 	pos := 0
 	for row := 0; row < ht; row++ {
 		dstBase := (dstY+row)*fullW + dstX
@@ -506,7 +673,7 @@ func decodeEXRPXR24Chunk(
 				for x := 0; x < w; x++ {
 					acc += uint32(p0[x])<<8 | uint32(p1[x])
 					if isR || isG || isB || isA {
-						v := halfToFloat32(uint16(acc))
+						v := half[uint16(acc)]
 						if isR {
 							planeR[dstBase+x] = v
 						}
@@ -576,18 +743,13 @@ func decodeEXRPXR24Chunk(
 	}
 }
 
-func decodeEXRSample(b []byte, typ int) float32 {
-	switch typ {
-	case exrPixelHalf:
-		return halfToFloat32(binary.LittleEndian.Uint16(b[:2]))
-	case exrPixelFloat:
-		return math.Float32frombits(binary.LittleEndian.Uint32(b[:4]))
-	case exrPixelUint:
-		return float32(binary.LittleEndian.Uint32(b[:4])) / 4294967295.0
-	default:
-		return 0
+var exrHalfToF32LUT = sync.OnceValue(func() *[65536]float32 {
+	table := new([65536]float32)
+	for i := range table {
+		table[i] = halfToFloat32(uint16(i))
 	}
-}
+	return table
+})
 
 func halfToFloat32(h uint16) float32 {
 	sign := uint32(h&0x8000) << 16

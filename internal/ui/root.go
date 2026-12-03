@@ -1670,7 +1670,7 @@ func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
 			return
 		}
 		rendered := editor.RenderOutput(src, recipe, rot90, anns)
-		pngBytes, err := editor.EncodeBytes(rendered, ".png")
+		pngBytes, err := editor.EncodeClipboardPNG(rendered)
 		if err != nil {
 			a.pushToastError(tr.ToastCopyFailed + err.Error())
 			return

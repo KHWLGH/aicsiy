@@ -5,6 +5,8 @@ import (
 	"image"
 	"math"
 	"os"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 
@@ -64,13 +66,18 @@ type MetaRecord struct {
 type MetaStore struct {
 	mu       sync.Mutex
 	records  map[string]*MetaRecord
+	order    []string
+	sem      chan struct{}
 	onUpdate func()
 }
+
+const maxRecords = 256
 
 // NewMetaStore creates a new async metadata + palette cache.
 func NewMetaStore(onUpdate func()) *MetaStore {
 	return &MetaStore{
 		records:  make(map[string]*MetaRecord),
+		sem:      make(chan struct{}, min(max(runtime.GOMAXPROCS(0)/4, 2), 4)),
 		onUpdate: onUpdate,
 	}
 }
@@ -81,7 +88,10 @@ func (ms *MetaStore) Invalidate(path string) {
 		return
 	}
 	ms.mu.Lock()
-	delete(ms.records, path)
+	if i := slices.Index(ms.order, path); i >= 0 {
+		delete(ms.records, path)
+		ms.order = slices.Delete(ms.order, i, i+1)
+	}
 	ms.mu.Unlock()
 }
 
@@ -89,7 +99,20 @@ func (ms *MetaStore) Invalidate(path string) {
 func (ms *MetaStore) Clear() {
 	ms.mu.Lock()
 	ms.records = make(map[string]*MetaRecord)
+	ms.order = nil
 	ms.mu.Unlock()
+}
+
+// beginWork checks that a queued job still belongs to the cache after waiting for a slot.
+func (ms *MetaStore) beginWork(path string, target *MetaRecord) bool {
+	ms.sem <- struct{}{}
+	ms.mu.Lock()
+	current := ms.records[path] == target
+	ms.mu.Unlock()
+	if !current {
+		<-ms.sem
+	}
+	return current
 }
 
 // Get returns the current snapshot for path and triggers async EXIF / palette extraction if needed.
@@ -100,8 +123,13 @@ func (ms *MetaStore) Get(path string, thumb image.Image) MetaRecord {
 	ms.mu.Lock()
 	rec, ok := ms.records[path]
 	if !ok {
+		if len(ms.order) == maxRecords {
+			delete(ms.records, ms.order[0])
+			ms.order = slices.Delete(ms.order, 0, 1)
+		}
 		rec = &MetaRecord{}
 		ms.records[path] = rec
+		ms.order = append(ms.order, path)
 	}
 	needMeta := !rec.MetaDone
 	needPal := !rec.PalDone && thumb != nil
@@ -116,7 +144,11 @@ func (ms *MetaStore) Get(path string, thumb image.Image) MetaRecord {
 
 	if needMeta {
 		go func(p string, target *MetaRecord) {
+			if !ms.beginWork(p, target) {
+				return
+			}
 			meta := ReadEXIF(p)
+			<-ms.sem
 			ms.mu.Lock()
 			updated := false
 			if r, exists := ms.records[p]; exists && r == target {
@@ -133,8 +165,12 @@ func (ms *MetaStore) Get(path string, thumb image.Image) MetaRecord {
 
 	if needPal {
 		go func(p string, th image.Image, target *MetaRecord) {
+			if !ms.beginWork(p, target) {
+				return
+			}
 			swatches := ExtractPalette(th, 5)
 			hist := ComputeHistogram(th)
+			<-ms.sem
 			ms.mu.Lock()
 			updated := false
 			if r, exists := ms.records[p]; exists && r == target {

@@ -1,16 +1,167 @@
 package editor
 
 import (
+	"bytes"
+	"fmt"
 	"image"
 	"image/color"
+	"image/png"
 	"math"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"aicsiy/internal/radiance"
+
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 )
+
+func TestRenderEditedAlignedParity(t *testing.T) {
+	parent := image.NewNRGBA(image.Rect(0, 0, 37, 29))
+	src := parent.SubImage(image.Rect(0, 0, 31, 23)).(*image.NRGBA)
+	for y := 0; y < src.Rect.Dy(); y++ {
+		for x := 0; x < src.Rect.Dx(); x++ {
+			a := uint8(255)
+			if (x/5+y/4)%3 == 0 {
+				a = uint8(1 + (29*x+13*y)%254)
+			}
+			src.SetNRGBA(x, y, color.NRGBA{R: uint8(19*x + 7*y), G: uint8(9*x + 23*y), B: uint8(31*x + 33*y), A: a})
+		}
+	}
+	src.SetNRGBA(8, 11, color.NRGBA{})
+	// A selection item draws nothing and also exercises the zero-rotation identity mapping.
+	annotations := []Annotation{{Kind: AnnotateSelect}}
+
+	for _, rotation := range []int{0, 90, 180, 270} {
+		for _, flipH := range []bool{false, true} {
+			for _, flipV := range []bool{false, true} {
+				for _, graded := range []bool{false, true} {
+					t.Run(fmt.Sprintf("rot%d/flipH=%t/flipV=%t/graded=%t", rotation, flipH, flipV, graded), func(t *testing.T) {
+						recipe := NewRecipe()
+						recipe.FlipH, recipe.FlipV = flipH, flipV
+						if graded {
+							recipe.Exposure = 0.35
+							recipe.Warmth = -12
+							recipe.Clarity = 18
+							recipe.Sharpness = 28
+							recipe.Vignette = -16
+						}
+						aligned := RenderEdited(src, recipe, rotation, annotations)
+						// A tiny inset selects bilinear resampling while preserving the rounded dimensions.
+						recipe.Crop.Left = 1e-12
+						general := RenderEdited(src, recipe, rotation, annotations)
+						if aligned.Bounds() != general.Bounds() {
+							t.Fatalf("aligned bounds %v differ from general bounds %v", aligned.Bounds(), general.Bounds())
+						}
+						for y := 0; y < aligned.Rect.Dy(); y++ {
+							a := aligned.Pix[y*aligned.Stride:][:aligned.Rect.Dx()*4]
+							g := general.Pix[y*general.Stride:][:general.Rect.Dx()*4]
+							for i, v := range a {
+								if diff := int(v) - int(g[i]); diff != 0 {
+									t.Fatalf("pixel (%d,%d), channel %d differs by %d/255", i/4, y, i%4, diff)
+								}
+							}
+						}
+					})
+				}
+			}
+		}
+	}
+
+	t.Run("near-full crop still resamples", func(t *testing.T) {
+		recipe := NewRecipe()
+		aligned := RenderEdited(src, recipe, 0, annotations)
+		recipe.Crop.Left = 0.001
+		cropped := RenderEdited(src, recipe, 0, annotations)
+		if cropped.Bounds() != aligned.Bounds() || bytes.Equal(cropped.Pix, aligned.Pix) {
+			t.Fatal("expected the near-full crop to resample at the original dimensions")
+		}
+	})
+}
+
+func TestEncodeClipboardPNGLossless(t *testing.T) {
+	sdr := image.NewNRGBA(image.Rect(0, 0, 3, 1))
+	sdr.SetNRGBA(0, 0, color.NRGBA{R: 213, G: 76, B: 18, A: 255})
+	sdr.SetNRGBA(1, 0, color.NRGBA{R: 8, G: 129, B: 244, A: 113})
+	sdr.SetNRGBA(2, 0, color.NRGBA{R: 19, G: 37, B: 211, A: 0})
+	hdr := radiance.New(3, 1)
+	hdr.Set(0, 1.5, 0.4, 0.25, 1)
+	hdr.Set(1, 0.65, 2, 0.75, 0.35)
+
+	for _, tc := range []struct {
+		name string
+		img  image.Image
+		want image.Image
+	}{
+		{"SDR", sdr, sdr},
+		{"HDR", hdr, hdr.PQImage()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := EncodeClipboardPNG(tc.img)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "HDR" {
+				if primaries, transfer := radiance.PNGColor(data); primaries != 9 || transfer != 16 {
+					t.Fatalf("PNG color tag = (%d, %d), want BT.2020/PQ (9, 16)", primaries, transfer)
+				}
+			}
+			got, err := png.Decode(bytes.NewReader(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Bounds() != tc.want.Bounds() {
+				t.Fatalf("decoded bounds %v, want %v", got.Bounds(), tc.want.Bounds())
+			}
+			for x := 0; x < got.Bounds().Dx(); x++ {
+				if p, want := got.At(x, 0), tc.want.At(x, 0); p != want {
+					t.Fatalf("decoded pixel %d = %v, want %v", x, p, want)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkRenderEdited5K(b *testing.B) {
+	src := exportBenchmarkImage()
+	for _, graded := range []bool{false, true} {
+		name := "ungraded"
+		recipe := NewRecipe()
+		if graded {
+			name = "graded"
+			recipe.Exposure = 0.35
+			recipe.Warmth = -12
+			recipe.Clarity = 18
+			recipe.Sharpness = 28
+			recipe.Vignette = -16
+		}
+		b.Run(name, func(b *testing.B) {
+			for b.Loop() {
+				RenderEdited(src, recipe, 90, nil)
+			}
+		})
+	}
+}
+
+func BenchmarkEncodeClipboardPNG(b *testing.B) {
+	img := exportBenchmarkImage()
+	for b.Loop() {
+		if _, err := EncodeClipboardPNG(img); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func exportBenchmarkImage() *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, 2560, 1700))
+	for y := 0; y < img.Rect.Dy(); y++ {
+		for x := 0; x < img.Rect.Dx(); x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: uint8(x / 9), G: uint8(y / 7), B: uint8((x + y) / 8), A: 255})
+		}
+	}
+	return img
+}
 
 // TestWYSIWYGShaderVsExportParity verifies that our Kage GPU fragment shader and our
 // CPU RenderEdited exporter produce identical RGB pixels (within <= 2/255) under

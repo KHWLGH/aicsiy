@@ -76,8 +76,6 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	refrK := mix(0.85, 0.45, Frost)
 	disp := 0.035 * (1.0 - Frost)
 	shiftG := bezelW * refrK * glassLens(inDist, bezelW)
-	shiftR := shiftG * (1.0 + disp)
-	shiftB := shiftG * (1.0 - disp)
 
 	magScale := 0.145 * (1.0 - Frost)
 	if Mode >= 2.5 {
@@ -87,15 +85,25 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	pullAmt := min(min(half, vec2(26.0))*magScale, maxPull)
 	domePull := (pRel / max(half, vec2(1.0))) * pullAmt
 
-	uvR := glassMirrorBox(pos-domePull-grad*shiftR, rs)
 	uvG := glassMirrorBox(pos-domePull-grad*shiftG, rs)
-	uvB := glassMirrorBox(pos-domePull-grad*shiftB, rs)
-
-	bgR := backdropSample(uvR)
 	bg := backdropSample(uvG)
-	bgB := backdropSample(uvB)
-	direct := backdropSample(pos)
-	photoRGB := glassUnpremulRGB(bgR, bg, bgB)
+	var photoRGB vec3
+	if shiftG > 0.001 && disp > 0.001 {
+		shiftR := shiftG * (1.0 + disp)
+		shiftB := shiftG * (1.0 - disp)
+		uvR := glassMirrorBox(pos-domePull-grad*shiftR, rs)
+		uvB := glassMirrorBox(pos-domePull-grad*shiftB, rs)
+		bgR := backdropSample(uvR)
+		bgB := backdropSample(uvB)
+		photoRGB = glassUnpremulRGB(bgR, bg, bgB)
+	} else {
+		photoRGB = clamp(bg.rgb/max(bg.a, 0.001), vec3(0.0), vec3(1.0))
+	}
+	direct := bg
+	// Mirroring can also move the sample at the edges of the rect.
+	if shiftG > 0.001 || abs(domePull.x) > 0.001 || abs(domePull.y) > 0.001 || uvG.x != pos.x || uvG.y != pos.y {
+		direct = backdropSample(pos)
+	}
 
 	// 3D surface normal tilt & Schlick Fresnel + iOS dual-corner wet specular highlights
 	uRim := clamp(1.0-inDist/max(bezelW, 1.0), 0.0, 0.99)

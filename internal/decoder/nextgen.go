@@ -221,6 +221,9 @@ func decodeHEIC(ctx context.Context, path string, data []byte) (*Asset, error) {
 }
 
 func decodeHEICSource(_ context.Context, _ string, data []byte) (image.Image, error) {
+	if img := decodeFastNativeNRGBA(data, FormatHEIC); img != nil {
+		return img, nil // The Windows HEIF codec applies the container orientation.
+	}
 	img, ci, err := heic.DecodeColor(bytes.NewReader(data), heic.Options{AutoRotate: true})
 	if err != nil {
 		return nil, err

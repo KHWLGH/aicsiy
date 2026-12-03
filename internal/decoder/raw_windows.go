@@ -80,25 +80,10 @@ func developWithWIC(ctx context.Context, path string, data []byte) image.Image {
 		// Fast zero-intermediate path for 24bppRGB / 24bppBGR (native output of Microsoft Raw Image Decoder):
 		// streams L3-hot pooled strips and unpacks rows in parallel into premultiplied *image.RGBA.
 		if pf == wicPix24bppRGB || pf == wicPix24bppBGR {
-			isBGR := pf == wicPix24bppBGR
 			out := image.NewRGBA(image.Rect(0, 0, int(w), int(h)))
-			const stripRows = 256
-			rowBytes := int(w) * 3
-			bp := getStripBuf(rowBytes * min(int(h), stripRows))
-			defer putStripBuf(bp)
-			strip := *bp
-			for y := 0; y < int(h); y += stripRows {
-				if ctx.Err() != nil {
-					return
-				}
-				rows := min(stripRows, int(h)-y)
-				rect := [4]int32{0, int32(y), int32(w), int32(rows)}
-				if wincom.Failed(wincom.Call(frame, 7, uintptr(unsafe.Pointer(&rect)), uintptr(rowBytes), uintptr(rowBytes*rows), uintptr(unsafe.Pointer(&strip[0])))) {
-					return
-				}
-				unpack24Strip(strip, out.Pix[y*out.Stride:], int(w), rows, rowBytes, out.Stride, isBGR)
+			if copyWIC24Strips(ctx, frame, out.Pix, int(w), int(h), int(w)*3, out.Stride, pf == wicPix24bppBGR) {
+				result = out
 			}
-			result = out
 			return
 		}
 
@@ -144,23 +129,9 @@ func developWithWIC(ctx context.Context, path string, data []byte) image.Image {
 			return
 		}
 		out := image.NewRGBA(image.Rect(0, 0, int(w), int(h)))
-		const stripRows = 256
-		rowBytes := int(w) * 3
-		bp := getStripBuf(rowBytes * min(int(h), stripRows))
-		defer putStripBuf(bp)
-		strip := *bp
-		for y := 0; y < int(h); y += stripRows {
-			if ctx.Err() != nil {
-				return
-			}
-			rows := min(stripRows, int(h)-y)
-			rect := [4]int32{0, int32(y), int32(w), int32(rows)}
-			if wincom.Failed(wincom.Call(converter, 7, uintptr(unsafe.Pointer(&rect)), uintptr(rowBytes), uintptr(rowBytes*rows), uintptr(unsafe.Pointer(&strip[0])))) {
-				return
-			}
-			unpack24Strip(strip, out.Pix[y*out.Stride:], int(w), rows, rowBytes, out.Stride, false)
+		if copyWIC24Strips(ctx, converter, out.Pix, int(w), int(h), int(w)*3, out.Stride, false) {
+			result = out
 		}
-		result = out
 	})
 	return result
 }

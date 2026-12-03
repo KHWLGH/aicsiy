@@ -41,7 +41,6 @@ func MakePreview(src image.Image, maxSide int) *image.NRGBA {
 	if k > 4 {
 		k = 4
 	}
-	sample := previewSampler(src)
 	fx := float64(sw) / float64(dw)
 	fy := float64(sh) / float64(dh)
 	inv := 1.0 / float64(k*k)
@@ -114,6 +113,20 @@ func MakePreview(src image.Image, maxSide int) *image.NRGBA {
 		return dst
 	}
 
+	if nrgba, ok := src.(*image.NRGBA); ok {
+		for i, sx := range cols {
+			cols[i] = (sx - b.Min.X) * 4
+		}
+		preview := nrgbaPreview{src: nrgba, dst: dst, colOffs: cols, k: k, fy: fy}
+		if dw*dh >= 32768 {
+			runRowsRange(dh, preview.rows)
+		} else {
+			preview.rows(0, dh)
+		}
+		return dst
+	}
+
+	sample := previewSampler(src)
 	rows := make([]int, k)
 	for oy := 0; oy < dh; oy++ {
 		for j := 0; j < k; j++ {
@@ -149,6 +162,52 @@ func MakePreview(src image.Image, maxSide int) *image.NRGBA {
 	return dst
 }
 
+type nrgbaPreview struct {
+	src, dst *image.NRGBA
+	colOffs  []int
+	k        int
+	fy       float64
+}
+
+func (p nrgbaPreview) rows(y0, y1 int) {
+	var rows [4]int
+	k := p.k
+	nSamples := uint32(k * k)
+	w, h := p.dst.Rect.Dx(), p.src.Rect.Dy()
+	pix := p.src.Pix
+	for oy := y0; oy < y1; oy++ {
+		for j := 0; j < k; j++ {
+			y := int((float64(oy) + (float64(j)+0.5)/float64(k)) * p.fy)
+			rows[j] = min(y, h-1) * p.src.Stride
+		}
+		dst := p.dst.Pix[oy*p.dst.Stride : oy*p.dst.Stride+w*4]
+		for ox := 0; ox < w; ox++ {
+			var sr, sg, sb, sa uint32
+			cols := p.colOffs[ox*k : ox*k+k]
+			for _, row := range rows[:k] {
+				for _, col := range cols {
+					off := row + col
+					px := pix[off : off+4]
+					a := uint32(px[3])
+					sr += uint32(px[0]) * a
+					sg += uint32(px[1]) * a
+					sb += uint32(px[2]) * a
+					sa += a
+				}
+			}
+			out := dst[ox*4 : ox*4+4]
+			if sa == 0 {
+				clear(out)
+				continue
+			}
+			out[0] = uint8(min((sr+sa/2)/sa, 255))
+			out[1] = uint8(min((sg+sa/2)/sa, 255))
+			out[2] = uint8(min((sb+sa/2)/sa, 255))
+			out[3] = uint8((sa + nSamples/2) / nSamples)
+		}
+	}
+}
+
 func to8(v float64) uint8 {
 	if v <= 0 {
 		return 0
@@ -170,12 +229,6 @@ func previewSampler(src image.Image) func(x, y int) (r, g, b, a float64) {
 			ci := m.COffset(x, y)
 			rr, gg, bb := color.YCbCrToRGB(m.Y[yi], m.Cb[ci], m.Cr[ci])
 			return float64(rr) * n8, float64(gg) * n8, float64(bb) * n8, 1
-		}
-	case *image.NRGBA:
-		return func(x, y int) (float64, float64, float64, float64) {
-			p := m.Pix[m.PixOffset(x, y):]
-			a := float64(p[3]) * n8
-			return float64(p[0]) * n8 * a, float64(p[1]) * n8 * a, float64(p[2]) * n8 * a, a
 		}
 	case *image.RGBA:
 		return func(x, y int) (float64, float64, float64, float64) {

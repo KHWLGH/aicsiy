@@ -104,8 +104,10 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 	centroids = append(centroids, samples[firstIdx])
 
 	minDist := make([]float64, len(samples))
-	for i := range minDist {
+	chromaBoost := make([]float64, len(samples))
+	for i, s := range samples {
 		minDist[i] = math.MaxFloat64
+		chromaBoost[i] = 1.0 + 1.8*math.Sqrt(s.a*s.a+s.b*s.b)
 	}
 
 	for len(centroids) < k {
@@ -117,8 +119,7 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 			if d < minDist[i] {
 				minDist[i] = d
 			}
-			chroma := math.Sqrt(s.a*s.a + s.b*s.b)
-			score := minDist[i] * (1.0 + 1.8*chroma)
+			score := minDist[i] * chromaBoost[i]
 			if score > bestScore {
 				bestScore = score
 				bestIdx = i
@@ -133,14 +134,19 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 	actualK := len(centroids)
 	counts := make([]int, actualK)
 	sums := make([]oklab, actualK)
+	prevAssign := make([]int, len(samples))
+	for i := range prevAssign {
+		prevAssign[i] = -1
+	}
 
-	// Run 12 iterations of Lloyd's K-Means in Oklab space.
+	// Run up to 12 iterations of Lloyd's K-Means in Oklab space.
 	for iter := 0; iter < 12; iter++ {
 		for j := 0; j < actualK; j++ {
 			counts[j] = 0
 			sums[j] = oklab{}
 		}
-		for _, s := range samples {
+		changed := false
+		for i, s := range samples {
 			bestJ := 0
 			bestD := dist2Oklab(s, centroids[0])
 			for j := 1; j < actualK; j++ {
@@ -149,10 +155,17 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 					bestJ = j
 				}
 			}
+			if prevAssign[i] != bestJ {
+				prevAssign[i] = bestJ
+				changed = true
+			}
 			counts[bestJ]++
 			sums[bestJ].l += s.l
 			sums[bestJ].a += s.a
 			sums[bestJ].b += s.b
+		}
+		if !changed {
+			break
 		}
 		for j := 0; j < actualK; j++ {
 			if counts[j] > 0 {

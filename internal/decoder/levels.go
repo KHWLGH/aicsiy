@@ -91,17 +91,23 @@ func halveRGBA(src *image.RGBA) *image.RGBA {
 			bY := min(2*y+1, h-1)
 			b := src.Pix[bY*src.Stride : bY*src.Stride+w*4]
 			row := dst.Pix[y*dst.Stride : y*dst.Stride+dw*4]
-			// Bounds-check-eliminated inner loop for paired pixels (2x faster on 5K/8K images)
+			if evenW > 0 {
+				_ = a[evenW*8-1]
+				_ = b[evenW*8-1]
+				_ = row[evenW*4-1]
+			}
 			for x := 0; x < evenW; x++ {
 				i := x * 8
 				d := x * 4
-				ai := a[i : i+8 : i+8]
-				bi := b[i : i+8 : i+8]
-				rd := row[d : d+4 : d+4]
-				rd[0] = byte((uint32(ai[0]) + uint32(ai[4]) + uint32(bi[0]) + uint32(bi[4]) + 2) >> 2)
-				rd[1] = byte((uint32(ai[1]) + uint32(ai[5]) + uint32(bi[1]) + uint32(bi[5]) + 2) >> 2)
-				rd[2] = byte((uint32(ai[2]) + uint32(ai[6]) + uint32(bi[2]) + uint32(bi[6]) + 2) >> 2)
-				rd[3] = byte((uint32(ai[3]) + uint32(ai[7]) + uint32(bi[3]) + uint32(bi[7]) + 2) >> 2)
+				ap := binary.LittleEndian.Uint64(a[i:])
+				bp := binary.LittleEndian.Uint64(b[i:])
+				// Sum each byte in a 16-bit lane, leaving room for the carries.
+				const mask = 0x00FF00FF
+				a0, a1 := uint32(ap), uint32(ap>>32)
+				b0, b1 := uint32(bp), uint32(bp>>32)
+				rb := ((a0 & mask) + (a1 & mask) + (b0 & mask) + (b1 & mask) + 0x00020002) >> 2
+				ga := ((a0 >> 8 & mask) + (a1 >> 8 & mask) + (b0 >> 8 & mask) + (b1 >> 8 & mask) + 0x00020002) >> 2
+				binary.LittleEndian.PutUint32(row[d:], (rb&mask)|((ga&mask)<<8))
 			}
 			if evenW < dw {
 				i := evenW * 8
