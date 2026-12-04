@@ -1,32 +1,116 @@
-<p align="center">
-  <img src="resources/icon.png" width="84" alt="aicsiy 图标" />
-</p>
+<div align="center">
+  <img src="resources/icon.png" width="88" alt="aicsiy 图标" />
 
-<h1 align="center">aicsiy</h1>
+  <h1>aicsiy</h1>
 
-<p align="center">
-  <strong>All I Can See Is You</strong> · <code>/ˈaɪ.siː/</code><br />
-  眼里只有画面本身的纯 Go 原生 GPU 暗房看图与 120Hz 轻量快编工作台
-</p>
+  <p>
+    <strong>All I Can See Is You</strong> · <code>/ˈaɪ.siː/</code><br />
+    眼里只有画面本身的纯 Go 原生 GPU 暗房看图与 120Hz 轻量快编工作台
+  </p>
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Go-纯%20Go%20(CGO__ENABLED%3D0)-00ADD8?style=flat-square&logo=go&logoColor=white" alt="纯 Go" />
-  <img src="https://img.shields.io/badge/GPU-Direct3D%2011%20%7C%20Metal%20%7C%20OpenGL-1E293B?style=flat-square" alt="原生 GPU" />
-  <img src="https://img.shields.io/badge/格式支持-28%20种原生%20%C2%B7%209%20种%20RAW%20%C2%B7%20HDR-0EA5E9?style=flat-square" alt="格式支持" />
-  <img src="https://img.shields.io/badge/版本-v0.1.0--dev-334155?style=flat-square" alt="版本" />
-</p>
+  <p>
+    <a href="https://github.com/KHWLGH/aicsiy/releases">
+      <img src="https://img.shields.io/github/v/release/KHWLGH/aicsiy?include_prereleases&style=flat-square&logo=github&label=Release&color=0EA5E9" alt="GitHub Release" />
+    </a>
+    <a href="https://github.com/KHWLGH/aicsiy/stargazers">
+      <img src="https://img.shields.io/github/stars/KHWLGH/aicsiy?style=flat-square&logo=github&label=Stars&color=F59E0B" alt="GitHub Stars" />
+    </a>
+    <a href="https://github.com/KHWLGH/aicsiy/commits/main">
+      <img src="https://img.shields.io/github/last-commit/KHWLGH/aicsiy/main?style=flat-square&logo=git&logoColor=white&label=Last%20Commit&color=10B981" alt="GitHub Last Commit" />
+    </a>
+    <a href="https://github.com/KHWLGH/aicsiy/issues">
+      <img src="https://img.shields.io/github/issues/KHWLGH/aicsiy?style=flat-square&logo=github&label=Issues&color=6366F1" alt="GitHub Issues" />
+    </a>
+    <a href="https://github.com/KHWLGH/aicsiy">
+      <img src="https://img.shields.io/github/repo-size/KHWLGH/aicsiy?style=flat-square&label=Repo%20Size&color=475569" alt="GitHub Repo Size" />
+    </a>
+    <a href="https://github.com/KHWLGH/aicsiy/blob/main/LICENSE">
+      <img src="https://img.shields.io/github/license/KHWLGH/aicsiy?style=flat-square&label=License&color=334155" alt="GitHub License" />
+    </a>
+  </p>
 
-<p align="center">
-  <a href="README.md">English</a> · <strong>简体中文</strong> · <a href="CHANGELOG.md">更新日志 / Changelog</a>
-</p>
+  <p>
+    <a href="README.md">English</a> · <strong>简体中文</strong> · <a href="CHANGELOG.md">更新日志 / Changelog</a>
+  </p>
+
+  <p>
+    <a href="#界面展示">界面展示</a> ·
+    <a href="#核心能力">核心能力</a> ·
+    <a href="#技术栈">技术栈</a> ·
+    <a href="#支持格式">支持格式</a> ·
+    <a href="#性能架构">性能架构</a> ·
+    <a href="#常用快捷键">快捷键</a> ·
+    <a href="#构建与测试">构建与测试</a> ·
+    <a href="#目录结构">目录结构</a>
+  </p>
+</div>
 
 ---
+
+## 项目简介
 
 灵感源自 r-906 的歌曲 *《あなたしか見えないの》(All I Can See Is You)*，**aicsiy** 专注于零遮挡的纯粹看图体验与同窗 120Hz 轻量修图。基于 [`egoist/mygo`](https://github.com/egoist/mygo) 与自定义 Kage GPU 着色器构建，全程 `CGO_ENABLED=0` 零 C/C++ 依赖，编译为单一约 **17.5 MB** 可执行文件，开箱即享 **Windows 11 原生暗色亚克力**、**液态玻璃折射**、**全尺寸相机 RAW** 与 **原生 FP16 HDR** 直显。
 
+> **核心亮点**
+> - **单一 ~17.5 MB 可执行文件**：纯 Go（`CGO_ENABLED=0`）编译，零 Electron/WebView 开销，零外部运行时依赖。
+> - **28 种原生格式覆盖**：完整支持光栅、动图、瓦片矢量 SVG、AVIF / HEIC / JXL、OpenEXR HDR 与 9 大品牌相机 RAW。
+> - **120Hz 原生 GPU 管线**：实时调色、样条曲线、6 色域 HSL、分屏卷帘对比与 11 工具独立标注工作区。
+> - **无感极速响应**：万图文件夹 `0.05ms` 秒开、5K JPEG WIC `~48ms` 解码与方向动量智能预取。
+
 ---
 
-## 核心能力一览
+## 界面展示
+
+<p align="center">
+  <img src="docs/screenshots/zh/viewer.webp" alt="aicsiy 暗房看图与液态玻璃界面" width="100%" />
+  <br />
+  <sub><strong>暗房看图与液态玻璃</strong> — 根据照片主色生成的氛围流光背景、分层 GPU 液态玻璃胶囊顶栏与底部胶片条。</sub>
+</p>
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/zh/inspector.webp" alt="专业图像信息检查器与 RAW 显影" width="100%" />
+      <br />
+      <strong>专业检查器与全尺寸 RAW（<code>I</code>）</strong><br />
+      <sub>128-bin 实时光色直方图、Oklab 5 色主色卡、3×2 Bento 规格卡片及完整 Canon CR2 RAW 相机 EXIF。</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/zh/quickedit.webp" alt="120Hz 轻量快编与分屏对比" width="100%" />
+      <br />
+      <strong>120Hz 轻量快编与分屏对比（<code>E</code>）</strong><br />
+      <sub>实时 GPU 光影滑块、可调强度胶片预设、样条曲线、6 色域 HSL 与实时拖拽分屏卷帘对比。</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/zh/crop.webp" alt="弧形液态玻璃校直拨盘与裁剪" width="100%" />
+      <br />
+      <strong>弧形校直拨盘与构图裁剪（<code>C</code>）</strong><br />
+      <sub>画面中线对齐的液态玻璃弧形校直拨盘、水平校准标尺、3D 透视矫正、多比例裁剪与多种构图网格。</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/zh/annotate.webp" alt="11 工具标注工作区" width="100%" />
+      <br />
+      <strong>11 工具独立标注工作区（<code>A</code>）</strong><br />
+      <sub>支持箭头、几何图形、序号、中英文可搜索系统字体文字、3×3 马赛克、双模式橡皮擦与可排序图层栈。</sub>
+    </td>
+  </tr>
+</table>
+
+<details>
+  <summary><strong>展开更多截图：设置中心与液态玻璃外观定制（<code>Ctrl+,</code>）</strong></summary>
+  <br />
+  <p align="center">
+    <img src="docs/screenshots/zh/settings.webp" alt="设置中心与外观配置" width="90%" />
+    <br />
+    <sub>中英双语实时切换、透明/磨砂液态玻璃材质、连续着色浓度滑块、无障碍视觉开关与三种暗房画布背景。</sub>
+  </p>
+</details>
+
+---
+
+## 核心能力
 
 | 模块 | 能力特性 |
 | :--- | :--- |
@@ -38,7 +122,49 @@
 
 ---
 
-## 支持格式（28 种原生 · 零 CGO）
+## 技术栈
+
+<p>
+  <strong>编程语言与运行时</strong><br />
+  <img src="https://img.shields.io/badge/Go-1.27+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.27+" />
+  <img src="https://img.shields.io/badge/Pure%20Go-CGO__ENABLED%3D0-0284C7?style=flat-square&logo=go&logoColor=white" alt="Pure Go" />
+  <img src="https://img.shields.io/badge/FFI-ebitengine%2Fpurego-0F766E?style=flat-square&logo=github&logoColor=white" alt="purego" />
+</p>
+
+<p>
+  <strong>UI 框架与 GPU 渲染管线</strong><br />
+  <a href="https://github.com/egoist/mygo"><img src="https://img.shields.io/badge/UI%20Framework-egoist%2Fmygo%20v0.10-0EA5E9?style=flat-square&logo=github&logoColor=white" alt="egoist/mygo" /></a>
+  <img src="https://img.shields.io/badge/Shaders-Kage%20GPU-7C3AED?style=flat-square" alt="Kage GPU Shaders" />
+  <img src="https://img.shields.io/badge/Windows%20GPU-Direct3D%2011%20%C2%B7%20FP16%20HDR-1E293B?style=flat-square" alt="Direct3D 11" />
+  <img src="https://img.shields.io/badge/macOS%20GPU-Metal-1E293B?style=flat-square&logo=apple&logoColor=white" alt="Metal" />
+  <img src="https://img.shields.io/badge/Linux%20GPU-OpenGL-1E293B?style=flat-square&logo=opengl&logoColor=white" alt="OpenGL" />
+  <img src="https://img.shields.io/badge/Typography-go--text%2Ftypesetting-475569?style=flat-square" alt="go-text/typesetting" />
+</p>
+
+<p>
+  <strong>系统原生能力与纯 Go 编解码栈</strong><br />
+  <img src="https://img.shields.io/badge/Windows%20Native-DWM%20Dark%20Acrylic%20%C2%B7%20WIC%20COM-0369A1?style=flat-square" alt="Windows DWM and WIC" />
+  <img src="https://img.shields.io/badge/AVIF-gav1d-0D9488?style=flat-square" alt="gav1d" />
+  <img src="https://img.shields.io/badge/HEIC%2FHEIF-h265-0D9488?style=flat-square" alt="h265" />
+  <img src="https://img.shields.io/badge/JPEG%20XL-jxl-0D9488?style=flat-square" alt="jxl" />
+  <img src="https://img.shields.io/badge/DDS%2FJXR%2FKRA%2FQOI%2FTGA-picsetgo-0D9488?style=flat-square" alt="picsetgo" />
+  <img src="https://img.shields.io/badge/Raster-golang.org%2Fx%2Fimage-00ADD8?style=flat-square&logo=go&logoColor=white" alt="x/image" />
+</p>
+
+| 架构分层 | 核心技术 / 依赖 | 在 `aicsiy` 中的职责 |
+| :--- | :--- | :--- |
+| **核心语言** | `Go 1.27+`（`CGO_ENABLED=0`） | 零 CGO 单文件静态编译、高并发解码调度与针对大图浏览调优的低停顿 GC（`GOGC=200`, `GOMEMLIMIT=1.5GiB`）。 |
+| **原生 GPU UI** | [`egoist/mygo`](https://github.com/egoist/mygo)、`go-text/typesetting` | 即时模式原生 GPU 界面引擎、多实例窗口管理、HiDPI 中英文精准排版、系统文件框与剪贴板交互。 |
+| **着色器与图形** | `Kage`（`grade.kage`、液态玻璃）、`Direct3D 11` / `Metal` / `OpenGL` | 120Hz 实时液态玻璃折射、调色滑块、样条曲线、6 色域 HSL、溢出警示以及 FP16 scRGB 原生 HDR 交换链。 |
+| **系统级桥接** | `ebitengine/purego`、Win32 `DWM` / `WIC` COM vtable | 无 CGO 调用 Windows 11 原生暗色亚克力、常驻 WIC SIMD 解码、全尺寸 RAW 显影、JumpList 与 HKCU 文件关联。 |
+| **编解码管线** | `gav1d`、`h265`、`jxl`、`picsetgo`、`golang.org/x/image`、自研纯 Go | 原生覆盖 28 种格式：AVIF、HEIC、JPEG XL、OpenEXR、瓦片 SVG、APNG、DDS、TGA、QOI、KRA 与 9 种相机 RAW。 |
+| **色彩与元数据** | 自研 `internal/radiance` & `internal/imgmeta` | CICP / PQ / HLG / 线性 EXR / ISO 21496-1 Gain-Map 色彩科学、Oklab K-Means++ 主色提取与零依赖 EXIF/RAW 解析。 |
+
+---
+
+## 支持格式
+
+全部 **28 种原生格式** 均配有自动化解码回归测试，测试素材来源与 CC0 / 开源合规清单见 [`testdata/samples/README.md`](testdata/samples/README.md)。
 
 | 分类 | 格式列表 | 说明 |
 | :--- | :--- | :--- |
@@ -50,15 +176,17 @@
 
 ---
 
-## 纯 Go 极速性能架构
+## 性能架构
 
-为了在纯 Go 架构下尽可能做到冷启动与切图“无感”：
+为了在纯 Go 架构下做到冷启动与切图“无感”，关键路径逐级进行了针对性优化：
 
-- **零首帧卡顿冷启动**：启动瞬间并发预编译首帧着色器（液态玻璃胶囊 + `grade.kage`）并命中 `.dxbc` 磁盘缓存；常规 SDR 照片在 Shader 预热前直走 0ms 硬件纹理通道，绝不阻塞首帧呈现。
-- **万图文件夹 0.05ms 秒开**：双击大目录内的照片时立即开解目标图片，同目录扫描与自然排序在后台异步水合（`OpenPathsFast`）。
-- **常驻 WIC 线程池 + L3 分带流式解码**：复用锁定 OS 线程的 `IWICImagingFactory` 与 `sync.Pool` 256 行条带缓冲，配合消除边界检查的 `uint32` 并行解包——5K JPEG（`5278×3519`）完整解码约 **48ms**（较 Go 标准库快 **3.1×**），缩略图仅 **~1ms**。
-- **方向动量预取与零白屏切图**：按浏览方向动态非对称预取 `[0, +1, +2, -1, +3, +4, -2]`；后台预建 Fit 级 Mipmap 至 `≤1280px` 使主线程 `DisplayBitmap` 耗时 `0ms`；切图瞬间优先用缓存缩略图 0ms 过渡，`<90ms` 冷解码静默不闪 Loading 转圈。
-- **120Hz 实时调色与导出加速**：`GradeEvaluator` 将配方常量与 `Exp2`/色温矩阵外提到像素循环外，拖拽滑块时 128-bin 实时直方图仅需 **~0.5ms**。
+| 环节 | 工程机制 | 实测 / 目标指标 |
+| :--- | :--- | :--- |
+| **冷启动首帧** | 启动即并行预编译首帧着色器（液态玻璃胶囊 + `grade.kage`）并命中 `.dxbc` 磁盘缓存；常规 SDR 图在预热前直走 0ms 硬件纹理通道。 | 零首帧卡顿 |
+| **大目录秒开** | `OpenPathsFast` 立即解码目标图片，同目录扫描与自然排序在后台异步水合。 | 万图目录 **~0.05ms** 即刻开解 |
+| **高分辨率解码** | 常驻锁定线程 WIC COM 池复用 `IWICImagingFactory` + L3 友好 `sync.Pool` 256 行条带缓冲与零边界检查并行解包。 | 5K JPEG（`5278×3519`）**~48ms**（`3.1×` 标准库）；缩略图 **~1ms** |
+| **切图与预取** | 方向动量非对称预取 `[0, +1, +2, -1, +3, +4, -2]`、后台预建 Fit 级 Mipmap（`≤1280px`）、0ms 缩略图承接与 `<90ms` 静默抑制。 | 主线程 `DisplayBitmap` **0ms**、零白屏 |
+| **120Hz 调色与导出** | `GradeEvaluator` 外提配方常量与色温矩阵至像素循环外；EXR 与所见即所得 CPU 导出全核并行。 | 实时 128-bin 调色直方图 **~0.5ms / 帧** |
 
 ---
 
@@ -87,18 +215,17 @@
 ## 构建与测试
 
 ### 环境要求
-- **Go 1.24+**（全程 `CGO_ENABLED=0`，无需 GCC / MinGW / MSVC / CMake）
+- **Go 1.27+**（全程 `CGO_ENABLED=0`，无需 GCC / MinGW / MSVC / CMake）
 - 推荐 **Windows 10/11** 以获得完整 D3D11 暗色亚克力、WIC RAW/HEIC/JXR 加速与原生 FP16 HDR 体验
 
-```powershell
-# 1. Windows 纯 Go 完整版构建（自动将 patches/mygo-hdr.patch 应用至系统缓存，开启原生 HDR）
-powershell -ExecutionPolicy Bypass -File scripts/build.ps1
+### 1. Windows 纯 Go 完整版构建（开启原生 FP16 HDR）
 
-# 2. 运行全量测试套件（覆盖所有核心包、无头 UI 测试、28 格式兼容性与导出一致性）
-$env:CGO_ENABLED = "0"
-go test -modfile build/go.hdr.mod -count=1 ./...
-go test -modfile build/go.hdr.mod -tags aicsiy_hdrtest ./internal/editor
+```powershell
+# 自动将 patches/mygo-hdr.patch 应用至系统模块缓存并构建 build/aicsiy.exe（约 17.5 MB）
+powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 ```
+
+### 2. 标准零补丁直编与跨平台编译
 
 ```bash
 # 标准零补丁直编（无需执行 build.ps1，开箱即用）
@@ -112,6 +239,15 @@ GOOS=linux  GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -tags "mygo_noinspecto
 go run scripts/genicon.go
 ```
 
+### 3. 运行全量测试套件
+
+```powershell
+# 覆盖所有核心包、无头 UI 测试、28 格式兼容性与导出一致性
+$env:CGO_ENABLED = "0"
+go test -modfile build/go.hdr.mod -count=1 ./...
+go test -modfile build/go.hdr.mod -tags aicsiy_hdrtest ./internal/editor
+```
+
 ---
 
 ## 目录结构
@@ -119,6 +255,7 @@ go run scripts/genicon.go
 ```text
 aicsiy/
 ├── cmd/aicsiy/          # 程序入口、窗口生命周期、CLI 极速启动与 Windows JumpList
+├── docs/screenshots/    # 双语（en/ & zh/）高分辨率实机界面展示截图
 ├── internal/
 │   ├── app/             # 应用状态、异步目录水合播放列表、配置与快捷键系统
 │   ├── cache/           # 方向动量 RingCache、异步缩略图库、Oklab 色卡与直方图
@@ -132,12 +269,15 @@ aicsiy/
 │   └── wincom/          # 极简纯 Go Windows COM vtable 调用封装
 ├── patches/             # 本地精简补丁（mygo-hdr.patch，提供 FP16 HDR 与 GPU16 纹理）
 ├── resources/           # 内嵌应用图标与 Windows PE 资源
-└── scripts/             # 纯 Go 补丁脚本、Windows 构建脚本与图标生成工具
+├── scripts/             # 纯 Go 补丁脚本、Windows 构建脚本与图标生成工具
+└── testdata/samples/    # 28 种格式 CC0 / 开源合规高分辨率测试样张库
 ```
 
 ---
 
-## 致谢
+## 更新日志与致谢
 
-- 底层原生 GPU UI 驱动：[`egoist/mygo`](https://github.com/egoist/mygo)
-- 命名灵感：r-906 — *《あなたしか見えないの》(All I Can See Is You)*
+- **版本记录**：详见 [CHANGELOG.md](CHANGELOG.md)（中英双语）。
+- **样张溯源**：详见 [testdata/samples/README.md](testdata/samples/README.md)（CC0 / Public Domain / BSD-3-Clause 授权明细）。
+- **底层原生 GPU UI 驱动**：[`egoist/mygo`](https://github.com/egoist/mygo)
+- **命名灵感**：r-906 — *《あなたしか見えないの》(All I Can See Is You)*

@@ -1,28 +1,112 @@
-<p align="center">
-  <img src="resources/icon.png" width="84" alt="aicsiy icon" />
-</p>
+<div align="center">
+  <img src="resources/icon.png" width="88" alt="aicsiy icon" />
 
-<h1 align="center">aicsiy</h1>
+  <h1>aicsiy</h1>
 
-<p align="center">
-  <strong>All I Can See Is You</strong> · <code>/ˈaɪ.siː/</code><br />
-  A zero-occlusion darkroom image viewer &amp; 120Hz quick-edit workstation built in pure Go.
-</p>
+  <p>
+    <strong>All I Can See Is You</strong> · <code>/ˈaɪ.siː/</code><br />
+    A zero-occlusion darkroom image viewer &amp; 120Hz quick-edit workstation built in pure Go.
+  </p>
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Go-Pure%20Go%20(CGO__ENABLED%3D0)-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Pure Go" />
-  <img src="https://img.shields.io/badge/GPU-Direct3D%2011%20%7C%20Metal%20%7C%20OpenGL-1E293B?style=flat-square" alt="Native GPU" />
-  <img src="https://img.shields.io/badge/Formats-28%20Native%20%C2%B7%209%20RAW%20%C2%B7%20HDR-0EA5E9?style=flat-square" alt="Formats" />
-  <img src="https://img.shields.io/badge/Version-v0.1.0--dev-334155?style=flat-square" alt="Version" />
-</p>
+  <p>
+    <a href="https://github.com/KHWLGH/aicsiy/releases">
+      <img src="https://img.shields.io/github/v/release/KHWLGH/aicsiy?include_prereleases&style=flat-square&logo=github&label=Release&color=0EA5E9" alt="GitHub Release" />
+    </a>
+    <a href="https://github.com/KHWLGH/aicsiy/stargazers">
+      <img src="https://img.shields.io/github/stars/KHWLGH/aicsiy?style=flat-square&logo=github&label=Stars&color=F59E0B" alt="GitHub Stars" />
+    </a>
+    <a href="https://github.com/KHWLGH/aicsiy/commits/main">
+      <img src="https://img.shields.io/github/last-commit/KHWLGH/aicsiy/main?style=flat-square&logo=git&logoColor=white&label=Last%20Commit&color=10B981" alt="GitHub Last Commit" />
+    </a>
+    <a href="https://github.com/KHWLGH/aicsiy/issues">
+      <img src="https://img.shields.io/github/issues/KHWLGH/aicsiy?style=flat-square&logo=github&label=Issues&color=6366F1" alt="GitHub Issues" />
+    </a>
+    <a href="https://github.com/KHWLGH/aicsiy">
+      <img src="https://img.shields.io/github/repo-size/KHWLGH/aicsiy?style=flat-square&label=Repo%20Size&color=475569" alt="GitHub Repo Size" />
+    </a>
+    <a href="https://github.com/KHWLGH/aicsiy/blob/main/LICENSE">
+      <img src="https://img.shields.io/github/license/KHWLGH/aicsiy?style=flat-square&label=License&color=334155" alt="GitHub License" />
+    </a>
+  </p>
 
-<p align="center">
-  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="CHANGELOG.md">Changelog / 更新日志</a>
-</p>
+  <p>
+    <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="CHANGELOG.md">Changelog / 更新日志</a>
+  </p>
+
+  <p>
+    <a href="#interface-showcase">Showcase</a> ·
+    <a href="#core-capabilities">Capabilities</a> ·
+    <a href="#tech-stack">Tech Stack</a> ·
+    <a href="#supported-formats">Formats</a> ·
+    <a href="#performance-architecture">Performance</a> ·
+    <a href="#keyboard-shortcuts">Shortcuts</a> ·
+    <a href="#build--test">Build &amp; Test</a> ·
+    <a href="#project-structure">Structure</a>
+  </p>
+</div>
 
 ---
 
-Inspired by r-906's *"あなたしか見えないの" (All I Can See Is You)*, **aicsiy** puts the photograph first: no heavy toolbars, no Electron/WebView overhead, and zero C/C++ toolchains. Built on [`egoist/mygo`](https://github.com/egoist/mygo) with custom Kage GPU shaders, it ships as a single ~17.5 MB pure-Go binary delivering native **Windows 11 Dark Acrylic**, **Liquid Glass** optics, **full-sensor RAW**, **FP16 HDR**, and **120Hz** editing.
+## Overview
+
+Inspired by r-906's *"あなたしか見えないの" (All I Can See Is You)*, **aicsiy** puts the photograph first—zero cluttered toolbars, zero Electron/WebView bloat, and zero C/C++ toolchains. Built on [`egoist/mygo`](https://github.com/egoist/mygo) with custom Kage GPU shaders, it compiles into a single **~17.5 MB** pure-Go binary delivering native **Windows 11 Dark Acrylic**, **Liquid Glass** optics, **full-sensor camera RAW**, **native FP16 HDR**, and **120Hz** editing.
+
+> **Highlights at a glance**
+> - **Single ~17.5 MB Binary**: Pure Go (`CGO_ENABLED=0`) with zero external DLLs or runtime dependencies.
+> - **28 Native Formats**: Raster, animated, tiled SVG, AVIF / HEIC / JXL, OpenEXR HDR, and 9 camera RAW formats.
+> - **120Hz GPU Pipeline**: Real-time color grading, monotone cubic curves, 6-band HSL, split-curtain compare, and 11-tool annotations.
+> - **Zero-Latency Ergonomics**: `0.05ms` huge-folder open, `~48ms` 5K JPEG WIC decode, and directional momentum prefetch.
+
+---
+
+## Interface Showcase
+
+<p align="center">
+  <img src="docs/screenshots/en/viewer.webp" alt="aicsiy Darkroom Viewer with Ambient Glow and Liquid Glass" width="100%" />
+  <br />
+  <sub><strong>Darkroom Viewer &amp; Liquid Glass</strong> — Ambient Glow aura extracted from the active photo, floating Liquid Glass capsules, and bottom filmstrip.</sub>
+</p>
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/en/inspector.webp" alt="Pro Inspector and Camera RAW" width="100%" />
+      <br />
+      <strong>Pro Inspector &amp; Full-Sensor RAW (<code>I</code>)</strong><br />
+      <sub>128-bin RGB/Luma histogram, Oklab 5-swatch palette, 3×2 Bento specs, and full EXIF on full-sensor Canon CR2 RAW.</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/en/quickedit.webp" alt="120Hz Quick Edit and Split Compare" width="100%" />
+      <br />
+      <strong>120Hz Quick Edit &amp; Split Compare (<code>E</code>)</strong><br />
+      <sub>Live GPU grading sliders, intensity-adjustable film presets, Tone Curves, 6-Band HSL, and interactive curtain compare.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/en/crop.webp" alt="Crop and Liquid Glass Straighten Dial" width="100%" />
+      <br />
+      <strong>Straighten Dial &amp; Framing (<code>C</code>)</strong><br />
+      <sub>Centerline Liquid Glass arc straighten dial, Straighten Ruler, 3D perspective keystone, multi-aspect crop, and composition grids.</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/en/annotate.webp" alt="11-Tool Annotate Workspace" width="100%" />
+      <br />
+      <strong>11-Tool Annotate Workspace (<code>A</code>)</strong><br />
+      <sub>Zoomable canvas with arrows, shapes, step counters, CJK/EN system-font text, 3×3 mosaic, dual-mode eraser, and reorderable layers.</sub>
+    </td>
+  </tr>
+</table>
+
+<details>
+  <summary><strong>More Screenshot: Settings Center &amp; Liquid Glass Appearance (<code>Ctrl+,</code>)</strong></summary>
+  <br />
+  <p align="center">
+    <img src="docs/screenshots/en/settings.webp" alt="Settings Center and Appearance" width="90%" />
+    <br />
+    <sub>Live EN/ZH localization, Clear/Frosted Liquid Glass material style, continuous tint slider, accessibility toggles, and 3 darkroom backdrops.</sub>
+  </p>
+</details>
 
 ---
 
@@ -38,7 +122,49 @@ Inspired by r-906's *"あなたしか見えないの" (All I Can See Is You)*, *
 
 ---
 
-## Supported Formats (28 Native · Zero CGO)
+## Tech Stack
+
+<p>
+  <strong>Language &amp; Runtime</strong><br />
+  <img src="https://img.shields.io/badge/Go-1.27+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.27+" />
+  <img src="https://img.shields.io/badge/Pure%20Go-CGO__ENABLED%3D0-0284C7?style=flat-square&logo=go&logoColor=white" alt="Pure Go" />
+  <img src="https://img.shields.io/badge/FFI-ebitengine%2Fpurego-0F766E?style=flat-square&logo=github&logoColor=white" alt="purego" />
+</p>
+
+<p>
+  <strong>UI Framework &amp; GPU Rendering</strong><br />
+  <a href="https://github.com/egoist/mygo"><img src="https://img.shields.io/badge/UI%20Framework-egoist%2Fmygo%20v0.10-0EA5E9?style=flat-square&logo=github&logoColor=white" alt="egoist/mygo" /></a>
+  <img src="https://img.shields.io/badge/Shaders-Kage%20GPU-7C3AED?style=flat-square" alt="Kage GPU Shaders" />
+  <img src="https://img.shields.io/badge/Windows%20GPU-Direct3D%2011%20%C2%B7%20FP16%20HDR-1E293B?style=flat-square" alt="Direct3D 11" />
+  <img src="https://img.shields.io/badge/macOS%20GPU-Metal-1E293B?style=flat-square&logo=apple&logoColor=white" alt="Metal" />
+  <img src="https://img.shields.io/badge/Linux%20GPU-OpenGL-1E293B?style=flat-square&logo=opengl&logoColor=white" alt="OpenGL" />
+  <img src="https://img.shields.io/badge/Typography-go--text%2Ftypesetting-475569?style=flat-square" alt="go-text/typesetting" />
+</p>
+
+<p>
+  <strong>Native OS Interop &amp; Pure-Go Codec Stack</strong><br />
+  <img src="https://img.shields.io/badge/Windows%20Native-DWM%20Dark%20Acrylic%20%C2%B7%20WIC%20COM-0369A1?style=flat-square" alt="Windows DWM and WIC" />
+  <img src="https://img.shields.io/badge/AVIF-gav1d-0D9488?style=flat-square" alt="gav1d" />
+  <img src="https://img.shields.io/badge/HEIC%2FHEIF-h265-0D9488?style=flat-square" alt="h265" />
+  <img src="https://img.shields.io/badge/JPEG%20XL-jxl-0D9488?style=flat-square" alt="jxl" />
+  <img src="https://img.shields.io/badge/DDS%2FJXR%2FKRA%2FQOI%2FTGA-picsetgo-0D9488?style=flat-square" alt="picsetgo" />
+  <img src="https://img.shields.io/badge/Raster-golang.org%2Fx%2Fimage-00ADD8?style=flat-square&logo=go&logoColor=white" alt="x/image" />
+</p>
+
+| Layer | Technologies | Role in `aicsiy` |
+| :--- | :--- | :--- |
+| **Core Language** | `Go 1.27+` (`CGO_ENABLED=0`) | Zero-CGO single static binary, lock-free concurrency, low-pause GC tuning (`GOGC=200`, `GOMEMLIMIT=1.5GiB`). |
+| **UI & Windowing** | [`egoist/mygo`](https://github.com/egoist/mygo), `go-text/typesetting` | Immediate-mode native GPU UI layout, multi-instance windows, HiDPI CJK/EN text shaping, native file dialogs & clipboard. |
+| **GPU & Shaders** | `Kage` (`grade.kage`, Liquid Glass), `Direct3D 11` / `Metal` / `OpenGL` | 120Hz real-time optical refraction, color grading, curves, 6-band HSL, clipping overlay, and FP16 scRGB HDR swap chain. |
+| **OS Integration** | `ebitengine/purego`, Win32 `DWM` / `WIC` COM vtables | Zero-CGO native Windows 11 Dark Acrylic, persistent WIC SIMD decoding, full-sensor camera RAW, JumpList & HKCU file associations. |
+| **Codec Pipeline** | `gav1d`, `h265`, `jxl`, `picsetgo`, `golang.org/x/image`, custom pure-Go | 28-format native decoding including AVIF, HEIC, JPEG XL, OpenEXR, tiled SVG, APNG, DDS, TGA, QOI, KRA, and 9 RAWs. |
+| **Color Science** | Custom `internal/radiance` & `internal/imgmeta` | CICP / PQ / HLG / linear OpenEXR / ISO 21496-1 Gain-Map processing, Oklab K-Means++ palette extraction, and zero-dep EXIF/RAW parsing. |
+
+---
+
+## Supported Formats
+
+All **28 formats** are verified by automated regression tests against the CC0/open-licensed high-resolution corpus in [`testdata/samples/`](testdata/samples/README.md).
 
 | Category | Formats | Notes |
 | :--- | :--- | :--- |
@@ -46,19 +172,21 @@ Inspired by r-906's *"あなたしか見えないの" (All I Can See Is You)*, *
 | **Animated & Vector** | `GIF`, `APNG`, `Animated WebP`, `SVG` | Hardware-accelerated playback; zoom-invariant tiled SVG rendering. |
 | **Next-Gen & Pro** | `AVIF`, `HEIC`, `HEIF`, `JPEG XL (JXL)`, `OpenEXR`, `JPEG XR (JXR)`, `DDS`, `TGA`, `QOI`, `Krita (KRA)` | Native WIC acceleration for 8-bit SDR `HEIC / JXR`; pure-Go `gav1d` / `h265` / `jxl` for 10/12-bit, sequences & HDR. |
 | **Native HDR** | Linear `EXR`, CICP `PQ / HLG` (`PNG / HEIC / AVIF / JXL`), ISO 21496-1 `Gain-Map AVIF` | Direct GPU shader decoding on FP16 scRGB swap chain (Windows HDR); automatic tone mapping on SDR displays. |
-| **Camera RAW (9)** | `CR2`, `CR3`, `NEF`, `ARW`, `DNG`, `RAF`, `ORF`, `RW2`, `PEF` | Instant `<10ms` embedded preview -> seamless in-place full-sensor development via Windows `Microsoft Raw Image Decoder` / WIC. |
+| **Camera RAW (9)** | `CR2`, `CR3`, `NEF`, `ARW`, `DNG`, `RAF`, `ORF`, `RW2`, `PEF` | Instant `<10ms` embedded preview upgrading seamlessly in-place to full-sensor development via Windows `Microsoft Raw Image Decoder` / WIC. |
 
 ---
 
 ## Performance Architecture
 
-Every millisecond between double-clicking a photo and pixel-on-screen is engineered for zero perceived latency—strictly in pure Go:
+Every millisecond between double-clicking a photo and pixels-on-screen is engineered for zero perceived latency—strictly in pure Go:
 
-- **Concurrent Cold Start**: Primary Frame-1 shaders (`stagePill` + `grade.kage`) precompile & load `.dxbc` disk caches in parallel with Win32/D3D11 window creation; unmodified SDR photos fall back to a 0ms hardware texture path if shader compilation is still warming.
-- **0.05ms Huge-Folder Open**: Opening a photo inside a 10,000-image directory primes and decodes the active photo immediately while scanning sibling files asynchronously (`OpenPathsFast`).
-- **Persistent WIC Pool & L3 Strip Streaming**: Locked-thread COM worker pool reuses `IWICImagingFactory` and pooled 256-row strip buffers (`sync.Pool`) with bounds-check-eliminated parallel unpacking—decoding a 5K JPEG (`5278×3519`) in **~48ms** (`3.1×` faster than Go stdlib) and generating thumbnails in **~1ms**.
-- **Directional Prefetch & Zero-Flash Switching**: Asymmetric momentum window (`[0, +1, +2, -1, +3, +4, -2]`) adapts to navigation direction; background Fit mipmaps (`≤1280px`) keep main-thread `DisplayBitmap` at `0ms`; cached thumbnails bridge cold switches at `0ms` with `<90ms` quiet spinner suppression.
-- **120Hz Grading Telemetry**: Precomputed `GradeEvaluator` hoists recipe constants outside pixel loops, keeping live graded 128-bin histograms at **~0.5ms** per frame.
+| Stage | Engineering Mechanism | Performance Target / Result |
+| :--- | :--- | :--- |
+| **Cold Start** | Concurrent precompilation of Frame-1 shaders (`stagePill` + `grade.kage`) with `.dxbc` disk cache; 0ms direct hardware texture fallback while warming. | Zero Frame-1 stall |
+| **Huge-Folder Open** | `OpenPathsFast` decodes the target photo immediately while scanning & naturally sorting sibling directory files asynchronously. | **~0.05ms** prime in 10k-file folders |
+| **High-Res Decode** | Persistent locked-thread WIC COM pool reusing `IWICImagingFactory` + L3-friendly `sync.Pool` 256-row strip buffers & bounds-check-free parallel unpacking. | **~48ms** for 5K JPEG (`5278×3519`, `3.1×` stdlib); **~1ms** thumbnails |
+| **Photo Switching** | Asymmetric directional prefetch (`[0, +1, +2, -1, +3, +4, -2]`), background Fit mipmaps (`≤1280px`), 0ms cached-thumb bridging & `<90ms` quiet spinner suppression. | **0ms** main-thread `DisplayBitmap` & zero flash |
+| **120Hz Grading** | `GradeEvaluator` hoists recipe constants & color matrices out of pixel loops; parallelized EXR & WYSIWYG CPU export. | **~0.5ms** live 128-bin graded histogram per frame |
 
 ---
 
@@ -86,30 +214,38 @@ All shortcuts can be inspected or customized in **Settings → Shortcuts (`Ctrl+
 
 ## Build & Test
 
-### Requirements
-- **Go 1.24+** (`CGO_ENABLED=0` — no GCC, MinGW, MSVC, or CMake required)
+### Prerequisites
+- **Go 1.27+** (`CGO_ENABLED=0` — no GCC, MinGW, MSVC, or CMake required)
 - **Windows 10/11** recommended for full D3D11 Dark Acrylic, WIC RAW/HEIC/JXR acceleration, and FP16 HDR
 
-```powershell
-# 1. Windows pure-Go release with native HDR support (applies patches/mygo-hdr.patch into OS cache)
-powershell -ExecutionPolicy Bypass -File scripts/build.ps1
+### 1. Windows Pure-Go Release (with Native FP16 HDR)
 
-# 2. Run full test suite (all packages, headless UI tests, 28-format compatibility & export parity)
-$env:CGO_ENABLED = "0"
-go test -modfile build/go.hdr.mod -count=1 ./...
-go test -modfile build/go.hdr.mod -tags aicsiy_hdrtest ./internal/editor
+```powershell
+# Applies patches/mygo-hdr.patch into OS module cache and builds build/aicsiy.exe (~17.5 MB)
+powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 ```
 
+### 2. Zero-Patch & Cross-Platform Builds
+
 ```bash
-# Standard zero-patch build (works out of the box without running build.ps1)
+# Standard zero-patch Windows build (works out of the box without running build.ps1)
 CGO_ENABLED=0 go build -trimpath -tags "mygo_nowebview,mygo_noinspector,mygo_nodownload" -ldflags="-s -w -H=windowsgui" -o build/aicsiy.exe ./cmd/aicsiy
 
-# Cross-compile for macOS / Linux (CGO_ENABLED=0)
+# Cross-compile for macOS / Linux (Pure Go)
 GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -tags "mygo_noinspector,mygo_nodownload" -ldflags="-s -w" -o build/aicsiy-darwin-arm64 ./cmd/aicsiy
 GOOS=linux  GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -tags "mygo_noinspector,mygo_nodownload" -ldflags="-s -w" -o build/aicsiy-linux-amd64  ./cmd/aicsiy
 
 # Optional: regenerate multi-DPI icon.ico and Windows PE .syso resources
 go run scripts/genicon.go
+```
+
+### 3. Run Full Test Suite
+
+```powershell
+# All packages, headless UI tests, 28-format compatibility & WYSIWYG export parity
+$env:CGO_ENABLED = "0"
+go test -modfile build/go.hdr.mod -count=1 ./...
+go test -modfile build/go.hdr.mod -tags aicsiy_hdrtest ./internal/editor
 ```
 
 ---
@@ -119,6 +255,7 @@ go run scripts/genicon.go
 ```text
 aicsiy/
 ├── cmd/aicsiy/          # Entry point, window lifecycle, CLI fast-open & Windows JumpList
+├── docs/screenshots/    # Bilingual (en/ & zh/) HiDPI software showcase captures
 ├── internal/
 │   ├── app/             # Application state, async playlist hydration, settings & shortcuts
 │   ├── cache/           # Directional RingCache, async ThumbStore, Oklab palette & histograms
@@ -132,12 +269,15 @@ aicsiy/
 │   └── wincom/          # Minimal pure-Go COM vtable helpers for Windows WIC
 ├── patches/             # Lean local patch (mygo-hdr.patch) for FP16 HDR & GPU16 textures
 ├── resources/           # Embedded application icon & Windows PE resources
-└── scripts/             # Pure-Go patch applier, release build & icon generator
+├── scripts/             # Pure-Go patch applier, release build & icon generator
+└── testdata/samples/    # 28-format CC0/open-licensed high-resolution test corpus
 ```
 
 ---
 
-## Credits
+## Changelog & Credits
 
-- Built with [`egoist/mygo`](https://github.com/egoist/mygo) — native Go GPU UI framework.
-- Title inspired by r-906 — *"あなたしか見えないの" (All I Can See Is You)*.
+- **Release Notes**: See [CHANGELOG.md](CHANGELOG.md) for detailed bilingual version history.
+- **Sample Attribution**: See [testdata/samples/README.md](testdata/samples/README.md) for upstream sources and CC0 / Public Domain / BSD-3-Clause notices.
+- **Native GPU UI**: Built with [`egoist/mygo`](https://github.com/egoist/mygo).
+- **Name Inspiration**: r-906 — *"あなたしか見えないの" (All I Can See Is You)*.
