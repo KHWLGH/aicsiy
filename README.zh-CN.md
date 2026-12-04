@@ -62,9 +62,15 @@
 ## 界面展示
 
 <p align="center">
-  <img src="docs/screenshots/zh/viewer.webp" alt="aicsiy 暗房看图与液态玻璃界面" width="100%" />
+  <img src="docs/screenshots/zh/viewer.webp" alt="aicsiy 普通暗房看图与液态玻璃界面" width="100%" />
   <br />
-  <sub><strong>暗房看图与液态玻璃</strong> — 根据照片主色生成的氛围流光背景、分层 GPU 液态玻璃胶囊顶栏与底部胶片条。</sub>
+  <sub><strong>暗房看图与液态玻璃</strong> — 根据照片主色生成的氛围流光背景、分层 GPU 液态玻璃胶囊顶栏、底部胶片条与快捷操作栏。</sub>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/pure-canvas.webp" alt="aicsiy 纯看图 / 纯画布模式" width="100%" />
+  <br />
+  <sub><strong>纯看图模式（<code>Tab</code>）</strong> — 一键隐去全部顶栏、底栏、胶片条与窗口按钮，画面纵向贴边铺满，真正做到「眼里只有画面本身」的零遮挡沉浸观片体验（鼠标移至底部时自动浮现退出胶囊）。</sub>
 </p>
 
 <table>

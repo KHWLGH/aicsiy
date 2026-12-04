@@ -64,7 +64,13 @@ Inspired by r-906's *"あなたしか見えないの" (All I Can See Is You)*, *
 <p align="center">
   <img src="docs/screenshots/en/viewer.webp" alt="aicsiy Darkroom Viewer with Ambient Glow and Liquid Glass" width="100%" />
   <br />
-  <sub><strong>Darkroom Viewer &amp; Liquid Glass</strong> — Ambient Glow aura extracted from the active photo, floating Liquid Glass capsules, and bottom filmstrip.</sub>
+  <sub><strong>Darkroom Viewer &amp; Liquid Glass</strong> — Ambient Glow aura extracted from the active photo, floating Liquid Glass capsules, bottom filmstrip, and quick action bar.</sub>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/pure-canvas.webp" alt="aicsiy Pure Canvas Mode" width="100%" />
+  <br />
+  <sub><strong>Pure Canvas Mode (<code>Tab</code>)</strong> — Hides all floating toolbars, filmstrip, and window chrome so the photograph fills the stage edge-to-edge with zero occlusion—<em>All I Can See Is You</em> (move cursor to the bottom edge to reveal the exit pill).</sub>
 </p>
 
 <table>
