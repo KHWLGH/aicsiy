@@ -511,6 +511,19 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 				})
 			})
 			settingsDivider(c)
+			settingsControlRow(c, "set-open-view", tr.SetOpenViewTitle, segStdW == 0, func() {
+				settingsSegBar(c, segStdW, false, []settingsSegOption{
+					{key: "ov-opt-standard", label: tr.OpenViewStandard, active: st.Settings.OpenView == app.OpenViewStandard, onTap: func() {
+						st.Settings.OpenView = app.OpenViewStandard
+						st.PersistSettings()
+					}},
+					{key: "ov-opt-pure", label: tr.OpenViewPureCanvas, active: st.Settings.OpenView == app.OpenViewPureCanvas, onTap: func() {
+						st.Settings.OpenView = app.OpenViewPureCanvas
+						st.PersistSettings()
+					}},
+				})
+			})
+			settingsDivider(c)
 			settingsControlRow(c, "set-wheel", tr.SetWheelTitle, segStdW == 0, func() {
 				settingsSegBar(c, segStdW, false, []settingsSegOption{
 					{key: "wh-opt-zoom", label: tr.WheelOptZoom, active: st.Settings.WheelMode == app.WheelZoom, onTap: func() {

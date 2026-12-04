@@ -561,6 +561,9 @@ type Strings struct {
 	OpenOptAsk            string
 	OpenOptReplace        string
 	OpenOptNewWin         string
+	SetOpenViewTitle      string
+	OpenViewStandard      string
+	OpenViewPureCanvas    string
 	OpenChoiceTitle       string
 	OpenChoiceDescFmt     string
 	OpenChoiceMultiFmt    string
@@ -1107,6 +1110,9 @@ var zhStrings = Strings{
 	OpenOptAsk:            "每次询问",
 	OpenOptReplace:        "替换当前",
 	OpenOptNewWin:         "新建窗口",
+	SetOpenViewTitle:      "打开模式",
+	OpenViewStandard:      "标准看图",
+	OpenViewPureCanvas:    "纯画布",
 	OpenChoiceTitle:       "选择打开方式",
 	OpenChoiceDescFmt:     "当前窗口已有画面，如何打开「%s」？",
 	OpenChoiceMultiFmt:    "当前窗口已有画面，如何打开所选的 %d 项内容？",
@@ -1653,6 +1659,9 @@ var enStrings = Strings{
 	OpenOptAsk:            "Ask",
 	OpenOptReplace:        "Replace",
 	OpenOptNewWin:         "New Window",
+	SetOpenViewTitle:      "Open Mode",
+	OpenViewStandard:      "Standard",
+	OpenViewPureCanvas:    "Pure Canvas",
 	OpenChoiceTitle:       "Open Image",
 	OpenChoiceDescFmt:     "An image is already open. How would you like to open \"%s\"?",
 	OpenChoiceMultiFmt:    "An image is already open. How would you like to open %d items?",

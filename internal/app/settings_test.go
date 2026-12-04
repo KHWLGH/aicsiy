@@ -227,3 +227,98 @@ func TestNormalizeHexColorValidation(t *testing.T) {
 		t.Fatalf("NormalizeHexColor(38bdf8) = (%d,%d,%d,%q,%v)", r, g, b, norm, ok)
 	}
 }
+
+func TestOpenViewModePersistenceSanitizeAndOpenBehavior(t *testing.T) {
+	def := DefaultSettings()
+	if def.OpenView != OpenViewStandard {
+		t.Fatalf("expected default OpenViewStandard, got %v", def.OpenView)
+	}
+
+	// Persistence round-trip
+	cfgPath := filepath.Join(t.TempDir(), "settings.json")
+	cfg := DefaultSettings()
+	cfg.OpenView = OpenViewPureCanvas
+	if err := SaveSettings(cfgPath, cfg); err != nil {
+		t.Fatalf("SaveSettings failed: %v", err)
+	}
+	reloaded := LoadSettings(cfgPath)
+	if reloaded.OpenView != OpenViewPureCanvas {
+		t.Fatalf("expected OpenViewPureCanvas after reload, got %v", reloaded.OpenView)
+	}
+
+	// Sanitize clamps out-of-range values cleanly
+	bad := Settings{OpenView: OpenViewMode(99)}
+	bad.Sanitize()
+	if bad.OpenView != OpenViewStandard {
+		t.Fatalf("expected invalid OpenView(99) to sanitize to OpenViewStandard, got %v", bad.OpenView)
+	}
+
+	// Create two dummy images in a temp folder
+	dir := t.TempDir()
+	img1 := filepath.Join(dir, "01.png")
+	img2 := filepath.Join(dir, "02.png")
+	for _, p := range []string{img1, img2} {
+		if err := os.WriteFile(p, []byte{0x89, 'P', 'N', 'G'}, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	st := NewState(nil)
+	st.LoadUserSettings(cfgPath, nil)
+
+	// 1. OpenPath with OpenViewPureCanvas enters Pure Canvas
+	if err := st.OpenPath(img1); err != nil {
+		t.Fatalf("OpenPath failed: %v", err)
+	}
+	if !st.PureCanvas {
+		t.Fatalf("expected OpenPath with OpenViewPureCanvas to enter PureCanvas")
+	}
+
+	// 2. Folder navigation preserves current PureCanvas state (both on and after manual Tab toggle)
+	if !st.NextImage() || !st.PureCanvas {
+		t.Fatalf("expected NextImage to keep PureCanvas=true, got %v", st.PureCanvas)
+	}
+	st.TogglePureCanvas()
+	if st.PureCanvas {
+		t.Fatalf("expected TogglePureCanvas to exit PureCanvas")
+	}
+	if !st.PrevImage() || st.PureCanvas {
+		t.Fatalf("expected PrevImage to preserve manual PureCanvas=false, got %v", st.PureCanvas)
+	}
+
+	// 3. OpenPathsFast & multi-path OpenPaths also honor OpenViewPureCanvas
+	st.CloseImage()
+	if st.PureCanvas {
+		t.Fatalf("expected CloseImage to reset PureCanvas=false")
+	}
+	if !st.OpenPathsFast([]string{img1}) || !st.PureCanvas {
+		t.Fatalf("expected OpenPathsFast with OpenViewPureCanvas to enter PureCanvas")
+	}
+	st.TogglePureCanvas()
+	if !st.OpenPaths([]string{img1, img2}) || !st.PureCanvas {
+		t.Fatalf("expected multi-path OpenPaths with OpenViewPureCanvas to enter PureCanvas")
+	}
+
+	// 4. Reloading via OpenPath while in Quick Edit must NOT force PureCanvas
+	st.EnterQuickEdit(false)
+	if st.PureCanvas {
+		t.Fatalf("expected EnterQuickEdit to clear PureCanvas")
+	}
+	if err := st.OpenPath(img1); err != nil {
+		t.Fatalf("OpenPath in QuickEdit failed: %v", err)
+	}
+	if st.PureCanvas {
+		t.Fatalf("expected OpenPath during QuickEdit not to force PureCanvas")
+	}
+	st.ExitQuickEdit()
+
+	// 5. Switching back to OpenViewStandard enters Standard mode on new open even if PureCanvas was active
+	st.Settings.OpenView = OpenViewStandard
+	st.PureCanvas = true
+	if err := st.OpenPath(img2); err != nil {
+		t.Fatalf("OpenPath(Standard) failed: %v", err)
+	}
+	if st.PureCanvas {
+		t.Fatalf("expected OpenPath with OpenViewStandard to open in Standard mode (PureCanvas=false)")
+	}
+}

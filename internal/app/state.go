@@ -265,6 +265,7 @@ func (s *State) OpenPath(target string) error {
 		return nil
 	}
 	s.navDir = 1
+	s.applyOpenViewMode()
 	s.onActiveChanged()
 	return nil
 }
@@ -289,6 +290,7 @@ func (s *State) OpenPathsFast(paths []string) bool {
 			s.clearPendingHydration()
 			s.navDir = 1
 			s.Playlist.OpenSingle(abs)
+			s.applyOpenViewMode()
 			s.onActiveChanged()
 
 			go func(target string, expectGen uint64) {
@@ -423,8 +425,18 @@ func (s *State) OpenPaths(paths []string) bool {
 		return false
 	}
 	s.navDir = 1
+	s.applyOpenViewMode()
 	s.onActiveChanged()
 	return true
+}
+
+// applyOpenViewMode applies the user's configured OpenView (Standard Viewing vs Pure Canvas)
+// when opening images in Inspect mode, without disturbing active editing or folder navigation.
+func (s *State) applyOpenViewMode() {
+	if s.Mode != ModeInspect {
+		return
+	}
+	s.PureCanvas = s.Settings.OpenView == OpenViewPureCanvas
 }
 
 // MaterializeClipboardTargets reads image files or writes clipboard PNG bytes to a temp file,

@@ -3659,25 +3659,28 @@ func TestSettingsAlignedSegmentedLayoutAndCustomizableShortcutsSync(t *testing.T
 
 	rAsk, ok1 := tt.Find(tr.OpenOptAsk)
 	rNewWin, ok2 := tt.Find(tr.OpenOptNewWin)
+	rViewStd, okView1 := tt.Find(tr.OpenViewStandard)
+	rViewPure, okView2 := tt.Find(tr.OpenViewPureCanvas)
 	rWheelZoom, ok3 := tt.Find(tr.WheelOptZoom)
 	rWheelNav, ok4 := tt.Find(tr.WheelOptNav)
 	rInitFit, ok5 := tt.Find(tr.DefZoomFit)
 	rInitActual, ok6 := tt.Find(tr.DefZoomActual)
-	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 {
-		t.Fatalf("missing segmented option pills in Settings -> Viewing: %v %v %v %v %v %v", ok1, ok2, ok3, ok4, ok5, ok6)
+	if !ok1 || !ok2 || !okView1 || !okView2 || !ok3 || !ok4 || !ok5 || !ok6 {
+		t.Fatalf("missing segmented option pills in Settings -> Viewing: %v %v %v %v %v %v %v %v", ok1, ok2, okView1, okView2, ok3, ok4, ok5, ok6)
 	}
-	if math.Abs(float64(rAsk.X-rWheelZoom.X)) > 1.5 || math.Abs(float64(rAsk.X-rInitFit.X)) > 1.5 {
-		t.Fatalf("segmented bars left edge misaligned (staircase regression): ask.X=%.1f wheel.X=%.1f init.X=%.1f", rAsk.X, rWheelZoom.X, rInitFit.X)
+	if math.Abs(float64(rAsk.X-rViewStd.X)) > 1.5 || math.Abs(float64(rAsk.X-rWheelZoom.X)) > 1.5 || math.Abs(float64(rAsk.X-rInitFit.X)) > 1.5 {
+		t.Fatalf("segmented bars left edge misaligned (staircase regression): ask.X=%.1f openView.X=%.1f wheel.X=%.1f init.X=%.1f", rAsk.X, rViewStd.X, rWheelZoom.X, rInitFit.X)
 	}
 	right1 := rNewWin.X + rNewWin.W
+	rightView := rViewPure.X + rViewPure.W
 	right2 := rWheelNav.X + rWheelNav.W
 	right3 := rInitActual.X + rInitActual.W
-	if math.Abs(float64(right1-right2)) > 1.5 || math.Abs(float64(right1-right3)) > 1.5 {
-		t.Fatalf("segmented bars right edge misaligned: r1=%.1f r2=%.1f r3=%.1f", right1, right2, right3)
+	if math.Abs(float64(right1-rightView)) > 1.5 || math.Abs(float64(right1-right2)) > 1.5 || math.Abs(float64(right1-right3)) > 1.5 {
+		t.Fatalf("segmented bars right edge misaligned: r1=%.1f rView=%.1f r2=%.1f r3=%.1f", right1, rightView, right2, right3)
 	}
-	if math.Abs(float64(rWheelZoom.W-rWheelNav.W)) > 1.5 || math.Abs(float64(rInitFit.W-rInitActual.W)) > 1.5 {
-		t.Fatalf("expected equal segment widths inside each segmented bar: wheel=(%.1f, %.1f) init=(%.1f, %.1f)",
-			rWheelZoom.W, rWheelNav.W, rInitFit.W, rInitActual.W)
+	if math.Abs(float64(rViewStd.W-rViewPure.W)) > 1.5 || math.Abs(float64(rWheelZoom.W-rWheelNav.W)) > 1.5 || math.Abs(float64(rInitFit.W-rInitActual.W)) > 1.5 {
+		t.Fatalf("expected equal segment widths inside each segmented bar: openView=(%.1f, %.1f) wheel=(%.1f, %.1f) init=(%.1f, %.1f)",
+			rViewStd.W, rViewPure.W, rWheelZoom.W, rWheelNav.W, rInitFit.W, rInitActual.W)
 	}
 	dumpShot(tt, "settings_viewing_aligned.png")
 
@@ -4031,5 +4034,87 @@ func TestInspectorFullTextWrapSettingsRailSpacingAndHiDPIZoomStops(t *testing.T)
 	}
 	if got := st.Viewport.Percent(st.StageW, st.StageH, float32(asset.Width), float32(asset.Height), st.ActiveInsets()); got != 100 {
 		t.Fatalf("expected 100%% readout after clicking 1× on 200%% HiDPI, got %d%%", got)
+	}
+}
+
+func TestSettingsOpenViewModeToggleAndOpenFlow(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "settings.json")
+	imgPath := filepath.Join(dir, "sample.png")
+	src := image.NewRGBA(image.Rect(0, 0, 120, 80))
+	for y := 0; y < 80; y++ {
+		for x := 0; x < 120; x++ {
+			src.SetRGBA(x, y, color.RGBA{R: 32, G: 140, B: 210, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, src); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(imgPath, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.LoadUserSettings(cfgPath, []string{"zh-Hans"})
+	uiApp := NewAppUI(st)
+
+	tt := myui.NewTester(uiApp.View, 1280, 820)
+	tt.SetDark(true)
+	tt.Frame()
+
+	tr := uiApp.tr()
+	st.SettingsOpen = true
+	st.SettingsCat = app.SettingsViewing
+	tt.Advance(160 * time.Millisecond)
+	tt.Frame()
+
+	if !tt.HasText(tr.SetOpenViewTitle) {
+		t.Fatalf("expected Settings -> Viewing to display %q", tr.SetOpenViewTitle)
+	}
+	if err := tt.Click(tr.OpenViewPureCanvas); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.OpenViewPureCanvas, err)
+	}
+	tt.Frame()
+	if st.Settings.OpenView != app.OpenViewPureCanvas {
+		t.Fatalf("expected clicking Pure Canvas to set OpenViewPureCanvas, got %v", st.Settings.OpenView)
+	}
+	st.SettingsOpen = false
+	tt.Frame()
+
+	// Opening an image now enters Pure Canvas automatically
+	if !st.OpenPaths([]string{imgPath}) {
+		t.Fatalf("OpenPaths failed")
+	}
+	tt.Frame()
+	if !st.PureCanvas {
+		t.Fatalf("expected opening image with OpenViewPureCanvas to enter PureCanvas=true")
+	}
+
+	// Switch back to Standard Viewing in Settings and reopen -> Standard mode
+	st.SettingsOpen = true
+	st.SettingsCat = app.SettingsViewing
+	tt.Frame()
+	if err := tt.Click(tr.OpenViewStandard); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.OpenViewStandard, err)
+	}
+	tt.Frame()
+	if st.Settings.OpenView != app.OpenViewStandard {
+		t.Fatalf("expected clicking Standard to set OpenViewStandard, got %v", st.Settings.OpenView)
+	}
+	st.SettingsOpen = false
+	if !st.OpenPaths([]string{imgPath}) {
+		t.Fatalf("reopen OpenPaths failed")
+	}
+	tt.Frame()
+	if st.PureCanvas {
+		t.Fatalf("expected opening image with OpenViewStandard to enter PureCanvas=false")
+	}
+
+	app.FlushPendingSettings()
+	persisted := app.LoadSettings(cfgPath)
+	if persisted.OpenView != app.OpenViewStandard {
+		t.Fatalf("expected persisted OpenViewStandard, got %v", persisted.OpenView)
 	}
 }

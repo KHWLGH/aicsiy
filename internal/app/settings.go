@@ -39,6 +39,14 @@ const (
 	OpenInNewWindow                          // Launch an independent window and keep current image untouched
 )
 
+// OpenViewMode controls the initial viewing mode when opening an image.
+type OpenViewMode uint8
+
+const (
+	OpenViewStandard   OpenViewMode = iota // Standard viewing mode with floating Liquid Glass chrome (default)
+	OpenViewPureCanvas                     // Pure Canvas mode (zero-occlusion canvas, Tab to toggle)
+)
+
 // SettingsCat identifies a section in the dedicated Settings Center screen.
 type SettingsCat uint8
 
@@ -63,6 +71,7 @@ type Settings struct {
 	IncreaseContrast   bool          `json:"increase_contrast"`     // Apple Accessibility: sharpens rims & hairline borders
 	WheelMode          WheelBehavior  `json:"wheel_mode"`           // 0=Zoom, 1=Prev/Next Image
 	OpenTarget         OpenTargetMode `json:"open_target"`          // 0=Ask, 1=Replace Current, 2=New Window
+	OpenView           OpenViewMode   `json:"open_view"`            // 0=Standard Viewing, 1=Pure Canvas
 	DefaultActual      bool           `json:"default_actual"`       // false=Fit Safe Stage, true=1:1 Actual Pixels
 	Pixelated           bool           `json:"pixelated"`             // Nearest-neighbor crisp pixel zoom
 	ShowAlphaGrid       bool           `json:"show_alpha_grid"`       // Show subtle checkerboard strictly inside transparent image bounds
@@ -107,6 +116,7 @@ func DefaultSettings() Settings {
 		IncreaseContrast:    false,
 		WheelMode:           WheelZoom,
 		OpenTarget:          OpenAskEveryTime,
+		OpenView:            OpenViewStandard,
 		DefaultActual:       false,
 		Pixelated:           false,
 		ShowAlphaGrid:       true,
@@ -162,6 +172,9 @@ func (s *Settings) Sanitize() {
 	}
 	if s.OpenTarget > OpenInNewWindow {
 		s.OpenTarget = OpenAskEveryTime
+	}
+	if s.OpenView > OpenViewPureCanvas {
+		s.OpenView = OpenViewStandard
 	}
 	switch s.ExportFormat {
 	case "auto", ".png", ".jpg", ".avif", ".jxl":
