@@ -88,9 +88,8 @@ func decodeTIFFPage(path string, data []byte, size int64, page int) (*Asset, err
 				origW, origH = origH, origW
 			}
 		}
-		bmp := ui.NewBitmap(rgba)
-		w, h := bmp.Size()
-		oversized := origW > w || origH > h
+		overview, fullRaster, w, h, oversized := attachTiledDisplayRGBA(rgba, origW, origH)
+		bmp := ui.NewBitmap(overview)
 		asset = &Asset{
 			Path:         path,
 			Format:       FormatTIFF,
@@ -106,10 +105,12 @@ func decodeTIFFPage(path string, data []byte, size int64, page int) (*Asset, err
 			Channels:     channels,
 			ColorProfile: colorProf,
 			Bitmap:       bmp,
-			base:         rgba,
+			base:         overview,
+			fullRaster:   fullRaster,
 		}
-		if oversized {
-			asset.Warnings = append(asset.Warnings, fmt.Sprintf("GPU %dx%d", w, h))
+		if oversized && fullRaster == nil {
+			bw, bh := bmp.Size()
+			asset.Warnings = append(asset.Warnings, fmt.Sprintf("GPU %dx%d", bw, bh))
 		}
 	} else {
 		img, err := tiff.Decode(bytes.NewReader(pageData))

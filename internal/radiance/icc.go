@@ -13,17 +13,19 @@ import (
 	"unicode/utf16"
 )
 
-// ICCProfile represents a parsed ICC v2/v4 Matrix+TRC RGB color profile.
+// ICCProfile represents a parsed ICC v2/v4 Matrix+TRC or 3D/4D LUT color profile.
 type ICCProfile struct {
 	Raw         []byte
 	Description string
 	ColorSpace  string // "RGB ", "GRAY", "CMYK"
 	PCS         string // "XYZ ", "Lab "
 	HasMatrix   bool
-	ToXYZD50    matrix       // RGB linear -> PCS XYZ (D50)
-	FromXYZD50  matrix       // PCS XYZ (D50) -> RGB linear
+	ToXYZD50    matrix          // RGB linear -> PCS XYZ (D50)
+	FromXYZD50  matrix          // PCS XYZ (D50) -> RGB linear
 	InLUT       [3][256]float64 // Encoded [0..255] -> linear [0..1]
 	OutLUT      [3][4097]uint8  // Linear [0..1] -> encoded [0..255]
+	A2B0        *ICCLUT         // Optional Device -> PCS LUT (RGB 3D or CMYK 4D)
+	B2A0        *ICCLUT         // Optional PCS -> Device LUT (Display 3D)
 	isSRGB      bool
 }
 
@@ -40,6 +42,7 @@ type ICCTransform struct {
 	inLUT  [3][256]float64
 	mat    matrix
 	outLUT [3][4097]uint8
+	lut3D  *[lut3DGrid * lut3DGrid * lut3DGrid][3]uint8
 	noop   bool
 }
 
@@ -151,6 +154,17 @@ func ParseICC(data []byte) (*ICCProfile, bool) {
 		}
 	}
 
+	if a2b, ok := tags["A2B0"]; ok {
+		if lut, ok := parseICCLUT(a2b); ok {
+			p.A2B0 = lut
+		}
+	}
+	if b2a, ok := tags["B2A0"]; ok {
+		if lut, ok := parseICCLUT(b2a); ok {
+			p.B2A0 = lut
+		}
+	}
+
 	if p.Description == "" {
 		if p.isSRGB {
 			p.Description = "sRGB"
@@ -189,14 +203,22 @@ func checkIsSRGBProfile(p *ICCProfile) bool {
 }
 
 // BuildColorTransform creates an RGB color transform from srcICC to dstICC (nil dstICC = sRGB; nil srcICC = sRGB).
+// Supports both Matrix+TRC fast paths and 3D LUT (A2B0/B2A0) profiles seamlessly.
 func BuildColorTransform(srcICC, dstICC *ICCProfile) *ICCTransform {
+	srcHasLUT := srcICC != nil && !srcICC.HasMatrix && srcICC.ColorSpace == "RGB " && srcICC.A2B0 != nil && srcICC.A2B0.InCh == 3
+	dstHasLUT := dstICC != nil && !dstICC.HasMatrix && dstICC.ColorSpace == "RGB " && dstICC.B2A0 != nil && dstICC.B2A0.InCh == 3
+
+	// Same profile check (fast no-op when photo already matches monitor profile!)
+	if srcICC != nil && dstICC != nil && bytes.Equal(srcICC.Raw, dstICC.Raw) {
+		return &ICCTransform{noop: true}
+	}
+	if srcHasLUT || dstHasLUT {
+		return buildLUT3DTransform(srcICC, dstICC)
+	}
+
 	srcIsSRGB := srcICC == nil || !srcICC.HasMatrix || srcICC.IsSRGB()
 	dstIsSRGB := dstICC == nil || !dstICC.HasMatrix || dstICC.IsSRGB()
 	if srcIsSRGB && dstIsSRGB {
-		return &ICCTransform{noop: true}
-	}
-	// Same profile check (fast no-op when photo already matches monitor profile!)
-	if srcICC != nil && dstICC != nil && bytes.Equal(srcICC.Raw, dstICC.Raw) {
 		return &ICCTransform{noop: true}
 	}
 
@@ -255,6 +277,20 @@ func absInt(v int) int {
 	return v
 }
 
+func (t *ICCTransform) evalPixel(r8, g8, b8 uint8) (uint8, uint8, uint8) {
+	if t == nil || t.noop {
+		return r8, g8, b8
+	}
+	if t.lut3D != nil {
+		return t.evalLUT3D(r8, g8, b8)
+	}
+	lr, lg, lb := t.inLUT[0][r8], t.inLUT[1][g8], t.inLUT[2][b8]
+	dr := clamp01F(t.mat[0][0]*lr + t.mat[0][1]*lg + t.mat[0][2]*lb)
+	dg := clamp01F(t.mat[1][0]*lr + t.mat[1][1]*lg + t.mat[1][2]*lb)
+	db := clamp01F(t.mat[2][0]*lr + t.mat[2][1]*lg + t.mat[2][2]*lb)
+	return t.outLUT[0][int(dr*4096.0+0.5)], t.outLUT[1][int(dg*4096.0+0.5)], t.outLUT[2][int(db*4096.0+0.5)]
+}
+
 // TransformRGBA applies the ICC color transform in-place to a premultiplied *image.RGBA across all CPU cores.
 func (t *ICCTransform) TransformRGBA(img *image.RGBA) {
 	if t == nil || t.noop || img == nil {
@@ -262,6 +298,35 @@ func (t *ICCTransform) TransformRGBA(img *image.RGBA) {
 	}
 	w, h := img.Rect.Dx(), img.Rect.Dy()
 	if w <= 0 || h <= 0 {
+		return
+	}
+	if t.lut3D != nil {
+		runICCRows(h, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				row := img.Pix[y*img.Stride : y*img.Stride+w*4]
+				for i := 0; i < len(row); i += 4 {
+					a := row[i+3]
+					if a == 0 {
+						continue
+					}
+					r8, g8, b8 := row[i+0], row[i+1], row[i+2]
+					if a < 255 {
+						a32 := uint32(a)
+						r8 = uint8(min((uint32(r8)*255+a32/2)/a32, 255))
+						g8 = uint8(min((uint32(g8)*255+a32/2)/a32, 255))
+						b8 = uint8(min((uint32(b8)*255+a32/2)/a32, 255))
+					}
+					nr, ng, nb := t.evalLUT3D(r8, g8, b8)
+					if a < 255 {
+						a32 := uint32(a)
+						nr = uint8((uint32(nr)*a32 + 127) / 255)
+						ng = uint8((uint32(ng)*a32 + 127) / 255)
+						nb = uint8((uint32(nb)*a32 + 127) / 255)
+					}
+					row[i+0], row[i+1], row[i+2] = nr, ng, nb
+				}
+			}
+		})
 		return
 	}
 	m := t.mat
@@ -770,7 +835,7 @@ func ColorManagementEnabled() bool {
 func SetDisplayICCProfile(raw []byte) bool {
 	var parsed *ICCProfile
 	if len(raw) >= 132 {
-		if p, ok := ParseICC(raw); ok && p.HasMatrix {
+		if p, ok := ParseICC(raw); ok && (p.HasMatrix || (p.ColorSpace == "RGB " && p.B2A0 != nil && p.B2A0.InCh == 3)) {
 			parsed = p
 		}
 	}
@@ -814,7 +879,7 @@ func ApplyImageICC(img *image.RGBA, rawData []byte) string {
 	if !ColorManagementEnabled() || img == nil {
 		return name
 	}
-	dstProf := DisplayICCProfile()
+	dstProf := EffectiveDisplayICCProfile()
 	xf := BuildColorTransform(srcProf, dstProf)
 	if !xf.IsNoop() {
 		xf.TransformRGBA(img)

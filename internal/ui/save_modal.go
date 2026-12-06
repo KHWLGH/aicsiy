@@ -70,7 +70,7 @@ func (a *AppUI) RequestWindowClose(proceed func()) bool {
 }
 
 func (a *AppUI) hasUnsavedEdits() bool {
-	return a.Recipe.IsModified() || a.hasPendingCrop() || a.State.Viewport.Rotation90 != 0 || a.hasAnnotations()
+	return a.Recipe.IsModified() || a.hasPendingCrop() || a.editRotation90 != 0 || a.hasAnnotations()
 }
 
 // UnsavedImageCount returns the total number of images with unsaved edits across the entire window session.
@@ -124,7 +124,10 @@ func (a *AppUI) discardCurrentEdits() {
 	a.cropUI.rulerActive = false
 	a.cropUI.rulerDragging = false
 	a.dial.mode = DialModeStraighten
+	a.editRotation90 = 0
 	a.State.Viewport.Rotation90 = 0
+	a.State.Viewport.FlipH = false
+	a.State.Viewport.FlipV = false
 	a.stage.lastRotation90 = 0
 	a.Annotations.ResetHard()
 	a.annotateUI.SelectedIdx = -1
@@ -208,7 +211,7 @@ func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 		stripEXIF = !a.State.Settings.PreserveMetadata
 	}
 	recipe := a.Recipe
-	rot90 := a.State.Viewport.Rotation90
+	rot90 := a.editRotation90
 	anns := a.Annotations.Clone().Items
 	jpegQ := a.State.Settings.JPEGQuality
 	visualEdited := recipe.HasColorEdits() || recipe.HasGeometryEdits() || recipe.HasResizeEdits() || len(anns) > 0

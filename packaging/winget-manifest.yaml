@@ -1,0 +1,63 @@
+# Winget Manifest Template for aicsiy
+# Generate release artifacts and SHA256 hashes with: powershell -ExecutionPolicy Bypass -File scripts/package.ps1
+PackageIdentifier: aicsiy.aicsiy
+PackageVersion: 0.1.0
+PackageLocale: en-US
+Publisher: aicsiy
+PublisherUrl: https://github.com/KHWLGH/aicsiy
+PackageName: aicsiy
+PackageUrl: https://github.com/KHWLGH/aicsiy
+License: MIT
+ShortDescription: Native pure-Go GPU image viewer, HDR darkroom, and 120Hz quick-edit studio.
+Tags:
+  - image-viewer
+  - photo-viewer
+  - hdr
+  - raw
+  - photo-editor
+  - image-annotation
+FileExtensions:
+  - png
+  - apng
+  - jpg
+  - jpeg
+  - jpe
+  - jfif
+  - webp
+  - gif
+  - bmp
+  - dib
+  - tif
+  - tiff
+  - ico
+  - svg
+  - avif
+  - heic
+  - heif
+  - jxl
+  - exr
+  - psd
+  - dds
+  - tga
+  - qoi
+  - kra
+  - jxr
+  - wdp
+  - hdp
+  - dng
+  - cr2
+  - cr3
+  - nef
+  - arw
+  - raf
+  - orf
+  - rw2
+  - pef
+Installers:
+  - Architecture: x64
+    InstallerType: inno
+    Scope: user
+    InstallerUrl: https://github.com/KHWLGH/aicsiy/releases/download/v0.1.0/aicsiy-v0.1.0-windows-amd64-setup.exe
+    InstallerSha256: <REPLACE_WITH_SHA256_FROM_BUILD_SHA256SUMS_TXT>
+ManifestType: singleton
+ManifestVersion: 1.6.0

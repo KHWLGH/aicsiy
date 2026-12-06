@@ -90,7 +90,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	// 2. Active Image Top-Left Cluster: [Back] + [Image Filename Pill]
 	curPath := st.Playlist.Current()
 	fileName := filepath.Base(curPath)
-	modified := a.Recipe.IsModified() || st.Viewport.Rotation90 != 0 || a.hasAnnotations()
+	modified := a.hasUnsavedEdits()
 
 	restingDrawerW := float32(0)
 	if st.SidebarOpen && !st.PureCanvas {

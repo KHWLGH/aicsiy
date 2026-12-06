@@ -98,3 +98,45 @@ func TestProgressiveRAWOpen(t *testing.T) {
 		t.Fatal("final full-sensor image not published")
 	}
 }
+
+func TestRingCacheSkipBackgroundCloudPlaceholders(t *testing.T) {
+	decoded := make(chan string, 8)
+	rc := NewRingCache(2, 2, func(ctx context.Context, path string) (*decoder.Asset, error) {
+		decoded <- path
+		return &decoder.Asset{Path: path, Width: 32, Height: 32}, nil
+	}, nil)
+	rc.SkipBackground = func(path string) bool {
+		return path == "cloud_next.png"
+	}
+
+	// SyncWindow with cloud_next.png as a background neighbor: must NOT trigger download/decode.
+	rc.SyncWindow([]string{"local.png", "cloud_next.png", "local_next.png"})
+	got := map[string]bool{}
+	for i := 0; i < 2; i++ {
+		select {
+		case p := <-decoded:
+			got[p] = true
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for local decodes, got=%v", got)
+		}
+	}
+	select {
+	case unexpected := <-decoded:
+		t.Fatalf("background cloud placeholder should have been skipped, but decoded %q", unexpected)
+	case <-time.After(80 * time.Millisecond):
+	}
+	if !got["local.png"] || !got["local_next.png"] {
+		t.Fatalf("expected local.png and local_next.png decoded, got=%v", got)
+	}
+
+	// Explicitly navigating to cloud_next.png (index 0 primary slot) MUST still decode it.
+	rc.SyncWindow([]string{"cloud_next.png", "local.png"})
+	select {
+	case p := <-decoded:
+		if p != "cloud_next.png" {
+			t.Fatalf("expected primary cloud_next.png to decode, got %q", p)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for primary cloud placeholder decode")
+	}
+}

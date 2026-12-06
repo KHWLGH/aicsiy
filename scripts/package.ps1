@@ -1,0 +1,102 @@
+param(
+    [switch]$SkipBuild
+)
+
+$ErrorActionPreference = "Stop"
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+Push-Location $repoRoot
+try {
+    if (-not $SkipBuild) {
+        Write-Host "==> Building release binary..."
+        & "$PSScriptRoot\build.ps1"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+
+    $exePath = Join-Path $repoRoot "build\aicsiy.exe"
+    if (-not (Test-Path $exePath)) {
+        throw "Missing build\aicsiy.exe. Run scripts\build.ps1 first."
+    }
+
+    # Read Version constant from internal/app/state.go
+    $stateSrc = Get-Content (Join-Path $repoRoot "internal\app\state.go") -Raw
+    $verMatch = [regex]::Match($stateSrc, 'Version\s*=\s*"([^"]+)"')
+    $version = if ($verMatch.Success) { $verMatch.Groups[1].Value } else { "0.1.0" }
+
+    $zipName = "aicsiy-v$version-windows-amd64-portable.zip"
+    $zipPath = Join-Path $repoRoot "build\$zipName"
+    if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+
+    $staging = Join-Path $repoRoot "build\_staging_portable"
+    if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $staging | Out-Null
+    Copy-Item $exePath (Join-Path $staging "aicsiy.exe")
+    # Include portable.txt so the portable ZIP keeps settings.json & logs/ beside aicsiy.exe out of the box.
+    Set-Content -Path (Join-Path $staging "portable.txt") -Value "Keep this file next to aicsiy.exe to run in portable mode (stores settings.json and logs/ in this folder)." -Encoding UTF8
+    if (Test-Path (Join-Path $repoRoot "README.md")) {
+        Copy-Item (Join-Path $repoRoot "README.md") (Join-Path $staging "README.md")
+    }
+    if (Test-Path (Join-Path $repoRoot "LICENSE")) {
+        Copy-Item (Join-Path $repoRoot "LICENSE") (Join-Path $staging "LICENSE")
+    }
+
+    Compress-Archive -Path (Join-Path $staging "*") -DestinationPath $zipPath -CompressionLevel Optimal
+    Remove-Item $staging -Recurse -Force
+
+    $artifacts = @($exePath, $zipPath)
+
+    # Optionally build Inno Setup installer when ISCC.exe is installed
+    $iscc = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
+    if (-not $iscc) {
+        $candidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+        )
+        foreach ($cand in $candidates) {
+            if (Test-Path $cand) {
+                $iscc = Get-Item $cand
+                break
+            }
+        }
+    }
+
+    if ($iscc) {
+        Write-Host "==> Compiling Inno Setup installer via $($iscc.FullName)..."
+        & $iscc.FullName "/DAppVersion=$version" (Join-Path $repoRoot "packaging\aicsiy.iss")
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $setupPath = Join-Path $repoRoot "build\aicsiy-v$version-windows-amd64-setup.exe"
+        if (Test-Path $setupPath) {
+            $artifacts += $setupPath
+        }
+    } else {
+        Write-Host "Note: Inno Setup (ISCC.exe) not found; skipped .exe installer compilation. Portable ZIP ready."
+    }
+
+    # Write SHA256SUMS.txt using .NET SHA256 (works reliably in every Windows PowerShell environment)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $sumLines = foreach ($a in $artifacts) {
+            $fs = [System.IO.File]::OpenRead($a)
+            try {
+                $hashBytes = $sha.ComputeHash($fs)
+            } finally {
+                $fs.Dispose()
+            }
+            $hex = ([System.BitConverter]::ToString($hashBytes)).Replace("-", "").ToLowerInvariant()
+            "{0}  {1}" -f $hex, (Split-Path -Leaf $a)
+        }
+    } finally {
+        $sha.Dispose()
+    }
+    $sumPath = Join-Path $repoRoot "build\SHA256SUMS.txt"
+    Set-Content -Path $sumPath -Value $sumLines -Encoding ASCII
+
+    Write-Host ""
+    Write-Host "==> Release packaging complete (v$version):"
+    foreach ($line in $sumLines) {
+        Write-Host "    $line"
+    }
+} finally {
+    Pop-Location
+}

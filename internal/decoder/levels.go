@@ -250,6 +250,109 @@ func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect) bool {
 	return true
 }
 
+// HasRasterTiles reports whether this asset retains full-resolution source pixels for
+// razor-sharp viewport tile rendering of tall/wide oversized images (e.g. long screenshots / comics).
+func (a *Asset) HasRasterTiles() bool {
+	return a != nil && a.fullRaster != nil
+}
+
+// attachTiledDisplayRGBA configures asset.Bitmap / asset.base with a GPU-safe overview texture
+// (<=12288px & <=64MP), while preserving fullRaster for on-demand 1024px tile rendering whenever
+// a tall/wide image exceeds 12288px on one axis but stays within the 64MP RAM budget.
+func attachTiledDisplayRGBA(rgba *image.RGBA, origW, origH int) (overview *image.RGBA, full *image.RGBA, dispW, dispH int, oversized bool) {
+	if rgba == nil {
+		return nil, nil, origW, origH, false
+	}
+	rw, rh := rgba.Rect.Dx(), rgba.Rect.Dy()
+	if origW <= 0 || origH <= 0 {
+		origW, origH = rw, rh
+	}
+	capped, wasCapped := clampDisplayTextureRGBA(rgba)
+	if wasCapped && uint64(rw)*uint64(rh) <= gpuSafeMaxPixels {
+		// Tall/wide image (e.g. 1080x35000 long screenshot): keep fullRaster for crisp tiles and
+		// report true source dimensions so 100% (1:1) zoom maps 1:1 to real screenshot pixels!
+		return capped, rgba, rw, rh, true
+	}
+	cw, ch := capped.Rect.Dx(), capped.Rect.Dy()
+	return capped, nil, cw, ch, wasCapped || origW > cw || origH > ch
+}
+
+// DrawRasterRegion draws only visible 1024x1024 full-resolution tiles from fullRaster at 1:1
+// sharpness for tall screenshots, comics, and wide panoramas that exceed single-texture GPU caps.
+func (a *Asset) DrawRasterRegion(p *ui.Painter, dst, visible ui.Rect) bool {
+	if a == nil || a.fullRaster == nil || dst.W <= 0 || dst.H <= 0 {
+		return false
+	}
+	fw := a.fullRaster.Rect.Dx()
+	fh := a.fullRaster.Rect.Dy()
+	if fw <= 0 || fh <= 0 {
+		return false
+	}
+	left := max(visible.X, dst.X)
+	top := max(visible.Y, dst.Y)
+	right := min(visible.X+visible.W, dst.X+dst.W)
+	bottom := min(visible.Y+visible.H, dst.Y+dst.H)
+	if left >= right || top >= bottom {
+		return true
+	}
+
+	const tileSide = 1024
+	const maxCachedTiles = 48
+
+	sx0 := max(int(math.Floor(float64(left-dst.X)/float64(dst.W)*float64(fw))), 0)
+	sy0 := max(int(math.Floor(float64(top-dst.Y)/float64(dst.H)*float64(fh))), 0)
+	sx1 := min(int(math.Ceil(float64(right-dst.X)/float64(dst.W)*float64(fw))), fw)
+	sy1 := min(int(math.Ceil(float64(bottom-dst.Y)/float64(dst.H)*float64(fh))), fh)
+	if sx0 >= sx1 || sy0 >= sy1 {
+		return true
+	}
+
+	tx0, ty0 := sx0/tileSide, sy0/tileSide
+	tx1, ty1 := (sx1-1)/tileSide, (sy1-1)/tileSide
+	if a.rasterTiles == nil {
+		a.rasterTiles = make(map[[2]int]*ui.Bitmap, 16)
+	}
+	scaleX := dst.W / float32(fw)
+	scaleY := dst.H / float32(fh)
+
+	for ty := ty0; ty <= ty1; ty++ {
+		py0 := ty * tileSide
+		py1 := min(py0+tileSide, fh)
+		th := py1 - py0
+		for tx := tx0; tx <= tx1; tx++ {
+			px0 := tx * tileSide
+			px1 := min(px0+tileSide, fw)
+			tw := px1 - px0
+			key := [2]int{tx, ty}
+			bmp := a.rasterTiles[key]
+			if bmp == nil {
+				tileImg := image.NewRGBA(image.Rect(0, 0, tw, th))
+				for row := 0; row < th; row++ {
+					srcOff := (py0+row)*a.fullRaster.Stride + px0*4
+					dstOff := row * tileImg.Stride
+					copy(tileImg.Pix[dstOff:dstOff+tw*4], a.fullRaster.Pix[srcOff:srcOff+tw*4])
+				}
+				bmp = ui.NewBitmap(tileImg)
+				if len(a.rasterOrder) >= maxCachedTiles {
+					evict := a.rasterOrder[0]
+					a.rasterOrder = a.rasterOrder[1:]
+					delete(a.rasterTiles, evict)
+				}
+				a.rasterTiles[key] = bmp
+				a.rasterOrder = append(a.rasterOrder, key)
+			}
+			tileRect := ui.Rect{
+				X: dst.X + float32(px0)*scaleX,
+				Y: dst.Y + float32(py0)*scaleY,
+				W: float32(tw) * scaleX,
+				H: float32(th) * scaleY,
+			}
+			p.Image(bmp, tileRect, ui.FillBox)
+		}
+	}
+	return true
+}
+
 func (a *Asset) HasPrecision() bool { return a.wideSource != nil }
 
 // ProofBitmap provides an 8-bit encoded texture for SDR backends during HDR color edits.

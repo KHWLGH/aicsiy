@@ -43,6 +43,7 @@ var (
 
 const (
 	progID       = "aicsiy.ImageFile"
+	legacyProgID = "aicsiy.Image" // Cleaned up during register/unregister to eliminate historical installer ProgID splits
 	capKeyPath   = `Software\aicsiy\Capabilities`
 	regAppsKey   = `Software\RegisteredApplications`
 	regAppValKey = "aicsiy"
@@ -280,6 +281,11 @@ func RegisterFileAssociations() error {
 		}
 	}
 
+	// Best-effort cleanup of legacy installer ProgID so Windows Default Apps sees a single unified ProgID.
+	if kPtr, err := syscall.UTF16PtrFromString(`Software\Classes\` + legacyProgID); err == nil {
+		procRegDeleteTreeW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(kPtr)))
+	}
+
 	notifyShellAssocChanged()
 	return nil
 }
@@ -294,6 +300,7 @@ func UnregisterFileAssociations() error {
 	}
 
 	valPtr, _ := syscall.UTF16PtrFromString(progID)
+	legacyValPtr, _ := syscall.UTF16PtrFromString(legacyProgID)
 	for _, ext := range supportedImageExtsWin {
 		subPtr, err := syscall.UTF16PtrFromString(`Software\Classes\` + ext + `\OpenWithProgids`)
 		if err != nil {
@@ -304,6 +311,9 @@ func UnregisterFileAssociations() error {
 		if r0 == 0 {
 			r1, _, _ := procRegDeleteValueW.Call(hKey, uintptr(unsafe.Pointer(valPtr)))
 			recordErr(r1)
+			if legacyValPtr != nil {
+				procRegDeleteValueW.Call(hKey, uintptr(unsafe.Pointer(legacyValPtr)))
+			}
 			procRegCloseKey.Call(hKey)
 		} else {
 			recordErr(r0)
@@ -324,6 +334,7 @@ func UnregisterFileAssociations() error {
 
 	keys := []string{
 		`Software\Classes\` + progID,
+		`Software\Classes\` + legacyProgID,
 		`Software\aicsiy`,
 	}
 	if exePath, err := os.Executable(); err == nil {

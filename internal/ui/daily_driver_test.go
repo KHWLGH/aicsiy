@@ -39,11 +39,23 @@ func TestUnsavedMultiImageWindowCloseGuardAndJumpToNext(t *testing.T) {
 	tt := myui.NewTester(uiApp.View, 1200, 780)
 	tt.Frame()
 
-	// Edit image 1 (rotate 90° CW)
-	st.Viewport.RotateCW()
+	// Temporary rotation in Inspect mode is view-only and must NOT mark the image dirty!
+	uiApp.rotateCW()
+	tt.Frame()
+	if st.Viewport.Rotation90 != 90 || uiApp.UnsavedImageCount() != 0 {
+		t.Fatalf("Inspect rotation must be view-only: rot=%d unsaved=%d", st.Viewport.Rotation90, uiApp.UnsavedImageCount())
+	}
+
+	// Entering Quick Edit resets view rotation cleanly and only Quick Edit rotation marks dirty.
+	st.ToggleQuickEdit()
+	tt.Frame()
+	if st.Viewport.Rotation90 != 0 || uiApp.UnsavedImageCount() != 0 {
+		t.Fatalf("EnterQuickEdit must not inherit Inspect temp rotation as dirty: rot=%d unsaved=%d", st.Viewport.Rotation90, uiApp.UnsavedImageCount())
+	}
+	uiApp.rotateCW()
 	tt.Frame()
 	if uiApp.UnsavedImageCount() != 1 {
-		t.Fatalf("expected 1 unsaved image, got %d", uiApp.UnsavedImageCount())
+		t.Fatalf("expected 1 unsaved image after QuickEdit rotate, got %d", uiApp.UnsavedImageCount())
 	}
 
 	// Switch to image 2 -> image 1 is saved into sessionEdits
@@ -130,13 +142,16 @@ func TestGalleryOverlayRenameConfirmDeleteSlideshow(t *testing.T) {
 		t.Fatal("expected Escape to close gallery overlay")
 	}
 
-	// 2. Rename Modal (F2)
+	// 2. Rename Modal (F2) pre-fills stem only with fixed extension badge
 	uiApp.openRenameModal()
 	tt.Frame()
 	if _, ok := tt.Find(tr.RenameTitle); !ok {
 		t.Fatalf("expected Rename modal %q to render", tr.RenameTitle)
 	}
-	uiApp.renameDraft = "01_golden_hour.png"
+	if uiApp.renameDraft != "01_sunset" || uiApp.renameExt != ".png" {
+		t.Fatalf("expected stem-only rename draft '01_sunset' + ext '.png', got draft=%q ext=%q", uiApp.renameDraft, uiApp.renameExt)
+	}
+	uiApp.renameDraft = "01_golden_hour"
 	uiApp.submitRename(nil)
 	tt.Frame()
 	if uiApp.renameOpen {
@@ -370,8 +385,10 @@ func TestLosslessJPEGRotateOverwriteAndResizeExport(t *testing.T) {
 	tt := myui.NewTester(uiApp.View, 1200, 780)
 	tt.Frame()
 
-	// Rotate 90° CW -> pure D4 rotation -> saveOverwrite performs bit-exact lossless EXIF orientation patch!
-	st.Viewport.RotateCW()
+	// Enter Quick Edit and rotate 90° CW -> pure D4 rotation -> saveOverwrite performs bit-exact lossless EXIF orientation patch!
+	st.ToggleQuickEdit()
+	tt.Frame()
+	uiApp.rotateCW()
 	tt.Frame()
 	uiApp.saveOverwriteAndFinish(nil)
 
@@ -523,5 +540,108 @@ func TestAnimatedWebPPlaybackStepAndQuickEditBridge(t *testing.T) {
 	tt.Frame()
 	if asset.EnsureAnimStaticBitmap(asset.EnsurePlayer().Position()) == nil {
 		t.Fatal("expected EnsureAnimStaticBitmap to provide current paused frame for Quick Edit")
+	}
+}
+
+func TestInspectStripsEditActionsAndKeepsSaveAsAndTempRotate(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "sample.png")
+	writeTestPNG(t, imgPath, 120, 80, color.RGBA{90, 140, 210, 255})
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangEN
+	uiApp := NewAppUI(st)
+	st.OpenPaths([]string{imgPath})
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1200, 780)
+	tt.Frame()
+	tr := st.Strings()
+
+	// 1. Inspect mode rotation & horizontal/vertical flip are temporary view-only: never mark dirty, never block close.
+	tt.Key(0, myui.KeyR)
+	tt.Key(0, myui.KeyH)
+	tt.Key(0, myui.KeyV)
+	tt.Frame()
+	if st.Viewport.Rotation90 != 90 || !st.Viewport.FlipH || !st.Viewport.FlipV {
+		t.Fatalf("expected temporary Viewport rot=90 flipH=true flipV=true in Inspect, got rot=%d flipH=%v flipV=%v", st.Viewport.Rotation90, st.Viewport.FlipH, st.Viewport.FlipV)
+	}
+	if uiApp.Recipe.FlipH || uiApp.Recipe.FlipV || uiApp.hasUnsavedEdits() || uiApp.UnsavedImageCount() != 0 {
+		t.Fatalf("Inspect temp rotation/flip must never mutate Recipe or mark unsaved edits")
+	}
+	if !uiApp.RequestWindowClose(func() {}) {
+		t.Fatalf("Inspect temp rotation/flip must not block window close")
+	}
+
+	// 2. Inspect mode Command Palette hides editing-only actions (Copy/Paste Recipe, Auto Enhance) while keeping Save As & Flip H/V.
+	entries := uiApp.buildPaletteEntries()
+	hasSaveAs, hasFlipH, hasFlipV := false, false, false
+	for _, e := range entries {
+		switch e.id {
+		case "cmd-save-as":
+			hasSaveAs = true
+		case "cmd-flip-h":
+			hasFlipH = true
+		case "cmd-flip-v":
+			hasFlipV = true
+		case "cmd-copy-recipe", "cmd-paste-recipe", "cmd-auto-enhance":
+			t.Fatalf("Inspect mode palette should not expose editing command %q", e.id)
+		}
+	}
+	if !hasSaveAs || !hasFlipH || !hasFlipV {
+		t.Fatalf("expected Save As and Flip H/V in Inspect mode palette, got saveAs=%v flipH=%v flipV=%v", hasSaveAs, hasFlipH, hasFlipV)
+	}
+
+	// 3. Ctrl+S in Inspect mode opens the Save As modal (read-only copy), NOT overwrite.
+	tt.Key(myui.Cmd, myui.KeyS)
+	tt.Frame()
+	if uiApp.savePrompt != savePromptSaveAs {
+		t.Fatalf("expected Ctrl+S in Inspect to open Save As modal, got prompt=%d", uiApp.savePrompt)
+	}
+	if !tt.HasText(tr.SavePromptSaveAsTitle) {
+		t.Fatalf("expected Save As modal title %q", tr.SavePromptSaveAsTitle)
+	}
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+
+	// 4. Entering Quick Edit does NOT inherit Inspect temp flip; flipping inside Quick Edit mutates Recipe and marks dirty.
+	st.ToggleQuickEdit()
+	tt.Frame()
+	if st.Viewport.FlipH || st.Viewport.FlipV || uiApp.Recipe.FlipH || uiApp.Recipe.FlipV || uiApp.hasUnsavedEdits() {
+		t.Fatalf("EnterQuickEdit must not inherit Inspect temp flip: vp=(%v,%v) rec=(%v,%v)", st.Viewport.FlipH, st.Viewport.FlipV, uiApp.Recipe.FlipH, uiApp.Recipe.FlipV)
+	}
+	tt.Key(0, myui.KeyH)
+	tt.Frame()
+	if !st.Viewport.FlipH || !uiApp.Recipe.FlipH || !uiApp.hasUnsavedEdits() {
+		t.Fatalf("QuickEdit flip H must update both Viewport & Recipe and mark dirty: vp=%v rec=%v dirty=%v", st.Viewport.FlipH, uiApp.Recipe.FlipH, uiApp.hasUnsavedEdits())
+	}
+}
+
+func TestTallOversizedImageRendersViaRasterTilesInStage(t *testing.T) {
+	dir := t.TempDir()
+	tallPath := filepath.Join(dir, "webtoon.png")
+	writeTestPNG(t, tallPath, 120, 14000, color.RGBA{120, 180, 240, 255})
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangEN
+	uiApp := NewAppUI(st)
+	st.OpenPaths([]string{tallPath})
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1200, 780)
+	tt.Frame()
+
+	_, asset, _ := st.CurrentAsset()
+	if asset == nil || !asset.HasRasterTiles() {
+		t.Fatal("expected tall 120x14000 PNG to enable raster tiling")
+	}
+	// Zoom to 100% (1:1) and render a frame -> exercises stage.go DrawRasterRegion path without panic.
+	st.Viewport.FitMode = false
+	st.Viewport.Scale = st.Viewport.ActualScale()
+	tt.Frame()
+	if st.Viewport.Scale <= 0 {
+		t.Fatalf("unexpected viewport scale %v", st.Viewport.Scale)
 	}
 }

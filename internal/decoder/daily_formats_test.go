@@ -338,3 +338,44 @@ func TestPSDLayerCountAlphaSemanticsAndDecompressionBombGuard(t *testing.T) {
 		t.Fatal("expected checkImageConfigBounds to reject 40000x40000 PNG decompression bomb")
 	}
 }
+
+func TestOversizedTallRasterTilingAndCleanup(t *testing.T) {
+	// Synthetic 128x14000 tall screenshot (> 12288 GPU single-texture limit, < 64MP RAM budget).
+	const w, h = 128, 14000
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		r := uint8((y * 255) / h)
+		for x := 0; x < w; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: r, G: uint8(x * 2), B: 180, A: 255})
+		}
+	}
+	p := filepath.Join(t.TempDir(), "long_screenshot.png")
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	asset, err := Decode(context.Background(), p)
+	if err != nil {
+		t.Fatalf("Decode tall PNG failed: %v", err)
+	}
+	if asset.Width != w || asset.Height != h {
+		t.Fatalf("expected true tiled dimensions %dx%d, got %dx%d", w, h, asset.Width, asset.Height)
+	}
+	if !asset.HasRasterTiles() {
+		t.Fatal("expected oversized tall image (<64MP) to retain fullRaster for sharp tile rendering")
+	}
+	bw, bh := asset.Bitmap.Size()
+	if bw > gpuSafeMaxDim || bh > gpuSafeMaxDim {
+		t.Fatalf("overview GPU texture must stay <= %d, got %dx%d", gpuSafeMaxDim, bw, bh)
+	}
+	asset.Close()
+	if asset.HasRasterTiles() {
+		t.Fatal("expected Asset.Close() to release fullRaster memory")
+	}
+}

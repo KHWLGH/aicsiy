@@ -17,6 +17,7 @@ import (
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
 	"aicsiy/internal/i18n"
+	"aicsiy/internal/platform"
 	"aicsiy/internal/radiance"
 
 	"github.com/egoist/mygo/plugins/glass"
@@ -66,6 +67,7 @@ type AppUI struct {
 
 	// Non-destructive Quick Edit state, full Undo/Redo history & per-image session memory
 	Recipe             editor.Recipe
+	editRotation90     int // Persistent 90° edit rotation (only modified inside Quick Edit / Annotate; Inspect rotation is view-only)
 	Annotations        editor.AnnotationStack
 	annotateUI         AnnotateUIState
 	grader             *editor.GPUGrader
@@ -109,6 +111,7 @@ type AppUI struct {
 	// Daily-driver modals, Gallery Grid, Slideshow & Output Resize UI state
 	renameOpen         bool
 	renameDraft        string
+	renameExt          string
 	renameErr          string
 	confirmDeleteOpen  bool
 	galleryQuery       string
@@ -195,12 +198,16 @@ func NewAppUI(state *app.State) *AppUI {
 	}
 	a.metaStore = cache.NewMetaStore(notify)
 	a.thumbStore = cache.NewThumbStore(320, notify)
+	a.thumbStore.SkipBackground = platform.IsCloudPlaceholder
 
 	a.drawImageHook = func(p *myui.Painter, _ myui.Rect, dst myui.Rect, asset *decoder.Asset) {
 		rec := a.Recipe
 		if a.State.Mode != app.ModeQuickEdit {
 			rec.SplitCompare = false
 		}
+		// Render display flip from Viewport so Inspect flip stays ephemeral preview-only while Quick Edit stays synced with Recipe.
+		rec.FlipH = a.State.Viewport.FlipH
+		rec.FlipV = a.State.Viewport.FlipV
 		crop := rec.EffectiveCropBase()
 		if a.isCropAppliedOnStage() {
 			crop = rec.Crop
@@ -220,6 +227,8 @@ func NewAppUI(state *app.State) *AppUI {
 		if asset.IsHDR() && p.Accelerated() {
 			if fc, ok := any(p).(interface{ FloatCanvas() (bool, bool) }); ok {
 				if fp, hdr := fc.FloatCanvas(); fp {
+					// Once FP16 scRGB swap chain is active, DWM manages display gamut — target scRGB for SDR ICC.
+					radiance.SetFloatSwapChainActive(true)
 					mode := 3
 					if hdr {
 						mode = 2
@@ -302,6 +311,11 @@ func NewAppUI(state *app.State) *AppUI {
 	state.OnOpenTargets = a.requestOpenTargets
 	state.OnEnterQuickEdit = func() {
 		a.Recipe.SplitCompare = false
+		// Sync display rotation & flip strictly to editable state so temporary Inspect preview transforms never leak into Quick Edit.
+		state.Viewport.Rotation90 = a.editRotation90
+		state.Viewport.FlipH = a.Recipe.FlipH
+		state.Viewport.FlipV = a.Recipe.FlipV
+		a.stage.lastRotation90 = a.editRotation90
 		if _, ast, _ := state.CurrentAsset(); ast != nil && ast.AnimDecoder != nil {
 			if p := ast.EnsurePlayer(); p != nil && p.Playing() {
 				p.Pause()
@@ -310,6 +324,28 @@ func NewAppUI(state *app.State) *AppUI {
 				a.animEditNotedPath = ast.Path
 				a.pushToast(a.tr().ToastAnimStaticNote)
 			}
+		}
+	}
+	state.OnExitQuickEdit = func() {
+		state.Viewport.Rotation90 = a.editRotation90
+		state.Viewport.FlipH = a.Recipe.FlipH
+		state.Viewport.FlipV = a.Recipe.FlipV
+		a.stage.lastRotation90 = a.editRotation90
+	}
+	state.OnNavBoundary = func(wrapped bool, toStart bool) {
+		if state.SlideshowActive {
+			return
+		}
+		tr := a.tr()
+		switch {
+		case wrapped && toStart:
+			a.pushToast(tr.ToastWrapToFirst)
+		case wrapped && !toStart:
+			a.pushToast(tr.ToastWrapToLast)
+		case !wrapped && toStart:
+			a.pushToast(tr.ToastAtFirstImage)
+		default:
+			a.pushToast(tr.ToastAtLastImage)
 		}
 	}
 	state.OnFileReloaded = func(path string) {
@@ -342,10 +378,10 @@ func NewAppUI(state *app.State) *AppUI {
 				a.Recipe.Crop = next
 				a.Recipe.CropBase = next
 			}
-			if a.Recipe.IsModified() || a.stage.lastRotation90 != 0 || a.hasAnnotations() {
+			if a.Recipe.IsModified() || a.editRotation90 != 0 || a.hasAnnotations() {
 				a.sessionEdits[a.activeEditPath] = &imageSession{
 					recipe:      a.Recipe,
-					rotation90:  a.stage.lastRotation90,
+					rotation90:  a.editRotation90,
 					annotations: a.Annotations.Clone(),
 				}
 			} else {
@@ -373,13 +409,19 @@ func NewAppUI(state *app.State) *AppUI {
 		a.histCache.valid = false
 		if path == "" {
 			a.Recipe.Reset()
+			a.editRotation90 = 0
+			state.Viewport.FlipH = false
+			state.Viewport.FlipV = false
 			a.stage.lastRotation90 = 0
 			a.Annotations.ResetHard()
 			a.sessionEdits = make(map[string]*imageSession)
 			a.thumbStore.Clear()
 		} else if saved, ok := a.sessionEdits[path]; ok {
 			a.Recipe = saved.recipe
+			a.editRotation90 = saved.rotation90
 			state.Viewport.Rotation90 = saved.rotation90
+			state.Viewport.FlipH = saved.recipe.FlipH
+			state.Viewport.FlipV = saved.recipe.FlipV
 			a.stage.lastRotation90 = saved.rotation90
 			a.Annotations.ResetHard()
 			a.Annotations.Items = saved.annotations.Clone().Items
@@ -388,6 +430,9 @@ func NewAppUI(state *app.State) *AppUI {
 			}
 		} else {
 			a.Recipe.Reset()
+			a.editRotation90 = 0
+			state.Viewport.FlipH = false
+			state.Viewport.FlipV = false
 			a.stage.lastRotation90 = 0
 			a.Annotations.ResetHard()
 		}
@@ -484,7 +529,12 @@ func (a *AppUI) applyCrop() bool {
 
 func (a *AppUI) rotateCW() {
 	a.State.Viewport.RotateCW()
-	a.stage.lastRotation90 = a.State.Viewport.Rotation90
+	if !a.isEditingMode() {
+		// In Inspect mode, rotation is strictly an ephemeral preview transform (never marks dirty or mutates Recipe).
+		return
+	}
+	a.editRotation90 = a.State.Viewport.Rotation90
+	a.stage.lastRotation90 = a.editRotation90
 	a.Recipe.RotateCW90()
 	if a.cropUI.draftValid {
 		a.cropUI.draftCrop = a.cropUI.draftCrop.RotateCW()
@@ -493,7 +543,12 @@ func (a *AppUI) rotateCW() {
 
 func (a *AppUI) rotateCCW() {
 	a.State.Viewport.RotateCCW()
-	a.stage.lastRotation90 = a.State.Viewport.Rotation90
+	if !a.isEditingMode() {
+		// In Inspect mode, rotation is strictly an ephemeral preview transform (never marks dirty or mutates Recipe).
+		return
+	}
+	a.editRotation90 = a.State.Viewport.Rotation90
+	a.stage.lastRotation90 = a.editRotation90
 	a.Recipe.RotateCCW90()
 	if a.cropUI.draftValid {
 		a.cropUI.draftCrop = a.cropUI.draftCrop.RotateCCW()
@@ -501,6 +556,11 @@ func (a *AppUI) rotateCCW() {
 }
 
 func (a *AppUI) toggleFlipH() {
+	a.State.Viewport.ToggleFlipH()
+	if !a.isEditingMode() {
+		// In Inspect mode, flip is strictly an ephemeral preview transform (never marks dirty or mutates Recipe).
+		return
+	}
 	a.Recipe.ToggleFlipH()
 	if a.cropUI.draftValid {
 		a.cropUI.draftCrop = a.cropUI.draftCrop.FlipHoriz()
@@ -508,6 +568,11 @@ func (a *AppUI) toggleFlipH() {
 }
 
 func (a *AppUI) toggleFlipV() {
+	a.State.Viewport.ToggleFlipV()
+	if !a.isEditingMode() {
+		// In Inspect mode, flip is strictly an ephemeral preview transform (never marks dirty or mutates Recipe).
+		return
+	}
 	a.Recipe.ToggleFlipV()
 	if a.cropUI.draftValid {
 		a.cropUI.draftCrop = a.cropUI.draftCrop.FlipVert()
@@ -1041,7 +1106,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		a.openNewWindow(c)
 		return
 	}
-	if a.matchShortcut(c, app.ShortcutPasteRecipe, false) {
+	if a.isEditingMode() && a.matchShortcut(c, app.ShortcutPasteRecipe, false) {
 		a.pasteColorRecipe(c)
 		return
 	}
@@ -1062,7 +1127,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		}
 		return
 	}
-	if a.matchShortcut(c, app.ShortcutCopyRecipe, false) {
+	if a.isEditingMode() && a.matchShortcut(c, app.ShortcutCopyRecipe, false) {
 		a.copyColorRecipe(c)
 		return
 	}
@@ -1080,7 +1145,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		}
 		return
 	}
-	if a.matchShortcut(c, app.ShortcutSaveOverwrite, false) {
+	if a.isEditingMode() && a.matchShortcut(c, app.ShortcutSaveOverwrite, false) {
 		a.saveOverwriteCurrent(c)
 		return
 	}
@@ -1090,13 +1155,13 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		}
 		return
 	}
-	if a.matchShortcut(c, app.ShortcutUndo, false) {
+	if a.isEditingMode() && a.matchShortcut(c, app.ShortcutUndo, false) {
 		if a.onUndoShortcut != nil {
 			a.onUndoShortcut(c)
 		}
 		return
 	}
-	if a.matchShortcut(c, app.ShortcutRedo, false) {
+	if a.isEditingMode() && a.matchShortcut(c, app.ShortcutRedo, false) {
 		if a.onRedoShortcut != nil {
 			a.onRedoShortcut(c)
 		}
@@ -1392,6 +1457,22 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		a.rotateCCW()
 		return
 	}
+	if st.HasImage() && a.matchShortcut(c, app.ShortcutFlipH, false) {
+		if a.isEditingMode() {
+			a.commitPendingText()
+			a.recordEditSnapshot()
+		}
+		a.toggleFlipH()
+		return
+	}
+	if st.HasImage() && a.matchShortcut(c, app.ShortcutFlipV, false) {
+		if a.isEditingMode() {
+			a.commitPendingText()
+			a.recordEditSnapshot()
+		}
+		a.toggleFlipV()
+		return
+	}
 
 	// Cycle darkroom backdrop
 	if a.matchShortcut(c, app.ShortcutCycleBackdrop, false) {
@@ -1462,7 +1543,7 @@ func (a *AppUI) openTargetsInCurrentWindow(paths []string) {
 	if len(paths) == 0 {
 		return
 	}
-	a.State.OpenPaths(paths)
+	a.State.OpenPathsFast(paths)
 }
 
 func (a *AppUI) replaceCurrentWithTargets(paths []string) {
@@ -1770,7 +1851,7 @@ func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
 		return
 	}
 	recipe := a.Recipe
-	rot90 := a.State.Viewport.Rotation90
+	rot90 := a.editRotation90
 	anns := a.Annotations.Clone().Items
 	tr := a.tr()
 	animFrame := a.captureCurrentAnimFrame()
@@ -1813,7 +1894,7 @@ func (a *AppUI) saveEditedCopyWithOpts(_ *myui.Context, stripEXIF bool) {
 		return
 	}
 	recipe := a.Recipe
-	rot90 := a.State.Viewport.Rotation90
+	rot90 := a.editRotation90
 	anns := a.Annotations.Clone().Items
 	jpegQ := a.State.Settings.JPEGQuality
 	visualEdited := recipe.HasColorEdits() || recipe.HasGeometryEdits() || recipe.HasResizeEdits() || len(anns) > 0
@@ -1907,7 +1988,7 @@ func (a *AppUI) saveOverwriteCurrentWithOpts(c *myui.Context, onDone func(), str
 		return
 	}
 	recipe := a.Recipe
-	rot90 := a.State.Viewport.Rotation90
+	rot90 := a.editRotation90
 	anns := a.Annotations.Clone().Items
 	jpegQ := a.State.Settings.JPEGQuality
 	visualEdited := recipe.HasColorEdits() || recipe.HasGeometryEdits() || recipe.HasResizeEdits() || len(anns) > 0
@@ -1970,7 +2051,6 @@ func (a *AppUI) saveOverwriteCurrentWithOpts(c *myui.Context, onDone func(), str
 			delete(a.sessionEdits, curPath)
 			a.metaStore.Invalidate(curPath)
 			a.thumbStore.Invalidate(curPath)
-			a.State.Cache.Clear()
 			if a.stage.ambientPath == curPath {
 				a.stage.ambientPath = ""
 				a.stage.ambientBmp = nil
@@ -1980,15 +2060,21 @@ func (a *AppUI) saveOverwriteCurrentWithOpts(c *myui.Context, onDone func(), str
 			if a.State.Playlist.Current() == curPath {
 				a.Recipe.Reset()
 				a.Annotations.ResetHard()
+				a.editRotation90 = 0
 				a.State.Viewport.Rotation90 = 0
+				a.State.Viewport.FlipH = false
+				a.State.Viewport.FlipV = false
 				a.stage.lastRotation90 = 0
 				a.clearEditHistory()
 				a.syncCropDraftFromRecipe()
 				if onDone != nil {
+					a.State.Cache.Invalidate(curPath)
 					onDone()
 				} else {
-					_ = a.State.OpenPath(curPath)
+					a.State.ReloadCurrentFile()
 				}
+			} else {
+				a.State.Cache.Invalidate(curPath)
 			}
 		}
 		if a.State.Host != nil {

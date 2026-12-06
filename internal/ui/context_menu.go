@@ -101,7 +101,7 @@ func (a *AppUI) buildStageContextMenu(
 		if ctxMenuItem(c, menu.Item(), IconSave, tr.MenuSaveAs, saveAsShortcut, false, false).Clicked() {
 			a.openSaveAsModal(c)
 		}
-		if a.hasUnsavedEdits() {
+		if a.isEditingMode() && a.hasUnsavedEdits() {
 			if ctxMenuItem(c, menu.Item(), IconCheck, tr.SaveToCurrentBtn, a.scLabel(app.ShortcutSaveOverwrite), true, false).Clicked() {
 				a.openSaveChoiceModal(c)
 			}
@@ -180,14 +180,14 @@ func (a *AppUI) buildTransformSubmenu(c *myui.Context, menu myui.MenuParts) {
 			a.rotateCCW()
 		}
 		ctxMenuSep(c)
-		if ctxMenuItem(c, menu.Item(), IconFlipH, tr.FlipH, "", a.Recipe.FlipH, false).Clicked() && st.HasImage() {
+		if ctxMenuItem(c, menu.Item(), IconFlipH, tr.FlipH, a.scLabel(app.ShortcutFlipH), st.Viewport.FlipH, false).Clicked() && st.HasImage() {
 			if a.isEditingMode() {
 				a.commitPendingText()
 				a.recordEditSnapshot()
 			}
 			a.toggleFlipH()
 		}
-		if ctxMenuItem(c, menu.Item(), IconFlipV, tr.FlipV, "", a.Recipe.FlipV, false).Clicked() && st.HasImage() {
+		if ctxMenuItem(c, menu.Item(), IconFlipV, tr.FlipV, a.scLabel(app.ShortcutFlipV), st.Viewport.FlipV, false).Clicked() && st.HasImage() {
 			if a.isEditingMode() {
 				a.commitPendingText()
 				a.recordEditSnapshot()
@@ -219,13 +219,15 @@ func (a *AppUI) buildCopySubmenu(c *myui.Context, menu myui.MenuParts) {
 			c.WriteClipboard(curPath)
 			c.Toast(tr.ToastCopiedPath)
 		}
-		ctxMenuSep(c)
-		if ctxMenuItem(c, menu.Item(), IconSliders, tr.CopyRecipeBtn, a.scLabel(app.ShortcutCopyRecipe), false, false).Clicked() {
-			a.copyColorRecipe(c)
-		}
-		if a.hasCopiedRecipe {
-			if ctxMenuItem(c, menu.Item(), IconPasteGrade, tr.PasteRecipeBtn, a.scLabel(app.ShortcutPasteRecipe), false, false).Clicked() {
-				a.pasteColorRecipe(c)
+		if a.isEditingMode() {
+			ctxMenuSep(c)
+			if ctxMenuItem(c, menu.Item(), IconSliders, tr.CopyRecipeBtn, a.scLabel(app.ShortcutCopyRecipe), false, false).Clicked() {
+				a.copyColorRecipe(c)
+			}
+			if a.hasCopiedRecipe {
+				if ctxMenuItem(c, menu.Item(), IconPasteGrade, tr.PasteRecipeBtn, a.scLabel(app.ShortcutPasteRecipe), false, false).Clicked() {
+					a.pasteColorRecipe(c)
+				}
 			}
 		}
 	})

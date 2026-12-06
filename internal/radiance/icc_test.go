@@ -147,4 +147,145 @@ func TestICCSRGBNoopAndSameProfileNoop(t *testing.T) {
 	if srgbToP3.IsNoop() {
 		t.Fatal("sRGB -> Display P3 monitor must not be noop")
 	}
+
+	// Once FP16 scRGB swap chain is active, EffectiveDisplayICCProfile must return nil (preventing double color management).
+	SetDisplayICCProfile(p3Raw)
+	defer SetDisplayICCProfile(nil)
+	if EffectiveDisplayICCProfile() == nil {
+		t.Fatal("expected active Display P3 display profile before FP16 upgrade")
+	}
+	SetFloatSwapChainActive(true)
+	defer SetFloatSwapChainActive(false)
+	if EffectiveDisplayICCProfile() != nil {
+		t.Fatal("expected EffectiveDisplayICCProfile() == nil when FP16 scRGB swap chain is active")
+	}
+}
+
+func buildTestMFT1ICC(colorSpace, pcs string, inCh int, fillCLUT func(idx [4]int) [3]uint8) []byte {
+	const grid = 2
+	var mft bytes.Buffer
+	mft.WriteString("mft1")
+	mft.Write([]byte{0, 0, 0, 0})
+	mft.WriteByte(byte(inCh))
+	mft.WriteByte(3)
+	mft.WriteByte(grid)
+	mft.WriteByte(0)
+	// Identity 3x3 matrix (s15Fixed16)
+	mat := [9]int32{65536, 0, 0, 0, 65536, 0, 0, 0, 65536}
+	for _, v := range mat {
+		_ = binary.Write(&mft, binary.BigEndian, v)
+	}
+	// Identity input curves
+	for c := 0; c < inCh; c++ {
+		for i := 0; i < 256; i++ {
+			mft.WriteByte(byte(i))
+		}
+	}
+	// 3D or 4D CLUT
+	if inCh == 3 {
+		for r := 0; r < grid; r++ {
+			for g := 0; g < grid; g++ {
+				for b := 0; b < grid; b++ {
+					out := fillCLUT([4]int{r, g, b, 0})
+					mft.Write(out[:])
+				}
+			}
+		}
+	} else {
+		for c0 := 0; c0 < grid; c0++ {
+			for c1 := 0; c1 < grid; c1++ {
+				for c2 := 0; c2 < grid; c2++ {
+					for c3 := 0; c3 < grid; c3++ {
+						out := fillCLUT([4]int{c0, c1, c2, c3})
+						mft.Write(out[:])
+					}
+				}
+			}
+		}
+	}
+	// Identity output curves
+	for c := 0; c < 3; c++ {
+		for i := 0; i < 256; i++ {
+			mft.WriteByte(byte(i))
+		}
+	}
+	mftBytes := mft.Bytes()
+
+	// Build minimal ICC container with desc + A2B0 tags.
+	desc := []byte("desc\x00\x00\x00\x00\x00\x00\x00\x09Test LUT\x00")
+	const headerSize = 128
+	const tagCount = 2
+	dataStart := headerSize + 4 + tagCount*12
+	var buf bytes.Buffer
+	hdr := make([]byte, headerSize)
+	copy(hdr[16:20], colorSpace)
+	copy(hdr[20:24], pcs)
+	copy(hdr[36:40], "acsp")
+	buf.Write(hdr)
+	_ = binary.Write(&buf, binary.BigEndian, uint32(tagCount))
+	descOff := dataStart
+	a2bOff := descOff + ((len(desc) + 3) &^ 3)
+	// desc tag entry
+	buf.WriteString("desc")
+	_ = binary.Write(&buf, binary.BigEndian, uint32(descOff))
+	_ = binary.Write(&buf, binary.BigEndian, uint32(len(desc)))
+	// A2B0 tag entry
+	buf.WriteString("A2B0")
+	_ = binary.Write(&buf, binary.BigEndian, uint32(a2bOff))
+	_ = binary.Write(&buf, binary.BigEndian, uint32(len(mftBytes)))
+	buf.Write(desc)
+	for buf.Len() < a2bOff {
+		buf.WriteByte(0)
+	}
+	buf.Write(mftBytes)
+	raw := buf.Bytes()
+	binary.BigEndian.PutUint32(raw[0:4], uint32(len(raw)))
+	return raw
+}
+
+func TestICCLUT3DRGBAndCMYK4DTransform(t *testing.T) {
+	// 1. RGB mft1 3D LUT profile (Lab PCS): maps all input to pure red Lab (L=53, a=+80, b=+67)
+	rgbLUTRaw := buildTestMFT1ICC("RGB ", "Lab ", 3, func(_ [4]int) [3]uint8 {
+		return [3]uint8{135, 208, 195} // Lab ~(53, +80, +67) => bright red
+	})
+	pRGB, ok := ParseICC(rgbLUTRaw)
+	if !ok || pRGB.A2B0 == nil {
+		t.Fatal("failed to parse RGB mft1 A2B0 ICC profile")
+	}
+	xf := BuildColorTransform(pRGB, nil)
+	if xf.IsNoop() || xf.lut3D == nil {
+		t.Fatal("expected 3D LUT transform for LUT-only RGB ICC")
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.SetRGBA(0, 0, color.RGBA{R: 128, G: 128, B: 128, A: 255})
+	xf.TransformRGBA(img)
+	px := img.RGBAAt(0, 0)
+	if px.R < 200 || px.G > 80 {
+		t.Fatalf("expected Lab red via 3D LUT transform, got %+v", px)
+	}
+
+	// 2. CMYK mft1 4D LUT profile (Lab PCS): maps CMYK -> Lab green (L=70, a=-60, b=+50)
+	cmykLUTRaw := buildTestMFT1ICC("CMYK", "Lab ", 4, func(_ [4]int) [3]uint8 {
+		return [3]uint8{178, 68, 178} // Lab ~(70, -60, +50) => vivid green
+	})
+	// Wrap CMYK ICC in a minimal PNG-like or JPEG APP2 container so ExtractICC finds it.
+	var fakeJPG bytes.Buffer
+	fakeJPG.Write([]byte{0xFF, 0xD8})
+	segLen := uint16(2 + 14 + len(cmykLUTRaw))
+	fakeJPG.Write([]byte{0xFF, 0xE2, byte(segLen >> 8), byte(segLen)})
+	fakeJPG.WriteString("ICC_PROFILE\x00")
+	fakeJPG.Write([]byte{1, 1})
+	fakeJPG.Write(cmykLUTRaw)
+	fakeJPG.Write([]byte{0xFF, 0xD9})
+
+	cm := image.NewCMYK(image.Rect(0, 0, 2, 2))
+	cm.SetCMYK(0, 0, color.CMYK{C: 200, M: 10, Y: 200, K: 0})
+	rgba, desc := ApplyCMYKICC(cm, fakeJPG.Bytes())
+	if rgba == nil || desc != "Test LUT" {
+		t.Fatalf("ApplyCMYKICC failed: rgba=%v desc=%q", rgba != nil, desc)
+	}
+	gpx := rgba.RGBAAt(0, 0)
+	if gpx.G < 160 || gpx.R > 120 {
+		t.Fatalf("expected vivid green from CMYK 4D CLUT ICC, got %+v", gpx)
+	}
 }

@@ -2156,21 +2156,14 @@ func TestVSCodeWelcomeIOSZoomFastEraserCustomSizeAndFontSearch(t *testing.T) {
 		}
 	}
 
-	// Open image -> records in RecentFiles -> close image -> Welcome stays clean without Recent clutter
+	// Open image -> close image -> Welcome stays clean without Recent clutter
 	st.OpenPath(img1)
 	waitReady(t, st)
 	tt.Frame()
-	if len(st.Settings.RecentFiles) != 1 || st.Settings.RecentFiles[0] != img1 {
-		t.Fatalf("expected %q recorded in RecentFiles, got %v", img1, st.Settings.RecentFiles)
-	}
 	st.CloseImage()
 	tt.Frame()
 	if tt.HasText("recent_photo.png") || tt.HasText("清空") {
 		t.Fatalf("Welcome should only retain the 3 horizontal actions without recent file list; texts=%v", tt.Texts())
-	}
-	st.ClearRecentFiles()
-	if len(st.Settings.RecentFiles) != 0 {
-		t.Fatalf("expected ClearRecentFiles to wipe RecentFiles, got %v", st.Settings.RecentFiles)
 	}
 
 	// Re-open image for Zoom, Eraser, Custom Size & Font Search checks
@@ -2535,7 +2528,6 @@ func TestSymmetricWelcomeGnomeSettingsFiveCanvasStylesAndAlphaGrid(t *testing.T)
 	st := app.NewState(host)
 	st.Lang = i18n.LangZH
 	st.SettingsPath = filepath.Join(dir, "settings.json")
-	st.Settings.RecentFiles = []string{alphaPath}
 	uiApp := NewAppUI(st)
 
 	tt := myui.NewTester(uiApp.View, 1280, 820)

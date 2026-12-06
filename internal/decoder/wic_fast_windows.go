@@ -268,6 +268,11 @@ func decodeFastNativeRGBACapped(data []byte, format Format) (out *image.RGBA, ha
 		}
 		origW, origH = int(w), int(h)
 		dw, dh, scaled := computeDisplayCap(int(w), int(h))
+		// For tall screenshots / panoramas exceeding 12288px on one axis but <=64MP total pixels,
+		// decode at full resolution so DrawRasterRegion renders razor-sharp 1:1 viewport tiles!
+		if scaled && uint64(w)*uint64(h) <= maxGPUPixels {
+			scaled = false
+		}
 
 		var rgba *image.RGBA
 		if scaled {
@@ -326,6 +331,11 @@ func decodeFastNativePageRGBA(data []byte, page int) (out *image.RGBA, hasAlpha 
 		}
 		origW, origH = int(w), int(h)
 		dw, dh, scaled := computeDisplayCap(int(w), int(h))
+		// For tall screenshots / panoramas exceeding 12288px on one axis but <=64MP total pixels,
+		// decode at full resolution so DrawRasterRegion renders razor-sharp 1:1 viewport tiles!
+		if scaled && uint64(w)*uint64(h) <= maxGPUPixels {
+			scaled = false
+		}
 		var rgba *image.RGBA
 		if scaled {
 			var scaler uintptr

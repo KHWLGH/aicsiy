@@ -49,7 +49,7 @@ func decodeAnimatedWebP(ctx context.Context, path string, data []byte, fileSize 
 		if p, ok := radiance.ParseICC(iccBytes); ok {
 			colorProf = p.Description
 			if radiance.ColorManagementEnabled() {
-				xf := radiance.BuildColorTransform(p, radiance.DisplayICCProfile())
+				xf := radiance.BuildColorTransform(p, radiance.EffectiveDisplayICCProfile())
 				if !xf.IsNoop() {
 					for _, fr := range frames {
 						if rgba, ok := fr.(*image.RGBA); ok {

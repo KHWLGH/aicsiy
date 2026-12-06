@@ -480,7 +480,7 @@ func main() {
 			return
 		}
 		state.RunExternalOpen(func() {
-			state.OpenPaths(paths)
+			state.OpenPathsFast(paths)
 		})
 	}
 
@@ -608,6 +608,9 @@ func main() {
 			Content:           ui.View(rootUI.View),
 		})
 		host.setWindow(win)
+		win.OnFocus(func() {
+			platform.MarkInstanceActive()
+		})
 		state.ApplyPendingHydration()
 		state.Viewport.SyncDeviceScale(platform.WindowScale(win.NativeHandle()))
 		if icc := platform.MonitorICCProfile(win.NativeHandle()); len(icc) > 0 {
@@ -692,7 +695,7 @@ func main() {
 		pendingMu.Unlock()
 		if len(initial) > 0 {
 			win.Update(func() {
-				state.OpenPaths(initial)
+				state.OpenPathsFast(initial)
 			})
 		} else if act != "" {
 			triggerAction(act)

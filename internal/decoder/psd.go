@@ -311,33 +311,75 @@ func decodePSDRGBA(ctx context.Context, data []byte) (*image.RGBA, int, bool, in
 			return nil, 0, false, 0, fmt.Errorf("psd: CMYK image has only %d channels", useCh)
 		}
 		hasA := mergedHasTransparency && useCh >= 5
-		runRowsRange(height, func(y0, y1 int) {
-			for y := y0; y < y1; y++ {
-				row := out.Pix[y*out.Stride:]
-				base := y * width
-				for x := 0; x < width; x++ {
-					c := uint32(sample8(0, base+x))
-					m := uint32(sample8(1, base+x))
-					yv := uint32(sample8(2, base+x))
-					k := uint32(sample8(3, base+x))
-					r := uint8((c * k) / 255)
-					g := uint8((m * k) / 255)
-					b := uint8((yv * k) / 255)
-					a := uint8(255)
-					if hasA {
-						a = sample8(4, base+x)
+		usedCMYKICC := false
+		if radiance.ColorManagementEnabled() {
+			cmykImg := image.NewCMYK(image.Rect(0, 0, width, height))
+			runRowsRange(height, func(y0, y1 int) {
+				for y := y0; y < y1; y++ {
+					row := cmykImg.Pix[y*cmykImg.Stride:]
+					base := y * width
+					for x := 0; x < width; x++ {
+						o := x * 4
+						row[o+0] = 255 - sample8(0, base+x)
+						row[o+1] = 255 - sample8(1, base+x)
+						row[o+2] = 255 - sample8(2, base+x)
+						row[o+3] = 255 - sample8(3, base+x)
 					}
-					o := x * 4
-					if a < 255 {
-						a32 := uint32(a)
-						r = uint8((uint32(r)*a32 + 127) / 255)
-						g = uint8((uint32(g)*a32 + 127) / 255)
-						b = uint8((uint32(b)*a32 + 127) / 255)
-					}
-					row[o], row[o+1], row[o+2], row[o+3] = r, g, b, a
+				}
+			})
+			if converted, _ := radiance.ApplyCMYKICC(cmykImg, data); converted != nil {
+				out = converted
+				usedCMYKICC = true
+				if hasA {
+					runRowsRange(height, func(y0, y1 int) {
+						for y := y0; y < y1; y++ {
+							row := out.Pix[y*out.Stride:]
+							base := y * width
+							for x := 0; x < width; x++ {
+								a := sample8(4, base+x)
+								if a < 255 {
+									o := x * 4
+									a32 := uint32(a)
+									row[o+0] = uint8((uint32(row[o+0])*a32 + 127) / 255)
+									row[o+1] = uint8((uint32(row[o+1])*a32 + 127) / 255)
+									row[o+2] = uint8((uint32(row[o+2])*a32 + 127) / 255)
+									row[o+3] = a
+								}
+							}
+						}
+					})
 				}
 			}
-		})
+		}
+		if !usedCMYKICC {
+			runRowsRange(height, func(y0, y1 int) {
+				for y := y0; y < y1; y++ {
+					row := out.Pix[y*out.Stride:]
+					base := y * width
+					for x := 0; x < width; x++ {
+						c := uint32(sample8(0, base+x))
+						m := uint32(sample8(1, base+x))
+						yv := uint32(sample8(2, base+x))
+						k := uint32(sample8(3, base+x))
+						r := uint8((c * k) / 255)
+						g := uint8((m * k) / 255)
+						b := uint8((yv * k) / 255)
+						a := uint8(255)
+						if hasA {
+							a = sample8(4, base+x)
+						}
+						o := x * 4
+						if a < 255 {
+							a32 := uint32(a)
+							r = uint8((uint32(r)*a32 + 127) / 255)
+							g = uint8((uint32(g)*a32 + 127) / 255)
+							b = uint8((uint32(b)*a32 + 127) / 255)
+						}
+						row[o], row[o+1], row[o+2], row[o+3] = r, g, b, a
+					}
+				}
+			})
+		}
 		if hasA {
 			hasAlpha = sampleAlphaGrid(out, out.Bounds())
 			if hasAlpha {

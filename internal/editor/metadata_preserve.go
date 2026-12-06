@@ -23,24 +23,47 @@ func (m SourceMetadata) IsEmpty() bool {
 	return len(m.EXIF) == 0 && len(m.XMP) == 0 && len(m.ICC) == 0
 }
 
-// ExtractMetadataFile reads path and extracts EXIF, XMP, and ICC blocks if present.
+// ExtractMetadataFile reads path and extracts EXIF, XMP, and ICC blocks across JPEG, PNG, WebP,
+// TIFF, PSD, HEIC/HEIF, AVIF, JXL, and Camera RAW files (streaming large RAW/ISOBMFF files safely).
 func ExtractMetadataFile(path string) SourceMetadata {
 	if path == "" {
 		return SourceMetadata{}
 	}
-	// Limit metadata read to 64MB to stay lightweight on huge RAW/EXR payloads.
-	info, err := os.Stat(path)
-	if err != nil || info.Size() <= 0 || info.Size() > 64<<20 {
+	f, err := os.Open(path)
+	if err != nil {
 		return SourceMetadata{}
 	}
-	data, err := os.ReadFile(path)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() <= 0 {
+		return SourceMetadata{}
+	}
+	size := info.Size()
+	var head [32]byte
+	n, _ := io.ReadFull(f, head[:])
+	headSlice := head[:n]
+
+	if isRAWExt(path) {
+		return extractRAWMetadataFile(f, size)
+	}
+	if isISOBMFFHeader(headSlice) {
+		return extractISOBMFFMetadataReader(f, size)
+	}
+	// Cap full-file reads for remaining formats (JPEG/PNG/WebP/TIFF/PSD/JXL) to 256MB.
+	if size > 256<<20 {
+		return SourceMetadata{}
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return SourceMetadata{}
+	}
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return SourceMetadata{}
 	}
 	return ExtractMetadata(data)
 }
 
-// ExtractMetadata extracts raw EXIF (TIFF), XMP, and ICC chunks from JPEG, PNG, WebP, TIFF, or PSD bytes.
+// ExtractMetadata extracts raw EXIF (TIFF), XMP, and ICC chunks from JPEG, PNG, WebP, TIFF, PSD, HEIC/AVIF, or JXL bytes.
 func ExtractMetadata(data []byte) SourceMetadata {
 	if len(data) < 12 {
 		return SourceMetadata{}
@@ -57,6 +80,10 @@ func ExtractMetadata(data []byte) SourceMetadata {
 		return extractTIFFMetadata(data)
 	case bytes.Equal(data[:4], []byte("8BPS")):
 		return extractPSDMetadata(data)
+	case isISOBMFFHeader(data):
+		return extractISOBMFFMetadataBytes(data)
+	case isJXLContainerHeader(data):
+		return extractJXLMetadata(data)
 	}
 	return SourceMetadata{}
 }
@@ -260,6 +287,11 @@ func extractTIFFMetadata(data []byte) SourceMetadata {
 			}
 		}
 	}
+	if len(meta.EXIF) == 0 {
+		if exif := extractCompactTIFFEXIF(bytes.NewReader(data), int64(len(data))); len(exif) >= 26 {
+			meta.EXIF = exif
+		}
+	}
 	return meta
 }
 
@@ -460,7 +492,7 @@ func readTIFFOrientationQuick(tiff []byte) int {
 }
 
 // InjectMetadata inserts preserved EXIF (with Orientation reset to 1), XMP, and ICC metadata
-// into encoded JPEG, PNG, or WebP output bytes.
+// into encoded JPEG, PNG, WebP, or TIFF output bytes.
 func InjectMetadata(encoded []byte, ext string, meta SourceMetadata) []byte {
 	if len(encoded) == 0 || meta.IsEmpty() {
 		return encoded
@@ -472,6 +504,8 @@ func InjectMetadata(encoded []byte, ext string, meta SourceMetadata) []byte {
 		return injectPNGMetadata(encoded, meta)
 	case ".webp":
 		return injectWebPMetadata(encoded, meta)
+	case ".tif", ".tiff":
+		return injectTIFFMetadata(encoded, meta)
 	default:
 		return encoded
 	}

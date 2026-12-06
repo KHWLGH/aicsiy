@@ -22,12 +22,13 @@ type thumbEntry struct {
 // ThumbStore asynchronously loads lightweight thumbnails for the bottom folder filmstrip
 // with a bounded in-memory cap so scrolling through large directories stays fast and lean.
 type ThumbStore struct {
-	mu       sync.Mutex
-	entries  map[string]*thumbEntry
-	order    []string
-	maxItems int
-	sem      chan struct{}
-	onUpdate func()
+	mu             sync.Mutex
+	entries        map[string]*thumbEntry
+	order          []string
+	maxItems       int
+	sem            chan struct{}
+	onUpdate       func()
+	SkipBackground func(path string) bool // Optional guard (e.g. OneDrive cloud placeholders)
 }
 
 // NewThumbStore creates an async filmstrip thumbnail cache capped at maxItems.
@@ -133,6 +134,15 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 			ts.mu.Unlock()
 			return bmp
 		}
+		ts.mu.Unlock()
+		return nil
+	}
+
+	if ts.SkipBackground != nil && ts.SkipBackground(path) {
+		// Record a non-loading placeholder slot so Gallery/Filmstrip never triggers mass OneDrive downloads.
+		ts.evictIfNeededLocked()
+		ts.entries[path] = &thumbEntry{}
+		ts.order = append(ts.order, path)
 		ts.mu.Unlock()
 		return nil
 	}

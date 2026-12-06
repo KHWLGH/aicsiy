@@ -14,6 +14,7 @@ import (
 	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/i18n"
+	"aicsiy/internal/platform"
 	"aicsiy/internal/radiance"
 )
 
@@ -136,11 +137,16 @@ type State struct {
 	RequestExternalOpen func(proceed func())
 	// Optional dispatcher invoked when external open/drop paths arrive (enables New Window vs Replace choice).
 	OnOpenTargets func(paths []string)
-	// Optional hook invoked when transitioning into Quick Edit so overlay modes reset cleanly.
+	// Optional hook invoked when transitioning into Quick Edit / Annotate so overlay modes & view rotation sync cleanly.
 	OnEnterQuickEdit func()
+	// Optional hook invoked when leaving Quick Edit / Annotate back to Inspect mode.
+	OnExitQuickEdit func()
+	// Optional hook invoked when Prev/Next wraps around folder boundaries or stops at first/last image.
+	OnNavBoundary func(wrapped bool, toStart bool)
 
 	navDir            int // +1 forward / -1 backward browsing momentum for asymmetric prefetch
 	openGen           atomic.Uint64
+	refreshBusy       atomic.Bool
 	hasPendingHydrate atomic.Bool
 	hydrateMu         sync.Mutex
 	pendingHydrate    *Playlist
@@ -170,6 +176,7 @@ func NewState(host WindowHost) *State {
 			s.Host.Update(func() {})
 		}
 	}, decoder.OpenRAWPreview)
+	s.Cache.SkipBackground = platform.IsCloudPlaceholder
 	return s
 }
 
@@ -201,7 +208,8 @@ func (s *State) ApplySettings() {
 	}
 }
 
-// StartWatcher enables live directory & active-file change detection without locking folder handles.
+// StartWatcher enables live directory & active-file change detection without locking folder handles
+// or executing synchronous os.ReadDir / os.Stat on the UI thread.
 func (s *State) StartWatcher() {
 	if s.Watcher != nil {
 		return
@@ -210,7 +218,7 @@ func (s *State) StartWatcher() {
 		func() {
 			if s.Host != nil {
 				s.Host.Update(func() {
-					s.RefreshFolder()
+					s.RefreshFolderAsync()
 				})
 			}
 		},
@@ -245,9 +253,41 @@ func (s *State) SetSort(mode SortMode, desc bool) {
 	s.PersistSettings()
 }
 
-// RefreshFolder re-scans the active folder to pick up external additions/deletions cleanly.
+// RefreshFolder re-scans the active folder synchronously (preserving explicit multi-file lists).
 func (s *State) RefreshFolder() bool {
 	changed, activeRemoved := s.Playlist.Refresh()
+	return s.finishRefresh(changed, activeRemoved)
+}
+
+// RefreshFolderAsync scans the active folder completely off the UI thread and applies the resulting
+// snapshot back on the UI thread with zero frame drops even in 10k+ image directories.
+func (s *State) RefreshFolderAsync() {
+	if s.Host == nil {
+		s.RefreshFolder()
+		return
+	}
+	if !s.refreshBusy.CompareAndSwap(false, true) {
+		return
+	}
+	cfg := s.Playlist.ScanConfig()
+	gen := s.openGen.Load()
+	go func() {
+		defer s.refreshBusy.Store(false)
+		fresh, ok := ScanDirectorySnapshot(cfg)
+		if !ok || s.openGen.Load() != gen {
+			return
+		}
+		s.Host.Update(func() {
+			if s.openGen.Load() != gen {
+				return
+			}
+			changed, activeRemoved := s.Playlist.ApplySnapshot(fresh)
+			s.finishRefresh(changed, activeRemoved)
+		})
+	}()
+}
+
+func (s *State) finishRefresh(changed, activeRemoved bool) bool {
 	if !changed {
 		return false
 	}
@@ -646,23 +686,43 @@ func (s *State) PasteFromClipboard() bool {
 	return s.OpenPaths(paths)
 }
 
-// NextImage advances to the next image in the folder.
+// NextImage advances to the next image in the folder (respecting Settings.LoopNavigation).
 func (s *State) NextImage() bool {
-	if _, ok := s.Playlist.Next(); !ok {
+	if s.Playlist.Len() <= 1 {
+		return false
+	}
+	_, ok, wrapped := s.Playlist.NextWithLoop(s.Settings.LoopNavigation)
+	if !ok {
+		if s.OnNavBoundary != nil {
+			s.OnNavBoundary(false, false)
+		}
 		return false
 	}
 	s.navDir = 1
 	s.onActiveChanged()
+	if wrapped && s.OnNavBoundary != nil {
+		s.OnNavBoundary(true, true)
+	}
 	return true
 }
 
-// PrevImage moves to the previous image in the folder.
+// PrevImage moves to the previous image in the folder (respecting Settings.LoopNavigation).
 func (s *State) PrevImage() bool {
-	if _, ok := s.Playlist.Prev(); !ok {
+	if s.Playlist.Len() <= 1 {
+		return false
+	}
+	_, ok, wrapped := s.Playlist.PrevWithLoop(s.Settings.LoopNavigation)
+	if !ok {
+		if s.OnNavBoundary != nil {
+			s.OnNavBoundary(false, true)
+		}
 		return false
 	}
 	s.navDir = -1
 	s.onActiveChanged()
+	if wrapped && s.OnNavBoundary != nil {
+		s.OnNavBoundary(true, false)
+	}
 	return true
 }
 
@@ -704,53 +764,12 @@ func (s *State) onActiveChanged() {
 	s.syncPrefetch()
 	s.syncWatcher()
 	cur := s.Playlist.Current()
-	if cur != "" {
-		s.RecordRecentFile(cur)
-	}
 	if s.Host != nil && cur != "" {
 		s.Host.SetTitle(fmt.Sprintf("aicsiy — %s", filepath.Base(cur)))
 	}
 	if s.OnImageChanged != nil {
 		s.OnImageChanged(cur)
 	}
-}
-
-// RecordRecentFile prepends path to Settings.RecentFiles (ignoring temp clipboard snapshots), caps at 8, and persists.
-func (s *State) RecordRecentFile(path string) {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return
-	}
-	path = filepath.Clean(path)
-	if IsTempClipboardPath(path) {
-		return
-	}
-	keyOf := func(p string) string {
-		if runtime.GOOS == "windows" {
-			return strings.ToLower(filepath.Clean(p))
-		}
-		return filepath.Clean(p)
-	}
-	targetKey := keyOf(path)
-	next := make([]string, 0, min(len(s.Settings.RecentFiles)+1, 8))
-	next = append(next, path)
-	for _, existing := range s.Settings.RecentFiles {
-		if keyOf(existing) == targetKey {
-			continue
-		}
-		next = append(next, existing)
-		if len(next) >= 8 {
-			break
-		}
-	}
-	s.Settings.RecentFiles = next
-	s.PersistSettings()
-}
-
-// ClearRecentFiles clears the persisted recent images list.
-func (s *State) ClearRecentFiles() {
-	s.Settings.RecentFiles = nil
-	s.PersistSettings()
 }
 
 func (s *State) syncPrefetch() {
@@ -922,6 +941,9 @@ func (s *State) ExitQuickEdit() {
 		s.CropActive = false
 		s.AnnotateOpen = false
 		s.SidebarOpen = s.preEditSidebarOpen
+		if s.OnExitQuickEdit != nil {
+			s.OnExitQuickEdit()
+		}
 		s.Viewport.Fit()
 	}
 }

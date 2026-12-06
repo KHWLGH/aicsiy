@@ -161,6 +161,10 @@ func (a *AppUI) shortcutActionTitle(id app.ShortcutID) string {
 		return tr.MenuRotateCW
 	case app.ShortcutRotateCCW:
 		return tr.MenuRotateCCW
+	case app.ShortcutFlipH:
+		return tr.FlipH
+	case app.ShortcutFlipV:
+		return tr.FlipV
 	case app.ShortcutCopyRecipe:
 		return tr.CopyRecipeBtn
 	case app.ShortcutPasteRecipe:
@@ -403,6 +407,8 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 		app.ShortcutCycleGrid,
 		app.ShortcutRotateCW,
 		app.ShortcutRotateCCW,
+		app.ShortcutFlipH,
+		app.ShortcutFlipV,
 		app.ShortcutCopyRecipe,
 		app.ShortcutPasteRecipe,
 	}

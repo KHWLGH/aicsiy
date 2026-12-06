@@ -257,6 +257,32 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			},
 		},
 		{
+			id: "cmd-flip-h", title: tr.FlipH, shortcut: a.scLabel(app.ShortcutFlipH),
+			run: func(_ *myui.Context) {
+				if !st.HasImage() {
+					return
+				}
+				if a.isEditingMode() {
+					a.commitPendingText()
+					a.recordEditSnapshot()
+				}
+				a.toggleFlipH()
+			},
+		},
+		{
+			id: "cmd-flip-v", title: tr.FlipV, shortcut: a.scLabel(app.ShortcutFlipV),
+			run: func(_ *myui.Context) {
+				if !st.HasImage() {
+					return
+				}
+				if a.isEditingMode() {
+					a.commitPendingText()
+					a.recordEditSnapshot()
+				}
+				a.toggleFlipV()
+			},
+		},
+		{
 			id: "cmd-pix", title: tr.CmdTogglePixel, shortcut: a.scLabel(app.ShortcutPixelZoom),
 			run: func(c *myui.Context) {
 				st.Viewport.Pixelated = !st.Viewport.Pixelated
@@ -325,25 +351,6 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			run: func(_ *myui.Context) { st.SetSort(app.SortByName, false) },
 		},
 		{
-			id: "cmd-copy-recipe", title: tr.CopyRecipeBtn, shortcut: a.scLabel(app.ShortcutCopyRecipe),
-			run: func(c *myui.Context) { a.copyColorRecipe(c) },
-		},
-		{
-			id: "cmd-paste-recipe", title: tr.PasteRecipeBtn, shortcut: a.scLabel(app.ShortcutPasteRecipe),
-			run: func(c *myui.Context) { a.pasteColorRecipe(c) },
-		},
-		{
-			id: "cmd-auto-enhance", title: tr.HistoryAutoEnhance,
-			run: func(c *myui.Context) {
-				if st.HasImage() {
-					if !a.isEditingMode() {
-						st.EnterQuickEdit(false)
-					}
-					a.toggleAutoEnhance(c)
-				}
-			},
-		},
-		{
 			id: "cmd-save", title: tr.CmdSaveCopy, shortcut: a.scLabel(app.ShortcutSave),
 			run: func(c *myui.Context) {
 				if a.onSaveShortcut != nil {
@@ -383,6 +390,27 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 				c.Toast(a.tr().ToastLangSwitched)
 			},
 		},
+	}
+
+	if a.isEditingMode() {
+		allCmds = append(allCmds,
+			paletteEntry{
+				id: "cmd-copy-recipe", title: tr.CopyRecipeBtn, shortcut: a.scLabel(app.ShortcutCopyRecipe),
+				run: func(c *myui.Context) { a.copyColorRecipe(c) },
+			},
+			paletteEntry{
+				id: "cmd-paste-recipe", title: tr.PasteRecipeBtn, shortcut: a.scLabel(app.ShortcutPasteRecipe),
+				run: func(c *myui.Context) { a.pasteColorRecipe(c) },
+			},
+			paletteEntry{
+				id: "cmd-auto-enhance", title: tr.HistoryAutoEnhance,
+				run: func(c *myui.Context) {
+					if st.HasImage() {
+						a.toggleAutoEnhance(c)
+					}
+				},
+			},
+		)
 	}
 
 	out := make([]paletteEntry, 0, 32)

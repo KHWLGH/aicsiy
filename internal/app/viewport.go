@@ -47,6 +47,8 @@ type Viewport struct {
 	OffsetX     float32 // Pan offset from safe/stage center in DIPs
 	OffsetY     float32
 	Rotation90  int // 0, 90, 180, 270 clockwise
+	FlipH       bool
+	FlipV       bool
 	Pixelated   bool
 }
 
@@ -99,6 +101,8 @@ func (v *Viewport) Reset() {
 	v.OffsetX = 0
 	v.OffsetY = 0
 	v.Rotation90 = 0
+	v.FlipH = false
+	v.FlipV = false
 }
 
 // Fit resets zoom and pan to Safe Stage Fit while preserving Rotation90 & Pixelated.
@@ -124,6 +128,16 @@ func (v *Viewport) RotateCCW() {
 		v.OffsetX = 0
 		v.OffsetY = 0
 	}
+}
+
+// ToggleFlipH mirrors the display orientation horizontally.
+func (v *Viewport) ToggleFlipH() {
+	v.FlipH = !v.FlipH
+}
+
+// ToggleFlipV mirrors the display orientation vertically.
+func (v *Viewport) ToggleFlipV() {
+	v.FlipV = !v.FlipV
 }
 
 // EffectiveSize swaps width and height when rotated 90 or 270 degrees.

@@ -212,7 +212,7 @@ func (a *AppUI) buildEditSidebarTabs(c *myui.Context, drawerW float32) {
 		curTab = app.EditTabCrop
 	}
 
-	hasGeo := a.Recipe.HasGeometryEdits() || a.hasPendingCrop() || st.Viewport.Rotation90 != 0
+	hasGeo := a.Recipe.HasGeometryEdits() || a.hasPendingCrop() || a.editRotation90 != 0
 	hasColor := a.Recipe.HasColorEdits()
 	hasAnn := a.hasAnnotations()
 
@@ -291,7 +291,7 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context, drawerW float32) {
 	sidePad := drawerSidePadding(drawerW)
 	st := a.State
 	tr := a.tr()
-	modified := a.Recipe.IsModified() || a.hasPendingCrop() || st.Viewport.Rotation90 != 0 || a.hasAnnotations()
+	modified := a.Recipe.IsModified() || a.hasPendingCrop() || a.editRotation90 != 0 || a.hasAnnotations()
 
 	myui.Box(c).FillWidth().Height(1).Shrink(0).Background(ColorHairline)
 
@@ -317,7 +317,10 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context, drawerW float32) {
 			a.cropUI.rulerActive = false
 			a.cropUI.rulerDragging = false
 			a.dial.mode = DialModeStraighten
+			a.editRotation90 = 0
 			st.Viewport.Rotation90 = 0
+			st.Viewport.FlipH = false
+			st.Viewport.FlipV = false
 			a.stage.lastRotation90 = 0
 			a.syncCropDraftFromRecipe()
 			a.Annotations.Items = nil
@@ -522,12 +525,12 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 				a.rotateCW()
 			}
 			pillDivider(c, 2)
-			if qeDockPillSubBtn(c, "qe-btn-fliph", IconFlipH, iconSize, tr.FlipH, tr.FlipH, a.Recipe.FlipH).Clicked() {
+			if qeDockPillSubBtn(c, "qe-btn-fliph", IconFlipH, iconSize, tr.FlipH, a.tipSC(tr.FlipH, app.ShortcutFlipH), a.Recipe.FlipH).Clicked() {
 				a.commitPendingText()
 				a.recordEditSnapshot()
 				a.toggleFlipH()
 			}
-			if qeDockPillSubBtn(c, "qe-btn-flipv", IconFlipV, iconSize, tr.FlipV, tr.FlipV, a.Recipe.FlipV).Clicked() {
+			if qeDockPillSubBtn(c, "qe-btn-flipv", IconFlipV, iconSize, tr.FlipV, a.tipSC(tr.FlipV, app.ShortcutFlipV), a.Recipe.FlipV).Clicked() {
 				a.commitPendingText()
 				a.recordEditSnapshot()
 				a.toggleFlipV()
@@ -597,7 +600,7 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 	}
 
 	buildReset := func() {
-		committed := a.Recipe.HasGeometryEdits() || st.Viewport.Rotation90 != 0
+		committed := a.Recipe.HasGeometryEdits() || a.editRotation90 != 0
 		canReset := committed || a.hasPendingCrop() || !a.Recipe.EffectiveCropBase().EqualApprox(a.Recipe.Crop)
 		var btn myui.Element
 		if narrow {
@@ -620,7 +623,10 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 			if committed {
 				a.recordEditSnapshot()
 				a.Recipe.ResetGeometry()
+				a.editRotation90 = 0
 				st.Viewport.Rotation90 = 0
+				st.Viewport.FlipH = false
+				st.Viewport.FlipV = false
 				a.stage.lastRotation90 = 0
 			}
 			a.syncCropDraftFromRecipe()

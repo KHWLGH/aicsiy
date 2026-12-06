@@ -52,9 +52,10 @@ type RingCache struct {
 	preview     DecodeFunc
 	decode      DecodeFunc
 	onReady     func(path string)
-	sem         chan struct{}
-	entries     map[string]*Entry
-	evicted     []*decoder.Asset
+	sem            chan struct{}
+	entries        map[string]*Entry
+	evicted        []*decoder.Asset
+	SkipBackground func(path string) bool // Optional guard (e.g. OneDrive cloud placeholders) to skip neighbor prefetch
 }
 
 // NewRingCache creates a prefetch cache with sliding radius (e.g. 2 for [i-2, i+2])
@@ -163,6 +164,10 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 	neighborOrder := 0
 	for _, p := range targetPaths {
 		if p == "" || p == primaryPath {
+			continue
+		}
+		if rc.SkipBackground != nil && rc.SkipBackground(p) {
+			// Never trigger background network hydration of cloud-only placeholders (e.g. OneDrive Files On-Demand).
 			continue
 		}
 		if _, exists := rc.entries[p]; !exists {

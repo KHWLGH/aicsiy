@@ -110,14 +110,43 @@ type fileSortEntry struct {
 	size    int64
 }
 
-// Playlist tracks the ordered list of images in the active directory.
+// Playlist tracks the ordered list of images in the active directory or an explicit user selection.
 type Playlist struct {
-	dir      string
-	files    []string
-	index    int
-	sortMode SortMode
-	sortDesc bool
+	dir          string
+	files        []string
+	index        int
+	sortMode     SortMode
+	sortDesc     bool
+	explicitList bool
 }
+
+// PlaylistScanConfig is an immutable snapshot used to scan/refresh a playlist off the UI thread.
+type PlaylistScanConfig struct {
+	Dir          string
+	SortMode     SortMode
+	SortDesc     bool
+	ExplicitList bool
+	Files        []string
+}
+
+// ScanConfig captures an immutable scan specification for background directory refreshing.
+func (p *Playlist) ScanConfig() PlaylistScanConfig {
+	var filesCopy []string
+	if p.explicitList && len(p.files) > 0 {
+		filesCopy = append([]string(nil), p.files...)
+	}
+	return PlaylistScanConfig{
+		Dir:          p.dir,
+		SortMode:     p.sortMode,
+		SortDesc:     p.sortDesc,
+		ExplicitList: p.explicitList,
+		Files:        filesCopy,
+	}
+}
+
+// IsExplicitList reports whether the playlist was created from an explicit multi-file selection
+// rather than scanning an entire folder.
+func (p *Playlist) IsExplicitList() bool { return p.explicitList }
 
 // NewPlaylist creates an empty playlist.
 func NewPlaylist() *Playlist {
@@ -297,6 +326,7 @@ func (p *Playlist) Open(target string) (string, error) {
 	}
 	p.dir = dir
 	p.files = files
+	p.explicitList = false
 	return p.files[p.index], nil
 }
 
@@ -309,6 +339,7 @@ func (p *Playlist) OpenSingle(abs string) {
 	p.dir = filepath.Dir(abs)
 	p.files = []string{abs}
 	p.index = 0
+	p.explicitList = false
 }
 
 // Adopt replaces the playlist contents with scanned while preserving the active file selection.
@@ -321,29 +352,34 @@ func (p *Playlist) Adopt(scanned *Playlist) {
 	p.index = scanned.index
 	p.sortMode = scanned.sortMode
 	p.sortDesc = scanned.sortDesc
+	p.explicitList = scanned.explicitList
 }
 
-// Refresh re-scans the current directory with the active sort mode, preserving selection
-// when the active image still exists. Returns (changed, activeRemoved).
-func (p *Playlist) Refresh() (changed bool, activeRemoved bool) {
-	if p.dir == "" {
-		return false, false
+// ScanDirectorySnapshot scans disk completely off the UI thread using cfg and returns the refreshed file list.
+// When cfg.ExplicitList is true (e.g. multi-selected dropped files), it only prunes deleted files instead
+// of overwriting the user's curated selection with the entire parent folder.
+func ScanDirectorySnapshot(cfg PlaylistScanConfig) ([]string, bool) {
+	if cfg.ExplicitList {
+		kept := make([]string, 0, len(cfg.Files))
+		for _, f := range cfg.Files {
+			if _, err := os.Stat(f); err == nil {
+				kept = append(kept, f)
+			}
+		}
+		return kept, true
 	}
-	prevCur := p.Current()
-	prevIdx := p.index
-	prevFiles := p.files
-
-	fresh := &Playlist{sortMode: p.sortMode, sortDesc: p.sortDesc}
-	// Scan directory directly without forcing prevCur back in if it was deleted externally.
-	entries, err := os.ReadDir(p.dir)
+	if cfg.Dir == "" {
+		return nil, false
+	}
+	entries, err := os.ReadDir(cfg.Dir)
 	if err != nil {
-		return false, false
+		return nil, false
 	}
-	dirPrefix := p.dir
+	dirPrefix := cfg.Dir
 	if !strings.HasSuffix(dirPrefix, string(os.PathSeparator)) {
 		dirPrefix += string(os.PathSeparator)
 	}
-	needStat := p.sortMode == SortByModTime || p.sortMode == SortBySize
+	needStat := cfg.SortMode == SortByModTime || cfg.SortMode == SortBySize
 	items := make([]fileSortEntry, 0, len(entries))
 	for _, e := range entries {
 		if e.IsDir() {
@@ -366,20 +402,33 @@ func (p *Playlist) Refresh() (changed bool, activeRemoved bool) {
 		}
 		items = append(items, it)
 	}
-	sortPlaylistEntries(items, p.sortMode, p.sortDesc)
-	fresh.files = make([]string, len(items))
-	foundIdx := -1
+	sortPlaylistEntries(items, cfg.SortMode, cfg.SortDesc)
+	out := make([]string, len(items))
 	for i, it := range items {
-		fresh.files[i] = it.full
-		if prevCur != "" && strings.EqualFold(it.full, prevCur) {
+		out[i] = it.full
+	}
+	return out, true
+}
+
+// ApplySnapshot updates the playlist in memory from a pre-scanned file list (zero disk I/O on UI thread).
+// Returns (changed, activeRemoved).
+func (p *Playlist) ApplySnapshot(freshFiles []string) (changed bool, activeRemoved bool) {
+	prevCur := p.Current()
+	prevIdx := p.index
+	prevFiles := p.files
+
+	foundIdx := -1
+	for i, f := range freshFiles {
+		if prevCur != "" && strings.EqualFold(f, prevCur) {
 			foundIdx = i
+			break
 		}
 	}
 
-	if len(fresh.files) == len(prevFiles) {
+	if len(freshFiles) == len(prevFiles) {
 		same := true
-		for i := range fresh.files {
-			if fresh.files[i] != prevFiles[i] {
+		for i := range freshFiles {
+			if freshFiles[i] != prevFiles[i] {
 				same = false
 				break
 			}
@@ -389,7 +438,7 @@ func (p *Playlist) Refresh() (changed bool, activeRemoved bool) {
 		}
 	}
 
-	p.files = fresh.files
+	p.files = freshFiles
 	if len(p.files) == 0 {
 		p.index = -1
 		return true, prevCur != ""
@@ -406,6 +455,16 @@ func (p *Playlist) Refresh() (changed bool, activeRemoved bool) {
 	}
 	p.index = prevIdx
 	return true, prevCur != ""
+}
+
+// Refresh re-scans the current directory (or validates an explicit selection) with the active sort mode,
+// preserving selection when the active image still exists. Returns (changed, activeRemoved).
+func (p *Playlist) Refresh() (changed bool, activeRemoved bool) {
+	fresh, ok := ScanDirectorySnapshot(p.ScanConfig())
+	if !ok {
+		return false, false
+	}
+	return p.ApplySnapshot(fresh)
 }
 
 // RenamePath updates an entry in-place after renaming a file on disk and re-sorts cleanly.
@@ -451,6 +510,7 @@ func (p *Playlist) OpenList(paths []string) string {
 	p.dir = filepath.Dir(cleaned[0])
 	p.files = cleaned
 	p.index = 0
+	p.explicitList = true
 	return p.files[0]
 }
 
@@ -505,20 +565,48 @@ func (p *Playlist) Files() []string {
 
 // Next advances to the next image (wrapping around to start when at the end).
 func (p *Playlist) Next() (string, bool) {
+	cur, ok, _ := p.NextWithLoop(true)
+	return cur, ok
+}
+
+// NextWithLoop advances to the next image. When loop is true, wraps from last to first (wrapped=true);
+// when loop is false, stops cleanly at the last image (ok=false).
+func (p *Playlist) NextWithLoop(loop bool) (path string, ok bool, wrapped bool) {
 	if len(p.files) <= 1 {
-		return p.Current(), false
+		return p.Current(), false, false
 	}
-	p.index = (p.index + 1) % len(p.files)
-	return p.files[p.index], true
+	if p.index+1 >= len(p.files) {
+		if !loop {
+			return p.Current(), false, false
+		}
+		p.index = 0
+		return p.files[p.index], true, true
+	}
+	p.index++
+	return p.files[p.index], true, false
 }
 
 // Prev moves to the previous image (wrapping around to end when at index 0).
 func (p *Playlist) Prev() (string, bool) {
+	cur, ok, _ := p.PrevWithLoop(true)
+	return cur, ok
+}
+
+// PrevWithLoop moves to the previous image. When loop is true, wraps from first to last (wrapped=true);
+// when loop is false, stops cleanly at the first image (ok=false).
+func (p *Playlist) PrevWithLoop(loop bool) (path string, ok bool, wrapped bool) {
 	if len(p.files) <= 1 {
-		return p.Current(), false
+		return p.Current(), false, false
 	}
-	p.index = (p.index - 1 + len(p.files)) % len(p.files)
-	return p.files[p.index], true
+	if p.index <= 0 {
+		if !loop {
+			return p.Current(), false, false
+		}
+		p.index = len(p.files) - 1
+		return p.files[p.index], true, true
+	}
+	p.index--
+	return p.files[p.index], true, false
 }
 
 // Jump moves directly to index idx if valid.

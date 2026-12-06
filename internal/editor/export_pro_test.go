@@ -6,6 +6,8 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"golang.org/x/image/bmp"
@@ -395,6 +397,81 @@ func TestWebPLosslessCompressionAndRoundtripLarge(t *testing.T) {
 			if got.NRGBAAt(x, y) != m.NRGBAAt(x, y) {
 				t.Fatalf("pixel mismatch at (%d,%d): got %+v want %+v", x, y, got.NRGBAAt(x, y), m.NRGBAAt(x, y))
 			}
+		}
+	}
+}
+
+func TestHEICAndTIFFMetadataRoundtripAndRAWExtraction(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 64, 48))
+	for y := 0; y < 48; y++ {
+		for x := 0; x < 64; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: uint8(40 + x*2), G: uint8(80 + y*2), B: 180, A: 255})
+		}
+	}
+
+	fakeICC := make([]byte, 140)
+	copy(fakeICC[36:40], "acsp")
+	copy(fakeICC[16:20], "RGB ")
+	copy(fakeICC[20:24], "XYZ ")
+	copy(fakeICC[100:108], "P3-TEST!")
+	binary.BigEndian.PutUint32(fakeICC[0:4], uint32(len(fakeICC)))
+
+	var exifBuf bytes.Buffer
+	exifBuf.Write([]byte{'I', 'I', 0x2A, 0x00})
+	_ = binary.Write(&exifBuf, binary.LittleEndian, uint32(8))
+	_ = binary.Write(&exifBuf, binary.LittleEndian, uint16(1))
+	_ = binary.Write(&exifBuf, binary.LittleEndian, uint16(0x010F)) // Make
+	_ = binary.Write(&exifBuf, binary.LittleEndian, uint16(2))      // ASCII
+	_ = binary.Write(&exifBuf, binary.LittleEndian, uint32(10))
+	_ = binary.Write(&exifBuf, binary.LittleEndian, uint32(26))
+	_ = binary.Write(&exifBuf, binary.LittleEndian, uint32(0))
+	exifBuf.Write([]byte("CanonTest\x00"))
+	exifBytes := exifBuf.Bytes()
+	xmpBytes := []byte(`<x:xmpmeta xmlns:x="adobe:ns:meta/">hello-xmp</x:xmpmeta>`)
+	meta := SourceMetadata{EXIF: exifBytes, XMP: xmpBytes, ICC: fakeICC}
+
+	// 1. HEIC export injects EXIF, XMP, and ICC via native ISOBMFF items & colr box, and ExtractMetadata reads them back!
+	heicBytes, err := EncodeWithOptions(img, ".heic", ExportOptions{
+		Quality:          90,
+		PreserveMetadata: true,
+		Metadata:         meta,
+	})
+	if err != nil {
+		t.Fatalf("HEIC EncodeWithOptions failed: %v", err)
+	}
+	gotHEIC := ExtractMetadata(heicBytes)
+	if len(gotHEIC.EXIF) == 0 || !bytes.Contains(gotHEIC.EXIF, []byte("CanonTest")) {
+		t.Fatalf("expected EXIF preserved in HEIC roundtrip, got len=%d", len(gotHEIC.EXIF))
+	}
+	if len(gotHEIC.XMP) == 0 || !bytes.Contains(gotHEIC.XMP, []byte("hello-xmp")) {
+		t.Fatalf("expected XMP preserved in HEIC roundtrip, got len=%d", len(gotHEIC.XMP))
+	}
+	if !bytes.Equal(gotHEIC.ICC, fakeICC) {
+		t.Fatalf("expected ICC preserved in HEIC roundtrip, got len=%d want %d", len(gotHEIC.ICC), len(fakeICC))
+	}
+
+	// 2. TIFF export injects ICC + XMP cleanly without breaking TIFF decoding!
+	tifBytes, err := EncodeWithOptions(img, ".tif", ExportOptions{
+		PreserveMetadata: true,
+		Metadata:         meta,
+	})
+	if err != nil {
+		t.Fatalf("TIFF EncodeWithOptions failed: %v", err)
+	}
+	gotTIF := ExtractMetadata(tifBytes)
+	if !bytes.Equal(gotTIF.ICC, fakeICC) {
+		t.Fatalf("expected ICC preserved in TIFF roundtrip, got len=%d", len(gotTIF.ICC))
+	}
+	if !bytes.Contains(gotTIF.XMP, []byte("hello-xmp")) {
+		t.Fatalf("expected XMP preserved in TIFF roundtrip, got len=%d", len(gotTIF.XMP))
+	}
+
+	// 3. Real Camera RAW sample (Canon CR2) metadata extraction via streaming reader!
+	cr2Path := filepath.Join("..", "..", "testdata", "samples", "20_canon_eos_1000d.cr2")
+	if _, err := os.Stat(cr2Path); err == nil {
+		rawMeta := ExtractMetadataFile(cr2Path)
+		if len(rawMeta.EXIF) == 0 {
+			t.Fatalf("expected EXIF extracted from Canon CR2 RAW %s", cr2Path)
 		}
 	}
 }

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"aicsiy/internal/platform"
 )
 
 // GlassPreset selects the surface texture of Liquid Glass (inspired by domestic Android OS & iOS Liquid Glass):
@@ -86,12 +88,13 @@ type Settings struct {
 	PreserveMetaCustomized bool              `json:"preserve_meta_customized"` // Distinguishes explicit false from legacy missing key
 	ConfirmDelete           bool              `json:"confirm_delete"`            // Ask before sending an image to the Recycle Bin (default true)
 	ConfirmDeleteCustomized bool              `json:"confirm_delete_customized"` // Distinguishes explicit false from legacy missing key
+	LoopNavigation          bool              `json:"loop_navigation"`           // Wrap from last image back to first (and vice versa)
+	LoopNavCustomized       bool              `json:"loop_nav_customized"`       // Distinguishes explicit false from legacy missing key
 	SlideshowInterval      int               `json:"slideshow_interval"`       // Slideshow seconds per image [2..30] (default 4)
 	ExportFormat           string            `json:"export_format"`            // "auto", ".png", ".jpg", ".webp", ".tif", ".bmp", ".avif", ".jxl"
 	JPEGQuality            int               `json:"jpeg_quality"`             // 60..100 (default 92, shared across lossy codecs)
 	Keybindings            map[string]string `json:"keybindings,omitempty"`    // Custom shortcut overrides ("none" = unbound)
 	CustomColors           []string          `json:"custom_colors,omitempty"`
-	RecentFiles            []string          `json:"recent_files,omitempty"`
 }
 
 // NormalizeHexColor parses a #RGB / #RRGGBB hex string and returns uppercase #RRGGBB + RGB channels.
@@ -140,6 +143,8 @@ func DefaultSettings() Settings {
 		PreserveMetaCustomized: true,
 		ConfirmDelete:           true,
 		ConfirmDeleteCustomized: true,
+		LoopNavigation:          true,
+		LoopNavCustomized:       true,
 		SlideshowInterval:      4,
 		ExportFormat:           "auto",
 		JPEGQuality:            92,
@@ -209,6 +214,10 @@ func (s *Settings) Sanitize() {
 		s.ConfirmDelete = true
 		s.ConfirmDeleteCustomized = true
 	}
+	if !s.LoopNavCustomized {
+		s.LoopNavigation = true
+		s.LoopNavCustomized = true
+	}
 	if s.SlideshowInterval < 2 || s.SlideshowInterval > 30 {
 		s.SlideshowInterval = 4
 	}
@@ -219,30 +228,6 @@ func (s *Settings) Sanitize() {
 	}
 	if s.JPEGQuality < 60 || s.JPEGQuality > 100 {
 		s.JPEGQuality = 92
-	}
-	if len(s.RecentFiles) > 0 {
-		seen := make(map[string]struct{}, len(s.RecentFiles))
-		clean := make([]string, 0, min(len(s.RecentFiles), 8))
-		for _, p := range s.RecentFiles {
-			p = strings.TrimSpace(p)
-			if p == "" {
-				continue
-			}
-			p = filepath.Clean(p)
-			key := p
-			if runtime.GOOS == "windows" {
-				key = strings.ToLower(p)
-			}
-			if _, ok := seen[key]; ok {
-				continue
-			}
-			seen[key] = struct{}{}
-			clean = append(clean, p)
-			if len(clean) >= 8 {
-				break
-			}
-		}
-		s.RecentFiles = clean
 	}
 	if len(s.CustomColors) > 0 {
 		seenCol := make(map[string]struct{}, len(s.CustomColors))
@@ -291,13 +276,14 @@ func (s *Settings) Sanitize() {
 	}
 }
 
-// DefaultSettingsPath returns the OS user config path for aicsiy settings.json.
+// DefaultSettingsPath returns the persistent path for aicsiy settings.json.
+// Automatically uses the executable directory when running in portable mode (portable.txt / local settings.json).
 func DefaultSettingsPath() string {
-	dir, err := os.UserConfigDir()
-	if err != nil || dir == "" {
+	dir := platform.AppDataDir()
+	if dir == "" {
 		return ""
 	}
-	return filepath.Join(dir, "aicsiy", "settings.json")
+	return filepath.Join(dir, "settings.json")
 }
 
 type pendingSaveEntry struct {
@@ -315,7 +301,6 @@ var (
 )
 
 func cloneSettings(cfg Settings) Settings {
-	cfg.RecentFiles = append([]string(nil), cfg.RecentFiles...)
 	cfg.CustomColors = append([]string(nil), cfg.CustomColors...)
 	if len(cfg.Keybindings) > 0 {
 		kb := make(map[string]string, len(cfg.Keybindings))
@@ -423,6 +408,8 @@ func LoadSettings(path string) Settings {
 	cfg.AlphaGridCustomized = false
 	cfg.ColorMgmtCustomized = false
 	cfg.PreserveMetaCustomized = false
+	cfg.ConfirmDeleteCustomized = false
+	cfg.LoopNavCustomized = false
 	_ = json.Unmarshal(data, &cfg)
 	if !cfg.AcrylicCustomized && cfg.AcrylicOpacity >= 0 {
 		cfg.AcrylicCustomized = true

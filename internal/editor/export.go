@@ -398,6 +398,8 @@ func EncodeBytesWithQuality(img image.Image, ext string, quality int) ([]byte, e
 }
 
 // EncodeWithOptions encodes img and optionally re-injects preserved EXIF, XMP, and ICC metadata.
+// When targeting a format that cannot carry an ICC profile (AVIF/JXL/BMP) or when ICC is not embedded,
+// wide-gamut SDR pixels are converted cleanly to sRGB so exported photos never wash out.
 func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte, error) {
 	quality := opts.Quality
 	if quality < 60 || quality > 100 {
@@ -407,9 +409,41 @@ func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte,
 	hdr, wide := img.(*radiance.Image)
 	ext = strings.ToLower(strings.TrimSpace(ext))
 	pngOut := ext == "" || ext == ".png"
+
+	// Resolve source metadata up front so HEIC native options & wide-gamut sRGB safety can use it.
+	var meta SourceMetadata
+	if opts.PreserveMetadata || opts.StripEXIF || opts.SourcePath != "" || !opts.Metadata.IsEmpty() {
+		meta = opts.Metadata
+		if meta.IsEmpty() && opts.SourcePath != "" {
+			meta = ExtractMetadataFile(opts.SourcePath)
+		}
+	}
+	srcICC := meta.ICC
+	keepMeta := opts.PreserveMetadata || opts.StripEXIF
+	if keepMeta {
+		if opts.StripEXIF {
+			// Strip privacy metadata (EXIF & XMP) while keeping ICC color profile for accurate color reproduction.
+			meta.EXIF = nil
+			meta.XMP = nil
+		} else if opts.StripThumbnail && len(meta.EXIF) > 0 {
+			// Scrub stale unedited IFD1 thumbnail so cropped/mosaicked exports never leak original imagery.
+			meta.EXIF = StripEXIFThumbnail(meta.EXIF)
+		}
+	} else {
+		meta = SourceMetadata{}
+	}
+
+	canEmbedICC := ext == "" || ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".tif" || ext == ".tiff" || ext == ".heic" || ext == ".heif"
+	if !wide && len(srcICC) > 0 && (!canEmbedICC || len(meta.ICC) == 0) {
+		// Target container won't carry the source wide-gamut ICC -> convert pixels cleanly into sRGB.
+		img = radiance.ConvertImageToSRGB(img, srcICC)
+		meta.ICC = nil
+	}
+
 	if wide && pngOut {
 		img = hdr.PQImage()
 	}
+	heicInjected := false
 	switch ext {
 	case ".jpg", ".jpeg":
 		if err := jpeg.Encode(&buf, flattenForJPEG(img), &jpeg.Options{Quality: quality}); err != nil {
@@ -446,6 +480,18 @@ func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte,
 		case color.NRGBA64Model, color.RGBA64Model, color.Gray16Model:
 			hOpts.BitDepth = 12
 		}
+		if !meta.IsEmpty() {
+			if len(meta.ICC) > 0 && !wide {
+				hOpts.ICC = meta.ICC
+			}
+			if len(meta.EXIF) > 0 {
+				hOpts.Exif = ResetEXIFOrientation(meta.EXIF)
+			}
+			if len(meta.XMP) > 0 {
+				hOpts.XMP = meta.XMP
+			}
+			heicInjected = true
+		}
 		if err := heic.Encode(&buf, img, hOpts); err != nil {
 			return nil, err
 		}
@@ -460,22 +506,8 @@ func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte,
 	if wide && pngOut {
 		raw = radiance.TagPNG(raw)
 	}
-	if opts.PreserveMetadata || opts.StripEXIF {
-		meta := opts.Metadata
-		if meta.IsEmpty() && opts.SourcePath != "" {
-			meta = ExtractMetadataFile(opts.SourcePath)
-		}
-		if opts.StripEXIF {
-			// Strip privacy metadata (EXIF & XMP) while keeping ICC color profile for accurate color reproduction.
-			meta.EXIF = nil
-			meta.XMP = nil
-		} else if opts.StripThumbnail && len(meta.EXIF) > 0 {
-			// Scrub stale unedited IFD1 thumbnail so cropped/mosaicked exports never leak original imagery.
-			meta.EXIF = StripEXIFThumbnail(meta.EXIF)
-		}
-		if !meta.IsEmpty() {
-			raw = InjectMetadata(raw, ext, meta)
-		}
+	if !heicInjected && !meta.IsEmpty() {
+		raw = InjectMetadata(raw, ext, meta)
 	}
 	return raw, nil
 }

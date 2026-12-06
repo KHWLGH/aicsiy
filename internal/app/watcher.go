@@ -9,26 +9,29 @@ import (
 )
 
 // DirWatcher performs zero-handle-locking periodic directory and active-file stat checks
-// so newly added screenshots, external deletes, and external image edits sync automatically
-// without ever locking Windows Explorer folders against rename/delete.
+// completely off the UI thread so newly added screenshots, external deletes, and external
+// image edits sync automatically without ever locking Explorer folders or stalling 120Hz frames.
 type DirWatcher struct {
-	mu           sync.Mutex
-	dir          string
-	activeFile   string
-	dirModNano   int64
-	fileModNano  int64
-	fileSize     int64
-	ignorePath   string
-	ignoreUntil  time.Time
-	stopCh       chan struct{}
-	stopped      bool
-	onDirChanged func()
-	onFileEdited func(path string)
+	mu            sync.Mutex
+	dir           string
+	activeFile    string
+	baselineReady bool
+	dirModNano    int64
+	fileModNano   int64
+	fileSize      int64
+	suppressed    map[string]time.Time
+	trackCh       chan struct{}
+	stopCh        chan struct{}
+	stopped       bool
+	onDirChanged  func()
+	onFileEdited  func(path string)
 }
 
 // NewDirWatcher creates and starts a lightweight background folder/file watcher.
 func NewDirWatcher(onDirChanged func(), onFileEdited func(path string)) *DirWatcher {
 	w := &DirWatcher{
+		suppressed:   make(map[string]time.Time),
+		trackCh:      make(chan struct{}, 1),
 		stopCh:       make(chan struct{}),
 		onDirChanged: onDirChanged,
 		onFileEdited: onFileEdited,
@@ -37,43 +40,59 @@ func NewDirWatcher(onDirChanged func(), onFileEdited func(path string)) *DirWatc
 	return w
 }
 
-// Track updates the watched directory and active file snapshot using O(1) stat calls only
-// (never calling os.ReadDir synchronously on image switch so 10k+ folders stay instant).
+// Track updates the watched directory and active file asynchronously (zero synchronous disk I/O
+// on the UI thread, so rapid image switching over NAS/OneDrive/large folders stays 0ms).
 func (w *DirWatcher) Track(dir, activeFile string) {
 	if w == nil {
 		return
 	}
-	var dirMod int64
-	if dir != "" {
-		if info, err := os.Stat(dir); err == nil {
-			dirMod = info.ModTime().UnixNano()
-		}
-	}
-	var fMod, fSz int64
-	if activeFile != "" {
-		if info, err := os.Stat(activeFile); err == nil {
-			fMod = info.ModTime().UnixNano()
-			fSz = info.Size()
-		}
-	}
 	w.mu.Lock()
+	if w.dir == dir && w.activeFile == activeFile && w.baselineReady {
+		w.mu.Unlock()
+		return
+	}
 	w.dir = dir
 	w.activeFile = activeFile
-	w.dirModNano = dirMod
-	w.fileModNano = fMod
-	w.fileSize = fSz
+	w.baselineReady = false
+	w.dirModNano = 0
+	w.fileModNano = 0
+	w.fileSize = 0
 	w.mu.Unlock()
+
+	select {
+	case w.trackCh <- struct{}{}:
+	default:
+	}
 }
 
-// SuppressPath briefly suppresses self-triggered reload events when aicsiy itself writes path.
+// SuppressPath briefly suppresses self-triggered reload events when aicsiy itself writes or renames path.
+// Multiple paths (e.g. both old and new paths during Rename) are tracked simultaneously.
 func (w *DirWatcher) SuppressPath(path string, dur time.Duration) {
 	if w == nil || path == "" {
 		return
 	}
+	key := strings.ToLower(filepath.Clean(path))
+	until := time.Now().Add(dur)
 	w.mu.Lock()
-	w.ignorePath = filepath.Clean(path)
-	w.ignoreUntil = time.Now().Add(dur)
+	if w.suppressed == nil {
+		w.suppressed = make(map[string]time.Time)
+	}
+	w.suppressed[key] = until
 	w.mu.Unlock()
+}
+
+func (w *DirWatcher) isSuppressedLocked(path string, now time.Time) bool {
+	if len(w.suppressed) == 0 {
+		return false
+	}
+	for k, exp := range w.suppressed {
+		if !now.Before(exp) {
+			delete(w.suppressed, k)
+		}
+	}
+	key := strings.ToLower(filepath.Clean(path))
+	exp, ok := w.suppressed[key]
+	return ok && now.Before(exp)
 }
 
 // Stop terminates the background watcher goroutine cleanly.
@@ -96,24 +115,57 @@ func (w *DirWatcher) loop() {
 		select {
 		case <-w.stopCh:
 			return
+		case <-w.trackCh:
+			w.captureBaseline()
 		case <-ticker.C:
 			w.pollOnce()
 		}
 	}
 }
 
+func (w *DirWatcher) captureBaseline() {
+	w.mu.Lock()
+	dir := w.dir
+	active := w.activeFile
+	w.mu.Unlock()
+
+	var dirMod, fMod, fSz int64
+	if dir != "" {
+		if info, err := os.Stat(dir); err == nil {
+			dirMod = info.ModTime().UnixNano()
+		}
+	}
+	if active != "" {
+		if info, err := os.Stat(active); err == nil {
+			fMod = info.ModTime().UnixNano()
+			fSz = info.Size()
+		}
+	}
+	w.mu.Lock()
+	if w.dir == dir && w.activeFile == active {
+		w.dirModNano = dirMod
+		w.fileModNano = fMod
+		w.fileSize = fSz
+		w.baselineReady = true
+	}
+	w.mu.Unlock()
+}
+
 func (w *DirWatcher) pollOnce() {
 	w.mu.Lock()
 	dir := w.dir
 	active := w.activeFile
+	ready := w.baselineReady
 	prevDirMod := w.dirModNano
 	prevFileMod := w.fileModNano
 	prevFileSz := w.fileSize
-	ignorePath := w.ignorePath
-	ignoreUntil := w.ignoreUntil
 	w.mu.Unlock()
 
 	if dir == "" {
+		return
+	}
+	if !ready {
+		w.captureBaseline()
 		return
 	}
 
@@ -136,8 +188,9 @@ func (w *DirWatcher) pollOnce() {
 			mod := info.ModTime().UnixNano()
 			sz := info.Size()
 			if (mod != prevFileMod || sz != prevFileSz) && prevFileMod != 0 {
-				suppressed := time.Now().Before(ignoreUntil) && strings.EqualFold(filepath.Clean(active), ignorePath)
+				now := time.Now()
 				w.mu.Lock()
+				suppressed := w.isSuppressedLocked(active, now)
 				if w.activeFile == active {
 					w.fileModNano = mod
 					w.fileSize = sz
@@ -146,6 +199,19 @@ func (w *DirWatcher) pollOnce() {
 				if !suppressed {
 					fileEdited = true
 				}
+			}
+		} else if os.IsNotExist(err) && prevFileMod != 0 {
+			// Active file disappeared even if parent directory mtime wasn't updated (e.g. SMB/cloud mounts).
+			now := time.Now()
+			w.mu.Lock()
+			suppressed := w.isSuppressedLocked(active, now)
+			if w.activeFile == active {
+				w.fileModNano = 0
+				w.fileSize = 0
+			}
+			w.mu.Unlock()
+			if !suppressed {
+				dirChanged = true
 			}
 		}
 	}

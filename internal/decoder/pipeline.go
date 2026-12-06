@@ -51,7 +51,7 @@ func Register(f Format, h Handler, src SourceHandler) {
 
 const (
 	maxDecodeFileBytes = 256 << 20 // 256 MiB cap for non-RAW file reads to prevent OOM on corrupt/huge files
-	maxDecodeDim       = 32768     // Maximum single dimension accepted by stdlib image.Decode
+	maxDecodeDim       = 65535     // Allows tall screenshots / webtoons (e.g. 1080x50000) while maxDecodePixels guards OOM
 	maxDecodePixels    = 128 << 20 // 128MP cap before allocating full decoded RGBA buffers
 )
 
@@ -482,7 +482,9 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 	}
 
 	// Fast Windows native SIMD WIC path for 8-bit SDR JPEG / PNG / WebP (3x-10x faster than scalar Go codecs).
-	if format == FormatJPEG || format == FormatPNG || format == FormatWebP {
+	// Skip WIC for CMYK JPEGs carrying an embedded CMYK ICC profile so our 4D CLUT ICC pipeline renders accurate print colors.
+	skipWICForCMYK := format == FormatJPEG && hasEmbeddedCMYKICC(data)
+	if !skipWICForCMYK && (format == FormatJPEG || format == FormatPNG || format == FormatWebP) {
 		if nativeRGBA, hasAlpha, channels, origW, origH := decodeFastNativeRGBACapped(data, format); nativeRGBA != nil {
 			colorProf := radiance.ApplyImageICC(nativeRGBA, data)
 			o := readEXIFOrientation(data)
@@ -496,9 +498,8 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 					origW, origH = origH, origW
 				}
 			}
-			bmp := ui.NewBitmap(rgba)
-			w, h := bmp.Size()
-			oversized := origW > w || origH > h
+			overview, fullRaster, w, h, oversized := attachTiledDisplayRGBA(rgba, origW, origH)
+			bmp := ui.NewBitmap(overview)
 			asset := &Asset{
 				Path:         path,
 				Format:       format,
@@ -514,10 +515,12 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 				Channels:     channels,
 				ColorProfile: colorProf,
 				Bitmap:       bmp,
-				base:         rgba,
+				base:         overview,
+				fullRaster:   fullRaster,
 			}
-			if oversized {
-				asset.Warnings = append(asset.Warnings, fmt.Sprintf("GPU %dx%d", w, h))
+			if oversized && fullRaster == nil {
+				bw, bh := bmp.Size()
+				asset.Warnings = append(asset.Warnings, fmt.Sprintf("GPU %dx%d", bw, bh))
 			}
 			previewSrc := asset.PrepareDisplayLevels()
 			asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
@@ -559,12 +562,24 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 		o = fallbackOrient
 	}
 
-	rgba := orientToRGBA(src, o)
-	colorProf := radiance.ApplyImageICC(rgba, data)
+	var rgba *image.RGBA
+	var colorProf string
+	if cmyk, isCMYK := src.(*image.CMYK); isCMYK {
+		if converted, cp := radiance.ApplyCMYKICC(cmyk, data); converted != nil {
+			rgba = converted
+			colorProf = cp
+			if o > 1 {
+				rgba = orientToRGBA(rgba, o)
+			}
+		}
+	}
+	if rgba == nil {
+		rgba = orientToRGBA(src, o)
+		colorProf = radiance.ApplyImageICC(rgba, data)
+	}
 	origW, origH := rgba.Rect.Dx(), rgba.Rect.Dy()
-	rgba, oversized := clampDisplayTextureRGBA(rgba)
-	bmp := ui.NewBitmap(rgba)
-	w, h := bmp.Size()
+	overview, fullRaster, w, h, oversized := attachTiledDisplayRGBA(rgba, origW, origH)
+	bmp := ui.NewBitmap(overview)
 
 	var precision image.Image
 	if bitDepth > 8 {
@@ -586,10 +601,12 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 		Channels:     channels,
 		ColorProfile: colorProf,
 		Bitmap:       bmp,
-		base:         rgba,
+		base:         overview,
+		fullRaster:   fullRaster,
 	}
-	if oversized {
-		asset.Warnings = append(asset.Warnings, fmt.Sprintf("GPU %dx%d", w, h))
+	if oversized && fullRaster == nil {
+		bw, bh := bmp.Size()
+		asset.Warnings = append(asset.Warnings, fmt.Sprintf("GPU %dx%d", bw, bh))
 	}
 	previewSrc := asset.PrepareDisplayLevels()
 	asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
@@ -815,9 +832,8 @@ func AssetFromImage(path string, format Format, label string, size int64, img im
 	bitDepth, hasAlpha, channels := inspectImageChannels(img, format)
 	rgba := orientToRGBA(img, 1)
 	origW, origH := rgba.Rect.Dx(), rgba.Rect.Dy()
-	rgba, oversized := clampDisplayTextureRGBA(rgba)
-	bmp := ui.NewBitmap(rgba)
-	w, h := bmp.Size()
+	overview, fullRaster, w, h, oversized := attachTiledDisplayRGBA(rgba, origW, origH)
+	bmp := ui.NewBitmap(overview)
 	asset := &Asset{
 		Path:        path,
 		Format:      format,
@@ -832,11 +848,13 @@ func AssetFromImage(path string, format Format, label string, size int64, img im
 		HasAlpha:    hasAlpha,
 		Channels:    channels,
 		Bitmap:      bmp,
-		base:        rgba,
+		base:        overview,
+		fullRaster:  fullRaster,
 		Linear:      wide,
 	}
-	if oversized {
-		asset.Warnings = append(asset.Warnings, fmt.Sprintf("GPU %dx%d", w, h))
+	if oversized && fullRaster == nil {
+		bw, bh := bmp.Size()
+		asset.Warnings = append(asset.Warnings, fmt.Sprintf("GPU %dx%d", bw, bh))
 	}
 	previewSrc := asset.PrepareDisplayLevels()
 	asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
@@ -1016,4 +1034,12 @@ func btoi(v bool) int {
 		return 1
 	}
 	return 0
+}
+
+func hasEmbeddedCMYKICC(data []byte) bool {
+	if !radiance.ColorManagementEnabled() {
+		return false
+	}
+	icc := radiance.ExtractICC(data)
+	return len(icc) >= 40 && string(icc[16:20]) == "CMYK"
 }

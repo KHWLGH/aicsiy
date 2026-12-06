@@ -115,8 +115,11 @@ type Asset struct {
 	tileOrder      [][3]int
 	svgLevel       *ui.Bitmap
 	svgLevelSide   int
-	animSnapIdx  int
-	animSnapBmp  *ui.Bitmap
+	fullRaster     *image.RGBA          // Full-resolution pixel buffer for tall/wide oversized images (>12288px, <=64MP)
+	rasterTiles    map[[2]int]*ui.Bitmap // Bounded LRU cache of 1024x1024 GPU tiles sliced from fullRaster on demand
+	rasterOrder    [][2]int
+	animSnapIdx    int
+	animSnapBmp    *ui.Bitmap
 	pixelsReleased atomic.Bool
 }
 
@@ -278,7 +281,7 @@ func (a *Asset) MarkDisplayed() {
 	}
 }
 
-// Close releases active resources (such as an animated VideoPlayer) on eviction.
+// Close releases active resources (such as an animated VideoPlayer or oversized tile buffer) on eviction.
 // Must be called on the main UI thread if Player != nil.
 func (a *Asset) Close() {
 	if a == nil {
@@ -288,4 +291,7 @@ func (a *Asset) Close() {
 		a.Player.Close()
 		a.Player = nil
 	}
+	a.fullRaster = nil
+	a.rasterTiles = nil
+	a.rasterOrder = nil
 }

@@ -154,3 +154,113 @@ func TestSettingsDailyDriverPersistence(t *testing.T) {
 		t.Fatalf("expected ExportFormat=.webp, got %s", loaded.ExportFormat)
 	}
 }
+
+func TestExplicitMultiSelectListPreservedOnRefreshAndMultiSuppress(t *testing.T) {
+	dir := t.TempDir()
+	p1 := filepath.Join(dir, "01.png")
+	p2 := filepath.Join(dir, "02.png")
+	p3 := filepath.Join(dir, "03.png")
+	_ = os.WriteFile(p1, []byte("a"), 0o644)
+	_ = os.WriteFile(p2, []byte("b"), 0o644)
+	_ = os.WriteFile(p3, []byte("c"), 0o644)
+
+	// Open explicit 2-file selection (01 & 02); 03 is an unrelated sibling in the same folder.
+	pl := NewPlaylist()
+	if cur := pl.OpenList([]string{p1, p2}); cur == "" || pl.Len() != 2 || !pl.IsExplicitList() {
+		t.Fatalf("expected explicit 2-item playlist, got len=%d explicit=%v", pl.Len(), pl.IsExplicitList())
+	}
+
+	// Adding another file in parent folder must NOT hijack the explicit selection!
+	_ = os.WriteFile(filepath.Join(dir, "04.png"), []byte("d"), 0o644)
+	if changed, _ := pl.Refresh(); changed || pl.Len() != 2 {
+		t.Fatalf("Refresh over explicit multi-file list must not pull sibling files: changed=%v len=%d", changed, pl.Len())
+	}
+
+	// Deleting one selected file cleanly prunes only that file.
+	_ = os.Remove(p2)
+	if changed, _ := pl.Refresh(); !changed || pl.Len() != 1 || filepath.Base(pl.Current()) != "01.png" {
+		t.Fatalf("expected deleted item pruned from explicit list: changed=%v len=%d cur=%s", changed, pl.Len(), pl.Current())
+	}
+
+	// DirWatcher.SuppressPath tracks multiple paths concurrently (e.g. old & new path during rename).
+	w := NewDirWatcher(nil, nil)
+	defer w.Stop()
+	w.SuppressPath(p1, 2*time.Second)
+	w.SuppressPath(p2, 2*time.Second)
+	now := time.Now()
+	w.mu.Lock()
+	sup1 := w.isSuppressedLocked(p1, now)
+	sup2 := w.isSuppressedLocked(p2, now)
+	sup3 := w.isSuppressedLocked(p3, now)
+	w.mu.Unlock()
+	if !sup1 || !sup2 || sup3 {
+		t.Fatalf("expected p1 & p2 both suppressed and p3 unsuppressed, got (%v,%v,%v)", sup1, sup2, sup3)
+	}
+}
+
+func TestLoopNavigationToggleAndBoundaryCallback(t *testing.T) {
+	dir := t.TempDir()
+	p1 := filepath.Join(dir, "01.png")
+	p2 := filepath.Join(dir, "02.png")
+	_ = os.WriteFile(p1, []byte("a"), 0o644)
+	_ = os.WriteFile(p2, []byte("b"), 0o644)
+
+	st := NewState(nil)
+	if !st.Settings.LoopNavigation {
+		t.Fatal("expected LoopNavigation to default to true")
+	}
+	if !st.OpenPaths([]string{p1}) {
+		t.Fatal("OpenPaths failed")
+	}
+
+	type boundaryEv struct {
+		wrapped bool
+		atFirst bool
+	}
+	var events []boundaryEv
+	st.OnNavBoundary = func(wrapped, atFirst bool) {
+		events = append(events, boundaryEv{wrapped: wrapped, atFirst: atFirst})
+	}
+
+	// Loop ON: Next -> p2 (no boundary), Next -> wraps to p1 (wrapped=true, atFirst=true)
+	if !st.NextImage() || filepath.Base(st.Playlist.Current()) != "02.png" {
+		t.Fatalf("expected 02.png, got %s", st.Playlist.Current())
+	}
+	if len(events) != 0 {
+		t.Fatalf("unexpected boundary event on non-boundary move: %+v", events)
+	}
+	if !st.NextImage() || filepath.Base(st.Playlist.Current()) != "01.png" {
+		t.Fatalf("expected wrap to 01.png, got %s", st.Playlist.Current())
+	}
+	if len(events) != 1 || !events[0].wrapped || !events[0].atFirst {
+		t.Fatalf("expected wrapped-to-first boundary event, got %+v", events)
+	}
+
+	// Loop OFF: Prev from 01.png stops at first (wrapped=false, atFirst=true)
+	st.Settings.LoopNavigation = false
+	st.Settings.LoopNavCustomized = true
+	if st.PrevImage() {
+		t.Fatal("expected PrevImage at index 0 with LoopNavigation=false to stop")
+	}
+	if len(events) != 2 || events[1].wrapped || !events[1].atFirst {
+		t.Fatalf("expected stopped-at-first boundary event, got %+v", events)
+	}
+
+	// Next -> 02.png, then Next stops at last (wrapped=false, atFirst=false)
+	if !st.NextImage() || st.NextImage() {
+		t.Fatal("expected stop at last image when LoopNavigation=false")
+	}
+	if len(events) != 3 || events[2].wrapped || events[2].atFirst {
+		t.Fatalf("expected stopped-at-last boundary event, got %+v", events)
+	}
+
+	// Persist explicit LoopNavigation=false across save/load
+	cfgPath := filepath.Join(t.TempDir(), "settings.json")
+	if err := SaveSettings(cfgPath, st.Settings); err != nil {
+		t.Fatalf("SaveSettings failed: %v", err)
+	}
+	loaded := LoadSettings(cfgPath)
+	if loaded.LoopNavigation {
+		t.Fatal("expected explicit LoopNavigation=false to persist")
+	}
+}

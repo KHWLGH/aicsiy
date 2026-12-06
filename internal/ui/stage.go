@@ -644,7 +644,7 @@ func (a *AppUI) buildCanvasSurface(
 		drawContent := func() {
 			// For unmodified SVGs in Inspect/Annotate within MyGo's 4096px vector atlas cap,
 			// render true resolution-independent vector geometry; otherwise grade/render via GPU Bitmap!
-			if asset.SVG != nil && !a.Recipe.IsModified() && !a.grader.ShowClip && st.Viewport.Rotation90 == 0 && (dst.W*dpiScale > 4080 || dst.H*dpiScale > 4080) {
+			if asset.SVG != nil && !a.Recipe.IsModified() && !a.grader.ShowClip && st.Viewport.Rotation90 == 0 && !st.Viewport.FlipH && !st.Viewport.FlipV && (dst.W*dpiScale > 4080 || dst.H*dpiScale > 4080) {
 				used := false
 				p.Clip(dst, 0, func() { used = asset.DrawVectorRegion(p, dst, r) })
 				if used {
@@ -652,6 +652,21 @@ func (a *AppUI) buildCanvasSurface(
 						p.Stroke(dst, frameRim, 0, 1)
 					}
 					return
+				}
+			}
+			// For tall/wide oversized raster images (e.g. long screenshots / comics >12288px), stream crisp 1024px
+			// full-resolution tiles for the visible viewport once zoomed past the capped overview texture.
+			if asset.HasRasterTiles() && !a.Recipe.IsModified() && !a.grader.ShowClip && st.Viewport.Rotation90 == 0 && !st.Viewport.FlipH && !st.Viewport.FlipV && asset.Bitmap != nil {
+				bw, bh := asset.Bitmap.Size()
+				if dst.W*dpiScale > float32(bw)*1.02 || dst.H*dpiScale > float32(bh)*1.02 {
+					used := false
+					p.Clip(dst, 0, func() { used = asset.DrawRasterRegion(p, dst, r) })
+					if used {
+						if !roaming && !st.PureCanvas {
+							p.Stroke(dst, frameRim, 0, 1)
+						}
+						return
+					}
 				}
 			}
 			preferLiveVectorSVG := asset.SVG != nil &&
@@ -712,8 +727,16 @@ func (a *AppUI) buildCanvasSurface(
 				}
 			}
 
-			if st.Viewport.Rotation90 != 0 {
-				p.Transform(myui.Rotation(float32(st.Viewport.Rotation90)), cx, cy, paintAsset)
+			if st.Viewport.Rotation90 != 0 || st.Viewport.FlipH || st.Viewport.FlipV {
+				sx, sy := float32(1.0), float32(1.0)
+				if st.Viewport.FlipH {
+					sx = -1.0
+				}
+				if st.Viewport.FlipV {
+					sy = -1.0
+				}
+				xform := myui.Rotation(float32(st.Viewport.Rotation90)).Then(myui.Scaling(sx, sy))
+				p.Transform(xform, cx, cy, paintAsset)
 			} else {
 				paintAsset()
 			}
@@ -742,6 +765,16 @@ func (a *AppUI) buildCanvasSurface(
 					PassThrough()
 				if st.Viewport.Rotation90 != 0 {
 					vid.Rotate(float32(st.Viewport.Rotation90))
+				}
+				if st.Viewport.FlipH || st.Viewport.FlipV {
+					sx, sy := float32(1.0), float32(1.0)
+					if st.Viewport.FlipH {
+						sx = -1.0
+					}
+					if st.Viewport.FlipV {
+						sy = -1.0
+					}
+					vid.Scale(sx, sy)
 				}
 			})
 		}

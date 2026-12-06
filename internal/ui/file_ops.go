@@ -11,6 +11,7 @@ import (
 	"aicsiy/internal/app"
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
+	"aicsiy/internal/platform"
 
 	myui "github.com/egoist/mygo/ui"
 )
@@ -23,14 +24,19 @@ func (a *AppUI) shellExtras() app.ShellExtras {
 	return ex
 }
 
-// openRenameModal opens the inline F2 rename dialog pre-filled with the current filename.
+// openRenameModal opens the inline F2 rename dialog pre-filled with the filename stem only,
+// showing the original file extension as a fixed read-only badge so users never delete it by mistake.
 func (a *AppUI) openRenameModal() {
 	cur := a.State.Playlist.Current()
 	if cur == "" || app.IsTempClipboardPath(cur) {
 		return
 	}
+	base := filepath.Base(cur)
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
 	a.renameOpen = true
-	a.renameDraft = filepath.Base(cur)
+	a.renameDraft = stem
+	a.renameExt = ext
 	a.renameErr = ""
 }
 
@@ -38,7 +44,11 @@ func (a *AppUI) submitRename(c *myui.Context) {
 	if !a.renameOpen {
 		return
 	}
-	newPath, err := a.State.RenameCurrent(a.renameDraft)
+	target := strings.TrimSpace(a.renameDraft)
+	if target != "" && a.renameExt != "" && !strings.EqualFold(filepath.Ext(target), a.renameExt) {
+		target += a.renameExt
+	}
+	newPath, err := a.State.RenameCurrent(target)
 	if err != nil {
 		a.renameErr = err.Error()
 		if c != nil {
@@ -48,6 +58,7 @@ func (a *AppUI) submitRename(c *myui.Context) {
 	}
 	a.renameOpen = false
 	a.renameDraft = ""
+	a.renameExt = ""
 	a.renameErr = ""
 	if c != nil {
 		c.Toast(fmt.Sprintf(a.tr().ToastRenamedFmt, filepath.Base(newPath)))
@@ -106,7 +117,7 @@ func (a *AppUI) setCurrentAsWallpaper(c *myui.Context) {
 	}
 	// Convert WebP/HEIC/AVIF/RAW/EXR/edited images to a persistent PNG in config dir before applying wallpaper.
 	recipe := a.Recipe
-	rot90 := a.State.Viewport.Rotation90
+	rot90 := a.editRotation90
 	anns := a.Annotations.Clone().Items
 	go func() {
 		src, _, err := decoder.DecodeSource(context.Background(), cur)
@@ -120,11 +131,7 @@ func (a *AppUI) setCurrentAsWallpaper(c *myui.Context) {
 			a.pushToastError(tr.ToastWallpaperFail + err.Error())
 			return
 		}
-		cfgDir, _ := os.UserConfigDir()
-		if cfgDir == "" {
-			cfgDir = os.TempDir()
-		}
-		wallDir := filepath.Join(cfgDir, "aicsiy")
+		wallDir := platform.AppDataDir()
 		_ = os.MkdirAll(wallDir, 0o755)
 		wallPath := filepath.Join(wallDir, "wallpaper.png")
 		if err := editor.SaveOverwriteAtomic(wallPath, pngData); err != nil {
@@ -159,7 +166,7 @@ func (a *AppUI) printCurrentImage(c *myui.Context) {
 		return
 	}
 	recipe := a.Recipe
-	rot90 := a.State.Viewport.Rotation90
+	rot90 := a.editRotation90
 	anns := a.Annotations.Clone().Items
 	go func() {
 		src, _, err := decoder.DecodeSource(context.Background(), cur)
@@ -173,6 +180,7 @@ func (a *AppUI) printCurrentImage(c *myui.Context) {
 			a.pushToastError(tr.ToastPrintFailed + err.Error())
 			return
 		}
+		pruneOldPrintTemps(2 * time.Hour)
 		tmpFile, err := os.CreateTemp("", "aicsiy-print-*.png")
 		if err != nil {
 			a.pushToastError(tr.ToastPrintFailed + err.Error())
@@ -197,6 +205,26 @@ func (a *AppUI) printCurrentImage(c *myui.Context) {
 		}
 		a.pushToast(tr.ToastPrintStarted)
 	}()
+}
+
+func pruneOldPrintTemps(maxAge time.Duration) {
+	entries, err := os.ReadDir(os.TempDir())
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-maxAge)
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasPrefix(name, "aicsiy-print-") || !strings.HasSuffix(name, ".png") {
+			continue
+		}
+		if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(os.TempDir(), name))
+		}
+	}
 }
 
 func (a *AppUI) openCurrentWithDialog(c *myui.Context) {
@@ -258,16 +286,21 @@ func (a *AppUI) buildRenameModal(c *myui.Context) {
 				myui.Text(c, tr.RenameTitle).FontSize(14.5).Bold().TextColor(ColorTextPrimary)
 
 				inpWrap := myui.Row(c.Key("rename-inp-wrap")).
-					FillWidth().Height(38).Padding(0, 11).AlignItems(myui.Center).
+					FillWidth().Height(38).Padding(0, 8, 0, 11).Gap(6).AlignItems(myui.Center).
 					Radius(9).Background(myui.RGBA(0, 0, 0, 0.28)).Border(1, ColorAccentBorder)
 				inpWrap.Children(func() {
 					inp := myui.TextInputBase(c.Key("rename-text-input"), &a.renameDraft).
-						Grow(1).AutoFocus().FontSize(13).Padding(0).
+						Grow(1).MinWidth(0).AutoFocus().FontSize(13).Padding(0).
 						Background(myui.Transparent).Border(0, myui.Transparent).
 						FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
 						Placeholder(tr.RenamePlaceholder).Label(tr.RenameTitle)
 					if inp.Submitted() {
 						a.submitRename(c)
+					}
+					if a.renameExt != "" {
+						myui.Box(c).Padding(3, 7).Radius(6).Background(myui.RGBA(255, 255, 255, 0.08)).Shrink(0).Children(func() {
+							myui.Text(c, a.renameExt).FontSize(11.5).Font(FontMono).TextColor(ColorTextMuted).NoWrap()
+						})
 					}
 				})
 

@@ -584,8 +584,9 @@ type Strings struct {
 	SetMinimapDesc     string
 	SetExportFmtTitle  string
 	SetExportFmtDesc   string
-	ExportFmtAuto      string
-	SetJpegQualTitle   string
+	ExportFmtAuto       string
+	SetWebPLosslessNote string
+	SetJpegQualTitle    string
 	SetJpegQualDesc    string
 	SetFormatsHeading  string
 	SetResetDefaults   string
@@ -659,7 +660,12 @@ type Strings struct {
 	SetColorMgmtTitle       string
 	SetPreserveMetaTitle    string
 	SetConfirmDelTitle      string
+	SetLoopNavTitle         string
 	SetSlideshowSecTitle    string
+	ToastWrapToFirst        string
+	ToastWrapToLast         string
+	ToastAtFirstImage       string
+	ToastAtLastImage        string
 	BtnOpenDefaultApps      string
 	AboutOpenLogsBtn        string
 	GalleryTitle            string
@@ -1211,8 +1217,9 @@ var zhStrings = Strings{
 	SetMinimapDesc:     "放大超过窗口画幅时在右下角显示可拖拽视口小地图",
 	SetExportFmtTitle:  "默认另存格式",
 	SetExportFmtDesc:   "保存编辑副本时的首选编码格式",
-	ExportFmtAuto:      "跟随原图",
-	SetJpegQualTitle:   "有损导出品质",
+	ExportFmtAuto:       "跟随原图",
+	SetWebPLosslessNote: "WebP 导出使用纯 Go 无损编码（VP8L），不受上方有损品质滑块影响",
+	SetJpegQualTitle:    "有损导出品质",
 	SetJpegQualDesc:    "导出 JPEG / AVIF / JXL / HEIC 时的压缩品质（WebP 为纯无损）",
 	SetFormatsHeading:  "支持图像格式",
 	SetResetDefaults:   "恢复默认设置",
@@ -1285,7 +1292,12 @@ var zhStrings = Strings{
 	SetColorMgmtTitle:       "色彩管理 (ICC)",
 	SetPreserveMetaTitle:    "导出默认保留 EXIF 元数据",
 	SetConfirmDelTitle:      "删除前二次确认",
+	SetLoopNavTitle:         "循环浏览文件夹",
 	SetSlideshowSecTitle:    "幻灯片间隔",
+	ToastWrapToFirst:        "已循环回到第 1 张",
+	ToastWrapToLast:         "已循环跳至最后一张",
+	ToastAtFirstImage:       "已是第一张图片",
+	ToastAtLastImage:        "已是最后一张图片",
 	BtnOpenDefaultApps:      "系统默认应用",
 	AboutOpenLogsBtn:        "查看崩溃日志",
 	GalleryTitle:            "图库网格",
@@ -1837,8 +1849,9 @@ var enStrings = Strings{
 	SetMinimapDesc:     "Show interactive corner viewport minimap when zoomed beyond Fit",
 	SetExportFmtTitle:  "Default Format",
 	SetExportFmtDesc:   "Preferred file format when saving an edited copy",
-	ExportFmtAuto:      "Auto",
-	SetJpegQualTitle:   "Lossy Quality",
+	ExportFmtAuto:       "Auto",
+	SetWebPLosslessNote: "WebP exports use pure-Go lossless VP8L (unaffected by lossy quality)",
+	SetJpegQualTitle:    "Lossy Quality",
 	SetJpegQualDesc:    "Compression quality for JPEG / AVIF / JXL / HEIC exports (WebP is lossless)",
 	SetFormatsHeading:  "Supported Formats",
 	SetResetDefaults:   "Restore Defaults",
@@ -1911,7 +1924,12 @@ var enStrings = Strings{
 	SetColorMgmtTitle:       "Color Management (ICC)",
 	SetPreserveMetaTitle:    "Keep EXIF Metadata by Default",
 	SetConfirmDelTitle:      "Confirm Before Delete",
+	SetLoopNavTitle:         "Loop Folder Navigation",
 	SetSlideshowSecTitle:    "Slideshow Interval",
+	ToastWrapToFirst:        "Wrapped to first image",
+	ToastWrapToLast:         "Wrapped to last image",
+	ToastAtFirstImage:       "Already at first image",
+	ToastAtLastImage:        "Already at last image",
 	BtnOpenDefaultApps:      "Default Apps",
 	AboutOpenLogsBtn:        "Crash Logs",
 	GalleryTitle:            "Gallery Grid",

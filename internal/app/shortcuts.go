@@ -44,6 +44,8 @@ const (
 	ShortcutCycleGrid    ShortcutID = "cycle_grid"
 	ShortcutRotateCW     ShortcutID = "rotate_cw"
 	ShortcutRotateCCW    ShortcutID = "rotate_ccw"
+	ShortcutFlipH        ShortcutID = "flip_h"
+	ShortcutFlipV        ShortcutID = "flip_v"
 	ShortcutCopyRecipe   ShortcutID = "copy_recipe"
 	ShortcutPasteRecipe  ShortcutID = "paste_recipe"
 
@@ -138,8 +140,10 @@ var allShortcutDefs = []ShortcutDef{
 	{ShortcutCycleGrid, ScopeCrop, "O"},
 	{ShortcutRotateCW, ScopeGlobal, "R"},
 	{ShortcutRotateCCW, ScopeGlobal, "Shift+R"},
-	{ShortcutCopyRecipe, ScopeGlobal, "Mod+Shift+C"},
-	{ShortcutPasteRecipe, ScopeGlobal, "Mod+Shift+V"},
+	{ShortcutFlipH, ScopeGlobal, "H"},
+	{ShortcutFlipV, ScopeGlobal, "V"},
+	{ShortcutCopyRecipe, ScopeEditing, "Mod+Shift+C"},
+	{ShortcutPasteRecipe, ScopeEditing, "Mod+Shift+V"},
 
 	// File & System
 	{ShortcutOpenImage, ScopeGlobal, "Mod+O"},
@@ -147,13 +151,13 @@ var allShortcutDefs = []ShortcutDef{
 	{ShortcutNewWindow, ScopeGlobal, "Mod+N"},
 	{ShortcutCloseWindow, ScopeGlobal, "Mod+W"},
 	{ShortcutSave, ScopeGlobal, "Mod+S"},
-	{ShortcutSaveOverwrite, ScopeGlobal, "Mod+Shift+S"},
+	{ShortcutSaveOverwrite, ScopeEditing, "Mod+Shift+S"},
 	{ShortcutCopyImage, ScopeGlobal, "Mod+C"},
 	{ShortcutCopyFile, ScopeGlobal, "Mod+Alt+C"},
 	{ShortcutPasteImage, ScopeGlobal, "Mod+V"},
 	{ShortcutPrint, ScopeGlobal, "Mod+P"},
-	{ShortcutUndo, ScopeGlobal, "Mod+Z"},
-	{ShortcutRedo, ScopeGlobal, "Mod+Y"},
+	{ShortcutUndo, ScopeEditing, "Mod+Z"},
+	{ShortcutRedo, ScopeEditing, "Mod+Y"},
 	{ShortcutCommandPalette, ScopeGlobal, "Mod+K"},
 	{ShortcutSettings, ScopeGlobal, "Mod+Comma"},
 }

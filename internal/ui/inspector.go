@@ -85,7 +85,10 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 				myui.Text(c, tr.MetadataHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
 
 				srcW, srcH := asset.SourceDimensions()
-				ew, eh := st.Viewport.EffectiveSize(float32(srcW), float32(srcH))
+				ew, eh := float32(srcW), float32(srcH)
+				if a.editRotation90 == 90 || a.editRotation90 == 270 {
+					ew, eh = eh, ew
+				}
 				cropW := max(int(math.Round(float64(ew)*a.Recipe.Crop.Width())), 1)
 				cropH := max(int(math.Round(float64(eh)*a.Recipe.Crop.Height())), 1)
 				outW, outH := a.Recipe.EffectiveOutputSize(cropW, cropH)

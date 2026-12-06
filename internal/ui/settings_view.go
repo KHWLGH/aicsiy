@@ -590,6 +590,12 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 				st.PersistSettings()
 			})
 			settingsDivider(c)
+			settingsToggleRow(c, "set-loop-nav", tr.SetLoopNavTitle, st.Settings.LoopNavigation, func() {
+				st.Settings.LoopNavigation = !st.Settings.LoopNavigation
+				st.Settings.LoopNavCustomized = true
+				st.PersistSettings()
+			})
+			settingsDivider(c)
 			ssVal := float64(st.Settings.SlideshowInterval)
 			settingsSliderRow(c, "set-slideshow-sec", "set-slideshow-sec-slider", tr.SetSlideshowSecTitle, &ssVal, 2, 30, 4, func(v float64) string {
 				return fmt.Sprintf("%ds", int(math.Round(clampF64(v, 2, 30))))
@@ -706,6 +712,11 @@ func (a *AppUI) buildSettingsExportPane(c *myui.Context) {
 					st.PersistSettings()
 				}
 			})
+			if st.Settings.ExportFormat == ".webp" {
+				myui.Box(c).FillWidth().Padding(0, 16, 10, 16).Children(func() {
+					myui.Text(c, tr.SetWebPLosslessNote).FontSize(11).TextColor(ColorTextMuted)
+				})
+			}
 		})
 	})
 }

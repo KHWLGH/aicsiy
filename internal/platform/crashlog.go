@@ -12,12 +12,9 @@ import (
 )
 
 // CrashLogDir returns the persistent directory where aicsiy writes crash & diagnostic logs.
+// Respects portable mode automatically via AppDataDir().
 func CrashLogDir() string {
-	base, err := os.UserConfigDir()
-	if err != nil || base == "" {
-		base = os.TempDir()
-	}
-	return filepath.Join(base, "aicsiy", "logs")
+	return filepath.Join(AppDataDir(), "logs")
 }
 
 // InstallCrashOutput hooks Go's runtime crash output (debug.SetCrashOutput) so panics or fatal
