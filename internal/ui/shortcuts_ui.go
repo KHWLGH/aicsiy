@@ -129,6 +129,20 @@ func (a *AppUI) shortcutActionTitle(id app.ShortcutID) string {
 		return tr.MenuBackdrop
 	case app.ShortcutTrashFile:
 		return tr.MenuMoveToTrash
+	case app.ShortcutGallery:
+		return tr.ScGallery
+	case app.ShortcutSlideshow:
+		return tr.ScSlideshow
+	case app.ShortcutRenameFile:
+		return tr.ScRenameFile
+	case app.ShortcutRefresh:
+		return tr.ScRefresh
+	case app.ShortcutTogglePlay:
+		return tr.ScTogglePlay
+	case app.ShortcutPrevFrame:
+		return tr.ScPrevFrame
+	case app.ShortcutNextFrame:
+		return tr.ScNextFrame
 	case app.ShortcutQuickEdit:
 		return tr.HintQuickEdit
 	case app.ShortcutCropTab:
@@ -165,8 +179,12 @@ func (a *AppUI) shortcutActionTitle(id app.ShortcutID) string {
 		return tr.SaveOverwrite
 	case app.ShortcutCopyImage:
 		return tr.MenuCopyImage
+	case app.ShortcutCopyFile:
+		return tr.ScCopyFile
 	case app.ShortcutPasteImage:
 		return tr.PasteBtn
+	case app.ShortcutPrint:
+		return tr.ScPrint
 	case app.ShortcutUndo:
 		return tr.Undo
 	case app.ShortcutRedo:
@@ -366,6 +384,13 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 		app.ShortcutPin,
 		app.ShortcutPixelZoom,
 		app.ShortcutCycleBackdrop,
+		app.ShortcutGallery,
+		app.ShortcutSlideshow,
+		app.ShortcutTogglePlay,
+		app.ShortcutPrevFrame,
+		app.ShortcutNextFrame,
+		app.ShortcutRenameFile,
+		app.ShortcutRefresh,
 		app.ShortcutTrashFile,
 	}
 	editGroup := []app.ShortcutID{
@@ -389,7 +414,9 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 		app.ShortcutSave,
 		app.ShortcutSaveOverwrite,
 		app.ShortcutCopyImage,
+		app.ShortcutCopyFile,
 		app.ShortcutPasteImage,
+		app.ShortcutPrint,
 		app.ShortcutUndo,
 		app.ShortcutRedo,
 		app.ShortcutCommandPalette,

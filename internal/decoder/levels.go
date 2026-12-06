@@ -122,6 +122,71 @@ func halveRGBA(src *image.RGBA) *image.RGBA {
 	return dst
 }
 
+const (
+	gpuSafeMaxDim    = 12288
+	gpuSafeMaxPixels = 64 << 20
+)
+
+// clampDisplayTextureRGBA guarantees an RGBA image fits safely within hardware GPU texture
+// caps (<=12288px per side and <=64MP) using crisp parallel box/bilinear downsampling.
+func clampDisplayTextureRGBA(src *image.RGBA) (*image.RGBA, bool) {
+	if src == nil {
+		return nil, false
+	}
+	w, h := src.Rect.Dx(), src.Rect.Dy()
+	if w <= gpuSafeMaxDim && h <= gpuSafeMaxDim && uint64(w)*uint64(h) <= gpuSafeMaxPixels {
+		return src, false
+	}
+	scale := 1.0
+	if w > gpuSafeMaxDim {
+		scale = min(scale, float64(gpuSafeMaxDim)/float64(w))
+	}
+	if h > gpuSafeMaxDim {
+		scale = min(scale, float64(gpuSafeMaxDim)/float64(h))
+	}
+	if uint64(w)*uint64(h) > gpuSafeMaxPixels {
+		scale = min(scale, math.Sqrt(float64(gpuSafeMaxPixels)/(float64(w)*float64(h))))
+	}
+	dw := max(int(math.Round(float64(w)*scale)), 1)
+	dh := max(int(math.Round(float64(h)*scale)), 1)
+	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	sxScale := float64(w) / float64(dw)
+	syScale := float64(h) / float64(dh)
+	runRowsRange(dh, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			sy0 := int(float64(y) * syScale)
+			sy1 := min(max(int(math.Ceil(float64(y+1)*syScale)), sy0+1), h)
+			drow := dst.Pix[y*dst.Stride:]
+			for x := 0; x < dw; x++ {
+				sx0 := int(float64(x) * sxScale)
+				sx1 := min(max(int(math.Ceil(float64(x+1)*sxScale)), sx0+1), w)
+				var r, g, b, a, cnt uint32
+				stepY := max((sy1-sy0)/4, 1)
+				stepX := max((sx1-sx0)/4, 1)
+				for sy := sy0; sy < sy1; sy += stepY {
+					srow := src.Pix[sy*src.Stride:]
+					for sx := sx0; sx < sx1; sx += stepX {
+						o := sx * 4
+						r += uint32(srow[o+0])
+						g += uint32(srow[o+1])
+						b += uint32(srow[o+2])
+						a += uint32(srow[o+3])
+						cnt++
+					}
+				}
+				if cnt > 0 {
+					do := x * 4
+					drow[do+0] = uint8((r + cnt/2) / cnt)
+					drow[do+1] = uint8((g + cnt/2) / cnt)
+					drow[do+2] = uint8((b + cnt/2) / cnt)
+					drow[do+3] = uint8((a + cnt/2) / cnt)
+				}
+			}
+		}
+	})
+	return dst, true
+}
+
 func (a *Asset) vectorBitmap(shrink float64) *ui.Bitmap {
 	side := max(a.Width, a.Height)
 	target := float64(side) / shrink

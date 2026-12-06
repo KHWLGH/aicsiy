@@ -8,7 +8,7 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-// buildStageContextMenu attaches an Apple Liquid Glass right-click context menu to the stage.
+// buildStageContextMenu attaches a concise, Apple-inspired Liquid Glass right-click context menu.
 func (a *AppUI) buildStageContextMenu(
 	c *myui.Context,
 	target myui.Element,
@@ -20,7 +20,7 @@ func (a *AppUI) buildStageContextMenu(
 
 	menu := myui.ContextMenuBase(c, target, &a.ctxMenuOpen)
 	menu.Popup(func(panel myui.Element) {
-		panel.Width(244).Padding(5).Gap(1)
+		panel.Width(238).Padding(5).Gap(1)
 		a.styleFloatingMenuPanel(panel, 13)
 
 		if !st.HasImage() {
@@ -64,7 +64,7 @@ func (a *AppUI) buildStageContextMenu(
 			return
 		}
 
-		// --- Group 1: Quick Edit & View ---
+		// --- Group 1: Edit, Transform & View ---
 		editLbl := tr.MenuQuickEdit
 		if a.isEditingMode() {
 			editLbl = tr.MenuExitQuickEdit
@@ -76,14 +76,95 @@ func (a *AppUI) buildStageContextMenu(
 				st.ToggleQuickEdit()
 			}
 		}
-		isFit := st.Viewport.IsAtFit(stageW, stageH, imgW, imgH, insets)
-		if ctxMenuItem(c, menu.Item(), nil, tr.MenuFit, a.scLabel(app.ShortcutFitStage), isFit, false).Clicked() {
-			st.Viewport.Fit()
+		if ctxMenuItem(c, menu.Item(), IconAnnotate, tr.AnnotateTool, a.scLabel(app.ShortcutAnnotateTab), st.Mode == app.ModeAnnotate, false).Clicked() {
+			if st.Mode == app.ModeAnnotate {
+				a.commitPendingText()
+				st.ExitAnnotate()
+			} else {
+				st.EnterAnnotate()
+			}
 		}
-		isActual := !isFit && st.Viewport.Percent(stageW, stageH, imgW, imgH, insets) == 100
-		if ctxMenuItem(c, menu.Item(), nil, tr.MenuActual, a.scLabel(app.ShortcutActualSize), isActual, false).Clicked() && imgW > 0 {
-			st.Viewport.SetActualSize(-1, -1, stageW, stageH, imgW, imgH, insets)
+		a.buildTransformSubmenu(c, menu)
+		a.buildViewDarkroomSubmenu(c, menu, stageW, stageH, imgW, imgH, insets)
+
+		ctxMenuSep(c)
+
+		// --- Group 2: Copy, Paste & Save ---
+		a.buildCopySubmenu(c, menu)
+		if ctxMenuItem(c, menu.Item(), IconPaste, tr.MenuPasteImage, a.scLabel(app.ShortcutPasteImage), false, false).Clicked() {
+			a.pasteFromClipboard(c)
 		}
+		saveAsShortcut := ""
+		if !a.isEditingMode() && !a.hasUnsavedEdits() {
+			saveAsShortcut = a.scLabel(app.ShortcutSave)
+		}
+		if ctxMenuItem(c, menu.Item(), IconSave, tr.MenuSaveAs, saveAsShortcut, false, false).Clicked() {
+			a.openSaveAsModal(c)
+		}
+		if a.hasUnsavedEdits() {
+			if ctxMenuItem(c, menu.Item(), IconCheck, tr.SaveToCurrentBtn, a.scLabel(app.ShortcutSaveOverwrite), true, false).Clicked() {
+				a.openSaveChoiceModal(c)
+			}
+		}
+
+		ctxMenuSep(c)
+
+		// --- Group 3: Open & System ---
+		curPath := st.Playlist.Current()
+		if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuOpenImage, a.scLabel(app.ShortcutOpenImage), false, false).Clicked() {
+			a.openFilePicker()
+		}
+		if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuShowInFolder, "", false, false).Clicked() {
+			if st.Host != nil && curPath != "" {
+				st.Host.ShowInFolder(curPath)
+			}
+		}
+		a.buildMoreSystemSubmenu(c, menu)
+
+		ctxMenuSep(c)
+
+		// --- Group 4: Close & Trash ---
+		if ctxMenuItem(c, menu.Item(), IconArrowLeft, tr.MenuCloseImage, "", false, false).Clicked() {
+			a.guardUnsavedBeforeSwitch(func() { st.CloseImage() })
+		}
+		if ctxMenuItem(c, menu.Item(), IconTrash, tr.MenuMoveToTrash, a.scLabel(app.ShortcutTrashFile), false, true).Clicked() {
+			a.requestTrashCurrent(c)
+		}
+	})
+}
+
+func ctxSubmenuRow(c *myui.Context, menu myui.MenuParts, ico *myui.SVG, label string) myui.Element {
+	sub := menu.SubmenuItem().
+		Height(26).FillWidth().Padding(0, 8).Radius(7).
+		AlignItems(myui.Center).Gap(8).
+		Cursor(myui.CursorPointer).
+		Label(label)
+	if sub.Highlighted() {
+		sub.Background(ColorPillHover)
+	}
+	sub.Children(func() {
+		myui.Box(c).Size(15, 15).Center().Children(func() {
+			if ico != nil {
+				myui.Icon(c, ico).Size(13.5, 13.5).TextColor(ColorTextSecondary)
+			} else {
+				myui.Box(c).Size(6, 6).Radius(3).Background(ColorAccentCyan)
+			}
+		})
+		myui.Text(c, label).FontSize(12).TextColor(ColorTextPrimary).Grow(1).SingleLine()
+		myui.Icon(c, IconChevronRight).Size(12, 12).TextColor(ColorTextMuted)
+	})
+	return sub
+}
+
+func (a *AppUI) buildTransformSubmenu(c *myui.Context, menu myui.MenuParts) {
+	st := a.State
+	tr := a.tr()
+
+	sub := ctxSubmenuRow(c, menu, IconRotate, tr.MenuTransformSub)
+	menu.Submenu(sub, func(subPanel myui.Element) {
+		subPanel.Width(212).Padding(5).Gap(1)
+		a.styleFloatingMenuPanel(subPanel, 13)
+
 		if ctxMenuItem(c, menu.Item(), IconRotate, tr.MenuRotateCW, a.scLabel(app.ShortcutRotateCW), false, false).Clicked() && st.HasImage() {
 			if a.isEditingMode() {
 				a.commitPendingText()
@@ -98,19 +179,47 @@ func (a *AppUI) buildStageContextMenu(
 			}
 			a.rotateCCW()
 		}
-		a.buildViewDarkroomSubmenu(c, menu)
-
 		ctxMenuSep(c)
+		if ctxMenuItem(c, menu.Item(), IconFlipH, tr.FlipH, "", a.Recipe.FlipH, false).Clicked() && st.HasImage() {
+			if a.isEditingMode() {
+				a.commitPendingText()
+				a.recordEditSnapshot()
+			}
+			a.toggleFlipH()
+		}
+		if ctxMenuItem(c, menu.Item(), IconFlipV, tr.FlipV, "", a.Recipe.FlipV, false).Clicked() && st.HasImage() {
+			if a.isEditingMode() {
+				a.commitPendingText()
+				a.recordEditSnapshot()
+			}
+			a.toggleFlipV()
+		}
+	})
+}
 
-		// --- Group 2: Clipboard, Grading Recipe & Output ---
+func (a *AppUI) buildCopySubmenu(c *myui.Context, menu myui.MenuParts) {
+	st := a.State
+	tr := a.tr()
+	curPath := st.Playlist.Current()
+
+	sub := ctxSubmenuRow(c, menu, IconCopy, tr.MenuCopySub)
+	menu.Submenu(sub, func(subPanel myui.Element) {
+		subPanel.Width(232).Padding(5).Gap(1)
+		a.styleFloatingMenuPanel(subPanel, 13)
+
 		if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyImage, a.scLabel(app.ShortcutCopyImage), false, false).Clicked() {
 			if a.onCopyShortcut != nil {
 				a.onCopyShortcut(c)
 			}
 		}
-		if ctxMenuItem(c, menu.Item(), IconPaste, tr.MenuPasteImage, a.scLabel(app.ShortcutPasteImage), false, false).Clicked() {
-			a.pasteFromClipboard(c)
+		if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyFile, a.scLabel(app.ShortcutCopyFile), false, false).Clicked() {
+			a.copyCurrentFileToClipboard(c)
 		}
+		if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyPath, "", false, false).Clicked() && curPath != "" {
+			c.WriteClipboard(curPath)
+			c.Toast(tr.ToastCopiedPath)
+		}
+		ctxMenuSep(c)
 		if ctxMenuItem(c, menu.Item(), IconSliders, tr.CopyRecipeBtn, a.scLabel(app.ShortcutCopyRecipe), false, false).Clicked() {
 			a.copyColorRecipe(c)
 		}
@@ -119,77 +228,106 @@ func (a *AppUI) buildStageContextMenu(
 				a.pasteColorRecipe(c)
 			}
 		}
-		if ctxMenuItem(c, menu.Item(), IconSave, tr.MenuSaveCopy, a.scLabel(app.ShortcutSave), false, false).Clicked() {
-			if a.onSaveShortcut != nil {
-				a.onSaveShortcut(c)
-			}
-		}
+	})
+}
 
-		ctxMenuSep(c)
+func (a *AppUI) buildMoreSystemSubmenu(c *myui.Context, menu myui.MenuParts) {
+	st := a.State
+	tr := a.tr()
 
-		// --- Group 3: Explorer & File ---
-		curPath := st.Playlist.Current()
-		if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuShowInFolder, "", false, false).Clicked() {
-			if st.Host != nil && curPath != "" {
-				st.Host.ShowInFolder(curPath)
-			}
-		}
-		if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyPath, "", false, false).Clicked() && curPath != "" {
-			c.WriteClipboard(curPath)
-			c.Toast(tr.ToastCopiedPath)
-		}
-		if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuOpenImage, a.scLabel(app.ShortcutOpenImage), false, false).Clicked() {
-			a.openFilePicker()
+	sub := ctxSubmenuRow(c, menu, IconSettings, tr.MenuMoreSub)
+	menu.Submenu(sub, func(subPanel myui.Element) {
+		subPanel.Width(232).Padding(5).Gap(1)
+		a.styleFloatingMenuPanel(subPanel, 13)
+
+		if ctxMenuItem(c, menu.Item(), IconPlus, tr.MenuNewWindow, a.scLabel(app.ShortcutNewWindow), false, false).Clicked() {
+			a.openNewWindow(c)
 		}
 		if ctxMenuItem(c, menu.Item(), IconNewWindow, tr.MenuOpenInNewWin, a.scLabel(app.ShortcutOpenNewWin), false, false).Clicked() {
 			a.openFilePickerInNewWindow(c)
 		}
-		if ctxMenuItem(c, menu.Item(), IconPlus, tr.MenuNewWindow, a.scLabel(app.ShortcutNewWindow), false, false).Clicked() {
-			a.openNewWindow(c)
+		if a.shellExtras() != nil {
+			ctxMenuSep(c)
+			if ctxMenuItem(c, menu.Item(), IconNewWindow, tr.MenuOpenWith, "", false, false).Clicked() {
+				a.openCurrentWithDialog(c)
+			}
+			if ctxMenuItem(c, menu.Item(), nil, tr.MenuPrintImage, a.scLabel(app.ShortcutPrint), false, false).Clicked() {
+				a.printCurrentImage(c)
+			}
+			if ctxMenuItem(c, menu.Item(), nil, tr.MenuSetWallpaper, "", false, false).Clicked() {
+				a.setCurrentAsWallpaper(c)
+			}
 		}
-
 		ctxMenuSep(c)
-
-		// --- Group 4: Settings, Palette, Close & Trash ---
-		if ctxMenuItem(c, menu.Item(), IconSettings, tr.MenuSettings, a.scLabel(app.ShortcutSettings), false, false).Clicked() {
-			st.SettingsOpen = true
+		if ctxMenuItem(c, menu.Item(), IconReset, tr.MenuRefreshFolder, a.scLabel(app.ShortcutRefresh), false, false).Clicked() {
+			a.refreshFolderAndCurrent(c)
 		}
 		if ctxMenuItem(c, menu.Item(), IconSearch, tr.MenuCommandPalette, a.scLabel(app.ShortcutCommandPalette), false, false).Clicked() {
 			st.PaletteOpen = true
 		}
-		if ctxMenuItem(c, menu.Item(), IconArrowLeft, tr.MenuCloseImage, "", false, false).Clicked() {
-			a.guardUnsavedBeforeSwitch(func() { st.CloseImage() })
-		}
-		if ctxMenuItem(c, menu.Item(), IconTrash, tr.MenuMoveToTrash, a.scLabel(app.ShortcutTrashFile), false, true).Clicked() {
-			a.trashCurrentImage(c)
+		if ctxMenuItem(c, menu.Item(), IconSettings, tr.MenuSettings, a.scLabel(app.ShortcutSettings), false, false).Clicked() {
+			st.SettingsOpen = true
 		}
 	})
 }
 
-func (a *AppUI) buildViewDarkroomSubmenu(c *myui.Context, menu myui.MenuParts) {
+func (a *AppUI) buildSortSubmenu(c *myui.Context, menu myui.MenuParts) {
 	st := a.State
 	tr := a.tr()
 
-	sub := menu.SubmenuItem().
-		Height(26).FillWidth().Padding(0, 8).Radius(7).
-		AlignItems(myui.Center).Gap(8).
-		Cursor(myui.CursorPointer).
-		Label(tr.MenuViewDarkroom)
-	if sub.Highlighted() {
-		sub.Background(ColorPillHover)
-	}
-	sub.Children(func() {
-		myui.Box(c).Size(15, 15).Center().Children(func() {
-			myui.Box(c).Size(6, 6).Radius(3).Background(ColorAccentCyan)
-		})
-		myui.Text(c, tr.MenuViewDarkroom).FontSize(12).TextColor(ColorTextPrimary).Grow(1).SingleLine()
-		myui.Icon(c, IconChevronRight).Size(12, 12).TextColor(ColorTextMuted)
-	})
-
+	sub := ctxSubmenuRow(c, menu, nil, tr.MenuSortBy)
 	menu.Submenu(sub, func(subPanel myui.Element) {
-		subPanel.Width(220).Padding(5).Gap(1)
+		subPanel.Width(200).Padding(5).Gap(1)
 		a.styleFloatingMenuPanel(subPanel, 13)
 
+		modes := []struct {
+			mode  app.SortMode
+			label string
+		}{
+			{app.SortByName, tr.SortByName},
+			{app.SortByModTime, tr.SortByModTime},
+			{app.SortBySize, tr.SortBySize},
+			{app.SortByType, tr.SortByType},
+		}
+		for _, opt := range modes {
+			opt := opt
+			sel := st.Settings.SortMode == opt.mode
+			if ctxMenuCheckItem(c, menu.RadioItem(sel), opt.label, "", sel).Clicked() {
+				st.SetSort(opt.mode, st.Settings.SortDesc)
+			}
+		}
+		ctxMenuSep(c)
+		if ctxMenuCheckItem(c, menu.RadioItem(!st.Settings.SortDesc), tr.SortAsc, "", !st.Settings.SortDesc).Clicked() {
+			st.SetSort(st.Settings.SortMode, false)
+		}
+		if ctxMenuCheckItem(c, menu.RadioItem(st.Settings.SortDesc), tr.SortDesc, "", st.Settings.SortDesc).Clicked() {
+			st.SetSort(st.Settings.SortMode, true)
+		}
+	})
+}
+
+func (a *AppUI) buildViewDarkroomSubmenu(
+	c *myui.Context,
+	menu myui.MenuParts,
+	stageW, stageH, imgW, imgH float32,
+	insets app.SafeInsets,
+) {
+	st := a.State
+	tr := a.tr()
+
+	sub := ctxSubmenuRow(c, menu, nil, tr.MenuViewDarkroom)
+	menu.Submenu(sub, func(subPanel myui.Element) {
+		subPanel.Width(232).Padding(5).Gap(1)
+		a.styleFloatingMenuPanel(subPanel, 13)
+
+		isFit := st.Viewport.IsAtFit(stageW, stageH, imgW, imgH, insets)
+		if ctxMenuItem(c, menu.Item(), nil, tr.MenuFit, a.scLabel(app.ShortcutFitStage), isFit, false).Clicked() {
+			st.Viewport.Fit()
+		}
+		isActual := !isFit && st.Viewport.Percent(stageW, stageH, imgW, imgH, insets) == 100
+		if ctxMenuItem(c, menu.Item(), nil, tr.MenuActual, a.scLabel(app.ShortcutActualSize), isActual, false).Clicked() && imgW > 0 {
+			st.Viewport.SetActualSize(-1, -1, stageW, stageH, imgW, imgH, insets)
+		}
 		if ctxMenuCheckItem(c, menu.CheckItem(st.Viewport.Pixelated), tr.MenuPixelZoom, a.scLabel(app.ShortcutPixelZoom), st.Viewport.Pixelated).Clicked() {
 			st.Viewport.Pixelated = !st.Viewport.Pixelated
 			st.Settings.Pixelated = st.Viewport.Pixelated
@@ -200,13 +338,9 @@ func (a *AppUI) buildViewDarkroomSubmenu(c *myui.Context, menu myui.MenuParts) {
 				c.Toast(tr.ToastPixelOff)
 			}
 		}
-		if ctxMenuCheckItem(c, menu.CheckItem(st.SidebarOpen), tr.MenuInspector, a.scLabel(app.ShortcutInspector), st.SidebarOpen).Clicked() {
-			st.ToggleSidebar()
-		}
-		if ctxMenuCheckItem(c, menu.CheckItem(st.Settings.ShowFilmstrip), tr.MenuFilmstrip, a.scLabel(app.ShortcutFilmstrip), st.Settings.ShowFilmstrip).Clicked() {
-			st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
-			st.PersistSettings()
-		}
+
+		ctxMenuSep(c)
+
 		pureLbl := tr.MenuPureCanvas
 		if st.PureCanvas {
 			pureLbl = tr.MenuExitPureCanvas
@@ -219,6 +353,21 @@ func (a *AppUI) buildViewDarkroomSubmenu(c *myui.Context, menu myui.MenuParts) {
 				st.Host.ToggleFullScreen()
 			}
 		}
+		if ctxMenuCheckItem(c, menu.CheckItem(st.SidebarOpen), tr.MenuInspector, a.scLabel(app.ShortcutInspector), st.SidebarOpen).Clicked() {
+			st.ToggleSidebar()
+		}
+		if ctxMenuCheckItem(c, menu.CheckItem(st.Settings.ShowFilmstrip), tr.MenuFilmstrip, a.scLabel(app.ShortcutFilmstrip), st.Settings.ShowFilmstrip).Clicked() {
+			st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
+			st.PersistSettings()
+		}
+		if ctxMenuItem(c, menu.Item(), IconGrid, tr.MenuGallery, a.scLabel(app.ShortcutGallery), st.GalleryOpen, false).Clicked() {
+			a.openGallery()
+		}
+		if st.Playlist.Len() > 1 {
+			if ctxMenuItem(c, menu.Item(), nil, tr.MenuSlideshow, a.scLabel(app.ShortcutSlideshow), st.SlideshowActive, false).Clicked() {
+				a.toggleSlideshow(c)
+			}
+		}
 		if ctxMenuCheckItem(c, menu.CheckItem(st.Pinned), tr.MenuPin, a.scLabel(app.ShortcutPin), st.Pinned).Clicked() {
 			st.TogglePin()
 			if st.Pinned {
@@ -229,27 +378,13 @@ func (a *AppUI) buildViewDarkroomSubmenu(c *myui.Context, menu myui.MenuParts) {
 		}
 
 		ctxMenuSep(c)
-		a.buildBackdropRadios(c, menu)
+		a.buildSortSubmenu(c, menu)
+		a.buildBackdropSubmenu(c, menu, tr.MenuBackdrop)
 	})
 }
 
 func (a *AppUI) buildBackdropSubmenu(c *myui.Context, menu myui.MenuParts, title string) {
-	sub := menu.SubmenuItem().
-		Height(26).FillWidth().Padding(0, 8).Radius(7).
-		AlignItems(myui.Center).Gap(8).
-		Cursor(myui.CursorPointer).
-		Label(title)
-	if sub.Highlighted() {
-		sub.Background(ColorPillHover)
-	}
-	sub.Children(func() {
-		myui.Box(c).Size(15, 15).Center().Children(func() {
-			myui.Box(c).Size(6, 6).Radius(3).Background(ColorAccentCyan)
-		})
-		myui.Text(c, title).FontSize(12).TextColor(ColorTextPrimary).Grow(1).SingleLine()
-		myui.Icon(c, IconChevronRight).Size(12, 12).TextColor(ColorTextMuted)
-	})
-
+	sub := ctxSubmenuRow(c, menu, nil, title)
 	menu.Submenu(sub, func(subPanel myui.Element) {
 		subPanel.Width(196).Padding(5).Gap(1)
 		a.styleFloatingMenuPanel(subPanel, 13)

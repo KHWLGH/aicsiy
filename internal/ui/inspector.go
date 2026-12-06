@@ -84,9 +84,11 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 			myui.Column(c.Key("insp-specs-sec")).FillWidth().Gap(7).Children(func() {
 				myui.Text(c, tr.MetadataHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
 
-				ew, eh := st.Viewport.EffectiveSize(float32(asset.Width), float32(asset.Height))
-				outW := max(int(math.Round(float64(ew)*a.Recipe.Crop.Width())), 1)
-				outH := max(int(math.Round(float64(eh)*a.Recipe.Crop.Height())), 1)
+				srcW, srcH := asset.SourceDimensions()
+				ew, eh := st.Viewport.EffectiveSize(float32(srcW), float32(srcH))
+				cropW := max(int(math.Round(float64(ew)*a.Recipe.Crop.Width())), 1)
+				cropH := max(int(math.Round(float64(eh)*a.Recipe.Crop.Height())), 1)
+				outW, outH := a.Recipe.EffectiveOutputSize(cropW, cropH)
 				resStr := fmt.Sprintf("%d × %d", outW, outH)
 				aspect := cache.FormatAspectRatio(outW, outH)
 				totalPx := int64(outW) * int64(outH)
@@ -107,13 +109,22 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 					if st.Lang == i18n.LangZH {
 						badge = "JPEG 预览"
 					}
+				} else if asset.HasPages() {
+					badge = fmt.Sprintf("P%d/%d", asset.PageIndex+1, asset.PageCount)
 				} else if asset.AnimDecoder != nil {
-					badge = "ANIM"
+					if ins := asset.AnimInfo(); ins != nil && ins.FrameCount() > 1 {
+						badge = fmt.Sprintf("%dF", ins.FrameCount())
+					} else {
+						badge = "ANIM"
+					}
 				} else if asset.SVG != nil {
 					badge = "VEC"
 				}
 
-				colorSpace := rec.Meta.ColorSpace
+				colorSpace := asset.ColorProfile
+				if colorSpace == "" {
+					colorSpace = rec.Meta.ColorSpace
+				}
 				if colorSpace == "" {
 					colorSpace = "sRGB"
 				}

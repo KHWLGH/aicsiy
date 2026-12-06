@@ -14,6 +14,7 @@ import (
 	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/i18n"
+	"aicsiy/internal/radiance"
 )
 
 // Version and VersionTag identify the current aicsiy application release.
@@ -81,6 +82,16 @@ type WindowHost interface {
 	SpawnNewWindow(paths ...string) error
 }
 
+// ShellExtras is an optional WindowHost extension for desktop shell power actions
+// (copying actual file objects, wallpaper, print, Open With, and Windows Default Apps).
+type ShellExtras interface {
+	CopyFilesToClipboard(paths []string) error
+	SetWallpaper(path string) error
+	PrintFile(path string) error
+	ShowOpenWith(path string) error
+	OpenDefaultApps() error
+}
+
 // State holds the complete application state of an aicsiy window.
 type State struct {
 	Host     WindowHost
@@ -99,11 +110,19 @@ type State struct {
 	BgStyle      BgStyle
 	PaletteOpen  bool
 	SettingsOpen bool
+	GalleryOpen  bool
 	SettingsCat  SettingsCat
 	Lang         i18n.Lang
 	Settings     Settings
 	SettingsPath string
 	OSLangTags   []string
+
+	// Daily-driver browsing modes: Slideshow and Live Directory Watcher
+	SlideshowActive bool
+	SlideshowPaused bool
+	Watcher         *DirWatcher
+	OnFileReloaded  func(path string)
+	OnFileRenamed   func(oldPath, newPath string)
 
 	// Last stage dimensions (DIPs) captured during render for keyboard-triggered zooms.
 	StageW float32
@@ -167,6 +186,8 @@ func (s *State) ApplySettings() {
 	s.Settings.Sanitize()
 	s.BgStyle = s.Settings.BgStyle
 	s.Viewport.Pixelated = s.Settings.Pixelated
+	radiance.SetColorManagementEnabled(s.Settings.ColorManagement)
+	s.Playlist.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
 	if s.Host != nil {
 		s.Host.SetVibrancyEnabled(s.BgStyle == BgDarkAcrylic)
 	}
@@ -178,6 +199,146 @@ func (s *State) ApplySettings() {
 	default:
 		s.Lang = i18n.DetectFromTags(s.OSLangTags)
 	}
+}
+
+// StartWatcher enables live directory & active-file change detection without locking folder handles.
+func (s *State) StartWatcher() {
+	if s.Watcher != nil {
+		return
+	}
+	s.Watcher = NewDirWatcher(
+		func() {
+			if s.Host != nil {
+				s.Host.Update(func() {
+					s.RefreshFolder()
+				})
+			}
+		},
+		func(path string) {
+			if s.Host != nil {
+				s.Host.Update(func() {
+					if strings.EqualFold(s.Playlist.Current(), path) {
+						s.ReloadCurrentFile()
+					}
+				})
+			}
+		},
+	)
+	s.syncWatcher()
+}
+
+func (s *State) syncWatcher() {
+	if s.Watcher != nil {
+		s.Watcher.Track(s.Playlist.Dir(), s.Playlist.Current())
+	}
+}
+
+// SetSort updates the playlist sort order, persists it to settings, and refreshes prefetch.
+func (s *State) SetSort(mode SortMode, desc bool) {
+	if mode > SortByType {
+		mode = SortByName
+	}
+	s.Settings.SortMode = mode
+	s.Settings.SortDesc = desc
+	s.Playlist.SetSort(mode, desc)
+	s.syncPrefetch()
+	s.PersistSettings()
+}
+
+// RefreshFolder re-scans the active folder to pick up external additions/deletions cleanly.
+func (s *State) RefreshFolder() bool {
+	changed, activeRemoved := s.Playlist.Refresh()
+	if !changed {
+		return false
+	}
+	if s.Playlist.Len() == 0 {
+		s.CloseImage()
+		return true
+	}
+	if activeRemoved {
+		s.onActiveChanged()
+	} else {
+		s.syncPrefetch()
+		s.syncWatcher()
+	}
+	return true
+}
+
+// ReloadCurrentFile invalidates the active image from cache and re-decodes it cleanly from disk.
+func (s *State) ReloadCurrentFile() {
+	cur := s.Playlist.Current()
+	if cur == "" {
+		return
+	}
+	s.Cache.Invalidate(cur)
+	s.syncPrefetch()
+	s.syncWatcher()
+	if s.OnFileReloaded != nil {
+		s.OnFileReloaded(cur)
+	}
+}
+
+// StepPage advances or rewinds a multi-page TIFF or multi-size ICO asset cleanly.
+func (s *State) StepPage(delta int) bool {
+	cur := s.Playlist.Current()
+	if cur == "" || delta == 0 {
+		return false
+	}
+	_, asset, _ := s.CurrentAsset()
+	if asset == nil || !asset.HasPages() {
+		return false
+	}
+	next := (asset.PageIndex + delta) % asset.PageCount
+	if next < 0 {
+		next += asset.PageCount
+	}
+	if next == asset.PageIndex {
+		return false
+	}
+	nextAsset, err := asset.LoadPage(next)
+	if err != nil || nextAsset == nil {
+		return false
+	}
+	s.Cache.ReplaceAsset(cur, nextAsset)
+	return true
+}
+
+// RenameCurrent renames the active image file on disk cleanly and updates playlist & cache.
+func (s *State) RenameCurrent(newBaseName string) (string, error) {
+	cur := s.Playlist.Current()
+	if cur == "" {
+		return "", fmt.Errorf("no active image")
+	}
+	name := strings.TrimSpace(newBaseName)
+	if name == "" || strings.ContainsAny(name, `/\:*?"<>|`) {
+		return "", fmt.Errorf("invalid filename %q", name)
+	}
+	if filepath.Ext(name) == "" {
+		name += filepath.Ext(cur)
+	}
+	dst := filepath.Join(filepath.Dir(cur), name)
+	if strings.EqualFold(dst, cur) && dst == cur {
+		return cur, nil
+	}
+	if !strings.EqualFold(dst, cur) {
+		if _, err := os.Stat(dst); err == nil {
+			return "", fmt.Errorf("file already exists: %s", name)
+		}
+	}
+	if s.Watcher != nil {
+		s.Watcher.SuppressPath(cur, 2*time.Second)
+		s.Watcher.SuppressPath(dst, 2*time.Second)
+	}
+	if err := os.Rename(cur, dst); err != nil {
+		return "", err
+	}
+	s.Playlist.RenamePath(cur, dst)
+	s.Cache.Invalidate(cur)
+	if s.OnFileRenamed != nil {
+		s.OnFileRenamed(cur, dst)
+	}
+	s.onActiveChanged()
+	return dst, nil
 }
 
 // PersistSettings saves s.Settings asynchronously to s.SettingsPath if configured.
@@ -293,8 +454,9 @@ func (s *State) OpenPathsFast(paths []string) bool {
 			s.applyOpenViewMode()
 			s.onActiveChanged()
 
-			go func(target string, expectGen uint64) {
+			go func(target string, expectGen uint64, mode SortMode, desc bool) {
 				scanned := NewPlaylist()
+				scanned.SetSort(mode, desc)
 				if cur, err := scanned.Open(target); err != nil || cur == "" {
 					return
 				}
@@ -313,7 +475,7 @@ func (s *State) OpenPathsFast(paths []string) bool {
 						s.ApplyPendingHydration()
 					})
 				}
-			}(abs, gen)
+			}(abs, gen, s.Settings.SortMode, s.Settings.SortDesc)
 			return true
 		}
 	}
@@ -540,6 +702,7 @@ func (s *State) onActiveChanged() {
 		s.Viewport.Scale = s.Viewport.ActualScale()
 	}
 	s.syncPrefetch()
+	s.syncWatcher()
 	cur := s.Playlist.Current()
 	if cur != "" {
 		s.RecordRecentFile(cur)
@@ -733,7 +896,12 @@ func (s *State) CloseImage() {
 	s.SidebarOpen = false
 	s.preEditSidebarOpen = false
 	s.PaletteOpen = false
+	s.GalleryOpen = false
+	s.SlideshowActive = false
+	s.SlideshowPaused = false
 	s.Playlist = NewPlaylist()
+	s.Playlist.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
+	s.syncWatcher()
 	s.Viewport.Reset()
 	s.Viewport.Pixelated = s.Settings.Pixelated
 	s.Cache.Clear()

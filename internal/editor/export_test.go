@@ -379,12 +379,12 @@ func TestExportStraightenCropAnnotateAndSaveAtomic(t *testing.T) {
 
 func TestEncodeBytesRejectsUnsupportedAndCompositeNonZeroMinBounds(t *testing.T) {
 	img := image.NewNRGBA(image.Rect(0, 0, 12, 12))
-	for _, badExt := range []string{".webp", ".dng", ".bmp"} {
+	for _, badExt := range []string{".dng", ".psd", ".foo"} {
 		if _, err := EncodeBytesWithQuality(img, badExt, 90); err == nil {
 			t.Fatalf("expected EncodeBytesWithQuality(%q) to return an error", badExt)
 		}
 	}
-	for _, goodExt := range []string{"", ".png", ".jpg", ".avif"} {
+	for _, goodExt := range []string{"", ".png", ".jpg", ".webp", ".tif", ".bmp", ".avif"} {
 		if b, err := EncodeBytesWithQuality(img, goodExt, 90); err != nil || len(b) == 0 {
 			t.Fatalf("EncodeBytesWithQuality(%q) failed: len=%d err=%v", goodExt, len(b), err)
 		}

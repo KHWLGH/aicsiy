@@ -9,11 +9,13 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/i18n"
 	"aicsiy/internal/platform"
+	"aicsiy/internal/radiance"
 	appUI "aicsiy/internal/ui"
 	"aicsiy/resources"
 
@@ -162,19 +164,41 @@ func (h *mygoHost) SaveFileDialog(defaultPath string, onPicked func(dstPath stri
 		title = "保存编辑副本 — aicsiy"
 		btnLbl = "保存副本"
 	}
+	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(defaultPath), "."))
+	filters := []mygo.FileFilter{
+		{Name: "PNG Image", Extensions: []string{"png"}},
+		{Name: "JPEG Image", Extensions: []string{"jpg", "jpeg"}},
+		{Name: "WebP Image", Extensions: []string{"webp"}},
+		{Name: "AVIF Image", Extensions: []string{"avif"}},
+		{Name: "JPEG XL Image", Extensions: []string{"jxl"}},
+		{Name: "HEIC Image", Extensions: []string{"heic"}},
+		{Name: "TIFF Image", Extensions: []string{"tif", "tiff"}},
+		{Name: "BMP Image", Extensions: []string{"bmp"}},
+	}
+	if ext != "" {
+		for i, f := range filters {
+			matched := false
+			for _, fe := range f.Extensions {
+				if fe == ext {
+					matched = true
+					break
+				}
+			}
+			if matched && i > 0 {
+				chosen := filters[i]
+				copy(filters[1:i+1], filters[0:i])
+				filters[0] = chosen
+				break
+			}
+		}
+	}
 	go func() {
 		dst, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 			Parent:      w,
 			Title:       title,
 			DefaultPath: defaultPath,
 			ButtonLabel: btnLbl,
-			Filters: []mygo.FileFilter{
-				{Name: "PNG Image", Extensions: []string{"png"}},
-				{Name: "JPEG Image", Extensions: []string{"jpg", "jpeg"}},
-				{Name: "AVIF Image", Extensions: []string{"avif"}},
-				{Name: "JPEG XL Image", Extensions: []string{"jxl"}},
-				{Name: "HEIC Image", Extensions: []string{"heic"}},
-			},
+			Filters:     filters,
 		})
 		if err != nil || dst == "" {
 			return
@@ -257,12 +281,37 @@ func (h *mygoHost) IsFileAssociated() bool            { return platform.IsFileAs
 func (h *mygoHost) RegisterFileAssociations() error   { return platform.RegisterFileAssociations() }
 func (h *mygoHost) UnregisterFileAssociations() error { return platform.UnregisterFileAssociations() }
 
+func (h *mygoHost) CopyFilesToClipboard(paths []string) error {
+	return platform.CopyFilesToClipboard(paths)
+}
+
+func (h *mygoHost) SetWallpaper(path string) error {
+	return platform.SetDesktopWallpaper(path)
+}
+
+func (h *mygoHost) PrintFile(path string) error {
+	return platform.PrintImageFile(path)
+}
+
+func (h *mygoHost) ShowOpenWith(path string) error {
+	var hwnd uintptr
+	if w := h.window(); w != nil {
+		hwnd = w.NativeHandle()
+	}
+	return platform.ShowOpenWithDialog(hwnd, path)
+}
+
+func (h *mygoHost) OpenDefaultApps() error {
+	return platform.OpenDefaultAppsSettings()
+}
+
 func (h *mygoHost) SpawnNewWindow(paths ...string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	args := make([]string, 0, len(paths))
+	args := make([]string, 0, len(paths)+1)
+	args = append(args, "--new-window")
 	for _, p := range paths {
 		if p != "" {
 			args = append(args, p)
@@ -276,7 +325,7 @@ func (h *mygoHost) SpawnNewWindow(paths ...string) error {
 	return nil
 }
 
-func parseCLIImageArgs(args []string, workingDir string) (paths []string, action string) {
+func parseCLIImageArgs(args []string, workingDir string) (paths []string, action string, forceNewWin bool) {
 	endOfFlags := false
 	for _, a := range args {
 		if a == "" {
@@ -298,6 +347,7 @@ func parseCLIImageArgs(args []string, workingDir string) (paths []string, action
 				}
 				continue
 			case "--new-window":
+				forceNewWin = true
 				continue
 			}
 		}
@@ -314,7 +364,7 @@ func parseCLIImageArgs(args []string, workingDir string) (paths []string, action
 	if len(paths) > 0 {
 		action = ""
 	}
-	return paths, action
+	return paths, action, forceNewWin
 }
 
 func configureWindowsJumpList(zh bool) {
@@ -334,6 +384,18 @@ func configureWindowsJumpList(zh bool) {
 }
 
 func main() {
+	// Capture unhandled crashes across ALL goroutines (not just main) cleanly under -H=windowsgui.
+	cleanupCrashLog := platform.InstallCrashOutput(app.Version)
+	defer func() {
+		if r := recover(); r != nil {
+			platform.WriteCrashReport(r, app.Version)
+			panic(r)
+		}
+		if cleanupCrashLog != nil {
+			cleanupCrashLog()
+		}
+	}()
+
 	// Tune Go GC for zero-stutter high-res photo scrubbing: halve GC frequency while capping soft heap.
 	if os.Getenv("GOGC") == "" {
 		debug.SetGCPercent(200)
@@ -383,9 +445,25 @@ func main() {
 		}
 	}
 
-	// Load persisted settings early so CLI image decoding can start in parallel BEFORE Win32/D3D11 init!
+	// Load persisted settings early so CLI image decoding & single-instance IPC can start BEFORE Win32/D3D11 init!
 	state.LoadUserSettings(app.DefaultSettingsPath(), nil)
 	state.Viewport.SyncDeviceScale(platform.WindowScale(0))
+	if icc := platform.MonitorICCProfile(0); len(icc) > 0 {
+		radiance.SetDisplayICCProfile(icc)
+	}
+
+	var cliPaths []string
+	var cliAction string
+	var forceNewWin bool
+	if len(os.Args) > 1 {
+		wd, _ := os.Getwd()
+		cliPaths, cliAction, forceNewWin = parseCLIImageArgs(os.Args[1:], wd)
+		if !forceNewWin && state.Settings.OpenTarget != app.OpenInNewWindow && (len(cliPaths) > 0 || cliAction != "") {
+			if platform.TryForwardToExistingInstance(cliPaths, cliAction) {
+				return
+			}
+		}
+	}
 
 	rootUI := appUI.NewAppUI(state)
 
@@ -452,23 +530,52 @@ func main() {
 		openIncoming(path)
 	})
 
-	mygo.App.OnBeforeQuit(func(_ *mygo.QuitEvent) {
-		app.FlushPendingSettings()
-	})
-
-	var earlyOpened bool
-	if len(os.Args) > 1 {
-		wd, _ := os.Getwd()
-		if ps, act := parseCLIImageArgs(os.Args[1:], wd); len(ps) > 0 {
-			// Start decoding the primary photo IMMEDIATELY (0.05ms) and scan sibling directory
-			// asynchronously so huge 10k-photo folders never delay window creation or first paint!
-			earlyOpened = state.OpenPathsFast(ps)
-			if !earlyOpened {
-				pendingPaths = ps
-			}
+	stopIPC := platform.StartInstanceListener(func(paths []string, act string) {
+		if w := host.window(); w != nil {
+			w.Update(func() {
+				if len(paths) > 0 {
+					dispatchPaths(paths)
+				} else if act != "" {
+					triggerAction(act)
+				}
+				w.Restore()
+				w.Focus()
+			})
+			return
+		}
+		pendingMu.Lock()
+		if len(paths) > 0 {
+			pendingPaths = append(pendingPaths, paths...)
 		} else if act != "" {
 			pendingAction = act
 		}
+		pendingMu.Unlock()
+	})
+
+	mygo.App.OnBeforeQuit(func(_ *mygo.QuitEvent) {
+		if stopIPC != nil {
+			stopIPC()
+		}
+		if state.Watcher != nil {
+			state.Watcher.Stop()
+		}
+		app.FlushPendingSettings()
+		if cleanupCrashLog != nil {
+			cleanupCrashLog()
+			cleanupCrashLog = nil
+		}
+	})
+
+	var earlyOpened bool
+	if len(cliPaths) > 0 {
+		// Start decoding the primary photo IMMEDIATELY (0.05ms) and scan sibling directory
+		// asynchronously so huge 10k-photo folders never delay window creation or first paint!
+		earlyOpened = state.OpenPathsFast(cliPaths)
+		if !earlyOpened {
+			pendingPaths = cliPaths
+		}
+	} else if cliAction != "" {
+		pendingAction = cliAction
 	}
 	// Precompile primary Frame-1 shaders (Liquid Glass pill + image grader) concurrently with
 	// Win32/D3D11 window creation so DXBC cache reads finish before Frame 1 draws.
@@ -503,6 +610,52 @@ func main() {
 		host.setWindow(win)
 		state.ApplyPendingHydration()
 		state.Viewport.SyncDeviceScale(platform.WindowScale(win.NativeHandle()))
+		if icc := platform.MonitorICCProfile(win.NativeHandle()); len(icc) > 0 {
+			radiance.SetDisplayICCProfile(icc)
+		}
+		// Refresh monitor scale & ICC profile smoothly when dragged onto another monitor.
+		var moveMu sync.Mutex
+		var moveTimer *time.Timer
+		win.OnMove(func() {
+			moveMu.Lock()
+			if moveTimer == nil {
+				moveTimer = time.AfterFunc(300*time.Millisecond, func() {
+					moveMu.Lock()
+					moveTimer = nil
+					moveMu.Unlock()
+					hwnd := win.NativeHandle()
+					scale := platform.WindowScale(hwnd)
+					icc := platform.MonitorICCProfile(hwnd)
+					changed := radiance.SetDisplayICCProfile(icc)
+					win.Update(func() {
+						state.Viewport.SyncDeviceScale(scale)
+						if changed && state.Settings.ColorManagement && state.HasImage() {
+							state.Cache.Clear()
+							state.ReloadCurrentFile()
+						}
+					})
+				})
+			} else {
+				moveTimer.Reset(300 * time.Millisecond)
+			}
+			moveMu.Unlock()
+		})
+		state.StartWatcher()
+		var allowClose atomic.Bool
+		win.OnClose(func(e *mygo.CloseEvent) {
+			if allowClose.Load() {
+				return
+			}
+			if !rootUI.RequestWindowClose(func() {
+				allowClose.Store(true)
+				win.Close()
+			}) {
+				e.PreventDefault()
+				win.Restore()
+				win.Focus()
+				win.Update(func() {})
+			}
+		})
 		win.SetWindowButtonsTheme(mygo.ThemeDark)
 		// On Windows, rsrc_windows_*.syso already registers multi-size RT_GROUP_ICON #1 on the window class.
 		if runtime.GOOS != "windows" {

@@ -491,7 +491,7 @@ type Recipe struct {
 	CurveB      CurveChannel
 	HSL         [HSLBandCount]HSLShift
 
-	// Geometry, Perspective & Crop
+	// Geometry, Perspective, Crop & Output Resize
 	StraightenDeg float64 // [-45.0, +45.0] degrees
 	PerspectiveV  float64 // [-30.0, +30.0] vertical keystone correction
 	PerspectiveH  float64 // [-30.0, +30.0] horizontal keystone correction
@@ -501,6 +501,8 @@ type Recipe struct {
 	CustomAspect  float64  // Positive W/H ratio when Aspect == AspectCustom
 	CropBase      CropRect // Active frame displayed in the Crop stage for iterative multi-pass cropping
 	Crop          CropRect
+	ResizeW       int // Target export width in pixels (0 = native cropped width)
+	ResizeH       int // Target export height in pixels (0 = native cropped height)
 
 	// Interactive UI flags
 	CropActive     bool
@@ -593,7 +595,7 @@ func (r *Recipe) CopyColorGradeFrom(src Recipe) {
 	r.HSL = src.HSL
 }
 
-// ResetGeometry restores straighten, perspective, flips, aspect, and crop to full uncropped state.
+// ResetGeometry restores straighten, perspective, flips, aspect, crop, and output resize to full uncropped state.
 func (r *Recipe) ResetGeometry() {
 	r.StraightenDeg = 0
 	r.PerspectiveV = 0
@@ -604,6 +606,32 @@ func (r *Recipe) ResetGeometry() {
 	r.CustomAspect = 0
 	r.CropBase = FullCrop()
 	r.Crop = FullCrop()
+	r.ResizeW = 0
+	r.ResizeH = 0
+}
+
+// HasResizeEdits reports whether an explicit output export resolution is active.
+func (r Recipe) HasResizeEdits() bool {
+	return r.ResizeW > 0 || r.ResizeH > 0
+}
+
+// EffectiveOutputSize resolves the final exported (W, H) given the cropped pixel dimensions.
+func (r Recipe) EffectiveOutputSize(croppedW, croppedH int) (int, int) {
+	if croppedW <= 0 || croppedH <= 0 {
+		return max(croppedW, 1), max(croppedH, 1)
+	}
+	w, h := r.ResizeW, r.ResizeH
+	if w <= 0 && h <= 0 {
+		return croppedW, croppedH
+	}
+	if w > 0 && h <= 0 {
+		h = max(int(math.Round(float64(w)*float64(croppedH)/float64(croppedW))), 1)
+	} else if h > 0 && w <= 0 {
+		w = max(int(math.Round(float64(h)*float64(croppedW)/float64(croppedH))), 1)
+	}
+	w = min(max(w, 1), 32768)
+	h = min(max(h, 1), 32768)
+	return w, h
 }
 
 // EffectiveAspectRatio returns the constrained crop ratio (W/H) for the active preset or CustomAspect.
@@ -758,9 +786,19 @@ func (r Recipe) HasPerspectiveEdits() bool {
 	return math.Abs(r.PerspectiveV) > 0.05 || math.Abs(r.PerspectiveH) > 0.05
 }
 
-// HasGeometryEdits reports whether crop, straighten, perspective, or flip differs from original.
+// HasGeometryEdits reports whether crop, straighten, perspective, flip, or resize differs from original.
 func (r Recipe) HasGeometryEdits() bool {
-	return math.Abs(r.StraightenDeg) > 0.01 || r.HasPerspectiveEdits() || r.FlipH || r.FlipV || !r.Crop.IsFull()
+	return math.Abs(r.StraightenDeg) > 0.01 || r.HasPerspectiveEdits() || r.FlipH || r.FlipV || !r.Crop.IsFull() || r.HasResizeEdits()
+}
+
+// CanLosslessRotateFlip reports whether the recipe + annotations consist solely of
+// discrete 90-degree rotation / mirror flip with zero color, crop, warp, resize, or annotation edits.
+func (r Recipe) CanLosslessRotateFlip(rotation90 int, annCount int) bool {
+	if annCount > 0 || r.HasColorEdits() || math.Abs(r.StraightenDeg) > 0.01 ||
+		r.HasPerspectiveEdits() || !r.Crop.IsFull() || r.HasResizeEdits() {
+		return false
+	}
+	return ((rotation90%360)+360)%360 != 0 || r.FlipH || r.FlipV
 }
 
 // IsModified reports whether any non-destructive edit differs from the original.

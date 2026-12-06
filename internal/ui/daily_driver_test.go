@@ -1,0 +1,527 @@
+package ui
+
+import (
+	"bytes"
+	"encoding/binary"
+	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"aicsiy/internal/app"
+	"aicsiy/internal/editor"
+	"aicsiy/internal/i18n"
+	"aicsiy/internal/imgmeta"
+
+	myui "github.com/egoist/mygo/ui"
+)
+
+func TestUnsavedMultiImageWindowCloseGuardAndJumpToNext(t *testing.T) {
+	dir := t.TempDir()
+	p1 := filepath.Join(dir, "img1.png")
+	p2 := filepath.Join(dir, "img2.png")
+	writeTestPNG(t, p1, 160, 120, color.RGBA{220, 80, 60, 255})
+	writeTestPNG(t, p2, 160, 120, color.RGBA{60, 160, 220, 255})
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangEN
+	uiApp := NewAppUI(st)
+	st.OpenPaths([]string{p1})
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1200, 780)
+	tt.Frame()
+
+	// Edit image 1 (rotate 90° CW)
+	st.Viewport.RotateCW()
+	tt.Frame()
+	if uiApp.UnsavedImageCount() != 1 {
+		t.Fatalf("expected 1 unsaved image, got %d", uiApp.UnsavedImageCount())
+	}
+
+	// Switch to image 2 -> image 1 is saved into sessionEdits
+	st.NextImage()
+	waitReady(t, st)
+	tt.Frame()
+	if filepath.Base(st.Playlist.Current()) != "img2.png" {
+		t.Fatalf("expected img2.png, got %s", st.Playlist.Current())
+	}
+
+	// Edit image 2 too -> now 2 total unsaved images across the session!
+	uiApp.Recipe.Exposure = 0.5
+	tt.Frame()
+	if uiApp.UnsavedImageCount() != 2 {
+		t.Fatalf("expected 2 unsaved images across session, got %d", uiApp.UnsavedImageCount())
+	}
+
+	// Simulate OS Alt+F4 / taskbar close via RequestWindowClose
+	proceeded := false
+	if uiApp.RequestWindowClose(func() { proceeded = true }) {
+		t.Fatal("RequestWindowClose must block close when unsaved edits exist")
+	}
+	if proceeded {
+		t.Fatal("proceed callback must not fire while blocked")
+	}
+	if uiApp.savePrompt != savePromptSwitch {
+		t.Fatalf("expected savePromptSwitch, got %v", uiApp.savePrompt)
+	}
+	tt.Frame()
+	if !tt.HasText(st.Strings().SaveJumpUnsavedBtn) {
+		t.Fatalf("expected multi-unsaved modal to display %q", st.Strings().SaveJumpUnsavedBtn)
+	}
+
+	// Jump to next unsaved image (img1.png)
+	if !uiApp.JumpToNextUnsaved() {
+		t.Fatal("JumpToNextUnsaved should navigate to img1.png")
+	}
+	tt.Frame()
+	if filepath.Base(st.Playlist.Current()) != "img1.png" {
+		t.Fatalf("expected jump to img1.png, got %s", st.Playlist.Current())
+	}
+
+	// DiscardAllEdits clears both current and sessionEdits -> close can now proceed cleanly!
+	uiApp.DiscardAllEdits()
+	tt.Frame()
+	if uiApp.HasAnyUnsavedEdits() {
+		t.Fatalf("expected 0 unsaved edits after DiscardAllEdits, got %d", uiApp.UnsavedImageCount())
+	}
+	if !uiApp.RequestWindowClose(func() { proceeded = true }) {
+		t.Fatal("RequestWindowClose should allow close once all edits are clean")
+	}
+}
+
+func TestGalleryOverlayRenameConfirmDeleteSlideshow(t *testing.T) {
+	dir := t.TempDir()
+	p1 := filepath.Join(dir, "01_sunset.png")
+	p2 := filepath.Join(dir, "02_mountain.png")
+	p3 := filepath.Join(dir, "03_ocean.png")
+	writeTestPNG(t, p1, 140, 100, color.RGBA{240, 120, 60, 255})
+	writeTestPNG(t, p2, 140, 100, color.RGBA{70, 160, 90, 255})
+	writeTestPNG(t, p3, 140, 100, color.RGBA{50, 130, 230, 255})
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangEN
+	uiApp := NewAppUI(st)
+	st.OpenPaths([]string{p1})
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1200, 780)
+	tt.Frame()
+	tr := st.Strings()
+
+	// 1. Open Thumbnail Gallery Grid (G)
+	uiApp.openGallery()
+	tt.Frame()
+	if _, ok := tt.Find(tr.GalleryTitle); !ok {
+		t.Fatalf("expected Gallery overlay %q to render", tr.GalleryTitle)
+	}
+	// Close gallery cleanly via Escape
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+	if st.GalleryOpen {
+		t.Fatal("expected Escape to close gallery overlay")
+	}
+
+	// 2. Rename Modal (F2)
+	uiApp.openRenameModal()
+	tt.Frame()
+	if _, ok := tt.Find(tr.RenameTitle); !ok {
+		t.Fatalf("expected Rename modal %q to render", tr.RenameTitle)
+	}
+	uiApp.renameDraft = "01_golden_hour.png"
+	uiApp.submitRename(nil)
+	tt.Frame()
+	if uiApp.renameOpen {
+		t.Fatal("rename modal should close after successful rename")
+	}
+	if filepath.Base(st.Playlist.Current()) != "01_golden_hour.png" {
+		t.Fatalf("expected active file renamed to 01_golden_hour.png, got %s", st.Playlist.Current())
+	}
+
+	// 3. ConfirmDelete modal protects against accidental Delete key (enabled by default)
+	if !st.Settings.ConfirmDelete {
+		t.Fatal("expected ConfirmDelete enabled by default")
+	}
+	uiApp.requestTrashCurrent(nil)
+	tt.Frame()
+	if !uiApp.confirmDeleteOpen {
+		t.Fatal("expected confirmDeleteOpen when ConfirmDelete is enabled")
+	}
+	if _, ok := tt.Find(tr.ConfirmDeleteTitle); !ok {
+		t.Fatalf("expected Confirm Delete dialog %q to render", tr.ConfirmDeleteTitle)
+	}
+	if host.trashCount != 0 {
+		t.Fatal("file must not be trashed before confirmation")
+	}
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+	if uiApp.confirmDeleteOpen {
+		t.Fatal("Escape should dismiss confirm-delete modal")
+	}
+
+	// 4. Slideshow toggle & Space pause/resume
+	uiApp.toggleSlideshow(nil)
+	tt.Frame()
+	if !st.SlideshowActive || st.SlideshowPaused {
+		t.Fatal("expected active unpaused slideshow")
+	}
+	if _, ok := tt.Find("Stop"); !ok {
+		t.Fatal("expected slideshow HUD Stop button to render")
+	}
+	uiApp.togglePlayPause(nil)
+	tt.Frame()
+	if !st.SlideshowPaused {
+		t.Fatal("Space/togglePlayPause should pause slideshow")
+	}
+	st.SlideshowActive = false
+	tt.Frame()
+}
+
+func TestSaveAsModalPerSaveEXIFStripToggle(t *testing.T) {
+	dir := t.TempDir()
+	srcPath := filepath.Join(dir, "camera.jpg")
+	makeTestEXIFJPEG(t, srcPath, 80, 60)
+	origBytes, err := os.ReadFile(srcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangEN
+	uiApp := NewAppUI(st)
+	st.OpenPaths([]string{srcPath})
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1200, 780)
+	tt.Frame()
+	tr := st.Strings()
+
+	// 1. Open Save As modal on unmodified image, toggle Strip EXIF, then cancel -> source MUST stay untouched!
+	uiApp.openSaveAsModal(nil)
+	tt.Frame()
+	if uiApp.savePrompt != savePromptSaveAs {
+		t.Fatalf("expected savePromptSaveAs, got %v", uiApp.savePrompt)
+	}
+	if uiApp.saveStripEXIF {
+		t.Fatal("expected saveStripEXIF=false initially when Settings.PreserveMetadata=true")
+	}
+	if !tt.HasText(tr.SaveStripEXIFLabel) {
+		t.Fatalf("expected EXIF strip toggle %q in Save As modal", tr.SaveStripEXIFLabel)
+	}
+	if err := tt.Click(tr.SaveStripEXIFLabel); err != nil {
+		t.Fatalf("click Strip EXIF toggle failed: %v", err)
+	}
+	tt.Frame()
+	if !uiApp.saveStripEXIF {
+		t.Fatal("clicking Strip EXIF toggle should set saveStripEXIF=true for this save")
+	}
+	// Cancel via Escape -> global setting & original file remain completely untouched!
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+	if uiApp.savePrompt != savePromptNone {
+		t.Fatal("Escape should close Save As modal")
+	}
+	if !st.Settings.PreserveMetadata {
+		t.Fatal("toggling per-save Strip EXIF must NOT mutate Settings.PreserveMetadata")
+	}
+	afterCancel, _ := os.ReadFile(srcPath)
+	if !bytes.Equal(afterCancel, origBytes) {
+		t.Fatal("cancelling Save As must never alter original file")
+	}
+
+	// 2. Open Save As again, enable Strip EXIF, and save copy -> copy has NO EXIF, original still has EXIF!
+	dstPath := filepath.Join(dir, "clean_copy.jpg")
+	host.saveDst = dstPath
+	uiApp.openSaveAsModal(nil)
+	uiApp.saveStripEXIF = true
+	uiApp.saveAsCopyAndFinish(nil)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(dstPath); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cleanBytes, err := os.ReadFile(dstPath)
+	if err != nil {
+		t.Fatalf("stripped copy missing: %v", err)
+	}
+	if meta := editor.ExtractMetadata(cleanBytes); len(meta.EXIF) != 0 {
+		t.Fatalf("expected EXIF stripped from saved copy, got %d bytes", len(meta.EXIF))
+	}
+	origStill, _ := os.ReadFile(srcPath)
+	if meta := editor.ExtractMetadata(origStill); len(meta.EXIF) == 0 {
+		t.Fatal("original file EXIF must remain completely intact after Save As")
+	}
+}
+
+func TestGalleryPaginationLargeDirectory(t *testing.T) {
+	dir := t.TempDir()
+	// Create 260 tiny PNGs (> galleryPageSize 120 and > legacy 240 hard cap)
+	var first string
+	for i := 0; i < 260; i++ {
+		p := filepath.Join(dir, fmt.Sprintf("img_%03d.png", i))
+		if i == 0 {
+			first = p
+		}
+		writeTestPNG(t, p, 8, 8, color.RGBA{uint8(i), 100, 180, 255})
+	}
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangEN
+	uiApp := NewAppUI(st)
+	st.OpenPaths([]string{first})
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1200, 780)
+	tt.Frame()
+
+	uiApp.openGallery()
+	tt.Frame()
+	if uiApp.galleryPage != 0 {
+		t.Fatalf("expected galleryPage=0, got %d", uiApp.galleryPage)
+	}
+	if !tt.HasText("Page 1/3") {
+		t.Fatalf("expected pagination indicator 'Page 1/3', texts=%v", tt.Texts())
+	}
+	// Click Next Page twice -> reaches Page 3/3 (items 240..259, previously unreachable!)
+	if err := tt.Click("Next Page"); err != nil {
+		t.Fatalf("click Next Page #1 failed: %v", err)
+	}
+	tt.Frame()
+	if uiApp.galleryPage != 1 {
+		t.Fatalf("expected galleryPage=1, got %d", uiApp.galleryPage)
+	}
+	if err := tt.Click("Next Page"); err != nil {
+		t.Fatalf("click Next Page #2 failed: %v", err)
+	}
+	tt.Frame()
+	if uiApp.galleryPage != 2 || !tt.HasText("Page 3/3") {
+		t.Fatalf("expected galleryPage=2 (Page 3/3), got page=%d", uiApp.galleryPage)
+	}
+}
+
+func makeTestEXIFJPEG(t *testing.T, path string, w, h int) {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetRGBA(x, y, color.RGBA{uint8(x * 2), uint8(y * 2), 180, 255})
+		}
+	}
+	var jpg bytes.Buffer
+	if err := jpeg.Encode(&jpg, img, &jpeg.Options{Quality: 92}); err != nil {
+		t.Fatal(err)
+	}
+	// Minimal TIFF/EXIF APP1 block with Make="AicsiyCam" and Orientation=1
+	var tiff bytes.Buffer
+	tiff.WriteString("MM")
+	_ = binary.Write(&tiff, binary.BigEndian, uint16(42))
+	_ = binary.Write(&tiff, binary.BigEndian, uint32(8))
+	_ = binary.Write(&tiff, binary.BigEndian, uint16(2)) // 2 entries
+	// Entry 1: Make (0x010F), ASCII (2), len 10, offset 8+2+24+4 = 38
+	_ = binary.Write(&tiff, binary.BigEndian, uint16(0x010F))
+	_ = binary.Write(&tiff, binary.BigEndian, uint16(2))
+	_ = binary.Write(&tiff, binary.BigEndian, uint32(10))
+	_ = binary.Write(&tiff, binary.BigEndian, uint32(38))
+	// Entry 2: Orientation (0x0112), SHORT (3), count 1, value 1
+	_ = binary.Write(&tiff, binary.BigEndian, uint16(0x0112))
+	_ = binary.Write(&tiff, binary.BigEndian, uint16(3))
+	_ = binary.Write(&tiff, binary.BigEndian, uint32(1))
+	_ = binary.Write(&tiff, binary.BigEndian, uint16(1))
+	_ = binary.Write(&tiff, binary.BigEndian, uint16(0))
+	_ = binary.Write(&tiff, binary.BigEndian, uint32(0)) // next IFD
+	tiff.WriteString("AicsiyCam\x00")
+
+	out := editor.InjectMetadata(jpg.Bytes(), ".jpg", editor.SourceMetadata{EXIF: tiff.Bytes()})
+	if err := os.WriteFile(path, out, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLosslessJPEGRotateOverwriteAndResizeExport(t *testing.T) {
+	dir := t.TempDir()
+	jpgPath := filepath.Join(dir, "shot.jpg")
+	makeTestEXIFJPEG(t, jpgPath, 100, 60)
+
+	rawBefore, err := os.ReadFile(jpgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangEN
+	uiApp := NewAppUI(st)
+	st.OpenPaths([]string{jpgPath})
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1200, 780)
+	tt.Frame()
+
+	// Rotate 90° CW -> pure D4 rotation -> saveOverwrite performs bit-exact lossless EXIF orientation patch!
+	st.Viewport.RotateCW()
+	tt.Frame()
+	uiApp.saveOverwriteAndFinish(nil)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		rawAfter, _ := os.ReadFile(jpgPath)
+		if !bytes.Equal(rawAfter, rawBefore) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	rawAfter, err := os.ReadFile(jpgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rawAfter) != len(rawBefore) {
+		t.Fatalf("expected lossless in-place JPEG rotate (same byte length %d), got %d", len(rawBefore), len(rawAfter))
+	}
+	meta, ok := imgmeta.ReadBytes(rawAfter)
+	if !ok || !strings.Contains(meta.Make, "AicsiyCam") {
+		t.Fatalf("expected preserved EXIF Make 'AicsiyCam', got ok=%v make=%q", ok, meta.Make)
+	}
+	if orient := imgmeta.ReadOrientation(rawAfter); orient != 6 {
+		t.Fatalf("expected EXIF Orientation=6 after 90° CW lossless rotate, got %d", orient)
+	}
+
+	// Verify Output Resize export end-to-end via saveAsCopyAndFinish
+	pngPath := filepath.Join(dir, "src.png")
+	dstPath := filepath.Join(dir, "resized.png")
+	writeTestPNG(t, pngPath, 200, 100, color.RGBA{90, 180, 240, 255})
+	host.saveDst = dstPath
+	st.OpenPaths([]string{pngPath})
+	waitReady(t, st)
+	tt.Frame()
+
+	uiApp.Recipe.ResizeW = 80
+	uiApp.Recipe.ResizeH = 40
+	uiApp.saveAsCopyAndFinish(nil)
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(dstPath); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	f, err := os.Open(dstPath)
+	if err != nil {
+		t.Fatalf("resized export missing: %v", err)
+	}
+	defer f.Close()
+	cfg, err := png.DecodeConfig(f)
+	if err != nil {
+		t.Fatalf("png.DecodeConfig failed: %v", err)
+	}
+	if cfg.Width != 80 || cfg.Height != 40 {
+		t.Fatalf("expected resized export 80x40, got %dx%d", cfg.Width, cfg.Height)
+	}
+}
+
+func makeAnimatedWebPForUI(t *testing.T, path string) {
+	t.Helper()
+	frame := func(c color.RGBA) []byte {
+		img := image.NewRGBA(image.Rect(0, 0, 48, 32))
+		for y := 0; y < 32; y++ {
+			for x := 0; x < 48; x++ {
+				img.SetRGBA(x, y, c)
+			}
+		}
+		wp, err := editor.EncodeBytes(img, ".webp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wp[12:] // VP8L chunk
+	}
+	writeChunk := func(b *bytes.Buffer, fourCC string, payload []byte) {
+		b.WriteString(fourCC)
+		_ = binary.Write(b, binary.LittleEndian, uint32(len(payload)))
+		b.Write(payload)
+		if len(payload)&1 == 1 {
+			b.WriteByte(0)
+		}
+	}
+	var body bytes.Buffer
+	var vp8x [10]byte
+	vp8x[0] = 0x02 | 0x10
+	vp8x[4] = 47
+	vp8x[7] = 31
+	writeChunk(&body, "VP8X", vp8x[:])
+	var anim [6]byte
+	writeChunk(&body, "ANIM", anim[:])
+	for _, c := range []color.RGBA{{230, 50, 50, 255}, {50, 210, 80, 255}} {
+		var anmf bytes.Buffer
+		var hdr [16]byte
+		hdr[6] = 47
+		hdr[9] = 31
+		hdr[12] = 100 // 100ms
+		anmf.Write(hdr[:])
+		anmf.Write(frame(c))
+		writeChunk(&body, "ANMF", anmf.Bytes())
+	}
+	var riff bytes.Buffer
+	riff.WriteString("RIFF")
+	_ = binary.Write(&riff, binary.LittleEndian, uint32(4+body.Len()))
+	riff.WriteString("WEBP")
+	riff.Write(body.Bytes())
+	if err := os.WriteFile(path, riff.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAnimatedWebPPlaybackStepAndQuickEditBridge(t *testing.T) {
+	dir := t.TempDir()
+	wpPath := filepath.Join(dir, "loop.webp")
+	makeAnimatedWebPForUI(t, wpPath)
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangEN
+	uiApp := NewAppUI(st)
+	st.OpenPaths([]string{wpPath})
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1200, 780)
+	tt.Frame()
+
+	_, asset, _ := st.CurrentAsset()
+	if asset == nil || asset.AnimDecoder == nil {
+		t.Fatal("expected animated WebP asset with AnimDecoder")
+	}
+	if asset.AnimInfo() == nil || asset.AnimInfo().FrameCount() != 2 {
+		t.Fatalf("expected 2 animation frames, got %v", asset.AnimInfo())
+	}
+	if !tt.HasText("1/2") && !tt.HasText("2/2") {
+		t.Fatal("expected animation HUD frame counter (1/2) to render")
+	}
+
+	// Step forward one frame -> should pause and advance cleanly
+	if !uiApp.stepAnimOrPage(1) {
+		t.Fatal("stepAnimOrPage(+1) failed")
+	}
+	tt.Frame()
+	if asset.EnsurePlayer().Playing() {
+		t.Fatal("stepping a frame should pause playback")
+	}
+
+	// Entering Quick Edit on a paused animation should bridge the current paused frame into a StaticBitmap cleanly!
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	if asset.EnsureAnimStaticBitmap(asset.EnsurePlayer().Position()) == nil {
+		t.Fatal("expected EnsureAnimStaticBitmap to provide current paused frame for Quick Edit")
+	}
+}

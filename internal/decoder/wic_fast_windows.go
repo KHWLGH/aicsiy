@@ -163,7 +163,32 @@ func isWICHighBitDepth(pf syscall.GUID) bool {
 	return false
 }
 
-func withWICFrame(data []byte, fn func(factory, frame uintptr)) {
+const maxGPUTextureDim = 12288
+const maxGPUPixels = 64 << 20 // 64MP cap for safe VRAM usage across GPUs
+
+func computeDisplayCap(w, h int) (dw, dh int, scaled bool) {
+	if w <= 0 || h <= 0 {
+		return w, h, false
+	}
+	scale := 1.0
+	if w > maxGPUTextureDim {
+		scale = min(scale, float64(maxGPUTextureDim)/float64(w))
+	}
+	if h > maxGPUTextureDim {
+		scale = min(scale, float64(maxGPUTextureDim)/float64(h))
+	}
+	if uint64(w)*uint64(h) > maxGPUPixels {
+		scale = min(scale, math.Sqrt(float64(maxGPUPixels)/(float64(w)*float64(h))))
+	}
+	if scale >= 0.999 {
+		return w, h, false
+	}
+	dw = max(int(math.Round(float64(w)*scale)), 1)
+	dh = max(int(math.Round(float64(h)*scale)), 1)
+	return dw, dh, true
+}
+
+func withWICFrameIndex(data []byte, frameIdx uint32, fn func(factory, frame uintptr, frameCount uint32)) {
 	defer runtime.KeepAlive(data)
 
 	withWICFactory(func(factory uintptr) {
@@ -183,11 +208,26 @@ func withWICFrame(data []byte, fn func(factory, frame uintptr)) {
 		}
 		defer wincom.Release(dec)
 
+		var count uint32 = 1
+		_ = wincom.Call(dec, 12, uintptr(unsafe.Pointer(&count)))
+		if count == 0 {
+			count = 1
+		}
+		if frameIdx >= count {
+			return
+		}
+
 		var frame uintptr
-		if wincom.Failed(wincom.Call(dec, 13, 0, uintptr(unsafe.Pointer(&frame)))) {
+		if wincom.Failed(wincom.Call(dec, 13, uintptr(frameIdx), uintptr(unsafe.Pointer(&frame)))) {
 			return
 		}
 		defer wincom.Release(frame)
+		fn(factory, frame, count)
+	})
+}
+
+func withWICFrame(data []byte, fn func(factory, frame uintptr)) {
+	withWICFrameIndex(data, 0, func(factory, frame uintptr, _ uint32) {
 		fn(factory, frame)
 	})
 }
@@ -211,19 +251,44 @@ func withWICSDRFrame(data []byte, format Format, fn func(factory, frame uintptr,
 	})
 }
 
-// decodeFastNativeRGBA decodes 8-bit SDR images through WIC into premultiplied RGBA.
-func decodeFastNativeRGBA(data []byte, format Format) (out *image.RGBA, hasAlpha bool, channels int) {
-	withWICSDRFrame(data, format, func(factory, frame uintptr, w, h int, pf syscall.GUID) {
+// decodeFastNativeRGBACapped decodes 8-bit SDR images via WIC, automatically streaming-scaling
+// oversized images (>12288px or >64MP) through IWICBitmapScaler so GPU textures never fail or OOM.
+func decodeFastNativeRGBACapped(data []byte, format Format) (out *image.RGBA, hasAlpha bool, channels, origW, origH int) {
+	if !canUseFastNative(data, format) {
+		return nil, false, 0, 0, 0
+	}
+	withWICFrame(data, func(factory, frame uintptr) {
+		var w, h uint32
+		if wincom.Failed(wincom.Call(frame, 3, uintptr(unsafe.Pointer(&w)), uintptr(unsafe.Pointer(&h)))) || w == 0 || h == 0 {
+			return
+		}
+		var pf syscall.GUID
+		if wincom.Failed(wincom.Call(frame, 4, uintptr(unsafe.Pointer(&pf)))) || isWICHighBitDepth(pf) {
+			return
+		}
+		origW, origH = int(w), int(h)
+		dw, dh, scaled := computeDisplayCap(int(w), int(h))
+
 		var rgba *image.RGBA
-		switch pf {
-		case wicPix24bppBGR:
-			rgba = copyWIC24StripToRGBA(frame, w, h, true)
-		case wicPix24bppRGB:
-			rgba = copyWIC24StripToRGBA(frame, w, h, false)
-		case wicPix32bppPRGBA, wicPix32bppPBGRA, wicPix32bppBGRA, wicPix32bppRGBA, wicPix32bppBGR:
-			rgba = copyWIC32ToRGBA(frame, w, h, pf)
-		default:
-			rgba = copyWICSourceToRGBA(factory, frame, w, h)
+		if scaled {
+			var scaler uintptr
+			if !wincom.Failed(wincom.Call(factory, 11, uintptr(unsafe.Pointer(&scaler)))) {
+				defer wincom.Release(scaler)
+				if !wincom.Failed(wincom.Call(scaler, 8, frame, uintptr(dw), uintptr(dh), 3)) {
+					rgba = copyWICSourceToRGBA(factory, scaler, dw, dh)
+				}
+			}
+		} else {
+			switch pf {
+			case wicPix24bppBGR:
+				rgba = copyWIC24StripToRGBA(frame, int(w), int(h), true)
+			case wicPix24bppRGB:
+				rgba = copyWIC24StripToRGBA(frame, int(w), int(h), false)
+			case wicPix32bppPRGBA, wicPix32bppPBGRA, wicPix32bppBGRA, wicPix32bppRGBA, wicPix32bppBGR:
+				rgba = copyWIC32ToRGBA(frame, int(w), int(h), pf)
+			default:
+				rgba = copyWICSourceToRGBA(factory, frame, int(w), int(h))
+			}
 		}
 		if rgba == nil {
 			return
@@ -241,6 +306,59 @@ func decodeFastNativeRGBA(data []byte, format Format) (out *image.RGBA, hasAlpha
 		}
 		out, hasAlpha, channels = rgba, alpha, ch
 	})
+	return out, hasAlpha, channels, origW, origH
+}
+
+// decodeFastNativePageRGBA decodes a specific 0-based page from a multi-page container (TIFF/ICO) via WIC.
+func decodeFastNativePageRGBA(data []byte, page int) (out *image.RGBA, hasAlpha bool, channels, pageCount, origW, origH int) {
+	if page < 0 || len(data) < 16 {
+		return nil, false, 0, 0, 0, 0
+	}
+	withWICFrameIndex(data, uint32(page), func(factory, frame uintptr, count uint32) {
+		pageCount = int(count)
+		var w, h uint32
+		if wincom.Failed(wincom.Call(frame, 3, uintptr(unsafe.Pointer(&w)), uintptr(unsafe.Pointer(&h)))) || w == 0 || h == 0 {
+			return
+		}
+		var pf syscall.GUID
+		if wincom.Failed(wincom.Call(frame, 4, uintptr(unsafe.Pointer(&pf)))) || isWICHighBitDepth(pf) {
+			return
+		}
+		origW, origH = int(w), int(h)
+		dw, dh, scaled := computeDisplayCap(int(w), int(h))
+		var rgba *image.RGBA
+		if scaled {
+			var scaler uintptr
+			if !wincom.Failed(wincom.Call(factory, 11, uintptr(unsafe.Pointer(&scaler)))) {
+				defer wincom.Release(scaler)
+				if !wincom.Failed(wincom.Call(scaler, 8, frame, uintptr(dw), uintptr(dh), 3)) {
+					rgba = copyWICSourceToRGBA(factory, scaler, dw, dh)
+				}
+			}
+		} else {
+			rgba = copyWICSourceToRGBA(factory, frame, int(w), int(h))
+		}
+		if rgba == nil {
+			return
+		}
+		ch := 3
+		alpha := false
+		if pf == wicPix8bppGray {
+			ch = 1
+		} else if pf != wicPix24bppBGR && pf != wicPix24bppRGB && pf != wicPix32bppBGR {
+			alpha = sampleAlphaGrid(rgba, rgba.Bounds())
+			if alpha {
+				ch = 4
+			}
+		}
+		out, hasAlpha, channels = rgba, alpha, ch
+	})
+	return out, hasAlpha, channels, pageCount, origW, origH
+}
+
+// decodeFastNativeRGBA decodes 8-bit SDR images through WIC into premultiplied RGBA.
+func decodeFastNativeRGBA(data []byte, format Format) (out *image.RGBA, hasAlpha bool, channels int) {
+	out, hasAlpha, channels, _, _ = decodeFastNativeRGBACapped(data, format)
 	return out, hasAlpha, channels
 }
 

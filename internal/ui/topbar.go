@@ -175,7 +175,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 				myui.Icon(c, IconArrowLeft).Size(14, 14).TextColor(ColorTextPrimary)
 			})
 			if homeBtn.Clicked() {
-				st.CloseImage()
+				a.guardUnsavedBeforeSwitch(func() { st.CloseImage() })
 				return
 			}
 		}

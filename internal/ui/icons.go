@@ -57,6 +57,7 @@ var (
 	IconUndo       = strokeIcon(`<path d="M3.2 6.2h6.2a3.6 3.6 0 1 1 0 7.2H6.5"/><path d="M5.8 3.6L3.2 6.2l2.6 2.6"/>`)
 	IconRedo       = strokeIcon(`<path d="M12.8 6.2H6.6a3.6 3.6 0 1 0 0 7.2h2.9"/><path d="M10.2 3.6l2.6 2.6-2.6 2.6"/>`)
 	IconFilmstrip  = strokeIcon(`<rect x="2" y="3.2" width="12" height="9.6" rx="1.6"/><path d="M5.5 3.2v9.6M10.5 3.2v9.6"/>`)
+	IconGrid       = strokeIcon(`<rect x="2.4" y="2.4" width="4.6" height="4.6" rx="1"/><rect x="9" y="2.4" width="4.6" height="4.6" rx="1"/><rect x="2.4" y="9" width="4.6" height="4.6" rx="1"/><rect x="9" y="9" width="4.6" height="4.6" rx="1"/>`)
 	IconFullscreen = strokeIcon(`<path d="M2.5 5.8V3.2A.7.7 0 0 1 3.2 2.5h2.6M10.2 2.5h2.6a.7.7 0 0 1 .7.7v2.6M13.5 10.2v2.6a.7.7 0 0 1-.7.7h-2.6M5.8 13.5H3.2a.7.7 0 0 1-.7-.7v-2.6"/>`)
 	IconImageFrame = strokeIcon(`<rect x="2" y="2.8" width="12" height="10.4" rx="2"/><circle cx="5.6" cy="6.2" r="1.05"/><path d="M2.8 11.1l2.9-2.9a1 1 0 0 1 1.4 0l2.1 2.1 1.2-1.2a1 1 0 0 1 1.4 0l1.4 1.4"/>`)
 	IconNewWindow  = strokeIcon(`<rect x="2" y="2.8" width="12" height="10.4" rx="1.8"/><path d="M2 5.8h12"/><path d="M8 7.6v3.6M6.2 9.4h3.6"/>`)

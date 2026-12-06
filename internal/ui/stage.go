@@ -415,11 +415,15 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 	}
 
 	stage.Children(func() {
-		// 1. Canvas surface (image presentation + wheel/pinch/pan + crop/split/annotation overlays)
+		// 1. Canvas surface
 		a.buildCanvasSurface(c, stageW, stageH, imgW, imgH, insets, entryState, asset, loadErr, roaming)
 
 		// 2. Top floating chrome (filename pill + back button + action pill + drag strip)
 		topHovered = a.buildTopBar(c, stageW, imgW, imgH, insets)
+
+		// 2b. Slideshow HUD (top-center) & Animation / Multi-Page Playback HUD (bottom-center)
+		a.buildSlideshowHUD(c, stageW)
+		a.buildAnimOrPageHUD(c, stageW, asset, roaming)
 
 		// 3. Bottom floating folder thumbnail filmstrip (when >1 image in Inspect mode)
 		a.buildFilmstrip(c, stageW, imgW, imgH, insets)
@@ -656,7 +660,28 @@ func (a *AppUI) buildCanvasSurface(
 				dst.W*dpiScale <= 4080 &&
 				dst.H*dpiScale <= 4080
 
-			if !preferLiveVectorSVG && a.drawImageHook != nil && asset.Bitmap != nil {
+			if !preferLiveVectorSVG && a.drawImageHook != nil && (asset.Bitmap != nil || (asset.AnimDecoder != nil && (a.isEditingMode() || a.Recipe.IsModified()))) {
+				if asset.Bitmap == nil && asset.AnimDecoder != nil {
+					var pos time.Duration
+					if asset.Player != nil {
+						pos = asset.Player.Position()
+					}
+					if snapBmp := asset.EnsureAnimStaticBitmap(pos); snapBmp != nil {
+						tmpAsset := &decoder.Asset{
+							Path:     asset.Path,
+							Format:   asset.Format,
+							Width:    asset.Width,
+							Height:   asset.Height,
+							HasAlpha: asset.HasAlpha,
+							Bitmap:   snapBmp,
+						}
+						a.drawImageHook(p, r, dst, tmpAsset)
+						if !roaming && !st.PureCanvas {
+							p.Stroke(dst, frameRim, 0, 1)
+						}
+						return
+					}
+				}
 				a.drawImageHook(p, r, dst, asset)
 				if !roaming && !st.PureCanvas {
 					p.Stroke(dst, frameRim, 0, 1)
@@ -700,7 +725,7 @@ func (a *AppUI) buildCanvasSurface(
 		drawContent()
 	})
 
-	if asset.AnimDecoder != nil {
+	if asset.AnimDecoder != nil && !a.isEditingMode() && !a.Recipe.IsModified() {
 		if player := asset.EnsurePlayer(); player != nil {
 			canvas.Children(func() {
 				unrotW, unrotH := dispRect.W, dispRect.H

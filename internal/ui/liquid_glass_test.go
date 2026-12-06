@@ -629,56 +629,77 @@ func TestWelcomeStaticAmbientSilkAndNoSwitchFlash(t *testing.T) {
 }
 
 func TestSettingsResponsiveExportSegments(t *testing.T) {
-	for _, tc := range []struct {
-		width, height  int
-		panelW, panelH float32
-		stacked        bool
+	for _, lc := range []struct {
+		name string
+		lang i18n.Lang
 	}{
-		{760, 520, 728, 488, false},
-		{640, 480, 608, 448, false},
-		{540, 420, 508, 388, true},
+		{"zh", i18n.LangZH},
+		{"en", i18n.LangEN},
 	} {
-		t.Run(fmt.Sprintf("%dx%d", tc.width, tc.height), func(t *testing.T) {
-			st := app.NewState(&fakeHost{})
-			st.Lang = i18n.LangEN
-			st.SettingsOpen = true
-			st.SettingsCat = app.SettingsExport
-			uiApp := NewAppUI(st)
-			tr := uiApp.tr()
-			tt := myui.NewTester(uiApp.View, tc.width, tc.height)
-			tt.Frame()
-			tt.Advance(150 * time.Millisecond)
-			tt.Frame()
+		for _, tc := range []struct {
+			width, height  int
+			panelW, panelH float32
+		}{
+			{960, 680, 760, 608},
+			{760, 520, 728, 488},
+			{640, 480, 608, 448},
+			{540, 420, 508, 388},
+		} {
+			t.Run(fmt.Sprintf("%s_%dx%d", lc.name, tc.width, tc.height), func(t *testing.T) {
+				st := app.NewState(&fakeHost{})
+				st.Lang = lc.lang
+				st.SettingsOpen = true
+				st.SettingsCat = app.SettingsExport
+				uiApp := NewAppUI(st)
+				tr := uiApp.tr()
+				tt := myui.NewTester(uiApp.View, tc.width, tc.height)
+				tt.Frame()
+				tt.Advance(150 * time.Millisecond)
+				tt.Frame()
 
-			find := func(label string) myui.Rect {
-				t.Helper()
-				r, ok := tt.Find(label)
-				if !ok {
-					t.Fatalf("missing %q", label)
-				}
-				return r
-			}
-			panel := find(tr.SettingsTitle)
-			if panel.W != tc.panelW || panel.H != tc.panelH || panel.X < 0 || panel.Y < 0 ||
-				panel.X+panel.W > float32(tc.width) || panel.Y+panel.H > float32(tc.height) {
-				t.Fatalf("incorrect responsive panel bounds: %+v", panel)
-			}
-			title := find(tr.SetExportFmtTitle)
-			prev := title
-			for i, label := range []string{tr.ExportFmtAuto, "PNG", "JPEG", "AVIF", "JXL"} {
-				option := find(label)
-				if option.W <= 0 || option.X+option.W > panel.X+panel.W {
-					t.Fatalf("format %q exceeds panel bounds: %+v", label, option)
-				}
-				if i == 0 && tc.stacked {
-					if option.Y < title.Y+title.H {
-						t.Fatalf("expected segmented controls below title: title=%+v option=%+v", title, option)
+				find := func(label string) myui.Rect {
+					t.Helper()
+					r, ok := tt.Find(label)
+					if !ok {
+						t.Fatalf("missing %q", label)
 					}
-				} else if option.X < prev.X+prev.W {
-					t.Fatalf("format %q overlaps previous element: prev=%+v option=%+v", label, prev, option)
+					return r
 				}
-				prev = option
-			}
-		})
+				panel := find(tr.SettingsTitle)
+				if panel.W != tc.panelW || panel.H != tc.panelH || panel.X < 0 || panel.Y < 0 ||
+					panel.X+panel.W > float32(tc.width) || panel.Y+panel.H > float32(tc.height) {
+					t.Fatalf("incorrect responsive panel bounds: %+v", panel)
+				}
+				title := find(tr.SetExportFmtTitle)
+				prev := title
+				for i, label := range []string{tr.ExportFmtAuto, "PNG", "JPEG", "WebP", "AVIF", "JXL"} {
+					option := find(label)
+					if option.W <= 0 || option.X+option.W > panel.X+panel.W {
+						t.Fatalf("format %q exceeds panel bounds: %+v", label, option)
+					}
+					if i == 0 {
+						if option.Y < title.Y+title.H {
+							t.Fatalf("expected 6-format segmented bar stacked cleanly below title: title=%+v option=%+v", title, option)
+						}
+						// "跟随原图" (4 CJK chars) must never be squeezed below ~60px.
+						if lc.lang == i18n.LangZH && option.W < 60 {
+							t.Fatalf("expected %q pill to have comfortable width (>=60px), got %+v", label, option)
+						}
+					} else if option.X < prev.X+prev.W {
+						t.Fatalf("format %q overlaps previous element: prev=%+v option=%+v", label, prev, option)
+					}
+					prev = option
+				}
+				// Verify the last pill stays comfortably inside the settings card (not just the outer panel).
+				cardRight := panel.X + panel.W - 16
+				if tc.panelW >= 660 {
+					cardRight = panel.X + panel.W - 24
+				}
+				if prev.X+prev.W > cardRight-16 {
+					t.Fatalf("last format %+v overflows settings card inner right edge %.1f", prev, cardRight-16)
+				}
+				dumpNarrowLayout(t, tt, fmt.Sprintf("export_%s_%dx%d.png", lc.name, tc.width, tc.height))
+			})
+		}
 	}
 }

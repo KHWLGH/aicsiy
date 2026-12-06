@@ -33,9 +33,17 @@ func Sniff(data []byte, path string) Format {
 		return FormatGIF
 	}
 
-	// WebP (RIFF....WEBP)
+	// WebP (RIFF....WEBP — static vs animated VP8X)
 	if len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")) {
+		if isAnimatedWebP(data) {
+			return FormatWebPAnimated
+		}
 		return FormatWebP
+	}
+
+	// Adobe Photoshop PSD ("8BPS")
+	if len(data) >= 4 && bytes.Equal(data[:4], []byte("8BPS")) {
+		return FormatPSD
 	}
 
 	// BMP

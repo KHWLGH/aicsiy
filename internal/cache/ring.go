@@ -392,6 +392,46 @@ func (rc *RingCache) Clear() {
 	rc.SyncWindow(nil)
 }
 
+// ReplaceAsset swaps the cached decoded asset for path (e.g. when flipping pages on a multi-page TIFF/ICO).
+func (rc *RingCache) ReplaceAsset(path string, asset *decoder.Asset) {
+	if path == "" || asset == nil {
+		return
+	}
+	rc.mu.Lock()
+	if ent, ok := rc.entries[path]; ok {
+		if ent.Asset != nil && ent.Asset != asset {
+			rc.evicted = append(rc.evicted, ent.Asset)
+		}
+		ent.State = StateReady
+		ent.Asset = asset
+		ent.Err = nil
+	}
+	cb := rc.onReady
+	rc.mu.Unlock()
+	if cb != nil {
+		cb(path)
+	}
+}
+
+// Invalidate removes a single path from the cache so the next SyncWindow re-decodes it from disk.
+func (rc *RingCache) Invalidate(path string) {
+	if path == "" {
+		return
+	}
+	rc.mu.Lock()
+	if ent, ok := rc.entries[path]; ok {
+		if ent.cancel != nil {
+			ent.cancel()
+			ent.cancel = nil
+		}
+		if ent.Asset != nil {
+			rc.evicted = append(rc.evicted, ent.Asset)
+		}
+		delete(rc.entries, path)
+	}
+	rc.mu.Unlock()
+}
+
 // Len returns the number of tracked slots in the cache.
 func (rc *RingCache) Len() int {
 	rc.mu.Lock()

@@ -1,0 +1,366 @@
+package ui
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"aicsiy/internal/app"
+	"aicsiy/internal/decoder"
+	"aicsiy/internal/editor"
+
+	myui "github.com/egoist/mygo/ui"
+)
+
+func (a *AppUI) shellExtras() app.ShellExtras {
+	if a.State == nil || a.State.Host == nil {
+		return nil
+	}
+	ex, _ := a.State.Host.(app.ShellExtras)
+	return ex
+}
+
+// openRenameModal opens the inline F2 rename dialog pre-filled with the current filename.
+func (a *AppUI) openRenameModal() {
+	cur := a.State.Playlist.Current()
+	if cur == "" || app.IsTempClipboardPath(cur) {
+		return
+	}
+	a.renameOpen = true
+	a.renameDraft = filepath.Base(cur)
+	a.renameErr = ""
+}
+
+func (a *AppUI) submitRename(c *myui.Context) {
+	if !a.renameOpen {
+		return
+	}
+	newPath, err := a.State.RenameCurrent(a.renameDraft)
+	if err != nil {
+		a.renameErr = err.Error()
+		if c != nil {
+			a.toastError(c, a.tr().ToastRenameFailed+err.Error())
+		}
+		return
+	}
+	a.renameOpen = false
+	a.renameDraft = ""
+	a.renameErr = ""
+	if c != nil {
+		c.Toast(fmt.Sprintf(a.tr().ToastRenamedFmt, filepath.Base(newPath)))
+	}
+}
+
+func (a *AppUI) requestTrashCurrent(c *myui.Context) {
+	cur := a.State.Playlist.Current()
+	if cur == "" || a.State.Host == nil {
+		return
+	}
+	if a.State.Settings.ConfirmDelete {
+		a.confirmDeleteOpen = true
+		return
+	}
+	a.trashCurrentImage(c)
+}
+
+func (a *AppUI) copyCurrentFileToClipboard(c *myui.Context) {
+	cur := a.State.Playlist.Current()
+	if cur == "" {
+		return
+	}
+	ex := a.shellExtras()
+	if ex == nil {
+		a.copyEditedToClipboard(c)
+		return
+	}
+	if err := ex.CopyFilesToClipboard([]string{cur}); err != nil {
+		a.toastError(c, a.tr().ToastCopyFailed+err.Error())
+		return
+	}
+	if c != nil {
+		c.Toast(a.tr().ToastCopyFileClip)
+	}
+}
+
+func (a *AppUI) setCurrentAsWallpaper(c *myui.Context) {
+	cur := a.State.Playlist.Current()
+	ex := a.shellExtras()
+	if cur == "" || ex == nil {
+		return
+	}
+	tr := a.tr()
+	ext := strings.ToLower(filepath.Ext(cur))
+	nativeWallpaper := ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp"
+	if nativeWallpaper && !a.hasUnsavedEdits() {
+		if err := ex.SetWallpaper(cur); err != nil {
+			a.toastError(c, tr.ToastWallpaperFail+err.Error())
+			return
+		}
+		if c != nil {
+			c.Toast(tr.ToastWallpaperSet)
+		}
+		return
+	}
+	// Convert WebP/HEIC/AVIF/RAW/EXR/edited images to a persistent PNG in config dir before applying wallpaper.
+	recipe := a.Recipe
+	rot90 := a.State.Viewport.Rotation90
+	anns := a.Annotations.Clone().Items
+	go func() {
+		src, _, err := decoder.DecodeSource(context.Background(), cur)
+		if err != nil {
+			a.pushToastError(tr.ToastWallpaperFail + err.Error())
+			return
+		}
+		outImg := editor.RenderEdited(src, recipe, rot90, anns)
+		pngData, err := editor.EncodeBytes(outImg, ".png")
+		if err != nil {
+			a.pushToastError(tr.ToastWallpaperFail + err.Error())
+			return
+		}
+		cfgDir, _ := os.UserConfigDir()
+		if cfgDir == "" {
+			cfgDir = os.TempDir()
+		}
+		wallDir := filepath.Join(cfgDir, "aicsiy")
+		_ = os.MkdirAll(wallDir, 0o755)
+		wallPath := filepath.Join(wallDir, "wallpaper.png")
+		if err := editor.SaveOverwriteAtomic(wallPath, pngData); err != nil {
+			a.pushToastError(tr.ToastWallpaperFail + err.Error())
+			return
+		}
+		if err := ex.SetWallpaper(wallPath); err != nil {
+			a.pushToastError(tr.ToastWallpaperFail + err.Error())
+			return
+		}
+		a.pushToast(tr.ToastWallpaperSet)
+	}()
+}
+
+func (a *AppUI) printCurrentImage(c *myui.Context) {
+	cur := a.State.Playlist.Current()
+	ex := a.shellExtras()
+	if cur == "" || ex == nil {
+		return
+	}
+	tr := a.tr()
+	ext := strings.ToLower(filepath.Ext(cur))
+	nativePrint := ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp" || ext == ".tif" || ext == ".tiff"
+	if nativePrint && !a.hasUnsavedEdits() {
+		if err := ex.PrintFile(cur); err != nil {
+			a.toastError(c, tr.ToastPrintFailed+err.Error())
+			return
+		}
+		if c != nil {
+			c.Toast(tr.ToastPrintStarted)
+		}
+		return
+	}
+	recipe := a.Recipe
+	rot90 := a.State.Viewport.Rotation90
+	anns := a.Annotations.Clone().Items
+	go func() {
+		src, _, err := decoder.DecodeSource(context.Background(), cur)
+		if err != nil {
+			a.pushToastError(tr.ToastPrintFailed + err.Error())
+			return
+		}
+		outImg := editor.RenderEdited(src, recipe, rot90, anns)
+		pngData, err := editor.EncodeBytes(outImg, ".png")
+		if err != nil {
+			a.pushToastError(tr.ToastPrintFailed + err.Error())
+			return
+		}
+		tmpFile, err := os.CreateTemp("", "aicsiy-print-*.png")
+		if err != nil {
+			a.pushToastError(tr.ToastPrintFailed + err.Error())
+			return
+		}
+		tmpPath := tmpFile.Name()
+		_, werr := tmpFile.Write(pngData)
+		cerr := tmpFile.Close()
+		if werr != nil || cerr != nil {
+			_ = os.Remove(tmpPath)
+			if werr != nil {
+				a.pushToastError(tr.ToastPrintFailed + werr.Error())
+			} else {
+				a.pushToastError(tr.ToastPrintFailed + cerr.Error())
+			}
+			return
+		}
+		if err := ex.PrintFile(tmpPath); err != nil {
+			_ = os.Remove(tmpPath)
+			a.pushToastError(tr.ToastPrintFailed + err.Error())
+			return
+		}
+		a.pushToast(tr.ToastPrintStarted)
+	}()
+}
+
+func (a *AppUI) openCurrentWithDialog(c *myui.Context) {
+	cur := a.State.Playlist.Current()
+	ex := a.shellExtras()
+	if cur == "" || ex == nil {
+		return
+	}
+	if err := ex.ShowOpenWith(cur); err != nil {
+		a.toastError(c, a.tr().ToastOpenWithFail+err.Error())
+	}
+}
+
+func (a *AppUI) refreshFolderAndCurrent(c *myui.Context) {
+	a.State.RefreshFolder()
+	if a.State.HasImage() {
+		cur := a.State.Playlist.Current()
+		a.metaStore.Invalidate(cur)
+		a.thumbStore.Invalidate(cur)
+		a.State.ReloadCurrentFile()
+	}
+	if c != nil {
+		c.Toast(a.tr().ToastRefreshed)
+	}
+}
+
+func (a *AppUI) buildRenameModal(c *myui.Context) {
+	if !a.renameOpen {
+		return
+	}
+	tr := a.tr()
+	winW, _ := c.Size()
+
+	myui.Overlay(c, func() {
+		backdrop := myui.Column(c.Key("rename-backdrop")).
+			Absolute().Fill().Center().Padding(24).
+			Background(myui.RGBA(4, 6, 10, 0.52)).
+			Modal()
+
+		backdrop.Children(func() {
+			panel := myui.Column(c.Key("rename-panel")).
+				Width(min(float32(412), max(winW-32, 280))).
+				Padding(20, 20, 18, 20).Gap(14).
+				Transition(myui.ElementTransition{
+					Duration: 120 * time.Millisecond,
+					Enter:    &myui.Motion{Y: 6},
+				}).
+				Role(myui.RoleDialog).
+				Label(tr.RenameTitle)
+			a.styleFloatingMenuPanel(panel, 16)
+
+			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
+				a.renameOpen = false
+				a.renameErr = ""
+				return
+			}
+
+			panel.Children(func() {
+				myui.Text(c, tr.RenameTitle).FontSize(14.5).Bold().TextColor(ColorTextPrimary)
+
+				inpWrap := myui.Row(c.Key("rename-inp-wrap")).
+					FillWidth().Height(38).Padding(0, 11).AlignItems(myui.Center).
+					Radius(9).Background(myui.RGBA(0, 0, 0, 0.28)).Border(1, ColorAccentBorder)
+				inpWrap.Children(func() {
+					inp := myui.TextInputBase(c.Key("rename-text-input"), &a.renameDraft).
+						Grow(1).AutoFocus().FontSize(13).Padding(0).
+						Background(myui.Transparent).Border(0, myui.Transparent).
+						FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
+						Placeholder(tr.RenamePlaceholder).Label(tr.RenameTitle)
+					if inp.Submitted() {
+						a.submitRename(c)
+					}
+				})
+
+				if a.renameErr != "" {
+					myui.Text(c, a.renameErr).FontSize(11.5).TextColor(ColorDangerText)
+				}
+
+				myui.Row(c).FillWidth().Justify(myui.End).Gap(8).Children(func() {
+					cancelBtn := settingsNeutralBtn(c, "rename-cancel", nil, tr.CancelBtn, 32)
+					if cancelBtn.Clicked() {
+						a.renameOpen = false
+						a.renameErr = ""
+					}
+					okBtn := myui.Box(c.Key("rename-ok")).
+						Height(32).Padding(0, 16).Center().Radius(8).
+						Background(myui.RGBA(56, 189, 248, 0.22)).Border(1, ColorAccentBorder).
+						Cursor(myui.CursorPointer).Label(tr.RenameConfirmBtn)
+					if okBtn.Hovered() {
+						okBtn.Background(myui.RGBA(56, 189, 248, 0.34))
+					}
+					okBtn.Children(func() {
+						myui.Text(c, tr.RenameConfirmBtn).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).NoWrap()
+					})
+					if okBtn.Clicked() {
+						a.submitRename(c)
+					}
+				})
+			})
+		})
+	})
+}
+
+func (a *AppUI) buildConfirmDeleteModal(c *myui.Context) {
+	if !a.confirmDeleteOpen {
+		return
+	}
+	tr := a.tr()
+	winW, _ := c.Size()
+	name := filepath.Base(a.State.Playlist.Current())
+
+	myui.Overlay(c, func() {
+		backdrop := myui.Column(c.Key("del-confirm-backdrop")).
+			Absolute().Fill().Center().Padding(24).
+			Background(myui.RGBA(4, 6, 10, 0.52)).
+			Modal()
+
+		backdrop.Children(func() {
+			panel := myui.Column(c.Key("del-confirm-panel")).
+				Width(min(float32(392), max(winW-32, 280))).
+				Padding(20, 20, 18, 20).Gap(14).
+				Transition(myui.ElementTransition{
+					Duration: 120 * time.Millisecond,
+					Enter:    &myui.Motion{Y: 6},
+				}).
+				Role(myui.RoleDialog).
+				Label(tr.ConfirmDeleteTitle)
+			a.styleFloatingMenuPanel(panel, 16)
+
+			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
+				a.confirmDeleteOpen = false
+				return
+			}
+			if backdrop.OverlayShortcut(0, myui.KeyEnter) {
+				a.confirmDeleteOpen = false
+				a.trashCurrentImage(c)
+				return
+			}
+
+			panel.Children(func() {
+				myui.Text(c, tr.ConfirmDeleteTitle).FontSize(14.5).Bold().TextColor(ColorTextPrimary)
+				myui.Text(c, fmt.Sprintf(tr.ConfirmDeleteDescFmt, name)).FontSize(12).TextColor(ColorTextSecondary)
+
+				myui.Row(c).FillWidth().Justify(myui.End).Gap(8).Children(func() {
+					cancelBtn := settingsNeutralBtn(c, "del-cancel", nil, tr.CancelBtn, 32)
+					if cancelBtn.Clicked() {
+						a.confirmDeleteOpen = false
+					}
+					delBtn := myui.Box(c.Key("del-ok")).
+						Height(32).Padding(0, 16).Center().Radius(8).
+						Background(myui.RGBA(239, 68, 68, 0.24)).Border(1, myui.RGBA(248, 113, 113, 0.55)).
+						Cursor(myui.CursorPointer).Label(tr.ConfirmDeleteBtn)
+					if delBtn.Hovered() {
+						delBtn.Background(myui.RGBA(239, 68, 68, 0.36))
+					}
+					delBtn.Children(func() {
+						myui.Text(c, tr.ConfirmDeleteBtn).FontSize(12).FontWeight(600).TextColor(ColorDangerText).NoWrap()
+					})
+					if delBtn.Clicked() {
+						a.confirmDeleteOpen = false
+						a.trashCurrentImage(c)
+					}
+				})
+			})
+		})
+	})
+}

@@ -808,6 +808,10 @@ func (a *AppUI) buildCropDrawerBody(c *myui.Context, drawerW float32, fullOrient
 
 	myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 
+	a.buildOutputResizeSection(c, fullOrientedW, fullOrientedH)
+
+	myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
+
 	a.buildCropFramingSection(c)
 
 	myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
@@ -1147,6 +1151,170 @@ func (a *AppUI) buildExactCropSection(c *myui.Context, imgW, imgH float64) {
 			}
 		}
 	})
+}
+
+func (a *AppUI) buildOutputResizeSection(c *myui.Context, imgW, imgH float64) {
+	tr := a.tr()
+	draft := a.effectiveDraftCrop()
+	cropW := max(int(math.Round(imgW*draft.Width())), 1)
+	cropH := max(int(math.Round(imgH*draft.Height())), 1)
+	effW, effH := a.Recipe.EffectiveOutputSize(cropW, cropH)
+
+	if a.resizeWDraft == "" {
+		a.resizeWDraft = strconv.Itoa(effW)
+	}
+	if a.resizeHDraft == "" {
+		a.resizeHDraft = strconv.Itoa(effH)
+	}
+
+	myui.Column(c.Key("qe-resize-sec")).FillWidth().Gap(8).Children(func() {
+		myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(6).Children(func() {
+			myui.Text(c, tr.ResizeHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
+			myui.Spacer(c)
+			if a.Recipe.HasResizeEdits() {
+				rst := myui.Box(c.Key("qe-resize-reset")).
+					Height(20).Padding(0, 7).Center().Cursor(myui.CursorPointer).Label(tr.ResizeResetBtn)
+				StyleMattePill(rst, 6, false, rst.Hovered())
+				rst.Children(func() {
+					myui.Text(c, tr.ResizeResetBtn).FontSize(10).TextColor(ColorAccentBright).NoWrap()
+				})
+				if rst.Clicked() {
+					a.recordEditSnapshot()
+					a.Recipe.ResizeW = 0
+					a.Recipe.ResizeH = 0
+					a.resizeWDraft = strconv.Itoa(cropW)
+					a.resizeHDraft = strconv.Itoa(cropH)
+				}
+			}
+			lockBtn := myui.Box(c.Key("qe-resize-lock")).
+				Size(22, 22).Center().Cursor(myui.CursorPointer).
+				Tooltip(tr.LockAspectTip).Label(tr.LockAspectTip)
+			StyleMattePill(lockBtn, 6, a.resizeLockAspect, lockBtn.Hovered())
+			lockIco, lockCol := IconUnlock, ColorTextMuted
+			if a.resizeLockAspect {
+				lockIco, lockCol = IconLock, ColorAccentBright
+			}
+			lockBtn.Children(func() {
+				myui.Icon(c, lockIco).Size(12.5, 12.5).TextColor(lockCol)
+			})
+			if lockBtn.Clicked() {
+				a.resizeLockAspect = !a.resizeLockAspect
+			}
+		})
+
+		prevW, prevH := a.resizeWDraft, a.resizeHDraft
+		var subW, subH bool
+		var applyBtn myui.Element
+		myui.Row(c.Key("qe-resize-inputs")).FillWidth().Gap(6).AlignItems(myui.Center).Children(func() {
+			wBox := myui.Row(c.Key("qe-res-wbox")).Grow(1).Height(30).Padding(0, 8).Gap(4).AlignItems(myui.Center)
+			StyleMatteCard(wBox, 7)
+			wBox.Children(func() {
+				myui.Text(c, "W").FontSize(10.5).Font(FontMono).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+				inp := myui.TextInputBase(c.Key("qe-res-w"), &a.resizeWDraft).
+					Grow(1).FontSize(11.5).Font(FontMono).Padding(0).
+					Background(myui.Transparent).Border(0, myui.Transparent).
+					FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).Label("Resize Width")
+				subW = inp.Submitted()
+			})
+			hBox := myui.Row(c.Key("qe-res-hbox")).Grow(1).Height(30).Padding(0, 8).Gap(4).AlignItems(myui.Center)
+			StyleMatteCard(hBox, 7)
+			hBox.Children(func() {
+				myui.Text(c, "H").FontSize(10.5).Font(FontMono).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+				inp := myui.TextInputBase(c.Key("qe-res-h"), &a.resizeHDraft).
+					Grow(1).FontSize(11.5).Font(FontMono).Padding(0).
+					Background(myui.Transparent).Border(0, myui.Transparent).
+					FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).Label("Resize Height")
+				subH = inp.Submitted()
+			})
+			applyBtn = myui.Box(c.Key("qe-resize-apply")).
+				Size(30, 30).Center().Shrink(0).Cursor(myui.CursorPointer).
+				Tooltip(tr.ResizeApplyTip).Label(tr.ResizeApplyTip)
+			StyleSubtleBtn(applyBtn, 7, a.Recipe.HasResizeEdits(), applyBtn.Hovered())
+			applyBtn.Children(func() {
+				myui.Icon(c, IconCheck).Size(13.5, 13.5).TextColor(ColorAccentBright)
+			})
+		})
+
+		if a.resizeLockAspect && cropW > 0 && cropH > 0 {
+			ratio := float64(cropW) / float64(cropH)
+			if a.resizeWDraft != prevW {
+				if tw, err := strconv.Atoi(strings.TrimSpace(a.resizeWDraft)); err == nil && tw >= 1 {
+					a.resizeHDraft = strconv.Itoa(max(int(math.Round(float64(tw)/ratio)), 1))
+				}
+			} else if a.resizeHDraft != prevH {
+				if th, err := strconv.Atoi(strings.TrimSpace(a.resizeHDraft)); err == nil && th >= 1 {
+					a.resizeWDraft = strconv.Itoa(max(int(math.Round(float64(th)*ratio)), 1))
+				}
+			}
+		}
+
+		if applyBtn.Clicked() || subW || subH {
+			tw, e1 := strconv.Atoi(strings.TrimSpace(a.resizeWDraft))
+			th, e2 := strconv.Atoi(strings.TrimSpace(a.resizeHDraft))
+			if e1 == nil && e2 == nil && tw >= 1 && th >= 1 {
+				tw = min(tw, 32768)
+				th = min(th, 32768)
+				a.recordEditSnapshot()
+				if tw == cropW && th == cropH {
+					a.Recipe.ResizeW = 0
+					a.Recipe.ResizeH = 0
+				} else {
+					a.Recipe.ResizeW = tw
+					a.Recipe.ResizeH = th
+				}
+				a.resizeWDraft = strconv.Itoa(tw)
+				a.resizeHDraft = strconv.Itoa(th)
+			}
+		}
+
+		// Quick preset pills: 50% | 75% | 1920 | 3840
+		type resPreset struct {
+			key   string
+			label string
+			apply func() (int, int)
+		}
+		presets := []resPreset{
+			{"50p", "50%", func() (int, int) { return max(cropW/2, 1), max(cropH/2, 1) }},
+			{"75p", "75%", func() (int, int) { return max(cropW*3/4, 1), max(cropH*3/4, 1) }},
+			{"1920", "1920", func() (int, int) { return fitLongEdge(cropW, cropH, 1920) }},
+			{"3840", "4K", func() (int, int) { return fitLongEdge(cropW, cropH, 3840) }},
+		}
+		myui.Row(c.Key("qe-resize-presets")).FillWidth().Gap(5).Children(func() {
+			for _, p := range presets {
+				p := p
+				tw, th := p.apply()
+				act := a.Recipe.ResizeW == tw && a.Recipe.ResizeH == th && a.Recipe.HasResizeEdits()
+				btn := myui.Box(c.Key("qe-res-pre-"+p.key)).
+					Grow(1).Basis(0).MinWidth(0).Height(25).Center().
+					Cursor(myui.CursorPointer).Label(p.label)
+				StyleSubtleBtn(btn, 6, act, btn.Hovered())
+				fg := ColorTextSecondary
+				if act {
+					fg = ColorTextPrimary
+				}
+				btn.Children(func() {
+					myui.Text(c, p.label).FontSize(10.5).Font(FontMono).TextColor(fg).NoWrap()
+				})
+				if btn.Clicked() {
+					a.recordEditSnapshot()
+					a.Recipe.ResizeW = tw
+					a.Recipe.ResizeH = th
+					a.resizeWDraft = strconv.Itoa(tw)
+					a.resizeHDraft = strconv.Itoa(th)
+				}
+			}
+		})
+	})
+}
+
+func fitLongEdge(w, h, target int) (int, int) {
+	if w <= 0 || h <= 0 || target <= 0 {
+		return max(w, 1), max(h, 1)
+	}
+	if w >= h {
+		return target, max(int(math.Round(float64(h)*float64(target)/float64(w))), 1)
+	}
+	return max(int(math.Round(float64(w)*float64(target)/float64(h))), 1), target
 }
 
 func (a *AppUI) buildCropFramingSection(c *myui.Context) {

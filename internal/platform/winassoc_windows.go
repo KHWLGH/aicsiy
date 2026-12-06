@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -26,20 +27,26 @@ var (
 	modShell32            = syscall.NewLazyDLL("shell32.dll")
 	procRegCreateKeyExW   = modAdvapi32.NewProc("RegCreateKeyExW")
 	procRegOpenKeyExW     = modAdvapi32.NewProc("RegOpenKeyExW")
+	procRegQueryValueExW  = modAdvapi32.NewProc("RegQueryValueExW")
 	procRegSetValueExW    = modAdvapi32.NewProc("RegSetValueExW")
 	procRegDeleteValueW   = modAdvapi32.NewProc("RegDeleteValueW")
 	procRegDeleteTreeW    = modAdvapi32.NewProc("RegDeleteTreeW")
 	procRegCloseKey       = modAdvapi32.NewProc("RegCloseKey")
 	procSHChangeNotify    = modShell32.NewProc("SHChangeNotify")
 	supportedImageExtsWin = []string{
-		".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif", ".apng", ".svg",
+		".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".webp", ".bmp", ".dib", ".tif", ".tiff", ".gif", ".apng", ".svg",
 		".avif", ".heic", ".heif", ".jxl",
-		".exr", ".dds", ".tga", ".ico", ".qoi", ".kra", ".jxr",
+		".exr", ".psd", ".dds", ".tga", ".ico", ".qoi", ".kra", ".jxr", ".wdp", ".hdp",
 		".cr2", ".cr3", ".nef", ".arw", ".dng", ".raf", ".orf", ".rw2", ".pef",
 	}
 )
 
-const progID = "aicsiy.ImageFile"
+const (
+	progID       = "aicsiy.ImageFile"
+	capKeyPath   = `Software\aicsiy\Capabilities`
+	regAppsKey   = `Software\RegisteredApplications`
+	regAppValKey = "aicsiy"
+)
 
 func regSetString(root uintptr, subKey, valueName, data string) error {
 	subPtr, err := syscall.UTF16PtrFromString(subKey)
@@ -89,6 +96,48 @@ func regSetString(root uintptr, subKey, valueName, data string) error {
 	return nil
 }
 
+func regQueryString(root uintptr, subKey, valueName string) (string, bool) {
+	subPtr, err := syscall.UTF16PtrFromString(subKey)
+	if err != nil {
+		return "", false
+	}
+	var hKey uintptr
+	r0, _, _ := procRegOpenKeyExW.Call(
+		root,
+		uintptr(unsafe.Pointer(subPtr)),
+		0,
+		keyRead,
+		uintptr(unsafe.Pointer(&hKey)),
+	)
+	if r0 != 0 {
+		return "", false
+	}
+	defer procRegCloseKey.Call(hKey)
+
+	var namePtr *uint16
+	if valueName != "" {
+		namePtr, err = syscall.UTF16PtrFromString(valueName)
+		if err != nil {
+			return "", false
+		}
+	}
+	var typ uint32
+	var buf [1024]uint16
+	cb := uint32(len(buf) * 2)
+	r1, _, _ := procRegQueryValueExW.Call(
+		hKey,
+		uintptr(unsafe.Pointer(namePtr)),
+		0,
+		uintptr(unsafe.Pointer(&typ)),
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(unsafe.Pointer(&cb)),
+	)
+	if r1 != 0 || typ != regSz || cb < 2 {
+		return "", false
+	}
+	return syscall.UTF16ToString(buf[:cb/2]), true
+}
+
 func regSetEmptyNone(root uintptr, subKey, valueName string) error {
 	subPtr, err := syscall.UTF16PtrFromString(subKey)
 	if err != nil {
@@ -132,29 +181,33 @@ func notifyShellAssocChanged() {
 	procSHChangeNotify.Call(shcneAssocChg, shcnfIdList, 0, 0)
 }
 
-// IsFileAssociated reports whether aicsiy is registered in HKCU\Software\Classes for Windows "Open With".
+// IsFileAssociated reports whether aicsiy is registered in HKCU for both "Open With" AND
+// Windows Default Apps (RegisteredApplications), and that the registered command still points
+// to the current executable path (detecting moved portable executables automatically).
 func IsFileAssociated() bool {
-	subPtr, err := syscall.UTF16PtrFromString(`Software\Classes\` + progID + `\shell\open\command`)
+	cmdVal, ok := regQueryString(hkeyCurrentUser, `Software\Classes\`+progID+`\shell\open\command`, "")
+	if !ok || cmdVal == "" {
+		return false
+	}
+	if _, hasCap := regQueryString(hkeyCurrentUser, regAppsKey, regAppValKey); !hasCap {
+		return false
+	}
+	exePath, err := os.Executable()
 	if err != nil {
-		return false
+		return true
 	}
-	var hKey uintptr
-	r0, _, _ := procRegOpenKeyExW.Call(
-		hkeyCurrentUser,
-		uintptr(unsafe.Pointer(subPtr)),
-		0,
-		keyRead,
-		uintptr(unsafe.Pointer(&hKey)),
-	)
-	if r0 != 0 {
-		return false
+	exePath, err = filepath.Abs(exePath)
+	if err != nil {
+		return true
 	}
-	procRegCloseKey.Call(hKey)
-	return true
+	wantCmd := fmt.Sprintf(`"%s" "%%1"`, exePath)
+	return strings.EqualFold(strings.TrimSpace(cmdVal), wantCmd)
 }
 
-// RegisterFileAssociations registers the current executable in HKCU\Software\Classes (user-scope, zero admin UAC)
-// so Windows 11 "Open With (打开方式)" and Explorer context menus recognize aicsiy across all 28 image formats.
+// RegisterFileAssociations registers the current executable in HKCU (zero admin UAC) for:
+//  1. ProgID + Applications\<exe> ("Open With")
+//  2. RegisteredApplications + Capabilities\FileAssociations (Windows 10/11 Settings -> Default Apps)
+//  3. Per-extension OpenWithProgids across all 30+ supported image & RAW formats
 func RegisterFileAssociations() error {
 	exePath, err := os.Executable()
 	if err != nil {
@@ -200,9 +253,26 @@ func RegisterFileAssociations() error {
 		return err
 	}
 
-	// 3. Add to SupportedTypes & per-extension OpenWithProgids
+	// 3. Register Windows Default Apps Capabilities & RegisteredApplications (HKCU, zero UAC!)
+	if err := regSetString(hkeyCurrentUser, capKeyPath, "ApplicationName", "aicsiy"); err != nil {
+		return err
+	}
+	if err := regSetString(hkeyCurrentUser, capKeyPath, "ApplicationDescription", "Pure-Go Native GPU Darkroom Image Viewer & 120Hz Quick-Edit Studio"); err != nil {
+		return err
+	}
+	if err := regSetString(hkeyCurrentUser, capKeyPath, "ApplicationIcon", ico); err != nil {
+		return err
+	}
+	if err := regSetString(hkeyCurrentUser, regAppsKey, regAppValKey, capKeyPath); err != nil {
+		return err
+	}
+
+	// 4. Add to SupportedTypes, Capabilities\FileAssociations, & per-extension OpenWithProgids
 	for _, ext := range supportedImageExtsWin {
 		if err := regSetString(hkeyCurrentUser, appKey+`\SupportedTypes`, ext, ""); err != nil {
+			return err
+		}
+		if err := regSetString(hkeyCurrentUser, capKeyPath+`\FileAssociations`, ext, progID); err != nil {
 			return err
 		}
 		if err := regSetEmptyNone(hkeyCurrentUser, `Software\Classes\`+ext+`\OpenWithProgids`, progID); err != nil {
@@ -214,7 +284,7 @@ func RegisterFileAssociations() error {
 	return nil
 }
 
-// UnregisterFileAssociations cleanly removes aicsiy's HKCU "Open With" registration.
+// UnregisterFileAssociations cleanly removes aicsiy's HKCU "Open With" and Default Apps registration.
 func UnregisterFileAssociations() error {
 	var firstErr error
 	recordErr := func(r uintptr) {
@@ -240,7 +310,22 @@ func UnregisterFileAssociations() error {
 		}
 	}
 
-	keys := []string{`Software\Classes\` + progID}
+	// Remove RegisteredApplications\aicsiy value
+	if regAppsPtr, err := syscall.UTF16PtrFromString(regAppsKey); err == nil {
+		var hKey uintptr
+		if r0, _, _ := procRegOpenKeyExW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(regAppsPtr)), 0, keySetValue, uintptr(unsafe.Pointer(&hKey))); r0 == 0 {
+			if namePtr, err := syscall.UTF16PtrFromString(regAppValKey); err == nil {
+				r1, _, _ := procRegDeleteValueW.Call(hKey, uintptr(unsafe.Pointer(namePtr)))
+				recordErr(r1)
+			}
+			procRegCloseKey.Call(hKey)
+		}
+	}
+
+	keys := []string{
+		`Software\Classes\` + progID,
+		`Software\aicsiy`,
+	}
 	if exePath, err := os.Executable(); err == nil {
 		if exeName := filepath.Base(exePath); exeName != "" && exeName != "." && exeName != "aicsiy.exe" {
 			keys = append(keys, `Software\Classes\Applications\`+exeName)

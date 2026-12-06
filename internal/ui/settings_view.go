@@ -3,18 +3,20 @@ package ui
 import (
 	"fmt"
 	"math"
+	"os"
 	"runtime"
 	"time"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/platform"
+	"aicsiy/internal/radiance"
 
 	myui "github.com/egoist/mygo/ui"
 )
 
 const (
-	settingsRailWidth    = float32(208)
-	settingsSegStdWidth  = float32(288)
-	settingsSegWideWidth = float32(316)
+	settingsRailWidth   = float32(208)
+	settingsSegStdWidth = float32(288)
 )
 
 type settingsSegOption struct {
@@ -52,13 +54,12 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 		bodyPadX = 16
 	}
 	bodyInnerW := min(panelW-railW-bodyPadX*2, 492)
-	segStdW, segWideW := settingsSegStdWidth, settingsSegWideWidth
+	segStdW := settingsSegStdWidth
 	switch {
 	case bodyInnerW < 360:
-		segStdW, segWideW = 0, 0
+		segStdW = 0
 	case bodyInnerW < 430:
 		segStdW = clamp32F(bodyInnerW-152, 196, 288)
-		segWideW = clamp32F(bodyInnerW-132, 224, 316)
 	}
 
 	myui.Overlay(c, func() {
@@ -268,7 +269,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 									case app.SettingsViewing:
 										a.buildSettingsViewingPane(c, segStdW)
 									case app.SettingsExport:
-										a.buildSettingsExportPane(c, segWideW)
+										a.buildSettingsExportPane(c)
 									case app.SettingsShortcuts:
 										a.buildSettingsShortcutsPane(c, bodyInnerW)
 									case app.SettingsAbout:
@@ -571,6 +572,34 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 				st.Settings.ShowMinimap = !st.Settings.ShowMinimap
 				st.PersistSettings()
 			})
+			settingsDivider(c)
+			settingsToggleRow(c, "set-color-mgmt", tr.SetColorMgmtTitle, st.Settings.ColorManagement, func() {
+				st.Settings.ColorManagement = !st.Settings.ColorManagement
+				st.Settings.ColorMgmtCustomized = true
+				radiance.SetColorManagementEnabled(st.Settings.ColorManagement)
+				st.PersistSettings()
+				st.Cache.Clear()
+				if st.HasImage() {
+					st.ReloadCurrentFile()
+				}
+			})
+			settingsDivider(c)
+			settingsToggleRow(c, "set-confirm-del", tr.SetConfirmDelTitle, st.Settings.ConfirmDelete, func() {
+				st.Settings.ConfirmDelete = !st.Settings.ConfirmDelete
+				st.Settings.ConfirmDeleteCustomized = true
+				st.PersistSettings()
+			})
+			settingsDivider(c)
+			ssVal := float64(st.Settings.SlideshowInterval)
+			settingsSliderRow(c, "set-slideshow-sec", "set-slideshow-sec-slider", tr.SetSlideshowSecTitle, &ssVal, 2, 30, 4, func(v float64) string {
+				return fmt.Sprintf("%ds", int(math.Round(clampF64(v, 2, 30))))
+			}, func(v float64) {
+				sec := int(math.Round(clampF64(v, 2, 30)))
+				if sec != st.Settings.SlideshowInterval {
+					st.Settings.SlideshowInterval = sec
+					st.PersistSettings()
+				}
+			})
 		})
 	})
 
@@ -584,35 +613,43 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 			settingsSectionLabel(c, tr.SetSecSystem)
 			settingsGroup(c, "set-grp-win", incContrast, func() {
 				settingsControlRow(c, "set-win-assoc", tr.SetWinAssocTitle, segStdW == 0, func() {
-					btnLbl := tr.BtnRegisterAssoc
-					if assoc {
-						btnLbl = tr.BtnUnregisterAssoc
-					}
-					btn := settingsNeutralBtn(c, "btn-win-assoc", nil, btnLbl, 30)
-					if btn.Clicked() {
+					myui.Row(c).Gap(6).AlignItems(myui.Center).Children(func() {
+						btnLbl := tr.BtnRegisterAssoc
 						if assoc {
-							if err := st.Host.UnregisterFileAssociations(); err != nil {
-								a.toastError(c, tr.ToastAssocFailed+err.Error())
+							btnLbl = tr.BtnUnregisterAssoc
+						}
+						btn := settingsNeutralBtn(c, "btn-win-assoc", nil, btnLbl, 30)
+						if btn.Clicked() {
+							if assoc {
+								if err := st.Host.UnregisterFileAssociations(); err != nil {
+									a.toastError(c, tr.ToastAssocFailed+err.Error())
+								} else {
+									c.Toast(tr.ToastAssocRemoved)
+								}
 							} else {
-								c.Toast(tr.ToastAssocRemoved)
+								if err := st.Host.RegisterFileAssociations(); err != nil {
+									a.toastError(c, tr.ToastAssocFailed+err.Error())
+								} else {
+									c.Toast(tr.ToastAssocDone)
+								}
 							}
-						} else {
-							if err := st.Host.RegisterFileAssociations(); err != nil {
-								a.toastError(c, tr.ToastAssocFailed+err.Error())
-							} else {
-								c.Toast(tr.ToastAssocDone)
+							a.fileAssocCached = st.Host.IsFileAssociated()
+							a.fileAssocValid = true
+						}
+						if ex := a.shellExtras(); ex != nil {
+							defBtn := settingsNeutralBtn(c, "btn-win-defapps", nil, tr.BtnOpenDefaultApps, 30)
+							if defBtn.Clicked() {
+								_ = ex.OpenDefaultApps()
 							}
 						}
-						a.fileAssocCached = st.Host.IsFileAssociated()
-						a.fileAssocValid = true
-					}
+					})
 				})
 			})
 		})
 	}
 }
 
-func (a *AppUI) buildSettingsExportPane(c *myui.Context, segWideW float32) {
+func (a *AppUI) buildSettingsExportPane(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
 
@@ -626,6 +663,7 @@ func (a *AppUI) buildSettingsExportPane(c *myui.Context, segWideW float32) {
 				{"auto", tr.ExportFmtAuto},
 				{".png", "PNG"},
 				{".jpg", "JPEG"},
+				{".webp", "WebP"},
 				{".avif", "AVIF"},
 				{".jxl", "JXL"},
 			}
@@ -642,8 +680,18 @@ func (a *AppUI) buildSettingsExportPane(c *myui.Context, segWideW float32) {
 					},
 				})
 			}
-			settingsControlRow(c, "set-expfmt", tr.SetExportFmtTitle, segWideW == 0, func() {
-				settingsSegBar(c, segWideW, false, opts)
+			// Six format choices need the full card width so longer localized labels
+			// like "跟随原图" never crowd or clip inside the segmented capsule.
+			settingsControlRow(c, "set-expfmt", tr.SetExportFmtTitle, true, func() {
+				settingsSegBar(c, 0, false, opts)
+			})
+
+			settingsDivider(c)
+
+			settingsToggleRow(c, "set-preserve-meta", tr.SetPreserveMetaTitle, st.Settings.PreserveMetadata, func() {
+				st.Settings.PreserveMetadata = !st.Settings.PreserveMetadata
+				st.Settings.PreserveMetaCustomized = true
+				st.PersistSettings()
 			})
 
 			settingsDivider(c)
@@ -747,6 +795,16 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 				st.Host.ShowInFolder(cfgPath)
 			}
 		}
+
+		if st.Host != nil {
+			logBtn := settingsNeutralBtn(c, "about-open-logs-btn", IconFolder, tr.AboutOpenLogsBtn, 36)
+			logBtn.Grow(1)
+			if logBtn.Clicked() {
+				logDir := platform.CrashLogDir()
+				_ = os.MkdirAll(logDir, 0o755)
+				st.Host.ShowInFolder(logDir)
+			}
+		}
 	})
 }
 
@@ -788,11 +846,13 @@ func settingsKeyCap(c *myui.Context, label string) {
 func settingsControlRow(c *myui.Context, key, title string, stacked bool, control func()) {
 	container := myui.Row
 	gap, align := float32(14), myui.Center
+	padTop, padBottom := float32(6), float32(6)
 	if stacked {
 		container = myui.Column
-		gap, align = 6, myui.Start
+		gap, align = 8, myui.Start
+		padTop, padBottom = 10, 12
 	}
-	container(c.Key(key)).FillWidth().MinHeight(44).Padding(6, 16).Gap(gap).AlignItems(align).Children(func() {
+	container(c.Key(key)).FillWidth().MinHeight(44).Padding(padTop, 16, padBottom, 16).Gap(gap).AlignItems(align).Children(func() {
 		label := myui.Text(c, title).MinWidth(0).FontSize(13).FontWeight(500).TextColor(ColorTextPrimary)
 		if !stacked {
 			label.Grow(1)
@@ -802,7 +862,8 @@ func settingsControlRow(c *myui.Context, key, title string, stacked bool, contro
 }
 
 // settingsSegBar renders a calibrated fixed-grid segmented control matching Quick Edit's mode selector:
-// generous inter-segment gap, equal-width pills, and crisp frosted active/hover capsules without cramped dividers.
+// generous inter-segment gap, balanced pills that never crush labels below their intrinsic width,
+// and crisp frosted active/hover capsules without cramped dividers.
 func settingsSegBar(c *myui.Context, trackW float32, disabled bool, opts []settingsSegOption) {
 	track := myui.Row(c).
 		Padding(3.5).Gap(6).
@@ -814,7 +875,11 @@ func settingsSegBar(c *myui.Context, trackW float32, disabled bool, opts []setti
 	} else {
 		track.FillWidth()
 	}
-	if trackW < settingsSegStdWidth {
+	if len(opts) >= 5 {
+		padX = 5
+		track.Gap(3)
+	}
+	if trackW > 0 && trackW < settingsSegStdWidth {
 		padX = 4
 		track.Gap(4)
 	}
@@ -826,7 +891,7 @@ func settingsSegBar(c *myui.Context, trackW float32, disabled bool, opts []setti
 			opt := opt
 			act := !disabled && opt.active
 			b := myui.Box(c.Key(opt.key)).
-				Grow(1).Basis(0).MinWidth(0).
+				Grow(1).Basis(0).
 				Height(28).Padding(0, padX).Center().
 				Label(opt.label)
 			if !disabled {

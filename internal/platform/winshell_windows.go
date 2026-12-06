@@ -1,0 +1,214 @@
+//go:build windows
+
+package platform
+
+import (
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"unsafe"
+)
+
+var (
+	user32Shell               = syscall.NewLazyDLL("user32.dll")
+	kernel32Shell             = syscall.NewLazyDLL("kernel32.dll")
+	shell32Shell              = syscall.NewLazyDLL("shell32.dll")
+	winspoolShell             = syscall.NewLazyDLL("winspool.drv")
+	procOpenClipboard         = user32Shell.NewProc("OpenClipboard")
+	procCloseClipboard        = user32Shell.NewProc("CloseClipboard")
+	procEmptyClipboard        = user32Shell.NewProc("EmptyClipboard")
+	procSetClipboardData      = user32Shell.NewProc("SetClipboardData")
+	procSystemParametersInfoW = user32Shell.NewProc("SystemParametersInfoW")
+	procGlobalAlloc           = kernel32Shell.NewProc("GlobalAlloc")
+	procGlobalLock            = kernel32Shell.NewProc("GlobalLock")
+	procGlobalUnlock          = kernel32Shell.NewProc("GlobalUnlock")
+	procGlobalFree            = kernel32Shell.NewProc("GlobalFree")
+	procRtlMoveMemory         = kernel32Shell.NewProc("RtlMoveMemory")
+	procShellExecuteW         = shell32Shell.NewProc("ShellExecuteW")
+	procSHOpenWithDialog      = shell32Shell.NewProc("SHOpenWithDialog")
+	procGetDefaultPrinterW    = winspoolShell.NewProc("GetDefaultPrinterW")
+)
+
+type dropFilesHeader struct {
+	pFiles uint32
+	ptX    int32
+	ptY    int32
+	fNC    int32
+	fWide  int32
+}
+
+// CopyFilesToClipboard places file paths on the Windows clipboard as CF_HDROP so users can
+// paste the actual image files directly into Explorer, WeChat, Discord, Slack, or browsers.
+func CopyFilesToClipboard(paths []string) error {
+	if len(paths) == 0 {
+		return fmt.Errorf("no files to copy")
+	}
+	var utf16Payload []uint16
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			abs = p
+		}
+		u, err := syscall.UTF16FromString(abs)
+		if err != nil {
+			return err
+		}
+		utf16Payload = append(utf16Payload, u...)
+	}
+	if len(utf16Payload) == 0 {
+		return fmt.Errorf("no valid file paths")
+	}
+	// Double null-terminator required by CF_HDROP.
+	utf16Payload = append(utf16Payload, 0)
+
+	hdrSize := unsafe.Sizeof(dropFilesHeader{})
+	totalBytes := hdrSize + uintptr(len(utf16Payload))*2
+
+	const gmemMoveableZeroInit = 0x0042
+	hMem, _, err := procGlobalAlloc.Call(gmemMoveableZeroInit, totalBytes)
+	if hMem == 0 {
+		return fmt.Errorf("GlobalAlloc failed: %w", err)
+	}
+	ptr, _, err := procGlobalLock.Call(hMem)
+	if ptr == 0 {
+		procGlobalFree.Call(hMem)
+		return fmt.Errorf("GlobalLock failed: %w", err)
+	}
+	hdr := dropFilesHeader{
+		pFiles: uint32(hdrSize),
+		fWide:  1,
+	}
+	_, _, _ = procRtlMoveMemory.Call(ptr, uintptr(unsafe.Pointer(&hdr)), hdrSize)
+	_, _, _ = procRtlMoveMemory.Call(ptr+hdrSize, uintptr(unsafe.Pointer(&utf16Payload[0])), uintptr(len(utf16Payload))*2)
+	procGlobalUnlock.Call(hMem)
+
+	ok, _, err := procOpenClipboard.Call(0)
+	if ok == 0 {
+		procGlobalFree.Call(hMem)
+		return fmt.Errorf("OpenClipboard failed: %w", err)
+	}
+	defer procCloseClipboard.Call()
+	procEmptyClipboard.Call()
+
+	const cfHDrop = 15
+	r, _, err := procSetClipboardData.Call(cfHDrop, hMem)
+	if r == 0 {
+		procGlobalFree.Call(hMem)
+		return fmt.Errorf("SetClipboardData failed: %w", err)
+	}
+	// Ownership of hMem transfers to Windows on success.
+	return nil
+}
+
+// SetDesktopWallpaper sets imagePath (JPEG/PNG/BMP) as the Windows desktop wallpaper immediately.
+func SetDesktopWallpaper(imagePath string) error {
+	abs, err := filepath.Abs(imagePath)
+	if err != nil {
+		return err
+	}
+	uPtr, err := syscall.UTF16PtrFromString(abs)
+	if err != nil {
+		return err
+	}
+	const (
+		spiSetDeskWallpaper = 0x0014
+		spifUpdateIniFile   = 0x01
+		spifSendChange      = 0x02
+	)
+	r, _, callErr := procSystemParametersInfoW.Call(
+		spiSetDeskWallpaper,
+		0,
+		uintptr(unsafe.Pointer(uPtr)),
+		spifUpdateIniFile|spifSendChange,
+	)
+	if r == 0 {
+		return fmt.Errorf("SystemParametersInfoW failed: %w", callErr)
+	}
+	return nil
+}
+
+// PrintImageFile invokes Windows' native Photo Printing Wizard / shell print handler.
+func PrintImageFile(imagePath string) error {
+	abs, err := filepath.Abs(imagePath)
+	if err != nil {
+		return err
+	}
+	verb, _ := syscall.UTF16PtrFromString("print")
+	file, err := syscall.UTF16PtrFromString(abs)
+	if err != nil {
+		return err
+	}
+	r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(file)), 0, 0, 1)
+	if r > 32 {
+		return nil
+	}
+	// Fallback to Windows Photo Printing Wizard with the system default printer name.
+	if printer := defaultWindowsPrinter(); printer != "" {
+		cmd := exec.Command("rundll32.exe", "shimgvw.dll,ImageView_PrintTo", abs, printer)
+		return cmd.Start()
+	}
+	return fmt.Errorf("no Windows print handler or default printer available")
+}
+
+func defaultWindowsPrinter() string {
+	if procGetDefaultPrinterW.Find() != nil {
+		return ""
+	}
+	var buf [512]uint16
+	sz := uint32(len(buf))
+	ok, _, _ := procGetDefaultPrinterW.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&sz)))
+	if ok == 0 {
+		return ""
+	}
+	return syscall.UTF16ToString(buf[:])
+}
+
+type openAsInfo struct {
+	pcszFile  *uint16
+	pcszClass *uint16
+	oaifFlags uint32
+}
+
+// ShowOpenWithDialog opens the native Windows "Open With" application picker for imagePath.
+func ShowOpenWithDialog(hwnd uintptr, imagePath string) error {
+	abs, err := filepath.Abs(imagePath)
+	if err != nil {
+		return err
+	}
+	filePtr, err := syscall.UTF16PtrFromString(abs)
+	if err != nil {
+		return err
+	}
+	if procSHOpenWithDialog.Find() == nil {
+		const (
+			oaifAllowRegistration = 0x00000001
+			oaifExec              = 0x00000004
+		)
+		info := openAsInfo{
+			pcszFile:  filePtr,
+			oaifFlags: oaifAllowRegistration | oaifExec,
+		}
+		hr, _, _ := procSHOpenWithDialog.Call(hwnd, uintptr(unsafe.Pointer(&info)))
+		// S_OK (0) or HRESULT_FROM_WIN32(ERROR_CANCELLED) (0x800704C7) are both clean outcomes.
+		if hr == 0 || uint32(hr) == 0x800704C7 {
+			return nil
+		}
+	}
+	cmd := exec.Command("rundll32.exe", "shell32.dll,OpenAs_RunDLL", abs)
+	return cmd.Start()
+}
+
+// OpenDefaultAppsSettings opens Windows Settings -> Apps -> Default apps so users can assign aicsiy in one place.
+func OpenDefaultAppsSettings() error {
+	verb, _ := syscall.UTF16PtrFromString("open")
+	uri, _ := syscall.UTF16PtrFromString("ms-settings:defaultapps")
+	r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(uri)), 0, 0, 1)
+	if r <= 32 {
+		return fmt.Errorf("failed to open Windows Default Apps settings")
+	}
+	return nil
+}

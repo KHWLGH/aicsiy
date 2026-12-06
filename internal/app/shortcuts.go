@@ -26,6 +26,13 @@ const (
 	ShortcutPixelZoom     ShortcutID = "pixel_zoom"
 	ShortcutCycleBackdrop ShortcutID = "cycle_backdrop"
 	ShortcutTrashFile     ShortcutID = "trash_file"
+	ShortcutGallery       ShortcutID = "gallery"
+	ShortcutSlideshow     ShortcutID = "slideshow"
+	ShortcutRenameFile    ShortcutID = "rename_file"
+	ShortcutRefresh       ShortcutID = "refresh"
+	ShortcutTogglePlay    ShortcutID = "toggle_play"
+	ShortcutPrevFrame     ShortcutID = "prev_frame"
+	ShortcutNextFrame     ShortcutID = "next_frame"
 
 	// Group 2: Quick Edit & Annotate
 	ShortcutQuickEdit    ShortcutID = "quick_edit"
@@ -48,7 +55,9 @@ const (
 	ShortcutSave           ShortcutID = "save"
 	ShortcutSaveOverwrite  ShortcutID = "save_overwrite"
 	ShortcutCopyImage      ShortcutID = "copy_image"
+	ShortcutCopyFile       ShortcutID = "copy_file"
 	ShortcutPasteImage     ShortcutID = "paste_image"
+	ShortcutPrint          ShortcutID = "print"
 	ShortcutUndo           ShortcutID = "undo"
 	ShortcutRedo           ShortcutID = "redo"
 	ShortcutCommandPalette ShortcutID = "command_palette"
@@ -111,6 +120,13 @@ var allShortcutDefs = []ShortcutDef{
 	{ShortcutPixelZoom, ScopeGlobal, "Z"},
 	{ShortcutCycleBackdrop, ScopeGlobal, "B"},
 	{ShortcutTrashFile, ScopeInspect, "Delete"},
+	{ShortcutGallery, ScopeInspect, "G"},
+	{ShortcutSlideshow, ScopeInspect, "S"},
+	{ShortcutRenameFile, ScopeInspect, "F2"},
+	{ShortcutRefresh, ScopeInspect, "F5"},
+	{ShortcutTogglePlay, ScopeInspect, "Space"},
+	{ShortcutPrevFrame, ScopeInspect, "Comma"},
+	{ShortcutNextFrame, ScopeInspect, "Period"},
 
 	// Quick Edit & Annotate
 	{ShortcutQuickEdit, ScopeGlobal, "E"},
@@ -133,7 +149,9 @@ var allShortcutDefs = []ShortcutDef{
 	{ShortcutSave, ScopeGlobal, "Mod+S"},
 	{ShortcutSaveOverwrite, ScopeGlobal, "Mod+Shift+S"},
 	{ShortcutCopyImage, ScopeGlobal, "Mod+C"},
+	{ShortcutCopyFile, ScopeGlobal, "Mod+Alt+C"},
 	{ShortcutPasteImage, ScopeGlobal, "Mod+V"},
+	{ShortcutPrint, ScopeGlobal, "Mod+P"},
 	{ShortcutUndo, ScopeGlobal, "Mod+Z"},
 	{ShortcutRedo, ScopeGlobal, "Mod+Y"},
 	{ShortcutCommandPalette, ScopeGlobal, "Mod+K"},

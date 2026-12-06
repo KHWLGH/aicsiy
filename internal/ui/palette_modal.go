@@ -281,6 +281,50 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			run: func(c *myui.Context) { a.copyEditedToClipboard(c) },
 		},
 		{
+			id: "cmd-copy-file", title: tr.MenuCopyFile, shortcut: a.scLabel(app.ShortcutCopyFile),
+			run: func(c *myui.Context) { a.copyCurrentFileToClipboard(c) },
+		},
+		{
+			id: "cmd-gallery", title: tr.MenuGallery, shortcut: a.scLabel(app.ShortcutGallery),
+			run: func(_ *myui.Context) { a.openGallery() },
+		},
+		{
+			id: "cmd-slideshow", title: tr.MenuSlideshow, shortcut: a.scLabel(app.ShortcutSlideshow),
+			run: func(c *myui.Context) { a.toggleSlideshow(c) },
+		},
+		{
+			id: "cmd-save-as", title: tr.MenuSaveAs,
+			run: func(c *myui.Context) { a.openSaveAsModal(c) },
+		},
+		{
+			id: "cmd-rename", title: tr.MenuRenameFile, shortcut: a.scLabel(app.ShortcutRenameFile),
+			run: func(_ *myui.Context) { a.openRenameModal() },
+		},
+		{
+			id: "cmd-wallpaper", title: tr.MenuSetWallpaper,
+			run: func(c *myui.Context) { a.setCurrentAsWallpaper(c) },
+		},
+		{
+			id: "cmd-print", title: tr.MenuPrintImage, shortcut: a.scLabel(app.ShortcutPrint),
+			run: func(c *myui.Context) { a.printCurrentImage(c) },
+		},
+		{
+			id: "cmd-openwith", title: tr.MenuOpenWith,
+			run: func(c *myui.Context) { a.openCurrentWithDialog(c) },
+		},
+		{
+			id: "cmd-refresh", title: tr.MenuRefreshFolder, shortcut: a.scLabel(app.ShortcutRefresh),
+			run: func(c *myui.Context) { a.refreshFolderAndCurrent(c) },
+		},
+		{
+			id: "cmd-sort-time", title: tr.MenuSortBy + ": " + tr.SortByModTime + " (" + tr.SortDesc + ")",
+			run: func(_ *myui.Context) { st.SetSort(app.SortByModTime, true) },
+		},
+		{
+			id: "cmd-sort-name", title: tr.MenuSortBy + ": " + tr.SortByName,
+			run: func(_ *myui.Context) { st.SetSort(app.SortByName, false) },
+		},
+		{
 			id: "cmd-copy-recipe", title: tr.CopyRecipeBtn, shortcut: a.scLabel(app.ShortcutCopyRecipe),
 			run: func(c *myui.Context) { a.copyColorRecipe(c) },
 		},
@@ -330,7 +374,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 		{
 			id: "cmd-trash", title: tr.CmdTrashFile, shortcut: a.scLabel(app.ShortcutTrashFile),
-			run: func(c *myui.Context) { a.trashCurrentImage(c) },
+			run: func(c *myui.Context) { a.requestTrashCurrent(c) },
 		},
 		{
 			id: "cmd-lang", title: tr.CmdSwitchLang, subtitle: st.Lang.DisplayName(),

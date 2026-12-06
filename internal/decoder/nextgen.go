@@ -85,7 +85,9 @@ func decodeAVIF(ctx context.Context, path string, data []byte) (*Asset, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return AssetFromCICP(path, FormatAVIF, "AVIF", int64(len(data)), img, ci.Primaries, ci.Transfer), nil
+	asset := AssetFromCICP(path, FormatAVIF, "AVIF", int64(len(data)), img, ci.Primaries, ci.Transfer)
+	applyAssetICC(asset, data)
+	return asset, nil
 }
 
 func decodeAVIFSource(_ context.Context, _ string, data []byte) (image.Image, error) {
@@ -186,24 +188,30 @@ func decodeHEIC(ctx context.Context, path string, data []byte) (*Asset, error) {
 	}
 	// Fast Windows native hardware/SIMD WIC path for single-frame 8-bit SDR HEIC/HEIF
 	// (when Windows HEIF Image Extensions are installed; HDR PQ/HLG & sequences stay on pure-Go h265).
-	if nativeRGBA, hasAlpha, channels := decodeFastNativeRGBA(data, FormatHEIC); nativeRGBA != nil {
+	if nativeRGBA, hasAlpha, channels, origW, origH := decodeFastNativeRGBACapped(data, FormatHEIC); nativeRGBA != nil {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		colorProf := radiance.ApplyImageICC(nativeRGBA, data)
 		bmp := ui.NewBitmap(nativeRGBA)
 		w, h := bmp.Size()
+		oversized := origW > w || origH > h
 		asset := &Asset{
-			Path:        path,
-			Format:      FormatHEIC,
-			FormatLabel: "HEIC",
-			FileSize:    int64(len(data)),
-			Width:       w,
-			Height:      h,
-			BitDepth:    8,
-			HasAlpha:    hasAlpha,
-			Channels:    channels,
-			Bitmap:      bmp,
-			base:        nativeRGBA,
+			Path:         path,
+			Format:       FormatHEIC,
+			FormatLabel:  "HEIC",
+			FileSize:     int64(len(data)),
+			Width:        w,
+			Height:       h,
+			OrigWidth:    origW,
+			OrigHeight:   origH,
+			Oversized:    oversized,
+			BitDepth:     8,
+			HasAlpha:     hasAlpha,
+			Channels:     channels,
+			ColorProfile: colorProf,
+			Bitmap:       bmp,
+			base:         nativeRGBA,
 		}
 		previewSrc := asset.PrepareDisplayLevels()
 		asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
@@ -217,7 +225,9 @@ func decodeHEIC(ctx context.Context, path string, data []byte) (*Asset, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return AssetFromCICP(path, FormatHEIC, "HEIC", int64(len(data)), img, ci.Primaries, ci.Transfer), nil
+	asset := AssetFromCICP(path, FormatHEIC, "HEIC", int64(len(data)), img, ci.Primaries, ci.Transfer)
+	applyAssetICC(asset, data)
+	return asset, nil
 }
 
 func decodeHEICSource(_ context.Context, _ string, data []byte) (image.Image, error) {

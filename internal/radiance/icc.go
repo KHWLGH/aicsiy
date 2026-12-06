@@ -1,0 +1,823 @@
+package radiance
+
+import (
+	"bytes"
+	"compress/zlib"
+	"encoding/binary"
+	"image"
+	"io"
+	"math"
+	"runtime"
+	"strings"
+	"sync"
+	"unicode/utf16"
+)
+
+// ICCProfile represents a parsed ICC v2/v4 Matrix+TRC RGB color profile.
+type ICCProfile struct {
+	Raw         []byte
+	Description string
+	ColorSpace  string // "RGB ", "GRAY", "CMYK"
+	PCS         string // "XYZ ", "Lab "
+	HasMatrix   bool
+	ToXYZD50    matrix       // RGB linear -> PCS XYZ (D50)
+	FromXYZD50  matrix       // PCS XYZ (D50) -> RGB linear
+	InLUT       [3][256]float64 // Encoded [0..255] -> linear [0..1]
+	OutLUT      [3][4097]uint8  // Linear [0..1] -> encoded [0..255]
+	isSRGB      bool
+}
+
+// IsSRGB reports whether this profile is effectively standard sRGB (so sRGB->sRGB is a 0ms no-op).
+func (p *ICCProfile) IsSRGB() bool {
+	if p == nil {
+		return true
+	}
+	return p.isSRGB
+}
+
+// ICCTransform maps 8-bit RGB pixels from a source ICC color space into a destination display space.
+type ICCTransform struct {
+	inLUT  [3][256]float64
+	mat    matrix
+	outLUT [3][4097]uint8
+	noop   bool
+}
+
+// IsNoop reports whether the transform is an identity mapping.
+func (t *ICCTransform) IsNoop() bool {
+	return t == nil || t.noop
+}
+
+// D50 PCS white point -> D65 sRGB white point via Bradford chromatic adaptation.
+var (
+	bradfordD50ToD65 = func() matrix {
+		d50 := [3]float64{0.96422, 1.0, 0.82521}
+		d65 := [3]float64{0.95047, 1.0, 1.08883}
+		sW := bradford.mul(d50)
+		dW := bradford.mul(d65)
+		invB, _ := bradford.inverse()
+		var diag matrix
+		diag[0][0] = dW[0] / sW[0]
+		diag[1][1] = dW[1] / sW[1]
+		diag[2][2] = dW[2] / sW[2]
+		return matMul(invB, matMul(diag, bradford))
+	}()
+
+	xyzD50ToSRGB = matMul(xyzToSRGB, bradfordD50ToD65)
+
+	srgbToXYZD50 = func() matrix {
+		inv, _ := xyzD50ToSRGB.inverse()
+		return inv
+	}()
+
+	srgbEncodeLUT = func() [4097]uint8 {
+		var lut [4097]uint8
+		for i := 0; i <= 4096; i++ {
+			v := SRGB(float64(i) / 4096.0)
+			lut[i] = uint8(min(max(math.Round(v*255.0), 0), 255))
+		}
+		return lut
+	}()
+
+	srgbDecodeLUT = func() [256]float64 {
+		var lut [256]float64
+		for i := 0; i < 256; i++ {
+			lut[i] = Linear(float64(i) / 255.0)
+		}
+		return lut
+	}()
+)
+
+func matMul(a, b matrix) (out matrix) {
+	for i := 0; i < 3; i++ {
+		for j := 0; j < 3; j++ {
+			out[i][j] = a[i][0]*b[0][j] + a[i][1]*b[1][j] + a[i][2]*b[2][j]
+		}
+	}
+	return out
+}
+
+// ParseICC parses an ICC v2/v4 profile buffer, extracting its description and Matrix+TRC math.
+func ParseICC(data []byte) (*ICCProfile, bool) {
+	if len(data) < 132 || string(data[36:40]) != "acsp" {
+		return nil, false
+	}
+	p := &ICCProfile{
+		Raw:        data,
+		ColorSpace: string(data[16:20]),
+		PCS:        string(data[20:24]),
+	}
+
+	tagCount := int(binary.BigEndian.Uint32(data[128:132]))
+	if tagCount < 0 || tagCount > 4096 || 132+tagCount*12 > len(data) {
+		return nil, false
+	}
+
+	tags := make(map[string][]byte, tagCount)
+	for i := 0; i < tagCount; i++ {
+		base := 132 + i*12
+		sig := string(data[base : base+4])
+		off := int(binary.BigEndian.Uint32(data[base+4 : base+8]))
+		sz := int(binary.BigEndian.Uint32(data[base+8 : base+12]))
+		if off >= 128 && sz > 0 && off+sz <= len(data) {
+			tags[sig] = data[off : off+sz]
+		}
+	}
+
+	if desc, ok := tags["desc"]; ok {
+		p.Description = parseICCDesc(desc)
+	}
+
+	if p.ColorSpace == "RGB " && p.PCS == "XYZ " {
+		rXYZ, okR := parseICCXYZ(tags["rXYZ"])
+		gXYZ, okG := parseICCXYZ(tags["gXYZ"])
+		bXYZ, okB := parseICCXYZ(tags["bXYZ"])
+		rTRC, okRT := parseICCTRC(tags["rTRC"])
+		gTRC, okGT := parseICCTRC(tags["gTRC"])
+		bTRC, okBT := parseICCTRC(tags["bTRC"])
+		if okR && okG && okB && okRT && okGT && okBT {
+			p.ToXYZD50 = matrix{
+				{rXYZ[0], gXYZ[0], bXYZ[0]},
+				{rXYZ[1], gXYZ[1], bXYZ[1]},
+				{rXYZ[2], gXYZ[2], bXYZ[2]},
+			}
+			if inv, ok := p.ToXYZD50.inverse(); ok {
+				p.FromXYZD50 = inv
+				p.HasMatrix = true
+				p.InLUT = [3][256]float64{rTRC.inLUT, gTRC.inLUT, bTRC.inLUT}
+				p.OutLUT = [3][4097]uint8{rTRC.outLUT, gTRC.outLUT, bTRC.outLUT}
+				p.isSRGB = checkIsSRGBProfile(p)
+			}
+		}
+	}
+
+	if p.Description == "" {
+		if p.isSRGB {
+			p.Description = "sRGB"
+		} else {
+			p.Description = strings.TrimSpace(p.ColorSpace) + " ICC"
+		}
+	}
+	return p, true
+}
+
+func checkIsSRGBProfile(p *ICCProfile) bool {
+	if !p.HasMatrix {
+		return false
+	}
+	// Check if ToXYZD50 * xyzD50ToSRGB is within 1.5% of the 3x3 identity matrix AND TRC matches sRGB.
+	m := matMul(xyzD50ToSRGB, p.ToXYZD50)
+	for i := 0; i < 3; i++ {
+		for j := 0; j < 3; j++ {
+			want := 0.0
+			if i == j {
+				want = 1.0
+			}
+			if math.Abs(m[i][j]-want) > 0.015 {
+				return false
+			}
+		}
+	}
+	for ch := 0; ch < 3; ch++ {
+		for _, idx := range []int{16, 64, 128, 192, 240} {
+			if math.Abs(p.InLUT[ch][idx]-srgbDecodeLUT[idx]) > 0.015 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// BuildColorTransform creates an RGB color transform from srcICC to dstICC (nil dstICC = sRGB; nil srcICC = sRGB).
+func BuildColorTransform(srcICC, dstICC *ICCProfile) *ICCTransform {
+	srcIsSRGB := srcICC == nil || !srcICC.HasMatrix || srcICC.IsSRGB()
+	dstIsSRGB := dstICC == nil || !dstICC.HasMatrix || dstICC.IsSRGB()
+	if srcIsSRGB && dstIsSRGB {
+		return &ICCTransform{noop: true}
+	}
+	// Same profile check (fast no-op when photo already matches monitor profile!)
+	if srcICC != nil && dstICC != nil && bytes.Equal(srcICC.Raw, dstICC.Raw) {
+		return &ICCTransform{noop: true}
+	}
+
+	t := &ICCTransform{}
+	var srcMat matrix
+	if srcIsSRGB {
+		srcMat = srgbToXYZD50
+		t.inLUT = [3][256]float64{srgbDecodeLUT, srgbDecodeLUT, srgbDecodeLUT}
+	} else {
+		srcMat = srcICC.ToXYZD50
+		t.inLUT = srcICC.InLUT
+	}
+
+	if dstIsSRGB {
+		t.mat = matMul(xyzD50ToSRGB, srcMat)
+		t.outLUT = [3][4097]uint8{srgbEncodeLUT, srgbEncodeLUT, srgbEncodeLUT}
+	} else {
+		t.mat = matMul(dstICC.FromXYZD50, srcMat)
+		t.outLUT = dstICC.OutLUT
+	}
+
+	// Check if combined transform happens to be identity (e.g. Display P3 photo on Display P3 monitor).
+	isIdent := true
+	for i := 0; i < 3 && isIdent; i++ {
+		for j := 0; j < 3; j++ {
+			want := 0.0
+			if i == j {
+				want = 1.0
+			}
+			if math.Abs(t.mat[i][j]-want) > 0.008 {
+				isIdent = false
+				break
+			}
+		}
+	}
+	if isIdent {
+		for ch := 0; ch < 3 && isIdent; ch++ {
+			for _, v := range []int{32, 128, 224} {
+				lin := t.inLUT[ch][v]
+				idx := int(min(max(math.Round(lin*4096.0), 0), 4096))
+				if absInt(int(t.outLUT[ch][idx])-v) > 2 {
+					isIdent = false
+					break
+				}
+			}
+		}
+	}
+	t.noop = isIdent
+	return t
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// TransformRGBA applies the ICC color transform in-place to a premultiplied *image.RGBA across all CPU cores.
+func (t *ICCTransform) TransformRGBA(img *image.RGBA) {
+	if t == nil || t.noop || img == nil {
+		return
+	}
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	if w <= 0 || h <= 0 {
+		return
+	}
+	m := t.mat
+	m00, m01, m02 := m[0][0], m[0][1], m[0][2]
+	m10, m11, m12 := m[1][0], m[1][1], m[1][2]
+	m20, m21, m22 := m[2][0], m[2][1], m[2][2]
+	inR, inG, inB := &t.inLUT[0], &t.inLUT[1], &t.inLUT[2]
+	outR, outG, outB := &t.outLUT[0], &t.outLUT[1], &t.outLUT[2]
+
+	runICCRows(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			row := img.Pix[y*img.Stride : y*img.Stride+w*4]
+			if len(row) < 4 {
+				continue
+			}
+			_ = row[len(row)-1]
+			for i := 0; i < len(row); i += 4 {
+				a := row[i+3]
+				if a == 0 {
+					continue
+				}
+				r8, g8, b8 := row[i+0], row[i+1], row[i+2]
+				if a < 255 {
+					a32 := uint32(a)
+					r8 = uint8(min((uint32(r8)*255+a32/2)/a32, 255))
+					g8 = uint8(min((uint32(g8)*255+a32/2)/a32, 255))
+					b8 = uint8(min((uint32(b8)*255+a32/2)/a32, 255))
+				}
+				lr, lg, lb := inR[r8], inG[g8], inB[b8]
+				dr := m00*lr + m01*lg + m02*lb
+				dg := m10*lr + m11*lg + m12*lb
+				db := m20*lr + m21*lg + m22*lb
+
+				if dr < 0 {
+					dr = 0
+				} else if dr > 1 {
+					dr = 1
+				}
+				if dg < 0 {
+					dg = 0
+				} else if dg > 1 {
+					dg = 1
+				}
+				if db < 0 {
+					db = 0
+				} else if db > 1 {
+					db = 1
+				}
+				nr := outR[int(dr*4096.0+0.5)]
+				ng := outG[int(dg*4096.0+0.5)]
+				nb := outB[int(db*4096.0+0.5)]
+				if a < 255 {
+					a32 := uint32(a)
+					nr = uint8((uint32(nr)*a32 + 127) / 255)
+					ng = uint8((uint32(ng)*a32 + 127) / 255)
+					nb = uint8((uint32(nb)*a32 + 127) / 255)
+				}
+				row[i+0], row[i+1], row[i+2] = nr, ng, nb
+			}
+		}
+	})
+}
+
+func runICCRows(h int, fn func(y0, y1 int)) {
+	workers := min(runtime.GOMAXPROCS(0), max(1, h/64))
+	if workers <= 1 {
+		fn(0, h)
+		return
+	}
+	rows := (h + workers - 1) / workers
+	var wg sync.WaitGroup
+	for y := 0; y < h; y += rows {
+		y0, y1 := y, min(y+rows, h)
+		wg.Add(1)
+		go func(a, b int) {
+			defer wg.Done()
+			fn(a, b)
+		}(y0, y1)
+	}
+	wg.Wait()
+}
+
+type iccTRC struct {
+	inLUT  [256]float64
+	outLUT [4097]uint8
+}
+
+func parseICCXYZ(b []byte) ([3]float64, bool) {
+	if len(b) < 20 || string(b[0:4]) != "XYZ " {
+		return [3]float64{}, false
+	}
+	return [3]float64{
+		s15Fixed16(b[8:12]),
+		s15Fixed16(b[12:16]),
+		s15Fixed16(b[16:20]),
+	}, true
+}
+
+func s15Fixed16(b []byte) float64 {
+	return float64(int32(binary.BigEndian.Uint32(b))) / 65536.0
+}
+
+func parseICCTRC(b []byte) (iccTRC, bool) {
+	var t iccTRC
+	if len(b) < 12 {
+		return t, false
+	}
+	var eval func(x float64) float64
+	switch string(b[0:4]) {
+	case "curv":
+		count := int(binary.BigEndian.Uint32(b[8:12]))
+		switch {
+		case count == 0:
+			eval = func(x float64) float64 { return x }
+		case count == 1 && len(b) >= 14:
+			gamma := float64(binary.BigEndian.Uint16(b[12:14])) / 256.0
+			if gamma <= 0.01 || gamma > 20 {
+				return t, false
+			}
+			eval = func(x float64) float64 { return math.Pow(max(0, min(1, x)), gamma) }
+		case count > 1 && len(b) >= 12+count*2:
+			table := make([]float64, count)
+			for i := 0; i < count; i++ {
+				table[i] = float64(binary.BigEndian.Uint16(b[12+i*2:14+i*2])) / 65535.0
+			}
+			eval = func(x float64) float64 {
+				x = max(0, min(1, x))
+				pos := x * float64(count-1)
+				lo := int(pos)
+				if lo >= count-1 {
+					return table[count-1]
+				}
+				frac := pos - float64(lo)
+				return table[lo]*(1-frac) + table[lo+1]*frac
+			}
+		default:
+			return t, false
+		}
+	case "para":
+		if len(b) < 16 {
+			return t, false
+		}
+		fnType := binary.BigEndian.Uint16(b[8:10])
+		need := []int{1, 3, 4, 5, 7}
+		if int(fnType) >= len(need) || len(b) < 12+need[fnType]*4 {
+			return t, false
+		}
+		var p [7]float64
+		for i := 0; i < need[fnType]; i++ {
+			p[i] = s15Fixed16(b[12+i*4 : 16+i*4])
+		}
+		g, a, bp, cp, dp, ep, fp := p[0], p[1], p[2], p[3], p[4], p[5], p[6]
+		eval = func(x float64) float64 {
+			x = max(0, min(1, x))
+			switch fnType {
+			case 0:
+				return math.Pow(x, g)
+			case 1:
+				if a != 0 && x >= -bp/a {
+					return math.Pow(max(0, a*x+bp), g)
+				}
+				return 0
+			case 2:
+				if a != 0 && x >= -bp/a {
+					return math.Pow(max(0, a*x+bp), g) + cp
+				}
+				return cp
+			case 3:
+				if x >= dp {
+					return math.Pow(max(0, a*x+bp), g)
+				}
+				return cp * x
+			case 4:
+				if x >= dp {
+					return math.Pow(max(0, a*x+bp), g) + ep
+				}
+				return cp*x + fp
+			default:
+				return x
+			}
+		}
+	default:
+		return t, false
+	}
+
+	for i := 0; i < 256; i++ {
+		t.inLUT[i] = max(0, min(1, eval(float64(i)/255.0)))
+	}
+	// Invert monotonic TRC by binary search on eval() to construct 4097-entry encoding LUT.
+	for i := 0; i <= 4096; i++ {
+		target := float64(i) / 4096.0
+		lo, hi := 0.0, 1.0
+		for it := 0; it < 16; it++ {
+			mid := (lo + hi) * 0.5
+			if eval(mid) < target {
+				lo = mid
+			} else {
+				hi = mid
+			}
+		}
+		t.outLUT[i] = uint8(min(max(math.Round((lo+hi)*0.5*255.0), 0), 255))
+	}
+	return t, true
+}
+
+func parseICCDesc(b []byte) string {
+	if len(b) < 12 {
+		return ""
+	}
+	switch string(b[0:4]) {
+	case "desc":
+		n := int(binary.BigEndian.Uint32(b[8:12]))
+		if n > 0 && 12+n <= len(b) {
+			s := string(bytes.TrimRight(b[12:12+n], "\x00"))
+			return strings.TrimSpace(s)
+		}
+	case "mluc":
+		if len(b) < 16 {
+			return ""
+		}
+		count := int(binary.BigEndian.Uint32(b[8:12]))
+		recSize := int(binary.BigEndian.Uint32(b[12:16]))
+		if count <= 0 || recSize < 12 || 16+count*recSize > len(b) {
+			return ""
+		}
+		// Pick first valid UTF-16BE localized string (preferring en-US when present).
+		var best string
+		for i := 0; i < count; i++ {
+			rec := b[16+i*recSize : 16+(i+1)*recSize]
+			lang := string(rec[0:2])
+			strLen := int(binary.BigEndian.Uint32(rec[4:8]))
+			strOff := int(binary.BigEndian.Uint32(rec[8:12]))
+			if strOff >= 0 && strLen >= 2 && strOff+strLen <= len(b) {
+				u16 := make([]uint16, strLen/2)
+				for j := range u16 {
+					u16[j] = binary.BigEndian.Uint16(b[strOff+j*2 : strOff+j*2+2])
+				}
+				s := strings.TrimSpace(strings.TrimRight(string(utf16.Decode(u16)), "\x00"))
+				if s != "" {
+					if best == "" || lang == "en" {
+						best = s
+						if lang == "en" {
+							break
+						}
+					}
+				}
+			}
+		}
+		return best
+	}
+	return ""
+}
+
+// ExtractICC extracts an embedded ICC color profile from JPEG, PNG, WebP, TIFF, HEIC/AVIF, or PSD bytes.
+func ExtractICC(data []byte) []byte {
+	if len(data) < 12 {
+		return nil
+	}
+	switch {
+	case data[0] == 0xFF && data[1] == 0xD8:
+		return extractJPEGICC(data)
+	case bytes.Equal(data[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}):
+		return extractPNGICC(data)
+	case bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")):
+		return extractWebPICC(data)
+	case (data[0] == 'I' && data[1] == 'I' && data[2] == 0x2A && data[3] == 0x00) ||
+		(data[0] == 'M' && data[1] == 'M' && data[2] == 0x00 && data[3] == 0x2A):
+		return extractTIFFICC(data)
+	case len(data) >= 12 && bytes.Equal(data[4:8], []byte("ftyp")):
+		return extractISOBMFFICC(data)
+	case bytes.Equal(data[:4], []byte("8BPS")):
+		return extractPSDICC(data)
+	}
+	return nil
+}
+
+func extractJPEGICC(data []byte) []byte {
+	var parts map[int][]byte
+	var total int
+	pos := 2
+	for pos+4 <= len(data) {
+		if data[pos] != 0xFF {
+			break
+		}
+		for pos < len(data) && data[pos] == 0xFF {
+			pos++
+		}
+		if pos >= len(data) {
+			break
+		}
+		m := data[pos]
+		pos++
+		if m == 0xD9 || m == 0xDA {
+			break
+		}
+		if m == 0x01 || (m >= 0xD0 && m <= 0xD7) {
+			continue
+		}
+		if pos+2 > len(data) {
+			break
+		}
+		segLen := int(binary.BigEndian.Uint16(data[pos : pos+2]))
+		if segLen < 2 || pos+segLen > len(data) {
+			break
+		}
+		payload := data[pos+2 : pos+segLen]
+		pos += segLen
+		if m == 0xE2 && len(payload) > 14 && bytes.Equal(payload[:12], []byte("ICC_PROFILE\x00")) {
+			seq := int(payload[12])
+			cnt := int(payload[13])
+			if seq >= 1 && cnt >= seq && cnt <= 255 {
+				if parts == nil {
+					parts = make(map[int][]byte, cnt)
+					total = cnt
+				}
+				if cnt == total {
+					parts[seq] = payload[14:]
+				}
+			}
+		}
+	}
+	if total <= 0 || len(parts) != total {
+		return nil
+	}
+	var out bytes.Buffer
+	for i := 1; i <= total; i++ {
+		out.Write(parts[i])
+	}
+	return out.Bytes()
+}
+
+func extractPNGICC(data []byte) []byte {
+	pos := 8
+	for pos+12 <= len(data) {
+		sz := int(binary.BigEndian.Uint32(data[pos : pos+4]))
+		typ := string(data[pos+4 : pos+8])
+		next := pos + 12 + sz
+		if sz < 0 || next > len(data) || next <= pos {
+			break
+		}
+		if typ == "iCCP" {
+			payload := data[pos+8 : pos+8+sz]
+			nul := bytes.IndexByte(payload, 0)
+			if nul > 0 && nul+2 < len(payload) && payload[nul+1] == 0 {
+				if zr, err := zlib.NewReader(bytes.NewReader(payload[nul+2:])); err == nil {
+					icc, err := io.ReadAll(io.LimitReader(zr, 16<<20))
+					_ = zr.Close()
+					if err == nil && len(icc) >= 128 {
+						return icc
+					}
+				}
+			}
+			return nil
+		}
+		if typ == "IDAT" || typ == "IEND" {
+			break
+		}
+		pos = next
+	}
+	return nil
+}
+
+func extractWebPICC(data []byte) []byte {
+	pos := 12
+	for pos+8 <= len(data) {
+		tag := string(data[pos : pos+4])
+		sz := int(binary.LittleEndian.Uint32(data[pos+4 : pos+8]))
+		pos += 8
+		if sz < 0 || pos+sz > len(data) {
+			break
+		}
+		if tag == "ICCP" && sz >= 128 {
+			return bytes.Clone(data[pos : pos+sz])
+		}
+		pos += sz
+		if sz&1 == 1 && pos < len(data) {
+			pos++
+		}
+	}
+	return nil
+}
+
+func extractTIFFICC(data []byte) []byte {
+	if len(data) < 8 {
+		return nil
+	}
+	var bo binary.ByteOrder = binary.LittleEndian
+	if data[0] == 'M' {
+		bo = binary.BigEndian
+	}
+	ifdOff := int(bo.Uint32(data[4:8]))
+	if ifdOff < 8 || ifdOff+2 > len(data) {
+		return nil
+	}
+	count := int(bo.Uint16(data[ifdOff : ifdOff+2]))
+	off := ifdOff + 2
+	for i := 0; i < count && off+12 <= len(data); i++ {
+		if bo.Uint16(data[off:off+2]) == 34675 {
+			cnt := int(bo.Uint32(data[off+4 : off+8]))
+			valOff := int(bo.Uint32(data[off+8 : off+12]))
+			if cnt >= 128 && valOff >= 8 && valOff+cnt <= len(data) {
+				return bytes.Clone(data[valOff : valOff+cnt])
+			}
+			return nil
+		}
+		off += 12
+	}
+	return nil
+}
+
+// extractISOBMFFICC locates colr boxes carrying embedded 'prof' or 'rICC' ICC profiles in HEIC/AVIF.
+func extractISOBMFFICC(data []byte) []byte {
+	// Search bounded header region (meta box normally lives in first 2MB).
+	limit := min(len(data), 2<<20)
+	off := 0
+	for off+16 <= limit {
+		idx := bytes.Index(data[off:limit], []byte("colr"))
+		if idx < 0 {
+			return nil
+		}
+		pos := off + idx
+		if pos >= 4 {
+			boxSize := int(binary.BigEndian.Uint32(data[pos-4 : pos]))
+			if boxSize > 140 && pos-4+boxSize <= len(data) && pos+8 <= len(data) {
+				colrType := string(data[pos+4 : pos+8])
+				if colrType == "prof" || colrType == "rICC" {
+					icc := data[pos+8 : pos-4+boxSize]
+					if len(icc) >= 132 && string(icc[36:40]) == "acsp" {
+						return bytes.Clone(icc)
+					}
+				}
+			}
+		}
+		off = pos + 4
+	}
+	return nil
+}
+
+func extractPSDICC(data []byte) []byte {
+	if len(data) < 34 {
+		return nil
+	}
+	pos := 26
+	colorLen := int(binary.BigEndian.Uint32(data[pos : pos+4]))
+	pos += 4 + colorLen
+	if pos+4 > len(data) {
+		return nil
+	}
+	resLen := int(binary.BigEndian.Uint32(data[pos : pos+4]))
+	pos += 4
+	end := min(pos+resLen, len(data))
+	for pos+12 <= end {
+		if !bytes.Equal(data[pos:pos+4], []byte("8BIM")) {
+			break
+		}
+		resID := binary.BigEndian.Uint16(data[pos+4 : pos+6])
+		nameLen := int(data[pos+6])
+		nameTot := 1 + nameLen
+		if nameTot&1 == 1 {
+			nameTot++
+		}
+		pos += 6 + nameTot
+		if pos+4 > end {
+			break
+		}
+		sz := int(binary.BigEndian.Uint32(data[pos : pos+4]))
+		pos += 4
+		if sz < 0 || pos+sz > end {
+			break
+		}
+		if resID == 1039 && sz >= 128 {
+			return bytes.Clone(data[pos : pos+sz])
+		}
+		pos += sz
+		if sz&1 == 1 {
+			pos++
+		}
+	}
+	return nil
+}
+
+// Active display ICC profile and color-management toggle (shared across decoder workers).
+var (
+	colorMgmtMu      sync.RWMutex
+	colorMgmtEnabled = true
+	displayProfile   *ICCProfile
+)
+
+// SetColorManagementEnabled toggles ICC color management for SDR display decoding.
+func SetColorManagementEnabled(enabled bool) {
+	colorMgmtMu.Lock()
+	colorMgmtEnabled = enabled
+	colorMgmtMu.Unlock()
+}
+
+// ColorManagementEnabled reports whether SDR ICC color management is active.
+func ColorManagementEnabled() bool {
+	colorMgmtMu.RLock()
+	v := colorMgmtEnabled
+	colorMgmtMu.RUnlock()
+	return v
+}
+
+// SetDisplayICCProfile configures the active monitor's ICC profile (nil resets to sRGB target)
+// and reports whether the active display color profile actually changed.
+func SetDisplayICCProfile(raw []byte) bool {
+	var parsed *ICCProfile
+	if len(raw) >= 132 {
+		if p, ok := ParseICC(raw); ok && p.HasMatrix {
+			parsed = p
+		}
+	}
+	colorMgmtMu.Lock()
+	var prevRaw []byte
+	if displayProfile != nil {
+		prevRaw = displayProfile.Raw
+	}
+	var newRaw []byte
+	if parsed != nil {
+		newRaw = parsed.Raw
+	}
+	changed := !bytes.Equal(prevRaw, newRaw)
+	if changed {
+		displayProfile = parsed
+	}
+	colorMgmtMu.Unlock()
+	return changed
+}
+
+// DisplayICCProfile returns the currently configured monitor ICC profile (or nil for sRGB).
+func DisplayICCProfile() *ICCProfile {
+	colorMgmtMu.RLock()
+	p := displayProfile
+	colorMgmtMu.RUnlock()
+	return p
+}
+
+// ApplyImageICC parses any embedded ICC profile in rawData, transforms img into the active
+// display color space (when ColorManagementEnabled() is true), and returns the detected profile name.
+func ApplyImageICC(img *image.RGBA, rawData []byte) string {
+	iccBytes := ExtractICC(rawData)
+	var srcProf *ICCProfile
+	var name string
+	if len(iccBytes) > 0 {
+		if p, ok := ParseICC(iccBytes); ok {
+			srcProf = p
+			name = p.Description
+		}
+	}
+	if !ColorManagementEnabled() || img == nil {
+		return name
+	}
+	dstProf := DisplayICCProfile()
+	xf := BuildColorTransform(srcProf, dstProf)
+	if !xf.IsNoop() {
+		xf.TransformRGBA(img)
+	}
+	return name
+}

@@ -76,13 +76,22 @@ type Settings struct {
 	Pixelated           bool           `json:"pixelated"`             // Nearest-neighbor crisp pixel zoom
 	ShowAlphaGrid       bool           `json:"show_alpha_grid"`       // Show subtle checkerboard strictly inside transparent image bounds
 	AlphaGridCustomized bool           `json:"alpha_grid_customized"` // Distinguishes explicit false from legacy missing key
-	ShowFilmstrip       bool           `json:"show_filmstrip"`        // Show bottom Liquid Glass thumbnail strip when folder > 1
-	ShowMinimap       bool          `json:"show_minimap"`       // Show corner navigator minimap when zoomed > Fit
-	ExportFormat        string            `json:"export_format"`         // "auto", ".png", ".jpg", ".avif", ".jxl"
-	JPEGQuality         int               `json:"jpeg_quality"`          // 60..100 (default 92)
-	Keybindings         map[string]string `json:"keybindings,omitempty"` // Custom shortcut overrides ("none" = unbound)
-	CustomColors        []string          `json:"custom_colors,omitempty"`
-	RecentFiles         []string          `json:"recent_files,omitempty"`
+	ShowFilmstrip          bool              `json:"show_filmstrip"`           // Show bottom Liquid Glass thumbnail strip when folder > 1
+	ShowMinimap            bool              `json:"show_minimap"`             // Show corner navigator minimap when zoomed > Fit
+	SortMode               SortMode          `json:"sort_mode"`                // 0=Name, 1=ModTime, 2=Size, 3=Type
+	SortDesc               bool              `json:"sort_desc"`                // Reverse sort order (e.g. newest first)
+	ColorManagement        bool              `json:"color_management"`         // Apply embedded ICC + monitor ICC color management
+	ColorMgmtCustomized    bool              `json:"color_mgmt_customized"`    // Distinguishes explicit false from legacy missing key
+	PreserveMetadata       bool              `json:"preserve_metadata"`        // Keep EXIF/XMP/ICC metadata when saving edited copies
+	PreserveMetaCustomized bool              `json:"preserve_meta_customized"` // Distinguishes explicit false from legacy missing key
+	ConfirmDelete           bool              `json:"confirm_delete"`            // Ask before sending an image to the Recycle Bin (default true)
+	ConfirmDeleteCustomized bool              `json:"confirm_delete_customized"` // Distinguishes explicit false from legacy missing key
+	SlideshowInterval      int               `json:"slideshow_interval"`       // Slideshow seconds per image [2..30] (default 4)
+	ExportFormat           string            `json:"export_format"`            // "auto", ".png", ".jpg", ".webp", ".tif", ".bmp", ".avif", ".jxl"
+	JPEGQuality            int               `json:"jpeg_quality"`             // 60..100 (default 92, shared across lossy codecs)
+	Keybindings            map[string]string `json:"keybindings,omitempty"`    // Custom shortcut overrides ("none" = unbound)
+	CustomColors           []string          `json:"custom_colors,omitempty"`
+	RecentFiles            []string          `json:"recent_files,omitempty"`
 }
 
 // NormalizeHexColor parses a #RGB / #RRGGBB hex string and returns uppercase #RRGGBB + RGB channels.
@@ -121,10 +130,19 @@ func DefaultSettings() Settings {
 		Pixelated:           false,
 		ShowAlphaGrid:       true,
 		AlphaGridCustomized: true,
-		ShowFilmstrip:       true,
-		ShowMinimap:       true,
-		ExportFormat:      "auto",
-		JPEGQuality:       92,
+		ShowFilmstrip:          true,
+		ShowMinimap:            true,
+		SortMode:               SortByName,
+		SortDesc:               false,
+		ColorManagement:        true,
+		ColorMgmtCustomized:    true,
+		PreserveMetadata:       true,
+		PreserveMetaCustomized: true,
+		ConfirmDelete:           true,
+		ConfirmDeleteCustomized: true,
+		SlideshowInterval:      4,
+		ExportFormat:           "auto",
+		JPEGQuality:            92,
 	}
 }
 
@@ -176,8 +194,26 @@ func (s *Settings) Sanitize() {
 	if s.OpenView > OpenViewPureCanvas {
 		s.OpenView = OpenViewStandard
 	}
+	if s.SortMode > SortByType {
+		s.SortMode = SortByName
+	}
+	if !s.ColorMgmtCustomized {
+		s.ColorManagement = true
+		s.ColorMgmtCustomized = true
+	}
+	if !s.PreserveMetaCustomized {
+		s.PreserveMetadata = true
+		s.PreserveMetaCustomized = true
+	}
+	if !s.ConfirmDeleteCustomized {
+		s.ConfirmDelete = true
+		s.ConfirmDeleteCustomized = true
+	}
+	if s.SlideshowInterval < 2 || s.SlideshowInterval > 30 {
+		s.SlideshowInterval = 4
+	}
 	switch s.ExportFormat {
-	case "auto", ".png", ".jpg", ".avif", ".jxl":
+	case "auto", ".png", ".jpg", ".webp", ".tif", ".bmp", ".avif", ".jxl":
 	default:
 		s.ExportFormat = "auto"
 	}
@@ -385,6 +421,8 @@ func LoadSettings(path string) Settings {
 	cfg.GlassTintCustomized = false
 	cfg.GlassTint = -1
 	cfg.AlphaGridCustomized = false
+	cfg.ColorMgmtCustomized = false
+	cfg.PreserveMetaCustomized = false
 	_ = json.Unmarshal(data, &cfg)
 	if !cfg.AcrylicCustomized && cfg.AcrylicOpacity >= 0 {
 		cfg.AcrylicCustomized = true

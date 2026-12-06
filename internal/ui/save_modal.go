@@ -3,6 +3,8 @@ package ui
 import (
 	"context"
 	"fmt"
+	"image"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -21,6 +23,7 @@ const (
 	savePromptExit
 	savePromptSidebar
 	savePromptSwitch
+	savePromptSaveAs
 )
 
 func (a *AppUI) clearSavePrompt() {
@@ -28,16 +31,21 @@ func (a *AppUI) clearSavePrompt() {
 	a.pendingSwitchAction = nil
 }
 
-// guardUnsavedBeforeSwitch protects active Quick Edit / Annotate sessions before re-opening,
-// pasting, dropping, switching, or closing an image.
+func (a *AppUI) initSaveModalOpts() {
+	a.saveStripEXIF = !a.State.Settings.PreserveMetadata
+}
+
+// guardUnsavedBeforeSwitch protects active Quick Edit / Annotate edits AND any other
+// dirty images in sessionEdits before closing, re-opening, pasting, dropping, or switching.
 func (a *AppUI) guardUnsavedBeforeSwitch(next func()) {
 	if next == nil {
 		return
 	}
 	a.commitPendingText()
 	a.commitPendingCropIfActive()
-	if a.isEditingMode() && a.hasUnsavedEdits() {
+	if a.HasAnyUnsavedEdits() {
 		a.pendingSwitchAction = next
+		a.initSaveModalOpts()
 		a.savePrompt = savePromptSwitch
 		return
 	}
@@ -47,8 +55,65 @@ func (a *AppUI) guardUnsavedBeforeSwitch(next func()) {
 	next()
 }
 
+// RequestWindowClose is called by OS window close hooks (Alt+F4, taskbar close, titlebar ×).
+// Returns true if the close may proceed immediately, or false if an unsaved-changes dialog was opened.
+func (a *AppUI) RequestWindowClose(proceed func()) bool {
+	a.commitPendingText()
+	a.commitPendingCropIfActive()
+	if !a.HasAnyUnsavedEdits() {
+		return true
+	}
+	a.pendingSwitchAction = proceed
+	a.initSaveModalOpts()
+	a.savePrompt = savePromptSwitch
+	return false
+}
+
 func (a *AppUI) hasUnsavedEdits() bool {
 	return a.Recipe.IsModified() || a.hasPendingCrop() || a.State.Viewport.Rotation90 != 0 || a.hasAnnotations()
+}
+
+// UnsavedImageCount returns the total number of images with unsaved edits across the entire window session.
+func (a *AppUI) UnsavedImageCount() int {
+	cur := a.State.Playlist.Current()
+	cnt := 0
+	if cur != "" && a.hasUnsavedEdits() {
+		cnt++
+	}
+	for p := range a.sessionEdits {
+		if p != "" && !strings.EqualFold(p, cur) {
+			cnt++
+		}
+	}
+	return cnt
+}
+
+// HasAnyUnsavedEdits reports whether the current image OR any other image in sessionEdits has unsaved edits.
+func (a *AppUI) HasAnyUnsavedEdits() bool {
+	return a.UnsavedImageCount() > 0
+}
+
+// JumpToNextUnsaved navigates directly to another dirty image in sessionEdits so the user can review & save it.
+func (a *AppUI) JumpToNextUnsaved() bool {
+	cur := a.State.Playlist.Current()
+	files := a.State.Playlist.Files()
+	for i, f := range files {
+		if strings.EqualFold(f, cur) {
+			continue
+		}
+		if _, dirty := a.sessionEdits[f]; dirty {
+			a.clearSavePrompt()
+			a.State.JumpTo(i)
+			return true
+		}
+	}
+	return false
+}
+
+// DiscardAllEdits discards edits on the active image AND clears all other dirty sessionEdits.
+func (a *AppUI) DiscardAllEdits() {
+	a.sessionEdits = make(map[string]*imageSession)
+	a.discardCurrentEdits()
 }
 
 func (a *AppUI) discardCurrentEdits() {
@@ -83,6 +148,7 @@ func (a *AppUI) requestFinishEditing() {
 		a.State.ExitQuickEdit()
 		return
 	}
+	a.initSaveModalOpts()
 	a.savePrompt = savePromptExit
 }
 
@@ -93,7 +159,20 @@ func (a *AppUI) openSaveChoiceModal(_ *myui.Context) {
 	if !a.State.HasImage() {
 		return
 	}
+	a.initSaveModalOpts()
 	a.savePrompt = savePromptSidebar
+}
+
+// openSaveAsModal opens the lightweight Save As modal (available even on unmodified images) so users can
+// toggle per-save EXIF/GPS stripping and export a new copy without ever altering the original file.
+func (a *AppUI) openSaveAsModal(_ *myui.Context) {
+	a.commitPendingText()
+	a.commitPendingCropIfActive()
+	if !a.State.HasImage() {
+		return
+	}
+	a.initSaveModalOpts()
+	a.savePrompt = savePromptSaveAs
 }
 
 func (a *AppUI) saveOverwriteAndFinish(c *myui.Context) {
@@ -107,10 +186,14 @@ func (a *AppUI) saveOverwriteAndFinish(c *myui.Context) {
 		a.toastError(c, a.tr().ToastSaveFailed+"unsupported format "+ext)
 		return
 	}
+	stripEXIF := a.saveStripEXIF
+	if a.savePrompt == savePromptNone {
+		stripEXIF = !a.State.Settings.PreserveMetadata
+	}
 	next := a.pendingSwitchAction
 	a.clearSavePrompt()
 	a.State.ExitQuickEdit()
-	a.saveOverwriteCurrentThen(c, next)
+	a.saveOverwriteCurrentWithOpts(c, next, stripEXIF)
 }
 
 func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
@@ -120,12 +203,18 @@ func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 		a.clearSavePrompt()
 		return
 	}
+	stripEXIF := a.saveStripEXIF
+	if a.savePrompt == savePromptNone {
+		stripEXIF = !a.State.Settings.PreserveMetadata
+	}
 	recipe := a.Recipe
 	rot90 := a.State.Viewport.Rotation90
 	anns := a.Annotations.Clone().Items
 	jpegQ := a.State.Settings.JPEGQuality
+	visualEdited := recipe.HasColorEdits() || recipe.HasGeometryEdits() || recipe.HasResizeEdits() || len(anns) > 0
 	suggested := a.suggestCopyPath(curPath)
 	tr := a.tr()
+	animFrame := a.captureCurrentAnimFrame()
 
 	a.clearSavePrompt()
 
@@ -135,16 +224,44 @@ func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 		}
 		a.pushToast(tr.ToastSavingCopy)
 		go func() {
-			src, _, err := decoder.DecodeSource(context.Background(), curPath)
-			if err != nil {
-				a.pushToastError(tr.ToastSaveFailed + err.Error())
-				return
+			var data []byte
+			var lossless bool
+			dstExt := strings.ToLower(filepath.Ext(dstPath))
+			srcExt := strings.ToLower(filepath.Ext(curPath))
+			// Only use EXIF-tag lossless rotation when the user did NOT ask to strip EXIF metadata.
+			if !stripEXIF && animFrame == nil && (srcExt == ".jpg" || srcExt == ".jpeg") && (dstExt == ".jpg" || dstExt == ".jpeg") &&
+				recipe.CanLosslessRotateFlip(rot90, len(anns)) {
+				if rawSrc, rerr := os.ReadFile(curPath); rerr == nil {
+					if rotated, ok := editor.TryLosslessJPEGRotate(rawSrc, rot90, recipe.FlipH, recipe.FlipV); ok {
+						data = rotated
+						lossless = true
+					}
+				}
 			}
-			rendered := editor.RenderOutput(src, recipe, rot90, anns)
-			data, err := editor.EncodeBytesWithQuality(rendered, filepath.Ext(dstPath), jpegQ)
-			if err != nil {
-				a.pushToastError(tr.ToastSaveFailed + err.Error())
-				return
+			if data == nil {
+				var src image.Image
+				var err error
+				if animFrame != nil {
+					src = animFrame
+				} else {
+					src, _, err = decoder.DecodeSource(context.Background(), curPath)
+					if err != nil {
+						a.pushToastError(tr.ToastSaveFailed + err.Error())
+						return
+					}
+				}
+				rendered := editor.RenderOutput(src, recipe, rot90, anns)
+				data, err = editor.EncodeWithOptions(rendered, filepath.Ext(dstPath), editor.ExportOptions{
+					Quality:          jpegQ,
+					PreserveMetadata: !stripEXIF,
+					StripEXIF:        stripEXIF,
+					StripThumbnail:   visualEdited,
+					SourcePath:       curPath,
+				})
+				if err != nil {
+					a.pushToastError(tr.ToastSaveFailed + err.Error())
+					return
+				}
 			}
 			savedPath, err := editor.SaveCopyAtomic(curPath, dstPath, data)
 			if err != nil {
@@ -153,7 +270,7 @@ func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 			}
 			finish := func() {
 				delete(a.sessionEdits, curPath)
-				if a.State.Playlist.Current() == curPath {
+				if a.State.Playlist.Current() == curPath && (a.isEditingMode() || a.hasUnsavedEdits()) {
 					a.discardCurrentEdits()
 					a.State.ExitQuickEdit()
 				}
@@ -166,7 +283,11 @@ func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 			} else {
 				finish()
 			}
-			a.pushToast(fmt.Sprintf(tr.ToastSavedCopyFmt, filepath.Base(savedPath)))
+			if lossless {
+				a.pushToast(fmt.Sprintf(tr.ToastLosslessRotFmt, filepath.Base(savedPath)))
+			} else {
+				a.pushToast(fmt.Sprintf(tr.ToastSavedCopyFmt, filepath.Base(savedPath)))
+			}
 		}()
 	})
 }
@@ -186,8 +307,13 @@ func (a *AppUI) suggestCopyPath(path string) string {
 
 func (a *AppUI) discardAndFinish(c *myui.Context) {
 	next := a.pendingSwitchAction
+	isSwitch := a.savePrompt == savePromptSwitch
 	a.clearSavePrompt()
-	a.discardCurrentEdits()
+	if isSwitch {
+		a.DiscardAllEdits()
+	} else {
+		a.discardCurrentEdits()
+	}
 	a.State.ExitQuickEdit()
 	c.Toast(a.tr().ToastDiscardedEdits)
 	if next != nil {
@@ -209,13 +335,22 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 	winW, _ := c.Size()
 	fileName := filepath.Base(st.Playlist.Current())
 	dirty := a.hasUnsavedEdits()
+	totalUnsaved := a.UnsavedImageCount()
+	hasOtherUnsaved := totalUnsaved > 1 || (!dirty && totalUnsaved > 0)
 
 	title := tr.SavePromptExitTitle
-	if a.savePrompt == savePromptSidebar {
+	switch a.savePrompt {
+	case savePromptSidebar:
 		title = tr.SavePromptSidebarTitle
+	case savePromptSaveAs:
+		title = tr.SavePromptSaveAsTitle
 	}
 	desc := fmt.Sprintf(tr.SavePromptDirtyDescFmt, fileName)
-	if !dirty {
+	if a.savePrompt == savePromptSaveAs {
+		desc = fmt.Sprintf(tr.SavePromptSaveAsDescFmt, fileName)
+	} else if hasOtherUnsaved && a.savePrompt == savePromptSwitch {
+		desc = fmt.Sprintf(tr.SavePromptMultiDescFmt, totalUnsaved, fileName)
+	} else if !dirty {
 		desc = fmt.Sprintf(tr.SavePromptCleanDescFmt, fileName)
 	}
 
@@ -243,7 +378,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 				a.clearSavePrompt()
 				return
 			}
-			if a.matchOverlayShortcut(backdrop, app.ShortcutSaveOverwrite) {
+			if a.savePrompt != savePromptSaveAs && a.matchOverlayShortcut(backdrop, app.ShortcutSaveOverwrite) {
 				a.saveOverwriteAndFinish(c)
 				return
 			}
@@ -262,24 +397,78 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 					})
 				})
 
-				// Three Action Cards: [Save to This Image] / [Save As...] / [Don't Save]
+				// Per-save optional privacy switch: strip EXIF/GPS on this export only (never modifies source unless saving).
+				showSaveActions := dirty || a.savePrompt == savePromptSidebar || a.savePrompt == savePromptSaveAs
+				if showSaveActions {
+					stripRow := myui.Row(c.Key("save-opt-strip-exif")).
+						FillWidth().Padding(9, 12).Gap(10).AlignItems(myui.Center).
+						Radius(11).Cursor(myui.CursorPointer).
+						Background(myui.RGBA(255, 255, 255, 0.045)).
+						Border(1, myui.RGBA(255, 255, 255, 0.09)).
+						Label(tr.SaveStripEXIFLabel)
+					if stripRow.Hovered() {
+						stripRow.Background(myui.RGBA(255, 255, 255, 0.085)).Border(1, myui.RGBA(255, 255, 255, 0.16))
+					}
+					stripRow.Children(func() {
+						cb := myui.Box(c).Size(16, 16).Center().Radius(4.5).Shrink(0)
+						if a.saveStripEXIF {
+							cb.Background(myui.Hex("#0EA5E9"))
+						} else {
+							cb.Background(myui.RGBA(255, 255, 255, 0.06)).Border(1, myui.RGBA(255, 255, 255, 0.24))
+						}
+						cb.Children(func() {
+							if a.saveStripEXIF {
+								myui.Icon(c, IconCheck).Size(11, 11).TextColor(myui.RGB(255, 255, 255))
+							}
+						})
+						myui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+							myui.Text(c, tr.SaveStripEXIFLabel).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary)
+							myui.Text(c, tr.SaveStripEXIFHint).FontSize(10.5).TextColor(ColorTextMuted)
+						})
+					})
+					if stripRow.Clicked() {
+						a.saveStripEXIF = !a.saveStripEXIF
+					}
+				}
+
+				// Action Cards: [Save to This Image] / [Save As...] / [Jump to Next Unsaved] / [Don't Save / Discard All]
 				myui.Column(c).FillWidth().Gap(8).Children(func() {
-					// 1. Save to This Image (Primary)
-					if saveModalOptionRow(c, "save-opt-overwrite", IconCheck, tr.SaveToCurrentBtn, a.scLabel(app.ShortcutSaveOverwrite), true, false).Clicked() {
-						a.saveOverwriteAndFinish(c)
-						return
-					}
+					if a.savePrompt == savePromptSaveAs {
+						if saveModalOptionRow(c, "save-opt-save-as", IconSave, tr.SaveAsNewBtn, "", true, false).Clicked() {
+							a.saveAsCopyAndFinish(c)
+							return
+						}
+					} else {
+						if dirty || a.savePrompt == savePromptSidebar {
+							// 1. Save to This Image (Primary)
+							if saveModalOptionRow(c, "save-opt-overwrite", IconCheck, tr.SaveToCurrentBtn, a.scLabel(app.ShortcutSaveOverwrite), true, false).Clicked() {
+								a.saveOverwriteAndFinish(c)
+								return
+							}
 
-					// 2. Save As...
-					if saveModalOptionRow(c, "save-opt-save-as", IconSave, tr.SaveAsNewBtn, "", false, false).Clicked() {
-						a.saveAsCopyAndFinish(c)
-						return
-					}
+							// 2. Save As...
+							if saveModalOptionRow(c, "save-opt-save-as", IconSave, tr.SaveAsNewBtn, "", false, false).Clicked() {
+								a.saveAsCopyAndFinish(c)
+								return
+							}
+						}
 
-					// 3. Don't Save (Discard)
-					if saveModalOptionRow(c, "save-opt-discard", IconReset, tr.DontSaveBtn, "", false, true).Clicked() {
-						a.discardAndFinish(c)
-						return
+						if hasOtherUnsaved && a.savePrompt == savePromptSwitch {
+							if saveModalOptionRow(c, "save-opt-jump-unsaved", IconArrowLeft, tr.SaveJumpUnsavedBtn, "", !dirty, false).Clicked() {
+								a.JumpToNextUnsaved()
+								return
+							}
+						}
+
+						// 3. Don't Save / Discard All
+						discardLbl := tr.DontSaveBtn
+						if hasOtherUnsaved && a.savePrompt == savePromptSwitch {
+							discardLbl = tr.DiscardAllBtn
+						}
+						if saveModalOptionRow(c, "save-opt-discard", IconReset, discardLbl, "", false, true).Clicked() {
+							a.discardAndFinish(c)
+							return
+						}
 					}
 				})
 

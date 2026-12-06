@@ -49,6 +49,26 @@ func Register(f Format, h Handler, src SourceHandler) {
 	}
 }
 
+const (
+	maxDecodeFileBytes = 256 << 20 // 256 MiB cap for non-RAW file reads to prevent OOM on corrupt/huge files
+	maxDecodeDim       = 32768     // Maximum single dimension accepted by stdlib image.Decode
+	maxDecodePixels    = 128 << 20 // 128MP cap before allocating full decoded RGBA buffers
+)
+
+// checkImageConfigBounds validates image dimensions via DecodeConfig before full pixel decoding
+// so decompression bombs (e.g. 50KB 40000x40000 PNG) fail cleanly instead of triggering OOM.
+func checkImageConfigBounds(data []byte) error {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil // Let the actual decoder report format-specific errors or fallbacks.
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxDecodeDim || cfg.Height > maxDecodeDim ||
+		uint64(cfg.Width)*uint64(cfg.Height) > maxDecodePixels {
+		return fmt.Errorf("image dimensions %dx%d exceed safe decode limit", cfg.Width, cfg.Height)
+	}
+	return nil
+}
+
 // Decode loads and decodes an image file at path into an Asset ready for GPU display.
 // It is safe to call from background goroutines.
 func Decode(ctx context.Context, path string) (*Asset, error) {
@@ -70,6 +90,10 @@ func Decode(ctx context.Context, path string) (*Asset, error) {
 				return decodeRAWFile(ctx, path, info.Size())
 			}
 		}
+	}
+
+	if info.Size() > maxDecodeFileBytes {
+		return nil, fmt.Errorf("image file size %d MB exceeds safe limit (%d MB)", info.Size()>>20, maxDecodeFileBytes>>20)
 	}
 
 	data, err := os.ReadFile(path)
@@ -111,8 +135,10 @@ func Decode(ctx context.Context, path string) (*Asset, error) {
 		return decodeAnimatedGIF(path, data, info.Size())
 	case FormatAPNG:
 		return decodeAnimatedPNG(path, data, info.Size())
+	case FormatWebPAnimated:
+		return decodeAnimatedWebP(ctx, path, data, info.Size())
 	case FormatTIFF:
-		return decodeTIFF(path, data, info.Size())
+		return decodeTIFFPage(path, data, info.Size(), 0)
 	case FormatPNG, FormatJPEG, FormatWebP, FormatBMP, FormatGIF:
 		return decodeStandardBitmap(path, format, data, info.Size())
 	default:
@@ -281,6 +307,12 @@ func decodeThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGB
 		return MakePreview(img, maxSide), nil
 	}
 
+	if format == FormatWebPAnimated {
+		if frames, _, _, _, err := decodeWebPAnimationFrames(ctx, data, 1); err == nil && len(frames) > 0 {
+			return MakePreview(frames[0], maxSide), nil
+		}
+	}
+
 	if format == FormatJPEG || format == FormatJXR || format == FormatWebP {
 		if fast := decodeThumbFastNative(data, format, maxSide, 0); fast != nil {
 			return fast, nil
@@ -349,6 +381,9 @@ func DecodeSource(ctx context.Context, path string) (image.Image, Format, error)
 			return img, FormatRAW, err
 		}
 	}
+	if info, err := os.Stat(path); err == nil && info.Size() > maxDecodeFileBytes {
+		return nil, FormatUnknown, fmt.Errorf("image file size %d MB exceeds safe limit (%d MB)", info.Size()>>20, maxDecodeFileBytes>>20)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, FormatUnknown, err
@@ -379,6 +414,12 @@ func DecodeSource(ctx context.Context, path string) (image.Image, Format, error)
 	}
 
 	switch format {
+	case FormatWebPAnimated:
+		frames, _, _, _, err := decodeWebPAnimationFrames(ctx, data, 1)
+		if err != nil || len(frames) == 0 {
+			return nil, format, fmt.Errorf("decode animated WebP frame: %w", err)
+		}
+		return orientToNRGBA(frames[0], 1), format, nil
 	case FormatSVG:
 		svg, err := ui.ParseSVG(normalizeSVGData(data))
 		if err != nil {
@@ -406,6 +447,9 @@ func DecodeSource(ctx context.Context, path string) (image.Image, Format, error)
 		}
 		return applyEXIFOrientation(img, data), format, nil
 	default:
+		if err := checkImageConfigBounds(data); err != nil {
+			return nil, format, err
+		}
 		img, _, err := image.Decode(bytes.NewReader(data))
 		if err != nil {
 			return nil, format, err
@@ -439,7 +483,8 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 
 	// Fast Windows native SIMD WIC path for 8-bit SDR JPEG / PNG / WebP (3x-10x faster than scalar Go codecs).
 	if format == FormatJPEG || format == FormatPNG || format == FormatWebP {
-		if nativeRGBA, hasAlpha, channels := decodeFastNativeRGBA(data, format); nativeRGBA != nil {
+		if nativeRGBA, hasAlpha, channels, origW, origH := decodeFastNativeRGBACapped(data, format); nativeRGBA != nil {
+			colorProf := radiance.ApplyImageICC(nativeRGBA, data)
 			o := readEXIFOrientation(data)
 			if o <= 1 && fallbackOrient > 1 {
 				o = fallbackOrient
@@ -447,27 +492,43 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 			rgba := nativeRGBA
 			if o > 1 {
 				rgba = orientToRGBA(nativeRGBA, o)
+				if o >= 5 {
+					origW, origH = origH, origW
+				}
 			}
 			bmp := ui.NewBitmap(rgba)
 			w, h := bmp.Size()
+			oversized := origW > w || origH > h
 			asset := &Asset{
-				Path:        path,
-				Format:      format,
-				FormatLabel: string(format),
-				FileSize:    size,
-				Width:       w,
-				Height:      h,
-				BitDepth:    8,
-				HasAlpha:    hasAlpha,
-				Channels:    channels,
-				Bitmap:      bmp,
-				base:        rgba,
+				Path:         path,
+				Format:       format,
+				FormatLabel:  string(format),
+				FileSize:     size,
+				Width:        w,
+				Height:       h,
+				OrigWidth:    origW,
+				OrigHeight:   origH,
+				Oversized:    oversized,
+				BitDepth:     8,
+				HasAlpha:     hasAlpha,
+				Channels:     channels,
+				ColorProfile: colorProf,
+				Bitmap:       bmp,
+				base:         rgba,
+			}
+			if oversized {
+				asset.Warnings = append(asset.Warnings, fmt.Sprintf("GPU %dx%d", w, h))
 			}
 			previewSrc := asset.PrepareDisplayLevels()
 			asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
 			asset.Thumb = MakePreview(asset.Preview, 128)
 			return asset, nil
 		}
+	}
+
+	// Guard against compressed decompression bombs before allocating full decoded pixels.
+	if err := checkImageConfigBounds(data); err != nil {
+		return nil, err
 	}
 
 	// Single-decode pipeline: decode once via Go stdlib/x-image, orient & convert in parallel to
@@ -499,6 +560,9 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 	}
 
 	rgba := orientToRGBA(src, o)
+	colorProf := radiance.ApplyImageICC(rgba, data)
+	origW, origH := rgba.Rect.Dx(), rgba.Rect.Dy()
+	rgba, oversized := clampDisplayTextureRGBA(rgba)
 	bmp := ui.NewBitmap(rgba)
 	w, h := bmp.Size()
 
@@ -507,18 +571,25 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 		precision = orientImage(src, o)
 	}
 	asset := &Asset{
-		wideSource:  precision,
-		Path:        path,
-		Format:      format,
-		FormatLabel: string(format),
-		FileSize:    size,
-		Width:       w,
-		Height:      h,
-		BitDepth:    bitDepth,
-		HasAlpha:    hasAlpha,
-		Channels:    channels,
-		Bitmap:      bmp,
-		base:        rgba,
+		wideSource:   precision,
+		Path:         path,
+		Format:       format,
+		FormatLabel:  string(format),
+		FileSize:     size,
+		Width:        w,
+		Height:       h,
+		OrigWidth:    origW,
+		OrigHeight:   origH,
+		Oversized:    oversized,
+		BitDepth:     bitDepth,
+		HasAlpha:     hasAlpha,
+		Channels:     channels,
+		ColorProfile: colorProf,
+		Bitmap:       bmp,
+		base:         rgba,
+	}
+	if oversized {
+		asset.Warnings = append(asset.Warnings, fmt.Sprintf("GPU %dx%d", w, h))
 	}
 	previewSrc := asset.PrepareDisplayLevels()
 	asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
@@ -661,13 +732,23 @@ func decodeAnimatedGIF(path string, data []byte, size int64) (*Asset, error) {
 	if err != nil {
 		return nil, err
 	}
+	wrapped := WrapStreamAnimDecoder(dec, max(frameBudget(cfg), 24))
 	var thumb, preview *image.NRGBA
 	bitDepth, hasAlpha, channels := 8, true, 4
-	if first, _, err := image.Decode(bytes.NewReader(data)); err == nil {
-		bitDepth, hasAlpha, channels = inspectImageChannels(first, FormatGIFAnimated)
-		rgba := orientToRGBA(first, 1)
-		preview = MakePreview(rgba, PreviewMaxSide)
-		thumb = MakePreview(preview, 128)
+	if ins, ok := wrapped.(AnimInspector); ok && ins.FrameCount() > 0 {
+		if first := ins.FrameImageAt(0); first != nil {
+			rgba := orientToRGBA(first, 1)
+			preview = MakePreview(rgba, PreviewMaxSide)
+			thumb = MakePreview(preview, 128)
+		}
+	}
+	if thumb == nil {
+		if first, _, err := image.Decode(bytes.NewReader(data)); err == nil {
+			bitDepth, hasAlpha, channels = inspectImageChannels(first, FormatGIFAnimated)
+			rgba := orientToRGBA(first, 1)
+			preview = MakePreview(rgba, PreviewMaxSide)
+			thumb = MakePreview(preview, 128)
+		}
 	}
 	return &Asset{
 		Path:        path,
@@ -679,7 +760,7 @@ func decodeAnimatedGIF(path string, data []byte, size int64) (*Asset, error) {
 		BitDepth:    bitDepth,
 		HasAlpha:    hasAlpha,
 		Channels:    channels,
-		AnimDecoder: dec,
+		AnimDecoder: wrapped,
 		Thumb:       thumb,
 		Preview:     preview,
 	}, nil
@@ -694,13 +775,23 @@ func decodeAnimatedPNG(path string, data []byte, size int64) (*Asset, error) {
 	if err != nil {
 		return nil, err
 	}
+	wrapped := WrapStreamAnimDecoder(dec, max(frameBudget(cfg), 24))
 	var thumb, preview *image.NRGBA
 	bitDepth, hasAlpha, channels := 8, true, 4
-	if first, _, err := image.Decode(bytes.NewReader(data)); err == nil {
-		bitDepth, hasAlpha, channels = inspectImageChannels(first, FormatAPNG)
-		rgba := orientToRGBA(first, 1)
-		preview = MakePreview(rgba, PreviewMaxSide)
-		thumb = MakePreview(preview, 128)
+	if ins, ok := wrapped.(AnimInspector); ok && ins.FrameCount() > 0 {
+		if first := ins.FrameImageAt(0); first != nil {
+			rgba := orientToRGBA(first, 1)
+			preview = MakePreview(rgba, PreviewMaxSide)
+			thumb = MakePreview(preview, 128)
+		}
+	}
+	if thumb == nil {
+		if first, _, err := image.Decode(bytes.NewReader(data)); err == nil {
+			bitDepth, hasAlpha, channels = inspectImageChannels(first, FormatAPNG)
+			rgba := orientToRGBA(first, 1)
+			preview = MakePreview(rgba, PreviewMaxSide)
+			thumb = MakePreview(preview, 128)
+		}
 	}
 	return &Asset{
 		Path:        path,
@@ -712,7 +803,7 @@ func decodeAnimatedPNG(path string, data []byte, size int64) (*Asset, error) {
 		BitDepth:    bitDepth,
 		HasAlpha:    hasAlpha,
 		Channels:    channels,
-		AnimDecoder: dec,
+		AnimDecoder: wrapped,
 		Thumb:       thumb,
 		Preview:     preview,
 	}, nil
@@ -723,6 +814,8 @@ func AssetFromImage(path string, format Format, label string, size int64, img im
 	wide, _ := img.(*radiance.Image)
 	bitDepth, hasAlpha, channels := inspectImageChannels(img, format)
 	rgba := orientToRGBA(img, 1)
+	origW, origH := rgba.Rect.Dx(), rgba.Rect.Dy()
+	rgba, oversized := clampDisplayTextureRGBA(rgba)
 	bmp := ui.NewBitmap(rgba)
 	w, h := bmp.Size()
 	asset := &Asset{
@@ -732,12 +825,18 @@ func AssetFromImage(path string, format Format, label string, size int64, img im
 		FileSize:    size,
 		Width:       w,
 		Height:      h,
+		OrigWidth:   origW,
+		OrigHeight:  origH,
+		Oversized:   oversized,
 		BitDepth:    bitDepth,
 		HasAlpha:    hasAlpha,
 		Channels:    channels,
 		Bitmap:      bmp,
 		base:        rgba,
 		Linear:      wide,
+	}
+	if oversized {
+		asset.Warnings = append(asset.Warnings, fmt.Sprintf("GPU %dx%d", w, h))
 	}
 	previewSrc := asset.PrepareDisplayLevels()
 	asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
@@ -753,6 +852,26 @@ func AssetFromImage(path string, format Format, label string, size int64, img im
 		}
 	}
 	return asset
+}
+
+// applyAssetICC applies embedded ICC color management to an SDR asset's display bitmap & previews.
+func applyAssetICC(asset *Asset, rawData []byte) {
+	if asset == nil || asset.IsHDR() || asset.base == nil || len(rawData) == 0 {
+		return
+	}
+	cp := radiance.ApplyImageICC(asset.base, rawData)
+	if cp != "" {
+		asset.ColorProfile = cp
+	}
+	if cp != "" && radiance.ColorManagementEnabled() {
+		// Refresh GPU bitmap, mip levels, and previews from ICC-transformed pixels.
+		asset.Bitmap = ui.NewBitmap(asset.base)
+		asset.levels = nil
+		asset.levelBitmaps = nil
+		previewSrc := asset.PrepareDisplayLevels()
+		asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
+		asset.Thumb = MakePreview(asset.Preview, 128)
+	}
 }
 
 // AssetFromCICP wraps a PQ (transfer=16) or HLG (transfer=18) image without CPU float32 planes:

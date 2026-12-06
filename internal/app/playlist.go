@@ -32,6 +32,7 @@ var supportedExts = map[string]bool{
 
 	// L3 Professional Graphics Assets
 	".exr": true,
+	".psd": true,
 	".dds": true,
 	".tga": true,
 	".ico": true,
@@ -91,16 +92,116 @@ func SupportedExtensions() []string {
 	return out
 }
 
+// SortMode selects how images in a folder playlist are ordered.
+type SortMode uint8
+
+const (
+	SortByName    SortMode = iota // Natural filename order (default)
+	SortByModTime                 // File modification timestamp
+	SortBySize                    // File byte size
+	SortByType                    // File extension, then natural name
+)
+
+type fileSortEntry struct {
+	full    string
+	base    string
+	ext     string
+	modUnix int64
+	size    int64
+}
+
 // Playlist tracks the ordered list of images in the active directory.
 type Playlist struct {
-	dir   string
-	files []string
-	index int
+	dir      string
+	files    []string
+	index    int
+	sortMode SortMode
+	sortDesc bool
 }
 
 // NewPlaylist creates an empty playlist.
 func NewPlaylist() *Playlist {
 	return &Playlist{index: -1}
+}
+
+// SortMode returns the active folder sort criterion.
+func (p *Playlist) SortMode() SortMode { return p.sortMode }
+
+// SortDesc reports whether folder sorting is descending (e.g. newest first).
+func (p *Playlist) SortDesc() bool { return p.sortDesc }
+
+// SetSort updates the sort order and re-sorts the current playlist while keeping the active image selected.
+func (p *Playlist) SetSort(mode SortMode, desc bool) {
+	if mode > SortByType {
+		mode = SortByName
+	}
+	p.sortMode = mode
+	p.sortDesc = desc
+	if len(p.files) <= 1 {
+		return
+	}
+	cur := p.Current()
+	items := make([]fileSortEntry, len(p.files))
+	needStat := mode == SortByModTime || mode == SortBySize
+	for i, full := range p.files {
+		base := filepath.Base(full)
+		it := fileSortEntry{
+			full: full,
+			base: base,
+			ext:  strings.ToLower(filepath.Ext(base)),
+		}
+		if needStat {
+			if info, err := os.Stat(full); err == nil {
+				it.modUnix = info.ModTime().UnixNano()
+				it.size = info.Size()
+			}
+		}
+		items[i] = it
+	}
+	sortPlaylistEntries(items, mode, desc)
+	for i, it := range items {
+		p.files[i] = it.full
+		if cur != "" && strings.EqualFold(it.full, cur) {
+			p.index = i
+		}
+	}
+}
+
+func sortPlaylistEntries(items []fileSortEntry, mode SortMode, desc bool) {
+	sort.Slice(items, func(i, j int) bool {
+		var less bool
+		switch mode {
+		case SortByModTime:
+			if items[i].modUnix != items[j].modUnix {
+				less = items[i].modUnix < items[j].modUnix
+				if desc {
+					return !less
+				}
+				return less
+			}
+		case SortBySize:
+			if items[i].size != items[j].size {
+				less = items[i].size < items[j].size
+				if desc {
+					return !less
+				}
+				return less
+			}
+		case SortByType:
+			if items[i].ext != items[j].ext {
+				less = items[i].ext < items[j].ext
+				if desc {
+					return !less
+				}
+				return less
+			}
+		}
+		less = NaturalLess(items[i].base, items[j].base)
+		if desc {
+			return !less
+		}
+		return less
+	})
 }
 
 // Open loads either a single image file (scanning its parent directory) or a directory.
@@ -131,17 +232,14 @@ func (p *Playlist) Open(target string) (string, error) {
 		return "", err
 	}
 
-	type fileItem struct {
-		full string
-		base string
-	}
-	items := make([]fileItem, 0, len(entries))
+	items := make([]fileSortEntry, 0, len(entries))
 	selectedBase := filepath.Base(selected)
 	selectedFound := false
 	dirPrefix := dir
 	if !strings.HasSuffix(dirPrefix, string(os.PathSeparator)) {
 		dirPrefix += string(os.PathSeparator)
 	}
+	needStat := p.sortMode == SortByModTime || p.sortMode == SortBySize
 
 	for _, e := range entries {
 		if e.IsDir() {
@@ -154,7 +252,18 @@ func (p *Playlist) Open(target string) (string, error) {
 			if isSelected && !strings.EqualFold(full, selected) {
 				isSelected = false
 			}
-			items = append(items, fileItem{full: full, base: name})
+			it := fileSortEntry{
+				full: full,
+				base: name,
+				ext:  strings.ToLower(filepath.Ext(name)),
+			}
+			if needStat {
+				if fi, err := e.Info(); err == nil {
+					it.modUnix = fi.ModTime().UnixNano()
+					it.size = fi.Size()
+				}
+			}
+			items = append(items, it)
 			if isSelected {
 				selectedFound = true
 			}
@@ -162,16 +271,21 @@ func (p *Playlist) Open(target string) (string, error) {
 	}
 
 	if selected != "" && !selectedFound {
-		items = append(items, fileItem{full: selected, base: selectedBase})
+		it := fileSortEntry{full: selected, base: selectedBase, ext: strings.ToLower(filepath.Ext(selectedBase))}
+		if needStat {
+			if fi, err := os.Stat(selected); err == nil {
+				it.modUnix = fi.ModTime().UnixNano()
+				it.size = fi.Size()
+			}
+		}
+		items = append(items, it)
 	}
 
 	if len(items) == 0 {
 		return "", nil
 	}
 
-	sort.Slice(items, func(i, j int) bool {
-		return NaturalLess(items[i].base, items[j].base)
-	})
+	sortPlaylistEntries(items, p.sortMode, p.sortDesc)
 
 	files := make([]string, len(items))
 	p.index = 0
@@ -205,6 +319,110 @@ func (p *Playlist) Adopt(scanned *Playlist) {
 	p.dir = scanned.dir
 	p.files = scanned.files
 	p.index = scanned.index
+	p.sortMode = scanned.sortMode
+	p.sortDesc = scanned.sortDesc
+}
+
+// Refresh re-scans the current directory with the active sort mode, preserving selection
+// when the active image still exists. Returns (changed, activeRemoved).
+func (p *Playlist) Refresh() (changed bool, activeRemoved bool) {
+	if p.dir == "" {
+		return false, false
+	}
+	prevCur := p.Current()
+	prevIdx := p.index
+	prevFiles := p.files
+
+	fresh := &Playlist{sortMode: p.sortMode, sortDesc: p.sortDesc}
+	// Scan directory directly without forcing prevCur back in if it was deleted externally.
+	entries, err := os.ReadDir(p.dir)
+	if err != nil {
+		return false, false
+	}
+	dirPrefix := p.dir
+	if !strings.HasSuffix(dirPrefix, string(os.PathSeparator)) {
+		dirPrefix += string(os.PathSeparator)
+	}
+	needStat := p.sortMode == SortByModTime || p.sortMode == SortBySize
+	items := make([]fileSortEntry, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !IsSupportedExt(name) {
+			continue
+		}
+		it := fileSortEntry{
+			full: dirPrefix + name,
+			base: name,
+			ext:  strings.ToLower(filepath.Ext(name)),
+		}
+		if needStat {
+			if fi, err := e.Info(); err == nil {
+				it.modUnix = fi.ModTime().UnixNano()
+				it.size = fi.Size()
+			}
+		}
+		items = append(items, it)
+	}
+	sortPlaylistEntries(items, p.sortMode, p.sortDesc)
+	fresh.files = make([]string, len(items))
+	foundIdx := -1
+	for i, it := range items {
+		fresh.files[i] = it.full
+		if prevCur != "" && strings.EqualFold(it.full, prevCur) {
+			foundIdx = i
+		}
+	}
+
+	if len(fresh.files) == len(prevFiles) {
+		same := true
+		for i := range fresh.files {
+			if fresh.files[i] != prevFiles[i] {
+				same = false
+				break
+			}
+		}
+		if same {
+			return false, false
+		}
+	}
+
+	p.files = fresh.files
+	if len(p.files) == 0 {
+		p.index = -1
+		return true, prevCur != ""
+	}
+	if foundIdx >= 0 {
+		p.index = foundIdx
+		return true, false
+	}
+	if prevIdx >= len(p.files) {
+		prevIdx = len(p.files) - 1
+	}
+	if prevIdx < 0 {
+		prevIdx = 0
+	}
+	p.index = prevIdx
+	return true, prevCur != ""
+}
+
+// RenamePath updates an entry in-place after renaming a file on disk and re-sorts cleanly.
+func (p *Playlist) RenamePath(oldPath, newPath string) bool {
+	found := false
+	for i, f := range p.files {
+		if strings.EqualFold(f, oldPath) {
+			p.files[i] = newPath
+			found = true
+			break
+		}
+	}
+	if !found {
+		return false
+	}
+	p.SetSort(p.sortMode, p.sortDesc)
+	return true
 }
 
 // OpenList replaces the playlist with an explicit list of image paths.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -105,6 +106,21 @@ type AppUI struct {
 	pendingOpenPaths    []string
 	openChoiceRemember  bool
 
+	// Daily-driver modals, Gallery Grid, Slideshow & Output Resize UI state
+	renameOpen         bool
+	renameDraft        string
+	renameErr          string
+	confirmDeleteOpen  bool
+	galleryQuery       string
+	gallerySelected    int
+	galleryPage        int
+	slideshowLastTick  time.Time
+	saveStripEXIF      bool
+	resizeWDraft       string
+	resizeHDraft       string
+	resizeLockAspect   bool
+	animEditNotedPath  string
+
 	CompareHoldActive bool
 	origPillPressed   bool
 
@@ -171,13 +187,14 @@ func NewAppUI(state *app.State) *AppUI {
 	a.annotateUI.CustomV = 0.97
 	a.annotateUI.HexDraft = "#38BDF8"
 	a.adjustUI.curveDragKnot = -1
+	a.resizeLockAspect = true
 	notify := func() {
 		if state.Host != nil {
 			state.Host.Update(func() {})
 		}
 	}
 	a.metaStore = cache.NewMetaStore(notify)
-	a.thumbStore = cache.NewThumbStore(128, notify)
+	a.thumbStore = cache.NewThumbStore(320, notify)
 
 	a.drawImageHook = func(p *myui.Painter, _ myui.Rect, dst myui.Rect, asset *decoder.Asset) {
 		rec := a.Recipe
@@ -272,7 +289,7 @@ func NewAppUI(state *app.State) *AppUI {
 			a.openSaveChoiceModal(c)
 			return
 		}
-		a.saveEditedCopy(c)
+		a.openSaveAsModal(c)
 	}
 	a.onUndoShortcut = func(c *myui.Context) {
 		a.performUndo(c)
@@ -285,6 +302,36 @@ func NewAppUI(state *app.State) *AppUI {
 	state.OnOpenTargets = a.requestOpenTargets
 	state.OnEnterQuickEdit = func() {
 		a.Recipe.SplitCompare = false
+		if _, ast, _ := state.CurrentAsset(); ast != nil && ast.AnimDecoder != nil {
+			if p := ast.EnsurePlayer(); p != nil && p.Playing() {
+				p.Pause()
+			}
+			if a.animEditNotedPath != ast.Path {
+				a.animEditNotedPath = ast.Path
+				a.pushToast(a.tr().ToastAnimStaticNote)
+			}
+		}
+	}
+	state.OnFileReloaded = func(path string) {
+		a.metaStore.Invalidate(path)
+		a.thumbStore.Invalidate(path)
+		if a.stage.ambientPath == path {
+			a.stage.ambientPath = ""
+			a.stage.ambientBmp = nil
+		}
+		a.histCache.valid = false
+		a.annotateUI.clearMosaicCache()
+	}
+	state.OnFileRenamed = func(oldPath, newPath string) {
+		if sess, ok := a.sessionEdits[oldPath]; ok {
+			a.sessionEdits[newPath] = sess
+			delete(a.sessionEdits, oldPath)
+		}
+		if a.activeEditPath == oldPath {
+			a.activeEditPath = newPath
+		}
+		a.metaStore.Invalidate(oldPath)
+		a.thumbStore.Invalidate(oldPath)
 	}
 
 	prevHook := state.OnImageChanged
@@ -310,6 +357,8 @@ func NewAppUI(state *app.State) *AppUI {
 		a.zoom.closeAll()
 		a.historyPopoverOpen = false
 		a.cropUI.resetDrafts()
+		a.resizeWDraft = ""
+		a.resizeHDraft = ""
 		a.cropUI.rulerActive = false
 		a.cropUI.rulerDragging = false
 		a.adjustUI.autoActive = false
@@ -616,12 +665,13 @@ func (a *AppUI) performRedo(c *myui.Context) bool {
 func (a *AppUI) View(c *myui.Context) {
 	c.SetTheme(a.theme)
 
-	// Enable OS IME strictly when a text field (Command Palette or Text Annotation) takes focus;
+	// Enable OS IME strictly when a text field (Command Palette, Rename, Gallery Search, or Text Annotation) takes focus;
 	// keep IME disabled otherwise so single-key viewer shortcuts work seamlessly under Chinese IMEs!
-	c.Root().InputMethod(c.FocusTakesText() || a.annotateUI.EditingText)
+	c.Root().InputMethod(c.FocusTakesText() || a.annotateUI.EditingText || a.renameOpen)
 
 	st := a.State
 	st.ApplyPendingHydration()
+	a.tickSlideshow(c)
 	a.stage.lastRotation90 = st.Viewport.Rotation90
 	if a.activeEditPath == "" && st.Playlist.Current() != "" {
 		a.activeEditPath = st.Playlist.Current()
@@ -848,7 +898,20 @@ func (a *AppUI) View(c *myui.Context) {
 			a.buildPaletteHook(c)
 		}
 
-		// Save / Save As / Don't Save confirmation sheet (on Done or Sidebar Save)
+		// Thumbnail Gallery Grid overlay (G)
+		if st.GalleryOpen {
+			a.buildGalleryOverlay(c)
+		}
+
+		// Rename File modal (F2) & Optional Delete Confirmation modal
+		if a.renameOpen {
+			a.buildRenameModal(c)
+		}
+		if a.confirmDeleteOpen {
+			a.buildConfirmDeleteModal(c)
+		}
+
+		// Save / Save As / Don't Save confirmation sheet (on Done, Switch, Close, or Sidebar Save)
 		if a.savePrompt != savePromptNone {
 			a.buildSaveConfirmModal(c)
 		}
@@ -1003,6 +1066,14 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		a.copyColorRecipe(c)
 		return
 	}
+	if a.matchShortcut(c, app.ShortcutCopyFile, false) {
+		a.copyCurrentFileToClipboard(c)
+		return
+	}
+	if a.matchShortcut(c, app.ShortcutPrint, false) {
+		a.printCurrentImage(c)
+		return
+	}
 	if a.matchShortcut(c, app.ShortcutCopyImage, false) {
 		if a.onCopyShortcut != nil {
 			a.onCopyShortcut(c)
@@ -1035,6 +1106,16 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	// Escape cleanly unwinds one level up
 	if c.Shortcut(0, myui.KeyEscape) && !c.ShortcutRepeated() {
 		switch {
+		case a.renameOpen:
+			a.renameOpen = false
+			a.renameErr = ""
+		case a.confirmDeleteOpen:
+			a.confirmDeleteOpen = false
+		case st.GalleryOpen:
+			st.GalleryOpen = false
+		case st.SlideshowActive:
+			st.SlideshowActive = false
+			st.SlideshowPaused = false
 		case len(a.pendingOpenPaths) > 0:
 			a.pendingOpenPaths = nil
 			a.openChoiceRemember = false
@@ -1085,7 +1166,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	}
 
 	// Never hijack stage/workspace shortcuts while typing inside a text field or browsing modal screens
-	if c.FocusTakesText() || a.annotateUI.EditingText || st.PaletteOpen || st.SettingsOpen || a.ctxMenuOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 {
+	if c.FocusTakesText() || a.annotateUI.EditingText || a.renameOpen || a.confirmDeleteOpen || st.GalleryOpen || st.PaletteOpen || st.SettingsOpen || a.ctxMenuOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 {
 		return
 	}
 
@@ -1170,8 +1251,39 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutTrashFile, false) {
-		a.trashCurrentImage(c)
+		a.requestTrashCurrent(c)
 		return
+	}
+	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutRenameFile, false) {
+		a.openRenameModal()
+		return
+	}
+	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutRefresh, false) {
+		a.refreshFolderAndCurrent(c)
+		return
+	}
+	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutGallery, false) && st.HasImage() {
+		a.openGallery()
+		return
+	}
+	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutSlideshow, false) && st.HasImage() {
+		a.toggleSlideshow(c)
+		return
+	}
+	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutTogglePlay, false) {
+		if a.togglePlayPause(c) {
+			return
+		}
+	}
+	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutPrevFrame, true) {
+		if a.stepAnimOrPage(-1) {
+			return
+		}
+	}
+	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutNextFrame, true) {
+		if a.stepAnimOrPage(+1) {
+			return
+		}
 	}
 
 	// [ and ]: step active Brush / Eraser size by ±2 in Annotation Workspace
@@ -1661,13 +1773,20 @@ func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
 	rot90 := a.State.Viewport.Rotation90
 	anns := a.Annotations.Clone().Items
 	tr := a.tr()
+	animFrame := a.captureCurrentAnimFrame()
 
 	c.Toast(tr.ToastCopyingImg)
 	go func() {
-		src, _, err := decoder.DecodeSource(context.Background(), curPath)
-		if err != nil {
-			a.pushToastError(tr.ToastCopyFailed + err.Error())
-			return
+		var src image.Image
+		var err error
+		if animFrame != nil {
+			src = animFrame
+		} else {
+			src, _, err = decoder.DecodeSource(context.Background(), curPath)
+			if err != nil {
+				a.pushToastError(tr.ToastCopyFailed + err.Error())
+				return
+			}
 		}
 		rendered := editor.RenderOutput(src, recipe, rot90, anns)
 		pngBytes, err := editor.EncodeClipboardPNG(rendered)
@@ -1684,6 +1803,10 @@ func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
 }
 
 func (a *AppUI) saveEditedCopy(c *myui.Context) {
+	a.saveEditedCopyWithOpts(c, !a.State.Settings.PreserveMetadata)
+}
+
+func (a *AppUI) saveEditedCopyWithOpts(_ *myui.Context, stripEXIF bool) {
 	a.commitPendingCropIfActive()
 	curPath := a.State.Playlist.Current()
 	if curPath == "" || a.State.Host == nil {
@@ -1693,8 +1816,10 @@ func (a *AppUI) saveEditedCopy(c *myui.Context) {
 	rot90 := a.State.Viewport.Rotation90
 	anns := a.Annotations.Clone().Items
 	jpegQ := a.State.Settings.JPEGQuality
+	visualEdited := recipe.HasColorEdits() || recipe.HasGeometryEdits() || recipe.HasResizeEdits() || len(anns) > 0
 	suggested := a.suggestCopyPath(curPath)
 	tr := a.tr()
+	animFrame := a.captureCurrentAnimFrame()
 
 	a.State.Host.SaveFileDialog(suggested, func(dstPath string) {
 		if dstPath == "" {
@@ -1702,13 +1827,44 @@ func (a *AppUI) saveEditedCopy(c *myui.Context) {
 		}
 		a.pushToast(tr.ToastSavingCopy)
 		go func() {
-			src, _, err := decoder.DecodeSource(context.Background(), curPath)
-			if err != nil {
-				a.pushToastError(tr.ToastSaveFailed + err.Error())
-				return
+			dstExt := strings.ToLower(filepath.Ext(dstPath))
+			srcExt := strings.ToLower(filepath.Ext(curPath))
+			// Bit-exact lossless JPEG rotation/flip when saving JPEG -> JPEG with only discrete orientation edits
+			// and the user did not opt to strip EXIF metadata.
+			if !stripEXIF && animFrame == nil && (srcExt == ".jpg" || srcExt == ".jpeg") && (dstExt == ".jpg" || dstExt == ".jpeg") &&
+				recipe.CanLosslessRotateFlip(rot90, len(anns)) {
+				if rawSrc, rerr := os.ReadFile(curPath); rerr == nil {
+					if rotated, ok := editor.TryLosslessJPEGRotate(rawSrc, rot90, recipe.FlipH, recipe.FlipV); ok {
+						savedPath, err := editor.SaveCopyAtomic(curPath, dstPath, rotated)
+						if err != nil {
+							a.pushToastError(tr.ToastSaveFailed + err.Error())
+							return
+						}
+						a.pushToast(fmt.Sprintf(tr.ToastLosslessRotFmt, filepath.Base(savedPath)))
+						return
+					}
+				}
+			}
+
+			var src image.Image
+			var err error
+			if animFrame != nil {
+				src = animFrame
+			} else {
+				src, _, err = decoder.DecodeSource(context.Background(), curPath)
+				if err != nil {
+					a.pushToastError(tr.ToastSaveFailed + err.Error())
+					return
+				}
 			}
 			rendered := editor.RenderOutput(src, recipe, rot90, anns)
-			data, err := editor.EncodeBytesWithQuality(rendered, filepath.Ext(dstPath), jpegQ)
+			data, err := editor.EncodeWithOptions(rendered, filepath.Ext(dstPath), editor.ExportOptions{
+				Quality:          jpegQ,
+				PreserveMetadata: !stripEXIF,
+				StripEXIF:        stripEXIF,
+				StripThumbnail:   visualEdited,
+				SourcePath:       curPath,
+			})
 			if err != nil {
 				a.pushToastError(tr.ToastSaveFailed + err.Error())
 				return
@@ -1728,10 +1884,14 @@ func (a *AppUI) saveOverwriteCurrent(c *myui.Context) {
 		a.saveEditedCopy(c)
 		return
 	}
-	a.saveOverwriteCurrentThen(c, nil)
+	a.saveOverwriteCurrentWithOpts(c, nil, !a.State.Settings.PreserveMetadata)
 }
 
 func (a *AppUI) saveOverwriteCurrentThen(c *myui.Context, onDone func()) {
+	a.saveOverwriteCurrentWithOpts(c, onDone, !a.State.Settings.PreserveMetadata)
+}
+
+func (a *AppUI) saveOverwriteCurrentWithOpts(c *myui.Context, onDone func(), stripEXIF bool) {
 	a.commitPendingCropIfActive()
 	curPath := a.State.Playlist.Current()
 	if curPath == "" {
@@ -1750,6 +1910,8 @@ func (a *AppUI) saveOverwriteCurrentThen(c *myui.Context, onDone func()) {
 	rot90 := a.State.Viewport.Rotation90
 	anns := a.Annotations.Clone().Items
 	jpegQ := a.State.Settings.JPEGQuality
+	visualEdited := recipe.HasColorEdits() || recipe.HasGeometryEdits() || recipe.HasResizeEdits() || len(anns) > 0
+	animFrame := a.captureCurrentAnimFrame()
 
 	if c != nil {
 		c.Toast(tr.ToastSavingCopy)
@@ -1757,20 +1919,48 @@ func (a *AppUI) saveOverwriteCurrentThen(c *myui.Context, onDone func()) {
 		a.pushToast(tr.ToastSavingCopy)
 	}
 	go func() {
-		src, _, err := decoder.DecodeSource(context.Background(), curPath)
-		if err != nil {
-			a.pushToastError(tr.ToastSaveFailed + err.Error())
-			return
+		var data []byte
+		var lossless bool
+		extLow := strings.ToLower(ext)
+		if !stripEXIF && animFrame == nil && (extLow == ".jpg" || extLow == ".jpeg") && recipe.CanLosslessRotateFlip(rot90, len(anns)) {
+			if rawSrc, rerr := os.ReadFile(curPath); rerr == nil {
+				if rotated, ok := editor.TryLosslessJPEGRotate(rawSrc, rot90, recipe.FlipH, recipe.FlipV); ok {
+					data = rotated
+					lossless = true
+				}
+			}
 		}
-		if _, hdr := src.(*radiance.Image); hdr && !strings.EqualFold(ext, ".png") {
-			a.pushToastError(tr.ToastSaveFailed + "HDR → PNG")
-			return
+		if data == nil {
+			var src image.Image
+			var err error
+			if animFrame != nil {
+				src = animFrame
+			} else {
+				src, _, err = decoder.DecodeSource(context.Background(), curPath)
+				if err != nil {
+					a.pushToastError(tr.ToastSaveFailed + err.Error())
+					return
+				}
+			}
+			if _, hdr := src.(*radiance.Image); hdr && !strings.EqualFold(ext, ".png") {
+				a.pushToastError(tr.ToastSaveFailed + "HDR → PNG")
+				return
+			}
+			rendered := editor.RenderOutput(src, recipe, rot90, anns)
+			data, err = editor.EncodeWithOptions(rendered, ext, editor.ExportOptions{
+				Quality:          jpegQ,
+				PreserveMetadata: !stripEXIF,
+				StripEXIF:        stripEXIF,
+				StripThumbnail:   visualEdited,
+				SourcePath:       curPath,
+			})
+			if err != nil {
+				a.pushToastError(tr.ToastSaveFailed + err.Error())
+				return
+			}
 		}
-		rendered := editor.RenderOutput(src, recipe, rot90, anns)
-		data, err := editor.EncodeBytesWithQuality(rendered, ext, jpegQ)
-		if err != nil {
-			a.pushToastError(tr.ToastSaveFailed + err.Error())
-			return
+		if a.State.Watcher != nil {
+			a.State.Watcher.SuppressPath(curPath, 2*time.Second)
 		}
 		if err := editor.SaveOverwriteAtomic(curPath, data); err != nil {
 			a.pushToastError(tr.ToastSaveFailed + err.Error())
@@ -1806,6 +1996,22 @@ func (a *AppUI) saveOverwriteCurrentThen(c *myui.Context, onDone func()) {
 		} else {
 			finish()
 		}
-		a.pushToast(fmt.Sprintf(tr.ToastSavedOrigFmt, filepath.Base(curPath)))
+		if lossless {
+			a.pushToast(fmt.Sprintf(tr.ToastLosslessRotFmt, filepath.Base(curPath)))
+		} else {
+			a.pushToast(fmt.Sprintf(tr.ToastSavedOrigFmt, filepath.Base(curPath)))
+		}
 	}()
+}
+
+func (a *AppUI) captureCurrentAnimFrame() image.Image {
+	_, asset, _ := a.State.CurrentAsset()
+	if asset == nil || asset.AnimDecoder == nil {
+		return nil
+	}
+	var pos time.Duration
+	if asset.Player != nil {
+		pos = asset.Player.Position()
+	}
+	return asset.CurrentAnimFrame(pos)
 }

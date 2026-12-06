@@ -3,6 +3,7 @@ package decoder
 import (
 	"image"
 	"sync/atomic"
+	"time"
 
 	"aicsiy/internal/radiance"
 
@@ -13,27 +14,29 @@ import (
 type Format string
 
 const (
-	FormatUnknown     Format = "unknown"
-	FormatPNG         Format = "PNG"
-	FormatAPNG        Format = "APNG"
-	FormatJPEG        Format = "JPEG"
-	FormatGIF         Format = "GIF"
-	FormatGIFAnimated Format = "GIF (Anim)"
-	FormatWebP        Format = "WebP"
-	FormatBMP         Format = "BMP"
-	FormatTIFF        Format = "TIFF"
-	FormatSVG         Format = "SVG"
-	FormatAVIF        Format = "AVIF"
-	FormatHEIC        Format = "HEIC"
-	FormatJXL         Format = "JPEG XL"
-	FormatEXR         Format = "OpenEXR"
-	FormatDDS         Format = "DDS"
-	FormatTGA         Format = "TGA"
-	FormatICO         Format = "ICO"
-	FormatQOI         Format = "QOI"
-	FormatKRA         Format = "Krita"
-	FormatJXR         Format = "JPEG XR"
-	FormatRAW         Format = "RAW"
+	FormatUnknown      Format = "unknown"
+	FormatPNG          Format = "PNG"
+	FormatAPNG         Format = "APNG"
+	FormatJPEG         Format = "JPEG"
+	FormatGIF          Format = "GIF"
+	FormatGIFAnimated  Format = "GIF (Anim)"
+	FormatWebP         Format = "WebP"
+	FormatWebPAnimated Format = "WebP (Anim)"
+	FormatBMP          Format = "BMP"
+	FormatTIFF         Format = "TIFF"
+	FormatSVG          Format = "SVG"
+	FormatAVIF         Format = "AVIF"
+	FormatHEIC         Format = "HEIC"
+	FormatJXL          Format = "JPEG XL"
+	FormatEXR          Format = "OpenEXR"
+	FormatPSD          Format = "PSD"
+	FormatDDS          Format = "DDS"
+	FormatTGA          Format = "TGA"
+	FormatICO          Format = "ICO"
+	FormatQOI          Format = "QOI"
+	FormatKRA          Format = "Krita"
+	FormatJXR          Format = "JPEG XR"
+	FormatRAW          Format = "RAW"
 )
 
 // GainMapSpec holds ISO 21496-1 gain map metadata and GPU texture for live HDR reconstruction.
@@ -69,9 +72,21 @@ type Asset struct {
 	Player      *ui.VideoPlayer // Lazily initialized on main UI thread from AnimDecoder
 
 	// Optional metadata / diagnostics
+	ColorProfile   string // Embedded ICC profile description (e.g. "Display P3", "Adobe RGB (1998)")
 	SVGUnsupported []string
 	Warnings       []string
 	PreviewOnly    bool // True when decoded from embedded RAW JPEG preview
+
+	// Multi-page / multi-frame static container support (multi-page TIFF, multi-size ICO)
+	PageIndex int
+	PageCount int
+	PageDatas [][]byte // Optional per-page payloads or lazy page decoder hook
+	loadPage  func(page int) (*Asset, error)
+
+	// True source dimensions when Oversized display downsampling is active (DisplayW/H <= GPU cap)
+	OrigWidth  int
+	OrigHeight int
+	Oversized  bool
 
 	// Small downsampled thumbnail (<=128px) retained for fast Oklab palette extraction,
 	// live histograms, filmstrip, and live mosaic preview without keeping multi-MB buffers alive.
@@ -100,7 +115,75 @@ type Asset struct {
 	tileOrder      [][3]int
 	svgLevel       *ui.Bitmap
 	svgLevelSide   int
+	animSnapIdx  int
+	animSnapBmp  *ui.Bitmap
 	pixelsReleased atomic.Bool
+}
+
+// SourceDimensions returns the original full-resolution pixel dimensions (even if GPU display was safely capped).
+func (a *Asset) SourceDimensions() (int, int) {
+	if a == nil {
+		return 0, 0
+	}
+	if a.OrigWidth > 0 && a.OrigHeight > 0 {
+		return a.OrigWidth, a.OrigHeight
+	}
+	return a.Width, a.Height
+}
+
+// AnimInfo returns the frame-level AnimInspector if supported by this asset's animated decoder.
+func (a *Asset) AnimInfo() AnimInspector {
+	if a == nil || a.AnimDecoder == nil {
+		return nil
+	}
+	ins, _ := a.AnimDecoder.(AnimInspector)
+	return ins
+}
+
+// CurrentAnimFrame returns the image.Image of the active frame at playback timestamp pos.
+func (a *Asset) CurrentAnimFrame(pos time.Duration) image.Image {
+	if a == nil || a.AnimDecoder == nil {
+		return nil
+	}
+	if ins, ok := a.AnimDecoder.(AnimInspector); ok {
+		return ins.FrameImageAt(ins.FrameIndexAt(pos))
+	}
+	if tr, ok := a.AnimDecoder.(*trackingAnimDecoder); ok {
+		return tr.CurrentSnapshot()
+	}
+	return a.Preview
+}
+
+// EnsureAnimStaticBitmap returns a GPU Bitmap of the current animated frame so Quick Edit /
+// Annotate shaders render live on paused animated GIF/APNG/WebP/AVIF/JXL frames.
+func (a *Asset) EnsureAnimStaticBitmap(pos time.Duration) *ui.Bitmap {
+	if a == nil {
+		return nil
+	}
+	if a.AnimDecoder == nil {
+		return a.Bitmap
+	}
+	idx := -1
+	if ins, ok := a.AnimDecoder.(AnimInspector); ok {
+		idx = ins.FrameIndexAt(pos)
+		if a.animSnapBmp != nil && a.animSnapIdx == idx {
+			return a.animSnapBmp
+		}
+		if fr := ins.FrameImageAt(idx); fr != nil {
+			a.animSnapBmp = ui.NewBitmap(orientToRGBA(fr, 1))
+			a.animSnapIdx = idx
+			return a.animSnapBmp
+		}
+	}
+	if a.animSnapBmp != nil {
+		return a.animSnapBmp
+	}
+	if fr := a.CurrentAnimFrame(pos); fr != nil {
+		a.animSnapBmp = ui.NewBitmap(orientToRGBA(fr, 1))
+		a.animSnapIdx = idx
+		return a.animSnapBmp
+	}
+	return a.EnsurePreviewBitmap()
 }
 
 // IsHDR reports whether this asset carries scene-linear, PQ/HLG, or Gain-Map HDR dynamic range.

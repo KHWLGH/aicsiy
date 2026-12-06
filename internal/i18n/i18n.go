@@ -614,6 +614,84 @@ type Strings struct {
 	ScZoomIn           string
 	ScZoomOut          string
 	ScCloseWindow      string
+
+	// Daily-Driver Features (Sort, File Ops, Color Management, Export, Animation, Gallery, Slideshow)
+	SortHeading             string
+	SortByName              string
+	SortByModTime           string
+	SortBySize              string
+	SortByType              string
+	SortAsc                 string
+	SortDesc                string
+	MenuSortBy              string
+	MenuTransformSub        string
+	MenuCopySub             string
+	MenuSaveAs              string
+	MenuMoreSub             string
+	MenuRenameFile          string
+	MenuCopyFile            string
+	MenuSetWallpaper        string
+	MenuPrintImage          string
+	MenuOpenWith            string
+	MenuRefreshFolder       string
+	MenuGallery             string
+	MenuSlideshow           string
+	RenameTitle             string
+	RenamePlaceholder       string
+	RenameConfirmBtn        string
+	ConfirmDeleteTitle      string
+	ConfirmDeleteDescFmt    string
+	ConfirmDeleteBtn        string
+	ToastRenamedFmt         string
+	ToastRenameFailed       string
+	ToastCopyFileClip       string
+	ToastWallpaperSet       string
+	ToastWallpaperFail      string
+	ToastPrintStarted       string
+	ToastPrintFailed        string
+	ToastOpenWithFail       string
+	ToastRefreshed          string
+	ToastLosslessRotFmt     string
+	ToastAnimStaticNote     string
+	ResizeHeading           string
+	ResizeResetBtn          string
+	ResizeApplyTip          string
+	SetColorMgmtTitle       string
+	SetPreserveMetaTitle    string
+	SetConfirmDelTitle      string
+	SetSlideshowSecTitle    string
+	BtnOpenDefaultApps      string
+	AboutOpenLogsBtn        string
+	GalleryTitle            string
+	GallerySearchHint       string
+	GalleryCountFmt         string
+	GalleryPageFmt          string
+	SlideshowBadgeFmt       string
+	SlideshowPaused         string
+	AnimPlayTip             string
+	AnimPauseTip            string
+	AnimPrevFrameTip        string
+	AnimNextFrameTip        string
+	AnimFrameFmt            string
+	PageLabelFmt            string
+	PagePrevTip             string
+	PageNextTip             string
+	SavePromptSaveAsTitle   string
+	SavePromptSaveAsDescFmt string
+	SaveStripEXIFLabel      string
+	SaveStripEXIFHint       string
+	SavePromptMultiDescFmt  string
+	SaveJumpUnsavedBtn      string
+	DiscardAllBtn           string
+	ScGallery               string
+	ScSlideshow             string
+	ScRenameFile            string
+	ScRefresh               string
+	ScCopyFile              string
+	ScPrint                 string
+	ScTogglePlay            string
+	ScPrevFrame             string
+	ScNextFrame             string
 }
 
 var zhStrings = Strings{
@@ -1134,8 +1212,8 @@ var zhStrings = Strings{
 	SetExportFmtTitle:  "默认另存格式",
 	SetExportFmtDesc:   "保存编辑副本时的首选编码格式",
 	ExportFmtAuto:      "跟随原图",
-	SetJpegQualTitle:   "JPEG 导出品质",
-	SetJpegQualDesc:    "导出 JPG 时的有损压缩质量百分比",
+	SetJpegQualTitle:   "有损导出品质",
+	SetJpegQualDesc:    "导出 JPEG / AVIF / JXL / HEIC 时的压缩品质（WebP 为纯无损）",
 	SetFormatsHeading:  "支持图像格式",
 	SetResetDefaults:   "恢复默认设置",
 	ToastSettingsReset: "已恢复默认设置",
@@ -1163,6 +1241,83 @@ var zhStrings = Strings{
 	ScZoomIn:           "放大画面",
 	ScZoomOut:          "缩小画面",
 	ScCloseWindow:      "关闭当前窗口",
+
+	SortHeading:             "排序方式",
+	SortByName:              "文件名",
+	SortByModTime:           "修改时间",
+	SortBySize:              "文件大小",
+	SortByType:              "文件类型",
+	SortAsc:                 "升序",
+	SortDesc:                "降序",
+	MenuSortBy:              "文件夹排序",
+	MenuTransformSub:        "旋转与翻转",
+	MenuCopySub:             "复制",
+	MenuSaveAs:              "另存为...",
+	MenuMoreSub:             "更多",
+	MenuRenameFile:          "重命名...",
+	MenuCopyFile:            "复制文件",
+	MenuSetWallpaper:        "设为桌面壁纸",
+	MenuPrintImage:          "打印图片...",
+	MenuOpenWith:            "用其他应用打开...",
+	MenuRefreshFolder:       "刷新目录 / 重新加载",
+	MenuGallery:             "缩略图网格视图",
+	MenuSlideshow:           "幻灯片放映",
+	RenameTitle:             "重命名图片",
+	RenamePlaceholder:       "输入新文件名...",
+	RenameConfirmBtn:        "重命名",
+	ConfirmDeleteTitle:      "移至回收站？",
+	ConfirmDeleteDescFmt:    "确定要将「%s」移至系统回收站吗？",
+	ConfirmDeleteBtn:        "移至回收站",
+	ToastRenamedFmt:         "已重命名为 %s",
+	ToastRenameFailed:       "重命名失败：",
+	ToastCopyFileClip:       "已复制原文件到剪贴板",
+	ToastWallpaperSet:       "已设为桌面壁纸",
+	ToastWallpaperFail:      "设置壁纸失败：",
+	ToastPrintStarted:       "已调用系统打印",
+	ToastPrintFailed:        "打印失败：",
+	ToastOpenWithFail:       "打开方式调用失败：",
+	ToastRefreshed:          "已刷新当前目录与画面",
+	ToastLosslessRotFmt:     "已无损旋转保存 %s（完整保留 EXIF）",
+	ToastAnimStaticNote:     "动图编辑仅导出当前暂停帧为静态图",
+	ResizeHeading:           "输出尺寸 (Resize)",
+	ResizeResetBtn:          "原始尺寸",
+	ResizeApplyTip:          "应用目标导出分辨率",
+	SetColorMgmtTitle:       "色彩管理 (ICC)",
+	SetPreserveMetaTitle:    "导出默认保留 EXIF 元数据",
+	SetConfirmDelTitle:      "删除前二次确认",
+	SetSlideshowSecTitle:    "幻灯片间隔",
+	BtnOpenDefaultApps:      "系统默认应用",
+	AboutOpenLogsBtn:        "查看崩溃日志",
+	GalleryTitle:            "图库网格",
+	GallerySearchHint:       "筛选当前文件夹图片...",
+	GalleryCountFmt:         "%d 张图片",
+	GalleryPageFmt:          "第 %d/%d 页",
+	SlideshowBadgeFmt:       "幻灯片 · %ds",
+	SlideshowPaused:         "已暂停",
+	AnimPlayTip:             "播放动图 (Space)",
+	AnimPauseTip:            "暂停动图 (Space)",
+	AnimPrevFrameTip:        "上一帧 (,)",
+	AnimNextFrameTip:        "下一帧 (.)",
+	AnimFrameFmt:            "帧 %d/%d",
+	PageLabelFmt:            "第 %d/%d 页",
+	PagePrevTip:             "上一页 (,)",
+	PageNextTip:             "下一页 (.)",
+	SavePromptSaveAsTitle:   "另存为副本",
+	SavePromptSaveAsDescFmt: "导出「%s」的新副本（不修改原图）。",
+	SaveStripEXIFLabel:      "去除 EXIF / GPS 等隐私元数据",
+	SaveStripEXIFHint:       "仅对本次保存生效，不保存不会更改原图（仍保留 ICC 色彩配置）",
+	SavePromptMultiDescFmt:  "当前会话共有 %d 张未保存编辑的图片（含「%s」）。",
+	SaveJumpUnsavedBtn:      "切到下一张未保存图片",
+	DiscardAllBtn:           "全部放弃并继续",
+	ScGallery:               "切换缩略图网格",
+	ScSlideshow:             "开始 / 停止幻灯片",
+	ScRenameFile:            "重命名当前图片",
+	ScRefresh:               "刷新目录与图片",
+	ScCopyFile:              "复制原文件",
+	ScPrint:                 "打印图片",
+	ScTogglePlay:            "播放 / 暂停动图或幻灯片",
+	ScPrevFrame:             "上一帧 / 上一页",
+	ScNextFrame:             "下一帧 / 下一页",
 }
 
 var enStrings = Strings{
@@ -1683,8 +1838,8 @@ var enStrings = Strings{
 	SetExportFmtTitle:  "Default Format",
 	SetExportFmtDesc:   "Preferred file format when saving an edited copy",
 	ExportFmtAuto:      "Auto",
-	SetJpegQualTitle:   "JPEG Quality",
-	SetJpegQualDesc:    "Compression quality percentage for JPEG exports",
+	SetJpegQualTitle:   "Lossy Quality",
+	SetJpegQualDesc:    "Compression quality for JPEG / AVIF / JXL / HEIC exports (WebP is lossless)",
 	SetFormatsHeading:  "Supported Formats",
 	SetResetDefaults:   "Restore Defaults",
 	ToastSettingsReset: "Restored factory default settings",
@@ -1712,6 +1867,83 @@ var enStrings = Strings{
 	ScZoomIn:           "Zoom In",
 	ScZoomOut:          "Zoom Out",
 	ScCloseWindow:      "Close Window",
+
+	SortHeading:             "Sort Order",
+	SortByName:              "Name",
+	SortByModTime:           "Date Modified",
+	SortBySize:              "File Size",
+	SortByType:              "File Type",
+	SortAsc:                 "Ascending",
+	SortDesc:                "Descending",
+	MenuSortBy:              "Sort Folder",
+	MenuTransformSub:        "Rotate & Flip",
+	MenuCopySub:             "Copy",
+	MenuSaveAs:              "Save As...",
+	MenuMoreSub:             "More",
+	MenuRenameFile:          "Rename...",
+	MenuCopyFile:            "Copy File",
+	MenuSetWallpaper:        "Set as Wallpaper",
+	MenuPrintImage:          "Print Image...",
+	MenuOpenWith:            "Open With...",
+	MenuRefreshFolder:       "Refresh / Reload",
+	MenuGallery:             "Thumbnail Grid",
+	MenuSlideshow:           "Slideshow",
+	RenameTitle:             "Rename Image",
+	RenamePlaceholder:       "Enter new filename...",
+	RenameConfirmBtn:        "Rename",
+	ConfirmDeleteTitle:      "Move to Recycle Bin?",
+	ConfirmDeleteDescFmt:    "Move \"%s\" to the Recycle Bin?",
+	ConfirmDeleteBtn:        "Move to Trash",
+	ToastRenamedFmt:         "Renamed to %s",
+	ToastRenameFailed:       "Rename failed: ",
+	ToastCopyFileClip:       "Copied file to clipboard",
+	ToastWallpaperSet:       "Set as desktop wallpaper",
+	ToastWallpaperFail:      "Wallpaper failed: ",
+	ToastPrintStarted:       "Opened system print dialog",
+	ToastPrintFailed:        "Print failed: ",
+	ToastOpenWithFail:       "Open With failed: ",
+	ToastRefreshed:          "Refreshed folder & image",
+	ToastLosslessRotFmt:     "Losslessly rotated %s (EXIF preserved)",
+	ToastAnimStaticNote:     "Editing an animated image exports the paused frame",
+	ResizeHeading:           "Export Resize",
+	ResizeResetBtn:          "Original Size",
+	ResizeApplyTip:          "Apply target export dimensions",
+	SetColorMgmtTitle:       "Color Management (ICC)",
+	SetPreserveMetaTitle:    "Keep EXIF Metadata by Default",
+	SetConfirmDelTitle:      "Confirm Before Delete",
+	SetSlideshowSecTitle:    "Slideshow Interval",
+	BtnOpenDefaultApps:      "Default Apps",
+	AboutOpenLogsBtn:        "Crash Logs",
+	GalleryTitle:            "Gallery Grid",
+	GallerySearchHint:       "Filter images in folder...",
+	GalleryCountFmt:         "%d images",
+	GalleryPageFmt:          "Page %d/%d",
+	SlideshowBadgeFmt:       "Slideshow · %ds",
+	SlideshowPaused:         "Paused",
+	AnimPlayTip:             "Play Animation (Space)",
+	AnimPauseTip:            "Pause Animation (Space)",
+	AnimPrevFrameTip:        "Previous Frame (,)",
+	AnimNextFrameTip:        "Next Frame (.)",
+	AnimFrameFmt:            "Frame %d/%d",
+	PageLabelFmt:            "Page %d/%d",
+	PagePrevTip:             "Previous Page (,)",
+	PageNextTip:             "Next Page (.)",
+	SavePromptSaveAsTitle:   "Save As Copy",
+	SavePromptSaveAsDescFmt: "Export a new copy of \"%s\" without modifying the original.",
+	SaveStripEXIFLabel:      "Strip EXIF / GPS privacy metadata",
+	SaveStripEXIFHint:       "Applies to this save only; original stays untouched (ICC kept)",
+	SavePromptMultiDescFmt:  "%d images have unsaved edits in this session (including \"%s\").",
+	SaveJumpUnsavedBtn:      "Jump to Next Unsaved",
+	DiscardAllBtn:           "Discard All & Continue",
+	ScGallery:               "Toggle Gallery Grid",
+	ScSlideshow:             "Start / Stop Slideshow",
+	ScRenameFile:            "Rename Current Image",
+	ScRefresh:               "Refresh Folder & Image",
+	ScCopyFile:              "Copy File Object",
+	ScPrint:                 "Print Image",
+	ScTogglePlay:            "Play / Pause Animation or Slideshow",
+	ScPrevFrame:             "Previous Frame / Page",
+	ScNextFrame:             "Next Frame / Page",
 }
 
 // Get returns the full localized string table for lang.

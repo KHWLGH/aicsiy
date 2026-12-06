@@ -118,6 +118,9 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 					st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
 					st.PersistSettings()
 				}
+				if pillIconBtn(c, "toggle-gallery", IconGrid, iconSize, st.GalleryOpen, false, a.tipSC(tr.MenuGallery, app.ShortcutGallery)).Clicked() {
+					a.openGallery()
+				}
 			}
 
 			if pillIconBtn(c, "toggle-info", IconInfo, iconSize, st.SidebarOpen, false, a.tipSC(tr.InspectorTip, app.ShortcutInspector)).Clicked() {

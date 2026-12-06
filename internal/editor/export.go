@@ -20,6 +20,8 @@ import (
 	"github.com/gen2brain/gav1d/avif"
 	"github.com/gen2brain/h265/heic"
 	"github.com/gen2brain/jxl"
+	"golang.org/x/image/bmp"
+	"golang.org/x/image/tiff"
 )
 
 var exportU8ToF64 = func() [256]float64 {
@@ -64,8 +66,9 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 
 	crop := recipe.Crop
 	crop.Clamp()
-	outW := max(int(math.Round(float64(ow)*crop.Width())), 1)
-	outH := max(int(math.Round(float64(oh)*crop.Height())), 1)
+	cropW := max(int(math.Round(float64(ow)*crop.Width())), 1)
+	cropH := max(int(math.Round(float64(oh)*crop.Height())), 1)
+	outW, outH := recipe.EffectiveOutputSize(cropW, cropH)
 
 	bounds := image.Rect(0, 0, outW, outH)
 	var dst image.Image
@@ -111,7 +114,7 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 	hasClarity := math.Abs(recipe.Clarity) > 0.05
 	rClar := clampF(math.Min(float64(sw), float64(sh))*0.006, 1.5, 10.0)
 	// IsFull also accepts small insets, which still require resampling.
-	aligned := out8 != nil && !hasWarp && crop == FullCrop() && outW == ow && outH == oh
+	aligned := out8 != nil && !hasWarp && !recipe.HasResizeEdits() && crop == FullCrop() && outW == ow && outH == oh
 
 	var curveLUT *CurveLUT256
 	if hasGrade && recipe.HasCurveEdits() {
@@ -201,7 +204,14 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 					sx := srcU*float64(sw) - 0.5
 					sy := srcV*float64(sh) - 0.5
 					if out8 != nil {
-						r, g, b, a := sampleBilinearNRGBA(input, sx, sy)
+						var r, g, b, a float64
+						if outW < cropW/2 || outH < cropH/2 {
+							r, g, b, a = sampleAreaNRGBA(input, sx, sy, float64(cropW)/float64(outW), float64(cropH)/float64(outH))
+						} else if recipe.HasResizeEdits() {
+							r, g, b, a = sampleCatmullRomNRGBA(input, sx, sy)
+						} else {
+							r, g, b, a = sampleBilinearNRGBA(input, sx, sy)
+						}
 						if a > 0.0001 && hasGrade {
 							if hasSpatial {
 								var lumCross, lumDiag float64
@@ -357,25 +367,41 @@ func sampleExportClarity(input *image.NRGBA, x, y, radius float64) float64 {
 	return 0.25 * (sampleExportLuma(input, x-radius, y-radius) + sampleExportLuma(input, x+radius, y-radius) + sampleExportLuma(input, x-radius, y+radius) + sampleExportLuma(input, x+radius, y+radius))
 }
 
+// ExportOptions configures fidelity-preserving image export.
+type ExportOptions struct {
+	Quality          int            // 60..100 for lossy codecs (JPEG, AVIF, JXL, HEIC)
+	PreserveMetadata bool           // Keep EXIF (Orientation=1), XMP, and ICC profiles
+	StripEXIF        bool           // Strip privacy metadata (EXIF & XMP) while keeping ICC color profile
+	StripThumbnail   bool           // Scrub embedded EXIF IFD1 thumbnail when pixels were edited (crop/mosaic/grade)
+	Metadata         SourceMetadata // Pre-extracted metadata (if empty and SourcePath != "", extracted automatically)
+	SourcePath       string         // Optional source path for metadata extraction
+}
+
 // SupportsEncodeExt reports whether ext can be encoded cleanly by EncodeBytesWithQuality.
 func SupportsEncodeExt(ext string) bool {
 	switch strings.ToLower(strings.TrimSpace(ext)) {
-	case "", ".png", ".jpg", ".jpeg", ".avif", ".jxl", ".heic", ".heif":
+	case "", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp", ".avif", ".jxl", ".heic", ".heif":
 		return true
 	default:
 		return false
 	}
 }
 
-// EncodeBytes encodes img into PNG, JPEG, AVIF, JPEG XL, or HEIC using default quality (94 for JPEG).
+// EncodeBytes encodes img into PNG, JPEG, WebP, TIFF, BMP, AVIF, JPEG XL, or HEIC using default quality (94).
 func EncodeBytes(img image.Image, ext string) ([]byte, error) {
 	return EncodeBytesWithQuality(img, ext, 94)
 }
 
-// EncodeBytesWithQuality encodes img with customizable JPEG quality [60..100].
-func EncodeBytesWithQuality(img image.Image, ext string, jpegQuality int) ([]byte, error) {
-	if jpegQuality < 60 || jpegQuality > 100 {
-		jpegQuality = 92
+// EncodeBytesWithQuality encodes img with customizable quality [60..100] across lossy formats.
+func EncodeBytesWithQuality(img image.Image, ext string, quality int) ([]byte, error) {
+	return EncodeWithOptions(img, ext, ExportOptions{Quality: quality})
+}
+
+// EncodeWithOptions encodes img and optionally re-injects preserved EXIF, XMP, and ICC metadata.
+func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte, error) {
+	quality := opts.Quality
+	if quality < 60 || quality > 100 {
+		quality = 92
 	}
 	var buf bytes.Buffer
 	hdr, wide := img.(*radiance.Image)
@@ -384,26 +410,43 @@ func EncodeBytesWithQuality(img image.Image, ext string, jpegQuality int) ([]byt
 	if wide && pngOut {
 		img = hdr.PQImage()
 	}
-	switch strings.ToLower(strings.TrimSpace(ext)) {
+	switch ext {
 	case ".jpg", ".jpeg":
-		if err := jpeg.Encode(&buf, flattenForJPEG(img), &jpeg.Options{Quality: jpegQuality}); err != nil {
+		if err := jpeg.Encode(&buf, flattenForJPEG(img), &jpeg.Options{Quality: quality}); err != nil {
+			return nil, err
+		}
+	case ".webp":
+		encoded, err := EncodeWebPLossless(img)
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(encoded)
+	case ".tif", ".tiff":
+		if err := tiff.Encode(&buf, img, &tiff.Options{Compression: tiff.Deflate, Predictor: true}); err != nil {
+			return nil, err
+		}
+	case ".bmp":
+		if err := bmp.Encode(&buf, flattenForJPEG(img)); err != nil {
 			return nil, err
 		}
 	case ".avif":
-		if err := avif.Encode(&buf, img, avif.EncodeOptions{Quality: 80, Speed: 6}); err != nil {
+		// Map UI quality [60..100] cleanly onto AVIF quality [55..95].
+		q := clampInt(55+(quality-60), 55, 95)
+		if err := avif.Encode(&buf, img, avif.EncodeOptions{Quality: q, Speed: 6}); err != nil {
 			return nil, err
 		}
 	case ".jxl":
-		if err := jxl.Encode(&buf, img, jxl.EncodeOptions{Quality: 92}); err != nil {
+		if err := jxl.Encode(&buf, img, jxl.EncodeOptions{Quality: quality}); err != nil {
 			return nil, err
 		}
 	case ".heic", ".heif":
-		opts := heic.EncodeOptions{Quality: 82}
+		q := clampInt(58+(quality-60), 58, 96)
+		hOpts := heic.EncodeOptions{Quality: q}
 		switch img.ColorModel() {
 		case color.NRGBA64Model, color.RGBA64Model, color.Gray16Model:
-			opts.BitDepth = 12
+			hOpts.BitDepth = 12
 		}
-		if err := heic.Encode(&buf, img, opts); err != nil {
+		if err := heic.Encode(&buf, img, hOpts); err != nil {
 			return nil, err
 		}
 	case "", ".png":
@@ -413,10 +456,28 @@ func EncodeBytesWithQuality(img image.Image, ext string, jpegQuality int) ([]byt
 	default:
 		return nil, fmt.Errorf("unsupported export format %q", ext)
 	}
+	raw := buf.Bytes()
 	if wide && pngOut {
-		return radiance.TagPNG(buf.Bytes()), nil
+		raw = radiance.TagPNG(raw)
 	}
-	return buf.Bytes(), nil
+	if opts.PreserveMetadata || opts.StripEXIF {
+		meta := opts.Metadata
+		if meta.IsEmpty() && opts.SourcePath != "" {
+			meta = ExtractMetadataFile(opts.SourcePath)
+		}
+		if opts.StripEXIF {
+			// Strip privacy metadata (EXIF & XMP) while keeping ICC color profile for accurate color reproduction.
+			meta.EXIF = nil
+			meta.XMP = nil
+		} else if opts.StripThumbnail && len(meta.EXIF) > 0 {
+			// Scrub stale unedited IFD1 thumbnail so cropped/mosaicked exports never leak original imagery.
+			meta.EXIF = StripEXIFThumbnail(meta.EXIF)
+		}
+		if !meta.IsEmpty() {
+			raw = InjectMetadata(raw, ext, meta)
+		}
+	}
+	return raw, nil
 }
 
 // EncodeClipboardPNG encodes a lossless PNG with a compression level tuned for speed.
@@ -519,7 +580,7 @@ func SuggestCopyPathWithFormat(srcPath, preferredExt string) string {
 	preferredExt = strings.ToLower(strings.TrimSpace(preferredExt))
 	outExt := ".png"
 	switch preferredExt {
-	case ".png", ".jpg", ".avif", ".jxl", ".heic", ".heif":
+	case ".png", ".jpg", ".webp", ".tif", ".tiff", ".bmp", ".avif", ".jxl", ".heic", ".heif":
 		outExt = preferredExt
 	case ".jpeg":
 		outExt = ".jpg"
@@ -527,6 +588,12 @@ func SuggestCopyPathWithFormat(srcPath, preferredExt string) string {
 		switch ext {
 		case ".jpg", ".jpeg":
 			outExt = ".jpg"
+		case ".webp":
+			outExt = ".webp"
+		case ".tif", ".tiff":
+			outExt = ".tif"
+		case ".bmp":
+			outExt = ".bmp"
 		case ".avif":
 			outExt = ".avif"
 		case ".jxl":
@@ -708,4 +775,93 @@ func clampInt(v, lo, hi int) int {
 		return hi
 	}
 	return v
+}
+
+func catmullRomWeight(t float64) float64 {
+	t = math.Abs(t)
+	if t <= 1 {
+		return (1.5*t-2.5)*t*t + 1.0
+	}
+	if t < 2 {
+		return ((-0.5*t+2.5)*t-4.0)*t + 2.0
+	}
+	return 0
+}
+
+func sampleCatmullRomNRGBA(img *image.NRGBA, x, y float64) (r, g, b, a float64) {
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	ix := int(math.Floor(x))
+	iy := int(math.Floor(y))
+	fx := x - float64(ix)
+	fy := y - float64(iy)
+
+	var wx, wy [4]float64
+	for i := 0; i < 4; i++ {
+		wx[i] = catmullRomWeight(float64(i-1) - fx)
+		wy[i] = catmullRomWeight(float64(i-1) - fy)
+	}
+	const inv255 = 1.0 / 255.0
+	var wr, wg, wb, wa, wsum float64
+	for j := 0; j < 4; j++ {
+		sy := clampInt(iy+j-1, 0, h-1)
+		rowOff := sy * img.Stride
+		for i := 0; i < 4; i++ {
+			sx := clampInt(ix+i-1, 0, w-1)
+			wt := wx[i] * wy[j]
+			p := img.Pix[rowOff+sx*4:]
+			pa := float64(p[3]) * inv255
+			wa += wt * pa
+			wsum += wt
+			wr += wt * pa * float64(p[0]) * inv255
+			wg += wt * pa * float64(p[1]) * inv255
+			wb += wt * pa * float64(p[2]) * inv255
+		}
+	}
+	if wsum != 0 {
+		a = clamp01(wa / wsum)
+	}
+	if wa > 1e-6 {
+		r = clamp01(wr / wa)
+		g = clamp01(wg / wa)
+		b = clamp01(wb / wa)
+	}
+	return r, g, b, a
+}
+
+// sampleAreaNRGBA performs box/area-averaged supersampling for sharp, aliasing-free downscaling.
+func sampleAreaNRGBA(img *image.NRGBA, cx, cy, scaleX, scaleY float64) (r, g, b, a float64) {
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	rx := max(scaleX*0.5, 0.5)
+	ry := max(scaleY*0.5, 0.5)
+	x0 := clampInt(int(math.Floor(cx-rx)), 0, w-1)
+	x1 := clampInt(int(math.Ceil(cx+rx)), 0, w-1)
+	y0 := clampInt(int(math.Floor(cy-ry)), 0, h-1)
+	y1 := clampInt(int(math.Ceil(cy+ry)), 0, h-1)
+	// Cap kernel span for ultra-large downsample ratios with uniform stride sampling.
+	stepX := max((x1-x0+1)/8, 1)
+	stepY := max((y1-y0+1)/8, 1)
+	const inv255 = 1.0 / 255.0
+	var sr, sg, sb, sa, cnt float64
+	for y := y0; y <= y1; y += stepY {
+		rowOff := y * img.Stride
+		for x := x0; x <= x1; x += stepX {
+			p := img.Pix[rowOff+x*4:]
+			pa := float64(p[3]) * inv255
+			sr += float64(p[0]) * inv255 * pa
+			sg += float64(p[1]) * inv255 * pa
+			sb += float64(p[2]) * inv255 * pa
+			sa += pa
+			cnt++
+		}
+	}
+	if cnt <= 0 {
+		return 0, 0, 0, 0
+	}
+	a = clamp01(sa / cnt)
+	if sa > 1e-6 {
+		r = clamp01(sr / sa)
+		g = clamp01(sg / sa)
+		b = clamp01(sb / sa)
+	}
+	return r, g, b, a
 }

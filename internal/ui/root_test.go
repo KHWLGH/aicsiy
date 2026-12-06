@@ -680,8 +680,19 @@ func TestRightClickContextMenuAllActions(t *testing.T) {
 		}
 	}
 
-	// 1. Rotate CW & CCW via context menu
+	// 1. Rotate CW & CCW via redesigned Transform submenu
 	openMenu()
+	// Ensure streamlined menu exposes Save As... and omits removed Compare/Move bloat
+	if !tt.HasText("另存为...") {
+		t.Fatalf("expected redesigned context menu to include 另存为..., got: %v", tt.Texts())
+	}
+	if tt.HasText("移动到文件夹...") || tt.HasText("双图同步对比") {
+		t.Fatalf("removed file-manager/compare entries should not appear in context menu: %v", tt.Texts())
+	}
+	if err := tt.Click("旋转与翻转"); err != nil {
+		t.Fatalf("Click 旋转与翻转 submenu failed: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("顺时针旋转 90°"); err != nil {
 		t.Fatalf("Click 顺时针旋转 90° failed: %v", err)
 	}
@@ -691,6 +702,10 @@ func TestRightClickContextMenuAllActions(t *testing.T) {
 	}
 
 	openMenu()
+	if err := tt.Click("旋转与翻转"); err != nil {
+		t.Fatalf("Click 旋转与翻转 submenu failed: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("逆时针旋转 90°"); err != nil {
 		t.Fatalf("Click 逆时针旋转 90° failed: %v", err)
 	}
@@ -699,10 +714,14 @@ func TestRightClickContextMenuAllActions(t *testing.T) {
 		t.Fatalf("expected Rotation90=0, got %d", st.Viewport.Rotation90)
 	}
 
-	// 2. View & Darkroom submenu -> Ambient Glow backdrop
+	// 2. View & Darkroom submenu -> Backdrop -> Ambient Glow
 	openMenu()
 	if err := tt.Click("视图与暗房"); err != nil {
 		t.Fatalf("Click 视图与暗房 submenu failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("暗房底色"); err != nil {
+		t.Fatalf("Click 暗房底色 submenu failed: %v", err)
 	}
 	tt.Frame()
 	if err := tt.Click("氛围流光"); err != nil {
@@ -712,14 +731,20 @@ func TestRightClickContextMenuAllActions(t *testing.T) {
 		t.Fatalf("expected BgAmbient, got %v", st.BgStyle)
 	}
 
-	// 3. Move to Trash advances to 02_second.png
+	// 3. Move to Trash opens ConfirmDelete modal by default; Enter confirms and advances to 02_second.png
 	openMenu()
 	if err := tt.Click("移至回收站"); err != nil {
 		t.Fatalf("Click 移至回收站 failed: %v", err)
 	}
+	tt.Frame()
+	if !uiApp.confirmDeleteOpen {
+		t.Fatal("expected confirmDeleteOpen after clicking 移至回收站 with default ConfirmDelete=true")
+	}
+	tt.Key(0, myui.KeyEnter)
+	tt.Frame()
 	waitReady(t, st)
 	if filepath.Base(st.Playlist.Current()) != "02_second.png" {
-		t.Fatalf("expected 02_second.png after trash, got %s", st.Playlist.Current())
+		t.Fatalf("expected 02_second.png after confirmed trash, got %s", st.Playlist.Current())
 	}
 }
 
@@ -2629,11 +2654,16 @@ func TestInspectDeleteRotationSessionCtrlWUnifiedUndoSettingsScrollAndEraserText
 	tt.Frame()
 	tr := uiApp.tr()
 
-	// 1. KeyDelete in Inspect mode triggers TrashFile exactly once & advances to img2
+	// 1. KeyDelete in Inspect mode prompts ConfirmDelete by default, and Enter confirms TrashFile -> advances to img2
 	tt.Key(0, myui.KeyDelete)
 	tt.Frame()
+	if !uiApp.confirmDeleteOpen || host.trashCount != 0 {
+		t.Fatalf("KeyDelete with default ConfirmDelete: confirmOpen=%v trashCount=%d", uiApp.confirmDeleteOpen, host.trashCount)
+	}
+	tt.Key(0, myui.KeyEnter)
+	tt.Frame()
 	if host.trashCount != 1 || host.trashedPath != img1 {
-		t.Fatalf("KeyDelete in Inspect: trashCount=%d trashedPath=%q want count=1 path=%q", host.trashCount, host.trashedPath, img1)
+		t.Fatalf("KeyDelete confirmed in Inspect: trashCount=%d trashedPath=%q want count=1 path=%q", host.trashCount, host.trashedPath, img1)
 	}
 	waitReady(t, st)
 	tt.Frame()

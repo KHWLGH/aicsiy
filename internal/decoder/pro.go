@@ -31,7 +31,15 @@ func init() {
 	}, exrSource)
 	registerPicset(FormatDDS, "DDS", dds.Decode)
 	registerPicset(FormatTGA, "TGA", tga.Decode)
-	registerPicset(FormatICO, "ICO", ico.Decode)
+	Register(
+		FormatICO,
+		func(_ context.Context, path string, data []byte) (*Asset, error) {
+			return decodeICOPage(path, data, int64(len(data)), 0)
+		},
+		func(_ context.Context, _ string, data []byte) (image.Image, error) {
+			return ico.Decode(bytes.NewReader(data))
+		},
+	)
 	registerPicset(FormatQOI, "QOI", qoi.Decode)
 	registerPicset(FormatKRA, "Krita", krita.Decode)
 	Register(
