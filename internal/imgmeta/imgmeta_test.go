@@ -273,3 +273,106 @@ func TestExtractCR3PreviewAndMetadata(t *testing.T) {
 		t.Fatalf("CR3 metadata failed: ok=%v %+v", ok, f)
 	}
 }
+
+func TestLargeChunkCountPNGWebPJXLAndLargeHeaderJPEGPreview(t *testing.T) {
+	tiffPayload := buildSampleTIFFExif(nil)
+
+	// 1. PNG with 200 IDAT chunks BEFORE trailing eXIf chunk (> old 128-chunk cap).
+	var pngBuf bytes.Buffer
+	pngBuf.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	writePNGChunk := func(typ string, payload []byte) {
+		_ = binary.Write(&pngBuf, binary.BigEndian, uint32(len(payload)))
+		pngBuf.WriteString(typ)
+		pngBuf.Write(payload)
+		_ = binary.Write(&pngBuf, binary.BigEndian, uint32(0)) // CRC not needed by reader
+	}
+	writePNGChunk("IHDR", make([]byte, 13))
+	for i := 0; i < 200; i++ {
+		writePNGChunk("IDAT", []byte{1, 2, 3, 4})
+	}
+	writePNGChunk("eXIf", tiffPayload)
+	writePNGChunk("IEND", nil)
+	if f, ok := ReadBytes(pngBuf.Bytes()); !ok || f.Orientation != 6 || f.Model != "ILCE-7M4" {
+		t.Fatalf("PNG EXIF after 200 IDAT chunks dropped: ok=%v %+v", ok, f)
+	}
+
+	// 2. WebP with 100 ANMF-like chunks BEFORE trailing EXIF chunk (> old 64-chunk cap).
+	var webpBody bytes.Buffer
+	writeWebPChunk := func(tag string, payload []byte) {
+		webpBody.WriteString(tag)
+		_ = binary.Write(&webpBody, binary.LittleEndian, uint32(len(payload)))
+		webpBody.Write(payload)
+		if len(payload)&1 == 1 {
+			webpBody.WriteByte(0)
+		}
+	}
+	writeWebPChunk("VP8X", make([]byte, 10))
+	for i := 0; i < 100; i++ {
+		writeWebPChunk("ANMF", make([]byte, 16))
+	}
+	writeWebPChunk("EXIF", tiffPayload)
+	var webpBuf bytes.Buffer
+	webpBuf.WriteString("RIFF")
+	_ = binary.Write(&webpBuf, binary.LittleEndian, uint32(4+webpBody.Len()))
+	webpBuf.WriteString("WEBP")
+	webpBuf.Write(webpBody.Bytes())
+	if f, ok := ReadBytes(webpBuf.Bytes()); !ok || f.Orientation != 6 || f.Model != "ILCE-7M4" {
+		t.Fatalf("WebP EXIF after 100 chunks dropped: ok=%v %+v", ok, f)
+	}
+
+	// 3. JXL container with a >5 MiB jxlc codestream box BEFORE trailing Exif box (> old 4 MiB limit).
+	makeBox := func(typ string, payload []byte) []byte {
+		var b bytes.Buffer
+		_ = binary.Write(&b, binary.BigEndian, uint32(8+len(payload)))
+		b.WriteString(typ)
+		b.Write(payload)
+		return b.Bytes()
+	}
+	var jxlBuf bytes.Buffer
+	jxlBuf.Write([]byte{0x00, 0x00, 0x00, 0x0C, 'J', 'X', 'L', ' ', 0x0D, 0x0A, 0x87, 0x0A})
+	jxlBuf.Write(makeBox("ftyp", []byte("jxl \x00\x00\x00\x00jxl ")))
+	jxlBuf.Write(makeBox("jxlc", make([]byte, 5<<20)))
+	exifBoxPayload := append([]byte{0, 0, 0, 0}, tiffPayload...)
+	jxlBuf.Write(makeBox("Exif", exifBoxPayload))
+	if f, ok := ReadBytes(jxlBuf.Bytes()); !ok || f.Orientation != 6 || f.Model != "ILCE-7M4" {
+		t.Fatalf("JXL EXIF past 4 MiB dropped: ok=%v %+v", ok, f)
+	}
+
+	// 4. Embedded TIFF RAW JPEG preview with >80KB of APP2 segments (45 segments) BEFORE SOF0 (> old 64KB / 32-seg cap).
+	baseJPG := makeTestJPEG(320, 240)
+	var bigHdrJPG bytes.Buffer
+	bigHdrJPG.Write(baseJPG[:2]) // SOI
+	segPayload := make([]byte, 2000)
+	for i := 0; i < 45; i++ { // 45 * 2004 = ~90 KB before SOF0!
+		bigHdrJPG.Write([]byte{0xFF, 0xE2, byte((len(segPayload) + 2) >> 8), byte(len(segPayload) + 2)})
+		bigHdrJPG.Write(segPayload)
+	}
+	bigHdrJPG.Write(baseJPG[2:])
+	bigPreview := bigHdrJPG.Bytes()
+
+	if !IsRenderableJPEG(bigPreview) {
+		t.Fatal("IsRenderableJPEG rejected valid JPEG with 45 APP2 segments (~90KB) before SOF0")
+	}
+
+	// Embed bigPreview inside a minimal TIFF RAW container via IFD0 JPEGInterchangeFormat (0x0201 / 0x0202).
+	var rawBuf bytes.Buffer
+	rawBuf.Write([]byte{'I', 'I', 0x2A, 0x00})
+	_ = binary.Write(&rawBuf, binary.LittleEndian, uint32(8))
+	// IFD0 @ 8: 2 entries -> ends at 8 + 2 + 24 + 4 = 38
+	_ = binary.Write(&rawBuf, binary.LittleEndian, uint16(2))
+	_ = binary.Write(&rawBuf, binary.LittleEndian, uint16(0x0201))
+	_ = binary.Write(&rawBuf, binary.LittleEndian, uint16(4))
+	_ = binary.Write(&rawBuf, binary.LittleEndian, uint32(1))
+	_ = binary.Write(&rawBuf, binary.LittleEndian, uint32(38))
+	_ = binary.Write(&rawBuf, binary.LittleEndian, uint16(0x0202))
+	_ = binary.Write(&rawBuf, binary.LittleEndian, uint16(4))
+	_ = binary.Write(&rawBuf, binary.LittleEndian, uint32(1))
+	_ = binary.Write(&rawBuf, binary.LittleEndian, uint32(len(bigPreview)))
+	_ = binary.Write(&rawBuf, binary.LittleEndian, uint32(0))
+	rawBuf.Write(bigPreview)
+
+	gotPreview, err := ExtractRAWPreviewReader(bytes.NewReader(rawBuf.Bytes()), int64(rawBuf.Len()), 16<<20)
+	if err != nil || !bytes.Equal(gotPreview, bigPreview) {
+		t.Fatalf("ExtractRAWPreviewReader dropped >64KB-header preview: err=%v gotLen=%d wantLen=%d", err, len(gotPreview), len(bigPreview))
+	}
+}

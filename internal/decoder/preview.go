@@ -2,7 +2,6 @@ package decoder
 
 import (
 	"image"
-	"image/color"
 	"math"
 )
 
@@ -227,7 +226,25 @@ func previewSampler(src image.Image) func(x, y int) (r, g, b, a float64) {
 		return func(x, y int) (float64, float64, float64, float64) {
 			yi := m.YOffset(x, y)
 			ci := m.COffset(x, y)
-			rr, gg, bb := color.YCbCrToRGB(m.Y[yi], m.Cb[ci], m.Cr[ci])
+			rr, gg, bb := fastYCbCrToRGB(m.Y[yi], m.Cb[ci], m.Cr[ci])
+			return float64(rr) * n8, float64(gg) * n8, float64(bb) * n8, 1
+		}
+	case *image.NYCbCrA:
+		return func(x, y int) (float64, float64, float64, float64) {
+			a := m.A[m.AOffset(x, y)]
+			if a == 0 {
+				return 0, 0, 0, 0
+			}
+			yi := m.YOffset(x, y)
+			ci := m.COffset(x, y)
+			rr, gg, bb := fastYCbCrToRGB(m.Y[yi], m.Cb[ci], m.Cr[ci])
+			af := float64(a) * n8
+			return float64(rr) * n8 * af, float64(gg) * n8 * af, float64(bb) * n8 * af, af
+		}
+	case *image.CMYK:
+		return func(x, y int) (float64, float64, float64, float64) {
+			p := m.Pix[m.PixOffset(x, y):]
+			rr, gg, bb := fastCMYKToRGB(p[0], p[1], p[2], p[3])
 			return float64(rr) * n8, float64(gg) * n8, float64(bb) * n8, 1
 		}
 	case *image.RGBA:

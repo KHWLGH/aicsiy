@@ -17,18 +17,31 @@ import (
 
 // HasPages reports whether this asset contains multiple static pages/frames (e.g. multi-page TIFF or multi-size ICO).
 func (a *Asset) HasPages() bool {
-	return a != nil && a.PageCount > 1 && a.loadPage != nil
+	if a == nil {
+		return false
+	}
+	a.mu.RLock()
+	ok := a.PageCount > 1 && a.loadPage != nil
+	a.mu.RUnlock()
+	return ok
 }
 
 // LoadPage decodes and returns page idx (0..PageCount-1) of a multi-page asset cleanly.
 func (a *Asset) LoadPage(idx int) (*Asset, error) {
-	if a == nil || a.loadPage == nil {
+	if a == nil {
 		return nil, fmt.Errorf("asset is not multi-page")
 	}
-	if idx < 0 || idx >= a.PageCount {
-		return nil, fmt.Errorf("page index %d out of range [0..%d)", idx, a.PageCount)
+	a.mu.RLock()
+	fn := a.loadPage
+	cnt := a.PageCount
+	a.mu.RUnlock()
+	if fn == nil {
+		return nil, fmt.Errorf("asset is not multi-page")
 	}
-	return a.loadPage(idx)
+	if idx < 0 || idx >= cnt {
+		return nil, fmt.Errorf("page index %d out of range [0..%d)", idx, cnt)
+	}
+	return fn(idx)
 }
 
 // listTIFFIFDOffsets walks the IFD chain in a classic 32-bit TIFF file and returns every page's IFD offset.
@@ -149,6 +162,45 @@ func readTIFFIFDMetadata(data []byte, bo binary.ByteOrder, ifdOff uint32) (orien
 	return orient, icc
 }
 
+func checkTIFFConfigBounds(r io.ReadSeeker) error {
+	cfg, err := tiff.DecodeConfig(r)
+	_, _ = r.Seek(0, io.SeekStart)
+	if err != nil {
+		return nil // Let tiff.Decode report format-specific errors or fallbacks.
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxDecodeDim || cfg.Height > maxDecodeDim ||
+		uint64(cfg.Width)*uint64(cfg.Height) > maxDecodePixels {
+		return fmt.Errorf("image dimensions %dx%d exceed safe decode limit", cfg.Width, cfg.Height)
+	}
+	return nil
+}
+
+// wrapICCForRadiance wraps raw ICC bytes in a minimal WebP ICCP container when per-page TIFF ICC
+// differs from IFD0 so radiance.ApplyCMYKICC can parse it cleanly without cloning the TIFF buffer.
+func wrapICCForRadiance(icc []byte) []byte {
+	if len(icc) < 132 {
+		return nil
+	}
+	pad := len(icc) & 1
+	out := make([]byte, 20+len(icc)+pad)
+	copy(out[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(out[4:8], uint32(12+len(icc)+pad))
+	copy(out[8:12], "WEBP")
+	copy(out[12:16], "ICCP")
+	binary.LittleEndian.PutUint32(out[16:20], uint32(len(icc)))
+	copy(out[20:], icc)
+	return out
+}
+
+func applyCMYKTIFFICC(cmyk *image.CMYK, rawTIFF, pageICC []byte) (*image.RGBA, string) {
+	if len(pageICC) >= 132 {
+		if converted, cp := radiance.ApplyCMYKICC(cmyk, wrapICCForRadiance(pageICC)); converted != nil {
+			return converted, cp
+		}
+	}
+	return radiance.ApplyCMYKICC(cmyk, rawTIFF)
+}
+
 func decodeTIFFPage(path string, data []byte, size int64, page int) (*Asset, error) {
 	offsets, bo := listTIFFIFDOffsets(data)
 	pageCount := max(len(offsets), 1)
@@ -165,8 +217,13 @@ func decodeTIFFPage(path string, data []byte, size int64, page int) (*Asset, err
 		pageICC = radiance.ExtractICC(data)
 	}
 
-	var asset *Asset
-	if nativeRGBA, hasAlpha, channels, wicPages, origW, origH := decodeFastNativePageRGBA(data, page); nativeRGBA != nil {
+	skipWICForCMYK := radiance.ColorManagementEnabled() && len(pageICC) >= 40 && string(pageICC[16:20]) == "CMYK"
+
+	buildFromWIC := func() *Asset {
+		nativeRGBA, hasAlpha, channels, wicPages, origW, origH := decodeFastNativePageRGBA(data, page)
+		if nativeRGBA == nil {
+			return nil
+		}
 		if wicPages > pageCount {
 			pageCount = wicPages
 		}
@@ -181,7 +238,7 @@ func decodeTIFFPage(path string, data []byte, size int64, page int) (*Asset, err
 		}
 		overview, fullRaster, w, h, oversized := attachTiledDisplayRGBA(rgba, origW, origH)
 		bmp := ui.NewBitmap(overview)
-		asset = &Asset{
+		a := &Asset{
 			Path:         path,
 			Format:       FormatTIFF,
 			FormatLabel:  "TIFF",
@@ -201,49 +258,91 @@ func decodeTIFFPage(path string, data []byte, size int64, page int) (*Asset, err
 		}
 		if oversized && fullRaster == nil {
 			bw, bh := bmp.Size()
-			asset.Warnings = append(asset.Warnings, fmt.Sprintf("GPU %dx%d", bw, bh))
+			a.Warnings = append(a.Warnings, fmt.Sprintf("GPU %dx%d", bw, bh))
 		}
-	} else {
-		var rdr io.Reader = bytes.NewReader(data)
+		return a
+	}
+
+	var asset *Asset
+	if !skipWICForCMYK {
+		asset = buildFromWIC()
+	}
+	if asset == nil {
+		var rdr io.ReadSeeker = bytes.NewReader(data)
 		if len(offsets) > 1 && page > 0 && bo != nil {
 			rdr = newPatchedTIFFReader(data, bo, offsets[page])
 		}
-		img, err := tiff.Decode(rdr)
-		if err != nil {
+		if err := checkTIFFConfigBounds(rdr); err != nil {
 			return nil, err
 		}
-		o := pageOrient
-		rgba := orientToRGBA(img, o)
-		colorProf := radiance.ApplyICCBytes(rgba, pageICC)
-		origW, origH := rgba.Rect.Dx(), rgba.Rect.Dy()
-		rgba, oversized := clampDisplayTextureRGBA(rgba)
-		bitDepth, hasAlpha, channels := inspectImageChannels(img, FormatTIFF)
-		bmp := ui.NewBitmap(rgba)
-		w, h := bmp.Size()
-		var precision image.Image
-		if bitDepth > 8 {
-			precision = orientImage(img, o)
+		img, err := tiff.Decode(rdr)
+		if err != nil {
+			// Pure-Go x/image/tiff does not support Photometric=5 (CMYK); try raw WIC 32bppCMYK
+			// so embedded 4D CMYK ICC profiles are applied accurately instead of failing.
+			if cmyk, wicPages := decodeFastNativePageCMYK(data, page); cmyk != nil {
+				if wicPages > pageCount {
+					pageCount = wicPages
+				}
+				img = cmyk
+				err = nil
+			}
 		}
-		asset = &Asset{
-			wideSource:   precision,
-			Path:         path,
-			Format:       FormatTIFF,
-			FormatLabel:  "TIFF",
-			FileSize:     size,
-			Width:        w,
-			Height:       h,
-			OrigWidth:    origW,
-			OrigHeight:   origH,
-			Oversized:    oversized,
-			BitDepth:     bitDepth,
-			HasAlpha:     hasAlpha,
-			Channels:     channels,
-			ColorProfile: colorProf,
-			Bitmap:       bmp,
-			base:         rgba,
-		}
-		if oversized {
-			asset.Warnings = append(asset.Warnings, fmt.Sprintf("GPU %dx%d", w, h))
+		if err != nil {
+			// If we skipped WIC for CMYK ICC and pure-Go tiff.Decode doesn't support the compression, fall back to WIC.
+			if skipWICForCMYK {
+				asset = buildFromWIC()
+			}
+			if asset == nil {
+				return nil, err
+			}
+		} else {
+			o := pageOrient
+			var rgba *image.RGBA
+			var colorProf string
+			if cmyk, isCMYK := img.(*image.CMYK); isCMYK {
+				if converted, cp := applyCMYKTIFFICC(cmyk, data, pageICC); converted != nil {
+					rgba = converted
+					colorProf = cp
+					if o > 1 {
+						rgba = orientToRGBA(rgba, o)
+					}
+				}
+			}
+			if rgba == nil {
+				rgba = orientToRGBA(img, o)
+				colorProf = radiance.ApplyICCBytes(rgba, pageICC)
+			}
+			origW, origH := rgba.Rect.Dx(), rgba.Rect.Dy()
+			overview, fullRaster, w, h, oversized := attachTiledDisplayRGBA(rgba, origW, origH)
+			bitDepth, hasAlpha, channels := inspectImageChannels(img, FormatTIFF)
+			bmp := ui.NewBitmap(overview)
+			var precision image.Image
+			if bitDepth > 8 {
+				precision = orientImage(img, o)
+			}
+			asset = &Asset{
+				wideSource:   precision,
+				Path:         path,
+				Format:       FormatTIFF,
+				FormatLabel:  "TIFF",
+				FileSize:     size,
+				Width:        w,
+				Height:       h,
+				OrigWidth:    origW,
+				OrigHeight:   origH,
+				Oversized:    oversized,
+				BitDepth:     bitDepth,
+				HasAlpha:     hasAlpha,
+				Channels:     channels,
+				ColorProfile: colorProf,
+				Bitmap:       bmp,
+				base:         overview,
+				fullRaster:   fullRaster,
+			}
+			if oversized && fullRaster == nil {
+				bw, bh := bmp.Size()
+				asset.Warnings = append(asset.Warnings, fmt.Sprintf("GPU %dx%d", bw, bh))
+			}
 		}
 	}
 
@@ -254,6 +353,7 @@ func decodeTIFFPage(path string, data []byte, size int64, page int) (*Asset, err
 	asset.PageCount = pageCount
 	if pageCount > 1 {
 		rawCopy := data
+		asset.pageRawBytes = int64(len(rawCopy))
 		asset.loadPage = func(p int) (*Asset, error) {
 			return decodeTIFFPage(path, rawCopy, size, p)
 		}
@@ -359,9 +459,7 @@ func decodeICOPage(path string, data []byte, size int64, page int) (*Asset, erro
 		if err != nil {
 			return nil, err
 		}
-		asset := AssetFromImage(path, FormatICO, label, size, img)
-		applyAssetICC(asset, nil)
-		return asset, nil
+		return assetFromImageColorManaged(path, FormatICO, label, size, img, nil, nil, 0, 0), nil
 	}
 	if page < 0 || page >= len(entries) {
 		page = 0
@@ -375,12 +473,12 @@ func decodeICOPage(path string, data []byte, size int64, page int) (*Asset, erro
 			return nil, err
 		}
 	}
-	asset := AssetFromImage(path, FormatICO, label, size, img)
-	applyAssetICC(asset, nil)
+	asset := assetFromImageColorManaged(path, FormatICO, label, size, img, nil, nil, 0, 0)
 	asset.PageIndex = page
 	if len(entries) > 1 {
 		asset.PageCount = len(entries)
 		rawCopy := data
+		asset.pageRawBytes = int64(len(rawCopy))
 		asset.loadPage = func(p int) (*Asset, error) {
 			return decodeICOPage(path, rawCopy, size, p)
 		}

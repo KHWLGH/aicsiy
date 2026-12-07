@@ -16,6 +16,14 @@ func decodeFastNativePageRGBA(_ []byte, _ int) (*image.RGBA, bool, int, int, int
 	return nil, false, 0, 0, 0, 0
 }
 
+func decodeFastNativePageNRGBA(_ []byte, _ int) *image.NRGBA {
+	return nil
+}
+
+func decodeFastNativePageCMYK(_ []byte, _ int) (*image.CMYK, int) {
+	return nil, 0
+}
+
 func decodeFastNativeNRGBA(_ []byte, _ Format) *image.NRGBA {
 	return nil
 }

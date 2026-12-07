@@ -79,10 +79,11 @@ type Asset struct {
 	PreviewOnly    bool // True when decoded from embedded RAW JPEG preview
 
 	// Multi-page / multi-frame static container support (multi-page TIFF, multi-size ICO)
-	PageIndex int
-	PageCount int
-	PageDatas [][]byte // Optional per-page payloads or lazy page decoder hook
-	loadPage  func(page int) (*Asset, error)
+	PageIndex    int
+	PageCount    int
+	PageDatas    [][]byte // Optional per-page payloads or lazy page decoder hook
+	loadPage     func(page int) (*Asset, error)
+	pageRawBytes int64 // Retained backing container bytes closed over by loadPage (e.g. multi-page TIFF/ICO)
 
 	// True source dimensions when Oversized display downsampling is active (DisplayW/H <= GPU cap)
 	OrigWidth  int
@@ -104,8 +105,20 @@ type Asset struct {
 	GainMap       *GainMapSpec    // Non-nil for Gain-Map HDR AVIF
 	Linear        *radiance.Image // Non-nil for linear float sources (OpenEXR)
 
+	mu             sync.RWMutex
 	wideSource     image.Image
 	floatLevels    map[int]*ui.Bitmap
+	cicpTailBuf    []byte
+	cicpTailW      int
+	cicpTailH      int
+	cicpTailLevel  int
+	floatTailR     []float32
+	floatTailG     []float32
+	floatTailB     []float32
+	floatTailA     []float32
+	floatTailW     int
+	floatTailH     int
+	floatTailLevel int
 	rawCICP        *Asset
 	GradeProxy     *Asset // PQ-encoded GPU input for interactive SDR proofing of linear EXR edits.
 	base           *image.RGBA
@@ -140,22 +153,34 @@ func (a *Asset) SourceDimensions() (int, int) {
 
 // AnimInfo returns the frame-level AnimInspector if supported by this asset's animated decoder.
 func (a *Asset) AnimInfo() AnimInspector {
-	if a == nil || a.AnimDecoder == nil {
+	if a == nil {
 		return nil
 	}
-	ins, _ := a.AnimDecoder.(AnimInspector)
+	a.mu.RLock()
+	dec := a.AnimDecoder
+	a.mu.RUnlock()
+	if dec == nil {
+		return nil
+	}
+	ins, _ := dec.(AnimInspector)
 	return ins
 }
 
 // CurrentAnimFrame returns the image.Image of the active frame at playback timestamp pos.
 func (a *Asset) CurrentAnimFrame(pos time.Duration) image.Image {
-	if a == nil || a.AnimDecoder == nil {
+	if a == nil {
 		return nil
 	}
-	if ins, ok := a.AnimDecoder.(AnimInspector); ok {
+	a.mu.RLock()
+	dec := a.AnimDecoder
+	a.mu.RUnlock()
+	if dec == nil {
+		return nil
+	}
+	if ins, ok := dec.(AnimInspector); ok {
 		return ins.FrameImageAt(ins.FrameIndexAt(pos))
 	}
-	if tr, ok := a.AnimDecoder.(*trackingAnimDecoder); ok {
+	if tr, ok := dec.(*trackingAnimDecoder); ok {
 		return tr.CurrentSnapshot()
 	}
 	return a.Preview
@@ -167,35 +192,52 @@ func (a *Asset) EnsureAnimStaticBitmap(pos time.Duration) *ui.Bitmap {
 	if a == nil {
 		return nil
 	}
-	if a.AnimDecoder == nil {
+	a.mu.RLock()
+	dec := a.AnimDecoder
+	snapBmp := a.animSnapBmp
+	snapIdx := a.animSnapIdx
+	a.mu.RUnlock()
+	if dec == nil {
 		return a.Bitmap
 	}
 	idx := -1
-	if ins, ok := a.AnimDecoder.(AnimInspector); ok {
+	if ins, ok := dec.(AnimInspector); ok {
 		idx = ins.FrameIndexAt(pos)
-		if a.animSnapBmp != nil && a.animSnapIdx == idx {
-			return a.animSnapBmp
+		if snapBmp != nil && snapIdx == idx {
+			return snapBmp
 		}
 		if fr := ins.FrameImageAt(idx); fr != nil {
-			a.animSnapBmp = ui.NewBitmap(orientToRGBA(fr, 1))
+			bmp := ui.NewBitmap(orientToRGBA(fr, 1))
+			a.mu.Lock()
+			a.animSnapBmp = bmp
 			a.animSnapIdx = idx
-			return a.animSnapBmp
+			a.mu.Unlock()
+			return bmp
 		}
 	}
-	if a.animSnapBmp != nil {
-		return a.animSnapBmp
+	if snapBmp != nil {
+		return snapBmp
 	}
 	if fr := a.CurrentAnimFrame(pos); fr != nil {
-		a.animSnapBmp = ui.NewBitmap(orientToRGBA(fr, 1))
+		bmp := ui.NewBitmap(orientToRGBA(fr, 1))
+		a.mu.Lock()
+		a.animSnapBmp = bmp
 		a.animSnapIdx = idx
-		return a.animSnapBmp
+		a.mu.Unlock()
+		return bmp
 	}
 	return a.EnsurePreviewBitmap()
 }
 
 // IsHDR reports whether this asset carries scene-linear, PQ/HLG, or Gain-Map HDR dynamic range.
 func (a *Asset) IsHDR() bool {
-	return a != nil && (a.Linear != nil || a.CICPTransfer == 16 || a.CICPTransfer == 18 || a.GainMap != nil)
+	if a == nil {
+		return false
+	}
+	a.mu.RLock()
+	hdr := a.Linear != nil || a.CICPTransfer == 16 || a.CICPTransfer == 18 || a.GainMap != nil
+	a.mu.RUnlock()
+	return hdr
 }
 
 // EnsureGainMapBitmap lazily uploads GainMap.Image into a reusable GPU Bitmap.
@@ -252,16 +294,21 @@ func (a *Asset) EnsurePlayer() *ui.VideoPlayer {
 	if a.Player != nil {
 		return a.Player
 	}
-	if a.AnimDecoder == nil {
+	a.mu.RLock()
+	dec := a.AnimDecoder
+	a.mu.RUnlock()
+	if dec == nil {
 		return nil
 	}
-	p, err := ui.NewVideoPlayer(a.AnimDecoder)
+	p, err := ui.NewVideoPlayer(dec)
 	if err != nil {
+		a.mu.Lock()
 		a.AnimDecoder = nil
+		a.mu.Unlock()
 		return nil
 	}
 	p.SetMuted(true)
-	if lc, ok := a.AnimDecoder.(interface{ LoopCount() int }); ok && lc.LoopCount() == 1 {
+	if lc, ok := dec.(interface{ LoopCount() int }); ok && lc.LoopCount() == 1 {
 		p.SetLoop(false)
 	} else {
 		p.SetLoop(true)
@@ -277,16 +324,99 @@ func (a *Asset) MarkDisplayed() {
 		return
 	}
 	if a.pixelsReleased.CompareAndSwap(false, true) {
+		a.mu.RLock()
+		hasBase := a.base != nil
+		b0 := a.floatLevels[0]
+		a.mu.RUnlock()
 		// Bitmaps wrapped around a.base share its RGBA backing slice without copying; calling
 		// ReleasePixels on them while a.base is still alive promotes the weak reference into a
 		// permanent closure and forces a Restore() copy on zoom-in without freeing any RAM.
 		// Only release bitmaps backed by compressed data or separate GPU16 staging buffers.
-		if a.base == nil {
+		if !hasBase {
 			a.Bitmap.ReleasePixels()
 		}
-		if b0 := a.floatLevels[0]; b0 != nil {
+		if b0 != nil {
 			b0.ReleasePixels()
 		}
+	}
+}
+
+func estimateImageBytes(img image.Image) int64 {
+	if img == nil {
+		return 0
+	}
+	switch m := img.(type) {
+	case *image.RGBA:
+		return int64(len(m.Pix))
+	case *image.NRGBA:
+		return int64(len(m.Pix))
+	case *image.RGBA64:
+		return int64(len(m.Pix))
+	case *image.NRGBA64:
+		return int64(len(m.Pix))
+	case *image.Paletted:
+		return int64(len(m.Pix))
+	case *image.Gray:
+		return int64(len(m.Pix))
+	case *image.Gray16:
+		return int64(len(m.Pix))
+	case *image.YCbCr:
+		return int64(len(m.Y) + len(m.Cb) + len(m.Cr))
+	case *image.NYCbCrA:
+		return int64(len(m.Y) + len(m.Cb) + len(m.Cr) + len(m.A))
+	case *image.CMYK:
+		return int64(len(m.Pix))
+	default:
+		b := img.Bounds()
+		if b.Dx() > 0 && b.Dy() > 0 {
+			return int64(b.Dx()) * int64(b.Dy()) * 4
+		}
+		return 0
+	}
+}
+
+func estimateAnimDecoderBytes(dec ui.VideoDecoder, w, h int, fileSize int64) int64 {
+	if dec == nil {
+		return 0
+	}
+	switch d := dec.(type) {
+	case *FrameSequenceDecoder:
+		d.mu.Lock()
+		var sum int64
+		for _, fr := range d.frames {
+			sum += estimateImageBytes(fr)
+		}
+		d.mu.Unlock()
+		return sum
+	case *StreamingWebPDecoder:
+		var sum int64
+		if d.w > 0 && d.h > 0 {
+			// canvas + outBuf + firstFrame RGBA working buffers
+			sum += int64(d.w) * int64(d.h) * 4 * 3
+		}
+		if fileSize > 0 {
+			sum += fileSize
+		}
+		return sum
+	case *trackingAnimDecoder:
+		var sum int64
+		if w > 0 && h > 0 {
+			// first + snapBuf + underlying decoder working canvas
+			sum += int64(w) * int64(h) * 4 * 3
+		}
+		if fileSize > 0 {
+			sum += fileSize
+		}
+		return sum
+	default:
+		if w <= 0 || h <= 0 {
+			return 0
+		}
+		frames := 4
+		if ins, ok := dec.(AnimInspector); ok && ins.FrameCount() > 0 {
+			frames = min(ins.FrameCount(), 64)
+		}
+		return int64(w) * int64(h) * 4 * int64(frames)
 	}
 }
 
@@ -296,6 +426,7 @@ func (a *Asset) EstimatedBytes() int64 {
 	if a == nil {
 		return 0
 	}
+	a.mu.RLock()
 	var total int64
 	if a.base != nil {
 		total += int64(len(a.base.Pix))
@@ -313,12 +444,39 @@ func (a *Asset) EstimatedBytes() int64 {
 	if a.fullRaster != nil {
 		total += int64(len(a.fullRaster.Pix))
 	}
+	for _, tile := range a.rasterTiles {
+		if tile != nil {
+			bw, bh := tile.Size()
+			if bw > 0 && bh > 0 {
+				total += int64(bw) * int64(bh) * 4
+			}
+		}
+	}
+	for _, fb := range a.floatLevels {
+		if fb != nil {
+			bw, bh := fb.Size()
+			if bw > 0 && bh > 0 {
+				total += int64(bw) * int64(bh) * 8
+			}
+		}
+	}
+	total += int64(len(a.cicpTailBuf))
+	if len(a.floatTailR) > 0 && (a.Linear == nil || len(a.Linear.R) == 0 || &a.floatTailR[0] != &a.Linear.R[0]) {
+		total += int64(len(a.floatTailR)+len(a.floatTailG)+len(a.floatTailB)+len(a.floatTailA)) * 4
+	}
 	if a.Linear != nil {
-		total += int64(a.Linear.W) * int64(a.Linear.H) * 16
+		planes := int64(3)
+		if a.Linear.A != nil {
+			planes = 4
+		}
+		total += int64(a.Linear.W) * int64(a.Linear.H) * planes * 4
 	}
 	if a.wideSource != nil {
-		b := a.wideSource.Bounds()
-		total += int64(b.Dx()) * int64(b.Dy()) * 8
+		// Avoid double-counting when wideSource aliases a.Linear.
+		if _, isLin := a.wideSource.(*radiance.Image); !isLin || a.Linear == nil {
+			b := a.wideSource.Bounds()
+			total += int64(b.Dx()) * int64(b.Dy()) * 8
+		}
 	}
 	if a.Thumb != nil {
 		total += int64(len(a.Thumb.Pix))
@@ -330,19 +488,45 @@ func (a *Asset) EstimatedBytes() int64 {
 		b := a.GainMap.Image.Bounds()
 		total += int64(b.Dx()) * int64(b.Dy()) * 4
 	}
+	if a.animSnapBmp != nil {
+		bw, bh := a.animSnapBmp.Size()
+		if bw > 0 && bh > 0 {
+			total += int64(bw) * int64(bh) * 4
+		}
+	}
 	total += int64(len(a.svgData))
 	for _, pd := range a.PageDatas {
 		total += int64(len(pd))
 	}
-	if a.AnimDecoder != nil && total == 0 && a.Width > 0 && a.Height > 0 {
-		frames := 4
-		if ins := a.AnimInfo(); ins != nil && ins.FrameCount() > 0 {
-			frames = min(ins.FrameCount(), 64)
-		}
-		total += int64(a.Width) * int64(a.Height) * 4 * int64(frames)
+	total += a.pageRawBytes
+	dec := a.AnimDecoder
+	rawCICP := a.rawCICP
+	gradeProxy := a.GradeProxy
+	w, h, fsz := a.Width, a.Height, a.FileSize
+	a.mu.RUnlock()
+
+	if dec != nil {
+		total += estimateAnimDecoderBytes(dec, w, h, fsz)
 	}
-	if total == 0 && a.Width > 0 && a.Height > 0 {
-		total = int64(a.Width) * int64(a.Height) * 4
+	if rawCICP != nil {
+		total += rawCICP.EstimatedBytes()
+	}
+	if gradeProxy != nil {
+		total += gradeProxy.EstimatedBytes()
+	}
+	a.svgTileMu.Lock()
+	for _, tb := range a.svgTiles {
+		if tb != nil {
+			bw, bh := tb.Size()
+			if bw > 0 && bh > 0 {
+				total += int64(bw) * int64(bh) * 4
+			}
+		}
+	}
+	a.svgTileMu.Unlock()
+
+	if total == 0 && w > 0 && h > 0 {
+		total = int64(w) * int64(h) * 4
 	}
 	return total
 }
@@ -360,21 +544,27 @@ func (a *Asset) Close() {
 	if a.Bitmap != nil {
 		a.Bitmap.ReleasePixels()
 	}
-	a.base = nil
-	a.levels = nil
-	a.levelBitmaps = nil
-	a.wideSource = nil
-	a.Linear = nil
-	a.floatLevels = nil
-	a.rawCICP = nil
-	a.GradeProxy = nil
-	a.GainMap = nil
 	a.svgTileClosed.Store(true)
 	a.svgTileMu.Lock()
 	a.svgTiles = nil
 	a.svgTilePending = nil
 	a.tileOrder = nil
 	a.svgTileMu.Unlock()
+
+	a.mu.Lock()
+	a.base = nil
+	a.levels = nil
+	a.levelBitmaps = nil
+	a.wideSource = nil
+	a.Linear = nil
+	a.floatLevels = nil
+	a.cicpTailBuf = nil
+	a.cicpTailW, a.cicpTailH, a.cicpTailLevel = 0, 0, 0
+	a.floatTailR, a.floatTailG, a.floatTailB, a.floatTailA = nil, nil, nil, nil
+	a.floatTailW, a.floatTailH, a.floatTailLevel = 0, 0, 0
+	a.rawCICP = nil
+	a.GradeProxy = nil
+	a.GainMap = nil
 	a.svgData = nil
 	a.svgLevel = nil
 	a.fullRaster = nil
@@ -382,5 +572,8 @@ func (a *Asset) Close() {
 	a.rasterOrder = nil
 	a.loadPage = nil
 	a.PageDatas = nil
+	a.pageRawBytes = 0
+	a.AnimDecoder = nil
 	a.animSnapBmp = nil
+	a.mu.Unlock()
 }

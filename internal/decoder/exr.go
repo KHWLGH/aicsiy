@@ -30,8 +30,10 @@ const (
 	exrCompPIZ   = 4
 	exrCompPXR24 = 5
 
-	exrMaxDim   = 32768
-	exrMaxBytes = 256 * 1024 * 1024
+	exrMaxDim        = 32768
+	exrMaxBytes      = 256 * 1024 * 1024
+	exrMaxChannels   = 1024
+	exrMaxChunkBytes = 64 << 20 // 64 MiB cap per chunk per worker to block multi-channel OOM bombs
 )
 
 type exrChannel struct {
@@ -231,6 +233,9 @@ func decodeEXRBytes(ctx context.Context, data []byte) (image.Image, error) {
 			decoder.pxrSampleBytes--
 		}
 	}
+	if uint64(chunkW)*uint64(chunkH) > exrMaxChunkBytes/uint64(max(decoder.sampleBytes, 1)) {
+		return nil, fmt.Errorf("OpenEXR chunk size (%dx%d, %d B/px) exceeds safe memory limit", chunkW, chunkH, decoder.sampleBytes)
+	}
 	if err := decoder.decodeChunks(ctx, data, chunks, overlap); err != nil {
 		return nil, err
 	}
@@ -419,10 +424,19 @@ func (d *exrChunkDecoder) decodeChunk(ctx context.Context, data []byte, c exrChu
 		return err
 	}
 	w, ht, x, y := int(c.w), int(c.h), int(c.x), int(c.y)
+	if w <= 0 || ht <= 0 || d.sampleBytes <= 0 {
+		return errors.New("invalid OpenEXR chunk dimensions")
+	}
+	rowBytes64 := uint64(w) * uint64(d.sampleBytes)
+	expected64 := uint64(ht) * rowBytes64
+	pxrExpected64 := uint64(w) * uint64(ht) * uint64(d.pxrSampleBytes)
+	if rowBytes64 > exrMaxChunkBytes || expected64 > exrMaxChunkBytes || pxrExpected64 > exrMaxChunkBytes {
+		return fmt.Errorf("OpenEXR chunk payload (%d bytes) exceeds safe limit", expected64)
+	}
 	packed := data[c.start:c.end]
-	rowBytes := w * d.sampleBytes
-	expected := ht * rowBytes
-	raw, err := scratch.unpack(packed, d.header.compression, expected, w*ht*d.pxrSampleBytes)
+	rowBytes := int(rowBytes64)
+	expected := int(expected64)
+	raw, err := scratch.unpack(packed, d.header.compression, expected, int(pxrExpected64))
 	if err != nil {
 		return err
 	}
@@ -500,6 +514,9 @@ func parseEXRChannels(val []byte) ([]exrChannel, error) {
 		pt := int(binary.LittleEndian.Uint32(val[next : next+4]))
 		if pt != exrPixelUint && pt != exrPixelHalf && pt != exrPixelFloat {
 			return nil, fmt.Errorf("unsupported OpenEXR pixel type %d", pt)
+		}
+		if len(chs) >= exrMaxChannels {
+			return nil, fmt.Errorf("OpenEXR channel count exceeds safe limit (%d)", exrMaxChannels)
 		}
 		chs = append(chs, exrChannel{name: name, typ: pt})
 		pos = next + 16

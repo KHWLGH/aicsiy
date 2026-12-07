@@ -209,7 +209,7 @@ func normalizeSVGNodeTree(n *svgNormNode) {
 		}
 		if kl == "style" {
 			var cleanStyle string
-			cleanStyle, liftedTransform = normalizeInlineStyleAttr(v, n.hasText)
+			cleanStyle, liftedTransform = normalizeInlineStyleAttr(v, n.hasText, true)
 			if cleanStyle == "" {
 				continue
 			}
@@ -243,7 +243,7 @@ func normalizeSVGNodeTree(n *svgNormNode) {
 	}
 }
 
-func normalizeInlineStyleAttr(style string, hasText bool) (cleaned string, liftedTransform string) {
+func normalizeInlineStyleAttr(style string, hasText, liftTransform bool) (cleaned string, liftedTransform string) {
 	parts := splitCSSDecls(style)
 	kept := make([]string, 0, len(parts))
 	for _, part := range parts {
@@ -261,12 +261,21 @@ func normalizeInlineStyleAttr(style string, hasText bool) (cleaned string, lifte
 			continue
 		}
 		if nl == "transform" {
-			if tf := cssTransformToSVG(val); tf != "" {
-				if liftedTransform == "" {
-					liftedTransform = tf
-				} else {
-					liftedTransform += " " + tf
+			tf := cssTransformToSVG(val)
+			if liftTransform {
+				if tf != "" {
+					if liftedTransform == "" {
+						liftedTransform = tf
+					} else {
+						liftedTransform += " " + tf
+					}
 				}
+				continue
+			}
+			if tf != "" {
+				kept = append(kept, name+":"+tf)
+			} else if strings.EqualFold(strings.TrimSpace(val), "none") {
+				kept = append(kept, name+":none")
 			}
 			continue
 		}
@@ -309,7 +318,7 @@ func normalizeCSSStyleSheet(sheet string) string {
 		if hasNested {
 			out.WriteString(normalizeCSSStyleSheet(inner))
 		} else {
-			cleaned, _ := normalizeInlineStyleAttr(inner, true)
+			cleaned, _ := normalizeInlineStyleAttr(inner, true, false)
 			out.WriteString(cleaned)
 		}
 		if j <= len(sheet) && depth == 0 {

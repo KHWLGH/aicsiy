@@ -36,14 +36,21 @@ type webpFrameMeta struct {
 	chunks         []byte
 }
 
+func validateWebPAnimDims(w, h int) error {
+	if w <= 0 || h <= 0 || w > 16384 || h > 16384 || uint64(w)*uint64(h) > maxDecodePixels {
+		return fmt.Errorf("invalid WebP dimensions %dx%d", w, h)
+	}
+	return nil
+}
+
 func parseWebPAnimIndex(data []byte) (canvasW, canvasH, loopCount int, meta []webpFrameMeta, err error) {
 	if len(data) < 30 || string(data[12:16]) != "VP8X" {
 		return 0, 0, 0, nil, fmt.Errorf("not an extended VP8X WebP")
 	}
 	canvasW = int(uint32(data[24])|uint32(data[25])<<8|uint32(data[26])<<16) + 1
 	canvasH = int(uint32(data[27])|uint32(data[28])<<8|uint32(data[29])<<16) + 1
-	if canvasW <= 0 || canvasH <= 0 || canvasW > 16384 || canvasH > 16384 {
-		return 0, 0, 0, nil, fmt.Errorf("invalid WebP canvas %dx%d", canvasW, canvasH)
+	if err := validateWebPAnimDims(canvasW, canvasH); err != nil {
+		return 0, 0, 0, nil, err
 	}
 	pos := 12
 	for pos+8 <= len(data) {
@@ -71,6 +78,9 @@ func parseWebPAnimIndex(data []byte) (canvasW, canvasH, loopCount int, meta []we
 			fy := int(uint32(payload[3])|uint32(payload[4])<<8|uint32(payload[5])<<16) * 2
 			fw := int(uint32(payload[6])|uint32(payload[7])<<8|uint32(payload[8])<<16) + 1
 			fh := int(uint32(payload[9])|uint32(payload[10])<<8|uint32(payload[11])<<16) + 1
+			if err := validateWebPAnimDims(fw, fh); err != nil {
+				return 0, 0, 0, nil, err
+			}
 			durMs := int(uint32(payload[12]) | uint32(payload[13])<<8 | uint32(payload[14])<<16)
 			if durMs < 10 {
 				durMs = 100
@@ -161,10 +171,6 @@ func (d *StreamingWebPDecoder) compositeNextLocked() error {
 		}
 	}
 	d.compIdx = nextIdx
-	copy(d.outBuf.Pix, d.canvas.Pix)
-	if d.xf != nil && !d.xf.IsNoop() {
-		d.xf.TransformRGBA(d.outBuf)
-	}
 	return nil
 }
 
@@ -183,6 +189,10 @@ func (d *StreamingWebPDecoder) advanceCanvasToLocked(target int) error {
 		if err := d.compositeNextLocked(); err != nil {
 			return err
 		}
+	}
+	copy(d.outBuf.Pix, d.canvas.Pix)
+	if d.xf != nil && !d.xf.IsNoop() {
+		d.xf.TransformRGBA(d.outBuf)
 	}
 	return nil
 }
@@ -306,9 +316,7 @@ func decodeAnimatedWebP(ctx context.Context, path string, data []byte, fileSize 
 		if err != nil || len(frames) == 0 {
 			return nil, fmt.Errorf("animated WebP frame decode failed: %w", err)
 		}
-		asset := AssetFromImage(path, FormatWebP, "WebP", fileSize, frames[0])
-		applyAssetICC(asset, data)
-		return asset, nil
+		return assetFromImageColorManaged(path, FormatWebP, "WebP", fileSize, frames[0], data, nil, 0, 0), nil
 	}
 
 	budget := max(frameBudget(image.Config{Width: canvasW, Height: canvasH}), 2)
@@ -373,8 +381,8 @@ func decodeWebPAnimationFrames(ctx context.Context, data []byte, limitFrames int
 	}
 	canvasW := int(uint32(data[24])|uint32(data[25])<<8|uint32(data[26])<<16) + 1
 	canvasH := int(uint32(data[27])|uint32(data[28])<<8|uint32(data[29])<<16) + 1
-	if canvasW <= 0 || canvasH <= 0 || canvasW > 16384 || canvasH > 16384 {
-		return nil, nil, 0, 0, fmt.Errorf("invalid WebP canvas %dx%d", canvasW, canvasH)
+	if err := validateWebPAnimDims(canvasW, canvasH); err != nil {
+		return nil, nil, 0, 0, err
 	}
 
 	maxFrames := limitFrames
@@ -420,6 +428,9 @@ func decodeWebPAnimationFrames(ctx context.Context, data []byte, limitFrames int
 			fy := int(uint32(payload[3])|uint32(payload[4])<<8|uint32(payload[5])<<16) * 2
 			fw := int(uint32(payload[6])|uint32(payload[7])<<8|uint32(payload[8])<<16) + 1
 			fh := int(uint32(payload[9])|uint32(payload[10])<<8|uint32(payload[11])<<16) + 1
+			if err := validateWebPAnimDims(fw, fh); err != nil {
+				return nil, nil, 0, 0, err
+			}
 			durMs := int(uint32(payload[12]) | uint32(payload[13])<<8 | uint32(payload[14])<<16)
 			flags := payload[15]
 			noBlend := flags&0x02 != 0
@@ -461,6 +472,9 @@ func decodeWebPAnimationFrames(ctx context.Context, data []byte, limitFrames int
 // decodeANMFFrame wraps the ALPH + VP8/VP8L sub-chunks inside an ANMF frame into a valid
 // single-frame RIFF WEBP buffer so golang.org/x/image/webp can decode it directly.
 func decodeANMFFrame(frameChunks []byte, fw, fh int) (image.Image, error) {
+	if err := validateWebPAnimDims(fw, fh); err != nil {
+		return nil, err
+	}
 	var alphChunk, bitChunk []byte
 	var bitTag string
 

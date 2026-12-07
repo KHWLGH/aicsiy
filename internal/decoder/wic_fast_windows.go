@@ -27,6 +27,7 @@ var (
 	wicPix32bppBGRA  = syscall.GUID{Data1: 0x6fddc324, Data2: 0x4e03, Data3: 0x4bfe, Data4: [8]byte{0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x0f}}
 	wicPix32bppBGR   = syscall.GUID{Data1: 0x6fddc324, Data2: 0x4e03, Data3: 0x4bfe, Data4: [8]byte{0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x0e}}
 	wicPix8bppGray   = syscall.GUID{Data1: 0x6fddc324, Data2: 0x4e03, Data3: 0x4bfe, Data4: [8]byte{0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x08}}
+	wicPix32bppCMYK  = syscall.GUID{Data1: 0x6fddc324, Data2: 0x4e03, Data3: 0x4bfe, Data4: [8]byte{0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x1c}}
 )
 
 type wicJob struct {
@@ -259,6 +260,14 @@ func decodeFastNativeRGBACapped(data []byte, format Format) (out *image.RGBA, ha
 	if !canUseFastNative(data, format) {
 		return nil, false, 0, 0, 0
 	}
+	if format == FormatHEIC {
+		// Some Windows HEIF WIC codecs expose an 8-bit pixel format even for 10/12-bit HEIC sources,
+		// silently truncating high-bit-depth SDR photos; fall back to pure-Go h265 when >8-bit.
+		cfg, err := heic.DecodeConfig(bytes.NewReader(data))
+		if err != nil || cfg.ColorModel != color.NRGBAModel {
+			return nil, false, 0, 0, 0
+		}
+	}
 	withWICFrame(data, func(factory, frame uintptr) {
 		var w, h uint32
 		if wincom.Failed(wincom.Call(frame, 3, uintptr(unsafe.Pointer(&w)), uintptr(unsafe.Pointer(&h)))) || w == 0 || h == 0 {
@@ -374,6 +383,107 @@ func decodeFastNativeRGBA(data []byte, format Format) (out *image.RGBA, hasAlpha
 	return out, hasAlpha, channels
 }
 
+// decodeFastNativePageCMYK decodes a CMYK TIFF page directly into raw *image.CMYK via WIC
+// without letting WIC perform an unmanaged CMYK->RGB conversion, so radiance.ApplyCMYKICC /
+// radiance.ConvertImageToSRGB can apply the embedded 4D CMYK ICC profile accurately.
+func decodeFastNativePageCMYK(data []byte, page int) (out *image.CMYK, pageCount int) {
+	if page < 0 || len(data) < 16 {
+		return nil, 0
+	}
+	withWICFrameIndex(data, uint32(page), func(factory, frame uintptr, count uint32) {
+		pageCount = int(count)
+		var w, h uint32
+		if wincom.Failed(wincom.Call(frame, 3, uintptr(unsafe.Pointer(&w)), uintptr(unsafe.Pointer(&h)))) ||
+			w == 0 || h == 0 || w > maxDecodeDim || h > maxDecodeDim || uint64(w)*uint64(h) > maxDecodePixels {
+			return
+		}
+		var pf syscall.GUID
+		if wincom.Failed(wincom.Call(frame, 4, uintptr(unsafe.Pointer(&pf)))) {
+			return
+		}
+		isCMYK := pf.Data1 == wicPix32bppCMYK.Data1 && pf.Data2 == wicPix32bppCMYK.Data2 && pf.Data3 == wicPix32bppCMYK.Data3 &&
+			(pf.Data4[7] == 0x1c || pf.Data4[7] == 0x1f || pf.Data4[7] == 0x2c || pf.Data4[7] == 0x2d)
+		if !isCMYK {
+			return
+		}
+		src := frame
+		if pf != wicPix32bppCMYK {
+			var converter uintptr
+			if wincom.Failed(wincom.Call(factory, 10, uintptr(unsafe.Pointer(&converter)))) {
+				return
+			}
+			defer wincom.Release(converter)
+			if wincom.Failed(wincom.Call(converter, 8, frame, uintptr(unsafe.Pointer(&wicPix32bppCMYK)), 0, 0, 0, 0)) {
+				return
+			}
+			src = converter
+		}
+		img := image.NewCMYK(image.Rect(0, 0, int(w), int(h)))
+		if wincom.Failed(wincom.Call(src, 7, 0, uintptr(img.Stride), uintptr(len(img.Pix)), uintptr(unsafe.Pointer(&img.Pix[0])))) {
+			return
+		}
+		out = img
+	})
+	return out, pageCount
+}
+
+// decodeFastNativePageNRGBA decodes a specific 0-based page from a multi-page container (e.g. TIFF)
+// via WIC into uncapped straight-alpha *image.NRGBA for lossless full-resolution export.
+func decodeFastNativePageNRGBA(data []byte, page int) (out *image.NRGBA) {
+	if page < 0 || len(data) < 16 {
+		return nil
+	}
+	withWICFrameIndex(data, uint32(page), func(factory, frame uintptr, _ uint32) {
+		var w, h uint32
+		if wincom.Failed(wincom.Call(frame, 3, uintptr(unsafe.Pointer(&w)), uintptr(unsafe.Pointer(&h)))) ||
+			w == 0 || h == 0 || uint64(w)*uint64(h) > maxDecodePixels {
+			return
+		}
+		var pf syscall.GUID
+		if wincom.Failed(wincom.Call(frame, 4, uintptr(unsafe.Pointer(&pf)))) || isWICHighBitDepth(pf) {
+			return
+		}
+		out = copyWICFrameToNRGBA(factory, frame, int(w), int(h), pf)
+	})
+	return out
+}
+
+func copyWICFrameToNRGBA(factory, frame uintptr, w, h int, pf syscall.GUID) *image.NRGBA {
+	src := frame
+	switch pf {
+	case wicPix24bppBGR, wicPix24bppRGB:
+		img := image.NewNRGBA(image.Rect(0, 0, w, h))
+		if copyWIC24Strips(context.Background(), src, img.Pix, w, h, (w*3+3)&^3, img.Stride, pf == wicPix24bppBGR) {
+			return img
+		}
+		return nil
+	case wicPix32bppRGBA, wicPix32bppBGRA, wicPix32bppBGR:
+	default:
+		var converter uintptr
+		if wincom.Failed(wincom.Call(factory, 10, uintptr(unsafe.Pointer(&converter)))) {
+			return nil
+		}
+		defer wincom.Release(converter)
+		pf = wicPix32bppRGBA
+		if wincom.Failed(wincom.Call(converter, 8, src, uintptr(unsafe.Pointer(&wicPix32bppRGBA)), 0, 0, 0, 0)) {
+			pf = wicPix32bppBGRA
+			if wincom.Failed(wincom.Call(converter, 8, src, uintptr(unsafe.Pointer(&wicPix32bppBGRA)), 0, 0, 0, 0)) {
+				return nil
+			}
+		}
+		src = converter
+	}
+
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	if wincom.Failed(wincom.Call(src, 7, 0, uintptr(img.Stride), uintptr(len(img.Pix)), uintptr(unsafe.Pointer(&img.Pix[0])))) {
+		return nil
+	}
+	if pf != wicPix32bppRGBA {
+		swapWICRedBlue(img.Pix, img.Stride, h, pf == wicPix32bppBGR)
+	}
+	return img
+}
+
 // decodeFastNativeNRGBA decodes 8-bit SDR images through WIC into straight-alpha NRGBA.
 func decodeFastNativeNRGBA(data []byte, format Format) (out *image.NRGBA) {
 	if format == FormatPNG {
@@ -389,39 +499,7 @@ func decodeFastNativeNRGBA(data []byte, format Format) (out *image.NRGBA) {
 				return
 			}
 		}
-		src := frame
-		switch pf {
-		case wicPix24bppBGR, wicPix24bppRGB:
-			img := image.NewNRGBA(image.Rect(0, 0, w, h))
-			if copyWIC24Strips(context.Background(), src, img.Pix, w, h, (w*3+3)&^3, img.Stride, pf == wicPix24bppBGR) {
-				out = img
-			}
-			return
-		case wicPix32bppRGBA, wicPix32bppBGRA, wicPix32bppBGR:
-		default:
-			var converter uintptr
-			if wincom.Failed(wincom.Call(factory, 10, uintptr(unsafe.Pointer(&converter)))) {
-				return
-			}
-			defer wincom.Release(converter)
-			pf = wicPix32bppRGBA
-			if wincom.Failed(wincom.Call(converter, 8, src, uintptr(unsafe.Pointer(&wicPix32bppRGBA)), 0, 0, 0, 0)) {
-				pf = wicPix32bppBGRA
-				if wincom.Failed(wincom.Call(converter, 8, src, uintptr(unsafe.Pointer(&wicPix32bppBGRA)), 0, 0, 0, 0)) {
-					return
-				}
-			}
-			src = converter
-		}
-
-		img := image.NewNRGBA(image.Rect(0, 0, w, h))
-		if wincom.Failed(wincom.Call(src, 7, 0, uintptr(img.Stride), uintptr(len(img.Pix)), uintptr(unsafe.Pointer(&img.Pix[0])))) {
-			return
-		}
-		if pf != wicPix32bppRGBA {
-			swapWICRedBlue(img.Pix, img.Stride, h, pf == wicPix32bppBGR)
-		}
-		out = img
+		out = copyWICFrameToNRGBA(factory, frame, w, h, pf)
 	})
 	return out
 }

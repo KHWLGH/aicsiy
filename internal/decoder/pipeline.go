@@ -156,29 +156,192 @@ func DecodeThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGB
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	thumb, data, err := decodeThumbnailWithRaw(ctx, path, maxSide)
+	thumb, data, sdrPrimaries, err := decodeThumbnailWithRaw(ctx, path, maxSide)
 	if err != nil || thumb == nil {
 		return thumb, err
 	}
-	radiance.ApplyNRGBAICC(thumb, data)
+	if len(data) > 0 && len(radiance.ExtractICC(data)) > 0 {
+		radiance.ApplyNRGBAICC(thumb, data)
+	} else if sdrPrimaries == 12 || sdrPrimaries == 9 {
+		if radiance.ColorManagementEnabled() {
+			rgba := orientToRGBA(thumb, 1)
+			if _, changed := radiance.ApplySDRCICP(rgba, sdrPrimaries, 13); changed {
+				thumb = orientToNRGBA(rgba, 1)
+			}
+		}
+	} else {
+		radiance.ApplyNRGBAICC(thumb, nil)
+	}
 	return thumb, nil
 }
 
-func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*image.NRGBA, []byte, error) {
+// readJPEGHeaderForICC scans a seekable JPEG stream before SOS and extracts only APP2 ICC_PROFILE
+// segments wrapped with an SOI marker so embedded IFD1 thumbnails inherit the main JPEG's ICC profile
+// without reading multi-MB image payloads or large APP1/XMP headers.
+func readJPEGHeaderForICC(r io.ReadSeeker, size int64) []byte {
+	if size < 4 {
+		return nil
+	}
+	if _, err := r.Seek(0, io.SeekStart); err != nil {
+		return nil
+	}
+	var soi [2]byte
+	if _, err := io.ReadFull(r, soi[:]); err != nil || soi[0] != 0xFF || soi[1] != 0xD8 {
+		return nil
+	}
+	var out bytes.Buffer
+	pos := int64(2)
+	var hdr [4]byte
+	for segs := 0; segs < 128 && pos+4 <= size; segs++ {
+		if _, err := io.ReadFull(r, hdr[:2]); err != nil {
+			break
+		}
+		pos += 2
+		if hdr[0] != 0xFF {
+			break
+		}
+		m := hdr[1]
+		for m == 0xFF && pos < size {
+			if _, err := io.ReadFull(r, hdr[1:2]); err != nil {
+				return out.Bytes()
+			}
+			pos++
+			m = hdr[1]
+		}
+		if m == 0xDA || m == 0xD9 {
+			break
+		}
+		if m == 0x00 || m == 0x01 || (m >= 0xD0 && m <= 0xD8) {
+			continue
+		}
+		if _, err := io.ReadFull(r, hdr[2:4]); err != nil {
+			break
+		}
+		pos += 2
+		segLen := int64(binary.BigEndian.Uint16(hdr[2:4]))
+		if segLen < 2 || pos+segLen-2 > size {
+			break
+		}
+		payloadLen := segLen - 2
+		if m == 0xE2 && payloadLen > 14 && payloadLen <= 65533 {
+			seg := make([]byte, payloadLen)
+			if _, err := io.ReadFull(r, seg); err != nil {
+				break
+			}
+			pos += payloadLen
+			if bytes.Equal(seg[:12], []byte("ICC_PROFILE\x00")) {
+				if out.Len() == 0 {
+					out.Write([]byte{0xFF, 0xD8})
+				}
+				out.Write([]byte{0xFF, 0xE2, hdr[2], hdr[3]})
+				out.Write(seg)
+			}
+			continue
+		}
+		pos += payloadLen
+		if _, err := r.Seek(pos, io.SeekStart); err != nil {
+			break
+		}
+	}
+	return out.Bytes()
+}
+
+// extractISOBMFFSDRPrimaries returns Display P3 (12) or BT.2020 (9) primaries from a colr 'nclx' box
+// strictly when the transfer characteristics are SDR (not PQ=16 or HLG=18).
+func extractISOBMFFSDRPrimaries(data []byte) uint16 {
+	limit := min(len(data), 2<<20)
+	off := 0
+	for off+16 <= limit {
+		idx := bytes.Index(data[off:limit], []byte("colr"))
+		if idx < 0 {
+			return 0
+		}
+		pos := off + idx
+		if pos >= 4 && pos+15 <= len(data) {
+			boxSize := int(binary.BigEndian.Uint32(data[pos-4 : pos]))
+			if boxSize >= 18 && pos-4+boxSize <= len(data) && string(data[pos+4:pos+8]) == "nclx" {
+				prim := binary.BigEndian.Uint16(data[pos+8 : pos+10])
+				tr := binary.BigEndian.Uint16(data[pos+10 : pos+12])
+				if tr == 16 || tr == 18 {
+					return 0
+				}
+				if prim == 12 || prim == 9 {
+					return prim
+				}
+			}
+		}
+		off = pos + 4
+	}
+	return 0
+}
+
+// readISOBMFFColorHeader reads only the top-level 'meta' box of an AVIF/HEIC container (via Seek,
+// skipping multi-MB 'mdat' boxes) so embedded thumbnails inherit container ICC or SDR nclx primaries.
+func readISOBMFFColorHeader(r io.ReadSeeker, size int64) (iccContainer []byte, sdrPrimaries uint16) {
+	pos := int64(0)
+	var hdr [8]byte
+	for boxes := 0; boxes < 1024 && pos+8 <= size; boxes++ {
+		if _, err := r.Seek(pos, io.SeekStart); err != nil {
+			return nil, 0
+		}
+		if _, err := io.ReadFull(r, hdr[:]); err != nil {
+			return nil, 0
+		}
+		boxSz := int64(binary.BigEndian.Uint32(hdr[0:4]))
+		boxTyp := string(hdr[4:8])
+		hdrLen := int64(8)
+		if boxSz == 1 {
+			var ext [8]byte
+			if _, err := io.ReadFull(r, ext[:]); err != nil {
+				return nil, 0
+			}
+			u64 := binary.BigEndian.Uint64(ext[:])
+			if u64 > uint64(size-pos) {
+				return nil, 0
+			}
+			boxSz = int64(u64)
+			hdrLen = 16
+		} else if boxSz == 0 {
+			boxSz = size - pos
+		}
+		if boxSz < hdrLen || boxSz > size-pos {
+			return nil, 0
+		}
+		if boxTyp == "meta" && boxSz <= 2<<20 {
+			// Prefix a synthetic 12-byte ftyp header so radiance.ExtractICC routes to extractISOBMFFICC.
+			buf := make([]byte, 12+boxSz)
+			copy(buf[:12], []byte{0x00, 0x00, 0x00, 0x0C, 'f', 't', 'y', 'p', 'm', 'i', 'f', '1'})
+			if _, err := r.Seek(pos, io.SeekStart); err != nil {
+				return nil, 0
+			}
+			if _, err := io.ReadFull(r, buf[12:]); err != nil {
+				return nil, 0
+			}
+			if len(radiance.ExtractICC(buf)) > 0 {
+				return buf, 0
+			}
+			return nil, extractISOBMFFSDRPrimaries(buf)
+		}
+		pos += boxSz
+	}
+	return nil, 0
+}
+
+func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*image.NRGBA, []byte, uint16, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	if maxSide <= 0 {
 		maxSide = 128
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	info, statErr := f.Stat()
 	if statErr != nil {
 		_ = f.Close()
-		return nil, nil, statErr
+		return nil, nil, 0, statErr
 	}
 	size := info.Size()
 	var head [32]byte
@@ -195,31 +358,38 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 			embedded, err = avif.DecodeThumbnail(f, avif.Options{AutoRotate: true})
 		}
 		if err == nil && embedded != nil {
+			iccBuf, sdrPrim := readISOBMFFColorHeader(f, size)
 			_ = f.Close()
-			return MakePreview(embedded, maxSide), nil, nil
+			return MakePreview(embedded, maxSide), iccBuf, sdrPrim, nil
 		}
 	case FormatJPEG:
 		// Try embedded EXIF IFD1 thumbnail first (~15 KB vs multi-MB full photo) when aspect ratio matches.
 		if thumbBytes, mainOrient := imgmeta.ExtractEmbeddedThumbReader(f, size); len(thumbBytes) > 0 {
-			_, _ = f.Seek(0, io.SeekStart)
-			mainCfg, _, errMain := image.DecodeConfig(f)
-			thumbImg, _, errThumb := image.Decode(bytes.NewReader(thumbBytes))
-			if errMain == nil && errThumb == nil && mainCfg.Width > 0 && mainCfg.Height > 0 {
-				tb := thumbImg.Bounds()
-				tw, th := tb.Dx(), tb.Dy()
-				if tw >= 80 && th >= 80 {
-					mainAspect := float64(mainCfg.Width) / float64(mainCfg.Height)
-					thumbAspect := float64(tw) / float64(th)
-					if math.Abs(mainAspect-thumbAspect)/max(mainAspect, 0.01) < 0.06 {
-						_ = f.Close()
-						o := readEXIFOrientation(thumbBytes)
-						if o <= 1 {
-							o = mainOrient
+			if checkImageConfigBounds(thumbBytes) == nil {
+				_, _ = f.Seek(0, io.SeekStart)
+				mainCfg, _, errMain := image.DecodeConfig(f)
+				thumbImg, _, errThumb := image.Decode(bytes.NewReader(thumbBytes))
+				if errMain == nil && errThumb == nil && mainCfg.Width > 0 && mainCfg.Height > 0 {
+					tb := thumbImg.Bounds()
+					tw, th := tb.Dx(), tb.Dy()
+					if tw >= 80 && th >= 80 {
+						mainAspect := float64(mainCfg.Width) / float64(mainCfg.Height)
+						thumbAspect := float64(tw) / float64(th)
+						if math.Abs(mainAspect-thumbAspect)/max(mainAspect, 0.01) < 0.06 {
+							iccData := readJPEGHeaderForICC(f, size)
+							if len(iccData) == 0 {
+								iccData = thumbBytes
+							}
+							_ = f.Close()
+							o := readEXIFOrientation(thumbBytes)
+							if o <= 1 {
+								o = mainOrient
+							}
+							if o > 1 {
+								thumbImg = orientToNRGBA(thumbImg, o)
+							}
+							return MakePreview(thumbImg, maxSide), iccData, 0, nil
 						}
-						if o > 1 {
-							thumbImg = orientToNRGBA(thumbImg, o)
-						}
-						return MakePreview(thumbImg, maxSide), thumbBytes, nil
 					}
 				}
 			}
@@ -232,17 +402,20 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 			}
 			_ = f.Close()
 			th, terr := decodeRAWPreviewThumb(jpgBytes, maxSide, rawOrient)
-			return th, jpgBytes, terr
+			return th, jpgBytes, 0, terr
 		}
 	}
 	_ = f.Close()
 
 	if err := ctx.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
+	}
+	if size > maxDecodeFileBytes {
+		return nil, nil, 0, fmt.Errorf("image file size %d MB exceeds safe limit (%d MB)", size>>20, maxDecodeFileBytes>>20)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	format = Sniff(data, path)
 
@@ -257,7 +430,7 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 				rawOrient = readEXIFOrientation(data)
 			}
 			if thumb, err := decodeRAWPreviewThumb(jpgBytes, maxSide, rawOrient); err == nil && thumb != nil {
-				return thumb, jpgBytes, nil
+				return thumb, jpgBytes, 0, nil
 			}
 		}
 	}
@@ -265,7 +438,7 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 	if format == FormatSVG {
 		svg, err := ui.ParseSVG(normalizeSVGData(data))
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		darkSVG := svg.WithDark(true)
 		w, h := ui.ImageSize(darkSVG)
@@ -279,45 +452,52 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 			tw = max(int(math.Round(float64(maxSide)*float64(w)/float64(h))), 1)
 		}
 		if rendered := darkSVG.Image(tw, th, color.White); rendered != nil {
-			return toNRGBAFast(rendered), nil, nil
+			return toNRGBAFast(rendered), nil, 0, nil
 		}
-		return nil, nil, fmt.Errorf("render SVG thumbnail failed: %s", path)
+		return nil, nil, 0, fmt.Errorf("render SVG thumbnail failed: %s", path)
 	}
 
 	if format == FormatTIFF {
 		if fast := decodeThumbFastNative(data, FormatTIFF, maxSide, 0); fast != nil {
-			return fast, data, nil
+			return fast, data, 0, nil
+		}
+		if err := checkImageConfigBounds(data); err != nil {
+			return nil, nil, 0, err
 		}
 		img, err := tiff.Decode(bytes.NewReader(data))
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		if o := readEXIFOrientation(data); o > 1 {
 			img = orientToNRGBA(img, o)
 		}
-		return MakePreview(img, maxSide), data, nil
+		return MakePreview(img, maxSide), data, 0, nil
 	}
 
 	switch format {
 	case FormatAVIF, FormatHEIC, FormatJXL:
 		if format == FormatHEIC {
 			if fast := decodeThumbFastNative(data, FormatHEIC, maxSide, 0); fast != nil {
-				return fast, data, nil
+				return fast, data, extractISOBMFFSDRPrimaries(data), nil
 			}
 		}
 		img, prim, tr, err := decodeNextGenThumbSource(format, data)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		if tr == 16 || tr == 18 {
-			return MakePreview(radiance.CICPToSDRRGBA(MakePreview(img, maxSide), prim, tr), maxSide), nil, nil
+			return MakePreview(radiance.CICPToSDRRGBA(MakePreview(img, maxSide), prim, tr), maxSide), nil, 0, nil
 		}
-		return MakePreview(img, maxSide), data, nil
+		var sdrPrim uint16
+		if prim == 12 || prim == 9 {
+			sdrPrim = prim
+		}
+		return MakePreview(img, maxSide), data, sdrPrim, nil
 	}
 
 	if format == FormatWebPAnimated {
 		if frames, _, _, _, err := decodeWebPAnimationFrames(ctx, data, 1); err == nil && len(frames) > 0 {
-			return MakePreview(frames[0], maxSide), data, nil
+			return MakePreview(frames[0], maxSide), data, 0, nil
 		}
 	}
 
@@ -327,16 +507,18 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 			bmpData = wrapHeaderlessDIB(data)
 		}
 		if fast := decodeThumbFastNative(bmpData, format, maxSide, 0); fast != nil {
-			return fast, bmpData, nil
+			return fast, bmpData, 0, nil
 		}
 	}
 	if format == FormatPNG {
 		if prim, tr := radiance.PNGColor(data); tr != 16 && tr != 18 {
 			if fast := decodeThumbFastNative(data, FormatPNG, maxSide, 0); fast != nil {
-				return fast, data, nil
+				var sdrPrim uint16
+				if prim == 12 || prim == 9 {
+					sdrPrim = prim
+				}
+				return fast, data, sdrPrim, nil
 			}
-		} else {
-			_ = prim
 		}
 	}
 
@@ -346,30 +528,38 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 	if sh != nil {
 		img, err := sh(ctx, path, data)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
-		return MakePreview(img, maxSide), data, nil
+		return MakePreview(img, maxSide), data, 0, nil
 	}
 
-	img, _, err := image.Decode(bytes.NewReader(data))
-	if err != nil {
-		return nil, nil, err
-	}
-	img = applyEXIFOrientation(img, data)
 	if format == FormatBMP {
 		data = wrapHeaderlessDIB(data)
 	}
+	if err := checkImageConfigBounds(data); err != nil {
+		return nil, nil, 0, err
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	img = applyEXIFOrientation(img, data)
 	if format == FormatPNG {
 		if prim, tr := radiance.PNGColor(data); tr == 16 || tr == 18 {
-			return MakePreview(radiance.CICPToSDRRGBA(MakePreview(img, maxSide), prim, tr), maxSide), nil, nil
+			return MakePreview(radiance.CICPToSDRRGBA(MakePreview(img, maxSide), prim, tr), maxSide), nil, 0, nil
+		} else if prim == 12 || prim == 9 {
+			return MakePreview(img, maxSide), data, prim, nil
 		}
 	}
-	return MakePreview(img, maxSide), data, nil
+	return MakePreview(img, maxSide), data, 0, nil
 }
 
 func decodeRAWPreviewThumb(jpgBytes []byte, maxSide, rawOrient int) (*image.NRGBA, error) {
 	if fast := decodeThumbFastNative(jpgBytes, FormatJPEG, maxSide, rawOrient); fast != nil {
 		return fast, nil
+	}
+	if err := checkImageConfigBounds(jpgBytes); err != nil {
+		return nil, err
 	}
 	img, _, err := image.Decode(bytes.NewReader(jpgBytes))
 	if err != nil {
@@ -400,17 +590,37 @@ func DecodeSourcePage(ctx context.Context, path string, page int) (image.Image, 
 	if page < 0 {
 		page = 0
 	}
+	var data []byte
 	if isRAWCandidateExt(path) {
-		if img, err := developFile(ctx, path); err != nil || img != nil {
-			return img, FormatRAW, err
+		img, rawData, err := developFileWithData(ctx, path)
+		if err != nil {
+			return nil, FormatRAW, err
+		}
+		if img != nil {
+			return img, FormatRAW, nil
+		}
+		if len(rawData) > 0 {
+			if Sniff(rawData, path) == FormatRAW {
+				// WIC already attempted and returned nil on rawData; extract embedded preview directly
+				// without re-reading disk or invoking WIC a second time.
+				previewImg, perr := decodeRAWPreviewSource(rawData, path)
+				if perr != nil {
+					return nil, FormatRAW, fmt.Errorf("decode %s (%s): %w", FormatRAW, path, perr)
+				}
+				return previewImg, FormatRAW, nil
+			}
+			data = rawData
 		}
 	}
-	if info, err := os.Stat(path); err == nil && info.Size() > maxDecodeFileBytes {
-		return nil, FormatUnknown, fmt.Errorf("image file size %d MB exceeds safe limit (%d MB)", info.Size()>>20, maxDecodeFileBytes>>20)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, FormatUnknown, err
+	if len(data) == 0 {
+		if info, err := os.Stat(path); err == nil && info.Size() > maxDecodeFileBytes {
+			return nil, FormatUnknown, fmt.Errorf("image file size %d MB exceeds safe limit (%d MB)", info.Size()>>20, maxDecodeFileBytes>>20)
+		}
+		var err error
+		data, err = os.ReadFile(path)
+		if err != nil {
+			return nil, FormatUnknown, err
+		}
 	}
 	format := Sniff(data, path)
 
@@ -419,17 +629,42 @@ func DecodeSourcePage(ctx context.Context, path string, page int) (image.Image, 
 		switch format {
 		case FormatTIFF:
 			offsets, bo := listTIFFIFDOffsets(data)
-			pageData := data
+			var rdr io.ReadSeeker = bytes.NewReader(data)
+			pageOrient := 1
+			var pageICC []byte
 			if page < len(offsets) && bo != nil {
-				pageData = bytes.Clone(data)
-				bo.PutUint32(pageData[4:8], offsets[page])
+				rdr = newPatchedTIFFReader(data, bo, offsets[page])
+				pageOrient, pageICC = readTIFFIFDMetadata(data, bo, offsets[page])
+			} else {
+				pageOrient = readEXIFOrientation(data)
+				pageICC = radiance.ExtractICC(data)
 			}
-			if img, err := tiff.Decode(bytes.NewReader(pageData)); err == nil && img != nil {
-				return applyEXIFOrientation(img, pageData), format, nil
+			if err := checkTIFFConfigBounds(rdr); err != nil {
+				return nil, format, err
 			}
-			if rgba, _, _, _, _, _ := decodeFastNativePageRGBA(data, page); rgba != nil {
-				o := readEXIFOrientation(pageData)
-				return orientToNRGBA(rgba, o), format, nil
+			if img, err := tiff.Decode(rdr); err == nil && img != nil {
+				if cm, ok := img.(*image.CMYK); ok {
+					icc := pageICC
+					if len(icc) == 0 {
+						icc = radiance.ExtractICC(data)
+					}
+					img = radiance.ConvertImageToSRGB(cm, icc)
+				}
+				return orientImage(img, pageOrient), format, nil
+			}
+			if cm, _ := decodeFastNativePageCMYK(data, page); cm != nil {
+				icc := pageICC
+				if len(icc) == 0 {
+					icc = radiance.ExtractICC(data)
+				}
+				img := radiance.ConvertImageToSRGB(cm, icc)
+				return orientImage(img, pageOrient), format, nil
+			}
+			if nrgba := decodeFastNativePageNRGBA(data, page); nrgba != nil {
+				if pageOrient > 1 {
+					return orientToNRGBA(nrgba, pageOrient), format, nil
+				}
+				return nrgba, format, nil
 			}
 		case FormatICO:
 			if entries := parseICOEntries(data); page < len(entries) {
@@ -456,8 +691,8 @@ func DecodeSourcePage(ctx context.Context, path string, page int) (image.Image, 
 
 	switch format {
 	case FormatTIFF, FormatJPEG, FormatWebP, FormatPNG:
-		// Skip WIC for CMYK JPEGs carrying a CMYK ICC profile so pure-Go decode retains CMYK channels for accurate conversion.
-		if !(format == FormatJPEG && hasEmbeddedCMYKICC(data)) {
+		// Skip WIC for CMYK JPEGs/TIFFs carrying a CMYK ICC profile so pure-Go decode retains CMYK channels for accurate sRGB conversion.
+		if !((format == FormatJPEG || format == FormatTIFF) && hasEmbeddedCMYKICC(data)) {
 			if img := decodeFastNativeNRGBA(data, format); img != nil {
 				if o := readEXIFOrientation(data); o > 1 {
 					img = orientToNRGBA(img, o)
@@ -501,9 +736,21 @@ func DecodeSourcePage(ctx context.Context, path string, page int) (image.Image, 
 		img := svg.WithDark(true).Image(iw, ih, color.White)
 		return img, format, nil
 	case FormatTIFF:
+		if err := checkImageConfigBounds(data); err != nil {
+			return nil, format, err
+		}
 		img, err := tiff.Decode(bytes.NewReader(data))
 		if err != nil {
+			if cm, _ := decodeFastNativePageCMYK(data, 0); cm != nil {
+				img = cm
+				err = nil
+			}
+		}
+		if err != nil {
 			return nil, format, err
+		}
+		if cm, ok := img.(*image.CMYK); ok {
+			img = radiance.ConvertImageToSRGB(cm, radiance.ExtractICC(data))
 		}
 		return applyEXIFOrientation(img, data), format, nil
 	default:
@@ -540,6 +787,10 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 
 	if format == FormatBMP {
 		data = wrapHeaderlessDIB(data)
+	}
+	// Guard against compressed decompression bombs BEFORE any pixel decoding (including HDR PNG cICP and WIC).
+	if err := checkImageConfigBounds(data); err != nil {
+		return nil, err
 	}
 	if format == FormatPNG {
 		if prim, tr := radiance.PNGColor(data); tr == 16 || tr == 18 {
@@ -603,11 +854,6 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 			asset.Thumb = MakePreview(asset.Preview, 128)
 			return asset, nil
 		}
-	}
-
-	// Guard against compressed decompression bombs before allocating full decoded pixels.
-	if err := checkImageConfigBounds(data); err != nil {
-		return nil, err
 	}
 
 	// Single-decode pipeline: decode once via Go stdlib/x-image, orient & convert in parallel to
@@ -683,66 +929,6 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 	if oversized && fullRaster == nil {
 		bw, bh := bmp.Size()
 		asset.Warnings = append(asset.Warnings, fmt.Sprintf("GPU %dx%d", bw, bh))
-	}
-	previewSrc := asset.PrepareDisplayLevels()
-	asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
-	asset.Thumb = MakePreview(asset.Preview, 128)
-	return asset, nil
-}
-
-func decodeTIFF(path string, data []byte, size int64) (*Asset, error) {
-	if nativeRGBA, hasAlpha, channels := decodeFastNativeRGBA(data, FormatTIFF); nativeRGBA != nil {
-		o := readEXIFOrientation(data)
-		rgba := nativeRGBA
-		if o > 1 {
-			rgba = orientToRGBA(nativeRGBA, o)
-		}
-		bmp := ui.NewBitmap(rgba)
-		w, h := bmp.Size()
-		asset := &Asset{
-			Path:        path,
-			Format:      FormatTIFF,
-			FormatLabel: "TIFF",
-			FileSize:    size,
-			Width:       w,
-			Height:      h,
-			BitDepth:    8,
-			HasAlpha:    hasAlpha,
-			Channels:    channels,
-			Bitmap:      bmp,
-			base:        rgba,
-		}
-		previewSrc := asset.PrepareDisplayLevels()
-		asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
-		asset.Thumb = MakePreview(asset.Preview, 128)
-		return asset, nil
-	}
-	img, err := tiff.Decode(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	o := readEXIFOrientation(data)
-	rgba := orientToRGBA(img, o)
-	bitDepth, hasAlpha, channels := inspectImageChannels(img, FormatTIFF)
-	bmp := ui.NewBitmap(rgba)
-	w, h := bmp.Size()
-	var precision image.Image
-	if bitDepth > 8 {
-		precision = orientImage(img, o)
-	}
-	asset := &Asset{
-		wideSource:  precision,
-		Path:        path,
-		Format:      FormatTIFF,
-		FormatLabel: "TIFF",
-		FileSize:    size,
-		Width:       w,
-		Height:      h,
-		BitDepth:    bitDepth,
-		HasAlpha:    hasAlpha,
-		Channels:    channels,
-		Bitmap:      bmp,
-		base:        rgba,
 	}
 	previewSrc := asset.PrepareDisplayLevels()
 	asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
@@ -926,29 +1112,72 @@ func decodeAnimatedPNG(path string, data []byte, size int64) (*Asset, error) {
 
 // AssetFromImage wraps any decoded image.Image into an Asset with a zero-copy GPU bitmap and thumbnail.
 func AssetFromImage(path string, format Format, label string, size int64, img image.Image) *Asset {
+	return buildAssetFromImage(path, format, label, size, img, false, nil, nil, 0, 0)
+}
+
+// assetFromImageColorManaged applies ICC / SDR CICP / active monitor color management BEFORE
+// attachTiledDisplayRGBA and BEFORE building mipmaps, Preview, and Thumb so oversized fullRaster
+// zoom tiles maintain exact ICC parity and mipmaps/previews are never built twice.
+func assetFromImageColorManaged(path string, format Format, label string, size int64, img image.Image, rawData, explicitICC []byte, cicpPrimaries, cicpTransfer uint16) *Asset {
+	return buildAssetFromImage(path, format, label, size, img, true, rawData, explicitICC, cicpPrimaries, cicpTransfer)
+}
+
+func assetFromCICPColorManaged(path string, format Format, label string, size int64, img image.Image, rawData, explicitICC []byte, primaries, transfer uint16) *Asset {
+	if transfer == 16 || transfer == 18 {
+		return AssetFromCICP(path, format, label, size, img, primaries, transfer)
+	}
+	return assetFromImageColorManaged(path, format, label, size, img, rawData, explicitICC, primaries, transfer)
+}
+
+func applyRGBAColorManagement(rgba *image.RGBA, rawData, explicitICC []byte, cicpPrimaries, cicpTransfer uint16) (colorProf string, changed bool) {
+	if rgba == nil {
+		return "", false
+	}
+	iccBytes := explicitICC
+	if len(iccBytes) == 0 && len(rawData) > 0 {
+		iccBytes = radiance.ExtractICC(rawData)
+	}
+	if len(iccBytes) > 0 {
+		return radiance.ApplyICCBytesChecked(rgba, iccBytes)
+	}
+	if (cicpPrimaries == 12 || cicpPrimaries == 9) && cicpTransfer != 16 && cicpTransfer != 18 {
+		return radiance.ApplySDRCICP(rgba, cicpPrimaries, cicpTransfer)
+	}
+	if radiance.HasActiveDisplayICC() {
+		return radiance.ApplyICCBytesChecked(rgba, nil)
+	}
+	return "", false
+}
+
+func buildAssetFromImage(path string, format Format, label string, size int64, img image.Image, manageColor bool, rawData, explicitICC []byte, cicpPrimaries, cicpTransfer uint16) *Asset {
 	wide, _ := img.(*radiance.Image)
 	bitDepth, hasAlpha, channels := inspectImageChannels(img, format)
 	rgba := orientToRGBA(img, 1)
+	var colorProf string
+	if manageColor && wide == nil {
+		colorProf, _ = applyRGBAColorManagement(rgba, rawData, explicitICC, cicpPrimaries, cicpTransfer)
+	}
 	origW, origH := rgba.Rect.Dx(), rgba.Rect.Dy()
 	overview, fullRaster, w, h, oversized := attachTiledDisplayRGBA(rgba, origW, origH)
 	bmp := ui.NewBitmap(overview)
 	asset := &Asset{
-		Path:        path,
-		Format:      format,
-		FormatLabel: label,
-		FileSize:    size,
-		Width:       w,
-		Height:      h,
-		OrigWidth:   origW,
-		OrigHeight:  origH,
-		Oversized:   oversized,
-		BitDepth:    bitDepth,
-		HasAlpha:    hasAlpha,
-		Channels:    channels,
-		Bitmap:      bmp,
-		base:        overview,
-		fullRaster:  fullRaster,
-		Linear:      wide,
+		Path:         path,
+		Format:       format,
+		FormatLabel:  label,
+		FileSize:     size,
+		Width:        w,
+		Height:       h,
+		OrigWidth:    origW,
+		OrigHeight:   origH,
+		Oversized:    oversized,
+		BitDepth:     bitDepth,
+		HasAlpha:     hasAlpha,
+		Channels:     channels,
+		ColorProfile: colorProf,
+		Bitmap:       bmp,
+		base:         overview,
+		fullRaster:   fullRaster,
+		Linear:       wide,
 	}
 	if oversized && fullRaster == nil {
 		bw, bh := bmp.Size()
@@ -988,43 +1217,44 @@ func applyRGBAImageColorWithICC(rgba *image.RGBA, format Format, data, icc []byt
 }
 
 // applyAssetICC applies embedded ICC (and/or active monitor ICC) color management to an SDR asset's
-// display bitmap, mip levels, and previews.
+// display bitmap, oversized tile buffer, mip levels, and previews.
 func applyAssetICC(asset *Asset, rawData []byte) {
 	applyAssetColorManagement(asset, rawData, nil, 0, 0)
 }
 
 // applyAssetColorManagement applies ICC (explicit or container-extracted), SDR CICP wide-gamut
-// (Display P3 / BT.2020), or untagged sRGB -> monitor ICC to an SDR asset and refreshes mip levels/previews
-// strictly when pixels actually changed (0ms no-op for sRGB assets on sRGB displays).
+// (Display P3 / BT.2020), or untagged sRGB -> monitor ICC to an SDR asset (including oversized
+// fullRaster zoom tiles) and refreshes mip levels/previews strictly when pixels actually changed.
 func applyAssetColorManagement(asset *Asset, rawData, explicitICC []byte, cicpPrimaries, cicpTransfer uint16) {
-	if asset == nil || asset.IsHDR() || asset.base == nil {
+	if asset == nil || asset.IsHDR() {
 		return
 	}
-	iccBytes := explicitICC
-	if len(iccBytes) == 0 && len(rawData) > 0 {
-		iccBytes = radiance.ExtractICC(rawData)
+	asset.mu.Lock()
+	base := asset.base
+	full := asset.fullRaster
+	asset.mu.Unlock()
+	if base == nil {
+		return
 	}
-	changed := false
-	if len(iccBytes) > 0 {
-		cp, transformed := radiance.ApplyICCBytesChecked(asset.base, iccBytes)
-		if cp != "" {
-			asset.ColorProfile = cp
+	cp, changed := applyRGBAColorManagement(base, rawData, explicitICC, cicpPrimaries, cicpTransfer)
+	if cp != "" {
+		asset.ColorProfile = cp
+	}
+	if full != nil && full != base {
+		_, fullChanged := applyRGBAColorManagement(full, rawData, explicitICC, cicpPrimaries, cicpTransfer)
+		if fullChanged {
+			changed = true
 		}
-		changed = transformed
-	} else if (cicpPrimaries == 12 || cicpPrimaries == 9) && cicpTransfer != 16 && cicpTransfer != 18 {
-		name, transformed := radiance.ApplySDRCICP(asset.base, cicpPrimaries, cicpTransfer)
-		if name != "" {
-			asset.ColorProfile = name
-		}
-		changed = transformed
-	} else if radiance.HasActiveDisplayICC() {
-		_, changed = radiance.ApplyICCBytesChecked(asset.base, nil)
 	}
 	if changed {
-		// Refresh GPU bitmap, mip levels, and previews from color-managed pixels.
-		asset.Bitmap = ui.NewBitmap(asset.base)
+		// Refresh GPU bitmap, mip levels, cached raster tiles, and previews from color-managed pixels.
+		asset.mu.Lock()
+		asset.Bitmap = ui.NewBitmap(base)
 		asset.levels = nil
 		asset.levelBitmaps = nil
+		asset.rasterTiles = nil
+		asset.rasterOrder = nil
+		asset.mu.Unlock()
 		previewSrc := asset.PrepareDisplayLevels()
 		asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
 		asset.Thumb = MakePreview(asset.Preview, 128)
@@ -1039,6 +1269,8 @@ func AssetFromCICP(path string, format Format, label string, size int64, img ima
 	}
 	bitDepth, hasAlpha, channels := inspectImageChannels(img, format)
 	rgba := radiance.CICPToSDRRGBA(img, primaries, transfer)
+	origW, origH := rgba.Rect.Dx(), rgba.Rect.Dy()
+	rgba, oversized := clampDisplayTextureRGBA(rgba)
 	bmp := ui.NewBitmap(rgba)
 	w, h := bmp.Size()
 	asset := &Asset{
@@ -1048,6 +1280,9 @@ func AssetFromCICP(path string, format Format, label string, size int64, img ima
 		FileSize:      size,
 		Width:         w,
 		Height:        h,
+		OrigWidth:     origW,
+		OrigHeight:    origH,
+		Oversized:     oversized,
 		BitDepth:      bitDepth,
 		HasAlpha:      hasAlpha,
 		Channels:      channels,
@@ -1057,10 +1292,13 @@ func AssetFromCICP(path string, format Format, label string, size int64, img ima
 		CICPTransfer:  transfer,
 		wideSource:    img,
 	}
+	if oversized {
+		asset.Warnings = append(asset.Warnings, fmt.Sprintf("GPU %dx%d", w, h))
+	}
 	if hasNativeGPU16(bmp) && bitDepth > 8 {
 		// On GPU16 backends D3D11 renders directly from 16-bit RGBA16_UNORM levels;
-		// pre-pack crisp cascading 16-bit mip levels and build Preview directly without wasting
-		// CPU work building an unused 8-bit SDR mip pyramid.
+		// pre-pack crisp cascading 16-bit mip levels and build Preview directly via MakePreview's
+		// fast k<=4 sampler without wasting CPU work building an unused 8-bit SDR mip pyramid.
 		asset.Preview = MakePreview(rgba, PreviewMaxSide)
 		asset.Thumb = MakePreview(asset.Preview, 128)
 		asset.PrepareCICPBitmaps()
@@ -1068,7 +1306,6 @@ func AssetFromCICP(path string, format Format, label string, size int64, img ima
 		previewSrc := asset.PrepareDisplayLevels()
 		asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
 		asset.Thumb = MakePreview(asset.Preview, 128)
-		asset.PrepareCICPBitmaps()
 	}
 	return asset
 }

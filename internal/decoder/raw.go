@@ -51,9 +51,7 @@ func decodeRAW(ctx context.Context, path string, data []byte) (*Asset, error) {
 	if img, err := developBufferOrFile(ctx, path, data); err != nil {
 		return nil, err
 	} else if img != nil {
-		asset := AssetFromImage(path, FormatRAW, rawFormatLabel(path), int64(len(data)), img)
-		applyAssetColorManagement(asset, nil, nil, 0, 0)
-		return asset, nil
+		return assetFromImageColorManaged(path, FormatRAW, rawFormatLabel(path), int64(len(data)), img, nil, nil, 0, 0), nil
 	}
 	jpegBytes, err := ExtractRAWPreview(data, path)
 	if err != nil {
@@ -63,12 +61,20 @@ func decodeRAW(ctx context.Context, path string, data []byte) (*Asset, error) {
 }
 
 func decodeRAWFile(ctx context.Context, path string, fileSize int64) (*Asset, error) {
-	if img, err := developBufferOrFile(ctx, path, nil); err != nil {
+	img, data, err := developFileWithData(ctx, path)
+	if err != nil {
 		return nil, err
-	} else if img != nil {
-		asset := AssetFromImage(path, FormatRAW, rawFormatLabel(path), fileSize, img)
-		applyAssetColorManagement(asset, nil, nil, 0, 0)
-		return asset, nil
+	}
+	if img != nil {
+		return assetFromImageColorManaged(path, FormatRAW, rawFormatLabel(path), fileSize, img, nil, nil, 0, 0), nil
+	}
+	if len(data) > 0 {
+		// Already read into memory during the single WIC attempt; extract embedded JPEG directly without re-reading disk.
+		jpegBytes, err := ExtractRAWPreview(data, path)
+		if err != nil {
+			return nil, err
+		}
+		return buildRAWAsset(path, jpegBytes, data, fileSize)
 	}
 
 	f, err := os.Open(path)
@@ -84,8 +90,11 @@ func decodeRAWFile(ctx context.Context, path string, fileSize int64) (*Asset, er
 		}
 		return buildRAWAssetWithOrient(path, jpegBytes, rawOrient, fileSize)
 	}
+	if fileSize > maxDecodeFileBytes {
+		return nil, fmt.Errorf("image file size %d MB exceeds safe limit (%d MB)", fileSize>>20, maxDecodeFileBytes>>20)
+	}
 
-	data, err := os.ReadFile(path)
+	data, err = os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -116,14 +125,12 @@ func buildRAWAssetWithOrient(path string, jpegBytes []byte, fallbackOrient int, 
 	return asset, nil
 }
 
-func decodeRAWSource(ctx context.Context, path string, data []byte) (image.Image, error) {
-	if img, err := developBufferOrFile(ctx, path, data); err != nil {
-		return nil, err
-	} else if img != nil {
-		return img, nil
-	}
+func decodeRAWPreviewSource(data []byte, path string) (image.Image, error) {
 	jpegBytes, err := ExtractRAWPreview(data, path)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkImageConfigBounds(jpegBytes); err != nil {
 		return nil, err
 	}
 	img, _, err := image.Decode(bytes.NewReader(jpegBytes))
@@ -139,9 +146,36 @@ func decodeRAWSource(ctx context.Context, path string, data []byte) (image.Image
 	return img, nil
 }
 
-// developFile develops full-sensor RAW pixels from path when supported by the OS codec.
-func developFile(ctx context.Context, path string) (image.Image, error) {
-	return developBufferOrFile(ctx, path, nil)
+func decodeRAWSource(ctx context.Context, path string, data []byte) (image.Image, error) {
+	if img, err := developBufferOrFile(ctx, path, data); err != nil {
+		return nil, err
+	} else if img != nil {
+		return img, nil
+	}
+	return decodeRAWPreviewSource(data, path)
+}
+
+// developFileWithData reads path into memory once (closing the OS file handle immediately so Windows
+// never locks RAW files) and attempts OS-native sensor development. On codec miss (img == nil), it
+// returns the already-read buffer so callers can fall back to embedded JPEG extraction without a
+// second disk read or a second WIC attempt.
+func developFileWithData(ctx context.Context, path string) (image.Image, []byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	var data []byte
+	if path != "" {
+		if st, err := os.Stat(path); err == nil && st.Size() <= maxDecodeFileBytes {
+			if b, rerr := os.ReadFile(path); rerr == nil && len(b) > 0 {
+				data = b
+			}
+		}
+	}
+	img, err := developBufferOrFile(ctx, path, data)
+	if err != nil || img != nil {
+		return img, nil, err
+	}
+	return nil, data, nil
 }
 
 func developBufferOrFile(ctx context.Context, path string, data []byte) (image.Image, error) {
@@ -149,9 +183,10 @@ func developBufferOrFile(ctx context.Context, path string, data []byte) (image.I
 		return nil, err
 	}
 	if len(data) == 0 && path != "" {
-		b, err := os.ReadFile(path)
-		if err == nil && len(b) > 0 {
-			data = b
+		if st, err := os.Stat(path); err == nil && st.Size() <= maxDecodeFileBytes {
+			if b, rerr := os.ReadFile(path); rerr == nil && len(b) > 0 {
+				data = b
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {

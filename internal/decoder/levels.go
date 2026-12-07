@@ -40,15 +40,30 @@ func hasNativeGPU16(bmp *ui.Bitmap) bool {
 // Returns the smallest pre-built level whose longest side is still >= PreviewMaxSide
 // so MakePreview scans 4x-16x fewer pixels.
 func (a *Asset) PrepareDisplayLevels() *image.RGBA {
-	if a == nil || a.base == nil {
+	if a == nil {
 		return nil
 	}
+	a.mu.RLock()
 	src := a.base
+	a.mu.RUnlock()
+	if src == nil {
+		return nil
+	}
+	var built []*image.RGBA
+	var builtBmps []*ui.Bitmap
 	for max(src.Rect.Dx(), src.Rect.Dy()) > 1600 {
 		dst := halveSharpRGBA(src)
-		a.levels = append(a.levels, dst)
-		a.levelBitmaps = append(a.levelBitmaps, ui.NewBitmap(dst))
+		built = append(built, dst)
+		builtBmps = append(builtBmps, ui.NewBitmap(dst))
 		src = dst
+	}
+	if len(built) > 0 {
+		a.mu.Lock()
+		if a.base != nil && len(a.levels) == 0 {
+			a.levels = built
+			a.levelBitmaps = builtBmps
+		}
+		a.mu.Unlock()
 	}
 	return src
 }
@@ -56,28 +71,63 @@ func (a *Asset) PrepareDisplayLevels() *image.RGBA {
 // DisplayBitmap selects a sharp Catmull-Rom / Lanczos-2 mip level for shader minification.
 // Dimensions passed to the geometry transform remain those of the original document.
 func (a *Asset) DisplayBitmap(shrink float64) *ui.Bitmap {
+	if a == nil {
+		return nil
+	}
 	if a.SVG != nil && shrink > 0 {
 		return a.vectorBitmap(shrink)
 	}
-	if a.base == nil || shrink < 2 {
+	if shrink < 2 {
 		return a.Bitmap
 	}
+	a.mu.RLock()
 	src := a.base
+	a.mu.RUnlock()
+	if src == nil {
+		return a.Bitmap
+	}
 	level := 0
+	var lastBmp *ui.Bitmap
 	for shrink >= 2 && (src.Rect.Dx() > 1 || src.Rect.Dy() > 1) {
-		if level == len(a.levels) {
-			dst := halveSharpRGBA(src)
-			a.levels = append(a.levels, dst)
-			a.levelBitmaps = append(a.levelBitmaps, ui.NewBitmap(dst))
+		a.mu.RLock()
+		var nextSrc *image.RGBA
+		var nextBmp *ui.Bitmap
+		if level < len(a.levels) {
+			nextSrc = a.levels[level]
+			nextBmp = a.levelBitmaps[level]
 		}
-		src = a.levels[level]
+		a.mu.RUnlock()
+		if nextSrc == nil {
+			dst := halveSharpRGBA(src)
+			bmp := ui.NewBitmap(dst)
+			a.mu.Lock()
+			if a.base == nil {
+				a.mu.Unlock()
+				return a.Bitmap
+			}
+			if level < len(a.levels) {
+				nextSrc = a.levels[level]
+				nextBmp = a.levelBitmaps[level]
+			} else if level == len(a.levels) {
+				a.levels = append(a.levels, dst)
+				a.levelBitmaps = append(a.levelBitmaps, bmp)
+				nextSrc = dst
+				nextBmp = bmp
+			} else {
+				nextSrc = dst
+				nextBmp = bmp
+			}
+			a.mu.Unlock()
+		}
+		src = nextSrc
+		lastBmp = nextBmp
 		level++
 		shrink /= 2
 	}
-	if level == 0 {
+	if level == 0 || lastBmp == nil {
 		return a.Bitmap
 	}
-	return a.levelBitmaps[level-1]
+	return lastBmp
 }
 
 // halveSharpRGBA downsamples src by 2x using an exact separable 6-tap Lanczos-3 kernel
@@ -264,15 +314,14 @@ const (
 	gpuSafeMaxPixels = 64 << 20
 )
 
-// clampDisplayTextureRGBA guarantees an RGBA image fits safely within hardware GPU texture
-// caps (<=12288px per side and <=64MP) using crisp parallel box/bilinear downsampling.
-func clampDisplayTextureRGBA(src *image.RGBA) (*image.RGBA, bool) {
-	if src == nil {
-		return nil, false
+// gpuSafeDims computes GPU-safe dimensions fitting within hardware texture limits
+// (<=12288px per side and <=64MP total pixels).
+func gpuSafeDims(w, h int) (dw, dh int, clamped bool) {
+	if w <= 0 || h <= 0 {
+		return w, h, false
 	}
-	w, h := src.Rect.Dx(), src.Rect.Dy()
 	if w <= gpuSafeMaxDim && h <= gpuSafeMaxDim && uint64(w)*uint64(h) <= gpuSafeMaxPixels {
-		return src, false
+		return w, h, false
 	}
 	scale := 1.0
 	if w > gpuSafeMaxDim {
@@ -284,8 +333,20 @@ func clampDisplayTextureRGBA(src *image.RGBA) (*image.RGBA, bool) {
 	if uint64(w)*uint64(h) > gpuSafeMaxPixels {
 		scale = min(scale, math.Sqrt(float64(gpuSafeMaxPixels)/(float64(w)*float64(h))))
 	}
-	dw := max(int(math.Round(float64(w)*scale)), 1)
-	dh := max(int(math.Round(float64(h)*scale)), 1)
+	return max(int(math.Round(float64(w)*scale)), 1), max(int(math.Round(float64(h)*scale)), 1), true
+}
+
+// clampDisplayTextureRGBA guarantees an RGBA image fits safely within hardware GPU texture
+// caps (<=12288px per side and <=64MP) using crisp parallel box/bilinear downsampling.
+func clampDisplayTextureRGBA(src *image.RGBA) (*image.RGBA, bool) {
+	if src == nil {
+		return nil, false
+	}
+	w, h := src.Rect.Dx(), src.Rect.Dy()
+	dw, dh, clamped := gpuSafeDims(w, h)
+	if !clamped {
+		return src, false
+	}
 	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
 	sxScale := float64(w) / float64(dw)
 	syScale := float64(h) / float64(dh)
@@ -546,7 +607,13 @@ func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect, onReady ..
 // HasRasterTiles reports whether this asset retains full-resolution source pixels for
 // razor-sharp viewport tile rendering of tall/wide oversized images (e.g. long screenshots / comics).
 func (a *Asset) HasRasterTiles() bool {
-	return a != nil && a.fullRaster != nil
+	if a == nil {
+		return false
+	}
+	a.mu.RLock()
+	ok := a.fullRaster != nil
+	a.mu.RUnlock()
+	return ok
 }
 
 // attachTiledDisplayRGBA configures asset.Bitmap / asset.base with a GPU-safe overview texture
@@ -579,11 +646,17 @@ func (a *Asset) DrawRasterRegion(p *ui.Painter, dst, visible ui.Rect) bool {
 // DrawRasterRegionTransformed renders visible 1024x1024 full-resolution tiles with 90° rotation
 // and horizontal/vertical mirror support so long screenshots remain sharp even when rotated/flipped.
 func (a *Asset) DrawRasterRegionTransformed(p *ui.Painter, dst, visible ui.Rect, rot90 int, flipH, flipV bool) bool {
-	if a == nil || a.fullRaster == nil || dst.W <= 0 || dst.H <= 0 {
+	if a == nil || dst.W <= 0 || dst.H <= 0 {
 		return false
 	}
-	fw := a.fullRaster.Rect.Dx()
-	fh := a.fullRaster.Rect.Dy()
+	a.mu.RLock()
+	full := a.fullRaster
+	a.mu.RUnlock()
+	if full == nil {
+		return false
+	}
+	fw := full.Rect.Dx()
+	fh := full.Rect.Dy()
 	if fw <= 0 || fh <= 0 {
 		return false
 	}
@@ -671,9 +744,6 @@ func (a *Asset) DrawRasterRegionTransformed(p *ui.Painter, dst, visible ui.Rect,
 
 	tx0, ty0 := sx0/tileSide, sy0/tileSide
 	tx1, ty1 := (sx1-1)/tileSide, (sy1-1)/tileSide
-	if a.rasterTiles == nil {
-		a.rasterTiles = make(map[[2]int]*ui.Bitmap, 16)
-	}
 	scaleX := dst.W / float32(fw)
 	scaleY := dst.H / float32(fh)
 
@@ -686,22 +756,35 @@ func (a *Asset) DrawRasterRegionTransformed(p *ui.Painter, dst, visible ui.Rect,
 			px1 := min(px0+tileSide, fw)
 			tw := px1 - px0
 			key := [2]int{tx, ty}
+			a.mu.RLock()
 			bmp := a.rasterTiles[key]
+			a.mu.RUnlock()
 			if bmp == nil {
 				tileImg := image.NewRGBA(image.Rect(0, 0, tw, th))
 				for row := 0; row < th; row++ {
-					srcOff := (py0+row)*a.fullRaster.Stride + px0*4
+					srcOff := (py0+row)*full.Stride + px0*4
 					dstOff := row * tileImg.Stride
-					copy(tileImg.Pix[dstOff:dstOff+tw*4], a.fullRaster.Pix[srcOff:srcOff+tw*4])
+					copy(tileImg.Pix[dstOff:dstOff+tw*4], full.Pix[srcOff:srcOff+tw*4])
 				}
 				bmp = ui.NewBitmap(tileImg)
-				if len(a.rasterOrder) >= maxCachedTiles {
-					evict := a.rasterOrder[0]
-					a.rasterOrder = a.rasterOrder[1:]
-					delete(a.rasterTiles, evict)
+				a.mu.Lock()
+				if a.fullRaster != nil {
+					if a.rasterTiles == nil {
+						a.rasterTiles = make(map[[2]int]*ui.Bitmap, 16)
+					}
+					if existing := a.rasterTiles[key]; existing != nil {
+						bmp = existing
+					} else {
+						if len(a.rasterOrder) >= maxCachedTiles {
+							evict := a.rasterOrder[0]
+							a.rasterOrder = a.rasterOrder[1:]
+							delete(a.rasterTiles, evict)
+						}
+						a.rasterTiles[key] = bmp
+						a.rasterOrder = append(a.rasterOrder, key)
+					}
 				}
-				a.rasterTiles[key] = bmp
-				a.rasterOrder = append(a.rasterOrder, key)
+				a.mu.Unlock()
 			}
 			tileRect := ui.Rect{
 				X: dst.X + float32(px0)*scaleX,
@@ -715,33 +798,61 @@ func (a *Asset) DrawRasterRegionTransformed(p *ui.Painter, dst, visible ui.Rect,
 	return true
 }
 
-func (a *Asset) HasPrecision() bool { return a.wideSource != nil }
+func (a *Asset) HasPrecision() bool {
+	if a == nil {
+		return false
+	}
+	a.mu.RLock()
+	ok := a.wideSource != nil
+	a.mu.RUnlock()
+	return ok
+}
 
 // ProofBitmap provides an 8-bit encoded texture for SDR backends during HDR color edits.
 func (a *Asset) ProofBitmap(shrink float64) *ui.Bitmap {
 	if a.CICPTransfer == 16 || a.CICPTransfer == 18 {
 		return a.rawCICPBitmap(shrink)
 	}
-	if a.GainMap != nil {
+	a.mu.RLock()
+	hasGM := a.GainMap != nil
+	lin := a.Linear
+	proxyAsset := a.GradeProxy
+	a.mu.RUnlock()
+	if hasGM || lin == nil {
 		return a.DisplayBitmap(shrink)
 	}
-	if a.Linear == nil {
-		return a.DisplayBitmap(shrink)
+	if proxyAsset == nil {
+		proxy, _ := clampDisplayTextureRGBA(lin.PQProxy())
+		proxyAsset = &Asset{Bitmap: ui.NewBitmap(proxy), base: proxy}
+		a.mu.Lock()
+		if a.GradeProxy == nil {
+			a.GradeProxy = proxyAsset
+		} else {
+			proxyAsset = a.GradeProxy
+		}
+		a.mu.Unlock()
 	}
-	if a.GradeProxy == nil {
-		proxy := a.Linear.PQProxy()
-		a.GradeProxy = &Asset{Bitmap: ui.NewBitmap(proxy), base: proxy}
-	}
-	return a.GradeProxy.DisplayBitmap(shrink)
+	return proxyAsset.DisplayBitmap(shrink)
 }
 
 func (a *Asset) rawCICPBitmap(shrink float64) *ui.Bitmap {
-	if a.rawCICP == nil && a.wideSource != nil {
-		rawRGBA := packRawPremulRGBA8(a.wideSource)
-		a.rawCICP = &Asset{Bitmap: ui.NewBitmap(rawRGBA), base: rawRGBA}
+	a.mu.RLock()
+	rc := a.rawCICP
+	src := a.wideSource
+	a.mu.RUnlock()
+	if rc == nil && src != nil {
+		rawRGBA, _ := clampDisplayTextureRGBA(packRawPremulRGBA8(src))
+		rc = &Asset{Bitmap: ui.NewBitmap(rawRGBA), base: rawRGBA}
+		a.mu.Lock()
+		if a.rawCICP == nil {
+			a.rawCICP = rc
+		} else {
+			rc = a.rawCICP
+		}
+		a.mu.Unlock()
 	}
-	if a.rawCICP != nil {
-		return a.rawCICP.DisplayBitmap(shrink)
+	if rc != nil {
+		return rc.DisplayBitmap(shrink)
 	}
 	return a.DisplayBitmap(shrink)
 }
@@ -776,9 +887,58 @@ func packRawPremulRGBA8(src image.Image) *image.RGBA {
 }
 
 // packCICP16Level0 packs src into premultiplied little-endian RGBA16_UNORM bytes (8 bytes/px).
+// When (w, h) differs from src.Bounds() (e.g. >12288px oversized HDR clamped to GPU-safe size),
+// it area-averages src cleanly into (w, h) instead of cropping.
 func packCICP16Level0(src image.Image, w, h int) []byte {
 	buf := make([]byte, w*h*8)
-	origin := src.Bounds().Min
+	b := src.Bounds()
+	sw, sh := b.Dx(), b.Dy()
+	if sw <= 0 || sh <= 0 || w <= 0 || h <= 0 {
+		return buf
+	}
+	origin := b.Min
+	if sw != w || sh != h {
+		read := radiance.StraightSampler(src)
+		sxScale := float64(sw) / float64(w)
+		syScale := float64(sh) / float64(h)
+		runRowsRange(h, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				sy0 := int(float64(y) * syScale)
+				sy1 := min(max(int(math.Ceil(float64(y+1)*syScale)), sy0+1), sh)
+				stepY := max((sy1-sy0)/4, 1)
+				drow := buf[y*w*8:]
+				for x := 0; x < w; x++ {
+					sx0 := int(float64(x) * sxScale)
+					sx1 := min(max(int(math.Ceil(float64(x+1)*sxScale)), sx0+1), sw)
+					stepX := max((sx1-sx0)/4, 1)
+					var sr, sg, sb, sa, cnt uint64
+					for sy := sy0; sy < sy1; sy += stepY {
+						for sx := sx0; sx < sx1; sx += stepX {
+							p := read(origin.X+sx, origin.Y+sy)
+							a := uint64(p.A)
+							sr += (uint64(p.R)*a + 32767) / 65535
+							sg += (uint64(p.G)*a + 32767) / 65535
+							sb += (uint64(p.B)*a + 32767) / 65535
+							sa += a
+							cnt++
+						}
+					}
+					if cnt > 0 {
+						off := x * 8
+						a16 := uint16(min((sa+cnt/2)/cnt, 65535))
+						r16 := uint16(min((sr+cnt/2)/cnt, uint64(a16)))
+						g16 := uint16(min((sg+cnt/2)/cnt, uint64(a16)))
+						b16 := uint16(min((sb+cnt/2)/cnt, uint64(a16)))
+						binary.LittleEndian.PutUint16(drow[off:], r16)
+						binary.LittleEndian.PutUint16(drow[off+2:], g16)
+						binary.LittleEndian.PutUint16(drow[off+4:], b16)
+						binary.LittleEndian.PutUint16(drow[off+6:], a16)
+					}
+				}
+			}
+		})
+		return buf
+	}
 	switch im := src.(type) {
 	case *image.NRGBA64:
 		baseX, baseY := origin.X-im.Rect.Min.X, origin.Y-im.Rect.Min.Y
@@ -940,27 +1100,60 @@ func halveRGBA16U(src []byte, w, h int) ([]byte, int, int) {
 // PrepareCICPBitmaps pre-builds crisp cascading 16-bit RGBA16_UNORM mip levels on the
 // background decode worker so opening HDR PQ/HLG photos of any resolution never stalls the UI thread.
 func (a *Asset) PrepareCICPBitmaps() {
-	if a == nil || a.BitDepth <= 8 || !hasNativeGPU16(a.Bitmap) || a.wideSource == nil {
+	if a == nil || a.BitDepth <= 8 || !hasNativeGPU16(a.Bitmap) {
 		return
 	}
-	w, h := a.Width, a.Height
+	a.mu.RLock()
+	src := a.wideSource
+	a.mu.RUnlock()
+	if src == nil {
+		return
+	}
+	w, h, _ := gpuSafeDims(a.Width, a.Height)
 	if w <= 0 || h <= 0 {
 		return
 	}
-	if a.floatLevels == nil {
-		a.floatLevels = make(map[int]*ui.Bitmap)
-	}
-	buf := packCICP16Level0(a.wideSource, w, h)
-	a.floatLevels[0] = attachGPU16(a.base, buf, false)
+	buf := packCICP16Level0(src, w, h)
+	built := make(map[int]*ui.Bitmap, 4)
+	a.mu.RLock()
+	fb0 := a.gpu16FallbackForLevelLocked(0, w, h)
+	a.mu.RUnlock()
+	built[0] = attachGPU16(fb0, buf, false)
 	pw, ph := w, h
+	tailLevel := 0
 	for level := 1; max(pw, ph) > 1280 && (pw > 1 || ph > 1); level++ {
 		buf, pw, ph = halveRGBA16U(buf, pw, ph)
-		fallback := a.cicpFallbackForLevel(level, pw, ph)
-		a.floatLevels[level] = attachGPU16(fallback, buf, false)
+		a.mu.RLock()
+		fallback := a.gpu16FallbackForLevelLocked(level, pw, ph)
+		a.mu.RUnlock()
+		built[level] = attachGPU16(fallback, buf, false)
+		tailLevel = level
 	}
+	a.mu.Lock()
+	if a.wideSource != nil {
+		if a.floatLevels == nil {
+			a.floatLevels = make(map[int]*ui.Bitmap, len(built))
+		}
+		for lvl, bmp := range built {
+			a.floatLevels[lvl] = bmp
+		}
+		a.cicpTailBuf = buf
+		a.cicpTailW = pw
+		a.cicpTailH = ph
+		a.cicpTailLevel = tailLevel
+	}
+	a.mu.Unlock()
 }
 
-func (a *Asset) cicpFallbackForLevel(level, dw, dh int) *image.RGBA {
+// gpu16FallbackForLevelLocked returns an RGBA fallback whose dimensions strictly equal (dw, dh)
+// so ui.Bitmap.SetGPU16 never silently no-ops on dimension mismatch. Caller must hold a.mu.
+func (a *Asset) gpu16FallbackForLevelLocked(level, dw, dh int) *image.RGBA {
+	if level == 0 {
+		if a.base != nil && a.base.Rect.Dx() == dw && a.base.Rect.Dy() == dh {
+			return a.base
+		}
+		return image.NewRGBA(image.Rect(0, 0, dw, dh))
+	}
 	if level > 0 && level-1 < len(a.levels) && a.levels[level-1] != nil &&
 		a.levels[level-1].Rect.Dx() == dw && a.levels[level-1].Rect.Dy() == dh {
 		return a.levels[level-1]
@@ -971,52 +1164,77 @@ func (a *Asset) cicpFallbackForLevel(level, dw, dh int) *image.RGBA {
 // CICPBitmap returns a 16-bit RGBA16_UNORM GPU texture (zero float conversion) when
 // SetGPU16 is available and source depth > 8, or the raw 8-bit CICP texture otherwise.
 func (a *Asset) CICPBitmap(shrink float64) *ui.Bitmap {
-	if a.BitDepth <= 8 || !hasNativeGPU16(a.Bitmap) || a.wideSource == nil {
+	if a == nil {
+		return nil
+	}
+	a.mu.RLock()
+	src := a.wideSource
+	a.mu.RUnlock()
+	if a.BitDepth <= 8 || !hasNativeGPU16(a.Bitmap) || src == nil {
+		return a.rawCICPBitmap(shrink)
+	}
+	w, h, _ := gpuSafeDims(a.Width, a.Height)
+	if w <= 0 || h <= 0 {
 		return a.rawCICPBitmap(shrink)
 	}
 	level := 0
-	for shrink >= 2 && (a.Width>>level > 1 || a.Height>>level > 1) {
+	for shrink >= 2 && (w>>level > 1 || h>>level > 1) {
 		level++
 		shrink /= 2
 	}
+	a.mu.RLock()
 	if b := a.floatLevels[level]; b != nil {
+		a.mu.RUnlock()
 		return b
 	}
-	src := a.wideSource
-	w, h := a.Width, a.Height
-	buf := packCICP16Level0(src, w, h)
-	pw, ph := w, h
-	if a.floatLevels == nil {
-		a.floatLevels = make(map[int]*ui.Bitmap)
-	}
-	if a.floatLevels[0] == nil {
-		a.floatLevels[0] = attachGPU16(a.base, buf, false)
-	}
-	for l := 1; l <= level; l++ {
-		buf, pw, ph = halveRGBA16U(buf, pw, ph)
-		if a.floatLevels[l] == nil {
-			fallback := a.cicpFallbackForLevel(l, pw, ph)
-			a.floatLevels[l] = attachGPU16(fallback, buf, false)
-		}
-	}
-	return a.floatLevels[level]
-}
+	tailBuf, tailW, tailH, tailLevel := a.cicpTailBuf, a.cicpTailW, a.cicpTailH, a.cicpTailLevel
+	a.mu.RUnlock()
 
-func (a *Asset) rawCICPBitmapFrame(level, step int) *image.RGBA {
-	if a.rawCICP == nil && a.wideSource != nil {
-		rawRGBA := packRawPremulRGBA8(a.wideSource)
-		a.rawCICP = &Asset{Bitmap: ui.NewBitmap(rawRGBA), base: rawRGBA}
-	}
-	if a.rawCICP == nil {
-		return a.base
-	}
-	if level > 0 {
-		a.rawCICP.DisplayBitmap(float64(step))
-		if level-1 < len(a.rawCICP.levels) {
-			return a.rawCICP.levels[level-1]
+	var buf []byte
+	var pw, ph, startLevel int
+	built := make(map[int]*ui.Bitmap, 2)
+	if len(tailBuf) > 0 && tailW > 0 && tailH > 0 && tailLevel < level {
+		// Cascade directly from the smallest retained mip tail (<=1280px) instead of re-packing full-res level 0.
+		buf, pw, ph, startLevel = tailBuf, tailW, tailH, tailLevel
+	} else {
+		buf = packCICP16Level0(src, w, h)
+		pw, ph, startLevel = w, h, 0
+		a.mu.RLock()
+		need0 := a.floatLevels[0] == nil
+		fb0 := a.gpu16FallbackForLevelLocked(0, w, h)
+		a.mu.RUnlock()
+		if need0 {
+			built[0] = attachGPU16(fb0, buf, false)
 		}
 	}
-	return a.rawCICP.base
+	for l := startLevel + 1; l <= level; l++ {
+		buf, pw, ph = halveRGBA16U(buf, pw, ph)
+		a.mu.RLock()
+		need := a.floatLevels[l] == nil
+		fb := a.gpu16FallbackForLevelLocked(l, pw, ph)
+		a.mu.RUnlock()
+		if need {
+			built[l] = attachGPU16(fb, buf, false)
+		}
+	}
+	a.mu.Lock()
+	if a.floatLevels == nil {
+		a.floatLevels = make(map[int]*ui.Bitmap, len(built))
+	}
+	for l, bmp := range built {
+		if a.floatLevels[l] == nil {
+			a.floatLevels[l] = bmp
+		}
+	}
+	if level >= a.cicpTailLevel && len(buf) > 0 {
+		a.cicpTailBuf = buf
+		a.cicpTailW = pw
+		a.cicpTailH = ph
+		a.cicpTailLevel = level
+	}
+	res := a.floatLevels[level]
+	a.mu.Unlock()
+	return res
 }
 
 func packLinearFP16(r, g, b, al []float32, w, h int) []byte {
@@ -1043,6 +1261,98 @@ func packLinearFP16(r, g, b, al []float32, w, h int) []byte {
 	return buf
 }
 
+func clampF32(v, lo, hi float32) float32 {
+	if v != v { // NaN
+		return 0
+	}
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// downsampleLinearFloat area-averages linear premultiplied float planes from (sw, sh) to GPU-safe (dw, dh),
+// preserving valid negative scRGB chromaticities and premultiplied alpha invariants.
+func downsampleLinearFloat(sr, sg, sb, sa []float32, sw, sh, dw, dh int) (dr, dg, db, da []float32) {
+	dr = make([]float32, dw*dh)
+	dg = make([]float32, dw*dh)
+	db = make([]float32, dw*dh)
+	hasA := sa != nil
+	if hasA {
+		da = make([]float32, dw*dh)
+	}
+	sxScale := float64(sw) / float64(dw)
+	syScale := float64(sh) / float64(dh)
+	runRowsRange(dh, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			sy0 := int(float64(y) * syScale)
+			sy1 := min(max(int(math.Ceil(float64(y+1)*syScale)), sy0+1), sh)
+			stepY := max((sy1-sy0)/4, 1)
+			dBase := y * dw
+			for x := 0; x < dw; x++ {
+				sx0 := int(float64(x) * sxScale)
+				sx1 := min(max(int(math.Ceil(float64(x+1)*sxScale)), sx0+1), sw)
+				stepX := max((sx1-sx0)/4, 1)
+				var rSum, gSum, bSum, aSum float64
+				var cnt int
+				for sy := sy0; sy < sy1; sy += stepY {
+					sBase := sy * sw
+					for sx := sx0; sx < sx1; sx += stepX {
+						si := sBase + sx
+						rv, gv, bv := float64(sr[si]), float64(sg[si]), float64(sb[si])
+						if !math.IsNaN(rv) && !math.IsInf(rv, 0) {
+							rSum += rv
+						}
+						if !math.IsNaN(gv) && !math.IsInf(gv, 0) {
+							gSum += gv
+						}
+						if !math.IsNaN(bv) && !math.IsInf(bv, 0) {
+							bSum += bv
+						}
+						if hasA {
+							av := float64(sa[si])
+							if !math.IsNaN(av) && !math.IsInf(av, 0) {
+								aSum += min(max(av, 0), 1)
+							}
+						}
+						cnt++
+					}
+				}
+				if cnt > 0 {
+					inv := 1.0 / float64(cnt)
+					di := dBase + x
+					if hasA {
+						a := float32(aSum * inv)
+						if a <= 1e-4 {
+							continue
+						}
+						da[di] = min(a, 1)
+					}
+					dr[di] = float32(rSum * inv)
+					dg[di] = float32(gSum * inv)
+					db[di] = float32(bSum * inv)
+				}
+			}
+		}
+	})
+	return dr, dg, db, da
+}
+
+func floatLevel0Planes(lin *radiance.Image) (r, g, b, al []float32, w, h int) {
+	fw, fh, clamped := gpuSafeDims(lin.W, lin.H)
+	if !clamped {
+		return lin.R, lin.G, lin.B, lin.A, lin.W, lin.H
+	}
+	dr, dg, db, da := downsampleLinearFloat(lin.R, lin.G, lin.B, lin.A, lin.W, lin.H, fw, fh)
+	return dr, dg, db, da, fw, fh
+}
+
+// halveLinearFloat downsamples linear premultiplied float planes by 2x using separable 4-tap
+// Catmull-Rom ([-1, 9, 9, -1] / 16) with anti-ringing preservation of wide-gamut negative scRGB
+// and straight-color envelope clamping on transparent alpha edges to prevent HDR halo explosions.
 func halveLinearFloat(sr, sg, sb, sa []float32, w, h int) (dr, dg, db, da []float32, dw, dh int) {
 	dw, dh = (w+1)/2, (h+1)/2
 	dr = make([]float32, dw*dh)
@@ -1052,8 +1362,11 @@ func halveLinearFloat(sr, sg, sb, sa []float32, w, h int) (dr, dg, db, da []floa
 	if hasA {
 		da = make([]float32, dw*dh)
 	}
+	if w <= 0 || h <= 0 {
+		return dr, dg, db, da, dw, dh
+	}
 	const inv16 = float32(1.0 / 16.0)
-	filterPlane := func(src []float32, sy int, out []float32) {
+	filterPlane := func(src []float32, sy int, out []float32, clampAlpha bool) {
 		if sy < 0 {
 			sy = 0
 		} else if sy >= h {
@@ -1065,142 +1378,318 @@ func halveLinearFloat(sr, sg, sb, sa []float32, w, h int) (dr, dg, db, da []floa
 			i1 := min(2*x, w-1)
 			i2 := min(2*x+1, w-1)
 			i3 := min(2*x+2, w-1)
-			out[x] = (-srow[i0] + 9*(srow[i1]+srow[i2]) - srow[i3]) * inv16
+			v0, v1, v2, v3 := srow[i0], srow[i1], srow[i2], srow[i3]
+			if clampAlpha {
+				v0 = clampF32(v0, 0, 1)
+				v1 = clampF32(v1, 0, 1)
+				v2 = clampF32(v2, 0, 1)
+				v3 = clampF32(v3, 0, 1)
+			}
+			out[x] = (-v0 + 9*(v1+v2) - v3) * inv16
 		}
 	}
-	halveOne := func(src, dst []float32, clampMax1 bool) {
+	halveRaw := func(src, dst []float32, clampAlpha bool) {
 		runRowsRange(dh, func(y0, y1 int) {
 			if y0 >= y1 {
 				return
 			}
 			slab := make([]float32, dw*4)
 			r0, r1, r2, r3 := slab[0:dw], slab[dw:2*dw], slab[2*dw:3*dw], slab[3*dw:4*dw]
-			filterPlane(src, 2*y0-1, r0)
-			filterPlane(src, 2*y0, r1)
-			filterPlane(src, 2*y0+1, r2)
-			filterPlane(src, 2*y0+2, r3)
+			filterPlane(src, 2*y0-1, r0, clampAlpha)
+			filterPlane(src, 2*y0, r1, clampAlpha)
+			filterPlane(src, 2*y0+1, r2, clampAlpha)
+			filterPlane(src, 2*y0+2, r3, clampAlpha)
 			for y := y0; y < y1; y++ {
 				if y > y0 {
 					r0, r1, r2, r3 = r2, r3, r0, r1
-					filterPlane(src, 2*y+1, r2)
-					filterPlane(src, 2*y+2, r3)
+					filterPlane(src, 2*y+1, r2, clampAlpha)
+					filterPlane(src, 2*y+2, r3, clampAlpha)
 				}
 				drow := dst[y*dw : (y+1)*dw]
 				for x := 0; x < dw; x++ {
-					v := (-r0[x] + 9*(r1[x]+r2[x]) - r3[x]) * inv16
-					if v < 0 {
-						v = 0
-					} else if clampMax1 && v > 1 {
-						v = 1
-					}
-					drow[x] = v
+					drow[x] = (-r0[x] + 9*(r1[x]+r2[x]) - r3[x]) * inv16
 				}
 			}
 		})
 	}
-	halveOne(sr, dr, false)
-	halveOne(sg, dg, false)
-	halveOne(sb, db, false)
+	halveRaw(sr, dr, false)
+	halveRaw(sg, dg, false)
+	halveRaw(sb, db, false)
 	if hasA {
-		halveOne(sa, da, true)
+		halveRaw(sa, da, true)
 	}
+
+	const alphaEps = float32(1e-4)
+	runRowsRange(dh, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			base := y * dw
+			sy0 := max(2*y-1, 0)
+			sy1 := min(2*y+2, h-1)
+			for x := 0; x < dw; x++ {
+				idx := base + x
+				rv, gv, bv := dr[idx], dg[idx], db[idx]
+				if hasA {
+					rawA := da[idx]
+					if !(rawA > alphaEps) {
+						dr[idx], dg[idx], db[idx], da[idx] = 0, 0, 0, 0
+						continue
+					}
+					a := min(rawA, float32(1))
+					da[idx] = a
+					if rawA < 0.9999 || rawA > 1.0001 {
+						// Near alpha transitions or semi-transparent pixels, bound premultiplied RGB by
+						// the local 4x4 straight-color envelope [a*minStraight, a*maxStraight] so r/a
+						// cannot explode into HDR halos while still preserving negative wide-gamut scRGB.
+						sx0 := max(2*x-1, 0)
+						sx1 := min(2*x+2, w-1)
+						var minSR, maxSR, minSG, maxSG, minSB, maxSB float32
+						for sy := sy0; sy <= sy1; sy++ {
+							sRow := sy * w
+							for sx := sx0; sx <= sx1; sx++ {
+								si := sRow + sx
+								srcA := clampF32(sa[si], 0, 1)
+								if srcA <= alphaEps {
+									continue
+								}
+								invA := float32(1) / srcA
+								if tr := sr[si] * invA; tr == tr {
+									if tr < minSR {
+										minSR = tr
+									}
+									if tr > maxSR {
+										maxSR = tr
+									}
+								}
+								if tg := sg[si] * invA; tg == tg {
+									if tg < minSG {
+										minSG = tg
+									}
+									if tg > maxSG {
+										maxSG = tg
+									}
+								}
+								if tb := sb[si] * invA; tb == tb {
+									if tb < minSB {
+										minSB = tb
+									}
+									if tb > maxSB {
+										maxSB = tb
+									}
+								}
+							}
+						}
+						dr[idx] = clampF32(rv, a*minSR, a*maxSR)
+						dg[idx] = clampF32(gv, a*minSG, a*maxSG)
+						db[idx] = clampF32(bv, a*minSB, a*maxSB)
+						continue
+					}
+				}
+				// Opaque pixel fast path: only inspect local 4x4 support when a channel is negative or NaN,
+				// clamping ringing to min(0, localMin) while preserving valid negative scRGB gamut values.
+				if rv < 0 || gv < 0 || bv < 0 || rv != rv || gv != gv || bv != bv {
+					sx0 := max(2*x-1, 0)
+					sx1 := min(2*x+2, w-1)
+					var minR, minG, minB float32
+					for sy := sy0; sy <= sy1; sy++ {
+						sRow := sy * w
+						for sx := sx0; sx <= sx1; sx++ {
+							si := sRow + sx
+							if v := sr[si]; v < minR {
+								minR = v
+							}
+							if v := sg[si]; v < minG {
+								minG = v
+							}
+							if v := sb[si]; v < minB {
+								minB = v
+							}
+						}
+					}
+					if rv != rv {
+						dr[idx] = 0
+					} else if rv < minR {
+						dr[idx] = minR
+					}
+					if gv != gv {
+						dg[idx] = 0
+					} else if gv < minG {
+						dg[idx] = minG
+					}
+					if bv != bv {
+						db[idx] = 0
+					} else if bv < minB {
+						db[idx] = minB
+					}
+				}
+			}
+		}
+	})
 	return dr, dg, db, da, dw, dh
 }
 
 // PrepareFloatBitmaps pre-packs crisp cascading FP16 mip levels on the background decode worker
 // so opening high-resolution OpenEXR files never stalls the UI thread.
 func (a *Asset) PrepareFloatBitmaps() {
-	if a == nil || a.Linear == nil || !hasNativeGPU16(a.Bitmap) {
+	if a == nil || !hasNativeGPU16(a.Bitmap) {
 		return
 	}
+	a.mu.RLock()
 	lin := a.Linear
-	w, h := a.Width, a.Height
-	if w <= 0 || h <= 0 {
+	a.mu.RUnlock()
+	if lin == nil || lin.W <= 0 || lin.H <= 0 {
 		return
 	}
-	if a.floatLevels == nil {
-		a.floatLevels = make(map[int]*ui.Bitmap)
-	}
-	buf0 := packLinearFP16(lin.R, lin.G, lin.B, lin.A, w, h)
-	a.floatLevels[0] = attachGPU16(a.base, buf0, true)
-	pr, pg, pb, pa := lin.R, lin.G, lin.B, lin.A
-	pw, ph := w, h
+	pr, pg, pb, pa, pw, ph := floatLevel0Planes(lin)
+	buf0 := packLinearFP16(pr, pg, pb, pa, pw, ph)
+	built := make(map[int]*ui.Bitmap, 4)
+	a.mu.RLock()
+	fb0 := a.gpu16FallbackForLevelLocked(0, pw, ph)
+	a.mu.RUnlock()
+	built[0] = attachGPU16(fb0, buf0, true)
+	tailLevel := 0
 	for level := 1; max(pw, ph) > 1280 && (pw > 1 || ph > 1); level++ {
 		pr, pg, pb, pa, pw, ph = halveLinearFloat(pr, pg, pb, pa, pw, ph)
 		buf := packLinearFP16(pr, pg, pb, pa, pw, ph)
-		fallback := a.cicpFallbackForLevel(level, pw, ph)
-		a.floatLevels[level] = attachGPU16(fallback, buf, true)
+		a.mu.RLock()
+		fallback := a.gpu16FallbackForLevelLocked(level, pw, ph)
+		a.mu.RUnlock()
+		built[level] = attachGPU16(fallback, buf, true)
+		tailLevel = level
 	}
+	a.mu.Lock()
+	if a.Linear != nil {
+		if a.floatLevels == nil {
+			a.floatLevels = make(map[int]*ui.Bitmap, len(built))
+		}
+		for lvl, bmp := range built {
+			a.floatLevels[lvl] = bmp
+		}
+		a.floatTailR, a.floatTailG, a.floatTailB, a.floatTailA = pr, pg, pb, pa
+		a.floatTailW, a.floatTailH, a.floatTailLevel = pw, ph, tailLevel
+	}
+	a.mu.Unlock()
 }
 
 // FloatBitmap packs linear FP16 texels (OpenEXR) for the requested mip level.
-// Fit levels are pre-packed on the background decode worker so the UI thread never blocks.
+// Fit levels are pre-packed on the background decode worker and deeper zoom-out levels cascade
+// directly from the smallest retained float mip tail so the UI thread never rescans full-res planes.
 func (a *Asset) FloatBitmap(shrink float64) *ui.Bitmap {
-	level := 0
-	for shrink >= 2 && (a.Width>>level > 1 || a.Height>>level > 1) {
-		level++
-		shrink /= 2
+	if a == nil {
+		return nil
 	}
-	if b := a.floatLevels[level]; b != nil {
-		return b
-	}
+	a.mu.RLock()
+	lin := a.Linear
 	src := a.wideSource
+	a.mu.RUnlock()
+
+	if lin != nil && lin.W > 0 && lin.H > 0 {
+		fw, fh, _ := gpuSafeDims(lin.W, lin.H)
+		level := 0
+		for shrink >= 2 && (fw>>level > 1 || fh>>level > 1) {
+			level++
+			shrink /= 2
+		}
+		a.mu.RLock()
+		if b := a.floatLevels[level]; b != nil {
+			a.mu.RUnlock()
+			return b
+		}
+		tr, tg, tb, ta, tw, th, tLevel := a.floatTailR, a.floatTailG, a.floatTailB, a.floatTailA, a.floatTailW, a.floatTailH, a.floatTailLevel
+		a.mu.RUnlock()
+
+		var pr, pg, pb, pa []float32
+		var pw, ph, startLevel int
+		built := make(map[int]*ui.Bitmap, 2)
+		if len(tr) > 0 && tw > 0 && th > 0 && tLevel < level {
+			pr, pg, pb, pa, pw, ph, startLevel = tr, tg, tb, ta, tw, th, tLevel
+		} else {
+			pr, pg, pb, pa, pw, ph = floatLevel0Planes(lin)
+			startLevel = 0
+			a.mu.RLock()
+			need0 := a.floatLevels[0] == nil
+			fb0 := a.gpu16FallbackForLevelLocked(0, pw, ph)
+			a.mu.RUnlock()
+			if need0 {
+				built[0] = attachGPU16(fb0, packLinearFP16(pr, pg, pb, pa, pw, ph), true)
+			}
+		}
+		for l := startLevel + 1; l <= level; l++ {
+			pr, pg, pb, pa, pw, ph = halveLinearFloat(pr, pg, pb, pa, pw, ph)
+			a.mu.RLock()
+			need := a.floatLevels[l] == nil
+			fb := a.gpu16FallbackForLevelLocked(l, pw, ph)
+			a.mu.RUnlock()
+			if need {
+				built[l] = attachGPU16(fb, packLinearFP16(pr, pg, pb, pa, pw, ph), true)
+			}
+		}
+		a.mu.Lock()
+		if a.floatLevels == nil {
+			a.floatLevels = make(map[int]*ui.Bitmap, len(built))
+		}
+		for l, bmp := range built {
+			if a.floatLevels[l] == nil {
+				a.floatLevels[l] = bmp
+			}
+		}
+		if level >= a.floatTailLevel && len(pr) > 0 {
+			a.floatTailR, a.floatTailG, a.floatTailB, a.floatTailA = pr, pg, pb, pa
+			a.floatTailW, a.floatTailH, a.floatTailLevel = pw, ph, level
+		}
+		res := a.floatLevels[level]
+		a.mu.Unlock()
+		return res
+	}
+
 	if src == nil {
 		return a.DisplayBitmap(shrink)
 	}
-	w, h := a.Width, a.Height
-	step := 1 << level
-	dw, dh := (w+step-1)/step, (h+step-1)/step
-	buf := make([]byte, dw*dh*8)
-	linear := a.Linear
+	sb := src.Bounds()
+	sw, sh := sb.Dx(), sb.Dy()
+	fw, fh, _ := gpuSafeDims(sw, sh)
+	level := 0
+	for shrink >= 2 && (fw>>level > 1 || fh>>level > 1) {
+		level++
+		shrink /= 2
+	}
+	a.mu.RLock()
+	if b := a.floatLevels[level]; b != nil {
+		a.mu.RUnlock()
+		return b
+	}
+	a.mu.RUnlock()
 
-	if linear != nil && step == 1 {
-		hasA := linear.A != nil
-		runRowsRange(dh, func(y0, y1 int) {
-			for y := y0; y < y1; y++ {
-				rowOff := y * dw * 8
-				baseIdx := y * w
-				for x := 0; x < dw; x++ {
-					i := baseIdx + x
-					off := rowOff + x*8
-					aVal := float32(1)
-					if hasA {
-						aVal = min(max(linear.A[i], 0), 1)
+	step := 1 << level
+	dw, dh := max((fw+step-1)/step, 1), max((fh+step-1)/step, 1)
+	buf := make([]byte, dw*dh*8)
+	read := radiance.StraightSampler(src)
+	origin := sb.Min
+	sxScale := float64(sw) / float64(dw)
+	syScale := float64(sh) / float64(dh)
+	runRowsRange(dh, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			sy0 := int(float64(y) * syScale)
+			sy1 := min(max(int(math.Ceil(float64(y+1)*syScale)), sy0+1), sh)
+			stepY := max((sy1-sy0)/4, 1)
+			for x := 0; x < dw; x++ {
+				sx0 := int(float64(x) * sxScale)
+				sx1 := min(max(int(math.Ceil(float64(x+1)*sxScale)), sx0+1), sw)
+				stepX := max((sx1-sx0)/4, 1)
+				var r, g, b, alpha float64
+				var cnt int
+				for sy := sy0; sy < sy1; sy += stepY {
+					for sx := sx0; sx < sx1; sx += stepX {
+						p := read(sx+origin.X, sy+origin.Y)
+						av := float64(p.A) / 65535
+						r += float64(p.R) / 65535 * av
+						g += float64(p.G) / 65535 * av
+						b += float64(p.B) / 65535 * av
+						alpha += av
+						cnt++
 					}
-					binary.LittleEndian.PutUint16(buf[off:], radiance.Half(linear.R[i]))
-					binary.LittleEndian.PutUint16(buf[off+2:], radiance.Half(linear.G[i]))
-					binary.LittleEndian.PutUint16(buf[off+4:], radiance.Half(linear.B[i]))
-					binary.LittleEndian.PutUint16(buf[off+6:], radiance.Half(aVal))
 				}
-			}
-		})
-	} else {
-		read := radiance.StraightSampler(src)
-		origin := src.Bounds().Min
-		runRowsRange(dh, func(y0, y1 int) {
-			for y := y0; y < y1; y++ {
-				for x := 0; x < dw; x++ {
-					var r, g, b, alpha float64
-					bottom, right := min((y+1)*step, h), min((x+1)*step, w)
-					for sy := y * step; sy < bottom; sy++ {
-						for sx := x * step; sx < right; sx++ {
-							i := sy*w + sx
-							if linear != nil {
-								r += float64(linear.R[i])
-								g += float64(linear.G[i])
-								b += float64(linear.B[i])
-								alpha += linear.Alpha(i)
-							} else {
-								p := read(sx+origin.X, sy+origin.Y)
-								av := float64(p.A) / 65535
-								r += float64(p.R) / 65535 * av
-								g += float64(p.G) / 65535 * av
-								b += float64(p.B) / 65535 * av
-								alpha += av
-							}
-						}
-					}
-					invN := 1.0 / float64((bottom-y*step)*(right-x*step))
+				if cnt > 0 {
+					invN := 1.0 / float64(cnt)
 					offset := (y*dw + x) * 8
 					binary.LittleEndian.PutUint16(buf[offset:], radiance.Half(float32(r*invN)))
 					binary.LittleEndian.PutUint16(buf[offset+2:], radiance.Half(float32(g*invN)))
@@ -1208,21 +1697,23 @@ func (a *Asset) FloatBitmap(shrink float64) *ui.Bitmap {
 					binary.LittleEndian.PutUint16(buf[offset+6:], radiance.Half(float32(alpha*invN)))
 				}
 			}
-		})
-	}
-
-	fallback := a.base
-	if level > 0 {
-		a.DisplayBitmap(float64(step))
-		if level-1 < len(a.levels) {
-			fallback = a.levels[level-1]
 		}
-	}
+	})
+
+	a.mu.RLock()
+	fallback := a.gpu16FallbackForLevelLocked(level, dw, dh)
+	a.mu.RUnlock()
 	bmp := attachGPU16(fallback, buf, true)
+	a.mu.Lock()
 	if a.floatLevels == nil {
 		a.floatLevels = make(map[int]*ui.Bitmap)
 	}
-	a.floatLevels[level] = bmp
+	if a.floatLevels[level] == nil {
+		a.floatLevels[level] = bmp
+	} else {
+		bmp = a.floatLevels[level]
+	}
+	a.mu.Unlock()
 	return bmp
 }
 

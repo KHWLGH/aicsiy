@@ -214,6 +214,82 @@ func orientToRGBA(img image.Image, o int) *image.RGBA {
 		})
 		return dst
 
+	case *image.NYCbCrA:
+		runRows(func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				if o == 1 {
+					py := b.Min.Y + y
+					yiBase := (py-s.Rect.Min.Y)*s.YStride + (b.Min.X - s.Rect.Min.X)
+					aiBase := (py-s.Rect.Min.Y)*s.AStride + (b.Min.X - s.Rect.Min.X)
+					for x := 0; x < dw; x++ {
+						px := b.Min.X + x
+						a := s.A[aiBase+x]
+						doff := x * 4
+						if a == 0 {
+							clear(drow[doff : doff+4])
+							continue
+						}
+						ci := s.COffset(px, py)
+						r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
+						if a == 0xFF {
+							drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+						} else {
+							a32 := uint32(a)
+							drow[doff+0] = uint8((uint32(r)*a32 + 127) / 255)
+							drow[doff+1] = uint8((uint32(g)*a32 + 127) / 255)
+							drow[doff+2] = uint8((uint32(bl)*a32 + 127) / 255)
+							drow[doff+3] = a
+						}
+					}
+					continue
+				}
+				for x := 0; x < dw; x++ {
+					sx, sy := mapOrientCoord(x, y, w, h, o)
+					px, py := b.Min.X+sx, b.Min.Y+sy
+					a := s.A[s.AOffset(px, py)]
+					doff := x * 4
+					if a == 0 {
+						clear(drow[doff : doff+4])
+						continue
+					}
+					yi := s.YOffset(px, py)
+					ci := s.COffset(px, py)
+					r, g, bl := fastYCbCrToRGB(s.Y[yi], s.Cb[ci], s.Cr[ci])
+					if a == 0xFF {
+						drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+					} else {
+						a32 := uint32(a)
+						drow[doff+0] = uint8((uint32(r)*a32 + 127) / 255)
+						drow[doff+1] = uint8((uint32(g)*a32 + 127) / 255)
+						drow[doff+2] = uint8((uint32(bl)*a32 + 127) / 255)
+						drow[doff+3] = a
+					}
+				}
+			}
+		})
+		return dst
+
+	case *image.CMYK:
+		baseX := b.Min.X - s.Rect.Min.X
+		baseY := b.Min.Y - s.Rect.Min.Y
+		runRows(func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				for x := 0; x < dw; x++ {
+					sx, sy := x, y
+					if o > 1 {
+						sx, sy = mapOrientCoord(x, y, w, h, o)
+					}
+					soff := (baseY+sy)*s.Stride + (baseX+sx)*4
+					r, g, bl := fastCMYKToRGB(s.Pix[soff+0], s.Pix[soff+1], s.Pix[soff+2], s.Pix[soff+3])
+					doff := x * 4
+					drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+				}
+			}
+		})
+		return dst
+
 	case *image.Gray:
 		baseX := b.Min.X - s.Rect.Min.X
 		baseY := b.Min.Y - s.Rect.Min.Y
@@ -556,6 +632,56 @@ func orientToNRGBA(img image.Image, o int) *image.NRGBA {
 		})
 		return dst
 
+	case *image.NYCbCrA:
+		runRows(func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				if o == 1 {
+					py := b.Min.Y + y
+					yiBase := (py-s.Rect.Min.Y)*s.YStride + (b.Min.X - s.Rect.Min.X)
+					aiBase := (py-s.Rect.Min.Y)*s.AStride + (b.Min.X - s.Rect.Min.X)
+					for x := 0; x < dw; x++ {
+						px := b.Min.X + x
+						ci := s.COffset(px, py)
+						r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
+						doff := x * 4
+						drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, s.A[aiBase+x]
+					}
+					continue
+				}
+				for x := 0; x < dw; x++ {
+					sx, sy := mapOrientCoord(x, y, w, h, o)
+					px, py := b.Min.X+sx, b.Min.Y+sy
+					yi := s.YOffset(px, py)
+					ci := s.COffset(px, py)
+					r, g, bl := fastYCbCrToRGB(s.Y[yi], s.Cb[ci], s.Cr[ci])
+					doff := x * 4
+					drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, s.A[s.AOffset(px, py)]
+				}
+			}
+		})
+		return dst
+
+	case *image.CMYK:
+		baseX := b.Min.X - s.Rect.Min.X
+		baseY := b.Min.Y - s.Rect.Min.Y
+		runRows(func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				for x := 0; x < dw; x++ {
+					sx, sy := x, y
+					if o > 1 {
+						sx, sy = mapOrientCoord(x, y, w, h, o)
+					}
+					soff := (baseY+sy)*s.Stride + (baseX+sx)*4
+					r, g, bl := fastCMYKToRGB(s.Pix[soff+0], s.Pix[soff+1], s.Pix[soff+2], s.Pix[soff+3])
+					doff := x * 4
+					drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+				}
+			}
+		})
+		return dst
+
 	case *image.Gray:
 		baseX := b.Min.X - s.Rect.Min.X
 		baseY := b.Min.Y - s.Rect.Min.Y
@@ -727,6 +853,14 @@ func fastYCbCrToRGB(y, cb, cr uint8) (uint8, uint8, uint8) {
 		b = ^(b >> 31) & 0xff
 	}
 	return uint8(r), uint8(g), uint8(b)
+}
+
+func fastCMYKToRGB(c, m, y, k uint8) (uint8, uint8, uint8) {
+	w := 0xffff - uint32(k)*0x101
+	r := (0xffff - uint32(c)*0x101) * w / 0xffff
+	g := (0xffff - uint32(m)*0x101) * w / 0xffff
+	b := (0xffff - uint32(y)*0x101) * w / 0xffff
+	return uint8(r >> 8), uint8(g >> 8), uint8(b >> 8)
 }
 
 // Ordered dithering preserves local average intensity on the SDR display surface.

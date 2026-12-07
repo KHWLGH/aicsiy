@@ -3,6 +3,7 @@ package decoder
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/draw"
 	"math"
@@ -36,18 +37,17 @@ func decodeAVIF(ctx context.Context, path string, data []byte) (*Asset, error) {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			asset := AssetFromImage(path, FormatAVIF, "AVIF", int64(len(data)), baseImg)
 			basePrim := radiance.ExtractISOBMFFPrimaries(data)
 			if basePrim == 0 {
 				basePrim = 1
 			}
 			if spec := buildGainMapSpec(gm, basePrim); spec != nil {
+				asset := AssetFromImage(path, FormatAVIF, "AVIF", int64(len(data)), baseImg)
 				asset.GainMap = spec
 				asset.EnsureGainMapBitmap()
-			} else {
-				applyAssetColorManagement(asset, data, nil, basePrim, 13)
+				return asset, nil
 			}
-			return asset, nil
+			return assetFromImageColorManaged(path, FormatAVIF, "AVIF", int64(len(data)), baseImg, data, nil, basePrim, 13), nil
 		}
 	}
 
@@ -63,9 +63,7 @@ func decodeAVIF(ctx context.Context, path string, data []byte) (*Asset, error) {
 				return nil, err
 			}
 			if len(seq.Image) == 1 {
-				asset := AssetFromCICP(path, FormatAVIF, "AVIF", int64(len(data)), seq.Image[0], seq.Color.Primaries, seq.Color.Transfer)
-				applyAssetColorManagement(asset, data, nil, seq.Color.Primaries, seq.Color.Transfer)
-				return asset, nil
+				return assetFromCICPColorManaged(path, FormatAVIF, "AVIF", int64(len(data)), seq.Image[0], data, nil, seq.Color.Primaries, seq.Color.Transfer), nil
 			}
 			b := seq.Image[0].Bounds()
 			bitDepth, hasAlpha, channels := inspectImageChannels(seq.Image[0], FormatAVIF)
@@ -93,9 +91,7 @@ func decodeAVIF(ctx context.Context, path string, data []byte) (*Asset, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	asset := AssetFromCICP(path, FormatAVIF, "AVIF", int64(len(data)), img, ci.Primaries, ci.Transfer)
-	applyAssetColorManagement(asset, data, nil, ci.Primaries, ci.Transfer)
-	return asset, nil
+	return assetFromCICPColorManaged(path, FormatAVIF, "AVIF", int64(len(data)), img, data, nil, ci.Primaries, ci.Transfer), nil
 }
 
 func decodeAVIFSource(_ context.Context, _ string, data []byte) (image.Image, error) {
@@ -178,9 +174,7 @@ func decodeHEIC(ctx context.Context, path string, data []byte) (*Asset, error) {
 				return nil, err
 			}
 			if len(seq.Image) == 1 {
-				asset := AssetFromCICP(path, FormatHEIC, "HEIC", int64(len(data)), seq.Image[0], seq.Color.Primaries, seq.Color.Transfer)
-				applyAssetColorManagement(asset, data, nil, seq.Color.Primaries, seq.Color.Transfer)
-				return asset, nil
+				return assetFromCICPColorManaged(path, FormatHEIC, "HEIC", int64(len(data)), seq.Image[0], data, nil, seq.Color.Primaries, seq.Color.Transfer), nil
 			}
 			b := seq.Image[0].Bounds()
 			bitDepth, hasAlpha, channels := inspectImageChannels(seq.Image[0], FormatHEIC)
@@ -201,15 +195,21 @@ func decodeHEIC(ctx context.Context, path string, data []byte) (*Asset, error) {
 		}
 	}
 	// Fast Windows native hardware/SIMD WIC path for single-frame 8-bit SDR HEIC/HEIF
-	// (when Windows HEIF Image Extensions are installed; HDR PQ/HLG & sequences stay on pure-Go h265).
+	// (when Windows HEIF Image Extensions are installed; HDR PQ/HLG, >8-bit & sequences stay on pure-Go h265).
 	if nativeRGBA, hasAlpha, channels, origW, origH := decodeFastNativeRGBACapped(data, FormatHEIC); nativeRGBA != nil {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		colorProf := radiance.ApplyImageICC(nativeRGBA, data)
-		bmp := ui.NewBitmap(nativeRGBA)
-		w, h := bmp.Size()
-		oversized := origW > w || origH > h
+		var colorProf string
+		if icc := radiance.ExtractICC(data); len(icc) > 0 {
+			colorProf = radiance.ApplyICCBytes(nativeRGBA, icc)
+		} else if prim := radiance.ExtractISOBMFFPrimaries(data); prim == 12 || prim == 9 {
+			colorProf, _ = radiance.ApplySDRCICP(nativeRGBA, prim, 13)
+		} else {
+			colorProf = radiance.ApplyICCBytes(nativeRGBA, nil)
+		}
+		overview, fullRaster, w, h, oversized := attachTiledDisplayRGBA(nativeRGBA, origW, origH)
+		bmp := ui.NewBitmap(overview)
 		asset := &Asset{
 			Path:         path,
 			Format:       FormatHEIC,
@@ -225,7 +225,12 @@ func decodeHEIC(ctx context.Context, path string, data []byte) (*Asset, error) {
 			Channels:     channels,
 			ColorProfile: colorProf,
 			Bitmap:       bmp,
-			base:         nativeRGBA,
+			base:         overview,
+			fullRaster:   fullRaster,
+		}
+		if oversized && fullRaster == nil {
+			bw, bh := bmp.Size()
+			asset.Warnings = append(asset.Warnings, fmt.Sprintf("GPU %dx%d", bw, bh))
 		}
 		previewSrc := asset.PrepareDisplayLevels()
 		asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
@@ -239,9 +244,7 @@ func decodeHEIC(ctx context.Context, path string, data []byte) (*Asset, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	asset := AssetFromCICP(path, FormatHEIC, "HEIC", int64(len(data)), img, ci.Primaries, ci.Transfer)
-	applyAssetColorManagement(asset, data, nil, ci.Primaries, ci.Transfer)
-	return asset, nil
+	return assetFromCICPColorManaged(path, FormatHEIC, "HEIC", int64(len(data)), img, data, nil, ci.Primaries, ci.Transfer), nil
 }
 
 func decodeHEICSource(_ context.Context, _ string, data []byte) (image.Image, error) {
@@ -266,9 +269,7 @@ func decodeJXL(ctx context.Context, path string, data []byte) (*Asset, error) {
 			return nil, err
 		}
 		if len(seq.Image) == 1 {
-			asset := AssetFromCICP(path, FormatJXL, "JPEG XL", int64(len(data)), seq.Image[0], seq.Color.Primaries, seq.Color.Transfer)
-			applyAssetColorManagement(asset, data, seq.Color.ICCP, seq.Color.Primaries, seq.Color.Transfer)
-			return asset, nil
+			return assetFromCICPColorManaged(path, FormatJXL, "JPEG XL", int64(len(data)), seq.Image[0], data, seq.Color.ICCP, seq.Color.Primaries, seq.Color.Transfer), nil
 		}
 		b := seq.Image[0].Bounds()
 		bitDepth, hasAlpha, channels := inspectImageChannels(seq.Image[0], FormatJXL)
@@ -294,9 +295,7 @@ func decodeJXL(ctx context.Context, path string, data []byte) (*Asset, error) {
 	if err != nil {
 		return nil, err
 	}
-	asset := AssetFromCICP(path, FormatJXL, "JPEG XL", int64(len(data)), img, ci.Primaries, ci.Transfer)
-	applyAssetColorManagement(asset, data, ci.ICCP, ci.Primaries, ci.Transfer)
-	return asset, nil
+	return assetFromCICPColorManaged(path, FormatJXL, "JPEG XL", int64(len(data)), img, data, ci.ICCP, ci.Primaries, ci.Transfer), nil
 }
 
 func decodeJXLSource(_ context.Context, _ string, data []byte) (image.Image, error) {

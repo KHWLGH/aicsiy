@@ -18,8 +18,10 @@ var ErrNoPreview = errors.New("no embedded JPEG preview found")
 
 const (
 	maxTIFFWindowBytes = 4 * 1024 * 1024
-	sofScanLimit       = 64 * 1024
-	maxJPEGSegments    = 32
+	sofScanFastBytes   = 64 * 1024
+	sofScanLimit       = 512 * 1024
+	maxJPEGSegments    = 128
+	maxContainerChunks = 65536
 )
 
 var (
@@ -184,9 +186,8 @@ func Read(r io.ReadSeeker, fileSize int64) (Fields, bool) {
 // readJXLExifReader walks top-level ISO BMFF boxes in a JPEG XL container to locate an 'Exif' box.
 func readJXLExifReader(r io.ReadSeeker, fileSize int64) ([]byte, bool) {
 	pos := int64(0)
-	limit := min(fileSize, 4<<20)
 	var hdr [8]byte
-	for pos+8 <= limit {
+	for boxes := 0; boxes < maxContainerChunks && pos+8 <= fileSize; boxes++ {
 		if _, err := r.Seek(pos, io.SeekStart); err != nil {
 			return nil, false
 		}
@@ -201,12 +202,16 @@ func readJXLExifReader(r io.ReadSeeker, fileSize int64) ([]byte, bool) {
 			if _, err := io.ReadFull(r, ext[:]); err != nil {
 				return nil, false
 			}
-			boxSz = int64(binary.BigEndian.Uint64(ext[:]))
+			u64 := binary.BigEndian.Uint64(ext[:])
+			if u64 > uint64(fileSize-pos) {
+				return nil, false
+			}
+			boxSz = int64(u64)
 			hdrLen = 16
 		} else if boxSz == 0 {
 			boxSz = fileSize - pos
 		}
-		if boxSz < hdrLen || pos+boxSz > fileSize {
+		if boxSz < hdrLen || boxSz > fileSize-pos {
 			return nil, false
 		}
 		payloadSz := boxSz - hdrLen
@@ -374,7 +379,7 @@ func readJPEGExifReader(r io.ReadSeeker, fileSize int64) ([]byte, bool) {
 	}
 	var hdr [4]byte
 	pos := int64(2)
-	for segs := 0; segs < 64 && pos+4 <= fileSize; segs++ {
+	for segs := 0; segs < maxJPEGSegments && pos+4 <= fileSize; segs++ {
 		if _, err := io.ReadFull(r, hdr[:2]); err != nil {
 			return nil, false
 		}
@@ -434,7 +439,7 @@ func readJPEGExifReader(r io.ReadSeeker, fileSize int64) ([]byte, bool) {
 func readPNGExifReader(r io.ReadSeeker, fileSize int64) ([]byte, bool) {
 	pos := int64(8)
 	var hdr [8]byte
-	for chunks := 0; chunks < 128 && pos+12 <= fileSize; chunks++ {
+	for chunks := 0; chunks < maxContainerChunks && pos+12 <= fileSize; chunks++ {
 		if _, err := r.Seek(pos, io.SeekStart); err != nil {
 			return nil, false
 		}
@@ -467,7 +472,7 @@ func readPNGExifReader(r io.ReadSeeker, fileSize int64) ([]byte, bool) {
 func readWebPExifReader(r io.ReadSeeker, fileSize int64) ([]byte, bool) {
 	pos := int64(12)
 	var hdr [8]byte
-	for chunks := 0; chunks < 64 && pos+8 <= fileSize; chunks++ {
+	for chunks := 0; chunks < maxContainerChunks && pos+8 <= fileSize; chunks++ {
 		if _, err := r.Seek(pos, io.SeekStart); err != nil {
 			return nil, false
 		}
@@ -1629,20 +1634,41 @@ func extractTIFFPreviewReader(r io.ReadSeeker, fileSize, maxBytes int64) ([]byte
 
 	sort.Slice(spans, func(i, j int) bool { return spans[i].length > spans[j].length })
 
-	var checkBuf [sofScanLimit]byte
+	var checkBuf []byte
 	for _, sp := range spans {
 		if sp.length < 4 || int64(sp.length) > maxBytes || int64(sp.offset)+int64(sp.length) > fileSize {
 			continue
 		}
-		win := min(int(sp.length), sofScanLimit)
+		win := min(int(sp.length), sofScanFastBytes)
+		if cap(checkBuf) < win {
+			checkBuf = make([]byte, win)
+		} else {
+			checkBuf = checkBuf[:win]
+		}
 		if _, err := r.Seek(int64(sp.offset), io.SeekStart); err != nil {
 			continue
 		}
-		n, err := io.ReadFull(r, checkBuf[:win])
+		n, err := io.ReadFull(r, checkBuf)
 		if n < 4 || (err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF)) {
 			continue
 		}
-		if !IsRenderableJPEG(checkBuf[:n]) {
+		state := inspectJPEGHeader(checkBuf[:n])
+		if state == 0 && int(sp.length) > sofScanFastBytes {
+			// Large APP1/APP2/MPF headers exceeded 64KB before SOF; expand scan window up to 512KB.
+			bigWin := min(int(sp.length), sofScanLimit)
+			if cap(checkBuf) < bigWin {
+				bigger := make([]byte, bigWin)
+				copy(bigger, checkBuf[:n])
+				checkBuf = bigger
+			} else {
+				checkBuf = checkBuf[:bigWin]
+			}
+			extra, err2 := io.ReadFull(r, checkBuf[n:])
+			if err2 == nil || errors.Is(err2, io.ErrUnexpectedEOF) || errors.Is(err2, io.EOF) {
+				state = inspectJPEGHeader(checkBuf[:n+extra])
+			}
+		}
+		if state <= 0 {
 			continue
 		}
 		if _, err := r.Seek(int64(sp.offset), io.SeekStart); err != nil {
@@ -1657,16 +1683,22 @@ func extractTIFFPreviewReader(r io.ReadSeeker, fileSize, maxBytes int64) ([]byte
 	return nil, false
 }
 
-// IsRenderableJPEG checks that buf begins with a baseline, extended-sequential, or progressive DCT JPEG
-// (SOF0/SOF1/SOF2), rejecting lossless-JPEG raw sensor strips (SOF3) found in DNG/CR2 files.
-func IsRenderableJPEG(buf []byte) bool {
+// inspectJPEGHeader scans JPEG segments in buf and returns:
+//
+//	+1 = confirmed renderable DCT JPEG (SOF0/SOF1/SOF2)
+//	-1 = confirmed non-renderable or malformed (e.g. SOF3 lossless RAW, SOS/EOI before SOF, invalid marker)
+//	 0 = inconclusive because valid headers extended beyond len(buf)
+func inspectJPEGHeader(buf []byte) int {
 	if len(buf) < 4 || buf[0] != 0xFF || buf[1] != 0xD8 {
-		return false
+		return -1
 	}
 	i := 2
-	for segs := 0; i+4 <= len(buf) && segs < maxJPEGSegments; segs++ {
+	for segs := 0; segs < maxJPEGSegments; segs++ {
+		if i+2 > len(buf) {
+			return 0
+		}
 		if buf[i] != 0xFF {
-			return false
+			return -1
 		}
 		marker := buf[i+1]
 		switch {
@@ -1679,15 +1711,27 @@ func IsRenderableJPEG(buf []byte) bool {
 		}
 		switch marker {
 		case 0xC0, 0xC1, 0xC2:
-			return true
+			return 1
 		case 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF, 0xD9, 0xDA:
-			return false
+			return -1
+		}
+		if i+4 > len(buf) {
+			return 0
 		}
 		segLen := int(buf[i+2])<<8 | int(buf[i+3])
 		if segLen < 2 {
-			return false
+			return -1
 		}
 		i += 2 + segLen
+		if i > len(buf) {
+			return 0
+		}
 	}
-	return false
+	return -1
+}
+
+// IsRenderableJPEG checks that buf begins with a baseline, extended-sequential, or progressive DCT JPEG
+// (SOF0/SOF1/SOF2), rejecting lossless-JPEG raw sensor strips (SOF3) found in DNG/CR2 files.
+func IsRenderableJPEG(buf []byte) bool {
+	return inspectJPEGHeader(buf) > 0
 }
