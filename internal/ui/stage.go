@@ -15,54 +15,12 @@ import (
 
 	"github.com/egoist/mygo/transfer"
 	myui "github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/shader"
 )
 
 var getBrandIconBitmap = sync.OnceValue(func() *myui.Bitmap {
 	bmp, _ := myui.DecodeBitmap(resources.IconPNG)
 	return bmp
 })
-
-// alphaGridShader renders a crisp, subtle transparency checkerboard strictly inside an image's
-// display bounds (never across the outer stage margin!) in a single 120Hz GPU pass.
-const alphaGridShaderSrc = `package main
-
-var CellSize float
-var Light float
-
-func Fragment(dst vec4, pos vec2) vec4 {
-	cs := max(CellSize, 4.0)
-	cx := floor(pos.x / cs)
-	cy := floor(pos.y / cs)
-	odd := mod(cx+cy, 2.0)
-	var c0 vec3
-	var c1 vec3
-	if Light > 0.5 {
-		c0 = vec3(0.976, 0.980, 0.988)
-		c1 = vec3(0.878, 0.894, 0.918)
-	} else {
-		c0 = vec3(0.132, 0.144, 0.174)
-		c1 = vec3(0.180, 0.196, 0.234)
-	}
-	col := mix(c0, c1, step(0.5, odd))
-	return vec4(col, 1.0)
-}
-`
-
-var (
-	alphaGridOnce   sync.Once
-	alphaGridShader *shader.Shader
-	uAlphaGridCell  shader.Uniform
-	uAlphaGridLight shader.Uniform
-)
-
-func ensureAlphaGridShader() {
-	alphaGridOnce.Do(func() {
-		alphaGridShader = shader.MustCompile(alphaGridShaderSrc)
-		uAlphaGridCell = alphaGridShader.Uniform("CellSize")
-		uAlphaGridLight = alphaGridShader.Uniform("Light")
-	})
-}
 
 // getWelcomeAmbientBitmap caches the low-resolution Welcome wash for bilinear upscaling.
 var getWelcomeAmbientBitmap = sync.OnceValue(func() *myui.Bitmap {
@@ -122,7 +80,7 @@ type StageState struct {
 
 	ambientPath string
 	ambientBmp  *myui.Bitmap
-	gridVals    *shader.Values
+	gridVals    *uiShaderValues
 }
 
 // ensureAmbientAura builds and caches a silky 48x48 blurred, color-boosted, vignetted ambient aura
@@ -294,18 +252,11 @@ func (a *AppUI) drawStageBackdropForm(p *myui.Painter, r myui.Rect, asset *decod
 func (a *AppUI) drawInBoundsAlphaGrid(p *myui.Painter, dst myui.Rect) {
 	light := a.State.Settings.AlphaGridLight
 	if p.Accelerated() {
-		ensureAlphaGridShader()
-		if a.stage.gridVals == nil {
-			a.stage.gridVals = alphaGridShader.NewValues()
-		}
 		lightVal := float32(0.0)
 		if light {
 			lightVal = 1.0
 		}
-		a.stage.gridVals.
-			Float(uAlphaGridCell, 10.0).
-			Float(uAlphaGridLight, lightVal)
-		alphaGridShader.Draw(p, dst, shader.Options{Values: a.stage.gridVals})
+		a.stage.drawAlphaGrid(p, dst, 10.0, lightVal)
 		return
 	}
 	c0 := myui.Hex("#22252D")

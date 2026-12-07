@@ -40,7 +40,14 @@ try {
         Copy-Item (Join-Path $repoRoot "LICENSE") (Join-Path $staging "LICENSE")
     }
 
-    Compress-Archive -Path (Join-Path $staging "*") -DestinationPath $zipPath -CompressionLevel Optimal
+    $sevenZip = Get-Command "7z" -ErrorAction SilentlyContinue
+    if ($sevenZip) {
+        Write-Host "==> Compressing portable ZIP via $($sevenZip.Source) (Deflate Ultra)..."
+        & $sevenZip.Source a -tzip -mx=9 -bso0 -bsp0 $zipPath (Join-Path $staging "*")
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    } else {
+        Compress-Archive -Path (Join-Path $staging "*") -DestinationPath $zipPath -CompressionLevel Optimal
+    }
     Remove-Item $staging -Recurse -Force
 
     $artifacts = @($exePath, $zipPath)

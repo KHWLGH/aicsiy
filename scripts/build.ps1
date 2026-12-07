@@ -9,26 +9,16 @@ if ($LASTEXITCODE -ne 0 -or !$modFile) { exit 1 }
 go build `
   -modfile $modFile `
   -trimpath `
-  -tags "mygo_nowebview,mygo_noinspector,mygo_nodownload" `
+  -buildvcs=false `
+  -tags "mygo_nowebview,mygo_noinspector,mygo_nodownload,aicsiy_precompiled_shaders" `
   -gcflags="all=-l" `
   -gcflags="aicsiy/internal/decoder=" `
   -gcflags="aicsiy/internal/editor=" `
-  -gcflags="aicsiy/internal/cache=" `
-  -gcflags="aicsiy/internal/imgmeta=" `
   -gcflags="aicsiy/internal/radiance=" `
-  -gcflags="aicsiy/internal/app=" `
-  -gcflags="aicsiy/internal/ui=" `
-  -gcflags="github.com/gen2brain/gav1d/...=" `
-  -gcflags="github.com/gen2brain/h265/...=" `
-  -gcflags="github.com/gen2brain/jxl/...=" `
-  -gcflags="github.com/egoist/mygo/ui=" `
   -gcflags="github.com/egoist/mygo/internal/scene=" `
-  -gcflags="github.com/egoist/mygo/internal/layout=" `
   -gcflags="github.com/egoist/mygo/internal/raster=" `
   -gcflags="github.com/egoist/mygo/internal/gpu/...=" `
-  -gcflags="image/...=" `
-  -gcflags="golang.org/x/image/...=" `
-  -ldflags="-s -w -H=windowsgui" `
+  -ldflags="-s -w -H=windowsgui -buildid= -funcalign=1 -X github.com/egoist/mygo.production=1" `
   -o "build/aicsiy.exe" `
   ./cmd/aicsiy
 

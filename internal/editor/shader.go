@@ -1,7 +1,6 @@
 package editor
 
 import (
-	_ "embed"
 	"image"
 	"math"
 	"sync"
@@ -12,125 +11,19 @@ import (
 	"aicsiy/internal/radiance"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/shader"
 )
 
-//go:embed present.kage
-var presentShaderSrc string
-
-//go:embed hdr_present.kage
-var hdrPresentShaderSrc string
-
-//go:embed grade.kage
-var gradeShaderSrc string
-
 var (
-	presentShaderOnce  sync.Once
-	presentShader      *shader.Shader
-	presentShaderReady atomic.Bool
-	uPresRotSteps      shader.Uniform
-	uPresFlipH         shader.Uniform
-	uPresFlipV         shader.Uniform
-	uPresCropOrigin    shader.Uniform
-	uPresCropSize      shader.Uniform
-	uPresPixelated     shader.Uniform
-	uPresHQResample    shader.Uniform
-
+	presentShaderOnce     sync.Once
+	presentShaderReady    atomic.Bool
 	hdrPresentShaderOnce  sync.Once
-	hdrPresentShader      *shader.Shader
 	hdrPresentShaderReady atomic.Bool
-	uHP_HDRInput          shader.Uniform
-	uHP_CICPPrimaries     shader.Uniform
-	uHP_CICPTransfer      shader.Uniform
-	uHP_HasGainMap        shader.Uniform
-	uHP_GMBasePrimaries   shader.Uniform
-	uHP_GMPrimaries       shader.Uniform
-	uHP_GMMin             shader.Uniform
-	uHP_GMMax             shader.Uniform
-	uHP_GMGammaInv        shader.Uniform
-	uHP_GMBaseOff         shader.Uniform
-	uHP_GMAltOff          shader.Uniform
-	uHP_RotSteps          shader.Uniform
-	uHP_FlipH             shader.Uniform
-	uHP_FlipV             shader.Uniform
-	uHP_CropOrigin        shader.Uniform
-	uHP_CropSize          shader.Uniform
-	uHP_Pixelated         shader.Uniform
-	uHP_HQResample        shader.Uniform
-	uHP_SDRWhiteNits      shader.Uniform
-
-	gradeShaderOnce  sync.Once
-	gradeShader      *shader.Shader
-	gradeShaderReady atomic.Bool
-	uHDRInput       shader.Uniform
-	uCICPPrimaries  shader.Uniform
-	uCICPTransfer   shader.Uniform
-	uHasGainMap      shader.Uniform
-	uGMBasePrimaries shader.Uniform
-	uGMPrimaries     shader.Uniform
-	uGMMin          shader.Uniform
-	uGMMax          shader.Uniform
-	uGMGammaInv     shader.Uniform
-	uGMBaseOff      shader.Uniform
-	uGMAltOff       shader.Uniform
-	uExposure       shader.Uniform
-	uContrast       shader.Uniform
-	uHighlights     shader.Uniform
-	uShadows        shader.Uniform
-	uWhites         shader.Uniform
-	uBlacks         shader.Uniform
-	uWarmth         shader.Uniform
-	uTint           shader.Uniform
-	uVibrance       shader.Uniform
-	uSaturation     shader.Uniform
-	uClarity        shader.Uniform
-	uDehaze         shader.Uniform
-	uSharpness      shader.Uniform
-	uVignette       shader.Uniform
-	uHasCurve       shader.Uniform
-	uHasHSL         shader.Uniform
-	uHSL0           shader.Uniform
-	uHSL1           shader.Uniform
-	uHSL2           shader.Uniform
-	uHSL3           shader.Uniform
-	uHSL4           shader.Uniform
-	uHSL5           shader.Uniform
-	uSkipColorGrade shader.Uniform
-	uHasHomog       shader.Uniform
-	uHomog0         shader.Uniform
-	uHomog1         shader.Uniform
-	uHomog2         shader.Uniform
-	uRotSteps       shader.Uniform
-	uFlipH          shader.Uniform
-	uFlipV          shader.Uniform
-	uCropOrigin     shader.Uniform
-	uCropSize       shader.Uniform
-	uPixelated      shader.Uniform
-	uHQResample     shader.Uniform
-	uShowOriginal   shader.Uniform
-	uSplitCompare   shader.Uniform
-	uSplitPos       shader.Uniform
-	uShowClipping   shader.Uniform
-	uSDRWhiteNits   shader.Uniform
-	uSrcScale       shader.Uniform
+	gradeShaderOnce       sync.Once
+	gradeShaderReady      atomic.Bool
 
 	warmupDummyOnce sync.Once
 	warmupDummyBmp  *ui.Bitmap
 )
-
-func ensurePresentShader() {
-	presentShaderOnce.Do(func() {
-		presentShader = shader.MustCompile(presentShaderSrc)
-		uPresRotSteps = presentShader.Uniform("RotSteps")
-		uPresFlipH = presentShader.Uniform("FlipH")
-		uPresFlipV = presentShader.Uniform("FlipV")
-		uPresCropOrigin = presentShader.Uniform("CropOrigin")
-		uPresCropSize = presentShader.Uniform("CropSize")
-		uPresPixelated = presentShader.Uniform("Pixelated")
-		uPresHQResample = presentShader.Uniform("HQResample")
-		presentShaderReady.Store(true)
-	})
-}
 
 // PresentShaderReady reports whether the lightweight viewer presentation shader is compiled.
 func PresentShaderReady() bool {
@@ -144,32 +37,6 @@ func PrecompilePresentShader() {
 	ensurePresentShader()
 }
 
-func ensureHDRPresentShader() {
-	hdrPresentShaderOnce.Do(func() {
-		hdrPresentShader = shader.MustCompile(hdrPresentShaderSrc)
-		uHP_HDRInput = hdrPresentShader.Uniform("HDRInput")
-		uHP_CICPPrimaries = hdrPresentShader.Uniform("CICPPrimaries")
-		uHP_CICPTransfer = hdrPresentShader.Uniform("CICPTransfer")
-		uHP_HasGainMap = hdrPresentShader.Uniform("HasGainMap")
-		uHP_GMBasePrimaries = hdrPresentShader.Uniform("GMBasePrimaries")
-		uHP_GMPrimaries = hdrPresentShader.Uniform("GMPrimaries")
-		uHP_GMMin = hdrPresentShader.Uniform("GMMin")
-		uHP_GMMax = hdrPresentShader.Uniform("GMMax")
-		uHP_GMGammaInv = hdrPresentShader.Uniform("GMGammaInv")
-		uHP_GMBaseOff = hdrPresentShader.Uniform("GMBaseOff")
-		uHP_GMAltOff = hdrPresentShader.Uniform("GMAltOff")
-		uHP_RotSteps = hdrPresentShader.Uniform("RotSteps")
-		uHP_FlipH = hdrPresentShader.Uniform("FlipH")
-		uHP_FlipV = hdrPresentShader.Uniform("FlipV")
-		uHP_CropOrigin = hdrPresentShader.Uniform("CropOrigin")
-		uHP_CropSize = hdrPresentShader.Uniform("CropSize")
-		uHP_Pixelated = hdrPresentShader.Uniform("Pixelated")
-		uHP_HQResample = hdrPresentShader.Uniform("HQResample")
-		uHP_SDRWhiteNits = hdrPresentShader.Uniform("SDRWhiteNits")
-		hdrPresentShaderReady.Store(true)
-	})
-}
-
 // HDRPresentShaderReady reports whether the lean HDR viewer shader AST/HLSL precompilation has finished.
 func HDRPresentShaderReady() bool {
 	return hdrPresentShaderReady.Load()
@@ -179,76 +46,6 @@ func HDRPresentShaderReady() bool {
 // so opening HDR photos (EXR / PQ / HLG / GainMap) never blocks waiting for the full grading uber-shader.
 func PrecompileHDRPresentShader() {
 	ensureHDRPresentShader()
-}
-
-// shaderDXBCReady reports whether s's GPU bytecode has finished compiling or loading from disk cache.
-// On backends without Compiled() (e.g. unpatched tests / non-Windows), returns true immediately.
-func shaderDXBCReady(s *shader.Shader) bool {
-	if s == nil {
-		return false
-	}
-	if c, ok := any(s).(interface{ Compiled() bool }); ok {
-		return c.Compiled()
-	}
-	return true
-}
-
-func ensureGradeShader() {
-	gradeShaderOnce.Do(func() {
-		gradeShader = shader.MustCompile(gradeShaderSrc)
-		uHDRInput = gradeShader.Uniform("HDRInput")
-		uCICPPrimaries = gradeShader.Uniform("CICPPrimaries")
-		uCICPTransfer = gradeShader.Uniform("CICPTransfer")
-		uHasGainMap = gradeShader.Uniform("HasGainMap")
-		uGMBasePrimaries = gradeShader.Uniform("GMBasePrimaries")
-		uGMPrimaries = gradeShader.Uniform("GMPrimaries")
-		uGMMin = gradeShader.Uniform("GMMin")
-		uGMMax = gradeShader.Uniform("GMMax")
-		uGMGammaInv = gradeShader.Uniform("GMGammaInv")
-		uGMBaseOff = gradeShader.Uniform("GMBaseOff")
-		uGMAltOff = gradeShader.Uniform("GMAltOff")
-		uExposure = gradeShader.Uniform("Exposure")
-		uContrast = gradeShader.Uniform("Contrast")
-		uHighlights = gradeShader.Uniform("Highlights")
-		uShadows = gradeShader.Uniform("Shadows")
-		uWhites = gradeShader.Uniform("Whites")
-		uBlacks = gradeShader.Uniform("Blacks")
-		uWarmth = gradeShader.Uniform("Warmth")
-		uTint = gradeShader.Uniform("Tint")
-		uVibrance = gradeShader.Uniform("Vibrance")
-		uSaturation = gradeShader.Uniform("Saturation")
-		uClarity = gradeShader.Uniform("Clarity")
-		uDehaze = gradeShader.Uniform("Dehaze")
-		uSharpness = gradeShader.Uniform("Sharpness")
-		uVignette = gradeShader.Uniform("Vignette")
-		uHasCurve = gradeShader.Uniform("HasCurve")
-		uHasHSL = gradeShader.Uniform("HasHSL")
-		uHSL0 = gradeShader.Uniform("HSL0")
-		uHSL1 = gradeShader.Uniform("HSL1")
-		uHSL2 = gradeShader.Uniform("HSL2")
-		uHSL3 = gradeShader.Uniform("HSL3")
-		uHSL4 = gradeShader.Uniform("HSL4")
-		uHSL5 = gradeShader.Uniform("HSL5")
-		uSkipColorGrade = gradeShader.Uniform("SkipColorGrade")
-		uHasHomog = gradeShader.Uniform("HasHomog")
-		uHomog0 = gradeShader.Uniform("Homog0")
-		uHomog1 = gradeShader.Uniform("Homog1")
-		uHomog2 = gradeShader.Uniform("Homog2")
-		uRotSteps = gradeShader.Uniform("RotSteps")
-		uFlipH = gradeShader.Uniform("FlipH")
-		uFlipV = gradeShader.Uniform("FlipV")
-		uCropOrigin = gradeShader.Uniform("CropOrigin")
-		uCropSize = gradeShader.Uniform("CropSize")
-		uPixelated = gradeShader.Uniform("Pixelated")
-		uHQResample = gradeShader.Uniform("HQResample")
-		uShowOriginal = gradeShader.Uniform("ShowOriginal")
-		uSplitCompare = gradeShader.Uniform("SplitCompare")
-		uSplitPos = gradeShader.Uniform("SplitPos")
-		uShowClipping = gradeShader.Uniform("ShowClipping")
-		uSDRWhiteNits = gradeShader.Uniform("SDRWhiteNits")
-		uSrcScale = gradeShader.Uniform("SrcScale")
-		gradeShaderReady.Store(true)
-	})
 }
 
 // GradeShaderReady reports whether the grading shader AST/HLSL precompilation has finished.
@@ -261,6 +58,87 @@ func PrecompileShaders() {
 	ensureGradeShader()
 }
 
+type presentUniforms struct {
+	rotSteps   float32
+	flipH      float32
+	flipV      float32
+	cropOrigin [2]float32
+	cropSize   [2]float32
+	pixelated  float32
+	hqResample float32
+}
+
+type hdrPresentUniforms struct {
+	hdrInput        float32
+	cicpPrimaries   float32
+	cicpTransfer    float32
+	hasGainMap      float32
+	gmBasePrimaries float32
+	gmPrimaries     float32
+	gmMin           [3]float32
+	gmMax           [3]float32
+	gmGammaInv      [3]float32
+	gmBaseOff       [3]float32
+	gmAltOff        [3]float32
+	rotSteps        float32
+	flipH           float32
+	flipV           float32
+	cropOrigin      [2]float32
+	cropSize        [2]float32
+	pixelated       float32
+	hqResample      float32
+	sdrWhiteNits    float32
+}
+
+type gradeUniforms struct {
+	hdrInput        float32
+	cicpPrimaries   float32
+	cicpTransfer    float32
+	hasGainMap      float32
+	gmBasePrimaries float32
+	gmPrimaries     float32
+	gmMin           [3]float32
+	gmMax           [3]float32
+	gmGammaInv      [3]float32
+	gmBaseOff       [3]float32
+	gmAltOff        [3]float32
+	exposure        float32
+	contrast        float32
+	highlights      float32
+	shadows         float32
+	whites          float32
+	blacks          float32
+	warmth          float32
+	tint            float32
+	vibrance        float32
+	saturation      float32
+	clarity         float32
+	dehaze          float32
+	sharpness       float32
+	vignette        float32
+	hasCurve        float32
+	hasHSL          float32
+	hsl             [6][3]float32
+	skipColorGrade  float32
+	hasHomog        float32
+	homog0          [3]float32
+	homog1          [3]float32
+	homog2          [3]float32
+	rotSteps        float32
+	flipH           float32
+	flipV           float32
+	cropOrigin      [2]float32
+	cropSize        [2]float32
+	pixelated       float32
+	hqResample      float32
+	showOriginal    float32
+	splitCompare    float32
+	splitPos        float32
+	showClipping    float32
+	sdrWhiteNits    float32
+	srcScale        float32
+}
+
 // GPUGrader holds pre-allocated zero-allocation uniform Values and a cached 256x1 Curve LUT texture.
 type GPUGrader struct {
 	FloatMode          int
@@ -270,9 +148,9 @@ type GPUGrader struct {
 	GainMap            *decoder.GainMapSpec
 	SDRFallbackBmp     *ui.Bitmap   // Optional tone-mapped SDR bitmap used for zero-freeze Frame-1 display while HDR shader compiles
 	SoftwarePreviewSrc *image.NRGBA // Optional small preview for non-accelerated (WARP/RDP/VM) CPU grading fallback
-	presentVals        *shader.Values
-	hdrPresentVals     *shader.Values
-	vals               *shader.Values
+	presentVals        *shaderVals
+	hdrPresentVals     *shaderVals
+	vals               *shaderVals
 	ShowClip           bool // Toggled via J shortcut or Histogram clipping indicators
 	curveBmp           *ui.Bitmap
 	curveValid         bool
@@ -305,95 +183,204 @@ func NewGPUGrader() *GPUGrader {
 	return &GPUGrader{}
 }
 
-func (g *GPUGrader) ensurePresentVals() *shader.Values {
-	ensurePresentShader()
-	if g.presentVals == nil {
-		g.presentVals = presentShader.NewValues()
-	}
-	return g.presentVals
-}
-
-func (g *GPUGrader) ensureHDRPresentVals() *shader.Values {
-	ensureHDRPresentShader()
-	if g.hdrPresentVals == nil {
-		g.hdrPresentVals = hdrPresentShader.NewValues()
-	}
-	return g.hdrPresentVals
-}
-
-// PopulateHDRPresentInputs configures the lightweight HDR viewer presentation shader
-// (9-tap Catmull-Rom + 16-tap Lanczos-3 + EXR/PQ/HLG/GainMap) for unedited HDR viewing.
-func (g *GPUGrader) PopulateHDRPresentInputs(
+func (g *GPUGrader) computePresentUniforms(
 	bmp *ui.Bitmap,
 	rotation90 int,
 	flipH, flipV bool,
 	pixelated bool,
 	hqResample bool,
 	crop CropRect,
-) (*shader.Shader, *shader.Values, [4]*ui.Bitmap) {
+) (presentUniforms, [4]*ui.Bitmap) {
 	rot := ((rotation90 % 360) + 360) % 360
 	crop.Clamp()
-	flipHFlag, flipVFlag, pixFlag, hqFlag := float32(0), float32(0), float32(0), float32(0)
+	u := presentUniforms{
+		rotSteps:   float32((rot / 90) % 4),
+		cropOrigin: [2]float32{float32(crop.Left), float32(crop.Top)},
+		cropSize:   [2]float32{float32(crop.Width()), float32(crop.Height())},
+	}
 	if flipH {
-		flipHFlag = 1
+		u.flipH = 1
 	}
 	if flipV {
-		flipVFlag = 1
+		u.flipV = 1
 	}
 	if pixelated {
-		pixFlag = 1
+		u.pixelated = 1
 	}
 	if hqResample {
-		hqFlag = 1
+		u.hqResample = 1
+	}
+	return u, [4]*ui.Bitmap{bmp}
+}
+
+func (g *GPUGrader) computeHDRPresentUniforms(
+	bmp *ui.Bitmap,
+	rotation90 int,
+	flipH, flipV bool,
+	pixelated bool,
+	hqResample bool,
+	crop CropRect,
+) (hdrPresentUniforms, [4]*ui.Bitmap) {
+	rot := ((rotation90 % 360) + 360) % 360
+	crop.Clamp()
+	hdrFlag := float32(0)
+	if g.HDRInput {
+		hdrFlag = 1
+	}
+	u := hdrPresentUniforms{
+		hdrInput:      max(hdrFlag, float32(g.FloatMode)),
+		cicpPrimaries: float32(g.CICPPrimaries),
+		cicpTransfer:  float32(g.CICPTransfer),
+		rotSteps:      float32((rot / 90) % 4),
+		cropOrigin:    [2]float32{float32(crop.Left), float32(crop.Top)},
+		cropSize:      [2]float32{float32(crop.Width()), float32(crop.Height())},
+		sdrWhiteNits:  radiance.DisplaySDRWhiteNits(),
+	}
+	if flipH {
+		u.flipH = 1
+	}
+	if flipV {
+		u.flipV = 1
+	}
+	if pixelated {
+		u.pixelated = 1
+	}
+	if hqResample {
+		u.hqResample = 1
+	}
+	var gainBmp *ui.Bitmap
+	if g.GainMap != nil && g.GainMap.Bitmap != nil {
+		u.hasGainMap = 1
+		gainBmp = g.GainMap.Bitmap
+		u.gmBasePrimaries = float32(g.GainMap.BasePrimaries)
+		u.gmPrimaries = float32(g.GainMap.MathPrimaries)
+		u.gmMin = g.GainMap.Min
+		u.gmMax = g.GainMap.Max
+		u.gmGammaInv = g.GainMap.GammaInv
+		u.gmBaseOff = g.GainMap.BaseOffset
+		u.gmAltOff = g.GainMap.AltOffset
+	}
+	return u, [4]*ui.Bitmap{bmp, gainBmp}
+}
+
+func (g *GPUGrader) computeGradeUniforms(
+	bmp *ui.Bitmap,
+	rawW, rawH int,
+	recipe Recipe,
+	rotation90 int,
+	pixelated bool,
+	showOriginal bool,
+	crop CropRect,
+	hqResample float32,
+) (gradeUniforms, [4]*ui.Bitmap) {
+	rot := ((rotation90 % 360) + 360) % 360
+	ow, oh := float64(max(rawW, 1)), float64(max(rawH, 1))
+	if rot == 90 || rot == 270 {
+		ow, oh = oh, ow
+	}
+	fullAspect := ow / oh
+	crop.Clamp()
+
+	hasColor := !showOriginal && recipe.HasColorEdits()
+	hasWarp := !(showOriginal && crop.IsFull()) &&
+		(math.Abs(recipe.StraightenDeg) > 0.005 || recipe.HasPerspectiveEdits())
+
+	h0, h1, h2, _ := BuildUVHomography(recipe.StraightenDeg, recipe.PerspectiveV, recipe.PerspectiveH, fullAspect)
+
+	gradeRecipe := recipe
+	if g.HDRInput || g.FloatMode == 2 || g.FloatMode == 3 {
+		gradeRecipe.Exposure = 0
 	}
 	hdrFlag := float32(0)
 	if g.HDRInput {
 		hdrFlag = 1
 	}
-	var gainMapFlag, gmBasePrim, gmPrim float32
-	var gainBmp *ui.Bitmap
-	var gmMin, gmMax, gmGammaInv, gmBaseOff, gmAltOff [3]float32
-	if g.GainMap != nil && g.GainMap.Bitmap != nil {
-		gainMapFlag = 1
-		gainBmp = g.GainMap.Bitmap
-		gmBasePrim = float32(g.GainMap.BasePrimaries)
-		gmPrim = float32(g.GainMap.MathPrimaries)
-		gmMin = g.GainMap.Min
-		gmMax = g.GainMap.Max
-		gmGammaInv = g.GainMap.GammaInv
-		gmBaseOff = g.GainMap.BaseOffset
-		gmAltOff = g.GainMap.AltOffset
+	srcScale := float32(1.0)
+	if bmp != nil {
+		if bw, _ := bmp.Size(); bw > 0 && rawW > bw {
+			srcScale = float32(rawW) / float32(bw)
+		}
 	}
-	vals := g.ensureHDRPresentVals()
-	vals.
-		Float(uHP_HDRInput, max(hdrFlag, float32(g.FloatMode))).
-		Float(uHP_CICPPrimaries, float32(g.CICPPrimaries)).
-		Float(uHP_CICPTransfer, float32(g.CICPTransfer)).
-		Float(uHP_HasGainMap, gainMapFlag).
-		Float(uHP_GMBasePrimaries, gmBasePrim).
-		Float(uHP_GMPrimaries, gmPrim).
-		Vec3(uHP_GMMin, gmMin[0], gmMin[1], gmMin[2]).
-		Vec3(uHP_GMMax, gmMax[0], gmMax[1], gmMax[2]).
-		Vec3(uHP_GMGammaInv, gmGammaInv[0], gmGammaInv[1], gmGammaInv[2]).
-		Vec3(uHP_GMBaseOff, gmBaseOff[0], gmBaseOff[1], gmBaseOff[2]).
-		Vec3(uHP_GMAltOff, gmAltOff[0], gmAltOff[1], gmAltOff[2]).
-		Float(uHP_RotSteps, float32((rot/90)%4)).
-		Float(uHP_FlipH, flipHFlag).
-		Float(uHP_FlipV, flipVFlag).
-		Vec2(uHP_CropOrigin, float32(crop.Left), float32(crop.Top)).
-		Vec2(uHP_CropSize, float32(crop.Width()), float32(crop.Height())).
-		Float(uHP_Pixelated, pixFlag).
-		Float(uHP_HQResample, hqFlag).
-		Float(uHP_SDRWhiteNits, radiance.DisplaySDRWhiteNits())
-	return hdrPresentShader, vals, [4]*ui.Bitmap{bmp, gainBmp}
-}
 
-func (g *GPUGrader) ensureVals() *shader.Values {
-	ensureGradeShader()
-	if g.vals == nil {
-		g.vals = gradeShader.NewValues()
+	u := gradeUniforms{
+		hdrInput:      max(hdrFlag, float32(g.FloatMode)),
+		cicpPrimaries: float32(g.CICPPrimaries),
+		cicpTransfer:  float32(g.CICPTransfer),
+		exposure:      float32(recipe.Exposure),
+		contrast:      float32(recipe.Contrast),
+		highlights:    float32(recipe.Highlights),
+		shadows:       float32(recipe.Shadows),
+		whites:        float32(recipe.Whites),
+		blacks:        float32(recipe.Blacks),
+		warmth:        float32(recipe.Warmth),
+		tint:          float32(recipe.Tint),
+		vibrance:      float32(recipe.Vibrance),
+		saturation:    float32(recipe.Saturation),
+		clarity:       float32(recipe.Clarity),
+		dehaze:        float32(recipe.Dehaze),
+		sharpness:     float32(recipe.Sharpness),
+		vignette:      float32(recipe.Vignette),
+		homog0:        [3]float32{float32(h0[0]), float32(h0[1]), float32(h0[2])},
+		homog1:        [3]float32{float32(h1[0]), float32(h1[1]), float32(h1[2])},
+		homog2:        [3]float32{float32(h2[0]), float32(h2[1]), float32(h2[2])},
+		rotSteps:      float32(rot / 90),
+		cropOrigin:    [2]float32{float32(crop.Left), float32(crop.Top)},
+		cropSize:      [2]float32{float32(crop.Width()), float32(crop.Height())},
+		hqResample:    hqResample,
+		splitPos:      float32(recipe.SplitPos),
+		sdrWhiteNits:  radiance.DisplaySDRWhiteNits(),
+		srcScale:      srcScale,
 	}
-	return g.vals
+	for i := range 6 {
+		u.hsl[i] = [3]float32{float32(recipe.HSL[i].Hue), float32(recipe.HSL[i].Sat), float32(recipe.HSL[i].Lum)}
+	}
+	if !hasColor || !gradeRecipe.HasColorEdits() {
+		u.skipColorGrade = 1
+	}
+	if hasWarp {
+		u.hasHomog = 1
+	}
+	var curveBmp *ui.Bitmap
+	if hasColor && recipe.HasCurveEdits() {
+		curveBmp = g.ensureCurveBitmap(recipe)
+		if curveBmp != nil {
+			u.hasCurve = 1
+		}
+	}
+	if hasColor && recipe.HasHSLEdits() {
+		u.hasHSL = 1
+	}
+	if pixelated {
+		u.pixelated = 1
+	}
+	if showOriginal {
+		u.showOriginal = 1
+	}
+	if recipe.SplitCompare && !showOriginal {
+		u.splitCompare = 1
+	}
+	if recipe.FlipH {
+		u.flipH = 1
+	}
+	if recipe.FlipV {
+		u.flipV = 1
+	}
+	if g.ShowClip && !showOriginal {
+		u.showClipping = 1
+	}
+	var gainBmp *ui.Bitmap
+	if g.GainMap != nil && g.GainMap.Bitmap != nil {
+		u.hasGainMap = 1
+		gainBmp = g.GainMap.Bitmap
+		u.gmBasePrimaries = float32(g.GainMap.BasePrimaries)
+		u.gmPrimaries = float32(g.GainMap.MathPrimaries)
+		u.gmMin = g.GainMap.Min
+		u.gmMax = g.GainMap.Max
+		u.gmGammaInv = g.GainMap.GammaInv
+		u.gmBaseOff = g.GainMap.BaseOffset
+		u.gmAltOff = g.GainMap.AltOffset
+	}
+	return u, [4]*ui.Bitmap{bmp, curveBmp, gainBmp}
 }
 
 func (g *GPUGrader) ensureCurveBitmap(rec Recipe) *ui.Bitmap {
@@ -425,220 +412,11 @@ func (g *GPUGrader) WarmupGPU(p *ui.Painter) {
 	warmupDummyOnce.Do(func() {
 		warmupDummyBmp = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
 	})
-	vals := g.ensurePresentVals()
-	vals.
-		Float(uPresRotSteps, 0).
-		Float(uPresFlipH, 0).
-		Float(uPresFlipV, 0).
-		Vec2(uPresCropOrigin, -2, -2).
-		Vec2(uPresCropSize, 1, 1).
-		Float(uPresPixelated, 0).
-		Float(uPresHQResample, 0)
-	presentShader.Draw(p, ui.Rect{X: 0, Y: 0, W: 1, H: 1}, shader.Options{
-		Values: vals,
-		Images: [4]*ui.Bitmap{warmupDummyBmp},
-	})
+	g.drawPresentRaw(p, ui.Rect{X: 0, Y: 0, W: 1, H: 1}, presentUniforms{
+		cropOrigin: [2]float32{-2, -2},
+		cropSize:   [2]float32{1, 1},
+	}, [4]*ui.Bitmap{warmupDummyBmp})
 	g.shaderWarmed.Store(true)
-}
-
-// PopulatePresentInputs configures the lightweight viewer presentation shader (9-tap Catmull-Rom +
-// 16-tap anisotropic Lanczos-2 downscaler) for unedited SDR viewing and sharpness unit tests.
-func (g *GPUGrader) PopulatePresentInputs(
-	bmp *ui.Bitmap,
-	rotation90 int,
-	flipH, flipV bool,
-	pixelated bool,
-	hqResample bool,
-	crop CropRect,
-) (*shader.Shader, *shader.Values, [4]*ui.Bitmap) {
-	rot := ((rotation90 % 360) + 360) % 360
-	crop.Clamp()
-	flipHFlag, flipVFlag, pixFlag, hqFlag := float32(0), float32(0), float32(0), float32(0)
-	if flipH {
-		flipHFlag = 1
-	}
-	if flipV {
-		flipVFlag = 1
-	}
-	if pixelated {
-		pixFlag = 1
-	}
-	if hqResample {
-		hqFlag = 1
-	}
-	vals := g.ensurePresentVals()
-	vals.
-		Float(uPresRotSteps, float32((rot/90)%4)).
-		Float(uPresFlipH, flipHFlag).
-		Float(uPresFlipV, flipVFlag).
-		Vec2(uPresCropOrigin, float32(crop.Left), float32(crop.Top)).
-		Vec2(uPresCropSize, float32(crop.Width()), float32(crop.Height())).
-		Float(uPresPixelated, pixFlag).
-		Float(uPresHQResample, hqFlag)
-	return presentShader, vals, [4]*ui.Bitmap{bmp}
-}
-
-// PopulateShaderInputs configures uniform Values and optional Curve/GainMap textures identically for runtime & parity tests.
-func (g *GPUGrader) PopulateShaderInputs(
-	bmp *ui.Bitmap,
-	rawW, rawH int,
-	recipe Recipe,
-	rotation90 int,
-	pixelated bool,
-	showOriginal bool,
-	crop CropRect,
-) (*shader.Shader, *shader.Values, [4]*ui.Bitmap) {
-	rot := ((rotation90 % 360) + 360) % 360
-	ow, oh := float64(max(rawW, 1)), float64(max(rawH, 1))
-	if rot == 90 || rot == 270 {
-		ow, oh = oh, ow
-	}
-	fullAspect := ow / oh
-	crop.Clamp()
-
-	hasColor := !showOriginal && recipe.HasColorEdits()
-	hasWarp := !(showOriginal && crop.IsFull()) &&
-		(math.Abs(recipe.StraightenDeg) > 0.005 || recipe.HasPerspectiveEdits())
-
-	h0, h1, h2, _ := BuildUVHomography(recipe.StraightenDeg, recipe.PerspectiveV, recipe.PerspectiveH, fullAspect)
-
-	var skipGradeFlag, homogFlag, curveFlag, hslFlag, pixFlag, origFlag, splitFlag, flipHFlag, flipVFlag, clipFlag float32
-	gradeRecipe := recipe
-	if g.HDRInput || g.FloatMode == 2 || g.FloatMode == 3 {
-		gradeRecipe.Exposure = 0
-	}
-	if !hasColor || !gradeRecipe.HasColorEdits() {
-		skipGradeFlag = 1
-	}
-	if hasWarp {
-		homogFlag = 1
-	}
-	var curveBmp *ui.Bitmap
-	if hasColor && recipe.HasCurveEdits() {
-		curveBmp = g.ensureCurveBitmap(recipe)
-		if curveBmp != nil {
-			curveFlag = 1
-		}
-	}
-	if hasColor && recipe.HasHSLEdits() {
-		hslFlag = 1
-	}
-	if pixelated {
-		pixFlag = 1
-	}
-	if showOriginal {
-		origFlag = 1
-	}
-	if recipe.SplitCompare && !showOriginal {
-		splitFlag = 1
-	}
-	if recipe.FlipH {
-		flipHFlag = 1
-	}
-	if recipe.FlipV {
-		flipVFlag = 1
-	}
-	if g.ShowClip && !showOriginal {
-		clipFlag = 1
-	}
-
-	rotSteps := float32(rot / 90)
-	hdrFlag := float32(0)
-	if g.HDRInput {
-		hdrFlag = 1
-	}
-
-	var gainMapFlag, gmBasePrim, gmPrim float32
-	var gainBmp *ui.Bitmap
-	var gmMin, gmMax, gmGammaInv, gmBaseOff, gmAltOff [3]float32
-	if g.GainMap != nil && g.GainMap.Bitmap != nil {
-		gainMapFlag = 1
-		gainBmp = g.GainMap.Bitmap
-		gmBasePrim = float32(g.GainMap.BasePrimaries)
-		gmPrim = float32(g.GainMap.MathPrimaries)
-		gmMin = g.GainMap.Min
-		gmMax = g.GainMap.Max
-		gmGammaInv = g.GainMap.GammaInv
-		gmBaseOff = g.GainMap.BaseOffset
-		gmAltOff = g.GainMap.AltOffset
-	}
-
-	srcScale := float32(1.0)
-	if bmp != nil {
-		if bw, _ := bmp.Size(); bw > 0 && rawW > bw {
-			srcScale = float32(rawW) / float32(bw)
-		}
-	}
-	sdrWhite := radiance.DisplaySDRWhiteNits()
-
-	vals := g.ensureVals()
-	vals.
-		Float(uHDRInput, max(hdrFlag, float32(g.FloatMode))).
-		Float(uCICPPrimaries, float32(g.CICPPrimaries)).
-		Float(uCICPTransfer, float32(g.CICPTransfer)).
-		Float(uHasGainMap, gainMapFlag).
-		Float(uGMBasePrimaries, gmBasePrim).
-		Float(uGMPrimaries, gmPrim).
-		Vec3(uGMMin, gmMin[0], gmMin[1], gmMin[2]).
-		Vec3(uGMMax, gmMax[0], gmMax[1], gmMax[2]).
-		Vec3(uGMGammaInv, gmGammaInv[0], gmGammaInv[1], gmGammaInv[2]).
-		Vec3(uGMBaseOff, gmBaseOff[0], gmBaseOff[1], gmBaseOff[2]).
-		Vec3(uGMAltOff, gmAltOff[0], gmAltOff[1], gmAltOff[2]).
-		Float(uExposure, float32(recipe.Exposure)).
-		Float(uContrast, float32(recipe.Contrast)).
-		Float(uHighlights, float32(recipe.Highlights)).
-		Float(uShadows, float32(recipe.Shadows)).
-		Float(uWhites, float32(recipe.Whites)).
-		Float(uBlacks, float32(recipe.Blacks)).
-		Float(uWarmth, float32(recipe.Warmth)).
-		Float(uTint, float32(recipe.Tint)).
-		Float(uVibrance, float32(recipe.Vibrance)).
-		Float(uSaturation, float32(recipe.Saturation)).
-		Float(uClarity, float32(recipe.Clarity)).
-		Float(uDehaze, float32(recipe.Dehaze)).
-		Float(uSharpness, float32(recipe.Sharpness)).
-		Float(uVignette, float32(recipe.Vignette)).
-		Float(uHasCurve, curveFlag).
-		Float(uHasHSL, hslFlag).
-		Vec3(uHSL0, float32(recipe.HSL[0].Hue), float32(recipe.HSL[0].Sat), float32(recipe.HSL[0].Lum)).
-		Vec3(uHSL1, float32(recipe.HSL[1].Hue), float32(recipe.HSL[1].Sat), float32(recipe.HSL[1].Lum)).
-		Vec3(uHSL2, float32(recipe.HSL[2].Hue), float32(recipe.HSL[2].Sat), float32(recipe.HSL[2].Lum)).
-		Vec3(uHSL3, float32(recipe.HSL[3].Hue), float32(recipe.HSL[3].Sat), float32(recipe.HSL[3].Lum)).
-		Vec3(uHSL4, float32(recipe.HSL[4].Hue), float32(recipe.HSL[4].Sat), float32(recipe.HSL[4].Lum)).
-		Vec3(uHSL5, float32(recipe.HSL[5].Hue), float32(recipe.HSL[5].Sat), float32(recipe.HSL[5].Lum)).
-		Float(uSkipColorGrade, skipGradeFlag).
-		Float(uHasHomog, homogFlag).
-		Vec3(uHomog0, float32(h0[0]), float32(h0[1]), float32(h0[2])).
-		Vec3(uHomog1, float32(h1[0]), float32(h1[1]), float32(h1[2])).
-		Vec3(uHomog2, float32(h2[0]), float32(h2[1]), float32(h2[2])).
-		Float(uRotSteps, rotSteps).
-		Float(uFlipH, flipHFlag).
-		Float(uFlipV, flipVFlag).
-		Vec2(uCropOrigin, float32(crop.Left), float32(crop.Top)).
-		Vec2(uCropSize, float32(crop.Width()), float32(crop.Height())).
-		Float(uPixelated, pixFlag).
-		Float(uHQResample, 0).
-		Float(uShowOriginal, origFlag).
-		Float(uSplitCompare, splitFlag).
-		Float(uSplitPos, float32(recipe.SplitPos)).
-		Float(uShowClipping, clipFlag).
-		Float(uSDRWhiteNits, sdrWhite).
-		Float(uSrcScale, srcScale)
-
-	return gradeShader, vals, [4]*ui.Bitmap{bmp, curveBmp, gainBmp}
-}
-
-// SetHQResample toggles GPU Catmull-Rom bicubic / footprint sampling on vals.
-func SetHQResample(vals *shader.Values, enabled bool) {
-	ensureGradeShader()
-	if vals == nil {
-		return
-	}
-	if enabled {
-		vals.Float(uHQResample, 1)
-	} else {
-		vals.Float(uHQResample, 0)
-	}
 }
 
 // DrawBitmap renders bmp into dst.
@@ -690,7 +468,7 @@ func (g *GPUGrader) DrawBitmap(
 	usePresentOnly := g.FloatMode == 0 && !g.HDRInput && !hasColor && !hasWarp && !showClip
 	useHDRPresent := !usePresentOnly && !hasColor && !hasWarp && !showClip && !(recipe.SplitCompare && !showOriginal) && (g.FloatMode != 0 || g.HDRInput)
 
-	presentReady := presentShaderReady.Load() && shaderDXBCReady(presentShader)
+	presentReady := presentShaderReady.Load() && presentShaderDXBCReady()
 	if p.Accelerated() && usePresentOnly && !presentShaderReady.Load() {
 		go ensurePresentShader()
 	}
@@ -765,18 +543,15 @@ func (g *GPUGrader) DrawBitmap(
 	}
 
 	if usePresentOnly {
-		sh, vals, imgs := g.PopulatePresentInputs(bmp, rotation90, recipe.FlipH, recipe.FlipV, pixelated, true, crop)
+		u, imgs := g.computePresentUniforms(bmp, rotation90, recipe.FlipH, recipe.FlipV, pixelated, true, crop)
 		g.drewFallback.Store(false)
 		g.shaderWarmed.Store(true)
-		sh.Draw(p, dst, shader.Options{
-			Values: vals,
-			Images: imgs,
-		})
+		g.drawPresentRaw(p, dst, u, imgs)
 		return
 	}
 
 	if useHDRPresent {
-		hdrReady := hdrPresentShaderReady.Load() && shaderDXBCReady(hdrPresentShader)
+		hdrReady := hdrPresentShaderReady.Load() && hdrPresentShaderDXBCReady()
 		if !hdrReady {
 			if !hdrPresentShaderReady.Load() {
 				go ensureHDRPresentShader()
@@ -793,25 +568,22 @@ func (g *GPUGrader) DrawBitmap(
 				p.Image(fallback, dst, ui.FillBox)
 				return
 			}
-			if presentShaderReady.Load() && shaderDXBCReady(presentShader) {
-				sh, vals, imgs := g.PopulatePresentInputs(fallback, rotation90, recipe.FlipH, recipe.FlipV, pixelated, true, crop)
-				sh.Draw(p, dst, shader.Options{Values: vals, Images: imgs})
+			if presentShaderReady.Load() && presentShaderDXBCReady() {
+				u, imgs := g.computePresentUniforms(fallback, rotation90, recipe.FlipH, recipe.FlipV, pixelated, true, crop)
+				g.drawPresentRaw(p, dst, u, imgs)
 				return
 			}
 			p.Image(fallback, dst, ui.FillBox)
 			return
 		}
-		sh, vals, imgs := g.PopulateHDRPresentInputs(bmp, rotation90, recipe.FlipH, recipe.FlipV, pixelated, true, crop)
+		u, imgs := g.computeHDRPresentUniforms(bmp, rotation90, recipe.FlipH, recipe.FlipV, pixelated, true, crop)
 		g.drewFallback.Store(false)
 		g.shaderWarmed.Store(true)
-		sh.Draw(p, dst, shader.Options{
-			Values: vals,
-			Images: imgs,
-		})
+		g.drawHDRPresentRaw(p, dst, u, imgs)
 		return
 	}
 
-	if p.Accelerated() && (!gradeShaderReady.Load() || !shaderDXBCReady(gradeShader)) {
+	if p.Accelerated() && (!gradeShaderReady.Load() || !gradeShaderDXBCReady()) {
 		if !gradeShaderReady.Load() {
 			go ensureGradeShader()
 		}
@@ -821,23 +593,19 @@ func (g *GPUGrader) DrawBitmap(
 		}
 		g.drewFallback.Store(true)
 		p.After(24 * time.Millisecond)
-		if presentShaderReady.Load() && shaderDXBCReady(presentShader) {
-			sh, vals, imgs := g.PopulatePresentInputs(fallback, rotation90, recipe.FlipH, recipe.FlipV, pixelated, true, crop)
-			sh.Draw(p, dst, shader.Options{Values: vals, Images: imgs})
+		if presentShaderReady.Load() && presentShaderDXBCReady() {
+			u, imgs := g.computePresentUniforms(fallback, rotation90, recipe.FlipH, recipe.FlipV, pixelated, true, crop)
+			g.drawPresentRaw(p, dst, u, imgs)
 			return
 		}
 		p.Image(fallback, dst, ui.FillBox)
 		return
 	}
 
-	sh, vals, imgs := g.PopulateShaderInputs(bmp, rawW, rawH, recipe, rotation90, pixelated, showOriginal, crop)
-	vals.Float(uHQResample, 1)
+	u, imgs := g.computeGradeUniforms(bmp, rawW, rawH, recipe, rotation90, pixelated, showOriginal, crop, 1)
 	g.drewFallback.Store(false)
 	g.shaderWarmed.Store(true)
-	sh.Draw(p, dst, shader.Options{
-		Values: vals,
-		Images: imgs,
-	})
+	g.drawGradeRaw(p, dst, u, imgs)
 }
 
 // ensureSoftwareGradedBitmap produces a cached CPU-graded preview bitmap from g.SoftwarePreviewSrc

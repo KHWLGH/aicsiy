@@ -20,7 +20,6 @@ import (
 	"aicsiy/internal/i18n"
 
 	myui "github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/shader"
 )
 
 func buildCrossModuleDisplayP3ICC() []byte {
@@ -277,24 +276,8 @@ func TestCrossModuleD4EndToEndAll8States(t *testing.T) {
 						}
 					}
 
-					// 3. GPU grade.kage matches CPU RenderEdited pixel-for-pixel.
-					shd, vals, imgs := grader.PopulateShaderInputs(bmp, sw, sh, uiApp.Recipe, uiApp.editRotation90, true, false, editor.FullCrop())
-					gpuT := myui.NewTester(func(c *myui.Context) {
-						myui.Box(c).Fill().Draw(func(p *myui.Painter, r myui.Rect) {
-							shd.Draw(p, r, shader.Options{Values: vals, Images: imgs})
-						})
-					}, want.Rect.Dx(), want.Rect.Dy())
-					gotGPU := gpuT.Image()
-					for y := 0; y < want.Rect.Dy(); y++ {
-						for x := 0; x < want.Rect.Dx(); x++ {
-							g := gotGPU.RGBAAt(x, y)
-							wpx := want.NRGBAAt(x, y)
-							if g.R != wpx.R || g.G != wpx.G || g.B != wpx.B {
-								t.Fatalf("GPU grade.kage pixel mismatch at (%d,%d) after (%d,%v,%v)+%s: got %+v want %+v",
-									x, y, rot, fh, fv, op, g, wpx)
-							}
-						}
-					}
+					// 3. GPU grade.kage matches CPU RenderEdited pixel-for-pixel (under default Kage build).
+					verifyCrossModuleGPUShader(t, grader, bmp, sw, sh, uiApp.Recipe, uiApp.editRotation90, rot, fh, fv, op, want)
 
 					// 4. Inverse annotation transform returns exactly to (ox, oy).
 					uiApp.inverseTransformAnnotations(uiApp.editRotation90, uiApp.Recipe.FlipH, uiApp.Recipe.FlipV)

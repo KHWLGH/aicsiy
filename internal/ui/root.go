@@ -22,7 +22,6 @@ import (
 
 	"github.com/egoist/mygo/plugins/glass"
 	myui "github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/shader"
 )
 
 const DrawerExpandedWidth = float32(300)
@@ -150,7 +149,7 @@ type AppUI struct {
 	// Per-frame backdrop & focus state plus reusable shader uniforms for floating Liquid Glass capsules
 	hasOSAcrylic    bool
 	winActive       bool
-	pillVals        *shader.Values
+	pillVals        *uiShaderValues
 	viewFrames      uint32
 	gpuWarmState    atomic.Uint32 // 0=cold, 1=compiling AST async, 2=ready for 1x1 GPU warmup, 3=warmed
 	fileAssocCached bool
