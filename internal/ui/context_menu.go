@@ -52,10 +52,10 @@ func (a *AppUI) buildStageContextMenu(
 			ctxMenuSep(c)
 
 			if ctxMenuItem(c, menu.Item(), IconSettings, tr.MenuSettings, a.scLabel(app.ShortcutSettings), false, false).Clicked() {
-				st.SettingsOpen = true
+				a.setSettingsOpen(true)
 			}
 			if ctxMenuItem(c, menu.Item(), IconSearch, tr.MenuCommandPalette, a.scLabel(app.ShortcutCommandPalette), false, false).Clicked() {
-				st.PaletteOpen = true
+				a.setPaletteOpen(true)
 			}
 			if ctxMenuItem(c, menu.Item(), IconGlobe, tr.MenuSwitchLang, "", false, false).Clicked() {
 				st.ToggleLang()
@@ -242,7 +242,6 @@ func (a *AppUI) buildCopySubmenu(c *myui.Context, menu myui.MenuParts) {
 }
 
 func (a *AppUI) buildMoreSystemSubmenu(c *myui.Context, menu myui.MenuParts) {
-	st := a.State
 	tr := a.tr()
 
 	sub := ctxSubmenuRow(c, menu, IconSettings, tr.MenuMoreSub)
@@ -273,10 +272,10 @@ func (a *AppUI) buildMoreSystemSubmenu(c *myui.Context, menu myui.MenuParts) {
 			a.refreshFolderAndCurrent(c)
 		}
 		if ctxMenuItem(c, menu.Item(), IconSearch, tr.MenuCommandPalette, a.scLabel(app.ShortcutCommandPalette), false, false).Clicked() {
-			st.PaletteOpen = true
+			a.setPaletteOpen(true)
 		}
 		if ctxMenuItem(c, menu.Item(), IconSettings, tr.MenuSettings, a.scLabel(app.ShortcutSettings), false, false).Clicked() {
-			st.SettingsOpen = true
+			a.setSettingsOpen(true)
 		}
 	})
 }

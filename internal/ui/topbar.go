@@ -90,7 +90,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 				a.openNewWindow(c)
 			}
 			if topIconBtn(c, "btn-settings-welcome", IconSettings, 28, st.SettingsOpen, a.tipSC(tr.SettingsTip, app.ShortcutSettings)).Clicked() {
-				st.SettingsOpen = !st.SettingsOpen
+				a.setSettingsOpen(!st.SettingsOpen)
 			}
 		})
 		return topHovered
@@ -232,7 +232,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 		})
 
 		if titlePill.Clicked() {
-			st.PaletteOpen = true
+			a.setPaletteOpen(true)
 		}
 	})
 
@@ -291,7 +291,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 				myui.Icon(c, IconEye).Size(14.5, 14.5).TextColor(icoCol)
 			})
 			if topIconBtn(c, "btn-"+anchorID+"-settings", IconSettings, editIconSize, st.SettingsOpen, a.tipSC(tr.SettingsTip, app.ShortcutSettings)).Clicked() {
-				st.SettingsOpen = !st.SettingsOpen
+				a.setSettingsOpen(!st.SettingsOpen)
 			}
 		})
 
@@ -331,7 +331,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 			st.ToggleQuickEdit()
 		}
 		if topIconBtn(c, "btn-settings", IconSettings, 28, st.SettingsOpen, a.tipSC(tr.SettingsTip, app.ShortcutSettings)).Clicked() {
-			st.SettingsOpen = !st.SettingsOpen
+			a.setSettingsOpen(!st.SettingsOpen)
 		}
 	})
 

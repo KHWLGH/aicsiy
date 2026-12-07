@@ -76,10 +76,8 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 				return
 			}
 			if a.matchOverlayShortcut(backdrop, app.ShortcutSettings) {
-				st.PaletteOpen = false
-				a.paletteQuery = ""
-				a.paletteSelected = 0
-				st.SettingsOpen = true
+				a.setPaletteOpen(false)
+				a.setSettingsOpen(true)
 				return
 			}
 
@@ -184,7 +182,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		{
 			id: "cmd-settings", title: tr.MenuSettings, shortcut: a.scLabel(app.ShortcutSettings),
 			keywords: "settings preferences config 设置 偏好",
-			run:      func(_ *myui.Context) { st.SettingsOpen = true },
+			run:      func(_ *myui.Context) { a.setSettingsOpen(true) },
 		},
 		{
 			id: "cmd-open", title: tr.CmdOpenImage, shortcut: a.scLabel(app.ShortcutOpenImage),

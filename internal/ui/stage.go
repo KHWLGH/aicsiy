@@ -544,6 +544,9 @@ func (a *AppUI) buildCanvasSurface(
 		return
 	}
 
+	if !st.Viewport.FitMode && !a.stage.panning && !a.zoom.scrubbing && !a.zoom.dialDragging && stageW > 0 && stageH > 0 && imgW > 0 && imgH > 0 {
+		st.Viewport.ClampPan(stageW, stageH, imgW, imgH, insets)
+	}
 	dispRect := st.Viewport.DisplayRect(stageW, stageH, imgW, imgH, insets)
 
 	// Interactive full-stage viewport canvas (supports zoom & pan across Inspect, QuickEdit, and Annotate!)
@@ -657,7 +660,14 @@ func (a *AppUI) buildCanvasSurface(
 		}
 		// Snap resting stage destination rectangle to exact physical device pixels so 1:1 and Fit
 		// views (especially odd-dimensioned photos) never straddle half-texels on HiDPI displays.
-		if !a.stage.panning && !a.zoom.scrubbing && !a.zoom.dialDragging {
+		// Also preserve whole-pixel snapping while panning at exact 1:1 physical zoom so screenshots stay razor sharp.
+		snapDst := !a.stage.panning && !a.zoom.scrubbing && !a.zoom.dialDragging
+		if !snapDst && a.stage.panning && !a.zoom.scrubbing && !a.zoom.dialDragging {
+			if math.Abs(float64(dst.W*dpiScale)-float64(imgW)) < 0.75 && math.Abs(float64(dst.H*dpiScale)-float64(imgH)) < 0.75 {
+				snapDst = true
+			}
+		}
+		if snapDst {
 			px0 := float32(math.Round(float64(dst.X * dpiScale)))
 			py0 := float32(math.Round(float64(dst.Y * dpiScale)))
 			pw := max(float32(math.Round(float64(dst.W*dpiScale))), 1)
@@ -681,9 +691,10 @@ func (a *AppUI) buildCanvasSurface(
 		frameRim := myui.RGBA(255, 255, 255, 0.08)
 
 		drawContent := func() {
+			showClip := st.Mode == app.ModeQuickEdit && a.grader != nil && a.grader.ShowClip
 			// For unmodified SVGs in Inspect/Annotate within MyGo's 4096px vector atlas cap,
 			// render true resolution-independent vector geometry; otherwise grade/render via GPU Bitmap!
-			if asset.SVG != nil && !a.Recipe.IsModified() && !a.grader.ShowClip && st.Viewport.Rotation90 == 0 && !st.Viewport.FlipH && !st.Viewport.FlipV && (dst.W*dpiScale > 4080 || dst.H*dpiScale > 4080) {
+			if asset.SVG != nil && !a.Recipe.IsModified() && !showClip && st.Viewport.Rotation90 == 0 && !st.Viewport.FlipH && !st.Viewport.FlipV && (dst.W*dpiScale > 4080 || dst.H*dpiScale > 4080) {
 				used := false
 				p.Clip(dst, 0, func() {
 					used = asset.DrawVectorRegion(p, dst, r, func() {
@@ -701,7 +712,7 @@ func (a *AppUI) buildCanvasSurface(
 			}
 			// For tall/wide oversized raster images (e.g. long screenshots / comics >12288px), stream crisp 1024px
 			// full-resolution tiles for the visible viewport once zoomed past the capped overview texture (including 90° rotate & flip!).
-			if asset.HasRasterTiles() && !a.Recipe.IsModified() && !a.grader.ShowClip && !st.Viewport.Pixelated && asset.Bitmap != nil {
+			if asset.HasRasterTiles() && !a.Recipe.IsModified() && !showClip && !st.Viewport.Pixelated && asset.Bitmap != nil {
 				bw, bh := asset.Bitmap.Size()
 				rotSwap := st.Viewport.Rotation90 == 90 || st.Viewport.Rotation90 == 270
 				if rotSwap {

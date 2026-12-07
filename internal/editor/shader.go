@@ -18,6 +18,9 @@ import (
 //go:embed present.kage
 var presentShaderSrc string
 
+//go:embed hdr_present.kage
+var hdrPresentShaderSrc string
+
 //go:embed grade.kage
 var gradeShaderSrc string
 
@@ -32,6 +35,28 @@ var (
 	uPresCropSize      shader.Uniform
 	uPresPixelated     shader.Uniform
 	uPresHQResample    shader.Uniform
+
+	hdrPresentShaderOnce  sync.Once
+	hdrPresentShader      *shader.Shader
+	hdrPresentShaderReady atomic.Bool
+	uHP_HDRInput          shader.Uniform
+	uHP_CICPPrimaries     shader.Uniform
+	uHP_CICPTransfer      shader.Uniform
+	uHP_HasGainMap        shader.Uniform
+	uHP_GMPrimaries       shader.Uniform
+	uHP_GMMin             shader.Uniform
+	uHP_GMMax             shader.Uniform
+	uHP_GMGammaInv        shader.Uniform
+	uHP_GMBaseOff         shader.Uniform
+	uHP_GMAltOff          shader.Uniform
+	uHP_RotSteps          shader.Uniform
+	uHP_FlipH             shader.Uniform
+	uHP_FlipV             shader.Uniform
+	uHP_CropOrigin        shader.Uniform
+	uHP_CropSize          shader.Uniform
+	uHP_Pixelated         shader.Uniform
+	uHP_HQResample        shader.Uniform
+	uHP_SDRWhiteNits      shader.Uniform
 
 	gradeShaderOnce  sync.Once
 	gradeShader      *shader.Shader
@@ -111,10 +136,58 @@ func PresentShaderReady() bool {
 }
 
 // PrecompilePresentShader compiles the ultra-lean viewer presentation shader (9-tap Catmull-Rom +
-// 16-tap Lanczos-2) at startup so Inspect viewing achieves instant GPU JIT (<30ms) with zero
+// 16-tap Lanczos-3) at startup so Inspect viewing achieves instant GPU JIT with zero
 // multi-second uber-shader driver compile stalls.
 func PrecompilePresentShader() {
 	ensurePresentShader()
+}
+
+func ensureHDRPresentShader() {
+	hdrPresentShaderOnce.Do(func() {
+		hdrPresentShader = shader.MustCompile(hdrPresentShaderSrc)
+		uHP_HDRInput = hdrPresentShader.Uniform("HDRInput")
+		uHP_CICPPrimaries = hdrPresentShader.Uniform("CICPPrimaries")
+		uHP_CICPTransfer = hdrPresentShader.Uniform("CICPTransfer")
+		uHP_HasGainMap = hdrPresentShader.Uniform("HasGainMap")
+		uHP_GMPrimaries = hdrPresentShader.Uniform("GMPrimaries")
+		uHP_GMMin = hdrPresentShader.Uniform("GMMin")
+		uHP_GMMax = hdrPresentShader.Uniform("GMMax")
+		uHP_GMGammaInv = hdrPresentShader.Uniform("GMGammaInv")
+		uHP_GMBaseOff = hdrPresentShader.Uniform("GMBaseOff")
+		uHP_GMAltOff = hdrPresentShader.Uniform("GMAltOff")
+		uHP_RotSteps = hdrPresentShader.Uniform("RotSteps")
+		uHP_FlipH = hdrPresentShader.Uniform("FlipH")
+		uHP_FlipV = hdrPresentShader.Uniform("FlipV")
+		uHP_CropOrigin = hdrPresentShader.Uniform("CropOrigin")
+		uHP_CropSize = hdrPresentShader.Uniform("CropSize")
+		uHP_Pixelated = hdrPresentShader.Uniform("Pixelated")
+		uHP_HQResample = hdrPresentShader.Uniform("HQResample")
+		uHP_SDRWhiteNits = hdrPresentShader.Uniform("SDRWhiteNits")
+		hdrPresentShaderReady.Store(true)
+	})
+}
+
+// HDRPresentShaderReady reports whether the lean HDR viewer shader AST/HLSL precompilation has finished.
+func HDRPresentShaderReady() bool {
+	return hdrPresentShaderReady.Load()
+}
+
+// PrecompileHDRPresentShader compiles the lightweight HDR presentation shader off the UI thread
+// so opening HDR photos (EXR / PQ / HLG / GainMap) never blocks waiting for the full grading uber-shader.
+func PrecompileHDRPresentShader() {
+	ensureHDRPresentShader()
+}
+
+// shaderDXBCReady reports whether s's GPU bytecode has finished compiling or loading from disk cache.
+// On backends without Compiled() (e.g. unpatched tests / non-Windows), returns true immediately.
+func shaderDXBCReady(s *shader.Shader) bool {
+	if s == nil {
+		return false
+	}
+	if c, ok := any(s).(interface{ Compiled() bool }); ok {
+		return c.Compiled()
+	}
+	return true
 }
 
 func ensureGradeShader() {
@@ -191,8 +264,10 @@ type GPUGrader struct {
 	CICPPrimaries      uint16
 	CICPTransfer       uint16
 	GainMap            *decoder.GainMapSpec
+	SDRFallbackBmp     *ui.Bitmap   // Optional tone-mapped SDR bitmap used for zero-freeze Frame-1 display while HDR shader compiles
 	SoftwarePreviewSrc *image.NRGBA // Optional small preview for non-accelerated (WARP/RDP/VM) CPU grading fallback
 	presentVals        *shader.Values
+	hdrPresentVals     *shader.Values
 	vals               *shader.Values
 	ShowClip           bool // Toggled via J shortcut or Histogram clipping indicators
 	curveBmp           *ui.Bitmap
@@ -228,6 +303,79 @@ func (g *GPUGrader) ensurePresentVals() *shader.Values {
 		g.presentVals = presentShader.NewValues()
 	}
 	return g.presentVals
+}
+
+func (g *GPUGrader) ensureHDRPresentVals() *shader.Values {
+	ensureHDRPresentShader()
+	if g.hdrPresentVals == nil {
+		g.hdrPresentVals = hdrPresentShader.NewValues()
+	}
+	return g.hdrPresentVals
+}
+
+// PopulateHDRPresentInputs configures the lightweight HDR viewer presentation shader
+// (9-tap Catmull-Rom + 16-tap Lanczos-3 + EXR/PQ/HLG/GainMap) for unedited HDR viewing.
+func (g *GPUGrader) PopulateHDRPresentInputs(
+	bmp *ui.Bitmap,
+	rotation90 int,
+	flipH, flipV bool,
+	pixelated bool,
+	hqResample bool,
+	crop CropRect,
+) (*shader.Shader, *shader.Values, [4]*ui.Bitmap) {
+	rot := ((rotation90 % 360) + 360) % 360
+	crop.Clamp()
+	flipHFlag, flipVFlag, pixFlag, hqFlag := float32(0), float32(0), float32(0), float32(0)
+	if flipH {
+		flipHFlag = 1
+	}
+	if flipV {
+		flipVFlag = 1
+	}
+	if pixelated {
+		pixFlag = 1
+	}
+	if hqResample {
+		hqFlag = 1
+	}
+	hdrFlag := float32(0)
+	if g.HDRInput {
+		hdrFlag = 1
+	}
+	var gainMapFlag, gmPrim float32
+	var gainBmp *ui.Bitmap
+	var gmMin, gmMax, gmGammaInv, gmBaseOff, gmAltOff [3]float32
+	if g.GainMap != nil && g.GainMap.Bitmap != nil {
+		gainMapFlag = 1
+		gainBmp = g.GainMap.Bitmap
+		gmPrim = float32(g.GainMap.MathPrimaries)
+		gmMin = g.GainMap.Min
+		gmMax = g.GainMap.Max
+		gmGammaInv = g.GainMap.GammaInv
+		gmBaseOff = g.GainMap.BaseOffset
+		gmAltOff = g.GainMap.AltOffset
+	}
+	vals := g.ensureHDRPresentVals()
+	vals.
+		Float(uHP_HDRInput, max(hdrFlag, float32(g.FloatMode))).
+		Float(uHP_CICPPrimaries, float32(g.CICPPrimaries)).
+		Float(uHP_CICPTransfer, float32(g.CICPTransfer)).
+		Float(uHP_HasGainMap, gainMapFlag).
+		Float(uHP_GMPrimaries, gmPrim).
+		Vec3(uHP_GMMin, gmMin[0], gmMin[1], gmMin[2]).
+		Vec3(uHP_GMMax, gmMax[0], gmMax[1], gmMax[2]).
+		Vec3(uHP_GMGammaInv, gmGammaInv[0], gmGammaInv[1], gmGammaInv[2]).
+		Vec3(uHP_GMBaseOff, gmBaseOff[0], gmBaseOff[1], gmBaseOff[2]).
+		Vec3(uHP_GMAltOff, gmAltOff[0], gmAltOff[1], gmAltOff[2]).
+		Float(uHP_RotSteps, float32((rot/90)%4)).
+		Float(uHP_FlipH, flipHFlag).
+		Float(uHP_FlipV, flipVFlag).
+		Vec2(uHP_CropOrigin, float32(crop.Left), float32(crop.Top)).
+		Vec2(uHP_CropSize, float32(crop.Width()), float32(crop.Height())).
+		Float(uHP_Pixelated, pixFlag).
+		Float(uHP_HQResample, hqFlag).
+		Float(uHP_SDRWhiteNits, radiance.DisplaySDRWhiteNits())
+	return hdrPresentShader, vals, [4]*ui.Bitmap{bmp, gainBmp}
 }
 
 func (g *GPUGrader) ensureVals() *shader.Values {
@@ -521,10 +669,16 @@ func (g *GPUGrader) DrawBitmap(
 	shrink := max((ow*crop.Width())/physW, (oh*crop.Height())/physH)
 
 	usePresentOnly := g.FloatMode == 0 && !g.HDRInput && !hasColor && !hasWarp && !showClip
-	if !p.Accelerated() || (usePresentOnly && !pixelated && crop.IsFull() && (shrink > 16.0 || !presentShaderReady.Load())) {
-		if p.Accelerated() && !presentShaderReady.Load() {
+	useHDRPresent := !usePresentOnly && !hasColor && !hasWarp && !showClip && !(recipe.SplitCompare && !showOriginal) && (g.FloatMode != 0 || g.HDRInput)
+
+	presentReady := presentShaderReady.Load() && shaderDXBCReady(presentShader)
+	if p.Accelerated() && usePresentOnly && !presentShaderReady.Load() {
+		go ensurePresentShader()
+	}
+	if !p.Accelerated() || (usePresentOnly && !pixelated && crop.IsFull() && (shrink > 16.0 || !presentReady)) {
+		if p.Accelerated() && !presentReady {
 			g.drewFallback.Store(true)
-			p.After(16 * time.Millisecond)
+			p.After(24 * time.Millisecond)
 		}
 		if !p.Accelerated() {
 			drawBmp := bmp
@@ -599,6 +753,61 @@ func (g *GPUGrader) DrawBitmap(
 			Values: vals,
 			Images: imgs,
 		})
+		return
+	}
+
+	if useHDRPresent {
+		hdrReady := hdrPresentShaderReady.Load() && shaderDXBCReady(hdrPresentShader)
+		if !hdrReady {
+			if !hdrPresentShaderReady.Load() {
+				go ensureHDRPresentShader()
+			}
+			// Never stall the UI thread waiting for cold HDR shader compilation: display the
+			// already tone-mapped SDR fallback immediately and swap seamlessly once DXBC is ready.
+			fallback := g.SDRFallbackBmp
+			if fallback == nil {
+				fallback = bmp
+			}
+			g.drewFallback.Store(true)
+			p.After(24 * time.Millisecond)
+			if crop.IsFull() && rot == 0 && !recipe.FlipH && !recipe.FlipV {
+				p.Image(fallback, dst, ui.FillBox)
+				return
+			}
+			if presentShaderReady.Load() && shaderDXBCReady(presentShader) {
+				sh, vals, imgs := g.PopulatePresentInputs(fallback, rotation90, recipe.FlipH, recipe.FlipV, pixelated, true, crop)
+				sh.Draw(p, dst, shader.Options{Values: vals, Images: imgs})
+				return
+			}
+			p.Image(fallback, dst, ui.FillBox)
+			return
+		}
+		sh, vals, imgs := g.PopulateHDRPresentInputs(bmp, rotation90, recipe.FlipH, recipe.FlipV, pixelated, true, crop)
+		g.drewFallback.Store(false)
+		g.shaderWarmed.Store(true)
+		sh.Draw(p, dst, shader.Options{
+			Values: vals,
+			Images: imgs,
+		})
+		return
+	}
+
+	if p.Accelerated() && (!gradeShaderReady.Load() || !shaderDXBCReady(gradeShader)) {
+		if !gradeShaderReady.Load() {
+			go ensureGradeShader()
+		}
+		fallback := g.SDRFallbackBmp
+		if fallback == nil {
+			fallback = bmp
+		}
+		g.drewFallback.Store(true)
+		p.After(24 * time.Millisecond)
+		if presentShaderReady.Load() && shaderDXBCReady(presentShader) {
+			sh, vals, imgs := g.PopulatePresentInputs(fallback, rotation90, recipe.FlipH, recipe.FlipV, pixelated, true, crop)
+			sh.Draw(p, dst, shader.Options{Values: vals, Images: imgs})
+			return
+		}
+		p.Image(fallback, dst, ui.FillBox)
 		return
 	}
 

@@ -28,14 +28,16 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 		wrap.Children(func() {
 			dock := myui.Row(c.Key("pure-exit-pill")).
 				Height(36).Padding(4, 8).Gap(6).
-				AlignItems(myui.Center)
+				AlignItems(myui.Center).Radius(18)
 			dockHov := dock.Hovered()
-			a.styleStagePill(dock, 18, true, false, false)
 			target := float32(0.0)
 			if pureBottomHot || dockHov {
 				target = 1.0
 			}
 			alpha := dock.Animate("pure-exit-alpha", target, 160*time.Millisecond)
+			if alpha >= 0.01 {
+				a.styleStagePill(dock, 18, true, false, false)
+			}
 			dock.Opacity(alpha)
 			if alpha < 0.05 {
 				dock.IgnoreInput(true)

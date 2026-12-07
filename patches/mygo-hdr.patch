@@ -134,7 +134,61 @@
  	if r.ctx1 != 0 {
  		r.diff.Remember(s)
  		r.pipelines.Remember()
-@@ -1651,6 +1676,9 @@ func (r *Renderer) newTarget(t *texture, w, h int, drawn bool) error {
+@@ -1286,9 +1311,16 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, rtv uintptr, part *
+ 		if bt.Backdrop != 0 {
+ 			// The effect shows what is drawn so far.
+-			r.readBackdrop(b.Backdrops[bt.Backdrop-1])
+-			r.bindState(s, r.backdrop[0].srv)
+-			bound, vs, ps, blend, mask, scissor = 0, r.vs, r.ps, r.blend, ^uintptr(0), gpu.Scissor{}
++			bk := b.Backdrops[bt.Backdrop-1]
++			if bk.Down == 1 && bk.Radius == 0 {
++				r.copyBackdropDirect(bk)
++				bd := r.backdrop[0].srv
++				call(ctx, ctxPSSetShaderResources, 3, 1, uintptr(unsafe.Pointer(&bd)))
++			} else {
++				r.readBackdrop(bk)
++				r.bindState(s, r.backdrop[0].srv)
++				bound, vs, ps, blend, mask, scissor = 0, r.vs, r.ps, r.blend, ^uintptr(0), gpu.Scissor{}
++			}
+ 		}
+ 		if wantVS != vs {
+ 			vs = wantVS
+@@ -1581,9 +1613,9 @@ func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
+ func (r *Renderer) readBackdrop(bk scene.Backdrop) {
+ 	ctx := r.ctx
+ 	// No texture drawn into may be bound for reading.
+-	var none [5]uintptr
+-	call(ctx, ctxPSSetShaderResources, 0, 5, uintptr(unsafe.Pointer(&none[0])))
++	var none [10]uintptr
++	call(ctx, ctxPSSetShaderResources, 0, 10, uintptr(unsafe.Pointer(&none[0])))
+ 	var back uintptr
+ 	call(r.drawing, viewGetResource, uintptr(unsafe.Pointer(&back)))
+ 	from := box{Left: uint32(bk.Area.Min.X), Top: uint32(bk.Area.Min.Y), Right: uint32(bk.Area.Max.X), Bottom: uint32(bk.Area.Max.Y), Back: 1}
+ 	call(ctx, ctxCopySubresourceRegion, r.grab.tex, 0, 0, 0, 0, back, 0, uintptr(unsafe.Pointer(&from)))
+ 	free(&back)
+@@ -1599,6 +1631,20 @@ func (r *Renderer) readBackdrop(bk scene.Backdrop) {
+ 		r.pass(r.blurPS, r.backdrop[1].srv, &r.backdrop[0], w, h, gpu.BlurPass(bk, [2]int32{0, 1}))
+ 	}
+ }
+ 
++// copyBackdropDirect copies an unblurred 1:1 backdrop area straight from the active
++// render target into r.backdrop[0], avoiding grab copy, downPS pass, and full pipeline reset.
++func (r *Renderer) copyBackdropDirect(bk scene.Backdrop) {
++	ctx := r.ctx
++	var none uintptr
++	call(ctx, ctxPSSetShaderResources, 3, 1, uintptr(unsafe.Pointer(&none)))
++	call(ctx, ctxPSSetShaderResources, 6+gpu.BackdropImage, 1, uintptr(unsafe.Pointer(&none)))
++	var back uintptr
++	call(r.drawing, viewGetResource, uintptr(unsafe.Pointer(&back)))
++	from := box{Left: uint32(bk.Area.Min.X), Top: uint32(bk.Area.Min.Y), Right: uint32(bk.Area.Max.X), Bottom: uint32(bk.Area.Max.Y), Back: 1}
++	call(ctx, ctxCopySubresourceRegion, r.backdrop[0].tex, 0, 0, 0, 0, back, 0, uintptr(unsafe.Pointer(&from)))
++	free(&back)
++}
++
+ // pass draws ps into the w×h texels at the start of dst, reading src.
+ func (r *Renderer) pass(ps, src uintptr, dst *texture, w, h int, p gpu.Pass) {
+ 	ctx := r.ctx
+@@ -1651,6 +1697,9 @@ func (r *Renderer) newTarget(t *texture, w, h int, drawn bool) error {
  	*t = texture{}
  	desc := texture2DDesc{Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1, Format: formatB8G8R8A8Unorm, SampleCount: 1,
  		Usage: usageDefault, BindFlags: bindShaderResource}
@@ -146,13 +200,14 @@
  	}
 --- /dev/null
 +++ b/internal/gpu/d3d11/hdr_windows.go
-@@ -0,0 +1,164 @@
+@@ -0,0 +1,187 @@
 +//go:build windows
 +
 +package d3d11
 +
 +import (
 +	"sync"
++	"sync/atomic"
 +	"time"
 +	"unsafe"
 +
@@ -166,11 +221,13 @@
 +var monitorFromWindow = user32.NewProc("MonitorFromWindow")
 +
 +type hdrCanvas struct {
-+	enabled, failed, monitorHDR bool
-+	monitor                     uintptr
-+	checked                     time.Time
-+	back, ps                    uintptr
-+	scene                       texture
++	enabled, failed bool
++	monitorHDR      atomic.Bool
++	probing         atomic.Bool
++	monitor         atomic.Uintptr
++	checked         atomic.Int64
++	back, ps        uintptr
++	scene           texture
 +}
 +
 +// Window scenes blend in extended sRGB, retaining the conventions of UI
@@ -185,7 +242,7 @@
 +// never pay for the FP16 scene buffer or its output pass before this point.
 +func (r *Renderer) FloatCanvas() (bool, bool) {
 +	if r.hdr.failed || r.warp || r.aside != "" || r.pending {
-+		return r.hdr.enabled, r.hdr.monitorHDR
++		return r.hdr.enabled, r.hdr.monitorHDR.Load()
 +	}
 +	if !r.hdr.enabled {
 +		if !r.enableFloat() {
@@ -193,12 +250,33 @@
 +		}
 +	}
 +	mon, _, _ := monitorFromWindow.Call(r.hwnd, 2)
-+	if mon != r.hdr.monitor || time.Since(r.hdr.checked) > 2*time.Second {
-+		r.hdr.checked = time.Now()
-+		r.hdr.monitor = mon
-+		r.hdr.monitorHDR = r.displayHDR(mon)
++	now := time.Now().UnixNano()
++	prevMon := r.hdr.monitor.Load()
++	if prevMon == 0 {
++		r.hdr.checked.Store(now)
++		r.hdr.monitor.Store(mon)
++		hdr := displayHDRForFactory(r.factory, mon)
++		r.hdr.monitorHDR.Store(hdr)
++		return true, hdr
 +	}
-+	return true, r.hdr.monitorHDR
++	if (mon != prevMon || now-r.hdr.checked.Load() > int64(2*time.Second)) && r.hdr.probing.CompareAndSwap(false, true) {
++		r.hdr.checked.Store(now)
++		r.hdr.monitor.Store(mon)
++		fac := r.factory
++		if fac != 0 {
++			call(fac, 1) // IUnknown::AddRef
++			go func(f, m uintptr) {
++				defer func() {
++					free(&f)
++					r.hdr.probing.Store(false)
++				}()
++				r.hdr.monitorHDR.Store(displayHDRForFactory(f, m))
++			}(fac, mon)
++		} else {
++			r.hdr.probing.Store(false)
++		}
++	}
++	return true, r.hdr.monitorHDR.Load()
 +}
 +
 +func (r *Renderer) enableFloat() bool {
@@ -270,10 +348,13 @@
 +	r.pass(r.hdr.ps, r.hdr.scene.srv, &texture{rtv: r.hdr.back, w: r.bw, h: r.bh}, r.bw, r.bh, gpu.Pass{})
 +}
 +
-+func (r *Renderer) displayHDR(monitor uintptr) bool {
++func displayHDRForFactory(factory, monitor uintptr) bool {
++	if factory == 0 {
++		return false
++	}
 +	for a := uintptr(0); ; a++ {
 +		var adapter uintptr
-+		if failed(call(r.factory, 7, a, uintptr(unsafe.Pointer(&adapter)))) {
++		if failed(call(factory, 7, a, uintptr(unsafe.Pointer(&adapter)))) {
 +			return false
 +		}
 +		found, hdr := adapterHDR(adapter, monitor)
@@ -374,3 +455,173 @@
 +import "github.com/egoist/mygo/internal/gpu/d3d11"
 +
 +func (t *Tester) CaptureFloat() ([]uint16, error) { return d3d11.CaptureFloat(t.h.last) }
+--- a/internal/shaderir/program.go
++++ b/internal/shaderir/program.go
+@@ -78,6 +78,7 @@ type Program struct {
+ }
+ 
+ type Func struct {
++	Name      string
+ 	Index     int
+ 	InParams  []Type
+ 	OutParams []Type
+--- a/internal/shader/shader.go
++++ b/internal/shader/shader.go
+@@ -458,6 +458,7 @@ func (cs *compileState) parse(fs *token.FileSet, block *block, name string, f *a
+ 			name: n,
+ 			pos:  d.Pos(),
+ 			ir: shaderir.Func{
++				Name:      n,
+ 				Index:     len(cs.funcs),
+ 				InParams:  inT,
+ 				OutParams: outT,
+@@ -718,6 +719,7 @@ func (cs *compileState) parseDecl(block *block, d ast.Decl) ([]shaderir.Stmt, bo
+ 				if cs.funcs[i].pos == d.Pos() {
+ 					// Index is already determined by the provisional parsing.
+ 					f.ir.Index = cs.funcs[i].ir.Index
++					f.ir.Name = cs.funcs[i].ir.Name
+ 					cs.funcs[i] = f
+ 					break
+ 				}
+--- a/internal/gpu/d3d11/effect.hlsl
++++ b/internal/gpu/d3d11/effect.hlsl
+@@ -57,17 +57,17 @@ PSOut effectps(VSOut i) {
+ 	e.transform1 = i.transform1;
+ 	e.transform2 = i.transform2;
+ 	float4 res;
++	float4 c = effect(i.pt.xy, e);
+ 	if (i.params.y > 0.5) {
+ 		// A mask glyph a shader fills (scene.EffectOp.Glyphs), as ps
+ 		// draws one, its paint the shader's color.
+-		float4 c = effect(i.pt.xy, e);
+ 		float glyphCov = i.transform0.w > 0.5 ? localCoverage(i.pt.xy, i.rect, float4(0, 0, 0, 0), 1, fr) : 1;
+ 		res = c * (textCoverage(sampleLocal(maskTex, i.pt.zw, i.widths, i.transform0.w).r, unpremul(c), i.inner.x,
+ 								i.inner.y, i.radii) *
+ 				   glyphCov * clipCoverage(i) * i.params.w);
+ 	} else {
+-		res = effect(i.pt.xy, e) *
+-			  (localCoverage(i.pt.xy, i.rect, i.radii, i.transform0.w, fr) * clipCoverage(i) * i.params.w);
++		res = c *
++			  (localCoverage(i.pt.xy, i.rect, i.radii, i.transform0.w, fr) * clipCoverage(i) * i.params.w);
+ 	}
+ 	PSOut o;
+ 	o.color = res;
+--- a/internal/shaderir/hlsl/fragment.go
++++ b/internal/shaderir/hlsl/fragment.go
+@@ -65,7 +65,27 @@ func Fragment(p *shaderir.Program, name string, cbuffer, texture int, instance s
+ 	}
+ 	for _, f := range funcs {
+ 		lines = append(lines, "")
++		if texIdx, sizesIdx, ok := hwImageSampleIndex(lib, f); ok {
++			if texIdx < 2 {
++				lines = append(lines,
++					fmt.Sprintf("float4 F%d(in float2 l0) {", f.Index),
++					fmt.Sprintf("\treturn T%d.SampleLevel(samp, l0 / max(U%d[%d], float2(1.0, 1.0)), 0.0);", texIdx, sizesIdx, texIdx),
++					"}",
++				)
++			} else {
++				lines = append(lines,
++					fmt.Sprintf("float4 F%d(in float2 l0) {", f.Index),
++					"\tuint tw, th;",
++					fmt.Sprintf("\tT%d.GetDimensions(tw, th);", texIdx),
++					"\tfloat2 dim = max(float2(tw, th), float2(1.0, 1.0));",
++					fmt.Sprintf("\tfloat2 lim = max(U%d[%d], float2(1.0, 1.0));", sizesIdx, texIdx),
++					"\tfloat2 p = clamp(l0, float2(0.5, 0.5), max(lim - float2(0.5, 0.5), float2(0.5, 0.5)));",
++					fmt.Sprintf("\treturn T%d.SampleLevel(samp, p / dim, 0.0);", texIdx),
++					"}",
++				)
++			}
++			continue
++		}
+ 		lines = append(lines, c.function(lib, f, false)...)
+ 	}
++
++	// Keep existing entry generation unchanged below.
+ 
+ 	var params, args []string
+@@ -94,3 +114,23 @@ func Fragment(p *shaderir.Program, name string, cbuffer, texture int, instance s
+ 	ls = regexp.MustCompile(`\n\n+`).ReplaceAllString(ls, "\n\n")
+ 	return strings.TrimSpace(ls) + "\n"
+ }
++
++// hwImageSampleIndex detects MyGo's bridge image0Sample..image3Sample helpers so D3D11
++// executes a single hardware TMU SampleLevel instruction instead of 4 manual Texture2D.Load calls.
++func hwImageSampleIndex(lib *shaderir.Program, f *shaderir.Func) (int, int, bool) {
++	if len(f.Name) != len("image0Sample") || !strings.HasPrefix(f.Name, "image") || !strings.HasSuffix(f.Name, "Sample") {
++		return 0, 0, false
++	}
++	idx := int(f.Name[5] - '0')
++	if idx < 0 || idx >= lib.TextureCount || idx > 3 {
++		return 0, 0, false
++	}
++	if len(f.InParams) != 1 || f.InParams[0].Main != shaderir.Vec2 || len(f.OutParams) != 0 || f.Return.Main != shaderir.Vec4 {
++		return 0, 0, false
++	}
++	sizesIdx := slices.Index(lib.UniformNames, "__imageSizes")
++	if sizesIdx < 0 {
++		return 0, 0, false
++	}
++	return idx, sizesIdx, true
++}
+--- a/internal/gpu/d3d11/effectcache.go
++++ b/internal/gpu/d3d11/effectcache.go
+@@ -29,6 +29,7 @@ func PrecompileEffect(src string) {
+ 		effects.dir = effectCacheDir()
+ 		code := effects.code
+ 		sharedEffectCode.Store(&code)
++		go resolveCode()
+ 	})
+ 	e := effects.entry(src)
+ 	go func() {
+@@ -38,6 +39,18 @@ func PrecompileEffect(src string) {
+ 	}()
+ }
+ 
++// EffectCompiled reports whether src's DXBC bytecode has finished compiling or
++// loading from disk cache, allowing callers to avoid blocking the UI thread.
++func EffectCompiled(src string) bool {
++	effects.mu.Lock()
++	var e *effectEntry
++	if effects.byKey != nil {
++		e = effects.byKey[src]
++	}
++	effects.mu.Unlock()
++	return e != nil && e.ready.Load()
++}
++
+ // sharedEffectCode returns the code of an effect's pixel shader from the
+ // cache, once PrecompileEffect made it, from any goroutine.
+ var sharedEffectCode atomic.Pointer[func(src string) ([]byte, error)]
+@@ -68,10 +81,11 @@ var effects effectCache
+ type effectEntry struct {
+ 	c    *effectCache
+ 	src  string
+-	once sync.Once
+-	code []byte
+-	err  error
++	once  sync.Once
++	ready atomic.Bool
++	code  []byte
++	err   error
+ }
+ 
+ // entry returns the entry of src, created the first time.
+@@ -100,6 +114,7 @@ const effectFlags = "ps_4_0 effectps O3 IEEE\n"
+ // run compiles e once, or reads its code from the disk.
+ func (e *effectEntry) run() {
+ 	e.once.Do(func() {
++		defer e.ready.Store(true)
+ 		full := EffectSource(e.src)
+ 		var path string
+ 		if e.c.dir != "" {
+--- a/ui/shader/code_windows.go
++++ b/ui/shader/code_windows.go
+@@ -36,3 +36,8 @@ float4 effect(float2 p, Effect e) {
+ 	d3d11.PrecompileEffect(fx.HLSL.Source)
+ 	return hlsl.UniformLanes(p)
+ }
++
++// Compiled reports whether s's GPU shader bytecode has finished compiling or loading from disk.
++func (s *Shader) Compiled() bool {
++	return s != nil && s.fx != nil && d3d11.EffectCompiled(s.fx.HLSL.Source)
++}

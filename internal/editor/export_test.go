@@ -517,3 +517,49 @@ func TestHQResampleCatmullRomAndAreaDownscaleSharpness(t *testing.T) {
 		}
 	}
 }
+
+func TestHDRPresentShaderMatchesGradeShader(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(0, 0, 32, 32))
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 32; x++ {
+			src.SetNRGBA(x, y, color.NRGBA{R: uint8(100 + x*3), G: uint8(110 + y*2), B: 140, A: 255})
+		}
+	}
+	bmp := ui.NewBitmap(src)
+	renderWith := func(useHDRPresent bool) *image.RGBA {
+		g := NewGPUGrader()
+		g.FloatMode = 3
+		g.CICPPrimaries = 9
+		g.CICPTransfer = 16
+		var sh *shader.Shader
+		var vals *shader.Values
+		var imgs [4]*ui.Bitmap
+		if useHDRPresent {
+			sh, vals, imgs = g.PopulateHDRPresentInputs(bmp, 0, false, false, false, true, FullCrop())
+		} else {
+			rec := NewRecipe()
+			sh, vals, imgs = g.PopulateShaderInputs(bmp, 32, 32, rec, 0, false, false, FullCrop())
+			SetHQResample(vals, true)
+		}
+		tt := ui.NewTester(func(c *ui.Context) {
+			ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
+				sh.Draw(p, r, shader.Options{Values: vals, Images: imgs})
+			})
+		}, 20, 20)
+		tt.Frame()
+		return tt.Image()
+	}
+	got := renderWith(true)
+	want := renderWith(false)
+	for y := 0; y < 20; y++ {
+		for x := 0; x < 20; x++ {
+			a, b := got.RGBAAt(x, y), want.RGBAAt(x, y)
+			dr := int(a.R) - int(b.R)
+			dg := int(a.G) - int(b.G)
+			db := int(a.B) - int(b.B)
+			if dr < -1 || dr > 1 || dg < -1 || dg > 1 || db < -1 || db > 1 || a.A != b.A {
+				t.Fatalf("hdr_present vs grade mismatch at (%d,%d): got=%+v want=%+v", x, y, a, b)
+			}
+		}
+	}
+}

@@ -31,15 +31,6 @@ func (a *AppUI) buildWindowControls(c *myui.Context, topBarHovered, roaming bool
 		AlignItems(myui.Center).
 		Radius(18)
 
-	// Apple HIG Layering Rule:
-	// - When floating over the stage (!st.SidebarOpen || st.PureCanvas), render as a translucent 3D Liquid Glass
-	//   capsule (refracting zoomed imagery when roaming, or letting OS Dark Acrylic breathe through otherwise).
-	// - When docked inside the already-frosted right sidebar header (st.SidebarOpen && !st.PureCanvas),
-	//   use a clean borderless matte container so we NEVER stack Glass-on-Glass.
-	if !st.SidebarOpen || st.PureCanvas {
-		a.styleStagePill(pill, 18, roaming, false, false)
-	}
-
 	isHotNow := topBarHovered || pill.Hovered()
 	if isHotNow {
 		cs.hot = true
@@ -64,6 +55,16 @@ func (a *AppUI) buildWindowControls(c *myui.Context, topBarHovered, roaming bool
 	}
 	if st.PureCanvas && alpha < 0.04 {
 		pill.IgnoreInput(true)
+	}
+
+	// Apple HIG Layering Rule:
+	// - When floating over the stage (!st.SidebarOpen || st.PureCanvas), render as a translucent 3D Liquid Glass
+	//   capsule (refracting zoomed imagery when roaming, or letting OS Dark Acrylic breathe through otherwise).
+	// - When docked inside the already-frosted right sidebar header (st.SidebarOpen && !st.PureCanvas),
+	//   use a clean borderless matte container so we NEVER stack Glass-on-Glass.
+	// - Skip Liquid Glass backdrop capture completely when Pure Canvas has faded this pill to 0 opacity.
+	if (!st.SidebarOpen || st.PureCanvas) && (!st.PureCanvas || alpha >= 0.01) {
+		a.styleStagePill(pill, 18, roaming, false, false)
 	}
 
 	maximized := st.Host != nil && st.Host.IsMaximized()

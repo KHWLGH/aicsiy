@@ -276,50 +276,98 @@ func CICPToSDRRGBA(src image.Image, primaries, transfer uint16) *image.RGBA {
 		trLUT = decodeHLGTable()
 	}
 	srgbLUT := srgbByteLUT()
-	read := StraightSampler(src)
+	isHLG := transfer == 18
 
-	parallelRows(h, func(y0, y1 int) {
-		for y := y0; y < y1; y++ {
-			row := dst.Pix[y*dst.Stride:]
-			sy := b.Min.Y + y
-			for x := 0; x < w; x++ {
-				p := read(b.Min.X+x, sy)
-				if p.A == 0 {
-					clear(row[4*x : 4*x+4])
-					continue
-				}
-				r, g, bl := trLUT[p.R], trLUT[p.G], trLUT[p.B]
-				switch primaries {
-				case 9:
-					r, g, bl = 1.660491*r-.587641*g-.072850*bl, -.124550*r+1.132900*g-.008349*bl, -.018151*r-.100579*g+1.118730*bl
-				case 12:
-					r, g, bl = 1.224745*r-.224904*g, -.042058*r+1.042081*g, -.019642*r-.078655*g+1.098537*bl
-				}
-				if transfer == 18 {
-					lum := max(float32(0), 0.2126*r+0.7152*g+0.0722*bl)
-					if lum > 0 {
-						// Fast x^0.2 via exp(0.2*log) only once per pixel for HLG OOTF
-						scale := float32((1000.0 / White) * math.Pow(float64(lum), 0.2))
-						r, g, bl = r*scale, g*scale, bl*scale
-					}
-				}
-				r, g, bl = max(r, 0), max(g, 0), max(bl, 0)
-				k := 1 / (1 + 0.2126*r + 0.7152*g + 0.0722*bl)
-				sr := srgbLUT[min(int(r*k*8192+0.5), 8192)]
-				sg := srgbLUT[min(int(g*k*8192+0.5), 8192)]
-				sb := srgbLUT[min(int(bl*k*8192+0.5), 8192)]
-				if p.A == 65535 {
-					row[4*x], row[4*x+1], row[4*x+2], row[4*x+3] = sr, sg, sb, 255
-				} else {
-					ab := uint8((uint32(p.A) + 128) / 257)
-					row[4*x] = uint8((uint32(sr)*uint32(ab) + 127) / 255)
-					row[4*x+1] = uint8((uint32(sg)*uint32(ab) + 127) / 255)
-					row[4*x+2] = uint8((uint32(sb)*uint32(ab) + 127) / 255)
-					row[4*x+3] = ab
-				}
+	toneMapPixel := func(r16, g16, b16, a16 uint16, row []byte, off int) {
+		if a16 == 0 {
+			clear(row[off : off+4])
+			return
+		}
+		r, g, bl := trLUT[r16], trLUT[g16], trLUT[b16]
+		switch primaries {
+		case 9:
+			r, g, bl = 1.660491*r-.587641*g-.072850*bl, -.124550*r+1.132900*g-.008349*bl, -.018151*r-.100579*g+1.118730*bl
+		case 12:
+			r, g, bl = 1.224745*r-.224904*g, -.042058*r+1.042081*g, -.019642*r-.078655*g+1.098537*bl
+		}
+		if isHLG {
+			lum := max(float32(0), 0.2126*r+0.7152*g+0.0722*bl)
+			if lum > 0 {
+				scale := float32((1000.0 / White) * math.Pow(float64(lum), 0.2))
+				r, g, bl = r*scale, g*scale, bl*scale
 			}
 		}
-	})
+		r, g, bl = max(r, 0), max(g, 0), max(bl, 0)
+		k := 1 / (1 + 0.2126*r + 0.7152*g + 0.0722*bl)
+		sr := srgbLUT[min(int(r*k*8192+0.5), 8192)]
+		sg := srgbLUT[min(int(g*k*8192+0.5), 8192)]
+		sb := srgbLUT[min(int(bl*k*8192+0.5), 8192)]
+		if a16 == 65535 {
+			row[off], row[off+1], row[off+2], row[off+3] = sr, sg, sb, 255
+		} else {
+			ab := uint8((uint32(a16) + 128) / 257)
+			row[off] = uint8((uint32(sr)*uint32(ab) + 127) / 255)
+			row[off+1] = uint8((uint32(sg)*uint32(ab) + 127) / 255)
+			row[off+2] = uint8((uint32(sb)*uint32(ab) + 127) / 255)
+			row[off+3] = ab
+		}
+	}
+
+	switch im := src.(type) {
+	case *image.NRGBA64:
+		baseX, baseY := b.Min.X-im.Rect.Min.X, b.Min.Y-im.Rect.Min.Y
+		parallelRows(h, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				srow := im.Pix[(baseY+y)*im.Stride+baseX*8:]
+				drow := dst.Pix[y*dst.Stride:]
+				_ = srow[w*8-1]
+				_ = drow[w*4-1]
+				for x := 0; x < w; x++ {
+					si := x * 8
+					r16 := uint16(srow[si])<<8 | uint16(srow[si+1])
+					g16 := uint16(srow[si+2])<<8 | uint16(srow[si+3])
+					b16 := uint16(srow[si+4])<<8 | uint16(srow[si+5])
+					a16 := uint16(srow[si+6])<<8 | uint16(srow[si+7])
+					toneMapPixel(r16, g16, b16, a16, drow, x*4)
+				}
+			}
+		})
+	case *image.RGBA64:
+		baseX, baseY := b.Min.X-im.Rect.Min.X, b.Min.Y-im.Rect.Min.Y
+		parallelRows(h, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				srow := im.Pix[(baseY+y)*im.Stride+baseX*8:]
+				drow := dst.Pix[y*dst.Stride:]
+				_ = srow[w*8-1]
+				_ = drow[w*4-1]
+				for x := 0; x < w; x++ {
+					si := x * 8
+					r16 := uint32(srow[si])<<8 | uint32(srow[si+1])
+					g16 := uint32(srow[si+2])<<8 | uint32(srow[si+3])
+					b16 := uint32(srow[si+4])<<8 | uint32(srow[si+5])
+					a16 := uint32(srow[si+6])<<8 | uint32(srow[si+7])
+					if a16 > 0 && a16 < 65535 {
+						r16 = min((r16*65535+a16/2)/a16, 65535)
+						g16 = min((g16*65535+a16/2)/a16, 65535)
+						b16 = min((b16*65535+a16/2)/a16, 65535)
+					}
+					toneMapPixel(uint16(r16), uint16(g16), uint16(b16), uint16(a16), drow, x*4)
+				}
+			}
+		})
+	default:
+		read := StraightSampler(src)
+		parallelRows(h, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				sy := b.Min.Y + y
+				for x := 0; x < w; x++ {
+					p := read(b.Min.X+x, sy)
+					toneMapPixel(p.R, p.G, p.B, p.A, drow, x*4)
+				}
+			}
+		})
+	}
 	return dst
 }
 

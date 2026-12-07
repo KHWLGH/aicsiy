@@ -521,35 +521,50 @@ func main() {
 
 	var initMonMu sync.Mutex
 	var initMonName string
+	var iccGen atomic.Uint64
 	var needDisplayICCReload atomic.Bool
-	initColorMgmt := state.Settings.ColorManagement
 	// Probe display ICC + SDR white level off the startup critical path so QueryDisplayConfig / GDI DC /
 	// disk ICC I/O never delays OpenPathsFast or Win32/D3D11 window creation. Standard sRGB monitors are a
 	// 0ms no-op; if a custom wide-gamut / calibrated display ICC is detected, refresh the active photo smoothly.
-	go func() {
+	startGen := iccGen.Add(1)
+	go func(gen uint64) {
 		icc, nits, devName := platform.MonitorDisplayColorInfo(0)
 		initMonMu.Lock()
+		if iccGen.Load() != gen {
+			initMonMu.Unlock()
+			return
+		}
 		initMonName = devName
-		initMonMu.Unlock()
 		radiance.SetDisplaySDRWhiteNits(nits)
+		var reload bool
 		if len(icc) > 0 {
 			prevActive := radiance.HasActiveDisplayICC()
 			changed := radiance.SetDisplayICCProfile(icc)
 			nowActive := radiance.HasActiveDisplayICC()
-			if changed && (prevActive || nowActive) && initColorMgmt {
-				if w := host.window(); w != nil {
+			reload = changed && (prevActive || nowActive)
+		}
+		initMonMu.Unlock()
+		if reload {
+			if w := host.window(); w != nil {
+				w.Update(func() {
+					if state.Settings.ColorManagement && state.HasImage() {
+						state.Cache.Clear()
+						state.ReloadCurrentFile()
+					}
+				})
+			} else {
+				needDisplayICCReload.Store(true)
+				if w := host.window(); w != nil && needDisplayICCReload.Swap(false) {
 					w.Update(func() {
 						if state.Settings.ColorManagement && state.HasImage() {
 							state.Cache.Clear()
 							state.ReloadCurrentFile()
 						}
 					})
-				} else {
-					needDisplayICCReload.Store(true)
 				}
 			}
 		}
-	}()
+	}(startGen)
 
 	rootUI := appUI.NewAppUI(state)
 
@@ -709,27 +724,38 @@ func main() {
 		state.ApplyPendingHydration()
 		hwndInit := win.NativeHandle()
 		state.Viewport.SyncDeviceScale(platform.WindowScale(hwndInit))
-		// Fast check (~0.01ms): only re-query display ICC / SDR white level off the UI thread if the restored
-		// window actually landed on a different monitor than the primary display probed at startup.
+		// Fast check (~0.01ms): re-query display ICC / SDR white level off the UI thread if the restored
+		// window landed on a different monitor than the primary display probed at startup, or if the
+		// startup probe has not resolved the monitor name yet.
 		initMonMu.Lock()
 		prevMon := initMonName
 		initMonMu.Unlock()
-		if curMon := platform.MonitorDeviceName(hwndInit); curMon != "" && prevMon != "" && curMon != prevMon {
-			go func(h uintptr) {
+		if curMon := platform.MonitorDeviceName(hwndInit); curMon != "" && (prevMon == "" || curMon != prevMon) {
+			gen := iccGen.Add(1)
+			go func(h uintptr, gen uint64) {
+				icc, nits, devName := platform.MonitorDisplayColorInfo(h)
+				initMonMu.Lock()
+				if iccGen.Load() != gen {
+					initMonMu.Unlock()
+					return
+				}
+				if devName != "" {
+					initMonName = devName
+				}
 				prevActive := radiance.HasActiveDisplayICC()
-				icc, nits, _ := platform.MonitorDisplayColorInfo(h)
 				radiance.SetDisplaySDRWhiteNits(nits)
 				changed := radiance.SetDisplayICCProfile(icc)
 				nowActive := radiance.HasActiveDisplayICC()
-				if changed && (prevActive || nowActive) && state.Settings.ColorManagement {
+				initMonMu.Unlock()
+				if changed && (prevActive || nowActive) {
 					win.Update(func() {
-						if state.HasImage() {
+						if state.Settings.ColorManagement && state.HasImage() {
 							state.Cache.Clear()
 							state.ReloadCurrentFile()
 						}
 					})
 				}
-			}(hwndInit)
+			}(hwndInit, gen)
 		}
 		// Refresh monitor scale, SDR white level & ICC profile smoothly when dragged onto another monitor.
 		var moveMu sync.Mutex
@@ -741,13 +767,23 @@ func main() {
 					moveMu.Lock()
 					moveTimer = nil
 					moveMu.Unlock()
+					gen := iccGen.Add(1)
 					hwnd := win.NativeHandle()
 					scale := platform.WindowScale(hwnd)
+					icc, nits, devName := platform.MonitorDisplayColorInfo(hwnd)
+					initMonMu.Lock()
+					if iccGen.Load() != gen {
+						initMonMu.Unlock()
+						return
+					}
+					if devName != "" {
+						initMonName = devName
+					}
 					prevActive := radiance.HasActiveDisplayICC()
-					icc, nits, _ := platform.MonitorDisplayColorInfo(hwnd)
 					radiance.SetDisplaySDRWhiteNits(nits)
 					changed := radiance.SetDisplayICCProfile(icc)
 					nowActive := radiance.HasActiveDisplayICC()
+					initMonMu.Unlock()
 					win.Update(func() {
 						state.Viewport.SyncDeviceScale(scale)
 						if changed && (prevActive || nowActive) && state.Settings.ColorManagement && state.HasImage() {
@@ -822,11 +858,16 @@ func main() {
 			triggerAction(act)
 		}
 
-		// Register Explorer JumpList asynchronously AFTER first frame so COM IPC (~100-180ms) never delays startup!
+		// Register Explorer JumpList and pre-warm HDR / Quick Edit GPU shaders asynchronously
+		// AFTER first frame so neither startup nor the first HDR photo / Quick Edit ever stalls.
 		isZH := state.Lang == i18n.LangZH
 		go func() {
-			time.Sleep(250 * time.Millisecond)
+			time.Sleep(120 * time.Millisecond)
+			editor.PrecompileHDRPresentShader()
+			time.Sleep(130 * time.Millisecond)
 			configureWindowsJumpList(isZH)
+			time.Sleep(250 * time.Millisecond)
+			editor.PrecompileShaders()
 		}()
 	})
 

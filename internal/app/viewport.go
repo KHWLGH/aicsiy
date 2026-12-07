@@ -468,6 +468,23 @@ func (v *Viewport) ClampPan(stageW, stageH, imgW, imgH float32, insets SafeInset
 		v.OffsetY = 0
 		return
 	}
+	if v.FitWidthMode {
+		ew, eh := v.EffectiveSize(imgW, imgH)
+		if ew <= 0 || eh <= 0 {
+			return
+		}
+		safe := SafeRect(stageW, stageH, insets)
+		scale := v.EffectiveScale(stageW, stageH, imgW, imgH, insets)
+		dispH := eh * scale
+		v.OffsetX = 0
+		if dispH > safe.H {
+			maxY := (dispH - safe.H) * 0.5
+			v.OffsetY = clamp32(v.OffsetY, -maxY, maxY)
+		} else {
+			v.OffsetY = 0
+		}
+		return
+	}
 	ew, eh := v.EffectiveSize(imgW, imgH)
 	if ew <= 0 || eh <= 0 {
 		return

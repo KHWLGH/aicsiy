@@ -247,3 +247,30 @@ func TestThumbStoreLRUAndCloudPlaceholderRecovery(t *testing.T) {
 		t.Fatalf("expected hydrated cloud file to leave placeholder state and start decoding, got %+v", ent)
 	}
 }
+
+func TestRingCacheInvalidateSDRPreservesHDR(t *testing.T) {
+	rc := NewRingCache(2, 1, func(ctx context.Context, path string) (*decoder.Asset, error) {
+		a := &decoder.Asset{Path: path, Width: 32, Height: 32}
+		if path == "hdr.avif" {
+			a.CICPTransfer = 16
+		}
+		return a, nil
+	}, nil)
+	rc.SyncWindow([]string{"hdr.avif", "sdr.jpg"})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		s0, _, _ := rc.Get("hdr.avif")
+		s1, _, _ := rc.Get("sdr.jpg")
+		if s0 == StateReady && s1 == StateReady {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	rc.InvalidateSDR()
+	if s0, _, _ := rc.Get("hdr.avif"); s0 != StateReady {
+		t.Fatalf("InvalidateSDR must preserve cached HDR asset, got state=%v", s0)
+	}
+	if s1, _, _ := rc.Get("sdr.jpg"); s1 != StateEmpty {
+		t.Fatalf("InvalidateSDR must evict cached SDR asset, got state=%v", s1)
+	}
+}

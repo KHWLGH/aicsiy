@@ -23,6 +23,9 @@ func (a *AppUI) openGallery() {
 	}
 	st.GalleryOpen = !st.GalleryOpen
 	if st.GalleryOpen {
+		st.SettingsOpen = false
+		st.PaletteOpen = false
+		a.dismissTransientPopovers()
 		idx := max(st.Playlist.Index(), 0)
 		a.gallerySelected = idx
 		a.galleryPage = idx / galleryPageSize
@@ -115,6 +118,9 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 				Role(myui.RoleDialog).
 				Label(tr.GalleryTitle).
 				ObserveInput(func(ev myui.InputEvent) {
+					if a.confirmDeleteOpen || a.renameOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 || st.SettingsOpen || st.PaletteOpen {
+						return
+					}
 					if ev.Kind == myui.InputKeyDown && len(matches) > 0 && !c.FocusTakesText() {
 						switch ev.Key {
 						case myui.KeyRight:
@@ -155,7 +161,8 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 				})
 			a.styleFloatingMenuPanel(panel, 18)
 
-			if backdrop.OverlayShortcut(0, myui.KeyEscape) || a.matchOverlayShortcut(backdrop, app.ShortcutGallery) || panel.PressedOutside() {
+			galleryBlocked := a.confirmDeleteOpen || a.renameOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 || st.SettingsOpen || st.PaletteOpen
+			if !galleryBlocked && (backdrop.OverlayShortcut(0, myui.KeyEscape) || a.matchOverlayShortcut(backdrop, app.ShortcutGallery) || panel.PressedOutside()) {
 				st.GalleryOpen = false
 				return
 			}

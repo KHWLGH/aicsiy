@@ -89,10 +89,17 @@ func (a *AppUI) tickSlideshow(c *myui.Context) {
 	if !st.SlideshowActive {
 		return
 	}
-	if !st.HasImage() || st.Playlist.Len() <= 1 || st.Mode != app.ModeInspect || st.SettingsOpen || st.PaletteOpen || st.GalleryOpen {
+	if !st.HasImage() || st.Playlist.Len() <= 1 || st.Mode != app.ModeInspect ||
+		st.SettingsOpen || st.PaletteOpen || st.GalleryOpen ||
+		a.renameOpen || a.confirmDeleteOpen || a.ctxMenuOpen ||
+		a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 {
+		// Refresh timer anchor while obscured by a modal/menu so dismissing the overlay
+		// never immediately jumps to the next image on the very first frame.
+		a.slideshowLastTick = time.Now()
 		return
 	}
 	if st.SlideshowPaused {
+		a.slideshowLastTick = time.Now()
 		return
 	}
 	interval := time.Duration(max(st.Settings.SlideshowInterval, 2)) * time.Second
@@ -235,7 +242,11 @@ func (a *AppUI) buildAnimOrPageHUD(c *myui.Context, stageW float32, asset *decod
 				myui.Text(c, playTxt).FontSize(10.5).TextColor(ColorTextPrimary)
 			})
 			if ppBtn.Clicked() {
-				a.togglePlayPause(c)
+				if player.Playing() {
+					player.Pause()
+				} else {
+					player.Play()
+				}
 			}
 
 			if ins != nil && ins.FrameCount() > 1 {

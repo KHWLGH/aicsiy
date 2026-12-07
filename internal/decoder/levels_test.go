@@ -53,3 +53,51 @@ func TestSVGDeepZoomTile(t *testing.T) {
 		t.Fatalf("unexpected colors across zoomed boundary: %v %v", l, r)
 	}
 }
+
+func TestHalveSharpRGBAPremulAndOddDims(t *testing.T) {
+	// Verify premultiplied invariant (rgb <= a) on high-contrast semi-transparent edges
+	// and exact DC / odd dimension handling across tiny & odd image sizes.
+	dims := [][2]int{{1, 1}, {2, 2}, {3, 5}, {17, 13}, {64, 64}}
+	for _, d := range dims {
+		w, h := d[0], d[1]
+		src := image.NewRGBA(image.Rect(0, 0, w, h))
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				if x >= w/2 && y >= h/2 {
+					src.SetRGBA(x, y, color.RGBA{R: 180, G: 90, B: 200, A: 200})
+				} else {
+					src.SetRGBA(x, y, color.RGBA{R: 0, G: 0, B: 0, A: 0})
+				}
+			}
+		}
+		dst := halveSharpRGBA(src)
+		if dst.Rect.Dx() != (w+1)/2 || dst.Rect.Dy() != (h+1)/2 {
+			t.Fatalf("dim %dx%d -> got %dx%d", w, h, dst.Rect.Dx(), dst.Rect.Dy())
+		}
+		for y := 0; y < dst.Rect.Dy(); y++ {
+			for x := 0; x < dst.Rect.Dx(); x++ {
+				c := dst.RGBAAt(x, y)
+				if c.R > c.A || c.G > c.A || c.B > c.A {
+					t.Fatalf("premul invariant violated at %dx%d (%d,%d): %+v", w, h, x, y, c)
+				}
+			}
+		}
+	}
+
+	// Constant field preservation
+	flat := image.NewRGBA(image.Rect(0, 0, 33, 27))
+	want := color.RGBA{R: 77, G: 131, B: 199, A: 255}
+	for y := 0; y < 27; y++ {
+		for x := 0; x < 33; x++ {
+			flat.SetRGBA(x, y, want)
+		}
+	}
+	out := halveSharpRGBA(flat)
+	for y := 0; y < out.Rect.Dy(); y++ {
+		for x := 0; x < out.Rect.Dx(); x++ {
+			if got := out.RGBAAt(x, y); got != want {
+				t.Fatalf("constant field drifted at (%d,%d): got %+v want %+v", x, y, got, want)
+			}
+		}
+	}
+}

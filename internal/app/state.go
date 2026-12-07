@@ -504,6 +504,9 @@ func (s *State) OpenPath(target string) error {
 		return nil
 	}
 	s.navDir = 1
+	s.SlideshowActive = false
+	s.SlideshowPaused = false
+	s.GalleryOpen = false
 	s.applyOpenViewMode()
 	s.onActiveChanged()
 	return nil
@@ -528,6 +531,9 @@ func (s *State) OpenPathsFast(paths []string) bool {
 			gen := s.openGen.Add(1)
 			s.clearPendingHydration()
 			s.navDir = 1
+			s.SlideshowActive = false
+			s.SlideshowPaused = false
+			s.GalleryOpen = false
 			s.Playlist.OpenSingle(abs)
 			s.applyOpenViewMode()
 			s.onActiveChanged()
@@ -585,6 +591,9 @@ func (s *State) ApplyPendingHydration() {
 		return
 	}
 	s.Playlist.Adopt(scanned)
+	if s.Playlist.SortMode() != s.Settings.SortMode || s.Playlist.SortDesc() != s.Settings.SortDesc {
+		s.Playlist.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
+	}
 	s.syncPrefetch()
 }
 
@@ -665,6 +674,9 @@ func (s *State) OpenPaths(paths []string) bool {
 		return false
 	}
 	s.navDir = 1
+	s.SlideshowActive = false
+	s.SlideshowPaused = false
+	s.GalleryOpen = false
 	s.applyOpenViewMode()
 	s.onActiveChanged()
 	return true
@@ -882,6 +894,10 @@ func (s *State) SetEditTab(tab EditTab) {
 
 	s.PureCanvas = false
 	s.SettingsOpen = false
+	s.PaletteOpen = false
+	s.GalleryOpen = false
+	s.SlideshowActive = false
+	s.SlideshowPaused = false
 	s.SidebarOpen = true
 	s.EditTab = tab
 
@@ -973,6 +989,7 @@ func (s *State) CloseImage() {
 	s.syncWatcher()
 	s.Viewport.Reset()
 	s.Viewport.Pixelated = s.Settings.Pixelated
+	s.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
 	s.Cache.Clear()
 	if s.Host != nil {
 		s.Host.SetTitle("aicsiy — All I Can See Is You")

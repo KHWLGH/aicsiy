@@ -203,9 +203,16 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 							})
 							if rstBtn.Clicked() {
 								a.recordingShortcut = ""
+								prevCM := st.Settings.ColorManagement
 								st.Settings = app.DefaultSettings()
 								st.ApplySettings()
 								st.PersistSettings()
+								if prevCM != st.Settings.ColorManagement {
+									st.Cache.Clear()
+									if st.HasImage() {
+										st.ReloadCurrentFile()
+									}
+								}
 								c.Toast(a.tr().ToastSettingsReset)
 							}
 						})

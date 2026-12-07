@@ -1,0 +1,313 @@
+package main
+
+var HDRInput float
+var CICPPrimaries float
+var CICPTransfer float
+var HasGainMap float
+var GMPrimaries float
+var GMMin vec3
+var GMMax vec3
+var GMGammaInv vec3
+var GMBaseOff vec3
+var GMAltOff vec3
+var RotSteps float
+var FlipH float
+var FlipV float
+var CropOrigin vec2
+var CropSize vec2
+var Pixelated float
+var HQResample float
+var SDRWhiteNits float
+
+func primariesToSRGB(c vec3, prim float) vec3 {
+	if prim > 8.5 && prim < 9.5 { // BT.2020 -> sRGB
+		return vec3(
+			dot(c, vec3(1.660491, -0.587641, -0.072850)),
+			dot(c, vec3(-0.124550, 1.132900, -0.008349)),
+			dot(c, vec3(-0.018151, -0.100579, 1.118730)),
+		)
+	}
+	if prim > 11.5 && prim < 12.5 { // Display P3 -> sRGB
+		return vec3(
+			dot(c, vec3(1.224745, -0.224904, 0.0)),
+			dot(c, vec3(-0.042058, 1.042081, 0.0)),
+			dot(c, vec3(-0.019642, -0.078655, 1.098537)),
+		)
+	}
+	return c
+}
+
+func srgbToPrimaries(c vec3, prim float) vec3 {
+	if prim > 8.5 && prim < 9.5 { // sRGB -> BT.2020
+		return vec3(
+			dot(c, vec3(0.627404, 0.329283, 0.043313)),
+			dot(c, vec3(0.069097, 0.919540, 0.011362)),
+			dot(c, vec3(0.016391, 0.088013, 0.895595)),
+		)
+	}
+	if prim > 11.5 && prim < 12.5 { // sRGB -> Display P3
+		return vec3(
+			dot(c, vec3(0.822462, 0.177538, 0.0)),
+			dot(c, vec3(0.033194, 0.966806, 0.0)),
+			dot(c, vec3(0.017083, 0.072397, 0.910520)),
+		)
+	}
+	return c
+}
+
+func pqDecode(s vec3) vec3 {
+	p := pow(max(s, vec3(0.0)), vec3(1.0/78.84375))
+	return pow(max(p-vec3(0.8359375), vec3(0.0))/(vec3(18.8515625)-18.6875*p), vec3(1.0/0.1593017578125)) * (10000.0 / 203.0)
+}
+
+func hlgDecode(s vec3, prim float) vec3 {
+	x := max(s, vec3(0.0))
+	lo := x * x / 3.0
+	hi := (exp((x-vec3(0.55991073))/0.17883277) + vec3(0.28466892)) / 12.0
+	lin := primariesToSRGB(mix(lo, hi, step(vec3(0.5), x)), prim)
+	lum := max(dot(lin, vec3(0.2126, 0.7152, 0.0722)), 0.0)
+	if lum > 0.0 {
+		lin = lin * ((1000.0 / 203.0) * pow(lum, 0.2))
+	}
+	return lin
+}
+
+func encodeSRGB(v vec3) vec3 {
+	x := max(v, vec3(0.0))
+	return mix(12.92*x, 1.055*pow(x, vec3(1.0/2.4))-vec3(0.055), step(vec3(0.0031308), x))
+}
+
+func decodeSRGB(v vec3) vec3 {
+	x := max(v, vec3(0.0))
+	return mix(x/12.92, pow((x+vec3(0.055))/1.055, vec3(2.4)), step(vec3(0.04045), x))
+}
+
+func proof(light vec3) vec3 {
+	return clamp(encodeSRGB(light/(1.0+max(dot(light, vec3(0.2126, 0.7152, 0.0722)), 0.0))), vec3(0.0), vec3(1.0))
+}
+
+func inputLightAt(rgb vec3, px vec2, sz vec2) vec3 {
+	if HasGainMap > 0.5 {
+		lin := srgbToPrimaries(decodeSRGB(rgb), GMPrimaries)
+		gmSz := image1Size()
+		gmCoord := clamp((px/max(sz, vec2(1.0)))*gmSz, vec2(0.5), max(gmSz-vec2(0.5), vec2(0.5)))
+		gs := image1Sample(gmCoord)
+		gm := gs.rgb
+		if gs.a > 0.0001 {
+			gm = gs.rgb / gs.a
+		}
+		log2Gain := GMMin + (GMMax-GMMin)*pow(max(gm, vec3(0.0)), GMGammaInv)
+		lin = max((lin+GMBaseOff)*exp2(log2Gain)-GMAltOff, vec3(0.0))
+		return primariesToSRGB(lin, GMPrimaries)
+	}
+	if CICPTransfer > 15.5 && CICPTransfer < 16.5 {
+		return primariesToSRGB(pqDecode(rgb), CICPPrimaries)
+	}
+	if CICPTransfer > 17.5 && CICPTransfer < 18.5 {
+		return hlgDecode(rgb, CICPPrimaries)
+	}
+	if HDRInput > 1.5 {
+		return rgb
+	}
+	return primariesToSRGB(pqDecode(rgb), 9.0)
+}
+
+func displayLight(light vec3) vec3 {
+	if HDRInput > 1.5 && HDRInput < 2.5 {
+		nits := SDRWhiteNits
+		if nits < 80.0 {
+			nits = 203.0
+		}
+		v := light * (nits / 80.0)
+		return sign(v) * encodeSRGB(abs(v))
+	}
+	return proof(light)
+}
+
+func mapPosToSrcPx(pDIP vec2, rs vec2, sz vec2) vec3 {
+	uv := pDIP / rs
+	su := CropOrigin.x + uv.x*CropSize.x
+	sv := CropOrigin.y + uv.y*CropSize.y
+
+	valid := 1.0
+	if su < 0.0 || su > 1.0 || sv < 0.0 || sv > 1.0 {
+		valid = 0.0
+	}
+
+	if FlipH > 0.5 {
+		su = 1.0 - su
+	}
+	if FlipV > 0.5 {
+		sv = 1.0 - sv
+	}
+
+	srcU := su
+	srcV := sv
+	if RotSteps > 0.5 && RotSteps < 1.5 {
+		srcU = sv
+		srcV = 1.0 - su
+	} else if RotSteps >= 1.5 && RotSteps < 2.5 {
+		srcU = 1.0 - su
+		srcV = 1.0 - sv
+	} else if RotSteps >= 2.5 {
+		srcU = 1.0 - sv
+		srcV = su
+	}
+
+	return vec3(srcU*sz.x, srcV*sz.y, valid)
+}
+
+func sampleCatmullRom9(px vec2, sz vec2) vec4 {
+	minB := vec2(0.5)
+	maxB := max(sz-vec2(0.5), vec2(0.5))
+	tc := px - vec2(0.5)
+	base := floor(tc)
+	f := tc - base
+	f2 := f * f
+	f3 := f2 * f
+
+	w0 := -0.5*f3 + f2 - 0.5*f
+	w1 := 1.5*f3 - 2.5*f2 + vec2(1.0)
+	w2 := -1.5*f3 + 2.0*f2 + 0.5*f
+	w3 := 0.5*f3 - 0.5*f2
+
+	w12 := w1 + w2
+	p0 := clamp(base-vec2(0.5), minB, maxB)
+	p12 := clamp(base+vec2(0.5)+w2/max(w12, vec2(0.0001)), minB, maxB)
+	p3 := clamp(base+vec2(2.5), minB, maxB)
+
+	c00 := image0Sample(vec2(p0.x, p0.y))
+	c10 := image0Sample(vec2(p12.x, p0.y))
+	c20 := image0Sample(vec2(p3.x, p0.y))
+	c01 := image0Sample(vec2(p0.x, p12.y))
+	c11 := image0Sample(vec2(p12.x, p12.y))
+	c21 := image0Sample(vec2(p3.x, p12.y))
+	c02 := image0Sample(vec2(p0.x, p3.y))
+	c12 := image0Sample(vec2(p12.x, p3.y))
+	c22 := image0Sample(vec2(p3.x, p3.y))
+
+	r0 := c00*w0.x + c10*w12.x + c20*w3.x
+	r12 := c01*w0.x + c11*w12.x + c21*w3.x
+	r3 := c02*w0.x + c12*w12.x + c22*w3.x
+	acc := r0*w0.y + r12*w12.y + r3*w3.y
+
+	lo5 := min(c11, min(min(c01, c21), min(c10, c12)))
+	hi5 := max(c11, max(max(c01, c21), max(c10, c12)))
+	clamped := clamp(acc, lo5, hi5)
+	if CICPTransfer < 0.5 && HasGainMap < 0.5 && HDRInput > 1.5 && HDRInput < 3.5 {
+		clamped.a = clamp(acc.a, 0.0, 1.0)
+		return clamped
+	}
+	over := acc - clamped
+	res := clamped + over/(vec4(1.0)+abs(over)*24.0)
+	res.a = clamp(res.a, 0.0, 1.0)
+	res.rgb = clamp(res.rgb, vec3(0.0), vec3(res.a))
+	return res
+}
+
+func sampleDownscaleLanczos16(px vec2, dxPx vec2, dyPx vec2, sz vec2) vec4 {
+	minB := vec2(0.5)
+	maxB := max(sz-vec2(0.5), vec2(0.5))
+
+	y0 := px - 1.12*dyPx
+	y1 := px - 0.30*dyPx
+	y2 := px + 0.30*dyPx
+	y3 := px + 1.12*dyPx
+	xF := 1.12 * dxPx
+	xN := 0.30 * dxPx
+
+	c00 := image0Sample(clamp(y0-xF, minB, maxB))
+	c10 := image0Sample(clamp(y0-xN, minB, maxB))
+	c20 := image0Sample(clamp(y0+xN, minB, maxB))
+	c30 := image0Sample(clamp(y0+xF, minB, maxB))
+
+	c01 := image0Sample(clamp(y1-xF, minB, maxB))
+	c11 := image0Sample(clamp(y1-xN, minB, maxB))
+	c21 := image0Sample(clamp(y1+xN, minB, maxB))
+	c31 := image0Sample(clamp(y1+xF, minB, maxB))
+
+	c02 := image0Sample(clamp(y2-xF, minB, maxB))
+	c12 := image0Sample(clamp(y2-xN, minB, maxB))
+	c22 := image0Sample(clamp(y2+xN, minB, maxB))
+	c32 := image0Sample(clamp(y2+xF, minB, maxB))
+
+	c03 := image0Sample(clamp(y3-xF, minB, maxB))
+	c13 := image0Sample(clamp(y3-xN, minB, maxB))
+	c23 := image0Sample(clamp(y3+xN, minB, maxB))
+	c33 := image0Sample(clamp(y3+xF, minB, maxB))
+
+	r0 := -0.11*(c00+c30) + 0.61*(c10+c20)
+	r1 := -0.11*(c01+c31) + 0.61*(c11+c21)
+	r2 := -0.11*(c02+c32) + 0.61*(c12+c22)
+	r3 := -0.11*(c03+c33) + 0.61*(c13+c23)
+	acc := -0.11*(r0+r3) + 0.61*(r1+r2)
+
+	lo4 := min(min(c11, c21), min(c12, c22))
+	hi4 := max(max(c11, c21), max(c12, c22))
+	clamped := clamp(acc, lo4, hi4)
+	over := acc - clamped
+	if CICPTransfer < 0.5 && HasGainMap < 0.5 && HDRInput > 1.5 && HDRInput < 3.5 {
+		res := max(clamped+over/(vec4(1.0)+abs(over)*16.0), vec4(0.0))
+		res.a = clamp(res.a, 0.0, 1.0)
+		return res
+	}
+	res := clamped + over/(vec4(1.0)+abs(over)*16.0)
+	res.a = clamp(res.a, 0.0, 1.0)
+	res.rgb = clamp(res.rgb, vec3(0.0), vec3(res.a))
+	return res
+}
+
+func sampleFootprint(px vec2, dxPx vec2, dyPx vec2, sz vec2) vec4 {
+	lo := vec2(0.5)
+	hi := max(sz-lo, lo)
+	dx := dxPx * 0.25
+	dy := dyPx * 0.25
+	return 0.25 * (image0Sample(clamp(px-dx-dy, lo, hi)) + image0Sample(clamp(px+dx-dy, lo, hi)) + image0Sample(clamp(px-dx+dy, lo, hi)) + image0Sample(clamp(px+dx+dy, lo, hi)))
+}
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	rs := rectSize()
+	if rs.x <= 0.0 || rs.y <= 0.0 {
+		return vec4(0.0)
+	}
+	sz := image0Size()
+	m0 := mapPosToSrcPx(pos, rs, sz)
+	if m0.z < 0.5 {
+		return vec4(0.0)
+	}
+	px := m0.xy
+
+	var c vec4
+	if HQResample > 0.5 {
+		stepDIP := 1.0 / max(pixelScale(), 1.0)
+		dxPx := mapPosToSrcPx(pos+vec2(stepDIP, 0.0), rs, sz).xy - px
+		dyPx := mapPosToSrcPx(pos+vec2(0.0, stepDIP), rs, sz).xy - px
+		lenX := length(dxPx)
+		lenY := length(dyPx)
+		maxFoot := max(lenX, lenY)
+		fracPx := px - floor(px)
+
+		if Pixelated > 0.5 {
+			if maxFoot <= 1.05 {
+				c = image0At(clamp(floor(px), vec2(0.0), max(sz-vec2(1.0), vec2(0.0))))
+			} else {
+				c = sampleFootprint(px, dxPx, dyPx, sz)
+			}
+		} else if abs(lenX-1.0) < 0.015 && abs(lenY-1.0) < 0.015 && abs(fracPx.x-0.5) < 0.02 && abs(fracPx.y-0.5) < 0.02 {
+			c = image0At(clamp(floor(px), vec2(0.0), max(sz-vec2(1.0), vec2(0.0))))
+		} else if maxFoot <= 1.20 {
+			c = sampleCatmullRom9(px, sz)
+		} else {
+			c = sampleDownscaleLanczos16(px, dxPx, dyPx, sz)
+		}
+	} else if Pixelated > 0.5 {
+		c = image0At(floor(px))
+	} else {
+		c = image0Sample(px)
+	}
+
+	if c.a <= 0.0001 {
+		return vec4(0.0)
+	}
+	return vec4(displayLight(inputLightAt(c.rgb/c.a, px, sz))*c.a, c.a)
+}

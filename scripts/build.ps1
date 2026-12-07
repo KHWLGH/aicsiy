@@ -16,9 +16,14 @@ go build `
   -gcflags="aicsiy/internal/cache=" `
   -gcflags="aicsiy/internal/imgmeta=" `
   -gcflags="aicsiy/internal/radiance=" `
+  -gcflags="aicsiy/internal/app=" `
+  -gcflags="aicsiy/internal/ui=" `
   -gcflags="github.com/gen2brain/gav1d/...=" `
   -gcflags="github.com/gen2brain/h265/...=" `
   -gcflags="github.com/gen2brain/jxl/...=" `
+  -gcflags="github.com/egoist/mygo/ui=" `
+  -gcflags="github.com/egoist/mygo/internal/scene=" `
+  -gcflags="github.com/egoist/mygo/internal/layout=" `
   -gcflags="github.com/egoist/mygo/internal/raster=" `
   -gcflags="github.com/egoist/mygo/internal/gpu/...=" `
   -gcflags="image/...=" `

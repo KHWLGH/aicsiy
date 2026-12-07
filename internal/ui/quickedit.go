@@ -140,6 +140,10 @@ func (a *AppUI) swapCropAspectOrientation() {
 	baseH := imgH * base.Height()
 
 	a.commitPendingText()
+	a.cropUI.rulerActive = false
+	a.cropUI.rulerDragging = false
+	a.adjustUI.wbPickerActive = false
+	a.adjustUI.wbHoverValid = false
 	st.SetEditTab(app.EditTabCrop)
 	a.Recipe.SplitCompare = false
 	if a.Recipe.Aspect == editor.AspectCustom && a.Recipe.CustomAspect > 0 {

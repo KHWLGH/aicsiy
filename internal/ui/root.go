@@ -236,14 +236,16 @@ func NewAppUI(state *app.State) *AppUI {
 		}
 		dpi := float64(max(p.Scale(), 1))
 		shrink := min(w*crop.Width()/max(1, float64(dst.W)*dpi), h*crop.Height()/max(1, float64(dst.H)*dpi))
-		// Keep full-resolution sampling up to ~2.7x Fit downscale (covering 1080p/2K/4K/12MP on HiDPI)
-		// so photos go through a single crisp 16-tap Lanczos-2 GPU pass with zero intermediate CPU 2x2 box blur.
-		mipShrink := shrink / 1.35
+		// Keep full-resolution source pixels straight into the 16-tap Lanczos-3 GPU pass up to
+		// ~2.5x downscale (covering 1080p/2K/4K/5K on HiDPI displays with zero intermediate mip
+		// softening), and step into the 6-tap Lanczos-3 mip pyramid above 2.5x.
+		mipShrink := shrink / 1.25
 		a.grader.FloatMode = 0
 		a.grader.HDRInput = false
 		a.grader.CICPPrimaries = 0
 		a.grader.CICPTransfer = 0
 		a.grader.GainMap = nil
+		a.grader.SDRFallbackBmp = asset.Bitmap
 		a.grader.SoftwarePreviewSrc = asset.Preview
 		var bmp *myui.Bitmap
 		if asset.IsHDR() && p.Accelerated() {
@@ -251,12 +253,12 @@ func NewAppUI(state *app.State) *AppUI {
 				prevActiveICC := radiance.HasActiveDisplayICC()
 				if fp, hdr := fc.FloatCanvas(); fp {
 					// Once FP16 scRGB swap chain is active, DWM manages display gamut — target scRGB for SDR ICC.
-					// Only invalidate cached SDR neighbors if a non-sRGB display ICC was previously active.
+					// Only invalidate cached SDR neighbors (never re-decoding the active HDR asset itself!).
 					radiance.SetFloatSwapChainActive(true)
 					if prevActiveICC && !radiance.HasActiveDisplayICC() && a.State.Host != nil {
 						a.State.Host.Update(func() {
-							a.State.Cache.Clear()
-							if a.State.HasImage() {
+							a.State.Cache.InvalidateSDR()
+							if _, curAst, _ := a.State.CurrentAsset(); curAst != nil && !curAst.IsHDR() {
 								a.State.ReloadCurrentFile()
 							}
 						})
@@ -360,6 +362,9 @@ func NewAppUI(state *app.State) *AppUI {
 		}
 	}
 	state.OnExitQuickEdit = func() {
+		if a.grader != nil {
+			a.grader.ShowClip = false
+		}
 		state.Viewport.Rotation90 = a.editRotation90
 		state.Viewport.FlipH = a.Recipe.FlipH
 		state.Viewport.FlipV = a.Recipe.FlipV
@@ -440,6 +445,9 @@ func NewAppUI(state *app.State) *AppUI {
 		a.annotateUI.resetActiveGestures()
 		a.annotateUI.clearMosaicCache()
 		a.histCache.valid = false
+		if a.grader != nil && (path == "" || state.Mode != app.ModeQuickEdit) {
+			a.grader.ShowClip = false
+		}
 		if path == "" {
 			a.Recipe.Reset()
 			a.editRotation90 = 0
@@ -458,8 +466,8 @@ func NewAppUI(state *app.State) *AppUI {
 			a.stage.lastRotation90 = saved.rotation90
 			a.Annotations.ResetHard()
 			a.Annotations.Items = saved.annotations.Clone().Items
-			if a.Recipe.SplitCompare && state.Mode == app.ModeQuickEdit {
-				state.CropActive = false
+			if a.Recipe.SplitCompare && (state.Mode != app.ModeQuickEdit || state.CropActive) {
+				a.Recipe.SplitCompare = false
 			}
 		} else {
 			a.Recipe.Reset()
@@ -476,6 +484,42 @@ func NewAppUI(state *app.State) *AppUI {
 		}
 	}
 	return a
+}
+
+// dismissTransientPopovers closes non-modal popovers/menus before opening a modal overlay.
+func (a *AppUI) dismissTransientPopovers() {
+	a.zoom.closeAll()
+	a.historyPopoverOpen = false
+	a.ctxMenuOpen = false
+	a.annotateUI.FontPickerOpen = false
+	a.annotateUI.FontSearchQuery = ""
+}
+
+// setSettingsOpen opens or closes Settings while enforcing mutual exclusion with other overlays.
+func (a *AppUI) setSettingsOpen(open bool) {
+	st := a.State
+	st.SettingsOpen = open
+	if open {
+		st.PaletteOpen = false
+		st.GalleryOpen = false
+		a.dismissTransientPopovers()
+	} else {
+		a.recordingShortcut = ""
+	}
+}
+
+// setPaletteOpen opens or closes the Command Palette while enforcing mutual exclusion with other overlays.
+func (a *AppUI) setPaletteOpen(open bool) {
+	st := a.State
+	st.PaletteOpen = open
+	if open {
+		st.SettingsOpen = false
+		st.GalleryOpen = false
+		a.dismissTransientPopovers()
+	} else {
+		a.paletteQuery = ""
+		a.paletteSelected = 0
+	}
 }
 
 // isCropAppliedOnStage reports whether the active viewport & GPU shader should frame ONLY the
@@ -803,11 +847,16 @@ func (a *AppUI) View(c *myui.Context) {
 	} else {
 		a.zoom.inspectOpen = false
 	}
-	if !a.isEditingMode() || st.PureCanvas || !st.HasImage() {
+	if st.Mode != app.ModeQuickEdit && a.grader != nil {
+		a.grader.ShowClip = false
+	}
+	blockingModal := st.SettingsOpen || st.PaletteOpen || st.GalleryOpen ||
+		a.renameOpen || a.confirmDeleteOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0
+	if !a.isEditingMode() || st.PureCanvas || !st.HasImage() || blockingModal {
 		a.origPillPressed = false
 		a.historyPopoverOpen = false
 	}
-	a.CompareHoldActive = a.isEditingMode() && (a.isHoldOriginalKeyDown(c) || a.origPillPressed)
+	a.CompareHoldActive = a.isEditingMode() && !blockingModal && (a.isHoldOriginalKeyDown(c) || a.origPillPressed)
 
 	a.toastMu.Lock()
 	queuedToasts := a.pendingToasts
@@ -1122,10 +1171,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	modalOpen := a.renameOpen || a.confirmDeleteOpen || a.savePrompt != savePromptNone ||
 		len(a.pendingOpenPaths) > 0 || st.SettingsOpen || st.PaletteOpen || st.GalleryOpen || a.ctxMenuOpen
 	if (!modalOpen || st.SettingsOpen) && a.matchShortcut(c, app.ShortcutSettings, false) {
-		st.SettingsOpen = !st.SettingsOpen
-		if st.SettingsOpen {
-			st.PaletteOpen = false
-		}
+		a.setSettingsOpen(!st.SettingsOpen)
 		return
 	}
 	if a.matchShortcut(c, app.ShortcutFullscreen, false) {
@@ -1135,10 +1181,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 	if (!modalOpen || st.PaletteOpen) && a.matchShortcut(c, app.ShortcutCommandPalette, false) {
-		st.PaletteOpen = !st.PaletteOpen
-		if st.PaletteOpen {
-			st.SettingsOpen = false
-		}
+		a.setPaletteOpen(!st.PaletteOpen)
 		return
 	}
 	if !modalOpen {
@@ -1210,7 +1253,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		}
 	}
 
-	// Escape cleanly unwinds one level up
+	// Escape cleanly unwinds one level up (always dismissing topmost modals/popovers before slideshow/mode)
 	if c.Shortcut(0, myui.KeyEscape) && !c.ShortcutRepeated() {
 		switch {
 		case a.renameOpen:
@@ -1218,11 +1261,6 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.renameErr = ""
 		case a.confirmDeleteOpen:
 			a.confirmDeleteOpen = false
-		case st.GalleryOpen:
-			st.GalleryOpen = false
-		case st.SlideshowActive:
-			st.SlideshowActive = false
-			st.SlideshowPaused = false
 		case len(a.pendingOpenPaths) > 0:
 			a.pendingOpenPaths = nil
 			a.openChoiceRemember = false
@@ -1244,6 +1282,11 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			st.SettingsOpen = false
 		case st.PaletteOpen:
 			st.PaletteOpen = false
+		case st.GalleryOpen:
+			st.GalleryOpen = false
+		case st.SlideshowActive:
+			st.SlideshowActive = false
+			st.SlideshowPaused = false
 		case st.PureCanvas:
 			st.PureCanvas = false
 		case st.Host != nil && st.Host.IsFullScreen():
@@ -1450,7 +1493,9 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		if a.matchShortcut(c, app.ShortcutCropTab, false) {
 			a.commitPendingText()
 			a.adjustUI.wbPickerActive = false
+			a.adjustUI.wbHoverValid = false
 			a.cropUI.rulerActive = false
+			a.cropUI.rulerDragging = false
 			if st.Mode == app.ModeQuickEdit && st.CropActive {
 				if a.hasPendingCrop() {
 					a.applyCrop()
@@ -1465,7 +1510,9 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		if st.Mode != app.ModeAnnotate && a.matchShortcut(c, app.ShortcutAnnotateTab, false) {
 			a.commitPendingText()
 			a.adjustUI.wbPickerActive = false
+			a.adjustUI.wbHoverValid = false
 			a.cropUI.rulerActive = false
+			a.cropUI.rulerDragging = false
 			if st.Mode == app.ModeQuickEdit && st.CropActive && a.hasPendingCrop() {
 				a.applyCrop()
 			}

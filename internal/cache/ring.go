@@ -514,6 +514,26 @@ func (rc *RingCache) Clear() {
 	rc.SyncWindow(nil)
 }
 
+// InvalidateSDR evicts only cached SDR entries (preserving decoded HDR assets) so
+// enabling the FP16 scRGB swap chain on the first HDR image never forces a double-decode.
+func (rc *RingCache) InvalidateSDR() {
+	rc.mu.Lock()
+	for path, ent := range rc.entries {
+		if ent.Asset != nil && ent.Asset.IsHDR() {
+			continue
+		}
+		if ent.cancel != nil {
+			ent.cancel()
+			ent.cancel = nil
+		}
+		if ent.Asset != nil {
+			rc.evicted = append(rc.evicted, ent.Asset)
+		}
+		delete(rc.entries, path)
+	}
+	rc.mu.Unlock()
+}
+
 // ReplaceAsset swaps the cached decoded asset for path (e.g. when flipping pages on a multi-page TIFF/ICO).
 func (rc *RingCache) ReplaceAsset(path string, asset *decoder.Asset) {
 	if path == "" || asset == nil {

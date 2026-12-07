@@ -962,10 +962,7 @@ func AssetFromImage(path string, format Format, label string, size int64, img im
 	}
 	// Pre-pack fit-view FP16 levels on background worker so UI thread never stalls on EXR open.
 	if wide != nil && hasNativeGPU16(bmp) {
-		asset.FloatBitmap(1)
-		if max(w, h) > 2560 {
-			asset.FloatBitmap(2)
-		}
+		asset.PrepareFloatBitmaps()
 	}
 	return asset
 }
@@ -1060,13 +1057,18 @@ func AssetFromCICP(path string, format Format, label string, size int64, img ima
 		CICPTransfer:  transfer,
 		wideSource:    img,
 	}
-	previewSrc := asset.PrepareDisplayLevels()
-	asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
-	asset.Thumb = MakePreview(asset.Preview, 128)
-	// Pre-pack fit-view RGBA16_UNORM levels on background worker so first frame is 0ms.
-	asset.CICPBitmap(1)
-	if max(w, h) > 2560 {
-		asset.CICPBitmap(2)
+	if hasNativeGPU16(bmp) && bitDepth > 8 {
+		// On GPU16 backends D3D11 renders directly from 16-bit RGBA16_UNORM levels;
+		// pre-pack crisp cascading 16-bit mip levels and build Preview directly without wasting
+		// CPU work building an unused 8-bit SDR mip pyramid.
+		asset.Preview = MakePreview(rgba, PreviewMaxSide)
+		asset.Thumb = MakePreview(asset.Preview, 128)
+		asset.PrepareCICPBitmaps()
+	} else {
+		previewSrc := asset.PrepareDisplayLevels()
+		asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
+		asset.Thumb = MakePreview(asset.Preview, 128)
+		asset.PrepareCICPBitmaps()
 	}
 	return asset
 }

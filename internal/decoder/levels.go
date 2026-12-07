@@ -36,7 +36,7 @@ func hasNativeGPU16(bmp *ui.Bitmap) bool {
 }
 
 // PrepareDisplayLevels pre-computes fit-view mip levels on the background decode worker
-// so DisplayBitmap(shrink) on the main UI thread never blocks running CPU halveRGBA.
+// so DisplayBitmap(shrink) on the main UI thread never blocks running CPU downsampling.
 // Returns the smallest pre-built level whose longest side is still >= PreviewMaxSide
 // so MakePreview scans 4x-16x fewer pixels.
 func (a *Asset) PrepareDisplayLevels() *image.RGBA {
@@ -44,8 +44,8 @@ func (a *Asset) PrepareDisplayLevels() *image.RGBA {
 		return nil
 	}
 	src := a.base
-	for max(src.Rect.Dx(), src.Rect.Dy()) > 1280 {
-		dst := halveRGBA(src)
+	for max(src.Rect.Dx(), src.Rect.Dy()) > 1600 {
+		dst := halveSharpRGBA(src)
 		a.levels = append(a.levels, dst)
 		a.levelBitmaps = append(a.levelBitmaps, ui.NewBitmap(dst))
 		src = dst
@@ -53,8 +53,8 @@ func (a *Asset) PrepareDisplayLevels() *image.RGBA {
 	return src
 }
 
-// DisplayBitmap selects a box-filtered level for shader minification. Dimensions
-// passed to the geometry transform remain those of the original document.
+// DisplayBitmap selects a sharp Catmull-Rom / Lanczos-2 mip level for shader minification.
+// Dimensions passed to the geometry transform remain those of the original document.
 func (a *Asset) DisplayBitmap(shrink float64) *ui.Bitmap {
 	if a.SVG != nil && shrink > 0 {
 		return a.vectorBitmap(shrink)
@@ -66,7 +66,7 @@ func (a *Asset) DisplayBitmap(shrink float64) *ui.Bitmap {
 	level := 0
 	for shrink >= 2 && (src.Rect.Dx() > 1 || src.Rect.Dy() > 1) {
 		if level == len(a.levels) {
-			dst := halveRGBA(src)
+			dst := halveSharpRGBA(src)
 			a.levels = append(a.levels, dst)
 			a.levelBitmaps = append(a.levelBitmaps, ui.NewBitmap(dst))
 		}
@@ -78,6 +78,143 @@ func (a *Asset) DisplayBitmap(shrink float64) *ui.Bitmap {
 		return a.Bitmap
 	}
 	return a.levelBitmaps[level-1]
+}
+
+// halveSharpRGBA downsamples src by 2x using an exact separable 6-tap Lanczos-3 kernel
+// ([+6, -35, +157, +157, -35, +6] / 256) with a per-worker L2-cache-resident 6-row ring buffer,
+// matching desktop Lanczos-3 viewers while preserving premultiplied alpha invariants.
+func halveSharpRGBA(src *image.RGBA) *image.RGBA {
+	w, h := src.Rect.Dx(), src.Rect.Dy()
+	dw, dh := (w+1)/2, (h+1)/2
+	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	if w <= 0 || h <= 0 {
+		return dst
+	}
+	innerStart := min(1, dw)
+	innerEnd := max((w-3)/2, innerStart)
+	if innerEnd > dw {
+		innerEnd = dw
+	}
+
+	filterRow := func(sy int, out []int32) {
+		if sy < 0 {
+			sy = 0
+		} else if sy >= h {
+			sy = h - 1
+		}
+		srow := src.Pix[sy*src.Stride : sy*src.Stride+w*4]
+		// Left edge (x = 0)
+		for x := 0; x < innerStart; x++ {
+			i0 := max(2*x-2, 0) * 4
+			i1 := max(2*x-1, 0) * 4
+			i2 := min(2*x, w-1) * 4
+			i3 := min(2*x+1, w-1) * 4
+			i4 := min(2*x+2, w-1) * 4
+			i5 := min(2*x+3, w-1) * 4
+			d := x * 4
+			out[d+0] = 6*(int32(srow[i0+0])+int32(srow[i5+0])) - 35*(int32(srow[i1+0])+int32(srow[i4+0])) + 157*(int32(srow[i2+0])+int32(srow[i3+0]))
+			out[d+1] = 6*(int32(srow[i0+1])+int32(srow[i5+1])) - 35*(int32(srow[i1+1])+int32(srow[i4+1])) + 157*(int32(srow[i2+1])+int32(srow[i3+1]))
+			out[d+2] = 6*(int32(srow[i0+2])+int32(srow[i5+2])) - 35*(int32(srow[i1+2])+int32(srow[i4+2])) + 157*(int32(srow[i2+2])+int32(srow[i3+2]))
+			out[d+3] = 6*(int32(srow[i0+3])+int32(srow[i5+3])) - 35*(int32(srow[i1+3])+int32(srow[i4+3])) + 157*(int32(srow[i2+3])+int32(srow[i3+3]))
+		}
+		// Unclamped interior fast path: 2*x-2 >= 0 and 2*x+3 < w
+		if innerEnd > innerStart {
+			_ = out[innerEnd*4-1]
+			_ = srow[(2*(innerEnd-1)+3)*4+3]
+			for x := innerStart; x < innerEnd; x++ {
+				o := (2*x - 2) * 4
+				d := x * 4
+				out[d+0] = 6*(int32(srow[o+0])+int32(srow[o+20])) - 35*(int32(srow[o+4])+int32(srow[o+16])) + 157*(int32(srow[o+8])+int32(srow[o+12]))
+				out[d+1] = 6*(int32(srow[o+1])+int32(srow[o+21])) - 35*(int32(srow[o+5])+int32(srow[o+17])) + 157*(int32(srow[o+9])+int32(srow[o+13]))
+				out[d+2] = 6*(int32(srow[o+2])+int32(srow[o+22])) - 35*(int32(srow[o+6])+int32(srow[o+18])) + 157*(int32(srow[o+10])+int32(srow[o+14]))
+				out[d+3] = 6*(int32(srow[o+3])+int32(srow[o+23])) - 35*(int32(srow[o+7])+int32(srow[o+19])) + 157*(int32(srow[o+11])+int32(srow[o+15]))
+			}
+		}
+		// Right edge
+		for x := innerEnd; x < dw; x++ {
+			i0 := max(2*x-2, 0) * 4
+			i1 := max(2*x-1, 0) * 4
+			i2 := min(2*x, w-1) * 4
+			i3 := min(2*x+1, w-1) * 4
+			i4 := min(2*x+2, w-1) * 4
+			i5 := min(2*x+3, w-1) * 4
+			d := x * 4
+			out[d+0] = 6*(int32(srow[i0+0])+int32(srow[i5+0])) - 35*(int32(srow[i1+0])+int32(srow[i4+0])) + 157*(int32(srow[i2+0])+int32(srow[i3+0]))
+			out[d+1] = 6*(int32(srow[i0+1])+int32(srow[i5+1])) - 35*(int32(srow[i1+1])+int32(srow[i4+1])) + 157*(int32(srow[i2+1])+int32(srow[i3+1]))
+			out[d+2] = 6*(int32(srow[i0+2])+int32(srow[i5+2])) - 35*(int32(srow[i1+2])+int32(srow[i4+2])) + 157*(int32(srow[i2+2])+int32(srow[i3+2]))
+			out[d+3] = 6*(int32(srow[i0+3])+int32(srow[i5+3])) - 35*(int32(srow[i1+3])+int32(srow[i4+3])) + 157*(int32(srow[i2+3])+int32(srow[i3+3]))
+		}
+	}
+
+	runRowsRange(dh, func(y0, y1 int) {
+		if y0 >= y1 {
+			return
+		}
+		stride32 := dw * 4
+		slab := make([]int32, stride32*6)
+		r0 := slab[0:stride32]
+		r1 := slab[stride32 : 2*stride32]
+		r2 := slab[2*stride32 : 3*stride32]
+		r3 := slab[3*stride32 : 4*stride32]
+		r4 := slab[4*stride32 : 5*stride32]
+		r5 := slab[5*stride32 : 6*stride32]
+
+		filterRow(2*y0-2, r0)
+		filterRow(2*y0-1, r1)
+		filterRow(2*y0, r2)
+		filterRow(2*y0+1, r3)
+		filterRow(2*y0+2, r4)
+		filterRow(2*y0+3, r5)
+
+		for y := y0; y < y1; y++ {
+			if y > y0 {
+				r0, r1, r2, r3, r4, r5 = r2, r3, r4, r5, r0, r1
+				filterRow(2*y+2, r4)
+				filterRow(2*y+3, r5)
+			}
+			drow := dst.Pix[y*dst.Stride : y*dst.Stride+dw*4]
+			_ = r0[stride32-1]
+			_ = r1[stride32-1]
+			_ = r2[stride32-1]
+			_ = r3[stride32-1]
+			_ = r4[stride32-1]
+			_ = r5[stride32-1]
+			_ = drow[stride32-1]
+			for d := 0; d < stride32; d += 4 {
+				a := (6*(r0[d+3]+r5[d+3]) - 35*(r1[d+3]+r4[d+3]) + 157*(r2[d+3]+r3[d+3]) + 32768) >> 16
+				if a <= 0 {
+					drow[d+0], drow[d+1], drow[d+2], drow[d+3] = 0, 0, 0, 0
+					continue
+				}
+				if a > 255 {
+					a = 255
+				}
+				rv := (6*(r0[d+0]+r5[d+0]) - 35*(r1[d+0]+r4[d+0]) + 157*(r2[d+0]+r3[d+0]) + 32768) >> 16
+				gv := (6*(r0[d+1]+r5[d+1]) - 35*(r1[d+1]+r4[d+1]) + 157*(r2[d+1]+r3[d+1]) + 32768) >> 16
+				bv := (6*(r0[d+2]+r5[d+2]) - 35*(r1[d+2]+r4[d+2]) + 157*(r2[d+2]+r3[d+2]) + 32768) >> 16
+				if rv < 0 {
+					rv = 0
+				} else if rv > a {
+					rv = a
+				}
+				if gv < 0 {
+					gv = 0
+				} else if gv > a {
+					gv = a
+				}
+				if bv < 0 {
+					bv = 0
+				} else if bv > a {
+					bv = a
+				}
+				drow[d+0] = byte(rv)
+				drow[d+1] = byte(gv)
+				drow[d+2] = byte(bv)
+				drow[d+3] = byte(a)
+			}
+		}
+	})
+	return dst
 }
 
 func halveRGBA(src *image.RGBA) *image.RGBA {
@@ -638,6 +775,199 @@ func packRawPremulRGBA8(src image.Image) *image.RGBA {
 	return dst
 }
 
+// packCICP16Level0 packs src into premultiplied little-endian RGBA16_UNORM bytes (8 bytes/px).
+func packCICP16Level0(src image.Image, w, h int) []byte {
+	buf := make([]byte, w*h*8)
+	origin := src.Bounds().Min
+	switch im := src.(type) {
+	case *image.NRGBA64:
+		baseX, baseY := origin.X-im.Rect.Min.X, origin.Y-im.Rect.Min.Y
+		runRowsRange(h, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				srow := im.Pix[(baseY+y)*im.Stride+baseX*8:]
+				drow := buf[y*w*8:]
+				_ = srow[w*8-1]
+				_ = drow[w*8-1]
+				for x := 0; x < w; x++ {
+					si := x * 8
+					r16 := uint32(srow[si])<<8 | uint32(srow[si+1])
+					g16 := uint32(srow[si+2])<<8 | uint32(srow[si+3])
+					b16 := uint32(srow[si+4])<<8 | uint32(srow[si+5])
+					a16 := uint32(srow[si+6])<<8 | uint32(srow[si+7])
+					if a16 < 65535 {
+						r16 = (r16*a16 + 32767) / 65535
+						g16 = (g16*a16 + 32767) / 65535
+						b16 = (b16*a16 + 32767) / 65535
+					}
+					binary.LittleEndian.PutUint16(drow[si:], uint16(r16))
+					binary.LittleEndian.PutUint16(drow[si+2:], uint16(g16))
+					binary.LittleEndian.PutUint16(drow[si+4:], uint16(b16))
+					binary.LittleEndian.PutUint16(drow[si+6:], uint16(a16))
+				}
+			}
+		})
+	case *image.RGBA64:
+		baseX, baseY := origin.X-im.Rect.Min.X, origin.Y-im.Rect.Min.Y
+		runRowsRange(h, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				srow := im.Pix[(baseY+y)*im.Stride+baseX*8:]
+				drow := buf[y*w*8:]
+				_ = srow[w*8-1]
+				_ = drow[w*8-1]
+				for x := 0; x < w; x++ {
+					si := x * 8
+					// image.RGBA64 is already premultiplied big-endian; byte-swap directly to LE.
+					drow[si+0], drow[si+1] = srow[si+1], srow[si+0]
+					drow[si+2], drow[si+3] = srow[si+3], srow[si+2]
+					drow[si+4], drow[si+5] = srow[si+5], srow[si+4]
+					drow[si+6], drow[si+7] = srow[si+7], srow[si+6]
+				}
+			}
+		})
+	default:
+		read := radiance.StraightSampler(src)
+		runRowsRange(h, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := buf[y*w*8:]
+				for x := 0; x < w; x++ {
+					p := read(x+origin.X, y+origin.Y)
+					a := uint32(p.A)
+					r16 := (uint32(p.R)*a + 32767) / 65535
+					g16 := (uint32(p.G)*a + 32767) / 65535
+					b16 := (uint32(p.B)*a + 32767) / 65535
+					off := x * 8
+					binary.LittleEndian.PutUint16(drow[off:], uint16(r16))
+					binary.LittleEndian.PutUint16(drow[off+2:], uint16(g16))
+					binary.LittleEndian.PutUint16(drow[off+4:], uint16(b16))
+					binary.LittleEndian.PutUint16(drow[off+6:], uint16(a))
+				}
+			}
+		})
+	}
+	return buf
+}
+
+// halveRGBA16U downsamples a premultiplied LE RGBA16_UNORM buffer by 2x using separable
+// 4-tap Lanczos-2/Catmull-Rom ([-1, 9, 9, -1] / 16) in parallel L2-hot 4-row ring buffers.
+func halveRGBA16U(src []byte, w, h int) ([]byte, int, int) {
+	dw, dh := (w+1)/2, (h+1)/2
+	dst := make([]byte, dw*dh*8)
+	if w <= 0 || h <= 0 {
+		return dst, dw, dh
+	}
+	filterRow := func(sy int, out []int32) {
+		if sy < 0 {
+			sy = 0
+		} else if sy >= h {
+			sy = h - 1
+		}
+		srow := src[sy*w*8 : (sy+1)*w*8]
+		read16 := func(px int) (int32, int32, int32, int32) {
+			o := px * 8
+			return int32(binary.LittleEndian.Uint16(srow[o:])),
+				int32(binary.LittleEndian.Uint16(srow[o+2:])),
+				int32(binary.LittleEndian.Uint16(srow[o+4:])),
+				int32(binary.LittleEndian.Uint16(srow[o+6:]))
+		}
+		for x := 0; x < dw; x++ {
+			r0, g0, b0, a0 := read16(max(2*x-1, 0))
+			r1, g1, b1, a1 := read16(min(2*x, w-1))
+			r2, g2, b2, a2 := read16(min(2*x+1, w-1))
+			r3, g3, b3, a3 := read16(min(2*x+2, w-1))
+			d := x * 4
+			out[d+0] = -r0 + 9*(r1+r2) - r3
+			out[d+1] = -g0 + 9*(g1+g2) - g3
+			out[d+2] = -b0 + 9*(b1+b2) - b3
+			out[d+3] = -a0 + 9*(a1+a2) - a3
+		}
+	}
+	runRowsRange(dh, func(y0, y1 int) {
+		if y0 >= y1 {
+			return
+		}
+		stride := dw * 4
+		slab := make([]int32, stride*4)
+		r0, r1, r2, r3 := slab[0:stride], slab[stride:2*stride], slab[2*stride:3*stride], slab[3*stride:4*stride]
+		filterRow(2*y0-1, r0)
+		filterRow(2*y0, r1)
+		filterRow(2*y0+1, r2)
+		filterRow(2*y0+2, r3)
+		for y := y0; y < y1; y++ {
+			if y > y0 {
+				r0, r1, r2, r3 = r2, r3, r0, r1
+				filterRow(2*y+1, r2)
+				filterRow(2*y+2, r3)
+			}
+			drow := dst[y*dw*8 : (y+1)*dw*8]
+			for x := 0; x < dw; x++ {
+				d := x * 4
+				a := (-r0[d+3] + 9*(r1[d+3]+r2[d+3]) - r3[d+3] + 128) >> 8
+				o := x * 8
+				if a <= 0 {
+					continue
+				}
+				if a > 65535 {
+					a = 65535
+				}
+				rv := (-r0[d+0] + 9*(r1[d+0]+r2[d+0]) - r3[d+0] + 128) >> 8
+				gv := (-r0[d+1] + 9*(r1[d+1]+r2[d+1]) - r3[d+1] + 128) >> 8
+				bv := (-r0[d+2] + 9*(r1[d+2]+r2[d+2]) - r3[d+2] + 128) >> 8
+				if rv < 0 {
+					rv = 0
+				} else if rv > a {
+					rv = a
+				}
+				if gv < 0 {
+					gv = 0
+				} else if gv > a {
+					gv = a
+				}
+				if bv < 0 {
+					bv = 0
+				} else if bv > a {
+					bv = a
+				}
+				binary.LittleEndian.PutUint16(drow[o:], uint16(rv))
+				binary.LittleEndian.PutUint16(drow[o+2:], uint16(gv))
+				binary.LittleEndian.PutUint16(drow[o+4:], uint16(bv))
+				binary.LittleEndian.PutUint16(drow[o+6:], uint16(a))
+			}
+		}
+	})
+	return dst, dw, dh
+}
+
+// PrepareCICPBitmaps pre-builds crisp cascading 16-bit RGBA16_UNORM mip levels on the
+// background decode worker so opening HDR PQ/HLG photos of any resolution never stalls the UI thread.
+func (a *Asset) PrepareCICPBitmaps() {
+	if a == nil || a.BitDepth <= 8 || !hasNativeGPU16(a.Bitmap) || a.wideSource == nil {
+		return
+	}
+	w, h := a.Width, a.Height
+	if w <= 0 || h <= 0 {
+		return
+	}
+	if a.floatLevels == nil {
+		a.floatLevels = make(map[int]*ui.Bitmap)
+	}
+	buf := packCICP16Level0(a.wideSource, w, h)
+	a.floatLevels[0] = attachGPU16(a.base, buf, false)
+	pw, ph := w, h
+	for level := 1; max(pw, ph) > 1280 && (pw > 1 || ph > 1); level++ {
+		buf, pw, ph = halveRGBA16U(buf, pw, ph)
+		fallback := a.cicpFallbackForLevel(level, pw, ph)
+		a.floatLevels[level] = attachGPU16(fallback, buf, false)
+	}
+}
+
+func (a *Asset) cicpFallbackForLevel(level, dw, dh int) *image.RGBA {
+	if level > 0 && level-1 < len(a.levels) && a.levels[level-1] != nil &&
+		a.levels[level-1].Rect.Dx() == dw && a.levels[level-1].Rect.Dy() == dh {
+		return a.levels[level-1]
+	}
+	return image.NewRGBA(image.Rect(0, 0, dw, dh))
+}
+
 // CICPBitmap returns a 16-bit RGBA16_UNORM GPU texture (zero float conversion) when
 // SetGPU16 is available and source depth > 8, or the raw 8-bit CICP texture otherwise.
 func (a *Asset) CICPBitmap(shrink float64) *ui.Bitmap {
@@ -654,121 +984,22 @@ func (a *Asset) CICPBitmap(shrink float64) *ui.Bitmap {
 	}
 	src := a.wideSource
 	w, h := a.Width, a.Height
-	step := 1 << level
-	dw, dh := (w+step-1)/step, (h+step-1)/step
-	buf := make([]byte, dw*dh*8)
-	origin := src.Bounds().Min
-
-	if nrgba64, ok := src.(*image.NRGBA64); ok {
-		baseX := origin.X - nrgba64.Rect.Min.X
-		baseY := origin.Y - nrgba64.Rect.Min.Y
-		if step == 1 {
-			runRowsRange(dh, func(y0, y1 int) {
-				for y := y0; y < y1; y++ {
-					srow := nrgba64.Pix[(baseY+y)*nrgba64.Stride+baseX*8:]
-					drow := buf[y*dw*8:]
-					for x := 0; x < dw; x++ {
-						si := x * 8
-						r16 := uint32(srow[si])<<8 | uint32(srow[si+1])
-						g16 := uint32(srow[si+2])<<8 | uint32(srow[si+3])
-						b16 := uint32(srow[si+4])<<8 | uint32(srow[si+5])
-						a16 := uint32(srow[si+6])<<8 | uint32(srow[si+7])
-						if a16 < 65535 {
-							r16 = (r16*a16 + 32767) / 65535
-							g16 = (g16*a16 + 32767) / 65535
-							b16 = (b16*a16 + 32767) / 65535
-						}
-						binary.LittleEndian.PutUint16(drow[si:], uint16(r16))
-						binary.LittleEndian.PutUint16(drow[si+2:], uint16(g16))
-						binary.LittleEndian.PutUint16(drow[si+4:], uint16(b16))
-						binary.LittleEndian.PutUint16(drow[si+6:], uint16(a16))
-					}
-				}
-			})
-		} else {
-			runRowsRange(dh, func(y0, y1 int) {
-				for y := y0; y < y1; y++ {
-					bottom := min((y+1)*step, h)
-					for x := 0; x < dw; x++ {
-						var r, g, b, alpha uint64
-						right := min((x+1)*step, w)
-						for sy := y * step; sy < bottom; sy++ {
-							srow := nrgba64.Pix[(baseY+sy)*nrgba64.Stride:]
-							for sx := x * step; sx < right; sx++ {
-								si := (baseX + sx) * 8
-								r16 := uint64(srow[si])<<8 | uint64(srow[si+1])
-								g16 := uint64(srow[si+2])<<8 | uint64(srow[si+3])
-								b16 := uint64(srow[si+4])<<8 | uint64(srow[si+5])
-								a16 := uint64(srow[si+6])<<8 | uint64(srow[si+7])
-								if a16 == 65535 {
-									r += r16
-									g += g16
-									b += b16
-									alpha += 65535
-								} else if a16 > 0 {
-									r += (r16*a16 + 32767) / 65535
-									g += (g16*a16 + 32767) / 65535
-									b += (b16*a16 + 32767) / 65535
-									alpha += a16
-								}
-							}
-						}
-						n := uint64((bottom - y*step) * (right - x*step))
-						offset := (y*dw + x) * 8
-						binary.LittleEndian.PutUint16(buf[offset:], uint16((r+n/2)/n))
-						binary.LittleEndian.PutUint16(buf[offset+2:], uint16((g+n/2)/n))
-						binary.LittleEndian.PutUint16(buf[offset+4:], uint16((b+n/2)/n))
-						binary.LittleEndian.PutUint16(buf[offset+6:], uint16((alpha+n/2)/n))
-					}
-				}
-			})
-		}
-	} else {
-		read := radiance.StraightSampler(src)
-		runRowsRange(dh, func(y0, y1 int) {
-			for y := y0; y < y1; y++ {
-				for x := 0; x < dw; x++ {
-					var r, g, b, alpha uint64
-					bottom, right := min((y+1)*step, h), min((x+1)*step, w)
-					for sy := y * step; sy < bottom; sy++ {
-						for sx := x * step; sx < right; sx++ {
-							p := read(sx+origin.X, sy+origin.Y)
-							a := uint64(p.A)
-							r += (uint64(p.R)*a + 32767) / 65535
-							g += (uint64(p.G)*a + 32767) / 65535
-							b += (uint64(p.B)*a + 32767) / 65535
-							alpha += a
-						}
-					}
-					n := uint64((bottom - y*step) * (right - x*step))
-					offset := (y*dw + x) * 8
-					binary.LittleEndian.PutUint16(buf[offset:], uint16((r+n/2)/n))
-					binary.LittleEndian.PutUint16(buf[offset+2:], uint16((g+n/2)/n))
-					binary.LittleEndian.PutUint16(buf[offset+4:], uint16((b+n/2)/n))
-					binary.LittleEndian.PutUint16(buf[offset+6:], uint16((alpha+n/2)/n))
-				}
-			}
-		})
-	}
-
-	// On GPU16 backends D3D11 uploads RGBA16U directly and ignores the 8-bit fallback pixels,
-	// so reuse a.base / a.levels instead of re-packing every pixel via packRawPremulRGBA8.
-	fallback := a.base
-	if level > 0 {
-		a.DisplayBitmap(float64(step))
-		if level-1 < len(a.levels) {
-			fallback = a.levels[level-1]
-		}
-	}
-	if fallback == nil {
-		fallback = a.rawCICPBitmapFrame(level, step)
-	}
-	bmp := attachGPU16(fallback, buf, false)
+	buf := packCICP16Level0(src, w, h)
+	pw, ph := w, h
 	if a.floatLevels == nil {
 		a.floatLevels = make(map[int]*ui.Bitmap)
 	}
-	a.floatLevels[level] = bmp
-	return bmp
+	if a.floatLevels[0] == nil {
+		a.floatLevels[0] = attachGPU16(a.base, buf, false)
+	}
+	for l := 1; l <= level; l++ {
+		buf, pw, ph = halveRGBA16U(buf, pw, ph)
+		if a.floatLevels[l] == nil {
+			fallback := a.cicpFallbackForLevel(l, pw, ph)
+			a.floatLevels[l] = attachGPU16(fallback, buf, false)
+		}
+	}
+	return a.floatLevels[level]
 }
 
 func (a *Asset) rawCICPBitmapFrame(level, step int) *image.RGBA {
@@ -788,8 +1019,122 @@ func (a *Asset) rawCICPBitmapFrame(level, step int) *image.RGBA {
 	return a.rawCICP.base
 }
 
+func packLinearFP16(r, g, b, al []float32, w, h int) []byte {
+	buf := make([]byte, w*h*8)
+	hasA := al != nil
+	runRowsRange(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			rowOff := y * w * 8
+			baseIdx := y * w
+			for x := 0; x < w; x++ {
+				i := baseIdx + x
+				off := rowOff + x*8
+				aVal := float32(1)
+				if hasA {
+					aVal = min(max(al[i], 0), 1)
+				}
+				binary.LittleEndian.PutUint16(buf[off:], radiance.Half(r[i]))
+				binary.LittleEndian.PutUint16(buf[off+2:], radiance.Half(g[i]))
+				binary.LittleEndian.PutUint16(buf[off+4:], radiance.Half(b[i]))
+				binary.LittleEndian.PutUint16(buf[off+6:], radiance.Half(aVal))
+			}
+		}
+	})
+	return buf
+}
+
+func halveLinearFloat(sr, sg, sb, sa []float32, w, h int) (dr, dg, db, da []float32, dw, dh int) {
+	dw, dh = (w+1)/2, (h+1)/2
+	dr = make([]float32, dw*dh)
+	dg = make([]float32, dw*dh)
+	db = make([]float32, dw*dh)
+	hasA := sa != nil
+	if hasA {
+		da = make([]float32, dw*dh)
+	}
+	const inv16 = float32(1.0 / 16.0)
+	filterPlane := func(src []float32, sy int, out []float32) {
+		if sy < 0 {
+			sy = 0
+		} else if sy >= h {
+			sy = h - 1
+		}
+		srow := src[sy*w : (sy+1)*w]
+		for x := 0; x < dw; x++ {
+			i0 := max(2*x-1, 0)
+			i1 := min(2*x, w-1)
+			i2 := min(2*x+1, w-1)
+			i3 := min(2*x+2, w-1)
+			out[x] = (-srow[i0] + 9*(srow[i1]+srow[i2]) - srow[i3]) * inv16
+		}
+	}
+	halveOne := func(src, dst []float32, clampMax1 bool) {
+		runRowsRange(dh, func(y0, y1 int) {
+			if y0 >= y1 {
+				return
+			}
+			slab := make([]float32, dw*4)
+			r0, r1, r2, r3 := slab[0:dw], slab[dw:2*dw], slab[2*dw:3*dw], slab[3*dw:4*dw]
+			filterPlane(src, 2*y0-1, r0)
+			filterPlane(src, 2*y0, r1)
+			filterPlane(src, 2*y0+1, r2)
+			filterPlane(src, 2*y0+2, r3)
+			for y := y0; y < y1; y++ {
+				if y > y0 {
+					r0, r1, r2, r3 = r2, r3, r0, r1
+					filterPlane(src, 2*y+1, r2)
+					filterPlane(src, 2*y+2, r3)
+				}
+				drow := dst[y*dw : (y+1)*dw]
+				for x := 0; x < dw; x++ {
+					v := (-r0[x] + 9*(r1[x]+r2[x]) - r3[x]) * inv16
+					if v < 0 {
+						v = 0
+					} else if clampMax1 && v > 1 {
+						v = 1
+					}
+					drow[x] = v
+				}
+			}
+		})
+	}
+	halveOne(sr, dr, false)
+	halveOne(sg, dg, false)
+	halveOne(sb, db, false)
+	if hasA {
+		halveOne(sa, da, true)
+	}
+	return dr, dg, db, da, dw, dh
+}
+
+// PrepareFloatBitmaps pre-packs crisp cascading FP16 mip levels on the background decode worker
+// so opening high-resolution OpenEXR files never stalls the UI thread.
+func (a *Asset) PrepareFloatBitmaps() {
+	if a == nil || a.Linear == nil || !hasNativeGPU16(a.Bitmap) {
+		return
+	}
+	lin := a.Linear
+	w, h := a.Width, a.Height
+	if w <= 0 || h <= 0 {
+		return
+	}
+	if a.floatLevels == nil {
+		a.floatLevels = make(map[int]*ui.Bitmap)
+	}
+	buf0 := packLinearFP16(lin.R, lin.G, lin.B, lin.A, w, h)
+	a.floatLevels[0] = attachGPU16(a.base, buf0, true)
+	pr, pg, pb, pa := lin.R, lin.G, lin.B, lin.A
+	pw, ph := w, h
+	for level := 1; max(pw, ph) > 1280 && (pw > 1 || ph > 1); level++ {
+		pr, pg, pb, pa, pw, ph = halveLinearFloat(pr, pg, pb, pa, pw, ph)
+		buf := packLinearFP16(pr, pg, pb, pa, pw, ph)
+		fallback := a.cicpFallbackForLevel(level, pw, ph)
+		a.floatLevels[level] = attachGPU16(fallback, buf, true)
+	}
+}
+
 // FloatBitmap packs linear FP16 texels (OpenEXR) for the requested mip level.
-// Level 0 is pre-packed on the background decode worker so the UI thread never blocks.
+// Fit levels are pre-packed on the background decode worker so the UI thread never blocks.
 func (a *Asset) FloatBitmap(shrink float64) *ui.Bitmap {
 	level := 0
 	for shrink >= 2 && (a.Width>>level > 1 || a.Height>>level > 1) {
