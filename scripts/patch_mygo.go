@@ -7,11 +7,17 @@
 package main
 
 import (
+	"bytes"
+	"compress/flate"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -53,7 +59,11 @@ func run() error {
 
 	sum := sha256.New()
 	sum.Write([]byte(mod.Version + "\n"))
+	sum.Write([]byte("d3d11-flate-v1\n"))
 	sum.Write(patchBytes)
+	if selfBytes, err := os.ReadFile("scripts/patch_mygo.go"); err == nil {
+		sum.Write(selfBytes)
+	}
 	digest := hex.EncodeToString(sum.Sum(nil))[:16]
 
 	cacheBase, err := os.UserCacheDir()
@@ -70,6 +80,10 @@ func run() error {
 			return err
 		}
 		if err := applyUnifiedDiff(targetDir, string(patchBytes)); err != nil {
+			_ = os.RemoveAll(targetDir)
+			return err
+		}
+		if err := compressD3D11Shaders(targetDir); err != nil {
 			_ = os.RemoveAll(targetDir)
 			return err
 		}
@@ -281,4 +295,223 @@ func parseHunkOldStart(hdr string) (int, error) {
 		oldSpec = oldSpec[:comma]
 	}
 	return strconv.Atoi(oldSpec)
+}
+
+type d3d11ClassEntry struct {
+	classes uint32
+	vsName  string
+	psName  string
+}
+
+// compressD3D11Shaders rewrites internal/gpu/d3d11/shaders.go in targetDir so
+// all precompiled DXBC byte slices are stored in a single DEFLATE stream and
+// lazily inflated once on first GPU shader load.
+func compressD3D11Shaders(targetDir string) error {
+	shadersPath := filepath.Join(targetDir, "internal", "gpu", "d3d11", "shaders.go")
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, shadersPath, nil, 0)
+	if err != nil {
+		return fmt.Errorf("parse d3d11/shaders.go: %w", err)
+	}
+
+	var shaderSum string
+	blobs := make(map[string][]byte)
+	var classes []d3d11ClassEntry
+
+	for _, decl := range file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok || len(vs.Names) != 1 || len(vs.Values) != 1 {
+				continue
+			}
+			name := vs.Names[0].Name
+			val := vs.Values[0]
+
+			if gd.Tok == token.CONST && name == "shaderSum" {
+				bl, ok := val.(*ast.BasicLit)
+				if !ok || bl.Kind != token.STRING {
+					return errors.New("d3d11/shaders.go: unexpected shaderSum literal")
+				}
+				s, err := strconv.Unquote(bl.Value)
+				if err != nil {
+					return fmt.Errorf("d3d11/shaders.go: unquote shaderSum: %w", err)
+				}
+				shaderSum = s
+				continue
+			}
+
+			if gd.Tok != token.VAR {
+				continue
+			}
+			cl, ok := val.(*ast.CompositeLit)
+			if !ok {
+				continue
+			}
+
+			if name == "classShaders" {
+				for _, elt := range cl.Elts {
+					item, ok := elt.(*ast.CompositeLit)
+					if !ok || len(item.Elts) != 3 {
+						return errors.New("d3d11/shaders.go: unexpected classShaders entry")
+					}
+					maskLit, ok := item.Elts[0].(*ast.BasicLit)
+					if !ok {
+						return errors.New("d3d11/shaders.go: unexpected classShaders mask")
+					}
+					mask, err := strconv.ParseUint(maskLit.Value, 0, 32)
+					if err != nil {
+						return fmt.Errorf("d3d11/shaders.go: parse classShaders mask: %w", err)
+					}
+					vsIdent, ok1 := item.Elts[1].(*ast.Ident)
+					psIdent, ok2 := item.Elts[2].(*ast.Ident)
+					if !ok1 || !ok2 {
+						return errors.New("d3d11/shaders.go: unexpected classShaders shader identifier")
+					}
+					classes = append(classes, d3d11ClassEntry{
+						classes: uint32(mask),
+						vsName:  vsIdent.Name,
+						psName:  psIdent.Name,
+					})
+				}
+				continue
+			}
+
+			if isByteSliceType(cl.Type) {
+				b := make([]byte, 0, len(cl.Elts))
+				for _, elt := range cl.Elts {
+					bl, ok := elt.(*ast.BasicLit)
+					if !ok {
+						return fmt.Errorf("d3d11/shaders.go: non-literal byte in %s", name)
+					}
+					v, err := strconv.ParseUint(bl.Value, 0, 8)
+					if err != nil {
+						return fmt.Errorf("d3d11/shaders.go: parse byte in %s: %w", name, err)
+					}
+					b = append(b, byte(v))
+				}
+				blobs[name] = b
+			}
+		}
+	}
+
+	if shaderSum == "" {
+		return errors.New("d3d11/shaders.go: shaderSum not found")
+	}
+	coreNames := []string{"vertexShader", "pixelShader", "passVertexShader", "downShader", "blurShader"}
+	orderedNames := make([]string, 0, len(coreNames)+2*len(classes))
+	orderedNames = append(orderedNames, coreNames...)
+	for _, c := range classes {
+		orderedNames = append(orderedNames, c.vsName, c.psName)
+	}
+
+	var raw bytes.Buffer
+	spans := make([][2]int, len(orderedNames))
+	for i, name := range orderedNames {
+		data, ok := blobs[name]
+		if !ok || len(data) == 0 {
+			return fmt.Errorf("d3d11/shaders.go: missing shader blob %s", name)
+		}
+		spans[i] = [2]int{raw.Len(), len(data)}
+		raw.Write(data)
+	}
+
+	var compressed bytes.Buffer
+	fw, err := flate.NewWriter(&compressed, flate.BestCompression)
+	if err != nil {
+		return fmt.Errorf("compress d3d11 shaders: %w", err)
+	}
+	if _, err := fw.Write(raw.Bytes()); err != nil {
+		return fmt.Errorf("compress d3d11 shaders: %w", err)
+	}
+	if err := fw.Close(); err != nil {
+		return fmt.Errorf("compress d3d11 shaders: %w", err)
+	}
+
+	// Verify round-trip integrity before writing patched shaders.go.
+	fr := flate.NewReader(bytes.NewReader(compressed.Bytes()))
+	inflated, err := io.ReadAll(fr)
+	_ = fr.Close()
+	if err != nil || !bytes.Equal(inflated, raw.Bytes()) {
+		return errors.New("compress d3d11 shaders: round-trip verification failed")
+	}
+
+	var out strings.Builder
+	out.WriteString("// Code generated by patch_mygo.go (DEFLATE-compressed DXBC); DO NOT EDIT.\n\n")
+	out.WriteString("//go:build windows\n\n")
+	out.WriteString("package d3d11\n\n")
+	out.WriteString("import (\n\t\"compress/flate\"\n\t\"io\"\n\t\"strings\"\n\t\"sync\"\n)\n\n")
+	fmt.Fprintf(&out, "const shaderSum = %q\n\n", shaderSum)
+
+	out.WriteString("var classShaders = []classShader{\n")
+	for _, c := range classes {
+		fmt.Fprintf(&out, "\t{classes: %d},\n", c.classes)
+	}
+	out.WriteString("}\n\n")
+
+	fmt.Fprintf(&out, "var shaderSpans = [%d][2]int{\n", len(spans))
+	for _, sp := range spans {
+		fmt.Fprintf(&out, "\t{%d, %d},\n", sp[0], sp[1])
+	}
+	out.WriteString("}\n\n")
+
+	out.WriteString("const compressedShaders = \"")
+	const hexDigits = "0123456789abcdef"
+	cb := compressed.Bytes()
+	out.Grow(len(cb) * 4)
+	for _, b := range cb {
+		out.WriteString("\\x")
+		out.WriteByte(hexDigits[b>>4])
+		out.WriteByte(hexDigits[b&0x0f])
+	}
+	out.WriteString("\"\n\n")
+
+	out.WriteString(`var (
+	inflatedOnce sync.Once
+	inflatedData []byte
+)
+
+func inflatedDXBC() []byte {
+	inflatedOnce.Do(func() {
+		r := flate.NewReader(strings.NewReader(compressedShaders))
+		b, err := io.ReadAll(r)
+		_ = r.Close()
+		if err != nil {
+			panic("d3d11: inflate shaders: " + err.Error())
+		}
+		inflatedData = b
+	})
+	return inflatedData
+}
+
+func coreShaderCode() shaders {
+	b := inflatedDXBC()
+	s := func(i int) []byte {
+		off, n := shaderSpans[i][0], shaderSpans[i][1]
+		return b[off : off+n]
+	}
+	return shaders{s(0), s(1), s(2), s(3), s(4)}
+}
+
+func classShaderCode(idx int) (vs, ps []byte) {
+	b := inflatedDXBC()
+	v := shaderSpans[5+2*idx]
+	p := shaderSpans[5+2*idx+1]
+	return b[v[0] : v[0]+v[1]], b[p[0] : p[0]+p[1]]
+}
+`)
+
+	return os.WriteFile(shadersPath, []byte(out.String()), 0o644)
+}
+
+func isByteSliceType(expr ast.Expr) bool {
+	at, ok := expr.(*ast.ArrayType)
+	if !ok || at.Len != nil {
+		return false
+	}
+	id, ok := at.Elt.(*ast.Ident)
+	return ok && id.Name == "byte"
 }

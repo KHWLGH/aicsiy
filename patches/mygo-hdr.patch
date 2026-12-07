@@ -65,7 +65,7 @@
  // stays, as a spinner's: unless something else changed meanwhile, the next
 --- a/internal/gpu/d3d11/d3d11.go
 +++ b/internal/gpu/d3d11/d3d11.go
-@@ -281,6 +281,7 @@ type canvasTexture struct {
+@@ -281,6 +281,7 @@
  
  // Renderer draws scenes into a window.
  type Renderer struct {
@@ -73,7 +73,7 @@
  	hwnd uintptr
  	// dev is the device the renderers share (shared.go), whose objects
  	// device, ctx, ctx1, factory, the shaders, the input layout, the states
-@@ -542,6 +543,10 @@ func (r *Renderer) settleDue() bool {
+@@ -542,6 +543,10 @@
  // buffers makes the swap chain n buffers of bw×bh pixels, which shows w×h
  // of them.
  func (r *Renderer) buffers(w, h, bw, bh, n int) error {
@@ -84,7 +84,7 @@
  	free(&r.rtv)
  	r.held = false
  	if r.uncapped {
-@@ -625,6 +630,15 @@ func (r *Renderer) viewBuffers(w, h, bw, bh int) error {
+@@ -625,6 +630,15 @@
  	if hr := call(r.device, devCreateRenderTargetView, back, 0, uintptr(unsafe.Pointer(&r.rtv))); failed(hr) {
  		return fmt.Errorf("d3d11: cannot create the render target view: %#x", uint32(hr))
  	}
@@ -100,7 +100,7 @@
  	r.w, r.h = w, h
  	return nil
  }
-@@ -819,6 +833,8 @@ func (r *Renderer) Release() {
+@@ -819,6 +833,8 @@
  	}
  	r.pending, r.refreshing, r.wake, r.unpresented = false, false, nil, false
  	r.gaveUp = false
@@ -109,7 +109,7 @@
  	r.lat.release()
  	r.cost.release()
  	r.b.Release()
-@@ -938,7 +954,13 @@ func (r *Renderer) imageView(img *scene.Image) uintptr {
+@@ -938,7 +954,13 @@
  			return 0
  		}
  		t = &texture{}
@@ -124,7 +124,7 @@
  			return 0
  		}
  		t.ver = img.Version()
-@@ -1131,6 +1153,9 @@ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
+@@ -1131,6 +1153,9 @@
  	if err := r.drawBuilt(built, &r.b, r.rtv, part); err != nil {
  		return false, err
  	}
@@ -134,7 +134,8 @@
  	if r.ctx1 != 0 {
  		r.diff.Remember(s)
  		r.pipelines.Remember()
-@@ -1286,9 +1311,16 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, rtv uintptr, part *
+@@ -1285,9 +1310,16 @@
+ 		}
  		if bt.Backdrop != 0 {
  			// The effect shows what is drawn so far.
 -			r.readBackdrop(b.Backdrops[bt.Backdrop-1])
@@ -153,7 +154,21 @@
  		}
  		if wantVS != vs {
  			vs = wantVS
-@@ -1581,9 +1613,9 @@ func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
+@@ -1393,9 +1425,12 @@
+ 		p := r.classes[s.classes]
+ 		if p == nil {
+ 			p = &classPipe{dual: s.classes&(1<<gpu.ClassSubpixel) != 0}
+-			vs, ps, err := s.vs, s.ps, error(nil)
++			var vs, ps []byte
++			var err error
+ 			if r.compileClasses {
+ 				vs, ps, err = compileClass(s.classes)
++			} else {
++				vs, ps = classShaderCode(i)
+ 			}
+ 			if err == nil && (failed(call(r.device, devCreateVertexShader, uintptr(unsafe.Pointer(&vs[0])), uintptr(len(vs)), 0, uintptr(unsafe.Pointer(&p.vs)))) ||
+ 				failed(call(r.device, devCreatePixelShader, uintptr(unsafe.Pointer(&ps[0])), uintptr(len(ps)), 0, uintptr(unsafe.Pointer(&p.ps))))) {
+@@ -1581,8 +1616,8 @@
  func (r *Renderer) readBackdrop(bk scene.Backdrop) {
  	ctx := r.ctx
  	// No texture drawn into may be bound for reading.
@@ -164,10 +179,7 @@
  	var back uintptr
  	call(r.drawing, viewGetResource, uintptr(unsafe.Pointer(&back)))
  	from := box{Left: uint32(bk.Area.Min.X), Top: uint32(bk.Area.Min.Y), Right: uint32(bk.Area.Max.X), Bottom: uint32(bk.Area.Max.Y), Back: 1}
- 	call(ctx, ctxCopySubresourceRegion, r.grab.tex, 0, 0, 0, 0, back, 0, uintptr(unsafe.Pointer(&from)))
- 	free(&back)
-@@ -1599,6 +1631,20 @@ func (r *Renderer) readBackdrop(bk scene.Backdrop) {
- 		r.pass(r.blurPS, r.backdrop[1].srv, &r.backdrop[0], w, h, gpu.BlurPass(bk, [2]int32{0, 1}))
+@@ -1600,6 +1635,20 @@
  	}
  }
  
@@ -188,7 +200,7 @@
  // pass draws ps into the w×h texels at the start of dst, reading src.
  func (r *Renderer) pass(ps, src uintptr, dst *texture, w, h int, p gpu.Pass) {
  	ctx := r.ctx
-@@ -1651,6 +1697,9 @@ func (r *Renderer) newTarget(t *texture, w, h int, drawn bool) error {
+@@ -1651,6 +1700,9 @@
  	*t = texture{}
  	desc := texture2DDesc{Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1, Format: formatB8G8R8A8Unorm, SampleCount: 1,
  		Usage: usageDefault, BindFlags: bindShaderResource}
@@ -625,3 +637,1169 @@
 +func (s *Shader) Compiled() bool {
 +	return s != nil && s.fx != nil && d3d11.EffectCompiled(s.fx.HLSL.Source)
 +}
+--- a/internal/gpu/d3d11/shader.go
++++ b/internal/gpu/d3d11/shader.go
+@@ -93,7 +93,7 @@
+ // with the compiler Windows has.
+ func shaderCode() (code shaders, err error) {
+ 	if sourceSum() == shaderSum && !compileShaders {
+-		return shaders{vertexShader, pixelShader, passVertexShader, downShader, blurShader}, nil
++		return coreShaderCode(), nil
+ 	}
+ 	for _, f := range []struct {
+ 		code          *[]byte
+--- /dev/null
++++ b/ui/precompiled_shader.go
+@@ -0,0 +1,112 @@
++package ui
++
++import (
++	"math"
++
++	"github.com/egoist/mygo/internal/scene"
++)
++
++// PrecompiledShaderSpec describes a GPU fragment shader compiled ahead of time
++// so callers can draw it via Painter.ShaderEffect without importing ui/shader.
++type PrecompiledShaderSpec struct {
++	Name     string
++	HLSL     string
++	DXBC     []byte // optional; if non-empty with matching DXBCSum, skips PrecompileEffect
++	DXBCSum  string
++	Lanes    []int32
++	CBSize   int
++	Words    int
++	Backdrop bool
++}
++
++// PrecompiledShader draws a precompiled GPU shader through Painter.ShaderEffect.
++type PrecompiledShader struct {
++	fx       *scene.Effect
++	words    int
++	backdrop bool
++}
++
++// Bridge uniform word offsets matching mygo/ui/shader.
++const (
++	precompiledMaxImages     = 4
++	precompiledBackdropImage = 2
++	precompiledScaleWord     = 2*precompiledMaxImages + 2
++	precompiledInsetWord     = precompiledScaleWord + 1
++	precompiledRow0Word      = precompiledInsetWord + 2
++	precompiledRow1Word      = precompiledRow0Word + 3
++	precompiledAreaWord      = precompiledRow1Word + 3
++	precompiledInstanceWord  = precompiledAreaWord + 4
++	precompiledBridgeWords   = precompiledInstanceWord + 20
++)
++
++// NewPrecompiledShader constructs a PrecompiledShader from spec and triggers
++// background HLSL compilation on Windows when precompiled DXBC is absent or stale.
++func NewPrecompiledShader(spec PrecompiledShaderSpec) *PrecompiledShader {
++	lanes := append([]int32(nil), spec.Lanes...)
++	dxbc := append([]byte(nil), spec.DXBC...)
++	fx := &scene.Effect{
++		Name:     spec.Name,
++		Backdrop: spec.Backdrop,
++		HLSL: scene.EffectCode{
++			Source:   spec.HLSL,
++			Compiled: dxbc,
++			Sum:      spec.DXBCSum,
++		},
++		Shader: &scene.ShaderLayout{
++			Lanes: lanes,
++			Size:  spec.CBSize,
++		},
++	}
++	words := spec.Words
++	if words < precompiledBridgeWords {
++		words = precompiledBridgeWords
++	}
++	s := &PrecompiledShader{
++		fx:       fx,
++		words:    words,
++		backdrop: spec.Backdrop,
++	}
++	precompileShaderEffect(fx)
++	return s
++}
++
++// Compiled reports whether s's GPU shader bytecode is ready without blocking.
++func (s *PrecompiledShader) Compiled() bool {
++	return s != nil && precompiledShaderCompiled(s.fx)
++}
++
++// Draw fills r with s, populating MyGo's 43 bridge words and copying user
++// uniform words from allWords[43:].
++func (s *PrecompiledShader) Draw(p *Painter, r Rect, radius, backdropBlur float32, allWords []uint32, images [4]*Bitmap) {
++	if s == nil || s.fx == nil || p == nil {
++		return
++	}
++	words := p.EffectWords(s.words)
++	if len(allWords) > precompiledBridgeWords {
++		copy(words[precompiledBridgeWords:], allWords[precompiledBridgeWords:])
++	}
++	for i, b := range images {
++		if b != nil {
++			w, h := b.Size()
++			words[2*i], words[2*i+1] = math.Float32bits(float32(w)), math.Float32bits(float32(h))
++		}
++	}
++	words[precompiledScaleWord-2], words[precompiledScaleWord-1] = math.Float32bits(r.W), math.Float32bits(r.H)
++	words[precompiledScaleWord] = math.Float32bits(p.Scale())
++	var blur float32
++	if s.backdrop {
++		blur = max(backdropBlur, 0) * p.Scale()
++		bk := p.EffectBackdrop(r, blur, Point{})
++		i := precompiledBackdropImage
++		words[2*i], words[2*i+1] = math.Float32bits(float32(bk.W)), math.Float32bits(float32(bk.H))
++		for k, x := range bk.ToFrame[0] {
++			words[precompiledRow0Word+k] = math.Float32bits(x)
++		}
++		for k, x := range bk.ToFrame[1] {
++			words[precompiledRow1Word+k] = math.Float32bits(x)
++		}
++		words[precompiledAreaWord], words[precompiledAreaWord+1], words[precompiledAreaWord+2] =
++			math.Float32bits(bk.Origin[0]), math.Float32bits(bk.Origin[1]), math.Float32bits(bk.Down)
++	}
++	p.ShaderEffect(s.fx, r, radius, ShaderInput{Uniforms: words, Images: images, Blur: blur})
++}
+--- /dev/null
++++ b/ui/precompiled_shader_windows.go
+@@ -0,0 +1,33 @@
++//go:build windows
++
++package ui
++
++import (
++	"github.com/egoist/mygo/internal/gpu"
++	"github.com/egoist/mygo/internal/gpu/d3d11"
++	"github.com/egoist/mygo/internal/scene"
++)
++
++func precompiledDXBCValid(fx *scene.Effect) bool {
++	if fx == nil || len(fx.HLSL.Compiled) == 0 || fx.HLSL.Sum == "" {
++		return false
++	}
++	return fx.HLSL.Sum == gpu.SourceSum(d3d11.EffectSource(fx.HLSL.Source))
++}
++
++func precompileShaderEffect(fx *scene.Effect) {
++	if fx == nil || fx.HLSL.Source == "" || precompiledDXBCValid(fx) {
++		return
++	}
++	d3d11.PrecompileEffect(fx.HLSL.Source)
++}
++
++func precompiledShaderCompiled(fx *scene.Effect) bool {
++	if fx == nil {
++		return false
++	}
++	if precompiledDXBCValid(fx) {
++		return true
++	}
++	return fx.HLSL.Source != "" && d3d11.EffectCompiled(fx.HLSL.Source)
++}
+--- /dev/null
++++ b/ui/precompiled_shader_other.go
+@@ -0,0 +1,9 @@
++//go:build !windows
++
++package ui
++
++import "github.com/egoist/mygo/internal/scene"
++
++func precompileShaderEffect(*scene.Effect) {}
++
++func precompiledShaderCompiled(fx *scene.Effect) bool { return fx != nil }
+--- a/ui/shader/shader.go
++++ b/ui/shader/shader.go
+@@ -637,3 +637,23 @@
+ // white is the color the shapes a shader fills are painted with, whose
+ // coverage it multiplies.
+ var white = ui.Color{R: 255, G: 255, B: 255, A: 255}
++
++// ExportPrecompiled returns the compiled HLSL source, constant-buffer lane
++// offsets, constant-buffer size, total uniform word count, backdrop flag, and
++// non-internal uniform word offsets of s.
++func (s *Shader) ExportPrecompiled() (hlsl string, lanes []int32, cbSize int, words int, backdrop bool, uniforms map[string]int) {
++	if s == nil || s.fx == nil {
++		return "", nil, 0, 0, false, nil
++	}
++	if s.fx.Shader != nil {
++		lanes = append([]int32(nil), s.fx.Shader.Lanes...)
++		cbSize = s.fx.Shader.Size
++	}
++	uniforms = make(map[string]int, len(s.uniforms))
++	for name, u := range s.uniforms {
++		if len(name) > 0 && name[0] != '_' {
++			uniforms[name] = u.word
++		}
++	}
++	return s.fx.HLSL.Source, lanes, cbSize, s.words, s.backdrop, uniforms
++}
+--- a/internal/text/dwrite_windows.go
++++ b/internal/text/dwrite_windows.go
+@@ -19,7 +19,6 @@
+ 
+ 	"github.com/ebitengine/purego"
+ 	"github.com/egoist/mygo/internal/scene"
+-	"golang.org/x/text/width"
+ )
+ 
+ // DirectWrite lays out paragraphs with IDWriteTextLayout, which finds the
+@@ -1636,7 +1635,7 @@
+ 	if utf16.IsSurrogate(r) && len(u16) > 1 {
+ 		r = utf16.DecodeRune(r, rune(u16[1]))
+ 	}
+-	return r >= 0x1F1E6 && r <= 0x1F1FF || width.LookupRune(r).Kind() == width.EastAsianWide
++	return r >= 0x1F1E6 && r <= 0x1F1FF || isEastAsianWide(r)
+ }
+ 
+ // textGlyph returns the font and glyph that draw glyph id of a run of a
+@@ -2200,3 +2199,55 @@
+ 
+ // releaseFonts releases the faces of the Fonts nothing refers to.
+ func (e *dwrite) releaseFonts() { e.releaseDead(release) }
++
++// eastAsianWideRanges lists the exact contiguous Unicode East Asian Wide
++// ranges matching golang.org/x/text/width.EastAsianWide.
++var eastAsianWideRanges = [...][2]rune{
++	{0x1100, 0x115F}, {0x231A, 0x231B}, {0x2329, 0x232A}, {0x23E9, 0x23EC},
++	{0x23F0, 0x23F0}, {0x23F3, 0x23F3}, {0x25FD, 0x25FE}, {0x2614, 0x2615},
++	{0x2630, 0x2637}, {0x2648, 0x2653}, {0x267F, 0x267F}, {0x268A, 0x268F},
++	{0x2693, 0x2693}, {0x26A1, 0x26A1}, {0x26AA, 0x26AB}, {0x26BD, 0x26BE},
++	{0x26C4, 0x26C5}, {0x26CE, 0x26CE}, {0x26D4, 0x26D4}, {0x26EA, 0x26EA},
++	{0x26F2, 0x26F3}, {0x26F5, 0x26F5}, {0x26FA, 0x26FA}, {0x26FD, 0x26FD},
++	{0x2705, 0x2705}, {0x270A, 0x270B}, {0x2728, 0x2728}, {0x274C, 0x274C},
++	{0x274E, 0x274E}, {0x2753, 0x2755}, {0x2757, 0x2757}, {0x2795, 0x2797},
++	{0x27B0, 0x27B0}, {0x27BF, 0x27BF}, {0x2B1B, 0x2B1C}, {0x2B50, 0x2B50},
++	{0x2B55, 0x2B55}, {0x2E80, 0x2E99}, {0x2E9B, 0x2EF3}, {0x2F00, 0x2FD5},
++	{0x2FF0, 0x2FFF}, {0x3001, 0x303E}, {0x3041, 0x3096}, {0x3099, 0x30FF},
++	{0x3105, 0x312F}, {0x3131, 0x318E}, {0x3190, 0x31E5}, {0x31EF, 0x321E},
++	{0x3220, 0x3247}, {0x3250, 0xA48C}, {0xA490, 0xA4C6}, {0xA960, 0xA97C},
++	{0xAC00, 0xD7A3}, {0xF900, 0xFAFF}, {0xFE10, 0xFE19}, {0xFE30, 0xFE52},
++	{0xFE54, 0xFE66}, {0xFE68, 0xFE6B}, {0x16FE0, 0x16FE4}, {0x16FF0, 0x16FF6},
++	{0x17000, 0x18CD5}, {0x18CFF, 0x18D1E}, {0x18D80, 0x18DF2}, {0x1AFF0, 0x1AFF3},
++	{0x1AFF5, 0x1AFFB}, {0x1AFFD, 0x1AFFE}, {0x1B000, 0x1B122}, {0x1B132, 0x1B132},
++	{0x1B150, 0x1B152}, {0x1B155, 0x1B155}, {0x1B164, 0x1B167}, {0x1B170, 0x1B2FB},
++	{0x1D300, 0x1D356}, {0x1D360, 0x1D376}, {0x1F004, 0x1F004}, {0x1F0CF, 0x1F0CF},
++	{0x1F18E, 0x1F18E}, {0x1F191, 0x1F19A}, {0x1F200, 0x1F202}, {0x1F210, 0x1F23B},
++	{0x1F240, 0x1F248}, {0x1F250, 0x1F251}, {0x1F260, 0x1F265}, {0x1F300, 0x1F320},
++	{0x1F32D, 0x1F335}, {0x1F337, 0x1F37C}, {0x1F37E, 0x1F393}, {0x1F3A0, 0x1F3CA},
++	{0x1F3CF, 0x1F3D3}, {0x1F3E0, 0x1F3F0}, {0x1F3F4, 0x1F3F4}, {0x1F3F8, 0x1F43E},
++	{0x1F440, 0x1F440}, {0x1F442, 0x1F4FC}, {0x1F4FF, 0x1F53D}, {0x1F54B, 0x1F54E},
++	{0x1F550, 0x1F567}, {0x1F57A, 0x1F57A}, {0x1F595, 0x1F596}, {0x1F5A4, 0x1F5A4},
++	{0x1F5FB, 0x1F64F}, {0x1F680, 0x1F6C5}, {0x1F6CC, 0x1F6CC}, {0x1F6D0, 0x1F6D2},
++	{0x1F6D5, 0x1F6D8}, {0x1F6DC, 0x1F6DF}, {0x1F6EB, 0x1F6EC}, {0x1F6F4, 0x1F6FC},
++	{0x1F7E0, 0x1F7EB}, {0x1F7F0, 0x1F7F0}, {0x1F90C, 0x1F93A}, {0x1F93C, 0x1F945},
++	{0x1F947, 0x1F9FF}, {0x1FA70, 0x1FA7C}, {0x1FA80, 0x1FA8A}, {0x1FA8E, 0x1FAC6},
++	{0x1FAC8, 0x1FAC8}, {0x1FACD, 0x1FADC}, {0x1FADF, 0x1FAEA}, {0x1FAEF, 0x1FAF8},
++	{0x20000, 0x3FFFF},
++}
++
++func isEastAsianWide(r rune) bool {
++	lo, hi := 0, len(eastAsianWideRanges)
++	for lo < hi {
++		mid := int(uint(lo+hi) >> 1)
++		rg := eastAsianWideRanges[mid]
++		if r < rg[0] {
++			hi = mid
++		} else if r > rg[1] {
++			lo = mid + 1
++		} else {
++			return true
++		}
++	}
++	return false
++}
+--- a/bridge.go
++++ b/bridge.go
+@@ -1,4 +1,4 @@
+-//go:build !js
++//go:build !js && !mygo_nowebview
+ 
+ package mygo
+ 
+--- a/ipc.go
++++ b/ipc.go
+@@ -1,4 +1,4 @@
+-//go:build !js
++//go:build !js && !mygo_nowebview
+ 
+ package mygo
+ 
+--- a/channel.go
++++ b/channel.go
+@@ -1,4 +1,4 @@
+-//go:build !js
++//go:build !js && !mygo_nowebview
+ 
+ package mygo
+ 
+--- a/protocol.go
++++ b/protocol.go
+@@ -1,4 +1,4 @@
+-//go:build !js
++//go:build !js && !mygo_nowebview
+ 
+ package mygo
+ 
+--- a/typescript.go
++++ b/typescript.go
+@@ -1,4 +1,4 @@
+-//go:build !js
++//go:build !js && !mygo_nowebview
+ 
+ package mygo
+ 
+--- a/updater.go
++++ b/updater.go
+@@ -1,4 +1,4 @@
+-//go:build !js
++//go:build !js && !mygo_nowebview
+ 
+ package mygo
+ 
+--- /dev/null
++++ b/nowebview.go
+@@ -0,0 +1,133 @@
++//go:build !js && mygo_nowebview
++
++package mygo
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"io"
++	"strings"
++	"time"
++
++	"github.com/egoist/mygo/internal/platform"
++)
++
++// Builds with -tags mygo_nowebview show native UI only: no webview bridge,
++// IPC reflection/tsgen init, custom HTTP scheme handlers, or self-updater.
++
++// bridge stubs (bridge.go)
++func (w *Window) bridgeScript() string                  { return "" }
++func (w *Window) pageScripts() []platform.UserScript    { return nil }
++func pagesLocaleChanged(string)                         {}
++func decodeResult(raw []byte, v any) error              { return errNoPage }
++func (w *Window) eval(context.Context, string) ([]byte, error) { return nil, errNoPage }
++func (w *Window) sendTitleBar()                         {}
++func (w *Window) sendActive()                           {}
++func (w *Window) zoomChanged()                          {}
++func (w *Window) handleMessage(string)                  {}
++func findScript(string, FindOptions) string             { return "" }
++func preferencesScript() string                         { return "" }
++func sendPreferences()                                  {}
++
++// ipc stubs (ipc.go)
++func Bind(services ...any)                        {}
++func BindAs(name string, service any)             {}
++func bind(name string, svc any, internal bool) error { return nil }
++
++type callerKey struct{}
++
++func CallerWindow(ctx context.Context) *Window {
++	w, _ := ctx.Value(callerKey{}).(*Window)
++	return w
++}
++
++type pageKey struct{}
++
++func CallerPage(ctx context.Context) *Page {
++	p, _ := ctx.Value(pageKey{}).(*Page)
++	return p
++}
++
++type Event[T any] struct {
++	name string
++}
++
++func NewEvent[T any](name string) *Event[T] {
++	if strings.HasPrefix(name, "mygo:") {
++		panic(fmt.Sprintf("mygo: event %q: names starting with \"mygo:\" are reserved", name))
++	}
++	return &Event[T]{name: name}
++}
++
++func (e *Event[T]) Name() string { return e.name }
++func (e *Event[T]) Emit(w *Window, _ T) error {
++	if w.IsDestroyed() {
++		return errDestroyed
++	}
++	return nil
++}
++func (e *Event[T]) EmitPage(p *Page, _ T) error {
++	if p == nil || p.w.IsDestroyed() {
++		return errDestroyed
++	}
++	return nil
++}
++func (e *Event[T]) Broadcast(T) error { return nil }
++
++func encodeEvent(string, any) (message, error) { return message{}, errNoPage }
++
++// channel stubs (channel.go)
++type Channel[T any] struct{}
++
++var ErrChannelClosed = errors.New("mygo: channel closed")
++
++func (ch *Channel[T]) Send(T) error { return ErrChannelClosed }
++func (ch *Channel[T]) Close()       {}
++
++type channel struct{}
++
++// protocol stubs (protocol.go)
++type ProtocolModule struct{}
++
++var Protocol = &ProtocolModule{}
++
++func (p *ProtocolModule) Unhandle(string)                 {}
++func (p *ProtocolModule) IsHandled(string) bool           { return false }
++func (p *ProtocolModule) schemes() []string               { return nil }
++func (h *windowHandler) SchemeRequest(*platform.SchemeRequest) {}
++func (h *windowHandler) SchemeDownload(string)            {}
++
++// typescript stubs (typescript.go)
++func GenerateTypeScript() ([]byte, error) { return nil, platform.ErrUnsupported }
++func WriteTypeScript(string) error        { return nil }
++func writeClient(string) error            { return nil }
++
++// updater stubs (updater.go)
++type UpdaterModule struct{}
++
++var Updater = &UpdaterModule{}
++
++var ErrUpdatesDisabled = errors.New("mygo: updates are not enabled for this build")
++
++type Update struct {
++	Version string
++	Notes   string
++	Date    time.Time
++}
++
++type UpdateSource interface {
++	Manifest(ctx context.Context, prereleases bool) (io.ReadCloser, error)
++	Open(ctx context.Context, url string) (io.ReadCloser, error)
++}
++
++func (u *UpdaterModule) Enabled() bool                      { return false }
++func (u *UpdaterModule) Check(context.Context) (*Update, error) { return nil, ErrUpdatesDisabled }
++func (u *UpdaterModule) SetSource(UpdateSource)             {}
++func (u *UpdaterModule) SetPrereleases(bool)                {}
++func (u *UpdaterModule) Prereleases() bool                  { return false }
++func (up *Update) Install(context.Context, func(downloaded, total int64)) error {
++	return ErrUpdatesDisabled
++}
++func relaunchNow()          {}
++func cleanUpdateLeftovers() {}
+--- a/internal/windows/titlebar.go
++++ b/internal/windows/titlebar.go
+@@ -9,7 +9,6 @@
+ 	"strings"
+ 	"unsafe"
+ 
+-	"github.com/egoist/mygo/internal/bridge"
+ 	"github.com/egoist/mygo/internal/platform"
+ )
+ 
+@@ -164,10 +163,6 @@
+ 	return platform.TitleBar{Height: h, Right: captionButtonWidth * len(w.shownButtons()), Bottom: h}
+ }
+ 
+-// titleBarScript tells the first page the room of the window controls, at
+-// document start.
+-func (w *window) titleBarScript() string { return bridge.TitleBarScript(w.TitleBar(), w.opts.Zoom) }
+-
+ // captionChanged lays the controls out again after the window gained or lost
+ // a button, or entered or left full screen, and tells the page.
+ func (w *window) captionChanged() {
+--- a/internal/windows/webview.go
++++ b/internal/windows/webview.go
+@@ -1,4 +1,4 @@
+-//go:build windows && (amd64 || arm64)
++//go:build windows && (amd64 || arm64) && !mygo_nowebview
+ 
+ package windows
+ 
+@@ -21,6 +21,7 @@
+ 	"unsafe"
+ 
+ 	"github.com/egoist/mygo/internal/accelerator"
++	"github.com/egoist/mygo/internal/bridge"
+ 	"github.com/egoist/mygo/internal/platform"
+ 	"github.com/egoist/mygo/internal/schemehost"
+ 	"github.com/egoist/mygo/internal/schemestream"
+@@ -1550,3 +1551,7 @@
+ 	};
+ })();`
+ }
++
++// titleBarScript tells the first page the room of the window controls, at
++// document start.
++func (w *window) titleBarScript() string { return bridge.TitleBarScript(w.TitleBar(), w.opts.Zoom) }
+--- a/internal/windows/webview_embed.go
++++ b/internal/windows/webview_embed.go
+@@ -1,4 +1,4 @@
+-//go:build windows && (amd64 || arm64)
++//go:build windows && (amd64 || arm64) && !mygo_nowebview
+ 
+ package windows
+ 
+--- a/internal/windows/webview_keys.go
++++ b/internal/windows/webview_keys.go
+@@ -1,4 +1,4 @@
+-//go:build windows && (amd64 || arm64)
++//go:build windows && (amd64 || arm64) && !mygo_nowebview
+ 
+ package windows
+ 
+--- a/internal/windows/cookies.go
++++ b/internal/windows/cookies.go
+@@ -1,4 +1,4 @@
+-//go:build windows && (amd64 || arm64)
++//go:build windows && (amd64 || arm64) && !mygo_nowebview
+ 
+ package windows
+ 
+--- a/internal/windows/content_rules.go
++++ b/internal/windows/content_rules.go
+@@ -1,4 +1,4 @@
+-//go:build windows && (amd64 || arm64)
++//go:build windows && (amd64 || arm64) && !mygo_nowebview
+ 
+ package windows
+ 
+--- a/internal/windows/auth.go
++++ b/internal/windows/auth.go
+@@ -1,4 +1,4 @@
+-//go:build windows && (amd64 || arm64)
++//go:build windows && (amd64 || arm64) && !mygo_nowebview
+ 
+ package windows
+ 
+--- a/internal/windows/context_menu.go
++++ b/internal/windows/context_menu.go
+@@ -1,4 +1,4 @@
+-//go:build windows && (amd64 || arm64)
++//go:build windows && (amd64 || arm64) && !mygo_nowebview
+ 
+ package windows
+ 
+--- a/internal/windows/scheme_stream.go
++++ b/internal/windows/scheme_stream.go
+@@ -1,4 +1,4 @@
+-//go:build windows && (amd64 || arm64)
++//go:build windows && (amd64 || arm64) && !mygo_nowebview
+ 
+ package windows
+ 
+--- a/internal/windows/webview2_options.go
++++ b/internal/windows/webview2_options.go
+@@ -1,4 +1,4 @@
+-//go:build windows && (amd64 || arm64)
++//go:build windows && (amd64 || arm64) && !mygo_nowebview
+ 
+ package windows
+ 
+--- a/internal/windows/webview2_env_off.go
++++ b/internal/windows/webview2_env_off.go
+@@ -4,21 +4,55 @@
+ 
+ import (
+ 	"errors"
++	"strings"
+ 
+ 	"github.com/egoist/mygo/internal/platform"
+ )
+ 
+ // The tag mygo_nowebview builds the backend without WebView2, for apps whose
+ // windows all show native UI (WindowOptions.Content): no loader, no lookup
+-// of the runtime, and none of the code that creates web views, which the
+-// callers of createWebView leave out behind webViewBuilt. webview2_env.go
+-// has the real environment.
++// of the runtime, no WebView2 COM handlers, no net/http, and no embedded JS.
++// webview2_env.go and webview.go have the real implementation.
+ const webViewBuilt = false
+ 
+ // backendName is the backend's Name.
+ const backendName = "windows"
+ 
+ var errBuiltWithoutWebView = errors.New("mygo: built with the tag mygo_nowebview, the app shows native UI only (WindowOptions.Content), not web pages")
++
++const (
++	timerWebView    = 2
++	timerCookieView = 4
++
++	env3CreateCompositionController    = 9
++	env4GetAutomationProviderForWindow = 11
++	comp3DragEnter                     = 12
++	comp3DragLeave                     = 13
++	comp3DragOver                      = 14
++	comp3Drop                          = 15
++)
++
++var (
++	iidICoreWebView2Environment3 = guid("80a22ae3-be7c-4ce2-afe1-5a50056cdeeb")
++	iidICoreWebView2Environment4 = guid("20944379-6dcf-41d6-a0a0-abc0fc50de0d")
++	checkCookieViews             func(*Backend)
++)
++
++type (
++	pendingCall    struct{}
++	schemeResponse struct{}
++	cookieStore    struct {
++		data       *dataStore
++		controller uintptr
++		creating   bool
++		requests   []*cookieRequest
++	}
++	cookieRequest  struct{ webview uintptr }
++	webLayer       struct{}
++)
++
++func (r *cookieRequest) finish([]platform.Cookie, error) {}
++func (l *webLayer) commit()                              {}
+ 
+ // startEnvironment fails: a window or web view that shows a page, and a
+ // cookie call, report errBuiltWithoutWebView (NewWindow panics with it).
+@@ -28,3 +62,145 @@
+ 
+ // WebViewAvailable reports false: the app was built without WebView2.
+ func (b *Backend) WebViewAvailable() bool { return false }
++
++func (b *Backend) closeCookieView(*cookieStore) {}
++func (b *Backend) closeCookieViewNow()          {}
++
++func LinkContentRules() {}
++func LinkContextMenus() {}
++
++func (a appController) withCookieManager(_ platform.DataStore, done func([]platform.Cookie, error), _ func(*cookieRequest)) {
++	if done != nil {
++		done(nil, errBuiltWithoutWebView)
++	}
++}
++
++func (a appController) ListCookies(_ platform.DataStore, _ string, done func([]platform.Cookie, error)) {
++	if done != nil {
++		done(nil, errBuiltWithoutWebView)
++	}
++}
++
++func (a appController) SetCookie(_ platform.DataStore, _ platform.Cookie, done func(error)) {
++	if done != nil {
++		done(errBuiltWithoutWebView)
++	}
++}
++
++func (a appController) DeleteCookie(_ platform.DataStore, _ platform.CookieKey, done func(error)) {
++	if done != nil {
++		done(errBuiltWithoutWebView)
++	}
++}
++
++func (a appController) ClearCookies(_ platform.DataStore, done func(error)) {
++	if done != nil {
++		done(errBuiltWithoutWebView)
++	}
++}
++
++func (a appController) CompileContentRules(_, _, _ string, done func(any, error)) {
++	if done != nil {
++		done(nil, errBuiltWithoutWebView)
++	}
++}
++
++func (s *surface) NewWebView(*platform.WindowOptions, platform.WindowHandler) (platform.WebView, error) {
++	return nil, errBuiltWithoutWebView
++}
++
++func (s *surface) PlaceWebViews([]platform.WebViewPlacement)        {}
++func (s *surface) webViewAt(float64, float64) *window               { return nil }
++func (s *surface) forwardMouse(uint32, uintptr, uintptr) bool       { return false }
++func (s *surface) mouseLeft()                                       {}
++func (s *surface) webCursor() bool                                  { return false }
++func pinching(uint32, uintptr) bool                                 { return false }
++
++func (w *window) withWebView(func())                         {}
++func (w *window) failPending(error)                          {}
++func (w *window) createWebView()                             {}
++func (w *window) resizeWebView()                             {}
++func (w *window) focusWebView()                              {}
++func (w *window) focusedWebView() *window                    { return nil }
++func (w *window) top() *window                               { return w }
++func (w *window) closeWebView()                              {}
++func (w *window) closeWebViews()                             {}
++func (w *window) placeEmbedded()                             {}
++func (w *window) automationProvider() uintptr                { return 0 }
++func (w *window) pagePoint(pt uintptr) uintptr               { return pt }
++func (w *window) pageAccelerator(accelKey) (uint16, bool)    { return 0, false }
++func (w *window) devtools(_, _ string, done func(string, error)) {
++	if done != nil {
++		done("", errBuiltWithoutWebView)
++	}
++}
++
++// platform.Page stubs on *window.
++func (w *window) LoadURL(string)                                                {}
++func (w *window) LoadHTML(string, string)                                       {}
++func (w *window) LoadFile(string, string)                                       {}
++func (w *window) Reload(bool)                                                   {}
++func (w *window) StopLoading()                                                  {}
++func (w *window) GoBack()                                                       {}
++func (w *window) GoForward()                                                    {}
++func (w *window) CanGoBack() bool                                               { return false }
++func (w *window) CanGoForward() bool                                            { return false }
++func (w *window) URL() string                                                   { return "" }
++func (w *window) IsLoading() bool                                               { return false }
++func (w *window) Eval(string)                                                   {}
++func (w *window) SetUserScripts([]platform.UserScript)                          {}
++func (w *window) SetContentRules([]any)                                         {}
++func (w *window) CallAsyncFunction(_ string, cb func(string, error)) {
++	if cb != nil {
++		cb("", errBuiltWithoutWebView)
++	}
++}
++func (w *window) SetZoom(float64)                                               {}
++func (w *window) Zoom() float64                                                 { return 1 }
++func (w *window) SetUserAgent(string)                                           {}
++func (w *window) UserAgent() string                                             { return "" }
++func (w *window) ProcessID() int                                                { return 0 }
++func (w *window) GPUProcessID() int                                             { return 0 }
++func (w *window) IsAudible() bool                                               { return false }
++func (w *window) SetAudioMuted(bool)                                            {}
++func (w *window) IsAudioMuted() bool                                            { return false }
++func (w *window) CaptureState(platform.CaptureKind) platform.CaptureState       { return platform.CaptureNone }
++func (w *window) SetCaptureState(platform.CaptureKind, platform.CaptureState)   {}
++func (w *window) TogglePictureInPicture()                                       {}
++func (w *window) PictureInPictureActive(cb func(bool)) {
++	if cb != nil {
++		cb(false)
++	}
++}
++func (w *window) SessionState() []byte                                          { return nil }
++func (w *window) RestoreSessionState([]byte) bool                               { return false }
++func (w *window) OpenDevTools()                                                 {}
++func (w *window) CloseDevTools()                                                {}
++func (w *window) IsDevToolsOpened() bool                                        { return false }
++func (w *window) CapturePage(cb func([]byte, error)) {
++	if cb != nil {
++		cb(nil, errBuiltWithoutWebView)
++	}
++}
++func (w *window) PrintToPDF(_ platform.PDFOptions, cb func([]byte, error)) {
++	if cb != nil {
++		cb(nil, errBuiltWithoutWebView)
++	}
++}
++func (w *window) DroppedFiles() []string                                        { return nil }
++func (w *window) Print()                                                        {}
++func (w *window) TabInto(bool)                                                  {}
++
++func withoutAmpersands(s string) string {
++	if !strings.Contains(s, "&") {
++		return s
++	}
++	var b strings.Builder
++	for i := 0; i < len(s); i++ {
++		if s[i] == '&' && i+1 < len(s) {
++			i++
++		}
++		b.WriteByte(s[i])
++	}
++	return b.String()
++}
+--- a/plugins/glass/group.go
++++ b/plugins/glass/group.go
+@@ -1,3 +1,5 @@
++//go:build !aicsiy_precompiled_shaders
++
+ package glass
+ 
+ import (
+--- /dev/null
++++ b/plugins/glass/group_precompiled.go
+@@ -0,0 +1,380 @@
++//go:build aicsiy_precompiled_shaders
++
++package glass
++
++import (
++	"fmt"
++	"math"
++	"sync"
++
++	"github.com/egoist/mygo/ui"
++)
++
++// Group is a row of elements on one pane of glass, whose corners merge
++// while they are close, as macOS's NSGlassEffectContainerView draws them.
++type Group struct {
++	ui.Element
++	// Style is the group's material, as Glass's.
++	Style Style
++	// Tint colors the glass, as Glass's.
++	Tint ui.Color
++	// Clarity makes large groups clearer, as Glass's.
++	Clarity float32
++	// Radius is the corners of each element's pane, in DIPs.
++	Radius float32
++	// Merge is how smoothly panes blend into one surface, in DIPs: 24 by
++	// default, which bridges panes up to about 12 DIPs apart; 0 keeps
++	// them apart.
++	Merge float32
++	// panes are the elements whose boxes the glass covers.
++	panes []ui.Element
++}
++
++// NewGroup returns an empty Group, a row, whose Material paints the glass
++// behind the elements its Pane adds.
++func NewGroup(c *ui.Context) *Group {
++	g := &Group{Element: ui.Row(c), Merge: 24}
++	g.Element.Material(g)
++	return g
++}
++
++// Pane adds e to the group's glass, and returns it.
++func (g *Group) Pane(e ui.Element) ui.Element {
++	g.panes = append(g.panes, e)
++	return e
++}
++
++// PaintMaterial paints the group's glass over the union of its panes.
++func (g *Group) PaintMaterial(p *ui.Painter, box ui.Rect, _ [4]float32) {
++	if box.W <= 0 || box.H <= 0 || len(g.panes) == 0 {
++		return
++	}
++	rects := make([]ui.Rect, 0, len(g.panes))
++	minSide := float32(math.MaxFloat32)
++	for i := range g.panes {
++		b := g.panes[i].LayoutBounds()
++		if b.W <= 0 || b.H <= 0 {
++			continue
++		}
++		b = ui.Rect{X: b.X - box.X, Y: b.Y - box.Y, W: b.W, H: b.H}
++		rects = append(rects, b)
++		minSide = min(minSide, b.W, b.H)
++	}
++	if len(rects) == 0 {
++		return
++	}
++	if p.Preferences().ReduceTransparency {
++		c := p.Theme().Surface
++		if g.Style == Clear {
++			c = p.Theme().Background
++		}
++		if g.Tint.A > 0 {
++			c = c.Mix(g.Tint, float32(g.Tint.A)/255*0.88)
++		}
++		for _, r := range rects {
++			p.FillRadii(r, [4]float32{g.Radius, g.Radius, g.Radius, g.Radius}, c)
++		}
++		return
++	}
++	mat := paneMaterial(minSide, p.Scale(), g.Clarity, g.Style == Clear, p.Theme().Dark)
++	if p.Preferences().HighContrast {
++		mat.rim = min(mat.rim+0.15, 1)
++		mat.rimWidth = max(mat.rimWidth, 1.5)
++	}
++	var tint [4]float32
++	if g.Tint.A > 0 {
++		tint = [4]float32{float32(g.Tint.R) / 255, float32(g.Tint.G) / 255, float32(g.Tint.B) / 255, float32(g.Tint.A) / 255 * 0.88}
++	}
++	var words [groupShaderWords]uint32
++	words[43] = uint32(int32(len(rects)))
++	for i, r := range rects {
++		if i >= maxGroupPanes {
++			break
++		}
++		words[44+i*4] = math.Float32bits(r.X)
++		words[44+i*4+1] = math.Float32bits(r.Y)
++		words[44+i*4+2] = math.Float32bits(r.W)
++		words[44+i*4+3] = math.Float32bits(r.H)
++		words[76+i] = math.Float32bits(g.Radius)
++	}
++	words[84] = math.Float32bits(g.Merge)
++	words[85] = math.Float32bits(mat.bezel / p.Scale())
++	words[86] = math.Float32bits(mat.refraction / p.Scale())
++	words[87] = math.Float32bits(mat.rim)
++	words[88] = math.Float32bits(mat.rimWidth / p.Scale())
++	words[89] = math.Float32bits(mat.low)
++	words[90] = math.Float32bits(mat.high)
++	words[91] = math.Float32bits(mat.curve)
++	words[92] = math.Float32bits(mat.saturation)
++	words[93] = math.Float32bits(tint[0])
++	words[94] = math.Float32bits(tint[1])
++	words[95] = math.Float32bits(tint[2])
++	words[96] = math.Float32bits(tint[3])
++	words[97] = math.Float32bits(float32(math.Cos(float64(mat.light))))
++	words[98] = math.Float32bits(float32(math.Sin(float64(mat.light))))
++	precompiledGroupShader().Draw(p, box, 0, mat.blur/p.Scale(), words[:], [4]*ui.Bitmap{})
++}
++
++// String describes the group, as the inspector shows it.
++func (g *Group) String() string {
++	return fmt.Sprintf("glass group(%d)", len(g.panes))
++}
++
++const (
++	maxGroupPanes    = 8
++	groupShaderWords = 99
++)
++
++var (
++	groupShaderOnce sync.Once
++	groupShaderInst *ui.PrecompiledShader
++)
++
++func precompiledGroupShader() *ui.PrecompiledShader {
++	groupShaderOnce.Do(func() {
++		groupShaderInst = ui.NewPrecompiledShader(ui.PrecompiledShaderSpec{
++			Name:     "glass_group",
++			HLSL:     groupShaderHLSL,
++			Lanes:    groupShaderLanes,
++			CBSize:   928,
++			Words:    groupShaderWords,
++			Backdrop: true,
++		})
++	})
++	return groupShaderInst
++}
++
++var groupShaderLanes = []int32{
++	0, 4, 16, 20, 32, 36, 48, 52, 56, 60, 64, 68, 72, 80, 84, 88, 96, 100, 104, 112,
++	116, 120, 124, 128, 132, 136, 140, 144, 148, 152, 156, 160, 164, 168, 172, 176,
++	180, 184, 188, 192, 196, 200, 204, 208, 224, 240, 256, 272, 288, 304, 320, 336,
++	352, 368, 384, 400, 416, 432, 448, 464, 480, 496, 512, 528, 544, 560, 576, 592,
++	608, 624, 640, 656, 672, 688, 704, 720, 736, 752, 768, 784, 800, 816, 832, 848,
++	852, 856, 860, 864, 868, 872, 876, 880, 884, 896, 900, 904, 908, 912, 916,
++}
++
++const groupShaderHLSL = `// mod and modInt are macros rather than functions. Some HLSL compilers cannot
++// resolve overloads on the vector size, as a scalar argument is implicitly convertible
++// to any vector type (#3356).
++
++// mod is a floored modulo like GLSL's mod. HLSL's fmod is a truncated modulo.
++#define mod(x, y) ((x) - (y) * floor((x) / (y)))
++
++// modInt is a truncated modulo like the '%' operator. fxc emits warning X3556 for signed
++// integer % and /, and suggests uints, so the magnitude is computed with unsigned modulo
++// and the sign of the dividend is reapplied. This matches '%' except for the minimum
++// integer, where abs overflows.
++#define modInt(x, y) (sign(x) * asint(asuint(abs(x)) % asuint(abs(y))))
++
++float2x2 float2x2FromScalar(float x) {
++	return float2x2(x, 0, 0, x);
++}
++
++float3x3 float3x3FromScalar(float x) {
++	return float3x3(x, 0, 0, 0, x, 0, 0, 0, x);
++}
++
++float4x4 float4x4FromScalar(float x) {
++	return float4x4(x, 0, 0, 0, 0, x, 0, 0, 0, 0, x, 0, 0, 0, 0, x);
++}
++
++cbuffer Uniforms : register(b2) {
++	float2 U0[4] : packoffset(c0);
++	float2 U1 : packoffset(c3.z);
++	float U2 : packoffset(c4);
++	float2 U3 : packoffset(c4.y);
++	float3 U4 : packoffset(c5);
++	float3 U5 : packoffset(c6);
++	float4 U6 : packoffset(c7);
++	int U8 : packoffset(c13);
++	float U9[32] : packoffset(c14);
++	float U10[8] : packoffset(c46);
++	float U11 : packoffset(c53.y);
++	float U12 : packoffset(c53.z);
++	float U13 : packoffset(c53.w);
++	float U14 : packoffset(c54);
++	float U15 : packoffset(c54.y);
++	float U16 : packoffset(c54.z);
++	float U17 : packoffset(c54.w);
++	float U18 : packoffset(c55);
++	float U19 : packoffset(c55.y);
++	float4 U20 : packoffset(c56);
++	float2 U21 : packoffset(c57);
++}
++
++static float4 shaderInstance[5];
++
++Texture2D T0 : register(t6);
++Texture2D T1 : register(t7);
++Texture2D T2 : register(t8);
++Texture2D T3 : register(t9);
++
++float F0(in float2 l0, in int l1);
++float F1(in float l0, in float l1, in float l2);
++float F2(in float2 l0);
++float2 F3(in float2 l0);
++float F4(in float l0, in float l1);
++float3 F5(in float3 l0);
++float F9(void);
++float2 F12(in float2 l0);
++float4 F14(in float2 l0);
++float4 F23(in float2 l0);
++float4 F27(in float4 l0, in float2 l1);
++
++float F0(in float2 l0, in int l1) {
++	float4 l2 = 0.0;
++	float2 l3 = 0.0;
++	float l4 = 0.0;
++	float2 l5 = 0.0;
++	float2 l6 = 0.0;
++	l2 = float4((U9)[(l1) * (4)], (U9)[((l1) * (4)) + (1)], (U9)[((l1) * (4)) + (2)], (U9)[((l1) * (4)) + (3)]);
++	l3 = ((l2).zw) / (2.0);
++	l4 = min((U10)[l1], min((l3).x, (l3).y));
++	l5 = (abs(((l0) - ((l2).xy)) - (l3))) - ((l3) - (float2(l4, l4)));
++	l6 = max(l5, float2(0.0, 0.0));
++	return ((length(l6)) + (min(max((l5).x, (l5).y), 0.0))) - (l4);
++}
++
++float F1(in float l0, in float l1, in float l2) {
++	float l3 = 0.0;
++	if ((l2) <= (0.0)) {
++		return min(l0, l1);
++	}
++	l3 = clamp((5.0000000000e-01) + (((5.0000000000e-01) * ((l1) - (l0))) / (l2)), 0.0, 1.0);
++	return (lerp(l1, l0, l3)) - (((l2) * (l3)) * ((1.0) - (l3)));
++}
++
++float F2(in float2 l0) {
++	float l1 = 0.0;
++	l1 = 1000000000.0;
++	for (int l2 = 0; l2 < 8; l2++) {
++		if ((l2) < (U8)) {
++			l1 = F1(l1, F0(l0, l2), U11);
++		}
++	}
++	return l1;
++}
++
++float2 F3(in float2 l0) {
++	float l1 = 0.0;
++	float2 l2 = 0.0;
++	float l3 = 0.0;
++	l1 = (1.0) / (F9());
++	l2 = float2((F2((l0) + (float2(l1, 0.0)))) - (F2((l0) - (float2(l1, 0.0)))), (F2((l0) + (float2(0.0, l1)))) - (F2((l0) - (float2(0.0, l1)))));
++	l3 = length(l2);
++	if ((l3) < (1.0000000000e-05)) {
++		return float2(0.0, 1.0);
++	}
++	return (l2) / (l3);
++}
++
++float F4(in float l0, in float l1) {
++	float l2 = 0.0;
++	float l3 = 0.0;
++	float l4 = 0.0;
++	float l5 = 0.0;
++	float l6 = 0.0;
++	float l7 = 0.0;
++	float l8 = 0.0;
++	float l9 = 0.0;
++	float l10 = 0.0;
++	if (((l1) <= (0.0)) || ((l0) >= (l1))) {
++		return 0.0;
++	}
++	l2 = (1.0) - ((max(l0, 0.0)) / (l1));
++	l3 = (1.0) - ((((l2) * (l2)) * (l2)) * (l2));
++	l4 = sqrt((l3) * (sqrt(l3)));
++	l5 = ((l2) * (l2)) * (l2);
++	l6 = sqrt(((l4) * (l4)) + ((l5) * (l5)));
++	l7 = (l5) / (l6);
++	l8 = (l4) / (l6);
++	l9 = (l7) / (1.5000000000e+00);
++	l10 = sqrt((1.0) - ((l9) * (l9)));
++	return ((((l7) * (l10)) - ((l8) * (l9))) / (((l8) * (l10)) + ((l7) * (l9)))) / (1.1180340000e+00);
++}
++
++float3 F5(in float3 l0) {
++	float l1 = 0.0;
++	float l2 = 0.0;
++	float l3 = 0.0;
++	l1 = (((2.1260000000e-01) * ((l0).x)) + ((7.1520000000e-01) * ((l0).y))) + ((7.2200000000e-02) * ((l0).z));
++	l2 = (U16) + (((U17) - (U16)) * ((1.0) - (pow(max((1.0) - (l1), 0.0), U18))));
++	l3 = ((U17) - (U16)) * (U19);
++	return clamp((float3(l2, l2, l2)) + (((l0) - (float3(l1, l1, l1))) * (l3)), float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0));
++}
++
++float F9(void) {
++	return U2;
++}
++
++float2 F12(in float2 l0) {
++	float2 l1 = 0.0;
++	l1 = float2(dot(U4, float3(l0, 1.0)), dot(U5, float3(l0, 1.0)));
++	return ((l1) - ((U6).xy)) / ((U6).z);
++}
++
++float4 F14(in float2 l0) {
++	return F23(F12(l0));
++}
++
++float4 F23(in float2 l0) {
++	uint tw, th;
++	T2.GetDimensions(tw, th);
++	float2 dim = max(float2(tw, th), float2(1.0, 1.0));
++	float2 lim = max(U0[2], float2(1.0, 1.0));
++	float2 p = clamp(l0, float2(0.5, 0.5), max(lim - float2(0.5, 0.5), float2(0.5, 0.5)));
++	return T2.SampleLevel(samp, p / dim, 0.0);
++}
++
++float4 F27(in float4 l0, in float2 l1) {
++	float l2 = 0.0;
++	float l3 = 0.0;
++	float l4 = 0.0;
++	float2 l5 = 0.0;
++	float2 l6 = 0.0;
++	float3 l7 = 0.0;
++	l2 = F2(l1);
++	l3 = clamp((5.0000000000e-01) - ((l2) * (F9())), 0.0, 1.0);
++	if ((l3) <= (0.0)) {
++		return float4(0.0, 0.0, 0.0, 0.0);
++	}
++	l4 = max(-(l2), 0.0);
++	l5 = float2(0.0, 1.0);
++	if (((l4) < (U12)) || ((l4) < ((3.0) * (U15)))) {
++		l5 = F3(l1);
++	}
++	l6 = l1;
++	if ((l4) < (U12)) {
++		l6 = (l6) - ((l5) * ((U13) * (F4(l4, U12))));
++	}
++	l7 = F5((F14(l6)).xyz);
++	l7 = (l7) + ((((U20).xyz) - (l7)) * ((U20).w));
++	if (((U14) > (0.0)) && ((l4) < ((3.0) * (U15)))) {
++		float l8 = 0.0;
++		float l9 = 0.0;
++		float l10 = 0.0;
++		l8 = (l4) / (U15);
++		l9 = (U14) * (exp((-(l8)) * (l8)));
++		l10 = abs(dot(l5, U21));
++		l7 = (l7) + (((float3(l10, l10, l10)) - (l7)) * (l9));
++	}
++	return float4(((l7).x) * (l3), ((l7).y) * (l3), ((l7).z) * (l3), l3);
++}
++
++float4 shaderFragment(float4 position, float2 v0) {
++	return F27(position, v0);
++}
++
++float4 effect(float2 p, Effect e) {
++	// p4.z is 1 for a mask glyph, its positions from the box's corner in
++	// p4.xy, and 2 for a quad of those one draw draws.
++	bool many = e.p4.z > 1.5;
++	float4 none = float4(0, 0, 0, 0);
++	shaderInstance[0] = many ? e.p0 : none;
++	shaderInstance[1] = many ? e.p1 : none;
++	shaderInstance[2] = many ? e.p2 : none;
++	shaderInstance[3] = many ? e.p3 : none;
++	shaderInstance[4] = many ? float4(e.p4.w, e.p4.xy, 1) : none;
++	return shaderFragment(float4(p, 0, 1), (p - (e.p4.z > 0.5 && !many ? e.p4.xy : e.rect.xy)) / U2);
++}
++`
