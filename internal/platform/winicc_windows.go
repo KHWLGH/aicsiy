@@ -258,6 +258,93 @@ func MonitorSDRWhiteLevelNits(hwnd uintptr) float32 {
 	return defaultSDRWhiteNits
 }
 
+// MonitorDeviceName returns the GDI display device name (e.g. `\\.\DISPLAY1`) for hwnd (or primary when hwnd == 0).
+func MonitorDeviceName(hwnd uintptr) string {
+	return monitorDeviceName(hwnd)
+}
+
+// MonitorDisplayColorInfo fetches the monitor's GDI ICC profile (nil when Windows HDR/ACM is active),
+// HDR SDR-content white level in nits, and device name in a single QueryDisplayConfig round-trip.
+func MonitorDisplayColorInfo(hwnd uintptr) (icc []byte, sdrWhiteNits float32, devName string) {
+	const defaultSDRWhiteNits = float32(203.0)
+	sdrWhiteNits = defaultSDRWhiteNits
+	devName = monitorDeviceName(hwnd)
+	sysCM := false
+
+	if procGetDisplayConfigBufSizes.Find() == nil &&
+		procQueryDisplayConfig.Find() == nil &&
+		procDisplayConfigGetDeviceInfo.Find() == nil {
+		const (
+			qdcOnlyActivePaths            = 0x00000002
+			deviceInfoGetSourceName       = 1
+			deviceInfoGetAdvancedColorInf = 9
+			deviceInfoGetSDRWhite         = 11
+		)
+		var numPaths, numModes uint32
+		if r, _, _ := procGetDisplayConfigBufSizes.Call(
+			qdcOnlyActivePaths,
+			uintptr(unsafe.Pointer(&numPaths)),
+			uintptr(unsafe.Pointer(&numModes)),
+		); r == 0 && numPaths > 0 && numPaths <= 128 {
+			paths := make([]displayConfigPathInfo, numPaths)
+			modes := make([]displayConfigModeInfo, max(numModes, 1))
+			if r, _, _ := procQueryDisplayConfig.Call(
+				qdcOnlyActivePaths,
+				uintptr(unsafe.Pointer(&numPaths)),
+				uintptr(unsafe.Pointer(&paths[0])),
+				uintptr(unsafe.Pointer(&numModes)),
+				uintptr(unsafe.Pointer(&modes[0])),
+				0,
+			); r == 0 {
+				for i := uint32(0); i < numPaths; i++ {
+					p := paths[i]
+					if devName != "" {
+						var srcName displayConfigSourceDeviceName
+						srcName.Header.Type = deviceInfoGetSourceName
+						srcName.Header.Size = uint32(unsafe.Sizeof(srcName))
+						srcName.Header.AdapterID = p.SourceInfo.AdapterID
+						srcName.Header.ID = p.SourceInfo.ID
+						if rr, _, _ := procDisplayConfigGetDeviceInfo.Call(uintptr(unsafe.Pointer(&srcName))); rr != 0 {
+							continue
+						}
+						if syscall.UTF16ToString(srcName.ViewGdiDeviceName[:]) != devName {
+							continue
+						}
+					}
+					var adv displayConfigGetAdvancedColorInfo
+					adv.Header.Type = deviceInfoGetAdvancedColorInf
+					adv.Header.Size = uint32(unsafe.Sizeof(adv))
+					adv.Header.AdapterID = p.TargetInfo.AdapterID
+					adv.Header.ID = p.TargetInfo.ID
+					if rr, _, _ := procDisplayConfigGetDeviceInfo.Call(uintptr(unsafe.Pointer(&adv))); rr == 0 {
+						if adv.Value&0x2 != 0 {
+							sysCM = true
+						}
+					}
+					var sdr displayConfigSDRWhiteLevel
+					sdr.Header.Type = deviceInfoGetSDRWhite
+					sdr.Header.Size = uint32(unsafe.Sizeof(sdr))
+					sdr.Header.AdapterID = p.TargetInfo.AdapterID
+					sdr.Header.ID = p.TargetInfo.ID
+					if rr, _, _ := procDisplayConfigGetDeviceInfo.Call(uintptr(unsafe.Pointer(&sdr))); rr == 0 && sdr.SDRWhiteLevel > 0 {
+						nits := float32(sdr.SDRWhiteLevel) * 80.0 / 1000.0
+						if nits >= 80.0 && nits <= 600.0 {
+							sdrWhiteNits = nits
+						}
+					}
+					if devName != "" {
+						break
+					}
+				}
+			}
+		}
+	}
+	if !sysCM {
+		icc = readMonitorGDIICC(hwnd)
+	}
+	return icc, sdrWhiteNits, devName
+}
+
 // MonitorICCProfile reads the active Windows ICC/ICM color profile bytes for the monitor
 // hosting hwnd (or the primary monitor when hwnd == 0).
 // Returns nil when Windows HDR or Windows 11 ACM is active so DWM color management is never double-applied.
@@ -265,6 +352,10 @@ func MonitorICCProfile(hwnd uintptr) []byte {
 	if MonitorUsesSystemColorManagement(hwnd) {
 		return nil
 	}
+	return readMonitorGDIICC(hwnd)
+}
+
+func readMonitorGDIICC(hwnd uintptr) []byte {
 	const monitorDefaultToPrimary = 1
 	var hdc uintptr
 	if hwnd != 0 && procMonitorFromWin.Find() == nil && procGetMonitorInfo.Find() == nil && procCreateDCW.Find() == nil {

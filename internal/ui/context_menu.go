@@ -99,7 +99,7 @@ func (a *AppUI) buildStageContextMenu(
 			saveAsShortcut = a.scLabel(app.ShortcutSave)
 		}
 		if ctxMenuItem(c, menu.Item(), IconSave, tr.MenuSaveAs, saveAsShortcut, false, false).Clicked() {
-			a.openSaveAsModal(c)
+			a.saveAsCopyDirect(c)
 		}
 		if a.isEditingMode() && a.hasUnsavedEdits() {
 			if ctxMenuItem(c, menu.Item(), IconCheck, tr.SaveToCurrentBtn, a.scLabel(app.ShortcutSaveOverwrite), true, false).Clicked() {

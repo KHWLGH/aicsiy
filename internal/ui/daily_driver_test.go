@@ -221,17 +221,17 @@ func TestSaveAsModalPerSaveEXIFStripToggle(t *testing.T) {
 	tt.Frame()
 	tr := st.Strings()
 
-	// 1. Open Save As modal on unmodified image, toggle Strip EXIF, then cancel -> source MUST stay untouched!
-	uiApp.openSaveAsModal(nil)
+	// 1. Open Save choice modal, toggle Strip EXIF, then cancel -> source MUST stay untouched!
+	uiApp.openSaveChoiceModal(nil)
 	tt.Frame()
-	if uiApp.savePrompt != savePromptSaveAs {
-		t.Fatalf("expected savePromptSaveAs, got %v", uiApp.savePrompt)
+	if uiApp.savePrompt != savePromptSidebar {
+		t.Fatalf("expected savePromptSidebar, got %v", uiApp.savePrompt)
 	}
 	if uiApp.saveStripEXIF {
 		t.Fatal("expected saveStripEXIF=false initially when Settings.PreserveMetadata=true")
 	}
 	if !tt.HasText(tr.SaveStripEXIFLabel) {
-		t.Fatalf("expected EXIF strip toggle %q in Save As modal", tr.SaveStripEXIFLabel)
+		t.Fatalf("expected EXIF strip toggle %q in Save modal", tr.SaveStripEXIFLabel)
 	}
 	if err := tt.Click(tr.SaveStripEXIFLabel); err != nil {
 		t.Fatalf("click Strip EXIF toggle failed: %v", err)
@@ -244,20 +244,20 @@ func TestSaveAsModalPerSaveEXIFStripToggle(t *testing.T) {
 	tt.Key(0, myui.KeyEscape)
 	tt.Frame()
 	if uiApp.savePrompt != savePromptNone {
-		t.Fatal("Escape should close Save As modal")
+		t.Fatal("Escape should close Save modal")
 	}
 	if !st.Settings.PreserveMetadata {
 		t.Fatal("toggling per-save Strip EXIF must NOT mutate Settings.PreserveMetadata")
 	}
 	afterCancel, _ := os.ReadFile(srcPath)
 	if !bytes.Equal(afterCancel, origBytes) {
-		t.Fatal("cancelling Save As must never alter original file")
+		t.Fatal("cancelling Save modal must never alter original file")
 	}
 
-	// 2. Open Save As again, enable Strip EXIF, and save copy -> copy has NO EXIF, original still has EXIF!
+	// 2. Open Save modal again, enable Strip EXIF, and Save As copy -> copy has NO EXIF, original still has EXIF!
 	dstPath := filepath.Join(dir, "clean_copy.jpg")
 	host.saveDst = dstPath
-	uiApp.openSaveAsModal(nil)
+	uiApp.openSaveChoiceModal(nil)
 	uiApp.saveStripEXIF = true
 	uiApp.saveAsCopyAndFinish(nil)
 
@@ -558,7 +558,6 @@ func TestInspectStripsEditActionsAndKeepsSaveAsAndTempRotate(t *testing.T) {
 
 	tt := myui.NewTester(uiApp.View, 1200, 780)
 	tt.Frame()
-	tr := st.Strings()
 
 	// 1. Inspect mode rotation & horizontal/vertical flip are temporary view-only: never mark dirty, never block close.
 	tt.Key(0, myui.KeyR)
@@ -594,17 +593,17 @@ func TestInspectStripsEditActionsAndKeepsSaveAsAndTempRotate(t *testing.T) {
 		t.Fatalf("expected Save As and Flip H/V in Inspect mode palette, got saveAs=%v flipH=%v flipV=%v", hasSaveAs, hasFlipH, hasFlipV)
 	}
 
-	// 3. Ctrl+S in Inspect mode opens the Save As modal (read-only copy), NOT overwrite.
+	// 3. Ctrl+S in Inspect mode opens the OS native Save File Dialog directly (no redundant intermediate modal).
+	host.saveDst = filepath.Join(dir, "inspect_direct_copy.png")
 	tt.Key(myui.Cmd, myui.KeyS)
 	tt.Frame()
-	if uiApp.savePrompt != savePromptSaveAs {
-		t.Fatalf("expected Ctrl+S in Inspect to open Save As modal, got prompt=%d", uiApp.savePrompt)
+	if uiApp.savePrompt != savePromptNone {
+		t.Fatalf("expected Ctrl+S in Inspect to open native Save File Dialog directly without modal, got prompt=%d", uiApp.savePrompt)
 	}
-	if !tt.HasText(tr.SavePromptSaveAsTitle) {
-		t.Fatalf("expected Save As modal title %q", tr.SavePromptSaveAsTitle)
+	if host.saveDialogCalls != 1 {
+		t.Fatalf("expected Ctrl+S in Inspect to invoke native SaveFileDialog once, got %d", host.saveDialogCalls)
 	}
-	tt.Key(0, myui.KeyEscape)
-	tt.Frame()
+	uiApp.WaitForPendingSaves(3 * time.Second)
 
 	// 4. Entering Quick Edit does NOT inherit Inspect temp flip; flipping inside Quick Edit mutates Recipe and marks dirty.
 	st.ToggleQuickEdit()

@@ -411,7 +411,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		{
 			id: "cmd-save-as", title: tr.MenuSaveAs,
 			keywords: "save as export convert format 另存为 导出 转换 格式", needsImage: true,
-			run: func(c *myui.Context) { a.openSaveAsModal(c) },
+			run: func(c *myui.Context) { a.saveAsCopyDirect(c) },
 		},
 		{
 			id: "cmd-rename", title: tr.MenuRenameFile, shortcut: a.scLabel(app.ShortcutRenameFile),

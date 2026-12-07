@@ -1,12 +1,12 @@
 package cache
 
 import (
+	"container/list"
 	"fmt"
 	"image"
 	"math"
 	"os"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 
@@ -60,13 +60,15 @@ type MetaRecord struct {
 	Hist     Histogram
 	MetaDone bool
 	PalDone  bool
+	path     string
+	lruElem  *list.Element
 }
 
-// MetaStore caches EXIF parsing and 5-color palette extraction asynchronously per path.
+// MetaStore caches EXIF parsing and 5-color palette extraction asynchronously per path with O(1) LRU eviction.
 type MetaStore struct {
 	mu       sync.Mutex
 	records  map[string]*MetaRecord
-	order    []string
+	lru      list.List
 	sem      chan struct{}
 	onUpdate func()
 }
@@ -88,9 +90,12 @@ func (ms *MetaStore) Invalidate(path string) {
 		return
 	}
 	ms.mu.Lock()
-	if i := slices.Index(ms.order, path); i >= 0 {
+	if rec, ok := ms.records[path]; ok {
+		if rec.lruElem != nil {
+			ms.lru.Remove(rec.lruElem)
+			rec.lruElem = nil
+		}
 		delete(ms.records, path)
-		ms.order = slices.Delete(ms.order, i, i+1)
 	}
 	ms.mu.Unlock()
 }
@@ -99,7 +104,7 @@ func (ms *MetaStore) Invalidate(path string) {
 func (ms *MetaStore) Clear() {
 	ms.mu.Lock()
 	ms.records = make(map[string]*MetaRecord)
-	ms.order = nil
+	ms.lru.Init()
 	ms.mu.Unlock()
 }
 
@@ -123,21 +128,19 @@ func (ms *MetaStore) Get(path string, thumb image.Image) MetaRecord {
 	ms.mu.Lock()
 	rec, ok := ms.records[path]
 	if !ok {
-		if len(ms.order) == maxRecords {
-			delete(ms.records, ms.order[0])
-			ms.order = slices.Delete(ms.order, 0, 1)
-		}
-		rec = &MetaRecord{}
-		ms.records[path] = rec
-		ms.order = append(ms.order, path)
-	} else {
-		// True LRU touch: move accessed entry to tail so hot items stay cached.
-		if n := len(ms.order); n > 1 && ms.order[n-1] != path {
-			if idx := slices.Index(ms.order, path); idx >= 0 {
-				copy(ms.order[idx:], ms.order[idx+1:])
-				ms.order[n-1] = path
+		if ms.lru.Len() >= maxRecords {
+			if front := ms.lru.Front(); front != nil {
+				oldest := front.Value.(*MetaRecord)
+				ms.lru.Remove(front)
+				oldest.lruElem = nil
+				delete(ms.records, oldest.path)
 			}
 		}
+		rec = &MetaRecord{path: path}
+		rec.lruElem = ms.lru.PushBack(rec)
+		ms.records[path] = rec
+	} else if rec.lruElem != nil && rec.lruElem != ms.lru.Back() {
+		ms.lru.MoveToBack(rec.lruElem)
 	}
 	needMeta := !rec.MetaDone
 	needPal := !rec.PalDone && thumb != nil

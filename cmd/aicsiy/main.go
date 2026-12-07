@@ -500,9 +500,6 @@ func main() {
 	// Load persisted settings early so CLI image decoding & single-instance IPC can start BEFORE Win32/D3D11 init!
 	state.LoadUserSettings(app.DefaultSettingsPath(), nil)
 	state.Viewport.SyncDeviceScale(platform.WindowScale(0))
-	if icc := platform.MonitorICCProfile(0); len(icc) > 0 {
-		radiance.SetDisplayICCProfile(icc)
-	}
 
 	var cliPaths []string
 	var cliAction string
@@ -521,6 +518,30 @@ func main() {
 		return
 	}
 	defer releaseBootstrap()
+
+	var initMonMu sync.Mutex
+	var initMonName string
+	if len(cliPaths) > 0 && state.Settings.ColorManagement {
+		// Single combined QueryDisplayConfig + ICC lookup before decoding the CLI image.
+		icc, nits, devName := platform.MonitorDisplayColorInfo(0)
+		initMonName = devName
+		radiance.SetDisplaySDRWhiteNits(nits)
+		if len(icc) > 0 {
+			radiance.SetDisplayICCProfile(icc)
+		}
+	} else {
+		// On Welcome-screen cold start, never block window creation on QueryDisplayConfig / ICC disk I/O.
+		go func() {
+			icc, nits, devName := platform.MonitorDisplayColorInfo(0)
+			initMonMu.Lock()
+			initMonName = devName
+			initMonMu.Unlock()
+			radiance.SetDisplaySDRWhiteNits(nits)
+			if len(icc) > 0 {
+				radiance.SetDisplayICCProfile(icc)
+			}
+		}()
+	}
 
 	rootUI := appUI.NewAppUI(state)
 
@@ -674,11 +695,29 @@ func main() {
 			platform.MarkInstanceActive()
 		})
 		state.ApplyPendingHydration()
-		state.Viewport.SyncDeviceScale(platform.WindowScale(win.NativeHandle()))
-		radiance.SetDisplaySDRWhiteNits(platform.MonitorSDRWhiteLevelNits(win.NativeHandle()))
-		if changed := radiance.SetDisplayICCProfile(platform.MonitorICCProfile(win.NativeHandle())); changed && state.Settings.ColorManagement && state.HasImage() {
-			state.Cache.Clear()
-			state.ReloadCurrentFile()
+		hwndInit := win.NativeHandle()
+		state.Viewport.SyncDeviceScale(platform.WindowScale(hwndInit))
+		// Fast check (~0.01ms): only re-query display ICC / SDR white level off the UI thread if the restored
+		// window actually landed on a different monitor than the primary display probed at startup.
+		initMonMu.Lock()
+		prevMon := initMonName
+		initMonMu.Unlock()
+		if curMon := platform.MonitorDeviceName(hwndInit); curMon != "" && prevMon != "" && curMon != prevMon {
+			go func(h uintptr) {
+				prevActive := radiance.HasActiveDisplayICC()
+				icc, nits, _ := platform.MonitorDisplayColorInfo(h)
+				radiance.SetDisplaySDRWhiteNits(nits)
+				changed := radiance.SetDisplayICCProfile(icc)
+				nowActive := radiance.HasActiveDisplayICC()
+				if changed && (prevActive || nowActive) && state.Settings.ColorManagement {
+					win.Update(func() {
+						if state.HasImage() {
+							state.Cache.Clear()
+							state.ReloadCurrentFile()
+						}
+					})
+				}
+			}(hwndInit)
 		}
 		// Refresh monitor scale, SDR white level & ICC profile smoothly when dragged onto another monitor.
 		var moveMu sync.Mutex
@@ -692,12 +731,14 @@ func main() {
 					moveMu.Unlock()
 					hwnd := win.NativeHandle()
 					scale := platform.WindowScale(hwnd)
-					icc := platform.MonitorICCProfile(hwnd)
-					radiance.SetDisplaySDRWhiteNits(platform.MonitorSDRWhiteLevelNits(hwnd))
+					prevActive := radiance.HasActiveDisplayICC()
+					icc, nits, _ := platform.MonitorDisplayColorInfo(hwnd)
+					radiance.SetDisplaySDRWhiteNits(nits)
 					changed := radiance.SetDisplayICCProfile(icc)
+					nowActive := radiance.HasActiveDisplayICC()
 					win.Update(func() {
 						state.Viewport.SyncDeviceScale(scale)
-						if changed && state.Settings.ColorManagement && state.HasImage() {
+						if changed && (prevActive || nowActive) && state.Settings.ColorManagement && state.HasImage() {
 							state.Cache.Clear()
 							state.ReloadCurrentFile()
 						}

@@ -23,7 +23,6 @@ const (
 	savePromptExit
 	savePromptSidebar
 	savePromptSwitch
-	savePromptSaveAs
 )
 
 func (a *AppUI) clearSavePrompt() {
@@ -33,15 +32,6 @@ func (a *AppUI) clearSavePrompt() {
 
 func (a *AppUI) initSaveModalOpts() {
 	a.saveStripEXIF = !a.State.Settings.PreserveMetadata
-	a.saveFormat = a.State.Settings.ExportFormat
-	if a.saveFormat == "" {
-		a.saveFormat = "auto"
-	}
-	a.saveQuality = a.State.Settings.JPEGQuality
-	if a.saveQuality < 60 || a.saveQuality > 100 {
-		a.saveQuality = 92
-	}
-	a.saveMatteDark = false
 }
 
 // canOverwriteCurrent reports whether the active asset can safely be overwritten in place without
@@ -95,43 +85,6 @@ func (a *AppUI) continueNextUnsavedAfterSave(next func()) {
 	a.pendingSwitchAction = next
 	a.initSaveModalOpts()
 	a.savePrompt = savePromptSwitch
-}
-
-func (a *AppUI) effectiveSaveModalExt() string {
-	curPath := a.State.Playlist.Current()
-	fmtOpt := a.saveFormat
-	if fmtOpt == "" || fmtOpt == "auto" {
-		if a.needsHDRCopy(filepath.Ext(curPath)) {
-			return ".png"
-		}
-		ext := strings.ToLower(filepath.Ext(curPath))
-		if editor.SupportsEncodeExt(ext) && ext != "" {
-			if ext == ".jpeg" {
-				return ".jpg"
-			}
-			return ext
-		}
-		return ".png"
-	}
-	return strings.ToLower(fmtOpt)
-}
-
-func isLossyExportExt(ext string) bool {
-	switch strings.ToLower(ext) {
-	case ".jpg", ".jpeg", ".avif", ".jxl", ".heic", ".heif":
-		return true
-	default:
-		return false
-	}
-}
-
-func lacksAlphaExportExt(ext string) bool {
-	switch strings.ToLower(ext) {
-	case ".jpg", ".jpeg", ".bmp":
-		return true
-	default:
-		return false
-	}
 }
 
 // guardUnsavedBeforeSwitch protects active Quick Edit / Annotate edits AND any other
@@ -269,16 +222,15 @@ func (a *AppUI) openSaveChoiceModal(_ *myui.Context) {
 	a.savePrompt = savePromptSidebar
 }
 
-// openSaveAsModal opens the lightweight Save As modal (available even on unmodified images) so users can
-// toggle per-save EXIF/GPS stripping and export a new copy without ever altering the original file.
-func (a *AppUI) openSaveAsModal(_ *myui.Context) {
+// saveAsCopyDirect goes straight to the OS native Save File Dialog (which already provides native
+// directory, filename, and format-filter selection) without popping up a redundant custom modal first.
+func (a *AppUI) saveAsCopyDirect(c *myui.Context) {
 	a.commitPendingText()
 	a.commitPendingCropIfActive()
 	if !a.State.HasImage() {
 		return
 	}
-	a.initSaveModalOpts()
-	a.savePrompt = savePromptSaveAs
+	a.saveAsCopyAndFinish(c)
 }
 
 func (a *AppUI) saveOverwriteAndFinish(c *myui.Context) {
@@ -314,15 +266,8 @@ func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 	if a.savePrompt == savePromptNone {
 		stripEXIF = !a.State.Settings.PreserveMetadata
 	}
-	jpegQ := a.saveQuality
-	if a.savePrompt == savePromptNone || jpegQ < 60 || jpegQ > 100 {
-		jpegQ = a.State.Settings.JPEGQuality
-	}
-	fmtPref := a.saveFormat
-	if a.savePrompt == savePromptNone || fmtPref == "" {
-		fmtPref = a.State.Settings.ExportFormat
-	}
-	matte := a.saveAlphaMatte()
+	jpegQ := a.State.Settings.JPEGQuality
+	fmtPref := a.State.Settings.ExportFormat
 	recipe := a.Recipe
 	rot90 := a.editRotation90
 	anns := a.Annotations.Clone().Items
@@ -378,7 +323,6 @@ func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 					PreserveMetadata: !stripEXIF,
 					StripEXIF:        stripEXIF,
 					StripThumbnail:   visualEdited,
-					AlphaMatte:       matte,
 					SourcePath:       curPath,
 				})
 				if err != nil {
@@ -469,21 +413,13 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 	totalUnsaved := a.UnsavedImageCount()
 	hasOtherUnsaved := totalUnsaved > 1 || (!dirty && totalUnsaved > 0)
 	canOverwrite, overwriteReason := a.canOverwriteCurrent()
-	_, curAsset, _ := st.CurrentAsset()
-	hasAlpha := curAsset != nil && (curAsset.HasAlpha || curAsset.Format == decoder.FormatSVG)
-	effExt := a.effectiveSaveModalExt()
 
 	title := tr.SavePromptExitTitle
-	switch a.savePrompt {
-	case savePromptSidebar:
+	if a.savePrompt == savePromptSidebar {
 		title = tr.SavePromptSidebarTitle
-	case savePromptSaveAs:
-		title = tr.SavePromptSaveAsTitle
 	}
 	desc := fmt.Sprintf(tr.SavePromptDirtyDescFmt, fileName)
-	if a.savePrompt == savePromptSaveAs {
-		desc = fmt.Sprintf(tr.SavePromptSaveAsDescFmt, fileName)
-	} else if hasOtherUnsaved && a.savePrompt == savePromptSwitch {
+	if hasOtherUnsaved && a.savePrompt == savePromptSwitch {
 		desc = fmt.Sprintf(tr.SavePromptMultiDescFmt, totalUnsaved, fileName)
 	} else if !dirty {
 		desc = fmt.Sprintf(tr.SavePromptCleanDescFmt, fileName)
@@ -499,7 +435,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 
 		backdrop.Children(func() {
 			panel := myui.Column(c.Key("save-confirm-panel")).
-				Width(min(float32(436), max(winW-32, 290))).Padding(22, 22, 18, 22).Gap(14).
+				Width(min(float32(416), max(winW-32, 290))).Padding(22, 22, 18, 22).Gap(14).
 				Clip().
 				Transition(myui.ElementTransition{
 					Duration: 125 * time.Millisecond,
@@ -513,7 +449,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 				a.clearSavePrompt()
 				return
 			}
-			if a.savePrompt != savePromptSaveAs && canOverwrite && a.matchOverlayShortcut(backdrop, app.ShortcutSaveOverwrite) {
+			if canOverwrite && a.matchOverlayShortcut(backdrop, app.ShortcutSaveOverwrite) {
 				a.saveOverwriteAndFinish(c)
 				return
 			}
@@ -532,193 +468,84 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 					})
 				})
 
-				// Per-save export options card (Format, Quality when lossy, Alpha Matte when applicable, EXIF strip)
-				showSaveActions := dirty || a.savePrompt == savePromptSidebar || a.savePrompt == savePromptSaveAs
-				if showSaveActions {
-					optsCard := myui.Column(c.Key("save-opts-card")).
-						FillWidth().Padding(10, 12).Gap(9).Radius(12).
+				// Single compact privacy switch: strip EXIF/GPS on this save only (format/path stay in the native OS Save dialog).
+				if dirty || a.savePrompt == savePromptSidebar {
+					stripRow := myui.Row(c.Key("save-opt-strip-exif")).
+						FillWidth().Padding(8, 11).Gap(10).AlignItems(myui.Center).
+						Radius(10).Cursor(myui.CursorPointer).
 						Background(myui.RGBA(255, 255, 255, 0.04)).
-						Border(1, myui.RGBA(255, 255, 255, 0.09))
-					optsCard.Children(func() {
-						// 1. Per-save format quick pills (for Save As copy)
-						fmts := []struct {
-							ext   string
-							label string
-						}{
-							{"auto", tr.ExportFmtAuto},
-							{".png", "PNG"},
-							{".jpg", "JPG"},
-							{".webp", "WebP"},
-							{".avif", "AVIF"},
-							{".jxl", "JXL"},
-							{".heic", "HEIC"},
+						Border(1, myui.RGBA(255, 255, 255, 0.08)).
+						Label(tr.SaveStripEXIFLabel)
+					if stripRow.Hovered() {
+						stripRow.Background(myui.RGBA(255, 255, 255, 0.075))
+					}
+					stripRow.Children(func() {
+						cb := myui.Box(c).Size(16, 16).Center().Radius(4.5).Shrink(0)
+						if a.saveStripEXIF {
+							cb.Background(myui.Hex("#0EA5E9"))
+						} else {
+							cb.Background(myui.RGBA(255, 255, 255, 0.06)).Border(1, myui.RGBA(255, 255, 255, 0.24))
 						}
-						myui.Column(c).FillWidth().Gap(5).Children(func() {
-							myui.Row(c).FillWidth().AlignItems(myui.Center).Justify(myui.SpaceBetween).Children(func() {
-								myui.Text(c, tr.SaveOptFormatLabel).FontSize(11).FontWeight(500).TextColor(ColorTextSecondary)
-								if isLossyExportExt(effExt) {
-									myui.Row(c).Gap(4).AlignItems(myui.Center).Children(func() {
-										myui.Text(c, tr.SaveOptQualityLabel).FontSize(10.5).TextColor(ColorTextMuted)
-										qMinus := myui.Box(c.Key("save-q-minus")).Size(20, 20).Center().Radius(5).
-											Background(myui.RGBA(255, 255, 255, 0.08)).Cursor(myui.CursorPointer).Label(tr.SaveQualityDec)
-										qMinus.Children(func() {
-											myui.Text(c, "-").FontSize(11).Bold().TextColor(ColorTextPrimary)
-										})
-										if qMinus.Clicked() && a.saveQuality > 60 {
-											a.saveQuality = max(a.saveQuality-4, 60)
-										}
-										myui.Text(c, fmt.Sprintf("%d%%", a.saveQuality)).FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap()
-										qPlus := myui.Box(c.Key("save-q-plus")).Size(20, 20).Center().Radius(5).
-											Background(myui.RGBA(255, 255, 255, 0.08)).Cursor(myui.CursorPointer).Label(tr.SaveQualityInc)
-										qPlus.Children(func() {
-											myui.Text(c, "+").FontSize(11).Bold().TextColor(ColorTextPrimary)
-										})
-										if qPlus.Clicked() && a.saveQuality < 100 {
-											a.saveQuality = min(a.saveQuality+4, 100)
-										}
-									})
-								}
-							})
-							track := myui.Row(c.Key("save-fmt-track")).FillWidth().Padding(2).Gap(2)
-							StyleSegmentedTrack(track, 8)
-							track.Children(func() {
-								for _, opt := range fmts {
-									opt := opt
-									act := a.saveFormat == opt.ext
-									btn := myui.Box(c.Key("sfmt-"+opt.ext)).
-										Grow(1).Basis(0).MinWidth(0).Height(24).Center().
-										Cursor(myui.CursorPointer).Label(opt.label)
-									StyleMattePill(btn, 6, act, btn.Hovered())
-									fg := ColorTextSecondary
-									if act {
-										fg = ColorTextPrimary
-									}
-									btn.Children(func() {
-										myui.Text(c, opt.label).FontSize(10.5).FontWeight(500).TextColor(fg).SingleLine()
-									})
-									if btn.Clicked() {
-										a.saveFormat = opt.ext
-									}
-								}
-							})
-						})
-
-						if effExt == ".webp" {
-							myui.Text(c, tr.SaveOptWebPLosslessHint).FontSize(10.5).TextColor(ColorTextMuted)
-						}
-
-						if hasAlpha && lacksAlphaExportExt(effExt) {
-							myui.Row(c.Key("save-matte-row")).FillWidth().AlignItems(myui.Center).Justify(myui.SpaceBetween).Gap(8).Children(func() {
-								myui.Text(c, tr.SaveOptMatteLabel).FontSize(11).FontWeight(500).TextColor(ColorTextSecondary)
-								mTrack := myui.Row(c.Key("save-matte-track")).Padding(2).Gap(2)
-								StyleSegmentedTrack(mTrack, 8)
-								mTrack.Children(func() {
-									wBtn := myui.Box(c.Key("save-matte-white")).Height(22).Padding(0, 10).Center().Cursor(myui.CursorPointer).Label(tr.SaveOptMatteWhite)
-									StyleMattePill(wBtn, 6, !a.saveMatteDark, wBtn.Hovered())
-									wBtn.Children(func() {
-										myui.Text(c, tr.SaveOptMatteWhite).FontSize(10.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
-									})
-									if wBtn.Clicked() {
-										a.saveMatteDark = false
-									}
-
-									dBtn := myui.Box(c.Key("save-matte-dark")).Height(22).Padding(0, 10).Center().Cursor(myui.CursorPointer).Label(tr.SaveOptMatteDark)
-									StyleMattePill(dBtn, 6, a.saveMatteDark, dBtn.Hovered())
-									dBtn.Children(func() {
-										myui.Text(c, tr.SaveOptMatteDark).FontSize(10.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
-									})
-									if dBtn.Clicked() {
-										a.saveMatteDark = true
-									}
-								})
-							})
-						}
-
-						myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
-
-						// 2. Per-save optional privacy switch: strip EXIF/GPS on this export only.
-						stripRow := myui.Row(c.Key("save-opt-strip-exif")).
-							FillWidth().Padding(4, 2).Gap(10).AlignItems(myui.Center).
-							Radius(8).Cursor(myui.CursorPointer).
-							Label(tr.SaveStripEXIFLabel)
-						if stripRow.Hovered() {
-							stripRow.Background(myui.RGBA(255, 255, 255, 0.05))
-						}
-						stripRow.Children(func() {
-							cb := myui.Box(c).Size(16, 16).Center().Radius(4.5).Shrink(0)
+						cb.Children(func() {
 							if a.saveStripEXIF {
-								cb.Background(myui.Hex("#0EA5E9"))
-							} else {
-								cb.Background(myui.RGBA(255, 255, 255, 0.06)).Border(1, myui.RGBA(255, 255, 255, 0.24))
+								myui.Icon(c, IconCheck).Size(11, 11).TextColor(myui.RGB(255, 255, 255))
 							}
-							cb.Children(func() {
-								if a.saveStripEXIF {
-									myui.Icon(c, IconCheck).Size(11, 11).TextColor(myui.RGB(255, 255, 255))
-								}
-							})
-							myui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-								myui.Text(c, tr.SaveStripEXIFLabel).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary)
-								myui.Text(c, tr.SaveStripEXIFHint).FontSize(10.5).TextColor(ColorTextMuted)
-							})
 						})
-						if stripRow.Clicked() {
-							a.saveStripEXIF = !a.saveStripEXIF
-						}
+						myui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+							myui.Text(c, tr.SaveStripEXIFLabel).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary)
+							myui.Text(c, tr.SaveStripEXIFHint).FontSize(10.5).TextColor(ColorTextMuted)
+						})
 					})
+					if stripRow.Clicked() {
+						a.saveStripEXIF = !a.saveStripEXIF
+					}
 				}
 
 				// Action Cards:
-				//   1. Save As... (Primary highlighted — non-destructive safe default)
-				//   2. Save to This Image (Secondary — only when asset can safely be overwritten in place)
+				//   1. Save As... (Primary highlighted — opens OS native Save File Dialog)
+				//   2. Save to This Image (Secondary — safely guarded for animations/multi-page/HDR/read-only)
 				//   3. Jump to Next Unsaved (when other session images are dirty)
 				//   4. Don't Save / Discard All
 				myui.Column(c).FillWidth().Gap(8).Children(func() {
-					if a.savePrompt == savePromptSaveAs {
+					if dirty || a.savePrompt == savePromptSidebar {
+						// 1. Save As... (Primary highlighted!)
 						if saveModalOptionRow(c, "save-opt-save-as", IconSave, tr.SaveAsNewBtn, "", true, false).Clicked() {
 							a.saveAsCopyAndFinish(c)
 							return
 						}
-					} else {
-						if dirty || a.savePrompt == savePromptSidebar {
-							// 1. Save As... (Primary highlighted!)
-							if saveModalOptionRow(c, "save-opt-save-as", IconSave, tr.SaveAsNewBtn, "", true, false).Clicked() {
-								a.saveAsCopyAndFinish(c)
+
+						// 2. Save to This Image (Secondary — safely guarded for animations/multi-page/HDR/read-only)
+						if canOverwrite {
+							if saveModalOptionRow(c, "save-opt-overwrite", IconCheck, tr.SaveToCurrentBtn, a.scLabel(app.ShortcutSaveOverwrite), false, false).Clicked() {
+								a.saveOverwriteAndFinish(c)
 								return
 							}
-
-							// 2. Save to This Image (Secondary — safely guarded for animations/multi-page/HDR/read-only)
-							if canOverwrite {
-								if saveModalOptionRow(c, "save-opt-overwrite", IconCheck, tr.SaveToCurrentBtn, a.scLabel(app.ShortcutSaveOverwrite), false, false).Clicked() {
-									a.saveOverwriteAndFinish(c)
-									return
-								}
-							} else if overwriteReason != "" {
-								myui.Box(c.Key("save-no-overwrite-hint")).
-									FillWidth().Padding(8, 11).Radius(9).
-									Background(myui.RGBA(255, 255, 255, 0.035)).
-									Border(1, myui.RGBA(255, 255, 255, 0.08)).
-									Children(func() {
-										myui.Text(c, overwriteReason).FontSize(11).TextColor(ColorTextMuted)
-									})
-							}
+						} else if overwriteReason != "" {
+							myui.Box(c.Key("save-no-overwrite-hint")).
+								FillWidth().Padding(8, 11).Radius(9).
+								Background(myui.RGBA(255, 255, 255, 0.035)).
+								Border(1, myui.RGBA(255, 255, 255, 0.08)).
+								Children(func() {
+									myui.Text(c, overwriteReason).FontSize(11).TextColor(ColorTextMuted)
+								})
 						}
+					}
 
-						if hasOtherUnsaved && a.savePrompt == savePromptSwitch {
-							if saveModalOptionRow(c, "save-opt-jump-unsaved", IconArrowLeft, tr.SaveJumpUnsavedBtn, "", !dirty, false).Clicked() {
-								a.JumpToNextUnsaved()
-								return
-							}
-						}
-
-						// 3. Don't Save / Discard All
-						discardLbl := tr.DontSaveBtn
-						if hasOtherUnsaved && a.savePrompt == savePromptSwitch {
-							discardLbl = tr.DiscardAllBtn
-						}
-						if saveModalOptionRow(c, "save-opt-discard", IconReset, discardLbl, "", false, true).Clicked() {
-							a.discardAndFinish(c)
+					if hasOtherUnsaved && a.savePrompt == savePromptSwitch {
+						if saveModalOptionRow(c, "save-opt-jump-unsaved", IconArrowLeft, tr.SaveJumpUnsavedBtn, "", !dirty, false).Clicked() {
+							a.JumpToNextUnsaved()
 							return
 						}
+					}
+
+					// 3. Don't Save / Discard All
+					discardLbl := tr.DontSaveBtn
+					if hasOtherUnsaved && a.savePrompt == savePromptSwitch {
+						discardLbl = tr.DiscardAllBtn
+					}
+					if saveModalOptionRow(c, "save-opt-discard", IconReset, discardLbl, "", false, true).Clicked() {
+						a.discardAndFinish(c)
+						return
 					}
 				})
 

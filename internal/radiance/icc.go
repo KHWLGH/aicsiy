@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/binary"
+	"hash/fnv"
 	"image"
 	"io"
 	"math"
@@ -100,13 +101,34 @@ func matMul(a, b matrix) (out matrix) {
 	return out
 }
 
+var (
+	iccCacheMu sync.RWMutex
+	iccCache   = make(map[[2]uint64]*ICCProfile, 16)
+)
+
+func iccCacheKey(data []byte) [2]uint64 {
+	h := fnv.New64a()
+	_, _ = h.Write(data)
+	return [2]uint64{uint64(len(data)), h.Sum64()}
+}
+
 // ParseICC parses an ICC v2/v4 profile buffer, extracting its description and Matrix+TRC math.
+// Repeated identical ICC profiles (such as camera sRGB / Display P3 profiles shared across a folder)
+// are served from a bounded read-only cache so LUT construction runs once instead of per photo/thumbnail.
 func ParseICC(data []byte) (*ICCProfile, bool) {
 	if len(data) < 132 || string(data[36:40]) != "acsp" {
 		return nil, false
 	}
+	key := iccCacheKey(data)
+	iccCacheMu.RLock()
+	if cached, ok := iccCache[key]; ok && bytes.Equal(cached.Raw, data) {
+		iccCacheMu.RUnlock()
+		return cached, true
+	}
+	iccCacheMu.RUnlock()
+
 	p := &ICCProfile{
-		Raw:        data,
+		Raw:        bytes.Clone(data),
 		ColorSpace: string(data[16:20]),
 		PCS:        string(data[20:24]),
 	}
@@ -197,6 +219,14 @@ func ParseICC(data []byte) (*ICCProfile, bool) {
 		} else {
 			p.Description = strings.TrimSpace(p.ColorSpace) + " ICC"
 		}
+	}
+	if len(data) <= 2<<20 {
+		iccCacheMu.Lock()
+		if len(iccCache) >= 32 {
+			clear(iccCache)
+		}
+		iccCache[key] = p
+		iccCacheMu.Unlock()
 	}
 	return p, true
 }

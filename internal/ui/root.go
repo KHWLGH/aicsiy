@@ -124,9 +124,6 @@ type AppUI struct {
 	paletteScrollNeed  bool
 	slideshowLastTick  time.Time
 	saveStripEXIF      bool
-	saveFormat         string
-	saveQuality        int
-	saveMatteDark      bool
 	saveInFlight       sync.Map
 	saveWG             sync.WaitGroup
 	resizeWDraft       string
@@ -246,18 +243,21 @@ func NewAppUI(state *app.State) *AppUI {
 		a.grader.GainMap = nil
 		a.grader.SoftwarePreviewSrc = asset.Preview
 		var bmp *myui.Bitmap
-		if p.Accelerated() {
+		if asset.IsHDR() && p.Accelerated() {
 			if fc, ok := any(p).(interface{ FloatCanvas() (bool, bool) }); ok {
-				fp, hdr := fc.FloatCanvas()
-				if changed := radiance.SetFloatSwapChainActive(fp); changed && a.State.Settings.ColorManagement && a.State.Host != nil {
-					a.State.Host.Update(func() {
-						a.State.Cache.Clear()
-						if a.State.HasImage() {
-							a.State.ReloadCurrentFile()
-						}
-					})
-				}
-				if asset.IsHDR() && fp {
+				prevActiveICC := radiance.HasActiveDisplayICC()
+				if fp, hdr := fc.FloatCanvas(); fp {
+					// Once FP16 scRGB swap chain is active, DWM manages display gamut — target scRGB for SDR ICC.
+					// Only invalidate cached SDR neighbors if a non-sRGB display ICC was previously active.
+					radiance.SetFloatSwapChainActive(true)
+					if prevActiveICC && !radiance.HasActiveDisplayICC() && a.State.Host != nil {
+						a.State.Host.Update(func() {
+							a.State.Cache.Clear()
+							if a.State.HasImage() {
+								a.State.ReloadCurrentFile()
+							}
+						})
+					}
 					mode := 3
 					if hdr {
 						mode = 2
@@ -327,7 +327,7 @@ func NewAppUI(state *app.State) *AppUI {
 			a.openSaveChoiceModal(c)
 			return
 		}
-		a.openSaveAsModal(c)
+		a.saveAsCopyDirect(c)
 	}
 	a.onUndoShortcut = func(c *myui.Context) {
 		a.performUndo(c)
@@ -2054,15 +2054,6 @@ func (a *AppUI) WaitForPendingSaves(timeout time.Duration) bool {
 	}
 }
 
-func (a *AppUI) saveAlphaMatte() *color.RGBA {
-	if a.saveMatteDark {
-		c := color.RGBA{R: 22, G: 22, B: 24, A: 255}
-		return &c
-	}
-	c := color.RGBA{R: 255, G: 255, B: 255, A: 255}
-	return &c
-}
-
 func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
 	a.commitPendingCropIfActive()
 	curPath := a.State.Playlist.Current()
@@ -2117,7 +2108,6 @@ func (a *AppUI) saveEditedCopyWithOpts(_ *myui.Context, stripEXIF bool) {
 	rot90 := a.editRotation90
 	anns := a.Annotations.Clone().Items
 	jpegQ := a.State.Settings.JPEGQuality
-	matte := a.saveAlphaMatte()
 	visualEdited := recipe.HasColorEdits() || recipe.HasGeometryEdits() || recipe.HasResizeEdits() || len(anns) > 0
 	suggested := a.suggestCopyPath(curPath)
 	tr := a.tr()
@@ -2172,7 +2162,6 @@ func (a *AppUI) saveEditedCopyWithOpts(_ *myui.Context, stripEXIF bool) {
 				PreserveMetadata: !stripEXIF,
 				StripEXIF:        stripEXIF,
 				StripThumbnail:   visualEdited,
-				AlphaMatte:       matte,
 				SourcePath:       curPath,
 			})
 			if err != nil {
@@ -2244,11 +2233,7 @@ func (a *AppUI) saveOverwriteCurrentWithOpts(c *myui.Context, onDone func(), str
 	recipe := a.Recipe
 	rot90 := a.editRotation90
 	anns := a.Annotations.Clone().Items
-	jpegQ := a.saveQuality
-	if jpegQ < 60 || jpegQ > 100 {
-		jpegQ = a.State.Settings.JPEGQuality
-	}
-	matte := a.saveAlphaMatte()
+	jpegQ := a.State.Settings.JPEGQuality
 	visualEdited := recipe.HasColorEdits() || recipe.HasGeometryEdits() || recipe.HasResizeEdits() || len(anns) > 0
 	animFrame := a.captureCurrentAnimFrame()
 	pageIdx := a.currentPageIndex()
@@ -2293,7 +2278,6 @@ func (a *AppUI) saveOverwriteCurrentWithOpts(c *myui.Context, onDone func(), str
 				PreserveMetadata: !stripEXIF,
 				StripEXIF:        stripEXIF,
 				StripThumbnail:   visualEdited,
-				AlphaMatte:       matte,
 				SourcePath:       curPath,
 			})
 			if err != nil {

@@ -608,8 +608,6 @@ type Strings struct {
 	PageLabelFmt            string
 	PagePrevTip             string
 	PageNextTip             string
-	SavePromptSaveAsTitle   string
-	SavePromptSaveAsDescFmt string
 	SaveStripEXIFLabel      string
 	SaveStripEXIFHint       string
 	SavePromptMultiDescFmt  string
@@ -621,12 +619,6 @@ type Strings struct {
 	SaveNoOverwriteHDR       string
 	SaveNoOverwriteFmt       string
 	SaveInProgressToast      string
-	SaveOptFormatLabel       string
-	SaveOptQualityLabel      string
-	SaveOptMatteLabel        string
-	SaveOptMatteWhite        string
-	SaveOptMatteDark         string
-	SaveOptWebPLosslessHint  string
 	ScGallery                string
 	ScSlideshow             string
 	ScRenameFile            string
@@ -677,8 +669,6 @@ type Strings struct {
 	AnnItalic                string
 	AnnUnderline             string
 	AnnClear                 string
-	SaveQualityDec           string
-	SaveQualityInc           string
 }
 
 var zhStrings = Strings{
@@ -1221,8 +1211,6 @@ var zhStrings = Strings{
 	PageLabelFmt:            "第 %d/%d 页",
 	PagePrevTip:             "上一页 (,)",
 	PageNextTip:             "下一页 (.)",
-	SavePromptSaveAsTitle:   "另存为副本",
-	SavePromptSaveAsDescFmt: "导出「%s」的新副本（不修改原图）。",
 	SaveStripEXIFLabel:      "去除 EXIF / GPS 等隐私元数据",
 	SaveStripEXIFHint:       "仅对本次保存生效，不保存不会更改原图（仍保留 ICC 色彩配置）",
 	SavePromptMultiDescFmt:  "当前会话共有 %d 张未保存编辑的图片（含「%s」）。",
@@ -1234,12 +1222,6 @@ var zhStrings = Strings{
 	SaveNoOverwriteHDR:       "HDR 图像请使用「另存为」导出 16-bit PQ PNG 以保留高动态范围",
 	SaveNoOverwriteFmt:       "%s 格式为只读或不支持原地覆盖，请使用「另存为」导出副本",
 	SaveInProgressToast:      "该图片正在保存中，请稍候...",
-	SaveOptFormatLabel:       "导出格式",
-	SaveOptQualityLabel:      "画质",
-	SaveOptMatteLabel:        "透明背景垫底",
-	SaveOptMatteWhite:        "白色",
-	SaveOptMatteDark:         "暗色",
-	SaveOptWebPLosslessHint:  "WebP 当前采用纯 Go 无损编码，导出体积可能大于原图",
 	ScGallery:                "切换缩略图网格",
 	ScSlideshow:             "开始 / 停止幻灯片",
 	ScRenameFile:            "重命名当前图片",
@@ -1290,8 +1272,6 @@ var zhStrings = Strings{
 	AnnItalic:                "斜体",
 	AnnUnderline:             "下划线",
 	AnnClear:                 "清空搜索",
-	SaveQualityDec:           "降低画质",
-	SaveQualityInc:           "提高画质",
 }
 
 var enStrings = Strings{
@@ -1834,8 +1814,6 @@ var enStrings = Strings{
 	PageLabelFmt:            "Page %d/%d",
 	PagePrevTip:             "Previous Page (,)",
 	PageNextTip:             "Next Page (.)",
-	SavePromptSaveAsTitle:   "Save As Copy",
-	SavePromptSaveAsDescFmt: "Export a new copy of \"%s\" without modifying the original.",
 	SaveStripEXIFLabel:      "Strip EXIF / GPS privacy metadata",
 	SaveStripEXIFHint:       "Applies to this save only; original stays untouched (ICC kept)",
 	SavePromptMultiDescFmt:  "%d images have unsaved edits in this session (including \"%s\").",
@@ -1847,12 +1825,6 @@ var enStrings = Strings{
 	SaveNoOverwriteHDR:       "Use Save As to export HDR images as 16-bit PQ PNG without losing dynamic range",
 	SaveNoOverwriteFmt:       "%s cannot be overwritten in place — use Save As to export a copy",
 	SaveInProgressToast:      "Save already in progress for this image...",
-	SaveOptFormatLabel:       "Format",
-	SaveOptQualityLabel:      "Quality",
-	SaveOptMatteLabel:        "Alpha Matte",
-	SaveOptMatteWhite:        "White",
-	SaveOptMatteDark:         "Dark",
-	SaveOptWebPLosslessHint:  "Pure-Go WebP uses lossless VP8L — output size may exceed lossy originals",
 	ScGallery:                "Toggle Gallery Grid",
 	ScSlideshow:             "Start / Stop Slideshow",
 	ScRenameFile:            "Rename Current Image",
@@ -1903,8 +1875,6 @@ var enStrings = Strings{
 	AnnItalic:                "Italic",
 	AnnUnderline:             "Underline",
 	AnnClear:                 "Clear",
-	SaveQualityDec:           "Quality -",
-	SaveQualityInc:           "Quality +",
 }
 
 // Get returns the full localized string table for lang.
