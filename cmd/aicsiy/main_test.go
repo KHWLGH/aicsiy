@@ -209,4 +209,47 @@ func TestPreparePrintFileWideGamutAndNativeFastPath(t *testing.T) {
 	if c2.G >= 100 {
 		t.Fatalf("expected Display P3 WebP -> sRGB conversion to shift G < 100, got %+v", c2)
 	}
+
+	// 4. 16-bit Display P3 PNG (*image.NRGBA64) converts cleanly to an 8-bit sRGB PNG for Windows Print Wizard.
+	img16 := image.NewNRGBA64(image.Rect(0, 0, 8, 8))
+	for y := 0; y < 8; y++ {
+		for x := 0; x < 8; x++ {
+			img16.SetNRGBA64(x, y, color.NRGBA64{R: 65535, G: 25700, B: 25700, A: 65535})
+		}
+	}
+	p3Bytes16, err := editor.EncodeWithOptions(img16, ".png", editor.ExportOptions{
+		PreserveMetadata: true,
+		Metadata:         editor.SourceMetadata{ICC: buildTestDisplayP3ICC()},
+	})
+	if err != nil {
+		t.Fatalf("encode 16-bit Display P3 PNG: %v", err)
+	}
+	p3Path16 := filepath.Join(dir, "wide_p3_16bit.png")
+	if err := os.WriteFile(p3Path16, p3Bytes16, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tmp16, isTemp16, err := preparePrintFile(p3Path16)
+	if err != nil {
+		t.Fatalf("preparePrintFile(16-bit Display P3 PNG) failed: %v", err)
+	}
+	if !isTemp16 || tmp16 == p3Path16 {
+		t.Fatalf("expected 16-bit Display P3 PNG to produce temp 8-bit sRGB PNG, got path=%q isTemp=%v", tmp16, isTemp16)
+	}
+	defer os.Remove(tmp16)
+	f3, err := os.Open(tmp16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f3.Close()
+	dec3, err := png.Decode(f3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dec3.ColorModel() == color.NRGBA64Model || dec3.ColorModel() == color.RGBA64Model || dec3.ColorModel() == color.Gray16Model {
+		t.Fatalf("expected 8-bit sRGB PNG from preparePrintFile on 16-bit wide-gamut input, got 16-bit %T", dec3)
+	}
+	c3 := color.NRGBAModel.Convert(dec3.At(4, 4)).(color.NRGBA)
+	if c3.G >= 100 {
+		t.Fatalf("expected 16-bit Display P3 -> sRGB conversion to shift G < 100, got %+v", c3)
+	}
 }
