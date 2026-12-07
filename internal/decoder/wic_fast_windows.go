@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"math"
@@ -26,8 +28,13 @@ var (
 	wicPix32bppPBGRA = syscall.GUID{Data1: 0x6fddc324, Data2: 0x4e03, Data3: 0x4bfe, Data4: [8]byte{0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x10}}
 	wicPix32bppBGRA  = syscall.GUID{Data1: 0x6fddc324, Data2: 0x4e03, Data3: 0x4bfe, Data4: [8]byte{0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x0f}}
 	wicPix32bppBGR   = syscall.GUID{Data1: 0x6fddc324, Data2: 0x4e03, Data3: 0x4bfe, Data4: [8]byte{0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x0e}}
-	wicPix8bppGray   = syscall.GUID{Data1: 0x6fddc324, Data2: 0x4e03, Data3: 0x4bfe, Data4: [8]byte{0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x08}}
-	wicPix32bppCMYK  = syscall.GUID{Data1: 0x6fddc324, Data2: 0x4e03, Data3: 0x4bfe, Data4: [8]byte{0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x1c}}
+	wicPix8bppGray         = syscall.GUID{Data1: 0x6fddc324, Data2: 0x4e03, Data3: 0x4bfe, Data4: [8]byte{0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x08}}
+	wicPix16bppGray        = syscall.GUID{Data1: 0x6fddc324, Data2: 0x4e03, Data3: 0x4bfe, Data4: [8]byte{0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x0b}}
+	wicPix64bppRGBA        = syscall.GUID{Data1: 0x6fddc324, Data2: 0x4e03, Data3: 0x4bfe, Data4: [8]byte{0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x16}}
+	wicPix128bppRGBAFloat  = syscall.GUID{Data1: 0x6fddc324, Data2: 0x4e03, Data3: 0x4bfe, Data4: [8]byte{0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x19}}
+	wicPix128bppPRGBAFloat = syscall.GUID{Data1: 0x6fddc324, Data2: 0x4e03, Data3: 0x4bfe, Data4: [8]byte{0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x1a}}
+	wicPix32bppCMYK        = syscall.GUID{Data1: 0x6fddc324, Data2: 0x4e03, Data3: 0x4bfe, Data4: [8]byte{0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x1c}}
+	wicPix32bppHDR10       = syscall.GUID{Data1: 0x9c215c5d, Data2: 0x1acc, Data3: 0x4f0e, Data4: [8]byte{0xa4, 0xbc, 0x70, 0xfb, 0x3a, 0xe8, 0xfd, 0x28}}
 )
 
 type wicJob struct {
@@ -164,6 +171,92 @@ func isWICHighBitDepth(pf syscall.GUID) bool {
 		return true
 	}
 	return false
+}
+
+func isWICCMYK(pf syscall.GUID) bool {
+	if pf.Data1 == wicPix32bppCMYK.Data1 && pf.Data2 == wicPix32bppCMYK.Data2 && pf.Data3 == wicPix32bppCMYK.Data3 {
+		tag := pf.Data4[7]
+		return tag == 0x1c || tag == 0x1f || tag == 0x2c || tag == 0x2d
+	}
+	return false
+}
+
+func isWICFloatHDR(pf syscall.GUID) (bool, int) {
+	if pf.Data1 == wicPix48bppRGB.Data1 && pf.Data2 == wicPix48bppRGB.Data2 && pf.Data3 == wicPix48bppRGB.Data3 {
+		switch pf.Data4[7] {
+		case 0x11, 0x18, 0x19, 0x1a, 0x1b, 0x1e, 0x3d, 0x3f, 0x41:
+			return true, 32
+		case 0x12, 0x13, 0x1d, 0x3a, 0x3b, 0x3e, 0x40, 0x42:
+			return true, 16
+		}
+	}
+	switch pf.Data1 {
+	case 0xe3fed78f: // 96bppRGBFloat
+		return true, 32
+	case 0x49ca140e, 0x356de33c, 0x58ad26c2, 0x00de6b9a: // 48/64bpp fixed-point, 64bppPRGBAHalf, 32bppRGBA1010102XR
+		return true, 16
+	}
+	return false, 0
+}
+
+func extractWICFrameICC(factory, frame uintptr) []byte {
+	var count uint32
+	if wincom.Failed(wincom.Call(frame, 9, 0, 0, uintptr(unsafe.Pointer(&count)))) || count == 0 {
+		return nil
+	}
+	if count > 8 {
+		count = 8
+	}
+	ctxs := make([]uintptr, count)
+	created := 0
+	defer func() {
+		for i := 0; i < created; i++ {
+			wincom.Release(ctxs[i])
+		}
+	}()
+	for i := uint32(0); i < count; i++ {
+		var cc uintptr
+		if wincom.Failed(wincom.Call(factory, 15, uintptr(unsafe.Pointer(&cc)))) || cc == 0 {
+			return nil
+		}
+		ctxs[i] = cc
+		created++
+	}
+	var actual uint32
+	if wincom.Failed(wincom.Call(frame, 9, uintptr(count), uintptr(unsafe.Pointer(&ctxs[0])), uintptr(unsafe.Pointer(&actual)))) {
+		return nil
+	}
+	if actual > count {
+		actual = count
+	}
+	const wicColorContextProfile = 1
+	for i := uint32(0); i < actual; i++ {
+		var typ uint32
+		if wincom.Failed(wincom.Call(ctxs[i], 6, uintptr(unsafe.Pointer(&typ)))) || typ != wicColorContextProfile {
+			continue
+		}
+		var cb uint32
+		if wincom.Failed(wincom.Call(ctxs[i], 7, 0, 0, uintptr(unsafe.Pointer(&cb)))) || cb < 128 || cb > 16<<20 {
+			continue
+		}
+		buf := make([]byte, cb)
+		var got uint32
+		if wincom.Failed(wincom.Call(ctxs[i], 7, uintptr(cb), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&got)))) || got < 128 {
+			continue
+		}
+		return buf[:min(got, cb)]
+	}
+	return nil
+}
+
+// readJXRIFDMetadata reads EXIF Orientation (tag 274) and embedded ICC profile (tag 34675)
+// from a JPEG XR (II\xBC\x01) TIFF-style IFD header without allocating.
+func readJXRIFDMetadata(data []byte) (orient int, icc []byte) {
+	if len(data) < 8 || data[0] != 'I' || data[1] != 'I' || data[2] != 0xBC || data[3] != 0x01 {
+		return 1, nil
+	}
+	ifdOff := binary.LittleEndian.Uint32(data[4:8])
+	return readTIFFIFDMetadata(data, binary.LittleEndian, ifdOff)
 }
 
 const maxGPUTextureDim = 12288
@@ -516,6 +609,15 @@ func decodeThumbFastNative(data []byte, format Format, maxSide, fallbackOrient i
 		if wincom.Failed(wincom.Call(frame, 3, uintptr(unsafe.Pointer(&sw)), uintptr(unsafe.Pointer(&sh)))) || sw == 0 || sh == 0 {
 			return
 		}
+		if format == FormatJXR {
+			var pf syscall.GUID
+			if !wincom.Failed(wincom.Call(frame, 4, uintptr(unsafe.Pointer(&pf)))) {
+				if isFloat, _ := isWICFloatHDR(pf); isFloat || pf == wicPix32bppHDR10 {
+					// Let HDR float/half and HDR10 JXR fall through to tone-mapped decode instead of WIC clamping.
+					return
+				}
+			}
+		}
 
 		var thumbSrc uintptr
 		if !wincom.Failed(wincom.Call(frame, 10, uintptr(unsafe.Pointer(&thumbSrc)))) && thumbSrc != 0 {
@@ -537,7 +639,12 @@ func decodeThumbFastNative(data []byte, format Format, maxSide, fallbackOrient i
 		return nil
 	}
 	o := 0
-	if format != FormatHEIC {
+	if format == FormatJXR {
+		o, _ = readJXRIFDMetadata(data)
+		if o <= 1 && fallbackOrient > 1 {
+			o = fallbackOrient
+		}
+	} else if format != FormatHEIC {
 		o = readEXIFOrientation(data)
 		if o <= 1 && fallbackOrient > 1 {
 			o = fallbackOrient
@@ -749,4 +856,281 @@ func copyWICSourceToRGBA(factory, src uintptr, w, h int) *image.RGBA {
 		swapWICRedBlue(out.Pix, out.Stride, h, false)
 	}
 	return out
+}
+
+func copyWICFrameToRadiance(factory, frame uintptr, w, h int, pf syscall.GUID, depth int) *radiance.Image {
+	src := frame
+	alreadyPremul := false
+	switch pf {
+	case wicPix128bppRGBAFloat:
+	case wicPix128bppPRGBAFloat:
+		alreadyPremul = true
+	default:
+		var converter uintptr
+		if wincom.Failed(wincom.Call(factory, 10, uintptr(unsafe.Pointer(&converter)))) {
+			return nil
+		}
+		defer wincom.Release(converter)
+		if wincom.Failed(wincom.Call(converter, 8, frame, uintptr(unsafe.Pointer(&wicPix128bppRGBAFloat)), 0, 0, 0, 0)) {
+			if wincom.Failed(wincom.Call(converter, 8, frame, uintptr(unsafe.Pointer(&wicPix128bppPRGBAFloat)), 0, 0, 0, 0)) {
+				return nil
+			}
+			alreadyPremul = true
+		}
+		src = converter
+	}
+
+	im := radiance.New(w, h)
+	im.Depth = depth
+
+	rowBytes := w * 16
+	stripRows := min(h, max(1, min(64, (4<<20)/max(rowBytes, 1))))
+	bp := getStripBuf(rowBytes * stripRows)
+	defer putStripBuf(bp)
+	strip := *bp
+
+	anyTrans := false
+	for y := 0; y < h; y += stripRows {
+		rows := min(stripRows, h-y)
+		rect := [4]int32{0, int32(y), int32(w), int32(rows)}
+		if wincom.Failed(wincom.Call(src, 7, uintptr(unsafe.Pointer(&rect)), uintptr(rowBytes), uintptr(rowBytes*rows), uintptr(unsafe.Pointer(&strip[0])))) {
+			return nil
+		}
+		base := y * w
+		n := w * rows
+		for i := 0; i < n; i++ {
+			off := i * 16
+			r := sanitizeWICFloat(math.Float32frombits(binary.LittleEndian.Uint32(strip[off : off+4])))
+			g := sanitizeWICFloat(math.Float32frombits(binary.LittleEndian.Uint32(strip[off+4 : off+8])))
+			b := sanitizeWICFloat(math.Float32frombits(binary.LittleEndian.Uint32(strip[off+8 : off+12])))
+			a := math.Float32frombits(binary.LittleEndian.Uint32(strip[off+12 : off+16]))
+			if !(a > 0) {
+				a = 0
+				anyTrans = true
+			} else if a > 1 {
+				a = 1
+			} else if a < 0.9999 {
+				anyTrans = true
+			}
+			idx := base + i
+			if alreadyPremul {
+				im.R[idx], im.G[idx], im.B[idx], im.A[idx] = r, g, b, a
+			} else {
+				im.R[idx], im.G[idx], im.B[idx], im.A[idx] = r*a, g*a, b*a, a
+			}
+		}
+	}
+	if !anyTrans {
+		im.A = nil
+	}
+	return im
+}
+
+func sanitizeWICFloat(v float32) float32 {
+	if !(v >= -math.MaxFloat32 && v <= math.MaxFloat32) {
+		return 0
+	}
+	return v
+}
+
+func copyWICFrameToGray16(frame uintptr, w, h int) *image.Gray16 {
+	out := image.NewGray16(image.Rect(0, 0, w, h))
+	rowBytes := w * 2
+	stripRows := min(h, max(1, min(128, (4<<20)/max(rowBytes, 1))))
+	bp := getStripBuf(rowBytes * stripRows)
+	defer putStripBuf(bp)
+	strip := *bp
+	for y := 0; y < h; y += stripRows {
+		rows := min(stripRows, h-y)
+		rect := [4]int32{0, int32(y), int32(w), int32(rows)}
+		if wincom.Failed(wincom.Call(frame, 7, uintptr(unsafe.Pointer(&rect)), uintptr(rowBytes), uintptr(rowBytes*rows), uintptr(unsafe.Pointer(&strip[0])))) {
+			return nil
+		}
+		dst := out.Pix[y*out.Stride : (y+rows)*out.Stride]
+		n := w * rows
+		for i := 0; i < n; i++ {
+			off := i * 2
+			dst[off], dst[off+1] = strip[off+1], strip[off]
+		}
+	}
+	return out
+}
+
+func copyWICFrameToNRGBA64(factory, frame uintptr, w, h int, pf syscall.GUID) *image.NRGBA64 {
+	src := frame
+	if pf != wicPix64bppRGBA {
+		var converter uintptr
+		if wincom.Failed(wincom.Call(factory, 10, uintptr(unsafe.Pointer(&converter)))) {
+			return nil
+		}
+		defer wincom.Release(converter)
+		if wincom.Failed(wincom.Call(converter, 8, frame, uintptr(unsafe.Pointer(&wicPix64bppRGBA)), 0, 0, 0, 0)) {
+			return nil
+		}
+		src = converter
+	}
+
+	out := image.NewNRGBA64(image.Rect(0, 0, w, h))
+	rowBytes := w * 8
+	stripRows := min(h, max(1, min(64, (4<<20)/max(rowBytes, 1))))
+	bp := getStripBuf(rowBytes * stripRows)
+	defer putStripBuf(bp)
+	strip := *bp
+	for y := 0; y < h; y += stripRows {
+		rows := min(stripRows, h-y)
+		rect := [4]int32{0, int32(y), int32(w), int32(rows)}
+		if wincom.Failed(wincom.Call(src, 7, uintptr(unsafe.Pointer(&rect)), uintptr(rowBytes), uintptr(rowBytes*rows), uintptr(unsafe.Pointer(&strip[0])))) {
+			return nil
+		}
+		dst := out.Pix[y*out.Stride : (y+rows)*out.Stride]
+		n := w * rows * 4
+		for i := 0; i < n; i++ {
+			off := i * 2
+			dst[off], dst[off+1] = strip[off+1], strip[off]
+		}
+	}
+	return out
+}
+
+func copyWICFrameToCMYK(factory, frame uintptr, w, h int, pf syscall.GUID) *image.CMYK {
+	src := frame
+	if pf != wicPix32bppCMYK {
+		var converter uintptr
+		if wincom.Failed(wincom.Call(factory, 10, uintptr(unsafe.Pointer(&converter)))) {
+			return nil
+		}
+		defer wincom.Release(converter)
+		if wincom.Failed(wincom.Call(converter, 8, frame, uintptr(unsafe.Pointer(&wicPix32bppCMYK)), 0, 0, 0, 0)) {
+			return nil
+		}
+		src = converter
+	}
+	img := image.NewCMYK(image.Rect(0, 0, w, h))
+	if wincom.Failed(wincom.Call(src, 7, 0, uintptr(img.Stride), uintptr(len(img.Pix)), uintptr(unsafe.Pointer(&img.Pix[0])))) {
+		return nil
+	}
+	return img
+}
+
+type wicJXRResult struct {
+	fastRGBA *image.RGBA
+	hasAlpha bool
+	channels int
+	origW    int
+	origH    int
+	fullImg  image.Image
+	icc      []byte
+	hdr10    bool
+}
+
+// decodeWICJXR decodes any JPEG XR image via Windows built-in WIC WmpBitmapDecoder:
+// 8-bit SDR uses the fast capped RGBA display path (or straight NRGBA when wantSource is true),
+// while 16-bit integer, 10-bit HDR10, 64bpp half / 128bpp float HDR, and CMYK preserve full fidelity.
+func decodeWICJXR(data []byte, wantSource bool) (wicJXRResult, error) {
+	var res wicJXRResult
+	if len(data) < 16 {
+		return res, errors.New("jpegxr: truncated image data")
+	}
+
+	var decodeErr error
+	opened := false
+	withWICFrame(data, func(factory, frame uintptr) {
+		opened = true
+		var w, h uint32
+		if wincom.Failed(wincom.Call(frame, 3, uintptr(unsafe.Pointer(&w)), uintptr(unsafe.Pointer(&h)))) || w == 0 || h == 0 {
+			decodeErr = errors.New("jpegxr: invalid frame dimensions")
+			return
+		}
+		var pf syscall.GUID
+		if wincom.Failed(wincom.Call(frame, 4, uintptr(unsafe.Pointer(&pf)))) {
+			decodeErr = errors.New("jpegxr: failed to query WIC pixel format")
+			return
+		}
+
+		res.origW, res.origH = int(w), int(h)
+		res.icc = extractWICFrameICC(factory, frame)
+
+		isFloat, floatDepth := isWICFloatHDR(pf)
+		isCMYK := isWICCMYK(pf)
+		isHigh := isWICHighBitDepth(pf)
+
+		if isFloat || isCMYK || isHigh || wantSource {
+			if w > maxDecodeDim || h > maxDecodeDim || uint64(w)*uint64(h) > maxDecodePixels {
+				decodeErr = fmt.Errorf("image dimensions %dx%d exceed safe decode limit", w, h)
+				return
+			}
+			switch {
+			case isFloat:
+				res.fullImg = copyWICFrameToRadiance(factory, frame, int(w), int(h), pf, floatDepth)
+			case isCMYK:
+				res.fullImg = copyWICFrameToCMYK(factory, frame, int(w), int(h), pf)
+			case isHigh:
+				res.hdr10 = pf == wicPix32bppHDR10
+				if pf == wicPix16bppGray {
+					res.fullImg = copyWICFrameToGray16(frame, int(w), int(h))
+				} else {
+					res.fullImg = copyWICFrameToNRGBA64(factory, frame, int(w), int(h), pf)
+				}
+			default:
+				res.fullImg = copyWICFrameToNRGBA(factory, frame, int(w), int(h), pf)
+			}
+			if res.fullImg == nil {
+				decodeErr = errors.New("jpegxr: WIC pixel conversion failed")
+			}
+			return
+		}
+
+		// Standard 8-bit SDR display fast path with >64MP GPU cap scaling.
+		dw, dh, scaled := computeDisplayCap(int(w), int(h))
+		if scaled && w <= maxDecodeDim && h <= maxDecodeDim && uint64(w)*uint64(h) <= maxGPUPixels {
+			scaled = false
+		}
+		var rgba *image.RGBA
+		if scaled {
+			var scaler uintptr
+			if !wincom.Failed(wincom.Call(factory, 11, uintptr(unsafe.Pointer(&scaler)))) {
+				defer wincom.Release(scaler)
+				if !wincom.Failed(wincom.Call(scaler, 8, frame, uintptr(dw), uintptr(dh), 3)) {
+					rgba = copyWICSourceToRGBA(factory, scaler, dw, dh)
+				}
+			}
+		} else {
+			switch pf {
+			case wicPix24bppBGR:
+				rgba = copyWIC24StripToRGBA(frame, int(w), int(h), true)
+			case wicPix24bppRGB:
+				rgba = copyWIC24StripToRGBA(frame, int(w), int(h), false)
+			case wicPix32bppPRGBA, wicPix32bppPBGRA, wicPix32bppBGRA, wicPix32bppRGBA, wicPix32bppBGR:
+				rgba = copyWIC32ToRGBA(frame, int(w), int(h), pf)
+			default:
+				rgba = copyWICSourceToRGBA(factory, frame, int(w), int(h))
+			}
+		}
+		if rgba == nil {
+			decodeErr = errors.New("jpegxr: WIC 8-bit decode failed")
+			return
+		}
+
+		ch := 3
+		alpha := false
+		if pf == wicPix8bppGray {
+			ch = 1
+		} else if pf != wicPix24bppBGR && pf != wicPix24bppRGB && pf != wicPix32bppBGR {
+			alpha = sampleAlphaGrid(rgba, rgba.Bounds())
+			if alpha {
+				ch = 4
+			}
+		}
+		res.fastRGBA = rgba
+		res.hasAlpha = alpha
+		res.channels = ch
+	})
+
+	if !opened {
+		return res, errors.New("jpegxr: WIC decoder failed to open stream")
+	}
+	if decodeErr != nil {
+		return res, decodeErr
+	}
+	return res, nil
 }

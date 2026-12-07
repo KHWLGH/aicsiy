@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +14,9 @@ const (
 	// in Settings -> About. aicsiy never performs automatic background update telemetry.
 	LatestReleaseAPIURL = "https://api.github.com/repos/KHWLGH/aicsiy/releases/latest"
 	ReleasesPageURL     = "https://github.com/KHWLGH/aicsiy/releases"
+
+	releaseCheckTimeout     = 6 * time.Second
+	maxReleaseResponseBytes = 256 * 1024
 )
 
 // UpdateInfo describes the result of a manual release check against GitHub Releases.
@@ -42,25 +43,17 @@ func checkLatestReleaseAt(ctx context.Context, endpoint, currentVersion string) 
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, releaseCheckTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+	userAgent := "aicsiy/" + strings.TrimPrefix(strings.TrimSpace(currentVersion), "v")
+	statusCode, body, err := httpGetUpdate(reqCtx, endpoint, userAgent, "application/vnd.github+json", maxReleaseResponseBytes)
 	if err != nil {
 		return UpdateInfo{}, err
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "aicsiy/"+strings.TrimPrefix(strings.TrimSpace(currentVersion), "v"))
-
-	client := &http.Client{Timeout: 6 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return UpdateInfo{}, err
-	}
-	defer resp.Body.Close()
 
 	// HTTP 404 on /releases/latest means no formal release has been published yet -> treat cleanly as up to date.
-	if resp.StatusCode == http.StatusNotFound {
+	if statusCode == 404 {
 		cur := normalizeSemverString(currentVersion)
 		return UpdateInfo{
 			CurrentVersion: cur,
@@ -70,14 +63,10 @@ func checkLatestReleaseAt(ctx context.Context, endpoint, currentVersion string) 
 			HasUpdate:      false,
 		}, nil
 	}
-	if resp.StatusCode != http.StatusOK {
-		return UpdateInfo{}, fmt.Errorf("HTTP %d", resp.StatusCode)
+	if statusCode != 200 {
+		return UpdateInfo{}, fmt.Errorf("HTTP %d", statusCode)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
-	if err != nil {
-		return UpdateInfo{}, err
-	}
 	return parseLatestReleaseJSON(body, currentVersion)
 }
 

@@ -54,6 +54,9 @@ func DetectFromTags(tags []string) Lang {
 
 // Strings holds every localized user-facing string in aicsiy.
 type Strings struct {
+	// Suppress Go's auto-generated ~45 KiB struct equality function (Strings is always passed by pointer).
+	_ [0]func()
+
 	// Brand & Welcome
 	WelcomeOpenBtn   string
 	NewWindowTip           string
