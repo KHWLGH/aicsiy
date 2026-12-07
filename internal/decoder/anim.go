@@ -28,6 +28,23 @@ type FrameSequenceDecoder struct {
 	starts    []time.Duration
 	total     time.Duration
 	cursor    int
+	loopCount int // 0 = infinite loop; 1 = play once; >1 = finite loops
+}
+
+// SetLoopCount configures the animation loop count (0 = infinite).
+func (d *FrameSequenceDecoder) SetLoopCount(n int) *FrameSequenceDecoder {
+	if d != nil {
+		d.loopCount = n
+	}
+	return d
+}
+
+// LoopCount returns the animation loop count (0 = infinite, 1 = play once).
+func (d *FrameSequenceDecoder) LoopCount() int {
+	if d == nil {
+		return 0
+	}
+	return d.loopCount
 }
 
 // NewFrameSequenceDecoder builds a seekable looping ui.VideoDecoder from decoded frames and second-based delays.
@@ -148,9 +165,13 @@ func (d *FrameSequenceDecoder) FrameImageAt(idx int) image.Image {
 
 // WrapStreamAnimDecoder pre-indexes a streaming ui.VideoDecoder (such as APNG or giant GIF)
 // into a FrameSequenceDecoder when it fits within budget, or wraps it cleanly for playback.
-func WrapStreamAnimDecoder(dec ui.VideoDecoder, maxFrames int) ui.VideoDecoder {
+func WrapStreamAnimDecoder(dec ui.VideoDecoder, maxFrames int, loopCount ...int) ui.VideoDecoder {
 	if dec == nil {
 		return nil
+	}
+	lc := 0
+	if len(loopCount) > 0 && loopCount[0] > 0 {
+		lc = loopCount[0]
 	}
 	if _, ok := dec.(AnimInspector); ok {
 		return dec
@@ -164,7 +185,7 @@ func WrapStreamAnimDecoder(dec ui.VideoDecoder, maxFrames int) ui.VideoDecoder {
 		fr, err := dec.Next()
 		if err != nil {
 			if err == io.EOF && len(frames) > 0 {
-				return NewFrameSequenceDecoder(frames, delays)
+				return NewFrameSequenceDecoder(frames, delays).SetLoopCount(lc)
 			}
 			break
 		}
@@ -176,11 +197,11 @@ func WrapStreamAnimDecoder(dec ui.VideoDecoder, maxFrames int) ui.VideoDecoder {
 	}
 	_ = dec.Rewind()
 	if len(frames) > 1 {
-		// Exceeded budget: keep streaming decoder wrapped with snapshot tracking.
-		return &trackingAnimDecoder{inner: dec, first: frames[0]}
+		// Exceeded budget: keep streaming decoder wrapped with reusable snapshot buffer (zero per-frame GC churn).
+		return &trackingAnimDecoder{inner: dec, first: frames[0], loopCount: lc}
 	}
 	if len(frames) == 1 {
-		return NewFrameSequenceDecoder(frames, delays)
+		return NewFrameSequenceDecoder(frames, delays).SetLoopCount(lc)
 	}
 	return dec
 }
@@ -189,35 +210,57 @@ func cloneRGBAImage(src image.Image) *image.RGBA {
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	copyIntoRGBA(dst, src)
+	return dst
+}
+
+func copyIntoRGBA(dst *image.RGBA, src image.Image) {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
 	if r, ok := src.(*image.RGBA); ok {
 		for y := 0; y < h; y++ {
 			srcOff := (b.Min.Y+y-r.Rect.Min.Y)*r.Stride + (b.Min.X-r.Rect.Min.X)*4
 			copy(dst.Pix[y*dst.Stride:y*dst.Stride+w*4], r.Pix[srcOff:srcOff+w*4])
 		}
-		return dst
+		return
 	}
-	return orientToRGBA(src, 1)
+	tmp := orientToRGBA(src, 1)
+	copy(dst.Pix, tmp.Pix)
 }
 
 type trackingAnimDecoder struct {
-	mu    sync.Mutex
-	inner ui.VideoDecoder
-	first image.Image
-	last  image.Image
+	mu        sync.Mutex
+	inner     ui.VideoDecoder
+	first     image.Image
+	snapBuf   *image.RGBA
+	hasSnap   bool
+	loopCount int
 }
 
 func (t *trackingAnimDecoder) Next() (ui.VideoFrame, error) {
 	fr, err := t.inner.Next()
 	if err == nil && fr.Image != nil {
-		t.mu.Lock()
-		t.last = cloneRGBAImage(fr.Image)
-		t.mu.Unlock()
+		b := fr.Image.Bounds()
+		w, h := b.Dx(), b.Dy()
+		if w > 0 && h > 0 {
+			t.mu.Lock()
+			if t.snapBuf == nil || t.snapBuf.Rect.Dx() != w || t.snapBuf.Rect.Dy() != h {
+				t.snapBuf = image.NewRGBA(image.Rect(0, 0, w, h))
+			}
+			copyIntoRGBA(t.snapBuf, fr.Image)
+			t.hasSnap = true
+			t.mu.Unlock()
+		}
 	}
 	return fr, err
 }
 
 func (t *trackingAnimDecoder) Rewind() error {
 	return t.inner.Rewind()
+}
+
+func (t *trackingAnimDecoder) LoopCount() int {
+	return t.loopCount
 }
 
 func (t *trackingAnimDecoder) Duration() time.Duration {
@@ -230,8 +273,76 @@ func (t *trackingAnimDecoder) Duration() time.Duration {
 func (t *trackingAnimDecoder) CurrentSnapshot() image.Image {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.last != nil {
-		return t.last
+	if t.hasSnap && t.snapBuf != nil {
+		return cloneRGBAImage(t.snapBuf)
 	}
 	return t.first
+}
+
+// parseGIFLoopCount inspects GIF NETSCAPE2.0/ANIMEXTS1.0 extension blocks:
+// returns 0 for infinite loop, 1 for play-once (no loop extension), or N+1 for finite repeats.
+func parseGIFLoopCount(data []byte) int {
+	// Look for Application Extension: 21 FF 0B "NETSCAPE2.0" 03 01 <lo> <hi> 00
+	for _, sig := range [][]byte{[]byte("NETSCAPE2.0"), []byte("ANIMEXTS1.0")} {
+		idx := 0
+		for idx < len(data) {
+			pos := bytesIndex(data[idx:], sig)
+			if pos < 0 {
+				break
+			}
+			p := idx + pos + len(sig)
+			if p+4 <= len(data) && data[p] == 0x03 && data[p+1] == 0x01 {
+				rep := int(data[p+2]) | int(data[p+3])<<8
+				if rep == 0 {
+					return 0 // infinite
+				}
+				return rep + 1
+			}
+			idx = p
+		}
+	}
+	return 1 // GIF without NETSCAPE2.0 plays once per GIF89a spec
+}
+
+// parseAPNGLoopCount reads num_plays from the PNG acTL chunk (0 = infinite, >0 = exact play count).
+func parseAPNGLoopCount(data []byte) int {
+	if len(data) < 33 {
+		return 0
+	}
+	i := 8
+	for i+12 <= len(data) {
+		sz := int(uint32(data[i])<<24 | uint32(data[i+1])<<16 | uint32(data[i+2])<<8 | uint32(data[i+3]))
+		typ := string(data[i+4 : i+8])
+		if typ == "IDAT" || typ == "IEND" {
+			return 0
+		}
+		if typ == "acTL" && sz >= 8 && i+16 <= len(data) {
+			return int(uint32(data[i+12])<<24 | uint32(data[i+13])<<16 | uint32(data[i+14])<<8 | uint32(data[i+15]))
+		}
+		next := i + 12 + sz
+		if next <= i || next > len(data) {
+			return 0
+		}
+		i = next
+	}
+	return 0
+}
+
+func bytesIndex(haystack, needle []byte) int {
+	if len(needle) == 0 || len(needle) > len(haystack) {
+		return -1
+	}
+	for i := 0; i <= len(haystack)-len(needle); i++ {
+		match := true
+		for j := range needle {
+			if haystack[i+j] != needle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
 }

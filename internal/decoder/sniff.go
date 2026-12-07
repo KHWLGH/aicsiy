@@ -133,9 +133,16 @@ func Sniff(data []byte, path string) Format {
 		return FormatKRA
 	}
 
-	// Windows ICO (00 00 01 00)
-	if len(data) >= 4 && data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x01 && data[3] == 0x00 {
-		return FormatICO
+	// Windows ICO (00 00 01 00) & CUR (00 00 02 00 — guarded against TGA uncompressed true-color 00 00 02 00!)
+	if len(data) >= 4 && data[0] == 0x00 && data[1] == 0x00 && data[3] == 0x00 {
+		if data[2] == 0x01 || (data[2] == 0x02 && ext != ".tga" && looksLikeCURContainer(data)) {
+			return FormatICO
+		}
+	}
+
+	// Headerless Windows DIB (BITMAPINFOHEADER / BITMAPV4HEADER / BITMAPV5HEADER without 14-byte "BM" file header)
+	if looksLikeHeaderlessDIB(data) {
+		return FormatBMP
 	}
 
 	// SVG (XML/svg prefix)
@@ -149,6 +156,48 @@ func Sniff(data []byte, path string) Format {
 	}
 
 	return FormatUnknown
+}
+
+func looksLikeCURContainer(data []byte) bool {
+	if len(data) < 22 {
+		return false
+	}
+	cnt := int(binary.LittleEndian.Uint16(data[4:6]))
+	if cnt <= 0 || cnt > 64 || 6+cnt*16 > len(data) {
+		return false
+	}
+	// Reserved byte in ICONDIRENTRY must be 0, and first payload offset/size must fall inside buffer.
+	if data[9] != 0 {
+		return false
+	}
+	sz := uint64(binary.LittleEndian.Uint32(data[14:18]))
+	off := uint64(binary.LittleEndian.Uint32(data[18:22]))
+	return sz > 0 && off >= uint64(6+cnt*16) && off+sz <= uint64(len(data))
+}
+
+func looksLikeHeaderlessDIB(data []byte) bool {
+	if len(data) < 40 {
+		return false
+	}
+	hdrSz := binary.LittleEndian.Uint32(data[0:4])
+	switch hdrSz {
+	case 40, 52, 56, 108, 124:
+	default:
+		return false
+	}
+	w := int32(binary.LittleEndian.Uint32(data[4:8]))
+	h := int32(binary.LittleEndian.Uint32(data[8:12]))
+	planes := binary.LittleEndian.Uint16(data[12:14])
+	bpp := binary.LittleEndian.Uint16(data[14:16])
+	if w <= 0 || w > 32768 || h == 0 || h > 32768 || h < -32768 || planes != 1 {
+		return false
+	}
+	switch bpp {
+	case 1, 4, 8, 16, 24, 32:
+		return int(hdrSz) <= len(data)
+	default:
+		return false
+	}
 }
 
 // hasPNGacTL scans PNG chunks before the first IDAT for an acTL (APNG) chunk with num_frames > 1.

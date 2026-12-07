@@ -146,6 +146,7 @@ type State struct {
 
 	navDir            int // +1 forward / -1 backward browsing momentum for asymmetric prefetch
 	openGen           atomic.Uint64
+	pageGen           atomic.Uint64
 	refreshBusy       atomic.Bool
 	hasPendingHydrate atomic.Bool
 	hydrateMu         sync.Mutex
@@ -321,7 +322,8 @@ func (s *State) ReloadCurrentFile() {
 	}
 }
 
-// StepPage advances or rewinds a multi-page TIFF or multi-size ICO asset cleanly.
+// StepPage advances or rewinds a multi-page TIFF or multi-size ICO asset cleanly,
+// decoding multi-page TIFF pages asynchronously off the UI thread with stale-generation guards.
 func (s *State) StepPage(delta int) bool {
 	cur := s.Playlist.Current()
 	if cur == "" || delta == 0 {
@@ -337,6 +339,25 @@ func (s *State) StepPage(delta int) bool {
 	}
 	if next == asset.PageIndex {
 		return false
+	}
+	if s.Host != nil && asset.Format == decoder.FormatTIFF {
+		gen := s.pageGen.Add(1)
+		openGen := s.openGen.Load()
+		host := s.Host
+		go func() {
+			nextAsset, err := asset.LoadPage(next)
+			if err != nil || nextAsset == nil {
+				return
+			}
+			host.Update(func() {
+				if s.pageGen.Load() != gen || s.openGen.Load() != openGen || !strings.EqualFold(s.Playlist.Current(), cur) {
+					nextAsset.Close()
+					return
+				}
+				s.Cache.ReplaceAsset(cur, nextAsset)
+			})
+		}()
+		return true
 	}
 	nextAsset, err := asset.LoadPage(next)
 	if err != nil || nextAsset == nil {

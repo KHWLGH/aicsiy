@@ -38,6 +38,7 @@ var supportedExts = map[string]bool{
 	".dds": true,
 	".tga": true,
 	".ico": true,
+	".cur": true,
 	".qoi": true,
 	".kra": true,
 	".jxr": true,

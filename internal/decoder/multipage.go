@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"io"
 	"sort"
 
 	"aicsiy/internal/radiance"
@@ -60,6 +61,94 @@ func listTIFFIFDOffsets(data []byte) ([]uint32, binary.ByteOrder) {
 	return offsets, bo
 }
 
+// patchedTIFFReader provides a zero-copy io.ReadSeeker/io.ReaderAt view over a multi-page TIFF
+// buffer with bytes [4:8] patched to point directly at a target page's IFD offset (zero 100MB clone!).
+type patchedTIFFReader struct {
+	data  []byte
+	hdr4  [4]byte
+	pos   int64
+}
+
+func newPatchedTIFFReader(data []byte, bo binary.ByteOrder, ifdOff uint32) *patchedTIFFReader {
+	r := &patchedTIFFReader{data: data}
+	bo.PutUint32(r.hdr4[:], ifdOff)
+	return r
+}
+
+func (r *patchedTIFFReader) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 {
+		return 0, fmt.Errorf("tiff: negative offset")
+	}
+	if off >= int64(len(r.data)) {
+		return 0, io.EOF
+	}
+	n := copy(p, r.data[off:])
+	for i := 0; i < n; i++ {
+		abs := off + int64(i)
+		if abs >= 4 && abs < 8 {
+			p[i] = r.hdr4[abs-4]
+		}
+	}
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func (r *patchedTIFFReader) Read(p []byte) (int, error) {
+	n, err := r.ReadAt(p, r.pos)
+	r.pos += int64(n)
+	return n, err
+}
+
+func (r *patchedTIFFReader) Seek(offset int64, whence int) (int64, error) {
+	var next int64
+	switch whence {
+	case io.SeekStart:
+		next = offset
+	case io.SeekCurrent:
+		next = r.pos + offset
+	case io.SeekEnd:
+		next = int64(len(r.data)) + offset
+	default:
+		return 0, fmt.Errorf("tiff: invalid whence")
+	}
+	if next < 0 {
+		return 0, fmt.Errorf("tiff: negative seek")
+	}
+	r.pos = next
+	return next, nil
+}
+
+// readTIFFIFDMetadata reads EXIF Orientation (tag 274) and embedded ICC profile (tag 34675)
+// directly from the target page IFD without copying the TIFF buffer.
+func readTIFFIFDMetadata(data []byte, bo binary.ByteOrder, ifdOff uint32) (orient int, icc []byte) {
+	if bo == nil || ifdOff < 8 || int(ifdOff)+2 > len(data) {
+		return 1, nil
+	}
+	orient = 1
+	count := int(bo.Uint16(data[ifdOff : ifdOff+2]))
+	off := int(ifdOff) + 2
+	for i := 0; i < count && off+12 <= len(data); i++ {
+		tag := bo.Uint16(data[off : off+2])
+		switch tag {
+		case 274: // Orientation (SHORT)
+			v := int(bo.Uint16(data[off+8 : off+10]))
+			if v >= 1 && v <= 8 {
+				orient = v
+			}
+		case 34675: // ICC Profile
+			cnt := int(bo.Uint32(data[off+4 : off+8]))
+			valOff := int(bo.Uint32(data[off+8 : off+12]))
+			if cnt >= 128 && valOff >= 8 && valOff+cnt <= len(data) {
+				icc = data[valOff : valOff+cnt]
+			}
+		}
+		off += 12
+	}
+	return orient, icc
+}
+
 func decodeTIFFPage(path string, data []byte, size int64, page int) (*Asset, error) {
 	offsets, bo := listTIFFIFDOffsets(data)
 	pageCount := max(len(offsets), 1)
@@ -67,11 +156,13 @@ func decodeTIFFPage(path string, data []byte, size int64, page int) (*Asset, err
 		page = 0
 	}
 
-	// Build a single-page view of TIFF by pointing header IFD0 to offsets[page] (for orientation & pure-Go fallback).
-	pageData := data
-	if len(offsets) > 1 && page > 0 && bo != nil {
-		pageData = bytes.Clone(data)
-		bo.PutUint32(pageData[4:8], offsets[page])
+	var pageOrient int = 1
+	var pageICC []byte
+	if len(offsets) > 0 && bo != nil {
+		pageOrient, pageICC = readTIFFIFDMetadata(data, bo, offsets[page])
+	} else {
+		pageOrient = readEXIFOrientation(data)
+		pageICC = radiance.ExtractICC(data)
 	}
 
 	var asset *Asset
@@ -79,8 +170,8 @@ func decodeTIFFPage(path string, data []byte, size int64, page int) (*Asset, err
 		if wicPages > pageCount {
 			pageCount = wicPages
 		}
-		colorProf := radiance.ApplyImageICC(nativeRGBA, pageData)
-		o := readEXIFOrientation(pageData)
+		colorProf := radiance.ApplyICCBytes(nativeRGBA, pageICC)
+		o := pageOrient
 		rgba := nativeRGBA
 		if o > 1 {
 			rgba = orientToRGBA(nativeRGBA, o)
@@ -113,13 +204,17 @@ func decodeTIFFPage(path string, data []byte, size int64, page int) (*Asset, err
 			asset.Warnings = append(asset.Warnings, fmt.Sprintf("GPU %dx%d", bw, bh))
 		}
 	} else {
-		img, err := tiff.Decode(bytes.NewReader(pageData))
+		var rdr io.Reader = bytes.NewReader(data)
+		if len(offsets) > 1 && page > 0 && bo != nil {
+			rdr = newPatchedTIFFReader(data, bo, offsets[page])
+		}
+		img, err := tiff.Decode(rdr)
 		if err != nil {
 			return nil, err
 		}
-		o := readEXIFOrientation(pageData)
+		o := pageOrient
 		rgba := orientToRGBA(img, o)
-		colorProf := radiance.ApplyImageICC(rgba, pageData)
+		colorProf := radiance.ApplyICCBytes(rgba, pageICC)
 		origW, origH := rgba.Rect.Dx(), rgba.Rect.Dy()
 		rgba, oversized := clampDisplayTextureRGBA(rgba)
 		bitDepth, hasAlpha, channels := inspectImageChannels(img, FormatTIFF)
@@ -174,7 +269,11 @@ type icoDirEntry struct {
 }
 
 func parseICOEntries(data []byte) []icoDirEntry {
-	if len(data) < 6 || binary.LittleEndian.Uint16(data[0:2]) != 0 || binary.LittleEndian.Uint16(data[2:4]) != 1 {
+	if len(data) < 6 || binary.LittleEndian.Uint16(data[0:2]) != 0 {
+		return nil
+	}
+	resType := binary.LittleEndian.Uint16(data[2:4])
+	if resType != 1 && resType != 2 { // 1=ICO, 2=CUR
 		return nil
 	}
 	cnt := int(binary.LittleEndian.Uint16(data[4:6]))
@@ -193,6 +292,10 @@ func parseICOEntries(data []byte) []icoDirEntry {
 			h = 256
 		}
 		bpp := int(binary.LittleEndian.Uint16(data[off+6 : off+8]))
+		if resType == 2 {
+			// In CUR files bytes [4:8] store cursor hotspot (X, Y) instead of planes/bpp.
+			bpp = 32
+		}
 		sz := int(binary.LittleEndian.Uint32(data[off+8 : off+12]))
 		imgOff := int(binary.LittleEndian.Uint32(data[off+12 : off+16]))
 		if sz <= 0 || imgOff < 6+cnt*16 || imgOff+sz > len(data) {
@@ -200,6 +303,11 @@ func parseICOEntries(data []byte) []icoDirEntry {
 		}
 		var dir [16]byte
 		copy(dir[:], data[off:off+16])
+		if resType == 2 {
+			// Normalize CUR hotspot fields to standard ICO planes=1, bpp=32 so ico.Decode accepts it cleanly.
+			binary.LittleEndian.PutUint16(dir[4:6], 1)
+			binary.LittleEndian.PutUint16(dir[6:8], 32)
+		}
 		entries = append(entries, icoDirEntry{
 			w:       w,
 			h:       h,
@@ -232,17 +340,28 @@ func buildSingleEntryICO(e icoDirEntry) []byte {
 }
 
 func decodeICOBytes(data []byte) (image.Image, error) {
+	if entries := parseICOEntries(data); len(entries) > 0 {
+		if img, err := ico.Decode(bytes.NewReader(buildSingleEntryICO(entries[0]))); err == nil {
+			return img, nil
+		}
+	}
 	return ico.Decode(bytes.NewReader(data))
 }
 
 func decodeICOPage(path string, data []byte, size int64, page int) (*Asset, error) {
+	label := "ICO"
+	if len(data) >= 4 && binary.LittleEndian.Uint16(data[2:4]) == 2 {
+		label = "CUR"
+	}
 	entries := parseICOEntries(data)
-	if len(entries) <= 1 {
+	if len(entries) == 0 {
 		img, err := ico.Decode(bytes.NewReader(data))
 		if err != nil {
 			return nil, err
 		}
-		return AssetFromImage(path, FormatICO, "ICO", size, img), nil
+		asset := AssetFromImage(path, FormatICO, label, size, img)
+		applyAssetICC(asset, nil)
+		return asset, nil
 	}
 	if page < 0 || page >= len(entries) {
 		page = 0
@@ -256,12 +375,15 @@ func decodeICOPage(path string, data []byte, size int64, page int) (*Asset, erro
 			return nil, err
 		}
 	}
-	asset := AssetFromImage(path, FormatICO, "ICO", size, img)
+	asset := AssetFromImage(path, FormatICO, label, size, img)
+	applyAssetICC(asset, nil)
 	asset.PageIndex = page
-	asset.PageCount = len(entries)
-	rawCopy := data
-	asset.loadPage = func(p int) (*Asset, error) {
-		return decodeICOPage(path, rawCopy, size, p)
+	if len(entries) > 1 {
+		asset.PageCount = len(entries)
+		rawCopy := data
+		asset.loadPage = func(p int) (*Asset, error) {
+			return decodeICOPage(path, rawCopy, size, p)
+		}
 	}
 	return asset, nil
 }

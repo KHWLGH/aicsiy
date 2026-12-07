@@ -7,9 +7,13 @@ import (
 	"fmt"
 	"image"
 	"image/draw"
+	"io"
+	"sync"
+	"time"
 
 	"aicsiy/internal/radiance"
 
+	"github.com/egoist/mygo/ui"
 	"golang.org/x/image/webp"
 )
 
@@ -24,21 +28,263 @@ func isAnimatedWebP(data []byte) bool {
 	return data[20]&0x02 != 0
 }
 
+type webpFrameMeta struct {
+	fx, fy, fw, fh int
+	dur            time.Duration
+	noBlend        bool
+	disposeBg      bool
+	chunks         []byte
+}
+
+func parseWebPAnimIndex(data []byte) (canvasW, canvasH, loopCount int, meta []webpFrameMeta, err error) {
+	if len(data) < 30 || string(data[12:16]) != "VP8X" {
+		return 0, 0, 0, nil, fmt.Errorf("not an extended VP8X WebP")
+	}
+	canvasW = int(uint32(data[24])|uint32(data[25])<<8|uint32(data[26])<<16) + 1
+	canvasH = int(uint32(data[27])|uint32(data[28])<<8|uint32(data[29])<<16) + 1
+	if canvasW <= 0 || canvasH <= 0 || canvasW > 16384 || canvasH > 16384 {
+		return 0, 0, 0, nil, fmt.Errorf("invalid WebP canvas %dx%d", canvasW, canvasH)
+	}
+	pos := 12
+	for pos+8 <= len(data) {
+		fourCC := string(data[pos : pos+4])
+		chunkSize := int(binary.LittleEndian.Uint32(data[pos+4 : pos+8]))
+		pos += 8
+		if chunkSize < 0 || pos+chunkSize > len(data) {
+			break
+		}
+		payload := data[pos : pos+chunkSize]
+		pos += chunkSize
+		if chunkSize&1 == 1 && pos < len(data) {
+			pos++
+		}
+		switch fourCC {
+		case "ANIM":
+			if len(payload) >= 6 {
+				loopCount = int(binary.LittleEndian.Uint16(payload[4:6]))
+			}
+		case "ANMF":
+			if len(payload) < 16 {
+				continue
+			}
+			fx := int(uint32(payload[0])|uint32(payload[1])<<8|uint32(payload[2])<<16) * 2
+			fy := int(uint32(payload[3])|uint32(payload[4])<<8|uint32(payload[5])<<16) * 2
+			fw := int(uint32(payload[6])|uint32(payload[7])<<8|uint32(payload[8])<<16) + 1
+			fh := int(uint32(payload[9])|uint32(payload[10])<<8|uint32(payload[11])<<16) + 1
+			durMs := int(uint32(payload[12]) | uint32(payload[13])<<8 | uint32(payload[14])<<16)
+			if durMs < 10 {
+				durMs = 100
+			}
+			flags := payload[15]
+			meta = append(meta, webpFrameMeta{
+				fx:        fx,
+				fy:        fy,
+				fw:        fw,
+				fh:        fh,
+				dur:       time.Duration(durMs) * time.Millisecond,
+				noBlend:   flags&0x02 != 0,
+				disposeBg: flags&0x01 != 0,
+				chunks:    payload[16:],
+			})
+		}
+	}
+	return canvasW, canvasH, loopCount, meta, nil
+}
+
+// StreamingWebPDecoder plays arbitrarily long high-resolution animated WebP files with O(1) RAM
+// (zero 8-frame 1080p truncation) while supporting full AnimInspector seeking & frame stepping.
+type StreamingWebPDecoder struct {
+	mu        sync.Mutex
+	w, h      int
+	loopCount int
+	meta      []webpFrameMeta
+	starts    []time.Duration
+	total     time.Duration
+	xf        *radiance.ICCTransform
+
+	canvas     *image.RGBA // Running composited canvas at state just AFTER compositedIdx
+	outBuf     *image.RGBA // Reusable ICC-adjusted display buffer for current frame
+	firstFrame *image.RGBA // Frame 0 cached for fast thumbnails / rewind
+	compIdx    int         // Last composited frame index (-1 = clean empty canvas)
+	cursor     int         // Next frame index to yield from Next()
+}
+
+func newStreamingWebPDecoder(w, h, loopCount int, meta []webpFrameMeta, xf *radiance.ICCTransform) (*StreamingWebPDecoder, error) {
+	starts := make([]time.Duration, len(meta))
+	var total time.Duration
+	for i, m := range meta {
+		starts[i] = total
+		total += m.dur
+	}
+	d := &StreamingWebPDecoder{
+		w:         w,
+		h:         h,
+		loopCount: loopCount,
+		meta:      meta,
+		starts:    starts,
+		total:     total,
+		xf:        xf,
+		canvas:    image.NewRGBA(image.Rect(0, 0, w, h)),
+		outBuf:    image.NewRGBA(image.Rect(0, 0, w, h)),
+		compIdx:   -1,
+	}
+	if err := d.advanceCanvasToLocked(0); err != nil {
+		return nil, err
+	}
+	d.firstFrame = cloneRGBAImage(d.outBuf)
+	return d, nil
+}
+
+func (d *StreamingWebPDecoder) compositeNextLocked() error {
+	nextIdx := d.compIdx + 1
+	if nextIdx >= len(d.meta) {
+		return io.EOF
+	}
+	if d.compIdx >= 0 && d.meta[d.compIdx].disposeBg {
+		pm := d.meta[d.compIdx]
+		prevRect := image.Rect(pm.fx, pm.fy, pm.fx+pm.fw, pm.fy+pm.fh).Intersect(d.canvas.Bounds())
+		if !prevRect.Empty() {
+			draw.Draw(d.canvas, prevRect, image.Transparent, image.Point{}, draw.Src)
+		}
+	}
+	m := d.meta[nextIdx]
+	subImg, err := decodeANMFFrame(m.chunks, m.fw, m.fh)
+	if err == nil && subImg != nil {
+		subRect := image.Rect(m.fx, m.fy, m.fx+m.fw, m.fy+m.fh).Intersect(d.canvas.Bounds())
+		if !subRect.Empty() {
+			srcPt := image.Pt(subRect.Min.X-m.fx+subImg.Bounds().Min.X, subRect.Min.Y-m.fy+subImg.Bounds().Min.Y)
+			op := draw.Over
+			if m.noBlend {
+				op = draw.Src
+			}
+			draw.Draw(d.canvas, subRect, subImg, srcPt, op)
+		}
+	}
+	d.compIdx = nextIdx
+	copy(d.outBuf.Pix, d.canvas.Pix)
+	if d.xf != nil && !d.xf.IsNoop() {
+		d.xf.TransformRGBA(d.outBuf)
+	}
+	return nil
+}
+
+func (d *StreamingWebPDecoder) advanceCanvasToLocked(target int) error {
+	if target < 0 || target >= len(d.meta) {
+		return io.EOF
+	}
+	if target == d.compIdx {
+		return nil
+	}
+	if target < d.compIdx {
+		clear(d.canvas.Pix)
+		d.compIdx = -1
+	}
+	for d.compIdx < target {
+		if err := d.compositeNextLocked(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *StreamingWebPDecoder) Next() (ui.VideoFrame, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.cursor >= len(d.meta) {
+		return ui.VideoFrame{}, io.EOF
+	}
+	idx := d.cursor
+	if err := d.advanceCanvasToLocked(idx); err != nil {
+		return ui.VideoFrame{}, err
+	}
+	d.cursor++
+	return ui.VideoFrame{
+		Image:    cloneRGBAImage(d.outBuf),
+		Duration: d.meta[idx].dur,
+	}, nil
+}
+
+func (d *StreamingWebPDecoder) Rewind() error {
+	d.mu.Lock()
+	d.cursor = 0
+	d.mu.Unlock()
+	return nil
+}
+
+func (d *StreamingWebPDecoder) Duration() time.Duration { return d.total }
+func (d *StreamingWebPDecoder) LoopCount() int          { return d.loopCount }
+func (d *StreamingWebPDecoder) FrameCount() int         { return len(d.meta) }
+
+func (d *StreamingWebPDecoder) FrameStartTime(idx int) time.Duration {
+	if len(d.starts) == 0 {
+		return 0
+	}
+	idx = min(max(idx, 0), len(d.starts)-1)
+	return d.starts[idx]
+}
+
+func (d *StreamingWebPDecoder) frameIndexAtLocked(pos time.Duration) int {
+	n := len(d.starts)
+	if n == 0 || pos <= 0 {
+		return 0
+	}
+	if d.total > 0 && pos >= d.total {
+		pos = pos % d.total
+	}
+	lo, hi := 0, n-1
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if d.starts[mid] <= pos {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return lo
+}
+
+func (d *StreamingWebPDecoder) FrameIndexAt(pos time.Duration) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.frameIndexAtLocked(pos)
+}
+
+func (d *StreamingWebPDecoder) Seek(pos time.Duration) (time.Duration, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.meta) == 0 {
+		return 0, io.EOF
+	}
+	idx := d.frameIndexAtLocked(pos)
+	d.cursor = idx
+	return d.starts[idx], nil
+}
+
+func (d *StreamingWebPDecoder) FrameImageAt(idx int) image.Image {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.meta) == 0 {
+		return nil
+	}
+	idx = min(max(idx, 0), len(d.meta)-1)
+	if idx == 0 && d.firstFrame != nil {
+		return d.firstFrame
+	}
+	if err := d.advanceCanvasToLocked(idx); err != nil {
+		return d.firstFrame
+	}
+	return cloneRGBAImage(d.outBuf)
+}
+
 // decodeAnimatedWebP parses an extended WebP (VP8X + ANIM + ANMF) container in pure Go,
-// decoding each frame's VP8/VP8L/ALPH payload via golang.org/x/image/webp and compositing
-// onto the full canvas according to the WebP specification.
+// eagerly caching short sequences and streaming long high-res sequences with zero frame truncation.
 func decodeAnimatedWebP(ctx context.Context, path string, data []byte, fileSize int64) (*Asset, error) {
-	frames, delays, canvasW, canvasH, err := decodeWebPAnimationFrames(ctx, data, 0)
+	canvasW, canvasH, loopCount, meta, err := parseWebPAnimIndex(data)
 	if err != nil {
 		return nil, err
 	}
-	if len(frames) == 0 {
+	if len(meta) == 0 {
 		return nil, fmt.Errorf("animated WebP has no decodable frames")
-	}
-	if len(frames) == 1 {
-		asset := AssetFromImage(path, FormatWebP, "WebP", fileSize, frames[0])
-		applyAssetICC(asset, data)
-		return asset, nil
 	}
 
 	iccBytes := radiance.ExtractICC(data)
@@ -50,13 +296,56 @@ func decodeAnimatedWebP(ctx context.Context, path string, data []byte, fileSize 
 			colorProf = p.Description
 		}
 	}
+	var xf *radiance.ICCTransform
 	if radiance.ColorManagementEnabled() {
-		xf := radiance.BuildColorTransform(srcProf, radiance.EffectiveDisplayICCProfile())
-		if !xf.IsNoop() {
-			for _, fr := range frames {
-				if rgba, ok := fr.(*image.RGBA); ok {
-					xf.TransformRGBA(rgba)
-				}
+		xf = radiance.BuildColorTransform(srcProf, radiance.EffectiveDisplayICCProfile())
+	}
+
+	if len(meta) == 1 {
+		frames, _, _, _, err := decodeWebPAnimationFrames(ctx, data, 1)
+		if err != nil || len(frames) == 0 {
+			return nil, fmt.Errorf("animated WebP frame decode failed: %w", err)
+		}
+		asset := AssetFromImage(path, FormatWebP, "WebP", fileSize, frames[0])
+		applyAssetICC(asset, data)
+		return asset, nil
+	}
+
+	budget := max(frameBudget(image.Config{Width: canvasW, Height: canvasH}), 2)
+	if len(meta) > budget {
+		// Stream long / high-res animated WebP on demand so ALL frames play with O(1) RAM!
+		streamDec, err := newStreamingWebPDecoder(canvasW, canvasH, loopCount, meta, xf)
+		if err != nil {
+			return nil, err
+		}
+		return &Asset{
+			Path:         path,
+			Format:       FormatWebPAnimated,
+			FormatLabel:  "WebP (Anim)",
+			FileSize:     fileSize,
+			Width:        canvasW,
+			Height:       canvasH,
+			BitDepth:     8,
+			HasAlpha:     true,
+			Channels:     4,
+			ColorProfile: colorProf,
+			AnimDecoder:  streamDec,
+			Thumb:        MakeThumbnail(streamDec.firstFrame, 128),
+			Preview:      MakePreview(streamDec.firstFrame, PreviewMaxSide),
+		}, nil
+	}
+
+	frames, delays, canvasW, canvasH, err := decodeWebPAnimationFrames(ctx, data, len(meta))
+	if err != nil {
+		return nil, err
+	}
+	if len(frames) == 0 {
+		return nil, fmt.Errorf("animated WebP has no decodable frames")
+	}
+	if xf != nil && !xf.IsNoop() {
+		for _, fr := range frames {
+			if rgba, ok := fr.(*image.RGBA); ok {
+				xf.TransformRGBA(rgba)
 			}
 		}
 	}
@@ -72,7 +361,7 @@ func decodeAnimatedWebP(ctx context.Context, path string, data []byte, fileSize 
 		HasAlpha:     true,
 		Channels:     4,
 		ColorProfile: colorProf,
-		AnimDecoder:  NewFrameSequenceDecoder(frames, delays),
+		AnimDecoder:  NewFrameSequenceDecoder(frames, delays).SetLoopCount(loopCount),
 		Thumb:        MakeThumbnail(frames[0], 128),
 		Preview:      MakePreview(frames[0], PreviewMaxSide),
 	}, nil

@@ -226,7 +226,7 @@ func (s *Settings) Sanitize() {
 		s.SlideshowInterval = 4
 	}
 	switch s.ExportFormat {
-	case "auto", ".png", ".jpg", ".webp", ".tif", ".bmp", ".avif", ".jxl":
+	case "auto", ".png", ".jpg", ".webp", ".tif", ".bmp", ".avif", ".jxl", ".heic":
 	default:
 		s.ExportFormat = "auto"
 	}

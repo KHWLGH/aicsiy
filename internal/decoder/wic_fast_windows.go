@@ -133,6 +133,8 @@ func canUseFastNative(data []byte, format Format) bool {
 	switch format {
 	case FormatJPEG, FormatJXR:
 		return true
+	case FormatBMP:
+		return len(data) >= 18 && data[0] == 'B' && data[1] == 'M'
 	case FormatPNG:
 		// Keep 16-bit and sub-8-bit/HDR PNGs on Go stdlib for full 16-bit precision.
 		return len(data) >= 26 && data[24] == 8

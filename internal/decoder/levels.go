@@ -204,9 +204,66 @@ func (a *Asset) vectorBitmap(shrink float64) *ui.Bitmap {
 	return a.svgLevel
 }
 
-// DrawVectorRegion draws only visible tiles, at the current physical pixel
-// density. Each inner viewport retains the document's original aspect rule.
-func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect) bool {
+// stripSVGXMLProlog removes leading UTF-8 BOM, <?xml ...?> processing instructions, <!DOCTYPE ...>,
+// and HTML/XML comments before the root <svg> element so nested SVG viewport wrappers parse cleanly.
+func stripSVGXMLProlog(data []byte) []byte {
+	b := bytes.TrimSpace(bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF}))
+	for {
+		b = bytes.TrimSpace(b)
+		switch {
+		case bytes.HasPrefix(b, []byte("<?")):
+			end := bytes.Index(b, []byte("?>"))
+			if end < 0 {
+				return b
+			}
+			b = b[end+2:]
+		case bytes.HasPrefix(b, []byte("<!--")):
+			end := bytes.Index(b, []byte("-->"))
+			if end < 0 {
+				return b
+			}
+			b = b[end+3:]
+		case bytes.HasPrefix(b, []byte("<!DOCTYPE")) || bytes.HasPrefix(b, []byte("<!doctype")):
+			// Handle optional internal subset [...]
+			depth := 0
+			inBracket := false
+			end := -1
+			for i := 0; i < len(b); i++ {
+				switch b[i] {
+				case '[':
+					inBracket = true
+				case ']':
+					inBracket = false
+				case '<':
+					if !inBracket {
+						depth++
+					}
+				case '>':
+					if !inBracket {
+						depth--
+						if depth <= 0 {
+							end = i
+						}
+					}
+				}
+				if end >= 0 {
+					break
+				}
+			}
+			if end < 0 {
+				return b
+			}
+			b = b[end+1:]
+		default:
+			return b
+		}
+	}
+}
+
+// DrawVectorRegion draws only visible SVG tiles at the current physical pixel density,
+// rasterizing missing tiles asynchronously off the UI thread while showing the cached fallback
+// bitmap underneath so deep SVG zoom never stalls the 120Hz frame loop.
+func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect, onReady ...func()) bool {
 	if len(a.svgData) == 0 || dst.W <= 0 || dst.H <= 0 {
 		return false
 	}
@@ -220,31 +277,130 @@ func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect) bool {
 	if left >= right || top >= bottom {
 		return true
 	}
+
+	var notify func()
+	if len(onReady) > 0 {
+		notify = onReady[0]
+	}
+
+	// First pass: inspect cached tiles and check if any visible tile still needs rasterization.
+	type tileDraw struct {
+		key [3]int
+		r   ui.Rect
+		bmp *ui.Bitmap
+	}
+	var draws []tileDraw
+	var missing [][3]int
+
+	a.svgTileMu.Lock()
 	if a.svgTiles == nil {
 		a.svgTiles = make(map[[3]int]*ui.Bitmap)
+	}
+	if a.svgTilePending == nil {
+		a.svgTilePending = make(map[[3]int]bool)
 	}
 	for y := int(math.Floor(float64((top - dst.Y) / th))); dst.Y+float32(y)*th < bottom; y++ {
 		for x := int(math.Floor(float64((left - dst.X) / tw))); dst.X+float32(x)*tw < right; x++ {
 			key := [3]int{level, x, y}
+			tr := ui.Rect{X: dst.X + float32(x)*tw, Y: dst.Y + float32(y)*th, W: tw, H: th}
 			bmp := a.svgTiles[key]
-			if bmp == nil {
+			draws = append(draws, tileDraw{key: key, r: tr, bmp: bmp})
+			if bmp == nil && !a.svgTilePending[key] {
+				a.svgTilePending[key] = true
+				missing = append(missing, key)
+			}
+		}
+	}
+	a.svgTileMu.Unlock()
+
+	if len(missing) > 0 {
+		innerSVG := stripSVGXMLProlog(a.svgData)
+		aw, ah := a.Width, a.Height
+		if notify != nil {
+			// Rasterize missing SVG tiles off the UI thread to preserve 120Hz responsiveness.
+			go func(keys [][3]int) {
+				anyReady := false
+				for _, key := range keys {
+					if a.svgTileClosed.Load() {
+						return
+					}
+					var doc bytes.Buffer
+					fmt.Fprintf(&doc, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="%g %g %g %g"><svg width="%d" height="%d">`,
+						side, side, float64(key[1]*side)/density, float64(key[2]*side)/density, side/density, side/density, aw, ah)
+					doc.Write(innerSVG)
+					doc.WriteString("</svg></svg>")
+					tile, err := ui.ParseSVG(doc.Bytes())
+					var img image.Image
+					if err == nil && tile != nil {
+						img = tile.WithDark(true).Image(side, side, color.White)
+					}
+					a.svgTileMu.Lock()
+					delete(a.svgTilePending, key)
+					if !a.svgTileClosed.Load() && img != nil && a.svgTiles != nil {
+						if len(a.tileOrder) >= 64 {
+							delete(a.svgTiles, a.tileOrder[0])
+							a.tileOrder = a.tileOrder[1:]
+						}
+						a.svgTiles[key] = ui.NewBitmap(img)
+						a.tileOrder = append(a.tileOrder, key)
+						anyReady = true
+					}
+					a.svgTileMu.Unlock()
+				}
+				if anyReady && !a.svgTileClosed.Load() {
+					notify()
+				}
+			}(missing)
+		} else {
+			// Synchronous fallback when no async repaint callback is provided (e.g. headless tests).
+			for i := range draws {
+				if draws[i].bmp != nil {
+					continue
+				}
+				key := draws[i].key
 				var doc bytes.Buffer
-				fmt.Fprintf(&doc, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="%g %g %g %g"><svg width="%d" height="%d">`, side, side, float64(x*side)/density, float64(y*side)/density, side/density, side/density, a.Width, a.Height)
-				doc.Write(a.svgData)
+				fmt.Fprintf(&doc, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="%g %g %g %g"><svg width="%d" height="%d">`,
+					side, side, float64(key[1]*side)/density, float64(key[2]*side)/density, side/density, side/density, aw, ah)
+				doc.Write(innerSVG)
 				doc.WriteString("</svg></svg>")
 				tile, err := ui.ParseSVG(doc.Bytes())
 				if err != nil {
+					a.svgTileMu.Lock()
+					delete(a.svgTilePending, key)
+					a.svgTileMu.Unlock()
 					return false
 				}
-				bmp = ui.NewBitmap(tile.WithDark(true).Image(side, side, color.White))
-				if len(a.tileOrder) >= 64 {
-					delete(a.svgTiles, a.tileOrder[0])
-					a.tileOrder = a.tileOrder[1:]
+				bmp := ui.NewBitmap(tile.WithDark(true).Image(side, side, color.White))
+				a.svgTileMu.Lock()
+				delete(a.svgTilePending, key)
+				if a.svgTiles != nil {
+					if len(a.tileOrder) >= 64 {
+						delete(a.svgTiles, a.tileOrder[0])
+						a.tileOrder = a.tileOrder[1:]
+					}
+					a.svgTiles[key] = bmp
+					a.tileOrder = append(a.tileOrder, key)
 				}
-				a.svgTiles[key] = bmp
-				a.tileOrder = append(a.tileOrder, key)
+				a.svgTileMu.Unlock()
+				draws[i].bmp = bmp
 			}
-			p.Image(bmp, ui.Rect{X: dst.X + float32(x)*tw, Y: dst.Y + float32(y)*th, W: tw, H: th}, ui.FillBox)
+		}
+	}
+
+	// Paint fallback base bitmap underneath if any tile is still pending async rasterization.
+	anyMissing := false
+	for _, d := range draws {
+		if d.bmp == nil {
+			anyMissing = true
+			break
+		}
+	}
+	if anyMissing && a.Bitmap != nil {
+		p.Image(a.Bitmap, dst, ui.FillBox)
+	}
+	for _, d := range draws {
+		if d.bmp != nil {
+			p.Image(d.bmp, d.r, ui.FillBox)
 		}
 	}
 	return true

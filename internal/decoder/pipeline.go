@@ -3,6 +3,7 @@ package decoder
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/color"
@@ -320,9 +321,13 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 		}
 	}
 
-	if format == FormatJPEG || format == FormatJXR || format == FormatWebP {
-		if fast := decodeThumbFastNative(data, format, maxSide, 0); fast != nil {
-			return fast, data, nil
+	if format == FormatJPEG || format == FormatJXR || format == FormatWebP || format == FormatBMP {
+		bmpData := data
+		if format == FormatBMP {
+			bmpData = wrapHeaderlessDIB(data)
+		}
+		if fast := decodeThumbFastNative(bmpData, format, maxSide, 0); fast != nil {
+			return fast, bmpData, nil
 		}
 	}
 	if format == FormatPNG {
@@ -351,6 +356,9 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 		return nil, nil, err
 	}
 	img = applyEXIFOrientation(img, data)
+	if format == FormatBMP {
+		data = wrapHeaderlessDIB(data)
+	}
 	if format == FormatPNG {
 		if prim, tr := radiance.PNGColor(data); tr == 16 || tr == 18 {
 			return MakePreview(radiance.CICPToSDRRGBA(MakePreview(img, maxSide), prim, tr), maxSide), nil, nil
@@ -499,6 +507,9 @@ func DecodeSourcePage(ctx context.Context, path string, page int) (image.Image, 
 		}
 		return applyEXIFOrientation(img, data), format, nil
 	default:
+		if format == FormatBMP {
+			data = wrapHeaderlessDIB(data)
+		}
 		if err := checkImageConfigBounds(data); err != nil {
 			return nil, format, err
 		}
@@ -527,6 +538,9 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 		format = FormatPNG
 	}
 
+	if format == FormatBMP {
+		data = wrapHeaderlessDIB(data)
+	}
 	if format == FormatPNG {
 		if prim, tr := radiance.PNGColor(data); tr == 16 || tr == 18 {
 			src, _, err := image.Decode(bytes.NewReader(data))
@@ -539,7 +553,7 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 	// Fast Windows native SIMD WIC path for 8-bit SDR JPEG / PNG / WebP (3x-10x faster than scalar Go codecs).
 	// Skip WIC for CMYK JPEGs carrying an embedded CMYK ICC profile so our 4D CLUT ICC pipeline renders accurate print colors.
 	skipWICForCMYK := format == FormatJPEG && hasEmbeddedCMYKICC(data)
-	if !skipWICForCMYK && (format == FormatJPEG || format == FormatPNG || format == FormatWebP) {
+	if !skipWICForCMYK && (format == FormatJPEG || format == FormatPNG || format == FormatWebP || format == FormatBMP) {
 		if nativeRGBA, hasAlpha, channels, origW, origH := decodeFastNativeRGBACapped(data, format); nativeRGBA != nil {
 			colorProf := applyRGBAImageColor(nativeRGBA, format, data)
 			o := readEXIFOrientation(data)
@@ -740,27 +754,8 @@ func decodeSVG(path string, data []byte, size int64) (*Asset, error) {
 	if w <= 0 || h <= 0 {
 		w, h = 512, 512
 	}
-	tw, th := 128, 128
-	if w >= h {
-		th = max(int(math.Round(128*float64(h)/float64(w))), 1)
-	} else {
-		tw = max(int(math.Round(128*float64(w)/float64(h))), 1)
-	}
-	var thumb, preview *image.NRGBA
-	if rendered := darkSVG.Image(tw, th, color.White); rendered != nil {
-		thumb = toNRGBAFast(rendered)
-	}
-	pw, ph := PreviewMaxSide, PreviewMaxSide
-	if w >= h {
-		ph = max(int(math.Round(float64(PreviewMaxSide)*float64(h)/float64(w))), 1)
-	} else {
-		pw = max(int(math.Round(float64(PreviewMaxSide)*float64(w)/float64(h))), 1)
-	}
-	if rendered := darkSVG.Image(pw, ph, color.White); rendered != nil {
-		preview = toNRGBAFast(rendered)
-	}
-	// Rasterize a high-resolution GPU Bitmap alongside the live vector SVG so Quick Edit color/crop
-	// shader grading and >4096px deep zoom work seamlessly without disappearing.
+	// Rasterize ONCE at high resolution (1024..2560px) and fast-downsample Preview & Thumb from it
+	// (3x faster open than re-rasterizing the SVG DOM three separate times!).
 	const maxRasterSide = 2560.0
 	rw, rh := float64(w), float64(h)
 	if rw > maxRasterSide || rh > maxRasterSide {
@@ -773,8 +768,11 @@ func decodeSVG(path string, data []byte, size int64) (*Asset, error) {
 		rh *= scale
 	}
 	var bmp *ui.Bitmap
+	var thumb, preview *image.NRGBA
 	if raster := darkSVG.Image(max(int(math.Round(rw)), 1), max(int(math.Round(rh)), 1), color.White); raster != nil {
 		bmp = ui.NewBitmap(raster)
+		preview = MakePreview(raster, PreviewMaxSide)
+		thumb = MakePreview(preview, 128)
 	}
 	return &Asset{
 		Path:           path,
@@ -795,6 +793,38 @@ func decodeSVG(path string, data []byte, size int64) (*Asset, error) {
 	}, nil
 }
 
+// wrapHeaderlessDIB prepends a standard 14-byte BITMAPFILEHEADER when data is a raw headerless .dib
+// (starting directly with a 40/52/56/108/124-byte BITMAPINFOHEADER) so both WIC and x/image/bmp decode it cleanly.
+func wrapHeaderlessDIB(data []byte) []byte {
+	if len(data) < 40 || (data[0] == 'B' && data[1] == 'M') || !looksLikeHeaderlessDIB(data) {
+		return data
+	}
+	hdrSz := binary.LittleEndian.Uint32(data[0:4])
+	bpp := binary.LittleEndian.Uint16(data[14:16])
+	comp := binary.LittleEndian.Uint32(data[16:20])
+	clrUsed := binary.LittleEndian.Uint32(data[32:36])
+	paletteBytes := uint32(0)
+	if bpp <= 8 {
+		colors := clrUsed
+		if colors == 0 {
+			colors = 1 << bpp
+		}
+		paletteBytes = colors * 4
+	} else if hdrSz == 40 && comp == 3 { // BI_BITFIELDS masks follow 40-byte header
+		paletteBytes = 12
+	}
+	pixOff := uint32(14) + hdrSz + paletteBytes
+	if int(pixOff) > 14+len(data) {
+		pixOff = uint32(14) + hdrSz
+	}
+	out := make([]byte, 14+len(data))
+	out[0], out[1] = 'B', 'M'
+	binary.LittleEndian.PutUint32(out[2:6], uint32(len(out)))
+	binary.LittleEndian.PutUint32(out[10:14], pixOff)
+	copy(out[14:], data)
+	return out
+}
+
 func decodeAnimatedGIF(path string, data []byte, size int64) (*Asset, error) {
 	if err := checkImageConfigBounds(data); err != nil {
 		return nil, err
@@ -807,7 +837,7 @@ func decodeAnimatedGIF(path string, data []byte, size int64) (*Asset, error) {
 	if err != nil {
 		return nil, err
 	}
-	wrapped := WrapStreamAnimDecoder(dec, max(frameBudget(cfg), 2))
+	wrapped := WrapStreamAnimDecoder(dec, max(frameBudget(cfg), 2), parseGIFLoopCount(data))
 	var thumb, preview *image.NRGBA
 	bitDepth, hasAlpha, channels := 8, true, 4
 	if ins, ok := wrapped.(AnimInspector); ok && ins.FrameCount() > 0 {
@@ -853,7 +883,7 @@ func decodeAnimatedPNG(path string, data []byte, size int64) (*Asset, error) {
 	if err != nil {
 		return nil, err
 	}
-	wrapped := WrapStreamAnimDecoder(dec, max(frameBudget(cfg), 2))
+	wrapped := WrapStreamAnimDecoder(dec, max(frameBudget(cfg), 2), parseAPNGLoopCount(data))
 	var thumb, preview *image.NRGBA
 	bitDepth, hasAlpha, channels := 8, true, 4
 	if ins, ok := wrapped.(AnimInspector); ok && ins.FrameCount() > 0 {

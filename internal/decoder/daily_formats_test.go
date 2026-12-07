@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"aicsiy/internal/radiance"
+
 	"golang.org/x/image/tiff"
 )
 
@@ -444,5 +446,85 @@ func TestDecodeSourcePageMultiPageTIFFAndSmallSVG(t *testing.T) {
 	}
 	if svgImg.Bounds().Dx() < 1024 || svgImg.Bounds().Dy() < 1024 {
 		t.Fatalf("expected small 24x24 SVG to upscale to >=1024px on export, got %v", svgImg.Bounds())
+	}
+}
+
+func TestBatch7CURHeaderlessDIBSVGPrologAndEXRDisplayWindow(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. Headerless .dib (40-byte BITMAPINFOHEADER without "BM" 14-byte file header) sniffs as BMP & decodes!
+	dib := make([]byte, 40+4*4*4) // 4x4 32-bit BGRA
+	binary.LittleEndian.PutUint32(dib[0:4], 40)
+	binary.LittleEndian.PutUint32(dib[4:8], 4)
+	binary.LittleEndian.PutUint32(dib[8:12], 4)
+	binary.LittleEndian.PutUint16(dib[12:14], 1)
+	binary.LittleEndian.PutUint16(dib[14:16], 32)
+	for i := 40; i < len(dib); i += 4 {
+		dib[i+0], dib[i+1], dib[i+2], dib[i+3] = 200, 100, 50, 255 // BGRA
+	}
+	dibPath := filepath.Join(dir, "raw.dib")
+	if err := os.WriteFile(dibPath, dib, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := Sniff(dib, dibPath); got != FormatBMP {
+		t.Fatalf("Sniff(headerless .dib) = %q, want FormatBMP", got)
+	}
+	dibAsset, err := Decode(context.Background(), dibPath)
+	if err != nil || dibAsset.Width != 4 || dibAsset.Height != 4 {
+		t.Fatalf("Decode(headerless .dib) failed: asset=%v err=%v", dibAsset, err)
+	}
+
+	// 2. Windows Cursor .cur (00 00 02 00) wrapping a 16x16 PNG payload sniffs & decodes cleanly!
+	var pngBuf bytes.Buffer
+	iconImg := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+	for i := 0; i < len(iconImg.Pix); i += 4 {
+		iconImg.Pix[i+0], iconImg.Pix[i+1], iconImg.Pix[i+2], iconImg.Pix[i+3] = 40, 180, 240, 255
+	}
+	if err := png.Encode(&pngBuf, iconImg); err != nil {
+		t.Fatal(err)
+	}
+	curBytes := make([]byte, 6+16+pngBuf.Len())
+	binary.LittleEndian.PutUint16(curBytes[0:2], 0)
+	binary.LittleEndian.PutUint16(curBytes[2:4], 2) // CUR type = 2
+	binary.LittleEndian.PutUint16(curBytes[4:6], 1) // 1 image
+	curBytes[6] = 16
+	curBytes[7] = 16
+	binary.LittleEndian.PutUint16(curBytes[10:12], 4)  // hotspot X
+	binary.LittleEndian.PutUint16(curBytes[12:14], 4)  // hotspot Y
+	binary.LittleEndian.PutUint32(curBytes[14:18], uint32(pngBuf.Len()))
+	binary.LittleEndian.PutUint32(curBytes[18:22], 22)
+	copy(curBytes[22:], pngBuf.Bytes())
+	curPath := filepath.Join(dir, "pointer.cur")
+	if err := os.WriteFile(curPath, curBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := Sniff(curBytes, curPath); got != FormatICO {
+		t.Fatalf("Sniff(.cur) = %q, want FormatICO", got)
+	}
+	curAsset, err := Decode(context.Background(), curPath)
+	if err != nil || curAsset.Width != 16 || curAsset.Height != 16 || curAsset.FormatLabel != "CUR" {
+		t.Fatalf("Decode(.cur) failed: asset=%+v err=%v", curAsset, err)
+	}
+
+	// 3. SVG XML prolog + DOCTYPE stripping keeps nested SVG viewport tiling valid!
+	rawSVG := []byte("\xEF\xBB\xBF<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\">\n<!-- comment --><svg width=\"10\" height=\"10\"></svg>")
+	stripped := stripSVGXMLProlog(rawSVG)
+	if !bytes.HasPrefix(stripped, []byte("<svg")) {
+		t.Fatalf("stripSVGXMLProlog failed, got %q", string(stripped))
+	}
+
+	// 4. OpenEXR displayWindow != dataWindow maps pixels accurately into displayWindow canvas!
+	srcEXR := &radiance.Image{
+		W: 2, H: 2, Depth: 16,
+		R: []float32{1, 1, 1, 1},
+		G: []float32{0.5, 0.5, 0.5, 0.5},
+		B: []float32{0.25, 0.25, 0.25, 0.25},
+	}
+	mapped := cropOrPadEXRDisplayWindow(srcEXR, exrBox2i{minX: 2, minY: 1, maxX: 3, maxY: 2}, exrBox2i{minX: 0, minY: 0, maxX: 5, maxY: 3})
+	if mapped.W != 6 || mapped.H != 4 {
+		t.Fatalf("expected displayWindow 6x4, got %dx%d", mapped.W, mapped.H)
+	}
+	if mapped.R[0] != 0 || mapped.R[1*6+2] != 1.0 || mapped.R[2*6+3] != 1.0 {
+		t.Fatalf("unexpected displayWindow pixel placement: (0,0)=%.2f (2,1)=%.2f (3,2)=%.2f", mapped.R[0], mapped.R[1*6+2], mapped.R[2*6+3])
 	}
 }

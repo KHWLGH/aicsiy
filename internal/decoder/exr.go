@@ -55,6 +55,8 @@ type exrHeader struct {
 	compression byte
 	dataWin     exrBox2i
 	hasDataWin  bool
+	dispWin     exrBox2i
+	hasDispWin  bool
 	tiled       bool
 	tileX       uint32
 	tileY       uint32
@@ -154,6 +156,16 @@ func decodeEXRBytes(ctx context.Context, data []byte) (image.Image, error) {
 				}
 				h.hasDataWin = true
 			}
+		case "displayWindow":
+			if len(val) >= 16 {
+				h.dispWin = exrBox2i{
+					minX: int32(binary.LittleEndian.Uint32(val[0:4])),
+					minY: int32(binary.LittleEndian.Uint32(val[4:8])),
+					maxX: int32(binary.LittleEndian.Uint32(val[8:12])),
+					maxY: int32(binary.LittleEndian.Uint32(val[12:16])),
+				}
+				h.hasDispWin = true
+			}
 		case "tiles":
 			if len(val) >= 9 {
 				h.tileX = binary.LittleEndian.Uint32(val[0:4])
@@ -234,10 +246,53 @@ func decodeEXRBytes(ctx context.Context, data []byte) (image.Image, error) {
 		}
 	}
 	im := &radiance.Image{W: width, H: height, Depth: depth, R: planeR, G: planeG, B: planeB, A: planeA}
+	if h.hasDispWin && h.dispWin != h.dataWin {
+		im = cropOrPadEXRDisplayWindow(im, h.dataWin, h.dispWin)
+	}
 	if chroma != nil && !im.ConvertChromaticities(*chroma) {
 		return nil, errors.New("invalid EXR chromaticities")
 	}
 	return im, nil
+}
+
+// cropOrPadEXRDisplayWindow maps a decoded dataWindow radiance.Image onto the file's displayWindow
+// (handling VFX overscan crops and padded render regions accurately).
+func cropOrPadEXRDisplayWindow(src *radiance.Image, dataWin, dispWin exrBox2i) *radiance.Image {
+	dw := int(int64(dispWin.maxX) - int64(dispWin.minX) + 1)
+	dh := int(int64(dispWin.maxY) - int64(dispWin.minY) + 1)
+	if dw <= 0 || dh <= 0 || dw > exrMaxDim || dh > exrMaxDim || int64(dw)*int64(dh) > 64*1024*1024 {
+		return src
+	}
+	outR := make([]float32, dw*dh)
+	outG := make([]float32, dw*dh)
+	outB := make([]float32, dw*dh)
+	var outA []float32
+	if src.A != nil {
+		outA = make([]float32, dw*dh)
+	}
+	offX := int(int64(dataWin.minX) - int64(dispWin.minX))
+	offY := int(int64(dataWin.minY) - int64(dispWin.minY))
+	for sy := 0; sy < src.H; sy++ {
+		dy := sy + offY
+		if dy < 0 || dy >= dh {
+			continue
+		}
+		sx0 := max(0, -offX)
+		sx1 := min(src.W, dw-offX)
+		if sx0 >= sx1 {
+			continue
+		}
+		srcBase := sy*src.W + sx0
+		dstBase := dy*dw + (sx0 + offX)
+		n := sx1 - sx0
+		copy(outR[dstBase:dstBase+n], src.R[srcBase:srcBase+n])
+		copy(outG[dstBase:dstBase+n], src.G[srcBase:srcBase+n])
+		copy(outB[dstBase:dstBase+n], src.B[srcBase:srcBase+n])
+		if outA != nil {
+			copy(outA[dstBase:dstBase+n], src.A[srcBase:srcBase+n])
+		}
+	}
+	return &radiance.Image{W: dw, H: dh, Depth: src.Depth, R: outR, G: outG, B: outB, A: outA}
 }
 
 type exrChunk struct {

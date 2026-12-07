@@ -691,6 +691,7 @@ func (a *AppUI) buildSettingsExportPane(c *myui.Context) {
 				{".webp", "WebP"},
 				{".avif", "AVIF"},
 				{".jxl", "JXL"},
+				{".heic", "HEIC"},
 			}
 			opts := make([]settingsSegOption, 0, len(fmts))
 			for _, opt := range fmts {

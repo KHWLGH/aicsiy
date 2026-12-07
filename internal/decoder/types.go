@@ -2,6 +2,7 @@ package decoder
 
 import (
 	"image"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -111,7 +112,10 @@ type Asset struct {
 	levels         []*image.RGBA
 	levelBitmaps   []*ui.Bitmap
 	svgData        []byte
+	svgTileMu      sync.Mutex
 	svgTiles       map[[3]int]*ui.Bitmap
+	svgTilePending map[[3]int]bool
+	svgTileClosed  atomic.Bool
 	tileOrder      [][3]int
 	svgLevel       *ui.Bitmap
 	svgLevelSide   int
@@ -256,7 +260,12 @@ func (a *Asset) EnsurePlayer() *ui.VideoPlayer {
 		a.AnimDecoder = nil
 		return nil
 	}
-	p.SetLoop(true).SetMuted(true)
+	p.SetMuted(true)
+	if lc, ok := a.AnimDecoder.(interface{ LoopCount() int }); ok && lc.LoopCount() == 1 {
+		p.SetLoop(false)
+	} else {
+		p.SetLoop(true)
+	}
 	a.Player = p
 	return p
 }
@@ -360,9 +369,13 @@ func (a *Asset) Close() {
 	a.rawCICP = nil
 	a.GradeProxy = nil
 	a.GainMap = nil
-	a.svgData = nil
+	a.svgTileClosed.Store(true)
+	a.svgTileMu.Lock()
 	a.svgTiles = nil
+	a.svgTilePending = nil
 	a.tileOrder = nil
+	a.svgTileMu.Unlock()
+	a.svgData = nil
 	a.svgLevel = nil
 	a.fullRaster = nil
 	a.rasterTiles = nil

@@ -695,7 +695,13 @@ func (a *AppUI) buildCanvasSurface(
 			// render true resolution-independent vector geometry; otherwise grade/render via GPU Bitmap!
 			if asset.SVG != nil && !a.Recipe.IsModified() && !a.grader.ShowClip && st.Viewport.Rotation90 == 0 && !st.Viewport.FlipH && !st.Viewport.FlipV && (dst.W*dpiScale > 4080 || dst.H*dpiScale > 4080) {
 				used := false
-				p.Clip(dst, 0, func() { used = asset.DrawVectorRegion(p, dst, r) })
+				p.Clip(dst, 0, func() {
+					used = asset.DrawVectorRegion(p, dst, r, func() {
+						if st.Host != nil {
+							st.Host.Update(func() {})
+						}
+					})
+				})
 				if used {
 					if !roaming && !st.PureCanvas {
 						p.Stroke(dst, frameRim, 0, 1)

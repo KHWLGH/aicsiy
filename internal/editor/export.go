@@ -490,15 +490,17 @@ func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte,
 			return nil, err
 		}
 	case ".jxl":
-		if err := jxl.Encode(&buf, img, jxl.EncodeOptions{Quality: quality}); err != nil {
+		if err := jxl.Encode(&buf, img, jxl.EncodeOptions{Quality: quality, Effort: 4}); err != nil {
 			return nil, err
 		}
 	case ".heic", ".heif":
 		q := clampInt(58+(quality-60), 58, 96)
 		hOpts := heic.EncodeOptions{Quality: q}
-		switch img.ColorModel() {
-		case color.NRGBA64Model, color.RGBA64Model, color.Gray16Model:
-			hOpts.BitDepth = 12
+		if !wide {
+			switch img.ColorModel() {
+			case color.NRGBA64Model, color.RGBA64Model, color.Gray16Model:
+				hOpts.BitDepth = 12
+			}
 		}
 		if !meta.IsEmpty() {
 			if len(meta.ICC) > 0 && !wide {
