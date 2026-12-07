@@ -46,4 +46,26 @@ func glassUnpremulRGB(bgR vec4, bgG vec4, bgB vec4) vec3 {
 	bCh := bgB.b / max(bgB.a, 0.001)
 	return clamp(vec3(rCh, gCh, bCh), vec3(0.0), vec3(1.0))
 }
+
+// glassClampAcrylicRay returns t in [0, 1] along pos -> uvG that remains on painted stage content
+// whenever pos sits over painted content (directCov > contentCov) on an OS Acrylic window.
+// Both content coverage and raw alpha above rootVeil are checked so bilinear edge texels blended
+// with the dark acrylic veil do not dim the refracted bevel.
+func glassClampAcrylicRay(pos vec2, uvG vec2, directA float, directCov float, rootVeil float) float {
+	tLo := 0.0
+	tHi := 1.0
+	covThresh := max(directCov*0.99, directCov-0.01)
+	aThresh := mix(rootVeil, directA, 0.995)
+	for i := 0; i < 8; i++ {
+		tMid := (tLo + tHi) * 0.5
+		sMid := backdropSample(mix(pos, uvG, tMid))
+		cMid := glassContentCov(sMid.a, rootVeil)
+		if cMid >= covThresh && sMid.a >= aThresh {
+			tLo = tMid
+		} else {
+			tHi = tMid
+		}
+	}
+	return tLo
+}
 `

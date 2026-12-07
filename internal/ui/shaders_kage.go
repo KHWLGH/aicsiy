@@ -59,24 +59,48 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	rawPull := vec2(dx/(max(rs.x*0.5, 1.0))*18.0, (pos.y-rs.y*0.55)*0.12) * (1.0 - Frost)
 	domePull := clamp(rawPull, -maxPull, maxPull)
 
+	isAcrylic := Mode < 0.5 || (Mode > 1.5 && HasAcrylic > 0.5)
 	uvG := glassMirrorBox(pos-domePull-nrm*sG, rs)
 	bg := backdropSample(uvG)
+	direct := bg
+	// Mirroring can also move the sample at the edges of the rect.
+	if sG > 0.001 || abs(domePull.x) > 0.001 || abs(domePull.y) > 0.001 || uvG.x != pos.x || uvG.y != pos.y {
+		direct = backdropSample(pos)
+	}
+	contentCov := glassContentCov(bg.a, RootVeil)
+	directCov := glassContentCov(direct.a, RootVeil)
+	rayT := 1.0
+	if isAcrylic && directCov > 0.005 && (directCov > contentCov+0.005 || bg.a < mix(RootVeil, direct.a, 0.99)) {
+		rayT = glassClampAcrylicRay(pos, uvG, direct.a, directCov, RootVeil)
+		uvG = mix(pos, uvG, rayT)
+		bg = backdropSample(uvG)
+		contentCov = max(glassContentCov(bg.a, RootVeil), directCov)
+	}
+	solidCov := max(contentCov, directCov)
+
 	var photoRGB vec3
 	if sG > 0.001 && disp > 0.001 {
 		sR := sG * (1.0 + disp)
 		sB := sG * (1.0 - disp)
 		uvR := glassMirrorBox(pos-domePull-nrm*sR, rs)
 		uvB := glassMirrorBox(pos-domePull-nrm*sB, rs)
+		if rayT < 0.999 {
+			uvR = mix(pos, uvR, rayT)
+			uvB = mix(pos, uvB, rayT)
+		}
 		bgR := backdropSample(uvR)
 		bgB := backdropSample(uvB)
+		if isAcrylic && contentCov > 0.001 {
+			aLo := mix(RootVeil, bg.a, 0.96)
+			aSpan := max(mix(RootVeil, bg.a, 0.995)-aLo, 0.001)
+			rKeep := clamp((bgR.a-aLo)/aSpan, 0.0, 1.0)
+			bKeep := clamp((bgB.a-aLo)/aSpan, 0.0, 1.0)
+			bgR = mix(bg, bgR, rKeep)
+			bgB = mix(bg, bgB, bKeep)
+		}
 		photoRGB = glassUnpremulRGB(bgR, bg, bgB)
 	} else {
 		photoRGB = clamp(bg.rgb/max(bg.a, 0.001), vec3(0.0), vec3(1.0))
-	}
-	direct := bg
-	// Mirroring can also move the sample at the edges of the rect.
-	if sG > 0.001 || abs(domePull.x) > 0.001 || abs(domePull.y) > 0.001 || uvG.x != pos.x || uvG.y != pos.y {
-		direct = backdropSample(pos)
 	}
 
 	wetGloss := mix(1.0, 0.42, Frost)
@@ -88,9 +112,6 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	wheelTheta := theta - WheelRad
 	caustic := (sin(wheelTheta*18.0)*0.5 + 0.5) * 0.015 * cylLight * bezelCurve * wetGloss * activeMod
 
-	contentCov := glassContentCov(bg.a, RootVeil)
-	directCov := glassContentCov(direct.a, RootVeil)
-	solidCov := max(contentCov, directCov)
 	luma := dot(photoRGB, vec3(0.2126, 0.7152, 0.0722))
 	vib := clamp(mix(vec3(luma), photoRGB, mix(1.22, 1.38, Frost)), vec3(0.0), vec3(1.0))
 
@@ -105,7 +126,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 	var glassRGB vec3
 	var alpha float
-	if Mode < 0.5 || (Mode > 1.5 && HasAcrylic > 0.5) {
+	if isAcrylic {
 		acrBase := mix(vec3(0.145, 0.168, 0.220), vec3(0.125, 0.144, 0.188), Frost)
 		acrRGB := mix(acrBase, smokedTint, Tint*0.65) + vec3(0.90, 0.96, 1.0)*(domeSheen+meniscus+caustic)
 		acrA := clamp(mix(0.18, 0.44, Frost)+Tint*mix(0.64, 0.46, Frost)+meniscus*0.52+outerRim*0.58, 0.0, 0.94)
@@ -204,24 +225,48 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	pullAmt := min(min(half, vec2(26.0))*magScale, maxPull)
 	domePull := (pRel / max(half, vec2(1.0))) * pullAmt
 
+	isAcrylic := (Mode < 0.5) || (Mode > 1.5 && Mode < 2.5 && HasAcrylic > 0.5) || (Mode >= 2.5 && Mode < 3.5) || (Mode >= 4.5 && (HasAcrylic > 0.5 || Mode < 5.5))
 	uvG := glassMirrorBox(pos-domePull-grad*shiftG, rs)
 	bg := backdropSample(uvG)
+	direct := bg
+	// Mirroring can also move the sample at the edges of the rect.
+	if shiftG > 0.001 || abs(domePull.x) > 0.001 || abs(domePull.y) > 0.001 || uvG.x != pos.x || uvG.y != pos.y {
+		direct = backdropSample(pos)
+	}
+	contentCov := glassContentCov(bg.a, RootVeil)
+	directCov := glassContentCov(direct.a, RootVeil)
+	rayT := 1.0
+	if isAcrylic && directCov > 0.005 && (directCov > contentCov+0.005 || bg.a < mix(RootVeil, direct.a, 0.99)) {
+		rayT = glassClampAcrylicRay(pos, uvG, direct.a, directCov, RootVeil)
+		uvG = mix(pos, uvG, rayT)
+		bg = backdropSample(uvG)
+		contentCov = max(glassContentCov(bg.a, RootVeil), directCov)
+	}
+	solidCov := max(contentCov, directCov)
+
 	var photoRGB vec3
 	if shiftG > 0.001 && disp > 0.001 {
 		shiftR := shiftG * (1.0 + disp)
 		shiftB := shiftG * (1.0 - disp)
 		uvR := glassMirrorBox(pos-domePull-grad*shiftR, rs)
 		uvB := glassMirrorBox(pos-domePull-grad*shiftB, rs)
+		if rayT < 0.999 {
+			uvR = mix(pos, uvR, rayT)
+			uvB = mix(pos, uvB, rayT)
+		}
 		bgR := backdropSample(uvR)
 		bgB := backdropSample(uvB)
+		if isAcrylic && contentCov > 0.001 {
+			aLo := mix(RootVeil, bg.a, 0.96)
+			aSpan := max(mix(RootVeil, bg.a, 0.995)-aLo, 0.001)
+			rKeep := clamp((bgR.a-aLo)/aSpan, 0.0, 1.0)
+			bKeep := clamp((bgB.a-aLo)/aSpan, 0.0, 1.0)
+			bgR = mix(bg, bgR, rKeep)
+			bgB = mix(bg, bgB, bKeep)
+		}
 		photoRGB = glassUnpremulRGB(bgR, bg, bgB)
 	} else {
 		photoRGB = clamp(bg.rgb/max(bg.a, 0.001), vec3(0.0), vec3(1.0))
-	}
-	direct := bg
-	// Mirroring can also move the sample at the edges of the rect.
-	if shiftG > 0.001 || abs(domePull.x) > 0.001 || abs(domePull.y) > 0.001 || uvG.x != pos.x || uvG.y != pos.y {
-		direct = backdropSample(pos)
 	}
 
 	// 3D surface normal tilt & Schlick Fresnel + iOS dual-corner wet specular highlights
@@ -246,11 +291,6 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	// Subtle internal thickness shadow just inside the bevel to anchor 3D physical volume
 	innerDepth := smoothstep(0.0, bezelW*0.45, inDist) * (1.0 - smoothstep(bezelW*0.45, bezelW, inDist)) * 0.085 * (1.0 - Frost*0.5)
 
-	// Detect painted stage content vs bare translucent OS Dark Acrylic veil.
-	// Use solidCov (max of refracted & direct) for opacity so unrefracted imagery never ghosts through.
-	contentCov := glassContentCov(bg.a, RootVeil)
-	directCov := glassContentCov(direct.a, RootVeil)
-	solidCov := max(contentCov, directCov)
 	luma := dot(photoRGB, vec3(0.2126, 0.7152, 0.0722))
 
 	var glassRGB vec3

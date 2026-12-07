@@ -150,8 +150,9 @@ func TestPillGlassDoesNotFoldAcrossCenter(t *testing.T) {
 }
 
 // TestPillGlassNoGhostOverAcrylic verifies that when a Clear capsule sits across a photo's
-// edge over translucent Dark Acrylic, pixels over the photo whose refracted sample lands on
-// the acrylic veil still output full opacity so unrefracted photo lines do not ghost through.
+// edge over translucent Dark Acrylic, pixels over the photo whose refracted sample would bend
+// onto the acrylic veil both output full opacity (no unrefracted ghosting) and stay on the photo
+// (no dark-navy acrylic band).
 func TestPillGlassNoGhostOverAcrylic(t *testing.T) {
 	const (
 		winW, winH = 360, 100
@@ -159,12 +160,14 @@ func TestPillGlassNoGhostOverAcrylic(t *testing.T) {
 		pillY      = 29
 		pillW      = 320
 		pillH      = 42
-		edgeRow    = 8 // photo covers only the top 8 rows of the pill; rim rays bend down onto acrylic
+		redRows    = 5  // rows 0..4 inside the pill are bright RED
+		photoRows  = 11 // rows 5..10 inside the pill are bright GREEN; rows 11..42 are OS Acrylic
 	)
 
 	img := renderPillScene(winW, winH, func(p *myui.Painter) {
 		p.Fill(myui.Rect{X: 0, Y: 0, W: winW, H: winH}, myui.RGBA(12, 14, 20, 0.30), 0)
-		p.Fill(myui.Rect{X: 0, Y: 0, W: winW, H: pillY + edgeRow}, myui.RGB(20, 220, 40), 0)
+		p.Fill(myui.Rect{X: 0, Y: 0, W: winW, H: pillY + photoRows}, myui.RGB(30, 220, 40), 0)
+		p.Fill(myui.Rect{X: 0, Y: 0, W: winW, H: pillY + redRows}, myui.RGB(230, 30, 30), 0)
 	}, myui.Rect{X: pillX, Y: pillY, W: pillW, H: pillH}, pillShaderParams{
 		radius:     21,
 		mode:       0,
@@ -177,26 +180,19 @@ func TestPillGlassNoGhostOverAcrylic(t *testing.T) {
 	})
 	maybeDumpGlassPNG(t, "ghost_acrylic.png", img)
 
-	var maxGreenExcess int
-	var worstX, worstY int
-	for y := 1; y <= 2; y++ {
+	for y := 2; y <= 3; y++ {
 		for x := 60; x <= pillW-60; x++ {
 			px := pixelNRGBA(img, pillX+x, pillY+y)
-			mx := int(px.R)
-			if int(px.B) > mx {
-				mx = int(px.B)
+			if px.A != 255 {
+				t.Fatalf("pixel at (%d,%d) over photo did not output full alpha (ghost risk): RGBA=%v", x, y, px)
 			}
-			excess := int(px.G) - mx
-			if excess > maxGreenExcess {
-				maxGreenExcess = excess
-				worstX, worstY = x, y
+			if int(px.G) <= int(px.R)+40 {
+				t.Fatalf("unrefracted red stripe ghosted through top rim at (%d,%d): RGBA=%v (expected G > R+40)", x, y, px)
+			}
+			if px.G < 140 || int(px.G) <= int(px.B)+40 {
+				t.Fatalf("dark acrylic refraction band at (%d,%d): RGBA=%v (expected bright green G>=140, G>B+40)", x, y, px)
 			}
 		}
-	}
-	if maxGreenExcess >= 40 {
-		px := pixelNRGBA(img, pillX+worstX, pillY+worstY)
-		t.Fatalf("unrefracted green photo ghosted through top rim at (%d,%d): RGBA=%v (G-max(R,B)=%d >= 40)",
-			worstX, worstY, px, maxGreenExcess)
 	}
 }
 
@@ -702,4 +698,158 @@ func TestSettingsResponsiveExportSegments(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestPillGlassNoDarkBandOverBrightPhotoOnAcrylic reproduces the dark-navy refraction band
+// when a Liquid Glass pill, floating panel, settings rail, or arc dial straddles a bright
+// photo edge over translucent OS Dark Acrylic.
+func TestPillGlassNoDarkBandOverBrightPhotoOnAcrylic(t *testing.T) {
+	const (
+		winW, winH = 360, 120
+		pillX      = 20
+		pillY      = 39
+		pillW      = 320
+		pillH      = 42
+		overlap    = 9
+		rootVeil   = float32(0.22)
+	)
+	photoCol := myui.RGB(205, 210, 210)
+	acrylicCol := myui.RGBA(12, 14, 20, rootVeil)
+
+	lumaOf := func(px color.NRGBA) float64 {
+		return 0.2126*float64(px.R) + 0.7152*float64(px.G) + 0.0722*float64(px.B)
+	}
+	absDiff := func(a, b uint8) int {
+		if a > b {
+			return int(a - b)
+		}
+		return int(b - a)
+	}
+
+	pillCases := []struct {
+		name      string
+		mode      float32
+		frost     float32
+		blur      float32
+		railW     float32
+		invert    bool
+		minLuma   float64
+		checkAcry bool
+	}{
+		{name: "clear_bottom_dock", mode: 0, frost: 0, blur: 0, minLuma: 125, checkAcry: true},
+		{name: "frosted_bottom_dock", mode: 0, frost: 1, blur: 16, minLuma: 110},
+		{name: "clear_topbar_inverted", mode: 0, frost: 0, blur: 0, invert: true, minLuma: 125, checkAcry: true},
+		{name: "frosted_topbar_inverted", mode: 0, frost: 1, blur: 16, invert: true, minLuma: 110},
+		{name: "floating_menu_clear", mode: 3, frost: 0, blur: 0, minLuma: 115},
+		{name: "settings_rail_clear", mode: 5, frost: 0, blur: 0, railW: 180, minLuma: 115},
+	}
+
+	for _, tc := range pillCases {
+		t.Run(tc.name, func(t *testing.T) {
+			img := renderPillScene(winW, winH, func(p *myui.Painter) {
+				p.Fill(myui.Rect{X: 0, Y: 0, W: winW, H: winH}, acrylicCol, 0)
+				if tc.invert {
+					p.Fill(myui.Rect{X: 0, Y: pillY + pillH - overlap, W: winW, H: winH - (pillY + pillH - overlap)}, photoCol, 0)
+				} else {
+					p.Fill(myui.Rect{X: 0, Y: 0, W: winW, H: pillY + overlap}, photoCol, 0)
+				}
+			}, myui.Rect{X: pillX, Y: pillY, W: pillW, H: pillH}, pillShaderParams{
+				radius:     21,
+				mode:       tc.mode,
+				tint:       0,
+				frost:      tc.frost,
+				winActive:  1,
+				rootVeil:   rootVeil,
+				railW:      tc.railW,
+				hasAcrylic: 1,
+				blur:       tc.blur,
+			})
+			maybeDumpGlassPNG(t, "bright_edge_"+tc.name+".png", img)
+
+			xStart, xEnd := 60, pillW-60
+			if tc.railW > 0 {
+				xEnd = int(tc.railW) - 10
+			}
+			yStart, yEnd := 2, overlap-1
+			acrylicY := pillH / 2
+			if tc.invert {
+				yStart, yEnd = pillH-overlap+1, pillH-3
+			}
+
+			for y := yStart; y <= yEnd; y++ {
+				for x := xStart; x <= xEnd; x += 4 {
+					px := pixelNRGBA(img, pillX+x, pillY+y)
+					if px.A != 255 {
+						t.Fatalf("%s (%d,%d): expected full alpha=255 over bright photo, got %v", tc.name, x, y, px)
+					}
+					if l := lumaOf(px); l < tc.minLuma {
+						t.Fatalf("%s (%d,%d): dark refraction band detected (luma=%.1f < %.1f, RGBA=%v)", tc.name, x, y, l, tc.minLuma, px)
+					}
+					if diff := absDiff(px.R, px.B); diff >= 30 {
+						t.Fatalf("%s (%d,%d): unexpected chromatic edge tint |R-B|=%d >= 30 (RGBA=%v)", tc.name, x, y, diff, px)
+					}
+				}
+			}
+
+			if tc.checkAcry {
+				px := pixelNRGBA(img, pillX+pillW/2, pillY+acrylicY)
+				if px.A >= 180 {
+					t.Fatalf("%s: expected translucent glass over bare OS Acrylic at center, got A=%d (%v)", tc.name, px.A, px)
+				}
+			}
+		})
+	}
+
+	t.Run("straighten_dial_clear", func(t *testing.T) {
+		dialW, dialH, outerR, localCY := responsiveDialMetrics(900)
+		dWinW := int(dialW) + 40
+		dWinH := int(dialH) + 30
+		dialX := float32(20)
+		dialY := float32(dWinH) - dialH
+		const dialPhotoRows = 14
+
+		tt := myui.NewTester(func(c *myui.Context) {
+			c.Root().Background(myui.Transparent)
+			myui.Box(c).Fill().Draw(func(p *myui.Painter, _ myui.Rect) {
+				p.Fill(myui.Rect{X: 0, Y: 0, W: float32(dWinW), H: float32(dWinH)}, acrylicCol, 0)
+				p.Fill(myui.Rect{X: 0, Y: 0, W: float32(dWinW), H: dialY + dialPhotoRows}, photoCol, 0)
+				ensureDialShader()
+				vals := dialFig2Shader.NewValues().
+					Float(uDialWheelRad, 0).
+					Float(uDialActive, 0).
+					Float(uDialOuterR, outerR).
+					Float(uDialCenterY, localCY).
+					Float(uDialMode, 0).
+					Float(uDialTint, 0).
+					Float(uDialFrost, 0).
+					Float(uDialWinActive, 1).
+					Float(uDialContrast, 0).
+					Float(uDialRootVeil, rootVeil).
+					Float(uDialHasAcrylic, 1)
+				dialFig2Shader.Draw(p, myui.Rect{X: dialX, Y: dialY, W: dialW, H: dialH}, shader.Options{
+					BackdropBlur: 0,
+					Values:       vals,
+				})
+			})
+		}, dWinW, dWinH)
+		img := tt.Image()
+		maybeDumpGlassPNG(t, "bright_edge_dial_clear.png", img)
+
+		cx := dWinW / 2
+		for y := int(dialY) + 6; y <= int(dialY)+dialPhotoRows-2; y++ {
+			px := pixelNRGBA(img, cx, y)
+			if px.A != 255 {
+				t.Fatalf("dial (%d,%d): expected alpha=255 over bright photo, got %v", cx, y, px)
+			}
+			if l := lumaOf(px); l < 125 {
+				t.Fatalf("dial (%d,%d): dark refraction band detected (luma=%.1f < 125, RGBA=%v)", cx, y, l, px)
+			}
+			if diff := absDiff(px.R, px.B); diff >= 30 {
+				t.Fatalf("dial (%d,%d): unexpected chromatic edge tint |R-B|=%d >= 30 (RGBA=%v)", cx, y, diff, px)
+			}
+		}
+		if centerPx := pixelNRGBA(img, cx, int(dialY+dialH/2)); centerPx.A >= 180 {
+			t.Fatalf("dial: expected translucent glass over bare OS Acrylic at center, got A=%d (%v)", centerPx.A, centerPx)
+		}
+	})
 }
