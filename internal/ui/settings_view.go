@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"os"
@@ -837,6 +838,91 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 			}
 		}
 	})
+
+	// 4. Manual-Only Update Check Card (zero background telemetry or startup polling)
+	a.updateMu.Lock()
+	checking := a.updateChecking
+	checked := a.updateChecked
+	upInfo := a.updateInfo
+	upErr := a.updateErr
+	a.updateMu.Unlock()
+
+	settingsGroup(c, "about-update-card", incContrast, func() {
+		myui.Row(c.Key("about-update-row")).
+			FillWidth().MinHeight(46).Padding(8, 16).Gap(12).AlignItems(myui.Center).
+			Children(func() {
+				statusTxt := tr.AboutCheckUpdateBtn
+				statusCol := myui.Hex("#B8C4D4")
+				if checking {
+					statusTxt = tr.AboutCheckingUpdate
+					statusCol = ColorAccentBright
+				} else if upErr != "" {
+					statusTxt = fmt.Sprintf(tr.AboutUpdateErrFmt, upErr)
+					statusCol = ColorDangerText
+				} else if checked {
+					if upInfo.HasUpdate {
+						statusTxt = fmt.Sprintf(tr.AboutUpdateAvailFmt, upInfo.LatestTag)
+						statusCol = ColorAccentBright
+					} else {
+						statusTxt = fmt.Sprintf(tr.AboutUpToDateFmt, app.VersionTag)
+						statusCol = myui.Hex("#6EE7B7")
+					}
+				}
+				myui.Text(c, statusTxt).Grow(1).MinWidth(0).FontSize(12.5).TextColor(statusCol)
+
+				if checked && !checking && upInfo.HasUpdate && upInfo.ReleaseURL != "" {
+					dlBtn := myui.Row(c.Key("about-open-release-btn")).
+						Height(30).Padding(0, 12).Gap(6).Center().Radius(8).
+						Cursor(myui.CursorPointer).Shrink(0)
+					StyleSubtleBtn(dlBtn, 8, true, dlBtn.Hovered())
+					dlBtn.Children(func() {
+						myui.Text(c, tr.AboutOpenReleaseBtn).FontSize(12).FontWeight(600).TextColor(ColorAccentBright).NoWrap().Shrink(0)
+					})
+					if dlBtn.Clicked() {
+						if err := platform.OpenExternalURL(upInfo.ReleaseURL); err != nil {
+							c.WriteClipboard(upInfo.ReleaseURL)
+							c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, upInfo.ReleaseURL))
+						}
+					}
+				}
+
+				checkBtn := settingsNeutralBtn(c, "about-check-update-btn", nil, tr.AboutCheckUpdateBtn, 30)
+				if checking {
+					checkBtn.Opacity(0.55)
+				}
+				if !checking && checkBtn.Clicked() {
+					a.startManualUpdateCheck()
+				}
+			})
+	})
+}
+
+func (a *AppUI) startManualUpdateCheck() {
+	a.updateMu.Lock()
+	if a.updateChecking {
+		a.updateMu.Unlock()
+		return
+	}
+	a.updateChecking = true
+	a.updateErr = ""
+	a.updateMu.Unlock()
+
+	go func() {
+		info, err := platform.CheckLatestRelease(context.Background(), app.Version)
+		a.updateMu.Lock()
+		a.updateChecking = false
+		a.updateChecked = true
+		if err != nil {
+			a.updateErr = err.Error()
+		} else {
+			a.updateErr = ""
+			a.updateInfo = info
+		}
+		a.updateMu.Unlock()
+		if a.State != nil && a.State.Host != nil {
+			a.State.Host.Update(func() {})
+		}
+	}()
 }
 
 func settingsSectionLabel(c *myui.Context, title string) {

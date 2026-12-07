@@ -55,25 +55,12 @@ func DetectFromTags(tags []string) Lang {
 // Strings holds every localized user-facing string in aicsiy.
 type Strings struct {
 	// Brand & Welcome
-	BrandSubtitle   string
-	WelcomeTagline   string
 	WelcomeOpenBtn   string
-	WelcomeDropTitle       string
-	WelcomeDropSub         string
-	WelcomeDropHint        string
-	WelcomeHeroSub         string
-	WelcomeStartHeading    string
-	WelcomeRecentHeading   string
-	WelcomeRecentClear     string
-	WelcomeRecentEmptyPre  string
-	WelcomeRecentEmptyPost string
 	NewWindowTip           string
 	OpenImageAction string
 	OpenFolderBtn   string
 	PasteBtn        string
 	PasteTip        string
-	HintOpen        string
-	HintPaste       string
 	HintPureCanvas  string
 	HintQuickEdit   string
 	HintCommands    string
@@ -91,20 +78,15 @@ type Strings struct {
 	InspectorTitle  string
 	BackToInspect   string
 	BackToHome      string
-	EditedBadge     string
 	Fit             string
-	FitTip          string
 	ActualSize      string
-	ActualSizeTip   string
 	RotateCW        string
 	RotateCWTip     string
 	RotateCCW       string
 	RotateCCWTip    string
 	Pin             string
-	PinTip          string
 	Edit            string
 	EditTip         string
-	HoldPrefix      string
 	HoldOriginal    string
 	HoldOriginalTip string
 	TitleClickTip   string
@@ -113,12 +95,8 @@ type Strings struct {
 	// Bottom dock (Inspect)
 	PrevImageTip string
 	NextImageTip string
-	ZoomOutTip   string
-	ZoomInTip    string
-	ZoomPctTip   string
 	InspectorTip string
 	FilmstripTip string
-	FullscreenTip string
 
 	// Inspector Drawer
 	EmptyInspector    string
@@ -175,8 +153,6 @@ type Strings struct {
 	AspectFree         string
 	AspectOrig         string
 	AspectCustomLbl    string
-	AspectLandscapeLbl string
-	AspectPortraitLbl  string
 	CustomRatioApply   string
 	LockAspectTip      string
 	FlipH              string
@@ -228,7 +204,6 @@ type Strings struct {
 	LightGroupHeading  string
 	ColorGroupHeading  string
 	OpticsGroupHeading string
-	CurveHSLHeading    string
 	ResetGroupTip      string
 	ToneCurveTab       string
 	HSLMixerTab        string
@@ -245,9 +220,7 @@ type Strings struct {
 	ColorBlue          string
 	SliderResetTip     string
 	Reset              string
-	SaveCopy           string
 	SaveOverwrite      string
-	SaveOverwriteTip   string
 	SaveActionBtn          string
 	SaveActionTip          string
 	SavePromptExitTitle    string
@@ -255,15 +228,11 @@ type Strings struct {
 	SavePromptDirtyDescFmt string
 	SavePromptCleanDescFmt string
 	SaveToCurrentBtn       string
-	SaveToCurrentDesc      string
 	SaveAsNewBtn           string
-	SaveAsNewDesc          string
 	DontSaveBtn            string
-	DontSaveDesc           string
 	CancelBtn              string
 	ToastDiscardedEdits    string
 	CropTool          string
-	CropToolTip       string
 	EditTabAdjust     string
 	AdjustTabTip      string
 	CropTabTip        string
@@ -283,9 +252,7 @@ type Strings struct {
 	ApplyCropTip      string
 	ResetCropBtn      string
 	Rotate90Tool      string
-	Rotate90ToolTip   string
 	AnnotateTool      string
-	AnnotateToolTip   string
 	CompareTool       string
 	CompareToolTip    string
 	StraightenDialTip string
@@ -301,7 +268,6 @@ type Strings struct {
 	HistoryPresetFmt   string
 	HistoryAutoEnhance string
 	HistoryWBPick      string
-	HistoryPasteRecipe string
 	HistoryCurveEdit   string
 	HistoryHSLEdit     string
 	HistoryCropFmt     string
@@ -330,10 +296,6 @@ type Strings struct {
 
 	// Dedicated Annotation Workspace (10 Tools + Zoom & Pan)
 	AnnotateHeading   string
-	BackToQuickEdit   string
-	AnnotateModeBadge string
-	AnnZoomHeading    string
-	AnnZoomHint       string
 	AnnColorHeading      string
 	CustomColorBtn       string
 	CustomSwatchDotLabel string
@@ -344,15 +306,11 @@ type Strings struct {
 	AnnSizeHeading       string
 	MosaicGrainHeading   string
 	MosaicBrushHeading   string
-	SizeThin             string
-	SizeMed           string
-	SizeBold          string
 	AnnLayersHeading  string
 	AnnLayersEmpty    string
 	AnnInkStrokes     string
 	AnnNewInkLayer    string
 	AnnNewInkLayerTip string
-	MarksCountFmt     string
 	ToolSelect      string
 	ToolArrow       string
 	ToolLine        string
@@ -368,7 +326,6 @@ type Strings struct {
 	EraserModePartial string
 	EraserModeObject  string
 	EraserSizeHeading string
-	TextPrompt       string
 	TextPlaceholder  string
 	TextStyleHeading string
 	StylePlain       string
@@ -376,8 +333,6 @@ type Strings struct {
 	StyleSolid       string
 	StyleOutline     string
 	StyleHighlight   string
-	FontSans              string
-	FontSerif             string
 	FontMono              string
 	FontLabel             string
 	FontDefault           string
@@ -396,7 +351,6 @@ type Strings struct {
 	LayerMoveDown    string
 	LayerEditText    string
 	LayerMenuDelete  string
-	LayerReorderHint string
 	MosaicShapeHeading string
 	MosaicShapeRect    string
 	MosaicShapeEllipse string
@@ -408,8 +362,6 @@ type Strings struct {
 	Undo             string
 	Redo            string
 	Clear           string
-	DeleteSelected  string
-	DoneAnnotate    string
 
 	// Command Palette
 	CmdSearchPlaceholder string
@@ -445,7 +397,6 @@ type Strings struct {
 	MenuShowInFolder   string
 	MenuCopyImage      string
 	MenuCopyPath       string
-	MenuCopyName       string
 	MenuFit            string
 	MenuActual         string
 	MenuRotateCW       string
@@ -453,7 +404,6 @@ type Strings struct {
 	MenuPixelZoom      string
 	MenuQuickEdit      string
 	MenuExitQuickEdit  string
-	MenuSaveCopy       string
 	MenuInspector      string
 	MenuPureCanvas     string
 	MenuExitPureCanvas string
@@ -506,10 +456,8 @@ type Strings struct {
 	ToastDismissTip    string
 
 	// Independent Settings Center
-	SettingsBtn        string
 	SettingsTip        string
 	SettingsTitle      string
-	SettingsSubtitle   string
 	CatAppearance      string
 	CatViewing         string
 	CatExport          string
@@ -525,36 +473,26 @@ type Strings struct {
 	AboutArchLabel     string
 	AboutCodecsLabel   string
 	AboutCodecsVal     string
-	AboutDesignLabel   string
-	AboutDesignVal     string
 	AboutConfigLabel   string
 	AboutCopyVerBtn    string
 	AboutOpenCfgBtn    string
 	SetLangTitle       string
-	SetLangDesc        string
 	SetLangAuto        string
-	SetBgTitle             string
-	SetBgDesc              string
 	SetAcrylicOpacityTitle string
 	SetAlphaGridTitle      string
 	ZoomFineHeading        string
-	ZoomCustomLabel        string
 	SetGlassTitle       string
 	SetGlassModeTitle   string
-	SetGlassDesc        string
 	GlassClearOpt       string
 	GlassFrostedOpt     string
 	SetGlassTintSlider  string
 	SetReduceTransTitle string
 	SetIncContrastTitle string
 	SetPinTitle        string
-	SetPinDesc         string
 	SetWinAssocTitle   string
-	SetWinAssocDesc    string
 	BtnRegisterAssoc   string
 	BtnUnregisterAssoc string
 	SetWheelTitle         string
-	SetWheelDesc          string
 	WheelOptZoom          string
 	WheelOptNav           string
 	SetOpenTargetTitle    string
@@ -573,28 +511,17 @@ type Strings struct {
 	OpenChoiceReplaceDesc string
 	OpenChoiceRemember    string
 	SetDefZoomTitle    string
-	SetDefZoomDesc     string
 	DefZoomFit         string
 	DefZoomActual      string
 	SetPixelTitle      string
-	SetPixelDesc       string
 	SetFilmstripTitle  string
-	SetFilmstripDesc   string
 	SetMinimapTitle    string
-	SetMinimapDesc     string
 	SetExportFmtTitle  string
-	SetExportFmtDesc   string
 	ExportFmtAuto       string
 	SetWebPLosslessNote string
 	SetJpegQualTitle    string
-	SetJpegQualDesc    string
-	SetFormatsHeading  string
 	SetResetDefaults   string
 	ToastSettingsReset string
-	ShortcutsHeading   string
-	SetScBrowse        string
-	SetScZoomStep      string
-	SetScRotate        string
 	SetSecNavZoom      string
 	SetSecViewAid      string
 	SetSecExportPref   string
@@ -617,7 +544,6 @@ type Strings struct {
 	ScCloseWindow      string
 
 	// Daily-Driver Features (Sort, File Ops, Color Management, Export, Animation, Gallery, Slideshow)
-	SortHeading             string
 	SortByName              string
 	SortByModTime           string
 	SortBySize              string
@@ -734,28 +660,34 @@ type Strings struct {
 	MenuPermDelete           string
 	DragOutTip               string
 	TextMultilineHint        string
+	AboutCheckUpdateBtn      string
+	AboutCheckingUpdate      string
+	AboutUpToDateFmt         string
+	AboutUpdateAvailFmt      string
+	AboutOpenReleaseBtn      string
+	AboutUpdateErrFmt        string
+	AspectA4Portrait         string
+	GalleryPrevPage          string
+	GalleryNextPage          string
+	PaletteTitle             string
+	SlideshowStop            string
+	ResizeWidthLabel         string
+	ResizeHeightLabel        string
+	AnnBold                  string
+	AnnItalic                string
+	AnnUnderline             string
+	AnnClear                 string
+	SaveQualityDec           string
+	SaveQualityInc           string
 }
 
 var zhStrings = Strings{
-	BrandSubtitle:   "All I Can See Is You",
-	WelcomeTagline:   "零遮挡暗色亚克力与液态玻璃看图器",
 	WelcomeOpenBtn:   "打开图片",
-	WelcomeDropTitle:       "拖入图片或文件夹",
-	WelcomeDropSub:         "支持直接粘贴剪贴板截图，或浏览本地图库",
-	WelcomeDropHint:        "拖入图片或文件夹即刻检视  ·  原生支持 RAW · HEIC · AVIF · JXL 等 28 种格式",
-	WelcomeHeroSub:         "All I Can See Is You",
-	WelcomeStartHeading:    "启动",
-	WelcomeRecentHeading:   "最近",
-	WelcomeRecentClear:     "清空",
-	WelcomeRecentEmptyPre:  "你没有最近打开的图片，点击 ",
-	WelcomeRecentEmptyPost: " 或直接拖入窗口以开始。",
 	NewWindowTip:           "新建看图窗口 (Ctrl+N)",
 	OpenImageAction: "打开图片或直接拖入窗口",
 	OpenFolderBtn:   "打开文件夹",
 	PasteBtn:        "粘贴",
 	PasteTip:        "粘贴剪贴板截图或图片文件 (Ctrl+V)",
-	HintOpen:        "打开",
-	HintPaste:       "粘贴图片",
 	HintPureCanvas:  "纯画布",
 	HintQuickEdit:   "轻量快编",
 	HintCommands:    "命令面板",
@@ -771,20 +703,15 @@ var zhStrings = Strings{
 	InspectorTitle:  "照片信息",
 	BackToInspect:   "完成",
 	BackToHome:      "关闭图片并返回主页",
-	EditedBadge:     "已编辑",
 	Fit:             "适应",
-	FitTip:          "适应安全画幅 (0 / F)",
 	ActualSize:      "1:1",
-	ActualSizeTip:   "原始像素 100% (1)",
 	RotateCW:        "顺时针旋转",
 	RotateCWTip:     "顺时针旋转 90° (R)",
 	RotateCCW:       "逆时针旋转",
 	RotateCCWTip:    "逆时针旋转 90° (Shift+R)",
 	Pin:             "置顶",
-	PinTip:          "窗口始终置顶 (P)",
 	Edit:            "快编",
 	EditTip:         "同窗原地展开轻量快编 (E)",
-	HoldPrefix:      "按住",
 	HoldOriginal:    "对比原图",
 	HoldOriginalTip: "按住 \\ 键或按住此胶囊瞬间闪回未修原图",
 	TitleClickTip:   "点击快速切换同目录图片 (Ctrl+K)",
@@ -792,12 +719,8 @@ var zhStrings = Strings{
 
 	PrevImageTip:  "上一张 (← / A / PageUp)",
 	NextImageTip:  "下一张 (→ / D / PageDown)",
-	ZoomOutTip:    "缩小 (-)",
-	ZoomInTip:     "放大 (+)",
-	ZoomPctTip:    "点击切换适应窗口 / 1:1",
 	InspectorTip:  "展开 / 收起右侧信息栏 (I / Alt+Enter)",
 	FilmstripTip:  "展开 / 收起底部胶片缩略图条 (T)",
-	FullscreenTip: "切换沉浸全屏 (F11)",
 
 	EmptyInspector:    "打开图片即可查看直方图、Oklab 主色卡与 EXIF 参数。",
 	HistogramHeading:  "光色直方图",
@@ -852,8 +775,6 @@ var zhStrings = Strings{
 	AspectFree:         "自由",
 	AspectOrig:         "原图",
 	AspectCustomLbl:    "自定义",
-	AspectLandscapeLbl: "横构图",
-	AspectPortraitLbl:  "竖构图",
 	CustomRatioApply:   "应用比例",
 	LockAspectTip:      "锁定 / 解锁像素宽高比",
 	FlipH:              "水平翻转",
@@ -905,7 +826,6 @@ var zhStrings = Strings{
 	LightGroupHeading:  "光影",
 	ColorGroupHeading:  "色彩",
 	OpticsGroupHeading: "质感与光学",
-	CurveHSLHeading:    "曲线与混色",
 	ResetGroupTip:      "重置本组参数",
 	ToneCurveTab:       "曲线",
 	HSLMixerTab:        "混色 HSL",
@@ -922,9 +842,7 @@ var zhStrings = Strings{
 	ColorBlue:          "蓝",
 	SliderResetTip:     "双击归零",
 	Reset:              "重置",
-	SaveCopy:           "保存副本",
 	SaveOverwrite:      "覆盖原图",
-	SaveOverwriteTip:   "原子写入覆盖当前原文件 (Ctrl+Shift+S)",
 	SaveActionBtn:          "保存",
 	SaveActionTip:          "保存到此图片、另存为或不保存 (Ctrl+S)",
 	SavePromptExitTitle:    "完成编辑并保存修改？",
@@ -932,15 +850,11 @@ var zhStrings = Strings{
 	SavePromptDirtyDescFmt: "「%s」包含未保存的编辑修改，请选择如何处理：",
 	SavePromptCleanDescFmt: "选择将「%s」直接覆盖保存或另存为新文件：",
 	SaveToCurrentBtn:       "保存到此图片",
-	SaveToCurrentDesc:      "安全原子写入并直接更新当前原图",
 	SaveAsNewBtn:           "另存为...",
-	SaveAsNewDesc:          "导出为新文件，保留原图不变",
 	DontSaveBtn:            "不保存",
-	DontSaveDesc:           "放弃本次修改并返回看图",
 	CancelBtn:              "取消",
 	ToastDiscardedEdits:    "已放弃本次编辑修改",
 	CropTool:          "裁剪",
-	CropToolTip:       "显示 / 应用裁剪框（关闭即预览裁后构图）",
 	EditTabAdjust:     "调色",
 	AdjustTabTip:      "光影、色彩与胶片预设",
 	CropTabTip:        "裁剪比例、旋转翻转、透视与校直 (C)",
@@ -960,9 +874,7 @@ var zhStrings = Strings{
 	ApplyCropTip:      "应用当前裁剪画幅 (Enter)",
 	ResetCropBtn:      "重置构图",
 	Rotate90Tool:      "旋转 90°",
-	Rotate90ToolTip:   "左键顺时针旋转 90°（右键或 Shift+点击逆时针）",
 	AnnotateTool:      "标注",
-	AnnotateToolTip:   "展开 / 收起快速图形与文字标注栏",
 	CompareTool:       "对比",
 	CompareToolTip:    "开启 / 关闭前后分屏对比卷帘",
 	StraightenDialTip: "左右拖动调节 (-45° ~ +45° / 透视 ±30)，零点磁吸，双击归零",
@@ -977,7 +889,6 @@ var zhStrings = Strings{
 	HistoryPresetFmt:   "预设 · %s",
 	HistoryAutoEnhance: "智能自动调色",
 	HistoryWBPick:      "吸管白平衡",
-	HistoryPasteRecipe: "粘贴调色配方",
 	HistoryCurveEdit:   "调整曲线",
 	HistoryHSLEdit:     "调整混色 HSL",
 	HistoryCropFmt:     "裁剪画面",
@@ -1004,10 +915,6 @@ var zhStrings = Strings{
 	GridNone:          "无",
 
 	AnnotateHeading:   "标注工作区",
-	BackToQuickEdit:   "返回快编",
-	AnnotateModeBadge: "标注模式",
-	AnnZoomHeading:    "画布缩放与漫游",
-	AnnZoomHint:       "滚轮缩放，空格拖拽或选择工具平移",
 	AnnColorHeading:      "标注颜色",
 	CustomColorBtn:       "自定义",
 	CustomSwatchDotLabel: "自定义取色器",
@@ -1018,15 +925,11 @@ var zhStrings = Strings{
 	AnnSizeHeading:       "笔触粗细",
 	MosaicGrainHeading:   "马赛克粒度",
 	MosaicBrushHeading:   "马赛克笔刷与粒度",
-	SizeThin:             "细",
-	SizeMed:           "标准",
-	SizeBold:          "粗",
 	AnnLayersHeading:  "已添加标注",
 	AnnLayersEmpty:    "暂无标注",
 	AnnInkStrokes:     "%d 笔",
 	AnnNewInkLayer:    "新建图层",
 	AnnNewInkLayerTip: "下一笔画在新的墨迹图层上",
-	MarksCountFmt:     "%d 处",
 	ToolSelect:        "选择/漫游",
 	ToolArrow:         "箭头",
 	ToolLine:          "直线",
@@ -1042,7 +945,6 @@ var zhStrings = Strings{
 	EraserModePartial: "局部擦除",
 	EraserModeObject:  "对象擦除",
 	EraserSizeHeading: "橡皮大小",
-	TextPrompt:       "输入标注文字（回车确认，Esc 取消）",
 	TextPlaceholder:  "输入标注文字...",
 	TextStyleHeading: "文字样式与排版",
 	StylePlain:       "纯字",
@@ -1050,8 +952,6 @@ var zhStrings = Strings{
 	StyleSolid:       "实底",
 	StyleOutline:     "描边",
 	StyleHighlight:   "底纹",
-	FontSans:              "无衬线",
-	FontSerif:             "衬线",
 	FontMono:              "等宽",
 	FontLabel:             "字体",
 	FontDefault:           "系统默认",
@@ -1070,7 +970,6 @@ var zhStrings = Strings{
 	LayerMoveDown:      "下移一层",
 	LayerEditText:      "编辑文字",
 	LayerMenuDelete:    "删除图层",
-	LayerReorderHint:   "拖拽排序 · 右键菜单",
 	MosaicShapeHeading: "马赛克形状",
 	MosaicShapeRect:    "矩形",
 	MosaicShapeEllipse: "椭圆",
@@ -1082,8 +981,6 @@ var zhStrings = Strings{
 	Undo:               "撤销",
 	Redo:              "重做",
 	Clear:             "清空",
-	DeleteSelected:    "删除选中",
-	DoneAnnotate:      "完成标注",
 
 	CmdSearchPlaceholder: "搜索同目录图片或输入命令...",
 	CmdNoResults:         "未找到匹配的命令或图片",
@@ -1117,7 +1014,6 @@ var zhStrings = Strings{
 	MenuShowInFolder:   "在资源管理器中显示",
 	MenuCopyImage:      "复制图片",
 	MenuCopyPath:       "复制文件路径",
-	MenuCopyName:       "复制文件名",
 	MenuFit:            "适应窗口",
 	MenuActual:         "原始尺寸 1:1",
 	MenuRotateCW:       "顺时针旋转 90°",
@@ -1125,7 +1021,6 @@ var zhStrings = Strings{
 	MenuPixelZoom:      "像素锐利放大",
 	MenuQuickEdit:      "轻量快编",
 	MenuExitQuickEdit:  "返回看图检视",
-	MenuSaveCopy:       "保存副本...",
 	MenuInspector:      "显示 / 隐藏信息栏",
 	MenuPureCanvas:     "进入纯画布模式",
 	MenuExitPureCanvas: "退出纯画布模式",
@@ -1175,10 +1070,8 @@ var zhStrings = Strings{
 	ToastCopiedBadge:    "已复制",
 	ToastDismissTip:     "关闭提示",
 
-	SettingsBtn:        "设置",
 	SettingsTip:        "打开设置 (Ctrl+,)",
 	SettingsTitle:      "设置",
-	SettingsSubtitle:   "自定义暗色亚克力外观、看图操控、Windows 系统集成与导出偏好",
 	CatAppearance:      "外观",
 	CatViewing:         "看图",
 	CatExport:          "导出",
@@ -1193,37 +1086,27 @@ var zhStrings = Strings{
 	AboutEngineVal:     "MyGo Native GPU · 纯 Go 零依赖",
 	AboutArchLabel:     "运行环境",
 	AboutCodecsLabel:   "支持格式",
-	AboutCodecsVal:     "PNG, JPEG, WebP, AVIF, HEIC, JXL, SVG, RAW 等 28 种格式",
-	AboutDesignLabel:   "视觉体系",
-	AboutDesignVal:     "Dark Acrylic · Apple Liquid Glass",
+	AboutCodecsVal:     "PNG, JPEG, WebP, AVIF, HEIC, JXL, PSD, EXR, SVG, RAW 等 37 种扩展名",
 	AboutConfigLabel:   "配置文件",
 	AboutCopyVerBtn:    "复制版本信息",
 	AboutOpenCfgBtn:    "定位配置文件",
 	SetLangTitle:       "界面语言",
-	SetLangDesc:        "即时切换界面、右键菜单与系统文件对话框语言",
 	SetLangAuto:        "跟随系统",
-	SetBgTitle:             "画布形式",
-	SetBgDesc:              "选择看图画布的呈现质感（快捷键 B 循环切换）",
 	SetAcrylicOpacityTitle: "亚克力浓淡",
 	SetAlphaGridTitle:      "透明区域棋盘格",
 	ZoomFineHeading:        "缩放",
-	ZoomCustomLabel:        "倍率",
 	SetGlassTitle:       "液态玻璃",
 	SetGlassModeTitle:   "材质风格",
-	SetGlassDesc:        "选择透明液态折射或细腻磨砂质感，并独立微调着色浓度",
 	GlassClearOpt:       "透明",
 	GlassFrostedOpt:     "磨砂",
 	SetGlassTintSlider:  "着色浓度",
 	SetReduceTransTitle: "减弱透明度",
 	SetIncContrastTitle: "增强对比度",
 	SetPinTitle:        "窗口始终置顶",
-	SetPinDesc:         "将看图窗口固定在桌面最前方作为参考画板 (P)",
 	SetWinAssocTitle:   "Windows 打开方式",
-	SetWinAssocDesc:    "在当前用户下注册 28 种图像格式的右键「打开方式 -> aicsiy」（免管理员权限）",
 	BtnRegisterAssoc:   "立即注册",
 	BtnUnregisterAssoc: "取消关联",
 	SetWheelTitle:         "滚轮默认动作",
-	SetWheelDesc:          "在画布上滚动滚轮时的行为（按住 Ctrl+滚轮 始终锚点缩放）",
 	WheelOptZoom:          "光标缩放",
 	WheelOptNav:           "切换图片",
 	SetOpenTargetTitle:    "打开新图片",
@@ -1242,28 +1125,17 @@ var zhStrings = Strings{
 	OpenChoiceReplaceDesc: "在当前窗口直接切换为此图片",
 	OpenChoiceRemember:    "记住我的选择（可在「设置 → 看图」中更改）",
 	SetDefZoomTitle:    "打开初始缩放",
-	SetDefZoomDesc:     "打开或切换图片时的默认适配策略",
 	DefZoomFit:         "适应窗口",
 	DefZoomActual:      "原始 1:1",
 	SetPixelTitle:      "像素风锐利放大",
-	SetPixelDesc:       "放大查看像素画或 UI 截图时禁用双线性平滑，呈现锐利像素晶格 (Z)",
 	SetFilmstripTitle:  "底部胶片缩略图条",
-	SetFilmstripDesc:   "浏览多图文件夹时在底部悬浮展示缩略图快速切图轨 (T)",
 	SetMinimapTitle:    "漫游小地图",
-	SetMinimapDesc:     "放大超过窗口画幅时在右下角显示可拖拽视口小地图",
 	SetExportFmtTitle:  "默认另存格式",
-	SetExportFmtDesc:   "保存编辑副本时的首选编码格式",
 	ExportFmtAuto:       "跟随原图",
 	SetWebPLosslessNote: "WebP 导出使用纯 Go 无损编码（VP8L），不受上方有损品质滑块影响",
 	SetJpegQualTitle:    "有损导出品质",
-	SetJpegQualDesc:    "导出 JPEG / AVIF / JXL / HEIC 时的压缩品质（WebP 为纯无损）",
-	SetFormatsHeading:  "支持图像格式",
 	SetResetDefaults:   "恢复默认设置",
 	ToastSettingsReset: "已恢复默认设置",
-	ShortcutsHeading:   "全局与快编快捷键",
-	SetScBrowse:        "切换上 / 下一张图片",
-	SetScZoomStep:      "适应窗口 / 原始 1:1",
-	SetScRotate:        "顺时针 / 逆时针旋转 90°",
 	SetSecNavZoom:      "浏览与交互",
 	SetSecViewAid:      "画布与辅助",
 	SetSecExportPref:   "导出参数",
@@ -1285,7 +1157,6 @@ var zhStrings = Strings{
 	ScZoomOut:          "缩小画面",
 	ScCloseWindow:      "关闭当前窗口",
 
-	SortHeading:             "排序方式",
 	SortByName:              "文件名",
 	SortByModTime:           "修改时间",
 	SortBySize:              "文件大小",
@@ -1402,28 +1273,34 @@ var zhStrings = Strings{
 	MenuPermDelete:           "永久删除...",
 	DragOutTip:               "按住拖拽可拖出到其他应用或文件夹",
 	TextMultilineHint:        "Enter 确认 · Shift+Enter 换行",
+	AboutCheckUpdateBtn:      "检查更新",
+	AboutCheckingUpdate:      "正在检查 GitHub 最新版本...",
+	AboutUpToDateFmt:         "当前已是最新版本 (%s)",
+	AboutUpdateAvailFmt:      "发现新版本 %s",
+	AboutOpenReleaseBtn:      "前往下载",
+	AboutUpdateErrFmt:        "检查更新失败：%s",
+	AspectA4Portrait:         "A4竖",
+	GalleryPrevPage:          "上一页",
+	GalleryNextPage:          "下一页",
+	PaletteTitle:             "命令面板",
+	SlideshowStop:            "停止放映",
+	ResizeWidthLabel:         "输出宽度",
+	ResizeHeightLabel:        "输出高度",
+	AnnBold:                  "加粗",
+	AnnItalic:                "斜体",
+	AnnUnderline:             "下划线",
+	AnnClear:                 "清空搜索",
+	SaveQualityDec:           "降低画质",
+	SaveQualityInc:           "提高画质",
 }
 
 var enStrings = Strings{
-	BrandSubtitle:   "All I Can See Is You",
-	WelcomeTagline:   "Zero-Occlusion Dark Acrylic & Liquid Glass Viewer",
 	WelcomeOpenBtn:   "Open Image",
-	WelcomeDropTitle:       "Drop Images or Folder Here",
-	WelcomeDropSub:         "Paste screenshots from clipboard or browse local files",
-	WelcomeDropHint:        "Drop any image or folder onto the stage  ·  28 native formats including RAW · HEIC · AVIF · JXL",
-	WelcomeHeroSub:         "All I Can See Is You",
-	WelcomeStartHeading:    "Start",
-	WelcomeRecentHeading:   "Recent",
-	WelcomeRecentClear:     "Clear",
-	WelcomeRecentEmptyPre:  "No recent images yet — ",
-	WelcomeRecentEmptyPost: " or drop images onto the window to begin.",
 	NewWindowTip:           "New Viewer Window (Ctrl+N)",
 	OpenImageAction: "Open Image or Drop Files Here",
 	OpenFolderBtn:   "Open Folder",
 	PasteBtn:        "Paste",
 	PasteTip:        "Paste image or file from clipboard (Ctrl+V)",
-	HintOpen:        "Open",
-	HintPaste:       "Paste",
 	HintPureCanvas:  "Pure Canvas",
 	HintQuickEdit:   "Quick Edit",
 	HintCommands:    "Commands",
@@ -1439,20 +1316,15 @@ var enStrings = Strings{
 	InspectorTitle:  "Inspector",
 	BackToInspect:   "Done",
 	BackToHome:      "Close image & return home",
-	EditedBadge:     "Edited",
 	Fit:             "Fit",
-	FitTip:          "Fit to safe stage (0 / F)",
 	ActualSize:      "1:1",
-	ActualSizeTip:   "Actual pixels 100% (1)",
 	RotateCW:        "Rotate CW",
 	RotateCWTip:     "Rotate 90° clockwise (R)",
 	RotateCCW:       "Rotate CCW",
 	RotateCCWTip:    "Rotate 90° counter-clockwise (Shift+R)",
 	Pin:             "Pin",
-	PinTip:          "Keep window always on top (P)",
 	Edit:            "Edit",
 	EditTip:         "Morph into Quick Edit mode (E)",
-	HoldPrefix:      "Hold",
 	HoldOriginal:    "Original",
 	HoldOriginalTip: "Hold \\ key or press to preview unedited original",
 	TitleClickTip:   "Click to jump to another image in folder (Ctrl+K)",
@@ -1460,12 +1332,8 @@ var enStrings = Strings{
 
 	PrevImageTip:  "Previous image (← / A / PageUp)",
 	NextImageTip:  "Next image (→ / D / PageDown)",
-	ZoomOutTip:    "Zoom out (-)",
-	ZoomInTip:     "Zoom in (+)",
-	ZoomPctTip:    "Click to toggle Fit / 1:1",
 	InspectorTip:  "Toggle inspector sidebar (I / Alt+Enter)",
 	FilmstripTip:  "Toggle bottom thumbnail filmstrip (T)",
-	FullscreenTip: "Toggle fullscreen (F11)",
 
 	EmptyInspector:    "Open an image to inspect its histogram, Oklab palette & EXIF.",
 	HistogramHeading:  "Histogram",
@@ -1520,8 +1388,6 @@ var enStrings = Strings{
 	AspectFree:         "Free",
 	AspectOrig:         "Orig",
 	AspectCustomLbl:    "Custom",
-	AspectLandscapeLbl: "Landscape",
-	AspectPortraitLbl:  "Portrait",
 	CustomRatioApply:   "Apply Ratio",
 	LockAspectTip:      "Lock / unlock pixel aspect ratio",
 	FlipH:              "Flip Horizontal",
@@ -1573,7 +1439,6 @@ var enStrings = Strings{
 	LightGroupHeading:  "Light",
 	ColorGroupHeading:  "Color",
 	OpticsGroupHeading: "Detail & Optics",
-	CurveHSLHeading:    "Curve & HSL",
 	ResetGroupTip:      "Reset this group",
 	ToneCurveTab:       "Curve",
 	HSLMixerTab:        "HSL Mix",
@@ -1590,9 +1455,7 @@ var enStrings = Strings{
 	ColorBlue:          "Blue",
 	SliderResetTip:     "Double-click to reset to 0",
 	Reset:              "Reset",
-	SaveCopy:           "Save Copy",
 	SaveOverwrite:      "Overwrite",
-	SaveOverwriteTip:   "Atomically overwrite current file (Ctrl+Shift+S)",
 	SaveActionBtn:          "Save",
 	SaveActionTip:          "Save to this image, Save As..., or Don't Save (Ctrl+S)",
 	SavePromptExitTitle:    "Save changes to this image?",
@@ -1600,15 +1463,11 @@ var enStrings = Strings{
 	SavePromptDirtyDescFmt: "Choose how to finish your edits to \"%s\":",
 	SavePromptCleanDescFmt: "Overwrite \"%s\" or export as a new file:",
 	SaveToCurrentBtn:       "Save to This Image",
-	SaveToCurrentDesc:      "Atomically update the current image file",
 	SaveAsNewBtn:           "Save As...",
-	SaveAsNewDesc:          "Export as a new file and keep original untouched",
 	DontSaveBtn:            "Don't Save",
-	DontSaveDesc:           "Discard unsaved edits and return to viewer",
 	CancelBtn:              "Cancel",
 	ToastDiscardedEdits:    "Discarded unsaved edits",
 	CropTool:          "Crop",
-	CropToolTip:       "Toggle crop handles (turn off to preview cropped frame)",
 	EditTabAdjust:     "Adjust",
 	AdjustTabTip:      "Light, color & film presets",
 	CropTabTip:        "Crop, rotate, flip, perspective & straighten (C)",
@@ -1628,9 +1487,7 @@ var enStrings = Strings{
 	ApplyCropTip:      "Apply current crop frame (Enter)",
 	ResetCropBtn:      "Reset Crop",
 	Rotate90Tool:      "Rotate 90°",
-	Rotate90ToolTip:   "Click: 90° CW (Right-click or Shift+Click: 90° CCW)",
 	AnnotateTool:      "Annotate",
-	AnnotateToolTip:   "Toggle floating shape & text annotation bar",
 	CompareTool:       "Compare",
 	CompareToolTip:    "Toggle before/after split curtain",
 	StraightenDialTip: "Drag to adjust (-45° to +45° / Perspective ±30), snaps at 0, double-click to reset",
@@ -1645,7 +1502,6 @@ var enStrings = Strings{
 	HistoryPresetFmt:   "Preset · %s",
 	HistoryAutoEnhance: "Auto Enhance",
 	HistoryWBPick:      "WB Picker",
-	HistoryPasteRecipe: "Paste Recipe",
 	HistoryCurveEdit:   "Tone Curve",
 	HistoryHSLEdit:     "HSL Mixer",
 	HistoryCropFmt:     "Crop Frame",
@@ -1672,10 +1528,6 @@ var enStrings = Strings{
 	GridNone:          "Off",
 
 	AnnotateHeading:   "Annotate",
-	BackToQuickEdit:   "Quick Edit",
-	AnnotateModeBadge: "Annotate",
-	AnnZoomHeading:    "Canvas Zoom & Pan",
-	AnnZoomHint:       "Scroll to zoom, Space+Drag or Select tool to pan",
 	AnnColorHeading:      "Ink Color",
 	CustomColorBtn:       "Custom",
 	CustomSwatchDotLabel: "Custom Color Picker",
@@ -1686,15 +1538,11 @@ var enStrings = Strings{
 	AnnSizeHeading:       "Stroke Size",
 	MosaicGrainHeading:   "Mosaic Grain",
 	MosaicBrushHeading:   "Mosaic Brush & Grain",
-	SizeThin:             "Thin",
-	SizeMed:           "Medium",
-	SizeBold:          "Bold",
 	AnnLayersHeading:  "Annotations",
 	AnnLayersEmpty:    "No annotations",
 	AnnInkStrokes:     "%d strokes",
 	AnnNewInkLayer:    "New Layer",
 	AnnNewInkLayerTip: "Start the next stroke on a fresh ink layer",
-	MarksCountFmt:     "%d",
 	ToolSelect:        "Select / Pan",
 	ToolArrow:         "Arrow",
 	ToolLine:          "Line",
@@ -1710,7 +1558,6 @@ var enStrings = Strings{
 	EraserModePartial: "Partial",
 	EraserModeObject:  "Object",
 	EraserSizeHeading: "Eraser Size",
-	TextPrompt:       "Type annotation text (Enter to confirm, Esc to cancel)",
 	TextPlaceholder:  "Type label...",
 	TextStyleHeading: "Text Style & Font",
 	StylePlain:       "Plain",
@@ -1718,8 +1565,6 @@ var enStrings = Strings{
 	StyleSolid:       "Solid",
 	StyleOutline:     "Outline",
 	StyleHighlight:   "Ribbon",
-	FontSans:              "Sans",
-	FontSerif:             "Serif",
 	FontMono:              "Mono",
 	FontLabel:             "Font",
 	FontDefault:           "System Default",
@@ -1738,7 +1583,6 @@ var enStrings = Strings{
 	LayerMoveDown:      "Move Down",
 	LayerEditText:      "Edit Text",
 	LayerMenuDelete:    "Delete Layer",
-	LayerReorderHint:   "Drag reorder · Right-click menu",
 	MosaicShapeHeading: "Mosaic Shape",
 	MosaicShapeRect:    "Rect",
 	MosaicShapeEllipse: "Ellipse",
@@ -1750,8 +1594,6 @@ var enStrings = Strings{
 	Undo:               "Undo",
 	Redo:              "Redo",
 	Clear:             "Clear",
-	DeleteSelected:    "Delete",
-	DoneAnnotate:      "Done",
 
 	CmdSearchPlaceholder: "Jump to image or run command...",
 	CmdNoResults:         "No matching commands or images",
@@ -1785,7 +1627,6 @@ var enStrings = Strings{
 	MenuShowInFolder:   "Reveal in Explorer",
 	MenuCopyImage:      "Copy Image",
 	MenuCopyPath:       "Copy File Path",
-	MenuCopyName:       "Copy File Name",
 	MenuFit:            "Fit to Window",
 	MenuActual:         "Actual Size 1:1",
 	MenuRotateCW:       "Rotate 90° CW",
@@ -1793,7 +1634,6 @@ var enStrings = Strings{
 	MenuPixelZoom:      "Pixelated Crisp Zoom",
 	MenuQuickEdit:      "Quick Edit",
 	MenuExitQuickEdit:  "Return to Inspect",
-	MenuSaveCopy:       "Save Copy...",
 	MenuInspector:      "Toggle Inspector",
 	MenuPureCanvas:     "Pure Canvas Mode",
 	MenuExitPureCanvas: "Exit Pure Canvas",
@@ -1843,10 +1683,8 @@ var enStrings = Strings{
 	ToastCopiedBadge:    "Copied",
 	ToastDismissTip:     "Dismiss toast",
 
-	SettingsBtn:        "Settings",
 	SettingsTip:        "Open Settings (Ctrl+,)",
 	SettingsTitle:      "Settings",
-	SettingsSubtitle:   "Customize Dark Acrylic appearance, controls, Windows integration & export defaults",
 	CatAppearance:      "Appearance",
 	CatViewing:         "Viewing",
 	CatExport:          "Export",
@@ -1861,37 +1699,27 @@ var enStrings = Strings{
 	AboutEngineVal:     "MyGo Native GPU · Pure Go",
 	AboutArchLabel:     "Runtime",
 	AboutCodecsLabel:   "Formats",
-	AboutCodecsVal:     "28 formats including PNG, JPEG, WebP, AVIF, HEIC, JXL, SVG & RAW",
-	AboutDesignLabel:   "Design",
-	AboutDesignVal:     "Dark Acrylic · Apple Liquid Glass",
+	AboutCodecsVal:     "37 extensions including PNG, JPEG, WebP, AVIF, HEIC, JXL, PSD, EXR, SVG & RAW",
 	AboutConfigLabel:   "Config Path",
 	AboutCopyVerBtn:    "Copy Version Info",
 	AboutOpenCfgBtn:    "Reveal Config",
 	SetLangTitle:       "Interface Language",
-	SetLangDesc:        "Switch UI, context menus, and native file dialogs immediately",
 	SetLangAuto:        "System Auto",
-	SetBgTitle:             "Canvas Style",
-	SetBgDesc:              "Choose canvas presentation style (Shortcut: B)",
 	SetAcrylicOpacityTitle: "Acrylic Tint",
 	SetAlphaGridTitle:      "Transparency Grid",
 	ZoomFineHeading:        "Zoom",
-	ZoomCustomLabel:        "Scale",
 	SetGlassTitle:       "Liquid Glass",
 	SetGlassModeTitle:   "Material Style",
-	SetGlassDesc:        "Choose Clear refractive Liquid Glass or Frosted matte texture, with independent tint level",
 	GlassClearOpt:       "Clear",
 	GlassFrostedOpt:     "Frosted",
 	SetGlassTintSlider:  "Tint Level",
 	SetReduceTransTitle: "Reduce Transparency",
 	SetIncContrastTitle: "Increase Contrast",
 	SetPinTitle:        "Always On Top",
-	SetPinDesc:         "Keep viewer pinned above other desktop windows as a reference board (P)",
 	SetWinAssocTitle:   "Windows Open With",
-	SetWinAssocDesc:    "Register aicsiy for all 28 image formats under current user (no Admin required)",
 	BtnRegisterAssoc:   "Register",
 	BtnUnregisterAssoc: "Unregister",
 	SetWheelTitle:         "Scroll Wheel",
-	SetWheelDesc:          "Primary wheel gesture over the canvas (Ctrl+Wheel always zooms)",
 	WheelOptZoom:          "Zoom",
 	WheelOptNav:           "Switch Image",
 	SetOpenTargetTitle:    "Opening Images",
@@ -1910,28 +1738,17 @@ var enStrings = Strings{
 	OpenChoiceReplaceDesc: "Switch to this image in the current window",
 	OpenChoiceRemember:    "Remember my choice (changeable in Settings → Viewing)",
 	SetDefZoomTitle:    "Initial Zoom",
-	SetDefZoomDesc:     "Default framing strategy when opening or switching images",
 	DefZoomFit:         "Fit Stage",
 	DefZoomActual:      "Actual 1:1",
 	SetPixelTitle:      "Pixelated Crisp Zoom",
-	SetPixelDesc:       "Use nearest-neighbor crisp pixel grid instead of smooth interpolation (Z)",
 	SetFilmstripTitle:  "Bottom Filmstrip",
-	SetFilmstripDesc:   "Show floating thumbnail strip when browsing multi-image folders (T)",
 	SetMinimapTitle:    "Zoom Minimap",
-	SetMinimapDesc:     "Show interactive corner viewport minimap when zoomed beyond Fit",
 	SetExportFmtTitle:  "Default Format",
-	SetExportFmtDesc:   "Preferred file format when saving an edited copy",
 	ExportFmtAuto:       "Auto",
 	SetWebPLosslessNote: "WebP exports use pure-Go lossless VP8L (unaffected by lossy quality)",
 	SetJpegQualTitle:    "Lossy Quality",
-	SetJpegQualDesc:    "Compression quality for JPEG / AVIF / JXL / HEIC exports (WebP is lossless)",
-	SetFormatsHeading:  "Supported Formats",
 	SetResetDefaults:   "Restore Defaults",
 	ToastSettingsReset: "Restored factory default settings",
-	ShortcutsHeading:   "Keyboard Shortcuts",
-	SetScBrowse:        "Previous / Next Image",
-	SetScZoomStep:      "Fit Stage / Actual 1:1",
-	SetScRotate:        "Rotate 90° CW / CCW",
 	SetSecNavZoom:      "Navigation & Interaction",
 	SetSecViewAid:      "Canvas & Overlays",
 	SetSecExportPref:   "Export Preferences",
@@ -1953,7 +1770,6 @@ var enStrings = Strings{
 	ScZoomOut:          "Zoom Out",
 	ScCloseWindow:      "Close Window",
 
-	SortHeading:             "Sort Order",
 	SortByName:              "Name",
 	SortByModTime:           "Date Modified",
 	SortBySize:              "File Size",
@@ -2070,6 +1886,25 @@ var enStrings = Strings{
 	MenuPermDelete:           "Delete Permanently...",
 	DragOutTip:               "Drag out to share with apps or folders",
 	TextMultilineHint:        "Enter to commit · Shift+Enter for newline",
+	AboutCheckUpdateBtn:      "Check for Updates",
+	AboutCheckingUpdate:      "Checking GitHub Releases...",
+	AboutUpToDateFmt:         "You're up to date (%s)",
+	AboutUpdateAvailFmt:      "Update available: %s",
+	AboutOpenReleaseBtn:      "Download Release",
+	AboutUpdateErrFmt:        "Update check failed: %s",
+	AspectA4Portrait:         "A4 Port.",
+	GalleryPrevPage:          "Previous Page",
+	GalleryNextPage:          "Next Page",
+	PaletteTitle:             "Command Palette",
+	SlideshowStop:            "Stop Slideshow",
+	ResizeWidthLabel:         "Resize Width",
+	ResizeHeightLabel:        "Resize Height",
+	AnnBold:                  "Bold",
+	AnnItalic:                "Italic",
+	AnnUnderline:             "Underline",
+	AnnClear:                 "Clear",
+	SaveQualityDec:           "Quality -",
+	SaveQualityInc:           "Quality +",
 }
 
 // Get returns the full localized string table for lang.

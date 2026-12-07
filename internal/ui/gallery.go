@@ -217,7 +217,7 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 								Height(30).Padding(2).Gap(3).AlignItems(myui.Center).Shrink(0)
 							StyleSegmentedTrack(pager, 8)
 							pager.Children(func() {
-								prevBtn := myui.Box(c.Key("gpage-prev")).Size(24, 24).Center().Label("Previous Page")
+								prevBtn := myui.Box(c.Key("gpage-prev")).Size(24, 24).Center().Label(tr.GalleryPrevPage)
 								if a.galleryPage > 0 {
 									prevBtn.Cursor(myui.CursorPointer)
 									StyleMattePill(prevBtn, 6, false, prevBtn.Hovered())
@@ -235,7 +235,7 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 									Padding(0, 5).FontSize(11).Font(FontMono).FontFeatures("tnum").
 									TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 
-								nextBtn := myui.Box(c.Key("gpage-next")).Size(24, 24).Center().Label("Next Page")
+								nextBtn := myui.Box(c.Key("gpage-next")).Size(24, 24).Center().Label(tr.GalleryNextPage)
 								if a.galleryPage < totalPages-1 {
 									nextBtn.Cursor(myui.CursorPointer)
 									StyleMattePill(nextBtn, 6, false, nextBtn.Hovered())

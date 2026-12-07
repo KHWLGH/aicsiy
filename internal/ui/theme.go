@@ -3,9 +3,6 @@ package ui
 import (
 	"time"
 
-	"aicsiy/internal/app"
-
-	"github.com/egoist/mygo/plugins/glass"
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -62,76 +59,6 @@ const (
 	FontMono = "Cascadia Mono, SF Mono, Consolas, Menlo, PingFang SC, Microsoft YaHei UI, Noto Sans CJK SC, monospace"
 )
 
-// PillGlassFor returns Liquid Glass ("透明" Clear vs "磨砂" Frosted) for floating bars & pills.
-func PillGlassFor(preset app.GlassPreset, interactive bool) glass.Glass {
-	if preset == app.GlassFrosted {
-		return glass.Glass{
-			Style:       glass.Regular,
-			Tint:        myui.RGBA(12, 14, 20, 0.56),
-			Clarity:     0.18,
-			Interactive: interactive,
-		}
-	}
-	return glass.Glass{
-		Style:       glass.Clear,
-		Tint:        myui.RGBA(12, 14, 20, 0.28),
-		Clarity:     0.86,
-		Interactive: interactive,
-	}
-}
-
-// ClearStageGlassFor returns high-clarity refracting optical lens glass used when a zoomed photo
-// glides directly underneath floating navigation pills.
-func ClearStageGlassFor(preset app.GlassPreset, interactive bool) glass.Glass {
-	if preset == app.GlassFrosted {
-		return glass.Glass{
-			Style:       glass.Regular,
-			Tint:        myui.RGBA(10, 12, 18, 0.54),
-			Clarity:     0.22,
-			Interactive: interactive,
-		}
-	}
-	return glass.Glass{
-		Style:       glass.Clear,
-		Tint:        myui.RGBA(10, 12, 18, 0.26),
-		Clarity:     0.90,
-		Interactive: interactive,
-	}
-}
-
-// DrawerGlassFor returns the outer sidebar material (Clear translucent lens vs Frosted matte).
-// DrawerGlassFor returns the outer sidebar material for Studio Matte ("暗房柔灰") mode.
-func DrawerGlassFor(preset app.GlassPreset) glass.Glass {
-	if preset == app.GlassFrosted {
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(14, 16, 22, 0.42), Clarity: 0.20}
-	}
-	return glass.Glass{Style: glass.Clear, Tint: myui.RGBA(14, 16, 22, 0.24), Clarity: 0.72}
-}
-
-// AmbientDrawerGlassFor returns a high-translucency sidebar material for Ambient Glow ("氛围流光")
-// so the full-window photo color aura flows vividly beneath the right panel.
-func AmbientDrawerGlassFor(preset app.GlassPreset) glass.Glass {
-	if preset == app.GlassFrosted {
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(10, 12, 18, 0.28), Clarity: 0.26}
-	}
-	return glass.Glass{Style: glass.Clear, Tint: myui.RGBA(10, 12, 18, 0.16), Clarity: 0.84}
-}
-
-// ModalGlassFor returns the outer floating sheet material for Settings, Command Palette & Context Menus.
-func ModalGlassFor(preset app.GlassPreset) glass.Glass {
-	if preset == app.GlassFrosted {
-		return glass.Glass{Style: glass.Regular, Tint: myui.RGBA(18, 20, 26, 0.56), Clarity: 0.14}
-	}
-	return glass.Glass{Style: glass.Clear, Tint: myui.RGBA(18, 20, 26, 0.30), Clarity: 0.78}
-}
-
-func PillGlass(interactive bool) glass.Glass { return PillGlassFor(app.GlassClear, interactive) }
-func ClearStageGlass(interactive bool) glass.Glass {
-	return ClearStageGlassFor(app.GlassClear, interactive)
-}
-func DrawerGlass() glass.Glass { return DrawerGlassFor(app.GlassClear) }
-func ModalGlass() glass.Glass  { return ModalGlassFor(app.GlassClear) }
-
 // StyleMatteCard styles a Content-Layer grouped card with calm, non-reflective Apple HIG dark surface.
 func StyleMatteCard(elem myui.Element, radius float32) myui.Element {
 	return elem.Radius(radius).Background(ColorMatteCardBg).Border(1, ColorMatteBorder)
@@ -170,11 +97,6 @@ func StyleSubtleBtn(elem myui.Element, radius float32, active, hovered bool) myu
 		return elem.Background(myui.RGBA(255, 255, 255, 0.115)).Border(1, myui.RGBA(255, 255, 255, 0.18))
 	}
 	return elem.Background(myui.RGBA(255, 255, 255, 0.055)).Border(1, myui.RGBA(255, 255, 255, 0.10))
-}
-
-// StyleGlassCard aliases to StyleSubtleBtn so legacy callers never produce Glass-on-Glass glare.
-func StyleGlassCard(elem myui.Element, radius float32, active, hovered bool) myui.Element {
-	return StyleSubtleBtn(elem, radius, active, hovered)
 }
 
 // DarkroomTheme builds the custom MyGo ui.Theme tailored for aicsiy.

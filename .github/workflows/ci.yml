@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-pure-go:
+    name: Windows Pure-Go Build & Test
+    runs-on: windows-latest
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Apply HDR patch & generate build/go.hdr.mod
+        shell: pwsh
+        run: |
+          $modFile = (go run ./scripts/patch_mygo.go).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $modFile) { exit 1 }
+          echo "Using modfile: $modFile"
+
+      - name: Go vet
+        shell: pwsh
+        run: go vet -modfile build/go.hdr.mod ./...
+
+      - name: Run full test suite
+        shell: pwsh
+        run: go test -modfile build/go.hdr.mod -count=1 ./...
+
+      - name: Run HDR pipeline tests
+        shell: pwsh
+        run: go test -modfile build/go.hdr.mod -tags aicsiy_hdrtest ./internal/editor
+
+      - name: Build release executable
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File scripts/build.ps1

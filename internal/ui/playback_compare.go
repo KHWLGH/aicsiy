@@ -152,7 +152,7 @@ func (a *AppUI) buildSlideshowHUD(c *myui.Context, stageW float32) {
 				a.togglePlayPause(c)
 			}
 
-			stopBtn := myui.Box(c.Key("ss-stop")).Size(24, 24).Center().Cursor(myui.CursorPointer).Tooltip("Esc").Label("Stop")
+			stopBtn := myui.Box(c.Key("ss-stop")).Size(24, 24).Center().Cursor(myui.CursorPointer).Tooltip("Esc").Label(tr.SlideshowStop)
 			StyleMattePill(stopBtn, 12, false, stopBtn.Hovered())
 			stopBtn.Children(func() {
 				myui.Icon(c, IconWinClose).Size(9.5, 9.5).TextColor(ColorTextSecondary)

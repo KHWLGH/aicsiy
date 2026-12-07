@@ -49,13 +49,13 @@
 
 ## Overview
 
-Inspired by r-906's *"あなたしか見えないの" (All I Can See Is You)*, **aicsiy** puts the photograph first—zero cluttered toolbars, zero Electron/WebView bloat, and zero C/C++ toolchains. Built on [`egoist/mygo`](https://github.com/egoist/mygo) with custom Kage GPU shaders, it compiles into a single **~17.5 MB** pure-Go binary delivering native **Windows 11 Dark Acrylic**, **Liquid Glass** optics, **full-sensor camera RAW**, **native FP16 HDR**, and **120Hz** editing.
+Inspired by r-906's *"あなたしか見えないの" (All I Can See Is You)*, **aicsiy** puts the photograph first—zero cluttered toolbars, zero Electron/WebView bloat, and zero C/C++ toolchains. Built on [`egoist/mygo`](https://github.com/egoist/mygo) with custom Kage GPU shaders, it compiles into a single **~20 MB** pure-Go binary delivering native **Windows 11 Dark Acrylic**, **Liquid Glass** optics, **full-sensor camera RAW**, **native FP16 HDR**, and **120Hz** editing.
 
 > **Highlights at a glance**
-> - **Single ~17.5 MB Binary**: Pure Go (`CGO_ENABLED=0`) with zero external DLLs or runtime dependencies.
-> - **28 Native Formats**: Raster, animated, tiled SVG, AVIF / HEIC / JXL, OpenEXR HDR, and 9 camera RAW formats.
-> - **120Hz GPU Pipeline**: Real-time color grading, monotone cubic curves, 6-band HSL, split-curtain compare, and 11-tool annotations.
-> - **Zero-Latency Ergonomics**: `0.05ms` huge-folder open, `~48ms` 5K JPEG WIC decode, and directional momentum prefetch.
+> - **Single ~20 MB Binary**: Pure Go (`CGO_ENABLED=0`) with zero external DLLs or runtime dependencies, plus true **Portable Mode** (`portable.txt`).
+> - **37 Supported Extensions**: Standard rasters, animated GIF/APNG/WebP, tiled SVG, Photoshop PSD, AVIF / HEIC / JXL, OpenEXR HDR, `.cur` / `.dib`, and 9 camera RAW formats.
+> - **120Hz GPU Pipeline**: Real-time color grading, monotone cubic curves, 6-band HSL, split-curtain compare, 11-tool annotations, and safe non-destructive / atomic export.
+> - **Daily-Driver Ergonomics**: Zero-occlusion Pure Canvas, Fit-Width long-image reading, Explorer-exact Pinyin sorting, OLE drag-out, OneDrive cloud-safe browsing, and Windows Default Apps & Shell Print integration.
 
 ---
 
@@ -120,9 +120,9 @@ Inspired by r-906's *"あなたしか見えないの" (All I Can See Is You)*, *
 
 | Pillar | What You Get |
 | :--- | :--- |
-| **Darkroom & Liquid Glass** | Three backdrops (`Dark Acrylic`, `Ambient Glow` with photo color aura & static silk welcome, `Studio Matte`), GPU Liquid Glass (`Clear` / `Frosted`, continuous tint, `Reduce Transparency`, `Increase Contrast`), Pure Canvas (`Tab`), iOS camera-style zoom scrubber, and true multi-instance windows (`Ctrl+N`). |
-| **28 Formats · RAW · HDR** | Pure-Go (`CGO_ENABLED=0`) decoding across 28 formats including AVIF, HEIC, JXL, OpenEXR, SVG, and 9 camera RAWs; `<10ms` RAW preview upgrading seamlessly in-place to full-sensor WIC RAW; native Windows FP16 scRGB HDR display & 16-bit BT.2020/PQ PNG export. |
-| **120Hz Quick Edit (`E`)** | Centerline Liquid Glass straighten dial, Straighten Ruler, 3D perspective keystone, crop & flip; 14 live GPU sliders, monotone cubic Tone Curves, 6-Band HSL mixer, 7 intensity-adjustable film presets, recipe copy/paste, clipping warning (`J`), split-curtain & hold-`\` compare. |
+| **Darkroom & Liquid Glass** | Three backdrops (`Dark Acrylic` on Windows 11 22H2+, `Ambient Glow` with photo color aura & static silk welcome, `Studio Matte`), GPU Liquid Glass (`Clear` / `Frosted`, continuous tint, live `Reduce Transparency`, `Increase Contrast`), true zero-occlusion Pure Canvas (`Tab`), Fit-Width reading (`2`), Lock Zoom/Pan (`L`), Light/Dark alpha grid (`Shift+G`), OLE drag-out, and multi-instance windows (`Ctrl+N`) with configurable open behavior. |
+| **37 Extensions · RAW · HDR** | Pure-Go (`CGO_ENABLED=0`) decoding across 37 image extensions including Photoshop PSD, AVIF, HEIC, JXL, OpenEXR (`displayWindow`-aware), streaming animated WebP/GIF/APNG, async tiled SVG, `.cur`/`.dib`, and 9 camera RAWs; `<10ms` RAW preview upgrading seamlessly in-place to full-sensor WIC RAW; full ICC + SDR CICP Display P3/BT.2020 management, native Windows FP16 scRGB HDR display & 16-bit BT.2020/PQ PNG export. |
+| **120Hz Quick Edit (`E`)** | Centerline Liquid Glass straighten dial, Straighten Ruler, 3D perspective keystone, crop, flip & output Resize (with Undo); 14 live GPU sliders, monotone cubic Tone Curves, 6-Band HSL mixer, 7 intensity-adjustable film presets, recipe copy/paste, clipping warning (`J`), split-curtain & hold-`\` compare, plus safe Save As / atomic overwrite modal with per-save format, quality, alpha matte & privacy EXIF stripping. |
 | **11-Tool Annotate (`A`)** | Dedicated zoomable annotation workspace with Select, Arrow, Line, Rect, Ellipse, Pen, Highlighter, Step Counter, searchable CJK/EN System Font Text, 3×3 multi-shape/mode Mosaic, 120Hz auto-hiding dual-mode Eraser, continuous Brush/Eraser sizing, and drag-reorderable layers. |
 | **Pro Inspector (`I`)** | Live 128-bin RGB/Luma column histogram (updates at 120Hz while grading), Oklab K-Means++ 5-swatch palette, and click-to-copy 3×2 Bento spec & full camera EXIF cards (lens, exposure, 35mm equiv, WB, metering, GPS, VRAM estimate). |
 
@@ -162,21 +162,21 @@ Inspired by r-906's *"あなたしか見えないの" (All I Can See Is You)*, *
 | **Core Language** | `Go 1.27+` (`CGO_ENABLED=0`) | Zero-CGO single static binary, lock-free concurrency, low-pause GC tuning (`GOGC=200`, `GOMEMLIMIT=1.5GiB`). |
 | **UI & Windowing** | [`egoist/mygo`](https://github.com/egoist/mygo), `go-text/typesetting` | Immediate-mode native GPU UI layout, multi-instance windows, HiDPI CJK/EN text shaping, native file dialogs & clipboard. |
 | **GPU & Shaders** | `Kage` (`grade.kage`, Liquid Glass), `Direct3D 11` / `Metal` / `OpenGL` | 120Hz real-time optical refraction, color grading, curves, 6-band HSL, clipping overlay, and FP16 scRGB HDR swap chain. |
-| **OS Integration** | `ebitengine/purego`, Win32 `DWM` / `WIC` COM vtables | Zero-CGO native Windows 11 Dark Acrylic, persistent WIC SIMD decoding, full-sensor camera RAW, JumpList & HKCU file associations. |
-| **Codec Pipeline** | `gav1d`, `h265`, `jxl`, `picsetgo`, `golang.org/x/image`, custom pure-Go | 28-format native decoding including AVIF, HEIC, JPEG XL, OpenEXR, tiled SVG, APNG, DDS, TGA, QOI, KRA, and 9 RAWs. |
+| **OS Integration** | `ebitengine/purego`, Win32 `DWM` / `WIC` COM vtables | Zero-CGO native Windows 11 Dark Acrylic, persistent WIC SIMD decoding, full-sensor camera RAW, OLE drag-out, Explorer `StrCmpLogicalW` sorting, JumpList, Shell Print & Default Apps. |
+| **Codec Pipeline** | `gav1d`, `h265`, `jxl`, `picsetgo`, `golang.org/x/image`, custom pure-Go | 37-extension native decoding including Photoshop PSD, AVIF, HEIC, JPEG XL, OpenEXR, async tiled SVG, streaming animated WebP, APNG, DDS, TGA, QOI, KRA, CUR/DIB, and 9 RAWs. |
 | **Color Science** | Custom `internal/radiance` & `internal/imgmeta` | CICP / PQ / HLG / linear OpenEXR / ISO 21496-1 Gain-Map processing, Oklab K-Means++ palette extraction, and zero-dep EXIF/RAW parsing. |
 
 ---
 
 ## Supported Formats
 
-All **28 formats** are verified by automated regression tests against the CC0/open-licensed high-resolution corpus in [`testdata/samples/`](testdata/samples/README.md).
+All **37 image extensions** are verified by automated regression tests against the CC0/open-licensed high-resolution corpus in [`testdata/samples/`](testdata/samples/README.md).
 
 | Category | Formats | Notes |
 | :--- | :--- | :--- |
-| **Standard Raster** | `JPEG`, `PNG`, `WebP`, `BMP`, `TIFF`, `ICO` | Native Windows WIC SIMD strip acceleration for SDR `JPEG / PNG / TIFF / WebP` with automatic pure-Go fallback. |
-| **Animated & Vector** | `GIF`, `APNG`, `Animated WebP`, `SVG` | Hardware-accelerated playback; zoom-invariant tiled SVG rendering. |
-| **Next-Gen & Pro** | `AVIF`, `HEIC`, `HEIF`, `JPEG XL (JXL)`, `OpenEXR`, `JPEG XR (JXR)`, `DDS`, `TGA`, `QOI`, `Krita (KRA)` | Native WIC acceleration for 8-bit SDR `HEIC / JXR`; pure-Go `gav1d` / `h265` / `jxl` for 10/12-bit, sequences & HDR. |
+| **Standard Raster** | `JPEG` (`.jpg/.jpeg/.jpe/.jfif`), `PNG`, `WebP`, `BMP` (`.bmp/.dib`), `TIFF` (`.tif/.tiff`), `ICO`, `CUR` | Native Windows WIC SIMD strip acceleration for SDR rasters with automatic pure-Go fallback; multi-page TIFF/ICO navigation & page export. |
+| **Animated & Vector** | `GIF`, `APNG`, `Animated WebP`, `SVG` | Streaming O(1)-RAM animated WebP + pixel-bomb guarded GIF/APNG playback with loop-count & frame stepping; async zoom-invariant tiled SVG rendering. |
+| **Next-Gen & Pro** | `Photoshop PSD`, `AVIF`, `HEIC`, `HEIF`, `JPEG XL (JXL)`, `OpenEXR`, `JPEG XR (JXR/.wdp/.hdp)`, `DDS`, `TGA`, `QOI`, `Krita (KRA)` | Full ICC / CMYK / Grayscale / SDR CICP color management; `displayWindow`-accurate OpenEXR; native WIC acceleration for 8-bit SDR `HEIC / JXR` and pure-Go `gav1d` / `h265` / `jxl` for 10/12-bit & HDR. |
 | **Native HDR** | Linear `EXR`, CICP `PQ / HLG` (`PNG / HEIC / AVIF / JXL`), ISO 21496-1 `Gain-Map AVIF` | Direct GPU shader decoding on FP16 scRGB swap chain (Windows HDR); automatic tone mapping on SDR displays. |
 | **Camera RAW (9)** | `CR2`, `CR3`, `NEF`, `ARW`, `DNG`, `RAF`, `ORF`, `RW2`, `PEF` | Instant `<10ms` embedded preview upgrading seamlessly in-place to full-sensor development via Windows `Microsoft Raw Image Decoder` / WIC. |
 
@@ -202,34 +202,40 @@ All shortcuts can be inspected or customized in **Settings → Shortcuts (`Ctrl+
 
 | Category | Shortcut | Action |
 | :--- | :--- | :--- |
-| **Navigation & Zoom** | `←` / `→`, `PgUp` / `PgDn`, `Home` / `End` | Previous / next / first / last image (preserves per-image edits) |
-| | `Wheel` / `Pinch` / `Double-Click` | Cursor-anchored stepless zoom / toggle `Fit ↔ 1:1` |
-| | `0` / `1` / `+` / `-` / `Z` | Fit stage / Actual size (1:1) / Zoom in & out / Crisp pixel zoom |
-| **View & Windows** | `Tab` / `F11` / `P` | Pure Canvas / Fullscreen / Pin always on top |
-| | `I` / `T` / `B` | Toggle Inspector / Folder filmstrip / Cycle darkroom backdrop |
-| | `Ctrl+N` / `Ctrl+W` / `Ctrl+K` / `Ctrl+,` | New window / Close window / Command Palette / Settings |
+| **Navigation & Zoom** | `←` / `→`, `PgUp` / `PgDn`, Mouse Side Buttons, Two-Finger Swipe | Previous / next / first / last image (preserves per-image edits) |
+| | `Wheel` / `Pinch` / `Double-Click` | Cursor-anchored stepless zoom / toggle `Fit ↔ 1:1` (vertical scroll in Fit Width) |
+| | `0` / `1` / `2` / `L` / `+` / `-` / `Z` | Fit stage / 1:1 / Fit Width (long image) / Lock Zoom & Pan / Zoom / Pixel zoom |
+| **View & Windows** | `Tab` / `F11` (`Esc` exits) / `P` / `Shift+G` | Pure Canvas / Fullscreen / Pin always on top / Light-Dark transparency grid |
+| | `I` / `T` / `G` / `B` | Toggle Inspector / Filmstrip / Gallery Grid / Cycle darkroom backdrop |
+| | `Ctrl+N` / `Ctrl+W` / `Ctrl+K` / `Ctrl+,` | New window / Close window / Command Palette / Settings (incl. manual Update Check) |
 | **Quick Edit & Annotate** | `E` / `C` / `A` / `Esc` | Toggle Quick Edit / Crop tab / Annotate workspace / Back one level |
 | | `R` / `Shift+R` / `X` / `O` | Rotate 90° CW / CCW / Swap crop aspect / Cycle crop grid |
 | | Hold `\` / `J` / `[` `]` | Hold to compare Original / Clipping warning / Brush & Eraser size |
 | | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / paste color grading recipe across images |
-| **File & Clipboard** | `Ctrl+O` / `Ctrl+Shift+O` / `Ctrl+V` | Open image / Open in new window / Paste image or file |
-| | `Ctrl+C` / `Ctrl+S` / `Ctrl+Shift+S` | Copy edited image / Save prompt / Atomic overwrite original |
-| | `Ctrl+Z` / `Ctrl+Y` / `Delete` | Undo / Redo / Delete annotation (or Recycle Bin in Inspect) |
+| **File & Clipboard** | `Ctrl+O` / `Ctrl+Shift+O` / `Ctrl+V` / `F2` | Open image / Open in new window / Paste image or file / Rename file |
+| | `Ctrl+C` / `Ctrl+S` / `Ctrl+Shift+S` | Copy edited image / Save modal (Save As primary) / Atomic overwrite original |
+| | `Ctrl+Z` / `Ctrl+Y` / `Delete` / `Shift+Delete` | Undo / Redo / Move to Recycle Bin / Permanent delete (with confirmation) |
 
 ---
 
 ## Build & Test
 
-### Prerequisites
+### Prerequisites & Platform Support
 - **Go 1.27+** (`CGO_ENABLED=0` — no GCC, MinGW, MSVC, or CMake required)
-- **Windows 10/11** recommended for full D3D11 Dark Acrylic, WIC RAW/HEIC/JXR acceleration, and FP16 HDR
+- **Windows 10/11 (Primary Tier-1 Platform)**: Full D3D11 + FP16 HDR, Windows 11 22H2+ DWM Dark Acrylic, WIC RAW/HEIC/JXR acceleration, OLE drag-out, Shell Print, Default Apps, and Inno Setup / Winget / Portable ZIP packaging.
+- **macOS / Linux (Experimental Pure-Go Builds)**: Compile cleanly without CGO for core viewing, color grading, and annotations; Windows-specific shell commands (Wallpaper, Print, Open With, Default Apps) are hidden automatically.
 
-### 1. Windows Pure-Go Release (with Native FP16 HDR)
+### 1. Windows Pure-Go Release & Packaging (with Native FP16 HDR)
 
 ```powershell
-# Applies patches/mygo-hdr.patch into OS module cache and builds build/aicsiy.exe (~17.5 MB)
+# Applies patches/mygo-hdr.patch into OS module cache and builds build/aicsiy.exe
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
+
+# Packages Portable ZIP (with portable.txt), optional Inno Setup installer, SHA256SUMS.txt & Winget manifests
+powershell -ExecutionPolicy Bypass -File scripts/package.ps1 -SkipBuild
 ```
+
+> **Portable Mode**: Place an empty `portable.txt` file (included in the Portable ZIP) next to `aicsiy.exe` to keep `settings.json`, shader cache, and crash logs inside the executable's directory with zero writes to `%APPDATA%`.
 
 ### 2. Zero-Patch & Cross-Platform Builds
 

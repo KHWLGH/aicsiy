@@ -2,7 +2,12 @@
 
 package platform
 
-import "fmt"
+import (
+	"fmt"
+	"os/exec"
+	"runtime"
+	"strings"
+)
 
 func CopyFilesToClipboard(_ []string) error {
 	return fmt.Errorf("copy file to clipboard not supported on this OS")
@@ -22,4 +27,22 @@ func ShowOpenWithDialog(_ uintptr, _ string) error {
 
 func OpenDefaultAppsSettings() error {
 	return fmt.Errorf("default apps settings shortcut not supported on this OS")
+}
+
+// OpenExternalURL opens a verified https:// URL in the user's default web browser.
+func OpenExternalURL(rawURL string) error {
+	rawURL = strings.TrimSpace(rawURL)
+	if !strings.HasPrefix(rawURL, "https://") {
+		return fmt.Errorf("refusing to open non-HTTPS URL")
+	}
+	bin := "xdg-open"
+	if runtime.GOOS == "darwin" {
+		bin = "open"
+	}
+	cmd := exec.Command(bin, rawURL)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }

@@ -1,0 +1,63 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: aicsiy.aicsiy
+PackageVersion: 1.0.0
+InstallerLocale: en-US
+Platform:
+  - Windows.Desktop
+MinimumOSVersion: 10.0.17763.0
+InstallerType: inno
+UpgradeBehavior: install
+ProductCode: '{8F6B2D59-4C7A-4A9E-9D1C-5E7A8F2A1C01}_is1'
+FileExtensions:
+  - png
+  - apng
+  - jpg
+  - jpeg
+  - jpe
+  - jfif
+  - webp
+  - gif
+  - bmp
+  - dib
+  - tif
+  - tiff
+  - ico
+  - cur
+  - svg
+  - avif
+  - heic
+  - heif
+  - jxl
+  - exr
+  - psd
+  - dds
+  - tga
+  - qoi
+  - kra
+  - jxr
+  - wdp
+  - hdp
+  - dng
+  - cr2
+  - cr3
+  - nef
+  - arw
+  - raf
+  - orf
+  - rw2
+  - pef
+Installers:
+  - Architecture: x64
+    Scope: user
+    InstallerUrl: https://github.com/KHWLGH/aicsiy/releases/download/v1.0.0/aicsiy-v1.0.0-windows-amd64-setup.exe
+    InstallerSha256: <REPLACE_WITH_SHA256_FROM_BUILD_SHA256SUMS_TXT>
+    InstallerSwitches:
+      Custom: /CURRENTUSER
+  - Architecture: x64
+    Scope: machine
+    InstallerUrl: https://github.com/KHWLGH/aicsiy/releases/download/v1.0.0/aicsiy-v1.0.0-windows-amd64-setup.exe
+    InstallerSha256: <REPLACE_WITH_SHA256_FROM_BUILD_SHA256SUMS_TXT>
+    InstallerSwitches:
+      Custom: /ALLUSERS
+ManifestType: installer
+ManifestVersion: 1.6.0

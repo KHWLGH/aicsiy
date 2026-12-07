@@ -153,6 +153,13 @@ type AppUI struct {
 	// Pending toast messages sent from async export/clipboard workers to display on main UI thread
 	toastMu       sync.Mutex
 	pendingToasts []myui.Toast
+
+	// Manual-only update check state in Settings -> About (never triggered automatically)
+	updateMu       sync.Mutex
+	updateChecking bool
+	updateChecked  bool
+	updateInfo     platform.UpdateInfo
+	updateErr      string
 	copiedToastID string
 	copiedToastAt time.Time
 
@@ -465,22 +472,6 @@ func NewAppUI(state *app.State) *AppUI {
 		}
 	}
 	return a
-}
-
-func (a *AppUI) pillGlass(interactive bool) glass.Glass {
-	return PillGlassFor(a.State.Settings.GlassPreset, interactive)
-}
-
-func (a *AppUI) clearStageGlass(interactive bool) glass.Glass {
-	return ClearStageGlassFor(a.State.Settings.GlassPreset, interactive)
-}
-
-func (a *AppUI) drawerGlass() glass.Glass {
-	return DrawerGlassFor(a.State.Settings.GlassPreset)
-}
-
-func (a *AppUI) modalGlass() glass.Glass {
-	return ModalGlassFor(a.State.Settings.GlassPreset)
 }
 
 // isCropAppliedOnStage reports whether the active viewport & GPU shader should frame ONLY the

@@ -54,7 +54,7 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 					Enter:    &myui.Motion{Y: 6},
 				}).
 				Role(myui.RoleDialog).
-				Label("Command Palette").
+				Label(a.tr().PaletteTitle).
 				ObserveInput(func(ev myui.InputEvent) {
 					if ev.Kind == myui.InputKeyDown && len(entries) > 0 {
 						switch ev.Key {
@@ -419,21 +419,6 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			run: func(_ *myui.Context) { a.openRenameModal() },
 		},
 		{
-			id: "cmd-wallpaper", title: tr.MenuSetWallpaper,
-			keywords: "wallpaper desktop background 设为 壁纸 桌面", needsImage: true,
-			run: func(c *myui.Context) { a.setCurrentAsWallpaper(c) },
-		},
-		{
-			id: "cmd-print", title: tr.MenuPrintImage, shortcut: a.scLabel(app.ShortcutPrint),
-			keywords: "print photo 打印", needsImage: true,
-			run: func(c *myui.Context) { a.printCurrentImage(c) },
-		},
-		{
-			id: "cmd-openwith", title: tr.MenuOpenWith,
-			keywords: "open with external editor 打开方式", needsImage: true,
-			run: func(c *myui.Context) { a.openCurrentWithDialog(c) },
-		},
-		{
 			id: "cmd-refresh", title: tr.MenuRefreshFolder, shortcut: a.scLabel(app.ShortcutRefresh),
 			keywords: "refresh reload folder rescan 刷新 重新加载", needsImage: true,
 			run: func(c *myui.Context) { a.refreshFolderAndCurrent(c) },
@@ -499,6 +484,26 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 				c.Toast(a.tr().ToastLangSwitched)
 			},
 		},
+	}
+
+	if a.shellExtras() != nil {
+		allCmds = append(allCmds,
+			paletteEntry{
+				id: "cmd-wallpaper", title: tr.MenuSetWallpaper,
+				keywords: "wallpaper desktop background 设为 壁纸 桌面", needsImage: true,
+				run: func(c *myui.Context) { a.setCurrentAsWallpaper(c) },
+			},
+			paletteEntry{
+				id: "cmd-print", title: tr.MenuPrintImage, shortcut: a.scLabel(app.ShortcutPrint),
+				keywords: "print photo 打印", needsImage: true,
+				run: func(c *myui.Context) { a.printCurrentImage(c) },
+			},
+			paletteEntry{
+				id: "cmd-openwith", title: tr.MenuOpenWith,
+				keywords: "open with external editor 打开方式", needsImage: true,
+				run: func(c *myui.Context) { a.openCurrentWithDialog(c) },
+			},
+		)
 	}
 
 	if a.isEditingMode() {

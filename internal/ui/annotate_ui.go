@@ -1816,7 +1816,7 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 			fmtTrack := myui.Row(c.Key("ann-text-fmt-bar")).Padding(3).Gap(2).Shrink(0)
 			StyleSegmentedTrack(fmtTrack, 9)
 			fmtTrack.Children(func() {
-				bBtn := myui.Box(c.Key("ann-tfmt-b")).Size(24, 24).Center().Cursor(myui.CursorPointer).Label("Bold")
+				bBtn := myui.Box(c.Key("ann-tfmt-b")).Size(24, 24).Center().Cursor(myui.CursorPointer).Label(tr.AnnBold)
 				StyleMattePill(bBtn, 6, curBold, bBtn.Hovered())
 				bBtn.Children(func() {
 					myui.Text(c, "B").FontSize(11.5).Bold().TextColor(ColorTextPrimary).NoWrap().Shrink(0)
@@ -1829,7 +1829,7 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 					}
 				}
 
-				iBtn := myui.Box(c.Key("ann-tfmt-i")).Size(24, 24).Center().Cursor(myui.CursorPointer).Label("Italic")
+				iBtn := myui.Box(c.Key("ann-tfmt-i")).Size(24, 24).Center().Cursor(myui.CursorPointer).Label(tr.AnnItalic)
 				StyleMattePill(iBtn, 6, curItalic, iBtn.Hovered())
 				iBtn.Children(func() {
 					myui.Text(c, "I").FontSize(11.5).Italic().TextColor(ColorTextPrimary).NoWrap().Shrink(0)
@@ -1842,7 +1842,7 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 					}
 				}
 
-				uBtn := myui.Box(c.Key("ann-tfmt-u")).Size(24, 24).Center().Cursor(myui.CursorPointer).Label("Underline")
+				uBtn := myui.Box(c.Key("ann-tfmt-u")).Size(24, 24).Center().Cursor(myui.CursorPointer).Label(tr.AnnUnderline)
 				StyleMattePill(uBtn, 6, curUnderline, uBtn.Hovered())
 				uBtn.Children(func() {
 					myui.Text(c, "U").FontSize(11.5).Underline().TextColor(ColorTextPrimary).NoWrap().Shrink(0)
@@ -1912,7 +1912,7 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 					Placeholder(tr.FontSearchPlaceholder).
 					Label(tr.FontSearchPlaceholder)
 				if a.annotateUI.FontSearchQuery != "" {
-					clr := myui.Box(c.Key("ann-font-search-clear")).Size(18, 18).Radius(9).Center().Cursor(myui.CursorPointer).Label("Clear")
+					clr := myui.Box(c.Key("ann-font-search-clear")).Size(18, 18).Radius(9).Center().Cursor(myui.CursorPointer).Label(tr.AnnClear)
 					if clr.Hovered() {
 						clr.Background(ColorPillHover)
 					}

@@ -1,8 +1,8 @@
 ; aicsiy Windows Installer Script (Inno Setup 6)
-; Zero-UAC per-user install by default; supports silent install for Winget (/VERYSILENT /NORESTART).
+; Zero-UAC per-user install by default; supports All-Users elevation (HKA) and silent Winget install (/VERYSILENT /NORESTART).
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "1.0.0"
 #endif
 
 #define AppName "aicsiy"
@@ -70,101 +70,145 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 
 [Registry]
 ; Clean up historical pre-unified ProgID if present
-Root: HKCU; Subkey: "Software\Classes\aicsiy.Image"; Flags: deletekey dontcreatekey; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\aicsiy.Image"; Flags: deletekey dontcreatekey; Tasks: registerassoc
 
-; Unified ProgID (matches internal/platform/winassoc_windows.go)
-Root: HKCU; Subkey: "Software\Classes\{#ProgID}"; ValueType: string; ValueName: ""; ValueData: "aicsiy Image"; Flags: uninsdeletekey; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\{#ProgID}"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "aicsiy Image"; Flags: uninsdeletekey; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\{#ProgID}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"",0"; Flags: uninsdeletekey; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\{#ProgID}\shell\open"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "aicsiy"; Flags: uninsdeletekey; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\{#ProgID}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""; Flags: uninsdeletekey; Tasks: registerassoc
+; Unified ProgID (matches internal/platform/winassoc_windows.go; HKA maps to HKCU for per-user or HKLM for All-Users)
+Root: HKA; Subkey: "Software\Classes\{#ProgID}"; ValueType: string; ValueName: ""; ValueData: "aicsiy Image"; Flags: uninsdeletekey; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\{#ProgID}"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "aicsiy Image"; Flags: uninsdeletekey; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\{#ProgID}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"",0"; Flags: uninsdeletekey; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\{#ProgID}\shell\open"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "aicsiy"; Flags: uninsdeletekey; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\{#ProgID}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""; Flags: uninsdeletekey; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\{#ProgID}\shell\print\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" --print ""%1"""; Flags: uninsdeletekey; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\{#ProgID}\shell\printto\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" --print ""%1"""; Flags: uninsdeletekey; Tasks: registerassoc
 
-; Applications registration (Open With menu)
-Root: HKCU; Subkey: "Software\Classes\Applications\{#AppExeName}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "aicsiy — All I Can See Is You"; Flags: uninsdeletekey; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\Applications\{#AppExeName}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"",0"; Flags: uninsdeletekey; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\Applications\{#AppExeName}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""; Flags: uninsdeletekey; Tasks: registerassoc
+; Applications registration (Open With menu + SupportedTypes)
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "aicsiy — All I Can See Is You"; Flags: uninsdeletekey; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"",0"; Flags: uninsdeletekey; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""; Flags: uninsdeletekey; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\shell\print\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" --print ""%1"""; Flags: uninsdeletekey; Tasks: registerassoc
+
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".png"; ValueData: ""; Flags: uninsdeletekey; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".apng"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".jpg"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".jpeg"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".jpe"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".jfif"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".webp"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".gif"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".bmp"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".dib"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".tif"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".tiff"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".ico"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".cur"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".svg"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".avif"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".heic"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".heif"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".jxl"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".exr"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".psd"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".dds"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".tga"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".qoi"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".kra"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".jxr"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".wdp"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".hdp"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".dng"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".cr2"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".cr3"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".nef"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".arw"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".raf"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".orf"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".rw2"; ValueData: ""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".pef"; ValueData: ""; Tasks: registerassoc
 
 ; Windows 10/11 RegisteredApplications + Capabilities (makes aicsiy appear in Settings -> Default Apps)
-Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "aicsiy"; ValueData: "Software\aicsiy\Capabilities"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "aicsiy"; Flags: uninsdeletekey; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Pure-Go Native GPU Darkroom Image Viewer & 120Hz Quick-Edit Studio"; Flags: uninsdeletekey; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: """{app}\{#AppExeName}"",0"; Flags: uninsdeletekey; Tasks: registerassoc
+Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "aicsiy"; ValueData: "Software\aicsiy\Capabilities"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy"; Flags: uninsdeletekey; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "aicsiy"; Flags: uninsdeletekey; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Pure-Go Native GPU Darkroom Image Viewer & 120Hz Quick-Edit Studio"; Flags: uninsdeletekey; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: """{app}\{#AppExeName}"",0"; Flags: uninsdeletekey; Tasks: registerassoc
 
-; FileAssociations under Capabilities (36 formats, 1-to-1 with internal/app/playlist.go & winassoc_windows.go)
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".png"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".apng"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".jpg"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".jpeg"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".jpe"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".jfif"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".webp"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".gif"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".bmp"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".dib"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".tif"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".tiff"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".ico"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".svg"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".avif"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".heic"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".heif"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".jxl"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".exr"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".psd"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".dds"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".tga"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".qoi"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".kra"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".jxr"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".wdp"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".hdp"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".dng"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cr2"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cr3"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".nef"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".arw"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".raf"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".orf"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".rw2"; ValueData: "{#ProgID}"; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pef"; ValueData: "{#ProgID}"; Tasks: registerassoc
+; FileAssociations under Capabilities (37 extensions, 1-to-1 with internal/app/playlist.go & winassoc_windows.go)
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".png"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".apng"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".jpg"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".jpeg"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".jpe"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".jfif"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".webp"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".gif"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".bmp"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".dib"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".tif"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".tiff"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".ico"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cur"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".svg"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".avif"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".heic"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".heif"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".jxl"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".exr"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".psd"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".dds"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".tga"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".qoi"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".kra"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".jxr"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".wdp"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".hdp"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".dng"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cr2"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cr3"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".nef"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".arw"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".raf"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".orf"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".rw2"; ValueData: "{#ProgID}"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pef"; ValueData: "{#ProgID}"; Tasks: registerassoc
 
 ; Per-extension OpenWithProgids (Windows Explorer "Open With" integration)
-Root: HKCU; Subkey: "Software\Classes\.png\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.apng\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.jpg\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.jpeg\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.jpe\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.jfif\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.webp\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.gif\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.bmp\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.dib\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.tif\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.tiff\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.ico\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.svg\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.avif\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.heic\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.heif\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.jxl\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.exr\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.psd\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.dds\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.tga\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.qoi\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.kra\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.jxr\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.wdp\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.hdp\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.dng\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.cr2\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.cr3\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.nef\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.arw\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.raf\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.orf\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.rw2\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
-Root: HKCU; Subkey: "Software\Classes\.pef\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.png\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.apng\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.jpg\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.jpeg\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.jpe\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.jfif\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.webp\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.gif\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.bmp\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.dib\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.tif\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.tiff\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.ico\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.cur\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.svg\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.avif\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.heic\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.heif\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.jxl\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.exr\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.psd\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.dds\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.tga\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.qoi\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.kra\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.jxr\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.wdp\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.hdp\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.dng\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.cr2\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.cr3\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.nef\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.arw\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.raf\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.orf\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.rw2\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.pef\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue; Tasks: registerassoc
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

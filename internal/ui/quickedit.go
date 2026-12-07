@@ -913,7 +913,7 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 							case editor.Aspect100x235:
 								dispLabel = "1:2.35"
 							case editor.AspectA4Portrait:
-								dispLabel = "A4竖"
+								dispLabel = tr.AspectA4Portrait
 							}
 						}
 						btn := myui.Box(c.Key("asp-"+item.label)).
@@ -1226,7 +1226,7 @@ func (a *AppUI) buildOutputResizeSection(c *myui.Context, imgW, imgH float64) {
 				inp := myui.TextInputBase(c.Key("qe-res-w"), &a.resizeWDraft).
 					Grow(1).FontSize(11.5).Font(FontMono).Padding(0).
 					Background(myui.Transparent).Border(0, myui.Transparent).
-					FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).Label("Resize Width")
+					FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).Label(tr.ResizeWidthLabel)
 				subW = inp.Submitted()
 				focW = inp.Focused()
 			})
@@ -1237,7 +1237,7 @@ func (a *AppUI) buildOutputResizeSection(c *myui.Context, imgW, imgH float64) {
 				inp := myui.TextInputBase(c.Key("qe-res-h"), &a.resizeHDraft).
 					Grow(1).FontSize(11.5).Font(FontMono).Padding(0).
 					Background(myui.Transparent).Border(0, myui.Transparent).
-					FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).Label("Resize Height")
+					FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).Label(tr.ResizeHeightLabel)
 				subH = inp.Submitted()
 				focH = inp.Focused()
 			})

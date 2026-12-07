@@ -560,7 +560,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 									myui.Row(c).Gap(4).AlignItems(myui.Center).Children(func() {
 										myui.Text(c, tr.SaveOptQualityLabel).FontSize(10.5).TextColor(ColorTextMuted)
 										qMinus := myui.Box(c.Key("save-q-minus")).Size(20, 20).Center().Radius(5).
-											Background(myui.RGBA(255, 255, 255, 0.08)).Cursor(myui.CursorPointer).Label("Quality -")
+											Background(myui.RGBA(255, 255, 255, 0.08)).Cursor(myui.CursorPointer).Label(tr.SaveQualityDec)
 										qMinus.Children(func() {
 											myui.Text(c, "-").FontSize(11).Bold().TextColor(ColorTextPrimary)
 										})
@@ -569,7 +569,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 										}
 										myui.Text(c, fmt.Sprintf("%d%%", a.saveQuality)).FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap()
 										qPlus := myui.Box(c.Key("save-q-plus")).Size(20, 20).Center().Radius(5).
-											Background(myui.RGBA(255, 255, 255, 0.08)).Cursor(myui.CursorPointer).Label("Quality +")
+											Background(myui.RGBA(255, 255, 255, 0.08)).Cursor(myui.CursorPointer).Label(tr.SaveQualityInc)
 										qPlus.Children(func() {
 											myui.Text(c, "+").FontSize(11).Bold().TextColor(ColorTextPrimary)
 										})

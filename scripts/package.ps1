@@ -18,10 +18,10 @@ try {
         throw "Missing build\aicsiy.exe. Run scripts\build.ps1 first."
     }
 
-    # Read Version constant from internal/app/state.go
+    # Read single source of truth Version constant from internal/app/state.go
     $stateSrc = Get-Content (Join-Path $repoRoot "internal\app\state.go") -Raw
     $verMatch = [regex]::Match($stateSrc, 'Version\s*=\s*"([^"]+)"')
-    $version = if ($verMatch.Success) { $verMatch.Groups[1].Value } else { "0.1.0" }
+    $version = if ($verMatch.Success) { $verMatch.Groups[1].Value } else { "1.0.0" }
 
     $zipName = "aicsiy-v$version-windows-amd64-portable.zip"
     $zipPath = Join-Path $repoRoot "build\$zipName"
@@ -31,8 +31,8 @@ try {
     if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $staging | Out-Null
     Copy-Item $exePath (Join-Path $staging "aicsiy.exe")
-    # Include portable.txt so the portable ZIP keeps settings.json & logs/ beside aicsiy.exe out of the box.
-    Set-Content -Path (Join-Path $staging "portable.txt") -Value "Keep this file next to aicsiy.exe to run in portable mode (stores settings.json and logs/ in this folder)." -Encoding UTF8
+    # Include portable.txt so the portable ZIP keeps settings.json, shader cache & logs/ beside aicsiy.exe out of the box.
+    Set-Content -Path (Join-Path $staging "portable.txt") -Value "Keep this file next to aicsiy.exe to run in portable mode (stores settings.json, shader cache, and logs/ in this folder)." -Encoding UTF8
     if (Test-Path (Join-Path $repoRoot "README.md")) {
         Copy-Item (Join-Path $repoRoot "README.md") (Join-Path $staging "README.md")
     }
@@ -44,6 +44,7 @@ try {
     Remove-Item $staging -Recurse -Force
 
     $artifacts = @($exePath, $zipPath)
+    $setupPath = $null
 
     # Optionally build Inno Setup installer when ISCC.exe is installed
     $iscc = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
@@ -65,15 +66,17 @@ try {
         Write-Host "==> Compiling Inno Setup installer via $($iscc.FullName)..."
         & $iscc.FullName "/DAppVersion=$version" (Join-Path $repoRoot "packaging\aicsiy.iss")
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        $setupPath = Join-Path $repoRoot "build\aicsiy-v$version-windows-amd64-setup.exe"
-        if (Test-Path $setupPath) {
+        $candidateSetup = Join-Path $repoRoot "build\aicsiy-v$version-windows-amd64-setup.exe"
+        if (Test-Path $candidateSetup) {
+            $setupPath = $candidateSetup
             $artifacts += $setupPath
         }
     } else {
         Write-Host "Note: Inno Setup (ISCC.exe) not found; skipped .exe installer compilation. Portable ZIP ready."
     }
 
-    # Write SHA256SUMS.txt using .NET SHA256 (works reliably in every Windows PowerShell environment)
+    # Compute SHA256 hashes using .NET SHA256 (works reliably in every Windows PowerShell environment)
+    $hashes = @{}
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try {
         $sumLines = foreach ($a in $artifacts) {
@@ -84,13 +87,33 @@ try {
                 $fs.Dispose()
             }
             $hex = ([System.BitConverter]::ToString($hashBytes)).Replace("-", "").ToLowerInvariant()
-            "{0}  {1}" -f $hex, (Split-Path -Leaf $a)
+            $leaf = Split-Path -Leaf $a
+            $hashes[$leaf] = $hex.ToUpperInvariant()
+            "{0}  {1}" -f $hex, $leaf
         }
     } finally {
         $sha.Dispose()
     }
     $sumPath = Join-Path $repoRoot "build\SHA256SUMS.txt"
     Set-Content -Path $sumPath -Value $sumLines -Encoding ASCII
+
+    # Emit release-ready multi-file Winget manifests in build\winget\ with synced version & SHA256
+    $wingetSrc = Join-Path $repoRoot "packaging\winget"
+    if (Test-Path $wingetSrc) {
+        $wingetOut = Join-Path $repoRoot "build\winget"
+        if (Test-Path $wingetOut) { Remove-Item $wingetOut -Recurse -Force }
+        New-Item -ItemType Directory -Force -Path $wingetOut | Out-Null
+        $setupLeaf = "aicsiy-v$version-windows-amd64-setup.exe"
+        $setupHash = if ($hashes.ContainsKey($setupLeaf)) { $hashes[$setupLeaf] } else { "<REPLACE_WITH_SHA256_FROM_BUILD_SHA256SUMS_TXT>" }
+        foreach ($mf in (Get-ChildItem -Path $wingetSrc -Filter "*.yaml")) {
+            $txt = Get-Content $mf.FullName -Raw
+            $txt = [regex]::Replace($txt, '(?m)^PackageVersion:\s*.+$', "PackageVersion: $version")
+            $txt = [regex]::Replace($txt, '/releases/download/v[^/]+/aicsiy-v[^-]+-windows-amd64-setup\.exe', "/releases/download/v$version/$setupLeaf")
+            $txt = [regex]::Replace($txt, '/releases/tag/v[^\r\n]+', "/releases/tag/v$version")
+            $txt = [regex]::Replace($txt, '(?m)^(\s*InstallerSha256:\s*).+$', "`${1}$setupHash")
+            Set-Content -Path (Join-Path $wingetOut $mf.Name) -Value $txt -Encoding UTF8 -NoNewline
+        }
+    }
 
     Write-Host ""
     Write-Host "==> Release packaging complete (v$version):"

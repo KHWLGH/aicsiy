@@ -49,13 +49,13 @@
 
 ## 项目简介
 
-灵感源自 r-906 的歌曲 *《あなたしか見えないの》(All I Can See Is You)*，**aicsiy** 专注于零遮挡的纯粹看图体验与同窗 120Hz 轻量修图。基于 [`egoist/mygo`](https://github.com/egoist/mygo) 与自定义 Kage GPU 着色器构建，全程 `CGO_ENABLED=0` 零 C/C++ 依赖，编译为单一约 **17.5 MB** 可执行文件，开箱即享 **Windows 11 原生暗色亚克力**、**液态玻璃折射**、**全尺寸相机 RAW** 与 **原生 FP16 HDR** 直显。
+灵感源自 r-906 的歌曲 *《あなたしか見えないの》(All I Can See Is You)*，**aicsiy** 专注于零遮挡的纯粹看图体验与同窗 120Hz 轻量修图。基于 [`egoist/mygo`](https://github.com/egoist/mygo) 与自定义 Kage GPU 着色器构建，全程 `CGO_ENABLED=0` 零 C/C++ 依赖，编译为单一约 **20 MB** 可执行文件，开箱即享 **Windows 11 原生暗色亚克力**、**液态玻璃折射**、**全尺寸相机 RAW** 与 **原生 FP16 HDR** 直显。
 
 > **核心亮点**
-> - **单一 ~17.5 MB 可执行文件**：纯 Go（`CGO_ENABLED=0`）编译，零 Electron/WebView 开销，零外部运行时依赖。
-> - **28 种原生格式覆盖**：完整支持光栅、动图、瓦片矢量 SVG、AVIF / HEIC / JXL、OpenEXR HDR 与 9 大品牌相机 RAW。
-> - **120Hz 原生 GPU 管线**：实时调色、样条曲线、6 色域 HSL、分屏卷帘对比与 11 工具独立标注工作区。
-> - **无感极速响应**：万图文件夹 `0.05ms` 秒开、5K JPEG WIC `~48ms` 解码与方向动量智能预取。
+> - **单一 ~20 MB 可执行文件**：纯 Go（`CGO_ENABLED=0`）编译，零 Electron/WebView 开销，支持开箱即用的**真便携模式（`portable.txt`）**。
+> - **37 种图片扩展名原生覆盖**：常规光栅、动图（GIF / APNG / 流式动图 WebP）、异步瓦片 SVG、Photoshop PSD、AVIF / HEIC / JXL、OpenEXR HDR、`.cur`/`.dib` 与 9 大品牌相机 RAW。
+> - **120Hz 原生 GPU 管线**：实时调色、样条曲线、6 色域 HSL、分屏卷帘对比、11 工具标注工作区与安全原子导出。
+> - **日用级体验打磨**：零遮挡纯画布、长图适宽阅读、Explorer 同款中文拼音排序、原生 OLE 拖出、OneDrive 云文件保护、Windows 默认应用与系统打印集成。
 
 ---
 
@@ -120,9 +120,9 @@
 
 | 模块 | 能力特性 |
 | :--- | :--- |
-| **暗房与液态玻璃** | 三种暗房底色（`暗色亚克力`、`氛围流光` 照片环境光晕 + 静态丝绸欢迎页、`暗房柔灰`），GPU 液态玻璃（`透明` / `磨砂`、连续着色浓度、`减弱透明度`、`增强对比度`），纯画布模式（`Tab`），iOS 相机风格极简缩放拨尺，以及真多实例并发窗口（`Ctrl+N`）。 |
-| **28 格式 · RAW · HDR** | 纯 Go（`CGO_ENABLED=0`）原生覆盖 AVIF / HEIC / JXL / OpenEXR / SVG 等 28 种格式与 9 种相机 RAW；RAW `<10ms` 秒开预览并原地无缝升级为全尺寸传感器显影原图；Windows 原生 FP16 scRGB HDR 直显与 16 位 BT.2020/PQ PNG 导出。 |
-| **120Hz 轻量快编（`E`）** | 画面中线对齐的液态玻璃弧形校直拨盘、水平校准标尺、3D 透视矫正、多比例裁剪与翻转；14 项实时 GPU 光影色彩滑块、RGB/亮度样条曲线、6 色域 HSL、7 款可调强度胶片预设、配方复制粘贴、过曝/欠曝警示（`J`）、分屏卷帘与按住 `\` 瞬时对比原图。 |
+| **暗房与液态玻璃** | 三种暗房底色（Windows 11 22H2+ `暗色亚克力`、`氛围流光` 照片环境光晕 + 静态丝绸欢迎页、`暗房柔灰`），GPU 液态玻璃（`透明` / `磨砂`、连续着色浓度、实时生效的`减弱透明度`与`增强对比度`），真正零遮挡纯画布（`Tab`）、长图适宽阅读（`2`）、切图锁定缩放/位置（`L`）、浅/深透明棋盘格（`Shift+G`）、原生 OLE 拖出与真多实例并发窗口（`Ctrl+N`）。 |
+| **37 扩展名 · RAW · HDR** | 纯 Go（`CGO_ENABLED=0`）原生覆盖 Photoshop PSD、AVIF / HEIC / JXL、OpenEXR（支持 `displayWindow`）、O(1) 内存流式动图 WebP、异步瓦片 SVG、`.cur`/`.dib` 等 37 种图片扩展名与 9 种相机 RAW；完整 ICC + Display P3/BT.2020 SDR 色彩管理；RAW `<10ms` 秒开预览并原地无缝升级为全尺寸原图；Windows 原生 FP16 scRGB HDR 直显与 16 位 BT.2020/PQ PNG 导出。 |
+| **120Hz 轻量快编（`E`）** | 画面中线对齐的液态玻璃弧形校直拨盘、水平校准标尺、3D 透视矫正、多比例裁剪、翻转与支持撤销的输出缩放（Resize）；14 项实时 GPU 光影色彩滑块、RGB/亮度样条曲线、6 色域 HSL、7 款可调强度胶片预设、配方复制粘贴、过曝/欠曝警示（`J`）、分屏卷帘与按住 `\` 瞬时对比原图；另存为主操作的安全保存弹窗（支持单次导出格式/画质/垫底色与隐私 EXIF 剥离）。 |
 | **11 工具标注（`A`）** | 独立可缩放标注工作区：选择/漫游、箭头、直线、矩形、椭圆、画笔、荧光笔、序号、中英文双向别名可搜索系统字体文字、3 形状 × 3 样式马赛克、120Hz 跟手自动隐藏双模式橡皮擦、连续笔刷/橡皮尺寸滑块及拖拽排序图层。 |
 | **专业检查器（`I`）** | 128-bin 实时柱状光色直方图（调色时 120Hz 联动）、Oklab K-Means++ 5 色主色卡，以及单击即可复制的 3×2 Bento 规格卡片与完整相机 EXIF（镜头、曝光、等效焦距、白平衡、测光、GPS、显存估算）。 |
 
@@ -162,21 +162,21 @@
 | **核心语言** | `Go 1.27+`（`CGO_ENABLED=0`） | 零 CGO 单文件静态编译、高并发解码调度与针对大图浏览调优的低停顿 GC（`GOGC=200`, `GOMEMLIMIT=1.5GiB`）。 |
 | **原生 GPU UI** | [`egoist/mygo`](https://github.com/egoist/mygo)、`go-text/typesetting` | 即时模式原生 GPU 界面引擎、多实例窗口管理、HiDPI 中英文精准排版、系统文件框与剪贴板交互。 |
 | **着色器与图形** | `Kage`（`grade.kage`、液态玻璃）、`Direct3D 11` / `Metal` / `OpenGL` | 120Hz 实时液态玻璃折射、调色滑块、样条曲线、6 色域 HSL、溢出警示以及 FP16 scRGB 原生 HDR 交换链。 |
-| **系统级桥接** | `ebitengine/purego`、Win32 `DWM` / `WIC` COM vtable | 无 CGO 调用 Windows 11 原生暗色亚克力、常驻 WIC SIMD 解码、全尺寸 RAW 显影、JumpList 与 HKCU 文件关联。 |
-| **编解码管线** | `gav1d`、`h265`、`jxl`、`picsetgo`、`golang.org/x/image`、自研纯 Go | 原生覆盖 28 种格式：AVIF、HEIC、JPEG XL、OpenEXR、瓦片 SVG、APNG、DDS、TGA、QOI、KRA 与 9 种相机 RAW。 |
+| **系统级桥接** | `ebitengine/purego`、Win32 `DWM` / `WIC` COM vtable | 无 CGO 调用 Windows 11 22H2+ 暗色亚克力、常驻 WIC SIMD 解码、全尺寸 RAW 显影、OLE 拖出、资源管理器 `StrCmpLogicalW` 拼音排序、JumpList、系统打印与默认应用注册。 |
+| **编解码管线** | `gav1d`、`h265`、`jxl`、`picsetgo`、`golang.org/x/image`、自研纯 Go | 原生覆盖 37 种扩展名：Photoshop PSD、AVIF、HEIC、JPEG XL、OpenEXR、异步瓦片 SVG、流式动图 WebP、APNG、DDS、TGA、QOI、KRA、CUR/DIB 与 9 种相机 RAW。 |
 | **色彩与元数据** | 自研 `internal/radiance` & `internal/imgmeta` | CICP / PQ / HLG / 线性 EXR / ISO 21496-1 Gain-Map 色彩科学、Oklab K-Means++ 主色提取与零依赖 EXIF/RAW 解析。 |
 
 ---
 
 ## 支持格式
 
-全部 **28 种原生格式** 均配有自动化解码回归测试，测试素材来源与 CC0 / 开源合规清单见 [`testdata/samples/README.md`](testdata/samples/README.md)。
+全部 **37 种图片扩展名** 均配有自动化解码回归测试，测试素材来源与 CC0 / 开源合规清单见 [`testdata/samples/README.md`](testdata/samples/README.md)。
 
 | 分类 | 格式列表 | 说明 |
 | :--- | :--- | :--- |
-| **常规光栅** | `JPEG`, `PNG`, `WebP`, `BMP`, `TIFF`, `ICO` | Windows 下对 8-bit SDR 的 `JPEG / PNG / TIFF / WebP` 走原生 WIC SIMD 分带加速，自动无缝回退纯 Go。 |
-| **动图与矢量** | `GIF`, `APNG`, `动图 WebP`, `SVG` | 硬件加速流畅播放；SVG 支持按缩放倍率动态瓦片光栅化，任意放大皆锐利。 |
-| **次世代与专业** | `AVIF`, `HEIC`, `HEIF`, `JPEG XL (JXL)`, `OpenEXR`, `JPEG XR (JXR)`, `DDS`, `TGA`, `QOI`, `Krita (KRA)` | 8-bit SDR `HEIC / JXR` 支持 WIC 硬件/SIMD 加速；10/12-bit、序列与 HDR 自动走纯 Go `gav1d` / `h265` / `jxl`。 |
+| **常规光栅** | `JPEG`（`.jpg/.jpeg/.jpe/.jfif`）, `PNG`, `WebP`, `BMP`（`.bmp/.dib`）, `TIFF`（`.tif/.tiff`）, `ICO`, `CUR` | Windows 下对 8-bit SDR 光栅走原生 WIC SIMD 分带加速并自动回退纯 Go；支持多页 TIFF / ICO 翻页与单页导出。 |
+| **动图与矢量** | `GIF`, `APNG`, `动图 WebP`, `SVG` | O(1) 内存流式动图 WebP 与像素炸弹防护 GIF/APNG 播放（支持循环次数与单帧步进）；SVG 支持异步缩放瓦片光栅化，任意放大皆锐利。 |
+| **次世代与专业** | `Photoshop PSD`, `AVIF`, `HEIC`, `HEIF`, `JPEG XL (JXL)`, `OpenEXR`, `JPEG XR (JXR/.wdp/.hdp)`, `DDS`, `TGA`, `QOI`, `Krita (KRA)` | 完整 ICC / CMYK / 灰度 / SDR CICP 色彩管理与 OpenEXR `displayWindow` 合成；8-bit SDR `HEIC / JXR` 支持 WIC 加速，10/12-bit 与 HDR 自动走纯 Go `gav1d` / `h265` / `jxl`。 |
 | **原生 HDR** | 线性 `EXR`、CICP `PQ / HLG`（`PNG / HEIC / AVIF / JXL`）、ISO 21496-1 `Gain-Map AVIF` | Windows 开启 HDR 后由 GPU 着色器在 FP16 scRGB 交换链直出；SDR 屏幕自动平滑色调映射。 |
 | **相机 RAW（9）** | `CR2`, `CR3`, `NEF`, `ARW`, `DNG`, `RAF`, `ORF`, `RW2`, `PEF` | `<10ms` 瞬时呈现机内预览，后台通过 Windows 原生 `Microsoft Raw Image Decoder` / WIC 就地升级为全尺寸原图。 |
 
@@ -202,34 +202,40 @@
 
 | 分类 | 快捷键 | 功能说明 |
 | :--- | :--- | :--- |
-| **导航与缩放** | `←` / `→`、`PgUp` / `PgDn`、`Home` / `End` | 上一张 / 下一张 / 首张 / 末张（保留每张图的编辑会话） |
-| | 滚轮 / 双指捏合 / 双击画布 | 光标锚点无级缩放 / 切换「适应窗口 ↔ 1:1」 |
-| | `0` / `1` / `+` / `-` / `Z` | 适应窗口 / 1:1 原尺寸 / 放大与缩小 / 像素锐利放大 |
-| **视图与窗口** | `Tab` / `F11` / `P` | 纯画布模式 / 全屏模式 / 窗口始终置顶 |
-| | `I` / `T` / `B` | 切换右侧检查器 / 底部胶片条 / 循环切换暗房底色 |
-| | `Ctrl+N` / `Ctrl+W` / `Ctrl+K` / `Ctrl+,` | 新建独立窗口 / 关闭窗口 / 命令面板 / 设置中心 |
+| **导航与缩放** | `←` / `→`、`PgUp` / `PgDn`、鼠标侧键、触控板横向双指滑 | 上一张 / 下一张 / 首张 / 末张（保留每张图的编辑会话） |
+| | 滚轮 / 双指捏合 / 双击画布 | 光标锚点无级缩放 / 切换「适应窗口 ↔ 1:1」（适宽模式下滚轮上下滚动长图） |
+| | `0` / `1` / `2` / `L` / `+` / `-` / `Z` | 适应窗口 / 1:1 / 适应宽度（长图） / 锁定缩放与位置 / 放大缩小 / 像素锐利放大 |
+| **视图与窗口** | `Tab` / `F11`（`Esc` 退出） / `P` / `Shift+G` | 纯画布模式 / 全屏模式 / 窗口始终置顶 / 浅深透明棋盘格 |
+| | `I` / `T` / `G` / `B` | 切换右侧检查器 / 底部胶片条 / 图库网格 / 循环切换暗房底色 |
+| | `Ctrl+N` / `Ctrl+W` / `Ctrl+K` / `Ctrl+,` | 新建独立窗口 / 关闭窗口 / 命令面板 / 设置中心（含手动检查更新） |
 | **快编与标注** | `E` / `C` / `A` / `Esc` | 进入或退出快编 / 裁剪页 / 独立标注工作区 / 逐级返回 |
 | | `R` / `Shift+R` / `X` / `O` | 顺时针 / 逆时针旋转 90° / 交换裁剪比例 / 切换构图网格 |
 | | 按住 `\` / `J` / `[` `]` | 瞬时对比原图 / 高光阴影溢出警示 / 调节笔刷与橡皮大小 |
 | | `Ctrl+Shift+C` / `Ctrl+Shift+V` | 复制 / 粘贴调色配方到其他图片 |
-| **文件与剪贴板** | `Ctrl+O` / `Ctrl+Shift+O` / `Ctrl+V` | 打开图片 / 在新窗口打开 / 粘贴剪贴板图片或文件 |
-| | `Ctrl+C` / `Ctrl+S` / `Ctrl+Shift+S` | 复制合成图 / 保存（或另存为）/ 原子覆盖原图 |
-| | `Ctrl+Z` / `Ctrl+Y` / `Delete` | 撤销 / 重做 / 删除选中标注（看图模式下移至回收站） |
+| **文件与剪贴板** | `Ctrl+O` / `Ctrl+Shift+O` / `Ctrl+V` / `F2` | 打开图片 / 在新窗口打开 / 粘贴剪贴板图片或文件 / 重命名图片 |
+| | `Ctrl+C` / `Ctrl+S` / `Ctrl+Shift+S` | 复制合成图 / 保存弹窗（默认高亮另存为） / 原子覆盖原图 |
+| | `Ctrl+Z` / `Ctrl+Y` / `Delete` / `Shift+Delete` | 撤销 / 重做 / 移至回收站 / 永久删除（二次危险确认） |
 
 ---
 
 ## 构建与测试
 
-### 环境要求
+### 环境要求与平台支持说明
 - **Go 1.27+**（全程 `CGO_ENABLED=0`，无需 GCC / MinGW / MSVC / CMake）
-- 推荐 **Windows 10/11** 以获得完整 D3D11 暗色亚克力、WIC RAW/HEIC/JXR 加速与原生 FP16 HDR 体验
+- **Windows 10/11（主力一等支持平台）**：完整提供 D3D11 + 原生 FP16 HDR、Windows 11 22H2+ DWM 暗色亚克力、WIC RAW/HEIC/JXR 加速、OLE 拖出、系统打印、默认应用集成与 Inno Setup / Winget / 便携版 ZIP 打包。
+- **macOS / Linux（实验性纯 Go 构建）**：可零 CGO 编译运行基础看图、快编与标注功能，Windows 专属系统菜单项（设为壁纸、系统打印、打开方式、默认应用）会自动隐藏。
 
-### 1. Windows 纯 Go 完整版构建（开启原生 FP16 HDR）
+### 1. Windows 纯 Go 完整版构建与发行打包（开启原生 FP16 HDR）
 
 ```powershell
-# 自动将 patches/mygo-hdr.patch 应用至系统模块缓存并构建 build/aicsiy.exe（约 17.5 MB）
+# 自动将 patches/mygo-hdr.patch 应用至系统模块缓存并构建 build/aicsiy.exe
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
+
+# 打包便携版 ZIP（自带 portable.txt）、可选 Inno Setup 安装包、SHA256SUMS.txt 与 Winget 清单
+powershell -ExecutionPolicy Bypass -File scripts/package.ps1 -SkipBuild
 ```
+
+> **真便携模式（Portable Mode）**：只需在 `aicsiy.exe` 同目录放置空文件 `portable.txt`（便携版 ZIP 已内置），即可将 `settings.json`、着色器缓存与崩溃日志全部保存在程序所在目录，不在 `%APPDATA%` 留下残留。
 
 ### 2. 标准零补丁直编与跨平台编译
 

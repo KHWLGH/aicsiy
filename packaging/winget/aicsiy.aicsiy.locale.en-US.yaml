@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: aicsiy.aicsiy
+PackageVersion: 1.0.0
+PackageLocale: en-US
+Publisher: aicsiy
+PublisherUrl: https://github.com/KHWLGH/aicsiy
+PublisherSupportUrl: https://github.com/KHWLGH/aicsiy/issues
+Author: KHWLGH
+PackageName: aicsiy
+PackageUrl: https://github.com/KHWLGH/aicsiy
+License: MIT
+LicenseUrl: https://github.com/KHWLGH/aicsiy/blob/main/LICENSE
+Copyright: Copyright (c) 2026 KHWLGH and aicsiy contributors
+ShortDescription: Native pure-Go GPU darkroom image viewer, HDR workstation, and 120Hz quick-edit studio.
+Description: >-
+  aicsiy (All I Can See Is You) is a zero-occlusion darkroom image viewer and 120Hz quick-edit studio
+  written in pure Go (CGO_ENABLED=0). Features Windows 11 Dark Acrylic, Liquid Glass UI, 37 supported
+  image extensions including Photoshop PSD, AVIF, HEIC, JPEG XL, OpenEXR, tiled SVG, and 9 camera RAW
+  formats, native FP16 HDR display, live GPU color grading, and an 11-tool annotation workspace.
+Tags:
+  - image-viewer
+  - photo-viewer
+  - hdr
+  - raw
+  - photo-editor
+  - image-annotation
+  - darkroom
+ReleaseNotesUrl: https://github.com/KHWLGH/aicsiy/releases/tag/v1.0.0
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

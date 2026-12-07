@@ -189,7 +189,7 @@ func TestGalleryOverlayRenameConfirmDeleteSlideshow(t *testing.T) {
 	if !st.SlideshowActive || st.SlideshowPaused {
 		t.Fatal("expected active unpaused slideshow")
 	}
-	if _, ok := tt.Find("Stop"); !ok {
+	if _, ok := tt.Find(uiApp.tr().SlideshowStop); !ok {
 		t.Fatal("expected slideshow HUD Stop button to render")
 	}
 	uiApp.togglePlayPause(nil)
@@ -841,12 +841,12 @@ func TestPureCanvasFullscreenEscLockZoomAndReduceTransparency(t *testing.T) {
 	// 3. Pure Canvas hides Slideshow HUD!
 	uiApp.toggleSlideshow(nil)
 	tt.Frame()
-	if _, ok := tt.Find("Stop"); !ok {
+	if _, ok := tt.Find(uiApp.tr().SlideshowStop); !ok {
 		t.Fatal("expected Slideshow HUD Stop button in standard view")
 	}
 	st.PureCanvas = true
 	tt.Frame()
-	if _, ok := tt.Find("Stop"); ok {
+	if _, ok := tt.Find(uiApp.tr().SlideshowStop); ok {
 		t.Fatal("Pure Canvas must hide Slideshow HUD completely")
 	}
 	st.PureCanvas = false

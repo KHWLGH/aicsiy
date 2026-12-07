@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -226,6 +227,24 @@ func OpenDefaultAppsSettings() error {
 	r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(uri)), 0, 0, 1)
 	if r <= 32 {
 		return fmt.Errorf("failed to open Windows Default Apps settings")
+	}
+	return nil
+}
+
+// OpenExternalURL opens a verified https:// URL in the user's default web browser.
+func OpenExternalURL(rawURL string) error {
+	rawURL = strings.TrimSpace(rawURL)
+	if !strings.HasPrefix(rawURL, "https://") {
+		return fmt.Errorf("refusing to open non-HTTPS URL")
+	}
+	verb, _ := syscall.UTF16PtrFromString("open")
+	uri, err := syscall.UTF16PtrFromString(rawURL)
+	if err != nil {
+		return err
+	}
+	r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(uri)), 0, 0, 1)
+	if r <= 32 {
+		return fmt.Errorf("failed to open browser URL")
 	}
 	return nil
 }

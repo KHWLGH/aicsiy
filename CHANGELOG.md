@@ -1,8 +1,48 @@
 # Changelog / 更新日志
 
-> 本文档同时提供 **简体中文** 与 **English** 双语记录。项目当前处于早期活跃开发阶段，所有功能演进统一归入 `v0.1.0` 基线版本。
+> 本文档同时提供 **简体中文** 与 **English** 双语记录。
 >
-> All notable changes to **aicsiy** are documented here in **Simplified Chinese** and **English**. While under active initial development, changes are consolidated under `v0.1.0`.
+> All notable changes to **aicsiy** are documented here in **Simplified Chinese** and **English**.
+
+---
+
+## [v1.0.0] — Daily-Driver Release / 日用可发布版本
+
+### 简体中文
+
+#### 保存安全、导出与编辑一致性
+- **保存弹窗安全层级优化**：「另存为...」置顶为主高亮按钮，「保存到此图片」降为次按钮，降低误覆盖原图风险；针对只读格式、动图、多页图、HDR 与剪贴板临时图增加原地覆盖拦截提示。
+- **单次导出控件与完整写盘保护**：支持在保存弹窗直接选择导出格式、画质、透明垫底色（白/暗）与隐私 EXIF/GPS 剥离；修复多页 TIFF/ICO 导出、小尺寸 SVG 导出 1024px 清晰放大、CMYK/Lab 源图安全剥离无效 ICC、多图未保存连续关闭守卫、同图并发保存互斥及退出时等待写盘完成（5s）。
+- **几何、标注与实时预览所见即所得**：修复旋转/翻转后标注与马赛克不同步、马赛克圆角与模糊半径按分辨率等比缩放、场景线性 HDR 马赛克、实时马赛克透视与全套调色/暗角预览一致、输出尺寸 Resize 纳入撤销栈与输入框快捷键防穿透。
+
+#### 内存稳定性与日常浏览体验
+- **显存与解码防护**：`RingCache` 引入 512 MiB 硬字节预算、主视图快速切图限流与完整 `Asset.Close()` 显存释放；动图 GIF/APNG 增加像素炸弹上限防护；`ThumbStore`/`MetaStore` 升级为真 LRU；OneDrive 云端占位符支持 5 秒冷却重检。
+- **零遮挡纯画布与阅读效率**：纯画布（`Tab`）真正零遮挡（移除画布整面拖动拦截、隐去幻灯片与快编浮层，支持悬停浮现 `<`/`>` 与窗口按钮）；新增 `Esc` 退出全屏、长图适应宽度（`2`）、小图不放大超过 100%、切图锁定缩放与位置（`L`）、浅/深透明棋盘格（`Shift+G`）、`减弱透明度` 实时生效、`始终置顶` 持久化，以及旋转/翻转超大图瓦片清晰渲染。
+- **Windows 日用工作流**：支持标题栏与画布原生 OLE 拖出（附带缩略图预览）、鼠标侧键与触控板横向双指滑切图、与资源管理器完全一致的 `StrCmpLogicalW` 中文拼音排序、文件夹展开与批量打开突发合并（保留首次「每次询问」打开引导弹窗）、`F2` 重命名、`Shift+Delete` 永久删除二次确认、异步删除与目录监听防抖、多行标注文本（`Shift+Enter` 换行）、图库快捷键/定位滚动及检查器精确 HDR/16-bit 显存报告。
+
+#### 色彩管理、日常格式与系统集成
+- **全链路色彩与 HDR 精度**：修复 CMYK PSD 双重屏幕 ICC、多显示器 HDR/SDR 切换动态回落与副屏启动 ICC、`MonitorSDRWhiteLevelNits` 与 `uSrcScale` 清晰度一致性、灰度 `kTRC` 与 `A2B1`/`B2A1` ICC、JXL 内嵌 ICC/EXIF、SDR CICP Display P3/BT.2020 转换、AVIF Gain Map 色域识别，以及无 GPU 硬件加速环境下的 CPU 调色预览回退。
+- **37 种扩展名与动图/矢量加固**：O(1) 内存流式动图 WebP（支持帧跳转与循环次数）、GIF/APNG 循环次数与零 GC 复用缓冲、WIC BMP/`.cur`/无头 `.dib`（避免误判 TGA）、零拷贝多页 TIFF 异步翻页、SVG 单遍读取与异步瓦片光栅化、OpenEXR `displayWindow` 正确合成、HEIC 12-bit 保护与完整 `.heic` 导出配置。
+- **Windows 多实例、便携模式与发行工程**：中文/Unicode 用户名与 RDP 会话隔离命名管道、>64 KiB 大载荷多图转发与冷启动互斥突发合并、`AllowSetForegroundWindow` 焦点传递与 PID 复用校验、Windows 10 跳过卡顿亚克力、`shell\print` 与 HDR/CMYK 打印/壁纸转 8-bit sRGB、`longPathAware` 长路径清单、真便携模式（`mygo.PathUserData` 重定向）、MIT `LICENSE`、Inno Setup `HKA` 全用户支持、多文件 Winget 清单、GitHub Actions CI/Release 工作流与「设置 → 关于」手动检查更新（零后台遥测）。
+
+---
+
+### English
+
+#### Save Safety, Export & Editing Parity
+- **Safer Save Modal Hierarchy**: Promoted **Save As...** to the #1 Primary highlighted action and moved **Save to This Image** to #2 Secondary, with explicit overwrite guards for read-only formats, animations, multi-page containers, HDR images, and clipboard temp files.
+- **Per-Save Export Controls & Atomic Protection**: Added per-save format, quality, alpha matte (White/Dark), and EXIF/GPS privacy strip controls; fixed multi-page TIFF/ICO export, 1024px minimum vector SVG export, CMYK/Lab ICC strip safety, multi-dirty session close chaining, concurrent save serialization, and graceful exit wait (`WaitForPendingSaves`).
+- **Geometry, Mosaic & WYSIWYG Parity**: Synchronized annotations across 90° rotations & flips, scaled mosaic blur/corner radius proportionally to resolution, added scene-linear HDR mosaic, matched live mosaic preview homography & vignette, added Resize Undo, and guarded numeric inputs against shortcut hijacking.
+
+#### Memory Stability & Daily Viewing Ergonomics
+- **Bounded Cache & OOM Guards**: Added a 512 MiB byte budget to `RingCache` with primary scrubbing throttling and complete `Asset.Close()` GPU release, animated GIF/APNG pixel-bomb caps, true LRU `ThumbStore`/`MetaStore`, and 5s OneDrive hydration re-check.
+- **True Zero-Occlusion Pure Canvas & Reading Modes**: Removed canvas drag interception & floating HUDs in Pure Canvas (`Tab`) with hover-reveal `<`/`>` navigation; added `Esc` exits `F11` Fullscreen, Fit-Width long-image mode (`2`), no-upscale small-image Fit, Lock Zoom & Pan (`L`), Light/Dark transparency grid (`Shift+G`), live `ReduceTransparency`, persistent `AlwaysOnTop`, and rotated/flipped tiled raster rendering.
+- **Windows Explorer Workflow**: Native OLE drag-out with thumbnail preview, mouse side-button & two-finger horizontal touchpad navigation, Explorer-exact `StrCmpLogicalW` Pinyin sorting, burst multi-file coalescing (retaining the first-run Ask-Every-Time onboarding modal), `F2` Rename, `Shift+Delete` permanent delete confirmation, async delete with watcher debounce, multiline text annotations (`Shift+Enter`), gallery keyboard ops, and accurate HDR/16-bit VRAM inspector metrics.
+
+#### Color Management, Daily Formats & Release Engineering
+- **End-to-End Color & HDR Accuracy**: Fixed CMYK PSD double ICC, dynamic FP16 HDR un-latching & secondary-monitor startup ICC, `MonitorSDRWhiteLevelNits` & `uSrcScale` shader parity, Grayscale `kTRC` + `A2B1`/`B2A1` fallback, JXL ICC/EXIF parsing, SDR CICP Display P3/BT.2020 transforms, AVIF Gain Map primaries, and CPU-graded preview fallback.
+- **37 Extensions, Streaming Animation & Async SVG**: O(1)-RAM `StreamingWebPDecoder`, zero-GC reusable animation buffers with GIF/APNG loop counts, Windows WIC BMP/`.cur`/headerless `.dib` (guarded against TGA magic collision), zero-clone async multi-page TIFF stepping, single-pass async tiled SVG, `displayWindow`-accurate OpenEXR compositing, and HEIC HDR 12-bit guard.
+- **Windows IPC, True Portable Mode & Packaging**: UTF-8 hashed per-session named pipes supporting >64 KiB payloads & cold-start mutex coalescing, `AllowSetForegroundWindow` & PID-reuse checks, Win11 22H2+ acrylic gating, `shell\print` with HDR/CMYK SDR conversion, `longPathAware` PE manifests, true Portable Mode (`mygo.PathUserData`), MIT `LICENSE`, Inno Setup `HKA` all-users installer, multi-file Winget manifests, GitHub Actions CI & Release workflows, and manual-only Update Check in Settings → About.
 
 ---
 

@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.6.0.schema.json
+PackageIdentifier: aicsiy.aicsiy
+PackageVersion: 1.0.0
+PackageLocale: zh-CN
+Publisher: aicsiy
+PublisherUrl: https://github.com/KHWLGH/aicsiy
+PublisherSupportUrl: https://github.com/KHWLGH/aicsiy/issues
+Author: KHWLGH
+PackageName: aicsiy
+PackageUrl: https://github.com/KHWLGH/aicsiy
+License: MIT
+LicenseUrl: https://github.com/KHWLGH/aicsiy/blob/main/LICENSE
+ShortDescription: 纯 Go 原生 GPU 暗房看图软件与 120Hz 轻量快编工作台。
+Description: >-
+  aicsiy (All I Can See Is You) 是一款纯 Go (CGO_ENABLED=0) 打造的零遮挡原生 GPU 暗房看图与
+  120Hz 轻量快编工作台。支持 Windows 11 暗色亚克力与液态玻璃视觉、37 种图片扩展名（含 PSD、AVIF、
+  HEIC、JPEG XL、OpenEXR、瓦片 SVG 与 9 大品牌相机 RAW）、Windows 原生 FP16 HDR 直显、实时 GPU
+  调色与 11 工具独立标注工作区。
+Tags:
+  - 看图软件
+  - 图片浏览器
+  - hdr
+  - raw
+  - 修图
+  - 标注
+ReleaseNotesUrl: https://github.com/KHWLGH/aicsiy/releases/tag/v1.0.0
+ManifestType: locale
+ManifestVersion: 1.6.0
