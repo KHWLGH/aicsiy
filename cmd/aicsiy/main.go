@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"os"
 	"os/exec"
@@ -13,6 +14,8 @@ import (
 	"time"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/decoder"
+	"aicsiy/internal/editor"
 	"aicsiy/internal/i18n"
 	"aicsiy/internal/platform"
 	"aicsiy/internal/radiance"
@@ -349,6 +352,9 @@ func parseCLIImageArgs(args []string, workingDir string) (paths []string, action
 			case "--new-window":
 				forceNewWin = true
 				continue
+			case "--print":
+				action = "print"
+				continue
 			}
 		}
 		p := a
@@ -361,10 +367,52 @@ func parseCLIImageArgs(args []string, workingDir string) (paths []string, action
 			continue
 		}
 	}
-	if len(paths) > 0 {
+	if len(paths) > 0 && action != "print" {
 		action = ""
 	}
 	return paths, action, forceNewWin
+}
+
+func runShellPrintCommand(path string) {
+	ext := strings.ToLower(filepath.Ext(path))
+	nativePrint := ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp" || ext == ".tif" || ext == ".tiff"
+	if nativePrint {
+		if raw, err := os.ReadFile(path); err == nil {
+			icc := radiance.ExtractICC(raw)
+			isCMYK := len(icc) >= 20 && string(icc[16:20]) == "CMYK"
+			_, pngTr := radiance.PNGColor(raw)
+			isHDRPNG := ext == ".png" && (pngTr == 16 || pngTr == 18)
+			if !isCMYK && !isHDRPNG {
+				_ = platform.PrintImageFile(path)
+				return
+			}
+		}
+	}
+	src, _, err := decoder.DecodeSource(context.Background(), path)
+	if err != nil {
+		_ = platform.PrintImageFile(path)
+		return
+	}
+	if hdr, ok := src.(*radiance.Image); ok {
+		src = hdr.ToSDRNRGBA()
+	}
+	pngData, err := editor.EncodeBytes(editor.RenderEdited(src, editor.Recipe{}, 0, nil), ".png")
+	if err != nil {
+		return
+	}
+	appUI.PruneOldPrintTemps(2 * time.Hour)
+	tmpFile, err := os.CreateTemp("", "aicsiy-print-*.png")
+	if err != nil {
+		return
+	}
+	tmpPath := tmpFile.Name()
+	_, werr := tmpFile.Write(pngData)
+	cerr := tmpFile.Close()
+	if werr != nil || cerr != nil {
+		_ = os.Remove(tmpPath)
+		return
+	}
+	_ = platform.PrintImageFile(tmpPath)
 }
 
 func configureWindowsJumpList(zh bool) {
@@ -407,6 +455,10 @@ func main() {
 	mygo.App.SetName("aicsiy")
 	mygo.App.SetVersion(app.Version)
 	mygo.App.SetLanguages("zh-Hans", "en")
+	// Keep window-state.json and app user data strictly alongside aicsiy.exe in true portable mode!
+	if platform.IsPortableMode() {
+		mygo.App.SetPath(mygo.PathUserData, platform.AppDataDir())
+	}
 	// Force native Dark Mode across Win32 dialogs, DWM borders, and Windows 11 Dark Acrylic
 	mygo.Theme.SetSource(mygo.ThemeDark)
 
@@ -458,12 +510,17 @@ func main() {
 	if len(os.Args) > 1 {
 		wd, _ := os.Getwd()
 		cliPaths, cliAction, forceNewWin = parseCLIImageArgs(os.Args[1:], wd)
-		if !forceNewWin && state.Settings.OpenTarget != app.OpenInNewWindow && (len(cliPaths) > 0 || cliAction != "") {
-			if platform.TryForwardToExistingInstance(cliPaths, cliAction) {
-				return
-			}
+		if cliAction == "print" && len(cliPaths) > 0 {
+			runShellPrintCommand(cliPaths[0])
+			return
 		}
 	}
+	shouldForward := !forceNewWin && state.Settings.OpenTarget != app.OpenInNewWindow && (len(cliPaths) > 0 || cliAction != "")
+	forwarded, releaseBootstrap := platform.BeginInstanceBootstrap(shouldForward, cliPaths, cliAction)
+	if forwarded {
+		return
+	}
+	defer releaseBootstrap()
 
 	rootUI := appUI.NewAppUI(state)
 
@@ -551,11 +608,13 @@ func main() {
 		}
 		pendingMu.Unlock()
 	})
+	releaseBootstrap()
 
 	mygo.App.OnBeforeQuit(func(_ *mygo.QuitEvent) {
 		if rootUI != nil {
 			rootUI.WaitForPendingSaves(5 * time.Second)
 		}
+		appUI.PruneOldPrintTemps(30 * time.Minute)
 		if stopIPC != nil {
 			stopIPC()
 		}

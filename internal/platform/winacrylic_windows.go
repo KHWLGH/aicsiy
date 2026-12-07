@@ -12,6 +12,7 @@ var (
 	user32Acrylic                = syscall.NewLazyDLL("user32.dll")
 	dwmapiAcrylic                = syscall.NewLazyDLL("dwmapi.dll")
 	comctl32Acrylic              = syscall.NewLazyDLL("comctl32.dll")
+	ntdllAcrylic                 = syscall.NewLazyDLL("ntdll.dll")
 	procSetWindowCompositionAttr = user32Acrylic.NewProc("SetWindowCompositionAttribute")
 	procSendMessageWAcrylic      = user32Acrylic.NewProc("SendMessageW")
 	procIsIconicAcr              = user32Acrylic.NewProc("IsIconic")
@@ -21,11 +22,38 @@ var (
 	procSetWindowSubclassAcr     = comctl32Acrylic.NewProc("SetWindowSubclass")
 	procRemoveWindowSubclassAcr  = comctl32Acrylic.NewProc("RemoveWindowSubclass")
 	procDefSubclassProcAcr       = comctl32Acrylic.NewProc("DefSubclassProc")
+	procRtlGetVersionAcr         = ntdllAcrylic.NewProc("RtlGetVersion")
 
 	acrylicSubMu       sync.Mutex
 	acrylicStates      = map[uintptr]*acrylicHWNDState{}
 	acrylicSubclassPtr uintptr
+	winBuildOnce       sync.Once
+	winBuildNumber     uint32
 )
+
+type rtlOSVersionInfoW struct {
+	OSVersionInfoSize uint32
+	MajorVersion      uint32
+	MinorVersion      uint32
+	BuildNumber       uint32
+	PlatformID        uint32
+	CSDVersion        [128]uint16
+}
+
+func windowsBuildNumber() uint32 {
+	winBuildOnce.Do(func() {
+		if procRtlGetVersionAcr.Find() != nil {
+			return
+		}
+		var info rtlOSVersionInfoW
+		info.OSVersionInfoSize = uint32(unsafe.Sizeof(info))
+		r, _, _ := procRtlGetVersionAcr.Call(uintptr(unsafe.Pointer(&info)))
+		if r == 0 {
+			winBuildNumber = info.BuildNumber
+		}
+	})
+	return winBuildNumber
+}
 
 func init() {
 	acrylicSubclassPtr = syscall.NewCallback(acrylicKeepActiveSubclassProc)
@@ -50,8 +78,9 @@ const (
 	sizeMinimized     = 1
 	acrylicSubclassID = uintptr(0xA1C517)
 
-	dwmwaUseImmersiveDarkMode   = 20
-	dwmwaWindowCornerPreference = 33
+	dwmwaUseImmersiveDarkModeOld = 19
+	dwmwaUseImmersiveDarkMode    = 20
+	dwmwaWindowCornerPreference  = 33
 	dwmwcpRound                 = 2
 	dwmwaSystemBackdropType     = 38
 	dwmsbtNone                  = 1
@@ -147,14 +176,22 @@ func ApplyWindowAcrylic(hwnd uintptr, enabled bool) {
 		return
 	}
 
-	// Ensure DWM dark mode recipe so native Acrylic renders deep darkroom charcoal glass
+	// Ensure DWM dark mode recipe so native Acrylic/titlebar renders deep darkroom charcoal glass
+	// (tries attribute 20 for Win10 20H1+/Win11, then falls back to attribute 19 for Win10 1809–1909).
 	darkMode := uint32(1)
-	_, _, _ = procDwmSetWindowAttributeAcr.Call(
+	if hr, _, _ := procDwmSetWindowAttributeAcr.Call(
 		hwnd,
 		dwmwaUseImmersiveDarkMode,
 		uintptr(unsafe.Pointer(&darkMode)),
 		unsafe.Sizeof(darkMode),
-	)
+	); hr != 0 {
+		_, _, _ = procDwmSetWindowAttributeAcr.Call(
+			hwnd,
+			dwmwaUseImmersiveDarkModeOld,
+			uintptr(unsafe.Pointer(&darkMode)),
+			unsafe.Sizeof(darkMode),
+		)
+	}
 
 	// Preserve native Windows 11 rounded corners cleanly
 	cornerPref := uint32(dwmwcpRound)
@@ -165,7 +202,12 @@ func ApplyWindowAcrylic(hwnd uintptr, enabled bool) {
 		unsafe.Sizeof(cornerPref),
 	)
 
-	if enabled {
+	// Native DWM Dark Acrylic (DWMSBT_TRANSIENTWINDOW=3) is only supported on Windows 11 22H2+ (build >= 22621).
+	// On Windows 10 (< 22621), skip legacy SetWindowCompositionAttribute(ACCENT_ENABLE_ACRYLICBLURBEHIND)
+	// and the WM_NCACTIVATE subclass to avoid the well-known Windows 10 1903+ 10fps window-drag stutter!
+	isWin11Backdrop := windowsBuildNumber() >= 22621
+
+	if enabled && isWin11Backdrop {
 		st := getAcrylicState(hwnd, true)
 		acrylicSubMu.Lock()
 		st.enabled = true
@@ -174,8 +216,6 @@ func ApplyWindowAcrylic(hwnd uintptr, enabled bool) {
 			_, _, _ = procSetWindowSubclassAcr.Call(hwnd, acrylicSubclassPtr, acrylicSubclassID, 0)
 		}
 
-		// Try native Windows 11 DWM Dark Acrylic first WITHOUT touching legacy SetWindowCompositionAttribute
-		// (calling undocumented WCA on Windows 11 22H2+ disturbs DWM's live resize/minimize backdrop state).
 		backdrop := uint32(dwmsbtTransientWindow)
 		hr, _, _ := procDwmSetWindowAttributeAcr.Call(
 			hwnd,
@@ -188,21 +228,6 @@ func ApplyWindowAcrylic(hwnd uintptr, enabled bool) {
 				_, _, _ = procSendMessageWAcrylic.Call(hwnd, wmNCActivate, 1, ^uintptr(0))
 			}
 			return
-		}
-
-		// Legacy Windows 10 fallback when DWMWA_SYSTEMBACKDROP_TYPE is unsupported
-		policy := accentPolicy{
-			AccentState:   accentEnableAcrylicBlurBehind,
-			AccentFlags:   2,
-			GradientColor: 0x52181512,
-		}
-		data := windowCompositionAttribData{
-			Attrib: wcaAccentPolicy,
-			PvData: unsafe.Pointer(&policy),
-			CbData: unsafe.Sizeof(policy),
-		}
-		if err := procSetWindowCompositionAttr.Find(); err == nil {
-			_, _, _ = procSetWindowCompositionAttr.Call(hwnd, uintptr(unsafe.Pointer(&data)))
 		}
 		return
 	}

@@ -15,9 +15,35 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"unicode/utf16"
 )
+
+func readAppVersion() (str string, parts [4]uint16) {
+	str = "0.1.0"
+	parts = [4]uint16{0, 1, 0, 0}
+	data, err := os.ReadFile(filepath.Join("internal", "app", "state.go"))
+	if err != nil {
+		return str, parts
+	}
+	re := regexp.MustCompile(`Version\s*=\s*"([^"]+)"`)
+	m := re.FindSubmatch(data)
+	if len(m) < 2 {
+		return str, parts
+	}
+	str = strings.TrimSpace(string(m[1]))
+	clean := strings.SplitN(str, "-", 2)[0]
+	segs := strings.Split(clean, ".")
+	for i := 0; i < len(segs) && i < 4; i++ {
+		if n, err := strconv.Atoi(segs[i]); err == nil && n >= 0 && n <= 65535 {
+			parts[i] = uint16(n)
+		}
+	}
+	return str, parts
+}
 
 const embedIconSize = 256
 
@@ -149,7 +175,8 @@ func (n verNode) encode() []byte {
 }
 
 func buildVersionInfo() []byte {
-	v := [4]uint16{0, 1, 0, 0}
+	verStr, v := readAppVersion()
+	ver4 := fmt.Sprintf("%d.%d.%d.%d", v[0], v[1], v[2], v[3])
 	fixed := make([]byte, 52)
 	le := binary.LittleEndian
 	le.PutUint32(fixed[0:], 0xFEEF04BD)
@@ -177,12 +204,12 @@ func buildVersionInfo() []byte {
 		for _, kv := range [][2]string{
 			{"CompanyName", "aicsiy"},
 			{"FileDescription", l.desc},
-			{"FileVersion", "0.1.0.0"},
+			{"FileVersion", ver4},
 			{"InternalName", "aicsiy.exe"},
 			{"LegalCopyright", "Copyright (c) 2026 aicsiy"},
 			{"OriginalFilename", "aicsiy.exe"},
 			{"ProductName", "aicsiy"},
-			{"ProductVersion", "0.1.0"},
+			{"ProductVersion", verStr},
 			{"MyGoIdentifier", "dev.aicsiy.app"},
 		} {
 			text := utf16.Encode([]rune(kv[1] + "\x00"))
@@ -209,9 +236,11 @@ func buildVersionInfo() []byte {
 }
 
 func buildManifestXML() []byte {
-	return []byte(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+	_, v := readAppVersion()
+	ver4 := fmt.Sprintf("%d.%d.%d.%d", v[0], v[1], v[2], v[3])
+	return []byte(fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="dev.aicsiy.app" version="0.1.0.0" processorArchitecture="*"/>
+  <assemblyIdentity type="win32" name="dev.aicsiy.app" version="%s" processorArchitecture="*"/>
   <dependency>
     <dependentAssembly>
       <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
@@ -226,11 +255,12 @@ func buildManifestXML() []byte {
     <windowsSettings>
       <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
       <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
       <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
     </windowsSettings>
   </application>
 </assembly>
-`)
+`, ver4))
 }
 
 // buildWinResSyso builds a PE/COFF .syso object containing RT_ICON, RT_GROUP_ICON, RT_VERSION, and RT_MANIFEST.

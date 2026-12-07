@@ -36,7 +36,7 @@ var (
 	supportedImageExtsWin = []string{
 		".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".webp", ".bmp", ".dib", ".tif", ".tiff", ".gif", ".apng", ".svg",
 		".avif", ".heic", ".heif", ".jxl",
-		".exr", ".psd", ".dds", ".tga", ".ico", ".qoi", ".kra", ".jxr", ".wdp", ".hdp",
+		".exr", ".psd", ".dds", ".tga", ".ico", ".cur", ".qoi", ".kra", ".jxr", ".wdp", ".hdp",
 		".cr2", ".cr3", ".nef", ".arw", ".dng", ".raf", ".orf", ".rw2", ".pef",
 	}
 )
@@ -237,6 +237,9 @@ func RegisterFileAssociations() error {
 	if err := regSetString(hkeyCurrentUser, `Software\Classes\`+progID+`\shell\open\command`, "", cmd); err != nil {
 		return err
 	}
+	printCmd := fmt.Sprintf(`"%s" --print "%%1"`, exePath)
+	_ = regSetString(hkeyCurrentUser, `Software\Classes\`+progID+`\shell\print\command`, "", printCmd)
+	_ = regSetString(hkeyCurrentUser, `Software\Classes\`+progID+`\shell\printto\command`, "", `rundll32.exe shimgvw.dll,ImageView_PrintTo "%1" "%2"`)
 
 	// 2. Register Applications\<exeName> entry
 	exeName := filepath.Base(exePath)

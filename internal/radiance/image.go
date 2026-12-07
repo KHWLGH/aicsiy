@@ -108,6 +108,29 @@ func (im *Image) NRGBA64At(x, y int) color.NRGBA64 {
 	return color.NRGBA64{R: u16(r), G: u16(g), B: u16(b), A: u16(a)}
 }
 
+// ToSDRNRGBA tone-maps a linear HDR Image into a standard 8-bit straight-alpha sRGB *image.NRGBA
+// suitable for SDR-only OS targets such as Windows Desktop Wallpaper and the Photo Printing Wizard.
+func (im *Image) ToSDRNRGBA() *image.NRGBA {
+	if im == nil || im.W <= 0 || im.H <= 0 {
+		return image.NewNRGBA(image.Rectangle{})
+	}
+	out := image.NewNRGBA(image.Rect(0, 0, im.W, im.H))
+	for y := 0; y < im.H; y++ {
+		drow := out.Pix[y*out.Stride : y*out.Stride+im.W*4]
+		base := y * im.W
+		for x := 0; x < im.W; x++ {
+			r, g, b, a := im.Straight(base + x)
+			r, g, b = SDR(r, g, b)
+			o := x * 4
+			drow[o+0] = uint8(min(max(math.Round(r*255.0), 0), 255))
+			drow[o+1] = uint8(min(max(math.Round(g*255.0), 0), 255))
+			drow[o+2] = uint8(min(max(math.Round(b*255.0), 0), 255))
+			drow[o+3] = uint8(min(max(math.Round(a*255.0), 0), 255))
+		}
+	}
+	return out
+}
+
 const (
 	m1 = 2610.0 / 16384
 	m2 = 2523.0 / 32

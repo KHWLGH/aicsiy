@@ -12,6 +12,7 @@ import (
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
 	"aicsiy/internal/platform"
+	"aicsiy/internal/radiance"
 
 	myui "github.com/egoist/mygo/ui"
 )
@@ -116,8 +117,10 @@ func (a *AppUI) setCurrentAsWallpaper(c *myui.Context) {
 	}
 	tr := a.tr()
 	ext := strings.ToLower(filepath.Ext(cur))
+	_, asset, _ := a.State.CurrentAsset()
+	needsSDRConvert := asset != nil && (asset.IsHDR() || strings.Contains(strings.ToUpper(asset.ColorProfile), "CMYK"))
 	nativeWallpaper := ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp"
-	if nativeWallpaper && !a.hasUnsavedEdits() {
+	if nativeWallpaper && !needsSDRConvert && !a.hasUnsavedEdits() {
 		if err := ex.SetWallpaper(cur); err != nil {
 			a.toastError(c, tr.ToastWallpaperFail+err.Error())
 			return
@@ -127,7 +130,7 @@ func (a *AppUI) setCurrentAsWallpaper(c *myui.Context) {
 		}
 		return
 	}
-	// Convert WebP/HEIC/AVIF/RAW/EXR/edited images to a persistent PNG in config dir before applying wallpaper.
+	// Convert WebP/HEIC/AVIF/RAW/EXR/HDR/CMYK/edited images to an 8-bit sRGB PNG in config dir before applying wallpaper.
 	recipe := a.Recipe
 	rot90 := a.editRotation90
 	anns := a.Annotations.Clone().Items
@@ -138,8 +141,11 @@ func (a *AppUI) setCurrentAsWallpaper(c *myui.Context) {
 			a.pushToastError(tr.ToastWallpaperFail + err.Error())
 			return
 		}
-		outImg := editor.RenderEdited(src, recipe, rot90, anns)
-		pngData, err := editor.EncodeBytes(outImg, ".png")
+		outImg := editor.RenderOutput(src, recipe, rot90, anns)
+		if hdrImg, ok := outImg.(*radiance.Image); ok {
+			outImg = hdrImg.ToSDRNRGBA()
+		}
+		pngData, err := editor.EncodeBytes(editor.RenderEdited(outImg, editor.Recipe{}, 0, nil), ".png")
 		if err != nil {
 			a.pushToastError(tr.ToastWallpaperFail + err.Error())
 			return
@@ -167,8 +173,10 @@ func (a *AppUI) printCurrentImage(c *myui.Context) {
 	}
 	tr := a.tr()
 	ext := strings.ToLower(filepath.Ext(cur))
+	_, asset, _ := a.State.CurrentAsset()
+	needsSDRConvert := asset != nil && (asset.IsHDR() || strings.Contains(strings.ToUpper(asset.ColorProfile), "CMYK"))
 	nativePrint := ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp" || ext == ".tif" || ext == ".tiff"
-	if nativePrint && !a.hasUnsavedEdits() {
+	if nativePrint && !needsSDRConvert && !a.hasUnsavedEdits() {
 		if err := ex.PrintFile(cur); err != nil {
 			a.toastError(c, tr.ToastPrintFailed+err.Error())
 			return
@@ -188,13 +196,16 @@ func (a *AppUI) printCurrentImage(c *myui.Context) {
 			a.pushToastError(tr.ToastPrintFailed + err.Error())
 			return
 		}
-		outImg := editor.RenderEdited(src, recipe, rot90, anns)
-		pngData, err := editor.EncodeBytes(outImg, ".png")
+		outImg := editor.RenderOutput(src, recipe, rot90, anns)
+		if hdrImg, ok := outImg.(*radiance.Image); ok {
+			outImg = hdrImg.ToSDRNRGBA()
+		}
+		pngData, err := editor.EncodeBytes(editor.RenderEdited(outImg, editor.Recipe{}, 0, nil), ".png")
 		if err != nil {
 			a.pushToastError(tr.ToastPrintFailed + err.Error())
 			return
 		}
-		pruneOldPrintTemps(2 * time.Hour)
+		PruneOldPrintTemps(2 * time.Hour)
 		tmpFile, err := os.CreateTemp("", "aicsiy-print-*.png")
 		if err != nil {
 			a.pushToastError(tr.ToastPrintFailed + err.Error())
@@ -221,7 +232,8 @@ func (a *AppUI) printCurrentImage(c *myui.Context) {
 	}()
 }
 
-func pruneOldPrintTemps(maxAge time.Duration) {
+// PruneOldPrintTemps removes temporary print PNG files older than maxAge from os.TempDir().
+func PruneOldPrintTemps(maxAge time.Duration) {
 	entries, err := os.ReadDir(os.TempDir())
 	if err != nil {
 		return

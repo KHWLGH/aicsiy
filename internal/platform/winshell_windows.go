@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -86,10 +87,18 @@ func CopyFilesToClipboard(paths []string) error {
 	_, _, _ = procRtlMoveMemory.Call(ptr+hdrSize, uintptr(unsafe.Pointer(&utf16Payload[0])), uintptr(len(utf16Payload))*2)
 	procGlobalUnlock.Call(hMem)
 
-	ok, _, err := procOpenClipboard.Call(0)
-	if ok == 0 {
+	var openOK uintptr
+	var openErr error
+	for attempt := 0; attempt < 6; attempt++ {
+		openOK, _, openErr = procOpenClipboard.Call(0)
+		if openOK != 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if openOK == 0 {
 		procGlobalFree.Call(hMem)
-		return fmt.Errorf("OpenClipboard failed: %w", err)
+		return fmt.Errorf("OpenClipboard failed: %w", openErr)
 	}
 	defer procCloseClipboard.Call()
 	procEmptyClipboard.Call()
@@ -149,7 +158,11 @@ func PrintImageFile(imagePath string) error {
 	// Fallback to Windows Photo Printing Wizard with the system default printer name.
 	if printer := defaultWindowsPrinter(); printer != "" {
 		cmd := exec.Command("rundll32.exe", "shimgvw.dll,ImageView_PrintTo", abs, printer)
-		return cmd.Start()
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		go func() { _ = cmd.Wait() }()
+		return nil
 	}
 	return fmt.Errorf("no Windows print handler or default printer available")
 }
@@ -199,7 +212,11 @@ func ShowOpenWithDialog(hwnd uintptr, imagePath string) error {
 		}
 	}
 	cmd := exec.Command("rundll32.exe", "shell32.dll,OpenAs_RunDLL", abs)
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 // OpenDefaultAppsSettings opens Windows Settings -> Apps -> Default apps so users can assign aicsiy in one place.
