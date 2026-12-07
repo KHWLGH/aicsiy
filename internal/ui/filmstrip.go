@@ -263,23 +263,55 @@ func (a *AppUI) buildZoomMinimap(
 	})
 
 	rot90 := ((st.Viewport.Rotation90 % 360) + 360) % 360
+	flipH := st.Viewport.FlipH
+	flipV := st.Viewport.FlipV
+	visCrop := a.Recipe.EffectiveCropBase()
+	cropInMinimap := st.Mode == app.ModeAnnotate && !visCrop.IsFull()
 	nav.Draw(func(p *myui.Painter, r myui.Rect) {
 		a.drawFloatingGlassPanel(p, r, 11)
 		inner := myui.Rect{X: r.X + 5, Y: r.Y + 5, W: mapW, H: mapH}
 		p.Clip(inner, 6, func() {
-			if rot90 != 0 {
-				cx := inner.X + inner.W*0.5
-				cy := inner.Y + inner.H*0.5
-				unrotW, unrotH := inner.W, inner.H
+			drawRect := inner
+			if cropInMinimap {
+				cw := float32(max(visCrop.Width(), 1e-4))
+				ch := float32(max(visCrop.Height(), 1e-4))
+				fullW := inner.W / cw
+				fullH := inner.H / ch
+				drawRect = myui.Rect{
+					X: inner.X - float32(visCrop.Left)*fullW,
+					Y: inner.Y - float32(visCrop.Top)*fullH,
+					W: fullW,
+					H: fullH,
+				}
+			}
+			if rot90 != 0 || flipH || flipV {
+				cx := drawRect.X + drawRect.W*0.5
+				cy := drawRect.Y + drawRect.H*0.5
+				unrotW, unrotH := drawRect.W, drawRect.H
 				if rot90 == 90 || rot90 == 270 {
-					unrotW, unrotH = inner.H, inner.W
+					unrotW, unrotH = drawRect.H, drawRect.W
 				}
 				unrotRect := myui.Rect{X: cx - unrotW*0.5, Y: cy - unrotH*0.5, W: unrotW, H: unrotH}
-				p.Transform(myui.Rotation(float32(rot90)), cx, cy, func() {
+				sx, sy := float32(1), float32(1)
+				if flipH {
+					sx = -1
+				}
+				if flipV {
+					sy = -1
+				}
+				var tr myui.Transform
+				if rot90 != 0 && (flipH || flipV) {
+					tr = myui.Rotation(float32(rot90)).Then(myui.Scaling(sx, sy))
+				} else if rot90 != 0 {
+					tr = myui.Rotation(float32(rot90))
+				} else {
+					tr = myui.Scaling(sx, sy)
+				}
+				p.Transform(tr, cx, cy, func() {
 					p.Image(bmp, unrotRect, myui.FillBox)
 				})
 			} else {
-				p.Image(bmp, inner, myui.FillBox)
+				p.Image(bmp, drawRect, myui.FillBox)
 			}
 
 			// Compute visible stage viewport rectangle in normalized [0..1] image coords

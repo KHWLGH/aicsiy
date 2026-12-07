@@ -38,6 +38,7 @@ func (a *AppUI) openRenameModal() {
 	a.renameDraft = stem
 	a.renameExt = ext
 	a.renameErr = ""
+	a.renameInputHandle.SelectAll()
 }
 
 func (a *AppUI) submitRename(c *myui.Context) {
@@ -70,11 +71,22 @@ func (a *AppUI) requestTrashCurrent(c *myui.Context) {
 	if cur == "" || a.State.Host == nil {
 		return
 	}
+	a.confirmPermDelete = false
 	if a.State.Settings.ConfirmDelete {
 		a.confirmDeleteOpen = true
 		return
 	}
 	a.trashCurrentImage(c)
+}
+
+func (a *AppUI) requestPermDeleteCurrent(_ *myui.Context) {
+	cur := a.State.Playlist.Current()
+	if cur == "" || a.State.Host == nil {
+		return
+	}
+	// Permanent deletion always shows an explicit danger confirmation modal.
+	a.confirmPermDelete = true
+	a.confirmDeleteOpen = true
 }
 
 func (a *AppUI) copyCurrentFileToClipboard(c *myui.Context) {
@@ -292,6 +304,7 @@ func (a *AppUI) buildRenameModal(c *myui.Context) {
 					Radius(9).Background(myui.RGBA(0, 0, 0, 0.28)).Border(1, ColorAccentBorder)
 				inpWrap.Children(func() {
 					inp := myui.TextInputBase(c.Key("rename-text-input"), &a.renameDraft).
+						Bind(&a.renameInputHandle).
 						Grow(1).MinWidth(0).AutoFocus().FontSize(13).Padding(0).
 						Background(myui.Transparent).Border(0, myui.Transparent).
 						FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
@@ -342,6 +355,15 @@ func (a *AppUI) buildConfirmDeleteModal(c *myui.Context) {
 	tr := a.tr()
 	winW, _ := c.Size()
 	name := filepath.Base(a.State.Playlist.Current())
+	perm := a.confirmPermDelete
+	title := tr.ConfirmDeleteTitle
+	desc := fmt.Sprintf(tr.ConfirmDeleteDescFmt, name)
+	confirmLbl := tr.ConfirmDeleteBtn
+	if perm {
+		title = tr.PermDeleteTitle
+		desc = fmt.Sprintf(tr.PermDeleteDescFmt, name)
+		confirmLbl = tr.PermDeleteConfirm
+	}
 
 	myui.Overlay(c, func() {
 		backdrop := myui.Column(c.Key("del-confirm-backdrop")).
@@ -358,41 +380,53 @@ func (a *AppUI) buildConfirmDeleteModal(c *myui.Context) {
 					Enter:    &myui.Motion{Y: 6},
 				}).
 				Role(myui.RoleDialog).
-				Label(tr.ConfirmDeleteTitle)
+				Label(title)
 			a.styleFloatingMenuPanel(panel, 16)
 
 			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
 				a.confirmDeleteOpen = false
+				a.confirmPermDelete = false
 				return
 			}
 			if backdrop.OverlayShortcut(0, myui.KeyEnter) {
 				a.confirmDeleteOpen = false
-				a.trashCurrentImage(c)
+				a.confirmPermDelete = false
+				if perm {
+					a.permDeleteCurrentImage(c)
+				} else {
+					a.trashCurrentImage(c)
+				}
 				return
 			}
 
 			panel.Children(func() {
-				myui.Text(c, tr.ConfirmDeleteTitle).FontSize(14.5).Bold().TextColor(ColorTextPrimary)
-				myui.Text(c, fmt.Sprintf(tr.ConfirmDeleteDescFmt, name)).FontSize(12).TextColor(ColorTextSecondary)
+				myui.Text(c, title).FontSize(14.5).Bold().TextColor(ColorTextPrimary)
+				myui.Text(c, desc).FontSize(12).TextColor(ColorTextSecondary)
 
 				myui.Row(c).FillWidth().Justify(myui.End).Gap(8).Children(func() {
 					cancelBtn := settingsNeutralBtn(c, "del-cancel", nil, tr.CancelBtn, 32)
 					if cancelBtn.Clicked() {
 						a.confirmDeleteOpen = false
+						a.confirmPermDelete = false
 					}
 					delBtn := myui.Box(c.Key("del-ok")).
 						Height(32).Padding(0, 16).Center().Radius(8).
 						Background(myui.RGBA(239, 68, 68, 0.24)).Border(1, myui.RGBA(248, 113, 113, 0.55)).
-						Cursor(myui.CursorPointer).Label(tr.ConfirmDeleteBtn)
+						Cursor(myui.CursorPointer).Label(confirmLbl)
 					if delBtn.Hovered() {
 						delBtn.Background(myui.RGBA(239, 68, 68, 0.36))
 					}
 					delBtn.Children(func() {
-						myui.Text(c, tr.ConfirmDeleteBtn).FontSize(12).FontWeight(600).TextColor(ColorDangerText).NoWrap()
+						myui.Text(c, confirmLbl).FontSize(12).FontWeight(600).TextColor(ColorDangerText).NoWrap()
 					})
 					if delBtn.Clicked() {
 						a.confirmDeleteOpen = false
-						a.trashCurrentImage(c)
+						a.confirmPermDelete = false
+						if perm {
+							a.permDeleteCurrentImage(c)
+						} else {
+							a.trashCurrentImage(c)
+						}
 					}
 				})
 			})

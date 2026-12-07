@@ -188,16 +188,40 @@ func (w *DirWatcher) pollOnce() {
 			mod := info.ModTime().UnixNano()
 			sz := info.Size()
 			if (mod != prevFileMod || sz != prevFileSz) && prevFileMod != 0 {
-				now := time.Now()
-				w.mu.Lock()
-				suppressed := w.isSuppressedLocked(active, now)
-				if w.activeFile == active {
-					w.fileModNano = mod
-					w.fileSize = sz
+				// Debounce external writes (250ms settle window, up to 2 checks) so half-written saves
+				// from Photoshop / Snipaste / scripts finish flushing before ReloadCurrentFile runs.
+				settledMod, settledSz := mod, sz
+				settled := true
+				for attempt := 0; attempt < 2; attempt++ {
+					select {
+					case <-w.stopCh:
+						return
+					case <-time.After(250 * time.Millisecond):
+					}
+					info2, err2 := os.Stat(active)
+					if err2 != nil {
+						settled = false
+						break
+					}
+					m2 := info2.ModTime().UnixNano()
+					s2 := info2.Size()
+					if m2 == settledMod && s2 == settledSz {
+						break
+					}
+					settledMod, settledSz = m2, s2
 				}
-				w.mu.Unlock()
-				if !suppressed {
-					fileEdited = true
+				if settled {
+					now := time.Now()
+					w.mu.Lock()
+					suppressed := w.isSuppressedLocked(active, now)
+					if w.activeFile == active {
+						w.fileModNano = settledMod
+						w.fileSize = settledSz
+					}
+					w.mu.Unlock()
+					if !suppressed {
+						fileEdited = true
+					}
 				}
 			}
 		} else if os.IsNotExist(err) && prevFileMod != 0 {

@@ -119,6 +119,11 @@ func (a *AppUI) buildStageContextMenu(
 				st.Host.ShowInFolder(curPath)
 			}
 		}
+		if curPath != "" && !app.IsTempClipboardPath(curPath) {
+			if ctxMenuItem(c, menu.Item(), IconEditPen, tr.MenuRenameFile, a.scLabel(app.ShortcutRenameFile), false, false).Clicked() {
+				a.openRenameModal()
+			}
+		}
 		a.buildMoreSystemSubmenu(c, menu)
 
 		ctxMenuSep(c)
@@ -129,6 +134,9 @@ func (a *AppUI) buildStageContextMenu(
 		}
 		if ctxMenuItem(c, menu.Item(), IconTrash, tr.MenuMoveToTrash, a.scLabel(app.ShortcutTrashFile), false, true).Clicked() {
 			a.requestTrashCurrent(c)
+		}
+		if ctxMenuItem(c, menu.Item(), IconTrash, tr.MenuPermDelete, a.scLabel(app.ShortcutPermDelete), false, true).Clicked() {
+			a.requestPermDeleteCurrent(c)
 		}
 	})
 }

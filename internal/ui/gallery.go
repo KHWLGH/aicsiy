@@ -81,6 +81,7 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 		}
 		a.gallerySelected = idx
 		a.galleryPage = idx / galleryPageSize
+		a.galleryScrollNeed = true
 	}
 
 	setPage := func(page int) {
@@ -136,6 +137,19 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 							target := matches[a.gallerySelected].Index
 							st.GalleryOpen = false
 							st.JumpTo(target)
+						case myui.KeyDelete:
+							target := matches[a.gallerySelected].Index
+							st.JumpTo(target)
+							if ev.Mods&myui.Shift != 0 {
+								a.requestPermDeleteCurrent(c)
+							} else {
+								a.requestTrashCurrent(c)
+							}
+						case myui.KeyF2:
+							target := matches[a.gallerySelected].Index
+							st.GalleryOpen = false
+							st.JumpTo(target)
+							a.openRenameModal()
 						}
 					}
 				})
@@ -174,6 +188,22 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 								target := matches[a.gallerySelected].Index
 								st.GalleryOpen = false
 								st.JumpTo(target)
+							}
+							if a.galleryQuery != "" {
+								clr := myui.Box(c.Key("gallery-search-clr")).
+									Size(18, 18).Radius(9).Center().Shrink(0).
+									Cursor(myui.CursorPointer).Label(tr.CancelBtn)
+								if clr.Hovered() {
+									clr.Background(ColorPillHover)
+								}
+								clr.Children(func() {
+									myui.Icon(c, IconWinClose).Size(9, 9).TextColor(ColorTextMuted)
+								})
+								if clr.Clicked() {
+									a.galleryQuery = ""
+									a.galleryPage = 0
+									a.gallerySelected = 0
+								}
 							}
 						})
 						if a.galleryQuery != prevQuery {
@@ -274,6 +304,33 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 							if dirBtn.Clicked() {
 								st.SetSort(st.Settings.SortMode, !st.Settings.SortDesc)
 							}
+						} else {
+							// Narrow-window compact sort cycle pill + direction toggle
+							curSortLbl := tr.SortByName
+							switch st.Settings.SortMode {
+							case app.SortByModTime:
+								curSortLbl = tr.SortByModTime
+							case app.SortBySize:
+								curSortLbl = tr.SortBySize
+							case app.SortByType:
+								curSortLbl = tr.SortByType
+							}
+							dirSym := "↑"
+							if st.Settings.SortDesc {
+								dirSym = "↓"
+							}
+							cycBtn := myui.Row(c.Key("gallery-sort-compact")).
+								Height(28).Padding(0, 8).Gap(4).AlignItems(myui.Center).Shrink(0).
+								Cursor(myui.CursorPointer).Label(curSortLbl)
+							StyleSubtleBtn(cycBtn, 7, false, cycBtn.Hovered())
+							cycBtn.Children(func() {
+								myui.Text(c, curSortLbl).FontSize(11).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
+								myui.Text(c, dirSym).FontSize(11).Font(FontMono).Bold().TextColor(ColorTextSecondary).NoWrap()
+							})
+							if cycBtn.Clicked() {
+								nextMode := app.SortMode((int(st.Settings.SortMode) + 1) % 4)
+								st.SetSort(nextMode, nextMode == app.SortByModTime || nextMode == app.SortBySize)
+							}
 						}
 
 						closeBtn := myui.Box(c.Key("gallery-close")).
@@ -332,12 +389,18 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 										card.Background(myui.RGBA(255, 255, 255, 0.035)).Border(1, myui.RGBA(255, 255, 255, 0.06))
 									}
 
+									if isSel && a.galleryScrollNeed {
+										card.ScrollIntoView()
+										a.galleryScrollNeed = false
+									}
+
 									bmp := a.thumbStore.Bitmap(m.Path)
 									card.Children(func() {
 										thumbBox := myui.Box(c).FillWidth().Height(tileW * 0.72).Radius(7)
 										thumbBox.Draw(func(p *myui.Painter, rect myui.Rect) {
 											if bmp != nil {
 												p.Clip(rect, 7, func() {
+													a.drawInBoundsAlphaGrid(p, rect)
 													p.Image(bmp, rect, myui.Cover)
 												})
 											} else {

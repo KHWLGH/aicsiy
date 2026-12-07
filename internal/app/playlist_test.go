@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -184,5 +185,49 @@ func TestOpenPathsFastAsyncHydration(t *testing.T) {
 	}
 	if !st.NextImage() || st.Playlist.Current() != paths[5] {
 		t.Fatalf("NextImage() after hydration -> %q, want %q", st.Playlist.Current(), paths[5])
+	}
+}
+
+func TestPlaylistLogicalSortOpenListExpandAndFilterCache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Windows Explorer Pinyin collation: 安徽 (A) < 北京 (B) < 上海 (S)
+		if !NaturalLess("安徽.png", "北京.png") || !NaturalLess("北京.png", "上海.png") {
+			t.Fatalf("expected Windows Explorer Pinyin sort order 安徽 < 北京 < 上海")
+		}
+	}
+
+	root := t.TempDir()
+	sub := filepath.Join(root, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p1 := filepath.Join(root, "a.png")
+	p2 := filepath.Join(sub, "b.jpg")
+	pTxt := filepath.Join(root, "notes.txt")
+	for _, f := range []string{p1, p2, pTxt} {
+		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pl := NewPlaylist()
+	pl.SetSort(SortByName, true) // Descending
+	first := pl.OpenList([]string{p1, pTxt, sub, p1})
+	if pl.Len() != 2 {
+		t.Fatalf("OpenList should expand folders, dedup, and filter non-images: got len=%d files=%v", pl.Len(), pl.Files())
+	}
+	if filepath.Base(first) != "b.jpg" {
+		t.Fatalf("OpenList should honor SortDesc (b.jpg before a.png), got %q", first)
+	}
+
+	m1 := pl.Filter("b")
+	m2 := pl.Filter("b")
+	if len(m1) != 1 || len(m2) != 1 || m1[0].Path != p2 {
+		t.Fatalf("cached Filter mismatch: %+v / %+v", m1, m2)
+	}
+	// RemovePath must invalidate filter cache and update index cleanly.
+	cur, hasMore, activeRemoved := pl.RemovePath(p2)
+	if !hasMore || !activeRemoved || cur != p1 || len(pl.Filter("b")) != 0 {
+		t.Fatalf("RemovePath failed: cur=%q hasMore=%v activeRemoved=%v filter=%v", cur, hasMore, activeRemoved, pl.Filter("b"))
 	}
 }

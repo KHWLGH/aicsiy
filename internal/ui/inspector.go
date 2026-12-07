@@ -5,6 +5,7 @@ import (
 	"math"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/i18n"
@@ -133,10 +134,14 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 				}
 				bitBadge := fmt.Sprintf("%d-bit", asset.BitDepth)
 				if asset.IsHDR() {
-					colorSpace = "HDR"
-				}
-				if len(asset.Warnings) > 0 {
-					badge = asset.Warnings[0]
+					if !strings.Contains(strings.ToUpper(colorSpace), "HDR") {
+						colorSpace = colorSpace + " · HDR"
+					}
+					if asset.BitDepth <= 8 {
+						bitBadge = "HDR FP16"
+					} else {
+						bitBadge = fmt.Sprintf("%d-bit HDR", asset.BitDepth)
+					}
 				}
 
 				bppBadge := ""
@@ -144,7 +149,16 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 					bpp := float64(asset.FileSize*8) / float64(totalPx)
 					bppBadge = fmt.Sprintf("%.1f bpp", bpp)
 				}
-				vramStr := FormatFileSize(totalPx * 4)
+				vramBytesPerPx := int64(4)
+				vramFmt := "RGBA8"
+				if asset.IsHDR() {
+					vramBytesPerPx = 8
+					vramFmt = "RGBA16F"
+				} else if asset.BitDepth > 8 {
+					vramBytesPerPx = 8
+					vramFmt = "RGBA16U"
+				}
+				vramStr := FormatFileSize(totalPx * vramBytesPerPx)
 
 				// Row 1: Resolution + Megapixels
 				myui.Row(c).FillWidth().Gap(7).Children(func() {
@@ -161,7 +175,11 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 
 				// Row 2: Format + Color Space
 				myui.Row(c).FillWidth().Gap(7).Children(func() {
-					bentoSpecCard(c, cardPad, "meta-fmt", tr.SpecFormat, asset.FormatLabel, badge, tr.CopyFilenameTip, func() {
+					fmtTip := tr.CopyFilenameTip
+					if len(asset.Warnings) > 0 {
+						fmtTip = strings.Join(asset.Warnings, " · ") + "\n" + tr.CopyFilenameTip
+					}
+					bentoSpecCard(c, cardPad, "meta-fmt", tr.SpecFormat, asset.FormatLabel, badge, fmtTip, func() {
 						name := filepath.Base(curPath)
 						c.WriteClipboard(name)
 						c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, name))
@@ -179,7 +197,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 						c.WriteClipboard(sizeStr)
 						c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, sizeStr))
 					})
-					bentoSpecCard(c, cardPad, "meta-vram", tr.SpecMemory, vramStr, "RGBA8", tr.ClickCopyValueTip, func() {
+					bentoSpecCard(c, cardPad, "meta-vram", tr.SpecMemory, vramStr, vramFmt, tr.ClickCopyValueTip, func() {
 						c.WriteClipboard(vramStr)
 						c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, vramStr))
 					})

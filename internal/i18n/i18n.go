@@ -725,6 +725,15 @@ type Strings struct {
 	ScFitWidth               string
 	ScLockZoom               string
 	ScAlphaGridMode          string
+	ScPermDelete             string
+	PermDeleteTitle          string
+	PermDeleteDescFmt        string
+	PermDeleteConfirm        string
+	ToastPermDeletedFmt      string
+	ToastPermDelFail         string
+	MenuPermDelete           string
+	DragOutTip               string
+	TextMultilineHint        string
 }
 
 var zhStrings = Strings{
@@ -1384,6 +1393,15 @@ var zhStrings = Strings{
 	ScFitWidth:               "适应宽度（长图阅读）",
 	ScLockZoom:               "切图锁定缩放与位置",
 	ScAlphaGridMode:          "切换浅色 / 深色棋盘格",
+	ScPermDelete:             "永久删除图片（跳过回收站）",
+	PermDeleteTitle:          "永久删除此图片？",
+	PermDeleteDescFmt:        "将直接从磁盘永久删除 %s，无法从回收站恢复。",
+	PermDeleteConfirm:        "永久删除",
+	ToastPermDeletedFmt:      "已永久删除 %s",
+	ToastPermDelFail:         "永久删除失败：",
+	MenuPermDelete:           "永久删除...",
+	DragOutTip:               "按住拖拽可拖出到其他应用或文件夹",
+	TextMultilineHint:        "Enter 确认 · Shift+Enter 换行",
 }
 
 var enStrings = Strings{
@@ -2043,6 +2061,15 @@ var enStrings = Strings{
 	ScFitWidth:               "Fit Width (Long Image)",
 	ScLockZoom:               "Lock Zoom & Pan on Switch",
 	ScAlphaGridMode:          "Toggle Light / Dark Alpha Grid",
+	ScPermDelete:             "Permanently Delete Image (Skip Trash)",
+	PermDeleteTitle:          "Permanently Delete Image?",
+	PermDeleteDescFmt:        "Permanently delete %s from disk? This cannot be undone.",
+	PermDeleteConfirm:        "Delete Permanently",
+	ToastPermDeletedFmt:      "Permanently deleted %s",
+	ToastPermDelFail:         "Permanent delete failed: ",
+	MenuPermDelete:           "Delete Permanently...",
+	DragOutTip:               "Drag out to share with apps or folders",
+	TextMultilineHint:        "Enter to commit · Shift+Enter for newline",
 }
 
 // Get returns the full localized string table for lang.

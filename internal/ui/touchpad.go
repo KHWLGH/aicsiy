@@ -23,9 +23,10 @@ const scrollAccumIdle = 400 * time.Millisecond
 type TouchpadState struct {
 	lastPrecise time.Time
 
-	filmstrip scrollAccum
-	dial      scrollAccum
-	zoomPill  scrollAccum
+	filmstrip  scrollAccum
+	dial       scrollAccum
+	zoomPill   scrollAccum
+	stageSwipe scrollAccum
 }
 
 // normalizeScroll marks whole-notch scroll events that arrive inside an ongoing touchpad gesture as

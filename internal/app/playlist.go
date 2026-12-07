@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+
+	"aicsiy/internal/platform"
 )
 
 var supportedExts = map[string]bool{
@@ -102,6 +104,11 @@ const (
 	SortByType                    // File extension, then natural name
 )
 
+type fileMeta struct {
+	modUnix int64
+	size    int64
+}
+
 type fileSortEntry struct {
 	full    string
 	base    string
@@ -114,10 +121,22 @@ type fileSortEntry struct {
 type Playlist struct {
 	dir          string
 	files        []string
+	meta         map[string]fileMeta
 	index        int
 	sortMode     SortMode
 	sortDesc     bool
 	explicitList bool
+	gen          uint64
+
+	filterGen   uint64
+	filterQuery string
+	filterCache []FilterMatch
+}
+
+// PlaylistSnapshot carries a pre-scanned file list and cached file metadata from a background scan.
+type PlaylistSnapshot struct {
+	Files []string
+	Meta  map[string]fileMeta
 }
 
 // PlaylistScanConfig is an immutable snapshot used to scan/refresh a playlist off the UI thread.
@@ -160,6 +179,7 @@ func (p *Playlist) SortMode() SortMode { return p.sortMode }
 func (p *Playlist) SortDesc() bool { return p.sortDesc }
 
 // SetSort updates the sort order and re-sorts the current playlist while keeping the active image selected.
+// Uses cached fileMeta populated during directory scans so sorting 10k+ images never blocks the UI thread on os.Stat.
 func (p *Playlist) SetSort(mode SortMode, desc bool) {
 	if mode > SortByType {
 		mode = SortByName
@@ -180,9 +200,16 @@ func (p *Playlist) SetSort(mode SortMode, desc bool) {
 			ext:  strings.ToLower(filepath.Ext(base)),
 		}
 		if needStat {
-			if info, err := os.Stat(full); err == nil {
+			if fm, ok := p.meta[full]; ok {
+				it.modUnix = fm.modUnix
+				it.size = fm.size
+			} else if info, err := os.Stat(full); err == nil {
 				it.modUnix = info.ModTime().UnixNano()
 				it.size = info.Size()
+				if p.meta == nil {
+					p.meta = make(map[string]fileMeta, len(p.files))
+				}
+				p.meta[full] = fileMeta{modUnix: it.modUnix, size: it.size}
 			}
 		}
 		items[i] = it
@@ -194,6 +221,7 @@ func (p *Playlist) SetSort(mode SortMode, desc bool) {
 			p.index = i
 		}
 	}
+	p.gen++
 }
 
 func sortPlaylistEntries(items []fileSortEntry, mode SortMode, desc bool) {
@@ -262,13 +290,13 @@ func (p *Playlist) Open(target string) (string, error) {
 	}
 
 	items := make([]fileSortEntry, 0, len(entries))
+	meta := make(map[string]fileMeta, len(entries))
 	selectedBase := filepath.Base(selected)
 	selectedFound := false
 	dirPrefix := dir
 	if !strings.HasSuffix(dirPrefix, string(os.PathSeparator)) {
 		dirPrefix += string(os.PathSeparator)
 	}
-	needStat := p.sortMode == SortByModTime || p.sortMode == SortBySize
 
 	for _, e := range entries {
 		if e.IsDir() {
@@ -286,11 +314,10 @@ func (p *Playlist) Open(target string) (string, error) {
 				base: name,
 				ext:  strings.ToLower(filepath.Ext(name)),
 			}
-			if needStat {
-				if fi, err := e.Info(); err == nil {
-					it.modUnix = fi.ModTime().UnixNano()
-					it.size = fi.Size()
-				}
+			if fi, err := e.Info(); err == nil {
+				it.modUnix = fi.ModTime().UnixNano()
+				it.size = fi.Size()
+				meta[full] = fileMeta{modUnix: it.modUnix, size: it.size}
 			}
 			items = append(items, it)
 			if isSelected {
@@ -301,11 +328,10 @@ func (p *Playlist) Open(target string) (string, error) {
 
 	if selected != "" && !selectedFound {
 		it := fileSortEntry{full: selected, base: selectedBase, ext: strings.ToLower(filepath.Ext(selectedBase))}
-		if needStat {
-			if fi, err := os.Stat(selected); err == nil {
-				it.modUnix = fi.ModTime().UnixNano()
-				it.size = fi.Size()
-			}
+		if fi, err := os.Stat(selected); err == nil {
+			it.modUnix = fi.ModTime().UnixNano()
+			it.size = fi.Size()
+			meta[selected] = fileMeta{modUnix: it.modUnix, size: it.size}
 		}
 		items = append(items, it)
 	}
@@ -326,7 +352,9 @@ func (p *Playlist) Open(target string) (string, error) {
 	}
 	p.dir = dir
 	p.files = files
+	p.meta = meta
 	p.explicitList = false
+	p.gen++
 	return p.files[p.index], nil
 }
 
@@ -338,8 +366,10 @@ func (p *Playlist) OpenSingle(abs string) {
 	}
 	p.dir = filepath.Dir(abs)
 	p.files = []string{abs}
+	p.meta = nil
 	p.index = 0
 	p.explicitList = false
+	p.gen++
 }
 
 // Adopt replaces the playlist contents with scanned while preserving the active file selection.
@@ -349,38 +379,42 @@ func (p *Playlist) Adopt(scanned *Playlist) {
 	}
 	p.dir = scanned.dir
 	p.files = scanned.files
+	p.meta = scanned.meta
 	p.index = scanned.index
 	p.sortMode = scanned.sortMode
 	p.sortDesc = scanned.sortDesc
 	p.explicitList = scanned.explicitList
+	p.gen++
 }
 
 // ScanDirectorySnapshot scans disk completely off the UI thread using cfg and returns the refreshed file list.
 // When cfg.ExplicitList is true (e.g. multi-selected dropped files), it only prunes deleted files instead
 // of overwriting the user's curated selection with the entire parent folder.
-func ScanDirectorySnapshot(cfg PlaylistScanConfig) ([]string, bool) {
+func ScanDirectorySnapshot(cfg PlaylistScanConfig) (PlaylistSnapshot, bool) {
 	if cfg.ExplicitList {
 		kept := make([]string, 0, len(cfg.Files))
+		meta := make(map[string]fileMeta, len(cfg.Files))
 		for _, f := range cfg.Files {
-			if _, err := os.Stat(f); err == nil {
+			if info, err := os.Stat(f); err == nil {
 				kept = append(kept, f)
+				meta[f] = fileMeta{modUnix: info.ModTime().UnixNano(), size: info.Size()}
 			}
 		}
-		return kept, true
+		return PlaylistSnapshot{Files: kept, Meta: meta}, true
 	}
 	if cfg.Dir == "" {
-		return nil, false
+		return PlaylistSnapshot{}, false
 	}
 	entries, err := os.ReadDir(cfg.Dir)
 	if err != nil {
-		return nil, false
+		return PlaylistSnapshot{}, false
 	}
 	dirPrefix := cfg.Dir
 	if !strings.HasSuffix(dirPrefix, string(os.PathSeparator)) {
 		dirPrefix += string(os.PathSeparator)
 	}
-	needStat := cfg.SortMode == SortByModTime || cfg.SortMode == SortBySize
 	items := make([]fileSortEntry, 0, len(entries))
+	meta := make(map[string]fileMeta, len(entries))
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
@@ -389,16 +423,16 @@ func ScanDirectorySnapshot(cfg PlaylistScanConfig) ([]string, bool) {
 		if !IsSupportedExt(name) {
 			continue
 		}
+		full := dirPrefix + name
 		it := fileSortEntry{
-			full: dirPrefix + name,
+			full: full,
 			base: name,
 			ext:  strings.ToLower(filepath.Ext(name)),
 		}
-		if needStat {
-			if fi, err := e.Info(); err == nil {
-				it.modUnix = fi.ModTime().UnixNano()
-				it.size = fi.Size()
-			}
+		if fi, err := e.Info(); err == nil {
+			it.modUnix = fi.ModTime().UnixNano()
+			it.size = fi.Size()
+			meta[full] = fileMeta{modUnix: it.modUnix, size: it.size}
 		}
 		items = append(items, it)
 	}
@@ -407,15 +441,19 @@ func ScanDirectorySnapshot(cfg PlaylistScanConfig) ([]string, bool) {
 	for i, it := range items {
 		out[i] = it.full
 	}
-	return out, true
+	return PlaylistSnapshot{Files: out, Meta: meta}, true
 }
 
-// ApplySnapshot updates the playlist in memory from a pre-scanned file list (zero disk I/O on UI thread).
+// ApplySnapshot updates the playlist in memory from a pre-scanned snapshot (zero disk I/O on UI thread).
 // Returns (changed, activeRemoved).
-func (p *Playlist) ApplySnapshot(freshFiles []string) (changed bool, activeRemoved bool) {
+func (p *Playlist) ApplySnapshot(snap PlaylistSnapshot) (changed bool, activeRemoved bool) {
+	freshFiles := snap.Files
 	prevCur := p.Current()
 	prevIdx := p.index
 	prevFiles := p.files
+	if len(snap.Meta) > 0 {
+		p.meta = snap.Meta
+	}
 
 	foundIdx := -1
 	for i, f := range freshFiles {
@@ -439,6 +477,7 @@ func (p *Playlist) ApplySnapshot(freshFiles []string) (changed bool, activeRemov
 	}
 
 	p.files = freshFiles
+	p.gen++
 	if len(p.files) == 0 {
 		p.index = -1
 		return true, prevCur != ""
@@ -473,6 +512,12 @@ func (p *Playlist) RenamePath(oldPath, newPath string) bool {
 	for i, f := range p.files {
 		if strings.EqualFold(f, oldPath) {
 			p.files[i] = newPath
+			if p.meta != nil {
+				if fm, ok := p.meta[f]; ok {
+					delete(p.meta, f)
+					p.meta[newPath] = fm
+				}
+			}
 			found = true
 			break
 		}
@@ -480,13 +525,39 @@ func (p *Playlist) RenamePath(oldPath, newPath string) bool {
 	if !found {
 		return false
 	}
+	p.gen++
 	p.SetSort(p.sortMode, p.sortDesc)
 	return true
 }
 
-// OpenList replaces the playlist with an explicit list of image paths.
+// OpenList replaces the playlist with an explicit list of image paths and/or dropped folders,
+// filtering to supported image formats, deduplicating, and honoring the active sort mode.
 func (p *Playlist) OpenList(paths []string) string {
-	cleaned := make([]string, 0, len(paths))
+	items := make([]fileSortEntry, 0, len(paths))
+	meta := make(map[string]fileMeta, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+	addEntry := func(abs string, fi os.FileInfo) {
+		key := strings.ToLower(abs)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		base := filepath.Base(abs)
+		it := fileSortEntry{
+			full: abs,
+			base: base,
+			ext:  strings.ToLower(filepath.Ext(base)),
+		}
+		if fi != nil {
+			it.modUnix = fi.ModTime().UnixNano()
+			it.size = fi.Size()
+			meta[abs] = fileMeta{modUnix: it.modUnix, size: it.size}
+		}
+		items = append(items, it)
+	}
+
+	var fallbackFile string
+	var fallbackInfo os.FileInfo
 	for _, raw := range paths {
 		if raw == "" {
 			continue
@@ -496,21 +567,51 @@ func (p *Playlist) OpenList(paths []string) string {
 			continue
 		}
 		info, err := os.Stat(abs)
-		if err != nil || info.IsDir() {
+		if err != nil {
 			continue
 		}
-		cleaned = append(cleaned, abs)
+		if info.IsDir() {
+			entries, err := os.ReadDir(abs)
+			if err != nil {
+				continue
+			}
+			dirPrefix := abs
+			if !strings.HasSuffix(dirPrefix, string(os.PathSeparator)) {
+				dirPrefix += string(os.PathSeparator)
+			}
+			for _, e := range entries {
+				if e.IsDir() || !IsSupportedExt(e.Name()) {
+					continue
+				}
+				fi, _ := e.Info()
+				addEntry(dirPrefix+e.Name(), fi)
+			}
+			continue
+		}
+		if IsSupportedExt(abs) {
+			addEntry(abs, info)
+		} else if fallbackFile == "" && len(paths) == 1 {
+			fallbackFile = abs
+			fallbackInfo = info
+		}
 	}
-	if len(cleaned) == 0 {
+	if len(items) == 0 && fallbackFile != "" {
+		addEntry(fallbackFile, fallbackInfo)
+	}
+	if len(items) == 0 {
 		return ""
 	}
-	sort.Slice(cleaned, func(i, j int) bool {
-		return NaturalLess(filepath.Base(cleaned[i]), filepath.Base(cleaned[j]))
-	})
+	sortPlaylistEntries(items, p.sortMode, p.sortDesc)
+	cleaned := make([]string, len(items))
+	for i, it := range items {
+		cleaned[i] = it.full
+	}
 	p.dir = filepath.Dir(cleaned[0])
 	p.files = cleaned
+	p.meta = meta
 	p.index = 0
 	p.explicitList = true
+	p.gen++
 	return p.files[0]
 }
 
@@ -523,7 +624,10 @@ func (p *Playlist) RemoveCurrent() (string, bool) {
 	if len(p.files) == 0 || p.index < 0 || p.index >= len(p.files) {
 		return "", false
 	}
+	removed := p.files[p.index]
+	delete(p.meta, removed)
 	p.files = append(p.files[:p.index], p.files[p.index+1:]...)
+	p.gen++
 	if len(p.files) == 0 {
 		p.index = -1
 		return "", false
@@ -532,6 +636,40 @@ func (p *Playlist) RemoveCurrent() (string, bool) {
 		p.index = len(p.files) - 1
 	}
 	return p.files[p.index], true
+}
+
+// RemovePath removes a specific file path from the playlist in memory, adjusting the active index safely.
+func (p *Playlist) RemovePath(target string) (cur string, hasMore bool, activeRemoved bool) {
+	if target == "" || len(p.files) == 0 {
+		return p.Current(), len(p.files) > 0, false
+	}
+	idx := -1
+	for i, f := range p.files {
+		if strings.EqualFold(f, target) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return p.Current(), len(p.files) > 0, false
+	}
+	delete(p.meta, p.files[idx])
+	p.files = append(p.files[:idx], p.files[idx+1:]...)
+	p.gen++
+	if len(p.files) == 0 {
+		p.index = -1
+		return "", false, true
+	}
+	if idx == p.index {
+		if p.index >= len(p.files) {
+			p.index = len(p.files) - 1
+		}
+		return p.files[p.index], true, true
+	}
+	if idx < p.index {
+		p.index--
+	}
+	return p.files[p.index], true, false
 }
 
 // Len returns the number of images in the playlist.
@@ -701,8 +839,12 @@ type FilterMatch struct {
 }
 
 // Filter returns playlist items whose base filename matches query (case-insensitive substring or subsequence).
+// Results are cached by (playlist generation, query) so 10k-file directories do zero work per 120Hz UI frame.
 func (p *Playlist) Filter(query string) []FilterMatch {
 	q := strings.ToLower(strings.TrimSpace(query))
+	if p.filterCache != nil && p.filterGen == p.gen && p.filterQuery == q {
+		return p.filterCache
+	}
 	out := make([]FilterMatch, 0, min(len(p.files), 64))
 	for i, path := range p.files {
 		name := filepath.Base(path)
@@ -710,6 +852,9 @@ func (p *Playlist) Filter(query string) []FilterMatch {
 			out = append(out, FilterMatch{Index: i, Path: path, Name: name})
 		}
 	}
+	p.filterGen = p.gen
+	p.filterQuery = q
+	p.filterCache = out
 	return out
 }
 
@@ -730,11 +875,20 @@ func fuzzyMatch(text, pattern string) bool {
 	return false
 }
 
-// NaturalLess compares strings like modern file explorers: case-insensitive
-// with embedded multi-digit numbers compared by numeric value.
+// NaturalLess compares strings like Windows Explorer: native StrCmpLogicalW (CJK Pinyin,
+// locale punctuation & natural numeric order) on Windows with fast pure-Go fallback elsewhere.
 func NaturalLess(a, b string) bool {
+	if a == b {
+		return false
+	}
 	if isASCII(a) && isASCII(b) {
 		return naturalLessASCII(a, b)
+	}
+	if cmp, ok := platform.CompareLogicalNames(a, b); ok {
+		if cmp != 0 {
+			return cmp < 0
+		}
+		return a < b
 	}
 	return naturalLessRunes(a, b)
 }

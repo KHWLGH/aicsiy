@@ -192,12 +192,14 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 		if availTitle < minTitleW {
 			return
 		}
-		titleTip := fmt.Sprintf("%s (%d / %d)\n%s", curPath, st.Playlist.Index()+1, st.Playlist.Len(), a.tipSC(tr.TitleClickTip, app.ShortcutCommandPalette))
+		titleTip := fmt.Sprintf("%s (%d / %d)\n%s\n%s", curPath, st.Playlist.Index()+1, st.Playlist.Len(), a.tipSC(tr.TitleClickTip, app.ShortcutCommandPalette), tr.DragOutTip)
 		titlePill := myui.Row(c.Key("title-pill")).
 			Height(36).MaxWidth(clamp32F(availTitle, minTitleW, maxTitleW)).Padding(0, 13).Gap(7).
 			AlignItems(myui.Center).
 			Cursor(myui.CursorPointer).
 			Tooltip(titleTip).Label(curPath)
+		_, curAsset, _ := st.CurrentAsset()
+		a.attachFileDragOut(titlePill, curPath, curAsset)
 		if availTitle < 148 {
 			titlePill.Padding(0, 9).Gap(5)
 		}

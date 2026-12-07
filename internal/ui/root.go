@@ -113,10 +113,15 @@ type AppUI struct {
 	renameDraft        string
 	renameExt          string
 	renameErr          string
+	renameInputHandle  myui.Handle
 	confirmDeleteOpen  bool
+	confirmPermDelete  bool
+	deletingPaths      sync.Map
 	galleryQuery       string
 	gallerySelected    int
 	galleryPage        int
+	galleryScrollNeed  bool
+	paletteScrollNeed  bool
 	slideshowLastTick  time.Time
 	saveStripEXIF      bool
 	saveFormat         string
@@ -1103,8 +1108,11 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	// Global / System shortcuts (matchShortcut guards plain single keys when typing inside text inputs)
-	if a.matchShortcut(c, app.ShortcutSettings, false) {
+	// Global / System shortcuts (matchShortcut guards plain single keys & text-editing chords inside text inputs).
+	// When a blocking modal is open, only allow toggling that modal, Fullscreen, or Escape below.
+	modalOpen := a.renameOpen || a.confirmDeleteOpen || a.savePrompt != savePromptNone ||
+		len(a.pendingOpenPaths) > 0 || st.SettingsOpen || st.PaletteOpen || st.GalleryOpen || a.ctxMenuOpen
+	if (!modalOpen || st.SettingsOpen) && a.matchShortcut(c, app.ShortcutSettings, false) {
 		st.SettingsOpen = !st.SettingsOpen
 		if st.SettingsOpen {
 			st.PaletteOpen = false
@@ -1117,78 +1125,80 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		}
 		return
 	}
-	if a.matchShortcut(c, app.ShortcutOpenNewWin, false) {
-		a.openFilePickerInNewWindow(c)
-		return
-	}
-	if a.matchShortcut(c, app.ShortcutOpenImage, false) {
-		a.openFilePicker()
-		return
-	}
-	if a.matchShortcut(c, app.ShortcutNewWindow, false) {
-		a.openNewWindow(c)
-		return
-	}
-	if a.isEditingMode() && a.matchShortcut(c, app.ShortcutPasteRecipe, false) {
-		a.pasteColorRecipe(c)
-		return
-	}
-	if a.matchShortcut(c, app.ShortcutPasteImage, false) {
-		a.pasteFromClipboard(c)
-		return
-	}
-	if a.matchShortcut(c, app.ShortcutCloseWindow, false) {
-		if st.Host != nil {
-			a.guardUnsavedBeforeSwitch(func() { st.Host.Close() })
-		}
-		return
-	}
-	if a.matchShortcut(c, app.ShortcutCommandPalette, false) {
+	if (!modalOpen || st.PaletteOpen) && a.matchShortcut(c, app.ShortcutCommandPalette, false) {
 		st.PaletteOpen = !st.PaletteOpen
 		if st.PaletteOpen {
 			st.SettingsOpen = false
 		}
 		return
 	}
-	if a.isEditingMode() && a.matchShortcut(c, app.ShortcutCopyRecipe, false) {
-		a.copyColorRecipe(c)
-		return
-	}
-	if a.matchShortcut(c, app.ShortcutCopyFile, false) {
-		a.copyCurrentFileToClipboard(c)
-		return
-	}
-	if a.matchShortcut(c, app.ShortcutPrint, false) {
-		a.printCurrentImage(c)
-		return
-	}
-	if a.matchShortcut(c, app.ShortcutCopyImage, false) {
-		if a.onCopyShortcut != nil {
-			a.onCopyShortcut(c)
+	if !modalOpen {
+		if a.matchShortcut(c, app.ShortcutOpenNewWin, false) {
+			a.openFilePickerInNewWindow(c)
+			return
 		}
-		return
-	}
-	if a.isEditingMode() && a.matchShortcut(c, app.ShortcutSaveOverwrite, false) {
-		a.saveOverwriteCurrent(c)
-		return
-	}
-	if a.matchShortcut(c, app.ShortcutSave, false) {
-		if a.onSaveShortcut != nil {
-			a.onSaveShortcut(c)
+		if a.matchShortcut(c, app.ShortcutOpenImage, false) {
+			a.openFilePicker()
+			return
 		}
-		return
-	}
-	if a.isEditingMode() && a.matchShortcut(c, app.ShortcutUndo, false) {
-		if a.onUndoShortcut != nil {
-			a.onUndoShortcut(c)
+		if a.matchShortcut(c, app.ShortcutNewWindow, false) {
+			a.openNewWindow(c)
+			return
 		}
-		return
-	}
-	if a.isEditingMode() && a.matchShortcut(c, app.ShortcutRedo, false) {
-		if a.onRedoShortcut != nil {
-			a.onRedoShortcut(c)
+		if a.isEditingMode() && a.matchShortcut(c, app.ShortcutPasteRecipe, false) {
+			a.pasteColorRecipe(c)
+			return
 		}
-		return
+		if a.matchShortcut(c, app.ShortcutPasteImage, false) {
+			a.pasteFromClipboard(c)
+			return
+		}
+		if a.matchShortcut(c, app.ShortcutCloseWindow, false) {
+			if st.Host != nil {
+				a.guardUnsavedBeforeSwitch(func() { st.Host.Close() })
+			}
+			return
+		}
+		if a.isEditingMode() && a.matchShortcut(c, app.ShortcutCopyRecipe, false) {
+			a.copyColorRecipe(c)
+			return
+		}
+		if a.matchShortcut(c, app.ShortcutCopyFile, false) {
+			a.copyCurrentFileToClipboard(c)
+			return
+		}
+		if a.matchShortcut(c, app.ShortcutPrint, false) {
+			a.printCurrentImage(c)
+			return
+		}
+		if a.matchShortcut(c, app.ShortcutCopyImage, false) {
+			if a.onCopyShortcut != nil {
+				a.onCopyShortcut(c)
+			}
+			return
+		}
+		if a.isEditingMode() && a.matchShortcut(c, app.ShortcutSaveOverwrite, false) {
+			a.saveOverwriteCurrent(c)
+			return
+		}
+		if a.matchShortcut(c, app.ShortcutSave, false) {
+			if a.onSaveShortcut != nil {
+				a.onSaveShortcut(c)
+			}
+			return
+		}
+		if a.isEditingMode() && a.matchShortcut(c, app.ShortcutUndo, false) {
+			if a.onUndoShortcut != nil {
+				a.onUndoShortcut(c)
+			}
+			return
+		}
+		if a.isEditingMode() && a.matchShortcut(c, app.ShortcutRedo, false) {
+			if a.onRedoShortcut != nil {
+				a.onRedoShortcut(c)
+			}
+			return
+		}
 	}
 
 	// Escape cleanly unwinds one level up
@@ -1338,6 +1348,10 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.annotateUI.SelectedIdx = -1
 			c.Toast(a.tr().ToastDeletedAnn)
 		}
+		return
+	}
+	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutPermDelete, false) {
+		a.requestPermDeleteCurrent(c)
 		return
 	}
 	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutTrashFile, false) {
@@ -1624,8 +1638,25 @@ func (a *AppUI) requestOpenTargets(paths []string) {
 	case app.OpenReplaceCurrent:
 		a.replaceCurrentWithTargets(paths)
 	default: // app.OpenAskEveryTime
-		a.pendingOpenPaths = append([]string(nil), paths...)
-		a.openChoiceRemember = false
+		// Coalesce burst multi-file forwards (e.g. Explorer opening several files back-to-back) instead of overwriting.
+		if len(a.pendingOpenPaths) == 0 {
+			a.openChoiceRemember = false
+		}
+		for _, p := range paths {
+			if p == "" {
+				continue
+			}
+			dup := false
+			for _, ex := range a.pendingOpenPaths {
+				if strings.EqualFold(ex, p) {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				a.pendingOpenPaths = append(a.pendingOpenPaths, p)
+			}
+		}
 	}
 }
 
@@ -1823,13 +1854,97 @@ func (a *AppUI) trashCurrentImage(c *myui.Context) {
 	if cur == "" || a.State.Host == nil {
 		return
 	}
-	name := filepath.Base(cur)
-	if err := a.State.Host.TrashFile(cur); err != nil {
-		a.toastError(c, a.tr().ToastTrashFailed+err.Error())
+	key := strings.ToLower(cur)
+	if _, busy := a.deletingPaths.LoadOrStore(key, struct{}{}); busy {
 		return
 	}
-	a.State.RemoveCurrentFromPlaylist()
-	c.Toast(fmt.Sprintf(a.tr().ToastTrashedFmt, name))
+	if a.State.Watcher != nil {
+		a.State.Watcher.SuppressPath(cur, 2*time.Second)
+	}
+	name := filepath.Base(cur)
+	tr := a.tr()
+	finishOK := func(ctx *myui.Context) {
+		a.thumbStore.Invalidate(cur)
+		a.metaStore.Invalidate(cur)
+		delete(a.sessionEdits, cur)
+		a.State.RemovePathFromPlaylist(cur)
+		if ctx != nil {
+			ctx.Toast(fmt.Sprintf(tr.ToastTrashedFmt, name))
+		} else {
+			a.pushToast(fmt.Sprintf(tr.ToastTrashedFmt, name))
+		}
+	}
+	// Run Recycle Bin I/O off the UI thread on real desktop hosts (where ShellExtras is present)
+	// while keeping headless unit-test hosts deterministic & synchronous.
+	if a.shellExtras() == nil {
+		defer a.deletingPaths.Delete(key)
+		if err := a.State.Host.TrashFile(cur); err != nil {
+			a.toastError(c, tr.ToastTrashFailed+err.Error())
+			return
+		}
+		finishOK(c)
+		return
+	}
+	host := a.State.Host
+	go func() {
+		defer a.deletingPaths.Delete(key)
+		err := host.TrashFile(cur)
+		host.Update(func() {
+			if err != nil {
+				a.pushToastError(tr.ToastTrashFailed + err.Error())
+				return
+			}
+			finishOK(nil)
+		})
+	}()
+}
+
+func (a *AppUI) permDeleteCurrentImage(c *myui.Context) {
+	cur := a.State.Playlist.Current()
+	if cur == "" || a.State.Host == nil {
+		return
+	}
+	key := strings.ToLower(cur)
+	if _, busy := a.deletingPaths.LoadOrStore(key, struct{}{}); busy {
+		return
+	}
+	if a.State.Watcher != nil {
+		a.State.Watcher.SuppressPath(cur, 2*time.Second)
+	}
+	name := filepath.Base(cur)
+	tr := a.tr()
+	finishOK := func(ctx *myui.Context) {
+		a.thumbStore.Invalidate(cur)
+		a.metaStore.Invalidate(cur)
+		delete(a.sessionEdits, cur)
+		a.State.RemovePathFromPlaylist(cur)
+		if ctx != nil {
+			ctx.Toast(fmt.Sprintf(tr.ToastPermDeletedFmt, name))
+		} else {
+			a.pushToast(fmt.Sprintf(tr.ToastPermDeletedFmt, name))
+		}
+	}
+	if a.shellExtras() == nil {
+		defer a.deletingPaths.Delete(key)
+		if err := os.Remove(cur); err != nil {
+			a.toastError(c, tr.ToastPermDelFail+err.Error())
+			return
+		}
+		finishOK(c)
+		return
+	}
+	host := a.State.Host
+	go func() {
+		defer a.deletingPaths.Delete(key)
+		err := os.Remove(cur)
+		host.Update(func() {
+			if err != nil {
+				a.pushToastError(tr.ToastPermDelFail + err.Error())
+				return
+			}
+			finishOK(nil)
+		})
+	}()
 }
 
 func (a *AppUI) pushToast(msg string) {

@@ -881,3 +881,102 @@ func TestPureCanvasFullscreenEscLockZoomAndReduceTransparency(t *testing.T) {
 		t.Fatal("expected Shift+G to toggle Light transparency checkerboard")
 	}
 }
+
+func TestBatch5DesktopMuscleMemoryAndUIPolish(t *testing.T) {
+	dir := t.TempDir()
+	p1 := filepath.Join(dir, "01.png")
+	p2 := filepath.Join(dir, "02.png")
+	p3 := filepath.Join(dir, "03.png")
+	writeTestPNG(t, p1, 320, 240, color.RGBA{200, 60, 60, 255})
+	writeTestPNG(t, p2, 320, 240, color.RGBA{60, 200, 60, 255})
+	writeTestPNG(t, p3, 320, 240, color.RGBA{60, 60, 200, 255})
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangZH
+	uiApp := NewAppUI(st)
+
+	// 1. Welcome state Command Palette hides image-only commands & supports bilingual search.
+	uiApp.paletteQuery = "rotate"
+	if got := uiApp.buildPaletteEntries(); len(got) != 0 {
+		t.Fatalf("expected image-only 'rotate' hidden on Welcome screen, got %d entries", len(got))
+	}
+	uiApp.paletteQuery = "settings"
+	if got := uiApp.buildPaletteEntries(); len(got) == 0 || got[0].id != "cmd-settings" {
+		t.Fatalf("expected bilingual keyword 'settings' to match cmd-settings in ZH UI, got %+v", got)
+	}
+	uiApp.paletteQuery = ""
+
+	// Open images
+	if err := st.OpenPath(p1); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.Frame()
+
+	// 2. Bilingual keyword search in ZH UI finds image commands once an image is open.
+	uiApp.paletteQuery = "rotate"
+	foundRot := false
+	for _, e := range uiApp.buildPaletteEntries() {
+		if e.id == "cmd-rot-cw" {
+			foundRot = true
+			break
+		}
+	}
+	if !foundRot {
+		t.Fatal("expected bilingual keyword 'rotate' to match cmd-rot-cw in ZH UI")
+	}
+	uiApp.paletteQuery = ""
+
+	// 3. Mouse side buttons (KeyForward / KeyBack) navigate Next / Prev image.
+	tt.Key(0, myui.KeyForward)
+	tt.Frame()
+	if st.Playlist.Index() != 1 {
+		t.Fatalf("KeyForward should advance to index 1, got %d", st.Playlist.Index())
+	}
+	tt.Key(0, myui.KeyBack)
+	tt.Frame()
+	if st.Playlist.Index() != 0 {
+		t.Fatalf("KeyBack should return to index 0, got %d", st.Playlist.Index())
+	}
+
+	// 4. Horizontal two-finger touchpad swipe in Fit navigates Next image cleanly.
+	for i := 0; i < 10; i++ {
+		tt.Scroll(st.StageW*0.5, st.StageH*0.5, 10, 0)
+	}
+	tt.Frame()
+	if st.Playlist.Index() != 1 {
+		t.Fatalf("horizontal touchpad swipe should advance to index 1, got %d", st.Playlist.Index())
+	}
+
+	// 5. Open-target onboarding modal coalesces rapid burst multi-file forwards instead of overwriting!
+	st.Settings.OpenTarget = app.OpenAskEveryTime
+	uiApp.requestOpenTargets([]string{p1})
+	uiApp.requestOpenTargets([]string{p2, p1})
+	uiApp.requestOpenTargets([]string{p3})
+	if len(uiApp.pendingOpenPaths) != 3 {
+		t.Fatalf("expected burst requestOpenTargets to coalesce 3 unique paths, got %v", uiApp.pendingOpenPaths)
+	}
+	uiApp.pendingOpenPaths = nil
+
+	// 6. Shift+Delete always opens Permanent Delete confirmation (even when ConfirmDelete=false) and deletes file on Enter!
+	st.Settings.ConfirmDelete = false
+	targetToDelete := st.Playlist.Current()
+	tt.Key(myui.Shift, myui.KeyDelete)
+	tt.Frame()
+	if !uiApp.confirmDeleteOpen || !uiApp.confirmPermDelete {
+		t.Fatalf("Shift+Delete must open permanent delete confirmation modal, got open=%v perm=%v", uiApp.confirmDeleteOpen, uiApp.confirmPermDelete)
+	}
+	if _, err := os.Stat(targetToDelete); err != nil {
+		t.Fatal("file must not be deleted before confirming permanent delete")
+	}
+	tt.Key(0, myui.KeyEnter)
+	tt.Frame()
+	if _, err := os.Stat(targetToDelete); !os.IsNotExist(err) {
+		t.Fatalf("expected %q to be permanently deleted from disk, stat err=%v", targetToDelete, err)
+	}
+	if st.Playlist.Len() != 2 {
+		t.Fatalf("expected playlist length 2 after permanent delete, got %d", st.Playlist.Len())
+	}
+}

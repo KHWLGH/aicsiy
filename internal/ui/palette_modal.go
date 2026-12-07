@@ -11,13 +11,15 @@ import (
 )
 
 type paletteEntry struct {
-	id       string
-	title    string
-	subtitle string
-	shortcut string
-	isFile   bool
-	active   bool
-	run      func(c *myui.Context)
+	id         string
+	title      string
+	subtitle   string
+	shortcut   string
+	keywords   string
+	needsImage bool
+	isFile     bool
+	active     bool
+	run        func(c *myui.Context)
 }
 
 // buildCommandPalette renders the Raycast-inspired floating command palette (Ctrl+K):
@@ -58,8 +60,10 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 						switch ev.Key {
 						case myui.KeyDown:
 							a.paletteSelected = (a.paletteSelected + 1) % len(entries)
+							a.paletteScrollNeed = true
 						case myui.KeyUp:
 							a.paletteSelected = (a.paletteSelected - 1 + len(entries)) % len(entries)
+							a.paletteScrollNeed = true
 						}
 					}
 				})
@@ -128,6 +132,10 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 
 							if selected {
 								row.Background(ColorPillActive)
+								if a.paletteScrollNeed {
+									row.ScrollIntoView()
+									a.paletteScrollNeed = false
+								}
 							} else if row.Hovered() {
 								row.Background(ColorPillHover)
 							}
@@ -175,30 +183,37 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 	allCmds := []paletteEntry{
 		{
 			id: "cmd-settings", title: tr.MenuSettings, shortcut: a.scLabel(app.ShortcutSettings),
-			run: func(_ *myui.Context) { st.SettingsOpen = true },
+			keywords: "settings preferences config 设置 偏好",
+			run:      func(_ *myui.Context) { st.SettingsOpen = true },
 		},
 		{
 			id: "cmd-open", title: tr.CmdOpenImage, shortcut: a.scLabel(app.ShortcutOpenImage),
-			run: func(_ *myui.Context) { a.openFilePicker() },
+			keywords: "open image file browse 打开 图片 文件",
+			run:      func(_ *myui.Context) { a.openFilePicker() },
 		},
 		{
 			id: "cmd-open-newwin", title: tr.MenuOpenInNewWin, shortcut: a.scLabel(app.ShortcutOpenNewWin),
-			run: func(c *myui.Context) { a.openFilePickerInNewWindow(c) },
+			keywords: "open new window 新窗口 打开",
+			run:      func(c *myui.Context) { a.openFilePickerInNewWindow(c) },
 		},
 		{
 			id: "cmd-openfolder", title: tr.CmdOpenFolder,
-			run: func(_ *myui.Context) { a.openFolderPicker() },
+			keywords: "open folder directory 打开 文件夹 目录",
+			run:      func(_ *myui.Context) { a.openFolderPicker() },
 		},
 		{
 			id: "cmd-newwin", title: tr.CmdNewWindow, shortcut: a.scLabel(app.ShortcutNewWindow),
-			run: func(c *myui.Context) { a.openNewWindow(c) },
+			keywords: "new window 新建 窗口",
+			run:      func(c *myui.Context) { a.openNewWindow(c) },
 		},
 		{
 			id: "cmd-paste", title: tr.CmdPasteImage, shortcut: a.scLabel(app.ShortcutPasteImage),
-			run: func(c *myui.Context) { a.pasteFromClipboard(c) },
+			keywords: "paste clipboard screenshot 粘贴 剪贴板 截图",
+			run:      func(c *myui.Context) { a.pasteFromClipboard(c) },
 		},
 		{
 			id: "cmd-edit", title: tr.CmdToggleEdit, shortcut: a.scLabel(app.ShortcutQuickEdit),
+			keywords: "quick edit adjust color crop 调色 编辑 快编 裁剪", needsImage: true,
 			run: func(_ *myui.Context) {
 				if a.isEditingMode() {
 					a.requestFinishEditing()
@@ -208,15 +223,30 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			},
 		},
 		{
+			id: "cmd-annotate", title: tr.AnnotateTool, shortcut: a.scLabel(app.ShortcutAnnotateTab),
+			keywords: "annotate draw arrow mosaic text 标注 涂鸦 马赛克 文字", needsImage: true,
+			run: func(_ *myui.Context) {
+				if st.Mode == app.ModeAnnotate {
+					a.commitPendingText()
+					st.ExitAnnotate()
+				} else {
+					st.EnterAnnotate()
+				}
+			},
+		},
+		{
 			id: "cmd-pure", title: tr.CmdTogglePure, shortcut: a.scLabel(app.ShortcutPureCanvas),
+			keywords: "pure canvas zen hide ui 纯净 画布 隐藏 界面", needsImage: true,
 			run: func(_ *myui.Context) { st.TogglePureCanvas() },
 		},
 		{
 			id: "cmd-info", title: tr.CmdToggleInspector, shortcut: a.scLabel(app.ShortcutInspector),
+			keywords: "inspector info exif histogram metadata 信息 参数 直方图", needsImage: true,
 			run: func(_ *myui.Context) { st.ToggleSidebar() },
 		},
 		{
 			id: "cmd-pin", title: tr.CmdTogglePin, shortcut: a.scLabel(app.ShortcutPin),
+			keywords: "pin always on top float 置顶 悬浮",
 			run: func(c *myui.Context) {
 				st.TogglePin()
 				if st.Pinned {
@@ -228,10 +258,12 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 		{
 			id: "cmd-fit", title: tr.CmdFitStage, shortcut: a.scLabel(app.ShortcutFitStage),
+			keywords: "fit window stage zoom reset 适应 窗口 缩放", needsImage: true,
 			run: func(_ *myui.Context) { st.Viewport.Fit() },
 		},
 		{
 			id: "cmd-actual", title: tr.CmdActualSize, shortcut: a.scLabel(app.ShortcutActualSize),
+			keywords: "actual size 100% 1:1 original zoom 实际 大小 原寸", needsImage: true,
 			run: func(_ *myui.Context) {
 				if _, ast, _ := st.CurrentAsset(); ast != nil {
 					iw, ih := a.displayedBaseSize(float32(ast.Width), float32(ast.Height))
@@ -241,6 +273,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 		{
 			id: "cmd-fit-width", title: tr.MenuFitWidth, shortcut: a.scLabel(app.ShortcutFitWidth),
+			keywords: "fit width long image manga scroll 适应 宽度 长图 漫画", needsImage: true,
 			run: func(c *myui.Context) {
 				if _, ast, _ := st.CurrentAsset(); ast != nil {
 					iw, ih := a.displayedBaseSize(float32(ast.Width), float32(ast.Height))
@@ -251,6 +284,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 		{
 			id: "cmd-lock-zoom", title: tr.MenuLockZoom, shortcut: a.scLabel(app.ShortcutLockZoom),
+			keywords: "lock zoom pan keep scale compare 锁定 缩放 位置", needsImage: true,
 			run: func(c *myui.Context) {
 				st.Settings.LockZoom = !st.Settings.LockZoom
 				st.PersistSettings()
@@ -263,6 +297,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 		{
 			id: "cmd-alpha-light", title: tr.MenuAlphaGridLight, shortcut: a.scLabel(app.ShortcutAlphaGridMode),
+			keywords: "alpha transparency checkerboard grid light dark 透明 棋盘格 浅色 深色", needsImage: true,
 			run: func(c *myui.Context) {
 				st.Settings.ShowAlphaGrid = true
 				st.Settings.AlphaGridCustomized = true
@@ -277,6 +312,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 		{
 			id: "cmd-rot-cw", title: tr.CmdRotateCW, shortcut: a.scLabel(app.ShortcutRotateCW),
+			keywords: "rotate clockwise right 90 顺时针 旋转", needsImage: true,
 			run: func(_ *myui.Context) {
 				if !st.HasImage() {
 					return
@@ -290,6 +326,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 		{
 			id: "cmd-rot-ccw", title: tr.CmdRotateCCW, shortcut: a.scLabel(app.ShortcutRotateCCW),
+			keywords: "rotate counter-clockwise left 90 逆时针 旋转", needsImage: true,
 			run: func(_ *myui.Context) {
 				if !st.HasImage() {
 					return
@@ -303,6 +340,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 		{
 			id: "cmd-flip-h", title: tr.FlipH, shortcut: a.scLabel(app.ShortcutFlipH),
+			keywords: "flip horizontal mirror 水平 翻转 镜像", needsImage: true,
 			run: func(_ *myui.Context) {
 				if !st.HasImage() {
 					return
@@ -316,6 +354,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 		{
 			id: "cmd-flip-v", title: tr.FlipV, shortcut: a.scLabel(app.ShortcutFlipV),
+			keywords: "flip vertical 垂直 翻转", needsImage: true,
 			run: func(_ *myui.Context) {
 				if !st.HasImage() {
 					return
@@ -329,6 +368,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 		{
 			id: "cmd-pix", title: tr.CmdTogglePixel, shortcut: a.scLabel(app.ShortcutPixelZoom),
+			keywords: "pixel art nearest neighbor sharp 像素 模式 邻近", needsImage: true,
 			run: func(c *myui.Context) {
 				st.Viewport.Pixelated = !st.Viewport.Pixelated
 				st.Settings.Pixelated = st.Viewport.Pixelated
@@ -342,6 +382,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 		{
 			id: "cmd-bg", title: tr.CmdCycleBg, shortcut: a.scLabel(app.ShortcutCycleBackdrop),
+			keywords: "backdrop background acrylic ambient darkroom theme 背景 亚克力 氛围",
 			run: func(c *myui.Context) {
 				st.CycleBgStyle()
 				c.Toast(fmt.Sprintf(tr.ToastBackdropFmt, a.bgLabel(st.BgStyle)))
@@ -349,54 +390,67 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 		{
 			id: "cmd-copy", title: tr.CmdCopyImage, shortcut: a.scLabel(app.ShortcutCopyImage),
+			keywords: "copy image pixels clipboard 复制 图片 图像", needsImage: true,
 			run: func(c *myui.Context) { a.copyEditedToClipboard(c) },
 		},
 		{
 			id: "cmd-copy-file", title: tr.MenuCopyFile, shortcut: a.scLabel(app.ShortcutCopyFile),
+			keywords: "copy file object explorer 复制 文件", needsImage: true,
 			run: func(c *myui.Context) { a.copyCurrentFileToClipboard(c) },
 		},
 		{
 			id: "cmd-gallery", title: tr.MenuGallery, shortcut: a.scLabel(app.ShortcutGallery),
+			keywords: "gallery grid thumbnails overview 缩略图 网格 图库 浏览", needsImage: true,
 			run: func(_ *myui.Context) { a.openGallery() },
 		},
 		{
 			id: "cmd-slideshow", title: tr.MenuSlideshow, shortcut: a.scLabel(app.ShortcutSlideshow),
+			keywords: "slideshow autoplay present 幻灯片 放映 自动播放", needsImage: true,
 			run: func(c *myui.Context) { a.toggleSlideshow(c) },
 		},
 		{
 			id: "cmd-save-as", title: tr.MenuSaveAs,
+			keywords: "save as export convert format 另存为 导出 转换 格式", needsImage: true,
 			run: func(c *myui.Context) { a.openSaveAsModal(c) },
 		},
 		{
 			id: "cmd-rename", title: tr.MenuRenameFile, shortcut: a.scLabel(app.ShortcutRenameFile),
+			keywords: "rename file f2 重命名 改名", needsImage: true,
 			run: func(_ *myui.Context) { a.openRenameModal() },
 		},
 		{
 			id: "cmd-wallpaper", title: tr.MenuSetWallpaper,
+			keywords: "wallpaper desktop background 设为 壁纸 桌面", needsImage: true,
 			run: func(c *myui.Context) { a.setCurrentAsWallpaper(c) },
 		},
 		{
 			id: "cmd-print", title: tr.MenuPrintImage, shortcut: a.scLabel(app.ShortcutPrint),
+			keywords: "print photo 打印", needsImage: true,
 			run: func(c *myui.Context) { a.printCurrentImage(c) },
 		},
 		{
 			id: "cmd-openwith", title: tr.MenuOpenWith,
+			keywords: "open with external editor 打开方式", needsImage: true,
 			run: func(c *myui.Context) { a.openCurrentWithDialog(c) },
 		},
 		{
 			id: "cmd-refresh", title: tr.MenuRefreshFolder, shortcut: a.scLabel(app.ShortcutRefresh),
+			keywords: "refresh reload folder rescan 刷新 重新加载", needsImage: true,
 			run: func(c *myui.Context) { a.refreshFolderAndCurrent(c) },
 		},
 		{
 			id: "cmd-sort-time", title: tr.MenuSortBy + ": " + tr.SortByModTime + " (" + tr.SortDesc + ")",
+			keywords: "sort date time newest 排序 修改时间 最新", needsImage: true,
 			run: func(_ *myui.Context) { st.SetSort(app.SortByModTime, true) },
 		},
 		{
 			id: "cmd-sort-name", title: tr.MenuSortBy + ": " + tr.SortByName,
+			keywords: "sort name alphabetical natural 排序 文件名", needsImage: true,
 			run: func(_ *myui.Context) { st.SetSort(app.SortByName, false) },
 		},
 		{
 			id: "cmd-save", title: tr.CmdSaveCopy, shortcut: a.scLabel(app.ShortcutSave),
+			keywords: "save export 保存 导出", needsImage: true,
 			run: func(c *myui.Context) {
 				if a.onSaveShortcut != nil {
 					a.onSaveShortcut(c)
@@ -405,6 +459,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 		{
 			id: "cmd-copypath", title: tr.CmdCopyPath,
+			keywords: "copy path location 复制 路径", needsImage: true,
 			run: func(c *myui.Context) {
 				if p := st.Playlist.Current(); p != "" {
 					c.WriteClipboard(p)
@@ -414,6 +469,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 		{
 			id: "cmd-reveal", title: tr.CmdShowInFolder,
+			keywords: "show reveal folder explorer finder 文件夹 显示 定位", needsImage: true,
 			run: func(_ *myui.Context) {
 				if p := st.Playlist.Current(); p != "" && st.Host != nil {
 					st.Host.ShowInFolder(p)
@@ -422,14 +478,22 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 		{
 			id: "cmd-closeimg", title: tr.CmdCloseImage,
+			keywords: "close image welcome home 关闭 图片 主页", needsImage: true,
 			run: func(_ *myui.Context) { a.guardUnsavedBeforeSwitch(func() { st.CloseImage() }) },
 		},
 		{
 			id: "cmd-trash", title: tr.CmdTrashFile, shortcut: a.scLabel(app.ShortcutTrashFile),
+			keywords: "trash delete recycle remove 删除 回收站", needsImage: true,
 			run: func(c *myui.Context) { a.requestTrashCurrent(c) },
 		},
 		{
+			id: "cmd-perm-delete", title: tr.MenuPermDelete, shortcut: a.scLabel(app.ShortcutPermDelete),
+			keywords: "permanent delete remove disk shift 永久 删除", needsImage: true,
+			run: func(c *myui.Context) { a.requestPermDeleteCurrent(c) },
+		},
+		{
 			id: "cmd-lang", title: tr.CmdSwitchLang, subtitle: st.Lang.DisplayName(),
+			keywords: "language english chinese zh en 语言 切换 中文 英文",
 			run: func(c *myui.Context) {
 				st.ToggleLang()
 				c.Toast(a.tr().ToastLangSwitched)
@@ -441,14 +505,17 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		allCmds = append(allCmds,
 			paletteEntry{
 				id: "cmd-copy-recipe", title: tr.CopyRecipeBtn, shortcut: a.scLabel(app.ShortcutCopyRecipe),
+				keywords: "copy recipe grade preset 复制 调色 配方", needsImage: true,
 				run: func(c *myui.Context) { a.copyColorRecipe(c) },
 			},
 			paletteEntry{
 				id: "cmd-paste-recipe", title: tr.PasteRecipeBtn, shortcut: a.scLabel(app.ShortcutPasteRecipe),
+				keywords: "paste recipe grade preset 粘贴 调色 配方", needsImage: true,
 				run: func(c *myui.Context) { a.pasteColorRecipe(c) },
 			},
 			paletteEntry{
 				id: "cmd-auto-enhance", title: tr.HistoryAutoEnhance,
+				keywords: "auto enhance magic level 自动 增强", needsImage: true,
 				run: func(c *myui.Context) {
 					if st.HasImage() {
 						a.toggleAutoEnhance(c)
@@ -477,8 +544,15 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		}
 	}
 
+	hasImg := st.HasImage()
 	for _, cmd := range allCmds {
-		if q == "" || strings.Contains(strings.ToLower(cmd.title), q) {
+		if cmd.needsImage && !hasImg {
+			continue
+		}
+		if q == "" ||
+			strings.Contains(strings.ToLower(cmd.title), q) ||
+			strings.Contains(strings.ToLower(cmd.subtitle), q) ||
+			strings.Contains(strings.ToLower(cmd.keywords), q) {
 			out = append(out, cmd)
 		}
 	}

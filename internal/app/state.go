@@ -986,6 +986,22 @@ func (s *State) RemoveCurrentFromPlaylist() {
 	s.onActiveChanged()
 }
 
+// RemovePathFromPlaylist deletes a specific file path (e.g. from an async Trash/Delete completion)
+// and updates the active view safely even if the user switched images while the operation was in flight.
+func (s *State) RemovePathFromPlaylist(path string) {
+	_, hasMore, activeRemoved := s.Playlist.RemovePath(path)
+	if !hasMore {
+		s.CloseImage()
+		return
+	}
+	if activeRemoved {
+		s.onActiveChanged()
+	} else {
+		s.syncPrefetch()
+		s.syncWatcher()
+	}
+}
+
 // Strings returns the active localized UI string table.
 func (s *State) Strings() *i18n.Strings {
 	return i18n.Get(s.Lang)

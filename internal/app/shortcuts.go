@@ -29,6 +29,7 @@ const (
 	ShortcutPixelZoom     ShortcutID = "pixel_zoom"
 	ShortcutCycleBackdrop ShortcutID = "cycle_backdrop"
 	ShortcutTrashFile     ShortcutID = "trash_file"
+	ShortcutPermDelete    ShortcutID = "perm_delete"
 	ShortcutGallery       ShortcutID = "gallery"
 	ShortcutSlideshow     ShortcutID = "slideshow"
 	ShortcutRenameFile    ShortcutID = "rename_file"
@@ -128,6 +129,7 @@ var allShortcutDefs = []ShortcutDef{
 	{ShortcutPixelZoom, ScopeGlobal, "Z"},
 	{ShortcutCycleBackdrop, ScopeGlobal, "B"},
 	{ShortcutTrashFile, ScopeInspect, "Delete"},
+	{ShortcutPermDelete, ScopeInspect, "Shift+Delete"},
 	{ShortcutGallery, ScopeInspect, "G"},
 	{ShortcutSlideshow, ScopeInspect, "S"},
 	{ShortcutRenameFile, ScopeInspect, "F2"},
@@ -267,6 +269,8 @@ var keyTokenTable = []keyTokenEntry{
 	{myui.KeyBracketRight, "BracketRight", "]"},
 	{myui.KeyBackslash, "Backslash", "\\"},
 	{myui.KeyBackquote, "Backquote", "`"},
+	{myui.KeyBack, "MouseBack", "Back"},
+	{myui.KeyForward, "MouseForward", "Fwd"},
 }
 
 var (

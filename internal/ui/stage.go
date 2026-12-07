@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"aicsiy/internal/decoder"
 	"aicsiy/resources"
 
+	"github.com/egoist/mygo/transfer"
 	myui "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 )
@@ -561,6 +563,9 @@ func (a *AppUI) buildCanvasSurface(
 	} else if canPan {
 		canvas.Cursor(myui.CursorGrab)
 	}
+	if !pannable && st.Mode == app.ModeInspect {
+		a.attachFileDragOut(canvas, st.Playlist.Current(), asset)
+	}
 
 	canvas.HandleInput(func(ev myui.InputEvent) bool {
 		if imgW <= 0 || imgH <= 0 {
@@ -601,6 +606,17 @@ func (a *AppUI) buildCanvasSurface(
 			if !st.Viewport.FitMode {
 				st.Viewport.Pan(-ev.DX, -ev.DY, stageW, stageH, imgW, imgH, insets)
 				return true
+			}
+			// Intentional horizontal two-finger touchpad swipe in Fit Inspect mode navigates Prev/Next image,
+			// while vertical touchpad scroll in Fit stays safely inert (pinch zooms).
+			if st.Mode == app.ModeInspect && math.Abs(float64(ev.DX)) > math.Abs(float64(ev.DY))*1.4 && ev.DX != 0 {
+				steps := a.touchpad.stageSwipe.Steps(ev, ev.DX, 85)
+				for ; steps > 0; steps-- {
+					st.NextImage()
+				}
+				for ; steps < 0; steps++ {
+					st.PrevImage()
+				}
 			}
 			return true // touchpad two-finger scroll never zooms in Fit (pinch zooms)
 		case myui.InputPointerDown:
@@ -824,6 +840,30 @@ func (a *AppUI) buildCanvasSurface(
 	}
 
 	a.buildZoomMinimap(c, stageW, stageH, imgW, imgH, insets, dispRect, asset)
+}
+
+// attachFileDragOut turns el into a native OS OLE drag source for the active image path so users can
+// drag images straight from aicsiy into WeChat, QQ, browsers, Photoshop, or Explorer folders.
+func (a *AppUI) attachFileDragOut(el myui.Element, path string, asset *decoder.Asset) {
+	if path == "" || !filepath.IsAbs(path) {
+		return
+	}
+	var opts transfer.DragOptions
+	opts.Operations = transfer.Copy
+	if asset != nil && asset.Thumb != nil {
+		b := asset.Thumb.Bounds()
+		if b.Dx() > 0 && b.Dy() > 0 {
+			opts.Preview = asset.Thumb
+			opts.Hotspot = image.Pt(b.Dx()/2, b.Dy()/2)
+		}
+	}
+	el.DragDataFrom(func() transfer.Data {
+		d, err := transfer.FileData(path)
+		if err != nil {
+			return transfer.Data{}
+		}
+		return d
+	}, opts)
 }
 
 func (a *AppUI) buildEmptyState(c *myui.Context) {

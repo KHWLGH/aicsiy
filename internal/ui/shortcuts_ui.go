@@ -135,6 +135,8 @@ func (a *AppUI) shortcutActionTitle(id app.ShortcutID) string {
 		return tr.MenuBackdrop
 	case app.ShortcutTrashFile:
 		return tr.MenuMoveToTrash
+	case app.ShortcutPermDelete:
+		return tr.ScPermDelete
 	case app.ShortcutGallery:
 		return tr.ScGallery
 	case app.ShortcutSlideshow:
@@ -219,6 +221,9 @@ func (a *AppUI) matchShortcut(c *myui.Context, id app.ShortcutID, allowRepeat bo
 	}
 	inText := c.FocusTakesText() || a.annotateUI.EditingText
 	hasSysMod := kc.Mods&(myui.Ctrl|myui.Alt|myui.Super) != 0
+	if inText && hasSysMod && isTextEditChord(kc) {
+		return false
+	}
 	if (!inText || hasSysMod) && c.Shortcut(kc.Mods, kc.Key) {
 		return true
 	}
@@ -234,9 +239,24 @@ func (a *AppUI) matchShortcut(c *myui.Context, id app.ShortcutID, allowRepeat bo
 	case app.ShortcutFitStage:
 		return !inText && c.Shortcut(0, myui.KeyF)
 	case app.ShortcutPrevImage:
-		return !inText && (c.Shortcut(0, myui.KeyA) || c.Shortcut(0, myui.KeyPageUp))
+		return !inText && (c.Shortcut(0, myui.KeyA) || c.Shortcut(0, myui.KeyPageUp) || c.Shortcut(0, myui.KeyBack))
 	case app.ShortcutNextImage:
-		return !inText && (c.Shortcut(0, myui.KeyD) || c.Shortcut(0, myui.KeyPageDown))
+		return !inText && (c.Shortcut(0, myui.KeyD) || c.Shortcut(0, myui.KeyPageDown) || c.Shortcut(0, myui.KeyForward))
+	}
+	return false
+}
+
+func isTextEditChord(kc app.KeyChord) bool {
+	if kc.Mods == myui.Cmd || kc.Mods == myui.Ctrl {
+		switch kc.Key {
+		case myui.KeyC, myui.KeyV, myui.KeyX, myui.KeyZ, myui.KeyY, myui.KeyA:
+			return true
+		}
+	}
+	if kc.Mods == (myui.Cmd|myui.Shift) || kc.Mods == (myui.Ctrl|myui.Shift) {
+		if kc.Key == myui.KeyZ {
+			return true
+		}
 	}
 	return false
 }
@@ -405,6 +425,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 		app.ShortcutRenameFile,
 		app.ShortcutRefresh,
 		app.ShortcutTrashFile,
+		app.ShortcutPermDelete,
 	}
 	editGroup := []app.ShortcutID{
 		app.ShortcutQuickEdit,

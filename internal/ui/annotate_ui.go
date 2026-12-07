@@ -1699,18 +1699,25 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 				a.annotateUI.sideTextDraft = a.Annotations.Items[selIdx].Text
 			}
 			prevDraft := a.annotateUI.sideTextDraft
-			box := myui.Row(c.Key("ann-side-text-wrap")).FillWidth().Height(32).Padding(0, 9).AlignItems(myui.Center)
+			box := myui.Row(c.Key("ann-side-text-wrap")).FillWidth().MinHeight(34).MaxHeight(92).Padding(6, 9).AlignItems(myui.Start)
 			StyleMatteCard(box, 8)
 			var inp myui.Element
 			box.Children(func() {
-				inp = myui.TextInput(c.Key("ann-side-text-input"), &a.annotateUI.sideTextDraft).
-					Grow(1).
+				inp = myui.TextAreaBase(c.Key("ann-side-text-input"), &a.annotateUI.sideTextDraft).
+					Grow(1).MinHeight(20).MaxHeight(78).Padding(0).
 					Background(myui.Transparent).
 					Border(0, myui.Transparent).
 					FocusRingColor(myui.Transparent).
 					TextColor(ColorTextPrimary).
 					Placeholder(tr.TextPlaceholder).
-					Label(tr.ToolText)
+					Tooltip(tr.TextMultilineHint).
+					Label(tr.ToolText).
+					OnTextKey(func(k myui.TextKey) bool {
+						if k.Key == myui.KeyEnter && k.Mods&myui.Shift == 0 {
+							return true // Enter commits on blur; Shift+Enter inserts newline
+						}
+						return false
+					})
 			})
 			trimmed := strings.TrimSpace(a.annotateUI.sideTextDraft)
 			if a.annotateUI.sideTextDraft != prevDraft && trimmed != "" {
@@ -2563,12 +2570,15 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 					return true
 				}
 
-				// Hit existing annotation -> select & drag-move (or double-click text to edit!)
+				// Only grab/move existing annotations when using Select tool, holding Alt, or double-clicking
+				// an existing Text callout with the Text tool. Drawing new shapes (Arrow/Line/Rect/Ellipse/Step/Mosaic)
+				// starts cleanly on top without hijacking annotations underneath!
+				allowPickExisting := a.annotateUI.Tool == editor.AnnotateSelect || ev.Mods&myui.Alt != 0
 				if hitIdx := hitExisting(ev.X, ev.Y); hitIdx >= 0 && !brushTool {
-					a.annotateUI.SelectedIdx = hitIdx
 					it := a.Annotations.Items[hitIdx]
-					a.annotateUI.syncFromItem(it)
-					if ev.Clicks >= 2 && it.Kind == editor.AnnotateText {
+					if ev.Clicks >= 2 && it.Kind == editor.AnnotateText && (allowPickExisting || a.annotateUI.Tool == editor.AnnotateText) {
+						a.annotateUI.SelectedIdx = hitIdx
+						a.annotateUI.syncFromItem(it)
 						a.annotateUI.EditingText = true
 						a.annotateUI.EditingIdx = hitIdx
 						a.annotateUI.TextAnchorX = it.X0
@@ -2576,11 +2586,15 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 						a.annotateUI.TextDraft = it.Text
 						return true
 					}
-					a.annotateUI.moving = true
-					a.annotateUI.moveRecorded = false
-					a.annotateUI.moveLastNX = nx
-					a.annotateUI.moveLastNY = ny
-					return true
+					if allowPickExisting {
+						a.annotateUI.SelectedIdx = hitIdx
+						a.annotateUI.syncFromItem(it)
+						a.annotateUI.moving = true
+						a.annotateUI.moveRecorded = false
+						a.annotateUI.moveLastNX = nx
+						a.annotateUI.moveLastNY = ny
+						return true
+					}
 				}
 
 				// Select / Pan tool on empty canvas: deselect, double-click toggles Fit↔1:1, drag pans when zoomed!
@@ -2709,6 +2723,48 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 					}
 					nx, ny := toNorm(ev.X, ev.Y)
 					it := &a.Annotations.Items[idx]
+					oldX0, oldY0, oldX1, oldY1 := it.X0, it.Y0, it.X1, it.Y1
+					shiftHeld := ev.Mods&myui.Shift != 0
+					if shiftHeld {
+						if it.Kind == editor.AnnotateArrow || it.Kind == editor.AnnotateLine {
+							ax, ay := it.X0, it.Y0
+							if a.annotateUI.resizing == "p0" {
+								ax, ay = it.X1, it.Y1
+							}
+							dxPx := (nx - ax) * float64(max(dst.W, 1))
+							dyPx := (ny - ay) * float64(max(dst.H, 1))
+							dist := math.Hypot(dxPx, dyPx)
+							if dist > 1e-4 {
+								ang := math.Round(math.Atan2(dyPx, dxPx)/(math.Pi/12.0)) * (math.Pi / 12.0)
+								nx = clampF64(ax+(dist*math.Cos(ang))/float64(max(dst.W, 1)), 0, 1)
+								ny = clampF64(ay+(dist*math.Sin(ang))/float64(max(dst.H, 1)), 0, 1)
+							}
+						} else if a.annotateUI.resizing == "tl" || a.annotateUI.resizing == "tr" || a.annotateUI.resizing == "bl" || a.annotateUI.resizing == "br" {
+							var ax, ay float64
+							switch a.annotateUI.resizing {
+							case "tl":
+								ax, ay = it.X1, it.Y1
+							case "tr":
+								ax, ay = it.X0, it.Y1
+							case "bl":
+								ax, ay = it.X1, it.Y0
+							default: // "br"
+								ax, ay = it.X0, it.Y0
+							}
+							dxPx := (nx - ax) * float64(max(dst.W, 1))
+							dyPx := (ny - ay) * float64(max(dst.H, 1))
+							side := math.Max(math.Abs(dxPx), math.Abs(dyPx))
+							sxSign, sySign := 1.0, 1.0
+							if dxPx < 0 {
+								sxSign = -1.0
+							}
+							if dyPx < 0 {
+								sySign = -1.0
+							}
+							nx = clampF64(ax+(sxSign*side)/float64(max(dst.W, 1)), 0, 1)
+							ny = clampF64(ay+(sySign*side)/float64(max(dst.H, 1)), 0, 1)
+						}
+					}
 					switch a.annotateUI.resizing {
 					case "p0", "tl":
 						it.X0 = nx
@@ -2722,6 +2778,24 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 					default: // "p1", "br"
 						it.X1 = nx
 						it.Y1 = ny
+					}
+					// Remap Rect/Ellipse Mosaic erase paths proportionally so erased holes stay aligned with resized bounds!
+					if it.Kind == editor.AnnotateMosaic && len(it.ErasePaths) > 0 && it.MosaicShape != editor.MosaicShapeBrush {
+						oldMinX, oldMaxX := math.Min(oldX0, oldX1), math.Max(oldX0, oldX1)
+						oldMinY, oldMaxY := math.Min(oldY0, oldY1), math.Max(oldY0, oldY1)
+						newMinX, newMaxX := math.Min(it.X0, it.X1), math.Max(it.X0, it.X1)
+						newMinY, newMaxY := math.Min(it.Y0, it.Y1), math.Max(it.Y0, it.Y1)
+						ow, oh := oldMaxX-oldMinX, oldMaxY-oldMinY
+						nw, nh := newMaxX-newMinX, newMaxY-newMinY
+						if ow > 1e-6 && oh > 1e-6 && nw > 1e-6 && nh > 1e-6 {
+							for si := range it.ErasePaths {
+								for pi := range it.ErasePaths[si].Points {
+									pt := &it.ErasePaths[si].Points[pi]
+									pt[0] = newMinX + ((pt[0]-oldMinX)/ow)*nw
+									pt[1] = newMinY + ((pt[1]-oldMinY)/oh)*nh
+								}
+							}
+						}
 					}
 					return true
 				}
@@ -2884,12 +2958,15 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 			bgRect, textX, textY, rad := editor.AnnotationTextMetrics(tw, th, sx, sy, fontSize, previewAnn.TextStyle)
 			padX := textX - sx
 			padY := textY - sy
-			boxW := clamp32F(bgRect.W+24, 128, max(st.StageW-sx-12, 128))
+			maxBoxW := max(st.StageW-24, 128)
+			boxW := clamp32F(bgRect.W+24, 128, maxBoxW)
+			boxLeft := clamp32F(sx, 8, max(st.StageW-boxW-12, 8))
+			boxH := max(bgRect.H, fontSize*1.35+padY*2)
 			effA := previewAnn.EffectiveOpacity()
 
 			editorBox := myui.Row(c.Key("ann-inline-text-box")).
-				Absolute().Left(sx).Top(sy).
-				Width(boxW).Height(bgRect.H).
+				Absolute().Left(boxLeft).Top(sy).
+				Width(boxW).MinHeight(boxH).
 				Padding(padY, padX).
 				AlignItems(myui.Start)
 
@@ -2914,8 +2991,9 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 			})
 
 			editorBox.Children(func() {
-				inp := myui.TextInputBase(c.Key("ann-inline-text-input"), &a.annotateUI.TextDraft).
+				inp := myui.TextAreaBase(c.Key("ann-inline-text-input"), &a.annotateUI.TextDraft).
 					Grow(1).AutoFocus().
+					MinHeight(max(th, fontSize*1.25)).
 					FontSize(fontSize).
 					FontWeight(sp.Weight).
 					Padding(0).
@@ -2924,8 +3002,18 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 					FocusRingColor(myui.Transparent).
 					TextColor(sp.Color).
 					Placeholder(a.tr().TextPlaceholder).
-					Label(a.tr().ToolText)
-				if previewAnn.TextFontFamily() != "" {
+					Tooltip(a.tr().TextMultilineHint).
+					Label(a.tr().ToolText).
+					OnTextKey(func(k myui.TextKey) bool {
+						if k.Key == myui.KeyEnter && k.Mods&myui.Shift == 0 {
+							a.commitPendingText()
+							return true
+						}
+						return false
+					})
+				if sp.Font != "" {
+					inp.Font(sp.Font)
+				} else if previewAnn.TextFontFamily() != "" {
 					inp.Font(previewAnn.TextFontFamily())
 				}
 				if previewAnn.Italic {
@@ -2933,9 +3021,6 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				}
 				if previewAnn.Underline {
 					inp.Underline()
-				}
-				if inp.Submitted() {
-					a.commitPendingText()
 				}
 			})
 		})
