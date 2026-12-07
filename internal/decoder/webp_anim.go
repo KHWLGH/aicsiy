@@ -37,25 +37,25 @@ func decodeAnimatedWebP(ctx context.Context, path string, data []byte, fileSize 
 	}
 	if len(frames) == 1 {
 		asset := AssetFromImage(path, FormatWebP, "WebP", fileSize, frames[0])
-		if cp := radiance.ApplyImageICC(asset.base, data); cp != "" {
-			asset.ColorProfile = cp
-		}
+		applyAssetICC(asset, data)
 		return asset, nil
 	}
 
 	iccBytes := radiance.ExtractICC(data)
+	var srcProf *radiance.ICCProfile
 	var colorProf string
 	if len(iccBytes) > 0 {
 		if p, ok := radiance.ParseICC(iccBytes); ok {
+			srcProf = p
 			colorProf = p.Description
-			if radiance.ColorManagementEnabled() {
-				xf := radiance.BuildColorTransform(p, radiance.EffectiveDisplayICCProfile())
-				if !xf.IsNoop() {
-					for _, fr := range frames {
-						if rgba, ok := fr.(*image.RGBA); ok {
-							xf.TransformRGBA(rgba)
-						}
-					}
+		}
+	}
+	if radiance.ColorManagementEnabled() {
+		xf := radiance.BuildColorTransform(srcProf, radiance.EffectiveDisplayICCProfile())
+		if !xf.IsNoop() {
+			for _, fr := range frames {
+				if rgba, ok := fr.(*image.RGBA); ok {
+					xf.TransformRGBA(rgba)
 				}
 			}
 		}

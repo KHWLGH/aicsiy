@@ -289,3 +289,63 @@ func TestICCLUT3DRGBAndCMYK4DTransform(t *testing.T) {
 		t.Fatalf("expected vivid green from CMYK 4D CLUT ICC, got %+v", gpx)
 	}
 }
+
+func TestGrayscaleICCAndSDRCICPAndSDRWhiteLevel(t *testing.T) {
+	// 1. Grayscale ICC ("GRAY" + kTRC gamma 1.8) -> sRGB brightens midtones vs sRGB ~2.2
+	var buf bytes.Buffer
+	hdr := make([]byte, 128)
+	copy(hdr[16:20], "GRAY")
+	copy(hdr[20:24], "XYZ ")
+	copy(hdr[36:40], "acsp")
+	buf.Write(hdr)
+	_ = binary.Write(&buf, binary.BigEndian, uint32(1)) // 1 tag: kTRC
+	trcOff := 128 + 4 + 12
+	var trc bytes.Buffer
+	trc.WriteString("curv")
+	trc.Write([]byte{0, 0, 0, 0})
+	_ = binary.Write(&trc, binary.BigEndian, uint32(1))
+	_ = binary.Write(&trc, binary.BigEndian, uint16(461)) // u8Fixed8 gamma ~1.801
+	buf.WriteString("kTRC")
+	_ = binary.Write(&buf, binary.BigEndian, uint32(trcOff))
+	_ = binary.Write(&buf, binary.BigEndian, uint32(trc.Len()))
+	buf.Write(trc.Bytes())
+	rawGray := buf.Bytes()
+	binary.BigEndian.PutUint32(rawGray[0:4], uint32(len(rawGray)))
+
+	pGray, ok := ParseICC(rawGray)
+	if !ok || !pGray.HasMatrix || pGray.ColorSpace != "GRAY" {
+		t.Fatalf("expected Grayscale ICC with kTRC to parse as HasMatrix, got ok=%v prof=%+v", ok, pGray)
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.SetRGBA(0, 0, color.RGBA{128, 128, 128, 255})
+	ApplyICCBytes(img, rawGray)
+	px := img.RGBAAt(0, 0)
+	if px.R <= 135 || px.R != px.G || px.G != px.B {
+		t.Fatalf("gamma 1.8 Grayscale ICC midtone 128 should brighten neutrally in sRGB, got %+v", px)
+	}
+
+	// 2. SDR CICP Display P3 -> sRGB converts saturated P3 red into sRGB cleanly
+	p3Img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	p3Img.SetRGBA(0, 0, color.RGBA{255, 100, 100, 255})
+	name, changed := ApplySDRCICP(p3Img, 12, 13)
+	if name != "Display P3" || !changed {
+		t.Fatalf("ApplySDRCICP(12, 13) = (%q, %v), want (Display P3, true)", name, changed)
+	}
+	if p3Img.RGBAAt(0, 0).G >= 100 {
+		t.Fatalf("Display P3 -> sRGB transform should shift green channel down for warm red, got %+v", p3Img.RGBAAt(0, 0))
+	}
+
+	// 3. Display SDR White Level clamping & FloatSwapChain un-latching
+	SetDisplaySDRWhiteNits(300.0)
+	if got := DisplaySDRWhiteNits(); got != 300.0 {
+		t.Fatalf("DisplaySDRWhiteNits = %.1f, want 300.0", got)
+	}
+	SetDisplaySDRWhiteNits(10.0) // invalid -> fallback 203.0
+	if got := DisplaySDRWhiteNits(); got != 203.0 {
+		t.Fatalf("invalid DisplaySDRWhiteNits fallback = %.1f, want 203.0", got)
+	}
+	SetFloatSwapChainActive(true)
+	if !SetFloatSwapChainActive(false) {
+		t.Fatal("SetFloatSwapChainActive(false) must report changed=true when un-latching from true")
+	}
+}

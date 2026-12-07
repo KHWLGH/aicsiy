@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	"aicsiy/internal/decoder"
+	"aicsiy/internal/radiance"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
@@ -68,6 +69,8 @@ var (
 	uSplitCompare   shader.Uniform
 	uSplitPos       shader.Uniform
 	uShowClipping   shader.Uniform
+	uSDRWhiteNits   shader.Uniform
+	uSrcScale       shader.Uniform
 
 	warmupDummyOnce sync.Once
 	warmupDummyBmp  *ui.Bitmap
@@ -124,6 +127,8 @@ func ensureGradeShader() {
 		uSplitCompare = gradeShader.Uniform("SplitCompare")
 		uSplitPos = gradeShader.Uniform("SplitPos")
 		uShowClipping = gradeShader.Uniform("ShowClipping")
+		uSDRWhiteNits = gradeShader.Uniform("SDRWhiteNits")
+		uSrcScale = gradeShader.Uniform("SrcScale")
 		gradeShaderReady.Store(true)
 	})
 }
@@ -140,19 +145,23 @@ func PrecompileShaders() {
 
 // GPUGrader holds pre-allocated zero-allocation uniform Values and a cached 256x1 Curve LUT texture.
 type GPUGrader struct {
-	FloatMode     int
-	HDRInput      bool
-	CICPPrimaries uint16
-	CICPTransfer  uint16
-	GainMap       *decoder.GainMapSpec
-	vals          *shader.Values
-	ShowClip      bool // Toggled via J shortcut or Histogram clipping indicators
-	curveBmp      *ui.Bitmap
-	curveValid    bool
-	lastMaster    CurveChannel
-	lastR         CurveChannel
-	lastG         CurveChannel
-	lastB         CurveChannel
+	FloatMode          int
+	HDRInput           bool
+	CICPPrimaries      uint16
+	CICPTransfer       uint16
+	GainMap            *decoder.GainMapSpec
+	SoftwarePreviewSrc *image.NRGBA // Optional small preview for non-accelerated (WARP/RDP/VM) CPU grading fallback
+	vals               *shader.Values
+	ShowClip           bool // Toggled via J shortcut or Histogram clipping indicators
+	curveBmp           *ui.Bitmap
+	curveValid         bool
+	lastMaster         CurveChannel
+	lastR              CurveChannel
+	lastG              CurveChannel
+	lastB              CurveChannel
+	swCacheSrc         *image.NRGBA
+	swCacheRecipe      Recipe
+	swCacheBmp         *ui.Bitmap
 }
 
 // NewGPUGrader creates a reusable GPU shader uniform buffer (lazily initialized on first shader draw).
@@ -292,6 +301,14 @@ func (g *GPUGrader) PopulateShaderInputs(
 		gmAltOff = g.GainMap.AltOffset
 	}
 
+	srcScale := float32(1.0)
+	if bmp != nil {
+		if bw, _ := bmp.Size(); bw > 0 && rawW > bw {
+			srcScale = float32(rawW) / float32(bw)
+		}
+	}
+	sdrWhite := radiance.DisplaySDRWhiteNits()
+
 	vals := g.ensureVals()
 	vals.
 		Float(uHDRInput, max(hdrFlag, float32(g.FloatMode))).
@@ -341,7 +358,9 @@ func (g *GPUGrader) PopulateShaderInputs(
 		Float(uShowOriginal, origFlag).
 		Float(uSplitCompare, splitFlag).
 		Float(uSplitPos, float32(recipe.SplitPos)).
-		Float(uShowClipping, clipFlag)
+		Float(uShowClipping, clipFlag).
+		Float(uSDRWhiteNits, sdrWhite).
+		Float(uSrcScale, srcScale)
 
 	return gradeShader, vals, [4]*ui.Bitmap{bmp, curveBmp, gainBmp}
 }
@@ -400,6 +419,12 @@ func (g *GPUGrader) DrawBitmap(
 
 	if !p.Accelerated() || (g.FloatMode == 0 && !g.HDRInput && !hasColor && !hasWarp && !pixelated && !showClip && crop.IsFull() && (shrink > 5.0 || !gradeShaderReady.Load())) {
 		if !p.Accelerated() {
+			drawBmp := bmp
+			if hasColor && g.SoftwarePreviewSrc != nil {
+				if sw := g.ensureSoftwareGradedBitmap(recipe); sw != nil {
+					drawBmp = sw
+				}
+			}
 			fullW := dst.W / float32(crop.Width())
 			fullH := dst.H / float32(crop.Height())
 			fullX := dst.X - float32(crop.Left)*fullW
@@ -427,7 +452,7 @@ func (g *GPUGrader) DrawBitmap(
 			}
 			p.Clip(dst, 0, func() {
 				p.Transform(xform, cx, cy, func() {
-					p.Image(bmp, unrotRect, ui.FillBox)
+					p.Image(drawBmp, unrotRect, ui.FillBox)
 				})
 			})
 			return
@@ -464,4 +489,60 @@ func (g *GPUGrader) DrawBitmap(
 		Values: vals,
 		Images: imgs,
 	})
+}
+
+// ensureSoftwareGradedBitmap produces a cached CPU-graded preview bitmap from g.SoftwarePreviewSrc
+// for non-accelerated (WARP/RDP/VM/headless) renderers so live color adjustments remain visible.
+func (g *GPUGrader) ensureSoftwareGradedBitmap(recipe Recipe) *ui.Bitmap {
+	src := g.SoftwarePreviewSrc
+	if src == nil {
+		return nil
+	}
+	if g.swCacheBmp != nil && g.swCacheSrc == src && g.swCacheRecipe.ColorEqualApprox(recipe) {
+		return g.swCacheBmp
+	}
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	var curveLUT *CurveLUT256
+	if recipe.HasCurveEdits() {
+		lut := BuildCurveLUT256(recipe)
+		curveLUT = &lut
+	}
+	eval := NewGradeEvaluator(recipe, curveLUT)
+	hasVig := math.Abs(recipe.Vignette) > 0.05
+	out := image.NewRGBA(image.Rect(0, 0, w, h))
+	invW := 1.0 / float64(max(w, 1))
+	invH := 1.0 / float64(max(h, 1))
+	for y := 0; y < h; y++ {
+		srow := src.Pix[y*src.Stride : y*src.Stride+w*4]
+		drow := out.Pix[y*out.Stride : y*out.Stride+w*4]
+		v := (float64(y) + 0.5) * invH
+		for x := 0; x < w; x++ {
+			o := x * 4
+			a8 := srow[o+3]
+			if a8 == 0 {
+				continue
+			}
+			r := float64(srow[o+0]) / 255.0
+			gv := float64(srow[o+1]) / 255.0
+			bv := float64(srow[o+2]) / 255.0
+			r, gv, bv = eval.Eval(r, gv, bv)
+			if hasVig {
+				u := (float64(x) + 0.5) * invW
+				r, gv, bv = ApplyVignetteSRGB(r, gv, bv, u, v, recipe.Vignette)
+			}
+			a := float64(a8) / 255.0
+			drow[o+0] = uint8(math.Round(clamp01(r) * a * 255.0))
+			drow[o+1] = uint8(math.Round(clamp01(gv) * a * 255.0))
+			drow[o+2] = uint8(math.Round(clamp01(bv) * a * 255.0))
+			drow[o+3] = a8
+		}
+	}
+	g.swCacheSrc = src
+	g.swCacheRecipe = recipe
+	g.swCacheBmp = ui.NewBitmap(out)
+	return g.swCacheBmp
 }

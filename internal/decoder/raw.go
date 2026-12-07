@@ -51,7 +51,9 @@ func decodeRAW(ctx context.Context, path string, data []byte) (*Asset, error) {
 	if img, err := developBufferOrFile(ctx, path, data); err != nil {
 		return nil, err
 	} else if img != nil {
-		return AssetFromImage(path, FormatRAW, rawFormatLabel(path), int64(len(data)), img), nil
+		asset := AssetFromImage(path, FormatRAW, rawFormatLabel(path), int64(len(data)), img)
+		applyAssetColorManagement(asset, nil, nil, 0, 0)
+		return asset, nil
 	}
 	jpegBytes, err := ExtractRAWPreview(data, path)
 	if err != nil {
@@ -64,7 +66,9 @@ func decodeRAWFile(ctx context.Context, path string, fileSize int64) (*Asset, er
 	if img, err := developBufferOrFile(ctx, path, nil); err != nil {
 		return nil, err
 	} else if img != nil {
-		return AssetFromImage(path, FormatRAW, rawFormatLabel(path), fileSize, img), nil
+		asset := AssetFromImage(path, FormatRAW, rawFormatLabel(path), fileSize, img)
+		applyAssetColorManagement(asset, nil, nil, 0, 0)
+		return asset, nil
 	}
 
 	f, err := os.Open(path)

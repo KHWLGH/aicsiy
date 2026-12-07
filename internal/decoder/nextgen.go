@@ -37,9 +37,15 @@ func decodeAVIF(ctx context.Context, path string, data []byte) (*Asset, error) {
 				return nil, err
 			}
 			asset := AssetFromImage(path, FormatAVIF, "AVIF", int64(len(data)), baseImg)
-			if spec := buildGainMapSpec(gm, 1); spec != nil {
+			basePrim := radiance.ExtractISOBMFFPrimaries(data)
+			if basePrim == 0 {
+				basePrim = 1
+			}
+			if spec := buildGainMapSpec(gm, basePrim); spec != nil {
 				asset.GainMap = spec
 				asset.EnsureGainMapBitmap()
+			} else {
+				applyAssetColorManagement(asset, data, nil, basePrim, 13)
 			}
 			return asset, nil
 		}
@@ -57,7 +63,9 @@ func decodeAVIF(ctx context.Context, path string, data []byte) (*Asset, error) {
 				return nil, err
 			}
 			if len(seq.Image) == 1 {
-				return AssetFromCICP(path, FormatAVIF, "AVIF", int64(len(data)), seq.Image[0], seq.Color.Primaries, seq.Color.Transfer), nil
+				asset := AssetFromCICP(path, FormatAVIF, "AVIF", int64(len(data)), seq.Image[0], seq.Color.Primaries, seq.Color.Transfer)
+				applyAssetColorManagement(asset, data, nil, seq.Color.Primaries, seq.Color.Transfer)
+				return asset, nil
 			}
 			b := seq.Image[0].Bounds()
 			bitDepth, hasAlpha, channels := inspectImageChannels(seq.Image[0], FormatAVIF)
@@ -86,7 +94,7 @@ func decodeAVIF(ctx context.Context, path string, data []byte) (*Asset, error) {
 		return nil, err
 	}
 	asset := AssetFromCICP(path, FormatAVIF, "AVIF", int64(len(data)), img, ci.Primaries, ci.Transfer)
-	applyAssetICC(asset, data)
+	applyAssetColorManagement(asset, data, nil, ci.Primaries, ci.Transfer)
 	return asset, nil
 }
 
@@ -101,7 +109,11 @@ func decodeAVIFSource(_ context.Context, _ string, data []byte) (image.Image, er
 				base64 := image.NewNRGBA64(b)
 				draw.Draw(base64, b, baseImg, b.Min, draw.Src)
 				out := avif.ColorInfo{Primaries: 9, Transfer: 16, FullRange: true}
-				baseCI := avif.ColorInfo{Primaries: 1, Transfer: 13, FullRange: true}
+				basePrim := radiance.ExtractISOBMFFPrimaries(data)
+				if basePrim == 0 {
+					basePrim = 1
+				}
+				baseCI := avif.ColorInfo{Primaries: basePrim, Transfer: 13, FullRange: true}
 				if mapped, err := avif.ApplyGainMap(base64, baseCI, gm, head, out); err == nil {
 					return radiance.FromCICP(mapped, 9, 16), nil
 				}
@@ -166,7 +178,9 @@ func decodeHEIC(ctx context.Context, path string, data []byte) (*Asset, error) {
 				return nil, err
 			}
 			if len(seq.Image) == 1 {
-				return AssetFromCICP(path, FormatHEIC, "HEIC", int64(len(data)), seq.Image[0], seq.Color.Primaries, seq.Color.Transfer), nil
+				asset := AssetFromCICP(path, FormatHEIC, "HEIC", int64(len(data)), seq.Image[0], seq.Color.Primaries, seq.Color.Transfer)
+				applyAssetColorManagement(asset, data, nil, seq.Color.Primaries, seq.Color.Transfer)
+				return asset, nil
 			}
 			b := seq.Image[0].Bounds()
 			bitDepth, hasAlpha, channels := inspectImageChannels(seq.Image[0], FormatHEIC)
@@ -226,7 +240,7 @@ func decodeHEIC(ctx context.Context, path string, data []byte) (*Asset, error) {
 		return nil, err
 	}
 	asset := AssetFromCICP(path, FormatHEIC, "HEIC", int64(len(data)), img, ci.Primaries, ci.Transfer)
-	applyAssetICC(asset, data)
+	applyAssetColorManagement(asset, data, nil, ci.Primaries, ci.Transfer)
 	return asset, nil
 }
 
@@ -246,13 +260,15 @@ func decodeJXL(ctx context.Context, path string, data []byte) (*Asset, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	opts := jxl.Options{MaxFrames: frameBudget(cfg)}
+	opts := jxl.Options{MaxFrames: max(frameBudget(cfg), 2)}
 	if seq, err := jxl.DecodeAll(bytes.NewReader(data), opts); err == nil && len(seq.Image) > 0 {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		if len(seq.Image) == 1 {
-			return AssetFromCICP(path, FormatJXL, "JPEG XL", int64(len(data)), seq.Image[0], seq.Color.Primaries, seq.Color.Transfer), nil
+			asset := AssetFromCICP(path, FormatJXL, "JPEG XL", int64(len(data)), seq.Image[0], seq.Color.Primaries, seq.Color.Transfer)
+			applyAssetColorManagement(asset, data, seq.Color.ICCP, seq.Color.Primaries, seq.Color.Transfer)
+			return asset, nil
 		}
 		b := seq.Image[0].Bounds()
 		bitDepth, hasAlpha, channels := inspectImageChannels(seq.Image[0], FormatJXL)
@@ -279,7 +295,7 @@ func decodeJXL(ctx context.Context, path string, data []byte) (*Asset, error) {
 		return nil, err
 	}
 	asset := AssetFromCICP(path, FormatJXL, "JPEG XL", int64(len(data)), img, ci.Primaries, ci.Transfer)
-	asset.Warnings = append(asset.Warnings, "First frame only")
+	applyAssetColorManagement(asset, data, ci.ICCP, ci.Primaries, ci.Transfer)
 	return asset, nil
 }
 

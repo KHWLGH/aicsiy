@@ -152,6 +152,18 @@ func ParseICC(data []byte) (*ICCProfile, bool) {
 				p.isSRGB = checkIsSRGBProfile(p)
 			}
 		}
+	} else if p.ColorSpace == "GRAY" && p.PCS == "XYZ " {
+		// Grayscale ICC profile: kTRC maps gray level -> linear luminance along D50 neutral axis.
+		// Since srgbToXYZD50 * (Y, Y, Y)^T == D50 * Y, reusing srgbToXYZD50 with kTRC in all 3 channels
+		// accurately transforms decoded grayscale images (R==G==B) to any target display ICC or sRGB.
+		if kTRC, ok := parseICCTRC(tags["kTRC"]); ok {
+			p.ToXYZD50 = srgbToXYZD50
+			p.FromXYZD50 = xyzD50ToSRGB
+			p.HasMatrix = true
+			p.InLUT = [3][256]float64{kTRC.inLUT, kTRC.inLUT, kTRC.inLUT}
+			p.OutLUT = [3][4097]uint8{kTRC.outLUT, kTRC.outLUT, kTRC.outLUT}
+			p.isSRGB = checkIsSRGBProfile(p)
+		}
 	}
 
 	if a2b, ok := tags["A2B0"]; ok {
@@ -159,9 +171,23 @@ func ParseICC(data []byte) (*ICCProfile, bool) {
 			p.A2B0 = lut
 		}
 	}
+	if p.A2B0 == nil {
+		if a2b1, ok := tags["A2B1"]; ok {
+			if lut, ok := parseICCLUT(a2b1); ok {
+				p.A2B0 = lut
+			}
+		}
+	}
 	if b2a, ok := tags["B2A0"]; ok {
 		if lut, ok := parseICCLUT(b2a); ok {
 			p.B2A0 = lut
+		}
+	}
+	if p.B2A0 == nil {
+		if b2a1, ok := tags["B2A1"]; ok {
+			if lut, ok := parseICCLUT(b2a1); ok {
+				p.B2A0 = lut
+			}
 		}
 	}
 
@@ -597,6 +623,8 @@ func ExtractICC(data []byte) []byte {
 		return extractTIFFICC(data)
 	case len(data) >= 12 && bytes.Equal(data[4:8], []byte("ftyp")):
 		return extractISOBMFFICC(data)
+	case len(data) >= 12 && bytes.Equal(data[:12], []byte{0x00, 0x00, 0x00, 0x0C, 'J', 'X', 'L', ' ', 0x0D, 0x0A, 0x87, 0x0A}):
+		return extractISOBMFFICC(data)
 	case bytes.Equal(data[:4], []byte("8BPS")):
 		return extractPSDICC(data)
 	}
@@ -808,12 +836,42 @@ func extractPSDICC(data []byte) []byte {
 	return nil
 }
 
-// Active display ICC profile and color-management toggle (shared across decoder workers).
+// Active display ICC profile, SDR white level, and color-management toggle (shared across decoder workers).
 var (
 	colorMgmtMu      sync.RWMutex
 	colorMgmtEnabled = true
 	displayProfile   *ICCProfile
+	displaySDRWhite  = float32(203.0)
 )
+
+// SetDisplaySDRWhiteNits records the active HDR monitor's Windows SDR content brightness in nits
+// (falling back to ITU-R BT.2408 203.0 nits for out-of-range inputs).
+func SetDisplaySDRWhiteNits(nits float32) {
+	if !(nits >= 80.0 && nits <= 600.0) {
+		nits = 203.0
+	}
+	colorMgmtMu.Lock()
+	displaySDRWhite = nits
+	colorMgmtMu.Unlock()
+}
+
+// DisplaySDRWhiteNits returns the active SDR white reference level in nits (default 203.0).
+func DisplaySDRWhiteNits() float32 {
+	colorMgmtMu.RLock()
+	v := displaySDRWhite
+	colorMgmtMu.RUnlock()
+	return v
+}
+
+// HasActiveDisplayICC reports whether a non-sRGB monitor ICC profile is currently active
+// (i.e. even untagged sRGB photos need an sRGB -> display ICC transform).
+func HasActiveDisplayICC() bool {
+	if !ColorManagementEnabled() {
+		return false
+	}
+	p := EffectiveDisplayICCProfile()
+	return p != nil && !p.IsSRGB()
+}
 
 // SetColorManagementEnabled toggles ICC color management for SDR display decoding.
 func SetColorManagementEnabled(enabled bool) {
@@ -867,7 +925,12 @@ func DisplayICCProfile() *ICCProfile {
 // ApplyImageICC parses any embedded ICC profile in rawData, transforms img into the active
 // display color space (when ColorManagementEnabled() is true), and returns the detected profile name.
 func ApplyImageICC(img *image.RGBA, rawData []byte) string {
-	iccBytes := ExtractICC(rawData)
+	return ApplyICCBytes(img, ExtractICC(rawData))
+}
+
+// ApplyICCBytes transforms img from explicit iccBytes (or sRGB when iccBytes is empty) into the
+// active display color space when ColorManagementEnabled() is true, returning the profile name.
+func ApplyICCBytes(img *image.RGBA, iccBytes []byte) string {
 	var srcProf *ICCProfile
 	var name string
 	if len(iccBytes) > 0 {
@@ -885,4 +948,129 @@ func ApplyImageICC(img *image.RGBA, rawData []byte) string {
 		xf.TransformRGBA(img)
 	}
 	return name
+}
+
+// ApplyNRGBAICC applies embedded or active-monitor ICC color management to a straight-alpha *image.NRGBA
+// (used for fast Filmstrip/Gallery thumbnails so they match the color-managed Stage).
+func ApplyNRGBAICC(img *image.NRGBA, rawData []byte) {
+	if !ColorManagementEnabled() || img == nil {
+		return
+	}
+	var srcProf *ICCProfile
+	if len(rawData) >= 12 {
+		if iccBytes := ExtractICC(rawData); len(iccBytes) >= 132 {
+			if p, ok := ParseICC(iccBytes); ok && p.ColorSpace != "CMYK" {
+				srcProf = p
+			}
+		}
+	}
+	dstProf := EffectiveDisplayICCProfile()
+	xf := BuildColorTransform(srcProf, dstProf)
+	if xf.IsNoop() {
+		return
+	}
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	if w <= 0 || h <= 0 {
+		return
+	}
+	for y := 0; y < h; y++ {
+		row := img.Pix[y*img.Stride : y*img.Stride+w*4]
+		for i := 0; i < len(row); i += 4 {
+			if row[i+3] == 0 {
+				continue
+			}
+			row[i+0], row[i+1], row[i+2] = xf.evalPixel(row[i+0], row[i+1], row[i+2])
+		}
+	}
+}
+
+var (
+	p3ToSRGB = matrix{
+		{1.224745, -0.224904, 0.0},
+		{-0.042058, 1.042081, 0.0},
+		{-0.019642, -0.078655, 1.098537},
+	}
+	bt2020ToSRGB = matrix{
+		{1.660491, -0.587641, -0.072850},
+		{-0.124550, 1.132900, -0.008349},
+		{-0.018151, -0.100579, 1.118730},
+	}
+)
+
+// ExtractISOBMFFPrimaries locates a colr 'nclx' box in HEIC/AVIF/JXL data and returns its CICP
+// colour_primaries code (e.g. 1=BT.709/sRGB, 12=Display P3, 9=BT.2020), or 0 if absent.
+func ExtractISOBMFFPrimaries(data []byte) uint16 {
+	limit := min(len(data), 2<<20)
+	off := 0
+	for off+16 <= limit {
+		idx := bytes.Index(data[off:limit], []byte("colr"))
+		if idx < 0 {
+			return 0
+		}
+		pos := off + idx
+		if pos >= 4 && pos+15 <= len(data) {
+			boxSize := int(binary.BigEndian.Uint32(data[pos-4 : pos]))
+			if boxSize >= 18 && pos-4+boxSize <= len(data) && string(data[pos+4:pos+8]) == "nclx" {
+				prim := binary.BigEndian.Uint16(data[pos+8 : pos+10])
+				if prim != 0 && prim != 2 {
+					return prim
+				}
+			}
+		}
+		off = pos + 4
+	}
+	return 0
+}
+
+// syntheticCICPProfile builds a Matrix+TRC ICCProfile for wide-gamut SDR CICP primaries (Display P3 / BT.2020).
+func syntheticCICPProfile(primaries uint16) (*ICCProfile, string) {
+	var primToSRGB matrix
+	var name string
+	switch primaries {
+	case 12: // Display P3 (D65)
+		primToSRGB = p3ToSRGB
+		name = "Display P3"
+	case 9: // BT.2020 (D65)
+		primToSRGB = bt2020ToSRGB
+		name = "BT.2020"
+	default:
+		return nil, ""
+	}
+	toXYZD50 := matMul(srgbToXYZD50, primToSRGB)
+	fromXYZD50, ok := toXYZD50.inverse()
+	if !ok {
+		return nil, ""
+	}
+	p := &ICCProfile{
+		Description: name,
+		ColorSpace:  "RGB ",
+		PCS:         "XYZ ",
+		HasMatrix:   true,
+		ToXYZD50:    toXYZD50,
+		FromXYZD50:  fromXYZD50,
+		InLUT:       [3][256]float64{srgbDecodeLUT, srgbDecodeLUT, srgbDecodeLUT},
+		OutLUT:      [3][4097]uint8{srgbEncodeLUT, srgbEncodeLUT, srgbEncodeLUT},
+	}
+	return p, name
+}
+
+// ApplySDRCICP transforms an SDR *image.RGBA tagged with wide-gamut CICP primaries (Display P3 or BT.2020)
+// into the active display color space, returning the human-readable gamut label (e.g. "Display P3").
+func ApplySDRCICP(img *image.RGBA, primaries, transfer uint16) (string, bool) {
+	if transfer == 16 || transfer == 18 {
+		return "", false
+	}
+	srcProf, name := syntheticCICPProfile(primaries)
+	if srcProf == nil {
+		return "", false
+	}
+	if !ColorManagementEnabled() || img == nil {
+		return name, false
+	}
+	xf := BuildColorTransform(srcProf, EffectiveDisplayICCProfile())
+	if !xf.IsNoop() {
+		xf.TransformRGBA(img)
+		return name, true
+	}
+	return name, false
 }

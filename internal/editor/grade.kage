@@ -48,6 +48,8 @@ var ShowOriginal float
 var SplitCompare float
 var SplitPos float
 var ShowClipping float
+var SDRWhiteNits float
+var SrcScale float
 
 func clamp01(v float) float {
 	return clamp(v, 0.0, 1.0)
@@ -251,7 +253,11 @@ func inputLightAt(rgb vec3, px vec2, sz vec2) vec3 {
 
 func displayLight(light vec3) vec3 {
 	if HDRInput > 1.5 && HDRInput < 2.5 {
-		v := light * (203.0 / 80.0)
+		nits := SDRWhiteNits
+		if nits < 80.0 {
+			nits = 203.0
+		}
+		v := light * (nits / 80.0)
 		return sign(v) * encodeSRGB(abs(v))
 	}
 	return proof(light)
@@ -587,7 +593,8 @@ func Fragment(dst vec4, pos vec2) vec4 {
 				detDelta = detDelta + hp*(Sharpness/100.0)*1.35*core*haloGuard
 			}
 			if abs(Clarity) > 0.05 {
-				rClar := clamp(min(sz.x, sz.y)*0.006, 1.5, 10.0)
+				srcScale := max(SrcScale, 1.0)
+				rClar := max(clamp(min(sz.x, sz.y)*srcScale*0.006, 1.5, 10.0)/srcScale, 1.0)
 				lTL := sampleUnpremulLuma(px+vec2(-rClar, -rClar), sz, headroom)
 				lTR := sampleUnpremulLuma(px+vec2(rClar, -rClar), sz, headroom)
 				lBL := sampleUnpremulLuma(px+vec2(-rClar, rClar), sz, headroom)

@@ -168,9 +168,69 @@ func Read(r io.ReadSeeker, fileSize int64) (Fields, bool) {
 		}
 		ok = parseTIFFMetadata(&f, bytes.NewReader(tiffBuf), int64(len(tiffBuf)))
 		return f, ok
+
+	case n >= 12 && bytes.Equal(magic[:12], []byte{0x00, 0x00, 0x00, 0x0C, 'J', 'X', 'L', ' ', 0x0D, 0x0A, 0x87, 0x0A}):
+		tiffBuf, ok := readJXLExifReader(r, fileSize)
+		if !ok {
+			return f, false
+		}
+		ok = parseTIFFMetadata(&f, bytes.NewReader(tiffBuf), int64(len(tiffBuf)))
+		return f, ok
 	}
 
 	return f, false
+}
+
+// readJXLExifReader walks top-level ISO BMFF boxes in a JPEG XL container to locate an 'Exif' box.
+func readJXLExifReader(r io.ReadSeeker, fileSize int64) ([]byte, bool) {
+	pos := int64(0)
+	limit := min(fileSize, 4<<20)
+	var hdr [8]byte
+	for pos+8 <= limit {
+		if _, err := r.Seek(pos, io.SeekStart); err != nil {
+			return nil, false
+		}
+		if _, err := io.ReadFull(r, hdr[:]); err != nil {
+			return nil, false
+		}
+		boxSz := int64(binary.BigEndian.Uint32(hdr[0:4]))
+		boxTyp := string(hdr[4:8])
+		hdrLen := int64(8)
+		if boxSz == 1 {
+			var ext [8]byte
+			if _, err := io.ReadFull(r, ext[:]); err != nil {
+				return nil, false
+			}
+			boxSz = int64(binary.BigEndian.Uint64(ext[:]))
+			hdrLen = 16
+		} else if boxSz == 0 {
+			boxSz = fileSize - pos
+		}
+		if boxSz < hdrLen || pos+boxSz > fileSize {
+			return nil, false
+		}
+		payloadSz := boxSz - hdrLen
+		if boxTyp == "Exif" && payloadSz >= 12 && payloadSz <= maxTIFFWindowBytes {
+			buf := make([]byte, payloadSz)
+			if _, err := io.ReadFull(r, buf); err != nil {
+				return nil, false
+			}
+			off := int(binary.BigEndian.Uint32(buf[0:4]))
+			tiffStart := 4 + off
+			if tiffStart >= 4 && tiffStart+8 <= len(buf) {
+				payload := buf[tiffStart:]
+				if len(payload) > 6 && string(payload[:6]) == "Exif\x00\x00" {
+					payload = payload[6:]
+				}
+				if isTIFFMagic(payload) {
+					return payload, true
+				}
+			}
+			return nil, false
+		}
+		pos += boxSz
+	}
+	return nil, false
 }
 
 // ExtractEmbeddedThumbReader extracts a fast embedded EXIF IFD1 JPEG thumbnail (when present) and IFD0 orientation.

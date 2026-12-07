@@ -19,11 +19,15 @@ func init() {
 }
 
 func decodePSD(ctx context.Context, path string, data []byte) (*Asset, error) {
-	rgba, bitDepth, hasAlpha, channels, err := decodePSDRGBA(ctx, data)
+	var colorProf string
+	var cmykManaged bool
+	rgba, bitDepth, hasAlpha, channels, err := decodePSDRGBAManaged(ctx, data, &colorProf, &cmykManaged)
 	if err != nil {
 		return nil, err
 	}
-	colorProf := radiance.ApplyImageICC(rgba, data)
+	if !cmykManaged {
+		colorProf = radiance.ApplyImageICC(rgba, data)
+	}
 	origW, origH := rgba.Rect.Dx(), rgba.Rect.Dy()
 	rgba, oversized := clampDisplayTextureRGBA(rgba)
 	bmp := ui.NewBitmap(rgba)
@@ -65,6 +69,10 @@ func decodePSDSource(ctx context.Context, _ string, data []byte) (image.Image, e
 // decodePSDRGBA parses an Adobe Photoshop PSD (8BPS v1) file's composite Merged Image Data
 // supporting Raw, RLE PackBits, ZIP, and ZIP-with-prediction across RGB, Grayscale, Indexed, and CMYK (8/16-bit).
 func decodePSDRGBA(ctx context.Context, data []byte) (*image.RGBA, int, bool, int, error) {
+	return decodePSDRGBAManaged(ctx, data, nil, nil)
+}
+
+func decodePSDRGBAManaged(ctx context.Context, data []byte, colorProfOut *string, cmykManagedOut *bool) (*image.RGBA, int, bool, int, error) {
 	if len(data) < 34 || !bytes.Equal(data[:4], []byte("8BPS")) {
 		return nil, 0, false, 0, fmt.Errorf("psd: invalid signature")
 	}
@@ -327,9 +335,15 @@ func decodePSDRGBA(ctx context.Context, data []byte) (*image.RGBA, int, bool, in
 					}
 				}
 			})
-			if converted, _ := radiance.ApplyCMYKICC(cmykImg, data); converted != nil {
+			if converted, cp := radiance.ApplyCMYKICC(cmykImg, data); converted != nil {
 				out = converted
 				usedCMYKICC = true
+				if colorProfOut != nil {
+					*colorProfOut = cp
+				}
+				if cmykManagedOut != nil {
+					*cmykManagedOut = true
+				}
 				if hasA {
 					runRowsRange(height, func(y0, y1 int) {
 						for y := y0; y < y1; y++ {

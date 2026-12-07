@@ -616,10 +616,12 @@ func main() {
 		})
 		state.ApplyPendingHydration()
 		state.Viewport.SyncDeviceScale(platform.WindowScale(win.NativeHandle()))
-		if icc := platform.MonitorICCProfile(win.NativeHandle()); len(icc) > 0 {
-			radiance.SetDisplayICCProfile(icc)
+		radiance.SetDisplaySDRWhiteNits(platform.MonitorSDRWhiteLevelNits(win.NativeHandle()))
+		if changed := radiance.SetDisplayICCProfile(platform.MonitorICCProfile(win.NativeHandle())); changed && state.Settings.ColorManagement && state.HasImage() {
+			state.Cache.Clear()
+			state.ReloadCurrentFile()
 		}
-		// Refresh monitor scale & ICC profile smoothly when dragged onto another monitor.
+		// Refresh monitor scale, SDR white level & ICC profile smoothly when dragged onto another monitor.
 		var moveMu sync.Mutex
 		var moveTimer *time.Timer
 		win.OnMove(func() {
@@ -632,6 +634,7 @@ func main() {
 					hwnd := win.NativeHandle()
 					scale := platform.WindowScale(hwnd)
 					icc := platform.MonitorICCProfile(hwnd)
+					radiance.SetDisplaySDRWhiteNits(platform.MonitorSDRWhiteLevelNits(hwnd))
 					changed := radiance.SetDisplayICCProfile(icc)
 					win.Update(func() {
 						state.Viewport.SyncDeviceScale(scale)

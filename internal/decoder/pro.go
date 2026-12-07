@@ -49,13 +49,16 @@ func init() {
 				asset := AssetFromImage(path, FormatJXR, "JPEG XR", int64(len(data)), nativeRGBA)
 				asset.HasAlpha = hasAlpha
 				asset.Channels = channels
+				applyAssetICC(asset, data)
 				return asset, nil
 			}
 			img, err := jpegxr.Decode(bytes.NewReader(data))
 			if err != nil {
 				return nil, err
 			}
-			return AssetFromImage(path, FormatJXR, "JPEG XR", int64(len(data)), img), nil
+			asset := AssetFromImage(path, FormatJXR, "JPEG XR", int64(len(data)), img)
+			applyAssetICC(asset, data)
+			return asset, nil
 		},
 		func(_ context.Context, _ string, data []byte) (image.Image, error) {
 			if nativeRGBA, _, _ := decodeFastNativeRGBA(data, FormatJXR); nativeRGBA != nil {
@@ -74,7 +77,9 @@ func registerPicset(f Format, label string, fn func(io.Reader) (image.Image, err
 			if err != nil {
 				return nil, err
 			}
-			return AssetFromImage(path, f, label, int64(len(data)), img), nil
+			asset := AssetFromImage(path, f, label, int64(len(data)), img)
+			applyAssetICC(asset, data)
+			return asset, nil
 		},
 		func(_ context.Context, _ string, data []byte) (image.Image, error) {
 			return fn(bytes.NewReader(data))

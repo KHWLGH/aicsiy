@@ -265,7 +265,7 @@ func (lut *CurveLUT256) sampleCh(ch int, v float64) float64 {
 	v = clamp01(v)
 	x := v * 255.0
 	i := int(x)
-	if i <= 0 {
+	if i < 0 {
 		return lut.Table[0][ch]
 	}
 	if i >= 255 {

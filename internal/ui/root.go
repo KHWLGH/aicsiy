@@ -237,12 +237,20 @@ func NewAppUI(state *app.State) *AppUI {
 		a.grader.CICPPrimaries = 0
 		a.grader.CICPTransfer = 0
 		a.grader.GainMap = nil
+		a.grader.SoftwarePreviewSrc = asset.Preview
 		var bmp *myui.Bitmap
-		if asset.IsHDR() && p.Accelerated() {
+		if p.Accelerated() {
 			if fc, ok := any(p).(interface{ FloatCanvas() (bool, bool) }); ok {
-				if fp, hdr := fc.FloatCanvas(); fp {
-					// Once FP16 scRGB swap chain is active, DWM manages display gamut — target scRGB for SDR ICC.
-					radiance.SetFloatSwapChainActive(true)
+				fp, hdr := fc.FloatCanvas()
+				if changed := radiance.SetFloatSwapChainActive(fp); changed && a.State.Settings.ColorManagement && a.State.Host != nil {
+					a.State.Host.Update(func() {
+						a.State.Cache.Clear()
+						if a.State.HasImage() {
+							a.State.ReloadCurrentFile()
+						}
+					})
+				}
+				if asset.IsHDR() && fp {
 					mode := 3
 					if hdr {
 						mode = 2
