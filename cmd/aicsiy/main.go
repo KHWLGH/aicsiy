@@ -373,46 +373,128 @@ func parseCLIImageArgs(args []string, workingDir string) (paths []string, action
 	return paths, action, forceNewWin
 }
 
-func runShellPrintCommand(path string) {
+func preparePrintFile(path string) (printPath string, isTemp bool, err error) {
 	ext := strings.ToLower(filepath.Ext(path))
 	nativePrint := ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp" || ext == ".tif" || ext == ".tiff"
 	if nativePrint {
-		if raw, err := os.ReadFile(path); err == nil {
+		if raw, rerr := os.ReadFile(path); rerr == nil {
 			icc := radiance.ExtractICC(raw)
-			isCMYK := len(icc) >= 20 && string(icc[16:20]) == "CMYK"
+			needsColorConvert := false
+			if len(icc) >= 132 {
+				if p, ok := radiance.ParseICC(icc); ok && !p.IsSRGB() {
+					needsColorConvert = true
+				} else if string(icc[16:20]) == "CMYK" || string(icc[16:20]) == "Lab " {
+					needsColorConvert = true
+				}
+			}
 			_, pngTr := radiance.PNGColor(raw)
 			isHDRPNG := ext == ".png" && (pngTr == 16 || pngTr == 18)
-			if !isCMYK && !isHDRPNG {
-				_ = platform.PrintImageFile(path)
-				return
+			if !needsColorConvert && !isHDRPNG {
+				return path, false, nil
 			}
 		}
 	}
 	src, _, err := decoder.DecodeSource(context.Background(), path)
 	if err != nil {
-		_ = platform.PrintImageFile(path)
-		return
+		return path, false, err
 	}
 	if hdr, ok := src.(*radiance.Image); ok {
 		src = hdr.ToSDRNRGBA()
+	} else {
+		// Convert wide-gamut / CMYK / Lab source images cleanly into sRGB before encoding an
+		// untagged 8-bit PNG for Windows Photo Printing Wizard so colors never desaturate.
+		meta := editor.ExtractMetadataFile(path)
+		if len(meta.ICC) > 0 {
+			src = radiance.ConvertImageToSRGB(src, meta.ICC)
+		}
 	}
 	pngData, err := editor.EncodeBytes(editor.RenderEdited(src, editor.Recipe{}, 0, nil), ".png")
 	if err != nil {
-		return
+		return "", false, err
 	}
 	appUI.PruneOldPrintTemps(2 * time.Hour)
 	tmpFile, err := os.CreateTemp("", "aicsiy-print-*.png")
 	if err != nil {
-		return
+		return "", false, err
 	}
 	tmpPath := tmpFile.Name()
 	_, werr := tmpFile.Write(pngData)
 	cerr := tmpFile.Close()
 	if werr != nil || cerr != nil {
 		_ = os.Remove(tmpPath)
+		if werr != nil {
+			return "", false, werr
+		}
+		return "", false, cerr
+	}
+	return tmpPath, true, nil
+}
+
+func runShellPrintCommand(path string) {
+	// Defense-in-depth recursion guard in case any external shell hook routes back to --print.
+	if os.Getenv("AICSIY_PRINT_ACTIVE") == "1" {
 		return
 	}
-	_ = platform.PrintImageFile(tmpPath)
+	_ = os.Setenv("AICSIY_PRINT_ACTIVE", "1")
+
+	printPath, isTemp, err := preparePrintFile(path)
+	if err != nil {
+		if printPath != "" {
+			_ = platform.PrintImageFileWait(printPath)
+		}
+		return
+	}
+	_ = platform.PrintImageFileWait(printPath)
+	if isTemp {
+		_ = os.Remove(printPath)
+	}
+}
+
+// mergeStartupPaths merges paths already opened via OpenPathsFast (earlyPaths, when earlyOpened is true)
+// with any additional paths forwarded over single-instance IPC before WhenReady ran.
+// Returns (merged, shouldOpen). If earlyOpened is true and all forwarded paths duplicate earlyPaths,
+// returns (nil, false) so ongoing single-file sibling directory hydration is preserved intact.
+func mergeStartupPaths(earlyOpened bool, earlyPaths, forwarded []string) ([]string, bool) {
+	if len(forwarded) == 0 {
+		return nil, false
+	}
+	normKey := func(p string) string {
+		clean := filepath.Clean(p)
+		if runtime.GOOS == "windows" {
+			return strings.ToLower(clean)
+		}
+		return clean
+	}
+	seen := make(map[string]bool, len(earlyPaths)+len(forwarded))
+	merged := make([]string, 0, len(earlyPaths)+len(forwarded))
+	if earlyOpened {
+		for _, p := range earlyPaths {
+			if p == "" {
+				continue
+			}
+			k := normKey(p)
+			if !seen[k] {
+				seen[k] = true
+				merged = append(merged, p)
+			}
+		}
+	}
+	addedNew := false
+	for _, p := range forwarded {
+		if p == "" {
+			continue
+		}
+		k := normKey(p)
+		if !seen[k] {
+			seen[k] = true
+			merged = append(merged, p)
+			addedNew = true
+		}
+	}
+	if !addedNew || len(merged) == 0 {
+		return nil, false
+	}
+	return merged, true
 }
 
 func configureWindowsJumpList(zh bool) {
@@ -523,9 +605,11 @@ func main() {
 	var initMonName string
 	var iccGen atomic.Uint64
 	var needDisplayICCReload atomic.Bool
+	var needDisplayRepaint atomic.Bool
 	// Probe display ICC + SDR white level off the startup critical path so QueryDisplayConfig / GDI DC /
 	// disk ICC I/O never delays OpenPathsFast or Win32/D3D11 window creation. Standard sRGB monitors are a
-	// 0ms no-op; if a custom wide-gamut / calibrated display ICC is detected, refresh the active photo smoothly.
+	// 0ms no-op; if a custom wide-gamut / calibrated display ICC or non-default HDR SDR white level is
+	// detected, refresh the active photo cleanly.
 	startGen := iccGen.Add(1)
 	go func(gen uint64) {
 		icc, nits, devName := platform.MonitorDisplayColorInfo(0)
@@ -535,7 +619,9 @@ func main() {
 			return
 		}
 		initMonName = devName
+		prevNits := radiance.DisplaySDRWhiteNits()
 		radiance.SetDisplaySDRWhiteNits(nits)
+		nitsChanged := radiance.DisplaySDRWhiteNits() != prevNits
 		var reload bool
 		if len(icc) > 0 {
 			prevActive := radiance.HasActiveDisplayICC()
@@ -544,23 +630,32 @@ func main() {
 			reload = changed && (prevActive || nowActive)
 		}
 		initMonMu.Unlock()
-		if reload {
+		if reload || nitsChanged {
 			if w := host.window(); w != nil {
 				w.Update(func() {
-					if state.Settings.ColorManagement && state.HasImage() {
+					if reload && state.Settings.ColorManagement && state.HasImage() {
 						state.Cache.Clear()
 						state.ReloadCurrentFile()
 					}
 				})
 			} else {
-				needDisplayICCReload.Store(true)
-				if w := host.window(); w != nil && needDisplayICCReload.Swap(false) {
-					w.Update(func() {
-						if state.Settings.ColorManagement && state.HasImage() {
-							state.Cache.Clear()
-							state.ReloadCurrentFile()
-						}
-					})
+				if reload {
+					needDisplayICCReload.Store(true)
+				}
+				if nitsChanged {
+					needDisplayRepaint.Store(true)
+				}
+				if w := host.window(); w != nil {
+					doReload := needDisplayICCReload.Swap(false)
+					doRepaint := needDisplayRepaint.Swap(false)
+					if doReload || doRepaint {
+						w.Update(func() {
+							if doReload && state.Settings.ColorManagement && state.HasImage() {
+								state.Cache.Clear()
+								state.ReloadCurrentFile()
+							}
+						})
+					}
 				}
 			}
 		}
@@ -589,42 +684,46 @@ func main() {
 		if path == "" {
 			return
 		}
-		if w := host.window(); w != nil {
-			w.Update(func() {
-				dispatchPaths([]string{path})
-				w.Restore()
-				w.Focus()
-			})
+		pendingMu.Lock()
+		w := host.window()
+		if w == nil {
+			pendingPaths = append(pendingPaths, path)
+			pendingMu.Unlock()
 			return
 		}
-		pendingMu.Lock()
-		pendingPaths = append(pendingPaths, path)
 		pendingMu.Unlock()
+		w.Update(func() {
+			dispatchPaths([]string{path})
+			w.Restore()
+			w.Focus()
+		})
 	}
 
 	triggerAction := func(act string) {
-		if w := host.window(); w != nil {
-			w.Restore()
-			w.Focus()
-			switch act {
-			case "open":
-				host.OpenFileDialog(func(paths []string) {
-					if len(paths) > 0 {
-						dispatchPaths(paths)
-					}
-				})
-			case "open-folder":
-				host.OpenFolderDialog(func(dir string) {
-					if dir != "" {
-						dispatchPaths([]string{dir})
-					}
-				})
-			}
+		pendingMu.Lock()
+		w := host.window()
+		if w == nil {
+			pendingAction = act
+			pendingMu.Unlock()
 			return
 		}
-		pendingMu.Lock()
-		pendingAction = act
 		pendingMu.Unlock()
+		w.Restore()
+		w.Focus()
+		switch act {
+		case "open":
+			host.OpenFileDialog(func(paths []string) {
+				if len(paths) > 0 {
+					dispatchPaths(paths)
+				}
+			})
+		case "open-folder":
+			host.OpenFolderDialog(func(dir string) {
+				if dir != "" {
+					dispatchPaths([]string{dir})
+				}
+			})
+		}
 	}
 
 	mygo.App.OnOpenFile(func(path string) {
@@ -632,25 +731,27 @@ func main() {
 	})
 
 	stopIPC := platform.StartInstanceListener(func(paths []string, act string) {
-		if w := host.window(); w != nil {
-			w.Update(func() {
-				if len(paths) > 0 {
-					dispatchPaths(paths)
-				} else if act != "" {
-					triggerAction(act)
-				}
-				w.Restore()
-				w.Focus()
-			})
+		pendingMu.Lock()
+		w := host.window()
+		if w == nil {
+			if len(paths) > 0 {
+				pendingPaths = append(pendingPaths, paths...)
+			} else if act != "" {
+				pendingAction = act
+			}
+			pendingMu.Unlock()
 			return
 		}
-		pendingMu.Lock()
-		if len(paths) > 0 {
-			pendingPaths = append(pendingPaths, paths...)
-		} else if act != "" {
-			pendingAction = act
-		}
 		pendingMu.Unlock()
+		w.Update(func() {
+			if len(paths) > 0 {
+				dispatchPaths(paths)
+			} else if act != "" {
+				triggerAction(act)
+			}
+			w.Restore()
+			w.Focus()
+		})
 	})
 	releaseBootstrap()
 
@@ -678,10 +779,16 @@ func main() {
 		// asynchronously so huge 10k-photo folders never delay window creation or first paint!
 		earlyOpened = state.OpenPathsFast(cliPaths)
 		if !earlyOpened {
-			pendingPaths = cliPaths
+			pendingMu.Lock()
+			pendingPaths = append(append([]string(nil), cliPaths...), pendingPaths...)
+			pendingMu.Unlock()
 		}
 	} else if cliAction != "" {
-		pendingAction = cliAction
+		pendingMu.Lock()
+		if pendingAction == "" {
+			pendingAction = cliAction
+		}
+		pendingMu.Unlock()
 	}
 	// Precompile primary Frame-1 shaders (Liquid Glass pill + image grader) concurrently with
 	// Win32/D3D11 window creation so DXBC cache reads finish before Frame 1 draws.
@@ -713,10 +820,29 @@ func main() {
 			Vibrancy:          mygo.VibrancyAcrylic,
 			Content:           ui.View(rootUI.View),
 		})
+		pendingMu.Lock()
 		host.setWindow(win)
-		if needDisplayICCReload.Swap(false) && state.Settings.ColorManagement && state.HasImage() {
+		initial := append([]string(nil), pendingPaths...)
+		act := pendingAction
+		pendingPaths = nil
+		pendingAction = ""
+		pendingMu.Unlock()
+
+		// Merge any paths forwarded over IPC during cold-start (e.g. Explorer multi-select launching
+		// processes 1..N) with earlyOpened cliPaths so process 1's image is never dropped.
+		openedMerged := false
+		if merged, shouldOpen := mergeStartupPaths(earlyOpened, cliPaths, initial); shouldOpen {
+			state.OpenPathsFast(merged)
+			openedMerged = true
+		}
+
+		doReload := needDisplayICCReload.Swap(false)
+		doRepaint := needDisplayRepaint.Swap(false)
+		if doReload && state.Settings.ColorManagement && state.HasImage() {
 			state.Cache.Clear()
 			state.ReloadCurrentFile()
+		} else if doRepaint {
+			win.Update(func() {})
 		}
 		win.OnFocus(func() {
 			go platform.MarkInstanceActive()
@@ -742,14 +868,17 @@ func main() {
 				if devName != "" {
 					initMonName = devName
 				}
-				prevActive := radiance.HasActiveDisplayICC()
+				prevNits := radiance.DisplaySDRWhiteNits()
 				radiance.SetDisplaySDRWhiteNits(nits)
+				nitsChanged := radiance.DisplaySDRWhiteNits() != prevNits
+				prevActive := radiance.HasActiveDisplayICC()
 				changed := radiance.SetDisplayICCProfile(icc)
 				nowActive := radiance.HasActiveDisplayICC()
 				initMonMu.Unlock()
-				if changed && (prevActive || nowActive) {
+				needReload := changed && (prevActive || nowActive)
+				if needReload || nitsChanged {
 					win.Update(func() {
-						if state.Settings.ColorManagement && state.HasImage() {
+						if needReload && state.Settings.ColorManagement && state.HasImage() {
 							state.Cache.Clear()
 							state.ReloadCurrentFile()
 						}
@@ -844,17 +973,7 @@ func main() {
 			}
 		})
 
-		pendingMu.Lock()
-		initial := append([]string(nil), pendingPaths...)
-		act := pendingAction
-		pendingPaths = nil
-		pendingAction = ""
-		pendingMu.Unlock()
-		if len(initial) > 0 {
-			win.Update(func() {
-				state.OpenPathsFast(initial)
-			})
-		} else if act != "" {
+		if !openedMerged && act != "" {
 			triggerAction(act)
 		}
 

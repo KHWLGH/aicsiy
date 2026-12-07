@@ -4,8 +4,10 @@ package platform
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -16,6 +18,7 @@ var (
 	user32Shell               = syscall.NewLazyDLL("user32.dll")
 	kernel32Shell             = syscall.NewLazyDLL("kernel32.dll")
 	shell32Shell              = syscall.NewLazyDLL("shell32.dll")
+	ole32Shell                = syscall.NewLazyDLL("ole32.dll")
 	winspoolShell             = syscall.NewLazyDLL("winspool.drv")
 	procOpenClipboard         = user32Shell.NewProc("OpenClipboard")
 	procCloseClipboard        = user32Shell.NewProc("CloseClipboard")
@@ -28,7 +31,10 @@ var (
 	procGlobalFree            = kernel32Shell.NewProc("GlobalFree")
 	procRtlMoveMemory         = kernel32Shell.NewProc("RtlMoveMemory")
 	procShellExecuteW         = shell32Shell.NewProc("ShellExecuteW")
+	procShellExecuteExW       = shell32Shell.NewProc("ShellExecuteExW")
 	procSHOpenWithDialog      = shell32Shell.NewProc("SHOpenWithDialog")
+	procCoInitializeExShell   = ole32Shell.NewProc("CoInitializeEx")
+	procCoUninitializeShell   = ole32Shell.NewProc("CoUninitialize")
 	procGetDefaultPrinterW    = winspoolShell.NewProc("GetDefaultPrinterW")
 )
 
@@ -90,12 +96,20 @@ func CopyFilesToClipboard(paths []string) error {
 
 	var openOK uintptr
 	var openErr error
-	for attempt := 0; attempt < 6; attempt++ {
+	retryBackoffs := [...]time.Duration{
+		2 * time.Millisecond,
+		4 * time.Millisecond,
+		8 * time.Millisecond,
+		12 * time.Millisecond,
+	}
+	for attempt := 0; attempt <= len(retryBackoffs); attempt++ {
 		openOK, _, openErr = procOpenClipboard.Call(0)
 		if openOK != 0 {
 			break
 		}
-		time.Sleep(15 * time.Millisecond)
+		if attempt < len(retryBackoffs) {
+			time.Sleep(retryBackoffs[attempt])
+		}
 	}
 	if openOK == 0 {
 		procGlobalFree.Call(hMem)
@@ -141,31 +155,163 @@ func SetDesktopWallpaper(imagePath string) error {
 	return nil
 }
 
-// PrintImageFile invokes Windows' native Photo Printing Wizard / shell print handler.
-func PrintImageFile(imagePath string) error {
-	abs, err := filepath.Abs(imagePath)
+type shellExecuteInfoW struct {
+	cbSize         uint32
+	fMask          uint32
+	hwnd           uintptr
+	lpVerb         *uint16
+	lpFile         *uint16
+	lpParameters   *uint16
+	lpDirectory    *uint16
+	nShow          int32
+	hInstApp       uintptr
+	lpIDList       uintptr
+	lpClass        *uint16
+	hkeyClass      uintptr
+	dwHotKey       uint32
+	hIconOrMonitor uintptr
+	hProcess       uintptr
+}
+
+const (
+	hkeyClassesRoot         = uintptr(0x80000000)
+	seeMaskClassName        = 0x00000001
+	seeMaskNoAsync          = 0x00000100
+	seeMaskFlagNoUI         = 0x00000400
+	coinitApartmentThreaded = 0x2
+	coinitDisableOLE1DDE    = 0x4
+)
+
+// hasSystemImagePrintHandler reports whether Windows' built-in Photo Printing Wizard
+// DropTarget handler is registered under HKCR\SystemFileAssociations\image\shell\print\DropTarget.
+func hasSystemImagePrintHandler() bool {
+	if procShellExecuteExW.Find() != nil {
+		return false
+	}
+	clsid, ok := regQueryString(hkeyClassesRoot, `SystemFileAssociations\image\shell\print\DropTarget`, "Clsid")
+	return ok && strings.TrimSpace(clsid) != ""
+}
+
+// execSystemImagePrintWizard invokes Windows' built-in Photo Printing Wizard directly via
+// SEE_MASK_CLASSNAME ("SystemFileAssociations\image"), completely bypassing file extension
+// UserChoice / ProgID lookup so aicsiy being the default app for .jpg/.png can NEVER recurse!
+func execSystemImagePrintWizard(abs string) error {
+	if procShellExecuteExW.Find() != nil {
+		return fmt.Errorf("ShellExecuteExW unavailable")
+	}
+	verb, err := syscall.UTF16PtrFromString("print")
 	if err != nil {
 		return err
 	}
-	verb, _ := syscall.UTF16PtrFromString("print")
 	file, err := syscall.UTF16PtrFromString(abs)
 	if err != nil {
 		return err
 	}
-	r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(file)), 0, 0, 1)
-	if r > 32 {
-		return nil
+	className, err := syscall.UTF16PtrFromString(`SystemFileAssociations\image`)
+	if err != nil {
+		return err
 	}
-	// Fallback to Windows Photo Printing Wizard with the system default printer name.
-	if printer := defaultWindowsPrinter(); printer != "" {
-		cmd := exec.Command("rundll32.exe", "shimgvw.dll,ImageView_PrintTo", abs, printer)
-		if err := cmd.Start(); err != nil {
-			return err
+
+	errCh := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		comInited := false
+		if procCoInitializeExShell.Find() == nil {
+			hr, _, _ := procCoInitializeExShell.Call(0, coinitApartmentThreaded|coinitDisableOLE1DDE)
+			// S_OK (0) or S_FALSE (1) require matching CoUninitialize on this STA thread.
+			if hr == 0 || hr == 1 {
+				comInited = true
+			}
 		}
-		go func() { _ = cmd.Wait() }()
+		if comInited && procCoUninitializeShell.Find() == nil {
+			defer procCoUninitializeShell.Call()
+		}
+
+		sei := shellExecuteInfoW{
+			cbSize:  uint32(unsafe.Sizeof(shellExecuteInfoW{})),
+			fMask:   seeMaskClassName | seeMaskNoAsync | seeMaskFlagNoUI,
+			lpVerb:  verb,
+			lpFile:  file,
+			lpClass: className,
+			nShow:   1, // SW_SHOWNORMAL
+		}
+		ok, _, callErr := procShellExecuteExW.Call(uintptr(unsafe.Pointer(&sei)))
+		if ok == 0 {
+			if callErr != nil && callErr != syscall.Errno(0) {
+				errCh <- fmt.Errorf("ShellExecuteExW print wizard failed: %w", callErr)
+			} else {
+				errCh <- fmt.Errorf("ShellExecuteExW print wizard failed (hInst=%d)", sei.hInstApp)
+			}
+			return
+		}
+		errCh <- nil
+	}()
+	return <-errCh
+}
+
+func runShimgvwPrintTo(abs string, wait bool) error {
+	printer := defaultWindowsPrinter()
+	if printer == "" {
+		return fmt.Errorf("no Windows print handler or default printer available")
+	}
+	cmd := exec.Command("rundll32.exe", "shimgvw.dll,ImageView_PrintTo", abs, printer)
+	if wait {
+		return cmd.Run()
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+// PrintImageFile invokes Windows' native Photo Printing Wizard directly without recursing through
+// the file extension's shell "print" verb (preventing infinite self-invocation when aicsiy is default).
+// Non-blocking for GUI callers; runs the COM STA print wizard safely on a dedicated thread.
+func PrintImageFile(imagePath string) error {
+	if strings.TrimSpace(imagePath) == "" {
+		return fmt.Errorf("empty image path")
+	}
+	abs, err := filepath.Abs(imagePath)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(abs); err != nil {
+		return err
+	}
+	if hasSystemImagePrintHandler() {
+		go func() {
+			if err := execSystemImagePrintWizard(abs); err != nil {
+				_ = runShimgvwPrintTo(abs, false)
+			}
+		}()
 		return nil
 	}
-	return fmt.Errorf("no Windows print handler or default printer available")
+	return runShimgvwPrintTo(abs, false)
+}
+
+// PrintImageFileWait invokes Windows' native Photo Printing Wizard synchronously until the wizard
+// finishes or closes. Intended for short-lived CLI --print processes so exiting main() does not
+// tear down the in-process photowiz.dll COM DropTarget dialog prematurely.
+func PrintImageFileWait(imagePath string) error {
+	if strings.TrimSpace(imagePath) == "" {
+		return fmt.Errorf("empty image path")
+	}
+	abs, err := filepath.Abs(imagePath)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(abs); err != nil {
+		return err
+	}
+	if hasSystemImagePrintHandler() {
+		if err := execSystemImagePrintWizard(abs); err == nil {
+			return nil
+		}
+	}
+	return runShimgvwPrintTo(abs, true)
 }
 
 func defaultWindowsPrinter() string {

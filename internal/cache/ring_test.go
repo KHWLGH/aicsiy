@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"image/color"
+	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -272,5 +275,247 @@ func TestRingCacheInvalidateSDRPreservesHDR(t *testing.T) {
 	}
 	if s1, _, _ := rc.Get("sdr.jpg"); s1 != StateEmpty {
 		t.Fatalf("InvalidateSDR must evict cached SDR asset, got state=%v", s1)
+	}
+}
+
+func TestRingCacheReplaceAssetMissingCancelAndBudget(t *testing.T) {
+	// 1. ReplaceAsset on missing key must close asset cleanly and NOT fire onReady.
+	var notifyCount atomic.Int32
+	rc := NewRingCache(2, 1, func(ctx context.Context, path string) (*decoder.Asset, error) {
+		return &decoder.Asset{Path: path, Width: 32, Height: 32}, nil
+	}, func(_ string) {
+		notifyCount.Add(1)
+	})
+	orphan := &decoder.Asset{Path: "missing.tif", Width: 64, Height: 64, PageDatas: [][]byte{{1, 2, 3}}}
+	rc.ReplaceAsset("missing.tif", orphan)
+	if notifyCount.Load() != 0 {
+		t.Fatalf("ReplaceAsset on missing key spuriously fired onReady %d times", notifyCount.Load())
+	}
+	if orphan.PageDatas != nil {
+		t.Fatal("ReplaceAsset on missing key leaked asset instead of closing it")
+	}
+
+	// 2. ReplaceAsset while StateLoading must cancel in-flight decode and prevent stale overwrite.
+	decodeStarted := make(chan struct{}, 1)
+	decodeCanceled := make(chan struct{}, 1)
+	releaseDecode := make(chan struct{})
+	rc2 := NewRingCache(0, 1, func(ctx context.Context, path string) (*decoder.Asset, error) {
+		decodeStarted <- struct{}{}
+		select {
+		case <-ctx.Done():
+			decodeCanceled <- struct{}{}
+			return nil, ctx.Err()
+		case <-releaseDecode:
+			return &decoder.Asset{Path: path, Width: 100, Height: 100, PageIndex: 0}, nil
+		}
+	}, nil)
+	rc2.SyncWindow([]string{"multi.tif"})
+	<-decodeStarted
+	page1 := &decoder.Asset{Path: "multi.tif", Width: 100, Height: 100, PageIndex: 1}
+	rc2.ReplaceAsset("multi.tif", page1)
+	select {
+	case <-decodeCanceled:
+	case <-time.After(time.Second):
+		t.Fatal("ReplaceAsset on StateLoading did not cancel in-flight decode")
+	}
+	close(releaseDecode)
+	if st, ast, _ := rc2.Get("multi.tif"); st != StateReady || ast != page1 {
+		t.Fatalf("expected replaced page1 to remain active, got state=%v asset=%v", st, ast)
+	}
+
+	// 3. ReplaceAsset enforces maxBytes budget.
+	rc3 := NewRingCache(2, 1, func(ctx context.Context, path string) (*decoder.Asset, error) {
+		return &decoder.Asset{Path: path, Width: 500, Height: 500}, nil // 1MB each
+	}, nil)
+	rc3.SetMaxBytes(5 << 20)
+	rc3.SyncWindow([]string{"p0.tif", "p1.tif"})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		s0, _, _ := rc3.Get("p0.tif")
+		s1, _, _ := rc3.Get("p1.tif")
+		if s0 == StateReady && s1 == StateReady {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	hugePage := &decoder.Asset{Path: "p0.tif", Width: 1200, Height: 1200} // ~5.76MB > 5MB budget
+	rc3.ReplaceAsset("p0.tif", hugePage)
+	if s1, _, _ := rc3.Get("p1.tif"); s1 != StateEmpty {
+		t.Fatalf("ReplaceAsset should have enforced byte budget and evicted neighbor p1.tif, got state=%v", s1)
+	}
+}
+
+func TestRingCacheWindowsCaseInsensitiveKeys(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("case-insensitive path keys apply on Windows")
+	}
+	var decodeCount atomic.Int32
+	done := make(chan string, 4)
+	rc := NewRingCache(2, 2, func(ctx context.Context, path string) (*decoder.Asset, error) {
+		decodeCount.Add(1)
+		return &decoder.Asset{Path: path, Width: 32, Height: 32}, nil
+	}, func(p string) {
+		done <- p
+	})
+
+	// OpenPathsFast starts with lowercase path; NTFS directory hydration returns uppercase basename.
+	rc.SyncWindow([]string{`C:\Photos\img_01.jpg`})
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for initial decode")
+	}
+	rc.SyncWindow([]string{`C:\Photos\IMG_01.JPG`, `C:\Photos\IMG_02.JPG`})
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for neighbor decode")
+	}
+	time.Sleep(30 * time.Millisecond)
+	if got := decodeCount.Load(); got != 2 {
+		t.Fatalf("expected exactly 2 decodes (primary NOT evicted on casing change), got %d", got)
+	}
+	if st, ast, _ := rc.Get(`c:\photos\img_01.jpg`); st != StateReady || ast == nil {
+		t.Fatalf("expected case-insensitive Get hit, got state=%v ast=%v", st, ast)
+	}
+	rc.Invalidate(`C:\PHOTOS\IMG_01.JPG`)
+	if st, _, _ := rc.Get(`C:\Photos\img_01.jpg`); st != StateEmpty {
+		t.Fatalf("expected case-insensitive Invalidate to evict entry, got state=%v", st)
+	}
+}
+
+func TestRingCacheNoOversizedNeighborThrashAndImmediateCancelClose(t *testing.T) {
+	// 1. Oversized neighbor exceeding budget must NOT fire onReady and must NOT re-decode on repeated SyncWindow.
+	var mu sync.Mutex
+	counts := map[string]int{}
+	readyPaths := map[string]int{}
+	rc := NewRingCache(2, 1, func(ctx context.Context, path string) (*decoder.Asset, error) {
+		mu.Lock()
+		counts[path]++
+		mu.Unlock()
+		// 1500x1000 * 4 = 6MB each; with 9MB budget, primary (6MB) + neighbor (6MB) = 12MB > 9MB!
+		return &decoder.Asset{Path: path, Width: 1500, Height: 1000}, nil
+	}, func(p string) {
+		mu.Lock()
+		readyPaths[p]++
+		mu.Unlock()
+	})
+	rc.SetMaxBytes(9 << 20)
+	rc.SyncWindow([]string{"big0.png", "big1.png"})
+	time.Sleep(80 * time.Millisecond)
+
+	mu.Lock()
+	if readyPaths["big1.png"] != 0 {
+		mu.Unlock()
+		t.Fatalf("onReady should not fire for immediately budget-evicted neighbor big1.png (got %d)", readyPaths["big1.png"])
+	}
+	firstCount := counts["big1.png"]
+	mu.Unlock()
+
+	// Calling SyncWindow again with the same primary MUST NOT thrash re-decoding big1.png!
+	rc.SyncWindow([]string{"big0.png", "big1.png"})
+	time.Sleep(60 * time.Millisecond)
+	mu.Lock()
+	secondCount := counts["big1.png"]
+	mu.Unlock()
+	if secondCount != firstCount {
+		t.Fatalf("oversized neighbor big1.png thrashed: decode count rose %d -> %d", firstCount, secondCount)
+	}
+
+	// Navigating directly to big1.png as primary MUST decode it cleanly.
+	rc.SyncWindow([]string{"big1.png", "big0.png"})
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if st, _, _ := rc.Get("big1.png"); st == StateReady {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if st, _, _ := rc.Get("big1.png"); st != StateReady {
+		t.Fatalf("navigating to previously budget-skipped big1.png failed to decode as primary, got state=%v", st)
+	}
+
+	// 2. Cancelled non-Player decode finishing after eviction closes asset immediately instead of pinning rc.evicted.
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	returnedAsset := &decoder.Asset{Path: "canceled.png", Width: 64, Height: 64, PageDatas: [][]byte{{9, 8, 7}}}
+	rc2 := NewRingCache(0, 1, func(ctx context.Context, path string) (*decoder.Asset, error) {
+		started <- struct{}{}
+		<-release
+		return returnedAsset, nil
+	}, nil)
+	rc2.SyncWindow([]string{"canceled.png"})
+	<-started
+	rc2.Clear() // cancels in-flight decode
+	close(release)
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if returnedAsset.PageDatas == nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if returnedAsset.PageDatas != nil {
+		t.Fatal("cancelled non-Player asset was not closed immediately off UI thread")
+	}
+	rc2.mu.Lock()
+	evictedLen := len(rc2.evicted)
+	rc2.mu.Unlock()
+	if evictedLen != 0 {
+		t.Fatalf("cancelled non-Player asset pinned in rc.evicted (len=%d)", evictedLen)
+	}
+}
+
+func TestMetaStorePrioritizesLatestActivePath(t *testing.T) {
+	updates := make(chan struct{}, 64)
+	ms := NewMetaStore(func() {
+		select {
+		case updates <- struct{}{}:
+		default:
+		}
+	})
+	mkThumb := func(r uint8) *image.NRGBA {
+		im := image.NewNRGBA(image.Rect(0, 0, 32, 32))
+		for y := 0; y < 32; y++ {
+			for x := 0; x < 32; x++ {
+				im.SetNRGBA(x, y, color.NRGBA{R: r, G: 40, B: 60, A: 255})
+			}
+		}
+		return im
+	}
+
+	// Simulate rapid scrubbing across 60 photos: latest path #59 must finish promptly without 60-job FIFO backlog.
+	lastPath := fmt.Sprintf("nonexistent-scrub-%03d.png", 59)
+	for i := 0; i < 60; i++ {
+		p := fmt.Sprintf("nonexistent-scrub-%03d.png", i)
+		ms.Get(p, mkThumb(uint8(50+i*3)))
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	var got MetaRecord
+	for time.Now().Before(deadline) {
+		got = ms.Get(lastPath, nil)
+		if got.Hist.Valid && len(got.Swatches) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !got.Hist.Valid || len(got.Swatches) == 0 {
+		t.Fatalf("latest active path %q did not complete promptly: %+v", lastPath, got)
+	}
+
+	// Revisiting an earlier superseded path must cleanly recompute its palette/histogram on demand.
+	revisitPath := "nonexistent-scrub-010.png"
+	ms.Get(revisitPath, mkThumb(220))
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		got = ms.Get(revisitPath, nil)
+		if got.Hist.Valid && len(got.Swatches) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !got.Hist.Valid || len(got.Swatches) == 0 {
+		t.Fatalf("revisited superseded path %q failed to compute: %+v", revisitPath, got)
 	}
 }

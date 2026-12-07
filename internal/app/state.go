@@ -148,6 +148,7 @@ type State struct {
 	openGen           atomic.Uint64
 	pageGen           atomic.Uint64
 	refreshBusy       atomic.Bool
+	openHydrating     atomic.Bool
 	hasPendingHydrate atomic.Bool
 	hydrateMu         sync.Mutex
 	pendingHydrate    *Playlist
@@ -314,6 +315,7 @@ func (s *State) ReloadCurrentFile() {
 	if cur == "" {
 		return
 	}
+	s.pageGen.Add(1)
 	s.Cache.Invalidate(cur)
 	s.syncPrefetch()
 	s.syncWatcher()
@@ -395,21 +397,38 @@ func (s *State) RenameCurrent(newBaseName string) (string, error) {
 	}
 	s.Cache.Invalidate(cur)
 	var renameErr error
-	for attempt := 0; attempt < 10; attempt++ {
+	retryBackoffs := [...]time.Duration{
+		2 * time.Millisecond,
+		4 * time.Millisecond,
+		6 * time.Millisecond,
+		8 * time.Millisecond,
+		10 * time.Millisecond,
+	}
+	for attempt := 0; attempt <= len(retryBackoffs); attempt++ {
 		renameErr = os.Rename(cur, dst)
-		if renameErr == nil {
+		if renameErr == nil || os.IsNotExist(renameErr) || os.IsExist(renameErr) {
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
+		if attempt < len(retryBackoffs) {
+			time.Sleep(retryBackoffs[attempt])
+		}
 	}
 	if renameErr != nil {
+		s.syncPrefetch()
 		return "", renameErr
 	}
+	wasHydrating := s.openHydrating.Load()
+	s.openGen.Add(1)
+	s.pageGen.Add(1)
+	s.clearPendingHydration()
 	s.Playlist.RenamePath(cur, dst)
 	if s.OnFileRenamed != nil {
 		s.OnFileRenamed(cur, dst)
 	}
 	s.onActiveChanged()
+	if wasHydrating && s.Host != nil && !s.Playlist.IsExplicitList() {
+		s.RefreshFolderAsync()
+	}
 	return dst, nil
 }
 
@@ -530,6 +549,7 @@ func (s *State) OpenPathsFast(paths []string) bool {
 		if !info.IsDir() {
 			gen := s.openGen.Add(1)
 			s.clearPendingHydration()
+			s.openHydrating.Store(true)
 			s.navDir = 1
 			s.SlideshowActive = false
 			s.SlideshowPaused = false
@@ -567,6 +587,7 @@ func (s *State) OpenPathsFast(paths []string) bool {
 }
 
 func (s *State) clearPendingHydration() {
+	s.openHydrating.Store(false)
 	s.hasPendingHydrate.Store(false)
 	s.hydrateMu.Lock()
 	s.pendingHydrate = nil
@@ -590,6 +611,7 @@ func (s *State) ApplyPendingHydration() {
 	if scanned == nil || s.openGen.Load() != gen {
 		return
 	}
+	s.openHydrating.Store(false)
 	s.Playlist.Adopt(scanned)
 	if s.Playlist.SortMode() != s.Settings.SortMode || s.Playlist.SortDesc() != s.Settings.SortDesc {
 		s.Playlist.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
@@ -615,7 +637,19 @@ func IsTempClipboardPath(p string) bool {
 	return dir == clipDir
 }
 
-func pruneTempClipboardDir(dir string, maxKeep int) {
+var clipPruneBusy atomic.Bool
+
+func pruneTempClipboardDirAsync(dir string, maxKeep int, excludePath string) {
+	if !clipPruneBusy.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer clipPruneBusy.Store(false)
+		pruneTempClipboardDir(dir, maxKeep, excludePath)
+	}()
+}
+
+func pruneTempClipboardDir(dir string, maxKeep int, excludePath string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
@@ -623,6 +657,10 @@ func pruneTempClipboardDir(dir string, maxKeep int) {
 	type clipFile struct {
 		path string
 		mod  time.Time
+	}
+	cleanExclude := ""
+	if excludePath != "" {
+		cleanExclude = filepath.Clean(excludePath)
 	}
 	cutoff := time.Now().Add(-24 * time.Hour)
 	var kept []clipFile
@@ -634,11 +672,16 @@ func pruneTempClipboardDir(dir string, maxKeep int) {
 		if !strings.HasPrefix(name, "clipboard-") || !strings.HasSuffix(name, ".png") {
 			continue
 		}
+		full := filepath.Join(dir, name)
+		if cleanExclude != "" {
+			if (runtime.GOOS == "windows" && strings.EqualFold(full, cleanExclude)) || full == cleanExclude {
+				continue
+			}
+		}
 		info, err := e.Info()
 		if err != nil {
 			continue
 		}
-		full := filepath.Join(dir, name)
 		if info.ModTime().Before(cutoff) {
 			_ = os.Remove(full)
 			continue
@@ -706,7 +749,6 @@ func (s *State) MaterializeClipboardTargets() ([]string, bool) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, false
 		}
-		pruneTempClipboardDir(dir, 23)
 		f, err := os.CreateTemp(dir, "clipboard-*.png")
 		if err != nil {
 			return nil, false
@@ -721,6 +763,7 @@ func (s *State) MaterializeClipboardTargets() ([]string, bool) {
 			_ = os.Remove(dst)
 			return nil, false
 		}
+		pruneTempClipboardDirAsync(dir, 23, dst)
 		return []string{dst}, true
 	}
 	return nil, false
@@ -805,6 +848,7 @@ func (s *State) JumpTo(idx int) bool {
 }
 
 func (s *State) onActiveChanged() {
+	s.pageGen.Add(1)
 	if s.Settings.LockZoom {
 		// Preserve zoom scale, Fit/FitWidth mode, and pan offset across image switches; reset ephemeral rotation/flip.
 		s.Viewport.Rotation90 = 0
@@ -972,6 +1016,7 @@ func (s *State) ExitAnnotate() {
 // CloseImage closes the active image/folder and returns cleanly to the Welcome screen.
 func (s *State) CloseImage() {
 	s.openGen.Add(1)
+	s.pageGen.Add(1)
 	s.clearPendingHydration()
 	s.Mode = ModeInspect
 	s.EditTab = EditTabAdjust

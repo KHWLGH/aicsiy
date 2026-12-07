@@ -340,7 +340,7 @@ func MonitorDisplayColorInfo(hwnd uintptr) (icc []byte, sdrWhiteNits float32, de
 		}
 	}
 	if !sysCM {
-		icc = readMonitorGDIICC(hwnd)
+		icc = readMonitorGDIICCForDevice(devName)
 	}
 	return icc, sdrWhiteNits, devName
 }
@@ -356,28 +356,26 @@ func MonitorICCProfile(hwnd uintptr) []byte {
 }
 
 func readMonitorGDIICC(hwnd uintptr) []byte {
-	const monitorDefaultToPrimary = 1
+	return readMonitorGDIICCForDevice(monitorDeviceName(hwnd))
+}
+
+func readMonitorGDIICCForDevice(devName string) []byte {
 	var hdc uintptr
-	if hwnd != 0 && procMonitorFromWin.Find() == nil && procGetMonitorInfo.Find() == nil && procCreateDCW.Find() == nil {
-		hmon, _, _ := procMonitorFromWin.Call(hwnd, monitorDefaultToPrimary)
-		if hmon != 0 {
-			var mi monitorInfoExW
-			mi.cbSize = uint32(unsafe.Sizeof(mi))
-			ok, _, _ := procGetMonitorInfo.Call(hmon, uintptr(unsafe.Pointer(&mi)))
-			if ok != 0 {
-				driver, _ := syscall.UTF16PtrFromString("DISPLAY")
+	if procCreateDCW.Find() == nil {
+		driver, _ := syscall.UTF16PtrFromString("DISPLAY")
+		if devName != "" {
+			if devPtr, err := syscall.UTF16PtrFromString(devName); err == nil {
 				hdc, _, _ = procCreateDCW.Call(
 					uintptr(unsafe.Pointer(driver)),
-					uintptr(unsafe.Pointer(&mi.szDevice[0])),
+					uintptr(unsafe.Pointer(devPtr)),
 					0,
 					0,
 				)
 			}
 		}
-	}
-	if hdc == 0 && procCreateDCW.Find() == nil {
-		driver, _ := syscall.UTF16PtrFromString("DISPLAY")
-		hdc, _, _ = procCreateDCW.Call(uintptr(unsafe.Pointer(driver)), 0, 0, 0)
+		if hdc == 0 {
+			hdc, _, _ = procCreateDCW.Call(uintptr(unsafe.Pointer(driver)), 0, 0, 0)
+		}
 	}
 	if hdc == 0 {
 		return nil

@@ -40,6 +40,21 @@ func ComputeHistogram(img image.Image) Histogram {
 // ComputeTransformedHistogram computes a 128-bin histogram and tonal telemetry after applying an optional
 // per-pixel sRGB color transfer function fn(r,g,b in [0..1]) -> (r,g,b in [0..1]).
 func ComputeTransformedHistogram(img image.Image, fn func(r, g, b float64) (float64, float64, float64)) Histogram {
+	return computeHistogramImpl(img, fn, nil)
+}
+
+// ComputeTransformedHistogramUV computes a 128-bin histogram and tonal telemetry after applying an optional
+// spatially-varying sRGB transfer function fn(u,v,r,g,b in [0..1]) -> (r,g,b in [0..1]), where (u,v) are exact
+// normalized pixel-center coordinates that never drift when transparent pixels are skipped.
+func ComputeTransformedHistogramUV(img image.Image, fn func(u, v, r, g, b float64) (float64, float64, float64)) Histogram {
+	return computeHistogramImpl(img, nil, fn)
+}
+
+func computeHistogramImpl(
+	img image.Image,
+	fn func(r, g, b float64) (float64, float64, float64),
+	uvFn func(u, v, r, g, b float64) (float64, float64, float64),
+) Histogram {
 	var h Histogram
 	if img == nil {
 		return h
@@ -52,13 +67,15 @@ func ComputeTransformedHistogram(img image.Image, fn func(r, g, b float64) (floa
 
 	var rCnt, gCnt, bCnt, lCnt [HistBins]float64
 	gridCap := 96
-	if fn != nil {
+	if fn != nil || uvFn != nil {
 		// Interactive graded histograms evaluate user color pipelines at 120Hz;
 		// a 64x64 grid (~3,000-4,096 samples across 128 bins) is visually identical and 4x faster.
 		gridCap = 64
 	}
 	stepX := max(w/gridCap, 1)
 	stepY := max(ht/gridCap, 1)
+	invW := 1.0 / float64(w)
+	invH := 1.0 / float64(ht)
 	samples := 0
 	sumLuma := 0.0
 	shadows, midtones, highlights := 0, 0, 0
@@ -68,6 +85,7 @@ func ComputeTransformedHistogram(img image.Image, fn func(r, g, b float64) (floa
 	case *image.NRGBA:
 		for y := b.Min.Y; y < b.Max.Y; y += stepY {
 			offRow := (y - b.Min.Y) * src.Stride
+			v := (float64(y-b.Min.Y) + 0.5) * invH
 			for x := b.Min.X; x < b.Max.X; x += stepX {
 				off := offRow + (x-b.Min.X)*4
 				if src.Pix[off+3] < 16 {
@@ -76,7 +94,10 @@ func ComputeTransformedHistogram(img image.Image, fn func(r, g, b float64) (floa
 				rf := histU8ToF64[src.Pix[off+0]]
 				gf := histU8ToF64[src.Pix[off+1]]
 				bf := histU8ToF64[src.Pix[off+2]]
-				if fn != nil {
+				if uvFn != nil {
+					u := (float64(x-b.Min.X) + 0.5) * invW
+					rf, gf, bf = uvFn(u, v, rf, gf, bf)
+				} else if fn != nil {
 					rf, gf, bf = fn(rf, gf, bf)
 				}
 				lum := accumulateHist(&rCnt, &gCnt, &bCnt, &lCnt, rf, gf, bf)
@@ -100,6 +121,7 @@ func ComputeTransformedHistogram(img image.Image, fn func(r, g, b float64) (floa
 	case *image.RGBA:
 		for y := b.Min.Y; y < b.Max.Y; y += stepY {
 			offRow := (y - b.Min.Y) * src.Stride
+			v := (float64(y-b.Min.Y) + 0.5) * invH
 			for x := b.Min.X; x < b.Max.X; x += stepX {
 				off := offRow + (x-b.Min.X)*4
 				a := src.Pix[off+3]
@@ -117,7 +139,10 @@ func ComputeTransformedHistogram(img image.Image, fn func(r, g, b float64) (floa
 					gf = float64(src.Pix[off+1]) * invA
 					bf = float64(src.Pix[off+2]) * invA
 				}
-				if fn != nil {
+				if uvFn != nil {
+					u := (float64(x-b.Min.X) + 0.5) * invW
+					rf, gf, bf = uvFn(u, v, rf, gf, bf)
+				} else if fn != nil {
 					rf, gf, bf = fn(rf, gf, bf)
 				}
 				lum := accumulateHist(&rCnt, &gCnt, &bCnt, &lCnt, rf, gf, bf)
@@ -140,6 +165,7 @@ func ComputeTransformedHistogram(img image.Image, fn func(r, g, b float64) (floa
 		}
 	default:
 		for y := b.Min.Y; y < b.Max.Y; y += stepY {
+			v := (float64(y-b.Min.Y) + 0.5) * invH
 			for x := b.Min.X; x < b.Max.X; x += stepX {
 				c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
 				if c.A < 16 {
@@ -148,7 +174,10 @@ func ComputeTransformedHistogram(img image.Image, fn func(r, g, b float64) (floa
 				rf := histU8ToF64[c.R]
 				gf := histU8ToF64[c.G]
 				bf := histU8ToF64[c.B]
-				if fn != nil {
+				if uvFn != nil {
+					u := (float64(x-b.Min.X) + 0.5) * invW
+					rf, gf, bf = uvFn(u, v, rf, gf, bf)
+				} else if fn != nil {
 					rf, gf, bf = fn(rf, gf, bf)
 				}
 				lum := accumulateHist(&rCnt, &gCnt, &bCnt, &lCnt, rf, gf, bf)
@@ -194,16 +223,16 @@ func ComputeTransformedHistogram(img image.Image, fn func(r, g, b float64) (floa
 }
 
 func accumulateHist(rCnt, gCnt, bCnt, lCnt *[HistBins]float64, r, g, b float64) float64 {
-	ri := clampBin(int(r * float64(HistBins-1)))
-	gi := clampBin(int(g * float64(HistBins-1)))
-	bi := clampBin(int(b * float64(HistBins-1)))
+	ri := clampBin(int(r * float64(HistBins)))
+	gi := clampBin(int(g * float64(HistBins)))
+	bi := clampBin(int(b * float64(HistBins)))
 	lum := 0.2126*r + 0.7152*g + 0.0722*b
 	if lum < 0 {
 		lum = 0
 	} else if lum > 1 {
 		lum = 1
 	}
-	li := clampBin(int(lum * float64(HistBins-1)))
+	li := clampBin(int(lum * float64(HistBins)))
 	rCnt[ri]++
 	gCnt[gi]++
 	bCnt[bi]++

@@ -88,8 +88,8 @@ func TestHistogram128BinsAndTonalTelemetry(t *testing.T) {
 	if h.HighlightsPct < 45 || h.HighlightsPct > 55 {
 		t.Fatalf("expected HighlightsPct ~50%%, got %.1f%%", h.HighlightsPct)
 	}
-	if h.Luma[9] < 0.8 || h.Luma[117] < 0.8 || h.Luma[64] > 0.05 {
-		t.Fatalf("expected bimodal column peaks near bin 9 & 117 with empty midtone bin 64, got [9]=%.2f [64]=%.2f [117]=%.2f", h.Luma[9], h.Luma[64], h.Luma[117])
+	if h.Luma[10] < 0.8 || h.Luma[117] < 0.8 || h.Luma[64] > 0.05 {
+		t.Fatalf("expected bimodal column peaks near bin 10 & 117 with empty midtone bin 64, got [10]=%.2f [64]=%.2f [117]=%.2f", h.Luma[10], h.Luma[64], h.Luma[117])
 	}
 }
 
@@ -166,5 +166,55 @@ func TestExtractPaletteDeterministicAndThumbStoreInvalidate(t *testing.T) {
 	ts.mu.Unlock()
 	if ent == nil || ent.img == nil || ent.img.NRGBAAt(8, 8).B < 200 {
 		t.Fatalf("expected re-decoded blue thumb after Invalidate, got %+v", ent)
+	}
+}
+
+func TestHistogramUniformBinDistributionAndUV(t *testing.T) {
+	// 1. Every bin 0..127 must receive exactly 2 of the 256 8-bit levels (zero +50% bin 0 / -50% bin 127 bias).
+	var rCnt, gCnt, bCnt, lCnt [HistBins]float64
+	for level := 0; level < 256; level++ {
+		v := histU8ToF64[level]
+		accumulateHist(&rCnt, &gCnt, &bCnt, &lCnt, v, v, v)
+	}
+	for bin := 0; bin < HistBins; bin++ {
+		if rCnt[bin] != 2 || gCnt[bin] != 2 || bCnt[bin] != 2 || lCnt[bin] != 2 {
+			t.Fatalf("bin %d count mismatch: R=%v G=%v B=%v L=%v (want exact 2 per bin)", bin, rCnt[bin], gCnt[bin], bCnt[bin], lCnt[bin])
+		}
+	}
+
+	// Verify end-to-end ComputeHistogram symmetry on uniform 0..255 gradient image (no step subsampling: 64x4 = 256 px).
+	grad := image.NewNRGBA(image.Rect(0, 0, 64, 4))
+	for i := 0; i < 256; i++ {
+		v := uint8(i)
+		grad.SetNRGBA(i%64, i/64, color.NRGBA{R: v, G: v, B: v, A: 255})
+	}
+	h := ComputeHistogram(grad)
+	if !h.Valid {
+		t.Fatal("expected valid histogram on uniform gradient")
+	}
+	if h.Luma[0] != h.Luma[HistBins-1] {
+		t.Fatalf("expected exact bin symmetry Luma[0]==Luma[127], got [0]=%.6f [127]=%.6f", h.Luma[0], h.Luma[HistBins-1])
+	}
+
+	// 2. ComputeTransformedHistogramUV must pass exact pixel-center (u,v) even when top half is transparent.
+	halfTrans := image.NewNRGBA(image.Rect(0, 0, 32, 32))
+	for y := 16; y < 32; y++ {
+		for x := 0; x < 32; x++ {
+			halfTrans.SetNRGBA(x, y, color.NRGBA{R: 200, G: 200, B: 200, A: 255})
+		}
+	}
+	uvCount := 0
+	hUV := ComputeTransformedHistogramUV(halfTrans, func(u, v, r, g, b float64) (float64, float64, float64) {
+		uvCount++
+		if u <= 0 || u >= 1 {
+			t.Errorf("out-of-range u=%v", u)
+		}
+		if v < 0.5 || v >= 1 {
+			t.Errorf("drifted v=%v for opaque pixel in bottom half [0.5, 1.0)", v)
+		}
+		return r, g, b
+	})
+	if !hUV.Valid || uvCount != 32*16 {
+		t.Fatalf("expected 512 opaque UV samples, got valid=%v count=%d", hUV.Valid, uvCount)
 	}
 }

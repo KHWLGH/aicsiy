@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
 
 	"aicsiy/internal/i18n"
@@ -320,5 +321,53 @@ func TestOpenViewModePersistenceSanitizeAndOpenBehavior(t *testing.T) {
 	}
 	if st.PureCanvas {
 		t.Fatalf("expected OpenPath with OpenViewStandard to open in Standard mode (PureCanvas=false)")
+	}
+}
+
+func TestSettingsConcurrentAsyncFlushAndSaveSerialization(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "concurrent_settings.json")
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 15; i++ {
+				cfg := DefaultSettings()
+				cfg.JPEGQuality = 60 + ((id*7 + i) % 41)
+				cfg.GlassTint = (id*11 + i*3) % 101
+				if (id+i)%3 == 0 {
+					_ = SaveSettings(cfgPath, cfg)
+				} else {
+					SaveSettingsAsync(cfgPath, cfg)
+					if i%2 == 0 {
+						FlushPendingSettings()
+					}
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	// Final write + flush MUST survive on disk without any older async flush clobbering it.
+	finalCfg := DefaultSettings()
+	finalCfg.Language = "en"
+	finalCfg.JPEGQuality = 97
+	finalCfg.GlassTint = 41
+	finalCfg.SlideshowInterval = 13
+	SaveSettingsAsync(cfgPath, finalCfg)
+	FlushPendingSettings()
+
+	// Verify on-disk contents directly (bypassing any in-memory pending cache).
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("settings file missing after FlushPendingSettings: %v", err)
+	}
+	if len(raw) == 0 {
+		t.Fatal("settings file empty after FlushPendingSettings")
+	}
+	loaded := LoadSettings(cfgPath)
+	if loaded.Language != "en" || loaded.JPEGQuality != 97 || loaded.GlassTint != 41 || loaded.SlideshowInterval != 13 {
+		t.Fatalf("older concurrent flush clobbered final settings: got %+v, want %+v", loaded, finalCfg)
 	}
 }

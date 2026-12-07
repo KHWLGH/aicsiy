@@ -6,6 +6,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -147,5 +148,76 @@ func TestClampPanFitWidthPreservesTopAndBounds(t *testing.T) {
 	vp.ClampPan(1200, 800, 1000, 300, insets)
 	if vp.OffsetX != 0 || vp.OffsetY != 0 {
 		t.Fatalf("ClampPan failed to clear stray FitWidth OffsetY for short image: got (%v,%v)", vp.OffsetX, vp.OffsetY)
+	}
+}
+
+func TestReloadCurrentFileInvalidatesInFlightStepPage(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "photo.png")
+	writeTestPNG(t, p, 16, 16, color.RGBA{R: 120, G: 80, B: 200, A: 255})
+
+	st := NewState(nil)
+	defer st.Cache.Clear()
+	if err := st.OpenPath(p); err != nil {
+		t.Fatal(err)
+	}
+	before := st.pageGen.Load()
+	st.ReloadCurrentFile()
+	if st.pageGen.Load() == before {
+		t.Fatal("ReloadCurrentFile must increment pageGen so in-flight StepPage cannot overwrite reloaded asset")
+	}
+}
+
+func TestRenameCurrentInvalidatesHydrationAndRestoresCacheOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	p1 := filepath.Join(dir, "a.png")
+	p2 := filepath.Join(dir, "b.png")
+	writeTestPNG(t, p1, 16, 16, color.RGBA{R: 200, G: 40, B: 40, A: 255})
+	writeTestPNG(t, p2, 16, 16, color.RGBA{R: 40, G: 200, B: 40, A: 255})
+
+	st := NewState(nil)
+	defer st.Cache.Clear()
+
+	// 1. Pending pre-rename hydration snapshot must NOT overwrite a completed RenameCurrent.
+	gen := st.openGen.Add(1)
+	st.Playlist.OpenSingle(p1)
+	staleScan := NewPlaylist()
+	if _, err := staleScan.Open(p1); err != nil {
+		t.Fatal(err)
+	}
+	st.hydrateMu.Lock()
+	st.pendingHydrate = staleScan
+	st.pendingHydrateGen = gen
+	st.hasPendingHydrate.Store(true)
+	st.hydrateMu.Unlock()
+
+	renamed, err := st.RenameCurrent("renamed")
+	if err != nil {
+		t.Fatalf("RenameCurrent failed: %v", err)
+	}
+	st.ApplyPendingHydration()
+	if filepath.Base(st.Playlist.Current()) != "renamed.png" || st.Playlist.Current() != renamed {
+		t.Fatalf("stale hydration clobbered RenameCurrent: got %q, want %q", st.Playlist.Current(), renamed)
+	}
+
+	// 2. If os.Rename fails after Cache.Invalidate, syncPrefetch MUST restore the active cache entry.
+	// Hold an open handle on Windows (or force rename failure by deleting source right after checking?
+	// Even better: rename into a directory path that is NOT caught by os.Stat because case-only/locked,
+	// or open the file exclusively via os.Open on Windows so os.Rename returns sharing violation!).
+	lockFile, err := os.Open(renamed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lockFile.Close()
+	if _, err := st.RenameCurrent("blocked_target"); err == nil {
+		if runtime.GOOS == "windows" {
+			t.Fatal("expected RenameCurrent to fail on Windows while source file is held open")
+		}
+		// On non-Windows POSIX filesystems, open handles do not block rename.
+		return
+	}
+	state, _, _ := st.CurrentAsset()
+	if state == 0 {
+		t.Fatalf("RenameCurrent failure left active image uncached (StateEmpty) instead of restoring prefetch")
 	}
 }

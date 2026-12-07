@@ -141,8 +141,11 @@ func (v *Viewport) FitWidth(stageW, stageH, imgW, imgH float32, insets SafeInset
 }
 
 // RotateCW rotates the display orientation 90 degrees clockwise and re-fits if in FitMode.
+// Because rendering applies Rotation90 followed by FlipH/FlipV (T = F ∘ R), rotating a
+// flipped image on screen by ±90° satisfies R_{±90} ∘ F_H = F_V ∘ R_{±90}, so FlipH and FlipV swap.
 func (v *Viewport) RotateCW() {
 	v.Rotation90 = (v.Rotation90 + 90) % 360
+	v.FlipH, v.FlipV = v.FlipV, v.FlipH
 	if v.FitMode {
 		v.OffsetX = 0
 		v.OffsetY = 0
@@ -152,6 +155,7 @@ func (v *Viewport) RotateCW() {
 // RotateCCW rotates 90 degrees counter-clockwise.
 func (v *Viewport) RotateCCW() {
 	v.Rotation90 = (v.Rotation90 + 270) % 360
+	v.FlipH, v.FlipV = v.FlipV, v.FlipH
 	if v.FitMode {
 		v.OffsetX = 0
 		v.OffsetY = 0

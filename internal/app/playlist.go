@@ -227,38 +227,39 @@ func (p *Playlist) SetSort(mode SortMode, desc bool) {
 
 func sortPlaylistEntries(items []fileSortEntry, mode SortMode, desc bool) {
 	sort.Slice(items, func(i, j int) bool {
-		var less bool
 		switch mode {
 		case SortByModTime:
 			if items[i].modUnix != items[j].modUnix {
-				less = items[i].modUnix < items[j].modUnix
 				if desc {
-					return !less
+					return items[i].modUnix > items[j].modUnix
 				}
-				return less
+				return items[i].modUnix < items[j].modUnix
 			}
 		case SortBySize:
 			if items[i].size != items[j].size {
-				less = items[i].size < items[j].size
 				if desc {
-					return !less
+					return items[i].size > items[j].size
 				}
-				return less
+				return items[i].size < items[j].size
 			}
 		case SortByType:
 			if items[i].ext != items[j].ext {
-				less = items[i].ext < items[j].ext
 				if desc {
-					return !less
+					return items[i].ext > items[j].ext
 				}
-				return less
+				return items[i].ext < items[j].ext
 			}
 		}
-		less = NaturalLess(items[i].base, items[j].base)
-		if desc {
-			return !less
+		if items[i].base != items[j].base {
+			if desc {
+				return NaturalLess(items[j].base, items[i].base)
+			}
+			return NaturalLess(items[i].base, items[j].base)
 		}
-		return less
+		if desc {
+			return NaturalLess(items[j].full, items[i].full)
+		}
+		return NaturalLess(items[i].full, items[j].full)
 	})
 }
 
@@ -291,11 +292,10 @@ func (p *Playlist) Open(target string) (string, error) {
 	}
 
 	items := make([]fileSortEntry, 0, len(entries))
-	needStat := p.sortMode == SortByModTime || p.sortMode == SortBySize
-	var meta map[string]fileMeta
-	if needStat {
-		meta = make(map[string]fileMeta, len(entries))
-	}
+	// Always populate fileMeta from e.Info() (zero extra syscalls on Windows since os.ReadDir
+	// reads WIN32_FIND_DATA directly), so later SetSort(SortByModTime/SortBySize) on the UI thread
+	// never triggers N synchronous os.Stat calls.
+	meta := make(map[string]fileMeta, len(entries))
 	selectedBase := filepath.Base(selected)
 	selectedFound := false
 	dirPrefix := dir
@@ -319,12 +319,10 @@ func (p *Playlist) Open(target string) (string, error) {
 				base: name,
 				ext:  strings.ToLower(filepath.Ext(name)),
 			}
-			if needStat {
-				if fi, err := e.Info(); err == nil {
-					it.modUnix = fi.ModTime().UnixNano()
-					it.size = fi.Size()
-					meta[full] = fileMeta{modUnix: it.modUnix, size: it.size}
-				}
+			if fi, err := e.Info(); err == nil {
+				it.modUnix = fi.ModTime().UnixNano()
+				it.size = fi.Size()
+				meta[full] = fileMeta{modUnix: it.modUnix, size: it.size}
 			}
 			items = append(items, it)
 			if isSelected {
@@ -334,14 +332,14 @@ func (p *Playlist) Open(target string) (string, error) {
 	}
 
 	if selected != "" && !selectedFound {
-		it := fileSortEntry{full: selected, base: selectedBase, ext: strings.ToLower(filepath.Ext(selectedBase))}
-		if needStat {
-			if fi, err := os.Stat(selected); err == nil {
-				it.modUnix = fi.ModTime().UnixNano()
-				it.size = fi.Size()
-				meta[selected] = fileMeta{modUnix: it.modUnix, size: it.size}
-			}
+		it := fileSortEntry{
+			full:    selected,
+			base:    selectedBase,
+			ext:     strings.ToLower(filepath.Ext(selectedBase)),
+			modUnix: info.ModTime().UnixNano(),
+			size:    info.Size(),
 		}
+		meta[selected] = fileMeta{modUnix: it.modUnix, size: it.size}
 		items = append(items, it)
 	}
 
@@ -423,11 +421,7 @@ func ScanDirectorySnapshot(cfg PlaylistScanConfig) (PlaylistSnapshot, bool) {
 		dirPrefix += string(os.PathSeparator)
 	}
 	items := make([]fileSortEntry, 0, len(entries))
-	needStat := cfg.SortMode == SortByModTime || cfg.SortMode == SortBySize
-	var meta map[string]fileMeta
-	if needStat {
-		meta = make(map[string]fileMeta, len(entries))
-	}
+	meta := make(map[string]fileMeta, len(entries))
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
@@ -442,12 +436,10 @@ func ScanDirectorySnapshot(cfg PlaylistScanConfig) (PlaylistSnapshot, bool) {
 			base: name,
 			ext:  strings.ToLower(filepath.Ext(name)),
 		}
-		if needStat {
-			if fi, err := e.Info(); err == nil {
-				it.modUnix = fi.ModTime().UnixNano()
-				it.size = fi.Size()
-				meta[full] = fileMeta{modUnix: it.modUnix, size: it.size}
-			}
+		if fi, err := e.Info(); err == nil {
+			it.modUnix = fi.ModTime().UnixNano()
+			it.size = fi.Size()
+			meta[full] = fileMeta{modUnix: it.modUnix, size: it.size}
 		}
 		items = append(items, it)
 	}
@@ -466,7 +458,7 @@ func (p *Playlist) ApplySnapshot(snap PlaylistSnapshot) (changed bool, activeRem
 	prevCur := p.Current()
 	prevIdx := p.index
 	prevFiles := p.files
-	if len(snap.Meta) > 0 {
+	if snap.Meta != nil || len(freshFiles) == 0 {
 		p.meta = snap.Meta
 	}
 
@@ -891,19 +883,20 @@ func fuzzyMatch(text, pattern string) bool {
 }
 
 // NaturalLess compares strings like Windows Explorer: native StrCmpLogicalW (CJK Pinyin,
-// locale punctuation & natural numeric order) on Windows with fast pure-Go fallback elsewhere.
+// locale punctuation & natural numeric order) on Windows with strict weak ordering across
+// mixed ASCII/CJK folders, and a consistent pure-Go fallback elsewhere.
 func NaturalLess(a, b string) bool {
 	if a == b {
 		return false
-	}
-	if isASCII(a) && isASCII(b) {
-		return naturalLessASCII(a, b)
 	}
 	if cmp, ok := platform.CompareLogicalNames(a, b); ok {
 		if cmp != 0 {
 			return cmp < 0
 		}
 		return a < b
+	}
+	if isASCII(a) && isASCII(b) {
+		return naturalLessASCII(a, b)
 	}
 	return naturalLessRunes(a, b)
 }
@@ -946,7 +939,8 @@ func naturalLessASCII(a, b string) bool {
 				}
 			}
 			if (ia - za) != (ib - zb) {
-				return (ia - za) < (ib - zb)
+				// Match Windows StrCmpLogicalW: more leading zeros sorts first ("001" < "1").
+				return (ia - za) > (ib - zb)
 			}
 			continue
 		}
@@ -996,9 +990,9 @@ func naturalLessRunes(a, b string) bool {
 					return ra[da+k] < rb[db+k]
 				}
 			}
-			// Equal numeric value: tie-break by total digit length (fewer leading zeros first).
+			// Equal numeric value: match Windows StrCmpLogicalW (more leading zeros first: "001" < "1").
 			if (ia - za) != (ib - zb) {
-				return (ia - za) < (ib - zb)
+				return (ia - za) > (ib - zb)
 			}
 			continue
 		}

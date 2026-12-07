@@ -79,7 +79,7 @@ Root: HKA; Subkey: "Software\Classes\{#ProgID}\DefaultIcon"; ValueType: string; 
 Root: HKA; Subkey: "Software\Classes\{#ProgID}\shell\open"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "aicsiy"; Flags: uninsdeletekey; Tasks: registerassoc
 Root: HKA; Subkey: "Software\Classes\{#ProgID}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""; Flags: uninsdeletekey; Tasks: registerassoc
 Root: HKA; Subkey: "Software\Classes\{#ProgID}\shell\print\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" --print ""%1"""; Flags: uninsdeletekey; Tasks: registerassoc
-Root: HKA; Subkey: "Software\Classes\{#ProgID}\shell\printto\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" --print ""%1"""; Flags: uninsdeletekey; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\{#ProgID}\shell\printto\command"; ValueType: string; ValueName: ""; ValueData: "rundll32.exe shimgvw.dll,ImageView_PrintTo ""%1"" ""%2"""; Flags: uninsdeletekey; Tasks: registerassoc
 
 ; Applications registration (Open With menu + SupportedTypes)
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "aicsiy — All I Can See Is You"; Flags: uninsdeletekey; Tasks: registerassoc

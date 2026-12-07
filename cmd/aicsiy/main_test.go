@@ -1,0 +1,212 @@
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"image"
+	"image/color"
+	"image/png"
+	"math"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"testing"
+
+	"aicsiy/internal/editor"
+)
+
+func buildTestDisplayP3ICC() []byte {
+	writeTagXYZ := func(xyz [3]float64) []byte {
+		b := make([]byte, 20)
+		copy(b[0:4], "XYZ ")
+		binary.BigEndian.PutUint32(b[8:12], uint32(int32(math.Round(xyz[0]*65536))))
+		binary.BigEndian.PutUint32(b[12:16], uint32(int32(math.Round(xyz[1]*65536))))
+		binary.BigEndian.PutUint32(b[16:20], uint32(int32(math.Round(xyz[2]*65536))))
+		return b
+	}
+	writeTagCurvGamma := func(g float64) []byte {
+		b := make([]byte, 16)
+		copy(b[0:4], "curv")
+		binary.BigEndian.PutUint32(b[8:12], 1)
+		binary.BigEndian.PutUint16(b[12:14], uint16(math.Round(g*256)))
+		return b
+	}
+	writeTagDesc := func(s string) []byte {
+		raw := append([]byte(s), 0)
+		b := make([]byte, 12+len(raw))
+		copy(b[0:4], "desc")
+		binary.BigEndian.PutUint32(b[8:12], uint32(len(raw)))
+		copy(b[12:], raw)
+		for len(b)%4 != 0 {
+			b = append(b, 0)
+		}
+		return b
+	}
+	type tagRec struct {
+		sig  string
+		data []byte
+	}
+	tags := []tagRec{
+		{"desc", writeTagDesc("Display P3")},
+		{"rXYZ", writeTagXYZ([3]float64{0.51512, 0.24120, -0.00105})},
+		{"gXYZ", writeTagXYZ([3]float64{0.29198, 0.69225, 0.04189})},
+		{"bXYZ", writeTagXYZ([3]float64{0.15710, 0.06657, 0.78407})},
+		{"rTRC", writeTagCurvGamma(2.2)},
+		{"gTRC", writeTagCurvGamma(2.2)},
+		{"bTRC", writeTagCurvGamma(2.2)},
+	}
+	header := make([]byte, 128)
+	copy(header[16:20], "RGB ")
+	copy(header[20:24], "XYZ ")
+	copy(header[36:40], "acsp")
+
+	var out bytes.Buffer
+	out.Write(header)
+	var u32 [4]byte
+	binary.BigEndian.PutUint32(u32[:], uint32(len(tags)))
+	out.Write(u32[:])
+
+	dataOff := 128 + 4 + len(tags)*12
+	for _, tg := range tags {
+		out.WriteString(tg.sig)
+		binary.BigEndian.PutUint32(u32[:], uint32(dataOff))
+		out.Write(u32[:])
+		binary.BigEndian.PutUint32(u32[:], uint32(len(tg.data)))
+		out.Write(u32[:])
+		dataOff += len(tg.data)
+	}
+	for _, tg := range tags {
+		out.Write(tg.data)
+	}
+	raw := out.Bytes()
+	binary.BigEndian.PutUint32(raw[0:4], uint32(len(raw)))
+	return raw
+}
+
+func TestMergeStartupPathsPreservesFirstImageAndHydration(t *testing.T) {
+	// 1. Multi-select Explorer launch: proc 1 early-opened A, procs 2 & 3 forwarded B & C -> merged [A, B, C]!
+	merged, open := mergeStartupPaths(true, []string{`C:\Pics\a.png`}, []string{`C:\Pics\b.png`, `C:\Pics\c.png`})
+	want := []string{`C:\Pics\a.png`, `C:\Pics\b.png`, `C:\Pics\c.png`}
+	if !open || !reflect.DeepEqual(merged, want) {
+		t.Fatalf("multi-select merge = (%v, %v), want (%v, true)", merged, open, want)
+	}
+
+	// 2. Duplicate forward of already early-opened file preserves async sibling directory hydration.
+	dup := `C:\Pics\a.png`
+	if runtime.GOOS == "windows" {
+		dup = `c:\pics\A.PNG`
+	}
+	if merged, open := mergeStartupPaths(true, []string{`C:\Pics\a.png`}, []string{dup}); open || merged != nil {
+		t.Fatalf("duplicate forward should not re-open: got (%v, %v)", merged, open)
+	}
+
+	// 3. No forwarded paths -> no-op.
+	if merged, open := mergeStartupPaths(true, []string{`C:\Pics\a.png`}, nil); open || merged != nil {
+		t.Fatalf("empty forwarded should be no-op: got (%v, %v)", merged, open)
+	}
+
+	// 4. earlyOpened == false -> open all forwarded paths (deduplicated).
+	merged, open = mergeStartupPaths(false, []string{`C:\Pics\ignored.png`}, []string{`C:\Pics\b.png`, `C:\Pics\c.png`, `C:\Pics\b.png`})
+	want2 := []string{`C:\Pics\b.png`, `C:\Pics\c.png`}
+	if !open || !reflect.DeepEqual(merged, want2) {
+		t.Fatalf("earlyOpened=false merge = (%v, %v), want (%v, true)", merged, open, want2)
+	}
+}
+
+func TestPreparePrintFileWideGamutAndNativeFastPath(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. Standard untagged sRGB PNG uses zero-temp direct print fast path.
+	srgbImg := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	for y := 0; y < 8; y++ {
+		for x := 0; x < 8; x++ {
+			srgbImg.SetNRGBA(x, y, color.NRGBA{R: 255, G: 100, B: 100, A: 255})
+		}
+	}
+	var srgbBuf bytes.Buffer
+	if err := png.Encode(&srgbBuf, srgbImg); err != nil {
+		t.Fatal(err)
+	}
+	srgbPath := filepath.Join(dir, "srgb.png")
+	if err := os.WriteFile(srgbPath, srgbBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gotPath, isTemp, err := preparePrintFile(srgbPath)
+	if err != nil {
+		t.Fatalf("preparePrintFile(srgb) failed: %v", err)
+	}
+	if isTemp || gotPath != srgbPath {
+		t.Fatalf("expected untagged sRGB PNG native fast path, got path=%q isTemp=%v", gotPath, isTemp)
+	}
+
+	// 2. Wide-gamut Display P3 PNG must convert cleanly into an 8-bit sRGB temp PNG (not untagged raw P3!).
+	p3Bytes, err := editor.EncodeWithOptions(srgbImg, ".png", editor.ExportOptions{
+		PreserveMetadata: true,
+		Metadata:         editor.SourceMetadata{ICC: buildTestDisplayP3ICC()},
+	})
+	if err != nil {
+		t.Fatalf("encode Display P3 PNG: %v", err)
+	}
+	p3Path := filepath.Join(dir, "wide_p3.png")
+	if err := os.WriteFile(p3Path, p3Bytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tmpPath, isTemp, err := preparePrintFile(p3Path)
+	if err != nil {
+		t.Fatalf("preparePrintFile(Display P3) failed: %v", err)
+	}
+	if !isTemp || tmpPath == p3Path {
+		t.Fatalf("expected wide-gamut Display P3 PNG to convert to sRGB temp PNG, got path=%q isTemp=%v", tmpPath, isTemp)
+	}
+	defer os.Remove(tmpPath)
+
+	f, err := os.Open(tmpPath)
+	if err != nil {
+		t.Fatalf("open converted print PNG: %v", err)
+	}
+	defer f.Close()
+	dec, err := png.Decode(f)
+	if err != nil {
+		t.Fatalf("decode converted print PNG: %v", err)
+	}
+	// Display P3 (255, 100, 100) converted to sRGB shifts green downward (more saturated red in sRGB space).
+	c := color.NRGBAModel.Convert(dec.At(4, 4)).(color.NRGBA)
+	if c.G >= 100 {
+		t.Fatalf("expected Display P3 -> sRGB conversion to shift G < 100 for (255,100,100), got %+v", c)
+	}
+
+	// 3. Non-native WebP with Display P3 ICC also converts cleanly to sRGB 8-bit PNG.
+	webpBytes, err := editor.EncodeWithOptions(srgbImg, ".webp", editor.ExportOptions{
+		PreserveMetadata: true,
+		Metadata:         editor.SourceMetadata{ICC: buildTestDisplayP3ICC()},
+	})
+	if err != nil {
+		t.Fatalf("encode Display P3 WebP: %v", err)
+	}
+	webpPath := filepath.Join(dir, "wide_p3.webp")
+	if err := os.WriteFile(webpPath, webpBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tmpWebp, isTempWebp, err := preparePrintFile(webpPath)
+	if err != nil {
+		t.Fatalf("preparePrintFile(Display P3 WebP) failed: %v", err)
+	}
+	if !isTempWebp {
+		t.Fatalf("expected WebP to produce temp PNG, got isTemp=false path=%q", tmpWebp)
+	}
+	defer os.Remove(tmpWebp)
+	f2, err := os.Open(tmpWebp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f2.Close()
+	dec2, err := png.Decode(f2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2 := color.NRGBAModel.Convert(dec2.At(4, 4)).(color.NRGBA)
+	if c2.G >= 100 {
+		t.Fatalf("expected Display P3 WebP -> sRGB conversion to shift G < 100, got %+v", c2)
+	}
+}

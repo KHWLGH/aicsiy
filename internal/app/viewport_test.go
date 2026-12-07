@@ -341,3 +341,92 @@ func TestFitWidthNoUpscaleFitAndPanBounds(t *testing.T) {
 		t.Fatalf("expected NoUpscaleFit on 16x16 icon to cap at 100%% physical pixels, got %d%%", pct)
 	}
 }
+
+func TestViewportD4FlipRotate90AllStates(t *testing.T) {
+	// Rendering applies Rotation90 CW first, then FlipH / FlipV: T = F o R.
+	// Screen coordinates: x right, y down, so 90 deg CW maps (x, y) -> (-y, x) and CCW maps (x, y) -> (y, -x).
+	applyState := func(rot int, fh, fv bool, x, y float64) (float64, float64) {
+		var rx, ry float64
+		switch ((rot % 360) + 360) % 360 {
+		case 0:
+			rx, ry = x, y
+		case 90:
+			rx, ry = -y, x
+		case 180:
+			rx, ry = -x, -y
+		case 270:
+			rx, ry = y, -x
+		}
+		if fh {
+			rx = -rx
+		}
+		if fv {
+			ry = -ry
+		}
+		return rx, ry
+	}
+
+	probes := [][2]float64{{1, 2}, {-3, 5}, {0.3, -0.7}}
+	rots := []int{0, 90, 180, 270}
+	bools := []bool{false, true}
+
+	for _, rot := range rots {
+		for _, fh := range bools {
+			for _, fv := range bools {
+				// 1. RotateCW must equal screen CW rotation applied to current display state.
+				vpCW := NewViewport()
+				vpCW.Rotation90, vpCW.FlipH, vpCW.FlipV = rot, fh, fv
+				vpCW.RotateCW()
+				for _, p := range probes {
+					bx, by := applyState(rot, fh, fv, p[0], p[1])
+					wantX, wantY := -by, bx // 90 deg CW on screen
+					gotX, gotY := applyState(vpCW.Rotation90, vpCW.FlipH, vpCW.FlipV, p[0], p[1])
+					if math.Abs(gotX-wantX) > 1e-9 || math.Abs(gotY-wantY) > 1e-9 {
+						t.Fatalf("RotateCW from (rot=%d,fh=%v,fv=%v) -> (rot=%d,fh=%v,fv=%v): pt %v got (%v,%v) want (%v,%v)",
+							rot, fh, fv, vpCW.Rotation90, vpCW.FlipH, vpCW.FlipV, p, gotX, gotY, wantX, wantY)
+					}
+				}
+
+				// 2. RotateCCW must equal screen CCW rotation applied to current display state.
+				vpCCW := NewViewport()
+				vpCCW.Rotation90, vpCCW.FlipH, vpCCW.FlipV = rot, fh, fv
+				vpCCW.RotateCCW()
+				for _, p := range probes {
+					bx, by := applyState(rot, fh, fv, p[0], p[1])
+					wantX, wantY := by, -bx // 90 deg CCW on screen
+					gotX, gotY := applyState(vpCCW.Rotation90, vpCCW.FlipH, vpCCW.FlipV, p[0], p[1])
+					if math.Abs(gotX-wantX) > 1e-9 || math.Abs(gotY-wantY) > 1e-9 {
+						t.Fatalf("RotateCCW from (rot=%d,fh=%v,fv=%v) -> (rot=%d,fh=%v,fv=%v): pt %v got (%v,%v) want (%v,%v)",
+							rot, fh, fv, vpCCW.Rotation90, vpCCW.FlipH, vpCCW.FlipV, p, gotX, gotY, wantX, wantY)
+					}
+				}
+
+				// 3. RotateCW followed by RotateCCW is an exact state identity.
+				vpCW.RotateCCW()
+				if vpCW.Rotation90 != rot || vpCW.FlipH != fh || vpCW.FlipV != fv {
+					t.Fatalf("RotateCW+RotateCCW not identity from (%d,%v,%v): got (%d,%v,%v)",
+						rot, fh, fv, vpCW.Rotation90, vpCW.FlipH, vpCW.FlipV)
+				}
+
+				// 4. ToggleFlipH and ToggleFlipV match screen horizontal/vertical mirror.
+				vpFH := NewViewport()
+				vpFH.Rotation90, vpFH.FlipH, vpFH.FlipV = rot, fh, fv
+				vpFH.ToggleFlipH()
+				vpFV := NewViewport()
+				vpFV.Rotation90, vpFV.FlipH, vpFV.FlipV = rot, fh, fv
+				vpFV.ToggleFlipV()
+				for _, p := range probes {
+					bx, by := applyState(rot, fh, fv, p[0], p[1])
+					gx, gy := applyState(vpFH.Rotation90, vpFH.FlipH, vpFH.FlipV, p[0], p[1])
+					if math.Abs(gx-(-bx)) > 1e-9 || math.Abs(gy-by) > 1e-9 {
+						t.Fatalf("ToggleFlipH mismatch from (%d,%v,%v)", rot, fh, fv)
+					}
+					gx, gy = applyState(vpFV.Rotation90, vpFV.FlipH, vpFV.FlipV, p[0], p[1])
+					if math.Abs(gx-bx) > 1e-9 || math.Abs(gy-(-by)) > 1e-9 {
+						t.Fatalf("ToggleFlipV mismatch from (%d,%v,%v)", rot, fh, fv)
+					}
+				}
+			}
+		}
+	}
+}

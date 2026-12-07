@@ -53,7 +53,7 @@ func (m ImageMeta) ExposureLine() string {
 	return strings.Join(parts, " · ")
 }
 
-// MetaRecord bundles EXIF metadata, extracted Oklab color swatches, and 64-bin RGB/Luma histogram.
+// MetaRecord bundles EXIF metadata, extracted Oklab color swatches, and 128-bin RGB/Luma histogram.
 type MetaRecord struct {
 	Meta     ImageMeta
 	Swatches []Swatch
@@ -61,16 +61,35 @@ type MetaRecord struct {
 	MetaDone bool
 	PalDone  bool
 	path     string
+	key      string
 	lruElem  *list.Element
 }
 
+type metaJob struct {
+	key    string
+	path   string
+	target *MetaRecord
+}
+
+type palJob struct {
+	key    string
+	path   string
+	thumb  image.Image
+	target *MetaRecord
+}
+
 // MetaStore caches EXIF parsing and 5-color palette extraction asynchronously per path with O(1) LRU eviction.
+// Pending unstarted jobs are prioritized to the latest active path so rapid scrubbing never stalls behind a FIFO backlog.
 type MetaStore struct {
-	mu       sync.Mutex
-	records  map[string]*MetaRecord
-	lru      list.List
-	sem      chan struct{}
-	onUpdate func()
+	mu            sync.Mutex
+	records       map[string]*MetaRecord
+	lru           list.List
+	activeKey     string
+	pendingMeta   *metaJob
+	pendingPal    *palJob
+	activeWorkers int
+	maxWorkers    int
+	onUpdate      func()
 }
 
 const maxRecords = 256
@@ -78,9 +97,9 @@ const maxRecords = 256
 // NewMetaStore creates a new async metadata + palette cache.
 func NewMetaStore(onUpdate func()) *MetaStore {
 	return &MetaStore{
-		records:  make(map[string]*MetaRecord),
-		sem:      make(chan struct{}, min(max(runtime.GOMAXPROCS(0)/4, 2), 4)),
-		onUpdate: onUpdate,
+		records:    make(map[string]*MetaRecord),
+		maxWorkers: min(max(runtime.GOMAXPROCS(0)/4, 2), 4),
+		onUpdate:   onUpdate,
 	}
 }
 
@@ -89,13 +108,20 @@ func (ms *MetaStore) Invalidate(path string) {
 	if path == "" {
 		return
 	}
+	key := cachePathKey(path)
 	ms.mu.Lock()
-	if rec, ok := ms.records[path]; ok {
+	if ms.pendingMeta != nil && ms.pendingMeta.key == key {
+		ms.pendingMeta = nil
+	}
+	if ms.pendingPal != nil && ms.pendingPal.key == key {
+		ms.pendingPal = nil
+	}
+	if rec, ok := ms.records[key]; ok {
 		if rec.lruElem != nil {
 			ms.lru.Remove(rec.lruElem)
 			rec.lruElem = nil
 		}
-		delete(ms.records, path)
+		delete(ms.records, key)
 	}
 	ms.mu.Unlock()
 }
@@ -105,64 +131,35 @@ func (ms *MetaStore) Clear() {
 	ms.mu.Lock()
 	ms.records = make(map[string]*MetaRecord)
 	ms.lru.Init()
+	ms.activeKey = ""
+	ms.pendingMeta = nil
+	ms.pendingPal = nil
 	ms.mu.Unlock()
 }
 
-// beginWork checks that a queued job still belongs to the cache after waiting for a slot.
-func (ms *MetaStore) beginWork(path string, target *MetaRecord) bool {
-	ms.sem <- struct{}{}
-	ms.mu.Lock()
-	current := ms.records[path] == target
-	ms.mu.Unlock()
-	if !current {
-		<-ms.sem
-	}
-	return current
-}
-
-// Get returns the current snapshot for path and triggers async EXIF / palette extraction if needed.
-func (ms *MetaStore) Get(path string, thumb image.Image) MetaRecord {
-	if path == "" {
-		return MetaRecord{}
-	}
-	ms.mu.Lock()
-	rec, ok := ms.records[path]
-	if !ok {
-		if ms.lru.Len() >= maxRecords {
-			if front := ms.lru.Front(); front != nil {
-				oldest := front.Value.(*MetaRecord)
-				ms.lru.Remove(front)
-				oldest.lruElem = nil
-				delete(ms.records, oldest.path)
-			}
+func (ms *MetaStore) runWorker() {
+	for {
+		ms.mu.Lock()
+		var mj *metaJob
+		var pj *palJob
+		if ms.pendingMeta != nil {
+			mj = ms.pendingMeta
+			ms.pendingMeta = nil
+		} else if ms.pendingPal != nil {
+			pj = ms.pendingPal
+			ms.pendingPal = nil
+		} else {
+			ms.activeWorkers--
+			ms.mu.Unlock()
+			return
 		}
-		rec = &MetaRecord{path: path}
-		rec.lruElem = ms.lru.PushBack(rec)
-		ms.records[path] = rec
-	} else if rec.lruElem != nil && rec.lruElem != ms.lru.Back() {
-		ms.lru.MoveToBack(rec.lruElem)
-	}
-	needMeta := !rec.MetaDone
-	needPal := !rec.PalDone && thumb != nil
-	if needMeta {
-		rec.MetaDone = true // mark scheduled
-	}
-	if needPal {
-		rec.PalDone = true // mark scheduled
-	}
-	snap := *rec
-	ms.mu.Unlock()
+		ms.mu.Unlock()
 
-	if needMeta {
-		go func(p string, target *MetaRecord) {
-			if !ms.beginWork(p, target) {
-				return
-			}
-			meta := ReadEXIF(p)
-			<-ms.sem
+		if mj != nil {
+			meta := ReadEXIF(mj.path)
 			ms.mu.Lock()
 			updated := false
-			if r, exists := ms.records[p]; exists && r == target {
+			if r, exists := ms.records[mj.key]; exists && r == mj.target {
 				r.Meta = meta
 				updated = true
 			}
@@ -171,30 +168,87 @@ func (ms *MetaStore) Get(path string, thumb image.Image) MetaRecord {
 			if updated && cb != nil {
 				cb()
 			}
-		}(path, rec)
+			continue
+		}
+
+		swatches := ExtractPalette(pj.thumb, 5)
+		hist := ComputeHistogram(pj.thumb)
+		ms.mu.Lock()
+		updated := false
+		if r, exists := ms.records[pj.key]; exists && r == pj.target {
+			r.Swatches = swatches
+			r.Hist = hist
+			updated = true
+		}
+		cb := ms.onUpdate
+		ms.mu.Unlock()
+		if updated && cb != nil {
+			cb()
+		}
+	}
+}
+
+// Get returns the current snapshot for path and triggers async EXIF / palette extraction if needed.
+// Any unstarted pending jobs for previously scrubbed paths are superseded so the active image always runs first.
+func (ms *MetaStore) Get(path string, thumb image.Image) MetaRecord {
+	if path == "" {
+		return MetaRecord{}
+	}
+	key := cachePathKey(path)
+	ms.mu.Lock()
+	ms.activeKey = key
+	if ms.pendingMeta != nil && ms.pendingMeta.key != key {
+		ms.pendingMeta.target.MetaDone = false
+		ms.pendingMeta = nil
+	}
+	if ms.pendingPal != nil && ms.pendingPal.key != key {
+		ms.pendingPal.target.PalDone = false
+		ms.pendingPal = nil
 	}
 
-	if needPal {
-		go func(p string, th image.Image, target *MetaRecord) {
-			if !ms.beginWork(p, target) {
-				return
+	rec, ok := ms.records[key]
+	if !ok {
+		if ms.lru.Len() >= maxRecords {
+			if front := ms.lru.Front(); front != nil {
+				oldest := front.Value.(*MetaRecord)
+				ms.lru.Remove(front)
+				oldest.lruElem = nil
+				delete(ms.records, oldest.key)
 			}
-			swatches := ExtractPalette(th, 5)
-			hist := ComputeHistogram(th)
-			<-ms.sem
-			ms.mu.Lock()
-			updated := false
-			if r, exists := ms.records[p]; exists && r == target {
-				r.Swatches = swatches
-				r.Hist = hist
-				updated = true
-			}
-			cb := ms.onUpdate
-			ms.mu.Unlock()
-			if updated && cb != nil {
-				cb()
-			}
-		}(path, thumb, rec)
+		}
+		rec = &MetaRecord{path: path, key: key}
+		rec.lruElem = ms.lru.PushBack(rec)
+		ms.records[key] = rec
+	} else if rec.lruElem != nil && rec.lruElem != ms.lru.Back() {
+		ms.lru.MoveToBack(rec.lruElem)
+	}
+
+	if !rec.MetaDone {
+		rec.MetaDone = true // mark scheduled
+		ms.pendingMeta = &metaJob{key: key, path: path, target: rec}
+	}
+	if !rec.PalDone && thumb != nil {
+		rec.PalDone = true // mark scheduled
+		ms.pendingPal = &palJob{key: key, path: path, thumb: thumb, target: rec}
+	}
+
+	pending := 0
+	if ms.pendingMeta != nil {
+		pending++
+	}
+	if ms.pendingPal != nil {
+		pending++
+	}
+	toSpawn := 0
+	if pending > 0 && ms.activeWorkers < ms.maxWorkers {
+		toSpawn = min(pending, ms.maxWorkers-ms.activeWorkers)
+		ms.activeWorkers += toSpawn
+	}
+	snap := *rec
+	ms.mu.Unlock()
+
+	for i := 0; i < toSpawn; i++ {
+		go ms.runWorker()
 	}
 
 	return snap

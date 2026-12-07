@@ -8,6 +8,7 @@ import (
 	"hash/fnv"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,7 +35,6 @@ var (
 	procWaitForSingleObject  = kernel32IPC.NewProc("WaitForSingleObject")
 	procWaitForMultiple      = kernel32IPC.NewProc("WaitForMultipleObjects")
 	procGetOverlappedResult  = kernel32IPC.NewProc("GetOverlappedResult")
-	procFlushFileBuffers     = kernel32IPC.NewProc("FlushFileBuffers")
 	procOpenProcessIPC       = kernel32IPC.NewProc("OpenProcess")
 	procGetExitCodeProcIPC   = kernel32IPC.NewProc("GetExitCodeProcess")
 	procGetProcessTimesIPC   = kernel32IPC.NewProc("GetProcessTimes")
@@ -294,15 +294,41 @@ func tryForwardInDir(dir, skipID string, paths []string, action string) bool {
 	return false
 }
 
+func cancelAndDrainOverlapped(h syscall.Handle, ov *syscall.Overlapped) {
+	if procCancelIoEx.Find() == nil {
+		_, _, _ = procCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(ov)))
+	}
+	var transferred uint32
+	// bWait=1 (TRUE) is mandatory after CancelIoEx so the kernel finishes touching &ov and
+	// any associated I/O buffers before the caller frees or reuses them.
+	_, _, _ = procGetOverlappedResult.Call(
+		uintptr(h),
+		uintptr(unsafe.Pointer(ov)),
+		uintptr(unsafe.Pointer(&transferred)),
+		1,
+	)
+}
+
 func trySendToPipe(pipeName string, raw []byte, retryTransient bool) (delivered bool, notFound bool) {
+	return trySendToPipeTimeout(pipeName, raw, retryTransient, 800*time.Millisecond)
+}
+
+func trySendToPipeTimeout(pipeName string, raw []byte, retryTransient bool, timeout time.Duration) (delivered bool, notFound bool) {
 	namePtr, err := syscall.UTF16PtrFromString(pipeName)
 	if err != nil {
 		return false, false
 	}
+	if procCreateEventW.Find() != nil || procWaitForSingleObject.Find() != nil || procGetOverlappedResult.Find() != nil {
+		return false, false
+	}
 	const (
-		genericRW       = syscall.GENERIC_READ | syscall.GENERIC_WRITE
-		errFileNotFound = syscall.Errno(2)
-		errPipeBusy     = syscall.Errno(231)
+		genericRW          = syscall.GENERIC_READ | syscall.GENERIC_WRITE
+		fileFlagOverlapped = 0x40000000
+		errFileNotFound    = syscall.Errno(2)
+		errPipeBusy        = syscall.Errno(231)
+		errorIOPending     = syscall.Errno(997)
+		errorMoreData      = syscall.Errno(234)
+		waitObject0        = 0
 	)
 	var h syscall.Handle
 	attempts := 1
@@ -310,7 +336,7 @@ func trySendToPipe(pipeName string, raw []byte, retryTransient bool) (delivered 
 		attempts = 4
 	}
 	for i := 0; i < attempts; i++ {
-		h, err = syscall.CreateFile(namePtr, genericRW, 0, nil, syscall.OPEN_EXISTING, 0, 0)
+		h, err = syscall.CreateFile(namePtr, genericRW, 0, nil, syscall.OPEN_EXISTING, fileFlagOverlapped, 0)
 		if err == nil {
 			break
 		}
@@ -329,32 +355,83 @@ func trySendToPipe(pipeName string, raw []byte, retryTransient bool) (delivered 
 	}
 	defer syscall.CloseHandle(h)
 
-	// Guard IPC write+ACK with a tight timeout so a hung existing window can never freeze a new launch.
-	resultCh := make(chan bool, 1)
-	go func() {
-		var written uint32
-		if err := syscall.WriteFile(h, raw, &written, nil); err != nil || int(written) != len(raw) {
-			resultCh <- false
-			return
-		}
-		var ack [8]byte
-		var n uint32
-		if err := syscall.ReadFile(h, ack[:], &n, nil); err != nil {
-			resultCh <- false
-			return
-		}
-		resultCh <- (n >= 2 && ack[0] == 'O' && ack[1] == 'K')
-	}()
-
-	select {
-	case ok := <-resultCh:
-		return ok, false
-	case <-time.After(800 * time.Millisecond):
-		if procCancelIoEx.Find() == nil {
-			_, _, _ = procCancelIoEx.Call(uintptr(h), 0)
-		}
+	ioEv, _, _ := procCreateEventW.Call(0, 1, 0, 0)
+	if ioEv == 0 {
 		return false, false
 	}
+	defer syscall.CloseHandle(syscall.Handle(ioEv))
+
+	if timeout <= 0 {
+		timeout = 800 * time.Millisecond
+	}
+	deadline := time.Now().Add(timeout)
+	remainingMs := func() uint32 {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return 0
+		}
+		ms := rem.Milliseconds()
+		if ms < 1 {
+			return 1
+		}
+		return uint32(ms)
+	}
+
+	// Guard IPC write+ACK with bounded overlapped I/O on the calling goroutine so CloseHandle
+	// can never race with an in-flight I/O or orphan a blocked goroutine.
+	_, _, _ = procResetEvent.Call(ioEv)
+	var ov syscall.Overlapped
+	ov.HEvent = syscall.Handle(ioEv)
+	var written uint32
+	err = syscall.WriteFile(h, raw, &written, &ov)
+	switch err {
+	case nil:
+		if int(written) != len(raw) {
+			return false, false
+		}
+	case errorIOPending:
+		wr, _, _ := procWaitForSingleObject.Call(ioEv, uintptr(remainingMs()))
+		if wr != waitObject0 {
+			cancelAndDrainOverlapped(h, &ov)
+			runtime.KeepAlive(raw)
+			return false, false
+		}
+		ok, _, _ := procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&written)), 1)
+		runtime.KeepAlive(raw)
+		if ok == 0 || int(written) != len(raw) {
+			return false, false
+		}
+	default:
+		return false, false
+	}
+
+	rem := remainingMs()
+	if rem == 0 {
+		return false, false
+	}
+	var ack [8]byte
+	var n uint32
+	_, _, _ = procResetEvent.Call(ioEv)
+	ov = syscall.Overlapped{HEvent: syscall.Handle(ioEv)}
+	err = syscall.ReadFile(h, ack[:], &n, &ov)
+	switch err {
+	case nil, errorMoreData:
+	case errorIOPending:
+		wr, _, _ := procWaitForSingleObject.Call(ioEv, uintptr(rem))
+		if wr != waitObject0 {
+			cancelAndDrainOverlapped(h, &ov)
+			runtime.KeepAlive(&ack)
+			return false, false
+		}
+		ok, _, gerr := procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&n)), 1)
+		runtime.KeepAlive(&ack)
+		if ok == 0 && gerr != errorMoreData {
+			return false, false
+		}
+	default:
+		return false, false
+	}
+	return n >= 2 && ack[0] == 'O' && ack[1] == 'K', false
 }
 
 // StartInstanceListener listens on a unique per-instance Windows Named Pipe using overlapped I/O
@@ -466,18 +543,14 @@ func startInstanceListenerWithID(dir, id string, onIncoming func(paths []string,
 			} else if callErr == errorIOPending {
 				handles := [2]uintptr{stopEv, ioEv}
 				wr, _, _ := procWaitForMultiple.Call(2, uintptr(unsafe.Pointer(&handles[0])), 0, waitInfinite)
-				if wr == waitObject0 || stopped.Load() {
-					if procCancelIoEx.Find() == nil {
-						_, _, _ = procCancelIoEx.Call(h, uintptr(unsafe.Pointer(&ov)))
-					}
+				if wr != waitObject1 || stopped.Load() {
+					cancelAndDrainOverlapped(syscall.Handle(h), &ov)
 					_ = syscall.CloseHandle(syscall.Handle(h))
 					return
 				}
-				if wr == waitObject1 {
-					var dummy uint32
-					ok, _, _ := procGetOverlappedResult.Call(h, uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&dummy)), 0)
-					connected = ok != 0
-				}
+				var dummy uint32
+				ok, _, _ := procGetOverlappedResult.Call(h, uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&dummy)), 1)
+				connected = ok != 0
 			}
 
 			if stopped.Load() {
@@ -495,9 +568,11 @@ func startInstanceListenerWithID(dir, id string, onIncoming func(paths []string,
 				if payload, ok := readOverlappedMessage(syscall.Handle(h), stopEv, ioEv, 600); ok && len(payload) > 0 {
 					var msg ipcPayload
 					if json.Unmarshal(payload, &msg) == nil && (len(msg.Paths) > 0 || msg.Action != "") {
-						_ = writeOverlappedBounded(syscall.Handle(h), []byte("OK"), stopEv, ioEv, 300)
-						_, _, _ = procFlushFileBuffers.Call(h)
+						ackOK := writeOverlappedBounded(syscall.Handle(h), []byte("OK"), stopEv, ioEv, 300)
 						onIncoming(msg.Paths, msg.Action)
+						if ackOK {
+							waitForPipeClientClose(syscall.Handle(h), stopEv, ioEv, 150)
+						}
 					}
 				}
 				_, _, _ = procDisconnectNamedPipe.Call(h)
@@ -561,12 +636,12 @@ func readOverlappedMessage(h syscall.Handle, stopEv, ioEv uintptr, timeoutMs uin
 			handles := [2]uintptr{stopEv, ioEv}
 			wr, _, _ := procWaitForMultiple.Call(2, uintptr(unsafe.Pointer(&handles[0])), 0, uintptr(timeoutMs))
 			if wr != 1 {
-				if procCancelIoEx.Find() == nil {
-					_, _, _ = procCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)))
-				}
+				cancelAndDrainOverlapped(h, &ov)
+				runtime.KeepAlive(chunk)
 				return nil, false
 			}
-			ok, _, gerr := procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&n)), 0)
+			ok, _, gerr := procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&n)), 1)
+			runtime.KeepAlive(chunk)
 			if ok != 0 {
 				if n == 0 && ov.InternalHigh > 0 && ov.InternalHigh <= uintptr(len(chunk)) {
 					n = uint32(ov.InternalHigh)
@@ -608,13 +683,38 @@ func writeOverlappedBounded(h syscall.Handle, data []byte, stopEv, ioEv uintptr,
 	handles := [2]uintptr{stopEv, ioEv}
 	wr, _, _ := procWaitForMultiple.Call(2, uintptr(unsafe.Pointer(&handles[0])), 0, uintptr(timeoutMs))
 	if wr != 1 {
-		if procCancelIoEx.Find() == nil {
-			_, _, _ = procCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)))
-		}
+		cancelAndDrainOverlapped(h, &ov)
+		runtime.KeepAlive(data)
 		return false
 	}
-	ok, _, _ := procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&n)), 0)
+	ok, _, _ := procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&n)), 1)
+	runtime.KeepAlive(data)
 	return ok != 0 && int(n) == len(data)
+}
+
+// waitForPipeClientClose performs a bounded overlapped read waiting for the client to read our
+// ACK and close its pipe handle (completing immediately with ERROR_BROKEN_PIPE), replacing
+// blocking FlushFileBuffers so a stalled client can never wedge the listener or shutdown.
+func waitForPipeClientClose(h syscall.Handle, stopEv, ioEv uintptr, timeoutMs uint32) {
+	const errorIOPending = syscall.Errno(997)
+	_, _, _ = procResetEvent.Call(ioEv)
+	var ov syscall.Overlapped
+	ov.HEvent = syscall.Handle(ioEv)
+	var buf [1]byte
+	var n uint32
+	err := syscall.ReadFile(h, buf[:], &n, &ov)
+	if err != errorIOPending {
+		return
+	}
+	handles := [2]uintptr{stopEv, ioEv}
+	wr, _, _ := procWaitForMultiple.Call(2, uintptr(unsafe.Pointer(&handles[0])), 0, uintptr(timeoutMs))
+	if wr != 1 {
+		cancelAndDrainOverlapped(h, &ov)
+		runtime.KeepAlive(&buf)
+		return
+	}
+	_, _, _ = procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&n)), 1)
+	runtime.KeepAlive(&buf)
 }
 
 var _ = fmt.Sprintf

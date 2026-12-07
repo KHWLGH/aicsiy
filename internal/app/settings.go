@@ -302,7 +302,22 @@ var (
 	pendingSaveGen    uint64
 	pendingSaveSignal = make(chan struct{}, 1)
 	pendingSaveOnce   sync.Once
+
+	settingsWriteMu   sync.Mutex
+	settingsPathLocks = map[string]*sync.Mutex{}
 )
+
+func lockSettingsPath(key string) *sync.Mutex {
+	settingsWriteMu.Lock()
+	m, ok := settingsPathLocks[key]
+	if !ok {
+		m = &sync.Mutex{}
+		settingsPathLocks[key] = m
+	}
+	settingsWriteMu.Unlock()
+	m.Lock()
+	return m
+}
 
 func cloneSettings(cfg Settings) Settings {
 	cfg.CustomColors = append([]string(nil), cfg.CustomColors...)
@@ -342,20 +357,28 @@ func flushAllPendingSettings() {
 			pendingSaveMu.Unlock()
 			return
 		}
-		batch := make([]pendingSaveEntry, 0, len(pendingSaves))
-		for _, e := range pendingSaves {
-			batch = append(batch, e)
+		keys := make([]string, 0, len(pendingSaves))
+		for k := range pendingSaves {
+			keys = append(keys, k)
 		}
 		pendingSaveMu.Unlock()
 
-		for _, item := range batch {
+		for _, key := range keys {
+			pm := lockSettingsPath(key)
+			pendingSaveMu.Lock()
+			item, ok := pendingSaves[key]
+			pendingSaveMu.Unlock()
+			if !ok {
+				pm.Unlock()
+				continue
+			}
 			_ = writeSettingsToDisk(item.path, item.cfg)
-			key := settingsMapKey(item.path)
 			pendingSaveMu.Lock()
 			if cur, ok := pendingSaves[key]; ok && cur.gen == item.gen {
 				delete(pendingSaves, key)
 			}
 			pendingSaveMu.Unlock()
+			pm.Unlock()
 		}
 	}
 }
@@ -441,17 +464,32 @@ func LoadSettings(path string) Settings {
 	return cfg
 }
 
-// SaveSettings writes cfg atomically to path.
+// SaveSettings writes cfg atomically to path, serialized per path against async flushes.
 func SaveSettings(path string, cfg Settings) error {
 	if path == "" {
 		return nil
 	}
 	cfg.Sanitize()
+	snap := cloneSettings(cfg)
 	key := settingsMapKey(path)
+
+	pm := lockSettingsPath(key)
+	defer pm.Unlock()
+
 	pendingSaveMu.Lock()
-	delete(pendingSaves, key)
+	pendingSaveGen++
+	gen := pendingSaveGen
+	pendingSaves[key] = pendingSaveEntry{path: path, cfg: snap, gen: gen}
 	pendingSaveMu.Unlock()
-	return writeSettingsToDisk(path, cfg)
+
+	err := writeSettingsToDisk(path, snap)
+
+	pendingSaveMu.Lock()
+	if cur, ok := pendingSaves[key]; ok && cur.gen == gen {
+		delete(pendingSaves, key)
+	}
+	pendingSaveMu.Unlock()
+	return err
 }
 
 func writeSettingsToDisk(path string, cfg Settings) error {
@@ -488,7 +526,9 @@ func writeSettingsToDisk(path string, cfg Settings) error {
 		if renameErr = os.Rename(tmpPath, path); renameErr == nil {
 			return nil
 		}
-		time.Sleep(15 * time.Millisecond)
+		if attempt+1 < 6 {
+			time.Sleep(15 * time.Millisecond)
+		}
 	}
 	_ = os.Remove(tmpPath)
 	return renameErr

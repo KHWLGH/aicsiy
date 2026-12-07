@@ -5,8 +5,10 @@ package platform
 import (
 	"fmt"
 	"os"
+	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 func TestMultiInstanceIPCMRUAndIsolatedShutdown(t *testing.T) {
@@ -143,4 +145,158 @@ func TestIPCUnicodeUserIsolationLargePayloadAndLongPathPrefix(t *testing.T) {
 	if got := toWin32LongPath(longUNC); got != `\\?\UNC\server\share\`+fmt.Sprintf("%0250d", 1)+`\photo.png` {
 		t.Fatalf("toWin32LongPath(UNC) = %q", got)
 	}
+}
+
+func TestIPCOverlappedCancelTimeoutAndStalledClient(t *testing.T) {
+	// 1. Repeated idle start/stop exercises ConnectNamedPipe CancelIoEx + GetOverlappedResult(bWait=TRUE).
+	dir := t.TempDir()
+	for i := 0; i < 6; i++ {
+		id := fmt.Sprintf("cancel-%d-%d", os.Getpid(), i)
+		stop := startInstanceListenerWithID(dir, id, func(_ []string, _ string) {})
+		start := time.Now()
+		stop()
+		if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
+			t.Fatalf("idle stop %d took %v (expected clean immediate overlapped cancel)", i, elapsed)
+		}
+	}
+
+	// 2. Stalled client that writes a valid payload and NEVER reads "OK" ACK must NOT wedge the listener
+	//    (verifies replacement of unbounded blocking FlushFileBuffers with bounded overlapped EOF drain).
+	id := fmt.Sprintf("stalled-%d", os.Getpid())
+	gotCh := make(chan []string, 4)
+	stop := startInstanceListenerWithID(dir, id, func(paths []string, _ string) {
+		gotCh <- paths
+	})
+	defer stop()
+
+	pipeName := instancePipeNameFor(id)
+	namePtr, err := syscall.UTF16PtrFromString(pipeName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const genericRW = syscall.GENERIC_READ | syscall.GENERIC_WRITE
+	stalledH, err := syscall.CreateFile(namePtr, genericRW, 0, nil, syscall.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatalf("connect stalled client: %v", err)
+	}
+	defer syscall.CloseHandle(stalledH)
+
+	payload := []byte(`{"paths":["stalled.png"]}`)
+	var written uint32
+	if err := syscall.WriteFile(stalledH, payload, &written, nil); err != nil {
+		t.Fatalf("stalled client write: %v", err)
+	}
+	// Deliberately DO NOT read "OK" ACK and keep stalledH open!
+	select {
+	case got := <-gotCh:
+		if len(got) != 1 || got[0] != "stalled.png" {
+			t.Fatalf("unexpected stalled payload: %v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for stalled client payload delivery")
+	}
+
+	// Subsequent healthy client MUST succeed promptly even while stalledH is still open!
+	if !tryForwardInDir(dir, "sender", []string{"healthy_after_stalled.png"}, "") {
+		t.Fatal("expected healthy forward to succeed after stalled client (listener must not wedge on FlushFileBuffers)")
+	}
+	select {
+	case got := <-gotCh:
+		if len(got) != 1 || got[0] != "healthy_after_stalled.png" {
+			t.Fatalf("unexpected healthy payload: %v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for healthy client payload after stalled client")
+	}
+
+	// 3. Stalled client that connects and writes NOTHING must time out cleanly via readOverlappedMessage cancel+drain.
+	silentH, err := syscall.CreateFile(namePtr, genericRW, 0, nil, syscall.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatalf("connect silent client: %v", err)
+	}
+	defer syscall.CloseHandle(silentH)
+	if !tryForwardInDir(dir, "sender", []string{"after_silent.png"}, "") {
+		t.Fatal("expected forward after silent client timeout to succeed")
+	}
+	select {
+	case got := <-gotCh:
+		if len(got) != 1 || got[0] != "after_silent.png" {
+			t.Fatalf("unexpected payload after silent client: %v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for payload after silent client")
+	}
+
+	// 4. Stalled server that accepts a pipe and NEVER writes "OK" ACK: client trySendToPipeTimeout
+	//    must cancel overlapped ReadFile, drain GetOverlappedResult(..., TRUE), and return cleanly.
+	stuckPipe := instancePipeNameFor(fmt.Sprintf("stuck-srv-%d", os.Getpid()))
+	stuckPtr, err := syscall.UTF16PtrFromString(stuckPipe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		pipeAccessDuplex    = 0x00000003
+		pipeTypeMessage     = 0x00000004
+		pipeReadmodeMessage = 0x00000002
+		pipeWait            = 0x00000000
+	)
+	srvH, _, callErr := procCreateNamedPipeW.Call(
+		uintptr(unsafe.Pointer(stuckPtr)),
+		pipeAccessDuplex,
+		pipeTypeMessage|pipeReadmodeMessage|pipeWait,
+		1, 4096, 4096, 0, 0,
+	)
+	if srvH == 0 || srvH == ^uintptr(0) {
+		t.Fatalf("CreateNamedPipeW failed: %v", callErr)
+	}
+	srvDone := make(chan struct{})
+	go func() {
+		defer close(srvDone)
+		defer syscall.CloseHandle(syscall.Handle(srvH))
+		_, _, _ = procConnectNamedPipe.Call(srvH, 0)
+		var buf [256]byte
+		var n uint32
+		_ = syscall.ReadFile(syscall.Handle(srvH), buf[:], &n, nil)
+		// Deliberately hold pipe open without sending ACK until client times out and disconnects.
+		time.Sleep(350 * time.Millisecond)
+		_, _, _ = procDisconnectNamedPipe.Call(srvH)
+	}()
+
+	t0 := time.Now()
+	delivered, notFound := trySendToPipeTimeout(stuckPipe, []byte(`{"paths":["x.png"]}`), false, 120*time.Millisecond)
+	elapsed := time.Since(t0)
+	if delivered || notFound {
+		t.Fatalf("expected timeout (false, false) on stalled server, got delivered=%v notFound=%v", delivered, notFound)
+	}
+	if elapsed < 80*time.Millisecond || elapsed > 600*time.Millisecond {
+		t.Fatalf("unexpected client timeout duration: %v", elapsed)
+	}
+	<-srvDone
+}
+
+func TestPrintWizardABIStructAndStartupMonitorICC(t *testing.T) {
+	// Verify Win32 SHELLEXECUTEINFOW struct ABI size matches Windows SDK exactly.
+	wantSize := uintptr(60)
+	if unsafe.Sizeof(uintptr(0)) == 8 {
+		wantSize = 112
+	}
+	if got := unsafe.Sizeof(shellExecuteInfoW{}); got != wantSize {
+		t.Fatalf("sizeof(shellExecuteInfoW) = %d, want %d", got, wantSize)
+	}
+	// Empty or missing files must return error cleanly without launching any print handler.
+	if err := PrintImageFile(""); err == nil {
+		t.Fatal("expected error for empty PrintImageFile path")
+	}
+	if err := PrintImageFileWait(`C:\nonexistent-aicsiy-print-test-file-99999.png`); err == nil {
+		t.Fatal("expected error for missing PrintImageFileWait path")
+	}
+	// Startup hwnd==0 monitor probe must resolve primary monitor device name cleanly and not panic.
+	_, nits, devName := MonitorDisplayColorInfo(0)
+	if nits < 80 || nits > 600 {
+		t.Fatalf("MonitorDisplayColorInfo(0) returned out-of-range SDR white nits: %v", nits)
+	}
+	if devName == "" {
+		t.Log("MonitorDisplayColorInfo(0) returned empty devName (headless session)")
+	}
+	_ = readMonitorGDIICC(0)
 }

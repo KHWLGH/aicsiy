@@ -18,7 +18,8 @@ func TestNaturalLess(t *testing.T) {
 		{"img2.png", "img10.png", true},
 		{"img10.png", "img2.png", false},
 		{"IMG_01.jpg", "img_2.jpg", true},
-		{"photo_001.png", "photo_1.png", false},
+		{"photo_001.png", "photo_1.png", true},
+		{"photo_1.png", "photo_001.png", false},
 		{"a.png", "b.png", true},
 		{"shot-9.webp", "shot-10.webp", true},
 	}
@@ -229,5 +230,134 @@ func TestPlaylistLogicalSortOpenListExpandAndFilterCache(t *testing.T) {
 	cur, hasMore, activeRemoved := pl.RemovePath(p2)
 	if !hasMore || !activeRemoved || cur != p1 || len(pl.Filter("b")) != 0 {
 		t.Fatalf("RemovePath failed: cur=%q hasMore=%v activeRemoved=%v filter=%v", cur, hasMore, activeRemoved, pl.Filter("b"))
+	}
+}
+
+func TestNaturalLessStrictWeakOrderingMixedASCIICJK(t *testing.T) {
+	vals := []string{
+		"_a.png", "_1.png", "0.png", "1.png", "2.png", "10.png",
+		"01.png", "001.png", "a.png", "A.png", "a_1.png", "a-1.png",
+		"a 1.png", "a.1.png", "a0.png", "a1.png",
+		"_中.png", "0中.png", "1_中.png", "a_中.png",
+		"安徽.png", "北京.png", "上海.png",
+		"photo_001.png", "photo_01.png", "photo_1.png",
+	}
+	for i, a := range vals {
+		if NaturalLess(a, a) {
+			t.Fatalf("irreflexivity failed: NaturalLess(%q, %q) == true", a, a)
+		}
+		for j, b := range vals {
+			ab := NaturalLess(a, b)
+			ba := NaturalLess(b, a)
+			if ab && ba {
+				t.Fatalf("antisymmetry failed: %q < %q and %q < %q", a, b, b, a)
+			}
+			if i != j && !ab && !ba {
+				t.Fatalf("incomparable distinct strings: %q vs %q", a, b)
+			}
+			if !ab {
+				continue
+			}
+			for _, c := range vals {
+				if NaturalLess(b, c) && !NaturalLess(a, c) {
+					t.Fatalf("transitivity cycle: %q < %q < %q but !(%q < %q)", a, b, c, a, c)
+				}
+			}
+		}
+	}
+}
+
+func TestSortPlaylistEntriesDescendingEqualBasenames(t *testing.T) {
+	root := t.TempDir()
+	dirA := filepath.Join(root, "dirA")
+	dirB := filepath.Join(root, "dirB")
+	dirC := filepath.Join(root, "dirC")
+	for _, d := range []string{dirA, dirB, dirC} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pA := filepath.Join(dirA, "same.png")
+	pB := filepath.Join(dirB, "same.png")
+	pC := filepath.Join(dirC, "same.png")
+	ts := time.Now().Add(-time.Hour)
+	for _, p := range []string{pA, pB, pC} {
+		if err := os.WriteFile(p, []byte("same"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chtimes(p, ts, ts)
+	}
+
+	for _, mode := range []SortMode{SortByName, SortByModTime, SortBySize, SortByType} {
+		pl := NewPlaylist()
+		pl.SetSort(mode, true)
+		pl.OpenList([]string{pB, pA, pC})
+		files := pl.Files()
+		wantDesc := []string{pC, pB, pA}
+		if !reflect.DeepEqual(files, wantDesc) {
+			t.Fatalf("mode=%v desc=true: got %v, want %v", mode, files, wantDesc)
+		}
+
+		pl.SetSort(mode, false)
+		filesAsc := pl.Files()
+		wantAsc := []string{pA, pB, pC}
+		if !reflect.DeepEqual(filesAsc, wantAsc) {
+			t.Fatalf("mode=%v desc=false: got %v, want %v", mode, filesAsc, wantAsc)
+		}
+	}
+}
+
+func TestPlaylistOpenAndSnapshotPopulateMetaForSetSort(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	pSmall := filepath.Join(dir, "a_small.png")
+	pMid := filepath.Join(dir, "b_mid.png")
+	pBig := filepath.Join(dir, "c_big.png")
+	if err := os.WriteFile(pSmall, make([]byte, 100), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pMid, make([]byte, 500), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pBig, make([]byte, 2000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(pSmall, now.Add(-1*time.Hour), now.Add(-1*time.Hour))
+	_ = os.Chtimes(pMid, now.Add(-3*time.Hour), now.Add(-3*time.Hour))
+	_ = os.Chtimes(pBig, now.Add(-2*time.Hour), now.Add(-2*time.Hour))
+
+	// Open under default SortByName: meta MUST already be populated (zero os.Stat later on SetSort).
+	pl := NewPlaylist()
+	if _, err := pl.Open(pSmall); err != nil {
+		t.Fatal(err)
+	}
+	if len(pl.meta) != 3 {
+		t.Fatalf("expected pl.meta populated during SortByName Open, got len=%d", len(pl.meta))
+	}
+
+	// Verify ScanDirectorySnapshot under SortByName also populates Meta.
+	snap, ok := ScanDirectorySnapshot(pl.ScanConfig())
+	if !ok || len(snap.Meta) != 3 {
+		t.Fatalf("expected ScanDirectorySnapshot to populate Meta under SortByName, ok=%v len=%d", ok, len(snap.Meta))
+	}
+
+	// Remove files from disk before switching sort mode: SetSort MUST rely on cached meta without os.Stat!
+	_ = os.Remove(pSmall)
+	_ = os.Remove(pMid)
+	_ = os.Remove(pBig)
+
+	pl.SetSort(SortBySize, true)
+	if filepath.Base(pl.Files()[0]) != "c_big.png" || filepath.Base(pl.Files()[2]) != "a_small.png" {
+		t.Fatalf("SetSort(SortBySize, true) failed to use cached meta: %v", pl.Files())
+	}
+	pl.SetSort(SortByModTime, true)
+	if filepath.Base(pl.Files()[0]) != "a_small.png" || filepath.Base(pl.Files()[2]) != "b_mid.png" {
+		t.Fatalf("SetSort(SortByModTime, true) failed to use cached meta: %v", pl.Files())
+	}
+
+	// ApplySnapshot with empty directory clears stale meta.
+	changed, activeRemoved := pl.ApplySnapshot(PlaylistSnapshot{Files: nil, Meta: map[string]fileMeta{}})
+	if !changed || !activeRemoved || len(pl.meta) != 0 {
+		t.Fatalf("ApplySnapshot empty dir should clear stale meta: changed=%v activeRemoved=%v metaLen=%d", changed, activeRemoved, len(pl.meta))
 	}
 }
