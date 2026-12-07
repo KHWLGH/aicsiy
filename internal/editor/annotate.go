@@ -128,6 +128,57 @@ func (a *Annotation) InkStrokes() [][][2]float64 {
 	return nil
 }
 
+// TransformPoints applies a normalized [0..1] coordinate transform to every anchor, stroke,
+// polyline point, and mosaic erase cutout belonging to this annotation.
+func (a *Annotation) TransformPoints(fn func(x, y float64) (float64, float64)) {
+	if a == nil || fn == nil {
+		return
+	}
+	a.X0, a.Y0 = fn(a.X0, a.Y0)
+	a.X1, a.Y1 = fn(a.X1, a.Y1)
+	for i := range a.Points {
+		a.Points[i][0], a.Points[i][1] = fn(a.Points[i][0], a.Points[i][1])
+	}
+	for si := range a.Strokes {
+		for pi := range a.Strokes[si] {
+			a.Strokes[si][pi][0], a.Strokes[si][pi][1] = fn(a.Strokes[si][pi][0], a.Strokes[si][pi][1])
+		}
+	}
+	for ei := range a.ErasePaths {
+		for pi := range a.ErasePaths[ei].Points {
+			a.ErasePaths[ei].Points[pi][0], a.ErasePaths[ei].Points[pi][1] = fn(a.ErasePaths[ei].Points[pi][0], a.ErasePaths[ei].Points[pi][1])
+		}
+	}
+}
+
+// RotateCW rotates all annotation coordinates 90° clockwise matching CropRect.RotateCW().
+func (s *AnnotationStack) RotateCW() {
+	for i := range s.Items {
+		s.Items[i].TransformPoints(func(x, y float64) (float64, float64) { return 1.0 - y, x })
+	}
+}
+
+// RotateCCW rotates all annotation coordinates 90° counter-clockwise matching CropRect.RotateCCW().
+func (s *AnnotationStack) RotateCCW() {
+	for i := range s.Items {
+		s.Items[i].TransformPoints(func(x, y float64) (float64, float64) { return y, 1.0 - x })
+	}
+}
+
+// FlipHoriz mirrors all annotation coordinates horizontally matching CropRect.FlipHoriz().
+func (s *AnnotationStack) FlipHoriz() {
+	for i := range s.Items {
+		s.Items[i].TransformPoints(func(x, y float64) (float64, float64) { return 1.0 - x, y })
+	}
+}
+
+// FlipVert mirrors all annotation coordinates vertically matching CropRect.FlipVert().
+func (s *AnnotationStack) FlipVert() {
+	for i := range s.Items {
+		s.Items[i].TransformPoints(func(x, y float64) (float64, float64) { return x, 1.0 - y })
+	}
+}
+
 // InkStrokeCount returns how many freehand strokes the ink layer holds.
 func (a *Annotation) InkStrokeCount() int {
 	if len(a.Strokes) > 0 {
@@ -676,25 +727,29 @@ func (s *AnnotationStack) Clone() AnnotationStack {
 }
 
 // AnnotationsEqual reports whether two annotation slices are identical across all fields and points.
+func nearF64(a, b float64) bool {
+	return math.Abs(a-b) <= 1e-6
+}
+
 func AnnotationsEqual(a, b []Annotation) bool {
 	if len(a) != len(b) {
 		return false
 	}
 	for i := range a {
 		x, y := a[i], b[i]
-		if x.Kind != y.Kind || x.X0 != y.X0 || x.Y0 != y.Y0 || x.X1 != y.X1 || x.Y1 != y.Y1 ||
-			x.Color != y.Color || x.Width != y.Width || x.Text != y.Text || x.StepNum != y.StepNum ||
+		if x.Kind != y.Kind || !nearF64(x.X0, y.X0) || !nearF64(x.Y0, y.Y0) || !nearF64(x.X1, y.X1) || !nearF64(x.Y1, y.Y1) ||
+			x.Color != y.Color || !nearF64(x.Width, y.Width) || x.Text != y.Text || x.StepNum != y.StepNum ||
 			x.TextStyle != y.TextStyle || x.TextFont != y.TextFont || x.FontFamily != y.FontFamily ||
-			x.TextScale != y.TextScale || x.Bold != y.Bold || x.Italic != y.Italic || x.Underline != y.Underline ||
+			!nearF64(x.TextScale, y.TextScale) || x.Bold != y.Bold || x.Italic != y.Italic || x.Underline != y.Underline ||
 			x.FillMode != y.FillMode || x.MosaicShape != y.MosaicShape || x.MosaicMode != y.MosaicMode ||
-			x.Opacity != y.Opacity {
+			!nearF64(x.Opacity, y.Opacity) {
 			return false
 		}
 		if len(x.Points) != len(y.Points) {
 			return false
 		}
 		for j := range x.Points {
-			if x.Points[j] != y.Points[j] {
+			if !nearF64(x.Points[j][0], y.Points[j][0]) || !nearF64(x.Points[j][1], y.Points[j][1]) {
 				return false
 			}
 		}
@@ -706,7 +761,7 @@ func AnnotationsEqual(a, b []Annotation) bool {
 				return false
 			}
 			for k := range x.Strokes[j] {
-				if x.Strokes[j][k] != y.Strokes[j][k] {
+				if !nearF64(x.Strokes[j][k][0], y.Strokes[j][k][0]) || !nearF64(x.Strokes[j][k][1], y.Strokes[j][k][1]) {
 					return false
 				}
 			}
@@ -716,11 +771,11 @@ func AnnotationsEqual(a, b []Annotation) bool {
 		}
 		for j := range x.ErasePaths {
 			epx, epy := x.ErasePaths[j], y.ErasePaths[j]
-			if epx.Radius != epy.Radius || len(epx.Points) != len(epy.Points) {
+			if !nearF64(epx.Radius, epy.Radius) || len(epx.Points) != len(epy.Points) {
 				return false
 			}
 			for k := range epx.Points {
-				if epx.Points[k] != epy.Points[k] {
+				if !nearF64(epx.Points[k][0], epy.Points[k][0]) || !nearF64(epx.Points[k][1], epy.Points[k][1]) {
 					return false
 				}
 			}
@@ -1004,16 +1059,17 @@ func PaintVectorAnnotation(p *ui.Painter, box ui.Rect, visCrop CropRect, ann Ann
 	switch ann.Kind {
 	case AnnotateRect:
 		rect := ui.Rect{X: x0, Y: y0, W: max(x1-x0, 1), H: max(y1-y0, 1)}
-		rad := min(float32(6), min(rect.W, rect.H)*0.2)
+		rad := min(max(base*0.008, 4), min(rect.W, rect.H)*0.2)
+		shOff := max(base*0.0014, 1)
 		switch ann.FillMode {
 		case ShapeFillSoft:
 			p.Fill(rect, ui.RGBA(ann.Color.R, ann.Color.G, ann.Color.B, 0.22*effA), rad)
-			p.Stroke(ui.Rect{X: rect.X, Y: rect.Y + 1, W: rect.W, H: rect.H}, shadowCol, rad, strokeW+1)
+			p.Stroke(ui.Rect{X: rect.X, Y: rect.Y + shOff, W: rect.W, H: rect.H}, shadowCol, rad, strokeW+shOff)
 			p.Stroke(rect, col, rad, strokeW)
 		case ShapeFillSolid:
 			p.Fill(rect, col, rad)
 		default:
-			p.Stroke(ui.Rect{X: rect.X, Y: rect.Y + 1, W: rect.W, H: rect.H}, shadowCol, rad, strokeW+1)
+			p.Stroke(ui.Rect{X: rect.X, Y: rect.Y + shOff, W: rect.W, H: rect.H}, shadowCol, rad, strokeW+shOff)
 			p.Stroke(rect, col, rad, strokeW)
 		}
 
@@ -1321,8 +1377,8 @@ func RenderMosaicBase(src *image.NRGBA, crop CropRect, ann Annotation) (*image.N
 	if ann.Width > 0 {
 		mult = ann.Width * 250.0
 	}
-	cell := math.Max(baseScale*0.008*mult, 5.0)
-	brushRadius := math.Max(baseScale*ann.Width*2.6, 8.0)
+	cell := math.Max(baseScale*0.008*mult, 2.0)
+	brushRadius := math.Max(baseScale*ann.Width*2.6, 4.0)
 
 	var fx0, fy0, fx1, fy1 float64
 	var brushPts [][2]float64
@@ -1371,16 +1427,17 @@ func RenderMosaicBase(src *image.NRGBA, crop CropRect, ann Annotation) (*image.N
 	bounds := image.Rect(ix0, iy0, ix1, iy1)
 	bw, bh := bounds.Dx(), bounds.Dy()
 
-	// 1. Compute filtered privacy buffer over `bounds`
+	// 1. Compute filtered privacy buffer over `bounds` (scale-proportional across 512px preview & 50MP+ export!)
 	var filtered *image.NRGBA
 	switch ann.MosaicMode {
 	case MosaicBlur:
-		rad := clampInt(int(math.Round(cell*0.85)), 3, 64)
+		maxRad := max(int(math.Round(baseScale*0.35)), 64)
+		rad := clampInt(int(math.Round(cell*0.85)), 2, maxRad)
 		filtered = mosaicFilterBlur(src, bounds, rad)
 	case MosaicCrystal:
-		filtered = mosaicFilterCrystal(src, bounds, math.Max(cell*1.15, 6.0))
+		filtered = mosaicFilterCrystal(src, bounds, math.Max(cell*1.15, 3.0))
 	default: // MosaicPixelate
-		block := max(int(math.Round(cell)), 4)
+		block := max(int(math.Round(cell)), 3)
 		filtered = mosaicFilterPixelate(src, bounds, block)
 	}
 
@@ -1392,7 +1449,7 @@ func RenderMosaicBase(src *image.NRGBA, crop CropRect, ann Annotation) (*image.N
 	cy := (fy0 + fy1) * 0.5
 	halfW := rw * 0.5
 	halfH := rh * 0.5
-	rectRad := math.Min(math.Min(rw, rh)*0.08, 6.0)
+	rectRad := math.Min(math.Min(rw, rh)*0.08, math.Max(baseScale*0.008, 4.0))
 	ellRX := math.Max(halfW, 0.5)
 	ellRY := math.Max(halfH, 0.5)
 	ellMinR := math.Min(ellRX, ellRY)

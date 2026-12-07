@@ -28,6 +28,8 @@ type CropUIState struct {
 	lockExactAspect bool
 	customWDraft    string
 	customHDraft    string
+	customWFocused  bool
+	customHFocused  bool
 	gridMode        uint8 // 0=Thirds, 1=Golden, 2=Spiral, 3=Diagonal, 4=CenterCross, 5=None
 	spiralFlip      uint8 // 0..3 quadrant orientation (Shift+O)
 
@@ -964,11 +966,11 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 
 		// Contextual Custom Ratio W : H input row (only unfolds when AspectCustom is active!)
 		if a.Recipe.Aspect == editor.AspectCustom {
-			if a.cropUI.customWDraft == "" || a.cropUI.customHDraft == "" {
+			if !a.cropUI.customWFocused && !a.cropUI.customHFocused && (a.cropUI.customWDraft == "" || a.cropUI.customHDraft == "") {
 				a.cropUI.customWDraft = "16"
 				a.cropUI.customHDraft = "10"
 			}
-			var subCW, subCH bool
+			var subCW, subCH, focCW, focCH bool
 			var applyCustom myui.Element
 			myui.Row(c.Key("qe-custom-aspect-row")).FillWidth().Gap(6).AlignItems(myui.Center).Children(func() {
 				cwBox := myui.Row(c.Key("qe-cust-wbox")).Grow(1).Height(30).Padding(0, 8).AlignItems(myui.Center)
@@ -980,6 +982,7 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 						FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
 						Label("Custom Ratio W")
 					subCW = inp.Submitted()
+					focCW = inp.Focused()
 				})
 				myui.Text(c, ":").FontSize(12).Font(FontMono).FontWeight(600).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 				chBox := myui.Row(c.Key("qe-cust-hbox")).Grow(1).Height(30).Padding(0, 8).AlignItems(myui.Center)
@@ -991,6 +994,7 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 						FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
 						Label("Custom Ratio H")
 					subCH = inp.Submitted()
+					focCH = inp.Focused()
 				})
 				applyCustom = myui.Box(c.Key("qe-cust-apply")).
 					Size(30, 30).Center().Shrink(0).
@@ -1002,6 +1006,8 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 					myui.Icon(c, IconCheck).Size(13.5, 13.5).TextColor(ColorAccentBright)
 				})
 			})
+			a.cropUI.customWFocused = focCW
+			a.cropUI.customHFocused = focCH
 			if applyCustom.Clicked() || subCW || subCH {
 				rw, e1 := strconv.ParseFloat(strings.TrimSpace(a.cropUI.customWDraft), 64)
 				rh, e2 := strconv.ParseFloat(strings.TrimSpace(a.cropUI.customHDraft), 64)
@@ -1166,11 +1172,12 @@ func (a *AppUI) buildOutputResizeSection(c *myui.Context, imgW, imgH float64) {
 	cropH := max(int(math.Round(imgH*draft.Height())), 1)
 	effW, effH := a.Recipe.EffectiveOutputSize(cropW, cropH)
 
-	if a.resizeWDraft == "" {
+	if !a.resizeWFocused && !a.resizeHFocused &&
+		(a.resizeWDraft == "" || a.resizeHDraft == "" || effW != a.resizeLastW || effH != a.resizeLastH) {
 		a.resizeWDraft = strconv.Itoa(effW)
-	}
-	if a.resizeHDraft == "" {
 		a.resizeHDraft = strconv.Itoa(effH)
+		a.resizeLastW = effW
+		a.resizeLastH = effH
 	}
 
 	myui.Column(c.Key("qe-resize-sec")).FillWidth().Gap(8).Children(func() {
@@ -1209,7 +1216,7 @@ func (a *AppUI) buildOutputResizeSection(c *myui.Context, imgW, imgH float64) {
 		})
 
 		prevW, prevH := a.resizeWDraft, a.resizeHDraft
-		var subW, subH bool
+		var subW, subH, focW, focH bool
 		var applyBtn myui.Element
 		myui.Row(c.Key("qe-resize-inputs")).FillWidth().Gap(6).AlignItems(myui.Center).Children(func() {
 			wBox := myui.Row(c.Key("qe-res-wbox")).Grow(1).Height(30).Padding(0, 8).Gap(4).AlignItems(myui.Center)
@@ -1221,6 +1228,7 @@ func (a *AppUI) buildOutputResizeSection(c *myui.Context, imgW, imgH float64) {
 					Background(myui.Transparent).Border(0, myui.Transparent).
 					FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).Label("Resize Width")
 				subW = inp.Submitted()
+				focW = inp.Focused()
 			})
 			hBox := myui.Row(c.Key("qe-res-hbox")).Grow(1).Height(30).Padding(0, 8).Gap(4).AlignItems(myui.Center)
 			StyleMatteCard(hBox, 7)
@@ -1231,6 +1239,7 @@ func (a *AppUI) buildOutputResizeSection(c *myui.Context, imgW, imgH float64) {
 					Background(myui.Transparent).Border(0, myui.Transparent).
 					FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).Label("Resize Height")
 				subH = inp.Submitted()
+				focH = inp.Focused()
 			})
 			applyBtn = myui.Box(c.Key("qe-resize-apply")).
 				Size(30, 30).Center().Shrink(0).Cursor(myui.CursorPointer).
@@ -1240,6 +1249,8 @@ func (a *AppUI) buildOutputResizeSection(c *myui.Context, imgW, imgH float64) {
 				myui.Icon(c, IconCheck).Size(13.5, 13.5).TextColor(ColorAccentBright)
 			})
 		})
+		a.resizeWFocused = focW
+		a.resizeHFocused = focH
 
 		if a.resizeLockAspect && cropW > 0 && cropH > 0 {
 			ratio := float64(cropW) / float64(cropH)

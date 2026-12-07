@@ -137,3 +137,75 @@ func TestGPUShaderCICPPQDirectDecode(t *testing.T) {
 		}
 	}
 }
+
+func TestAnnotationTransformsAndHDRMosaicPreservation(t *testing.T) {
+	// 1. AnnotationStack RotateCW / RotateCCW / FlipHoriz / FlipVert exact round-trips
+	var stack editor.AnnotationStack
+	stack.Items = []editor.Annotation{
+		{
+			Kind:   editor.AnnotateArrow,
+			X0:     0.2,
+			Y0:     0.3,
+			X1:     0.7,
+			Y1:     0.8,
+			Points: [][2]float64{{0.1, 0.4}},
+			Strokes: [][][2]float64{
+				{{0.25, 0.75}, {0.6, 0.9}},
+			},
+			ErasePaths: []editor.EraserStroke{
+				{Radius: 0.02, Points: [][2]float64{{0.4, 0.2}}},
+			},
+		},
+	}
+	orig := stack.Clone()
+	stack.RotateCW()
+	// (0.2, 0.3) -> (1-0.3, 0.2) = (0.7, 0.2)
+	if math.Abs(stack.Items[0].X0-0.7) > 1e-9 || math.Abs(stack.Items[0].Y0-0.2) > 1e-9 {
+		t.Fatalf("RotateCW anchor mismatch: got (%.3f, %.3f)", stack.Items[0].X0, stack.Items[0].Y0)
+	}
+	if math.Abs(stack.Items[0].ErasePaths[0].Points[0][0]-0.8) > 1e-9 || math.Abs(stack.Items[0].ErasePaths[0].Points[0][1]-0.4) > 1e-9 {
+		t.Fatalf("RotateCW erasePath mismatch: got %+v", stack.Items[0].ErasePaths[0].Points[0])
+	}
+	stack.RotateCCW()
+	if !editor.AnnotationsEqual(stack.Items, orig.Items) {
+		t.Fatalf("RotateCW+RotateCCW must restore original annotations")
+	}
+	stack.FlipHoriz()
+	if math.Abs(stack.Items[0].X0-0.8) > 1e-9 || math.Abs(stack.Items[0].Y0-0.3) > 1e-9 {
+		t.Fatalf("FlipHoriz anchor mismatch: got (%.3f, %.3f)", stack.Items[0].X0, stack.Items[0].Y0)
+	}
+	stack.FlipHoriz()
+	stack.FlipVert()
+	if math.Abs(stack.Items[0].X0-0.2) > 1e-9 || math.Abs(stack.Items[0].Y0-0.7) > 1e-9 {
+		t.Fatalf("FlipVert anchor mismatch: got (%.3f, %.3f)", stack.Items[0].X0, stack.Items[0].Y0)
+	}
+	stack.FlipVert()
+	if !editor.AnnotationsEqual(stack.Items, orig.Items) {
+		t.Fatalf("double FlipHoriz/FlipVert must restore original annotations")
+	}
+
+	// 2. HDR linear mosaic MUST preserve >1.0 scene-linear highlight headroom (never crush via Reinhard!)
+	hdr := radiance.New(64, 64)
+	for i := range hdr.R {
+		hdr.Set(i, 4.0, 2.0, 0.5, 1.0)
+	}
+	mosaic := editor.Annotation{
+		Kind:        editor.AnnotateMosaic,
+		MosaicShape: editor.MosaicShapeRect,
+		MosaicMode:  editor.MosaicBlur,
+		X0:          0.1,
+		Y0:          0.1,
+		X1:          0.9,
+		Y1:          0.9,
+		Width:       0.015,
+	}
+	out := editor.RenderOutput(hdr, editor.NewRecipe(), 0, []editor.Annotation{mosaic})
+	radOut, ok := out.(*radiance.Image)
+	if !ok {
+		t.Fatalf("expected *radiance.Image output for HDR mosaic, got %T", out)
+	}
+	r, g, b, a := radOut.Straight(32*64 + 32)
+	if r < 3.5 || g < 1.8 || b < 0.4 || math.Abs(a-1.0) > 1e-4 {
+		t.Fatalf("HDR mosaic crushed linear highlights: got (%.3f, %.3f, %.3f, %.3f), want ~(4, 2, 0.5, 1)", r, g, b, a)
+	}
+}

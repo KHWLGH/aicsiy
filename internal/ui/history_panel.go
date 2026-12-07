@@ -29,6 +29,8 @@ func (a *AppUI) snapshotsEqual(x, y editSnapshot) bool {
 		x.recipe.FlipV == y.recipe.FlipV &&
 		x.recipe.Crop.EqualApprox(y.recipe.Crop) &&
 		x.recipe.EffectiveCropBase().EqualApprox(y.recipe.EffectiveCropBase()) &&
+		x.recipe.ResizeW == y.recipe.ResizeW &&
+		x.recipe.ResizeH == y.recipe.ResizeH &&
 		x.rotation90 == y.rotation90 &&
 		editor.AnnotationsEqual(x.annotations.Items, y.annotations.Items)
 }
@@ -70,6 +72,10 @@ func (a *AppUI) applyEditSnapshot(snap editSnapshot, fitIfGeomChanged bool) {
 	a.annotateUI.clearMosaicCache()
 	a.histCache.valid = false
 	a.syncCropDraftFromRecipe()
+	a.resizeWDraft = ""
+	a.resizeHDraft = ""
+	a.resizeLastW = 0
+	a.resizeLastH = 0
 
 	if fitIfGeomChanged {
 		geomChanged := prevRot != snap.rotation90 ||
@@ -308,6 +314,13 @@ func describeHistoryStep(tr *i18n.Strings, prev, cur editSnapshot, rawW, rawH in
 			return tr.HistoryCropFmt, fmt.Sprintf("%d×%d", cw, ch)
 		}
 		return tr.HistoryCropFmt, ""
+	}
+
+	if prev.recipe.ResizeW != cur.recipe.ResizeW || prev.recipe.ResizeH != cur.recipe.ResizeH {
+		if cur.recipe.ResizeW > 0 && cur.recipe.ResizeH > 0 {
+			return tr.ResizeHeading, fmt.Sprintf("%d×%d", cur.recipe.ResizeW, cur.recipe.ResizeH)
+		}
+		return tr.ResizeHeading, tr.ResizeResetBtn
 	}
 
 	if !editor.AnnotationsEqual(prev.annotations.Items, cur.annotations.Items) {

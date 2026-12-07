@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -748,5 +749,60 @@ func TestSaveModalOrderOverwriteGuardsAndMultiDirtyChain(t *testing.T) {
 	}
 	if _, hasSaveAs := tt.Find(tr.SaveAsNewBtn); !hasSaveAs {
 		t.Fatal("Save modal must keep Save As available for SVG format")
+	}
+}
+
+func TestAnnotationFollowsRotateFlipAndResizeUndoSync(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "sample.png")
+	writeTestPNG(t, imgPath, 200, 100, color.RGBA{120, 160, 200, 255})
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangEN
+	uiApp := NewAppUI(st)
+	st.OpenPaths([]string{imgPath})
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1200, 780)
+	tt.Frame()
+
+	// 1. Place an annotation, then rotate CW & flip H inside QuickEdit -> annotation coordinates follow!
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	uiApp.Annotations.Items = append(uiApp.Annotations.Items, editor.Annotation{
+		Kind:  editor.AnnotateRect,
+		X0:    0.1,
+		Y0:    0.2,
+		X1:    0.3,
+		Y1:    0.4,
+		Width: 0.01,
+	})
+	uiApp.rotateCW()
+	// (0.1, 0.2) -> (0.8, 0.1)
+	if math.Abs(uiApp.Annotations.Items[0].X0-0.8) > 1e-6 || math.Abs(uiApp.Annotations.Items[0].Y0-0.1) > 1e-6 {
+		t.Fatalf("expected annotation to rotate CW with image, got (%.3f, %.3f)", uiApp.Annotations.Items[0].X0, uiApp.Annotations.Items[0].Y0)
+	}
+	uiApp.toggleFlipH()
+	// (0.8, 0.1) -> (0.2, 0.1)
+	if math.Abs(uiApp.Annotations.Items[0].X0-0.2) > 1e-6 || math.Abs(uiApp.Annotations.Items[0].Y0-0.1) > 1e-6 {
+		t.Fatalf("expected annotation to flip H with image, got (%.3f, %.3f)", uiApp.Annotations.Items[0].X0, uiApp.Annotations.Items[0].Y0)
+	}
+
+	// 2. Output Resize changes MUST be tracked in Undo/Redo snapshots and sync drafts on Undo!
+	uiApp.recordEditSnapshot()
+	uiApp.Recipe.ResizeW = 100
+	uiApp.Recipe.ResizeH = 50
+	uiApp.resizeWDraft = "100"
+	uiApp.resizeHDraft = "50"
+	if uiApp.snapshotsEqual(uiApp.editUndo[len(uiApp.editUndo)-1], uiApp.currentEditSnapshot()) {
+		t.Fatal("snapshotsEqual must distinguish ResizeW/ResizeH changes")
+	}
+	uiApp.performUndo(nil)
+	if uiApp.Recipe.ResizeW != 0 || uiApp.Recipe.ResizeH != 0 {
+		t.Fatalf("Undo should restore ResizeW/H to 0, got %dx%d", uiApp.Recipe.ResizeW, uiApp.Recipe.ResizeH)
+	}
+	if uiApp.resizeWDraft != "" || uiApp.resizeHDraft != "" {
+		t.Fatalf("Undo should clear stale resize drafts for resync, got %q x %q", uiApp.resizeWDraft, uiApp.resizeHDraft)
 	}
 }

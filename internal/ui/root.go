@@ -126,6 +126,10 @@ type AppUI struct {
 	saveWG             sync.WaitGroup
 	resizeWDraft       string
 	resizeHDraft       string
+	resizeWFocused     bool
+	resizeHFocused     bool
+	resizeLastW        int
+	resizeLastH        int
 	resizeLockAspect   bool
 	animEditNotedPath  string
 
@@ -528,6 +532,8 @@ func (a *AppUI) applyCrop() bool {
 	a.cropUI.draftCrop = next
 	a.cropUI.draftValid = true
 	a.cropUI.resetDrafts()
+	a.resizeWDraft = ""
+	a.resizeHDraft = ""
 	a.State.Viewport.Fit()
 	return true
 }
@@ -541,9 +547,13 @@ func (a *AppUI) rotateCW() {
 	a.editRotation90 = a.State.Viewport.Rotation90
 	a.stage.lastRotation90 = a.editRotation90
 	a.Recipe.RotateCW90()
+	a.Annotations.RotateCW()
+	a.annotateUI.clearMosaicCache()
 	if a.cropUI.draftValid {
 		a.cropUI.draftCrop = a.cropUI.draftCrop.RotateCW()
 	}
+	a.resizeWDraft = ""
+	a.resizeHDraft = ""
 }
 
 func (a *AppUI) rotateCCW() {
@@ -555,9 +565,13 @@ func (a *AppUI) rotateCCW() {
 	a.editRotation90 = a.State.Viewport.Rotation90
 	a.stage.lastRotation90 = a.editRotation90
 	a.Recipe.RotateCCW90()
+	a.Annotations.RotateCCW()
+	a.annotateUI.clearMosaicCache()
 	if a.cropUI.draftValid {
 		a.cropUI.draftCrop = a.cropUI.draftCrop.RotateCCW()
 	}
+	a.resizeWDraft = ""
+	a.resizeHDraft = ""
 }
 
 func (a *AppUI) toggleFlipH() {
@@ -567,6 +581,8 @@ func (a *AppUI) toggleFlipH() {
 		return
 	}
 	a.Recipe.ToggleFlipH()
+	a.Annotations.FlipHoriz()
+	a.annotateUI.clearMosaicCache()
 	if a.cropUI.draftValid {
 		a.cropUI.draftCrop = a.cropUI.draftCrop.FlipHoriz()
 	}
@@ -579,6 +595,8 @@ func (a *AppUI) toggleFlipV() {
 		return
 	}
 	a.Recipe.ToggleFlipV()
+	a.Annotations.FlipVert()
+	a.annotateUI.clearMosaicCache()
 	if a.cropUI.draftValid {
 		a.cropUI.draftCrop = a.cropUI.draftCrop.FlipVert()
 	}

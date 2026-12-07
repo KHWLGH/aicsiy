@@ -39,6 +39,8 @@ type mosaicThumbKey struct {
 	flipH     bool
 	flipV     bool
 	strDeg    float64
+	perspV    float64
+	perspH    float64
 	hasGrade  bool
 	gradeHash uint64
 }
@@ -2957,8 +2959,12 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 			}
 		}
 	}
-	if hasMosaic && asset.Thumb != nil && asset.Thumb.Bounds().Dx() > 0 && asset.Thumb.Bounds().Dy() > 0 {
-		gradedThumb = a.ensureGradedMosaicThumb(asset.Path, asset.Thumb, rec, rot90, rawAspect)
+	mosaicSrc := asset.Preview
+	if mosaicSrc == nil || mosaicSrc.Bounds().Dx() <= 0 || mosaicSrc.Bounds().Dy() <= 0 {
+		mosaicSrc = asset.Thumb
+	}
+	if hasMosaic && mosaicSrc != nil && mosaicSrc.Bounds().Dx() > 0 && mosaicSrc.Bounds().Dy() > 0 {
+		gradedThumb = a.ensureGradedMosaicThumb(asset.Path, mosaicSrc, rec, rot90, rawAspect)
 	}
 
 	layer.Draw(func(p *myui.Painter, r myui.Rect) {
@@ -3072,11 +3078,33 @@ func recipeGradeHash(rec editor.Recipe) uint64 {
 	mix(math.Float64bits(rec.Contrast))
 	mix(math.Float64bits(rec.Highlights))
 	mix(math.Float64bits(rec.Shadows))
+	mix(math.Float64bits(rec.Whites))
+	mix(math.Float64bits(rec.Blacks))
 	mix(math.Float64bits(rec.Warmth))
 	mix(math.Float64bits(rec.Tint))
 	mix(math.Float64bits(rec.Vibrance))
 	mix(math.Float64bits(rec.Saturation))
+	mix(math.Float64bits(rec.Clarity))
+	mix(math.Float64bits(rec.Dehaze))
+	mix(math.Float64bits(rec.Sharpness))
 	mix(math.Float64bits(rec.Vignette))
+	mixCurve := func(ch editor.CurveChannel) {
+		knots := ch.NormalizedKnots()
+		mix(uint64(len(knots)))
+		for _, k := range knots {
+			mix(uint64(math.Float32bits(k.X)))
+			mix(uint64(math.Float32bits(k.Y)))
+		}
+	}
+	mixCurve(rec.CurveMaster)
+	mixCurve(rec.CurveR)
+	mixCurve(rec.CurveG)
+	mixCurve(rec.CurveB)
+	for _, band := range rec.HSL {
+		mix(math.Float64bits(band.Hue))
+		mix(math.Float64bits(band.Sat))
+		mix(math.Float64bits(band.Lum))
+	}
 	return h
 }
 
@@ -3122,6 +3150,8 @@ func (a *AppUI) ensureGradedMosaicThumb(path string, thumb *image.NRGBA, rec edi
 		flipH:     rec.FlipH,
 		flipV:     rec.FlipV,
 		strDeg:    rec.StraightenDeg,
+		perspV:    rec.PerspectiveV,
+		perspH:    rec.PerspectiveH,
 		hasGrade:  hasGrade,
 		gradeHash: gHash,
 	}
@@ -3134,20 +3164,17 @@ func (a *AppUI) ensureGradedMosaicThumb(path string, thumb *image.NRGBA, rec edi
 	if rotSteps == 1 || rotSteps == 3 {
 		ow, oh = th, tw
 	}
-	// Target a crisp 320px max-side working canvas for silky Ellipse/Brush edges, Gaussian blur & Crystal facets.
+	// Target a crisp 512px max-side working canvas (matching asset.Preview natively without upscaling blur).
 	maxSide := max(ow, oh)
-	if maxSide > 0 && maxSide < 320 {
-		scale := 320.0 / float64(maxSide)
+	if maxSide > 0 && maxSide < 512 {
+		scale := 512.0 / float64(maxSide)
 		ow = max(int(math.Round(float64(ow)*scale)), 1)
 		oh = max(int(math.Round(float64(oh)*scale)), 1)
 	}
 
 	out := image.NewNRGBA(image.Rect(0, 0, ow, oh))
-	autoZoom := editor.StraightenZoom(rec.StraightenDeg, fullAspect)
-	invZoom := 1.0 / math.Max(autoZoom, 1.0)
-	rad := -rec.StraightenDeg * math.Pi / 180.0
-	hasStr := math.Abs(rec.StraightenDeg) > 0.005
-	cs, sn := math.Cos(rad), math.Sin(rad)
+	hasWarp := math.Abs(rec.StraightenDeg) > 0.005 || rec.HasPerspectiveEdits()
+	h0, h1, h2, _ := editor.BuildUVHomography(rec.StraightenDeg, rec.PerspectiveV, rec.PerspectiveH, fullAspect)
 
 	sampleBilinear := func(u, v float64) (uint8, uint8, uint8, uint8) {
 		fx := clampF64(u*float64(tw)-0.5, 0, float64(tw-1))
@@ -3190,13 +3217,8 @@ func (a *AppUI) ensureGradedMosaicThumb(path string, thumb *image.NRGBA, rec edi
 		for ox := 0; ox < ow; ox++ {
 			u := (float64(ox) + 0.5) / float64(ow)
 			su, sv := u, v
-			if hasStr {
-				dx := (su - 0.5) * fullAspect * invZoom
-				dy := (sv - 0.5) * invZoom
-				rx := dx*cs - dy*sn
-				ry := dx*sn + dy*cs
-				su = rx/fullAspect + 0.5
-				sv = ry + 0.5
+			if hasWarp {
+				su, sv = editor.EvalUVHomography(h0, h1, h2, su, sv)
 			}
 			if rec.FlipH {
 				su = 1.0 - su
@@ -3218,6 +3240,7 @@ func (a *AppUI) ensureGradedMosaicThumb(path string, thumb *image.NRGBA, rec edi
 			r8, g8, b8, a8 := sampleBilinear(srcU, srcV)
 			if hasGrade {
 				rf, gf, bf := gradeEval.Eval(float64(r8)/255.0, float64(g8)/255.0, float64(b8)/255.0)
+				rf, gf, bf = editor.ApplyVignetteSRGB(rf, gf, bf, u, v, rec.Vignette)
 				r8 = uint8(math.Round(clampF64(rf, 0, 1) * 255))
 				g8 = uint8(math.Round(clampF64(gf, 0, 1) * 255))
 				b8 = uint8(math.Round(clampF64(bf, 0, 1) * 255))
