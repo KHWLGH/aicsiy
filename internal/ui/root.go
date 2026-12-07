@@ -119,6 +119,11 @@ type AppUI struct {
 	galleryPage        int
 	slideshowLastTick  time.Time
 	saveStripEXIF      bool
+	saveFormat         string
+	saveQuality        int
+	saveMatteDark      bool
+	saveInFlight       sync.Map
+	saveWG             sync.WaitGroup
 	resizeWDraft       string
 	resizeHDraft       string
 	resizeLockAspect   bool
@@ -1844,6 +1849,59 @@ func (a *AppUI) commitPendingCropIfActive() {
 	}
 }
 
+func (a *AppUI) currentPageIndex() int {
+	if a.State == nil {
+		return 0
+	}
+	_, asset, _ := a.State.CurrentAsset()
+	if asset != nil && asset.PageCount > 1 && asset.PageIndex > 0 {
+		return asset.PageIndex
+	}
+	return 0
+}
+
+func (a *AppUI) beginSaveJob(path string) (func(), bool) {
+	key := strings.ToLower(filepath.Clean(path))
+	if key == "" || key == "." {
+		key = "__unnamed__"
+	}
+	if _, loaded := a.saveInFlight.LoadOrStore(key, struct{}{}); loaded {
+		return nil, false
+	}
+	a.saveWG.Add(1)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			a.saveInFlight.Delete(key)
+			a.saveWG.Done()
+		})
+	}, true
+}
+
+// WaitForPendingSaves blocks up to timeout until all in-flight atomic export writes finish cleanly.
+func (a *AppUI) WaitForPendingSaves(timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		a.saveWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
+func (a *AppUI) saveAlphaMatte() *color.RGBA {
+	if a.saveMatteDark {
+		c := color.RGBA{R: 22, G: 22, B: 24, A: 255}
+		return &c
+	}
+	c := color.RGBA{R: 255, G: 255, B: 255, A: 255}
+	return &c
+}
+
 func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
 	a.commitPendingCropIfActive()
 	curPath := a.State.Playlist.Current()
@@ -1855,6 +1913,7 @@ func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
 	anns := a.Annotations.Clone().Items
 	tr := a.tr()
 	animFrame := a.captureCurrentAnimFrame()
+	pageIdx := a.currentPageIndex()
 
 	c.Toast(tr.ToastCopyingImg)
 	go func() {
@@ -1863,7 +1922,7 @@ func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
 		if animFrame != nil {
 			src = animFrame
 		} else {
-			src, _, err = decoder.DecodeSource(context.Background(), curPath)
+			src, _, err = decoder.DecodeSourcePage(context.Background(), curPath, pageIdx)
 			if err != nil {
 				a.pushToastError(tr.ToastCopyFailed + err.Error())
 				return
@@ -1897,22 +1956,30 @@ func (a *AppUI) saveEditedCopyWithOpts(_ *myui.Context, stripEXIF bool) {
 	rot90 := a.editRotation90
 	anns := a.Annotations.Clone().Items
 	jpegQ := a.State.Settings.JPEGQuality
+	matte := a.saveAlphaMatte()
 	visualEdited := recipe.HasColorEdits() || recipe.HasGeometryEdits() || recipe.HasResizeEdits() || len(anns) > 0
 	suggested := a.suggestCopyPath(curPath)
 	tr := a.tr()
 	animFrame := a.captureCurrentAnimFrame()
+	pageIdx := a.currentPageIndex()
 
 	a.State.Host.SaveFileDialog(suggested, func(dstPath string) {
 		if dstPath == "" {
 			return
 		}
+		release, ok := a.beginSaveJob(dstPath)
+		if !ok {
+			a.pushToast(tr.SaveInProgressToast)
+			return
+		}
 		a.pushToast(tr.ToastSavingCopy)
 		go func() {
+			defer release()
 			dstExt := strings.ToLower(filepath.Ext(dstPath))
 			srcExt := strings.ToLower(filepath.Ext(curPath))
 			// Bit-exact lossless JPEG rotation/flip when saving JPEG -> JPEG with only discrete orientation edits
 			// and the user did not opt to strip EXIF metadata.
-			if !stripEXIF && animFrame == nil && (srcExt == ".jpg" || srcExt == ".jpeg") && (dstExt == ".jpg" || dstExt == ".jpeg") &&
+			if !stripEXIF && animFrame == nil && pageIdx == 0 && (srcExt == ".jpg" || srcExt == ".jpeg") && (dstExt == ".jpg" || dstExt == ".jpeg") &&
 				recipe.CanLosslessRotateFlip(rot90, len(anns)) {
 				if rawSrc, rerr := os.ReadFile(curPath); rerr == nil {
 					if rotated, ok := editor.TryLosslessJPEGRotate(rawSrc, rot90, recipe.FlipH, recipe.FlipV); ok {
@@ -1932,7 +1999,7 @@ func (a *AppUI) saveEditedCopyWithOpts(_ *myui.Context, stripEXIF bool) {
 			if animFrame != nil {
 				src = animFrame
 			} else {
-				src, _, err = decoder.DecodeSource(context.Background(), curPath)
+				src, _, err = decoder.DecodeSourcePage(context.Background(), curPath, pageIdx)
 				if err != nil {
 					a.pushToastError(tr.ToastSaveFailed + err.Error())
 					return
@@ -1944,6 +2011,7 @@ func (a *AppUI) saveEditedCopyWithOpts(_ *myui.Context, stripEXIF bool) {
 				PreserveMetadata: !stripEXIF,
 				StripEXIF:        stripEXIF,
 				StripThumbnail:   visualEdited,
+				AlphaMatte:       matte,
 				SourcePath:       curPath,
 			})
 			if err != nil {
@@ -1961,7 +2029,14 @@ func (a *AppUI) saveEditedCopyWithOpts(_ *myui.Context, stripEXIF bool) {
 }
 
 func (a *AppUI) saveOverwriteCurrent(c *myui.Context) {
-	if a.needsHDRCopy(filepath.Ext(a.State.Playlist.Current())) {
+	if ok, reason := a.canOverwriteCurrent(); !ok {
+		if reason != "" {
+			if c != nil {
+				c.Toast(reason)
+			} else {
+				a.pushToast(reason)
+			}
+		}
 		a.saveEditedCopy(c)
 		return
 	}
@@ -1981,18 +2056,41 @@ func (a *AppUI) saveOverwriteCurrentWithOpts(c *myui.Context, onDone func(), str
 		}
 		return
 	}
-	ext := filepath.Ext(curPath)
 	tr := a.tr()
-	if !editor.SupportsEncodeExt(ext) {
-		a.toastError(c, tr.ToastSaveFailed+"unsupported format "+ext)
+	if ok, reason := a.canOverwriteCurrent(); !ok {
+		if reason != "" {
+			if c != nil {
+				c.Toast(reason)
+			} else {
+				a.pushToast(reason)
+			}
+		}
+		a.pendingSwitchAction = onDone
+		a.saveAsCopyAndFinish(c)
 		return
 	}
+	release, ok := a.beginSaveJob(curPath)
+	if !ok {
+		if c != nil {
+			c.Toast(tr.SaveInProgressToast)
+		} else {
+			a.pushToast(tr.SaveInProgressToast)
+		}
+		return
+	}
+
+	ext := filepath.Ext(curPath)
 	recipe := a.Recipe
 	rot90 := a.editRotation90
 	anns := a.Annotations.Clone().Items
-	jpegQ := a.State.Settings.JPEGQuality
+	jpegQ := a.saveQuality
+	if jpegQ < 60 || jpegQ > 100 {
+		jpegQ = a.State.Settings.JPEGQuality
+	}
+	matte := a.saveAlphaMatte()
 	visualEdited := recipe.HasColorEdits() || recipe.HasGeometryEdits() || recipe.HasResizeEdits() || len(anns) > 0
 	animFrame := a.captureCurrentAnimFrame()
+	pageIdx := a.currentPageIndex()
 
 	if c != nil {
 		c.Toast(tr.ToastSavingCopy)
@@ -2000,10 +2098,11 @@ func (a *AppUI) saveOverwriteCurrentWithOpts(c *myui.Context, onDone func(), str
 		a.pushToast(tr.ToastSavingCopy)
 	}
 	go func() {
+		defer release()
 		var data []byte
 		var lossless bool
 		extLow := strings.ToLower(ext)
-		if !stripEXIF && animFrame == nil && (extLow == ".jpg" || extLow == ".jpeg") && recipe.CanLosslessRotateFlip(rot90, len(anns)) {
+		if !stripEXIF && animFrame == nil && pageIdx == 0 && (extLow == ".jpg" || extLow == ".jpeg") && recipe.CanLosslessRotateFlip(rot90, len(anns)) {
 			if rawSrc, rerr := os.ReadFile(curPath); rerr == nil {
 				if rotated, ok := editor.TryLosslessJPEGRotate(rawSrc, rot90, recipe.FlipH, recipe.FlipV); ok {
 					data = rotated
@@ -2017,14 +2116,14 @@ func (a *AppUI) saveOverwriteCurrentWithOpts(c *myui.Context, onDone func(), str
 			if animFrame != nil {
 				src = animFrame
 			} else {
-				src, _, err = decoder.DecodeSource(context.Background(), curPath)
+				src, _, err = decoder.DecodeSourcePage(context.Background(), curPath, pageIdx)
 				if err != nil {
 					a.pushToastError(tr.ToastSaveFailed + err.Error())
 					return
 				}
 			}
 			if _, hdr := src.(*radiance.Image); hdr && !strings.EqualFold(ext, ".png") {
-				a.pushToastError(tr.ToastSaveFailed + "HDR → PNG")
+				a.pushToastError(tr.SaveNoOverwriteHDR)
 				return
 			}
 			rendered := editor.RenderOutput(src, recipe, rot90, anns)
@@ -2033,6 +2132,7 @@ func (a *AppUI) saveOverwriteCurrentWithOpts(c *myui.Context, onDone func(), str
 				PreserveMetadata: !stripEXIF,
 				StripEXIF:        stripEXIF,
 				StripThumbnail:   visualEdited,
+				AlphaMatte:       matte,
 				SourcePath:       curPath,
 			})
 			if err != nil {
@@ -2067,14 +2167,28 @@ func (a *AppUI) saveOverwriteCurrentWithOpts(c *myui.Context, onDone func(), str
 				a.stage.lastRotation90 = 0
 				a.clearEditHistory()
 				a.syncCropDraftFromRecipe()
+				if a.isEditingMode() {
+					a.State.ExitQuickEdit()
+				}
 				if onDone != nil {
 					a.State.Cache.Invalidate(curPath)
-					onDone()
+					if a.HasAnyUnsavedEdits() {
+						a.continueNextUnsavedAfterSave(onDone)
+					} else {
+						onDone()
+					}
 				} else {
 					a.State.ReloadCurrentFile()
 				}
 			} else {
 				a.State.Cache.Invalidate(curPath)
+				if onDone != nil {
+					if a.HasAnyUnsavedEdits() {
+						a.continueNextUnsavedAfterSave(onDone)
+					} else {
+						onDone()
+					}
+				}
 			}
 		}
 		if a.State.Host != nil {

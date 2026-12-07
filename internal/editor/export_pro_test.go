@@ -475,3 +475,58 @@ func TestHEICAndTIFFMetadataRoundtripAndRAWExtraction(t *testing.T) {
 		}
 	}
 }
+
+func TestAlphaMatteDefaultWhiteAndDarkAndCMYKICCGuard(t *testing.T) {
+	// Transparent image: default JPEG matte must be pure white (#FFFFFF), dark matte must be dark (#161618).
+	trans := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+	// Center 4x4 opaque black text pixel on transparent canvas
+	for y := 6; y < 10; y++ {
+		for x := 6; x < 10; x++ {
+			trans.SetNRGBA(x, y, color.NRGBA{R: 0, G: 0, B: 0, A: 255})
+		}
+	}
+	whiteJPG, err := EncodeWithOptions(trans, ".jpg", ExportOptions{Quality: 98})
+	if err != nil {
+		t.Fatalf("EncodeWithOptions white matte failed: %v", err)
+	}
+	decWhite, _, err := image.Decode(bytes.NewReader(whiteJPG))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wr, wg, wb, _ := decWhite.At(0, 0).RGBA()
+	if wr>>8 < 245 || wg>>8 < 245 || wb>>8 < 245 {
+		t.Fatalf("expected default white alpha matte (~255), got RGB=(%d,%d,%d)", wr>>8, wg>>8, wb>>8)
+	}
+
+	dark := color.RGBA{R: 22, G: 22, B: 24, A: 255}
+	darkJPG, err := EncodeWithOptions(trans, ".jpg", ExportOptions{Quality: 98, AlphaMatte: &dark})
+	if err != nil {
+		t.Fatalf("EncodeWithOptions dark matte failed: %v", err)
+	}
+	decDark, _, err := image.Decode(bytes.NewReader(darkJPG))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dr, dg, db, _ := decDark.At(0, 0).RGBA()
+	if dr>>8 > 40 || dg>>8 > 40 || db>>8 > 40 {
+		t.Fatalf("expected explicit dark alpha matte (~22), got RGB=(%d,%d,%d)", dr>>8, dg>>8, db>>8)
+	}
+
+	// Build a minimal CMYK ICC header ("CMYK" at offset 16) and ensure it is NEVER re-embedded into an RGB JPEG!
+	cmykICC := make([]byte, 132)
+	binary.BigEndian.PutUint32(cmykICC[0:4], uint32(len(cmykICC)))
+	copy(cmykICC[16:20], "CMYK")
+	copy(cmykICC[20:24], "XYZ ")
+	copy(cmykICC[36:40], "acsp")
+	rgbJPG, err := EncodeWithOptions(trans, ".jpg", ExportOptions{
+		Quality:          92,
+		PreserveMetadata: true,
+		Metadata:         SourceMetadata{ICC: cmykICC},
+	})
+	if err != nil {
+		t.Fatalf("EncodeWithOptions with CMYK ICC failed: %v", err)
+	}
+	if outMeta := ExtractMetadata(rgbJPG); len(outMeta.ICC) != 0 {
+		t.Fatalf("CMYK ICC profile must NEVER be embedded onto RGB JPEG output, got %d bytes", len(outMeta.ICC))
+	}
+}

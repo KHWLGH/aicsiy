@@ -373,8 +373,17 @@ func decodeRAWPreviewThumb(jpgBytes []byte, maxSide, rawOrient int) (*image.NRGB
 // DecodeSource decodes an image file into a standard Go image.Image for high-fidelity
 // non-destructive export or clipboard synthesis.
 func DecodeSource(ctx context.Context, path string) (image.Image, Format, error) {
+	return DecodeSourcePage(ctx, path, 0)
+}
+
+// DecodeSourcePage decodes a specific 0-based page from a static or multi-page image container
+// (e.g. multi-page TIFF or multi-size ICO) into a full-resolution Go image.Image for export.
+func DecodeSourcePage(ctx context.Context, path string, page int) (image.Image, Format, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, FormatUnknown, err
+	}
+	if page < 0 {
+		page = 0
 	}
 	if isRAWCandidateExt(path) {
 		if img, err := developFile(ctx, path); err != nil || img != nil {
@@ -389,6 +398,33 @@ func DecodeSource(ctx context.Context, path string) (image.Image, Format, error)
 		return nil, FormatUnknown, err
 	}
 	format := Sniff(data, path)
+
+	// Multi-page container page-specific extraction (prevents always exporting page 0).
+	if page > 0 {
+		switch format {
+		case FormatTIFF:
+			offsets, bo := listTIFFIFDOffsets(data)
+			pageData := data
+			if page < len(offsets) && bo != nil {
+				pageData = bytes.Clone(data)
+				bo.PutUint32(pageData[4:8], offsets[page])
+			}
+			if img, err := tiff.Decode(bytes.NewReader(pageData)); err == nil && img != nil {
+				return applyEXIFOrientation(img, pageData), format, nil
+			}
+			if rgba, _, _, _, _, _ := decodeFastNativePageRGBA(data, page); rgba != nil {
+				o := readEXIFOrientation(pageData)
+				return orientToNRGBA(rgba, o), format, nil
+			}
+		case FormatICO:
+			if entries := parseICOEntries(data); page < len(entries) {
+				single := buildSingleEntryICO(entries[page])
+				if img, err := decodeICOBytes(single); err == nil && img != nil {
+					return img, format, nil
+				}
+			}
+		}
+	}
 
 	registryMu.RLock()
 	sh := sourceDecoders[format]
@@ -405,11 +441,14 @@ func DecodeSource(ctx context.Context, path string) (image.Image, Format, error)
 
 	switch format {
 	case FormatTIFF, FormatJPEG, FormatWebP, FormatPNG:
-		if img := decodeFastNativeNRGBA(data, format); img != nil {
-			if o := readEXIFOrientation(data); o > 1 {
-				img = orientToNRGBA(img, o)
+		// Skip WIC for CMYK JPEGs carrying a CMYK ICC profile so pure-Go decode retains CMYK channels for accurate conversion.
+		if !(format == FormatJPEG && hasEmbeddedCMYKICC(data)) {
+			if img := decodeFastNativeNRGBA(data, format); img != nil {
+				if o := readEXIFOrientation(data); o > 1 {
+					img = orientToNRGBA(img, o)
+				}
+				return img, format, nil
 			}
-			return img, format, nil
 		}
 	}
 
@@ -429,8 +468,14 @@ func DecodeSource(ctx context.Context, path string) (image.Image, Format, error)
 		if w <= 0 || h <= 0 {
 			w, h = 1024, 1024
 		}
+		const minSVGSide = 1024.0
 		const maxSVGSide = 8192.0
 		fw, fh := float64(w), float64(h)
+		if max(fw, fh) < minSVGSide {
+			scale := minSVGSide / max(fw, fh)
+			fw *= scale
+			fh *= scale
+		}
 		if fw > maxSVGSide || fh > maxSVGSide {
 			scale := maxSVGSide / max(fw, fh)
 			fw *= scale
@@ -453,6 +498,9 @@ func DecodeSource(ctx context.Context, path string) (image.Image, Format, error)
 		img, _, err := image.Decode(bytes.NewReader(data))
 		if err != nil {
 			return nil, format, err
+		}
+		if cm, ok := img.(*image.CMYK); ok && format == FormatJPEG {
+			img = radiance.ConvertImageToSRGB(cm, radiance.ExtractICC(data))
 		}
 		img = applyEXIFOrientation(img, data)
 		if format == FormatPNG {

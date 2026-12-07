@@ -553,6 +553,9 @@ func main() {
 	})
 
 	mygo.App.OnBeforeQuit(func(_ *mygo.QuitEvent) {
+		if rootUI != nil {
+			rootUI.WaitForPendingSaves(5 * time.Second)
+		}
 		if stopIPC != nil {
 			stopIPC()
 		}

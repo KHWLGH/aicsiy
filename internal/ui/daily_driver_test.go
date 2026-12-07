@@ -645,3 +645,108 @@ func TestTallOversizedImageRendersViaRasterTilesInStage(t *testing.T) {
 		t.Fatalf("unexpected viewport scale %v", st.Viewport.Scale)
 	}
 }
+
+func TestSaveModalOrderOverwriteGuardsAndMultiDirtyChain(t *testing.T) {
+	dir := t.TempDir()
+	img1 := filepath.Join(dir, "01_a.png")
+	img2 := filepath.Join(dir, "02_b.png")
+	writeTestPNG(t, img1, 100, 80, color.RGBA{200, 80, 60, 255})
+	writeTestPNG(t, img2, 100, 80, color.RGBA{60, 140, 220, 255})
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangEN
+	uiApp := NewAppUI(st)
+	st.OpenPaths([]string{img1})
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1200, 780)
+	tt.Frame()
+	tr := st.Strings()
+
+	// 1. Save modal MUST place "Save As..." ABOVE "Save to This Image".
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	uiApp.Recipe.Exposure = 0.4
+	uiApp.requestFinishEditing()
+	tt.Frame()
+	saveAsRect, ok1 := tt.Find(tr.SaveAsNewBtn)
+	overwriteRect, ok2 := tt.Find(tr.SaveToCurrentBtn)
+	if !ok1 || !ok2 {
+		t.Fatalf("expected both Save As and Save to This Image in modal, got ok1=%v ok2=%v", ok1, ok2)
+	}
+	if saveAsRect.Y >= overwriteRect.Y {
+		t.Fatalf("expected Save As (Y=%.1f) positioned ABOVE Save to This Image (Y=%.1f)", saveAsRect.Y, overwriteRect.Y)
+	}
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+
+	// 2. Multi-image dirty close chain: edit img1 AND img2, request window close, save img2 ->
+	//    proceed callback MUST NOT fire yet; app must jump to img1 and re-prompt until img1 is saved too!
+	st.NextImage()
+	waitReady(t, st)
+	tt.Frame()
+	uiApp.Recipe.Warmth = 18
+	tt.Frame()
+	if uiApp.UnsavedImageCount() != 2 {
+		t.Fatalf("expected 2 dirty images, got %d", uiApp.UnsavedImageCount())
+	}
+	closed := false
+	if uiApp.RequestWindowClose(func() { closed = true }) {
+		t.Fatal("RequestWindowClose must block while 2 images are dirty")
+	}
+	tt.Frame()
+
+	// Save img2 (current) -> must chain to img1 instead of closing!
+	uiApp.saveOverwriteAndFinish(nil)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if filepath.Base(st.Playlist.Current()) == "01_a.png" && uiApp.savePrompt == savePromptSwitch {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	tt.Frame()
+	if closed {
+		t.Fatal("window close callback fired prematurely while img1 still had unsaved edits!")
+	}
+	if filepath.Base(st.Playlist.Current()) != "01_a.png" || uiApp.savePrompt != savePromptSwitch {
+		t.Fatalf("expected chain to jump to 01_a.png with savePromptSwitch, got cur=%s prompt=%v", st.Playlist.Current(), uiApp.savePrompt)
+	}
+
+	// Now save img1 -> all edits clean -> close callback MUST fire!
+	uiApp.saveOverwriteAndFinish(nil)
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if closed {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !closed {
+		t.Fatal("expected close callback to fire once final dirty image finished saving")
+	}
+
+	// 3. Read-only / SVG / animated formats MUST disallow in-place overwrite!
+	svgPath := filepath.Join(dir, "vector.svg")
+	if err := os.WriteFile(svgPath, []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#38BDF8"/></svg>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st.OpenPaths([]string{svgPath})
+	waitReady(t, st)
+	tt.Frame()
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	uiApp.Recipe.Contrast = 12
+	if ok, reason := uiApp.canOverwriteCurrent(); ok || reason == "" {
+		t.Fatalf("expected SVG to disallow overwrite with clear reason, got ok=%v reason=%q", ok, reason)
+	}
+	uiApp.requestFinishEditing()
+	tt.Frame()
+	if _, hasOverwrite := tt.Find(tr.SaveToCurrentBtn); hasOverwrite {
+		t.Fatal("Save modal must hide Save to This Image for non-overwritable SVG format")
+	}
+	if _, hasSaveAs := tt.Find(tr.SaveAsNewBtn); !hasSaveAs {
+		t.Fatal("Save modal must keep Save As available for SVG format")
+	}
+}

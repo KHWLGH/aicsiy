@@ -119,8 +119,9 @@ func (a *AppUI) setCurrentAsWallpaper(c *myui.Context) {
 	recipe := a.Recipe
 	rot90 := a.editRotation90
 	anns := a.Annotations.Clone().Items
+	pageIdx := a.currentPageIndex()
 	go func() {
-		src, _, err := decoder.DecodeSource(context.Background(), cur)
+		src, _, err := decoder.DecodeSourcePage(context.Background(), cur, pageIdx)
 		if err != nil {
 			a.pushToastError(tr.ToastWallpaperFail + err.Error())
 			return
@@ -168,8 +169,9 @@ func (a *AppUI) printCurrentImage(c *myui.Context) {
 	recipe := a.Recipe
 	rot90 := a.editRotation90
 	anns := a.Annotations.Clone().Items
+	pageIdx := a.currentPageIndex()
 	go func() {
-		src, _, err := decoder.DecodeSource(context.Background(), cur)
+		src, _, err := decoder.DecodeSourcePage(context.Background(), cur, pageIdx)
 		if err != nil {
 			a.pushToastError(tr.ToastPrintFailed + err.Error())
 			return

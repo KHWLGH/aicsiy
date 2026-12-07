@@ -373,6 +373,7 @@ type ExportOptions struct {
 	PreserveMetadata bool           // Keep EXIF (Orientation=1), XMP, and ICC profiles
 	StripEXIF        bool           // Strip privacy metadata (EXIF & XMP) while keeping ICC color profile
 	StripThumbnail   bool           // Scrub embedded EXIF IFD1 thumbnail when pixels were edited (crop/mosaic/grade)
+	AlphaMatte       *color.RGBA    // Background matte color when flattening alpha to JPEG/BMP (nil = pure white #FFFFFF)
 	Metadata         SourceMetadata // Pre-extracted metadata (if empty and SourcePath != "", extracted automatically)
 	SourcePath       string         // Optional source path for metadata extraction
 }
@@ -433,11 +434,30 @@ func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte,
 		meta = SourceMetadata{}
 	}
 
+	// Never embed a CMYK/Lab ICC profile into an RGB output container!
+	if len(srcICC) >= 20 {
+		cs := string(srcICC[16:20])
+		if cs == "CMYK" || cs == "Lab " {
+			if !wide {
+				if cm, ok := img.(*image.CMYK); ok {
+					img = radiance.ConvertImageToSRGB(cm, srcICC)
+				}
+			}
+			srcICC = nil
+			meta.ICC = nil
+		}
+	}
+
 	canEmbedICC := ext == "" || ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".tif" || ext == ".tiff" || ext == ".heic" || ext == ".heif"
 	if !wide && len(srcICC) > 0 && (!canEmbedICC || len(meta.ICC) == 0) {
 		// Target container won't carry the source wide-gamut ICC -> convert pixels cleanly into sRGB.
 		img = radiance.ConvertImageToSRGB(img, srcICC)
 		meta.ICC = nil
+	}
+
+	matte := color.RGBA{R: 255, G: 255, B: 255, A: 255}
+	if opts.AlphaMatte != nil {
+		matte = *opts.AlphaMatte
 	}
 
 	if wide && pngOut {
@@ -446,7 +466,7 @@ func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte,
 	heicInjected := false
 	switch ext {
 	case ".jpg", ".jpeg":
-		if err := jpeg.Encode(&buf, flattenForJPEG(img), &jpeg.Options{Quality: quality}); err != nil {
+		if err := jpeg.Encode(&buf, flattenForJPEG(img, matte), &jpeg.Options{Quality: quality}); err != nil {
 			return nil, err
 		}
 	case ".webp":
@@ -460,7 +480,7 @@ func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte,
 			return nil, err
 		}
 	case ".bmp":
-		if err := bmp.Encode(&buf, flattenForJPEG(img)); err != nil {
+		if err := bmp.Encode(&buf, flattenForJPEG(img, matte)); err != nil {
 			return nil, err
 		}
 	case ".avif":
@@ -772,10 +792,11 @@ func sampleBilinearNRGBA(img *image.NRGBA, x, y float64) (r, g, b, a float64) {
 	return
 }
 
-func flattenForJPEG(src image.Image) *image.RGBA {
+func flattenForJPEG(src image.Image, matte color.RGBA) *image.RGBA {
 	nrgba := toNRGBA(src)
 	w, h := nrgba.Rect.Dx(), nrgba.Rect.Dy()
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	mr, mg, mb := uint32(matte.R), uint32(matte.G), uint32(matte.B)
 	parallelExportRows(w, h, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
 			srow := nrgba.Pix[y*nrgba.Stride:][:w*4]
@@ -789,9 +810,9 @@ func flattenForJPEG(src image.Image) *image.RGBA {
 					continue
 				}
 				inv := 255 - a
-				drow[i] = uint8((uint32(srow[i])*a + 22*inv + 127) / 255)
-				drow[i+1] = uint8((uint32(srow[i+1])*a + 22*inv + 127) / 255)
-				drow[i+2] = uint8((uint32(srow[i+2])*a + 24*inv + 127) / 255)
+				drow[i] = uint8((uint32(srow[i])*a + mr*inv + 127) / 255)
+				drow[i+1] = uint8((uint32(srow[i+1])*a + mg*inv + 127) / 255)
+				drow[i+2] = uint8((uint32(srow[i+2])*a + mb*inv + 127) / 255)
 				drow[i+3] = 0xFF
 			}
 		}

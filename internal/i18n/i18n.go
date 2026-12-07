@@ -687,9 +687,21 @@ type Strings struct {
 	SaveStripEXIFLabel      string
 	SaveStripEXIFHint       string
 	SavePromptMultiDescFmt  string
-	SaveJumpUnsavedBtn      string
-	DiscardAllBtn           string
-	ScGallery               string
+	SaveJumpUnsavedBtn       string
+	DiscardAllBtn            string
+	SaveNoOverwriteTemp      string
+	SaveNoOverwriteAnim      string
+	SaveNoOverwriteMultiPage string
+	SaveNoOverwriteHDR       string
+	SaveNoOverwriteFmt       string
+	SaveInProgressToast      string
+	SaveOptFormatLabel       string
+	SaveOptQualityLabel      string
+	SaveOptMatteLabel        string
+	SaveOptMatteWhite        string
+	SaveOptMatteDark         string
+	SaveOptWebPLosslessHint  string
+	ScGallery                string
 	ScSlideshow             string
 	ScRenameFile            string
 	ScRefresh               string
@@ -1319,9 +1331,21 @@ var zhStrings = Strings{
 	SaveStripEXIFLabel:      "去除 EXIF / GPS 等隐私元数据",
 	SaveStripEXIFHint:       "仅对本次保存生效，不保存不会更改原图（仍保留 ICC 色彩配置）",
 	SavePromptMultiDescFmt:  "当前会话共有 %d 张未保存编辑的图片（含「%s」）。",
-	SaveJumpUnsavedBtn:      "切到下一张未保存图片",
-	DiscardAllBtn:           "全部放弃并继续",
-	ScGallery:               "切换缩略图网格",
+	SaveJumpUnsavedBtn:       "切到下一张未保存图片",
+	DiscardAllBtn:            "全部放弃并继续",
+	SaveNoOverwriteTemp:      "剪贴板临时图像无原路径，请使用「另存为」导出",
+	SaveNoOverwriteAnim:      "动图无法原地覆盖（会丢失动画帧），请使用「另存为」导出当前帧",
+	SaveNoOverwriteMultiPage: "多页图像无法原地覆盖（会丢失其余页），请使用「另存为」导出当前页",
+	SaveNoOverwriteHDR:       "HDR 图像请使用「另存为」导出 16-bit PQ PNG 以保留高动态范围",
+	SaveNoOverwriteFmt:       "%s 格式为只读或不支持原地覆盖，请使用「另存为」导出副本",
+	SaveInProgressToast:      "该图片正在保存中，请稍候...",
+	SaveOptFormatLabel:       "导出格式",
+	SaveOptQualityLabel:      "画质",
+	SaveOptMatteLabel:        "透明背景垫底",
+	SaveOptMatteWhite:        "白色",
+	SaveOptMatteDark:         "暗色",
+	SaveOptWebPLosslessHint:  "WebP 当前采用纯 Go 无损编码，导出体积可能大于原图",
+	ScGallery:                "切换缩略图网格",
 	ScSlideshow:             "开始 / 停止幻灯片",
 	ScRenameFile:            "重命名当前图片",
 	ScRefresh:               "刷新目录与图片",
@@ -1951,9 +1975,21 @@ var enStrings = Strings{
 	SaveStripEXIFLabel:      "Strip EXIF / GPS privacy metadata",
 	SaveStripEXIFHint:       "Applies to this save only; original stays untouched (ICC kept)",
 	SavePromptMultiDescFmt:  "%d images have unsaved edits in this session (including \"%s\").",
-	SaveJumpUnsavedBtn:      "Jump to Next Unsaved",
-	DiscardAllBtn:           "Discard All & Continue",
-	ScGallery:               "Toggle Gallery Grid",
+	SaveJumpUnsavedBtn:       "Jump to Next Unsaved",
+	DiscardAllBtn:            "Discard All & Continue",
+	SaveNoOverwriteTemp:      "Clipboard images have no source file — use Save As to export",
+	SaveNoOverwriteAnim:      "Animated images cannot be overwritten in place — use Save As for this frame",
+	SaveNoOverwriteMultiPage: "Multi-page images cannot be overwritten in place — use Save As for this page",
+	SaveNoOverwriteHDR:       "Use Save As to export HDR images as 16-bit PQ PNG without losing dynamic range",
+	SaveNoOverwriteFmt:       "%s cannot be overwritten in place — use Save As to export a copy",
+	SaveInProgressToast:      "Save already in progress for this image...",
+	SaveOptFormatLabel:       "Format",
+	SaveOptQualityLabel:      "Quality",
+	SaveOptMatteLabel:        "Alpha Matte",
+	SaveOptMatteWhite:        "White",
+	SaveOptMatteDark:         "Dark",
+	SaveOptWebPLosslessHint:  "Pure-Go WebP uses lossless VP8L — output size may exceed lossy originals",
+	ScGallery:                "Toggle Gallery Grid",
 	ScSlideshow:             "Start / Stop Slideshow",
 	ScRenameFile:            "Rename Current Image",
 	ScRefresh:               "Refresh Folder & Image",

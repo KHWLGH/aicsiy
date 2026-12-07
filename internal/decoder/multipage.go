@@ -231,6 +231,10 @@ func buildSingleEntryICO(e icoDirEntry) []byte {
 	return out
 }
 
+func decodeICOBytes(data []byte) (image.Image, error) {
+	return ico.Decode(bytes.NewReader(data))
+}
+
 func decodeICOPage(path string, data []byte, size int64, page int) (*Asset, error) {
 	entries := parseICOEntries(data)
 	if len(entries) <= 1 {

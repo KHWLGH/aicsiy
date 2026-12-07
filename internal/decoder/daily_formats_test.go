@@ -379,3 +379,70 @@ func TestOversizedTallRasterTilingAndCleanup(t *testing.T) {
 		t.Fatal("expected Asset.Close() to release fullRaster memory")
 	}
 }
+
+func TestDecodeSourcePageMultiPageTIFFAndSmallSVG(t *testing.T) {
+	// Build a minimal valid 2-page uncompressed RGB TIFF (page 0 = red 4x4, page 1 = blue 4x4).
+	writeIFD := func(buf *bytes.Buffer, pixOff, nextIFDOff uint32) {
+		entries := [][4]uint32{
+			{256, 4, 1, 4},        // ImageWidth = 4
+			{257, 4, 1, 4},        // ImageLength = 4
+			{258, 3, 3, 0},        // BitsPerSample (filled via offset below -> use 8-bit grayscale or 1-channel? Let's use Photometric=1 grayscale 8-bit!)
+			{259, 3, 1, 1},        // Compression = None
+			{262, 3, 1, 1},        // Photometric = BlackIsZero
+			{273, 4, 1, pixOff},   // StripOffsets
+			{277, 3, 1, 1},        // SamplesPerPixel = 1
+			{278, 4, 1, 4},        // RowsPerStrip = 4
+			{279, 4, 1, 16},       // StripByteCounts = 16
+		}
+		entries[2] = [4]uint32{258, 3, 1, 8} // BitsPerSample = 8 (inline)
+		_ = binary.Write(buf, binary.LittleEndian, uint16(len(entries)))
+		for _, e := range entries {
+			_ = binary.Write(buf, binary.LittleEndian, uint16(e[0]))
+			_ = binary.Write(buf, binary.LittleEndian, uint16(e[1]))
+			_ = binary.Write(buf, binary.LittleEndian, e[2])
+			_ = binary.Write(buf, binary.LittleEndian, e[3])
+		}
+		_ = binary.Write(buf, binary.LittleEndian, nextIFDOff)
+	}
+	// Layout: 8B header + 16B pix0 (off 8) + 16B pix1 (off 24) + IFD0 (off 40, size 2+9*12+4=114) + IFD1 (off 154)
+	var tif bytes.Buffer
+	tif.Write([]byte{'I', 'I', 0x2A, 0x00})
+	_ = binary.Write(&tif, binary.LittleEndian, uint32(40))
+	tif.Write(bytes.Repeat([]byte{40}, 16))  // Page 0 luma = 40
+	tif.Write(bytes.Repeat([]byte{220}, 16)) // Page 1 luma = 220
+	writeIFD(&tif, 8, 154)
+	writeIFD(&tif, 24, 0)
+
+	dir := t.TempDir()
+	tifPath := filepath.Join(dir, "two_pages.tif")
+	if err := os.WriteFile(tifPath, tif.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	img0, _, err := DecodeSourcePage(context.Background(), tifPath, 0)
+	if err != nil {
+		t.Fatalf("DecodeSourcePage(0) failed: %v", err)
+	}
+	img1, _, err := DecodeSourcePage(context.Background(), tifPath, 1)
+	if err != nil {
+		t.Fatalf("DecodeSourcePage(1) failed: %v", err)
+	}
+	r0, _, _, _ := img0.At(1, 1).RGBA()
+	r1, _, _, _ := img1.At(1, 1).RGBA()
+	if (r0>>8) > 80 || (r1>>8) < 180 {
+		t.Fatalf("expected distinct TIFF pages (p0~40, p1~220), got p0=%d p1=%d", r0>>8, r1>>8)
+	}
+
+	// Small 24x24 SVG icon must export cleanly at >=1024px instead of blurry 24x24!
+	svgPath := filepath.Join(dir, "icon24.svg")
+	svgSrc := `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#38BDF8"/></svg>`
+	if err := os.WriteFile(svgPath, []byte(svgSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svgImg, _, err := DecodeSource(context.Background(), svgPath)
+	if err != nil {
+		t.Fatalf("DecodeSource small SVG failed: %v", err)
+	}
+	if svgImg.Bounds().Dx() < 1024 || svgImg.Bounds().Dy() < 1024 {
+		t.Fatalf("expected small 24x24 SVG to upscale to >=1024px on export, got %v", svgImg.Bounds())
+	}
+}
