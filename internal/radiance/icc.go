@@ -77,8 +77,18 @@ var (
 	srgbEncodeLUT = func() [4097]uint8 {
 		var lut [4097]uint8
 		for i := 0; i <= 4096; i++ {
-			v := SRGB(float64(i) / 4096.0)
+			t := float64(i) / 4096.0
+			v := SRGB(t * t)
 			lut[i] = uint8(min(max(math.Round(v*255.0), 0), 255))
+		}
+		return lut
+	}()
+
+	srgbEncode16LUT = func() [4097]float64 {
+		var lut [4097]float64
+		for i := 0; i <= 4096; i++ {
+			t := float64(i) / 4096.0
+			lut[i] = SRGB(t * t)
 		}
 		return lut
 	}()
@@ -91,6 +101,35 @@ var (
 		return lut
 	}()
 )
+
+// outLUTIndex maps linear light in [0..1] to the sqrt-spaced [0..4096] OutLUT index,
+// providing 64x finer shadow quantization near black so pure-gamma profiles never band.
+func outLUTIndex(v float64) int {
+	if !(v > 0) {
+		return 0
+	}
+	if v >= 1 {
+		return 4096
+	}
+	return int(math.Sqrt(v)*4096.0 + 0.5)
+}
+
+func srgbEncode16(v float64) uint16 {
+	if !(v > 0) {
+		return 0
+	}
+	if v >= 1 {
+		return 65535
+	}
+	pos := math.Sqrt(v) * 4096.0
+	lo := int(pos)
+	if lo >= 4096 {
+		return 65535
+	}
+	frac := pos - float64(lo)
+	s := srgbEncode16LUT[lo]*(1-frac) + srgbEncode16LUT[lo+1]*frac
+	return uint16(min(max(math.Round(s*65535.0), 0), 65535))
+}
 
 func matMul(a, b matrix) (out matrix) {
 	for i := 0; i < 3; i++ {
@@ -144,7 +183,7 @@ func ParseICC(data []byte) (*ICCProfile, bool) {
 		sig := string(data[base : base+4])
 		off := int(binary.BigEndian.Uint32(data[base+4 : base+8]))
 		sz := int(binary.BigEndian.Uint32(data[base+8 : base+12]))
-		if off >= 128 && sz > 0 && off+sz <= len(data) {
+		if off >= 128 && sz > 0 && off <= len(data) && sz <= len(data)-off {
 			tags[sig] = data[off : off+sz]
 		}
 	}
@@ -314,7 +353,7 @@ func BuildColorTransform(srcICC, dstICC *ICCProfile) *ICCTransform {
 		for ch := 0; ch < 3 && isIdent; ch++ {
 			for _, v := range []int{32, 128, 224} {
 				lin := t.inLUT[ch][v]
-				idx := int(min(max(math.Round(lin*4096.0), 0), 4096))
+				idx := outLUTIndex(lin)
 				if absInt(int(t.outLUT[ch][idx])-v) > 2 {
 					isIdent = false
 					break
@@ -344,7 +383,7 @@ func (t *ICCTransform) evalPixel(r8, g8, b8 uint8) (uint8, uint8, uint8) {
 	dr := clamp01F(t.mat[0][0]*lr + t.mat[0][1]*lg + t.mat[0][2]*lb)
 	dg := clamp01F(t.mat[1][0]*lr + t.mat[1][1]*lg + t.mat[1][2]*lb)
 	db := clamp01F(t.mat[2][0]*lr + t.mat[2][1]*lg + t.mat[2][2]*lb)
-	return t.outLUT[0][int(dr*4096.0+0.5)], t.outLUT[1][int(dg*4096.0+0.5)], t.outLUT[2][int(db*4096.0+0.5)]
+	return t.outLUT[0][outLUTIndex(dr)], t.outLUT[1][outLUTIndex(dg)], t.outLUT[2][outLUTIndex(db)]
 }
 
 // TransformRGBA applies the ICC color transform in-place to a premultiplied *image.RGBA across all CPU cores.
@@ -431,9 +470,9 @@ func (t *ICCTransform) TransformRGBA(img *image.RGBA) {
 				} else if db > 1 {
 					db = 1
 				}
-				nr := outR[int(dr*4096.0+0.5)]
-				ng := outG[int(dg*4096.0+0.5)]
-				nb := outB[int(db*4096.0+0.5)]
+				nr := outR[int(math.Sqrt(dr)*4096.0+0.5)]
+				ng := outG[int(math.Sqrt(dg)*4096.0+0.5)]
+				nb := outB[int(math.Sqrt(db)*4096.0+0.5)]
 				if a < 255 {
 					a32 := uint32(a)
 					nr = uint8((uint32(nr)*a32 + 127) / 255)
@@ -486,6 +525,10 @@ func s15Fixed16(b []byte) float64 {
 }
 
 func parseICCTRC(b []byte) (iccTRC, bool) {
+	return parseICCTRCWithMode(b, true)
+}
+
+func parseICCTRCWithMode(b []byte, needOutLUT bool) (iccTRC, bool) {
 	var t iccTRC
 	if len(b) < 12 {
 		return t, false
@@ -503,7 +546,7 @@ func parseICCTRC(b []byte) (iccTRC, bool) {
 				return t, false
 			}
 			eval = func(x float64) float64 { return math.Pow(max(0, min(1, x)), gamma) }
-		case count > 1 && len(b) >= 12+count*2:
+		case count > 1 && count <= (len(b)-12)/2:
 			table := make([]float64, count)
 			for i := 0; i < count; i++ {
 				table[i] = float64(binary.BigEndian.Uint16(b[12+i*2:14+i*2])) / 65535.0
@@ -571,11 +614,16 @@ func parseICCTRC(b []byte) (iccTRC, bool) {
 	for i := 0; i < 256; i++ {
 		t.inLUT[i] = max(0, min(1, eval(float64(i)/255.0)))
 	}
-	// Invert monotonic TRC by binary search on eval() to construct 4097-entry encoding LUT.
+	if !needOutLUT {
+		return t, true
+	}
+	// Invert monotonic TRC by binary search on eval() to construct a sqrt-indexed 4097-entry encoding LUT.
+	// Sqrt spacing gives 64x finer resolution near black so pure-gamma profiles smoothly represent codes 0,1,2,3...
 	for i := 0; i <= 4096; i++ {
-		target := float64(i) / 4096.0
+		u := float64(i) / 4096.0
+		target := u * u
 		lo, hi := 0.0, 1.0
-		for it := 0; it < 16; it++ {
+		for it := 0; it < 24; it++ {
 			mid := (lo + hi) * 0.5
 			if eval(mid) < target {
 				lo = mid
@@ -595,7 +643,7 @@ func parseICCDesc(b []byte) string {
 	switch string(b[0:4]) {
 	case "desc":
 		n := int(binary.BigEndian.Uint32(b[8:12]))
-		if n > 0 && 12+n <= len(b) {
+		if n > 0 && n <= len(b)-12 {
 			s := string(bytes.TrimRight(b[12:12+n], "\x00"))
 			return strings.TrimSpace(s)
 		}
@@ -605,7 +653,7 @@ func parseICCDesc(b []byte) string {
 		}
 		count := int(binary.BigEndian.Uint32(b[8:12]))
 		recSize := int(binary.BigEndian.Uint32(b[12:16]))
-		if count <= 0 || recSize < 12 || 16+count*recSize > len(b) {
+		if count <= 0 || recSize < 12 || count > (len(b)-16)/recSize {
 			return ""
 		}
 		// Pick first valid UTF-16BE localized string (preferring en-US when present).
@@ -615,7 +663,7 @@ func parseICCDesc(b []byte) string {
 			lang := string(rec[0:2])
 			strLen := int(binary.BigEndian.Uint32(rec[4:8]))
 			strOff := int(binary.BigEndian.Uint32(rec[8:12]))
-			if strOff >= 0 && strLen >= 2 && strOff+strLen <= len(b) {
+			if strOff >= 0 && strLen >= 2 && strOff <= len(b) && strLen <= len(b)-strOff {
 				u16 := make([]uint16, strLen/2)
 				for j := range u16 {
 					u16[j] = binary.BigEndian.Uint16(b[strOff+j*2 : strOff+j*2+2])

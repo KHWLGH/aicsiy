@@ -42,6 +42,18 @@ func RenderEdited(src image.Image, recipe Recipe, rotation90 int, annotations []
 	return toNRGBA(RenderOutput(src, recipe, rotation90, annotations))
 }
 
+func srgbToBT2020F64(r, g, b float64) (float64, float64, float64) {
+	return 0.627404*r + 0.329283*g + 0.043313*b,
+		0.069097*r + 0.919540*g + 0.011362*b,
+		0.016391*r + 0.088013*g + 0.895595*b
+}
+
+func bt2020ToSRGBF64(r, g, b float64) (float64, float64, float64) {
+	return 1.660491*r - 0.587641*g - 0.072850*b,
+		-0.124550*r + 1.132900*g - 0.008349*b,
+		-0.018151*r - 0.100579*g + 1.118730*b
+}
+
 // RenderOutput retains the working precision through geometry, grading and export.
 func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []Annotation) image.Image {
 	if src == nil {
@@ -70,9 +82,20 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 	cropH := max(int(math.Round(float64(oh)*crop.Height())), 1)
 	outW, outH := recipe.EffectiveOutputSize(cropW, cropH)
 
+	// Source-space downscale ratios (swapped on 90/270 deg rotation to align with source axes).
+	scaleX := float64(cropW) / float64(outW)
+	scaleY := float64(cropH) / float64(outH)
+	if rotSteps == 1 || rotSteps == 3 {
+		scaleX, scaleY = scaleY, scaleX
+	}
+	aspect := float64(ow) / float64(oh)
+	hasWarp := math.Abs(recipe.StraightenDeg) > 0.005 || recipe.HasPerspectiveEdits()
+	downscale := scaleX > 1.05 || scaleY > 1.05
+	useCatmullRom := !downscale && (recipe.HasResizeEdits() || hasWarp)
+
 	bounds := image.Rect(0, 0, outW, outH)
 	var dst image.Image
-	var sample func(x, y float64) (float64, float64, float64, float64)
+	var sample, sampleBilin func(x, y float64) (float64, float64, float64, float64)
 	var write func(x, y int, r, g, b, a float64)
 	var input, out8 *image.NRGBA
 	linear, isHDR := src.(*radiance.Image)
@@ -81,18 +104,43 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 	case isHDR:
 		out := radiance.New(outW, outH)
 		dst = out
-		sample = wideSampler(sw, sh, linear.Straight)
+		sampleBilin = wideSampler(sw, sh, linear.Straight)
+		switch {
+		case downscale:
+			sample = wideDownscaleSampler(sw, sh, linear.Straight, scaleX, scaleY, true)
+		case useCatmullRom:
+			sample = wideCatmullRomSampler(sw, sh, linear.Straight, true)
+		default:
+			sample = sampleBilin
+		}
 		write = func(x, y int, r, g, b, a float64) { out.Set(y*outW+x, r, g, b, a) }
 	case deep:
 		out := image.NewNRGBA64(bounds)
 		dst = out
 		read := radiance.StraightSampler(src)
-		sample = wideSampler(sw, sh, func(i int) (float64, float64, float64, float64) {
+		readPix := func(i int) (float64, float64, float64, float64) {
 			p := read(sb.Min.X+i%sw, sb.Min.Y+i/sw)
 			return float64(p.R) / 65535, float64(p.G) / 65535, float64(p.B) / 65535, float64(p.A) / 65535
-		})
+		}
+		sampleBilin = wideSampler(sw, sh, readPix)
+		switch {
+		case downscale:
+			sample = wideDownscaleSampler(sw, sh, readPix, scaleX, scaleY, false)
+		case useCatmullRom:
+			sample = wideCatmullRomSampler(sw, sh, readPix, false)
+		default:
+			sample = sampleBilin
+		}
 		write = func(x, y int, r, g, b, a float64) {
-			out.SetNRGBA64(x, y, color.NRGBA64{R: uint16(clamp01(r)*65535 + .5), G: uint16(clamp01(g)*65535 + .5), B: uint16(clamp01(b)*65535 + .5), A: uint16(clamp01(a)*65535 + .5)})
+			o := y*out.Stride + x*8
+			r16 := uint16(clamp01(r)*65535 + .5)
+			g16 := uint16(clamp01(g)*65535 + .5)
+			b16 := uint16(clamp01(b)*65535 + .5)
+			a16 := uint16(clamp01(a)*65535 + .5)
+			out.Pix[o+0], out.Pix[o+1] = uint8(r16>>8), uint8(r16)
+			out.Pix[o+2], out.Pix[o+3] = uint8(g16>>8), uint8(g16)
+			out.Pix[o+4], out.Pix[o+5] = uint8(b16>>8), uint8(b16)
+			out.Pix[o+6], out.Pix[o+7] = uint8(a16>>8), uint8(a16)
 		}
 	default:
 		input = toNRGBA(src)
@@ -104,8 +152,6 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 		recipe.Exposure = 0
 	}
 
-	aspect := float64(ow) / float64(oh)
-	hasWarp := math.Abs(recipe.StraightenDeg) > 0.005 || recipe.HasPerspectiveEdits()
 	h0, h1, h2, _ := BuildUVHomography(recipe.StraightenDeg, recipe.PerspectiveV, recipe.PerspectiveH, aspect)
 
 	hasGrade := recipe.HasColorEdits()
@@ -127,12 +173,13 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 	}
 
 	sampleLumaAt := func(x, y, headroom float64) float64 {
-		nr, ng, nb, na := sample(x, y)
+		nr, ng, nb, na := sampleBilin(x, y)
 		if na <= 0.0001 {
 			return 0
 		}
 		if isHDR {
-			nr, ng, nb = radiance.SRGB(max(0, nr*exposure/headroom)), radiance.SRGB(max(0, ng*exposure/headroom)), radiance.SRGB(max(0, nb*exposure/headroom))
+			nr, ng, nb = srgbToBT2020F64(nr*exposure, ng*exposure, nb*exposure)
+			nr, ng, nb = radiance.SRGB(max(0, nr/headroom)), radiance.SRGB(max(0, ng/headroom)), radiance.SRGB(max(0, nb/headroom))
 		}
 		return 0.2126*nr + 0.7152*ng + 0.0722*nb
 	}
@@ -143,6 +190,178 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 	}
 	if workers < 1 {
 		workers = 1
+	}
+
+	// When downscaling with Sharpness/Clarity active, run spatial detail on the downscaled output
+	// grid so center and neighbors share the exact same filter footprint (zero scale-mismatch halos).
+	if downscale && hasGrade && hasSpatial {
+		downBuf := make([]float32, outW*outH*4)
+		var wg sync.WaitGroup
+		rowsPerWorker := (outH + workers - 1) / workers
+		for wi := 0; wi < workers; wi++ {
+			yStart := wi * rowsPerWorker
+			yEnd := min(yStart+rowsPerWorker, outH)
+			if yStart >= yEnd {
+				break
+			}
+			wg.Add(1)
+			go func(y0, y1 int) {
+				defer wg.Done()
+				for oy := y0; oy < y1; oy++ {
+					outV := (float64(oy) + 0.5) / float64(outH)
+					v := crop.Top + outV*crop.Height()
+					for ox := 0; ox < outW; ox++ {
+						outU := (float64(ox) + 0.5) / float64(outW)
+						u := crop.Left + outU*crop.Width()
+						su, sv := u, v
+						if hasWarp {
+							su, sv = EvalUVHomography(h0, h1, h2, su, sv)
+						}
+						if su < 0 || su > 1 || sv < 0 || sv > 1 {
+							continue
+						}
+						if recipe.FlipH {
+							su = 1.0 - su
+						}
+						if recipe.FlipV {
+							sv = 1.0 - sv
+						}
+						var srcU, srcV float64
+						switch rotSteps {
+						case 1:
+							srcU, srcV = sv, 1.0-su
+						case 2:
+							srcU, srcV = 1.0-su, 1.0-sv
+						case 3:
+							srcU, srcV = 1.0-sv, su
+						default:
+							srcU, srcV = su, sv
+						}
+						sx := srcU*float64(sw) - 0.5
+						sy := srcV*float64(sh) - 0.5
+						var r, g, b, a float64
+						if out8 != nil {
+							r, g, b, a = sampleAreaNRGBA(input, sx, sy, scaleX, scaleY)
+						} else {
+							r, g, b, a = sample(sx, sy)
+							if isHDR {
+								r, g, b = srgbToBT2020F64(r*exposure, g*exposure, b*exposure)
+							}
+						}
+						o := (oy*outW + ox) * 4
+						downBuf[o+0], downBuf[o+1], downBuf[o+2], downBuf[o+3] = float32(r), float32(g), float32(b), float32(a)
+					}
+				}
+			}(yStart, yEnd)
+		}
+		wg.Wait()
+
+		rClarOut := clampF(math.Min(float64(outW), float64(outH))*0.006, 1.5, 10.0)
+		downLumaAt := func(fx, fy, headroom float64) float64 {
+			x0 := int(math.Floor(fx))
+			y0 := int(math.Floor(fy))
+			tx := fx - float64(x0)
+			ty := fy - float64(y0)
+			x1 := clampInt(x0+1, 0, outW-1)
+			y1 := clampInt(y0+1, 0, outH-1)
+			x0 = clampInt(x0, 0, outW-1)
+			y0 = clampInt(y0, 0, outH-1)
+			samplePt := func(px, py int) (float64, float64, float64, float64) {
+				o := (py*outW + px) * 4
+				return float64(downBuf[o]), float64(downBuf[o+1]), float64(downBuf[o+2]), float64(downBuf[o+3])
+			}
+			var r, g, b, a float64
+			if tx == 0 && ty == 0 {
+				r, g, b, a = samplePt(x0, y0)
+			} else {
+				r00, g00, b00, a00 := samplePt(x0, y0)
+				r10, g10, b10, a10 := samplePt(x1, y0)
+				r01, g01, b01, a01 := samplePt(x0, y1)
+				r11, g11, b11, a11 := samplePt(x1, y1)
+				w00 := (1 - tx) * (1 - ty) * a00
+				w10 := tx * (1 - ty) * a10
+				w01 := (1 - tx) * ty * a01
+				w11 := tx * ty * a11
+				a = w00 + w10 + w01 + w11
+				if a > 1e-6 {
+					invA := 1.0 / a
+					r = (r00*w00 + r10*w10 + r01*w01 + r11*w11) * invA
+					g = (g00*w00 + g10*w10 + g01*w01 + g11*w11) * invA
+					b = (b00*w00 + b10*w10 + b01*w01 + b11*w11) * invA
+				}
+			}
+			if a <= 0.0001 {
+				return 0
+			}
+			if isHDR {
+				r = radiance.SRGB(max(0, r/headroom))
+				g = radiance.SRGB(max(0, g/headroom))
+				b = radiance.SRGB(max(0, b/headroom))
+			}
+			return 0.2126*r + 0.7152*g + 0.0722*b
+		}
+
+		for wi := 0; wi < workers; wi++ {
+			yStart := wi * rowsPerWorker
+			yEnd := min(yStart+rowsPerWorker, outH)
+			if yStart >= yEnd {
+				break
+			}
+			wg.Add(1)
+			go func(y0, y1 int) {
+				defer wg.Done()
+				for oy := y0; oy < y1; oy++ {
+					outV := (float64(oy) + 0.5) / float64(outH)
+					var row []byte
+					if out8 != nil {
+						row = out8.Pix[oy*out8.Stride:][:outW*4]
+					}
+					for ox := 0; ox < outW; ox++ {
+						o := (oy*outW + ox) * 4
+						r, g, b, a := float64(downBuf[o]), float64(downBuf[o+1]), float64(downBuf[o+2]), float64(downBuf[o+3])
+						if a > 0.0001 {
+							headroom := 1.0
+							if isHDR {
+								headroom = max(1, r, g, b)
+								r = radiance.SRGB(max(0, r/headroom))
+								g = radiance.SRGB(max(0, g/headroom))
+								b = radiance.SRGB(max(0, b/headroom))
+							}
+							var lumCross, lumDiag float64
+							fx, fy := float64(ox), float64(oy)
+							if hasSharpness {
+								lumCross = 0.25 * (downLumaAt(fx-1, fy, headroom) + downLumaAt(fx+1, fy, headroom) + downLumaAt(fx, fy-1, headroom) + downLumaAt(fx, fy+1, headroom))
+							}
+							if hasClarity {
+								lumDiag = 0.25 * (downLumaAt(fx-rClarOut, fy-rClarOut, headroom) + downLumaAt(fx+rClarOut, fy-rClarOut, headroom) + downLumaAt(fx-rClarOut, fy+rClarOut, headroom) + downLumaAt(fx+rClarOut, fy+rClarOut, headroom))
+							}
+							r, g, b = ApplySpatialDetailSRGB(r, g, b, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
+							r, g, b = gradeEval.Eval(r, g, b)
+							r, g, b = ApplyVignetteSRGB(r, g, b, (float64(ox)+0.5)/float64(outW), outV, recipe.Vignette)
+							if isHDR {
+								r, g, b = bt2020ToSRGBF64(radiance.Linear(r)*headroom, radiance.Linear(g)*headroom, radiance.Linear(b)*headroom)
+							}
+						} else if isHDR {
+							r, g, b = 0, 0, 0
+						}
+						if out8 != nil {
+							p := row[ox*4:][:4]
+							p[0] = uint8(clamp01(r)*255 + .5)
+							p[1] = uint8(clamp01(g)*255 + .5)
+							p[2] = uint8(clamp01(b)*255 + .5)
+							p[3] = uint8(clamp01(a)*255 + .5)
+						} else {
+							write(ox, oy, r, g, b, a)
+						}
+					}
+				}
+			}(yStart, yEnd)
+		}
+		wg.Wait()
+		if len(annotations) > 0 {
+			applyOutputAnnotations(dst, crop, annotations)
+		}
+		return dst
 	}
 
 	var wg sync.WaitGroup
@@ -205,9 +424,9 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 					sy := srcV*float64(sh) - 0.5
 					if out8 != nil {
 						var r, g, b, a float64
-						if outW < cropW/2 || outH < cropH/2 {
-							r, g, b, a = sampleAreaNRGBA(input, sx, sy, float64(cropW)/float64(outW), float64(cropH)/float64(outH))
-						} else if recipe.HasResizeEdits() {
+						if downscale {
+							r, g, b, a = sampleAreaNRGBA(input, sx, sy, scaleX, scaleY)
+						} else if useCatmullRom {
 							r, g, b, a = sampleCatmullRomNRGBA(input, sx, sy)
 						} else {
 							r, g, b, a = sampleBilinearNRGBA(input, sx, sy)
@@ -221,7 +440,13 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 								if hasClarity {
 									lumDiag = sampleExportClarity(input, sx, sy, rClar)
 								}
-								r, g, b = ApplySpatialDetailSRGB(r, g, b, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
+								if useCatmullRom {
+									lum0 := 0.2126*r + 0.7152*g + 0.0722*b
+									lumCenter := sampleExportLuma(input, sx, sy)
+									r, g, b = applySpatialDetailWithCenterSRGB(r, g, b, lum0, lumCenter, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
+								} else {
+									r, g, b = ApplySpatialDetailSRGB(r, g, b, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
+								}
 							}
 							r, g, b = gradeEval.Eval(r, g, b)
 							r, g, b = ApplyVignetteSRGB(r, g, b, outU, outV, recipe.Vignette)
@@ -240,23 +465,30 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 					if a > 0.0001 && hasGrade {
 						headroom := 1.0
 						if isHDR {
+							r, g, b = srgbToBT2020F64(r, g, b)
 							headroom = max(1, r, g, b)
 							r, g, b = radiance.SRGB(max(0, r/headroom)), radiance.SRGB(max(0, g/headroom)), radiance.SRGB(max(0, b/headroom))
 						}
 						if hasSpatial {
 							var lumCross, lumDiag float64
-							if recipe.Sharpness > 0.05 {
+							if hasSharpness {
 								lumCross = 0.25 * (sampleLumaAt(sx-1, sy, headroom) + sampleLumaAt(sx+1, sy, headroom) + sampleLumaAt(sx, sy-1, headroom) + sampleLumaAt(sx, sy+1, headroom))
 							}
-							if math.Abs(recipe.Clarity) > 0.05 {
+							if hasClarity {
 								lumDiag = 0.25 * (sampleLumaAt(sx-rClar, sy-rClar, headroom) + sampleLumaAt(sx+rClar, sy-rClar, headroom) + sampleLumaAt(sx-rClar, sy+rClar, headroom) + sampleLumaAt(sx+rClar, sy+rClar, headroom))
 							}
-							r, g, b = ApplySpatialDetailSRGB(r, g, b, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
+							if useCatmullRom {
+								lum0 := 0.2126*r + 0.7152*g + 0.0722*b
+								lumCenter := sampleLumaAt(sx, sy, headroom)
+								r, g, b = applySpatialDetailWithCenterSRGB(r, g, b, lum0, lumCenter, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
+							} else {
+								r, g, b = ApplySpatialDetailSRGB(r, g, b, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
+							}
 						}
 						r, g, b = gradeEval.Eval(r, g, b)
-						r, g, b = ApplyVignetteSRGB(r, g, b, (float64(ox)+0.5)/float64(outW), (float64(oy)+0.5)/float64(outH), recipe.Vignette)
+						r, g, b = ApplyVignetteSRGB(r, g, b, outU, outV, recipe.Vignette)
 						if isHDR {
-							r, g, b = radiance.Linear(r)*headroom, radiance.Linear(g)*headroom, radiance.Linear(b)*headroom
+							r, g, b = bt2020ToSRGBF64(radiance.Linear(r)*headroom, radiance.Linear(g)*headroom, radiance.Linear(b)*headroom)
 						}
 					}
 					write(ox, oy, r, g, b, a)
@@ -446,6 +678,12 @@ func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte,
 			srcICC = nil
 			meta.ICC = nil
 		}
+	}
+
+	if wide {
+		// *radiance.Image is already in scene-linear sRGB/scRGB and encodes as either BT.2020/PQ+cICP (PNG)
+		// or Reinhard tone-mapped sRGB (all other formats), so source wide-gamut/PQ ICC must never be attached.
+		meta.ICC = nil
 	}
 
 	canEmbedICC := ext == "" || ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".tif" || ext == ".tiff" || ext == ".heic" || ext == ".heif"
@@ -674,6 +912,9 @@ func toNRGBA(src image.Image) *image.NRGBA {
 	if m, ok := src.(*image.NRGBA); ok && m.Bounds().Min == (image.Point{}) {
 		return m
 	}
+	if rad, ok := src.(*radiance.Image); ok {
+		return rad.ToSDRNRGBA()
+	}
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
 	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
@@ -703,6 +944,61 @@ func toNRGBA(src image.Image) *image.NRGBA {
 						drow[i+2] = uint8(min((uint32(bl)*255+a32/2)/a32, 255))
 						drow[i+3] = a
 					}
+				}
+			}
+		case *image.NRGBA64:
+			for y := y0; y < y1; y++ {
+				srow := s.Pix[y*s.Stride:][:w*8]
+				drow := dst.Pix[y*dst.Stride:][:w*4]
+				for x := 0; x < w; x++ {
+					si := x * 8
+					di := x * 4
+					r16 := uint32(srow[si])<<8 | uint32(srow[si+1])
+					g16 := uint32(srow[si+2])<<8 | uint32(srow[si+3])
+					b16 := uint32(srow[si+4])<<8 | uint32(srow[si+5])
+					a16 := uint32(srow[si+6])<<8 | uint32(srow[si+7])
+					drow[di+0] = uint8((r16*255 + 32767) / 65535)
+					drow[di+1] = uint8((g16*255 + 32767) / 65535)
+					drow[di+2] = uint8((b16*255 + 32767) / 65535)
+					drow[di+3] = uint8((a16*255 + 32767) / 65535)
+				}
+			}
+		case *image.RGBA64:
+			for y := y0; y < y1; y++ {
+				srow := s.Pix[y*s.Stride:][:w*8]
+				drow := dst.Pix[y*dst.Stride:][:w*4]
+				for x := 0; x < w; x++ {
+					si := x * 8
+					di := x * 4
+					a16 := uint32(srow[si+6])<<8 | uint32(srow[si+7])
+					if a16 == 0 {
+						continue
+					}
+					r16 := uint32(srow[si])<<8 | uint32(srow[si+1])
+					g16 := uint32(srow[si+2])<<8 | uint32(srow[si+3])
+					b16 := uint32(srow[si+4])<<8 | uint32(srow[si+5])
+					if a16 == 65535 {
+						drow[di+0] = uint8((r16*255 + 32767) / 65535)
+						drow[di+1] = uint8((g16*255 + 32767) / 65535)
+						drow[di+2] = uint8((b16*255 + 32767) / 65535)
+						drow[di+3] = 255
+					} else {
+						drow[di+0] = uint8(min((r16*255+a16/2)/a16, 255))
+						drow[di+1] = uint8(min((g16*255+a16/2)/a16, 255))
+						drow[di+2] = uint8(min((b16*255+a16/2)/a16, 255))
+						drow[di+3] = uint8((a16*255 + 32767) / 65535)
+					}
+				}
+			}
+		case *image.Gray16:
+			for y := y0; y < y1; y++ {
+				srow := s.Pix[y*s.Stride:][:w*2]
+				drow := dst.Pix[y*dst.Stride:][:w*4]
+				for x := 0; x < w; x++ {
+					v16 := uint32(srow[x*2])<<8 | uint32(srow[x*2+1])
+					v8 := uint8((v16*255 + 32767) / 65535)
+					di := x * 4
+					drow[di+0], drow[di+1], drow[di+2], drow[di+3] = v8, v8, v8, 255
 				}
 			}
 		case *image.YCbCr:
@@ -883,36 +1179,123 @@ func sampleCatmullRomNRGBA(img *image.NRGBA, x, y float64) (r, g, b, a float64) 
 	return r, g, b, a
 }
 
-// sampleAreaNRGBA performs box/area-averaged supersampling for sharp, aliasing-free downscaling.
+// sampleAreaNRGBA performs crisp separable Lanczos-2 downscaling for moderate ratios (<= 2.5x)
+// and exact fractional area-overlap supersampling for larger ratios (> 2.5x).
 func sampleAreaNRGBA(img *image.NRGBA, cx, cy, scaleX, scaleY float64) (r, g, b, a float64) {
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
-	rx := max(scaleX*0.5, 0.5)
-	ry := max(scaleY*0.5, 0.5)
-	x0 := clampInt(int(math.Floor(cx-rx)), 0, w-1)
-	x1 := clampInt(int(math.Ceil(cx+rx)), 0, w-1)
-	y0 := clampInt(int(math.Floor(cy-ry)), 0, h-1)
-	y1 := clampInt(int(math.Ceil(cy+ry)), 0, h-1)
-	// Cap kernel span for ultra-large downsample ratios with uniform stride sampling.
-	stepX := max((x1-x0+1)/8, 1)
-	stepY := max((y1-y0+1)/8, 1)
+	sxScale := max(scaleX, 1.0)
+	syScale := max(scaleY, 1.0)
 	const inv255 = 1.0 / 255.0
-	var sr, sg, sb, sa, cnt float64
+
+	if sxScale <= 2.5 && syScale <= 2.5 {
+		rx := 2.0 * sxScale
+		ry := 2.0 * syScale
+		invSX := 1.0 / sxScale
+		invSY := 1.0 / syScale
+		x0 := max(int(math.Ceil(cx-rx)), 0)
+		x1 := min(int(math.Floor(cx+rx)), w-1)
+		y0 := max(int(math.Ceil(cy-ry)), 0)
+		y1 := min(int(math.Floor(cy+ry)), h-1)
+		if x0 > x1 {
+			x0 = clampInt(int(math.Round(cx)), 0, w-1)
+			x1 = x0
+		}
+		if y0 > y1 {
+			y0 = clampInt(int(math.Round(cy)), 0, h-1)
+			y1 = y0
+		}
+		var wxBuf [16]float64
+		nx := x1 - x0 + 1
+		var wxSum float64
+		for i := 0; i < nx; i++ {
+			wt := lanczos2Weight((float64(x0+i) - cx) * invSX)
+			wxBuf[i] = wt
+			wxSum += wt
+		}
+		if wxSum == 0 {
+			wxBuf[0] = 1
+			wxSum = 1
+		}
+		var wr, wg, wb, wa, wsum float64
+		for y := y0; y <= y1; y++ {
+			wy := lanczos2Weight((float64(y) - cy) * invSY)
+			if wy == 0 {
+				continue
+			}
+			rowOff := y * img.Stride
+			for i := 0; i < nx; i++ {
+				x := x0 + i
+				p := img.Pix[rowOff+x*4:]
+				pa := float64(p[3]) * inv255
+				wt := wxBuf[i] * wy
+				wa += wt * pa
+				wsum += wt
+				wr += wt * pa * float64(p[0]) * inv255
+				wg += wt * pa * float64(p[1]) * inv255
+				wb += wt * pa * float64(p[2]) * inv255
+			}
+		}
+		if wsum != 0 {
+			a = clamp01(wa / wsum)
+		}
+		if wa > 1e-6 {
+			r = clamp01(wr / wa)
+			g = clamp01(wg / wa)
+			b = clamp01(wb / wa)
+		}
+		return r, g, b, a
+	}
+
+	rx := sxScale * 0.5
+	ry := syScale * 0.5
+	loX, hiX := cx-rx, cx+rx
+	loY, hiY := cy-ry, cy+ry
+	x0 := clampInt(int(math.Floor(loX+0.5)), 0, w-1)
+	x1 := clampInt(int(math.Ceil(hiX-0.5)), 0, w-1)
+	y0 := clampInt(int(math.Floor(loY+0.5)), 0, h-1)
+	y1 := clampInt(int(math.Ceil(hiY-0.5)), 0, h-1)
+	if x0 > x1 {
+		x0, x1 = x1, x0
+	}
+	if y0 > y1 {
+		y0, y1 = y1, y0
+	}
+	// Cap kernel span for ultra-large downsample ratios with uniform stride sampling.
+	stepX := max((x1-x0+1)/12, 1)
+	stepY := max((y1-y0+1)/12, 1)
+	var sr, sg, sb, sa, wsum float64
 	for y := y0; y <= y1; y += stepY {
+		wy := 1.0
+		if stepY == 1 {
+			wy = min(float64(y)+0.5, hiY) - max(float64(y)-0.5, loY)
+			if wy <= 0 {
+				continue
+			}
+		}
 		rowOff := y * img.Stride
 		for x := x0; x <= x1; x += stepX {
+			wx := 1.0
+			if stepX == 1 {
+				wx = min(float64(x)+0.5, hiX) - max(float64(x)-0.5, loX)
+				if wx <= 0 {
+					continue
+				}
+			}
+			wt := wx * wy
 			p := img.Pix[rowOff+x*4:]
 			pa := float64(p[3]) * inv255
-			sr += float64(p[0]) * inv255 * pa
-			sg += float64(p[1]) * inv255 * pa
-			sb += float64(p[2]) * inv255 * pa
-			sa += pa
-			cnt++
+			wa := wt * pa
+			sr += float64(p[0]) * inv255 * wa
+			sg += float64(p[1]) * inv255 * wa
+			sb += float64(p[2]) * inv255 * wa
+			sa += wa
+			wsum += wt
 		}
 	}
-	if cnt <= 0 {
+	if wsum <= 0 {
 		return 0, 0, 0, 0
 	}
-	a = clamp01(sa / cnt)
+	a = clamp01(sa / wsum)
 	if sa > 1e-6 {
 		r = clamp01(sr / sa)
 		g = clamp01(sg / sa)

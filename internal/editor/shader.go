@@ -43,6 +43,7 @@ var (
 	uHP_CICPPrimaries     shader.Uniform
 	uHP_CICPTransfer      shader.Uniform
 	uHP_HasGainMap        shader.Uniform
+	uHP_GMBasePrimaries   shader.Uniform
 	uHP_GMPrimaries       shader.Uniform
 	uHP_GMMin             shader.Uniform
 	uHP_GMMax             shader.Uniform
@@ -64,8 +65,9 @@ var (
 	uHDRInput       shader.Uniform
 	uCICPPrimaries  shader.Uniform
 	uCICPTransfer   shader.Uniform
-	uHasGainMap     shader.Uniform
-	uGMPrimaries    shader.Uniform
+	uHasGainMap      shader.Uniform
+	uGMBasePrimaries shader.Uniform
+	uGMPrimaries     shader.Uniform
 	uGMMin          shader.Uniform
 	uGMMax          shader.Uniform
 	uGMGammaInv     shader.Uniform
@@ -149,6 +151,7 @@ func ensureHDRPresentShader() {
 		uHP_CICPPrimaries = hdrPresentShader.Uniform("CICPPrimaries")
 		uHP_CICPTransfer = hdrPresentShader.Uniform("CICPTransfer")
 		uHP_HasGainMap = hdrPresentShader.Uniform("HasGainMap")
+		uHP_GMBasePrimaries = hdrPresentShader.Uniform("GMBasePrimaries")
 		uHP_GMPrimaries = hdrPresentShader.Uniform("GMPrimaries")
 		uHP_GMMin = hdrPresentShader.Uniform("GMMin")
 		uHP_GMMax = hdrPresentShader.Uniform("GMMax")
@@ -197,6 +200,7 @@ func ensureGradeShader() {
 		uCICPPrimaries = gradeShader.Uniform("CICPPrimaries")
 		uCICPTransfer = gradeShader.Uniform("CICPTransfer")
 		uHasGainMap = gradeShader.Uniform("HasGainMap")
+		uGMBasePrimaries = gradeShader.Uniform("GMBasePrimaries")
 		uGMPrimaries = gradeShader.Uniform("GMPrimaries")
 		uGMMin = gradeShader.Uniform("GMMin")
 		uGMMax = gradeShader.Uniform("GMMax")
@@ -278,6 +282,10 @@ type GPUGrader struct {
 	lastB              CurveChannel
 	swCacheSrc         *image.NRGBA
 	swCacheRecipe      Recipe
+	swCacheCrop        CropRect
+	swCacheRot         int
+	swCacheFlipH       bool
+	swCacheFlipV       bool
 	swCacheBmp         *ui.Bitmap
 	drewFallback       atomic.Bool
 	shaderWarmed       atomic.Bool
@@ -342,12 +350,13 @@ func (g *GPUGrader) PopulateHDRPresentInputs(
 	if g.HDRInput {
 		hdrFlag = 1
 	}
-	var gainMapFlag, gmPrim float32
+	var gainMapFlag, gmBasePrim, gmPrim float32
 	var gainBmp *ui.Bitmap
 	var gmMin, gmMax, gmGammaInv, gmBaseOff, gmAltOff [3]float32
 	if g.GainMap != nil && g.GainMap.Bitmap != nil {
 		gainMapFlag = 1
 		gainBmp = g.GainMap.Bitmap
+		gmBasePrim = float32(g.GainMap.BasePrimaries)
 		gmPrim = float32(g.GainMap.MathPrimaries)
 		gmMin = g.GainMap.Min
 		gmMax = g.GainMap.Max
@@ -361,6 +370,7 @@ func (g *GPUGrader) PopulateHDRPresentInputs(
 		Float(uHP_CICPPrimaries, float32(g.CICPPrimaries)).
 		Float(uHP_CICPTransfer, float32(g.CICPTransfer)).
 		Float(uHP_HasGainMap, gainMapFlag).
+		Float(uHP_GMBasePrimaries, gmBasePrim).
 		Float(uHP_GMPrimaries, gmPrim).
 		Vec3(uHP_GMMin, gmMin[0], gmMin[1], gmMin[2]).
 		Vec3(uHP_GMMax, gmMax[0], gmMax[1], gmMax[2]).
@@ -494,7 +504,7 @@ func (g *GPUGrader) PopulateShaderInputs(
 
 	var skipGradeFlag, homogFlag, curveFlag, hslFlag, pixFlag, origFlag, splitFlag, flipHFlag, flipVFlag, clipFlag float32
 	gradeRecipe := recipe
-	if g.FloatMode == 2 || g.FloatMode == 3 {
+	if g.HDRInput || g.FloatMode == 2 || g.FloatMode == 3 {
 		gradeRecipe.Exposure = 0
 	}
 	if !hasColor || !gradeRecipe.HasColorEdits() {
@@ -538,12 +548,13 @@ func (g *GPUGrader) PopulateShaderInputs(
 		hdrFlag = 1
 	}
 
-	var gainMapFlag, gmPrim float32
+	var gainMapFlag, gmBasePrim, gmPrim float32
 	var gainBmp *ui.Bitmap
 	var gmMin, gmMax, gmGammaInv, gmBaseOff, gmAltOff [3]float32
 	if g.GainMap != nil && g.GainMap.Bitmap != nil {
 		gainMapFlag = 1
 		gainBmp = g.GainMap.Bitmap
+		gmBasePrim = float32(g.GainMap.BasePrimaries)
 		gmPrim = float32(g.GainMap.MathPrimaries)
 		gmMin = g.GainMap.Min
 		gmMax = g.GainMap.Max
@@ -566,6 +577,7 @@ func (g *GPUGrader) PopulateShaderInputs(
 		Float(uCICPPrimaries, float32(g.CICPPrimaries)).
 		Float(uCICPTransfer, float32(g.CICPTransfer)).
 		Float(uHasGainMap, gainMapFlag).
+		Float(uGMBasePrimaries, gmBasePrim).
 		Float(uGMPrimaries, gmPrim).
 		Vec3(uGMMin, gmMin[0], gmMin[1], gmMin[2]).
 		Vec3(uGMMax, gmMax[0], gmMax[1], gmMax[2]).
@@ -666,7 +678,14 @@ func (g *GPUGrader) DrawBitmap(
 	dpiScale := float64(max(p.Scale(), 1.0))
 	physW := max(float64(dst.W)*dpiScale, 1.0)
 	physH := max(float64(dst.H)*dpiScale, 1.0)
-	shrink := max((ow*crop.Width())/physW, (oh*crop.Height())/physH)
+	texW, texH := float64(max(rawW, 1)), float64(max(rawH, 1))
+	if bw, bh := bmp.Size(); bw > 0 && bh > 0 {
+		texW, texH = float64(bw), float64(bh)
+	}
+	if rot == 90 || rot == 270 {
+		texW, texH = texH, texW
+	}
+	shrink := max((texW*crop.Width())/physW, (texH*crop.Height())/physH)
 
 	usePresentOnly := g.FloatMode == 0 && !g.HDRInput && !hasColor && !hasWarp && !showClip
 	useHDRPresent := !usePresentOnly && !hasColor && !hasWarp && !showClip && !(recipe.SplitCompare && !showOriginal) && (g.FloatMode != 0 || g.HDRInput)
@@ -683,7 +702,7 @@ func (g *GPUGrader) DrawBitmap(
 		if !p.Accelerated() {
 			drawBmp := bmp
 			if hasColor && g.SoftwarePreviewSrc != nil {
-				if sw := g.ensureSoftwareGradedBitmap(recipe); sw != nil {
+				if sw := g.ensureSoftwareGradedBitmap(recipe, crop, rot); sw != nil {
 					drawBmp = sw
 				}
 			}
@@ -822,13 +841,19 @@ func (g *GPUGrader) DrawBitmap(
 }
 
 // ensureSoftwareGradedBitmap produces a cached CPU-graded preview bitmap from g.SoftwarePreviewSrc
-// for non-accelerated (WARP/RDP/VM/headless) renderers so live color adjustments remain visible.
-func (g *GPUGrader) ensureSoftwareGradedBitmap(recipe Recipe) *ui.Bitmap {
+// for non-accelerated (WARP/RDP/VM/headless) renderers so live color, spatial detail, and crop-space
+// vignette adjustments remain visible.
+func (g *GPUGrader) ensureSoftwareGradedBitmap(recipe Recipe, crop CropRect, rotation90 int) *ui.Bitmap {
 	src := g.SoftwarePreviewSrc
 	if src == nil {
 		return nil
 	}
-	if g.swCacheBmp != nil && g.swCacheSrc == src && g.swCacheRecipe.ColorEqualApprox(recipe) {
+	rot := ((rotation90 % 360) + 360) % 360
+	rotSteps := rot / 90
+	crop.Clamp()
+	hasVig := math.Abs(recipe.Vignette) > 0.05
+	if g.swCacheBmp != nil && g.swCacheSrc == src && g.swCacheRecipe.ColorEqualApprox(recipe) &&
+		(!hasVig || (g.swCacheCrop.EqualApprox(crop) && g.swCacheRot == rot && g.swCacheFlipH == recipe.FlipH && g.swCacheFlipV == recipe.FlipV)) {
 		return g.swCacheBmp
 	}
 	b := src.Bounds()
@@ -842,29 +867,63 @@ func (g *GPUGrader) ensureSoftwareGradedBitmap(recipe Recipe) *ui.Bitmap {
 		curveLUT = &lut
 	}
 	eval := NewGradeEvaluator(recipe, curveLUT)
-	hasVig := math.Abs(recipe.Vignette) > 0.05
+	hasSpatial := recipe.HasSpatialDetailEdits()
+	hasSharpness := recipe.Sharpness > 0.05
+	hasClarity := math.Abs(recipe.Clarity) > 0.05
+	rClar := clampF(math.Min(float64(w), float64(h))*0.006, 1.5, 10.0)
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
 	invW := 1.0 / float64(max(w, 1))
 	invH := 1.0 / float64(max(h, 1))
+	invCropW := 1.0 / crop.Width()
+	invCropH := 1.0 / crop.Height()
 	for y := 0; y < h; y++ {
 		srow := src.Pix[y*src.Stride : y*src.Stride+w*4]
 		drow := out.Pix[y*out.Stride : y*out.Stride+w*4]
-		v := (float64(y) + 0.5) * invH
+		srcV := (float64(y) + 0.5) * invH
 		for x := 0; x < w; x++ {
 			o := x * 4
 			a8 := srow[o+3]
 			if a8 == 0 {
 				continue
 			}
-			r := float64(srow[o+0]) / 255.0
-			gv := float64(srow[o+1]) / 255.0
-			bv := float64(srow[o+2]) / 255.0
+			r := exportU8ToF64[srow[o+0]]
+			gv := exportU8ToF64[srow[o+1]]
+			bv := exportU8ToF64[srow[o+2]]
+			if hasSpatial {
+				var lumCross, lumDiag float64
+				if hasSharpness {
+					lumCross = 0.25 * (alignedExportLuma(src, max(x-1, 0), y) + alignedExportLuma(src, min(x+1, w-1), y) + alignedExportLuma(src, x, max(y-1, 0)) + alignedExportLuma(src, x, min(y+1, h-1)))
+				}
+				if hasClarity {
+					lumDiag = sampleExportClarity(src, float64(x), float64(y), rClar)
+				}
+				r, gv, bv = ApplySpatialDetailSRGB(r, gv, bv, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
+			}
 			r, gv, bv = eval.Eval(r, gv, bv)
 			if hasVig {
-				u := (float64(x) + 0.5) * invW
-				r, gv, bv = ApplyVignetteSRGB(r, gv, bv, u, v, recipe.Vignette)
+				srcU := (float64(x) + 0.5) * invW
+				var su, sv float64
+				switch rotSteps {
+				case 1:
+					su, sv = 1.0-srcV, srcU
+				case 2:
+					su, sv = 1.0-srcU, 1.0-srcV
+				case 3:
+					su, sv = srcV, 1.0-srcU
+				default:
+					su, sv = srcU, srcV
+				}
+				if recipe.FlipH {
+					su = 1.0 - su
+				}
+				if recipe.FlipV {
+					sv = 1.0 - sv
+				}
+				outU := (su - crop.Left) * invCropW
+				outV := (sv - crop.Top) * invCropH
+				r, gv, bv = ApplyVignetteSRGB(r, gv, bv, outU, outV, recipe.Vignette)
 			}
-			a := float64(a8) / 255.0
+			a := exportU8ToF64[a8]
 			drow[o+0] = uint8(math.Round(clamp01(r) * a * 255.0))
 			drow[o+1] = uint8(math.Round(clamp01(gv) * a * 255.0))
 			drow[o+2] = uint8(math.Round(clamp01(bv) * a * 255.0))
@@ -873,6 +932,10 @@ func (g *GPUGrader) ensureSoftwareGradedBitmap(recipe Recipe) *ui.Bitmap {
 	}
 	g.swCacheSrc = src
 	g.swCacheRecipe = recipe
+	g.swCacheCrop = crop
+	g.swCacheRot = rot
+	g.swCacheFlipH = recipe.FlipH
+	g.swCacheFlipV = recipe.FlipV
 	g.swCacheBmp = ui.NewBitmap(out)
 	return g.swCacheBmp
 }

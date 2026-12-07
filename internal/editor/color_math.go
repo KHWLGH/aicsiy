@@ -237,7 +237,8 @@ func (ev *GradeEvaluator) Eval(r, g, b float64) (float64, float64, float64) {
 		}
 	}
 
-	// Hue-preserving filmic highlight shoulder for any residual super-whites (> 0.96)
+	// Hue-preserving highlight normalization ONLY when exposure/WB/tone boosts push pixels above 1.0,
+	// so pure white #FFFFFF (1.0) and normalized HDR peaks never lose brightness.
 	maxPost := sr
 	if sg > maxPost {
 		maxPost = sg
@@ -245,10 +246,8 @@ func (ev *GradeEvaluator) Eval(r, g, b float64) (float64, float64, float64) {
 	if sb > maxPost {
 		maxPost = sb
 	}
-	if maxPost > 0.96 {
-		excess := maxPost - 0.96
-		rolled := 0.96 + 0.04*(excess/(excess+0.08))
-		scaleOver := rolled / maxPost
+	if maxPost > 1.0 {
+		scaleOver := 1.0 / maxPost
 		sr *= scaleOver
 		sg *= scaleOver
 		sb *= scaleOver
@@ -349,17 +348,21 @@ func ApplySpatialDetailSRGB(r, g, b, lumCross, lumDiag, clarity, sharpness float
 	g = clamp01(g)
 	b = clamp01(b)
 	lum0 := 0.2126*r + 0.7152*g + 0.0722*b
+	return applySpatialDetailWithCenterSRGB(r, g, b, lum0, lum0, lumCross, lumDiag, clarity, sharpness)
+}
+
+func applySpatialDetailWithCenterSRGB(r, g, b, lum0, lumCenter, lumCross, lumDiag, clarity, sharpness float64) (float64, float64, float64) {
 	var delta float64
 
 	if sharpness > 0.05 {
-		hp := lum0 - lumCross
+		hp := lumCenter - lumCross
 		core := smoothstepF(0.006, 0.032, math.Abs(hp))
 		haloGuard := 1.0 - 0.55*smoothstepF(0.85, 1.0, lum0)
 		delta += hp * (sharpness / 100.0) * 1.35 * core * haloGuard
 	}
 	if math.Abs(clarity) > 0.05 {
 		midMask := 4.0 * lum0 * (1.0 - lum0)
-		delta += (lum0 - lumDiag) * (clarity / 50.0) * 0.72 * midMask
+		delta += (lumCenter - lumDiag) * (clarity / 50.0) * 0.72 * midMask
 	}
 	if math.Abs(delta) <= 1e-6 {
 		return r, g, b

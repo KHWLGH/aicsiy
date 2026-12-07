@@ -220,8 +220,9 @@ func extractCompactTIFFEXIF(r io.ReadSeeker, size int64) []byte {
 		return false
 	}
 	allowExif := func(tag uint16) bool {
-		// Exclude MakerNote (0x927C) which often contains absolute offsets tied to the original RAW file.
-		return tag != 0x927C
+		// Exclude MakerNote (0x927C) and InteroperabilityIFDPointer (0xA005) which contain
+		// absolute file offsets tied to the original RAW/TIFF layout.
+		return tag != 0x927C && tag != 0xA005
 	}
 	allowGPS := func(_ uint16) bool { return true }
 
@@ -381,7 +382,7 @@ func readISOBMFFBoxes(r io.ReadSeeker, start, end int64) []isobmffBox {
 		} else if sz == 0 {
 			sz = end - pos
 		}
-		if sz < dataOff-pos || pos+sz > end {
+		if sz < dataOff-pos || sz > end-pos {
 			break
 		}
 		out = append(out, isobmffBox{typ: typ, off: pos, dataOff: dataOff, end: pos + sz})
@@ -661,6 +662,9 @@ func readILOCItem(r io.ReadSeeker, fileSize, idatOff int64, item ilocItem, maxBy
 	}
 	var total int64
 	for _, ex := range item.extents {
+		if ex.length > uint64(maxBytes) || total > maxBytes-int64(ex.length) {
+			return nil
+		}
 		total += int64(ex.length)
 	}
 	if total <= 0 || total > maxBytes {
@@ -669,14 +673,17 @@ func readILOCItem(r io.ReadSeeker, fileSize, idatOff int64, item ilocItem, maxBy
 	var buf bytes.Buffer
 	buf.Grow(int(total))
 	for _, ex := range item.extents {
+		if ex.offset > uint64(fileSize) || item.baseOffset > uint64(fileSize)-ex.offset {
+			return nil
+		}
 		off := int64(item.baseOffset + ex.offset)
 		if item.constructionMethod == 1 {
-			if idatOff <= 0 {
+			if idatOff <= 0 || off > fileSize-idatOff {
 				return nil
 			}
 			off += idatOff
 		}
-		if off < 0 || off+int64(ex.length) > fileSize {
+		if off < 0 || int64(ex.length) > fileSize-off {
 			return nil
 		}
 		chunk := readRangeBounded(r, off, int64(ex.length), maxBytes)

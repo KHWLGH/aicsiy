@@ -4,6 +4,7 @@ var HDRInput float
 var CICPPrimaries float
 var CICPTransfer float
 var HasGainMap float
+var GMBasePrimaries float
 var GMPrimaries float
 var GMMin vec3
 var GMMax vec3
@@ -88,7 +89,10 @@ func proof(light vec3) vec3 {
 
 func inputLightAt(rgb vec3, px vec2, sz vec2) vec3 {
 	if HasGainMap > 0.5 {
-		lin := srgbToPrimaries(decodeSRGB(rgb), GMPrimaries)
+		lin := decodeSRGB(rgb)
+		if abs(GMBasePrimaries-GMPrimaries) > 0.5 {
+			lin = srgbToPrimaries(primariesToSRGB(lin, GMBasePrimaries), GMPrimaries)
+		}
 		gmSz := image1Size()
 		gmCoord := clamp((px/max(sz, vec2(1.0)))*gmSz, vec2(0.5), max(gmSz-vec2(0.5), vec2(0.5)))
 		gs := image1Sample(gmCoord)
@@ -247,7 +251,8 @@ func sampleDownscaleLanczos16(px vec2, dxPx vec2, dyPx vec2, sz vec2) vec4 {
 	clamped := clamp(acc, lo4, hi4)
 	over := acc - clamped
 	if CICPTransfer < 0.5 && HasGainMap < 0.5 && HDRInput > 1.5 && HDRInput < 3.5 {
-		res := max(clamped+over/(vec4(1.0)+abs(over)*16.0), vec4(0.0))
+		res := clamped + over/(vec4(1.0)+abs(over)*16.0)
+		res.rgb = max(res.rgb, min(lo4.rgb, vec3(0.0)))
 		res.a = clamp(res.a, 0.0, 1.0)
 		return res
 	}

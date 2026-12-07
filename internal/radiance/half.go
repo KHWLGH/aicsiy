@@ -17,7 +17,7 @@ func Half(v float32) uint16 {
 		return sign
 	}
 	if abs < 0x38800000 { // Subnormal half: [2^-25, 2^-14)
-		shift := uint32(113 - (abs >> 23))
+		shift := uint32(126 - (abs >> 23))
 		mant := 0x00800000 | (abs & 0x007fffff)
 		roundBit := uint32(1) << (shift - 1)
 		oddBit := (mant >> shift) & 1

@@ -1265,6 +1265,19 @@ func buildSmoothInkPath(strokes [][][2]float64, toScr func(nx, ny float64) (floa
 	return path
 }
 
+func rasterizeVectorRunOverlay(w, h int, crop CropRect, run []Annotation) *image.RGBA {
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.Root().Background(ui.Transparent)
+		ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
+			for _, a := range run {
+				PaintVectorAnnotation(p, r, crop, a)
+			}
+		})
+	}, w, h)
+	// ui.NewTester settles the initial frame; calling tt.Frame() again would rasterize twice.
+	return tt.Image()
+}
+
 // RasterizeAnnotations composites all annotations (Mosaic + Vector/Step/Text) onto dst
 // in exact z-order (items[0..N-1]), guaranteeing 100% WYSIWYG parity with the live GPU stage.
 func RasterizeAnnotations(dst *image.NRGBA, crop CropRect, items []Annotation) {
@@ -1281,16 +1294,7 @@ func RasterizeAnnotations(dst *image.NRGBA, crop CropRect, items []Annotation) {
 		if len(run) == 0 {
 			return
 		}
-		tt := ui.NewTester(func(c *ui.Context) {
-			c.Root().Background(ui.Transparent)
-			ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
-				for _, a := range run {
-					PaintVectorAnnotation(p, r, crop, a)
-				}
-			})
-		}, w, h)
-		tt.Frame()
-		overlay := tt.Image() // premultiplied *image.RGBA
+		overlay := rasterizeVectorRunOverlay(w, h, crop, run) // premultiplied *image.RGBA
 		compositePremulOverNRGBA(dst, overlay)
 	}
 
@@ -1317,41 +1321,122 @@ func RasterizeAnnotations(dst *image.NRGBA, crop CropRect, items []Annotation) {
 func compositePremulOverNRGBA(dst *image.NRGBA, overlay *image.RGBA) {
 	w := min(dst.Bounds().Dx(), overlay.Bounds().Dx())
 	h := min(dst.Bounds().Dy(), overlay.Bounds().Dy())
-	for y := 0; y < h; y++ {
-		oRow := y * overlay.Stride
-		dRow := y * dst.Stride
-		for x := 0; x < w; x++ {
-			oo := oRow + x*4
-			oa := overlay.Pix[oo+3]
-			if oa == 0 {
-				continue
-			}
-			sr := float64(overlay.Pix[oo+0]) / 255.0
-			sg := float64(overlay.Pix[oo+1]) / 255.0
-			sb := float64(overlay.Pix[oo+2]) / 255.0
-			sa := float64(oa) / 255.0
-
-			do := dRow + x*4
-			da := float64(dst.Pix[do+3]) / 255.0
-			dr := (float64(dst.Pix[do+0]) / 255.0) * da
-			dg := (float64(dst.Pix[do+1]) / 255.0) * da
-			db := (float64(dst.Pix[do+2]) / 255.0) * da
-
-			inv := 1.0 - sa
-			outA := sa + da*inv
-			if outA <= 1e-6 {
-				continue
-			}
-			outR := (sr + dr*inv) / outA
-			outG := (sg + dg*inv) / outA
-			outB := (sb + db*inv) / outA
-
-			dst.Pix[do+0] = uint8(math.Round(clamp01(outR) * 255.0))
-			dst.Pix[do+1] = uint8(math.Round(clamp01(outG) * 255.0))
-			dst.Pix[do+2] = uint8(math.Round(clamp01(outB) * 255.0))
-			dst.Pix[do+3] = uint8(math.Round(clamp01(outA) * 255.0))
-		}
+	if w <= 0 || h <= 0 {
+		return
 	}
+	parallelExportRows(w, h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			oRow := y * overlay.Stride
+			dRow := y * dst.Stride
+			for x := 0; x < w; x++ {
+				oo := oRow + x*4
+				oa := overlay.Pix[oo+3]
+				if oa == 0 {
+					continue
+				}
+				do := dRow + x*4
+				if oa == 255 {
+					dst.Pix[do+0] = overlay.Pix[oo+0]
+					dst.Pix[do+1] = overlay.Pix[oo+1]
+					dst.Pix[do+2] = overlay.Pix[oo+2]
+					dst.Pix[do+3] = 255
+					continue
+				}
+				sr := exportU8ToF64[overlay.Pix[oo+0]]
+				sg := exportU8ToF64[overlay.Pix[oo+1]]
+				sb := exportU8ToF64[overlay.Pix[oo+2]]
+				sa := exportU8ToF64[oa]
+
+				da := exportU8ToF64[dst.Pix[do+3]]
+				dr := exportU8ToF64[dst.Pix[do+0]] * da
+				dg := exportU8ToF64[dst.Pix[do+1]] * da
+				db := exportU8ToF64[dst.Pix[do+2]] * da
+
+				inv := 1.0 - sa
+				outA := sa + da*inv
+				if outA <= 1e-6 {
+					continue
+				}
+				invOutA := 1.0 / outA
+				dst.Pix[do+0] = uint8(clamp01((sr+dr*inv)*invOutA)*255.0 + 0.5)
+				dst.Pix[do+1] = uint8(clamp01((sg+dg*inv)*invOutA)*255.0 + 0.5)
+				dst.Pix[do+2] = uint8(clamp01((sb+db*inv)*invOutA)*255.0 + 0.5)
+				dst.Pix[do+3] = uint8(clamp01(outA)*255.0 + 0.5)
+			}
+		}
+	})
+}
+
+// rasterizeBrushMask computes the 1px anti-aliased brush stroke coverage [0..255] over bounds
+// using tight per-segment local AABB iteration parallelized by horizontal bands.
+func rasterizeBrushMask(brushPts [][2]float64, brushRadius float64, bounds image.Rectangle) []uint8 {
+	bw, bh := bounds.Dx(), bounds.Dy()
+	mask := make([]uint8, bw*bh)
+	if len(brushPts) == 0 || bw <= 0 || bh <= 0 {
+		return mask
+	}
+	maxR := brushRadius + 0.5
+	maxR2 := maxR * maxR
+	pad := brushRadius + 1.5
+
+	parallelExportRows(bw, bh, func(y0, y1 int) {
+		bandMinY := float64(bounds.Min.Y + y0)
+		bandMaxY := float64(bounds.Min.Y + y1)
+
+		stampSeg := func(ax0, ay0, ax1, ay1 float64, isPoint bool) {
+			if math.Max(ay0, ay1)+pad < bandMinY || math.Min(ay0, ay1)-pad > bandMaxY {
+				return
+			}
+			lx0 := max(int(math.Floor(math.Min(ax0, ax1)-pad))-bounds.Min.X, 0)
+			ly0 := max(int(math.Floor(math.Min(ay0, ay1)-pad))-bounds.Min.Y, y0)
+			lx1 := min(int(math.Ceil(math.Max(ax0, ax1)+pad))-bounds.Min.X, bw)
+			ly1 := min(int(math.Ceil(math.Max(ay0, ay1)+pad))-bounds.Min.Y, y1)
+			if lx1 <= lx0 || ly1 <= ly0 {
+				return
+			}
+			dx, dy := ax1-ax0, ay1-ay0
+			l2 := dx*dx + dy*dy
+			if l2 < 1e-6 {
+				isPoint = true
+			}
+			for ly := ly0; ly < ly1; ly++ {
+				py := float64(bounds.Min.Y+ly) + 0.5
+				rowOff := ly * bw
+				for lx := lx0; lx < lx1; lx++ {
+					if mask[rowOff+lx] == 255 {
+						continue
+					}
+					px := float64(bounds.Min.X+lx) + 0.5
+					var d2 float64
+					if isPoint {
+						ex, ey := px-ax0, py-ay0
+						d2 = ex*ex + ey*ey
+					} else {
+						t := clamp01(((px-ax0)*dx + (py-ay0)*dy) / l2)
+						ex, ey := px-(ax0+t*dx), py-(ay0+t*dy)
+						d2 = ex*ex + ey*ey
+					}
+					if d2 >= maxR2 {
+						continue
+					}
+					cov := clamp01(maxR - math.Sqrt(d2))
+					c8 := uint8(math.Round(cov * 255.0))
+					if c8 > mask[rowOff+lx] {
+						mask[rowOff+lx] = c8
+					}
+				}
+			}
+		}
+
+		if len(brushPts) == 1 {
+			stampSeg(brushPts[0][0], brushPts[0][1], brushPts[0][0], brushPts[0][1], true)
+			return
+		}
+		for i := 1; i < len(brushPts); i++ {
+			stampSeg(brushPts[i-1][0], brushPts[i-1][1], brushPts[i][0], brushPts[i][1], false)
+		}
+	})
+	return mask
 }
 
 // RenderMosaicBase computes the shape-masked privacy mosaic patch (Rect / Ellipse / Brush ×
@@ -1454,50 +1539,64 @@ func RenderMosaicBase(src *image.NRGBA, crop CropRect, ann Annotation) (*image.N
 	ellRY := math.Max(halfH, 0.5)
 	ellMinR := math.Min(ellRX, ellRY)
 
-	for ly := 0; ly < bh; ly++ {
-		py := float64(bounds.Min.Y+ly) + 0.5
-		fRow := ly * filtered.Stride
-		pRow := ly * patch.Stride
-		sRow := (bounds.Min.Y+ly-sb.Min.Y)*src.Stride + (bounds.Min.X-sb.Min.X)*4
-		for lx := 0; lx < bw; lx++ {
-			px := float64(bounds.Min.X+lx) + 0.5
-			var mask float64
-			switch ann.MosaicShape {
-			case MosaicShapeEllipse:
-				d := math.Hypot((px-cx)/ellRX, (py-cy)/ellRY)
-				mask = clamp01((1.0-d)*ellMinR + 0.5)
-			case MosaicShapeBrush:
-				minD := math.MaxFloat64
-				if len(brushPts) == 1 {
-					minD = math.Hypot(px-brushPts[0][0], py-brushPts[0][1])
-				} else {
-					for i := 1; i < len(brushPts); i++ {
-						d := segDistF64(px, py, brushPts[i-1][0], brushPts[i-1][1], brushPts[i][0], brushPts[i][1])
-						if d < minD {
-							minD = d
-						}
+	if ann.MosaicShape == MosaicShapeBrush {
+		brushMask := rasterizeBrushMask(brushPts, brushRadius, bounds)
+		parallelExportRows(bw, bh, func(y0, y1 int) {
+			for ly := y0; ly < y1; ly++ {
+				mRow := ly * bw
+				fRow := ly * filtered.Stride
+				pRow := ly * patch.Stride
+				sRow := (bounds.Min.Y+ly-sb.Min.Y)*src.Stride + (bounds.Min.X-sb.Min.X)*4
+				for lx := 0; lx < bw; lx++ {
+					m8 := brushMask[mRow+lx]
+					if m8 == 0 {
+						continue
 					}
+					fo := fRow + lx*4
+					po := pRow + lx*4
+					so := sRow + lx*4
+					patch.Pix[po+0] = filtered.Pix[fo+0]
+					patch.Pix[po+1] = filtered.Pix[fo+1]
+					patch.Pix[po+2] = filtered.Pix[fo+2]
+					patch.Pix[po+3] = uint8((uint32(src.Pix[so+3])*uint32(m8) + 127) / 255)
 				}
-				mask = clamp01(brushRadius + 0.5 - minD)
-			default: // MosaicShapeRect (rounded rect SDF)
-				qx := math.Abs(px-cx) - (halfW - rectRad)
-				qy := math.Abs(py-cy) - (halfH - rectRad)
-				sdf := math.Hypot(math.Max(qx, 0), math.Max(qy, 0)) + math.Min(math.Max(qx, qy), 0) - rectRad
-				mask = clamp01(0.5 - sdf)
 			}
-			if mask <= 1e-4 {
-				continue
-			}
-			fo := fRow + lx*4
-			po := pRow + lx*4
-			so := sRow + lx*4
-			srcA := float64(src.Pix[so+3])
-			patch.Pix[po+0] = filtered.Pix[fo+0]
-			patch.Pix[po+1] = filtered.Pix[fo+1]
-			patch.Pix[po+2] = filtered.Pix[fo+2]
-			patch.Pix[po+3] = uint8(math.Round(srcA * mask))
-		}
+		})
+		return patch, bounds
 	}
+
+	parallelExportRows(bw, bh, func(y0, y1 int) {
+		for ly := y0; ly < y1; ly++ {
+			py := float64(bounds.Min.Y+ly) + 0.5
+			fRow := ly * filtered.Stride
+			pRow := ly * patch.Stride
+			sRow := (bounds.Min.Y+ly-sb.Min.Y)*src.Stride + (bounds.Min.X-sb.Min.X)*4
+			for lx := 0; lx < bw; lx++ {
+				px := float64(bounds.Min.X+lx) + 0.5
+				var mask float64
+				if ann.MosaicShape == MosaicShapeEllipse {
+					d := math.Hypot((px-cx)/ellRX, (py-cy)/ellRY)
+					mask = clamp01((1.0-d)*ellMinR + 0.5)
+				} else {
+					qx := math.Abs(px-cx) - (halfW - rectRad)
+					qy := math.Abs(py-cy) - (halfH - rectRad)
+					sdf := math.Hypot(math.Max(qx, 0), math.Max(qy, 0)) + math.Min(math.Max(qx, qy), 0) - rectRad
+					mask = clamp01(0.5 - sdf)
+				}
+				if mask <= 1e-4 {
+					continue
+				}
+				fo := fRow + lx*4
+				po := pRow + lx*4
+				so := sRow + lx*4
+				srcA := float64(src.Pix[so+3])
+				patch.Pix[po+0] = filtered.Pix[fo+0]
+				patch.Pix[po+1] = filtered.Pix[fo+1]
+				patch.Pix[po+2] = filtered.Pix[fo+2]
+				patch.Pix[po+3] = uint8(math.Round(srcA * mask))
+			}
+		}
+	})
 	return patch, bounds
 }
 

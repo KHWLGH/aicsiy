@@ -1,8 +1,10 @@
 package radiance
 
 import (
+	"bytes"
 	"encoding/binary"
 	"image"
+	"image/color"
 	"math"
 	"sync"
 )
@@ -21,6 +23,7 @@ type ICCLUT struct {
 	//   - For mAB: ACurves -> CLUT -> MCurves -> Matrix -> BCurves
 	//   - For mBA: BCurves -> Matrix -> MCurves -> CLUT -> ACurves
 	IsV4      bool
+	IsV2Lab16 bool // True ONLY for ICC v2 16-bit mft2 (lut16Type); false for 8-bit mft1 and v4 mAB/mBA
 	IsBToA    bool
 	InCurves  [][]float64 // mft1/2 input tables OR v4 A-curves
 	MidCurves [][]float64 // v4 M-curves
@@ -320,7 +323,7 @@ func parseMFT2(b []byte) (*ICCLUT, bool) {
 	if (inCh != 3 && inCh != 4) || outCh != 3 || grid < 2 || grid > 65 || inEnt < 2 || inEnt > 4096 || outEnt < 2 || outEnt > 4096 {
 		return nil, false
 	}
-	l := &ICCLUT{InCh: inCh, OutCh: outCh}
+	l := &ICCLUT{InCh: inCh, OutCh: outCh, IsV2Lab16: true}
 	for i := 0; i < inCh; i++ {
 		l.GridPts[i] = grid
 	}
@@ -477,6 +480,9 @@ func parseCurveSequence(b []byte, count int) ([][]float64, bool) {
 		switch tag {
 		case "curv":
 			cnt := int(binary.BigEndian.Uint32(b[pos+8 : pos+12]))
+			if cnt < 0 || cnt > (len(b)-pos-12)/2 {
+				return nil, false
+			}
 			sz = 12 + cnt*2
 		case "para":
 			fnType := int(binary.BigEndian.Uint16(b[pos+8 : pos+10]))
@@ -491,7 +497,7 @@ func parseCurveSequence(b []byte, count int) ([][]float64, bool) {
 		if pos+sz > len(b) {
 			return nil, false
 		}
-		trc, ok := parseICCTRC(b[pos : pos+sz])
+		trc, ok := parseICCTRCWithMode(b[pos:pos+sz], false)
 		if !ok {
 			return nil, false
 		}
@@ -509,35 +515,36 @@ func parseCurveSequence(b []byte, count int) ([][]float64, bool) {
 // ICC PCS XYZ encoding scales [0..1.99997] into [0..1] (u1Fixed15: value * 65535 / 32768).
 const iccXYZMax = 65535.0 / 32768.0
 
-func pcsToXYZD50(pcs string, v [3]float64, isV4 bool) [3]float64 {
+func pcsToXYZD50(pcs string, v [3]float64, isV2Lab16 bool) [3]float64 {
 	if pcs == "Lab " {
 		var L, a, b float64
-		if isV4 {
-			L = v[0] * 100.0
-			a = v[1]*255.0 - 128.0
-			b = v[2]*255.0 - 128.0
-		} else {
-			// ICC v2 16-bit Lab encoding: L = 0..100*(65535/65280), a/b = -128..+127.996
+		if isV2Lab16 {
+			// ICC v2 16-bit Lab (mft2) encoding: L = 0..100*(65535/65280), a/b = -128..+127.996
 			L = v[0] * (100.0 * 65535.0 / 65280.0)
 			a = v[1]*(255.0*65535.0/65280.0) - 128.0
 			b = v[2]*(255.0*65535.0/65280.0) - 128.0
+		} else {
+			// ICC v2 8-bit Lab (mft1) and ICC v4 (mAB/mBA): L = 0..100, a/b = -128..+127
+			L = v[0] * 100.0
+			a = v[1]*255.0 - 128.0
+			b = v[2]*255.0 - 128.0
 		}
 		return labToXYZD50(L, a, b)
 	}
 	return [3]float64{v[0] * iccXYZMax, v[1] * iccXYZMax, v[2] * iccXYZMax}
 }
 
-func xyzD50ToPCS(pcs string, xyz [3]float64, isV4 bool) [3]float64 {
+func xyzD50ToPCS(pcs string, xyz [3]float64, isV2Lab16 bool) [3]float64 {
 	if pcs == "Lab " {
 		L, a, b := xyzD50ToLab(xyz)
-		if isV4 {
-			return [3]float64{clamp01F(L / 100.0), clamp01F((a + 128.0) / 255.0), clamp01F((b + 128.0) / 255.0)}
+		if isV2Lab16 {
+			return [3]float64{
+				clamp01F(L / (100.0 * 65535.0 / 65280.0)),
+				clamp01F((a + 128.0) / (255.0 * 65535.0 / 65280.0)),
+				clamp01F((b + 128.0) / (255.0 * 65535.0 / 65280.0)),
+			}
 		}
-		return [3]float64{
-			clamp01F(L / (100.0 * 65535.0 / 65280.0)),
-			clamp01F((a + 128.0) / (255.0 * 65535.0 / 65280.0)),
-			clamp01F((b + 128.0) / (255.0 * 65535.0 / 65280.0)),
-		}
+		return [3]float64{clamp01F(L / 100.0), clamp01F((a + 128.0) / 255.0), clamp01F((b + 128.0) / 255.0)}
 	}
 	return [3]float64{
 		clamp01F(xyz[0] / iccXYZMax),
@@ -600,7 +607,7 @@ func (p *ICCProfile) rgbToXYZD50(r, g, b float64) [3]float64 {
 	}
 	if p.A2B0 != nil && p.A2B0.InCh == 3 {
 		pcs := p.A2B0.Eval([4]float64{r, g, b, 0})
-		return pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV4)
+		return pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV2Lab16)
 	}
 	return srgbToXYZD50.mul([3]float64{Linear(r), Linear(g), Linear(b)})
 }
@@ -614,13 +621,13 @@ func (p *ICCProfile) xyzD50ToRGB(xyz [3]float64) [3]float64 {
 	if p.HasMatrix {
 		lin := p.FromXYZD50.mul(xyz)
 		return [3]float64{
-			float64(p.OutLUT[0][int(clamp01F(lin[0])*4096.0+0.5)]) / 255.0,
-			float64(p.OutLUT[1][int(clamp01F(lin[1])*4096.0+0.5)]) / 255.0,
-			float64(p.OutLUT[2][int(clamp01F(lin[2])*4096.0+0.5)]) / 255.0,
+			float64(p.OutLUT[0][outLUTIndex(lin[0])]) / 255.0,
+			float64(p.OutLUT[1][outLUTIndex(lin[1])]) / 255.0,
+			float64(p.OutLUT[2][outLUTIndex(lin[2])]) / 255.0,
 		}
 	}
 	if p.B2A0 != nil && p.B2A0.InCh == 3 {
-		pcs := xyzD50ToPCS(p.PCS, xyz, p.B2A0.IsV4)
+		pcs := xyzD50ToPCS(p.PCS, xyz, p.B2A0.IsV2Lab16)
 		return p.B2A0.Eval([4]float64{pcs[0], pcs[1], pcs[2], 0})
 	}
 	lin := xyzD50ToSRGB.mul(xyz)
@@ -639,9 +646,59 @@ func evalLUT256(lut *[256]float64, x float64) float64 {
 
 const lut3DGrid = 17
 
+type lut3DCacheEntry struct {
+	srcRaw []byte
+	dstRaw []byte
+	srcPtr *ICCProfile
+	dstPtr *ICCProfile
+	xf     *ICCTransform
+}
+
+var (
+	lut3DCacheMu sync.RWMutex
+	lut3DCache   = make(map[[4]uint64]lut3DCacheEntry, 16)
+)
+
+func profileTransformKey(p *ICCProfile) ([2]uint64, []byte) {
+	if p == nil || p.IsSRGB() {
+		return [2]uint64{}, nil
+	}
+	if len(p.Raw) > 0 {
+		return iccCacheKey(p.Raw), p.Raw
+	}
+	return iccCacheKey([]byte("synth:" + p.Description)), nil
+}
+
+func sameCachedProfile(cur *ICCProfile, curRaw []byte, cached *ICCProfile, cachedRaw []byte) bool {
+	if cur == cached {
+		return true
+	}
+	if (cur == nil || cur.IsSRGB()) && (cached == nil || cached.IsSRGB()) {
+		return true
+	}
+	if len(curRaw) > 0 && len(cachedRaw) > 0 {
+		return bytes.Equal(curRaw, cachedRaw)
+	}
+	return false
+}
+
 // buildLUT3DTransform precomputes a cache-friendly 17x17x17 3D RGB LUT for any source/destination
 // ICC pair where at least one side uses an A2B0/B2A0 multi-dimensional LUT profile.
+// Results are cached in a bounded read-only map keyed by (srcHash, dstHash).
 func buildLUT3DTransform(srcICC, dstICC *ICCProfile) *ICCTransform {
+	sk, sRaw := profileTransformKey(srcICC)
+	dk, dRaw := profileTransformKey(dstICC)
+	key := [4]uint64{sk[0], sk[1], dk[0], dk[1]}
+
+	lut3DCacheMu.RLock()
+	if ent, ok := lut3DCache[key]; ok &&
+		sameCachedProfile(srcICC, sRaw, ent.srcPtr, ent.srcRaw) &&
+		sameCachedProfile(dstICC, dRaw, ent.dstPtr, ent.dstRaw) {
+		lut3DCacheMu.RUnlock()
+		return ent.xf
+	}
+	lut3DCacheMu.RUnlock()
+
 	tbl := new([lut3DGrid * lut3DGrid * lut3DGrid][3]uint8)
 	const inv = 1.0 / float64(lut3DGrid-1)
 	for ri := 0; ri < lut3DGrid; ri++ {
@@ -659,7 +716,20 @@ func buildLUT3DTransform(srcICC, dstICC *ICCProfile) *ICCTransform {
 			}
 		}
 	}
-	return &ICCTransform{lut3D: tbl}
+	xf := &ICCTransform{lut3D: tbl}
+	lut3DCacheMu.Lock()
+	if len(lut3DCache) >= 32 {
+		clear(lut3DCache)
+	}
+	lut3DCache[key] = lut3DCacheEntry{
+		srcRaw: sRaw,
+		dstRaw: dRaw,
+		srcPtr: srcICC,
+		dstPtr: dstICC,
+		xf:     xf,
+	}
+	lut3DCacheMu.Unlock()
+	return xf
 }
 
 func (t *ICCTransform) evalLUT3D(r8, g8, b8 uint8) (uint8, uint8, uint8) {
@@ -708,6 +778,8 @@ func ApplyCMYKICC(src *image.CMYK, rawData []byte) (*image.RGBA, string) {
 		return nil, ""
 	}
 	dstProf := EffectiveDisplayICCProfile()
+	dstIsSRGB := dstProf == nil || dstProf.IsSRGB()
+	dstIsMat := !dstIsSRGB && dstProf.HasMatrix
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
@@ -723,11 +795,24 @@ func ApplyCMYKICC(src *image.CMYK, rawData []byte) (*image.RGBA, string) {
 					float64(srow[i+3]) / 255.0,
 				}
 				pcs := p.A2B0.Eval(cmyk)
-				xyz := pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV4)
-				rgb := dstProf.xyzD50ToRGB(xyz)
-				drow[i+0] = uint8(clamp01F(rgb[0])*255.0 + 0.5)
-				drow[i+1] = uint8(clamp01F(rgb[1])*255.0 + 0.5)
-				drow[i+2] = uint8(clamp01F(rgb[2])*255.0 + 0.5)
+				xyz := pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV2Lab16)
+				switch {
+				case dstIsSRGB:
+					lin := xyzD50ToSRGB.mul(xyz)
+					drow[i+0] = srgbEncodeLUT[outLUTIndex(lin[0])]
+					drow[i+1] = srgbEncodeLUT[outLUTIndex(lin[1])]
+					drow[i+2] = srgbEncodeLUT[outLUTIndex(lin[2])]
+				case dstIsMat:
+					lin := dstProf.FromXYZD50.mul(xyz)
+					drow[i+0] = dstProf.OutLUT[0][outLUTIndex(lin[0])]
+					drow[i+1] = dstProf.OutLUT[1][outLUTIndex(lin[1])]
+					drow[i+2] = dstProf.OutLUT[2][outLUTIndex(lin[2])]
+				default:
+					rgb := dstProf.xyzD50ToRGB(xyz)
+					drow[i+0] = uint8(clamp01F(rgb[0])*255.0 + 0.5)
+					drow[i+1] = uint8(clamp01F(rgb[1])*255.0 + 0.5)
+					drow[i+2] = uint8(clamp01F(rgb[2])*255.0 + 0.5)
+				}
 				drow[i+3] = 255
 			}
 		}
@@ -738,6 +823,8 @@ func ApplyCMYKICC(src *image.CMYK, rawData []byte) (*image.RGBA, string) {
 // ConvertImageToSRGB converts an SDR image tagged with iccBytes into standard sRGB when
 // exporting to a format that cannot carry an ICC profile (e.g. AVIF / JXL / BMP) or when
 // ICC preservation is disabled, preventing wide-gamut photos from washing out.
+// 16-bit inputs (*image.NRGBA64, *image.RGBA64, *image.Gray16) return *image.NRGBA64
+// preserving full 16-bit precision.
 func ConvertImageToSRGB(src image.Image, iccBytes []byte) image.Image {
 	if src == nil || len(iccBytes) < 132 {
 		return src
@@ -765,11 +852,11 @@ func ConvertImageToSRGB(src image.Image, iccBytes []byte) image.Image {
 							float64(srow[i+2]) / 255.0,
 							float64(srow[i+3]) / 255.0,
 						})
-						xyz := pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV4)
-						rgb := (*ICCProfile)(nil).xyzD50ToRGB(xyz)
-						drow[i+0] = uint8(clamp01F(rgb[0])*255.0 + 0.5)
-						drow[i+1] = uint8(clamp01F(rgb[1])*255.0 + 0.5)
-						drow[i+2] = uint8(clamp01F(rgb[2])*255.0 + 0.5)
+						xyz := pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV2Lab16)
+						lin := xyzD50ToSRGB.mul(xyz)
+						drow[i+0] = srgbEncodeLUT[outLUTIndex(lin[0])]
+						drow[i+1] = srgbEncodeLUT[outLUTIndex(lin[1])]
+						drow[i+2] = srgbEncodeLUT[outLUTIndex(lin[2])]
 						drow[i+3] = 255
 					}
 				}
@@ -785,7 +872,83 @@ func ConvertImageToSRGB(src image.Image, iccBytes []byte) image.Image {
 	}
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
+
+	// Preserve full 16-bit precision for high-depth inputs.
+	is16Bit := false
+	switch src.(type) {
+	case *image.NRGBA64, *image.RGBA64, *image.Gray16:
+		is16Bit = true
+	default:
+		switch src.ColorModel() {
+		case color.NRGBA64Model, color.RGBA64Model, color.Gray16Model:
+			is16Bit = true
+		}
+	}
+	if is16Bit {
+		out := image.NewNRGBA64(image.Rect(0, 0, w, h))
+		read := StraightSampler(src)
+		useLUT3D := xf.lut3D != nil
+		m := xf.mat
+		m00, m01, m02 := m[0][0], m[0][1], m[0][2]
+		m10, m11, m12 := m[1][0], m[1][1], m[1][2]
+		m20, m21, m22 := m[2][0], m[2][1], m[2][2]
+		inR, inG, inB := &xf.inLUT[0], &xf.inLUT[1], &xf.inLUT[2]
+		const inv65535 = 1.0 / 65535.0
+		runICCRows(h, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := out.Pix[y*out.Stride : y*out.Stride+w*8]
+				sy := b.Min.Y + y
+				for x := 0; x < w; x++ {
+					px := read(b.Min.X+x, sy)
+					r16, g16, b16, a16 := px.R, px.G, px.B, px.A
+					if a16 > 0 {
+						rf, gf, bf := float64(r16)*inv65535, float64(g16)*inv65535, float64(b16)*inv65535
+						var dr, dg, db float64
+						if useLUT3D {
+							xyz := p.rgbToXYZD50(rf, gf, bf)
+							lin := xyzD50ToSRGB.mul(xyz)
+							dr, dg, db = lin[0], lin[1], lin[2]
+						} else {
+							lr := evalLUT256(inR, rf)
+							lg := evalLUT256(inG, gf)
+							lb := evalLUT256(inB, bf)
+							dr = m00*lr + m01*lg + m02*lb
+							dg = m10*lr + m11*lg + m12*lb
+							db = m20*lr + m21*lg + m22*lb
+						}
+						r16 = srgbEncode16(dr)
+						g16 = srgbEncode16(dg)
+						b16 = srgbEncode16(db)
+					}
+					o := x * 8
+					drow[o+0], drow[o+1] = uint8(r16>>8), uint8(r16)
+					drow[o+2], drow[o+3] = uint8(g16>>8), uint8(g16)
+					drow[o+4], drow[o+5] = uint8(b16>>8), uint8(b16)
+					drow[o+6], drow[o+7] = uint8(a16>>8), uint8(a16)
+				}
+			}
+		})
+		return out
+	}
+
 	out := image.NewNRGBA(image.Rect(0, 0, w, h))
+	if nrgba, ok := src.(*image.NRGBA); ok {
+		baseX, baseY := b.Min.X-nrgba.Rect.Min.X, b.Min.Y-nrgba.Rect.Min.Y
+		runICCRows(h, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				srow := nrgba.Pix[(baseY+y)*nrgba.Stride+baseX*4:]
+				drow := out.Pix[y*out.Stride : y*out.Stride+w*4]
+				for o := 0; o < w*4; o += 4 {
+					r8, g8, b8, a8 := srow[o+0], srow[o+1], srow[o+2], srow[o+3]
+					if a8 > 0 {
+						r8, g8, b8 = xf.evalPixel(r8, g8, b8)
+					}
+					drow[o+0], drow[o+1], drow[o+2], drow[o+3] = r8, g8, b8, a8
+				}
+			}
+		})
+		return out
+	}
 	read := StraightSampler(src)
 	runICCRows(h, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {

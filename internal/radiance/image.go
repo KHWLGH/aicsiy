@@ -85,8 +85,39 @@ func Linear(v float64) float64 {
 	return math.Pow((v+0.055)/1.055, 2.4)
 }
 
+func sanitizeHDRF64(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, -1) {
+		return 0
+	}
+	if v > 1e15 {
+		return 1e15
+	}
+	return v
+}
+
+func sanitizeHDRF32(v float32) float32 {
+	if !(v > 0) {
+		return 0
+	}
+	if v > 1e15 {
+		return 1e15
+	}
+	return v
+}
+
+func srgbByteLUTIdx(v float32) int {
+	if !(v > 0) {
+		return 0
+	}
+	if v >= 1 {
+		return 8192
+	}
+	return int(v*8192 + 0.5)
+}
+
 // SDR maps scene-linear sRGB to [0..1] sRGB with a luminance-preserving Reinhard shoulder.
 func SDR(r, g, b float64) (float64, float64, float64) {
+	r, g, b = sanitizeHDRF64(r), sanitizeHDRF64(g), sanitizeHDRF64(b)
 	k := 1 / (1 + max(0, 0.2126*r+0.7152*g+0.0722*b))
 	return Clamp(SRGB(r * k)), Clamp(SRGB(g * k)), Clamp(SRGB(b * k))
 }
@@ -114,20 +145,43 @@ func (im *Image) ToSDRNRGBA() *image.NRGBA {
 	if im == nil || im.W <= 0 || im.H <= 0 {
 		return image.NewNRGBA(image.Rectangle{})
 	}
-	out := image.NewNRGBA(image.Rect(0, 0, im.W, im.H))
-	for y := 0; y < im.H; y++ {
-		drow := out.Pix[y*out.Stride : y*out.Stride+im.W*4]
-		base := y * im.W
-		for x := 0; x < im.W; x++ {
-			r, g, b, a := im.Straight(base + x)
-			r, g, b = SDR(r, g, b)
-			o := x * 4
-			drow[o+0] = uint8(min(max(math.Round(r*255.0), 0), 255))
-			drow[o+1] = uint8(min(max(math.Round(g*255.0), 0), 255))
-			drow[o+2] = uint8(min(max(math.Round(b*255.0), 0), 255))
-			drow[o+3] = uint8(min(max(math.Round(a*255.0), 0), 255))
+	w, h := im.W, im.H
+	out := image.NewNRGBA(image.Rect(0, 0, w, h))
+	lut := srgbByteLUT()
+	hasA := im.A != nil
+	parallelRows(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			drow := out.Pix[y*out.Stride : y*out.Stride+w*4]
+			base := y * w
+			for x := 0; x < w; x++ {
+				i := base + x
+				a := float32(1)
+				if hasA {
+					rawA := im.A[i]
+					if !(rawA > 0) {
+						continue
+					}
+					if rawA < 1 {
+						a = rawA
+					}
+				}
+				invA := 1 / a
+				r := sanitizeHDRF32(im.R[i] * invA)
+				g := sanitizeHDRF32(im.G[i] * invA)
+				b := sanitizeHDRF32(im.B[i] * invA)
+				k := 1 / (1 + 0.2126*r + 0.7152*g + 0.0722*b)
+				o := x * 4
+				drow[o+0] = lut[srgbByteLUTIdx(r*k)]
+				drow[o+1] = lut[srgbByteLUTIdx(g*k)]
+				drow[o+2] = lut[srgbByteLUTIdx(b*k)]
+				if a >= 0.9999 {
+					drow[o+3] = 255
+				} else {
+					drow[o+3] = uint8(a*255 + 0.5)
+				}
+			}
 		}
-	}
+	})
 	return out
 }
 
@@ -231,20 +285,23 @@ func ToSDRRGBA(im *Image) *image.RGBA {
 				i := base + x
 				a := float32(1)
 				if hasA {
-					a = min(max(im.A[i], 0), 1)
-				}
-				if a <= 0 {
-					clear(row[4*x : 4*x+4])
-					continue
+					rawA := im.A[i]
+					if !(rawA > 0) {
+						clear(row[4*x : 4*x+4])
+						continue
+					}
+					if rawA < 1 {
+						a = rawA
+					}
 				}
 				invA := 1 / a
-				r := max(im.R[i]*invA, 0)
-				g := max(im.G[i]*invA, 0)
-				b := max(im.B[i]*invA, 0)
+				r := sanitizeHDRF32(im.R[i] * invA)
+				g := sanitizeHDRF32(im.G[i] * invA)
+				b := sanitizeHDRF32(im.B[i] * invA)
 				k := 1 / (1 + 0.2126*r + 0.7152*g + 0.0722*b)
-				sr := lut[min(int(r*k*8192+0.5), 8192)]
-				sg := lut[min(int(g*k*8192+0.5), 8192)]
-				sb := lut[min(int(b*k*8192+0.5), 8192)]
+				sr := lut[srgbByteLUTIdx(r*k)]
+				sg := lut[srgbByteLUTIdx(g*k)]
+				sb := lut[srgbByteLUTIdx(b*k)]
 				if a >= 0.9999 {
 					row[4*x], row[4*x+1], row[4*x+2], row[4*x+3] = sr, sg, sb, 255
 				} else {
@@ -405,6 +462,23 @@ func StraightSampler(src image.Image) func(int, int) color.NRGBA64 {
 	switch im := src.(type) {
 	case *image.NRGBA64:
 		return im.NRGBA64At
+	case *image.RGBA64:
+		return func(x, y int) color.NRGBA64 {
+			c := im.RGBA64At(x, y)
+			if c.A == 0 {
+				return color.NRGBA64{}
+			}
+			if c.A == 65535 {
+				return color.NRGBA64{R: c.R, G: c.G, B: c.B, A: 65535}
+			}
+			a := uint32(c.A)
+			return color.NRGBA64{
+				R: uint16(min((uint32(c.R)*65535+a/2)/a, 65535)),
+				G: uint16(min((uint32(c.G)*65535+a/2)/a, 65535)),
+				B: uint16(min((uint32(c.B)*65535+a/2)/a, 65535)),
+				A: c.A,
+			}
+		}
 	case *image.NRGBA:
 		return func(x, y int) color.NRGBA64 {
 			c := im.NRGBAAt(x, y)

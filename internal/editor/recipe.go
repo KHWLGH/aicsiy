@@ -667,28 +667,45 @@ func (r Recipe) EffectiveCropBase() CropRect {
 	return b
 }
 
-// RotateCW90 rotates both CropBase and Crop 90 degrees clockwise.
+func negNonZero(v float64) float64 {
+	if v == 0 {
+		return 0
+	}
+	return -v
+}
+
+// RotateCW90 rotates both CropBase and Crop 90 degrees clockwise, maintaining the
+// D4 identity R_{+90} ∘ F_{H,V} = F_{V,H} ∘ R_{+90} and rotating perspective axes.
 func (r *Recipe) RotateCW90() {
+	r.FlipH, r.FlipV = r.FlipV, r.FlipH
+	r.PerspectiveV, r.PerspectiveH = r.PerspectiveH, negNonZero(r.PerspectiveV)
 	r.CropBase = r.EffectiveCropBase().RotateCW()
 	r.Crop = r.Crop.RotateCW()
 }
 
-// RotateCCW90 rotates both CropBase and Crop 90 degrees counter-clockwise.
+// RotateCCW90 rotates both CropBase and Crop 90 degrees counter-clockwise, maintaining
+// R_{-90} ∘ F_{H,V} = F_{V,H} ∘ R_{-90} and rotating perspective axes.
 func (r *Recipe) RotateCCW90() {
+	r.FlipH, r.FlipV = r.FlipV, r.FlipH
+	r.PerspectiveV, r.PerspectiveH = negNonZero(r.PerspectiveH), r.PerspectiveV
 	r.CropBase = r.EffectiveCropBase().RotateCCW()
 	r.Crop = r.Crop.RotateCCW()
 }
 
-// ToggleFlipH mirrors horizontally and synchronizes both CropBase and Crop.
+// ToggleFlipH mirrors horizontally and synchronizes CropBase, Crop, StraightenDeg, and PerspectiveH.
 func (r *Recipe) ToggleFlipH() {
 	r.FlipH = !r.FlipH
+	r.StraightenDeg = negNonZero(r.StraightenDeg)
+	r.PerspectiveH = negNonZero(r.PerspectiveH)
 	r.CropBase = r.EffectiveCropBase().FlipHoriz()
 	r.Crop = r.Crop.FlipHoriz()
 }
 
-// ToggleFlipV mirrors vertically and synchronizes both CropBase and Crop.
+// ToggleFlipV mirrors vertically and synchronizes CropBase, Crop, StraightenDeg, and PerspectiveV.
 func (r *Recipe) ToggleFlipV() {
 	r.FlipV = !r.FlipV
+	r.StraightenDeg = negNonZero(r.StraightenDeg)
+	r.PerspectiveV = negNonZero(r.PerspectiveV)
 	r.CropBase = r.EffectiveCropBase().FlipVert()
 	r.Crop = r.Crop.FlipVert()
 }
