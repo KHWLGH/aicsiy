@@ -42,16 +42,22 @@ func (e *Entry) markPromotedLocked() {
 // DecodeFunc decodes a file path into an Asset. Defaults to decoder.Decode.
 type DecodeFunc func(ctx context.Context, path string) (*decoder.Asset, error)
 
-// RingCache maintains a sliding [i-radius, i+radius] GPU-ready prefetch pool.
-// The active primary slot (targetPaths[0]) always executes immediately on an uncontended
-// fast lane before neighbor prefetches (+1, -1, +2, -2) consume worker slots.
+// DefaultMaxCacheBytes caps total RingCache retained memory safely beneath GOMEMLIMIT (1.5 GiB).
+const DefaultMaxCacheBytes int64 = 512 << 20
+
+// RingCache maintains a sliding [i-radius, i+radius] GPU-ready prefetch pool bounded by both
+// slot count and an adaptive byte budget. The active primary slot (targetPaths[0]) runs on a
+// dedicated bounded fast lane so rapid scrubbing never spawns unbounded concurrent decodes.
 type RingCache struct {
-	mu          sync.Mutex
-	radius      int
-	previewGate chan struct{}
-	preview     DecodeFunc
-	decode      DecodeFunc
-	onReady     func(path string)
+	mu             sync.Mutex
+	radius         int
+	maxBytes       int64
+	windowOrder    []string
+	previewGate    chan struct{}
+	primarySem     chan struct{}
+	preview        DecodeFunc
+	decode         DecodeFunc
+	onReady        func(path string)
 	sem            chan struct{}
 	entries        map[string]*Entry
 	evicted        []*decoder.Asset
@@ -78,11 +84,73 @@ func NewRingCache(radius, maxWorkers int, decode DecodeFunc, onReady func(path s
 	return &RingCache{
 		preview:     first,
 		previewGate: make(chan struct{}, 1),
+		primarySem:  make(chan struct{}, 2),
 		radius:      radius,
+		maxBytes:    DefaultMaxCacheBytes,
 		decode:      decode,
 		onReady:     onReady,
 		sem:         make(chan struct{}, maxWorkers),
 		entries:     make(map[string]*Entry, 2*radius+2),
+	}
+}
+
+// SetMaxBytes updates the soft byte budget enforced across cached neighbor slots (<=0 disables the byte cap).
+func (rc *RingCache) SetMaxBytes(limit int64) {
+	rc.mu.Lock()
+	rc.maxBytes = limit
+	rc.enforceByteBudgetLocked()
+	rc.mu.Unlock()
+}
+
+// TotalBytes returns the estimated bytes currently held across all ready/preview entries.
+func (rc *RingCache) TotalBytes() int64 {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	return rc.totalBytesLocked()
+}
+
+func (rc *RingCache) totalBytesLocked() int64 {
+	var total int64
+	for _, ent := range rc.entries {
+		if ent.Asset != nil {
+			total += ent.Asset.EstimatedBytes()
+		}
+	}
+	return total
+}
+
+// enforceByteBudgetLocked trims lowest-priority cached neighbors whenever total retained bytes
+// exceed maxBytes, always preserving the active primary slot (windowOrder[0]).
+func (rc *RingCache) enforceByteBudgetLocked() {
+	if rc.maxBytes <= 0 || len(rc.entries) <= 1 {
+		return
+	}
+	total := rc.totalBytesLocked()
+	if total <= rc.maxBytes {
+		return
+	}
+	primary := ""
+	if len(rc.windowOrder) > 0 {
+		primary = rc.windowOrder[0]
+	}
+	// Evict in reverse window priority order (furthest neighbor first).
+	for i := len(rc.windowOrder) - 1; i >= 1 && total > rc.maxBytes; i-- {
+		p := rc.windowOrder[i]
+		if p == "" || p == primary {
+			continue
+		}
+		if ent, ok := rc.entries[p]; ok {
+			if ent.cancel != nil {
+				ent.cancel()
+				ent.cancel = nil
+			}
+			if ent.Asset != nil {
+				total -= ent.Asset.EstimatedBytes()
+				rc.evicted = append(rc.evicted, ent.Asset)
+				ent.Asset = nil
+			}
+			delete(rc.entries, p)
+		}
 	}
 }
 
@@ -117,6 +185,12 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 	var neighborTasks []pendingTask
 
 	rc.mu.Lock()
+	rc.windowOrder = rc.windowOrder[:0]
+	for _, p := range targetPaths {
+		if p != "" {
+			rc.windowOrder = append(rc.windowOrder, p)
+		}
+	}
 	for p, entry := range rc.entries {
 		if !keep[p] {
 			if entry.cancel != nil {
@@ -129,6 +203,7 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 			delete(rc.entries, p)
 		}
 	}
+	rc.enforceByteBudgetLocked()
 
 	var primaryDone <-chan struct{}
 	if primaryPath != "" {
@@ -162,8 +237,13 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 
 	var prevStarted <-chan struct{}
 	neighborOrder := 0
+	budgetAlreadyFull := rc.maxBytes > 0 && rc.totalBytesLocked() >= rc.maxBytes
 	for _, p := range targetPaths {
 		if p == "" || p == primaryPath {
+			continue
+		}
+		if budgetAlreadyFull {
+			// Already at/over byte budget with higher-priority slots; skip spawning low-priority neighbors.
 			continue
 		}
 		if rc.SkipBackground != nil && rc.SkipBackground(p) {
@@ -320,6 +400,17 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, waitCh, prevS
 		case rc.sem <- struct{}{}:
 			defer func() { <-rc.sem }()
 		case <-target.promote:
+			isPrimary = true
+		case <-ctx.Done():
+			return
+		}
+	}
+	if isPrimary {
+		// Bounded primary fast-lane (2 slots): immediate 0ms launch on single-step switching while
+		// preventing unbounded CPU/RAM pileups when holding Left/Right across dozens of heavy images.
+		select {
+		case rc.primarySem <- struct{}{}:
+			defer func() { <-rc.primarySem }()
 		case <-ctx.Done():
 			return
 		}
@@ -355,6 +446,7 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, waitCh, prevS
 	} else {
 		entry.State = StateReady
 		entry.Asset = asset
+		rc.enforceByteBudgetLocked()
 	}
 	cb := rc.onReady
 	rc.mu.Unlock()

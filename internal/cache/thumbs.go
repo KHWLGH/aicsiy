@@ -5,18 +5,22 @@ import (
 	"image"
 	"runtime"
 	"sync"
+	"time"
 
 	"aicsiy/internal/decoder"
 
 	"github.com/egoist/mygo/ui"
 )
 
+const cloudSkipRecheckInterval = 5 * time.Second
+
 type thumbEntry struct {
-	img     *image.NRGBA
-	bmp     *ui.Bitmap
-	loading bool
-	failed  bool
-	cancel  context.CancelFunc
+	img            *image.NRGBA
+	bmp            *ui.Bitmap
+	loading        bool
+	failed         bool
+	cloudSkippedAt time.Time
+	cancel         context.CancelFunc
 }
 
 // ThumbStore asynchronously loads lightweight thumbnails for the bottom folder filmstrip
@@ -60,7 +64,9 @@ func (ts *ThumbStore) Seed(path string, thumb *image.NRGBA) {
 			e.img = thumb
 			e.loading = false
 			e.failed = false
+			e.cloudSkippedAt = time.Time{}
 		}
+		ts.touchLRULocked(path)
 		return
 	}
 	ts.evictIfNeededLocked()
@@ -76,6 +82,7 @@ func (ts *ThumbStore) Image(path string) *image.NRGBA {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	if e, ok := ts.entries[path]; ok {
+		ts.touchLRULocked(path)
 		return e.img
 	}
 	return nil
@@ -105,6 +112,7 @@ func (ts *ThumbStore) PeekBitmap(path string) *ui.Bitmap {
 	if !ok {
 		return nil
 	}
+	ts.touchLRULocked(path)
 	if e.bmp != nil {
 		return e.bmp
 	}
@@ -124,24 +132,43 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 	ts.mu.Lock()
 	e, ok := ts.entries[path]
 	if ok {
-		if e.bmp != nil {
+		// If a previously cloud-only placeholder cooled down, re-check whether OneDrive hydrated it!
+		if !e.cloudSkippedAt.IsZero() && e.img == nil && !e.loading {
+			if time.Since(e.cloudSkippedAt) < cloudSkipRecheckInterval {
+				ts.mu.Unlock()
+				return nil
+			}
+			if ts.SkipBackground != nil && ts.SkipBackground(path) {
+				e.cloudSkippedAt = time.Now()
+				ts.mu.Unlock()
+				return nil
+			}
+			// File is now locally hydrated -> promote to normal thumbnail decode.
+			e.cloudSkippedAt = time.Time{}
+			delete(ts.entries, path)
+			ts.removeFromOrderLocked(path)
+		} else {
+			ts.touchLRULocked(path)
+			if e.bmp != nil {
+				ts.mu.Unlock()
+				return e.bmp
+			}
+			if e.img != nil {
+				e.bmp = ui.NewBitmap(e.img)
+				bmp := e.bmp
+				ts.mu.Unlock()
+				return bmp
+			}
 			ts.mu.Unlock()
-			return e.bmp
+			return nil
 		}
-		if e.img != nil {
-			e.bmp = ui.NewBitmap(e.img)
-			bmp := e.bmp
-			ts.mu.Unlock()
-			return bmp
-		}
-		ts.mu.Unlock()
-		return nil
 	}
 
 	if ts.SkipBackground != nil && ts.SkipBackground(path) {
-		// Record a non-loading placeholder slot so Gallery/Filmstrip never triggers mass OneDrive downloads.
+		// Record a TTL-bounded placeholder slot so Gallery/Filmstrip never triggers mass OneDrive downloads,
+		// while still recovering automatically once the user hydrates the file locally.
 		ts.evictIfNeededLocked()
-		ts.entries[path] = &thumbEntry{}
+		ts.entries[path] = &thumbEntry{cloudSkippedAt: time.Now()}
 		ts.order = append(ts.order, path)
 		ts.mu.Unlock()
 		return nil
@@ -187,6 +214,29 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 	}(path, ctx, entry)
 
 	return nil
+}
+
+func (ts *ThumbStore) touchLRULocked(path string) {
+	n := len(ts.order)
+	if n <= 1 || ts.order[n-1] == path {
+		return
+	}
+	for i := n - 2; i >= 0; i-- {
+		if ts.order[i] == path {
+			copy(ts.order[i:], ts.order[i+1:])
+			ts.order[n-1] = path
+			return
+		}
+	}
+}
+
+func (ts *ThumbStore) removeFromOrderLocked(path string) {
+	for i, p := range ts.order {
+		if p == path {
+			ts.order = append(ts.order[:i], ts.order[i+1:]...)
+			return
+		}
+	}
 }
 
 func (ts *ThumbStore) evictIfNeededLocked() {

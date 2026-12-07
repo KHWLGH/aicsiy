@@ -789,6 +789,9 @@ func decodeSVG(path string, data []byte, size int64) (*Asset, error) {
 }
 
 func decodeAnimatedGIF(path string, data []byte, size int64) (*Asset, error) {
+	if err := checkImageConfigBounds(data); err != nil {
+		return nil, err
+	}
 	dec, err := ui.NewGIFDecoder(data)
 	if err != nil {
 		return decodeStandardBitmap(path, FormatGIF, data, size)
@@ -797,7 +800,7 @@ func decodeAnimatedGIF(path string, data []byte, size int64) (*Asset, error) {
 	if err != nil {
 		return nil, err
 	}
-	wrapped := WrapStreamAnimDecoder(dec, max(frameBudget(cfg), 24))
+	wrapped := WrapStreamAnimDecoder(dec, max(frameBudget(cfg), 2))
 	var thumb, preview *image.NRGBA
 	bitDepth, hasAlpha, channels := 8, true, 4
 	if ins, ok := wrapped.(AnimInspector); ok && ins.FrameCount() > 0 {
@@ -832,6 +835,9 @@ func decodeAnimatedGIF(path string, data []byte, size int64) (*Asset, error) {
 }
 
 func decodeAnimatedPNG(path string, data []byte, size int64) (*Asset, error) {
+	if err := checkImageConfigBounds(data); err != nil {
+		return nil, err
+	}
 	dec, err := ui.NewAPNGDecoder(data)
 	if err != nil {
 		return decodeStandardBitmap(path, FormatPNG, data, size)
@@ -840,7 +846,7 @@ func decodeAnimatedPNG(path string, data []byte, size int64) (*Asset, error) {
 	if err != nil {
 		return nil, err
 	}
-	wrapped := WrapStreamAnimDecoder(dec, max(frameBudget(cfg), 24))
+	wrapped := WrapStreamAnimDecoder(dec, max(frameBudget(cfg), 2))
 	var thumb, preview *image.NRGBA
 	bitDepth, hasAlpha, channels := 8, true, 4
 	if ins, ok := wrapped.(AnimInspector); ok && ins.FrameCount() > 0 {

@@ -130,6 +130,14 @@ func (ms *MetaStore) Get(path string, thumb image.Image) MetaRecord {
 		rec = &MetaRecord{}
 		ms.records[path] = rec
 		ms.order = append(ms.order, path)
+	} else {
+		// True LRU touch: move accessed entry to tail so hot items stay cached.
+		if n := len(ms.order); n > 1 && ms.order[n-1] != path {
+			if idx := slices.Index(ms.order, path); idx >= 0 {
+				copy(ms.order[idx:], ms.order[idx+1:])
+				ms.order[n-1] = path
+			}
+		}
 	}
 	needMeta := !rec.MetaDone
 	needPal := !rec.PalDone && thumb != nil

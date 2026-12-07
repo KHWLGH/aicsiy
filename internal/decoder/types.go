@@ -281,7 +281,64 @@ func (a *Asset) MarkDisplayed() {
 	}
 }
 
-// Close releases active resources (such as an animated VideoPlayer or oversized tile buffer) on eviction.
+// EstimatedBytes returns a conservative estimate of CPU/GPU pixel bytes retained by this Asset
+// so RingCache can enforce a deterministic memory budget under GOMEMLIMIT.
+func (a *Asset) EstimatedBytes() int64 {
+	if a == nil {
+		return 0
+	}
+	var total int64
+	if a.base != nil {
+		total += int64(len(a.base.Pix))
+	} else if a.Bitmap != nil {
+		bw, bh := a.Bitmap.Size()
+		if bw > 0 && bh > 0 {
+			total += int64(bw) * int64(bh) * 4
+		}
+	}
+	for _, lvl := range a.levels {
+		if lvl != nil {
+			total += int64(len(lvl.Pix))
+		}
+	}
+	if a.fullRaster != nil {
+		total += int64(len(a.fullRaster.Pix))
+	}
+	if a.Linear != nil {
+		total += int64(a.Linear.W) * int64(a.Linear.H) * 16
+	}
+	if a.wideSource != nil {
+		b := a.wideSource.Bounds()
+		total += int64(b.Dx()) * int64(b.Dy()) * 8
+	}
+	if a.Thumb != nil {
+		total += int64(len(a.Thumb.Pix))
+	}
+	if a.Preview != nil {
+		total += int64(len(a.Preview.Pix))
+	}
+	if a.GainMap != nil && a.GainMap.Image != nil {
+		b := a.GainMap.Image.Bounds()
+		total += int64(b.Dx()) * int64(b.Dy()) * 4
+	}
+	total += int64(len(a.svgData))
+	for _, pd := range a.PageDatas {
+		total += int64(len(pd))
+	}
+	if a.AnimDecoder != nil && total == 0 && a.Width > 0 && a.Height > 0 {
+		frames := 4
+		if ins := a.AnimInfo(); ins != nil && ins.FrameCount() > 0 {
+			frames = min(ins.FrameCount(), 64)
+		}
+		total += int64(a.Width) * int64(a.Height) * 4 * int64(frames)
+	}
+	if total == 0 && a.Width > 0 && a.Height > 0 {
+		total = int64(a.Width) * int64(a.Height) * 4
+	}
+	return total
+}
+
+// Close releases active resources (such as an animated VideoPlayer, pixel pyramids, and oversized tile buffers) on eviction.
 // Must be called on the main UI thread if Player != nil.
 func (a *Asset) Close() {
 	if a == nil {
@@ -291,7 +348,26 @@ func (a *Asset) Close() {
 		a.Player.Close()
 		a.Player = nil
 	}
+	if a.Bitmap != nil {
+		a.Bitmap.ReleasePixels()
+	}
+	a.base = nil
+	a.levels = nil
+	a.levelBitmaps = nil
+	a.wideSource = nil
+	a.Linear = nil
+	a.floatLevels = nil
+	a.rawCICP = nil
+	a.GradeProxy = nil
+	a.GainMap = nil
+	a.svgData = nil
+	a.svgTiles = nil
+	a.tileOrder = nil
+	a.svgLevel = nil
 	a.fullRaster = nil
 	a.rasterTiles = nil
 	a.rasterOrder = nil
+	a.loadPage = nil
+	a.PageDatas = nil
+	a.animSnapBmp = nil
 }

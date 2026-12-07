@@ -2,6 +2,8 @@ package cache
 
 import (
 	"context"
+	"fmt"
+	"image"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -138,5 +140,93 @@ func TestRingCacheSkipBackgroundCloudPlaceholders(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for primary cloud placeholder decode")
+	}
+}
+
+func TestRingCacheByteBudgetAndPrimaryThrottle(t *testing.T) {
+	// 1. Byte budget evicts lowest-priority neighbors while always retaining primary slot [0].
+	done := make(chan string, 8)
+	rc := NewRingCache(2, 1, func(ctx context.Context, path string) (*decoder.Asset, error) {
+		// 1000x1000 * 4 = 4MB per asset
+		return &decoder.Asset{Path: path, Width: 1000, Height: 1000}, nil
+	}, func(p string) { done <- p })
+	rc.SetMaxBytes(9 << 20) // Budget fits at most 2 assets (~8MB)
+
+	rc.SyncWindow([]string{"a0.png", "a1.png", "a2.png", "a3.png"})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if st0, _, _ := rc.Get("a0.png"); st0 == StateReady {
+			if st1, _, _ := rc.Get("a1.png"); st1 == StateReady {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(60 * time.Millisecond)
+	if rc.TotalBytes() > 9<<20 {
+		t.Fatalf("RingCache exceeded 9MB byte budget: %d bytes", rc.TotalBytes())
+	}
+	if st0, _, _ := rc.Get("a0.png"); st0 != StateReady {
+		t.Fatalf("primary a0.png must stay cached under byte budget, got state=%v", st0)
+	}
+
+	// 2. Rapid primary scrubbing must be bounded to <= 2 concurrent primary decodes.
+	var active, peak atomic.Int32
+	rc2 := NewRingCache(0, 1, func(ctx context.Context, path string) (*decoder.Asset, error) {
+		cur := active.Add(1)
+		for {
+			old := peak.Load()
+			if cur <= old || peak.CompareAndSwap(old, cur) {
+				break
+			}
+		}
+		defer active.Add(-1)
+		time.Sleep(30 * time.Millisecond)
+		return &decoder.Asset{Path: path, Width: 32, Height: 32}, nil
+	}, nil)
+	for i := 0; i < 12; i++ {
+		rc2.SyncWindow([]string{fmt.Sprintf("scrub_%d.png", i)})
+	}
+	time.Sleep(150 * time.Millisecond)
+	if p := peak.Load(); p > 2 {
+		t.Fatalf("expected bounded primary scrubbing concurrency <= 2, got peak=%d", p)
+	}
+}
+
+func TestThumbStoreLRUAndCloudPlaceholderRecovery(t *testing.T) {
+	ts := NewThumbStore(12, nil)
+	mk := func() *image.NRGBA { return image.NewNRGBA(image.Rect(0, 0, 8, 8)) }
+	for i := 0; i < 12; i++ {
+		ts.Seed(fmt.Sprintf("t%02d.png", i), mk())
+	}
+	// Touch t00 so it moves to MRU tail; inserting t12 must evict t01 (LRU), NOT t00!
+	if ts.Image("t00.png") == nil {
+		t.Fatal("expected t00.png in ThumbStore")
+	}
+	ts.Seed("t12.png", mk())
+	if ts.Image("t00.png") == nil {
+		t.Fatal("LRU touch should have preserved hot entry t00.png")
+	}
+	if ts.Image("t01.png") != nil {
+		t.Fatal("expected cold LRU entry t01.png to be evicted")
+	}
+
+	// Cloud placeholder TTL recovery: once SkipBackground flips false after cooldown, Bitmap re-attempts!
+	isCloud := true
+	ts2 := NewThumbStore(12, nil)
+	ts2.SkipBackground = func(string) bool { return isCloud }
+	if bmp := ts2.Bitmap("cloud.png"); bmp != nil {
+		t.Fatal("expected nil for cloud placeholder")
+	}
+	ts2.mu.Lock()
+	ts2.entries["cloud.png"].cloudSkippedAt = time.Now().Add(-cloudSkipRecheckInterval - time.Second)
+	ts2.mu.Unlock()
+	isCloud = false
+	_ = ts2.Bitmap("cloud.png")
+	ts2.mu.Lock()
+	ent := ts2.entries["cloud.png"]
+	ts2.mu.Unlock()
+	if ent == nil || (!ent.loading && !ent.failed && ent.img == nil) {
+		t.Fatalf("expected hydrated cloud file to leave placeholder state and start decoding, got %+v", ent)
 	}
 }
