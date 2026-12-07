@@ -291,7 +291,11 @@ func (p *Playlist) Open(target string) (string, error) {
 	}
 
 	items := make([]fileSortEntry, 0, len(entries))
-	meta := make(map[string]fileMeta, len(entries))
+	needStat := p.sortMode == SortByModTime || p.sortMode == SortBySize
+	var meta map[string]fileMeta
+	if needStat {
+		meta = make(map[string]fileMeta, len(entries))
+	}
 	selectedBase := filepath.Base(selected)
 	selectedFound := false
 	dirPrefix := dir
@@ -315,10 +319,12 @@ func (p *Playlist) Open(target string) (string, error) {
 				base: name,
 				ext:  strings.ToLower(filepath.Ext(name)),
 			}
-			if fi, err := e.Info(); err == nil {
-				it.modUnix = fi.ModTime().UnixNano()
-				it.size = fi.Size()
-				meta[full] = fileMeta{modUnix: it.modUnix, size: it.size}
+			if needStat {
+				if fi, err := e.Info(); err == nil {
+					it.modUnix = fi.ModTime().UnixNano()
+					it.size = fi.Size()
+					meta[full] = fileMeta{modUnix: it.modUnix, size: it.size}
+				}
 			}
 			items = append(items, it)
 			if isSelected {
@@ -329,10 +335,12 @@ func (p *Playlist) Open(target string) (string, error) {
 
 	if selected != "" && !selectedFound {
 		it := fileSortEntry{full: selected, base: selectedBase, ext: strings.ToLower(filepath.Ext(selectedBase))}
-		if fi, err := os.Stat(selected); err == nil {
-			it.modUnix = fi.ModTime().UnixNano()
-			it.size = fi.Size()
-			meta[selected] = fileMeta{modUnix: it.modUnix, size: it.size}
+		if needStat {
+			if fi, err := os.Stat(selected); err == nil {
+				it.modUnix = fi.ModTime().UnixNano()
+				it.size = fi.Size()
+				meta[selected] = fileMeta{modUnix: it.modUnix, size: it.size}
+			}
 		}
 		items = append(items, it)
 	}
@@ -415,7 +423,11 @@ func ScanDirectorySnapshot(cfg PlaylistScanConfig) (PlaylistSnapshot, bool) {
 		dirPrefix += string(os.PathSeparator)
 	}
 	items := make([]fileSortEntry, 0, len(entries))
-	meta := make(map[string]fileMeta, len(entries))
+	needStat := cfg.SortMode == SortByModTime || cfg.SortMode == SortBySize
+	var meta map[string]fileMeta
+	if needStat {
+		meta = make(map[string]fileMeta, len(entries))
+	}
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
@@ -430,10 +442,12 @@ func ScanDirectorySnapshot(cfg PlaylistScanConfig) (PlaylistSnapshot, bool) {
 			base: name,
 			ext:  strings.ToLower(filepath.Ext(name)),
 		}
-		if fi, err := e.Info(); err == nil {
-			it.modUnix = fi.ModTime().UnixNano()
-			it.size = fi.Size()
-			meta[full] = fileMeta{modUnix: it.modUnix, size: it.size}
+		if needStat {
+			if fi, err := e.Info(); err == nil {
+				it.modUnix = fi.ModTime().UnixNano()
+				it.size = fi.Size()
+				meta[full] = fileMeta{modUnix: it.modUnix, size: it.size}
+			}
 		}
 		items = append(items, it)
 	}

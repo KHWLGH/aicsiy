@@ -521,27 +521,35 @@ func main() {
 
 	var initMonMu sync.Mutex
 	var initMonName string
-	if len(cliPaths) > 0 && state.Settings.ColorManagement {
-		// Single combined QueryDisplayConfig + ICC lookup before decoding the CLI image.
+	var needDisplayICCReload atomic.Bool
+	initColorMgmt := state.Settings.ColorManagement
+	// Probe display ICC + SDR white level off the startup critical path so QueryDisplayConfig / GDI DC /
+	// disk ICC I/O never delays OpenPathsFast or Win32/D3D11 window creation. Standard sRGB monitors are a
+	// 0ms no-op; if a custom wide-gamut / calibrated display ICC is detected, refresh the active photo smoothly.
+	go func() {
 		icc, nits, devName := platform.MonitorDisplayColorInfo(0)
+		initMonMu.Lock()
 		initMonName = devName
+		initMonMu.Unlock()
 		radiance.SetDisplaySDRWhiteNits(nits)
 		if len(icc) > 0 {
-			radiance.SetDisplayICCProfile(icc)
-		}
-	} else {
-		// On Welcome-screen cold start, never block window creation on QueryDisplayConfig / ICC disk I/O.
-		go func() {
-			icc, nits, devName := platform.MonitorDisplayColorInfo(0)
-			initMonMu.Lock()
-			initMonName = devName
-			initMonMu.Unlock()
-			radiance.SetDisplaySDRWhiteNits(nits)
-			if len(icc) > 0 {
-				radiance.SetDisplayICCProfile(icc)
+			prevActive := radiance.HasActiveDisplayICC()
+			changed := radiance.SetDisplayICCProfile(icc)
+			nowActive := radiance.HasActiveDisplayICC()
+			if changed && (prevActive || nowActive) && initColorMgmt {
+				if w := host.window(); w != nil {
+					w.Update(func() {
+						if state.Settings.ColorManagement && state.HasImage() {
+							state.Cache.Clear()
+							state.ReloadCurrentFile()
+						}
+					})
+				} else {
+					needDisplayICCReload.Store(true)
+				}
 			}
-		}()
-	}
+		}
+	}()
 
 	rootUI := appUI.NewAppUI(state)
 
@@ -691,8 +699,12 @@ func main() {
 			Content:           ui.View(rootUI.View),
 		})
 		host.setWindow(win)
+		if needDisplayICCReload.Swap(false) && state.Settings.ColorManagement && state.HasImage() {
+			state.Cache.Clear()
+			state.ReloadCurrentFile()
+		}
 		win.OnFocus(func() {
-			platform.MarkInstanceActive()
+			go platform.MarkInstanceActive()
 		})
 		state.ApplyPendingHydration()
 		hwndInit := win.NativeHandle()

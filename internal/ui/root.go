@@ -178,11 +178,11 @@ type AppUI struct {
 }
 
 // PrecompileStartupShaders kicks off concurrent Kage->HLSL + DXBC disk-cache/D3DCompile
-// precompilation for the two primary Frame-1 shaders (Liquid Glass pill & image grader) on
-// background goroutines so Win32/D3D11 window creation overlaps shader warmup with zero Frame-1 stall.
+// precompilation for the two lightweight Frame-1 shaders (Liquid Glass pill & viewer presentation)
+// on background goroutines so Win32/D3D11 window creation overlaps warmup with zero Frame-1 stall.
 func PrecompileStartupShaders() {
 	go ensureStagePillShader()
-	go editor.PrecompileShaders()
+	go editor.PrecompilePresentShader()
 }
 
 // NewAppUI creates a new root UI controller bound to state.
@@ -236,6 +236,9 @@ func NewAppUI(state *app.State) *AppUI {
 		}
 		dpi := float64(max(p.Scale(), 1))
 		shrink := min(w*crop.Width()/max(1, float64(dst.W)*dpi), h*crop.Height()/max(1, float64(dst.H)*dpi))
+		// Keep full-resolution sampling up to ~2.7x Fit downscale (covering 1080p/2K/4K/12MP on HiDPI)
+		// so photos go through a single crisp 16-tap Lanczos-2 GPU pass with zero intermediate CPU 2x2 box blur.
+		mipShrink := shrink / 1.35
 		a.grader.FloatMode = 0
 		a.grader.HDRInput = false
 		a.grader.CICPPrimaries = 0
@@ -265,19 +268,19 @@ func NewAppUI(state *app.State) *AppUI {
 					switch {
 					case asset.Linear != nil:
 						a.grader.FloatMode = mode
-						bmp = asset.FloatBitmap(shrink)
+						bmp = asset.FloatBitmap(mipShrink)
 					case asset.CICPTransfer != 0:
 						a.grader.FloatMode = mode
 						a.grader.CICPPrimaries = asset.CICPPrimaries
 						a.grader.CICPTransfer = asset.CICPTransfer
-						bmp = asset.CICPBitmap(shrink)
+						bmp = asset.CICPBitmap(mipShrink)
 					case asset.GainMap != nil:
 						if hdr || rec.HasColorEdits() {
 							asset.EnsureGainMapBitmap()
 							a.grader.FloatMode = mode
 							a.grader.GainMap = asset.GainMap
 						}
-						bmp = asset.DisplayBitmap(shrink)
+						bmp = asset.DisplayBitmap(mipShrink)
 					}
 				}
 			}
@@ -291,9 +294,9 @@ func NewAppUI(state *app.State) *AppUI {
 					asset.EnsureGainMapBitmap()
 					a.grader.GainMap = asset.GainMap
 				}
-				bmp = asset.ProofBitmap(shrink)
+				bmp = asset.ProofBitmap(mipShrink)
 			} else {
-				bmp = asset.DisplayBitmap(shrink)
+				bmp = asset.DisplayBitmap(mipShrink)
 			}
 		}
 		a.grader.DrawBitmap(
@@ -339,6 +342,7 @@ func NewAppUI(state *app.State) *AppUI {
 	state.RequestExternalOpen = a.guardUnsavedBeforeSwitch
 	state.OnOpenTargets = a.requestOpenTargets
 	state.OnEnterQuickEdit = func() {
+		go editor.PrecompileShaders()
 		a.Recipe.SplitCompare = false
 		// Sync display rotation & flip strictly to editable state so temporary Inspect preview transforms never leak into Quick Edit.
 		state.Viewport.Rotation90 = a.editRotation90
@@ -859,11 +863,17 @@ func (a *AppUI) View(c *myui.Context) {
 	a.viewFrames++
 	if a.viewFrames == 1 && a.gpuWarmState.CompareAndSwap(0, 1) {
 		go func() {
-			// Primary Frame-1 shaders (stagePill & grade) are already precompiled in parallel at
-			// startup; warm secondary shaders (dial & alphaGrid) shortly after Frame 1 settles.
-			time.Sleep(60 * time.Millisecond)
+			// Wait for the lightweight Frame-1 shaders (started before window creation) to finish.
+			// If Frame 1 rendered with the bilinear fallback while present.kage was compiling,
+			// immediately request one sharp repaint so the opened photo never stays blurry!
 			ensureStagePillShader()
-			editor.PrecompileShaders()
+			editor.PrecompilePresentShader()
+			if a.grader.ConsumeBilinearFallback() && st.Host != nil {
+				st.Host.Update(func() {})
+			}
+			// Defer secondary UI shaders (dial & alphaGrid) until startup decode & +1 prefetch settle.
+			// The heavy Quick Edit grading uber-shader compiles on demand when entering Quick Edit or HDR.
+			time.Sleep(350 * time.Millisecond)
 			ensureDialShader()
 			ensureAlphaGridShader()
 			a.gpuWarmState.Store(2)

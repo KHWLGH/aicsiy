@@ -551,11 +551,18 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 	}
 
 	// Fast Windows native SIMD WIC path for 8-bit SDR JPEG / PNG / WebP (3x-10x faster than scalar Go codecs).
-	// Skip WIC for CMYK JPEGs carrying an embedded CMYK ICC profile so our 4D CLUT ICC pipeline renders accurate print colors.
-	skipWICForCMYK := format == FormatJPEG && hasEmbeddedCMYKICC(data)
+	// Extract any embedded ICC profile ONCE so CMYK check and RGB ICC color management never scan JPEG/PNG twice.
+	var embeddedICC []byte
+	skipWICForCMYK := false
+	if format == FormatJPEG || format == FormatPNG || format == FormatWebP {
+		embeddedICC = radiance.ExtractICC(data)
+		if format == FormatJPEG && radiance.ColorManagementEnabled() && len(embeddedICC) >= 40 && string(embeddedICC[16:20]) == "CMYK" {
+			skipWICForCMYK = true
+		}
+	}
 	if !skipWICForCMYK && (format == FormatJPEG || format == FormatPNG || format == FormatWebP || format == FormatBMP) {
 		if nativeRGBA, hasAlpha, channels, origW, origH := decodeFastNativeRGBACapped(data, format); nativeRGBA != nil {
-			colorProf := applyRGBAImageColor(nativeRGBA, format, data)
+			colorProf := applyRGBAImageColorWithICC(nativeRGBA, format, data, embeddedICC)
 			o := readEXIFOrientation(data)
 			if o <= 1 && fallbackOrient > 1 {
 				o = fallbackOrient
@@ -966,7 +973,11 @@ func AssetFromImage(path string, format Format, label string, size int64, img im
 // applyRGBAImageColor applies embedded ICC, or PNG SDR CICP wide gamut (Display P3 / BT.2020),
 // or untagged sRGB -> active monitor ICC without ever double-transforming pixels.
 func applyRGBAImageColor(rgba *image.RGBA, format Format, data []byte) string {
-	if icc := radiance.ExtractICC(data); len(icc) > 0 {
+	return applyRGBAImageColorWithICC(rgba, format, data, radiance.ExtractICC(data))
+}
+
+func applyRGBAImageColorWithICC(rgba *image.RGBA, format Format, data, icc []byte) string {
+	if len(icc) > 0 {
 		return radiance.ApplyICCBytes(rgba, icc)
 	}
 	if format == FormatPNG {
@@ -986,7 +997,8 @@ func applyAssetICC(asset *Asset, rawData []byte) {
 }
 
 // applyAssetColorManagement applies ICC (explicit or container-extracted), SDR CICP wide-gamut
-// (Display P3 / BT.2020), or untagged sRGB -> monitor ICC to an SDR asset and refreshes mip levels/previews.
+// (Display P3 / BT.2020), or untagged sRGB -> monitor ICC to an SDR asset and refreshes mip levels/previews
+// strictly when pixels actually changed (0ms no-op for sRGB assets on sRGB displays).
 func applyAssetColorManagement(asset *Asset, rawData, explicitICC []byte, cicpPrimaries, cicpTransfer uint16) {
 	if asset == nil || asset.IsHDR() || asset.base == nil {
 		return
@@ -997,11 +1009,11 @@ func applyAssetColorManagement(asset *Asset, rawData, explicitICC []byte, cicpPr
 	}
 	changed := false
 	if len(iccBytes) > 0 {
-		cp := radiance.ApplyICCBytes(asset.base, iccBytes)
+		cp, transformed := radiance.ApplyICCBytesChecked(asset.base, iccBytes)
 		if cp != "" {
 			asset.ColorProfile = cp
 		}
-		changed = radiance.ColorManagementEnabled()
+		changed = transformed
 	} else if (cicpPrimaries == 12 || cicpPrimaries == 9) && cicpTransfer != 16 && cicpTransfer != 18 {
 		name, transformed := radiance.ApplySDRCICP(asset.base, cicpPrimaries, cicpTransfer)
 		if name != "" {
@@ -1009,8 +1021,7 @@ func applyAssetColorManagement(asset *Asset, rawData, explicitICC []byte, cicpPr
 		}
 		changed = transformed
 	} else if radiance.HasActiveDisplayICC() {
-		radiance.ApplyICCBytes(asset.base, nil)
-		changed = true
+		_, changed = radiance.ApplyICCBytesChecked(asset.base, nil)
 	}
 	if changed {
 		// Refresh GPU bitmap, mip levels, and previews from color-managed pixels.

@@ -476,4 +476,44 @@ func TestHQResampleCatmullRomAndAreaDownscaleSharpness(t *testing.T) {
 	if maxLineR <= 40 {
 		t.Fatalf("expected 16-tap area downscale to preserve 1px bright feature energy (got max R=%d)", maxLineR)
 	}
+
+	// 3. Typical Fit-mode ~1.8x downscale (72x24 -> 40x14) of a high-contrast step edge through
+	// the lightweight viewer presentation shader (present.kage): 16-tap Lanczos-2 / Catmull-Rom
+	// downscaling (HQResample=1) must keep a crisper edge transition than plain bilinear (HQResample=0)
+	// with zero ringing outside anti-ringing bounds.
+	renderPresent := func(img *image.NRGBA, outW, outH int, hq bool) *image.RGBA {
+		grader := NewGPUGrader()
+		bmp := ui.NewBitmap(img)
+		sh, vals, imgs := grader.PopulatePresentInputs(bmp, 0, false, false, false, hq, FullCrop())
+		tt := ui.NewTester(func(c *ui.Context) {
+			ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
+				sh.Draw(p, r, shader.Options{Values: vals, Images: imgs})
+			})
+		}, outW, outH)
+		tt.Frame()
+		return tt.Image()
+	}
+	fitSrc := image.NewNRGBA(image.Rect(0, 0, 72, 24))
+	for y := 0; y < 24; y++ {
+		for x := 0; x < 72; x++ {
+			v := uint8(28)
+			if x >= 36 {
+				v = 228
+			}
+			fitSrc.SetNRGBA(x, y, color.NRGBA{R: v, G: v, B: v, A: 255})
+		}
+	}
+	bilinFit := renderPresent(fitSrc, 40, 14, false)
+	hqFit := renderPresent(fitSrc, 40, 14, true)
+	bilinEdge := int(bilinFit.RGBAAt(20, 7).R) - int(bilinFit.RGBAAt(19, 7).R)
+	hqEdge := int(hqFit.RGBAAt(20, 7).R) - int(hqFit.RGBAAt(19, 7).R)
+	if hqEdge <= bilinEdge {
+		t.Fatalf("expected 1.8x HQ present downscale edge contrast (%d) > bilinear (%d)", hqEdge, bilinEdge)
+	}
+	for x := 0; x < 40; x++ {
+		px := hqFit.RGBAAt(x, 7)
+		if px.A != 255 || px.R < 18 || px.R > 238 {
+			t.Fatalf("unexpected 1.8x present downscale halo/alpha out of bounds at x=%d: %+v", x, px)
+		}
+	}
 }

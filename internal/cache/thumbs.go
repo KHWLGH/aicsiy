@@ -137,18 +137,13 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 	ts.mu.Lock()
 	e, ok := ts.entries[path]
 	if ok {
-		// If a previously cloud-only placeholder cooled down, re-check whether OneDrive hydrated it!
+		// Pure in-memory TTL check (zero UI-thread filesystem I/O): once cooldown expires, drop the
+		// placeholder slot so the background worker re-checks hydration asynchronously.
 		if !e.cloudSkippedAt.IsZero() && e.img == nil && !e.loading {
 			if time.Since(e.cloudSkippedAt) < cloudSkipRecheckInterval {
 				ts.mu.Unlock()
 				return nil
 			}
-			if ts.SkipBackground != nil && ts.SkipBackground(path) {
-				e.cloudSkippedAt = time.Now()
-				ts.mu.Unlock()
-				return nil
-			}
-			// File is now locally hydrated -> promote to normal thumbnail decode.
 			e.cloudSkippedAt = time.Time{}
 			ts.removeEntryLocked(e)
 		} else {
@@ -168,17 +163,7 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 		}
 	}
 
-	if ts.SkipBackground != nil && ts.SkipBackground(path) {
-		// Record a TTL-bounded placeholder slot so Gallery/Filmstrip never triggers mass OneDrive downloads,
-		// while still recovering automatically once the user hydrates the file locally.
-		ts.evictIfNeededLocked()
-		ent := &thumbEntry{path: path, cloudSkippedAt: time.Now()}
-		ent.lruElem = ts.lru.PushBack(ent)
-		ts.entries[path] = ent
-		ts.mu.Unlock()
-		return nil
-	}
-
+	skipBg := ts.SkipBackground
 	ts.evictIfNeededLocked()
 	ctx, cancel := context.WithCancel(context.Background())
 	entry := &thumbEntry{path: path, loading: true, cancel: cancel}
@@ -186,7 +171,22 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 	ts.entries[path] = entry
 	ts.mu.Unlock()
 
-	go func(p string, ctx context.Context, target *thumbEntry) {
+	go func(p string, ctx context.Context, target *thumbEntry, skip func(string) bool) {
+		if ctx.Err() != nil {
+			return
+		}
+		if skip != nil && skip(p) {
+			// Record TTL-bounded cloud placeholder completely off the UI thread so Filmstrip/Gallery
+			// never block on Win32 GetFileAttributesW syscalls or trigger mass OneDrive downloads.
+			ts.mu.Lock()
+			if ent, exists := ts.entries[p]; exists && ent == target && ent.loading {
+				ent.loading = false
+				ent.cancel = nil
+				ent.cloudSkippedAt = time.Now()
+			}
+			ts.mu.Unlock()
+			return
+		}
 		select {
 		case ts.sem <- struct{}{}:
 			defer func() { <-ts.sem }()
@@ -216,7 +216,7 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 		if updated && cb != nil {
 			cb()
 		}
-	}(path, ctx, entry)
+	}(path, ctx, entry, skipBg)
 
 	return nil
 }

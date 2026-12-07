@@ -961,6 +961,13 @@ func ApplyImageICC(img *image.RGBA, rawData []byte) string {
 // ApplyICCBytes transforms img from explicit iccBytes (or sRGB when iccBytes is empty) into the
 // active display color space when ColorManagementEnabled() is true, returning the profile name.
 func ApplyICCBytes(img *image.RGBA, iccBytes []byte) string {
+	name, _ := ApplyICCBytesChecked(img, iccBytes)
+	return name
+}
+
+// ApplyICCBytesChecked applies embedded/display ICC color management to img and reports both
+// the profile description and whether any pixel values were actually modified (false on sRGB no-op).
+func ApplyICCBytesChecked(img *image.RGBA, iccBytes []byte) (string, bool) {
 	var srcProf *ICCProfile
 	var name string
 	if len(iccBytes) > 0 {
@@ -970,14 +977,15 @@ func ApplyICCBytes(img *image.RGBA, iccBytes []byte) string {
 		}
 	}
 	if !ColorManagementEnabled() || img == nil {
-		return name
+		return name, false
 	}
 	dstProf := EffectiveDisplayICCProfile()
 	xf := BuildColorTransform(srcProf, dstProf)
 	if !xf.IsNoop() {
 		xf.TransformRGBA(img)
+		return name, true
 	}
-	return name
+	return name, false
 }
 
 // ApplyNRGBAICC applies embedded or active-monitor ICC color management to a straight-alpha *image.NRGBA

@@ -393,11 +393,19 @@ func (s *State) RenameCurrent(newBaseName string) (string, error) {
 		s.Watcher.SuppressPath(cur, 2*time.Second)
 		s.Watcher.SuppressPath(dst, 2*time.Second)
 	}
-	if err := os.Rename(cur, dst); err != nil {
-		return "", err
+	s.Cache.Invalidate(cur)
+	var renameErr error
+	for attempt := 0; attempt < 10; attempt++ {
+		renameErr = os.Rename(cur, dst)
+		if renameErr == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if renameErr != nil {
+		return "", renameErr
 	}
 	s.Playlist.RenamePath(cur, dst)
-	s.Cache.Invalidate(cur)
 	if s.OnFileRenamed != nil {
 		s.OnFileRenamed(cur, dst)
 	}

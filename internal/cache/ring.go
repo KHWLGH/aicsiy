@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"runtime"
 	"sync"
 	"time"
 
@@ -42,8 +43,9 @@ func (e *Entry) markPromotedLocked() {
 // DecodeFunc decodes a file path into an Asset. Defaults to decoder.Decode.
 type DecodeFunc func(ctx context.Context, path string) (*decoder.Asset, error)
 
-// DefaultMaxCacheBytes caps total RingCache retained memory safely beneath GOMEMLIMIT (1.5 GiB).
-const DefaultMaxCacheBytes int64 = 512 << 20
+// DefaultMaxCacheBytes caps total RingCache retained memory safely beneath GOMEMLIMIT (1.5 GiB)
+// while leaving enough headroom for 7-10 full-resolution 24MP-48MP photos in the prefetch ring.
+const DefaultMaxCacheBytes int64 = 960 << 20
 
 // RingCache maintains a sliding [i-radius, i+radius] GPU-ready prefetch pool bounded by both
 // slot count and an adaptive byte budget. The active primary slot (targetPaths[0]) runs on a
@@ -81,10 +83,11 @@ func NewRingCache(radius, maxWorkers int, decode DecodeFunc, onReady func(path s
 	if len(preview) > 0 {
 		first = preview[0]
 	}
+	primaryCap := min(max(runtime.GOMAXPROCS(0)/4, 4), 6)
 	return &RingCache{
 		preview:     first,
 		previewGate: make(chan struct{}, 1),
-		primarySem:  make(chan struct{}, 2),
+		primarySem:  make(chan struct{}, primaryCap),
 		radius:      radius,
 		maxBytes:    DefaultMaxCacheBytes,
 		decode:      decode,
@@ -238,16 +241,13 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 	var prevStarted <-chan struct{}
 	neighborOrder := 0
 	budgetAlreadyFull := rc.maxBytes > 0 && rc.totalBytesLocked() >= rc.maxBytes
+	skipBg := rc.SkipBackground
 	for _, p := range targetPaths {
 		if p == "" || p == primaryPath {
 			continue
 		}
-		if budgetAlreadyFull {
-			// Already at/over byte budget with higher-priority slots; skip spawning low-priority neighbors.
-			continue
-		}
-		if rc.SkipBackground != nil && rc.SkipBackground(p) {
-			// Never trigger background network hydration of cloud-only placeholders (e.g. OneDrive Files On-Demand).
+		if budgetAlreadyFull && neighborOrder >= 2 {
+			// Already at/over byte budget: still prefetch immediate +1/-1 neighbors, skip lower-priority +2/+3/+4/-2.
 			continue
 		}
 		if _, exists := rc.entries[p]; !exists {
@@ -277,29 +277,30 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 	rc.mu.Unlock()
 
 	if firstPaint != nil && rc.preview != nil {
-		go rc.loadPreview(firstPaint, true, true)
+		go rc.loadPreview(firstPaint, true, true, nil)
 	}
 	if primaryTask != nil {
-		go rc.loadAsync(primaryTask.ctx, primaryTask.entry, nil, nil, nil)
+		go rc.loadAsync(primaryTask.ctx, primaryTask.entry, nil, nil, nil, nil)
 	}
 	if len(neighborTasks) > 0 {
 		for _, t := range neighborTasks {
 			t := t
 			if t.wantPreview && rc.preview != nil {
-				go rc.loadPreview(t.entry, false, false)
+				go rc.loadPreview(t.entry, false, false, skipBg)
 			}
-			go rc.loadAsync(t.ctx, t.entry, t.waitCh, t.prevStarted, t.started)
+			go rc.loadAsync(t.ctx, t.entry, t.waitCh, t.prevStarted, t.started, skipBg)
 		}
 	}
 }
 
-func (rc *RingCache) loadPreview(target *Entry, notify, primary bool) {
+func (rc *RingCache) loadPreview(target *Entry, notify, primary bool, skipBg func(string) bool) {
 	ctx := target.ctx
 	if !primary {
 		select {
 		case rc.previewGate <- struct{}{}:
 			defer func() { <-rc.previewGate }()
 		case <-target.promote:
+			primary = true
 			// Promoted to active image: run immediately without waiting behind another neighbor preview.
 		case <-ctx.Done():
 			return
@@ -309,6 +310,14 @@ func (rc *RingCache) loadPreview(target *Entry, notify, primary bool) {
 	}
 	if ctx.Err() != nil {
 		return
+	}
+	if !primary && skipBg != nil && skipBg(target.Path) {
+		select {
+		case <-target.promote:
+			primary = true
+		default:
+			return
+		}
 	}
 	img, _ := rc.preview(ctx, target.Path)
 	if img == nil {
@@ -329,7 +338,7 @@ func (rc *RingCache) loadPreview(target *Entry, notify, primary bool) {
 	}
 }
 
-func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, waitCh, prevStarted <-chan struct{}, started chan struct{}) {
+func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, waitCh, prevStarted <-chan struct{}, started chan struct{}, skipBg func(string) bool) {
 	defer close(target.done)
 	signalStarted := func() {
 		if started != nil {
@@ -395,6 +404,22 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, waitCh, prevS
 		}
 	}
 
+	if !isPrimary && skipBg != nil && skipBg(target.Path) {
+		// Off-UI-thread cloud placeholder check: drop unpromoted neighbor slot so navigating directly
+		// to this file later launches an explicit primary decode immediately.
+		rc.mu.Lock()
+		if rc.entries[target.Path] == target && !target.promoted {
+			delete(rc.entries, target.Path)
+			rc.mu.Unlock()
+			return
+		}
+		isPrimary = target.promoted
+		rc.mu.Unlock()
+		if !isPrimary {
+			return
+		}
+	}
+
 	if !isPrimary {
 		select {
 		case rc.sem <- struct{}{}:
@@ -406,8 +431,8 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, waitCh, prevS
 		}
 	}
 	if isPrimary {
-		// Bounded primary fast-lane (2 slots): immediate 0ms launch on single-step switching while
-		// preventing unbounded CPU/RAM pileups when holding Left/Right across dozens of heavy images.
+		// Bounded primary fast-lane (4-6 slots): rapid scrubbing never stalls behind 2 dead canceled
+		// native WIC decodes while still capping extreme hold-key memory spikes.
 		select {
 		case rc.primarySem <- struct{}{}:
 			defer func() { <-rc.primarySem }()

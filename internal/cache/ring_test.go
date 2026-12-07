@@ -170,7 +170,7 @@ func TestRingCacheByteBudgetAndPrimaryThrottle(t *testing.T) {
 		t.Fatalf("primary a0.png must stay cached under byte budget, got state=%v", st0)
 	}
 
-	// 2. Rapid primary scrubbing must be bounded to <= 2 concurrent primary decodes.
+	// 2. Rapid primary scrubbing must be bounded to cap(rc2.primarySem) concurrent primary decodes.
 	var active, peak atomic.Int32
 	rc2 := NewRingCache(0, 1, func(ctx context.Context, path string) (*decoder.Asset, error) {
 		cur := active.Add(1)
@@ -184,12 +184,12 @@ func TestRingCacheByteBudgetAndPrimaryThrottle(t *testing.T) {
 		time.Sleep(30 * time.Millisecond)
 		return &decoder.Asset{Path: path, Width: 32, Height: 32}, nil
 	}, nil)
-	for i := 0; i < 12; i++ {
+	for i := 0; i < 16; i++ {
 		rc2.SyncWindow([]string{fmt.Sprintf("scrub_%d.png", i)})
 	}
 	time.Sleep(150 * time.Millisecond)
-	if p := peak.Load(); p > 2 {
-		t.Fatalf("expected bounded primary scrubbing concurrency <= 2, got peak=%d", p)
+	if p := int(peak.Load()); p > cap(rc2.primarySem) {
+		t.Fatalf("expected bounded primary scrubbing concurrency <= %d, got peak=%d", cap(rc2.primarySem), p)
 	}
 }
 
@@ -212,16 +212,33 @@ func TestThumbStoreLRUAndCloudPlaceholderRecovery(t *testing.T) {
 	}
 
 	// Cloud placeholder TTL recovery: once SkipBackground flips false after cooldown, Bitmap re-attempts!
-	isCloud := true
+	var isCloud atomic.Bool
+	isCloud.Store(true)
 	ts2 := NewThumbStore(12, nil)
-	ts2.SkipBackground = func(string) bool { return isCloud }
+	ts2.SkipBackground = func(string) bool { return isCloud.Load() }
 	if bmp := ts2.Bitmap("cloud.png"); bmp != nil {
 		t.Fatal("expected nil for cloud placeholder")
 	}
+	waitUntil := time.Now().Add(time.Second)
+	for time.Now().Before(waitUntil) {
+		ts2.mu.Lock()
+		ent := ts2.entries["cloud.png"]
+		ready := ent != nil && !ent.cloudSkippedAt.IsZero() && !ent.loading
+		ts2.mu.Unlock()
+		if ready {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	ts2.mu.Lock()
-	ts2.entries["cloud.png"].cloudSkippedAt = time.Now().Add(-cloudSkipRecheckInterval - time.Second)
+	if ent := ts2.entries["cloud.png"]; ent == nil || ent.cloudSkippedAt.IsZero() {
+		ts2.mu.Unlock()
+		t.Fatalf("expected async cloud placeholder mark, got %+v", ent)
+	} else {
+		ent.cloudSkippedAt = time.Now().Add(-cloudSkipRecheckInterval - time.Second)
+	}
 	ts2.mu.Unlock()
-	isCloud = false
+	isCloud.Store(false)
 	_ = ts2.Bitmap("cloud.png")
 	ts2.mu.Lock()
 	ent := ts2.entries["cloud.png"]

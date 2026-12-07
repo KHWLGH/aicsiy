@@ -563,9 +563,6 @@ func (a *AppUI) buildCanvasSurface(
 	} else if canPan {
 		canvas.Cursor(myui.CursorGrab)
 	}
-	if !pannable && st.Mode == app.ModeInspect {
-		a.attachFileDragOut(canvas, st.Playlist.Current(), asset)
-	}
 
 	canvas.HandleInput(func(ev myui.InputEvent) bool {
 		if imgW <= 0 || imgH <= 0 {

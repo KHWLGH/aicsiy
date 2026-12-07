@@ -6,6 +6,7 @@ import (
 	"math"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/radiance"
@@ -14,10 +15,24 @@ import (
 	"github.com/egoist/mygo/ui/shader"
 )
 
+//go:embed present.kage
+var presentShaderSrc string
+
 //go:embed grade.kage
 var gradeShaderSrc string
 
 var (
+	presentShaderOnce  sync.Once
+	presentShader      *shader.Shader
+	presentShaderReady atomic.Bool
+	uPresRotSteps      shader.Uniform
+	uPresFlipH         shader.Uniform
+	uPresFlipV         shader.Uniform
+	uPresCropOrigin    shader.Uniform
+	uPresCropSize      shader.Uniform
+	uPresPixelated     shader.Uniform
+	uPresHQResample    shader.Uniform
+
 	gradeShaderOnce  sync.Once
 	gradeShader      *shader.Shader
 	gradeShaderReady atomic.Bool
@@ -75,6 +90,32 @@ var (
 	warmupDummyOnce sync.Once
 	warmupDummyBmp  *ui.Bitmap
 )
+
+func ensurePresentShader() {
+	presentShaderOnce.Do(func() {
+		presentShader = shader.MustCompile(presentShaderSrc)
+		uPresRotSteps = presentShader.Uniform("RotSteps")
+		uPresFlipH = presentShader.Uniform("FlipH")
+		uPresFlipV = presentShader.Uniform("FlipV")
+		uPresCropOrigin = presentShader.Uniform("CropOrigin")
+		uPresCropSize = presentShader.Uniform("CropSize")
+		uPresPixelated = presentShader.Uniform("Pixelated")
+		uPresHQResample = presentShader.Uniform("HQResample")
+		presentShaderReady.Store(true)
+	})
+}
+
+// PresentShaderReady reports whether the lightweight viewer presentation shader is compiled.
+func PresentShaderReady() bool {
+	return presentShaderReady.Load()
+}
+
+// PrecompilePresentShader compiles the ultra-lean viewer presentation shader (9-tap Catmull-Rom +
+// 16-tap Lanczos-2) at startup so Inspect viewing achieves instant GPU JIT (<30ms) with zero
+// multi-second uber-shader driver compile stalls.
+func PrecompilePresentShader() {
+	ensurePresentShader()
+}
 
 func ensureGradeShader() {
 	gradeShaderOnce.Do(func() {
@@ -151,6 +192,7 @@ type GPUGrader struct {
 	CICPTransfer       uint16
 	GainMap            *decoder.GainMapSpec
 	SoftwarePreviewSrc *image.NRGBA // Optional small preview for non-accelerated (WARP/RDP/VM) CPU grading fallback
+	presentVals        *shader.Values
 	vals               *shader.Values
 	ShowClip           bool // Toggled via J shortcut or Histogram clipping indicators
 	curveBmp           *ui.Bitmap
@@ -162,11 +204,30 @@ type GPUGrader struct {
 	swCacheSrc         *image.NRGBA
 	swCacheRecipe      Recipe
 	swCacheBmp         *ui.Bitmap
+	drewFallback       atomic.Bool
+	shaderWarmed       atomic.Bool
+}
+
+// ConsumeBilinearFallback reports (and clears) whether Frame 1 had to fall back to hardware bilinear
+// while grade.kage was still compiling asynchronously, so the UI can trigger an immediate crisp repaint.
+func (g *GPUGrader) ConsumeBilinearFallback() bool {
+	if g == nil {
+		return false
+	}
+	return g.drewFallback.Swap(false)
 }
 
 // NewGPUGrader creates a reusable GPU shader uniform buffer (lazily initialized on first shader draw).
 func NewGPUGrader() *GPUGrader {
 	return &GPUGrader{}
+}
+
+func (g *GPUGrader) ensurePresentVals() *shader.Values {
+	ensurePresentShader()
+	if g.presentVals == nil {
+		g.presentVals = presentShader.NewValues()
+	}
+	return g.presentVals
 }
 
 func (g *GPUGrader) ensureVals() *shader.Values {
@@ -197,24 +258,66 @@ func (g *GPUGrader) ensureCurveBitmap(rec Recipe) *ui.Bitmap {
 	return g.curveBmp
 }
 
-// WarmupGPU triggers a 1x1 transparent draw on accelerated backends so D3D11/Metal/OpenGL compiles
-// the native pixel shader during post-startup idle time instead of on the first slider/dial drag.
+// WarmupGPU triggers a 1x1 transparent draw of the lightweight presentation shader on accelerated
+// backends so D3D11/Metal/OpenGL initializes it during idle time without touching the heavy grading uber-shader.
 func (g *GPUGrader) WarmupGPU(p *ui.Painter) {
-	if !p.Accelerated() {
+	if !p.Accelerated() || g.shaderWarmed.Load() {
 		return
 	}
 	warmupDummyOnce.Do(func() {
 		warmupDummyBmp = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
 	})
-	vals := g.ensureVals()
+	vals := g.ensurePresentVals()
 	vals.
-		Vec2(uCropOrigin, -2, -2).
-		Vec2(uCropSize, 1, 1).
-		Float(uShowOriginal, 1)
-	gradeShader.Draw(p, ui.Rect{X: 0, Y: 0, W: 1, H: 1}, shader.Options{
+		Float(uPresRotSteps, 0).
+		Float(uPresFlipH, 0).
+		Float(uPresFlipV, 0).
+		Vec2(uPresCropOrigin, -2, -2).
+		Vec2(uPresCropSize, 1, 1).
+		Float(uPresPixelated, 0).
+		Float(uPresHQResample, 0)
+	presentShader.Draw(p, ui.Rect{X: 0, Y: 0, W: 1, H: 1}, shader.Options{
 		Values: vals,
-		Images: [4]*ui.Bitmap{warmupDummyBmp, warmupDummyBmp, warmupDummyBmp},
+		Images: [4]*ui.Bitmap{warmupDummyBmp},
 	})
+	g.shaderWarmed.Store(true)
+}
+
+// PopulatePresentInputs configures the lightweight viewer presentation shader (9-tap Catmull-Rom +
+// 16-tap anisotropic Lanczos-2 downscaler) for unedited SDR viewing and sharpness unit tests.
+func (g *GPUGrader) PopulatePresentInputs(
+	bmp *ui.Bitmap,
+	rotation90 int,
+	flipH, flipV bool,
+	pixelated bool,
+	hqResample bool,
+	crop CropRect,
+) (*shader.Shader, *shader.Values, [4]*ui.Bitmap) {
+	rot := ((rotation90 % 360) + 360) % 360
+	crop.Clamp()
+	flipHFlag, flipVFlag, pixFlag, hqFlag := float32(0), float32(0), float32(0), float32(0)
+	if flipH {
+		flipHFlag = 1
+	}
+	if flipV {
+		flipVFlag = 1
+	}
+	if pixelated {
+		pixFlag = 1
+	}
+	if hqResample {
+		hqFlag = 1
+	}
+	vals := g.ensurePresentVals()
+	vals.
+		Float(uPresRotSteps, float32((rot/90)%4)).
+		Float(uPresFlipH, flipHFlag).
+		Float(uPresFlipV, flipVFlag).
+		Vec2(uPresCropOrigin, float32(crop.Left), float32(crop.Top)).
+		Vec2(uPresCropSize, float32(crop.Width()), float32(crop.Height())).
+		Float(uPresPixelated, pixFlag).
+		Float(uPresHQResample, hqFlag)
+	return presentShader, vals, [4]*ui.Bitmap{bmp}
 }
 
 // PopulateShaderInputs configures uniform Values and optional Curve/GainMap textures identically for runtime & parity tests.
@@ -417,7 +520,12 @@ func (g *GPUGrader) DrawBitmap(
 	physH := max(float64(dst.H)*dpiScale, 1.0)
 	shrink := max((ow*crop.Width())/physW, (oh*crop.Height())/physH)
 
-	if !p.Accelerated() || (g.FloatMode == 0 && !g.HDRInput && !hasColor && !hasWarp && !pixelated && !showClip && crop.IsFull() && (shrink > 5.0 || !gradeShaderReady.Load())) {
+	usePresentOnly := g.FloatMode == 0 && !g.HDRInput && !hasColor && !hasWarp && !showClip
+	if !p.Accelerated() || (usePresentOnly && !pixelated && crop.IsFull() && (shrink > 16.0 || !presentShaderReady.Load())) {
+		if p.Accelerated() && !presentShaderReady.Load() {
+			g.drewFallback.Store(true)
+			p.After(16 * time.Millisecond)
+		}
 		if !p.Accelerated() {
 			drawBmp := bmp
 			if hasColor && g.SoftwarePreviewSrc != nil {
@@ -483,8 +591,21 @@ func (g *GPUGrader) DrawBitmap(
 		return
 	}
 
+	if usePresentOnly {
+		sh, vals, imgs := g.PopulatePresentInputs(bmp, rotation90, recipe.FlipH, recipe.FlipV, pixelated, true, crop)
+		g.drewFallback.Store(false)
+		g.shaderWarmed.Store(true)
+		sh.Draw(p, dst, shader.Options{
+			Values: vals,
+			Images: imgs,
+		})
+		return
+	}
+
 	sh, vals, imgs := g.PopulateShaderInputs(bmp, rawW, rawH, recipe, rotation90, pixelated, showOriginal, crop)
 	vals.Float(uHQResample, 1)
+	g.drewFallback.Store(false)
+	g.shaderWarmed.Store(true)
 	sh.Draw(p, dst, shader.Options{
 		Values: vals,
 		Images: imgs,
