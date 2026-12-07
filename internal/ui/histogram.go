@@ -2,6 +2,8 @@ package ui
 
 import (
 	"fmt"
+	"image"
+	"math"
 
 	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
@@ -47,36 +49,7 @@ func (a *AppUI) buildHistogramCardForLayout(c *myui.Context, asset *decoder.Asse
 			hist = hc.hist
 		} else {
 			recCopy := rec
-			var lutPtr *editor.CurveLUT256
-			if recCopy.HasCurveEdits() {
-				built := editor.BuildCurveLUT256(recCopy)
-				lutPtr = &built
-			}
-			gradeEval := editor.NewGradeEvaluator(recCopy, lutPtr)
-			tb := asset.Thumb.Bounds()
-			tw, th := max(tb.Dx(), 1), max(tb.Dy(), 1)
-			hasVig := recCopy.Vignette < -0.05 || recCopy.Vignette > 0.05
-			if !hasVig {
-				hist = cache.ComputeTransformedHistogram(asset.Thumb, func(r, g, b float64) (float64, float64, float64) {
-					return gradeEval.Eval(r, g, b)
-				})
-			} else {
-				// Sample with spatial UV when Vignette is active so histogram reflects edge darkening/brightening too
-				idx := 0
-				stepX := max(tw/64, 1)
-				cols := max((tw+stepX-1)/stepX, 1)
-				stepY := max(th/64, 1)
-				rows := max((th+stepY-1)/stepY, 1)
-				hist = cache.ComputeTransformedHistogram(asset.Thumb, func(r, g, b float64) (float64, float64, float64) {
-					col := idx % cols
-					row := idx / cols
-					idx++
-					u := (float64(col) + 0.5) / float64(cols)
-					v := (float64(min(row, rows-1)) + 0.5) / float64(rows)
-					gr, gg, gb := gradeEval.Eval(r, g, b)
-					return editor.ApplyVignetteSRGB(gr, gg, gb, u, v, recCopy.Vignette)
-				})
-			}
+			hist = computeGradedHistogram(asset.Thumb, recCopy)
 			hc.path = curPath
 			hc.thumb = asset.Thumb
 			hc.recipe = recCopy
@@ -305,6 +278,66 @@ func narrowHistStatChip(c *myui.Context, key, label, value string) {
 		myui.Text(c, label).FontSize(9.5).FontWeight(500).TextColor(ColorTextMuted).NoWrap()
 		myui.Text(c, value).FontSize(11).FontWeight(600).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap()
 	})
+}
+
+// computeGradedHistogram computes the live color-graded histogram for thumb.
+// When Vignette is active, exact spatial (x, y) -> (u, v) coordinates are evaluated directly
+// on a <=64x64 sampled image (leaving transparent a<16 pixels transparent) before binning,
+// so skipped transparent pixels never drift Vignette UV coordinates.
+func computeGradedHistogram(thumb *image.NRGBA, rec editor.Recipe) cache.Histogram {
+	if thumb == nil {
+		return cache.Histogram{}
+	}
+	var lutPtr *editor.CurveLUT256
+	if rec.HasCurveEdits() {
+		built := editor.BuildCurveLUT256(rec)
+		lutPtr = &built
+	}
+	gradeEval := editor.NewGradeEvaluator(rec, lutPtr)
+	if math.Abs(rec.Vignette) <= 0.05 {
+		return cache.ComputeTransformedHistogram(thumb, func(r, g, b float64) (float64, float64, float64) {
+			return gradeEval.Eval(r, g, b)
+		})
+	}
+	tb := thumb.Bounds()
+	tw, th := tb.Dx(), tb.Dy()
+	if tw <= 0 || th <= 0 {
+		return cache.Histogram{}
+	}
+	stepX := max(tw/64, 1)
+	stepY := max(th/64, 1)
+	cols := (tw + stepX - 1) / stepX
+	rows := (th + stepY - 1) / stepY
+	sampled := image.NewNRGBA(image.Rect(0, 0, cols, rows))
+	invW := 1.0 / float64(tw)
+	invH := 1.0 / float64(th)
+	halfX := 0.5 * float64(stepX)
+	halfY := 0.5 * float64(stepY)
+	for dy, y := 0, tb.Min.Y; y < tb.Max.Y; dy, y = dy+1, y+stepY {
+		sRow := (y - tb.Min.Y) * thumb.Stride
+		dRow := dy * sampled.Stride
+		v := min((float64(y-tb.Min.Y)+halfY)*invH, 1.0)
+		for dx, x := 0, tb.Min.X; x < tb.Max.X; dx, x = dx+1, x+stepX {
+			so := sRow + (x-tb.Min.X)*4
+			a8 := thumb.Pix[so+3]
+			if a8 < 16 {
+				continue
+			}
+			u := min((float64(x-tb.Min.X)+halfX)*invW, 1.0)
+			gr, gg, gb := gradeEval.Eval(
+				float64(thumb.Pix[so+0])/255.0,
+				float64(thumb.Pix[so+1])/255.0,
+				float64(thumb.Pix[so+2])/255.0,
+			)
+			gr, gg, gb = editor.ApplyVignetteSRGB(gr, gg, gb, u, v, rec.Vignette)
+			do := dRow + dx*4
+			sampled.Pix[do+0] = uint8(math.Round(clampF64(gr, 0, 1) * 255))
+			sampled.Pix[do+1] = uint8(math.Round(clampF64(gg, 0, 1) * 255))
+			sampled.Pix[do+2] = uint8(math.Round(clampF64(gb, 0, 1) * 255))
+			sampled.Pix[do+3] = a8
+		}
+	}
+	return cache.ComputeHistogram(sampled)
 }
 
 func clamp01F32(v float32) float32 {

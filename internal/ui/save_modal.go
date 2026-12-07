@@ -127,6 +127,7 @@ func (a *AppUI) hasUnsavedEdits() bool {
 
 // UnsavedImageCount returns the total number of images with unsaved edits across the entire window session.
 func (a *AppUI) UnsavedImageCount() int {
+	a.pruneStaleSessionEdits()
 	cur := a.State.Playlist.Current()
 	cnt := 0
 	if cur != "" && a.hasUnsavedEdits() {
@@ -147,13 +148,14 @@ func (a *AppUI) HasAnyUnsavedEdits() bool {
 
 // JumpToNextUnsaved navigates directly to another dirty image in sessionEdits so the user can review & save it.
 func (a *AppUI) JumpToNextUnsaved() bool {
+	a.pruneStaleSessionEdits()
 	cur := a.State.Playlist.Current()
 	files := a.State.Playlist.Files()
 	for i, f := range files {
 		if strings.EqualFold(f, cur) {
 			continue
 		}
-		if _, dirty := a.sessionEdits[f]; dirty {
+		if _, _, dirty := a.findSessionEdit(f); dirty {
 			a.clearSavePrompt()
 			a.State.JumpTo(i)
 			return true
@@ -185,6 +187,8 @@ func (a *AppUI) discardCurrentEdits() {
 	a.annotateUI.SelectedIdx = -1
 	a.annotateUI.EditingText = false
 	a.annotateUI.TextDraft = ""
+	a.annotateUI.clearMosaicCache()
+	a.histCache.valid = false
 	a.clearEditHistory()
 	a.syncCropDraftFromRecipe()
 	a.resizeWDraft = ""
@@ -192,7 +196,7 @@ func (a *AppUI) discardCurrentEdits() {
 	a.resizeLastW = 0
 	a.resizeLastH = 0
 	if curPath != "" {
-		delete(a.sessionEdits, curPath)
+		a.deleteSessionEdit(curPath)
 	}
 	a.State.Viewport.Fit()
 }
@@ -256,6 +260,7 @@ func (a *AppUI) saveOverwriteAndFinish(c *myui.Context) {
 }
 
 func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
+	a.commitPendingCropIfActive()
 	curPath := a.State.Playlist.Current()
 	next := a.pendingSwitchAction
 	if curPath == "" || a.State.Host == nil {
@@ -268,6 +273,7 @@ func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 	}
 	jpegQ := a.State.Settings.JPEGQuality
 	fmtPref := a.State.Settings.ExportFormat
+	savedSnap := a.currentEditSnapshot()
 	recipe := a.Recipe
 	rot90 := a.editRotation90
 	anns := a.Annotations.Clone().Items
@@ -336,10 +342,23 @@ func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 				return
 			}
 			finish := func() {
-				delete(a.sessionEdits, curPath)
-				if a.State.Playlist.Current() == curPath && (a.isEditingMode() || a.hasUnsavedEdits()) {
-					a.discardCurrentEdits()
-					a.State.ExitQuickEdit()
+				if strings.EqualFold(a.State.Playlist.Current(), curPath) {
+					// Never discard newer post-save edits made while the Save File Dialog / async encode ran!
+					if !a.hasPendingCrop() && a.snapshotsEqual(savedSnap, a.currentEditSnapshot()) {
+						a.deleteSessionEdit(curPath)
+						if a.isEditingMode() || a.hasUnsavedEdits() {
+							a.discardCurrentEdits()
+							a.State.ExitQuickEdit()
+						}
+					}
+				} else if _, sess, hasSess := a.findSessionEdit(curPath); hasSess {
+					if a.snapshotsEqual(savedSnap, editSnapshot{
+						recipe:      sess.recipe,
+						rotation90:  sess.rotation90,
+						annotations: sess.annotations,
+					}) {
+						a.deleteSessionEdit(curPath)
+					}
 				}
 				if next != nil {
 					if a.HasAnyUnsavedEdits() {

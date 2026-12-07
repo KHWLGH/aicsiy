@@ -35,6 +35,7 @@ type mosaicThumbKey struct {
 	path      string
 	thumbPtr  *image.NRGBA
 	tw, th    int
+	maxSide   int
 	rot90     int
 	flipH     bool
 	flipV     bool
@@ -43,7 +44,14 @@ type mosaicThumbKey struct {
 	perspH    float64
 	hasGrade  bool
 	gradeHash uint64
+	vigCrop   editor.CropRect
 }
+
+const (
+	mosaicFullMaxSide  = 512
+	mosaicDragMaxSide  = 160
+	mosaicDragThrottle = 33 * time.Millisecond
+)
 
 type mosaicBaseKey struct {
 	thumbGen uint64
@@ -108,11 +116,12 @@ type AnnotateUIState struct {
 	layerMenuOpen []bool
 
 	// Cached oriented+graded thumbnail and reusable per-item live mosaic bitmaps (zero GPU leak)
-	mosaicThumbKey mosaicThumbKey
-	mosaicThumbGen uint64
-	gradedThumb    *image.NRGBA
-	mosaicPatches  []cachedMosaicPatch
-	draftPatch     cachedMosaicPatch
+	mosaicThumbKey  mosaicThumbKey
+	mosaicThumbGen  uint64
+	mosaicLastBuild time.Time
+	gradedThumb     *image.NRGBA
+	mosaicPatches   []cachedMosaicPatch
+	draftPatch      cachedMosaicPatch
 
 	EditingText bool
 	EditingIdx  int // -1 for new text, >=0 when editing existing text item
@@ -176,8 +185,16 @@ func (s *AnnotateUIState) resetActiveGestures() {
 func (s *AnnotateUIState) clearMosaicCache() {
 	s.gradedThumb = nil
 	s.mosaicThumbKey = mosaicThumbKey{}
+	s.mosaicLastBuild = time.Time{}
 	s.mosaicPatches = nil
 	s.draftPatch = cachedMosaicPatch{}
+}
+
+func (a *AppUI) isInteractiveEditDragging() bool {
+	return a.activeSliderDrag != "" ||
+		a.dial.dragging ||
+		a.adjustUI.curveDragKnot >= 0 ||
+		strings.HasPrefix(a.cropDrag.handle, "rot-")
 }
 
 func (s *AnnotateUIState) effectiveBrushSize() float64 {
@@ -755,6 +772,10 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context, drawerW float32) {
 											if !a.annotateUI.draggingSV {
 												return false
 											}
+											if ev.Button < 0 {
+												a.annotateUI.draggingSV = false
+												return false
+											}
 											sat := clampF64(float64(ev.X/w), 0, 1)
 											val := clampF64(1.0-float64(ev.Y/h), 0, 1)
 											a.annotateUI.setHSV(a.annotateUI.CustomH, sat, val)
@@ -815,6 +836,10 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context, drawerW float32) {
 											return true
 										case myui.InputPointerMove:
 											if !a.annotateUI.draggingHue {
+												return false
+											}
+											if ev.Button < 0 {
+												a.annotateUI.draggingHue = false
 												return false
 											}
 											hue := clampF64(float64(ev.X/w)*360.0, 0, 359.9)
@@ -3028,6 +3053,9 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 
 	rot90 := st.Viewport.Rotation90
 	rec := a.Recipe
+	// Sync display flip from Viewport so Inspect ephemeral flip matches GPU stage rendering.
+	rec.FlipH = st.Viewport.FlipH
+	rec.FlipV = st.Viewport.FlipV
 	rawAspect := float64(max(asset.Width, 1)) / float64(max(asset.Height, 1))
 	if rot90 == 90 || rot90 == 270 {
 		rawAspect = 1.0 / rawAspect
@@ -3049,7 +3077,12 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 		mosaicSrc = asset.Thumb
 	}
 	if hasMosaic && mosaicSrc != nil && mosaicSrc.Bounds().Dx() > 0 && mosaicSrc.Bounds().Dy() > 0 {
-		gradedThumb = a.ensureGradedMosaicThumb(asset.Path, mosaicSrc, rec, rot90, rawAspect)
+		interactiveDrag := a.isInteractiveEditDragging()
+		targetMaxSide := mosaicFullMaxSide
+		if interactiveDrag {
+			targetMaxSide = mosaicDragMaxSide
+		}
+		gradedThumb = a.ensureGradedMosaicThumb(c, asset.Path, mosaicSrc, rec, rot90, rawAspect, visCrop, targetMaxSide, interactiveDrag)
 	}
 
 	layer.Draw(func(p *myui.Painter, r myui.Rect) {
@@ -3218,19 +3251,39 @@ func erasePathsHash(eps []editor.EraserStroke) uint64 {
 	return h
 }
 
-func (a *AppUI) ensureGradedMosaicThumb(path string, thumb *image.NRGBA, rec editor.Recipe, rot90 int, fullAspect float64) *image.NRGBA {
+func (a *AppUI) ensureGradedMosaicThumb(
+	c *myui.Context,
+	path string,
+	thumb *image.NRGBA,
+	rec editor.Recipe,
+	rot90 int,
+	fullAspect float64,
+	visCrop editor.CropRect,
+	targetMaxSide int,
+	interactiveDrag bool,
+) *image.NRGBA {
 	tb := thumb.Bounds()
 	tw, th := tb.Dx(), tb.Dy()
+	if targetMaxSide <= 0 {
+		targetMaxSide = mosaicFullMaxSide
+	}
 	hasGrade := rec.HasColorEdits()
 	gHash := uint64(0)
 	if hasGrade {
 		gHash = recipeGradeHash(rec)
+	}
+	hasVig := math.Abs(rec.Vignette) > 0.05
+	visCrop.Clamp()
+	keyVigCrop := editor.FullCrop()
+	if hasVig {
+		keyVigCrop = visCrop
 	}
 	key := mosaicThumbKey{
 		path:      path,
 		thumbPtr:  thumb,
 		tw:        tw,
 		th:        th,
+		maxSide:   targetMaxSide,
 		rot90:     rot90,
 		flipH:     rec.FlipH,
 		flipV:     rec.FlipV,
@@ -3239,9 +3292,27 @@ func (a *AppUI) ensureGradedMosaicThumb(path string, thumb *image.NRGBA, rec edi
 		perspH:    rec.PerspectiveH,
 		hasGrade:  hasGrade,
 		gradeHash: gHash,
+		vigCrop:   keyVigCrop,
 	}
 	if a.annotateUI.gradedThumb != nil && a.annotateUI.mosaicThumbKey == key {
 		return a.annotateUI.gradedThumb
+	}
+
+	// During active 120Hz slider/dial/curve drags, throttle CPU mosaic re-grading & re-filtering to ~30Hz
+	// on a fast 160px proxy so the main GPU stage stays silky smooth at 120fps, then immediately
+	// restore full 512px quality on pointer release (when interactiveDrag becomes false).
+	if interactiveDrag && a.annotateUI.gradedThumb != nil {
+		prev := a.annotateUI.mosaicThumbKey
+		if prev.path == key.path && prev.thumbPtr == key.thumbPtr &&
+			prev.rot90 == key.rot90 && prev.flipH == key.flipH && prev.flipV == key.flipV &&
+			!a.annotateUI.mosaicLastBuild.IsZero() {
+			if elapsed := time.Since(a.annotateUI.mosaicLastBuild); elapsed < mosaicDragThrottle {
+				if c != nil {
+					c.After(mosaicDragThrottle - elapsed)
+				}
+				return a.annotateUI.gradedThumb
+			}
+		}
 	}
 
 	rotSteps := (((rot90 % 360) + 360) % 360) / 90
@@ -3249,12 +3320,20 @@ func (a *AppUI) ensureGradedMosaicThumb(path string, thumb *image.NRGBA, rec edi
 	if rotSteps == 1 || rotSteps == 3 {
 		ow, oh = th, tw
 	}
-	// Target a crisp 512px max-side working canvas (matching asset.Preview natively without upscaling blur).
+	// Scale working canvas to targetMaxSide (512px crisp resting, 160px fast interactive drag proxy).
 	maxSide := max(ow, oh)
-	if maxSide > 0 && maxSide < 512 {
-		scale := 512.0 / float64(maxSide)
-		ow = max(int(math.Round(float64(ow)*scale)), 1)
-		oh = max(int(math.Round(float64(oh)*scale)), 1)
+	if maxSide > 0 {
+		if interactiveDrag {
+			if maxSide > targetMaxSide {
+				scale := float64(targetMaxSide) / float64(maxSide)
+				ow = max(int(math.Round(float64(ow)*scale)), 1)
+				oh = max(int(math.Round(float64(oh)*scale)), 1)
+			}
+		} else if maxSide != targetMaxSide {
+			scale := float64(targetMaxSide) / float64(maxSide)
+			ow = max(int(math.Round(float64(ow)*scale)), 1)
+			oh = max(int(math.Round(float64(oh)*scale)), 1)
+		}
 	}
 
 	out := image.NewNRGBA(image.Rect(0, 0, ow, oh))
@@ -3271,10 +3350,10 @@ func (a *AppUI) ensureGradedMosaicThumb(path string, thumb *image.NRGBA, rec edi
 		tx := fx - float64(x0)
 		ty := fy - float64(y0)
 
-		o00 := (tb.Min.Y+y0-tb.Min.Y)*thumb.Stride + x0*4
-		o10 := (tb.Min.Y+y0-tb.Min.Y)*thumb.Stride + x1*4
-		o01 := (tb.Min.Y+y1-tb.Min.Y)*thumb.Stride + x0*4
-		o11 := (tb.Min.Y+y1-tb.Min.Y)*thumb.Stride + x1*4
+		o00 := y0*thumb.Stride + x0*4
+		o10 := y0*thumb.Stride + x1*4
+		o01 := y1*thumb.Stride + x0*4
+		o11 := y1*thumb.Stride + x1*4
 		w00 := (1 - tx) * (1 - ty)
 		w10 := tx * (1 - ty)
 		w01 := (1 - tx) * ty
@@ -3296,9 +3375,22 @@ func (a *AppUI) ensureGradedMosaicThumb(path string, thumb *image.NRGBA, rec edi
 		}
 		gradeEval = editor.NewGradeEvaluator(rec, lutPtr)
 	}
+	hasSharpness := hasGrade && rec.Sharpness > 0.05
+	hasClarity := hasGrade && math.Abs(rec.Clarity) > 0.05
+	hasSpatial := hasSharpness || hasClarity
+	cropW := max(visCrop.Width(), 1e-6)
+	cropH := max(visCrop.Height(), 1e-6)
+
+	var lumaBuf []float64
+	if hasSpatial {
+		lumaBuf = make([]float64, ow*oh)
+	}
+
 	for oy := 0; oy < oh; oy++ {
 		v := (float64(oy) + 0.5) / float64(oh)
+		outV := (v - visCrop.Top) / cropH
 		dRow := oy * out.Stride
+		lRow := oy * ow
 		for ox := 0; ox < ow; ox++ {
 			u := (float64(ox) + 0.5) / float64(ow)
 			su, sv := u, v
@@ -3323,9 +3415,23 @@ func (a *AppUI) ensureGradedMosaicThumb(path string, thumb *image.NRGBA, rec edi
 				srcU, srcV = su, sv
 			}
 			r8, g8, b8, a8 := sampleBilinear(srcU, srcV)
+			if hasSpatial {
+				do := dRow + ox*4
+				out.Pix[do+0] = r8
+				out.Pix[do+1] = g8
+				out.Pix[do+2] = b8
+				out.Pix[do+3] = a8
+				if a8 > 0 {
+					lumaBuf[lRow+ox] = (0.2126*float64(r8) + 0.7152*float64(g8) + 0.0722*float64(b8)) / 255.0
+				}
+				continue
+			}
 			if hasGrade {
 				rf, gf, bf := gradeEval.Eval(float64(r8)/255.0, float64(g8)/255.0, float64(b8)/255.0)
-				rf, gf, bf = editor.ApplyVignetteSRGB(rf, gf, bf, u, v, rec.Vignette)
+				if hasVig {
+					outU := (u - visCrop.Left) / cropW
+					rf, gf, bf = editor.ApplyVignetteSRGB(rf, gf, bf, outU, outV, rec.Vignette)
+				}
 				r8 = uint8(math.Round(clampF64(rf, 0, 1) * 255))
 				g8 = uint8(math.Round(clampF64(gf, 0, 1) * 255))
 				b8 = uint8(math.Round(clampF64(bf, 0, 1) * 255))
@@ -3338,8 +3444,57 @@ func (a *AppUI) ensureGradedMosaicThumb(path string, thumb *image.NRGBA, rec edi
 		}
 	}
 
+	if hasSpatial {
+		rClar := max(int(math.Round(clampF64(float64(min(ow, oh))*0.006, 1.5, 10.0))), 1)
+		lumAt := func(x, y int) float64 {
+			if x < 0 {
+				x = 0
+			} else if x >= ow {
+				x = ow - 1
+			}
+			if y < 0 {
+				y = 0
+			} else if y >= oh {
+				y = oh - 1
+			}
+			return lumaBuf[y*ow+x]
+		}
+		for oy := 0; oy < oh; oy++ {
+			v := (float64(oy) + 0.5) / float64(oh)
+			outV := (v - visCrop.Top) / cropH
+			dRow := oy * out.Stride
+			for ox := 0; ox < ow; ox++ {
+				do := dRow + ox*4
+				if out.Pix[do+3] == 0 {
+					continue
+				}
+				rf := float64(out.Pix[do+0]) / 255.0
+				gf := float64(out.Pix[do+1]) / 255.0
+				bf := float64(out.Pix[do+2]) / 255.0
+				var lumCross, lumDiag float64
+				if hasSharpness {
+					lumCross = 0.25 * (lumAt(ox-1, oy) + lumAt(ox+1, oy) + lumAt(ox, oy-1) + lumAt(ox, oy+1))
+				}
+				if hasClarity {
+					lumDiag = 0.25 * (lumAt(ox-rClar, oy-rClar) + lumAt(ox+rClar, oy-rClar) + lumAt(ox-rClar, oy+rClar) + lumAt(ox+rClar, oy+rClar))
+				}
+				rf, gf, bf = editor.ApplySpatialDetailSRGB(rf, gf, bf, lumCross, lumDiag, rec.Clarity, rec.Sharpness)
+				rf, gf, bf = gradeEval.Eval(rf, gf, bf)
+				if hasVig {
+					u := (float64(ox) + 0.5) / float64(ow)
+					outU := (u - visCrop.Left) / cropW
+					rf, gf, bf = editor.ApplyVignetteSRGB(rf, gf, bf, outU, outV, rec.Vignette)
+				}
+				out.Pix[do+0] = uint8(math.Round(clampF64(rf, 0, 1) * 255))
+				out.Pix[do+1] = uint8(math.Round(clampF64(gf, 0, 1) * 255))
+				out.Pix[do+2] = uint8(math.Round(clampF64(bf, 0, 1) * 255))
+			}
+		}
+	}
+
 	a.annotateUI.mosaicThumbKey = key
 	a.annotateUI.mosaicThumbGen++
+	a.annotateUI.mosaicLastBuild = time.Now()
 	a.annotateUI.gradedThumb = out
 	return out
 }
@@ -3389,7 +3544,10 @@ func (a *AppUI) getCachedMosaicPatch(slot int, ann editor.Annotation, isDraft bo
 	}
 
 	patch := editor.ApplyMosaicErasePaths(entry.baseImg, gradedThumb.Bounds(), entry.bounds, editor.FullCrop(), ann.ErasePaths)
+	pb := patch.Bounds()
 	if entry.bmp == nil {
+		entry.bmp = myui.NewBitmap(patch)
+	} else if bw, bh := entry.bmp.Size(); bw != pb.Dx() || bh != pb.Dy() {
 		entry.bmp = myui.NewBitmap(patch)
 	} else {
 		entry.bmp.Update(patch)

@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"image"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,6 +37,7 @@ func (a *AppUI) openRenameModal() {
 	ext := filepath.Ext(base)
 	stem := strings.TrimSuffix(base, ext)
 	a.renameOpen = true
+	a.renameTargetPath = cur
 	a.renameDraft = stem
 	a.renameExt = ext
 	a.renameErr = ""
@@ -44,6 +46,17 @@ func (a *AppUI) openRenameModal() {
 
 func (a *AppUI) submitRename(c *myui.Context) {
 	if !a.renameOpen {
+		return
+	}
+	snapPath := a.renameTargetPath
+	cur := a.State.Playlist.Current()
+	if snapPath == "" || !strings.EqualFold(cur, snapPath) {
+		// Target image is no longer active — abort safely instead of renaming a different image.
+		a.renameOpen = false
+		a.renameTargetPath = ""
+		a.renameDraft = ""
+		a.renameExt = ""
+		a.renameErr = ""
 		return
 	}
 	target := strings.TrimSpace(a.renameDraft)
@@ -59,6 +72,7 @@ func (a *AppUI) submitRename(c *myui.Context) {
 		return
 	}
 	a.renameOpen = false
+	a.renameTargetPath = ""
 	a.renameDraft = ""
 	a.renameExt = ""
 	a.renameErr = ""
@@ -74,10 +88,11 @@ func (a *AppUI) requestTrashCurrent(c *myui.Context) {
 	}
 	a.confirmPermDelete = false
 	if a.State.Settings.ConfirmDelete {
+		a.confirmDeletePath = cur
 		a.confirmDeleteOpen = true
 		return
 	}
-	a.trashCurrentImage(c)
+	a.trashImagePath(c, cur)
 }
 
 func (a *AppUI) requestPermDeleteCurrent(_ *myui.Context) {
@@ -87,6 +102,7 @@ func (a *AppUI) requestPermDeleteCurrent(_ *myui.Context) {
 	}
 	// Permanent deletion always shows an explicit danger confirmation modal.
 	a.confirmPermDelete = true
+	a.confirmDeletePath = cur
 	a.confirmDeleteOpen = true
 }
 
@@ -109,7 +125,46 @@ func (a *AppUI) copyCurrentFileToClipboard(c *myui.Context) {
 	}
 }
 
-func (a *AppUI) setCurrentAsWallpaper(c *myui.Context) {
+func isWideGamutOrCMYKProfile(prof string) bool {
+	p := strings.ToUpper(strings.TrimSpace(prof))
+	if p == "" || strings.Contains(p, "SRGB") || strings.Contains(p, "REC.709") || strings.Contains(p, "BT.709") || strings.Contains(p, "IEC61966") {
+		return false
+	}
+	return true
+}
+
+// renderDisplaySafeSRGBPNG renders and encodes an image into an 8-bit sRGB PNG for Windows Wallpaper
+// and Printing Wizard, cleanly tone-mapping HDR and converting wide-gamut / CMYK ICC profiles to sRGB
+// so colors never wash out or desaturate in shell consumers that ignore PNG iCCP chunks.
+func renderDisplaySafeSRGBPNG(src image.Image, sourcePath string, recipe editor.Recipe, rot90 int, anns []editor.Annotation) ([]byte, error) {
+	var srcICC []byte
+	if sourcePath != "" {
+		meta := editor.ExtractMetadataFile(sourcePath)
+		srcICC = meta.ICC
+	}
+	if cm, ok := src.(*image.CMYK); ok && len(srcICC) >= 20 && string(srcICC[16:20]) == "CMYK" {
+		src = radiance.ConvertImageToSRGB(cm, srcICC)
+		srcICC = nil
+	}
+	outImg := editor.RenderOutput(src, recipe, rot90, anns)
+	if hdrImg, ok := outImg.(*radiance.Image); ok {
+		return editor.EncodeWithOptions(hdrImg.ToSDRNRGBA(), ".png", editor.ExportOptions{})
+	}
+	if len(srcICC) >= 20 {
+		cs := string(srcICC[16:20])
+		if cs != "CMYK" && cs != "Lab " {
+			outImg = radiance.ConvertImageToSRGB(outImg, srcICC)
+		}
+	}
+	switch outImg.(type) {
+	case *image.NRGBA, *image.RGBA, *image.Gray, *image.YCbCr, *image.Paletted:
+	default:
+		outImg = editor.RenderEdited(outImg, editor.Recipe{}, 0, nil)
+	}
+	return editor.EncodeWithOptions(outImg, ".png", editor.ExportOptions{})
+}
+
+func (a *AppUI) setCurrentAsWallpaper(_ *myui.Context) {
 	cur := a.State.Playlist.Current()
 	ex := a.shellExtras()
 	if cur == "" || ex == nil {
@@ -118,19 +173,19 @@ func (a *AppUI) setCurrentAsWallpaper(c *myui.Context) {
 	tr := a.tr()
 	ext := strings.ToLower(filepath.Ext(cur))
 	_, asset, _ := a.State.CurrentAsset()
-	needsSDRConvert := asset != nil && (asset.IsHDR() || strings.Contains(strings.ToUpper(asset.ColorProfile), "CMYK"))
+	needsSDRConvert := asset != nil && (asset.IsHDR() || isWideGamutOrCMYKProfile(asset.ColorProfile))
 	nativeWallpaper := ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp"
 	if nativeWallpaper && !needsSDRConvert && !a.hasUnsavedEdits() {
-		if err := ex.SetWallpaper(cur); err != nil {
-			a.toastError(c, tr.ToastWallpaperFail+err.Error())
-			return
-		}
-		if c != nil {
-			c.Toast(tr.ToastWallpaperSet)
-		}
+		go func() {
+			if err := ex.SetWallpaper(cur); err != nil {
+				a.pushToastError(tr.ToastWallpaperFail + err.Error())
+				return
+			}
+			a.pushToast(tr.ToastWallpaperSet)
+		}()
 		return
 	}
-	// Convert WebP/HEIC/AVIF/RAW/EXR/HDR/CMYK/edited images to an 8-bit sRGB PNG in config dir before applying wallpaper.
+	// Convert WebP/HEIC/AVIF/RAW/EXR/HDR/CMYK/wide-gamut/edited images to an 8-bit sRGB PNG in config dir before applying wallpaper.
 	recipe := a.Recipe
 	rot90 := a.editRotation90
 	anns := a.Annotations.Clone().Items
@@ -141,11 +196,7 @@ func (a *AppUI) setCurrentAsWallpaper(c *myui.Context) {
 			a.pushToastError(tr.ToastWallpaperFail + err.Error())
 			return
 		}
-		outImg := editor.RenderOutput(src, recipe, rot90, anns)
-		if hdrImg, ok := outImg.(*radiance.Image); ok {
-			outImg = hdrImg.ToSDRNRGBA()
-		}
-		pngData, err := editor.EncodeBytes(editor.RenderEdited(outImg, editor.Recipe{}, 0, nil), ".png")
+		pngData, err := renderDisplaySafeSRGBPNG(src, cur, recipe, rot90, anns)
 		if err != nil {
 			a.pushToastError(tr.ToastWallpaperFail + err.Error())
 			return
@@ -165,7 +216,7 @@ func (a *AppUI) setCurrentAsWallpaper(c *myui.Context) {
 	}()
 }
 
-func (a *AppUI) printCurrentImage(c *myui.Context) {
+func (a *AppUI) printCurrentImage(_ *myui.Context) {
 	cur := a.State.Playlist.Current()
 	ex := a.shellExtras()
 	if cur == "" || ex == nil {
@@ -174,16 +225,16 @@ func (a *AppUI) printCurrentImage(c *myui.Context) {
 	tr := a.tr()
 	ext := strings.ToLower(filepath.Ext(cur))
 	_, asset, _ := a.State.CurrentAsset()
-	needsSDRConvert := asset != nil && (asset.IsHDR() || strings.Contains(strings.ToUpper(asset.ColorProfile), "CMYK"))
+	needsSDRConvert := asset != nil && (asset.IsHDR() || isWideGamutOrCMYKProfile(asset.ColorProfile))
 	nativePrint := ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp" || ext == ".tif" || ext == ".tiff"
 	if nativePrint && !needsSDRConvert && !a.hasUnsavedEdits() {
-		if err := ex.PrintFile(cur); err != nil {
-			a.toastError(c, tr.ToastPrintFailed+err.Error())
-			return
-		}
-		if c != nil {
-			c.Toast(tr.ToastPrintStarted)
-		}
+		go func() {
+			if err := ex.PrintFile(cur); err != nil {
+				a.pushToastError(tr.ToastPrintFailed + err.Error())
+				return
+			}
+			a.pushToast(tr.ToastPrintStarted)
+		}()
 		return
 	}
 	recipe := a.Recipe
@@ -196,11 +247,7 @@ func (a *AppUI) printCurrentImage(c *myui.Context) {
 			a.pushToastError(tr.ToastPrintFailed + err.Error())
 			return
 		}
-		outImg := editor.RenderOutput(src, recipe, rot90, anns)
-		if hdrImg, ok := outImg.(*radiance.Image); ok {
-			outImg = hdrImg.ToSDRNRGBA()
-		}
-		pngData, err := editor.EncodeBytes(editor.RenderEdited(outImg, editor.Recipe{}, 0, nil), ".png")
+		pngData, err := renderDisplaySafeSRGBPNG(src, cur, recipe, rot90, anns)
 		if err != nil {
 			a.pushToastError(tr.ToastPrintFailed + err.Error())
 			return
@@ -265,11 +312,16 @@ func (a *AppUI) openCurrentWithDialog(c *myui.Context) {
 }
 
 func (a *AppUI) refreshFolderAndCurrent(c *myui.Context) {
-	a.State.RefreshFolder()
+	if a.State.Host != nil && a.shellExtras() != nil {
+		a.State.RefreshFolderAsync()
+	} else {
+		a.State.RefreshFolder()
+	}
 	if a.State.HasImage() {
 		cur := a.State.Playlist.Current()
 		a.metaStore.Invalidate(cur)
 		a.thumbStore.Invalidate(cur)
+		a.invalidateThumbAlpha(cur)
 		a.State.ReloadCurrentFile()
 	}
 	if c != nil {
@@ -304,6 +356,7 @@ func (a *AppUI) buildRenameModal(c *myui.Context) {
 
 			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
 				a.renameOpen = false
+				a.renameTargetPath = ""
 				a.renameErr = ""
 				return
 			}
@@ -339,6 +392,7 @@ func (a *AppUI) buildRenameModal(c *myui.Context) {
 					cancelBtn := settingsNeutralBtn(c, "rename-cancel", nil, tr.CancelBtn, 32)
 					if cancelBtn.Clicked() {
 						a.renameOpen = false
+						a.renameTargetPath = ""
 						a.renameErr = ""
 					}
 					okBtn := myui.Box(c.Key("rename-ok")).
@@ -366,7 +420,12 @@ func (a *AppUI) buildConfirmDeleteModal(c *myui.Context) {
 	}
 	tr := a.tr()
 	winW, _ := c.Size()
-	name := filepath.Base(a.State.Playlist.Current())
+	snapPath := a.confirmDeletePath
+	displayPath := snapPath
+	if displayPath == "" {
+		displayPath = a.State.Playlist.Current()
+	}
+	name := filepath.Base(displayPath)
 	perm := a.confirmPermDelete
 	title := tr.ConfirmDeleteTitle
 	desc := fmt.Sprintf(tr.ConfirmDeleteDescFmt, name)
@@ -375,6 +434,21 @@ func (a *AppUI) buildConfirmDeleteModal(c *myui.Context) {
 		title = tr.PermDeleteTitle
 		desc = fmt.Sprintf(tr.PermDeleteDescFmt, name)
 		confirmLbl = tr.PermDeleteConfirm
+	}
+
+	confirmExec := func() {
+		target := a.confirmDeletePath
+		a.confirmDeleteOpen = false
+		a.confirmPermDelete = false
+		a.confirmDeletePath = ""
+		if target == "" || !strings.EqualFold(a.State.Playlist.Current(), target) {
+			return
+		}
+		if perm {
+			a.permDeleteImagePath(c, target)
+		} else {
+			a.trashImagePath(c, target)
+		}
 	}
 
 	myui.Overlay(c, func() {
@@ -398,16 +472,11 @@ func (a *AppUI) buildConfirmDeleteModal(c *myui.Context) {
 			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
 				a.confirmDeleteOpen = false
 				a.confirmPermDelete = false
+				a.confirmDeletePath = ""
 				return
 			}
 			if backdrop.OverlayShortcut(0, myui.KeyEnter) {
-				a.confirmDeleteOpen = false
-				a.confirmPermDelete = false
-				if perm {
-					a.permDeleteCurrentImage(c)
-				} else {
-					a.trashCurrentImage(c)
-				}
+				confirmExec()
 				return
 			}
 
@@ -420,6 +489,7 @@ func (a *AppUI) buildConfirmDeleteModal(c *myui.Context) {
 					if cancelBtn.Clicked() {
 						a.confirmDeleteOpen = false
 						a.confirmPermDelete = false
+						a.confirmDeletePath = ""
 					}
 					delBtn := myui.Box(c.Key("del-ok")).
 						Height(32).Padding(0, 16).Center().Radius(8).
@@ -432,13 +502,7 @@ func (a *AppUI) buildConfirmDeleteModal(c *myui.Context) {
 						myui.Text(c, confirmLbl).FontSize(12).FontWeight(600).TextColor(ColorDangerText).NoWrap()
 					})
 					if delBtn.Clicked() {
-						a.confirmDeleteOpen = false
-						a.confirmPermDelete = false
-						if perm {
-							a.permDeleteCurrentImage(c)
-						} else {
-							a.trashCurrentImage(c)
-						}
+						confirmExec()
 					}
 				})
 			})

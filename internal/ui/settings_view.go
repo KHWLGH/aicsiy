@@ -651,23 +651,54 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 						if assoc {
 							btnLbl = tr.BtnUnregisterAssoc
 						}
+						busy := a.fileAssocBusy.Load()
 						btn := settingsNeutralBtn(c, "btn-win-assoc", nil, btnLbl, 30)
-						if btn.Clicked() {
-							if assoc {
-								if err := st.Host.UnregisterFileAssociations(); err != nil {
-									a.toastError(c, tr.ToastAssocFailed+err.Error())
+						if busy {
+							btn.Opacity(0.55)
+						}
+						if btn.Clicked() && !busy {
+							if a.shellExtras() == nil {
+								// Keep headless unit-test hosts deterministic & synchronous.
+								if assoc {
+									if err := st.Host.UnregisterFileAssociations(); err != nil {
+										a.toastError(c, tr.ToastAssocFailed+err.Error())
+									} else {
+										c.Toast(tr.ToastAssocRemoved)
+									}
 								} else {
-									c.Toast(tr.ToastAssocRemoved)
+									if err := st.Host.RegisterFileAssociations(); err != nil {
+										a.toastError(c, tr.ToastAssocFailed+err.Error())
+									} else {
+										c.Toast(tr.ToastAssocDone)
+									}
 								}
-							} else {
-								if err := st.Host.RegisterFileAssociations(); err != nil {
-									a.toastError(c, tr.ToastAssocFailed+err.Error())
-								} else {
-									c.Toast(tr.ToastAssocDone)
-								}
+								a.fileAssocCached = st.Host.IsFileAssociated()
+								a.fileAssocValid = true
+							} else if a.fileAssocBusy.CompareAndSwap(false, true) {
+								wantUnreg := assoc
+								host := st.Host
+								go func() {
+									defer a.fileAssocBusy.Store(false)
+									var err error
+									if wantUnreg {
+										err = host.UnregisterFileAssociations()
+									} else {
+										err = host.RegisterFileAssociations()
+									}
+									newAssoc := host.IsFileAssociated()
+									host.Update(func() {
+										a.fileAssocCached = newAssoc
+										a.fileAssocValid = true
+										if err != nil {
+											a.pushToastError(tr.ToastAssocFailed + err.Error())
+										} else if wantUnreg {
+											a.pushToast(tr.ToastAssocRemoved)
+										} else {
+											a.pushToast(tr.ToastAssocDone)
+										}
+									})
+								}()
 							}
-							a.fileAssocCached = st.Host.IsFileAssociated()
-							a.fileAssocValid = true
 						}
 						if ex := a.shellExtras(); ex != nil {
 							defBtn := settingsNeutralBtn(c, "btn-win-defapps", nil, tr.BtnOpenDefaultApps, 30)

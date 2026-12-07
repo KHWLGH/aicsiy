@@ -282,7 +282,7 @@ func (a *AppUI) matchCycleGridReverse(c *myui.Context) bool {
 	return c.Shortcut(kc.Mods|myui.Shift, kc.Key)
 }
 
-// isHoldOriginalKeyDown reports whether the user is holding the configured Hold-Original key.
+// isHoldOriginalKeyDown reports whether the user is holding the configured Hold-Original chord.
 func (a *AppUI) isHoldOriginalKeyDown(c *myui.Context) bool {
 	if c.FocusTakesText() || a.annotateUI.EditingText || a.recordingShortcut != "" {
 		return false
@@ -291,7 +291,8 @@ func (a *AppUI) isHoldOriginalKeyDown(c *myui.Context) bool {
 	if unbound || kc.IsEmpty() {
 		return false
 	}
-	return kc.Mods == 0 && c.KeyDown(kc.Key)
+	const modMask = myui.Shift | myui.Ctrl | myui.Alt | myui.Super
+	return c.KeyDown(kc.Key) && (c.Modifiers()&modMask) == (kc.Mods&modMask)
 }
 
 // toastShortcut updates a single coalesced toast (ID "shortcut-cfg") so rapid edits never stack multiple banners.

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"image"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -402,12 +403,15 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 									}
 
 									bmp := a.thumbStore.Bitmap(m.Path)
+									drawAlphaGrid := st.Settings.ShowAlphaGrid && bmp != nil && a.thumbHasAlpha(m.Path, a.thumbStore.Image(m.Path))
 									card.Children(func() {
 										thumbBox := myui.Box(c).FillWidth().Height(tileW * 0.72).Radius(7)
 										thumbBox.Draw(func(p *myui.Painter, rect myui.Rect) {
 											if bmp != nil {
 												p.Clip(rect, 7, func() {
-													a.drawInBoundsAlphaGrid(p, rect)
+													if drawAlphaGrid {
+														a.drawInBoundsAlphaGrid(p, rect)
+													}
 													p.Image(bmp, rect, myui.Cover)
 												})
 											} else {
@@ -418,7 +422,7 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 											myui.Text(c, filepath.Base(m.Name)).
 												Grow(1).MinWidth(0).FontSize(10.5).TextColor(ColorTextPrimary).
 												SingleLine().TruncateMiddle()
-											if _, edited := a.sessionEdits[m.Path]; edited {
+											if _, _, edited := a.findSessionEdit(m.Path); edited {
 												myui.Box(c).Size(6, 6).Radius(3).Background(ColorAccentCyan).Shrink(0)
 											}
 										})
@@ -441,4 +445,56 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 			})
 		})
 	})
+}
+
+func formatIsAlwaysOpaque(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".jpg", ".jpeg", ".jpe", ".jfif",
+		".cr2", ".cr3", ".nef", ".arw", ".dng", ".raf", ".orf", ".rw2", ".pef":
+		return true
+	default:
+		return false
+	}
+}
+
+func imageNRGBAHasTransparency(img *image.NRGBA) bool {
+	if img == nil {
+		return false
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return false
+	}
+	for y := 0; y < h; y++ {
+		row := img.Pix[y*img.Stride : y*img.Stride+w*4]
+		for x := 3; x < len(row); x += 4 {
+			if row[x] < 255 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// thumbHasAlpha reports whether a gallery thumbnail actually contains transparent pixels,
+// skipping always-opaque formats (JPEG/RAW) in O(1) and caching the scan once per decoded thumb
+// so opaque gallery pages incur zero alpha-grid Kage shader overdraw.
+func (a *AppUI) thumbHasAlpha(path string, img *image.NRGBA) bool {
+	if path == "" || formatIsAlwaysOpaque(filepath.Ext(path)) || img == nil {
+		return false
+	}
+	key := strings.ToLower(path)
+	if a.thumbAlphaCache == nil {
+		a.thumbAlphaCache = make(map[string]thumbAlphaEntry)
+	}
+	if ent, ok := a.thumbAlphaCache[key]; ok && ent.img == img {
+		return ent.hasAlpha
+	}
+	if len(a.thumbAlphaCache) >= 512 {
+		clear(a.thumbAlphaCache)
+	}
+	hasAlpha := imageNRGBAHasTransparency(img)
+	a.thumbAlphaCache[key] = thumbAlphaEntry{img: img, hasAlpha: hasAlpha}
+	return hasAlpha
 }

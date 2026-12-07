@@ -47,6 +47,11 @@ type imageSession struct {
 	annotations editor.AnnotationStack
 }
 
+type thumbAlphaEntry struct {
+	img      *image.NRGBA
+	hasAlpha bool
+}
+
 type editSnapshot struct {
 	recipe      editor.Recipe
 	rotation90  int
@@ -74,6 +79,7 @@ type AppUI struct {
 	dial               DialState
 	cropDrag           CropDragState
 	activeEditPath     string
+	renamedActivePath  string
 	sessionEdits       map[string]*imageSession
 	editUndo           []editSnapshot
 	editRedo           []editSnapshot
@@ -110,13 +116,16 @@ type AppUI struct {
 
 	// Daily-driver modals, Gallery Grid, Slideshow & Output Resize UI state
 	renameOpen         bool
+	renameTargetPath   string
 	renameDraft        string
 	renameExt          string
 	renameErr          string
 	renameInputHandle  myui.Handle
 	confirmDeleteOpen  bool
 	confirmPermDelete  bool
+	confirmDeletePath  string
 	deletingPaths      sync.Map
+	scrubberDragging   bool
 	galleryQuery       string
 	gallerySelected    int
 	galleryPage        int
@@ -146,6 +155,8 @@ type AppUI struct {
 	gpuWarmState    atomic.Uint32 // 0=cold, 1=compiling AST async, 2=ready for 1x1 GPU warmup, 3=warmed
 	fileAssocCached bool
 	fileAssocValid  bool
+	fileAssocBusy   atomic.Bool
+	thumbAlphaCache map[string]thumbAlphaEntry
 
 	// Pending toast messages sent from async export/clipboard workers to display on main UI thread
 	toastMu       sync.Mutex
@@ -188,11 +199,12 @@ func PrecompileStartupShaders() {
 // NewAppUI creates a new root UI controller bound to state.
 func NewAppUI(state *app.State) *AppUI {
 	a := &AppUI{
-		State:        state,
-		theme:        DarkroomTheme(),
-		Recipe:       editor.NewRecipe(),
-		grader:       editor.NewGPUGrader(),
-		sessionEdits: make(map[string]*imageSession),
+		State:           state,
+		theme:           DarkroomTheme(),
+		Recipe:          editor.NewRecipe(),
+		grader:          editor.NewGPUGrader(),
+		sessionEdits:    make(map[string]*imageSession),
+		thumbAlphaCache: make(map[string]thumbAlphaEntry),
 	}
 	a.annotateUI.Tool = editor.AnnotateArrow
 	a.annotateUI.SelectedIdx = -1
@@ -230,16 +242,9 @@ func NewAppUI(state *app.State) *AppUI {
 		if a.isCropAppliedOnStage() {
 			crop = rec.Crop
 		}
-		w, h := float64(asset.Width), float64(asset.Height)
-		if a.State.Viewport.Rotation90%180 != 0 {
-			w, h = h, w
-		}
 		dpi := float64(max(p.Scale(), 1))
-		shrink := min(w*crop.Width()/max(1, float64(dst.W)*dpi), h*crop.Height()/max(1, float64(dst.H)*dpi))
-		// Keep full-resolution source pixels straight into the 16-tap Lanczos-3 GPU pass up to
-		// ~2.5x downscale (covering 1080p/2K/4K/5K on HiDPI displays with zero intermediate mip
-		// softening), and step into the 6-tap Lanczos-3 mip pyramid above 2.5x.
-		mipShrink := shrink / 1.25
+		logicalMipShrink := computeLogicalMipShrink(asset.Width, asset.Height, dst, dpi, crop, a.State.Viewport.Rotation90)
+		displayMipShrink := computeDisplayMipShrink(asset, dst, dpi, crop, a.State.Viewport.Rotation90)
 		a.grader.FloatMode = 0
 		a.grader.HDRInput = false
 		a.grader.CICPPrimaries = 0
@@ -247,11 +252,12 @@ func NewAppUI(state *app.State) *AppUI {
 		a.grader.GainMap = nil
 		a.grader.SDRFallbackBmp = asset.Bitmap
 		a.grader.SoftwarePreviewSrc = asset.Preview
-		var bmp *myui.Bitmap
+		fpCanvas, hdrDisplay := false, false
 		if asset.IsHDR() && p.Accelerated() {
 			if fc, ok := any(p).(interface{ FloatCanvas() (bool, bool) }); ok {
 				prevActiveICC := radiance.HasActiveDisplayICC()
-				if fp, hdr := fc.FloatCanvas(); fp {
+				fpCanvas, hdrDisplay = fc.FloatCanvas()
+				if fpCanvas {
 					// Once FP16 scRGB swap chain is active, DWM manages display gamut — target scRGB for SDR ICC.
 					// Only invalidate cached SDR neighbors (never re-decoding the active HDR asset itself!).
 					radiance.SetFloatSwapChainActive(true)
@@ -263,44 +269,16 @@ func NewAppUI(state *app.State) *AppUI {
 							}
 						})
 					}
-					mode := 3
-					if hdr {
-						mode = 2
-					}
-					switch {
-					case asset.Linear != nil:
-						a.grader.FloatMode = mode
-						bmp = asset.FloatBitmap(mipShrink)
-					case asset.CICPTransfer != 0:
-						a.grader.FloatMode = mode
-						a.grader.CICPPrimaries = asset.CICPPrimaries
-						a.grader.CICPTransfer = asset.CICPTransfer
-						bmp = asset.CICPBitmap(mipShrink)
-					case asset.GainMap != nil:
-						if hdr || rec.HasColorEdits() {
-							asset.EnsureGainMapBitmap()
-							a.grader.FloatMode = mode
-							a.grader.GainMap = asset.GainMap
-						}
-						bmp = asset.DisplayBitmap(mipShrink)
-					}
 				}
 			}
 		}
-		if bmp == nil {
-			if asset.IsHDR() && rec.HasColorEdits() && !a.CompareHoldActive && p.Accelerated() {
-				a.grader.HDRInput = true
-				a.grader.CICPPrimaries = asset.CICPPrimaries
-				a.grader.CICPTransfer = asset.CICPTransfer
-				if asset.GainMap != nil {
-					asset.EnsureGainMapBitmap()
-					a.grader.GainMap = asset.GainMap
-				}
-				bmp = asset.ProofBitmap(mipShrink)
-			} else {
-				bmp = asset.DisplayBitmap(mipShrink)
-			}
-		}
+		sel := selectGraderInput(asset, rec, p.Accelerated(), fpCanvas, hdrDisplay, a.CompareHoldActive, logicalMipShrink, displayMipShrink)
+		a.grader.FloatMode = sel.floatMode
+		a.grader.HDRInput = sel.hdrInput
+		a.grader.CICPPrimaries = sel.cicpPrimaries
+		a.grader.CICPTransfer = sel.cicpTransfer
+		a.grader.GainMap = sel.gainMap
+		bmp := sel.bmp
 		a.grader.DrawBitmap(
 			p,
 			dst,
@@ -389,6 +367,7 @@ func NewAppUI(state *app.State) *AppUI {
 	state.OnFileReloaded = func(path string) {
 		a.metaStore.Invalidate(path)
 		a.thumbStore.Invalidate(path)
+		a.invalidateThumbAlpha(path)
 		if a.stage.ambientPath == path {
 			a.stage.ambientPath = ""
 			a.stage.ambientBmp = nil
@@ -397,20 +376,63 @@ func NewAppUI(state *app.State) *AppUI {
 		a.annotateUI.clearMosaicCache()
 	}
 	state.OnFileRenamed = func(oldPath, newPath string) {
-		if sess, ok := a.sessionEdits[oldPath]; ok {
-			a.sessionEdits[newPath] = sess
-			delete(a.sessionEdits, oldPath)
+		if key, sess, ok := a.findSessionEdit(oldPath); ok {
+			if key != newPath {
+				a.sessionEdits[newPath] = sess
+				delete(a.sessionEdits, key)
+			}
 		}
-		if a.activeEditPath == oldPath {
+		if a.activeEditPath != "" && strings.EqualFold(a.activeEditPath, oldPath) {
+			if state.Mode == app.ModeQuickEdit && state.CropActive && a.hasPendingCrop() {
+				next := a.effectiveDraftCrop()
+				a.Recipe.Crop = next
+				a.Recipe.CropBase = next
+			}
+			if a.Recipe.IsModified() || a.editRotation90 != 0 || a.hasAnnotations() {
+				a.sessionEdits[newPath] = &imageSession{
+					recipe:      a.Recipe,
+					rotation90:  a.editRotation90,
+					annotations: a.Annotations.Clone(),
+				}
+			} else {
+				a.deleteSessionEdit(newPath)
+			}
 			a.activeEditPath = newPath
+			a.renamedActivePath = newPath
+		}
+		if a.stage.ambientPath == oldPath {
+			a.stage.ambientPath = newPath
 		}
 		a.metaStore.Invalidate(oldPath)
 		a.thumbStore.Invalidate(oldPath)
+		a.invalidateThumbAlpha(oldPath)
+		a.histCache.valid = false
+		a.annotateUI.clearMosaicCache()
 	}
 
 	prevHook := state.OnImageChanged
 	state.OnImageChanged = func(path string) {
-		if a.activeEditPath != "" && a.activeEditPath != path {
+		a.scrubberDragging = false
+		if a.renamedActivePath != "" && strings.EqualFold(a.renamedActivePath, path) {
+			a.renamedActivePath = ""
+			a.activeEditPath = path
+			// State.RenameCurrent invokes OnFileRenamed before onActiveChanged (which resets Viewport);
+			// preserve live edits, full Undo/Redo history, and persistent orientation seamlessly!
+			state.Viewport.Rotation90 = a.editRotation90
+			state.Viewport.FlipH = a.Recipe.FlipH
+			state.Viewport.FlipV = a.Recipe.FlipV
+			a.stage.lastRotation90 = a.editRotation90
+			a.histCache.valid = false
+			a.annotateUI.clearMosaicCache()
+			a.syncCropDraftFromRecipe()
+			a.wasCropActive = state.Mode == app.ModeQuickEdit && state.CropActive
+			if prevHook != nil {
+				prevHook(path)
+			}
+			return
+		}
+		a.renamedActivePath = ""
+		if a.activeEditPath != "" && !strings.EqualFold(a.activeEditPath, path) {
 			if state.Mode == app.ModeQuickEdit && state.CropActive && a.hasPendingCrop() {
 				next := a.effectiveDraftCrop()
 				a.Recipe.Crop = next
@@ -423,9 +445,10 @@ func NewAppUI(state *app.State) *AppUI {
 					annotations: a.Annotations.Clone(),
 				}
 			} else {
-				delete(a.sessionEdits, a.activeEditPath)
+				a.deleteSessionEdit(a.activeEditPath)
 			}
 		}
+		a.pruneStaleSessionEdits()
 		a.activeEditPath = path
 		a.clearEditHistory()
 		a.zoom.closeAll()
@@ -457,7 +480,8 @@ func NewAppUI(state *app.State) *AppUI {
 			a.Annotations.ResetHard()
 			a.sessionEdits = make(map[string]*imageSession)
 			a.thumbStore.Clear()
-		} else if saved, ok := a.sessionEdits[path]; ok {
+			clear(a.thumbAlphaCache)
+		} else if _, saved, ok := a.findSessionEdit(path); ok {
 			a.Recipe = saved.recipe
 			a.editRotation90 = saved.rotation90
 			state.Viewport.Rotation90 = saved.rotation90
@@ -599,6 +623,9 @@ func (a *AppUI) rotateCW() {
 	a.editRotation90 = a.State.Viewport.Rotation90
 	a.stage.lastRotation90 = a.editRotation90
 	a.Recipe.RotateCW90()
+	// Keep Viewport flip strictly synced to Recipe (idempotent once both Viewport & Recipe apply the D4 swap).
+	a.State.Viewport.FlipH = a.Recipe.FlipH
+	a.State.Viewport.FlipV = a.Recipe.FlipV
 	a.Annotations.RotateCW()
 	a.annotateUI.clearMosaicCache()
 	if a.cropUI.draftValid {
@@ -617,6 +644,8 @@ func (a *AppUI) rotateCCW() {
 	a.editRotation90 = a.State.Viewport.Rotation90
 	a.stage.lastRotation90 = a.editRotation90
 	a.Recipe.RotateCCW90()
+	a.State.Viewport.FlipH = a.Recipe.FlipH
+	a.State.Viewport.FlipV = a.Recipe.FlipV
 	a.Annotations.RotateCCW()
 	a.annotateUI.clearMosaicCache()
 	if a.cropUI.draftValid {
@@ -633,6 +662,8 @@ func (a *AppUI) toggleFlipH() {
 		return
 	}
 	a.Recipe.ToggleFlipH()
+	a.State.Viewport.FlipH = a.Recipe.FlipH
+	a.State.Viewport.FlipV = a.Recipe.FlipV
 	a.Annotations.FlipHoriz()
 	a.annotateUI.clearMosaicCache()
 	if a.cropUI.draftValid {
@@ -647,10 +678,35 @@ func (a *AppUI) toggleFlipV() {
 		return
 	}
 	a.Recipe.ToggleFlipV()
+	a.State.Viewport.FlipH = a.Recipe.FlipH
+	a.State.Viewport.FlipV = a.Recipe.FlipV
 	a.Annotations.FlipVert()
 	a.annotateUI.clearMosaicCache()
 	if a.cropUI.draftValid {
 		a.cropUI.draftCrop = a.cropUI.draftCrop.FlipVert()
+	}
+}
+
+// inverseTransformAnnotations maps annotations from a rotated+flipped display coordinate space
+// (T = Flip o Rot) cleanly back into the unrotated/unflipped image space (T^-1 = Rot^-1 o Flip^-1).
+func (a *AppUI) inverseTransformAnnotations(rot90 int, flipH, flipV bool) {
+	if len(a.Annotations.Items) == 0 {
+		return
+	}
+	if flipH {
+		a.Annotations.FlipHoriz()
+	}
+	if flipV {
+		a.Annotations.FlipVert()
+	}
+	switch ((rot90 % 360) + 360) % 360 {
+	case 90:
+		a.Annotations.RotateCCW()
+	case 180:
+		a.Annotations.RotateCCW()
+		a.Annotations.RotateCCW()
+	case 270:
+		a.Annotations.RotateCW()
 	}
 }
 
@@ -1258,9 +1314,12 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		switch {
 		case a.renameOpen:
 			a.renameOpen = false
+			a.renameTargetPath = ""
 			a.renameErr = ""
 		case a.confirmDeleteOpen:
 			a.confirmDeleteOpen = false
+			a.confirmPermDelete = false
+			a.confirmDeletePath = ""
 		case len(a.pendingOpenPaths) > 0:
 			a.pendingOpenPaths = nil
 			a.openChoiceRemember = false
@@ -1906,7 +1965,10 @@ func (a *AppUI) buildOpenChoiceModal(c *myui.Context) {
 }
 
 func (a *AppUI) trashCurrentImage(c *myui.Context) {
-	cur := a.State.Playlist.Current()
+	a.trashImagePath(c, a.State.Playlist.Current())
+}
+
+func (a *AppUI) trashImagePath(c *myui.Context, cur string) {
 	if cur == "" || a.State.Host == nil {
 		return
 	}
@@ -1922,7 +1984,14 @@ func (a *AppUI) trashCurrentImage(c *myui.Context) {
 	finishOK := func(ctx *myui.Context) {
 		a.thumbStore.Invalidate(cur)
 		a.metaStore.Invalidate(cur)
-		delete(a.sessionEdits, cur)
+		a.invalidateThumbAlpha(cur)
+		a.deleteSessionEdit(cur)
+		if a.activeEditPath != "" && strings.EqualFold(a.activeEditPath, cur) {
+			// Clear activeEditPath & live edits BEFORE RemovePathFromPlaylist fires OnImageChanged
+			// so OnImageChanged(nextPath) never resurrects a zombie sessionEdits[cur] entry!
+			a.activeEditPath = ""
+			a.resetLiveEditState()
+		}
 		a.State.RemovePathFromPlaylist(cur)
 		if ctx != nil {
 			ctx.Toast(fmt.Sprintf(tr.ToastTrashedFmt, name))
@@ -1956,7 +2025,10 @@ func (a *AppUI) trashCurrentImage(c *myui.Context) {
 }
 
 func (a *AppUI) permDeleteCurrentImage(c *myui.Context) {
-	cur := a.State.Playlist.Current()
+	a.permDeleteImagePath(c, a.State.Playlist.Current())
+}
+
+func (a *AppUI) permDeleteImagePath(c *myui.Context, cur string) {
 	if cur == "" || a.State.Host == nil {
 		return
 	}
@@ -1972,7 +2044,12 @@ func (a *AppUI) permDeleteCurrentImage(c *myui.Context) {
 	finishOK := func(ctx *myui.Context) {
 		a.thumbStore.Invalidate(cur)
 		a.metaStore.Invalidate(cur)
-		delete(a.sessionEdits, cur)
+		a.invalidateThumbAlpha(cur)
+		a.deleteSessionEdit(cur)
+		if a.activeEditPath != "" && strings.EqualFold(a.activeEditPath, cur) {
+			a.activeEditPath = ""
+			a.resetLiveEditState()
+		}
 		a.State.RemovePathFromPlaylist(cur)
 		if ctx != nil {
 			ctx.Toast(fmt.Sprintf(tr.ToastPermDeletedFmt, name))
@@ -2287,6 +2364,7 @@ func (a *AppUI) saveOverwriteCurrentWithOpts(c *myui.Context, onDone func(), str
 	}
 
 	ext := filepath.Ext(curPath)
+	savedSnap := a.currentEditSnapshot()
 	recipe := a.Recipe
 	rot90 := a.editRotation90
 	anns := a.Annotations.Clone().Items
@@ -2350,40 +2428,55 @@ func (a *AppUI) saveOverwriteCurrentWithOpts(c *myui.Context, onDone func(), str
 			return
 		}
 		finish := func() {
-			delete(a.sessionEdits, curPath)
 			a.metaStore.Invalidate(curPath)
 			a.thumbStore.Invalidate(curPath)
+			a.invalidateThumbAlpha(curPath)
 			if a.stage.ambientPath == curPath {
 				a.stage.ambientPath = ""
 				a.stage.ambientBmp = nil
 			}
 			a.histCache.valid = false
 			a.annotateUI.clearMosaicCache()
-			if a.State.Playlist.Current() == curPath {
-				a.Recipe.Reset()
-				a.Annotations.ResetHard()
-				a.editRotation90 = 0
-				a.State.Viewport.Rotation90 = 0
-				a.State.Viewport.FlipH = false
-				a.State.Viewport.FlipV = false
-				a.stage.lastRotation90 = 0
-				a.clearEditHistory()
-				a.syncCropDraftFromRecipe()
-				if a.isEditingMode() {
-					a.State.ExitQuickEdit()
-				}
-				if onDone != nil {
-					a.State.Cache.Invalidate(curPath)
-					if a.HasAnyUnsavedEdits() {
-						a.continueNextUnsavedAfterSave(onDone)
-					} else {
-						onDone()
+			if strings.EqualFold(a.State.Playlist.Current(), curPath) {
+				// Protect any newer edits the user made while the async export was running!
+				if !a.hasPendingCrop() && a.snapshotsEqual(savedSnap, a.currentEditSnapshot()) {
+					a.deleteSessionEdit(curPath)
+					a.Recipe.Reset()
+					a.Annotations.ResetHard()
+					a.editRotation90 = 0
+					a.State.Viewport.Rotation90 = 0
+					a.State.Viewport.FlipH = false
+					a.State.Viewport.FlipV = false
+					a.stage.lastRotation90 = 0
+					a.clearEditHistory()
+					a.syncCropDraftFromRecipe()
+					if a.isEditingMode() {
+						a.State.ExitQuickEdit()
 					}
-				} else {
-					a.State.ReloadCurrentFile()
+					if onDone != nil {
+						a.State.Cache.Invalidate(curPath)
+						if a.HasAnyUnsavedEdits() {
+							a.continueNextUnsavedAfterSave(onDone)
+						} else {
+							onDone()
+						}
+					} else {
+						a.State.ReloadCurrentFile()
+					}
+				} else if onDone != nil {
+					a.continueNextUnsavedAfterSave(onDone)
 				}
 			} else {
-				a.State.Cache.Invalidate(curPath)
+				_, sess, hasSess := a.findSessionEdit(curPath)
+				unchanged := !hasSess || a.snapshotsEqual(savedSnap, editSnapshot{
+					recipe:      sess.recipe,
+					rotation90:  sess.rotation90,
+					annotations: sess.annotations,
+				})
+				if unchanged {
+					a.deleteSessionEdit(curPath)
+					a.State.Cache.Invalidate(curPath)
+				}
 				if onDone != nil {
 					if a.HasAnyUnsavedEdits() {
 						a.continueNextUnsavedAfterSave(onDone)
@@ -2416,4 +2509,179 @@ func (a *AppUI) captureCurrentAnimFrame() image.Image {
 		pos = asset.Player.Position()
 	}
 	return asset.CurrentAnimFrame(pos)
+}
+
+type graderInputSelection struct {
+	floatMode     int
+	hdrInput      bool
+	cicpPrimaries uint16
+	cicpTransfer  uint16
+	gainMap       *decoder.GainMapSpec
+	bmp           *myui.Bitmap
+}
+
+func computeLogicalMipShrink(rawW, rawH int, dst myui.Rect, dpi float64, crop editor.CropRect, rot90 int) float64 {
+	w, h := float64(rawW), float64(rawH)
+	if rot90%180 != 0 {
+		w, h = h, w
+	}
+	shrink := min(w*crop.Width()/max(1, float64(dst.W)*dpi), h*crop.Height()/max(1, float64(dst.H)*dpi))
+	// Keep full-resolution source pixels straight into the 16-tap Lanczos-3 GPU pass up to
+	// ~2.5x downscale (covering 1080p/2K/4K/5K on HiDPI displays with zero intermediate mip
+	// softening), and step into the 6-tap Lanczos-3 mip pyramid above 2.5x.
+	return shrink / 1.25
+}
+
+// computeDisplayMipShrink measures mip downscale against the actual GPU overview texture dimensions
+// for raster assets so oversized tiled images (e.g. 1080x35000 with a 379x12288 overview texture)
+// never double-count the overview clamp and select blurry half/quarter mip levels.
+func computeDisplayMipShrink(asset *decoder.Asset, dst myui.Rect, dpi float64, crop editor.CropRect, rot90 int) float64 {
+	if asset == nil {
+		return 0
+	}
+	if asset.SVG == nil && asset.Bitmap != nil {
+		if bw, bh := asset.Bitmap.Size(); bw > 0 && bh > 0 {
+			return computeLogicalMipShrink(bw, bh, dst, dpi, crop, rot90)
+		}
+	}
+	return computeLogicalMipShrink(asset.Width, asset.Height, dst, dpi, crop, rot90)
+}
+
+// selectGraderInput chooses GPU shader mode & bitmap for SDR and HDR assets.
+// On SDR monitors (!hdrDisplay), Gain-Map AVIF images stay on their camera-tonemapped SDR base
+// (FloatMode=0, HDRInput=false, GainMap=nil) both unedited and during color editing so global
+// Reinhard tone mapping never collapses SDR white (~40% darker) or breaks Hold-Original.
+func selectGraderInput(
+	asset *decoder.Asset,
+	rec editor.Recipe,
+	accelerated bool,
+	floatCanvas bool,
+	hdrDisplay bool,
+	compareHold bool,
+	logicalMipShrink float64,
+	displayMipShrink float64,
+) graderInputSelection {
+	var sel graderInputSelection
+	if asset == nil {
+		return sel
+	}
+	if asset.IsHDR() && accelerated && floatCanvas {
+		mode := 3
+		if hdrDisplay {
+			mode = 2
+		}
+		switch {
+		case asset.Linear != nil:
+			sel.floatMode = mode
+			sel.bmp = asset.FloatBitmap(logicalMipShrink)
+		case asset.CICPTransfer != 0:
+			sel.floatMode = mode
+			sel.cicpPrimaries = asset.CICPPrimaries
+			sel.cicpTransfer = asset.CICPTransfer
+			sel.bmp = asset.CICPBitmap(logicalMipShrink)
+		case asset.GainMap != nil:
+			if hdrDisplay {
+				asset.EnsureGainMapBitmap()
+				sel.floatMode = mode
+				sel.gainMap = asset.GainMap
+			}
+			sel.bmp = asset.DisplayBitmap(displayMipShrink)
+		}
+	}
+	if sel.bmp == nil {
+		if asset.IsHDR() && asset.GainMap == nil && rec.HasColorEdits() && !compareHold && accelerated {
+			sel.hdrInput = true
+			sel.cicpPrimaries = asset.CICPPrimaries
+			sel.cicpTransfer = asset.CICPTransfer
+			sel.bmp = asset.ProofBitmap(logicalMipShrink)
+		} else {
+			sel.bmp = asset.DisplayBitmap(displayMipShrink)
+		}
+	}
+	return sel
+}
+
+func (a *AppUI) findSessionEdit(path string) (string, *imageSession, bool) {
+	if path == "" || len(a.sessionEdits) == 0 {
+		return "", nil, false
+	}
+	if sess, ok := a.sessionEdits[path]; ok {
+		return path, sess, true
+	}
+	for k, sess := range a.sessionEdits {
+		if strings.EqualFold(k, path) {
+			return k, sess, true
+		}
+	}
+	return "", nil, false
+}
+
+func (a *AppUI) deleteSessionEdit(path string) {
+	if path == "" || len(a.sessionEdits) == 0 {
+		return
+	}
+	delete(a.sessionEdits, path)
+	for k := range a.sessionEdits {
+		if strings.EqualFold(k, path) {
+			delete(a.sessionEdits, k)
+		}
+	}
+}
+
+func (a *AppUI) pruneStaleSessionEdits() {
+	if len(a.sessionEdits) == 0 || a.State == nil || a.State.Playlist == nil {
+		return
+	}
+	files := a.State.Playlist.Files()
+	if len(files) == 0 {
+		clear(a.sessionEdits)
+		return
+	}
+	remaining := make(map[string]string, len(a.sessionEdits))
+	for p := range a.sessionEdits {
+		remaining[strings.ToLower(p)] = p
+	}
+	for _, f := range files {
+		if len(remaining) == 0 {
+			return
+		}
+		delete(remaining, strings.ToLower(f))
+	}
+	for _, staleKey := range remaining {
+		delete(a.sessionEdits, staleKey)
+	}
+}
+
+func (a *AppUI) resetLiveEditState() {
+	a.Recipe.Reset()
+	a.adjustUI.autoActive = false
+	a.adjustUI.resetTransient()
+	a.cropUI.rulerActive = false
+	a.cropUI.rulerDragging = false
+	a.dial.mode = DialModeStraighten
+	a.editRotation90 = 0
+	a.State.Viewport.Rotation90 = 0
+	a.State.Viewport.FlipH = false
+	a.State.Viewport.FlipV = false
+	a.stage.lastRotation90 = 0
+	a.Annotations.ResetHard()
+	a.annotateUI.SelectedIdx = -1
+	a.annotateUI.EditingText = false
+	a.annotateUI.TextDraft = ""
+	a.annotateUI.resetActiveGestures()
+	a.annotateUI.clearMosaicCache()
+	a.histCache.valid = false
+	a.clearEditHistory()
+	a.syncCropDraftFromRecipe()
+	a.resizeWDraft = ""
+	a.resizeHDraft = ""
+	a.resizeLastW = 0
+	a.resizeLastH = 0
+}
+
+func (a *AppUI) invalidateThumbAlpha(path string) {
+	if path == "" || len(a.thumbAlphaCache) == 0 {
+		return
+	}
+	delete(a.thumbAlphaCache, strings.ToLower(path))
 }

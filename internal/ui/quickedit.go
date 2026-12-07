@@ -131,7 +131,8 @@ func (a *AppUI) swapCropAspectOrientation() {
 	_, asset, _ := st.CurrentAsset()
 	var imgW, imgH float64 = 1600, 1000
 	if asset != nil {
-		ew, eh := st.Viewport.EffectiveSize(float32(asset.Width), float32(asset.Height))
+		srcW, srcH := asset.SourceDimensions()
+		ew, eh := st.Viewport.EffectiveSize(float32(srcW), float32(srcH))
 		imgW, imgH = float64(ew), float64(eh)
 	}
 	base := a.Recipe.EffectiveCropBase()
@@ -331,6 +332,11 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context, drawerW float32) {
 			a.syncCropDraftFromRecipe()
 			a.Annotations.Items = nil
 			a.annotateUI.SelectedIdx = -1
+			a.annotateUI.clearMosaicCache()
+			a.resizeWDraft = ""
+			a.resizeHDraft = ""
+			a.resizeLastW = 0
+			a.resizeLastH = 0
 			a.histCache.valid = false
 			if st.Mode == app.ModeQuickEdit {
 				st.CropActive = st.EditTab == app.EditTabCrop
@@ -628,12 +634,21 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 			a.cropUI.rulerDragging = false
 			if committed {
 				a.recordEditSnapshot()
+				prevRot := a.editRotation90
+				prevFlipH := a.Recipe.FlipH
+				prevFlipV := a.Recipe.FlipV
 				a.Recipe.ResetGeometry()
 				a.editRotation90 = 0
 				st.Viewport.Rotation90 = 0
 				st.Viewport.FlipH = false
 				st.Viewport.FlipV = false
 				a.stage.lastRotation90 = 0
+				a.inverseTransformAnnotations(prevRot, prevFlipH, prevFlipV)
+				a.annotateUI.clearMosaicCache()
+				a.resizeWDraft = ""
+				a.resizeHDraft = ""
+				a.resizeLastW = 0
+				a.resizeLastH = 0
 			}
 			a.syncCropDraftFromRecipe()
 			st.Viewport.Fit()
@@ -779,7 +794,8 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, drawerW float32) {
 
 	var fullOrientedW, fullOrientedH float64 = 1600, 1000
 	if asset != nil {
-		ew, eh := st.Viewport.EffectiveSize(float32(asset.Width), float32(asset.Height))
+		srcW, srcH := asset.SourceDimensions()
+		ew, eh := st.Viewport.EffectiveSize(float32(srcW), float32(srcH))
 		fullOrientedW, fullOrientedH = float64(ew), float64(eh)
 	}
 
@@ -2370,7 +2386,8 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 	cw := max(cx1-cx0, 4)
 	ch := max(cy1-cy0, 4)
 
-	ew, eh := a.State.Viewport.EffectiveSize(float32(asset.Width), float32(asset.Height))
+	srcW, srcH := asset.SourceDimensions()
+	ew, eh := a.State.Viewport.EffectiveSize(float32(srcW), float32(srcH))
 	baseW := float64(ew) * base.Width()
 	baseH := float64(eh) * base.Height()
 	targetRatio := a.Recipe.EffectiveAspectRatio(baseW, baseH, float64(ew), float64(eh))

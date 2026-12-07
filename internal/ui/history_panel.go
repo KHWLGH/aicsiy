@@ -384,7 +384,7 @@ func (a *AppUI) buildHistoryPopoverButton(c *myui.Context) {
 	tr := a.tr()
 	rawW, rawH := 0, 0
 	if _, asset, _ := a.State.CurrentAsset(); asset != nil {
-		rawW, rawH = asset.Width, asset.Height
+		rawW, rawH = asset.SourceDimensions()
 	}
 	timeline, activeIdx := a.buildHistoryTimeline()
 	editsCount := max(len(timeline)-1, 0)

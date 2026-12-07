@@ -268,12 +268,35 @@ func (a *AppUI) buildAnimOrPageHUD(c *myui.Context, stageW float32, asset *decod
 					frac := float32(curIdx) / float32(max(total-1, 1))
 					bar := myui.Box(c.Key("anim-scrubber")).Size(scrubW, 20).Cursor(myui.CursorPointer)
 					bar.HandleInput(func(ev myui.InputEvent) bool {
-						if ev.Kind == myui.InputPointerDown || (ev.Kind == myui.InputPointerMove && ev.Button == 0) {
+						switch ev.Kind {
+						case myui.InputPointerDown:
+							if ev.Button != 0 {
+								return false
+							}
+							a.scrubberDragging = true
 							t := clamp01F32(ev.X / scrubW)
 							targetIdx := int(t * float32(total-1))
 							player.Pause()
 							player.Seek(ins.FrameStartTime(targetIdx))
 							return true
+						case myui.InputPointerMove:
+							if !a.scrubberDragging {
+								return false
+							}
+							if ev.Button < 0 {
+								a.scrubberDragging = false
+								return false
+							}
+							t := clamp01F32(ev.X / scrubW)
+							targetIdx := int(t * float32(total-1))
+							player.Pause()
+							player.Seek(ins.FrameStartTime(targetIdx))
+							return true
+						case myui.InputPointerUp:
+							if a.scrubberDragging {
+								a.scrubberDragging = false
+								return true
+							}
 						}
 						return false
 					})

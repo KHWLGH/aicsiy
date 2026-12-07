@@ -660,13 +660,9 @@ func (a *AppUI) buildCanvasSurface(
 		}
 		// Snap resting stage destination rectangle to exact physical device pixels so 1:1 and Fit
 		// views (especially odd-dimensioned photos) never straddle half-texels on HiDPI displays.
-		// Also preserve whole-pixel snapping while panning at exact 1:1 physical zoom so screenshots stay razor sharp.
-		snapDst := !a.stage.panning && !a.zoom.scrubbing && !a.zoom.dialDragging
-		if !snapDst && a.stage.panning && !a.zoom.scrubbing && !a.zoom.dialDragging {
-			if math.Abs(float64(dst.W*dpiScale)-float64(imgW)) < 0.75 && math.Abs(float64(dst.H*dpiScale)-float64(imgH)) < 0.75 {
-				snapDst = true
-			}
-		}
+		// Also preserve whole-pixel snapping while panning at exact 1:1 physical zoom (including 90°/270° rotated)
+		// so screenshots stay razor sharp.
+		snapDst := shouldSnapStageDst(a.stage.panning, a.zoom.scrubbing, a.zoom.dialDragging, dst, dpiScale, st.Viewport, imgW, imgH)
 		if snapDst {
 			px0 := float32(math.Round(float64(dst.X * dpiScale)))
 			py0 := float32(math.Round(float64(dst.Y * dpiScale)))
@@ -1029,6 +1025,28 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 			})
 		})
 	})
+}
+
+// shouldSnapStageDst reports whether dst should snap to whole physical device pixels.
+// Resting frames always snap; during active panning, exact 1:1 physical zoom also snaps
+// (using post-rotation EffectiveSize so 90°/270° rotated images stay razor-sharp).
+func shouldSnapStageDst(
+	panning, scrubbing, dialDragging bool,
+	dst myui.Rect,
+	dpiScale float32,
+	vp app.Viewport,
+	imgW, imgH float32,
+) bool {
+	if !panning && !scrubbing && !dialDragging {
+		return true
+	}
+	if panning && !scrubbing && !dialDragging {
+		ew, eh := vp.EffectiveSize(imgW, imgH)
+		if math.Abs(float64(dst.W*dpiScale)-float64(ew)) < 0.75 && math.Abs(float64(dst.H*dpiScale)-float64(eh)) < 0.75 {
+			return true
+		}
+	}
+	return false
 }
 
 // FormatFileSize formats byte counts cleanly (e.g. "3.8 MB", "420 KB").
