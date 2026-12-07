@@ -199,7 +199,7 @@ func (s *State) ApplySettings() {
 	radiance.SetColorManagementEnabled(s.Settings.ColorManagement)
 	s.Playlist.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
 	if s.Host != nil {
-		s.Host.SetVibrancyEnabled(s.BgStyle == BgDarkAcrylic && !s.Settings.ReduceTransparency)
+		s.Host.SetVibrancyEnabled(s.BgStyle == BgDarkAcrylic)
 		s.Host.SetAlwaysOnTop(s.Pinned)
 	}
 	switch s.Settings.Language {
@@ -428,7 +428,7 @@ func (s *State) SetBgStyle(bg BgStyle) {
 	s.BgStyle = bg
 	s.Settings.BgStyle = bg
 	if s.Host != nil {
-		s.Host.SetVibrancyEnabled(bg == BgDarkAcrylic && !s.Settings.ReduceTransparency)
+		s.Host.SetVibrancyEnabled(bg == BgDarkAcrylic)
 	}
 	s.PersistSettings()
 }

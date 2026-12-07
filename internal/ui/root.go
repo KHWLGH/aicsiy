@@ -821,9 +821,9 @@ func (a *AppUI) View(c *myui.Context) {
 
 	// Platform-Adaptive Dark Acrylic vs Opaque Reference Backdrops:
 	// When BgDarkAcrylic is selected AND the OS provides window vibrancy (Windows Dark Acrylic / macOS Vibrancy),
-	// keep Root transparent and apply a whisper-light veil so desktop depth breathes through in BOTH foreground
-	// and unfocused background ("后台") windows without color cast.
-	hasOSAcrylic := st.BgStyle == app.BgDarkAcrylic && !st.Settings.ReduceTransparency && c.Vibrancy()
+	// keep Root transparent and apply a whisper-light veil controlled solely by AcrylicOpacity (independent of
+	// ReduceTransparency, which governs Liquid Glass chrome/buttons rather than the window background).
+	hasOSAcrylic := st.BgStyle == app.BgDarkAcrylic && c.Vibrancy()
 	winActive := c.WindowActive()
 	a.hasOSAcrylic = hasOSAcrylic
 	a.winActive = winActive

@@ -671,7 +671,7 @@ func main() {
 	// Precompile primary Frame-1 shaders (Liquid Glass pill + image grader) concurrently with
 	// Win32/D3D11 window creation so DXBC cache reads finish before Frame 1 draws.
 	appUI.PrecompileStartupShaders()
-	if !earlyOpened && state.BgStyle == app.BgAmbient && !state.Settings.ReduceTransparency {
+	if !earlyOpened && state.BgStyle == app.BgAmbient {
 		// Pre-synthesize the static Welcome silk backdrop in parallel with Win32/D3D11 window creation.
 		go appUI.WarmWelcomeBackdrop()
 	}
@@ -782,7 +782,7 @@ func main() {
 		if runtime.GOOS != "windows" {
 			_ = win.SetIcon(resources.IconPNG)
 		}
-		if state.BgStyle == app.BgDarkAcrylic && !state.Settings.ReduceTransparency {
+		if state.BgStyle == app.BgDarkAcrylic {
 			host.mu.Lock()
 			host.vibrancySet = true
 			host.lastVibrancy = true

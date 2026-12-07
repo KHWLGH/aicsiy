@@ -280,15 +280,8 @@ func (a *AppUI) drawStageBackdropForm(p *myui.Painter, r myui.Rect, asset *decod
 		// Release the cached photo aura when returning to the Welcome screen.
 		a.stage.ambientPath = ""
 		a.stage.ambientBmp = nil
-		if !a.State.Settings.ReduceTransparency {
-			p.Image(getWelcomeAmbientBitmap(), r, myui.FillBox)
-			return
-		}
-		p.FillGradient(r, myui.LinearGradient{
-			Angle: 138,
-			From:  myui.Hex("#182230"),
-			To:    myui.Hex("#141722"),
-		}, 0)
+		p.Image(getWelcomeAmbientBitmap(), r, myui.FillBox)
+		return
 	case app.BgDarkroom:
 		p.FillGradient(r, myui.LinearGradient{
 			Angle: 165,
@@ -942,8 +935,16 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 			heroBorderAlpha := float32(0.28)
 			heroIcoCol := ColorAccentBright
 			heroTxtCol := ColorTextPrimary
+			if st.Settings.ReduceTransparency {
+				heroBg = myui.Hex("#1A3548")
+				heroBorderAlpha = 0.42
+			}
 			if heroHov {
-				heroBg = myui.RGBA(56, 189, 248, 0.26)
+				if st.Settings.ReduceTransparency {
+					heroBg = myui.Hex("#224861")
+				} else {
+					heroBg = myui.RGBA(56, 189, 248, 0.26)
+				}
 				heroBorderAlpha = 0.48
 				heroIcoCol = myui.Hex("#E0F2FE")
 				heroTxtCol = myui.Hex("#FFFFFF")
@@ -982,13 +983,20 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 
 				hov := btn.Hovered()
 				bg := myui.RGBA(255, 255, 255, 0.075)
+				if st.Settings.ReduceTransparency {
+					bg = myui.Hex("#2A2E3B")
+				}
 				icoCol := ColorTextSecondary
 				if st.Settings.IncreaseContrast {
 					btn.Border(1, myui.RGBA(255, 255, 255, 0.28))
 					icoCol = ColorTextPrimary
 				}
 				if hov {
-					bg = myui.RGBA(255, 255, 255, 0.15)
+					if st.Settings.ReduceTransparency {
+						bg = myui.Hex("#353A4A")
+					} else {
+						bg = myui.RGBA(255, 255, 255, 0.15)
+					}
 					icoCol = ColorAccentBright
 				}
 				btn.Background(bg)

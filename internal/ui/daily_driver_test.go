@@ -823,12 +823,12 @@ func TestPureCanvasFullscreenEscLockZoomAndReduceTransparency(t *testing.T) {
 	tt := myui.NewTester(uiApp.View, 1200, 780)
 	tt.Frame()
 
-	// 1. ReduceTransparency disables OS Acrylic vibrancy cleanly!
+	// 1. ReduceTransparency targets Liquid Glass surfaces/buttons only and must NOT disable OS Acrylic window backdrop!
 	st.SetBgStyle(app.BgDarkAcrylic)
 	st.Settings.ReduceTransparency = true
 	st.ApplySettings()
-	if host.vibrancyEnabled {
-		t.Fatal("ReduceTransparency=true must disable OS Acrylic vibrancy")
+	if !host.vibrancyEnabled {
+		t.Fatal("ReduceTransparency=true must keep OS Acrylic window backdrop enabled (independent of AcrylicOpacity)")
 	}
 
 	// 2. TogglePin persists AlwaysOnTop into Settings and restores via ApplySettings!
