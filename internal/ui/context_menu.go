@@ -330,6 +330,19 @@ func (a *AppUI) buildViewDarkroomSubmenu(
 		if ctxMenuItem(c, menu.Item(), nil, tr.MenuActual, a.scLabel(app.ShortcutActualSize), isActual, false).Clicked() && imgW > 0 {
 			st.Viewport.SetActualSize(-1, -1, stageW, stageH, imgW, imgH, insets)
 		}
+		if ctxMenuItem(c, menu.Item(), nil, tr.MenuFitWidth, a.scLabel(app.ShortcutFitWidth), st.Viewport.FitWidthMode, false).Clicked() && imgW > 0 {
+			st.Viewport.FitWidth(stageW, stageH, imgW, imgH, insets)
+			c.Toast(tr.ToastFitWidthOn)
+		}
+		if ctxMenuCheckItem(c, menu.CheckItem(st.Settings.LockZoom), tr.MenuLockZoom, a.scLabel(app.ShortcutLockZoom), st.Settings.LockZoom).Clicked() {
+			st.Settings.LockZoom = !st.Settings.LockZoom
+			st.PersistSettings()
+			if st.Settings.LockZoom {
+				c.Toast(tr.ToastLockZoomOn)
+			} else {
+				c.Toast(tr.ToastLockZoomOff)
+			}
+		}
 		if ctxMenuCheckItem(c, menu.CheckItem(st.Viewport.Pixelated), tr.MenuPixelZoom, a.scLabel(app.ShortcutPixelZoom), st.Viewport.Pixelated).Clicked() {
 			st.Viewport.Pixelated = !st.Viewport.Pixelated
 			st.Settings.Pixelated = st.Viewport.Pixelated
@@ -438,6 +451,17 @@ func (a *AppUI) buildBackdropRadios(c *myui.Context, menu myui.MenuParts) {
 		st.Settings.ShowAlphaGrid = !st.Settings.ShowAlphaGrid
 		st.Settings.AlphaGridCustomized = true
 		st.PersistSettings()
+	}
+	if ctxMenuCheckItem(c, menu.CheckItem(st.Settings.AlphaGridLight), tr.MenuAlphaGridLight, a.scLabel(app.ShortcutAlphaGridMode), st.Settings.AlphaGridLight).Clicked() {
+		st.Settings.ShowAlphaGrid = true
+		st.Settings.AlphaGridCustomized = true
+		st.Settings.AlphaGridLight = !st.Settings.AlphaGridLight
+		st.PersistSettings()
+		if st.Settings.AlphaGridLight {
+			c.Toast(tr.ToastAlphaLightOn)
+		} else {
+			c.Toast(tr.ToastAlphaLightOff)
+		}
 	}
 }
 

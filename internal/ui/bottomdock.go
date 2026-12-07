@@ -19,35 +19,52 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 
 	if st.PureCanvas {
 		tr := a.tr()
+		canNav := st.Playlist.Len() > 1
 		exitLbl := a.tipSC(tr.ExitPureCanvas, app.ShortcutPureCanvas)
 		wrap := myui.Row(c.Key("pure-exit-wrap")).
 			Absolute().Bottom(18).Left(0).Right(0).
 			Justify(myui.Center).
 			PassThrough()
 		wrap.Children(func() {
-			exitBtn := myui.Row(c.Key("pure-exit-pill")).
-				Height(36).Padding(0, 16).Gap(6).
-				AlignItems(myui.Center).
-				Cursor(myui.CursorPointer).
-				Label(exitLbl)
-			exitHov := exitBtn.Hovered()
-			a.styleStagePill(exitBtn, 18, true, exitHov, false)
+			dock := myui.Row(c.Key("pure-exit-pill")).
+				Height(36).Padding(4, 8).Gap(6).
+				AlignItems(myui.Center)
+			dockHov := dock.Hovered()
+			a.styleStagePill(dock, 18, true, false, false)
 			target := float32(0.0)
-			if pureBottomHot || exitHov {
+			if pureBottomHot || dockHov {
 				target = 1.0
 			}
-			alpha := exitBtn.Animate("pure-exit-alpha", target, 160*time.Millisecond)
-			exitBtn.Opacity(alpha)
+			alpha := dock.Animate("pure-exit-alpha", target, 160*time.Millisecond)
+			dock.Opacity(alpha)
 			if alpha < 0.05 {
-				exitBtn.IgnoreInput(true)
+				dock.IgnoreInput(true)
 			}
-			exitBtn.Children(func() {
-				myui.Icon(c, IconArrowLeft).Size(13, 13).TextColor(ColorAccentCyan).Shrink(0)
-				myui.Text(c, exitLbl).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+			dock.Children(func() {
+				if canNav {
+					if pillIconBtn(c, "pure-nav-prev", IconChevronLeft, 28, false, false, a.tipSC(tr.PrevImageTip, app.ShortcutPrevImage)).Clicked() {
+						st.PrevImage()
+					}
+				}
+				exitBtn := myui.Row(c.Key("pure-exit-btn")).
+					Height(28).Padding(0, 10).Gap(6).
+					AlignItems(myui.Center).
+					Cursor(myui.CursorPointer).
+					Label(exitLbl)
+				StyleMattePill(exitBtn, 14, false, exitBtn.Hovered())
+				exitBtn.Children(func() {
+					myui.Icon(c, IconArrowLeft).Size(13, 13).TextColor(ColorAccentCyan).Shrink(0)
+					myui.Text(c, exitLbl).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+				})
+				if exitBtn.Clicked() {
+					st.PureCanvas = false
+				}
+				if canNav {
+					if pillIconBtn(c, "pure-nav-next", IconChevronRight, 28, false, false, a.tipSC(tr.NextImageTip, app.ShortcutNextImage)).Clicked() {
+						st.NextImage()
+					}
+				}
 			})
-			if exitBtn.Clicked() {
-				st.PureCanvas = false
-			}
 		})
 		return
 	}

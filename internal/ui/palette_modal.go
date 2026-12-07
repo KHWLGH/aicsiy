@@ -231,6 +231,51 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			run: func(_ *myui.Context) { st.Viewport.Fit() },
 		},
 		{
+			id: "cmd-actual", title: tr.CmdActualSize, shortcut: a.scLabel(app.ShortcutActualSize),
+			run: func(_ *myui.Context) {
+				if _, ast, _ := st.CurrentAsset(); ast != nil {
+					iw, ih := a.displayedBaseSize(float32(ast.Width), float32(ast.Height))
+					st.Viewport.SetActualSize(-1, -1, st.StageW, st.StageH, iw, ih, st.ActiveInsets())
+				}
+			},
+		},
+		{
+			id: "cmd-fit-width", title: tr.MenuFitWidth, shortcut: a.scLabel(app.ShortcutFitWidth),
+			run: func(c *myui.Context) {
+				if _, ast, _ := st.CurrentAsset(); ast != nil {
+					iw, ih := a.displayedBaseSize(float32(ast.Width), float32(ast.Height))
+					st.Viewport.FitWidth(st.StageW, st.StageH, iw, ih, st.ActiveInsets())
+					c.Toast(tr.ToastFitWidthOn)
+				}
+			},
+		},
+		{
+			id: "cmd-lock-zoom", title: tr.MenuLockZoom, shortcut: a.scLabel(app.ShortcutLockZoom),
+			run: func(c *myui.Context) {
+				st.Settings.LockZoom = !st.Settings.LockZoom
+				st.PersistSettings()
+				if st.Settings.LockZoom {
+					c.Toast(tr.ToastLockZoomOn)
+				} else {
+					c.Toast(tr.ToastLockZoomOff)
+				}
+			},
+		},
+		{
+			id: "cmd-alpha-light", title: tr.MenuAlphaGridLight, shortcut: a.scLabel(app.ShortcutAlphaGridMode),
+			run: func(c *myui.Context) {
+				st.Settings.ShowAlphaGrid = true
+				st.Settings.AlphaGridCustomized = true
+				st.Settings.AlphaGridLight = !st.Settings.AlphaGridLight
+				st.PersistSettings()
+				if st.Settings.AlphaGridLight {
+					c.Toast(tr.ToastAlphaLightOn)
+				} else {
+					c.Toast(tr.ToastAlphaLightOff)
+				}
+			},
+		},
+		{
 			id: "cmd-rot-cw", title: tr.CmdRotateCW, shortcut: a.scLabel(app.ShortcutRotateCW),
 			run: func(_ *myui.Context) {
 				if !st.HasImage() {

@@ -224,7 +224,7 @@ func (a *AppUI) buildZoomCluster(
 		} else {
 			panel.AttachTo(pctBtn, myui.AnchorBottom, myui.AnchorTop).Margin(10, 0, 0, 0)
 		}
-		panel.Width(264).Padding(8, 12, 10, 12).Gap(6).
+		panel.Width(296).Padding(8, 12, 10, 12).Gap(6).
 			Label(tr.ZoomFineHeading)
 		a.styleFloatingMenuPanel(panel, 22)
 
@@ -232,23 +232,27 @@ func (a *AppUI) buildZoomCluster(
 		curPct := st.Viewport.Percent(stageW, stageH, imgW, imgH, insets)
 		ds := st.Viewport.DeviceRatio()
 
-		// Row 1: Focal Stops (适应 · 0.5× · 1× · 2× · 4×)
+		// Row 1: Focal Stops (适应 · 适宽 · 0.5× · 1× · 2× · 4×)
 		stops := []struct {
-			key   string
-			label string
-			fit   bool
-			scale float32
+			key      string
+			label    string
+			fit      bool
+			fitWidth bool
+			scale    float32
 		}{
-			{"fit", tr.Fit, true, 0},
-			{"0.5x", "0.5×", false, 0.5},
-			{"1x", "1×", false, 1.0},
-			{"2x", "2×", false, 2.0},
-			{"4x", "4×", false, 4.0},
+			{"fit", tr.Fit, true, false, 0},
+			{"fitw", tr.ZoomStopFitWidth, false, true, 0},
+			{"0.5x", "0.5×", false, false, 0.5},
+			{"1x", "1×", false, false, 1.0},
+			{"2x", "2×", false, false, 2.0},
+			{"4x", "4×", false, false, 4.0},
 		}
 		myui.Row(c.Key("zoom-cam-stops")).FillWidth().Justify(myui.SpaceBetween).AlignItems(myui.Center).Gap(3).Children(func() {
 			for _, pr := range stops {
 				pr := pr
-				act := (pr.fit && isFit) || (!pr.fit && !isFit && curPct == int(math.Round(float64(pr.scale)*100)))
+				act := (pr.fit && isFit) ||
+					(pr.fitWidth && st.Viewport.FitWidthMode) ||
+					(!pr.fit && !pr.fitWidth && !isFit && !st.Viewport.FitWidthMode && curPct == int(math.Round(float64(pr.scale)*100)))
 				stopBtn := myui.Box(c.Key("zf-pre-" + pr.key)).
 					Grow(1).Height(24).Center().Radius(12).
 					Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
@@ -264,13 +268,15 @@ func (a *AppUI) buildZoomCluster(
 				}
 				stopBtn.Children(func() {
 					tv := myui.Text(c, pr.label).FontSize(11).FontWeight(600).TextColor(fg).NoWrap().Shrink(0)
-					if !pr.fit {
+					if !pr.fit && !pr.fitWidth {
 						tv.Font(FontMono).FontFeatures("tnum")
 					}
 				})
 				if stopBtn.Clicked() && imgW > 0 {
 					if pr.fit {
 						st.Viewport.Fit()
+					} else if pr.fitWidth {
+						st.Viewport.FitWidth(stageW, stageH, imgW, imgH, insets)
 					} else {
 						st.Viewport.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, pr.scale/ds, false, insets)
 					}
@@ -286,7 +292,7 @@ func (a *AppUI) buildZoomCluster(
 		applyTrackPointer := func(localX float32, mods myui.Modifiers) {
 			boxW := a.zoom.dialBoxW
 			if boxW <= 1 {
-				boxW = 240 // Exact content width of panel (264 - 2*12)
+				boxW = 272 // Exact content width of panel (296 - 2*12)
 			}
 			tw := max(boxW-2*zoomTrackPad, 1)
 			t := clampF64(float64(localX-zoomTrackPad)/float64(tw), 0, 1)

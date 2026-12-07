@@ -280,6 +280,12 @@ func attachTiledDisplayRGBA(rgba *image.RGBA, origW, origH int) (overview *image
 // DrawRasterRegion draws only visible 1024x1024 full-resolution tiles from fullRaster at 1:1
 // sharpness for tall screenshots, comics, and wide panoramas that exceed single-texture GPU caps.
 func (a *Asset) DrawRasterRegion(p *ui.Painter, dst, visible ui.Rect) bool {
+	return a.DrawRasterRegionTransformed(p, dst, visible, 0, false, false)
+}
+
+// DrawRasterRegionTransformed renders visible 1024x1024 full-resolution tiles with 90° rotation
+// and horizontal/vertical mirror support so long screenshots remain sharp even when rotated/flipped.
+func (a *Asset) DrawRasterRegionTransformed(p *ui.Painter, dst, visible ui.Rect, rot90 int, flipH, flipV bool) bool {
 	if a == nil || a.fullRaster == nil || dst.W <= 0 || dst.H <= 0 {
 		return false
 	}
@@ -287,6 +293,69 @@ func (a *Asset) DrawRasterRegion(p *ui.Painter, dst, visible ui.Rect) bool {
 	fh := a.fullRaster.Rect.Dy()
 	if fw <= 0 || fh <= 0 {
 		return false
+	}
+	rot := ((rot90 % 360) + 360) % 360
+	if rot != 0 || flipH || flipV {
+		cx := dst.X + dst.W*0.5
+		cy := dst.Y + dst.H*0.5
+		unrotW, unrotH := dst.W, dst.H
+		if rot == 90 || rot == 270 {
+			unrotW, unrotH = dst.H, dst.W
+		}
+		unrotDst := ui.Rect{X: cx - unrotW*0.5, Y: cy - unrotH*0.5, W: unrotW, H: unrotH}
+		// Map the 4 corners of visible through the inverse of Rotation(rot).Then(Scaling(sx, sy)) about (cx, cy).
+		sx, sy := float32(1.0), float32(1.0)
+		if flipH {
+			sx = -1.0
+		}
+		if flipV {
+			sy = -1.0
+		}
+		invPt := func(px, py float32) (float32, float32) {
+			dx, dy := (px-cx)*sx, (py-cy)*sy
+			var rx, ry float32
+			switch rot {
+			case 90:
+				rx, ry = dy, -dx
+			case 180:
+				rx, ry = -dx, -dy
+			case 270:
+				rx, ry = -dy, dx
+			default:
+				rx, ry = dx, dy
+			}
+			return cx + rx, cy + ry
+		}
+		corners := [4][2]float32{
+			{visible.X, visible.Y},
+			{visible.X + visible.W, visible.Y},
+			{visible.X, visible.Y + visible.H},
+			{visible.X + visible.W, visible.Y + visible.H},
+		}
+		minX, minY := float32(math.MaxFloat32), float32(math.MaxFloat32)
+		maxX, maxY := float32(-math.MaxFloat32), float32(-math.MaxFloat32)
+		for _, pt := range corners {
+			ux, uy := invPt(pt[0], pt[1])
+			if ux < minX {
+				minX = ux
+			}
+			if uy < minY {
+				minY = uy
+			}
+			if ux > maxX {
+				maxX = ux
+			}
+			if uy > maxY {
+				maxY = uy
+			}
+		}
+		unrotVis := ui.Rect{X: minX, Y: minY, W: max(maxX-minX, 0), H: max(maxY-minY, 0)}
+		xform := ui.Rotation(float32(rot)).Then(ui.Scaling(sx, sy))
+		ok := false
+		p.Transform(xform, cx, cy, func() {
+			ok = a.DrawRasterRegionTransformed(p, unrotDst, unrotVis, 0, false, false)
+		})
+		return ok
 	}
 	left := max(visible.X, dst.X)
 	top := max(visible.Y, dst.Y)

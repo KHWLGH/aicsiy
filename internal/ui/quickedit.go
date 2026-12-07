@@ -1947,6 +1947,10 @@ func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float
 		}
 		return
 	}
+	if a.State.PureCanvas {
+		a.cropDrag.handle = ""
+		return
+	}
 	if a.State.Mode != app.ModeQuickEdit {
 		a.cropDrag.handle = ""
 		if a.buildAnnotateStage != nil && len(a.Annotations.Items) > 0 {

@@ -297,19 +297,28 @@ func (a *AppUI) drawStageBackdropForm(p *myui.Painter, r myui.Rect, asset *decod
 }
 
 func (a *AppUI) drawInBoundsAlphaGrid(p *myui.Painter, dst myui.Rect) {
+	light := a.State.Settings.AlphaGridLight
 	if p.Accelerated() {
 		ensureAlphaGridShader()
 		if a.stage.gridVals == nil {
 			a.stage.gridVals = alphaGridShader.NewValues()
 		}
+		lightVal := float32(0.0)
+		if light {
+			lightVal = 1.0
+		}
 		a.stage.gridVals.
 			Float(uAlphaGridCell, 10.0).
-			Float(uAlphaGridLight, 0.0)
+			Float(uAlphaGridLight, lightVal)
 		alphaGridShader.Draw(p, dst, shader.Options{Values: a.stage.gridVals})
 		return
 	}
 	c0 := myui.Hex("#22252D")
 	c1 := myui.Hex("#2E323D")
+	if light {
+		c0 = myui.Hex("#F9FAFC")
+		c1 = myui.Hex("#E0E4EA")
+	}
 	p.Fill(dst, c0, 0)
 	p.Clip(dst, 0, func() {
 		const cell = float32(12)
@@ -383,6 +392,15 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 			ev = a.normalizeScroll(ev)
 			ctrlHeld := ev.Mods&myui.Cmd != 0 || ev.Mods&myui.Ctrl != 0
 			altHeld := ev.Mods&myui.Alt != 0
+			// In Fit-Width long-image reading mode, plain mouse wheel scrolls smoothly vertically down the page!
+			if !ctrlHeld && !altHeld && st.Viewport.FitWidthMode && st.Mode == app.ModeInspect {
+				dy := -ev.DY
+				if !ev.Precise {
+					dy *= 48
+				}
+				st.Viewport.Pan(-ev.DX, dy, stageW, stageH, imgW, imgH, insets)
+				return true
+			}
 			if !ev.Precise && !ctrlHeld && !altHeld && st.Settings.WheelMode == app.WheelNavigate && st.Mode == app.ModeInspect {
 				if ev.DY > 0 || ev.DX > 0 {
 					st.NextImage()
@@ -431,8 +449,13 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 		// 4. Bottom dock (Inspect pill, Quick Edit dock, Dedicated Annotate tool dock, or Pure Canvas exit)
 		pureBottomHot := false
 		if st.PureCanvas {
-			if _, py, ok := stage.PointerPosition(); ok && py >= stageH-76 {
-				pureBottomHot = true
+			if px, py, ok := stage.PointerPosition(); ok {
+				if py >= stageH-76 {
+					pureBottomHot = true
+				}
+				if py <= 54 && px >= stageW-168 {
+					topHovered = true
+				}
 			}
 		}
 		a.buildBottomDock(c, stageW, stageH, imgW, imgH, insets, pureBottomHot)
@@ -531,7 +554,8 @@ func (a *AppUI) buildCanvasSurface(
 	// Interactive full-stage viewport canvas (supports zoom & pan across Inspect, QuickEdit, and Annotate!)
 	canvas := myui.Box(c.Key("stage-canvas")).Absolute().Fill()
 	spaceHeld := c.KeyDown(myui.KeySpace) && !a.annotateUI.EditingText && !c.FocusTakesText()
-	canPan := !st.Viewport.FitMode && (st.Mode == app.ModeInspect || spaceHeld || (st.Mode == app.ModeAnnotate && a.annotateUI.Tool == 0))
+	pannable := st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets) || st.Viewport.FitWidthMode
+	canPan := pannable && (st.Mode == app.ModeInspect || spaceHeld || (st.Mode == app.ModeAnnotate && a.annotateUI.Tool == 0))
 	if a.stage.panning {
 		canvas.Cursor(myui.CursorGrabbing)
 	} else if canPan {
@@ -552,6 +576,15 @@ func (a *AppUI) buildCanvasSurface(
 			ev = a.normalizeScroll(ev)
 			ctrlHeld := ev.Mods&myui.Cmd != 0 || ev.Mods&myui.Ctrl != 0
 			altHeld := ev.Mods&myui.Alt != 0
+			// In Fit-Width long-image reading mode, plain mouse wheel scrolls smoothly vertically down the page!
+			if !ctrlHeld && !altHeld && st.Viewport.FitWidthMode && st.Mode == app.ModeInspect {
+				dy := -ev.DY
+				if !ev.Precise {
+					dy *= 48
+				}
+				st.Viewport.Pan(-ev.DX, dy, stageW, stageH, imgW, imgH, insets)
+				return true
+			}
 			// In QuickEdit & Annotate workspaces, mouse wheel ALWAYS zooms smoothly around cursor!
 			if !ev.Precise && !ctrlHeld && !altHeld && st.Settings.WheelMode == app.WheelNavigate && st.Mode == app.ModeInspect {
 				if ev.DY > 0 || ev.DX > 0 {
@@ -576,7 +609,7 @@ func (a *AppUI) buildCanvasSurface(
 				st.Viewport.ToggleFitOrActual(ev.X, ev.Y, stageW, stageH, imgW, imgH, insets)
 				return true
 			}
-			if (ev.Button == 0 && !st.Viewport.FitMode && (st.Mode == app.ModeInspect || spaceHeld || st.Mode == app.ModeAnnotate)) || ev.Button == 2 {
+			if (ev.Button == 0 && pannable && (st.Mode == app.ModeInspect || spaceHeld || st.Mode == app.ModeAnnotate)) || ev.Button == 2 {
 				a.stage.panning = true
 				a.stage.lastX = ev.X
 				a.stage.lastY = ev.Y
@@ -655,12 +688,18 @@ func (a *AppUI) buildCanvasSurface(
 				}
 			}
 			// For tall/wide oversized raster images (e.g. long screenshots / comics >12288px), stream crisp 1024px
-			// full-resolution tiles for the visible viewport once zoomed past the capped overview texture.
-			if asset.HasRasterTiles() && !a.Recipe.IsModified() && !a.grader.ShowClip && st.Viewport.Rotation90 == 0 && !st.Viewport.FlipH && !st.Viewport.FlipV && asset.Bitmap != nil {
+			// full-resolution tiles for the visible viewport once zoomed past the capped overview texture (including 90° rotate & flip!).
+			if asset.HasRasterTiles() && !a.Recipe.IsModified() && !a.grader.ShowClip && !st.Viewport.Pixelated && asset.Bitmap != nil {
 				bw, bh := asset.Bitmap.Size()
+				rotSwap := st.Viewport.Rotation90 == 90 || st.Viewport.Rotation90 == 270
+				if rotSwap {
+					bw, bh = bh, bw
+				}
 				if dst.W*dpiScale > float32(bw)*1.02 || dst.H*dpiScale > float32(bh)*1.02 {
 					used := false
-					p.Clip(dst, 0, func() { used = asset.DrawRasterRegion(p, dst, r) })
+					p.Clip(dst, 0, func() {
+						used = asset.DrawRasterRegionTransformed(p, dst, r, st.Viewport.Rotation90, st.Viewport.FlipH, st.Viewport.FlipV)
+					})
 					if used {
 						if !roaming && !st.PureCanvas {
 							p.Stroke(dst, frameRim, 0, 1)

@@ -707,9 +707,24 @@ type Strings struct {
 	ScRefresh               string
 	ScCopyFile              string
 	ScPrint                 string
-	ScTogglePlay            string
-	ScPrevFrame             string
-	ScNextFrame             string
+	ScTogglePlay             string
+	ScPrevFrame              string
+	ScNextFrame              string
+	MenuFitWidth             string
+	ZoomStopFitWidth         string
+	MenuLockZoom             string
+	MenuAlphaGridLight       string
+	SetFitNoUpscaleTitle     string
+	SetLockZoomTitle         string
+	SetAlphaGridLightTitle   string
+	ToastFitWidthOn          string
+	ToastLockZoomOn          string
+	ToastLockZoomOff         string
+	ToastAlphaLightOn        string
+	ToastAlphaLightOff       string
+	ScFitWidth               string
+	ScLockZoom               string
+	ScAlphaGridMode          string
 }
 
 var zhStrings = Strings{
@@ -1351,9 +1366,24 @@ var zhStrings = Strings{
 	ScRefresh:               "刷新目录与图片",
 	ScCopyFile:              "复制原文件",
 	ScPrint:                 "打印图片",
-	ScTogglePlay:            "播放 / 暂停动图或幻灯片",
-	ScPrevFrame:             "上一帧 / 上一页",
-	ScNextFrame:             "下一帧 / 下一页",
+	ScTogglePlay:             "播放 / 暂停动图或幻灯片",
+	ScPrevFrame:              "上一帧 / 上一页",
+	ScNextFrame:              "下一帧 / 下一页",
+	MenuFitWidth:             "适应宽度 (长图)",
+	ZoomStopFitWidth:         "适宽",
+	MenuLockZoom:             "切图锁定缩放与位置",
+	MenuAlphaGridLight:       "浅色棋盘格",
+	SetFitNoUpscaleTitle:     "小图适应窗口时不放大超过 100%",
+	SetLockZoomTitle:         "切换图片时保持当前缩放与位置",
+	SetAlphaGridLightTitle:   "浅色透明区域棋盘格（适合黑字图标）",
+	ToastFitWidthOn:          "适应宽度（滚轮可上下浏览长图）",
+	ToastLockZoomOn:          "已锁定缩放与位置（切图保持视角）",
+	ToastLockZoomOff:         "已取消锁定缩放",
+	ToastAlphaLightOn:        "透明背景棋盘格：浅色",
+	ToastAlphaLightOff:       "透明背景棋盘格：深色",
+	ScFitWidth:               "适应宽度（长图阅读）",
+	ScLockZoom:               "切图锁定缩放与位置",
+	ScAlphaGridMode:          "切换浅色 / 深色棋盘格",
 }
 
 var enStrings = Strings{
@@ -1995,9 +2025,24 @@ var enStrings = Strings{
 	ScRefresh:               "Refresh Folder & Image",
 	ScCopyFile:              "Copy File Object",
 	ScPrint:                 "Print Image",
-	ScTogglePlay:            "Play / Pause Animation or Slideshow",
-	ScPrevFrame:             "Previous Frame / Page",
-	ScNextFrame:             "Next Frame / Page",
+	ScTogglePlay:             "Play / Pause Animation or Slideshow",
+	ScPrevFrame:              "Previous Frame / Page",
+	ScNextFrame:              "Next Frame / Page",
+	MenuFitWidth:             "Fit Width (Long Image)",
+	ZoomStopFitWidth:         "Width",
+	MenuLockZoom:             "Lock Zoom & Pan on Switch",
+	MenuAlphaGridLight:       "Light Transparency Grid",
+	SetFitNoUpscaleTitle:     "Don't Upscale Small Images Past 100%",
+	SetLockZoomTitle:         "Lock Zoom & Pan Across Images",
+	SetAlphaGridLightTitle:   "Light Transparency Checkerboard",
+	ToastFitWidthOn:          "Fit Width — scroll wheel moves down long images",
+	ToastLockZoomOn:          "Zoom & pan locked across image switches",
+	ToastLockZoomOff:         "Zoom lock disabled",
+	ToastAlphaLightOn:        "Transparency grid: Light",
+	ToastAlphaLightOff:       "Transparency grid: Dark",
+	ScFitWidth:               "Fit Width (Long Image)",
+	ScLockZoom:               "Lock Zoom & Pan on Switch",
+	ScAlphaGridMode:          "Toggle Light / Dark Alpha Grid",
 }
 
 // Get returns the full localized string table for lang.

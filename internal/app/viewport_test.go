@@ -304,3 +304,40 @@ func TestHiDPIPhysicalPixelActualSizeAndMonitorSync(t *testing.T) {
 		t.Fatalf("expected monitor DPI switch to preserve physical pixel pan offset %.2f, got %.2f", offPhysX, vp.OffsetX)
 	}
 }
+
+func TestFitWidthNoUpscaleFitAndPanBounds(t *testing.T) {
+	ins := DefaultInspectInsets()
+	stageW, stageH := float32(1280), float32(820)
+	safe := SafeRect(stageW, stageH, ins)
+
+	// 1. FitWidth on a 1080x15000 long screenshot fills safe width and aligns top edge to safe.Y!
+	vp := NewViewport()
+	vp.FitWidth(stageW, stageH, 1080, 15000, ins)
+	if !vp.FitWidthMode || vp.FitMode {
+		t.Fatalf("expected FitWidthMode=true, FitMode=false")
+	}
+	r := vp.DisplayRect(stageW, stageH, 1080, 15000, ins)
+	if math.Abs(float64(r.W-safe.W)) > 0.5 {
+		t.Fatalf("FitWidth width=%.1f want safe.W=%.1f", r.W, safe.W)
+	}
+	if math.Abs(float64(r.Y-safe.Y)) > 0.5 {
+		t.Fatalf("FitWidth top=%.1f want safe.Y=%.1f (long image must start at top)", r.Y, safe.Y)
+	}
+	// Horizontal pan must stay locked at 0 (no blank void), while vertical pan scrolls smoothly!
+	vp.Pan(200, -400, stageW, stageH, 1080, 15000, ins)
+	if vp.OffsetX != 0 {
+		t.Fatalf("expected horizontal pan locked to 0 when dispW==safe.W, got OffsetX=%.2f", vp.OffsetX)
+	}
+	rScrolled := vp.DisplayRect(stageW, stageH, 1080, 15000, ins)
+	if rScrolled.Y >= r.Y-100 {
+		t.Fatalf("expected vertical scroll to move image upward: before=%.1f after=%.1f", r.Y, rScrolled.Y)
+	}
+
+	// 2. NoUpscaleFit prevents 16x16 icon from blowing up past 100% physical pixels!
+	vpIcon := NewViewport()
+	vpIcon.NoUpscaleFit = true
+	vpIcon.SyncDeviceScale(2.0) // 200% HiDPI -> 1:1 physical = 0.5 DIP/px
+	if pct := vpIcon.Percent(stageW, stageH, 16, 16, ins); pct != 100 {
+		t.Fatalf("expected NoUpscaleFit on 16x16 icon to cap at 100%% physical pixels, got %d%%", pct)
+	}
+}

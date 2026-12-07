@@ -109,6 +109,12 @@ func (a *AppUI) shortcutActionTitle(id app.ShortcutID) string {
 		return tr.MenuFit
 	case app.ShortcutActualSize:
 		return tr.MenuActual
+	case app.ShortcutFitWidth:
+		return tr.ScFitWidth
+	case app.ShortcutLockZoom:
+		return tr.ScLockZoom
+	case app.ShortcutAlphaGridMode:
+		return tr.ScAlphaGridMode
 	case app.ShortcutZoomIn:
 		return tr.ScZoomIn
 	case app.ShortcutZoomOut:
@@ -379,6 +385,9 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 		app.ShortcutNextImage,
 		app.ShortcutFitStage,
 		app.ShortcutActualSize,
+		app.ShortcutFitWidth,
+		app.ShortcutLockZoom,
+		app.ShortcutAlphaGridMode,
 		app.ShortcutZoomIn,
 		app.ShortcutZoomOut,
 		app.ShortcutPureCanvas,

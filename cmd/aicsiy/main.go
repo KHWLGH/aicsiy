@@ -667,7 +667,7 @@ func main() {
 		if runtime.GOOS != "windows" {
 			_ = win.SetIcon(resources.IconPNG)
 		}
-		if state.BgStyle == app.BgDarkAcrylic {
+		if state.BgStyle == app.BgDarkAcrylic && !state.Settings.ReduceTransparency {
 			host.mu.Lock()
 			host.vibrancySet = true
 			host.lastVibrancy = true
@@ -680,6 +680,9 @@ func main() {
 			host.mu.Unlock()
 			platform.ApplyWindowAcrylic(win.NativeHandle(), false)
 			win.SetVibrancy(mygo.VibrancyNone)
+		}
+		if state.Pinned {
+			win.SetAlwaysOnTop(true)
 		}
 
 		win.OnFileDrop(func(e *mygo.FileDropEvent) {

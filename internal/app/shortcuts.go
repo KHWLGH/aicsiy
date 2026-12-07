@@ -16,6 +16,9 @@ const (
 	ShortcutNextImage     ShortcutID = "next_image"
 	ShortcutFitStage      ShortcutID = "fit_stage"
 	ShortcutActualSize    ShortcutID = "actual_size"
+	ShortcutFitWidth      ShortcutID = "fit_width"
+	ShortcutLockZoom      ShortcutID = "lock_zoom"
+	ShortcutAlphaGridMode ShortcutID = "alpha_grid_mode"
 	ShortcutZoomIn        ShortcutID = "zoom_in"
 	ShortcutZoomOut       ShortcutID = "zoom_out"
 	ShortcutPureCanvas    ShortcutID = "pure_canvas"
@@ -112,6 +115,9 @@ var allShortcutDefs = []ShortcutDef{
 	{ShortcutNextImage, ScopeInspect, "Right"},
 	{ShortcutFitStage, ScopeGlobal, "0"},
 	{ShortcutActualSize, ScopeGlobal, "1"},
+	{ShortcutFitWidth, ScopeGlobal, "2"},
+	{ShortcutLockZoom, ScopeInspect, "L"},
+	{ShortcutAlphaGridMode, ScopeGlobal, "Shift+G"},
 	{ShortcutZoomIn, ScopeGlobal, "Equal"},
 	{ShortcutZoomOut, ScopeGlobal, "Minus"},
 	{ShortcutPureCanvas, ScopeGlobal, "Tab"},

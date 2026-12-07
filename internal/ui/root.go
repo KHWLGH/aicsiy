@@ -815,7 +815,7 @@ func (a *AppUI) View(c *myui.Context) {
 	// When BgDarkAcrylic is selected AND the OS provides window vibrancy (Windows Dark Acrylic / macOS Vibrancy),
 	// keep Root transparent and apply a whisper-light veil so desktop depth breathes through in BOTH foreground
 	// and unfocused background ("后台") windows without color cast.
-	hasOSAcrylic := st.BgStyle == app.BgDarkAcrylic && c.Vibrancy()
+	hasOSAcrylic := st.BgStyle == app.BgDarkAcrylic && !st.Settings.ReduceTransparency && c.Vibrancy()
 	winActive := c.WindowActive()
 	a.hasOSAcrylic = hasOSAcrylic
 	a.winActive = winActive
@@ -1227,6 +1227,8 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			st.PaletteOpen = false
 		case st.PureCanvas:
 			st.PureCanvas = false
+		case st.Host != nil && st.Host.IsFullScreen():
+			st.Host.ToggleFullScreen()
 		case a.adjustUI.wbPickerActive:
 			a.adjustUI.wbPickerActive = false
 			a.adjustUI.wbHoverValid = false
@@ -1504,13 +1506,40 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	// Fit / 1:1 Actual Size / Zoom In / Zoom Out
+	// Fit / 1:1 Actual Size / Fit Width / Lock Zoom / Alpha Grid Light / Zoom In / Zoom Out
 	if a.matchShortcut(c, app.ShortcutFitStage, false) {
 		st.Viewport.Fit()
 		return
 	}
 	if imgW > 0 && a.matchShortcut(c, app.ShortcutActualSize, false) {
 		st.Viewport.SetActualSize(-1, -1, stageW, stageH, imgW, imgH, insets)
+		return
+	}
+	if imgW > 0 && a.matchShortcut(c, app.ShortcutFitWidth, false) {
+		st.Viewport.FitWidth(stageW, stageH, imgW, imgH, insets)
+		c.Toast(a.tr().ToastFitWidthOn)
+		return
+	}
+	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutLockZoom, false) {
+		st.Settings.LockZoom = !st.Settings.LockZoom
+		st.PersistSettings()
+		if st.Settings.LockZoom {
+			c.Toast(a.tr().ToastLockZoomOn)
+		} else {
+			c.Toast(a.tr().ToastLockZoomOff)
+		}
+		return
+	}
+	if a.matchShortcut(c, app.ShortcutAlphaGridMode, false) {
+		st.Settings.ShowAlphaGrid = true
+		st.Settings.AlphaGridCustomized = true
+		st.Settings.AlphaGridLight = !st.Settings.AlphaGridLight
+		st.PersistSettings()
+		if st.Settings.AlphaGridLight {
+			c.Toast(a.tr().ToastAlphaLightOn)
+		} else {
+			c.Toast(a.tr().ToastAlphaLightOff)
+		}
 		return
 	}
 	if imgW > 0 && a.matchShortcut(c, app.ShortcutZoomIn, true) {

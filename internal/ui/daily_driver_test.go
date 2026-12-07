@@ -806,3 +806,78 @@ func TestAnnotationFollowsRotateFlipAndResizeUndoSync(t *testing.T) {
 		t.Fatalf("Undo should clear stale resize drafts for resync, got %q x %q", uiApp.resizeWDraft, uiApp.resizeHDraft)
 	}
 }
+
+func TestPureCanvasFullscreenEscLockZoomAndReduceTransparency(t *testing.T) {
+	dir := t.TempDir()
+	img1 := filepath.Join(dir, "01.png")
+	img2 := filepath.Join(dir, "02.png")
+	writeTestPNG(t, img1, 600, 400, color.RGBA{100, 150, 200, 255})
+	writeTestPNG(t, img2, 600, 400, color.RGBA{200, 150, 100, 255})
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangEN
+	uiApp := NewAppUI(st)
+	st.OpenPaths([]string{img1})
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1200, 780)
+	tt.Frame()
+
+	// 1. ReduceTransparency disables OS Acrylic vibrancy cleanly!
+	st.SetBgStyle(app.BgDarkAcrylic)
+	st.Settings.ReduceTransparency = true
+	st.ApplySettings()
+	if host.vibrancyEnabled {
+		t.Fatal("ReduceTransparency=true must disable OS Acrylic vibrancy")
+	}
+
+	// 2. TogglePin persists AlwaysOnTop into Settings and restores via ApplySettings!
+	st.TogglePin()
+	if !st.Pinned || !st.Settings.AlwaysOnTop {
+		t.Fatalf("TogglePin must persist AlwaysOnTop: pinned=%v setting=%v", st.Pinned, st.Settings.AlwaysOnTop)
+	}
+
+	// 3. Pure Canvas hides Slideshow HUD!
+	uiApp.toggleSlideshow(nil)
+	tt.Frame()
+	if _, ok := tt.Find("Stop"); !ok {
+		t.Fatal("expected Slideshow HUD Stop button in standard view")
+	}
+	st.PureCanvas = true
+	tt.Frame()
+	if _, ok := tt.Find("Stop"); ok {
+		t.Fatal("Pure Canvas must hide Slideshow HUD completely")
+	}
+	st.PureCanvas = false
+	st.SlideshowActive = false
+	tt.Frame()
+
+	// 4. Esc exits Fullscreen cleanly!
+	host.fullscreen = true
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+	if host.fullscreen {
+		t.Fatal("expected Escape to exit fullscreen mode")
+	}
+
+	// 5. LockZoom preserves zoom scale across NextImage!
+	st.Settings.LockZoom = true
+	st.Viewport.FitMode = false
+	st.Viewport.Scale = 2.0
+	st.NextImage()
+	waitReady(t, st)
+	if st.Viewport.FitMode || math.Abs(float64(st.Viewport.Scale-2.0)) > 1e-4 {
+		t.Fatalf("LockZoom must preserve Scale=2.0 across image switch, got fit=%v scale=%.3f", st.Viewport.FitMode, st.Viewport.Scale)
+	}
+
+	// 6. Shift+G toggles Light/Dark alpha checkerboard mode!
+	if st.Settings.AlphaGridLight {
+		t.Fatal("expected dark alpha grid by default")
+	}
+	tt.Key(myui.Shift, myui.KeyG)
+	tt.Frame()
+	if !st.Settings.AlphaGridLight {
+		t.Fatal("expected Shift+G to toggle Light transparency checkerboard")
+	}
+}

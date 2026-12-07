@@ -24,17 +24,26 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	st := a.State
 	tr := a.tr()
 
-	// Invisible drag handle spanning the safe top strip (double-click maximizes/restores naturally on Windows).
-	dragStrip := myui.Box(c.Key("top-drag-strip")).
-		Absolute().Top(0).Left(0).Right(0).Height(topStripHeight).
-		DragWindow()
-	topHovered := dragStrip.Hovered()
-
 	if st.PureCanvas {
-		return topHovered
+		// Never mount DragWindow over the image in Pure Canvas ("All I Can See Is You"); hover reveal uses stage pointer checks.
+		return false
 	}
 
 	roaming := st.HasImage() && st.Viewport.IsRoaming(stageW, st.StageH, imgW, imgH, insets)
+	interactiveTopCanvas := roaming ||
+		st.Viewport.FitWidthMode ||
+		st.Mode == app.ModeAnnotate ||
+		(st.Mode == app.ModeQuickEdit && (st.CropActive || a.adjustUI.wbPickerActive || a.cropUI.rulerActive))
+
+	// Only mount the invisible top drag strip when the top 54px is genuinely safe darkroom margin
+	// (never stealing clicks/drags from zoomed imagery, Pure Canvas, Annotate, Crop, or Eyedropper).
+	topHovered := false
+	if !interactiveTopCanvas {
+		dragStrip := myui.Box(c.Key("top-drag-strip")).
+			Absolute().Top(0).Left(0).Right(0).Height(topStripHeight).
+			DragWindow()
+		topHovered = dragStrip.Hovered()
+	}
 
 	// Leave 126 DIP on top-right for the always-visible [ - | □ | × ] capsule when drawer is closed,
 	// gliding smoothly down to 16 DIP in lockstep with the animated drawer width so capsules never overlap!

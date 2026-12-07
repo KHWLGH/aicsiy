@@ -115,7 +115,7 @@ func (a *AppUI) tickSlideshow(c *myui.Context) {
 // buildSlideshowHUD renders a subtle top-center Liquid Glass badge while Slideshow is active.
 func (a *AppUI) buildSlideshowHUD(c *myui.Context, stageW float32) {
 	st := a.State
-	if !st.SlideshowActive {
+	if !st.SlideshowActive || st.PureCanvas {
 		return
 	}
 	tr := a.tr()

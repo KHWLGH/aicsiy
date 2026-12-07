@@ -63,6 +63,7 @@ const (
 // Settings stores persistent user preferences saved to settings.json.
 type Settings struct {
 	Language          string        `json:"language"`           // "auto", "zh-Hans", "en"
+	AlwaysOnTop       bool          `json:"always_on_top"`      // Persist window Always On Top across restarts
 	BgStyle           BgStyle       `json:"bg_style"`           // 0=DarkAcrylic (default), 1=Darkroom, 2=Ambient
 	AcrylicOpacity    int           `json:"acrylic_opacity"`    // 0..85% dark veil density over OS Acrylic (default 22)
 	AcrylicCustomized bool          `json:"acrylic_customized"` // Distinguishes explicit 0% from legacy missing key
@@ -74,9 +75,12 @@ type Settings struct {
 	WheelMode          WheelBehavior  `json:"wheel_mode"`           // 0=Zoom, 1=Prev/Next Image
 	OpenTarget         OpenTargetMode `json:"open_target"`          // 0=Ask, 1=Replace Current, 2=New Window
 	OpenView           OpenViewMode   `json:"open_view"`            // 0=Standard Viewing, 1=Pure Canvas
-	DefaultActual      bool           `json:"default_actual"`       // false=Fit Safe Stage, true=1:1 Actual Pixels
+	DefaultActual       bool           `json:"default_actual"`        // false=Fit Safe Stage, true=1:1 Actual Pixels
+	FitNoUpscale        bool           `json:"fit_no_upscale"`        // When true, Fit mode never upscales small images past 100% physical pixels
+	LockZoom            bool           `json:"lock_zoom"`             // Preserve zoom & pan across image switches (ideal for comparisons / manga)
 	Pixelated           bool           `json:"pixelated"`             // Nearest-neighbor crisp pixel zoom
 	ShowAlphaGrid       bool           `json:"show_alpha_grid"`       // Show subtle checkerboard strictly inside transparent image bounds
+	AlphaGridLight      bool           `json:"alpha_grid_light"`      // false=Dark checkerboard (default), true=Light checkerboard (for dark icons/logos)
 	AlphaGridCustomized bool           `json:"alpha_grid_customized"` // Distinguishes explicit false from legacy missing key
 	ShowFilmstrip          bool              `json:"show_filmstrip"`           // Show bottom Liquid Glass thumbnail strip when folder > 1
 	ShowMinimap            bool              `json:"show_minimap"`             // Show corner navigator minimap when zoomed > Fit

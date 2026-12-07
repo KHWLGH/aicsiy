@@ -357,6 +357,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
 			settingsDivider(c)
 			settingsToggleRow(c, "set-reduce-trans", tr.SetReduceTransTitle, st.Settings.ReduceTransparency, func() {
 				st.Settings.ReduceTransparency = !st.Settings.ReduceTransparency
+				st.ApplySettings()
 				st.PersistSettings()
 			})
 			settingsDivider(c)
@@ -482,6 +483,13 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
 				st.Settings.AlphaGridCustomized = true
 				st.PersistSettings()
 			})
+			if st.Settings.ShowAlphaGrid {
+				settingsDivider(c)
+				settingsToggleRow(c, "set-alpha-light", tr.SetAlphaGridLightTitle, st.Settings.AlphaGridLight, func() {
+					st.Settings.AlphaGridLight = !st.Settings.AlphaGridLight
+					st.PersistSettings()
+				})
+			}
 		})
 	})
 }
@@ -560,6 +568,17 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 			settingsToggleRow(c, "set-pixel", tr.SetPixelTitle, st.Settings.Pixelated, func() {
 				st.Settings.Pixelated = !st.Settings.Pixelated
 				st.Viewport.Pixelated = st.Settings.Pixelated
+				st.PersistSettings()
+			})
+			settingsDivider(c)
+			settingsToggleRow(c, "set-fit-noupscale", tr.SetFitNoUpscaleTitle, st.Settings.FitNoUpscale, func() {
+				st.Settings.FitNoUpscale = !st.Settings.FitNoUpscale
+				st.Viewport.NoUpscaleFit = st.Settings.FitNoUpscale
+				st.PersistSettings()
+			})
+			settingsDivider(c)
+			settingsToggleRow(c, "set-lock-zoom", tr.SetLockZoomTitle, st.Settings.LockZoom, func() {
+				st.Settings.LockZoom = !st.Settings.LockZoom
 				st.PersistSettings()
 			})
 			settingsDivider(c)

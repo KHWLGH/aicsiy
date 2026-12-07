@@ -192,11 +192,14 @@ func (s *State) LoadUserSettings(path string, osTags []string) {
 func (s *State) ApplySettings() {
 	s.Settings.Sanitize()
 	s.BgStyle = s.Settings.BgStyle
+	s.Pinned = s.Settings.AlwaysOnTop
 	s.Viewport.Pixelated = s.Settings.Pixelated
+	s.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
 	radiance.SetColorManagementEnabled(s.Settings.ColorManagement)
 	s.Playlist.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
 	if s.Host != nil {
-		s.Host.SetVibrancyEnabled(s.BgStyle == BgDarkAcrylic)
+		s.Host.SetVibrancyEnabled(s.BgStyle == BgDarkAcrylic && !s.Settings.ReduceTransparency)
+		s.Host.SetAlwaysOnTop(s.Pinned)
 	}
 	switch s.Settings.Language {
 	case "zh-Hans":
@@ -396,7 +399,7 @@ func (s *State) SetBgStyle(bg BgStyle) {
 	s.BgStyle = bg
 	s.Settings.BgStyle = bg
 	if s.Host != nil {
-		s.Host.SetVibrancyEnabled(bg == BgDarkAcrylic)
+		s.Host.SetVibrancyEnabled(bg == BgDarkAcrylic && !s.Settings.ReduceTransparency)
 	}
 	s.PersistSettings()
 }
@@ -421,9 +424,15 @@ func (s *State) ActiveInsets() SafeInsets {
 	cropping := s.Mode == ModeQuickEdit && s.CropActive
 	if cropping {
 		insets = QuickEditInsets()
-	} else if s.Mode == ModeInspect && s.Settings.ShowFilmstrip && s.Playlist.Len() > 1 {
-		insets.Bottom = 124
+	} else if s.Mode == ModeInspect {
+		if s.Settings.ShowFilmstrip && s.Playlist.Len() > 1 {
+			insets.Bottom = 124
 		}
+		// Reserve space for the floating Animation / Multi-Page playback HUD so Fit mode stays 0% occluded!
+		if _, asset, _ := s.CurrentAsset(); asset != nil && (asset.AnimDecoder != nil || asset.HasPages()) {
+			insets.Bottom += 40
+		}
+	}
 	if s.StageW > 0 && s.StageW < 660 {
 		insets.Left, insets.Right = 18, 18
 		if cropping {
@@ -755,11 +764,21 @@ func (s *State) JumpTo(idx int) bool {
 }
 
 func (s *State) onActiveChanged() {
-	s.Viewport.Reset()
-	s.Viewport.Pixelated = s.Settings.Pixelated
-	if s.Settings.DefaultActual {
-		s.Viewport.FitMode = false
-		s.Viewport.Scale = s.Viewport.ActualScale()
+	if s.Settings.LockZoom {
+		// Preserve zoom scale, Fit/FitWidth mode, and pan offset across image switches; reset ephemeral rotation/flip.
+		s.Viewport.Rotation90 = 0
+		s.Viewport.FlipH = false
+		s.Viewport.FlipV = false
+		s.Viewport.Pixelated = s.Settings.Pixelated
+		s.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
+	} else {
+		s.Viewport.Reset()
+		s.Viewport.Pixelated = s.Settings.Pixelated
+		s.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
+		if s.Settings.DefaultActual {
+			s.Viewport.FitMode = false
+			s.Viewport.Scale = s.Viewport.ActualScale()
+		}
 	}
 	s.syncPrefetch()
 	s.syncWatcher()
@@ -801,12 +820,14 @@ func (s *State) CurrentAsset() (cache.EntryState, *decoder.Asset, error) {
 	return s.Cache.Get(cur)
 }
 
-// TogglePin toggles AlwaysOnTop on the host window.
+// TogglePin toggles AlwaysOnTop on the host window and persists it in settings.
 func (s *State) TogglePin() {
 	s.Pinned = !s.Pinned
+	s.Settings.AlwaysOnTop = s.Pinned
 	if s.Host != nil {
 		s.Host.SetAlwaysOnTop(s.Pinned)
 	}
+	s.PersistSettings()
 }
 
 // TogglePureCanvas toggles Tab pure-canvas mode ("All I Can See Is You").
