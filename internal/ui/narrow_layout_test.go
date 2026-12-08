@@ -124,21 +124,39 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 						t.Fatalf("incorrect stage width with drawer open: %.1f", stage.W)
 					}
 					title := find(st.Playlist.Current())
-					action := group(6, 36, tr.Edit, uiApp.tipSC(tr.SettingsTip, app.ShortcutSettings))
-					assertNarrowDistinct(t, stage, find(tr.BackToHome), title, action)
-					assertNarrowDistinct(t, win, title, action, windowControls())
+					gal := find(uiApp.tipSC(tr.MenuGallery, app.ShortcutGallery))
+					titlePill := myui.Rect{
+						X: gal.X - 4,
+						Y: title.Y,
+						W: (title.X + title.W) - (gal.X - 4),
+						H: title.H,
+					}
+					if _, hasHome := tt.Find(tr.BackToHome); hasHome {
+						t.Fatalf("Inspect mode must omit standalone top-home-btn")
+					}
+					editBtn := find(tr.Edit)
+					if stage.W < 520 && (math.Abs(float64(editBtn.W-28)) > 0.5 || math.Abs(float64(editBtn.H-28)) > 0.5) {
+						t.Fatalf("expected btn-edit to collapse to 28x28 icon-only when stageW=%.1f < 520, got %+v", stage.W, editBtn)
+					}
+					infoBtn := find(uiApp.tipSC(tr.InspectorTip, app.ShortcutInspector))
+					action := group(5, 36, tr.Edit, uiApp.tipSC(tr.InspectorTip, app.ShortcutInspector), uiApp.tipSC(tr.SettingsTip, app.ShortcutSettings))
+					if infoBtn.X < editBtn.X+editBtn.W-0.5 {
+						t.Fatalf("expected toggle-info after btn-edit inside action-pill: edit=%+v info=%+v", editBtn, infoBtn)
+					}
+					assertNarrowDistinct(t, stage, titlePill, action)
+					assertNarrowDistinct(t, win, titlePill, action, windowControls())
 					if open {
 						label := find(tr.InspectorTitle)
-						assertNarrowDistinct(t, win, title, action, label, windowControls())
+						assertNarrowDistinct(t, win, titlePill, action, label, windowControls())
 						if math.Abs(float64(label.Y+label.H/2-30)) > 1 {
 							t.Fatalf("inspector title is off the top bar centerline: %+v", label)
 						}
 					}
-					pad := float32(9)
+					dockH := bottomDockHeight
 					if stage.W < 420 {
-						pad = 6
+						dockH = bottomDockCompactH
 					}
-					dock := group(pad, 40, uiApp.tipSC(tr.PrevImageTip, app.ShortcutPrevImage), uiApp.tipSC(tr.InspectorTip, app.ShortcutInspector))
+					dock := group(bottomDockPadding, dockH, uiApp.tipSC(tr.PrevImageTip, app.ShortcutPrevImage), uiApp.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip))
 					first := len(paths) - filmstripVisibleCount(stage.W, len(paths)) + 1
 					strip := group(8, 48, fmt.Sprintf("Thumb %d", first), fmt.Sprintf("Thumb %d", len(paths)))
 					assertNarrowDistinct(t, stage, dock, strip, find(tr.SetMinimapTitle))

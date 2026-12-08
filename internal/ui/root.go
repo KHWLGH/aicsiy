@@ -125,6 +125,7 @@ type AppUI struct {
 	confirmDeletePath  string
 	deletingPaths      sync.Map
 	scrubberDragging   bool
+	animHUD            AnimHUDState
 	galleryQuery       string
 	gallerySelected    int
 	galleryPage        int
@@ -340,6 +341,7 @@ func NewAppUI(state *app.State) *AppUI {
 		}
 	}
 	state.OnExitQuickEdit = func() {
+		a.wakeChrome()
 		if a.grader != nil {
 			a.grader.ShowClip = false
 		}
@@ -415,6 +417,9 @@ func NewAppUI(state *app.State) *AppUI {
 	prevHook := state.OnImageChanged
 	state.OnImageChanged = func(path string) {
 		a.scrubberDragging = false
+		a.animHUD.expanded = false
+		a.animHUD.lastHot = time.Time{}
+		a.wakeChrome()
 		if a.renamedActivePath != "" && strings.EqualFold(a.renamedActivePath, path) {
 			a.renamedActivePath = ""
 			a.activeEditPath = path
@@ -936,6 +941,7 @@ func (a *AppUI) View(c *myui.Context) {
 
 	_, rootAsset, _ := st.CurrentAsset()
 	root := myui.Box(c.Key("aicsiy-root")).Fill()
+	a.updateIdleChrome(c, root)
 
 	pureTarget := float32(0.0)
 	if st.PureCanvas && st.HasImage() {
@@ -1025,15 +1031,16 @@ func (a *AppUI) View(c *myui.Context) {
 	stageW := max(winW-drawerW, 240)
 
 	var (
-		imgW, imgH float32
-		insets     app.SafeInsets
-		topHovered bool
-		roaming    bool
+		imgW, imgH    float32
+		insets        app.SafeInsets
+		topHovered    bool
+		chromeHovered bool
+		roaming       bool
 	)
 
 	root.Children(func() {
 		myui.Row(c.Key("main-split")).Fill().AlignItems(myui.Stretch).Children(func() {
-			imgW, imgH, insets, topHovered, roaming = a.buildStage(c, stageW, winH)
+			imgW, imgH, insets, topHovered, chromeHovered, roaming = a.buildStage(c, stageW, winH)
 
 			if drawerW > 1 {
 				drawer := myui.Row(c.Key("right-drawer")).
@@ -1093,14 +1100,16 @@ func (a *AppUI) View(c *myui.Context) {
 			}
 		})
 
-		// Always-visible Liquid Glass window controls [ - | □ | × ] (auto-hide strictly in Pure Canvas)
+		// Liquid Glass window controls [ - | □ | × ] (auto-hide in Pure Canvas and in lockstep with Inspect idle fade)
 		winCtrlHot := false
 		if st.PureCanvas {
 			if px, py, ok := root.PointerPosition(); ok && px >= winW-148 && py <= 56 {
 				winCtrlHot = true
 			}
 		}
-		a.buildWindowControls(c, topHovered || winCtrlHot, roaming)
+		if a.buildWindowControls(c, topHovered || winCtrlHot, roaming) {
+			chromeHovered = true
+		}
 
 		// Independent Settings Center overlay (Ctrl+, or Gear icon)
 		if st.SettingsOpen && a.buildSettingsHook != nil {
@@ -1224,6 +1233,7 @@ func (a *AppUI) View(c *myui.Context) {
 	})
 
 	a.handleShortcuts(c, stageW, winH, imgW, imgH, insets)
+	a.finishIdleChromeFrame(c, chromeHovered)
 }
 
 func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH float32, insets app.SafeInsets) {
@@ -1497,16 +1507,19 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	}
 	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutTogglePlay, false) {
 		if a.togglePlayPause(c) {
+			a.wakeChrome()
 			return
 		}
 	}
 	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutPrevFrame, true) {
 		if a.stepAnimOrPage(-1) {
+			a.wakeChrome()
 			return
 		}
 	}
 	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutNextFrame, true) {
 		if a.stepAnimOrPage(+1) {
+			a.wakeChrome()
 			return
 		}
 	}
@@ -1526,7 +1539,9 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	// Toggle bottom folder thumbnail filmstrip (in Inspect mode)
 	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutFilmstrip, false) {
 		st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
+		st.Settings.FilmstripCustomized = true
 		st.PersistSettings()
+		a.wakeChrome()
 		return
 	}
 
@@ -1611,6 +1626,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.recordEditSnapshot()
 		}
 		a.rotateCW()
+		a.wakeChrome()
 		return
 	}
 	if st.HasImage() && a.matchShortcut(c, app.ShortcutRotateCCW, false) {
@@ -1619,6 +1635,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.recordEditSnapshot()
 		}
 		a.rotateCCW()
+		a.wakeChrome()
 		return
 	}
 	if st.HasImage() && a.matchShortcut(c, app.ShortcutFlipH, false) {
@@ -1627,6 +1644,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.recordEditSnapshot()
 		}
 		a.toggleFlipH()
+		a.wakeChrome()
 		return
 	}
 	if st.HasImage() && a.matchShortcut(c, app.ShortcutFlipV, false) {
@@ -1635,6 +1653,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.recordEditSnapshot()
 		}
 		a.toggleFlipV()
+		a.wakeChrome()
 		return
 	}
 
@@ -1642,21 +1661,25 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	if a.matchShortcut(c, app.ShortcutCycleBackdrop, false) {
 		st.CycleBgStyle()
 		c.Toast(fmt.Sprintf(a.tr().ToastBackdropFmt, a.bgLabel(st.BgStyle)))
+		a.wakeChrome()
 		return
 	}
 
 	// Fit / 1:1 Actual Size / Fit Width / Lock Zoom / Alpha Grid Light / Zoom In / Zoom Out
 	if a.matchShortcut(c, app.ShortcutFitStage, false) {
 		st.Viewport.Fit()
+		a.wakeChrome()
 		return
 	}
 	if imgW > 0 && a.matchShortcut(c, app.ShortcutActualSize, false) {
 		st.Viewport.SetActualSize(-1, -1, stageW, stageH, imgW, imgH, insets)
+		a.wakeChrome()
 		return
 	}
 	if imgW > 0 && a.matchShortcut(c, app.ShortcutFitWidth, false) {
 		st.Viewport.FitWidth(stageW, stageH, imgW, imgH, insets)
 		c.Toast(a.tr().ToastFitWidthOn)
+		a.wakeChrome()
 		return
 	}
 	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutLockZoom, false) {
@@ -1667,6 +1690,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		} else {
 			c.Toast(a.tr().ToastLockZoomOff)
 		}
+		a.wakeChrome()
 		return
 	}
 	if a.matchShortcut(c, app.ShortcutAlphaGridMode, false) {
@@ -1679,16 +1703,19 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		} else {
 			c.Toast(a.tr().ToastAlphaLightOff)
 		}
+		a.wakeChrome()
 		return
 	}
 	if imgW > 0 && a.matchShortcut(c, app.ShortcutZoomIn, true) {
 		cx, cy := st.Viewport.AnchorCenter(stageW, stageH, imgW, imgH, insets)
 		st.Viewport.ZoomAt(cx, cy, stageW, stageH, imgW, imgH, 1.25, insets)
+		a.wakeChrome()
 		return
 	}
 	if imgW > 0 && a.matchShortcut(c, app.ShortcutZoomOut, true) {
 		cx, cy := st.Viewport.AnchorCenter(stageW, stageH, imgW, imgH, insets)
 		st.Viewport.ZoomAt(cx, cy, stageW, stageH, imgW, imgH, 0.8, insets)
+		a.wakeChrome()
 		return
 	}
 

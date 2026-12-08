@@ -481,3 +481,257 @@ func TestCaptureDockHIGShots(t *testing.T) {
 	settle()
 	saveShotPNG(t, outDir, prefix+"_quickedit_crop_pending.png", tt)
 }
+
+// TestAnimAndMultiPageHorizontalSideBySideHUD verifies:
+//  1. APNG animation micro-capsule renders as a horizontal sibling next to bottom-nav-pill on the exact same Y band
+//     (zero vertical 3-tier stacking even with Filmstrip enabled!).
+//  2. Starts compact ([ ⏸ 1/N ]) with anim-prev/anim-next/anim-scrubber hidden, expands cleanly on hover,
+//     holds across the 320ms debounce window on leave, collapses back cleanly, and omits scrubber when stageW < 640.
+//  3. Multi-page ICO/TIFF renders horizontal sibling [ ⇤ 1/N ⇥ ] on the exact same Y band as bottom-nav-pill.
+func TestAnimAndMultiPageHorizontalSideBySideHUD(t *testing.T) {
+	apngPath, err := filepath.Abs(filepath.Join("..", "..", "testdata", "samples", "08_pluto_rotation_nasa.apng"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	icoPath, err := filepath.Abs(filepath.Join("..", "..", "testdata", "samples", "16_ocean_city_multi.ico"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	staticPath := filepath.Join(t.TempDir(), "01_neighbor.png")
+	writeTestPNG(t, staticPath, 600, 400, color.RGBA{R: 40, G: 60, B: 90, A: 255})
+
+	st := app.NewState(&fakeHost{})
+	st.Lang = i18n.LangEN
+	st.SetBgStyle(app.BgAmbient)
+	st.Settings.ShowFilmstrip = true
+	uiApp := NewAppUI(st)
+	t.Cleanup(func() {
+		st.Cache.Clear()
+		uiApp.thumbStore.Clear()
+	})
+	if !st.OpenPaths([]string{staticPath, apngPath, icoPath}) {
+		t.Fatal("OpenPaths failed")
+	}
+	st.JumpTo(1) // APNG
+	waitReady(t, st)
+	_, asset, _ := st.CurrentAsset()
+	if asset == nil || asset.AnimDecoder == nil {
+		t.Fatal("expected APNG AnimDecoder")
+	}
+	player := asset.EnsurePlayer()
+	player.Play()
+
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.SetDark(true)
+	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	tr := uiApp.tr()
+
+	// 1. Compact state at rest: anim-play + bottom-nav-pill share exact same horizontal Y centerline (no vertical stack!)
+	filmBtn, okFilm := tt.Find(uiApp.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip))
+	playBtn, okPlay := tt.Find(tr.AnimPauseTip)
+	thumb2, okThumb := tt.Find("Thumb 2")
+	if !okFilm || !okPlay || !okThumb {
+		t.Fatalf("missing compact APNG elements: film=%v play=%v thumb=%v", okFilm, okPlay, okThumb)
+	}
+	dockCY := filmBtn.Y + filmBtn.H*0.5
+	playCY := playBtn.Y + playBtn.H*0.5
+	if math.Abs(float64(dockCY-playCY)) > 0.5 {
+		t.Fatalf("APNG sibling capsule must share exact Y centerline with bottom-nav-pill: dockCY=%.2f playCY=%.2f", dockCY, playCY)
+	}
+	if playBtn.X <= filmBtn.X+filmBtn.W {
+		t.Fatalf("APNG sibling capsule must sit strictly right of bottom-nav-pill: film=%+v play=%+v", filmBtn, playBtn)
+	}
+	// Filmstrip sits cleanly above the single horizontal bottom row (max 2 layers, never 3).
+	if thumb2.Y+thumb2.H >= playBtn.Y-bottomDockPadding {
+		t.Fatalf("filmstrip overlaps horizontal bottom dock row: thumb=%+v play=%+v", thumb2, playBtn)
+	}
+	if _, hasPrev := tt.Find(tr.AnimPrevFrameTip); hasPrev {
+		t.Fatal("compact APNG capsule must hide anim-prev at rest")
+	}
+	if _, hasNext := tt.Find(tr.AnimNextFrameTip); hasNext {
+		t.Fatal("compact APNG capsule must hide anim-next at rest")
+	}
+	if _, hasScrub := tt.Find("Animation Scrubber"); hasScrub {
+		t.Fatal("compact APNG capsule must hide anim-scrubber at rest")
+	}
+
+	// 2. Hover anim capsule -> smoothly expands horizontally within 180ms to reveal [ ⇤ ⏸ ⇥  i/N  ━━━━●── ]
+	tt.Move(playBtn.X+playBtn.W*0.5, playBtn.Y+playBtn.H*0.5)
+	tt.Advance(220 * time.Millisecond)
+	tt.Frame()
+
+	prevFrameR, okPrevF := tt.Find(tr.AnimPrevFrameTip)
+	playExpR, okPlayExp := tt.Find(tr.AnimPauseTip)
+	nextFrameR, okNextF := tt.Find(tr.AnimNextFrameTip)
+	scrubR, okScrub := tt.Find("Animation Scrubber")
+	filmExpR, _ := tt.Find(uiApp.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip))
+	if !okPrevF || !okPlayExp || !okNextF || !okScrub {
+		t.Fatalf("expanded APNG capsule missing controls: prev=%v play=%v next=%v scrub=%v",
+			okPrevF, okPlayExp, okNextF, okScrub)
+	}
+	stage := myui.Rect{W: 1280, H: 800}
+	assertNarrowDistinct(t, stage, filmExpR, prevFrameR, playExpR, nextFrameR, scrubR)
+	for name, r := range map[string]myui.Rect{"prev": prevFrameR, "play": playExpR, "next": nextFrameR, "scrub": scrubR} {
+		if math.Abs(float64((r.Y+r.H*0.5)-dockCY)) > 0.6 {
+			t.Fatalf("expanded APNG control %s off bottom dock centerline %.1f: %+v", name, dockCY, r)
+		}
+	}
+	if !(filmExpR.X+filmExpR.W < prevFrameR.X && prevFrameR.X+prevFrameR.W <= playExpR.X+0.5 && playExpR.X+playExpR.W <= nextFrameR.X+0.5 && nextFrameR.X+nextFrameR.W < scrubR.X) {
+		t.Fatalf("expanded APNG controls out of horizontal order: film=%+v prev=%+v play=%+v next=%+v scrub=%+v",
+			filmExpR, prevFrameR, playExpR, nextFrameR, scrubR)
+	}
+
+	// 3. Narrow stage (< 640px): hover-expanded APNG keeps step buttons while omitting scrubber to prevent overflow
+	tt.SetSize(560, 640)
+	tt.Frame()
+	playNarrow, okPN := tt.Find(tr.AnimPauseTip)
+	if !okPN {
+		t.Fatal("missing anim-play at narrow width")
+	}
+	tt.Move(playNarrow.X+playNarrow.W*0.5, playNarrow.Y+playNarrow.H*0.5)
+	tt.Advance(220 * time.Millisecond)
+	tt.Frame()
+	if _, okN := tt.Find(tr.AnimNextFrameTip); !okN {
+		t.Fatal("narrow expanded APNG should still reveal anim-next")
+	}
+	if _, hasScrubNarrow := tt.Find("Animation Scrubber"); hasScrubNarrow {
+		t.Fatal("narrow stage (<640) must omit anim-scrubber to prevent overflow")
+	}
+	tt.SetSize(1280, 800)
+	tt.Frame()
+
+	// 4. Move pointer away -> stays expanded during 320ms debounce, then collapses smoothly
+	tt.Move(400, 400)
+	tt.Advance(180 * time.Millisecond)
+	tt.Frame()
+	if _, stillOpen := tt.Find(tr.AnimNextFrameTip); !stillOpen {
+		t.Fatal("anim capsule collapsed before 320ms debounce elapsed")
+	}
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	if _, stillOpen := tt.Find(tr.AnimNextFrameTip); stillOpen {
+		t.Fatal("anim capsule did not collapse after debounce + 180ms animation")
+	}
+
+	// 5. Multi-page ICO renders horizontal sibling [ ⇤ 1/N ⇥ ] on exact same Y centerline as bottom-nav-pill
+	st.JumpTo(2) // multi-page ICO
+	waitReady(t, st)
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	pagePrevR, okPP := tt.Find(tr.PagePrevTip)
+	pageNextR, okPNxt := tt.Find(tr.PageNextTip)
+	filmPageR, okFP := tt.Find(uiApp.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip))
+	if !okPP || !okPNxt || !okFP {
+		t.Fatalf("missing multi-page sibling controls: prev=%v next=%v film=%v", okPP, okPNxt, okFP)
+	}
+	if math.Abs(float64((pagePrevR.Y+pagePrevR.H*0.5)-(filmPageR.Y+filmPageR.H*0.5))) > 0.5 || pagePrevR.X <= filmPageR.X+filmPageR.W {
+		t.Fatalf("multi-page capsule must sit horizontally right of bottom-nav-pill on same Y band: film=%+v pagePrev=%+v pageNext=%+v",
+			filmPageR, pagePrevR, pageNextR)
+	}
+	if err := tt.Click(tr.PageNextTip); err != nil {
+		t.Fatalf("click page-next: %v", err)
+	}
+	tt.Frame()
+	_, icoAsset, _ := st.CurrentAsset()
+	if icoAsset == nil || icoAsset.PageIndex != 1 {
+		t.Fatalf("expected page-next to advance to PageIndex=1, got %+v", icoAsset)
+	}
+}
+
+// TestCaptureViewerDeclutterScreenshots renders the 4 full-window (1280x800) verification PNGs
+// when AICSIY_DECLUTTER_SHOT_DIR is set.
+func TestCaptureViewerDeclutterScreenshots(t *testing.T) {
+	outDir := os.Getenv("AICSIY_DECLUTTER_SHOT_DIR")
+	if outDir == "" {
+		t.Skip("set AICSIY_DECLUTTER_SHOT_DIR to capture verification screenshots")
+	}
+
+	samplesDir := filepath.Join("..", "..", "testdata", "samples")
+	wantFiles := []string{
+		"01_polar_lights_5k.jpg",
+		"02_mountain_wilderness.png",
+		"08_pluto_rotation_nasa.apng",
+		"20_canon_eos_1000d.cr2",
+	}
+	var paths []string
+	for _, name := range wantFiles {
+		abs, err := filepath.Abs(filepath.Join(samplesDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, abs)
+	}
+
+	const winW, winH = 1280, 800
+	newHarness := func(idx int, sidebar bool) (*app.State, *AppUI, *myui.Tester) {
+		st := app.NewState(&fakeHost{})
+		st.Lang = i18n.LangZH
+		st.Settings.Language = "zh-Hans"
+		st.Settings.ShowFilmstrip = false
+		st.SetBgStyle(app.BgAmbient)
+		uiApp := NewAppUI(st)
+		t.Cleanup(func() {
+			st.Cache.Clear()
+			uiApp.thumbStore.Clear()
+		})
+		if !st.OpenPaths(paths) {
+			t.Fatal("OpenPaths failed")
+		}
+		st.JumpTo(idx)
+		waitReady(t, st)
+		st.SidebarOpen = sidebar
+		tt := myui.NewTester(uiApp.View, winW, winH)
+		tt.SetDark(true)
+		tt.Frame()
+		tt.Advance(260 * time.Millisecond)
+		tt.Frame()
+		return st, uiApp, tt
+	}
+
+	// 1. Static viewer clean single bottom dock (ShowFilmstrip=false default)
+	_, _, ttStatic := newHarness(1, false)
+	saveShotPNG(t, outDir, "viewer_static_clean.png", ttStatic)
+
+	// 2. APNG compact side-by-side dock
+	stAPNG, uiAPNG, ttAPNG := newHarness(2, false)
+	_, apngAsset, _ := stAPNG.CurrentAsset()
+	if apngAsset == nil || apngAsset.AnimDecoder == nil {
+		t.Fatal("expected APNG asset")
+	}
+	player := apngAsset.EnsurePlayer()
+	ins := apngAsset.AnimInfo()
+	if ins != nil && ins.FrameCount() > 5 {
+		player.Seek(ins.FrameStartTime(4))
+	}
+	player.Play()
+	ttAPNG.Frame()
+	saveShotPNG(t, outDir, "viewer_apng_compact.png", ttAPNG)
+
+	// 3. APNG hover-expanded side-by-side dock (with ceramic-knob scrubber)
+	playR, ok := ttAPNG.Find(uiAPNG.tr().AnimPauseTip)
+	if !ok {
+		t.Fatal("missing APNG play/pause button")
+	}
+	ttAPNG.Move(playR.X+playR.W*0.5, playR.Y+playR.H*0.5)
+	ttAPNG.Advance(220 * time.Millisecond)
+	ttAPNG.Frame()
+	saveShotPNG(t, outDir, "viewer_apng_expanded.png", ttAPNG)
+
+	// 4. Inspector sidebar open with ⓘ active in top-right action-pill and seamless [ - □ × ] dissolve
+	stInsp, uiInsp, ttInsp := newHarness(3, true)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		ttInsp.Advance(60 * time.Millisecond)
+		ttInsp.Frame()
+		rec := uiInsp.metaStore.Get(stInsp.Playlist.Current(), nil)
+		if rec.Hist.Valid && len(rec.Swatches) > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	ttInsp.Advance(260 * time.Millisecond)
+	ttInsp.Frame()
+	saveShotPNG(t, outDir, "viewer_inspector_open.png", ttInsp)
+}

@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/decoder"
 
 	myui "github.com/egoist/mygo/ui"
 )
@@ -20,13 +21,15 @@ const (
 	bottomDockCompactIcon  = bottomDockCompactH - 2*bottomDockCompactPad // 28: concentric R14 = R18 - 4
 )
 
-// buildBottomDock renders the sole floating Apple HIG Liquid Glass Navigation capsule in Inspect mode
-// (< > | 100% | Rotate | Filmstrip · Grid · Info), a hover-reveal exit pill in Pure Canvas mode,
-// or delegates to the contextual Quick Edit / Annotate bottom dock.
-func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH float32, insets app.SafeInsets, pureBottomHot bool) {
+// buildBottomDock renders the slim floating Apple HIG Liquid Glass Navigation capsule in Inspect mode:
+//   - Multi-image folder:  [ < > | 100% | ↺ ↻ | 🎞 ]  (+ horizontal sibling anim/page micro-capsule when applicable)
+//   - Single-image folder: [ 100% | ↺ ↻ ]             (+ horizontal sibling anim/page micro-capsule when applicable)
+//
+// In Pure Canvas mode it renders the hover-reveal exit pill, or delegates to Quick Edit / Annotate docks.
+func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH float32, insets app.SafeInsets, asset *decoder.Asset, pureBottomHot bool) bool {
 	st := a.State
 	if !st.HasImage() {
-		return
+		return false
 	}
 
 	if st.PureCanvas {
@@ -80,17 +83,17 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 				}
 			})
 		})
-		return
+		return false
 	}
 
 	if st.Mode == app.ModeAnnotate && a.buildAnnotatePanel != nil {
 		a.buildAnnotatePanel(c)
-		return
+		return false
 	}
 
 	if st.Mode == app.ModeQuickEdit && a.buildQuickEditDock != nil {
 		a.buildQuickEditDock(c, stageW, stageH, imgW, imgH, insets)
-		return
+		return false
 	}
 
 	compact := stageW < 420
@@ -100,11 +103,19 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 	}
 	canNav := st.Playlist.Len() > 1
 	tr := a.tr()
+	alpha := a.inspectChromeAlpha()
+	dockHovered := false
 
 	wrapper := myui.Row(c.Key("bottom-dock-wrap")).
 		Absolute().Bottom(bottomDockBottomOffset).Left(0).Right(0).
-		Justify(myui.Center).
+		Justify(myui.Center).AlignItems(myui.Center).Gap(8).
 		PassThrough()
+	if alpha < 0.999 {
+		wrapper.Opacity(alpha)
+	}
+	if alpha < 0.05 {
+		wrapper.IgnoreInput(true)
+	}
 
 	wrapper.Children(func() {
 		roaming := st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets)
@@ -116,17 +127,26 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 				Duration: 140 * time.Millisecond,
 				Enter:    &myui.Motion{Y: 10},
 			})
-		a.styleStagePill(pill, pillR, roaming, false, false)
+		if alpha < 0.05 {
+			pill.IgnoreInput(true)
+		}
+		if pill.Hovered() {
+			dockHovered = true
+		}
+		if alpha >= 0.01 {
+			a.styleStagePill(pill, pillR, roaming, false, false)
+		}
 
 		pill.Children(func() {
-			if pillIconBtn(c, "nav-prev", IconChevronLeft, iconSize, false, !canNav, a.tipSC(tr.PrevImageTip, app.ShortcutPrevImage)).Clicked() && canNav {
-				st.PrevImage()
+			if canNav {
+				if pillIconBtn(c, "nav-prev", IconChevronLeft, iconSize, false, false, a.tipSC(tr.PrevImageTip, app.ShortcutPrevImage)).Clicked() {
+					st.PrevImage()
+				}
+				if pillIconBtn(c, "nav-next", IconChevronRight, iconSize, false, false, a.tipSC(tr.NextImageTip, app.ShortcutNextImage)).Clicked() {
+					st.NextImage()
+				}
+				pillDivider(c, dividerMargin)
 			}
-			if pillIconBtn(c, "nav-next", IconChevronRight, iconSize, false, !canNav, a.tipSC(tr.NextImageTip, app.ShortcutNextImage)).Clicked() && canNav {
-				st.NextImage()
-			}
-
-			pillDivider(c, dividerMargin)
 
 			a.buildZoomCluster(c, "inspect", stageW, stageH, imgW, imgH, insets, compact)
 
@@ -139,23 +159,22 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 				a.rotateCW()
 			}
 
-			pillDivider(c, dividerMargin)
-
 			if canNav {
+				pillDivider(c, dividerMargin)
 				if pillIconBtn(c, "toggle-filmstrip", IconFilmstrip, iconSize, st.Settings.ShowFilmstrip, false, a.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip)).Clicked() {
 					st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
+					st.Settings.FilmstripCustomized = true
 					st.PersistSettings()
 				}
-				if pillIconBtn(c, "toggle-gallery", IconGrid, iconSize, st.GalleryOpen, false, a.tipSC(tr.MenuGallery, app.ShortcutGallery)).Clicked() {
-					a.openGallery()
-				}
-			}
-
-			if pillIconBtn(c, "toggle-info", IconInfo, iconSize, st.SidebarOpen, false, a.tipSC(tr.InspectorTip, app.ShortcutInspector)).Clicked() {
-				st.ToggleSidebar()
 			}
 		})
+
+		if a.buildAnimOrPageSiblingPill(c, stageW, asset, roaming, pillH, pillR, pad, iconSize, alpha) {
+			dockHovered = true
+		}
 	})
+
+	return dockHovered
 }
 
 func pillDivider(c *myui.Context, margin float32) {

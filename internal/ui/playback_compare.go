@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	"aicsiy/internal/app"
@@ -9,6 +10,15 @@ import (
 
 	myui "github.com/egoist/mygo/ui"
 )
+
+const animCollapseDebounce = 320 * time.Millisecond
+
+// AnimHUDState tracks hover-expansion and collapse debounce for the horizontal animation micro-capsule.
+type AnimHUDState struct {
+	expanded bool
+	lastHot  time.Time
+	lastPath string
+}
 
 // togglePlayPause toggles playback for the active animated image or running slideshow (Space).
 func (a *AppUI) togglePlayPause(c *myui.Context) bool {
@@ -120,10 +130,10 @@ func (a *AppUI) tickSlideshow(c *myui.Context) {
 }
 
 // buildSlideshowHUD renders a subtle top-center Liquid Glass badge while Slideshow is active.
-func (a *AppUI) buildSlideshowHUD(c *myui.Context, stageW float32) {
+func (a *AppUI) buildSlideshowHUD(c *myui.Context, stageW float32) bool {
 	st := a.State
 	if !st.SlideshowActive || st.PureCanvas {
-		return
+		return false
 	}
 	tr := a.tr()
 	lbl := fmt.Sprintf(tr.SlideshowBadgeFmt, st.Settings.SlideshowInterval)
@@ -131,12 +141,14 @@ func (a *AppUI) buildSlideshowHUD(c *myui.Context, stageW float32) {
 		lbl += " · " + tr.SlideshowPaused
 	}
 
+	hovered := false
 	wrap := myui.Row(c.Key("slideshow-hud-wrap")).
 		Absolute().Top(14).Left(0).Right(0).
 		Justify(myui.Center).PassThrough()
 	wrap.Children(func() {
 		pill := myui.Row(c.Key("slideshow-hud-pill")).
 			Height(32).Padding(0, 8, 0, 12).Gap(8).AlignItems(myui.Center)
+		hovered = pill.Hovered()
 		a.styleStagePill(pill, 16, true, false, false)
 		pill.Children(func() {
 			dotCol := ColorAccentCyan
@@ -170,103 +182,240 @@ func (a *AppUI) buildSlideshowHUD(c *myui.Context, stageW float32) {
 			}
 		})
 	})
+	return hovered
 }
 
-// buildAnimOrPageHUD renders a compact floating playback/page-control capsule above the bottom dock
-// whenever inspecting an animated image (GIF/APNG/WebP/AVIF/HEIC/JXL) or multi-page container (TIFF/ICO).
-func (a *AppUI) buildAnimOrPageHUD(c *myui.Context, stageW float32, asset *decoder.Asset, roaming bool) {
+// buildAnimOrPageSiblingPill renders the animation / multi-page Liquid Glass micro-capsule
+// horizontally beside bottom-nav-pill inside bottom-dock-wrap at the exact same height and radius
+// (eliminating vertical 3-tier chrome stacking).
+//
+// Animated images start compact ([ ⏸ 8/12 ]) and smoothly expand horizontally on hover or scrub
+// (with 320ms collapse debounce) to reveal [ ⇤ ⏸ ⇥  8/12  ━━━━●── ].
+func (a *AppUI) buildAnimOrPageSiblingPill(
+	c *myui.Context,
+	stageW float32,
+	asset *decoder.Asset,
+	roaming bool,
+	pillH, pillR, pad, iconSize, alpha float32,
+) bool {
 	st := a.State
 	if asset == nil || st.PureCanvas || st.Mode != app.ModeInspect {
-		return
+		return false
 	}
 	isAnim := asset.AnimDecoder != nil
 	isMultiPage := asset.HasPages()
 	if !isAnim && !isMultiPage {
-		return
+		return false
 	}
 	tr := a.tr()
 
-	bottomOff := float32(62)
-	if st.Settings.ShowFilmstrip && st.Playlist.Len() > 1 {
-		bottomOff = 118
+	if isMultiPage {
+		pill := myui.Row(c.Key("anim-page-hud")).
+			Height(pillH).Padding(pad).Gap(4).AlignItems(myui.Center).
+			Transition(myui.ElementTransition{
+				Duration: 140 * time.Millisecond,
+				Enter:    &myui.Motion{Y: 10},
+			})
+		if alpha < 0.05 {
+			pill.IgnoreInput(true)
+		}
+		hovered := pill.Hovered()
+		if alpha >= 0.01 {
+			a.styleStagePill(pill, pillR, roaming, false, false)
+		}
+		pill.Children(func() {
+			if animStepBtn(c, "page-prev", IconStepBack, iconSize, tr.PagePrevTip).Clicked() {
+				a.stepAnimOrPage(-1)
+				a.wakeChrome()
+			}
+			pageTip := fmt.Sprintf(tr.PageLabelFmt, asset.PageIndex+1, asset.PageCount)
+			myui.Box(c.Key("page-counter")).Height(iconSize).Padding(0, 4).Center().Shrink(0).Tooltip(pageTip).Children(func() {
+				myui.Text(c, fmt.Sprintf("%d/%d", asset.PageIndex+1, asset.PageCount)).
+					FontSize(11.5).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+			})
+			if animStepBtn(c, "page-next", IconStepForward, iconSize, tr.PageNextTip).Clicked() {
+				a.stepAnimOrPage(+1)
+				a.wakeChrome()
+			}
+		})
+		return hovered
 	}
 
-	wrap := myui.Row(c.Key("anim-page-hud-wrap")).
-		Absolute().Bottom(bottomOff).Left(0).Right(0).
-		Justify(myui.Center).PassThrough()
+	// Animated image horizontal micro-capsule:
+	//   - Compact at rest:  [ ⏸ 8/12 ]
+	//   - Hover / drag:     [ ⇤ ⏸ ⇥  8/12  ━━━━●── ] (scrubber omitted when stageW < 640)
+	player := asset.EnsurePlayer()
+	if player == nil {
+		return false
+	}
+	playing := player.Playing()
+	ins := asset.AnimInfo()
+	hasMultiFrames := ins != nil && ins.FrameCount() > 1
 
-	wrap.Children(func() {
-		pill := myui.Row(c.Key("anim-page-hud")).
-			Height(34).Padding(3, 8).Gap(5).AlignItems(myui.Center)
-		a.styleStagePill(pill, 17, roaming, false, false)
+	if asset.Path != a.animHUD.lastPath {
+		a.animHUD.lastPath = asset.Path
+		a.animHUD.expanded = false
+		a.animHUD.lastHot = time.Time{}
+	}
 
-		pill.Children(func() {
-			if isMultiPage {
-				if pillIconBtn(c, "page-prev", IconChevronLeft, 26, false, false, tr.PagePrevTip).Clicked() {
+	padRight := pad
+	if hasMultiFrames {
+		padRight = 11
+	}
+
+	pill := myui.Row(c.Key("anim-page-hud")).
+		Height(pillH).Padding(pad, padRight, pad, pad).AlignItems(myui.Center).
+		Transition(myui.ElementTransition{
+			Duration: 140 * time.Millisecond,
+			Enter:    &myui.Motion{Y: 10},
+		})
+	if alpha < 0.05 {
+		pill.IgnoreInput(true)
+	}
+
+	now := c.Now()
+	hovered := pill.Hovered()
+	isHot := (hovered && alpha >= 0.05) || a.scrubberDragging
+	if isHot {
+		a.animHUD.expanded = true
+		a.animHUD.lastHot = now
+	} else if a.animHUD.expanded {
+		elapsed := now.Sub(a.animHUD.lastHot)
+		if elapsed < animCollapseDebounce {
+			c.After(animCollapseDebounce - elapsed)
+		} else {
+			a.animHUD.expanded = false
+		}
+	}
+
+	target := float32(0.0)
+	if a.animHUD.expanded && hasMultiFrames {
+		target = 1.0
+	}
+	expandT := pill.AnimateTo("anim-expand", target, myui.Animation{
+		Duration: 180 * time.Millisecond,
+		Ease:     myui.EaseOut,
+	})
+
+	if alpha >= 0.01 {
+		a.styleStagePill(pill, pillR, roaming, false, false)
+	}
+
+	var curIdx, total int
+	var counterMinW float32
+	if hasMultiFrames {
+		curIdx = ins.FrameIndexAt(player.Position())
+		total = ins.FrameCount()
+		maxFrameStr := fmt.Sprintf("%d/%d", total, total)
+		w, _ := c.MeasureText(0, myui.Span{Text: maxFrameStr, Size: 11.5, Font: FontMono, Features: "tnum"})
+		counterMinW = float32(math.Ceil(float64(w))) + 2
+	}
+
+	pill.Children(func() {
+		if hasMultiFrames && expandT > 0.01 {
+			prevSlot := myui.Row(c.Key("anim-prev-slot")).
+				Width((iconSize + 2) * expandT).Height(iconSize).
+				AlignItems(myui.Center).Clip().Shrink(0)
+			if expandT < 0.999 {
+				prevSlot.Opacity(expandT)
+			}
+			if expandT < 0.5 {
+				prevSlot.IgnoreInput(true)
+			}
+			prevSlot.Children(func() {
+				if animStepBtn(c, "anim-prev", IconStepBack, iconSize, tr.AnimPrevFrameTip).Clicked() {
 					a.stepAnimOrPage(-1)
+					a.wakeChrome()
 				}
-				myui.Text(c, fmt.Sprintf(tr.PageLabelFmt, asset.PageIndex+1, asset.PageCount)).
-					FontSize(11.5).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap().Shrink(0)
-				if pillIconBtn(c, "page-next", IconChevronRight, 26, false, false, tr.PageNextTip).Clicked() {
-					a.stepAnimOrPage(+1)
-				}
-				return
-			}
-
-			// Animated image playback bar: [ ⏮ | ▶/⏸ | ⏭ | Frame i/N | Scrubber ]
-			player := asset.EnsurePlayer()
-			if player == nil {
-				return
-			}
-			playing := player.Playing()
-			ins := asset.AnimInfo()
-
-			if ins != nil && ins.FrameCount() > 1 {
-				prevBtn := myui.Box(c.Key("anim-prev")).Size(26, 26).Center().Cursor(myui.CursorPointer).Tooltip(tr.AnimPrevFrameTip).Label(tr.AnimPrevFrameTip)
-				StyleMattePill(prevBtn, 13, false, prevBtn.Hovered())
-				prevBtn.Children(func() { myui.Icon(c, IconChevronLeft).Size(12.5, 12.5).TextColor(ColorTextPrimary) })
-				if prevBtn.Clicked() {
-					a.stepAnimOrPage(-1)
-				}
-			}
-
-			playTxt := "▶"
-			playTip := tr.AnimPlayTip
-			if playing {
-				playTxt = "⏸"
-				playTip = tr.AnimPauseTip
-			}
-			ppBtn := myui.Box(c.Key("anim-play")).Size(26, 26).Center().Cursor(myui.CursorPointer).Tooltip(playTip).Label(playTip)
-			StyleMattePill(ppBtn, 13, !playing, ppBtn.Hovered())
-			ppBtn.Children(func() {
-				myui.Text(c, playTxt).FontSize(10.5).TextColor(ColorTextPrimary)
 			})
-			if ppBtn.Clicked() {
-				if player.Playing() {
-					player.Pause()
-				} else {
-					player.Play()
-				}
+		}
+
+		playIcon := IconPlay
+		playTip := tr.AnimPlayTip
+		if playing {
+			playIcon = IconPause
+			playTip = tr.AnimPauseTip
+		}
+		ppBtn := myui.Box(c.Key("anim-play")).
+			Size(iconSize, iconSize).Center().Shrink(0).
+			Cursor(myui.CursorPointer).
+			Tooltip(playTip).Label(playTip)
+		ppHov := ppBtn.Hovered()
+		StyleMattePill(ppBtn, iconSize/2, !playing, ppHov)
+		ppCol := myui.RGBA(245, 245, 247, 0.92)
+		if !playing {
+			ppBtn.Background(myui.RGBA(255, 255, 255, 0.21)).Border(1, myui.RGBA(255, 255, 255, 0.22))
+			ppCol = myui.Hex("#FFFFFF")
+		} else if ppHov {
+			ppCol = ColorTextPrimary
+		}
+		ppBtn.Children(func() {
+			myui.Icon(c, playIcon).Size(13, 13).TextColor(ppCol)
+		})
+		if ppBtn.Clicked() {
+			if player.Playing() {
+				player.Pause()
+			} else {
+				player.Play()
 			}
+			a.wakeChrome()
+		}
 
-			if ins != nil && ins.FrameCount() > 1 {
-				nextBtn := myui.Box(c.Key("anim-next")).Size(26, 26).Center().Cursor(myui.CursorPointer).Tooltip(tr.AnimNextFrameTip).Label(tr.AnimNextFrameTip)
-				StyleMattePill(nextBtn, 13, false, nextBtn.Hovered())
-				nextBtn.Children(func() { myui.Icon(c, IconChevronRight).Size(12.5, 12.5).TextColor(ColorTextPrimary) })
-				if nextBtn.Clicked() {
+		if hasMultiFrames && expandT > 0.01 {
+			nextSlot := myui.Row(c.Key("anim-next-slot")).
+				Width((iconSize + 2) * expandT).Height(iconSize).
+				Padding(0, 0, 0, 2).AlignItems(myui.Center).Clip().Shrink(0)
+			if expandT < 0.999 {
+				nextSlot.Opacity(expandT)
+			}
+			if expandT < 0.5 {
+				nextSlot.IgnoreInput(true)
+			}
+			nextSlot.Children(func() {
+				if animStepBtn(c, "anim-next", IconStepForward, iconSize, tr.AnimNextFrameTip).Clicked() {
 					a.stepAnimOrPage(+1)
+					a.wakeChrome()
 				}
+			})
+		}
 
-				curIdx := ins.FrameIndexAt(player.Position())
-				total := ins.FrameCount()
-				myui.Text(c, fmt.Sprintf(tr.AnimFrameFmt, curIdx+1, total)).
-					FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+		if hasMultiFrames {
+			counterText := fmt.Sprintf("%d/%d", curIdx+1, total)
+			counterBox := myui.Box(c.Key("anim-frame-counter")).
+				MinWidth(counterMinW).Height(iconSize).Margin(0, 0, 0, 6).Center().Shrink(0).
+				Tooltip(fmt.Sprintf(tr.AnimFrameFmt, curIdx+1, total))
+			counterBox.Children(func() {
+				myui.Text(c, counterText).
+					FontSize(11.5).Font(FontMono).FontFeatures("tnum").
+					TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+			})
 
-				// Interactive timeline scrubber bar
-				if stageW >= 480 {
-					scrubW := float32(108)
+			// Interactive ceramic-knob timeline scrubber (revealed on hover/drag; omitted on narrow stages < 640px).
+			if stageW >= 640 && expandT > 0.01 {
+				const scrubW = float32(108)
+				const scrubGap = float32(10)
+				const knobR = float32(4.5)
+				scrubSlot := myui.Row(c.Key("anim-scrubber-slot")).
+					Width((scrubGap + scrubW) * expandT).Height(iconSize).
+					Padding(0, 0, 0, scrubGap).AlignItems(myui.Center).Clip().Shrink(0)
+				if expandT < 0.999 {
+					scrubSlot.Opacity(expandT)
+				}
+				if expandT < 0.5 {
+					scrubSlot.IgnoreInput(true)
+				}
+				scrubSlot.Children(func() {
 					frac := float32(curIdx) / float32(max(total-1, 1))
-					bar := myui.Box(c.Key("anim-scrubber")).Size(scrubW, 20).Cursor(myui.CursorPointer)
+					bar := myui.Box(c.Key("anim-scrubber")).
+						Size(scrubW, 20).Shrink(0).
+						Cursor(myui.CursorPointer).
+						Label("Animation Scrubber")
+					seekAt := func(localX float32) {
+						t := clamp01F32((localX - knobR) / max(scrubW-2*knobR, 1))
+						targetIdx := int(math.Round(float64(t) * float64(total-1)))
+						player.Pause()
+						player.Seek(ins.FrameStartTime(targetIdx))
+					}
 					bar.HandleInput(func(ev myui.InputEvent) bool {
 						switch ev.Kind {
 						case myui.InputPointerDown:
@@ -274,10 +423,8 @@ func (a *AppUI) buildAnimOrPageHUD(c *myui.Context, stageW float32, asset *decod
 								return false
 							}
 							a.scrubberDragging = true
-							t := clamp01F32(ev.X / scrubW)
-							targetIdx := int(t * float32(total-1))
-							player.Pause()
-							player.Seek(ins.FrameStartTime(targetIdx))
+							a.wakeChrome()
+							seekAt(ev.X)
 							return true
 						case myui.InputPointerMove:
 							if !a.scrubberDragging {
@@ -287,10 +434,7 @@ func (a *AppUI) buildAnimOrPageHUD(c *myui.Context, stageW float32, asset *decod
 								a.scrubberDragging = false
 								return false
 							}
-							t := clamp01F32(ev.X / scrubW)
-							targetIdx := int(t * float32(total-1))
-							player.Pause()
-							player.Seek(ins.FrameStartTime(targetIdx))
+							seekAt(ev.X)
 							return true
 						case myui.InputPointerUp:
 							if a.scrubberDragging {
@@ -300,15 +444,47 @@ func (a *AppUI) buildAnimOrPageHUD(c *myui.Context, stageW float32, asset *decod
 						}
 						return false
 					})
+					barHot := bar.Hovered() || a.scrubberDragging
 					bar.Draw(func(p *myui.Painter, r myui.Rect) {
-						ty := r.Y + r.H*0.5 - 2
-						p.Fill(myui.Rect{X: r.X, Y: ty, W: r.W, H: 4}, myui.RGBA(255, 255, 255, 0.16), 2)
-						p.Fill(myui.Rect{X: r.X, Y: ty, W: max(r.W*frac, 4), H: 4}, ColorAccentCyan, 2)
-						kx := r.X + r.W*frac
-						p.Fill(myui.Rect{X: kx - 4.5, Y: r.Y + r.H*0.5 - 4.5, W: 9, H: 9}, ColorTextPrimary, 4.5)
+						midY := r.Y + r.H*0.5
+						trackX := r.X + knobR
+						trackW := max(r.W-2*knobR, 1)
+						const trackH = float32(3.5)
+						ty := midY - trackH*0.5
+						p.Fill(myui.Rect{X: trackX, Y: ty, W: trackW, H: trackH}, myui.RGBA(255, 255, 255, 0.16), trackH*0.5)
+						fillW := trackW * frac
+						if fillW > 0.5 {
+							p.Fill(myui.Rect{X: trackX, Y: ty, W: fillW, H: trackH}, myui.RGBA(255, 255, 255, 0.84), trackH*0.5)
+						}
+						kx := trackX + fillW
+						if barHot {
+							p.Fill(myui.Rect{X: kx - 6.5, Y: midY - 6.5, W: 13, H: 13}, myui.RGBA(255, 255, 255, 0.18), 6.5)
+						}
+						knobRect := myui.Rect{X: kx - knobR, Y: midY - knobR, W: knobR * 2, H: knobR * 2}
+						p.Fill(knobRect, myui.Hex("#FFFFFF"), knobR)
+						p.Stroke(knobRect, myui.RGBA(0, 0, 0, 0.30), knobR, 0.9)
 					})
-				}
+				})
 			}
-		})
+		}
 	})
+
+	return hovered || a.scrubberDragging
+}
+
+func animStepBtn(c *myui.Context, key string, ico *myui.SVG, size float32, tip string) myui.Element {
+	btn := myui.Box(c.Key(key)).
+		Size(size, size).Center().Shrink(0).
+		Cursor(myui.CursorPointer).
+		Tooltip(tip).Label(tip)
+	hov := btn.Hovered()
+	StyleMattePill(btn, size/2, false, hov)
+	fg := myui.RGBA(245, 245, 247, 0.88)
+	if hov {
+		fg = ColorTextPrimary
+	}
+	btn.Children(func() {
+		myui.Icon(c, ico).Size(12.5, 12.5).TextColor(fg)
+	})
+	return btn
 }

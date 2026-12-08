@@ -273,7 +273,7 @@ func TestTopBarCapsuleHarmonizationAndAlignment(t *testing.T) {
 	}
 	assertCenterline("welcome settings btn", settingsW)
 
-	// 2. Inspect mode (sidebar closed + open)
+	// 2. Inspect mode (sidebar closed + open): 3 unified capsules (no standalone top-home-btn; toggle-info inside action-pill)
 	if err := st.OpenPath(imgPath); err != nil {
 		t.Fatal(err)
 	}
@@ -284,25 +284,32 @@ func TestTopBarCapsuleHarmonizationAndAlignment(t *testing.T) {
 		tt.Advance(260 * time.Millisecond)
 		tt.Frame()
 
-		homeBtn, ok1 := tt.Find(tr.BackToHome)
-		titlePill, ok2 := tt.Find(imgPath)
-		editBtn, ok3 := tt.Find(tr.Edit)
-		winMin, ok4 := tt.Find(tr.WinMinimize)
-		if !ok1 || !ok2 || !ok3 || !ok4 {
-			t.Fatalf("sidebar=%v missing top bar items: home=%v title=%v edit=%v min=%v", sidebarOpen, ok1, ok2, ok3, ok4)
+		if _, hasHome := tt.Find(tr.BackToHome); hasHome {
+			t.Fatalf("sidebar=%v Inspect mode must omit standalone top-home-btn", sidebarOpen)
 		}
-		assertCenterline("top-home-btn", homeBtn)
+		titlePill, ok1 := tt.Find(imgPath)
+		editBtn, ok2 := tt.Find(tr.Edit)
+		infoBtn, ok3 := tt.Find(uiApp.tipSC(tr.InspectorTip, app.ShortcutInspector))
+		settingsBtn, ok4 := tt.Find(uiApp.tipSC(tr.SettingsTip, app.ShortcutSettings))
+		winMin, ok5 := tt.Find(tr.WinMinimize)
+		if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 {
+			t.Fatalf("sidebar=%v missing top bar items: title=%v edit=%v info=%v settings=%v min=%v",
+				sidebarOpen, ok1, ok2, ok3, ok4, ok5)
+		}
 		assertCenterline("title-pill", titlePill)
 		assertCenterline("btn-edit", editBtn)
+		assertCenterline("toggle-info", infoBtn)
+		assertCenterline("btn-settings", settingsBtn)
 		assertCenterline("win-btn-min", winMin)
-		if math.Abs(float64(homeBtn.X-topBarEdgeInset)) > 0.5 {
-			t.Fatalf("top-home-btn left margin expected %.1f, got %.2f", topBarEdgeInset, homeBtn.X)
+		if math.Abs(float64(titlePill.X-topBarEdgeInset)) > 0.5 {
+			t.Fatalf("single-image title-pill left margin expected %.1f, got %.2f", topBarEdgeInset, titlePill.X)
 		}
-		if math.Abs(float64(homeBtn.H-topBarHeight)) > 0.5 || math.Abs(float64(titlePill.H-topBarHeight)) > 0.5 {
-			t.Fatalf("inspect top capsules height mismatch: home=%+v title=%+v want=%.1f", homeBtn, titlePill, topBarHeight)
+		if math.Abs(float64(titlePill.H-topBarHeight)) > 0.5 {
+			t.Fatalf("inspect title-pill height mismatch: %+v want=%.1f", titlePill, topBarHeight)
 		}
-		if titlePill.X-(homeBtn.X+homeBtn.W) < 6 || titlePill.X-(homeBtn.X+homeBtn.W) > 8 {
-			t.Fatalf("unexpected gap between home-btn and title-pill: %.2f", titlePill.X-(homeBtn.X+homeBtn.W))
+		if infoBtn.X < editBtn.X+editBtn.W-0.5 || settingsBtn.X < infoBtn.X+infoBtn.W-0.5 {
+			t.Fatalf("expected action-pill order [Edit | Info | Settings], got edit=%+v info=%+v settings=%+v",
+				editBtn, infoBtn, settingsBtn)
 		}
 	}
 
@@ -546,4 +553,294 @@ func TestChromeHIGScreenshots(t *testing.T) {
 	ttQE.Advance(300 * time.Millisecond)
 	ttQE.Frame()
 	saveTestPNG(t, dir, fmt.Sprintf("%s_quickedit.png", phase), ttQE)
+}
+
+// TestViewerDeclutterTopBarAndBottomDock verifies:
+//  1. Merged Inspect top bar: no top-home-btn, toggle-gallery embedded concentrically inside title-pill
+//     for multi-image folders (omitted on single-image folders), toggle-info moved into top-right action-pill
+//     between Edit and Settings, and Edit collapsing to 28x28 icon-only when stageW < 520.
+//  2. Slim Inspect bottom dock: retains BOTH btn-rotate-ccw and btn-rotate-cw, omits moved gallery/info,
+//     and omits < > + filmstrip on single-image folders.
+func TestViewerDeclutterTopBarAndBottomDock(t *testing.T) {
+	multiDir := t.TempDir()
+	p1 := filepath.Join(multiDir, "01_alpha.png")
+	p2 := filepath.Join(multiDir, "02_beta.png")
+	writeTestPNG(t, p1, 900, 600, color.RGBA{R: 48, G: 84, B: 120, A: 255})
+	writeTestPNG(t, p2, 800, 600, color.RGBA{R: 120, G: 76, B: 48, A: 255})
+
+	singleDir := t.TempDir()
+	singlePath := filepath.Join(singleDir, "solo.png")
+	writeTestPNG(t, singlePath, 800, 500, color.RGBA{R: 60, G: 110, B: 90, A: 255})
+
+	st := app.NewState(&fakeHost{})
+	st.Lang = i18n.LangEN
+	uiApp := NewAppUI(st)
+	t.Cleanup(func() {
+		st.Cache.Clear()
+		uiApp.thumbStore.Clear()
+	})
+	if err := st.OpenPath(p1); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.SetDark(true)
+	tt.Frame()
+	tr := uiApp.tr()
+
+	galTip := uiApp.tipSC(tr.MenuGallery, app.ShortcutGallery)
+	infoTip := uiApp.tipSC(tr.InspectorTip, app.ShortcutInspector)
+	setTip := uiApp.tipSC(tr.SettingsTip, app.ShortcutSettings)
+	prevTip := uiApp.tipSC(tr.PrevImageTip, app.ShortcutPrevImage)
+	nextTip := uiApp.tipSC(tr.NextImageTip, app.ShortcutNextImage)
+	rotCCWTip := uiApp.tipSC(tr.RotateCCWTip, app.ShortcutRotateCCW)
+	rotCWTip := uiApp.tipSC(tr.RotateCWTip, app.ShortcutRotateCW)
+	filmTip := uiApp.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip)
+
+	// 1. Multi-image folder top bar: no top-home-btn; gallery merged at left of title-pill; info in action-pill.
+	if _, hasHome := tt.Find(tr.BackToHome); hasHome {
+		t.Fatal("Inspect mode must omit standalone top-home-btn")
+	}
+	galR, okGal := tt.Find(galTip)
+	titleR, okTitle := tt.Find(p1)
+	editR, okEdit := tt.Find(tr.Edit)
+	infoR, okInfo := tt.Find(infoTip)
+	setR, okSet := tt.Find(setTip)
+	if !okGal || !okTitle || !okEdit || !okInfo || !okSet {
+		t.Fatalf("missing multi-image top bar items: gal=%v title=%v edit=%v info=%v set=%v",
+			okGal, okTitle, okEdit, okInfo, okSet)
+	}
+	// Concentric left placement: topBarEdgeInset(16) + leftPad(4) = 20, size 28x28, Y centerline = 30.
+	if math.Abs(float64(galR.X-(topBarEdgeInset+4))) > 0.5 || math.Abs(float64(galR.W-28)) > 0.5 || math.Abs(float64(galR.H-28)) > 0.5 {
+		t.Fatalf("expected concentric 28x28 toggle-gallery inside left end of title-pill, got %+v", galR)
+	}
+	if titleR.X < galR.X+galR.W {
+		t.Fatalf("expected title-trigger strictly right of toggle-gallery: gal=%+v title=%+v", galR, titleR)
+	}
+	if infoR.Y > 60 || infoR.X < editR.X+editR.W-0.5 || setR.X < infoR.X+infoR.W-0.5 {
+		t.Fatalf("expected toggle-info in top-right action-pill between Edit and Settings: edit=%+v info=%+v set=%+v",
+			editR, infoR, setR)
+	}
+
+	// Clicking toggle-gallery opens Gallery (not Command Palette); clicking title opens Command Palette (not Gallery).
+	if err := tt.Click(galTip); err != nil {
+		t.Fatalf("click merged toggle-gallery: %v", err)
+	}
+	tt.Frame()
+	if !st.GalleryOpen || st.PaletteOpen {
+		t.Fatalf("clicking toggle-gallery must open Gallery only: gallery=%v palette=%v", st.GalleryOpen, st.PaletteOpen)
+	}
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+
+	if err := tt.Click(p1); err != nil {
+		t.Fatalf("click title-trigger: %v", err)
+	}
+	tt.Frame()
+	if !st.PaletteOpen || st.GalleryOpen {
+		t.Fatalf("clicking title-trigger must open Command Palette only: palette=%v gallery=%v", st.PaletteOpen, st.GalleryOpen)
+	}
+	tt.Key(0, myui.KeyEscape)
+	tt.Frame()
+
+	// Clicking top-right toggle-info toggles st.SidebarOpen.
+	if err := tt.Click(infoTip); err != nil {
+		t.Fatalf("click top-right toggle-info: %v", err)
+	}
+	tt.Frame()
+	if !st.SidebarOpen {
+		t.Fatal("clicking top-right toggle-info must open Inspector sidebar")
+	}
+	st.SidebarOpen = false
+	tt.Advance(240 * time.Millisecond)
+	tt.Frame()
+
+	// 2. Multi-image bottom dock retains BOTH Rotate CCW and Rotate CW plus < > and Filmstrip, without gallery/info.
+	prevR, okPrev := tt.Find(prevTip)
+	nextR, okNext := tt.Find(nextTip)
+	ccwR, okCCW := tt.Find(rotCCWTip)
+	cwR, okCW := tt.Find(rotCWTip)
+	filmR, okFilm := tt.Find(filmTip)
+	if !okPrev || !okNext || !okCCW || !okCW || !okFilm {
+		t.Fatalf("missing multi-image bottom dock buttons: prev=%v next=%v ccw=%v cw=%v film=%v",
+			okPrev, okNext, okCCW, okCW, okFilm)
+	}
+	for name, r := range map[string]myui.Rect{"prev": prevR, "next": nextR, "ccw": ccwR, "cw": cwR, "film": filmR} {
+		if r.Y < 700 {
+			t.Fatalf("expected bottom dock button %s at bottom of window (Y>=700), got %+v", name, r)
+		}
+	}
+	if ccwR.X >= cwR.X {
+		t.Fatalf("expected btn-rotate-ccw strictly left of btn-rotate-cw: ccw=%+v cw=%+v", ccwR, cwR)
+	}
+
+	// Narrow window (stageW < 520): btn-edit collapses cleanly to 28x28 icon-only circle.
+	tt.SetSize(480, 640)
+	tt.Frame()
+	narrowEdit, okNarrowEdit := tt.Find(tr.Edit)
+	if !okNarrowEdit || math.Abs(float64(narrowEdit.W-28)) > 0.5 || math.Abs(float64(narrowEdit.H-28)) > 0.5 {
+		t.Fatalf("expected btn-edit to collapse to 28x28 at stageW=480, ok=%v rect=%+v", okNarrowEdit, narrowEdit)
+	}
+	tt.SetSize(1280, 800)
+	tt.Frame()
+
+	// 3. Single-image folder: omits toggle-gallery from title-pill AND omits < > + filmstrip from bottom dock,
+	//    keeping ultra-clean [ zoom% | ↺ ↻ ]!
+	if err := st.OpenPath(singlePath); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+	tt.Frame()
+	if _, hasGal := tt.Find(galTip); hasGal {
+		t.Fatal("single-image folder must omit toggle-gallery from title-pill")
+	}
+	if _, hasPrev := tt.Find(prevTip); hasPrev {
+		t.Fatal("single-image folder must omit nav-prev from bottom dock")
+	}
+	if _, hasNext := tt.Find(nextTip); hasNext {
+		t.Fatal("single-image folder must omit nav-next from bottom dock")
+	}
+	if _, hasFilm := tt.Find(filmTip); hasFilm {
+		t.Fatal("single-image folder must omit toggle-filmstrip from bottom dock")
+	}
+	if _, okCCW := tt.Find(rotCCWTip); !okCCW {
+		t.Fatal("single-image bottom dock must keep btn-rotate-ccw")
+	}
+	if _, okCW := tt.Find(rotCWTip); !okCW {
+		t.Fatal("single-image bottom dock must keep btn-rotate-cw")
+	}
+}
+
+// TestIdleAutoFadeChromeAndGuardrails verifies Inspect-mode idle auto-fade:
+//  1. Starts visible, fades out after >2.2s stillness WITHOUT changing DisplayRect / SafeInsets.
+//  2. Ignores <=3px micro-jitter and wakes immediately on >3px pointer movement.
+//  3. Fades out faster (600ms) after pointer leaves the window.
+//  4. Strictly obeys guardrails: chrome hover, SidebarOpen, AutoHideChrome=false, and open overlays never fade.
+func TestIdleAutoFadeChromeAndGuardrails(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "calm_photo.png")
+	writeTestPNG(t, imgPath, 1000, 680, color.RGBA{R: 30, G: 48, B: 70, A: 255})
+
+	st := app.NewState(&fakeHost{})
+	st.Lang = i18n.LangEN
+	st.SetBgStyle(app.BgDarkroom)
+	if !st.Settings.AutoHideChrome {
+		t.Fatal("expected AutoHideChrome=true by default")
+	}
+	uiApp := NewAppUI(st)
+	t.Cleanup(func() {
+		st.Cache.Clear()
+		uiApp.thumbStore.Clear()
+	})
+	if err := st.OpenPath(imgPath); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.SetDark(true)
+	tt.Frame()
+
+	// Starts fully visible at alpha 1.0
+	if uiApp.chrome.idleHidden || uiApp.inspectChromeAlpha() < 0.99 {
+		t.Fatalf("expected Inspect chrome visible on open: hidden=%v alpha=%.3f", uiApp.chrome.idleHidden, uiApp.inspectChromeAlpha())
+	}
+	insetsBefore := st.ActiveInsets()
+	dispBefore := st.Viewport.DisplayRect(st.StageW, st.StageH, 1000, 680, insetsBefore)
+
+	// Move pointer onto open canvas & wait 1.5s -> still visible
+	tt.Move(400, 400)
+	tt.Advance(1500 * time.Millisecond)
+	tt.Frame()
+	if uiApp.chrome.idleHidden || uiApp.inspectChromeAlpha() < 0.99 {
+		t.Fatalf("chrome faded too early at 1.5s: hidden=%v alpha=%.3f", uiApp.chrome.idleHidden, uiApp.inspectChromeAlpha())
+	}
+
+	// Advance past 2.2s idle threshold + 260ms fade-out -> fully hidden, image stationary!
+	tt.Advance(1100 * time.Millisecond)
+	tt.Frame()
+	if !uiApp.chrome.idleHidden || uiApp.inspectChromeAlpha() > 0.01 {
+		t.Fatalf("expected chrome faded out after >2.2s stillness: hidden=%v alpha=%.3f", uiApp.chrome.idleHidden, uiApp.inspectChromeAlpha())
+	}
+	insetsAfter := st.ActiveInsets()
+	dispAfter := st.Viewport.DisplayRect(st.StageW, st.StageH, 1000, 680, insetsAfter)
+	if insetsBefore != insetsAfter || dispBefore != dispAfter {
+		t.Fatalf("idle auto-fade must NEVER shift insets or photo DisplayRect: insets %+v->%+v disp %+v->%+v",
+			insetsBefore, insetsAfter, dispBefore, dispAfter)
+	}
+
+	// Micro-jitter <= 3px must NOT wake hidden chrome
+	tt.Move(402, 401)
+	tt.Advance(150 * time.Millisecond)
+	tt.Frame()
+	if !uiApp.chrome.idleHidden || uiApp.inspectChromeAlpha() > 0.01 {
+		t.Fatalf("micro-jitter <=3px should not wake hidden chrome: hidden=%v alpha=%.3f", uiApp.chrome.idleHidden, uiApp.inspectChromeAlpha())
+	}
+
+	// Real pointer move > 3px wakes chrome smoothly within 120ms
+	tt.Move(440, 400)
+	tt.Advance(150 * time.Millisecond)
+	tt.Frame()
+	if uiApp.chrome.idleHidden || uiApp.inspectChromeAlpha() < 0.99 {
+		t.Fatalf("expected pointer move >3px to wake chrome to 1.0: hidden=%v alpha=%.3f", uiApp.chrome.idleHidden, uiApp.inspectChromeAlpha())
+	}
+
+	// Pointer leaves window -> fades out after 600ms + 260ms (well before 2200ms)
+	tt.Move(-20, -20)
+	tt.Advance(950 * time.Millisecond)
+	tt.Frame()
+	if !uiApp.chrome.idleHidden || uiApp.inspectChromeAlpha() > 0.01 {
+		t.Fatalf("expected chrome to fade out after 600ms pointer leave: hidden=%v alpha=%.3f", uiApp.chrome.idleHidden, uiApp.inspectChromeAlpha())
+	}
+
+	// Re-enter window -> wakes immediately
+	tt.Move(400, 400)
+	tt.Advance(150 * time.Millisecond)
+	tt.Frame()
+	if uiApp.chrome.idleHidden || uiApp.inspectChromeAlpha() < 0.99 {
+		t.Fatalf("expected pointer re-entry to wake chrome: hidden=%v alpha=%.3f", uiApp.chrome.idleHidden, uiApp.inspectChromeAlpha())
+	}
+
+	// Guardrail 1: Hovering bottom dock keeps chrome visible indefinitely
+	tr := uiApp.tr()
+	cwR, ok := tt.Find(uiApp.tipSC(tr.RotateCWTip, app.ShortcutRotateCW))
+	if !ok {
+		t.Fatal("missing Rotate CW button")
+	}
+	tt.Move(cwR.X+cwR.W*0.5, cwR.Y+cwR.H*0.5)
+	tt.Advance(4 * time.Second)
+	tt.Frame()
+	if uiApp.chrome.idleHidden || uiApp.inspectChromeAlpha() < 0.99 {
+		t.Fatalf("hovering bottom dock must keep chrome pinned visible: hidden=%v alpha=%.3f", uiApp.chrome.idleHidden, uiApp.inspectChromeAlpha())
+	}
+
+	// Leaving bottom dock back to open canvas resumes normal 2.2s idle auto-fade
+	tt.Move(400, 400)
+	tt.Advance(2600 * time.Millisecond)
+	tt.Frame()
+	if !uiApp.chrome.idleHidden || uiApp.inspectChromeAlpha() > 0.01 {
+		t.Fatalf("leaving chrome hover should resume idle auto-fade: hidden=%v alpha=%.3f", uiApp.chrome.idleHidden, uiApp.inspectChromeAlpha())
+	}
+
+	// Guardrail 2: SidebarOpen keeps chrome pinned visible
+	st.SidebarOpen = true
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	tt.Advance(4 * time.Second)
+	tt.Frame()
+	if uiApp.chrome.idleHidden || uiApp.inspectChromeAlpha() < 0.99 {
+		t.Fatalf("SidebarOpen must prevent idle auto-fade: hidden=%v alpha=%.3f", uiApp.chrome.idleHidden, uiApp.inspectChromeAlpha())
+	}
+	st.SidebarOpen = false
+	tt.Advance(240 * time.Millisecond)
+	tt.Frame()
+
+	// Guardrail 3: AutoHideChrome = false disables auto-fade completely
+	st.Settings.AutoHideChrome = false
+	tt.Advance(5 * time.Second)
+	tt.Frame()
+	if uiApp.chrome.idleHidden || uiApp.inspectChromeAlpha() < 0.99 {
+		t.Fatalf("AutoHideChrome=false must keep chrome visible: hidden=%v alpha=%.3f", uiApp.chrome.idleHidden, uiApp.inspectChromeAlpha())
+	}
 }

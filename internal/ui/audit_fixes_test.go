@@ -609,16 +609,26 @@ func TestHoldOriginalModifiersAndPointerDragGuards(t *testing.T) {
 	if !player.Playing() {
 		t.Fatal("expected animated GIF player to be playing")
 	}
-	nextBtnBox, ok := tt.Find(st.Strings().AnimNextFrameTip)
+	playBtnBox, ok := tt.Find(st.Strings().AnimPauseTip)
 	if !ok {
-		t.Fatalf("expected anim playback HUD to render (%q)", st.Strings().AnimNextFrameTip)
+		t.Fatalf("expected compact anim playback capsule to render (%q)", st.Strings().AnimPauseTip)
 	}
-	// Scrubber bar (width 108) sits to the right of anim-next + frame counter text ("1 / 2")
-	scrubX := nextBtnBox.X + nextBtnBox.W + 75
-	scrubY := nextBtnBox.Y + nextBtnBox.H*0.5
+	// Hover the compact anim micro-capsule to expand step controls + scrubber horizontally
+	tt.Move(playBtnBox.X+playBtnBox.W*0.5, playBtnBox.Y+playBtnBox.H*0.5)
+	tt.Advance(220 * time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Find(st.Strings().AnimNextFrameTip); !ok {
+		t.Fatalf("expected expanded anim playback HUD to render (%q)", st.Strings().AnimNextFrameTip)
+	}
+	scrubBox, ok := tt.Find("Animation Scrubber")
+	if !ok {
+		t.Fatal("expected expanded anim playback HUD to render Animation Scrubber")
+	}
+	scrubX := scrubBox.X + scrubBox.W*0.5
+	scrubY := scrubBox.Y + scrubBox.H*0.5
 
-	// Panning from outside the scrubber across (scrubX, scrubY) must NOT hijack playback!
-	tt.Press(20, 20)
+	// Panning from the open canvas across (scrubX, scrubY) must NOT hijack playback!
+	tt.Press(120, 120)
 	tt.Move(scrubX, scrubY)
 	tt.Frame()
 	if uiApp.scrubberDragging {

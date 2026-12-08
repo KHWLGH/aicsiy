@@ -46,11 +46,11 @@ func canSeedFilmstripThumb(asset *decoder.Asset) bool {
 
 // buildFilmstrip renders a concentric Liquid Glass thumbnail scrubber strip above the floating Liquid Glass
 // bottom dock when browsing a multi-image folder in Inspect mode and Settings.ShowFilmstrip is enabled.
-func (a *AppUI) buildFilmstrip(c *myui.Context, stageW, imgW, imgH float32, insets app.SafeInsets) {
+func (a *AppUI) buildFilmstrip(c *myui.Context, stageW, imgW, imgH float32, insets app.SafeInsets) bool {
 	st := a.State
 	total := st.Playlist.Len()
 	if !st.Settings.ShowFilmstrip || total <= 1 || st.PureCanvas || st.Mode != app.ModeInspect {
-		return
+		return false
 	}
 
 	curIdx := st.Playlist.Index()
@@ -66,6 +66,8 @@ func (a *AppUI) buildFilmstrip(c *myui.Context, stageW, imgW, imgH float32, inse
 	}
 
 	roaming := st.Viewport.IsRoaming(stageW, st.StageH, imgW, imgH, insets)
+	alpha := a.inspectChromeAlpha()
+	stripHovered := false
 
 	wrap := myui.Row(c.Key("filmstrip-wrap")).
 		Absolute().Bottom(filmstripBottomOffset).Left(0).Right(0).
@@ -83,12 +85,22 @@ func (a *AppUI) buildFilmstrip(c *myui.Context, stageW, imgW, imgH float32, inse
 				Duration: 140 * time.Millisecond,
 				Enter:    &myui.Motion{Y: 8},
 			})
-		a.styleStagePill(strip, filmstripOuterRadius, roaming, false, false)
+		if alpha < 0.999 {
+			strip.Opacity(alpha)
+		}
+		if alpha < 0.05 {
+			strip.IgnoreInput(true)
+		}
+		stripHovered = strip.Hovered()
+		if alpha >= 0.01 {
+			a.styleStagePill(strip, filmstripOuterRadius, roaming, false, false)
+		}
 
 		// Mouse wheel over the filmstrip scrubs through the folder: one image per notch, or one per
 		// 60 DIPs of touchpad travel (instead of one per tiny touchpad event).
 		strip.HandleInput(func(ev myui.InputEvent) bool {
 			if ev.Kind == myui.InputScroll {
+				a.wakeChrome()
 				ev = a.normalizeScroll(ev)
 				steps := a.touchpad.filmstrip.Steps(ev, dominantScroll(ev, 1), 60)
 				for ; steps > 0; steps-- {
@@ -192,6 +204,7 @@ func (a *AppUI) buildFilmstrip(c *myui.Context, stageW, imgW, imgH float32, inse
 			}
 		})
 	})
+	return stripHovered
 }
 
 // buildZoomMinimap renders an interactive Liquid Glass corner viewport navigator in the
@@ -203,22 +216,22 @@ func (a *AppUI) buildZoomMinimap(
 	insets app.SafeInsets,
 	dispRect myui.Rect,
 	asset *decoder.Asset,
-) {
+) bool {
 	st := a.State
 	if !st.Settings.ShowMinimap || st.PureCanvas || (st.Mode != app.ModeInspect && st.Mode != app.ModeAnnotate) || asset == nil {
-		return
+		return false
 	}
 	if stageW < 380 || stageH < 280 {
-		return
+		return false
 	}
 	if !st.Viewport.IsRoaming(stageW, stageH, dispImgW, dispImgH, insets) || dispImgW <= 0 || dispImgH <= 0 {
-		return
+		return false
 	}
 
 	// Antialiased <=512px overview (falls back to the 128px thumbnail) so the minimap stays crisp on HiDPI
 	bmp := asset.EnsurePreviewBitmap()
 	if bmp == nil {
-		return
+		return false
 	}
 
 	maxW, maxH := float32(132), float32(96)
@@ -240,9 +253,18 @@ func (a *AppUI) buildZoomMinimap(
 	if st.Mode == app.ModeAnnotate {
 		botOff = 64
 	} else {
-		dockW := float32(320)
+		dockW := float32(270)
 		if stageW < 420 {
-			dockW = 274
+			dockW = 232
+		}
+		if asset.AnimDecoder != nil {
+			if stageW >= 640 {
+				dockW += 276
+			} else {
+				dockW += 150
+			}
+		} else if asset.HasPages() {
+			dockW += 130
 		}
 		mapLeft := stageW - 16 - (mapW + 10)
 		if mapLeft < (stageW+dockW)*0.5+10 {
@@ -280,6 +302,7 @@ func (a *AppUI) buildZoomMinimap(
 		case myui.InputPointerDown:
 			if ev.Button == 0 {
 				a.minimap.dragging = true
+				a.wakeChrome()
 				panToNorm(ev.X, ev.Y)
 				return true
 			}
@@ -372,4 +395,5 @@ func (a *AppUI) buildZoomMinimap(
 		rim := myui.Rect{X: inner.X + 0.5, Y: inner.Y + 0.5, W: max(inner.W-1, 1), H: max(inner.H-1, 1)}
 		p.Stroke(rim, myui.RGBA(255, 255, 255, 0.16), minimapInnerRadius, 1)
 	})
+	return nav.Hovered()
 }

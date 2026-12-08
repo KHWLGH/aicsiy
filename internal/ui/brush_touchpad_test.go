@@ -144,6 +144,7 @@ func TestTouchpadFilmstripAccumulatesAndFitScrollNeverZooms(t *testing.T) {
 	}
 	st := app.NewState(&fakeHost{})
 	st.Lang = i18n.LangZH
+	st.Settings.ShowFilmstrip = true
 	uiApp := NewAppUI(st)
 	if err := st.OpenPath(filepath.Join(dir, "a.png")); err != nil {
 		t.Fatal(err)

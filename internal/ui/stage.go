@@ -447,7 +447,7 @@ func (a *AppUI) drawInBoundsAlphaGrid(p *myui.Painter, dst myui.Rect) {
 // buildStage renders the darkroom stage (respecting Safe Stage Inset in Fit mode and full-bleed
 // refraction roaming in Zoom > Fit mode), welcome drop zone, floating annotation bar, filmstrip,
 // corner minimap, and bottom navigation / Quick Edit dial dock.
-func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH float32, insets app.SafeInsets, topHovered, roaming bool) {
+func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH float32, insets app.SafeInsets, topHovered, chromeHovered, roaming bool) {
 	st := a.State
 	st.StageW = stageW
 	st.StageH = stageH
@@ -491,11 +491,13 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 		}
 		switch ev.Kind {
 		case myui.InputZoom:
+			a.wakeChrome()
 			if ev.Scale > 0 {
 				st.Viewport.ZoomAt(ev.X, ev.Y, stageW, stageH, imgW, imgH, ev.Scale, insets)
 			}
 			return true
 		case myui.InputScroll:
+			a.wakeChrome()
 			ev = a.normalizeScroll(ev)
 			ctrlHeld := ev.Mods&myui.Cmd != 0 || ev.Mods&myui.Ctrl != 0
 			altHeld := ev.Mods&myui.Alt != 0
@@ -540,20 +542,20 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 	}
 
 	stage.Children(func() {
-		// 1. Canvas surface
-		a.buildCanvasSurface(c, stageW, stageH, imgW, imgH, insets, entryState, asset, loadErr, roaming)
+		// 1. Canvas surface (+ corner minimap when zoomed)
+		minimapHovered := a.buildCanvasSurface(c, stageW, stageH, imgW, imgH, insets, entryState, asset, loadErr, roaming)
 
-		// 2. Top floating chrome (filename pill + back button + action pill + drag strip)
-		topHovered = a.buildTopBar(c, stageW, imgW, imgH, insets)
+		// 2. Top floating chrome (unified filename+gallery pill + action pill + drag strip)
+		var topPillHovered bool
+		topHovered, topPillHovered = a.buildTopBar(c, stageW, imgW, imgH, insets)
 
-		// 2b. Slideshow HUD (top-center) & Animation / Multi-Page Playback HUD (bottom-center)
-		a.buildSlideshowHUD(c, stageW)
-		a.buildAnimOrPageHUD(c, stageW, asset, roaming)
+		// 2b. Slideshow HUD (top-center)
+		slideshowHovered := a.buildSlideshowHUD(c, stageW)
 
-		// 3. Bottom floating folder thumbnail filmstrip (when >1 image in Inspect mode)
-		a.buildFilmstrip(c, stageW, imgW, imgH, insets)
+		// 3. Bottom floating folder thumbnail filmstrip (when >1 image in Inspect mode and ShowFilmstrip enabled)
+		filmstripHovered := a.buildFilmstrip(c, stageW, imgW, imgH, insets)
 
-		// 4. Bottom dock (Inspect pill, Quick Edit dock, Dedicated Annotate tool dock, or Pure Canvas exit)
+		// 4. Bottom dock (Inspect slim pill + horizontal sibling anim/page micro-capsule, Quick Edit dock, Annotate dock, or Pure Canvas exit)
 		pureBottomHot := false
 		if st.PureCanvas {
 			if px, py, ok := stage.PointerPosition(); ok {
@@ -565,7 +567,8 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 				}
 			}
 		}
-		a.buildBottomDock(c, stageW, stageH, imgW, imgH, insets, pureBottomHot)
+		dockHovered := a.buildBottomDock(c, stageW, stageH, imgW, imgH, insets, asset, pureBottomHot)
+		chromeHovered = topPillHovered || slideshowHovered || filmstripHovered || dockHovered || minimapHovered
 	})
 
 	// 6. Right-click Liquid Glass Context Menu anchored anywhere on the stage
@@ -580,7 +583,7 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 		a.stage.drawnFrames++
 	}
 
-	return imgW, imgH, insets, topHovered, roaming
+	return imgW, imgH, insets, topHovered, chromeHovered, roaming
 }
 
 func (a *AppUI) buildCanvasSurface(
@@ -591,11 +594,11 @@ func (a *AppUI) buildCanvasSurface(
 	asset *decoder.Asset,
 	loadErr error,
 	roaming bool,
-) {
+) bool {
 	st := a.State
 	if !st.HasImage() {
 		a.buildEmptyState(c)
-		return
+		return false
 	}
 
 	if asset == nil && (entryState == cache.StateLoading || entryState == cache.StateEmpty) {
@@ -614,7 +617,7 @@ func (a *AppUI) buildCanvasSurface(
 						dst := myui.Rect{X: r.X + disp.X, Y: r.Y + disp.Y, W: disp.W, H: disp.H}
 						p.Image(thumbBmp, dst, myui.FillBox)
 					})
-					return
+					return false
 				}
 			}
 		}
@@ -623,13 +626,13 @@ func (a *AppUI) buildCanvasSurface(
 			myui.Box(c.Key("stage-loading-quiet")).Absolute().Fill().DragWindow().Draw(func(p *myui.Painter, _ myui.Rect) {
 				p.After(95 * time.Millisecond)
 			})
-			return
+			return false
 		}
 		myui.Column(c.Key("stage-loading")).Fill().Center().Gap(10).DragWindow().Children(func() {
 			myui.Spinner(c)
 			myui.Text(c, a.tr().DecodingImage).FontSize(12.5).TextColor(ColorTextSecondary)
 		})
-		return
+		return false
 	}
 	a.stage.loadingPath = ""
 
@@ -653,7 +656,7 @@ func (a *AppUI) buildCanvasSurface(
 				a.openFilePicker()
 			}
 		})
-		return
+		return false
 	}
 
 	if !st.Viewport.FitMode && !a.stage.panning && !a.zoom.scrubbing && !a.zoom.dialDragging && stageW > 0 && stageH > 0 && imgW > 0 && imgH > 0 {
@@ -678,11 +681,13 @@ func (a *AppUI) buildCanvasSurface(
 		}
 		switch ev.Kind {
 		case myui.InputZoom:
+			a.wakeChrome()
 			if ev.Scale > 0 {
 				st.Viewport.ZoomAt(ev.X, ev.Y, stageW, stageH, imgW, imgH, ev.Scale, insets)
 			}
 			return true
 		case myui.InputScroll:
+			a.wakeChrome()
 			ev = a.normalizeScroll(ev)
 			ctrlHeld := ev.Mods&myui.Cmd != 0 || ev.Mods&myui.Ctrl != 0
 			altHeld := ev.Mods&myui.Alt != 0
@@ -725,6 +730,7 @@ func (a *AppUI) buildCanvasSurface(
 			}
 			return true // touchpad two-finger scroll never zooms in Fit (pinch zooms)
 		case myui.InputPointerDown:
+			a.wakeChrome()
 			if ev.Button == 0 && ev.Clicks >= 2 && (st.Mode == app.ModeInspect || st.Mode == app.ModeAnnotate) {
 				a.stage.panning = false
 				st.Viewport.ToggleFitOrActual(ev.X, ev.Y, stageW, stageH, imgW, imgH, insets)
@@ -957,7 +963,7 @@ func (a *AppUI) buildCanvasSurface(
 		a.buildStageOverlay(c, stageW, stageH, dispRect, asset)
 	}
 
-	a.buildZoomMinimap(c, stageW, stageH, imgW, imgH, insets, dispRect, asset)
+	return a.buildZoomMinimap(c, stageW, stageH, imgW, imgH, insets, dispRect, asset)
 }
 
 // attachFileDragOut turns el into a native OS OLE drag source for the active image path so users can

@@ -227,7 +227,20 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 		t.Fatalf("expected PureCanvas=false after clicking exit pill")
 	}
 
-	// 4. Switch to 02_stars.png via Filmstrip
+	// 4. Default ShowFilmstrip is false -> toggle Filmstrip via bottom dock button (marks FilmstripCustomized) & switch to 02_stars.png
+	if st.Settings.ShowFilmstrip {
+		t.Fatalf("expected ShowFilmstrip=false by default")
+	}
+	st.Settings.FilmstripCustomized = false
+	if err := tt.Click(uiApp.tipSC(uiApp.tr().FilmstripTip, app.ShortcutFilmstrip)); err != nil {
+		t.Fatalf("Click bottom dock filmstrip toggle failed: %v", err)
+	}
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	if !st.Settings.ShowFilmstrip || !st.Settings.FilmstripCustomized {
+		t.Fatalf("expected clicking toggle-filmstrip to enable ShowFilmstrip and set FilmstripCustomized: show=%v cust=%v",
+			st.Settings.ShowFilmstrip, st.Settings.FilmstripCustomized)
+	}
 	if err := tt.Click("Thumb 2"); err != nil {
 		t.Fatalf("Click filmstrip Thumb 2 failed: %v", err)
 	}

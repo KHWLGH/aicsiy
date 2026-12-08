@@ -391,6 +391,7 @@ func (a *AppUI) buildViewDarkroomSubmenu(
 		}
 		if ctxMenuCheckItem(c, menu.CheckItem(st.Settings.ShowFilmstrip), tr.MenuFilmstrip, a.scLabel(app.ShortcutFilmstrip), st.Settings.ShowFilmstrip).Clicked() {
 			st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
+			st.Settings.FilmstripCustomized = true
 			st.PersistSettings()
 		}
 		if ctxMenuItem(c, menu.Item(), IconGrid, tr.MenuGallery, a.scLabel(app.ShortcutGallery), st.GalleryOpen, false).Clicked() {
