@@ -1,8 +1,13 @@
 package app
 
 import (
+	"image"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"aicsiy/internal/decoder"
 )
 
 func TestSafeStageFitZeroOcclusion(t *testing.T) {
@@ -428,5 +433,52 @@ func TestViewportD4FlipRotate90AllStates(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestInspectAndFilmstripActiveInsets(t *testing.T) {
+	wantDef := SafeInsets{Top: 64, Bottom: 72, Left: 28, Right: 28}
+	if got := DefaultInspectInsets(); got != wantDef {
+		t.Fatalf("DefaultInspectInsets() = %+v, want %+v", got, wantDef)
+	}
+
+	dir := t.TempDir()
+	p1 := filepath.Join(dir, "01.png")
+	p2 := filepath.Join(dir, "02.png")
+	if err := os.WriteFile(p1, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p2, []byte("y"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st := NewState(nil)
+	defer st.Cache.Clear()
+	st.StageW, st.StageH = 1280, 820
+	if !st.OpenPaths([]string{p1, p2}) {
+		t.Fatal("OpenPaths failed")
+	}
+
+	// Default ShowFilmstrip=false -> Bottom=72 even with multiple images.
+	if got := st.ActiveInsets(); got != wantDef {
+		t.Fatalf("ActiveInsets() with filmstrip off = %+v, want %+v", got, wantDef)
+	}
+
+	// Animated / multi-page asset sits horizontally beside bottom dock (never +40 vertically stacked).
+	frame := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	st.Cache.ReplaceAsset(st.Playlist.Current(), &decoder.Asset{
+		Width:       8,
+		Height:      8,
+		PageCount:   3,
+		AnimDecoder: decoder.NewFrameSequenceDecoder([]image.Image{frame, frame}, []float64{0.05, 0.05}),
+	})
+	if got := st.ActiveInsets(); got.Bottom != 72 {
+		t.Fatalf("ActiveInsets() with anim+multipage and filmstrip off = %+v, want Bottom=72", got)
+	}
+
+	// ShowFilmstrip=true with >1 images -> Bottom=122 (still no +40 stack for anim/multipage).
+	st.Settings.ShowFilmstrip = true
+	if got := st.ActiveInsets(); got.Bottom != 122 {
+		t.Fatalf("ActiveInsets() with filmstrip on = %+v, want Bottom=122", got)
 	}
 }

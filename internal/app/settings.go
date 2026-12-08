@@ -53,7 +53,8 @@ const (
 type SettingsCat uint8
 
 const (
-	SettingsAppearance SettingsCat = iota
+	SettingsGeneral SettingsCat = iota
+	SettingsAppearance
 	SettingsViewing
 	SettingsExport
 	SettingsShortcuts
@@ -80,8 +81,11 @@ type Settings struct {
 	ShowAlphaGrid       bool           `json:"show_alpha_grid"`       // Show subtle checkerboard strictly inside transparent image bounds
 	AlphaGridLight      bool           `json:"alpha_grid_light"`      // false=Dark checkerboard (default), true=Light checkerboard (for dark icons/logos)
 	AlphaGridCustomized bool           `json:"alpha_grid_customized"` // Distinguishes explicit false from legacy missing key
-	ShowFilmstrip          bool              `json:"show_filmstrip"`           // Show bottom Liquid Glass thumbnail strip when folder > 1
-	ShowMinimap            bool              `json:"show_minimap"`             // Show corner navigator minimap when zoomed > Fit
+	ShowFilmstrip            bool              `json:"show_filmstrip"`             // Show bottom Liquid Glass thumbnail strip when folder > 1
+	FilmstripCustomized      bool              `json:"filmstrip_customized"`       // Distinguishes explicit true from legacy default migration
+	AutoHideChrome           bool              `json:"auto_hide_chrome"`           // Auto-fade floating viewer chrome when pointer is idle over canvas
+	AutoHideChromeCustomized bool              `json:"auto_hide_chrome_customized"` // Distinguishes explicit false from legacy missing key
+	ShowMinimap              bool              `json:"show_minimap"`               // Show corner navigator minimap when zoomed > Fit
 	SortMode               SortMode          `json:"sort_mode"`                // 0=Name, 1=ModTime, 2=Size, 3=Type
 	SortDesc               bool              `json:"sort_desc"`                // Reverse sort order (e.g. newest first)
 	ColorManagement        bool              `json:"color_management"`         // Apply embedded ICC + monitor ICC color management
@@ -133,8 +137,11 @@ func DefaultSettings() Settings {
 		Pixelated:           false,
 		ShowAlphaGrid:       true,
 		AlphaGridCustomized: true,
-		ShowFilmstrip:          true,
-		ShowMinimap:            true,
+		ShowFilmstrip:            false,
+		FilmstripCustomized:      true,
+		AutoHideChrome:           true,
+		AutoHideChromeCustomized: true,
+		ShowMinimap:              true,
 		SortMode:               SortByName,
 		SortDesc:               false,
 		ColorManagement:        true,
@@ -164,6 +171,14 @@ func (s *Settings) Sanitize() {
 	if !s.AlphaGridCustomized {
 		s.ShowAlphaGrid = true
 		s.AlphaGridCustomized = true
+	}
+	if !s.FilmstripCustomized {
+		s.ShowFilmstrip = false
+		s.FilmstripCustomized = true
+	}
+	if !s.AutoHideChromeCustomized {
+		s.AutoHideChrome = true
+		s.AutoHideChromeCustomized = true
 	}
 	if s.GlassPreset > GlassFrosted {
 		s.GlassPreset = GlassClear
@@ -418,6 +433,8 @@ func LoadSettings(path string) Settings {
 	cfg.GlassTintCustomized = false
 	cfg.GlassTint = -1
 	cfg.AlphaGridCustomized = false
+	cfg.FilmstripCustomized = false
+	cfg.AutoHideChromeCustomized = false
 	cfg.ColorMgmtCustomized = false
 	cfg.PreserveMetaCustomized = false
 	cfg.ConfirmDeleteCustomized = false

@@ -2,6 +2,7 @@ package i18n
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -29,6 +30,16 @@ func TestLocaleDetectionAndCatalogs(t *testing.T) {
 		}
 		if enVal.Field(i).String() == "" {
 			t.Errorf("enStrings.%s is empty", name)
+		}
+	}
+
+	for _, lang := range []Lang{LangZH, LangEN} {
+		val := Get(lang).AboutCodecsVal
+		if strings.Contains(val, "等") || strings.Contains(strings.ToLower(val), "including") || strings.Contains(val, "...") {
+			t.Errorf("lang=%v AboutCodecsVal must not abbreviate formats: %q", lang, val)
+		}
+		if got := len(strings.Split(val, ", ")); got != 37 {
+			t.Errorf("lang=%v AboutCodecsVal has %d comma-separated entries, want 37: %q", lang, got, val)
 		}
 	}
 }

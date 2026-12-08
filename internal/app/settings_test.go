@@ -24,7 +24,8 @@ func TestSettingsPersistenceAndSanitize(t *testing.T) {
 	cfg.IncreaseContrast = true
 	cfg.WheelMode = WheelNavigate
 	cfg.Pixelated = true
-	cfg.ShowFilmstrip = false
+	cfg.ShowFilmstrip = true
+	cfg.AutoHideChrome = false
 	cfg.ExportFormat = ".avif"
 	cfg.JPEGQuality = 88
 
@@ -336,5 +337,74 @@ func TestSettingsConcurrentAsyncFlushAndSaveSerialization(t *testing.T) {
 	loaded := LoadSettings(cfgPath)
 	if loaded.Language != "en" || loaded.JPEGQuality != 97 || loaded.GlassTint != 41 || loaded.SlideshowInterval != 13 {
 		t.Fatalf("older concurrent flush clobbered final settings: got %+v, want %+v", loaded, finalCfg)
+	}
+}
+
+func TestAutoHideChromeFilmstripDefaultsAndSettingsCatOrder(t *testing.T) {
+	// SettingsGeneral must be the first category (index 0) ahead of SettingsAppearance.
+	cats := []SettingsCat{
+		SettingsGeneral,
+		SettingsAppearance,
+		SettingsViewing,
+		SettingsExport,
+		SettingsShortcuts,
+		SettingsAbout,
+	}
+	for i, cat := range cats {
+		if int(cat) != i {
+			t.Fatalf("SettingsCat order mismatch at index %d: got %d", i, cat)
+		}
+	}
+	st := NewState(nil)
+	defer st.Cache.Clear()
+	if st.SettingsCat != SettingsGeneral {
+		t.Fatalf("expected NewState default SettingsCat=SettingsGeneral, got %v", st.SettingsCat)
+	}
+
+	def := DefaultSettings()
+	if !def.AutoHideChrome || !def.AutoHideChromeCustomized {
+		t.Fatalf("expected AutoHideChrome=true, AutoHideChromeCustomized=true by default, got %+v", def)
+	}
+	if def.ShowFilmstrip || !def.FilmstripCustomized {
+		t.Fatalf("expected ShowFilmstrip=false, FilmstripCustomized=true by default, got %+v", def)
+	}
+
+	// Zero-value Settings sanitizes to AutoHideChrome=true & ShowFilmstrip=false with customized flags set.
+	var zero Settings
+	zero.Sanitize()
+	if !zero.AutoHideChrome || !zero.AutoHideChromeCustomized || zero.ShowFilmstrip || !zero.FilmstripCustomized {
+		t.Fatalf("zero Settings.Sanitize mismatch: autoHide=(%v,%v) filmstrip=(%v,%v)",
+			zero.AutoHideChrome, zero.AutoHideChromeCustomized, zero.ShowFilmstrip, zero.FilmstripCustomized)
+	}
+
+	// Legacy JSON with old default show_filmstrip=true (no *_customized flags) migrates cleanly.
+	legacyPath := filepath.Join(t.TempDir(), "legacy_chrome_filmstrip.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"show_filmstrip":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	migrated := LoadSettings(legacyPath)
+	if !migrated.AutoHideChrome || !migrated.AutoHideChromeCustomized {
+		t.Fatalf("expected legacy JSON to migrate AutoHideChrome=true, got %+v", migrated)
+	}
+	if migrated.ShowFilmstrip || !migrated.FilmstripCustomized {
+		t.Fatalf("expected legacy JSON without filmstrip_customized to migrate ShowFilmstrip=false, got %+v", migrated)
+	}
+
+	// Explicit overrides round-trip faithfully.
+	customPath := filepath.Join(t.TempDir(), "custom_chrome_filmstrip.json")
+	cfg := DefaultSettings()
+	cfg.AutoHideChrome = false
+	cfg.AutoHideChromeCustomized = true
+	cfg.ShowFilmstrip = true
+	cfg.FilmstripCustomized = true
+	if err := SaveSettings(customPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := LoadSettings(customPath)
+	if reloaded.AutoHideChrome || !reloaded.AutoHideChromeCustomized {
+		t.Fatalf("expected explicit AutoHideChrome=false to persist, got %+v", reloaded)
+	}
+	if !reloaded.ShowFilmstrip || !reloaded.FilmstripCustomized {
+		t.Fatalf("expected explicit ShowFilmstrip=true to persist, got %+v", reloaded)
 	}
 }

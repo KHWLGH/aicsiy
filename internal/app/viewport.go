@@ -23,7 +23,7 @@ type SafeInsets struct {
 // DefaultInspectInsets returns safe margins for default inspection mode
 // (top brand/action pills + bottom navigation/zoom pill).
 func DefaultInspectInsets() SafeInsets {
-	return SafeInsets{Top: 64, Bottom: 76, Left: 28, Right: 28}
+	return SafeInsets{Top: 64, Bottom: 72, Left: 28, Right: 28}
 }
 
 // QuickEditInsets returns safe margins for Quick Edit mode

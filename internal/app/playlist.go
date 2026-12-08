@@ -85,6 +85,39 @@ func IsSupportedExt(path string) bool {
 	return supportedExts[string(buf[:n])]
 }
 
+// FormatGroup describes a categorized group of supported image extensions (with leading dots).
+type FormatGroup struct {
+	ID   string
+	Exts []string
+}
+
+// SupportedFormatGroups returns the complete, categorized list of all 37 supported viewing extensions.
+func SupportedFormatGroups() []FormatGroup {
+	return []FormatGroup{
+		{
+			ID:   "common",
+			Exts: []string{".png", ".apng", ".jpg", ".jpeg", ".jpe", ".jfif", ".webp", ".gif", ".bmp", ".dib", ".tif", ".tiff", ".svg"},
+		},
+		{
+			ID:   "nextgen",
+			Exts: []string{".avif", ".heic", ".heif", ".jxl"},
+		},
+		{
+			ID:   "pro",
+			Exts: []string{".exr", ".psd", ".dds", ".tga", ".ico", ".cur", ".qoi", ".kra", ".jxr", ".wdp", ".hdp"},
+		},
+		{
+			ID:   "raw",
+			Exts: []string{".cr2", ".cr3", ".nef", ".arw", ".dng", ".raf", ".orf", ".rw2", ".pef"},
+		},
+	}
+}
+
+// SupportedExportExts returns the complete list of supported image export extensions.
+func SupportedExportExts() []string {
+	return []string{".png", ".jpg", ".jpeg", ".webp", ".avif", ".jxl", ".heic", ".heif", ".tif", ".tiff", ".bmp"}
+}
+
 // SupportedExtensions returns a sorted list of supported file extensions without leading dots.
 func SupportedExtensions() []string {
 	out := make([]string, 0, len(supportedExts))

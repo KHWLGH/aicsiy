@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"aicsiy/internal/editor"
 )
 
 func TestNaturalLess(t *testing.T) {
@@ -359,5 +361,66 @@ func TestPlaylistOpenAndSnapshotPopulateMetaForSetSort(t *testing.T) {
 	changed, activeRemoved := pl.ApplySnapshot(PlaylistSnapshot{Files: nil, Meta: map[string]fileMeta{}})
 	if !changed || !activeRemoved || len(pl.meta) != 0 {
 		t.Fatalf("ApplySnapshot empty dir should clear stale meta: changed=%v activeRemoved=%v metaLen=%d", changed, activeRemoved, len(pl.meta))
+	}
+}
+
+func TestSupportedFormatGroupsAndExportExts(t *testing.T) {
+	groups := SupportedFormatGroups()
+	wantIDs := []string{"common", "nextgen", "pro", "raw"}
+	wantCounts := []int{13, 4, 11, 9}
+	if len(groups) != len(wantIDs) {
+		t.Fatalf("SupportedFormatGroups() len = %d, want %d", len(groups), len(wantIDs))
+	}
+
+	seen := make(map[string]string, len(supportedExts))
+	total := 0
+	for i, g := range groups {
+		if g.ID != wantIDs[i] {
+			t.Fatalf("group[%d].ID = %q, want %q", i, g.ID, wantIDs[i])
+		}
+		if len(g.Exts) != wantCounts[i] {
+			t.Fatalf("group %q len = %d, want %d", g.ID, len(g.Exts), wantCounts[i])
+		}
+		for _, ext := range g.Exts {
+			if prev, dup := seen[ext]; dup {
+				t.Fatalf("duplicate extension %q in groups %q and %q", ext, prev, g.ID)
+			}
+			if !supportedExts[ext] {
+				t.Fatalf("group %q contains unsupported extension %q", g.ID, ext)
+			}
+			seen[ext] = g.ID
+			total++
+		}
+	}
+	if total != 37 || len(supportedExts) != 37 {
+		t.Fatalf("format count mismatch: groups=%d supportedExts=%d want=37", total, len(supportedExts))
+	}
+	for ext := range supportedExts {
+		if _, ok := seen[ext]; !ok {
+			t.Fatalf("supportedExts extension %q missing from SupportedFormatGroups()", ext)
+		}
+	}
+
+	exportExts := SupportedExportExts()
+	exportSet := make(map[string]bool, len(exportExts))
+	for _, ext := range exportExts {
+		if exportSet[ext] {
+			t.Fatalf("duplicate extension %q in SupportedExportExts()", ext)
+		}
+		if !supportedExts[ext] {
+			t.Fatalf("export extension %q not in supportedExts", ext)
+		}
+		if !editor.SupportsEncodeExt(ext) {
+			t.Fatalf("SupportedExportExts() lists %q, but editor.SupportsEncodeExt(%q) == false", ext, ext)
+		}
+		exportSet[ext] = true
+	}
+	for ext := range supportedExts {
+		if editor.SupportsEncodeExt(ext) && !exportSet[ext] {
+			t.Fatalf("editor.SupportsEncodeExt(%q) == true, but missing from SupportedExportExts()", ext)
+		}
+	}
+	if len(exportExts) != 11 {
+		t.Fatalf("SupportedExportExts() len = %d, want 11 (%v)", len(exportExts), exportExts)
 	}
 }

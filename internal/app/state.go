@@ -490,18 +490,14 @@ func (s *State) ActiveInsets() SafeInsets {
 		insets = QuickEditInsets()
 	} else if s.Mode == ModeInspect {
 		if s.Settings.ShowFilmstrip && s.Playlist.Len() > 1 {
-			insets.Bottom = 124
-		}
-		// Reserve space for the floating Animation / Multi-Page playback HUD so Fit mode stays 0% occluded!
-		if _, asset, _ := s.CurrentAsset(); asset != nil && (asset.AnimDecoder != nil || asset.HasPages()) {
-			insets.Bottom += 40
+			insets.Bottom = 122
 		}
 	}
 	if s.StageW > 0 && s.StageW < 660 {
 		insets.Left, insets.Right = 18, 18
 		if cropping {
 			insets.Bottom = 124
-	}
+		}
 	}
 	return insets
 }

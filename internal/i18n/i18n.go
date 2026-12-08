@@ -459,26 +459,55 @@ type Strings struct {
 	ToastDismissTip    string
 
 	// Independent Settings Center
-	SettingsTip        string
-	SettingsTitle      string
-	CatAppearance      string
-	CatViewing         string
-	CatExport          string
-	CatShortcuts       string
-	CatAbout           string
-	SetSecGeneral      string
-	SetSecBackdrop     string
-	SetSecSystem       string
-	AboutDesc          string
-	AboutVersionLabel  string
-	AboutEngineLabel   string
-	AboutEngineVal     string
-	AboutArchLabel     string
-	AboutCodecsLabel   string
-	AboutCodecsVal     string
-	AboutConfigLabel   string
-	AboutCopyVerBtn    string
-	AboutOpenCfgBtn    string
+	SettingsTip            string
+	SettingsTitle          string
+	CatGeneral             string
+	CatAppearance          string
+	CatViewing             string
+	CatExport              string
+	CatShortcuts           string
+	CatAbout               string
+	SetSecGeneral          string
+	SetSecBackdrop         string
+	SetSecSystem           string
+	SetSecAppWindow        string
+	SetSecFileSafety       string
+	SetSecAlphaBg          string
+	SetSecAccessibility    string
+	SetSecUiChrome         string
+	SetSecZoomRender       string
+	SetSecBrowseSlide      string
+	SetSecMetadata         string
+	SetAutoHideChromeTitle string
+	SetAutoHideChromeSub   string
+	SetAlphaGridToneTitle  string
+	AlphaToneDark          string
+	AlphaToneLight         string
+	SetConfirmDelSub       string
+	SetFitNoUpscaleSub     string
+	SetLockZoomSub         string
+	AboutDesc              string
+	AboutVersionLabel      string
+	AboutEngineLabel       string
+	AboutEngineVal         string
+	AboutArchLabel         string
+	AboutCodecsLabel       string
+	AboutCodecsVal         string
+	AboutConfigLabel       string
+	AboutCopyVerBtn        string
+	AboutOpenCfgBtn        string
+	AboutUpdateIdle        string
+	AboutFormatsTitleFmt   string
+	AboutFmtCommon         string
+	AboutFmtNextGen        string
+	AboutFmtPro            string
+	AboutFmtRAW            string
+	AboutFmtExportFmt      string
+	AboutSecRuntime        string
+	AboutLogsLabel         string
+	AboutCopyInfoShort     string
+	AboutRevealShort       string
+	AboutOpenDirShort      string
 	SetLangTitle       string
 	SetLangAuto        string
 	SetAlphaGridTitle      string
@@ -1062,26 +1091,55 @@ var zhStrings = Strings{
 	ToastCopiedBadge:    "已复制",
 	ToastDismissTip:     "关闭提示",
 
-	SettingsTip:        "打开设置 (Ctrl+,)",
-	SettingsTitle:      "设置",
-	CatAppearance:      "外观",
-	CatViewing:         "看图",
-	CatExport:          "导出",
-	CatShortcuts:       "快捷键",
-	CatAbout:           "关于",
-	SetSecGeneral:      "常规",
-	SetSecBackdrop:     "画布背景",
-	SetSecSystem:       "系统集成",
-	AboutDesc:          "原生 GPU 图像查看与轻量快编工具",
-	AboutVersionLabel:  "当前版本",
-	AboutEngineLabel:   "渲染引擎",
-	AboutEngineVal:     "MyGo Native GPU · 纯 Go 零依赖",
-	AboutArchLabel:     "运行环境",
-	AboutCodecsLabel:   "支持格式",
-	AboutCodecsVal:     "PNG, JPEG, WebP, AVIF, HEIC, JXL, PSD, EXR, SVG, RAW 等 37 种扩展名",
-	AboutConfigLabel:   "配置文件",
-	AboutCopyVerBtn:    "复制版本信息",
-	AboutOpenCfgBtn:    "定位配置文件",
+	SettingsTip:            "打开设置 (Ctrl+,)",
+	SettingsTitle:          "设置",
+	CatGeneral:             "通用",
+	CatAppearance:          "外观",
+	CatViewing:             "看图",
+	CatExport:              "导出",
+	CatShortcuts:           "快捷键",
+	CatAbout:               "关于",
+	SetSecGeneral:          "常规",
+	SetSecBackdrop:         "画布背景",
+	SetSecSystem:           "系统集成",
+	SetSecAppWindow:        "应用与窗口",
+	SetSecFileSafety:       "文件安全",
+	SetSecAlphaBg:          "透明背景",
+	SetSecAccessibility:    "辅助清晰度",
+	SetSecUiChrome:         "界面与显隐",
+	SetSecZoomRender:       "缩放与渲染",
+	SetSecBrowseSlide:      "浏览与放映",
+	SetSecMetadata:         "元数据",
+	SetAutoHideChromeTitle: "静止自动隐藏工具栏",
+	SetAutoHideChromeSub:   "鼠标在画布静止后轻盈淡隐，移动即恢复",
+	SetAlphaGridToneTitle:  "棋盘格色调",
+	AlphaToneDark:          "深色",
+	AlphaToneLight:         "浅色",
+	SetConfirmDelSub:       "移至回收站前弹出确认提示",
+	SetFitNoUpscaleSub:     "适应窗口时不超过 100% 原始尺寸",
+	SetLockZoomSub:         "切换图片时保持当前缩放与位置",
+	AboutDesc:              "原生 GPU 图像查看与轻量快编工具",
+	AboutVersionLabel:      "当前版本",
+	AboutEngineLabel:       "渲染引擎",
+	AboutEngineVal:         "MyGo Native GPU · 纯 Go 零依赖",
+	AboutArchLabel:         "运行环境",
+	AboutCodecsLabel:       "支持格式",
+	AboutCodecsVal:         "PNG, APNG, JPG, JPEG, JPE, JFIF, WebP, GIF, BMP, DIB, TIF, TIFF, SVG, AVIF, HEIC, HEIF, JXL, EXR, PSD, DDS, TGA, ICO, CUR, QOI, KRA, JXR, WDP, HDP, CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2, PEF",
+	AboutConfigLabel:       "配置文件",
+	AboutCopyVerBtn:        "复制版本信息",
+	AboutOpenCfgBtn:        "定位配置文件",
+	AboutUpdateIdle:        "手动检查 GitHub 是否有新版本",
+	AboutFormatsTitleFmt:   "支持的文件格式（共 %d 种）",
+	AboutFmtCommon:         "常用、动图与矢量",
+	AboutFmtNextGen:        "次世代与 HDR",
+	AboutFmtPro:            "专业图像与资产",
+	AboutFmtRAW:            "相机 RAW 预览",
+	AboutFmtExportFmt:      "支持导出格式（共 %d 种）",
+	AboutSecRuntime:        "运行环境与诊断",
+	AboutLogsLabel:         "崩溃日志",
+	AboutCopyInfoShort:     "复制信息",
+	AboutRevealShort:       "定位文件",
+	AboutOpenDirShort:      "打开目录",
 	SetLangTitle:       "界面语言",
 	SetLangAuto:        "跟随系统",
 	SetAlphaGridTitle:      "透明区域棋盘格",
@@ -1094,7 +1152,7 @@ var zhStrings = Strings{
 	SetReduceTransTitle: "减弱透明度",
 	SetIncContrastTitle: "增强对比度",
 	SetPinTitle:        "窗口始终置顶",
-	SetWinAssocTitle:   "Windows 打开方式",
+	SetWinAssocTitle:   "默认打开方式",
 	BtnRegisterAssoc:   "立即注册",
 	BtnUnregisterAssoc: "取消关联",
 	SetWheelTitle:         "滚轮默认动作",
@@ -1118,9 +1176,9 @@ var zhStrings = Strings{
 	SetDefZoomTitle:    "打开初始缩放",
 	DefZoomFit:         "适应窗口",
 	DefZoomActual:      "原始 1:1",
-	SetPixelTitle:      "像素风锐利放大",
-	SetFilmstripTitle:  "底部胶片缩略图条",
-	SetMinimapTitle:    "漫游小地图",
+	SetPixelTitle:      "像素锐利放大",
+	SetFilmstripTitle:  "底部胶片栏",
+	SetMinimapTitle:    "缩放漫游小地图",
 	SetExportFmtTitle:  "默认另存格式",
 	ExportFmtAuto:       "跟随原图",
 	SetWebPLosslessNote: "WebP 导出使用纯 Go 无损编码（VP8L），不受上方有损品质滑块影响",
@@ -1187,8 +1245,8 @@ var zhStrings = Strings{
 	ResizeHeading:           "输出尺寸 (Resize)",
 	ResizeResetBtn:          "原始尺寸",
 	ResizeApplyTip:          "应用目标导出分辨率",
-	SetColorMgmtTitle:       "色彩管理 (ICC)",
-	SetPreserveMetaTitle:    "导出默认保留 EXIF 元数据",
+	SetColorMgmtTitle:       "ICC 色彩管理",
+	SetPreserveMetaTitle:    "默认保留 EXIF 元数据",
 	SetConfirmDelTitle:      "删除前二次确认",
 	SetLoopNavTitle:         "循环浏览文件夹",
 	SetSlideshowSecTitle:    "幻灯片间隔",
@@ -1236,8 +1294,8 @@ var zhStrings = Strings{
 	ZoomStopFitWidth:         "适宽",
 	MenuLockZoom:             "切图锁定缩放与位置",
 	MenuAlphaGridLight:       "浅色棋盘格",
-	SetFitNoUpscaleTitle:     "小图适应窗口时不放大超过 100%",
-	SetLockZoomTitle:         "切换图片时保持当前缩放与位置",
+	SetFitNoUpscaleTitle:     "小图禁止放大",
+	SetLockZoomTitle:         "切图锁定缩放",
 	SetAlphaGridLightTitle:   "浅色透明区域棋盘格（适合黑字图标）",
 	ToastFitWidthOn:          "适应宽度（滚轮可上下浏览长图）",
 	ToastLockZoomOn:          "已锁定缩放与位置（切图保持视角）",
@@ -1664,26 +1722,55 @@ var enStrings = Strings{
 	ToastCopiedBadge:    "Copied",
 	ToastDismissTip:     "Dismiss toast",
 
-	SettingsTip:        "Open Settings (Ctrl+,)",
-	SettingsTitle:      "Settings",
-	CatAppearance:      "Appearance",
-	CatViewing:         "Viewing",
-	CatExport:          "Export",
-	CatShortcuts:       "Shortcuts",
-	CatAbout:           "About",
-	SetSecGeneral:      "General",
-	SetSecBackdrop:     "Canvas",
-	SetSecSystem:       "System",
-	AboutDesc:          "Native GPU image viewer and quick editor",
-	AboutVersionLabel:  "Version",
-	AboutEngineLabel:   "Engine",
-	AboutEngineVal:     "MyGo Native GPU · Pure Go",
-	AboutArchLabel:     "Runtime",
-	AboutCodecsLabel:   "Formats",
-	AboutCodecsVal:     "37 extensions including PNG, JPEG, WebP, AVIF, HEIC, JXL, PSD, EXR, SVG & RAW",
-	AboutConfigLabel:   "Config Path",
-	AboutCopyVerBtn:    "Copy Version Info",
-	AboutOpenCfgBtn:    "Reveal Config",
+	SettingsTip:            "Open Settings (Ctrl+,)",
+	SettingsTitle:          "Settings",
+	CatGeneral:             "General",
+	CatAppearance:          "Appearance",
+	CatViewing:             "Viewing",
+	CatExport:              "Export",
+	CatShortcuts:           "Shortcuts",
+	CatAbout:               "About",
+	SetSecGeneral:          "General",
+	SetSecBackdrop:         "Canvas",
+	SetSecSystem:           "System",
+	SetSecAppWindow:        "App & Window",
+	SetSecFileSafety:       "File Safety",
+	SetSecAlphaBg:          "Transparency",
+	SetSecAccessibility:    "Accessibility",
+	SetSecUiChrome:         "Interface & Chrome",
+	SetSecZoomRender:       "Zoom & Rendering",
+	SetSecBrowseSlide:      "Browsing & Slideshow",
+	SetSecMetadata:         "Metadata",
+	SetAutoHideChromeTitle: "Auto-Hide Toolbar When Idle",
+	SetAutoHideChromeSub:   "Fade floating controls while pointer is idle; moves bring them back",
+	SetAlphaGridToneTitle:  "Checkerboard Tone",
+	AlphaToneDark:          "Dark",
+	AlphaToneLight:         "Light",
+	SetConfirmDelSub:       "Ask before moving images to the Recycle Bin",
+	SetFitNoUpscaleSub:     "Cap Fit zoom at 100% actual pixels",
+	SetLockZoomSub:         "Preserve zoom scale and pan position across switches",
+	AboutDesc:              "Native GPU image viewer and quick editor",
+	AboutVersionLabel:      "Version",
+	AboutEngineLabel:       "Engine",
+	AboutEngineVal:         "MyGo Native GPU · Pure Go",
+	AboutArchLabel:         "Runtime",
+	AboutCodecsLabel:       "Formats",
+	AboutCodecsVal:         "PNG, APNG, JPG, JPEG, JPE, JFIF, WebP, GIF, BMP, DIB, TIF, TIFF, SVG, AVIF, HEIC, HEIF, JXL, EXR, PSD, DDS, TGA, ICO, CUR, QOI, KRA, JXR, WDP, HDP, CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2, PEF",
+	AboutConfigLabel:       "Config Path",
+	AboutCopyVerBtn:        "Copy Version Info",
+	AboutOpenCfgBtn:        "Reveal Config",
+	AboutUpdateIdle:        "Check manually for a newer GitHub release",
+	AboutFormatsTitleFmt:   "Supported File Formats (%d)",
+	AboutFmtCommon:         "Standard, Animated & Vector",
+	AboutFmtNextGen:        "Next-Gen & HDR",
+	AboutFmtPro:            "Professional & Assets",
+	AboutFmtRAW:            "Camera RAW Previews",
+	AboutFmtExportFmt:      "Export Formats (%d)",
+	AboutSecRuntime:        "Runtime & Diagnostics",
+	AboutLogsLabel:         "Crash Logs",
+	AboutCopyInfoShort:     "Copy Info",
+	AboutRevealShort:       "Reveal",
+	AboutOpenDirShort:      "Open Folder",
 	SetLangTitle:       "Interface Language",
 	SetLangAuto:        "System Auto",
 	SetAlphaGridTitle:      "Transparency Grid",
@@ -1789,8 +1876,8 @@ var enStrings = Strings{
 	ResizeHeading:           "Export Resize",
 	ResizeResetBtn:          "Original Size",
 	ResizeApplyTip:          "Apply target export dimensions",
-	SetColorMgmtTitle:       "Color Management (ICC)",
-	SetPreserveMetaTitle:    "Keep EXIF Metadata by Default",
+	SetColorMgmtTitle:       "ICC Color Management",
+	SetPreserveMetaTitle:    "Keep EXIF Metadata",
 	SetConfirmDelTitle:      "Confirm Before Delete",
 	SetLoopNavTitle:         "Loop Folder Navigation",
 	SetSlideshowSecTitle:    "Slideshow Interval",
@@ -1838,8 +1925,8 @@ var enStrings = Strings{
 	ZoomStopFitWidth:         "Width",
 	MenuLockZoom:             "Lock Zoom & Pan on Switch",
 	MenuAlphaGridLight:       "Light Transparency Grid",
-	SetFitNoUpscaleTitle:     "Don't Upscale Small Images Past 100%",
-	SetLockZoomTitle:         "Lock Zoom & Pan Across Images",
+	SetFitNoUpscaleTitle:     "Don't Upscale Small Images",
+	SetLockZoomTitle:         "Lock Zoom Across Images",
 	SetAlphaGridLightTitle:   "Light Transparency Checkerboard",
 	ToastFitWidthOn:          "Fit Width — scroll wheel moves down long images",
 	ToastLockZoomOn:          "Zoom & pan locked across image switches",
