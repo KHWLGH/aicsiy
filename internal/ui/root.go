@@ -465,6 +465,7 @@ func NewAppUI(state *app.State) *AppUI {
 		a.resizeHDraft = ""
 		a.cropUI.rulerActive = false
 		a.cropUI.rulerDragging = false
+		a.cropUI.resizeExpanded = false
 		a.adjustUI.autoActive = false
 		a.adjustUI.resetTransient()
 		a.dial.mode = DialModeStraighten
@@ -2695,6 +2696,7 @@ func (a *AppUI) resetLiveEditState() {
 	a.adjustUI.resetTransient()
 	a.cropUI.rulerActive = false
 	a.cropUI.rulerDragging = false
+	a.cropUI.resizeExpanded = false
 	a.dial.mode = DialModeStraighten
 	a.editRotation90 = 0
 	a.State.Viewport.Rotation90 = 0

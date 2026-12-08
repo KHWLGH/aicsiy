@@ -833,6 +833,12 @@ func TestOver64MPExactCropAndResizePresets(t *testing.T) {
 		t.Fatalf("expected Resize draft 12000x9000 from SourceDimensions, got %sx%s", uiApp.resizeWDraft, uiApp.resizeHDraft)
 	}
 
+	// Output Resize starts collapsed by default; expand it before picking 50% preset.
+	if err := tt.Click(uiApp.tr().ResizeHeading); err != nil {
+		t.Fatalf("clicking %q failed: %v", uiApp.tr().ResizeHeading, err)
+	}
+	tt.Frame()
+
 	// Click 50% resize preset -> must resolve to 6000x4500 (not 2000x1500!)
 	if err := tt.Click("50%"); err != nil {
 		t.Fatalf("clicking 50%% resize preset failed: %v", err)

@@ -735,3 +735,158 @@ func TestCaptureViewerDeclutterScreenshots(t *testing.T) {
 	ttInsp.Frame()
 	saveShotPNG(t, outDir, "viewer_inspector_open.png", ttInsp)
 }
+
+func TestCropSidebarHIGGroupedCardsAndCollapsibleResize(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "crop_subject.png")
+	writeTestPNG(t, imgPath, 2048, 1536, color.RGBA{R: 48, G: 76, B: 108, A: 255})
+
+	st := app.NewState(&fakeHost{})
+	st.Lang = i18n.LangZH
+	st.Settings.Language = "zh-Hans"
+	st.SetBgStyle(app.BgDarkroom)
+	if err := st.OpenPath(imgPath); err != nil {
+		t.Fatalf("OpenPath failed: %v", err)
+	}
+	waitReady(t, st)
+	st.SetEditTab(app.EditTabCrop)
+
+	uiApp := NewAppUI(st)
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.SetDark(true)
+	tt.Frame()
+	tt.Advance(260 * time.Millisecond)
+	tt.Frame()
+	tr := uiApp.tr()
+
+	// 1. Default Crop sidebar: Output Resize starts collapsed (zero duplicate 2048x1536 boxes & no 50%/4K clutter).
+	if uiApp.cropUI.resizeExpanded {
+		t.Fatal("expected Output Resize collapsed by default on Crop tab entry")
+	}
+	if _, has50 := tt.Find("50%"); has50 {
+		t.Fatal("expected Output Resize preset 50% hidden while collapsed")
+	}
+	if _, hasResW := tt.Find(tr.ResizeWidthLabel); hasResW {
+		t.Fatal("expected Output Resize width input hidden while collapsed")
+	}
+	if !tt.HasText(tr.ResizeResetBtn) {
+		t.Fatalf("expected collapsed Output Resize summary label %q; texts=%v", tr.ResizeResetBtn, tt.Texts())
+	}
+
+	// 2. Symmetrical 3-column Framing strip sits on a single horizontal band inside drawer bounds.
+	centerR, okC := tt.Find(tr.CropCenterBtn)
+	fillR, okF := tt.Find(tr.CropFillCanvasBtn)
+	expandR, okE := tt.Find(tr.ExpandFullCropBtn)
+	if !okC || !okF || !okE {
+		t.Fatalf("missing framing buttons: center=%v fill=%v expand=%v", okC, okF, okE)
+	}
+	drawerBounds := myui.Rect{X: 1280 - DrawerExpandedWidth, Y: 0, W: DrawerExpandedWidth, H: 800}
+	assertNarrowDistinct(t, drawerBounds, centerR, fillR, expandR)
+	centerCY := centerR.Y + centerR.H*0.5
+	if math.Abs(float64((fillR.Y+fillR.H*0.5)-centerCY)) > 0.6 || math.Abs(float64((expandR.Y+expandR.H*0.5)-centerCY)) > 0.6 {
+		t.Fatalf("expected 3 framing buttons on the same horizontal row: center=%+v fill=%+v expand=%+v", centerR, fillR, expandR)
+	}
+	if !(centerR.X < fillR.X && fillR.X < expandR.X) {
+		t.Fatalf("framing buttons out of left-to-right order: center=%+v fill=%+v expand=%+v", centerR, fillR, expandR)
+	}
+
+	// 3. Expand Output Resize -> inputs match Exact Crop input geometry cleanly & presets appear.
+	if err := tt.Click(tr.ResizeHeading); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.ResizeHeading, err)
+	}
+	tt.Frame()
+	if !uiApp.cropUI.resizeExpanded {
+		t.Fatal("expected Output Resize expanded after clicking disclosure header")
+	}
+	exactWR, okEW := tt.Find("Exact Width")
+	exactHR, okEH := tt.Find("Exact Height")
+	resWR, okRW := tt.Find(tr.ResizeWidthLabel)
+	resHR, okRH := tt.Find(tr.ResizeHeightLabel)
+	p50, ok50 := tt.Find("50%")
+	p4k, ok4k := tt.Find("4K")
+	if !okEW || !okEH || !okRW || !okRH || !ok50 || !ok4k {
+		t.Fatalf("expanded Output Resize missing controls: EW=%v EH=%v RW=%v RH=%v 50%%=%v 4K=%v", okEW, okEH, okRW, okRH, ok50, ok4k)
+	}
+	if math.Abs(float64(exactWR.X-resWR.X)) > 1.0 || math.Abs(float64(exactWR.W-resWR.W)) > 1.0 || math.Abs(float64(exactWR.H-resWR.H)) > 1.0 {
+		t.Fatalf("Output Resize W box must align identically with Exact Width: exact=%+v resize=%+v", exactWR, resWR)
+	}
+	if math.Abs(float64(exactHR.X-resHR.X)) > 1.0 || math.Abs(float64(exactHR.W-resHR.W)) > 1.0 || math.Abs(float64(exactHR.H-resHR.H)) > 1.0 {
+		t.Fatalf("Output Resize H box must align identically with Exact Height: exact=%+v resize=%+v", exactHR, resHR)
+	}
+	if p50.X < drawerBounds.X || p4k.X+p4k.W > drawerBounds.X+drawerBounds.W {
+		t.Fatalf("resize preset buttons overflow drawer bounds %+v: p50=%+v p4k=%+v", drawerBounds, p50, p4k)
+	}
+
+	// 4. Optional full-window visual screenshot dump (gated behind AICSIY_CROP_SIDEBAR_DUMP).
+	if dumpDir := os.Getenv("AICSIY_CROP_SIDEBAR_DUMP"); dumpDir != "" {
+		photoPath, err := filepath.Abs(filepath.Join("..", "..", "testdata", "samples", "01_polar_lights_5k.jpg"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		makeScene := func(lang i18n.Lang, langCode string) (*app.State, *AppUI, *myui.Tester) {
+			sst := app.NewState(&fakeHost{})
+			sst.Lang = lang
+			sst.Settings.Language = langCode
+			sst.SetBgStyle(app.BgAmbient)
+			if err := sst.OpenPath(photoPath); err != nil {
+				t.Fatalf("OpenPath failed for sample: %v", err)
+			}
+			waitReady(t, sst)
+			sst.SetEditTab(app.EditTabCrop)
+			ua := NewAppUI(sst)
+			t.Cleanup(func() {
+				sst.Cache.Clear()
+				ua.thumbStore.Clear()
+			})
+			ut := myui.NewTester(ua.View, 1280, 800)
+			ut.SetDark(true)
+			ut.Frame()
+			ut.Advance(260 * time.Millisecond)
+			ut.Frame()
+			return sst, ua, ut
+		}
+
+		// ZH default collapsed
+		_, uiZH, ttZH := makeScene(i18n.LangZH, "zh-Hans")
+		saveShotPNG(t, dumpDir, "crop_sidebar_clean_zh.png", ttZH)
+
+		// ZH expanded Output Resize + active crop (lighting up framing buttons & presets)
+		if err := ttZH.Click("16:9"); err != nil {
+			t.Fatalf("Click 16:9 failed: %v", err)
+		}
+		ttZH.Frame()
+		if err := ttZH.Click(uiZH.tr().ApplyCropBtn); err != nil {
+			t.Fatalf("Click ApplyCropBtn failed: %v", err)
+		}
+		ttZH.Frame()
+		if err := ttZH.Click("1:1"); err != nil {
+			t.Fatalf("Click 1:1 failed: %v", err)
+		}
+		ttZH.Frame()
+		if err := ttZH.Click(uiZH.tr().ResizeHeading); err != nil {
+			t.Fatalf("Click ResizeHeading failed: %v", err)
+		}
+		ttZH.Frame()
+		ttZH.Advance(180 * time.Millisecond)
+		ttZH.Frame()
+		saveShotPNG(t, dumpDir, "crop_sidebar_expanded_zh.png", ttZH)
+
+		// EN layout check (verify Fill Canvas / Full Image do not clip)
+		_, uiEN, ttEN := makeScene(i18n.LangEN, "en")
+		if err := ttEN.Click("16:9"); err != nil {
+			t.Fatalf("EN Click 16:9 failed: %v", err)
+		}
+		ttEN.Frame()
+		if err := ttEN.Click(uiEN.tr().ApplyCropBtn); err != nil {
+			t.Fatalf("EN Click ApplyCropBtn failed: %v", err)
+		}
+		ttEN.Frame()
+		if err := ttEN.Click("1:1"); err != nil {
+			t.Fatalf("EN Click 1:1 failed: %v", err)
+		}
+		ttEN.Frame()
+		ttEN.Advance(180 * time.Millisecond)
+		ttEN.Frame()
+		saveShotPNG(t, dumpDir, "crop_sidebar_clean_en.png", ttEN)
+	}
+}
