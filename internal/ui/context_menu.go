@@ -2,10 +2,17 @@ package ui
 
 import (
 	"fmt"
+	"time"
 
 	"aicsiy/internal/app"
 
 	myui "github.com/egoist/mygo/ui"
+)
+
+const (
+	ctxMenuPanelRadius = float32(13)
+	ctxMenuPanelPad    = float32(5)
+	ctxMenuItemRadius  = ctxMenuPanelRadius - ctxMenuPanelPad // 8 DIP strict Apple concentricity
 )
 
 // buildStageContextMenu attaches a concise, Apple-inspired Liquid Glass right-click context menu.
@@ -20,8 +27,8 @@ func (a *AppUI) buildStageContextMenu(
 
 	menu := myui.ContextMenuBase(c, target, &a.ctxMenuOpen)
 	menu.Popup(func(panel myui.Element) {
-		panel.Width(238).Padding(5).Gap(1)
-		a.styleFloatingMenuPanel(panel, 13)
+		panel.Width(240).Padding(ctxMenuPanelPad).Gap(1)
+		a.styleFloatingMenuPanel(panel, ctxMenuPanelRadius)
 
 		if !st.HasImage() {
 			if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuOpenImage, a.scLabel(app.ShortcutOpenImage), false, false).Clicked() {
@@ -143,23 +150,27 @@ func (a *AppUI) buildStageContextMenu(
 
 func ctxSubmenuRow(c *myui.Context, menu myui.MenuParts, ico *myui.SVG, label string) myui.Element {
 	sub := menu.SubmenuItem().
-		Height(26).FillWidth().Padding(0, 8).Radius(7).
-		AlignItems(myui.Center).Gap(8).
+		Height(27).FillWidth().Padding(0, 9).Radius(ctxMenuItemRadius).
+		AlignItems(myui.Center).Gap(9).
+		Transition(myui.ElementTransition{Duration: 80 * time.Millisecond, Colors: true}).
 		Cursor(myui.CursorPointer).
 		Label(label)
-	if sub.Highlighted() {
-		sub.Background(ColorPillHover)
+	hov := sub.Highlighted()
+	icoCol := ColorTextSecondary
+	chevCol := ColorTextMuted
+	if hov {
+		sub.Background(myui.RGBA(255, 255, 255, 0.13))
+		icoCol = ColorTextPrimary
+		chevCol = ColorTextSecondary
 	}
 	sub.Children(func() {
-		myui.Box(c).Size(15, 15).Center().Children(func() {
+		myui.Box(c).Size(15, 15).Center().Shrink(0).Children(func() {
 			if ico != nil {
-				myui.Icon(c, ico).Size(13.5, 13.5).TextColor(ColorTextSecondary)
-			} else {
-				myui.Box(c).Size(6, 6).Radius(3).Background(ColorAccentCyan)
+				myui.Icon(c, ico).Size(13.5, 13.5).TextColor(icoCol)
 			}
 		})
-		myui.Text(c, label).FontSize(12).TextColor(ColorTextPrimary).Grow(1).SingleLine()
-		myui.Icon(c, IconChevronRight).Size(12, 12).TextColor(ColorTextMuted)
+		myui.Text(c, label).FontSize(12.5).TextColor(ColorTextPrimary).Grow(1).SingleLine()
+		myui.Icon(c, IconChevronRight).Size(11.5, 11.5).TextColor(chevCol).Shrink(0)
 	})
 	return sub
 }
@@ -170,8 +181,8 @@ func (a *AppUI) buildTransformSubmenu(c *myui.Context, menu myui.MenuParts) {
 
 	sub := ctxSubmenuRow(c, menu, IconRotate, tr.MenuTransformSub)
 	menu.Submenu(sub, func(subPanel myui.Element) {
-		subPanel.Width(212).Padding(5).Gap(1)
-		a.styleFloatingMenuPanel(subPanel, 13)
+		subPanel.Width(214).Padding(ctxMenuPanelPad).Gap(1)
+		a.styleFloatingMenuPanel(subPanel, ctxMenuPanelRadius)
 
 		if ctxMenuItem(c, menu.Item(), IconRotate, tr.MenuRotateCW, a.scLabel(app.ShortcutRotateCW), false, false).Clicked() && st.HasImage() {
 			if a.isEditingMode() {
@@ -212,8 +223,8 @@ func (a *AppUI) buildCopySubmenu(c *myui.Context, menu myui.MenuParts) {
 
 	sub := ctxSubmenuRow(c, menu, IconCopy, tr.MenuCopySub)
 	menu.Submenu(sub, func(subPanel myui.Element) {
-		subPanel.Width(232).Padding(5).Gap(1)
-		a.styleFloatingMenuPanel(subPanel, 13)
+		subPanel.Width(234).Padding(ctxMenuPanelPad).Gap(1)
+		a.styleFloatingMenuPanel(subPanel, ctxMenuPanelRadius)
 
 		if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyImage, a.scLabel(app.ShortcutCopyImage), false, false).Clicked() {
 			if a.onCopyShortcut != nil {
@@ -246,8 +257,8 @@ func (a *AppUI) buildMoreSystemSubmenu(c *myui.Context, menu myui.MenuParts) {
 
 	sub := ctxSubmenuRow(c, menu, IconSettings, tr.MenuMoreSub)
 	menu.Submenu(sub, func(subPanel myui.Element) {
-		subPanel.Width(232).Padding(5).Gap(1)
-		a.styleFloatingMenuPanel(subPanel, 13)
+		subPanel.Width(234).Padding(ctxMenuPanelPad).Gap(1)
+		a.styleFloatingMenuPanel(subPanel, ctxMenuPanelRadius)
 
 		if ctxMenuItem(c, menu.Item(), IconPlus, tr.MenuNewWindow, a.scLabel(app.ShortcutNewWindow), false, false).Clicked() {
 			a.openNewWindow(c)
@@ -284,10 +295,10 @@ func (a *AppUI) buildSortSubmenu(c *myui.Context, menu myui.MenuParts) {
 	st := a.State
 	tr := a.tr()
 
-	sub := ctxSubmenuRow(c, menu, nil, tr.MenuSortBy)
+	sub := ctxSubmenuRow(c, menu, IconSliders, tr.MenuSortBy)
 	menu.Submenu(sub, func(subPanel myui.Element) {
-		subPanel.Width(200).Padding(5).Gap(1)
-		a.styleFloatingMenuPanel(subPanel, 13)
+		subPanel.Width(202).Padding(ctxMenuPanelPad).Gap(1)
+		a.styleFloatingMenuPanel(subPanel, ctxMenuPanelRadius)
 
 		modes := []struct {
 			mode  app.SortMode
@@ -324,10 +335,10 @@ func (a *AppUI) buildViewDarkroomSubmenu(
 	st := a.State
 	tr := a.tr()
 
-	sub := ctxSubmenuRow(c, menu, nil, tr.MenuViewDarkroom)
+	sub := ctxSubmenuRow(c, menu, IconEye, tr.MenuViewDarkroom)
 	menu.Submenu(sub, func(subPanel myui.Element) {
-		subPanel.Width(232).Padding(5).Gap(1)
-		a.styleFloatingMenuPanel(subPanel, 13)
+		subPanel.Width(234).Padding(ctxMenuPanelPad).Gap(1)
+		a.styleFloatingMenuPanel(subPanel, ctxMenuPanelRadius)
 
 		isFit := st.Viewport.IsAtFit(stageW, stageH, imgW, imgH, insets)
 		if ctxMenuItem(c, menu.Item(), nil, tr.MenuFit, a.scLabel(app.ShortcutFitStage), isFit, false).Clicked() {
@@ -406,10 +417,10 @@ func (a *AppUI) buildViewDarkroomSubmenu(
 }
 
 func (a *AppUI) buildBackdropSubmenu(c *myui.Context, menu myui.MenuParts, title string) {
-	sub := ctxSubmenuRow(c, menu, nil, title)
+	sub := ctxSubmenuRow(c, menu, IconImageFrame, title)
 	menu.Submenu(sub, func(subPanel myui.Element) {
-		subPanel.Width(196).Padding(5).Gap(1)
-		a.styleFloatingMenuPanel(subPanel, 13)
+		subPanel.Width(198).Padding(ctxMenuPanelPad).Gap(1)
+		a.styleFloatingMenuPanel(subPanel, ctxMenuPanelRadius)
 		a.buildBackdropRadios(c, menu)
 	})
 }
@@ -428,24 +439,25 @@ func (a *AppUI) buildBackdropRadios(c *myui.Context, menu myui.MenuParts) {
 	for _, opt := range styles {
 		selected := st.BgStyle == opt.bg
 		item := menu.RadioItem(selected).
-			Height(26).FillWidth().Padding(0, 8).Radius(7).
-			AlignItems(myui.Center).Gap(8).
+			Height(27).FillWidth().Padding(0, 9).Radius(ctxMenuItemRadius).
+			AlignItems(myui.Center).Gap(9).
+			Transition(myui.ElementTransition{Duration: 80 * time.Millisecond, Colors: true}).
 			Cursor(myui.CursorPointer).
 			Label(opt.label)
 		if item.Highlighted() {
-			item.Background(ColorPillHover)
+			item.Background(myui.RGBA(255, 255, 255, 0.13))
 		}
 		item.Children(func() {
-			myui.Box(c).Size(15, 15).Center().Children(func() {
+			myui.Box(c).Size(15, 15).Center().Shrink(0).Children(func() {
 				if selected {
-					myui.Icon(c, IconCheck).Size(13, 13).TextColor(ColorAccentCyan)
+					myui.Icon(c, IconCheck).Size(13, 13).TextColor(ColorTextPrimary)
 				}
 			})
-			fg := ColorTextPrimary
+			weight := 400
 			if selected {
-				fg = ColorAccentBright
+				weight = 500
 			}
-			myui.Text(c, opt.label).FontSize(12).TextColor(fg).Grow(1).SingleLine()
+			myui.Text(c, opt.label).FontSize(12.5).FontWeight(weight).TextColor(ColorTextPrimary).Grow(1).SingleLine()
 		})
 		if item.Clicked() {
 			st.SetBgStyle(opt.bg)
@@ -473,69 +485,86 @@ func (a *AppUI) buildBackdropRadios(c *myui.Context, menu myui.MenuParts) {
 }
 
 func ctxMenuItem(c *myui.Context, row myui.Element, ico *myui.SVG, label, shortcut string, accent, danger bool) myui.Element {
-	row.Height(26).FillWidth().Padding(0, 8).Radius(7).
-		AlignItems(myui.Center).Gap(8).
+	row.Height(27).FillWidth().Padding(0, 9).Radius(ctxMenuItemRadius).
+		AlignItems(myui.Center).Gap(9).
+		Transition(myui.ElementTransition{Duration: 80 * time.Millisecond, Colors: true}).
 		Cursor(myui.CursorPointer).
 		Label(label)
 
+	hov := row.Highlighted()
 	fg := ColorTextPrimary
 	icoColor := ColorTextSecondary
+	scColor := ColorTextMuted
+	weight := 400
 	if danger {
-		fg = myui.RGB(248, 113, 113)
+		fg = myui.RGB(255, 105, 97)
 		icoColor = fg
 	} else if accent {
-		fg = ColorAccentBright
 		icoColor = ColorAccentBright
+		weight = 500
 	}
 
-	if row.Highlighted() {
+	if hov {
 		if danger {
-			row.Background(myui.RGBA(239, 68, 68, 0.22))
+			row.Background(myui.RGBA(255, 69, 58, 0.22))
+			fg = myui.Hex("#FFD6D4")
+			icoColor = fg
+			scColor = myui.RGBA(255, 214, 212, 0.78)
 		} else {
-			row.Background(ColorPillHover)
+			row.Background(myui.RGBA(255, 255, 255, 0.13))
+			if !accent {
+				icoColor = ColorTextPrimary
+			}
+			scColor = ColorTextSecondary
 		}
 	}
 
 	row.Children(func() {
-		myui.Box(c).Size(15, 15).Center().Children(func() {
+		myui.Box(c).Size(15, 15).Center().Shrink(0).Children(func() {
 			if ico != nil {
 				myui.Icon(c, ico).Size(13.5, 13.5).TextColor(icoColor)
 			}
 		})
-		myui.Text(c, label).FontSize(12).TextColor(fg).Grow(1).NoWrap()
+		myui.Text(c, label).FontSize(12.5).FontWeight(weight).TextColor(fg).Grow(1).SingleLine()
 		if shortcut != "" {
-			myui.Text(c, shortcut).FontSize(10.5).Font(FontMono).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+			myui.Text(c, shortcut).FontSize(10.5).Font(FontMono).FontFeatures("tnum").TextColor(scColor).NoWrap().Shrink(0)
 		}
 	})
 	return row
 }
 
 func ctxMenuCheckItem(c *myui.Context, row myui.Element, label, shortcut string, checked bool) myui.Element {
-	row.Height(26).FillWidth().Padding(0, 8).Radius(7).
-		AlignItems(myui.Center).Gap(8).
+	row.Height(27).FillWidth().Padding(0, 9).Radius(ctxMenuItemRadius).
+		AlignItems(myui.Center).Gap(9).
+		Transition(myui.ElementTransition{Duration: 80 * time.Millisecond, Colors: true}).
 		Cursor(myui.CursorPointer).
 		Label(label)
-	if row.Highlighted() {
-		row.Background(ColorPillHover)
+	hov := row.Highlighted()
+	scColor := ColorTextMuted
+	if hov {
+		row.Background(myui.RGBA(255, 255, 255, 0.13))
+		scColor = ColorTextSecondary
 	}
-	fg := ColorTextPrimary
+	weight := 400
 	if checked {
-		fg = ColorAccentBright
+		weight = 500
 	}
 	row.Children(func() {
-		myui.Box(c).Size(15, 15).Center().Children(func() {
+		myui.Box(c).Size(15, 15).Center().Shrink(0).Children(func() {
 			if checked {
-				myui.Icon(c, IconCheck).Size(13.5, 13.5).TextColor(ColorAccentCyan)
+				myui.Icon(c, IconCheck).Size(13, 13).TextColor(ColorTextPrimary)
 			}
 		})
-		myui.Text(c, label).FontSize(12).TextColor(fg).Grow(1).NoWrap()
+		myui.Text(c, label).FontSize(12.5).FontWeight(weight).TextColor(ColorTextPrimary).Grow(1).SingleLine()
 		if shortcut != "" {
-			myui.Text(c, shortcut).FontSize(10.5).Font(FontMono).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+			myui.Text(c, shortcut).FontSize(10.5).Font(FontMono).FontFeatures("tnum").TextColor(scColor).NoWrap().Shrink(0)
 		}
 	})
 	return row
 }
 
 func ctxMenuSep(c *myui.Context) {
-	myui.Box(c).Height(1).FillWidth().Margin(3, 6).Background(ColorHairline)
+	myui.Box(c).FillWidth().Padding(4, 9).Shrink(0).Children(func() {
+		myui.Box(c).FillWidth().Height(1).Background(myui.RGBA(255, 255, 255, 0.08))
+	})
 }

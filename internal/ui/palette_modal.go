@@ -22,8 +22,14 @@ type paletteEntry struct {
 	run        func(c *myui.Context)
 }
 
-// buildCommandPalette renders the Raycast-inspired floating command palette (Ctrl+K):
-// outer shell uses ModalGlass, inner rows use calm standard matte surfaces.
+const (
+	palettePanelRadius = float32(16)
+	paletteListPad     = float32(6)
+	paletteRowRadius   = palettePanelRadius - paletteListPad // 10 DIP strict Apple concentricity
+)
+
+// buildCommandPalette renders the Apple Spotlight-inspired floating command palette (Ctrl+K):
+// restrained neutral Liquid Glass shell with strict concentric row radii and hairline edges.
 func (a *AppUI) buildCommandPalette(c *myui.Context) {
 	st := a.State
 	winW, winH := c.Size()
@@ -41,13 +47,13 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 			Absolute().Fill().
 			AlignItems(myui.Center).
 			Padding(min(float32(88), max(winH*0.10, 24)), 16, 24, 16).
-			Background(myui.RGBA(0, 0, 0, 0.48)).
+			Background(myui.RGBA(0, 0, 0, 0.42)).
 			Modal()
 
 		backdrop.Children(func() {
 			panel := myui.Column(c.Key("cmd-palette-panel")).
 				Width(min(float32(520), max(winW-32, 280))).
-				MaxHeight(min(float32(405), max(winH-100, 220))).
+				MaxHeight(min(float32(408), max(winH-100, 220))).
 				Clip().
 				Transition(myui.ElementTransition{
 					Duration: 120 * time.Millisecond,
@@ -67,7 +73,7 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 						}
 					}
 				})
-			a.styleFloatingMenuPanel(panel, 18)
+			a.styleFloatingMenuPanel(panel, palettePanelRadius)
 
 			if backdrop.OverlayShortcut(0, myui.KeyEscape) || a.matchOverlayShortcut(backdrop, app.ShortcutCommandPalette) || panel.PressedOutside() {
 				st.PaletteOpen = false
@@ -83,12 +89,14 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 
 			panel.Children(func() {
 				myui.Row(c.Key("cmd-search-row")).
-					FillWidth().Height(48).Padding(0, 14).Gap(10).
+					FillWidth().Height(50).Padding(0, 16).Gap(11).
 					AlignItems(myui.Center).
 					Children(func() {
-						myui.Icon(c, IconSearch).Size(15, 15).TextColor(ColorTextMuted)
+						myui.Icon(c, IconSearch).Size(16, 16).TextColor(ColorTextSecondary).Shrink(0)
 						inp := myui.TextInput(c.Key("cmd-search-input"), &a.paletteQuery).
 							Grow(1).AutoFocus().
+							FontSize(14).
+							TextColor(ColorTextPrimary).
 							Background(myui.Transparent).
 							Border(0, myui.Transparent).
 							FocusRingColor(myui.Transparent).
@@ -103,17 +111,21 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 								act(c)
 							}
 						}
-						myui.Box(c).Padding(2, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Children(func() {
-							myui.Text(c, "Esc").FontSize(10.5).Font(FontMono).TextColor(ColorTextMuted).SingleLine()
-						})
+						myui.Box(c).Padding(2, 6).Radius(5).
+							Background(myui.RGBA(255, 255, 255, 0.06)).
+							Border(1, myui.RGBA(255, 255, 255, 0.085)).
+							Shrink(0).
+							Children(func() {
+								myui.Text(c, "Esc").FontSize(10.5).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).SingleLine()
+							})
 					})
 
-				myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
+				myui.Box(c).FillWidth().Height(1).Background(myui.RGBA(255, 255, 255, 0.08)).Shrink(0)
 
 				myui.Scroll(c.Key("cmd-results-scroll")).Grow(1).FillWidth().Shrink(1).MinHeight(0).Children(func() {
-					myui.Column(c).FillWidth().Padding(8).Gap(2).Children(func() {
+					myui.Column(c).FillWidth().Padding(paletteListPad).Gap(2).Children(func() {
 						if len(entries) == 0 {
-							myui.Box(c).FillWidth().Padding(20).Center().Children(func() {
+							myui.Box(c).FillWidth().Padding(24).Center().Children(func() {
 								myui.Text(c, a.tr().CmdNoResults).FontSize(12.5).TextColor(ColorTextMuted)
 							})
 							return
@@ -124,18 +136,20 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 							selected := i == a.paletteSelected
 							row := myui.Row(c.Key("pal-"+item.id)).
 								FillWidth().Height(36).Padding(0, 10).Gap(10).
-								AlignItems(myui.Center).Radius(8).
+								AlignItems(myui.Center).Radius(paletteRowRadius).
+								Transition(myui.ElementTransition{Duration: 85 * time.Millisecond, Colors: true}).
 								Cursor(myui.CursorPointer).
 								Label(item.title)
 
+							hov := row.Hovered()
 							if selected {
-								row.Background(ColorPillActive)
+								row.Background(myui.RGBA(255, 255, 255, 0.135))
 								if a.paletteScrollNeed {
 									row.ScrollIntoView()
 									a.paletteScrollNeed = false
 								}
-							} else if row.Hovered() {
-								row.Background(ColorPillHover)
+							} else if hov {
+								row.Background(myui.RGBA(255, 255, 255, 0.07))
 							}
 
 							row.Children(func() {
@@ -144,15 +158,31 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 									if item.active {
 										dotCol = ColorAccentCyan
 									}
-									myui.Box(c).Size(6, 6).Radius(3).Background(dotCol)
+									myui.Box(c).Size(6, 6).Radius(3).Background(dotCol).Shrink(0)
 								}
-								myui.Text(c, item.title).Grow(1).MinWidth(0).FontSize(12.5).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle()
+								titleWeight := 400
+								if selected {
+									titleWeight = 500
+								}
+								myui.Text(c, item.title).Grow(1).MinWidth(0).FontSize(13).FontWeight(titleWeight).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle()
 								if item.subtitle != "" {
-									myui.Text(c, item.subtitle).FontSize(11).Font(FontMono).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+									subCol := ColorTextMuted
+									if selected {
+										subCol = ColorTextSecondary
+									}
+									myui.Text(c, item.subtitle).FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(subCol).NoWrap().Shrink(0)
 								}
 								if item.shortcut != "" {
-									myui.Box(c).Padding(2, 6).Radius(5).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
-										myui.Text(c, item.shortcut).FontSize(10.5).Font(FontMono).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+									scCol := ColorTextSecondary
+									scBg := myui.RGBA(255, 255, 255, 0.065)
+									scBorder := myui.RGBA(255, 255, 255, 0.085)
+									if selected {
+										scCol = ColorTextPrimary
+										scBg = myui.RGBA(255, 255, 255, 0.10)
+										scBorder = myui.RGBA(255, 255, 255, 0.13)
+									}
+									myui.Box(c).Padding(2, 6).Radius(5).Background(scBg).Border(1, scBorder).Shrink(0).Children(func() {
+										myui.Text(c, item.shortcut).FontSize(10.5).Font(FontMono).FontFeatures("tnum").TextColor(scCol).NoWrap().Shrink(0)
 									})
 								}
 							})

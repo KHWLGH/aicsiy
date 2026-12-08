@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"sync"
 	"time"
 
 	"aicsiy/internal/app"
@@ -16,8 +17,19 @@ import (
 )
 
 const (
-	settingsRailWidth   = float32(208)
-	settingsSegStdWidth = float32(288)
+	settingsRailWidth     = float32(208)
+	settingsSegStdWidth   = float32(288)
+	settingsPanelRadius   = float32(16)
+	settingsGroupRadius   = float32(10) // macOS System Settings inset grouped card
+	settingsRowPadX       = float32(16) // Leading & trailing row text inset
+	settingsDividerInset  = float32(16) // Inset grouped divider aligned to leading row text
+	settingsNavPillRadius = float32(8)  // Compact macOS sidebar selection capsule
+	settingsSegTrackRad   = float32(9)
+	settingsSegTrackPad   = float32(3)
+	settingsSegThumbRad   = settingsSegTrackRad - settingsSegTrackPad // 6 DIP concentricity
+	settingsSwatchCardRad = float32(10)
+	settingsSwatchCardPad = float32(4)
+	settingsSwatchPrevRad = settingsSwatchCardRad - settingsSwatchCardPad // 6 DIP concentricity
 )
 
 type settingsSegOption struct {
@@ -27,12 +39,11 @@ type settingsSegOption struct {
 	onTap  func()
 }
 
-// buildSettingsCenter renders aicsiy's GNOME libadwaita-inspired Settings window paired with
-// a split-material optical surface:
-//   - Left AdwNavigationSplitView sidebar: borderless flat HeaderBar, semantic category clusters,
-//     and borderless tonal selection pills over translucent refractive Liquid Glass
-//   - Right AdwPreferencesPage: flat centered-title HeaderBar with circular close pill, AdwClamp centered
-//     column, and borderless .boxed-list elevated cards over luminance-clamped dark velvet (>=9:1 contrast)
+// buildSettingsCenter renders aicsiy's macOS System Settings & Liquid Glass preferences sheet
+// paired with a split-material optical surface:
+//   - Left Sidebar: translucent Liquid Glass rail with neutral semantic clusters and compact selection pills
+//   - Right Content Pane: calm neutral darkroom surface with left-aligned title header, inset grouped
+//     containers, text-aligned dividers, spring toggles, sliding segmented thumbs, and detent sliders
 func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
@@ -46,9 +57,11 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 	case panelW < 680:
 		railW = 164
 	}
-	navItemInset := float32(0)
+	railPadX := float32(10)
+	railGap := float32(5)
 	if railW == settingsRailWidth {
-		navItemInset = 2
+		railPadX = 12
+		railGap = 6
 	}
 	bodyPadX := float32(24)
 	if panelW < 660 {
@@ -64,18 +77,18 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 	}
 
 	myui.Overlay(c, func() {
-		// Gentle ambient focus veil so canvas backdrop & Liquid Glass updates remain clearly visible live!
+		// Gentle ambient focus veil so canvas backdrop & Liquid Glass updates remain clearly visible live.
 		backdrop := myui.Column(c.Key("settings-backdrop")).
 			Absolute().Fill().
 			Center().
 			Padding(10).
-			Background(myui.RGBA(0, 0, 0, 0.40)).
+			Background(myui.RGBA(0, 0, 0, 0.42)).
 			Modal()
 
 		backdrop.Children(func() {
 			panel := myui.Row(c.Key("settings-panel")).
 				Width(panelW).Height(panelH).
-				Radius(16).Clip().
+				Radius(settingsPanelRadius).Clip().
 				Shadow(0, 22, 56, 0, myui.RGBA(0, 0, 0, 0.48)).
 				Transition(myui.ElementTransition{
 					Duration: 120 * time.Millisecond,
@@ -88,7 +101,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 			}
 
 			panel.Draw(func(p *myui.Painter, r myui.Rect) {
-				a.drawSettingsGlassPanel(p, r, 16, railW)
+				a.drawSettingsGlassPanel(p, r, settingsPanelRadius, railW)
 			})
 
 			if panel.PressedOutside() {
@@ -104,23 +117,23 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 			}
 
 			panel.Children(func() {
-				// 1. GNOME AdwNavigationSplitView Left Sidebar (borderless headerbar + grouped tonal pills)
+				// 1. macOS System Settings Left Sidebar (translucent glass rail + compact tonal selection pills)
 				rail := myui.Column(c.Key("settings-nav-rail")).
 					Width(railW).FillHeight().Shrink(0)
 				rail.Children(func() {
-					// Flat borderless HeaderBar with centered "Settings" title
+					// Quiet left-aligned sidebar header aligned to item text column
 					myui.Row(c.Key("settings-rail-hdr")).
-						FillWidth().Height(48).Padding(0, 16).
-						Center().Shrink(0).
+						FillWidth().Height(46).Padding(0, railPadX+11).
+						AlignItems(myui.Center).Shrink(0).
 						DragWindow().
 						Children(func() {
 							myui.Text(c, tr.SettingsTitle).
-								FontSize(13.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+								FontSize(13).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 						})
 
 					myui.Column(c.Key("settings-rail-list")).
 						Grow(1).FillWidth().MinHeight(0).
-						Padding(6, 10, 12, 10).Gap(6).
+						Padding(2, railPadX, 12, railPadX).Gap(railGap).
 						Children(func() {
 							type navCat struct {
 								cat   app.SettingsCat
@@ -131,10 +144,11 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 							renderNavItem := func(item navCat) {
 								active := st.SettingsCat == item.cat
 								nav := myui.Row(c.Key(item.key)).
-									FillWidth().Height(38).Margin(0, navItemInset).Padding(0, 13).Gap(11).
+									FillWidth().Height(34).Padding(0, 10).Gap(10).
 									AlignItems(myui.Center).
-									Radius(9).
-									Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
+									Radius(settingsNavPillRadius).
+									Border(1, myui.Transparent).
+									Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
 									Cursor(myui.CursorPointer).
 									Label(item.label)
 								hov := nav.Hovered()
@@ -142,21 +156,23 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 								icoCol := ColorTextMuted
 								weight := 500
 								if active {
-									nav.Background(myui.RGBA(255, 255, 255, 0.135))
+									nav.Background(myui.RGBA(255, 255, 255, 0.125))
 									if st.Settings.IncreaseContrast {
 										nav.Border(1, myui.RGBA(255, 255, 255, 0.32))
+									} else {
+										nav.Border(1, myui.RGBA(255, 255, 255, 0.085))
 									}
 									fg = ColorTextPrimary
 									icoCol = ColorTextPrimary
 									weight = 600
 								} else if hov {
-									nav.Background(myui.RGBA(255, 255, 255, 0.065))
+									nav.Background(myui.RGBA(255, 255, 255, 0.06))
 									fg = ColorTextPrimary
-									icoCol = ColorTextPrimary
+									icoCol = ColorTextSecondary
 								}
 								nav.Children(func() {
 									myui.Box(c).Size(18, 18).Center().Shrink(0).Children(func() {
-										myui.Icon(c, item.ico).Size(15, 15).TextColor(icoCol)
+										myui.Icon(c, item.ico).Size(14.5, 14.5).TextColor(icoCol)
 									})
 									myui.Text(c, item.label).FontSize(13).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
 								})
@@ -171,8 +187,8 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 							renderNavItem(navCat{app.SettingsViewing, "cat-view", IconFilmstrip, tr.CatViewing})
 							renderNavItem(navCat{app.SettingsExport, "cat-exp", IconSliders, tr.CatExport})
 
-							// Subtle GNOME sidebar cluster divider
-							myui.Box(c).FillWidth().Padding(7, 8).Shrink(0).Children(func() {
+							// Quiet inset sidebar cluster divider
+							myui.Box(c).FillWidth().Padding(5, 8).Shrink(0).Children(func() {
 								myui.Box(c).FillWidth().Height(1).Background(myui.RGBA(255, 255, 255, 0.07))
 							})
 
@@ -182,17 +198,18 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 
 							myui.Spacer(c)
 
-							// Quiet flat GNOME bottom action button
+							// Quiet flat bottom reset action
 							rstBtn := myui.Row(c.Key("settings-reset-btn")).
-								FillWidth().Height(36).Margin(0, navItemInset).Padding(0, 8).Gap(7).
+								FillWidth().Height(32).Padding(0, 10).Gap(8).
 								AlignItems(myui.Center).
-								Radius(9).
-								Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
+								Radius(settingsNavPillRadius).
+								Border(1, myui.Transparent).
+								Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
 								Cursor(myui.CursorPointer).
 								Label(tr.SetResetDefaults)
 							rstCol := ColorTextMuted
 							if rstBtn.Hovered() {
-								rstBtn.Background(myui.RGBA(255, 255, 255, 0.08))
+								rstBtn.Background(myui.RGBA(255, 255, 255, 0.07)).Border(1, myui.RGBA(255, 255, 255, 0.08))
 								rstCol = ColorTextPrimary
 							}
 							rstBtn.Children(func() {
@@ -218,7 +235,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 						})
 				})
 
-				// 2. GNOME AdwPreferencesPage Right Content Pane (centered flat HeaderBar + AdwClamp .boxed-list)
+				// 2. macOS System Settings Right Content Pane (left-aligned title bar + inset grouped sections)
 				bodyCol := myui.Column(c.Key("settings-body-col")).Grow(1).FillHeight().MinWidth(0).MinHeight(0)
 				bodyCol.Children(func() {
 					var activeTitle string
@@ -235,27 +252,27 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 						activeTitle = tr.CatAppearance
 					}
 
-					// Flat borderless GNOME HeaderBar: symmetric spacer + centered page title + circular close pill
+					// macOS System Settings content header: left-aligned pane title + subtle circular close button
 					myui.Row(c.Key("settings-hdr")).
-						FillWidth().Height(48).Padding(0, 14).
+						FillWidth().Height(46).Padding(0, 14, 0, bodyPadX).
 						AlignItems(myui.Center).Shrink(0).
 						DragWindow().
 						Children(func() {
-							myui.Box(c).Size(26, 26).Shrink(0)
-							myui.Row(c).Grow(1).Center().PassThrough().Children(func() {
-								myui.Text(c, activeTitle).FontSize(14).FontWeight(600).TextColor(ColorTextPrimary).NoWrap()
+							myui.Row(c).Grow(1).AlignItems(myui.Center).PassThrough().Children(func() {
+								myui.Text(c, activeTitle).FontSize(15).FontWeight(600).TextColor(ColorTextPrimary).NoWrap()
 							})
 
 							closeBtn := myui.Box(c.Key("settings-close-btn")).
 								Size(26, 26).Center().Radius(13).Shrink(0).
-								Background(myui.RGBA(255, 255, 255, 0.08)).
+								Background(myui.RGBA(255, 255, 255, 0.06)).
+								Border(1, myui.RGBA(255, 255, 255, 0.06)).
 								Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
 								Cursor(myui.CursorPointer).
 								Tooltip(tr.WinClose + " (Esc)").
 								Label(tr.WinClose)
 							closeCol := ColorTextSecondary
 							if closeBtn.Hovered() {
-								closeBtn.Background(myui.RGBA(255, 255, 255, 0.16))
+								closeBtn.Background(myui.RGBA(255, 255, 255, 0.14)).Border(1, myui.RGBA(255, 255, 255, 0.12))
 								closeCol = ColorTextPrimary
 							}
 							closeBtn.Children(func() {
@@ -267,11 +284,14 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 							}
 						})
 
-					// Scrollable AdwClamp body
+					// Whisper-thin sticky header hairline
+					myui.Box(c).FillWidth().Height(1).Background(myui.RGBA(255, 255, 255, 0.055)).Shrink(0)
+
+					// Scrollable inset grouped body
 					myui.Scroll(c.Key("settings-scroll")).Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
-						myui.Column(c).FillWidth().AlignItems(myui.Center).Padding(4, bodyPadX, 20, bodyPadX).Children(func() {
+						myui.Column(c).FillWidth().AlignItems(myui.Center).Padding(10, bodyPadX, 16, bodyPadX).Children(func() {
 							myui.Column(c.Key(fmt.Sprintf("set-cat-%d", st.SettingsCat))).
-								FillWidth().MaxWidth(492).Gap(16).
+								FillWidth().MaxWidth(492).Gap(13).
 								Children(func() {
 									switch st.SettingsCat {
 									case app.SettingsViewing:
@@ -381,7 +401,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
 		settingsSectionLabel(c, tr.SetSecBackdrop)
 		settingsGroup(c, "set-bg", incContrast, func() {
 			myui.Column(c.Key("set-bg-cards-wrap")).
-				FillWidth().Padding(10, 14).Gap(8).
+				FillWidth().Padding(10, settingsRowPadX).Gap(8).
 				Children(func() {
 					canvasStyles := []struct {
 						bg    app.BgStyle
@@ -399,63 +419,79 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
 							active := st.BgStyle == opt.bg
 							card := myui.Column(c.Key(opt.key)).
 								Grow(1).Basis(0).MinWidth(0).
-								Padding(6, 6, 7, 6).Gap(5).
+								Padding(settingsSwatchCardPad, settingsSwatchCardPad, 6, settingsSwatchCardPad).Gap(5).
 								AlignItems(myui.Center).
-								Radius(9).
+								Radius(settingsSwatchCardRad).
 								Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
 								Cursor(myui.CursorPointer).
 								Label(opt.label)
 							hov := card.Hovered()
 							if active {
-								card.Background(myui.RGBA(56, 189, 248, 0.14)).Border(1.5, ColorAccentCyan)
+								card.Background(myui.RGBA(255, 255, 255, 0.085)).Border(1.5, ColorAccentCyan)
 							} else if hov {
-								card.Background(myui.RGBA(255, 255, 255, 0.08))
+								card.Background(myui.RGBA(255, 255, 255, 0.065)).Border(1, myui.RGBA(255, 255, 255, 0.12))
 							} else {
-								card.Background(myui.RGBA(255, 255, 255, 0.03))
+								card.Background(myui.RGBA(255, 255, 255, 0.028)).Border(1, myui.RGBA(255, 255, 255, 0.065))
 							}
 
 							card.Children(func() {
-								preview := myui.Box(c).FillWidth().Height(30).Radius(6)
+								preview := myui.Box(c).FillWidth().Height(30).Radius(settingsSwatchPrevRad)
 								preview.Draw(func(p *myui.Painter, r myui.Rect) {
-									p.Clip(r, 6, func() {
+									p.Clip(r, settingsSwatchPrevRad, func() {
 										switch opt.bg {
 										case app.BgMica:
 											p.FillGradient(r, myui.LinearGradient{
 												Angle: 135,
-												From:  myui.Hex("#28282C"),
-												To:    myui.Hex("#1B1B1E"),
-											}, 6)
+												From:  myui.Hex("#2A2A2D"),
+												To:    myui.Hex("#1C1C1E"),
+											}, settingsSwatchPrevRad)
 											p.FillRadialGradient(r, myui.RadialGradient{
-												Center: myui.Point{X: 0.32, Y: 0.30},
+												Center: myui.Point{X: 0.30, Y: 0.28},
 												Stops: []myui.GradientStop{
-													{Color: myui.RGBA(224, 224, 236, 0.10), At: 0},
+													{Color: myui.RGBA(232, 232, 236, 0.11), At: 0},
 													{Color: myui.RGBA(24, 24, 26, 0.0), At: 1},
 												},
-											}, 6)
+											}, settingsSwatchPrevRad)
 										case app.BgAmbient:
 											p.FillGradient(r, myui.LinearGradient{
 												Angle: 135,
-												From:  myui.Hex("#292E36"),
-												To:    myui.Hex("#18191D"),
-											}, 6)
+												From:  myui.Hex("#262425"),
+												To:    myui.Hex("#18181A"),
+											}, settingsSwatchPrevRad)
+											p.FillRadialGradient(r, myui.RadialGradient{
+												Center: myui.Point{X: 0.28, Y: 0.35},
+												Stops: []myui.GradientStop{
+													{Color: myui.RGBA(212, 168, 128, 0.22), At: 0},
+													{Color: myui.RGBA(24, 24, 26, 0.0), At: 1},
+												},
+											}, settingsSwatchPrevRad)
+											p.FillRadialGradient(r, myui.RadialGradient{
+												Center: myui.Point{X: 0.78, Y: 0.65},
+												Stops: []myui.GradientStop{
+													{Color: myui.RGBA(118, 158, 184, 0.18), At: 0},
+													{Color: myui.RGBA(24, 24, 26, 0.0), At: 1},
+												},
+											}, settingsSwatchPrevRad)
 										case app.BgDarkroom:
 											p.FillGradient(r, myui.LinearGradient{
 												Angle: 165,
-												From:  myui.Hex("#242427"),
-												To:    myui.Hex("#171719"),
-											}, 6)
+												From:  myui.Hex("#232325"),
+												To:    myui.Hex("#161618"),
+											}, settingsSwatchPrevRad)
 										}
-										// Mini framed photo motif centered inside each canvas preview
+										// Minimal darkroom gallery photo motif centered inside each canvas preview
 										pw := r.W * 0.42
 										ph := r.H * 0.56
 										pr := myui.Rect{X: r.X + (r.W-pw)*0.5, Y: r.Y + (r.H-ph)*0.5, W: pw, H: ph}
+										p.Shadow(pr, 2.5, 0, 1, 3, 0, myui.RGBA(0, 0, 0, 0.38))
 										p.FillGradient(pr, myui.LinearGradient{
-											Angle: 140,
-											From:  myui.Hex("#7DD3FC"),
-											To:    myui.Hex("#38BDF8"),
-										}, 2)
+											Angle: 145,
+											From:  myui.Hex("#D4D4D8"),
+											To:    myui.Hex("#8E8E93"),
+										}, 2.5)
+										p.Stroke(pr, myui.RGBA(255, 255, 255, 0.24), 2.5, 0.75)
 									})
-									p.Stroke(r, myui.RGBA(255, 255, 255, 0.12), 6, 1)
+									p.Stroke(r, myui.RGBA(255, 255, 255, 0.10), settingsSwatchPrevRad, 0.75)
 								})
 
 								lblCol := ColorTextSecondary
@@ -784,23 +820,26 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 
 	// 1. Identity Card
 	settingsGroup(c, "about-hero-card", incContrast, func() {
-		myui.Row(c).FillWidth().Padding(16, 18).Gap(14).AlignItems(myui.Center).Children(func() {
+		myui.Row(c).FillWidth().Padding(14, settingsRowPadX).Gap(14).AlignItems(myui.Center).Children(func() {
 			if ico := getBrandIconBitmap(); ico != nil {
 				myui.Image(c, ico).Size(48, 48).Radius(11).Shrink(0)
 			}
 			myui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
 				myui.Row(c).FillWidth().Gap(8).AlignItems(myui.Center).Children(func() {
 					myui.Text(c, "aicsiy").FontSize(16.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
-					myui.Box(c).Padding(1, 7).Radius(6).Background(myui.RGBA(56, 189, 248, 0.14)).Shrink(0).Children(func() {
-						myui.Text(c, app.VersionTag).FontSize(11).Font(FontMono).TextColor(ColorAccentBright).NoWrap().Shrink(0)
+					myui.Box(c).Padding(1, 7).Radius(6).
+						Background(myui.RGBA(255, 255, 255, 0.08)).
+						Border(1, myui.RGBA(255, 255, 255, 0.10)).
+						Shrink(0).Children(func() {
+						myui.Text(c, app.VersionTag).FontSize(11).Font(FontMono).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 					})
 				})
-				myui.Text(c, tr.AboutDesc).FontSize(12).TextColor(myui.Hex("#A8B4C6")).SingleLine()
+				myui.Text(c, tr.AboutDesc).FontSize(12).TextColor(ColorTextSecondary).SingleLine()
 			})
 		})
 	})
 
-	// 2. Factual Specification Card (.boxed-list property rows)
+	// 2. Factual Specification Card (inset grouped property rows)
 	settingsGroup(c, "about-specs-card", incContrast, func() {
 		rows := []struct {
 			label string
@@ -824,11 +863,11 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 				settingsDivider(c)
 			}
 			myui.Row(c.Key(fmt.Sprintf("about-spec-%d", i))).
-				FillWidth().MinHeight(42).Padding(8, 16).Gap(14).
+				FillWidth().MinHeight(40).Padding(8, settingsRowPadX).Gap(14).
 				AlignItems(myui.Center).
 				Children(func() {
-					myui.Text(c, rw.label).Width(84).Shrink(0).FontSize(12.5).TextColor(myui.Hex("#9AA5B6")).NoWrap()
-					tv := myui.Text(c, rw.val).Grow(1).MinWidth(0).FontSize(12.5).LineHeight(1.35).TextColor(myui.Hex("#EDF2F7"))
+					myui.Text(c, rw.label).Width(84).Shrink(0).FontSize(12.5).TextColor(ColorTextMuted).NoWrap()
+					tv := myui.Text(c, rw.val).Grow(1).MinWidth(0).FontSize(12.5).LineHeight(1.35).TextColor(ColorTextPrimary)
 					if rw.mono {
 						tv.Font(FontMono)
 					}
@@ -878,10 +917,10 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 
 	settingsGroup(c, "about-update-card", incContrast, func() {
 		myui.Row(c.Key("about-update-row")).
-			FillWidth().MinHeight(46).Padding(8, 16).Gap(12).AlignItems(myui.Center).
+			FillWidth().MinHeight(44).Padding(8, settingsRowPadX).Gap(12).AlignItems(myui.Center).
 			Children(func() {
 				statusTxt := tr.AboutCheckUpdateBtn
-				statusCol := myui.Hex("#B8C4D4")
+				statusCol := ColorTextSecondary
 				if checking {
 					statusTxt = tr.AboutCheckingUpdate
 					statusCol = ColorAccentBright
@@ -894,7 +933,7 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 						statusCol = ColorAccentBright
 					} else {
 						statusTxt = fmt.Sprintf(tr.AboutUpToDateFmt, app.VersionTag)
-						statusCol = myui.Hex("#6EE7B7")
+						statusCol = myui.Hex("#30D158")
 					}
 				}
 				myui.Text(c, statusTxt).Grow(1).MinWidth(0).FontSize(12.5).TextColor(statusCol)
@@ -955,37 +994,42 @@ func (a *AppUI) startManualUpdateCheck() {
 }
 
 func settingsSectionLabel(c *myui.Context, title string) {
-	myui.Text(c, title).Padding(0, 0, 0, 2).FontSize(12.5).FontWeight(600).TextColor(myui.Hex("#DCE4F0")).NoWrap()
+	myui.Text(c, title).Padding(0, 0, 0, 14).FontSize(12).FontWeight(600).TextColor(ColorTextSecondary).NoWrap()
 }
 
-// settingsGroup implements GNOME libadwaita's .boxed-list container:
-// soft elevated tonal surface + subtle drop shadow without harsh bright white outer borders.
+// settingsGroup implements macOS System Settings' calm inset grouped container:
+// neutral elevated surface with whisper-thin hairline edge and zero muddy interior drop shadows.
 func settingsGroup(c *myui.Context, key string, increaseContrast bool, content func()) {
+	borderCol := myui.RGBA(255, 255, 255, 0.075)
+	if increaseContrast {
+		borderCol = myui.RGBA(255, 255, 255, 0.28)
+	}
 	card := myui.Column(c.Key(key)).
 		FillWidth().
-		Radius(12).
+		Radius(settingsGroupRadius).
 		Clip().
-		Background(myui.RGBA(255, 255, 255, 0.062)).
-		Shadow(0, 1, 3, 0, myui.RGBA(0, 0, 0, 0.24))
-	if increaseContrast {
-		card.Border(1, myui.RGBA(255, 255, 255, 0.24))
-	}
+		Background(myui.RGBA(255, 255, 255, 0.048)).
+		Border(1, borderCol)
 	card.Children(content)
 }
 
-// settingsDivider draws a full-bleed 1px row separator matching GTK4 .boxed-list rows.
+// settingsDivider draws an inset 1px row separator aligned to leading/trailing row text
+// matching Apple macOS System Settings grouped forms rather than full-bleed card cuts.
 func settingsDivider(c *myui.Context) {
-	myui.Box(c).FillWidth().Height(1).Background(myui.RGBA(255, 255, 255, 0.062))
+	myui.Box(c).FillWidth().Padding(0, settingsDividerInset).Shrink(0).Children(func() {
+		myui.Box(c).FillWidth().Height(1).Background(ColorSettingsDivider)
+	})
 }
 
 func settingsKeyCap(c *myui.Context, label string) {
 	myui.Box(c).
 		MinWidth(24).Height(22).Padding(0, 7).Center().
 		Radius(5).
-		Background(myui.RGBA(255, 255, 255, 0.09)).
+		Background(ColorKeyCapBg).
+		Border(1, myui.RGBA(255, 255, 255, 0.09)).
 		Shrink(0).
 		Children(func() {
-			myui.Text(c, label).FontSize(10.5).Font(FontMono).FontFeatures("tnum").TextColor(myui.Hex("#D8E0EC")).NoWrap().Shrink(0)
+			myui.Text(c, label).FontSize(10.5).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 		})
 }
 
@@ -998,7 +1042,7 @@ func settingsControlRow(c *myui.Context, key, title string, stacked bool, contro
 		gap, align = 8, myui.Start
 		padTop, padBottom = 10, 12
 	}
-	container(c.Key(key)).FillWidth().MinHeight(44).Padding(padTop, 16, padBottom, 16).Gap(gap).AlignItems(align).Children(func() {
+	container(c.Key(key)).FillWidth().MinHeight(42).Padding(padTop, settingsRowPadX, padBottom, settingsRowPadX).Gap(gap).AlignItems(align).Children(func() {
 		label := myui.Text(c, title).MinWidth(0).FontSize(13).FontWeight(500).TextColor(ColorTextPrimary)
 		if !stacked {
 			label.Grow(1)
@@ -1007,46 +1051,63 @@ func settingsControlRow(c *myui.Context, key, title string, stacked bool, contro
 	})
 }
 
-// settingsSegBar renders a calibrated fixed-grid segmented control matching Quick Edit's mode selector:
-// generous inter-segment gap, balanced pills that never crush labels below their intrinsic width,
-// and crisp frosted active/hover capsules without cramped dividers.
+// settingsSegBar renders an Apple macOS-style segmented control with strict concentric radii,
+// subtle fading inter-segment hairlines, and a smooth spring-animated sliding active thumb.
 func settingsSegBar(c *myui.Context, trackW float32, disabled bool, opts []settingsSegOption) {
-	track := myui.Row(c).
-		Padding(3.5).Gap(6).
-		AlignItems(myui.Center)
-	StyleSegmentedTrack(track, 11)
+	trackKey := "seg-track"
+	if len(opts) > 0 {
+		trackKey = "seg-track-" + opts[0].key
+	}
+	pad := settingsSegTrackPad
+	gap := float32(3)
 	padX := float32(8)
+	if len(opts) >= 5 {
+		padX = 6
+		gap = 2
+	}
+	if trackW > 0 && trackW < settingsSegStdWidth {
+		padX = 4
+		gap = 2
+	}
+
+	track := myui.Row(c.Key(trackKey)).
+		Padding(pad).Gap(gap).
+		AlignItems(myui.Center).
+		Radius(settingsSegTrackRad)
 	if trackW > 0 {
 		track.Width(trackW).Shrink(0)
 	} else {
 		track.FillWidth()
 	}
-	if len(opts) >= 5 {
-		padX = 5
-		track.Gap(3)
-	}
-	if trackW > 0 && trackW < settingsSegStdWidth {
-		padX = 4
-		track.Gap(4)
-	}
 	if disabled {
 		track.Opacity(0.42)
 	}
+
+	activeIdx := -1
+	for i, opt := range opts {
+		if opt.active {
+			activeIdx = i
+			break
+		}
+	}
+
+	segElems := make([]myui.Element, len(opts))
 	track.Children(func() {
-		for _, opt := range opts {
+		for i, opt := range opts {
 			opt := opt
 			act := !disabled && opt.active
 			b := myui.Box(c.Key(opt.key)).
 				Grow(1).Basis(0).
-				Height(28).Padding(0, padX).Center().
+				Height(26).Padding(0, padX).Center().
+				Radius(settingsSegThumbRad).
+				Transition(myui.ElementTransition{Duration: 90 * time.Millisecond, Colors: true}).
 				Label(opt.label)
 			if !disabled {
 				b.Cursor(myui.CursorPointer)
 			}
-			hov := !disabled && b.Hovered()
-			StyleMattePill(b, 8, act, hov)
-			if !act && !hov {
-				b.Border(1, myui.Transparent)
+			hov := !disabled && !act && b.Hovered()
+			if hov {
+				b.Background(myui.RGBA(255, 255, 255, 0.055))
 			}
 			fg := ColorTextSecondary
 			weight := 500
@@ -1062,23 +1123,116 @@ func settingsSegBar(c *myui.Context, trackW float32, disabled bool, opts []setti
 			if !disabled && b.Clicked() && opt.onTap != nil {
 				opt.onTap()
 			}
+			segElems[i] = b
+		}
+	})
+
+	n := len(opts)
+	var targetXNorm, targetWNorm float32
+	if n > 0 && activeIdx >= 0 {
+		estInnerW := max(trackW-2*pad, 240)
+		segFrac := (estInnerW - gap*float32(n-1)) / (float32(n) * estInnerW)
+		gapFrac := gap / estInnerW
+		targetWNorm = clamp32F(segFrac, 0, 1)
+		targetXNorm = clamp32F(float32(activeIdx)*(segFrac+gapFrac), 0, 1)
+
+		trackLB := track.LayoutBounds()
+		activeLB := segElems[activeIdx].LayoutBounds()
+		innerW := trackLB.W - 2*pad
+		if innerW > 1 && activeLB.W > 1 {
+			targetXNorm = clamp32F((activeLB.X-(trackLB.X+pad))/innerW, 0, 1)
+			targetWNorm = clamp32F(activeLB.W/innerW, 0, 1)
+		}
+	}
+
+	spring := myui.Animation{Spring: myui.SpringOptions{Duration: 210 * time.Millisecond, Bounce: 0.06}}
+	var animXNorm, animWNorm float32
+	if activeIdx >= 0 {
+		animXNorm = track.AnimateTo("seg-thumb-x", targetXNorm, spring)
+		animWNorm = track.AnimateTo("seg-thumb-w", targetWNorm, spring)
+	}
+
+	divNorms := make([]float32, 0, max(n-1, 0))
+	if n >= 3 {
+		trackLB := track.LayoutBounds()
+		innerW := trackLB.W - 2*pad
+		for i := 0; i < n-1; i++ {
+			dNorm := float32(i+1) / float32(n)
+			if innerW > 1 {
+				aLB := segElems[i].LayoutBounds()
+				bLB := segElems[i+1].LayoutBounds()
+				if aLB.W > 1 && bLB.W > 1 {
+					mid := (aLB.X + aLB.W + bLB.X) * 0.5
+					dNorm = clamp32F((mid-(trackLB.X+pad))/innerW, 0, 1)
+				}
+			}
+			divNorms = append(divNorms, dNorm)
+		}
+	}
+
+	track.Draw(func(p *myui.Painter, r myui.Rect) {
+		p.Fill(r, ColorMatteTrackBg, settingsSegTrackRad)
+		p.Stroke(r, myui.RGBA(255, 255, 255, 0.075), settingsSegTrackRad, 1)
+
+		innerX := r.X + pad
+		innerY := r.Y + pad
+		innerW := max(r.W-2*pad, 1)
+		innerH := max(r.H-2*pad, 1)
+
+		if !disabled && activeIdx >= 0 && n > 0 {
+			tw := clamp32F(animWNorm*innerW, 4, innerW)
+			tx := clamp32F(innerX+animXNorm*innerW, innerX, innerX+innerW-tw)
+			thumbRight := tx + tw
+
+			for _, dNorm := range divNorms {
+				dx := innerX + dNorm*innerW
+				dist := float32(0)
+				if dx < tx {
+					dist = tx - dx
+				} else if dx > thumbRight {
+					dist = dx - thumbRight
+				}
+				fade := clamp32F(dist/10.0, 0, 1)
+				if fade > 0.02 {
+					p.Fill(myui.Rect{X: dx - 0.5, Y: innerY + 6, W: 1, H: max(innerH-12, 2)}, myui.RGBA(255, 255, 255, 0.09*fade), 0.5)
+				}
+			}
+
+			thumbRect := myui.Rect{X: tx, Y: innerY, W: tw, H: innerH}
+			p.Shadow(thumbRect, settingsSegThumbRad, 0, 1, 3, 0, myui.RGBA(0, 0, 0, 0.28))
+			p.FillGradient(thumbRect, myui.LinearGradient{
+				Angle: 180,
+				From:  myui.RGBA(255, 255, 255, 0.19),
+				To:    myui.RGBA(255, 255, 255, 0.13),
+			}, settingsSegThumbRad)
+			p.Stroke(thumbRect, myui.RGBA(255, 255, 255, 0.13), settingsSegThumbRad, 1)
 		}
 	})
 }
 
+var settingsSliderResetHold sync.Map
+
 func settingsSliderRow(c *myui.Context, rowKey, sliderKey, title string, val *float64, minV, maxV, resetV float64, fmtReadout func(float64) string, onChange func(float64)) {
 	prev := *val
-	myui.Row(c.Key(rowKey)).FillWidth().Height(42).Padding(0, 16).Gap(14).AlignItems(myui.Center).Children(func() {
+	myui.Row(c.Key(rowKey)).FillWidth().Height(42).Padding(0, settingsRowPadX).Gap(14).AlignItems(myui.Center).Children(func() {
 		myui.Row(c).MinWidth(96).Shrink(0).AlignItems(myui.Center).Children(func() {
 			myui.Text(c, title).FontSize(13).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 		})
+		const trackPad = float32(9)
 		sl := myui.SliderBase(c.Key(sliderKey), val, minV, maxV).
 			Step(1).
-			Grow(1).Height(24).Padding(0, 7).
+			Grow(1).Height(28).Padding(0, trackPad).
 			Cursor(myui.CursorPointer).
 			Label(title)
 		if sl.DoubleClicked() {
+			settingsSliderResetHold.Store(sliderKey, true)
 			*val = resetV
+		} else if _, held := settingsSliderResetHold.Load(sliderKey); held {
+			if sl.Pressed() {
+				*val = resetV
+			} else {
+				settingsSliderResetHold.Delete(sliderKey)
+			}
 		}
 		if *val != prev && onChange != nil {
 			onChange(*val)
@@ -1105,59 +1259,125 @@ func settingsSliderRow(c *myui.Context, rowKey, sliderKey, title string, val *fl
 		})
 		cur := *val
 		hot := sl.Hovered() || sl.Pressed()
+		targetKnobR := float32(7.5)
+		if hot {
+			targetKnobR = 8.25
+		}
+		knobR := sl.AnimateTo("knob-r", targetKnobR, myui.Animation{Duration: 110 * time.Millisecond})
 		sl.Draw(func(p *myui.Painter, r myui.Rect) {
-			midY := r.Y + r.H*0.5
-			pad := float32(7)
-			tw := max(r.W-2*pad, 1)
-			tx := r.X + pad
-			p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: tw, H: 3}, myui.RGBA(255, 255, 255, 0.16), 1.5)
+			midY := r.Y + r.H*0.46
+			tw := max(r.W-2*trackPad, 1)
+			tx := r.X + trackPad
+			const trackH = float32(4)
+			const trackR = trackH * 0.5
+
+			// Recessed macOS slider track
+			trackRect := myui.Rect{X: tx, Y: midY - trackR, W: tw, H: trackH}
+			p.Fill(trackRect, myui.RGBA(255, 255, 255, 0.14), trackR)
+			p.Stroke(trackRect, myui.RGBA(255, 255, 255, 0.06), trackR, 0.75)
+
 			span := max(maxV-minV, 1)
 			t := float32(clampF64((cur-minV)/span, 0, 1))
 			kx := tx + t*tw
+
+			// Subtle macOS default/zero detent tick mark (on-track notch + below-track pip)
+			if resetV >= minV && resetV <= maxV {
+				resetT := float32(clampF64((resetV-minV)/span, 0, 1))
+				dx := tx + resetT*tw
+				atDefault := math.Abs(cur-resetV) <= 0.5
+				pipAlpha := float32(0.28)
+				if atDefault {
+					pipAlpha = 0.46
+				}
+				p.Fill(myui.Rect{X: dx - 0.75, Y: midY - 3.0, W: 1.5, H: 6.0}, myui.RGBA(255, 255, 255, 0.24), 0.75)
+				p.Fill(myui.Rect{X: dx - 0.75, Y: midY + 9.2, W: 1.5, H: 3.6}, myui.RGBA(255, 255, 255, pipAlpha), 0.75)
+			}
+
 			if kx-tx > 0.5 {
-				p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: kx - tx, H: 3}, ColorAccentCyan, 1.5)
+				p.Fill(myui.Rect{X: tx, Y: midY - trackR, W: kx - tx, H: trackH}, ColorAccentCyan, trackR)
 			}
-			knobR := float32(6.0)
-			if hot {
-				knobR = 7.0
-			}
+
+			// Tactile macOS thumb with soft elevation shadow and ceramic micro-gradient
 			knobRect := myui.Rect{X: kx - knobR, Y: midY - knobR, W: knobR * 2, H: knobR * 2}
-			p.Fill(knobRect, ColorTextPrimary, knobR)
-			p.Stroke(knobRect, myui.RGBA(0, 0, 0, 0.30), knobR, 1)
+			p.Shadow(knobRect, knobR, 0, 1.5, 4.5, 0, myui.RGBA(0, 0, 0, 0.40))
+			p.Shadow(knobRect, knobR, 0, 0.5, 1.5, 0, myui.RGBA(0, 0, 0, 0.24))
+			p.FillGradient(knobRect, myui.LinearGradient{
+				Angle: 180,
+				From:  myui.Hex("#FFFFFF"),
+				To:    myui.Hex("#EBEBED"),
+			}, knobR)
+			p.Stroke(knobRect, myui.RGBA(0, 0, 0, 0.16), knobR, 0.75)
 		})
+		readoutCol := ColorTextSecondary
+		if hot {
+			readoutCol = ColorTextPrimary
+		}
 		myui.Row(c).Width(42).Shrink(0).Justify(myui.End).AlignItems(myui.Center).Children(func() {
 			myui.Text(c, fmtReadout(*val)).
-				FontSize(11.5).Font(FontMono).FontFeatures("tnum").TextColor(ColorAccentBright).NoWrap().Shrink(0)
+				FontSize(11.5).Font(FontMono).FontFeatures("tnum").TextColor(readoutCol).NoWrap().Shrink(0)
 		})
 	})
 }
 
 func settingsToggleRow(c *myui.Context, key, title string, checked bool, onToggle func()) {
 	row := myui.Row(c.Key(key)).
-		FillWidth().Height(44).Padding(0, 16).Gap(14).
+		FillWidth().Height(42).Padding(0, settingsRowPadX).Gap(14).
 		AlignItems(myui.Center).
-		Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
+		Transition(myui.ElementTransition{Duration: 90 * time.Millisecond, Colors: true}).
 		Cursor(myui.CursorPointer).
 		Label(title)
-	if row.Hovered() {
-		row.Background(myui.RGBA(255, 255, 255, 0.04))
+	hov := row.Hovered()
+	pressed := row.Pressed()
+	if hov {
+		row.Background(myui.RGBA(255, 255, 255, 0.038))
 	}
 	row.Children(func() {
 		myui.Text(c, title).Grow(1).MinWidth(0).FontSize(13).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
 
-		sw := myui.Box(c.Key(key+"-switch")).Size(40, 22).Radius(11).Shrink(0)
+		sw := myui.Box(c.Key(key+"-switch")).Size(38, 22).Radius(11).Shrink(0)
 		targetT := float32(0.0)
 		if checked {
 			targetT = 1.0
 		}
-		knobT := sw.Animate("knob", targetT, 130*time.Millisecond)
+		knobT := sw.AnimateTo("knob", targetT, myui.Animation{
+			Spring: myui.SpringOptions{Duration: 210 * time.Millisecond, Bounce: 0.14},
+		})
+		pressTarget := float32(0.0)
+		if pressed {
+			pressTarget = 1.0
+		}
+		pressT := sw.AnimateTo("press", pressTarget, myui.Animation{Duration: 90 * time.Millisecond})
+
 		sw.Draw(func(p *myui.Painter, r myui.Rect) {
-			trackCol := myui.RGBA(255, 255, 255, 0.16).Mix(ColorAccentCyan, knobT)
-			knobX := r.X + 2 + knobT*(r.W-22)
+			colorT := clamp32F(knobT, 0, 1)
+			offAlpha := float32(0.16)
+			if hov {
+				offAlpha = 0.21
+			}
+			trackCol := myui.RGBA(255, 255, 255, offAlpha).Mix(ColorAccentCyan, colorT)
 			p.Fill(r, trackCol, 11)
-			knobRect := myui.Rect{X: knobX, Y: r.Y + 2, W: 18, H: 18}
-			p.Fill(knobRect, ColorTextPrimary, 9)
-			p.Stroke(knobRect, myui.RGBA(0, 0, 0, 0.22), 9, 1)
+			rimAlpha := 0.085*(1-colorT) + 0.14*colorT
+			p.Stroke(r, myui.RGBA(255, 255, 255, rimAlpha), 11, 0.75)
+
+			const pad = float32(2)
+			const baseKnob = float32(18)
+			stretch := 3.5 * clamp32F(pressT, 0, 1)
+			knobW := baseKnob + stretch
+			travel := max(r.W-2*pad-knobW, 0)
+			posT := clamp32F(knobT, -0.04, 1.04)
+			knobX := clamp32F(r.X+pad+posT*travel, r.X+1, r.X+r.W-knobW-1)
+			knobRect := myui.Rect{X: knobX, Y: r.Y + pad, W: knobW, H: baseKnob}
+			knobR := baseKnob * 0.5
+
+			// Layered tactile macOS thumb drop-shadow + tight contact shadow
+			p.Shadow(knobRect, knobR, 0, 1.5, 4.0, 0, myui.RGBA(0, 0, 0, 0.34))
+			p.Shadow(knobRect, knobR, 0, 0.5, 1.2, 0, myui.RGBA(0, 0, 0, 0.22))
+			p.FillGradient(knobRect, myui.LinearGradient{
+				Angle: 180,
+				From:  myui.Hex("#FFFFFF"),
+				To:    myui.Hex("#EBEBED"),
+			}, knobR)
+			p.Stroke(knobRect, myui.RGBA(0, 0, 0, 0.14), knobR, 0.75)
 		})
 	})
 	if row.Clicked() && onToggle != nil {
@@ -1169,14 +1389,14 @@ func settingsNeutralBtn(c *myui.Context, key string, ico *myui.SVG, label string
 	btn := myui.Row(c.Key(key)).
 		Height(height).Padding(0, 14).Gap(7).
 		AlignItems(myui.Center).Justify(myui.Center).
-		Radius(9).
-		Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
+		Radius(8).
+		Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
 		Cursor(myui.CursorPointer).
 		Label(label)
 	if btn.Hovered() {
-		btn.Background(myui.RGBA(255, 255, 255, 0.14))
+		btn.Background(myui.RGBA(255, 255, 255, 0.13)).Border(1, myui.RGBA(255, 255, 255, 0.15))
 	} else {
-		btn.Background(myui.RGBA(255, 255, 255, 0.08))
+		btn.Background(myui.RGBA(255, 255, 255, 0.075)).Border(1, myui.RGBA(255, 255, 255, 0.095))
 	}
 	btn.Children(func() {
 		if ico != nil {
