@@ -1036,10 +1036,6 @@ func TestDialExactImageCenterlineAndSaveConfirmationFlows(t *testing.T) {
 	if err := tt.Click("保存到此图片"); err != nil {
 		t.Fatalf("Click 保存到此图片 failed: %v", err)
 	}
-	tt.Frame()
-	if st.Mode != app.ModeInspect {
-		t.Fatalf("expected Save to This Image to return to ModeInspect, got %v", st.Mode)
-	}
 
 	var outW, outH int
 	deadline = time.Now().Add(3 * time.Second)
@@ -1048,12 +1044,16 @@ func TestDialExactImageCenterlineAndSaveConfirmationFlows(t *testing.T) {
 		if err == nil {
 			cfg, decErr := png.DecodeConfig(f)
 			_ = f.Close()
-			if decErr == nil && cfg.Width == 500 && cfg.Height == 800 && st.Viewport.Rotation90 == 0 {
+			if decErr == nil && cfg.Width == 500 && cfg.Height == 800 && st.Viewport.Rotation90 == 0 && st.Mode == app.ModeInspect {
 				outW, outH = cfg.Width, cfg.Height
 				break
 			}
 		}
 		time.Sleep(15 * time.Millisecond)
+	}
+	tt.Frame()
+	if st.Mode != app.ModeInspect {
+		t.Fatalf("expected Save to This Image to return to ModeInspect, got %v", st.Mode)
 	}
 	if outW != 500 || outH != 800 {
 		t.Fatalf("expected overwritten original PNG on disk to be 500x800, got %dx%d", outW, outH)
