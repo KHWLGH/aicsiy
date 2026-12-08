@@ -44,19 +44,18 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 	// Polar angle from 12 o'clock for smooth overhead studio lighting
 	theta := atan2(dx, max(-dy, 0.001))
-	cylLight := pow(clamp(cos(theta*1.12), 0.0, 1.0), 1.35)
-	activeMod := 0.76 + 0.24*WinActive
+	cylLight := pow(clamp(cos(theta*1.12), 0.0, 1.0), 1.55)
+	activeMod := 0.80 + 0.20*WinActive
 
-	// Bounded Snell's-law bezel refraction + radial convex magnification + subtle R/G/B dispersion
+	// Calm, physically grounded bezel refraction without artificial rainbow dispersion
 	nrm := vec2(dx, dy) / max(dist, 0.001)
-	bezelW := min(34.0, min(rs.x, rs.y)*0.50)
+	bezelW := min(18.0, min(rs.x, rs.y)*0.34)
 	bezelCurve := clamp(1.0-inDist/max(bezelW, 1.0), 0.0, 1.0)
-	refrK := mix(0.85, 0.45, Frost)
-	disp := 0.035 * (1.0 - Frost)
+	refrK := mix(0.42, 0.18, Frost)
 	sG := bezelW * refrK * glassLens(inDist, bezelW)
 
-	maxPull := max(rs*0.5-vec2(bezelW*refrK*(1.0+disp)), vec2(0.0))
-	rawPull := vec2(dx/(max(rs.x*0.5, 1.0))*18.0, (pos.y-rs.y*0.55)*0.12) * (1.0 - Frost)
+	maxPull := max(rs*0.5-vec2(bezelW*refrK), vec2(0.0))
+	rawPull := vec2(dx/(max(rs.x*0.5, 1.0))*5.0, (pos.y-rs.y*0.55)*0.04) * (1.0 - Frost)
 	domePull := clamp(rawPull, -maxPull, maxPull)
 
 	isAcrylic := Mode < 0.5 || (Mode > 1.5 && HasAcrylic > 0.5)
@@ -69,67 +68,50 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	}
 	contentCov := glassContentCov(bg.a, RootVeil)
 	directCov := glassContentCov(direct.a, RootVeil)
-	rayT := 1.0
 	if isAcrylic && directCov > 0.005 && (directCov > contentCov+0.005 || bg.a < mix(RootVeil, direct.a, 0.99)) {
-		rayT = glassClampAcrylicRay(pos, uvG, direct.a, directCov, RootVeil)
+		rayT := glassClampAcrylicRay(pos, uvG, direct.a, directCov, RootVeil)
 		uvG = mix(pos, uvG, rayT)
 		bg = backdropSample(uvG)
 		contentCov = max(glassContentCov(bg.a, RootVeil), directCov)
 	}
 	solidCov := max(contentCov, directCov)
+	photoRGB := glassUnpremulRGB(bg, bg, bg)
 
-	var photoRGB vec3
-	if sG > 0.001 && disp > 0.001 {
-		sR := sG * (1.0 + disp)
-		sB := sG * (1.0 - disp)
-		uvR := glassMirrorBox(pos-domePull-nrm*sR, rs)
-		uvB := glassMirrorBox(pos-domePull-nrm*sB, rs)
-		if rayT < 0.999 {
-			uvR = mix(pos, uvR, rayT)
-			uvB = mix(pos, uvB, rayT)
-		}
-		bgR := backdropSample(uvR)
-		bgB := backdropSample(uvB)
-		if isAcrylic && contentCov > 0.001 {
-			aLo := mix(RootVeil, bg.a, 0.96)
-			aSpan := max(mix(RootVeil, bg.a, 0.995)-aLo, 0.001)
-			rKeep := clamp((bgR.a-aLo)/aSpan, 0.0, 1.0)
-			bKeep := clamp((bgB.a-aLo)/aSpan, 0.0, 1.0)
-			bgR = mix(bg, bgR, rKeep)
-			bgB = mix(bg, bgB, bKeep)
-		}
-		photoRGB = glassUnpremulRGB(bgR, bg, bgB)
-	} else {
-		photoRGB = clamp(bg.rgb/max(bg.a, 0.001), vec3(0.0), vec3(1.0))
-	}
-
-	wetGloss := mix(1.0, 0.42, Frost)
-	domeSheen := smoothstep(rs.y, 0.0, pos.y) * (0.052 + 0.040*cylLight) * activeMod
-	meniscus := pow(bezelCurve, 1.65) * (0.085 + 0.22*cylLight*wetGloss) * activeMod
-	outerRim := smoothstep(1.5+0.55*Contrast, 0.0, abs(outerEdge-0.72)) * (0.204 + 0.26*Contrast + 0.527*cylLight*wetGloss) * activeMod
+	wetGloss := mix(1.0, 0.45, Frost)
+	domeSheen := smoothstep(rs.y, 0.0, pos.y) * (0.020 + 0.018*cylLight) * activeMod
+	meniscus := pow(bezelCurve, 2.0) * (0.024 + 0.072*cylLight*wetGloss) * activeMod
+	outerRim := smoothstep(1.05+0.45*Contrast, 0.0, abs(outerEdge-0.65)) * (0.095 + 0.22*Contrast + 0.21*cylLight*wetGloss) * activeMod
 
 	// Subtle rotating caustic shimmer locked gently to wheel motion
 	wheelTheta := theta - WheelRad
-	caustic := (sin(wheelTheta*18.0)*0.5 + 0.5) * 0.015 * cylLight * bezelCurve * wetGloss * activeMod
+	caustic := (sin(wheelTheta*18.0)*0.5 + 0.5) * 0.008 * cylLight * bezelCurve * wetGloss * activeMod
 
 	luma := dot(photoRGB, vec3(0.2126, 0.7152, 0.0722))
-	vib := clamp(mix(vec3(luma), photoRGB, mix(1.22, 1.38, Frost)), vec3(0.0), vec3(1.0))
+	// Restrained optical vibrancy + strictly monotonic highlight compression for crisp white ticks over bright photos
+	vib := clamp(mix(vec3(luma), photoRGB, mix(1.08, 1.10, Frost)), vec3(0.0), vec3(1.0))
+	s0 := mix(0.26, 0.22, Frost)
+	headroom := mix(0.32, 0.24, Frost)
+	excess := max(luma-s0, 0.0)
+	targetLuma := min(luma, s0) + headroom*(excess/(excess+headroom))
+	lumaScale := 1.0
+	if luma > 0.001 {
+		lumaScale = targetLuma / luma
+	}
+	darkLift := (1.0 - smoothstep(0.08, 0.42, luma)) * mix(0.048, 0.066, Frost)
+	bodyBase := clamp(vib*lumaScale+vec3(darkLift), vec3(0.0), vec3(1.0))
 
-	brightGuard := smoothstep(0.66, 0.98, luma) * (0.18 * (1.0 - Tint*0.65) * (1.0 - Frost*0.4))
-	clearBase := clamp(vib*(0.96-brightGuard)+vec3(0.018, 0.018, 0.020), vec3(0.0), vec3(1.0))
-	frostBase := clamp(vib*0.76+vec3(0.098, 0.098, 0.104), vec3(0.0), vec3(1.0))
-	smokedTint := vec3(0.082, 0.082, 0.088)
-	tintWeight := clamp(mix(0.05, 0.16, Frost)+Tint*mix(0.83, 0.75, Frost), 0.05, 0.92)
+	smokedTint := vec3(0.108, 0.108, 0.110)
+	tintWeight := clamp(mix(0.10, 0.20, Frost)+Tint*mix(0.76, 0.68, Frost), 0.10, 0.92)
 
-	roamRGB := mix(mix(clearBase, frostBase, Frost), smokedTint, tintWeight) + vec3(0.96, 0.96, 0.98)*(domeSheen+meniscus+caustic)
+	roamRGB := mix(bodyBase, smokedTint, tintWeight) + vec3(domeSheen+meniscus+caustic)
 	roamA := 1.0
 
 	var glassRGB vec3
 	var alpha float
 	if isAcrylic {
-		acrBase := mix(vec3(0.158, 0.158, 0.166), vec3(0.134, 0.134, 0.140), Frost)
-		acrRGB := mix(acrBase, smokedTint, Tint*0.65) + vec3(0.96, 0.96, 0.98)*(domeSheen+meniscus+caustic)
-		acrA := clamp(mix(0.18, 0.44, Frost)+Tint*mix(0.64, 0.46, Frost)+meniscus*0.52+outerRim*0.58, 0.0, 0.94)
+		acrBase := mix(vec3(0.146, 0.146, 0.148), vec3(0.136, 0.136, 0.138), Frost)
+		acrRGB := mix(acrBase, smokedTint, Tint*0.62) + vec3(domeSheen+meniscus+caustic)
+		acrA := clamp(mix(0.26, 0.48, Frost)+Tint*mix(0.58, 0.42, Frost)+meniscus*0.42+outerRim*0.45, 0.0, 0.94)
 		glassRGB = mix(acrRGB, roamRGB, contentCov)
 		alpha = mix(acrA, roamA, solidCov)
 	} else {
@@ -137,11 +119,11 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		alpha = roamA
 	}
 
-	// Luminous top-lit specular glass crown rim arc
-	glassRGB = glassRGB + vec3(0.96, 0.96, 0.98)*outerRim
+	// Refined achromatic top-lit specular glass crown rim arc
+	glassRGB = glassRGB + vec3(outerRim)
 	if Active > 0.5 {
-		crown := smoothstep(26.0, 0.0, abs(dx)) * smoothstep(3.0, 0.0, inDist) * 0.22
-		glassRGB = glassRGB + vec3(0.22, 0.74, 0.98)*crown
+		crown := smoothstep(24.0, 0.0, abs(dx)) * smoothstep(2.6, 0.0, inDist) * 0.14
+		glassRGB = glassRGB + vec3(0.26, 0.72, 0.95)*crown
 	}
 	glassRGB = clamp(glassRGB, vec3(0.0), vec3(1.0))
 	outA := alpha * cov
@@ -149,8 +131,8 @@ func Fragment(dst vec4, pos vec2) vec4 {
 }
 `
 
-// stagePillGlassShaderSrc renders physical iOS-style 3D Liquid Glass ("透明") and domestic-Android-inspired
-// matte Frosted Glass ("磨砂"), with independent Tint Concentration ("着色浓度").
+// stagePillGlassShaderSrc renders Apple HIG Liquid Glass ("透明") and matte Frosted Glass ("磨砂"),
+// with independent Tint Concentration ("着色浓度"), monotonic bright-highlight scrimming, and restrained specular rims.
 const stagePillGlassShaderSrc = `package main
 
 var Radius float
@@ -179,14 +161,12 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	cov := smoothstep(0.75, -0.75, sd)
 	inDist := max(-sd, 0.0)
 
-	// Generous curved liquid bezel + convex droplet center magnification in Clear ("透明") mode
-	maxBezel := 28.0
-	if Mode >= 2.5 && Mode < 4.5 {
-		maxBezel = 32.0
-	} else if Mode >= 4.5 {
-		maxBezel = 26.0
+	// Refined perimeter optical meniscus lip (keeps icon & label interior calm and distortion-free)
+	maxBezel := 16.0
+	if Mode >= 2.5 {
+		maxBezel = 14.0
 	}
-	bezelW := min(maxBezel, min(rs.x, rs.y)*0.50)
+	bezelW := min(maxBezel, min(rs.x, rs.y)*0.42)
 	bezelCurve := clamp(1.0-inDist/max(bezelW, 1.0), 0.0, 1.0)
 
 	// Smooth squircle-biased outward normal field (continuous across straight-to-corner joins and full bezel)
@@ -212,17 +192,20 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		grad = vec2(0.0, sy)
 	}
 
-	// Bounded Snell's-law bezel refraction + subtle R/G/B dispersion + clamped convex droplet magnification
-	refrK := mix(0.85, 0.45, Frost)
-	disp := 0.035 * (1.0 - Frost)
+	// Gentle, bounded Snell's-law edge refraction with zero chromatic rainbow fringing
+	refrK := mix(0.46, 0.18, Frost)
+	magScale := 0.055 * (1.0 - Frost)
+	if Mode >= 2.5 && Mode < 4.5 {
+		refrK = mix(0.28, 0.12, Frost)
+		magScale = 0.015 * (1.0 - Frost)
+	} else if Mode >= 4.5 {
+		refrK = mix(0.26, 0.12, Frost)
+		magScale = 0.012 * (1.0 - Frost)
+	}
 	shiftG := bezelW * refrK * glassLens(inDist, bezelW)
 
-	magScale := 0.145 * (1.0 - Frost)
-	if Mode >= 2.5 {
-		magScale = 0.045 * (1.0 - Frost)
-	}
-	maxPull := max(half-vec2(bezelW*refrK*(1.0+disp)), vec2(0.0))
-	pullAmt := min(min(half, vec2(26.0))*magScale, maxPull)
+	maxPull := max(half-vec2(bezelW*refrK), vec2(0.0))
+	pullAmt := min(min(half, vec2(22.0))*magScale, maxPull)
 	domePull := (pRel / max(half, vec2(1.0))) * pullAmt
 
 	isAcrylic := (Mode < 0.5) || (Mode > 1.5 && Mode < 2.5 && HasAcrylic > 0.5) || (Mode >= 2.5 && Mode < 3.5) || (Mode >= 4.5 && (HasAcrylic > 0.5 || Mode < 5.5))
@@ -235,86 +218,67 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	}
 	contentCov := glassContentCov(bg.a, RootVeil)
 	directCov := glassContentCov(direct.a, RootVeil)
-	rayT := 1.0
 	if isAcrylic && directCov > 0.005 && (directCov > contentCov+0.005 || bg.a < mix(RootVeil, direct.a, 0.99)) {
-		rayT = glassClampAcrylicRay(pos, uvG, direct.a, directCov, RootVeil)
+		rayT := glassClampAcrylicRay(pos, uvG, direct.a, directCov, RootVeil)
 		uvG = mix(pos, uvG, rayT)
 		bg = backdropSample(uvG)
 		contentCov = max(glassContentCov(bg.a, RootVeil), directCov)
 	}
 	solidCov := max(contentCov, directCov)
+	photoRGB := glassUnpremulRGB(bg, bg, bg)
 
-	var photoRGB vec3
-	if shiftG > 0.001 && disp > 0.001 {
-		shiftR := shiftG * (1.0 + disp)
-		shiftB := shiftG * (1.0 - disp)
-		uvR := glassMirrorBox(pos-domePull-grad*shiftR, rs)
-		uvB := glassMirrorBox(pos-domePull-grad*shiftB, rs)
-		if rayT < 0.999 {
-			uvR = mix(pos, uvR, rayT)
-			uvB = mix(pos, uvB, rayT)
-		}
-		bgR := backdropSample(uvR)
-		bgB := backdropSample(uvB)
-		if isAcrylic && contentCov > 0.001 {
-			aLo := mix(RootVeil, bg.a, 0.96)
-			aSpan := max(mix(RootVeil, bg.a, 0.995)-aLo, 0.001)
-			rKeep := clamp((bgR.a-aLo)/aSpan, 0.0, 1.0)
-			bKeep := clamp((bgB.a-aLo)/aSpan, 0.0, 1.0)
-			bgR = mix(bg, bgR, rKeep)
-			bgB = mix(bg, bgB, bKeep)
-		}
-		photoRGB = glassUnpremulRGB(bgR, bg, bgB)
-	} else {
-		photoRGB = clamp(bg.rgb/max(bg.a, 0.001), vec3(0.0), vec3(1.0))
-	}
-
-	// 3D surface normal tilt & Schlick Fresnel + iOS dual-corner wet specular highlights
+	// Continuous 3D edge curvature + restrained Apple Liquid Glass directional specular highlights
 	uRim := clamp(1.0-inDist/max(bezelW, 1.0), 0.0, 0.99)
-	slope3D := (uRim / max(sqrt(1.0-uRim*uRim), 0.09)) * mix(1.35, 0.65, Frost)
+	slope3D := (uRim / max(sqrt(1.0-uRim*uRim), 0.14)) * mix(0.85, 0.45, Frost)
 	n3 := normalize(vec3(grad*slope3D, 1.0))
 	cosI := clamp(n3.z, 0.0, 1.0)
-	t4 := 1.0 - cosI
-	t42 := t4 * t4
-	fresnel := 0.055 + 0.945*(t42*t42)
+	t3 := 1.0 - cosI
+	fresnel := 0.03 + 0.97*(t3*t3*t3)
 
-	keyDot := clamp(dot(grad, vec2(-0.38, -0.925)), 0.0, 1.0)
-	causticDot := clamp(dot(grad, vec2(0.36, 0.933)), 0.0, 1.0)
-	activeMod := 0.76 + 0.24*WinActive
+	keyDot := clamp(dot(grad, vec2(-0.42, -0.907)), 0.0, 1.0)
+	causticDot := clamp(dot(grad, vec2(0.38, 0.925)), 0.0, 1.0)
+	activeMod := 0.80 + 0.20*WinActive
 
-	wetGloss := mix(1.0, 0.42, Frost)
-	bezelTilt := smoothstep(0.0, 0.22, uRim)
-	domeSheen := pow(clamp(1.0-pos.y/max(rs.y, 1.0), 0.0, 1.0), 1.65) * (0.048 + 0.026*Hover) * activeMod
-	meniscus := fresnel * (0.09 + (0.28*pow(keyDot, 1.6)+0.14*(causticDot*causticDot))*wetGloss*bezelTilt + 0.04*Hover) * activeMod
-	rim := smoothstep(1.35+0.55*Contrast, 0.0, abs(inDist-0.60)) * (0.24 + 0.26*Contrast + 0.56*keyDot*wetGloss + 0.26*causticDot*wetGloss + 0.14*Hover) * activeMod
+	wetGloss := mix(1.0, 0.45, Frost)
+	bezelTilt := smoothstep(0.0, 0.25, uRim)
+	domeSheen := pow(clamp(1.0-pos.y/max(rs.y, 1.0), 0.0, 1.0), 2.0) * (0.020 + 0.018*Hover) * activeMod
+	meniscus := fresnel * (0.020 + (0.068*pow(keyDot, 2.0)+0.032*pow(causticDot, 2.4))*wetGloss*bezelTilt + 0.025*Hover) * activeMod
+	rim := smoothstep(0.95+0.40*Contrast, 0.0, abs(inDist-0.55)) * (0.085 + 0.22*Contrast + 0.175*pow(keyDot, 2.0)*wetGloss + 0.075*pow(causticDot, 2.4)*wetGloss + 0.06*Hover) * activeMod
 
-	// Subtle internal thickness shadow just inside the bevel to anchor 3D physical volume
-	innerDepth := smoothstep(0.0, bezelW*0.45, inDist) * (1.0 - smoothstep(bezelW*0.45, bezelW, inDist)) * 0.085 * (1.0 - Frost*0.5)
+	// Subtle internal bevel depth without heavy dark rings
+	innerDepth := smoothstep(0.0, bezelW*0.45, inDist) * (1.0 - smoothstep(bezelW*0.45, bezelW, inDist)) * 0.032 * (1.0 - Frost*0.5)
 
 	luma := dot(photoRGB, vec3(0.2126, 0.7152, 0.0722))
 
 	var glassRGB vec3
 	var alpha float
+	panelRimScale := 1.0
 	if Mode < 2.5 {
 		// Floating Stage Capsules (TopBar, BottomDock, Filmstrip, Welcome Pill):
-		// Over painted content, alpha is 1.0 so 100% of background light refracts cleanly through the lens!
-		vib := clamp(mix(vec3(luma), photoRGB, mix(1.22, 1.38, Frost)), vec3(0.0), vec3(1.0))
+		// Restrained vibrancy + strictly monotonic soft-shoulder highlight compression so white icons
+		// stay legible over bright clouds/snow while darkroom scenes get calm, tangible glass elevation.
+		vib := clamp(mix(vec3(luma), photoRGB, mix(1.08, 1.10, Frost)), vec3(0.0), vec3(1.0))
 
-		// Gentle highlight guard over blazing white clouds so crisp white icons stay readable even at 0% Tint
-		brightGuard := smoothstep(0.66, 0.98, luma) * (0.20 * (1.0 - Tint*0.65) * (1.0 - Frost*0.4))
-		clearTrans := clamp(vib*(0.97-brightGuard)+vec3(0.016, 0.016, 0.018), vec3(0.0), vec3(1.0)) * (1.0 - innerDepth)
-		frostTrans := clamp(vib*0.76+vec3(0.100, 0.100, 0.106), vec3(0.0), vec3(1.0))
-		baseTrans := mix(clearTrans, frostTrans, Frost)
+		s0 := mix(0.26, 0.22, Frost)
+		headroom := mix(0.32, 0.24, Frost)
+		excess := max(luma-s0, 0.0)
+		targetLuma := min(luma, s0) + headroom*(excess/(excess+headroom))
+		lumaScale := 1.0
+		if luma > 0.001 {
+			lumaScale = targetLuma / luma
+		}
+		darkLift := (1.0 - smoothstep(0.08, 0.42, luma)) * mix(0.048, 0.066, Frost)
+		baseTrans := clamp(vib*lumaScale+vec3(darkLift), vec3(0.0), vec3(1.0)) * (1.0 - innerDepth)
 
-		smokedTint := vec3(0.080, 0.080, 0.086)
-		tintWeight := clamp(mix(0.04, 0.16, Frost)+Tint*mix(0.84, 0.76, Frost), 0.04, 0.92)
-		overPhotoRGB := mix(baseTrans, smokedTint, tintWeight) + vec3(0.026)*Hover + vec3(0.96, 0.96, 0.98)*(domeSheen+meniscus)
+		smokedTint := vec3(0.108, 0.108, 0.110)
+		tintWeight := clamp(mix(0.08, 0.20, Frost)+Tint*mix(0.78, 0.68, Frost), 0.08, 0.92)
+		overPhotoRGB := mix(baseTrans, smokedTint, tintWeight) + vec3(0.022)*Hover + vec3(domeSheen+meniscus)
 		overPhotoA := 1.0
 
 		if Mode < 0.5 || (Mode > 1.5 && HasAcrylic > 0.5) {
-			acrBase := mix(vec3(0.158, 0.158, 0.166), vec3(0.134, 0.134, 0.140), Frost)
-			acrRGB := mix(acrBase, smokedTint, Tint*0.65) + vec3(0.028)*Hover + vec3(0.96, 0.96, 0.98)*(domeSheen+meniscus)
-			acrAlpha := clamp(mix(0.16, 0.42, Frost)+Tint*mix(0.66, 0.48, Frost)+0.05*Hover+meniscus*0.58+rim*0.62, 0.0, 0.95)
+			acrBase := mix(vec3(0.146, 0.146, 0.148), vec3(0.136, 0.136, 0.138), Frost)
+			acrRGB := mix(acrBase, smokedTint, Tint*0.62) + vec3(0.024)*Hover + vec3(domeSheen+meniscus)
+			acrAlpha := clamp(mix(0.24, 0.48, Frost)+Tint*mix(0.60, 0.42, Frost)+0.05*Hover+meniscus*0.45+rim*0.48, 0.0, 0.94)
 			glassRGB = mix(acrRGB, overPhotoRGB, contentCov)
 			alpha = mix(acrAlpha, overPhotoA, solidCov)
 		} else {
@@ -323,17 +287,25 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		}
 	} else if Mode < 4.5 {
 		// Floating Context Menus, Zoom Popover, Command Palette & Minimap:
-		vib := clamp(mix(vec3(luma), photoRGB, 1.24), vec3(0.0), vec3(1.0))
-		clearMenu := clamp(vib*0.78+vec3(0.036, 0.036, 0.040), vec3(0.0), vec3(1.0))
-		frostMenu := clamp(vib*0.64+vec3(0.090, 0.090, 0.096), vec3(0.0), vec3(1.0))
-		menuBase := mix(clearMenu, frostMenu, Frost)
-		menuTint := clamp(mix(0.34, 0.46, Frost)+Tint*0.50, 0.30, 0.94)
-		overPhotoRGB := mix(menuBase, vec3(0.084, 0.084, 0.090), menuTint) + vec3(0.96, 0.96, 0.98)*(domeSheen*0.72+meniscus*0.65)
+		panelRimScale = 0.68
+		vib := clamp(mix(vec3(luma), photoRGB, 1.06), vec3(0.0), vec3(1.0))
+		s0 := 0.20
+		headroom := mix(0.24, 0.19, Frost)
+		excess := max(luma-s0, 0.0)
+		targetLuma := min(luma, s0) + headroom*(excess/(excess+headroom))
+		lumaScale := 1.0
+		if luma > 0.001 {
+			lumaScale = targetLuma / luma
+		}
+		darkLift := (1.0 - smoothstep(0.08, 0.40, luma)) * mix(0.042, 0.056, Frost)
+		menuBase := clamp(vib*lumaScale+vec3(darkLift), vec3(0.0), vec3(1.0))
+		menuTint := clamp(mix(0.42, 0.54, Frost)+Tint*0.44, 0.38, 0.94)
+		overPhotoRGB := mix(menuBase, vec3(0.106, 0.106, 0.109), menuTint) + vec3(domeSheen*0.58+meniscus*0.52)
 		overPhotoA := 1.0
 
 		if Mode < 3.5 {
-			overAcrRGB := mix(vec3(0.136, 0.136, 0.144), vec3(0.086, 0.086, 0.092), Tint*0.60) + vec3(0.96, 0.96, 0.98)*(domeSheen*0.76+meniscus*0.65)
-			overAcrA := clamp(mix(0.52, 0.72, Frost)+Tint*0.32+meniscus*0.28+rim*0.38, 0.0, 0.95)
+			overAcrRGB := mix(vec3(0.138, 0.138, 0.141), vec3(0.106, 0.106, 0.109), Tint*0.58) + vec3(domeSheen*0.60+meniscus*0.52)
+			overAcrA := clamp(mix(0.56, 0.74, Frost)+Tint*0.30+meniscus*0.24+rim*0.30, 0.0, 0.95)
 			glassRGB = mix(overAcrRGB, overPhotoRGB, contentCov)
 			alpha = mix(overAcrA, overPhotoA, solidCov)
 		} else {
@@ -341,21 +313,30 @@ func Fragment(dst vec4, pos vec2) vec4 {
 			alpha = 1.0
 		}
 	} else {
-		// GNOME-Inspired Split Settings Sheet:
-		//   - Left Navigation Sidebar (pos.x < RailW): live Clear/Frosted Liquid Glass with Snell's-law refraction
-		//   - Right Content Pane (pos.x >= RailW): luminance-clamped dark velvet (>=9:1 WCAG text contrast)
+		// Split Settings Sheet:
+		//   - Left Navigation Sidebar (pos.x < RailW): calm Liquid/Frosted Glass with restrained specular edge
+		//   - Right Content Pane (pos.x >= RailW): luminance-clamped neutral darkroom surface (>=9:1 WCAG contrast)
+		panelRimScale = 0.54
 		splitT := smoothstep(RailW-0.6, RailW+0.6, pos.x)
 
 		// 1. Left Rail Material
-		vibRail := clamp(mix(vec3(luma), photoRGB, 1.24), vec3(0.0), vec3(1.0))
-		railClear := clamp(vibRail*0.84+vec3(0.032, 0.032, 0.036), vec3(0.0), vec3(1.0))
-		railFrost := clamp(vibRail*0.68+vec3(0.094, 0.094, 0.100), vec3(0.0), vec3(1.0))
-		railTintW := clamp(mix(0.42, 0.56, Frost)+Tint*0.44, 0.38, 0.94)
-		railPhotoRGB := mix(mix(railClear, railFrost, Frost), vec3(0.086, 0.086, 0.092), railTintW) + vec3(0.96, 0.96, 0.98)*(domeSheen*0.68+meniscus*0.60)
+		vibRail := clamp(mix(vec3(luma), photoRGB, 1.06), vec3(0.0), vec3(1.0))
+		s0 := 0.20
+		headroom := mix(0.24, 0.19, Frost)
+		excess := max(luma-s0, 0.0)
+		targetLuma := min(luma, s0) + headroom*(excess/(excess+headroom))
+		lumaScale := 1.0
+		if luma > 0.001 {
+			lumaScale = targetLuma / luma
+		}
+		darkLift := (1.0 - smoothstep(0.08, 0.40, luma)) * mix(0.040, 0.052, Frost)
+		railBase := clamp(vibRail*lumaScale+vec3(darkLift), vec3(0.0), vec3(1.0))
+		railTintW := clamp(mix(0.46, 0.58, Frost)+Tint*0.40, 0.42, 0.94)
+		railPhotoRGB := mix(railBase, vec3(0.108, 0.108, 0.111), railTintW) + vec3(domeSheen*0.48+meniscus*0.42)
 		railPhotoA := 1.0
 
-		railAcrRGB := mix(vec3(0.140, 0.140, 0.148), vec3(0.088, 0.088, 0.094), Tint*0.58) + vec3(0.96, 0.96, 0.98)*(domeSheen*0.72+meniscus*0.60)
-		railAcrA := clamp(mix(0.48, 0.68, Frost)+Tint*0.34+meniscus*0.26+rim*0.34, 0.0, 0.94)
+		railAcrRGB := mix(vec3(0.142, 0.142, 0.145), vec3(0.108, 0.108, 0.111), Tint*0.56) + vec3(domeSheen*0.50+meniscus*0.42)
+		railAcrA := clamp(mix(0.54, 0.72, Frost)+Tint*0.30+meniscus*0.22+rim*0.26, 0.0, 0.94)
 		railRGB := mix(railAcrRGB, railPhotoRGB, contentCov)
 		railA := mix(railAcrA, railPhotoA, solidCov)
 		if HasAcrylic <= 0.5 && Mode > 5.5 {
@@ -363,28 +344,28 @@ func Fragment(dst vec4, pos vec2) vec4 {
 			railA = railPhotoA
 		}
 
-		// 2. Right Content Velvet Material (tone-mapped luminance clamp + subtle ambient color)
-		targetL := 0.112 + 0.042*(1.0-pow(max(1.0-luma, 0.0), 1.8))
-		chroma := clamp(photoRGB-vec3(luma), vec3(-0.35), vec3(0.35))
-		velvetRGB := clamp(vec3(targetL)+chroma*mix(0.18, 0.09, Tint)+vec3(0.008, 0.008, 0.010), vec3(0.102), vec3(0.195))
-		velvetRGB = velvetRGB + vec3(0.96, 0.96, 0.98)*(domeSheen*0.24+meniscus*0.26)
+		// 2. Right Content Neutral Darkroom Velvet (tone-mapped luminance clamp + restrained ambient tint)
+		targetL := 0.114 + 0.028*(1.0-pow(max(1.0-luma, 0.0), 1.8))
+		chroma := clamp(photoRGB-vec3(luma), vec3(-0.30), vec3(0.30))
+		velvetRGB := clamp(vec3(targetL)+chroma*mix(0.09, 0.04, Tint), vec3(0.106), vec3(0.175))
+		velvetRGB = velvetRGB + vec3(domeSheen*0.14+meniscus*0.15)
 		velvetA := 0.97
 		if HasAcrylic > 0.5 {
-			velvetA = mix(clamp(mix(0.84, 0.93, Frost)+Tint*0.08, 0.84, 0.96), 0.97, solidCov)
+			velvetA = mix(clamp(mix(0.86, 0.94, Frost)+Tint*0.07, 0.86, 0.96), 0.97, solidCov)
 		}
 
 		glassRGB = mix(railRGB, velvetRGB, splitT)
 		alpha = mix(railA, velvetA, splitT)
 
-		seam := smoothstep(0.9, 0.0, abs(pos.x-RailW))
-		glassRGB = mix(glassRGB, glassRGB+vec3(0.065), seam*0.65)
+		seam := smoothstep(0.85, 0.0, abs(pos.x-RailW))
+		glassRGB = mix(glassRGB, glassRGB+vec3(0.045), seam*0.65)
 	}
 
-	rimCol := mix(vec3(0.96, 0.96, 0.98), vec3(0.32, 0.78, 0.99), Accent)
-	rimBrightness := mix(0.82, 1.0, max(Hover, Contrast))
-	glassRGB = glassRGB + rimCol*(rim*rimBrightness*(1.0+0.35*Accent))
+	rimCol := mix(vec3(1.0, 1.0, 1.0), vec3(0.38, 0.78, 0.96), Accent)
+	rimBrightness := mix(0.88, 1.0, max(Hover, Contrast)) * panelRimScale
+	glassRGB = glassRGB + rimCol*(rim*rimBrightness*(1.0+0.25*Accent))
 	if Accent > 0.5 {
-		glassRGB = glassRGB + vec3(0.06, 0.24, 0.36)*(0.18+0.24*bezelCurve)
+		glassRGB = glassRGB + vec3(0.05, 0.20, 0.30)*(0.11+0.13*bezelCurve)
 	}
 	glassRGB = clamp(glassRGB, vec3(0.0), vec3(1.0))
 	finalA := alpha * cov
@@ -407,11 +388,11 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	var c0 vec3
 	var c1 vec3
 	if Light > 0.5 {
-		c0 = vec3(0.976, 0.980, 0.988)
-		c1 = vec3(0.878, 0.894, 0.918)
+		c0 = vec3(0.976, 0.980, 0.984)
+		c1 = vec3(0.886, 0.892, 0.900)
 	} else {
-		c0 = vec3(0.130, 0.130, 0.140)
-		c1 = vec3(0.169, 0.169, 0.184)
+		c0 = vec3(0.132, 0.132, 0.135)
+		c1 = vec3(0.172, 0.172, 0.176)
 	}
 	col := mix(c0, c1, step(0.5, odd))
 	return vec4(col, 1.0)

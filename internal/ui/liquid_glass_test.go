@@ -736,12 +736,12 @@ func TestPillGlassNoDarkBandOverBrightPhotoOnAcrylic(t *testing.T) {
 		minLuma   float64
 		checkAcry bool
 	}{
-		{name: "clear_bottom_dock", mode: 0, frost: 0, blur: 0, minLuma: 125, checkAcry: true},
-		{name: "frosted_bottom_dock", mode: 0, frost: 1, blur: 16, minLuma: 110},
-		{name: "clear_topbar_inverted", mode: 0, frost: 0, blur: 0, invert: true, minLuma: 125, checkAcry: true},
-		{name: "frosted_topbar_inverted", mode: 0, frost: 1, blur: 16, invert: true, minLuma: 110},
-		{name: "floating_menu_clear", mode: 3, frost: 0, blur: 0, minLuma: 115},
-		{name: "settings_rail_clear", mode: 5, frost: 0, blur: 0, railW: 180, minLuma: 115},
+		{name: "clear_bottom_dock", mode: 0, frost: 0, blur: 0, minLuma: 98, checkAcry: true},
+		{name: "frosted_bottom_dock", mode: 0, frost: 1, blur: 16, minLuma: 76},
+		{name: "clear_topbar_inverted", mode: 0, frost: 0, blur: 0, invert: true, minLuma: 94, checkAcry: true},
+		{name: "frosted_topbar_inverted", mode: 0, frost: 1, blur: 16, invert: true, minLuma: 72},
+		{name: "floating_menu_clear", mode: 3, frost: 0, blur: 0, minLuma: 62},
+		{name: "settings_rail_clear", mode: 5, frost: 0, blur: 0, railW: 180, minLuma: 58},
 	}
 
 	for _, tc := range pillCases {
@@ -841,8 +841,8 @@ func TestPillGlassNoDarkBandOverBrightPhotoOnAcrylic(t *testing.T) {
 			if px.A != 255 {
 				t.Fatalf("dial (%d,%d): expected alpha=255 over bright photo, got %v", cx, y, px)
 			}
-			if l := lumaOf(px); l < 125 {
-				t.Fatalf("dial (%d,%d): dark refraction band detected (luma=%.1f < 125, RGBA=%v)", cx, y, l, px)
+			if l := lumaOf(px); l < 105 {
+				t.Fatalf("dial (%d,%d): dark refraction band detected (luma=%.1f < 105, RGBA=%v)", cx, y, l, px)
 			}
 			if diff := absDiff(px.R, px.B); diff >= 30 {
 				t.Fatalf("dial (%d,%d): unexpected chromatic edge tint |R-B|=%d >= 30 (RGBA=%v)", cx, y, diff, px)
@@ -1016,4 +1016,222 @@ func absInt(v int) int {
 		return -v
 	}
 	return v
+}
+
+func srgbRelLuma(c color.NRGBA) float64 {
+	lin := func(u uint8) float64 {
+		v := float64(u) / 255.0
+		if v <= 0.04045 {
+			return v / 12.92
+		}
+		return math.Pow((v+0.055)/1.055, 2.4)
+	}
+	return 0.2126*lin(c.R) + 0.7152*lin(c.G) + 0.0722*lin(c.B)
+}
+
+func wcagContrast(a, b color.NRGBA) float64 {
+	la, lb := srgbRelLuma(a), srgbRelLuma(b)
+	if la < lb {
+		la, lb = lb, la
+	}
+	return (la + 0.05) / (lb + 0.05)
+}
+
+// TestLiquidGlassHIGOpticsAndBrightLegibility verifies Apple HIG Liquid Glass invariants:
+//   - Adaptive bright-background legibility (>= 4.5:1 WCAG AA contrast over pure white at default tint)
+//   - Strictly monotonic luminance transfer (zero highlight solarization/inversion)
+//   - Calm darkroom elevation & neutral achromatic graphite (zero icy blue cast)
+//   - Restrained specular hairline rim (no chalky wireframe halo; calmer on Settings sheet; stronger on IncreaseContrast)
+//   - Zero artificial chromatic dispersion rainbow fringing
+func TestLiquidGlassHIGOpticsAndBrightLegibility(t *testing.T) {
+	const (
+		winW, winH = 240, 100
+		pillX      = 20
+		pillY      = 32
+		pillW      = 200
+		pillH      = 36
+	)
+	whiteLabel := color.NRGBA{R: 245, G: 245, B: 247, A: 255} // ColorTextPrimary #F5F5F7
+	lumaOf := func(px color.NRGBA) float64 {
+		return 0.2126*float64(px.R) + 0.7152*float64(px.G) + 0.0722*float64(px.B)
+	}
+
+	// 1. Bright pure-white background legibility across Clear & Frosted
+	for _, tc := range []struct {
+		name        string
+		frost       float32
+		tint        float32
+		blur        float32
+		minContrast float64
+	}{
+		{name: "clear_default_tint", frost: 0, tint: 0.24, blur: 5.0, minContrast: 4.5},
+		{name: "frosted_default_tint", frost: 1, tint: 0.24, blur: 18.0, minContrast: 6.0},
+		{name: "clear_zero_tint", frost: 0, tint: 0.0, blur: 5.0, minContrast: 3.8},
+	} {
+		t.Run("bright_"+tc.name, func(t *testing.T) {
+			img := renderPillScene(winW, winH, func(p *myui.Painter) {
+				p.Fill(myui.Rect{X: 0, Y: 0, W: winW, H: winH}, myui.RGB(255, 255, 255), 0)
+			}, myui.Rect{X: pillX, Y: pillY, W: pillW, H: pillH}, pillShaderParams{
+				radius:    18,
+				mode:      1,
+				tint:      tc.tint,
+				frost:     tc.frost,
+				winActive: 1,
+				blur:      tc.blur,
+			})
+			center := pixelNRGBA(img, pillX+pillW/2, pillY+pillH/2)
+			cr := wcagContrast(whiteLabel, center)
+			if cr < tc.minContrast {
+				t.Fatalf("%s over pure white: contrast %.2f:1 < %.2f:1 (center RGBA=%v)", tc.name, cr, tc.minContrast, center)
+			}
+			if absInt(int(center.R)-int(center.B)) > 3 {
+				t.Fatalf("%s over pure white introduced color cast: RGBA=%v", tc.name, center)
+			}
+		})
+	}
+
+	// 2. Strictly monotonic luminance curve across 0..255 (zero highlight inversion)
+	for _, frost := range []float32{0, 1} {
+		prevLuma := -1.0
+		for v := 0; v <= 255; v += 17 {
+			bg := uint8(v)
+			img := renderPillScene(160, 80, func(p *myui.Painter) {
+				p.Fill(myui.Rect{X: 0, Y: 0, W: 160, H: 80}, myui.RGB(bg, bg, bg), 0)
+			}, myui.Rect{X: 10, Y: 22, W: 140, H: 36}, pillShaderParams{
+				radius:    18,
+				mode:      1,
+				tint:      0.24,
+				frost:     frost,
+				winActive: 1,
+				blur:      0,
+			})
+			curLuma := lumaOf(pixelNRGBA(img, 80, 40))
+			if curLuma < prevLuma-0.5 {
+				t.Fatalf("frost=%.0f non-monotonic luminance at bg=%d: prev=%.2f cur=%.2f", frost, v, prevLuma, curLuma)
+			}
+			prevLuma = curLuma
+		}
+	}
+
+	// 3. Darkroom elevation, achromatic neutrality, and restrained specular hairline rim
+	darkPill := renderPillScene(winW, winH, func(p *myui.Painter) {
+		p.Fill(myui.Rect{X: 0, Y: 0, W: winW, H: winH}, ColorDarkroomBg, 0)
+	}, myui.Rect{X: pillX, Y: pillY, W: pillW, H: pillH}, pillShaderParams{
+		radius:    18,
+		mode:      1,
+		tint:      0.24,
+		frost:     0,
+		winActive: 1,
+		blur:      5.0,
+	})
+	bgLuma := lumaOf(pixelNRGBA(darkPill, 4, 4))
+	bodyPx := pixelNRGBA(darkPill, pillX+pillW/2, pillY+pillH/2)
+	bodyLuma := lumaOf(bodyPx)
+	if lift := bodyLuma - bgLuma; lift < 8.0 || lift > 28.0 {
+		t.Fatalf("expected calm darkroom glass lift in [8..28], got %.1f (bg=%.1f body=%v)", lift, bgLuma, bodyPx)
+	}
+	if absInt(int(bodyPx.R)-int(bodyPx.B)) > 3 || absInt(int(bodyPx.R)-int(bodyPx.G)) > 3 {
+		t.Fatalf("darkroom glass pill not neutral graphite: RGBA=%v", bodyPx)
+	}
+	var peakRim float64
+	for y := pillY; y <= pillY+3; y++ {
+		if l := lumaOf(pixelNRGBA(darkPill, pillX+pillW/2, y)); l > peakRim {
+			peakRim = l
+		}
+	}
+	if peakRim > 130.0 {
+		t.Fatalf("resting top rim still too chalky/bright over darkroom: peak luma=%.1f (> 130)", peakRim)
+	}
+	if peakRim <= bodyLuma+12.0 {
+		t.Fatalf("resting top rim lost specular edge definition: peak=%.1f body=%.1f", peakRim, bodyLuma)
+	}
+
+	// High-contrast mode must measurably strengthen the specular hairline
+	hiContrastPill := renderPillScene(winW, winH, func(p *myui.Painter) {
+		p.Fill(myui.Rect{X: 0, Y: 0, W: winW, H: winH}, ColorDarkroomBg, 0)
+	}, myui.Rect{X: pillX, Y: pillY, W: pillW, H: pillH}, pillShaderParams{
+		radius:    18,
+		mode:      1,
+		tint:      0.24,
+		frost:     0,
+		winActive: 1,
+		contrast:  1,
+		blur:      5.0,
+	})
+	var hiPeakRim float64
+	for y := pillY; y <= pillY+3; y++ {
+		if l := lumaOf(pixelNRGBA(hiContrastPill, pillX+pillW/2, y)); l > hiPeakRim {
+			hiPeakRim = l
+		}
+	}
+	if hiPeakRim <= peakRim+25.0 {
+		t.Fatalf("IncreaseContrast did not strengthen pill rim enough: normal=%.1f highContrast=%.1f", peakRim, hiPeakRim)
+	}
+
+	// Settings modal (Mode=6) outer perimeter rim must be calmer than floating stage pills
+	settingsSheet := renderPillScene(260, 140, func(p *myui.Painter) {
+		p.Fill(myui.Rect{X: 0, Y: 0, W: 260, H: 140}, ColorDarkroomBg, 0)
+	}, myui.Rect{X: 10, Y: 10, W: 240, H: 120}, pillShaderParams{
+		radius:    16,
+		mode:      6,
+		tint:      0.24,
+		frost:     0,
+		winActive: 1,
+		railW:     80,
+		blur:      12.0,
+	})
+	var settingsPeakRim float64
+	for y := 10; y <= 13; y++ {
+		if l := lumaOf(pixelNRGBA(settingsSheet, 170, y)); l > settingsPeakRim {
+			settingsPeakRim = l
+		}
+	}
+	if settingsPeakRim >= peakRim {
+		t.Fatalf("Settings modal rim should be calmer than stage pills: settings=%.1f pill=%.1f", settingsPeakRim, peakRim)
+	}
+
+	// 4. Zero chromatic rainbow dispersion across sharp black/white grating
+	stripes := renderPillScene(360, 100, func(p *myui.Painter) {
+		for sy := 0; sy < 100; sy += 4 {
+			col := myui.RGB(10, 10, 10)
+			if (sy/4)%2 == 0 {
+				col = myui.RGB(245, 245, 245)
+			}
+			p.Fill(myui.Rect{X: 0, Y: float32(sy), W: 360, H: 4}, col, 0)
+		}
+	}, myui.Rect{X: 20, Y: 29, W: 320, H: 42}, pillShaderParams{
+		radius:    21,
+		mode:      1,
+		tint:      0,
+		frost:     0,
+		winActive: 1,
+		blur:      0,
+	})
+	for y := 2; y <= 39; y++ {
+		px := pixelNRGBA(stripes, 180, 29+y)
+		if diff := absInt(int(px.R) - int(px.B)); diff > 4 {
+			t.Fatalf("unexpected chromatic dispersion fringe at row %d: |R-B|=%d > 4 (RGBA=%v)", y, diff, px)
+		}
+	}
+
+	// 5. ReduceTransparency + IncreaseContrast pill & panel surfaces remain neutral and solid
+	st := app.NewState(&fakeHost{})
+	st.Settings.ReduceTransparency = true
+	st.Settings.IncreaseContrast = true
+	uiApp := NewAppUI(st)
+	ttRT := myui.NewTester(func(c *myui.Context) {
+		c.Root().Background(ColorDarkroomBg)
+		uiApp.styleStagePill(myui.Box(c).Absolute().Left(16).Top(16).Size(120, 36), 18, false, false, false)
+		myui.Box(c).Absolute().Left(16).Top(68).Size(120, 44).Draw(func(p *myui.Painter, r myui.Rect) {
+			uiApp.drawFloatingGlassPanel(p, r, 12)
+		})
+		myui.Box(c).Absolute().Left(152).Top(16).Size(160, 96).Draw(func(p *myui.Painter, r myui.Rect) {
+			uiApp.drawSettingsGlassPanel(p, r, 14, 56)
+		})
+	}, 330, 130)
+	rtImg := ttRT.Image()
+	rtPillPx := pixelNRGBA(rtImg, 76, 34)
+	if rtPillPx.A != 255 || absInt(int(rtPillPx.R)-int(rtPillPx.B)) > 4 {
+		t.Fatalf("ReduceTransparency pill expected opaque neutral graphite, got %v", rtPillPx)
+	}
 }

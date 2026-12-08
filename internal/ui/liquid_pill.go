@@ -42,22 +42,22 @@ func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hover
 
 	if reduceTrans {
 		elem.Draw(func(p *myui.Painter, r myui.Rect) {
-			bg := myui.Hex("#222225")
+			bg := myui.Hex("#242426")
 			if hovered {
-				bg = myui.Hex("#2C2C30")
+				bg = myui.Hex("#2E2E31")
 			}
 			if accent {
-				bg = myui.Hex("#1A2D3C")
+				bg = myui.Hex("#1C2E3A")
 			}
 			p.Fill(r, bg, radius)
-			borderCol := myui.RGBA(255, 255, 255, 0.15)
+			borderCol := myui.RGBA(255, 255, 255, 0.11)
 			switch {
 			case accent:
 				borderCol = ColorAccentBorder
 			case incContrast:
-				borderCol = myui.RGBA(255, 255, 255, 0.42)
+				borderCol = myui.RGBA(255, 255, 255, 0.38)
 			case hovered:
-				borderCol = myui.RGBA(255, 255, 255, 0.18)
+				borderCol = myui.RGBA(255, 255, 255, 0.17)
 			}
 			p.Stroke(r, borderCol, radius, 1)
 		})
@@ -93,11 +93,11 @@ func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hover
 	if useOSMat {
 		hasAcrF = 1.0
 	}
-	// "透明" (frost=0): direct 1:1 crystal backdrop (0 blur -> skips 2 redundant GPU blur RT passes per pill!)
-	// "磨砂" (frost=1): lush 16.0 DIP Gaussian matte frost!
-	blur := float32(0)
+	// "透明" (frost=0): subtle 5.0 DIP liquid micro-diffusion keeps backdrop details calm behind white icons.
+	// "磨砂" (frost=1): lush 18.0 DIP Gaussian matte frost.
+	blur := float32(5.0)
 	if frost > 0.5 {
-		blur = 16.0
+		blur = 18.0
 	}
 
 	elem.Draw(func(p *myui.Painter, r myui.Rect) {
@@ -106,19 +106,19 @@ func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hover
 			return
 		}
 
-		// Clean CPU fallback for headless tests / non-accelerated surfaces
-		baseA := clamp32F(0.32+frost*0.24+tint*0.42, 0.26, 0.90)
-		topCol := myui.RGBA(44, 44, 48, baseA)
-		botCol := myui.RGBA(26, 26, 29, min(baseA+0.08, 0.94))
+		// Clean neutral-graphite CPU fallback for headless tests / non-accelerated surfaces
+		baseA := clamp32F(0.42+frost*0.20+tint*0.34, 0.36, 0.90)
+		topCol := myui.RGBA(44, 44, 46, baseA)
+		botCol := myui.RGBA(30, 30, 32, min(baseA+0.08, 0.94))
 		p.FillGradient(r, myui.LinearGradient{Angle: 180, From: topCol, To: botCol}, radius)
-		rimCol := myui.RGBA(255, 255, 255, 0.20)
+		rimCol := myui.RGBA(255, 255, 255, 0.13)
 		switch {
 		case accent:
 			rimCol = ColorAccentBorder
 		case incContrast:
-			rimCol = myui.RGBA(255, 255, 255, 0.44)
+			rimCol = myui.RGBA(255, 255, 255, 0.38)
 		case hovered:
-			rimCol = myui.RGBA(255, 255, 255, 0.34)
+			rimCol = myui.RGBA(255, 255, 255, 0.22)
 		}
 		p.Stroke(r, rimCol, radius, 1)
 	})
@@ -130,10 +130,10 @@ func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hover
 func (a *AppUI) drawFloatingGlassPanel(p *myui.Painter, r myui.Rect, radius float32) {
 	st := a.State
 	if st.Settings.ReduceTransparency {
-		p.Fill(r, myui.RGBA(26, 26, 29, 0.99), radius)
-		rim := myui.RGBA(255, 255, 255, 0.18)
+		p.Fill(r, myui.RGBA(28, 28, 30, 0.99), radius)
+		rim := myui.RGBA(255, 255, 255, 0.12)
 		if st.Settings.IncreaseContrast {
-			rim = myui.RGBA(255, 255, 255, 0.40)
+			rim = myui.RGBA(255, 255, 255, 0.38)
 		}
 		p.Stroke(r, rim, radius, 1)
 		return
@@ -156,24 +156,24 @@ func (a *AppUI) drawFloatingGlassPanel(p *myui.Painter, r myui.Rect, radius floa
 	if useOSMat {
 		hasAcrF = 1.0
 	}
-	blur := float32(0)
+	blur := float32(10.0)
 	if frost > 0.5 {
-		blur = 20.0
+		blur = 22.0
 	}
 	if p.Accelerated() {
 		a.drawStagePillGlass(p, r, blur, radius, mode, tint, frost, 0, winActF, 0, contrastF, a.activeRootVeil(), 0, hasAcrF)
 		return
 	}
-	topCol := myui.RGBA(36, 36, 40, 0.90)
-	botCol := myui.RGBA(24, 24, 27, 0.94)
+	topCol := myui.RGBA(36, 36, 38, 0.92)
+	botCol := myui.RGBA(26, 26, 28, 0.95)
 	if useOSMat {
-		topCol = myui.RGBA(32, 32, 36, 0.78)
-		botCol = myui.RGBA(22, 22, 25, 0.82)
+		topCol = myui.RGBA(34, 34, 36, 0.80)
+		botCol = myui.RGBA(24, 24, 26, 0.84)
 	}
 	p.FillGradient(r, myui.LinearGradient{Angle: 180, From: topCol, To: botCol}, radius)
-	rim := myui.RGBA(255, 255, 255, 0.16)
+	rim := myui.RGBA(255, 255, 255, 0.12)
 	if st.Settings.IncreaseContrast {
-		rim = myui.RGBA(255, 255, 255, 0.36)
+		rim = myui.RGBA(255, 255, 255, 0.34)
 	}
 	p.Stroke(r, rim, radius, 1)
 }
@@ -196,14 +196,14 @@ func (a *AppUI) styleFloatingMenuPanel(elem myui.Element, radius float32) myui.E
 func (a *AppUI) drawSettingsGlassPanel(p *myui.Painter, r myui.Rect, radius, railW float32) {
 	st := a.State
 	if st.Settings.ReduceTransparency {
-		p.Fill(r, myui.Hex("#1E1E20"), radius)
+		p.Fill(r, myui.Hex("#1C1C1E"), radius)
 		p.Clip(r, radius, func() {
-			p.Fill(myui.Rect{X: r.X, Y: r.Y, W: railW, H: r.H}, myui.Hex("#262629"), 0)
-			p.Fill(myui.Rect{X: r.X + railW, Y: r.Y, W: 1, H: r.H}, myui.RGBA(255, 255, 255, 0.08), 0)
+			p.Fill(myui.Rect{X: r.X, Y: r.Y, W: railW, H: r.H}, myui.Hex("#252527"), 0)
+			p.Fill(myui.Rect{X: r.X + railW, Y: r.Y, W: 1, H: r.H}, myui.RGBA(255, 255, 255, 0.07), 0)
 		})
-		rim := myui.RGBA(255, 255, 255, 0.16)
+		rim := myui.RGBA(255, 255, 255, 0.12)
 		if st.Settings.IncreaseContrast {
-			rim = myui.RGBA(255, 255, 255, 0.38)
+			rim = myui.RGBA(255, 255, 255, 0.36)
 		}
 		p.Stroke(r, rim, radius, 1)
 		return
@@ -226,9 +226,9 @@ func (a *AppUI) drawSettingsGlassPanel(p *myui.Painter, r myui.Rect, radius, rai
 	if useOSMat {
 		hasAcrF = 1.0
 	}
-	blur := float32(0)
+	blur := float32(12.0)
 	if frost > 0.5 {
-		blur = 18.0
+		blur = 22.0
 	}
 	if p.Accelerated() {
 		a.drawStagePillGlass(p, r, blur, radius, mode, tint, frost, 0, winActF, 0, contrastF, a.activeRootVeil(), railW, hasAcrF)
@@ -236,12 +236,12 @@ func (a *AppUI) drawSettingsGlassPanel(p *myui.Painter, r myui.Rect, radius, rai
 	}
 
 	p.Clip(r, radius, func() {
-		railAlpha := clamp32F(0.46+frost*0.18+tint*0.26, 0.44, 0.88)
-		p.Fill(myui.Rect{X: r.X, Y: r.Y, W: railW, H: r.H}, myui.RGBA(36, 36, 40, railAlpha), 0)
-		p.Fill(myui.Rect{X: r.X + railW, Y: r.Y, W: max(r.W-railW, 0), H: r.H}, myui.RGBA(28, 28, 30, 0.94), 0)
-		p.Fill(myui.Rect{X: r.X + railW, Y: r.Y, W: 1, H: r.H}, myui.RGBA(255, 255, 255, 0.08), 0)
+		railAlpha := clamp32F(0.50+frost*0.18+tint*0.24, 0.46, 0.88)
+		p.Fill(myui.Rect{X: r.X, Y: r.Y, W: railW, H: r.H}, myui.RGBA(38, 38, 40, railAlpha), 0)
+		p.Fill(myui.Rect{X: r.X + railW, Y: r.Y, W: max(r.W-railW, 0), H: r.H}, myui.RGBA(28, 28, 30, 0.96), 0)
+		p.Fill(myui.Rect{X: r.X + railW, Y: r.Y, W: 1, H: r.H}, myui.RGBA(255, 255, 255, 0.07), 0)
 	})
-	rim := myui.RGBA(255, 255, 255, 0.14)
+	rim := myui.RGBA(255, 255, 255, 0.11)
 	if st.Settings.IncreaseContrast {
 		rim = myui.RGBA(255, 255, 255, 0.34)
 	}
