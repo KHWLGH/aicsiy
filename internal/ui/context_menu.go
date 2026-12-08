@@ -421,7 +421,7 @@ func (a *AppUI) buildBackdropRadios(c *myui.Context, menu myui.MenuParts) {
 		bg    app.BgStyle
 		label string
 	}{
-		{app.BgDarkAcrylic, tr.BgDarkAcrylic},
+		{app.BgMica, tr.BgMica},
 		{app.BgAmbient, tr.BgAmbient},
 		{app.BgDarkroom, tr.BgDarkroom},
 	}

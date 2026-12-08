@@ -528,7 +528,7 @@ func TestWelcomeStaticAmbientSilkAndNoSwitchFlash(t *testing.T) {
 	if span := maxLuma - minLuma; span < 0.035 || span > 0.24 {
 		t.Fatalf("expected subtle ambient luminance variation, got span=%.3f (min=%.3f max=%.3f)", span, minLuma, maxLuma)
 	}
-	if maxLuma > 0.36 {
+	if maxLuma > 0.30 {
 		t.Fatalf("static ambient backdrop too bright for darkroom text legibility: maxLuma=%.3f", maxLuma)
 	}
 
@@ -557,8 +557,8 @@ func TestWelcomeStaticAmbientSilkAndNoSwitchFlash(t *testing.T) {
 		}
 		return sum / float64(n)
 	}
-	if ambC, darkC := chromaMean(ambImg), chromaMean(darkImg); ambC <= darkC+6.0 {
-		t.Fatalf("expected BgAmbient Welcome backdrop to have more chroma than BgDarkroom: amb=%.1f dark=%.1f", ambC, darkC)
+	if ambC, darkC := chromaMean(ambImg), chromaMean(darkImg); ambC <= darkC+1.5 || ambC >= 16.0 {
+		t.Fatalf("expected restrained atmospheric chroma on Welcome BgAmbient vs achromatic BgDarkroom: amb=%.1f dark=%.1f", ambC, darkC)
 	}
 
 	// 2. Switching from a warm red-orange photo to a still-loading next photo must NEVER flash Welcome backdrop!
@@ -852,4 +852,168 @@ func TestPillGlassNoDarkBandOverBrightPhotoOnAcrylic(t *testing.T) {
 			t.Fatalf("dial: expected translucent glass over bare OS Acrylic at center, got A=%d (%v)", centerPx.A, centerPx)
 		}
 	})
+}
+
+func TestAppleHIGBackgroundRefactor(t *testing.T) {
+	// 1. BgDarkroom strict achromatic neutrality & smooth radial falloff
+	stDark := app.NewState(&fakeHost{})
+	stDark.Lang = i18n.LangZH
+	stDark.BgStyle = app.BgDarkroom
+	uiDark := NewAppUI(stDark)
+	ttDark := myui.NewTester(uiDark.View, 960, 620)
+	ttDark.Frame()
+	darkImg := ttDark.Image()
+	for y := 80; y < 540; y += 24 {
+		for x := 40; x < 920; x += 24 {
+			if x > 280 && x < 680 && y > 240 && y < 400 {
+				continue
+			}
+			px := pixelNRGBA(darkImg, x, y)
+			if absInt(int(px.R)-int(px.B)) > 3 || absInt(int(px.R)-int(px.G)) > 3 {
+				t.Fatalf("BgDarkroom not achromatic at (%d,%d): RGBA=%v", x, y, px)
+			}
+		}
+	}
+	centerDark := pixelNRGBA(darkImg, 480, 210)
+	cornerDark := pixelNRGBA(darkImg, 24, 590)
+	if centerDark.B < cornerDark.B {
+		t.Fatalf("expected smooth radial darkroom falloff center >= corner: center=%v corner=%v", centerDark, cornerDark)
+	}
+
+	// 2. BgAmbient Oklab perceptual restraint (split sky/grass) + 260ms crossfade + Quick Edit neutralization
+	dir := t.TempDir()
+	splitPath := filepath.Join(dir, "01_split_sky_grass.png")
+	warmPath := filepath.Join(dir, "02_warm_sunset.png")
+	if err := os.WriteFile(splitPath, []byte{1}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(warmPath, []byte{1}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	splitRaw := image.NewNRGBA(image.Rect(0, 0, 64, 64))
+	warmRaw := image.NewNRGBA(image.Rect(0, 0, 64, 64))
+	for y := 0; y < 64; y++ {
+		for x := 0; x < 64; x++ {
+			if y < 32 {
+				splitRaw.SetNRGBA(x, y, color.NRGBA{R: 50, G: 135, B: 235, A: 255})
+			} else {
+				splitRaw.SetNRGBA(x, y, color.NRGBA{R: 45, G: 185, B: 45, A: 255})
+			}
+			warmRaw.SetNRGBA(x, y, color.NRGBA{R: 235, G: 95, B: 30, A: 255})
+		}
+	}
+	splitAsset := decoder.AssetFromImage(splitPath, decoder.FormatPNG, "PNG", 1024, splitRaw)
+	warmAsset := decoder.AssetFromImage(warmPath, decoder.FormatPNG, "PNG", 1024, warmRaw)
+
+	st := app.NewState(&fakeHost{})
+	st.Lang = i18n.LangZH
+	st.BgStyle = app.BgAmbient
+	st.Cache = cache.NewRingCache(2, 1, func(_ context.Context, p string) (*decoder.Asset, error) {
+		if p == splitPath {
+			return splitAsset, nil
+		}
+		return warmAsset, nil
+	}, nil)
+	if !st.OpenPaths([]string{splitPath, warmPath}) {
+		t.Fatal("failed to open test paths")
+	}
+	waitReady(t, st)
+
+	uiApp := NewAppUI(st)
+	tt := myui.NewTester(uiApp.View, 960, 620)
+	tt.Frame()
+	splitImg := tt.Image()
+	// Sample vertical margin across the middle of the window height: wide Oklab diffusion prevents sharp horizon band
+	topMargin := pixelNRGBA(splitImg, 24, 150)
+	midMargin := pixelNRGBA(splitImg, 24, 310)
+	botMargin := pixelNRGBA(splitImg, 24, 470)
+	if absInt(int(topMargin.G)-int(botMargin.G)) > 24 || absInt(int(midMargin.B)-int(botMargin.B)) > 24 {
+		t.Fatalf("expected wide diffused Oklab ambient margin without sharp horizon jump: top=%v mid=%v bot=%v", topMargin, midMargin, botMargin)
+	}
+	for _, px := range []color.NRGBA{topMargin, midMargin, botMargin} {
+		cSpan := max(max(int(px.R), int(px.G)), int(px.B)) - min(min(int(px.R), int(px.G)), int(px.B))
+		if cSpan > 48 {
+			t.Fatalf("expected bounded Oklab ambient chroma <= 48, got span=%d px=%v", cSpan, px)
+		}
+	}
+
+	// Switch to warm sunset photo and check 260ms crossfade progression
+	st.NextImage()
+	waitReady(t, st)
+	tt.Frame()
+	atStart := pixelNRGBA(tt.Image(), 24, 240)
+	tt.Advance(100 * time.Millisecond)
+	tt.Frame()
+	atMid := pixelNRGBA(tt.Image(), 24, 240)
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	atEnd := pixelNRGBA(tt.Image(), 24, 240)
+	if !(atStart.R < atMid.R && atMid.R < atEnd.R) || int(atEnd.R) <= int(atEnd.B)+10 {
+		t.Fatalf("expected smooth 260ms crossfade toward warm aura: start=%v mid=%v end=%v", atStart, atMid, atEnd)
+	}
+
+	// Quick Edit mode attenuates ambient chroma (~68% toward neutral #18181A)
+	spanBefore := max(max(int(atEnd.R), int(atEnd.G)), int(atEnd.B)) - min(min(int(atEnd.R), int(atEnd.G)), int(atEnd.B))
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	qePx := pixelNRGBA(tt.Image(), 24, 240)
+	spanQE := max(max(int(qePx.R), int(qePx.G)), int(qePx.B)) - min(min(int(qePx.R), int(qePx.G)), int(qePx.B))
+	if spanQE >= spanBefore {
+		t.Fatalf("expected Quick Edit to attenuate ambient chroma: before=%d (%v) after=%d (%v)", spanBefore, atEnd, spanQE, qePx)
+	}
+	st.ExitQuickEdit()
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+
+	// 3. Pure Canvas fades smoothly to deep obsidian (#0A0A0C) in BgAmbient
+	st.PureCanvas = true
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	pureAmb := pixelNRGBA(tt.Image(), 24, 240)
+	if pureAmb.R > 16 || pureAmb.G > 16 || pureAmb.B > 16 || absInt(int(pureAmb.R)-int(pureAmb.B)) > 3 {
+		t.Fatalf("expected Pure Canvas obsidian in BgAmbient, got %v", pureAmb)
+	}
+
+	// 4. BgMica uniform root veil (Welcome == Photo) & Pure Canvas obsidian in BgMica
+	stMica := app.NewState(&fakeHost{})
+	stMica.BgStyle = app.BgMica
+	uiMica := NewAppUI(stMica)
+	ttMica := myui.NewTester(uiMica.View, 960, 620)
+	ttMica.SetVibrancy(true)
+	ttMica.Frame()
+	welcomeVeil := uiMica.activeRootVeil()
+	welcomeMicaPx := pixelNRGBA(ttMica.Image(), 24, 240)
+
+	stMica.Cache = cache.NewRingCache(1, 1, func(_ context.Context, _ string) (*decoder.Asset, error) {
+		return warmAsset, nil
+	}, nil)
+	stMica.OpenPaths([]string{warmPath})
+	waitReady(t, stMica)
+	ttMica.Frame()
+	photoVeil := uiMica.activeRootVeil()
+	photoMicaPx := pixelNRGBA(ttMica.Image(), 24, 240)
+	if math.Abs(float64(welcomeVeil-photoVeil)) > 1e-4 || welcomeMicaPx.A != photoMicaPx.A {
+		t.Fatalf("expected uniform BgMica root veil across Welcome & photo: welcome=%.3f (%v) photo=%.3f (%v)",
+			welcomeVeil, welcomeMicaPx, photoVeil, photoMicaPx)
+	}
+
+	stMica.PureCanvas = true
+	ttMica.Frame()
+	ttMica.Advance(250 * time.Millisecond)
+	ttMica.Frame()
+	pureMica := pixelNRGBA(ttMica.Image(), 24, 240)
+	if pureMica.R > 16 || pureMica.G > 16 || pureMica.B > 16 || absInt(int(pureMica.R)-int(pureMica.B)) > 3 || pureMica.A != 255 {
+		t.Fatalf("expected Pure Canvas opaque obsidian in BgMica, got %v", pureMica)
+	}
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }

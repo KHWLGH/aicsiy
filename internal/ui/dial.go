@@ -181,11 +181,12 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 		return false
 	})
 
+	useOSMat := a.hasOSMaterial && !a.pureCanvasOpaque
 	var mode float32
 	switch {
 	case roaming:
 		mode = 2.0
-	case a.hasOSAcrylic:
+	case useOSMat:
 		mode = 0.0
 	default:
 		mode = 1.0
@@ -201,7 +202,7 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 	if incContrast {
 		contrastF = 1.0
 	}
-	if a.hasOSAcrylic {
+	if useOSMat {
 		hasAcrF = 1.0
 	}
 	dialBlur := float32(0)
@@ -229,14 +230,14 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, roaming boo
 		} else {
 			wheelDome := buildClosedDomePath(cx, cy, outerR, botY, -maxArcDeg, maxArcDeg)
 			if reduceTrans {
-				p.FillPath(wheelDome, myui.Hex("#1B1E27"))
+				p.FillPath(wheelDome, myui.Hex("#202022"))
 				rimCol := myui.RGBA(255, 255, 255, 0.22)
 				if incContrast {
 					rimCol = myui.RGBA(255, 255, 255, 0.42)
 				}
 				p.StrokePath(wheelDome, 1.25, rimCol)
 			} else {
-				p.FillPath(wheelDome, myui.RGBA(28, 33, 44, 0.72))
+				p.FillPath(wheelDome, myui.RGBA(32, 32, 36, 0.72))
 				rimCol := myui.RGBA(255, 255, 255, 0.28)
 				if incContrast {
 					rimCol = myui.RGBA(255, 255, 255, 0.45)

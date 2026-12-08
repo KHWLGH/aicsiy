@@ -147,9 +147,10 @@ type AppUI struct {
 	origPillPressed   bool
 
 	// Per-frame backdrop & focus state plus reusable shader uniforms for floating Liquid Glass capsules
-	hasOSAcrylic    bool
-	winActive       bool
-	pillVals        *uiShaderValues
+	hasOSMaterial    bool
+	pureCanvasOpaque bool
+	winActive        bool
+	pillVals         *uiShaderValues
 	viewFrames      uint32
 	gpuWarmState    atomic.Uint32 // 0=cold, 1=compiling AST async, 2=ready for 1x1 GPU warmup, 3=warmed
 	fileAssocCached bool
@@ -370,6 +371,8 @@ func NewAppUI(state *app.State) *AppUI {
 		if a.stage.ambientPath == path {
 			a.stage.ambientPath = ""
 			a.stage.ambientBmp = nil
+			a.stage.prevAmbientBmp = nil
+			a.stage.ambientFadeStart = time.Time{}
 		}
 		a.histCache.valid = false
 		a.annotateUI.clearMosaicCache()
@@ -738,7 +741,7 @@ func (a *AppUI) bgLabel(bg app.BgStyle) string {
 	case app.BgDarkroom:
 		return tr.BgDarkroom
 	default:
-		return tr.BgDarkAcrylic
+		return tr.BgMica
 	}
 }
 
@@ -923,43 +926,44 @@ func (a *AppUI) View(c *myui.Context) {
 
 	winW, winH := c.Size()
 
-	// Platform-Adaptive Dark Acrylic vs Opaque Reference Backdrops:
-	// When BgDarkAcrylic is selected AND the OS provides window vibrancy (Windows Dark Acrylic / macOS Vibrancy),
-	// keep Root transparent and apply a whisper-light veil controlled solely by AcrylicOpacity (independent of
-	// ReduceTransparency, which governs Liquid Glass chrome/buttons rather than the window background).
-	hasOSAcrylic := st.BgStyle == app.BgDarkAcrylic && c.Vibrancy()
+	// Platform-Adaptive System Mica vs Opaque Reference Backdrops:
+	// When BgMica is selected AND the OS provides window vibrancy (Windows 11 DWM / macOS Vibrancy),
+	// keep Root translucent with a subtle neutral veil (and fade smoothly to cinema obsidian in Pure Canvas).
+	hasOSMaterial := st.BgStyle == app.BgMica && c.Vibrancy()
 	winActive := c.WindowActive()
-	a.hasOSAcrylic = hasOSAcrylic
+	a.hasOSMaterial = hasOSMaterial
 	a.winActive = winActive
 
-	baseVeil := clamp32F(float32(st.Settings.AcrylicOpacity)/100.0, 0.0, 0.85)
-	if hasOSAcrylic {
-		// Set the translucent veil directly on c.Root() so D3D11 ClearRenderTargetView fills
-		// the entire oversized bw×bh DirectComposition resize buffer atomically — zero edge
-		// transparency flashes during live window drag-resize and zero 140ms restore lag!
-		// On the open Welcome stage, enforce a gentle minimum darkroom veil so open typography
-		// stays effortlessly legible over bright desktop wallpapers while genuine Acrylic breathes through.
-		veil := baseVeil
-		if !st.HasImage() && veil < 0.34 {
-			veil = 0.34
+	_, rootAsset, _ := st.CurrentAsset()
+	root := myui.Box(c.Key("aicsiy-root")).Fill()
+
+	pureTarget := float32(0.0)
+	if st.PureCanvas && st.HasImage() {
+		pureTarget = 1.0
+	}
+	pureBlackT := root.AnimateTo("pure-black-fade", pureTarget, myui.Animation{Duration: 180 * time.Millisecond, Ease: myui.EaseOut})
+
+	editTarget := float32(0.0)
+	if st.BgStyle == app.BgAmbient && st.Mode == app.ModeQuickEdit && st.HasImage() && !st.PureCanvas {
+		editTarget = 1.0
+	}
+	editNeutralT := root.AnimateTo("edit-neutral-fade", editTarget, myui.Animation{Duration: 200 * time.Millisecond, Ease: myui.EaseOut})
+
+	a.pureCanvasOpaque = pureBlackT >= 0.999
+
+	if hasOSMaterial {
+		if a.pureCanvasOpaque {
+			c.Root().Background(ColorPureCanvasBg)
+		} else {
+			c.Root().Background(myui.RGBA(14, 14, 16, a.activeRootVeil()))
 		}
-		c.Root().Background(myui.RGBA(12, 14, 20, veil))
 	} else {
 		switch st.BgStyle {
 		case app.BgAmbient:
 			c.Root().Background(ColorAmbientBaseBg)
-		default:
-			c.Root().Background(ColorDarkroomBg)
-		}
-	}
-
-	_, rootAsset, _ := st.CurrentAsset()
-	root := myui.Box(c.Key("aicsiy-root")).Fill()
-	if !hasOSAcrylic {
-		switch st.BgStyle {
-		case app.BgAmbient:
 			root.Background(ColorAmbientBaseBg)
 		default:
+			c.Root().Background(ColorDarkroomBg)
 			root.Background(ColorDarkroomBg)
 		}
 	}
@@ -984,14 +988,20 @@ func (a *AppUI) View(c *myui.Context) {
 		}()
 	}
 	// Paint full-window Ambient Glow / Studio Matte across the ENTIRE root (including underneath
-	// the right sidebar!) so BgAmbient color wash flows seamlessly behind the translucent drawer,
-	// while keeping Viewport.DeviceScale synced to the live monitor DPI scale.
+	// the right sidebar!) so BgAmbient color wash flows seamlessly behind the blurred neutral drawer,
+	// while attenuating cleanly for Quick Edit color accuracy & Pure Canvas cinema obsidian.
 	root.Draw(func(p *myui.Painter, r myui.Rect) {
 		if st.Viewport.SyncDeviceScale(max(p.Scale(), 1.0)) {
 			p.After(0)
 		}
-		if !hasOSAcrylic {
+		if !hasOSMaterial && !a.pureCanvasOpaque {
 			a.drawStageBackdropForm(p, r, rootAsset)
+		}
+		if editNeutralT > 0.001 {
+			p.Fill(r, myui.RGBA(24, 24, 26, 0.68*editNeutralT), 0)
+		}
+		if pureBlackT > 0.001 {
+			p.Fill(r, myui.RGBA(10, 10, 12, pureBlackT), 0)
 		}
 		if a.gpuWarmState.CompareAndSwap(2, 3) {
 			a.grader.WarmupGPU(p)
@@ -1032,28 +1042,29 @@ func (a *AppUI) View(c *myui.Context) {
 				var innerTint myui.Color
 				switch {
 				case st.Settings.ReduceTransparency:
-					drawer.Background(myui.Hex("#1E2129"))
-				case hasOSAcrylic:
-					baseTint := float32(0.17)
+					drawer.Background(myui.Hex("#1E1E20"))
+				case hasOSMaterial:
+					drawerAlpha := float32(0.56)
 					if frosted {
-						baseTint = 0.25
+						drawerAlpha = 0.66
 					}
-					drawerAlpha := clamp32F(baseTint+baseVeil*0.66, 0.12, 0.84)
-					drawer.Background(myui.RGBA(14, 16, 22, drawerAlpha))
+					drawer.Background(myui.RGBA(24, 24, 26, drawerAlpha))
 				case st.BgStyle == app.BgAmbient:
+					blurR := float32(18)
+					alpha := float32(0.60)
 					if frosted {
-						drawer.Material(glass.Blur{Radius: 20})
-						innerTint = myui.RGBA(10, 12, 18, 0.32)
-					} else {
-						drawer.Background(myui.RGBA(10, 12, 18, 0.25))
+						blurR = 26
+						alpha = 0.70
 					}
+					drawer.Material(glass.Blur{Radius: blurR})
+					innerTint = myui.RGBA(22, 22, 23, alpha)
 				default:
-					// Studio Matte ("暗房柔灰"): seamless subtle step over the full-window studio gradient
+					// Studio Matte ("暗房柔灰"): Apple neutral darkroom elevated surface step
 					if frosted {
-						drawer.Material(glass.Blur{Radius: 16})
-						innerTint = myui.RGBA(12, 14, 19, 0.34)
+						drawer.Material(glass.Blur{Radius: 14})
+						innerTint = myui.RGBA(28, 28, 30, 0.82)
 					} else {
-						drawer.Background(myui.RGBA(12, 14, 19, 0.24))
+						drawer.Background(myui.RGBA(30, 30, 32, 0.88))
 					}
 				}
 				drawer.Children(func() {
@@ -1835,7 +1846,7 @@ func (a *AppUI) buildOpenChoiceModal(c *myui.Context) {
 	myui.Overlay(c, func() {
 		backdrop := myui.Column(c.Key("open-choice-backdrop")).
 			Absolute().Fill().Center().Padding(24).
-			Background(myui.RGBA(4, 5, 8, 0.56)).
+			Background(myui.RGBA(0, 0, 0, 0.56)).
 			Transition(myui.ElementTransition{
 				Duration: 130 * time.Millisecond,
 				Enter:    &myui.Motion{Opacity: 0},

@@ -106,7 +106,7 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 	myui.Overlay(c, func() {
 		backdrop := myui.Column(c.Key("gallery-backdrop")).
 			Absolute().Fill().Center().Padding(20).
-			Background(myui.RGBA(4, 6, 10, 0.56)).
+			Background(myui.RGBA(0, 0, 0, 0.56)).
 			Modal()
 
 		backdrop.Children(func() {

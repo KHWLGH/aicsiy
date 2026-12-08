@@ -49,7 +49,7 @@
 
 ## Overview
 
-Inspired by r-906's *"あなたしか見えないの" (All I Can See Is You)*, **aicsiy** puts the photograph first—zero cluttered toolbars, zero Electron/WebView bloat, and zero C/C++ toolchains. Built on [`egoist/mygo`](https://github.com/egoist/mygo) with custom Kage GPU shaders, it compiles into a single **~20 MB** pure-Go binary delivering native **Windows 11 Dark Acrylic**, **Liquid Glass** optics, **full-sensor camera RAW**, **native FP16 HDR**, and **120Hz** editing.
+Inspired by r-906's *"あなたしか見えないの" (All I Can See Is You)*, **aicsiy** puts the photograph first—zero cluttered toolbars, zero Electron/WebView bloat, and zero C/C++ toolchains. Built on [`egoist/mygo`](https://github.com/egoist/mygo) with custom Kage GPU shaders, it compiles into a single **~20 MB** pure-Go binary delivering native **Windows 11 System Mica**, **Liquid Glass** optics, **full-sensor camera RAW**, **native FP16 HDR**, and **120Hz** editing.
 
 > **Highlights at a glance**
 > - **Single ~20 MB Binary**: Pure Go (`CGO_ENABLED=0`) with zero external DLLs or runtime dependencies, plus true **Portable Mode** (`portable.txt`).
@@ -120,7 +120,7 @@ Inspired by r-906's *"あなたしか見えないの" (All I Can See Is You)*, *
 
 | Pillar | What You Get |
 | :--- | :--- |
-| **Darkroom & Liquid Glass** | Three backdrops (`Dark Acrylic` on Windows 11 22H2+, `Ambient Glow` with photo color aura & static silk welcome, `Studio Matte`), GPU Liquid Glass (`Clear` / `Frosted`, continuous tint, live `Reduce Transparency`, `Increase Contrast`), true zero-occlusion Pure Canvas (`Tab`), Fit-Width reading (`2`), Lock Zoom/Pan (`L`), Light/Dark alpha grid (`Shift+G`), OLE drag-out, and multi-instance windows (`Ctrl+N`) with configurable open behavior. |
+| **Darkroom & Liquid Glass** | Three backdrops (`System Mica` on Windows 11 22H2+ / desktop tinting, `Ambient Glow` with Oklab photo aura & calm studio welcome, `Studio Matte`), GPU Liquid Glass (`Clear` / `Frosted`, continuous tint, live `Reduce Transparency`, `Increase Contrast`), true zero-occlusion Pure Canvas (`Tab`), Fit-Width reading (`2`), Lock Zoom/Pan (`L`), Light/Dark alpha grid (`Shift+G`), OLE drag-out, and multi-instance windows (`Ctrl+N`) with configurable open behavior. |
 | **37 Extensions · RAW · HDR** | Pure-Go (`CGO_ENABLED=0`) decoding across 37 image extensions including Photoshop PSD, AVIF, HEIC, JXL, OpenEXR (`displayWindow`-aware), streaming animated WebP/GIF/APNG, async tiled SVG, `.cur`/`.dib`, and 9 camera RAWs; `<10ms` RAW preview upgrading seamlessly in-place to full-sensor WIC RAW; full ICC + SDR CICP Display P3/BT.2020 management, native Windows FP16 scRGB HDR display & 16-bit BT.2020/PQ PNG export. |
 | **120Hz Quick Edit (`E`)** | Centerline Liquid Glass straighten dial, Straighten Ruler, 3D perspective keystone, crop, flip & output Resize (with Undo); 14 live GPU sliders, monotone cubic Tone Curves, 6-Band HSL mixer, 7 intensity-adjustable film presets, recipe copy/paste, clipping warning (`J`), split-curtain & hold-`\` compare, plus safe Save As / atomic overwrite modal with per-save format, quality, alpha matte & privacy EXIF stripping. |
 | **11-Tool Annotate (`A`)** | Dedicated zoomable annotation workspace with Select, Arrow, Line, Rect, Ellipse, Pen, Highlighter, Step Counter, searchable CJK/EN System Font Text, 3×3 multi-shape/mode Mosaic, 120Hz auto-hiding dual-mode Eraser, continuous Brush/Eraser sizing, and drag-reorderable layers. |
@@ -149,7 +149,7 @@ Inspired by r-906's *"あなたしか見えないの" (All I Can See Is You)*, *
 
 <p>
   <strong>Native OS Interop &amp; Pure-Go Codec Stack</strong><br />
-  <img src="https://img.shields.io/badge/Windows%20Native-DWM%20Dark%20Acrylic%20%C2%B7%20WIC%20COM-0369A1?style=flat-square" alt="Windows DWM and WIC" />
+  <img src="https://img.shields.io/badge/Windows%20Native-DWM%20System%20Mica%20%C2%B7%20WIC%20COM-0369A1?style=flat-square" alt="Windows DWM and WIC" />
   <img src="https://img.shields.io/badge/AVIF-gav1d-0D9488?style=flat-square" alt="gav1d" />
   <img src="https://img.shields.io/badge/HEIC%2FHEIF-h265-0D9488?style=flat-square" alt="h265" />
   <img src="https://img.shields.io/badge/JPEG%20XL-jxl-0D9488?style=flat-square" alt="jxl" />
@@ -162,7 +162,7 @@ Inspired by r-906's *"あなたしか見えないの" (All I Can See Is You)*, *
 | **Core Language** | `Go 1.27+` (`CGO_ENABLED=0`) | Zero-CGO single static binary, lock-free concurrency, low-pause GC tuning (`GOGC=200`, `GOMEMLIMIT=1.5GiB`). |
 | **UI & Windowing** | [`egoist/mygo`](https://github.com/egoist/mygo), `go-text/typesetting` | Immediate-mode native GPU UI layout, multi-instance windows, HiDPI CJK/EN text shaping, native file dialogs & clipboard. |
 | **GPU & Shaders** | `Kage` (`grade.kage`, Liquid Glass), `Direct3D 11` / `Metal` / `OpenGL` | 120Hz real-time optical refraction, color grading, curves, 6-band HSL, clipping overlay, and FP16 scRGB HDR swap chain. |
-| **OS Integration** | `ebitengine/purego`, Win32 `DWM` / `WIC` COM vtables | Zero-CGO native Windows 11 Dark Acrylic, persistent WIC SIMD decoding, full-sensor camera RAW, OLE drag-out, Explorer `StrCmpLogicalW` sorting, JumpList, Shell Print & Default Apps. |
+| **OS Integration** | `ebitengine/purego`, Win32 `DWM` / `WIC` COM vtables | Zero-CGO native Windows 11 System Mica, persistent WIC SIMD decoding, full-sensor camera RAW, OLE drag-out, Explorer `StrCmpLogicalW` sorting, JumpList, Shell Print & Default Apps. |
 | **Codec Pipeline** | `gav1d`, `h265`, `jxl`, `picsetgo`, `golang.org/x/image`, custom pure-Go | 37-extension native decoding including Photoshop PSD, AVIF, HEIC, JPEG XL, OpenEXR, async tiled SVG, streaming animated WebP, APNG, DDS, TGA, QOI, KRA, CUR/DIB, and 9 RAWs. |
 | **Color Science** | Custom `internal/radiance` & `internal/imgmeta` | CICP / PQ / HLG / linear OpenEXR / ISO 21496-1 Gain-Map processing, Oklab K-Means++ palette extraction, and zero-dep EXIF/RAW parsing. |
 
@@ -222,7 +222,7 @@ All shortcuts can be inspected or customized in **Settings → Shortcuts (`Ctrl+
 
 ### Prerequisites & Platform Support
 - **Go 1.27+** (`CGO_ENABLED=0` — no GCC, MinGW, MSVC, or CMake required)
-- **Windows 10/11 (Primary Tier-1 Platform)**: Full D3D11 + FP16 HDR, Windows 11 22H2+ DWM Dark Acrylic, WIC RAW/HEIC/JXR acceleration, OLE drag-out, Shell Print, Default Apps, and Inno Setup / Winget / Portable ZIP packaging.
+- **Windows 10/11 (Primary Tier-1 Platform)**: Full D3D11 + FP16 HDR, Windows 11 22H2+ DWM System Mica, WIC RAW/HEIC/JXR acceleration, OLE drag-out, Shell Print, Default Apps, and Inno Setup / Winget / Portable ZIP packaging.
 - **macOS / Linux (Experimental Pure-Go Builds)**: Compile cleanly without CGO for core viewing, color grading, and annotations; Windows-specific shell commands (Wallpaper, Print, Open With, Default Apps) are hidden automatically.
 
 ### 1. Windows Pure-Go Release & Packaging (with Native FP16 HDR)

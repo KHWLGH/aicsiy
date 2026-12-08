@@ -69,7 +69,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 			Absolute().Fill().
 			Center().
 			Padding(10).
-			Background(myui.RGBA(4, 6, 10, 0.40)).
+			Background(myui.RGBA(0, 0, 0, 0.40)).
 			Modal()
 
 		backdrop.Children(func() {
@@ -84,7 +84,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 				Role(myui.RoleDialog).
 				Label(tr.SettingsTitle)
 			if st.Settings.ReduceTransparency {
-				panel.Background(myui.Hex("#20222A"))
+				panel.Background(myui.Hex("#1E1E20"))
 			}
 
 			panel.Draw(func(p *myui.Painter, r myui.Rect) {
@@ -138,8 +138,8 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 									Cursor(myui.CursorPointer).
 									Label(item.label)
 								hov := nav.Hovered()
-								fg := myui.Hex("#D0D7E2")
-								icoCol := myui.Hex("#9AA5B6")
+								fg := ColorTextSecondary
+								icoCol := ColorTextMuted
 								weight := 500
 								if active {
 									nav.Background(myui.RGBA(255, 255, 255, 0.135))
@@ -152,7 +152,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 								} else if hov {
 									nav.Background(myui.RGBA(255, 255, 255, 0.065))
 									fg = ColorTextPrimary
-									icoCol = myui.Hex("#D8E0EC")
+									icoCol = ColorTextPrimary
 								}
 								nav.Children(func() {
 									myui.Box(c).Size(18, 18).Center().Shrink(0).Children(func() {
@@ -190,7 +190,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 								Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
 								Cursor(myui.CursorPointer).
 								Label(tr.SetResetDefaults)
-							rstCol := myui.Hex("#9AA5B6")
+							rstCol := ColorTextMuted
 							if rstBtn.Hovered() {
 								rstBtn.Background(myui.RGBA(255, 255, 255, 0.08))
 								rstCol = ColorTextPrimary
@@ -253,7 +253,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 								Cursor(myui.CursorPointer).
 								Tooltip(tr.WinClose + " (Esc)").
 								Label(tr.WinClose)
-							closeCol := myui.Hex("#CBD5E1")
+							closeCol := ColorTextSecondary
 							if closeBtn.Hovered() {
 								closeBtn.Background(myui.RGBA(255, 255, 255, 0.16))
 								closeCol = ColorTextPrimary
@@ -388,7 +388,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
 						key   string
 						label string
 					}{
-						{app.BgDarkAcrylic, "bg-opt-acrylic", tr.BgDarkAcrylic},
+						{app.BgMica, "bg-opt-mica", tr.BgMica},
 						{app.BgAmbient, "bg-opt-ambient", tr.BgAmbient},
 						{app.BgDarkroom, "bg-opt-char", tr.BgDarkroom},
 					}
@@ -419,24 +419,30 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
 								preview.Draw(func(p *myui.Painter, r myui.Rect) {
 									p.Clip(r, 6, func() {
 										switch opt.bg {
-										case app.BgDarkAcrylic:
+										case app.BgMica:
 											p.FillGradient(r, myui.LinearGradient{
-												Angle: 130,
-												From:  myui.Hex("#25364C"),
-												To:    myui.Hex("#1A1F2E"),
+												Angle: 135,
+												From:  myui.Hex("#28282C"),
+												To:    myui.Hex("#1B1B1E"),
 											}, 6)
-											p.Fill(myui.Rect{X: r.X, Y: r.Y, W: r.W * 0.52, H: r.H}, myui.RGBA(125, 211, 252, 0.14), 0)
+											p.FillRadialGradient(r, myui.RadialGradient{
+												Center: myui.Point{X: 0.32, Y: 0.30},
+												Stops: []myui.GradientStop{
+													{Color: myui.RGBA(224, 224, 236, 0.10), At: 0},
+													{Color: myui.RGBA(24, 24, 26, 0.0), At: 1},
+												},
+											}, 6)
 										case app.BgAmbient:
 											p.FillGradient(r, myui.LinearGradient{
 												Angle: 135,
-												From:  myui.Hex("#263A4E"),
-												To:    myui.Hex("#1A2033"),
+												From:  myui.Hex("#292E36"),
+												To:    myui.Hex("#18191D"),
 											}, 6)
 										case app.BgDarkroom:
 											p.FillGradient(r, myui.LinearGradient{
 												Angle: 165,
-												From:  myui.Hex("#2E333E"),
-												To:    myui.Hex("#1A1D24"),
+												From:  myui.Hex("#242427"),
+												To:    myui.Hex("#171719"),
 											}, 6)
 										}
 										// Mini framed photo motif centered inside each canvas preview
@@ -452,7 +458,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
 									p.Stroke(r, myui.RGBA(255, 255, 255, 0.12), 6, 1)
 								})
 
-								lblCol := myui.Hex("#CBD5E1")
+								lblCol := ColorTextSecondary
 								lblWeight := 500
 								if active {
 									lblCol = ColorTextPrimary
@@ -469,21 +475,6 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
 						}
 					})
 				})
-
-			if st.BgStyle == app.BgDarkAcrylic {
-				settingsDivider(c)
-				acrVal := float64(st.Settings.AcrylicOpacity)
-				settingsSliderRow(c, "set-acrylic-opacity", "set-acrylic-opacity-slider", tr.SetAcrylicOpacityTitle, &acrVal, 0, 85, 22, func(v float64) string {
-					return fmt.Sprintf("%d%%", int(math.Round(clampF64(v, 0, 85))))
-				}, func(v float64) {
-					newAcr := int(math.Round(clampF64(v, 0, 85)))
-					if newAcr != st.Settings.AcrylicOpacity || !st.Settings.AcrylicCustomized {
-						st.Settings.AcrylicOpacity = newAcr
-						st.Settings.AcrylicCustomized = true
-						st.PersistSettings()
-					}
-				})
-			}
 
 			settingsDivider(c)
 			settingsToggleRow(c, "set-alpha-grid", tr.SetAlphaGridTitle, st.Settings.ShowAlphaGrid, func() {

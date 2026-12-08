@@ -449,7 +449,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 			Absolute().Fill().
 			Center().
 			Padding(24, 16).
-			Background(myui.RGBA(6, 8, 12, 0.48)).
+			Background(myui.RGBA(0, 0, 0, 0.48)).
 			Modal()
 
 		backdrop.Children(func() {

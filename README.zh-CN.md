@@ -49,7 +49,7 @@
 
 ## 项目简介
 
-灵感源自 r-906 的歌曲 *《あなたしか見えないの》(All I Can See Is You)*，**aicsiy** 专注于零遮挡的纯粹看图体验与同窗 120Hz 轻量修图。基于 [`egoist/mygo`](https://github.com/egoist/mygo) 与自定义 Kage GPU 着色器构建，全程 `CGO_ENABLED=0` 零 C/C++ 依赖，编译为单一约 **20 MB** 可执行文件，开箱即享 **Windows 11 原生暗色亚克力**、**液态玻璃折射**、**全尺寸相机 RAW** 与 **原生 FP16 HDR** 直显。
+灵感源自 r-906 的歌曲 *《あなたしか見えないの》(All I Can See Is You)*，**aicsiy** 专注于零遮挡的纯粹看图体验与同窗 120Hz 轻量修图。基于 [`egoist/mygo`](https://github.com/egoist/mygo) 与自定义 Kage GPU 着色器构建，全程 `CGO_ENABLED=0` 零 C/C++ 依赖，编译为单一约 **20 MB** 可执行文件，开箱即享 **Windows 11 原生系统云母**、**液态玻璃折射**、**全尺寸相机 RAW** 与 **原生 FP16 HDR** 直显。
 
 > **核心亮点**
 > - **单一 ~20 MB 可执行文件**：纯 Go（`CGO_ENABLED=0`）编译，零 Electron/WebView 开销，支持开箱即用的**真便携模式（`portable.txt`）**。
@@ -120,7 +120,7 @@
 
 | 模块 | 能力特性 |
 | :--- | :--- |
-| **暗房与液态玻璃** | 三种暗房底色（Windows 11 22H2+ `暗色亚克力`、`氛围流光` 照片环境光晕 + 静态丝绸欢迎页、`暗房柔灰`），GPU 液态玻璃（`透明` / `磨砂`、连续着色浓度、实时生效的`减弱透明度`与`增强对比度`），真正零遮挡纯画布（`Tab`）、长图适宽阅读（`2`）、切图锁定缩放/位置（`L`）、浅/深透明棋盘格（`Shift+G`）、原生 OLE 拖出与真多实例并发窗口（`Ctrl+N`）。 |
+| **暗房与液态玻璃** | 三种暗房底色（Windows 11 22H2+ `系统云母`、`氛围流光` Oklab 照片环境光晕 + 沉静工作室欢迎页、`暗房柔灰`），GPU 液态玻璃（`透明` / `磨砂`、连续着色浓度、实时生效的`减弱透明度`与`增强对比度`），真正零遮挡纯画布（`Tab`）、长图适宽阅读（`2`）、切图锁定缩放/位置（`L`）、浅/深透明棋盘格（`Shift+G`）、原生 OLE 拖出与真多实例并发窗口（`Ctrl+N`）。 |
 | **37 扩展名 · RAW · HDR** | 纯 Go（`CGO_ENABLED=0`）原生覆盖 Photoshop PSD、AVIF / HEIC / JXL、OpenEXR（支持 `displayWindow`）、O(1) 内存流式动图 WebP、异步瓦片 SVG、`.cur`/`.dib` 等 37 种图片扩展名与 9 种相机 RAW；完整 ICC + Display P3/BT.2020 SDR 色彩管理；RAW `<10ms` 秒开预览并原地无缝升级为全尺寸原图；Windows 原生 FP16 scRGB HDR 直显与 16 位 BT.2020/PQ PNG 导出。 |
 | **120Hz 轻量快编（`E`）** | 画面中线对齐的液态玻璃弧形校直拨盘、水平校准标尺、3D 透视矫正、多比例裁剪、翻转与支持撤销的输出缩放（Resize）；14 项实时 GPU 光影色彩滑块、RGB/亮度样条曲线、6 色域 HSL、7 款可调强度胶片预设、配方复制粘贴、过曝/欠曝警示（`J`）、分屏卷帘与按住 `\` 瞬时对比原图；另存为主操作的安全保存弹窗（支持单次导出格式/画质/垫底色与隐私 EXIF 剥离）。 |
 | **11 工具标注（`A`）** | 独立可缩放标注工作区：选择/漫游、箭头、直线、矩形、椭圆、画笔、荧光笔、序号、中英文双向别名可搜索系统字体文字、3 形状 × 3 样式马赛克、120Hz 跟手自动隐藏双模式橡皮擦、连续笔刷/橡皮尺寸滑块及拖拽排序图层。 |
@@ -149,7 +149,7 @@
 
 <p>
   <strong>系统原生能力与纯 Go 编解码栈</strong><br />
-  <img src="https://img.shields.io/badge/Windows%20Native-DWM%20Dark%20Acrylic%20%C2%B7%20WIC%20COM-0369A1?style=flat-square" alt="Windows DWM and WIC" />
+  <img src="https://img.shields.io/badge/Windows%20Native-DWM%20System%20Mica%20%C2%B7%20WIC%20COM-0369A1?style=flat-square" alt="Windows DWM and WIC" />
   <img src="https://img.shields.io/badge/AVIF-gav1d-0D9488?style=flat-square" alt="gav1d" />
   <img src="https://img.shields.io/badge/HEIC%2FHEIF-h265-0D9488?style=flat-square" alt="h265" />
   <img src="https://img.shields.io/badge/JPEG%20XL-jxl-0D9488?style=flat-square" alt="jxl" />
@@ -162,7 +162,7 @@
 | **核心语言** | `Go 1.27+`（`CGO_ENABLED=0`） | 零 CGO 单文件静态编译、高并发解码调度与针对大图浏览调优的低停顿 GC（`GOGC=200`, `GOMEMLIMIT=1.5GiB`）。 |
 | **原生 GPU UI** | [`egoist/mygo`](https://github.com/egoist/mygo)、`go-text/typesetting` | 即时模式原生 GPU 界面引擎、多实例窗口管理、HiDPI 中英文精准排版、系统文件框与剪贴板交互。 |
 | **着色器与图形** | `Kage`（`grade.kage`、液态玻璃）、`Direct3D 11` / `Metal` / `OpenGL` | 120Hz 实时液态玻璃折射、调色滑块、样条曲线、6 色域 HSL、溢出警示以及 FP16 scRGB 原生 HDR 交换链。 |
-| **系统级桥接** | `ebitengine/purego`、Win32 `DWM` / `WIC` COM vtable | 无 CGO 调用 Windows 11 22H2+ 暗色亚克力、常驻 WIC SIMD 解码、全尺寸 RAW 显影、OLE 拖出、资源管理器 `StrCmpLogicalW` 拼音排序、JumpList、系统打印与默认应用注册。 |
+| **系统级桥接** | `ebitengine/purego`、Win32 `DWM` / `WIC` COM vtable | 无 CGO 调用 Windows 11 22H2+ 系统云母、常驻 WIC SIMD 解码、全尺寸 RAW 显影、OLE 拖出、资源管理器 `StrCmpLogicalW` 拼音排序、JumpList、系统打印与默认应用注册。 |
 | **编解码管线** | `gav1d`、`h265`、`jxl`、`picsetgo`、`golang.org/x/image`、自研纯 Go | 原生覆盖 37 种扩展名：Photoshop PSD、AVIF、HEIC、JPEG XL、OpenEXR、异步瓦片 SVG、流式动图 WebP、APNG、DDS、TGA、QOI、KRA、CUR/DIB 与 9 种相机 RAW。 |
 | **色彩与元数据** | 自研 `internal/radiance` & `internal/imgmeta` | CICP / PQ / HLG / 线性 EXR / ISO 21496-1 Gain-Map 色彩科学、Oklab K-Means++ 主色提取与零依赖 EXIF/RAW 解析。 |
 
@@ -222,7 +222,7 @@
 
 ### 环境要求与平台支持说明
 - **Go 1.27+**（全程 `CGO_ENABLED=0`，无需 GCC / MinGW / MSVC / CMake）
-- **Windows 10/11（主力一等支持平台）**：完整提供 D3D11 + 原生 FP16 HDR、Windows 11 22H2+ DWM 暗色亚克力、WIC RAW/HEIC/JXR 加速、OLE 拖出、系统打印、默认应用集成与 Inno Setup / Winget / 便携版 ZIP 打包。
+- **Windows 10/11（主力一等支持平台）**：完整提供 D3D11 + 原生 FP16 HDR、Windows 11 22H2+ DWM 系统云母、WIC RAW/HEIC/JXR 加速、OLE 拖出、系统打印、默认应用集成与 Inno Setup / Winget / 便携版 ZIP 打包。
 - **macOS / Linux（实验性纯 Go 构建）**：可零 CGO 编译运行基础看图、快编与标注功能，Windows 专属系统菜单项（设为壁纸、系统打印、打开方式、默认应用）会自动隐藏。
 
 ### 1. Windows 纯 Go 完整版构建与发行打包（开启原生 FP16 HDR）

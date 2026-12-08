@@ -32,7 +32,7 @@ type mygoHost struct {
 	win          *mygo.Window
 	state        *app.State
 	vibrancySet  bool
-	lastVibrancy bool
+	lastBackdrop app.WindowBackdrop
 }
 
 func (h *mygoHost) isZH() bool {
@@ -261,23 +261,27 @@ func (h *mygoHost) IsFullScreen() bool {
 	return false
 }
 
-func (h *mygoHost) SetVibrancyEnabled(enabled bool) {
+func applyHostBackdrop(w *mygo.Window, mode app.WindowBackdrop) {
+	if mode == app.BackdropMica {
+		w.SetVibrancy(mygo.VibrancyMica)
+		platform.ApplyWindowBackdrop(w.NativeHandle(), platform.WindowBackdropMica)
+		return
+	}
+	platform.ApplyWindowBackdrop(w.NativeHandle(), platform.WindowBackdropNone)
+	w.SetVibrancy(mygo.VibrancyNone)
+}
+
+func (h *mygoHost) SetWindowBackdrop(mode app.WindowBackdrop) {
 	h.mu.Lock()
 	w := h.win
-	if w == nil || (h.vibrancySet && h.lastVibrancy == enabled) {
+	if w == nil || (h.vibrancySet && h.lastBackdrop == mode) {
 		h.mu.Unlock()
 		return
 	}
 	h.vibrancySet = true
-	h.lastVibrancy = enabled
+	h.lastBackdrop = mode
 	h.mu.Unlock()
-	if enabled {
-		w.SetVibrancy(mygo.VibrancyAcrylic)
-		platform.ApplyWindowAcrylic(w.NativeHandle(), true)
-	} else {
-		platform.ApplyWindowAcrylic(w.NativeHandle(), false)
-		w.SetVibrancy(mygo.VibrancyNone)
-	}
+	applyHostBackdrop(w, mode)
 }
 
 func (h *mygoHost) IsFileAssociated() bool            { return platform.IsFileAssociated() }
@@ -541,7 +545,7 @@ func main() {
 	if platform.IsPortableMode() {
 		mygo.App.SetPath(mygo.PathUserData, platform.AppDataDir())
 	}
-	// Force native Dark Mode across Win32 dialogs, DWM borders, and Windows 11 Dark Acrylic
+	// Force native Dark Mode across Win32 dialogs, DWM borders, and Windows 11 System Mica
 	mygo.Theme.SetSource(mygo.ThemeDark)
 
 	// Multi-instance enabled: each launch opens an independent GPU viewer window for side-by-side comparison.
@@ -802,8 +806,8 @@ func main() {
 		state.OSLangTags = mygo.App.PreferredLanguages()
 		state.ApplySettings()
 
-		// Initialize with VibrancyAcrylic (matching mygo examples/liquid-glass: no opaque BackgroundColor
-		// or raw Transparent override) so Windows 11 DWM renders genuine system Dark Acrylic behind the view.
+		// Initialize with VibrancyMica so Windows 11 creates the window with DirectComposition (noRedirect)
+		// and supports live toggling between System Mica and opaque Studio Matte / Ambient Glow.
 		initTitle := "aicsiy — All I Can See Is You"
 		if cur := state.Playlist.Current(); cur != "" {
 			initTitle = "aicsiy — " + filepath.Base(cur)
@@ -817,7 +821,7 @@ func main() {
 			StateKey:          "aicsiy-main",
 			TitleBarStyle:     mygo.TitleBarHidden,
 			HideWindowButtons: true,
-			Vibrancy:          mygo.VibrancyAcrylic,
+			Vibrancy:          mygo.VibrancyMica,
 			Content:           ui.View(rootUI.View),
 		})
 		pendingMu.Lock()
@@ -947,20 +951,12 @@ func main() {
 		if runtime.GOOS != "windows" {
 			_ = win.SetIcon(resources.IconPNG)
 		}
-		if state.BgStyle == app.BgDarkAcrylic {
-			host.mu.Lock()
-			host.vibrancySet = true
-			host.lastVibrancy = true
-			host.mu.Unlock()
-			platform.ApplyWindowAcrylic(win.NativeHandle(), true)
-		} else {
-			host.mu.Lock()
-			host.vibrancySet = true
-			host.lastVibrancy = false
-			host.mu.Unlock()
-			platform.ApplyWindowAcrylic(win.NativeHandle(), false)
-			win.SetVibrancy(mygo.VibrancyNone)
-		}
+		backdropMode := state.WindowBackdrop()
+		host.mu.Lock()
+		host.vibrancySet = true
+		host.lastBackdrop = backdropMode
+		host.mu.Unlock()
+		applyHostBackdrop(win, backdropMode)
 		if state.Pinned {
 			win.SetAlwaysOnTop(true)
 		}

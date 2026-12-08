@@ -41,7 +41,7 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 			Absolute().Fill().
 			AlignItems(myui.Center).
 			Padding(min(float32(88), max(winH*0.10, 24)), 16, 24, 16).
-			Background(myui.RGBA(8, 9, 12, 0.48)).
+			Background(myui.RGBA(0, 0, 0, 0.48)).
 			Modal()
 
 		backdrop.Children(func() {
@@ -380,7 +380,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 		{
 			id: "cmd-bg", title: tr.CmdCycleBg, shortcut: a.scLabel(app.ShortcutCycleBackdrop),
-			keywords: "backdrop background acrylic ambient darkroom theme 背景 亚克力 氛围",
+			keywords: "backdrop background mica desktop tinting ambient darkroom theme 背景 云母 壁纸 氛围",
 			run: func(c *myui.Context) {
 				st.CycleBgStyle()
 				c.Toast(fmt.Sprintf(tr.ToastBackdropFmt, a.bgLabel(st.BgStyle)))

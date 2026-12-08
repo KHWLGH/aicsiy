@@ -64,10 +64,8 @@ const (
 type Settings struct {
 	Language          string        `json:"language"`           // "auto", "zh-Hans", "en"
 	AlwaysOnTop       bool          `json:"always_on_top"`      // Persist window Always On Top across restarts
-	BgStyle           BgStyle       `json:"bg_style"`           // 0=DarkAcrylic (default), 1=Darkroom, 2=Ambient
-	AcrylicOpacity    int           `json:"acrylic_opacity"`    // 0..85% dark veil density over OS Acrylic (default 22)
-	AcrylicCustomized bool          `json:"acrylic_customized"` // Distinguishes explicit 0% from legacy missing key
-	GlassPreset         GlassPreset   `json:"glass_preset"`          // 0=Clear ("透明", default), 1=Frosted ("磨砂")
+	BgStyle           BgStyle       `json:"bg_style"`           // 0=Mica (default), 1=Darkroom, 2=Ambient
+	GlassPreset       GlassPreset   `json:"glass_preset"`       // 0=Clear ("透明", default), 1=Frosted ("磨砂")
 	GlassTint           int           `json:"glass_tint"`            // 0..100% independent tint concentration ("着色浓度", default 24)
 	GlassTintCustomized bool          `json:"glass_tint_customized"` // Distinguishes explicit 0% from legacy missing key
 	ReduceTransparency bool          `json:"reduce_transparency"`   // Apple Accessibility: replaces translucent glass with solid dark surfaces
@@ -118,13 +116,11 @@ func NormalizeHexColor(raw string) (r, g, b uint8, norm string, ok bool) {
 	return rawBytes[0], rawBytes[1], rawBytes[2], fmt.Sprintf("#%02X%02X%02X", rawBytes[0], rawBytes[1], rawBytes[2]), true
 }
 
-// DefaultSettings returns factory default settings tuned for native Dark Acrylic & Apple HIG Liquid Glass.
+// DefaultSettings returns factory default settings tuned for native System Mica & Apple HIG Liquid Glass.
 func DefaultSettings() Settings {
 	return Settings{
-		Language:          "auto",
-		BgStyle:           BgDarkAcrylic,
-		AcrylicOpacity:      22,
-		AcrylicCustomized:   true,
+		Language:            "auto",
+		BgStyle:             BgMica,
 		GlassPreset:         GlassClear,
 		GlassTint:           24,
 		GlassTintCustomized: true,
@@ -155,7 +151,7 @@ func DefaultSettings() Settings {
 	}
 }
 
-// Sanitize clamps all loaded settings fields to valid bounds (migrating removed BgChecker cleanly to BgDarkAcrylic).
+// Sanitize clamps all loaded settings fields to valid bounds (migrating removed BgStyle values cleanly to BgMica).
 func (s *Settings) Sanitize() {
 	switch s.Language {
 	case "auto", "zh-Hans", "en":
@@ -163,20 +159,11 @@ func (s *Settings) Sanitize() {
 		s.Language = "auto"
 	}
 	if s.BgStyle > BgAmbient {
-		s.BgStyle = BgDarkAcrylic
+		s.BgStyle = BgMica
 	}
 	if !s.AlphaGridCustomized {
 		s.ShowAlphaGrid = true
 		s.AlphaGridCustomized = true
-	}
-	if !s.AcrylicCustomized {
-		s.AcrylicOpacity = 22
-		s.AcrylicCustomized = true
-	}
-	if s.AcrylicOpacity < 0 {
-		s.AcrylicOpacity = 0
-	} else if s.AcrylicOpacity > 85 {
-		s.AcrylicOpacity = 85
 	}
 	if s.GlassPreset > GlassFrosted {
 		s.GlassPreset = GlassClear
@@ -428,8 +415,6 @@ func LoadSettings(path string) Settings {
 	if err != nil {
 		return cfg
 	}
-	cfg.AcrylicCustomized = false
-	cfg.AcrylicOpacity = -1
 	cfg.GlassTintCustomized = false
 	cfg.GlassTint = -1
 	cfg.AlphaGridCustomized = false
@@ -438,9 +423,6 @@ func LoadSettings(path string) Settings {
 	cfg.ConfirmDeleteCustomized = false
 	cfg.LoopNavCustomized = false
 	_ = json.Unmarshal(data, &cfg)
-	if !cfg.AcrylicCustomized && cfg.AcrylicOpacity >= 0 {
-		cfg.AcrylicCustomized = true
-	}
 	if !cfg.GlassTintCustomized {
 		if cfg.GlassTint >= 0 {
 			cfg.GlassTintCustomized = true

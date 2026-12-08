@@ -422,9 +422,9 @@ type Strings struct {
 	MenuMoveToTrash    string
 
 	// 3 Canvas Presentation Forms + In-Bounds Alpha Grid
-	BgDarkAcrylic string
-	BgAmbient     string
-	BgDarkroom    string
+	BgMica     string
+	BgAmbient  string
+	BgDarkroom string
 
 	// Toasts
 	ToastPinned        string
@@ -481,7 +481,6 @@ type Strings struct {
 	AboutOpenCfgBtn    string
 	SetLangTitle       string
 	SetLangAuto        string
-	SetAcrylicOpacityTitle string
 	SetAlphaGridTitle      string
 	ZoomFineHeading        string
 	SetGlassTitle       string
@@ -991,7 +990,7 @@ var zhStrings = Strings{
 	CmdRotateCW:          "顺时针旋转 90°",
 	CmdRotateCCW:         "逆时针旋转 90°",
 	CmdTogglePixel:       "切换像素锐利放大",
-	CmdCycleBg:           "切换画布形式（暗色亚克力 / 氛围流光 / 暗房柔灰）",
+	CmdCycleBg:           "切换画布形式（系统云母 / 氛围流光 / 暗房柔灰）",
 	CmdCopyImage:         "复制合成图到剪贴板",
 	CmdSaveCopy:          "保存编辑副本...",
 	CmdCopyPath:          "复制当前文件完整路径",
@@ -1028,9 +1027,9 @@ var zhStrings = Strings{
 	MenuCloseImage:     "关闭图片",
 	MenuMoveToTrash:    "移至回收站",
 
-	BgDarkAcrylic: "暗色亚克力",
-	BgAmbient:     "氛围流光",
-	BgDarkroom:    "暗房柔灰",
+	BgMica:     "系统云母",
+	BgAmbient:  "氛围流光",
+	BgDarkroom: "暗房柔灰",
 
 	ToastPinned:         "已开启窗口置顶",
 	ToastUnpinned:       "已取消窗口置顶",
@@ -1085,7 +1084,6 @@ var zhStrings = Strings{
 	AboutOpenCfgBtn:    "定位配置文件",
 	SetLangTitle:       "界面语言",
 	SetLangAuto:        "跟随系统",
-	SetAcrylicOpacityTitle: "亚克力浓淡",
 	SetAlphaGridTitle:      "透明区域棋盘格",
 	ZoomFineHeading:        "缩放",
 	SetGlassTitle:       "液态玻璃",
@@ -1594,7 +1592,7 @@ var enStrings = Strings{
 	CmdRotateCW:          "Rotate 90° Clockwise",
 	CmdRotateCCW:         "Rotate 90° Counter-Clockwise",
 	CmdTogglePixel:       "Toggle Pixelated Crisp Zoom",
-	CmdCycleBg:           "Cycle Canvas Style (Dark Acrylic / Ambient Glow / Studio Matte)",
+	CmdCycleBg:           "Cycle Canvas Style (System Mica / Ambient Glow / Studio Matte)",
 	CmdCopyImage:         "Copy Edited Image to Clipboard",
 	CmdSaveCopy:          "Save Edited Copy...",
 	CmdCopyPath:          "Copy Current File Path",
@@ -1631,9 +1629,9 @@ var enStrings = Strings{
 	MenuCloseImage:     "Close Image",
 	MenuMoveToTrash:    "Move to Trash",
 
-	BgDarkAcrylic: "Dark Acrylic",
-	BgAmbient:     "Ambient Glow",
-	BgDarkroom:    "Studio Matte",
+	BgMica:     "System Mica",
+	BgAmbient:  "Ambient Glow",
+	BgDarkroom: "Studio Matte",
 
 	ToastPinned:         "Pinned always on top",
 	ToastUnpinned:       "Unpinned",
@@ -1688,7 +1686,6 @@ var enStrings = Strings{
 	AboutOpenCfgBtn:    "Reveal Config",
 	SetLangTitle:       "Interface Language",
 	SetLangAuto:        "System Auto",
-	SetAcrylicOpacityTitle: "Acrylic Tint",
 	SetAlphaGridTitle:      "Transparency Grid",
 	ZoomFineHeading:        "Zoom",
 	SetGlassTitle:       "Liquid Glass",

@@ -2703,7 +2703,7 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 				sp := myui.Span{Text: txt, Size: 10.5, Weight: 600, Color: ColorTextPrimary, Font: FontMono}
 				tw, th := p.MeasureText(0, sp)
 				br := myui.Rect{X: x0 + 8, Y: y0 + 8, W: tw + 14, H: th + 6}
-				p.Fill(br, myui.RGBA(16, 18, 24, 0.80), br.H/2)
+				p.Fill(br, myui.RGBA(18, 18, 20, 0.78), br.H/2)
 				p.Stroke(br, ColorPillBorder, br.H/2, 1)
 				p.RichText(br.X+7, br.Y+3, 0, sp)
 			}
@@ -2854,7 +2854,7 @@ func (a *AppUI) buildSplitCompareOverlay(c *myui.Context, dst myui.Rect) {
 			sp := myui.Span{Text: text, Font: FontUI, Size: 10.5, Weight: 600, Color: fg}
 			tw, th := p.MeasureText(0, sp)
 			rect := myui.Rect{X: bx, Y: by, W: tw + 14, H: th + 8}
-			p.Fill(rect, myui.RGBA(16, 18, 24, 0.80), rect.H/2)
+			p.Fill(rect, myui.RGBA(18, 18, 20, 0.78), rect.H/2)
 			p.Stroke(rect, ColorPillBorder, rect.H/2, 1)
 			p.RichText(bx+7, by+4, 0, sp)
 		}

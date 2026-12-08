@@ -26,14 +26,10 @@ func (a *AppUI) glassFrostFactor() float32 {
 }
 
 func (a *AppUI) activeRootVeil() float32 {
-	if !a.hasOSAcrylic {
+	if !a.hasOSMaterial || a.pureCanvasOpaque {
 		return 0.0
 	}
-	veil := clamp32F(float32(a.State.Settings.AcrylicOpacity)/100.0, 0.0, 0.85)
-	if !a.State.HasImage() && veil < 0.34 {
-		veil = 0.34
-	}
-	return veil
+	return 0.06
 }
 
 // styleStagePill applies aicsiy's 3D Liquid Glass ("透明") or Frosted Glass ("磨砂") capsule renderer.
@@ -46,9 +42,9 @@ func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hover
 
 	if reduceTrans {
 		elem.Draw(func(p *myui.Painter, r myui.Rect) {
-			bg := myui.Hex("#1E212B")
+			bg := myui.Hex("#222225")
 			if hovered {
-				bg = myui.Hex("#292D3A")
+				bg = myui.Hex("#2C2C30")
 			}
 			if accent {
 				bg = myui.Hex("#1A2D3C")
@@ -68,11 +64,12 @@ func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hover
 		return elem
 	}
 
+	useOSMat := a.hasOSMaterial && !a.pureCanvasOpaque
 	var mode float32
 	switch {
 	case roaming:
 		mode = 2.0
-	case a.hasOSAcrylic:
+	case useOSMat:
 		mode = 0.0
 	default:
 		mode = 1.0
@@ -93,7 +90,7 @@ func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hover
 	if incContrast {
 		contrastF = 1.0
 	}
-	if a.hasOSAcrylic {
+	if useOSMat {
 		hasAcrF = 1.0
 	}
 	// "透明" (frost=0): direct 1:1 crystal backdrop (0 blur -> skips 2 redundant GPU blur RT passes per pill!)
@@ -111,8 +108,8 @@ func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hover
 
 		// Clean CPU fallback for headless tests / non-accelerated surfaces
 		baseA := clamp32F(0.32+frost*0.24+tint*0.42, 0.26, 0.90)
-		topCol := myui.RGBA(42, 48, 62, baseA)
-		botCol := myui.RGBA(24, 28, 38, min(baseA+0.08, 0.94))
+		topCol := myui.RGBA(44, 44, 48, baseA)
+		botCol := myui.RGBA(26, 26, 29, min(baseA+0.08, 0.94))
 		p.FillGradient(r, myui.LinearGradient{Angle: 180, From: topCol, To: botCol}, radius)
 		rimCol := myui.RGBA(255, 255, 255, 0.20)
 		switch {
@@ -133,7 +130,7 @@ func (a *AppUI) styleStagePill(elem myui.Element, radius float32, roaming, hover
 func (a *AppUI) drawFloatingGlassPanel(p *myui.Painter, r myui.Rect, radius float32) {
 	st := a.State
 	if st.Settings.ReduceTransparency {
-		p.Fill(r, myui.RGBA(24, 27, 35, 0.99), radius)
+		p.Fill(r, myui.RGBA(26, 26, 29, 0.99), radius)
 		rim := myui.RGBA(255, 255, 255, 0.18)
 		if st.Settings.IncreaseContrast {
 			rim = myui.RGBA(255, 255, 255, 0.40)
@@ -142,8 +139,9 @@ func (a *AppUI) drawFloatingGlassPanel(p *myui.Painter, r myui.Rect, radius floa
 		return
 	}
 
+	useOSMat := a.hasOSMaterial && !a.pureCanvasOpaque
 	mode := float32(4.0)
-	if a.hasOSAcrylic {
+	if useOSMat {
 		mode = 3.0
 	}
 	tint := a.glassTintFactor()
@@ -155,7 +153,7 @@ func (a *AppUI) drawFloatingGlassPanel(p *myui.Painter, r myui.Rect, radius floa
 	if st.Settings.IncreaseContrast {
 		contrastF = 1.0
 	}
-	if a.hasOSAcrylic {
+	if useOSMat {
 		hasAcrF = 1.0
 	}
 	blur := float32(0)
@@ -166,11 +164,11 @@ func (a *AppUI) drawFloatingGlassPanel(p *myui.Painter, r myui.Rect, radius floa
 		a.drawStagePillGlass(p, r, blur, radius, mode, tint, frost, 0, winActF, 0, contrastF, a.activeRootVeil(), 0, hasAcrF)
 		return
 	}
-	topCol := myui.RGBA(34, 38, 48, 0.90)
-	botCol := myui.RGBA(22, 25, 34, 0.94)
-	if a.hasOSAcrylic {
-		topCol = myui.RGBA(30, 34, 44, 0.78)
-		botCol = myui.RGBA(20, 23, 32, 0.82)
+	topCol := myui.RGBA(36, 36, 40, 0.90)
+	botCol := myui.RGBA(24, 24, 27, 0.94)
+	if useOSMat {
+		topCol = myui.RGBA(32, 32, 36, 0.78)
+		botCol = myui.RGBA(22, 22, 25, 0.82)
 	}
 	p.FillGradient(r, myui.LinearGradient{Angle: 180, From: topCol, To: botCol}, radius)
 	rim := myui.RGBA(255, 255, 255, 0.16)
@@ -184,7 +182,7 @@ func (a *AppUI) drawFloatingGlassPanel(p *myui.Painter, r myui.Rect, radius floa
 func (a *AppUI) styleFloatingMenuPanel(elem myui.Element, radius float32) myui.Element {
 	elem.Radius(radius).Shadow(0, 12, 28, 0, myui.RGBA(0, 0, 0, 0.34))
 	if a.State != nil && a.State.Settings.ReduceTransparency {
-		elem.Background(myui.RGB(24, 27, 35))
+		elem.Background(myui.RGB(26, 26, 29))
 	}
 	elem.Draw(func(p *myui.Painter, r myui.Rect) {
 		a.drawFloatingGlassPanel(p, r, radius)
@@ -198,9 +196,9 @@ func (a *AppUI) styleFloatingMenuPanel(elem myui.Element, radius float32) myui.E
 func (a *AppUI) drawSettingsGlassPanel(p *myui.Painter, r myui.Rect, radius, railW float32) {
 	st := a.State
 	if st.Settings.ReduceTransparency {
-		p.Fill(r, myui.Hex("#20222A"), radius)
+		p.Fill(r, myui.Hex("#1E1E20"), radius)
 		p.Clip(r, radius, func() {
-			p.Fill(myui.Rect{X: r.X, Y: r.Y, W: railW, H: r.H}, myui.Hex("#282B34"), 0)
+			p.Fill(myui.Rect{X: r.X, Y: r.Y, W: railW, H: r.H}, myui.Hex("#262629"), 0)
 			p.Fill(myui.Rect{X: r.X + railW, Y: r.Y, W: 1, H: r.H}, myui.RGBA(255, 255, 255, 0.08), 0)
 		})
 		rim := myui.RGBA(255, 255, 255, 0.16)
@@ -211,8 +209,9 @@ func (a *AppUI) drawSettingsGlassPanel(p *myui.Painter, r myui.Rect, radius, rai
 		return
 	}
 
+	useOSMat := a.hasOSMaterial && !a.pureCanvasOpaque
 	mode := float32(6.0)
-	if a.hasOSAcrylic {
+	if useOSMat {
 		mode = 5.0
 	}
 	tint := a.glassTintFactor()
@@ -224,7 +223,7 @@ func (a *AppUI) drawSettingsGlassPanel(p *myui.Painter, r myui.Rect, radius, rai
 	if st.Settings.IncreaseContrast {
 		contrastF = 1.0
 	}
-	if a.hasOSAcrylic {
+	if useOSMat {
 		hasAcrF = 1.0
 	}
 	blur := float32(0)
@@ -238,8 +237,8 @@ func (a *AppUI) drawSettingsGlassPanel(p *myui.Painter, r myui.Rect, radius, rai
 
 	p.Clip(r, radius, func() {
 		railAlpha := clamp32F(0.46+frost*0.18+tint*0.26, 0.44, 0.88)
-		p.Fill(myui.Rect{X: r.X, Y: r.Y, W: railW, H: r.H}, myui.RGBA(34, 38, 48, railAlpha), 0)
-		p.Fill(myui.Rect{X: r.X + railW, Y: r.Y, W: max(r.W-railW, 0), H: r.H}, myui.RGBA(26, 28, 36, 0.94), 0)
+		p.Fill(myui.Rect{X: r.X, Y: r.Y, W: railW, H: r.H}, myui.RGBA(36, 36, 40, railAlpha), 0)
+		p.Fill(myui.Rect{X: r.X + railW, Y: r.Y, W: max(r.W-railW, 0), H: r.H}, myui.RGBA(28, 28, 30, 0.94), 0)
 		p.Fill(myui.Rect{X: r.X + railW, Y: r.Y, W: 1, H: r.H}, myui.RGBA(255, 255, 255, 0.08), 0)
 	})
 	rim := myui.RGBA(255, 255, 255, 0.14)

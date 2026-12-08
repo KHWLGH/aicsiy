@@ -42,17 +42,25 @@ const (
 	EditTabAnnotate                // Vector, Step, Text, Mosaic & Eraser Annotations
 )
 
+// WindowBackdrop selects the OS-level translucent/tinted window material.
+type WindowBackdrop uint8
+
+const (
+	BackdropNone WindowBackdrop = iota
+	BackdropMica
+)
+
 // BgStyle selects the canvas presentation style behind images.
 type BgStyle uint8
 
 const (
-	BgDarkAcrylic BgStyle = iota // Default: platform-native Dark Acrylic (Windows 11 DWM / macOS Vibrancy)
-	BgDarkroom                   // Studio Matte: vignetted neutral studio gray (#282C35 -> #181A21)
-	BgAmbient                    // Ambient Glow: color-matched blurred photo aura
+	BgMica     BgStyle = iota // 0: Native System Mica / Desktop Tinting (default; seamlessly migrates legacy 0=Acrylic)
+	BgDarkroom                // 1: Neutral Apple Studio Matte
+	BgAmbient                 // 2: Oklab Atmospheric Ambient Glow
 )
 
 var bgCycleOrder = [...]BgStyle{
-	BgDarkAcrylic,
+	BgMica,
 	BgAmbient,
 	BgDarkroom,
 }
@@ -76,7 +84,7 @@ type WindowHost interface {
 	TrashFile(path string) error
 	ToggleFullScreen()
 	IsFullScreen() bool
-	SetVibrancyEnabled(enabled bool)
+	SetWindowBackdrop(mode WindowBackdrop)
 	IsFileAssociated() bool
 	RegisterFileAssociations() error
 	UnregisterFileAssociations() error
@@ -200,7 +208,7 @@ func (s *State) ApplySettings() {
 	radiance.SetColorManagementEnabled(s.Settings.ColorManagement)
 	s.Playlist.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
 	if s.Host != nil {
-		s.Host.SetVibrancyEnabled(s.BgStyle == BgDarkAcrylic)
+		s.Host.SetWindowBackdrop(s.WindowBackdrop())
 		s.Host.SetAlwaysOnTop(s.Pinned)
 	}
 	switch s.Settings.Language {
@@ -439,15 +447,23 @@ func (s *State) PersistSettings() {
 	}
 }
 
-// SetBgStyle sets the canvas presentation style, updates platform Acrylic vibrancy live, and persists.
+// WindowBackdrop returns the OS window material matching the active BgStyle.
+func (s *State) WindowBackdrop() WindowBackdrop {
+	if s.BgStyle == BgMica {
+		return BackdropMica
+	}
+	return BackdropNone
+}
+
+// SetBgStyle sets the canvas presentation style, updates platform backdrop vibrancy live, and persists.
 func (s *State) SetBgStyle(bg BgStyle) {
 	if bg > BgAmbient {
-		bg = BgDarkAcrylic
+		bg = BgMica
 	}
 	s.BgStyle = bg
 	s.Settings.BgStyle = bg
 	if s.Host != nil {
-		s.Host.SetVibrancyEnabled(bg == BgDarkAcrylic)
+		s.Host.SetWindowBackdrop(s.WindowBackdrop())
 	}
 	s.PersistSettings()
 }
@@ -460,7 +476,7 @@ func (s *State) CycleBgStyle() {
 			return
 		}
 	}
-	s.SetBgStyle(BgDarkAcrylic)
+	s.SetBgStyle(BgMica)
 }
 
 // ActiveInsets returns the Safe Stage Inset margins for the current mode.

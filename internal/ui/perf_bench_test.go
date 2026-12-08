@@ -53,7 +53,7 @@ func TestStartupAndFrameMicroTimings(t *testing.T) {
 
 	var st StageState
 	t6 := time.Now()
-	_ = st.ensureAmbientAura("bench.jpg", thumb)
+	_ = st.ensureAmbientAura(t6, "bench.jpg", thumb)
 	dAura := time.Since(t6)
 
 	t7 := time.Now()

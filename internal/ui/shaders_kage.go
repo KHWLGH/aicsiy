@@ -116,19 +116,19 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	vib := clamp(mix(vec3(luma), photoRGB, mix(1.22, 1.38, Frost)), vec3(0.0), vec3(1.0))
 
 	brightGuard := smoothstep(0.66, 0.98, luma) * (0.18 * (1.0 - Tint*0.65) * (1.0 - Frost*0.4))
-	clearBase := clamp(vib*(0.96-brightGuard)+vec3(0.016, 0.020, 0.028), vec3(0.0), vec3(1.0))
-	frostBase := clamp(vib*0.76+vec3(0.092, 0.105, 0.135), vec3(0.0), vec3(1.0))
-	smokedTint := vec3(0.070, 0.082, 0.114)
+	clearBase := clamp(vib*(0.96-brightGuard)+vec3(0.018, 0.018, 0.020), vec3(0.0), vec3(1.0))
+	frostBase := clamp(vib*0.76+vec3(0.098, 0.098, 0.104), vec3(0.0), vec3(1.0))
+	smokedTint := vec3(0.082, 0.082, 0.088)
 	tintWeight := clamp(mix(0.05, 0.16, Frost)+Tint*mix(0.83, 0.75, Frost), 0.05, 0.92)
 
-	roamRGB := mix(mix(clearBase, frostBase, Frost), smokedTint, tintWeight) + vec3(0.92, 0.96, 1.0)*(domeSheen+meniscus+caustic)
+	roamRGB := mix(mix(clearBase, frostBase, Frost), smokedTint, tintWeight) + vec3(0.96, 0.96, 0.98)*(domeSheen+meniscus+caustic)
 	roamA := 1.0
 
 	var glassRGB vec3
 	var alpha float
 	if isAcrylic {
-		acrBase := mix(vec3(0.145, 0.168, 0.220), vec3(0.125, 0.144, 0.188), Frost)
-		acrRGB := mix(acrBase, smokedTint, Tint*0.65) + vec3(0.90, 0.96, 1.0)*(domeSheen+meniscus+caustic)
+		acrBase := mix(vec3(0.158, 0.158, 0.166), vec3(0.134, 0.134, 0.140), Frost)
+		acrRGB := mix(acrBase, smokedTint, Tint*0.65) + vec3(0.96, 0.96, 0.98)*(domeSheen+meniscus+caustic)
 		acrA := clamp(mix(0.18, 0.44, Frost)+Tint*mix(0.64, 0.46, Frost)+meniscus*0.52+outerRim*0.58, 0.0, 0.94)
 		glassRGB = mix(acrRGB, roamRGB, contentCov)
 		alpha = mix(acrA, roamA, solidCov)
@@ -138,7 +138,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	}
 
 	// Luminous top-lit specular glass crown rim arc
-	glassRGB = glassRGB + vec3(0.92, 0.97, 1.0)*outerRim
+	glassRGB = glassRGB + vec3(0.96, 0.96, 0.98)*outerRim
 	if Active > 0.5 {
 		crown := smoothstep(26.0, 0.0, abs(dx)) * smoothstep(3.0, 0.0, inDist) * 0.22
 		glassRGB = glassRGB + vec3(0.22, 0.74, 0.98)*crown
@@ -302,18 +302,18 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 		// Gentle highlight guard over blazing white clouds so crisp white icons stay readable even at 0% Tint
 		brightGuard := smoothstep(0.66, 0.98, luma) * (0.20 * (1.0 - Tint*0.65) * (1.0 - Frost*0.4))
-		clearTrans := clamp(vib*(0.97-brightGuard)+vec3(0.014, 0.018, 0.026), vec3(0.0), vec3(1.0)) * (1.0 - innerDepth)
-		frostTrans := clamp(vib*0.76+vec3(0.095, 0.108, 0.138), vec3(0.0), vec3(1.0))
+		clearTrans := clamp(vib*(0.97-brightGuard)+vec3(0.016, 0.016, 0.018), vec3(0.0), vec3(1.0)) * (1.0 - innerDepth)
+		frostTrans := clamp(vib*0.76+vec3(0.100, 0.100, 0.106), vec3(0.0), vec3(1.0))
 		baseTrans := mix(clearTrans, frostTrans, Frost)
 
-		smokedTint := vec3(0.068, 0.080, 0.110)
+		smokedTint := vec3(0.080, 0.080, 0.086)
 		tintWeight := clamp(mix(0.04, 0.16, Frost)+Tint*mix(0.84, 0.76, Frost), 0.04, 0.92)
-		overPhotoRGB := mix(baseTrans, smokedTint, tintWeight) + vec3(0.026)*Hover + vec3(0.93, 0.97, 1.0)*(domeSheen+meniscus)
+		overPhotoRGB := mix(baseTrans, smokedTint, tintWeight) + vec3(0.026)*Hover + vec3(0.96, 0.96, 0.98)*(domeSheen+meniscus)
 		overPhotoA := 1.0
 
 		if Mode < 0.5 || (Mode > 1.5 && HasAcrylic > 0.5) {
-			acrBase := mix(vec3(0.145, 0.168, 0.220), vec3(0.125, 0.144, 0.188), Frost)
-			acrRGB := mix(acrBase, smokedTint, Tint*0.65) + vec3(0.028)*Hover + vec3(0.92, 0.96, 1.0)*(domeSheen+meniscus)
+			acrBase := mix(vec3(0.158, 0.158, 0.166), vec3(0.134, 0.134, 0.140), Frost)
+			acrRGB := mix(acrBase, smokedTint, Tint*0.65) + vec3(0.028)*Hover + vec3(0.96, 0.96, 0.98)*(domeSheen+meniscus)
 			acrAlpha := clamp(mix(0.16, 0.42, Frost)+Tint*mix(0.66, 0.48, Frost)+0.05*Hover+meniscus*0.58+rim*0.62, 0.0, 0.95)
 			glassRGB = mix(acrRGB, overPhotoRGB, contentCov)
 			alpha = mix(acrAlpha, overPhotoA, solidCov)
@@ -324,15 +324,15 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	} else if Mode < 4.5 {
 		// Floating Context Menus, Zoom Popover, Command Palette & Minimap:
 		vib := clamp(mix(vec3(luma), photoRGB, 1.24), vec3(0.0), vec3(1.0))
-		clearMenu := clamp(vib*0.78+vec3(0.032, 0.038, 0.054), vec3(0.0), vec3(1.0))
-		frostMenu := clamp(vib*0.64+vec3(0.082, 0.094, 0.122), vec3(0.0), vec3(1.0))
+		clearMenu := clamp(vib*0.78+vec3(0.036, 0.036, 0.040), vec3(0.0), vec3(1.0))
+		frostMenu := clamp(vib*0.64+vec3(0.090, 0.090, 0.096), vec3(0.0), vec3(1.0))
 		menuBase := mix(clearMenu, frostMenu, Frost)
 		menuTint := clamp(mix(0.34, 0.46, Frost)+Tint*0.50, 0.30, 0.94)
-		overPhotoRGB := mix(menuBase, vec3(0.072, 0.084, 0.114), menuTint) + vec3(0.92, 0.96, 1.0)*(domeSheen*0.72+meniscus*0.65)
+		overPhotoRGB := mix(menuBase, vec3(0.084, 0.084, 0.090), menuTint) + vec3(0.96, 0.96, 0.98)*(domeSheen*0.72+meniscus*0.65)
 		overPhotoA := 1.0
 
 		if Mode < 3.5 {
-			overAcrRGB := mix(vec3(0.125, 0.142, 0.184), vec3(0.075, 0.086, 0.116), Tint*0.60) + vec3(0.90, 0.95, 1.0)*(domeSheen*0.76+meniscus*0.65)
+			overAcrRGB := mix(vec3(0.136, 0.136, 0.144), vec3(0.086, 0.086, 0.092), Tint*0.60) + vec3(0.96, 0.96, 0.98)*(domeSheen*0.76+meniscus*0.65)
 			overAcrA := clamp(mix(0.52, 0.72, Frost)+Tint*0.32+meniscus*0.28+rim*0.38, 0.0, 0.95)
 			glassRGB = mix(overAcrRGB, overPhotoRGB, contentCov)
 			alpha = mix(overAcrA, overPhotoA, solidCov)
@@ -348,13 +348,13 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 		// 1. Left Rail Material
 		vibRail := clamp(mix(vec3(luma), photoRGB, 1.24), vec3(0.0), vec3(1.0))
-		railClear := clamp(vibRail*0.84+vec3(0.028, 0.034, 0.048), vec3(0.0), vec3(1.0))
-		railFrost := clamp(vibRail*0.68+vec3(0.088, 0.100, 0.130), vec3(0.0), vec3(1.0))
+		railClear := clamp(vibRail*0.84+vec3(0.032, 0.032, 0.036), vec3(0.0), vec3(1.0))
+		railFrost := clamp(vibRail*0.68+vec3(0.094, 0.094, 0.100), vec3(0.0), vec3(1.0))
 		railTintW := clamp(mix(0.42, 0.56, Frost)+Tint*0.44, 0.38, 0.94)
-		railPhotoRGB := mix(mix(railClear, railFrost, Frost), vec3(0.075, 0.088, 0.118), railTintW) + vec3(0.92, 0.96, 1.0)*(domeSheen*0.68+meniscus*0.60)
+		railPhotoRGB := mix(mix(railClear, railFrost, Frost), vec3(0.086, 0.086, 0.092), railTintW) + vec3(0.96, 0.96, 0.98)*(domeSheen*0.68+meniscus*0.60)
 		railPhotoA := 1.0
 
-		railAcrRGB := mix(vec3(0.128, 0.146, 0.188), vec3(0.078, 0.090, 0.120), Tint*0.58) + vec3(0.90, 0.95, 1.0)*(domeSheen*0.72+meniscus*0.60)
+		railAcrRGB := mix(vec3(0.140, 0.140, 0.148), vec3(0.088, 0.088, 0.094), Tint*0.58) + vec3(0.96, 0.96, 0.98)*(domeSheen*0.72+meniscus*0.60)
 		railAcrA := clamp(mix(0.48, 0.68, Frost)+Tint*0.34+meniscus*0.26+rim*0.34, 0.0, 0.94)
 		railRGB := mix(railAcrRGB, railPhotoRGB, contentCov)
 		railA := mix(railAcrA, railPhotoA, solidCov)
@@ -366,8 +366,8 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		// 2. Right Content Velvet Material (tone-mapped luminance clamp + subtle ambient color)
 		targetL := 0.112 + 0.042*(1.0-pow(max(1.0-luma, 0.0), 1.8))
 		chroma := clamp(photoRGB-vec3(luma), vec3(-0.35), vec3(0.35))
-		velvetRGB := clamp(vec3(targetL)+chroma*mix(0.18, 0.09, Tint)+vec3(0.006, 0.010, 0.018), vec3(0.095), vec3(0.195))
-		velvetRGB = velvetRGB + vec3(0.90, 0.95, 1.0)*(domeSheen*0.24+meniscus*0.26)
+		velvetRGB := clamp(vec3(targetL)+chroma*mix(0.18, 0.09, Tint)+vec3(0.008, 0.008, 0.010), vec3(0.102), vec3(0.195))
+		velvetRGB = velvetRGB + vec3(0.96, 0.96, 0.98)*(domeSheen*0.24+meniscus*0.26)
 		velvetA := 0.97
 		if HasAcrylic > 0.5 {
 			velvetA = mix(clamp(mix(0.84, 0.93, Frost)+Tint*0.08, 0.84, 0.96), 0.97, solidCov)
@@ -380,7 +380,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		glassRGB = mix(glassRGB, glassRGB+vec3(0.065), seam*0.65)
 	}
 
-	rimCol := mix(vec3(0.93, 0.97, 1.0), vec3(0.32, 0.78, 0.99), Accent)
+	rimCol := mix(vec3(0.96, 0.96, 0.98), vec3(0.32, 0.78, 0.99), Accent)
 	rimBrightness := mix(0.82, 1.0, max(Hover, Contrast))
 	glassRGB = glassRGB + rimCol*(rim*rimBrightness*(1.0+0.35*Accent))
 	if Accent > 0.5 {
@@ -410,8 +410,8 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		c0 = vec3(0.976, 0.980, 0.988)
 		c1 = vec3(0.878, 0.894, 0.918)
 	} else {
-		c0 = vec3(0.132, 0.144, 0.174)
-		c1 = vec3(0.180, 0.196, 0.234)
+		c0 = vec3(0.130, 0.130, 0.140)
+		c1 = vec3(0.169, 0.169, 0.184)
 	}
 	col := mix(c0, c1, step(0.5, odd))
 	return vec4(col, 1.0)

@@ -22,7 +22,7 @@ var getBrandIconBitmap = sync.OnceValue(func() *myui.Bitmap {
 	return bmp
 })
 
-// getWelcomeAmbientBitmap caches the low-resolution Welcome wash for bilinear upscaling.
+// getWelcomeAmbientBitmap caches the serene Apple studio Welcome wash for bilinear upscaling.
 var getWelcomeAmbientBitmap = sync.OnceValue(func() *myui.Bitmap {
 	const w, h = 64, 40
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
@@ -44,25 +44,56 @@ var getWelcomeAmbientBitmap = sync.OnceValue(func() *myui.Bitmap {
 		for x := 0; x < w; x++ {
 			u := (float64(x) + 0.5) / w
 			nx := 2*u - 1
-			ice := gaussian(u, v, 0.27, 0.26, 0.32, 0.34)
-			indigo := gaussian(u, v, 0.79, 0.74, 0.29, 0.37)
-			vig := 1.0 - 0.22*math.Min((nx*nx+ny*ny)*0.58, 1.0)
+			dome := gaussian(u, v, 0.48, 0.36, 0.44, 0.42)
+			silver := gaussian(u, v, 0.72, 0.68, 0.38, 0.42)
+			vig := 1.0 - 0.18*math.Min((nx*nx+ny*ny)*0.55, 1.0)
 
 			// Offset quantization by less than half a channel step to soften banding.
 			d := (bayer[y%4][x%4] + 0.5) / 16
 			o := x * 4
-			row[o+0] = uint8((18+20*ice+12*indigo)*vig + d)
-			row[o+1] = uint8((22+43*ice+9*indigo)*vig + d)
-			row[o+2] = uint8((34+55*ice+27*indigo)*vig + d)
+			row[o+0] = uint8((18+15*dome+9*silver)*vig + d)
+			row[o+1] = uint8((18+17*dome+8*silver)*vig + d)
+			row[o+2] = uint8((20+21*dome+12*silver)*vig + d)
 			row[o+3] = 255
 		}
 	}
 	return myui.NewBitmap(out)
 })
 
-// WarmWelcomeBackdrop precomputes the static Welcome wash during window creation.
+// getDarkroomMatteBitmap caches the Bayer-dithered achromatic neutral studio darkroom wash.
+var getDarkroomMatteBitmap = sync.OnceValue(func() *myui.Bitmap {
+	const w, h = 64, 40
+	out := image.NewRGBA(image.Rect(0, 0, w, h))
+
+	bayer := [4][4]float64{
+		{0, 8, 2, 10},
+		{12, 4, 14, 6},
+		{3, 11, 1, 9},
+		{15, 7, 13, 5},
+	}
+	for y := 0; y < h; y++ {
+		v := (float64(y) + 0.5) / h
+		dy := (v - 0.46) / 0.52
+		row := out.Pix[y*out.Stride:]
+		for x := 0; x < w; x++ {
+			u := (float64(x) + 0.5) / w
+			dx := (u - 0.50) / 0.54
+			glow := math.Exp(-0.5 * (dx*dx + dy*dy))
+			d := (bayer[y%4][x%4] + 0.5) / 16
+			o := x * 4
+			row[o+0] = uint8(20 + 7*glow + d)
+			row[o+1] = uint8(20 + 7*glow + d)
+			row[o+2] = uint8(22 + 8*glow + d)
+			row[o+3] = 255
+		}
+	}
+	return myui.NewBitmap(out)
+})
+
+// WarmWelcomeBackdrop precomputes the static Welcome & Studio Matte washes during window creation.
 func WarmWelcomeBackdrop() {
 	_ = getWelcomeAmbientBitmap()
+	_ = getDarkroomMatteBitmap()
 }
 
 // StageState stores ephemeral pointer gesture state, ambient aura cache, & post-upload pixel release.
@@ -78,14 +109,78 @@ type StageState struct {
 	loadingPath  string
 	loadingSince time.Time
 
-	ambientPath string
-	ambientBmp  *myui.Bitmap
-	gridVals    *uiShaderValues
+	ambientPath      string
+	ambientBmp       *myui.Bitmap
+	prevAmbientBmp   *myui.Bitmap
+	ambientFadeStart time.Time
+	gridVals         *uiShaderValues
 }
 
-// ensureAmbientAura builds and caches a silky 48x48 blurred, color-boosted, vignetted ambient aura
-// bitmap sampled from the active image's thumbnail (stack-allocated O(1)-per-pixel running-sum blur, <30us).
-func (s *StageState) ensureAmbientAura(path string, thumb *image.NRGBA) *myui.Bitmap {
+const ambientFadeDuration = 260 * time.Millisecond
+
+func clamp01F64(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func ambientSRGBToLinear(u uint8) float64 {
+	v := float64(u) / 255.0
+	if v <= 0.04045 {
+		return v / 12.92
+	}
+	return math.Pow((v+0.055)/1.055, 2.4)
+}
+
+func ambientLinearToSRGBFloat(v float64) float64 {
+	if v <= 0 {
+		return 0
+	}
+	if v >= 1 {
+		return 1
+	}
+	if v <= 0.0031308 {
+		return 12.92 * v
+	}
+	return 1.055*math.Pow(v, 1.0/2.4) - 0.055
+}
+
+func ambientLinearRGBToOklab(r, g, b float64) (L, A, B float64) {
+	l := 0.4122214708*r + 0.5363325363*g + 0.0514459929*b
+	m := 0.2119034982*r + 0.6806995451*g + 0.1073969566*b
+	s := 0.0883024619*r + 0.2817188376*g + 0.6299787005*b
+
+	l_ := math.Cbrt(math.Max(l, 0))
+	m_ := math.Cbrt(math.Max(m, 0))
+	s_ := math.Cbrt(math.Max(s, 0))
+
+	return 0.2104542553*l_ + 0.7936177850*m_ - 0.0040720468*s_,
+		1.9779984951*l_ - 2.4285922050*m_ + 0.4505937099*s_,
+		0.0259040371*l_ + 0.7827717662*m_ - 0.8086757660*s_
+}
+
+func ambientOklabToLinearRGB(L, A, B float64) (r, g, b float64) {
+	l_ := L + 0.3963377774*A + 0.2158037573*B
+	m_ := L - 0.1055613458*A - 0.0638541728*B
+	s_ := L - 0.0894841775*A - 1.2914855480*B
+
+	l := l_ * l_ * l_
+	m := m_ * m_ * m_
+	s := s_ * s_ * s_
+
+	r = +4.0767416621*l - 3.3077115913*m + 0.2309699292*s
+	g = -1.2684380046*l + 2.6097574011*m - 0.3413193965*s
+	b = -0.0041960863*l - 0.7034186147*m + 1.7076147010*s
+	return r, g, b
+}
+
+// ensureAmbientAura builds and caches a smooth Oklab-clamped 32x32 atmospheric aura
+// bitmap sampled in linear light from the active image's thumbnail, with 260ms crossfade tracking.
+func (s *StageState) ensureAmbientAura(now time.Time, path string, thumb *image.NRGBA) *myui.Bitmap {
 	if path == "" || thumb == nil {
 		return nil
 	}
@@ -98,10 +193,11 @@ func (s *StageState) ensureAmbientAura(path string, thumb *image.NRGBA) *myui.Bi
 		return nil
 	}
 
-	const N = 48
-	const rad = 6
+	const N = 32
+	const rad = 8
 	const invWin = float32(1.0 / float64(2*rad+1))
 	var buf, tmp [N * N][3]float32
+	var sumR, sumG, sumB float64
 
 	const inv255 = float32(1.0 / 255.0)
 	for y := 0; y < N; y++ {
@@ -112,17 +208,22 @@ func (s *StageState) ensureAmbientAura(path string, thumb *image.NRGBA) *myui.Bi
 			sx := tb.Min.X + (x*tw)/N
 			off := rowOff + (sx-tb.Min.X)*4
 			a := float32(thumb.Pix[off+3]) * inv255
-			k := inv255 * a
-			buf[base+x] = [3]float32{
-				float32(thumb.Pix[off+0]) * k,
-				float32(thumb.Pix[off+1]) * k,
-				float32(thumb.Pix[off+2]) * k,
-			}
+			invA := 1.0 - a
+			lr := float32(ambientSRGBToLinear(thumb.Pix[off+0]))*a + 0.02*invA
+			lg := float32(ambientSRGBToLinear(thumb.Pix[off+1]))*a + 0.02*invA
+			lb := float32(ambientSRGBToLinear(thumb.Pix[off+2]))*a + 0.02*invA
+			buf[base+x] = [3]float32{lr, lg, lb}
+			sumR += float64(lr)
+			sumG += float64(lg)
+			sumB += float64(lb)
 		}
 	}
+	meanR := sumR / float64(N*N)
+	meanG := sumG / float64(N*N)
+	meanB := sumB / float64(N*N)
 
-	// 3-pass separable O(1)-per-pixel running-sum box blur (radius = 6 on 48x48 grid)
-	for pass := 0; pass < 3; pass++ {
+	// 4-pass separable O(1)-per-pixel running-sum box blur (radius = 8 on 32x32 linear grid)
+	for pass := 0; pass < 4; pass++ {
 		for y := 0; y < N; y++ {
 			row := y * N
 			var sr, sg, sb float32
@@ -162,6 +263,12 @@ func (s *StageState) ensureAmbientAura(path string, thumb *image.NRGBA) *myui.Bi
 		}
 	}
 
+	bayer := [4][4]float64{
+		{0, 8, 2, 10},
+		{12, 4, 14, 6},
+		{3, 11, 1, 9},
+		{15, 7, 13, 5},
+	}
 	out := image.NewRGBA(image.Rect(0, 0, N, N))
 	for y := 0; y < N; y++ {
 		ny := (float64(y)+0.5)/float64(N)*2.0 - 1.0
@@ -171,64 +278,120 @@ func (s *StageState) ensureAmbientAura(path string, thumb *image.NRGBA) *myui.Bi
 		for x := 0; x < N; x++ {
 			nx := (float64(x)+0.5)/float64(N)*2.0 - 1.0
 			c := buf[base+x]
-			r, g, b := float64(c[0]), float64(c[1]), float64(c[2])
-			luma := 0.2126*r + 0.7152*g + 0.0722*b
-			r = luma + (r-luma)*1.40
-			g = luma + (g-luma)*1.40
-			b = luma + (b-luma)*1.40
-			if luma < 0.035 {
-				r, g, b = 0.085, 0.098, 0.132
-			} else {
-				targetL := 0.105 + 0.255*(1.0-math.Pow(math.Max(1.0-luma, 0.0), 1.4))
-				scale := (targetL / luma) * 0.78
-				r = r*scale + 0.028
-				g = g*scale + 0.032
-				b = b*scale + 0.044
+			// Cohesive whole-window blend: 72% wide diffused local + 28% global scene mean
+			lr := float64(c[0])*0.72 + meanR*0.28
+			lg := float64(c[1])*0.72 + meanG*0.28
+			lb := float64(c[2])*0.72 + meanB*0.28
+
+			L, a, b := ambientLinearRGBToOklab(lr, lg, lb)
+			C := math.Hypot(a, b)
+			oliveW := 0.0
+			theta := math.Atan2(b, a)
+			if theta >= 1.08 && theta <= 2.52 {
+				oliveW = math.Max(0.0, math.Cos((theta-1.80)*2.2))
 			}
-			vig := 1.0 - 0.22*math.Min((nx*nx+ny2)*0.58, 1.0)
-			r = math.Min(math.Max(r*vig, 0.04), 0.48)
-			g = math.Min(math.Max(g*vig, 0.04), 0.48)
-			b = math.Min(math.Max(b*vig, 0.05), 0.52)
+			lOut := 0.205 + 0.090*math.Pow(clamp01F64(L), 0.85)
+			lOut *= 1.0 - 0.13*math.Min((nx*nx+ny2)*0.55, 1.0)
+
+			maxC := lOut * 0.165 * (1.0 - 0.22*oliveW)
+			var aOut, bOut float64
+			if C > 1e-6 && maxC > 1e-6 {
+				cOut := maxC * math.Tanh(C*1.25/maxC)
+				scale := cOut / C
+				aOut = a * scale
+				bOut = b * scale
+			}
+
+			or, og, ob := ambientOklabToLinearRGB(lOut, aOut, bOut)
+			grayLin := lOut * lOut * lOut
+			minLin := grayLin * 0.32
+			minCh := math.Min(or, math.Min(og, ob))
+			if minCh < minLin && grayLin > minCh {
+				k := (grayLin - minLin) / (grayLin - minCh)
+				or = grayLin + (or-grayLin)*k
+				og = grayLin + (og-grayLin)*k
+				ob = grayLin + (ob-grayLin)*k
+			}
+			d := (bayer[y%4][x%4] + 0.5) / 16.0
+			r8 := clamp01F64((ambientLinearToSRGBFloat(or)*255.0 + d) / 255.0)
+			g8 := clamp01F64((ambientLinearToSRGBFloat(og)*255.0 + d) / 255.0)
+			b8 := clamp01F64((ambientLinearToSRGBFloat(ob)*255.0 + d) / 255.0)
 
 			po := x * 4
-			row[po+0] = uint8(r*255.0 + 0.5)
-			row[po+1] = uint8(g*255.0 + 0.5)
-			row[po+2] = uint8(b*255.0 + 0.5)
+			row[po+0] = uint8(r8 * 255.0)
+			row[po+1] = uint8(g8 * 255.0)
+			row[po+2] = uint8(b8 * 255.0)
 			row[po+3] = 255
 		}
 	}
 
+	bmp := myui.NewBitmap(out)
+	if s.ambientBmp != nil && s.ambientPath != "" && s.ambientPath != path {
+		s.prevAmbientBmp = s.ambientBmp
+		s.ambientFadeStart = now
+	} else if s.ambientBmp == nil {
+		s.prevAmbientBmp = nil
+		s.ambientFadeStart = time.Time{}
+	}
 	s.ambientPath = path
-	s.ambientBmp = myui.NewBitmap(out)
+	s.ambientBmp = bmp
 	return s.ambientBmp
 }
 
+func (s *StageState) drawAmbientWithCrossfade(p *myui.Painter, r myui.Rect, curBmp *myui.Bitmap) {
+	if curBmp == nil {
+		return
+	}
+	if s.prevAmbientBmp != nil && s.prevAmbientBmp != curBmp && !s.ambientFadeStart.IsZero() {
+		elapsed := p.Now().Sub(s.ambientFadeStart)
+		if elapsed < 0 {
+			elapsed = 0
+		}
+		if elapsed < ambientFadeDuration {
+			t := clamp01F64(float64(elapsed) / float64(ambientFadeDuration))
+			inv := 1.0 - t
+			ease := float32(1.0 - inv*inv*inv)
+			p.Image(s.prevAmbientBmp, r, myui.FillBox)
+			if ease > 0.001 {
+				p.ImageRegion(curBmp, myui.Rect{}, r, myui.ImageOptions{
+					Tint: myui.RGBA(255, 255, 255, ease),
+				})
+			}
+			p.AnimationFrame()
+			return
+		}
+		s.prevAmbientBmp = nil
+	}
+	p.Image(curBmp, r, myui.FillBox)
+}
+
 func (a *AppUI) drawStageBackdropForm(p *myui.Painter, r myui.Rect, asset *decoder.Asset) {
-	if a.hasOSAcrylic {
+	if a.hasOSMaterial || a.pureCanvasOpaque {
 		return
 	}
 	switch a.State.BgStyle {
 	case app.BgAmbient:
 		if a.State.HasImage() {
+			now := p.Now()
 			// 1. Active image's own thumbnail (zero I/O)
 			if asset != nil && asset.Thumb != nil {
-				if aura := a.stage.ensureAmbientAura(asset.Path, asset.Thumb); aura != nil {
-					p.Image(aura, r, myui.FillBox)
+				if aura := a.stage.ensureAmbientAura(now, asset.Path, asset.Thumb); aura != nil {
+					a.stage.drawAmbientWithCrossfade(p, r, aura)
 					return
 				}
 			}
 			// 2. Filmstrip thumbnail for the newly selected image if already cached (instant color transition!)
 			if cur := a.State.Playlist.Current(); cur != "" && a.thumbStore != nil {
 				if thumb := a.thumbStore.Image(cur); thumb != nil {
-					if aura := a.stage.ensureAmbientAura(cur, thumb); aura != nil {
-						p.Image(aura, r, myui.FillBox)
+					if aura := a.stage.ensureAmbientAura(now, cur, thumb); aura != nil {
+						a.stage.drawAmbientWithCrossfade(p, r, aura)
 						return
 					}
 				}
 			}
 			// 3. Hold previous photo's ambient aura while the next photo decodes — never flash Welcome backdrop!
 			if a.stage.ambientBmp != nil {
-				p.Image(a.stage.ambientBmp, r, myui.FillBox)
+				a.stage.drawAmbientWithCrossfade(p, r, a.stage.ambientBmp)
 				return
 			}
 			// 4. First photo still decoding on direct open: calm neutral darkroom base
@@ -238,14 +401,12 @@ func (a *AppUI) drawStageBackdropForm(p *myui.Painter, r myui.Rect, asset *decod
 		// Release the cached photo aura when returning to the Welcome screen.
 		a.stage.ambientPath = ""
 		a.stage.ambientBmp = nil
+		a.stage.prevAmbientBmp = nil
+		a.stage.ambientFadeStart = time.Time{}
 		p.Image(getWelcomeAmbientBitmap(), r, myui.FillBox)
 		return
 	case app.BgDarkroom:
-		p.FillGradient(r, myui.LinearGradient{
-			Angle: 165,
-			From:  myui.Hex("#21242B"),
-			To:    myui.Hex("#15171D"),
-		}, 0)
+		p.Image(getDarkroomMatteBitmap(), r, myui.FillBox)
 	}
 }
 
@@ -259,8 +420,8 @@ func (a *AppUI) drawInBoundsAlphaGrid(p *myui.Painter, dst myui.Rect) {
 		a.stage.drawAlphaGrid(p, dst, 10.0, lightVal)
 		return
 	}
-	c0 := myui.Hex("#22252D")
-	c1 := myui.Hex("#2E323D")
+	c0 := myui.Hex("#212124")
+	c1 := myui.Hex("#2B2B2F")
 	if light {
 		c0 = myui.Hex("#F9FAFC")
 		c1 = myui.Hex("#E0E4EA")
@@ -628,14 +789,17 @@ func (a *AppUI) buildCanvasSurface(
 		}
 
 		if !roaming && !st.PureCanvas {
-			p.Shadow(dst, 2, 0, 12, 32, 0, ColorPhotoShadow)
+			p.Shadow(dst, 1, 0, 6, 22, 0, ColorPhotoShadow)
 		}
 
 		if showAlphaGrid {
 			a.drawInBoundsAlphaGrid(p, dst)
 		}
 
-		frameRim := myui.RGBA(255, 255, 255, 0.08)
+		frameRim := myui.RGBA(255, 255, 255, 0.045)
+		if st.Settings.IncreaseContrast {
+			frameRim = myui.RGBA(255, 255, 255, 0.09)
+		}
 
 		drawContent := func() {
 			showClip := st.Mode == app.ModeQuickEdit && a.grader != nil && a.grader.ShowClip
@@ -868,8 +1032,8 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 				Enter:    &myui.Motion{Y: 8},
 			})
 		a.styleStagePill(bar, barRadius, false, false, false)
-		if st.BgStyle == app.BgAmbient && !st.Settings.ReduceTransparency {
-			bar.Shadow(0, 14, 44, 0, myui.RGBA(0, 0, 0, 0.26))
+		if !st.Settings.ReduceTransparency && (st.BgStyle == app.BgAmbient || st.BgStyle == app.BgDarkroom) {
+			bar.Shadow(0, 10, 32, 0, myui.RGBA(0, 0, 0, 0.22))
 		}
 
 		bar.Children(func() {
@@ -942,7 +1106,7 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 				hov := btn.Hovered()
 				bg := myui.RGBA(255, 255, 255, 0.075)
 				if st.Settings.ReduceTransparency {
-					bg = myui.Hex("#2A2E3B")
+					bg = myui.Hex("#2A2A2E")
 				}
 				icoCol := ColorTextSecondary
 				if st.Settings.IncreaseContrast {
@@ -951,7 +1115,7 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 				}
 				if hov {
 					if st.Settings.ReduceTransparency {
-						bg = myui.Hex("#353A4A")
+						bg = myui.Hex("#35353A")
 					} else {
 						bg = myui.RGBA(255, 255, 255, 0.15)
 					}

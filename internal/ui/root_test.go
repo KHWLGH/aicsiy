@@ -43,7 +43,7 @@ type fakeHost struct {
 	trashedPath      string
 	trashCount       int
 	fullscreen       bool
-	vibrancyEnabled  bool
+	backdrop         app.WindowBackdrop
 	associated       bool
 	spawnedWindows   int
 	lastSpawnedPath  string
@@ -90,9 +90,9 @@ func (f *fakeHost) TrashFile(path string) error {
 	f.trashCount++
 	return nil
 }
-func (f *fakeHost) ToggleFullScreen()        { f.fullscreen = !f.fullscreen }
-func (f *fakeHost) IsFullScreen() bool       { return f.fullscreen }
-func (f *fakeHost) SetVibrancyEnabled(v bool) { f.vibrancyEnabled = v }
+func (f *fakeHost) ToggleFullScreen()                    { f.fullscreen = !f.fullscreen }
+func (f *fakeHost) IsFullScreen() bool                   { return f.fullscreen }
+func (f *fakeHost) SetWindowBackdrop(m app.WindowBackdrop) { f.backdrop = m }
 func (f *fakeHost) IsFileAssociated() bool   { return f.associated }
 func (f *fakeHost) RegisterFileAssociations() error {
 	f.associated = true
@@ -493,22 +493,22 @@ func TestDarkAcrylicDefaultPasteClipboardAndSettingsCenter(t *testing.T) {
 	st.LoadUserSettings(cfgPath, []string{"zh-Hans-CN"})
 	uiApp := NewAppUI(st)
 
-	if st.BgStyle != app.BgDarkAcrylic || !host.vibrancyEnabled {
-		t.Fatalf("expected default BgDarkAcrylic with OS vibrancy enabled, got bg=%v vib=%v", st.BgStyle, host.vibrancyEnabled)
+	if st.BgStyle != app.BgMica || host.backdrop != app.BackdropMica {
+		t.Fatalf("expected default BgMica with BackdropMica enabled, got bg=%v backdrop=%v", st.BgStyle, host.backdrop)
 	}
 
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.Frame()
 
-	// Open Settings Center and verify Checkerboard is GONE & Dark Acrylic is present
+	// Open Settings Center and verify removed legacy styles are GONE & all 3 HIG canvas forms are present
 	if err := tt.Click("打开设置 (Ctrl+,)"); err != nil {
 		t.Fatalf("Click top-right Settings gear failed: %v", err)
 	}
 	tt.Frame()
-	if tt.HasText("透明棋盘格") || tt.HasText("画廊白卡") || tt.HasText("纯黑影院") {
-		t.Fatalf("Removed canvas styles (透明棋盘格 / 画廊白卡 / 纯黑影院) must not appear in Settings!")
+	if tt.HasText("透明棋盘格") || tt.HasText("画廊白卡") || tt.HasText("纯黑影院") || tt.HasText("暗色亚克力") || tt.HasText("亚克力浓淡") {
+		t.Fatalf("Removed canvas styles (透明棋盘格 / 画廊白卡 / 纯黑影院 / 暗色亚克力) must not appear in Settings!")
 	}
-	for _, want := range []string{"暗色亚克力", "氛围流光", "暗房柔灰", "透明区域棋盘格"} {
+	for _, want := range []string{"系统云母", "氛围流光", "暗房柔灰", "透明区域棋盘格"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Settings missing canvas option %q; got: %v", want, tt.Texts())
 		}
@@ -522,12 +522,19 @@ func TestDarkAcrylicDefaultPasteClipboardAndSettingsCenter(t *testing.T) {
 		tt.Advance(180 * time.Millisecond)
 		tt.Frame()
 	}
-	// Switch to Studio Matte (暗房柔灰) -> vibrancy disables live and persists!
+	// Switch to Studio Matte (暗房柔灰) -> backdrop disables live and persists!
 	if err := tt.Click("暗房柔灰"); err != nil {
 		t.Fatalf("Click 暗房柔灰 failed: %v", err)
 	}
-	if st.BgStyle != app.BgDarkroom || host.vibrancyEnabled {
-		t.Fatalf("expected BgDarkroom with vibrancy disabled, got bg=%v vib=%v", st.BgStyle, host.vibrancyEnabled)
+	if st.BgStyle != app.BgDarkroom || host.backdrop != app.BackdropNone {
+		t.Fatalf("expected BgDarkroom with BackdropNone, got bg=%v backdrop=%v", st.BgStyle, host.backdrop)
+	}
+	// Switch back to System Mica (系统云母) -> BackdropMica enables live!
+	if err := tt.Click("系统云母"); err != nil {
+		t.Fatalf("Click 系统云母 failed: %v", err)
+	}
+	if st.BgStyle != app.BgMica || host.backdrop != app.BackdropMica {
+		t.Fatalf("expected BgMica with BackdropMica, got bg=%v backdrop=%v", st.BgStyle, host.backdrop)
 	}
 
 	// Close Settings & press Ctrl+V to paste image directly from Windows clipboard!
@@ -1388,33 +1395,32 @@ func TestEightUXRefinementsAcrylicZoomPopoverUndoAndReopenGuard(t *testing.T) {
 	tt := myui.NewTester(uiApp.View, 1280, 820)
 	tt.Frame()
 
-	// 1. Unified Settings panel + live Acrylic Tint (亚克力浓淡) slider persistence
+	// 1. Unified Settings panel + live Liquid Glass Tint (着色浓度) slider persistence
 	st.SettingsOpen = true
-	st.SetBgStyle(app.BgDarkAcrylic)
 	tt.Frame()
-	if !tt.HasText("亚克力浓淡") {
-		t.Fatalf("Settings appearance pane missing 亚克力浓淡 slider; texts=%v", tt.Texts())
+	if !tt.HasText("着色浓度") {
+		t.Fatalf("Settings appearance pane missing 着色浓度 slider; texts=%v", tt.Texts())
 	}
-	lblRect, ok := tt.Find("亚克力浓淡")
+	lblRect, ok := tt.Find("着色浓度")
 	if !ok {
-		t.Fatalf("could not find 亚克力浓淡 label bounds")
+		t.Fatalf("could not find 着色浓度 label bounds")
 	}
-	valRect, ok := tt.Find("22%")
+	valRect, ok := tt.Find("24%")
 	if !ok {
-		t.Fatalf("could not find 22%% readout bounds next to 亚克力浓淡 slider")
+		t.Fatalf("could not find 24%% readout bounds next to 着色浓度 slider")
 	}
-	// Click inside the slider track (between label on left and 22% readout on right) toward ~75% of track
+	// Click inside the slider track (between label on left and 24% readout on right) toward ~75% of track
 	trackStart := lblRect.X + lblRect.W + 10
 	trackEnd := valRect.X - 10
 	clickX := trackStart + (trackEnd-trackStart)*0.75
 	tt.ClickAt(clickX, lblRect.Y+lblRect.H*0.5)
 	tt.Frame()
-	if !st.Settings.AcrylicCustomized || st.Settings.AcrylicOpacity == 22 {
-		t.Fatalf("expected dragging 亚克力浓淡 slider to update & customize AcrylicOpacity, got opacity=%d custom=%v", st.Settings.AcrylicOpacity, st.Settings.AcrylicCustomized)
+	if !st.Settings.GlassTintCustomized || st.Settings.GlassTint == 24 {
+		t.Fatalf("expected dragging 着色浓度 slider to update & customize GlassTint, got tint=%d custom=%v", st.Settings.GlassTint, st.Settings.GlassTintCustomized)
 	}
 	reloaded := app.LoadSettings(settingsPath)
-	if reloaded.AcrylicOpacity != st.Settings.AcrylicOpacity {
-		t.Fatalf("expected persisted AcrylicOpacity=%d, reloaded=%d", st.Settings.AcrylicOpacity, reloaded.AcrylicOpacity)
+	if reloaded.GlassTint != st.Settings.GlassTint {
+		t.Fatalf("expected persisted GlassTint=%d, reloaded=%d", st.Settings.GlassTint, reloaded.GlassTint)
 	}
 	st.SettingsOpen = false
 	tt.Frame()
@@ -2326,7 +2332,7 @@ func TestWelcomeIconSettingsAlignmentZeroOffsetZoomAndStreamlinedEditTabs(t *tes
 	if !okDlg {
 		t.Fatalf("could not locate Settings dialog")
 	}
-	for _, sec := range []string{"常规", "液态玻璃", "材质风格", "画布背景", "亚克力浓淡", "恢复默认设置"} {
+	for _, sec := range []string{"常规", "液态玻璃", "材质风格", "着色浓度", "画布背景", "系统云母", "恢复默认设置"} {
 		secRect, okSec := tt.Find(sec)
 		if !okSec {
 			t.Fatalf("Settings Appearance missing %q", sec)
@@ -2572,7 +2578,7 @@ func TestSymmetricWelcomeGnomeSettingsFiveCanvasStylesAndAlphaGrid(t *testing.T)
 	if !okDlg {
 		t.Fatalf("could not locate Settings dialog")
 	}
-	for _, want := range []string{"暗色亚克力", "氛围流光", "暗房柔灰", "透明区域棋盘格"} {
+	for _, want := range []string{"系统云母", "氛围流光", "暗房柔灰", "透明区域棋盘格"} {
 		r, ok := tt.Find(want)
 		if !ok {
 			t.Fatalf("Settings missing %q", want)
@@ -2613,7 +2619,7 @@ func TestSymmetricWelcomeGnomeSettingsFiveCanvasStylesAndAlphaGrid(t *testing.T)
 	wantOrder := []app.BgStyle{
 		app.BgAmbient,
 		app.BgDarkroom,
-		app.BgDarkAcrylic,
+		app.BgMica,
 	}
 	for _, wantBg := range wantOrder {
 		tt.Key(0, myui.KeyB)
@@ -2809,21 +2815,21 @@ func TestInspectDeleteRotationSessionCtrlWUnifiedUndoSettingsScrollAndEraserText
 	// 6. Settings slider scroll wheel (InputScroll) updates setting value
 	st.SettingsOpen = true
 	tt.Frame()
-	acrLblRect, ok := tt.Find(tr.SetAcrylicOpacityTitle)
+	tintLblRect, ok := tt.Find(tr.SetGlassTintSlider)
 	if !ok {
-		t.Fatalf("could not find settings slider label %q", tr.SetAcrylicOpacityTitle)
+		t.Fatalf("could not find settings slider label %q", tr.SetGlassTintSlider)
 	}
-	acrValRect, ok := tt.Find("22%")
+	tintValRect, ok := tt.Find("24%")
 	if !ok {
-		t.Fatalf("could not find 22%% readout next to %q", tr.SetAcrylicOpacityTitle)
+		t.Fatalf("could not find 24%% readout next to %q", tr.SetGlassTintSlider)
 	}
-	beforeAcr := st.Settings.AcrylicOpacity
-	sliderX := (acrLblRect.X + acrLblRect.W + acrValRect.X) * 0.5
-	sliderY := acrLblRect.Y + acrLblRect.H*0.5
+	beforeTint := st.Settings.GlassTint
+	sliderX := (tintLblRect.X + tintLblRect.W + tintValRect.X) * 0.5
+	sliderY := tintLblRect.Y + tintLblRect.H*0.5
 	tt.Scroll(sliderX, sliderY, 0, -24)
 	tt.Frame()
-	if st.Settings.AcrylicOpacity == beforeAcr {
-		t.Fatalf("expected InputScroll on Settings slider to update AcrylicOpacity from %d", beforeAcr)
+	if st.Settings.GlassTint == beforeTint {
+		t.Fatalf("expected InputScroll on Settings slider to update GlassTint from %d", beforeTint)
 	}
 }
 
@@ -3389,7 +3395,7 @@ func TestPolishFixesCursorsDiagonalsLayoutInspectorAndSVG(t *testing.T) {
 	st.Lang = i18n.LangZH
 	st.SidebarOpen = true
 	uiApp := NewAppUI(st)
-	uiApp.hasOSAcrylic = true
+	uiApp.hasOSMaterial = true
 
 	tt := myui.NewTester(uiApp.View, 1360, 860)
 	tt.SetDark(true)
@@ -3437,8 +3443,8 @@ func TestPolishFixesCursorsDiagonalsLayoutInspectorAndSVG(t *testing.T) {
 	if err := st.OpenPath(sunsetPath); err == nil {
 		waitReady(t, st)
 		st.BgStyle = app.BgAmbient
-		for range 4 {
-			tt.Advance(40 * time.Millisecond)
+		for range 8 {
+			tt.Advance(45 * time.Millisecond)
 			tt.Frame()
 		}
 		if ambImg := tt.Image(); ambImg != nil {
@@ -3452,7 +3458,7 @@ func TestPolishFixesCursorsDiagonalsLayoutInspectorAndSVG(t *testing.T) {
 		st.BgStyle = app.BgDarkroom
 		tt.Frame()
 		dumpShot(tt, "backdrop_darkroom.png")
-		st.BgStyle = app.BgDarkAcrylic
+		st.BgStyle = app.BgMica
 		_ = st.OpenPath(pefPath)
 		waitReady(t, st)
 		tt.Frame()
@@ -3661,7 +3667,7 @@ func TestSettingsAlignedSegmentedLayoutAndCustomizableShortcutsSync(t *testing.T
 	st.Lang = i18n.LangZH
 	st.Settings.Language = "zh-Hans"
 	uiApp := NewAppUI(st)
-	uiApp.hasOSAcrylic = true
+	uiApp.hasOSMaterial = true
 
 	const winW, winH = 1280, 820
 	tt := myui.NewTester(uiApp.View, winW, winH)

@@ -13,8 +13,8 @@ import (
 func TestSettingsPersistenceAndSanitize(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "aicsiy", "settings.json")
 	cfg := DefaultSettings()
-	if cfg.BgStyle != BgDarkAcrylic {
-		t.Fatalf("expected factory default BgDarkAcrylic, got %v", cfg.BgStyle)
+	if cfg.BgStyle != BgMica {
+		t.Fatalf("expected factory default BgMica, got %v", cfg.BgStyle)
 	}
 	cfg.Language = "zh-Hans"
 	cfg.BgStyle = BgAmbient
@@ -36,8 +36,8 @@ func TestSettingsPersistenceAndSanitize(t *testing.T) {
 		t.Fatalf("LoadSettings mismatch: got %+v, want %+v", got, cfg)
 	}
 
-	// Out-of-range BgStyle values (e.g. removed styles >= 3) must sanitize cleanly to BgDarkAcrylic (0)
-	for _, valid := range []BgStyle{BgDarkAcrylic, BgAmbient, BgDarkroom} {
+	// All 3 valid BgStyle values survive Sanitize, and out-of-range values (>= 3) sanitize cleanly to BgMica.
+	for _, valid := range []BgStyle{BgMica, BgDarkroom, BgAmbient} {
 		check := DefaultSettings()
 		check.BgStyle = valid
 		check.Sanitize()
@@ -47,56 +47,23 @@ func TestSettingsPersistenceAndSanitize(t *testing.T) {
 	}
 	legacy := Settings{BgStyle: BgStyle(3)}
 	legacy.Sanitize()
-	if legacy.BgStyle != BgDarkAcrylic {
-		t.Fatalf("expected out-of-range BgStyle(3) to sanitize to BgDarkAcrylic, got %v", legacy.BgStyle)
+	if legacy.BgStyle != BgMica {
+		t.Fatalf("expected out-of-range BgStyle(3) to sanitize to BgMica, got %v", legacy.BgStyle)
+	}
+
+	// Legacy settings.json with bg_style=0 migrates seamlessly to BgMica.
+	legacyZeroPath := filepath.Join(t.TempDir(), "legacy_zero.json")
+	if err := os.WriteFile(legacyZeroPath, []byte(`{"bg_style":0}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if loaded := LoadSettings(legacyZeroPath); loaded.BgStyle != BgMica {
+		t.Fatalf("expected legacy bg_style=0 to migrate to BgMica, got %v", loaded.BgStyle)
 	}
 
 	st := NewState(nil)
 	st.LoadUserSettings(p, []string{"en-US"})
 	if st.Lang != i18n.LangZH || st.BgStyle != BgAmbient || !st.Viewport.Pixelated {
 		t.Fatalf("ApplySettings did not propagate loaded settings: lang=%v bg=%v pix=%v", st.Lang, st.BgStyle, st.Viewport.Pixelated)
-	}
-}
-
-func TestAcrylicOpacityMigrationPersistenceAndClamp(t *testing.T) {
-	def := DefaultSettings()
-	if def.AcrylicOpacity != 22 {
-		t.Fatalf("expected DefaultSettings().AcrylicOpacity == 22, got %d", def.AcrylicOpacity)
-	}
-
-	// Legacy JSON without acrylic_opacity / acrylic_customized must migrate cleanly to 22
-	legacyPath := filepath.Join(t.TempDir(), "legacy.json")
-	if err := os.WriteFile(legacyPath, []byte(`{"language":"zh-Hans","bg_style":0}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	migrated := LoadSettings(legacyPath)
-	if migrated.AcrylicOpacity != 22 {
-		t.Fatalf("expected legacy JSON to migrate AcrylicOpacity to 22, got %d", migrated.AcrylicOpacity)
-	}
-
-	// Explicit 0% with AcrylicCustomized=true must persist and reload as 0%
-	zeroPath := filepath.Join(t.TempDir(), "zero.json")
-	cfg := DefaultSettings()
-	cfg.AcrylicOpacity = 0
-	cfg.AcrylicCustomized = true
-	if err := SaveSettings(zeroPath, cfg); err != nil {
-		t.Fatal(err)
-	}
-	gotZero := LoadSettings(zeroPath)
-	if gotZero.AcrylicOpacity != 0 || !gotZero.AcrylicCustomized {
-		t.Fatalf("expected explicit 0%% AcrylicOpacity to persist, got %+v", gotZero)
-	}
-
-	// Out-of-range values clamp cleanly to 0..85
-	hi := Settings{AcrylicOpacity: 120, AcrylicCustomized: true}
-	hi.Sanitize()
-	if hi.AcrylicOpacity != 85 {
-		t.Fatalf("expected high AcrylicOpacity clamped to 85, got %d", hi.AcrylicOpacity)
-	}
-	lo := Settings{AcrylicOpacity: -10, AcrylicCustomized: true}
-	lo.Sanitize()
-	if lo.AcrylicOpacity != 0 {
-		t.Fatalf("expected negative AcrylicOpacity clamped to 0, got %d", lo.AcrylicOpacity)
 	}
 }
 
@@ -175,10 +142,10 @@ func TestCustomColorsSanitizeAndPersist(t *testing.T) {
 
 func TestThreeCanvasFormsCycleAndAlphaGridMigration(t *testing.T) {
 	st := NewState(nil)
-	if st.BgStyle != BgDarkAcrylic {
-		t.Fatalf("expected initial BgDarkAcrylic, got %v", st.BgStyle)
+	if st.BgStyle != BgMica {
+		t.Fatalf("expected initial BgMica, got %v", st.BgStyle)
 	}
-	wantCycle := []BgStyle{BgAmbient, BgDarkroom, BgDarkAcrylic}
+	wantCycle := []BgStyle{BgAmbient, BgDarkroom, BgMica}
 	for i, want := range wantCycle {
 		st.CycleBgStyle()
 		if st.BgStyle != want {
