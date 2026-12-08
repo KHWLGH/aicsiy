@@ -7,14 +7,20 @@ import (
 )
 
 const (
-	windowControlsWidth = 108
-	topStripHeight      = 54
+	topBarTop           = float32(13) // 13 + 34/2 = 30.0 unified top chrome centerline
+	topBarHeight        = float32(34) // Calm, compact macOS Tahoe floating capsule height
+	topBarRadius        = topBarHeight * 0.5
+	topBarEdgeInset     = float32(12) // Harmonized outer window margin (aligned with floating sidebar)
+	topBarStageGap      = float32(14) // Clean breathing gutter between stage capsules and floating sidebar
+	topStripHeight      = float32(56) // Unified top drag strip & floating sidebar top horizon
+	windowControlsWidth = float32(102)
+	topControlsReserve  = float32(122) // windowControlsWidth(102) + rightInset(12) + 8px gap
 	chromeHideDelay     = 180 * time.Millisecond
 )
 
 // ChromeState tracks hover reveal strictly for Tab Pure Canvas mode.
-// In all normal modes (Welcome, Inspect, Quick Edit), the [ - | □ | × ] Liquid Glass
-// window controls remain 100% visible at full optical fidelity.
+// In all normal modes (Welcome, Inspect, Quick Edit, Annotate), the [ - | □ | × ] Liquid Glass
+// window controls remain 100% visible and optically consistent across sidebar-open and sidebar-closed states.
 type ChromeState struct {
 	lastHot time.Time
 	hot     bool
@@ -26,10 +32,10 @@ func (a *AppUI) buildWindowControls(c *myui.Context, topBarHovered, roaming bool
 	now := c.Now()
 
 	pill := myui.Row(c.Key("win-ctrl-pill")).
-		Absolute().Top(12).Right(14).
-		Height(36).Padding(4, 5).Gap(2).
+		Absolute().Top(topBarTop).Right(topBarEdgeInset).
+		Height(topBarHeight).Padding(3, 5).Gap(2).
 		AlignItems(myui.Center).
-		Radius(18)
+		Radius(topBarRadius)
 
 	isHotNow := topBarHovered || pill.Hovered()
 	if isHotNow {
@@ -57,31 +63,35 @@ func (a *AppUI) buildWindowControls(c *myui.Context, topBarHovered, roaming bool
 		pill.IgnoreInput(true)
 	}
 
-	// Apple HIG Layering Rule:
-	// - When floating over the stage (!st.SidebarOpen || st.PureCanvas), render as a translucent 3D Liquid Glass
-	//   capsule (refracting zoomed imagery when roaming, or letting OS Dark Acrylic breathe through otherwise).
-	// - When docked inside the already-frosted right sidebar header (st.SidebarOpen && !st.PureCanvas),
-	//   use a clean borderless matte container so we NEVER stack Glass-on-Glass.
-	// - Skip Liquid Glass backdrop capture completely when Pure Canvas has faded this pill to 0 opacity.
-	if (!st.SidebarOpen || st.PureCanvas) && (!st.PureCanvas || alpha >= 0.01) {
-		a.styleStagePill(pill, 18, roaming, false, false)
+	// Apple HIG Coherent Floating Chrome:
+	// Because the right sidebar floats inset below the unified top strip (Top >= topStripHeight),
+	// window controls ALWAYS float cleanly over the open window backdrop with zero Glass-on-Glass
+	// stacking and zero jarring material drop when toggling the sidebar.
+	// Skip Liquid Glass backdrop capture strictly when Pure Canvas has faded this pill to 0 opacity.
+	if !st.PureCanvas || alpha >= 0.01 {
+		a.styleStagePill(pill, topBarRadius, roaming && !st.SidebarOpen, false, false)
 	}
 
 	maximized := st.Host != nil && st.Host.IsMaximized()
 	tr := st.Strings()
+	// Concentric inner button radius: outerRadius(17) - verticalPadding(3) = 14.
+	const btnSize = float32(28)
+	const btnRadius = topBarRadius - 3
 
 	pill.Children(func() {
 		// Minimize
 		minBtn := myui.Box(c.Key("win-btn-min")).
-			Size(30, 28).Radius(14).Center().
+			Size(btnSize, btnSize).Radius(btnRadius).Center().
 			Cursor(myui.CursorPointer).
 			Tooltip(tr.WinMinimize).
 			Label(tr.WinMinimize)
+		minCol := ColorTextSecondary
 		if minBtn.Hovered() {
 			minBtn.Background(ColorPillHover)
+			minCol = ColorTextPrimary
 		}
 		minBtn.Children(func() {
-			myui.Icon(c, IconWinMin).Size(12.5, 12.5).TextColor(ColorTextPrimary)
+			myui.Icon(c, IconWinMin).Size(12, 12).TextColor(minCol)
 		})
 		if minBtn.Clicked() && st.Host != nil {
 			st.Host.Minimize()
@@ -95,16 +105,18 @@ func (a *AppUI) buildWindowControls(c *myui.Context, topBarHovered, roaming bool
 			maxTip = tr.WinRestore
 		}
 		maxBtn := myui.Box(c.Key("win-btn-max")).
-			Size(30, 28).Radius(14).Center().
+			Size(btnSize, btnSize).Radius(btnRadius).Center().
 			Cursor(myui.CursorPointer).
 			MaximizeButton().
 			Tooltip(maxTip).
 			Label(maxTip)
+		maxCol := ColorTextSecondary
 		if maxBtn.Hovered() {
 			maxBtn.Background(ColorPillHover)
+			maxCol = ColorTextPrimary
 		}
 		maxBtn.Children(func() {
-			myui.Icon(c, maxIcon).Size(12, 12).TextColor(ColorTextPrimary)
+			myui.Icon(c, maxIcon).Size(11.5, 11.5).TextColor(maxCol)
 		})
 		if maxBtn.Clicked() && st.Host != nil {
 			st.Host.ToggleMaximize()
@@ -112,17 +124,17 @@ func (a *AppUI) buildWindowControls(c *myui.Context, topBarHovered, roaming bool
 
 		// Close
 		closeBtn := myui.Box(c.Key("win-btn-close")).
-			Size(30, 28).Radius(14).Center().
+			Size(btnSize, btnSize).Radius(btnRadius).Center().
 			Cursor(myui.CursorPointer).
 			Tooltip(tr.WinClose).
 			Label(tr.WinClose)
-		closeColor := ColorTextPrimary
+		closeColor := ColorTextSecondary
 		if closeBtn.Hovered() {
 			closeBtn.Background(ColorDangerHover)
 			closeColor = myui.RGB(255, 255, 255)
 		}
 		closeBtn.Children(func() {
-			myui.Icon(c, IconWinClose).Size(12, 12).TextColor(closeColor)
+			myui.Icon(c, IconWinClose).Size(11.5, 11.5).TextColor(closeColor)
 		})
 		if closeBtn.Clicked() && st.Host != nil {
 			a.guardUnsavedBeforeSwitch(func() { st.Host.Close() })
