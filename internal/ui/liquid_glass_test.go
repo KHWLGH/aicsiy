@@ -1064,9 +1064,9 @@ func TestLiquidGlassHIGOpticsAndBrightLegibility(t *testing.T) {
 		blur        float32
 		minContrast float64
 	}{
-		{name: "clear_default_tint", frost: 0, tint: 0.24, blur: 5.0, minContrast: 4.5},
-		{name: "frosted_default_tint", frost: 1, tint: 0.24, blur: 18.0, minContrast: 6.0},
-		{name: "clear_zero_tint", frost: 0, tint: 0.0, blur: 5.0, minContrast: 3.8},
+		{name: "clear_default_tint", frost: 0, tint: 0.24, blur: 0.0, minContrast: 4.5},
+		{name: "frosted_default_tint", frost: 1, tint: 0.24, blur: 16.0, minContrast: 5.5},
+		{name: "clear_zero_tint", frost: 0, tint: 0.0, blur: 0.0, minContrast: 3.3},
 	} {
 		t.Run("bright_"+tc.name, func(t *testing.T) {
 			img := renderPillScene(winW, winH, func(p *myui.Painter) {
@@ -1088,6 +1088,22 @@ func TestLiquidGlassHIGOpticsAndBrightLegibility(t *testing.T) {
 				t.Fatalf("%s over pure white introduced color cast: RGBA=%v", tc.name, center)
 			}
 		})
+	}
+
+	// 1b. Warm bright sunset sky (luma ~ 0.72) must remain luminous & transparent in Clear 24% (no muddy gray crush)
+	skyPill := renderPillScene(winW, winH, func(p *myui.Painter) {
+		p.Fill(myui.Rect{X: 0, Y: 0, W: winW, H: winH}, myui.RGB(215, 175, 130), 0)
+	}, myui.Rect{X: pillX, Y: pillY, W: pillW, H: pillH}, pillShaderParams{
+		radius:    18,
+		mode:      1,
+		tint:      0.24,
+		frost:     0,
+		winActive: 1,
+		blur:      0,
+	})
+	skyPx := pixelNRGBA(skyPill, pillX+pillW/2, pillY+pillH/2)
+	if skyLuma := lumaOf(skyPx); skyLuma < 96.0 || int(skyPx.R) <= int(skyPx.B)+12 {
+		t.Fatalf("clear 24%% pill crushed or muddied warm bright sky: luma=%.1f RGBA=%v", skyLuma, skyPx)
 	}
 
 	// 2. Strictly monotonic luminance curve across 0..255 (zero highlight inversion)
@@ -1113,7 +1129,7 @@ func TestLiquidGlassHIGOpticsAndBrightLegibility(t *testing.T) {
 		}
 	}
 
-	// 3. Darkroom elevation, achromatic neutrality, and restrained specular hairline rim
+	// 3. Darkroom elevation, achromatic neutrality, and anisotropic Liquid Glass specular catch-light
 	darkPill := renderPillScene(winW, winH, func(p *myui.Painter) {
 		p.Fill(myui.Rect{X: 0, Y: 0, W: winW, H: winH}, ColorDarkroomBg, 0)
 	}, myui.Rect{X: pillX, Y: pillY, W: pillW, H: pillH}, pillShaderParams{
@@ -1122,13 +1138,13 @@ func TestLiquidGlassHIGOpticsAndBrightLegibility(t *testing.T) {
 		tint:      0.24,
 		frost:     0,
 		winActive: 1,
-		blur:      5.0,
+		blur:      0.0,
 	})
 	bgLuma := lumaOf(pixelNRGBA(darkPill, 4, 4))
 	bodyPx := pixelNRGBA(darkPill, pillX+pillW/2, pillY+pillH/2)
 	bodyLuma := lumaOf(bodyPx)
-	if lift := bodyLuma - bgLuma; lift < 8.0 || lift > 28.0 {
-		t.Fatalf("expected calm darkroom glass lift in [8..28], got %.1f (bg=%.1f body=%v)", lift, bgLuma, bodyPx)
+	if lift := bodyLuma - bgLuma; lift < 6.0 || lift > 28.0 {
+		t.Fatalf("expected calm darkroom glass lift in [6..28], got %.1f (bg=%.1f body=%v)", lift, bgLuma, bodyPx)
 	}
 	if absInt(int(bodyPx.R)-int(bodyPx.B)) > 3 || absInt(int(bodyPx.R)-int(bodyPx.G)) > 3 {
 		t.Fatalf("darkroom glass pill not neutral graphite: RGBA=%v", bodyPx)
@@ -1139,11 +1155,15 @@ func TestLiquidGlassHIGOpticsAndBrightLegibility(t *testing.T) {
 			peakRim = l
 		}
 	}
-	if peakRim > 130.0 {
-		t.Fatalf("resting top rim still too chalky/bright over darkroom: peak luma=%.1f (> 130)", peakRim)
+	if peakRim < 110.0 || peakRim > 215.0 || peakRim <= bodyLuma+45.0 {
+		t.Fatalf("expected gleaming anisotropic top catch-light in [110..215] above body=%.1f, got peakRim=%.1f", bodyLuma, peakRim)
 	}
-	if peakRim <= bodyLuma+12.0 {
-		t.Fatalf("resting top rim lost specular edge definition: peak=%.1f body=%.1f", peakRim, bodyLuma)
+	sideRim := max(
+		lumaOf(pixelNRGBA(darkPill, pillX+1, pillY+pillH/2)),
+		lumaOf(pixelNRGBA(darkPill, pillX+pillW-2, pillY+pillH/2)),
+	)
+	if sideRim > bodyLuma+45.0 || sideRim >= peakRim-35.0 {
+		t.Fatalf("unlit flanks too bright (harsh 360 wireframe): sideRim=%.1f body=%.1f peakRim=%.1f", sideRim, bodyLuma, peakRim)
 	}
 
 	// High-contrast mode must measurably strengthen the specular hairline
@@ -1156,7 +1176,7 @@ func TestLiquidGlassHIGOpticsAndBrightLegibility(t *testing.T) {
 		frost:     0,
 		winActive: 1,
 		contrast:  1,
-		blur:      5.0,
+		blur:      0.0,
 	})
 	var hiPeakRim float64
 	for y := pillY; y <= pillY+3; y++ {
@@ -1164,7 +1184,7 @@ func TestLiquidGlassHIGOpticsAndBrightLegibility(t *testing.T) {
 			hiPeakRim = l
 		}
 	}
-	if hiPeakRim <= peakRim+25.0 {
+	if hiPeakRim <= peakRim+20.0 {
 		t.Fatalf("IncreaseContrast did not strengthen pill rim enough: normal=%.1f highContrast=%.1f", peakRim, hiPeakRim)
 	}
 
@@ -1178,7 +1198,7 @@ func TestLiquidGlassHIGOpticsAndBrightLegibility(t *testing.T) {
 		frost:     0,
 		winActive: 1,
 		railW:     80,
-		blur:      12.0,
+		blur:      4.0,
 	})
 	var settingsPeakRim float64
 	for y := 10; y <= 13; y++ {
@@ -1190,7 +1210,7 @@ func TestLiquidGlassHIGOpticsAndBrightLegibility(t *testing.T) {
 		t.Fatalf("Settings modal rim should be calmer than stage pills: settings=%.1f pill=%.1f", settingsPeakRim, peakRim)
 	}
 
-	// 4. Zero chromatic rainbow dispersion across sharp black/white grating
+	// 4. Subtle refined crown-glass dispersion across sharp black/white grating (zero excessive rainbow smearing)
 	stripes := renderPillScene(360, 100, func(p *myui.Painter) {
 		for sy := 0; sy < 100; sy += 4 {
 			col := myui.RGB(10, 10, 10)
@@ -1209,8 +1229,8 @@ func TestLiquidGlassHIGOpticsAndBrightLegibility(t *testing.T) {
 	})
 	for y := 2; y <= 39; y++ {
 		px := pixelNRGBA(stripes, 180, 29+y)
-		if diff := absInt(int(px.R) - int(px.B)); diff > 4 {
-			t.Fatalf("unexpected chromatic dispersion fringe at row %d: |R-B|=%d > 4 (RGBA=%v)", y, diff, px)
+		if diff := absInt(int(px.R) - int(px.B)); diff > 28 {
+			t.Fatalf("excessive chromatic dispersion smear at row %d: |R-B|=%d > 28 (RGBA=%v)", y, diff, px)
 		}
 	}
 

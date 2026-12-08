@@ -24,19 +24,7 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-const (
-	DrawerExpandedWidth   = float32(300)
-	drawerCardRightInset  = topBarEdgeInset // 12 DIP — aligns flush with win-ctrl-pill right edge
-	drawerCardBottomInset = float32(12)
-	drawerCardRadius      = float32(16)
-)
-
-func drawerCardLeftInset(expandedDrawerW float32) float32 {
-	if expandedDrawerW < 268 {
-		return 4
-	}
-	return 6
-}
+const DrawerExpandedWidth = float32(300)
 
 func responsiveDrawerWidth(winW float32) float32 {
 	if winW >= 1040 {
@@ -46,13 +34,10 @@ func responsiveDrawerWidth(winW float32) float32 {
 }
 
 func drawerSidePadding(drawerW float32) float32 {
-	if drawerW < 236 {
-		return 10
-	}
 	if drawerW < 268 {
 		return 12
 	}
-	return 14
+	return 16
 }
 
 type imageSession struct {
@@ -1051,97 +1036,58 @@ func (a *AppUI) View(c *myui.Context) {
 			imgW, imgH, insets, topHovered, roaming = a.buildStage(c, stageW, winH)
 
 			if drawerW > 1 {
-				drawerSlot := myui.Row(c.Key("right-drawer")).
-					Width(drawerW).FillHeight().Shrink(0)
-				if drawerW < expandedDrawerW-0.5 {
-					drawerSlot.Clip()
-				}
-
-				leftInset := drawerCardLeftInset(expandedDrawerW)
-				cardW := max(expandedDrawerW-drawerCardRightInset-leftInset, 180)
-				cardInnerW := max(cardW-2, 180)
+				drawer := myui.Row(c.Key("right-drawer")).
+					Width(drawerW).FillHeight().Shrink(0).Clip()
 				frosted := st.Settings.GlassPreset == app.GlassFrosted
 				var innerTint myui.Color
-
-				borderCol := myui.RGBA(255, 255, 255, 0.095)
 				switch {
-				case st.Settings.IncreaseContrast:
-					borderCol = myui.RGBA(255, 255, 255, 0.26)
 				case st.Settings.ReduceTransparency:
-					borderCol = myui.RGBA(255, 255, 255, 0.14)
+					drawer.Background(myui.Hex("#1E1E20"))
+				case hasOSMaterial:
+					drawerAlpha := float32(0.36)
+					if frosted {
+						drawerAlpha = 0.48
+					}
+					drawer.Background(myui.RGBA(20, 20, 22, drawerAlpha))
+				case st.BgStyle == app.BgAmbient:
+					blurR := float32(20)
+					alpha := float32(0.34)
+					if frosted {
+						blurR = 28
+						alpha = 0.46
+					}
+					drawer.Material(glass.Blur{Radius: blurR})
+					innerTint = myui.RGBA(18, 18, 20, alpha)
+				default:
+					// Studio Matte ("暗房柔灰"): seamless neutral darkroom surface step
+					if frosted {
+						drawer.Material(glass.Blur{Radius: 16})
+						innerTint = myui.RGBA(26, 26, 28, 0.58)
+					} else {
+						drawer.Background(myui.RGBA(28, 28, 30, 0.62))
+					}
 				}
-				shadowAlpha := float32(0.30)
-				if hasOSMaterial {
-					shadowAlpha = 0.22
-				}
-
-				drawerSlot.Children(func() {
-					// Fixed outer width avoids expensive text/slider reflow squishing while drawerW animates!
-					myui.Column(c).Width(expandedDrawerW).FillHeight().MinHeight(0).Shrink(0).Children(func() {
-						// Unified transparent top drag band aligned with topBar & win-ctrl-pill (centerline Y=30)
-						drag := myui.Box(c.Key("drawer-top-drag")).Height(topStripHeight).FillWidth().Shrink(0).DragWindow()
+				drawer.Children(func() {
+					myui.Box(c).Width(1).FillHeight().Shrink(0).Background(ColorDrawerSep)
+					// Fixed inner width avoids expensive text/slider reflow squishing while drawerW animates!
+					innerCol := myui.Column(c).Width(expandedDrawerW - 1).FillHeight().MinHeight(0).Shrink(0)
+					if innerTint.A > 0 {
+						innerCol.Background(innerTint)
+					}
+					innerCol.Children(func() {
+						drag := myui.Box(c.Key("drawer-top-drag")).Height(52).FillWidth().Shrink(0).DragWindow()
 						if drag.Hovered() {
 							topHovered = true
 						}
 						if st.Mode == app.ModeInspect {
-							titleLead := leftInset + 1 + drawerSidePadding(cardInnerW)
-							drag.Padding(topBarTop, topControlsReserve, topStripHeight-topBarTop-topBarHeight, titleLead).Children(func() {
-								myui.Row(c).FillWidth().Height(topBarHeight).AlignItems(myui.Center).Children(func() {
+							drag.Padding(12, 120, 4, drawerSidePadding(expandedDrawerW)).Children(func() {
+								myui.Row(c).FillWidth().Height(36).AlignItems(myui.Center).Children(func() {
 									myui.Text(c, a.tr().InspectorTitle).FontSize(12.5).FontWeight(600).TextColor(ColorTextSecondary).NoWrap()
 								})
 							})
+							myui.Box(c).FillWidth().Height(1).Shrink(0).Background(ColorHairline)
 						}
-
-						// Apple HIG floating inset rounded sidebar card: canvas breathes naturally around all edges.
-						myui.Box(c.Key("right-drawer-inset")).
-							Grow(1).Shrink(1).MinHeight(0).FillWidth().
-							Padding(0, drawerCardRightInset, drawerCardBottomInset, leftInset).
-							Children(func() {
-								card := myui.Column(c.Key("right-drawer-card")).
-									Fill().MinHeight(0).
-									Radius(drawerCardRadius).Clip().
-									Border(1, borderCol).
-									Shadow(0, 8, 24, 0, myui.RGBA(0, 0, 0, shadowAlpha))
-								switch {
-								case st.Settings.ReduceTransparency:
-									card.Background(myui.Hex("#202023"))
-								case hasOSMaterial:
-									drawerAlpha := float32(0.62)
-									if frosted {
-										drawerAlpha = 0.72
-									}
-									card.Background(myui.RGBA(26, 26, 29, drawerAlpha))
-								case st.BgStyle == app.BgAmbient:
-									blurR := float32(20)
-									alpha := float32(0.62)
-									if frosted {
-										blurR = 28
-										alpha = 0.72
-									}
-									card.Material(glass.Blur{Radius: blurR})
-									innerTint = myui.RGBA(22, 22, 24, alpha)
-								default:
-									// Studio Matte ("暗房柔灰"): elevated neutral darkroom floating surface
-									if frosted {
-										card.Material(glass.Blur{Radius: 16})
-										innerTint = myui.RGBA(32, 32, 35, 0.86)
-									} else {
-										card.Background(myui.RGBA(33, 33, 36, 0.92))
-									}
-								}
-								card.Children(func() {
-									innerCol := myui.Column(c).Fill().MinHeight(0)
-									if innerTint.A > 0 {
-										innerCol.Background(innerTint)
-									}
-									if st.Mode != app.ModeInspect {
-										innerCol.Padding(8, 0, 0, 0)
-									}
-									innerCol.Children(func() {
-										a.buildDrawer(c, cardInnerW)
-									})
-								})
-							})
+						a.buildDrawer(c, expandedDrawerW)
 					})
 				})
 			}
@@ -1195,8 +1141,8 @@ func (a *AppUI) View(c *myui.Context) {
 		// Upper-right Liquid Glass HUD Toast cleanly tucked below the top action bar (Top(58), Right(rightPad))
 		// Interactive: hover pauses auto-dismiss, clicking message copies text/error report, clicking × dismisses.
 		myui.ToastViewportBase(c, func(viewport myui.Element, toasts []myui.Toast) {
-			rightPad := restingDrawerW + topBarStageGap
-			topPad := topStripHeight
+			rightPad := restingDrawerW + 16
+			topPad := float32(58)
 			if a.zoom.quickEditOpen || a.zoom.annotateOpen {
 				topPad = 198
 			}

@@ -44,9 +44,8 @@ func canSeedFilmstripThumb(asset *decoder.Asset) bool {
 	return asset != nil && asset.Thumb != nil && (asset.Format != decoder.FormatRAW || asset.PreviewOnly)
 }
 
-// buildFilmstrip renders a calm darkroom-matte thumbnail scrubber strip above the floating Liquid Glass
+// buildFilmstrip renders a concentric Liquid Glass thumbnail scrubber strip above the floating Liquid Glass
 // bottom dock when browsing a multi-image folder in Inspect mode and Settings.ShowFilmstrip is enabled.
-// Keeping the media strip as a quiet matte tray avoids glass-on-glass stacking against bottom-nav-pill.
 func (a *AppUI) buildFilmstrip(c *myui.Context, stageW, imgW, imgH float32, insets app.SafeInsets) {
 	st := a.State
 	total := st.Playlist.Len()
@@ -67,8 +66,6 @@ func (a *AppUI) buildFilmstrip(c *myui.Context, stageW, imgW, imgH float32, inse
 	}
 
 	roaming := st.Viewport.IsRoaming(stageW, st.StageH, imgW, imgH, insets)
-	reduceTrans := st.Settings.ReduceTransparency
-	incContrast := st.Settings.IncreaseContrast
 
 	wrap := myui.Row(c.Key("filmstrip-wrap")).
 		Absolute().Bottom(filmstripBottomOffset).Left(0).Right(0).
@@ -86,35 +83,7 @@ func (a *AppUI) buildFilmstrip(c *myui.Context, stageW, imgW, imgH float32, inse
 				Duration: 140 * time.Millisecond,
 				Enter:    &myui.Motion{Y: 8},
 			})
-		if roaming {
-			strip.Shadow(0, 6, 18, 0, myui.RGBA(0, 0, 0, 0.28))
-		}
-		strip.Draw(func(p *myui.Painter, r myui.Rect) {
-			var bg, rim myui.Color
-			switch {
-			case reduceTrans:
-				bg = myui.Hex("#1E1E21")
-				rim = myui.RGBA(255, 255, 255, 0.14)
-				if incContrast {
-					rim = myui.RGBA(255, 255, 255, 0.36)
-				}
-			case roaming:
-				bg = myui.RGBA(14, 14, 16, 0.72)
-				rim = myui.RGBA(255, 255, 255, 0.11)
-				if incContrast {
-					rim = myui.RGBA(255, 255, 255, 0.34)
-				}
-			default:
-				bg = myui.RGBA(14, 14, 16, 0.44)
-				rim = myui.RGBA(255, 255, 255, 0.075)
-				if incContrast {
-					rim = myui.RGBA(255, 255, 255, 0.30)
-				}
-			}
-			p.Fill(r, bg, filmstripOuterRadius)
-			in := myui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: max(r.W-1, 1), H: max(r.H-1, 1)}
-			p.Stroke(in, rim, filmstripOuterRadius-0.5, 1)
-		})
+		a.styleStagePill(strip, filmstripOuterRadius, roaming, false, false)
 
 		// Mouse wheel over the filmstrip scrubs through the folder: one image per notch, or one per
 		// 60 DIPs of touchpad travel (instead of one per tiny touchpad event).

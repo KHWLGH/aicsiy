@@ -246,7 +246,7 @@ func TestQuickEditCropConsolidatedDockCapsules(t *testing.T) {
 				}
 			}
 
-			// Selecting 16:9 creates a pending crop and elevates ApplyCropBtn to the crisp solid neutral studio CTA.
+			// Selecting 16:9 creates a pending crop and elevates ApplyCropBtn to a luminous translucent Apple accent CTA.
 			if tc.name == "wide_1280_zh" {
 				if err := tt.Click("16:9"); err != nil {
 					t.Fatalf("click 16:9: %v", err)
@@ -259,8 +259,8 @@ func TestQuickEditCropConsolidatedDockCapsules(t *testing.T) {
 				applyR := find(tr.ApplyCropBtn)
 				// Sample pill fill near top-center inside ApplyCropBtn (away from centered icon/text).
 				px := pixelNRGBA(tt.Image(), int(applyR.X+applyR.W*0.5), int(applyR.Y+3))
-				if px.R < 200 || px.G < 200 || px.B < 200 || absInt(int(px.R)-int(px.B)) > 12 {
-					t.Fatalf("expected solid neutral studio-white Apply Crop CTA when pending, got RGBA=%v", px)
+				if int(px.B) <= int(px.R)+12 || int(px.B) < 58 {
+					t.Fatalf("expected luminous translucent Apple accent elevation on Apply Crop CTA when pending, got RGBA=%v", px)
 				}
 				if err := tt.Click(tr.ApplyCropBtn); err != nil {
 					t.Fatalf("click ApplyCropBtn: %v", err)
@@ -347,7 +347,7 @@ func TestQuickEditAdjustDockAndSaveCTAHierarchy(t *testing.T) {
 		}
 	}
 
-	// Unmodified Save CTA luminance (calm darkroom neutral).
+	// Unmodified Save CTA fill and top hairline edge (calm darkroom neutral).
 	saveR := find(tr.SaveActionBtn)
 	lumaAt := func(img *myui.Tester, x, y int) (float64, color.NRGBA) {
 		px := pixelNRGBA(img.Image(), x, y)
@@ -355,18 +355,24 @@ func TestQuickEditAdjustDockAndSaveCTAHierarchy(t *testing.T) {
 	}
 	sampleX := int(saveR.X + saveR.W*0.5)
 	sampleY := int(saveR.Y + 3)
-	unmodLuma, unmodPx := lumaAt(tt, sampleX, sampleY)
+	borderY := int(saveR.Y)
+	_, unmodPx := lumaAt(tt, sampleX, sampleY)
+	unmodBorderLuma, unmodBorderPx := lumaAt(tt, sampleX, borderY)
+	if absInt(int(unmodPx.R)-int(unmodPx.B)) > 6 {
+		t.Fatalf("expected unmodified Save CTA interior neutral, got RGBA=%v", unmodPx)
+	}
 
-	// Apply an edit -> Save CTA must elevate to crisp solid neutral primary CTA with much higher luminance & zero cyan cast.
+	// Apply an edit -> Save CTA must transition to luminous translucent accent fill + glowing top accent border.
 	uiApp.Recipe.Contrast = 20
 	settle()
-	modLuma, modPx := lumaAt(tt, sampleX, sampleY)
-	if modLuma < unmodLuma+120 {
-		t.Fatalf("expected modified Save CTA to clearly elevate over unmodified state: unmod=%.1f (%v) mod=%.1f (%v)",
-			unmodLuma, unmodPx, modLuma, modPx)
+	_, modPx := lumaAt(tt, sampleX, sampleY)
+	modBorderLuma, modBorderPx := lumaAt(tt, sampleX, borderY)
+	if int(modPx.B) <= int(modPx.R)+18 {
+		t.Fatalf("expected luminous translucent accent elevation on Save CTA fill, got RGBA=%v", modPx)
 	}
-	if absInt(int(modPx.R)-int(modPx.B)) > 12 || absInt(int(modPx.G)-int(modPx.B)) > 12 {
-		t.Fatalf("expected neutral studio Save CTA (zero cyan cast), got RGBA=%v", modPx)
+	if modBorderLuma <= unmodBorderLuma+15 && int(modBorderPx.B) <= int(unmodBorderPx.B)+35 {
+		t.Fatalf("expected elevated accent border on modified Save CTA: unmod=%.1f (%v) mod=%.1f (%v)",
+			unmodBorderLuma, unmodBorderPx, modBorderLuma, modBorderPx)
 	}
 }
 

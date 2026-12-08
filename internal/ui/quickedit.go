@@ -389,16 +389,15 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context, drawerW float32) {
 		saveFg := ColorTextPrimary
 		saveSCCol := myui.RGBA(245, 245, 247, 0.48)
 		if modified {
-			// Primary darkroom studio CTA: satin neutral light pill with deep charcoal ink (zero glare or chromatic clash).
-			saveFg = myui.Hex("#141416")
-			saveSCCol = myui.RGBA(20, 20, 22, 0.56)
+			// Luminous translucent Apple accent pill so primary Save feels like living tinted glass.
+			saveSCCol = myui.RGBA(245, 245, 247, 0.70)
 			switch {
 			case saveBtn.Pressed():
-				saveBtn.Background(myui.Hex("#D1D1D6")).Border(1, myui.RGBA(255, 255, 255, 0.20))
+				saveBtn.Background(myui.RGBA(56, 189, 248, 0.24)).Border(1, ColorAccentBorder)
 			case saveBtn.Hovered():
-				saveBtn.Background(myui.Hex("#F2F2F7")).Border(1, myui.RGBA(255, 255, 255, 0.34))
+				saveBtn.Background(myui.RGBA(56, 189, 248, 0.34)).Border(1, myui.RGBA(125, 211, 252, 0.74))
 			default:
-				saveBtn.Background(myui.Hex("#E5E5EA")).Border(1, myui.RGBA(255, 255, 255, 0.24))
+				saveBtn.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
 			}
 		} else {
 			if saveBtn.Hovered() {
@@ -675,15 +674,15 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 		iconColor := fg
 		if canApply {
 			apply.Cursor(myui.CursorPointer)
-			fg = myui.Hex("#141416")
-			iconColor = fg
+			fg = ColorTextPrimary
+			iconColor = ColorAccentBright
 			switch {
 			case apply.Pressed():
-				apply.Background(myui.Hex("#D1D1D6")).Border(1, myui.RGBA(255, 255, 255, 0.22))
+				apply.Background(myui.RGBA(56, 189, 248, 0.24)).Border(1, ColorAccentBorder)
 			case apply.Hovered():
-				apply.Background(myui.Hex("#F2F2F7")).Border(1, myui.RGBA(255, 255, 255, 0.36))
+				apply.Background(myui.RGBA(56, 189, 248, 0.34)).Border(1, myui.RGBA(125, 211, 252, 0.74))
 			default:
-				apply.Background(myui.Hex("#E5E5EA")).Border(1, myui.RGBA(255, 255, 255, 0.26))
+				apply.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
 			}
 		} else if standalone {
 			a.styleStagePill(apply, pillR, roaming, false, false)

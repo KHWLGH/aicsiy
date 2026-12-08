@@ -60,7 +60,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	if !st.HasImage() {
 		brandPill := myui.Row(c.Key("brand-pill")).
 			Absolute().Top(topBarTop).Left(topBarEdgeInset).
-			Height(topBarHeight).Padding(0, 12).Gap(7).
+			Height(topBarHeight).Padding(0, 14).Gap(8).
 			AlignItems(myui.Center).
 			Transition(topBarEnterTransition).
 			Cursor(myui.CursorPointer).
@@ -73,7 +73,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 		a.styleStagePill(brandPill, topBarRadius, false, brandHov, false)
 		brandPill.Children(func() {
 			if ico := getBrandIconBitmap(); ico != nil {
-				myui.Image(c, ico).Size(17, 17).Radius(4).Shrink(0)
+				myui.Image(c, ico).Size(18, 18).Radius(4).Shrink(0)
 			}
 			myui.Text(c, "aicsiy").FontSize(13).Bold().TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 		})
@@ -83,7 +83,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 
 		utilPill := myui.Row(c.Key("welcome-util-pill")).
 			Absolute().Top(topBarTop).Right(rightOffset).
-			Height(topBarHeight).Padding(3, 5).Gap(2).
+			Height(topBarHeight).Padding(4, 6).Gap(2).
 			AlignItems(myui.Center).
 			Transition(topBarEnterTransition)
 		if utilPill.Hovered() {
@@ -259,7 +259,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 
 		edRight := myui.Row(c.Key("edit-right-pill")).
 			Absolute().Top(topBarTop).Right(rightOffset).
-			Height(topBarHeight).Padding(3, editPad).Gap(editGap).
+			Height(topBarHeight).Padding(4, editPad).Gap(editGap).
 			AlignItems(myui.Center)
 		if edRight.Hovered() {
 			topHovered = true
@@ -332,7 +332,7 @@ func (a *AppUI) buildTopBar(c *myui.Context, stageW, imgW, imgH float32, insets 
 	// 4. Inspect Mode Top-Right Capsule: [Edit | ⚙] (zoom controls live cleanly in the bottom dock pill)
 	actionPill := myui.Row(c.Key("action-pill")).
 		Absolute().Top(topBarTop).Right(rightOffset).
-		Height(topBarHeight).Padding(3, 5).Gap(2).
+		Height(topBarHeight).Padding(4, 6).Gap(2).
 		AlignItems(myui.Center).
 		Transition(topBarEnterTransition)
 	if actionPill.Hovered() {

@@ -46,18 +46,19 @@ func pixelRGBADiff(a, b color.NRGBA) int {
 	return max(max(abs(int(a.R)-int(b.R)), abs(int(a.G)-int(b.G))), abs(int(a.B)-int(b.B)))
 }
 
-// TestFloatingInsetSidebarGeometryAndCanvasBreathing verifies that the right sidebar floats
-// inset below the unified top chrome band with clean outer margins, rounded corners, and
-// visible canvas breathing room around all outer edges.
-func TestFloatingInsetSidebarGeometryAndCanvasBreathing(t *testing.T) {
+// TestSeamlessSidebarAndGroupedInspectorLayout verifies that the full-height right sidebar
+// extends seamlessly to the top/right/bottom window edges, lets ambient color breathe softly
+// across the 1px hairline separator, aligns InspectorTitle cleanly beside win-ctrl-pill without
+// overlap, and renders borderless grouped Inspector surfaces cleanly.
+func TestSeamlessSidebarAndGroupedInspectorLayout(t *testing.T) {
 	dir := t.TempDir()
-	imgPath := filepath.Join(dir, "darkroom_sample.png")
-	writeTestPNG(t, imgPath, 900, 600, color.RGBA{R: 42, G: 84, B: 128, A: 255})
+	imgPath := filepath.Join(dir, "amber_ambient_sample.png")
+	writeTestPNG(t, imgPath, 900, 600, color.RGBA{R: 215, G: 110, B: 38, A: 255})
 
 	host := &fakeHost{}
 	st := app.NewState(host)
 	st.Lang = i18n.LangZH
-	st.SetBgStyle(app.BgDarkroom)
+	st.SetBgStyle(app.BgAmbient)
 	uiApp := NewAppUI(st)
 	t.Cleanup(func() { st.Cache.Clear() })
 	if err := st.OpenPath(imgPath); err != nil {
@@ -76,54 +77,43 @@ func TestFloatingInsetSidebarGeometryAndCanvasBreathing(t *testing.T) {
 	tr := uiApp.tr()
 	histHdr, okHist := tt.Find(tr.HistogramHeading)
 	titleLbl, okTitle := tt.Find(tr.InspectorTitle)
+	minBtn, okMin := tt.Find(tr.WinMinimize)
 	closeBtn, okClose := tt.Find(tr.WinClose)
-	if !okHist || !okTitle || !okClose {
-		t.Fatalf("missing inspector elements: hist=%v title=%v close=%v", okHist, okTitle, okClose)
+	if !okHist || !okTitle || !okMin || !okClose {
+		t.Fatalf("missing inspector elements: hist=%v title=%v min=%v close=%v", okHist, okTitle, okMin, okClose)
 	}
 
-	// 1. Inspector body sits cleanly inside the floating card below topStripHeight (56 DIP).
-	if histHdr.Y <= topStripHeight+4 {
-		t.Fatalf("expected histogram heading below floating card top horizon %.1f, got %+v", topStripHeight, histHdr)
-	}
-	// InspectorTitle aligns horizontally with the floating card's inner content leading edge.
+	// 1. InspectorTitle sits aligned inside the 52px header beside win-ctrl-pill with zero overlap,
+	//    and histogram body sits right below the 52px header + 1px hairline.
 	if math.Abs(float64(titleLbl.X-histHdr.X)) > 2.0 {
-		t.Fatalf("expected InspectorTitle X (%.1f) aligned with card content X (%.1f)", titleLbl.X, histHdr.X)
+		t.Fatalf("expected InspectorTitle X (%.1f) aligned with sidebar content X (%.1f)", titleLbl.X, histHdr.X)
 	}
-	// win-ctrl-pill right edge aligns flush with floating sidebar card right inset.
-	if ctrlRightMargin := float32(winW) - (closeBtn.X + closeBtn.W + 5); math.Abs(float64(ctrlRightMargin-drawerCardRightInset)) > 0.5 {
-		t.Fatalf("expected win-ctrl-pill right margin %.1f to align flush with sidebar right inset %.1f", ctrlRightMargin, drawerCardRightInset)
+	if titleLbl.X+titleLbl.W >= minBtn.X-10 {
+		t.Fatalf("InspectorTitle %+v crowded or overlapped win-ctrl-pill left button %+v", titleLbl, minBtn)
+	}
+	if histHdr.Y <= 52 || histHdr.Y > 80 {
+		t.Fatalf("expected histogram heading directly below 52px seamless header, got %+v", histHdr)
+	}
+	if ctrlRightMargin := float32(winW) - (closeBtn.X + closeBtn.W + 5); math.Abs(float64(ctrlRightMargin-14)) > 0.5 {
+		t.Fatalf("expected win-ctrl-pill right margin 14.0, got %.2f", ctrlRightMargin)
 	}
 
-	// 2. Render full frame and verify outer margins breathe with the Darkroom canvas rather than a flush slab.
+	// 2. Full-height translucent sidebar extends to top/right/bottom window edges while letting
+	//    BgAmbient warm glow flow softly through the translucent surface (R > B).
 	img := tt.Image()
-	bgRef := pixelNRGBA(img, 4, 400) // Pure outer darkroom canvas at far-left edge
-
-	// Right outer margin (x = winW - 3), bottom outer margin (y = winH - 3), and top breathing gutter
-	// between win-ctrl-pill (bottom = 47) and floating card top (56) must remain open backdrop (not slab!).
-	for _, pt := range []struct {
-		name string
-		x, y int
-	}{
-		{"right-outer-margin", winW - 3, 320},
-		{"bottom-outer-margin", winW - 140, winH - 3},
-		{"top-breathing-gutter", winW - 210, int(topStripHeight) - 5},
-		{"top-right-corner-outside-radius", winW - int(drawerCardRightInset) - 1, int(topStripHeight) + 1},
-		{"bottom-right-corner-outside-radius", winW - int(drawerCardRightInset) - 1, winH - int(drawerCardBottomInset) - 1},
-	} {
-		px := pixelNRGBA(img, pt.x, pt.y)
-		if d := pixelRGBADiff(px, bgRef); d > 12 {
-			t.Fatalf("%s at (%d,%d) should show breathing darkroom canvas (ref=%v), got %v (diff=%d)",
-				pt.name, pt.x, pt.y, bgRef, px, d)
-		}
+	sidebarLeft := int(winW - DrawerExpandedWidth)
+	stageEdgePx := pixelNRGBA(img, sidebarLeft-12, 400)
+	topRightPx := pixelNRGBA(img, winW-4, 4)
+	botRightPx := pixelNRGBA(img, winW-4, winH-4)
+	if int(stageEdgePx.R) <= int(stageEdgePx.B)+6 {
+		t.Fatalf("expected warm ambient stage outside sidebar, got %v", stageEdgePx)
+	}
+	if int(topRightPx.R) <= int(topRightPx.B)+2 || int(botRightPx.R) <= int(botRightPx.B)+2 {
+		t.Fatalf("expected seamless full-height translucent ambient wash inside top/bottom corners of right sidebar: top=%v bot=%v",
+			topRightPx, botRightPx)
 	}
 
-	// 3. Card interior surface should be visibly elevated above the darkroom backdrop.
-	cardInterior := pixelNRGBA(img, winW-140, int(topStripHeight)+16)
-	if int(cardInterior.R) <= int(bgRef.R)+5 || int(cardInterior.G) <= int(bgRef.G)+5 || int(cardInterior.B) <= int(bgRef.B)+5 {
-		t.Fatalf("expected floating sidebar surface elevated above darkroom bg %v, got %v", bgRef, cardInterior)
-	}
-
-	// 4. Quick Edit tabs also sit cleanly inside the floating card below topStripHeight.
+	// 3. Quick Edit tabs also sit cleanly inside the full-height translucent sidebar.
 	st.SetEditTab(app.EditTabAdjust)
 	tt.Advance(260 * time.Millisecond)
 	tt.Frame()
@@ -131,15 +121,15 @@ func TestFloatingInsetSidebarGeometryAndCanvasBreathing(t *testing.T) {
 	if !okAdj {
 		t.Fatalf("missing Quick Edit Adjust tab")
 	}
-	if adjTab.Y <= topStripHeight+4 {
-		t.Fatalf("expected Quick Edit tabs inside floating card below %.1f, got %+v", topStripHeight, adjTab)
+	if adjTab.Y < 48 || adjTab.Y > 80 {
+		t.Fatalf("expected Quick Edit tabs tucked directly below 52px header, got %+v", adjTab)
 	}
 }
 
-// TestWindowControlsCoherentAcrossSidebarStates verifies that win-ctrl-pill maintains identical
-// position, floating Liquid Glass material, and interactive hit-testing across sidebar-closed,
-// Inspector-open, and Quick Edit states without overlapping the Inspector header.
-func TestWindowControlsCoherentAcrossSidebarStates(t *testing.T) {
+// TestWindowControlsSeamlessSidebarDissolve verifies that win-ctrl-pill preserves exact button
+// geometry and interactive hit-testing across closed, Inspector, and Quick Edit states while
+// cleanly dissolving its outer Liquid Glass capsule inside the seamless frosted sidebar header (no Glass-on-Glass).
+func TestWindowControlsSeamlessSidebarDissolve(t *testing.T) {
 	dir := t.TempDir()
 	imgPath := filepath.Join(dir, "sample.png")
 	writeTestPNG(t, imgPath, 800, 500, color.RGBA{R: 35, G: 75, B: 115, A: 255})
@@ -174,15 +164,15 @@ func TestWindowControlsCoherentAcrossSidebarStates(t *testing.T) {
 		return minR, maxR, clsR, tt.Image()
 	}
 
-	// State A: Sidebar closed
+	// State A: Sidebar closed -> floating Liquid Glass capsule around controls
 	st.SidebarOpen = false
 	minClosed, maxClosed, clsClosed, imgClosed := captureCtrl()
 
-	// State B: Inspector sidebar open
+	// State B: Inspector sidebar open -> outer glass shell dissolves into frosted sidebar header
 	st.SidebarOpen = true
 	minOpen, maxOpen, clsOpen, imgOpen := captureCtrl()
 
-	// State C: Quick Edit open
+	// State C: Quick Edit open -> outer glass shell stays dissolved cleanly
 	st.SetEditTab(app.EditTabAdjust)
 	minEdit, maxEdit, clsEdit, imgEdit := captureCtrl()
 
@@ -196,26 +186,18 @@ func TestWindowControlsCoherentAcrossSidebarStates(t *testing.T) {
 			minClosed, maxClosed, clsClosed, minEdit, maxEdit, clsEdit)
 	}
 
-	// 2. Optical/material invariance: pill bounding region renders identically whether sidebar is closed or open!
-	pillLeft := int(minClosed.X) - 5
-	pillRight := int(clsClosed.X+clsClosed.W) + 5
-	pillTop := int(topBarTop)
-	pillBottom := int(topBarTop + topBarHeight)
-	var maxDiffOpen, maxDiffEdit int
-	for y := pillTop; y < pillBottom; y++ {
-		for x := pillLeft; x < pillRight; x++ {
-			ref := pixelNRGBA(imgClosed, x, y)
-			if d := pixelRGBADiff(ref, pixelNRGBA(imgOpen, x, y)); d > maxDiffOpen {
-				maxDiffOpen = d
-			}
-			if d := pixelRGBADiff(ref, pixelNRGBA(imgEdit, x, y)); d > maxDiffEdit {
-				maxDiffEdit = d
-			}
-		}
-	}
-	if maxDiffOpen > 2 || maxDiffEdit > 2 {
-		t.Fatalf("win-ctrl-pill material changed abruptly across sidebar states: maxDiffOpen=%d maxDiffEdit=%d (want <= 2)",
-			maxDiffOpen, maxDiffEdit)
+	// 2. Verify Liquid Glass outer capsule renders when floating (closed) and dissolves when docked inside sidebar header.
+	rimSampleX := int(maxClosed.X + maxClosed.W*0.5)
+	rimSampleY := int(topBarTop) // outer top border of win-ctrl-pill
+	closedRimPx := pixelNRGBA(imgClosed, rimSampleX, rimSampleY)
+	openRimPx := pixelNRGBA(imgOpen, rimSampleX, rimSampleY)
+	editRimPx := pixelNRGBA(imgEdit, rimSampleX, rimSampleY)
+	closedRimLuma := 0.2126*float64(closedRimPx.R) + 0.7152*float64(closedRimPx.G) + 0.0722*float64(closedRimPx.B)
+	openRimLuma := 0.2126*float64(openRimPx.R) + 0.7152*float64(openRimPx.G) + 0.0722*float64(openRimPx.B)
+	editRimLuma := 0.2126*float64(editRimPx.R) + 0.7152*float64(editRimPx.G) + 0.0722*float64(editRimPx.B)
+	if closedRimLuma <= openRimLuma+12 || closedRimLuma <= editRimLuma+12 {
+		t.Fatalf("expected win-ctrl-pill glass rim to dissolve cleanly when sidebar opens: closed=%v open=%v edit=%v",
+			closedRimPx, openRimPx, editRimPx)
 	}
 
 	// 3. Interactive hit-testing preserved with sidebar open and zero overlap with InspectorTitle.
@@ -227,6 +209,7 @@ func TestWindowControlsCoherentAcrossSidebarStates(t *testing.T) {
 	if !okTitle {
 		t.Fatal("expected InspectorTitle visible when Inspector is open")
 	}
+	pillLeft := int(minClosed.X) - 5
 	if inspTitle.X+inspTitle.W >= float32(pillLeft)-8 {
 		t.Fatalf("InspectorTitle %+v crowded or overlapped win-ctrl-pill left edge %d", inspTitle, pillLeft)
 	}
@@ -281,8 +264,8 @@ func TestTopBarCapsuleHarmonizationAndAlignment(t *testing.T) {
 	}
 	assertCenterline("welcome win-btn-close", winClose)
 	pillRightEdge := winClose.X + winClose.W + 5 // PaddingX=5
-	if math.Abs(float64((float32(winW)-pillRightEdge)-topBarEdgeInset)) > 0.5 {
-		t.Fatalf("win-ctrl-pill right margin expected %.1f, got %.2f", topBarEdgeInset, float32(winW)-pillRightEdge)
+	if math.Abs(float64((float32(winW)-pillRightEdge)-14)) > 0.5 {
+		t.Fatalf("win-ctrl-pill right margin expected 14.0, got %.2f", float32(winW)-pillRightEdge)
 	}
 	settingsW, ok := tt.Find(uiApp.tipSC(tr.SettingsTip, app.ShortcutSettings))
 	if !ok {
