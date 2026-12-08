@@ -1988,7 +1988,7 @@ func TestWelcomeReadabilityMinimalSettingsOpenChoiceEraserAndCameraZoom(t *testi
 	host.openPaths = []string{img2}
 	uiApp.openFilePicker()
 	tt.Frame()
-	if err := tt.Click("记住我的选择（可在「设置 → 看图」中更改）"); err != nil {
+	if err := tt.Click("记住我的选择（可在「设置 → 通用」中更改）"); err != nil {
 		t.Fatalf("Click Remember choice failed: %v", err)
 	}
 	tt.Frame()
