@@ -1085,10 +1085,10 @@ func TestAsyncWallpaperAndRenderSafeSRGBPNG(t *testing.T) {
 	t.Cleanup(func() { st2.Cache.Clear() })
 	ui2 := NewAppUI(st2)
 	ui2.setSettingsOpen(true)
-	st2.SettingsCat = app.SettingsViewing
+	st2.SettingsCat = app.SettingsGeneral
 	tt2 := myui.NewTester(ui2.View, 1200, 900)
 	tt2.Frame()
-	// Scroll the settings Viewing pane down so the bottom System / Register File Associations section is visible.
+	// Scroll the settings General pane down so the bottom System / Register File Associations section is visible.
 	for i := 0; i < 6; i++ {
 		tt2.Scroll(700, 450, 0, 120)
 		tt2.Frame()

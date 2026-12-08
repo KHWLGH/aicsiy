@@ -513,9 +513,13 @@ func TestDarkAcrylicDefaultPasteClipboardAndSettingsCenter(t *testing.T) {
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.Frame()
 
-	// Open Settings Center and verify removed legacy styles are GONE & all 3 HIG canvas forms are present
+	// Open Settings Center (defaults to General), switch to Appearance and verify removed legacy styles are GONE & all 3 HIG canvas forms are present
 	if err := tt.Click("打开设置 (Ctrl+,)"); err != nil {
 		t.Fatalf("Click top-right Settings gear failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("外观"); err != nil {
+		t.Fatalf("Click Settings category 外观 failed: %v", err)
 	}
 	tt.Frame()
 	if tt.HasText("透明棋盘格") || tt.HasText("画廊白卡") || tt.HasText("纯黑影院") || tt.HasText("暗色亚克力") || tt.HasText("亚克力浓淡") {
@@ -527,8 +531,8 @@ func TestDarkAcrylicDefaultPasteClipboardAndSettingsCenter(t *testing.T) {
 		}
 	}
 
-	// Switch across Settings categories smoothly
-	for _, cat := range []string{"看图", "导出", "快捷键", "关于", "外观"} {
+	// Switch across all 6 Settings categories smoothly
+	for _, cat := range []string{"通用", "看图", "导出", "快捷键", "关于", "外观"} {
 		if err := tt.Click(cat); err != nil {
 			t.Fatalf("Click Settings category %q failed: %v", cat, err)
 		}
@@ -1410,6 +1414,7 @@ func TestEightUXRefinementsAcrylicZoomPopoverUndoAndReopenGuard(t *testing.T) {
 
 	// 1. Unified Settings panel + live Liquid Glass Tint (着色浓度) slider persistence
 	st.SettingsOpen = true
+	st.SettingsCat = app.SettingsAppearance
 	tt.Frame()
 	if !tt.HasText("着色浓度") {
 		t.Fatalf("Settings appearance pane missing 着色浓度 slider; texts=%v", tt.Texts())
@@ -1818,8 +1823,10 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 			t.Fatalf("Settings Appearance missing %q; got: %v", want, tt.Texts())
 		}
 	}
-	if tt.HasText("色调") {
-		t.Fatalf("Settings Appearance should replace legacy '色调' with '磨砂'")
+	for _, txt := range tt.Texts() {
+		if txt == "色调" {
+			t.Fatalf("Settings Appearance should replace legacy '色调' with '磨砂'")
+		}
 	}
 	if tt.HasText(app.VersionTag) {
 		t.Fatalf("Version badge %q must NOT appear outside the About tab", app.VersionTag)
@@ -1880,12 +1887,22 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 		t.Fatalf("expected ReduceTransparency=false, IncreaseContrast=true; got (%v, %v)", st.Settings.ReduceTransparency, st.Settings.IncreaseContrast)
 	}
 
-	// 4. Settings "关于" About page -> shows v0.9.0, engine, codecs, and working Copy Version Info button (zero AI buzzwords)
+	// 4. Settings "关于" About page -> shows version, engine, formats, and working inline diagnostic actions (zero AI buzzwords)
 	if err := tt.Click("关于"); err != nil {
 		t.Fatalf("Click 关于 failed: %v", err)
 	}
 	tt.Frame()
-	for _, want := range []string{app.VersionTag, "原生 GPU 图像查看与轻量快编工具", "MyGo Native GPU · 纯 Go 零依赖", "复制版本信息", "定位配置文件"} {
+	for _, want := range []string{app.VersionTag, "原生 GPU 图像查看与轻量快编工具"} {
+		if !tt.HasText(want) {
+			t.Fatalf("Settings About page missing %q; got: %v", want, tt.Texts())
+		}
+	}
+	// Scroll down to Card 3 (Runtime & Diagnostics) so inline row buttons are within the scroll viewport
+	for i := 0; i < 16; i++ {
+		tt.Scroll(760, 440, 0, 120)
+		tt.Frame()
+	}
+	for _, want := range []string{"MyGo Native GPU · 纯 Go 零依赖", "复制信息", "定位文件", "打开目录"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Settings About page missing %q; got: %v", want, tt.Texts())
 		}
@@ -1893,15 +1910,15 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 	if tt.HasText("Dark Acrylic · Apple Liquid Glass") {
 		t.Fatalf("Settings About page should omit self-promotional design buzzword row")
 	}
-	if err := tt.Click("复制版本信息"); err != nil {
-		t.Fatalf("Click 复制版本信息 failed: %v", err)
+	if err := tt.Click("复制信息"); err != nil {
+		t.Fatalf("Click 复制信息 failed: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText("已复制 aicsiy " + app.VersionTag) {
 		t.Fatalf("expected copy version toast; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("定位配置文件"); err != nil {
-		t.Fatalf("Click 定位配置文件 failed: %v", err)
+	if err := tt.Click("定位文件"); err != nil {
+		t.Fatalf("Click 定位文件 failed: %v", err)
 	}
 	tt.Frame()
 	if host.revealedPath != st.SettingsPath {
@@ -1984,12 +2001,12 @@ func TestWelcomeReadabilityMinimalSettingsOpenChoiceEraserAndCameraZoom(t *testi
 		t.Fatalf("expected Replace Current to load img2 & persist OpenReplaceCurrent; cur=%q target=%v", st.Playlist.Current(), st.Settings.OpenTarget)
 	}
 
-	// 3c. Verify "打开新图片" preference in Settings -> 看图 switches to 新建窗口
+	// 3c. Verify "打开新图片" preference in Settings -> 通用 switches to 新建窗口
 	st.SettingsOpen = true
-	st.SettingsCat = app.SettingsViewing
+	st.SettingsCat = app.SettingsGeneral
 	tt.Frame()
 	if err := tt.Click("新建窗口"); err != nil {
-		t.Fatalf("Click 新建窗口 in Settings Viewing failed: %v", err)
+		t.Fatalf("Click 新建窗口 in Settings General failed: %v", err)
 	}
 	tt.Frame()
 	if st.Settings.OpenTarget != app.OpenInNewWindow {
@@ -2338,14 +2355,26 @@ func TestWelcomeIconSettingsAlignmentZeroOffsetZoomAndStreamlinedEditTabs(t *tes
 		t.Fatalf("expected top-left brand-pill 'aicsiy' near (16,12); found=%v rect=%+v", okBrand, brandRect)
 	}
 
-	// 2. Settings layout & alignment: all Appearance sections & reset button fit cleanly inside dialog without clipping
+	// 2. Settings layout & alignment: General and Appearance sections & reset button fit cleanly inside dialog without clipping
 	st.SettingsOpen = true
+	st.SettingsCat = app.SettingsGeneral
 	tt.Frame()
 	dlgRect, okDlg := tt.Find("设置")
 	if !okDlg {
 		t.Fatalf("could not locate Settings dialog")
 	}
-	for _, sec := range []string{"常规", "液态玻璃", "材质风格", "着色浓度", "画布背景", "系统云母", "恢复默认设置"} {
+	for _, sec := range []string{"应用与窗口", "界面语言", "打开新图片", "文件安全", "恢复默认设置"} {
+		secRect, okSec := tt.Find(sec)
+		if !okSec {
+			t.Fatalf("Settings General missing %q", sec)
+		}
+		if secRect.Y < dlgRect.Y || secRect.Y+secRect.H > dlgRect.Y+dlgRect.H {
+			t.Fatalf("Settings General element %q (%+v) overflowed or clipped outside dialog (%+v)", sec, secRect, dlgRect)
+		}
+	}
+	st.SettingsCat = app.SettingsAppearance
+	tt.Frame()
+	for _, sec := range []string{"画布背景", "系统云母", "液态玻璃", "材质风格", "着色浓度", "透明背景", "恢复默认设置"} {
 		secRect, okSec := tt.Find(sec)
 		if !okSec {
 			t.Fatalf("Settings Appearance missing %q", sec)
@@ -2586,6 +2615,7 @@ func TestSymmetricWelcomeGnomeSettingsFiveCanvasStylesAndAlphaGrid(t *testing.T)
 
 	// 2. GNOME-style Settings: all 3 canvas presentation cards & Transparency Grid switch fit cleanly inside dialog
 	st.SettingsOpen = true
+	st.SettingsCat = app.SettingsAppearance
 	tt.Frame()
 	dlgRect, okDlg := tt.Find("设置")
 	if !okDlg {
@@ -2827,6 +2857,7 @@ func TestInspectDeleteRotationSessionCtrlWUnifiedUndoSettingsScrollAndEraserText
 
 	// 6. Settings slider scroll wheel (InputScroll) updates setting value
 	st.SettingsOpen = true
+	st.SettingsCat = app.SettingsAppearance
 	tt.Frame()
 	tintLblRect, ok := tt.Find(tr.SetGlassTintSlider)
 	if !ok {
@@ -3690,31 +3721,51 @@ func TestSettingsAlignedSegmentedLayoutAndCustomizableShortcutsSync(t *testing.T
 
 	tr := uiApp.tr()
 
-	// 1. Open Settings -> 看图 over Welcome screen and verify strict 0px vertical alignment across all 3 segmented bars!
+	// 1. Open Settings -> 通用 & 看图 over Welcome screen and verify strict 0px vertical alignment across segmented bars!
 	st.SettingsOpen = true
-	st.SettingsCat = app.SettingsViewing
+	st.SettingsCat = app.SettingsGeneral
 	tt.Advance(200 * time.Millisecond)
 	tt.Frame()
 
-	if !tt.HasText(tr.SetSecNavZoom) || !tt.HasText(tr.SetSecViewAid) {
-		t.Fatalf("expected semantic section headings %q and %q in Settings -> Viewing", tr.SetSecNavZoom, tr.SetSecViewAid)
+	if !tt.HasText(tr.SetSecAppWindow) || !tt.HasText(tr.SetSecFileSafety) {
+		t.Fatalf("expected semantic section headings %q and %q in Settings -> General", tr.SetSecAppWindow, tr.SetSecFileSafety)
 	}
-
+	rLangAuto, okLang1 := tt.Find(tr.SetLangAuto)
+	rLangEN, okLang2 := tt.Find("English")
 	rAsk, ok1 := tt.Find(tr.OpenOptAsk)
 	rNewWin, ok2 := tt.Find(tr.OpenOptNewWin)
+	if !okLang1 || !okLang2 || !ok1 || !ok2 {
+		t.Fatalf("missing segmented option pills in Settings -> General: %v %v %v %v", okLang1, okLang2, ok1, ok2)
+	}
+	if math.Abs(float64(rLangAuto.X-rAsk.X)) > 1.5 {
+		t.Fatalf("General segmented bars left edge misaligned: lang.X=%.1f ask.X=%.1f", rLangAuto.X, rAsk.X)
+	}
+	rightLang := rLangEN.X + rLangEN.W
+	right1 := rNewWin.X + rNewWin.W
+	if math.Abs(float64(rightLang-right1)) > 1.5 {
+		t.Fatalf("General segmented bars right edge misaligned: langR=%.1f askR=%.1f", rightLang, right1)
+	}
+
+	st.SettingsCat = app.SettingsViewing
+	tt.Advance(160 * time.Millisecond)
+	tt.Frame()
+
+	if !tt.HasText(tr.SetSecUiChrome) || !tt.HasText(tr.SetSecZoomRender) || !tt.HasText(tr.SetSecBrowseSlide) {
+		t.Fatalf("expected semantic section headings %q, %q, and %q in Settings -> Viewing", tr.SetSecUiChrome, tr.SetSecZoomRender, tr.SetSecBrowseSlide)
+	}
+
 	rViewStd, okView1 := tt.Find(tr.OpenViewStandard)
 	rViewPure, okView2 := tt.Find(tr.OpenViewPureCanvas)
-	rWheelZoom, ok3 := tt.Find(tr.WheelOptZoom)
-	rWheelNav, ok4 := tt.Find(tr.WheelOptNav)
 	rInitFit, ok5 := tt.Find(tr.DefZoomFit)
 	rInitActual, ok6 := tt.Find(tr.DefZoomActual)
-	if !ok1 || !ok2 || !okView1 || !okView2 || !ok3 || !ok4 || !ok5 || !ok6 {
-		t.Fatalf("missing segmented option pills in Settings -> Viewing: %v %v %v %v %v %v %v %v", ok1, ok2, okView1, okView2, ok3, ok4, ok5, ok6)
+	rWheelZoom, ok3 := tt.Find(tr.WheelOptZoom)
+	rWheelNav, ok4 := tt.Find(tr.WheelOptNav)
+	if !okView1 || !okView2 || !ok3 || !ok4 || !ok5 || !ok6 {
+		t.Fatalf("missing segmented option pills in Settings -> Viewing: %v %v %v %v %v %v", okView1, okView2, ok3, ok4, ok5, ok6)
 	}
 	if math.Abs(float64(rAsk.X-rViewStd.X)) > 1.5 || math.Abs(float64(rAsk.X-rWheelZoom.X)) > 1.5 || math.Abs(float64(rAsk.X-rInitFit.X)) > 1.5 {
 		t.Fatalf("segmented bars left edge misaligned (staircase regression): ask.X=%.1f openView.X=%.1f wheel.X=%.1f init.X=%.1f", rAsk.X, rViewStd.X, rWheelZoom.X, rInitFit.X)
 	}
-	right1 := rNewWin.X + rNewWin.W
 	rightView := rViewPure.X + rViewPure.W
 	right2 := rWheelNav.X + rWheelNav.W
 	right3 := rInitActual.X + rInitActual.W

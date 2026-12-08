@@ -237,17 +237,19 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 				settle()
 				panel := find(tr.SettingsTitle)
 				assertNarrowDistinct(t, win, panel)
-				rail := []myui.Rect{find(tr.CatAppearance), find(tr.CatViewing), find(tr.CatExport), find(tr.CatShortcuts), find(tr.CatAbout)}
+				rail := []myui.Rect{find(tr.CatGeneral), find(tr.CatAppearance), find(tr.CatViewing), find(tr.CatExport), find(tr.CatShortcuts), find(tr.CatAbout)}
 				assertNarrowDistinct(t, panel, rail...)
 				for _, page := range []struct {
 					label string
 					cat   app.SettingsCat
 					items []string
 				}{
-					{tr.CatAppearance, app.SettingsAppearance, []string{tr.SetLangTitle, tr.SetGlassModeTitle}},
-					{tr.CatViewing, app.SettingsViewing, []string{tr.SetOpenTargetTitle, tr.SetWheelTitle, tr.SetDefZoomTitle}},
-					{tr.CatExport, app.SettingsExport, []string{tr.SetExportFmtTitle, "PNG", "JPEG", "AVIF", "JXL"}},
+					{tr.CatGeneral, app.SettingsGeneral, []string{tr.SetLangTitle, tr.SetOpenTargetTitle, tr.SetPinTitle}},
+					{tr.CatAppearance, app.SettingsAppearance, []string{tr.BgMica, tr.SetGlassModeTitle}},
+					{tr.CatViewing, app.SettingsViewing, []string{tr.SetOpenViewTitle, tr.SetAutoHideChromeTitle, tr.SetDefZoomTitle}},
+					{tr.CatExport, app.SettingsExport, []string{tr.SetExportFmtTitle, "PNG", "JPEG", "WebP", "AVIF", "JXL", "HEIC"}},
 					{tr.CatShortcuts, app.SettingsShortcuts, []string{tr.ScSearchHint, tr.ScResetAllBtn}},
+					{tr.CatAbout, app.SettingsAbout, []string{app.VersionTag, tr.AboutCheckUpdateBtn}},
 				} {
 					click(page.label)
 					if st.SettingsCat != page.cat {

@@ -667,32 +667,57 @@ func TestSettingsResponsiveExportSegments(t *testing.T) {
 					t.Fatalf("incorrect responsive panel bounds: %+v", panel)
 				}
 				title := find(tr.SetExportFmtTitle)
-				prev := title
-				for i, label := range []string{tr.ExportFmtAuto, "PNG", "JPEG", "WebP", "AVIF", "JXL"} {
-					option := find(label)
-					if option.W <= 0 || option.X+option.W > panel.X+panel.W {
-						t.Fatalf("format %q exceeds panel bounds: %+v", label, option)
-					}
-					if i == 0 {
-						if option.Y < title.Y+title.H {
-							t.Fatalf("expected 6-format segmented bar stacked cleanly below title: title=%+v option=%+v", title, option)
-						}
-						// "跟随原图" (4 CJK chars) must never be squeezed below ~60px.
-						if lc.lang == i18n.LangZH && option.W < 60 {
-							t.Fatalf("expected %q pill to have comfortable width (>=60px), got %+v", label, option)
-						}
-					} else if option.X < prev.X+prev.W {
-						t.Fatalf("format %q overlaps previous element: prev=%+v option=%+v", label, prev, option)
-					}
-					prev = option
-				}
-				// Verify the last pill stays comfortably inside the settings card (not just the outer panel).
+				row1Labels := []string{tr.ExportFmtAuto, "PNG", "JPEG", "WebP"}
+				row2Labels := []string{"AVIF", "JXL", "HEIC"}
 				cardRight := panel.X + panel.W - 16
 				if tc.panelW >= 660 {
 					cardRight = panel.X + panel.W - 24
 				}
-				if prev.X+prev.W > cardRight-16 {
-					t.Fatalf("last format %+v overflows settings card inner right edge %.1f", prev, cardRight-16)
+				row1 := make([]myui.Rect, len(row1Labels))
+				for i, label := range row1Labels {
+					option := find(label)
+					row1[i] = option
+					if option.W <= 0 || option.X+option.W > cardRight-16 {
+						t.Fatalf("row 1 format %q exceeds settings card inner right edge %.1f: %+v", label, cardRight-16, option)
+					}
+					if i == 0 {
+						if option.Y < title.Y+title.H {
+							t.Fatalf("expected 2-row format chip grid stacked cleanly below title: title=%+v option=%+v", title, option)
+						}
+						// "跟随原图" (4 CJK chars) must never be squeezed below ~60px.
+						if lc.lang == i18n.LangZH && option.W < 60 {
+							t.Fatalf("expected %q chip to have comfortable width (>=60px), got %+v", label, option)
+						}
+					} else {
+						if math.Abs(float64(option.Y-row1[0].Y)) > 1.0 {
+							t.Fatalf("row 1 format %q Y misaligned: got %.1f want %.1f", label, option.Y, row1[0].Y)
+						}
+						if option.X < row1[i-1].X+row1[i-1].W {
+							t.Fatalf("row 1 format %q overlaps previous element: prev=%+v option=%+v", label, row1[i-1], option)
+						}
+					}
+				}
+				row2 := make([]myui.Rect, len(row2Labels))
+				for i, label := range row2Labels {
+					option := find(label)
+					row2[i] = option
+					if option.W <= 0 || option.X+option.W > cardRight-16 {
+						t.Fatalf("row 2 format %q exceeds settings card inner right edge %.1f: %+v", label, cardRight-16, option)
+					}
+					if option.Y < row1[0].Y+row1[0].H {
+						t.Fatalf("row 2 format %q does not sit below row 1: row1=%+v option=%+v", label, row1[0], option)
+					}
+					if i > 0 {
+						if math.Abs(float64(option.Y-row2[0].Y)) > 1.0 {
+							t.Fatalf("row 2 format %q Y misaligned: got %.1f want %.1f", label, option.Y, row2[0].Y)
+						}
+						if option.X < row2[i-1].X+row2[i-1].W {
+							t.Fatalf("row 2 format %q overlaps previous element: prev=%+v option=%+v", label, row2[i-1], option)
+						}
+					}
+					if math.Abs(float64(option.X-row1[i].X)) > 1.5 || math.Abs(float64(option.W-row1[i].W)) > 1.5 {
+						t.Fatalf("row 2 col %d (%q) not aligned with row 1 col %d: row1=%+v row2=%+v", i, label, i, row1[i], option)
+					}
 				}
 				dumpNarrowLayout(t, tt, fmt.Sprintf("export_%s_%dx%d.png", lc.name, tc.width, tc.height))
 			})
