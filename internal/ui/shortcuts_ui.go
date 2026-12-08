@@ -549,7 +549,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 								Tooltip(tr.ScDeleteItemTip).
 								Label(tr.ScDeleteItemTip + ": " + title)
 							delHov := delBtn.Hovered()
-							delCol := myui.RGBA(182, 194, 210, 0.52)
+							delCol := myui.RGBA(255, 255, 255, 0.36)
 							if delHov {
 								delBtn.Background(ColorDangerSoft)
 								delCol = ColorDangerText
@@ -635,7 +635,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 							case recording:
 								myui.Text(c, tr.ScPressNewKey).FontSize(11).FontWeight(600).TextColor(ColorAccentBright).SingleLine().MinWidth(0)
 							case unbound:
-								myui.Text(c, tr.ScUnbound).FontSize(11).FontWeight(500).TextColor(myui.RGBA(198, 210, 226, 0.48)).NoWrap().Shrink(0)
+								myui.Text(c, tr.ScUnbound).FontSize(11).FontWeight(500).TextColor(myui.RGBA(255, 255, 255, 0.42)).NoWrap().Shrink(0)
 							default:
 								myui.Text(c, disp).FontSize(11).FontWeight(600).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().MinWidth(0)
 							}

@@ -183,16 +183,17 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 							}
 
 							// Semantic Cluster 1: Core Preferences
-							renderNavItem(navCat{app.SettingsAppearance, "cat-app", IconGlobe, tr.CatAppearance})
+							renderNavItem(navCat{app.SettingsGeneral, "cat-gen", IconSettings, tr.CatGeneral})
+							renderNavItem(navCat{app.SettingsAppearance, "cat-app", IconWand, tr.CatAppearance})
 							renderNavItem(navCat{app.SettingsViewing, "cat-view", IconFilmstrip, tr.CatViewing})
-							renderNavItem(navCat{app.SettingsExport, "cat-exp", IconSliders, tr.CatExport})
+							renderNavItem(navCat{app.SettingsExport, "cat-exp", IconSave, tr.CatExport})
 
 							// Quiet inset sidebar cluster divider
 							myui.Box(c).FillWidth().Padding(5, 8).Shrink(0).Children(func() {
 								myui.Box(c).FillWidth().Height(1).Background(myui.RGBA(255, 255, 255, 0.07))
 							})
 
-							// Semantic Cluster 2: Reference & About
+							// Semantic Cluster 2: Reference & Info
 							renderNavItem(navCat{app.SettingsShortcuts, "cat-sc", IconSearch, tr.CatShortcuts})
 							renderNavItem(navCat{app.SettingsAbout, "cat-about", IconInfo, tr.CatAbout})
 
@@ -240,6 +241,8 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 				bodyCol.Children(func() {
 					var activeTitle string
 					switch st.SettingsCat {
+					case app.SettingsAppearance:
+						activeTitle = tr.CatAppearance
 					case app.SettingsViewing:
 						activeTitle = tr.CatViewing
 					case app.SettingsExport:
@@ -249,7 +252,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 					case app.SettingsAbout:
 						activeTitle = tr.CatAbout
 					default:
-						activeTitle = tr.CatAppearance
+						activeTitle = tr.CatGeneral
 					}
 
 					// macOS System Settings content header: left-aligned pane title + subtle circular close button
@@ -289,11 +292,13 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 
 					// Scrollable inset grouped body
 					myui.Scroll(c.Key("settings-scroll")).Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
-						myui.Column(c).FillWidth().AlignItems(myui.Center).Padding(10, bodyPadX, 16, bodyPadX).Children(func() {
+						myui.Column(c).FillWidth().AlignItems(myui.Center).Padding(14, bodyPadX, 20, bodyPadX).Children(func() {
 							myui.Column(c.Key(fmt.Sprintf("set-cat-%d", st.SettingsCat))).
-								FillWidth().MaxWidth(492).Gap(13).
+								FillWidth().MaxWidth(492).Gap(16).
 								Children(func() {
 									switch st.SettingsCat {
+									case app.SettingsAppearance:
+										a.buildSettingsAppearancePane(c, segStdW)
 									case app.SettingsViewing:
 										a.buildSettingsViewingPane(c, segStdW)
 									case app.SettingsExport:
@@ -303,7 +308,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 									case app.SettingsAbout:
 										a.buildSettingsAboutPane(c)
 									default:
-										a.buildSettingsAppearancePane(c, segStdW)
+										a.buildSettingsGeneralPane(c, segStdW)
 									}
 								})
 						})
@@ -314,15 +319,15 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 	})
 }
 
-func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
+func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 	st := a.State
 	tr := a.tr()
 	incContrast := st.Settings.IncreaseContrast
 
-	// Group 1: General (Language + Always On Top)
+	// Card 1: App & Window (Language, Opening New Images, Always On Top)
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
-		settingsSectionLabel(c, tr.SetSecGeneral)
-		settingsGroup(c, "set-grp-app", incContrast, func() {
+		settingsSectionLabel(c, tr.SetSecAppWindow)
+		settingsGroup(c, "set-grp-app-window", incContrast, func() {
 			settingsControlRow(c, "set-lang", tr.SetLangTitle, segStdW == 0, func() {
 				settingsSegBar(c, segStdW, false, []settingsSegOption{
 					{key: "lang-opt-auto", label: tr.SetLangAuto, active: st.Settings.Language == "auto", onTap: func() {
@@ -343,201 +348,6 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
 				})
 			})
 			settingsDivider(c)
-			settingsToggleRow(c, "set-pin", tr.SetPinTitle, st.Pinned, func() {
-				st.TogglePin()
-			})
-		})
-	})
-
-	// Group 2: Liquid Glass ("透明 / 磨砂" surface texture decoupled from "着色浓度" tint slider)
-	myui.Column(c).FillWidth().Gap(7).Children(func() {
-		settingsSectionLabel(c, tr.SetGlassTitle)
-		settingsGroup(c, "set-liquid-glass-card", incContrast, func() {
-			glassDisabled := st.Settings.ReduceTransparency
-			settingsControlRow(c, "set-glass", tr.SetGlassModeTitle, segStdW == 0, func() {
-				settingsSegBar(c, segStdW, glassDisabled, []settingsSegOption{
-					{key: "gl-opt-clear", label: tr.GlassClearOpt, active: st.Settings.GlassPreset == app.GlassClear, onTap: func() {
-						st.Settings.GlassPreset = app.GlassClear
-						st.PersistSettings()
-					}},
-					{key: "gl-opt-frosted", label: tr.GlassFrostedOpt, active: st.Settings.GlassPreset == app.GlassFrosted, onTap: func() {
-						st.Settings.GlassPreset = app.GlassFrosted
-						st.PersistSettings()
-					}},
-				})
-			})
-
-			if !glassDisabled {
-				settingsDivider(c)
-				tintVal := float64(st.Settings.GlassTint)
-				settingsSliderRow(c, "set-glass-tint", "set-glass-tint-slider", tr.SetGlassTintSlider, &tintVal, 0, 100, 24, func(v float64) string {
-					return fmt.Sprintf("%d%%", int(math.Round(clampF64(v, 0, 100))))
-				}, func(v float64) {
-					newTint := int(math.Round(clampF64(v, 0, 100)))
-					if newTint != st.Settings.GlassTint || !st.Settings.GlassTintCustomized {
-						st.Settings.GlassTint = newTint
-						st.Settings.GlassTintCustomized = true
-						st.PersistSettings()
-					}
-				})
-			}
-
-			settingsDivider(c)
-			settingsToggleRow(c, "set-reduce-trans", tr.SetReduceTransTitle, st.Settings.ReduceTransparency, func() {
-				st.Settings.ReduceTransparency = !st.Settings.ReduceTransparency
-				st.ApplySettings()
-				st.PersistSettings()
-			})
-			settingsDivider(c)
-			settingsToggleRow(c, "set-inc-contrast", tr.SetIncContrastTitle, st.Settings.IncreaseContrast, func() {
-				st.Settings.IncreaseContrast = !st.Settings.IncreaseContrast
-				st.PersistSettings()
-			})
-		})
-	})
-
-	// Group 3: Canvas Presentation Forms (3 visual mini-stage swatches + Acrylic Tint + Alpha Grid)
-	myui.Column(c).FillWidth().Gap(7).Children(func() {
-		settingsSectionLabel(c, tr.SetSecBackdrop)
-		settingsGroup(c, "set-bg", incContrast, func() {
-			myui.Column(c.Key("set-bg-cards-wrap")).
-				FillWidth().Padding(10, settingsRowPadX).Gap(8).
-				Children(func() {
-					canvasStyles := []struct {
-						bg    app.BgStyle
-						key   string
-						label string
-					}{
-						{app.BgMica, "bg-opt-mica", tr.BgMica},
-						{app.BgAmbient, "bg-opt-ambient", tr.BgAmbient},
-						{app.BgDarkroom, "bg-opt-char", tr.BgDarkroom},
-					}
-
-					myui.Row(c.Key("set-bg-swatch-row")).FillWidth().Gap(9).Children(func() {
-						for _, opt := range canvasStyles {
-							opt := opt
-							active := st.BgStyle == opt.bg
-							card := myui.Column(c.Key(opt.key)).
-								Grow(1).Basis(0).MinWidth(0).
-								Padding(settingsSwatchCardPad, settingsSwatchCardPad, 6, settingsSwatchCardPad).Gap(5).
-								AlignItems(myui.Center).
-								Radius(settingsSwatchCardRad).
-								Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
-								Cursor(myui.CursorPointer).
-								Label(opt.label)
-							hov := card.Hovered()
-							if active {
-								card.Background(myui.RGBA(255, 255, 255, 0.085)).Border(1.5, ColorAccentCyan)
-							} else if hov {
-								card.Background(myui.RGBA(255, 255, 255, 0.065)).Border(1, myui.RGBA(255, 255, 255, 0.12))
-							} else {
-								card.Background(myui.RGBA(255, 255, 255, 0.028)).Border(1, myui.RGBA(255, 255, 255, 0.065))
-							}
-
-							card.Children(func() {
-								preview := myui.Box(c).FillWidth().Height(30).Radius(settingsSwatchPrevRad)
-								preview.Draw(func(p *myui.Painter, r myui.Rect) {
-									p.Clip(r, settingsSwatchPrevRad, func() {
-										switch opt.bg {
-										case app.BgMica:
-											p.FillGradient(r, myui.LinearGradient{
-												Angle: 135,
-												From:  myui.Hex("#2A2A2D"),
-												To:    myui.Hex("#1C1C1E"),
-											}, settingsSwatchPrevRad)
-											p.FillRadialGradient(r, myui.RadialGradient{
-												Center: myui.Point{X: 0.30, Y: 0.28},
-												Stops: []myui.GradientStop{
-													{Color: myui.RGBA(232, 232, 236, 0.11), At: 0},
-													{Color: myui.RGBA(24, 24, 26, 0.0), At: 1},
-												},
-											}, settingsSwatchPrevRad)
-										case app.BgAmbient:
-											p.FillGradient(r, myui.LinearGradient{
-												Angle: 135,
-												From:  myui.Hex("#262425"),
-												To:    myui.Hex("#18181A"),
-											}, settingsSwatchPrevRad)
-											p.FillRadialGradient(r, myui.RadialGradient{
-												Center: myui.Point{X: 0.28, Y: 0.35},
-												Stops: []myui.GradientStop{
-													{Color: myui.RGBA(212, 168, 128, 0.22), At: 0},
-													{Color: myui.RGBA(24, 24, 26, 0.0), At: 1},
-												},
-											}, settingsSwatchPrevRad)
-											p.FillRadialGradient(r, myui.RadialGradient{
-												Center: myui.Point{X: 0.78, Y: 0.65},
-												Stops: []myui.GradientStop{
-													{Color: myui.RGBA(118, 158, 184, 0.18), At: 0},
-													{Color: myui.RGBA(24, 24, 26, 0.0), At: 1},
-												},
-											}, settingsSwatchPrevRad)
-										case app.BgDarkroom:
-											p.FillGradient(r, myui.LinearGradient{
-												Angle: 165,
-												From:  myui.Hex("#232325"),
-												To:    myui.Hex("#161618"),
-											}, settingsSwatchPrevRad)
-										}
-										// Minimal darkroom gallery photo motif centered inside each canvas preview
-										pw := r.W * 0.42
-										ph := r.H * 0.56
-										pr := myui.Rect{X: r.X + (r.W-pw)*0.5, Y: r.Y + (r.H-ph)*0.5, W: pw, H: ph}
-										p.Shadow(pr, 2.5, 0, 1, 3, 0, myui.RGBA(0, 0, 0, 0.38))
-										p.FillGradient(pr, myui.LinearGradient{
-											Angle: 145,
-											From:  myui.Hex("#D4D4D8"),
-											To:    myui.Hex("#8E8E93"),
-										}, 2.5)
-										p.Stroke(pr, myui.RGBA(255, 255, 255, 0.24), 2.5, 0.75)
-									})
-									p.Stroke(r, myui.RGBA(255, 255, 255, 0.10), settingsSwatchPrevRad, 0.75)
-								})
-
-								lblCol := ColorTextSecondary
-								lblWeight := 500
-								if active {
-									lblCol = ColorTextPrimary
-									lblWeight = 600
-								} else if hov {
-									lblCol = ColorTextPrimary
-								}
-								myui.Text(c, opt.label).FontSize(11.5).FontWeight(lblWeight).TextColor(lblCol).SingleLine()
-							})
-
-							if card.Clicked() {
-								st.SetBgStyle(opt.bg)
-							}
-						}
-					})
-				})
-
-			settingsDivider(c)
-			settingsToggleRow(c, "set-alpha-grid", tr.SetAlphaGridTitle, st.Settings.ShowAlphaGrid, func() {
-				st.Settings.ShowAlphaGrid = !st.Settings.ShowAlphaGrid
-				st.Settings.AlphaGridCustomized = true
-				st.PersistSettings()
-			})
-			if st.Settings.ShowAlphaGrid {
-				settingsDivider(c)
-				settingsToggleRow(c, "set-alpha-light", tr.SetAlphaGridLightTitle, st.Settings.AlphaGridLight, func() {
-					st.Settings.AlphaGridLight = !st.Settings.AlphaGridLight
-					st.PersistSettings()
-				})
-			}
-		})
-	})
-}
-
-func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
-	st := a.State
-	tr := a.tr()
-	incContrast := st.Settings.IncreaseContrast
-
-	// Group 1: Navigation & Interaction
-	myui.Column(c).FillWidth().Gap(7).Children(func() {
-		settingsSectionLabel(c, tr.SetSecNavZoom)
-		settingsGroup(c, "set-grp-nav", incContrast, func() {
 			settingsControlRow(c, "set-open-target", tr.SetOpenTargetTitle, segStdW == 0, func() {
 				settingsSegBar(c, segStdW, false, []settingsSegOption{
 					{key: "ot-opt-ask", label: tr.OpenOptAsk, active: st.Settings.OpenTarget == app.OpenAskEveryTime, onTap: func() {
@@ -555,114 +365,25 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 				})
 			})
 			settingsDivider(c)
-			settingsControlRow(c, "set-open-view", tr.SetOpenViewTitle, segStdW == 0, func() {
-				settingsSegBar(c, segStdW, false, []settingsSegOption{
-					{key: "ov-opt-standard", label: tr.OpenViewStandard, active: st.Settings.OpenView == app.OpenViewStandard, onTap: func() {
-						st.Settings.OpenView = app.OpenViewStandard
-						st.PersistSettings()
-					}},
-					{key: "ov-opt-pure", label: tr.OpenViewPureCanvas, active: st.Settings.OpenView == app.OpenViewPureCanvas, onTap: func() {
-						st.Settings.OpenView = app.OpenViewPureCanvas
-						st.PersistSettings()
-					}},
-				})
-			})
-			settingsDivider(c)
-			settingsControlRow(c, "set-wheel", tr.SetWheelTitle, segStdW == 0, func() {
-				settingsSegBar(c, segStdW, false, []settingsSegOption{
-					{key: "wh-opt-zoom", label: tr.WheelOptZoom, active: st.Settings.WheelMode == app.WheelZoom, onTap: func() {
-						st.Settings.WheelMode = app.WheelZoom
-						st.PersistSettings()
-					}},
-					{key: "wh-opt-nav", label: tr.WheelOptNav, active: st.Settings.WheelMode == app.WheelNavigate, onTap: func() {
-						st.Settings.WheelMode = app.WheelNavigate
-						st.PersistSettings()
-					}},
-				})
-			})
-			settingsDivider(c)
-			settingsControlRow(c, "set-defzoom", tr.SetDefZoomTitle, segStdW == 0, func() {
-				settingsSegBar(c, segStdW, false, []settingsSegOption{
-					{key: "dz-opt-fit", label: tr.DefZoomFit, active: !st.Settings.DefaultActual, onTap: func() {
-						st.Settings.DefaultActual = false
-						st.PersistSettings()
-					}},
-					{key: "dz-opt-1to1", label: tr.DefZoomActual, active: st.Settings.DefaultActual, onTap: func() {
-						st.Settings.DefaultActual = true
-						st.PersistSettings()
-					}},
-				})
+			settingsToggleRow(c, "set-pin", tr.SetPinTitle, st.Pinned, func() {
+				st.TogglePin()
 			})
 		})
 	})
 
-	// Group 2: Stage Overlays & Rendering Switches (dedicated switch card separated cleanly from segmented rows)
+	// Card 2: File Safety (Confirm Before Delete)
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
-		settingsSectionLabel(c, tr.SetSecViewAid)
-		settingsGroup(c, "set-grp-view-aid", incContrast, func() {
-			settingsToggleRow(c, "set-pixel", tr.SetPixelTitle, st.Settings.Pixelated, func() {
-				st.Settings.Pixelated = !st.Settings.Pixelated
-				st.Viewport.Pixelated = st.Settings.Pixelated
-				st.PersistSettings()
-			})
-			settingsDivider(c)
-			settingsToggleRow(c, "set-fit-noupscale", tr.SetFitNoUpscaleTitle, st.Settings.FitNoUpscale, func() {
-				st.Settings.FitNoUpscale = !st.Settings.FitNoUpscale
-				st.Viewport.NoUpscaleFit = st.Settings.FitNoUpscale
-				st.PersistSettings()
-			})
-			settingsDivider(c)
-			settingsToggleRow(c, "set-lock-zoom", tr.SetLockZoomTitle, st.Settings.LockZoom, func() {
-				st.Settings.LockZoom = !st.Settings.LockZoom
-				st.PersistSettings()
-			})
-			settingsDivider(c)
-			settingsToggleRow(c, "set-filmstrip", tr.SetFilmstripTitle, st.Settings.ShowFilmstrip, func() {
-				st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
-				st.PersistSettings()
-			})
-			settingsDivider(c)
-			settingsToggleRow(c, "set-minimap", tr.SetMinimapTitle, st.Settings.ShowMinimap, func() {
-				st.Settings.ShowMinimap = !st.Settings.ShowMinimap
-				st.PersistSettings()
-			})
-			settingsDivider(c)
-			settingsToggleRow(c, "set-color-mgmt", tr.SetColorMgmtTitle, st.Settings.ColorManagement, func() {
-				st.Settings.ColorManagement = !st.Settings.ColorManagement
-				st.Settings.ColorMgmtCustomized = true
-				radiance.SetColorManagementEnabled(st.Settings.ColorManagement)
-				st.PersistSettings()
-				st.Cache.Clear()
-				if st.HasImage() {
-					st.ReloadCurrentFile()
-				}
-			})
-			settingsDivider(c)
-			settingsToggleRow(c, "set-confirm-del", tr.SetConfirmDelTitle, st.Settings.ConfirmDelete, func() {
+		settingsSectionLabel(c, tr.SetSecFileSafety)
+		settingsGroup(c, "set-grp-file-safety", incContrast, func() {
+			settingsToggleRowSub(c, "set-confirm-del", tr.SetConfirmDelTitle, tr.SetConfirmDelSub, st.Settings.ConfirmDelete, func() {
 				st.Settings.ConfirmDelete = !st.Settings.ConfirmDelete
 				st.Settings.ConfirmDeleteCustomized = true
 				st.PersistSettings()
 			})
-			settingsDivider(c)
-			settingsToggleRow(c, "set-loop-nav", tr.SetLoopNavTitle, st.Settings.LoopNavigation, func() {
-				st.Settings.LoopNavigation = !st.Settings.LoopNavigation
-				st.Settings.LoopNavCustomized = true
-				st.PersistSettings()
-			})
-			settingsDivider(c)
-			ssVal := float64(st.Settings.SlideshowInterval)
-			settingsSliderRow(c, "set-slideshow-sec", "set-slideshow-sec-slider", tr.SetSlideshowSecTitle, &ssVal, 2, 30, 4, func(v float64) string {
-				return fmt.Sprintf("%ds", int(math.Round(clampF64(v, 2, 30))))
-			}, func(v float64) {
-				sec := int(math.Round(clampF64(v, 2, 30)))
-				if sec != st.Settings.SlideshowInterval {
-					st.Settings.SlideshowInterval = sec
-					st.PersistSettings()
-				}
-			})
 		})
 	})
 
+	// Card 3: Windows System Integration (File Associations + Default Apps)
 	if runtime.GOOS == "windows" && st.Host != nil {
 		if !a.fileAssocValid {
 			a.fileAssocCached = st.Host.IsFileAssociated()
@@ -740,50 +461,408 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 	}
 }
 
+func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
+	st := a.State
+	tr := a.tr()
+	incContrast := st.Settings.IncreaseContrast
+
+	// Card 1: Canvas Backdrop (3 visual mini-stage swatches with strict concentricity)
+	myui.Column(c).FillWidth().Gap(7).Children(func() {
+		settingsSectionLabel(c, tr.SetSecBackdrop)
+		settingsGroup(c, "set-bg", incContrast, func() {
+			myui.Column(c.Key("set-bg-cards-wrap")).
+				FillWidth().Padding(11, settingsRowPadX).Gap(8).
+				Children(func() {
+					canvasStyles := []struct {
+						bg    app.BgStyle
+						key   string
+						label string
+					}{
+						{app.BgMica, "bg-opt-mica", tr.BgMica},
+						{app.BgAmbient, "bg-opt-ambient", tr.BgAmbient},
+						{app.BgDarkroom, "bg-opt-char", tr.BgDarkroom},
+					}
+
+					myui.Row(c.Key("set-bg-swatch-row")).FillWidth().Gap(9).Children(func() {
+						for _, opt := range canvasStyles {
+							opt := opt
+							active := st.BgStyle == opt.bg
+							card := myui.Column(c.Key(opt.key)).
+								Grow(1).Basis(0).MinWidth(0).
+								Padding(settingsSwatchCardPad, settingsSwatchCardPad, 6, settingsSwatchCardPad).Gap(5).
+								AlignItems(myui.Center).
+								Radius(settingsSwatchCardRad).
+								Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
+								Cursor(myui.CursorPointer).
+								Label(opt.label)
+							hov := card.Hovered()
+							if active {
+								card.Background(myui.RGBA(255, 255, 255, 0.085)).Border(1.5, ColorAccentCyan)
+							} else if hov {
+								card.Background(myui.RGBA(255, 255, 255, 0.065)).Border(1, myui.RGBA(255, 255, 255, 0.12))
+							} else {
+								card.Background(myui.RGBA(255, 255, 255, 0.028)).Border(1, myui.RGBA(255, 255, 255, 0.065))
+							}
+
+							card.Children(func() {
+								preview := myui.Box(c).FillWidth().Height(36).Radius(settingsSwatchPrevRad)
+								preview.Draw(func(p *myui.Painter, r myui.Rect) {
+									p.Clip(r, settingsSwatchPrevRad, func() {
+										switch opt.bg {
+										case app.BgMica:
+											p.FillGradient(r, myui.LinearGradient{
+												Angle: 135,
+												From:  myui.Hex("#2A2A2D"),
+												To:    myui.Hex("#1C1C1E"),
+											}, settingsSwatchPrevRad)
+											p.FillRadialGradient(r, myui.RadialGradient{
+												Center: myui.Point{X: 0.30, Y: 0.28},
+												Stops: []myui.GradientStop{
+													{Color: myui.RGBA(232, 232, 236, 0.11), At: 0},
+													{Color: myui.RGBA(24, 24, 26, 0.0), At: 1},
+												},
+											}, settingsSwatchPrevRad)
+										case app.BgAmbient:
+											p.FillGradient(r, myui.LinearGradient{
+												Angle: 135,
+												From:  myui.Hex("#262425"),
+												To:    myui.Hex("#18181A"),
+											}, settingsSwatchPrevRad)
+											p.FillRadialGradient(r, myui.RadialGradient{
+												Center: myui.Point{X: 0.28, Y: 0.35},
+												Stops: []myui.GradientStop{
+													{Color: myui.RGBA(212, 168, 128, 0.22), At: 0},
+													{Color: myui.RGBA(24, 24, 26, 0.0), At: 1},
+												},
+											}, settingsSwatchPrevRad)
+											p.FillRadialGradient(r, myui.RadialGradient{
+												Center: myui.Point{X: 0.78, Y: 0.65},
+												Stops: []myui.GradientStop{
+													{Color: myui.RGBA(118, 158, 184, 0.18), At: 0},
+													{Color: myui.RGBA(24, 24, 26, 0.0), At: 1},
+												},
+											}, settingsSwatchPrevRad)
+										case app.BgDarkroom:
+											p.FillGradient(r, myui.LinearGradient{
+												Angle: 165,
+												From:  myui.Hex("#232325"),
+												To:    myui.Hex("#161618"),
+											}, settingsSwatchPrevRad)
+										}
+										// Minimal darkroom gallery photo motif centered inside each canvas preview
+										pw := r.W * 0.42
+										ph := r.H * 0.56
+										pr := myui.Rect{X: r.X + (r.W-pw)*0.5, Y: r.Y + (r.H-ph)*0.5, W: pw, H: ph}
+										p.Shadow(pr, 2.5, 0, 1, 3, 0, myui.RGBA(0, 0, 0, 0.38))
+										p.FillGradient(pr, myui.LinearGradient{
+											Angle: 145,
+											From:  myui.Hex("#D4D4D8"),
+											To:    myui.Hex("#8E8E93"),
+										}, 2.5)
+										p.Stroke(pr, myui.RGBA(255, 255, 255, 0.24), 2.5, 0.75)
+									})
+									p.Stroke(r, myui.RGBA(255, 255, 255, 0.10), settingsSwatchPrevRad, 0.75)
+								})
+
+								lblCol := ColorTextSecondary
+								lblWeight := 500
+								if active {
+									lblCol = ColorTextPrimary
+									lblWeight = 600
+								} else if hov {
+									lblCol = ColorTextPrimary
+								}
+								myui.Text(c, opt.label).FontSize(11.5).FontWeight(lblWeight).TextColor(lblCol).SingleLine()
+							})
+
+							if card.Clicked() {
+								st.SetBgStyle(opt.bg)
+							}
+						}
+					})
+				})
+		})
+	})
+
+	// Card 2: Liquid Glass ("透明 / 磨砂" surface texture decoupled from "着色浓度" tint slider)
+	myui.Column(c).FillWidth().Gap(7).Children(func() {
+		settingsSectionLabel(c, tr.SetGlassTitle)
+		settingsGroup(c, "set-liquid-glass-card", incContrast, func() {
+			glassDisabled := st.Settings.ReduceTransparency
+			settingsControlRow(c, "set-glass", tr.SetGlassModeTitle, segStdW == 0, func() {
+				settingsSegBar(c, segStdW, glassDisabled, []settingsSegOption{
+					{key: "gl-opt-clear", label: tr.GlassClearOpt, active: st.Settings.GlassPreset == app.GlassClear, onTap: func() {
+						st.Settings.GlassPreset = app.GlassClear
+						st.PersistSettings()
+					}},
+					{key: "gl-opt-frosted", label: tr.GlassFrostedOpt, active: st.Settings.GlassPreset == app.GlassFrosted, onTap: func() {
+						st.Settings.GlassPreset = app.GlassFrosted
+						st.PersistSettings()
+					}},
+				})
+			})
+
+			if !glassDisabled {
+				settingsDivider(c)
+				tintVal := float64(st.Settings.GlassTint)
+				settingsSliderRow(c, "set-glass-tint", "set-glass-tint-slider", tr.SetGlassTintSlider, &tintVal, 0, 100, 24, func(v float64) string {
+					return fmt.Sprintf("%d%%", int(math.Round(clampF64(v, 0, 100))))
+				}, func(v float64) {
+					newTint := int(math.Round(clampF64(v, 0, 100)))
+					if newTint != st.Settings.GlassTint || !st.Settings.GlassTintCustomized {
+						st.Settings.GlassTint = newTint
+						st.Settings.GlassTintCustomized = true
+						st.PersistSettings()
+					}
+				})
+			}
+		})
+	})
+
+	// Card 3: Transparency Background (Alpha Grid + Dark/Light Tone Segmented Bar)
+	myui.Column(c).FillWidth().Gap(7).Children(func() {
+		settingsSectionLabel(c, tr.SetSecAlphaBg)
+		settingsGroup(c, "set-grp-alpha", incContrast, func() {
+			settingsToggleRow(c, "set-alpha-grid", tr.SetAlphaGridTitle, st.Settings.ShowAlphaGrid, func() {
+				st.Settings.ShowAlphaGrid = !st.Settings.ShowAlphaGrid
+				st.Settings.AlphaGridCustomized = true
+				st.PersistSettings()
+			})
+			if st.Settings.ShowAlphaGrid {
+				settingsDivider(c)
+				settingsControlRow(c, "set-alpha-tone", tr.SetAlphaGridToneTitle, segStdW == 0, func() {
+					settingsSegBar(c, segStdW, false, []settingsSegOption{
+						{key: "alpha-tone-dark", label: tr.AlphaToneDark, active: !st.Settings.AlphaGridLight, onTap: func() {
+							st.Settings.AlphaGridLight = false
+							st.PersistSettings()
+						}},
+						{key: "alpha-tone-light", label: tr.AlphaToneLight, active: st.Settings.AlphaGridLight, onTap: func() {
+							st.Settings.AlphaGridLight = true
+							st.PersistSettings()
+						}},
+					})
+				})
+			}
+		})
+	})
+
+	// Card 4: Accessibility (Reduce Transparency + Increase Contrast)
+	myui.Column(c).FillWidth().Gap(7).Children(func() {
+		settingsSectionLabel(c, tr.SetSecAccessibility)
+		settingsGroup(c, "set-grp-a11y", incContrast, func() {
+			settingsToggleRow(c, "set-reduce-trans", tr.SetReduceTransTitle, st.Settings.ReduceTransparency, func() {
+				st.Settings.ReduceTransparency = !st.Settings.ReduceTransparency
+				st.ApplySettings()
+				st.PersistSettings()
+			})
+			settingsDivider(c)
+			settingsToggleRow(c, "set-inc-contrast", tr.SetIncContrastTitle, st.Settings.IncreaseContrast, func() {
+				st.Settings.IncreaseContrast = !st.Settings.IncreaseContrast
+				st.PersistSettings()
+			})
+		})
+	})
+}
+
+func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
+	st := a.State
+	tr := a.tr()
+	incContrast := st.Settings.IncreaseContrast
+
+	// Card 1: Interface & Chrome (Open Mode, Auto-Hide Chrome, Bottom Filmstrip, Zoom Minimap)
+	myui.Column(c).FillWidth().Gap(7).Children(func() {
+		settingsSectionLabel(c, tr.SetSecUiChrome)
+		settingsGroup(c, "set-grp-ui-chrome", incContrast, func() {
+			settingsControlRow(c, "set-open-view", tr.SetOpenViewTitle, segStdW == 0, func() {
+				settingsSegBar(c, segStdW, false, []settingsSegOption{
+					{key: "ov-opt-standard", label: tr.OpenViewStandard, active: st.Settings.OpenView == app.OpenViewStandard, onTap: func() {
+						st.Settings.OpenView = app.OpenViewStandard
+						st.PersistSettings()
+					}},
+					{key: "ov-opt-pure", label: tr.OpenViewPureCanvas, active: st.Settings.OpenView == app.OpenViewPureCanvas, onTap: func() {
+						st.Settings.OpenView = app.OpenViewPureCanvas
+						st.PersistSettings()
+					}},
+				})
+			})
+			settingsDivider(c)
+			settingsToggleRowSub(c, "set-auto-hide", tr.SetAutoHideChromeTitle, tr.SetAutoHideChromeSub, st.Settings.AutoHideChrome, func() {
+				st.Settings.AutoHideChrome = !st.Settings.AutoHideChrome
+				st.Settings.AutoHideChromeCustomized = true
+				st.PersistSettings()
+			})
+			settingsDivider(c)
+			settingsToggleRow(c, "set-filmstrip", tr.SetFilmstripTitle, st.Settings.ShowFilmstrip, func() {
+				st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
+				st.Settings.FilmstripCustomized = true
+				st.PersistSettings()
+			})
+			settingsDivider(c)
+			settingsToggleRow(c, "set-minimap", tr.SetMinimapTitle, st.Settings.ShowMinimap, func() {
+				st.Settings.ShowMinimap = !st.Settings.ShowMinimap
+				st.PersistSettings()
+			})
+		})
+	})
+
+	// Card 2: Zoom & Rendering (Initial Zoom, No Upscale, Lock Zoom, Pixelated Zoom, ICC Color Management)
+	myui.Column(c).FillWidth().Gap(7).Children(func() {
+		settingsSectionLabel(c, tr.SetSecZoomRender)
+		settingsGroup(c, "set-grp-zoom-render", incContrast, func() {
+			settingsControlRow(c, "set-defzoom", tr.SetDefZoomTitle, segStdW == 0, func() {
+				settingsSegBar(c, segStdW, false, []settingsSegOption{
+					{key: "dz-opt-fit", label: tr.DefZoomFit, active: !st.Settings.DefaultActual, onTap: func() {
+						st.Settings.DefaultActual = false
+						st.PersistSettings()
+					}},
+					{key: "dz-opt-1to1", label: tr.DefZoomActual, active: st.Settings.DefaultActual, onTap: func() {
+						st.Settings.DefaultActual = true
+						st.PersistSettings()
+					}},
+				})
+			})
+			settingsDivider(c)
+			settingsToggleRowSub(c, "set-fit-noupscale", tr.SetFitNoUpscaleTitle, tr.SetFitNoUpscaleSub, st.Settings.FitNoUpscale, func() {
+				st.Settings.FitNoUpscale = !st.Settings.FitNoUpscale
+				st.Viewport.NoUpscaleFit = st.Settings.FitNoUpscale
+				st.PersistSettings()
+			})
+			settingsDivider(c)
+			settingsToggleRowSub(c, "set-lock-zoom", tr.SetLockZoomTitle, tr.SetLockZoomSub, st.Settings.LockZoom, func() {
+				st.Settings.LockZoom = !st.Settings.LockZoom
+				st.PersistSettings()
+			})
+			settingsDivider(c)
+			settingsToggleRow(c, "set-pixel", tr.SetPixelTitle, st.Settings.Pixelated, func() {
+				st.Settings.Pixelated = !st.Settings.Pixelated
+				st.Viewport.Pixelated = st.Settings.Pixelated
+				st.PersistSettings()
+			})
+			settingsDivider(c)
+			settingsToggleRow(c, "set-color-mgmt", tr.SetColorMgmtTitle, st.Settings.ColorManagement, func() {
+				st.Settings.ColorManagement = !st.Settings.ColorManagement
+				st.Settings.ColorMgmtCustomized = true
+				radiance.SetColorManagementEnabled(st.Settings.ColorManagement)
+				st.PersistSettings()
+				st.Cache.Clear()
+				if st.HasImage() {
+					st.ReloadCurrentFile()
+				}
+			})
+		})
+	})
+
+	// Card 3: Browsing & Slideshow (Scroll Wheel, Loop Navigation, Slideshow Interval)
+	myui.Column(c).FillWidth().Gap(7).Children(func() {
+		settingsSectionLabel(c, tr.SetSecBrowseSlide)
+		settingsGroup(c, "set-grp-browse-slide", incContrast, func() {
+			settingsControlRow(c, "set-wheel", tr.SetWheelTitle, segStdW == 0, func() {
+				settingsSegBar(c, segStdW, false, []settingsSegOption{
+					{key: "wh-opt-zoom", label: tr.WheelOptZoom, active: st.Settings.WheelMode == app.WheelZoom, onTap: func() {
+						st.Settings.WheelMode = app.WheelZoom
+						st.PersistSettings()
+					}},
+					{key: "wh-opt-nav", label: tr.WheelOptNav, active: st.Settings.WheelMode == app.WheelNavigate, onTap: func() {
+						st.Settings.WheelMode = app.WheelNavigate
+						st.PersistSettings()
+					}},
+				})
+			})
+			settingsDivider(c)
+			settingsToggleRow(c, "set-loop-nav", tr.SetLoopNavTitle, st.Settings.LoopNavigation, func() {
+				st.Settings.LoopNavigation = !st.Settings.LoopNavigation
+				st.Settings.LoopNavCustomized = true
+				st.PersistSettings()
+			})
+			settingsDivider(c)
+			ssVal := float64(st.Settings.SlideshowInterval)
+			settingsSliderRow(c, "set-slideshow-sec", "set-slideshow-sec-slider", tr.SetSlideshowSecTitle, &ssVal, 2, 30, 4, func(v float64) string {
+				return fmt.Sprintf("%ds", int(math.Round(clampF64(v, 2, 30))))
+			}, func(v float64) {
+				sec := int(math.Round(clampF64(v, 2, 30)))
+				if sec != st.Settings.SlideshowInterval {
+					st.Settings.SlideshowInterval = sec
+					st.PersistSettings()
+				}
+			})
+		})
+	})
+}
+
 func (a *AppUI) buildSettingsExportPane(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
+	incContrast := st.Settings.IncreaseContrast
 
+	// Card 1: Export Preferences (Spacious 2-row format chip selector + Lossy Quality)
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
 		settingsSectionLabel(c, tr.SetSecExportPref)
-		settingsGroup(c, "set-grp-export", st.Settings.IncreaseContrast, func() {
-			fmts := []struct {
+		settingsGroup(c, "set-grp-export", incContrast, func() {
+			type exportFmtOpt struct {
 				ext   string
 				label string
-			}{
-				{"auto", tr.ExportFmtAuto},
-				{".png", "PNG"},
-				{".jpg", "JPEG"},
-				{".webp", "WebP"},
-				{".avif", "AVIF"},
-				{".jxl", "JXL"},
-				{".heic", "HEIC"},
 			}
-			opts := make([]settingsSegOption, 0, len(fmts))
-			for _, opt := range fmts {
-				opt := opt
-				opts = append(opts, settingsSegOption{
-					key:    "ef-" + opt.ext,
-					label:  opt.label,
-					active: st.Settings.ExportFormat == opt.ext,
-					onTap: func() {
-						st.Settings.ExportFormat = opt.ext
-						st.PersistSettings()
-					},
-				})
+			rows := [][]exportFmtOpt{
+				{
+					{"auto", tr.ExportFmtAuto},
+					{".png", "PNG"},
+					{".jpg", "JPEG"},
+					{".webp", "WebP"},
+				},
+				{
+					{".avif", "AVIF"},
+					{".jxl", "JXL"},
+					{".heic", "HEIC"},
+				},
 			}
-			// Six format choices need the full card width so longer localized labels
-			// like "跟随原图" never crowd or clip inside the segmented capsule.
+
 			settingsControlRow(c, "set-expfmt", tr.SetExportFmtTitle, true, func() {
-				settingsSegBar(c, 0, false, opts)
-			})
-
-			settingsDivider(c)
-
-			settingsToggleRow(c, "set-preserve-meta", tr.SetPreserveMetaTitle, st.Settings.PreserveMetadata, func() {
-				st.Settings.PreserveMetadata = !st.Settings.PreserveMetadata
-				st.Settings.PreserveMetaCustomized = true
-				st.PersistSettings()
+				myui.Column(c.Key("set-expfmt-grid")).FillWidth().Gap(6).Children(func() {
+					const colsPerRow = 4
+					for ri, rowOpts := range rows {
+						myui.Row(c.Key(fmt.Sprintf("set-expfmt-row-%d", ri))).FillWidth().Gap(6).Children(func() {
+							for _, opt := range rowOpts {
+								opt := opt
+								active := st.Settings.ExportFormat == opt.ext
+								chip := myui.Box(c.Key("ef-" + opt.ext)).
+									Grow(1).Basis(0).MinWidth(0).
+									Height(30).Padding(0, 8).Center().
+									Radius(7).
+									Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
+									Cursor(myui.CursorPointer).
+									Label(opt.label)
+								hov := chip.Hovered()
+								fg := ColorTextSecondary
+								weight := 500
+								if active {
+									chip.Background(myui.RGBA(255, 255, 255, 0.145))
+									if incContrast {
+										chip.Border(1.5, ColorAccentCyan)
+									} else {
+										chip.Border(1, ColorAccentBorder)
+									}
+									fg = ColorTextPrimary
+									weight = 600
+								} else if hov {
+									chip.Background(myui.RGBA(255, 255, 255, 0.065)).Border(1, myui.RGBA(255, 255, 255, 0.13))
+									fg = ColorTextPrimary
+								} else {
+									chip.Background(ColorMatteTrackBg).Border(1, myui.RGBA(255, 255, 255, 0.075))
+								}
+								chip.Children(func() {
+									myui.Text(c, opt.label).FontSize(12).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
+								})
+								if chip.Clicked() {
+									st.Settings.ExportFormat = opt.ext
+									st.PersistSettings()
+								}
+							}
+							for pad := len(rowOpts); pad < colsPerRow; pad++ {
+								myui.Box(c).Grow(1).Basis(0).MinWidth(0).Height(30).Padding(0, 8).Border(1, myui.Transparent)
+							}
+						})
+					}
+				})
 			})
 
 			settingsDivider(c)
@@ -799,10 +878,22 @@ func (a *AppUI) buildSettingsExportPane(c *myui.Context) {
 				}
 			})
 			if st.Settings.ExportFormat == ".webp" {
-				myui.Box(c).FillWidth().Padding(0, 16, 10, 16).Children(func() {
-					myui.Text(c, tr.SetWebPLosslessNote).FontSize(11).TextColor(ColorTextMuted)
+				myui.Box(c).FillWidth().Padding(0, settingsRowPadX, 10, settingsRowPadX).Children(func() {
+					myui.Text(c, tr.SetWebPLosslessNote).FontSize(11).LineHeight(1.35).TextColor(ColorTextMuted)
 				})
 			}
+		})
+	})
+
+	// Card 2: Metadata
+	myui.Column(c).FillWidth().Gap(7).Children(func() {
+		settingsSectionLabel(c, tr.SetSecMetadata)
+		settingsGroup(c, "set-grp-export-meta", incContrast, func() {
+			settingsToggleRow(c, "set-preserve-meta", tr.SetPreserveMetaTitle, st.Settings.PreserveMetadata, func() {
+				st.Settings.PreserveMetadata = !st.Settings.PreserveMetadata
+				st.Settings.PreserveMetaCustomized = true
+				st.PersistSettings()
+			})
 		})
 	})
 }
@@ -818,96 +909,6 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 	}
 	runtimeInfo := fmt.Sprintf("%s / %s · %s", runtime.GOOS, runtime.GOARCH, runtime.Version())
 
-	// 1. Identity Card
-	settingsGroup(c, "about-hero-card", incContrast, func() {
-		myui.Row(c).FillWidth().Padding(14, settingsRowPadX).Gap(14).AlignItems(myui.Center).Children(func() {
-			if ico := getBrandIconBitmap(); ico != nil {
-				myui.Image(c, ico).Size(48, 48).Radius(11).Shrink(0)
-			}
-			myui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-				myui.Row(c).FillWidth().Gap(8).AlignItems(myui.Center).Children(func() {
-					myui.Text(c, "aicsiy").FontSize(16.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
-					myui.Box(c).Padding(1, 7).Radius(6).
-						Background(myui.RGBA(255, 255, 255, 0.08)).
-						Border(1, myui.RGBA(255, 255, 255, 0.10)).
-						Shrink(0).Children(func() {
-						myui.Text(c, app.VersionTag).FontSize(11).Font(FontMono).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
-					})
-				})
-				myui.Text(c, tr.AboutDesc).FontSize(12).TextColor(ColorTextSecondary).SingleLine()
-			})
-		})
-	})
-
-	// 2. Factual Specification Card (inset grouped property rows)
-	settingsGroup(c, "about-specs-card", incContrast, func() {
-		rows := []struct {
-			label string
-			val   string
-			mono  bool
-		}{
-			{tr.AboutVersionLabel, app.VersionTag, true},
-			{tr.AboutEngineLabel, tr.AboutEngineVal, false},
-			{tr.AboutArchLabel, runtimeInfo, true},
-			{tr.AboutCodecsLabel, tr.AboutCodecsVal, false},
-		}
-		if cfgPath != "" {
-			rows = append(rows, struct {
-				label string
-				val   string
-				mono  bool
-			}{tr.AboutConfigLabel, cfgPath, true})
-		}
-		for i, rw := range rows {
-			if i > 0 {
-				settingsDivider(c)
-			}
-			myui.Row(c.Key(fmt.Sprintf("about-spec-%d", i))).
-				FillWidth().MinHeight(40).Padding(8, settingsRowPadX).Gap(14).
-				AlignItems(myui.Center).
-				Children(func() {
-					myui.Text(c, rw.label).Width(84).Shrink(0).FontSize(12.5).TextColor(ColorTextMuted).NoWrap()
-					tv := myui.Text(c, rw.val).Grow(1).MinWidth(0).FontSize(12.5).LineHeight(1.35).TextColor(ColorTextPrimary)
-					if rw.mono {
-						tv.Font(FontMono)
-					}
-				})
-		}
-	})
-
-	// 3. Action Pill Buttons
-	myui.Row(c.Key("about-actions-row")).FillWidth().Gap(10).Children(func() {
-		copyBtn := settingsNeutralBtn(c, "about-copy-ver-btn", IconCopy, tr.AboutCopyVerBtn, 36)
-		copyBtn.Grow(1)
-		if copyBtn.Clicked() {
-			info := fmt.Sprintf("aicsiy %s\n%s: %s\n%s: %s",
-				app.VersionTag,
-				tr.AboutArchLabel, runtimeInfo,
-				tr.AboutEngineLabel, tr.AboutEngineVal)
-			c.WriteClipboard(info)
-			c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, "aicsiy "+app.VersionTag))
-		}
-
-		if cfgPath != "" && st.Host != nil {
-			cfgBtn := settingsNeutralBtn(c, "about-open-cfg-btn", IconFolder, tr.AboutOpenCfgBtn, 36)
-			cfgBtn.Grow(1)
-			if cfgBtn.Clicked() {
-				st.Host.ShowInFolder(cfgPath)
-			}
-		}
-
-		if st.Host != nil {
-			logBtn := settingsNeutralBtn(c, "about-open-logs-btn", IconFolder, tr.AboutOpenLogsBtn, 36)
-			logBtn.Grow(1)
-			if logBtn.Clicked() {
-				logDir := platform.CrashLogDir()
-				_ = os.MkdirAll(logDir, 0o755)
-				st.Host.ShowInFolder(logDir)
-			}
-		}
-	})
-
-	// 4. Manual-Only Update Check Card (zero background telemetry or startup polling)
 	a.updateMu.Lock()
 	checking := a.updateChecking
 	checked := a.updateChecked
@@ -915,12 +916,35 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 	upErr := a.updateErr
 	a.updateMu.Unlock()
 
-	settingsGroup(c, "about-update-card", incContrast, func() {
+	// Card 1: Brand Identity + Inline Manual Update Row
+	settingsGroup(c, "about-hero-card", incContrast, func() {
+		myui.Row(c.Key("about-brand-row")).FillWidth().Padding(16, settingsRowPadX).Gap(14).AlignItems(myui.Center).Children(func() {
+			if ico := getBrandIconBitmap(); ico != nil {
+				myui.Image(c, ico).Size(52, 52).Radius(12).Shrink(0)
+			} else if IconBrandMark != nil {
+				myui.Image(c, IconBrandMark).Size(52, 52).Radius(12).Shrink(0)
+			}
+			myui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+				myui.Row(c).FillWidth().Gap(8).AlignItems(myui.Center).Children(func() {
+					myui.Text(c, "aicsiy").FontSize(17).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+					myui.Box(c).Padding(2, 8).Radius(6).
+						Background(myui.RGBA(255, 255, 255, 0.08)).
+						Border(1, myui.RGBA(255, 255, 255, 0.11)).
+						Shrink(0).Children(func() {
+						myui.Text(c, app.VersionTag).FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+					})
+				})
+				myui.Text(c, tr.AboutDesc).FontSize(12.5).LineHeight(1.35).TextColor(ColorTextSecondary)
+			})
+		})
+
+		settingsDivider(c)
+
 		myui.Row(c.Key("about-update-row")).
 			FillWidth().MinHeight(44).Padding(8, settingsRowPadX).Gap(12).AlignItems(myui.Center).
 			Children(func() {
-				statusTxt := tr.AboutCheckUpdateBtn
-				statusCol := ColorTextSecondary
+				statusTxt := tr.AboutUpdateIdle
+				statusCol := ColorTextMuted
 				if checking {
 					statusTxt = tr.AboutCheckingUpdate
 					statusCol = ColorAccentBright
@@ -936,32 +960,167 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 						statusCol = myui.Hex("#30D158")
 					}
 				}
-				myui.Text(c, statusTxt).Grow(1).MinWidth(0).FontSize(12.5).TextColor(statusCol)
+				myui.Text(c, statusTxt).Grow(1).MinWidth(0).FontSize(12).LineHeight(1.35).TextColor(statusCol)
 
-				if checked && !checking && upInfo.HasUpdate && upInfo.ReleaseURL != "" {
-					dlBtn := myui.Row(c.Key("about-open-release-btn")).
-						Height(30).Padding(0, 12).Gap(6).Center().Radius(8).
-						Cursor(myui.CursorPointer).Shrink(0)
-					StyleSubtleBtn(dlBtn, 8, true, dlBtn.Hovered())
-					dlBtn.Children(func() {
-						myui.Text(c, tr.AboutOpenReleaseBtn).FontSize(12).FontWeight(600).TextColor(ColorAccentBright).NoWrap().Shrink(0)
-					})
-					if dlBtn.Clicked() {
-						if err := platform.OpenExternalURL(upInfo.ReleaseURL); err != nil {
-							c.WriteClipboard(upInfo.ReleaseURL)
-							c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, upInfo.ReleaseURL))
+				myui.Row(c).Gap(8).AlignItems(myui.Center).Shrink(0).Children(func() {
+					if checked && !checking && upInfo.HasUpdate && upInfo.ReleaseURL != "" {
+						dlBtn := myui.Row(c.Key("about-open-release-btn")).
+							Height(28).Padding(0, 11).Gap(5).Center().Radius(7).
+							Cursor(myui.CursorPointer).Shrink(0).
+							Label(tr.AboutOpenReleaseBtn)
+						StyleSubtleBtn(dlBtn, 7, true, dlBtn.Hovered())
+						dlBtn.Children(func() {
+							myui.Text(c, tr.AboutOpenReleaseBtn).FontSize(12).FontWeight(600).TextColor(ColorAccentBright).NoWrap().Shrink(0)
+						})
+						if dlBtn.Clicked() {
+							if err := platform.OpenExternalURL(upInfo.ReleaseURL); err != nil {
+								c.WriteClipboard(upInfo.ReleaseURL)
+								c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, upInfo.ReleaseURL))
+							}
 						}
 					}
-				}
 
-				checkBtn := settingsNeutralBtn(c, "about-check-update-btn", nil, tr.AboutCheckUpdateBtn, 30)
-				if checking {
-					checkBtn.Opacity(0.55)
-				}
-				if !checking && checkBtn.Clicked() {
-					a.startManualUpdateCheck()
-				}
+					checkBtn := settingsInlineBtn(c, "about-check-update-btn", nil, tr.AboutCheckUpdateBtn, 28)
+					if checking {
+						checkBtn.Opacity(0.55)
+					}
+					if !checking && checkBtn.Clicked() {
+						a.startManualUpdateCheck()
+					}
+				})
 			})
+	})
+
+	// Card 2: Complete Unabbreviated Supported File Formats Registry (all 37 viewing + all 11 export)
+	groups := app.SupportedFormatGroups()
+	totalExts := 0
+	for _, g := range groups {
+		totalExts += len(g.Exts)
+	}
+	exportExts := app.SupportedExportExts()
+
+	myui.Column(c).FillWidth().Gap(7).Children(func() {
+		settingsSectionLabel(c, fmt.Sprintf(tr.AboutFormatsTitleFmt, totalExts))
+		settingsGroup(c, "about-formats-card", incContrast, func() {
+			for gi, g := range groups {
+				if gi > 0 {
+					settingsDivider(c)
+				}
+				var groupTitle string
+				switch g.ID {
+				case "common":
+					groupTitle = tr.AboutFmtCommon
+				case "nextgen":
+					groupTitle = tr.AboutFmtNextGen
+				case "pro":
+					groupTitle = tr.AboutFmtPro
+				case "raw":
+					groupTitle = tr.AboutFmtRAW
+				default:
+					groupTitle = g.ID
+				}
+				myui.Column(c.Key("about-fmt-grp-"+g.ID)).
+					FillWidth().Padding(10, settingsRowPadX).Gap(7).
+					Children(func() {
+						myui.Row(c).FillWidth().Gap(6).AlignItems(myui.Center).Children(func() {
+							myui.Text(c, groupTitle).FontSize(12).FontWeight(500).TextColor(ColorTextSecondary).NoWrap()
+							myui.Text(c, fmt.Sprintf("(%d)", len(g.Exts))).FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap()
+						})
+						myui.Row(c.Key("about-fmt-wrap-"+g.ID)).FillWidth().Wrap().Gap(5).Children(func() {
+							for _, ext := range g.Exts {
+								settingsFormatBadge(c, "about-fmt-"+g.ID+"-"+ext, ext)
+							}
+						})
+					})
+			}
+
+			settingsDivider(c)
+
+			myui.Column(c.Key("about-fmt-grp-export")).
+				FillWidth().Padding(10, settingsRowPadX).Gap(7).
+				Children(func() {
+					myui.Text(c, fmt.Sprintf(tr.AboutFmtExportFmt, len(exportExts))).
+						FontSize(12).FontWeight(500).TextColor(ColorTextSecondary).NoWrap()
+					myui.Row(c.Key("about-fmt-wrap-export")).FillWidth().Wrap().Gap(5).Children(func() {
+						for _, ext := range exportExts {
+							settingsFormatBadge(c, "about-expfmt-"+ext, ext)
+						}
+					})
+				})
+		})
+	})
+
+	// Card 3: Runtime & Diagnostics (with inline row actions — no detached button strip)
+	myui.Column(c).FillWidth().Gap(7).Children(func() {
+		settingsSectionLabel(c, tr.AboutSecRuntime)
+		settingsGroup(c, "about-specs-card", incContrast, func() {
+			const specLabelW = float32(80)
+
+			// Row 1: Render Engine
+			myui.Row(c.Key("about-spec-engine")).
+				FillWidth().MinHeight(40).Padding(7, settingsRowPadX).Gap(10).
+				AlignItems(myui.Center).
+				Children(func() {
+					myui.Text(c, tr.AboutEngineLabel).Width(specLabelW).Shrink(0).FontSize(12.5).TextColor(ColorTextMuted).NoWrap()
+					myui.Text(c, tr.AboutEngineVal).Grow(1).MinWidth(0).FontSize(12.5).LineHeight(1.35).TextColor(ColorTextPrimary)
+				})
+
+			settingsDivider(c)
+
+			// Row 2: Runtime + Inline Copy Info button
+			myui.Row(c.Key("about-spec-runtime")).
+				FillWidth().MinHeight(40).Padding(7, settingsRowPadX).Gap(10).
+				AlignItems(myui.Center).
+				Children(func() {
+					myui.Text(c, tr.AboutArchLabel).Width(specLabelW).Shrink(0).FontSize(12.5).TextColor(ColorTextMuted).NoWrap()
+					myui.Text(c, runtimeInfo).Grow(1).MinWidth(0).FontSize(12).Font(FontMono).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().Tooltip(runtimeInfo)
+					copyBtn := settingsInlineBtn(c, "about-copy-ver-btn", IconCopy, tr.AboutCopyInfoShort, 26)
+					if copyBtn.Clicked() {
+						info := fmt.Sprintf("aicsiy %s\n%s: %s\n%s: %s",
+							app.VersionTag,
+							tr.AboutArchLabel, runtimeInfo,
+							tr.AboutEngineLabel, tr.AboutEngineVal)
+						c.WriteClipboard(info)
+						c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, "aicsiy "+app.VersionTag))
+					}
+				})
+
+			// Row 3: Config Path + Inline Reveal button
+			if cfgPath != "" {
+				settingsDivider(c)
+				myui.Row(c.Key("about-spec-config")).
+					FillWidth().MinHeight(40).Padding(7, settingsRowPadX).Gap(10).
+					AlignItems(myui.Center).
+					Children(func() {
+						myui.Text(c, tr.AboutConfigLabel).Width(specLabelW).Shrink(0).FontSize(12.5).TextColor(ColorTextMuted).NoWrap()
+						myui.Text(c, cfgPath).Grow(1).MinWidth(0).FontSize(11.5).Font(FontMono).TextColor(ColorTextSecondary).SingleLine().TruncateMiddle().Tooltip(cfgPath)
+						if st.Host != nil {
+							cfgBtn := settingsInlineBtn(c, "about-open-cfg-btn", IconFolder, tr.AboutRevealShort, 26)
+							if cfgBtn.Clicked() {
+								st.Host.ShowInFolder(cfgPath)
+							}
+						}
+					})
+			}
+
+			// Row 4: Crash Logs + Inline Open Folder button
+			if st.Host != nil {
+				settingsDivider(c)
+				logDir := platform.CrashLogDir()
+				myui.Row(c.Key("about-spec-logs")).
+					FillWidth().MinHeight(40).Padding(7, settingsRowPadX).Gap(10).
+					AlignItems(myui.Center).
+					Children(func() {
+						myui.Text(c, tr.AboutLogsLabel).Width(specLabelW).Shrink(0).FontSize(12.5).TextColor(ColorTextMuted).NoWrap()
+						myui.Text(c, logDir).Grow(1).MinWidth(0).FontSize(11.5).Font(FontMono).TextColor(ColorTextSecondary).SingleLine().TruncateMiddle().Tooltip(logDir)
+						logBtn := settingsInlineBtn(c, "about-open-logs-btn", IconFolder, tr.AboutOpenDirShort, 26)
+						if logBtn.Clicked() {
+							_ = os.MkdirAll(logDir, 0o755)
+							st.Host.ShowInFolder(logDir)
+						}
+					})
+			}
+		})
 	})
 }
 
@@ -1333,56 +1492,127 @@ func settingsToggleRow(c *myui.Context, key, title string, checked bool, onToggl
 	}
 	row.Children(func() {
 		myui.Text(c, title).Grow(1).MinWidth(0).FontSize(13).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
-
-		sw := myui.Box(c.Key(key+"-switch")).Size(38, 22).Radius(11).Shrink(0)
-		targetT := float32(0.0)
-		if checked {
-			targetT = 1.0
-		}
-		knobT := sw.AnimateTo("knob", targetT, myui.Animation{
-			Spring: myui.SpringOptions{Duration: 210 * time.Millisecond, Bounce: 0.14},
-		})
-		pressTarget := float32(0.0)
-		if pressed {
-			pressTarget = 1.0
-		}
-		pressT := sw.AnimateTo("press", pressTarget, myui.Animation{Duration: 90 * time.Millisecond})
-
-		sw.Draw(func(p *myui.Painter, r myui.Rect) {
-			colorT := clamp32F(knobT, 0, 1)
-			offAlpha := float32(0.16)
-			if hov {
-				offAlpha = 0.21
-			}
-			trackCol := myui.RGBA(255, 255, 255, offAlpha).Mix(ColorAccentCyan, colorT)
-			p.Fill(r, trackCol, 11)
-			rimAlpha := 0.085*(1-colorT) + 0.14*colorT
-			p.Stroke(r, myui.RGBA(255, 255, 255, rimAlpha), 11, 0.75)
-
-			const pad = float32(2)
-			const baseKnob = float32(18)
-			stretch := 3.5 * clamp32F(pressT, 0, 1)
-			knobW := baseKnob + stretch
-			travel := max(r.W-2*pad-knobW, 0)
-			posT := clamp32F(knobT, -0.04, 1.04)
-			knobX := clamp32F(r.X+pad+posT*travel, r.X+1, r.X+r.W-knobW-1)
-			knobRect := myui.Rect{X: knobX, Y: r.Y + pad, W: knobW, H: baseKnob}
-			knobR := baseKnob * 0.5
-
-			// Layered tactile macOS thumb drop-shadow + tight contact shadow
-			p.Shadow(knobRect, knobR, 0, 1.5, 4.0, 0, myui.RGBA(0, 0, 0, 0.34))
-			p.Shadow(knobRect, knobR, 0, 0.5, 1.2, 0, myui.RGBA(0, 0, 0, 0.22))
-			p.FillGradient(knobRect, myui.LinearGradient{
-				Angle: 180,
-				From:  myui.Hex("#FFFFFF"),
-				To:    myui.Hex("#EBEBED"),
-			}, knobR)
-			p.Stroke(knobRect, myui.RGBA(0, 0, 0, 0.14), knobR, 0.75)
-		})
+		settingsToggleSwitch(c, key+"-switch", checked, hov, pressed)
 	})
 	if row.Clicked() && onToggle != nil {
 		onToggle()
 	}
+}
+
+func settingsToggleRowSub(c *myui.Context, key, title, subtitle string, checked bool, onToggle func()) {
+	row := myui.Row(c.Key(key)).
+		FillWidth().MinHeight(48).Padding(8, settingsRowPadX).Gap(14).
+		AlignItems(myui.Center).
+		Transition(myui.ElementTransition{Duration: 90 * time.Millisecond, Colors: true}).
+		Cursor(myui.CursorPointer).
+		Label(title)
+	hov := row.Hovered()
+	pressed := row.Pressed()
+	if hov {
+		row.Background(myui.RGBA(255, 255, 255, 0.038))
+	}
+	row.Children(func() {
+		myui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+			myui.Text(c, title).FontSize(13).FontWeight(500).TextColor(ColorTextPrimary)
+			if subtitle != "" {
+				myui.Text(c, subtitle).FontSize(11).LineHeight(1.3).TextColor(ColorTextMuted)
+			}
+		})
+		settingsToggleSwitch(c, key+"-switch", checked, hov, pressed)
+	})
+	if row.Clicked() && onToggle != nil {
+		onToggle()
+	}
+}
+
+func settingsToggleSwitch(c *myui.Context, key string, checked, hov, pressed bool) {
+	sw := myui.Box(c.Key(key)).Size(38, 22).Radius(11).Shrink(0)
+	targetT := float32(0.0)
+	if checked {
+		targetT = 1.0
+	}
+	knobT := sw.AnimateTo("knob", targetT, myui.Animation{
+		Spring: myui.SpringOptions{Duration: 210 * time.Millisecond, Bounce: 0.14},
+	})
+	pressTarget := float32(0.0)
+	if pressed {
+		pressTarget = 1.0
+	}
+	pressT := sw.AnimateTo("press", pressTarget, myui.Animation{Duration: 90 * time.Millisecond})
+
+	sw.Draw(func(p *myui.Painter, r myui.Rect) {
+		colorT := clamp32F(knobT, 0, 1)
+		offAlpha := float32(0.16)
+		if hov {
+			offAlpha = 0.21
+		}
+		trackCol := myui.RGBA(255, 255, 255, offAlpha).Mix(ColorAccentCyan, colorT)
+		p.Fill(r, trackCol, 11)
+		rimAlpha := 0.085*(1-colorT) + 0.14*colorT
+		p.Stroke(r, myui.RGBA(255, 255, 255, rimAlpha), 11, 0.75)
+
+		const pad = float32(2)
+		const baseKnob = float32(18)
+		stretch := 3.5 * clamp32F(pressT, 0, 1)
+		knobW := baseKnob + stretch
+		travel := max(r.W-2*pad-knobW, 0)
+		posT := clamp32F(knobT, -0.04, 1.04)
+		knobX := clamp32F(r.X+pad+posT*travel, r.X+1, r.X+r.W-knobW-1)
+		knobRect := myui.Rect{X: knobX, Y: r.Y + pad, W: knobW, H: baseKnob}
+		knobR := baseKnob * 0.5
+
+		// Layered tactile macOS thumb drop-shadow + tight contact shadow
+		p.Shadow(knobRect, knobR, 0, 1.5, 4.0, 0, myui.RGBA(0, 0, 0, 0.34))
+		p.Shadow(knobRect, knobR, 0, 0.5, 1.2, 0, myui.RGBA(0, 0, 0, 0.22))
+		p.FillGradient(knobRect, myui.LinearGradient{
+			Angle: 180,
+			From:  myui.Hex("#FFFFFF"),
+			To:    myui.Hex("#EBEBED"),
+		}, knobR)
+		p.Stroke(knobRect, myui.RGBA(0, 0, 0, 0.14), knobR, 0.75)
+	})
+}
+
+func settingsFormatBadge(c *myui.Context, key, ext string) {
+	myui.Box(c.Key(key)).
+		Height(22).Padding(0, 7).Center().
+		Radius(5).
+		Background(myui.RGBA(255, 255, 255, 0.065)).
+		Border(1, myui.RGBA(255, 255, 255, 0.08)).
+		Shrink(0).
+		Children(func() {
+			myui.Text(c, ext).FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+		})
+}
+
+func settingsInlineBtn(c *myui.Context, key string, ico *myui.SVG, label string, height float32) myui.Element {
+	rad := float32(7)
+	padX := float32(10)
+	fontSize := float32(12)
+	if height <= 26 {
+		rad = 6
+		padX = 9
+		fontSize = 11.5
+	}
+	btn := myui.Row(c.Key(key)).
+		Height(height).Padding(0, padX).Gap(5).
+		AlignItems(myui.Center).Justify(myui.Center).
+		Radius(rad).Shrink(0).
+		Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
+		Cursor(myui.CursorPointer).
+		Label(label)
+	if btn.Hovered() {
+		btn.Background(myui.RGBA(255, 255, 255, 0.13)).Border(1, myui.RGBA(255, 255, 255, 0.15))
+	} else {
+		btn.Background(myui.RGBA(255, 255, 255, 0.075)).Border(1, myui.RGBA(255, 255, 255, 0.095))
+	}
+	btn.Children(func() {
+		if ico != nil {
+			myui.Icon(c, ico).Size(11.5, 11.5).TextColor(ColorTextSecondary).Shrink(0)
+		}
+		myui.Text(c, label).FontSize(fontSize).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+	})
+	return btn
 }
 
 func settingsNeutralBtn(c *myui.Context, key string, ico *myui.SVG, label string, height float32) myui.Element {

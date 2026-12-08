@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -82,15 +83,17 @@ func TestSettingsHIGConcentricRadiiAndNeutralTokens(t *testing.T) {
 		t.Fatalf("save modal breaks concentricity: row=%.1f != sheet(%.1f)-pad(%.1f)", saveRowRadius, saveSheetRadius, saveSheetPad)
 	}
 
-	// Ensure cool blue-slate legacy hexes are completely purged from settings_view.go.
-	raw, err := os.ReadFile("settings_view.go")
-	if err != nil {
-		t.Fatalf("read settings_view.go: %v", err)
-	}
-	src := strings.ToUpper(string(raw))
-	for _, forbidden := range []string{"#DCE4F0", "#D8E0EC", "#A8B4C6", "#9AA5B6", "#EDF2F7", "#B8C4D4"} {
-		if strings.Contains(src, forbidden) {
-			t.Fatalf("cool blue-slate hex remnant %s still present in settings_view.go", forbidden)
+	// Ensure cool blue-slate legacy hexes are completely purged from settings_view.go and shortcuts_ui.go.
+	for _, fname := range []string{"settings_view.go", "shortcuts_ui.go"} {
+		raw, err := os.ReadFile(fname)
+		if err != nil {
+			t.Fatalf("read %s: %v", fname, err)
+		}
+		src := strings.ToUpper(string(raw))
+		for _, forbidden := range []string{"#DCE4F0", "#D8E0EC", "#A8B4C6", "#9AA5B6", "#EDF2F7", "#B8C4D4"} {
+			if strings.Contains(src, forbidden) {
+				t.Fatalf("cool blue-slate hex remnant %s still present in %s", forbidden, fname)
+			}
 		}
 	}
 
@@ -99,7 +102,7 @@ func TestSettingsHIGConcentricRadiiAndNeutralTokens(t *testing.T) {
 	st.Lang = i18n.LangZH
 	st.BgStyle = app.BgDarkroom
 	st.SettingsOpen = true
-	st.SettingsCat = app.SettingsAppearance
+	st.SettingsCat = app.SettingsGeneral
 	uiApp := NewAppUI(st)
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.SetDark(true)
@@ -107,9 +110,9 @@ func TestSettingsHIGConcentricRadiiAndNeutralTokens(t *testing.T) {
 	tt.Frame()
 
 	tr := uiApp.tr()
-	secRect, ok := tt.Find(tr.SetSecGeneral)
+	secRect, ok := tt.Find(tr.SetSecAppWindow)
 	if !ok {
-		t.Fatalf("missing section label %q", tr.SetSecGeneral)
+		t.Fatalf("missing section label %q", tr.SetSecAppWindow)
 	}
 	img := tt.Image()
 	var brightest color.NRGBA
@@ -138,7 +141,7 @@ func TestSettingsInsetGroupedDividerAlignment(t *testing.T) {
 	st.BgStyle = app.BgDarkroom
 	st.Settings.ReduceTransparency = true
 	st.SettingsOpen = true
-	st.SettingsCat = app.SettingsAppearance
+	st.SettingsCat = app.SettingsGeneral
 	uiApp := NewAppUI(st)
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.SetDark(true)
@@ -147,18 +150,18 @@ func TestSettingsInsetGroupedDividerAlignment(t *testing.T) {
 
 	tr := uiApp.tr()
 	langRow, ok1 := tt.Find(tr.SetLangTitle)
-	pinRow, ok2 := tt.Find(tr.SetPinTitle)
+	targetRow, ok2 := tt.Find(tr.SetOpenTargetTitle)
 	if !ok1 || !ok2 {
-		t.Fatalf("missing rows: lang=%v pin=%v", ok1, ok2)
+		t.Fatalf("missing rows: lang=%v openTarget=%v", ok1, ok2)
 	}
 	// The grouped card outer left edge is settingsRowPadX + 1px border left of the label text.
 	cardLeft := int(math.Round(float64(langRow.X - settingsRowPadX - 1)))
-	// Scan rows between the bottom of the language row label and top of the pin row label to locate the divider.
+	// Scan rows between the bottom of the language row label and top of the open-target row label to locate the divider.
 	img := tt.Image()
 	var bestY int
 	var bestDiff float64
 	yStart := int(langRow.Y + langRow.H)
-	yEnd := int(pinRow.Y)
+	yEnd := int(targetRow.Y)
 	for y := yStart; y < yEnd; y++ {
 		edgeLuma := meanRectLuma(img, cardLeft+3, y, cardLeft+int(settingsDividerInset)-3, y+1)
 		midLuma := meanRectLuma(img, cardLeft+int(settingsDividerInset)+8, y, cardLeft+int(settingsDividerInset)+120, y+1)
@@ -247,7 +250,7 @@ func TestSettingsToggleSpringAndThumbDropShadow(t *testing.T) {
 	st.Lang = i18n.LangZH
 	st.BgStyle = app.BgDarkroom
 	st.SettingsOpen = true
-	st.SettingsCat = app.SettingsAppearance
+	st.SettingsCat = app.SettingsGeneral
 	uiApp := NewAppUI(st)
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.SetDark(true)
@@ -436,16 +439,454 @@ func TestContextMenuPaletteAndSaveModalHIGLayout(t *testing.T) {
 	}
 }
 
-// TestSettingsHIGVisualDump captures deterministic full-window PNGs of Settings,
-// Command Palette, Context Menu, and Save Modal when AICSIY_DUMP_SETTINGS_HIG_SHOTS is set.
+func TestSettingsSixCategoriesAndCleanGrouping(t *testing.T) {
+	for _, lang := range []i18n.Lang{i18n.LangZH, i18n.LangEN} {
+		langName := "zh"
+		if lang == i18n.LangEN {
+			langName = "en"
+		}
+		t.Run(langName, func(t *testing.T) {
+			st := app.NewState(&fakeHost{})
+			st.Lang = lang
+			st.BgStyle = app.BgDarkroom
+			st.SettingsOpen = true
+			uiApp := NewAppUI(st)
+			tt := myui.NewTester(uiApp.View, 1280, 800)
+			tt.SetDark(true)
+			tt.Advance(180 * time.Millisecond)
+			tt.Frame()
+
+			tr := uiApp.tr()
+			panel, ok := tt.Find(tr.SettingsTitle)
+			if !ok {
+				t.Fatalf("missing settings panel %q", tr.SettingsTitle)
+			}
+
+			// Default category must be General.
+			if st.SettingsCat != app.SettingsGeneral {
+				t.Fatalf("expected default SettingsCat=SettingsGeneral, got %v", st.SettingsCat)
+			}
+
+			// All 6 left-rail categories must exist inside panel bounds.
+			cats := []struct {
+				cat   app.SettingsCat
+				label string
+				wants []string
+			}{
+				{
+					app.SettingsGeneral,
+					tr.CatGeneral,
+					[]string{tr.SetSecAppWindow, tr.SetLangTitle, tr.SetOpenTargetTitle, tr.SetPinTitle, tr.SetSecFileSafety, tr.SetConfirmDelTitle, tr.SetConfirmDelSub},
+				},
+				{
+					app.SettingsAppearance,
+					tr.CatAppearance,
+					[]string{tr.SetSecBackdrop, tr.BgMica, tr.BgAmbient, tr.BgDarkroom, tr.SetGlassTitle, tr.GlassClearOpt, tr.GlassFrostedOpt, tr.SetSecAlphaBg, tr.SetAlphaGridTitle, tr.SetAlphaGridToneTitle, tr.AlphaToneDark, tr.AlphaToneLight, tr.SetSecAccessibility, tr.SetReduceTransTitle, tr.SetIncContrastTitle},
+				},
+				{
+					app.SettingsViewing,
+					tr.CatViewing,
+					[]string{tr.SetSecUiChrome, tr.SetOpenViewTitle, tr.SetAutoHideChromeTitle, tr.SetAutoHideChromeSub, tr.SetFilmstripTitle, tr.SetMinimapTitle, tr.SetSecZoomRender, tr.SetDefZoomTitle, tr.SetFitNoUpscaleTitle, tr.SetFitNoUpscaleSub, tr.SetLockZoomTitle, tr.SetLockZoomSub, tr.SetPixelTitle, tr.SetColorMgmtTitle},
+				},
+				{
+					app.SettingsExport,
+					tr.CatExport,
+					[]string{tr.SetSecExportPref, tr.SetExportFmtTitle, tr.ExportFmtAuto, "PNG", "JPEG", "WebP", "AVIF", "JXL", "HEIC", tr.SetJpegQualTitle, tr.SetSecMetadata, tr.SetPreserveMetaTitle},
+				},
+				{
+					app.SettingsShortcuts,
+					tr.CatShortcuts,
+					[]string{tr.ScSearchHint, tr.ScResetAllBtn},
+				},
+				{
+					app.SettingsAbout,
+					tr.CatAbout,
+					[]string{"aicsiy", app.VersionTag, tr.AboutDesc, tr.AboutUpdateIdle, tr.AboutCheckUpdateBtn},
+				},
+			}
+
+			for _, item := range cats {
+				r, ok := tt.Find(item.label)
+				if !ok {
+					t.Fatalf("missing sidebar category %q", item.label)
+				}
+				if r.X < panel.X || r.X+r.W > panel.X+panel.W || r.Y < panel.Y || r.Y+r.H > panel.Y+panel.H {
+					t.Fatalf("sidebar category %q outside panel bounds: item=%+v panel=%+v", item.label, r, panel)
+				}
+			}
+
+			for _, item := range cats {
+				if err := tt.Click(item.label); err != nil {
+					t.Fatalf("click category %q: %v", item.label, err)
+				}
+				tt.Frame()
+				if st.SettingsCat != item.cat {
+					t.Fatalf("expected SettingsCat=%v after clicking %q, got %v", item.cat, item.label, st.SettingsCat)
+				}
+				for _, want := range item.wants {
+					if !tt.HasText(want) {
+						t.Fatalf("category %q missing text %q; got: %v", item.label, want, tt.Texts())
+					}
+				}
+			}
+
+			// Verify Appearance alpha grid tone segmented bar toggles AlphaGridLight cleanly.
+			if err := tt.Click(tr.CatAppearance); err != nil {
+				t.Fatalf("click Appearance: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click(tr.AlphaToneLight); err != nil {
+				t.Fatalf("click %q: %v", tr.AlphaToneLight, err)
+			}
+			tt.Frame()
+			if !st.Settings.AlphaGridLight {
+				t.Fatalf("expected AlphaGridLight=true after clicking %q", tr.AlphaToneLight)
+			}
+			if err := tt.Click(tr.AlphaToneDark); err != nil {
+				t.Fatalf("click %q: %v", tr.AlphaToneDark, err)
+			}
+			tt.Frame()
+			if st.Settings.AlphaGridLight {
+				t.Fatalf("expected AlphaGridLight=false after clicking %q", tr.AlphaToneDark)
+			}
+		})
+	}
+}
+
+func TestSettingsViewingCustomFlagsPersist(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "settings.json")
+	st := app.NewState(&fakeHost{})
+	st.LoadUserSettings(cfgPath, []string{"zh-Hans"})
+	// Start from explicit false customized flags to verify UI clicks set them to true before persisting.
+	st.Settings.AutoHideChrome = true
+	st.Settings.AutoHideChromeCustomized = false
+	st.Settings.ShowFilmstrip = false
+	st.Settings.FilmstripCustomized = false
+	st.SettingsOpen = true
+	st.SettingsCat = app.SettingsViewing
+
+	uiApp := NewAppUI(st)
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.SetDark(true)
+	tt.Advance(180 * time.Millisecond)
+	tt.Frame()
+
+	tr := uiApp.tr()
+	if err := tt.Click(tr.SetAutoHideChromeTitle); err != nil {
+		t.Fatalf("click %q: %v", tr.SetAutoHideChromeTitle, err)
+	}
+	tt.Frame()
+	if st.Settings.AutoHideChrome {
+		t.Fatalf("expected AutoHideChrome=false after toggle")
+	}
+	if !st.Settings.AutoHideChromeCustomized {
+		t.Fatalf("expected AutoHideChromeCustomized=true after toggle")
+	}
+
+	if err := tt.Click(tr.SetFilmstripTitle); err != nil {
+		t.Fatalf("click %q: %v", tr.SetFilmstripTitle, err)
+	}
+	tt.Frame()
+	if !st.Settings.ShowFilmstrip {
+		t.Fatalf("expected ShowFilmstrip=true after toggle")
+	}
+	if !st.Settings.FilmstripCustomized {
+		t.Fatalf("expected FilmstripCustomized=true after toggle")
+	}
+
+	app.FlushPendingSettings()
+	reloaded := app.LoadSettings(cfgPath)
+	if reloaded.AutoHideChrome || !reloaded.AutoHideChromeCustomized {
+		t.Fatalf("reloaded AutoHideChrome mismatch: got (%v, customized=%v)", reloaded.AutoHideChrome, reloaded.AutoHideChromeCustomized)
+	}
+	if !reloaded.ShowFilmstrip || !reloaded.FilmstripCustomized {
+		t.Fatalf("reloaded ShowFilmstrip mismatch: got (%v, customized=%v)", reloaded.ShowFilmstrip, reloaded.FilmstripCustomized)
+	}
+}
+
+func TestSettingsExportTwoRowChipGrid(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		lang       i18n.Lang
+		winW, winH int
+	}{
+		{"zh_1280x800", i18n.LangZH, 1280, 800},
+		{"en_1280x800", i18n.LangEN, 1280, 800},
+		{"zh_540x420", i18n.LangZH, 540, 420},
+		{"en_540x420", i18n.LangEN, 540, 420},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := app.NewState(&fakeHost{})
+			st.Lang = tc.lang
+			st.BgStyle = app.BgDarkroom
+			st.SettingsOpen = true
+			st.SettingsCat = app.SettingsExport
+			uiApp := NewAppUI(st)
+			tt := myui.NewTester(uiApp.View, tc.winW, tc.winH)
+			tt.SetDark(true)
+			tt.Advance(180 * time.Millisecond)
+			tt.Frame()
+
+			tr := uiApp.tr()
+			panel, ok := tt.Find(tr.SettingsTitle)
+			if !ok {
+				t.Fatalf("missing panel")
+			}
+			row1Labels := []string{tr.ExportFmtAuto, "PNG", "JPEG", "WebP"}
+			row2Labels := []string{"AVIF", "JXL", "HEIC"}
+
+			findRect := func(lbl string) myui.Rect {
+				t.Helper()
+				r, ok := tt.Find(lbl)
+				if !ok {
+					t.Fatalf("missing chip %q", lbl)
+				}
+				if r.W <= 0 || r.H <= 0 {
+					t.Fatalf("degenerate chip %q: %+v", lbl, r)
+				}
+				if r.X < panel.X || r.X+r.W > panel.X+panel.W-12 {
+					t.Fatalf("chip %q exceeds panel bounds: chip=%+v panel=%+v", lbl, r, panel)
+				}
+				return r
+			}
+
+			row1 := make([]myui.Rect, len(row1Labels))
+			for i, lbl := range row1Labels {
+				row1[i] = findRect(lbl)
+				if i > 0 {
+					if math.Abs(float64(row1[i].Y-row1[0].Y)) > 1.0 {
+						t.Fatalf("row 1 chip %q Y misaligned: got %.1f want %.1f", lbl, row1[i].Y, row1[0].Y)
+					}
+					if row1[i].X < row1[i-1].X+row1[i-1].W {
+						t.Fatalf("row 1 chip %q overlaps previous: prev=%+v cur=%+v", lbl, row1[i-1], row1[i])
+					}
+				}
+			}
+			row2 := make([]myui.Rect, len(row2Labels))
+			for i, lbl := range row2Labels {
+				row2[i] = findRect(lbl)
+				if row2[i].Y < row1[0].Y+row1[0].H {
+					t.Fatalf("row 2 chip %q does not sit below row 1: row1=%+v row2=%+v", lbl, row1[0], row2[i])
+				}
+				if i > 0 {
+					if math.Abs(float64(row2[i].Y-row2[0].Y)) > 1.0 {
+						t.Fatalf("row 2 chip %q Y misaligned: got %.1f want %.1f", lbl, row2[i].Y, row2[0].Y)
+					}
+					if row2[i].X < row2[i-1].X+row2[i-1].W {
+						t.Fatalf("row 2 chip %q overlaps previous: prev=%+v cur=%+v", lbl, row2[i-1], row2[i])
+					}
+				}
+				// Verify column alignment between row 2 and row 1.
+				if math.Abs(float64(row2[i].X-row1[i].X)) > 1.5 || math.Abs(float64(row2[i].W-row1[i].W)) > 1.5 {
+					t.Fatalf("row 2 col %d (%q) not aligned with row 1 col %d: r1=%+v r2=%+v", i, lbl, i, row1[i], row2[i])
+				}
+			}
+
+			// Verify clicking chips updates ExportFormat and WebP lossless note visibility.
+			if err := tt.Click("WebP"); err != nil {
+				t.Fatalf("click WebP: %v", err)
+			}
+			tt.Frame()
+			if st.Settings.ExportFormat != ".webp" {
+				t.Fatalf("expected ExportFormat=.webp, got %q", st.Settings.ExportFormat)
+			}
+			if !tt.HasText(tr.SetWebPLosslessNote) {
+				t.Fatalf("expected WebP lossless note when .webp selected")
+			}
+
+			if err := tt.Click("HEIC"); err != nil {
+				t.Fatalf("click HEIC: %v", err)
+			}
+			tt.Frame()
+			if st.Settings.ExportFormat != ".heic" {
+				t.Fatalf("expected ExportFormat=.heic, got %q", st.Settings.ExportFormat)
+			}
+			if tt.HasText(tr.SetWebPLosslessNote) {
+				t.Fatalf("expected WebP lossless note hidden when .heic selected")
+			}
+		})
+	}
+}
+
+func TestAboutCompleteFormatsAndInlineDiagnostics(t *testing.T) {
+	for _, lang := range []i18n.Lang{i18n.LangZH, i18n.LangEN} {
+		langName := "zh"
+		if lang == i18n.LangEN {
+			langName = "en"
+		}
+		t.Run(langName, func(t *testing.T) {
+			cfgPath := filepath.Join(t.TempDir(), "settings.json")
+			host := &fakeHost{}
+			st := app.NewState(host)
+			st.SettingsPath = cfgPath
+			st.Lang = lang
+			st.BgStyle = app.BgDarkroom
+			st.SettingsOpen = true
+			st.SettingsCat = app.SettingsAbout
+			uiApp := NewAppUI(st)
+			tt := myui.NewTester(uiApp.View, 1280, 800)
+			tt.SetDark(true)
+			tt.Advance(180 * time.Millisecond)
+			tt.Frame()
+
+			tr := uiApp.tr()
+			panel, ok := tt.Find(tr.SettingsTitle)
+			if !ok {
+				t.Fatalf("missing settings panel")
+			}
+
+			// Idle update row must display AboutUpdateIdle on the left and NOT duplicate AboutCheckUpdateBtn as status text.
+			idleRect, okIdle := tt.Find(tr.AboutUpdateIdle)
+			checkBtnRect, okBtn := tt.Find(tr.AboutCheckUpdateBtn)
+			if !okIdle || !okBtn {
+				t.Fatalf("missing idle update row elements: idle=%v btn=%v texts=%v", okIdle, okBtn, tt.Texts())
+			}
+			if idleRect.X+idleRect.W > checkBtnRect.X {
+				t.Fatalf("expected idle status left of check button: idle=%+v btn=%+v", idleRect, checkBtnRect)
+			}
+			checkBtnCount := 0
+			for _, txt := range tt.Texts() {
+				if txt == tr.AboutCheckUpdateBtn {
+					checkBtnCount++
+				}
+				if strings.Contains(txt, "等 37") || strings.Contains(txt, "...") {
+					t.Fatalf("About page contains forbidden abbreviation text %q", txt)
+				}
+			}
+			// The single button contributes at most 2 entries (Row accessible Label + child Text);
+			// duplicating it as the left status text would produce 3+.
+			if checkBtnCount < 1 || checkBtnCount > 2 {
+				t.Fatalf("expected AboutCheckUpdateBtn (%q) only on the action button (1..2 entries), got %d", tr.AboutCheckUpdateBtn, checkBtnCount)
+			}
+
+			// Verify ALL 37 viewing extensions and ALL 11 export extensions are present and stay within panel bounds.
+			groups := app.SupportedFormatGroups()
+			totalView := 0
+			for _, g := range groups {
+				totalView += len(g.Exts)
+			}
+			if totalView != 37 {
+				t.Fatalf("expected 37 viewing extensions in SupportedFormatGroups, got %d", totalView)
+			}
+			exportExts := app.SupportedExportExts()
+			if len(exportExts) != 11 {
+				t.Fatalf("expected 11 export extensions in SupportedExportExts, got %d", len(exportExts))
+			}
+
+			wantFormatsTitle := fmt.Sprintf(tr.AboutFormatsTitleFmt, totalView)
+			if !tt.HasText(wantFormatsTitle) {
+				t.Fatalf("missing formats header %q", wantFormatsTitle)
+			}
+			wantExportTitle := fmt.Sprintf(tr.AboutFmtExportFmt, len(exportExts))
+			if !tt.HasText(wantExportTitle) {
+				t.Fatalf("missing export formats header %q", wantExportTitle)
+			}
+
+			// Count exact text occurrences: extensions that are in both viewing & export must appear twice!
+			textCounts := make(map[string]int)
+			for _, txt := range tt.Texts() {
+				textCounts[txt]++
+			}
+			exportSet := make(map[string]bool, len(exportExts))
+			for _, ext := range exportExts {
+				exportSet[ext] = true
+			}
+			for _, g := range groups {
+				for _, ext := range g.Exts {
+					wantCount := 1
+					if exportSet[ext] {
+						wantCount = 2
+					}
+					if textCounts[ext] < wantCount {
+						t.Fatalf("extension %q appeared %d times in About pane, want >= %d", ext, textCounts[ext], wantCount)
+					}
+					if r, ok := tt.Find(ext); ok {
+						if r.X < panel.X || r.X+r.W > panel.X+panel.W-12 {
+							t.Fatalf("format badge %q overflows panel right edge: badge=%+v panel=%+v", ext, r, panel)
+						}
+					}
+				}
+			}
+			for _, ext := range exportExts {
+				if textCounts[ext] < 1 {
+					t.Fatalf("export extension %q missing from About pane", ext)
+				}
+			}
+
+			// Scroll down to Card 3 (Runtime & Diagnostics) and exercise all 3 inline actions.
+			cx := panel.X + panel.W*0.65
+			cy := panel.Y + panel.H*0.55
+			for i := 0; i < 16; i++ {
+				tt.Scroll(cx, cy, 0, 120)
+				tt.Frame()
+			}
+
+			for _, want := range []string{tr.AboutSecRuntime, tr.AboutEngineLabel, tr.AboutEngineVal, tr.AboutArchLabel, tr.AboutConfigLabel, tr.AboutLogsLabel, tr.AboutCopyInfoShort, tr.AboutRevealShort, tr.AboutOpenDirShort} {
+				if !tt.HasText(want) {
+					t.Fatalf("About Runtime card missing %q; got: %v", want, tt.Texts())
+				}
+			}
+
+			if err := tt.Click(tr.AboutCopyInfoShort); err != nil {
+				t.Fatalf("click %q: %v", tr.AboutCopyInfoShort, err)
+			}
+			tt.Frame()
+			wantToast := fmt.Sprintf(tr.ToastCopiedFmt, "aicsiy "+app.VersionTag)
+			if !tt.HasText(wantToast) {
+				t.Fatalf("expected copy toast %q after clicking %q; texts=%v", wantToast, tr.AboutCopyInfoShort, tt.Texts())
+			}
+
+			if err := tt.Click(tr.AboutRevealShort); err != nil {
+				t.Fatalf("click %q: %v", tr.AboutRevealShort, err)
+			}
+			tt.Frame()
+			if host.revealedPath != cfgPath {
+				t.Fatalf("expected ShowInFolder(%q), got %q", cfgPath, host.revealedPath)
+			}
+
+			if err := tt.Click(tr.AboutOpenDirShort); err != nil {
+				t.Fatalf("click %q: %v", tr.AboutOpenDirShort, err)
+			}
+			tt.Frame()
+			if host.revealedPath == "" || host.revealedPath == cfgPath {
+				t.Fatalf("expected ShowInFolder(crashLogDir), got %q", host.revealedPath)
+			}
+
+			// Verify narrow window (540x420) keeps every wrapped format badge strictly inside panel bounds.
+			ttNarrow := myui.NewTester(uiApp.View, 540, 420)
+			ttNarrow.SetDark(true)
+			ttNarrow.Advance(180 * time.Millisecond)
+			ttNarrow.Frame()
+			narrowPanel, okNP := ttNarrow.Find(tr.SettingsTitle)
+			if !okNP {
+				t.Fatalf("missing narrow settings panel")
+			}
+			for _, g := range groups {
+				for _, ext := range g.Exts {
+					if r, ok := ttNarrow.Find(ext); ok {
+						if r.X < narrowPanel.X || r.X+r.W > narrowPanel.X+narrowPanel.W-8 {
+							t.Fatalf("narrow About badge %q overflows panel bounds: badge=%+v panel=%+v", ext, r, narrowPanel)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestSettingsHIGVisualDump captures deterministic full-window PNGs of all Settings panes
+// (General, Appearance, Viewing, Export, About, About scrolled) when AICSIY_DUMP_SETTINGS_HIG_SHOTS is set.
 func TestSettingsHIGVisualDump(t *testing.T) {
 	dir := os.Getenv("AICSIY_DUMP_SETTINGS_HIG_SHOTS")
 	if dir == "" {
 		t.Skip("set AICSIY_DUMP_SETTINGS_HIG_SHOTS to capture visual verification PNGs")
 	}
 	prefix := os.Getenv("AICSIY_SHOT_PREFIX")
-	if prefix == "" {
-		prefix = "shot"
+	shotName := func(base string) string {
+		if prefix == "" {
+			return base
+		}
+		return prefix + "_" + base
 	}
 
 	samplePath := filepath.Join("..", "..", "testdata", "samples", "02_mountain_wilderness.png")
@@ -481,69 +922,28 @@ func TestSettingsHIGVisualDump(t *testing.T) {
 		return st, uiApp, tt
 	}
 
-	// 1. Settings -> Appearance pane
-	{
+	capturePane := func(cat app.SettingsCat, filename string, scrollDown bool) {
 		st, _, tt := newScene()
 		st.SettingsOpen = true
-		st.SettingsCat = app.SettingsAppearance
+		st.SettingsCat = cat
 		for range 4 {
 			tt.Advance(60 * time.Millisecond)
 			tt.Frame()
 		}
-		dumpSettingsHIGPNG(t, tt, dir, prefix+"_settings_appearance.png")
-
-		// 2. Settings -> About pane
-		st.SettingsCat = app.SettingsAbout
-		for range 3 {
-			tt.Advance(60 * time.Millisecond)
-			tt.Frame()
+		if scrollDown {
+			for i := 0; i < 16; i++ {
+				tt.Scroll(760, 440, 0, 120)
+				tt.Frame()
+			}
 		}
-		dumpSettingsHIGPNG(t, tt, dir, prefix+"_settings_about.png")
+		dumpSettingsHIGPNG(t, tt, dir, shotName(filename))
 	}
 
-	// 3. Command Palette (Ctrl+K)
-	{
-		st, uiApp, tt := newScene()
-		st.PaletteOpen = true
-		uiApp.paletteSelected = 1
-		for range 4 {
-			tt.Advance(60 * time.Millisecond)
-			tt.Frame()
-		}
-		dumpSettingsHIGPNG(t, tt, dir, prefix+"_command_palette.png")
-	}
-
-	// 4. Right-click Context Menu
-	{
-		_, uiApp, tt := newScene()
-		tt.RightClickAt(540, 260)
-		tt.Advance(100 * time.Millisecond)
-		tt.Frame()
-		if !uiApp.ctxMenuOpen {
-			t.Fatalf("expected context menu open")
-		}
-		if r, ok := tt.Find("旋转与翻转"); ok {
-			tt.Move(r.X+r.W*0.5, r.Y+r.H*0.5)
-			tt.Advance(120 * time.Millisecond)
-			tt.Frame()
-		}
-		dumpSettingsHIGPNG(t, tt, dir, prefix+"_context_menu.png")
-	}
-
-	// 5. Save Confirmation Modal
-	{
-		st, uiApp, tt := newScene()
-		st.EnterQuickEdit(false)
-		for range 4 {
-			tt.Advance(80 * time.Millisecond)
-			tt.Frame()
-		}
-		uiApp.Recipe.Exposure = 0.45
-		uiApp.requestFinishEditing()
-		for range 4 {
-			tt.Advance(60 * time.Millisecond)
-			tt.Frame()
-		}
-		dumpSettingsHIGPNG(t, tt, dir, prefix+"_save_modal.png")
-	}
+	capturePane(app.SettingsGeneral, "settings_general.png", false)
+	capturePane(app.SettingsAppearance, "settings_appearance.png", false)
+	capturePane(app.SettingsViewing, "settings_viewing.png", false)
+	capturePane(app.SettingsViewing, "settings_viewing_scrolled.png", true)
+	capturePane(app.SettingsExport, "settings_export.png", false)
+	capturePane(app.SettingsAbout, "settings_about.png", false)
+	capturePane(app.SettingsAbout, "settings_about_scrolled.png", true)
 }
