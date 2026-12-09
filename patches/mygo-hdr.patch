@@ -1803,3 +1803,75 @@
 +	return shaderFragment(float4(p, 0, 1), (p - (e.p4.z > 0.5 && !many ? e.p4.xy : e.rect.xy)) / U2);
 +}
 +`
+--- a/ui/recorder.go
++++ b/ui/recorder.go
+@@ -45,13 +45,20 @@ type RecorderOptions struct {
+ 	// FrameRate is how many frames a second the Recorder is asked for,
+ 	// which the view reads as the display's refresh rate: 60 when zero.
+ 	FrameRate float64
++	// Accelerated reports whether frames are drawn by a GPU renderer
++	// (so Painter.Accelerated returns true).
++	Accelerated bool
+ }
+ 
+ // recordHost is the window of a Recorder: a Tester's, whose frames are
+ // kept for the caller to draw rather than drawn on the CPU.
+-type recordHost struct{ *headless }
++type recordHost struct {
++	*headless
++	acc bool
++}
+ 
+ func (h recordHost) present(s *scene.Scene) { h.last = s }
++func (h recordHost) accelerated() bool     { return h.acc }
+ 
+ // recordEpoch is the time of a Recorder's first frame: the same for every
+ // recording, for the same frames.
+@@ -79,7 +86,7 @@ func coreNewRecorder(view func(c *context), o RecorderOptions) *Recorder {
+ 	// Frames come as the Recorder asks for them, not at a display's
+ 	// refresh: the engine never waits for one to pace what moves.
+ 	h.atOnce = true
+-	r := &Recorder{h: &recordHost{h}, start: recordEpoch, now: recordEpoch}
++	r := &Recorder{h: &recordHost{headless: h, acc: o.Accelerated}, start: recordEpoch, now: recordEpoch}
+ 	r.rt = newRuntime(view, r.h)
+ 	if o.Locale != "" {
+ 		r.rt.text.SetLanguage(o.Locale)
+--- a/plugins/render/render.go
++++ b/plugins/render/render.go
+@@ -308,6 +308,10 @@ type session struct {
+ 	acc accumulator
+ }
+ 
+ func newSession(comp Composition) *session {
++	return newSessionWith(comp, false)
++}
++
++func newSessionWith(comp Composition, accelerated bool) *session {
+ 	s := &session{comp: comp}
+ 	s.num, s.den = comp.rate()
+ 	s.mix = newMixer(s.num, s.den)
+@@ -330,7 +334,8 @@ func newSession(comp Composition) *session {
+ 		Width: comp.Width, Height: comp.Height, Scale: comp.Scale,
+ 		Dark: comp.Dark, Preferences: comp.Preferences, Locale: comp.Locale,
+ 		FrameRate: float64(s.num) / float64(s.den),
++		Accelerated: accelerated,
+ 	})
+ 	return s
+ }
+@@ -383,13 +388,14 @@ func run(ctx context.Context, comp Composition, o Options, open func(*session, d
+ 	runtime.LockOSThread()
+ 	defer runtime.UnlockOSThread()
+ 
+-	s := newSession(comp)
+-	defer s.rec.Close()
+ 	d, err := newDrawer(o.Renderer, comp.Width, comp.Height)
+ 	if err != nil {
+ 		return err
+ 	}
+ 	defer d.release()
++	_, isCPU := d.(*cpuDrawer)
++	s := newSessionWith(comp, !isCPU)
++	defer s.rec.Close()
+ 	s.mix.start = from
+ 	out, err := open(s, d)
+ 	if err != nil {
