@@ -1,6 +1,8 @@
 # `aicsiy` 全格式高分辨率兼容性测试样张库 (`testdata/samples`)
 
-本目录收录了覆盖 `aicsiy` 全部 **28 种受支持图像格式**（`L1` 基础光栅/矢量/动图、`L2` 新世代高压缩编码、`L3` 专业图形与生产力工程格式、`L4` 九大相机厂商原生 RAW 原片）的真实高分辨率测试素材，供自动化解码回归测试（[`internal/decoder/samples_compat_test.go`](../../internal/decoder/samples_compat_test.go)）与 UI 交互/渲染基准验证直接复用。
+本目录收录了覆盖 `aicsiy` 全部 **28 种主力图像格式家族**（`L1` 基础光栅/矢量/动图、`L2` 新世代高压缩编码、`L3` 专业图形与生产力工程格式、`L4` 九大相机厂商原生 RAW 原片）的真实高分辨率测试素材，供自动化解码回归测试（[`internal/decoder/samples_compat_test.go`](../../internal/decoder/samples_compat_test.go)）与 UI 交互/渲染基准验证直接复用。
+
+> **格式统计口径说明**：本测试集按 **28 种主要格式家族**组织；而在完整支持列表（包含同族多扩展名如 `.jpg/.jpeg/.jpe/.jfif`、`.bmp/.dib`、`.ico/.cur`、`.jxr/.wdp/.hdp` 等）下，`aicsiy` 共原生支持 **37 种查看扩展名**与 **11 种导出格式**，详见 [支持格式与 HDR](../../docs/GUIDE.zh-CN.md#支持格式与-hdr) / [Formats, RAW and HDR](../../docs/GUIDE.md#formats-raw-and-hdr)。
 
 ## 开源与免费商用授权声明 (License Summary)
 

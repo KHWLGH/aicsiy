@@ -1,0 +1,256 @@
+[← aicsiy](../README.md) · **User Guide** · [Development](DEVELOPMENT.md) · [简体中文](GUIDE.zh-CN.md)
+
+# User Guide & Reference
+
+[Getting Started](#getting-started) · [Workspace & Editing](#workspace-and-editing) · [Formats, RAW & HDR](#formats-raw-and-hdr) · [Keyboard & Mouse Shortcuts](#keyboard-and-mouse-shortcuts)
+
+**aicsiy** unites distraction-free darkroom viewing, deep EXIF and color inspection, 120Hz grading and cropping, and precision annotation inside one native GPU window.
+
+## Getting Started
+
+| Launch Option | How to Use |
+| :--- | :--- |
+| **Portable Mode** | Extract `aicsiy-v*-windows-amd64-portable.zip` and keep `portable.txt` next to `aicsiy.exe`. Stores `settings.json`, DXBC shader cache, and `logs/` locally with zero `%APPDATA%` writes. |
+| **Installer** | Run `aicsiy-v*-windows-amd64-setup.exe` (Inno Setup `HKA`, per-user or all-users). Manage **Windows Open With** (`HKCU`) or launch **Default Apps** in **Settings → General**. |
+| **Command Line** | `aicsiy.exe "D:\Photos\IMG_001.CR3"` (primes in ~0.05 ms while sibling folder scans asynchronously), `aicsiy.exe "D:\Photos"`, or multiple explicit file paths. |
+
+## Workspace and Editing
+
+[Darkroom Viewer](#darkroom-viewer) · [Pure Canvas](#pure-canvas-mode) · [Pro Inspector](#pro-inspector) · [Quick Edit](#120hz-quick-edit) · [Crop & Dial](#crop-and-straighten-dial) · [Annotate](#11-tool-annotate-workspace) · [Gallery & Save](#gallery-grid-and-safe-saving) · [Settings](#6-pane-settings-center)
+
+### Darkroom Viewer
+
+<p align="center">
+  <img src="screenshots/en/viewer.webp" alt="Darkroom Viewer with Ambient Glow and Liquid Glass" width="100%" />
+  <br />
+  <sub><strong>Darkroom Viewer &amp; Liquid Glass</strong> — Photo-reactive Ambient Glow, floating capsules, bottom filmstrip (<code>T</code>), and idle auto-hide chrome.</sub>
+</p>
+
+- **Top-Left Capsule**: Gallery Grid toggle (`G`), draggable file header (click to open **Command Palette** `Ctrl+K`; blue dot marks unsaved edits), and `index/total` counter.
+- **Top-Right Capsule**: Switch to **Edit (`E`)**, toggle **Inspector (`I`)**, and open **Settings (`Ctrl+,`)** beside native-snap window controls.
+- **Slim Bottom Dock**: Previous / Next navigation, interactive zoom badge (Fit / `1:1` / Fit Width / fine zoom), ephemeral CW/CCW `90°` rotation, and **Bottom Filmstrip (`T`)** toggle. Animated GIF/APNG/WebP and multi-page TIFF/ICO display a side-by-side playback/page micro-capsule (`Space`, `,`, `.`).
+- **Auto-Hide Toolbar When Idle**: Enabled by default in **Settings → Viewing**. Fades chrome cleanly after `2.2s` of pointer stillness (`0.6s` after leaving the window) without changing `SafeInsets` or image scale.
+- **Viewing Aids**: **Fit Width (`2`)** for vertical long images with wheel scroll, **Lock Zoom & Pan (`L`)** across switches, and **Light/Dark Transparency Grid (`Shift+G`)**.
+
+### Pure Canvas Mode
+
+<p align="center">
+  <img src="screenshots/pure-canvas.webp" alt="Pure Canvas Mode" width="100%" />
+  <br />
+  <sub><strong>Pure Canvas Mode (<code>Tab</code>)</strong> — Hides all floating toolbars, filmstrip, and window controls edge-to-edge on pure obsidian (<code>#0A0A0C</code>).</sub>
+</p>
+
+Press **`Tab`** to hide all floating capsules, filmstrips, slideshows, and window chrome edge-to-edge on pure obsidian (`#0A0A0C`) — *All I Can See Is You*. Move the cursor to the bottom edge to reveal the exit pill, or top-right for window controls.
+
+### Pro Inspector
+
+<p align="center">
+  <img src="screenshots/en/inspector.webp" alt="Pro Inspector with Full-Sensor Canon CR2 RAW" width="100%" />
+  <br />
+  <sub><strong>Pro Inspector &amp; Full-Sensor RAW (<code>I</code> / <code>Alt+Enter</code>)</strong> — 128-bin RGB/Luma histogram, Oklab 5-swatch palette, 3×2 specs, and full EXIF.</sub>
+</p>
+
+- **128-Bin Histogram (`ALL / L / R / G / B`)**: Displays `Avg Luma`, `Shadows %`, and `Highlights %`; updates at 120Hz in sync with grading adjustments.
+- **Oklab 5-Swatch Palette**: Perceptual K-Means++ palette in Oklab space; click any swatch to copy its Hex value.
+- **Click-to-Copy Specs & Full EXIF**: Copies `Dimensions`, `Megapixels`, `Format`, `Color Space`, `File Size`, `VRAM / RAM`, `Aspect Ratio`, `Alpha Channel`, `Density`, `Modified`, full Camera EXIF (`Aperture`, `Shutter`, `ISO`, `Focal`, `35mm Equiv`, `Exposure Bias`, `White Balance`, `Metering`, `Camera`, `Lens`, `Captured`, `Software`, `Artist`, `GPS Coords`), and provides **Reveal in Explorer**.
+
+### 120Hz Quick Edit
+
+<p align="center">
+  <img src="screenshots/en/quickedit.webp" alt="120Hz Quick Edit and Split Curtain Compare" width="100%" />
+  <br />
+  <sub><strong>120Hz Quick Edit &amp; Split Compare (<code>E</code>)</strong> — Live GPU grading sliders, film presets, Tone Curves, 6-Band HSL, and draggable curtain compare.</sub>
+</p>
+
+Morphs in place (`E`) into a unified **Adjust**, **Crop (`C`)**, and **Annotate (`A`)** workspace with full Undo (`Ctrl+Z`), Redo (`Ctrl+Y` / `Ctrl+Shift+Z`), and **Edit History** timeline jumping:
+
+- **14 GPU Sliders (`grade.kage`)**: **Light** (`Exposure` `-2..+2 EV`, `Contrast`, `Highlights`, `Shadows`, `Whites`, `Blacks`), **Color** (`Warmth`, `Tint`, `Vibrance`, `Saturation`), **Detail & Optics** (`Clarity`, `Dehaze`, `Sharpness`, `Vignette`).
+- **Film Presets (`0%–100%` Intensity)**: `Original`, `Vivid`, `Golden`, `Nordic`, `Mono`, `Punchy`, `Fuji`, and `Teal & Orange`.
+- **Tone Curves & 6-Band HSL**: Monotone cubic spline curves (`Master`, `R`, `G`, `B`) on a 256×1 GPU LUT plus Hue/Saturation/Luminance for `Red`, `Orange`, `Yellow`, `Green`, `Aqua`, `Blue`.
+- **Calibration & Compare**: `Auto` enhance, `Picker` neutral-gray white balance, clipping warning (`J`), draggable Split Curtain Compare, **Hold `\`** Original preview, and recipe copy/paste (`Ctrl+Shift+C` / `Ctrl+Shift+V`).
+
+### Crop and Straighten Dial
+
+<p align="center">
+  <img src="screenshots/en/crop.webp" alt="Crop Sidebar and Liquid Glass Straighten Dial" width="100%" />
+  <br />
+  <sub><strong>Straighten Dial &amp; 3-Card Crop (<code>C</code>)</strong> — Arc Liquid Glass straighten dial, Straighten Ruler, 3D keystone correction, and Export Size resize.</sub>
+</p>
+
+- **Centerline Liquid Glass Arc Dial (`dialFig2`)**: Adjust **Straighten (`-45° .. +45°`)** or switch between **Vertical / Horizontal Perspective (`±30`)** 3D keystone correction, with zero-snap and double-click reset.
+- **Straighten Ruler (`Level`)**: Drag along any horizon or vertical line on canvas to auto-level.
+- **3 Calm Apple HIG Grouped Cards**:
+  1. **Aspect**: 3×4 borderless tonal matrix (`Free`, `Orig`, `1:1`, `16:9`, `4:3`, `3:2`, `4:5`, `5:4`, `21:9`, `2.35:1`, `A4`, `Custom`) + portrait/landscape **Swap (`X`)** + custom `W:H`.
+  2. **Dimensions & Export Size**: Exact pixel crop inputs with optional lock + collapsible **Export Size (`Resize`)** tracked in Undo history.
+  3. **Grid & Framing**: `Thirds`, `Golden`, `Spiral` (`Shift+O` quadrant flip), `Diag`, `Cross`, `Off` (`O` cycle) + `Center`, `Fill Canvas`, and non-destructive `Full Image` bounds reveal.
+
+### 11-Tool Annotate Workspace
+
+<p align="center">
+  <img src="screenshots/en/annotate.webp" alt="11-Tool Annotate Workspace" width="100%" />
+  <br />
+  <sub><strong>11-Tool Annotate Workspace (<code>A</code>)</strong> — Arrows, shapes, step counters, searchable CJK/EN system-font text, 3×3 privacy mosaic, dual eraser, and layers.</sub>
+</p>
+
+- **Tools**: `Select / Pan`, `Arrow`, `Line`, `Rectangle`, `Ellipse`, `Freehand Pen`, `Highlighter`, `Step Counter`, `Text`, `Mosaic`, and `Eraser`.
+- **Text & Font Picker**: 5 callout styles (`Plain`, `Card`, `Solid`, `Outline`, `Ribbon`), multiline (`Shift+Enter`), Bold/Italic/Underline, and searchable CJK/EN **System Font Picker**.
+- **Privacy Mosaic & Dual Eraser**: `Rect / Ellipse / Brush` × `Pixelate / Blur / Crystal` filters (incl. scene-linear HDR mosaic); Partial cutout vs Object erase; Photoshop-style ink layer combining or **New Layer** split; reorderable layer stack and HSV/Hex swatches (`[` / `]` for sizing).
+
+### Gallery Grid and Safe Saving
+
+<p align="center">
+  <img src="screenshots/en/gallery.webp" alt="Gallery Grid over 28 Sample Formats" width="100%" />
+  <br />
+  <sub><strong>Gallery Grid (<code>G</code>) &amp; Safe Saving (<code>Ctrl+S</code>)</strong> — Instant filter, Explorer-exact Pinyin sort, and 120-item/page thumbnails across all 28 sample families.</sub>
+</p>
+
+- **Gallery Grid (`G`)**: Instant filename filter, Explorer-exact `StrCmpLogicalW` sorting (`Name`, `Date Modified`, `File Size`, `File Type`), `120 items/page` pagination, and session-edit dots.
+- **Safe Save Sheet (`Ctrl+S`)**: Promotes **Save As...** above **Save to This Image**; blocks destructive in-place overwrite on read-only formats, animations, multi-page containers, HDR, and clipboard temp files; offers per-save format, quality, alpha matte, and EXIF/GPS stripping plus graceful exit waiting (`WaitForPendingSaves`).
+- **Windows Explorer Workflow**: Native **OLE drag-out** with thumbnail preview, `F2` rename, Recycle Bin / Permanent Delete confirmation, clipboard paste (`Ctrl+V`), Shell Print (`Ctrl+P`), and OneDrive cloud safety.
+
+### 6-Pane Settings Center
+
+<p align="center">
+  <img src="screenshots/en/settings.webp" alt="6-Pane Settings Center and Appearance" width="100%" />
+  <br />
+  <sub><strong>6-Pane Settings Center (<code>Ctrl+,</code>)</strong> — EN/ZH localization, System Mica / Ambient Glow / Studio Matte backdrops, Liquid Glass tuning, 52 shortcuts, and diagnostics.</sub>
+</p>
+
+| Pane | Configurable Options |
+| :--- | :--- |
+| **General** | Language (`System Auto`, `简体中文`, `English`), Opening Images (`Ask`, `Replace`, `New Window`), `Always On Top`, `Confirm Before Delete`, `Windows Open With` (`HKCU`), **Default Apps** |
+| **Appearance** | Canvas (`System Mica`, `Ambient Glow`, `Studio Matte`), Liquid Glass (`Clear` / `Frosted` + `Tint Level 0%–100%`), `Transparency Grid` (`Dark` / `Light`), `Reduce Transparency` (chrome-only), `Increase Contrast` |
+| **Viewing** | `Open Mode`, `Auto-Hide Toolbar When Idle`, `Bottom Filmstrip`, `Zoom Minimap`, `Initial Zoom`, `Don't Upscale Small Images`, `Lock Zoom Across Images`, `Pixelated Crisp Zoom`, `ICC Color Management`, `Scroll Wheel`, `Loop Folder Navigation`, `Slideshow Interval` (`2s–30s`) |
+| **Export** | `Default Format` (`Auto`, `PNG`, `JPEG`, `WebP`, `AVIF`, `JXL`, `HEIC`), `Lossy Quality` (`60%–100%`; WebP uses lossless VP8L), `Keep EXIF Metadata` |
+| **Shortcuts** | Live filter, keycap recorder, overlapping-scope conflict resolution, per-row Reset/Unbind across all 52 shortcuts |
+| **About** | Brand hero card, **manual-only** GitHub Release check, complete 37+11 format badge registry, and diagnostics (`Copy Info`, reveal config, open crash `logs/`) |
+
+## Formats, RAW and HDR
+
+**aicsiy** decodes **37 viewing extensions** and exports **11 image formats** purely in Go (`CGO_ENABLED=0`), pairing persistent Windows WIC SIMD acceleration with native pure-Go codecs and FP16 scRGB HDR rendering.
+
+### All 37 Viewing Extensions (`app.SupportedFormatGroups()`)
+
+| Group | Count | Extensions | Decode Mechanism |
+| :--- | :---: | :--- | :--- |
+| **Standard, Animated & Vector** | **13** | `.png`, `.apng`, `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.webp`, `.gif`, `.bmp`, `.dib`, `.tif`, `.tiff`, `.svg` | WIC COM 256-row SIMD pool with pure-Go fallback; O(1)-RAM streaming animated WebP & guarded GIF/APNG; multi-page TIFF; headerless `.dib`; async zoom-invariant tiled SVG |
+| **Next-Gen & HDR** | **4** | `.avif`, `.heic`, `.heif`, `.jxl` | Pure-Go `gav1d` (AVIF), `h265` (HEIC/HEIF), `jxl` (JPEG XL) + WIC acceleration for 8-bit SDR HEIC; preserves ICC, CICP PQ/HLG & Gain Maps |
+| **Professional & Assets** | **11** | `.exr`, `.psd`, `.dds`, `.tga`, `.ico`, `.cur`, `.qoi`, `.kra`, `.jxr`, `.wdp`, `.hdp` | `displayWindow`-accurate OpenEXR; layered PSD (RGB/Gray/CMYK); `.dds`; RLE `.tga`; multi-size `.ico`/`.cur`; `.qoi`; Krita `.kra`; WIC JPEG XR (`.jxr/.wdp/.hdp`) |
+| **Camera RAW Previews** | **9** | `.cr2`, `.cr3`, `.nef`, `.arw`, `.dng`, `.raf`, `.orf`, `.rw2`, `.pef` | Instant `<10ms` embedded preview via `internal/imgmeta`, upgrading seamlessly in place to full-sensor development via Windows `Microsoft Raw Image Decoder` / WIC |
+
+### All 11 Export Extensions (`app.SupportedExportExts()`)
+
+Supported export formats: `.png`, `.jpg`, `.jpeg`, `.webp`, `.avif`, `.jxl`, `.heic`, `.heif`, `.tif`, `.tiff`, `.bmp`.
+
+- **Lossless WebP (`VP8L`)**: Encoded natively in pure Go (`internal/editor/webp_encode.go`), bit-exact and unaffected by the lossy quality slider.
+- **16-Bit HDR PNG (`cICP`)**: Exports OpenEXR, PQ/HLG, and Gain-Map HDR sources to 16-bit **BT.2020/PQ** PNG with standard `cICP` metadata.
+- **Lossless JPEG Orientation**: Clean 90°/180°/270° saves preserve JPEG compressed fidelity and complete EXIF blocks where applicable.
+- **Atomic Saves & Overwrite Safety**: Writes via temporary sibling file before atomic replace; blocks accidental in-place overwrite of read-only formats, animations, multi-page containers, HDR sources, and temporary clipboard images.
+- **Metadata Privacy Toggle**: Keeps EXIF/XMP/ICC by default (**Settings → Export**), with per-save **Strip EXIF / GPS privacy metadata** inside the Save modal (retaining ICC for color accuracy).
+
+### Native FP16 HDR & Multi-Monitor ICC
+
+- **Direct3D 11 FP16 scRGB Swap Chain** (`patches/mygo-hdr.patch`): Automatically activates float composition (`hdr_present.kage`) on Windows HDR monitors and un-latches cleanly when moved back to SDR monitors.
+- **Supported HDR Pipelines**: Linear `OpenEXR` floats, CICP `PQ (ST 2084)` & `HLG`, and **ISO 21496-1 Gain-Map AVIF** weighted by `MonitorSDRWhiteLevelNits`.
+- **Display ICC (`internal/radiance`)**: Reads active per-monitor Windows ICC profiles (incl. secondary displays), supporting Display P3, Adobe RGB, BT.2020, Gray `kTRC`, and CMYK/Lab `A2B1`/`B2A1` transforms without double-profiling PSD CMYK assets.
+
+### High-Resolution Sample Corpus
+
+All primary format families are verified by `TestRepositoryHighResFormatSamplesCompatibility` against **28 high-resolution CC0 / Public Domain / BSD-3-Clause files** in [`testdata/samples/`](../testdata/samples/README.md):
+
+```powershell
+go test -modfile build/go.hdr.mod -v ./internal/decoder -run TestRepositoryHighResFormatSamplesCompatibility
+```
+
+## Keyboard and Mouse Shortcuts
+
+All **52 shortcuts** can be searched, rebound, unbound, or individually reset in **Settings → Shortcuts (`Ctrl+,`)**. Rebinding a key already assigned in an overlapping scope (`Global`, `Inspect`, `Editing`, `Crop`) automatically unbinds the conflicting action.
+
+> [!NOTE]
+> On macOS builds (`GOOS=darwin`), `Ctrl` in `Mod+...` bindings maps automatically to `⌘ Command`.
+
+### Viewing & Stage (25 Actions)
+
+| Action | Default | Ergonomic Aliases | Scope |
+| :--- | :--- | :--- | :--- |
+| Previous Image | `←` | `A`, `PgUp`, Mouse Back | Inspect |
+| Next Image | `→` | `D`, `PgDn`, Mouse Forward | Inspect |
+| Fit to Window | `0` | `F` | Global |
+| Actual Size 1:1 | `1` | — | Global |
+| Fit Width (Long Image) | `2` | — | Global |
+| Lock Zoom & Pan on Switch | `L` | — | Inspect |
+| Toggle Light / Dark Alpha Grid | `Shift+G` | — | Global |
+| Zoom In | `+` (`=`) | — | Global |
+| Zoom Out | `-` | — | Global |
+| Pure Canvas Mode | `Tab` | — | Global |
+| Fullscreen | `F11` | `Esc` exits | Global |
+| Toggle Inspector | `I` | `Alt+Enter` | Global |
+| Bottom Filmstrip | `T` | — | Inspect |
+| Pin Always On Top | `P` | — | Inspect |
+| Pixelated Crisp Zoom | `Z` | — | Global |
+| Darkroom Backdrop | `B` | Cycles Mica / Ambient / Matte | Global |
+| Toggle Gallery Grid | `G` | — | Inspect |
+| Start / Stop Slideshow | `S` | — | Inspect |
+| Play / Pause Animation or Slideshow | `Space` | — | Inspect |
+| Previous Frame / Page | `,` | — | Inspect |
+| Next Frame / Page | `.` | — | Inspect |
+| Rename Current Image | `F2` | — | Inspect |
+| Refresh Folder & Image | `F5` | — | Inspect |
+| Move to Trash | `Delete` | — | Inspect |
+| Permanently Delete Image | `Shift+Delete` | Confirmation prompt | Inspect |
+
+### Quick Edit & Annotate (13 Actions)
+
+| Action | Default | Ergonomic Aliases | Scope |
+| :--- | :--- | :--- | :--- |
+| Enter / Exit Quick Edit | `E` | — | Global |
+| Crop Tab | `C` | — | Editing |
+| Annotate Tab | `A` | — | Editing |
+| Hold Original Preview | `\` (Hold) | — | Editing |
+| Clipping Warning | `J` | — | Editing |
+| Swap Landscape / Portrait Aspect | `X` | — | Crop |
+| Cycle Composition Grid | `O` | `Shift+O` flips Golden Spiral | Crop |
+| Rotate 90° Clockwise | `R` | — | Global |
+| Rotate 90° Counter-Clockwise | `Shift+R` | — | Global |
+| Flip Horizontal | `H` | — | Global |
+| Flip Vertical | `V` | — | Global |
+| Copy Grading Recipe | `Ctrl+Shift+C` | — | Editing |
+| Paste Grading Recipe | `Ctrl+Shift+V` | — | Editing |
+
+### File & System (14 Actions)
+
+| Action | Default | Ergonomic Aliases | Scope |
+| :--- | :--- | :--- | :--- |
+| Open Image... | `Ctrl+O` | — | Global |
+| Open Image in New Window... | `Ctrl+Shift+O` | — | Global |
+| New Window | `Ctrl+N` | — | Global |
+| Close Window | `Ctrl+W` | — | Global |
+| Save / Save As Sheet | `Ctrl+S` | — | Global |
+| Overwrite Original (Atomic) | `Ctrl+Shift+S` | Guarded on read-only/anim/HDR | Editing |
+| Copy Image | `Ctrl+C` | — | Global |
+| Copy File Object | `Ctrl+Alt+C` | Explorer file object (Windows) | Global |
+| Paste | `Ctrl+V` | Clipboard bitmap or file paths | Global |
+| Print Image | `Ctrl+P` | Windows Shell Print | Global |
+| Undo | `Ctrl+Z` | — | Editing |
+| Redo | `Ctrl+Y` | `Ctrl+Shift+Z` | Editing |
+| Command Palette | `Ctrl+K` | — | Global |
+| Settings | `Ctrl+,` | — | Global |
+
+### Fixed Mouse, Trackpad & Canvas Gestures
+
+| Input | Behavior |
+| :--- | :--- |
+| **Wheel / Trackpad Pinch** | Cursor-anchored zoom (or vertical scroll in **Fit Width `2`**; switchable to navigation in Settings) |
+| **Two-Finger Horizontal Swipe** | Next / previous image navigation |
+| **Left / Middle / Right Drag** | Smooth pan when zoomed (`Space + Drag` inside Annotate) |
+| **Double-Click Canvas** | Toggle cursor-centered `Fit Stage ↔ Actual 1:1` |
+| **Drag Header / Stage Edge** | Native **OLE Drag-Out** with thumbnail preview into Explorer or other apps (Windows) |
+| **`Home` / `End`** | Jump to first / last image in folder |
+| **`[` / `]`** (Annotate) | Shrink / enlarge Brush, Highlighter, Mosaic Brush, or Eraser |
+| **`Shift` + Draw** (Annotate) | Snap Line to `45°` increments; constrain Square or Circle |
+| **`Enter` / `Shift+Enter`** (Text) | Commit annotation / insert newline |
+| **`Esc`** | Close active modal → exit Pure Canvas → exit Fullscreen → step back from Crop/Annotate/Edit |
+
+---
+
+[← Back to README](../README.md) · [Architecture & Development →](DEVELOPMENT.md)
