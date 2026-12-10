@@ -429,93 +429,80 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 		a.annotateUI.SelectedIdx = -1
 	}
 
-	_, asset, _ := st.CurrentAsset()
-	var imgW, imgH float32
-	if asset != nil {
-		imgW, imgH = a.displayedBaseSize(float32(asset.Width), float32(asset.Height))
-	}
-	insets := st.ActiveInsets()
-	roaming := imgW > 0 && st.Viewport.IsRoaming(st.StageW, st.StageH, imgW, imgH, insets)
-
-	dockH, dockPadY, dockPadX, toolSize := float32(40), float32(4), float32(8), float32(30)
+	toolSize := float32(30)
 	if st.StageW < 440 {
-		dockH, dockPadY, dockPadX, toolSize = 36, 3, 6, 26
+		toolSize = 26
 	}
-	wrap := myui.Row(c.Key("ann-bottom-dock-wrap")).
-		Absolute().Bottom(14).Left(14).Right(14).
-		Justify(myui.Center).
-		PassThrough()
+	bar := myui.Row(c.Key("ann-bottom-dock")).
+		Absolute().Bottom(0).Left(0).Right(0).
+		Height(editBottomBarHeight).Padding(0, 12).Gap(3).
+		Justify(myui.Center).AlignItems(myui.Center)
+	a.styleDockedChromeBar(bar, true, false)
 
-	wrap.Children(func() {
-		bar := myui.Row(c.Key("ann-bottom-dock")).
-			Height(dockH).Padding(dockPadY, dockPadX).Gap(2).
-			AlignItems(myui.Center).
-			Transition(myui.ElementTransition{
-				Duration: 140 * time.Millisecond,
-				Enter:    &myui.Motion{Y: 10},
+	tools := []struct {
+		kind  editor.AnnotateKind
+		key   string
+		ico   *myui.SVG
+		label string
+	}{
+		{editor.AnnotateSelect, "select", IconToolSelect, tr.ToolSelect},
+		{editor.AnnotateArrow, "arrow", IconToolArrow, tr.ToolArrow},
+		{editor.AnnotateLine, "line", IconToolLine, tr.ToolLine},
+		{editor.AnnotateRect, "box", IconToolRect, tr.ToolBox},
+		{editor.AnnotateEllipse, "ellipse", IconToolEllipse, tr.ToolEllipse},
+		{editor.AnnotatePen, "pen", IconToolPen, tr.ToolPen},
+		{editor.AnnotateHighlighter, "marker", IconToolMarker, tr.ToolMarker},
+		{editor.AnnotateStep, "step", IconToolStep, tr.ToolStep},
+		{editor.AnnotateText, "text", IconToolText, tr.ToolText},
+		{editor.AnnotateMosaic, "mosaic", IconToolMosaic, tr.ToolMosaic},
+		{editor.AnnotateEraser, "eraser", IconToolEraser, tr.ToolEraser},
+	}
+
+	bar.Children(func() {
+		for _, item := range tools {
+			item := item
+			active := a.annotateUI.Tool == item.kind
+			btn := myui.Box(c.Key("anntool-" + item.key)).
+				Size(toolSize, toolSize).Center().
+				Cursor(myui.CursorPointer).
+				Tooltip(item.label).
+				Label(item.label)
+			btn.Radius(bottomDockBtnRadius).Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true})
+			if active {
+				btn.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
+			} else if btn.Hovered() {
+				btn.Background(ColorChromeHoverBg)
+			}
+			fg := ColorTextSecondary
+			if active {
+				fg = ColorAccentBright
+			} else if btn.Hovered() {
+				fg = ColorTextPrimary
+			}
+			btn.Children(func() {
+				myui.Icon(c, item.ico).Size(15, 15).TextColor(fg)
 			})
-		a.styleStagePill(bar, dockH/2, roaming, false, false)
-
-		tools := []struct {
-			kind  editor.AnnotateKind
-			key   string
-			ico   *myui.SVG
-			label string
-		}{
-			{editor.AnnotateSelect, "select", IconToolSelect, tr.ToolSelect},
-			{editor.AnnotateArrow, "arrow", IconToolArrow, tr.ToolArrow},
-			{editor.AnnotateLine, "line", IconToolLine, tr.ToolLine},
-			{editor.AnnotateRect, "box", IconToolRect, tr.ToolBox},
-			{editor.AnnotateEllipse, "ellipse", IconToolEllipse, tr.ToolEllipse},
-			{editor.AnnotatePen, "pen", IconToolPen, tr.ToolPen},
-			{editor.AnnotateHighlighter, "marker", IconToolMarker, tr.ToolMarker},
-			{editor.AnnotateStep, "step", IconToolStep, tr.ToolStep},
-			{editor.AnnotateText, "text", IconToolText, tr.ToolText},
-			{editor.AnnotateMosaic, "mosaic", IconToolMosaic, tr.ToolMosaic},
-			{editor.AnnotateEraser, "eraser", IconToolEraser, tr.ToolEraser},
-		}
-
-		bar.Children(func() {
-			for _, item := range tools {
-				item := item
-				active := a.annotateUI.Tool == item.kind
-				btn := myui.Box(c.Key("anntool-" + item.key)).
-					Size(toolSize, toolSize).Center().
-					Cursor(myui.CursorPointer).
-					Tooltip(item.label).
-					Label(item.label)
-				StyleMattePill(btn, toolSize/2, active, btn.Hovered())
-				fg := ColorTextSecondary
-				if active {
-					fg = ColorAccentBright
-				} else if btn.Hovered() {
-					fg = ColorTextPrimary
+			if btn.Clicked() {
+				a.commitPendingText()
+				a.annotateUI.Tool = item.kind
+				if item.kind == editor.AnnotatePen || item.kind == editor.AnnotateHighlighter {
+					a.annotateUI.SelectedIdx = -1
 				}
-				btn.Children(func() {
-					myui.Icon(c, item.ico).Size(15, 15).TextColor(fg)
-				})
-				if btn.Clicked() {
-					a.commitPendingText()
-					a.annotateUI.Tool = item.kind
-					if item.kind == editor.AnnotatePen || item.kind == editor.AnnotateHighlighter {
-						a.annotateUI.SelectedIdx = -1
-					}
-					if item.kind == editor.AnnotateEraser {
-						a.annotateUI.SelectedIdx = -1
-						if !a.annotateUI.EraserModeCustomized {
-							hasPartialTarget := false
-							for _, it := range a.Annotations.Items {
-								if it.Kind == editor.AnnotatePen || it.Kind == editor.AnnotateHighlighter || it.Kind == editor.AnnotateMosaic {
-									hasPartialTarget = true
-									break
-								}
+				if item.kind == editor.AnnotateEraser {
+					a.annotateUI.SelectedIdx = -1
+					if !a.annotateUI.EraserModeCustomized {
+						hasPartialTarget := false
+						for _, it := range a.Annotations.Items {
+							if it.Kind == editor.AnnotatePen || it.Kind == editor.AnnotateHighlighter || it.Kind == editor.AnnotateMosaic {
+								hasPartialTarget = true
+								break
 							}
-							a.annotateUI.EraserObjectMode = len(a.Annotations.Items) > 0 && !hasPartialTarget
 						}
+						a.annotateUI.EraserObjectMode = len(a.Annotations.Items) > 0 && !hasPartialTarget
 					}
 				}
 			}
-		})
+		}
 	})
 }
 
@@ -1452,8 +1439,8 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context, drawerW float32) {
 										a.annotateUI.SelectedIdx = idx
 									}
 									menu.Popup(func(panel myui.Element) {
-										panel.Width(196).Padding(5).Gap(1)
-										a.styleFloatingMenuPanel(panel, 12)
+										panel.Width(196).Padding(ctxMenuPanelPad).Gap(1)
+										a.styleAcrylicPopover(panel, ctxMenuPanelRadius)
 
 										if ctxMenuItem(c, menu.Item(), IconChevronUp, tr.LayerMoveUp, "", false, false).Clicked() {
 											cur := idx
@@ -1919,12 +1906,12 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 				Margin(6, 0, 0, 0).
 				Width(252).Height(panelH).Padding(8).Gap(6).
 				Label(tr.FontLabel)
-			a.styleFloatingMenuPanel(panel, 14)
+			a.styleAcrylicPopover(panel, RadiusModal)
 
 			// Search Input Row
 			searchWrap := myui.Row(c.Key("ann-font-search-wrap")).
 				FillWidth().Height(30).Padding(0, 8).Gap(6).AlignItems(myui.Center).Shrink(0)
-			StyleSegmentedTrack(searchWrap, 9)
+			StyleSegmentedTrack(searchWrap, RadiusInput)
 			searchWrap.Children(func() {
 				myui.Icon(c, IconSearch).Size(12.5, 12.5).TextColor(ColorTextMuted).Shrink(0)
 				myui.TextInputBase(c.Key("ann-font-search-input"), &a.annotateUI.FontSearchQuery).
@@ -3000,7 +2987,7 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				switch styleKind {
 				case editor.TextStylePlain:
 					// Pure borderless/backgroundless text: only paint a hair-thin focus guide outside the glyph box while editing
-					p.Stroke(myui.Rect{X: r.X - 1, Y: r.Y - 1, W: r.W + 2, H: r.H + 2}, myui.RGBA(56, 189, 248, 0.55), 4, 1.0)
+					p.Stroke(myui.Rect{X: r.X - 1, Y: r.Y - 1, W: r.W + 2, H: r.H + 2}, ColorAccentCyan.Alpha(0.55), 4, 1.0)
 				case editor.TextStyleSolid:
 					p.Fill(r, myui.RGBA(col.R, col.G, col.B, effA), rad)
 					p.Stroke(r, myui.RGBA(255, 255, 255, 0.30*effA), rad, max(fontSize*0.05, 1.0))

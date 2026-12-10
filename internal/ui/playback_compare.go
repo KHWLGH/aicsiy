@@ -143,13 +143,13 @@ func (a *AppUI) buildSlideshowHUD(c *myui.Context, stageW float32) bool {
 
 	hovered := false
 	wrap := myui.Row(c.Key("slideshow-hud-wrap")).
-		Absolute().Top(14).Left(0).Right(0).
+		Absolute().Top(topBarHeight+10).Left(0).Right(0).
 		Justify(myui.Center).PassThrough()
 	wrap.Children(func() {
 		pill := myui.Row(c.Key("slideshow-hud-pill")).
 			Height(32).Padding(0, 8, 0, 12).Gap(8).AlignItems(myui.Center)
 		hovered = pill.Hovered()
-		a.styleStagePill(pill, 16, true, false, false)
+		a.styleAcrylicDock(pill, RadiusContainer, false, false)
 		pill.Children(func() {
 			dotCol := ColorAccentCyan
 			if st.SlideshowPaused {
@@ -163,7 +163,7 @@ func (a *AppUI) buildSlideshowHUD(c *myui.Context, stageW float32) bool {
 				playLbl = "▶"
 			}
 			ppBtn := myui.Box(c.Key("ss-play-pause")).Size(24, 24).Center().Cursor(myui.CursorPointer).Label(playLbl)
-			StyleMattePill(ppBtn, 12, false, ppBtn.Hovered())
+			StyleMattePill(ppBtn, RadiusControl, false, ppBtn.Hovered())
 			ppBtn.Children(func() {
 				myui.Text(c, playLbl).FontSize(10).TextColor(ColorTextPrimary)
 			})
@@ -172,7 +172,7 @@ func (a *AppUI) buildSlideshowHUD(c *myui.Context, stageW float32) bool {
 			}
 
 			stopBtn := myui.Box(c.Key("ss-stop")).Size(24, 24).Center().Cursor(myui.CursorPointer).Tooltip("Esc").Label(tr.SlideshowStop)
-			StyleMattePill(stopBtn, 12, false, stopBtn.Hovered())
+			StyleMattePill(stopBtn, RadiusControl, false, stopBtn.Hovered())
 			stopBtn.Children(func() {
 				myui.Icon(c, IconWinClose).Size(9.5, 9.5).TextColor(ColorTextSecondary)
 			})
@@ -185,18 +185,13 @@ func (a *AppUI) buildSlideshowHUD(c *myui.Context, stageW float32) bool {
 	return hovered
 }
 
-// buildAnimOrPageSiblingPill renders the animation / multi-page Liquid Glass micro-capsule
-// horizontally beside bottom-nav-pill inside bottom-dock-wrap at the exact same height and radius
-// (eliminating vertical 3-tier chrome stacking).
-//
-// Animated images start compact ([ ⏸ 8/12 ]) and smoothly expand horizontally on hover or scrub
-// (with 320ms collapse debounce) to reveal [ ⇤ ⏸ ⇥  8/12  ━━━━●── ].
-func (a *AppUI) buildAnimOrPageSiblingPill(
+// buildAnimOrPageInlineControls renders compact animation / multi-page controls seamlessly inline
+// inside the 40px docked Inspect bottom bar (eliminating detached floating sibling pills).
+func (a *AppUI) buildAnimOrPageInlineControls(
 	c *myui.Context,
 	stageW float32,
 	asset *decoder.Asset,
-	roaming bool,
-	pillH, pillR, pad, iconSize, alpha float32,
+	iconSize float32,
 ) bool {
 	st := a.State
 	if asset == nil || st.PureCanvas || st.Mode != app.ModeInspect {
@@ -209,21 +204,12 @@ func (a *AppUI) buildAnimOrPageSiblingPill(
 	}
 	tr := a.tr()
 
+	pillDivider(c, 4)
+
 	if isMultiPage {
-		pill := myui.Row(c.Key("anim-page-hud")).
-			Height(pillH).Padding(pad).Gap(4).AlignItems(myui.Center).
-			Transition(myui.ElementTransition{
-				Duration: 140 * time.Millisecond,
-				Enter:    &myui.Motion{Y: 10},
-			})
-		if alpha < 0.05 {
-			pill.IgnoreInput(true)
-		}
-		hovered := pill.Hovered()
-		if alpha >= 0.01 {
-			a.styleStagePill(pill, pillR, roaming, false, false)
-		}
-		pill.Children(func() {
+		row := myui.Row(c.Key("anim-page-hud")).Gap(3).AlignItems(myui.Center).Shrink(0)
+		hovered := row.Hovered()
+		row.Children(func() {
 			if animStepBtn(c, "page-prev", IconStepBack, iconSize, tr.PagePrevTip).Clicked() {
 				a.stepAnimOrPage(-1)
 				a.wakeChrome()
@@ -241,9 +227,6 @@ func (a *AppUI) buildAnimOrPageSiblingPill(
 		return hovered
 	}
 
-	// Animated image horizontal micro-capsule:
-	//   - Compact at rest:  [ ⏸ 8/12 ]
-	//   - Hover / drag:     [ ⇤ ⏸ ⇥  8/12  ━━━━●── ] (scrubber omitted when stageW < 640)
 	player := asset.EnsurePlayer()
 	if player == nil {
 		return false
@@ -258,24 +241,12 @@ func (a *AppUI) buildAnimOrPageSiblingPill(
 		a.animHUD.lastHot = time.Time{}
 	}
 
-	padRight := pad
-	if hasMultiFrames {
-		padRight = 11
-	}
-
 	pill := myui.Row(c.Key("anim-page-hud")).
-		Height(pillH).Padding(pad, padRight, pad, pad).AlignItems(myui.Center).
-		Transition(myui.ElementTransition{
-			Duration: 140 * time.Millisecond,
-			Enter:    &myui.Motion{Y: 10},
-		})
-	if alpha < 0.05 {
-		pill.IgnoreInput(true)
-	}
+		Gap(3).AlignItems(myui.Center).Shrink(0)
 
 	now := c.Now()
 	hovered := pill.Hovered()
-	isHot := (hovered && alpha >= 0.05) || a.scrubberDragging
+	isHot := hovered || a.scrubberDragging
 	if isHot {
 		a.animHUD.expanded = true
 		a.animHUD.lastHot = now
@@ -296,10 +267,6 @@ func (a *AppUI) buildAnimOrPageSiblingPill(
 		Duration: 180 * time.Millisecond,
 		Ease:     myui.EaseOut,
 	})
-
-	if alpha >= 0.01 {
-		a.styleStagePill(pill, pillR, roaming, false, false)
-	}
 
 	var curIdx, total int
 	var counterMinW float32
@@ -341,12 +308,13 @@ func (a *AppUI) buildAnimOrPageSiblingPill(
 			Cursor(myui.CursorPointer).
 			Tooltip(playTip).Label(playTip)
 		ppHov := ppBtn.Hovered()
-		StyleMattePill(ppBtn, iconSize/2, !playing, ppHov)
+		ppBtn.Radius(bottomDockBtnRadius).Transition(myui.ElementTransition{Duration: 120 * time.Millisecond, Colors: true})
 		ppCol := myui.RGBA(245, 245, 247, 0.92)
 		if !playing {
-			ppBtn.Background(myui.RGBA(255, 255, 255, 0.21)).Border(1, myui.RGBA(255, 255, 255, 0.22))
-			ppCol = myui.Hex("#FFFFFF")
+			ppBtn.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
+			ppCol = ColorAccentBright
 		} else if ppHov {
+			ppBtn.Background(ColorPillHover)
 			ppCol = ColorTextPrimary
 		}
 		ppBtn.Children(func() {
@@ -478,7 +446,7 @@ func animStepBtn(c *myui.Context, key string, ico *myui.SVG, size float32, tip s
 		Cursor(myui.CursorPointer).
 		Tooltip(tip).Label(tip)
 	hov := btn.Hovered()
-	StyleMattePill(btn, size/2, false, hov)
+	StyleMattePill(btn, bottomDockBtnRadius, false, hov)
 	fg := myui.RGBA(245, 245, 247, 0.88)
 	if hov {
 		fg = ColorTextPrimary

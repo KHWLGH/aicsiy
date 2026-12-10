@@ -423,7 +423,7 @@ func (a *AppUI) buildHistoryPopoverButton(c *myui.Context) {
 		panel.AttachTo(histBtn, myui.AnchorBottom, myui.AnchorTop).Margin(10, 0, 0, 0)
 		panel.Width(272).Padding(10, 10, 10, 10).Gap(8).
 			Label(tr.HistoryHeading)
-		a.styleFloatingMenuPanel(panel, 18)
+		a.styleAcrylicPopover(panel, RadiusModal)
 
 		myui.Row(c).FillWidth().Padding(0, 4).AlignItems(myui.Center).Gap(6).Children(func() {
 			myui.Icon(c, IconHistory).Size(13, 13).TextColor(ColorAccentBright).Shrink(0)

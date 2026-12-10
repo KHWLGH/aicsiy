@@ -47,7 +47,7 @@ func (a *AppUI) tipSC(base string, ids ...app.ShortcutID) string {
 			return stem
 		}
 		if isDef {
-			return base
+			return formatPlatformShortcutText(base)
 		}
 		return stem + " (" + lbl + ")"
 	}
@@ -499,7 +499,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 						AlignItems(myui.Center)
 					rowHov := row.Hovered()
 					if recording {
-						row.Background(myui.RGBA(56, 189, 248, 0.08))
+						row.Background(ColorAccentCyan.Alpha(0.10))
 					} else if rowHov {
 						row.Background(myui.RGBA(255, 255, 255, 0.035))
 					}

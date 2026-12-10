@@ -273,10 +273,10 @@ func TestHiDPIPhysicalPixelActualSizeAndMonitorSync(t *testing.T) {
 		t.Fatalf("expected SyncDeviceScale(2.0) to report change from initial 1.0")
 	}
 
-	// 1. Fit percentage must reflect physical screen pixel ratio (~86%), NOT half-size DIP ratio (43%)!
+	// 1. Fit percentage must reflect physical screen pixel ratio (~88%), NOT half-size DIP ratio (44%)!
 	gotFitPct := vp.Percent(stageW, stageH, imgW, imgH, ins)
-	if gotFitPct != 86 {
-		t.Fatalf("expected HiDPI Fit percentage 86%% on 200%% scale, got %d%%", gotFitPct)
+	if gotFitPct != 88 {
+		t.Fatalf("expected HiDPI Fit percentage 88%% on 200%% scale, got %d%%", gotFitPct)
 	}
 
 	// 2. ToggleFitOrActual / SetActualSize must map 1 image pixel -> 1 physical screen pixel (Scale=0.5 DIPs/px)
@@ -437,7 +437,7 @@ func TestViewportD4FlipRotate90AllStates(t *testing.T) {
 }
 
 func TestInspectAndFilmstripActiveInsets(t *testing.T) {
-	wantDef := SafeInsets{Top: 64, Bottom: 72, Left: 28, Right: 28}
+	wantDef := SafeInsets{Top: 56, Bottom: 52, Left: 20, Right: 20}
 	if got := DefaultInspectInsets(); got != wantDef {
 		t.Fatalf("DefaultInspectInsets() = %+v, want %+v", got, wantDef)
 	}
@@ -459,12 +459,12 @@ func TestInspectAndFilmstripActiveInsets(t *testing.T) {
 		t.Fatal("OpenPaths failed")
 	}
 
-	// Default ShowFilmstrip=false -> Bottom=72 even with multiple images.
+	// Default ShowFilmstrip=false -> Bottom=52 even with multiple images.
 	if got := st.ActiveInsets(); got != wantDef {
 		t.Fatalf("ActiveInsets() with filmstrip off = %+v, want %+v", got, wantDef)
 	}
 
-	// Animated / multi-page asset sits horizontally beside bottom dock (never +40 vertically stacked).
+	// Animated / multi-page controls sit inline in the docked bottom bar (never +40 vertically stacked).
 	frame := image.NewNRGBA(image.Rect(0, 0, 8, 8))
 	st.Cache.ReplaceAsset(st.Playlist.Current(), &decoder.Asset{
 		Width:       8,
@@ -472,13 +472,13 @@ func TestInspectAndFilmstripActiveInsets(t *testing.T) {
 		PageCount:   3,
 		AnimDecoder: decoder.NewFrameSequenceDecoder([]image.Image{frame, frame}, []float64{0.05, 0.05}),
 	})
-	if got := st.ActiveInsets(); got.Bottom != 72 {
-		t.Fatalf("ActiveInsets() with anim+multipage and filmstrip off = %+v, want Bottom=72", got)
+	if got := st.ActiveInsets(); got.Bottom != 52 {
+		t.Fatalf("ActiveInsets() with anim+multipage and filmstrip off = %+v, want Bottom=52", got)
 	}
 
-	// ShowFilmstrip=true with >1 images -> Bottom=122 (still no +40 stack for anim/multipage).
+	// ShowFilmstrip=true with >1 images -> Bottom=108 (docked 54px filmstrip + 40px bottom bar + 14px breathing).
 	st.Settings.ShowFilmstrip = true
-	if got := st.ActiveInsets(); got.Bottom != 122 {
-		t.Fatalf("ActiveInsets() with filmstrip on = %+v, want Bottom=122", got)
+	if got := st.ActiveInsets(); got.Bottom != 108 {
+		t.Fatalf("ActiveInsets() with filmstrip on = %+v, want Bottom=108", got)
 	}
 }

@@ -76,44 +76,35 @@ func TestSeamlessSidebarAndGroupedInspectorLayout(t *testing.T) {
 
 	tr := uiApp.tr()
 	histHdr, okHist := tt.Find(tr.HistogramHeading)
-	titleLbl, okTitle := tt.Find(tr.InspectorTitle)
 	minBtn, okMin := tt.Find(tr.WinMinimize)
 	closeBtn, okClose := tt.Find(tr.WinClose)
-	if !okHist || !okTitle || !okMin || !okClose {
-		t.Fatalf("missing inspector elements: hist=%v title=%v min=%v close=%v", okHist, okTitle, okMin, okClose)
+	if !okHist || !okMin || !okClose {
+		t.Fatalf("missing inspector elements: hist=%v min=%v close=%v", okHist, okMin, okClose)
+	}
+	_ = minBtn
+
+	// 1. Right Inspector pane starts cleanly below the unified 44px top bar (zero overlap with window controls).
+	if histHdr.Y < topBarHeight || histHdr.Y > 74 {
+		t.Fatalf("expected histogram heading directly below %.0fpx unified top bar, got %+v", topBarHeight, histHdr)
+	}
+	if ctrlRightMargin := float32(winW) - (closeBtn.X + closeBtn.W); math.Abs(float64(ctrlRightMargin-8)) > 1.0 {
+		t.Fatalf("expected inline window controls right margin ~8.0 inside unified top bar, got %.2f", ctrlRightMargin)
 	}
 
-	// 1. InspectorTitle sits aligned inside the 52px header beside win-ctrl-pill with zero overlap,
-	//    and histogram body sits right below the 52px header + 1px hairline.
-	if math.Abs(float64(titleLbl.X-histHdr.X)) > 2.0 {
-		t.Fatalf("expected InspectorTitle X (%.1f) aligned with sidebar content X (%.1f)", titleLbl.X, histHdr.X)
-	}
-	if titleLbl.X+titleLbl.W >= minBtn.X-10 {
-		t.Fatalf("InspectorTitle %+v crowded or overlapped win-ctrl-pill left button %+v", titleLbl, minBtn)
-	}
-	if histHdr.Y <= 52 || histHdr.Y > 80 {
-		t.Fatalf("expected histogram heading directly below 52px seamless header, got %+v", histHdr)
-	}
-	if ctrlRightMargin := float32(winW) - (closeBtn.X + closeBtn.W + 5); math.Abs(float64(ctrlRightMargin-14)) > 0.5 {
-		t.Fatalf("expected win-ctrl-pill right margin 14.0, got %.2f", ctrlRightMargin)
-	}
-
-	// 2. Full-height translucent sidebar extends to top/right/bottom window edges while letting
-	//    BgAmbient warm glow flow softly through the translucent surface (R > B).
+	// 2. Full-height translucent sidebar extends to right/bottom window edges while letting
+	//    BgAmbient warm glow flow softly through the frosted docked chrome (R > B).
 	img := tt.Image()
 	sidebarLeft := int(winW - DrawerExpandedWidth)
 	stageEdgePx := pixelNRGBA(img, sidebarLeft-12, 400)
-	topRightPx := pixelNRGBA(img, winW-4, 4)
 	botRightPx := pixelNRGBA(img, winW-4, winH-4)
 	if int(stageEdgePx.R) <= int(stageEdgePx.B)+6 {
 		t.Fatalf("expected warm ambient stage outside sidebar, got %v", stageEdgePx)
 	}
-	if int(topRightPx.R) <= int(topRightPx.B)+2 || int(botRightPx.R) <= int(botRightPx.B)+2 {
-		t.Fatalf("expected seamless full-height translucent ambient wash inside top/bottom corners of right sidebar: top=%v bot=%v",
-			topRightPx, botRightPx)
+	if int(botRightPx.R) <= int(botRightPx.B) {
+		t.Fatalf("expected translucent warm ambient wash breathing through right sidebar: bot=%v", botRightPx)
 	}
 
-	// 3. Quick Edit tabs also sit cleanly inside the full-height translucent sidebar.
+	// 3. Flush Quick Edit studio tabs sit immediately below the 44px unified top bar (zero dead spacer).
 	st.SetEditTab(app.EditTabAdjust)
 	tt.Advance(260 * time.Millisecond)
 	tt.Frame()
@@ -121,8 +112,8 @@ func TestSeamlessSidebarAndGroupedInspectorLayout(t *testing.T) {
 	if !okAdj {
 		t.Fatalf("missing Quick Edit Adjust tab")
 	}
-	if adjTab.Y < 48 || adjTab.Y > 80 {
-		t.Fatalf("expected Quick Edit tabs tucked directly below 52px header, got %+v", adjTab)
+	if adjTab.Y < topBarHeight-1 || adjTab.Y > topBarHeight+8 {
+		t.Fatalf("expected Quick Edit tabs flush below %.0fpx unified top bar, got %+v", topBarHeight, adjTab)
 	}
 }
 
@@ -164,15 +155,15 @@ func TestWindowControlsSeamlessSidebarDissolve(t *testing.T) {
 		return minR, maxR, clsR, tt.Image()
 	}
 
-	// State A: Sidebar closed -> floating Liquid Glass capsule around controls
+	// State A: Sidebar closed at Fit -> unboxed unified top bar (zero gratuitous glass rim over empty darkroom)
 	st.SidebarOpen = false
 	minClosed, maxClosed, clsClosed, imgClosed := captureCtrl()
 
-	// State B: Inspector sidebar open -> outer glass shell dissolves into frosted sidebar header
+	// State B: Inspector sidebar open -> remains unboxed cleanly inside sidebar header
 	st.SidebarOpen = true
 	minOpen, maxOpen, clsOpen, imgOpen := captureCtrl()
 
-	// State C: Quick Edit open -> outer glass shell stays dissolved cleanly
+	// State C: Quick Edit open -> remains unboxed cleanly inside editor header
 	st.SetEditTab(app.EditTabAdjust)
 	minEdit, maxEdit, clsEdit, imgEdit := captureCtrl()
 
@@ -186,32 +177,35 @@ func TestWindowControlsSeamlessSidebarDissolve(t *testing.T) {
 			minClosed, maxClosed, clsClosed, minEdit, maxEdit, clsEdit)
 	}
 
-	// 2. Verify Liquid Glass outer capsule renders when floating (closed) and dissolves when docked inside sidebar header.
-	rimSampleX := int(maxClosed.X + maxClosed.W*0.5)
-	rimSampleY := int(topBarTop) // outer top border of win-ctrl-pill
-	closedRimPx := pixelNRGBA(imgClosed, rimSampleX, rimSampleY)
-	openRimPx := pixelNRGBA(imgOpen, rimSampleX, rimSampleY)
-	editRimPx := pixelNRGBA(imgEdit, rimSampleX, rimSampleY)
-	closedRimLuma := 0.2126*float64(closedRimPx.R) + 0.7152*float64(closedRimPx.G) + 0.0722*float64(closedRimPx.B)
-	openRimLuma := 0.2126*float64(openRimPx.R) + 0.7152*float64(openRimPx.G) + 0.0722*float64(openRimPx.B)
-	editRimLuma := 0.2126*float64(editRimPx.R) + 0.7152*float64(editRimPx.G) + 0.0722*float64(editRimPx.B)
-	if closedRimLuma <= openRimLuma+12 || closedRimLuma <= editRimLuma+12 {
-		t.Fatalf("expected win-ctrl-pill glass rim to dissolve cleanly when sidebar opens: closed=%v open=%v edit=%v",
-			closedRimPx, openRimPx, editRimPx)
+	// 2. Verify win-ctrl-inline sits inside the unified 44px top bar consistently across Fit, Sidebar open,
+	//    Quick Edit, and Zoomed 300% (zero shifting, zero popping borders).
+	if maxClosed.Y < 4 || maxClosed.Y+maxClosed.H > topBarHeight-4 {
+		t.Fatalf("expected window controls centered vertically inside %.0fpx unified top bar, got %+v", topBarHeight, maxClosed)
 	}
+	_ = imgClosed
+	_ = imgOpen
+	_ = imgEdit
 
-	// 3. Interactive hit-testing preserved with sidebar open and zero overlap with InspectorTitle.
+	// Zoom in with sidebar closed -> win-ctrl-inline keeps exact position inside unified 44px top bar.
+	st.ExitQuickEdit()
+	st.SidebarOpen = false
+	st.Viewport.SetScaleContinuous(-1, -1, winW, winH, 900, 600, 3.0, false, st.ActiveInsets())
+	minZoom, maxZoom, clsZoom, _ := captureCtrl()
+	if minZoom != minClosed || maxZoom != maxClosed || clsZoom != clsClosed {
+		t.Fatalf("window controls shifted while zoomed: fit=(%+v,%+v,%+v) zoom=(%+v,%+v,%+v)",
+			minClosed, maxClosed, clsClosed, minZoom, maxZoom, clsZoom)
+	}
+	st.Viewport.Fit()
+
+	// 3. Interactive hit-testing preserved with sidebar open (zero overlap with histogram content below 44px bar).
 	st.ExitQuickEdit()
 	st.SidebarOpen = true
+	tt.Frame()
 	tt.Advance(260 * time.Millisecond)
 	tt.Frame()
-	inspTitle, okTitle := tt.Find(tr.InspectorTitle)
-	if !okTitle {
-		t.Fatal("expected InspectorTitle visible when Inspector is open")
-	}
-	pillLeft := int(minClosed.X) - 5
-	if inspTitle.X+inspTitle.W >= float32(pillLeft)-8 {
-		t.Fatalf("InspectorTitle %+v crowded or overlapped win-ctrl-pill left edge %d", inspTitle, pillLeft)
+	histHdr, okHist := tt.Find(tr.HistogramHeading)
+	if !okHist || histHdr.Y < topBarHeight {
+		t.Fatalf("expected HistogramHeading cleanly below %.0fpx top bar: ok=%v rect=%+v", topBarHeight, okHist, histHdr)
 	}
 	if err := tt.Click(tr.WinMinimize); err != nil || host.minimized != 1 {
 		t.Fatalf("clicking Minimize with sidebar open failed: err=%v minimized=%d", err, host.minimized)
@@ -243,8 +237,8 @@ func TestTopBarCapsuleHarmonizationAndAlignment(t *testing.T) {
 	assertCenterline := func(name string, r myui.Rect) {
 		t.Helper()
 		cy := r.Y + r.H*0.5
-		if math.Abs(float64(cy-30.0)) > 0.6 {
-			t.Fatalf("%s off top chrome centerline 30.0: centerY=%.2f rect=%+v", name, cy, r)
+		if math.Abs(float64(cy-topBarHeight*0.5)) > 1.0 {
+			t.Fatalf("%s off unified %.0fpx top bar centerline: centerY=%.2f rect=%+v", name, topBarHeight, cy, r)
 		}
 	}
 
@@ -252,20 +246,19 @@ func TestTopBarCapsuleHarmonizationAndAlignment(t *testing.T) {
 	tt.Frame()
 	brand, ok := tt.Find("aicsiy")
 	if !ok {
-		t.Fatal("missing brand pill")
+		t.Fatal("missing brand trigger")
 	}
 	assertCenterline("welcome brand-pill", brand)
-	if math.Abs(float64(brand.X-topBarEdgeInset)) > 0.5 || math.Abs(float64(brand.H-topBarHeight)) > 0.5 {
-		t.Fatalf("brand pill expected X=%.1f H=%.1f, got %+v", topBarEdgeInset, topBarHeight, brand)
+	if math.Abs(float64(brand.X-topBarEdgeInset)) > 1.0 || math.Abs(float64(brand.H-topBarBtnSize)) > 1.0 {
+		t.Fatalf("brand trigger expected X=%.1f H=%.1f, got %+v", topBarEdgeInset, topBarBtnSize, brand)
 	}
 	winClose, ok := tt.Find(tr.WinClose)
 	if !ok {
 		t.Fatal("missing win-btn-close")
 	}
 	assertCenterline("welcome win-btn-close", winClose)
-	pillRightEdge := winClose.X + winClose.W + 5 // PaddingX=5
-	if math.Abs(float64((float32(winW)-pillRightEdge)-14)) > 0.5 {
-		t.Fatalf("win-ctrl-pill right margin expected 14.0, got %.2f", float32(winW)-pillRightEdge)
+	if math.Abs(float64((float32(winW)-(winClose.X+winClose.W))-8)) > 1.0 {
+		t.Fatalf("inline window controls right margin expected ~8.0, got %.2f", float32(winW)-(winClose.X+winClose.W))
 	}
 	settingsW, ok := tt.Find(uiApp.tipSC(tr.SettingsTip, app.ShortcutSettings))
 	if !ok {
@@ -304,11 +297,11 @@ func TestTopBarCapsuleHarmonizationAndAlignment(t *testing.T) {
 		if math.Abs(float64(titlePill.X-topBarEdgeInset)) > 0.5 {
 			t.Fatalf("single-image title-pill left margin expected %.1f, got %.2f", topBarEdgeInset, titlePill.X)
 		}
-		if math.Abs(float64(titlePill.H-topBarHeight)) > 0.5 {
-			t.Fatalf("inspect title-pill height mismatch: %+v want=%.1f", titlePill, topBarHeight)
+		if math.Abs(float64(titlePill.H-topBarBtnSize)) > 1.0 {
+			t.Fatalf("inspect title-trigger height mismatch: %+v want=%.1f", titlePill, topBarBtnSize)
 		}
 		if infoBtn.X < editBtn.X+editBtn.W-0.5 || settingsBtn.X < infoBtn.X+infoBtn.W-0.5 {
-			t.Fatalf("expected action-pill order [Edit | Info | Settings], got edit=%+v info=%+v settings=%+v",
+			t.Fatalf("expected unified top bar order [Edit | Info | Settings], got edit=%+v info=%+v settings=%+v",
 				editBtn, infoBtn, settingsBtn)
 		}
 	}
@@ -319,15 +312,15 @@ func TestTopBarCapsuleHarmonizationAndAlignment(t *testing.T) {
 	tt.Frame()
 	backBtn, ok1 := tt.Find(tr.BackToInspect)
 	undoBtn, ok2 := tt.Find(tr.Undo)
-	origBtn, ok3 := tt.Find(tr.HoldOriginal)
+	histBtn, ok3 := tt.Find(tr.HistoryHeading)
 	if !ok1 || !ok2 || !ok3 {
-		t.Fatalf("missing Quick Edit top bar items: back=%v undo=%v orig=%v", ok1, ok2, ok3)
+		t.Fatalf("missing Quick Edit top bar items: back=%v undo=%v hist=%v", ok1, ok2, ok3)
 	}
 	assertCenterline("top-back-btn", backBtn)
 	assertCenterline("edit-undo-btn", undoBtn)
-	assertCenterline("orig-pill", origBtn)
-	if math.Abs(float64(backBtn.H-topBarHeight)) > 0.5 {
-		t.Fatalf("top-back-btn height expected %.1f, got %.2f", topBarHeight, backBtn.H)
+	assertCenterline("edit-history-btn", histBtn)
+	if math.Abs(float64(backBtn.H-topBarBtnSize)) > 1.0 {
+		t.Fatalf("top-back-btn height expected %.1f, got %.2f", topBarBtnSize, backBtn.H)
 	}
 }
 
@@ -611,9 +604,9 @@ func TestViewerDeclutterTopBarAndBottomDock(t *testing.T) {
 		t.Fatalf("missing multi-image top bar items: gal=%v title=%v edit=%v info=%v set=%v",
 			okGal, okTitle, okEdit, okInfo, okSet)
 	}
-	// Concentric left placement: topBarEdgeInset(16) + leftPad(4) = 20, size 28x28, Y centerline = 30.
-	if math.Abs(float64(galR.X-(topBarEdgeInset+4))) > 0.5 || math.Abs(float64(galR.W-28)) > 0.5 || math.Abs(float64(galR.H-28)) > 0.5 {
-		t.Fatalf("expected concentric 28x28 toggle-gallery inside left end of title-pill, got %+v", galR)
+	// Leading placement inside unified 44px top bar: X=topBarEdgeInset(12), size 28x28, Y centerline=22.
+	if math.Abs(float64(galR.X-topBarEdgeInset)) > 1.0 || math.Abs(float64(galR.W-28)) > 0.5 || math.Abs(float64(galR.H-28)) > 0.5 {
+		t.Fatalf("expected 28x28 toggle-gallery at left of unified top bar, got %+v", galR)
 	}
 	if titleR.X < galR.X+galR.W {
 		t.Fatalf("expected title-trigger strictly right of toggle-gallery: gal=%+v title=%+v", galR, titleR)

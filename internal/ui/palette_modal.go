@@ -23,9 +23,9 @@ type paletteEntry struct {
 }
 
 const (
-	palettePanelRadius = float32(16)
-	paletteListPad     = float32(6)
-	paletteRowRadius   = palettePanelRadius - paletteListPad // 10 DIP strict Apple concentricity
+	palettePanelRadius = RadiusModal // 10: compact desktop command palette
+	paletteListPad     = float32(4)
+	paletteRowRadius   = palettePanelRadius - paletteListPad // 6 (RadiusControl): strict concentricity
 )
 
 // buildCommandPalette renders the Apple Spotlight-inspired floating command palette (Ctrl+K):
@@ -73,7 +73,7 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 						}
 					}
 				})
-			a.styleFloatingMenuPanel(panel, palettePanelRadius)
+			a.styleAcrylicPopover(panel, palettePanelRadius)
 
 			if backdrop.OverlayShortcut(0, myui.KeyEscape) || a.matchOverlayShortcut(backdrop, app.ShortcutCommandPalette) || panel.PressedOutside() {
 				st.PaletteOpen = false

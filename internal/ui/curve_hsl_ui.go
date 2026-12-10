@@ -348,7 +348,7 @@ func (a *AppUI) buildToneCurveEditor(c *myui.Context, hist cache.Histogram, draw
 			kr := float32(4.5)
 			if i == dragIdx {
 				kr = 5.8
-				p.Fill(myui.Rect{X: kx - 9, Y: ky - 9, W: 18, H: 18}, myui.RGBA(56, 189, 248, 0.22), 9)
+				p.Fill(myui.Rect{X: kx - 9, Y: ky - 9, W: 18, H: 18}, ColorAccentSoft, 9)
 			}
 			p.Fill(myui.Rect{X: kx - kr, Y: ky - kr, W: kr * 2, H: kr * 2}, myui.Hex("#141720"), kr)
 			p.Stroke(myui.Rect{X: kx - kr, Y: ky - kr, W: kr * 2, H: kr * 2}, curDef.stroke, kr, 1.8)

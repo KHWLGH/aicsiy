@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/i18n"
 	"aicsiy/internal/platform"
 	"aicsiy/internal/radiance"
 
@@ -17,19 +18,19 @@ import (
 )
 
 const (
-	settingsRailWidth     = float32(208)
+	settingsRailWidth     = float32(216)
 	settingsSegStdWidth   = float32(288)
-	settingsPanelRadius   = float32(16)
-	settingsGroupRadius   = float32(10) // macOS System Settings inset grouped card
-	settingsRowPadX       = float32(16) // Leading & trailing row text inset
-	settingsDividerInset  = float32(16) // Inset grouped divider aligned to leading row text
-	settingsNavPillRadius = float32(8)  // Compact macOS sidebar selection capsule
-	settingsSegTrackRad   = float32(9)
-	settingsSegTrackPad   = float32(3)
-	settingsSegThumbRad   = settingsSegTrackRad - settingsSegTrackPad // 6 DIP concentricity
-	settingsSwatchCardRad = float32(10)
-	settingsSwatchCardPad = float32(4)
-	settingsSwatchPrevRad = settingsSwatchCardRad - settingsSwatchCardPad // 6 DIP concentricity
+	settingsPanelRadius   = RadiusModal     // 10
+	settingsGroupRadius   = RadiusContainer // 8: flat quiet grouped rows
+	settingsRowPadX       = float32(16)     // Leading & trailing row text inset
+	settingsDividerInset  = float32(16)     // Inset grouped divider aligned to leading row text
+	settingsNavPillRadius = RadiusControl   // 6: compact sidebar selection row
+	settingsSegTrackRad   = float32(8)      // segmented control track
+	settingsSegTrackPad   = float32(2)
+	settingsSegThumbRad   = settingsSegTrackRad - settingsSegTrackPad // 6 (RadiusControl): strict concentricity
+	settingsSwatchCardRad = RadiusContainer                           // 8
+	settingsSwatchCardPad = float32(2)
+	settingsSwatchPrevRad = settingsSwatchCardRad - settingsSwatchCardPad // 6 (RadiusControl): strict concentricity
 )
 
 type settingsSegOption struct {
@@ -39,23 +40,20 @@ type settingsSegOption struct {
 	onTap  func()
 }
 
-// buildSettingsCenter renders aicsiy's macOS System Settings & Liquid Glass preferences sheet
-// paired with a split-material optical surface:
-//   - Left Sidebar: translucent Liquid Glass rail with neutral semantic clusters and compact selection pills
-//   - Right Content Pane: calm neutral darkroom surface with left-aligned title header, inset grouped
-//     containers, text-aligned dividers, spring toggles, sliding segmented thumbs, and detent sliders
+// buildSettingsCenter renders aicsiy's first-class full-window Settings Studio directly below
+// the 44px unified top bar (zero floating fake window, zero overlapping titlebar chrome):
+//   - Left Sidebar: full-height frosted docked navigation rail (1px vertical seam)
+//   - Right Content Pane: full-height calm darkroom settings workspace with clean flat section rows
 func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
-	winW, winH := c.Size()
-	panelW := min(clamp32F(winW-32, 320, 760), max(winW-20, 280))
-	panelH := min(clamp32F(winH-32, 320, 608), max(winH-20, 280))
+	winW, _ := c.Size()
 	railW := settingsRailWidth
 	switch {
-	case panelW < 560:
-		railW = 144
-	case panelW < 680:
-		railW = 164
+	case winW < 620:
+		railW = 148
+	case winW < 760:
+		railW = 176
 	}
 	railPadX := float32(10)
 	railGap := float32(5)
@@ -63,78 +61,34 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 		railPadX = 12
 		railGap = 6
 	}
-	bodyPadX := float32(24)
-	if panelW < 660 {
+	bodyPadX := float32(32)
+	if winW < 760 {
 		bodyPadX = 16
 	}
-	bodyInnerW := min(panelW-railW-bodyPadX*2, 492)
+	bodyInnerW := min(winW-railW-bodyPadX*2, 580)
 	segStdW := settingsSegStdWidth
 	switch {
 	case bodyInnerW < 360:
 		segStdW = 0
-	case bodyInnerW < 430:
+	case bodyInnerW < 450:
 		segStdW = clamp32F(bodyInnerW-152, 196, 288)
 	}
 
-	myui.Overlay(c, func() {
-		// Gentle ambient focus veil so canvas backdrop & Liquid Glass updates remain clearly visible live.
-		backdrop := myui.Column(c.Key("settings-backdrop")).
-			Absolute().Fill().
-			Center().
-			Padding(10).
-			Background(myui.RGBA(0, 0, 0, 0.42)).
-			Modal()
+	panel := myui.Row(c.Key("settings-panel")).
+		Fill().Padding(topBarHeight, 0, 0, 0).
+		AlignItems(myui.Stretch).
+		Label(tr.SettingsTitle)
 
-		backdrop.Children(func() {
-			panel := myui.Row(c.Key("settings-panel")).
-				Width(panelW).Height(panelH).
-				Radius(settingsPanelRadius).Clip().
-				Shadow(0, 22, 56, 0, myui.RGBA(0, 0, 0, 0.48)).
-				Transition(myui.ElementTransition{
-					Duration: 120 * time.Millisecond,
-					Enter:    &myui.Motion{Y: 6},
-				}).
-				Role(myui.RoleDialog).
-				Label(tr.SettingsTitle)
-			if st.Settings.ReduceTransparency {
-				panel.Background(myui.Hex("#1E1E20"))
-			}
-
-			panel.Draw(func(p *myui.Painter, r myui.Rect) {
-				a.drawSettingsGlassPanel(p, r, settingsPanelRadius, railW)
-			})
-
-			if panel.PressedOutside() {
-				a.recordingShortcut = ""
-				st.SettingsOpen = false
-				return
-			}
-			if a.recordingShortcut == "" {
-				if backdrop.OverlayShortcut(0, myui.KeyEscape) || a.matchOverlayShortcut(backdrop, app.ShortcutSettings) {
-					st.SettingsOpen = false
-					return
-				}
-			}
-
-			panel.Children(func() {
-				// 1. macOS System Settings Left Sidebar (translucent glass rail + compact tonal selection pills)
-				rail := myui.Column(c.Key("settings-nav-rail")).
-					Width(railW).FillHeight().Shrink(0)
-				rail.Children(func() {
-					// Quiet left-aligned sidebar header aligned to item text column
-					myui.Row(c.Key("settings-rail-hdr")).
-						FillWidth().Height(46).Padding(0, railPadX+11).
-						AlignItems(myui.Center).Shrink(0).
-						DragWindow().
-						Children(func() {
-							myui.Text(c, tr.SettingsTitle).
-								FontSize(13).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
-						})
-
-					myui.Column(c.Key("settings-rail-list")).
-						Grow(1).FillWidth().MinHeight(0).
-						Padding(2, railPadX, 12, railPadX).Gap(railGap).
-						Children(func() {
+	panel.Children(func() {
+		// 1. Full-height docked Left Navigation Rail (frosted studio rail + 1px right seam)
+		rail := myui.Column(c.Key("settings-nav-rail")).
+			Width(railW).FillHeight().Shrink(0)
+		a.styleDockedSidePane(rail, false, true)
+		rail.Children(func() {
+			myui.Column(c.Key("settings-rail-list")).
+				Grow(1).FillWidth().MinHeight(0).
+				Padding(14, railPadX, 12, railPadX).Gap(railGap).
+				Children(func() {
 							type navCat struct {
 								cat   app.SettingsCat
 								key   string
@@ -156,14 +110,14 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 								icoCol := ColorTextMuted
 								weight := 500
 								if active {
-									nav.Background(myui.RGBA(255, 255, 255, 0.125))
-									if st.Settings.IncreaseContrast {
-										nav.Border(1, myui.RGBA(255, 255, 255, 0.32))
+									nav.Background(ColorAccentSoft)
+									if a.effectiveIncreaseContrast() {
+										nav.Border(1, ColorAccentBorderStrong)
 									} else {
-										nav.Border(1, myui.RGBA(255, 255, 255, 0.085))
+										nav.Border(1, ColorAccentBorder)
 									}
 									fg = ColorTextPrimary
-									icoCol = ColorTextPrimary
+									icoCol = ColorAccentBright
 									weight = 600
 								} else if hov {
 									nav.Background(myui.RGBA(255, 255, 255, 0.06))
@@ -236,8 +190,17 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 						})
 				})
 
-				// 2. macOS System Settings Right Content Pane (left-aligned title bar + inset grouped sections)
+				// 2. Full-height Right Content Workspace (calm flat studio form directly below 44px top bar)
 				bodyCol := myui.Column(c.Key("settings-body-col")).Grow(1).FillHeight().MinWidth(0).MinHeight(0)
+				if a.effectiveReduceTransparency() || !a.hasOSMaterial {
+					if st.BgStyle != app.BgAmbient {
+						bodyCol.Background(ColorDarkroomBg)
+					} else {
+						bodyCol.Background(myui.RGBA(16, 16, 19, 0.72))
+					}
+				} else {
+					bodyCol.Background(myui.RGBA(18, 18, 21, 0.56))
+				}
 				bodyCol.Children(func() {
 					var activeTitle string
 					switch st.SettingsCat {
@@ -255,47 +218,13 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 						activeTitle = tr.CatGeneral
 					}
 
-					// macOS System Settings content header: left-aligned pane title + subtle circular close button
-					myui.Row(c.Key("settings-hdr")).
-						FillWidth().Height(46).Padding(0, 14, 0, bodyPadX).
-						AlignItems(myui.Center).Shrink(0).
-						DragWindow().
-						Children(func() {
-							myui.Row(c).Grow(1).AlignItems(myui.Center).PassThrough().Children(func() {
-								myui.Text(c, activeTitle).FontSize(15).FontWeight(600).TextColor(ColorTextPrimary).NoWrap()
-							})
-
-							closeBtn := myui.Box(c.Key("settings-close-btn")).
-								Size(26, 26).Center().Radius(13).Shrink(0).
-								Background(myui.RGBA(255, 255, 255, 0.06)).
-								Border(1, myui.RGBA(255, 255, 255, 0.06)).
-								Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
-								Cursor(myui.CursorPointer).
-								Tooltip(tr.WinClose + " (Esc)").
-								Label(tr.WinClose)
-							closeCol := ColorTextSecondary
-							if closeBtn.Hovered() {
-								closeBtn.Background(myui.RGBA(255, 255, 255, 0.14)).Border(1, myui.RGBA(255, 255, 255, 0.12))
-								closeCol = ColorTextPrimary
-							}
-							closeBtn.Children(func() {
-								myui.Icon(c, IconWinClose).Size(10.5, 10.5).TextColor(closeCol)
-							})
-							if closeBtn.Clicked() {
-								a.recordingShortcut = ""
-								st.SettingsOpen = false
-							}
-						})
-
-					// Whisper-thin sticky header hairline
-					myui.Box(c).FillWidth().Height(1).Background(myui.RGBA(255, 255, 255, 0.055)).Shrink(0)
-
-					// Scrollable inset grouped body
+					// Scrollable flat studio settings body
 					myui.Scroll(c.Key("settings-scroll")).Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
-						myui.Column(c).FillWidth().AlignItems(myui.Center).Padding(14, bodyPadX, 20, bodyPadX).Children(func() {
+						myui.Column(c).FillWidth().AlignItems(myui.Center).Padding(22, bodyPadX, 28, bodyPadX).Children(func() {
 							myui.Column(c.Key(fmt.Sprintf("set-cat-%d", st.SettingsCat))).
-								FillWidth().MaxWidth(492).Gap(16).
+								FillWidth().MaxWidth(580).Gap(18).
 								Children(func() {
+									myui.Text(c, activeTitle).FontSize(18).FontWeight(600).TextColor(ColorTextPrimary).NoWrap()
 									switch st.SettingsCat {
 									case app.SettingsAppearance:
 										a.buildSettingsAppearancePane(c, segStdW)
@@ -314,8 +243,6 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 						})
 					})
 				})
-			})
-		})
 	})
 }
 
@@ -584,40 +511,111 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
 		})
 	})
 
-	// Card 2: Liquid Glass ("透明 / 磨砂" surface texture decoupled from "着色浓度" tint slider)
+	// Card 2: Accent Color (Follow System vs Custom)
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
-		settingsSectionLabel(c, tr.SetGlassTitle)
-		settingsGroup(c, "set-liquid-glass-card", incContrast, func() {
-			glassDisabled := st.Settings.ReduceTransparency
-			settingsControlRow(c, "set-glass", tr.SetGlassModeTitle, segStdW == 0, func() {
-				settingsSegBar(c, segStdW, glassDisabled, []settingsSegOption{
-					{key: "gl-opt-clear", label: tr.GlassClearOpt, active: st.Settings.GlassPreset == app.GlassClear, onTap: func() {
-						st.Settings.GlassPreset = app.GlassClear
+		settingsSectionLabel(c, tr.SetSecAccent)
+		settingsGroup(c, "set-grp-accent", incContrast, func() {
+			settingsControlRow(c, "set-accent-mode", tr.SetAccentModeTitle, segStdW == 0, func() {
+				settingsSegBar(c, segStdW, false, []settingsSegOption{
+					{key: "acc-opt-system", label: tr.AccentOptSystem, active: st.Settings.AccentMode == app.AccentSystem, onTap: func() {
+						st.Settings.AccentMode = app.AccentSystem
 						st.PersistSettings()
 					}},
-					{key: "gl-opt-frosted", label: tr.GlassFrostedOpt, active: st.Settings.GlassPreset == app.GlassFrosted, onTap: func() {
-						st.Settings.GlassPreset = app.GlassFrosted
+					{key: "acc-opt-custom", label: tr.AccentOptCustom, active: st.Settings.AccentMode == app.AccentCustom, onTap: func() {
+						st.Settings.AccentMode = app.AccentCustom
+						if st.Settings.AccentColor == "" {
+							st.Settings.AccentColor = app.DefaultAccentHex
+						}
+						a.accentHexDraft = st.Settings.AccentColor
 						st.PersistSettings()
 					}},
 				})
 			})
 
-			if !glassDisabled {
+			if st.Settings.AccentMode == app.AccentCustom {
 				settingsDivider(c)
+				if a.accentHexDraft == "" {
+					a.accentHexDraft = st.Settings.AccentColor
+				}
+				settingsControlRow(c, "set-accent-color", tr.SetAccentColorTitle, segStdW == 0, func() {
+					myui.Row(c).AlignItems(myui.Center).Gap(8).Wrap().Children(func() {
+						myui.Row(c).AlignItems(myui.Center).Gap(6).Children(func() {
+							for _, sw := range AccentSwatches {
+								sw := sw
+								swName := sw.NameE
+								if st.Lang == i18n.LangZH {
+									swName = sw.NameZ
+								}
+								active := st.Settings.AccentColor == sw.Hex
+								dot := myui.Box(c.Key("acc-sw-" + sw.Hex)).
+									Size(20, 20).Radius(10).Center().Shrink(0).
+									Cursor(myui.CursorPointer).
+									Tooltip(swName + " (" + sw.Hex + ")").
+									Label(swName)
+								swCol := myui.Hex(sw.Hex)
+								if active {
+									dot.Background(swCol).Border(2, myui.Hex("#FFFFFF"))
+								} else if dot.Hovered() {
+									dot.Background(swCol).Border(1.5, myui.RGBA(255, 255, 255, 0.72))
+								} else {
+									dot.Background(swCol).Border(1, myui.RGBA(255, 255, 255, 0.22))
+								}
+								if dot.Clicked() {
+									st.Settings.AccentColor = sw.Hex
+									a.accentHexDraft = sw.Hex
+									st.PersistSettings()
+								}
+							}
+						})
+
+						hexWrap := myui.Row(c.Key("acc-hex-wrap")).
+							Width(86).Height(28).Padding(0, 8).AlignItems(myui.Center).
+							Radius(RadiusControl).Background(ColorMatteTrackBg).Border(1, ColorMatteBorder)
+						hexWrap.Children(func() {
+							prev := a.accentHexDraft
+							inp := myui.TextInputBase(c.Key("acc-hex-input"), &a.accentHexDraft).
+								Grow(1).MinWidth(0).FontSize(11.5).Font(FontMono).Padding(0).
+								Background(myui.Transparent).Border(0, myui.Transparent).
+								FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
+								Placeholder(app.DefaultAccentHex).Label(tr.SetAccentColorTitle)
+							if a.accentHexDraft != prev || inp.Submitted() {
+								if _, _, _, norm, ok := app.NormalizeHexColor(a.accentHexDraft); ok {
+									if st.Settings.AccentColor != norm {
+										st.Settings.AccentColor = norm
+										st.PersistSettings()
+									}
+									if inp.Submitted() {
+										a.accentHexDraft = norm
+									}
+								}
+							}
+						})
+					})
+				})
+			}
+		})
+	})
+
+	// Card 3: Frosted Surface (continuous Frost Opacity slider controlling Desktop Frosted Acrylic)
+	if !a.effectiveReduceTransparency() {
+		myui.Column(c).FillWidth().Gap(7).Children(func() {
+			settingsSectionLabel(c, tr.SetGlassTitle)
+			settingsGroup(c, "set-liquid-glass-card", incContrast, func() {
 				tintVal := float64(st.Settings.GlassTint)
 				settingsSliderRow(c, "set-glass-tint", "set-glass-tint-slider", tr.SetGlassTintSlider, &tintVal, 0, 100, 24, func(v float64) string {
 					return fmt.Sprintf("%d%%", int(math.Round(clampF64(v, 0, 100))))
 				}, func(v float64) {
 					newTint := int(math.Round(clampF64(v, 0, 100)))
-					if newTint != st.Settings.GlassTint || !st.Settings.GlassTintCustomized {
+					if newTint != st.Settings.GlassTint || !st.Settings.GlassTintCustomized || st.Settings.GlassPreset != app.GlassClear {
+						st.Settings.GlassPreset = app.GlassClear
 						st.Settings.GlassTint = newTint
 						st.Settings.GlassTintCustomized = true
 						st.PersistSettings()
 					}
 				})
-			}
+			})
 		})
-	})
+	}
 
 	// Card 3: Transparency Background (Alpha Grid + Dark/Light Tone Segmented Bar)
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
@@ -1156,10 +1154,9 @@ func settingsSectionLabel(c *myui.Context, title string) {
 	myui.Text(c, title).Padding(0, 0, 0, 14).FontSize(12).FontWeight(600).TextColor(ColorTextSecondary).NoWrap()
 }
 
-// settingsGroup implements macOS System Settings' calm inset grouped container:
-// neutral elevated surface with whisper-thin hairline edge and zero muddy interior drop shadows.
+// settingsGroup implements a quiet, low-chrome grouped row strip on the full-window Settings workspace.
 func settingsGroup(c *myui.Context, key string, increaseContrast bool, content func()) {
-	borderCol := myui.RGBA(255, 255, 255, 0.075)
+	borderCol := ColorSettingsCardBorder
 	if increaseContrast {
 		borderCol = myui.RGBA(255, 255, 255, 0.28)
 	}
@@ -1167,7 +1164,7 @@ func settingsGroup(c *myui.Context, key string, increaseContrast bool, content f
 		FillWidth().
 		Radius(settingsGroupRadius).
 		Clip().
-		Background(myui.RGBA(255, 255, 255, 0.048)).
+		Background(ColorSettingsCardBg).
 		Border(1, borderCol)
 	card.Children(content)
 }

@@ -10,12 +10,12 @@ import (
 )
 
 const (
-	ctxMenuPanelRadius = float32(13)
-	ctxMenuPanelPad    = float32(5)
-	ctxMenuItemRadius  = ctxMenuPanelRadius - ctxMenuPanelPad // 8 DIP strict Apple concentricity
+	ctxMenuPanelRadius = RadiusContainer // 8: crisp studio menu container
+	ctxMenuPanelPad    = float32(2)
+	ctxMenuItemRadius  = ctxMenuPanelRadius - ctxMenuPanelPad // 6 (RadiusControl): strict concentricity
 )
 
-// buildStageContextMenu attaches a concise, Apple-inspired Liquid Glass right-click context menu.
+// buildStageContextMenu attaches a concise, frosted desktop right-click context menu.
 func (a *AppUI) buildStageContextMenu(
 	c *myui.Context,
 	target myui.Element,
@@ -28,7 +28,7 @@ func (a *AppUI) buildStageContextMenu(
 	menu := myui.ContextMenuBase(c, target, &a.ctxMenuOpen)
 	menu.Popup(func(panel myui.Element) {
 		panel.Width(240).Padding(ctxMenuPanelPad).Gap(1)
-		a.styleFloatingMenuPanel(panel, ctxMenuPanelRadius)
+		a.styleAcrylicPopover(panel, ctxMenuPanelRadius)
 
 		if !st.HasImage() {
 			if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuOpenImage, a.scLabel(app.ShortcutOpenImage), false, false).Clicked() {
@@ -182,7 +182,7 @@ func (a *AppUI) buildTransformSubmenu(c *myui.Context, menu myui.MenuParts) {
 	sub := ctxSubmenuRow(c, menu, IconRotate, tr.MenuTransformSub)
 	menu.Submenu(sub, func(subPanel myui.Element) {
 		subPanel.Width(214).Padding(ctxMenuPanelPad).Gap(1)
-		a.styleFloatingMenuPanel(subPanel, ctxMenuPanelRadius)
+		a.styleAcrylicPopover(subPanel, ctxMenuPanelRadius)
 
 		if ctxMenuItem(c, menu.Item(), IconRotate, tr.MenuRotateCW, a.scLabel(app.ShortcutRotateCW), false, false).Clicked() && st.HasImage() {
 			if a.isEditingMode() {
@@ -224,7 +224,7 @@ func (a *AppUI) buildCopySubmenu(c *myui.Context, menu myui.MenuParts) {
 	sub := ctxSubmenuRow(c, menu, IconCopy, tr.MenuCopySub)
 	menu.Submenu(sub, func(subPanel myui.Element) {
 		subPanel.Width(234).Padding(ctxMenuPanelPad).Gap(1)
-		a.styleFloatingMenuPanel(subPanel, ctxMenuPanelRadius)
+		a.styleAcrylicPopover(subPanel, ctxMenuPanelRadius)
 
 		if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyImage, a.scLabel(app.ShortcutCopyImage), false, false).Clicked() {
 			if a.onCopyShortcut != nil {
@@ -258,7 +258,7 @@ func (a *AppUI) buildMoreSystemSubmenu(c *myui.Context, menu myui.MenuParts) {
 	sub := ctxSubmenuRow(c, menu, IconSettings, tr.MenuMoreSub)
 	menu.Submenu(sub, func(subPanel myui.Element) {
 		subPanel.Width(234).Padding(ctxMenuPanelPad).Gap(1)
-		a.styleFloatingMenuPanel(subPanel, ctxMenuPanelRadius)
+		a.styleAcrylicPopover(subPanel, ctxMenuPanelRadius)
 
 		if ctxMenuItem(c, menu.Item(), IconPlus, tr.MenuNewWindow, a.scLabel(app.ShortcutNewWindow), false, false).Clicked() {
 			a.openNewWindow(c)
@@ -298,7 +298,7 @@ func (a *AppUI) buildSortSubmenu(c *myui.Context, menu myui.MenuParts) {
 	sub := ctxSubmenuRow(c, menu, IconSliders, tr.MenuSortBy)
 	menu.Submenu(sub, func(subPanel myui.Element) {
 		subPanel.Width(202).Padding(ctxMenuPanelPad).Gap(1)
-		a.styleFloatingMenuPanel(subPanel, ctxMenuPanelRadius)
+		a.styleAcrylicPopover(subPanel, ctxMenuPanelRadius)
 
 		modes := []struct {
 			mode  app.SortMode
@@ -338,7 +338,7 @@ func (a *AppUI) buildViewDarkroomSubmenu(
 	sub := ctxSubmenuRow(c, menu, IconEye, tr.MenuViewDarkroom)
 	menu.Submenu(sub, func(subPanel myui.Element) {
 		subPanel.Width(234).Padding(ctxMenuPanelPad).Gap(1)
-		a.styleFloatingMenuPanel(subPanel, ctxMenuPanelRadius)
+		a.styleAcrylicPopover(subPanel, ctxMenuPanelRadius)
 
 		isFit := st.Viewport.IsAtFit(stageW, stageH, imgW, imgH, insets)
 		if ctxMenuItem(c, menu.Item(), nil, tr.MenuFit, a.scLabel(app.ShortcutFitStage), isFit, false).Clicked() {
@@ -421,7 +421,7 @@ func (a *AppUI) buildBackdropSubmenu(c *myui.Context, menu myui.MenuParts, title
 	sub := ctxSubmenuRow(c, menu, IconImageFrame, title)
 	menu.Submenu(sub, func(subPanel myui.Element) {
 		subPanel.Width(198).Padding(ctxMenuPanelPad).Gap(1)
-		a.styleFloatingMenuPanel(subPanel, ctxMenuPanelRadius)
+		a.styleAcrylicPopover(subPanel, ctxMenuPanelRadius)
 		a.buildBackdropRadios(c, menu)
 	})
 }

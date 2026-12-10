@@ -123,6 +123,35 @@ func TestAppleLiquidGlassSettingsPersistenceAndMigration(t *testing.T) {
 	}
 }
 
+func TestAccentSettingsSanitizeAndPersist(t *testing.T) {
+	def := DefaultSettings()
+	if def.AccentMode != AccentSystem || def.AccentColor != DefaultAccentHex {
+		t.Fatalf("unexpected default accent settings: mode=%v color=%q", def.AccentMode, def.AccentColor)
+	}
+
+	p := filepath.Join(t.TempDir(), "accent.json")
+	cfg := DefaultSettings()
+	cfg.AccentMode = AccentCustom
+	cfg.AccentColor = "8b5cf6"
+	cfg.Sanitize()
+	if cfg.AccentColor != "#8B5CF6" {
+		t.Fatalf("expected normalized #8B5CF6, got %q", cfg.AccentColor)
+	}
+	if err := SaveSettings(p, cfg); err != nil {
+		t.Fatal(err)
+	}
+	got := LoadSettings(p)
+	if got.AccentMode != AccentCustom || got.AccentColor != "#8B5CF6" {
+		t.Fatalf("accent round-trip failed: %+v", got)
+	}
+
+	bad := Settings{AccentMode: 99, AccentColor: "not-a-hex"}
+	bad.Sanitize()
+	if bad.AccentMode != AccentSystem || bad.AccentColor != DefaultAccentHex {
+		t.Fatalf("expected invalid accent sanitized to system/default, got %+v", bad)
+	}
+}
+
 func TestCustomColorsSanitizeAndPersist(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "custom_colors.json")
 	cfg := DefaultSettings()

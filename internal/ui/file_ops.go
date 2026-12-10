@@ -352,7 +352,7 @@ func (a *AppUI) buildRenameModal(c *myui.Context) {
 				}).
 				Role(myui.RoleDialog).
 				Label(tr.RenameTitle)
-			a.styleFloatingMenuPanel(panel, 16)
+			a.styleAcrylicSheet(panel, RadiusModal)
 
 			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
 				a.renameOpen = false
@@ -366,7 +366,7 @@ func (a *AppUI) buildRenameModal(c *myui.Context) {
 
 				inpWrap := myui.Row(c.Key("rename-inp-wrap")).
 					FillWidth().Height(38).Padding(0, 8, 0, 11).Gap(6).AlignItems(myui.Center).
-					Radius(9).Background(myui.RGBA(0, 0, 0, 0.28)).Border(1, ColorAccentBorder)
+					Radius(RadiusInput).Background(myui.RGBA(0, 0, 0, 0.28)).Border(1, ColorAccentBorder)
 				inpWrap.Children(func() {
 					inp := myui.TextInputBase(c.Key("rename-text-input"), &a.renameDraft).
 						Bind(&a.renameInputHandle).
@@ -397,10 +397,10 @@ func (a *AppUI) buildRenameModal(c *myui.Context) {
 					}
 					okBtn := myui.Box(c.Key("rename-ok")).
 						Height(32).Padding(0, 16).Center().Radius(8).
-						Background(myui.RGBA(56, 189, 248, 0.22)).Border(1, ColorAccentBorder).
+						Background(ColorAccentSoft).Border(1, ColorAccentBorder).
 						Cursor(myui.CursorPointer).Label(tr.RenameConfirmBtn)
 					if okBtn.Hovered() {
-						okBtn.Background(myui.RGBA(56, 189, 248, 0.34))
+						okBtn.Background(ColorAccentHover)
 					}
 					okBtn.Children(func() {
 						myui.Text(c, tr.RenameConfirmBtn).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).NoWrap()
@@ -467,7 +467,7 @@ func (a *AppUI) buildConfirmDeleteModal(c *myui.Context) {
 				}).
 				Role(myui.RoleDialog).
 				Label(title)
-			a.styleFloatingMenuPanel(panel, 16)
+			a.styleAcrylicSheet(panel, RadiusModal)
 
 			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
 				a.confirmDeleteOpen = false

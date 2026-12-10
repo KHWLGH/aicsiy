@@ -18,25 +18,23 @@ type MinimapState struct {
 }
 
 const (
-	filmstripBarHeight      = float32(46)
-	filmstripOuterRadius    = float32(13)
-	filmstripUniformPadding = float32(5)
-	// Strict Apple HIG concentricity: innerRadius = outerRadius - uniformPadding.
-	filmstripThumbRadius    = filmstripOuterRadius - filmstripUniformPadding // 8
-	filmstripBottomOffset   = float32(64)                                    // 12px calm rhythm above 38px dock at Bottom(14)
-	filmstripThumbH         = filmstripBarHeight - 2*filmstripUniformPadding
-	filmstripThumbW         = float32(44)
-	filmstripActiveThumbW   = float32(52)
-	filmstripThumbGap       = float32(5)
-	filmstripActiveExtraGap = float32(3) // macOS Photos scrubber breathing gap on interior sides of active thumb
+	filmstripBarHeight      = float32(54) // Full-width docked filmstrip drawer directly above 40px bottom bar
+	filmstripOuterRadius    = RadiusContainer
+	filmstripUniformPadding = float32(8)
+	filmstripThumbRadius    = RadiusControl // 6
+	filmstripThumbH         = filmstripBarHeight - 2*filmstripUniformPadding // 38
+	filmstripThumbW         = float32(48)
+	filmstripActiveThumbW   = float32(56)
+	filmstripThumbGap       = float32(6)
+	filmstripActiveExtraGap = float32(4)
 
-	minimapOuterRadius = float32(11)
-	minimapPadding     = float32(5)
-	minimapInnerRadius = minimapOuterRadius - minimapPadding // 6
+	minimapOuterRadius = RadiusContainer // 8
+	minimapPadding     = float32(4)
+	minimapInnerRadius = minimapOuterRadius - minimapPadding // 4
 )
 
 func filmstripVisibleCount(stageW float32, total int) int {
-	return min(total, max(int((stageW-48)/54), 1), 9)
+	return min(total, max(int((stageW-32)/58), 1), 15)
 }
 
 // canSeedFilmstripThumb allows embedded RAW previews to seed the filmstrip alongside non-RAW assets.
@@ -44,9 +42,9 @@ func canSeedFilmstripThumb(asset *decoder.Asset) bool {
 	return asset != nil && asset.Thumb != nil && (asset.Format != decoder.FormatRAW || asset.PreviewOnly)
 }
 
-// buildFilmstrip renders a concentric Liquid Glass thumbnail scrubber strip above the floating Liquid Glass
-// bottom dock when browsing a multi-image folder in Inspect mode and Settings.ShowFilmstrip is enabled.
-func (a *AppUI) buildFilmstrip(c *myui.Context, stageW, imgW, imgH float32, insets app.SafeInsets) bool {
+// buildDockedFilmstripBand renders the full-width 54px filmstrip drawer cleanly docked directly above
+// the 40px bottom bar (one continuous bottom deck, zero floating boxes stacked over boxes).
+func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32) bool {
 	st := a.State
 	total := st.Playlist.Len()
 	if !st.Settings.ShowFilmstrip || total <= 1 || st.PureCanvas || st.Mode != app.ModeInspect {
@@ -54,7 +52,6 @@ func (a *AppUI) buildFilmstrip(c *myui.Context, stageW, imgW, imgH float32, inse
 	}
 
 	curIdx := st.Playlist.Index()
-	// Show up to 9 centered neighbor slots (adapts gracefully to narrower windows)
 	maxVisible := filmstripVisibleCount(stageW, total)
 
 	startIdx := curIdx - maxVisible/2
@@ -65,144 +62,123 @@ func (a *AppUI) buildFilmstrip(c *myui.Context, stageW, imgW, imgH float32, inse
 		startIdx = max(total-maxVisible, 0)
 	}
 
-	roaming := st.Viewport.IsRoaming(stageW, st.StageH, imgW, imgH, insets)
-	alpha := a.inspectChromeAlpha()
-	stripHovered := false
-
-	wrap := myui.Row(c.Key("filmstrip-wrap")).
-		Absolute().Bottom(filmstripBottomOffset).Left(0).Right(0).
+	strip := myui.Row(c.Key("filmstrip-bar")).
+		FillWidth().Height(filmstripBarHeight).
+		Padding(filmstripUniformPadding, 14).
+		Gap(filmstripThumbGap).
 		Justify(myui.Center).
-		PassThrough()
+		AlignItems(myui.Center).
+		Transition(myui.ElementTransition{
+			Duration: 140 * time.Millisecond,
+			Enter:    &myui.Motion{Y: 6},
+		})
+	a.styleDockedChromeBar(strip, true, false)
+	stripHovered := strip.Hovered()
 
-	wrap.Children(func() {
-		strip := myui.Row(c.Key("filmstrip-bar")).
-			Height(filmstripBarHeight).
-			Padding(filmstripUniformPadding).
-			Gap(filmstripThumbGap).
-			Radius(filmstripOuterRadius).
-			AlignItems(myui.Center).
-			Transition(myui.ElementTransition{
-				Duration: 140 * time.Millisecond,
-				Enter:    &myui.Motion{Y: 8},
+	// Mouse wheel over the filmstrip scrubs through the folder: one image per notch, or one per
+	// 60 DIPs of touchpad travel (instead of one per tiny touchpad event).
+	strip.HandleInput(func(ev myui.InputEvent) bool {
+		if ev.Kind == myui.InputScroll {
+			a.wakeChrome()
+			ev = a.normalizeScroll(ev)
+			steps := a.touchpad.filmstrip.Steps(ev, dominantScroll(ev, 1), 60)
+			for ; steps > 0; steps-- {
+				st.NextImage()
+			}
+			for ; steps < 0; steps++ {
+				st.PrevImage()
+			}
+			return true
+		}
+		return false
+	})
+
+	curState, curAsset, _ := st.CurrentAsset()
+	primaryLoading := curState == cache.StateLoading && curAsset == nil
+
+	strip.Children(func() {
+		lastIdx := startIdx + maxVisible - 1
+		for idx := startIdx; idx <= lastIdx; idx++ {
+			idx := idx
+			p := st.Playlist.At(idx)
+			active := idx == curIdx
+			name := filepath.Base(p)
+
+			// Keep showing the cached embedded preview across RAW development and RingCache eviction.
+			var bmp *myui.Bitmap
+			_, cachedAsset, _ := st.Cache.Get(p)
+			if canSeedFilmstripThumb(cachedAsset) {
+				if a.thumbStore != nil {
+					a.thumbStore.Seed(p, cachedAsset.Thumb)
+					bmp = a.thumbStore.PeekBitmap(p)
+				} else {
+					bmp = cachedAsset.EnsureThumbBitmap()
+				}
+			} else if a.thumbStore != nil {
+				if primaryLoading {
+					bmp = a.thumbStore.PeekBitmap(p)
+				} else {
+					bmp = a.thumbStore.Bitmap(p)
+				}
+				if bmp == nil && cachedAsset != nil && cachedAsset.Thumb != nil && a.thumbStore.Failed(p) {
+					bmp = cachedAsset.EnsureThumbBitmap()
+				}
+			}
+
+			thumbW := filmstripThumbW
+			if active {
+				thumbW = filmstripActiveThumbW
+			}
+
+			idxStr := strconv.Itoa(idx + 1)
+			item := myui.Box(c.Key("fs-item-"+strconv.Itoa(idx))).
+				Size(thumbW, filmstripThumbH).Radius(filmstripThumbRadius).
+				Cursor(myui.CursorPointer).
+				Tooltip(idxStr + " / " + strconv.Itoa(total) + " · " + name).
+				Label("Thumb " + idxStr)
+
+			if active {
+				var ml, mr float32
+				if idx > startIdx {
+					ml = filmstripActiveExtraGap
+				}
+				if idx < lastIdx {
+					mr = filmstripActiveExtraGap
+				}
+				if ml > 0 || mr > 0 {
+					item.Margin(0, mr, 0, ml)
+				}
+				item.Shadow(0, 2, 8, 0, myui.RGBA(0, 0, 0, 0.42))
+			}
+
+			hovered := item.Hovered()
+			item.Draw(func(painter *myui.Painter, r myui.Rect) {
+				if bmp != nil {
+					painter.Clip(r, filmstripThumbRadius, func() {
+						painter.Image(bmp, r, myui.Cover)
+					})
+				} else {
+					painter.Fill(r, myui.RGBA(255, 255, 255, 0.055), filmstripThumbRadius)
+				}
+				if active {
+					// Neutral crisp white frame + inner dark keyline (zero chromatic cast next to photo).
+					keyline := myui.Rect{X: r.X + 2.5, Y: r.Y + 2.5, W: max(r.W-5, 1), H: max(r.H-5, 1)}
+					painter.Stroke(keyline, myui.RGBA(0, 0, 0, 0.42), max(filmstripThumbRadius-2.5, 1), 1.0)
+					frame := myui.Rect{X: r.X + 1.0, Y: r.Y + 1.0, W: max(r.W-2, 1), H: max(r.H-2, 1)}
+					painter.Stroke(frame, myui.RGBA(255, 255, 255, 0.96), filmstripThumbRadius-1.0, 2.0)
+				} else if hovered {
+					in := myui.Rect{X: r.X + 0.625, Y: r.Y + 0.625, W: max(r.W-1.25, 1), H: max(r.H-1.25, 1)}
+					painter.Stroke(in, myui.RGBA(255, 255, 255, 0.56), filmstripThumbRadius-0.625, 1.25)
+				} else {
+					in := myui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: max(r.W-1, 1), H: max(r.H-1, 1)}
+					painter.Stroke(in, myui.RGBA(255, 255, 255, 0.11), filmstripThumbRadius-0.5, 1)
+				}
 			})
-		if alpha < 0.999 {
-			strip.Opacity(alpha)
-		}
-		if alpha < 0.05 {
-			strip.IgnoreInput(true)
-		}
-		stripHovered = strip.Hovered()
-		if alpha >= 0.01 {
-			a.styleStagePill(strip, filmstripOuterRadius, roaming, false, false)
-		}
 
-		// Mouse wheel over the filmstrip scrubs through the folder: one image per notch, or one per
-		// 60 DIPs of touchpad travel (instead of one per tiny touchpad event).
-		strip.HandleInput(func(ev myui.InputEvent) bool {
-			if ev.Kind == myui.InputScroll {
-				a.wakeChrome()
-				ev = a.normalizeScroll(ev)
-				steps := a.touchpad.filmstrip.Steps(ev, dominantScroll(ev, 1), 60)
-				for ; steps > 0; steps-- {
-					st.NextImage()
-				}
-				for ; steps < 0; steps++ {
-					st.PrevImage()
-				}
-				return true
+			if item.Clicked() && idx != curIdx {
+				st.JumpTo(idx)
 			}
-			return false
-		})
-
-		curState, curAsset, _ := st.CurrentAsset()
-		primaryLoading := curState == cache.StateLoading && curAsset == nil
-
-		strip.Children(func() {
-			lastIdx := startIdx + maxVisible - 1
-			for idx := startIdx; idx <= lastIdx; idx++ {
-				idx := idx
-				p := st.Playlist.At(idx)
-				active := idx == curIdx
-				name := filepath.Base(p)
-
-				// Keep showing the cached embedded preview across RAW development and RingCache eviction.
-				var bmp *myui.Bitmap
-				_, cachedAsset, _ := st.Cache.Get(p)
-				if canSeedFilmstripThumb(cachedAsset) {
-					if a.thumbStore != nil {
-						a.thumbStore.Seed(p, cachedAsset.Thumb)
-						bmp = a.thumbStore.PeekBitmap(p)
-					} else {
-						bmp = cachedAsset.EnsureThumbBitmap()
-					}
-				} else if a.thumbStore != nil {
-					if primaryLoading {
-						bmp = a.thumbStore.PeekBitmap(p)
-					} else {
-						bmp = a.thumbStore.Bitmap(p)
-					}
-					if bmp == nil && cachedAsset != nil && cachedAsset.Thumb != nil && a.thumbStore.Failed(p) {
-						bmp = cachedAsset.EnsureThumbBitmap()
-					}
-				}
-
-				thumbW := filmstripThumbW
-				if active {
-					thumbW = filmstripActiveThumbW
-				}
-
-				idxStr := strconv.Itoa(idx + 1)
-				item := myui.Box(c.Key("fs-item-"+strconv.Itoa(idx))).
-					Size(thumbW, filmstripThumbH).Radius(filmstripThumbRadius).
-					Cursor(myui.CursorPointer).
-					Tooltip(idxStr + " / " + strconv.Itoa(total) + " · " + name).
-					Label("Thumb " + idxStr)
-
-				// macOS Photos scrubber breathing space around the active frame on interior neighbor sides only,
-				// keeping outer left/right container edges strictly at filmstripUniformPadding for concentricity.
-				if active {
-					var ml, mr float32
-					if idx > startIdx {
-						ml = filmstripActiveExtraGap
-					}
-					if idx < lastIdx {
-						mr = filmstripActiveExtraGap
-					}
-					if ml > 0 || mr > 0 {
-						item.Margin(0, mr, 0, ml)
-					}
-					item.Shadow(0, 2, 8, 0, myui.RGBA(0, 0, 0, 0.42))
-				}
-
-				hovered := item.Hovered()
-				item.Draw(func(painter *myui.Painter, r myui.Rect) {
-					if bmp != nil {
-						painter.Clip(r, filmstripThumbRadius, func() {
-							painter.Image(bmp, r, myui.Cover)
-						})
-					} else {
-						painter.Fill(r, myui.RGBA(255, 255, 255, 0.055), filmstripThumbRadius)
-					}
-					if active {
-						// Neutral darkroom crisp white frame + inner dark keyline (zero chromatic cast next to photo).
-						keyline := myui.Rect{X: r.X + 2.5, Y: r.Y + 2.5, W: max(r.W-5, 1), H: max(r.H-5, 1)}
-						painter.Stroke(keyline, myui.RGBA(0, 0, 0, 0.42), max(filmstripThumbRadius-2.5, 1), 1.0)
-						frame := myui.Rect{X: r.X + 1.0, Y: r.Y + 1.0, W: max(r.W-2, 1), H: max(r.H-2, 1)}
-						painter.Stroke(frame, myui.RGBA(255, 255, 255, 0.96), filmstripThumbRadius-1.0, 2.0)
-					} else if hovered {
-						in := myui.Rect{X: r.X + 0.625, Y: r.Y + 0.625, W: max(r.W-1.25, 1), H: max(r.H-1.25, 1)}
-						painter.Stroke(in, myui.RGBA(255, 255, 255, 0.56), filmstripThumbRadius-0.625, 1.25)
-					} else {
-						in := myui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: max(r.W-1, 1), H: max(r.H-1, 1)}
-						painter.Stroke(in, myui.RGBA(255, 255, 255, 0.11), filmstripThumbRadius-0.5, 1)
-					}
-				})
-
-				if item.Clicked() && idx != curIdx {
-					st.JumpTo(idx)
-				}
-			}
-		})
+		}
 	})
 	return stripHovered
 }
@@ -249,33 +225,11 @@ func (a *AppUI) buildZoomMinimap(
 	mapW = max(mapW, 48)
 	mapH = max(mapH, 36)
 
-	botOff := float32(16)
+	botOff := bottomBarHeight + 12
 	if st.Mode == app.ModeAnnotate {
-		botOff = 64
-	} else {
-		dockW := float32(270)
-		if stageW < 420 {
-			dockW = 232
-		}
-		if asset.AnimDecoder != nil {
-			if stageW >= 640 {
-				dockW += 276
-			} else {
-				dockW += 150
-			}
-		} else if asset.HasPages() {
-			dockW += 130
-		}
-		mapLeft := stageW - 16 - (mapW + 10)
-		if mapLeft < (stageW+dockW)*0.5+10 {
-			botOff = 64
-		}
-		if total := st.Playlist.Len(); st.Settings.ShowFilmstrip && total > 1 {
-			stripW := 16 + 52*float32(filmstripVisibleCount(stageW, total))
-			if mapLeft < (stageW+stripW)*0.5+10 {
-				botOff = 120
-			}
-		}
+		botOff = editBottomBarHeight + 12
+	} else if st.Settings.ShowFilmstrip && st.Playlist.Len() > 1 {
+		botOff = bottomBarHeight + filmstripBarHeight + 12
 	}
 	nav := myui.Box(c.Key("zoom-minimap")).
 		Absolute().Right(16).Bottom(botOff).
@@ -330,7 +284,7 @@ func (a *AppUI) buildZoomMinimap(
 	visCrop := a.Recipe.EffectiveCropBase()
 	cropInMinimap := st.Mode == app.ModeAnnotate && !visCrop.IsFull()
 	nav.Draw(func(p *myui.Painter, r myui.Rect) {
-		a.drawFloatingGlassPanel(p, r, minimapOuterRadius)
+		a.drawAcrylicBackdrop(p, r, minimapOuterRadius)
 		inner := myui.Rect{X: r.X + minimapPadding, Y: r.Y + minimapPadding, W: mapW, H: mapH}
 		p.Clip(inner, minimapInnerRadius, func() {
 			drawRect := inner

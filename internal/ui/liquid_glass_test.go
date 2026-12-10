@@ -309,10 +309,20 @@ func TestFloatingPanelCornerNoDiagonalCrease(t *testing.T) {
 	}
 }
 
+func testArcDialShaderMetrics() (dialW, dialH, outerR, localCY float32) {
+	dialW, dialH = 316, 88
+	topPad := float32(4.0)
+	archH := dialH - topPad
+	halfW := dialW*0.5 - 4.0
+	outerR = (halfW*halfW + archH*archH) / (2.0 * archH)
+	localCY = topPad + outerR
+	return
+}
+
 // TestDialGlassDoesNotFold verifies that the straighten dial arc shader keeps refraction bounded
 // and does not mirror across its center or ghost over acrylic.
 func TestDialGlassDoesNotFold(t *testing.T) {
-	dialW, dialH, outerR, localCY := responsiveDialMetrics(900)
+	dialW, dialH, outerR, localCY := testArcDialShaderMetrics()
 	winW := int(dialW) + 40
 	winH := int(dialH) + 30
 	dialX := float32(20)
@@ -439,10 +449,8 @@ func TestWelcomeHorizontalLiquidGlassLayout(t *testing.T) {
 	openCY := openRect.Y + openRect.H*0.5
 	folderCY := folderRect.Y + folderRect.H*0.5
 	pasteCY := pasteRect.Y + pasteRect.H*0.5
-	if math.Abs(float64(openRect.H-folderRect.H)) > 1.0 || math.Abs(float64(openRect.H-pasteRect.H)) > 1.0 ||
-		math.Abs(float64(folderRect.W-folderRect.H)) > 1.0 || math.Abs(float64(pasteRect.W-pasteRect.H)) > 1.0 ||
-		openRect.W < folderRect.W+100 {
-		t.Fatalf("expected asymmetric sizing (wide 打开图片 + 2 equal-diameter circular icon buttons): open=%+v folder=%+v paste=%+v", openRect, folderRect, pasteRect)
+	if math.Abs(float64(openRect.H-folderRect.H)) > 1.0 || math.Abs(float64(openRect.H-pasteRect.H)) > 1.0 {
+		t.Fatalf("expected uniform-height Studio Welcome action buttons: open=%+v folder=%+v paste=%+v", openRect, folderRect, pasteRect)
 	}
 	if math.Abs(float64(openCY-folderCY)) > 1 || math.Abs(float64(folderCY-pasteCY)) > 1 ||
 		!(openRect.X+openRect.W < folderRect.X && folderRect.X+folderRect.W < pasteRect.X) {
@@ -470,10 +478,10 @@ func TestWelcomeHorizontalLiquidGlassLayout(t *testing.T) {
 	cFolder, ok2 := ttCompact.Find("打开文件夹")
 	cPaste, ok3 := ttCompact.Find("粘贴")
 	if !ok1 || !ok2 || !ok3 || cOpen.X < 0 || cPaste.X+cPaste.W > 560 ||
-		cOpen.W < cFolder.W+80 || math.Abs(float64(cOpen.H-cFolder.H)) > 1 ||
-		math.Abs(float64(cFolder.W-cFolder.H)) > 1 || math.Abs(float64(cPaste.W-cPaste.H)) > 1 ||
+		math.Abs(float64(cOpen.H-cFolder.H)) > 1 || math.Abs(float64(cOpen.H-cPaste.H)) > 1 ||
+		!(cOpen.X+cOpen.W < cFolder.X && cFolder.X+cFolder.W < cPaste.X) ||
 		math.Abs(float64((cOpen.Y+cOpen.H*0.5)-(cPaste.Y+cPaste.H*0.5))) > 1 {
-		t.Fatalf("compact welcome cards overflowed or broke geometry: open=%+v folder=%+v paste=%+v", cOpen, cFolder, cPaste)
+		t.Fatalf("compact welcome buttons overflowed or broke geometry: open=%+v folder=%+v paste=%+v", cOpen, cFolder, cPaste)
 	}
 }
 
@@ -662,17 +670,14 @@ func TestSettingsResponsiveExportSegments(t *testing.T) {
 					return r
 				}
 				panel := find(tr.SettingsTitle)
-				if panel.W != tc.panelW || panel.H != tc.panelH || panel.X < 0 || panel.Y < 0 ||
-					panel.X+panel.W > float32(tc.width) || panel.Y+panel.H > float32(tc.height) {
-					t.Fatalf("incorrect responsive panel bounds: %+v", panel)
+				// Full-window Settings Studio fills the entire viewport cleanly below the 44px unified top bar.
+				if panel.W != float32(tc.width) || panel.H != float32(tc.height) || panel.X != 0 || panel.Y != 0 {
+					t.Fatalf("expected full-window Settings bounds %dx%d, got %+v", tc.width, tc.height, panel)
 				}
 				title := find(tr.SetExportFmtTitle)
 				row1Labels := []string{tr.ExportFmtAuto, "PNG", "JPEG", "WebP"}
 				row2Labels := []string{"AVIF", "JXL", "HEIC"}
-				cardRight := panel.X + panel.W - 16
-				if tc.panelW >= 660 {
-					cardRight = panel.X + panel.W - 24
-				}
+				cardRight := float32(tc.width) - 16
 				row1 := make([]myui.Rect, len(row1Labels))
 				for i, label := range row1Labels {
 					option := find(label)
@@ -826,7 +831,7 @@ func TestPillGlassNoDarkBandOverBrightPhotoOnAcrylic(t *testing.T) {
 	}
 
 	t.Run("straighten_dial_clear", func(t *testing.T) {
-		dialW, dialH, outerR, localCY := responsiveDialMetrics(900)
+		dialW, dialH, outerR, localCY := testArcDialShaderMetrics()
 		dWinW := int(dialW) + 40
 		dWinH := int(dialH) + 30
 		dialX := float32(20)
@@ -1266,13 +1271,11 @@ func TestLiquidGlassHIGOpticsAndBrightLegibility(t *testing.T) {
 	uiApp := NewAppUI(st)
 	ttRT := myui.NewTester(func(c *myui.Context) {
 		c.Root().Background(ColorDarkroomBg)
-		uiApp.styleStagePill(myui.Box(c).Absolute().Left(16).Top(16).Size(120, 36), 18, false, false, false)
+		uiApp.styleAcrylicDock(myui.Box(c).Absolute().Left(16).Top(16).Size(120, 36), RadiusContainer, false, false)
 		myui.Box(c).Absolute().Left(16).Top(68).Size(120, 44).Draw(func(p *myui.Painter, r myui.Rect) {
-			uiApp.drawFloatingGlassPanel(p, r, 12)
+			uiApp.drawAcrylicBackdrop(p, r, RadiusContainer)
 		})
-		myui.Box(c).Absolute().Left(152).Top(16).Size(160, 96).Draw(func(p *myui.Painter, r myui.Rect) {
-			uiApp.drawSettingsGlassPanel(p, r, 14, 56)
-		})
+		uiApp.styleDockedSidePane(myui.Box(c).Absolute().Left(152).Top(16).Size(160, 96), true, false)
 	}, 330, 130)
 	rtImg := ttRT.Image()
 	rtPillPx := pixelNRGBA(rtImg, 76, 34)

@@ -493,13 +493,13 @@ func (s *State) ActiveInsets() SafeInsets {
 		insets = QuickEditInsets()
 	} else if s.Mode == ModeInspect {
 		if s.Settings.ShowFilmstrip && s.Playlist.Len() > 1 {
-			insets.Bottom = 122
+			insets.Bottom = 108 // 40px bottom bar + 54px filmstrip drawer + 14px breathing
 		}
 	}
 	if s.StageW > 0 && s.StageW < 660 {
-		insets.Left, insets.Right = 18, 18
+		insets.Left, insets.Right = 14, 14
 		if cropping {
-			insets.Bottom = 124
+			insets.Bottom = 94 // two-row compact crop console at narrow widths
 		}
 	}
 	return insets

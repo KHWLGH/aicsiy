@@ -517,6 +517,11 @@ type Strings struct {
 	GlassClearOpt       string
 	GlassFrostedOpt     string
 	SetGlassTintSlider  string
+	SetSecAccent        string
+	SetAccentModeTitle  string
+	AccentOptSystem     string
+	AccentOptCustom     string
+	SetAccentColorTitle string
 	SetReduceTransTitle string
 	SetIncContrastTitle string
 	SetPinTitle        string
@@ -1144,11 +1149,16 @@ var zhStrings = Strings{
 	SetLangAuto:        "跟随系统",
 	SetAlphaGridTitle:      "透明区域棋盘格",
 	ZoomFineHeading:        "缩放",
-	SetGlassTitle:       "液态玻璃",
+	SetGlassTitle:       "磨砂材质",
 	SetGlassModeTitle:   "材质风格",
 	GlassClearOpt:       "透明",
 	GlassFrostedOpt:     "磨砂",
-	SetGlassTintSlider:  "着色浓度",
+	SetGlassTintSlider:  "磨砂浓度",
+	SetSecAccent:        "强调色",
+	SetAccentModeTitle:  "色彩来源",
+	AccentOptSystem:     "跟随系统",
+	AccentOptCustom:     "自定义",
+	SetAccentColorTitle: "自定义颜色",
 	SetReduceTransTitle: "减弱透明度",
 	SetIncContrastTitle: "增强对比度",
 	SetPinTitle:        "窗口始终置顶",
@@ -1775,11 +1785,16 @@ var enStrings = Strings{
 	SetLangAuto:        "System Auto",
 	SetAlphaGridTitle:      "Transparency Grid",
 	ZoomFineHeading:        "Zoom",
-	SetGlassTitle:       "Liquid Glass",
+	SetGlassTitle:       "Frosted Surface",
 	SetGlassModeTitle:   "Material Style",
 	GlassClearOpt:       "Clear",
 	GlassFrostedOpt:     "Frosted",
-	SetGlassTintSlider:  "Tint Level",
+	SetGlassTintSlider:  "Frost Opacity",
+	SetSecAccent:        "Accent Color",
+	SetAccentModeTitle:  "Color Source",
+	AccentOptSystem:     "Follow System",
+	AccentOptCustom:     "Custom",
+	SetAccentColorTitle: "Custom Color",
 	SetReduceTransTitle: "Reduce Transparency",
 	SetIncContrastTitle: "Increase Contrast",
 	SetPinTitle:        "Always On Top",

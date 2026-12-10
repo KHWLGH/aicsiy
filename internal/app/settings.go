@@ -19,9 +19,19 @@ import (
 type GlassPreset uint8
 
 const (
-	GlassClear   GlassPreset = iota // "透明" (Clear) — crystal-clear wet lens with strong iOS optical refraction (default)
-	GlassFrosted                    // "磨砂" (Frosted) — silky matte microfacet blur with gentle edge refraction
+	GlassClear   GlassPreset = iota // Legacy clear preset
+	GlassFrosted                    // Legacy frosted preset
 )
+
+// AccentMode selects whether UI accent tokens follow the OS accent color or a user-chosen custom color.
+type AccentMode uint8
+
+const (
+	AccentSystem AccentMode = iota // Follow system accent color (falls back to DefaultAccentHex when OS reports none)
+	AccentCustom                   // User-selected custom hex color
+)
+
+const DefaultAccentHex = "#38BDF8"
 
 // WheelBehavior controls plain mouse wheel notches over the canvas (Ctrl+Wheel always zooms).
 type WheelBehavior uint8
@@ -65,6 +75,8 @@ type Settings struct {
 	Language          string        `json:"language"`           // "auto", "zh-Hans", "en"
 	AlwaysOnTop       bool          `json:"always_on_top"`      // Persist window Always On Top across restarts
 	BgStyle           BgStyle       `json:"bg_style"`           // 0=Mica (default), 1=Darkroom, 2=Ambient
+	AccentMode        AccentMode    `json:"accent_mode"`        // 0=Follow System (default), 1=Custom
+	AccentColor       string        `json:"accent_color,omitempty"` // Custom #RRGGBB accent color when AccentMode==AccentCustom
 	GlassPreset       GlassPreset   `json:"glass_preset"`       // 0=Clear ("透明", default), 1=Frosted ("磨砂")
 	GlassTint           int           `json:"glass_tint"`            // 0..100% independent tint concentration ("着色浓度", default 24)
 	GlassTintCustomized bool          `json:"glass_tint_customized"` // Distinguishes explicit 0% from legacy missing key
@@ -124,6 +136,8 @@ func DefaultSettings() Settings {
 	return Settings{
 		Language:            "auto",
 		BgStyle:             BgMica,
+		AccentMode:          AccentSystem,
+		AccentColor:         DefaultAccentHex,
 		GlassPreset:         GlassClear,
 		GlassTint:           24,
 		GlassTintCustomized: true,
@@ -166,6 +180,14 @@ func (s *Settings) Sanitize() {
 	}
 	if s.BgStyle > BgAmbient {
 		s.BgStyle = BgMica
+	}
+	if s.AccentMode > AccentCustom {
+		s.AccentMode = AccentSystem
+	}
+	if _, _, _, norm, ok := NormalizeHexColor(s.AccentColor); ok {
+		s.AccentColor = norm
+	} else {
+		s.AccentColor = DefaultAccentHex
 	}
 	if !s.AlphaGridCustomized {
 		s.ShowAlphaGrid = true

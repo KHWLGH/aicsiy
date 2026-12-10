@@ -140,11 +140,11 @@ func (a *AppUI) buildZoomCluster(
 
 	zoomLbl := fmt.Sprintf("%d%%", pct)
 	pctBtn := myui.Box(c.Key("zoom-pct-" + anchorID)).
-		MinWidth(pctMinW).Height(pctH).Padding(0, 10).Radius(pctH * 0.5).Center().
+		MinWidth(pctMinW).Height(pctH).Padding(0, 10).Radius(RadiusControl).Center().
 		Cursor(myui.CursorResizeEW).
 		Tooltip(tr.ZoomFineHeading).
 		Label(zoomLbl)
-	StyleMattePill(pctBtn, pctH*0.5, *openPtr, pctBtn.Hovered())
+	StyleMattePill(pctBtn, RadiusControl, *openPtr, pctBtn.Hovered())
 	pctBtn.HandleInput(func(ev myui.InputEvent) bool {
 		if imgW <= 0 || imgH <= 0 {
 			return false
@@ -226,7 +226,7 @@ func (a *AppUI) buildZoomCluster(
 		}
 		panel.Width(296).Padding(8, 12, 10, 12).Gap(6).
 			Label(tr.ZoomFineHeading)
-		a.styleFloatingMenuPanel(panel, 22)
+		a.styleAcrylicPopover(panel, RadiusModal)
 
 		isFit := st.Viewport.IsAtFit(stageW, stageH, imgW, imgH, insets)
 		curPct := st.Viewport.Percent(stageW, stageH, imgW, imgH, insets)
@@ -254,7 +254,7 @@ func (a *AppUI) buildZoomCluster(
 					(pr.fitWidth && st.Viewport.FitWidthMode) ||
 					(!pr.fit && !pr.fitWidth && !isFit && !st.Viewport.FitWidthMode && curPct == int(math.Round(float64(pr.scale)*100)))
 				stopBtn := myui.Box(c.Key("zf-pre-" + pr.key)).
-					Grow(1).Height(24).Center().Radius(12).
+					Grow(1).Height(24).Center().Radius(RadiusControl).
 					Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
 					Cursor(myui.CursorPointer).
 					Label(pr.label)
@@ -400,7 +400,7 @@ func (a *AppUI) buildZoomCluster(
 			// 2. Base recessed track + Fit reference notch
 			p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: tw, H: 3}, myui.RGBA(255, 255, 255, 0.18), 1.5)
 			fitX := tx + float32(fitLogT)*tw
-			p.Fill(myui.Rect{X: fitX - 0.75, Y: midY - 4.5, W: 1.5, H: 9}, myui.RGBA(125, 211, 252, 0.58), 0.75)
+			p.Fill(myui.Rect{X: fitX - 0.75, Y: midY - 4.5, W: 1.5, H: 9}, ColorAccentBright.Alpha(0.58), 0.75)
 
 			// 3. Active cyan zoom span from Fit to current thumb position
 			kx := tx + float32(curLogT)*tw
@@ -414,7 +414,7 @@ func (a *AppUI) buildZoomCluster(
 			knobR := float32(6.0)
 			if hot {
 				knobR = 7.0
-				p.Fill(myui.Rect{X: kx - 10, Y: midY - 10, W: 20, H: 20}, myui.RGBA(56, 189, 248, 0.20), 10)
+				p.Fill(myui.Rect{X: kx - 10, Y: midY - 10, W: 20, H: 20}, ColorAccentSoft, 10)
 			}
 			knobRect := myui.Rect{X: kx - knobR, Y: midY - knobR, W: knobR * 2, H: knobR * 2}
 			p.Fill(knobRect, ColorTextPrimary, knobR)

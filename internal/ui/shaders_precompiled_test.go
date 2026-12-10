@@ -156,11 +156,11 @@ func TestPrecompiledUIShadersInitAndFallbacks(t *testing.T) {
 		c.Root().Background(myui.RGB(18, 20, 26))
 		myui.Box(c).Fill().Draw(func(p *myui.Painter, r myui.Rect) {
 			uiApp.drawInBoundsAlphaGrid(p, myui.Rect{X: 0, Y: 0, W: 64, H: 64})
-			uiApp.drawFloatingGlassPanel(p, myui.Rect{X: 8, Y: 8, W: 80, H: 40}, 12)
-			uiApp.drawSettingsGlassPanel(p, myui.Rect{X: 8, Y: 56, W: 160, H: 64}, 12, 50)
+			uiApp.drawAcrylicBackdrop(p, myui.Rect{X: 8, Y: 8, W: 80, H: 40}, RadiusContainer)
 		})
-		uiApp.styleStagePill(myui.Box(c).Absolute().Left(8).Top(128).Size(120, 32), 16, false, false, false)
-		uiApp.buildStraightenDial(c, 900, false)
+		uiApp.styleDockedChromeBar(myui.Box(c).Absolute().Left(8).Top(56).Size(160, 44), false, true)
+		uiApp.styleAcrylicDock(myui.Box(c).Absolute().Left(8).Top(128).Size(120, 32), RadiusContainer, false, false)
+		uiApp.buildStraightenDial(c, 900, true)
 	}, 400, 220)
 	img := tt.Image()
 	if img.Bounds().Dx() != 400 || img.Bounds().Dy() != 220 {

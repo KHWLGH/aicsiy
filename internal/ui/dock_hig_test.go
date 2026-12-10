@@ -36,21 +36,13 @@ func saveShotPNG(t *testing.T, dir, name string, tt *myui.Tester) {
 //  2. Cohesive non-overlapping vertical rhythm between the matte filmstrip tray and the sole floating Liquid Glass bottom dock.
 //  3. Neutral crisp white active thumbnail selection frame with zero saturated cyan cast next to the photograph.
 func TestFilmstripHIGConcentricityAndNeutralSelection(t *testing.T) {
-	if filmstripThumbRadius != filmstripOuterRadius-filmstripUniformPadding {
-		t.Fatalf("filmstrip breaks concentricity: thumbR=%.1f != outerR(%.1f)-pad(%.1f)",
-			filmstripThumbRadius, filmstripOuterRadius, filmstripUniformPadding)
-	}
 	if minimapInnerRadius != minimapOuterRadius-minimapPadding {
 		t.Fatalf("minimap breaks concentricity: innerR=%.1f != outerR(%.1f)-pad(%.1f)",
 			minimapInnerRadius, minimapOuterRadius, minimapPadding)
 	}
-	if bottomDockIconSize/2 != bottomDockRadius-bottomDockPadding {
-		t.Fatalf("bottom dock breaks concentricity: btnR=%.1f != pillR(%.1f)-pad(%.1f)",
-			bottomDockIconSize/2, bottomDockRadius, bottomDockPadding)
-	}
-	if bottomDockCompactIcon/2 != bottomDockCompactR-bottomDockCompactPad {
-		t.Fatalf("compact bottom dock breaks concentricity: btnR=%.1f != pillR(%.1f)-pad(%.1f)",
-			bottomDockCompactIcon/2, bottomDockCompactR, bottomDockCompactPad)
+	if filmstripThumbRadius != RadiusControl || bottomDockBtnRadius != RadiusControl {
+		t.Fatalf("filmstrip thumb (%.1f) and bottom bar buttons (%.1f) must unify at RadiusControl(%.1f)",
+			filmstripThumbRadius, bottomDockBtnRadius, RadiusControl)
 	}
 
 	dir := t.TempDir()
@@ -116,13 +108,11 @@ func TestFilmstripHIGConcentricityAndNeutralSelection(t *testing.T) {
 		t.Fatalf("expected inactive thumb gap %.1f, got %.1f", filmstripThumbGap, got)
 	}
 
-	// Vertical separation between filmstrip tray bottom and bottom-nav-pill top should be a calm 12px.
+	// Docked filmstrip band sits flush directly above the 40px docked bottom bar (unified bottom deck, zero overlap).
 	stripBottom := t3.Y + t3.H + filmstripUniformPadding
-	dockTop := prevBtn.Y - bottomDockPadding
-	vertGap := dockTop - stripBottom
-	if vertGap < 10 || vertGap > 16 {
-		t.Fatalf("expected calm 10..16px vertical separation between filmstrip and bottom dock, got %.1f (stripBottom=%.1f dockTop=%.1f)",
-			vertGap, stripBottom, dockTop)
+	if stripBottom > prevBtn.Y+0.5 {
+		t.Fatalf("docked filmstrip band overlaps bottom bar controls: stripBottom=%.1f prevY=%.1f",
+			stripBottom, prevBtn.Y)
 	}
 
 	// Sample the active thumbnail's top border pixel at horizontal midpoint: must be crisp neutral white, zero cyan!
@@ -528,7 +518,7 @@ func TestAnimAndMultiPageHorizontalSideBySideHUD(t *testing.T) {
 	tt.Frame()
 	tr := uiApp.tr()
 
-	// 1. Compact state at rest: anim-play + bottom-nav-pill share exact same horizontal Y centerline (no vertical stack!)
+	// 1. Compact state at rest: inline anim-play shares exact same horizontal Y centerline inside 40px docked bar.
 	filmBtn, okFilm := tt.Find(uiApp.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip))
 	playBtn, okPlay := tt.Find(tr.AnimPauseTip)
 	thumb2, okThumb := tt.Find("Thumb 2")
@@ -538,14 +528,14 @@ func TestAnimAndMultiPageHorizontalSideBySideHUD(t *testing.T) {
 	dockCY := filmBtn.Y + filmBtn.H*0.5
 	playCY := playBtn.Y + playBtn.H*0.5
 	if math.Abs(float64(dockCY-playCY)) > 0.5 {
-		t.Fatalf("APNG sibling capsule must share exact Y centerline with bottom-nav-pill: dockCY=%.2f playCY=%.2f", dockCY, playCY)
+		t.Fatalf("inline APNG controls must share exact Y centerline with bottom bar: dockCY=%.2f playCY=%.2f", dockCY, playCY)
 	}
-	if playBtn.X <= filmBtn.X+filmBtn.W {
-		t.Fatalf("APNG sibling capsule must sit strictly right of bottom-nav-pill: film=%+v play=%+v", filmBtn, playBtn)
+	if playBtn.X+playBtn.W >= filmBtn.X {
+		t.Fatalf("inline APNG controls in center cluster must not overlap right-aligned filmstrip toggle: play=%+v film=%+v", playBtn, filmBtn)
 	}
-	// Filmstrip sits cleanly above the single horizontal bottom row (max 2 layers, never 3).
-	if thumb2.Y+thumb2.H >= playBtn.Y-bottomDockPadding {
-		t.Fatalf("filmstrip overlaps horizontal bottom dock row: thumb=%+v play=%+v", thumb2, playBtn)
+	// Docked filmstrip band sits cleanly above the 40px bottom bar.
+	if thumb2.Y+thumb2.H >= playBtn.Y {
+		t.Fatalf("filmstrip overlaps horizontal bottom bar: thumb=%+v play=%+v", thumb2, playBtn)
 	}
 	if _, hasPrev := tt.Find(tr.AnimPrevFrameTip); hasPrev {
 		t.Fatal("compact APNG capsule must hide anim-prev at rest")
@@ -578,9 +568,9 @@ func TestAnimAndMultiPageHorizontalSideBySideHUD(t *testing.T) {
 			t.Fatalf("expanded APNG control %s off bottom dock centerline %.1f: %+v", name, dockCY, r)
 		}
 	}
-	if !(filmExpR.X+filmExpR.W < prevFrameR.X && prevFrameR.X+prevFrameR.W <= playExpR.X+0.5 && playExpR.X+playExpR.W <= nextFrameR.X+0.5 && nextFrameR.X+nextFrameR.W < scrubR.X) {
-		t.Fatalf("expanded APNG controls out of horizontal order: film=%+v prev=%+v play=%+v next=%+v scrub=%+v",
-			filmExpR, prevFrameR, playExpR, nextFrameR, scrubR)
+	if !(prevFrameR.X+prevFrameR.W <= playExpR.X+0.5 && playExpR.X+playExpR.W <= nextFrameR.X+0.5 && nextFrameR.X+nextFrameR.W < scrubR.X && scrubR.X+scrubR.W < filmExpR.X) {
+		t.Fatalf("expanded inline APNG controls out of horizontal order: prev=%+v play=%+v next=%+v scrub=%+v film=%+v",
+			prevFrameR, playExpR, nextFrameR, scrubR, filmExpR)
 	}
 
 	// 3. Narrow stage (< 640px): hover-expanded APNG keeps step buttons while omitting scrubber to prevent overflow
@@ -626,9 +616,9 @@ func TestAnimAndMultiPageHorizontalSideBySideHUD(t *testing.T) {
 	if !okPP || !okPNxt || !okFP {
 		t.Fatalf("missing multi-page sibling controls: prev=%v next=%v film=%v", okPP, okPNxt, okFP)
 	}
-	if math.Abs(float64((pagePrevR.Y+pagePrevR.H*0.5)-(filmPageR.Y+filmPageR.H*0.5))) > 0.5 || pagePrevR.X <= filmPageR.X+filmPageR.W {
-		t.Fatalf("multi-page capsule must sit horizontally right of bottom-nav-pill on same Y band: film=%+v pagePrev=%+v pageNext=%+v",
-			filmPageR, pagePrevR, pageNextR)
+	if math.Abs(float64((pagePrevR.Y+pagePrevR.H*0.5)-(filmPageR.Y+filmPageR.H*0.5))) > 0.5 || pageNextR.X+pageNextR.W >= filmPageR.X {
+		t.Fatalf("inline multi-page controls must sit cleanly inside center cluster on same Y band: pagePrev=%+v pageNext=%+v film=%+v",
+			pagePrevR, pageNextR, filmPageR)
 	}
 	if err := tt.Click(tr.PageNextTip); err != nil {
 		t.Fatalf("click page-next: %v", err)

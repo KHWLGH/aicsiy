@@ -9,14 +9,12 @@ import (
 )
 
 const (
-	topBarTop             = float32(12) // 12 + 36/2 = 30.0 unified top chrome centerline
-	topBarHeight          = float32(36) // Richer 3D droplet curvature on Liquid Glass capsules
-	topBarRadius          = topBarHeight * 0.5
-	topBarEdgeInset       = float32(16) // Harmonized left outer window margin
-	topBarStageGap        = float32(16) // Breathing gutter between stage capsules and seamless sidebar
-	topStripHeight        = float32(54) // Unified top drag strip horizon
-	windowControlsWidth   = float32(108)
-	topControlsReserve    = float32(126) // windowControlsWidth(108) + rightInset(14) + gap
+	topBarHeight          = float32(44) // Unified full-width desktop title/toolbar height
+	topBarBtnSize         = float32(28)
+	topBarBtnRadius       = RadiusControl // 6
+	topBarEdgeInset       = float32(12)
+	topStripHeight        = topBarHeight
+	windowControlsWidth   = float32(100) // 3 × 32 + gaps
 	chromeHideDelay       = 180 * time.Millisecond
 	chromeIdleTimeout     = 2200 * time.Millisecond
 	chromeLeaveTimeout    = 600 * time.Millisecond
@@ -25,13 +23,41 @@ const (
 	chromeWakeMoveThresh  = float32(3.0)
 )
 
+// showsCustomWindowControls reports whether aicsiy renders right-hand [ - | □ | × ] buttons
+// (Windows, or Linux without native right-side CSD controls; never on macOS traffic lights).
+func (a *AppUI) showsCustomWindowControls(c *myui.Context) bool {
+	if CurrentLookProfile().NativeWindowChrome {
+		return false
+	}
+	if tb := c.TitleBar(); tb.Right > 0 {
+		return false
+	}
+	return true
+}
+
+// topBarLeftInset returns leading horizontal clearance inside the 44px top bar,
+// automatically offsetting past macOS traffic lights or Linux left-aligned CSD buttons.
+func (a *AppUI) topBarLeftInset(c *myui.Context) float32 {
+	if tb := c.TitleBar(); tb.Left > 0 {
+		return max(topBarEdgeInset, tb.Left+8)
+	}
+	return topBarEdgeInset
+}
+
+// topBarRightInset returns trailing horizontal clearance for the 44px top bar
+// when the OS draws right-side CSD window buttons (e.g. Linux).
+func (a *AppUI) topBarRightInset(c *myui.Context) float32 {
+	if tb := c.TitleBar(); tb.Right > 0 {
+		return max(topBarEdgeInset, tb.Right+8)
+	}
+	return 8
+}
+
 // ChromeState tracks Pure Canvas corner hover reveal and Inspect-mode idle auto-fade.
 type ChromeState struct {
-	// Pure Canvas corner hover reveal for [ - | □ | × ]
 	lastHot time.Time
 	hot     bool
 
-	// Inspect-mode idle auto-fade (when Settings.AutoHideChrome is enabled)
 	lastActivity      time.Time
 	lastPtrX          float32
 	lastPtrY          float32
@@ -46,12 +72,10 @@ type ChromeState struct {
 	alpha             float32
 }
 
-// wakeChrome requests an immediate chrome wake-up on canvas click/scroll/zoom, image switch, or view action.
 func (a *AppUI) wakeChrome() {
 	a.chrome.wakeRequested = true
 }
 
-// inspectChromeAlpha returns the current Inspect-mode chrome opacity in [0..1] (always 1.0 outside Inspect idle fade).
 func (a *AppUI) inspectChromeAlpha() float32 {
 	if !a.chrome.wasInspectActive {
 		return 1.0
@@ -59,8 +83,6 @@ func (a *AppUI) inspectChromeAlpha() float32 {
 	return a.chrome.alpha
 }
 
-// updateIdleChrome updates the Inspect-mode idle auto-fade state machine at the top of each frame
-// without ever altering SafeInsets or image DisplayRect.
 func (a *AppUI) updateIdleChrome(c *myui.Context, root myui.Element) float32 {
 	st := a.State
 	cs := &a.chrome
@@ -171,7 +193,6 @@ func (a *AppUI) updateIdleChrome(c *myui.Context, root myui.Element) float32 {
 	return cs.alpha
 }
 
-// finishIdleChromeFrame records this frame's chrome hover state and schedules wake/idle timers cleanly.
 func (a *AppUI) finishIdleChromeFrame(c *myui.Context, chromeHovered bool) {
 	cs := &a.chrome
 	wasHovered := cs.prevChromeHovered
@@ -199,82 +220,30 @@ func (a *AppUI) finishIdleChromeFrame(c *myui.Context, chromeHovered bool) {
 	}
 }
 
-func (a *AppUI) buildWindowControls(c *myui.Context, topBarHovered, roaming bool) bool {
+// buildInlineWindowControls renders crisp right-side [ - | □ | × ] controls directly inside
+// the unified 44px top bar (preserving Windows 11 Snap Layouts via MaximizeButton).
+func (a *AppUI) buildInlineWindowControls(c *myui.Context) {
+	if !a.showsCustomWindowControls(c) {
+		return
+	}
 	st := a.State
-	cs := &a.chrome
-	now := c.Now()
-
-	pill := myui.Row(c.Key("win-ctrl-pill")).
-		Absolute().Top(topBarTop).Right(14).
-		Height(topBarHeight).Padding(4, 5).Gap(2).
-		AlignItems(myui.Center).
-		Radius(topBarRadius)
-
-	pillHovered := pill.Hovered()
-	isHotNow := topBarHovered || pillHovered
-	if isHotNow {
-		cs.hot = true
-		cs.lastHot = now
-	} else if cs.hot {
-		elapsed := now.Sub(cs.lastHot)
-		if elapsed < chromeHideDelay {
-			c.After(chromeHideDelay - elapsed)
-		} else {
-			cs.hot = false
-		}
-	}
-
-	var alpha float32
-	if st.PureCanvas {
-		// Pure Canvas keeps its dedicated corner-hover reveal logic untouched.
-		targetAlpha := float32(0.0)
-		if cs.hot {
-			targetAlpha = 1.0
-		}
-		alpha = pill.Animate("win-ctrl-alpha", targetAlpha, 140*time.Millisecond)
-	} else {
-		_ = pill.Animate("win-ctrl-alpha", 1.0, 140*time.Millisecond)
-		alpha = a.inspectChromeAlpha()
-		if st.SidebarOpen {
-			alpha = 1.0
-		}
-	}
-	if alpha < 0.999 {
-		pill.Opacity(alpha)
-	}
-	if (st.PureCanvas && alpha < 0.04) || (!st.PureCanvas && alpha < 0.05) {
-		pill.IgnoreInput(true)
-	}
-
-	// Apple HIG Layering Rule:
-	// - When floating over the stage (!st.SidebarOpen || st.PureCanvas), render as a translucent 3D Liquid Glass
-	//   capsule over the open window backdrop.
-	// - When docked inside the already-frosted right sidebar header (st.SidebarOpen && !st.PureCanvas),
-	//   use a clean borderless matte container so we NEVER stack Glass-on-Glass.
-	// - Skip Liquid Glass backdrop capture completely when faded below 0.01 opacity.
-	if (!st.SidebarOpen || st.PureCanvas) && alpha >= 0.01 {
-		a.styleStagePill(pill, topBarRadius, roaming, false, false)
-	}
-
 	maximized := st.Host != nil && st.Host.IsMaximized()
 	tr := st.Strings()
-	// Concentric inner button radius: outerRadius(18) - verticalPadding(4) = 14.
-	const btnW = float32(30)
+	const btnW = float32(32)
 	const btnH = float32(28)
-	const btnRadius = topBarRadius - 4
 
-	pill.Children(func() {
+	myui.Row(c.Key("win-ctrl-inline")).Gap(2).AlignItems(myui.Center).Shrink(0).Children(func() {
 		// Minimize
 		minBtn := myui.Box(c.Key("win-btn-min")).
-			Size(btnW, btnH).Radius(btnRadius).Center().
+			Size(btnW, btnH).Radius(topBarBtnRadius).Center().
 			Cursor(myui.CursorPointer).
 			Tooltip(tr.WinMinimize).
 			Label(tr.WinMinimize)
 		if minBtn.Hovered() {
-			minBtn.Background(ColorPillHover)
+			minBtn.Background(ColorChromeHoverBg)
 		}
 		minBtn.Children(func() {
-			myui.Icon(c, IconWinMin).Size(12.5, 12.5).TextColor(ColorTextPrimary)
+			myui.Icon(c, IconWinMin).Size(12, 12).TextColor(ColorTextPrimary)
 		})
 		if minBtn.Clicked() && st.Host != nil {
 			st.Host.Minimize()
@@ -288,16 +257,16 @@ func (a *AppUI) buildWindowControls(c *myui.Context, topBarHovered, roaming bool
 			maxTip = tr.WinRestore
 		}
 		maxBtn := myui.Box(c.Key("win-btn-max")).
-			Size(btnW, btnH).Radius(btnRadius).Center().
+			Size(btnW, btnH).Radius(topBarBtnRadius).Center().
 			Cursor(myui.CursorPointer).
 			MaximizeButton().
 			Tooltip(maxTip).
 			Label(maxTip)
 		if maxBtn.Hovered() {
-			maxBtn.Background(ColorPillHover)
+			maxBtn.Background(ColorChromeHoverBg)
 		}
 		maxBtn.Children(func() {
-			myui.Icon(c, maxIcon).Size(12, 12).TextColor(ColorTextPrimary)
+			myui.Icon(c, maxIcon).Size(11.5, 11.5).TextColor(ColorTextPrimary)
 		})
 		if maxBtn.Clicked() && st.Host != nil {
 			st.Host.ToggleMaximize()
@@ -305,7 +274,7 @@ func (a *AppUI) buildWindowControls(c *myui.Context, topBarHovered, roaming bool
 
 		// Close
 		closeBtn := myui.Box(c.Key("win-btn-close")).
-			Size(btnW, btnH).Radius(btnRadius).Center().
+			Size(btnW, btnH).Radius(topBarBtnRadius).Center().
 			Cursor(myui.CursorPointer).
 			Tooltip(tr.WinClose).
 			Label(tr.WinClose)
@@ -315,12 +284,58 @@ func (a *AppUI) buildWindowControls(c *myui.Context, topBarHovered, roaming bool
 			closeColor = myui.RGB(255, 255, 255)
 		}
 		closeBtn.Children(func() {
-			myui.Icon(c, IconWinClose).Size(12, 12).TextColor(closeColor)
+			myui.Icon(c, IconWinClose).Size(11.5, 11.5).TextColor(closeColor)
 		})
 		if closeBtn.Clicked() && st.Host != nil {
 			a.guardUnsavedBeforeSwitch(func() { st.Host.Close() })
 		}
 	})
+}
 
-	return pillHovered
+// buildPureCanvasWindowControls renders the minimal hover-reveal corner window buttons
+// strictly in Pure Canvas mode (where the 44px unified top bar is hidden).
+func (a *AppUI) buildPureCanvasWindowControls(c *myui.Context, hot bool) {
+	if !a.showsCustomWindowControls(c) || !a.State.PureCanvas {
+		return
+	}
+	cs := &a.chrome
+	now := c.Now()
+
+	pill := myui.Row(c.Key("win-ctrl-pill")).
+		Absolute().Top(10).Right(12).
+		Height(36).Padding(4, 5).Gap(2).
+		AlignItems(myui.Center).
+		Radius(RadiusContainer)
+
+	pillHovered := pill.Hovered()
+	isHotNow := hot || pillHovered
+	if isHotNow {
+		cs.hot = true
+		cs.lastHot = now
+	} else if cs.hot {
+		elapsed := now.Sub(cs.lastHot)
+		if elapsed < chromeHideDelay {
+			c.After(chromeHideDelay - elapsed)
+		} else {
+			cs.hot = false
+		}
+	}
+
+	targetAlpha := float32(0.0)
+	if cs.hot {
+		targetAlpha = 1.0
+	}
+	alpha := pill.Animate("win-ctrl-alpha", targetAlpha, 140*time.Millisecond)
+	if alpha < 0.999 {
+		pill.Opacity(alpha)
+	}
+	if alpha < 0.04 {
+		pill.IgnoreInput(true)
+	}
+	if alpha >= 0.01 {
+		a.styleAcrylicDock(pill, RadiusContainer, false, false)
+	}
+	pill.Children(func() {
+		a.buildInlineWindowControls(c)
+	})
 }

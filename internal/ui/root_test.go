@@ -277,11 +277,11 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 	if !ok {
 		t.Fatalf("Straighten Dial not found in Crop tab")
 	}
-	if math.Abs(float64((dialRect.Y+dialRect.H)-800)) > 1.0 {
-		t.Fatalf("Liquid Glass Straighten Dial must be hard-mounted flush at Bottom(0) (y+h=800), got %.1f", dialRect.Y+dialRect.H)
+	if dialRect.Y < 800-editBottomBarHeight-1 || dialRect.Y+dialRect.H > 800.5 {
+		t.Fatalf("Horizontal Vernier Straighten Ruler must sit cleanly inside the %.0fpx docked Crop bottom bar, got %+v", editBottomBarHeight, dialRect)
 	}
-	if dialRect.W < 310 || dialRect.W > 372 || dialRect.H < 82 || dialRect.H > 94 {
-		t.Fatalf("expected enlarged Liquid Glass arc dial (W in [310..372], H in [82..94]), got W=%.1f H=%.1f", dialRect.W, dialRect.H)
+	if dialRect.W < 180 || dialRect.W > 300 || dialRect.H < 36 || dialRect.H > 44 {
+		t.Fatalf("expected sleek iOS Camera-style linear ruler (W in [180..300], H in [36..44]), got W=%.1f H=%.1f", dialRect.W, dialRect.H)
 	}
 	stageW := float32(1280) - DrawerExpandedWidth
 	dialCenterX := dialRect.X + dialRect.W*0.5
@@ -1136,8 +1136,8 @@ func TestTenUXEnhancementsSidebarTextColorLayersAndMosaic(t *testing.T) {
 	if !ok {
 		t.Fatalf("could not locate Straighten Dial")
 	}
-	if dialRect.W < 310 || dialRect.W > 372 || dialRect.H < 82 || dialRect.H > 94 {
-		t.Fatalf("expected enlarged dial W=[310..372], H=[82..94], got %.1fx%.1f", dialRect.W, dialRect.H)
+	if dialRect.W < 180 || dialRect.W > 300 || dialRect.H < 36 || dialRect.H > 44 {
+		t.Fatalf("expected horizontal vernier ruler W=[180..300], H=[36..44], got %.1fx%.1f", dialRect.W, dialRect.H)
 	}
 	stageW := float32(1280) - DrawerExpandedWidth
 	imgDst := st.Viewport.DisplayRect(stageW, 800, 800, 500, st.ActiveInsets())
@@ -1412,16 +1412,16 @@ func TestEightUXRefinementsAcrylicZoomPopoverUndoAndReopenGuard(t *testing.T) {
 	tt := myui.NewTester(uiApp.View, 1280, 820)
 	tt.Frame()
 
-	// 1. Unified Settings panel + live Liquid Glass Tint (着色浓度) slider persistence
+	// 1. Unified Settings panel + live Frosted Opacity (磨砂浓度) slider persistence
 	st.SettingsOpen = true
 	st.SettingsCat = app.SettingsAppearance
 	tt.Frame()
-	if !tt.HasText("着色浓度") {
-		t.Fatalf("Settings appearance pane missing 着色浓度 slider; texts=%v", tt.Texts())
+	if !tt.HasText("磨砂浓度") {
+		t.Fatalf("Settings appearance pane missing 磨砂浓度 slider; texts=%v", tt.Texts())
 	}
-	lblRect, ok := tt.Find("着色浓度")
+	lblRect, ok := tt.Find("磨砂浓度")
 	if !ok {
-		t.Fatalf("could not find 着色浓度 label bounds")
+		t.Fatalf("could not find 磨砂浓度 label bounds")
 	}
 	valRect, ok := tt.Find("24%")
 	if !ok {
@@ -1814,50 +1814,45 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 		t.Fatalf("expected right-click '新建窗口' to spawn 3rd window, got %d", host.spawnedWindows)
 	}
 
-	// 3. Liquid Glass controls in Settings Appearance tab ("透明 / 磨砂", independent "着色浓度", Reduce Transparency, Increase Contrast)
+	// 3. Appearance controls: Accent Color (Follow System / Custom) + Frosted Surface opacity slider + Accessibility
 	st.SettingsOpen = true
 	st.SettingsCat = app.SettingsAppearance
 	tt.Frame()
-	for _, want := range []string{"液态玻璃", "透明", "磨砂", "着色浓度", "减弱透明度", "增强对比度", "关于"} {
+	for _, want := range []string{"强调色", "跟随系统", "自定义", "磨砂材质", "磨砂浓度", "减弱透明度", "增强对比度", "关于"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Settings Appearance missing %q; got: %v", want, tt.Texts())
 		}
 	}
 	for _, txt := range tt.Texts() {
 		if txt == "色调" {
-			t.Fatalf("Settings Appearance should replace legacy '色调' with '磨砂'")
+			t.Fatalf("Settings Appearance should not contain legacy '色调'")
 		}
 	}
 	if tt.HasText(app.VersionTag) {
 		t.Fatalf("Version badge %q must NOT appear outside the About tab", app.VersionTag)
 	}
 
-	// Switch Clear ("透明") -> Frosted ("磨砂"): must NOT alter GlassTint ("着色浓度" definition & value stay unchanged!)
-	if err := tt.Click("磨砂"); err != nil {
-		t.Fatalf("Click 磨砂 failed: %v", err)
-	}
-	tt.Frame()
-	if st.Settings.GlassPreset != app.GlassFrosted || st.Settings.GlassTint != 24 || uiApp.glassFrostFactor() != 1.0 {
-		t.Fatalf("expected GlassFrosted with preserved GlassTint=24 after clicking 磨砂, got preset=%v tint=%d frost=%.1f", st.Settings.GlassPreset, st.Settings.GlassTint, uiApp.glassFrostFactor())
-	}
-
-	// Switch Frosted ("磨砂") -> Clear ("透明"): must preserve GlassTint unchanged as well
-	st.Settings.GlassTint = 68
-	tt.Frame()
-	if err := tt.Click("透明"); err != nil {
-		t.Fatalf("Click 透明 failed: %v", err)
-	}
-	tt.Frame()
-	if st.Settings.GlassPreset != app.GlassClear || st.Settings.GlassTint != 68 || uiApp.glassFrostFactor() != 0.0 {
-		t.Fatalf("expected GlassClear with preserved GlassTint=68 after clicking 透明, got preset=%v tint=%d frost=%.1f", st.Settings.GlassPreset, st.Settings.GlassTint, uiApp.glassFrostFactor())
-	}
-	highTintClarity := uiApp.glassClarityFactor()
+	// Single continuous frost opacity slider: <=35% clear (frost=0), >35% smoothly ramps frost & lowers clarity.
+	st.Settings.GlassPreset = app.GlassClear
 	st.Settings.GlassTint = 24
-	if uiApp.glassClarityFactor() <= highTintClarity {
-		t.Fatalf("expected lower GlassTint (24%%) clarity > higher GlassTint (68%%) clarity")
+	if uiApp.glassFrostFactor() != 0.0 {
+		t.Fatalf("expected frost=0 at GlassTint=24%%, got %.2f", uiApp.glassFrostFactor())
 	}
+	lowTintClarity := uiApp.glassClarityFactor()
+	st.Settings.GlassTint = 68
+	if uiApp.glassFrostFactor() <= 0.5 || uiApp.glassClarityFactor() >= lowTintClarity {
+		t.Fatalf("expected higher frost and lower clarity at GlassTint=68%%: frost=%.2f clarity=%.2f (low=%.2f)",
+			uiApp.glassFrostFactor(), uiApp.glassClarityFactor(), lowTintClarity)
+	}
+	// Legacy GlassFrosted preset remains honored when loaded from older configs.
+	st.Settings.GlassPreset = app.GlassFrosted
+	if uiApp.glassFrostFactor() != 1.0 {
+		t.Fatalf("expected legacy GlassFrosted preset to yield frost=1.0, got %.2f", uiApp.glassFrostFactor())
+	}
+	st.Settings.GlassPreset = app.GlassClear
+	st.Settings.GlassTint = 24
 
-	// Toggle Reduce Transparency ON -> hides Tint Level slider and locks Clear/Frosted switcher
+	// Toggle Reduce Transparency ON -> hides Frosted Opacity slider cleanly
 	if err := tt.Click("减弱透明度"); err != nil {
 		t.Fatalf("Click 减弱透明度 failed: %v", err)
 	}
@@ -1865,13 +1860,8 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 	if !st.Settings.ReduceTransparency {
 		t.Fatalf("expected ReduceTransparency=true")
 	}
-	if tt.HasText("着色浓度") {
-		t.Fatalf("expected Tint Level slider hidden while ReduceTransparency is active")
-	}
-	_ = tt.Click("磨砂")
-	tt.Frame()
-	if st.Settings.GlassPreset != app.GlassClear {
-		t.Fatalf("Clear/Frosted switcher must ignore clicks while ReduceTransparency is active")
+	if tt.HasText("磨砂浓度") {
+		t.Fatalf("expected Frost Opacity slider hidden while ReduceTransparency is active")
 	}
 
 	// Toggle Reduce Transparency OFF and Increase Contrast ON
@@ -1879,6 +1869,9 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 		t.Fatalf("Click 减弱透明度 (off) failed: %v", err)
 	}
 	tt.Frame()
+	if !tt.HasText("磨砂浓度") {
+		t.Fatalf("expected Frost Opacity slider restored when ReduceTransparency is off")
+	}
 	if err := tt.Click("增强对比度"); err != nil {
 		t.Fatalf("Click 增强对比度 failed: %v", err)
 	}
@@ -2374,7 +2367,7 @@ func TestWelcomeIconSettingsAlignmentZeroOffsetZoomAndStreamlinedEditTabs(t *tes
 	}
 	st.SettingsCat = app.SettingsAppearance
 	tt.Frame()
-	for _, sec := range []string{"画布背景", "系统云母", "液态玻璃", "材质风格", "着色浓度", "透明背景", "恢复默认设置"} {
+	for _, sec := range []string{"画布背景", "系统云母", "强调色", "磨砂材质", "磨砂浓度", "透明背景", "恢复默认设置"} {
 		secRect, okSec := tt.Find(sec)
 		if !okSec {
 			t.Fatalf("Settings Appearance missing %q", sec)
@@ -2594,10 +2587,8 @@ func TestSymmetricWelcomeGnomeSettingsFiveCanvasStylesAndAlphaGrid(t *testing.T)
 	if !okOpen || !okFolder || !okPaste {
 		t.Fatalf("expected 3 Welcome nested capsules (打开图片, 打开文件夹, 粘贴); got (%v, %v, %v)", okOpen, okFolder, okPaste)
 	}
-	if math.Abs(float64(openRect.H-folderRect.H)) > 1.0 || math.Abs(float64(openRect.H-pasteRect.H)) > 1.0 ||
-		math.Abs(float64(folderRect.W-folderRect.H)) > 1.0 || math.Abs(float64(pasteRect.W-pasteRect.H)) > 1.0 ||
-		openRect.W < folderRect.W+100 {
-		t.Fatalf("expected asymmetric nested bar ([wide 打开图片] + 2 circular icon buttons of same diameter), got open=%+v folder=%+v paste=%+v", openRect, folderRect, pasteRect)
+	if math.Abs(float64(openRect.H-folderRect.H)) > 1.0 || math.Abs(float64(openRect.H-pasteRect.H)) > 1.0 {
+		t.Fatalf("expected uniform-height Studio Welcome buttons [打开图片 | 打开文件夹 | 粘贴], got open=%+v folder=%+v paste=%+v", openRect, folderRect, pasteRect)
 	}
 	openCY := openRect.Y + openRect.H*0.5
 	folderCY := folderRect.Y + folderRect.H*0.5
@@ -3172,10 +3163,10 @@ func TestDeduplicatedUIMultiPassCropAndEditHistory(t *testing.T) {
 		t.Fatalf("expected single %q button in right sidebar only (X>=%.0f, Y<700), got has=%v rect=%+v", tr.Clear, stageW, hasClr, clrRect)
 	}
 
-	// Open Top-Right Edit History Popover (NOT inside right sidebar) -> jump to Initial, then forward to Add Arrow, then Esc
+	// Open Top-Right Edit History Popover inside unified 44px top bar -> jump to Initial, then forward to Add Arrow, then Esc
 	histBtnRect, hasHist := tt.Find(tr.HistoryHeading)
-	if !hasHist || histBtnRect.Y >= 60 || histBtnRect.X >= stageW {
-		t.Fatalf("expected %q button in top-right stage capsule (Y<60, X<%.0f), has=%v rect=%+v", tr.HistoryHeading, stageW, hasHist, histBtnRect)
+	if !hasHist || histBtnRect.Y >= topBarHeight {
+		t.Fatalf("expected %q button in unified %.0fpx top bar, has=%v rect=%+v", tr.HistoryHeading, topBarHeight, hasHist, histBtnRect)
 	}
 	if err := tt.Click(tr.HistoryHeading); err != nil {
 		t.Fatalf("Click %q popover button failed: %v", tr.HistoryHeading, err)
@@ -3335,8 +3326,8 @@ func TestProQuickEditDarkroomDockPerspectiveCurveHSLAndCrossImageRecipe(t *testi
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 
-	if gotInsets := st.ActiveInsets(); gotInsets.Bottom != 104 {
-		t.Fatalf("Crop bottom inset must remain 104 DIP (zero vertical intrusion), got %.1f", gotInsets.Bottom)
+	if gotInsets := st.ActiveInsets(); gotInsets.Bottom != 60 {
+		t.Fatalf("Crop bottom inset must remain compact 60 DIP (48px docked ruler bar + 12px margin), got %.1f", gotInsets.Bottom)
 	}
 	dialRect, ok := tt.Find("Straighten Dial")
 	if !ok || math.Abs(float64(dialRect.X+dialRect.W*0.5-stageW*0.5)) > 0.5 {

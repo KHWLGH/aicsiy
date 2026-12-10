@@ -20,7 +20,6 @@ import (
 	"aicsiy/internal/platform"
 	"aicsiy/internal/radiance"
 
-	"github.com/egoist/mygo/plugins/glass"
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -147,10 +146,14 @@ type AppUI struct {
 	CompareHoldActive bool
 	origPillPressed   bool
 
-	// Per-frame backdrop & focus state plus reusable shader uniforms for floating Liquid Glass capsules
+	// Per-frame backdrop, accessibility, material telemetry & custom accent draft plus reusable shader uniforms
 	hasOSMaterial    bool
 	pureCanvasOpaque bool
 	winActive        bool
+	sysReduceTrans   bool
+	sysIncContrast   bool
+	telemetry        MaterialTelemetry
+	accentHexDraft   string
 	pillVals         *uiShaderValues
 	viewFrames      uint32
 	gpuWarmState    atomic.Uint32 // 0=cold, 1=compiling AST async, 2=ready for 1x1 GPU warmup, 3=warmed
@@ -867,6 +870,11 @@ func (a *AppUI) performRedo(c *myui.Context) bool {
 
 // View is the root MyGo native GPU view builder invoked every frame.
 func (a *AppUI) View(c *myui.Context) {
+	prefs := c.Preferences()
+	a.sysReduceTrans = prefs.ReduceTransparency
+	a.sysIncContrast = prefs.HighContrast
+	a.telemetry = MaterialTelemetry{}
+	a.syncActiveAccent(c)
 	c.SetTheme(a.theme)
 
 	// Enable OS IME strictly when a text field (Command Palette, Rename, Gallery Search, or Text Annotation) takes focus;
@@ -1036,125 +1044,77 @@ func (a *AppUI) View(c *myui.Context) {
 		insets        app.SafeInsets
 		topHovered    bool
 		chromeHovered bool
-		roaming       bool
 	)
 
 	root.Children(func() {
-		myui.Row(c.Key("main-split")).Fill().AlignItems(myui.Stretch).Children(func() {
-			imgW, imgH, insets, topHovered, chromeHovered, roaming = a.buildStage(c, stageW, winH)
+		switch {
+		case st.SettingsOpen && a.buildSettingsHook != nil:
+			// First-class full-window Settings Studio directly below the unified 44px top bar (zero modal chrome overlap)
+			a.buildSettingsHook(c)
+		case st.GalleryOpen:
+			// First-class full-window Light Table Gallery directly below the unified 44px top bar
+			a.buildGalleryOverlay(c)
+		default:
+			a.fileAssocValid = false
+			a.recordingShortcut = ""
+			myui.Row(c.Key("main-split")).Fill().AlignItems(myui.Stretch).Children(func() {
+				imgW, imgH, insets, topHovered, chromeHovered = a.buildStage(c, stageW, winH)
 
-			if drawerW > 1 {
-				drawer := myui.Row(c.Key("right-drawer")).
-					Width(drawerW).FillHeight().Shrink(0).Clip()
-				frosted := st.Settings.GlassPreset == app.GlassFrosted
-				var innerTint myui.Color
-				switch {
-				case st.Settings.ReduceTransparency:
-					drawer.Background(myui.Hex("#1E1E20"))
-				case hasOSMaterial:
-					drawerAlpha := float32(0.36)
-					if frosted {
-						drawerAlpha = 0.48
-					}
-					drawer.Background(myui.RGBA(20, 20, 22, drawerAlpha))
-				case st.BgStyle == app.BgAmbient:
-					blurR := float32(20)
-					alpha := float32(0.34)
-					if frosted {
-						blurR = 28
-						alpha = 0.46
-					}
-					drawer.Material(glass.Blur{Radius: blurR})
-					innerTint = myui.RGBA(18, 18, 20, alpha)
-				default:
-					// Studio Matte ("暗房柔灰"): seamless neutral darkroom surface step
-					if frosted {
-						drawer.Material(glass.Blur{Radius: 16})
-						innerTint = myui.RGBA(26, 26, 28, 0.58)
-					} else {
-						drawer.Background(myui.RGBA(28, 28, 30, 0.62))
-					}
-				}
-				drawer.Children(func() {
-					myui.Box(c).Width(1).FillHeight().Shrink(0).Background(ColorDrawerSep)
-					// Fixed inner width avoids expensive text/slider reflow squishing while drawerW animates!
-					innerCol := myui.Column(c).Width(expandedDrawerW - 1).FillHeight().MinHeight(0).Shrink(0)
-					if innerTint.A > 0 {
-						innerCol.Background(innerTint)
-					}
-					innerCol.Children(func() {
-						drag := myui.Box(c.Key("drawer-top-drag")).Height(52).FillWidth().Shrink(0).DragWindow()
-						if drag.Hovered() {
-							topHovered = true
-						}
-						if st.Mode == app.ModeInspect {
-							drag.Padding(12, 120, 4, drawerSidePadding(expandedDrawerW)).Children(func() {
-								myui.Row(c).FillWidth().Height(36).AlignItems(myui.Center).Children(func() {
-									myui.Text(c, a.tr().InspectorTitle).FontSize(12.5).FontWeight(600).TextColor(ColorTextSecondary).NoWrap()
-								})
-							})
-							myui.Box(c).FillWidth().Height(1).Shrink(0).Background(ColorHairline)
-						}
-						a.buildDrawer(c, expandedDrawerW)
+				if drawerW > 1 {
+					drawer := myui.Column(c.Key("right-drawer")).
+						Width(drawerW).FillHeight().Padding(topBarHeight, 0, 0, 0).Shrink(0).Clip()
+					a.styleDockedSidePane(drawer, true, false)
+					drawer.Children(func() {
+						// Fixed inner width avoids text/slider reflow squishing while drawerW animates.
+						innerCol := myui.Column(c).Width(expandedDrawerW - 1).Grow(1).MinHeight(0).Shrink(0)
+						innerCol.Children(func() {
+							a.buildDrawer(c, expandedDrawerW)
+						})
 					})
-				})
-			}
-		})
-
-		// Liquid Glass window controls [ - | □ | × ] (auto-hide in Pure Canvas and in lockstep with Inspect idle fade)
-		winCtrlHot := false
-		if st.PureCanvas {
-			if px, py, ok := root.PointerPosition(); ok && px >= winW-148 && py <= 56 {
-				winCtrlHot = true
-			}
+				}
+			})
 		}
-		if a.buildWindowControls(c, topHovered || winCtrlHot, roaming) {
+
+		// Unified full-width 44px desktop top bar (spanning 0..winW across all workspaces; hidden in Pure Canvas)
+		if a.buildUnifiedTopBar(c, winW, stageW, imgW, imgH, insets) {
 			chromeHovered = true
 		}
 
-		// Independent Settings Center overlay (Ctrl+, or Gear icon)
-		if st.SettingsOpen && a.buildSettingsHook != nil {
-			a.buildSettingsHook(c)
-		} else {
-			a.fileAssocValid = false
-			a.recordingShortcut = ""
+		// Minimal hover-reveal corner window controls strictly in Pure Canvas mode
+		if st.PureCanvas {
+			winCtrlHot := topHovered
+			if px, py, ok := root.PointerPosition(); ok && px >= winW-148 && py <= 56 {
+				winCtrlHot = true
+			}
+			a.buildPureCanvasWindowControls(c, winCtrlHot)
 		}
 
-		// Command Palette overlay (Ctrl+K)
+		// Compact interruptive overlays ONLY (Command Palette, Save Confirm, Rename, Delete, Open Choice)
 		if st.PaletteOpen && a.buildPaletteHook != nil {
 			a.buildPaletteHook(c)
 		}
-
-		// Thumbnail Gallery Grid overlay (G)
-		if st.GalleryOpen {
-			a.buildGalleryOverlay(c)
-		}
-
-		// Rename File modal (F2) & Optional Delete Confirmation modal
 		if a.renameOpen {
 			a.buildRenameModal(c)
 		}
 		if a.confirmDeleteOpen {
 			a.buildConfirmDeleteModal(c)
 		}
-
-		// Save / Save As / Don't Save confirmation sheet (on Done, Switch, Close, or Sidebar Save)
 		if a.savePrompt != savePromptNone {
 			a.buildSaveConfirmModal(c)
 		}
-
-		// Open Image Target choice sheet (New Window vs Replace Current when an image is already loaded)
 		if len(a.pendingOpenPaths) > 0 {
 			a.buildOpenChoiceModal(c)
 		}
 
-		// Upper-right Liquid Glass HUD Toast cleanly tucked below the top action bar (Top(58), Right(rightPad))
-		// Interactive: hover pauses auto-dismiss, clicking message copies text/error report, clicking × dismisses.
+		// Upper-right frosted HUD Toast cleanly tucked below the 44px top bar
 		myui.ToastViewportBase(c, func(viewport myui.Element, toasts []myui.Toast) {
 			rightPad := restingDrawerW + 16
-			topPad := float32(58)
+			if st.SettingsOpen || st.GalleryOpen {
+				rightPad = 16
+			}
+			topPad := float32(52)
 			if a.zoom.quickEditOpen || a.zoom.annotateOpen {
-				topPad = 198
+				topPad = 192
 			}
 			tr := a.tr()
 			viewport.Padding(topPad, rightPad, 0, 16).Gap(6).
@@ -1178,7 +1138,7 @@ func (a *AppUI) View(c *myui.Context) {
 				tp.Root.Row().
 					MinHeight(34).MaxWidth(min(388, max(stageW-32, 200))).Padding(6, 7, 6, 12).Gap(6).
 					AlignItems(myui.Center)
-				a.styleStagePill(tp.Root, 17, roaming, tp.Root.Hovered(), false)
+				a.styleAcrylicPopover(tp.Root, RadiusContainer)
 				tp.Root.Children(func() {
 					copyRow := myui.Row(c.Key("toast-copy-" + t.ID)).
 						Grow(1).Shrink(1).MinWidth(0).Gap(8).
@@ -1216,7 +1176,7 @@ func (a *AppUI) View(c *myui.Context) {
 					}
 
 					closeBtn := tp.CloseButton().
-						Size(22, 22).Radius(11).Center().Shrink(0).
+						Size(22, 22).Radius(RadiusControl).Center().Shrink(0).
 						Cursor(myui.CursorPointer).
 						Tooltip(tr.ToastDismissTip).
 						Label(tr.ToastDismissTip + ": " + t.Title)
@@ -1249,6 +1209,14 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		len(a.pendingOpenPaths) > 0 || st.SettingsOpen || st.PaletteOpen || st.GalleryOpen || a.ctxMenuOpen
 	if (!modalOpen || st.SettingsOpen) && a.matchShortcut(c, app.ShortcutSettings, false) {
 		a.setSettingsOpen(!st.SettingsOpen)
+		return
+	}
+	if (!modalOpen || st.GalleryOpen) && !c.FocusTakesText() && st.Playlist.Len() > 1 && a.matchShortcut(c, app.ShortcutGallery, false) {
+		if st.GalleryOpen {
+			st.GalleryOpen = false
+		} else {
+			a.openGallery()
+		}
 		return
 	}
 	if a.matchShortcut(c, app.ShortcutFullscreen, false) {
@@ -1359,7 +1327,11 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.annotateUI.EditingText = false
 			a.annotateUI.TextDraft = ""
 		case st.SettingsOpen:
-			st.SettingsOpen = false
+			if a.recordingShortcut != "" {
+				a.recordingShortcut = ""
+			} else {
+				st.SettingsOpen = false
+			}
 		case st.PaletteOpen:
 			st.PaletteOpen = false
 		case st.GalleryOpen:
@@ -1890,7 +1862,7 @@ func (a *AppUI) buildOpenChoiceModal(c *myui.Context) {
 				}).
 				Role(myui.RoleDialog).
 				Label(tr.OpenChoiceTitle)
-			a.styleFloatingMenuPanel(panel, 16)
+			a.styleAcrylicSheet(panel, RadiusModal)
 
 			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
 				a.pendingOpenPaths = nil

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"time"
 
 	"aicsiy/internal/app"
@@ -10,22 +11,23 @@ import (
 )
 
 const (
-	bottomDockBottomOffset = float32(14)
-	bottomDockHeight       = float32(38)
+	bottomBarHeight        = float32(40) // Unified full-width docked Inspect bottom bar
+	editBottomBarHeight    = float32(48) // Unified full-width docked QuickEdit / Crop / Annotate bottom bar (matches right footer!)
+	bottomDockBottomOffset = float32(0)
+	bottomDockHeight       = bottomBarHeight
 	bottomDockPadding      = float32(4)
-	bottomDockRadius       = bottomDockHeight / 2                   // 19
-	bottomDockIconSize     = bottomDockHeight - 2*bottomDockPadding // 30: concentric R15 = R19 - 4
+	bottomDockRadius       = RadiusContainer // 8 (used for Pure Canvas floating exit bar)
+	bottomDockBtnRadius    = RadiusControl   // 6
+	bottomDockIconSize     = float32(28)
 	bottomDockCompactH     = float32(36)
 	bottomDockCompactPad   = float32(4)
-	bottomDockCompactR     = bottomDockCompactH / 2                      // 18
-	bottomDockCompactIcon  = bottomDockCompactH - 2*bottomDockCompactPad // 28: concentric R14 = R18 - 4
+	bottomDockCompactR     = RadiusContainer // 8
+	bottomDockCompactIcon  = float32(26)
 )
 
-// buildBottomDock renders the slim floating Apple HIG Liquid Glass Navigation capsule in Inspect mode:
-//   - Multi-image folder:  [ < > | 100% | ↺ ↻ | 🎞 ]  (+ horizontal sibling anim/page micro-capsule when applicable)
-//   - Single-image folder: [ 100% | ↺ ↻ ]             (+ horizontal sibling anim/page micro-capsule when applicable)
-//
-// In Pure Canvas mode it renders the hover-reveal exit pill, or delegates to Quick Edit / Annotate docks.
+// buildBottomDock renders the unified full-width docked bottom console (with optional docked
+// 54px filmstrip band directly above it in Inspect mode), or delegates to Quick Edit / Annotate
+// docked bars, or renders the minimal Pure Canvas hover-reveal exit bar.
 func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH float32, insets app.SafeInsets, asset *decoder.Asset, pureBottomHot bool) bool {
 	st := a.State
 	if !st.HasImage() {
@@ -37,7 +39,7 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 		canNav := st.Playlist.Len() > 1
 		exitLbl := a.tipSC(tr.ExitPureCanvas, app.ShortcutPureCanvas)
 		wrap := myui.Row(c.Key("pure-exit-wrap")).
-			Absolute().Bottom(18).Left(0).Right(0).
+			Absolute().Bottom(16).Left(0).Right(0).
 			Justify(myui.Center).
 			PassThrough()
 		wrap.Children(func() {
@@ -51,7 +53,7 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 			}
 			alpha := dock.Animate("pure-exit-alpha", target, 160*time.Millisecond)
 			if alpha >= 0.01 {
-				a.styleStagePill(dock, bottomDockCompactR, true, false, false)
+				a.styleAcrylicDock(dock, bottomDockCompactR, false, false)
 			}
 			dock.Opacity(alpha)
 			if alpha < 0.05 {
@@ -64,11 +66,11 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 					}
 				}
 				exitBtn := myui.Row(c.Key("pure-exit-btn")).
-					Height(bottomDockCompactIcon).Padding(0, 11).Gap(6).
+					Height(bottomDockCompactIcon).Padding(0, 10).Gap(6).
 					AlignItems(myui.Center).
 					Cursor(myui.CursorPointer).
 					Label(exitLbl)
-				StyleMattePill(exitBtn, bottomDockCompactIcon/2, false, exitBtn.Hovered())
+				StyleMattePill(exitBtn, bottomDockBtnRadius, false, exitBtn.Hovered())
 				exitBtn.Children(func() {
 					myui.Icon(c, IconArrowLeft).Size(13, 13).TextColor(ColorTextPrimary).Shrink(0)
 					myui.Text(c, exitLbl).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
@@ -96,116 +98,130 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return false
 	}
 
-	compact := stageW < 420
-	pillH, pillR, pad, gap, dividerMargin, iconSize := bottomDockHeight, bottomDockRadius, bottomDockPadding, float32(2), float32(5), bottomDockIconSize
+	compact := stageW < 480
+	iconSize := bottomDockIconSize
 	if compact {
-		pillH, pillR, pad, gap, dividerMargin, iconSize = bottomDockCompactH, bottomDockCompactR, bottomDockCompactPad, 1, 3, bottomDockCompactIcon
+		iconSize = bottomDockCompactIcon
 	}
 	canNav := st.Playlist.Len() > 1
 	tr := a.tr()
 	alpha := a.inspectChromeAlpha()
 	dockHovered := false
 
-	wrapper := myui.Row(c.Key("bottom-dock-wrap")).
-		Absolute().Bottom(bottomDockBottomOffset).Left(0).Right(0).
-		Justify(myui.Center).AlignItems(myui.Center).Gap(8).
-		PassThrough()
+	// Unified full-width docked bottom deck (optional 54px filmstrip band + 40px status/control bar)
+	deck := myui.Column(c.Key("bottom-dock-wrap")).
+		Absolute().Bottom(0).Left(0).Right(0).
+		AlignItems(myui.Stretch)
 	if alpha < 0.999 {
-		wrapper.Opacity(alpha)
+		deck.Opacity(alpha)
 	}
 	if alpha < 0.05 {
-		wrapper.IgnoreInput(true)
+		deck.IgnoreInput(true)
+	}
+	if deck.Hovered() {
+		dockHovered = true
 	}
 
-	wrapper.Children(func() {
-		roaming := st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets)
-		// Zero drop shadow per NSGlassEffectView HIG spec; uniform padding enforces exact capsule concentricity.
-		pill := myui.Row(c.Key("bottom-nav-pill")).
-			Height(pillH).Padding(pad).Gap(gap).
-			AlignItems(myui.Center).
-			Transition(myui.ElementTransition{
-				Duration: 140 * time.Millisecond,
-				Enter:    &myui.Motion{Y: 10},
-			})
-		if alpha < 0.05 {
-			pill.IgnoreInput(true)
+	deck.Children(func() {
+		if st.Settings.ShowFilmstrip && canNav && alpha >= 0.01 {
+			if a.buildDockedFilmstripBand(c, stageW) {
+				dockHovered = true
+			}
 		}
-		if pill.Hovered() {
-			dockHovered = true
-		}
+
+		bar := myui.Row(c.Key("bottom-nav-pill")).
+			FillWidth().Height(bottomBarHeight).Padding(0, 12).Gap(8).
+			AlignItems(myui.Center)
 		if alpha >= 0.01 {
-			a.styleStagePill(pill, pillR, roaming, false, false)
+			a.styleDockedChromeBar(bar, true, false)
 		}
 
-		pill.Children(func() {
-			if canNav {
-				if pillIconBtn(c, "nav-prev", IconChevronLeft, iconSize, false, false, a.tipSC(tr.PrevImageTip, app.ShortcutPrevImage)).Clicked() {
-					st.PrevImage()
+		bar.Children(func() {
+			// Left cluster: Prev / Next + quiet metadata readout
+			myui.Row(c).Grow(1).MinWidth(0).Gap(4).AlignItems(myui.Center).Children(func() {
+				if canNav {
+					if pillIconBtn(c, "nav-prev", IconChevronLeft, iconSize, false, false, a.tipSC(tr.PrevImageTip, app.ShortcutPrevImage)).Clicked() {
+						st.PrevImage()
+					}
+					if pillIconBtn(c, "nav-next", IconChevronRight, iconSize, false, false, a.tipSC(tr.NextImageTip, app.ShortcutNextImage)).Clicked() {
+						st.NextImage()
+					}
 				}
-				if pillIconBtn(c, "nav-next", IconChevronRight, iconSize, false, false, a.tipSC(tr.NextImageTip, app.ShortcutNextImage)).Clicked() {
-					st.NextImage()
+				if asset != nil && stageW >= 600 {
+					w, h := asset.SourceDimensions()
+					if w > 0 && h > 0 {
+						if canNav {
+							pillDivider(c, 4)
+						}
+						myui.Text(c, fmt.Sprintf("%d × %d", w, h)).
+							FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap().Shrink(0)
+					}
 				}
-				pillDivider(c, dividerMargin)
-			}
+			})
 
-			a.buildZoomCluster(c, "inspect", stageW, stageH, imgW, imgH, insets, compact)
-
-			pillDivider(c, dividerMargin)
-
-			if pillIconBtn(c, "btn-rotate-ccw", IconRotateCCW, iconSize, false, false, a.tipSC(tr.RotateCCWTip, app.ShortcutRotateCCW)).Clicked() {
-				a.rotateCCW()
-			}
-			if pillIconBtn(c, "btn-rotate-cw", IconRotate, iconSize, false, false, a.tipSC(tr.RotateCWTip, app.ShortcutRotateCW)).Clicked() {
-				a.rotateCW()
-			}
-
-			if canNav {
-				pillDivider(c, dividerMargin)
-				if pillIconBtn(c, "toggle-filmstrip", IconFilmstrip, iconSize, st.Settings.ShowFilmstrip, false, a.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip)).Clicked() {
-					st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
-					st.Settings.FilmstripCustomized = true
-					st.PersistSettings()
+			// Center cluster: Zoom + Rotate + inline animation/page controls
+			myui.Row(c).Gap(3).AlignItems(myui.Center).Shrink(0).Children(func() {
+				a.buildZoomCluster(c, "inspect", stageW, stageH, imgW, imgH, insets, compact)
+				pillDivider(c, 4)
+				if pillIconBtn(c, "btn-rotate-ccw", IconRotateCCW, iconSize, false, false, a.tipSC(tr.RotateCCWTip, app.ShortcutRotateCCW)).Clicked() {
+					a.rotateCCW()
 				}
-			}
+				if pillIconBtn(c, "btn-rotate-cw", IconRotate, iconSize, false, false, a.tipSC(tr.RotateCWTip, app.ShortcutRotateCW)).Clicked() {
+					a.rotateCW()
+				}
+				if a.buildAnimOrPageInlineControls(c, stageW, asset, iconSize) {
+					dockHovered = true
+				}
+			})
+
+			// Right cluster: Filmstrip drawer toggle + Pure Canvas mode
+			myui.Row(c).Grow(1).MinWidth(0).Justify(myui.End).Gap(4).AlignItems(myui.Center).Children(func() {
+				if canNav {
+					if pillIconBtn(c, "toggle-filmstrip", IconFilmstrip, iconSize, st.Settings.ShowFilmstrip, false, a.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip)).Clicked() {
+						st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
+						st.Settings.FilmstripCustomized = true
+						st.PersistSettings()
+					}
+				}
+				if pillIconBtn(c, "btn-pure-canvas", IconFullscreen, iconSize, false, false, a.tipSC(tr.OpenViewPureCanvas, app.ShortcutPureCanvas)).Clicked() {
+					st.PureCanvas = true
+				}
+			})
 		})
-
-		if a.buildAnimOrPageSiblingPill(c, stageW, asset, roaming, pillH, pillR, pad, iconSize, alpha) {
-			dockHovered = true
-		}
 	})
 
 	return dockHovered
 }
 
 func pillDivider(c *myui.Context, margin float32) {
-	myui.Box(c).Width(1).Height(16).Margin(0, margin).Background(myui.RGBA(255, 255, 255, 0.12))
+	myui.Box(c).Width(1).Height(16).Margin(0, margin).Background(myui.RGBA(255, 255, 255, 0.11)).Shrink(0)
 }
 
 func pillIconBtn(c *myui.Context, key string, ico *myui.SVG, size float32, active, disabled bool, tip string) myui.Element {
 	btn := myui.Box(c.Key(key)).
-		Size(size, size).
+		Size(size, size).Shrink(0).
 		Tooltip(tip).
 		Label(tip)
 	if !disabled {
 		btn.Cursor(myui.CursorPointer)
 	}
 	hovered := !disabled && btn.Hovered()
-	fg := myui.RGBA(245, 245, 247, 0.90)
+	fg := myui.RGBA(244, 244, 246, 0.88)
 	if disabled {
-		btn.Radius(size / 2)
-		fg = myui.RGBA(245, 245, 247, 0.30)
+		btn.Radius(bottomDockBtnRadius)
+		fg = myui.RGBA(244, 244, 246, 0.28)
 	} else {
-		StyleMattePill(btn, size/2, active, hovered)
+		btn.Radius(bottomDockBtnRadius).Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true})
 		if active {
-			// Crisp neutral luminous selection inside darkroom glass (no saturated chromatic cast next to photo).
-			btn.Background(myui.RGBA(255, 255, 255, 0.21)).Border(1, myui.RGBA(255, 255, 255, 0.22))
-			fg = myui.Hex("#FFFFFF")
+			btn.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
+			fg = ColorAccentBright
 		} else if hovered {
+			btn.Background(ColorChromeHoverBg)
 			fg = ColorTextPrimary
 		}
 	}
 	btn.Center().Children(func() {
-		myui.Icon(c, ico).Size(15, 15).TextColor(fg)
+		myui.Icon(c, ico).Size(14.5, 14.5).TextColor(fg)
 	})
 	return btn
 }

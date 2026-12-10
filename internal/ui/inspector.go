@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -15,7 +14,7 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-const inspectorGroupRadius = float32(11)
+const inspectorGroupRadius = RadiusContainer
 
 var (
 	colorInspectorGroupFill      = myui.RGBA(255, 255, 255, 0.048)
@@ -28,23 +27,11 @@ var (
 	colorInspectorActionHover    = myui.RGBA(255, 255, 255, 0.135)
 )
 
-func cmdKeySymbol() string {
-	if runtime.GOOS == "darwin" {
-		return "⌘"
-	}
-	return "Ctrl+"
-}
-
-// styleInspectorGroup applies a calm Apple HIG grouped content fill inside the floating sidebar:
-// quiet flat neutral surface with zero heavy card borders (only adding a subtle rim in IncreaseContrast mode).
+// styleInspectorGroup renders a flat, borderless studio section container (zero nested card-inside-card boxes).
+// Adjacent sections separate cleanly via 1px full-width architectural hairlines.
 func (a *AppUI) styleInspectorGroup(elem myui.Element, radius float32) myui.Element {
-	bg := colorInspectorGroupFill
-	if a.State != nil && a.State.Settings.ReduceTransparency {
-		bg = colorInspectorGroupFillSolid
-	}
-	elem.Radius(radius).Clip().Background(bg)
-	if a.State != nil && a.State.Settings.IncreaseContrast {
-		elem.Border(1, myui.RGBA(255, 255, 255, 0.22))
+	if a.effectiveIncreaseContrast() {
+		elem.Radius(RadiusControl).Border(1, myui.RGBA(255, 255, 255, 0.16))
 	}
 	return elem
 }
@@ -57,7 +44,7 @@ func (a *AppUI) styleInspectorActionBtn(elem myui.Element, radius float32, hover
 	} else {
 		elem.Background(colorInspectorActionFill)
 	}
-	if a.State != nil && a.State.Settings.IncreaseContrast {
+	if a.effectiveIncreaseContrast() {
 		elem.Border(1, myui.RGBA(255, 255, 255, 0.24))
 	}
 	return elem
@@ -136,13 +123,17 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 					a.buildHistogramCard(c, asset, false)
 				}
 
+				myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
+
 				// 2. 5-Swatch Perceptual Oklab Dominant Palette
 				myui.Column(c).FillWidth().Gap(7).Children(func() {
 					inspectorSectionHeading(c, tr.PaletteHeading)
 					a.buildPaletteSwatches(c, rec.Swatches, drawerW)
 				})
 
-				// 3. Structured 3×2 Image Specs Grouped Surface + Technical Details Card (ZERO "·" concatenation)
+				myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
+
+				// 3. Structured 3×2 Image Specs + Technical Details (flat hairline architecture)
 				myui.Column(c.Key("insp-specs-sec")).FillWidth().Gap(7).Children(func() {
 					inspectorSectionHeading(c, tr.MetadataHeading)
 
@@ -357,6 +348,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 					gearRows = append(gearRows, gearRowSpec{tr.SpecGPS, rec.Meta.GPS, true})
 				}
 				if rec.Meta.HasEXIF || hasExposure || len(gearRows) > 0 {
+					myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 					myui.Column(c.Key("insp-exif-sec")).FillWidth().Gap(7).Children(func() {
 						inspectorSectionHeading(c, tr.ExifHeading)
 
@@ -434,7 +426,8 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 					})
 				}
 
-				// 5. Structured File Location Grouped Card (Filename + Directory + Quiet Tonal Action Buttons)
+				// 5. File Location & Quick OS Actions
+				myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 				myui.Column(c.Key("insp-file-sec")).FillWidth().Gap(7).Children(func() {
 					inspectorSectionHeading(c, tr.FileHeading)
 

@@ -416,9 +416,9 @@ func (a *AppUI) discardAndFinish(c *myui.Context) {
 }
 
 const (
-	saveSheetRadius = float32(20)
-	saveSheetPad    = float32(10)
-	saveRowRadius   = saveSheetRadius - saveSheetPad // 10 DIP strict Apple concentricity
+	saveSheetRadius = RadiusModal // 10: compact desktop dialog sheet
+	saveSheetPad    = float32(4)
+	saveRowRadius   = saveSheetRadius - saveSheetPad // 6 (RadiusControl): strict concentricity
 )
 
 // buildSaveConfirmModal renders the centered macOS Liquid Glass confirmation sheet offering:
@@ -471,7 +471,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 				}).
 				Role(myui.RoleDialog).
 				Label(title)
-			a.styleFloatingMenuPanel(panel, saveSheetRadius)
+			a.styleAcrylicSheet(panel, saveSheetRadius)
 
 			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
 				a.clearSavePrompt()
@@ -485,7 +485,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 			panel.Children(func() {
 				// Header (extra horizontal inset so title breathes cleanly above concentric action rows)
 				myui.Row(c).FillWidth().Padding(0, 8, 2, 8).Gap(12).AlignItems(myui.Center).Children(func() {
-					icoBox := myui.Box(c).Size(36, 36).Radius(10).Center().
+					icoBox := myui.Box(c).Size(36, 36).Radius(RadiusInput).Center().
 						Background(myui.RGBA(255, 255, 255, 0.075)).
 						Border(1, myui.RGBA(255, 255, 255, 0.10)).
 						Shrink(0)
@@ -621,11 +621,11 @@ func saveModalOptionRow(c *myui.Context, key string, ico *myui.SVG, title, short
 	var bg, border, icoCol, titleCol myui.Color
 	switch {
 	case primary:
-		bg = myui.RGBA(56, 189, 248, 0.20)
-		border = myui.RGBA(125, 211, 252, 0.24)
+		bg = ColorAccentSoft
+		border = ColorAccentBorder
 		if hov {
-			bg = myui.RGBA(56, 189, 248, 0.29)
-			border = myui.RGBA(125, 211, 252, 0.38)
+			bg = ColorAccentHover
+			border = ColorAccentBorderStrong
 		}
 		icoCol = ColorAccentBright
 		titleCol = ColorTextPrimary

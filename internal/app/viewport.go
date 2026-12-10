@@ -21,15 +21,15 @@ type SafeInsets struct {
 }
 
 // DefaultInspectInsets returns safe margins for default inspection mode
-// (top brand/action pills + bottom navigation/zoom pill).
+// (44px unified top bar + 40px unified bottom bar with calm 12px stage breathing).
 func DefaultInspectInsets() SafeInsets {
-	return SafeInsets{Top: 64, Bottom: 72, Left: 28, Right: 28}
+	return SafeInsets{Top: 56, Bottom: 52, Left: 20, Right: 20}
 }
 
-// QuickEditInsets returns safe margins for Quick Edit mode
-// (generous Liquid Glass arc straighten dial + icon dock at bottom).
+// QuickEditInsets returns safe margins for Quick Edit / Crop mode
+// (44px top bar + 48px docked horizontal vernier ruler console at bottom).
 func QuickEditInsets() SafeInsets {
-	return SafeInsets{Top: 64, Bottom: 104, Left: 28, Right: 28}
+	return SafeInsets{Top: 56, Bottom: 60, Left: 20, Right: 20}
 }
 
 // PureCanvasInsets returns zero margins for Tab pure-canvas mode.

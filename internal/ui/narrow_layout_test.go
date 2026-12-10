@@ -125,41 +125,25 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 					}
 					title := find(st.Playlist.Current())
 					gal := find(uiApp.tipSC(tr.MenuGallery, app.ShortcutGallery))
-					titlePill := myui.Rect{
-						X: gal.X - 4,
-						Y: title.Y,
-						W: (title.X + title.W) - (gal.X - 4),
-						H: title.H,
-					}
 					if _, hasHome := tt.Find(tr.BackToHome); hasHome {
 						t.Fatalf("Inspect mode must omit standalone top-home-btn")
 					}
 					editBtn := find(tr.Edit)
-					if stage.W < 520 && (math.Abs(float64(editBtn.W-28)) > 0.5 || math.Abs(float64(editBtn.H-28)) > 0.5) {
-						t.Fatalf("expected btn-edit to collapse to 28x28 icon-only when stageW=%.1f < 520, got %+v", stage.W, editBtn)
+					if win.W < 620 && (math.Abs(float64(editBtn.W-28)) > 0.5 || math.Abs(float64(editBtn.H-28)) > 0.5) {
+						t.Fatalf("expected btn-edit to collapse to 28x28 icon-only when winW=%.1f < 620, got %+v", win.W, editBtn)
 					}
 					infoBtn := find(uiApp.tipSC(tr.InspectorTip, app.ShortcutInspector))
-					action := group(5, 36, tr.Edit, uiApp.tipSC(tr.InspectorTip, app.ShortcutInspector), uiApp.tipSC(tr.SettingsTip, app.ShortcutSettings))
+					setBtn := find(uiApp.tipSC(tr.SettingsTip, app.ShortcutSettings))
 					if infoBtn.X < editBtn.X+editBtn.W-0.5 {
-						t.Fatalf("expected toggle-info after btn-edit inside action-pill: edit=%+v info=%+v", editBtn, infoBtn)
+						t.Fatalf("expected toggle-info after btn-edit in unified top bar: edit=%+v info=%+v", editBtn, infoBtn)
 					}
-					assertNarrowDistinct(t, stage, titlePill, action)
-					assertNarrowDistinct(t, win, titlePill, action, windowControls())
-					if open {
-						label := find(tr.InspectorTitle)
-						assertNarrowDistinct(t, win, titlePill, action, label, windowControls())
-						if math.Abs(float64(label.Y+label.H/2-30)) > 1 {
-							t.Fatalf("inspector title is off the top bar centerline: %+v", label)
-						}
-					}
-					dockH := bottomDockHeight
-					if stage.W < 420 {
-						dockH = bottomDockCompactH
-					}
-					dock := group(bottomDockPadding, dockH, uiApp.tipSC(tr.PrevImageTip, app.ShortcutPrevImage), uiApp.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip))
+					assertNarrowDistinct(t, win, gal, title, editBtn, infoBtn, setBtn, windowControls())
+					prevNav := find(uiApp.tipSC(tr.PrevImageTip, app.ShortcutPrevImage))
+					filmBtn := find(uiApp.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip))
 					first := len(paths) - filmstripVisibleCount(stage.W, len(paths)) + 1
-					strip := group(8, 48, fmt.Sprintf("Thumb %d", first), fmt.Sprintf("Thumb %d", len(paths)))
-					assertNarrowDistinct(t, stage, dock, strip, find(tr.SetMinimapTitle))
+					stripFirst := find(fmt.Sprintf("Thumb %d", first))
+					stripLast := find(fmt.Sprintf("Thumb %d", len(paths)))
+					assertNarrowDistinct(t, stage, prevNav, filmBtn, stripFirst, stripLast, find(tr.SetMinimapTitle))
 					if open {
 						if wide {
 							dump("inspect")
@@ -175,20 +159,15 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 				stage := myui.Rect{W: st.StageW, H: win.H}
 				checkEditTop := func() myui.Rect {
 					t.Helper()
-					pad := float32(6)
-					if stage.W < 620 {
-						pad = 5
-					}
 					pct := st.Viewport.Percent(stage.W, stage.H, 600, 820, st.ActiveInsets())
-					right := group(pad, 36, fmt.Sprintf("%d%%", pct), uiApp.tipSC(tr.SettingsTip, app.ShortcutSettings))
+					zoomBtn := find(fmt.Sprintf("%d%%", pct))
+					setBtn := find(uiApp.tipSC(tr.SettingsTip, app.ShortcutSettings))
 					title := find(st.Playlist.Current())
-					assertNarrowDistinct(t, stage, find(tr.BackToInspect), title, right)
-					assertNarrowDistinct(t, win, title, right, windowControls())
+					assertNarrowDistinct(t, win, find(tr.BackToInspect), title, zoomBtn, setBtn, windowControls())
 					return find(tr.Undo)
 				}
 				undo := checkEditTop()
-				adjust := group(8, 40, uiApp.tipSC(tr.PrevImageTip, app.ShortcutPrevImage), tr.PasteRecipeBtn)
-				assertNarrowDistinct(t, stage, adjust)
+				assertNarrowDistinct(t, stage, find(uiApp.tipSC(tr.PrevImageTip, app.ShortcutPrevImage)), find(tr.PasteRecipeBtn))
 				dump("adjust")
 				click(tr.CompareTool)
 				if !uiApp.Recipe.SplitCompare {
@@ -199,17 +178,11 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 					t.Fatalf("Undo moved when switching to Crop: %+v to %+v", undo, got)
 				}
 				dial := find("Straighten Dial")
-				if math.Abs(float64(dial.X+dial.W/2-stage.W/2)) > 0.5 || math.Abs(float64(dial.Y+dial.H-stage.H)) > 0.5 {
-					t.Fatalf("dial is off-center or above the stage bottom: %+v in %+v", dial, stage)
+				if math.Abs(float64(dial.X+dial.W/2-stage.W/2)) > 1.0 || dial.Y+dial.H > stage.H+0.5 {
+					t.Fatalf("horizontal vernier ruler off-center or overflows bottom: %+v in %+v", dial, stage)
 				}
 				if !wide {
-					tools := group(0, 36, tr.RotateCCW, tr.ApplyCropBtn)
-					tools.X -= 5 // The transform capsule starts 5px before its first button.
-					tools.W += 5 // Apply Crop is its own capsule and defines the right edge.
-					assertNarrowDistinct(t, stage, dial, tools, photo)
-					if math.Abs(float64(tools.X+tools.W/2-stage.W/2)) > 0.5 {
-						t.Fatalf("crop tools off-center: %+v in %+v", tools, stage)
-					}
+					assertNarrowDistinct(t, stage, dial, find(tr.RotateCCW), find(tr.ApplyCropBtn), photo)
 				}
 				dump("crop")
 				if wide {
@@ -220,17 +193,11 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 					t.Fatalf("Undo moved when switching to Annotate: %+v to %+v", undo, got)
 				}
 				tools := []string{tr.ToolSelect, tr.ToolArrow, tr.ToolLine, tr.ToolBox, tr.ToolEllipse, tr.ToolPen, tr.ToolMarker, tr.ToolStep, tr.ToolText, tr.ToolMosaic, tr.ToolEraser}
-				pad, height := float32(8), float32(40)
-				if stage.W < 440 {
-					pad, height = 6, 36
-				}
-				ann := group(pad, height, tools...)
-				assertNarrowDistinct(t, stage, ann)
 				var buttons []myui.Rect
 				for _, label := range tools {
 					buttons = append(buttons, find(label))
 				}
-				assertNarrowDistinct(t, ann, buttons...)
+				assertNarrowDistinct(t, stage, buttons...)
 				dump("annotate")
 
 				st.SettingsOpen = true
@@ -245,7 +212,7 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 					items []string
 				}{
 					{tr.CatGeneral, app.SettingsGeneral, []string{tr.SetLangTitle, tr.SetOpenTargetTitle, tr.SetPinTitle}},
-					{tr.CatAppearance, app.SettingsAppearance, []string{tr.BgMica, tr.SetGlassModeTitle}},
+					{tr.CatAppearance, app.SettingsAppearance, []string{tr.BgMica, tr.SetGlassTintSlider}},
 					{tr.CatViewing, app.SettingsViewing, []string{tr.SetOpenViewTitle, tr.SetAutoHideChromeTitle, tr.SetDefZoomTitle}},
 					{tr.CatExport, app.SettingsExport, []string{tr.SetExportFmtTitle, "PNG", "JPEG", "WebP", "AVIF", "JXL", "HEIC"}},
 					{tr.CatShortcuts, app.SettingsShortcuts, []string{tr.ScSearchHint, tr.ScResetAllBtn}},

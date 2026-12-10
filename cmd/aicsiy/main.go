@@ -263,12 +263,141 @@ func (h *mygoHost) IsFullScreen() bool {
 
 func applyHostBackdrop(w *mygo.Window, mode app.WindowBackdrop) {
 	if mode == app.BackdropMica {
-		w.SetVibrancy(mygo.VibrancyMica)
-		platform.ApplyWindowBackdrop(w.NativeHandle(), platform.WindowBackdropMica)
+		switch runtime.GOOS {
+		case "darwin":
+			w.SetVibrancy(mygo.VibrancyUnderWindow)
+		case "windows":
+			w.SetVibrancy(mygo.VibrancyMica)
+			platform.ApplyWindowBackdrop(w.NativeHandle(), platform.WindowBackdropMica)
+		default:
+			w.SetVibrancy(mygo.VibrancyNone)
+		}
 		return
 	}
 	platform.ApplyWindowBackdrop(w.NativeHandle(), platform.WindowBackdropNone)
 	w.SetVibrancy(mygo.VibrancyNone)
+}
+
+func installMacOSMenuBar(state *app.State, host *mygoHost) {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	tr := state.Strings()
+	onUI := func(fn func()) {
+		if w := host.window(); w != nil {
+			w.Update(fn)
+			return
+		}
+		fn()
+	}
+	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
+		{
+			Label: "aicsiy",
+			Submenu: []*mygo.MenuItem{
+				{Role: mygo.RoleAbout},
+				{Type: mygo.MenuItemSeparator},
+				{
+					Label:       tr.SettingsTitle,
+					Accelerator: "CmdOrCtrl+,",
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						onUI(func() { state.SettingsOpen = !state.SettingsOpen })
+					},
+				},
+				{Type: mygo.MenuItemSeparator},
+				{Role: mygo.RoleServices},
+				{Type: mygo.MenuItemSeparator},
+				{Role: mygo.RoleHide},
+				{Role: mygo.RoleHideOthers},
+				{Role: mygo.RoleUnhide},
+				{Type: mygo.MenuItemSeparator},
+				{Role: mygo.RoleQuit},
+			},
+		},
+		{
+			Label: "File",
+			Submenu: []*mygo.MenuItem{
+				{
+					Label:       tr.MenuOpenImage,
+					Accelerator: "CmdOrCtrl+O",
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						host.OpenFileDialog(func(paths []string) {
+							if len(paths) > 0 {
+								onUI(func() { state.OpenPathsFast(paths) })
+							}
+						})
+					},
+				},
+				{
+					Label: tr.MenuOpenFolder,
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						host.OpenFolderDialog(func(dir string) {
+							if dir != "" {
+								onUI(func() { state.OpenPathsFast([]string{dir}) })
+							}
+						})
+					},
+				},
+				{
+					Label:       tr.MenuNewWindow,
+					Accelerator: "CmdOrCtrl+N",
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						_ = host.SpawnNewWindow()
+					},
+				},
+				{Type: mygo.MenuItemSeparator},
+				{Role: mygo.RoleClose},
+			},
+		},
+		{Role: mygo.RoleEditMenu},
+		{
+			Label: "View",
+			Submenu: []*mygo.MenuItem{
+				{
+					Label: tr.Edit,
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						onUI(func() {
+							if state.HasImage() {
+								state.ToggleQuickEdit()
+							}
+						})
+					},
+				},
+				{
+					Label: tr.InspectorTitle,
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						onUI(func() {
+							if state.HasImage() {
+								state.ToggleSidebar()
+							}
+						})
+					},
+				},
+				{
+					Label: tr.MenuGallery,
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						onUI(func() {
+							if state.Playlist.Len() > 1 {
+								state.GalleryOpen = !state.GalleryOpen
+							}
+						})
+					},
+				},
+				{
+					Label: tr.OpenViewPureCanvas,
+					Click: func(*mygo.MenuItem, *mygo.Window) {
+						onUI(func() {
+							if state.HasImage() {
+								state.PureCanvas = !state.PureCanvas
+							}
+						})
+					},
+				},
+				{Type: mygo.MenuItemSeparator},
+				{Role: mygo.RoleToggleFullScreen},
+			},
+		},
+		{Role: mygo.RoleWindowMenu},
+	}))
 }
 
 func (h *mygoHost) SetWindowBackdrop(mode app.WindowBackdrop) {
@@ -806,13 +935,15 @@ func main() {
 		state.OSLangTags = mygo.App.PreferredLanguages()
 		state.ApplySettings()
 
-		// Initialize with VibrancyMica so Windows 11 creates the window with DirectComposition (noRedirect)
-		// and supports live toggling between System Mica and opaque Studio Matte / Ambient Glow.
+		// Platform-adaptive window chrome & backdrop:
+		//   - macOS: native inset traffic lights centered on the 52px top bar centerline + UnderWindow vibrancy
+		//   - Windows: hidden title bar with custom Snap-Layouts buttons + DirectComposition Mica
+		//   - Linux: hidden title bar respecting native desktop CSD layout via c.TitleBar()
 		initTitle := "aicsiy — All I Can See Is You"
 		if cur := state.Playlist.Current(); cur != "" {
 			initTitle = "aicsiy — " + filepath.Base(cur)
 		}
-		win := mygo.NewWindow(mygo.WindowOptions{
+		winOpts := mygo.WindowOptions{
 			Title:             initTitle,
 			Width:             1280,
 			Height:            820,
@@ -820,10 +951,23 @@ func main() {
 			MinHeight:         460,
 			StateKey:          "aicsiy-main",
 			TitleBarStyle:     mygo.TitleBarHidden,
+			TitleBarHeight:    44,
 			HideWindowButtons: true,
 			Vibrancy:          mygo.VibrancyMica,
 			Content:           ui.View(rootUI.View),
-		})
+		}
+		switch runtime.GOOS {
+		case "darwin":
+			winOpts.TitleBarStyle = mygo.TitleBarHiddenInset
+			winOpts.HideWindowButtons = false
+			winOpts.TrafficLightPosition = &mygo.Point{X: 16, Y: 16}
+			winOpts.Vibrancy = mygo.VibrancyUnderWindow
+		case "linux":
+			winOpts.HideWindowButtons = false
+			winOpts.Vibrancy = mygo.VibrancyNone
+		}
+		installMacOSMenuBar(state, host)
+		win := mygo.NewWindow(winOpts)
 		pendingMu.Lock()
 		host.setWindow(win)
 		initial := append([]string(nil), pendingPaths...)

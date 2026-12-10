@@ -180,8 +180,8 @@ func TestSettingsSegmentedBarSlidingThumbAnimation(t *testing.T) {
 	st := app.NewState(&fakeHost{})
 	st.Lang = i18n.LangZH
 	st.BgStyle = app.BgDarkroom
-	st.Settings.ReduceTransparency = false
-	st.Settings.GlassPreset = app.GlassClear
+	st.Settings.ShowAlphaGrid = true
+	st.Settings.AlphaGridLight = false
 	st.SettingsOpen = true
 	st.SettingsCat = app.SettingsAppearance
 	uiApp := NewAppUI(st)
@@ -193,10 +193,10 @@ func TestSettingsSegmentedBarSlidingThumbAnimation(t *testing.T) {
 	}
 
 	tr := uiApp.tr()
-	clearRect, ok1 := tt.Find(tr.GlassClearOpt)
-	frostRect, ok2 := tt.Find(tr.GlassFrostedOpt)
+	darkRect, ok1 := tt.Find(tr.AlphaToneDark)
+	lightRect, ok2 := tt.Find(tr.AlphaToneLight)
 	if !ok1 || !ok2 {
-		t.Fatalf("missing segmented options: clear=%v frost=%v", ok1, ok2)
+		t.Fatalf("missing segmented options: dark=%v light=%v", ok1, ok2)
 	}
 
 	// Sample the clear top strip of each segment (above text glyphs) so we measure the thumb surface cleanly.
@@ -204,44 +204,44 @@ func TestSettingsSegmentedBarSlidingThumbAnimation(t *testing.T) {
 		return meanRectLuma(img, int(r.X+10), int(r.Y+2), int(r.X+r.W-10), int(r.Y+6))
 	}
 	sampleMidGap := func(img *image.RGBA) float64 {
-		midX := int((clearRect.X + clearRect.W + frostRect.X) * 0.5)
-		return meanRectLuma(img, midX-6, int(clearRect.Y+2), midX+6, int(clearRect.Y+6))
+		midX := int((darkRect.X + darkRect.W + lightRect.X) * 0.5)
+		return meanRectLuma(img, midX-6, int(darkRect.Y+2), midX+6, int(darkRect.Y+6))
 	}
 
 	beforeImg := tt.Image()
-	lBeforeClear := sampleThumbTop(beforeImg, clearRect)
-	lBeforeFrost := sampleThumbTop(beforeImg, frostRect)
-	if lBeforeClear <= lBeforeFrost+8 {
-		t.Fatalf("expected Clear segment thumb brighter before click: clear=%.1f frost=%.1f", lBeforeClear, lBeforeFrost)
+	lBeforeDark := sampleThumbTop(beforeImg, darkRect)
+	lBeforeLight := sampleThumbTop(beforeImg, lightRect)
+	if lBeforeDark <= lBeforeLight+8 {
+		t.Fatalf("expected Dark segment thumb brighter before click: dark=%.1f light=%.1f", lBeforeDark, lBeforeLight)
 	}
 
-	// Click Frosted -> sliding thumb starts gliding smoothly across the center gap.
-	if err := tt.Click(tr.GlassFrostedOpt); err != nil {
-		t.Fatalf("click %q: %v", tr.GlassFrostedOpt, err)
+	// Click Light -> sliding thumb starts gliding smoothly across the center gap.
+	if err := tt.Click(tr.AlphaToneLight); err != nil {
+		t.Fatalf("click %q: %v", tr.AlphaToneLight, err)
 	}
-	if st.Settings.GlassPreset != app.GlassFrosted {
-		t.Fatalf("expected GlassFrosted after click, got %v", st.Settings.GlassPreset)
+	if !st.Settings.AlphaGridLight {
+		t.Fatalf("expected AlphaGridLight=true after click")
 	}
 	tt.Frame()
 	tt.Advance(45 * time.Millisecond)
 	tt.Frame()
 	midImg := tt.Image()
 	lMidGap := sampleMidGap(midImg)
-	lMidFrost := sampleThumbTop(midImg, frostRect)
+	lMidLight := sampleThumbTop(midImg, lightRect)
 
 	tt.Advance(320 * time.Millisecond)
 	tt.Frame()
 	afterImg := tt.Image()
-	lAfterClear := sampleThumbTop(afterImg, clearRect)
-	lAfterFrost := sampleThumbTop(afterImg, frostRect)
+	lAfterDark := sampleThumbTop(afterImg, darkRect)
+	lAfterLight := sampleThumbTop(afterImg, lightRect)
 	lAfterGap := sampleMidGap(afterImg)
 
-	if lAfterFrost <= lAfterClear+8 {
-		t.Fatalf("expected Frosted segment thumb brighter after settling: clear=%.1f frost=%.1f", lAfterClear, lAfterFrost)
+	if lAfterLight <= lAfterDark+8 {
+		t.Fatalf("expected Light segment thumb brighter after settling: dark=%.1f light=%.1f", lAfterDark, lAfterLight)
 	}
 	if lMidGap <= lAfterGap+3 {
-		t.Fatalf("expected sliding thumb to illuminate center gap mid-flight (45ms): midGap=%.1f settledGap=%.1f midFrost=%.1f",
-			lMidGap, lAfterGap, lMidFrost)
+		t.Fatalf("expected sliding thumb to illuminate center gap mid-flight (45ms): midGap=%.1f settledGap=%.1f midLight=%.1f",
+			lMidGap, lAfterGap, lMidLight)
 	}
 }
 
@@ -481,7 +481,7 @@ func TestSettingsSixCategoriesAndCleanGrouping(t *testing.T) {
 				{
 					app.SettingsAppearance,
 					tr.CatAppearance,
-					[]string{tr.SetSecBackdrop, tr.BgMica, tr.BgAmbient, tr.BgDarkroom, tr.SetGlassTitle, tr.GlassClearOpt, tr.GlassFrostedOpt, tr.SetSecAlphaBg, tr.SetAlphaGridTitle, tr.SetAlphaGridToneTitle, tr.AlphaToneDark, tr.AlphaToneLight, tr.SetSecAccessibility, tr.SetReduceTransTitle, tr.SetIncContrastTitle},
+					[]string{tr.SetSecBackdrop, tr.BgMica, tr.BgAmbient, tr.BgDarkroom, tr.SetSecAccent, tr.AccentOptSystem, tr.AccentOptCustom, tr.SetGlassTitle, tr.SetGlassTintSlider, tr.SetSecAlphaBg, tr.SetAlphaGridTitle, tr.SetAlphaGridToneTitle, tr.AlphaToneDark, tr.AlphaToneLight, tr.SetSecAccessibility, tr.SetReduceTransTitle, tr.SetIncContrastTitle},
 				},
 				{
 					app.SettingsViewing,

@@ -447,11 +447,12 @@ func (a *AppUI) drawInBoundsAlphaGrid(p *myui.Painter, dst myui.Rect) {
 // buildStage renders the darkroom stage (respecting Safe Stage Inset in Fit mode and full-bleed
 // refraction roaming in Zoom > Fit mode), welcome drop zone, floating annotation bar, filmstrip,
 // corner minimap, and bottom navigation / Quick Edit dial dock.
-func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH float32, insets app.SafeInsets, topHovered, chromeHovered, roaming bool) {
+func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH float32, insets app.SafeInsets, topHovered, chromeHovered bool) {
 	st := a.State
 	st.StageW = stageW
 	st.StageH = stageH
 	insets = st.ActiveInsets()
+	roaming := false
 
 	entryState, asset, loadErr := st.CurrentAsset()
 	if asset != nil {
@@ -545,17 +546,10 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 		// 1. Canvas surface (+ corner minimap when zoomed)
 		minimapHovered := a.buildCanvasSurface(c, stageW, stageH, imgW, imgH, insets, entryState, asset, loadErr, roaming)
 
-		// 2. Top floating chrome (unified filename+gallery pill + action pill + drag strip)
-		var topPillHovered bool
-		topHovered, topPillHovered = a.buildTopBar(c, stageW, imgW, imgH, insets)
-
-		// 2b. Slideshow HUD (top-center)
+		// 2. Slideshow HUD (top-center below 44px top bar)
 		slideshowHovered := a.buildSlideshowHUD(c, stageW)
 
-		// 3. Bottom floating folder thumbnail filmstrip (when >1 image in Inspect mode and ShowFilmstrip enabled)
-		filmstripHovered := a.buildFilmstrip(c, stageW, imgW, imgH, insets)
-
-		// 4. Bottom dock (Inspect slim pill + horizontal sibling anim/page micro-capsule, Quick Edit dock, Annotate dock, or Pure Canvas exit)
+		// 3. Unified docked bottom deck (optional 54px filmstrip band + 40/48px bottom console, or Pure Canvas exit)
 		pureBottomHot := false
 		if st.PureCanvas {
 			if px, py, ok := stage.PointerPosition(); ok {
@@ -568,7 +562,7 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 			}
 		}
 		dockHovered := a.buildBottomDock(c, stageW, stageH, imgW, imgH, insets, asset, pureBottomHot)
-		chromeHovered = topPillHovered || slideshowHovered || filmstripHovered || dockHovered || minimapHovered
+		chromeHovered = slideshowHovered || dockHovered || minimapHovered
 	})
 
 	// 6. Right-click Liquid Glass Context Menu anchored anywhere on the stage
@@ -583,7 +577,7 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 		a.stage.drawnFrames++
 	}
 
-	return imgW, imgH, insets, topHovered, chromeHovered, roaming
+	return imgW, imgH, insets, topHovered, chromeHovered
 }
 
 func (a *AppUI) buildCanvasSurface(
@@ -648,7 +642,7 @@ func (a *AppUI) buildCanvasSurface(
 			openBtn := myui.Box(c.Key("err-open-btn")).
 				Margin(8, 0, 0, 0).Height(34).Padding(0, 16).Center().
 				Cursor(myui.CursorPointer)
-			a.styleStagePill(openBtn, 17, false, openBtn.Hovered(), false)
+			StyleSubtleBtn(openBtn, RadiusInput, false, openBtn.Hovered())
 			openBtn.Children(func() {
 				myui.Text(c, tr.ChooseAnother).FontSize(12.5).TextColor(ColorTextPrimary)
 			})
@@ -995,153 +989,110 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 	tr := a.tr()
 
 	compact := st.StageW < 520
-	pillH := float32(42) // shared diameter for both the hero capsule and the 2 circular icon buttons
-	outerPad := float32(6)
-	innerGap := float32(6)
-	heroMinW := float32(180)
-	heroPadX := float32(28)
-	heroIco := float32(18)
-	heroFont := float32(14.5)
-	circleIco := float32(17)
+	btnH := float32(36)
+	reduceTrans := a.effectiveReduceTransparency()
+	incContrast := a.effectiveIncreaseContrast()
 
-	if compact {
-		pillH = 36
-		outerPad = 5
-		innerGap = 5
-		heroMinW = 136
-		heroPadX = 20
-		heroIco = 16
-		heroFont = 13.5
-		circleIco = 15
-	}
-
-	barH := pillH + outerPad*2
-	barRadius := barH * 0.5
-	pillRadius := pillH * 0.5
-	useTextShadow := !st.Settings.ReduceTransparency
-
-	// Asymmetric Centered Nested-Capsule Welcome Bar:
-	// [       🖼 打开图片       ]  ( 📁 )  ( 📋 )
+	// Calm Studio Darkroom Welcome Composition (below 44px unified top bar):
+	// centered brand mark + wordmark + clean horizontal action row + quiet drop/shortcut hints.
 	empty := myui.Column(c.Key("empty-darkroom")).
-		Fill().Center().Padding(44, 24, 32, 24).
+		Fill().Center().Padding(44, 24, 24, 24).Gap(18).
 		DragWindow()
 
 	empty.Children(func() {
-		bar := myui.Row(c.Key("welcome-glass-actions")).
-			Height(barH).
-			Padding(outerPad).
-			Gap(innerGap).
-			AlignItems(myui.Center).
-			Justify(myui.Center).
-			Transition(myui.ElementTransition{
-				Duration: 150 * time.Millisecond,
-				Enter:    &myui.Motion{Y: 8},
-			})
-		a.styleStagePill(bar, barRadius, false, false, false)
-		if !st.Settings.ReduceTransparency && (st.BgStyle == app.BgAmbient || st.BgStyle == app.BgDarkroom) {
-			bar.Shadow(0, 10, 32, 0, myui.RGBA(0, 0, 0, 0.22))
+		if ico := getBrandIconBitmap(); ico != nil {
+			myui.Image(c, ico).Size(44, 44).Radius(10).Shrink(0)
 		}
 
+		bar := myui.Row(c.Key("welcome-glass-actions")).
+			Gap(8).AlignItems(myui.Center).Justify(myui.Center).Wrap()
+
 		bar.Children(func() {
-			// 1. Primary Hero Nested Capsule: 打开图片
+			// Primary Accent CTA: 打开图片
 			hero := myui.Row(c.Key("welcome-open-btn")).
-				Height(pillH).
-				MinWidth(heroMinW).
-				Padding(0, heroPadX).
-				Gap(9).
-				AlignItems(myui.Center).
-				Justify(myui.Center).
-				Shrink(0).
-				Radius(pillRadius).
-				Transition(myui.ElementTransition{Duration: 120 * time.Millisecond, Colors: true}).
+				Height(btnH).Padding(0, 18).Gap(8).
+				AlignItems(myui.Center).Justify(myui.Center).Shrink(0).
+				Radius(RadiusControl).
+				Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
 				Cursor(myui.CursorPointer).
 				Tooltip(a.tipSC(tr.OpenImageAction+" ("+cmdKeySymbol()+"O)", app.ShortcutOpenImage)).
 				Label(tr.WelcomeOpenBtn)
 
 			heroHov := hero.Hovered()
-			heroBg := myui.RGBA(56, 189, 248, 0.18)
-			heroBorderAlpha := float32(0.28)
+			heroBg := ColorAccentSoft
+			heroBorderCol := ColorAccentBorder
 			heroIcoCol := ColorAccentBright
 			heroTxtCol := ColorTextPrimary
-			if st.Settings.ReduceTransparency {
-				heroBg = myui.Hex("#1A3548")
-				heroBorderAlpha = 0.42
+			if reduceTrans {
+				heroBg = ColorAccentSolidBg
 			}
 			if heroHov {
-				if st.Settings.ReduceTransparency {
-					heroBg = myui.Hex("#224861")
+				if reduceTrans {
+					heroBg = ColorAccentSolidHover
 				} else {
-					heroBg = myui.RGBA(56, 189, 248, 0.26)
+					heroBg = ColorAccentHover
 				}
-				heroBorderAlpha = 0.48
-				heroIcoCol = myui.Hex("#E0F2FE")
+				heroBorderCol = ColorAccentBorderStrong
+				heroIcoCol = myui.Hex("#FFFFFF")
 				heroTxtCol = myui.Hex("#FFFFFF")
 			}
-			if st.Settings.IncreaseContrast {
-				heroBorderAlpha += 0.24
+			if incContrast {
+				heroBorderCol = ColorAccentBright
 			}
-			hero.Background(heroBg).Border(1, myui.RGBA(125, 211, 252, heroBorderAlpha))
+			hero.Background(heroBg).Border(1, heroBorderCol)
 			hero.Children(func() {
-				myui.Icon(c, IconImageFrame).Size(heroIco, heroIco).TextColor(heroIcoCol).Shrink(0)
-				txt := myui.Text(c, tr.WelcomeOpenBtn).
-					FontSize(heroFont).
-					FontWeight(600).
-					TextColor(heroTxtCol).
-					NoWrap().
-					Shrink(0)
-				if useTextShadow {
-					txt.TextShadow(0, 1, 5, myui.RGBA(0, 0, 0, 0.34))
-				}
+				myui.Icon(c, IconImageFrame).Size(15, 15).TextColor(heroIcoCol).Shrink(0)
+				myui.Text(c, tr.WelcomeOpenBtn).FontSize(13).FontWeight(600).TextColor(heroTxtCol).NoWrap().Shrink(0)
 			})
 			if hero.Clicked() {
 				a.openFilePicker()
 			}
 
-			// 2. Secondary Circular Nested Capsules (icon-only, exact same diameter pillH)
-			circleBtn := func(key string, ico *myui.SVG, label, tip string, onClick func()) {
-				btn := myui.Box(c.Key(key)).
-					Size(pillH, pillH).
-					Center().
-					Shrink(0).
-					Radius(pillRadius).
-					Transition(myui.ElementTransition{Duration: 120 * time.Millisecond, Colors: true}).
+			// Secondary Studio Buttons: 打开文件夹 & 粘贴
+			secBtn := func(key string, ico *myui.SVG, label, tip string, onClick func()) {
+				btn := myui.Row(c.Key(key)).
+					Height(btnH).Padding(0, 14).Gap(7).
+					AlignItems(myui.Center).Justify(myui.Center).Shrink(0).
+					Radius(RadiusControl).
+					Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
 					Cursor(myui.CursorPointer).
-					Tooltip(tip).
-					Label(label)
-
-				hov := btn.Hovered()
-				bg := myui.RGBA(255, 255, 255, 0.075)
-				if st.Settings.ReduceTransparency {
-					bg = myui.Hex("#2A2A2E")
+					Tooltip(tip).Label(label)
+				if compact {
+					btn.Width(btnH).Padding(0).Gap(0)
 				}
-				icoCol := ColorTextSecondary
-				if st.Settings.IncreaseContrast {
-					btn.Border(1, myui.RGBA(255, 255, 255, 0.28))
-					icoCol = ColorTextPrimary
+				hov := btn.Hovered()
+				bg := ColorControlFillBg
+				borderCol := ColorMatteBorder
+				if reduceTrans {
+					bg = myui.Hex("#222226")
 				}
 				if hov {
-					if st.Settings.ReduceTransparency {
-						bg = myui.Hex("#35353A")
-					} else {
-						bg = myui.RGBA(255, 255, 255, 0.15)
-					}
-					icoCol = ColorAccentBright
+					bg = ColorChromeHoverBg
+					borderCol = myui.RGBA(255, 255, 255, 0.16)
 				}
-				btn.Background(bg)
-
+				if incContrast {
+					borderCol = myui.RGBA(255, 255, 255, 0.28)
+				}
+				btn.Background(bg).Border(1, borderCol)
+				icoCol := ColorTextSecondary
+				if hov {
+					icoCol = ColorTextPrimary
+				}
 				btn.Children(func() {
-					myui.Icon(c, ico).Size(circleIco, circleIco).TextColor(icoCol).Shrink(0)
+					myui.Icon(c, ico).Size(14.5, 14.5).TextColor(icoCol).Shrink(0)
+					if !compact {
+						myui.Text(c, label).FontSize(12.5).FontWeight(500).TextColor(icoCol).NoWrap().Shrink(0)
+					}
 				})
-
 				if btn.Clicked() && onClick != nil {
 					onClick()
 				}
 			}
 
-			circleBtn("welcome-folder-btn", IconFolder, tr.OpenFolderBtn, tr.OpenFolderBtn, func() {
+			secBtn("welcome-folder-btn", IconFolder, tr.OpenFolderBtn, tr.OpenFolderBtn, func() {
 				a.openFolderPicker()
 			})
-			circleBtn("welcome-paste-btn", IconPaste, tr.PasteBtn, a.tipSC(tr.PasteTip, app.ShortcutPasteImage), func() {
+			secBtn("welcome-paste-btn", IconPaste, tr.PasteBtn, a.tipSC(tr.PasteTip, app.ShortcutPasteImage), func() {
 				a.pasteFromClipboard(c)
 			})
 		})
