@@ -10,6 +10,18 @@ import (
 	"time"
 )
 
+func BenchmarkInspectorPalette(b *testing.B) {
+	src := image.NewNRGBA(image.Rect(0, 0, 128, 96))
+	for y := range 96 {
+		for x := range 128 {
+			src.SetNRGBA(x, y, color.NRGBA{uint8(x * 2), uint8(y * 2), uint8(x + y), 255})
+		}
+	}
+	for b.Loop() {
+		ExtractPalette(src, 5)
+	}
+}
+
 func TestExtractPaletteFiveDistinctColors(t *testing.T) {
 	// Create a 100x50 image with 5 clean vertical color bands echoing Blueprint Fig. 1.
 	bands := []color.NRGBA{

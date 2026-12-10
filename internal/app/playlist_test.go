@@ -32,6 +32,46 @@ func TestNaturalLess(t *testing.T) {
 	}
 }
 
+func BenchmarkGalleryFilter(b *testing.B) {
+	p := NewPlaylist()
+	for i := range 10000 {
+		p.files = append(p.files, fmt.Sprintf("photos/IMG_%05d_旅行.JPG", i))
+	}
+	for _, query := range []string{"", "im78旅"} {
+		b.Run(fmt.Sprintf("query=%s", query), func(b *testing.B) {
+			for b.Loop() {
+				p.filterCache = nil // time the first frame after the query changes
+				p.Filter(query)
+			}
+		})
+	}
+}
+
+func TestPlaylistDistinctCaseOnDisk(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "A.png"), filepath.Join(dir, "a.png")
+	if err := os.WriteFile(a, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(b); err == nil {
+		t.Skip("filesystem aliases these names")
+	}
+	if err := os.WriteFile(b, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := NewPlaylist()
+	if p.OpenList([]string{a, b}) == "" || p.Len() != 2 {
+		t.Fatal("case-distinct files merged")
+	}
+	if _, err := p.Open(a); err != nil || p.Current() != a {
+		t.Fatalf("opening %q selected %q: %v", a, p.Current(), err)
+	}
+	p.RemovePath(b)
+	if p.Current() != a || p.Len() != 1 {
+		t.Fatal("removed the wrong directory entry")
+	}
+}
+
 func TestPlaylistOpenAndNavigation(t *testing.T) {
 	dir := t.TempDir()
 	names := []string{"shot10.png", "shot2.jpg", "shot1.webp", "notes.txt", "raw01.cr3"}

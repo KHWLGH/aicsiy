@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1078,8 +1079,12 @@ func TestAsyncWallpaperAndRenderSafeSRGBPNG(t *testing.T) {
 
 	// Verify F5 refreshFolderAndCurrent runs without blocking on ShellExtras host
 	uiApp.refreshFolderAndCurrent(nil)
+}
 
-	// Verify RegisterFileAssociations runs off the UI thread with busy guard on ShellExtras host
+func TestAsyncWindowsAssociationRegistration(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows file association settings")
+	}
 	regStarted := make(chan struct{}, 1)
 	regRelease := make(chan struct{})
 	assocHost := &asyncAssocHost{

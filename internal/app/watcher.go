@@ -3,9 +3,10 @@ package app
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
+
+	"aicsiy/internal/platform"
 )
 
 // DirWatcher performs zero-handle-locking periodic directory and active-file stat checks
@@ -71,7 +72,7 @@ func (w *DirWatcher) SuppressPath(path string, dur time.Duration) {
 	if w == nil || path == "" {
 		return
 	}
-	key := strings.ToLower(filepath.Clean(path))
+	key := platform.PathKey(filepath.Clean(path))
 	until := time.Now().Add(dur)
 	w.mu.Lock()
 	if w.suppressed == nil {
@@ -90,7 +91,7 @@ func (w *DirWatcher) isSuppressedLocked(path string, now time.Time) bool {
 			delete(w.suppressed, k)
 		}
 	}
-	key := strings.ToLower(filepath.Clean(path))
+	key := platform.PathKey(filepath.Clean(path))
 	exp, ok := w.suppressed[key]
 	return ok && now.Before(exp)
 }

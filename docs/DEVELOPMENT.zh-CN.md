@@ -2,13 +2,13 @@
 
 # 技术架构与开发指南
 
-**aicsiy** 全程采用 **纯 Go（`CGO_ENABLED=0`）** 构建——无需 GCC、MinGW、MSVC、CMake 或 WebView2 运行时——在 Windows x64 下产物为单一 **`15.10 MiB`（`15,836,160 字节`）** 原生 GPU 可执行文件。
+**aicsiy** 全程采用 **纯 Go（`CGO_ENABLED=0`）** 构建——无需 GCC、MinGW、MSVC、CMake 或 WebView2 运行时——在 Windows x64 下产物为单一 **`16.40 MiB`（`17,199,616 字节`）** 原生 GPU 可执行文件。
 
 ## 技术栈
 
 | 架构分层 | 核心技术 / 依赖 | 在 `aicsiy` 中的职责 |
 | :--- | :--- | :--- |
-| **核心语言** | `Go 1.27+`（`CGO_ENABLED=0`） | 单文件 **15.1 MiB** 静态编译、高并发无锁调度与低停顿 GC（`GOGC=200`, `GOMEMLIMIT=1.5GiB`）。 |
+| **核心语言** | `Go 1.27+`（`CGO_ENABLED=0`） | 单文件 **16.4 MiB** 静态编译、高并发无锁调度与低停顿 GC（`GOGC=200`, `GOMEMLIMIT=1.5GiB`）。 |
 | **原生 GPU UI** | [`egoist/mygo`](https://github.com/egoist/mygo)、`go-text/typesetting` | 即时模式原生 GPU 引擎、多实例窗口、HiDPI 中英文排版与系统文件对话框。 |
 | **着色器与图形** | 6 套预编译 `Kage` 着色器、`D3D11` / `Metal` / `OpenGL` | `present`、`hdr_present`、`grade`、`stagePillGlass`、`dialFig2` 与 `alphaGrid`。 |
 | **系统级桥接** | `ebitengine/purego`、Win32 `DWM` / `WIC` COM | 系统云母、常驻 WIC SIMD 解码、全尺寸 RAW、OLE 拖出、`StrCmpLogicalW`、打印与 JumpList。 |
@@ -68,7 +68,7 @@ aicsiy/
 | **`dialFig2`** | `internal/ui` | 弧形玻璃透镜折射、轻微色散与焦散着色器，驱动水平校直与透视拨盘 |
 | **`alphaGrid`** | `internal/ui` | 分辨率无关的深/浅色透明背景棋盘格着色器 |
 
-同时，[`patches/mygo-hdr.patch`](../patches/mygo-hdr.patch) 与 [`scripts/patch_mygo.go`](../scripts/patch_mygo.go) 将 `mygo` 内核 D3D11 DXBC 字节码实施 DEFLATE 压缩；结合选择性 `-gcflags="all=-l"`（对解码/调色/渲染热点包保持内联）及 `-ldflags="-s -w -H=windowsgui -buildid= -funcalign=1 -X github.com/egoist/mygo.production=1"`，[`scripts/build.ps1`](../scripts/build.ps1) 稳定产出 **`15.10 MiB`（`15,836,160 字节`）** 单一二进制文件。
+Windows 构建使用 DEFLATE 压缩的 D3D11 字节码和预编译 HLSL。各平台均启用 Go 的标准内联优化。发布脚本在替换目标文件前检查其大小，上限为 31,457,280 字节。[完整基准与像素对比](PERFORMANCE.zh-CN.md)
 
 ## 性能设计与零 CGO Windows 集成
 
@@ -97,12 +97,11 @@ $env:CGO_ENABLED = "0"
 go run -modfile build/go.hdr.mod -tags aicsiy_precompiled_shaders ./cmd/aicsiy "testdata\samples\01_polar_lights_5k.jpg"
 ```
 
-标准零补丁直编与跨平台构建：
+在 PowerShell 7 中用同一个脚本交叉编译。Linux 使用桌面的 GTK 3 和 OpenGL，macOS 使用 Metal。Windows 使用 D3D11、WIC 和系统 RAW 编解码器。macOS 和 Linux 使用相机嵌入的 RAW 预览。
 
-```bash
-CGO_ENABLED=0 go build -trimpath -tags "mygo_nowebview,mygo_noinspector,mygo_nodownload" -ldflags="-s -w -H=windowsgui" -o build/aicsiy.exe ./cmd/aicsiy
-GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -tags "mygo_noinspector,mygo_nodownload" -ldflags="-s -w" -o build/aicsiy-darwin-arm64 ./cmd/aicsiy
-GOOS=linux  GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -tags "mygo_noinspector,mygo_nodownload" -ldflags="-s -w" -o build/aicsiy-linux-amd64  ./cmd/aicsiy
+```powershell
+pwsh -File scripts/build.ps1 -TargetOS darwin -TargetArch arm64
+pwsh -File scripts/build.ps1 -TargetOS linux -TargetArch amd64
 ```
 
 ### 静态检查与自动化测试（同步 [CI](../.github/workflows/ci.yml)）

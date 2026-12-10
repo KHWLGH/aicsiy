@@ -59,9 +59,8 @@ func MakePreview(src image.Image, maxSide int) *image.NRGBA {
 	if rgba, ok := src.(*image.RGBA); ok {
 		nSamples := uint32(k * k)
 		opaqueTarget := 255 * nSamples
-		colOffs := make([]int, dw*k)
 		for i, sx := range cols {
-			colOffs[i] = (sx - rgba.Rect.Min.X) * 4
+			cols[i] = (sx - rgba.Rect.Min.X) * 4
 		}
 		processRows := func(y0, y1 int) {
 			var rows [4]int
@@ -74,7 +73,7 @@ func MakePreview(src image.Image, maxSide int) *image.NRGBA {
 				dRow := dst.Pix[oy*dst.Stride : oy*dst.Stride+dw*4]
 				for ox := 0; ox < dw; ox++ {
 					var sr, sg, sb, sa uint32
-					cSlice := colOffs[ox*k : ox*k+k]
+					cSlice := cols[ox*k : ox*k+k]
 					for j := 0; j < k; j++ {
 						rBase := rows[j]
 						for _, coff := range cSlice {
@@ -126,38 +125,49 @@ func MakePreview(src image.Image, maxSide int) *image.NRGBA {
 	}
 
 	sample := previewSampler(src)
-	rows := make([]int, k)
-	for oy := 0; oy < dh; oy++ {
-		for j := 0; j < k; j++ {
-			y := int((float64(oy) + (float64(j)+0.5)/float64(k)) * fy)
-			rows[j] = b.Min.Y + min(y, sh-1)
-		}
-		dRow := dst.Pix[oy*dst.Stride:]
-		for ox := 0; ox < dw; ox++ {
-			var r, g, bl, a float64
-			for _, sy := range rows {
-				for _, sx := range cols[ox*k : ox*k+k] {
-					pr, pg, pb, pa := sample(sx, sy)
-					r += pr
-					g += pg
-					bl += pb
-					a += pa
+	processRows := func(y0, y1 int) {
+		var rows [4]int
+		for oy := y0; oy < y1; oy++ {
+			for j := 0; j < k; j++ {
+				y := int((float64(oy) + (float64(j)+0.5)/float64(k)) * fy)
+				rows[j] = b.Min.Y + min(y, sh-1)
+			}
+			dRow := dst.Pix[oy*dst.Stride:]
+			for ox := 0; ox < dw; ox++ {
+				var r, g, bl, a float64
+				for _, sy := range rows[:k] {
+					for _, sx := range cols[ox*k : ox*k+k] {
+						pr, pg, pb, pa := sample(sx, sy)
+						r += pr
+						g += pg
+						bl += pb
+						a += pa
+					}
 				}
+				a *= inv
+				o := ox * 4
+				if a <= 0 {
+					dRow[o+0], dRow[o+1], dRow[o+2], dRow[o+3] = 0, 0, 0, 0
+					continue
+				}
+				// Un-premultiply the averaged color back to straight NRGBA.
+				s := inv / a
+				dRow[o+0] = to8(r * s)
+				dRow[o+1] = to8(g * s)
+				dRow[o+2] = to8(bl * s)
+				dRow[o+3] = to8(a)
 			}
-			a *= inv
-			o := ox * 4
-			if a <= 0 {
-				dRow[o+0], dRow[o+1], dRow[o+2], dRow[o+3] = 0, 0, 0, 0
-				continue
-			}
-			// Un-premultiply the averaged color back to straight NRGBA.
-			s := inv / a
-			dRow[o+0] = to8(r * s)
-			dRow[o+1] = to8(g * s)
-			dRow[o+2] = to8(bl * s)
-			dRow[o+3] = to8(a)
 		}
 	}
+	// Library pixel buffers support concurrent reads. Keep arbitrary Image.At implementations serial.
+	switch src.(type) {
+	case *image.YCbCr, *image.NYCbCrA, *image.Gray, *image.CMYK:
+		if dw*dh >= 32768 {
+			runRowsRange(dh, processRows)
+			return dst
+		}
+	}
+	processRows(0, dh)
 	return dst
 }
 

@@ -238,7 +238,7 @@ func (s *State) StartWatcher() {
 		func(path string) {
 			if s.Host != nil {
 				s.Host.Update(func() {
-					if strings.EqualFold(s.Playlist.Current(), path) {
+					if platform.EqualPath(s.Playlist.Current(), path) {
 						s.ReloadCurrentFile()
 					}
 				})
@@ -360,7 +360,7 @@ func (s *State) StepPage(delta int) bool {
 				return
 			}
 			host.Update(func() {
-				if s.pageGen.Load() != gen || s.openGen.Load() != openGen || !strings.EqualFold(s.Playlist.Current(), cur) {
+				if s.pageGen.Load() != gen || s.openGen.Load() != openGen || !platform.EqualPath(s.Playlist.Current(), cur) {
 					nextAsset.Close()
 					return
 				}
@@ -391,13 +391,16 @@ func (s *State) RenameCurrent(newBaseName string) (string, error) {
 		name += filepath.Ext(cur)
 	}
 	dst := filepath.Join(filepath.Dir(cur), name)
-	if strings.EqualFold(dst, cur) && dst == cur {
+	if dst == cur {
 		return cur, nil
 	}
-	if !strings.EqualFold(dst, cur) {
-		if _, err := os.Stat(dst); err == nil {
+	if existing, err := os.Lstat(dst); err == nil {
+		source, err := os.Lstat(cur)
+		if err != nil || !strings.EqualFold(dst, cur) || !os.SameFile(source, existing) {
 			return "", fmt.Errorf("file already exists: %s", name)
 		}
+	} else if !os.IsNotExist(err) {
+		return "", err
 	}
 	if s.Watcher != nil {
 		s.Watcher.SuppressPath(cur, 2*time.Second)

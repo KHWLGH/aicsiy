@@ -361,6 +361,15 @@ func BenchmarkMakePreviewNRGBA(b *testing.B) {
 	}
 }
 
+func BenchmarkAnimationSnapshot(b *testing.B) {
+	src := image.NewNRGBA(image.Rect(0, 0, 1920, 1080))
+	_, _ = rand.New(rand.NewSource(5)).Read(src.Pix)
+	dst := image.NewRGBA(src.Rect)
+	for b.Loop() {
+		copyIntoRGBA(dst, src)
+	}
+}
+
 func BenchmarkFirstDrawable(b *testing.B) {
 	for _, name := range []string{"24_apple_iphone_se.dng", "21_canon_eos_r6.cr3", "13_hdr_carrots_aswf.exr", "01_polar_lights_5k.jpg"} {
 		b.Run(filepath.Ext(name), func(b *testing.B) {

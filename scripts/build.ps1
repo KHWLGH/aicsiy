@@ -1,27 +1,40 @@
-$ErrorActionPreference = "Stop"
-$env:CGO_ENABLED = "0"
+param(
+    [ValidateSet('windows','darwin','linux')][string]$TargetOS = (go env GOOS),
+    [ValidateSet('amd64','arm64')][string]$TargetArch = (go env GOARCH)
+)
 
-New-Item -ItemType Directory -Force -Path "build" | Out-Null
-
-$modFile = (go run ./scripts/patch_mygo.go).Trim()
-if ($LASTEXITCODE -ne 0 -or !$modFile) { exit 1 }
-
-go build `
-  -modfile $modFile `
-  -trimpath `
-  -buildvcs=false `
-  -tags "mygo_nowebview,mygo_noinspector,mygo_nodownload,aicsiy_precompiled_shaders" `
-  -gcflags="all=-l" `
-  -gcflags="aicsiy/internal/decoder=" `
-  -gcflags="aicsiy/internal/editor=" `
-  -gcflags="aicsiy/internal/radiance=" `
-  -gcflags="github.com/egoist/mygo/internal/scene=" `
-  -gcflags="github.com/egoist/mygo/internal/raster=" `
-  -gcflags="github.com/egoist/mygo/internal/gpu/...=" `
-  -ldflags="-s -w -H=windowsgui -buildid= -funcalign=1 -X github.com/egoist/mygo.production=1" `
-  -o "build/aicsiy.exe" `
-  ./cmd/aicsiy
-
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-$item = Get-Item "build/aicsiy.exe"
-Write-Host ("Built {0} ({1:N2} MB / {2:N0} bytes)" -f $item.FullName, ($item.Length / 1MB), $item.Length)
+$ErrorActionPreference = 'Stop'
+$oldOS, $oldArch, $oldCGO = $env:GOOS, $env:GOARCH, $env:CGO_ENABLED
+$stage = $null
+Push-Location (Split-Path -Parent $PSScriptRoot)
+try {
+    $env:CGO_ENABLED = '0'
+    New-Item -ItemType Directory -Force -Path build | Out-Null
+    $tags = 'mygo_nowebview,mygo_noinspector,mygo_nodownload'
+    $link = '-s -w -buildid= -X github.com/egoist/mygo.production=1'
+    $modArgs = @()
+    $name = "aicsiy-$TargetOS-$TargetArch"
+    if ($TargetOS -eq 'windows') {
+        $env:GOOS = go env GOHOSTOS
+        $env:GOARCH = go env GOHOSTARCH
+        $modFile = go run ./scripts/patch_mygo.go
+        if ($LASTEXITCODE -ne 0 -or !$modFile) { throw 'Unable to prepare Windows renderer' }
+        $modArgs = @('-modfile', $modFile.Trim())
+        $tags += ',aicsiy_precompiled_shaders'
+        $link += ' -H=windowsgui'
+        $name += '.exe'
+        if ($TargetArch -eq 'amd64') { $name = 'aicsiy.exe' }
+    }
+    $env:GOOS, $env:GOARCH = $TargetOS, $TargetArch
+    $stage = Join-Path 'build' ("{0}-$name" -f [guid]::NewGuid())
+    go build @modArgs -trimpath -buildvcs=false -tags $tags -ldflags $link -o $stage ./cmd/aicsiy
+    if ($LASTEXITCODE -ne 0) { throw "Build failed for $TargetOS/$TargetArch" }
+    $size = (Get-Item -LiteralPath $stage).Length
+    if ($size -gt 30MB) { throw "$name is $size bytes (limit 31457280)" }
+    Move-Item -LiteralPath $stage -Destination (Join-Path 'build' $name) -Force
+    Write-Host ('{0}  {1} bytes  {2:N2} MiB' -f $name, $size, ($size / 1MB))
+} finally {
+    if ($stage -and (Test-Path -LiteralPath $stage)) { Remove-Item -LiteralPath $stage }
+    $env:GOOS, $env:GOARCH, $env:CGO_ENABLED = $oldOS, $oldArch, $oldCGO
+    Pop-Location
+}

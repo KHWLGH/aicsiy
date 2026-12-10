@@ -51,7 +51,7 @@ func decodeRAW(ctx context.Context, path string, data []byte) (*Asset, error) {
 	if img, err := developBufferOrFile(ctx, path, data); err != nil {
 		return nil, err
 	} else if img != nil {
-		return assetFromImageColorManaged(path, FormatRAW, rawFormatLabel(path), int64(len(data)), img, nil, nil, 0, 0), nil
+		return nativeRAWAsset(path, int64(len(data)), img, data), nil
 	}
 	jpegBytes, err := ExtractRAWPreview(data, path)
 	if err != nil {
@@ -66,7 +66,7 @@ func decodeRAWFile(ctx context.Context, path string, fileSize int64) (*Asset, er
 		return nil, err
 	}
 	if img != nil {
-		return assetFromImageColorManaged(path, FormatRAW, rawFormatLabel(path), fileSize, img, nil, nil, 0, 0), nil
+		return nativeRAWAsset(path, fileSize, img, data), nil
 	}
 	if len(data) > 0 {
 		// Already read into memory during the single WIC attempt; extract embedded JPEG directly without re-reading disk.
@@ -111,6 +111,16 @@ func buildRAWAsset(path string, jpegBytes, rawData []byte, fileSize int64) (*Ass
 		rawOrient = readEXIFOrientation(rawData)
 	}
 	return buildRAWAssetWithOrient(path, jpegBytes, rawOrient, fileSize)
+}
+
+func nativeRAWAsset(path string, size int64, img image.Image, data []byte) *Asset {
+	a := assetFromImageColorManaged(path, FormatRAW, rawFormatLabel(path), size, img, nil, nil, 0, 0)
+	// Some system codecs expose the DNG's reduced IFD0 as their decoded frame.
+	if strings.EqualFold(filepath.Ext(path), ".dng") {
+		w, h := imgmeta.ReducedTIFFDimensions(data)
+		a.PreviewOnly = w > 0 && h > 0 && ((w == a.Width && h == a.Height) || (w == a.Height && h == a.Width))
+	}
+	return a
 }
 
 func buildRAWAssetWithOrient(path string, jpegBytes []byte, fallbackOrient int, fileSize int64) (*Asset, error) {
@@ -160,7 +170,7 @@ func decodeRAWSource(ctx context.Context, path string, data []byte) (image.Image
 // returns the already-read buffer so callers can fall back to embedded JPEG extraction without a
 // second disk read or a second WIC attempt.
 func developFileWithData(ctx context.Context, path string) (image.Image, []byte, error) {
-	if err := ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil || developRAW == nil {
 		return nil, nil, err
 	}
 	var data []byte
@@ -172,14 +182,11 @@ func developFileWithData(ctx context.Context, path string) (image.Image, []byte,
 		}
 	}
 	img, err := developBufferOrFile(ctx, path, data)
-	if err != nil || img != nil {
-		return img, nil, err
-	}
-	return nil, data, nil
+	return img, data, err
 }
 
 func developBufferOrFile(ctx context.Context, path string, data []byte) (image.Image, error) {
-	if err := ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil || developRAW == nil {
 		return nil, err
 	}
 	if len(data) == 0 && path != "" {

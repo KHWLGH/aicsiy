@@ -58,7 +58,7 @@
 
 ## 核心特性
 
-**aicsiy** 编译为单一 **~15.1 MiB** 纯 Go 原生可执行文件，零 Electron/WebView 开销，零外部运行库依赖。
+Windows x64 发布版为 **16.40 MiB**。Windows、macOS 和 Linux 的 amd64、arm64 构建均使用 `CGO_ENABLED=0`，每个可执行文件的上限为 **30 MiB**。[性能与视觉复测](docs/PERFORMANCE.zh-CN.md)
 
 - **零遮挡暗房看图**：支持 Windows 11 原生 `系统云母`、Oklab `氛围流光`、透明/磨砂液态玻璃、静止自动隐藏工具栏（`2.2s`）与全幅无边**纯画布（`Tab`）**。
 - **37 查看 · 11 导出格式**：RAW `<10ms` 秒开并升级全尺寸，覆盖 AVIF/HEIC/JXL、EXR、PSD、瓦片 SVG、流式动图 WebP/GIF/APNG，支持无损 `VP8L` WebP 与 16 位 HDR PNG；详见 [支持格式与 HDR 参考](docs/GUIDE.zh-CN.md#支持格式与-hdr)。
@@ -68,7 +68,7 @@
 
 ## 下载与安装
 
-前往 **[GitHub Releases](https://github.com/KHWLGH/aicsiy/releases/latest)** 下载 Windows 10/11 x64 最新构建 *(macOS 与 Linux 实验性版本可通过源码编译)*。
+前往 **[GitHub Releases](https://github.com/KHWLGH/aicsiy/releases/latest)** 下载 Windows 10/11 x64 最新构建。macOS 与 Linux 的构建命令见[开发指南](docs/DEVELOPMENT.zh-CN.md#环境要求与编译命令)。
 
 | 安装方式 | 发布包文件名 | 说明 |
 | :--- | :--- | :--- |
@@ -98,7 +98,7 @@
 需要 **Go 1.27+**（`CGO_ENABLED=0`），无需 GCC / MinGW / MSVC。完整编解码依赖、跨平台编译、着色器重建、无头 D3D11 截图与打包流程详见 **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)**。
 
 ```powershell
-# Windows 纯 Go 发行构建（~15.1 MiB，开启原生 FP16 HDR 与预编译着色器）
+# Windows 纯 Go 发行构建（~16.4 MiB，开启原生 FP16 HDR 与预编译着色器）
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 # 静态检查与全量测试

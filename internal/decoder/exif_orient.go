@@ -79,7 +79,14 @@ func orientToRGBA(img image.Image, o int) *image.RGBA {
 		dw, dh = h, w
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	return orientIntoRGBA(dst, img, o)
+}
 
+// dst is a zero-origin buffer sized for the oriented frame.
+func orientIntoRGBA(dst *image.RGBA, img image.Image, o int) *image.RGBA {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	dw, dh := dst.Rect.Dx(), dst.Rect.Dy()
 	workers := runtime.GOMAXPROCS(0)
 	if dw*dh < 262144 {
 		workers = 1

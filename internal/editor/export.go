@@ -528,17 +528,26 @@ func renderAlignedNRGBARows(dst, input *image.NRGBA, recipe Recipe, rotSteps int
 	hasSpatial := recipe.HasSpatialDetailEdits()
 	if !hasGrade && !hasSpatial {
 		step := stepX.X*4 + stepX.Y*input.Stride
-		for oy := y0; oy < y1; oy++ {
-			start := origin.Add(stepY.Mul(oy))
-			si := start.Y*input.Stride + start.X*4
-			row := dst.Pix[oy*dst.Stride:][:ow*4]
-			if step == 4 {
-				copy(row, input.Pix[si:si+len(row)])
-				continue
-			}
-			for di := 0; di < len(row); di += 4 {
-				copy(row[di:di+4], input.Pix[si:si+4])
-				si += step
+		block := ow
+		if stepX.Y != 0 {
+			// A quarter turn reads down source columns. Reuse cache lines across
+			// adjacent output rows before moving on to the next 32 source rows.
+			block = 32
+		}
+		for x := 0; x < ow; x += block {
+			end := min(x+block, ow)
+			for oy := y0; oy < y1; oy++ {
+				start := origin.Add(stepY.Mul(oy))
+				si := start.Y*input.Stride + start.X*4 + x*step
+				row := dst.Pix[oy*dst.Stride+x*4 : oy*dst.Stride+end*4]
+				if step == 4 {
+					copy(row, input.Pix[si:si+len(row)])
+					continue
+				}
+				for di := 0; di < len(row); di += 4 {
+					copy(row[di:di+4], input.Pix[si:si+4])
+					si += step
+				}
 			}
 		}
 		return
@@ -712,7 +721,10 @@ func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte,
 		if err != nil {
 			return nil, err
 		}
-		buf.Write(encoded)
+		if !meta.IsEmpty() {
+			encoded = InjectMetadata(encoded, ext, meta)
+		}
+		return encoded, nil
 	case ".tif", ".tiff":
 		if err := tiff.Encode(&buf, img, &tiff.Options{Compression: tiff.Deflate, Predictor: true}); err != nil {
 			return nil, err
@@ -796,7 +808,13 @@ func SaveCopyAtomic(srcPath, dstPath string, data []byte) (string, error) {
 	}
 	absSrc, _ := filepath.Abs(srcPath)
 	absDst, _ := filepath.Abs(dstPath)
-	if absSrc != "" && strings.EqualFold(absSrc, absDst) {
+	same := absSrc == absDst
+	if !same && strings.EqualFold(absSrc, absDst) {
+		src, srcErr := os.Stat(absSrc)
+		dst, dstErr := os.Stat(absDst)
+		same = srcErr == nil && dstErr == nil && os.SameFile(src, dst)
+	}
+	if absSrc != "" && same {
 		dstPath = SuggestCopyPathWithFormat(absDst, "")
 		absDst = dstPath
 	}
@@ -1091,6 +1109,18 @@ func sampleBilinearNRGBA(img *image.NRGBA, x, y float64) (r, g, b, a float64) {
 }
 
 func flattenForJPEG(src image.Image, matte color.RGBA) *image.RGBA {
+	// JPEG and BMP encoders only read the result. Opaque straight and
+	// premultiplied pixels have identical bytes, including in strided subimages.
+	switch m := src.(type) {
+	case *image.RGBA:
+		if m.Opaque() {
+			return m
+		}
+	case *image.NRGBA:
+		if m.Opaque() {
+			return &image.RGBA{Pix: m.Pix, Stride: m.Stride, Rect: m.Rect}
+		}
+	}
 	nrgba := toNRGBA(src)
 	w, h := nrgba.Rect.Dx(), nrgba.Rect.Dy()
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))

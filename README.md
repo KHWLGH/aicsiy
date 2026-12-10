@@ -58,7 +58,7 @@
 
 ## Why aicsiy
 
-**aicsiy** compiles into a single **~15.1 MiB** pure-Go binary with zero Electron/WebView bloat or external DLLs.
+The Windows x64 executable is **16.40 MiB**. Windows, macOS and Linux releases build for amd64 and arm64 with `CGO_ENABLED=0` and a **30 MiB** limit per executable. [Benchmark and visual results](docs/PERFORMANCE.zh-CN.md)
 
 - **Zero-Occlusion Darkroom**: Native Windows 11 `System Mica`, Oklab `Ambient Glow`, Clear/Frosted Liquid Glass, idle auto-hide (`2.2s`), and edge-to-edge **Pure Canvas (`Tab`)**.
 - **37 Viewing · 11 Export Formats**: Instant `<10ms` RAW previews upgrading to full sensor, AVIF/HEIC/JXL, EXR, PSD, tiled SVG, streaming animated WebP/GIF/APNG, lossless `VP8L` WebP, and 16-bit HDR PNG; see the [Formats & HDR Reference](docs/GUIDE.md#formats-raw-and-hdr).
@@ -68,7 +68,7 @@
 
 ## Download
 
-Get the latest Windows 10/11 x64 builds from **[GitHub Releases](https://github.com/KHWLGH/aicsiy/releases/latest)** *(experimental macOS and Linux builds are available from source)*.
+Get the latest Windows 10/11 x64 builds from **[GitHub Releases](https://github.com/KHWLGH/aicsiy/releases/latest)** *([build macOS and Linux binaries](docs/DEVELOPMENT.md#prerequisites--builds))*.
 
 | Package | Artifact | Notes |
 | :--- | :--- | :--- |
@@ -98,7 +98,7 @@ See also **[CHANGELOG.md](CHANGELOG.md)** for release history and **[testdata/sa
 Requires **Go 1.27+** (`CGO_ENABLED=0`) with zero C/C++ toolchains. See **[Architecture & Development](docs/DEVELOPMENT.md)** for the full codec breakdown, cross-platform builds, shader regeneration, headless D3D11 screenshots, and packaging.
 
 ```powershell
-# Windows Pure-Go release build (~15.1 MiB, FP16 HDR + precompiled shaders)
+# Windows Pure-Go release build (~16.4 MiB, FP16 HDR + precompiled shaders)
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 # Static analysis and test suite

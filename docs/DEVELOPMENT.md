@@ -2,13 +2,13 @@
 
 # Architecture & Development Guide
 
-**aicsiy** builds cleanly in **pure Go (`CGO_ENABLED=0`)** — zero GCC, MinGW, MSVC, CMake, or WebView2 runtime required — compiling into a single **15.10 MiB (`15,836,160 bytes`)** native GPU executable on Windows x64.
+**aicsiy** builds cleanly in **pure Go (`CGO_ENABLED=0`)** — zero GCC, MinGW, MSVC, CMake, or WebView2 runtime required — compiling into a single **16.40 MiB (`17,199,616 bytes`)** native GPU executable on Windows x64.
 
 ## Tech Stack
 
 | Layer | Technologies | Role in `aicsiy` |
 | :--- | :--- | :--- |
-| **Core Language** | `Go 1.27+` (`CGO_ENABLED=0`) | Single **15.1 MiB** static binary, zero-CGO concurrency, tuned GC (`GOGC=200`, `GOMEMLIMIT=1.5GiB`). |
+| **Core Language** | `Go 1.27+` (`CGO_ENABLED=0`) | Single **16.4 MiB** static binary, zero-CGO concurrency, tuned GC (`GOGC=200`, `GOMEMLIMIT=1.5GiB`). |
 | **UI & Windowing** | [`egoist/mygo`](https://github.com/egoist/mygo), `go-text/typesetting` | Immediate-mode native GPU UI, multi-instance windows, CJK/EN HiDPI text shaping & OS dialogs. |
 | **GPU & Shaders** | 6 precompiled `Kage` shaders, `D3D11` / `Metal` / `OpenGL` | `present`, `hdr_present`, `grade`, `stagePillGlass`, `dialFig2`, and `alphaGrid`. |
 | **OS Integration** | `ebitengine/purego`, Win32 `DWM` / `WIC` COM | System Mica, persistent WIC SIMD decoding, full-sensor RAW, OLE drag-out, `StrCmpLogicalW`, Print & JumpList. |
@@ -68,7 +68,7 @@ Under `-tags aicsiy_precompiled_shaders`, [`scripts/gen_shaders.go`](../scripts/
 | **`dialFig2`** | `internal/ui` | Circular-dome Liquid Glass refraction bezel with caustics for the straighten & keystone dial |
 | **`alphaGrid`** | `internal/ui` | Resolution-independent Light / Dark checkerboard shader behind alpha images |
 
-[`patches/mygo-hdr.patch`](../patches/mygo-hdr.patch) + [`scripts/patch_mygo.go`](../scripts/patch_mygo.go) additionally DEFLATE-compress `mygo`'s internal D3D11 DXBC shaders. Combined with selective `-gcflags="all=-l"` (exempting hot decoder/editor/scene/gpu packages) and `-ldflags="-s -w -H=windowsgui -buildid= -funcalign=1 -X github.com/egoist/mygo.production=1"`, [`scripts/build.ps1`](../scripts/build.ps1) emits a **15.10 MiB (`15,836,160 bytes`)** static binary.
+Windows builds embed DEFLATE-compressed D3D11 bytecode and precompiled HLSL. Each target uses standard Go inlining. The release script checks the 31,457,280-byte limit before replacing the binary. [Benchmark and pixel comparison results](PERFORMANCE.zh-CN.md)
 
 ## Performance & Zero-CGO Windows Architecture
 
@@ -97,12 +97,11 @@ $env:CGO_ENABLED = "0"
 go run -modfile build/go.hdr.mod -tags aicsiy_precompiled_shaders ./cmd/aicsiy "testdata\samples\01_polar_lights_5k.jpg"
 ```
 
-Zero-patch & experimental cross-platform builds:
+Use PowerShell 7 to cross-compile from any desktop host. Linux uses system GTK 3 and OpenGL, macOS uses Metal, and Windows uses D3D11, WIC and installed RAW codecs. macOS and Linux use camera-embedded RAW previews.
 
-```bash
-CGO_ENABLED=0 go build -trimpath -tags "mygo_nowebview,mygo_noinspector,mygo_nodownload" -ldflags="-s -w -H=windowsgui" -o build/aicsiy.exe ./cmd/aicsiy
-GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -tags "mygo_noinspector,mygo_nodownload" -ldflags="-s -w" -o build/aicsiy-darwin-arm64 ./cmd/aicsiy
-GOOS=linux  GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -tags "mygo_noinspector,mygo_nodownload" -ldflags="-s -w" -o build/aicsiy-linux-amd64  ./cmd/aicsiy
+```powershell
+pwsh -File scripts/build.ps1 -TargetOS darwin -TargetArch arm64
+pwsh -File scripts/build.ps1 -TargetOS linux -TargetArch amd64
 ```
 
 ### Static Checks & Test Suite (matches [CI](../.github/workflows/ci.yml))

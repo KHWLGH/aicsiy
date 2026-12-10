@@ -386,7 +386,7 @@ func NewAppUI(state *app.State) *AppUI {
 				delete(a.sessionEdits, key)
 			}
 		}
-		if a.activeEditPath != "" && strings.EqualFold(a.activeEditPath, oldPath) {
+		if a.activeEditPath != "" && platform.EqualPath(a.activeEditPath, oldPath) {
 			if state.Mode == app.ModeQuickEdit && state.CropActive && a.hasPendingCrop() {
 				next := a.effectiveDraftCrop()
 				a.Recipe.Crop = next
@@ -420,7 +420,7 @@ func NewAppUI(state *app.State) *AppUI {
 		a.animHUD.expanded = false
 		a.animHUD.lastHot = time.Time{}
 		a.wakeChrome()
-		if a.renamedActivePath != "" && strings.EqualFold(a.renamedActivePath, path) {
+		if a.renamedActivePath != "" && platform.EqualPath(a.renamedActivePath, path) {
 			a.renamedActivePath = ""
 			a.activeEditPath = path
 			// State.RenameCurrent invokes OnFileRenamed before onActiveChanged (which resets Viewport);
@@ -439,7 +439,7 @@ func NewAppUI(state *app.State) *AppUI {
 			return
 		}
 		a.renamedActivePath = ""
-		if a.activeEditPath != "" && !strings.EqualFold(a.activeEditPath, path) {
+		if a.activeEditPath != "" && !platform.EqualPath(a.activeEditPath, path) {
 			if state.Mode == app.ModeQuickEdit && state.CropActive && a.hasPendingCrop() {
 				next := a.effectiveDraftCrop()
 				a.Recipe.Crop = next
@@ -1801,7 +1801,7 @@ func (a *AppUI) requestOpenTargets(paths []string) {
 			}
 			dup := false
 			for _, ex := range a.pendingOpenPaths {
-				if strings.EqualFold(ex, p) {
+				if platform.EqualPath(ex, p) {
 					dup = true
 					break
 				}
@@ -2010,7 +2010,7 @@ func (a *AppUI) trashImagePath(c *myui.Context, cur string) {
 	if cur == "" || a.State.Host == nil {
 		return
 	}
-	key := strings.ToLower(cur)
+	key := platform.PathKey(cur)
 	if _, busy := a.deletingPaths.LoadOrStore(key, struct{}{}); busy {
 		return
 	}
@@ -2024,7 +2024,7 @@ func (a *AppUI) trashImagePath(c *myui.Context, cur string) {
 		a.metaStore.Invalidate(cur)
 		a.invalidateThumbAlpha(cur)
 		a.deleteSessionEdit(cur)
-		if a.activeEditPath != "" && strings.EqualFold(a.activeEditPath, cur) {
+		if a.activeEditPath != "" && platform.EqualPath(a.activeEditPath, cur) {
 			// Clear activeEditPath & live edits BEFORE RemovePathFromPlaylist fires OnImageChanged
 			// so OnImageChanged(nextPath) never resurrects a zombie sessionEdits[cur] entry!
 			a.activeEditPath = ""
@@ -2070,7 +2070,7 @@ func (a *AppUI) permDeleteImagePath(c *myui.Context, cur string) {
 	if cur == "" || a.State.Host == nil {
 		return
 	}
-	key := strings.ToLower(cur)
+	key := platform.PathKey(cur)
 	if _, busy := a.deletingPaths.LoadOrStore(key, struct{}{}); busy {
 		return
 	}
@@ -2084,7 +2084,7 @@ func (a *AppUI) permDeleteImagePath(c *myui.Context, cur string) {
 		a.metaStore.Invalidate(cur)
 		a.invalidateThumbAlpha(cur)
 		a.deleteSessionEdit(cur)
-		if a.activeEditPath != "" && strings.EqualFold(a.activeEditPath, cur) {
+		if a.activeEditPath != "" && platform.EqualPath(a.activeEditPath, cur) {
 			a.activeEditPath = ""
 			a.resetLiveEditState()
 		}
@@ -2194,7 +2194,7 @@ func (a *AppUI) currentPageIndex() int {
 }
 
 func (a *AppUI) beginSaveJob(path string) (func(), bool) {
-	key := strings.ToLower(filepath.Clean(path))
+	key := platform.PathKey(filepath.Clean(path))
 	if key == "" || key == "." {
 		key = "__unnamed__"
 	}
@@ -2475,7 +2475,7 @@ func (a *AppUI) saveOverwriteCurrentWithOpts(c *myui.Context, onDone func(), str
 			}
 			a.histCache.valid = false
 			a.annotateUI.clearMosaicCache()
-			if strings.EqualFold(a.State.Playlist.Current(), curPath) {
+			if platform.EqualPath(a.State.Playlist.Current(), curPath) {
 				// Protect any newer edits the user made while the async export was running!
 				if !a.hasPendingCrop() && a.snapshotsEqual(savedSnap, a.currentEditSnapshot()) {
 					a.deleteSessionEdit(curPath)
@@ -2647,7 +2647,7 @@ func (a *AppUI) findSessionEdit(path string) (string, *imageSession, bool) {
 		return path, sess, true
 	}
 	for k, sess := range a.sessionEdits {
-		if strings.EqualFold(k, path) {
+		if platform.EqualPath(k, path) {
 			return k, sess, true
 		}
 	}
@@ -2660,7 +2660,7 @@ func (a *AppUI) deleteSessionEdit(path string) {
 	}
 	delete(a.sessionEdits, path)
 	for k := range a.sessionEdits {
-		if strings.EqualFold(k, path) {
+		if platform.EqualPath(k, path) {
 			delete(a.sessionEdits, k)
 		}
 	}
@@ -2677,13 +2677,13 @@ func (a *AppUI) pruneStaleSessionEdits() {
 	}
 	remaining := make(map[string]string, len(a.sessionEdits))
 	for p := range a.sessionEdits {
-		remaining[strings.ToLower(p)] = p
+		remaining[platform.PathKey(p)] = p
 	}
 	for _, f := range files {
 		if len(remaining) == 0 {
 			return
 		}
-		delete(remaining, strings.ToLower(f))
+		delete(remaining, platform.PathKey(f))
 	}
 	for _, staleKey := range remaining {
 		delete(a.sessionEdits, staleKey)
@@ -2722,5 +2722,5 @@ func (a *AppUI) invalidateThumbAlpha(path string) {
 	if path == "" || len(a.thumbAlphaCache) == 0 {
 		return
 	}
-	delete(a.thumbAlphaCache, strings.ToLower(path))
+	delete(a.thumbAlphaCache, platform.PathKey(path))
 }

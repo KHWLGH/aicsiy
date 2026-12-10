@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/platform"
 
 	myui "github.com/egoist/mygo/ui"
 )
@@ -375,14 +376,14 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 						}
 						for r := 0; r < len(visible); r += cols {
 							rowEnd := min(r+cols, len(visible))
-							myui.Row(c.Key("grow-"+strconv.Itoa(startIdx+r))).FillWidth().Gap(gap).Children(func() {
+							myui.Row(c.Key("grow-" + strconv.Itoa(startIdx+r))).FillWidth().Gap(gap).Children(func() {
 								for i := r; i < rowEnd; i++ {
 									m := visible[i]
 									absPos := startIdx + i
-									isCurrent := strings.EqualFold(m.Path, curPath)
+									isCurrent := platform.EqualPath(m.Path, curPath)
 									isSel := absPos == a.gallerySelected
 
-									card := myui.Column(c.Key("gtile-"+strconv.Itoa(m.Index))).
+									card := myui.Column(c.Key("gtile-" + strconv.Itoa(m.Index))).
 										Grow(1).Basis(0).MinWidth(0).Padding(6).Gap(6).
 										Radius(10).Cursor(myui.CursorPointer).
 										Tooltip(fmt.Sprintf("#%d · %s", m.Index+1, m.Name)).
@@ -484,7 +485,7 @@ func (a *AppUI) thumbHasAlpha(path string, img *image.NRGBA) bool {
 	if path == "" || formatIsAlwaysOpaque(filepath.Ext(path)) || img == nil {
 		return false
 	}
-	key := strings.ToLower(path)
+	key := platform.PathKey(path)
 	if a.thumbAlphaCache == nil {
 		a.thumbAlphaCache = make(map[string]thumbAlphaEntry)
 	}

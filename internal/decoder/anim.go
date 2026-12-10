@@ -224,8 +224,7 @@ func copyIntoRGBA(dst *image.RGBA, src image.Image) {
 		}
 		return
 	}
-	tmp := orientToRGBA(src, 1)
-	copy(dst.Pix, tmp.Pix)
+	orientIntoRGBA(dst, src, 1)
 }
 
 type trackingAnimDecoder struct {

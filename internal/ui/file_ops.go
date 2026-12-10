@@ -50,7 +50,7 @@ func (a *AppUI) submitRename(c *myui.Context) {
 	}
 	snapPath := a.renameTargetPath
 	cur := a.State.Playlist.Current()
-	if snapPath == "" || !strings.EqualFold(cur, snapPath) {
+	if snapPath == "" || !platform.EqualPath(cur, snapPath) {
 		// Target image is no longer active — abort safely instead of renaming a different image.
 		a.renameOpen = false
 		a.renameTargetPath = ""
@@ -441,7 +441,7 @@ func (a *AppUI) buildConfirmDeleteModal(c *myui.Context) {
 		a.confirmDeleteOpen = false
 		a.confirmPermDelete = false
 		a.confirmDeletePath = ""
-		if target == "" || !strings.EqualFold(a.State.Playlist.Current(), target) {
+		if target == "" || !platform.EqualPath(a.State.Playlist.Current(), target) {
 			return
 		}
 		if perm {

@@ -7,10 +7,12 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+
+	"github.com/egoist/mygo"
 )
 
-func CopyFilesToClipboard(_ []string) error {
-	return fmt.Errorf("copy file to clipboard not supported on this OS")
+func CopyFilesToClipboard(paths []string) error {
+	return mygo.Clipboard.WriteFiles(paths...)
 }
 
 func SetDesktopWallpaper(_ string) error {

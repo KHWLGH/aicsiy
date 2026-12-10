@@ -35,7 +35,7 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 	// Sample up to ~4096 pixels evenly across the thumbnail (zero-boxing direct slice fast paths).
 	stepX := max(w/64, 1)
 	stepY := max(h/64, 1)
-	samples := make([]oklab, 0, 4096)
+	samples := make([]oklab, 0, (1+(w-1)/stepX)*(1+(h-1)/stepY))
 	switch m := img.(type) {
 	case *image.NRGBA:
 		for y := bounds.Min.Y; y < bounds.Max.Y; y += stepY {
@@ -135,9 +135,6 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 	counts := make([]int, actualK)
 	sums := make([]oklab, actualK)
 	prevAssign := make([]int, len(samples))
-	for i := range prevAssign {
-		prevAssign[i] = -1
-	}
 
 	// Run up to 12 iterations of Lloyd's K-Means in Oklab space.
 	for iter := 0; iter < 12; iter++ {
@@ -145,7 +142,7 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 			counts[j] = 0
 			sums[j] = oklab{}
 		}
-		changed := false
+		changed := iter == 0
 		for i, s := range samples {
 			bestJ := 0
 			bestD := dist2Oklab(s, centroids[0])

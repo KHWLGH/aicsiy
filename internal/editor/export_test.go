@@ -153,6 +153,47 @@ func BenchmarkEncodeClipboardPNG(b *testing.B) {
 	}
 }
 
+func BenchmarkOpaqueExportMatte(b *testing.B) {
+	img := exportBenchmarkImage()
+	for b.Loop() {
+		flattenForJPEG(img, color.RGBA{255, 255, 255, 255})
+	}
+}
+
+func TestExportMatteSubimage(t *testing.T) {
+	parent := image.NewNRGBA(image.Rect(-4, -2, 26, 11))
+	for y := parent.Rect.Min.Y; y < parent.Rect.Max.Y; y++ {
+		for x := parent.Rect.Min.X; x < parent.Rect.Max.X; x++ {
+			parent.SetNRGBA(x, y, color.NRGBA{uint8(x * 9), uint8(y * 7), 137, 255})
+		}
+	}
+	src := parent.SubImage(image.Rect(2, 3, 19, 8)).(*image.NRGBA)
+	matte := color.RGBA{27, 93, 161, 255}
+	for _, alpha := range []uint8{255, 127, 0} {
+		src.SetNRGBA(4, 5, color.NRGBA{17, 41, 231, alpha})
+		got := flattenForJPEG(src, matte)
+		for y := range src.Rect.Dy() {
+			for x := range src.Rect.Dx() {
+				p := src.NRGBAAt(src.Rect.Min.X+x, src.Rect.Min.Y+y)
+				blend := func(v, bg uint8) uint8 { return uint8((int(v)*int(p.A) + int(bg)*(255-int(p.A)) + 127) / 255) }
+				want := color.RGBA{blend(p.R, matte.R), blend(p.G, matte.G), blend(p.B, matte.B), 255}
+				if got.RGBAAt(got.Rect.Min.X+x, got.Rect.Min.Y+y) != want {
+					t.Fatalf("alpha %d, pixel (%d,%d) differs", alpha, x, y)
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkLosslessWebPExport(b *testing.B) {
+	img := exportBenchmarkImage().SubImage(image.Rect(0, 0, 640, 480))
+	for b.Loop() {
+		if _, err := EncodeBytes(img, ".webp"); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func exportBenchmarkImage() *image.NRGBA {
 	img := image.NewNRGBA(image.Rect(0, 0, 2560, 1700))
 	for y := 0; y < img.Rect.Dy(); y++ {

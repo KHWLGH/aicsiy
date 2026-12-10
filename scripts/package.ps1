@@ -87,6 +87,7 @@ try {
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try {
         $sumLines = foreach ($a in $artifacts) {
+            if ((Get-Item -LiteralPath $a).Length -gt 30MB) { throw "Release artifact exceeds 30 MiB: $a" }
             $fs = [System.IO.File]::OpenRead($a)
             try {
                 $hashBytes = $sha.ComputeHash($fs)

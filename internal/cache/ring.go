@@ -3,21 +3,15 @@ package cache
 import (
 	"context"
 	"runtime"
-	"strings"
 	"sync"
 	"time"
 
 	"aicsiy/internal/decoder"
+	"aicsiy/internal/platform"
 )
 
 func cachePathKey(path string) string {
-	if path == "" {
-		return ""
-	}
-	if runtime.GOOS == "windows" {
-		return strings.ToLower(path)
-	}
-	return path
+	return platform.PathKey(path)
 }
 
 // EntryState describes the lifecycle state of a cached image slot.

@@ -581,6 +581,45 @@ func readInlineUint(bo binary.ByteOrder, typ uint16, raw []byte) uint32 {
 	}
 }
 
+// ReducedTIFFDimensions returns IFD0's dimensions when NewSubfileType marks it as a reduced image.
+func ReducedTIFFDimensions(data []byte) (int, int) {
+	bo, ok := tiffByteOrder(data)
+	if !ok || len(data) < 8 {
+		return 0, 0
+	}
+	off := int(bo.Uint32(data[4:8]))
+	if off < 8 || off > len(data)-2 {
+		return 0, 0
+	}
+	count := int(bo.Uint16(data[off:]))
+	entries := data[off+2:]
+	if count > len(entries)/12 {
+		return 0, 0
+	}
+	var reduced bool
+	var w, h int
+	for i := range count {
+		e := entries[i*12:][:12]
+		typ := bo.Uint16(e[2:])
+		if bo.Uint32(e[4:]) != 1 || (typ != 3 && typ != 4) {
+			continue
+		}
+		v := readInlineUint(bo, typ, e[8:])
+		switch bo.Uint16(e) {
+		case 254:
+			reduced = v&1 != 0
+		case 256:
+			w = int(v)
+		case 257:
+			h = int(v)
+		}
+	}
+	if reduced {
+		return w, h
+	}
+	return 0, 0
+}
+
 type tiffReader struct {
 	r    io.ReadSeeker
 	size int64

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -334,11 +333,7 @@ func cloneSettings(cfg Settings) Settings {
 }
 
 func settingsMapKey(path string) string {
-	clean := filepath.Clean(path)
-	if runtime.GOOS == "windows" {
-		return strings.ToLower(clean)
-	}
-	return clean
+	return platform.PathKey(filepath.Clean(path))
 }
 
 func startAsyncSettingsWriter() {

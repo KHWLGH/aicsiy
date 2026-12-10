@@ -12,6 +12,7 @@ import (
 	"aicsiy/internal/app"
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
+	"aicsiy/internal/platform"
 
 	myui "github.com/egoist/mygo/ui"
 )
@@ -134,7 +135,7 @@ func (a *AppUI) UnsavedImageCount() int {
 		cnt++
 	}
 	for p := range a.sessionEdits {
-		if p != "" && !strings.EqualFold(p, cur) {
+		if p != "" && !platform.EqualPath(p, cur) {
 			cnt++
 		}
 	}
@@ -152,7 +153,7 @@ func (a *AppUI) JumpToNextUnsaved() bool {
 	cur := a.State.Playlist.Current()
 	files := a.State.Playlist.Files()
 	for i, f := range files {
-		if strings.EqualFold(f, cur) {
+		if platform.EqualPath(f, cur) {
 			continue
 		}
 		if _, _, dirty := a.findSessionEdit(f); dirty {
@@ -342,7 +343,7 @@ func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
 				return
 			}
 			finish := func() {
-				if strings.EqualFold(a.State.Playlist.Current(), curPath) {
+				if platform.EqualPath(a.State.Playlist.Current(), curPath) {
 					// Never discard newer post-save edits made while the Save File Dialog / async encode ran!
 					if !a.hasPendingCrop() && a.snapshotsEqual(savedSnap, a.currentEditSnapshot()) {
 						a.deleteSessionEdit(curPath)

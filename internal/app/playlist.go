@@ -251,7 +251,7 @@ func (p *Playlist) SetSort(mode SortMode, desc bool) {
 	sortPlaylistEntries(items, mode, desc)
 	for i, it := range items {
 		p.files[i] = it.full
-		if cur != "" && strings.EqualFold(it.full, cur) {
+		if cur != "" && platform.EqualPath(it.full, cur) {
 			p.index = i
 		}
 	}
@@ -341,10 +341,10 @@ func (p *Playlist) Open(target string) (string, error) {
 			continue
 		}
 		name := e.Name()
-		isSelected := selected != "" && strings.EqualFold(name, selectedBase)
+		isSelected := selected != "" && platform.EqualPath(name, selectedBase)
 		if IsSupportedExt(name) || isSelected {
 			full := dirPrefix + name
-			if isSelected && !strings.EqualFold(full, selected) {
+			if isSelected && !platform.EqualPath(full, selected) {
 				isSelected = false
 			}
 			it := fileSortEntry{
@@ -364,6 +364,18 @@ func (p *Playlist) Open(target string) (string, error) {
 		}
 	}
 
+	if selected != "" && !selectedFound {
+		// A case-insensitive volume can return a different spelling from the
+		// caller's. Prefer its directory entry after checking for an exact match.
+		for _, it := range items {
+			if strings.EqualFold(it.base, selectedBase) {
+				if entry, err := os.Stat(it.full); err == nil && os.SameFile(info, entry) {
+					selected, selectedFound = it.full, true
+					break
+				}
+			}
+		}
+	}
 	if selected != "" && !selectedFound {
 		it := fileSortEntry{
 			full:    selected,
@@ -386,7 +398,7 @@ func (p *Playlist) Open(target string) (string, error) {
 	p.index = 0
 	for i, it := range items {
 		files[i] = it.full
-		if selected != "" && strings.EqualFold(it.full, selected) {
+		if selected != "" && platform.EqualPath(it.full, selected) {
 			p.index = i
 		}
 	}
@@ -497,7 +509,7 @@ func (p *Playlist) ApplySnapshot(snap PlaylistSnapshot) (changed bool, activeRem
 
 	foundIdx := -1
 	for i, f := range freshFiles {
-		if prevCur != "" && strings.EqualFold(f, prevCur) {
+		if prevCur != "" && platform.EqualPath(f, prevCur) {
 			foundIdx = i
 			break
 		}
@@ -550,7 +562,7 @@ func (p *Playlist) Refresh() (changed bool, activeRemoved bool) {
 func (p *Playlist) RenamePath(oldPath, newPath string) bool {
 	found := false
 	for i, f := range p.files {
-		if strings.EqualFold(f, oldPath) {
+		if platform.EqualPath(f, oldPath) {
 			p.files[i] = newPath
 			if p.meta != nil {
 				if fm, ok := p.meta[f]; ok {
@@ -577,7 +589,7 @@ func (p *Playlist) OpenList(paths []string) string {
 	meta := make(map[string]fileMeta, len(paths))
 	seen := make(map[string]struct{}, len(paths))
 	addEntry := func(abs string, fi os.FileInfo) {
-		key := strings.ToLower(abs)
+		key := platform.PathKey(abs)
 		if _, dup := seen[key]; dup {
 			return
 		}
@@ -685,7 +697,7 @@ func (p *Playlist) RemovePath(target string) (cur string, hasMore bool, activeRe
 	}
 	idx := -1
 	for i, f := range p.files {
-		if strings.EqualFold(f, target) {
+		if platform.EqualPath(f, target) {
 			idx = i
 			break
 		}
@@ -885,10 +897,15 @@ func (p *Playlist) Filter(query string) []FilterMatch {
 	if p.filterCache != nil && p.filterGen == p.gen && p.filterQuery == q {
 		return p.filterCache
 	}
-	out := make([]FilterMatch, 0, min(len(p.files), 64))
+	capacity := min(len(p.files), 64)
+	if q == "" {
+		capacity = len(p.files)
+	}
+	out := make([]FilterMatch, 0, capacity)
+	pattern := []rune(q)
 	for i, path := range p.files {
 		name := filepath.Base(path)
-		if q == "" || fuzzyMatch(strings.ToLower(name), q) {
+		if len(pattern) == 0 || fuzzyMatch(name, pattern) {
 			out = append(out, FilterMatch{Index: i, Path: path, Name: name})
 		}
 	}
@@ -898,16 +915,12 @@ func (p *Playlist) Filter(query string) []FilterMatch {
 	return out
 }
 
-func fuzzyMatch(text, pattern string) bool {
-	if strings.Contains(text, pattern) {
-		return true
-	}
-	pr := []rune(pattern)
+func fuzzyMatch(text string, pattern []rune) bool {
 	pi := 0
 	for _, r := range text {
-		if r == pr[pi] {
+		if r == pattern[pi] || unicode.ToLower(r) == pattern[pi] {
 			pi++
-			if pi == len(pr) {
+			if pi == len(pattern) {
 				return true
 			}
 		}

@@ -47,3 +47,46 @@ jobs:
       - name: Build release executable
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File scripts/build.ps1
+
+      - name: Test shipped shaders and build Windows arm64
+        shell: pwsh
+        run: |
+          go test -modfile build/go.hdr.mod -tags 'mygo_nowebview,mygo_noinspector,mygo_nodownload,aicsiy_precompiled_shaders' ./...
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/build.ps1 -TargetArch arm64
+
+  unix-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CGO_ENABLED: '0'
+      GOFLAGS: '-tags=mygo_nowebview,mygo_noinspector,mygo_nodownload'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-0t64 libgl1-mesa-dri xvfb xauth xdotool
+          xvfb-run -a go test -count=1 ./...
+      - if: runner.os == 'macOS'
+        run: go test -count=1 ./...
+      - shell: pwsh
+        run: |
+          ./scripts/build.ps1 -TargetArch amd64
+          ./scripts/build.ps1 -TargetArch arm64
+      - name: Open sample in the Linux release window
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a bash -ec '
+            build/aicsiy-linux-amd64 testdata/samples/02_mountain_wilderness.png &
+            viewer=$!
+            trap "kill $viewer 2>/dev/null || true" EXIT
+            timeout 30s xdotool search --sync --onlyvisible --name "02_mountain_wilderness[.]png"
+            kill -0 "$viewer"
+          '

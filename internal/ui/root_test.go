@@ -144,7 +144,7 @@ func makePNGBytes(w, h int, c color.RGBA) []byte {
 	return buf.Bytes()
 }
 
-func waitReady(t *testing.T, st *app.State) {
+func waitReady(t testing.TB, st *app.State) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
