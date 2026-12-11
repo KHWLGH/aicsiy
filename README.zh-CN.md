@@ -37,9 +37,9 @@
 ## 界面展示
 
 <p align="center">
-  <img src="docs/screenshots/zh/viewer.webp" alt="aicsiy 普通暗房看图与液态玻璃界面" width="100%" />
+  <img src="docs/screenshots/zh/viewer.webp" alt="aicsiy 暗房工作室看图与 Fluent 2 亚克力界面" width="100%" />
   <br />
-  <sub><strong>暗房看图与液态玻璃</strong> — 根据照片主色生成的氛围流光、分层液态玻璃胶囊、底部胶片条与静止自动隐藏界面。</sub>
+  <sub><strong>暗房工作室与 Fluent 2 亚克力</strong> — 随照片主色流动的氛围流光、对称 40px 停靠栏、居中工作区标签、悬浮亚克力胶片条与静止自动隐藏界面。</sub>
 </p>
 
 <p align="center">
@@ -49,22 +49,22 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/zh/crop.webp" alt="弧形液态玻璃校直拨盘与裁剪" width="100%" />
+  <img src="docs/screenshots/zh/crop.webp" alt="圆柱旋转刻度轮与构图裁剪" width="100%" />
   <br />
-  <sub><strong>弧形校直拨盘与三卡片裁剪（<code>C</code>）</strong> — 居中液态玻璃弧形拨盘、水平校准标尺、3D 透视矫正与输出尺寸缩放。</sub>
+  <sub><strong>圆柱旋转刻度轮与三卡片裁剪（<code>C</code>）</strong> — 无边框 3D 圆柱校直刻度轮、水平校准标尺、3D 透视矫正与输出尺寸缩放。</sub>
 </p>
 
 > 更多界面截图详见 **[使用手册](docs/GUIDE.zh-CN.md#工作区与快编)**：[纯画布模式](docs/GUIDE.zh-CN.md#纯画布模式) · [专业检查器与 RAW](docs/GUIDE.zh-CN.md#专业检查器) · [11 工具标注](docs/GUIDE.zh-CN.md#11-工具标注工作区) · [图库网格](docs/GUIDE.zh-CN.md#图库网格与安全保存) · [六栏设置中心](docs/GUIDE.zh-CN.md#六栏设置中心)
 
 ## 核心特性
 
-Windows x64 发布版为 **16.40 MiB**。Windows、macOS 和 Linux 的 amd64、arm64 构建均使用 `CGO_ENABLED=0`，每个可执行文件的上限为 **30 MiB**。[性能与视觉复测](docs/PERFORMANCE.zh-CN.md)
+Windows x64 发布版为 **16.41 MiB**。Windows、macOS 和 Linux 的 amd64、arm64 构建均使用 `CGO_ENABLED=0`，每个可执行文件的上限为 **30 MiB**。[性能与视觉复测](docs/PERFORMANCE.zh-CN.md)
 
-- **零遮挡暗房看图**：支持 Windows 11 原生 `系统云母`、Oklab `氛围流光`、透明/磨砂液态玻璃、静止自动隐藏工具栏（`2.2s`）与全幅无边**纯画布（`Tab`）**。
+- **零遮挡暗房工作室**：支持 Windows 11 原生 `系统云母` / macOS Vibrancy、Oklab `氛围流光`、真 GPU **Fluent 2 亚克力**浮层、跟随系统/自定义强调色、极简无框空画布、静止自动隐藏工具栏（`2.2s`）与全幅无边**纯画布（`Tab`）**。
 - **37 查看 · 11 导出格式**：RAW `<10ms` 秒开并升级全尺寸，覆盖 AVIF/HEIC/JXL、EXR、PSD、瓦片 SVG、流式动图 WebP/GIF/APNG，支持无损 `VP8L` WebP 与 16 位 HDR PNG；详见 [支持格式与 HDR 参考](docs/GUIDE.zh-CN.md#支持格式与-hdr)。
 - **原生 FP16 HDR 与精准色彩**：Windows HDR 下直走 Direct3D 11 FP16 scRGB 交换链，支持 OpenEXR、PQ/HLG 与 Gain-Map AVIF，搭配多屏实时 ICC 管理。
-- **120Hz 快编、裁剪与标注**：同窗实时 GPU 调色、样条曲线、6 色域 HSL、液态玻璃弧形校直拨盘、3D 透视矫正、11 工具标注与原子保存防误覆盖。
-- **桌面日用打磨**：Explorer 同款中文拼音排序、原生 OLE 拖出、OneDrive 云文件保护、Apple HIG 六栏设置中心与 **52 项可自定义快捷键**，详见 [快捷键与手势](docs/GUIDE.zh-CN.md#快捷键与手势)。
+- **120Hz 快编、裁剪与标注**：同窗实时 GPU 调色、样条曲线、6 色域 HSL、3D 圆柱旋转校直刻度轮、3D 透视矫正、11 工具标注与原子保存防误覆盖。
+- **桌面日用打磨**：Explorer 同款中文拼音排序、原生 OLE 拖出、OneDrive 云文件保护、全窗六栏设置中心与灯箱图库、以及 **52 项可自定义快捷键**，详见 [快捷键与手势](docs/GUIDE.zh-CN.md#快捷键与手势)。
 
 ## 下载与安装
 
@@ -81,7 +81,7 @@ Windows x64 发布版为 **16.40 MiB**。Windows、macOS 和 Linux 的 amd64、a
 | 文档 | 内容覆盖 |
 | :--- | :--- |
 | **[使用手册与完整参考](docs/GUIDE.zh-CN.md)** | 快速上手与便携模式、全部工作区功能、37+11 格式与 HDR/ICC、52 项快捷键与手势 |
-| **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)** | 完整技术栈、渲染管线架构图、6 套预编译着色器、构建测试、无头 GPU 截图与发版打包 |
+| **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)** | 完整技术栈、渲染管线架构图、5 套预编译着色器、构建测试、无头 GPU 截图与发版打包 |
 
 另请参阅双语版本历史 **[CHANGELOG.md](CHANGELOG.md)** 与 28 种格式测试样张库 **[testdata/samples/](testdata/samples/README.md)**。
 

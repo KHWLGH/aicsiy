@@ -21,14 +21,14 @@
 ### Darkroom Viewer
 
 <p align="center">
-  <img src="screenshots/en/viewer.webp" alt="Darkroom Viewer with Ambient Glow and Liquid Glass" width="100%" />
+  <img src="screenshots/en/viewer.webp" alt="Studio Darkroom Viewer with Ambient Glow and Fluent 2 Acrylic" width="100%" />
   <br />
-  <sub><strong>Darkroom Viewer &amp; Liquid Glass</strong> — Photo-reactive Ambient Glow, floating capsules, bottom filmstrip (<code>T</code>), and idle auto-hide chrome.</sub>
+  <sub><strong>Studio Darkroom &amp; Fluent 2 Acrylic</strong> — Photo-reactive Ambient Glow, symmetric 40px docked bars, centered workspace tabs, elevated acrylic filmstrip (<code>T</code>), and idle auto-hide chrome.</sub>
 </p>
 
-- **Top-Left Capsule**: Gallery Grid toggle (`G`), draggable file header (click to open **Command Palette** `Ctrl+K`; blue dot marks unsaved edits), and `index/total` counter.
-- **Top-Right Capsule**: Switch to **Edit (`E`)**, toggle **Inspector (`I`)**, and open **Settings (`Ctrl+,`)** beside native-snap window controls.
-- **Slim Bottom Dock**: Previous / Next navigation, interactive zoom badge (Fit / `1:1` / Fit Width / fine zoom), ephemeral CW/CCW `90°` rotation, and **Bottom Filmstrip (`T`)** toggle. Animated GIF/APNG/WebP and multi-page TIFF/ICO display a side-by-side playback/page micro-capsule (`Space`, `,`, `.`).
+- **Unified 40px Docked Top Bar**: Draggable file identity on the left (click to open **Command Palette** `Ctrl+K`; accent dot marks unsaved edits; `index/total` counter & HDR badge), mathematically centered flush workspace tabs (**Gallery `G`** · **View** · **Edit `E`**), and **Inspector (`I`)**, **Settings (`Ctrl+,`)** & Windows 11 Snap-Layouts window controls on the right (adapting automatically to native macOS traffic lights / Linux CSD).
+- **Symmetric 40px Docked Bottom Bar**: Dimensions & format badge on the left, centered Previous / Next navigation + CW/CCW `90°` preview rotation + inline animation/multi-page controls (`Space`, `,`, `.`), and a continuous logarithmic zoom slider, percentage popover, **Bottom Filmstrip (`T`)**, and **Pure Canvas (`Tab`)** on the right.
+- **Elevated Fluent 2 Acrylic Filmstrip & Chromeless Empty Canvas**: Press `T` to reveal the floating frosted acrylic filmstrip tray with spring-popped active frame; opening with no image shows a clean chromeless canvas ready for drag-and-drop or `Ctrl+V` paste.
 - **Auto-Hide Toolbar When Idle**: Enabled by default in **Settings → Viewing**. Fades chrome cleanly after `2.2s` of pointer stillness (`0.6s` after leaving the window) without changing `SafeInsets` or image scale.
 - **Viewing Aids**: **Fit Width (`2`)** for vertical long images with wheel scroll, **Lock Zoom & Pan (`L`)** across switches, and **Light/Dark Transparency Grid (`Shift+G`)**.
 
@@ -37,10 +37,10 @@
 <p align="center">
   <img src="screenshots/pure-canvas.webp" alt="Pure Canvas Mode" width="100%" />
   <br />
-  <sub><strong>Pure Canvas Mode (<code>Tab</code>)</strong> — Hides all floating toolbars, filmstrip, and window controls edge-to-edge on pure obsidian (<code>#0A0A0C</code>).</sub>
+  <sub><strong>Pure Canvas Mode (<code>Tab</code>)</strong> — Hides all docked bars, filmstrip, and window controls edge-to-edge on pure obsidian (<code>#0A0A0C</code>).</sub>
 </p>
 
-Press **`Tab`** to hide all floating capsules, filmstrips, slideshows, and window chrome edge-to-edge on pure obsidian (`#0A0A0C`) — *All I Can See Is You*. Move the cursor to the bottom edge to reveal the exit pill, or top-right for window controls.
+Press **`Tab`** to hide the top/bottom bars, filmstrip, slideshow HUD, and window controls edge-to-edge on pure obsidian (`#0A0A0C`) — *All I Can See Is You*. Move the cursor to the bottom edge to reveal the floating acrylic exit bar, or top-right for window controls.
 
 ### Pro Inspector
 
@@ -72,14 +72,14 @@ Morphs in place (`E`) into a unified **Adjust**, **Crop (`C`)**, and **Annotate 
 ### Crop and Straighten Dial
 
 <p align="center">
-  <img src="screenshots/en/crop.webp" alt="Crop Sidebar and Liquid Glass Straighten Dial" width="100%" />
+  <img src="screenshots/en/crop.webp" alt="Crop Sidebar and 3D Rotary Straighten Tick Wheel" width="100%" />
   <br />
-  <sub><strong>Straighten Dial &amp; 3-Card Crop (<code>C</code>)</strong> — Arc Liquid Glass straighten dial, Straighten Ruler, 3D keystone correction, and Export Size resize.</sub>
+  <sub><strong>Rotary Tick Wheel &amp; 3-Card Crop (<code>C</code>)</strong> — Borderless cylindrical straighten dial, Straighten Ruler, 3D keystone correction, and Export Size resize.</sub>
 </p>
 
-- **Centerline Liquid Glass Arc Dial (`dialFig2`)**: Adjust **Straighten (`-45° .. +45°`)** or switch between **Vertical / Horizontal Perspective (`±30`)** 3D keystone correction, with zero-snap and double-click reset.
+- **3D Cylindrical Rotary Tick Wheel**: Embedded directly inside the docked 52px Crop console to scrub **Straighten (`-45° .. +45°`)** or switch to **Vertical / Horizontal Perspective (`±30`)** 3D keystone correction, with foreshortened perspective ticks, zero-snap, and double-click reset.
 - **Straighten Ruler (`Level`)**: Drag along any horizon or vertical line on canvas to auto-level.
-- **3 Calm Apple HIG Grouped Cards**:
+- **3 Grouped Crop Cards**:
   1. **Aspect**: 3×4 borderless tonal matrix (`Free`, `Orig`, `1:1`, `16:9`, `4:3`, `3:2`, `4:5`, `5:4`, `21:9`, `2.35:1`, `A4`, `Custom`) + portrait/landscape **Swap (`X`)** + custom `W:H`.
   2. **Dimensions & Export Size**: Exact pixel crop inputs with optional lock + collapsible **Export Size (`Resize`)** tracked in Undo history.
   3. **Grid & Framing**: `Thirds`, `Golden`, `Spiral` (`Shift+O` quadrant flip), `Diag`, `Cross`, `Off` (`O` cycle) + `Center`, `Fill Canvas`, and non-destructive `Full Image` bounds reveal.
@@ -104,22 +104,22 @@ Morphs in place (`E`) into a unified **Adjust**, **Crop (`C`)**, and **Annotate 
   <sub><strong>Gallery Grid (<code>G</code>) &amp; Safe Saving (<code>Ctrl+S</code>)</strong> — Instant filter, Explorer-exact Pinyin sort, and 120-item/page thumbnails across all 28 sample families.</sub>
 </p>
 
-- **Gallery Grid (`G`)**: Instant filename filter, Explorer-exact `StrCmpLogicalW` sorting (`Name`, `Date Modified`, `File Size`, `File Type`), `120 items/page` pagination, and session-edit dots.
-- **Safe Save Sheet (`Ctrl+S`)**: Promotes **Save As...** above **Save to This Image**; blocks destructive in-place overwrite on read-only formats, animations, multi-page containers, HDR, and clipboard temp files; offers per-save format, quality, alpha matte, and EXIF/GPS stripping plus graceful exit waiting (`WaitForPendingSaves`).
+- **Full-Window Light Table Gallery (`G`)**: Instant filename filter in the top bar, Explorer-exact `StrCmpLogicalW` sorting (`Name`, `Date Modified`, `File Size`, `File Type`), `120 items/page` pagination, and session-edit dots.
+- **3-Band Safe Save Dialog (`Ctrl+S`)**: Fluent 2 acrylic confirmation dialog promoting **Save As...** as the solid primary CTA above **Save to This Image**; blocks destructive in-place overwrite on read-only formats, animations, multi-page containers, HDR, and clipboard temp files; offers per-save EXIF/GPS privacy stripping plus graceful exit waiting (`WaitForPendingSaves`).
 - **Windows Explorer Workflow**: Native **OLE drag-out** with thumbnail preview, `F2` rename, Recycle Bin / Permanent Delete confirmation, clipboard paste (`Ctrl+V`), Shell Print (`Ctrl+P`), and OneDrive cloud safety.
 
 ### 6-Pane Settings Center
 
 <p align="center">
-  <img src="screenshots/en/settings.webp" alt="6-Pane Settings Center and Appearance" width="100%" />
+  <img src="screenshots/en/settings.webp" alt="Full-Window 6-Pane Settings Studio and Appearance" width="100%" />
   <br />
-  <sub><strong>6-Pane Settings Center (<code>Ctrl+,</code>)</strong> — EN/ZH localization, System Mica / Ambient Glow / Studio Matte backdrops, Liquid Glass tuning, 52 shortcuts, and diagnostics.</sub>
+  <sub><strong>Full-Window 6-Pane Settings Studio (<code>Ctrl+,</code>)</strong> — EN/ZH localization, System Mica / Ambient Glow / Studio Matte backdrops, System/Custom accent colors, Fluent 2 Acrylic opacity, 52 shortcuts, and diagnostics.</sub>
 </p>
 
 | Pane | Configurable Options |
 | :--- | :--- |
 | **General** | Language (`System Auto`, `简体中文`, `English`), Opening Images (`Ask`, `Replace`, `New Window`), `Always On Top`, `Confirm Before Delete`, `Windows Open With` (`HKCU`), **Default Apps** |
-| **Appearance** | Canvas (`System Mica`, `Ambient Glow`, `Studio Matte`), Liquid Glass (`Clear` / `Frosted` + `Tint Level 0%–100%`), `Transparency Grid` (`Dark` / `Light`), `Reduce Transparency` (chrome-only), `Increase Contrast` |
+| **Appearance** | Canvas (`System Mica`, `Ambient Glow`, `Studio Matte`), **Accent Color** (`Follow System` / `Custom` swatches & Hex), **Acrylic Material** (`Acrylic Opacity 0%–100%`), `Transparency Grid` (`Dark` / `Light`), `Reduce Transparency`, `Increase Contrast` |
 | **Viewing** | `Open Mode`, `Auto-Hide Toolbar When Idle`, `Bottom Filmstrip`, `Zoom Minimap`, `Initial Zoom`, `Don't Upscale Small Images`, `Lock Zoom Across Images`, `Pixelated Crisp Zoom`, `ICC Color Management`, `Scroll Wheel`, `Loop Folder Navigation`, `Slideshow Interval` (`2s–30s`) |
 | **Export** | `Default Format` (`Auto`, `PNG`, `JPEG`, `WebP`, `AVIF`, `JXL`, `HEIC`), `Lossy Quality` (`60%–100%`; WebP uses lossless VP8L), `Keep EXIF Metadata` |
 | **Shortcuts** | Live filter, keycap recorder, overlapping-scope conflict resolution, per-row Reset/Unbind across all 52 shortcuts |
@@ -151,7 +151,7 @@ Supported export formats: `.png`, `.jpg`, `.jpeg`, `.webp`, `.avif`, `.jxl`, `.h
 ### Native FP16 HDR & Multi-Monitor ICC
 
 - **Direct3D 11 FP16 scRGB Swap Chain** (`patches/mygo-hdr.patch`): Automatically activates float composition (`hdr_present.kage`) on Windows HDR monitors and un-latches cleanly when moved back to SDR monitors.
-- **Supported HDR Pipelines**: Linear `OpenEXR` floats, CICP `PQ (ST 2084)` & `HLG`, and **ISO 21496-1 Gain-Map AVIF** weighted by `MonitorSDRWhiteLevelNits`.
+- **Supported HDR Pipelines**: Linear `OpenEXR` floats, CICP `PQ (ST 2084)` & `HLG`, and **ISO 21496-1 Gain-Map AVIF** weighted by the monitor's Windows HDR SDR white level (`MonitorDisplayColorInfo`).
 - **Display ICC (`internal/radiance`)**: Reads active per-monitor Windows ICC profiles (incl. secondary displays), supporting Display P3, Adobe RGB, BT.2020, Gray `kTRC`, and CMYK/Lab `A2B1`/`B2A1` transforms without double-profiling PSD CMYK assets.
 
 ### High-Resolution Sample Corpus

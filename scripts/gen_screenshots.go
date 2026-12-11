@@ -423,7 +423,7 @@ func renderPass(wd, outDir, langCode string, scenes []shotScene) error {
 				host.Drain()
 				rootUI.View(c)
 				if f.Index == 0 {
-					// Give rootUI's startup shader goroutine (350ms sleep + dial/alphaGrid compile) time to settle.
+					// Give rootUI's startup shader goroutine (350ms sleep + acrylic/alphaGrid compile) time to settle.
 					host.waitQuiet(550*time.Millisecond, 150*time.Millisecond, 3*time.Second)
 				}
 				return

@@ -2,7 +2,7 @@
 
 # Architecture & Development Guide
 
-**aicsiy** builds cleanly in **pure Go (`CGO_ENABLED=0`)** — zero GCC, MinGW, MSVC, CMake, or WebView2 runtime required — compiling into a single **16.40 MiB (`17,199,616 bytes`)** native GPU executable on Windows x64.
+**aicsiy** builds cleanly in **pure Go (`CGO_ENABLED=0`)** — zero GCC, MinGW, MSVC, CMake, or WebView2 runtime required — compiling into a single **16.41 MiB (`17,207,296 bytes`)** native GPU executable on Windows x64.
 
 ## Tech Stack
 
@@ -10,7 +10,7 @@
 | :--- | :--- | :--- |
 | **Core Language** | `Go 1.27+` (`CGO_ENABLED=0`) | Single **16.4 MiB** static binary, zero-CGO concurrency, tuned GC (`GOGC=200`, `GOMEMLIMIT=1.5GiB`). |
 | **UI & Windowing** | [`egoist/mygo`](https://github.com/egoist/mygo), `go-text/typesetting` | Immediate-mode native GPU UI, multi-instance windows, CJK/EN HiDPI text shaping & OS dialogs. |
-| **GPU & Shaders** | 6 precompiled `Kage` shaders, `D3D11` / `Metal` / `OpenGL` | `present`, `hdr_present`, `grade`, `stagePillGlass`, `dialFig2`, and `alphaGrid`. |
+| **GPU & Shaders** | 5 precompiled `Kage` shaders, `D3D11` / `Metal` / `OpenGL` | `present`, `hdr_present`, `grade`, `fluentAcrylic`, and `alphaGrid`. |
 | **OS Integration** | `ebitengine/purego`, Win32 `DWM` / `WIC` COM | System Mica, persistent WIC SIMD decoding, full-sensor RAW, OLE drag-out, `StrCmpLogicalW`, Print & JumpList. |
 | **Codec Pipeline** | `gav1d`, `h265`, `jxl`, `picsetgo`, `x/image`, pure-Go | 37-extension viewing + 11-extension export (incl. lossless VP8L WebP & 16-bit BT.2020/PQ HDR PNG). |
 | **Color Science** | `internal/radiance`, `internal/imgmeta` | Multi-monitor ICC, CICP / PQ / HLG / OpenEXR / Gain-Map transforms, Oklab palettes & zero-dep EXIF/RAW. |
@@ -22,7 +22,7 @@ flowchart LR
     Input["37 Image Formats / RAW / HDR"] --> Decode["WIC 256-Row Pool / Pure-Go Codecs"]
     Decode --> Cache["RingCache 960 MiB + ThumbStore 320"]
     Cache --> Color["radiance ICC / PQ / HLG / Gain-Map"]
-    Color --> Shaders["6 Precompiled Kage Shaders (present / hdr_present / grade / Glass / Dial / Alpha)"]
+    Color --> Shaders["5 Precompiled Kage Shaders (present / hdr_present / grade / Fluent Acrylic / Alpha)"]
     Shaders --> GPU["Direct3D 11 Swap Chain (FP16 HDR or SDR)"]
 ```
 
@@ -46,7 +46,7 @@ aicsiy/
 │   ├── imgmeta/               # Zero-dependency EXIF, GPS, IPTC/XMP & RAW embedded preview parser
 │   ├── platform/              # Win32 dialogs, OLE drag-out, Shell Print, Recycle Bin, HKCU associations, update check
 │   ├── radiance/              # CICP / PQ / HLG / OpenEXR / Gain-Map math & multi-monitor Windows ICC
-│   ├── ui/                    # Apple HIG Liquid Glass chrome, darkroom stage, Quick Edit, Dial, Annotate & Settings
+│   ├── ui/                    # Studio Darkroom Fluent 2 Acrylic chrome, stage, Quick Edit, Tick Wheel, Annotate & Settings
 │   └── wincom/                # Minimal CGO-free COM vtable helpers via purego / syscall
 ├── packaging/                 # Inno Setup installer (.iss) & multi-file Winget manifests
 ├── patches/                   # Lean mygo-hdr.patch (FP16 scRGB, GPU16 textures, DXBC cache & headless GPU flag)
@@ -55,17 +55,16 @@ aicsiy/
 └── testdata/samples/          # 28 CC0 / Public Domain / BSD-3-Clause high-resolution test samples
 ```
 
-## Six Precompiled Shaders & Binary Slimming
+## Five Precompiled Shaders & Binary Slimming
 
-Under `-tags aicsiy_precompiled_shaders`, [`scripts/gen_shaders.go`](../scripts/gen_shaders.go) embeds **DEFLATE-compressed HLSL + uniform offset tables** for all 6 shaders:
+Under `-tags aicsiy_precompiled_shaders`, [`scripts/gen_shaders.go`](../scripts/gen_shaders.go) embeds **DEFLATE-compressed HLSL + uniform offset tables** for all 5 shaders:
 
 | Shader | Package | Role |
 | :--- | :--- | :--- |
 | **`present`** | `internal/editor` | Ultra-lean viewer shader (9-tap Catmull-Rom down / 16-tap Lanczos-3 up) with zero Frame-1 stall |
 | **`hdr_present`** | `internal/editor` | Lightweight FP16 scRGB shader for linear OpenEXR, CICP PQ/HLG, and Gain-Map HDR |
 | **`grade`** | `internal/editor` | 120Hz grading shader: 14 sliders, 256×1 Curve LUT, 6-band HSL, homography, split compare & clip warnings |
-| **`stagePillGlass`** | `internal/ui` | Apple HIG Liquid Glass capsule shader (`Clear` / `Frosted`) refracting `backdropSample` |
-| **`dialFig2`** | `internal/ui` | Circular-dome Liquid Glass refraction bezel with caustics for the straighten & keystone dial |
+| **`fluentAcrylic`** | `internal/ui` | True Windows 11 Fluent 2 Acrylic pass (Gaussian blur, saturation boost, Exclusion lift, W3C Luminosity blend, 1:1 micro-grain & directional specular rim) |
 | **`alphaGrid`** | `internal/ui` | Resolution-independent Light / Dark checkerboard shader behind alpha images |
 
 Windows builds embed DEFLATE-compressed D3D11 bytecode and precompiled HLSL. Each target uses standard Go inlining. The release script checks the 31,457,280-byte limit before replacing the binary. [Benchmark and pixel comparison results](PERFORMANCE.zh-CN.md)

@@ -2,7 +2,7 @@
 
 # 技术架构与开发指南
 
-**aicsiy** 全程采用 **纯 Go（`CGO_ENABLED=0`）** 构建——无需 GCC、MinGW、MSVC、CMake 或 WebView2 运行时——在 Windows x64 下产物为单一 **`16.40 MiB`（`17,199,616 字节`）** 原生 GPU 可执行文件。
+**aicsiy** 全程采用 **纯 Go（`CGO_ENABLED=0`）** 构建——无需 GCC、MinGW、MSVC、CMake 或 WebView2 运行时——在 Windows x64 下产物为单一 **`16.41 MiB`（`17,207,296 字节`）** 原生 GPU 可执行文件。
 
 ## 技术栈
 
@@ -10,7 +10,7 @@
 | :--- | :--- | :--- |
 | **核心语言** | `Go 1.27+`（`CGO_ENABLED=0`） | 单文件 **16.4 MiB** 静态编译、高并发无锁调度与低停顿 GC（`GOGC=200`, `GOMEMLIMIT=1.5GiB`）。 |
 | **原生 GPU UI** | [`egoist/mygo`](https://github.com/egoist/mygo)、`go-text/typesetting` | 即时模式原生 GPU 引擎、多实例窗口、HiDPI 中英文排版与系统文件对话框。 |
-| **着色器与图形** | 6 套预编译 `Kage` 着色器、`D3D11` / `Metal` / `OpenGL` | `present`、`hdr_present`、`grade`、`stagePillGlass`、`dialFig2` 与 `alphaGrid`。 |
+| **着色器与图形** | 5 套预编译 `Kage` 着色器、`D3D11` / `Metal` / `OpenGL` | `present`、`hdr_present`、`grade`、`fluentAcrylic` 与 `alphaGrid`。 |
 | **系统级桥接** | `ebitengine/purego`、Win32 `DWM` / `WIC` COM | 系统云母、常驻 WIC SIMD 解码、全尺寸 RAW、OLE 拖出、`StrCmpLogicalW`、打印与 JumpList。 |
 | **编解码管线** | `gav1d`、`h265`、`jxl`、`picsetgo`、`x/image`、自研纯 Go | 37 种查看 + 11 种导出（含无损 VP8L WebP 与 16 位 BT.2020/PQ HDR PNG）。 |
 | **色彩与元数据** | `internal/radiance`、`internal/imgmeta` | 多屏 ICC、CICP / PQ / HLG / OpenEXR / Gain-Map 转换、Oklab 色卡与零依赖 EXIF/RAW 解析。 |
@@ -22,7 +22,7 @@ flowchart LR
     Input["37 种图像格式 / RAW / HDR"] --> Decode["WIC 256 行线程池 / 纯 Go 编解码"]
     Decode --> Cache["RingCache 960 MiB + 缩略图库 320"]
     Cache --> Color["radiance ICC / PQ / HLG / Gain-Map"]
-    Color --> Shaders["6 套预编译 Kage 着色器 (present / hdr_present / grade / Glass / Dial / Alpha)"]
+    Color --> Shaders["5 套预编译 Kage 着色器 (present / hdr_present / grade / Fluent Acrylic / Alpha)"]
     Shaders --> GPU["Direct3D 11 交换链 (FP16 HDR 或 SDR)"]
 ```
 
@@ -46,7 +46,7 @@ aicsiy/
 │   ├── imgmeta/               # 零依赖 EXIF、GPS、IPTC/XMP 与 RAW 内嵌预览解析器
 │   ├── platform/              # Win32 文件框、OLE 拖出、系统打印、回收站、免管理员 HKCU 关联与更新检查
 │   ├── radiance/              # CICP / PQ / HLG / OpenEXR / Gain-Map 色彩数学及多屏 Windows ICC
-│   ├── ui/                    # Apple HIG 液态玻璃控件、暗房舞台、快编工作台、弧形拨盘、标注与设置中心
+│   ├── ui/                    # 暗房工作室 Fluent 2 亚克力界面、舞台、快编工作台、圆柱刻度轮、标注与全窗设置/图库
 │   └── wincom/                # 基于 purego / syscall 的零 CGO COM 虚表封装
 ├── packaging/                 # Inno Setup 安装脚本 (.iss) 与多文件 Winget 清单
 ├── patches/                   # 精简补丁 (mygo-hdr.patch：FP16 scRGB、GPU16 纹理、DXBC 缓存与无头 GPU 标志)
@@ -55,17 +55,16 @@ aicsiy/
 └── testdata/samples/          # 28 种格式 CC0 / 公共领域 / BSD-3-Clause 高分辨率兼容性样张库
 ```
 
-## 六套预编译着色器与体积瘦身
+## 五套预编译着色器与体积瘦身
 
-开启 `-tags aicsiy_precompiled_shaders` 时，[`scripts/gen_shaders.go`](../scripts/gen_shaders.go) 为全部 6 套核心着色器内嵌 **DEFLATE 压缩 HLSL 与统一常量偏移表**：
+开启 `-tags aicsiy_precompiled_shaders` 时，[`scripts/gen_shaders.go`](../scripts/gen_shaders.go) 为全部 5 套核心着色器内嵌 **DEFLATE 压缩 HLSL 与统一常量偏移表**：
 
 | 着色器 | 所属包 | 核心职责 |
 | :--- | :--- | :--- |
 | **`present`** | `internal/editor` | 极致轻量 SDR 看图着色器（9-tap Catmull-Rom 缩图 / 16-tap Lanczos-3 放大），零首帧阻塞 |
 | **`hdr_present`** | `internal/editor` | 面向线性 OpenEXR、CICP PQ/HLG 与 Gain-Map HDR 的轻量 FP16 scRGB 直显通道 |
 | **`grade`** | `internal/editor` | 120Hz 调色着色器：14 项滑块、256×1 曲线 LUT、6 色域 HSL、透视矩阵、卷帘对比与溢出警示 |
-| **`stagePillGlass`** | `internal/ui` | 分层 Apple HIG 液态玻璃胶囊着色器（`透明` / `磨砂`），折射 `backdropSample` 并绘出顶光高光边 |
-| **`dialFig2`** | `internal/ui` | 弧形玻璃透镜折射、轻微色散与焦散着色器，驱动水平校直与透视拨盘 |
+| **`fluentAcrylic`** | `internal/ui` | 真 Windows 11 Fluent 2 亚克力着色器（硬件高斯模糊、饱和度补偿、Exclusion 柔光提亮、W3C 亮度混合、1:1 物理微颗粒与顶光高光边） |
 | **`alphaGrid`** | `internal/ui` | 分辨率无关的深/浅色透明背景棋盘格着色器 |
 
 Windows 构建使用 DEFLATE 压缩的 D3D11 字节码和预编译 HLSL。各平台均启用 Go 的标准内联优化。发布脚本在替换目标文件前检查其大小，上限为 31,457,280 字节。[完整基准与像素对比](PERFORMANCE.zh-CN.md)

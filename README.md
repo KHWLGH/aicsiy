@@ -37,9 +37,9 @@
 ## Interface Showcase
 
 <p align="center">
-  <img src="docs/screenshots/en/viewer.webp" alt="aicsiy Darkroom Viewer with Ambient Glow and Liquid Glass" width="100%" />
+  <img src="docs/screenshots/en/viewer.webp" alt="aicsiy Studio Darkroom Viewer with Ambient Glow and Fluent 2 Acrylic" width="100%" />
   <br />
-  <sub><strong>Darkroom Viewer &amp; Liquid Glass</strong> — Photo-reactive Ambient Glow, floating capsules, bottom filmstrip, and idle auto-hide chrome.</sub>
+  <sub><strong>Studio Darkroom &amp; Fluent 2 Acrylic</strong> — Photo-reactive Ambient Glow, symmetric 40px docked bars, centered workspace tabs, elevated acrylic filmstrip, and idle auto-hide chrome.</sub>
 </p>
 
 <p align="center">
@@ -49,22 +49,22 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/en/crop.webp" alt="Crop and Liquid Glass Straighten Dial" width="100%" />
+  <img src="docs/screenshots/en/crop.webp" alt="Crop and 3D Rotary Straighten Tick Wheel" width="100%" />
   <br />
-  <sub><strong>Straighten Dial &amp; 3-Card Crop (<code>C</code>)</strong> — Arc Liquid Glass straighten dial, Straighten Ruler, 3D keystone correction, and Export Size resize.</sub>
+  <sub><strong>Rotary Tick Wheel &amp; 3-Card Crop (<code>C</code>)</strong> — Cylindrical rotary straighten dial, Straighten Ruler, 3D keystone correction, and Export Size resize.</sub>
 </p>
 
 > More screenshots in the **[User Guide](docs/GUIDE.md#workspace-and-editing)**: [Pure Canvas](docs/GUIDE.md#pure-canvas-mode) · [Pro Inspector & RAW](docs/GUIDE.md#pro-inspector) · [11-Tool Annotate](docs/GUIDE.md#11-tool-annotate-workspace) · [Gallery Grid](docs/GUIDE.md#gallery-grid-and-safe-saving) · [6-Pane Settings](docs/GUIDE.md#6-pane-settings-center)
 
 ## Why aicsiy
 
-The Windows x64 executable is **16.40 MiB**. Windows, macOS and Linux releases build for amd64 and arm64 with `CGO_ENABLED=0` and a **30 MiB** limit per executable. [Benchmark and visual results](docs/PERFORMANCE.zh-CN.md)
+The Windows x64 executable is **16.41 MiB**. Windows, macOS and Linux releases build for amd64 and arm64 with `CGO_ENABLED=0` and a **30 MiB** limit per executable. [Benchmark and visual results](docs/PERFORMANCE.zh-CN.md)
 
-- **Zero-Occlusion Darkroom**: Native Windows 11 `System Mica`, Oklab `Ambient Glow`, Clear/Frosted Liquid Glass, idle auto-hide (`2.2s`), and edge-to-edge **Pure Canvas (`Tab`)**.
+- **Zero-Occlusion Studio Darkroom**: Native Windows 11 `System Mica` / macOS Vibrancy, Oklab `Ambient Glow`, true GPU **Fluent 2 Acrylic** overlays, System/Custom accent colors, chromeless empty canvas, idle auto-hide (`2.2s`), and edge-to-edge **Pure Canvas (`Tab`)**.
 - **37 Viewing · 11 Export Formats**: Instant `<10ms` RAW previews upgrading to full sensor, AVIF/HEIC/JXL, EXR, PSD, tiled SVG, streaming animated WebP/GIF/APNG, lossless `VP8L` WebP, and 16-bit HDR PNG; see the [Formats & HDR Reference](docs/GUIDE.md#formats-raw-and-hdr).
 - **Native FP16 HDR & Color Accuracy**: Direct3D 11 FP16 scRGB output for OpenEXR, PQ/HLG, and Gain-Map AVIF alongside live per-monitor ICC profile management.
-- **120Hz Quick Edit, Crop & Annotate**: Same-window GPU grading, tone curves, 6-band HSL, Liquid Glass straighten dial, 3D keystone, 11 markup tools, and atomic overwrite guards.
-- **Everyday Desktop Ergonomics**: Explorer-exact Pinyin sorting, native OLE drag-out, OneDrive placeholder safety, 6-pane Apple HIG Settings, and **52 customizable shortcuts** in the [Shortcuts Reference](docs/GUIDE.md#keyboard-and-mouse-shortcuts).
+- **120Hz Quick Edit, Crop & Annotate**: Same-window GPU grading, tone curves, 6-band HSL, cylindrical rotary straighten tick wheel, 3D keystone, 11 markup tools, and atomic overwrite guards.
+- **Everyday Desktop Ergonomics**: Explorer-exact Pinyin sorting, native OLE drag-out, OneDrive placeholder safety, full-window 6-pane Settings & Light Table Gallery, and **52 customizable shortcuts** in the [Shortcuts Reference](docs/GUIDE.md#keyboard-and-mouse-shortcuts).
 
 ## Download
 
@@ -81,7 +81,7 @@ Get the latest Windows 10/11 x64 builds from **[GitHub Releases](https://github.
 | Guide | What You Will Find |
 | :--- | :--- |
 | **[User Guide & Reference](docs/GUIDE.md)** | Portable/installer setup, all workspace modes, 37+11 formats, HDR/ICC, and all 52 shortcuts & gestures |
-| **[Architecture & Development](docs/DEVELOPMENT.md)** | Full tech stack, Mermaid pipeline, 6 precompiled Kage shaders, build/tests, headless screenshots & CI |
+| **[Architecture & Development](docs/DEVELOPMENT.md)** | Full tech stack, Mermaid pipeline, 5 precompiled Kage shaders, build/tests, headless screenshots & CI |
 
 See also **[CHANGELOG.md](CHANGELOG.md)** for release history and **[testdata/samples/](testdata/samples/README.md)** for the 28-family test corpus.
 

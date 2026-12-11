@@ -10,6 +10,12 @@
 
 ### 简体中文
 
+#### 暗房工作室 Fluent 2 界面、真亚克力着色器与全库清理
+- **Studio Darkroom + Windows 11 Fluent 2 亚克力重构**：
+  - 全面转向统一跨平台暗房工作室架构：对称 40px 停靠顶/底栏、数学居中贴底指示条工作区标签（`图库 | 看图 | 快编`）、无边框 3D 圆柱旋转校直刻度轮、全窗灯箱图库与全窗六栏设置中心、三段式桌面确认对话框、极简无框空画布与跟随系统 / 自定义强调色。
+  - 引入单 Pass GPU **Fluent 2 亚克力着色器（`fluentAcrylic`）**：集成硬件高斯模糊、饱和度补偿、Exclusion 柔光提亮、W3C 亮度混合、1:1 物理微颗粒（含 Mica 透明度补偿）与浮层顶光高光边；修复启动期 DXBC 异步预热竞态，避免首帧滞留降级层。
+  - 彻底移除旧液态玻璃着色器与光学残留（`stagePillGlass`、`dialFig2`、`glass_optics.go`、`liquid_pill.go`），精简为 **5 套预编译 Kage 着色器** 并同步清理全库死代码与多模块 Bug（`ThumbStore` Windows 大小写路径键、全局高对比度/减弱透明度一致性、跨平台 `FontUI/FontMono` 动态同步、触控板滑块累加器去全局化、macOS 菜单栏打开路径保护、覆盖保存与 Esc 状态完整重置等）。
+
 #### 保存安全、导出与编辑一致性
 - **保存弹窗安全层级优化**：「另存为...」置顶为主高亮按钮，「保存到此图片」降为次按钮，降低误覆盖原图风险；针对只读格式、动图、多页图、HDR 与剪贴板临时图增加原地覆盖拦截提示。
 - **Apple HIG 暗房界面与静止自动隐藏重构**：
@@ -35,6 +41,12 @@
 ---
 
 ### English
+
+#### Studio Darkroom Fluent 2 Overhaul, True Acrylic Shader & Codebase Cleanup
+- **Unified Studio Darkroom & Windows 11 Fluent 2 Chrome**:
+  - Overhauled the shell with symmetric 40px docked top/bottom bars, mathematically centered flush workspace tabs (`Gallery | View | Edit`), a borderless 3D cylindrical rotary straighten tick wheel, full-window Light Table Gallery & 6-Pane Settings Studio, 3-band desktop dialogs, chromeless empty canvas, and Follow-System / Custom accent colors across Windows, macOS, and Linux.
+  - Added single-pass GPU **Fluent 2 Acrylic (`fluentAcrylic`)** with hardware Gaussian blur, saturation boost, Exclusion lift, W3C Luminosity blend, alpha-compensated 1:1 physical micro-grain, and directional top-lit specular rims; fixed the cold-start DXBC async warmup race so surfaces never linger on fallback rendering.
+  - Removed legacy Liquid Glass shaders and leftovers (`stagePillGlass`, `dialFig2`, `glass_optics.go`, `liquid_pill.go`), consolidating onto **5 precompiled Kage shaders**, and fixed cross-module bugs (`ThumbStore` Windows case-insensitive path keys, consistent `effectiveIncreaseContrast`/`effectiveReduceTransparency`, dynamic `FontUI`/`FontMono` platform stacks, per-instance touchpad slider accumulators, macOS menu bar Open dispatch, overwrite/Esc state resets, watcher & `ParseKeySpec` edge cases).
 
 #### Save Safety, Export & Editing Parity
 - **Safer Save Modal Hierarchy**: Promoted **Save As...** to the #1 Primary highlighted action and moved **Save to This Image** to #2 Secondary, with explicit overwrite guards for read-only formats, animations, multi-page containers, HDR images, and clipboard temp files.
