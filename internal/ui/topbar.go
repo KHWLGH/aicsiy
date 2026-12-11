@@ -12,14 +12,13 @@ import (
 )
 
 var (
-	topBarControlFg       = myui.RGBA(244, 244, 246, 0.86)
-	topBarControlDisabled = myui.RGBA(244, 244, 246, 0.28)
+	topBarControlFg       = myui.RGBA(245, 245, 246, 0.80)
+	topBarControlDisabled = myui.RGBA(245, 245, 246, 0.26)
 )
 
 // buildUnifiedTopBar renders the single full-width 44px docked desktop title/toolbar spanning 0..winW.
-// Every workspace (Welcome, Inspect, QuickEdit/Crop/Annotate, Gallery Light Table, Settings Studio)
-// shares this exact horizontal architectural horizon and 1px bottom seam — zero floating corner pills,
-// zero peeking modal overlap, zero material jumping.
+// When an image is loaded, flush full-height studio workspace tabs [ Gallery | View | Edit ] are
+// anchored at exact mathematical window center (winW / 2), matching the right sidebar's underline tabs.
 func (a *AppUI) buildUnifiedTopBar(c *myui.Context, winW, stageW, imgW, imgH float32, insets app.SafeInsets) bool {
 	st := a.State
 	tr := a.tr()
@@ -38,12 +37,10 @@ func (a *AppUI) buildUnifiedTopBar(c *myui.Context, winW, stageW, imgW, imgH flo
 	leftInset := a.topBarLeftInset(c)
 	rightInset := a.topBarRightInset(c)
 
-	bar := myui.Row(c.Key("unified-top-bar")).
+	// Outer 44px full-width docked shell (allows true winW/2 centered workspace tabs via absolute overlay).
+	bar := myui.Box(c.Key("unified-top-bar")).
 		Absolute().Top(0).Left(0).Right(0).
-		Height(topBarHeight).
-		Padding(0, rightInset, 0, leftInset).
-		Gap(8).
-		AlignItems(myui.Center)
+		Height(topBarHeight)
 	a.styleDockedChromeBar(bar, false, true)
 
 	if alpha < 0.999 {
@@ -54,24 +51,32 @@ func (a *AppUI) buildUnifiedTopBar(c *myui.Context, winW, stageW, imgW, imgH flo
 	}
 	barHovered := bar.Hovered()
 
-	bar.Children(func() {
-		switch {
-		case st.SettingsOpen:
-			a.buildTopBarSettingsContents(c, tr)
-		case st.GalleryOpen:
-			a.buildTopBarGalleryContents(c, winW, tr)
-		case !st.HasImage():
-			a.buildTopBarWelcomeContents(c, tr)
-		case editing:
-			a.buildTopBarEditContents(c, winW, stageW, imgW, imgH, insets, tr)
-		default:
-			a.buildTopBarInspectContents(c, winW, tr)
-		}
+	inlineTabs := editing && winW < 720
 
-		// Unified trailing platform window controls (omitted on macOS where traffic lights live on left)
-		if a.showsCustomWindowControls(c) {
-			pillDivider(c, 4)
-			a.buildInlineWindowControls(c)
+	bar.Children(func() {
+		// Base full-width flex row for left/right controls & drag strip
+		myui.Row(c.Key("unified-top-row")).
+			Fill().Padding(0, rightInset, 0, leftInset).Gap(8).AlignItems(myui.Center).
+			Children(func() {
+				switch {
+				case st.SettingsOpen:
+					a.buildTopBarSettingsContents(c, tr)
+				case !st.HasImage():
+					a.buildTopBarWelcomeContents(c, tr)
+				default:
+					a.buildTopBarStudioRow(c, winW, stageW, imgW, imgH, insets, inlineTabs, tr)
+				}
+
+				// Unified trailing platform window controls (omitted on macOS where traffic lights live on left)
+				if a.showsCustomWindowControls(c) {
+					pillDivider(c, 4)
+					a.buildInlineWindowControls(c)
+				}
+			})
+
+		// True mathematical center (winW / 2) flush underline workspace tabs across all desktop widths.
+		if !st.SettingsOpen && st.HasImage() && !inlineTabs {
+			a.buildWorkspaceModeTabs(c, winW, false, tr)
 		}
 	})
 
@@ -121,27 +126,67 @@ func (a *AppUI) buildTopBarWelcomeContents(c *myui.Context, tr *i18n.Strings) {
 	}
 }
 
-func (a *AppUI) buildTopBarInspectContents(c *myui.Context, winW float32, tr *i18n.Strings) {
+// buildTopBarStudioRow lays out the left and right edges of the 44px top bar around the
+// dead-center flush workspace tabs (gracefully folding tabs inline below 720px in Edit mode).
+func (a *AppUI) buildTopBarStudioRow(c *myui.Context, winW, stageW, imgW, imgH float32, insets app.SafeInsets, inlineTabs bool, tr *i18n.Strings) {
+	st := a.State
+	editing := a.isEditingMode()
+	inGallery := st.GalleryOpen
+
+	// Left edge: filename / gallery search (constrained so it never encroaches on the centered tabs)
+	maxLeftW := clamp32F(winW*0.34-24, 96, 360)
+	if editing && winW < 920 {
+		maxLeftW = clamp32F(winW*0.24, 72, 200)
+	}
+	if inlineTabs {
+		maxLeftW = clamp32F(winW*0.22, 64, 150)
+	}
+	myui.Row(c.Key("top-zone-left")).MaxWidth(maxLeftW).FillHeight().Gap(6).AlignItems(myui.Center).Shrink(1).MinWidth(0).Children(func() {
+		if inGallery {
+			a.buildTopBarGalleryLeft(c, winW, tr)
+		} else {
+			a.buildTopBarFileIdentity(c, winW, maxLeftW, tr)
+		}
+	})
+
+	if inlineTabs {
+		a.buildWorkspaceModeTabs(c, winW, true, tr)
+	}
+
+	// Draggable window spacer bridging left & right behind the pass-through centered tabs
+	myui.Box(c.Key("top-drag-center")).Grow(1).MinWidth(4).FillHeight().DragWindow()
+
+	// Right edge: contextual workspace tools
+	myui.Row(c.Key("top-zone-right")).FillHeight().Gap(3).AlignItems(myui.Center).Shrink(0).Children(func() {
+		switch {
+		case inGallery:
+			a.buildTopBarGalleryRight(c, winW, tr)
+			if topIconBtn(c, "btn-gallery-settings", IconSettings, topBarBtnSize, st.SettingsOpen, a.tipSC(tr.SettingsTip, app.ShortcutSettings)).Clicked() {
+				a.setSettingsOpen(!st.SettingsOpen)
+			}
+		case editing:
+			a.buildTopBarEditRightTools(c, winW, stageW, imgW, imgH, insets, tr)
+		default:
+			if topIconBtn(c, "toggle-info", IconInfo, topBarBtnSize, st.SidebarOpen, a.tipSC(tr.InspectorTip, app.ShortcutInspector)).Clicked() {
+				st.ToggleSidebar()
+			}
+			if topIconBtn(c, "btn-settings", IconSettings, topBarBtnSize, st.SettingsOpen, a.tipSC(tr.SettingsTip, app.ShortcutSettings)).Clicked() {
+				a.setSettingsOpen(!st.SettingsOpen)
+			}
+		}
+	})
+}
+
+func (a *AppUI) buildTopBarFileIdentity(c *myui.Context, winW, maxW float32, tr *i18n.Strings) {
 	st := a.State
 	curPath := st.Playlist.Current()
 	fileName := filepath.Base(curPath)
 	modified := a.hasUnsavedEdits()
 	_, curAsset, _ := st.CurrentAsset()
-	showGallery := st.Playlist.Len() > 1
-	compactEditBtn := winW < 620
-
-	// Left cluster: [⊞ Gallery] + [icon filename 1/28 · HDR]
-	if showGallery {
-		if topIconBtn(c, "toggle-gallery", IconGrid, topBarBtnSize, st.GalleryOpen, a.tipSC(tr.MenuGallery, app.ShortcutGallery)).Clicked() {
-			a.openGallery()
-		}
-		pillDivider(c, 1)
-	}
 
 	titleTip := fmt.Sprintf("%s (%d / %d)\n%s\n%s", curPath, st.Playlist.Index()+1, st.Playlist.Len(), a.tipSC(tr.TitleClickTip, app.ShortcutCommandPalette), tr.DragOutTip)
-	maxTitleW := clamp32F(winW*0.36, 120, 380)
 	titleTrigger := myui.Row(c.Key("title-trigger")).
-		Height(topBarBtnSize).MaxWidth(maxTitleW).Padding(0, 8).Gap(6).
+		Height(topBarBtnSize).MaxWidth(maxW).Padding(0, 7).Gap(6).
 		AlignItems(myui.Center).Radius(topBarBtnRadius).
 		Cursor(myui.CursorPointer).
 		Tooltip(titleTip).Label(curPath)
@@ -150,7 +195,7 @@ func (a *AppUI) buildTopBarInspectContents(c *myui.Context, winW float32, tr *i1
 	}
 	a.attachFileDragOut(titleTrigger, curPath, curAsset)
 	titleTrigger.Children(func() {
-		if winW >= 720 {
+		if winW >= 820 {
 			if ico := getBrandIconBitmap(); ico != nil {
 				myui.Image(c, ico).Size(15, 15).Radius(3.5).Shrink(0)
 			}
@@ -158,7 +203,7 @@ func (a *AppUI) buildTopBarInspectContents(c *myui.Context, winW float32, tr *i1
 		myui.Text(c, fileName).
 			FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).
 			SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
-		if st.Playlist.Len() > 1 {
+		if st.Playlist.Len() > 1 && winW >= 740 {
 			myui.Text(c, fmt.Sprintf("%d/%d", st.Playlist.Index()+1, st.Playlist.Len())).
 				FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap().Shrink(0)
 		}
@@ -166,7 +211,7 @@ func (a *AppUI) buildTopBarInspectContents(c *myui.Context, winW float32, tr *i1
 			myui.Box(c).Size(5.5, 5.5).Radius(2.75).Background(ColorAccentCyan).Shrink(0)
 		}
 		if curAsset != nil && curAsset.IsHDR() {
-			myui.Box(c).Padding(1, 5).Radius(4).Background(ColorAccentSoft).Shrink(0).Children(func() {
+			myui.Box(c).Padding(1, 5).Radius(4).Background(ColorActiveNeutralBg).Shrink(0).Children(func() {
 				myui.Text(c, "HDR").FontSize(9.5).FontWeight(700).Font(FontMono).TextColor(ColorAccentBright).NoWrap()
 			})
 		}
@@ -174,128 +219,144 @@ func (a *AppUI) buildTopBarInspectContents(c *myui.Context, winW float32, tr *i1
 	if titleTrigger.Clicked() {
 		a.setPaletteOpen(true)
 	}
-
-	// Center draggable title bar region
-	myui.Box(c.Key("top-drag-spacer-inspect")).Grow(1).FillHeight().DragWindow()
-
-	// Right action controls: [✎ Edit] [ⓘ Inspector] [⚙ Settings]
-	editTip := a.tipSC(tr.EditTip, app.ShortcutQuickEdit)
-	if compactEditBtn {
-		if topAccentIconBtn(c, "btn-edit", IconEditPen, topBarBtnSize, tr.Edit, editTip).Clicked() {
-			st.ToggleQuickEdit()
-		}
-	} else {
-		if pillIconTextBtn(c, "btn-edit", IconEditPen, 10, tr.Edit, true, editTip).Clicked() {
-			st.ToggleQuickEdit()
-		}
-	}
-	if topIconBtn(c, "toggle-info", IconInfo, topBarBtnSize, st.SidebarOpen, a.tipSC(tr.InspectorTip, app.ShortcutInspector)).Clicked() {
-		st.ToggleSidebar()
-	}
-	if topIconBtn(c, "btn-settings", IconSettings, topBarBtnSize, st.SettingsOpen, a.tipSC(tr.SettingsTip, app.ShortcutSettings)).Clicked() {
-		a.setSettingsOpen(!st.SettingsOpen)
-	}
 }
 
-func (a *AppUI) buildTopBarEditContents(c *myui.Context, winW, stageW, imgW, imgH float32, insets app.SafeInsets, tr *i18n.Strings) {
+// buildWorkspaceModeTabs renders flush, borderless full-height (44px) studio underline tabs
+// [ Gallery | View | Edit ] mathematically centered at winW / 2 — unifying top workspace tabs
+// with the right sidebar's [ Adjust | Crop | Annotate ] underline tab grammar.
+func (a *AppUI) buildWorkspaceModeTabs(c *myui.Context, winW float32, inline bool, tr *i18n.Strings) {
 	st := a.State
-	curPath := st.Playlist.Current()
-	fileName := filepath.Base(curPath)
-	modified := a.hasUnsavedEdits()
-	_, curAsset, _ := st.CurrentAsset()
-	compactBack := winW < 640
-	compactEdit := winW < 760
+	showGallery := st.Playlist.Len() > 1
+	editing := a.isEditingMode()
+	inGallery := st.GalleryOpen
+	inInspect := !inGallery && !editing
+
+	// Collapse to clean icon-only tabs on compact widths where Edit/Gallery tools approach winW/2
+	compact := inline || winW < 760 || (editing && winW < 960) || (inGallery && winW < 920)
+
+	renderTabs := func() {
+		tabsRow := myui.Row(c.Key("workspace-mode-switcher")).
+			FillHeight().Gap(2).AlignItems(myui.Stretch).Shrink(0)
+
+		tabBtn := func(key string, ico *myui.SVG, label, tip string, active bool, onClick func()) {
+			btn := myui.Box(c.Key(key)).
+				FillHeight().Shrink(0).
+				Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
+				Cursor(myui.CursorPointer).
+				Tooltip(tip).Label(label)
+			if compact {
+				btn.Width(30)
+			} else {
+				btn.Padding(0, 14)
+			}
+			hov := btn.Hovered()
+			fg := ColorTextMuted
+			icoCol := ColorTextMuted
+			if active {
+				fg = ColorTextPrimary
+				icoCol = ColorTextPrimary
+			} else if hov {
+				btn.Background(myui.RGBA(255, 255, 255, 0.04))
+				fg = ColorTextSecondary
+				icoCol = ColorTextSecondary
+			}
+			btn.Children(func() {
+				myui.Row(c).FillHeight().Gap(5).AlignItems(myui.Center).Justify(myui.Center).Children(func() {
+					myui.Icon(c, ico).Size(13, 13).TextColor(icoCol).Shrink(0)
+					if !compact {
+						myui.Text(c, label).FontSize(12).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
+					}
+				})
+				if active {
+					// Flush 2px underline indicator matching the right sidebar's [Adjust | Crop | Annotate] tabs
+					myui.Box(c).Absolute().Bottom(0).Left(5).Right(5).Height(2).Radius(1).Background(ColorAccentCyan)
+				}
+			})
+			if btn.Clicked() && onClick != nil {
+				onClick()
+			}
+		}
+
+		tabsRow.Children(func() {
+			if showGallery {
+				tabBtn("toggle-gallery", IconGrid, tr.ModeGallery, a.tipSC(tr.MenuGallery, app.ShortcutGallery), inGallery, func() {
+					if inGallery {
+						st.GalleryOpen = false
+						return
+					}
+					if editing {
+						a.guardUnsavedBeforeSwitch(func() {
+							st.ExitQuickEdit()
+							a.openGallery()
+						})
+						return
+					}
+					a.openGallery()
+				})
+			}
+
+			tabBtn("mode-btn-inspect", IconImageFrame, tr.ModeInspect, tr.BackToInspect, inInspect, func() {
+				if inGallery {
+					st.GalleryOpen = false
+					return
+				}
+				if editing {
+					a.requestFinishEditing()
+				}
+			})
+
+			tabBtn("btn-edit", IconEditPen, tr.Edit, a.tipSC(tr.EditTip, app.ShortcutQuickEdit), editing, func() {
+				if inGallery {
+					st.GalleryOpen = false
+				}
+				if !editing {
+					st.ToggleQuickEdit()
+				}
+			})
+		})
+	}
+
+	if inline {
+		renderTabs()
+		return
+	}
+
+	overlay := myui.Row(c.Key("workspace-mode-overlay")).
+		Absolute().Top(0).Bottom(0).Left(0).Right(0).
+		Justify(myui.Center).AlignItems(myui.Stretch).
+		PassThrough()
+	overlay.Children(renderTabs)
+}
+
+func (a *AppUI) buildTopBarEditRightTools(c *myui.Context, winW, stageW, imgW, imgH float32, insets app.SafeInsets, tr *i18n.Strings) {
+	st := a.State
 	iconSize := topBarBtnSize
-	if compactEdit {
+	if winW < 780 {
 		iconSize = 26
 	}
 
-	// Left: [← Done] + [filename 9/28 •]
-	backBtn := myui.Row(c.Key("top-back-btn")).
-		Height(topBarBtnSize).Padding(0, 10).Gap(5).
-		AlignItems(myui.Center).Radius(topBarBtnRadius).
-		Cursor(myui.CursorPointer).
-		Tooltip(tr.BackToInspect + " (Esc)").
-		Label(tr.BackToInspect)
-	if compactBack {
-		backBtn.Width(topBarBtnSize).Padding(0).Gap(0).Justify(myui.Center)
-	}
-	backHov := backBtn.Hovered()
-	if backHov {
-		backBtn.Background(ColorChromeHoverBg)
-	} else {
-		backBtn.Background(ColorControlFillBg)
-	}
-	backBtn.Children(func() {
-		myui.Icon(c, IconArrowLeft).Size(13, 13).TextColor(ColorTextPrimary).Shrink(0)
-		if !compactBack {
-			myui.Text(c, tr.BackToInspect).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
-		}
-	})
-	if backBtn.Clicked() {
-		a.requestFinishEditing()
-	}
-
-	titleTip := fmt.Sprintf("%s (%d / %d)\n%s\n%s", curPath, st.Playlist.Index()+1, st.Playlist.Len(), a.tipSC(tr.TitleClickTip, app.ShortcutCommandPalette), tr.DragOutTip)
-	maxTitleW := clamp32F(winW*0.24, 96, 260)
-	titleTrigger := myui.Row(c.Key("title-trigger")).
-		Height(topBarBtnSize).MaxWidth(maxTitleW).Padding(0, 7).Gap(5).
-		AlignItems(myui.Center).Radius(topBarBtnRadius).
-		Cursor(myui.CursorPointer).
-		Tooltip(titleTip).Label(curPath)
-	if titleTrigger.Hovered() {
-		titleTrigger.Background(ColorChromeHoverBg)
-	}
-	a.attachFileDragOut(titleTrigger, curPath, curAsset)
-	titleTrigger.Children(func() {
-		myui.Text(c, fileName).
-			FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).
-			SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
-		if st.Playlist.Len() > 1 && winW >= 720 {
-			myui.Text(c, fmt.Sprintf("%d/%d", st.Playlist.Index()+1, st.Playlist.Len())).
-				FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap().Shrink(0)
-		}
-		if modified {
-			myui.Box(c).Size(5.5, 5.5).Radius(2.75).Background(ColorAccentCyan).Shrink(0)
-		}
-	})
-	if titleTrigger.Clicked() {
-		a.setPaletteOpen(true)
-	}
-
-	// Center: inline active tool prompt (Ruler / WB Eyedropper) OR clean drag spacer
-	hasToolHint := false
-	if st.Mode == app.ModeQuickEdit && !a.CompareHoldActive && winW >= 860 {
+	// Inline active stage tool indicator (Ruler / WB Eyedropper) when plenty of room exists
+	if st.Mode == app.ModeQuickEdit && !a.CompareHoldActive && winW >= 1140 {
 		if st.CropActive && a.cropUI.rulerActive && !a.cropUI.rulerDragging {
-			hasToolHint = true
-			myui.Box(c).Grow(1).FillHeight().DragWindow()
 			a.buildInlineTopToolHint(c, "ruler-stage-hint-pill", IconRuler, tr.RulerStageHint, func() {
 				a.cropUI.rulerActive = false
 				a.cropUI.rulerDragging = false
 			})
-			myui.Box(c).Grow(1).FillHeight().DragWindow()
+			pillDivider(c, 2)
 		} else if !st.CropActive && a.adjustUI.wbPickerActive {
-			hasToolHint = true
-			myui.Box(c).Grow(1).FillHeight().DragWindow()
 			a.buildInlineTopToolHint(c, "wb-stage-hint-pill", IconEyedropper, tr.WBEyedropperHint, func() {
 				a.adjustUI.wbPickerActive = false
 				a.adjustUI.wbHoverValid = false
 			})
-			myui.Box(c).Grow(1).FillHeight().DragWindow()
+			pillDivider(c, 2)
 		}
 	}
-	if !hasToolHint {
-		myui.Box(c.Key("top-drag-spacer-edit")).Grow(1).FillHeight().DragWindow()
-	}
 
-	// Right Edit toolbar controls: [Zoom | Undo Redo Hist | Hold Original | Settings]
 	const anchorID = "quickedit"
 	canUndo := a.canUndo()
 	canRedo := a.canRedo()
 
-	myui.Row(c).Width(56).Shrink(0).Justify(myui.Center).Children(func() {
-		a.buildZoomCluster(c, anchorID, stageW, st.StageH, imgW, imgH, insets, true)
-	})
+	a.buildZoomCluster(c, anchorID, stageW, st.StageH, imgW, imgH, insets, true)
 	pillDivider(c, 2)
 	if topActionIconBtn(c, anchorID+"-top-undo", IconUndo, iconSize, tr.Undo, !canUndo, a.tipSC(tr.Undo+" ("+cmdKeySymbol()+"Z)", app.ShortcutUndo)).Clicked() && canUndo {
 		a.performUndo(c)
@@ -303,9 +364,7 @@ func (a *AppUI) buildTopBarEditContents(c *myui.Context, winW, stageW, imgW, img
 	if topActionIconBtn(c, anchorID+"-top-redo", IconRedo, iconSize, tr.Redo, !canRedo, a.tipSC(tr.Redo+" ("+cmdKeySymbol()+"Y)", app.ShortcutRedo)).Clicked() && canRedo {
 		a.performRedo(c)
 	}
-	myui.Row(c).Width(42).Shrink(0).Justify(myui.Center).Children(func() {
-		a.buildHistoryPopoverButton(c)
-	})
+	a.buildHistoryPopoverButton(c)
 	pillDivider(c, 2)
 
 	holding := a.isHoldOriginalKeyDown(c)
@@ -323,7 +382,7 @@ func (a *AppUI) buildTopBarEditContents(c *myui.Context, winW, stageW, imgW, img
 	}
 	hovered := origBtn.Hovered()
 	if activeHold {
-		origBtn.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
+		origBtn.Background(ColorActiveNeutralBg).Border(1, ColorActiveNeutralBorder)
 	} else if hovered {
 		origBtn.Background(ColorChromeHoverBg)
 	}
@@ -343,9 +402,9 @@ func (a *AppUI) buildTopBarEditContents(c *myui.Context, winW, stageW, imgW, img
 
 func (a *AppUI) buildInlineTopToolHint(c *myui.Context, key string, ico *myui.SVG, text string, onCancel func()) {
 	chip := myui.Row(c.Key(key)).
-		Height(26).Padding(0, 6, 0, 10).Gap(6).
+		Height(26).Padding(0, 6, 0, 9).Gap(6).
 		AlignItems(myui.Center).Radius(RadiusControl).
-		Background(ColorAccentSoft).Border(1, ColorAccentBorder)
+		Background(ColorActiveNeutralBg).Border(1, ColorActiveNeutralBorder)
 	chip.Children(func() {
 		myui.Icon(c, ico).Size(12.5, 12.5).TextColor(ColorAccentBright).Shrink(0)
 		myui.Text(c, text).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
@@ -375,7 +434,7 @@ func topTextActionBtn(c *myui.Context, key string, ico *myui.SVG, label string, 
 		Tooltip(tip).Label(label)
 	hov := btn.Hovered()
 	if active {
-		btn.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
+		btn.Background(ColorActiveNeutralBg).Border(1, ColorActiveNeutralBorder)
 	} else if hov {
 		btn.Background(ColorChromeHoverBg)
 	} else {
@@ -386,29 +445,6 @@ func topTextActionBtn(c *myui.Context, key string, ico *myui.SVG, label string, 
 			myui.Icon(c, ico).Size(13, 13).TextColor(ColorTextPrimary).Shrink(0)
 		}
 		myui.Text(c, label).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
-	})
-	return btn
-}
-
-func topAccentIconBtn(c *myui.Context, key string, ico *myui.SVG, size float32, label, tip string) myui.Element {
-	btn := myui.Box(c.Key(key)).
-		Size(size, size).Center().
-		Cursor(myui.CursorPointer).
-		Tooltip(tip).
-		Label(label)
-	hovered := btn.Hovered()
-	btn.Radius(topBarBtnRadius).Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true})
-	if hovered {
-		btn.Background(ColorAccentHover).Border(1, ColorAccentBorderStrong)
-	} else {
-		btn.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
-	}
-	fg := ColorAccentBright
-	if hovered {
-		fg = ColorTextPrimary
-	}
-	btn.Children(func() {
-		myui.Icon(c, ico).Size(13.5, 13.5).TextColor(fg)
 	})
 	return btn
 }
@@ -426,14 +462,12 @@ func topIconBtnWithLabel(c *myui.Context, key string, ico *myui.SVG, size float3
 	hovered := btn.Hovered()
 	btn.Radius(topBarBtnRadius).Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true})
 	if active {
-		btn.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
+		btn.Background(ColorActiveNeutralBg).Border(1, ColorActiveNeutralBorder)
 	} else if hovered {
 		btn.Background(ColorChromeHoverBg)
 	}
 	fg := topBarControlFg
-	if active {
-		fg = ColorAccentBright
-	} else if hovered {
+	if active || hovered {
 		fg = ColorTextPrimary
 	}
 	btn.Children(func() {
@@ -462,39 +496,6 @@ func topActionIconBtn(c *myui.Context, key string, ico *myui.SVG, size float32, 
 	}
 	btn.Children(func() {
 		myui.Icon(c, ico).Size(13.5, 13.5).TextColor(fg)
-	})
-	return btn
-}
-
-func pillIconTextBtn(c *myui.Context, key string, ico *myui.SVG, padX float32, label string, accent bool, tip string) myui.Element {
-	btn := myui.Row(c.Key(key)).
-		Height(topBarBtnSize).Padding(0, padX).Gap(5).
-		AlignItems(myui.Center).
-		Cursor(myui.CursorPointer).
-		Tooltip(tip).
-		Label(label)
-	hovered := btn.Hovered()
-	btn.Radius(topBarBtnRadius).Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true})
-	fg := topBarControlFg
-	icoCol := topBarControlFg
-	if accent {
-		if hovered {
-			btn.Background(ColorAccentHover).Border(1, ColorAccentBorderStrong)
-			fg = myui.Hex("#FFFFFF")
-			icoCol = myui.Hex("#FFFFFF")
-		} else {
-			btn.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
-			fg = ColorTextPrimary
-			icoCol = ColorAccentBright
-		}
-	} else if hovered {
-		btn.Background(ColorChromeHoverBg)
-		fg = ColorTextPrimary
-		icoCol = ColorTextPrimary
-	}
-	btn.Children(func() {
-		myui.Icon(c, ico).Size(13, 13).TextColor(icoCol).Shrink(0)
-		myui.Text(c, label).FontSize(12).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
 	})
 	return btn
 }

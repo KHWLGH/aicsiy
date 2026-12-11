@@ -26,9 +26,12 @@ const (
 var (
 	ColorDarkroomBg         = myui.Hex("#111113")             // Deep neutral studio stage floor
 	ColorPureCanvasBg       = myui.Hex("#0A0A0C")             // Pure obsidian cinema floor
-	ColorChromeShellBg      = myui.Hex("#161619")             // Docked shell solid fallback (top/bottom bars, rails)
-	ColorChromeHoverBg      = myui.RGBA(255, 255, 255, 0.08)  // Crisp button hover on docked bars
-	ColorControlFillBg      = myui.RGBA(255, 255, 255, 0.055) // Quiet resting control/chip fill
+	ColorChromeShellBg       = myui.Hex("#161619")             // Docked shell solid fallback (top/bottom bars, rails)
+	ColorChromeHoverBg       = myui.RGBA(255, 255, 255, 0.075) // Crisp button hover on docked bars
+	ColorActiveNeutralBg     = myui.RGBA(255, 255, 255, 0.12)  // Calm tonal neutral active state (no loud neon boxes)
+	ColorActiveNeutralBorder = myui.RGBA(255, 255, 255, 0.09)  // Quiet rim on tonal active state
+	ColorFilmstripRecessedBg = myui.RGBA(11, 11, 13, 0.90)     // Deep recessed darkroom filmstrip trough
+	ColorControlFillBg       = myui.RGBA(255, 255, 255, 0.05)  // Quiet resting control/chip fill
 	ColorMicaVeil           = myui.RGBA(14, 14, 16, 0.06)     // Gentle darkroom tint over native OS Mica
 	ColorAmbientBaseBg      = myui.Hex("#111113")             // Base graphite under Ambient Glow aura
 	ColorTextPrimary        = myui.Hex("#F5F5F6")             // Primary studio label (achromatic neutral)

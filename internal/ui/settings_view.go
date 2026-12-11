@@ -19,15 +19,15 @@ import (
 
 const (
 	settingsRailWidth     = float32(216)
-	settingsSegStdWidth   = float32(288)
+	settingsSegStdWidth   = float32(260)
 	settingsPanelRadius   = RadiusModal     // 10
-	settingsGroupRadius   = RadiusContainer // 8: flat quiet grouped rows
-	settingsRowPadX       = float32(16)     // Leading & trailing row text inset
-	settingsDividerInset  = float32(16)     // Inset grouped divider aligned to leading row text
+	settingsGroupRadius   = RadiusContainer // 8
+	settingsRowPadX       = float32(8)      // Clean flat studio row inset (zero heavy card wall)
+	settingsDividerInset  = float32(8)      // Aligned cleanly with row text
 	settingsNavPillRadius = RadiusControl   // 6: compact sidebar selection row
-	settingsSegTrackRad   = float32(8)      // segmented control track
+	settingsSegTrackRad   = float32(7)      // sleek desktop segmented track
 	settingsSegTrackPad   = float32(2)
-	settingsSegThumbRad   = settingsSegTrackRad - settingsSegTrackPad // 6 (RadiusControl): strict concentricity
+	settingsSegThumbRad   = settingsSegTrackRad - settingsSegTrackPad // 5: strict concentricity
 	settingsSwatchCardRad = RadiusContainer                           // 8
 	settingsSwatchCardPad = float32(2)
 	settingsSwatchPrevRad = settingsSwatchCardRad - settingsSwatchCardPad // 6 (RadiusControl): strict concentricity
@@ -110,21 +110,22 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 								icoCol := ColorTextMuted
 								weight := 500
 								if active {
-									nav.Background(ColorAccentSoft)
+									nav.Background(ColorActiveNeutralBg)
 									if a.effectiveIncreaseContrast() {
-										nav.Border(1, ColorAccentBorderStrong)
-									} else {
-										nav.Border(1, ColorAccentBorder)
+										nav.Border(1, myui.RGBA(255, 255, 255, 0.28))
 									}
 									fg = ColorTextPrimary
-									icoCol = ColorAccentBright
+									icoCol = ColorTextPrimary
 									weight = 600
 								} else if hov {
-									nav.Background(myui.RGBA(255, 255, 255, 0.06))
+									nav.Background(myui.RGBA(255, 255, 255, 0.055))
 									fg = ColorTextPrimary
 									icoCol = ColorTextSecondary
 								}
 								nav.Children(func() {
+									if active {
+										myui.Box(c).Absolute().Left(0).Top(7).Bottom(7).Width(2.5).Radius(1.25).Background(ColorAccentCyan)
+									}
 									myui.Box(c).Size(18, 18).Center().Shrink(0).Children(func() {
 										myui.Icon(c, item.ico).Size(14.5, 14.5).TextColor(icoCol)
 									})
@@ -1154,26 +1155,25 @@ func settingsSectionLabel(c *myui.Context, title string) {
 	myui.Text(c, title).Padding(0, 0, 0, 14).FontSize(12).FontWeight(600).TextColor(ColorTextSecondary).NoWrap()
 }
 
-// settingsGroup implements a quiet, low-chrome grouped row strip on the full-window Settings workspace.
+// settingsGroup implements a flat, borderless studio section list (Linear / Zed / Capture One aesthetic:
+// zero rounded card walls — crisp 1px top architectural rule + clean open rows).
 func settingsGroup(c *myui.Context, key string, increaseContrast bool, content func()) {
-	borderCol := ColorSettingsCardBorder
+	ruleCol := ColorHairline
 	if increaseContrast {
-		borderCol = myui.RGBA(255, 255, 255, 0.28)
+		ruleCol = myui.RGBA(255, 255, 255, 0.24)
 	}
-	card := myui.Column(c.Key(key)).
+	section := myui.Column(c.Key(key)).
 		FillWidth().
-		Radius(settingsGroupRadius).
-		Clip().
-		Background(ColorSettingsCardBg).
-		Border(1, borderCol)
-	card.Children(content)
+		Padding(4, 0, 2, 0).
+		BorderWidth(1, 0, 0, 0).
+		BorderColor(ruleCol)
+	section.Children(content)
 }
 
-// settingsDivider draws an inset 1px row separator aligned to leading/trailing row text
-// matching Apple macOS System Settings grouped forms rather than full-bleed card cuts.
+// settingsDivider draws a quiet 1px hairline row separator aligned cleanly to row text.
 func settingsDivider(c *myui.Context) {
 	myui.Box(c).FillWidth().Padding(0, settingsDividerInset).Shrink(0).Children(func() {
-		myui.Box(c).FillWidth().Height(1).Background(ColorSettingsDivider)
+		myui.Box(c).FillWidth().Height(1).Background(myui.RGBA(255, 255, 255, 0.048))
 	})
 }
 
@@ -1355,13 +1355,8 @@ func settingsSegBar(c *myui.Context, trackW float32, disabled bool, opts []setti
 			}
 
 			thumbRect := myui.Rect{X: tx, Y: innerY, W: tw, H: innerH}
-			p.Shadow(thumbRect, settingsSegThumbRad, 0, 1, 3, 0, myui.RGBA(0, 0, 0, 0.28))
-			p.FillGradient(thumbRect, myui.LinearGradient{
-				Angle: 180,
-				From:  myui.RGBA(255, 255, 255, 0.19),
-				To:    myui.RGBA(255, 255, 255, 0.13),
-			}, settingsSegThumbRad)
-			p.Stroke(thumbRect, myui.RGBA(255, 255, 255, 0.13), settingsSegThumbRad, 1)
+			p.Fill(thumbRect, ColorActiveNeutralBg, settingsSegThumbRad)
+			p.Stroke(thumbRect, ColorActiveNeutralBorder, settingsSegThumbRad, 1)
 		}
 	})
 }
@@ -1523,13 +1518,13 @@ func settingsToggleRowSub(c *myui.Context, key, title, subtitle string, checked 
 }
 
 func settingsToggleSwitch(c *myui.Context, key string, checked, hov, pressed bool) {
-	sw := myui.Box(c.Key(key)).Size(38, 22).Radius(11).Shrink(0)
+	sw := myui.Box(c.Key(key)).Size(32, 18).Radius(9).Shrink(0)
 	targetT := float32(0.0)
 	if checked {
 		targetT = 1.0
 	}
 	knobT := sw.AnimateTo("knob", targetT, myui.Animation{
-		Spring: myui.SpringOptions{Duration: 210 * time.Millisecond, Bounce: 0.14},
+		Spring: myui.SpringOptions{Duration: 190 * time.Millisecond, Bounce: 0.08},
 	})
 	pressTarget := float32(0.0)
 	if pressed {
@@ -1539,18 +1534,18 @@ func settingsToggleSwitch(c *myui.Context, key string, checked, hov, pressed boo
 
 	sw.Draw(func(p *myui.Painter, r myui.Rect) {
 		colorT := clamp32F(knobT, 0, 1)
-		offAlpha := float32(0.16)
+		offAlpha := float32(0.14)
 		if hov {
-			offAlpha = 0.21
+			offAlpha = 0.20
 		}
 		trackCol := myui.RGBA(255, 255, 255, offAlpha).Mix(ColorAccentCyan, colorT)
-		p.Fill(r, trackCol, 11)
-		rimAlpha := 0.085*(1-colorT) + 0.14*colorT
-		p.Stroke(r, myui.RGBA(255, 255, 255, rimAlpha), 11, 0.75)
+		p.Fill(r, trackCol, 9)
+		rimAlpha := 0.12*(1-colorT) + 0.16*colorT
+		p.Stroke(r, myui.RGBA(255, 255, 255, rimAlpha), 9, 0.75)
 
-		const pad = float32(2)
-		const baseKnob = float32(18)
-		stretch := 3.5 * clamp32F(pressT, 0, 1)
+		const pad = float32(2.5)
+		const baseKnob = float32(13)
+		stretch := 2.2 * clamp32F(pressT, 0, 1)
 		knobW := baseKnob + stretch
 		travel := max(r.W-2*pad-knobW, 0)
 		posT := clamp32F(knobT, -0.04, 1.04)
@@ -1558,15 +1553,8 @@ func settingsToggleSwitch(c *myui.Context, key string, checked, hov, pressed boo
 		knobRect := myui.Rect{X: knobX, Y: r.Y + pad, W: knobW, H: baseKnob}
 		knobR := baseKnob * 0.5
 
-		// Layered tactile macOS thumb drop-shadow + tight contact shadow
-		p.Shadow(knobRect, knobR, 0, 1.5, 4.0, 0, myui.RGBA(0, 0, 0, 0.34))
-		p.Shadow(knobRect, knobR, 0, 0.5, 1.2, 0, myui.RGBA(0, 0, 0, 0.22))
-		p.FillGradient(knobRect, myui.LinearGradient{
-			Angle: 180,
-			From:  myui.Hex("#FFFFFF"),
-			To:    myui.Hex("#EBEBED"),
-		}, knobR)
-		p.Stroke(knobRect, myui.RGBA(0, 0, 0, 0.14), knobR, 0.75)
+		p.Shadow(knobRect, knobR, 0, 1.0, 2.5, 0, myui.RGBA(0, 0, 0, 0.30))
+		p.Fill(knobRect, myui.Hex("#F5F5F7"), knobR)
 	})
 }
 

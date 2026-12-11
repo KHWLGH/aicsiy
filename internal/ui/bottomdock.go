@@ -11,18 +11,18 @@ import (
 )
 
 const (
-	bottomBarHeight        = float32(40) // Unified full-width docked Inspect bottom bar
-	editBottomBarHeight    = float32(48) // Unified full-width docked QuickEdit / Crop / Annotate bottom bar (matches right footer!)
+	bottomBarHeight        = float32(36) // Quiet slim docked Inspect studio status/control bar
+	editBottomBarHeight    = float32(52) // Unified full-width docked QuickEdit / Crop / Annotate bottom bar (matches right footer!)
 	bottomDockBottomOffset = float32(0)
 	bottomDockHeight       = bottomBarHeight
 	bottomDockPadding      = float32(4)
 	bottomDockRadius       = RadiusContainer // 8 (used for Pure Canvas floating exit bar)
 	bottomDockBtnRadius    = RadiusControl   // 6
-	bottomDockIconSize     = float32(28)
+	bottomDockIconSize     = float32(26)
 	bottomDockCompactH     = float32(36)
 	bottomDockCompactPad   = float32(4)
 	bottomDockCompactR     = RadiusContainer // 8
-	bottomDockCompactIcon  = float32(26)
+	bottomDockCompactIcon  = float32(24)
 )
 
 // buildBottomDock renders the unified full-width docked bottom console (with optional docked
@@ -123,22 +123,41 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 	}
 
 	deck.Children(func() {
-		if st.Settings.ShowFilmstrip && canNav && alpha >= 0.01 {
+		if canNav && alpha >= 0.01 {
 			if a.buildDockedFilmstripBand(c, stageW) {
 				dockHovered = true
 			}
 		}
 
 		bar := myui.Row(c.Key("bottom-nav-pill")).
-			FillWidth().Height(bottomBarHeight).Padding(0, 12).Gap(8).
+			FillWidth().Height(bottomBarHeight).Padding(0, 14).Gap(12).
 			AlignItems(myui.Center)
 		if alpha >= 0.01 {
 			a.styleDockedChromeBar(bar, true, false)
 		}
 
 		bar.Children(func() {
-			// Left cluster: Prev / Next + quiet metadata readout
-			myui.Row(c).Grow(1).MinWidth(0).Gap(4).AlignItems(myui.Center).Children(func() {
+			// Left: quiet tabular photo telemetry (zero divider noise)
+			myui.Row(c).Grow(1).Basis(0).MinWidth(0).AlignItems(myui.Center).Children(func() {
+				if asset != nil && stageW >= 540 {
+					w, h := asset.SourceDimensions()
+					if w > 0 && h > 0 {
+						meta := fmt.Sprintf("%d × %d", w, h)
+						if stageW >= 720 && asset.Format != "" {
+							meta += " · " + string(asset.Format)
+						}
+						if stageW >= 860 && asset.FileSize > 0 {
+							meta += " · " + FormatFileSize(asset.FileSize)
+						}
+						myui.Text(c, meta).
+							FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).
+							SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
+					}
+				}
+			})
+
+			// Center: calm navigation & orientation cluster (no choppy fences)
+			myui.Row(c).Gap(2).AlignItems(myui.Center).Shrink(0).Children(func() {
 				if canNav {
 					if pillIconBtn(c, "nav-prev", IconChevronLeft, iconSize, false, false, a.tipSC(tr.PrevImageTip, app.ShortcutPrevImage)).Clicked() {
 						st.PrevImage()
@@ -146,23 +165,8 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 					if pillIconBtn(c, "nav-next", IconChevronRight, iconSize, false, false, a.tipSC(tr.NextImageTip, app.ShortcutNextImage)).Clicked() {
 						st.NextImage()
 					}
+					myui.Box(c).Width(10).Shrink(0)
 				}
-				if asset != nil && stageW >= 600 {
-					w, h := asset.SourceDimensions()
-					if w > 0 && h > 0 {
-						if canNav {
-							pillDivider(c, 4)
-						}
-						myui.Text(c, fmt.Sprintf("%d × %d", w, h)).
-							FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap().Shrink(0)
-					}
-				}
-			})
-
-			// Center cluster: Zoom + Rotate + inline animation/page controls
-			myui.Row(c).Gap(3).AlignItems(myui.Center).Shrink(0).Children(func() {
-				a.buildZoomCluster(c, "inspect", stageW, stageH, imgW, imgH, insets, compact)
-				pillDivider(c, 4)
 				if pillIconBtn(c, "btn-rotate-ccw", IconRotateCCW, iconSize, false, false, a.tipSC(tr.RotateCCWTip, app.ShortcutRotateCCW)).Clicked() {
 					a.rotateCCW()
 				}
@@ -174,8 +178,10 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 				}
 			})
 
-			// Right cluster: Filmstrip drawer toggle + Pure Canvas mode
-			myui.Row(c).Grow(1).MinWidth(0).Justify(myui.End).Gap(4).AlignItems(myui.Center).Children(func() {
+			// Right: clean bare zoom slider + percentage + filmstrip & pure canvas
+			myui.Row(c).Grow(1).Basis(0).MinWidth(0).Justify(myui.End).Gap(4).AlignItems(myui.Center).Children(func() {
+				a.buildInlineZoomBar(c, stageW, stageH, imgW, imgH, insets)
+				myui.Box(c).Width(6).Shrink(0)
 				if canNav {
 					if pillIconBtn(c, "toggle-filmstrip", IconFilmstrip, iconSize, st.Settings.ShowFilmstrip, false, a.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip)).Clicked() {
 						st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
@@ -194,7 +200,7 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 }
 
 func pillDivider(c *myui.Context, margin float32) {
-	myui.Box(c).Width(1).Height(16).Margin(0, margin).Background(myui.RGBA(255, 255, 255, 0.11)).Shrink(0)
+	myui.Box(c).Width(1).Height(15).Margin(0, margin).Background(myui.RGBA(255, 255, 255, 0.09)).Shrink(0)
 }
 
 func pillIconBtn(c *myui.Context, key string, ico *myui.SVG, size float32, active, disabled bool, tip string) myui.Element {
@@ -206,22 +212,22 @@ func pillIconBtn(c *myui.Context, key string, ico *myui.SVG, size float32, activ
 		btn.Cursor(myui.CursorPointer)
 	}
 	hovered := !disabled && btn.Hovered()
-	fg := myui.RGBA(244, 244, 246, 0.88)
+	fg := myui.RGBA(245, 245, 246, 0.68)
 	if disabled {
 		btn.Radius(bottomDockBtnRadius)
-		fg = myui.RGBA(244, 244, 246, 0.28)
+		fg = myui.RGBA(245, 245, 246, 0.24)
 	} else {
 		btn.Radius(bottomDockBtnRadius).Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true})
 		if active {
-			btn.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
-			fg = ColorAccentBright
+			btn.Background(ColorActiveNeutralBg).Border(1, ColorActiveNeutralBorder)
+			fg = ColorTextPrimary
 		} else if hovered {
 			btn.Background(ColorChromeHoverBg)
 			fg = ColorTextPrimary
 		}
 	}
 	btn.Center().Children(func() {
-		myui.Icon(c, ico).Size(14.5, 14.5).TextColor(fg)
+		myui.Icon(c, ico).Size(14, 14).TextColor(fg)
 	})
 	return btn
 }

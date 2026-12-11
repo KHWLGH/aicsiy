@@ -11,10 +11,11 @@ import (
 )
 
 const (
-	rulerTickPitch = float32(6.5) // DIP per 1° / 1 perspective unit (1:1 tactile horizontal drag)
+	wheelDegPerUnitStraighten = 3.5 // Cylindrical projection angular step per 1° straighten
+	wheelDegPerUnitPersp      = 3.8 // Cylindrical projection angular step per 1 perspective unit
 )
 
-// DialMode selects which geometric axis the horizontal vernier ruler drives.
+// DialMode selects which geometric axis the cylindrical tick wheel drives.
 type DialMode uint8
 
 const (
@@ -23,7 +24,7 @@ const (
 	DialModePerspH                     // Horizontal keystone (-30 .. +30)
 )
 
-// DialState tracks pointer scrubbing & active axis mode on the horizontal precision ruler.
+// DialState tracks pointer scrubbing & active axis mode on the rotary cylindrical tick wheel.
 type DialState struct {
 	mode       DialMode
 	dragging   bool
@@ -32,12 +33,12 @@ type DialState struct {
 	vals       *uiShaderValues // retained for precompiled shader test parity
 }
 
-// responsiveRulerWidth sizes the iOS Camera-style linear scale bar cleanly inside the docked Crop bar.
+// responsiveRulerWidth sizes the borderless cylindrical tick wheel cleanly inside the docked Crop bar.
 func responsiveRulerWidth(stageW float32) float32 {
 	if stageW < 660 {
-		return clamp32F(stageW-32, 180, 320)
+		return clamp32F(stageW-32, 196, 320)
 	}
-	return clamp32F(stageW*0.30, 188, 284)
+	return clamp32F(stageW*0.33, 210, 310)
 }
 
 func (a *AppUI) activeDialValue() float64 {
@@ -62,21 +63,26 @@ func (a *AppUI) setActiveDialValue(raw float64) {
 	}
 }
 
-// buildStraightenDial renders the iOS Camera-style horizontal linear precision vernier ruler
-// (-45° .. +45° Straighten, or ±30 Vertical / Horizontal Perspective) docked flush in the Crop bar.
+// buildStraightenDial renders a borderless horizontal 3D cylindrical perspective tick wheel
+// (iOS Camera / physical knurled exposure drum viewed edge-on: ticks compress and fade smoothly
+// along sin(theta) toward both limbs with a precision top pointer and live readout).
 func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, _ bool) {
 	dMode := a.dial.mode
 	targetVal := a.activeDialValue()
-	rulerW := responsiveRulerWidth(stageW)
-	const rulerH = float32(40)
+	wheelW := responsiveRulerWidth(stageW)
+	const wheelH = float32(48)
 
 	maxTick := 45
+	degPerUnit := wheelDegPerUnitStraighten
 	if dMode != DialModeStraighten {
 		maxTick = 30
+		degPerUnit = wheelDegPerUnitPersp
 	}
+	radPerUnit := degPerUnit * math.Pi / 180.0
+	cylR := wheelW * 0.49
 
 	dial := myui.Box(c.Key("straighten-dial")).
-		Size(rulerW, rulerH).
+		Size(wheelW, wheelH).
 		Shrink(0).
 		Cursor(myui.CursorResizeEW).
 		Tooltip(a.tr().StraightenDialTip).
@@ -117,8 +123,9 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, _ bool) {
 					return false
 				}
 				dx := float64(ev.X - a.dial.startX)
-				// 1:1 tactile scroll locked to rulerTickPitch
-				raw := a.dial.startValue - dx/float64(rulerTickPitch)
+				// Match cylinder arc tangent velocity at center for 1:1 physical drum rotation
+				sens := 1.0 / (float64(max(cylR, 90)) * radPerUnit)
+				raw := a.dial.startValue - dx*sens
 				a.setActiveDialValue(raw)
 				return true
 			}
@@ -142,13 +149,12 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, _ bool) {
 	})
 
 	hovered := dial.Hovered()
-	incContrast := a.effectiveIncreaseContrast()
 
 	dial.Draw(func(p *myui.Painter, r myui.Rect) {
 		cx := r.X + r.W*0.5
 		active := math.Abs(targetVal) > 0.05 || a.dial.dragging
 
-		// 1. Crisp tabular numeric readout centered above the linear tick strip
+		// 1. Live tabular numeric readout centered cleanly at top of wheel
 		valText := fmt.Sprintf("%+.1f°", targetVal)
 		if dMode == DialModeStraighten {
 			if math.Abs(targetVal) < 0.05 {
@@ -169,94 +175,118 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, _ bool) {
 		}
 		readoutSpan := myui.Span{
 			Text:     valText,
-			Size:     11,
+			Size:     10.5,
 			Weight:   600,
 			Font:     FontMono,
 			Features: "tnum",
 			Color:    readoutCol,
 		}
 		rw, _ := p.MeasureText(0, readoutSpan)
-		p.RichText(cx-rw*0.5, r.Y+1, 0, readoutSpan)
+		p.RichText(cx-rw*0.5, r.Y+0.5, 0, readoutSpan)
 
-		// 2. Subtle recessed linear ruler trough (iOS Camera horizontal zoom/level aesthetic)
-		trackY := r.Y + 17
-		trackH := float32(20)
-		trackRect := myui.Rect{X: r.X + 2, Y: trackY, W: max(r.W-4, 10), H: trackH}
-		troughBg := myui.RGBA(0, 0, 0, 0.24)
-		if hovered || a.dial.dragging {
-			troughBg = myui.RGBA(0, 0, 0, 0.34)
-		}
-		p.Fill(trackRect, troughBg, 5)
-		troughBorder := myui.RGBA(255, 255, 255, 0.07)
-		if incContrast {
-			troughBorder = myui.RGBA(255, 255, 255, 0.24)
-		} else if a.dial.dragging {
-			troughBorder = ColorAccentBorder
-		}
-		p.Stroke(trackRect, troughBorder, 5, 1)
+		// 2. Subtle borderless cylindrical drum horizon (fades smoothly to transparent at limbs)
+		drumTop := r.Y + 20.5
+		drumH := float32(12.5)
+		p.FillGradient(myui.Rect{X: r.X, Y: drumTop, W: r.W, H: 1}, myui.LinearGradient{
+			Angle: 90,
+			Stops: []myui.GradientStop{
+				{Color: myui.Transparent, At: 0.0},
+				{Color: myui.RGBA(255, 255, 255, 0.07), At: 0.25},
+				{Color: myui.RGBA(255, 255, 255, 0.14), At: 0.50},
+				{Color: myui.RGBA(255, 255, 255, 0.07), At: 0.75},
+				{Color: myui.Transparent, At: 1.0},
+			},
+		}, 0)
 
-		// 3. Hardware-clipped linear scrolling vernier ticks with smooth cosine edge fade
-		halfTrack := trackRect.W * 0.5
-		midY := trackY + trackH*0.5
-		p.Clip(trackRect, 5, func() {
-			// Active accent magnitude bar connecting origin 0 to center needle
-			zeroX := cx - float32(visVal)*rulerTickPitch
-			if math.Abs(visVal) > 0.05 {
-				bx0 := min(cx, zeroX)
-				bx1 := max(cx, zeroX)
-				bx0 = max(bx0, trackRect.X)
-				bx1 = min(bx1, trackRect.X+trackRect.W)
-				if bx1 > bx0+0.5 {
-					p.Fill(myui.Rect{X: bx0, Y: midY - 1, W: bx1 - bx0, H: 2}, ColorAccentCyan.Alpha(0.42), 1)
-				}
-			}
+		// 3. True 3D cylindrical perspective ticks: x = cx + R * sin(theta), foreshortened by cos(theta)
+		maxVisTheta := 82.0 * math.Pi / 180.0
+		visSpanUnits := int(math.Ceil(maxVisTheta/radPerUnit)) + 1
+		centerUnit := int(math.Round(visVal))
+		minTick := centerUnit - visSpanUnits
+		maxTickVis := centerUnit + visSpanUnits
 
-			minVis := int(math.Floor(visVal - float64(halfTrack)/float64(rulerTickPitch) - 1))
-			maxVis := int(math.Ceil(visVal + float64(halfTrack)/float64(rulerTickPitch) + 1))
-			for tick := minVis; tick <= maxVis; tick++ {
-				dx := (float32(tick) - float32(visVal)) * rulerTickPitch
-				tx := cx + dx
-				if tx < trackRect.X+1 || tx > trackRect.X+trackRect.W-1 {
+		p.Clip(r, 0, func() {
+			for tick := minTick; tick <= maxTickVis; tick++ {
+				theta := (float64(tick) - visVal) * radPerUnit
+				if math.Abs(theta) >= maxVisTheta {
 					continue
 				}
-				norm := math.Abs(float64(dx)) / math.Max(float64(halfTrack), 1.0)
-				if norm >= 1.0 {
+				sinT, cosT := math.Sin(theta), math.Cos(theta)
+				tx := cx + cylR*float32(sinT)
+				if tx < r.X+2 || tx > r.X+r.W-2 {
 					continue
 				}
-				edgeFade := float32(math.Pow(math.Cos(norm*math.Pi*0.5), 0.85))
-				if edgeFade < 0.06 {
+
+				// Cylindrical limb darkening + subtle height foreshortening
+				limbFade := float32(math.Pow(max(cosT, 0), 1.45))
+				if limbFade < 0.05 {
 					continue
 				}
+				heightScale := float32(0.58 + 0.42*cosT)
 
 				inRange := tick >= -maxTick && tick <= maxTick
-				var tickH, tickW float32
+				var baseH, tickW float32
 				var col myui.Color
 				switch {
 				case tick == 0:
-					tickH = 12
+					baseH = 12.0
 					tickW = 1.6
-					col = ColorAccentBright.Alpha(0.95 * edgeFade)
+					if active {
+						col = ColorAccentBright.Alpha(0.95 * limbFade)
+					} else {
+						col = myui.RGBA(245, 245, 246, 0.92*limbFade)
+					}
 				case !inRange:
-					tickH = 4.5
+					baseH = 4.0
 					tickW = 0.85
-					col = myui.RGBA(244, 244, 246, 0.12*edgeFade)
+					col = myui.RGBA(245, 245, 246, 0.10*limbFade)
 				case tick%5 == 0:
-					tickH = 10
+					baseH = 10.5
 					tickW = 1.25
-					col = myui.RGBA(244, 244, 246, 0.82*edgeFade)
+					col = myui.RGBA(245, 245, 246, 0.84*limbFade)
 				default:
-					tickH = 6
+					baseH = 6.0
 					tickW = 1.0
-					col = myui.RGBA(244, 244, 246, 0.34*edgeFade)
+					col = myui.RGBA(245, 245, 246, 0.34*limbFade)
 				}
-				p.Fill(myui.Rect{X: tx - tickW*0.5, Y: midY - tickH*0.5, W: tickW, H: tickH}, col, tickW*0.5)
+				th := baseH * heightScale
+				p.Fill(myui.Rect{X: tx - tickW*0.5, Y: drumTop + (drumH-th)*0.25, W: tickW, H: th}, col, tickW*0.5)
+
+				// Subtle perspective-projected degree numerals cleanly below major 10-unit ticks
+				if inRange && tick%10 == 0 && cosT > 0.42 {
+					lbl := fmt.Sprintf("%d", tick)
+					if tick > 0 {
+						lbl = "+" + lbl
+					}
+					lblAlpha := float32(math.Pow((cosT-0.42)/0.58, 0.9)) * 0.56
+					if lblAlpha > 0.06 {
+						sp := myui.Span{
+							Text:     lbl,
+							Size:     8.5,
+							Weight:   500,
+							Font:     FontMono,
+							Features: "tnum",
+							Color:    myui.RGBA(225, 225, 232, lblAlpha),
+						}
+						lw, _ := p.MeasureText(0, sp)
+						p.RichText(tx-lw*0.5, drumTop+drumH+1.0, 0, sp)
+					}
+				}
 			}
 
-			// Fixed center precision pointer needle
-			if a.dial.dragging {
-				p.Fill(myui.Rect{X: cx - 3, Y: trackY + 2, W: 6, H: trackH - 4}, ColorAccentSoft, 3)
+			// 4. Precision center downward index triangle + crisp center reference needle
+			triCol := ColorTextPrimary
+			if active {
+				triCol = ColorAccentCyan
 			}
-			p.Fill(myui.Rect{X: cx - 1, Y: trackY + 2, W: 2, H: trackH - 4}, ColorAccentCyan, 1)
+			var tri myui.Path
+			tri.MoveTo(cx-2.8, drumTop-3.2).LineTo(cx+2.8, drumTop-3.2).LineTo(cx, drumTop-0.4).Close()
+			p.FillPath(&tri, triCol)
+
+			if a.dial.dragging {
+				p.Fill(myui.Rect{X: cx - 2.5, Y: drumTop, W: 5, H: drumH}, ColorAccentSoft, 2.5)
+			}
+			p.Fill(myui.Rect{X: cx - 0.9, Y: drumTop, W: 1.8, H: drumH}, triCol, 0.9)
 		})
 	})
 }

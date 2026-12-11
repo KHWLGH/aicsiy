@@ -1114,7 +1114,7 @@ func (a *AppUI) View(c *myui.Context) {
 			}
 			topPad := float32(52)
 			if a.zoom.quickEditOpen || a.zoom.annotateOpen {
-				topPad = 192
+				topPad = 296
 			}
 			tr := a.tr()
 			viewport.Padding(topPad, rightPad, 0, 16).Gap(6).
@@ -1855,10 +1855,10 @@ func (a *AppUI) buildOpenChoiceModal(c *myui.Context) {
 
 		backdrop.Children(func() {
 			panel := myui.Column(c.Key("open-choice-panel")).
-				Width(min(388, max(winW-32, 280))).Padding(20, 20, 18, 20).Gap(14).
+				Width(min(432, max(winW-32, 300))).Clip().
 				Transition(myui.ElementTransition{
-					Duration: 140 * time.Millisecond,
-					Enter:    &myui.Motion{Y: 6, Scale: 0.98, Opacity: 0},
+					Duration: 120 * time.Millisecond,
+					Enter:    &myui.Motion{Y: 6, Opacity: 0},
 				}).
 				Role(myui.RoleDialog).
 				Label(tr.OpenChoiceTitle)
@@ -1871,104 +1871,69 @@ func (a *AppUI) buildOpenChoiceModal(c *myui.Context) {
 			}
 
 			panel.Children(func() {
-				myui.Column(c).FillWidth().Gap(5).Children(func() {
-					myui.Text(c, tr.OpenChoiceTitle).FontSize(15).FontWeight(600).TextColor(ColorTextPrimary)
-					myui.Text(c, desc).FontSize(12).TextColor(myui.Hex("#94A3B8"))
-				})
-
-				myui.Column(c).FillWidth().Gap(8).Children(func() {
-					// Option 1: Open in New Window
-					newWinBtn := myui.Row(c.Key("open-choice-newwin")).
-						FillWidth().MinHeight(52).Padding(10, 13).Gap(11).
-						AlignItems(myui.Center).Radius(10).
-						Background(myui.RGBA(255, 255, 255, 0.11)).
-						Border(1, myui.RGBA(255, 255, 255, 0.18)).
-						Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
-						Cursor(myui.CursorPointer).
-						Label(tr.OpenChoiceNewWinBtn)
-					if newWinBtn.Hovered() {
-						newWinBtn.Background(myui.RGBA(255, 255, 255, 0.17)).Border(1, myui.RGBA(255, 255, 255, 0.28))
-					}
-					newWinBtn.Children(func() {
-						myui.Icon(c, IconNewWindow).Size(16, 16).TextColor(ColorTextPrimary).Shrink(0)
-						myui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-							myui.Text(c, tr.OpenChoiceNewWinBtn).FontSize(13).FontWeight(600).TextColor(ColorTextPrimary).SingleLine()
-							myui.Text(c, tr.OpenChoiceNewWinDesc).FontSize(11).TextColor(myui.Hex("#94A3B8")).SingleLine()
-						})
+				myui.Column(c).FillWidth().Padding(20, 22, 18, 22).Gap(12).Children(func() {
+					myui.Column(c).FillWidth().Gap(5).Children(func() {
+						myui.Text(c, tr.OpenChoiceTitle).FontSize(14.5).FontWeight(600).TextColor(ColorTextPrimary)
+						myui.Text(c, desc).FontSize(12).LineHeight(1.4).TextColor(ColorTextSecondary)
 					})
-					if newWinBtn.Clicked() {
-						if a.openChoiceRemember {
-							st.Settings.OpenTarget = app.OpenInNewWindow
-							st.PersistSettings()
-						}
-						a.pendingOpenPaths = nil
-						a.openChoiceRemember = false
-						a.openNewWindow(c, paths...)
-						return
-					}
 
-					// Option 2: Replace Current Image
-					replaceBtn := myui.Row(c.Key("open-choice-replace")).
-						FillWidth().MinHeight(52).Padding(10, 13).Gap(11).
-						AlignItems(myui.Center).Radius(10).
-						Background(myui.RGBA(255, 255, 255, 0.045)).
-						Border(1, myui.RGBA(255, 255, 255, 0.09)).
-						Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
-						Cursor(myui.CursorPointer).
-						Label(tr.OpenChoiceReplaceBtn)
-					if replaceBtn.Hovered() {
-						replaceBtn.Background(myui.RGBA(255, 255, 255, 0.10)).Border(1, myui.RGBA(255, 255, 255, 0.18))
-					}
-					replaceBtn.Children(func() {
-						myui.Icon(c, IconImageFrame).Size(16, 16).TextColor(myui.Hex("#CBD5E1")).Shrink(0)
-						myui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-							myui.Text(c, tr.OpenChoiceReplaceBtn).FontSize(13).FontWeight(500).TextColor(ColorTextPrimary).SingleLine()
-							myui.Text(c, tr.OpenChoiceReplaceDesc).FontSize(11).TextColor(myui.Hex("#94A3B8")).SingleLine()
-						})
-					})
-					if replaceBtn.Clicked() {
-						if a.openChoiceRemember {
-							st.Settings.OpenTarget = app.OpenReplaceCurrent
-							st.PersistSettings()
-						}
-						a.pendingOpenPaths = nil
-						a.openChoiceRemember = false
-						a.replaceCurrentWithTargets(paths)
-						return
-					}
-				})
-
-				// Remember my choice checkbox + Cancel row
-				myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(8).Children(func() {
 					remRow := myui.Row(c.Key("open-choice-remember")).
-						Grow(1).MinWidth(0).Height(28).Gap(8).
+						FillWidth().Padding(4, 0).Gap(9).
 						AlignItems(myui.Center).
 						Cursor(myui.CursorPointer).
 						Label(tr.OpenChoiceRemember)
 					remRow.Children(func() {
 						cb := myui.Box(c).Size(15, 15).Center().Radius(4).Shrink(0)
 						if a.openChoiceRemember {
-							cb.Background(myui.Hex("#0EA5E9"))
+							cb.Background(ColorAccentCyan)
 						} else {
-							cb.Background(myui.RGBA(255, 255, 255, 0.06)).Border(1, myui.RGBA(255, 255, 255, 0.22))
+							cb.Background(myui.RGBA(255, 255, 255, 0.06)).Border(1, myui.RGBA(255, 255, 255, 0.24))
 						}
 						cb.Children(func() {
 							if a.openChoiceRemember {
-								myui.Icon(c, IconCheck).Size(10.5, 10.5).TextColor(myui.RGB(255, 255, 255))
+								myui.Icon(c, IconCheck).Size(10.5, 10.5).TextColor(myui.Hex("#0B1117"))
 							}
 						})
-						myui.Text(c, tr.OpenChoiceRemember).Grow(1).MinWidth(0).FontSize(11.5).TextColor(myui.Hex("#94A3B8")).SingleLine().TruncateMiddle()
+						myui.Text(c, tr.OpenChoiceRemember).Grow(1).MinWidth(0).FontSize(12).TextColor(ColorTextSecondary).SingleLine().TruncateMiddle()
 					})
 					if remRow.Clicked() {
 						a.openChoiceRemember = !a.openChoiceRemember
 					}
-
-					cancelBtn := settingsNeutralBtn(c, "open-choice-cancel", nil, tr.CancelBtn, 28)
-					if cancelBtn.Clicked() {
-						a.pendingOpenPaths = nil
-						a.openChoiceRemember = false
-					}
 				})
+
+				myui.Box(c).FillWidth().Height(1).Background(ColorHairline).Shrink(0)
+
+				myui.Row(c).FillWidth().MinHeight(52).Padding(10, 18).Gap(8).
+					AlignItems(myui.Center).
+					Background(myui.RGBA(0, 0, 0, 0.20)).
+					Children(func() {
+						myui.Spacer(c)
+						if studioDialogBtn(c, "open-choice-cancel", tr.CancelBtn, "Esc", dialogBtnGhost).Clicked() {
+							a.pendingOpenPaths = nil
+							a.openChoiceRemember = false
+							return
+						}
+						if studioDialogBtn(c, "open-choice-replace", tr.OpenChoiceReplaceBtn, "", dialogBtnSecondary).Clicked() {
+							if a.openChoiceRemember {
+								st.Settings.OpenTarget = app.OpenReplaceCurrent
+								st.PersistSettings()
+							}
+							a.pendingOpenPaths = nil
+							a.openChoiceRemember = false
+							a.replaceCurrentWithTargets(paths)
+							return
+						}
+						if studioDialogBtn(c, "open-choice-newwin", tr.OpenChoiceNewWinBtn, "", dialogBtnPrimary).Clicked() {
+							if a.openChoiceRemember {
+								st.Settings.OpenTarget = app.OpenInNewWindow
+								st.PersistSettings()
+							}
+							a.pendingOpenPaths = nil
+							a.openChoiceRemember = false
+							a.openNewWindow(c, paths...)
+							return
+						}
+					})
 			})
 		})
 	})

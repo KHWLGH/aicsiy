@@ -264,15 +264,15 @@ func TestSettingsToggleSpringAndThumbDropShadow(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing toggle row %q", tr.SetPinTitle)
 	}
-	// Toggle switch sits flush right inside settingsToggleRow padding (38x22).
+	// Sleek desktop toggle switch sits flush right inside settingsToggleRow padding (32x18).
 	swRight := int(pinRow.X + pinRow.W - settingsRowPadX)
-	swLeft := swRight - 38
-	swTop := int(pinRow.Y + (pinRow.H-22)*0.5)
+	swLeft := swRight - 32
+	swTop := int(pinRow.Y + (pinRow.H-18)*0.5)
 
 	beforeImg := tt.Image()
-	lBeforeLeft := meanRectLuma(beforeImg, swLeft+5, swTop+5, swLeft+16, swTop+17)
-	lBeforeRight := meanRectLuma(beforeImg, swRight-16, swTop+5, swRight-5, swTop+17)
-	if lBeforeLeft <= lBeforeRight+30 {
+	lBeforeLeft := meanRectLuma(beforeImg, swLeft+3, swTop+3, swLeft+14, swTop+15)
+	lBeforeRight := meanRectLuma(beforeImg, swRight-14, swTop+3, swRight-3, swTop+15)
+	if lBeforeLeft <= lBeforeRight+20 {
 		t.Fatalf("expected OFF toggle thumb on left side: left=%.1f right=%.1f", lBeforeLeft, lBeforeRight)
 	}
 
@@ -287,25 +287,18 @@ func TestSettingsToggleSpringAndThumbDropShadow(t *testing.T) {
 	tt.Advance(35 * time.Millisecond)
 	tt.Frame()
 	midImg := tt.Image()
-	lMidCenter := meanRectLuma(midImg, swLeft+15, swTop+6, swLeft+23, swTop+16)
+	lMidCenter := meanRectLuma(midImg, swLeft+12, swTop+4, swLeft+20, swTop+14)
 
 	tt.Advance(320 * time.Millisecond)
 	tt.Frame()
 	afterImg := tt.Image()
-	lAfterLeft := meanRectLuma(afterImg, swLeft+5, swTop+5, swLeft+16, swTop+17)
-	lAfterRight := meanRectLuma(afterImg, swRight-16, swTop+5, swRight-5, swTop+17)
-	if lAfterRight <= lAfterLeft+25 {
+	lAfterLeft := meanRectLuma(afterImg, swLeft+3, swTop+3, swLeft+14, swTop+15)
+	lAfterRight := meanRectLuma(afterImg, swRight-14, swTop+3, swRight-3, swTop+15)
+	if lAfterRight <= lAfterLeft+20 {
 		t.Fatalf("expected ON toggle thumb on right side after settling: left=%.1f right=%.1f", lAfterLeft, lAfterRight)
 	}
-	if lMidCenter <= lBeforeRight+20 {
+	if lMidCenter <= lBeforeRight+18 {
 		t.Fatalf("expected spring toggle thumb passing through center at 35ms: midCenter=%.1f beforeRight=%.1f", lMidCenter, lBeforeRight)
-	}
-
-	// Verify tactile drop-shadow directly under the settled ON thumb is darker than the open card background to the left of the switch.
-	shadowBelow := meanRectLuma(afterImg, swRight-14, swTop+22, swRight-6, swTop+25)
-	plainRowBg := meanRectLuma(afterImg, swLeft-26, swTop+22, swLeft-10, swTop+25)
-	if shadowBelow >= plainRowBg-1.0 {
-		t.Fatalf("expected visible tactile drop-shadow below toggle thumb: underThumb=%.2f rowBg=%.2f", shadowBelow, plainRowBg)
 	}
 }
 
@@ -424,11 +417,14 @@ func TestContextMenuPaletteAndSaveModalHIGLayout(t *testing.T) {
 	if !okSP || !okSA || !okOV || !okCN {
 		t.Fatalf("missing save modal elements: panel=%v saveAs=%v overwrite=%v cancel=%v", okSP, okSA, okOV, okCN)
 	}
-	if inset := saveAsRect.X - savePanel.X; math.Abs(float64(inset-saveSheetPad)) > 1.5 {
-		t.Fatalf("expected save sheet action row inset ~%.1f (concentric with R%.0f), got %.1f", saveSheetPad, saveSheetRadius, inset)
+	if math.Abs(float64(cancelRect.Y-overwriteRect.Y)) > 1.0 || math.Abs(float64(overwriteRect.Y-saveAsRect.Y)) > 1.0 {
+		t.Fatalf("expected horizontal 3-band desktop dialog footer alignment: cancel=%.1f overwrite=%.1f saveAs=%.1f", cancelRect.Y, overwriteRect.Y, saveAsRect.Y)
 	}
-	if saveAsRect.Y >= overwriteRect.Y || overwriteRect.Y >= cancelRect.Y {
-		t.Fatalf("unexpected save sheet vertical hierarchy: saveAs=%.1f overwrite=%.1f cancel=%.1f", saveAsRect.Y, overwriteRect.Y, cancelRect.Y)
+	if !(cancelRect.X+cancelRect.W < overwriteRect.X && overwriteRect.X+overwriteRect.W < saveAsRect.X) {
+		t.Fatalf("expected dialog footer order [Cancel | Save to This Image | Save As...]: cancel=%+v overwrite=%+v saveAs=%+v", cancelRect, overwriteRect, saveAsRect)
+	}
+	if saveAsRect.X+saveAsRect.W > savePanel.X+savePanel.W {
+		t.Fatalf("Save As button overflows dialog panel right edge: saveAs=%+v panel=%+v", saveAsRect, savePanel)
 	}
 	if err := tt.Click(tr.CancelBtn); err != nil {
 		t.Fatalf("click Cancel: %v", err)

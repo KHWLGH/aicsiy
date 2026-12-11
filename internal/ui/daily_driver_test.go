@@ -664,7 +664,8 @@ func TestSaveModalOrderOverwriteGuardsAndMultiDirtyChain(t *testing.T) {
 	tt.Frame()
 	tr := st.Strings()
 
-	// 1. Save modal MUST place "Save As..." ABOVE "Save to This Image".
+	// 1. Native 3-band desktop Save dialog places primary "Save As..." as the trailing rightmost CTA
+	//    on the same horizontal footer row as "Save to This Image".
 	st.EnterQuickEdit(false)
 	tt.Frame()
 	uiApp.Recipe.Exposure = 0.4
@@ -675,8 +676,8 @@ func TestSaveModalOrderOverwriteGuardsAndMultiDirtyChain(t *testing.T) {
 	if !ok1 || !ok2 {
 		t.Fatalf("expected both Save As and Save to This Image in modal, got ok1=%v ok2=%v", ok1, ok2)
 	}
-	if saveAsRect.Y >= overwriteRect.Y {
-		t.Fatalf("expected Save As (Y=%.1f) positioned ABOVE Save to This Image (Y=%.1f)", saveAsRect.Y, overwriteRect.Y)
+	if math.Abs(float64(saveAsRect.Y-overwriteRect.Y)) > 1.0 || saveAsRect.X <= overwriteRect.X+overwriteRect.W {
+		t.Fatalf("expected Save As (%+v) strictly right of Save to This Image (%+v) in horizontal footer", saveAsRect, overwriteRect)
 	}
 	tt.Key(0, myui.KeyEscape)
 	tt.Frame()

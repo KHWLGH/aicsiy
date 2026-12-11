@@ -306,22 +306,19 @@ func TestTopBarCapsuleHarmonizationAndAlignment(t *testing.T) {
 		}
 	}
 
-	// 3. Quick Edit mode
+	// 3. Quick Edit mode: persistent centered mode switcher [View | Edit] stays anchored; Edit tools on right.
 	st.SetEditTab(app.EditTabAdjust)
 	tt.Advance(260 * time.Millisecond)
 	tt.Frame()
-	backBtn, ok1 := tt.Find(tr.BackToInspect)
+	viewBtn, ok1 := tt.Find(tr.ModeInspect)
 	undoBtn, ok2 := tt.Find(tr.Undo)
 	histBtn, ok3 := tt.Find(tr.HistoryHeading)
 	if !ok1 || !ok2 || !ok3 {
-		t.Fatalf("missing Quick Edit top bar items: back=%v undo=%v hist=%v", ok1, ok2, ok3)
+		t.Fatalf("missing Quick Edit top bar items: view=%v undo=%v hist=%v", ok1, ok2, ok3)
 	}
-	assertCenterline("top-back-btn", backBtn)
+	assertCenterline("mode-btn-inspect", viewBtn)
 	assertCenterline("edit-undo-btn", undoBtn)
 	assertCenterline("edit-history-btn", histBtn)
-	if math.Abs(float64(backBtn.H-topBarBtnSize)) > 1.0 {
-		t.Fatalf("top-back-btn height expected %.1f, got %.2f", topBarBtnSize, backBtn.H)
-	}
 }
 
 // TestInspectorGroupedSurfacesAndAccessibility verifies the Apple HIG grouped content surfaces
@@ -591,11 +588,11 @@ func TestViewerDeclutterTopBarAndBottomDock(t *testing.T) {
 	rotCWTip := uiApp.tipSC(tr.RotateCWTip, app.ShortcutRotateCW)
 	filmTip := uiApp.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip)
 
-	// 1. Multi-image folder top bar: no top-home-btn; gallery merged at left of title-pill; info in action-pill.
+	// 1. Multi-image folder top bar: left filename, centered [Gallery | View | Edit] mode switcher, right [Info | Settings].
 	if _, hasHome := tt.Find(tr.BackToHome); hasHome {
 		t.Fatal("Inspect mode must omit standalone top-home-btn")
 	}
-	galR, okGal := tt.Find(galTip)
+	galR, okGal := tt.Find(tr.ModeGallery)
 	titleR, okTitle := tt.Find(p1)
 	editR, okEdit := tt.Find(tr.Edit)
 	infoR, okInfo := tt.Find(infoTip)
@@ -604,21 +601,17 @@ func TestViewerDeclutterTopBarAndBottomDock(t *testing.T) {
 		t.Fatalf("missing multi-image top bar items: gal=%v title=%v edit=%v info=%v set=%v",
 			okGal, okTitle, okEdit, okInfo, okSet)
 	}
-	// Leading placement inside unified 44px top bar: X=topBarEdgeInset(12), size 28x28, Y centerline=22.
-	if math.Abs(float64(galR.X-topBarEdgeInset)) > 1.0 || math.Abs(float64(galR.W-28)) > 0.5 || math.Abs(float64(galR.H-28)) > 0.5 {
-		t.Fatalf("expected 28x28 toggle-gallery at left of unified top bar, got %+v", galR)
+	if galR.X < titleR.X+titleR.W || editR.X < galR.X+galR.W {
+		t.Fatalf("expected centered mode switcher [Gallery | View | Edit] strictly right of filename: title=%+v gal=%+v edit=%+v", titleR, galR, editR)
 	}
-	if titleR.X < galR.X+galR.W {
-		t.Fatalf("expected title-trigger strictly right of toggle-gallery: gal=%+v title=%+v", galR, titleR)
-	}
-	if infoR.Y > 60 || infoR.X < editR.X+editR.W-0.5 || setR.X < infoR.X+infoR.W-0.5 {
-		t.Fatalf("expected toggle-info in top-right action-pill between Edit and Settings: edit=%+v info=%+v set=%+v",
+	if infoR.Y > topBarHeight || infoR.X < editR.X+editR.W || setR.X < infoR.X+infoR.W-0.5 {
+		t.Fatalf("expected right tools [Info | Settings] right of mode switcher: edit=%+v info=%+v set=%+v",
 			editR, infoR, setR)
 	}
 
-	// Clicking toggle-gallery opens Gallery (not Command Palette); clicking title opens Command Palette (not Gallery).
-	if err := tt.Click(galTip); err != nil {
-		t.Fatalf("click merged toggle-gallery: %v", err)
+	// Clicking Gallery segment opens Gallery (not Command Palette); clicking title opens Command Palette (not Gallery).
+	if err := tt.Click(tr.ModeGallery); err != nil {
+		t.Fatalf("click Gallery mode segment: %v", err)
 	}
 	tt.Frame()
 	if !st.GalleryOpen || st.PaletteOpen {
@@ -672,8 +665,8 @@ func TestViewerDeclutterTopBarAndBottomDock(t *testing.T) {
 	tt.SetSize(480, 640)
 	tt.Frame()
 	narrowEdit, okNarrowEdit := tt.Find(tr.Edit)
-	if !okNarrowEdit || math.Abs(float64(narrowEdit.W-28)) > 0.5 || math.Abs(float64(narrowEdit.H-28)) > 0.5 {
-		t.Fatalf("expected btn-edit to collapse to 28x28 at stageW=480, ok=%v rect=%+v", okNarrowEdit, narrowEdit)
+	if !okNarrowEdit || math.Abs(float64(narrowEdit.W-30)) > 1.0 || narrowEdit.H < 40 {
+		t.Fatalf("expected btn-edit flush tab to collapse to compact 30x43 icon-only at stageW=480, ok=%v rect=%+v", okNarrowEdit, narrowEdit)
 	}
 	tt.SetSize(1280, 800)
 	tt.Frame()

@@ -143,16 +143,19 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 
 							hov := row.Hovered()
 							if selected {
-								row.Background(myui.RGBA(255, 255, 255, 0.135))
+								row.Background(ColorActiveNeutralBg)
 								if a.paletteScrollNeed {
 									row.ScrollIntoView()
 									a.paletteScrollNeed = false
 								}
 							} else if hov {
-								row.Background(myui.RGBA(255, 255, 255, 0.07))
+								row.Background(ColorChromeHoverBg)
 							}
 
 							row.Children(func() {
+								if selected {
+									myui.Box(c).Absolute().Left(0).Top(7).Bottom(7).Width(2.5).Radius(1.25).Background(ColorAccentCyan)
+								}
 								if item.isFile {
 									dotCol := ColorTextMuted
 									if item.active {

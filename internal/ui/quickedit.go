@@ -306,7 +306,7 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context, drawerW float32) {
 
 	myui.Box(c).FillWidth().Height(1).Shrink(0).Background(ColorHairline)
 
-	myui.Row(c.Key("qe-footer")).FillWidth().Height(editBottomBarHeight - 1).Padding(7, sidePad, 8, sidePad).Gap(8).AlignItems(myui.Center).Shrink(0).Children(func() {
+	myui.Row(c.Key("qe-footer")).FillWidth().Height(editBottomBarHeight - 1).Padding(9, sidePad, 10, sidePad).Gap(8).AlignItems(myui.Center).Shrink(0).Children(func() {
 		resetBtn := myui.Row(c.Key("qe-reset")).
 			Height(footerBtnH).Padding(0, 13).Center().Radius(footerBtnR).
 			Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
@@ -672,7 +672,7 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 				buildApply()
 			})
 			myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
-			myui.Row(c).FillWidth().Height(42).Padding(0, 0, 2, 0).Justify(myui.Center).AlignItems(myui.Center).Children(func() {
+			myui.Row(c).FillWidth().Height(48).Justify(myui.Center).AlignItems(myui.Center).Children(func() {
 				a.buildStraightenDial(c, stageW, roaming)
 			})
 		})
@@ -712,18 +712,18 @@ func qeDockPillSubBtnDisabled(c *myui.Context, key string, ico *myui.SVG, size f
 	if disabled {
 		btn.Radius(bottomDockBtnRadius)
 	} else {
-		btn.Radius(bottomDockBtnRadius).Transition(myui.ElementTransition{Duration: 120 * time.Millisecond, Colors: true})
+		btn.Radius(bottomDockBtnRadius).Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true})
 		if active {
-			btn.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
+			btn.Background(ColorActiveNeutralBg).Border(1, ColorActiveNeutralBorder)
 		} else if hovered {
-			btn.Background(ColorPillHover)
+			btn.Background(ColorChromeHoverBg)
 		}
 	}
-	icoCol := myui.RGBA(245, 245, 247, 0.90)
+	icoCol := myui.RGBA(245, 245, 246, 0.84)
 	if disabled {
-		icoCol = myui.RGBA(245, 245, 247, 0.30)
+		icoCol = myui.RGBA(245, 245, 246, 0.28)
 	} else if active {
-		icoCol = ColorAccentBright
+		icoCol = ColorTextPrimary
 	} else if hovered {
 		icoCol = ColorTextPrimary
 	}
@@ -744,17 +744,17 @@ func qeDockLabeledBtn(c *myui.Context, key string, ico *myui.SVG, size float32, 
 		Tooltip(tip).
 		Label(label)
 	hov := btn.Hovered()
-	btn.Radius(bottomDockBtnRadius).Transition(myui.ElementTransition{Duration: 120 * time.Millisecond, Colors: true})
-	fg := myui.RGBA(245, 245, 247, 0.92)
+	btn.Radius(bottomDockBtnRadius).Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true})
+	fg := myui.RGBA(245, 245, 246, 0.88)
 	icoCol := ColorTextSecondary
 	weight := 500
 	if active {
-		btn.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
+		btn.Background(ColorActiveNeutralBg).Border(1, ColorActiveNeutralBorder)
 		fg = ColorTextPrimary
 		icoCol = ColorAccentBright
 		weight = 600
 	} else if hov {
-		btn.Background(ColorPillHover)
+		btn.Background(ColorChromeHoverBg)
 		fg = ColorTextPrimary
 		icoCol = ColorTextPrimary
 	}
@@ -826,7 +826,11 @@ func styleCropTonalChip(elem myui.Element, radius float32, active, hovered, incC
 	elem.Radius(RadiusControl).Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true})
 	switch {
 	case active:
-		elem.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
+		borderCol := ColorActiveNeutralBorder
+		if incContrast {
+			borderCol = myui.RGBA(255, 255, 255, 0.34)
+		}
+		elem.Background(ColorActiveNeutralBg).Border(1, borderCol)
 	case hovered:
 		elem.Background(ColorChromeHoverBg)
 		if incContrast {

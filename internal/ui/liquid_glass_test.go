@@ -682,8 +682,8 @@ func TestSettingsResponsiveExportSegments(t *testing.T) {
 				for i, label := range row1Labels {
 					option := find(label)
 					row1[i] = option
-					if option.W <= 0 || option.X+option.W > cardRight-16 {
-						t.Fatalf("row 1 format %q exceeds settings card inner right edge %.1f: %+v", label, cardRight-16, option)
+					if option.W <= 0 || option.X+option.W > cardRight-settingsRowPadX+1 {
+						t.Fatalf("row 1 format %q exceeds settings section right edge %.1f: %+v", label, cardRight-settingsRowPadX, option)
 					}
 					if i == 0 {
 						if option.Y < title.Y+title.H {

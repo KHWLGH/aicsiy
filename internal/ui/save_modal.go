@@ -461,9 +461,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 
 		backdrop.Children(func() {
 			panel := myui.Column(c.Key("save-confirm-panel")).
-				Width(min(float32(412), max(winW-32, 290))).
-				Padding(18, saveSheetPad, saveSheetPad, saveSheetPad).
-				Gap(12).
+				Width(min(float32(468), max(winW-32, 300))).
 				Clip().
 				Transition(myui.ElementTransition{
 					Duration: 120 * time.Millisecond,
@@ -483,191 +481,154 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 			}
 
 			panel.Children(func() {
-				// Header (extra horizontal inset so title breathes cleanly above concentric action rows)
-				myui.Row(c).FillWidth().Padding(0, 8, 2, 8).Gap(12).AlignItems(myui.Center).Children(func() {
-					icoBox := myui.Box(c).Size(36, 36).Radius(RadiusInput).Center().
-						Background(myui.RGBA(255, 255, 255, 0.075)).
-						Border(1, myui.RGBA(255, 255, 255, 0.10)).
-						Shrink(0)
-					icoBox.Children(func() {
-						myui.Icon(c, IconSave).Size(16, 16).TextColor(ColorTextPrimary)
-					})
-					myui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+				// 1. Clean Dialog Body (Header + description + inline privacy option — zero nested card boxes)
+				myui.Column(c).FillWidth().Padding(20, 22, 18, 22).Gap(12).Children(func() {
+					myui.Column(c).FillWidth().Gap(5).Children(func() {
 						myui.Text(c, title).FontSize(14.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap()
-						myui.Text(c, desc).FontSize(12).LineHeight(1.35).TextColor(ColorTextSecondary)
+						myui.Text(c, desc).FontSize(12).LineHeight(1.4).TextColor(ColorTextSecondary)
 					})
+
+					if dirty || a.savePrompt == savePromptSidebar {
+						stripRow := myui.Row(c.Key("save-opt-strip-exif")).
+							FillWidth().Padding(4, 0).Gap(10).AlignItems(myui.Center).
+							Cursor(myui.CursorPointer).
+							Label(tr.SaveStripEXIFLabel)
+						stripRow.Children(func() {
+							cb := myui.Box(c).Size(15, 15).Center().Radius(4).Shrink(0)
+							if a.saveStripEXIF {
+								cb.Background(ColorAccentCyan)
+							} else {
+								cb.Background(myui.RGBA(255, 255, 255, 0.06)).Border(1, myui.RGBA(255, 255, 255, 0.24))
+							}
+							cb.Children(func() {
+								if a.saveStripEXIF {
+									myui.Icon(c, IconCheck).Size(10.5, 10.5).TextColor(myui.Hex("#0B1117"))
+								}
+							})
+							myui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+								myui.Text(c, tr.SaveStripEXIFLabel).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary)
+								myui.Text(c, tr.SaveStripEXIFHint).FontSize(11).TextColor(ColorTextMuted)
+							})
+						})
+						if stripRow.Clicked() {
+							a.saveStripEXIF = !a.saveStripEXIF
+						}
+
+						if !canOverwrite && overwriteReason != "" {
+							myui.Text(c.Key("save-no-overwrite-hint"), overwriteReason).
+								FontSize(11).LineHeight(1.35).TextColor(ColorTextMuted)
+						}
+					}
 				})
 
-				// Single compact privacy switch: strip EXIF/GPS on this save only (format/path stay in the native OS Save dialog).
-				if dirty || a.savePrompt == savePromptSidebar {
-					stripRow := myui.Row(c.Key("save-opt-strip-exif")).
-						FillWidth().Padding(9, 12).Gap(10).AlignItems(myui.Center).
-						Radius(saveRowRadius).
-						Transition(myui.ElementTransition{Duration: 90 * time.Millisecond, Colors: true}).
-						Cursor(myui.CursorPointer).
-						Background(myui.RGBA(0, 0, 0, 0.16)).
-						Border(1, myui.RGBA(255, 255, 255, 0.06)).
-						Label(tr.SaveStripEXIFLabel)
-					if stripRow.Hovered() {
-						stripRow.Background(myui.RGBA(255, 255, 255, 0.055)).Border(1, myui.RGBA(255, 255, 255, 0.10))
-					}
-					stripRow.Children(func() {
-						cb := myui.Box(c).Size(16, 16).Center().Radius(4.5).Shrink(0)
-						if a.saveStripEXIF {
-							cb.Background(ColorAccentCyan)
-						} else {
-							cb.Background(myui.RGBA(255, 255, 255, 0.06)).Border(1, myui.RGBA(255, 255, 255, 0.22))
-						}
-						cb.Children(func() {
-							if a.saveStripEXIF {
-								myui.Icon(c, IconCheck).Size(11, 11).TextColor(myui.Hex("#0B1117"))
-							}
-						})
-						myui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-							myui.Text(c, tr.SaveStripEXIFLabel).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary)
-							myui.Text(c, tr.SaveStripEXIFHint).FontSize(11).TextColor(ColorTextMuted)
-						})
-					})
-					if stripRow.Clicked() {
-						a.saveStripEXIF = !a.saveStripEXIF
-					}
-				}
+				// 2. Crisp 1px architectural dialog hairline
+				myui.Box(c).FillWidth().Height(1).Background(ColorHairline).Shrink(0)
 
-				// Action Rows (strictly concentric with outer sheet: 20 - 10 = 10 DIP):
-				//   1. Save As... (Primary highlighted — opens OS native Save File Dialog)
-				//   2. Save to This Image (Secondary — safely guarded for animations/multi-page/HDR/read-only)
-				//   3. Jump to Next Unsaved (when other session images are dirty)
-				//   4. Don't Save / Discard All
-				myui.Column(c).FillWidth().Gap(6).Children(func() {
-					if dirty || a.savePrompt == savePromptSidebar {
-						// 1. Save As... (Primary highlighted!)
-						if saveModalOptionRow(c, "save-opt-save-as", IconSave, tr.SaveAsNewBtn, "", true, false).Clicked() {
-							a.saveAsCopyAndFinish(c)
+				// 3. Unified Native Desktop Dialog Footer Strip
+				myui.Row(c.Key("save-dialog-footer")).
+					FillWidth().MinHeight(52).Padding(10, 18).Gap(8).
+					AlignItems(myui.Center).
+					Background(myui.RGBA(0, 0, 0, 0.20)).
+					Children(func() {
+						// Left: quiet destructive Discard / Don't Save button
+						discardLbl := tr.DontSaveBtn
+						if hasOtherUnsaved && a.savePrompt == savePromptSwitch {
+							discardLbl = tr.DiscardAllBtn
+						}
+						if studioDialogBtn(c, "save-opt-discard", discardLbl, "", dialogBtnDanger).Clicked() {
+							a.discardAndFinish(c)
 							return
 						}
 
-						// 2. Save to This Image (Secondary — safely guarded for animations/multi-page/HDR/read-only)
-						if canOverwrite {
-							if saveModalOptionRow(c, "save-opt-overwrite", IconCheck, tr.SaveToCurrentBtn, a.scLabel(app.ShortcutSaveOverwrite), false, false).Clicked() {
-								a.saveOverwriteAndFinish(c)
+						if hasOtherUnsaved && a.savePrompt == savePromptSwitch {
+							if studioDialogBtn(c, "save-opt-jump-unsaved", tr.SaveJumpUnsavedBtn, "", dialogBtnSecondary).Clicked() {
+								a.JumpToNextUnsaved()
 								return
 							}
-						} else if overwriteReason != "" {
-							myui.Box(c.Key("save-no-overwrite-hint")).
-								FillWidth().Padding(8, 12).Radius(saveRowRadius).
-								Background(myui.RGBA(255, 255, 255, 0.032)).
-								Border(1, myui.RGBA(255, 255, 255, 0.07)).
-								Children(func() {
-									myui.Text(c, overwriteReason).FontSize(11).TextColor(ColorTextMuted)
-								})
 						}
-					}
 
-					if hasOtherUnsaved && a.savePrompt == savePromptSwitch {
-						if saveModalOptionRow(c, "save-opt-jump-unsaved", IconArrowLeft, tr.SaveJumpUnsavedBtn, "", !dirty, false).Clicked() {
-							a.JumpToNextUnsaved()
+						myui.Spacer(c)
+
+						// Right: Cancel · Overwrite (if supported) · Primary Save As...
+						if studioDialogBtn(c, "save-opt-cancel", tr.CancelBtn, "Esc", dialogBtnGhost).Clicked() {
+							a.clearSavePrompt()
 							return
 						}
-					}
-
-					// 3. Don't Save / Discard All
-					discardLbl := tr.DontSaveBtn
-					if hasOtherUnsaved && a.savePrompt == savePromptSwitch {
-						discardLbl = tr.DiscardAllBtn
-					}
-					if saveModalOptionRow(c, "save-opt-discard", IconReset, discardLbl, "", false, true).Clicked() {
-						a.discardAndFinish(c)
-						return
-					}
-				})
-
-				// Footer Cancel Button (concentric corner radius with sheet bottom-right edge)
-				myui.Row(c).FillWidth().Padding(2, 0, 0, 0).Justify(myui.End).Children(func() {
-					cancelBtn := myui.Box(c.Key("save-opt-cancel")).
-						Height(32).Padding(0, 16).Center().
-						Radius(saveRowRadius).
-						Transition(myui.ElementTransition{Duration: 90 * time.Millisecond, Colors: true}).
-						Cursor(myui.CursorPointer).
-						Label(tr.CancelBtn)
-					cancelTextCol := ColorTextSecondary
-					if cancelBtn.Hovered() {
-						cancelBtn.Background(myui.RGBA(255, 255, 255, 0.13)).Border(1, myui.RGBA(255, 255, 255, 0.15))
-						cancelTextCol = ColorTextPrimary
-					} else {
-						cancelBtn.Background(myui.RGBA(255, 255, 255, 0.065)).Border(1, myui.RGBA(255, 255, 255, 0.09))
-					}
-					cancelBtn.Children(func() {
-						myui.Text(c, tr.CancelBtn).FontSize(12.5).FontWeight(500).TextColor(cancelTextCol).NoWrap().Shrink(0)
+						if dirty || a.savePrompt == savePromptSidebar {
+							if canOverwrite {
+								if studioDialogBtn(c, "save-opt-overwrite", tr.SaveToCurrentBtn, a.scLabel(app.ShortcutSaveOverwrite), dialogBtnSecondary).Clicked() {
+									a.saveOverwriteAndFinish(c)
+									return
+								}
+							}
+							if studioDialogBtn(c, "save-opt-save-as", tr.SaveAsNewBtn, "", dialogBtnPrimary).Clicked() {
+								a.saveAsCopyAndFinish(c)
+								return
+							}
+						}
 					})
-					if cancelBtn.Clicked() {
-						a.clearSavePrompt()
-					}
-				})
 			})
 		})
 	})
 }
 
-func saveModalOptionRow(c *myui.Context, key string, ico *myui.SVG, title, shortcut string, primary, danger bool) myui.Element {
-	row := myui.Row(c.Key(key)).
-		FillWidth().Height(40).Padding(0, 12).Gap(10).
-		AlignItems(myui.Center).
-		Radius(saveRowRadius).
+type dialogBtnStyle uint8
+
+const (
+	dialogBtnGhost dialogBtnStyle = iota
+	dialogBtnSecondary
+	dialogBtnPrimary
+	dialogBtnDanger
+)
+
+func studioDialogBtn(c *myui.Context, key, label, tip string, style dialogBtnStyle) myui.Element {
+	btn := myui.Row(c.Key(key)).
+		Height(30).Padding(0, 13).Gap(6).
+		AlignItems(myui.Center).Justify(myui.Center).
+		Radius(RadiusControl).Shrink(0).
 		Transition(myui.ElementTransition{Duration: 95 * time.Millisecond, Colors: true}).
 		Cursor(myui.CursorPointer).
-		Label(title)
-	hov := row.Hovered()
-
-	var bg, border, icoCol, titleCol myui.Color
-	switch {
-	case primary:
-		bg = ColorAccentSoft
-		border = ColorAccentBorder
-		if hov {
-			bg = ColorAccentHover
-			border = ColorAccentBorderStrong
-		}
-		icoCol = ColorAccentBright
-		titleCol = ColorTextPrimary
-	case danger:
-		bg = myui.RGBA(255, 255, 255, 0.042)
-		border = myui.RGBA(255, 255, 255, 0.075)
-		icoCol = myui.RGB(255, 105, 97)
-		titleCol = icoCol
-		if hov {
-			bg = myui.RGBA(255, 69, 58, 0.16)
-			border = myui.RGBA(255, 105, 97, 0.28)
-			icoCol = myui.Hex("#FFD6D4")
-			titleCol = icoCol
-		}
-	default:
-		bg = myui.RGBA(255, 255, 255, 0.075)
-		border = myui.RGBA(255, 255, 255, 0.09)
-		if hov {
-			bg = myui.RGBA(255, 255, 255, 0.13)
-			border = myui.RGBA(255, 255, 255, 0.15)
-		}
-		icoCol = ColorTextPrimary
-		titleCol = ColorTextPrimary
+		Label(label)
+	if tip != "" {
+		btn.Tooltip(label + " (" + tip + ")")
 	}
-	row.Background(bg).Border(1, border)
-
-	row.Children(func() {
-		myui.Box(c).Size(20, 20).Center().Shrink(0).Children(func() {
-			myui.Icon(c, ico).Size(15, 15).TextColor(icoCol)
-		})
-		myui.Text(c, title).Grow(1).FontSize(13).FontWeight(500).TextColor(titleCol).NoWrap()
-		if shortcut != "" {
-			myui.Box(c).Padding(2, 6).Radius(5).
-				Background(myui.RGBA(255, 255, 255, 0.065)).
-				Border(1, myui.RGBA(255, 255, 255, 0.09)).
-				Shrink(0).
-				Children(func() {
-					myui.Text(c, shortcut).FontSize(10.5).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
-				})
+	hov := btn.Hovered()
+	fg := ColorTextPrimary
+	weight := 500
+	switch style {
+	case dialogBtnPrimary:
+		weight = 600
+		if hov {
+			btn.Background(ColorAccentHover).Border(1, ColorAccentBorderStrong)
+		} else {
+			btn.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
 		}
+	case dialogBtnDanger:
+		fg = ColorDangerText
+		if hov {
+			btn.Background(myui.RGBA(239, 68, 68, 0.18)).Border(1, myui.RGBA(248, 113, 113, 0.42))
+		} else {
+			btn.Background(myui.Transparent).Border(1, myui.Transparent)
+		}
+	case dialogBtnSecondary:
+		if hov {
+			btn.Background(myui.RGBA(255, 255, 255, 0.12)).Border(1, myui.RGBA(255, 255, 255, 0.18))
+		} else {
+			btn.Background(myui.RGBA(255, 255, 255, 0.065)).Border(1, myui.RGBA(255, 255, 255, 0.11))
+		}
+	default: // dialogBtnGhost
+		fg = ColorTextSecondary
+		if hov {
+			fg = ColorTextPrimary
+			btn.Background(ColorChromeHoverBg).Border(1, myui.RGBA(255, 255, 255, 0.10))
+		} else {
+			btn.Background(myui.Transparent).Border(1, myui.Transparent)
+		}
+	}
+	btn.Children(func() {
+		myui.Text(c, label).FontSize(12).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
 	})
-	return row
+	return btn
 }
 
 // isEditingMode reports whether Quick Edit or Annotate workspace is currently active.

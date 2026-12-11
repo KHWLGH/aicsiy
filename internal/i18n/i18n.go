@@ -89,6 +89,8 @@ type Strings struct {
 	RotateCCWTip    string
 	Pin             string
 	Edit            string
+	ModeGallery     string
+	ModeInspect     string
 	EditTip         string
 	HoldOriginal    string
 	HoldOriginalTip string
@@ -737,6 +739,8 @@ var zhStrings = Strings{
 	RotateCCWTip:    "逆时针旋转 90° (Shift+R)",
 	Pin:             "置顶",
 	Edit:            "快编",
+	ModeGallery:     "图库",
+	ModeInspect:     "看图",
 	EditTip:         "同窗原地展开轻量快编 (E)",
 	HoldOriginal:    "对比原图",
 	HoldOriginalTip: "按住 \\ 键或按住此胶囊瞬间闪回未修原图",
@@ -1373,6 +1377,8 @@ var enStrings = Strings{
 	RotateCCWTip:    "Rotate 90° counter-clockwise (Shift+R)",
 	Pin:             "Pin",
 	Edit:            "Edit",
+	ModeGallery:     "Gallery",
+	ModeInspect:     "View",
 	EditTip:         "Morph into Quick Edit mode (E)",
 	HoldOriginal:    "Original",
 	HoldOriginalTip: "Hold \\ key or press to preview unedited original",

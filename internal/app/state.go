@@ -493,7 +493,7 @@ func (s *State) ActiveInsets() SafeInsets {
 		insets = QuickEditInsets()
 	} else if s.Mode == ModeInspect {
 		if s.Settings.ShowFilmstrip && s.Playlist.Len() > 1 {
-			insets.Bottom = 108 // 40px bottom bar + 54px filmstrip drawer + 14px breathing
+			insets.Bottom = 90 // 36px bottom bar + 42px seamless filmstrip + 12px breathing
 		}
 	}
 	if s.StageW > 0 && s.StageW < 660 {

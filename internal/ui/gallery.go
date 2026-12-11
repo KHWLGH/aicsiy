@@ -35,38 +35,29 @@ func (a *AppUI) openGallery() {
 	}
 }
 
-// buildTopBarGalleryContents renders Gallery Light Table navigation, search, and sort controls
-// directly inside the unified 44px full-width desktop top bar (zero duplicate headers or modal chrome).
-func (a *AppUI) buildTopBarGalleryContents(c *myui.Context, winW float32, tr *i18n.Strings) {
+// buildTopBarGalleryLeft renders Gallery search and match count inside the left zone of the 44px top bar.
+func (a *AppUI) buildTopBarGalleryLeft(c *myui.Context, winW float32, tr *i18n.Strings) {
 	st := a.State
 	prevQuery := a.galleryQuery
 	matches := st.Playlist.Filter(a.galleryQuery)
 
-	backBtn := topTextActionBtn(c, "gallery-back-btn", IconArrowLeft, tr.BackToInspect, false, tr.WinClose+" (Esc)")
-	if backBtn.Clicked() {
-		st.GalleryOpen = false
-	}
-	pillDivider(c, 2)
-
-	myui.Text(c, tr.GalleryTitle).FontSize(13).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 	myui.Box(c).Padding(2, 7).Radius(RadiusControl).Background(ColorControlFillBg).Shrink(0).Children(func() {
 		myui.Text(c, fmt.Sprintf(tr.GalleryCountFmt, len(matches))).
 			FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextSecondary).NoWrap()
 	})
 
-	// Compact inline search field
-	searchMaxW := float32(220)
-	if winW < 760 {
-		searchMaxW = 150
+	searchMaxW := float32(210)
+	if winW < 820 {
+		searchMaxW = 136
 	}
 	searchBox := myui.Row(c.Key("gallery-search-box")).
-		Grow(1).MinWidth(84).MaxWidth(searchMaxW).Height(28).Padding(0, 8).Gap(6).
+		Grow(1).MinWidth(80).MaxWidth(searchMaxW).Height(26).Padding(0, 8).Gap(6).
 		AlignItems(myui.Center).Radius(RadiusControl).
 		Background(ColorMatteTrackBg).Border(1, ColorMatteBorder)
 	searchBox.Children(func() {
 		myui.Icon(c, IconSearch).Size(12, 12).TextColor(ColorTextMuted).Shrink(0)
 		inp := myui.TextInputBase(c.Key("gallery-search-inp"), &a.galleryQuery).
-			Grow(1).MinWidth(0).FontSize(12).Padding(0).
+			Grow(1).MinWidth(0).FontSize(11.5).Padding(0).
 			Background(myui.Transparent).Border(0, myui.Transparent).
 			FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
 			Placeholder(tr.GallerySearchHint).Label(tr.GallerySearchHint)
@@ -97,11 +88,13 @@ func (a *AppUI) buildTopBarGalleryContents(c *myui.Context, winW float32, tr *i1
 		a.galleryPage = 0
 		a.gallerySelected = 0
 	}
+}
 
-	myui.Box(c.Key("top-drag-spacer-gallery")).Grow(1).FillHeight().DragWindow()
+// buildTopBarGalleryRight renders compact sort controls inside the right zone of the 44px top bar.
+func (a *AppUI) buildTopBarGalleryRight(c *myui.Context, winW float32, tr *i18n.Strings) {
+	st := a.State
 
-	// Sort controls aligned on the right of the unified top bar
-	if winW >= 780 {
+	if winW >= 980 {
 		sortModes := []struct {
 			mode  app.SortMode
 			label string
@@ -111,23 +104,25 @@ func (a *AppUI) buildTopBarGalleryContents(c *myui.Context, winW float32, tr *i1
 			{app.SortBySize, tr.SortBySize},
 			{app.SortByType, tr.SortByType},
 		}
-		track := myui.Row(c.Key("gallery-sort-track")).Padding(2).Gap(2).Shrink(0)
-		StyleSegmentedTrack(track, 8)
+		track := myui.Row(c.Key("gallery-sort-track")).Height(26).Padding(2).Gap(2).Shrink(0).AlignItems(myui.Center)
+		StyleSegmentedTrack(track, 7)
 		track.Children(func() {
 			for _, sm := range sortModes {
 				sm := sm
 				act := st.Settings.SortMode == sm.mode
 				btn := myui.Box(c.Key("gsort-"+strconv.Itoa(int(sm.mode)))).
-					Height(24).Padding(0, 8).Center().Cursor(myui.CursorPointer).Label(sm.label)
-				btn.Radius(RadiusControl)
+					Height(20).Padding(0, 7).Center().Cursor(myui.CursorPointer).Label(sm.label)
+				btn.Radius(5)
 				if act {
-					btn.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
+					btn.Background(ColorActiveNeutralBg)
 				} else if btn.Hovered() {
 					btn.Background(ColorChromeHoverBg)
 				}
-				fg := ColorTextSecondary
+				fg := ColorTextMuted
 				if act {
 					fg = ColorTextPrimary
+				} else if btn.Hovered() {
+					fg = ColorTextSecondary
 				}
 				btn.Children(func() {
 					myui.Text(c, sm.label).FontSize(11).FontWeight(500).TextColor(fg).NoWrap()
@@ -147,11 +142,11 @@ func (a *AppUI) buildTopBarGalleryContents(c *myui.Context, winW float32, tr *i1
 			dirLbl = "↓"
 		}
 		dirBtn := myui.Box(c.Key("gallery-sort-dir")).
-			Size(28, 28).Center().Cursor(myui.CursorPointer).
+			Size(26, 26).Center().Cursor(myui.CursorPointer).
 			Tooltip(tr.SortAsc + " / " + tr.SortDesc).Label(dirLbl)
 		StyleSubtleBtn(dirBtn, RadiusControl, false, dirBtn.Hovered())
 		dirBtn.Children(func() {
-			myui.Text(c, dirLbl).FontSize(12).Font(FontMono).Bold().TextColor(ColorTextPrimary)
+			myui.Text(c, dirLbl).FontSize(11.5).Font(FontMono).Bold().TextColor(ColorTextPrimary)
 		})
 		if dirBtn.Clicked() {
 			st.SetSort(st.Settings.SortMode, !st.Settings.SortDesc)
@@ -171,7 +166,7 @@ func (a *AppUI) buildTopBarGalleryContents(c *myui.Context, winW float32, tr *i1
 			dirSym = "↓"
 		}
 		cycBtn := myui.Row(c.Key("gallery-sort-compact")).
-			Height(28).Padding(0, 8).Gap(4).AlignItems(myui.Center).Shrink(0).
+			Height(26).Padding(0, 8).Gap(4).AlignItems(myui.Center).Shrink(0).
 			Cursor(myui.CursorPointer).Label(curSortLbl)
 		StyleSubtleBtn(cycBtn, RadiusControl, false, cycBtn.Hovered())
 		cycBtn.Children(func() {
@@ -339,11 +334,11 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 							hov := card.Hovered()
 							switch {
 							case isCurrent:
-								card.Background(ColorAccentSoft).Border(1.5, ColorAccentCyan)
+								card.Background(myui.RGBA(255, 255, 255, 0.08)).Border(1.5, ColorAccentCyan)
 							case isSel || hov:
-								card.Background(myui.RGBA(255, 255, 255, 0.08)).Border(1, myui.RGBA(255, 255, 255, 0.20))
+								card.Background(myui.RGBA(255, 255, 255, 0.06)).Border(1, myui.RGBA(255, 255, 255, 0.18))
 							default:
-								card.Background(myui.RGBA(255, 255, 255, 0.03)).Border(1, myui.RGBA(255, 255, 255, 0.055))
+								card.Background(myui.RGBA(255, 255, 255, 0.025)).Border(1, myui.RGBA(255, 255, 255, 0.05))
 							}
 
 							if isSel && a.galleryScrollNeed {

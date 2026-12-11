@@ -66,13 +66,13 @@ func (a *AppUI) styleDockedChromeBar(elem myui.Element, borderTop, borderBottom 
 
 	a.telemetry.acrylicDrawCount++
 	tint := a.glassTintFactor()
-	fillA := clamp32F(0.74+tint*0.20, 0.70, 0.95)
+	fillA := clamp32F(0.66+tint*0.24, 0.62, 0.94)
 	if useOSMat {
-		fillA = clamp32F(0.54+tint*0.30, 0.50, 0.90)
+		fillA = clamp32F(0.50+tint*0.30, 0.46, 0.88)
 	}
 	elem.Material(glass.Blur{Radius: 18 + tint*8.0})
 	elem.Draw(func(p *myui.Painter, r myui.Rect) {
-		p.Fill(r, myui.RGBA(21, 21, 25, fillA), 0)
+		p.Fill(r, myui.RGBA(20, 20, 20, fillA), 0)
 	})
 	return elem
 }
@@ -105,13 +105,13 @@ func (a *AppUI) styleDockedSidePane(elem myui.Element, seamLeft, seamRight bool)
 
 	a.telemetry.acrylicDrawCount++
 	tint := a.glassTintFactor()
-	fillA := clamp32F(0.76+tint*0.18, 0.72, 0.95)
+	fillA := clamp32F(0.68+tint*0.22, 0.64, 0.94)
 	if useOSMat {
-		fillA = clamp32F(0.50+tint*0.30, 0.46, 0.88)
+		fillA = clamp32F(0.48+tint*0.30, 0.44, 0.88)
 	}
 	elem.Material(glass.Blur{Radius: 20 + tint*8.0})
 	elem.Draw(func(p *myui.Painter, r myui.Rect) {
-		p.Fill(r, myui.RGBA(22, 22, 26, fillA), 0)
+		p.Fill(r, myui.RGBA(21, 21, 21, fillA), 0)
 	})
 	return elem
 }

@@ -124,20 +124,17 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 						t.Fatalf("incorrect stage width with drawer open: %.1f", stage.W)
 					}
 					title := find(st.Playlist.Current())
-					gal := find(uiApp.tipSC(tr.MenuGallery, app.ShortcutGallery))
+					gal := find(tr.ModeGallery)
 					if _, hasHome := tt.Find(tr.BackToHome); hasHome {
 						t.Fatalf("Inspect mode must omit standalone top-home-btn")
 					}
 					editBtn := find(tr.Edit)
-					if win.W < 620 && (math.Abs(float64(editBtn.W-28)) > 0.5 || math.Abs(float64(editBtn.H-28)) > 0.5) {
-						t.Fatalf("expected btn-edit to collapse to 28x28 icon-only when winW=%.1f < 620, got %+v", win.W, editBtn)
-					}
 					infoBtn := find(uiApp.tipSC(tr.InspectorTip, app.ShortcutInspector))
 					setBtn := find(uiApp.tipSC(tr.SettingsTip, app.ShortcutSettings))
 					if infoBtn.X < editBtn.X+editBtn.W-0.5 {
-						t.Fatalf("expected toggle-info after btn-edit in unified top bar: edit=%+v info=%+v", editBtn, infoBtn)
+						t.Fatalf("expected toggle-info after mode switcher in unified top bar: edit=%+v info=%+v", editBtn, infoBtn)
 					}
-					assertNarrowDistinct(t, win, gal, title, editBtn, infoBtn, setBtn, windowControls())
+					assertNarrowDistinct(t, win, title, gal, editBtn, infoBtn, setBtn, windowControls())
 					prevNav := find(uiApp.tipSC(tr.PrevImageTip, app.ShortcutPrevImage))
 					filmBtn := find(uiApp.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip))
 					first := len(paths) - filmstripVisibleCount(stage.W, len(paths)) + 1
@@ -163,7 +160,7 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 					zoomBtn := find(fmt.Sprintf("%d%%", pct))
 					setBtn := find(uiApp.tipSC(tr.SettingsTip, app.ShortcutSettings))
 					title := find(st.Playlist.Current())
-					assertNarrowDistinct(t, win, find(tr.BackToInspect), title, zoomBtn, setBtn, windowControls())
+					assertNarrowDistinct(t, win, title, find(tr.ModeInspect), zoomBtn, setBtn, windowControls())
 					return find(tr.Undo)
 				}
 				undo := checkEditTop()

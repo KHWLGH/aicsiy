@@ -437,7 +437,7 @@ func TestViewportD4FlipRotate90AllStates(t *testing.T) {
 }
 
 func TestInspectAndFilmstripActiveInsets(t *testing.T) {
-	wantDef := SafeInsets{Top: 56, Bottom: 52, Left: 20, Right: 20}
+	wantDef := SafeInsets{Top: 56, Bottom: 48, Left: 20, Right: 20}
 	if got := DefaultInspectInsets(); got != wantDef {
 		t.Fatalf("DefaultInspectInsets() = %+v, want %+v", got, wantDef)
 	}
@@ -459,7 +459,7 @@ func TestInspectAndFilmstripActiveInsets(t *testing.T) {
 		t.Fatal("OpenPaths failed")
 	}
 
-	// Default ShowFilmstrip=false -> Bottom=52 even with multiple images.
+	// Default ShowFilmstrip=false -> Bottom=48 even with multiple images.
 	if got := st.ActiveInsets(); got != wantDef {
 		t.Fatalf("ActiveInsets() with filmstrip off = %+v, want %+v", got, wantDef)
 	}
@@ -472,13 +472,13 @@ func TestInspectAndFilmstripActiveInsets(t *testing.T) {
 		PageCount:   3,
 		AnimDecoder: decoder.NewFrameSequenceDecoder([]image.Image{frame, frame}, []float64{0.05, 0.05}),
 	})
-	if got := st.ActiveInsets(); got.Bottom != 52 {
-		t.Fatalf("ActiveInsets() with anim+multipage and filmstrip off = %+v, want Bottom=52", got)
+	if got := st.ActiveInsets(); got.Bottom != 48 {
+		t.Fatalf("ActiveInsets() with anim+multipage and filmstrip off = %+v, want Bottom=48", got)
 	}
 
-	// ShowFilmstrip=true with >1 images -> Bottom=108 (docked 54px filmstrip + 40px bottom bar + 14px breathing).
+	// ShowFilmstrip=true with >1 images -> Bottom=90 (36px bottom bar + 42px seamless filmstrip + 12px breathing).
 	st.Settings.ShowFilmstrip = true
-	if got := st.ActiveInsets(); got.Bottom != 108 {
-		t.Fatalf("ActiveInsets() with filmstrip on = %+v, want Bottom=108", got)
+	if got := st.ActiveInsets(); got.Bottom != 90 {
+		t.Fatalf("ActiveInsets() with filmstrip on = %+v, want Bottom=90", got)
 	}
 }

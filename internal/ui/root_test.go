@@ -280,8 +280,8 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 	if dialRect.Y < 800-editBottomBarHeight-1 || dialRect.Y+dialRect.H > 800.5 {
 		t.Fatalf("Horizontal Vernier Straighten Ruler must sit cleanly inside the %.0fpx docked Crop bottom bar, got %+v", editBottomBarHeight, dialRect)
 	}
-	if dialRect.W < 180 || dialRect.W > 300 || dialRect.H < 36 || dialRect.H > 44 {
-		t.Fatalf("expected sleek iOS Camera-style linear ruler (W in [180..300], H in [36..44]), got W=%.1f H=%.1f", dialRect.W, dialRect.H)
+	if dialRect.W < 200 || dialRect.W > 320 || dialRect.H < 40 || dialRect.H > 48 {
+		t.Fatalf("expected cylindrical tick wheel (W in [200..320], H in [40..48]), got W=%.1f H=%.1f", dialRect.W, dialRect.H)
 	}
 	stageW := float32(1280) - DrawerExpandedWidth
 	dialCenterX := dialRect.X + dialRect.W*0.5
@@ -362,7 +362,7 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 	if tt.HasText("Canvas Zoom & Pan") {
 		t.Fatalf("expected duplicate Canvas Zoom & Pan section to be removed from Annotate sidebar")
 	}
-	for _, want := range []string{"Adjust", "Crop", "Annotate", "Ink Color", "Stroke Size", "Annotations", "Save", "Done"} {
+	for _, want := range []string{"Adjust", "Crop", "Annotate", "Ink Color", "Stroke Size", "Annotations", "Save", "View"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Unified Annotation tab missing %q; got: %v", want, tt.Texts())
 		}
@@ -400,9 +400,8 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 	}
 	tt.Frame()
 	if err := tt.Click("Fit"); err != nil {
-		t.Fatalf("Click Fit in Annotation Workspace zoom scrubber failed: %v", err)
+		t.Fatalf("Click Fit in Annotation Workspace zoom dropdown failed: %v", err)
 	}
-	tt.Key(0, myui.KeyEscape)
 	tt.Frame()
 
 	// Place two Step Counter badges (①, ②) with 1 click each!
@@ -932,13 +931,13 @@ func TestDialExactImageCenterlineAndSaveConfirmationFlows(t *testing.T) {
 		t.Fatalf("Straighten Dial center %.2f must match image horizontal centerline %.2f", dialCenterX, imgCenterX)
 	}
 
-	// 3. Unmodified Exit: clicking "完成" exits immediately with zero modal friction
-	if err := tt.Click("完成"); err != nil {
-		t.Fatalf("Click 完成 failed: %v", err)
+	// 3. Unmodified Exit: clicking "看图" in the workspace mode switcher exits immediately with zero modal friction
+	if err := tt.Click("看图"); err != nil {
+		t.Fatalf("Click 看图 mode segment failed: %v", err)
 	}
 	tt.Frame()
 	if st.Mode != app.ModeInspect || uiApp.savePrompt != savePromptNone {
-		t.Fatalf("expected unmodified Done to exit directly to ModeInspect, mode=%v prompt=%v", st.Mode, uiApp.savePrompt)
+		t.Fatalf("expected unmodified switch to View to exit directly to ModeInspect, mode=%v prompt=%v", st.Mode, uiApp.savePrompt)
 	}
 
 	// 4. Modified Exit -> Cancel keeps edits, then Esc -> "不保存" discards edits & exits
@@ -949,8 +948,8 @@ func TestDialExactImageCenterlineAndSaveConfirmationFlows(t *testing.T) {
 	uiApp.Recipe.Exposure = 0.75
 	tt.Frame()
 
-	if err := tt.Click("完成"); err != nil {
-		t.Fatalf("Click 完成 while modified failed: %v", err)
+	if err := tt.Click("看图"); err != nil {
+		t.Fatalf("Click 看图 while modified failed: %v", err)
 	}
 	tt.Frame()
 	if uiApp.savePrompt != savePromptExit {
@@ -1029,8 +1028,8 @@ func TestDialExactImageCenterlineAndSaveConfirmationFlows(t *testing.T) {
 	if st.Viewport.Rotation90 != 90 {
 		t.Fatalf("expected Rotation90=90 before saving to original")
 	}
-	if err := tt.Click("完成"); err != nil {
-		t.Fatalf("Click 完成 after rotate failed: %v", err)
+	if err := tt.Click("看图"); err != nil {
+		t.Fatalf("Click 看图 after rotate failed: %v", err)
 	}
 	tt.Frame()
 	if err := tt.Click("保存到此图片"); err != nil {
@@ -1136,8 +1135,8 @@ func TestTenUXEnhancementsSidebarTextColorLayersAndMosaic(t *testing.T) {
 	if !ok {
 		t.Fatalf("could not locate Straighten Dial")
 	}
-	if dialRect.W < 180 || dialRect.W > 300 || dialRect.H < 36 || dialRect.H > 44 {
-		t.Fatalf("expected horizontal vernier ruler W=[180..300], H=[36..44], got %.1fx%.1f", dialRect.W, dialRect.H)
+	if dialRect.W < 200 || dialRect.W > 320 || dialRect.H < 40 || dialRect.H > 48 {
+		t.Fatalf("expected cylindrical tick wheel W=[200..320], H=[40..48], got %.1fx%.1f", dialRect.W, dialRect.H)
 	}
 	stageW := float32(1280) - DrawerExpandedWidth
 	imgDst := st.Viewport.DisplayRect(stageW, 800, 800, 500, st.ActiveInsets())
@@ -1458,18 +1457,23 @@ func TestEightUXRefinementsAcrylicZoomPopoverUndoAndReopenGuard(t *testing.T) {
 		if tt.HasText("镜头变焦") {
 			t.Fatalf("[%s] minimalist iOS zoom scrubber must NOT render 镜头变焦 header; texts=%v", modeLabel, tt.Texts())
 		}
-		for _, wantStop := range []string{"0.5×", "1×", "2×", "4×"} {
+		for _, wantStop := range []string{"50%", "100%", "200%", "400%"} {
 			if !tt.HasText(wantStop) {
-				t.Fatalf("[%s] clicking %q did not open iOS Camera zoom scrubber (%s missing); texts=%v", modeLabel, pctText, wantStop, tt.Texts())
+				t.Fatalf("[%s] clicking %q did not open Studio Zoom menu (%s missing); texts=%v", modeLabel, pctText, wantStop, tt.Texts())
 			}
 		}
-		// Click focal stop "2×" -> 200%
-		if err := tt.Click("2×"); err != nil {
-			t.Fatalf("[%s] Click 2× focal stop failed: %v", modeLabel, err)
+		// Click zoom stop "200%" -> 200%
+		if err := tt.Click("200%"); err != nil {
+			t.Fatalf("[%s] Click 200%% zoom stop failed: %v", modeLabel, err)
 		}
 		tt.Frame()
 		if got := st.Viewport.Percent(st.StageW, st.StageH, 2000, 1428, st.ActiveInsets()); got != 200 {
-			t.Fatalf("[%s] expected clicking 2× stop to set zoom 200%%, got %d%%", modeLabel, got)
+			t.Fatalf("[%s] expected clicking 200%% stop to set zoom 200%%, got %d%%", modeLabel, got)
+		}
+		// In Edit mode, reopen menu to access its compact slider; in Inspect mode, inline slider is already mounted in the bottom bar.
+		if _, hasInline := tt.Find("Zoom Vernier Dial"); !hasInline {
+			tt.Click("200%")
+			tt.Frame()
 		}
 		// Drag the 1:1 Zoom Slider RIGHT -> zooms in beyond 200% with 0px thumb drift
 		dialRect, ok := tt.Find("Zoom Vernier Dial")
@@ -1669,8 +1673,8 @@ func TestQuickEditOverlayExclusivityInteractiveToastAndRichInspector(t *testing.
 	}
 
 	// Unmodified exit & re-enter Quick Edit -> SplitCompare must reset cleanly!
-	if err := tt.Click("完成"); err != nil {
-		t.Fatalf("Click 完成 failed: %v", err)
+	if err := tt.Click("看图"); err != nil {
+		t.Fatalf("Click 看图 failed: %v", err)
 	}
 	tt.Frame()
 	st.EnterQuickEdit(false)
@@ -2142,12 +2146,16 @@ func TestWelcomeReadabilityMinimalSettingsOpenChoiceEraserAndCameraZoom(t *testi
 	}
 	tt.ClickAt(pctRect.X+pctRect.W*0.5, pctRect.Y+pctRect.H*0.5)
 	tt.Frame()
-	if err := tt.Click("2×"); err != nil {
-		t.Fatalf("Click 2× optical stop failed: %v", err)
+	if err := tt.Click("200%"); err != nil {
+		t.Fatalf("Click 200%% zoom stop failed: %v", err)
 	}
 	tt.Frame()
 	if got := st.Viewport.Percent(st.StageW, st.StageH, 800, 600, st.ActiveInsets()); got != 200 {
-		t.Fatalf("expected 200%% after clicking 2×, got %d%%", got)
+		t.Fatalf("expected 200%% after clicking 200%%, got %d%%", got)
+	}
+	if _, hasInline := tt.Find("Zoom Vernier Dial"); !hasInline {
+		_ = tt.Click("200%")
+		tt.Frame()
 	}
 	dialRect, ok := tt.Find("Zoom Vernier Dial")
 	if !ok {
@@ -2215,9 +2223,9 @@ func TestVSCodeWelcomeIOSZoomFastEraserCustomSizeAndFontSearch(t *testing.T) {
 			t.Fatalf("minimalist iOS zoom scrubber must NOT contain %q; texts=%v", banned, tt.Texts())
 		}
 	}
-	for _, want := range []string{"适应", "0.5×", "1×", "2×", "4×"} {
+	for _, want := range []string{"适应", "50%", "100%", "200%", "400%"} {
 		if !tt.HasText(want) {
-			t.Fatalf("iOS zoom scrubber missing stop %q; texts=%v", want, tt.Texts())
+			t.Fatalf("Studio Zoom menu missing stop %q; texts=%v", want, tt.Texts())
 		}
 	}
 	tt.Key(0, myui.KeyEscape)
@@ -2721,8 +2729,8 @@ func TestInspectDeleteRotationSessionCtrlWUnifiedUndoSettingsScrollAndEraserText
 	if st.Viewport.Rotation90 != 90 {
 		t.Fatalf("expected Rotation90=90 preserved across QuickEdit -> Annotate switch, got %d", st.Viewport.Rotation90)
 	}
-	if err := tt.Click(tr.BackToInspect); err != nil {
-		t.Fatalf("Click %q failed: %v", tr.BackToInspect, err)
+	if err := tt.Click(tr.ModeInspect); err != nil {
+		t.Fatalf("Click %q failed: %v", tr.ModeInspect, err)
 	}
 	tt.Frame()
 	if uiApp.savePrompt != savePromptExit {
@@ -3326,8 +3334,8 @@ func TestProQuickEditDarkroomDockPerspectiveCurveHSLAndCrossImageRecipe(t *testi
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 
-	if gotInsets := st.ActiveInsets(); gotInsets.Bottom != 60 {
-		t.Fatalf("Crop bottom inset must remain compact 60 DIP (48px docked ruler bar + 12px margin), got %.1f", gotInsets.Bottom)
+	if gotInsets := st.ActiveInsets(); gotInsets.Bottom != 64 {
+		t.Fatalf("Crop bottom inset must remain compact 64 DIP (52px docked wheel bar + 12px margin), got %.1f", gotInsets.Bottom)
 	}
 	dialRect, ok := tt.Find("Straighten Dial")
 	if !ok || math.Abs(float64(dialRect.X+dialRect.W*0.5-stageW*0.5)) > 0.5 {
@@ -4110,8 +4118,8 @@ func TestInspectorFullTextWrapSettingsRailSpacingAndHiDPIZoomStops(t *testing.T)
 		t.Fatalf("Click zoom pill: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("1×"); err != nil {
-		t.Fatalf("Click 1× zoom stop: %v", err)
+	if err := tt.Click("100%"); err != nil {
+		t.Fatalf("Click 100%% zoom stop: %v", err)
 	}
 	tt.Frame()
 	if st.Viewport.FitMode || math.Abs(float64(st.Viewport.Scale-0.5)) > 1e-3 {

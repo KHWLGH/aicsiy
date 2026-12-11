@@ -311,8 +311,8 @@ func (a *AppUI) buildAnimOrPageInlineControls(
 		ppBtn.Radius(bottomDockBtnRadius).Transition(myui.ElementTransition{Duration: 120 * time.Millisecond, Colors: true})
 		ppCol := myui.RGBA(245, 245, 247, 0.92)
 		if !playing {
-			ppBtn.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
-			ppCol = ColorAccentBright
+			ppBtn.Background(ColorActiveNeutralBg).Border(1, ColorActiveNeutralBorder)
+			ppCol = ColorTextPrimary
 		} else if ppHov {
 			ppBtn.Background(ColorPillHover)
 			ppCol = ColorTextPrimary

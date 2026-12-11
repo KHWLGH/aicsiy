@@ -469,7 +469,7 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 				Label(item.label)
 			btn.Radius(bottomDockBtnRadius).Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true})
 			if active {
-				btn.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
+				btn.Background(ColorActiveNeutralBg).Border(1, ColorActiveNeutralBorder)
 			} else if btn.Hovered() {
 				btn.Background(ColorChromeHoverBg)
 			}

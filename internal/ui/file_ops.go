@@ -344,8 +344,7 @@ func (a *AppUI) buildRenameModal(c *myui.Context) {
 
 		backdrop.Children(func() {
 			panel := myui.Column(c.Key("rename-panel")).
-				Width(min(float32(412), max(winW-32, 280))).
-				Padding(20, 20, 18, 20).Gap(14).
+				Width(min(float32(412), max(winW-32, 280))).Clip().
 				Transition(myui.ElementTransition{
 					Duration: 120 * time.Millisecond,
 					Enter:    &myui.Motion{Y: 6},
@@ -362,50 +361,44 @@ func (a *AppUI) buildRenameModal(c *myui.Context) {
 			}
 
 			panel.Children(func() {
-				myui.Text(c, tr.RenameTitle).FontSize(14.5).Bold().TextColor(ColorTextPrimary)
+				myui.Column(c).FillWidth().Padding(20, 22, 18, 22).Gap(12).Children(func() {
+					myui.Text(c, tr.RenameTitle).FontSize(14.5).FontWeight(600).TextColor(ColorTextPrimary)
 
-				inpWrap := myui.Row(c.Key("rename-inp-wrap")).
-					FillWidth().Height(38).Padding(0, 8, 0, 11).Gap(6).AlignItems(myui.Center).
-					Radius(RadiusInput).Background(myui.RGBA(0, 0, 0, 0.28)).Border(1, ColorAccentBorder)
-				inpWrap.Children(func() {
-					inp := myui.TextInputBase(c.Key("rename-text-input"), &a.renameDraft).
-						Bind(&a.renameInputHandle).
-						Grow(1).MinWidth(0).AutoFocus().FontSize(13).Padding(0).
-						Background(myui.Transparent).Border(0, myui.Transparent).
-						FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
-						Placeholder(tr.RenamePlaceholder).Label(tr.RenameTitle)
-					if inp.Submitted() {
-						a.submitRename(c)
-					}
-					if a.renameExt != "" {
-						myui.Box(c).Padding(3, 7).Radius(6).Background(myui.RGBA(255, 255, 255, 0.08)).Shrink(0).Children(func() {
-							myui.Text(c, a.renameExt).FontSize(11.5).Font(FontMono).TextColor(ColorTextMuted).NoWrap()
-						})
+					inpWrap := myui.Row(c.Key("rename-inp-wrap")).
+						FillWidth().Height(36).Padding(0, 8, 0, 10).Gap(6).AlignItems(myui.Center).
+						Radius(RadiusInput).Background(myui.RGBA(0, 0, 0, 0.28)).Border(1, ColorAccentBorder)
+					inpWrap.Children(func() {
+						inp := myui.TextInputBase(c.Key("rename-text-input"), &a.renameDraft).
+							Bind(&a.renameInputHandle).
+							Grow(1).MinWidth(0).AutoFocus().FontSize(13).Padding(0).
+							Background(myui.Transparent).Border(0, myui.Transparent).
+							FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
+							Placeholder(tr.RenamePlaceholder).Label(tr.RenameTitle)
+						if inp.Submitted() {
+							a.submitRename(c)
+						}
+						if a.renameExt != "" {
+							myui.Box(c).Padding(2, 6).Radius(4).Background(myui.RGBA(255, 255, 255, 0.08)).Shrink(0).Children(func() {
+								myui.Text(c, a.renameExt).FontSize(11).Font(FontMono).TextColor(ColorTextMuted).NoWrap()
+							})
+						}
+					})
+
+					if a.renameErr != "" {
+						myui.Text(c, a.renameErr).FontSize(11.5).TextColor(ColorDangerText)
 					}
 				})
 
-				if a.renameErr != "" {
-					myui.Text(c, a.renameErr).FontSize(11.5).TextColor(ColorDangerText)
-				}
+				myui.Box(c).FillWidth().Height(1).Background(ColorHairline).Shrink(0)
 
-				myui.Row(c).FillWidth().Justify(myui.End).Gap(8).Children(func() {
-					cancelBtn := settingsNeutralBtn(c, "rename-cancel", nil, tr.CancelBtn, 32)
-					if cancelBtn.Clicked() {
+				myui.Row(c).FillWidth().MinHeight(50).Padding(10, 18).Justify(myui.End).Gap(8).
+					AlignItems(myui.Center).Background(myui.RGBA(0, 0, 0, 0.20)).Children(func() {
+					if studioDialogBtn(c, "rename-cancel", tr.CancelBtn, "Esc", dialogBtnGhost).Clicked() {
 						a.renameOpen = false
 						a.renameTargetPath = ""
 						a.renameErr = ""
 					}
-					okBtn := myui.Box(c.Key("rename-ok")).
-						Height(32).Padding(0, 16).Center().Radius(8).
-						Background(ColorAccentSoft).Border(1, ColorAccentBorder).
-						Cursor(myui.CursorPointer).Label(tr.RenameConfirmBtn)
-					if okBtn.Hovered() {
-						okBtn.Background(ColorAccentHover)
-					}
-					okBtn.Children(func() {
-						myui.Text(c, tr.RenameConfirmBtn).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).NoWrap()
-					})
-					if okBtn.Clicked() {
+					if studioDialogBtn(c, "rename-ok", tr.RenameConfirmBtn, "", dialogBtnPrimary).Clicked() {
 						a.submitRename(c)
 					}
 				})
@@ -459,8 +452,7 @@ func (a *AppUI) buildConfirmDeleteModal(c *myui.Context) {
 
 		backdrop.Children(func() {
 			panel := myui.Column(c.Key("del-confirm-panel")).
-				Width(min(float32(392), max(winW-32, 280))).
-				Padding(20, 20, 18, 20).Gap(14).
+				Width(min(float32(400), max(winW-32, 280))).Clip().
 				Transition(myui.ElementTransition{
 					Duration: 120 * time.Millisecond,
 					Enter:    &myui.Motion{Y: 6},
@@ -481,22 +473,27 @@ func (a *AppUI) buildConfirmDeleteModal(c *myui.Context) {
 			}
 
 			panel.Children(func() {
-				myui.Text(c, title).FontSize(14.5).Bold().TextColor(ColorTextPrimary)
-				myui.Text(c, desc).FontSize(12).TextColor(ColorTextSecondary)
+				myui.Column(c).FillWidth().Padding(20, 22, 18, 22).Gap(6).Children(func() {
+					myui.Text(c, title).FontSize(14.5).FontWeight(600).TextColor(ColorTextPrimary)
+					myui.Text(c, desc).FontSize(12).LineHeight(1.4).TextColor(ColorTextSecondary)
+				})
 
-				myui.Row(c).FillWidth().Justify(myui.End).Gap(8).Children(func() {
-					cancelBtn := settingsNeutralBtn(c, "del-cancel", nil, tr.CancelBtn, 32)
-					if cancelBtn.Clicked() {
+				myui.Box(c).FillWidth().Height(1).Background(ColorHairline).Shrink(0)
+
+				myui.Row(c).FillWidth().MinHeight(50).Padding(10, 18).Justify(myui.End).Gap(8).
+					AlignItems(myui.Center).Background(myui.RGBA(0, 0, 0, 0.20)).Children(func() {
+					if studioDialogBtn(c, "del-cancel", tr.CancelBtn, "Esc", dialogBtnGhost).Clicked() {
 						a.confirmDeleteOpen = false
 						a.confirmPermDelete = false
 						a.confirmDeletePath = ""
 					}
-					delBtn := myui.Box(c.Key("del-ok")).
-						Height(32).Padding(0, 16).Center().Radius(8).
-						Background(myui.RGBA(239, 68, 68, 0.24)).Border(1, myui.RGBA(248, 113, 113, 0.55)).
+					delBtn := myui.Row(c.Key("del-ok")).
+						Height(30).Padding(0, 14).AlignItems(myui.Center).Justify(myui.Center).Radius(RadiusControl).
+						Background(myui.RGBA(239, 68, 68, 0.22)).Border(1, myui.RGBA(248, 113, 113, 0.48)).
+						Transition(myui.ElementTransition{Duration: 95 * time.Millisecond, Colors: true}).
 						Cursor(myui.CursorPointer).Label(confirmLbl)
 					if delBtn.Hovered() {
-						delBtn.Background(myui.RGBA(239, 68, 68, 0.36))
+						delBtn.Background(myui.RGBA(239, 68, 68, 0.34))
 					}
 					delBtn.Children(func() {
 						myui.Text(c, confirmLbl).FontSize(12).FontWeight(600).TextColor(ColorDangerText).NoWrap()
