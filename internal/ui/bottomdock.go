@@ -11,14 +11,14 @@ import (
 )
 
 const (
-	bottomBarHeight        = float32(36) // Quiet slim docked Inspect studio status/control bar
+	bottomBarHeight        = float32(40) // Balanced docked Inspect studio status/control bar (symmetric with 40px top bar)
 	editBottomBarHeight    = float32(52) // Unified full-width docked QuickEdit / Crop / Annotate bottom bar (matches right footer!)
 	bottomDockBottomOffset = float32(0)
 	bottomDockHeight       = bottomBarHeight
 	bottomDockPadding      = float32(4)
 	bottomDockRadius       = RadiusContainer // 8 (used for Pure Canvas floating exit bar)
 	bottomDockBtnRadius    = RadiusControl   // 6
-	bottomDockIconSize     = float32(26)
+	bottomDockIconSize     = float32(28)
 	bottomDockCompactH     = float32(36)
 	bottomDockCompactPad   = float32(4)
 	bottomDockCompactR     = RadiusContainer // 8

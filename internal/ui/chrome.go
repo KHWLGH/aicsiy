@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	topBarHeight          = float32(44) // Unified full-width desktop title/toolbar height
+	topBarHeight          = float32(40) // Unified full-width desktop title/toolbar height (symmetric with 40px bottom bar)
 	topBarBtnSize         = float32(28)
 	topBarBtnRadius       = RadiusControl // 6
 	topBarEdgeInset       = float32(12)

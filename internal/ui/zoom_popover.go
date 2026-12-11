@@ -276,7 +276,7 @@ func (a *AppUI) buildZoomCluster(
 	pctFont := float32(11.5)
 	if !compact {
 		pctMinW = 52
-		pctH = 26
+		pctH = 28
 		pctFont = 11.5
 	}
 

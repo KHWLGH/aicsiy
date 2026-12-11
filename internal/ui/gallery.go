@@ -309,7 +309,7 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 
 		bottomPad := float32(20)
 		if totalPages > 1 {
-			bottomPad = 56
+			bottomPad = bottomBarHeight + 20
 		}
 		myui.Scroll(c.Key("gallery-scroll-" + strconv.Itoa(a.galleryPage))).Fill().Children(func() {
 			myui.Column(c).FillWidth().Padding(topBarHeight+16, padX, bottomPad, padX).Gap(gap).Children(func() {
@@ -392,11 +392,11 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 		if totalPages > 1 {
 			pager := myui.Row(c.Key("gallery-pager")).
 				Absolute().Bottom(0).Left(0).Right(0).
-				Height(36).Padding(0, padX).Gap(6).
+				Height(bottomBarHeight).Padding(0, padX).Gap(6).
 				Justify(myui.Center).AlignItems(myui.Center)
 			a.styleDockedChromeBar(pager, true, false)
 			pager.Children(func() {
-				prevBtn := myui.Box(c.Key("gpage-prev")).Size(26, 26).Center().Label(tr.GalleryPrevPage)
+				prevBtn := myui.Box(c.Key("gpage-prev")).Size(28, 28).Center().Label(tr.GalleryPrevPage)
 				if a.galleryPage > 0 {
 					prevBtn.Cursor(myui.CursorPointer)
 					StyleMattePill(prevBtn, RadiusControl, false, prevBtn.Hovered())
@@ -404,7 +404,7 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 					prevBtn.Opacity(0.35)
 				}
 				prevBtn.Children(func() {
-					myui.Icon(c, IconChevronLeft).Size(12, 12).TextColor(ColorTextPrimary)
+					myui.Icon(c, IconChevronLeft).Size(12.5, 12.5).TextColor(ColorTextPrimary)
 				})
 				if a.galleryPage > 0 && prevBtn.Clicked() {
 					setPage(a.galleryPage - 1)
@@ -414,7 +414,7 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 					Padding(0, 8).FontSize(11.5).Font(FontMono).FontFeatures("tnum").
 					TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 
-				nextBtn := myui.Box(c.Key("gpage-next")).Size(26, 26).Center().Label(tr.GalleryNextPage)
+				nextBtn := myui.Box(c.Key("gpage-next")).Size(28, 28).Center().Label(tr.GalleryNextPage)
 				if a.galleryPage < totalPages-1 {
 					nextBtn.Cursor(myui.CursorPointer)
 					StyleMattePill(nextBtn, RadiusControl, false, nextBtn.Hovered())
@@ -422,7 +422,7 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 					nextBtn.Opacity(0.35)
 				}
 				nextBtn.Children(func() {
-					myui.Icon(c, IconChevronRight).Size(12, 12).TextColor(ColorTextPrimary)
+					myui.Icon(c, IconChevronRight).Size(12.5, 12.5).TextColor(ColorTextPrimary)
 				})
 				if a.galleryPage < totalPages-1 && nextBtn.Clicked() {
 					setPage(a.galleryPage + 1)

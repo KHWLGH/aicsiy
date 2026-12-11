@@ -116,15 +116,15 @@ type State struct {
 	SidebarOpen        bool
 	preEditSidebarOpen bool // Remembers Inspect mode sidebar state so ExitQuickEdit restores it faithfully
 	Pinned             bool
-	BgStyle      BgStyle
-	PaletteOpen  bool
-	SettingsOpen bool
-	GalleryOpen  bool
-	SettingsCat  SettingsCat
-	Lang         i18n.Lang
-	Settings     Settings
-	SettingsPath string
-	OSLangTags   []string
+	BgStyle            BgStyle
+	PaletteOpen        bool
+	SettingsOpen       bool
+	GalleryOpen        bool
+	SettingsCat        SettingsCat
+	Lang               i18n.Lang
+	Settings           Settings
+	SettingsPath       string
+	OSLangTags         []string
 
 	// Daily-driver browsing modes: Slideshow and Live Directory Watcher
 	SlideshowActive bool
@@ -493,7 +493,7 @@ func (s *State) ActiveInsets() SafeInsets {
 		insets = QuickEditInsets()
 	} else if s.Mode == ModeInspect {
 		if s.Settings.ShowFilmstrip && s.Playlist.Len() > 1 {
-			insets.Bottom = 108 // 36px bottom bar + 8px gap + 54px acrylic filmstrip + 10px breathing
+			insets.Bottom = 112 // 40px bottom bar + 8px gap + 54px acrylic filmstrip + 10px breathing
 		}
 	}
 	if s.StageW > 0 && s.StageW < 660 {

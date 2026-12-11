@@ -951,7 +951,7 @@ func main() {
 			MinHeight:         460,
 			StateKey:          "aicsiy-main",
 			TitleBarStyle:     mygo.TitleBarHidden,
-			TitleBarHeight:    44,
+			TitleBarHeight:    40,
 			HideWindowButtons: true,
 			Vibrancy:          mygo.VibrancyMica,
 			Content:           ui.View(rootUI.View),
@@ -960,7 +960,7 @@ func main() {
 		case "darwin":
 			winOpts.TitleBarStyle = mygo.TitleBarHiddenInset
 			winOpts.HideWindowButtons = false
-			winOpts.TrafficLightPosition = &mygo.Point{X: 16, Y: 16}
+			winOpts.TrafficLightPosition = &mygo.Point{X: 16, Y: 14}
 			winOpts.Vibrancy = mygo.VibrancyUnderWindow
 		case "linux":
 			winOpts.HideWindowButtons = false
