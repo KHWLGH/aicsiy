@@ -270,6 +270,12 @@ func main() {
 			shaderName:  "alphaGrid",
 			kageSrc:     uiConsts["alphaGridShaderSrc"],
 		},
+		{
+			specVar:     "preAcrylicSpec",
+			constPrefix: "preAcrylic",
+			shaderName:  "fluentAcrylic",
+			kageSrc:     uiConsts["fluentAcrylicShaderSrc"],
+		},
 	}
 
 	var editorRes []compiledResult
@@ -294,5 +300,5 @@ func main() {
 
 	writeGeneratedFile(filepath.Join("internal", "editor", "shaders_precompiled_gen.go"), "editor", "precompiledShaderBlob", editorRes)
 	writeGeneratedFile(filepath.Join("internal", "ui", "shaders_precompiled_gen.go"), "ui", "precompiledUIShaderBlob", uiRes)
-	log.Printf("Total: 6 shaders, raw HLSL=%d B -> flate=%d B (%.1f%%)", totalRaw, totalFlate, 100.0*float64(totalFlate)/float64(totalRaw))
+	log.Printf("Total: %d shaders, raw HLSL=%d B -> flate=%d B (%.1f%%)", len(editorRes)+len(uiRes), totalRaw, totalFlate, 100.0*float64(totalFlate)/float64(totalRaw))
 }

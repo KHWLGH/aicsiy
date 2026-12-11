@@ -55,8 +55,12 @@ func (a *AppUI) buildUnifiedTopBar(c *myui.Context, winW, stageW, imgW, imgH flo
 
 	bar.Children(func() {
 		// Base full-width flex row for left/right controls & drag strip
+		rowGap := float32(8)
+		if inlineTabs {
+			rowGap = 6
+		}
 		myui.Row(c.Key("unified-top-row")).
-			Fill().Padding(0, rightInset, 0, leftInset).Gap(8).AlignItems(myui.Center).
+			Fill().Padding(0, rightInset, 0, leftInset).Gap(rowGap).AlignItems(myui.Center).
 			Children(func() {
 				switch {
 				case st.SettingsOpen:
@@ -69,7 +73,9 @@ func (a *AppUI) buildUnifiedTopBar(c *myui.Context, winW, stageW, imgW, imgH flo
 
 				// Authentic Windows 11 flush caption strip (no divider fence before Minimize; omitted on macOS)
 				if a.showsCustomWindowControls(c) {
-					myui.Box(c).Width(4).Shrink(0)
+					if !inlineTabs {
+						myui.Box(c).Width(2).Shrink(0)
+					}
 					a.buildInlineWindowControls(c)
 				}
 			})
@@ -91,14 +97,14 @@ func (a *AppUI) buildTopBarSettingsContents(c *myui.Context, tr *i18n.Strings) {
 		st.SettingsOpen = false
 	}
 	pillDivider(c, 2)
-	myui.Text(c, tr.SettingsTitle).FontSize(13).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+	myui.Text(c, tr.SettingsTitle).FontSize(13.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 	myui.Box(c.Key("top-drag-spacer-settings")).Grow(1).FillHeight().DragWindow()
 }
 
 func (a *AppUI) buildTopBarWelcomeContents(c *myui.Context, tr *i18n.Strings) {
 	st := a.State
 	brand := myui.Row(c.Key("brand-pill")).
-		Height(topBarBtnSize).Padding(0, 8).Gap(7).
+		Height(topBarBtnSize).Padding(0, 9).Gap(8).
 		AlignItems(myui.Center).Radius(topBarBtnRadius).
 		Cursor(myui.CursorPointer).
 		Tooltip(tr.OpenImageAction).
@@ -108,9 +114,11 @@ func (a *AppUI) buildTopBarWelcomeContents(c *myui.Context, tr *i18n.Strings) {
 	}
 	brand.Children(func() {
 		if ico := getBrandIconBitmap(); ico != nil {
-			myui.Image(c, ico).Size(17, 17).Radius(4).Shrink(0)
+			myui.Image(c, ico).Size(19, 19).Radius(4.5).Shrink(0)
+		} else if IconBrandMark != nil {
+			myui.Image(c, IconBrandMark).Size(19, 19).Radius(4.5).Shrink(0)
 		}
-		myui.Text(c, "aicsiy").FontSize(13).Bold().TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+		myui.Text(c, "aicsiy").FontSize(13.5).Bold().TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 	})
 	if brand.Clicked() {
 		a.openFilePicker()
@@ -134,12 +142,12 @@ func (a *AppUI) buildTopBarStudioRow(c *myui.Context, winW, stageW, imgW, imgH f
 	inGallery := st.GalleryOpen
 
 	// Left edge: filename / gallery search (constrained so it never encroaches on the centered tabs)
-	maxLeftW := clamp32F(winW*0.34-24, 96, 360)
-	if editing && winW < 920 {
-		maxLeftW = clamp32F(winW*0.24, 72, 200)
+	maxLeftW := clamp32F(winW*0.33-24, 92, 360)
+	if editing && winW < 960 {
+		maxLeftW = clamp32F(winW*0.22, 68, 190)
 	}
 	if inlineTabs {
-		maxLeftW = clamp32F(winW*0.22, 64, 150)
+		maxLeftW = clamp32F(winW*0.16, 56, 120)
 	}
 	myui.Row(c.Key("top-zone-left")).MaxWidth(maxLeftW).FillHeight().Gap(6).AlignItems(myui.Center).Shrink(1).MinWidth(0).Children(func() {
 		if inGallery {
@@ -184,7 +192,7 @@ func (a *AppUI) buildTopBarFileIdentity(c *myui.Context, winW, maxW float32, tr 
 	modified := a.hasUnsavedEdits()
 	_, curAsset, _ := st.CurrentAsset()
 
-	titleTip := fmt.Sprintf("%s (%d / %d)\n%s\n%s", curPath, st.Playlist.Index()+1, st.Playlist.Len(), a.tipSC(tr.TitleClickTip, app.ShortcutCommandPalette), tr.DragOutTip)
+	titleTip := fmt.Sprintf("%s\n%s", fileName, a.tipSC(tr.TitleClickTip, app.ShortcutCommandPalette))
 	titleTrigger := myui.Row(c.Key("title-trigger")).
 		Height(topBarBtnSize).MaxWidth(maxW).Padding(0, 7).Gap(6).
 		AlignItems(myui.Center).Radius(topBarBtnRadius).
@@ -197,15 +205,15 @@ func (a *AppUI) buildTopBarFileIdentity(c *myui.Context, winW, maxW float32, tr 
 	titleTrigger.Children(func() {
 		if winW >= 820 {
 			if ico := getBrandIconBitmap(); ico != nil {
-				myui.Image(c, ico).Size(15, 15).Radius(3.5).Shrink(0)
+				myui.Image(c, ico).Size(17, 17).Radius(4).Shrink(0)
 			}
 		}
 		myui.Text(c, fileName).
-			FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).
+			FontSize(13).FontWeight(600).TextColor(ColorTextPrimary).
 			SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
 		if st.Playlist.Len() > 1 && winW >= 740 {
 			myui.Text(c, fmt.Sprintf("%d/%d", st.Playlist.Index()+1, st.Playlist.Len())).
-				FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap().Shrink(0)
+				FontSize(11.5).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap().Shrink(0)
 		}
 		if modified {
 			myui.Box(c).Size(5.5, 5.5).Radius(2.75).Background(ColorAccentCyan).Shrink(0)
@@ -243,11 +251,18 @@ func (a *AppUI) buildWorkspaceModeTabs(c *myui.Context, winW float32, inline boo
 				FillHeight().Shrink(0).
 				Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
 				Cursor(myui.CursorPointer).
-				Tooltip(tip).Label(label)
+				Label(label)
+			if tip != "" {
+				btn.Tooltip(tip)
+			}
 			if compact {
-				btn.Width(30)
+				if inline {
+					btn.Width(32)
+				} else {
+					btn.Width(36)
+				}
 			} else {
-				btn.Padding(0, 14)
+				btn.Padding(0, 15)
 			}
 			hov := btn.Hovered()
 			fg := ColorTextMuted
@@ -261,16 +276,16 @@ func (a *AppUI) buildWorkspaceModeTabs(c *myui.Context, winW float32, inline boo
 				icoCol = ColorTextSecondary
 			}
 			btn.Children(func() {
-				myui.Row(c).FillHeight().Gap(5).AlignItems(myui.Center).Justify(myui.Center).Children(func() {
-					myui.Icon(c, ico).Size(13, 13).TextColor(icoCol).Shrink(0)
+				myui.Row(c).FillHeight().Gap(6).AlignItems(myui.Center).Justify(myui.Center).Children(func() {
+					myui.Icon(c, ico).Size(15, 15).TextColor(icoCol).Shrink(0)
 					if !compact {
-						myui.Text(c, label).FontSize(12).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
+						myui.Text(c, label).FontSize(13).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
 					}
 				})
 				if active {
-					// Signature Windows 11 Fluent 2 short centered 18×3px rounded accent pill indicator
+					// Signature Windows 11 Fluent 2 short centered 22×3px rounded accent pill indicator
 					myui.Row(c).Absolute().Bottom(2).Left(0).Right(0).Justify(myui.Center).PassThrough().Children(func() {
-						myui.Box(c).Width(18).Height(3).Radius(1.5).Background(ColorAccentCyan)
+						myui.Box(c).Width(22).Height(3).Radius(1.5).Background(ColorAccentCyan)
 					})
 				}
 			})
@@ -281,7 +296,8 @@ func (a *AppUI) buildWorkspaceModeTabs(c *myui.Context, winW float32, inline boo
 
 		tabsRow.Children(func() {
 			if showGallery {
-				tabBtn("toggle-gallery", IconGrid, tr.ModeGallery, a.tipSC(tr.MenuGallery, app.ShortcutGallery), inGallery, func() {
+				galTip := a.tipSC(tr.ModeGallery+" (G)", app.ShortcutGallery)
+				tabBtn("toggle-gallery", IconGrid, tr.ModeGallery, galTip, inGallery, func() {
 					if inGallery {
 						st.GalleryOpen = false
 						return
@@ -297,7 +313,13 @@ func (a *AppUI) buildWorkspaceModeTabs(c *myui.Context, winW float32, inline boo
 				})
 			}
 
-			tabBtn("mode-btn-inspect", IconImageFrame, tr.ModeInspect, tr.BackToInspect, inInspect, func() {
+			inspectTip := ""
+			if compact {
+				inspectTip = tr.ModeInspect
+			} else if !inInspect {
+				inspectTip = tr.ModeInspect + " (Esc)"
+			}
+			tabBtn("mode-btn-inspect", IconImageFrame, tr.ModeInspect, inspectTip, inInspect, func() {
 				if inGallery {
 					st.GalleryOpen = false
 					return
@@ -334,7 +356,7 @@ func (a *AppUI) buildTopBarEditRightTools(c *myui.Context, winW, stageW, imgW, i
 	st := a.State
 	iconSize := topBarBtnSize
 	if winW < 780 {
-		iconSize = 26
+		iconSize = 28
 	}
 
 	// Inline active stage tool indicator (Ruler / WB Eyedropper) when plenty of room exists
@@ -395,7 +417,11 @@ func (a *AppUI) buildTopBarEditRightTools(c *myui.Context, winW, stageW, imgW, i
 		icoCol = ColorTextPrimary
 	}
 	origBtn.Children(func() {
-		myui.Icon(c, IconEye).Size(14, 14).TextColor(icoCol)
+		eyeSz := float32(16)
+		if iconSize < 30 {
+			eyeSz = 14.5
+		}
+		myui.Icon(c, IconEye).Size(eyeSz, eyeSz).TextColor(icoCol)
 	})
 	if topIconBtn(c, "btn-"+anchorID+"-settings", IconSettings, iconSize, st.SettingsOpen, a.tipSC(tr.SettingsTip, app.ShortcutSettings)).Clicked() {
 		a.setSettingsOpen(!st.SettingsOpen)
@@ -429,7 +455,7 @@ func (a *AppUI) buildInlineTopToolHint(c *myui.Context, key string, ico *myui.SV
 
 func topTextActionBtn(c *myui.Context, key string, ico *myui.SVG, label string, active bool, tip string) myui.Element {
 	btn := myui.Row(c.Key(key)).
-		Height(topBarBtnSize).Padding(0, 10).Gap(5).
+		Height(topBarBtnSize).Padding(0, 12).Gap(6).
 		AlignItems(myui.Center).Radius(topBarBtnRadius).
 		Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
 		Cursor(myui.CursorPointer).
@@ -444,9 +470,9 @@ func topTextActionBtn(c *myui.Context, key string, ico *myui.SVG, label string, 
 	}
 	btn.Children(func() {
 		if ico != nil {
-			myui.Icon(c, ico).Size(13, 13).TextColor(ColorTextPrimary).Shrink(0)
+			myui.Icon(c, ico).Size(15, 15).TextColor(ColorTextPrimary).Shrink(0)
 		}
-		myui.Text(c, label).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+		myui.Text(c, label).FontSize(13).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 	})
 	return btn
 }
@@ -472,8 +498,12 @@ func topIconBtnWithLabel(c *myui.Context, key string, ico *myui.SVG, size float3
 	if active || hovered {
 		fg = ColorTextPrimary
 	}
+	icoSz := float32(16)
+	if size < 30 {
+		icoSz = 14.5
+	}
 	btn.Children(func() {
-		myui.Icon(c, ico).Size(13.5, 13.5).TextColor(fg)
+		myui.Icon(c, ico).Size(icoSz, icoSz).TextColor(fg)
 	})
 	return btn
 }
@@ -496,8 +526,12 @@ func topActionIconBtn(c *myui.Context, key string, ico *myui.SVG, size float32, 
 			fg = ColorTextPrimary
 		}
 	}
+	icoSz := float32(16)
+	if size < 30 {
+		icoSz = 14.5
+	}
 	btn.Children(func() {
-		myui.Icon(c, ico).Size(13.5, 13.5).TextColor(fg)
+		myui.Icon(c, ico).Size(icoSz, icoSz).TextColor(fg)
 	})
 	return btn
 }

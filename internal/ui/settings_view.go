@@ -22,8 +22,8 @@ const (
 	settingsSegStdWidth   = float32(260)
 	settingsPanelRadius   = RadiusModal     // 10
 	settingsGroupRadius   = RadiusContainer // 8
-	settingsRowPadX       = float32(16) // Authentic Windows 11 SettingsCard row padding
-	settingsDividerInset  = float32(16) // Aligned cleanly with row text
+	settingsRowPadX       = float32(16)     // Authentic Windows 11 SettingsCard row padding
+	settingsDividerInset  = float32(16)     // Aligned cleanly with row text
 	settingsNavPillRadius = RadiusControl   // 6: compact sidebar selection row
 	settingsSegTrackRad   = float32(7)      // sleek desktop segmented track
 	settingsSegTrackPad   = float32(2)
@@ -89,162 +89,164 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 				Grow(1).FillWidth().MinHeight(0).
 				Padding(14, railPadX, 12, railPadX).Gap(railGap).
 				Children(func() {
-							type navCat struct {
-								cat   app.SettingsCat
-								key   string
-								ico   *myui.SVG
-								label string
-							}
-							renderNavItem := func(item navCat) {
-								active := st.SettingsCat == item.cat
-								nav := myui.Row(c.Key(item.key)).
-									FillWidth().Height(34).Padding(0, 10).Gap(10).
-									AlignItems(myui.Center).
-									Radius(settingsNavPillRadius).
-									Border(1, myui.Transparent).
-									Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
-									Cursor(myui.CursorPointer).
-									Label(item.label)
-								hov := nav.Hovered()
-								fg := ColorTextSecondary
-								icoCol := ColorTextMuted
-								weight := 500
-								if active {
-									nav.Background(ColorActiveNeutralBg)
-									if a.effectiveIncreaseContrast() {
-										nav.Border(1, myui.RGBA(255, 255, 255, 0.28))
-									}
-									fg = ColorTextPrimary
-									icoCol = ColorTextPrimary
-									weight = 600
-								} else if hov {
-									nav.Background(myui.RGBA(255, 255, 255, 0.055))
-									fg = ColorTextPrimary
-									icoCol = ColorTextSecondary
-								}
-								nav.Children(func() {
-									if active {
-										// Signature Windows 11 NavigationView 3×16px vertical rounded accent pill
-										myui.Box(c).Absolute().Left(0).Top(9).Bottom(9).Width(3).Radius(1.5).Background(ColorAccentCyan)
-									}
-									myui.Box(c).Size(18, 18).Center().Shrink(0).Children(func() {
-										myui.Icon(c, item.ico).Size(14.5, 14.5).TextColor(icoCol)
-									})
-									myui.Text(c, item.label).FontSize(13).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
-								})
-								if nav.Clicked() {
-									a.recordingShortcut = ""
-									st.SettingsCat = item.cat
-								}
-							}
-
-							// Semantic Cluster 1: Core Preferences
-							renderNavItem(navCat{app.SettingsGeneral, "cat-gen", IconSettings, tr.CatGeneral})
-							renderNavItem(navCat{app.SettingsAppearance, "cat-app", IconWand, tr.CatAppearance})
-							renderNavItem(navCat{app.SettingsViewing, "cat-view", IconFilmstrip, tr.CatViewing})
-							renderNavItem(navCat{app.SettingsExport, "cat-exp", IconSave, tr.CatExport})
-
-							// Quiet inset sidebar cluster divider
-							myui.Box(c).FillWidth().Padding(5, 8).Shrink(0).Children(func() {
-								myui.Box(c).FillWidth().Height(1).Background(myui.RGBA(255, 255, 255, 0.07))
-							})
-
-							// Semantic Cluster 2: Reference & Info
-							renderNavItem(navCat{app.SettingsShortcuts, "cat-sc", IconSearch, tr.CatShortcuts})
-							renderNavItem(navCat{app.SettingsAbout, "cat-about", IconInfo, tr.CatAbout})
-
-							myui.Spacer(c)
-
-							// Quiet flat bottom reset action
-							rstBtn := myui.Row(c.Key("settings-reset-btn")).
-								FillWidth().Height(32).Padding(0, 10).Gap(8).
-								AlignItems(myui.Center).
-								Radius(settingsNavPillRadius).
-								Border(1, myui.Transparent).
-								Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
-								Cursor(myui.CursorPointer).
-								Label(tr.SetResetDefaults)
-							rstCol := ColorTextMuted
-							if rstBtn.Hovered() {
-								rstBtn.Background(myui.RGBA(255, 255, 255, 0.07)).Border(1, myui.RGBA(255, 255, 255, 0.08))
-								rstCol = ColorTextPrimary
-							}
-							rstBtn.Children(func() {
-								myui.Box(c).Size(18, 18).Center().Shrink(0).Children(func() {
-									myui.Icon(c, IconReset).Size(13, 13).TextColor(rstCol)
-								})
-								myui.Text(c, tr.SetResetDefaults).MinWidth(0).FontSize(12.5).FontWeight(500).TextColor(rstCol)
-							})
-							if rstBtn.Clicked() {
-								a.recordingShortcut = ""
-								prevCM := st.Settings.ColorManagement
-								st.Settings = app.DefaultSettings()
-								st.ApplySettings()
-								st.PersistSettings()
-								if prevCM != st.Settings.ColorManagement {
-									st.Cache.Clear()
-									if st.HasImage() {
-										st.ReloadCurrentFile()
-									}
-								}
-								c.Toast(a.tr().ToastSettingsReset)
-							}
-						})
-				})
-
-				// 2. Full-height Right Content Workspace (calm flat studio form directly below 44px top bar)
-				bodyCol := myui.Column(c.Key("settings-body-col")).Grow(1).FillHeight().MinWidth(0).MinHeight(0)
-				if a.effectiveReduceTransparency() || !a.hasOSMaterial {
-					if st.BgStyle != app.BgAmbient {
-						bodyCol.Background(ColorDarkroomBg)
-					} else {
-						bodyCol.Background(myui.RGBA(16, 16, 19, 0.72))
+					type navCat struct {
+						cat   app.SettingsCat
+						key   string
+						ico   *myui.SVG
+						label string
 					}
-				} else {
-					bodyCol.Background(myui.RGBA(18, 18, 21, 0.56))
-				}
-				bodyCol.Children(func() {
-					var activeTitle string
-					switch st.SettingsCat {
-					case app.SettingsAppearance:
-						activeTitle = tr.CatAppearance
-					case app.SettingsViewing:
-						activeTitle = tr.CatViewing
-					case app.SettingsExport:
-						activeTitle = tr.CatExport
-					case app.SettingsShortcuts:
-						activeTitle = tr.CatShortcuts
-					case app.SettingsAbout:
-						activeTitle = tr.CatAbout
-					default:
-						activeTitle = tr.CatGeneral
+					renderNavItem := func(item navCat) {
+						active := st.SettingsCat == item.cat
+						nav := myui.Row(c.Key(item.key)).
+							FillWidth().Height(34).Padding(0, 10).Gap(10).
+							AlignItems(myui.Center).
+							Radius(settingsNavPillRadius).
+							Border(1, myui.Transparent).
+							Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
+							Cursor(myui.CursorPointer).
+							Label(item.label)
+						hov := nav.Hovered()
+						fg := ColorTextSecondary
+						icoCol := ColorTextMuted
+						weight := 500
+						if active {
+							nav.Background(ColorActiveNeutralBg)
+							if a.effectiveIncreaseContrast() {
+								nav.Border(1, myui.RGBA(255, 255, 255, 0.28))
+							}
+							fg = ColorTextPrimary
+							icoCol = ColorTextPrimary
+							weight = 600
+						} else if hov {
+							nav.Background(myui.RGBA(255, 255, 255, 0.055))
+							fg = ColorTextPrimary
+							icoCol = ColorTextSecondary
+						}
+						nav.Children(func() {
+							if active {
+								// Signature Windows 11 NavigationView 3×16px vertical rounded accent pill
+								myui.Box(c).Absolute().Left(0).Top(9).Bottom(9).Width(3).Radius(1.5).Background(ColorAccentCyan)
+							}
+							myui.Box(c).Size(18, 18).Center().Shrink(0).Children(func() {
+								myui.Icon(c, item.ico).Size(14.5, 14.5).TextColor(icoCol)
+							})
+							myui.Text(c, item.label).FontSize(13).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
+						})
+						if nav.Clicked() {
+							a.recordingShortcut = ""
+							st.SettingsCat = item.cat
+						}
 					}
 
-					// Scrollable flat studio settings body
-					myui.Scroll(c.Key("settings-scroll")).Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
-						myui.Column(c).FillWidth().AlignItems(myui.Center).Padding(22, bodyPadX, 28, bodyPadX).Children(func() {
-							myui.Column(c.Key(fmt.Sprintf("set-cat-%d", st.SettingsCat))).
-								FillWidth().MaxWidth(580).Gap(18).
-								Children(func() {
-									myui.Text(c, activeTitle).FontSize(18).FontWeight(600).TextColor(ColorTextPrimary).NoWrap()
-									switch st.SettingsCat {
-									case app.SettingsAppearance:
-										a.buildSettingsAppearancePane(c, segStdW)
-									case app.SettingsViewing:
-										a.buildSettingsViewingPane(c, segStdW)
-									case app.SettingsExport:
-										a.buildSettingsExportPane(c)
-									case app.SettingsShortcuts:
-										a.buildSettingsShortcutsPane(c, bodyInnerW)
-									case app.SettingsAbout:
-										a.buildSettingsAboutPane(c)
-									default:
-										a.buildSettingsGeneralPane(c, segStdW)
-									}
-								})
-						})
+					// Semantic Cluster 1: Core Preferences
+					renderNavItem(navCat{app.SettingsGeneral, "cat-gen", IconSettings, tr.CatGeneral})
+					renderNavItem(navCat{app.SettingsAppearance, "cat-app", IconWand, tr.CatAppearance})
+					renderNavItem(navCat{app.SettingsViewing, "cat-view", IconFilmstrip, tr.CatViewing})
+					renderNavItem(navCat{app.SettingsExport, "cat-exp", IconSave, tr.CatExport})
+
+					// Quiet inset sidebar cluster divider
+					myui.Box(c).FillWidth().Padding(5, 8).Shrink(0).Children(func() {
+						myui.Box(c).FillWidth().Height(1).Background(myui.RGBA(255, 255, 255, 0.07))
 					})
+
+					// Semantic Cluster 2: Reference & Info
+					renderNavItem(navCat{app.SettingsShortcuts, "cat-sc", IconSearch, tr.CatShortcuts})
+					renderNavItem(navCat{app.SettingsAbout, "cat-about", IconInfo, tr.CatAbout})
+
+					myui.Spacer(c)
+
+					// Quiet flat bottom reset action
+					rstBtn := myui.Row(c.Key("settings-reset-btn")).
+						FillWidth().Height(32).Padding(0, 10).Gap(8).
+						AlignItems(myui.Center).
+						Radius(settingsNavPillRadius).
+						Border(1, myui.Transparent).
+						Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
+						Cursor(myui.CursorPointer).
+						Label(tr.SetResetDefaults)
+					rstCol := ColorTextMuted
+					if rstBtn.Hovered() {
+						rstBtn.Background(myui.RGBA(255, 255, 255, 0.07)).Border(1, myui.RGBA(255, 255, 255, 0.08))
+						rstCol = ColorTextPrimary
+					}
+					rstBtn.Children(func() {
+						myui.Box(c).Size(18, 18).Center().Shrink(0).Children(func() {
+							myui.Icon(c, IconReset).Size(13, 13).TextColor(rstCol)
+						})
+						myui.Text(c, tr.SetResetDefaults).MinWidth(0).FontSize(12.5).FontWeight(500).TextColor(rstCol)
+					})
+					if rstBtn.Clicked() {
+						a.recordingShortcut = ""
+						prevCM := st.Settings.ColorManagement
+						st.Settings = app.DefaultSettings()
+						st.ApplySettings()
+						st.PersistSettings()
+						if prevCM != st.Settings.ColorManagement {
+							st.Cache.Clear()
+							if st.HasImage() {
+								st.ReloadCurrentFile()
+							}
+						}
+						c.Toast(a.tr().ToastSettingsReset)
+					}
 				})
+		})
+
+		// 2. Full-height Right Content Workspace (calm flat studio form directly below 44px top bar)
+		bodyCol := myui.Column(c.Key("settings-body-col")).Grow(1).FillHeight().MinWidth(0).MinHeight(0)
+		if a.effectiveReduceTransparency() {
+			bodyCol.Background(ColorDarkroomBg)
+		} else if !a.hasOSMaterial {
+			if st.BgStyle == app.BgAmbient {
+				bodyCol.Background(myui.RGBA(16, 16, 19, 0.42))
+			} else {
+				bodyCol.Background(myui.RGBA(16, 16, 19, 0.34))
+			}
+		} else {
+			bodyCol.Background(myui.RGBA(18, 18, 21, 0.56))
+		}
+		bodyCol.Children(func() {
+			var activeTitle string
+			switch st.SettingsCat {
+			case app.SettingsAppearance:
+				activeTitle = tr.CatAppearance
+			case app.SettingsViewing:
+				activeTitle = tr.CatViewing
+			case app.SettingsExport:
+				activeTitle = tr.CatExport
+			case app.SettingsShortcuts:
+				activeTitle = tr.CatShortcuts
+			case app.SettingsAbout:
+				activeTitle = tr.CatAbout
+			default:
+				activeTitle = tr.CatGeneral
+			}
+
+			// Scrollable flat studio settings body
+			myui.Scroll(c.Key("settings-scroll")).Grow(1).Shrink(1).MinHeight(0).FillWidth().Children(func() {
+				myui.Column(c).FillWidth().AlignItems(myui.Center).Padding(22, bodyPadX, 28, bodyPadX).Children(func() {
+					myui.Column(c.Key(fmt.Sprintf("set-cat-%d", st.SettingsCat))).
+						FillWidth().MaxWidth(580).Gap(18).
+						Children(func() {
+							myui.Text(c, activeTitle).FontSize(18).FontWeight(600).TextColor(ColorTextPrimary).NoWrap()
+							switch st.SettingsCat {
+							case app.SettingsAppearance:
+								a.buildSettingsAppearancePane(c, segStdW)
+							case app.SettingsViewing:
+								a.buildSettingsViewingPane(c, segStdW)
+							case app.SettingsExport:
+								a.buildSettingsExportPane(c)
+							case app.SettingsShortcuts:
+								a.buildSettingsShortcutsPane(c, bodyInnerW)
+							case app.SettingsAbout:
+								a.buildSettingsAboutPane(c)
+							default:
+								a.buildSettingsGeneralPane(c, segStdW)
+							}
+						})
+				})
+			})
+		})
 	})
 }
 
@@ -549,7 +551,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
 									swName = sw.NameZ
 								}
 								active := st.Settings.AccentColor == sw.Hex
-								dot := myui.Box(c.Key("acc-sw-" + sw.Hex)).
+								dot := myui.Box(c.Key("acc-sw-"+sw.Hex)).
 									Size(20, 20).Radius(10).Center().Shrink(0).
 									Cursor(myui.CursorPointer).
 									Tooltip(swName + " (" + sw.Hex + ")").
@@ -824,7 +826,7 @@ func (a *AppUI) buildSettingsExportPane(c *myui.Context) {
 							for _, opt := range rowOpts {
 								opt := opt
 								active := st.Settings.ExportFormat == opt.ext
-								chip := myui.Box(c.Key("ef-" + opt.ext)).
+								chip := myui.Box(c.Key("ef-"+opt.ext)).
 									Grow(1).Basis(0).MinWidth(0).
 									Height(30).Padding(0, 8).Center().
 									Radius(7).
@@ -1026,7 +1028,7 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 							myui.Text(c, groupTitle).FontSize(12).FontWeight(500).TextColor(ColorTextSecondary).NoWrap()
 							myui.Text(c, fmt.Sprintf("(%d)", len(g.Exts))).FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap()
 						})
-						myui.Row(c.Key("about-fmt-wrap-"+g.ID)).FillWidth().Wrap().Gap(5).Children(func() {
+						myui.Row(c.Key("about-fmt-wrap-" + g.ID)).FillWidth().Wrap().Gap(5).Children(func() {
 							for _, ext := range g.Exts {
 								settingsFormatBadge(c, "about-fmt-"+g.ID+"-"+ext, ext)
 							}

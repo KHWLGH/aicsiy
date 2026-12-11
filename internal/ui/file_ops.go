@@ -339,7 +339,7 @@ func (a *AppUI) buildRenameModal(c *myui.Context) {
 	myui.Overlay(c, func() {
 		backdrop := myui.Column(c.Key("rename-backdrop")).
 			Absolute().Fill().Center().Padding(24).
-			Background(myui.RGBA(0, 0, 0, 0.52)).
+			Background(myui.RGBA(0, 0, 0, 0.26)).
 			Modal()
 
 		backdrop.Children(func() {
@@ -447,7 +447,7 @@ func (a *AppUI) buildConfirmDeleteModal(c *myui.Context) {
 	myui.Overlay(c, func() {
 		backdrop := myui.Column(c.Key("del-confirm-backdrop")).
 			Absolute().Fill().Center().Padding(24).
-			Background(myui.RGBA(0, 0, 0, 0.52)).
+			Background(myui.RGBA(0, 0, 0, 0.26)).
 			Modal()
 
 		backdrop.Children(func() {

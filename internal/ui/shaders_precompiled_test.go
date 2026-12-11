@@ -146,8 +146,9 @@ func TestPrecompiledUIShadersInitAndFallbacks(t *testing.T) {
 	ensureDialShader()
 	ensureStagePillShader()
 	ensureAlphaGridShader()
-	if dialPreShader == nil || pillPreShader == nil || alphaGridPreShdr == nil {
-		t.Fatalf("expected all 3 precompiled UI shaders to initialize")
+	ensureAcrylicShader()
+	if dialPreShader == nil || pillPreShader == nil || alphaGridPreShdr == nil || acrylicPreShader == nil {
+		t.Fatalf("expected all 4 precompiled UI shaders to initialize")
 	}
 
 	st := app.NewState(nil)

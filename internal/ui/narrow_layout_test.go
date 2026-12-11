@@ -98,7 +98,7 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 						settle()
 						brand := find("aicsiy")
 						utility := group(6, 36, uiApp.tipSC(tr.NewWindowTip, app.ShortcutNewWindow), uiApp.tipSC(tr.SettingsTip, app.ShortcutSettings))
-						welcome := group(6, 54, tr.WelcomeOpenBtn, tr.OpenFolderBtn, tr.PasteBtn)
+						welcome := group(0, 20, emptyStateHint(locale.lang))
 						assertNarrowDistinct(t, win, brand, utility, windowControls(), welcome)
 						if math.Abs(float64(welcome.X+welcome.W/2-win.W/2)) > 0.5 {
 							t.Fatalf("welcome actions off-center: %+v", welcome)

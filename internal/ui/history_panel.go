@@ -261,7 +261,7 @@ func describeHistoryStep(tr *i18n.Strings, prev, cur editSnapshot, rawW, rawH in
 	}
 
 	if prev.rotation90 != cur.rotation90 {
-		delta := ((cur.rotation90 - prev.rotation90) % 360 + 360) % 360
+		delta := ((cur.rotation90-prev.rotation90)%360 + 360) % 360
 		switch delta {
 		case 90:
 			return tr.RotateCW, "+90°"
@@ -389,14 +389,21 @@ func (a *AppUI) buildHistoryPopoverButton(c *myui.Context) {
 	timeline, activeIdx := a.buildHistoryTimeline()
 	editsCount := max(len(timeline)-1, 0)
 
+	winW, _ := c.Size()
+	btnH := topBarBtnSize
+	icoSz := float32(15.5)
+	if winW < 780 {
+		btnH = 28
+		icoSz = 14
+	}
 	histBtn := myui.Row(c.Key("quickedit-top-history")).
-		Height(28).MinWidth(28).Padding(0, 7).Gap(4).
+		Height(btnH).MinWidth(btnH).Padding(0, 7).Gap(4).
 		AlignItems(myui.Center).Justify(myui.Center).
 		Cursor(myui.CursorPointer).
 		Tooltip(tr.HistoryTip).
 		Label(tr.HistoryHeading)
 	hov := histBtn.Hovered()
-	StyleMattePill(histBtn, 14, a.historyPopoverOpen, hov)
+	StyleMattePill(histBtn, topBarBtnRadius, a.historyPopoverOpen, hov)
 	icoCol := myui.Hex("#E8EDF5")
 	if a.historyPopoverOpen || editsCount > 0 {
 		icoCol = ColorAccentBright
@@ -404,10 +411,10 @@ func (a *AppUI) buildHistoryPopoverButton(c *myui.Context) {
 		icoCol = ColorTextPrimary
 	}
 	histBtn.Children(func() {
-		myui.Icon(c, IconHistory).Size(13.5, 13.5).TextColor(icoCol).Shrink(0)
+		myui.Icon(c, IconHistory).Size(icoSz, icoSz).TextColor(icoCol).Shrink(0)
 		if editsCount > 0 {
 			myui.Text(c, fmt.Sprintf("%d", editsCount)).
-				FontSize(10.5).Font(FontMono).FontWeight(600).FontFeatures("tnum").
+				FontSize(11).Font(FontMono).FontWeight(600).FontFeatures("tnum").
 				TextColor(icoCol).NoWrap().Shrink(0)
 		}
 	})

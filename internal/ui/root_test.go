@@ -195,17 +195,17 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 	}
 
 	// 2. Main Inspect bottom dock has BOTH CW and CCW icon rotate buttons (moved down from top bar!)
-	cwRect, foundCW := tt.Find("Rotate 90° clockwise (R)")
+	cwRect, foundCW := tt.Find("Rotate Right (R)")
 	if !foundCW || cwRect.Y < 700 {
 		t.Fatalf("expected CW rotate button to live in bottom dock (Y>=700), found=%v rect=%+v", foundCW, cwRect)
 	}
-	if err := tt.Click("Rotate 90° clockwise (R)"); err != nil {
+	if err := tt.Click("Rotate Right (R)"); err != nil {
 		t.Fatalf("Click CW rotate icon button failed: %v", err)
 	}
 	if st.Viewport.Rotation90 != 90 {
 		t.Fatalf("expected Rotation90=90 after CW click, got %d", st.Viewport.Rotation90)
 	}
-	if err := tt.Click("Rotate 90° counter-clockwise (Shift+R)"); err != nil {
+	if err := tt.Click("Rotate Left (Shift+R)"); err != nil {
 		t.Fatalf("Click CCW rotate icon button failed: %v", err)
 	}
 	if st.Viewport.Rotation90 != 0 {
@@ -513,7 +513,7 @@ func TestDarkAcrylicDefaultPasteClipboardAndSettingsCenter(t *testing.T) {
 	tt.Frame()
 
 	// Open Settings Center (defaults to General), switch to Appearance and verify removed legacy styles are GONE & all 3 HIG canvas forms are present
-	if err := tt.Click("打开设置 (Ctrl+,)"); err != nil {
+	if err := tt.Click("设置 (Ctrl+,)"); err != nil {
 		t.Fatalf("Click top-right Settings gear failed: %v", err)
 	}
 	tt.Frame()
@@ -787,7 +787,7 @@ func TestInspectorBentoHierarchyConciseSettingsAndZoomedCropAlignment(t *testing
 	tt.Frame()
 
 	// 1. Welcome renders top-left brand capsule + 3 large horizontal Liquid Glass actions (no phonetic badge or Start/Recent clutter)
-	for _, want := range []string{"aicsiy", "打开图片", "打开文件夹", "粘贴"} {
+	for _, want := range []string{"aicsiy", emptyStateHint(i18n.LangZH)} {
 		if !tt.HasText(want) {
 			t.Fatalf("Welcome screen missing %q; got: %v", want, tt.Texts())
 		}
@@ -892,7 +892,7 @@ func TestDialExactImageCenterlineAndSaveConfirmationFlows(t *testing.T) {
 	tt.Frame()
 
 	// 1. Welcome renders top-left brand capsule & 3 horizontal Liquid Glass actions without legacy format wall or Start/Recent columns
-	for _, want := range []string{"aicsiy", "打开图片", "打开文件夹", "粘贴"} {
+	for _, want := range []string{"aicsiy", emptyStateHint(i18n.LangZH)} {
 		if !tt.HasText(want) {
 			t.Fatalf("Welcome stage missing %q; got: %v", want, tt.Texts())
 		}
@@ -1411,16 +1411,16 @@ func TestEightUXRefinementsAcrylicZoomPopoverUndoAndReopenGuard(t *testing.T) {
 	tt := myui.NewTester(uiApp.View, 1280, 820)
 	tt.Frame()
 
-	// 1. Unified Settings panel + live Frosted Opacity (磨砂浓度) slider persistence
+	// 1. Unified Settings panel + live Acrylic Opacity (亚克力浓度) slider persistence
 	st.SettingsOpen = true
 	st.SettingsCat = app.SettingsAppearance
 	tt.Frame()
-	if !tt.HasText("磨砂浓度") {
-		t.Fatalf("Settings appearance pane missing 磨砂浓度 slider; texts=%v", tt.Texts())
+	if !tt.HasText("亚克力浓度") {
+		t.Fatalf("Settings appearance pane missing 亚克力浓度 slider; texts=%v", tt.Texts())
 	}
-	lblRect, ok := tt.Find("磨砂浓度")
+	lblRect, ok := tt.Find("亚克力浓度")
 	if !ok {
-		t.Fatalf("could not find 磨砂浓度 label bounds")
+		t.Fatalf("could not find 亚克力浓度 label bounds")
 	}
 	valRect, ok := tt.Find("24%")
 	if !ok {
@@ -1777,7 +1777,7 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 	tt.Frame()
 
 	// 1. Minimalist Liquid Glass Welcome: top-left brand pill + 3 large horizontal actions, NO redundant format list or Start/Recent
-	for _, want := range []string{"aicsiy", "打开图片", "打开文件夹", "粘贴"} {
+	for _, want := range []string{"aicsiy", emptyStateHint(i18n.LangZH)} {
 		if !tt.HasText(want) {
 			t.Fatalf("Welcome screen missing %q; got: %v", want, tt.Texts())
 		}
@@ -1800,7 +1800,7 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 		t.Fatalf("expected Ctrl+N to spawn 1 new window, got %d", host.spawnedWindows)
 	}
 
-	if err := tt.Click("新建看图窗口 (Ctrl+N)"); err != nil {
+	if err := tt.Click("新建窗口 (Ctrl+N)"); err != nil {
 		t.Fatalf("Click Welcome New Window icon button failed: %v", err)
 	}
 	tt.Frame()
@@ -1822,7 +1822,7 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 	st.SettingsOpen = true
 	st.SettingsCat = app.SettingsAppearance
 	tt.Frame()
-	for _, want := range []string{"强调色", "跟随系统", "自定义", "磨砂材质", "磨砂浓度", "减弱透明度", "增强对比度", "关于"} {
+	for _, want := range []string{"强调色", "跟随系统", "自定义", "亚克力材质", "亚克力浓度", "减弱透明度", "增强对比度", "关于"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Settings Appearance missing %q; got: %v", want, tt.Texts())
 		}
@@ -1864,8 +1864,8 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 	if !st.Settings.ReduceTransparency {
 		t.Fatalf("expected ReduceTransparency=true")
 	}
-	if tt.HasText("磨砂浓度") {
-		t.Fatalf("expected Frost Opacity slider hidden while ReduceTransparency is active")
+	if tt.HasText("亚克力浓度") {
+		t.Fatalf("expected Acrylic Opacity slider hidden while ReduceTransparency is active")
 	}
 
 	// Toggle Reduce Transparency OFF and Increase Contrast ON
@@ -1873,8 +1873,8 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 		t.Fatalf("Click 减弱透明度 (off) failed: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("磨砂浓度") {
-		t.Fatalf("expected Frost Opacity slider restored when ReduceTransparency is off")
+	if !tt.HasText("亚克力浓度") {
+		t.Fatalf("expected Acrylic Opacity slider restored when ReduceTransparency is off")
 	}
 	if err := tt.Click("增强对比度"); err != nil {
 		t.Fatalf("Click 增强对比度 failed: %v", err)
@@ -1940,7 +1940,7 @@ func TestWelcomeReadabilityMinimalSettingsOpenChoiceEraserAndCameraZoom(t *testi
 	tt.Frame()
 
 	// 1. Liquid Glass Welcome omits redundant format list & Start/Recent, rendering only primary actions
-	for _, want := range []string{"aicsiy", "打开图片", "打开文件夹", "粘贴"} {
+	for _, want := range []string{"aicsiy", emptyStateHint(i18n.LangZH)} {
 		if !tt.HasText(want) {
 			t.Fatalf("Welcome missing %q; texts=%v", want, tt.Texts())
 		}
@@ -2184,7 +2184,7 @@ func TestVSCodeWelcomeIOSZoomFastEraserCustomSizeAndFontSearch(t *testing.T) {
 	tt.Frame()
 
 	// 1. Minimalist Liquid Glass Welcome page (top-left brand pill + 3 horizontal actions, no Start/Recent/Clear)
-	for _, want := range []string{"aicsiy", "打开图片", "打开文件夹", "粘贴"} {
+	for _, want := range []string{"aicsiy", emptyStateHint(i18n.LangZH)} {
 		if !tt.HasText(want) {
 			t.Fatalf("Welcome missing %q; texts=%v", want, tt.Texts())
 		}
@@ -2375,7 +2375,7 @@ func TestWelcomeIconSettingsAlignmentZeroOffsetZoomAndStreamlinedEditTabs(t *tes
 	}
 	st.SettingsCat = app.SettingsAppearance
 	tt.Frame()
-	for _, sec := range []string{"画布背景", "系统云母", "强调色", "磨砂材质", "磨砂浓度", "透明背景", "恢复默认设置"} {
+	for _, sec := range []string{"画布背景", "系统云母", "强调色", "亚克力材质", "亚克力浓度", "透明背景", "恢复默认设置"} {
 		secRect, okSec := tt.Find(sec)
 		if !okSec {
 			t.Fatalf("Settings Appearance missing %q", sec)
@@ -2589,27 +2589,14 @@ func TestSymmetricWelcomeGnomeSettingsFiveCanvasStylesAndAlphaGrid(t *testing.T)
 	if !okBrand || brandRect.X > 80 || brandRect.Y > 40 {
 		t.Fatalf("expected top-left brand-pill 'aicsiy', got ok=%v rect=%+v", okBrand, brandRect)
 	}
-	openRect, okOpen := tt.Find("打开图片")
-	folderRect, okFolder := tt.Find("打开文件夹")
-	pasteRect, okPaste := tt.Find("粘贴")
-	if !okOpen || !okFolder || !okPaste {
-		t.Fatalf("expected 3 Welcome nested capsules (打开图片, 打开文件夹, 粘贴); got (%v, %v, %v)", okOpen, okFolder, okPaste)
+	// Empty canvas: no Welcome card or action capsules, just one quiet hint line.
+	if _, ok := tt.Find(emptyStateHint(i18n.LangZH)); !ok {
+		t.Fatalf("expected empty-canvas hint; texts=%v", tt.Texts())
 	}
-	if math.Abs(float64(openRect.H-folderRect.H)) > 1.0 || math.Abs(float64(openRect.H-pasteRect.H)) > 1.0 {
-		t.Fatalf("expected uniform-height Studio Welcome buttons [打开图片 | 打开文件夹 | 粘贴], got open=%+v folder=%+v paste=%+v", openRect, folderRect, pasteRect)
-	}
-	openCY := openRect.Y + openRect.H*0.5
-	folderCY := folderRect.Y + folderRect.H*0.5
-	pasteCY := pasteRect.Y + pasteRect.H*0.5
-	if math.Abs(float64(openCY-folderCY)) > 1.0 || math.Abs(float64(folderCY-pasteCY)) > 1.0 ||
-		!(openRect.X < folderRect.X && folderRect.X < pasteRect.X) {
-		t.Fatalf("expected horizontal centerline-aligned row [打开图片 | 打开文件夹 | 粘贴], got open=%+v folder=%+v paste=%+v", openRect, folderRect, pasteRect)
-	}
-	if err := tt.Click("打开文件夹"); err != nil {
-		t.Fatalf("Click 打开文件夹 card failed: %v", err)
-	}
-	if host.openFolderCalled != 1 {
-		t.Fatalf("expected clicking 打开文件夹 card to invoke OpenFolderDialog once, got %d", host.openFolderCalled)
+	for _, gone := range []string{"打开图片", "打开文件夹", "粘贴"} {
+		if tt.HasText(gone) {
+			t.Fatalf("empty canvas must not render Welcome action %q", gone)
+		}
 	}
 
 	// 2. GNOME-style Settings: all 3 canvas presentation cards & Transparency Grid switch fit cleanly inside dialog
@@ -3868,18 +3855,15 @@ func TestSettingsAlignedSegmentedLayoutAndCustomizableShortcutsSync(t *testing.T
 		tt.Frame()
 	}
 
-	// Enter Quick Edit via "E" -> verify right-sidebar Save button badge shows "F2" (not "Ctrl+S")!
+	// Enter Quick Edit via "E" -> verify Save button's dynamic tooltip reflects rebound 'F2' (not 'Ctrl+S')!
 	tt.Key(0, myui.KeyE)
 	tt.Advance(220 * time.Millisecond)
 	tt.Frame()
 	if st.Mode != app.ModeQuickEdit {
 		t.Fatalf("expected E to enter QuickEdit, got mode=%v", st.Mode)
 	}
-	if !tt.HasText("F2") {
-		t.Fatalf("expected QuickEdit right-sidebar Save button badge to dynamically display 'F2'")
-	}
-	if tt.HasText(cmdKeySymbol() + "S") {
-		t.Fatalf("stale '%sS' badge still visible after rebinding Save to F2", cmdKeySymbol())
+	if gotTip := uiApp.tipSC(uiApp.tr().SaveActionTip, app.ShortcutSave); !strings.Contains(gotTip, "F2") || strings.Contains(gotTip, "Ctrl+S") {
+		t.Fatalf("expected dynamic Save tooltip to show 'F2' after rebind, got %q", gotTip)
 	}
 
 	// Pressing F2 triggers Save confirmation modal!
@@ -3905,12 +3889,12 @@ func TestSettingsAlignedSegmentedLayoutAndCustomizableShortcutsSync(t *testing.T
 	tt.Frame()
 
 	// Open Stage Context Menu -> verify Save menu row also displays "F2"!
-	uiApp.ctxMenuOpen = true
+	tt.RightClickAt(400, 350)
 	tt.Frame()
 	if !tt.HasText("F2") {
-		t.Fatalf("expected Stage Context Menu to dynamically show 'F2' for Save")
+		t.Fatalf("expected Stage Context Menu to dynamically show 'F2' for Save; texts=%v", tt.Texts())
 	}
-	uiApp.ctxMenuOpen = false
+	tt.Key(0, myui.KeyEscape)
 	tt.Frame()
 
 	// 4. Test Scope Conflict Resolution + Unbound Badge Hiding:

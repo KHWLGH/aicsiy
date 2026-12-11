@@ -427,61 +427,41 @@ func TestGlassShadersRender(t *testing.T) {
 	}
 }
 
-func TestWelcomeHorizontalLiquidGlassLayout(t *testing.T) {
+// TestEmptyCanvasNoWelcomeCard verifies the chrome-less empty state: no Welcome card or action
+// buttons, only a centered quiet hint, while the brand pill still opens the file dialog.
+func TestEmptyCanvasNoWelcomeCard(t *testing.T) {
 	host := &fakeHost{}
 	st := app.NewState(host)
 	st.Lang = i18n.LangZH
 	uiApp := NewAppUI(st)
 
-	tt := myui.NewTester(uiApp.View, 1120, 720)
-	tt.Frame()
-
-	brandRect, okBrand := tt.Find("aicsiy")
-	openRect, okOpen := tt.Find("打开图片")
-	folderRect, okFolder := tt.Find("打开文件夹")
-	pasteRect, okPaste := tt.Find("粘贴")
-	if !okBrand || !okOpen || !okFolder || !okPaste {
-		t.Fatalf("missing welcome elements: brand=%v open=%v folder=%v paste=%v", okBrand, okOpen, okFolder, okPaste)
-	}
-	if brandRect.X > 80 || brandRect.Y > 40 {
-		t.Fatalf("brand pill not in top-left corner: %+v", brandRect)
-	}
-	openCY := openRect.Y + openRect.H*0.5
-	folderCY := folderRect.Y + folderRect.H*0.5
-	pasteCY := pasteRect.Y + pasteRect.H*0.5
-	if math.Abs(float64(openRect.H-folderRect.H)) > 1.0 || math.Abs(float64(openRect.H-pasteRect.H)) > 1.0 {
-		t.Fatalf("expected uniform-height Studio Welcome action buttons: open=%+v folder=%+v paste=%+v", openRect, folderRect, pasteRect)
-	}
-	if math.Abs(float64(openCY-folderCY)) > 1 || math.Abs(float64(folderCY-pasteCY)) > 1 ||
-		!(openRect.X+openRect.W < folderRect.X && folderRect.X+folderRect.W < pasteRect.X) {
-		t.Fatalf("expected non-overlapping horizontal row: open=%+v folder=%+v paste=%+v", openRect, folderRect, pasteRect)
-	}
-
-	// Dump resting visual state & test clicking brand-pill + cards.
-	maybeDumpGlassPNG(t, "welcome_preview.png", tt.Image())
-
-	tt.ClickAt(brandRect.X+brandRect.W*0.5, brandRect.Y+brandRect.H*0.5)
-	if host.openFileCalled != 1 {
-		t.Fatalf("expected clicking top-left brand pill to open file dialog, got %d", host.openFileCalled)
-	}
-	if err := tt.Click("打开图片"); err != nil || host.openFileCalled != 2 {
-		t.Fatalf("expected clicking 打开图片 card to open file dialog (count=2), err=%v count=%d", err, host.openFileCalled)
-	}
-	if err := tt.Click("打开文件夹"); err != nil || host.openFolderCalled != 1 {
-		t.Fatalf("expected clicking 打开文件夹 card to open folder dialog, err=%v count=%d", err, host.openFolderCalled)
-	}
-
-	// Compact window check: all 3 cards remain horizontally side-by-side inside bounds.
-	ttCompact := myui.NewTester(uiApp.View, 560, 480)
-	ttCompact.Frame()
-	cOpen, ok1 := ttCompact.Find("打开图片")
-	cFolder, ok2 := ttCompact.Find("打开文件夹")
-	cPaste, ok3 := ttCompact.Find("粘贴")
-	if !ok1 || !ok2 || !ok3 || cOpen.X < 0 || cPaste.X+cPaste.W > 560 ||
-		math.Abs(float64(cOpen.H-cFolder.H)) > 1 || math.Abs(float64(cOpen.H-cPaste.H)) > 1 ||
-		!(cOpen.X+cOpen.W < cFolder.X && cFolder.X+cFolder.W < cPaste.X) ||
-		math.Abs(float64((cOpen.Y+cOpen.H*0.5)-(cPaste.Y+cPaste.H*0.5))) > 1 {
-		t.Fatalf("compact welcome buttons overflowed or broke geometry: open=%+v folder=%+v paste=%+v", cOpen, cFolder, cPaste)
+	for _, size := range [][2]int{{1120, 720}, {560, 480}} {
+		tt := myui.NewTester(uiApp.View, size[0], size[1])
+		tt.Frame()
+		for _, gone := range []string{"打开图片", "打开文件夹", "粘贴"} {
+			if tt.HasText(gone) {
+				t.Fatalf("%v: empty canvas must not render Welcome action %q", size, gone)
+			}
+		}
+		hint, ok := tt.Find(emptyStateHint(i18n.LangZH))
+		if !ok {
+			t.Fatalf("%v: missing empty-canvas hint; texts=%v", size, tt.Texts())
+		}
+		if hint.X < 0 || hint.X+hint.W > float32(size[0]) ||
+			math.Abs(float64(hint.X+hint.W/2-float32(size[0])/2)) > 1 {
+			t.Fatalf("%v: hint not centered inside window: %+v", size, hint)
+		}
+		if size[0] == 1120 {
+			maybeDumpGlassPNG(t, "empty_canvas.png", tt.Image())
+			brandRect, okBrand := tt.Find("aicsiy")
+			if !okBrand || brandRect.X > 80 || brandRect.Y > 40 {
+				t.Fatalf("brand pill not in top-left corner: ok=%v %+v", okBrand, brandRect)
+			}
+			tt.ClickAt(brandRect.X+brandRect.W*0.5, brandRect.Y+brandRect.H*0.5)
+			if host.openFileCalled != 1 {
+				t.Fatalf("expected clicking top-left brand pill to open file dialog, got %d", host.openFileCalled)
+			}
+		}
 	}
 }
 
@@ -502,9 +482,9 @@ func TestWelcomeStaticAmbientSilkAndNoSwitchFlash(t *testing.T) {
 	ambImg := ttAmb.Image()
 	maybeDumpGlassPNG(t, "welcome_static_ambient.png", ambImg)
 
-	// Sample around the Welcome bar and its shadow.
+	// Sample around the centered 436×250 Welcome drop card and its shadow.
 	outsideBar := func(x, y int) bool {
-		return x <= 280 || x >= 680 || y <= 240 || y >= 400
+		return x <= 236 || x >= 724 || y <= 170 || y >= 470
 	}
 	lumaAt := func(x, y int) float64 {
 		px := pixelNRGBA(ambImg, x, y)
@@ -895,7 +875,7 @@ func TestAppleHIGBackgroundRefactor(t *testing.T) {
 	darkImg := ttDark.Image()
 	for y := 80; y < 540; y += 24 {
 		for x := 40; x < 920; x += 24 {
-			if x > 280 && x < 680 && y > 240 && y < 400 {
+			if x > 236 && x < 724 && y > 170 && y < 470 {
 				continue
 			}
 			px := pixelNRGBA(darkImg, x, y)

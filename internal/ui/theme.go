@@ -40,7 +40,10 @@ var (
 	ColorTextMuted           = myui.Hex("#96969B")             // Quiet metadata label (achromatic neutral)
 	ColorAccentCyan          = myui.Hex("#38BDF8")             // Active accent (Follow System or Custom)
 	ColorAccentBright        = myui.Hex("#7DD3FC")             // Highlighted accent text/icon
-	ColorAccentText          = myui.Hex("#0B1117")             // Auto-contrasting text/icon on solid accent CTA
+	ColorAccentBtnBg         = myui.Hex("#1E7DB8")             // Calibrated velvety Fluent 2 primary button fill
+	ColorAccentBtnHover      = myui.Hex("#268ECC")             // Calibrated Fluent 2 primary button hover
+	ColorAccentBtnPressed    = myui.Hex("#196B9E")             // Calibrated Fluent 2 primary button pressed
+	ColorAccentText          = myui.Hex("#FFFFFF")             // High-contrast crisp white text on calibrated primary CTA
 	ColorAccentSoft          = myui.RGBA(56, 189, 248, 0.18)   // Subtle translucent accent tint
 	ColorAccentHover         = myui.Hex("#56CCF9")             // Solid Fluent 2 primary button hover
 	ColorAccentPressed       = myui.Hex("#28A9E0")             // Solid Fluent 2 primary button pressed

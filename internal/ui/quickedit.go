@@ -314,9 +314,10 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context, drawerW float32) {
 	const footerBtnH = float32(32)
 	const footerBtnR = RadiusInput // 6: crisp desktop button aligned with studio geometry
 
-	myui.Box(c).FillWidth().Height(1).Shrink(0).Background(ColorHairline)
-
-	myui.Row(c.Key("qe-footer")).FillWidth().Height(editBottomBarHeight - 1).Padding(9, sidePad, 10, sidePad).Gap(8).AlignItems(myui.Center).Shrink(0).Children(func() {
+	// Exact 52px height + BorderWidth(1,0,0,0) aligns pixel-for-pixel with the stage's 52px docked bar!
+	myui.Row(c.Key("qe-footer")).FillWidth().Height(editBottomBarHeight).
+		BorderWidth(1, 0, 0, 0).BorderColor(ColorHairline).
+		Padding(9, sidePad, 10, sidePad).Gap(8).AlignItems(myui.Center).Shrink(0).Children(func() {
 		resetBtn := myui.Row(c.Key("qe-reset")).
 			Height(footerBtnH).Padding(0, 13).Center().Radius(footerBtnR).
 			Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
@@ -388,7 +389,6 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context, drawerW float32) {
 			a.onCopyShortcut(c)
 		}
 
-		saveSC := a.scLabel(app.ShortcutSave)
 		saveBtn := myui.Row(c.Key("qe-save-copy")).
 			Grow(1).Height(footerBtnH).Padding(0, 14).Gap(6).
 			Center().Radius(footerBtnR).
@@ -397,32 +397,27 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context, drawerW float32) {
 			Tooltip(a.tipSC(tr.SaveActionTip, app.ShortcutSave)).
 			Label(tr.SaveActionBtn)
 		saveFg := ColorTextPrimary
-		saveSCCol := myui.RGBA(245, 245, 247, 0.48)
 		if modified {
-			// Authentic Solid Windows 11 Fluent 2 Primary Accent CTA with adaptive high-contrast text
-			saveFg = ColorAccentText
-			saveSCCol = ColorAccentText.Alpha(0.72)
-			saveBtn.InsetShadow(0, 1, 0, 0, myui.RGBA(255, 255, 255, 0.24))
+			// Calibrated velvety Fluent 2 Primary Accent CTA (rich deep accent + crisp white text, zero neon glare)
+			saveFg = myui.Hex("#FFFFFF")
+			saveBtn.InsetShadow(0, 1, 0, 0, myui.RGBA(255, 255, 255, 0.16))
 			switch {
 			case saveBtn.Pressed():
-				saveBtn.Background(ColorAccentPressed).Border(1, ColorAccentPressed)
+				saveBtn.Background(ColorAccentBtnPressed).Border(1, ColorAccentBtnPressed)
 			case saveBtn.Hovered():
-				saveBtn.Background(ColorAccentHover).Border(1, ColorAccentHover)
+				saveBtn.Background(ColorAccentBtnHover).Border(1, ColorAccentBtnHover)
 			default:
-				saveBtn.Background(ColorAccentCyan).Border(1, ColorAccentCyan)
+				saveBtn.Background(ColorAccentBtnBg).Border(1, ColorAccentBtnBg)
 			}
 		} else {
 			if saveBtn.Hovered() {
-				saveBtn.Background(myui.RGBA(255, 255, 255, 0.18)).Border(1, myui.RGBA(255, 255, 255, 0.26))
+				saveBtn.Background(myui.RGBA(255, 255, 255, 0.14)).Border(1, myui.RGBA(255, 255, 255, 0.18))
 			} else {
-				saveBtn.Background(myui.RGBA(255, 255, 255, 0.12)).Border(1, myui.RGBA(255, 255, 255, 0.18))
+				saveBtn.Background(myui.RGBA(255, 255, 255, 0.08)).Border(1, myui.RGBA(255, 255, 255, 0.11))
 			}
 		}
 		saveBtn.Children(func() {
 			myui.Text(c, tr.SaveActionBtn).FontSize(12.5).FontWeight(600).TextColor(saveFg).NoWrap().Shrink(0)
-			if saveSC != "" && drawerW >= 276 {
-				myui.Text(c, saveSC).FontSize(10).FontWeight(500).Font(FontMono).TextColor(saveSCCol).NoWrap().Shrink(0)
-			}
 		})
 		if saveBtn.Clicked() {
 			a.openSaveChoiceModal(c)
@@ -643,16 +638,16 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 		iconColor := fg
 		if canApply {
 			apply.Cursor(myui.CursorPointer)
-			fg = ColorAccentText
-			iconColor = ColorAccentText
-			apply.InsetShadow(0, 1, 0, 0, myui.RGBA(255, 255, 255, 0.22))
+			fg = myui.Hex("#FFFFFF")
+			iconColor = myui.Hex("#FFFFFF")
+			apply.InsetShadow(0, 1, 0, 0, myui.RGBA(255, 255, 255, 0.16))
 			switch {
 			case apply.Pressed():
-				apply.Background(ColorAccentPressed).Border(1, ColorAccentPressed)
+				apply.Background(ColorAccentBtnPressed).Border(1, ColorAccentBtnPressed)
 			case apply.Hovered():
-				apply.Background(ColorAccentHover).Border(1, ColorAccentHover)
+				apply.Background(ColorAccentBtnHover).Border(1, ColorAccentBtnHover)
 			default:
-				apply.Background(ColorAccentCyan).Border(1, ColorAccentCyan)
+				apply.Background(ColorAccentBtnBg).Border(1, ColorAccentBtnBg)
 			}
 		} else {
 			apply.Background(ColorControlFillBg)
@@ -807,11 +802,7 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, drawerW float32) {
 			myui.Scroll(c.Key(scrollKey)).
 				Grow(1).Shrink(1).MinHeight(0).FillWidth().
 				Children(func() {
-					topPad := float32(8)
-					if st.CropActive {
-						topPad = 12
-					}
-					myui.Column(c).FillWidth().Padding(topPad, sidePad, 16, sidePad).Gap(14).Children(func() {
+					myui.Column(c).FillWidth().Padding(12, sidePad, 16, sidePad).Gap(12).Children(func() {
 						if st.CropActive {
 							a.buildCropDrawerBody(c, drawerW, fullOrientedW, fullOrientedH)
 						} else {
@@ -1624,8 +1615,8 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 		curHist = a.metaStore.Get(a.State.Playlist.Current(), asset.Thumb).Hist
 	}
 
-	myui.Column(c.Key("qe-adjust-sec")).FillWidth().Gap(9).Children(func() {
-		// Peer Darkroom Sub-Switcher right beneath the live Histogram: [ 光色调节 | 曲线 | 混色 HSL ]
+	myui.Column(c.Key("qe-adjust-sec")).FillWidth().Gap(12).Children(func() {
+		// Clean borderless inline sub-tabs right beneath the live Histogram: 光色调节 · 曲线 · 混色 HSL
 		a.buildAdjustSubModeBar(c)
 
 		fmtEV := func(v float64) string {
@@ -1671,22 +1662,30 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 						{editor.FilmCinemaTeal, "cinema", tr.PresetCinema},
 					},
 				}
-				grid := myui.Column(c.Key("film-preset-grid")).FillWidth().Gap(5)
+				grid := myui.Column(c.Key("film-preset-grid")).FillWidth().Gap(4)
 				grid.Children(func() {
 					for ri, rowItems := range presetRows {
-						presetTrack := myui.Row(c.Key(fmt.Sprintf("film-preset-bar-%d", ri))).FillWidth().Gap(5)
+						presetTrack := myui.Row(c.Key(fmt.Sprintf("film-preset-bar-%d", ri))).FillWidth().Gap(4)
 						presetTrack.Children(func() {
 							for _, fp := range rowItems {
 								fp := fp
 								active := a.isPresetActive(fp.p)
 								b := myui.Box(c.Key("preset-" + fp.key)).
-									Grow(1).Basis(0).MinWidth(0).Height(27).Center().
+									Grow(1).Basis(0).MinWidth(0).Height(26).Center().
+									Radius(5).
+									Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
 									Cursor(myui.CursorPointer).
 									Label(fp.lbl)
-								StyleSubtleBtn(b, 7, active, b.Hovered())
-								fg, weight := ColorTextSecondary, 500
+								hov := b.Hovered()
+								fg, weight := ColorTextMuted, 500
 								if active {
+									b.Background(ColorActiveNeutralBg).Border(1, ColorActiveNeutralBorder)
 									fg, weight = ColorTextPrimary, 600
+								} else if hov {
+									b.Background(ColorChromeHoverBg)
+									fg = ColorTextPrimary
+								} else {
+									b.Background(myui.RGBA(255, 255, 255, 0.036))
 								}
 								b.Children(func() {
 									myui.Text(c, fp.lbl).FontSize(10.5).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)

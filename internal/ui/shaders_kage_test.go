@@ -56,6 +56,7 @@ func TestPrecompiledUIShadersMatchLiveKage(t *testing.T) {
 	ensureDialShader()
 	ensureStagePillShader()
 	ensureAlphaGridShader()
+	ensureAcrylicShader()
 
 	cases := []struct {
 		name     string
@@ -118,6 +119,34 @@ func TestPrecompiledUIShadersMatchLiveKage(t *testing.T) {
 			}{
 				{"CellSize", preAlphaGrid_CellSize},
 				{"Light", preAlphaGrid_Light},
+			},
+		},
+		{
+			name: "fluentAcrylic",
+			live: fluentAcrylicShader,
+			blob: preAcrylicSpec,
+			uniforms: []struct {
+				name string
+				word int
+			}{
+				{"Radius", preAcrylic_Radius},
+				{"TintR", preAcrylic_TintR},
+				{"TintG", preAcrylic_TintG},
+				{"TintB", preAcrylic_TintB},
+				{"LumTarget", preAcrylic_LumTarget},
+				{"LumOpacity", preAcrylic_LumOpacity},
+				{"TintOpacity", preAcrylic_TintOpacity},
+				{"SatBoost", preAcrylic_SatBoost},
+				{"Exclusion", preAcrylic_Exclusion},
+				{"NoiseAmt", preAcrylic_NoiseAmt},
+				{"SheenAmt", preAcrylic_SheenAmt},
+				{"RimMode", preAcrylic_RimMode},
+				{"HasOSMat", preAcrylic_HasOSMat},
+				{"RootVeil", preAcrylic_RootVeil},
+				{"MicaAlpha", preAcrylic_MicaAlpha},
+				{"AccentR", preAcrylic_AccentR},
+				{"AccentG", preAcrylic_AccentG},
+				{"AccentB", preAcrylic_AccentB},
 			},
 		},
 	}

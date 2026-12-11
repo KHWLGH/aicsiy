@@ -456,7 +456,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 			Absolute().Fill().
 			Center().
 			Padding(24, 16).
-			Background(myui.RGBA(0, 0, 0, 0.42)).
+			Background(myui.RGBA(0, 0, 0, 0.24)).
 			Modal()
 
 		backdrop.Children(func() {
@@ -598,14 +598,14 @@ func studioDialogBtn(c *myui.Context, key, label, tip string, style dialogBtnSty
 	switch style {
 	case dialogBtnPrimary:
 		weight = 600
-		fg = ColorAccentText
-		btn.InsetShadow(0, 1, 0, 0, myui.RGBA(255, 255, 255, 0.22))
+		fg = myui.Hex("#FFFFFF")
+		btn.InsetShadow(0, 1, 0, 0, myui.RGBA(255, 255, 255, 0.16))
 		if btn.Pressed() {
-			btn.Background(ColorAccentPressed).Border(1, ColorAccentPressed)
+			btn.Background(ColorAccentBtnPressed).Border(1, ColorAccentBtnPressed)
 		} else if hov {
-			btn.Background(ColorAccentHover).Border(1, ColorAccentHover)
+			btn.Background(ColorAccentBtnHover).Border(1, ColorAccentBtnHover)
 		} else {
-			btn.Background(ColorAccentCyan).Border(1, ColorAccentCyan)
+			btn.Background(ColorAccentBtnBg).Border(1, ColorAccentBtnBg)
 		}
 	case dialogBtnDanger:
 		fg = ColorDangerText

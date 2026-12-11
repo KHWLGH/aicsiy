@@ -9,12 +9,20 @@ func strokeIcon(shapes string) *myui.SVG {
 	))
 }
 
+func captionStrokeIcon(shapes string) *myui.SVG {
+	return myui.MustParseSVG([]byte(
+		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.22" stroke-linecap="round" stroke-linejoin="round">` +
+			shapes + `</svg>`,
+	))
+}
+
 var (
-	// Window control icons (crisp Win11 / macOS hybrid geometry)
-	IconWinMin     = strokeIcon(`<path d="M3.5 8.2h9"/>`)
-	IconWinMax     = strokeIcon(`<rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/>`)
-	IconWinRestore = strokeIcon(`<rect x="3" y="5" width="7.5" height="7.5" rx="1.3"/><path d="M5.5 5V3.8A1.3 1.3 0 0 1 6.8 2.5h5.4a1.3 1.3 0 0 1 1.3 1.3v5.4a1.3 1.3 0 0 1-1.3 1.3H10.5"/>`)
+	// Window control icons (native Windows 11 Segoe Fluent proportions in 46×44px caption buttons)
+	IconWinMin     = captionStrokeIcon(`<path d="M2.5 8h11"/>`)
+	IconWinMax     = captionStrokeIcon(`<rect x="2.6" y="2.6" width="10.8" height="10.8" rx="1.6"/>`)
+	IconWinRestore = captionStrokeIcon(`<rect x="2.4" y="4.8" width="8.6" height="8.6" rx="1.4"/><path d="M5 4.8V3.6A1.4 1.4 0 0 1 6.4 2.2h6a1.4 1.4 0 0 1 1.4 1.4v6a1.4 1.4 0 0 1-1.4 1.4H11"/>`)
 	IconWinClose   = strokeIcon(`<path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/>`)
+	IconCaptionX   = captionStrokeIcon(`<path d="M3.1 3.1l9.8 9.8M12.9 3.1l-9.8 9.8"/>`)
 
 	// Navigation & Zoom icons
 	IconArrowLeft    = strokeIcon(`<path d="M12.5 8H3.8M7.5 4.2L3.5 8l4 3.8"/>`)
@@ -36,11 +44,11 @@ var (
 	IconCheck        = strokeIcon(`<path d="M3.2 8.4L6.4 11.6L12.8 4.8"/>`)
 
 	// Rotate CW & CCW + Flip H & V + Eye & Aspect Swap
-	IconRotate     = strokeIcon(`<path d="M13 7.5A5.1 5.1 0 1 0 11.4 11.7"/><path d="M13 3.4v4.1H8.9"/>`)
-	IconRotateCCW  = strokeIcon(`<path d="M3 7.5A5.1 5.1 0 1 1 4.6 11.7"/><path d="M3 3.4v4.1h4.1"/>`)
-	IconFlipH      = strokeIcon(`<path d="M8 2.2v11.6" stroke-dasharray="1.8 1.8"/><path d="M2.2 11.5L6 4.5v7z"/><path d="M13.8 11.5L10 4.5v7z"/>`)
-	IconFlipV      = strokeIcon(`<path d="M2.2 8h11.6" stroke-dasharray="1.8 1.8"/><path d="M4.5 2.2L11.5 6h-7z"/><path d="M4.5 13.8L11.5 10h-7z"/>`)
-	IconEye        = strokeIcon(`<path d="M1.8 8s2.3-4.2 6.2-4.2S14.2 8 14.2 8s-2.3 4.2-6.2 4.2S1.8 8 1.8 8z"/><circle cx="8" cy="8" r="2"/>`)
+	IconRotate      = strokeIcon(`<path d="M13 7.5A5.1 5.1 0 1 0 11.4 11.7"/><path d="M13 3.4v4.1H8.9"/>`)
+	IconRotateCCW   = strokeIcon(`<path d="M3 7.5A5.1 5.1 0 1 1 4.6 11.7"/><path d="M3 3.4v4.1h4.1"/>`)
+	IconFlipH       = strokeIcon(`<path d="M8 2.2v11.6" stroke-dasharray="1.8 1.8"/><path d="M2.2 11.5L6 4.5v7z"/><path d="M13.8 11.5L10 4.5v7z"/>`)
+	IconFlipV       = strokeIcon(`<path d="M2.2 8h11.6" stroke-dasharray="1.8 1.8"/><path d="M4.5 2.2L11.5 6h-7z"/><path d="M4.5 13.8L11.5 10h-7z"/>`)
+	IconEye         = strokeIcon(`<path d="M1.8 8s2.3-4.2 6.2-4.2S14.2 8 14.2 8s-2.3 4.2-6.2 4.2S1.8 8 1.8 8z"/><circle cx="8" cy="8" r="2"/>`)
 	IconSwapAspect  = strokeIcon(`<path d="M3.5 5.5h9M9.8 3L12.5 5.5 9.8 8M12.5 10.5h-9M6.2 8L3.5 10.5 6.2 13"/>`)
 	IconAlignCenter = strokeIcon(`<rect x="4.2" y="4.2" width="7.6" height="7.6" rx="1.4"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6"/>`)
 

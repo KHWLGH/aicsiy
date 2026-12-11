@@ -3,7 +3,6 @@ package ui
 import (
 	"aicsiy/internal/app"
 
-	"github.com/egoist/mygo/plugins/glass"
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -43,7 +42,6 @@ func (a *AppUI) activeRootVeil() float32 {
 func (a *AppUI) styleDockedChromeBar(elem myui.Element, borderTop, borderBottom bool) myui.Element {
 	reduceTrans := a.effectiveReduceTransparency()
 	incContrast := a.effectiveIncreaseContrast()
-	useOSMat := a.hasOSMaterial && !a.pureCanvasOpaque
 
 	hairline := ColorHairline
 	if incContrast {
@@ -65,15 +63,7 @@ func (a *AppUI) styleDockedChromeBar(elem myui.Element, borderTop, borderBottom 
 	}
 
 	a.telemetry.acrylicDrawCount++
-	tint := a.glassTintFactor()
-	fillA := clamp32F(0.68+tint*0.22, 0.64, 0.94)
-	if useOSMat {
-		fillA = clamp32F(0.38+tint*0.32, 0.34, 0.84)
-	}
-	elem.Material(glass.Blur{Radius: 20 + tint*8.0})
-	elem.Draw(func(p *myui.Painter, r myui.Rect) {
-		p.Fill(r, myui.RGBA(28, 28, 28, fillA), 0)
-	})
+	elem.Material(a.acrylic(acrylicChrome, false, false))
 	return elem
 }
 
@@ -82,7 +72,6 @@ func (a *AppUI) styleDockedChromeBar(elem myui.Element, borderTop, borderBottom 
 func (a *AppUI) styleDockedSidePane(elem myui.Element, seamLeft, seamRight bool) myui.Element {
 	reduceTrans := a.effectiveReduceTransparency()
 	incContrast := a.effectiveIncreaseContrast()
-	useOSMat := a.hasOSMaterial && !a.pureCanvasOpaque
 
 	seam := ColorDrawerSep
 	if incContrast {
@@ -104,124 +93,86 @@ func (a *AppUI) styleDockedSidePane(elem myui.Element, seamLeft, seamRight bool)
 	}
 
 	a.telemetry.acrylicDrawCount++
-	tint := a.glassTintFactor()
-	fillA := clamp32F(0.70+tint*0.22, 0.66, 0.94)
-	if useOSMat {
-		fillA = clamp32F(0.42+tint*0.30, 0.38, 0.86)
-	}
-	elem.Material(glass.Blur{Radius: 22 + tint*8.0})
-	elem.Draw(func(p *myui.Painter, r myui.Rect) {
-		p.Fill(r, myui.RGBA(31, 31, 31, fillA), 0)
-	})
+	elem.Material(a.acrylic(acrylicChrome, false, false))
 	return elem
 }
 
 // styleAcrylicDock styles compact transient HUD bars that genuinely float over full-bleed canvas
-// (Pure Canvas hover-reveal exit/window bar, Slideshow HUD, and active tool stage hint).
+// (Pure Canvas hover-reveal exit/window bar, Slideshow HUD, filmstrip tray, and active tool stage hint).
 func (a *AppUI) styleAcrylicDock(elem myui.Element, radius float32, hovered, accent bool) myui.Element {
 	elem.Radius(radius)
 	reduceTrans := a.effectiveReduceTransparency()
 	incContrast := a.effectiveIncreaseContrast()
 
-	rimCol := myui.RGBA(255, 255, 255, 0.12)
-	switch {
-	case accent:
-		rimCol = ColorAccentBorder
-	case incContrast:
-		rimCol = myui.RGBA(255, 255, 255, 0.36)
-	case hovered:
-		rimCol = myui.RGBA(255, 255, 255, 0.18)
-	}
-
 	if reduceTrans {
+		rimCol := myui.RGBA(255, 255, 255, 0.12)
 		bg := myui.Hex("#1E1E22")
-		if accent {
+		switch {
+		case accent:
+			rimCol = ColorAccentBorder
 			bg = ColorAccentSolidBg
-		} else if hovered {
+		case incContrast:
+			rimCol = myui.RGBA(255, 255, 255, 0.36)
+		case hovered:
+			rimCol = myui.RGBA(255, 255, 255, 0.18)
 			bg = myui.Hex("#28282D")
 		}
 		return elem.Background(bg).Border(1, rimCol)
 	}
 
 	a.telemetry.acrylicDrawCount++
-	tint := a.glassTintFactor()
-	fillA := clamp32F(0.68+tint*0.24, 0.64, 0.94)
-	elem.Material(glass.Blur{Radius: 18 + tint*6.0}).
-		Shadow(0, 8, 22, 0, myui.RGBA(0, 0, 0, 0.34)).
-		InsetShadow(0, 1, 0, 0, myui.RGBA(255, 255, 255, 0.08))
-	elem.Draw(func(p *myui.Painter, r myui.Rect) {
-		p.Fill(r, myui.RGBA(24, 24, 28, fillA), radius)
-		p.Stroke(r, rimCol, radius, 1)
-	})
+	elem.Material(a.acrylic(acrylicHUD, hovered, accent)).
+		Shadow(0, 10, 26, 0, myui.RGBA(0, 0, 0, 0.42))
 	return elem
 }
 
-// styleAcrylicPopover attaches crisp frosted acrylic to transient menus, popovers, command palette, and toasts.
+// styleAcrylicPopover attaches genuine Fluent 2 acrylic to transient menus, popovers, command palette, and toasts.
 func (a *AppUI) styleAcrylicPopover(elem myui.Element, radius float32) myui.Element {
 	reduceTrans := a.effectiveReduceTransparency()
 	incContrast := a.effectiveIncreaseContrast()
-	elem.Radius(radius).Shadow(0, 12, 28, 0, myui.RGBA(0, 0, 0, 0.42))
+	elem.Radius(radius).Shadow(0, 14, 34, 0, myui.RGBA(0, 0, 0, 0.48))
 
-	rim := myui.RGBA(255, 255, 255, 0.12)
-	if incContrast {
-		rim = myui.RGBA(255, 255, 255, 0.36)
-	}
 	if reduceTrans {
+		rim := myui.RGBA(255, 255, 255, 0.12)
+		if incContrast {
+			rim = myui.RGBA(255, 255, 255, 0.36)
+		}
 		return elem.Background(ColorPopoverSolidBg).Border(1, rim)
 	}
 
 	a.telemetry.acrylicDrawCount++
-	tint := a.glassTintFactor()
-	fillA := clamp32F(0.76+tint*0.18, 0.72, 0.95)
-	elem.Material(glass.Blur{Radius: 20 + tint*6.0}).
-		InsetShadow(0, 1, 0, 0, myui.RGBA(255, 255, 255, 0.07))
-	elem.Draw(func(p *myui.Painter, r myui.Rect) {
-		p.Fill(r, myui.RGBA(25, 25, 30, fillA), radius)
-		p.Stroke(r, rim, radius, 1)
-	})
+	elem.Material(a.acrylic(acrylicFlyout, false, false))
 	return elem
 }
 
-// drawAcrylicBackdrop paints a smoked backdrop inside custom Draw callbacks (e.g. corner minimap).
+// drawAcrylicBackdrop paints genuine Fluent 2 acrylic inside custom Draw callbacks (e.g. corner zoom minimap).
 func (a *AppUI) drawAcrylicBackdrop(p *myui.Painter, r myui.Rect, radius float32) {
-	reduceTrans := a.effectiveReduceTransparency()
-	incContrast := a.effectiveIncreaseContrast()
-	rim := myui.RGBA(255, 255, 255, 0.14)
-	if incContrast {
-		rim = myui.RGBA(255, 255, 255, 0.36)
-	}
-	if reduceTrans {
+	if a.effectiveReduceTransparency() {
+		rim := myui.RGBA(255, 255, 255, 0.14)
+		if a.effectiveIncreaseContrast() {
+			rim = myui.RGBA(255, 255, 255, 0.36)
+		}
 		p.Fill(r, ColorPopoverSolidBg, radius)
 		p.Stroke(r, rim, radius, 1)
 		return
 	}
-	tint := a.glassTintFactor()
-	fillA := clamp32F(0.74+tint*0.18, 0.70, 0.94)
-	p.Fill(r, myui.RGBA(22, 22, 26, fillA), radius)
-	p.Stroke(r, rim, radius, 1)
+	a.acrylic(acrylicHUD, false, false).PaintMaterial(p, r, [4]float32{radius, radius, radius, radius})
 }
 
 // styleAcrylicSheet styles compact interruptive modal dialogs (Save Confirm, Rename, Delete, Open Choice).
 func (a *AppUI) styleAcrylicSheet(elem myui.Element, radius float32) myui.Element {
 	reduceTrans := a.effectiveReduceTransparency()
 	incContrast := a.effectiveIncreaseContrast()
-	rim := ColorModalBorder
-	if incContrast {
-		rim = myui.RGBA(255, 255, 255, 0.36)
-	}
-	elem.Radius(radius).Shadow(0, 18, 44, 0, ColorModalShadow)
+	elem.Radius(radius).Shadow(0, 20, 48, 0, myui.RGBA(0, 0, 0, 0.56))
 	if reduceTrans {
+		rim := ColorModalBorder
+		if incContrast {
+			rim = myui.RGBA(255, 255, 255, 0.36)
+		}
 		return elem.Background(ColorSheetBg).Border(1, rim)
 	}
 
 	a.telemetry.acrylicDrawCount++
-	tint := a.glassTintFactor()
-	fillA := clamp32F(0.84+tint*0.12, 0.80, 0.96)
-	elem.Material(glass.Blur{Radius: 24 + tint*4.0}).
-		InsetShadow(0, 1, 0, 0, myui.RGBA(255, 255, 255, 0.07))
-	elem.Draw(func(p *myui.Painter, r myui.Rect) {
-		p.Fill(r, myui.RGBA(24, 24, 28, fillA), radius)
-		p.Stroke(r, rim, radius, 1)
-	})
+	elem.Material(a.acrylic(acrylicSheet, false, false))
 	return elem
 }

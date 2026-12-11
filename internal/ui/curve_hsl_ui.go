@@ -53,48 +53,60 @@ func (a *AppUI) activeCurveChannelPtr() *editor.CurveChannel {
 	}
 }
 
-// buildAdjustSubModeBar renders the calm 3-way sub-panel switcher [ 光色调节 | 曲线 | 混色 HSL ]
-// directly beneath the live Histogram so Curves and HSL stay side-by-side with the Histogram with zero scrolling!
+// buildAdjustSubModeBar renders clean borderless inline text tabs [ 光色调节  曲线  混色 HSL ]
+// directly beneath the live Histogram — eliminating the stacked double-segmented-box clutter!
 func (a *AppUI) buildAdjustSubModeBar(c *myui.Context) {
 	tr := a.tr()
 	hasSliders := a.Recipe.HasLightEdits() || a.Recipe.HasColorGroupEdits() || a.Recipe.HasDetailEdits()
 
-	track := myui.Row(c.Key("qe-adj-submode-bar")).FillWidth().Padding(3).Gap(2)
-	StyleSegmentedTrack(track, 9)
-	track.Children(func() {
-		tabs := []struct {
-			id       uint8
-			key      string
-			label    string
-			modified bool
-		}{
-			{0, "qe-sub-sliders", tr.AdjustHeading, hasSliders},
-			{1, "qe-sub-curve", tr.ToneCurveTab, a.Recipe.HasCurveEdits()},
-			{2, "qe-sub-hsl", tr.HSLMixerTab, a.Recipe.HasHSLEdits()},
-		}
-		for _, tb := range tabs {
-			tb := tb
-			act := a.adjustUI.panelTab == tb.id
-			btn := myui.Row(c.Key(tb.key)).
-				Grow(1).Height(26).Gap(4).Center().
-				Cursor(myui.CursorPointer).
-				Label(tb.label)
-			StyleMattePill(btn, 6, act, btn.Hovered())
-			fg := ColorTextSecondary
-			if act {
-				fg = ColorTextPrimary
+	myui.Column(c.Key("qe-adj-submode-bar")).FillWidth().Children(func() {
+		myui.Row(c).FillWidth().Height(30).Gap(4).AlignItems(myui.Stretch).Children(func() {
+			tabs := []struct {
+				id       uint8
+				key      string
+				label    string
+				modified bool
+			}{
+				{0, "qe-sub-sliders", tr.AdjustHeading, hasSliders},
+				{1, "qe-sub-curve", tr.ToneCurveTab, a.Recipe.HasCurveEdits()},
+				{2, "qe-sub-hsl", tr.HSLMixerTab, a.Recipe.HasHSLEdits()},
 			}
-			btn.Children(func() {
-				myui.Text(c, tb.label).FontSize(11).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
-				if !act && tb.modified {
-					myui.Box(c).Size(4.5, 4.5).Radius(2.25).Background(ColorAccentCyan).Shrink(0)
+			for _, tb := range tabs {
+				tb := tb
+				act := a.adjustUI.panelTab == tb.id
+				btn := myui.Box(c.Key(tb.key)).
+					Grow(1).FillHeight().
+					Cursor(myui.CursorPointer).
+					Label(tb.label)
+				hov := btn.Hovered()
+				fg := ColorTextMuted
+				weight := 500
+				if act {
+					fg = ColorTextPrimary
+					weight = 600
+				} else if hov {
+					fg = ColorTextSecondary
 				}
-			})
-			if btn.Clicked() {
-				a.adjustUI.panelTab = tb.id
-				a.adjustUI.curveDragKnot = -1
+				btn.Children(func() {
+					myui.Row(c).Fill().Gap(4).Center().Children(func() {
+						myui.Text(c, tb.label).FontSize(11.5).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
+						if !act && tb.modified {
+							myui.Box(c).Size(4, 4).Radius(2).Background(ColorAccentCyan).Shrink(0)
+						}
+					})
+					if act {
+						myui.Row(c).Absolute().Bottom(0).Left(0).Right(0).Justify(myui.Center).PassThrough().Children(func() {
+							myui.Box(c).Width(20).Height(2).Radius(1).Background(ColorAccentCyan)
+						})
+					}
+				})
+				if btn.Clicked() {
+					a.adjustUI.panelTab = tb.id
+					a.adjustUI.curveDragKnot = -1
+				}
 			}
-		}
+		})
+		myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 	})
 }
 

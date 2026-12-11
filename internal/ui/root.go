@@ -113,35 +113,35 @@ type AppUI struct {
 	openChoiceRemember  bool
 
 	// Daily-driver modals, Gallery Grid, Slideshow & Output Resize UI state
-	renameOpen         bool
-	renameTargetPath   string
-	renameDraft        string
-	renameExt          string
-	renameErr          string
-	renameInputHandle  myui.Handle
-	confirmDeleteOpen  bool
-	confirmPermDelete  bool
-	confirmDeletePath  string
-	deletingPaths      sync.Map
-	scrubberDragging   bool
-	animHUD            AnimHUDState
-	galleryQuery       string
-	gallerySelected    int
-	galleryPage        int
-	galleryScrollNeed  bool
-	paletteScrollNeed  bool
-	slideshowLastTick  time.Time
-	saveStripEXIF      bool
-	saveInFlight       sync.Map
-	saveWG             sync.WaitGroup
-	resizeWDraft       string
-	resizeHDraft       string
-	resizeWFocused     bool
-	resizeHFocused     bool
-	resizeLastW        int
-	resizeLastH        int
-	resizeLockAspect   bool
-	animEditNotedPath  string
+	renameOpen        bool
+	renameTargetPath  string
+	renameDraft       string
+	renameExt         string
+	renameErr         string
+	renameInputHandle myui.Handle
+	confirmDeleteOpen bool
+	confirmPermDelete bool
+	confirmDeletePath string
+	deletingPaths     sync.Map
+	scrubberDragging  bool
+	animHUD           AnimHUDState
+	galleryQuery      string
+	gallerySelected   int
+	galleryPage       int
+	galleryScrollNeed bool
+	paletteScrollNeed bool
+	slideshowLastTick time.Time
+	saveStripEXIF     bool
+	saveInFlight      sync.Map
+	saveWG            sync.WaitGroup
+	resizeWDraft      string
+	resizeHDraft      string
+	resizeWFocused    bool
+	resizeHFocused    bool
+	resizeLastW       int
+	resizeLastH       int
+	resizeLockAspect  bool
+	animEditNotedPath string
 
 	CompareHoldActive bool
 	origPillPressed   bool
@@ -155,12 +155,14 @@ type AppUI struct {
 	telemetry        MaterialTelemetry
 	accentHexDraft   string
 	pillVals         *uiShaderValues
-	viewFrames      uint32
-	gpuWarmState    atomic.Uint32 // 0=cold, 1=compiling AST async, 2=ready for 1x1 GPU warmup, 3=warmed
-	fileAssocCached bool
-	fileAssocValid  bool
-	fileAssocBusy   atomic.Bool
-	thumbAlphaCache map[string]thumbAlphaEntry
+	acrylicVals      *uiShaderValues
+	acrylicFallback  atomic.Bool
+	viewFrames       uint32
+	gpuWarmState     atomic.Uint32 // 0=cold, 1=compiling AST async, 2=ready for 1x1 GPU warmup, 3=warmed
+	fileAssocCached  bool
+	fileAssocValid   bool
+	fileAssocBusy    atomic.Bool
+	thumbAlphaCache  map[string]thumbAlphaEntry
 
 	// Pending toast messages sent from async export/clipboard workers to display on main UI thread
 	toastMu       sync.Mutex
@@ -172,8 +174,8 @@ type AppUI struct {
 	updateChecked  bool
 	updateInfo     platform.UpdateInfo
 	updateErr      string
-	copiedToastID string
-	copiedToastAt time.Time
+	copiedToastID  string
+	copiedToastAt  time.Time
 
 	// Extension hooks
 	buildQuickEditDrawer func(c *myui.Context, drawerW float32)
@@ -196,6 +198,7 @@ type AppUI struct {
 // precompilation for the two lightweight Frame-1 shaders (Liquid Glass pill & viewer presentation)
 // on background goroutines so Win32/D3D11 window creation overlaps warmup with zero Frame-1 stall.
 func PrecompileStartupShaders() {
+	go ensureAcrylicShader()
 	go ensureStagePillShader()
 	go editor.PrecompilePresentShader()
 }
@@ -987,11 +990,12 @@ func (a *AppUI) View(c *myui.Context) {
 	if a.viewFrames == 1 && a.gpuWarmState.CompareAndSwap(0, 1) {
 		go func() {
 			// Wait for the lightweight Frame-1 shaders (started before window creation) to finish.
-			// If Frame 1 rendered with the bilinear fallback while present.kage was compiling,
-			// immediately request one sharp repaint so the opened photo never stays blurry!
+			// If Frame 1 rendered with the bilinear/acrylic fallback while shaders were compiling,
+			// immediately request one sharp repaint so the opened photo & chrome never stay in fallback!
+			ensureAcrylicShader()
 			ensureStagePillShader()
 			editor.PrecompilePresentShader()
-			if a.grader.ConsumeBilinearFallback() && st.Host != nil {
+			if (a.grader.ConsumeBilinearFallback() || a.acrylicFallback.Swap(false)) && st.Host != nil {
 				st.Host.Update(func() {})
 			}
 			// Defer secondary UI shaders (dial & alphaGrid) until startup decode & +1 prefetch settle.
@@ -1846,7 +1850,7 @@ func (a *AppUI) buildOpenChoiceModal(c *myui.Context) {
 	myui.Overlay(c, func() {
 		backdrop := myui.Column(c.Key("open-choice-backdrop")).
 			Absolute().Fill().Center().Padding(24).
-			Background(myui.RGBA(0, 0, 0, 0.56)).
+			Background(myui.RGBA(0, 0, 0, 0.26)).
 			Transition(myui.ElementTransition{
 				Duration: 130 * time.Millisecond,
 				Enter:    &myui.Motion{Opacity: 0},

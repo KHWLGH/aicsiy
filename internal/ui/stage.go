@@ -11,6 +11,7 @@ import (
 	"aicsiy/internal/app"
 	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
+	"aicsiy/internal/i18n"
 	"aicsiy/resources"
 
 	"github.com/egoist/mygo/transfer"
@@ -290,10 +291,10 @@ func (s *StageState) ensureAmbientAura(now time.Time, path string, thumb *image.
 			if theta >= 1.08 && theta <= 2.52 {
 				oliveW = math.Max(0.0, math.Cos((theta-1.80)*2.2))
 			}
-			lOut := 0.205 + 0.090*math.Pow(clamp01F64(L), 0.85)
+			lOut := 0.215 + 0.105*math.Pow(clamp01F64(L), 0.85)
 			lOut *= 1.0 - 0.13*math.Min((nx*nx+ny2)*0.55, 1.0)
 
-			maxC := lOut * 0.165 * (1.0 - 0.22*oliveW)
+			maxC := lOut * 0.21 * (1.0 - 0.18*oliveW)
 			var aOut, bOut float64
 			if C > 1e-6 && maxC > 1e-6 {
 				cOut := maxC * math.Tanh(C*1.25/maxC)
@@ -984,111 +985,34 @@ func (a *AppUI) attachFileDragOut(el myui.Element, path string, asset *decoder.A
 	}, opts)
 }
 
+// emptyStateHint is the single quiet line shown on the empty (no-Welcome) canvas.
+func emptyStateHint(lang i18n.Lang) string {
+	if lang == i18n.LangZH {
+		return "拖入图片，或按 " + formatPlatformShortcutText("Ctrl+O") + " 打开"
+	}
+	return "Drop an image, or press " + formatPlatformShortcutText("Ctrl+O") + " to open"
+}
+
 func (a *AppUI) buildEmptyState(c *myui.Context) {
 	st := a.State
-	tr := a.tr()
 
-	compact := st.StageW < 520
-	btnH := float32(36)
-	reduceTrans := a.effectiveReduceTransparency()
-	incContrast := a.effectiveIncreaseContrast()
+	// Chrome-less empty canvas (no Welcome card / buttons): the window simply looks like the
+	// viewer with nothing loaded. Opening stays one gesture away — drop files anywhere (the stage
+	// shows its accent outline), Ctrl+O / Ctrl+V / Ctrl+K, the top-bar buttons, or right-click.
+	hint := emptyStateHint(st.Lang)
+	hintCol := ColorTextMuted
+	if a.stage.dragOver {
+		hintCol = ColorTextSecondary
+	}
 
-	// Calm Studio Darkroom Welcome Composition (below 44px unified top bar):
-	// centered brand mark + wordmark + clean horizontal action row + quiet drop/shortcut hints.
 	empty := myui.Column(c.Key("empty-darkroom")).
-		Fill().Center().Padding(44, 24, 24, 24).Gap(18).
+		Fill().Center().Padding(topBarHeight+16, 20, 24, 20).
 		DragWindow()
-
+	modalOpen := st.PaletteOpen || a.renameOpen || a.confirmDeleteOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0
 	empty.Children(func() {
-		if ico := getBrandIconBitmap(); ico != nil {
-			myui.Image(c, ico).Size(44, 44).Radius(10).Shrink(0)
+		if !modalOpen {
+			myui.Text(c, hint).FontSize(12).TextColor(hintCol).NoWrap()
 		}
-
-		bar := myui.Row(c.Key("welcome-glass-actions")).
-			Gap(8).AlignItems(myui.Center).Justify(myui.Center).Wrap()
-
-		bar.Children(func() {
-			// Primary Accent CTA: 打开图片
-			hero := myui.Row(c.Key("welcome-open-btn")).
-				Height(btnH).Padding(0, 18).Gap(8).
-				AlignItems(myui.Center).Justify(myui.Center).Shrink(0).
-				Radius(RadiusControl).
-				Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
-				Cursor(myui.CursorPointer).
-				Tooltip(a.tipSC(tr.OpenImageAction+" ("+cmdKeySymbol()+"O)", app.ShortcutOpenImage)).
-				Label(tr.WelcomeOpenBtn)
-
-			heroHov := hero.Hovered()
-			heroBg := ColorAccentCyan
-			if hero.Pressed() {
-				heroBg = ColorAccentPressed
-			} else if heroHov {
-				heroBg = ColorAccentHover
-			}
-			heroBorderCol := heroBg
-			if incContrast {
-				heroBorderCol = myui.Hex("#FFFFFF")
-			}
-			heroIcoCol := ColorAccentText
-			heroTxtCol := ColorAccentText
-			hero.Background(heroBg).Border(1, heroBorderCol).
-				InsetShadow(0, 1, 0, 0, myui.RGBA(255, 255, 255, 0.22))
-			hero.Children(func() {
-				myui.Icon(c, IconImageFrame).Size(15, 15).TextColor(heroIcoCol).Shrink(0)
-				myui.Text(c, tr.WelcomeOpenBtn).FontSize(13).FontWeight(600).TextColor(heroTxtCol).NoWrap().Shrink(0)
-			})
-			if hero.Clicked() {
-				a.openFilePicker()
-			}
-
-			// Secondary Studio Buttons: 打开文件夹 & 粘贴
-			secBtn := func(key string, ico *myui.SVG, label, tip string, onClick func()) {
-				btn := myui.Row(c.Key(key)).
-					Height(btnH).Padding(0, 14).Gap(7).
-					AlignItems(myui.Center).Justify(myui.Center).Shrink(0).
-					Radius(RadiusControl).
-					Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
-					Cursor(myui.CursorPointer).
-					Tooltip(tip).Label(label)
-				if compact {
-					btn.Width(btnH).Padding(0).Gap(0)
-				}
-				hov := btn.Hovered()
-				bg := ColorControlFillBg
-				borderCol := ColorMatteBorder
-				if reduceTrans {
-					bg = myui.Hex("#222226")
-				}
-				if hov {
-					bg = ColorChromeHoverBg
-					borderCol = myui.RGBA(255, 255, 255, 0.16)
-				}
-				if incContrast {
-					borderCol = myui.RGBA(255, 255, 255, 0.28)
-				}
-				btn.Background(bg).Border(1, borderCol)
-				icoCol := ColorTextSecondary
-				if hov {
-					icoCol = ColorTextPrimary
-				}
-				btn.Children(func() {
-					myui.Icon(c, ico).Size(14.5, 14.5).TextColor(icoCol).Shrink(0)
-					if !compact {
-						myui.Text(c, label).FontSize(12.5).FontWeight(500).TextColor(icoCol).NoWrap().Shrink(0)
-					}
-				})
-				if btn.Clicked() && onClick != nil {
-					onClick()
-				}
-			}
-
-			secBtn("welcome-folder-btn", IconFolder, tr.OpenFolderBtn, tr.OpenFolderBtn, func() {
-				a.openFolderPicker()
-			})
-			secBtn("welcome-paste-btn", IconPaste, tr.PasteBtn, a.tipSC(tr.PasteTip, app.ShortcutPasteImage), func() {
-				a.pasteFromClipboard(c)
-			})
-		})
 	})
 }
 

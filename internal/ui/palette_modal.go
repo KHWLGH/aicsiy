@@ -47,7 +47,7 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 			Absolute().Fill().
 			AlignItems(myui.Center).
 			Padding(min(float32(88), max(winH*0.10, 24)), 16, 24, 16).
-			Background(myui.RGBA(0, 0, 0, 0.42)).
+			Background(myui.RGBA(0, 0, 0, 0.16)).
 			Modal()
 
 		backdrop.Children(func() {

@@ -661,12 +661,12 @@ func TestViewerDeclutterTopBarAndBottomDock(t *testing.T) {
 		t.Fatalf("expected btn-rotate-ccw strictly left of btn-rotate-cw: ccw=%+v cw=%+v", ccwR, cwR)
 	}
 
-	// Narrow window (stageW < 520): btn-edit collapses cleanly to 28x28 icon-only circle.
+	// Narrow window (stageW < 520): btn-edit collapses cleanly to compact 36x43 icon-only flush tab.
 	tt.SetSize(480, 640)
 	tt.Frame()
 	narrowEdit, okNarrowEdit := tt.Find(tr.Edit)
-	if !okNarrowEdit || math.Abs(float64(narrowEdit.W-30)) > 1.0 || narrowEdit.H < 40 {
-		t.Fatalf("expected btn-edit flush tab to collapse to compact 30x43 icon-only at stageW=480, ok=%v rect=%+v", okNarrowEdit, narrowEdit)
+	if !okNarrowEdit || math.Abs(float64(narrowEdit.W-36)) > 1.0 || narrowEdit.H < 40 {
+		t.Fatalf("expected btn-edit flush tab to collapse to compact 36x43 icon-only at stageW=480, ok=%v rect=%+v", okNarrowEdit, narrowEdit)
 	}
 	tt.SetSize(1280, 800)
 	tt.Frame()

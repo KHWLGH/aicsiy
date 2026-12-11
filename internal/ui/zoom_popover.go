@@ -274,14 +274,23 @@ func (a *AppUI) buildZoomCluster(
 	pctMinW := float32(48)
 	pctH := float32(26)
 	pctFont := float32(11.5)
-	if !compact {
+	if anchorID != "inspect" {
+		winW, _ := c.Size()
+		pctH = topBarBtnSize
+		pctFont = 12
+		pctMinW = 52
+		if winW < 780 {
+			pctH = 28
+			pctMinW = 46
+		}
+	} else if !compact {
 		pctMinW = 52
 		pctH = 26
 		pctFont = 11.5
 	}
 
 	zoomLbl := fmt.Sprintf("%d%%", pct)
-	pctBtn := myui.Box(c.Key("zoom-pct-" + anchorID)).
+	pctBtn := myui.Box(c.Key("zoom-pct-"+anchorID)).
 		MinWidth(pctMinW).Height(pctH).Padding(0, 8).Radius(RadiusControl).Center().Shrink(0).
 		Cursor(myui.CursorResizeEW).
 		Tooltip(tr.ZoomFineHeading).
@@ -400,7 +409,7 @@ func (a *AppUI) buildZoomCluster(
 				(pr.fitWidth && st.Viewport.FitWidthMode) ||
 				(!pr.fit && !pr.fitWidth && !isFit && !st.Viewport.FitWidthMode && curPct == int(math.Round(float64(pr.scale)*100)))
 
-			row := myui.Row(c.Key("zf-pre-" + pr.key)).
+			row := myui.Row(c.Key("zf-pre-"+pr.key)).
 				FillWidth().Height(26).Padding(0, 8).Gap(6).
 				AlignItems(myui.Center).Radius(RadiusControl).
 				Cursor(myui.CursorPointer).

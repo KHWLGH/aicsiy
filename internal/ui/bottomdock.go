@@ -129,69 +129,78 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 			}
 		}
 
-		bar := myui.Row(c.Key("bottom-nav-pill")).
-			FillWidth().Height(bottomBarHeight).Padding(0, 14).Gap(12).
-			AlignItems(myui.Center)
+		bar := myui.Box(c.Key("bottom-nav-pill")).
+			FillWidth().Height(bottomBarHeight)
 		if alpha >= 0.01 {
 			a.styleDockedChromeBar(bar, true, false)
 		}
 
 		bar.Children(func() {
-			// Left: crisp minimal dimensions + subtle format badge (zero "·" concatenation or file-size clutter)
-			myui.Row(c).Grow(1).Basis(0).MinWidth(0).Gap(7).AlignItems(myui.Center).Children(func() {
-				if asset != nil && stageW >= 540 {
-					w, h := asset.SourceDimensions()
-					if w > 0 && h > 0 {
-						myui.Text(c, fmt.Sprintf("%d × %d", w, h)).
-							FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).
-							NoWrap().Shrink(0)
-						if stageW >= 680 && asset.Format != "" {
-							myui.Box(c).Padding(1, 5).Radius(4).Background(ColorControlFillBg).Shrink(0).Children(func() {
-								myui.Text(c, string(asset.Format)).
-									FontSize(9.5).FontWeight(600).Font(FontMono).TextColor(ColorTextSecondary).NoWrap()
-							})
+			// Edge row for left metadata & right zoom/view controls
+			myui.Row(c.Key("bottom-nav-edges")).
+				Fill().Padding(0, 14).Gap(12).AlignItems(myui.Center).
+				Children(func() {
+					// Left: crisp minimal dimensions + subtle format badge (zero "·" concatenation)
+					myui.Row(c).Grow(1).MinWidth(0).Gap(7).AlignItems(myui.Center).Children(func() {
+						if asset != nil && stageW >= 580 {
+							w, h := asset.SourceDimensions()
+							if w > 0 && h > 0 {
+								myui.Text(c, fmt.Sprintf("%d × %d", w, h)).
+									FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).
+									NoWrap().Shrink(0)
+								if stageW >= 700 && asset.Format != "" {
+									myui.Box(c).Padding(1, 5).Radius(4).Background(ColorControlFillBg).Shrink(0).Children(func() {
+										myui.Text(c, string(asset.Format)).
+											FontSize(9.5).FontWeight(600).Font(FontMono).TextColor(ColorTextSecondary).NoWrap()
+									})
+								}
+							}
 						}
-					}
-				}
-			})
+					})
 
-			// Center: calm navigation & orientation cluster (no choppy fences)
-			myui.Row(c).Gap(2).AlignItems(myui.Center).Shrink(0).Children(func() {
-				if canNav {
-					if pillIconBtn(c, "nav-prev", IconChevronLeft, iconSize, false, false, a.tipSC(tr.PrevImageTip, app.ShortcutPrevImage)).Clicked() {
-						st.PrevImage()
-					}
-					if pillIconBtn(c, "nav-next", IconChevronRight, iconSize, false, false, a.tipSC(tr.NextImageTip, app.ShortcutNextImage)).Clicked() {
-						st.NextImage()
-					}
-					myui.Box(c).Width(10).Shrink(0)
-				}
-				if pillIconBtn(c, "btn-rotate-ccw", IconRotateCCW, iconSize, false, false, a.tipSC(tr.RotateCCWTip, app.ShortcutRotateCCW)).Clicked() {
-					a.rotateCCW()
-				}
-				if pillIconBtn(c, "btn-rotate-cw", IconRotate, iconSize, false, false, a.tipSC(tr.RotateCWTip, app.ShortcutRotateCW)).Clicked() {
-					a.rotateCW()
-				}
-				if a.buildAnimOrPageInlineControls(c, stageW, asset, iconSize) {
-					dockHovered = true
-				}
-			})
+					// Right: clean bare zoom slider + percentage + filmstrip & pure canvas
+					myui.Row(c).Justify(myui.End).Gap(4).AlignItems(myui.Center).Shrink(0).Children(func() {
+						a.buildInlineZoomBar(c, stageW, stageH, imgW, imgH, insets)
+						myui.Box(c).Width(6).Shrink(0)
+						if canNav {
+							if pillIconBtn(c, "toggle-filmstrip", IconFilmstrip, iconSize, st.Settings.ShowFilmstrip, false, a.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip)).Clicked() {
+								st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
+								st.Settings.FilmstripCustomized = true
+								st.PersistSettings()
+							}
+						}
+						if pillIconBtn(c, "btn-pure-canvas", IconFullscreen, iconSize, false, false, a.tipSC(tr.OpenViewPureCanvas, app.ShortcutPureCanvas)).Clicked() {
+							st.PureCanvas = true
+						}
+					})
+				})
 
-			// Right: clean bare zoom slider + percentage + filmstrip & pure canvas
-			myui.Row(c).Grow(1).Basis(0).MinWidth(0).Justify(myui.End).Gap(4).AlignItems(myui.Center).Children(func() {
-				a.buildInlineZoomBar(c, stageW, stageH, imgW, imgH, insets)
-				myui.Box(c).Width(6).Shrink(0)
-				if canNav {
-					if pillIconBtn(c, "toggle-filmstrip", IconFilmstrip, iconSize, st.Settings.ShowFilmstrip, false, a.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip)).Clicked() {
-						st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
-						st.Settings.FilmstripCustomized = true
-						st.PersistSettings()
-					}
-				}
-				if pillIconBtn(c, "btn-pure-canvas", IconFullscreen, iconSize, false, false, a.tipSC(tr.OpenViewPureCanvas, app.ShortcutPureCanvas)).Clicked() {
-					st.PureCanvas = true
-				}
-			})
+			// Mathematically centered (stageW / 2) navigation & orientation cluster aligned dead-center under filmstrip
+			myui.Row(c.Key("bottom-nav-center")).
+				Absolute().Top(0).Bottom(0).Left(0).Right(0).
+				Justify(myui.Center).AlignItems(myui.Center).PassThrough().
+				Children(func() {
+					myui.Row(c).Gap(2).AlignItems(myui.Center).Shrink(0).Children(func() {
+						if canNav {
+							if pillIconBtn(c, "nav-prev", IconChevronLeft, iconSize, false, false, a.tipSC(tr.PrevImageTip, app.ShortcutPrevImage)).Clicked() {
+								st.PrevImage()
+							}
+							if pillIconBtn(c, "nav-next", IconChevronRight, iconSize, false, false, a.tipSC(tr.NextImageTip, app.ShortcutNextImage)).Clicked() {
+								st.NextImage()
+							}
+							myui.Box(c).Width(10).Shrink(0)
+						}
+						if pillIconBtn(c, "btn-rotate-ccw", IconRotateCCW, iconSize, false, false, a.tipSC(tr.RotateCCWTip, app.ShortcutRotateCCW)).Clicked() {
+							a.rotateCCW()
+						}
+						if pillIconBtn(c, "btn-rotate-cw", IconRotate, iconSize, false, false, a.tipSC(tr.RotateCWTip, app.ShortcutRotateCW)).Clicked() {
+							a.rotateCW()
+						}
+						if a.buildAnimOrPageInlineControls(c, stageW, asset, iconSize) {
+							dockHovered = true
+						}
+					})
+				})
 		})
 	})
 

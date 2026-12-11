@@ -1,0 +1,242 @@
+package ui
+
+import (
+	"image"
+	"image/color"
+	"math/rand/v2"
+	"sync"
+
+	"github.com/egoist/mygo/plugins/glass"
+	myui "github.com/egoist/mygo/ui"
+)
+
+// acrylicMaterial implements genuine Windows 11 Fluent 2 Acrylic (WinUI AcrylicBrush)
+// in a single GPU shader pass (fluentAcrylicShaderSrc):
+//
+//  1. Hardware Gaussian-blurred backdrop (BackdropBlur)
+//  2. Saturation boost to counteract Gaussian color averaging
+//  3. WinUI Exclusion lift (softens darkroom shadows & pure-white highlights)
+//  4. Authentic W3C Luminosity blend (SetLum preserving backdrop hue & chroma while pinning luminance)
+//  5. Low-opacity Surface Tint + subtle vertical ambient catchlight sheen
+//  6. Crisp 1:1 physical-pixel monochrome micro-grain noise
+//  7. Fluent 2 directional 1px specular catchlight bevel rim (floating overlays)
+//  8. Halo-free alpha separation over Windows 11 Mica / macOS Vibrancy
+//
+// When Reduce Transparency is enabled, it falls back cleanly to Fluent's opaque FallbackColor.
+// When running without GPU shaders (software fallback or Frame-1 pre-DXBC warmup in precompiled
+// builds), it falls back to glass.Blur + tint + tiled grain so nothing ever flashes blank.
+type acrylicMaterial struct {
+	app         *AppUI
+	Blur        float32    // Gaussian blur standard deviation in DIPs
+	Tint        myui.Color // Surface tint color
+	LumTarget   float32    // Target luminance for W3C Luminosity blend [0..1]
+	LumOpacity  float32    // W3C Luminosity blend weight (TintLuminosityOpacity)
+	TintOpacity float32    // Surface tint opacity (TintOpacity)
+	SatBoost    float32    // Backdrop saturation multiplier before Luminosity blend
+	Exclusion   float32    // WinUI Exclusion lift
+	NoiseAmt    float32    // 1:1 physical-pixel monochrome grain amplitude
+	SheenAmt    float32    // Vertical overhead ambient frosted sheen
+	RimMode     float32    // 0=none (docked chrome), 1=normal, 2=high-contrast, 3=accent
+	HasOSMat    float32    // 1 when BgMica + OS vibrancy is active (and not Pure Canvas)
+	RootVeil    float32    // Translucent root veil alpha in BgMica
+	MicaAlpha   float32    // Translucent surface alpha over bare OS Mica margins
+	Accent      myui.Color // Accent rim color when RimMode == 3
+	ForceShader bool       // Test-only: force Kage CPU shader execution under ui.Tester
+}
+
+// PaintMaterial paints genuine Fluent Acrylic over box, rounded by radii.
+func (m acrylicMaterial) PaintMaterial(p *myui.Painter, box myui.Rect, radii [4]float32) {
+	if box.W <= 0 || box.H <= 0 {
+		return
+	}
+	radius := max(radii[0], radii[1], radii[2], radii[3])
+	if p.Preferences().ReduceTransparency {
+		c := m.Tint
+		c.A = 255
+		p.FillRadii(box, radii, c)
+		if m.RimMode > 0.5 {
+			p.Stroke(box, m.fallbackRimColor(), radius, 1)
+		}
+		return
+	}
+	if m.app != nil && (acrylicShaderReady(p) || (m.ForceShader && !precompiledAcrylicBuild)) {
+		m.app.drawFluentAcrylic(p, box, radius, m)
+		return
+	}
+	if m.app != nil && p.Accelerated() {
+		m.app.acrylicFallback.Store(true)
+	}
+	m.paintFallback(p, box, radii, radius)
+}
+
+func (m acrylicMaterial) fallbackRimColor() myui.Color {
+	switch {
+	case m.RimMode > 2.5:
+		return m.Accent
+	case m.RimMode > 1.5:
+		return myui.RGBA(255, 255, 255, 0.36)
+	default:
+		return myui.RGBA(255, 255, 255, 0.14)
+	}
+}
+
+// paintFallback paints an approximate blur+tint+grain acrylic when running on CPU
+// (headless software rasterizer / ui.Tester) or during the ~1ms before DXBC finishes loading on Frame 1.
+func (m acrylicMaterial) paintFallback(p *myui.Painter, box myui.Rect, radii [4]float32, radius float32) {
+	glass.Blur{Radius: m.Blur}.PaintMaterial(p, box, radii)
+	fillA := clamp32F(0.54+m.TintOpacity*0.46, 0.50, 0.92)
+	if m.RimMode > 0.5 {
+		// Floating overlays must preserve WCAG AA (>= 4.5:1) legibility even over pure white in fallback mode.
+		fillA = clamp32F(0.68+m.TintOpacity*0.28, 0.68, 0.94)
+	} else if m.HasOSMat > 0.5 {
+		fillA = clamp32F(m.MicaAlpha*0.84, 0.34, 0.86)
+	}
+	p.FillRadii(box, radii, myui.RGBA(m.Tint.R, m.Tint.G, m.Tint.B, fillA))
+	if m.SheenAmt > 0 {
+		p.FillGradient(box, myui.LinearGradient{
+			Angle: 180,
+			From:  myui.RGBA(255, 255, 255, m.SheenAmt*1.6),
+			To:    myui.Transparent,
+		}, radius)
+	}
+	if m.NoiseAmt > 0 {
+		paintAcrylicNoise(p, box, radius, m.NoiseAmt*0.65)
+	}
+	if m.RimMode > 0.5 {
+		p.Stroke(box, m.fallbackRimColor(), radius, 1)
+	}
+}
+
+// String describes the material, as the inspector shows it.
+func (m acrylicMaterial) String() string { return "fluent-acrylic" }
+
+const acrylicNoiseTile = 128 // device pixels (used only by CPU fallback)
+
+var getAcrylicNoiseBitmap = sync.OnceValue(func() *myui.Bitmap {
+	const n = acrylicNoiseTile
+	img := image.NewNRGBA(image.Rect(0, 0, n, n))
+	rng := rand.New(rand.NewPCG(0xAC21, 0x1C))
+	for y := 0; y < n; y++ {
+		for x := 0; x < n; x++ {
+			v := uint8(rng.IntN(256))
+			d := int(v) - 128
+			if d < 0 {
+				d = -d
+			}
+			col := uint8(255)
+			if v < 128 {
+				col = 0
+			}
+			img.SetNRGBA(x, y, color.NRGBA{R: col, G: col, B: col, A: uint8(min(255, d*2))})
+		}
+	}
+	return myui.NewBitmap(img)
+})
+
+func paintAcrylicNoise(p *myui.Painter, box myui.Rect, radius, alpha float32) {
+	bmp := getAcrylicNoiseBitmap()
+	if bmp == nil {
+		return
+	}
+	s := max(p.Scale(), 1)
+	tile := float32(acrylicNoiseTile) / s
+	opt := myui.ImageOptions{Tint: myui.RGBA(255, 255, 255, alpha)}
+	p.Clip(box, radius, func() {
+		for y := box.Y; y < box.Y+box.H; y += tile {
+			for x := box.X; x < box.X+box.W; x += tile {
+				p.ImageRegion(bmp, myui.Rect{}, myui.Rect{X: x, Y: y, W: tile, H: tile}, opt)
+			}
+		}
+	})
+}
+
+// acrylicKind selects one of the Fluent 2 dark-theme acrylic material tiers.
+type acrylicKind uint8
+
+const (
+	acrylicFlyout acrylicKind = iota // menus, popovers, command palette, toasts
+	acrylicHUD                       // floating transient HUD bars, filmstrip tray, zoom minimap
+	acrylicSheet                     // modal confirmation dialogs (Save, Rename, Delete, Open Choice)
+	acrylicChrome                    // docked bars & edge-docked side panes
+)
+
+// acrylic returns the Fluent 2 acrylic material for kind, modulated by the user's "磨砂浓度" (GlassTint)
+// setting and adapted cleanly across all 3 canvas styles (BgMica, BgAmbient, BgDarkroom).
+func (a *AppUI) acrylic(kind acrylicKind, hovered, accent bool) acrylicMaterial {
+	t := a.glassTintFactor()
+	useOSMat := a.hasOSMaterial && !a.pureCanvasOpaque
+	incContrast := a.effectiveIncreaseContrast()
+
+	m := acrylicMaterial{
+		app:    a,
+		Accent: ColorAccentCyan,
+	}
+	if useOSMat {
+		m.HasOSMat = 1.0
+		m.RootVeil = a.activeRootVeil()
+	}
+
+	switch kind {
+	case acrylicFlyout:
+		m.Blur = 24 + 6*t
+		m.Tint = myui.RGB(44, 44, 48)
+		m.LumTarget = 0.192
+		m.LumOpacity = clamp32F(0.66+0.28*t, 0.64, 0.94)
+		m.TintOpacity = clamp32F(0.08+0.56*t, 0.08, 0.68)
+		m.SatBoost = 1.44
+		m.Exclusion = 0.046
+		m.NoiseAmt = 0.028
+		m.SheenAmt = 0.024
+		m.MicaAlpha = clamp32F(0.60+0.28*t, 0.56, 0.90)
+		m.RimMode = 1.0
+	case acrylicHUD:
+		m.Blur = 22 + 6*t
+		m.Tint = myui.RGB(42, 42, 46)
+		m.LumTarget = 0.184
+		if hovered {
+			m.LumTarget = 0.205
+		}
+		m.LumOpacity = clamp32F(0.60+0.32*t, 0.58, 0.92)
+		m.TintOpacity = clamp32F(0.06+0.54*t, 0.06, 0.66)
+		m.SatBoost = 1.46
+		m.Exclusion = 0.044
+		m.NoiseAmt = 0.026
+		m.SheenAmt = 0.024
+		m.MicaAlpha = clamp32F(0.54+0.32*t, 0.50, 0.88)
+		m.RimMode = 1.0
+	case acrylicSheet:
+		m.Blur = 28 + 6*t
+		m.Tint = myui.RGB(38, 38, 42)
+		m.LumTarget = 0.172
+		m.LumOpacity = clamp32F(0.72+0.22*t, 0.70, 0.95)
+		m.TintOpacity = clamp32F(0.14+0.52*t, 0.14, 0.72)
+		m.SatBoost = 1.36
+		m.Exclusion = 0.040
+		m.NoiseAmt = 0.026
+		m.SheenAmt = 0.020
+		m.MicaAlpha = clamp32F(0.70+0.22*t, 0.66, 0.94)
+		m.RimMode = 1.0
+	case acrylicChrome:
+		m.Blur = 22 + 6*t
+		m.Tint = myui.RGB(34, 34, 38)
+		m.LumTarget = 0.146
+		m.LumOpacity = clamp32F(0.58+0.32*t, 0.56, 0.92)
+		m.TintOpacity = clamp32F(0.10+0.50*t, 0.10, 0.66)
+		m.SatBoost = 1.48
+		m.Exclusion = 0.032
+		m.NoiseAmt = 0.020
+		m.SheenAmt = 0.013
+		m.MicaAlpha = clamp32F(0.40+0.36*t, 0.36, 0.82)
+		m.RimMode = 0.0 // Docked bars use architectural 1px BorderWidth seams
+	}
+
+	if m.RimMode > 0.5 {
+		switch {
+		case accent:
+			m.RimMode = 3.0
+		case incContrast:
+			m.RimMode = 2.0
+		}
+	}
+	return m
+}
