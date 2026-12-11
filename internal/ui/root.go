@@ -977,6 +977,10 @@ func (a *AppUI) View(c *myui.Context) {
 			// immediately request one sharp repaint so the opened photo & chrome never stay in fallback!
 			ensureAcrylicShader()
 			editor.PrecompilePresentShader()
+			deadline := time.Now().Add(2 * time.Second)
+			for !acrylicShaderCompiled() && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
 			if (a.grader.ConsumeBilinearFallback() || a.acrylicFallback.Swap(false)) && st.Host != nil {
 				st.Host.Update(func() {})
 			}

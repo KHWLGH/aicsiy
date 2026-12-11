@@ -131,7 +131,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	var col vec3
 	var alpha float
 	if HasOSMat > 0.5 {
-		micaRGB := tintCol + vec3(sheen * 0.90)
+		micaRGB := tintCol + vec3(Exclusion * 0.45) + vec3(sheen * 1.05)
 		col = mix(micaRGB, inAppRGB, contentCov)
 		alpha = mix(MicaAlpha, 1.0, contentCov)
 	} else {
@@ -139,10 +139,11 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		alpha = 1.0
 	}
 
-	// 7. Crisp 1:1 physical-pixel monochrome frosted acrylic micro-grain.
+	// 7. Crisp 1:1 physical-pixel monochrome frosted acrylic micro-grain (compensated for Mica alpha).
 	if NoiseAmt > 0.0001 {
 		px := floor(pos * max(pixelScale(), 1.0))
-		col = col + vec3(acrylicNoise(px) * NoiseAmt)
+		noiseGain := 1.0 / max(alpha, 0.55)
+		col = col + vec3(acrylicNoise(px) * NoiseAmt * noiseGain)
 	}
 
 	// 8. Fluent 2 directional 1px specular catchlight bevel rim (floating overlays).
@@ -181,7 +182,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		topLight := clamp(-nrm.y, 0.0, 1.0)
 		botShade := clamp(nrm.y, 0.0, 1.0)
 		rimCol := vec3(1.0, 1.0, 1.0)
-		rimA := mix(0.105, 0.20, topLight) * (1.0 - 0.32 * botShade)
+		rimA := mix(0.135, 0.26, topLight) * (1.0 - 0.30 * botShade)
 		if RimMode > 2.5 {
 			rimCol = vec3(AccentR, AccentG, AccentB)
 			rimA = mix(0.55, 0.80, topLight)
@@ -258,6 +259,11 @@ func ensureAcrylicShader() {
 }
 
 const precompiledAcrylicBuild = false
+
+func acrylicShaderCompiled() bool {
+	ensureAcrylicShader()
+	return fluentAcrylicShader != nil
+}
 
 func acrylicShaderReady(p *myui.Painter) bool {
 	return p != nil && p.Accelerated()

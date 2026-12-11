@@ -62,12 +62,13 @@ func ensureAcrylicShader() {
 
 const precompiledAcrylicBuild = true
 
-func acrylicShaderReady(p *myui.Painter) bool {
-	if p == nil || !p.Accelerated() {
-		return false
-	}
+func acrylicShaderCompiled() bool {
 	ensureAcrylicShader()
 	return acrylicPreShader != nil && acrylicPreShader.Compiled()
+}
+
+func acrylicShaderReady(p *myui.Painter) bool {
+	return p != nil && p.Accelerated() && acrylicShaderCompiled()
 }
 
 func (s *StageState) drawAlphaGrid(p *myui.Painter, dst myui.Rect, cellSize, lightVal float32) {

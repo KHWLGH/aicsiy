@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"math/rand/v2"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
 	myui "github.com/egoist/mygo/ui"
@@ -65,6 +66,7 @@ func (m acrylicMaterial) PaintMaterial(p *myui.Painter, box myui.Rect, radii [4]
 	}
 	if m.app != nil && p.Accelerated() {
 		m.app.acrylicFallback.Store(true)
+		p.After(16 * time.Millisecond)
 	}
 	m.paintFallback(p, box, radii, radius)
 }
@@ -178,55 +180,55 @@ func (a *AppUI) acrylic(kind acrylicKind, hovered, accent bool) acrylicMaterial 
 
 	switch kind {
 	case acrylicFlyout:
-		m.Blur = 24 + 6*t
+		m.Blur = 28 + 8*t
 		m.Tint = myui.RGB(44, 44, 48)
-		m.LumTarget = 0.192
-		m.LumOpacity = clamp32F(0.66+0.28*t, 0.64, 0.94)
-		m.TintOpacity = clamp32F(0.08+0.56*t, 0.08, 0.68)
-		m.SatBoost = 1.44
-		m.Exclusion = 0.046
-		m.NoiseAmt = 0.028
-		m.SheenAmt = 0.024
-		m.MicaAlpha = clamp32F(0.60+0.28*t, 0.56, 0.90)
+		m.LumTarget = 0.205
+		m.LumOpacity = clamp32F(0.64+0.29*t, 0.62, 0.94)
+		m.TintOpacity = clamp32F(0.06+0.52*t, 0.06, 0.66)
+		m.SatBoost = 1.60
+		m.Exclusion = 0.056
+		m.NoiseAmt = 0.038
+		m.SheenAmt = 0.034
+		m.MicaAlpha = clamp32F(0.52+0.34*t, 0.48, 0.88)
 		m.RimMode = 1.0
 	case acrylicHUD:
-		m.Blur = 22 + 6*t
+		m.Blur = 26 + 8*t
 		m.Tint = myui.RGB(42, 42, 46)
-		m.LumTarget = 0.184
+		m.LumTarget = 0.198
 		if hovered {
-			m.LumTarget = 0.205
+			m.LumTarget = 0.220
 		}
-		m.LumOpacity = clamp32F(0.60+0.32*t, 0.58, 0.92)
-		m.TintOpacity = clamp32F(0.06+0.54*t, 0.06, 0.66)
-		m.SatBoost = 1.46
-		m.Exclusion = 0.044
-		m.NoiseAmt = 0.026
-		m.SheenAmt = 0.024
-		m.MicaAlpha = clamp32F(0.54+0.32*t, 0.50, 0.88)
+		m.LumOpacity = clamp32F(0.56+0.34*t, 0.54, 0.92)
+		m.TintOpacity = clamp32F(0.05+0.50*t, 0.05, 0.64)
+		m.SatBoost = 1.64
+		m.Exclusion = 0.054
+		m.NoiseAmt = 0.036
+		m.SheenAmt = 0.034
+		m.MicaAlpha = clamp32F(0.46+0.36*t, 0.42, 0.86)
 		m.RimMode = 1.0
 	case acrylicSheet:
-		m.Blur = 28 + 6*t
+		m.Blur = 32 + 8*t
 		m.Tint = myui.RGB(38, 38, 42)
-		m.LumTarget = 0.172
-		m.LumOpacity = clamp32F(0.72+0.22*t, 0.70, 0.95)
-		m.TintOpacity = clamp32F(0.14+0.52*t, 0.14, 0.72)
-		m.SatBoost = 1.36
-		m.Exclusion = 0.040
-		m.NoiseAmt = 0.026
-		m.SheenAmt = 0.020
-		m.MicaAlpha = clamp32F(0.70+0.22*t, 0.66, 0.94)
+		m.LumTarget = 0.188
+		m.LumOpacity = clamp32F(0.68+0.25*t, 0.66, 0.95)
+		m.TintOpacity = clamp32F(0.10+0.52*t, 0.10, 0.70)
+		m.SatBoost = 1.50
+		m.Exclusion = 0.050
+		m.NoiseAmt = 0.034
+		m.SheenAmt = 0.028
+		m.MicaAlpha = clamp32F(0.62+0.28*t, 0.58, 0.92)
 		m.RimMode = 1.0
 	case acrylicChrome:
-		m.Blur = 22 + 6*t
-		m.Tint = myui.RGB(34, 34, 38)
-		m.LumTarget = 0.146
-		m.LumOpacity = clamp32F(0.58+0.32*t, 0.56, 0.92)
-		m.TintOpacity = clamp32F(0.10+0.50*t, 0.10, 0.66)
-		m.SatBoost = 1.48
-		m.Exclusion = 0.032
-		m.NoiseAmt = 0.020
-		m.SheenAmt = 0.013
-		m.MicaAlpha = clamp32F(0.40+0.36*t, 0.36, 0.82)
+		m.Blur = 26 + 8*t
+		m.Tint = myui.RGB(36, 36, 40)
+		m.LumTarget = 0.164
+		m.LumOpacity = clamp32F(0.52+0.36*t, 0.50, 0.90)
+		m.TintOpacity = clamp32F(0.06+0.50*t, 0.06, 0.64)
+		m.SatBoost = 1.62
+		m.Exclusion = 0.046
+		m.NoiseAmt = 0.030
+		m.SheenAmt = 0.022
+		m.MicaAlpha = clamp32F(0.34+0.38*t, 0.30, 0.80)
 		m.RimMode = 0.0 // Docked bars use architectural 1px BorderWidth seams
 	}
 
