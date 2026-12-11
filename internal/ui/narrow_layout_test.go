@@ -18,6 +18,7 @@ import (
 )
 
 func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
+	t.Setenv("AICSIY_LOOK", "windows")
 	dir := t.TempDir()
 	paths := make([]string, 28)
 	for i := range paths {

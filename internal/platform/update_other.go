@@ -4,11 +4,34 @@ package platform
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 )
 
 func httpGetUpdate(ctx context.Context, endpoint, userAgent, accept string, maxBytes int64) (int, []byte, error) {
+	if endpoint == "" || strings.ContainsAny(endpoint, "\r\n\x00 \t") {
+		return 0, nil, fmt.Errorf("invalid URL %q", endpoint)
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return 0, nil, err
+	}
+	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return 0, nil, fmt.Errorf("unsupported URL scheme in %q", endpoint)
+	}
+	if u.User != nil || u.Hostname() == "" {
+		return 0, nil, fmt.Errorf("invalid URL authority in %q", endpoint)
+	}
+	if portStr := u.Port(); portStr != "" {
+		if p, perr := strconv.Atoi(portStr); perr != nil || p < 1 || p > 65535 {
+			return 0, nil, fmt.Errorf("invalid port in %q", endpoint)
+		}
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return 0, nil, err

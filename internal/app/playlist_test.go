@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"aicsiy/internal/editor"
+	"aicsiy/internal/platform"
 )
 
 func TestNaturalLess(t *testing.T) {
@@ -233,9 +234,23 @@ func TestOpenPathsFastAsyncHydration(t *testing.T) {
 
 func TestPlaylistLogicalSortOpenListExpandAndFilterCache(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		// Windows Explorer Pinyin collation: 安徽 (A) < 北京 (B) < 上海 (S)
-		if !NaturalLess("安徽.png", "北京.png") || !NaturalLess("北京.png", "上海.png") {
-			t.Fatalf("expected Windows Explorer Pinyin sort order 安徽 < 北京 < 上海")
+		// NaturalLess must match Windows Explorer's StrCmpLogicalW under the active OS locale
+		// (Pinyin order on zh-CN locales, locale-native collation on en-US runners).
+		for _, pair := range [][2]string{
+			{"img2.png", "img10.png"},
+			{"安徽.png", "北京.png"},
+			{"北京.png", "上海.png"},
+		} {
+			cmp, ok := platform.CompareLogicalNames(pair[0], pair[1])
+			if !ok {
+				t.Fatalf("CompareLogicalNames unavailable on Windows")
+			}
+			if got, want := NaturalLess(pair[0], pair[1]), cmp < 0; got != want {
+				t.Fatalf("NaturalLess(%q, %q) = %v, want %v (StrCmpLogicalW=%d)", pair[0], pair[1], got, want, cmp)
+			}
+		}
+		if !NaturalLess("img2.png", "img10.png") {
+			t.Fatalf("expected natural numeric sort order img2.png < img10.png")
 		}
 	}
 

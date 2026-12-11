@@ -161,6 +161,7 @@ func waitReady(t testing.TB, st *app.State) {
 }
 
 func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T) {
+	t.Setenv("AICSIY_LOOK", "windows")
 	dir := t.TempDir()
 	img1 := filepath.Join(dir, "01_moon.png")
 	img2 := filepath.Join(dir, "02_stars.png")
@@ -513,7 +514,7 @@ func TestDarkAcrylicDefaultPasteClipboardAndSettingsCenter(t *testing.T) {
 	tt.Frame()
 
 	// Open Settings Center (defaults to General), switch to Appearance and verify removed legacy styles are GONE & all 3 HIG canvas forms are present
-	if err := tt.Click("设置 (Ctrl+,)"); err != nil {
+	if err := tt.Click(uiApp.tipSC(uiApp.tr().SettingsTip, app.ShortcutSettings)); err != nil {
 		t.Fatalf("Click top-right Settings gear failed: %v", err)
 	}
 	tt.Frame()
@@ -1800,7 +1801,7 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 		t.Fatalf("expected Ctrl+N to spawn 1 new window, got %d", host.spawnedWindows)
 	}
 
-	if err := tt.Click("新建窗口 (Ctrl+N)"); err != nil {
+	if err := tt.Click(uiApp.tipSC(uiApp.tr().NewWindowTip, app.ShortcutNewWindow)); err != nil {
 		t.Fatalf("Click Welcome New Window icon button failed: %v", err)
 	}
 	tt.Frame()

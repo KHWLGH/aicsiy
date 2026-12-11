@@ -310,7 +310,7 @@ func cancelAndDrainOverlapped(h syscall.Handle, ov *syscall.Overlapped) {
 }
 
 func trySendToPipe(pipeName string, raw []byte, retryTransient bool) (delivered bool, notFound bool) {
-	return trySendToPipeTimeout(pipeName, raw, retryTransient, 800*time.Millisecond)
+	return trySendToPipeTimeout(pipeName, raw, retryTransient, 1500*time.Millisecond)
 }
 
 func trySendToPipeTimeout(pipeName string, raw []byte, retryTransient bool, timeout time.Duration) (delivered bool, notFound bool) {
@@ -330,21 +330,44 @@ func trySendToPipeTimeout(pipeName string, raw []byte, retryTransient bool, time
 		errorMoreData      = syscall.Errno(234)
 		waitObject0        = 0
 	)
-	var h syscall.Handle
-	attempts := 1
-	if retryTransient {
-		attempts = 4
+	if timeout <= 0 {
+		timeout = 1500 * time.Millisecond
 	}
-	for i := 0; i < attempts; i++ {
+	deadline := time.Now().Add(timeout)
+	remainingMs := func() uint32 {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return 0
+		}
+		ms := rem.Milliseconds()
+		if ms < 1 {
+			return 1
+		}
+		return uint32(ms)
+	}
+
+	var h syscall.Handle
+	notFoundRetries := 0
+	for {
 		h, err = syscall.CreateFile(namePtr, genericRW, 0, nil, syscall.OPEN_EXISTING, fileFlagOverlapped, 0)
 		if err == nil {
 			break
 		}
-		if err == errPipeBusy && procWaitNamedPipeW.Find() == nil {
-			_, _, _ = procWaitNamedPipeW.Call(uintptr(unsafe.Pointer(namePtr)), 80)
+		rem := remainingMs()
+		if rem == 0 {
+			break
+		}
+		if err == errPipeBusy {
+			waitMs := min(rem, uint32(150))
+			if procWaitNamedPipeW.Find() == nil {
+				_, _, _ = procWaitNamedPipeW.Call(uintptr(unsafe.Pointer(namePtr)), uintptr(waitMs))
+			} else {
+				time.Sleep(time.Duration(min(waitMs, uint32(25))) * time.Millisecond)
+			}
 			continue
 		}
-		if err == errFileNotFound && i+1 < attempts {
+		if err == errFileNotFound && retryTransient && notFoundRetries < 3 {
+			notFoundRetries++
 			time.Sleep(25 * time.Millisecond)
 			continue
 		}
@@ -360,22 +383,6 @@ func trySendToPipeTimeout(pipeName string, raw []byte, retryTransient bool, time
 		return false, false
 	}
 	defer syscall.CloseHandle(syscall.Handle(ioEv))
-
-	if timeout <= 0 {
-		timeout = 800 * time.Millisecond
-	}
-	deadline := time.Now().Add(timeout)
-	remainingMs := func() uint32 {
-		rem := time.Until(deadline)
-		if rem <= 0 {
-			return 0
-		}
-		ms := rem.Milliseconds()
-		if ms < 1 {
-			return 1
-		}
-		return uint32(ms)
-	}
 
 	// Guard IPC write+ACK with bounded overlapped I/O on the calling goroutine so CloseHandle
 	// can never race with an in-flight I/O or orphan a blocked goroutine.

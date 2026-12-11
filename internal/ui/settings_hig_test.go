@@ -95,8 +95,9 @@ func TestSettingsHIGConcentricRadiiAndNeutralTokens(t *testing.T) {
 	}
 
 	// Verify rendered Settings section label pixels are achromatic neutral grayscale (no blue cast).
+	// Use English so headless Linux hosts without CJK fonts installed still render readable glyphs.
 	st := app.NewState(&fakeHost{})
-	st.Lang = i18n.LangZH
+	st.Lang = i18n.LangEN
 	st.BgStyle = app.BgDarkroom
 	st.SettingsOpen = true
 	st.SettingsCat = app.SettingsGeneral

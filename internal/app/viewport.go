@@ -131,10 +131,10 @@ func (v *Viewport) FitWidth(stageW, stageH, imgW, imgH float32, insets SafeInset
 	v.Scale = s
 	v.OffsetX = 0
 	dispH := eh * s
-	_, cy := v.AnchorCenter(stageW, stageH, imgW, imgH, insets)
 	if dispH > safe.H {
-		// Align top edge cleanly to safe.Y so long screenshots / webtoons begin at the very top!
-		v.OffsetY = safe.Y + dispH*0.5 - cy
+		// Align top edge cleanly to safe.Y so long screenshots / webtoons begin at the very top
+		// using the exact same expression as ClampPan to avoid cross-arch FMA 1-ULP drift.
+		v.OffsetY = (dispH - safe.H) * 0.5
 	} else {
 		v.OffsetY = 0
 	}

@@ -51,6 +51,7 @@ func pixelRGBADiff(a, b color.NRGBA) int {
 // across the 1px hairline separator, aligns InspectorTitle cleanly beside win-ctrl-pill without
 // overlap, and renders borderless grouped Inspector surfaces cleanly.
 func TestSeamlessSidebarAndGroupedInspectorLayout(t *testing.T) {
+	t.Setenv("AICSIY_LOOK", "windows")
 	dir := t.TempDir()
 	imgPath := filepath.Join(dir, "amber_ambient_sample.png")
 	writeTestPNG(t, imgPath, 900, 600, color.RGBA{R: 215, G: 110, B: 38, A: 255})
@@ -121,6 +122,7 @@ func TestSeamlessSidebarAndGroupedInspectorLayout(t *testing.T) {
 // geometry and interactive hit-testing across closed, Inspector, and Quick Edit states while
 // cleanly dissolving its outer Liquid Glass capsule inside the seamless frosted sidebar header (no Glass-on-Glass).
 func TestWindowControlsSeamlessSidebarDissolve(t *testing.T) {
+	t.Setenv("AICSIY_LOOK", "windows")
 	dir := t.TempDir()
 	imgPath := filepath.Join(dir, "sample.png")
 	writeTestPNG(t, imgPath, 800, 500, color.RGBA{R: 35, G: 75, B: 115, A: 255})
@@ -219,6 +221,7 @@ func TestWindowControlsSeamlessSidebarDissolve(t *testing.T) {
 // centerline alignment with window controls, symmetric 12 DIP outer window margins, and clean
 // inter-capsule spacing across Welcome, Inspect, and Quick Edit modes.
 func TestTopBarCapsuleHarmonizationAndAlignment(t *testing.T) {
+	t.Setenv("AICSIY_LOOK", "windows")
 	dir := t.TempDir()
 	imgPath := filepath.Join(dir, "01_harmonized_top_bar.png")
 	writeTestPNG(t, imgPath, 1000, 700, color.RGBA{R: 50, G: 90, B: 135, A: 255})
