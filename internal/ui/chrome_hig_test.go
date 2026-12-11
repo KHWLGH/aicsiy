@@ -87,8 +87,8 @@ func TestSeamlessSidebarAndGroupedInspectorLayout(t *testing.T) {
 	if histHdr.Y < topBarHeight || histHdr.Y > 74 {
 		t.Fatalf("expected histogram heading directly below %.0fpx unified top bar, got %+v", topBarHeight, histHdr)
 	}
-	if ctrlRightMargin := float32(winW) - (closeBtn.X + closeBtn.W); math.Abs(float64(ctrlRightMargin-8)) > 1.0 {
-		t.Fatalf("expected inline window controls right margin ~8.0 inside unified top bar, got %.2f", ctrlRightMargin)
+	if ctrlRightMargin := float32(winW) - (closeBtn.X + closeBtn.W); math.Abs(float64(ctrlRightMargin)) > 1.0 {
+		t.Fatalf("expected flush Windows 11 caption strip right margin 0.0, got %.2f", ctrlRightMargin)
 	}
 
 	// 2. Full-height translucent sidebar extends to right/bottom window edges while letting
@@ -112,8 +112,8 @@ func TestSeamlessSidebarAndGroupedInspectorLayout(t *testing.T) {
 	if !okAdj {
 		t.Fatalf("missing Quick Edit Adjust tab")
 	}
-	if adjTab.Y < topBarHeight-1 || adjTab.Y > topBarHeight+8 {
-		t.Fatalf("expected Quick Edit tabs flush below %.0fpx unified top bar, got %+v", topBarHeight, adjTab)
+	if adjTab.Y < topBarHeight || adjTab.Y > topBarHeight+20 {
+		t.Fatalf("expected Quick Edit segmented tabs cleanly below %.0fpx unified top bar, got %+v", topBarHeight, adjTab)
 	}
 }
 
@@ -177,10 +177,10 @@ func TestWindowControlsSeamlessSidebarDissolve(t *testing.T) {
 			minClosed, maxClosed, clsClosed, minEdit, maxEdit, clsEdit)
 	}
 
-	// 2. Verify win-ctrl-inline sits inside the unified 44px top bar consistently across Fit, Sidebar open,
-	//    Quick Edit, and Zoomed 300% (zero shifting, zero popping borders).
-	if maxClosed.Y < 4 || maxClosed.Y+maxClosed.H > topBarHeight-4 {
-		t.Fatalf("expected window controls centered vertically inside %.0fpx unified top bar, got %+v", topBarHeight, maxClosed)
+	// 2. Verify authentic flush Windows 11 caption strip fills top-right of 44px bar consistently
+	//    across Fit, Sidebar open, Quick Edit, and Zoomed 300% (zero shifting, zero popping borders).
+	if maxClosed.Y < 0 || maxClosed.Y+maxClosed.H > topBarHeight {
+		t.Fatalf("expected flush Windows 11 window controls inside %.0fpx unified top bar, got %+v", topBarHeight, maxClosed)
 	}
 	_ = imgClosed
 	_ = imgOpen
@@ -257,8 +257,8 @@ func TestTopBarCapsuleHarmonizationAndAlignment(t *testing.T) {
 		t.Fatal("missing win-btn-close")
 	}
 	assertCenterline("welcome win-btn-close", winClose)
-	if math.Abs(float64((float32(winW)-(winClose.X+winClose.W))-8)) > 1.0 {
-		t.Fatalf("inline window controls right margin expected ~8.0, got %.2f", float32(winW)-(winClose.X+winClose.W))
+	if math.Abs(float64(float32(winW)-(winClose.X+winClose.W))) > 1.0 {
+		t.Fatalf("flush Windows 11 caption controls right margin expected 0.0, got %.2f", float32(winW)-(winClose.X+winClose.W))
 	}
 	settingsW, ok := tt.Find(uiApp.tipSC(tr.SettingsTip, app.ShortcutSettings))
 	if !ok {

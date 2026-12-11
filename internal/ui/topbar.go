@@ -51,7 +51,7 @@ func (a *AppUI) buildUnifiedTopBar(c *myui.Context, winW, stageW, imgW, imgH flo
 	}
 	barHovered := bar.Hovered()
 
-	inlineTabs := editing && winW < 720
+	inlineTabs := editing && winW < 820
 
 	bar.Children(func() {
 		// Base full-width flex row for left/right controls & drag strip
@@ -67,9 +67,9 @@ func (a *AppUI) buildUnifiedTopBar(c *myui.Context, winW, stageW, imgW, imgH flo
 					a.buildTopBarStudioRow(c, winW, stageW, imgW, imgH, insets, inlineTabs, tr)
 				}
 
-				// Unified trailing platform window controls (omitted on macOS where traffic lights live on left)
+				// Authentic Windows 11 flush caption strip (no divider fence before Minimize; omitted on macOS)
 				if a.showsCustomWindowControls(c) {
-					pillDivider(c, 4)
+					myui.Box(c).Width(4).Shrink(0)
 					a.buildInlineWindowControls(c)
 				}
 			})
@@ -268,8 +268,10 @@ func (a *AppUI) buildWorkspaceModeTabs(c *myui.Context, winW float32, inline boo
 					}
 				})
 				if active {
-					// Flush 2px underline indicator matching the right sidebar's [Adjust | Crop | Annotate] tabs
-					myui.Box(c).Absolute().Bottom(0).Left(5).Right(5).Height(2).Radius(1).Background(ColorAccentCyan)
+					// Signature Windows 11 Fluent 2 short centered 18×3px rounded accent pill indicator
+					myui.Row(c).Absolute().Bottom(2).Left(0).Right(0).Justify(myui.Center).PassThrough().Children(func() {
+						myui.Box(c).Width(18).Height(3).Radius(1.5).Background(ColorAccentCyan)
+					})
 				}
 			})
 			if btn.Clicked() && onClick != nil {

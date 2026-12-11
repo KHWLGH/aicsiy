@@ -14,7 +14,7 @@ const (
 	topBarBtnRadius       = RadiusControl // 6
 	topBarEdgeInset       = float32(12)
 	topStripHeight        = topBarHeight
-	windowControlsWidth   = float32(100) // 3 × 32 + gaps
+	windowControlsWidth   = float32(138) // Authentic Windows 11: 3 × 46px flush caption buttons
 	chromeHideDelay       = 180 * time.Millisecond
 	chromeIdleTimeout     = 2200 * time.Millisecond
 	chromeLeaveTimeout    = 600 * time.Millisecond
@@ -44,13 +44,18 @@ func (a *AppUI) topBarLeftInset(c *myui.Context) float32 {
 	return topBarEdgeInset
 }
 
-// topBarRightInset returns trailing horizontal clearance for the 44px top bar
-// when the OS draws right-side CSD window buttons (e.g. Linux).
+// topBarRightInset returns trailing horizontal clearance for the 44px top bar:
+//   - 0px when rendering authentic Windows 11 flush caption buttons (46×44px to window corner)
+//   - native tb.Right + 8 on Linux right-side CSD
+//   - 12px on macOS where traffic lights live on the left
 func (a *AppUI) topBarRightInset(c *myui.Context) float32 {
+	if a.showsCustomWindowControls(c) {
+		return 0
+	}
 	if tb := c.TitleBar(); tb.Right > 0 {
 		return max(topBarEdgeInset, tb.Right+8)
 	}
-	return 8
+	return topBarEdgeInset
 }
 
 // ChromeState tracks Pure Canvas corner hover reveal and Inspect-mode idle auto-fade.
@@ -220,8 +225,8 @@ func (a *AppUI) finishIdleChromeFrame(c *myui.Context, chromeHovered bool) {
 	}
 }
 
-// buildInlineWindowControls renders crisp right-side [ - | □ | × ] controls directly inside
-// the unified 44px top bar (preserving Windows 11 Snap Layouts via MaximizeButton).
+// buildInlineWindowControls renders authentic Windows 11 Fluent 2 flush caption buttons
+// (3 × 46px wide, full 44px bar height, zero radius, #C42B1C close hover, native Win11 Snap Layouts).
 func (a *AppUI) buildInlineWindowControls(c *myui.Context) {
 	if !a.showsCustomWindowControls(c) {
 		return
@@ -229,13 +234,13 @@ func (a *AppUI) buildInlineWindowControls(c *myui.Context) {
 	st := a.State
 	maximized := st.Host != nil && st.Host.IsMaximized()
 	tr := st.Strings()
-	const btnW = float32(32)
-	const btnH = float32(28)
+	const btnW = float32(46)
+	const btnH = topBarHeight - 1 // flush to top edge above 1px bar hairline
 
-	myui.Row(c.Key("win-ctrl-inline")).Gap(2).AlignItems(myui.Center).Shrink(0).Children(func() {
+	myui.Row(c.Key("win-ctrl-inline")).Gap(0).AlignItems(myui.Stretch).Shrink(0).Children(func() {
 		// Minimize
 		minBtn := myui.Box(c.Key("win-btn-min")).
-			Size(btnW, btnH).Radius(topBarBtnRadius).Center().
+			Size(btnW, btnH).Center().
 			Cursor(myui.CursorPointer).
 			Tooltip(tr.WinMinimize).
 			Label(tr.WinMinimize)
@@ -243,7 +248,7 @@ func (a *AppUI) buildInlineWindowControls(c *myui.Context) {
 			minBtn.Background(ColorChromeHoverBg)
 		}
 		minBtn.Children(func() {
-			myui.Icon(c, IconWinMin).Size(12, 12).TextColor(ColorTextPrimary)
+			myui.Icon(c, IconWinMin).Size(11, 11).TextColor(ColorTextPrimary)
 		})
 		if minBtn.Clicked() && st.Host != nil {
 			st.Host.Minimize()
@@ -257,7 +262,7 @@ func (a *AppUI) buildInlineWindowControls(c *myui.Context) {
 			maxTip = tr.WinRestore
 		}
 		maxBtn := myui.Box(c.Key("win-btn-max")).
-			Size(btnW, btnH).Radius(topBarBtnRadius).Center().
+			Size(btnW, btnH).Center().
 			Cursor(myui.CursorPointer).
 			MaximizeButton().
 			Tooltip(maxTip).
@@ -266,15 +271,15 @@ func (a *AppUI) buildInlineWindowControls(c *myui.Context) {
 			maxBtn.Background(ColorChromeHoverBg)
 		}
 		maxBtn.Children(func() {
-			myui.Icon(c, maxIcon).Size(11.5, 11.5).TextColor(ColorTextPrimary)
+			myui.Icon(c, maxIcon).Size(10.5, 10.5).TextColor(ColorTextPrimary)
 		})
 		if maxBtn.Clicked() && st.Host != nil {
 			st.Host.ToggleMaximize()
 		}
 
-		// Close
+		// Close (authentic Windows 11 #C42B1C hover)
 		closeBtn := myui.Box(c.Key("win-btn-close")).
-			Size(btnW, btnH).Radius(topBarBtnRadius).Center().
+			Size(btnW, btnH).Center().
 			Cursor(myui.CursorPointer).
 			Tooltip(tr.WinClose).
 			Label(tr.WinClose)
@@ -284,7 +289,7 @@ func (a *AppUI) buildInlineWindowControls(c *myui.Context) {
 			closeColor = myui.RGB(255, 255, 255)
 		}
 		closeBtn.Children(func() {
-			myui.Icon(c, IconWinClose).Size(11.5, 11.5).TextColor(closeColor)
+			myui.Icon(c, IconWinClose).Size(10.5, 10.5).TextColor(closeColor)
 		})
 		if closeBtn.Clicked() && st.Host != nil {
 			a.guardUnsavedBeforeSwitch(func() { st.Host.Close() })

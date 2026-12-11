@@ -1019,27 +1019,20 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 				Label(tr.WelcomeOpenBtn)
 
 			heroHov := hero.Hovered()
-			heroBg := ColorAccentSoft
-			heroBorderCol := ColorAccentBorder
-			heroIcoCol := ColorAccentBright
-			heroTxtCol := ColorTextPrimary
-			if reduceTrans {
-				heroBg = ColorAccentSolidBg
+			heroBg := ColorAccentCyan
+			if hero.Pressed() {
+				heroBg = ColorAccentPressed
+			} else if heroHov {
+				heroBg = ColorAccentHover
 			}
-			if heroHov {
-				if reduceTrans {
-					heroBg = ColorAccentSolidHover
-				} else {
-					heroBg = ColorAccentHover
-				}
-				heroBorderCol = ColorAccentBorderStrong
-				heroIcoCol = myui.Hex("#FFFFFF")
-				heroTxtCol = myui.Hex("#FFFFFF")
-			}
+			heroBorderCol := heroBg
 			if incContrast {
-				heroBorderCol = ColorAccentBright
+				heroBorderCol = myui.Hex("#FFFFFF")
 			}
-			hero.Background(heroBg).Border(1, heroBorderCol)
+			heroIcoCol := ColorAccentText
+			heroTxtCol := ColorAccentText
+			hero.Background(heroBg).Border(1, heroBorderCol).
+				InsetShadow(0, 1, 0, 0, myui.RGBA(255, 255, 255, 0.22))
 			hero.Children(func() {
 				myui.Icon(c, IconImageFrame).Size(15, 15).TextColor(heroIcoCol).Shrink(0)
 				myui.Text(c, tr.WelcomeOpenBtn).FontSize(13).FontWeight(600).TextColor(heroTxtCol).NoWrap().Shrink(0)

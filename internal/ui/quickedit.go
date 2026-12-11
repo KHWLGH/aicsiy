@@ -236,58 +236,68 @@ func (a *AppUI) buildEditSidebarTabs(c *myui.Context, drawerW float32) {
 		{app.EditTabAnnotate, "edtab-annotate", IconAnnotate, tr.AnnotateTool, a.tipSC(tr.AnnotateTabTip, app.ShortcutAnnotateTab), hasAnn},
 	}
 
-	// Flush full-width studio tab bar directly below the 44px top bar (zero nested pill boxes!)
+	// Subordinate Windows 11 Fluent 2 segmented switcher (distinct from the top bar's primary workspace tabs!)
+	sidePad := drawerSidePadding(drawerW)
 	myui.Column(c.Key("qe-sidebar-tabs-hdr")).FillWidth().Shrink(0).Children(func() {
-		myui.Row(c.Key("qe-sidebar-tabs-track")).FillWidth().Height(40).Padding(0, 6).AlignItems(myui.Stretch).Children(func() {
-			for _, item := range tabs {
-				item := item
-				act := curTab == item.tab
-				btn := myui.Box(c.Key(item.key)).
-					Grow(1).FillHeight().
-					Cursor(myui.CursorPointer).
-					Tooltip(item.tip).
-					Label(item.label)
-				hov := btn.Hovered()
-				fg := ColorTextMuted
-				icoCol := ColorTextMuted
-				if act {
-					fg = ColorTextPrimary
-					icoCol = ColorAccentBright
-				} else if hov {
-					btn.Background(myui.RGBA(255, 255, 255, 0.04))
-					fg = ColorTextPrimary
-					icoCol = ColorTextSecondary
-				}
-				btn.Children(func() {
-					myui.Row(c).Fill().Padding(0, tabPad).Gap(gap).AlignItems(myui.Center).Justify(myui.Center).Children(func() {
-						myui.Icon(c, item.ico).Size(13.5, 13.5).TextColor(icoCol).Shrink(0)
-						myui.Text(c, item.label).FontSize(fontSize).FontWeight(600).TextColor(fg).NoWrap().Shrink(0)
+		myui.Box(c).FillWidth().Padding(10, sidePad, 10, sidePad).Children(func() {
+			track := myui.Row(c.Key("qe-sidebar-tabs-track")).
+				FillWidth().Height(32).Padding(3).Gap(3).
+				AlignItems(myui.Center).
+				Radius(RadiusControl).
+				Background(ColorMatteTrackBg).
+				Border(1, ColorMatteBorder)
+			track.Children(func() {
+				for _, item := range tabs {
+					item := item
+					act := curTab == item.tab
+					btn := myui.Row(c.Key(item.key)).
+						Grow(1).FillHeight().Padding(0, tabPad).Gap(gap).
+						AlignItems(myui.Center).Justify(myui.Center).
+						Radius(4).
+						Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
+						Cursor(myui.CursorPointer).
+						Tooltip(item.tip).
+						Label(item.label)
+					hov := btn.Hovered()
+					fg := ColorTextMuted
+					icoCol := ColorTextMuted
+					if act {
+						btn.Background(ColorActiveNeutralBg).
+							Border(1, ColorActiveNeutralBorder).
+							InsetShadow(0, 1, 0, 0, myui.RGBA(255, 255, 255, 0.06))
+						fg = ColorTextPrimary
+						icoCol = ColorTextPrimary
+					} else if hov {
+						btn.Background(myui.RGBA(255, 255, 255, 0.045))
+						fg = ColorTextSecondary
+						icoCol = ColorTextSecondary
+					}
+					btn.Children(func() {
+						myui.Icon(c, item.ico).Size(13, 13).TextColor(icoCol).Shrink(0)
+						myui.Text(c, item.label).FontSize(fontSize).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
 						if !act && item.modified {
-							myui.Box(c).Size(5, 5).Radius(2.5).Background(ColorAccentCyan).Shrink(0)
+							myui.Box(c).Size(4.5, 4.5).Radius(2.25).Background(ColorAccentCyan).Shrink(0)
 						}
 					})
-					if act {
-						myui.Box(c).Absolute().Bottom(0).Left(10).Right(10).Height(2).Radius(1).Background(ColorAccentCyan)
-					}
-				})
-				if btn.Clicked() && !act {
-					a.commitPendingText()
-					a.adjustUI.wbPickerActive = false
-					a.cropUI.rulerActive = false
-					a.cropUI.rulerDragging = false
-					if curTab == app.EditTabCrop && item.tab != app.EditTabCrop {
-						if a.hasPendingCrop() {
-							a.applyCrop()
-						} else {
-							a.syncCropDraftFromRecipe()
+					if btn.Clicked() && !act {
+						a.commitPendingText()
+						a.adjustUI.wbPickerActive = false
+						a.cropUI.rulerActive = false
+						a.cropUI.rulerDragging = false
+						if curTab == app.EditTabCrop && item.tab != app.EditTabCrop {
+							if a.hasPendingCrop() {
+								a.applyCrop()
+							} else {
+								a.syncCropDraftFromRecipe()
+							}
 						}
+						if item.tab != app.EditTabAdjust {
+							a.Recipe.SplitCompare = false
+						}
+						st.SetEditTab(item.tab)
 					}
-					if item.tab != app.EditTabAdjust {
-						a.Recipe.SplitCompare = false
-					}
-					st.SetEditTab(item.tab)
 				}
-			}
+			})
 		})
 		myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 	})
@@ -389,15 +399,17 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context, drawerW float32) {
 		saveFg := ColorTextPrimary
 		saveSCCol := myui.RGBA(245, 245, 247, 0.48)
 		if modified {
-			// Dynamic accent CTA following System or Custom Accent setting.
-			saveSCCol = myui.RGBA(245, 245, 247, 0.72)
+			// Authentic Solid Windows 11 Fluent 2 Primary Accent CTA with adaptive high-contrast text
+			saveFg = ColorAccentText
+			saveSCCol = ColorAccentText.Alpha(0.72)
+			saveBtn.InsetShadow(0, 1, 0, 0, myui.RGBA(255, 255, 255, 0.24))
 			switch {
 			case saveBtn.Pressed():
-				saveBtn.Background(ColorAccentPressed).Border(1, ColorAccentBorder)
+				saveBtn.Background(ColorAccentPressed).Border(1, ColorAccentPressed)
 			case saveBtn.Hovered():
-				saveBtn.Background(ColorAccentHover).Border(1, ColorAccentBorderStrong)
+				saveBtn.Background(ColorAccentHover).Border(1, ColorAccentHover)
 			default:
-				saveBtn.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
+				saveBtn.Background(ColorAccentCyan).Border(1, ColorAccentCyan)
 			}
 		} else {
 			if saveBtn.Hovered() {
@@ -631,15 +643,16 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 		iconColor := fg
 		if canApply {
 			apply.Cursor(myui.CursorPointer)
-			fg = ColorTextPrimary
-			iconColor = ColorAccentBright
+			fg = ColorAccentText
+			iconColor = ColorAccentText
+			apply.InsetShadow(0, 1, 0, 0, myui.RGBA(255, 255, 255, 0.22))
 			switch {
 			case apply.Pressed():
-				apply.Background(ColorAccentPressed).Border(1, ColorAccentBorder)
+				apply.Background(ColorAccentPressed).Border(1, ColorAccentPressed)
 			case apply.Hovered():
-				apply.Background(ColorAccentHover).Border(1, ColorAccentBorderStrong)
+				apply.Background(ColorAccentHover).Border(1, ColorAccentHover)
 			default:
-				apply.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
+				apply.Background(ColorAccentCyan).Border(1, ColorAccentCyan)
 			}
 		} else {
 			apply.Background(ColorControlFillBg)

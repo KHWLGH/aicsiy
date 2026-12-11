@@ -598,10 +598,14 @@ func studioDialogBtn(c *myui.Context, key, label, tip string, style dialogBtnSty
 	switch style {
 	case dialogBtnPrimary:
 		weight = 600
-		if hov {
-			btn.Background(ColorAccentHover).Border(1, ColorAccentBorderStrong)
+		fg = ColorAccentText
+		btn.InsetShadow(0, 1, 0, 0, myui.RGBA(255, 255, 255, 0.22))
+		if btn.Pressed() {
+			btn.Background(ColorAccentPressed).Border(1, ColorAccentPressed)
+		} else if hov {
+			btn.Background(ColorAccentHover).Border(1, ColorAccentHover)
 		} else {
-			btn.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
+			btn.Background(ColorAccentCyan).Border(1, ColorAccentCyan)
 		}
 	case dialogBtnDanger:
 		fg = ColorDangerText

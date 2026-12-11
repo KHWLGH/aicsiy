@@ -22,8 +22,8 @@ const (
 	settingsSegStdWidth   = float32(260)
 	settingsPanelRadius   = RadiusModal     // 10
 	settingsGroupRadius   = RadiusContainer // 8
-	settingsRowPadX       = float32(8)      // Clean flat studio row inset (zero heavy card wall)
-	settingsDividerInset  = float32(8)      // Aligned cleanly with row text
+	settingsRowPadX       = float32(16) // Authentic Windows 11 SettingsCard row padding
+	settingsDividerInset  = float32(16) // Aligned cleanly with row text
 	settingsNavPillRadius = RadiusControl   // 6: compact sidebar selection row
 	settingsSegTrackRad   = float32(7)      // sleek desktop segmented track
 	settingsSegTrackPad   = float32(2)
@@ -124,7 +124,8 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 								}
 								nav.Children(func() {
 									if active {
-										myui.Box(c).Absolute().Left(0).Top(7).Bottom(7).Width(2.5).Radius(1.25).Background(ColorAccentCyan)
+										// Signature Windows 11 NavigationView 3×16px vertical rounded accent pill
+										myui.Box(c).Absolute().Left(0).Top(9).Bottom(9).Width(3).Radius(1.5).Background(ColorAccentCyan)
 									}
 									myui.Box(c).Size(18, 18).Center().Shrink(0).Children(func() {
 										myui.Icon(c, item.ico).Size(14.5, 14.5).TextColor(icoCol)
@@ -1155,18 +1156,20 @@ func settingsSectionLabel(c *myui.Context, title string) {
 	myui.Text(c, title).Padding(0, 0, 0, 14).FontSize(12).FontWeight(600).TextColor(ColorTextSecondary).NoWrap()
 }
 
-// settingsGroup implements a flat, borderless studio section list (Linear / Zed / Capture One aesthetic:
-// zero rounded card walls — crisp 1px top architectural rule + clean open rows).
+// settingsGroup implements authentic Windows 11 Fluent 2 SettingsCard container:
+// subtle raised neutral layer fill with 1px top-lit elevation rim.
 func settingsGroup(c *myui.Context, key string, increaseContrast bool, content func()) {
-	ruleCol := ColorHairline
+	borderCol := ColorSettingsCardBorder
 	if increaseContrast {
-		ruleCol = myui.RGBA(255, 255, 255, 0.24)
+		borderCol = myui.RGBA(255, 255, 255, 0.26)
 	}
 	section := myui.Column(c.Key(key)).
 		FillWidth().
-		Padding(4, 0, 2, 0).
-		BorderWidth(1, 0, 0, 0).
-		BorderColor(ruleCol)
+		Radius(RadiusControl).
+		Clip().
+		Background(ColorSettingsCardBg).
+		Border(1, borderCol).
+		InsetShadow(0, 1, 0, 0, myui.RGBA(255, 255, 255, 0.04))
 	section.Children(content)
 }
 
@@ -1517,14 +1520,16 @@ func settingsToggleRowSub(c *myui.Context, key, title, subtitle string, checked 
 	}
 }
 
+// settingsToggleSwitch draws an authentic Windows 11 Fluent 2 ToggleSwitch (40×20):
+// hollow bordered pill + soft thumb when OFF, solid accent fill + adaptive contrast thumb when ON.
 func settingsToggleSwitch(c *myui.Context, key string, checked, hov, pressed bool) {
-	sw := myui.Box(c.Key(key)).Size(32, 18).Radius(9).Shrink(0)
+	sw := myui.Box(c.Key(key)).Size(40, 20).Radius(10).Shrink(0)
 	targetT := float32(0.0)
 	if checked {
 		targetT = 1.0
 	}
 	knobT := sw.AnimateTo("knob", targetT, myui.Animation{
-		Spring: myui.SpringOptions{Duration: 190 * time.Millisecond, Bounce: 0.08},
+		Spring: myui.SpringOptions{Duration: 190 * time.Millisecond, Bounce: 0.06},
 	})
 	pressTarget := float32(0.0)
 	if pressed {
@@ -1534,27 +1539,40 @@ func settingsToggleSwitch(c *myui.Context, key string, checked, hov, pressed boo
 
 	sw.Draw(func(p *myui.Painter, r myui.Rect) {
 		colorT := clamp32F(knobT, 0, 1)
-		offAlpha := float32(0.14)
+		offBg := myui.RGBA(0, 0, 0, 0.14)
 		if hov {
-			offAlpha = 0.20
+			offBg = myui.RGBA(255, 255, 255, 0.05)
 		}
-		trackCol := myui.RGBA(255, 255, 255, offAlpha).Mix(ColorAccentCyan, colorT)
-		p.Fill(r, trackCol, 9)
-		rimAlpha := 0.12*(1-colorT) + 0.16*colorT
-		p.Stroke(r, myui.RGBA(255, 255, 255, rimAlpha), 9, 0.75)
+		trackCol := offBg.Mix(ColorAccentCyan, colorT)
+		p.Fill(r, trackCol, 10)
+		offStroke := myui.RGBA(255, 255, 255, 0.54)
+		if hov {
+			offStroke = myui.RGBA(255, 255, 255, 0.72)
+		}
+		strokeCol := offStroke.Mix(ColorAccentCyan, colorT)
+		p.Stroke(r, strokeCol, 10, 1.0)
 
-		const pad = float32(2.5)
-		const baseKnob = float32(13)
-		stretch := 2.2 * clamp32F(pressT, 0, 1)
+		const pad = float32(4.0)
+		baseKnob := float32(12.0)
+		if hov && !pressed {
+			baseKnob = 13.0
+		}
+		stretch := 3.0 * clamp32F(pressT, 0, 1)
 		knobW := baseKnob + stretch
+		knobH := baseKnob
 		travel := max(r.W-2*pad-knobW, 0)
-		posT := clamp32F(knobT, -0.04, 1.04)
-		knobX := clamp32F(r.X+pad+posT*travel, r.X+1, r.X+r.W-knobW-1)
-		knobRect := myui.Rect{X: knobX, Y: r.Y + pad, W: knobW, H: baseKnob}
-		knobR := baseKnob * 0.5
+		posT := clamp32F(knobT, -0.02, 1.02)
+		knobX := clamp32F(r.X+pad+posT*travel, r.X+2, r.X+r.W-knobW-2)
+		knobY := r.Y + (r.H-knobH)*0.5
+		knobRect := myui.Rect{X: knobX, Y: knobY, W: knobW, H: knobH}
+		knobR := knobH * 0.5
 
-		p.Shadow(knobRect, knobR, 0, 1.0, 2.5, 0, myui.RGBA(0, 0, 0, 0.30))
-		p.Fill(knobRect, myui.Hex("#F5F5F7"), knobR)
+		offKnob := myui.RGBA(230, 230, 234, 0.88)
+		if hov {
+			offKnob = myui.Hex("#FFFFFF")
+		}
+		knobCol := offKnob.Mix(ColorAccentText, colorT)
+		p.Fill(knobRect, knobCol, knobR)
 	})
 }
 

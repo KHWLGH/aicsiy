@@ -476,9 +476,9 @@ func TestInspectAndFilmstripActiveInsets(t *testing.T) {
 		t.Fatalf("ActiveInsets() with anim+multipage and filmstrip off = %+v, want Bottom=48", got)
 	}
 
-	// ShowFilmstrip=true with >1 images -> Bottom=90 (36px bottom bar + 42px seamless filmstrip + 12px breathing).
+	// ShowFilmstrip=true with >1 images -> Bottom=108 (36px bottom bar + 8px gap + 54px acrylic filmstrip + 10px breathing).
 	st.Settings.ShowFilmstrip = true
-	if got := st.ActiveInsets(); got.Bottom != 90 {
-		t.Fatalf("ActiveInsets() with filmstrip on = %+v, want Bottom=90", got)
+	if got := st.ActiveInsets(); got.Bottom != 108 {
+		t.Fatalf("ActiveInsets() with filmstrip on = %+v, want Bottom=108", got)
 	}
 }

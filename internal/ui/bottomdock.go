@@ -137,21 +137,20 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 		}
 
 		bar.Children(func() {
-			// Left: quiet tabular photo telemetry (zero divider noise)
-			myui.Row(c).Grow(1).Basis(0).MinWidth(0).AlignItems(myui.Center).Children(func() {
+			// Left: crisp minimal dimensions + subtle format badge (zero "·" concatenation or file-size clutter)
+			myui.Row(c).Grow(1).Basis(0).MinWidth(0).Gap(7).AlignItems(myui.Center).Children(func() {
 				if asset != nil && stageW >= 540 {
 					w, h := asset.SourceDimensions()
 					if w > 0 && h > 0 {
-						meta := fmt.Sprintf("%d × %d", w, h)
-						if stageW >= 720 && asset.Format != "" {
-							meta += " · " + string(asset.Format)
-						}
-						if stageW >= 860 && asset.FileSize > 0 {
-							meta += " · " + FormatFileSize(asset.FileSize)
-						}
-						myui.Text(c, meta).
+						myui.Text(c, fmt.Sprintf("%d × %d", w, h)).
 							FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).
-							SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
+							NoWrap().Shrink(0)
+						if stageW >= 680 && asset.Format != "" {
+							myui.Box(c).Padding(1, 5).Radius(4).Background(ColorControlFillBg).Shrink(0).Children(func() {
+								myui.Text(c, string(asset.Format)).
+									FontSize(9.5).FontWeight(600).Font(FontMono).TextColor(ColorTextSecondary).NoWrap()
+							})
+						}
 					}
 				}
 			})

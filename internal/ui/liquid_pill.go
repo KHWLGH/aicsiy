@@ -66,19 +66,19 @@ func (a *AppUI) styleDockedChromeBar(elem myui.Element, borderTop, borderBottom 
 
 	a.telemetry.acrylicDrawCount++
 	tint := a.glassTintFactor()
-	fillA := clamp32F(0.66+tint*0.24, 0.62, 0.94)
+	fillA := clamp32F(0.68+tint*0.22, 0.64, 0.94)
 	if useOSMat {
-		fillA = clamp32F(0.50+tint*0.30, 0.46, 0.88)
+		fillA = clamp32F(0.38+tint*0.32, 0.34, 0.84)
 	}
-	elem.Material(glass.Blur{Radius: 18 + tint*8.0})
+	elem.Material(glass.Blur{Radius: 20 + tint*8.0})
 	elem.Draw(func(p *myui.Painter, r myui.Rect) {
-		p.Fill(r, myui.RGBA(20, 20, 20, fillA), 0)
+		p.Fill(r, myui.RGBA(28, 28, 28, fillA), 0)
 	})
 	return elem
 }
 
 // styleDockedSidePane styles a full-height edge-docked panel (Right Inspector/QuickEdit pane or Settings Left Rail)
-// with matching frosted studio translucency and a crisp 1px shared seam.
+// in Windows 11 Fluent 2 LayerFill dark tone with a crisp 1px shared seam.
 func (a *AppUI) styleDockedSidePane(elem myui.Element, seamLeft, seamRight bool) myui.Element {
 	reduceTrans := a.effectiveReduceTransparency()
 	incContrast := a.effectiveIncreaseContrast()
@@ -105,13 +105,13 @@ func (a *AppUI) styleDockedSidePane(elem myui.Element, seamLeft, seamRight bool)
 
 	a.telemetry.acrylicDrawCount++
 	tint := a.glassTintFactor()
-	fillA := clamp32F(0.68+tint*0.22, 0.64, 0.94)
+	fillA := clamp32F(0.70+tint*0.22, 0.66, 0.94)
 	if useOSMat {
-		fillA = clamp32F(0.48+tint*0.30, 0.44, 0.88)
+		fillA = clamp32F(0.42+tint*0.30, 0.38, 0.86)
 	}
-	elem.Material(glass.Blur{Radius: 20 + tint*8.0})
+	elem.Material(glass.Blur{Radius: 22 + tint*8.0})
 	elem.Draw(func(p *myui.Painter, r myui.Rect) {
-		p.Fill(r, myui.RGBA(21, 21, 21, fillA), 0)
+		p.Fill(r, myui.RGBA(31, 31, 31, fillA), 0)
 	})
 	return elem
 }

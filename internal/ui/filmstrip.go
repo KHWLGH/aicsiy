@@ -18,15 +18,16 @@ type MinimapState struct {
 }
 
 const (
-	filmstripBarHeight      = float32(42) // Calm, borderless gallery filmstrip scrubber resting over the stage floor
+	filmstripBarHeight      = float32(54) // Tactile Fluent 2 Acrylic filmstrip tray with popped hero active frame
 	filmstripOuterRadius    = RadiusContainer
 	filmstripUniformPadding = float32(6)
 	filmstripThumbRadius    = RadiusControl // 6: unified control radius
-	filmstripThumbH         = filmstripBarHeight - 2*filmstripUniformPadding // 30
-	filmstripThumbW         = float32(42)
-	filmstripActiveThumbW   = float32(50)
+	filmstripThumbH         = float32(34)
+	filmstripActiveThumbH   = float32(42) // Active frame rises cleanly above neighbor thumbnails!
+	filmstripThumbW         = float32(46)
+	filmstripActiveThumbW   = float32(60)
 	filmstripThumbGap       = float32(5)
-	filmstripActiveExtraGap = float32(3)
+	filmstripActiveExtraGap = float32(4)
 
 	minimapOuterRadius = RadiusContainer // 8
 	minimapPadding     = float32(4)
@@ -34,7 +35,7 @@ const (
 )
 
 func filmstripVisibleCount(stageW float32, total int) int {
-	return min(total, max(int((stageW-32)/52), 1), 17)
+	return min(total, max(int((stageW-48)/56), 1), 13)
 }
 
 // canSeedFilmstripThumb allows embedded RAW previews to seed the filmstrip alongside non-RAW assets.
@@ -42,8 +43,8 @@ func canSeedFilmstripThumb(asset *decoder.Asset) bool {
 	return asset != nil && asset.Thumb != nil && (asset.Format != decoder.FormatRAW || asset.PreviewOnly)
 }
 
-// buildDockedFilmstripBand renders the slim 46px recessed darkroom filmstrip trough smoothly sliding
-// out above the 40px bottom bar — blends naturally into the darkroom floor instead of stacking a second heavy slab.
+// buildDockedFilmstripBand renders a tactile, centered Fluent 2 Acrylic filmstrip scrubber
+// floating 8px above the 36px docked status bar with spring-animated active frame pop & hover lift.
 func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32) bool {
 	st := a.State
 	total := st.Playlist.Len()
@@ -51,19 +52,25 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32) bool {
 		return false
 	}
 
-	wrap := myui.Box(c.Key("filmstrip-slide-wrap")).FillWidth().Clip()
+	const slotTotalH = filmstripBarHeight + 10 // 54px tray + 8px bottom breathing + 2px shadow room
+	wrap := myui.Row(c.Key("filmstrip-slide-wrap")).
+		FillWidth().Justify(myui.Center).AlignItems(myui.End).
+		Padding(0, 12, 8, 12).PassThrough()
 	targetH := float32(0)
 	if st.Settings.ShowFilmstrip {
-		targetH = filmstripBarHeight
+		targetH = slotTotalH
 	}
 	animH := wrap.AnimateTo("filmstrip-height", targetH, myui.Animation{
-		Duration: 160 * time.Millisecond,
+		Duration: 170 * time.Millisecond,
 		Ease:     myui.EaseOut,
 	})
-	if animH < 1 {
+	if animH < 2 {
 		return false
 	}
 	wrap.Height(animH)
+	if animH < slotTotalH-0.5 {
+		wrap.Opacity(clamp32F(animH/slotTotalH, 0, 1)).Clip()
+	}
 
 	curIdx := st.Playlist.Index()
 	maxVisible := filmstripVisibleCount(stageW, total)
@@ -79,24 +86,11 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32) bool {
 	stripHovered := false
 	wrap.Children(func() {
 		strip := myui.Row(c.Key("filmstrip-bar")).
-			FillWidth().Height(filmstripBarHeight).
-			Padding(filmstripUniformPadding, 14).
+			Height(filmstripBarHeight).
+			Padding(filmstripUniformPadding, 8).
 			Gap(filmstripThumbGap).
-			Justify(myui.Center).
 			AlignItems(myui.Center)
-		// Seamless transparent floor — lets Ambient Glow / Mica / Darkroom breathe right behind
-		// the scrubber with only a whisper-soft bottom fade (zero abrupt black bar stripe!).
-		if !a.effectiveReduceTransparency() {
-			strip.Draw(func(p *myui.Painter, r myui.Rect) {
-				p.FillGradient(r, myui.LinearGradient{
-					Angle: 180,
-					Stops: []myui.GradientStop{
-						{Color: myui.Transparent, At: 0.0},
-						{Color: myui.RGBA(0, 0, 0, 0.22), At: 1.0},
-					},
-				}, 0)
-			})
-		}
+		a.styleAcrylicDock(strip, filmstripOuterRadius, false, false)
 		stripHovered = strip.Hovered()
 
 		strip.HandleInput(func(ev myui.InputEvent) bool {
@@ -146,17 +140,26 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32) bool {
 					}
 				}
 
-				thumbW := filmstripThumbW
-				if active {
-					thumbW = filmstripActiveThumbW
-				}
-
 				idxStr := strconv.Itoa(idx + 1)
 				item := myui.Box(c.Key("fs-item-"+strconv.Itoa(idx))).
-					Size(thumbW, filmstripThumbH).Radius(filmstripThumbRadius).
+					Radius(filmstripThumbRadius).
 					Cursor(myui.CursorPointer).
 					Tooltip(idxStr + " / " + strconv.Itoa(total) + " · " + name).
 					Label("Thumb " + idxStr)
+
+				hovered := item.Hovered()
+				targetW := filmstripThumbW
+				targetThumbH := filmstripThumbH
+				if active {
+					targetW = filmstripActiveThumbW
+					targetThumbH = filmstripActiveThumbH
+				} else if hovered {
+					targetW = filmstripThumbW + 4
+					targetThumbH = filmstripThumbH + 4
+				}
+				animW := item.AnimateTo("fs-w", targetW, myui.Animation{Duration: 150 * time.Millisecond, Ease: myui.EaseOut})
+				animThumbH := item.AnimateTo("fs-h", targetThumbH, myui.Animation{Duration: 150 * time.Millisecond, Ease: myui.EaseOut})
+				item.Size(animW, animThumbH)
 
 				if active {
 					var ml, mr float32
@@ -169,30 +172,31 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32) bool {
 					if ml > 0 || mr > 0 {
 						item.Margin(0, mr, 0, ml)
 					}
-					item.Shadow(0, 2, 8, 0, myui.RGBA(0, 0, 0, 0.42))
+					item.Shadow(0, 4, 12, 0, myui.RGBA(0, 0, 0, 0.50))
+				} else if !hovered && !a.effectiveReduceTransparency() {
+					item.Opacity(0.84)
 				}
 
-				hovered := item.Hovered()
-				// Dim inactive thumbnails calmly (skipping dim under Reduce Transparency for max clarity)
-				if !active && !hovered && !a.effectiveReduceTransparency() {
-					item.Opacity(0.60)
-				}
 				item.Draw(func(painter *myui.Painter, r myui.Rect) {
 					if bmp != nil {
 						painter.Clip(r, filmstripThumbRadius, func() {
 							painter.Image(bmp, r, myui.Cover)
 						})
 					} else {
-						painter.Fill(r, myui.RGBA(255, 255, 255, 0.055), filmstripThumbRadius)
+						painter.Fill(r, myui.RGBA(255, 255, 255, 0.06), filmstripThumbRadius)
 					}
 					if active {
-						keyline := myui.Rect{X: r.X + 2.0, Y: r.Y + 2.0, W: max(r.W-4, 1), H: max(r.H-4, 1)}
-						painter.Stroke(keyline, myui.RGBA(0, 0, 0, 0.42), max(filmstripThumbRadius-2.0, 1), 1.0)
-						frame := myui.Rect{X: r.X + 0.75, Y: r.Y + 0.75, W: max(r.W-1.5, 1), H: max(r.H-1.5, 1)}
-						painter.Stroke(frame, myui.RGBA(255, 255, 255, 0.96), max(filmstripThumbRadius-0.75, 1), 1.75)
+						// Crisp neutral white keyline + subtle dark inner contrast stroke
+						keyline := myui.Rect{X: r.X + 2.25, Y: r.Y + 2.25, W: max(r.W-4.5, 1), H: max(r.H-4.5, 1)}
+						painter.Stroke(keyline, myui.RGBA(0, 0, 0, 0.45), max(filmstripThumbRadius-2.25, 1), 1.0)
+						frame := myui.Rect{X: r.X + 0.9, Y: r.Y + 0.9, W: max(r.W-1.8, 1), H: max(r.H-1.8, 1)}
+						painter.Stroke(frame, myui.RGBA(255, 255, 255, 0.96), max(filmstripThumbRadius-0.9, 1), 1.8)
 					} else if hovered {
+						in := myui.Rect{X: r.X + 0.6, Y: r.Y + 0.6, W: max(r.W-1.2, 1), H: max(r.H-1.2, 1)}
+						painter.Stroke(in, myui.RGBA(255, 255, 255, 0.65), max(filmstripThumbRadius-0.6, 1), 1.2)
+					} else {
 						in := myui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: max(r.W-1, 1), H: max(r.H-1, 1)}
-						painter.Stroke(in, myui.RGBA(255, 255, 255, 0.48), max(filmstripThumbRadius-0.5, 1), 1.0)
+						painter.Stroke(in, myui.RGBA(255, 255, 255, 0.10), max(filmstripThumbRadius-0.5, 1), 1.0)
 					}
 				})
 

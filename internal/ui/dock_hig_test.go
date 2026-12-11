@@ -90,9 +90,10 @@ func TestFilmstripHIGConcentricityAndNeutralSelection(t *testing.T) {
 	t4 := find("Thumb 4")
 	prevBtn := find(uiApp.tipSC(tr.PrevImageTip, app.ShortcutPrevImage))
 
-	// Uniform concentric height across active & inactive thumbnails; active thumbnail widens with neighbor breathing gap.
-	if math.Abs(float64(t3.H-filmstripThumbH)) > 0.5 || math.Abs(float64(t2.H-filmstripThumbH)) > 0.5 {
-		t.Fatalf("expected uniform thumb height %.1f, got active=%.1f inactive=%.1f", filmstripThumbH, t3.H, t2.H)
+	// Active hero frame pops taller & wider than inactive neighbor thumbnails with breathing gap.
+	if math.Abs(float64(t3.H-filmstripActiveThumbH)) > 0.5 || math.Abs(float64(t2.H-filmstripThumbH)) > 0.5 {
+		t.Fatalf("expected active hero height %.1f and inactive %.1f, got active=%.1f inactive=%.1f",
+			filmstripActiveThumbH, filmstripThumbH, t3.H, t2.H)
 	}
 	if t3.W <= t2.W {
 		t.Fatalf("expected active thumb wider than inactive: active=%.1f inactive=%.1f", t3.W, t2.W)

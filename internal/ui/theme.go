@@ -6,74 +6,76 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-// Unified 3-tier Studio Desktop corner radius scale (strictly concentric: innerR = outerR - pad).
-// Grounded in Capture One / Figma UI3 / Zed / macOS 27 architectural precision:
-// razor-sharp across macOS squircles, Windows 11, and Linux without bloated pills.
+// Unified Fluent 2 / Cross-Platform Desktop corner radius scale:
+//   - 6px crisp controls & settings cards
+//   - 8px floating menus, popovers, filmstrip tray
+//   - 10px interruptive dialogs
 const (
-	RadiusControl   = float32(6)  // All buttons, tabs, chips, inputs, thumbnails, menu rows
-	RadiusInput     = float32(6)  // Unified control/input geometry for zero corner-family clashes
-	RadiusContainer = float32(8)  // Transient menus, popovers, toasts, minimap, welcome bar
-	RadiusModal     = float32(10) // Interruptive dialogs (Command Palette, Save Confirm, Rename, Delete)
+	RadiusControl   = float32(6)  // Buttons, inputs, segmented items, thumbnails, settings rows
+	RadiusInput     = float32(6)  // Unified control/input geometry
+	RadiusContainer = float32(8)  // Menus, popovers, filmstrip tray, toasts, minimap
+	RadiusModal     = float32(10) // Dialogs (Command Palette, Save Confirm, Rename, Delete)
 )
 
-// Unified aicsiy Studio Darkroom & Frosted Chrome design tokens.
+// Unified aicsiy Windows 11 Fluent 2 & Darkroom Studio design tokens.
 //
-// 4-Level Architectural Tonal Hierarchy:
-//  - Level 0 (Stage Floor)        -> #101012 (deepest neutral darkroom, or OS Mica / Oklab Ambient wash)
-//  - Level 1 (Docked Shell)       -> #161619 (full-width top bar, bottom bar, filmstrip, right pane, settings rail)
-//  - Level 2 (Controls & Inputs)  -> #222227 (crisp R=6 interactive surfaces)
-//  - Level 3 (Transient Overlays) -> Frosted acrylic popovers/dialogs (the ONLY floating surfaces)
+// Fluent 2 Dark Layering Hierarchy:
+//  - Base Layer (Mica / Darkroom Stage)  -> #1B1B1D (calm neutral darkroom, or OS Mica / Oklab Ambient wash)
+//  - Chrome & Docked Panes               -> #202022 (Fluent 2 SolidBackgroundFillBase / translucent Mica layer)
+//  - Card & Control Fill                 -> rgba(255,255,255,0.05) with crisp top-lit Fluent elevation border
+//  - Primary CTA                         -> Solid Accent Fill with automatic WCAG-contrasting ColorAccentText
 var (
-	ColorDarkroomBg         = myui.Hex("#111113")             // Deep neutral studio stage floor
-	ColorPureCanvasBg       = myui.Hex("#0A0A0C")             // Pure obsidian cinema floor
-	ColorChromeShellBg       = myui.Hex("#161619")             // Docked shell solid fallback (top/bottom bars, rails)
-	ColorChromeHoverBg       = myui.RGBA(255, 255, 255, 0.075) // Crisp button hover on docked bars
-	ColorActiveNeutralBg     = myui.RGBA(255, 255, 255, 0.12)  // Calm tonal neutral active state (no loud neon boxes)
-	ColorActiveNeutralBorder = myui.RGBA(255, 255, 255, 0.09)  // Quiet rim on tonal active state
-	ColorFilmstripRecessedBg = myui.RGBA(11, 11, 13, 0.90)     // Deep recessed darkroom filmstrip trough
-	ColorControlFillBg       = myui.RGBA(255, 255, 255, 0.05)  // Quiet resting control/chip fill
-	ColorMicaVeil           = myui.RGBA(14, 14, 16, 0.06)     // Gentle darkroom tint over native OS Mica
-	ColorAmbientBaseBg      = myui.Hex("#111113")             // Base graphite under Ambient Glow aura
-	ColorTextPrimary        = myui.Hex("#F5F5F6")             // Primary studio label (achromatic neutral)
-	ColorTextSecondary      = myui.Hex("#D0D0D4")             // Secondary studio label (achromatic neutral)
-	ColorTextMuted          = myui.Hex("#96969B")             // Quiet metadata label (achromatic neutral)
-	ColorAccentCyan         = myui.Hex("#38BDF8")             // Active accent (Follow System or Custom, default ice-cyan)
-	ColorAccentBright       = myui.Hex("#7DD3FC")             // Highlighted accent text/icon
-	ColorAccentSoft         = myui.RGBA(56, 189, 248, 0.18)   // Subtle luminous active tint
-	ColorAccentHover        = myui.RGBA(56, 189, 248, 0.30)   // Hover fill for accent CTAs
-	ColorAccentPressed      = myui.RGBA(56, 189, 248, 0.24)   // Pressed fill for accent CTAs
-	ColorAccentBorder       = myui.RGBA(125, 211, 252, 0.44)  // Crisp active border
-	ColorAccentBorderStrong = myui.RGBA(125, 211, 252, 0.74)  // Hover border for accent CTAs
-	ColorAccentSolidBg      = myui.Hex("#1A3548")             // Reduce-transparency solid accent fill
-	ColorAccentSolidHover   = myui.Hex("#224861")             // Reduce-transparency solid accent hover
-	ColorPillBorder         = myui.RGBA(255, 255, 255, 0.11)  // Restrained perimeter hairline
-	ColorPillHover          = myui.RGBA(255, 255, 255, 0.08)  // Soft hover fill
-	ColorPillActive         = myui.RGBA(255, 255, 255, 0.14)  // Calm active fill
-	ColorDockMatteBg        = myui.RGBA(22, 22, 26, 0.90)     // Dock fallback fill
-	ColorDockMatteMicaBg    = myui.RGBA(20, 20, 24, 0.72)     // Dock fill over native OS Mica/vibrancy
-	ColorDockMatteBorder    = myui.RGBA(255, 255, 255, 0.085) // Quiet architectural hairline
-	ColorPopoverBg          = myui.RGBA(24, 24, 28, 0.88)     // Frosted popover/menu smoked fill
-	ColorPopoverSolidBg     = myui.Hex("#1E1E22")             // Opaque popover fallback under Reduce Transparency
-	ColorSheetBg            = myui.Hex("#161619")             // Opaque sheet fallback under Reduce Transparency
-	ColorSheetSidebarBg     = myui.Hex("#141417")             // Opaque Settings sidebar fallback under Reduce Transparency
-	ColorMatteCardBg        = myui.RGBA(255, 255, 255, 0.035) // Subtle recessed group surface
-	ColorMatteCardHover     = myui.RGBA(255, 255, 255, 0.075) // Hover fill
-	ColorMatteTrackBg       = myui.RGBA(0, 0, 0, 0.28)        // Crisp recessed segmented track / input trough
-	ColorMatteBorder        = myui.RGBA(255, 255, 255, 0.075) // Quiet hairline
-	ColorHairline           = myui.RGBA(255, 255, 255, 0.075) // Architectural pane divider (1px)
-	ColorDrawerSep          = myui.RGBA(255, 255, 255, 0.08)  // Vertical sidebar seam
-	ColorPhotoShadow        = myui.RGBA(0, 0, 0, 0.36)        // Crisp contact shadow beneath stage photo
-	ColorModalShadow        = myui.RGBA(0, 0, 0, 0.56)        // Elevation shadow strictly for dialogs/popovers
-	ColorModalBorder        = myui.RGBA(255, 255, 255, 0.11)  // Dialog perimeter hairline
-	ColorSettingsSidebarBg  = myui.RGBA(20, 20, 24, 0.56)     // Translucent frosted Settings rail
-	ColorSettingsContentBg  = myui.Hex("#121215")             // Full-window Settings body floor
-	ColorSettingsCardBg     = myui.RGBA(255, 255, 255, 0.035) // Flat quiet Settings row surface
-	ColorSettingsCardBorder = myui.RGBA(255, 255, 255, 0.075) // Quiet divider hairline
-	ColorSettingsDivider    = myui.RGBA(255, 255, 255, 0.065) // Inset row divider
-	ColorSettingsSplitSep   = myui.RGBA(255, 255, 255, 0.08)  // Vertical seam between Settings rail & body
-	ColorKeyCapBg           = myui.RGBA(255, 255, 255, 0.065) // Keyboard shortcut badge fill
-	ColorKeyCapBorder       = myui.RGBA(255, 255, 255, 0.10)  // Keyboard shortcut badge border
-	ColorDangerHover        = myui.RGBA(239, 68, 68, 0.82)    // Window close button hover fill
+	ColorDarkroomBg          = myui.Hex("#1A1A1C")             // Calm Fluent darkroom stage floor
+	ColorPureCanvasBg        = myui.Hex("#0A0A0C")             // Pure obsidian cinema floor
+	ColorChromeShellBg       = myui.Hex("#202022")             // Fluent 2 base shell solid fallback
+	ColorChromeHoverBg       = myui.RGBA(255, 255, 255, 0.065) // Fluent SubtleFillColorSecondary
+	ColorActiveNeutralBg     = myui.RGBA(255, 255, 255, 0.095) // Fluent ControlFillColorSecondary
+	ColorActiveNeutralBorder = myui.RGBA(255, 255, 255, 0.09)  // Quiet Fluent elevation rim
+	ColorFilmstripRecessedBg = myui.RGBA(28, 28, 30, 0.78)     // Fluent Acrylic filmstrip tray backing
+	ColorControlFillBg       = myui.RGBA(255, 255, 255, 0.052) // Fluent ControlFillColorDefault
+	ColorMicaVeil            = myui.RGBA(18, 18, 20, 0.06)     // Gentle darkroom tint over native OS Mica
+	ColorAmbientBaseBg       = myui.Hex("#19191B")             // Base graphite under Ambient Glow aura
+	ColorTextPrimary         = myui.Hex("#F5F5F6")             // Primary label (achromatic neutral)
+	ColorTextSecondary       = myui.Hex("#CFCFD3")             // Secondary label (achromatic neutral)
+	ColorTextMuted           = myui.Hex("#96969B")             // Quiet metadata label (achromatic neutral)
+	ColorAccentCyan          = myui.Hex("#38BDF8")             // Active accent (Follow System or Custom)
+	ColorAccentBright        = myui.Hex("#7DD3FC")             // Highlighted accent text/icon
+	ColorAccentText          = myui.Hex("#0B1117")             // Auto-contrasting text/icon on solid accent CTA
+	ColorAccentSoft          = myui.RGBA(56, 189, 248, 0.18)   // Subtle translucent accent tint
+	ColorAccentHover         = myui.Hex("#56CCF9")             // Solid Fluent 2 primary button hover
+	ColorAccentPressed       = myui.Hex("#28A9E0")             // Solid Fluent 2 primary button pressed
+	ColorAccentBorder        = myui.RGBA(125, 211, 252, 0.44)  // Crisp focus/active border
+	ColorAccentBorderStrong  = myui.RGBA(125, 211, 252, 0.74)  // Hover border
+	ColorAccentSolidBg       = myui.Hex("#1A3548")             // Reduce-transparency soft accent fill
+	ColorAccentSolidHover    = myui.Hex("#224861")             // Reduce-transparency soft accent hover
+	ColorPillBorder          = myui.RGBA(255, 255, 255, 0.095) // Fluent elevation hairline
+	ColorPillHover           = myui.RGBA(255, 255, 255, 0.068) // Soft hover fill
+	ColorPillActive          = myui.RGBA(255, 255, 255, 0.115) // Calm active fill
+	ColorDockMatteBg         = myui.RGBA(32, 32, 34, 0.90)     // Dock fallback fill
+	ColorDockMatteMicaBg     = myui.RGBA(28, 28, 30, 0.72)     // Dock fill over native OS Mica/vibrancy
+	ColorDockMatteBorder     = myui.RGBA(255, 255, 255, 0.08)  // Quiet architectural hairline
+	ColorPopoverBg           = myui.RGBA(36, 36, 39, 0.88)     // Fluent 2 Acrylic menu/popover fill
+	ColorPopoverSolidBg      = myui.Hex("#28282B")             // Opaque popover fallback
+	ColorSheetBg             = myui.Hex("#242427")             // Fluent 2 Dialog surface fallback
+	ColorSheetSidebarBg      = myui.Hex("#202022")             // Settings navigation rail fallback
+	ColorMatteCardBg         = myui.RGBA(255, 255, 255, 0.042) // Fluent 2 SettingsCard / subtle card fill
+	ColorMatteCardHover      = myui.RGBA(255, 255, 255, 0.072) // Hover fill
+	ColorMatteTrackBg        = myui.RGBA(0, 0, 0, 0.24)        // Recessed segmented track / input trough
+	ColorMatteBorder         = myui.RGBA(255, 255, 255, 0.07)  // Quiet Fluent hairline
+	ColorHairline            = myui.RGBA(255, 255, 255, 0.07)  // Architectural pane divider (1px)
+	ColorDrawerSep           = myui.RGBA(255, 255, 255, 0.075) // Vertical sidebar seam
+	ColorPhotoShadow         = myui.RGBA(0, 0, 0, 0.34)        // Crisp contact shadow beneath stage photo
+	ColorModalShadow         = myui.RGBA(0, 0, 0, 0.54)        // Fluent 2 Dialog shadow
+	ColorModalBorder         = myui.RGBA(255, 255, 255, 0.10)  // Dialog perimeter hairline
+	ColorSettingsSidebarBg   = myui.RGBA(28, 28, 30, 0.56)     // Translucent frosted Settings rail
+	ColorSettingsContentBg   = myui.Hex("#1E1E20")             // Full-window Settings body floor
+	ColorSettingsCardBg      = myui.RGBA(255, 255, 255, 0.045) // Fluent 2 SettingsCard row fill
+	ColorSettingsCardBorder  = myui.RGBA(255, 255, 255, 0.065) // Fluent 2 SettingsCard hairline
+	ColorSettingsDivider     = myui.RGBA(255, 255, 255, 0.055) // Row divider
+	ColorSettingsSplitSep    = myui.RGBA(255, 255, 255, 0.075) // Vertical seam between Settings rail & body
+	ColorKeyCapBg            = myui.RGBA(255, 255, 255, 0.065) // Keyboard shortcut badge fill
+	ColorKeyCapBorder        = myui.RGBA(255, 255, 255, 0.095) // Keyboard shortcut badge border
+	ColorDangerHover         = myui.Hex("#C42B1C")             // Authentic Windows 11 close-button hover red
 	ColorDangerSoft         = myui.RGBA(239, 68, 68, 0.16)    // Destructive action subtle fill
 	ColorDangerText         = myui.Hex("#FCA5A5")             // Destructive action text
 	ColorCropBorder         = myui.RGBA(255, 255, 255, 0.96)  // Crisp white crop bracket

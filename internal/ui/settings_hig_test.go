@@ -264,19 +264,20 @@ func TestSettingsToggleSpringAndThumbDropShadow(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing toggle row %q", tr.SetPinTitle)
 	}
-	// Sleek desktop toggle switch sits flush right inside settingsToggleRow padding (32x18).
+	// Authentic Windows 11 Fluent 2 ToggleSwitch (40x20): hollow dark track + light left knob when OFF,
+	// solid accent track + dark adaptive-contrast right knob when ON.
 	swRight := int(pinRow.X + pinRow.W - settingsRowPadX)
-	swLeft := swRight - 32
-	swTop := int(pinRow.Y + (pinRow.H-18)*0.5)
+	swLeft := swRight - 40
+	swTop := int(pinRow.Y + (pinRow.H-20)*0.5)
 
 	beforeImg := tt.Image()
-	lBeforeLeft := meanRectLuma(beforeImg, swLeft+3, swTop+3, swLeft+14, swTop+15)
-	lBeforeRight := meanRectLuma(beforeImg, swRight-14, swTop+3, swRight-3, swTop+15)
+	lBeforeLeft := meanRectLuma(beforeImg, swLeft+4, swTop+4, swLeft+16, swTop+16)
+	lBeforeRight := meanRectLuma(beforeImg, swRight-16, swTop+4, swRight-4, swTop+16)
 	if lBeforeLeft <= lBeforeRight+20 {
-		t.Fatalf("expected OFF toggle thumb on left side: left=%.1f right=%.1f", lBeforeLeft, lBeforeRight)
+		t.Fatalf("expected OFF Windows 11 toggle light thumb on left side: left=%.1f right=%.1f", lBeforeLeft, lBeforeRight)
 	}
 
-	// Click toggle row -> spring animates knob from left to right.
+	// Click toggle row -> spring animates knob from left to right and fills track with solid accent.
 	if err := tt.Click(tr.SetPinTitle); err != nil {
 		t.Fatalf("click toggle %q: %v", tr.SetPinTitle, err)
 	}
@@ -287,18 +288,19 @@ func TestSettingsToggleSpringAndThumbDropShadow(t *testing.T) {
 	tt.Advance(35 * time.Millisecond)
 	tt.Frame()
 	midImg := tt.Image()
-	lMidCenter := meanRectLuma(midImg, swLeft+12, swTop+4, swLeft+20, swTop+14)
+	lMidLeft := meanRectLuma(midImg, swLeft+4, swTop+4, swLeft+16, swTop+16)
 
 	tt.Advance(320 * time.Millisecond)
 	tt.Frame()
 	afterImg := tt.Image()
-	lAfterLeft := meanRectLuma(afterImg, swLeft+3, swTop+3, swLeft+14, swTop+15)
-	lAfterRight := meanRectLuma(afterImg, swRight-14, swTop+3, swRight-3, swTop+15)
-	if lAfterRight <= lAfterLeft+20 {
-		t.Fatalf("expected ON toggle thumb on right side after settling: left=%.1f right=%.1f", lAfterLeft, lAfterRight)
+	lAfterLeft := meanRectLuma(afterImg, swLeft+4, swTop+4, swLeft+16, swTop+16)
+	lAfterRight := meanRectLuma(afterImg, swRight-16, swTop+4, swRight-4, swTop+16)
+	// On bright ice-cyan (#38BDF8), ON track on left is bright and adaptive-contrast dark thumb on right is distinctly darker.
+	if lAfterLeft <= lAfterRight+30 {
+		t.Fatalf("expected Windows 11 ON toggle dark thumb on right over bright accent track: left=%.1f right=%.1f", lAfterLeft, lAfterRight)
 	}
-	if lMidCenter <= lBeforeRight+18 {
-		t.Fatalf("expected spring toggle thumb passing through center at 35ms: midCenter=%.1f beforeRight=%.1f", lMidCenter, lBeforeRight)
+	if lMidLeft <= lBeforeRight+20 {
+		t.Fatalf("expected accent track illuminating as toggle animates at 35ms: midLeft=%.1f beforeRight=%.1f", lMidLeft, lBeforeRight)
 	}
 }
 

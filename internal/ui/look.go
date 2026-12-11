@@ -148,21 +148,30 @@ func (a *AppUI) syncActiveAccent(c *myui.Context) {
 	}
 	base = ensureDarkroomAccentContrast(base)
 
-	bright := base.Mix(myui.RGB(255, 255, 255), 0.36)
+	bright := base.Mix(myui.RGB(255, 255, 255), 0.34)
+	// WCAG-adaptive contrast text on solid Fluent 2 primary accent buttons
+	luma := (0.2126*float32(base.R) + 0.7152*float32(base.G) + 0.0722*float32(base.B)) / 255.0
+	accentTxt := myui.Hex("#FFFFFF")
+	if luma >= 0.44 {
+		accentTxt = myui.Hex("#0B1117")
+	}
+
 	ColorAccentCyan = base
 	ColorAccentBright = bright
+	ColorAccentText = accentTxt
 	ColorAccentSoft = base.Alpha(0.18)
-	ColorAccentHover = base.Alpha(0.30)
-	ColorAccentPressed = base.Alpha(0.24)
+	ColorAccentHover = base.Mix(myui.RGB(255, 255, 255), 0.14)
+	ColorAccentPressed = base.Mix(myui.RGB(0, 0, 0), 0.12)
 	ColorAccentBorder = base.Mix(myui.RGB(255, 255, 255), 0.22).Alpha(0.46)
 	ColorAccentBorderStrong = base.Mix(myui.RGB(255, 255, 255), 0.36).Alpha(0.76)
-	ColorAccentSolidBg = base.Mix(myui.RGB(22, 22, 26), 0.72)
-	ColorAccentSolidHover = base.Mix(myui.RGB(22, 22, 26), 0.58)
+	ColorAccentSolidBg = base.Mix(myui.RGB(24, 24, 26), 0.72)
+	ColorAccentSolidHover = base.Mix(myui.RGB(24, 24, 26), 0.58)
 
 	if a.theme != nil {
 		a.theme.Accent = base
-		a.theme.AccentHover = base.Mix(myui.RGB(255, 255, 255), 0.16)
-		a.theme.AccentPressed = base.Mix(myui.RGB(0, 0, 0), 0.14)
+		a.theme.AccentHover = ColorAccentHover
+		a.theme.AccentPressed = ColorAccentPressed
+		a.theme.AccentText = accentTxt
 		a.theme.InactiveAccent = base
 		a.theme.Selection = base.Alpha(0.34)
 		a.theme.Focus = bright.Alpha(0.55)

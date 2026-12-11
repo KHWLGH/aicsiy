@@ -90,7 +90,7 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 					dumpNarrowLayout(t, tt, fmt.Sprintf("%s_%d_%s.png", prefix, size.w, name))
 				}
 				win := myui.Rect{W: float32(size.w), H: float32(size.h)}
-				windowControls := func() myui.Rect { return group(5, 36, tr.WinMinimize, tr.WinClose) }
+				windowControls := func() myui.Rect { return group(0, topBarHeight-1, tr.WinMinimize, tr.WinClose) }
 
 				if !wide {
 					for _, bg := range []app.BgStyle{app.BgAmbient, app.BgDarkroom} {
