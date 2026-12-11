@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"math"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/archive"
 	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/i18n"
@@ -633,6 +635,31 @@ func (a *AppUI) buildCanvasSurface(
 
 	if entryState == cache.StateError || asset == nil {
 		tr := a.tr()
+		needsPwd := errors.Is(loadErr, archive.ErrPasswordRequired) || errors.Is(loadErr, archive.ErrWrongPassword)
+		if needsPwd && st.Playlist.IsArchive() {
+			cur := st.Playlist.Current()
+			errKey := cur + "|" + loadErr.Error()
+			if !a.archivePwdOpen && a.archivePwdLastErr != errKey {
+				a.archivePwdLastErr = errKey
+				a.openArchivePasswordModal(st.Playlist.ArchivePath(), cur, errors.Is(loadErr, archive.ErrWrongPassword))
+			}
+			myui.Column(c.Key("stage-error")).Fill().Center().Gap(10).DragWindow().Children(func() {
+				myui.Text(c, tr.ArchivePwdTitle).FontSize(15).Bold().TextColor(ColorTextPrimary)
+				myui.Text(c, fmt.Sprintf(tr.ArchivePwdDescFmt, filepath.Base(st.Playlist.ArchivePath()))).
+					FontSize(12).TextColor(ColorTextMuted)
+				unlockBtn := myui.Box(c.Key("err-unlock-btn")).
+					Margin(8, 0, 0, 0).Height(34).Padding(0, 16).Center().
+					Cursor(myui.CursorPointer)
+				StyleSubtleBtn(unlockBtn, RadiusInput, true, unlockBtn.Hovered())
+				unlockBtn.Children(func() {
+					myui.Text(c, tr.ArchivePwdUnlockBtn).FontSize(12.5).TextColor(ColorTextPrimary)
+				})
+				if unlockBtn.Clicked() {
+					a.openArchivePasswordModal(st.Playlist.ArchivePath(), cur, false)
+				}
+			})
+			return false
+		}
 		msg := tr.DecodeFailed
 		if loadErr != nil {
 			msg = loadErr.Error()
@@ -1008,7 +1035,7 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 	empty := myui.Column(c.Key("empty-darkroom")).
 		Fill().Center().Padding(topBarHeight+16, 20, 24, 20).
 		DragWindow()
-	modalOpen := st.PaletteOpen || a.renameOpen || a.confirmDeleteOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0
+	modalOpen := st.PaletteOpen || a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0
 	empty.Children(func() {
 		if !modalOpen {
 			myui.Text(c, hint).FontSize(12).TextColor(hintCol).NoWrap()

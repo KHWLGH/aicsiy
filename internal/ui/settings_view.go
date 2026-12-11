@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"time"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/archive"
 	"aicsiy/internal/i18n"
 	"aicsiy/internal/platform"
 	"aicsiy/internal/radiance"
@@ -308,6 +310,55 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 				st.Settings.ConfirmDelete = !st.Settings.ConfirmDelete
 				st.Settings.ConfirmDeleteCustomized = true
 				st.PersistSettings()
+			})
+		})
+	})
+
+	// Card 2b: Archive Browsing (7-Zip / NanaZip Engine Status + Solid Spill Cache Quota)
+	myui.Column(c).FillWidth().Gap(7).Children(func() {
+		settingsSectionLabel(c, tr.SetSecArchive)
+		settingsGroup(c, "set-grp-archive", incContrast, func() {
+			cli, found := archive.DetectActiveCLI()
+			statusText := tr.SetArchiveEngineMissing
+			statusCol := ColorTextMuted
+			if found {
+				statusText = fmt.Sprintf(tr.SetArchiveEngineDetected, filepath.Base(cli.Path))
+				statusCol = ColorAccentBright
+			}
+			settingsControlRowSub(c, "set-arc-engine", tr.SetArchiveEngineTitle, statusText, segStdW == 0, func() {
+				badgeText := "ZIP / CBZ"
+				if found {
+					badgeText = "7z / RAR / ZIP"
+				}
+				myui.Box(c).Padding(4, 9).Radius(RadiusControl).Background(ColorActiveNeutralBg).Shrink(0).Children(func() {
+					myui.Text(c, badgeText).FontSize(11).Font(FontMono).TextColor(statusCol).NoWrap()
+				})
+			})
+			settingsDivider(c)
+			settingsControlRowSub(c, "set-arc-quota", tr.SetArchiveQuotaTitle, tr.SetArchiveQuotaSub, segStdW == 0, func() {
+				curMB := st.Settings.ArchiveSpillQuotaMB
+				settingsSegBar(c, segStdW, false, []settingsSegOption{
+					{key: "arc-q-128", label: "128M", active: curMB == 128, onTap: func() {
+						st.Settings.ArchiveSpillQuotaMB = 128
+						st.ApplySettings()
+						st.PersistSettings()
+					}},
+					{key: "arc-q-256", label: "256M", active: curMB == 256, onTap: func() {
+						st.Settings.ArchiveSpillQuotaMB = 256
+						st.ApplySettings()
+						st.PersistSettings()
+					}},
+					{key: "arc-q-512", label: "512M", active: curMB == 512, onTap: func() {
+						st.Settings.ArchiveSpillQuotaMB = 512
+						st.ApplySettings()
+						st.PersistSettings()
+					}},
+					{key: "arc-q-1024", label: "1G", active: curMB == 1024, onTap: func() {
+						st.Settings.ArchiveSpillQuotaMB = 1024
+						st.ApplySettings()
+						st.PersistSettings()
+					}},
+				})
 			})
 		})
 	})
@@ -1194,6 +1245,30 @@ func settingsControlRow(c *myui.Context, key, title string, stacked bool, contro
 		if !stacked {
 			label.Grow(1)
 		}
+		control()
+	})
+}
+
+func settingsControlRowSub(c *myui.Context, key, title, subtitle string, stacked bool, control func()) {
+	container := myui.Row
+	gap, align := float32(14), myui.Center
+	padTop, padBottom := float32(9), float32(9)
+	if stacked {
+		container = myui.Column
+		gap, align = 8, myui.Start
+		padTop, padBottom = 10, 12
+	}
+	container(c.Key(key)).FillWidth().MinHeight(48).Padding(padTop, settingsRowPadX, padBottom, settingsRowPadX).Gap(gap).AlignItems(align).Children(func() {
+		textCol := myui.Column(c).MinWidth(0).Gap(2)
+		if !stacked {
+			textCol.Grow(1)
+		}
+		textCol.Children(func() {
+			myui.Text(c, title).MinWidth(0).FontSize(13).FontWeight(500).TextColor(ColorTextPrimary)
+			if subtitle != "" {
+				myui.Text(c, subtitle).MinWidth(0).FontSize(11.5).TextColor(ColorTextMuted)
+			}
+		})
 		control()
 	})
 }

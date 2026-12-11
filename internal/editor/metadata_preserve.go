@@ -3,11 +3,14 @@ package editor
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"encoding/binary"
 	"hash/crc32"
 	"io"
 	"os"
 	"strings"
+
+	"aicsiy/internal/archive"
 )
 
 // SourceMetadata holds raw EXIF (TIFF payload), XMP XML, and ICC profile bytes
@@ -28,6 +31,13 @@ func (m SourceMetadata) IsEmpty() bool {
 func ExtractMetadataFile(path string) SourceMetadata {
 	if path == "" {
 		return SourceMetadata{}
+	}
+	if archive.IsVirtualPath(path) {
+		data, err := archive.ReadEntry(context.Background(), path, 128<<20)
+		if err != nil || len(data) == 0 {
+			return SourceMetadata{}
+		}
+		return ExtractMetadata(data)
 	}
 	f, err := os.Open(path)
 	if err != nil {

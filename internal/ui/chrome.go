@@ -154,6 +154,7 @@ func (a *AppUI) updateIdleChrome(c *myui.Context, root myui.Element) float32 {
 		a.ctxMenuOpen ||
 		a.zoom.anyOpen() ||
 		a.renameOpen ||
+		a.archivePwdOpen ||
 		a.confirmDeleteOpen ||
 		a.savePrompt != savePromptNone ||
 		len(a.pendingOpenPaths) > 0

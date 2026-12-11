@@ -118,6 +118,14 @@ type AppUI struct {
 	renameExt         string
 	renameErr         string
 	renameInputHandle myui.Handle
+	archivePwdOpen    bool
+	archivePwdPath    string
+	archivePwdEntry   string
+	archivePwdDraft   string
+	archivePwdErr     string
+	archivePwdReveal  bool
+	archivePwdHandle  myui.Handle
+	archivePwdLastErr string
 	confirmDeleteOpen bool
 	confirmPermDelete bool
 	confirmDeletePath string
@@ -505,9 +513,16 @@ func NewAppUI(state *app.State) *AppUI {
 		}
 		a.syncCropDraftFromRecipe()
 		a.wasCropActive = state.Mode == app.ModeQuickEdit && state.CropActive
+		a.archivePwdLastErr = ""
 		if prevHook != nil {
 			prevHook(path)
 		}
+	}
+	state.OnArchivePasswordRequired = func(archivePath, entryPath string, wrongPassword bool) {
+		a.openArchivePasswordModal(archivePath, entryPath, wrongPassword)
+	}
+	state.OnArchiveBackendMissing = func(_ string) {
+		a.pushToastError(a.tr().ToastArchiveBackendMiss)
 	}
 	return a
 }
@@ -866,9 +881,9 @@ func (a *AppUI) View(c *myui.Context) {
 	a.syncActiveAccent(c)
 	c.SetTheme(a.theme)
 
-	// Enable OS IME strictly when a text field (Command Palette, Rename, Gallery Search, or Text Annotation) takes focus;
+	// Enable OS IME strictly when a text field (Command Palette, Rename, Password, Gallery Search, or Text Annotation) takes focus;
 	// keep IME disabled otherwise so single-key viewer shortcuts work seamlessly under Chinese IMEs!
-	c.Root().InputMethod(c.FocusTakesText() || a.annotateUI.EditingText || a.renameOpen)
+	c.Root().InputMethod(c.FocusTakesText() || a.annotateUI.EditingText || a.renameOpen || a.archivePwdOpen)
 
 	st := a.State
 	st.ApplyPendingHydration()
@@ -911,7 +926,7 @@ func (a *AppUI) View(c *myui.Context) {
 		a.grader.ShowClip = false
 	}
 	blockingModal := st.SettingsOpen || st.PaletteOpen || st.GalleryOpen ||
-		a.renameOpen || a.confirmDeleteOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0
+		a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0
 	if !a.isEditingMode() || st.PureCanvas || !st.HasImage() || blockingModal {
 		a.origPillPressed = false
 		a.historyPopoverOpen = false
@@ -1085,6 +1100,9 @@ func (a *AppUI) View(c *myui.Context) {
 		if a.renameOpen {
 			a.buildRenameModal(c)
 		}
+		if a.archivePwdOpen {
+			a.buildArchivePasswordModal(c)
+		}
 		if a.confirmDeleteOpen {
 			a.buildConfirmDeleteModal(c)
 		}
@@ -1194,7 +1212,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 
 	// Global / System shortcuts (matchShortcut guards plain single keys & text-editing chords inside text inputs).
 	// When a blocking modal is open, only allow toggling that modal, Fullscreen, or Escape below.
-	modalOpen := a.renameOpen || a.confirmDeleteOpen || a.savePrompt != savePromptNone ||
+	modalOpen := a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.savePrompt != savePromptNone ||
 		len(a.pendingOpenPaths) > 0 || st.SettingsOpen || st.PaletteOpen || st.GalleryOpen || a.ctxMenuOpen
 	if (!modalOpen || st.SettingsOpen) && a.matchShortcut(c, app.ShortcutSettings, false) {
 		a.setSettingsOpen(!st.SettingsOpen)
@@ -1290,6 +1308,8 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	// Escape cleanly unwinds one level up (always dismissing topmost modals/popovers before slideshow/mode)
 	if c.Shortcut(0, myui.KeyEscape) && !c.ShortcutRepeated() {
 		switch {
+		case a.archivePwdOpen:
+			a.closeArchivePasswordModal()
 		case a.renameOpen:
 			a.renameOpen = false
 			a.renameTargetPath = ""
@@ -1359,7 +1379,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	}
 
 	// Never hijack stage/workspace shortcuts while typing inside a text field or browsing modal screens
-	if c.FocusTakesText() || a.annotateUI.EditingText || a.renameOpen || a.confirmDeleteOpen || st.GalleryOpen || st.PaletteOpen || st.SettingsOpen || a.ctxMenuOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 {
+	if c.FocusTakesText() || a.annotateUI.EditingText || a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || st.GalleryOpen || st.PaletteOpen || st.SettingsOpen || a.ctxMenuOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 {
 		return
 	}
 

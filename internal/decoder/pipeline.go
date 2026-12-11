@@ -15,6 +15,7 @@ import (
 	"os"
 	"sync"
 
+	"aicsiy/internal/archive"
 	"aicsiy/internal/imgmeta"
 	"aicsiy/internal/radiance"
 
@@ -76,30 +77,44 @@ func Decode(ctx context.Context, path string) (*Asset, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
+	var (
+		data     []byte
+		fileSize int64
+		err      error
+	)
+	if archive.IsVirtualPath(path) {
+		data, err = archive.ReadEntry(ctx, path, maxDecodeFileBytes)
+		if err != nil {
+			return nil, err
+		}
+		fileSize = int64(len(data))
+	} else {
+		info, statErr := os.Stat(path)
+		if statErr != nil {
+			return nil, statErr
+		}
 
-	// Fast-path Camera RAW files via seekable stream so 40-100MB sensor payloads are never read into RAM.
-	if isRAWCandidateExt(path) || info.Size() > 8*1024*1024 {
-		if f, err := os.Open(path); err == nil {
-			var head [32]byte
-			n, _ := io.ReadFull(f, head[:])
-			_ = f.Close()
-			if n > 0 && Sniff(head[:n], path) == FormatRAW {
-				return decodeRAWFile(ctx, path, info.Size())
+		// Fast-path Camera RAW files via seekable stream so 40-100MB sensor payloads are never read into RAM.
+		if isRAWCandidateExt(path) || info.Size() > 8*1024*1024 {
+			if f, openErr := os.Open(path); openErr == nil {
+				var head [32]byte
+				n, _ := io.ReadFull(f, head[:])
+				_ = f.Close()
+				if n > 0 && Sniff(head[:n], path) == FormatRAW {
+					return decodeRAWFile(ctx, path, info.Size())
+				}
 			}
 		}
-	}
 
-	if info.Size() > maxDecodeFileBytes {
-		return nil, fmt.Errorf("image file size %d MB exceeds safe limit (%d MB)", info.Size()>>20, maxDecodeFileBytes>>20)
-	}
+		if info.Size() > maxDecodeFileBytes {
+			return nil, fmt.Errorf("image file size %d MB exceeds safe limit (%d MB)", info.Size()>>20, maxDecodeFileBytes>>20)
+		}
 
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
+		data, err = os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		fileSize = info.Size()
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -115,7 +130,7 @@ func Decode(ctx context.Context, path string) (*Asset, error) {
 		asset, err := extHandler(ctx, path, data)
 		if err == nil && asset != nil {
 			asset.Path = path
-			asset.FileSize = info.Size()
+			asset.FileSize = fileSize
 			if asset.Format == "" {
 				asset.Format = format
 			}
@@ -131,19 +146,19 @@ func Decode(ctx context.Context, path string) (*Asset, error) {
 
 	switch format {
 	case FormatSVG:
-		return decodeSVG(path, data, info.Size())
+		return decodeSVG(path, data, fileSize)
 	case FormatGIFAnimated:
-		return decodeAnimatedGIF(path, data, info.Size())
+		return decodeAnimatedGIF(path, data, fileSize)
 	case FormatAPNG:
-		return decodeAnimatedPNG(path, data, info.Size())
+		return decodeAnimatedPNG(path, data, fileSize)
 	case FormatWebPAnimated:
-		return decodeAnimatedWebP(ctx, path, data, info.Size())
+		return decodeAnimatedWebP(ctx, path, data, fileSize)
 	case FormatTIFF:
-		return decodeTIFFPage(path, data, info.Size(), 0)
+		return decodeTIFFPage(path, data, fileSize, 0)
 	case FormatPNG, FormatJPEG, FormatWebP, FormatBMP, FormatGIF:
-		return decodeStandardBitmap(path, format, data, info.Size())
+		return decodeStandardBitmap(path, format, data, fileSize)
 	default:
-		if asset, err := decodeStandardBitmap(path, format, data, info.Size()); err == nil {
+		if asset, err := decodeStandardBitmap(path, format, data, fileSize); err == nil {
 			return asset, nil
 		}
 		return nil, fmt.Errorf("unsupported image format %q: %s", format, path)
@@ -334,90 +349,103 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 	if maxSide <= 0 {
 		maxSide = 128
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	info, statErr := f.Stat()
-	if statErr != nil {
-		_ = f.Close()
-		return nil, nil, 0, statErr
-	}
-	size := info.Size()
-	var head [32]byte
-	n, _ := io.ReadFull(f, head[:])
-	format := Sniff(head[:n], path)
-
-	switch format {
-	case FormatAVIF, FormatHEIC:
-		_, _ = f.Seek(0, io.SeekStart)
-		var embedded image.Image
-		if format == FormatHEIC {
-			embedded, err = heic.DecodeThumbnail(f, heic.Options{AutoRotate: true})
-		} else {
-			embedded, err = avif.DecodeThumbnail(f, avif.Options{AutoRotate: true})
+	var (
+		data   []byte
+		format Format
+	)
+	if archive.IsVirtualPath(path) {
+		var err error
+		data, err = archive.ReadEntry(ctx, path, maxDecodeFileBytes)
+		if err != nil {
+			return nil, nil, 0, err
 		}
-		if err == nil && embedded != nil {
-			iccBuf, sdrPrim := readISOBMFFColorHeader(f, size)
+		format = Sniff(data, path)
+	} else {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		info, statErr := f.Stat()
+		if statErr != nil {
 			_ = f.Close()
-			return MakePreview(embedded, maxSide), iccBuf, sdrPrim, nil
+			return nil, nil, 0, statErr
 		}
-	case FormatJPEG:
-		// Try embedded EXIF IFD1 thumbnail first (~15 KB vs multi-MB full photo) when aspect ratio matches.
-		if thumbBytes, mainOrient := imgmeta.ExtractEmbeddedThumbReader(f, size); len(thumbBytes) > 0 {
-			if checkImageConfigBounds(thumbBytes) == nil {
-				_, _ = f.Seek(0, io.SeekStart)
-				mainCfg, _, errMain := image.DecodeConfig(f)
-				thumbImg, _, errThumb := image.Decode(bytes.NewReader(thumbBytes))
-				if errMain == nil && errThumb == nil && mainCfg.Width > 0 && mainCfg.Height > 0 {
-					tb := thumbImg.Bounds()
-					tw, th := tb.Dx(), tb.Dy()
-					if tw >= 80 && th >= 80 {
-						mainAspect := float64(mainCfg.Width) / float64(mainCfg.Height)
-						thumbAspect := float64(tw) / float64(th)
-						if math.Abs(mainAspect-thumbAspect)/max(mainAspect, 0.01) < 0.06 {
-							iccData := readJPEGHeaderForICC(f, size)
-							if len(iccData) == 0 {
-								iccData = thumbBytes
+		size := info.Size()
+		var head [32]byte
+		n, _ := io.ReadFull(f, head[:])
+		format = Sniff(head[:n], path)
+
+		switch format {
+		case FormatAVIF, FormatHEIC:
+			_, _ = f.Seek(0, io.SeekStart)
+			var embedded image.Image
+			if format == FormatHEIC {
+				embedded, err = heic.DecodeThumbnail(f, heic.Options{AutoRotate: true})
+			} else {
+				embedded, err = avif.DecodeThumbnail(f, avif.Options{AutoRotate: true})
+			}
+			if err == nil && embedded != nil {
+				iccBuf, sdrPrim := readISOBMFFColorHeader(f, size)
+				_ = f.Close()
+				return MakePreview(embedded, maxSide), iccBuf, sdrPrim, nil
+			}
+		case FormatJPEG:
+			// Try embedded EXIF IFD1 thumbnail first (~15 KB vs multi-MB full photo) when aspect ratio matches.
+			if thumbBytes, mainOrient := imgmeta.ExtractEmbeddedThumbReader(f, size); len(thumbBytes) > 0 {
+				if checkImageConfigBounds(thumbBytes) == nil {
+					_, _ = f.Seek(0, io.SeekStart)
+					mainCfg, _, errMain := image.DecodeConfig(f)
+					thumbImg, _, errThumb := image.Decode(bytes.NewReader(thumbBytes))
+					if errMain == nil && errThumb == nil && mainCfg.Width > 0 && mainCfg.Height > 0 {
+						tb := thumbImg.Bounds()
+						tw, th := tb.Dx(), tb.Dy()
+						if tw >= 80 && th >= 80 {
+							mainAspect := float64(mainCfg.Width) / float64(mainCfg.Height)
+							thumbAspect := float64(tw) / float64(th)
+							if math.Abs(mainAspect-thumbAspect)/max(mainAspect, 0.01) < 0.06 {
+								iccData := readJPEGHeaderForICC(f, size)
+								if len(iccData) == 0 {
+									iccData = thumbBytes
+								}
+								_ = f.Close()
+								o := readEXIFOrientation(thumbBytes)
+								if o <= 1 {
+									o = mainOrient
+								}
+								if o > 1 {
+									thumbImg = orientToNRGBA(thumbImg, o)
+								}
+								return MakePreview(thumbImg, maxSide), iccData, 0, nil
 							}
-							_ = f.Close()
-							o := readEXIFOrientation(thumbBytes)
-							if o <= 1 {
-								o = mainOrient
-							}
-							if o > 1 {
-								thumbImg = orientToNRGBA(thumbImg, o)
-							}
-							return MakePreview(thumbImg, maxSide), iccData, 0, nil
 						}
 					}
 				}
 			}
-		}
-	case FormatRAW:
-		if jpgBytes, err := imgmeta.ExtractRAWPreviewReader(f, size, maxRawPreviewBytes); err == nil && len(jpgBytes) > 0 {
-			var rawOrient int
-			if meta, ok := imgmeta.Read(f, size); ok {
-				rawOrient = meta.Orientation
+		case FormatRAW:
+			if jpgBytes, err := imgmeta.ExtractRAWPreviewReader(f, size, maxRawPreviewBytes); err == nil && len(jpgBytes) > 0 {
+				var rawOrient int
+				if meta, ok := imgmeta.Read(f, size); ok {
+					rawOrient = meta.Orientation
+				}
+				_ = f.Close()
+				th, terr := decodeRAWPreviewThumb(jpgBytes, maxSide, rawOrient)
+				return th, jpgBytes, 0, terr
 			}
-			_ = f.Close()
-			th, terr := decodeRAWPreviewThumb(jpgBytes, maxSide, rawOrient)
-			return th, jpgBytes, 0, terr
 		}
-	}
-	_ = f.Close()
+		_ = f.Close()
 
-	if err := ctx.Err(); err != nil {
-		return nil, nil, 0, err
+		if err := ctx.Err(); err != nil {
+			return nil, nil, 0, err
+		}
+		if size > maxDecodeFileBytes {
+			return nil, nil, 0, fmt.Errorf("image file size %d MB exceeds safe limit (%d MB)", size>>20, maxDecodeFileBytes>>20)
+		}
+		data, err = os.ReadFile(path)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		format = Sniff(data, path)
 	}
-	if size > maxDecodeFileBytes {
-		return nil, nil, 0, fmt.Errorf("image file size %d MB exceeds safe limit (%d MB)", size>>20, maxDecodeFileBytes>>20)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	format = Sniff(data, path)
 
 	if format == FormatRAW {
 		// Some RAW files keep the embedded JPEG outside the offsets the reader knows about.
@@ -591,7 +619,13 @@ func DecodeSourcePage(ctx context.Context, path string, page int) (image.Image, 
 		page = 0
 	}
 	var data []byte
-	if isRAWCandidateExt(path) {
+	if archive.IsVirtualPath(path) {
+		var err error
+		data, err = archive.ReadEntry(ctx, path, maxDecodeFileBytes)
+		if err != nil {
+			return nil, FormatUnknown, err
+		}
+	} else if isRAWCandidateExt(path) {
 		img, rawData, err := developFileWithData(ctx, path)
 		if err != nil {
 			return nil, FormatRAW, err

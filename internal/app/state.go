@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"aicsiy/internal/archive"
 	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/i18n"
@@ -151,6 +153,10 @@ type State struct {
 	OnExitQuickEdit func()
 	// Optional hook invoked when Prev/Next wraps around folder boundaries or stops at first/last image.
 	OnNavBoundary func(wrapped bool, toStart bool)
+	// Optional hook invoked when opening or reading an encrypted archive requires a password.
+	OnArchivePasswordRequired func(archivePath, entryPath string, wrongPassword bool)
+	// Optional hook invoked when opening an archive requires 7-Zip or NanaZip CLI which is not installed.
+	OnArchiveBackendMissing func(archivePath string)
 
 	navDir            int // +1 forward / -1 backward browsing momentum for asymmetric prefetch
 	openGen           atomic.Uint64
@@ -186,7 +192,12 @@ func NewState(host WindowHost) *State {
 			s.Host.Update(func() {})
 		}
 	}, decoder.OpenRAWPreview)
-	s.Cache.SkipBackground = platform.IsCloudPlaceholder
+	s.Cache.SkipBackground = func(path string) bool {
+		if archive.IsVirtualPath(path) {
+			return false
+		}
+		return platform.IsCloudPlaceholder(path)
+	}
 	return s
 }
 
@@ -206,6 +217,8 @@ func (s *State) ApplySettings() {
 	s.Viewport.Pixelated = s.Settings.Pixelated
 	s.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
 	radiance.SetColorManagementEnabled(s.Settings.ColorManagement)
+	archive.SetCustomCLI(s.Settings.ArchiveCLIPath)
+	archive.SetSpillQuotaMB(s.Settings.ArchiveSpillQuotaMB)
 	s.Playlist.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
 	if s.Host != nil {
 		s.Host.SetWindowBackdrop(s.WindowBackdrop())
@@ -249,9 +262,29 @@ func (s *State) StartWatcher() {
 }
 
 func (s *State) syncWatcher() {
-	if s.Watcher != nil {
-		s.Watcher.Track(s.Playlist.Dir(), s.Playlist.Current())
+	if s.Watcher == nil {
+		return
 	}
+	if s.Playlist.IsArchive() {
+		arc := s.Playlist.ArchivePath()
+		s.Watcher.Track(filepath.Dir(arc), arc)
+		return
+	}
+	s.Watcher.Track(s.Playlist.Dir(), s.Playlist.Current())
+}
+
+func (s *State) closeActiveArchiveIfDifferent(nextArchive string) {
+	if !s.Playlist.IsArchive() {
+		return
+	}
+	prev := s.Playlist.ArchivePath()
+	if prev == "" {
+		return
+	}
+	if nextArchive != "" && platform.EqualPath(prev, nextArchive) {
+		return
+	}
+	archive.CloseSession(prev)
 }
 
 // SetSort updates the playlist sort order, persists it to settings, and refreshes prefetch.
@@ -268,6 +301,9 @@ func (s *State) SetSort(mode SortMode, desc bool) {
 
 // RefreshFolder re-scans the active folder synchronously (preserving explicit multi-file lists).
 func (s *State) RefreshFolder() bool {
+	if s.Playlist.IsArchive() {
+		return false
+	}
 	changed, activeRemoved := s.Playlist.Refresh()
 	return s.finishRefresh(changed, activeRemoved)
 }
@@ -275,6 +311,9 @@ func (s *State) RefreshFolder() bool {
 // RefreshFolderAsync scans the active folder completely off the UI thread and applies the resulting
 // snapshot back on the UI thread with zero frame drops even in 10k+ image directories.
 func (s *State) RefreshFolderAsync() {
+	if s.Playlist.IsArchive() {
+		return
+	}
 	if s.Host == nil {
 		s.RefreshFolder()
 		return
@@ -382,6 +421,9 @@ func (s *State) RenameCurrent(newBaseName string) (string, error) {
 	cur := s.Playlist.Current()
 	if cur == "" {
 		return "", fmt.Errorf("no active image")
+	}
+	if s.Playlist.IsArchive() || archive.IsVirtualPath(cur) {
+		return "", fmt.Errorf("cannot rename files inside an archive")
 	}
 	name := strings.TrimSpace(newBaseName)
 	if name == "" || strings.ContainsAny(name, `/\:*?"<>|`) {
@@ -518,9 +560,70 @@ func (s *State) RunExternalOpen(proceed func()) {
 	proceed()
 }
 
-// OpenPath opens a file or folder, scans sibling images, and primes the directional prefetch window.
+// OpenArchive opens an archive container (zip, cbz, 7z, cb7, rar, cbr, tar*) in read-only mode.
+func (s *State) OpenArchive(target, password string) error {
+	if target == "" {
+		return nil
+	}
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		return err
+	}
+	s.openGen.Add(1)
+	s.clearPendingHydration()
+
+	next := NewPlaylist()
+	next.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
+	cur, err := next.OpenArchive(abs, password)
+	if err != nil {
+		if errors.Is(err, archive.ErrPasswordRequired) || errors.Is(err, archive.ErrWrongPassword) {
+			if s.OnArchivePasswordRequired != nil {
+				s.OnArchivePasswordRequired(abs, "", errors.Is(err, archive.ErrWrongPassword))
+			}
+			return err
+		}
+		if errors.Is(err, archive.ErrBackendNotFound) {
+			if s.OnArchiveBackendMissing != nil {
+				s.OnArchiveBackendMissing(abs)
+			}
+			return err
+		}
+		return err
+	}
+	if cur == "" {
+		return nil
+	}
+	s.closeActiveArchiveIfDifferent(abs)
+	s.Playlist = next
+	s.Cache.Clear()
+	s.navDir = 1
+	s.SlideshowActive = false
+	s.SlideshowPaused = false
+	s.GalleryOpen = false
+	s.applyOpenViewMode()
+	s.onActiveChanged()
+	return nil
+}
+
+// SubmitArchivePassword supplies a user-entered password either to open a header-encrypted archive
+// (entryPath == "") or to unlock a content-encrypted entry inside an already-open archive.
+func (s *State) SubmitArchivePassword(archivePath, entryPath, password string) error {
+	if entryPath == "" {
+		return s.OpenArchive(archivePath, password)
+	}
+	archive.UpdatePassword(archivePath, password)
+	s.pageGen.Add(1)
+	s.Cache.Clear()
+	s.syncPrefetch()
+	return nil
+}
+
+// OpenPath opens a file, archive container, or folder, scans sibling images, and primes the directional prefetch window.
 // When opening a single file, primary image decoding starts immediately in parallel with directory scanning.
 func (s *State) OpenPath(target string) error {
+	if target != "" && archive.IsArchiveExt(target) {
+		return s.OpenArchive(target, "")
+	}
 	s.openGen.Add(1)
 	s.clearPendingHydration()
 	if target != "" {
@@ -530,6 +633,7 @@ func (s *State) OpenPath(target string) error {
 			}
 		}
 	}
+	s.closeActiveArchiveIfDifferent("")
 	cur, err := s.Playlist.Open(target)
 	if err != nil {
 		return err
@@ -561,9 +665,13 @@ func (s *State) OpenPathsFast(paths []string) bool {
 		if err != nil {
 			return false
 		}
+		if !info.IsDir() && archive.IsArchiveExt(abs) {
+			return s.OpenArchive(abs, "") == nil && s.Playlist.Current() != ""
+		}
 		if !info.IsDir() {
 			gen := s.openGen.Add(1)
 			s.clearPendingHydration()
+			s.closeActiveArchiveIfDifferent("")
 			s.openHydrating.Store(true)
 			s.navDir = 1
 			s.SlideshowActive = false
@@ -730,6 +838,7 @@ func (s *State) OpenPaths(paths []string) bool {
 	}
 	s.openGen.Add(1)
 	s.clearPendingHydration()
+	s.closeActiveArchiveIfDifferent("")
 	cur := s.Playlist.OpenList(paths)
 	if cur == "" {
 		return false
@@ -877,7 +986,11 @@ func (s *State) onActiveChanged() {
 	s.syncWatcher()
 	cur := s.Playlist.Current()
 	if s.Host != nil && cur != "" {
-		s.Host.SetTitle(fmt.Sprintf("aicsiy — %s", filepath.Base(cur)))
+		if s.Playlist.IsArchive() {
+			s.Host.SetTitle(fmt.Sprintf("aicsiy — %s · %s", filepath.Base(s.Playlist.ArchivePath()), archive.DisplayName(cur)))
+		} else {
+			s.Host.SetTitle(fmt.Sprintf("aicsiy — %s", filepath.Base(cur)))
+		}
 	}
 	if s.OnImageChanged != nil {
 		s.OnImageChanged(cur)
@@ -1026,6 +1139,7 @@ func (s *State) CloseImage() {
 	s.openGen.Add(1)
 	s.pageGen.Add(1)
 	s.clearPendingHydration()
+	s.closeActiveArchiveIfDifferent("")
 	s.Mode = ModeInspect
 	s.EditTab = EditTabAdjust
 	s.CropActive = false

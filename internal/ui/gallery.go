@@ -254,7 +254,7 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 		Fill().
 		Label(tr.GalleryTitle).
 		ObserveInput(func(ev myui.InputEvent) {
-			if a.confirmDeleteOpen || a.renameOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 || st.SettingsOpen || st.PaletteOpen {
+			if a.confirmDeleteOpen || a.renameOpen || a.archivePwdOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 || st.SettingsOpen || st.PaletteOpen {
 				return
 			}
 			if ev.Kind == myui.InputKeyDown && len(matches) > 0 && !c.FocusTakesText() {

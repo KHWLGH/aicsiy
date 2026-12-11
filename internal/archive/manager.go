@@ -1,0 +1,347 @@
+package archive
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+)
+
+const maxRecentPasswords = 3
+
+// Session represents an open read-only archive browsing session.
+type Session struct {
+	ArchivePath string
+	Backend     Backend
+
+	mu          sync.RWMutex
+	entryByPath map[string]Entry
+}
+
+// Entries returns a copy of the archive's image entries.
+func (s *Session) Entries() []Entry {
+	if s == nil || s.Backend == nil {
+		return nil
+	}
+	return s.Backend.Entries()
+}
+
+// EntryInfo looks up metadata for a single internal entry path.
+func (s *Session) EntryInfo(innerPath string) (Entry, bool) {
+	if s == nil {
+		return Entry{}, false
+	}
+	s.mu.RLock()
+	e, ok := s.entryByPath[innerPath]
+	s.mu.RUnlock()
+	return e, ok
+}
+
+// IsEncrypted reports whether the archive or any of its entries is encrypted.
+func (s *Session) IsEncrypted() bool {
+	return s != nil && s.Backend != nil && s.Backend.IsEncrypted()
+}
+
+// IsSolid reports whether the archive uses solid compression.
+func (s *Session) IsSolid() bool {
+	return s != nil && s.Backend != nil && s.Backend.IsSolid()
+}
+
+// Kind returns the active backend identifier ("zip", "nanazip", "7zip", "custom").
+func (s *Session) Kind() string {
+	if s == nil || s.Backend == nil {
+		return ""
+	}
+	return s.Backend.Kind()
+}
+
+// SetPassword updates the in-memory password for this session (never persisted).
+func (s *Session) SetPassword(password string) {
+	if s == nil || s.Backend == nil {
+		return
+	}
+	s.Backend.SetPassword(password)
+}
+
+// ReadEntry extracts a single internal entry into memory (bounded by maxBytes).
+func (s *Session) ReadEntry(ctx context.Context, innerPath string, maxBytes int64) ([]byte, error) {
+	if s == nil || s.Backend == nil {
+		return nil, ErrEntryNotFound
+	}
+	return s.Backend.ReadEntry(ctx, innerPath, maxBytes)
+}
+
+// Close releases all backend resources, wipes ephemeral keys, and deletes temp spill files.
+func (s *Session) Close() error {
+	if s == nil || s.Backend == nil {
+		return nil
+	}
+	return s.Backend.Close()
+}
+
+// Manager coordinates open archive sessions, CLI detection, spill cache quota,
+// and an in-memory pool of recently successful passwords (never written to disk).
+type Manager struct {
+	mu              sync.Mutex
+	sessions        map[string]*Session
+	customCLIPath   string
+	spillQuotaBytes int64
+	recentPasswords []string
+}
+
+// NewManager constructs an isolated Manager (useful for unit tests).
+func NewManager() *Manager {
+	return &Manager{
+		sessions:        make(map[string]*Session),
+		spillQuotaBytes: DefaultSpillQuotaBytes,
+	}
+}
+
+// DefaultManager is the application-wide archive session manager.
+var DefaultManager = NewManager()
+
+func normArchiveKey(p string) string {
+	c := filepath.Clean(p)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(c)
+	}
+	return c
+}
+
+// SetCustomCLI configures an optional user-specified path to NanaZipC.exe or 7z.exe.
+func (m *Manager) SetCustomCLI(path string) {
+	m.mu.Lock()
+	m.customCLIPath = strings.TrimSpace(path)
+	m.mu.Unlock()
+}
+
+// SetSpillQuotaMB sets the temporary disk spill budget for solid archives (clamped to [32, 2048] MiB).
+func (m *Manager) SetSpillQuotaMB(mb int) {
+	if mb < 32 {
+		mb = 32
+	}
+	if mb > 2048 {
+		mb = 2048
+	}
+	m.mu.Lock()
+	m.spillQuotaBytes = int64(mb) << 20
+	m.mu.Unlock()
+}
+
+// DetectActiveCLI returns the currently detected external 7-Zip/NanaZip CLI if available.
+func (m *Manager) DetectActiveCLI() (CLIInfo, bool) {
+	m.mu.Lock()
+	custom := m.customCLIPath
+	m.mu.Unlock()
+	return DetectCLI(custom)
+}
+
+func (m *Manager) recordRecentPassword(pwd string) {
+	if pwd == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	filtered := make([]string, 0, maxRecentPasswords)
+	filtered = append(filtered, pwd)
+	for _, existing := range m.recentPasswords {
+		if existing != pwd && len(filtered) < maxRecentPasswords {
+			filtered = append(filtered, existing)
+		}
+	}
+	m.recentPasswords = filtered
+}
+
+func (m *Manager) snapshotRecentPasswords() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]string, len(m.recentPasswords))
+	copy(out, m.recentPasswords)
+	return out
+}
+
+// Open opens archivePath (closing any previous session for the same archive) and filters entries.
+// When password == "", it automatically tries the built-in zip backend first for .zip/.cbz,
+// falls back to NanaZipC/7z on encrypted zip or non-zip formats, and silently tries recent
+// in-memory passwords before returning ErrPasswordRequired.
+func (m *Manager) Open(ctx context.Context, archivePath, password string, filter func(string) bool) (*Session, error) {
+	abs, err := filepath.Abs(archivePath)
+	if err != nil {
+		abs = filepath.Clean(archivePath)
+	}
+	key := normArchiveKey(abs)
+
+	m.mu.Lock()
+	customCLI := m.customCLIPath
+	quota := m.spillQuotaBytes
+	m.mu.Unlock()
+
+	var backend Backend
+	// 1. Fast path: built-in pure Go archive/zip for unencrypted .zip / .cbz.
+	if IsZipExt(abs) && password == "" {
+		b, zerr := openZipBackend(abs, filter)
+		if zerr == nil {
+			backend = b
+		} else if !errors.Is(zerr, errEncryptedZip) {
+			// If stdlib zip cannot parse (e.g. Deflate64 / LZMA zip), fall through to 7z/NanaZip if available.
+			if _, ok := DetectCLI(customCLI); !ok {
+				return nil, zerr
+			}
+		}
+	}
+
+	// 2. External 7-Zip / NanaZip CLI backend.
+	if backend == nil {
+		cli, ok := DetectCLI(customCLI)
+		if !ok {
+			return nil, ErrBackendNotFound
+		}
+		b, cerr := openCLIBackend(ctx, cli, abs, password, quota, filter)
+		if cerr != nil && password == "" && errors.Is(cerr, ErrPasswordRequired) {
+			// Silently try recent in-memory passwords before prompting the user.
+			for _, cand := range m.snapshotRecentPasswords() {
+				if b2, err2 := openCLIBackend(ctx, cli, abs, cand, quota, filter); err2 == nil {
+					b = b2
+					cerr = nil
+					password = cand
+					break
+				}
+			}
+		}
+		if cerr != nil {
+			return nil, cerr
+		}
+		backend = b
+	}
+
+	if password != "" {
+		m.recordRecentPassword(password)
+	}
+
+	entries := backend.Entries()
+	byPath := make(map[string]Entry, len(entries))
+	for _, e := range entries {
+		byPath[e.Path] = e
+	}
+	sess := &Session{
+		ArchivePath: abs,
+		Backend:     backend,
+		entryByPath: byPath,
+	}
+
+	m.mu.Lock()
+	old := m.sessions[key]
+	m.sessions[key] = sess
+	m.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+	return sess, nil
+}
+
+// ActiveSession returns the open session for archivePath (or virtualPath), if any.
+func (m *Manager) ActiveSession(pathOrVirtual string) *Session {
+	arc := ContainerPath(pathOrVirtual)
+	if arc == "" {
+		return nil
+	}
+	key := normArchiveKey(arc)
+	m.mu.Lock()
+	sess := m.sessions[key]
+	m.mu.Unlock()
+	return sess
+}
+
+// UpdatePassword updates the password of an already-open content-encrypted session and records it in memory.
+func (m *Manager) UpdatePassword(archivePath, password string) {
+	if sess := m.ActiveSession(archivePath); sess != nil {
+		sess.SetPassword(password)
+		if password != "" {
+			m.recordRecentPassword(password)
+		}
+	}
+}
+
+// ReadEntry reads a virtual path ("archive.7z|dir/01.jpg") using its active session.
+// If the entry is content-encrypted and no password was set yet, it silently attempts
+// recent in-memory passwords before returning ErrPasswordRequired.
+func (m *Manager) ReadEntry(ctx context.Context, virtualPath string, maxBytes int64) ([]byte, error) {
+	arc, inner, ok := SplitVirtualPath(virtualPath)
+	if !ok {
+		return nil, ErrEntryNotFound
+	}
+	sess := m.ActiveSession(arc)
+	if sess == nil {
+		return nil, ErrEntryNotFound
+	}
+	data, err := sess.ReadEntry(ctx, inner, maxBytes)
+	if err != nil && errors.Is(err, ErrPasswordRequired) {
+		for _, cand := range m.snapshotRecentPasswords() {
+			sess.SetPassword(cand)
+			if d2, err2 := sess.ReadEntry(ctx, inner, maxBytes); err2 == nil {
+				return d2, nil
+			}
+		}
+		sess.SetPassword("")
+	}
+	return data, err
+}
+
+// EntryInfo returns metadata for a virtual path from its active session.
+func (m *Manager) EntryInfo(virtualPath string) (Entry, bool) {
+	arc, inner, ok := SplitVirtualPath(virtualPath)
+	if !ok {
+		return Entry{}, false
+	}
+	sess := m.ActiveSession(arc)
+	if sess == nil {
+		return Entry{}, false
+	}
+	return sess.EntryInfo(inner)
+}
+
+// CloseSession closes and removes the session for archivePath.
+func (m *Manager) CloseSession(archivePath string) {
+	key := normArchiveKey(ContainerPath(archivePath))
+	m.mu.Lock()
+	sess := m.sessions[key]
+	delete(m.sessions, key)
+	m.mu.Unlock()
+	if sess != nil {
+		_ = sess.Close()
+	}
+}
+
+// CloseAll closes all open archive sessions and wipes in-memory passwords.
+func (m *Manager) CloseAll() {
+	m.mu.Lock()
+	all := make([]*Session, 0, len(m.sessions))
+	for k, s := range m.sessions {
+		all = append(all, s)
+		delete(m.sessions, k)
+	}
+	clear(m.recentPasswords)
+	m.recentPasswords = nil
+	m.mu.Unlock()
+	for _, s := range all {
+		_ = s.Close()
+	}
+}
+
+// Package-level convenience wrappers around DefaultManager.
+func SetCustomCLI(path string)              { DefaultManager.SetCustomCLI(path) }
+func SetSpillQuotaMB(mb int)                { DefaultManager.SetSpillQuotaMB(mb) }
+func DetectActiveCLI() (CLIInfo, bool)      { return DefaultManager.DetectActiveCLI() }
+func ActiveSession(p string) *Session       { return DefaultManager.ActiveSession(p) }
+func UpdatePassword(arc, pwd string)        { DefaultManager.UpdatePassword(arc, pwd) }
+func CloseSession(arc string)               { DefaultManager.CloseSession(arc) }
+func CloseAll()                             { DefaultManager.CloseAll() }
+func EntryInfo(vp string) (Entry, bool)     { return DefaultManager.EntryInfo(vp) }
+func ReadEntry(ctx context.Context, vp string, maxBytes int64) ([]byte, error) {
+	return DefaultManager.ReadEntry(ctx, vp, maxBytes)
+}
+func Open(ctx context.Context, archivePath, password string, filter func(string) bool) (*Session, error) {
+	return DefaultManager.Open(ctx, archivePath, password, filter)
+}

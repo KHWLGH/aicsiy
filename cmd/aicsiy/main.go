@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/archive"
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
 	"aicsiy/internal/i18n"
@@ -104,9 +105,12 @@ func (h *mygoHost) OpenFileDialog(onPicked func(paths []string)) {
 	filterName := "All Supported Images"
 	allFiles := "All Files"
 	if zh {
-		title = "打开图片 — aicsiy"
-		filterName = "所有支持的图像格式"
+		title = "打开图片或压缩包 — aicsiy"
+		filterName = "所有支持的图像与压缩包"
 		allFiles = "所有文件"
+	} else {
+		title = "Open Image or Archive — aicsiy"
+		filterName = "All Supported Images & Archives"
 	}
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
@@ -116,7 +120,7 @@ func (h *mygoHost) OpenFileDialog(onPicked func(paths []string)) {
 			Filters: []mygo.FileFilter{
 				{
 					Name:       filterName,
-					Extensions: app.SupportedExtensions(),
+					Extensions: app.SupportedOpenExtensions(),
 				},
 				{Name: allFiles, Extensions: []string{"*"}},
 			},
@@ -240,7 +244,7 @@ func (h *mygoHost) ReadClipboardImageOrFiles() ([]byte, []string) {
 
 func (h *mygoHost) ShowInFolder(path string) {
 	if path != "" {
-		mygo.Shell.ShowItemInFolder(path)
+		mygo.Shell.ShowItemInFolder(archive.ContainerPath(path))
 	}
 }
 
@@ -649,6 +653,8 @@ func configureWindowsJumpList(zh bool) {
 func main() {
 	// Capture unhandled crashes across ALL goroutines (not just main) cleanly under -H=windowsgui.
 	cleanupCrashLog := platform.InstallCrashOutput(app.Version)
+	go archive.CleanupStaleTempDirs()
+	defer archive.CloseAll()
 	defer func() {
 		if r := recover(); r != nil {
 			platform.WriteCrashReport(r, app.Version)

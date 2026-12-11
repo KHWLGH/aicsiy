@@ -105,10 +105,14 @@ func (a *AppUI) buildStageContextMenu(
 		if !a.hasUnsavedEdits() {
 			saveAsShortcut = a.scLabel(app.ShortcutSave)
 		}
-		if ctxMenuItem(c, menu.Item(), IconSave, tr.MenuSaveAs, saveAsShortcut, false, false).Clicked() {
+		saveAsLbl := tr.MenuSaveAs
+		if st.Playlist.IsArchive() {
+			saveAsLbl = tr.MenuExtractSaveAs
+		}
+		if ctxMenuItem(c, menu.Item(), IconSave, saveAsLbl, saveAsShortcut, false, false).Clicked() {
 			a.saveAsCopyDirect(c)
 		}
-		if a.isEditingMode() && a.hasUnsavedEdits() {
+		if a.isEditingMode() && a.hasUnsavedEdits() && !st.Playlist.IsArchive() {
 			if ctxMenuItem(c, menu.Item(), IconCheck, tr.SaveToCurrentBtn, a.scLabel(app.ShortcutSaveOverwrite), true, false).Clicked() {
 				a.openSaveChoiceModal(c)
 			}
@@ -121,12 +125,18 @@ func (a *AppUI) buildStageContextMenu(
 		if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuOpenImage, a.scLabel(app.ShortcutOpenImage), false, false).Clicked() {
 			a.openFilePicker()
 		}
-		if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuShowInFolder, "", false, false).Clicked() {
-			if st.Host != nil && curPath != "" {
-				st.Host.ShowInFolder(curPath)
+		revealLbl := tr.MenuShowInFolder
+		revealTarget := curPath
+		if st.Playlist.IsArchive() {
+			revealLbl = tr.MenuShowArchiveInFolder
+			revealTarget = st.Playlist.ArchivePath()
+		}
+		if ctxMenuItem(c, menu.Item(), IconFolder, revealLbl, "", false, false).Clicked() {
+			if st.Host != nil && revealTarget != "" {
+				st.Host.ShowInFolder(revealTarget)
 			}
 		}
-		if curPath != "" && !app.IsTempClipboardPath(curPath) {
+		if curPath != "" && !app.IsTempClipboardPath(curPath) && !st.Playlist.IsArchive() {
 			if ctxMenuItem(c, menu.Item(), IconEditPen, tr.MenuRenameFile, a.scLabel(app.ShortcutRenameFile), false, false).Clicked() {
 				a.openRenameModal()
 			}
@@ -139,11 +149,13 @@ func (a *AppUI) buildStageContextMenu(
 		if ctxMenuItem(c, menu.Item(), IconArrowLeft, tr.MenuCloseImage, "", false, false).Clicked() {
 			a.guardUnsavedBeforeSwitch(func() { st.CloseImage() })
 		}
-		if ctxMenuItem(c, menu.Item(), IconTrash, tr.MenuMoveToTrash, a.scLabel(app.ShortcutTrashFile), false, true).Clicked() {
-			a.requestTrashCurrent(c)
-		}
-		if ctxMenuItem(c, menu.Item(), IconTrash, tr.MenuPermDelete, a.scLabel(app.ShortcutPermDelete), false, true).Clicked() {
-			a.requestPermDeleteCurrent(c)
+		if !st.Playlist.IsArchive() {
+			if ctxMenuItem(c, menu.Item(), IconTrash, tr.MenuMoveToTrash, a.scLabel(app.ShortcutTrashFile), false, true).Clicked() {
+				a.requestTrashCurrent(c)
+			}
+			if ctxMenuItem(c, menu.Item(), IconTrash, tr.MenuPermDelete, a.scLabel(app.ShortcutPermDelete), false, true).Clicked() {
+				a.requestPermDeleteCurrent(c)
+			}
 		}
 	})
 }

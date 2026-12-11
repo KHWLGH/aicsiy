@@ -1,12 +1,14 @@
 package app
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"unicode"
 
+	"aicsiy/internal/archive"
 	"aicsiy/internal/platform"
 )
 
@@ -151,16 +153,30 @@ type fileSortEntry struct {
 	size    int64
 }
 
-// Playlist tracks the ordered list of images in the active directory or an explicit user selection.
+// SupportedOpenExtensions returns all supported image extensions plus archive container extensions
+// for the Open File dialog filter.
+func SupportedOpenExtensions() []string {
+	imgs := SupportedExtensions()
+	arcs := archive.ArchiveExtensions()
+	out := make([]string, 0, len(imgs)+len(arcs))
+	out = append(out, imgs...)
+	out = append(out, arcs...)
+	return out
+}
+
+// Playlist tracks the ordered list of images in the active directory, archive container, or explicit user selection.
 type Playlist struct {
-	dir          string
-	files        []string
-	meta         map[string]fileMeta
-	index        int
-	sortMode     SortMode
-	sortDesc     bool
-	explicitList bool
-	gen          uint64
+	dir              string
+	archivePath      string
+	archiveEncrypted bool
+	archiveSolid     bool
+	files            []string
+	meta             map[string]fileMeta
+	index            int
+	sortMode         SortMode
+	sortDesc         bool
+	explicitList     bool
+	gen              uint64
 
 	filterGen   uint64
 	filterQuery string
@@ -201,6 +217,21 @@ func (p *Playlist) ScanConfig() PlaylistScanConfig {
 // rather than scanning an entire folder.
 func (p *Playlist) IsExplicitList() bool { return p.explicitList }
 
+// IsArchive reports whether the playlist is currently browsing an archive container.
+func (p *Playlist) IsArchive() bool { return p.archivePath != "" }
+
+// ArchivePath returns the container archive file path when browsing an archive, or empty string.
+func (p *Playlist) ArchivePath() string { return p.archivePath }
+
+// IsArchiveEncrypted reports whether the active archive container is encrypted.
+func (p *Playlist) IsArchiveEncrypted() bool { return p.archivePath != "" && p.archiveEncrypted }
+
+// IsArchiveSolid reports whether the active archive container uses solid compression.
+func (p *Playlist) IsArchiveSolid() bool { return p.archivePath != "" && p.archiveSolid }
+
+// IsReadOnly reports whether the active playlist source is read-only (e.g. an archive container).
+func (p *Playlist) IsReadOnly() bool { return p.archivePath != "" }
+
 // NewPlaylist creates an empty playlist.
 func NewPlaylist() *Playlist {
 	return &Playlist{index: -1}
@@ -227,23 +258,25 @@ func (p *Playlist) SetSort(mode SortMode, desc bool) {
 	items := make([]fileSortEntry, len(p.files))
 	needStat := mode == SortByModTime || mode == SortBySize
 	for i, full := range p.files {
-		base := filepath.Base(full)
+		base := archive.DisplayName(full)
 		it := fileSortEntry{
 			full: full,
 			base: base,
-			ext:  strings.ToLower(filepath.Ext(base)),
+			ext:  strings.ToLower(archive.InnerExt(full)),
 		}
 		if needStat {
 			if fm, ok := p.meta[full]; ok {
 				it.modUnix = fm.modUnix
 				it.size = fm.size
-			} else if info, err := os.Stat(full); err == nil {
-				it.modUnix = info.ModTime().UnixNano()
-				it.size = info.Size()
-				if p.meta == nil {
-					p.meta = make(map[string]fileMeta, len(p.files))
+			} else if !archive.IsVirtualPath(full) {
+				if info, err := os.Stat(full); err == nil {
+					it.modUnix = info.ModTime().UnixNano()
+					it.size = info.Size()
+					if p.meta == nil {
+						p.meta = make(map[string]fileMeta, len(p.files))
+					}
+					p.meta[full] = fileMeta{modUnix: it.modUnix, size: it.size}
 				}
-				p.meta[full] = fileMeta{modUnix: it.modUnix, size: it.size}
 			}
 		}
 		items[i] = it
@@ -296,7 +329,64 @@ func sortPlaylistEntries(items []fileSortEntry, mode SortMode, desc bool) {
 	})
 }
 
-// Open loads either a single image file (scanning its parent directory) or a directory.
+// OpenArchive opens an archive container (zip, cbz, 7z, cb7, rar, cbr, tar*) using the built-in
+// Go zip backend or external NanaZipC/7z CLI, populating the playlist with sorted virtual entry paths.
+func (p *Playlist) OpenArchive(archivePath, password string) (string, error) {
+	if archivePath == "" {
+		return "", nil
+	}
+	abs, err := filepath.Abs(archivePath)
+	if err != nil {
+		return "", err
+	}
+	sess, err := archive.Open(context.Background(), abs, password, IsSupportedExt)
+	if err != nil {
+		return "", err
+	}
+	entries := sess.Entries()
+	if len(entries) == 0 {
+		archive.CloseSession(abs)
+		return "", nil
+	}
+
+	items := make([]fileSortEntry, 0, len(entries))
+	meta := make(map[string]fileMeta, len(entries))
+	for _, e := range entries {
+		vp := archive.JoinVirtualPath(sess.ArchivePath, e.Path)
+		base := archive.DisplayName(vp)
+		modUnix := int64(0)
+		if !e.ModTime.IsZero() {
+			modUnix = e.ModTime.UnixNano()
+		}
+		items = append(items, fileSortEntry{
+			full:    vp,
+			base:    base,
+			ext:     strings.ToLower(archive.InnerExt(vp)),
+			modUnix: modUnix,
+			size:    e.Size,
+		})
+		meta[vp] = fileMeta{modUnix: modUnix, size: e.Size}
+	}
+
+	sortPlaylistEntries(items, p.sortMode, p.sortDesc)
+	files := make([]string, len(items))
+	for i, it := range items {
+		files[i] = it.full
+	}
+
+	p.dir = sess.ArchivePath
+	p.archivePath = sess.ArchivePath
+	p.archiveEncrypted = sess.IsEncrypted()
+	p.archiveSolid = sess.IsSolid()
+	p.files = files
+	p.meta = meta
+	p.index = 0
+	p.explicitList = false
+	p.gen++
+	return p.files[0], nil
+}
+
+// Open loads either a single image file (scanning its parent directory), an archive container, or a directory.
 // Returns the resolved active file path, or empty string if no images were found.
 func (p *Playlist) Open(target string) (string, error) {
 	if target == "" {
@@ -309,6 +399,9 @@ func (p *Playlist) Open(target string) (string, error) {
 	info, err := os.Stat(abs)
 	if err != nil {
 		return "", err
+	}
+	if !info.IsDir() && archive.IsArchiveExt(abs) {
+		return p.OpenArchive(abs, "")
 	}
 
 	var dir, selected string
@@ -403,6 +496,9 @@ func (p *Playlist) Open(target string) (string, error) {
 		}
 	}
 	p.dir = dir
+	p.archivePath = ""
+	p.archiveEncrypted = false
+	p.archiveSolid = false
 	p.files = files
 	p.meta = meta
 	p.explicitList = false
@@ -417,6 +513,9 @@ func (p *Playlist) OpenSingle(abs string) {
 		return
 	}
 	p.dir = filepath.Dir(abs)
+	p.archivePath = ""
+	p.archiveEncrypted = false
+	p.archiveSolid = false
 	p.files = []string{abs}
 	p.meta = nil
 	p.index = 0
@@ -659,6 +758,9 @@ func (p *Playlist) OpenList(paths []string) string {
 		cleaned[i] = it.full
 	}
 	p.dir = filepath.Dir(cleaned[0])
+	p.archivePath = ""
+	p.archiveEncrypted = false
+	p.archiveSolid = false
 	p.files = cleaned
 	p.meta = meta
 	p.index = 0
@@ -884,7 +986,7 @@ func (p *Playlist) Filter(query string) []FilterMatch {
 	out := make([]FilterMatch, 0, capacity)
 	pattern := []rune(q)
 	for i, path := range p.files {
-		name := filepath.Base(path)
+		name := archive.DisplayName(path)
 		if len(pattern) == 0 || fuzzyMatch(name, pattern) {
 			out = append(out, FilterMatch{Index: i, Path: path, Name: name})
 		}

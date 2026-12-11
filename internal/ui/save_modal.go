@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/archive"
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
 	"aicsiy/internal/platform"
@@ -42,6 +43,9 @@ func (a *AppUI) canOverwriteCurrent() (bool, string) {
 	curPath := a.State.Playlist.Current()
 	if curPath == "" || app.IsTempClipboardPath(curPath) {
 		return false, tr.SaveNoOverwriteTemp
+	}
+	if a.State.Playlist.IsArchive() || archive.IsVirtualPath(curPath) {
+		return false, tr.SaveNoOverwriteArchive
 	}
 	_, asset, _ := a.State.CurrentAsset()
 	if asset != nil {
@@ -371,10 +375,14 @@ func (a *AppUI) suggestCopyPath(path string) string {
 }
 
 func (a *AppUI) suggestCopyPathWithPref(path, format string) string {
-	if (format == "" || format == "auto") && a.needsHDRCopy(filepath.Ext(path)) {
+	basePath := path
+	if arc, _, ok := archive.SplitVirtualPath(path); ok {
+		basePath = filepath.Join(filepath.Dir(arc), archive.DisplayName(path))
+	}
+	if (format == "" || format == "auto") && a.needsHDRCopy(archive.InnerExt(path)) {
 		format = ".png"
 	}
-	return editor.SuggestCopyPathWithFormat(path, format)
+	return editor.SuggestCopyPathWithFormat(basePath, format)
 }
 
 func (a *AppUI) discardAndFinish(c *myui.Context) {

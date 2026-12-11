@@ -2,6 +2,7 @@ package cache
 
 import (
 	"container/list"
+	"context"
 	"fmt"
 	"image"
 	"math"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"aicsiy/internal/archive"
 	"aicsiy/internal/imgmeta"
 )
 
@@ -236,19 +238,34 @@ func (ms *MetaStore) Get(path string, thumb image.Image) MetaRecord {
 // ReadEXIF parses EXIF/camera parameters and filesystem metadata from path using zero-dependency imgmeta.
 func ReadEXIF(path string) ImageMeta {
 	var m ImageMeta
-	var fileSize int64
-	if info, err := os.Stat(path); err == nil {
-		m.ModTime = info.ModTime().Format("2006-01-02 15:04:05")
-		fileSize = info.Size()
-	}
+	var (
+		ex imgmeta.Fields
+		ok bool
+	)
+	if archive.IsVirtualPath(path) {
+		if entry, found := archive.EntryInfo(path); found && !entry.ModTime.IsZero() {
+			m.ModTime = entry.ModTime.Format("2006-01-02 15:04:05")
+		}
+		data, err := archive.ReadEntry(context.Background(), path, 128<<20)
+		if err != nil || len(data) == 0 {
+			return m
+		}
+		ex, ok = imgmeta.ReadBytes(data)
+	} else {
+		var fileSize int64
+		if info, err := os.Stat(path); err == nil {
+			m.ModTime = info.ModTime().Format("2006-01-02 15:04:05")
+			fileSize = info.Size()
+		}
 
-	f, err := os.Open(path)
-	if err != nil {
-		return m
-	}
-	defer f.Close()
+		f, err := os.Open(path)
+		if err != nil {
+			return m
+		}
+		defer f.Close()
 
-	ex, ok := imgmeta.Read(f, fileSize)
+		ex, ok = imgmeta.Read(f, fileSize)
+	}
 	if !ok {
 		return m
 	}

@@ -110,6 +110,8 @@ type Settings struct {
 	SlideshowInterval      int               `json:"slideshow_interval"`       // Slideshow seconds per image [2..30] (default 4)
 	ExportFormat           string            `json:"export_format"`            // "auto", ".png", ".jpg", ".webp", ".tif", ".bmp", ".avif", ".jxl"
 	JPEGQuality            int               `json:"jpeg_quality"`             // 60..100 (default 92, shared across lossy codecs)
+	ArchiveCLIPath         string            `json:"archive_cli_path,omitempty"`   // Optional custom path to NanaZipC.exe or 7z.exe (empty = auto-detect)
+	ArchiveSpillQuotaMB    int               `json:"archive_spill_quota_mb,omitempty"` // Temp disk cache budget for solid archives [32..2048] MiB (default 256)
 	Keybindings            map[string]string `json:"keybindings,omitempty"`    // Custom shortcut overrides ("none" = unbound)
 	CustomColors           []string          `json:"custom_colors,omitempty"`
 }
@@ -148,6 +150,7 @@ func DefaultSettings() Settings {
 		OpenView:            OpenViewStandard,
 		DefaultActual:       false,
 		Pixelated:           false,
+		ArchiveSpillQuotaMB: 256,
 		ShowAlphaGrid:       true,
 		AlphaGridCustomized: true,
 		ShowFilmstrip:            false,
@@ -256,6 +259,14 @@ func (s *Settings) Sanitize() {
 	if s.JPEGQuality < 60 || s.JPEGQuality > 100 {
 		s.JPEGQuality = 92
 	}
+	if s.ArchiveSpillQuotaMB <= 0 {
+		s.ArchiveSpillQuotaMB = 256
+	} else if s.ArchiveSpillQuotaMB < 32 {
+		s.ArchiveSpillQuotaMB = 32
+	} else if s.ArchiveSpillQuotaMB > 2048 {
+		s.ArchiveSpillQuotaMB = 2048
+	}
+	s.ArchiveCLIPath = strings.TrimSpace(s.ArchiveCLIPath)
 	if len(s.CustomColors) > 0 {
 		seenCol := make(map[string]struct{}, len(s.CustomColors))
 		cleanCol := make([]string, 0, min(len(s.CustomColors), 6))

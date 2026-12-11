@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/archive"
 	"aicsiy/internal/i18n"
 
 	myui "github.com/egoist/mygo/ui"
@@ -182,11 +183,15 @@ func (a *AppUI) buildTopBarStudioRow(c *myui.Context, winW, stageW, imgW, imgH f
 func (a *AppUI) buildTopBarFileIdentity(c *myui.Context, winW, maxW float32, tr *i18n.Strings) {
 	st := a.State
 	curPath := st.Playlist.Current()
-	fileName := filepath.Base(curPath)
+	isArc := st.Playlist.IsArchive()
+	fileName := archive.DisplayName(curPath)
 	modified := a.hasUnsavedEdits()
 	_, curAsset, _ := st.CurrentAsset()
 
 	titleTip := fmt.Sprintf("%s\n%s", fileName, a.tipSC(tr.TitleClickTip, app.ShortcutCommandPalette))
+	if isArc {
+		titleTip = fmt.Sprintf("%s · %s\n%s", filepath.Base(st.Playlist.ArchivePath()), fileName, a.tipSC(tr.TitleClickTip, app.ShortcutCommandPalette))
+	}
 	titleTrigger := myui.Row(c.Key("title-trigger")).
 		Height(topBarBtnSize).MaxWidth(maxW).Padding(0, 7).Gap(6).
 		AlignItems(myui.Center).Radius(topBarBtnRadius).
@@ -195,7 +200,9 @@ func (a *AppUI) buildTopBarFileIdentity(c *myui.Context, winW, maxW float32, tr 
 	if titleTrigger.Hovered() {
 		titleTrigger.Background(ColorChromeHoverBg)
 	}
-	a.attachFileDragOut(titleTrigger, curPath, curAsset)
+	if !isArc {
+		a.attachFileDragOut(titleTrigger, curPath, curAsset)
+	}
 	titleTrigger.Children(func() {
 		if winW >= 820 {
 			if ico := getBrandIconBitmap(); ico != nil {
@@ -208,6 +215,15 @@ func (a *AppUI) buildTopBarFileIdentity(c *myui.Context, winW, maxW float32, tr 
 		if st.Playlist.Len() > 1 && winW >= 740 {
 			myui.Text(c, fmt.Sprintf("%d/%d", st.Playlist.Index()+1, st.Playlist.Len())).
 				FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap().Shrink(0)
+		}
+		if isArc && winW >= 860 {
+			badge := tr.ArchiveReadOnlyBadge
+			if st.Playlist.IsArchiveEncrypted() {
+				badge = tr.ArchiveEncryptedBadge
+			}
+			myui.Box(c).Padding(1, 5).Radius(4).Background(ColorActiveNeutralBg).Shrink(0).Children(func() {
+				myui.Text(c, badge).FontSize(9.5).FontWeight(600).TextColor(ColorTextSecondary).NoWrap()
+			})
 		}
 		if modified {
 			myui.Box(c).Size(5.5, 5.5).Radius(2.75).Background(ColorAccentCyan).Shrink(0)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/archive"
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
 	"aicsiy/internal/platform"
@@ -31,6 +32,10 @@ func (a *AppUI) shellExtras() app.ShellExtras {
 func (a *AppUI) openRenameModal() {
 	cur := a.State.Playlist.Current()
 	if cur == "" || app.IsTempClipboardPath(cur) {
+		return
+	}
+	if a.State.Playlist.IsArchive() || archive.IsVirtualPath(cur) {
+		a.pushToast(a.tr().ToastArchiveReadOnly)
 		return
 	}
 	base := filepath.Base(cur)
@@ -86,6 +91,14 @@ func (a *AppUI) requestTrashCurrent(c *myui.Context) {
 	if cur == "" || a.State.Host == nil {
 		return
 	}
+	if a.State.Playlist.IsArchive() || archive.IsVirtualPath(cur) {
+		if c != nil {
+			c.Toast(a.tr().ToastArchiveReadOnly)
+		} else {
+			a.pushToast(a.tr().ToastArchiveReadOnly)
+		}
+		return
+	}
 	a.confirmPermDelete = false
 	if a.State.Settings.ConfirmDelete {
 		a.confirmDeletePath = cur
@@ -95,9 +108,17 @@ func (a *AppUI) requestTrashCurrent(c *myui.Context) {
 	a.trashImagePath(c, cur)
 }
 
-func (a *AppUI) requestPermDeleteCurrent(_ *myui.Context) {
+func (a *AppUI) requestPermDeleteCurrent(c *myui.Context) {
 	cur := a.State.Playlist.Current()
 	if cur == "" || a.State.Host == nil {
+		return
+	}
+	if a.State.Playlist.IsArchive() || archive.IsVirtualPath(cur) {
+		if c != nil {
+			c.Toast(a.tr().ToastArchiveReadOnly)
+		} else {
+			a.pushToast(a.tr().ToastArchiveReadOnly)
+		}
 		return
 	}
 	// Permanent deletion always shows an explicit danger confirmation modal.
@@ -109,6 +130,10 @@ func (a *AppUI) requestPermDeleteCurrent(_ *myui.Context) {
 func (a *AppUI) copyCurrentFileToClipboard(c *myui.Context) {
 	cur := a.State.Playlist.Current()
 	if cur == "" {
+		return
+	}
+	if archive.IsVirtualPath(cur) {
+		a.copyEditedToClipboard(c)
 		return
 	}
 	ex := a.shellExtras()
@@ -171,10 +196,10 @@ func (a *AppUI) setCurrentAsWallpaper(_ *myui.Context) {
 		return
 	}
 	tr := a.tr()
-	ext := strings.ToLower(filepath.Ext(cur))
+	ext := strings.ToLower(archive.InnerExt(cur))
 	_, asset, _ := a.State.CurrentAsset()
 	needsSDRConvert := asset != nil && (asset.IsHDR() || isWideGamutOrCMYKProfile(asset.ColorProfile))
-	nativeWallpaper := ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp"
+	nativeWallpaper := !archive.IsVirtualPath(cur) && (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp")
 	if nativeWallpaper && !needsSDRConvert && !a.hasUnsavedEdits() {
 		go func() {
 			if err := ex.SetWallpaper(cur); err != nil {

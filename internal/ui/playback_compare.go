@@ -101,7 +101,7 @@ func (a *AppUI) tickSlideshow(c *myui.Context) {
 	}
 	if !st.HasImage() || st.Playlist.Len() <= 1 || st.Mode != app.ModeInspect ||
 		st.SettingsOpen || st.PaletteOpen || st.GalleryOpen ||
-		a.renameOpen || a.confirmDeleteOpen || a.ctxMenuOpen ||
+		a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.ctxMenuOpen ||
 		a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 {
 		// Refresh timer anchor while obscured by a modal/menu so dismissing the overlay
 		// never immediately jumps to the next image on the very first frame.

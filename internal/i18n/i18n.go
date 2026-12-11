@@ -689,6 +689,27 @@ type Strings struct {
 	AnnItalic                string
 	AnnUnderline             string
 	AnnClear                 string
+	// Archive browsing & encrypted archive modal
+	ArchivePwdTitle          string
+	ArchivePwdDescFmt        string
+	ArchivePwdPlaceholder    string
+	ArchivePwdUnlockBtn      string
+	ArchivePwdWrongErr       string
+	ArchivePwdShowTip        string
+	ArchivePwdHideTip        string
+	ArchiveReadOnlyBadge     string
+	ArchiveEncryptedBadge    string
+	SaveNoOverwriteArchive   string
+	MenuShowArchiveInFolder  string
+	MenuExtractSaveAs        string
+	ToastArchiveBackendMiss  string
+	ToastArchiveReadOnly     string
+	SetSecArchive            string
+	SetArchiveEngineTitle    string
+	SetArchiveEngineDetected string
+	SetArchiveEngineMissing  string
+	SetArchiveQuotaTitle     string
+	SetArchiveQuotaSub       string
 }
 
 var zhStrings = Strings{
@@ -1309,6 +1330,26 @@ var zhStrings = Strings{
 	AnnItalic:                "斜体",
 	AnnUnderline:             "下划线",
 	AnnClear:                 "清空搜索",
+	ArchivePwdTitle:          "输入压缩包密码",
+	ArchivePwdDescFmt:        "“%s”已加密，请输入密码解锁浏览（密码仅存内存，退出即销毁）",
+	ArchivePwdPlaceholder:    "输入密码…",
+	ArchivePwdUnlockBtn:      "解锁",
+	ArchivePwdWrongErr:       "密码不正确，请重新输入",
+	ArchivePwdShowTip:        "显示密码",
+	ArchivePwdHideTip:        "隐藏密码",
+	ArchiveReadOnlyBadge:     "压缩包",
+	ArchiveEncryptedBadge:    "加密",
+	SaveNoOverwriteArchive:   "压缩包内图片为只读，无法原地覆盖，已切换为另存为外部文件",
+	MenuShowArchiveInFolder:  "在文件夹中显示压缩包",
+	MenuExtractSaveAs:        "提取图片另存为…",
+	ToastArchiveBackendMiss:  "需要安装 NanaZip 或 7-Zip 才能打开此格式或加密压缩包",
+	ToastArchiveReadOnly:     "压缩包为只读模式，无法修改或删除内部文件",
+	SetSecArchive:            "压缩包浏览",
+	SetArchiveEngineTitle:    "外部解压引擎（7z / RAR / 加密包）",
+	SetArchiveEngineDetected: "已检测到 %s",
+	SetArchiveEngineMissing:  "未检测到 NanaZip 或 7-Zip（仅支持无加密 ZIP/CBZ）",
+	SetArchiveQuotaTitle:     "固实压缩包缓存上限",
+	SetArchiveQuotaSub:       "大固实包按配额写入临时盘（加密包全程 AES-256-GCM 密文落盘）",
 }
 
 var enStrings = Strings{
@@ -1929,6 +1970,26 @@ var enStrings = Strings{
 	AnnItalic:                "Italic",
 	AnnUnderline:             "Underline",
 	AnnClear:                 "Clear",
+	ArchivePwdTitle:          "Unlock Encrypted Archive",
+	ArchivePwdDescFmt:        "\"%s\" is encrypted. Enter password to browse (stored in RAM only, wiped on close).",
+	ArchivePwdPlaceholder:    "Enter password…",
+	ArchivePwdUnlockBtn:      "Unlock",
+	ArchivePwdWrongErr:       "Incorrect password. Please try again.",
+	ArchivePwdShowTip:        "Show password",
+	ArchivePwdHideTip:        "Hide password",
+	ArchiveReadOnlyBadge:     "Archive",
+	ArchiveEncryptedBadge:    "Locked",
+	SaveNoOverwriteArchive:   "Archive images are read-only; saving as a separate copy instead",
+	MenuShowArchiveInFolder:  "Show Archive in Folder",
+	MenuExtractSaveAs:        "Extract Image As…",
+	ToastArchiveBackendMiss:  "Install NanaZip or 7-Zip to open this archive format or encrypted archive",
+	ToastArchiveReadOnly:     "Archive is read-only; internal files cannot be modified or deleted",
+	SetSecArchive:            "Archive Browsing",
+	SetArchiveEngineTitle:    "External Engine (7z / RAR / Encrypted)",
+	SetArchiveEngineDetected: "Detected: %s",
+	SetArchiveEngineMissing:  "NanaZip or 7-Zip not found (unencrypted ZIP/CBZ only)",
+	SetArchiveQuotaTitle:     "Solid Archive Cache Quota",
+	SetArchiveQuotaSub:       "Quota-bounded temp cache for solid archives (AES-256-GCM encrypted when locked)",
 }
 
 // Get returns the full localized string table for lang.

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"aicsiy/internal/archive"
 	"aicsiy/internal/imgmeta"
 )
 
@@ -24,7 +25,7 @@ func init() {
 // so the active canvas displays an immediate image while full sensor demosaicing runs in
 // the background. Non-RAW files return (nil, nil) immediately with zero I/O.
 func OpenRAWPreview(ctx context.Context, path string) (*Asset, error) {
-	if !isRAWCandidateExt(path) || ctx.Err() != nil {
+	if archive.IsVirtualPath(path) || !isRAWCandidateExt(path) || ctx.Err() != nil {
 		return nil, nil
 	}
 	f, err := os.Open(path)
