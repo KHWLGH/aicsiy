@@ -178,11 +178,6 @@ var shortcutDefMap = func() map[ShortcutID]ShortcutDef {
 	return m
 }()
 
-// AllShortcutDefs returns the ordered catalog of customizable shortcuts.
-func AllShortcutDefs() []ShortcutDef {
-	return allShortcutDefs
-}
-
 // LookupShortcutDef returns the definition of id.
 func LookupShortcutDef(id ShortcutID) (ShortcutDef, bool) {
 	d, ok := shortcutDefMap[id]
@@ -313,15 +308,18 @@ func ParseKeySpec(spec string) (chord KeyChord, unbound bool, valid bool) {
 	if strings.EqualFold(s, ShortcutUnboundSpec) {
 		return KeyChord{}, true, true
 	}
-	parts := strings.Split(s, "+")
+	var parts []string
+	if s == "+" {
+		parts = []string{"+"}
+	} else if strings.HasSuffix(s, "++") {
+		parts = append(strings.Split(strings.TrimSuffix(s, "++"), "+"), "+")
+	} else {
+		parts = strings.Split(s, "+")
+	}
 	var mods myui.Modifiers
 	var mainTok string
 	for i, raw := range parts {
 		p := strings.TrimSpace(raw)
-		if p == "" && i == len(parts)-1 && strings.HasSuffix(s, "++") {
-			mainTok = "+"
-			continue
-		}
 		pl := strings.ToLower(p)
 		if i < len(parts)-1 {
 			switch pl {
@@ -416,25 +414,6 @@ func FormatChordDisplay(kc KeyChord) string {
 	}
 	parts = append(parts, ent.display)
 	return strings.Join(parts, "+")
-}
-
-// EffectiveShortcutSpec returns the active canonical spec for id ("none" if unbound, or custom/default spec).
-func (s *Settings) EffectiveShortcutSpec(id ShortcutID) string {
-	def, ok := shortcutDefMap[id]
-	if !ok {
-		return ""
-	}
-	if s != nil && len(s.Keybindings) > 0 {
-		if raw, exists := s.Keybindings[string(id)]; exists {
-			if _, unbound, valid := ParseKeySpec(raw); valid {
-				if unbound {
-					return ShortcutUnboundSpec
-				}
-				return raw
-			}
-		}
-	}
-	return def.DefaultSpec
 }
 
 // ShortcutChord returns the active KeyChord for id, whether it is unbound, and whether it uses the factory default.

@@ -214,13 +214,14 @@ func (w *DirWatcher) pollOnce() {
 				if settled {
 					now := time.Now()
 					w.mu.Lock()
+					stillActive := w.activeFile == active
 					suppressed := w.isSuppressedLocked(active, now)
-					if w.activeFile == active {
+					if stillActive {
 						w.fileModNano = settledMod
 						w.fileSize = settledSz
 					}
 					w.mu.Unlock()
-					if !suppressed {
+					if stillActive && !suppressed {
 						fileEdited = true
 					}
 				}

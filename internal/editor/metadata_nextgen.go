@@ -351,7 +351,6 @@ func extractCompactTIFFEXIF(r io.ReadSeeker, size int64) []byte {
 
 type isobmffBox struct {
 	typ     string
-	off     int64 // start of box header
 	dataOff int64 // start of box payload
 	end     int64 // end of box
 }
@@ -385,7 +384,7 @@ func readISOBMFFBoxes(r io.ReadSeeker, start, end int64) []isobmffBox {
 		if sz < dataOff-pos || sz > end-pos {
 			break
 		}
-		out = append(out, isobmffBox{typ: typ, off: pos, dataOff: dataOff, end: pos + sz})
+		out = append(out, isobmffBox{typ: typ, dataOff: dataOff, end: pos + sz})
 		pos += sz
 	}
 	return out

@@ -873,11 +873,6 @@ func writeAtomic(absDst string, data []byte) error {
 	return renameErr
 }
 
-// SuggestCopyPath returns a non-colliding sibling output path matching source format.
-func SuggestCopyPath(srcPath string) string {
-	return SuggestCopyPathWithFormat(srcPath, "")
-}
-
 // SuggestCopyPathWithFormat returns a non-colliding sibling path using preferredExt ("auto" or "" follows source).
 func SuggestCopyPathWithFormat(srcPath, preferredExt string) string {
 	if srcPath == "" {

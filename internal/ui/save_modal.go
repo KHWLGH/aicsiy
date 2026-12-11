@@ -173,29 +173,7 @@ func (a *AppUI) DiscardAllEdits() {
 
 func (a *AppUI) discardCurrentEdits() {
 	curPath := a.State.Playlist.Current()
-	a.Recipe.Reset()
-	a.adjustUI.autoActive = false
-	a.adjustUI.resetTransient()
-	a.cropUI.rulerActive = false
-	a.cropUI.rulerDragging = false
-	a.dial.mode = DialModeStraighten
-	a.editRotation90 = 0
-	a.State.Viewport.Rotation90 = 0
-	a.State.Viewport.FlipH = false
-	a.State.Viewport.FlipV = false
-	a.stage.lastRotation90 = 0
-	a.Annotations.ResetHard()
-	a.annotateUI.SelectedIdx = -1
-	a.annotateUI.EditingText = false
-	a.annotateUI.TextDraft = ""
-	a.annotateUI.clearMosaicCache()
-	a.histCache.valid = false
-	a.clearEditHistory()
-	a.syncCropDraftFromRecipe()
-	a.resizeWDraft = ""
-	a.resizeHDraft = ""
-	a.resizeLastW = 0
-	a.resizeLastH = 0
+	a.resetLiveEditState()
 	if curPath != "" {
 		a.deleteSessionEdit(curPath)
 	}
@@ -415,13 +393,9 @@ func (a *AppUI) discardAndFinish(c *myui.Context) {
 	}
 }
 
-const (
-	saveSheetRadius = RadiusModal // 10: compact desktop dialog sheet
-	saveSheetPad    = float32(4)
-	saveRowRadius   = saveSheetRadius - saveSheetPad // 6 (RadiusControl): strict concentricity
-)
+const saveSheetRadius = RadiusModal // 10: compact desktop dialog sheet
 
-// buildSaveConfirmModal renders the centered macOS Liquid Glass confirmation sheet offering:
+// buildSaveConfirmModal renders the centered desktop save confirmation dialog offering:
 //  1. Save As... (Primary highlighted — non-destructive default!)
 //  2. Save to This Image (Secondary overwrite — hidden/guarded on animations, multi-page, HDR, and read-only formats)
 //  3. Jump to Next Unsaved (when multiple session images are dirty)

@@ -298,5 +298,5 @@ func TestPrintWizardABIStructAndStartupMonitorICC(t *testing.T) {
 	if devName == "" {
 		t.Log("MonitorDisplayColorInfo(0) returned empty devName (headless session)")
 	}
-	_ = readMonitorGDIICC(0)
+	_ = readMonitorGDIICCForDevice(devName)
 }

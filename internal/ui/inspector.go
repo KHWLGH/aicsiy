@@ -18,7 +18,6 @@ const inspectorGroupRadius = RadiusContainer
 
 var (
 	colorInspectorGroupFill      = myui.RGBA(255, 255, 255, 0.048)
-	colorInspectorGroupFillSolid = myui.RGBA(255, 255, 255, 0.062)
 	colorInspectorCellHover      = myui.RGBA(255, 255, 255, 0.068)
 	colorInspectorDivider        = myui.RGBA(255, 255, 255, 0.065)
 	colorInspectorSectionHeading = myui.RGBA(235, 235, 245, 0.68)

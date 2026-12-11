@@ -13,8 +13,6 @@ const (
 	topBarBtnSize         = float32(28)
 	topBarBtnRadius       = RadiusControl // 6
 	topBarEdgeInset       = float32(12)
-	topStripHeight        = topBarHeight
-	windowControlsWidth   = float32(132) // Balanced Windows 11: 3 × 44px flush caption buttons
 	chromeHideDelay       = 180 * time.Millisecond
 	chromeIdleTimeout     = 2200 * time.Millisecond
 	chromeLeaveTimeout    = 600 * time.Millisecond

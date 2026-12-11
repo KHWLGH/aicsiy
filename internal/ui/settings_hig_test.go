@@ -79,9 +79,6 @@ func TestSettingsHIGConcentricRadiiAndNeutralTokens(t *testing.T) {
 	if paletteRowRadius != palettePanelRadius-paletteListPad {
 		t.Fatalf("command palette breaks concentricity: row=%.1f != panel(%.1f)-pad(%.1f)", paletteRowRadius, palettePanelRadius, paletteListPad)
 	}
-	if saveRowRadius != saveSheetRadius-saveSheetPad {
-		t.Fatalf("save modal breaks concentricity: row=%.1f != sheet(%.1f)-pad(%.1f)", saveRowRadius, saveSheetRadius, saveSheetPad)
-	}
 
 	// Ensure cool blue-slate legacy hexes are completely purged from settings_view.go and shortcuts_ui.go.
 	for _, fname := range []string{"settings_view.go", "shortcuts_ui.go"} {

@@ -30,7 +30,6 @@ type DialState struct {
 	dragging   bool
 	startX     float32
 	startValue float64
-	vals       *uiShaderValues // retained for precompiled shader test parity
 }
 
 // responsiveRulerWidth sizes the borderless cylindrical tick wheel cleanly inside the docked Crop bar.

@@ -182,16 +182,16 @@ func AnalyzeAutoEnhance(img image.Image, base Recipe) Recipe {
 // values required to neutralize a sampled sRGB pixel (r, g, b in [0..1]) into a neutral gray
 // where R_lin' == G_lin' == B_lin' under our linear WB transfer equations:
 //
-//	lr' = lr * (1 + 0.16*w) * (1 + 0.07*t)
-//	lg' = lg * (1 + 0.02*w) * (1 - 0.14*t)
-//	lb' = lb * (1 - 0.18*w) * (1 + 0.07*t)
+//	lr' = lr * (1 + 0.24*w) * (1 + 0.10*t)
+//	lg' = lg * (1 + 0.02*w) * (1 - 0.18*t)
+//	lb' = lb * (1 - 0.26*w) * (1 + 0.10*t)
 func SolveWhiteBalanceEyedropper(r, g, b float64) (warmth, tint float64) {
 	lr := math.Pow(clampF(r, 0.008, 0.995), 2.2)
 	lg := math.Pow(clampF(g, 0.008, 0.995), 2.2)
 	lb := math.Pow(clampF(b, 0.008, 0.995), 2.2)
 
-	// Step 1: lr' == lb' => lr * (1 + 0.16*w) == lb * (1 - 0.18*w) (independent of tint t!)
-	// lr + 0.16*lr*w = lb - 0.18*lb*w  =>  w * (0.16*lr + 0.18*lb) = lb - lr
+	// Step 1: lr' == lb' => lr * (1 + 0.24*w) == lb * (1 - 0.26*w) (independent of tint t!)
+	// lr + 0.24*lr*w = lb - 0.26*lb*w  =>  w * (0.24*lr + 0.26*lb) = lb - lr
 	denomW := 0.24*lr + 0.26*lb
 	var w float64
 	if denomW > 1e-6 {

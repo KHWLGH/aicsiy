@@ -26,8 +26,6 @@ type AdjustUIState struct {
 	wbHoverR       uint8
 	wbHoverG       uint8
 	wbHoverB       uint8
-	wbHoverX       float32
-	wbHoverY       float32
 
 	curveChan     uint8 // 0 = Master RGB, 1 = Red, 2 = Green, 3 = Blue
 	curveDragKnot int   // -1 when idle

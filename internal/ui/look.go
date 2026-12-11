@@ -178,6 +178,10 @@ func (a *AppUI) syncActiveAccent(c *myui.Context) {
 	ColorAccentSolidBg = base.Mix(myui.RGB(24, 24, 26), 0.72)
 	ColorAccentSolidHover = base.Mix(myui.RGB(24, 24, 26), 0.58)
 
+	prof := CurrentLookProfile()
+	FontUI = prof.FontUI
+	FontMono = prof.FontMono
+
 	if a.theme != nil {
 		a.theme.Accent = base
 		a.theme.AccentHover = btnHover
@@ -186,21 +190,14 @@ func (a *AppUI) syncActiveAccent(c *myui.Context) {
 		a.theme.InactiveAccent = base
 		a.theme.Selection = base.Alpha(0.34)
 		a.theme.Focus = bright.Alpha(0.55)
-		a.theme.Font = CurrentLookProfile().FontUI
+		a.theme.Font = prof.FontUI
 	}
 }
 
 // MaterialTelemetry tracks per-frame desktop surface usage so tests can assert
-// zero square-box Liquid Glass lensing abuse and zero dynamic material jumping.
+// consistent Fluent 2 Acrylic usage without dynamic material jumping.
 type MaterialTelemetry struct {
-	refractionDrawCount int // Optical lens shaders on square boxes (must stay 0!)
-	acrylicDrawCount    int // Consistent Desktop Frosted Acrylic surfaces
-}
-
-// LastFrameGlassCount reports how many square-box Liquid Glass lens shaders ran in the last frame.
-// Under the Desktop Frosted Acrylic architecture this stays strictly 0.
-func (a *AppUI) LastFrameGlassCount() int {
-	return a.telemetry.refractionDrawCount
+	acrylicDrawCount int // Consistent Desktop Frosted Acrylic surfaces
 }
 
 // LastFrameAcrylicCount reports how many Desktop Frosted Acrylic surfaces were mounted in the last frame.

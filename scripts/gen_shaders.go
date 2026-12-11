@@ -1,6 +1,6 @@
 //go:build ignore
 
-// gen_shaders compiles all 6 static Kage shaders in aicsiy via patched mygo's
+// gen_shaders compiles all 5 static Kage shaders in aicsiy via patched mygo's
 // Kage->HLSL compiler and writes DEFLATE-compressed HLSL + constant-buffer
 // layout tables into internal/editor/shaders_precompiled_gen.go and
 // internal/ui/shaders_precompiled_gen.go for `-tags aicsiy_precompiled_shaders`.
@@ -112,7 +112,6 @@ func loadUIShaderSources() map[string]string {
 	fset := token.NewFileSet()
 	env := map[string]string{}
 	for _, rel := range []string{
-		filepath.Join("internal", "ui", "glass_optics.go"),
 		filepath.Join("internal", "ui", "shaders_kage.go"),
 	} {
 		f, err := parser.ParseFile(fset, rel, nil, 0)
@@ -129,7 +128,11 @@ func loadUIShaderSources() map[string]string {
 				if !ok || len(vs.Names) != 1 || len(vs.Values) != 1 {
 					continue
 				}
-				env[vs.Names[0].Name] = evalStringConst(vs.Values[0], env)
+				name := vs.Names[0].Name
+				if !strings.HasSuffix(name, "ShaderSrc") {
+					continue
+				}
+				env[name] = evalStringConst(vs.Values[0], env)
 			}
 		}
 	}
@@ -252,18 +255,6 @@ func main() {
 
 	uiConsts := loadUIShaderSources()
 	uiTargets := []shaderTarget{
-		{
-			specVar:     "preDialSpec",
-			constPrefix: "preDial",
-			shaderName:  "dialFig2",
-			kageSrc:     uiConsts["dialFig2ShaderSrc"],
-		},
-		{
-			specVar:     "preStagePillSpec",
-			constPrefix: "preStagePill",
-			shaderName:  "stagePillGlass",
-			kageSrc:     uiConsts["stagePillGlassShaderSrc"],
-		},
 		{
 			specVar:     "preAlphaGridSpec",
 			constPrefix: "preAlphaGrid",

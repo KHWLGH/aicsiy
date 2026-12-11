@@ -375,11 +375,6 @@ func EvalPixelSRGB(r, g, b, exposure, contrast, warmth float64) (float64, float6
 	return EvalPixel8SRGB(r, g, b, exposure, contrast, 0, 0, warmth, 0, 0, 0)
 }
 
-// EvalPixel6SRGB preserves backward-compatible 6-parameter evaluation.
-func EvalPixel6SRGB(r, g, b, exposure, contrast, highlights, shadows, warmth, saturation float64) (float64, float64, float64) {
-	return EvalPixel8SRGB(r, g, b, exposure, contrast, highlights, shadows, warmth, 0, 0, saturation)
-}
-
 // EvalPixel8SRGB evaluates Exposure, Contrast, Highlights, Shadows, Warmth, Tint, Vibrance, and Saturation.
 func EvalPixel8SRGB(r, g, b, exposure, contrast, highlights, shadows, warmth, tint, vibrance, saturation float64) (float64, float64, float64) {
 	rec := Recipe{

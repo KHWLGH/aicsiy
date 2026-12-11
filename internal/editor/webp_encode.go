@@ -311,7 +311,6 @@ func (w *vp8lBitWriter) finish() []byte {
 }
 
 type vp8lPrefixCode struct {
-	alphabetSize int
 	isSimple     bool
 	simpleCount  int
 	simpleSyms   [2]int
@@ -322,9 +321,8 @@ type vp8lPrefixCode struct {
 func buildVP8LPrefixCode(freqs []int) vp8lPrefixCode {
 	n := len(freqs)
 	pc := vp8lPrefixCode{
-		alphabetSize: n,
-		lengths:      make([]uint, n),
-		revCodes:     make([]uint32, n),
+		lengths:  make([]uint, n),
+		revCodes: make([]uint32, n),
 	}
 	var nonZero []int
 	for i, f := range freqs {

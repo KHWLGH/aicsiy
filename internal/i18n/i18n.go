@@ -58,12 +58,9 @@ type Strings struct {
 	_ [0]func()
 
 	// Brand & Welcome
-	WelcomeOpenBtn   string
 	NewWindowTip           string
 	OpenImageAction string
-	OpenFolderBtn   string
 	PasteBtn        string
-	PasteTip        string
 	HintPureCanvas  string
 	HintQuickEdit   string
 	HintCommands    string
@@ -469,7 +466,6 @@ type Strings struct {
 	CatExport              string
 	CatShortcuts           string
 	CatAbout               string
-	SetSecGeneral          string
 	SetSecBackdrop         string
 	SetSecSystem           string
 	SetSecAppWindow        string
@@ -489,15 +485,11 @@ type Strings struct {
 	SetFitNoUpscaleSub     string
 	SetLockZoomSub         string
 	AboutDesc              string
-	AboutVersionLabel      string
 	AboutEngineLabel       string
 	AboutEngineVal         string
 	AboutArchLabel         string
-	AboutCodecsLabel       string
 	AboutCodecsVal         string
 	AboutConfigLabel       string
-	AboutCopyVerBtn        string
-	AboutOpenCfgBtn        string
 	AboutUpdateIdle        string
 	AboutFormatsTitleFmt   string
 	AboutFmtCommon         string
@@ -515,9 +507,6 @@ type Strings struct {
 	SetAlphaGridTitle      string
 	ZoomFineHeading        string
 	SetGlassTitle       string
-	SetGlassModeTitle   string
-	GlassClearOpt       string
-	GlassFrostedOpt     string
 	SetGlassTintSlider  string
 	SetSecAccent        string
 	SetAccentModeTitle  string
@@ -544,9 +533,7 @@ type Strings struct {
 	OpenChoiceDescFmt     string
 	OpenChoiceMultiFmt    string
 	OpenChoiceNewWinBtn   string
-	OpenChoiceNewWinDesc  string
 	OpenChoiceReplaceBtn  string
-	OpenChoiceReplaceDesc string
 	OpenChoiceRemember    string
 	SetDefZoomTitle    string
 	DefZoomFit         string
@@ -560,8 +547,6 @@ type Strings struct {
 	SetJpegQualTitle    string
 	SetResetDefaults   string
 	ToastSettingsReset string
-	SetSecNavZoom      string
-	SetSecViewAid      string
 	SetSecExportPref   string
 	SetSecFileSystem   string
 	ScSearchHint       string
@@ -631,7 +616,6 @@ type Strings struct {
 	ToastAtFirstImage       string
 	ToastAtLastImage        string
 	BtnOpenDefaultApps      string
-	AboutOpenLogsBtn        string
 	GalleryTitle            string
 	GallerySearchHint       string
 	GalleryCountFmt         string
@@ -672,7 +656,6 @@ type Strings struct {
 	MenuAlphaGridLight       string
 	SetFitNoUpscaleTitle     string
 	SetLockZoomTitle         string
-	SetAlphaGridLightTitle   string
 	ToastFitWidthOn          string
 	ToastLockZoomOn          string
 	ToastLockZoomOff         string
@@ -688,7 +671,6 @@ type Strings struct {
 	ToastPermDeletedFmt      string
 	ToastPermDelFail         string
 	MenuPermDelete           string
-	DragOutTip               string
 	TextMultilineHint        string
 	AboutCheckUpdateBtn      string
 	AboutCheckingUpdate      string
@@ -710,12 +692,9 @@ type Strings struct {
 }
 
 var zhStrings = Strings{
-	WelcomeOpenBtn:   "打开图片",
 	NewWindowTip:     "新建窗口 (Ctrl+N)",
 	OpenImageAction:  "打开图片",
-	OpenFolderBtn:    "打开文件夹",
 	PasteBtn:         "粘贴",
-	PasteTip:         "粘贴图片 (Ctrl+V)",
 	HintPureCanvas:  "纯画布",
 	HintQuickEdit:   "轻量快编",
 	HintCommands:    "命令面板",
@@ -1108,7 +1087,6 @@ var zhStrings = Strings{
 	CatExport:              "导出",
 	CatShortcuts:           "快捷键",
 	CatAbout:               "关于",
-	SetSecGeneral:          "常规",
 	SetSecBackdrop:         "画布背景",
 	SetSecSystem:           "系统集成",
 	SetSecAppWindow:        "应用与窗口",
@@ -1128,15 +1106,11 @@ var zhStrings = Strings{
 	SetFitNoUpscaleSub:     "适应窗口时不超过 100% 原始尺寸",
 	SetLockZoomSub:         "切换图片时保持当前缩放与位置",
 	AboutDesc:              "原生 GPU 图像查看与轻量快编工具",
-	AboutVersionLabel:      "当前版本",
 	AboutEngineLabel:       "渲染引擎",
 	AboutEngineVal:         "MyGo Native GPU · 纯 Go 零依赖",
 	AboutArchLabel:         "运行环境",
-	AboutCodecsLabel:       "支持格式",
 	AboutCodecsVal:         "PNG, APNG, JPG, JPEG, JPE, JFIF, WebP, GIF, BMP, DIB, TIF, TIFF, SVG, AVIF, HEIC, HEIF, JXL, EXR, PSD, DDS, TGA, ICO, CUR, QOI, KRA, JXR, WDP, HDP, CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2, PEF",
 	AboutConfigLabel:       "配置文件",
-	AboutCopyVerBtn:        "复制版本信息",
-	AboutOpenCfgBtn:        "定位配置文件",
 	AboutUpdateIdle:        "手动检查 GitHub 是否有新版本",
 	AboutFormatsTitleFmt:   "支持的文件格式（共 %d 种）",
 	AboutFmtCommon:         "常用、动图与矢量",
@@ -1154,9 +1128,6 @@ var zhStrings = Strings{
 	SetAlphaGridTitle:      "透明区域棋盘格",
 	ZoomFineHeading:        "缩放",
 	SetGlassTitle:       "亚克力材质",
-	SetGlassModeTitle:   "材质风格",
-	GlassClearOpt:       "透明",
-	GlassFrostedOpt:     "磨砂",
 	SetGlassTintSlider:  "亚克力浓度",
 	SetSecAccent:        "强调色",
 	SetAccentModeTitle:  "色彩来源",
@@ -1183,9 +1154,7 @@ var zhStrings = Strings{
 	OpenChoiceDescFmt:     "当前窗口已有画面，如何打开「%s」？",
 	OpenChoiceMultiFmt:    "当前窗口已有画面，如何打开所选的 %d 项内容？",
 	OpenChoiceNewWinBtn:   "在新窗口中打开",
-	OpenChoiceNewWinDesc:  "保留当前图片不变，开启独立窗口并排查看",
 	OpenChoiceReplaceBtn:  "替换当前图片",
-	OpenChoiceReplaceDesc: "在当前窗口直接切换为此图片",
 	OpenChoiceRemember:    "记住我的选择（可在「设置 → 通用」中更改）",
 	SetDefZoomTitle:    "打开初始缩放",
 	DefZoomFit:         "适应窗口",
@@ -1199,8 +1168,6 @@ var zhStrings = Strings{
 	SetJpegQualTitle:    "有损导出品质",
 	SetResetDefaults:   "恢复默认设置",
 	ToastSettingsReset: "已恢复默认设置",
-	SetSecNavZoom:      "浏览与交互",
-	SetSecViewAid:      "画布与辅助",
 	SetSecExportPref:   "导出参数",
 	SetSecFileSystem:   "文件与系统",
 	ScSearchHint:       "搜索功能或快捷键...",
@@ -1269,7 +1236,6 @@ var zhStrings = Strings{
 	ToastAtFirstImage:       "已是第一张图片",
 	ToastAtLastImage:        "已是最后一张图片",
 	BtnOpenDefaultApps:      "系统默认应用",
-	AboutOpenLogsBtn:        "查看崩溃日志",
 	GalleryTitle:            "图库网格",
 	GallerySearchHint:       "筛选当前文件夹图片...",
 	GalleryCountFmt:         "%d 张图片",
@@ -1310,7 +1276,6 @@ var zhStrings = Strings{
 	MenuAlphaGridLight:       "浅色棋盘格",
 	SetFitNoUpscaleTitle:     "小图禁止放大",
 	SetLockZoomTitle:         "切图锁定缩放",
-	SetAlphaGridLightTitle:   "浅色透明区域棋盘格（适合黑字图标）",
 	ToastFitWidthOn:          "适应宽度（滚轮可上下浏览长图）",
 	ToastLockZoomOn:          "已锁定缩放与位置（切图保持视角）",
 	ToastLockZoomOff:         "已取消锁定缩放",
@@ -1326,7 +1291,6 @@ var zhStrings = Strings{
 	ToastPermDeletedFmt:      "已永久删除 %s",
 	ToastPermDelFail:         "永久删除失败：",
 	MenuPermDelete:           "永久删除...",
-	DragOutTip:               "按住拖拽可拖出到其他应用或文件夹",
 	TextMultilineHint:        "Enter 确认 · Shift+Enter 换行",
 	AboutCheckUpdateBtn:      "检查更新",
 	AboutCheckingUpdate:      "正在检查 GitHub 最新版本...",
@@ -1348,12 +1312,9 @@ var zhStrings = Strings{
 }
 
 var enStrings = Strings{
-	WelcomeOpenBtn:   "Open Image",
 	NewWindowTip:     "New Window (Ctrl+N)",
 	OpenImageAction:  "Open Image",
-	OpenFolderBtn:    "Open Folder",
 	PasteBtn:         "Paste",
-	PasteTip:         "Paste Image (Ctrl+V)",
 	HintPureCanvas:  "Pure Canvas",
 	HintQuickEdit:   "Quick Edit",
 	HintCommands:    "Commands",
@@ -1746,7 +1707,6 @@ var enStrings = Strings{
 	CatExport:              "Export",
 	CatShortcuts:           "Shortcuts",
 	CatAbout:               "About",
-	SetSecGeneral:          "General",
 	SetSecBackdrop:         "Canvas",
 	SetSecSystem:           "System",
 	SetSecAppWindow:        "App & Window",
@@ -1766,15 +1726,11 @@ var enStrings = Strings{
 	SetFitNoUpscaleSub:     "Cap Fit zoom at 100% actual pixels",
 	SetLockZoomSub:         "Preserve zoom scale and pan position across switches",
 	AboutDesc:              "Native GPU image viewer and quick editor",
-	AboutVersionLabel:      "Version",
 	AboutEngineLabel:       "Engine",
 	AboutEngineVal:         "MyGo Native GPU · Pure Go",
 	AboutArchLabel:         "Runtime",
-	AboutCodecsLabel:       "Formats",
 	AboutCodecsVal:         "PNG, APNG, JPG, JPEG, JPE, JFIF, WebP, GIF, BMP, DIB, TIF, TIFF, SVG, AVIF, HEIC, HEIF, JXL, EXR, PSD, DDS, TGA, ICO, CUR, QOI, KRA, JXR, WDP, HDP, CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2, PEF",
 	AboutConfigLabel:       "Config Path",
-	AboutCopyVerBtn:        "Copy Version Info",
-	AboutOpenCfgBtn:        "Reveal Config",
 	AboutUpdateIdle:        "Check manually for a newer GitHub release",
 	AboutFormatsTitleFmt:   "Supported File Formats (%d)",
 	AboutFmtCommon:         "Standard, Animated & Vector",
@@ -1792,9 +1748,6 @@ var enStrings = Strings{
 	SetAlphaGridTitle:      "Transparency Grid",
 	ZoomFineHeading:        "Zoom",
 	SetGlassTitle:       "Acrylic Material",
-	SetGlassModeTitle:   "Material Style",
-	GlassClearOpt:       "Clear",
-	GlassFrostedOpt:     "Frosted",
 	SetGlassTintSlider:  "Acrylic Opacity",
 	SetSecAccent:        "Accent Color",
 	SetAccentModeTitle:  "Color Source",
@@ -1821,9 +1774,7 @@ var enStrings = Strings{
 	OpenChoiceDescFmt:     "An image is already open. How would you like to open \"%s\"?",
 	OpenChoiceMultiFmt:    "An image is already open. How would you like to open %d items?",
 	OpenChoiceNewWinBtn:   "Open in New Window",
-	OpenChoiceNewWinDesc:  "Keep the current image open and view side-by-side",
 	OpenChoiceReplaceBtn:  "Replace Current Image",
-	OpenChoiceReplaceDesc: "Switch to this image in the current window",
 	OpenChoiceRemember:    "Remember my choice (changeable in Settings → General)",
 	SetDefZoomTitle:    "Initial Zoom",
 	DefZoomFit:         "Fit Stage",
@@ -1837,8 +1788,6 @@ var enStrings = Strings{
 	SetJpegQualTitle:    "Lossy Quality",
 	SetResetDefaults:   "Restore Defaults",
 	ToastSettingsReset: "Restored factory default settings",
-	SetSecNavZoom:      "Navigation & Interaction",
-	SetSecViewAid:      "Canvas & Overlays",
 	SetSecExportPref:   "Export Preferences",
 	SetSecFileSystem:   "File & System",
 	ScSearchHint:       "Filter actions or keys...",
@@ -1907,7 +1856,6 @@ var enStrings = Strings{
 	ToastAtFirstImage:       "Already at first image",
 	ToastAtLastImage:        "Already at last image",
 	BtnOpenDefaultApps:      "Default Apps",
-	AboutOpenLogsBtn:        "Crash Logs",
 	GalleryTitle:            "Gallery Grid",
 	GallerySearchHint:       "Filter images in folder...",
 	GalleryCountFmt:         "%d images",
@@ -1948,7 +1896,6 @@ var enStrings = Strings{
 	MenuAlphaGridLight:       "Light Transparency Grid",
 	SetFitNoUpscaleTitle:     "Don't Upscale Small Images",
 	SetLockZoomTitle:         "Lock Zoom Across Images",
-	SetAlphaGridLightTitle:   "Light Transparency Checkerboard",
 	ToastFitWidthOn:          "Fit Width — scroll wheel moves down long images",
 	ToastLockZoomOn:          "Zoom & pan locked across image switches",
 	ToastLockZoomOff:         "Zoom lock disabled",
@@ -1964,7 +1911,6 @@ var enStrings = Strings{
 	ToastPermDeletedFmt:      "Permanently deleted %s",
 	ToastPermDelFail:         "Permanent delete failed: ",
 	MenuPermDelete:           "Delete Permanently...",
-	DragOutTip:               "Drag out to share with apps or folders",
 	TextMultilineHint:        "Enter to commit · Shift+Enter for newline",
 	AboutCheckUpdateBtn:      "Check for Updates",
 	AboutCheckingUpdate:      "Checking GitHub Releases...",

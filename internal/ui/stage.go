@@ -12,6 +12,7 @@ import (
 	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/i18n"
+	"aicsiy/internal/platform"
 	"aicsiy/resources"
 
 	"github.com/egoist/mygo/transfer"
@@ -99,13 +100,12 @@ func WarmWelcomeBackdrop() {
 
 // StageState stores ephemeral pointer gesture state, ambient aura cache, & post-upload pixel release.
 type StageState struct {
-	panning        bool
-	lastX          float32
-	lastY          float32
-	displayedID    string
-	drawnFrames    int
-	lastRotation90 int
-	dragOver       bool
+	panning     bool
+	lastX       float32
+	lastY       float32
+	displayedID string
+	drawnFrames int
+	dragOver    bool
 
 	loadingPath  string
 	loadingSince time.Time
@@ -185,7 +185,7 @@ func (s *StageState) ensureAmbientAura(now time.Time, path string, thumb *image.
 	if path == "" || thumb == nil {
 		return nil
 	}
-	if s.ambientPath == path && s.ambientBmp != nil {
+	if platform.EqualPath(s.ambientPath, path) && s.ambientBmp != nil {
 		return s.ambientBmp
 	}
 	tb := thumb.Bounds()
@@ -327,7 +327,7 @@ func (s *StageState) ensureAmbientAura(now time.Time, path string, thumb *image.
 	}
 
 	bmp := myui.NewBitmap(out)
-	if s.ambientBmp != nil && s.ambientPath != "" && s.ambientPath != path {
+	if s.ambientBmp != nil && s.ambientPath != "" && !platform.EqualPath(s.ambientPath, path) {
 		s.prevAmbientBmp = s.ambientBmp
 		s.ambientFadeStart = now
 	} else if s.ambientBmp == nil {
@@ -798,7 +798,7 @@ func (a *AppUI) buildCanvasSurface(
 		}
 
 		frameRim := myui.RGBA(255, 255, 255, 0.045)
-		if st.Settings.IncreaseContrast {
+		if a.effectiveIncreaseContrast() {
 			frameRim = myui.RGBA(255, 255, 255, 0.09)
 		}
 

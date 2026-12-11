@@ -15,7 +15,6 @@ func (a *AppUI) currentEditSnapshot() editSnapshot {
 	return editSnapshot{
 		recipe:      a.Recipe,
 		rotation90:  a.editRotation90,
-		cropActive:  a.State.CropActive,
 		annotations: a.Annotations.Clone(),
 	}
 }
@@ -65,7 +64,6 @@ func (a *AppUI) applyEditSnapshot(snap editSnapshot, fitIfGeomChanged bool) {
 	a.State.Viewport.Rotation90 = snap.rotation90
 	a.State.Viewport.FlipH = a.Recipe.FlipH
 	a.State.Viewport.FlipV = a.Recipe.FlipV
-	a.stage.lastRotation90 = snap.rotation90
 	a.Annotations.Items = snap.annotations.Clone().Items
 	a.annotateUI.SelectedIdx = -1
 	a.annotateUI.resetActiveGestures()

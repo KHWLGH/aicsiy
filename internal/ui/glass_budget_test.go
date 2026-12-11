@@ -31,7 +31,6 @@ func TestDesktopRadiusScaleAndConcentricity(t *testing.T) {
 		{"settingsSeg", settingsSegTrackRad, settingsSegTrackPad, settingsSegThumbRad},
 		{"settingsSwatch", settingsSwatchCardRad, settingsSwatchCardPad, settingsSwatchPrevRad},
 		{"palette", palettePanelRadius, paletteListPad, paletteRowRadius},
-		{"saveSheet", saveSheetRadius, saveSheetPad, saveRowRadius},
 	}
 	for _, tc := range checks {
 		if tc.in != tc.outer-tc.pad {
@@ -41,9 +40,9 @@ func TestDesktopRadiusScaleAndConcentricity(t *testing.T) {
 			t.Errorf("%s outer radius %.1f exceeds desktop modal ceiling %.1f", tc.name, tc.outer, RadiusModal)
 		}
 	}
-	if settingsPanelRadius != RadiusModal || palettePanelRadius != RadiusModal || saveSheetRadius != RadiusModal {
-		t.Fatalf("modal radii must unify at RadiusModal(%.0f): settings=%.0f palette=%.0f save=%.0f",
-			RadiusModal, settingsPanelRadius, palettePanelRadius, saveSheetRadius)
+	if palettePanelRadius != RadiusModal || saveSheetRadius != RadiusModal {
+		t.Fatalf("modal radii must unify at RadiusModal(%.0f): palette=%.0f save=%.0f",
+			RadiusModal, palettePanelRadius, saveSheetRadius)
 	}
 	if topBarBtnRadius != RadiusControl || bottomDockBtnRadius != RadiusControl || filmstripThumbRadius != RadiusControl {
 		t.Fatalf("control radii must unify at RadiusControl(%.0f): topBtn=%.0f dockBtn=%.0f thumb=%.0f",
@@ -51,12 +50,10 @@ func TestDesktopRadiusScaleAndConcentricity(t *testing.T) {
 	}
 }
 
-// TestZeroJumpDesktopAcrylicAndNoSquareRefraction verifies:
-//  1. Zero square-box Liquid Glass lens refraction shaders run in any workspace or zoom level.
-//  2. Desktop Frosted Acrylic stays permanently active across docks, filmstrip, Welcome, Settings,
-//     Gallery, and Command Palette (zero state jumping between Fit and Zoom), and cleanly degrades
-//     to 0 acrylic blur surfaces when Reduce Transparency is enabled.
-func TestZeroJumpDesktopAcrylicAndNoSquareRefraction(t *testing.T) {
+// TestZeroJumpDesktopAcrylic verifies that Fluent 2 Acrylic stays permanently active across
+// docks, filmstrip, Welcome, Settings, Gallery, and Command Palette (zero state jumping between
+// Fit and Zoom), and cleanly degrades to 0 acrylic blur surfaces when Reduce Transparency is enabled.
+func TestZeroJumpDesktopAcrylic(t *testing.T) {
 	dir := t.TempDir()
 	var paths []string
 	for i := 0; i < 3; i++ {
@@ -84,36 +81,34 @@ func TestZeroJumpDesktopAcrylicAndNoSquareRefraction(t *testing.T) {
 		tt.Frame()
 	}
 
-	// 1. Welcome screen -> 0 square refraction, >=1 frosted acrylic welcome console
+	// 1. Welcome screen -> >=1 frosted acrylic top bar
 	settle()
-	if uiApp.LastFrameGlassCount() != 0 || uiApp.LastFrameAcrylicCount() == 0 {
-		t.Fatalf("Welcome expected 0 refraction and >=1 acrylic: glass=%d acrylic=%d",
-			uiApp.LastFrameGlassCount(), uiApp.LastFrameAcrylicCount())
+	if uiApp.LastFrameAcrylicCount() == 0 {
+		t.Fatalf("Welcome expected >=1 acrylic surface, got %d", uiApp.LastFrameAcrylicCount())
 	}
 
-	// 2. Fit Inspect vs 300% Zoomed Inspect -> identical acrylic surface count (zero jumping!) and 0 square refraction
+	// 2. Fit Inspect vs 300% Zoomed Inspect -> identical acrylic surface count (zero jumping!)
 	if !st.OpenPaths(paths) {
 		t.Fatal("OpenPaths failed")
 	}
 	waitReady(t, st)
 	settle()
 	fitAcrylic := uiApp.LastFrameAcrylicCount()
-	if uiApp.LastFrameGlassCount() != 0 || fitAcrylic < 2 {
-		t.Fatalf("Fit Inspect expected 0 refraction and >=2 acrylic (dock+filmstrip): glass=%d acrylic=%d",
-			uiApp.LastFrameGlassCount(), fitAcrylic)
+	if fitAcrylic < 2 {
+		t.Fatalf("Fit Inspect expected >=2 acrylic surfaces (dock+filmstrip), got %d", fitAcrylic)
 	}
 
 	st.Viewport.SetScaleContinuous(-1, -1, winW, winH, 900, 600, 3.0, false, st.ActiveInsets())
 	settle()
 	zoomAcrylic := uiApp.LastFrameAcrylicCount()
-	if uiApp.LastFrameGlassCount() != 0 || zoomAcrylic != fitAcrylic {
-		t.Fatalf("Zoomed Inspect must stay consistent without material jumping: fitAcrylic=%d zoomAcrylic=%d glass=%d",
-			fitAcrylic, zoomAcrylic, uiApp.LastFrameGlassCount())
+	if zoomAcrylic != fitAcrylic {
+		t.Fatalf("Zoomed Inspect must stay consistent without material jumping: fitAcrylic=%d zoomAcrylic=%d",
+			fitAcrylic, zoomAcrylic)
 	}
 	st.Viewport.Fit()
 	settle()
 
-	// 3. Full-window Settings, full-window Gallery, and Command Palette -> 0 square refraction, consistent acrylic shell
+	// 3. Full-window Settings, full-window Gallery, and Command Palette -> consistent acrylic shell
 	for _, tc := range []struct {
 		name string
 		set  func(bool)
@@ -125,20 +120,18 @@ func TestZeroJumpDesktopAcrylicAndNoSquareRefraction(t *testing.T) {
 	} {
 		tc.set(true)
 		settle()
-		if uiApp.LastFrameGlassCount() != 0 || uiApp.LastFrameAcrylicCount() < tc.minA {
-			t.Fatalf("%s expected frosted acrylic (>=%d) and 0 refraction: glass=%d acrylic=%d",
-				tc.name, tc.minA, uiApp.LastFrameGlassCount(), uiApp.LastFrameAcrylicCount())
+		if uiApp.LastFrameAcrylicCount() < tc.minA {
+			t.Fatalf("%s expected >=%d acrylic surfaces, got %d", tc.name, tc.minA, uiApp.LastFrameAcrylicCount())
 		}
 		tc.set(false)
 	}
 
-	// 4. Quick Edit Adjust / Crop / Annotate -> 0 square refraction, consistent acrylic consoles
+	// 4. Quick Edit Adjust / Crop / Annotate -> consistent acrylic consoles
 	for _, tab := range []app.EditTab{app.EditTabAdjust, app.EditTabCrop, app.EditTabAnnotate} {
 		st.SetEditTab(tab)
 		settle()
-		if uiApp.LastFrameGlassCount() != 0 || uiApp.LastFrameAcrylicCount() == 0 {
-			t.Fatalf("EditTab(%v) expected 0 square refraction and >=1 acrylic: glass=%d acrylic=%d",
-				tab, uiApp.LastFrameGlassCount(), uiApp.LastFrameAcrylicCount())
+		if uiApp.LastFrameAcrylicCount() == 0 {
+			t.Fatalf("EditTab(%v) expected >=1 acrylic surface, got 0", tab)
 		}
 	}
 	st.ExitQuickEdit()
@@ -147,9 +140,8 @@ func TestZeroJumpDesktopAcrylicAndNoSquareRefraction(t *testing.T) {
 	// 5. ReduceTransparency cleanly suppresses all frosted acrylic blur passes
 	st.Settings.ReduceTransparency = true
 	settle()
-	if uiApp.LastFrameAcrylicCount() != 0 || uiApp.LastFrameGlassCount() != 0 {
-		t.Fatalf("ReduceTransparency must suppress all acrylic & refraction passes: acrylic=%d glass=%d",
-			uiApp.LastFrameAcrylicCount(), uiApp.LastFrameGlassCount())
+	if uiApp.LastFrameAcrylicCount() != 0 {
+		t.Fatalf("ReduceTransparency must suppress all acrylic passes, got %d", uiApp.LastFrameAcrylicCount())
 	}
 }
 
@@ -220,6 +212,9 @@ func TestCrossPlatformMacOSLookChromeAndShortcuts(t *testing.T) {
 	}
 	if th := DarkroomTheme(); !strings.Contains(th.Font, "SF Pro") {
 		t.Fatalf("expected macOS SF Pro font stack, got %q", th.Font)
+	}
+	if !strings.Contains(FontMono, "SF Mono") {
+		t.Fatalf("expected macOS SF Mono font stack, got %q", FontMono)
 	}
 
 	st := app.NewState(&fakeHost{})

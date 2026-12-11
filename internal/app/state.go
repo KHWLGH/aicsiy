@@ -577,6 +577,9 @@ func (s *State) OpenPathsFast(paths []string) bool {
 				scanned := NewPlaylist()
 				scanned.SetSort(mode, desc)
 				if cur, err := scanned.Open(target); err != nil || cur == "" {
+					if s.openGen.Load() == expectGen {
+						s.openHydrating.Store(false)
+					}
 					return
 				}
 				if s.openGen.Load() != expectGen {
@@ -782,16 +785,6 @@ func (s *State) MaterializeClipboardTargets() ([]string, bool) {
 		return []string{dst}, true
 	}
 	return nil, false
-}
-
-// PasteFromClipboard opens copied files or a copied screenshot/image from the system clipboard.
-// Returns true if an image or file list was successfully opened.
-func (s *State) PasteFromClipboard() bool {
-	paths, ok := s.MaterializeClipboardTargets()
-	if !ok || len(paths) == 0 {
-		return false
-	}
-	return s.OpenPaths(paths)
 }
 
 // NextImage advances to the next image in the folder (respecting Settings.LoopNavigation).
@@ -1081,15 +1074,6 @@ func (s *State) ToggleLang() i18n.Lang {
 	s.Settings.Language = s.Lang.Code()
 	s.PersistSettings()
 	return s.Lang
-}
-
-// RemoveCurrentFromPlaylist deletes the active index after sending a file to Trash and advances cleanly.
-func (s *State) RemoveCurrentFromPlaylist() {
-	if _, ok := s.Playlist.RemoveCurrent(); !ok {
-		s.CloseImage()
-		return
-	}
-	s.onActiveChanged()
 }
 
 // RemovePathFromPlaylist deletes a specific file path (e.g. from an async Trash/Delete completion)

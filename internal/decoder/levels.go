@@ -637,12 +637,6 @@ func attachTiledDisplayRGBA(rgba *image.RGBA, origW, origH int) (overview *image
 	return capped, nil, cw, ch, wasCapped || origW > cw || origH > ch
 }
 
-// DrawRasterRegion draws only visible 1024x1024 full-resolution tiles from fullRaster at 1:1
-// sharpness for tall screenshots, comics, and wide panoramas that exceed single-texture GPU caps.
-func (a *Asset) DrawRasterRegion(p *ui.Painter, dst, visible ui.Rect) bool {
-	return a.DrawRasterRegionTransformed(p, dst, visible, 0, false, false)
-}
-
 // DrawRasterRegionTransformed renders visible 1024x1024 full-resolution tiles with 90° rotation
 // and horizontal/vertical mirror support so long screenshots remain sharp even when rotated/flipped.
 func (a *Asset) DrawRasterRegionTransformed(p *ui.Painter, dst, visible ui.Rect, rot90 int, flipH, flipV bool) bool {

@@ -1216,51 +1216,6 @@ func applyRGBAImageColorWithICC(rgba *image.RGBA, format Format, data, icc []byt
 	return radiance.ApplyICCBytes(rgba, nil)
 }
 
-// applyAssetICC applies embedded ICC (and/or active monitor ICC) color management to an SDR asset's
-// display bitmap, oversized tile buffer, mip levels, and previews.
-func applyAssetICC(asset *Asset, rawData []byte) {
-	applyAssetColorManagement(asset, rawData, nil, 0, 0)
-}
-
-// applyAssetColorManagement applies ICC (explicit or container-extracted), SDR CICP wide-gamut
-// (Display P3 / BT.2020), or untagged sRGB -> monitor ICC to an SDR asset (including oversized
-// fullRaster zoom tiles) and refreshes mip levels/previews strictly when pixels actually changed.
-func applyAssetColorManagement(asset *Asset, rawData, explicitICC []byte, cicpPrimaries, cicpTransfer uint16) {
-	if asset == nil || asset.IsHDR() {
-		return
-	}
-	asset.mu.Lock()
-	base := asset.base
-	full := asset.fullRaster
-	asset.mu.Unlock()
-	if base == nil {
-		return
-	}
-	cp, changed := applyRGBAColorManagement(base, rawData, explicitICC, cicpPrimaries, cicpTransfer)
-	if cp != "" {
-		asset.ColorProfile = cp
-	}
-	if full != nil && full != base {
-		_, fullChanged := applyRGBAColorManagement(full, rawData, explicitICC, cicpPrimaries, cicpTransfer)
-		if fullChanged {
-			changed = true
-		}
-	}
-	if changed {
-		// Refresh GPU bitmap, mip levels, cached raster tiles, and previews from color-managed pixels.
-		asset.mu.Lock()
-		asset.Bitmap = ui.NewBitmap(base)
-		asset.levels = nil
-		asset.levelBitmaps = nil
-		asset.rasterTiles = nil
-		asset.rasterOrder = nil
-		asset.mu.Unlock()
-		previewSrc := asset.PrepareDisplayLevels()
-		asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
-		asset.Thumb = MakePreview(asset.Preview, 128)
-	}
-}
-
 // AssetFromCICP wraps a PQ (transfer=16) or HLG (transfer=18) image without CPU float32 planes:
 // GPU shader decodes PQ/HLG directly from the integer texture; SDR fallback uses fast LUTs.
 func AssetFromCICP(path string, format Format, label string, size int64, img image.Image, primaries, transfer uint16) *Asset {

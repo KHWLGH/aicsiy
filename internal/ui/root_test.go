@@ -1836,24 +1836,14 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 		t.Fatalf("Version badge %q must NOT appear outside the About tab", app.VersionTag)
 	}
 
-	// Single continuous frost opacity slider: <=35% clear (frost=0), >35% smoothly ramps frost & lowers clarity.
-	st.Settings.GlassPreset = app.GlassClear
+	// Single continuous acrylic opacity slider smoothly ramps Fluent 2 acrylic TintOpacity, LumOpacity & Blur.
 	st.Settings.GlassTint = 24
-	if uiApp.glassFrostFactor() != 0.0 {
-		t.Fatalf("expected frost=0 at GlassTint=24%%, got %.2f", uiApp.glassFrostFactor())
-	}
-	lowTintClarity := uiApp.glassClarityFactor()
+	lowMat := uiApp.acrylic(acrylicFlyout, false, false)
 	st.Settings.GlassTint = 68
-	if uiApp.glassFrostFactor() <= 0.5 || uiApp.glassClarityFactor() >= lowTintClarity {
-		t.Fatalf("expected higher frost and lower clarity at GlassTint=68%%: frost=%.2f clarity=%.2f (low=%.2f)",
-			uiApp.glassFrostFactor(), uiApp.glassClarityFactor(), lowTintClarity)
+	highMat := uiApp.acrylic(acrylicFlyout, false, false)
+	if highMat.TintOpacity <= lowMat.TintOpacity || highMat.LumOpacity <= lowMat.LumOpacity || highMat.Blur <= lowMat.Blur {
+		t.Fatalf("expected higher acrylic opacity & blur at GlassTint=68%%: low=%+v high=%+v", lowMat, highMat)
 	}
-	// Legacy GlassFrosted preset remains honored when loaded from older configs.
-	st.Settings.GlassPreset = app.GlassFrosted
-	if uiApp.glassFrostFactor() != 1.0 {
-		t.Fatalf("expected legacy GlassFrosted preset to yield frost=1.0, got %.2f", uiApp.glassFrostFactor())
-	}
-	st.Settings.GlassPreset = app.GlassClear
 	st.Settings.GlassTint = 24
 
 	// Toggle Reduce Transparency ON -> hides Frosted Opacity slider cleanly

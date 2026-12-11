@@ -455,17 +455,17 @@ func (t *ICCTransform) TransformRGBA(img *image.RGBA) {
 				dg := m10*lr + m11*lg + m12*lb
 				db := m20*lr + m21*lg + m22*lb
 
-				if dr < 0 {
+				if !(dr > 0) {
 					dr = 0
 				} else if dr > 1 {
 					dr = 1
 				}
-				if dg < 0 {
+				if !(dg > 0) {
 					dg = 0
 				} else if dg > 1 {
 					dg = 1
 				}
-				if db < 0 {
+				if !(db > 0) {
 					db = 0
 				} else if db > 1 {
 					db = 1

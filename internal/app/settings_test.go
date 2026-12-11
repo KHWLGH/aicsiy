@@ -437,3 +437,14 @@ func TestAutoHideChromeFilmstripDefaultsAndSettingsCatOrder(t *testing.T) {
 		t.Fatalf("expected explicit ShowFilmstrip=true to persist, got %+v", reloaded)
 	}
 }
+
+func TestParseKeySpecPlusTokens(t *testing.T) {
+	kc, unbound, valid := ParseKeySpec("Mod++")
+	if !valid || unbound || kc.Key == 0 || kc.Mods == 0 {
+		t.Fatalf("ParseKeySpec(%q) failed: kc=%+v unbound=%v valid=%v", "Mod++", kc, unbound, valid)
+	}
+	kc2, unbound2, valid2 := ParseKeySpec("+")
+	if !valid2 || unbound2 || kc2.Key != kc.Key || kc2.Mods != 0 {
+		t.Fatalf("ParseKeySpec(%q) failed: kc=%+v unbound=%v valid=%v", "+", kc2, unbound2, valid2)
+	}
+}

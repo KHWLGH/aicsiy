@@ -670,26 +670,6 @@ func (p *Playlist) OpenList(paths []string) string {
 // Dir returns the directory of the current playlist.
 func (p *Playlist) Dir() string { return p.dir }
 
-// RemoveCurrent removes the active file from the playlist in memory without re-scanning disk.
-// Returns the new current file path and true, or ("", false) if the playlist is now empty.
-func (p *Playlist) RemoveCurrent() (string, bool) {
-	if len(p.files) == 0 || p.index < 0 || p.index >= len(p.files) {
-		return "", false
-	}
-	removed := p.files[p.index]
-	delete(p.meta, removed)
-	p.files = append(p.files[:p.index], p.files[p.index+1:]...)
-	p.gen++
-	if len(p.files) == 0 {
-		p.index = -1
-		return "", false
-	}
-	if p.index >= len(p.files) {
-		p.index = len(p.files) - 1
-	}
-	return p.files[p.index], true
-}
-
 // RemovePath removes a specific file path from the playlist in memory, adjusting the active index safely.
 func (p *Playlist) RemovePath(target string) (cur string, hasMore bool, activeRemoved bool) {
 	if target == "" || len(p.files) == 0 {

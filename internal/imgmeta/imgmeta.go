@@ -774,14 +774,6 @@ func (tr *tiffReader) readGPSCoord(typ uint16, count uint32, valBytes []byte) (f
 	return deg, true
 }
 
-type ifdKind int
-
-const (
-	kindIFD0 ifdKind = iota
-	kindExif
-	kindGPS
-)
-
 func parseTIFFMetadata(f *Fields, r io.ReadSeeker, size int64) bool {
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
 		return false
@@ -1064,10 +1056,9 @@ func gcdU32(a, b uint32) uint32 {
 // --- ISO-BMFF (CR3, HEIC, AVIF) Metadata & Preview ---
 
 type bmffBox struct {
-	typ       string
-	start     int64 // start of box payload (after 8/16-byte header)
-	end       int64 // end of box
-	headerLen int64
+	typ   string
+	start int64 // start of box payload (after 8/16-byte header)
+	end   int64 // end of box
 }
 
 func nextBMFFBox(r io.ReadSeeker, pos, limit int64) (bmffBox, bool) {
@@ -1111,7 +1102,7 @@ func nextBMFFBox(r io.ReadSeeker, pos, limit int64) (bmffBox, bool) {
 	if end > limit || end <= pos {
 		return bmffBox{}, false
 	}
-	return bmffBox{typ: typ, start: pos + hdrLen, end: end, headerLen: hdrLen}, true
+	return bmffBox{typ: typ, start: pos + hdrLen, end: end}, true
 }
 
 func parseCR3Metadata(f *Fields, r io.ReadSeeker, fileSize int64) bool {

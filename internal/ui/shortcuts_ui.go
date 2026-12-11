@@ -320,7 +320,7 @@ func (a *AppUI) toastShortcut(c *myui.Context, msg string) {
 func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 	st := a.State
 	tr := a.tr()
-	incContrast := st.Settings.IncreaseContrast
+	incContrast := a.effectiveIncreaseContrast()
 	bindMinW := float32(96)
 	searchPad, resetPad := float32(11), float32(12)
 	rowPadLeft, rowPadRight, rowGap := float32(16), float32(14), float32(8)
@@ -491,7 +491,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 					title := a.shortcutActionTitle(id)
 					_, unbound, isDef := st.Settings.ShortcutChord(id)
 					modified := !isDef
-					disp := st.Settings.ShortcutLabel(id)
+					disp := formatPlatformShortcutText(st.Settings.ShortcutLabel(id))
 					recording := a.recordingShortcut == id
 
 					row := myui.Row(c.Key("sc-row-"+string(id))).

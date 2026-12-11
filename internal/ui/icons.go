@@ -36,7 +36,6 @@ var (
 	IconPause        = strokeIcon(`<rect x="4.3" y="3.5" width="2.5" height="9" rx="0.85" fill="currentColor" stroke="none"/><rect x="9.2" y="3.5" width="2.5" height="9" rx="0.85" fill="currentColor" stroke="none"/>`)
 	IconBringFront   = strokeIcon(`<path d="M8 2.5v9M4.5 6L8 2.5 11.5 6"/><path d="M3.5 13.5h9"/>`)
 	IconSendBack     = strokeIcon(`<path d="M8 13.5v-9M4.5 10L8 13.5 11.5 10"/><path d="M3.5 2.5h9"/>`)
-	IconMinus        = strokeIcon(`<path d="M3.5 8h9"/>`)
 	IconPlus         = strokeIcon(`<path d="M8 3.5v9M3.5 8h9"/>`)
 	IconInfo         = strokeIcon(`<circle cx="8" cy="8" r="6"/><path d="M8 7.2v3.6"/><circle cx="8" cy="5.1" r="0.6" fill="currentColor" stroke="none"/>`)
 	IconGlobe        = strokeIcon(`<circle cx="8" cy="8" r="5.8"/><path d="M2.2 8h11.6M8 2.2c1.6 1.6 2.4 3.6 2.4 5.8s-.8 4.2-2.4 5.8c-1.6-1.6-2.4-3.6-2.4-5.8S6.4 3.8 8 2.2z"/>`)
@@ -60,7 +59,6 @@ var (
 	IconCompare    = strokeIcon(`<rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.6"/><path d="M8 2.8v10.4"/><path d="M8 5.2h3.2M8 8h3.2M8 10.8h3.2"/>`)
 	IconFolder     = strokeIcon(`<path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3l1.4 1.5h5.2A1.2 1.2 0 0 1 14 5.7v6.1a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 11.8V4.2z"/>`)
 	IconPaste      = strokeIcon(`<rect x="5.2" y="2" width="5.6" height="2.4" rx="0.8"/><path d="M5.2 3.2H4a1.2 1.2 0 0 0-1.2 1.2v8.4A1.2 1.2 0 0 0 4 14h8a1.2 1.2 0 0 0 1.2-1.2V4.4A1.2 1.2 0 0 0 12 3.2h-1.2"/>`)
-	IconPin        = strokeIcon(`<path d="M9.8 2.5l3.7 3.7-2.2 2.2-.8 2.8-2.5-2.5-4.3 4.3-.7-.7 4.3-4.3-2.5-2.5 2.8-.8 2.2-2.2z"/>`)
 	IconSearch     = strokeIcon(`<circle cx="7.2" cy="7.2" r="4.6"/><path d="M10.6 10.6L13.8 13.8"/>`)
 	IconCopy       = strokeIcon(`<rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.5"/><path d="M3.5 10.5H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1h6.5a1 1 0 0 1 1 1v.5"/>`)
 	IconSave       = strokeIcon(`<path d="M3.2 2.5h7.8l2.5 2.5v7.8a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 12.8V3.7a1.2 1.2 0 0 1 1.2-1.2z"/><path d="M5.2 2.5v3.6h5.2V2.5"/><path d="M4.8 13.5V9.5h6.4v4"/>`)
@@ -97,7 +95,6 @@ var (
 	IconToolText    = strokeIcon(`<path d="M3.2 3.5h9.6M8 3.5v9M5.8 12.5h4.4"/>`)
 	IconToolMosaic  = myui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor"><rect x="2" y="2" width="4" height="4" rx="0.6"/><rect x="10" y="2" width="4" height="4" rx="0.6"/><rect x="6" y="6" width="4" height="4" rx="0.6"/><rect x="2" y="10" width="4" height="4" rx="0.6"/><rect x="10" y="10" width="4" height="4" rx="0.6"/><rect x="6" y="2" width="4" height="4" fill-opacity="0.3"/><rect x="2" y="6" width="4" height="4" fill-opacity="0.3"/><rect x="10" y="6" width="4" height="4" fill-opacity="0.3"/><rect x="6" y="10" width="4" height="4" fill-opacity="0.3"/></svg>`))
 	IconToolEraser  = strokeIcon(`<path d="M9.6 2.8l3.6 3.6a1.4 1.4 0 0 1 0 2l-5.4 5.4H4.2l-1.6-1.6a1.4 1.4 0 0 1 0-2l5-5.4a1.4 1.4 0 0 1 2 0z"/><path d="M6.2 6.2l3.6 3.6"/><path d="M7.8 13.8h5.6"/>`)
-	IconEllipse     = IconToolEllipse
 
 	// Brand mark SVG echoing the blueprint app icon
 	IconBrandMark = myui.MustParseSVG([]byte(`

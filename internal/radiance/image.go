@@ -607,6 +607,9 @@ func (im *Image) PQImage() *image.NRGBA64 {
 }
 
 func TagPNG(data []byte) []byte {
+	if len(data) < 33 {
+		return data
+	}
 	chunk := []byte{0, 0, 0, 4, 'c', 'I', 'C', 'P', 9, 16, 0, 1, 0, 0, 0, 0}
 	binary.BigEndian.PutUint32(chunk[12:], crc32.ChecksumIEEE(chunk[4:12]))
 	out := make([]byte, 0, len(data)+16)

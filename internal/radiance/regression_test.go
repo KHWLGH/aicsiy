@@ -387,3 +387,20 @@ func TestPureGammaOutLUTZeroDarkShadowBanding(t *testing.T) {
 		}
 	}
 }
+
+func TestTagPNGShortInputAndNaNICCMatrixNoPanic(t *testing.T) {
+	short := []byte{1, 2, 3}
+	if got := TagPNG(short); !bytes.Equal(got, short) {
+		t.Fatalf("TagPNG altered short buffer: got %v want %v", got, short)
+	}
+	xf := &ICCTransform{
+		mat: matrix{
+			{math.NaN(), 0, 0},
+			{0, math.NaN(), 0},
+			{0, 0, math.NaN()},
+		},
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.SetRGBA(0, 0, color.RGBA{R: 120, G: 130, B: 140, A: 255})
+	xf.TransformRGBA(img)
+}

@@ -20,12 +20,10 @@ import (
 const (
 	settingsRailWidth     = float32(216)
 	settingsSegStdWidth   = float32(260)
-	settingsPanelRadius   = RadiusModal     // 10
-	settingsGroupRadius   = RadiusContainer // 8
-	settingsRowPadX       = float32(16)     // Authentic Windows 11 SettingsCard row padding
-	settingsDividerInset  = float32(16)     // Aligned cleanly with row text
-	settingsNavPillRadius = RadiusControl   // 6: compact sidebar selection row
-	settingsSegTrackRad   = float32(7)      // sleek desktop segmented track
+	settingsRowPadX       = float32(16)   // Authentic Windows 11 SettingsCard row padding
+	settingsDividerInset  = float32(16)   // Aligned cleanly with row text
+	settingsNavPillRadius = RadiusControl // 6: compact sidebar selection row
+	settingsSegTrackRad   = float32(7)    // sleek desktop segmented track
 	settingsSegTrackPad   = float32(2)
 	settingsSegThumbRad   = settingsSegTrackRad - settingsSegTrackPad // 5: strict concentricity
 	settingsSwatchCardRad = RadiusContainer                           // 8
@@ -253,7 +251,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 	st := a.State
 	tr := a.tr()
-	incContrast := st.Settings.IncreaseContrast
+	incContrast := a.effectiveIncreaseContrast()
 
 	// Card 1: App & Window (Language, Opening New Images, Always On Top)
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
@@ -395,7 +393,7 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
 	st := a.State
 	tr := a.tr()
-	incContrast := st.Settings.IncreaseContrast
+	incContrast := a.effectiveIncreaseContrast()
 
 	// Card 1: Canvas Backdrop (3 visual mini-stage swatches with strict concentricity)
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
@@ -604,9 +602,9 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
 	if !a.effectiveReduceTransparency() {
 		myui.Column(c).FillWidth().Gap(7).Children(func() {
 			settingsSectionLabel(c, tr.SetGlassTitle)
-			settingsGroup(c, "set-liquid-glass-card", incContrast, func() {
+			settingsGroup(c, "set-acrylic-card", incContrast, func() {
 				tintVal := float64(st.Settings.GlassTint)
-				settingsSliderRow(c, "set-glass-tint", "set-glass-tint-slider", tr.SetGlassTintSlider, &tintVal, 0, 100, 24, func(v float64) string {
+				a.settingsSliderRow(c, "set-glass-tint", "set-glass-tint-slider", tr.SetGlassTintSlider, &tintVal, 0, 100, 24, func(v float64) string {
 					return fmt.Sprintf("%d%%", int(math.Round(clampF64(v, 0, 100))))
 				}, func(v float64) {
 					newTint := int(math.Round(clampF64(v, 0, 100)))
@@ -669,7 +667,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
 func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 	st := a.State
 	tr := a.tr()
-	incContrast := st.Settings.IncreaseContrast
+	incContrast := a.effectiveIncreaseContrast()
 
 	// Card 1: Interface & Chrome (Open Mode, Auto-Hide Chrome, Bottom Filmstrip, Zoom Minimap)
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
@@ -778,7 +776,7 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 			})
 			settingsDivider(c)
 			ssVal := float64(st.Settings.SlideshowInterval)
-			settingsSliderRow(c, "set-slideshow-sec", "set-slideshow-sec-slider", tr.SetSlideshowSecTitle, &ssVal, 2, 30, 4, func(v float64) string {
+			a.settingsSliderRow(c, "set-slideshow-sec", "set-slideshow-sec-slider", tr.SetSlideshowSecTitle, &ssVal, 2, 30, 4, func(v float64) string {
 				return fmt.Sprintf("%ds", int(math.Round(clampF64(v, 2, 30))))
 			}, func(v float64) {
 				sec := int(math.Round(clampF64(v, 2, 30)))
@@ -794,7 +792,7 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 func (a *AppUI) buildSettingsExportPane(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
-	incContrast := st.Settings.IncreaseContrast
+	incContrast := a.effectiveIncreaseContrast()
 
 	// Card 1: Export Preferences (Spacious 2-row format chip selector + Lossy Quality)
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
@@ -870,7 +868,7 @@ func (a *AppUI) buildSettingsExportPane(c *myui.Context) {
 			settingsDivider(c)
 
 			qf := float64(st.Settings.JPEGQuality)
-			settingsSliderRow(c, "set-jpegq", "set-jpegq-slider", tr.SetJpegQualTitle, &qf, 60, 100, 92, func(v float64) string {
+			a.settingsSliderRow(c, "set-jpegq", "set-jpegq-slider", tr.SetJpegQualTitle, &qf, 60, 100, 92, func(v float64) string {
 				return fmt.Sprintf("%d%%", int(math.Round(clampF64(v, 60, 100))))
 			}, func(v float64) {
 				newQ := int(math.Round(clampF64(v, 60, 100)))
@@ -903,7 +901,7 @@ func (a *AppUI) buildSettingsExportPane(c *myui.Context) {
 func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
-	incContrast := st.Settings.IncreaseContrast
+	incContrast := a.effectiveIncreaseContrast()
 
 	cfgPath := st.SettingsPath
 	if cfgPath == "" {
@@ -1182,18 +1180,6 @@ func settingsDivider(c *myui.Context) {
 	})
 }
 
-func settingsKeyCap(c *myui.Context, label string) {
-	myui.Box(c).
-		MinWidth(24).Height(22).Padding(0, 7).Center().
-		Radius(5).
-		Background(ColorKeyCapBg).
-		Border(1, myui.RGBA(255, 255, 255, 0.09)).
-		Shrink(0).
-		Children(func() {
-			myui.Text(c, label).FontSize(10.5).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
-		})
-}
-
 func settingsControlRow(c *myui.Context, key, title string, stacked bool, control func()) {
 	container := myui.Row
 	gap, align := float32(14), myui.Center
@@ -1368,7 +1354,7 @@ func settingsSegBar(c *myui.Context, trackW float32, disabled bool, opts []setti
 
 var settingsSliderResetHold sync.Map
 
-func settingsSliderRow(c *myui.Context, rowKey, sliderKey, title string, val *float64, minV, maxV, resetV float64, fmtReadout func(float64) string, onChange func(float64)) {
+func (a *AppUI) settingsSliderRow(c *myui.Context, rowKey, sliderKey, title string, val *float64, minV, maxV, resetV float64, fmtReadout func(float64) string, onChange func(float64)) {
 	prev := *val
 	myui.Row(c.Key(rowKey)).FillWidth().Height(42).Padding(0, settingsRowPadX).Gap(14).AlignItems(myui.Center).Children(func() {
 		myui.Row(c).MinWidth(96).Shrink(0).AlignItems(myui.Center).Children(func() {
@@ -1399,8 +1385,9 @@ func settingsSliderRow(c *myui.Context, rowKey, sliderKey, title string, val *fl
 		}
 		sl.HandleInput(func(ev myui.InputEvent) bool {
 			if ev.Kind == myui.InputScroll {
+				ev = a.normalizeScroll(ev)
 				// One step per wheel notch; one step per 20 DIPs of touchpad travel (integer settings).
-				steps := settingsSliderAccum(sliderKey).Steps(ev, dominantScroll(ev, -1), 20)
+				steps := a.touchpad.settingsSliderAccum(sliderKey).Steps(ev, dominantScroll(ev, -1), 20)
 				if steps == 0 {
 					return true
 				}

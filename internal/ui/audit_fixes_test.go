@@ -129,7 +129,7 @@ func TestDeleteEditedImageDoesNotResurrectZombieSessionEdits(t *testing.T) {
 	if !uiApp.HasAnyUnsavedEdits() {
 		t.Fatal("expected dirty edits on p1")
 	}
-	uiApp.trashCurrentImage(nil)
+	uiApp.trashImagePath(nil, st.Playlist.Current())
 	tt.Frame()
 
 	if st.Playlist.Current() != p2 {
@@ -145,7 +145,7 @@ func TestDeleteEditedImageDoesNotResurrectZombieSessionEdits(t *testing.T) {
 	// Edit p2, then Permanently Delete p2 -> must NOT resurrect sessionEdits[p2]
 	uiApp.Recipe.Contrast = 25
 	tt.Frame()
-	uiApp.permDeleteCurrentImage(nil)
+	uiApp.permDeleteImagePath(nil, st.Playlist.Current())
 	tt.Frame()
 	if st.Playlist.Current() != p3 {
 		t.Fatalf("expected playlist to advance to p3, got %s", st.Playlist.Current())

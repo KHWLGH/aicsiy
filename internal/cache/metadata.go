@@ -35,24 +35,6 @@ type ImageMeta struct {
 	HasEXIF         bool
 }
 
-// ExposureLine returns a compact photography readout such as "ISO 100 · f/1.8 · 1/250s".
-func (m ImageMeta) ExposureLine() string {
-	parts := make([]string, 0, 4)
-	if m.ISO != "" {
-		parts = append(parts, m.ISO)
-	}
-	if m.Aperture != "" {
-		parts = append(parts, m.Aperture)
-	}
-	if m.Shutter != "" {
-		parts = append(parts, m.Shutter)
-	}
-	if m.FocalLength != "" && len(parts) < 3 {
-		parts = append(parts, m.FocalLength)
-	}
-	return strings.Join(parts, " · ")
-}
-
 // MetaRecord bundles EXIF metadata, extracted Oklab color swatches, and 128-bin RGB/Luma histogram.
 type MetaRecord struct {
 	Meta     ImageMeta
@@ -84,7 +66,6 @@ type MetaStore struct {
 	mu            sync.Mutex
 	records       map[string]*MetaRecord
 	lru           list.List
-	activeKey     string
 	pendingMeta   *metaJob
 	pendingPal    *palJob
 	activeWorkers int
@@ -131,7 +112,6 @@ func (ms *MetaStore) Clear() {
 	ms.mu.Lock()
 	ms.records = make(map[string]*MetaRecord)
 	ms.lru.Init()
-	ms.activeKey = ""
 	ms.pendingMeta = nil
 	ms.pendingPal = nil
 	ms.mu.Unlock()
@@ -196,7 +176,6 @@ func (ms *MetaStore) Get(path string, thumb image.Image) MetaRecord {
 	}
 	key := cachePathKey(path)
 	ms.mu.Lock()
-	ms.activeKey = key
 	if ms.pendingMeta != nil && ms.pendingMeta.key != key {
 		ms.pendingMeta.target.MetaDone = false
 		ms.pendingMeta = nil

@@ -278,7 +278,7 @@ func applyHostBackdrop(w *mygo.Window, mode app.WindowBackdrop) {
 	w.SetVibrancy(mygo.VibrancyNone)
 }
 
-func installMacOSMenuBar(state *app.State, host *mygoHost) {
+func installMacOSMenuBar(state *app.State, host *mygoHost, dispatchPaths func([]string)) {
 	if runtime.GOOS != "darwin" {
 		return
 	}
@@ -322,7 +322,7 @@ func installMacOSMenuBar(state *app.State, host *mygoHost) {
 					Click: func(*mygo.MenuItem, *mygo.Window) {
 						host.OpenFileDialog(func(paths []string) {
 							if len(paths) > 0 {
-								onUI(func() { state.OpenPathsFast(paths) })
+								dispatchPaths(paths)
 							}
 						})
 					},
@@ -332,7 +332,7 @@ func installMacOSMenuBar(state *app.State, host *mygoHost) {
 					Click: func(*mygo.MenuItem, *mygo.Window) {
 						host.OpenFolderDialog(func(dir string) {
 							if dir != "" {
-								onUI(func() { state.OpenPathsFast([]string{dir}) })
+								dispatchPaths([]string{dir})
 							}
 						})
 					},
@@ -923,7 +923,7 @@ func main() {
 		}
 		pendingMu.Unlock()
 	}
-	// Precompile primary Frame-1 shaders (Liquid Glass pill + image grader) concurrently with
+	// Precompile primary Frame-1 shaders (Fluent 2 acrylic + viewer presentation) concurrently with
 	// Win32/D3D11 window creation so DXBC cache reads finish before Frame 1 draws.
 	appUI.PrecompileStartupShaders()
 	if !earlyOpened && state.BgStyle == app.BgAmbient {
@@ -966,7 +966,7 @@ func main() {
 			winOpts.HideWindowButtons = false
 			winOpts.Vibrancy = mygo.VibrancyNone
 		}
-		installMacOSMenuBar(state, host)
+		installMacOSMenuBar(state, host, dispatchPaths)
 		win := mygo.NewWindow(winOpts)
 		pendingMu.Lock()
 		host.setWindow(win)

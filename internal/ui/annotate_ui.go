@@ -2076,33 +2076,6 @@ func (a *AppUI) annotationItemParts(idx int, it editor.Annotation) (badge, detai
 	}
 }
 
-func annActionIconBtn(c *myui.Context, key string, ico *myui.SVG, tip string, danger bool) myui.Element {
-	b := myui.Box(c.Key(key)).
-		Size(30, 30).Center().
-		Cursor(myui.CursorPointer).
-		Tooltip(tip).
-		Label(tip)
-	hovered := b.Hovered()
-	fg := ColorTextSecondary
-	if danger {
-		fg = ColorDangerText
-		if hovered {
-			b.Radius(15).Background(ColorDangerSoft)
-		} else {
-			b.Radius(15)
-		}
-	} else {
-		StyleMattePill(b, 15, false, hovered)
-		if hovered {
-			fg = ColorTextPrimary
-		}
-	}
-	b.Children(func() {
-		myui.Icon(c, ico).Size(14, 14).TextColor(fg)
-	})
-	return b
-}
-
 func (a *AppUI) commitPendingText() {
 	if !a.annotateUI.EditingText {
 		return

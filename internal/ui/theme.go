@@ -31,9 +31,7 @@ var (
 	ColorChromeHoverBg       = myui.RGBA(255, 255, 255, 0.065) // Fluent SubtleFillColorSecondary
 	ColorActiveNeutralBg     = myui.RGBA(255, 255, 255, 0.095) // Fluent ControlFillColorSecondary
 	ColorActiveNeutralBorder = myui.RGBA(255, 255, 255, 0.09)  // Quiet Fluent elevation rim
-	ColorFilmstripRecessedBg = myui.RGBA(28, 28, 30, 0.78)     // Fluent Acrylic filmstrip tray backing
 	ColorControlFillBg       = myui.RGBA(255, 255, 255, 0.052) // Fluent ControlFillColorDefault
-	ColorMicaVeil            = myui.RGBA(18, 18, 20, 0.06)     // Gentle darkroom tint over native OS Mica
 	ColorAmbientBaseBg       = myui.Hex("#19191B")             // Base graphite under Ambient Glow aura
 	ColorTextPrimary         = myui.Hex("#F5F5F6")             // Primary label (achromatic neutral)
 	ColorTextSecondary       = myui.Hex("#CFCFD3")             // Secondary label (achromatic neutral)
@@ -54,28 +52,18 @@ var (
 	ColorPillBorder          = myui.RGBA(255, 255, 255, 0.095) // Fluent elevation hairline
 	ColorPillHover           = myui.RGBA(255, 255, 255, 0.068) // Soft hover fill
 	ColorPillActive          = myui.RGBA(255, 255, 255, 0.115) // Calm active fill
-	ColorDockMatteBg         = myui.RGBA(32, 32, 34, 0.90)     // Dock fallback fill
-	ColorDockMatteMicaBg     = myui.RGBA(28, 28, 30, 0.72)     // Dock fill over native OS Mica/vibrancy
-	ColorDockMatteBorder     = myui.RGBA(255, 255, 255, 0.08)  // Quiet architectural hairline
-	ColorPopoverBg           = myui.RGBA(36, 36, 39, 0.88)     // Fluent 2 Acrylic menu/popover fill
 	ColorPopoverSolidBg      = myui.Hex("#28282B")             // Opaque popover fallback
 	ColorSheetBg             = myui.Hex("#242427")             // Fluent 2 Dialog surface fallback
-	ColorSheetSidebarBg      = myui.Hex("#202022")             // Settings navigation rail fallback
 	ColorMatteCardBg         = myui.RGBA(255, 255, 255, 0.042) // Fluent 2 SettingsCard / subtle card fill
-	ColorMatteCardHover      = myui.RGBA(255, 255, 255, 0.072) // Hover fill
 	ColorMatteTrackBg        = myui.RGBA(0, 0, 0, 0.24)        // Recessed segmented track / input trough
 	ColorMatteBorder         = myui.RGBA(255, 255, 255, 0.07)  // Quiet Fluent hairline
 	ColorHairline            = myui.RGBA(255, 255, 255, 0.07)  // Architectural pane divider (1px)
 	ColorDrawerSep           = myui.RGBA(255, 255, 255, 0.075) // Vertical sidebar seam
 	ColorPhotoShadow         = myui.RGBA(0, 0, 0, 0.34)        // Crisp contact shadow beneath stage photo
-	ColorModalShadow         = myui.RGBA(0, 0, 0, 0.54)        // Fluent 2 Dialog shadow
 	ColorModalBorder         = myui.RGBA(255, 255, 255, 0.10)  // Dialog perimeter hairline
-	ColorSettingsSidebarBg   = myui.RGBA(28, 28, 30, 0.56)     // Translucent frosted Settings rail
-	ColorSettingsContentBg   = myui.Hex("#1E1E20")             // Full-window Settings body floor
 	ColorSettingsCardBg      = myui.RGBA(255, 255, 255, 0.045) // Fluent 2 SettingsCard row fill
 	ColorSettingsCardBorder  = myui.RGBA(255, 255, 255, 0.065) // Fluent 2 SettingsCard hairline
 	ColorSettingsDivider     = myui.RGBA(255, 255, 255, 0.055) // Row divider
-	ColorSettingsSplitSep    = myui.RGBA(255, 255, 255, 0.075) // Vertical seam between Settings rail & body
 	ColorKeyCapBg            = myui.RGBA(255, 255, 255, 0.065) // Keyboard shortcut badge fill
 	ColorKeyCapBorder        = myui.RGBA(255, 255, 255, 0.095) // Keyboard shortcut badge border
 	ColorDangerHover         = myui.Hex("#C42B1C")             // Authentic Windows 11 close-button hover red
@@ -85,20 +73,15 @@ var (
 	ColorCropMask           = myui.RGBA(8, 8, 10, 0.62)       // Dimmed neutral area outside crop frame
 )
 
-// Platform-tuned crisp UI & monospace font stacks (overridden dynamically by CurrentLookProfile).
-const (
-	FontUI   = FontUIWindows
-	FontMono = FontMonoWindows
+// Platform-tuned crisp UI & monospace font stacks (kept in sync with CurrentLookProfile).
+var (
+	FontUI   = CurrentLookProfile().FontUI
+	FontMono = CurrentLookProfile().FontMono
 )
 
-// StyleMatteCard styles a Content-Layer grouped card with calm, non-reflective Apple HIG dark surface.
+// StyleMatteCard styles a Content-Layer grouped card with a calm darkroom surface.
 func StyleMatteCard(elem myui.Element, radius float32) myui.Element {
 	return elem.Radius(radius).Background(ColorMatteCardBg).Border(1, ColorMatteBorder)
-}
-
-// StyleSettingsCard styles a calm elevated matte group card on the solid Settings content pane.
-func StyleSettingsCard(elem myui.Element, radius float32) myui.Element {
-	return elem.Radius(radius).Background(ColorSettingsCardBg).Border(1, ColorSettingsCardBorder)
 }
 
 // StyleSegmentedTrack styles a recessed segmented control container inside a sidebar or modal.
@@ -106,7 +89,7 @@ func StyleSegmentedTrack(elem myui.Element, radius float32) myui.Element {
 	return elem.Radius(radius).Background(ColorMatteTrackBg).Border(1, ColorMatteBorder)
 }
 
-// StyleMattePill styles an interactive button or segmented item inside a Liquid Glass capsule or panel
+// StyleMattePill styles an interactive button or segmented item inside an acrylic bar or panel
 // with crisp luminous frosted feedback on hover and selection.
 func StyleMattePill(elem myui.Element, radius float32, active, hovered bool) myui.Element {
 	elem.Radius(radius).Transition(myui.ElementTransition{Duration: 120 * time.Millisecond, Colors: true})
@@ -147,8 +130,11 @@ func DarkroomTheme() *myui.Theme {
 	t.AccentPressed = myui.Hex("#0EA5E9")
 	t.AccentText = myui.Hex("#0C0D0E")
 	t.InactiveAccent = ColorAccentCyan
+	prof := CurrentLookProfile()
+	FontUI = prof.FontUI
+	FontMono = prof.FontMono
 	t.Radius = RadiusInput
 	t.FontSize = 13
-	t.Font = CurrentLookProfile().FontUI
+	t.Font = prof.FontUI
 	return t
 }

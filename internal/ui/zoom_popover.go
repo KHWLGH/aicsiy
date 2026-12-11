@@ -28,7 +28,6 @@ type ZoomUIState struct {
 	scrubStartScale float32
 
 	dialDragging   bool
-	dialBoxW       float32
 	wasAtFitOnDown bool
 }
 
@@ -204,7 +203,6 @@ func (a *AppUI) buildLogZoomTrack(
 	hot := vernier.Hovered() || a.zoom.dialDragging
 
 	vernier.Draw(func(p *myui.Painter, r myui.Rect) {
-		a.zoom.dialBoxW = r.W
 		midY := r.Y + r.H*0.5
 		tx := r.X + zoomTrackPad
 		tw := max(r.W-2*zoomTrackPad, 1)

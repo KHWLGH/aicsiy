@@ -53,8 +53,6 @@ type precompiledUIShaderExporter interface {
 }
 
 func TestPrecompiledUIShadersMatchLiveKage(t *testing.T) {
-	ensureDialShader()
-	ensureStagePillShader()
 	ensureAlphaGridShader()
 	ensureAcrylicShader()
 
@@ -67,48 +65,6 @@ func TestPrecompiledUIShadersMatchLiveKage(t *testing.T) {
 			word int
 		}
 	}{
-		{
-			name: "dialFig2",
-			live: dialFig2Shader,
-			blob: preDialSpec,
-			uniforms: []struct {
-				name string
-				word int
-			}{
-				{"WheelRad", preDial_WheelRad},
-				{"Active", preDial_Active},
-				{"OuterR", preDial_OuterR},
-				{"CenterY", preDial_CenterY},
-				{"Mode", preDial_Mode},
-				{"Tint", preDial_Tint},
-				{"Frost", preDial_Frost},
-				{"WinActive", preDial_WinActive},
-				{"Contrast", preDial_Contrast},
-				{"RootVeil", preDial_RootVeil},
-				{"HasAcrylic", preDial_HasAcrylic},
-			},
-		},
-		{
-			name: "stagePillGlass",
-			live: stagePillGlassShader,
-			blob: preStagePillSpec,
-			uniforms: []struct {
-				name string
-				word int
-			}{
-				{"Radius", preStagePill_Radius},
-				{"Mode", preStagePill_Mode},
-				{"Tint", preStagePill_Tint},
-				{"Frost", preStagePill_Frost},
-				{"Hover", preStagePill_Hover},
-				{"WinActive", preStagePill_WinActive},
-				{"Accent", preStagePill_Accent},
-				{"Contrast", preStagePill_Contrast},
-				{"RootVeil", preStagePill_RootVeil},
-				{"RailW", preStagePill_RailW},
-				{"HasAcrylic", preStagePill_HasAcrylic},
-			},
-		},
 		{
 			name: "alphaGrid",
 			live: alphaGridShader,

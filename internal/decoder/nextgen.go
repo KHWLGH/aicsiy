@@ -140,7 +140,6 @@ func buildGainMapSpec(gm *avif.GainMap, basePrimaries uint16) *GainMapSpec {
 	}
 	spec := &GainMapSpec{
 		Image:         gm.Image,
-		Headroom:      float32(head),
 		BasePrimaries: basePrimaries,
 		MathPrimaries: mathPrim,
 	}

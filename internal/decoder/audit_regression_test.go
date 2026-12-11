@@ -578,14 +578,6 @@ func TestOversizedFullRasterICCParity(t *testing.T) {
 		t.Fatalf("expected Display P3 transform to modify (200,100,50), got unchanged %+v", basePx1)
 	}
 
-	// Path B: legacy AssetFromImage + applyAssetColorManagement must ALSO color-manage fullRaster!
-	a2 := AssetFromImage("tall_p3_b.avif", FormatAVIF, "AVIF", 1024, src)
-	applyAssetColorManagement(a2, nil, nil, 12, 13)
-	basePx2 := a2.base.RGBAAt(4, a2.base.Rect.Dy()/2)
-	tilePx2 := a2.fullRaster.RGBAAt(4, h/2)
-	if basePx2 != tilePx2 || basePx2 != basePx1 {
-		t.Fatalf("applyAssetColorManagement fullRaster parity failed: base=%+v full=%+v want=%+v", basePx2, tilePx2, basePx1)
-	}
 }
 
 func buildTestRGBPSDWithLayers(w, h, depth int, layerCount int16, r, g, b, a uint16) []byte {

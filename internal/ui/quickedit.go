@@ -57,7 +57,6 @@ type CropDragState struct {
 	startX     float32
 	startY     float32
 	startCrop  editor.CropRect
-	startSplit float64
 	startAngle float64
 	startRad   float64
 }
@@ -350,7 +349,6 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context, drawerW float32) {
 			st.Viewport.Rotation90 = 0
 			st.Viewport.FlipH = false
 			st.Viewport.FlipV = false
-			a.stage.lastRotation90 = 0
 			a.syncCropDraftFromRecipe()
 			a.Annotations.Items = nil
 			a.annotateUI.SelectedIdx = -1
@@ -609,7 +607,6 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 				st.Viewport.Rotation90 = 0
 				st.Viewport.FlipH = false
 				st.Viewport.FlipV = false
-				a.stage.lastRotation90 = 0
 				a.inverseTransformAnnotations(prevRot, prevFlipH, prevFlipV)
 				a.annotateUI.clearMosaicCache()
 				a.resizeWDraft = ""
@@ -963,7 +960,7 @@ func cropDimInputRow(
 func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 	st := a.State
 	tr := a.tr()
-	incContrast := st.Settings.IncreaseContrast
+	incContrast := a.effectiveIncreaseContrast()
 
 	base := a.Recipe.EffectiveCropBase()
 	draft := a.effectiveDraftCrop()
@@ -1173,7 +1170,7 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 func (a *AppUI) buildCropDimensionsCard(c *myui.Context, imgW, imgH float64) {
 	st := a.State
 	tr := a.tr()
-	incContrast := st.Settings.IncreaseContrast
+	incContrast := a.effectiveIncreaseContrast()
 
 	base := a.Recipe.EffectiveCropBase()
 	draft := a.effectiveDraftCrop()
@@ -1441,7 +1438,7 @@ func fitLongEdge(w, h, target int) (int, int) {
 func (a *AppUI) buildCropComposeCard(c *myui.Context, drawerW float32) {
 	st := a.State
 	tr := a.tr()
-	incContrast := st.Settings.IncreaseContrast
+	incContrast := a.effectiveIncreaseContrast()
 
 	base := a.Recipe.EffectiveCropBase()
 	draft := a.effectiveDraftCrop()
@@ -2255,56 +2252,6 @@ func drawOpticalSamplerLoupe(p *myui.Painter, cx, cy float32, swCol myui.Color) 
 	p.StrokePath(&ticks, 1.1, myui.RGBA(255, 255, 255, 0.90))
 }
 
-// buildStageToolPromptPill mounts a contextual top-center Frosted Acrylic prompt aligned cleanly
-// with the unified top toolbar.
-func (a *AppUI) buildStageToolPromptPill(c *myui.Context, key string, stageW float32, ico *myui.SVG, text string, onCancel func()) bool {
-	topY := float32(12)
-	pillH := float32(36)
-	pillR := RadiusContainer
-	if stageW < 880 {
-		topY = 56
-		pillH = 32
-	}
-	var pillHovered bool
-	wrap := myui.Row(c.Key(key + "-wrap")).
-		Absolute().Top(topY).Left(0).Width(stageW).
-		Justify(myui.Center).AlignItems(myui.Center).
-		PassThrough()
-	wrap.Children(func() {
-		pill := myui.Row(c.Key(key)).
-			Height(pillH).MaxWidth(max(stageW-32, 180)).Padding(0, 6, 0, 12).Gap(7).
-			AlignItems(myui.Center).
-			Transition(myui.ElementTransition{
-				Duration: 130 * time.Millisecond,
-				Enter:    &myui.Motion{Y: -4},
-			})
-		pillHovered = pill.Hovered()
-		a.styleAcrylicDock(pill, pillR, false, false)
-		pill.Children(func() {
-			myui.Icon(c, ico).Size(13.5, 13.5).TextColor(ColorAccentCyan).Shrink(0)
-			myui.Text(c, text).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
-
-			closeBtn := myui.Box(c.Key(key+"-close")).
-				Height(22).Padding(0, 7).Radius(RadiusControl).Center().
-				Cursor(myui.CursorPointer).
-				Tooltip("Esc").
-				Label("Esc")
-			if closeBtn.Hovered() {
-				closeBtn.Background(ColorPillHover)
-			} else {
-				closeBtn.Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder)
-			}
-			closeBtn.Children(func() {
-				myui.Text(c, "Esc").FontSize(9.5).Font(FontMono).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
-			})
-			if closeBtn.Clicked() && onCancel != nil {
-				onCancel()
-			}
-		})
-	})
-	return pillHovered
-}
-
 func (a *AppUI) buildWBEyedropperOverlay(c *myui.Context, dst myui.Rect, asset *decoder.Asset) {
 	tr := a.tr()
 	layer := myui.Box(c.Key("wb-picker-overlay")).
@@ -2318,7 +2265,6 @@ func (a *AppUI) buildWBEyedropperOverlay(c *myui.Context, dst myui.Rect, asset *
 		_, _, _, r8, g8, b8, ok := a.sampleSourceThumbAtStagePos(dst, asset, ptrX, ptrY)
 		a.adjustUI.wbHoverValid = ok
 		a.adjustUI.wbHoverR, a.adjustUI.wbHoverG, a.adjustUI.wbHoverB = r8, g8, b8
-		a.adjustUI.wbHoverX, a.adjustUI.wbHoverY = ptrX, ptrY
 	} else {
 		layer.Cursor(myui.CursorDefault)
 		a.adjustUI.wbHoverValid = false
@@ -2334,7 +2280,6 @@ func (a *AppUI) buildWBEyedropperOverlay(c *myui.Context, dst myui.Rect, asset *
 			_, _, _, r8, g8, b8, ok := a.sampleSourceThumbAtStagePos(dst, asset, ev.X, ev.Y)
 			a.adjustUI.wbHoverValid = ok
 			a.adjustUI.wbHoverR, a.adjustUI.wbHoverG, a.adjustUI.wbHoverB = r8, g8, b8
-			a.adjustUI.wbHoverX, a.adjustUI.wbHoverY = ev.X, ev.Y
 			return true
 		case myui.InputPointerDown:
 			if ev.Button == 0 {

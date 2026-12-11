@@ -105,32 +105,6 @@ func (a AspectPreset) SwapOrientation() AspectPreset {
 	}
 }
 
-// IsPortrait reports whether a directional preset is taller than wide.
-func (a AspectPreset) IsPortrait() bool {
-	switch a {
-	case Aspect9x16, Aspect3x4, Aspect2x3, Aspect9x21, Aspect100x235, Aspect4x5, AspectA4Portrait:
-		return true
-	default:
-		return false
-	}
-}
-
-// WithPortrait returns the portrait or landscape counterpart of directional presets.
-func (a AspectPreset) WithPortrait(portrait bool) AspectPreset {
-	if a == AspectFree || a == AspectOriginal || a == Aspect1x1 || a == AspectCustom {
-		return a
-	}
-	if a.IsPortrait() != portrait {
-		return a.SwapOrientation()
-	}
-	return a
-}
-
-// Ratio returns the fixed aspect ratio (for presets independent of source size).
-func (a AspectPreset) Ratio() float64 {
-	return a.RatioFor(0, 0)
-}
-
 // FilmPreset identifies a one-click non-destructive darkroom grading look.
 type FilmPreset uint8
 
@@ -505,9 +479,8 @@ type Recipe struct {
 	ResizeH       int // Target export height in pixels (0 = native cropped height)
 
 	// Interactive UI flags
-	CropActive     bool
-	AnnotateActive bool
-	SplitCompare   bool
+	CropActive   bool
+	SplitCompare bool
 	SplitPos       float64 // [0.05..0.95] vertical curtain ratio
 }
 
@@ -786,11 +759,6 @@ func (r Recipe) HasHSLEdits() bool {
 		}
 	}
 	return false
-}
-
-// HasCurveOrHSLEdits reports whether either Tone Curves or HSL Mixer is modified.
-func (r Recipe) HasCurveOrHSLEdits() bool {
-	return r.HasCurveEdits() || r.HasHSLEdits()
 }
 
 // HasColorEdits reports whether any tone, color, detail, curve, HSL, or vignette parameter is active.

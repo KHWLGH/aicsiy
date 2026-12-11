@@ -44,7 +44,6 @@ const (
 type GainMapSpec struct {
 	Image         image.Image
 	Bitmap        *ui.Bitmap
-	Headroom      float32 // AlternateHDRHeadroom in log2 stops above SDR white
 	Min           [3]float32
 	Max           [3]float32
 	GammaInv      [3]float32

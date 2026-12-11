@@ -6,6 +6,8 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -165,16 +167,21 @@ func TestExtractPaletteDeterministicAndThumbStoreInvalidate(t *testing.T) {
 	}
 	waitBmp()
 	writePNG(color.NRGBA{R: 10, G: 10, B: 250, A: 255})
-	ts.Invalidate(p)
+	key := cachePathKey(p)
+	invPath := p
+	if runtime.GOOS == "windows" {
+		invPath = strings.ToUpper(p)
+	}
+	ts.Invalidate(invPath)
 	ts.mu.Lock()
-	_, stillCached := ts.entries[p]
+	_, stillCached := ts.entries[key]
 	ts.mu.Unlock()
 	if stillCached {
-		t.Fatalf("ThumbStore.Invalidate(%s) left stale entry in cache", p)
+		t.Fatalf("ThumbStore.Invalidate(%s) left stale entry in cache", invPath)
 	}
 	waitBmp()
 	ts.mu.Lock()
-	ent := ts.entries[p]
+	ent := ts.entries[key]
 	ts.mu.Unlock()
 	if ent == nil || ent.img == nil || ent.img.NRGBAAt(8, 8).B < 200 {
 		t.Fatalf("expected re-decoded blue thumb after Invalidate, got %+v", ent)

@@ -23,10 +23,11 @@ const scrollAccumIdle = 400 * time.Millisecond
 type TouchpadState struct {
 	lastPrecise time.Time
 
-	filmstrip  scrollAccum
-	dial       scrollAccum
-	zoomPill   scrollAccum
-	stageSwipe scrollAccum
+	filmstrip       scrollAccum
+	dial            scrollAccum
+	zoomPill        scrollAccum
+	stageSwipe      scrollAccum
+	settingsSliders map[string]*scrollAccum
 }
 
 // normalizeScroll marks whole-notch scroll events that arrive inside an ongoing touchpad gesture as
@@ -111,14 +112,14 @@ func (a *AppUI) stepZoomPillByScroll(ev myui.InputEvent, stageW, stageH, imgW, i
 	}
 }
 
-// settingsSliderAccums holds one touchpad accumulator per Settings slider (main UI thread only).
-var settingsSliderAccums = map[string]*scrollAccum{}
-
-func settingsSliderAccum(key string) *scrollAccum {
-	s := settingsSliderAccums[key]
+func (t *TouchpadState) settingsSliderAccum(key string) *scrollAccum {
+	if t.settingsSliders == nil {
+		t.settingsSliders = make(map[string]*scrollAccum, 4)
+	}
+	s := t.settingsSliders[key]
 	if s == nil {
 		s = &scrollAccum{}
-		settingsSliderAccums[key] = s
+		t.settingsSliders[key] = s
 	}
 	return s
 }

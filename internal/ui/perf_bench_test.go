@@ -55,16 +55,12 @@ func BenchmarkWorkspaceFrame(b *testing.B) {
 
 func TestStartupAndFrameMicroTimings(t *testing.T) {
 	t0 := time.Now()
-	ensureStagePillShader()
-	dPill := time.Since(t0)
+	ensureAcrylicShader()
+	dAcrylic := time.Since(t0)
 
 	t1 := time.Now()
 	editor.PrecompileShaders()
 	dGrade := time.Since(t1)
-
-	t2 := time.Now()
-	ensureDialShader()
-	dDial := time.Since(t2)
 
 	t3 := time.Now()
 	ensureAlphaGridShader()
@@ -120,6 +116,6 @@ func TestStartupAndFrameMicroTimings(t *testing.T) {
 	})
 	dHistGraded := time.Since(t9)
 
-	t.Logf("stagePillShader=%v gradeShader=%v dialShader=%v alphaGrid=%v welcomeBmp=%v icons64=%v aura=%v palette=%v hist=%v histGraded=%v",
-		dPill, dGrade, dDial, dGrid, dWelcome, dIcons, dAura, dPalette, dHist, dHistGraded)
+	t.Logf("acrylicShader=%v gradeShader=%v alphaGrid=%v welcomeBmp=%v icons64=%v aura=%v palette=%v hist=%v histGraded=%v",
+		dAcrylic, dGrade, dGrid, dWelcome, dIcons, dAura, dPalette, dHist, dHistGraded)
 }

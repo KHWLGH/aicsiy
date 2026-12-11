@@ -53,7 +53,6 @@ type thumbAlphaEntry struct {
 type editSnapshot struct {
 	recipe      editor.Recipe
 	rotation90  int
-	cropActive  bool
 	annotations editor.AnnotationStack
 }
 
@@ -149,12 +148,10 @@ type AppUI struct {
 	// Per-frame backdrop, accessibility, material telemetry & custom accent draft plus reusable shader uniforms
 	hasOSMaterial    bool
 	pureCanvasOpaque bool
-	winActive        bool
 	sysReduceTrans   bool
 	sysIncContrast   bool
 	telemetry        MaterialTelemetry
 	accentHexDraft   string
-	pillVals         *uiShaderValues
 	acrylicVals      *uiShaderValues
 	acrylicFallback  atomic.Bool
 	viewFrames       uint32
@@ -191,15 +188,13 @@ type AppUI struct {
 	onUndoShortcut       func(c *myui.Context)
 	onRedoShortcut       func(c *myui.Context)
 	hasAnnotationsFn     func() bool
-	clearAnnotationsFn   func()
 }
 
 // PrecompileStartupShaders kicks off concurrent Kage->HLSL + DXBC disk-cache/D3DCompile
-// precompilation for the two lightweight Frame-1 shaders (Liquid Glass pill & viewer presentation)
+// precompilation for the two lightweight Frame-1 shaders (Fluent 2 acrylic & viewer presentation)
 // on background goroutines so Win32/D3D11 window creation overlaps warmup with zero Frame-1 stall.
 func PrecompileStartupShaders() {
 	go ensureAcrylicShader()
-	go ensureStagePillShader()
 	go editor.PrecompilePresentShader()
 }
 
@@ -309,7 +304,6 @@ func NewAppUI(state *app.State) *AppUI {
 
 	a.Annotations.OnSnapshot = a.recordEditSnapshot
 	a.hasAnnotationsFn = func() bool { return len(a.Annotations.Items) > 0 }
-	a.clearAnnotationsFn = func() { a.Annotations.Clear() }
 
 	a.onCopyShortcut = a.copyEditedToClipboard
 	a.onSaveShortcut = func(c *myui.Context) {
@@ -335,7 +329,6 @@ func NewAppUI(state *app.State) *AppUI {
 		state.Viewport.Rotation90 = a.editRotation90
 		state.Viewport.FlipH = a.Recipe.FlipH
 		state.Viewport.FlipV = a.Recipe.FlipV
-		a.stage.lastRotation90 = a.editRotation90
 		if _, ast, _ := state.CurrentAsset(); ast != nil && ast.AnimDecoder != nil {
 			if p := ast.EnsurePlayer(); p != nil && p.Playing() {
 				p.Pause()
@@ -354,7 +347,6 @@ func NewAppUI(state *app.State) *AppUI {
 		state.Viewport.Rotation90 = a.editRotation90
 		state.Viewport.FlipH = a.Recipe.FlipH
 		state.Viewport.FlipV = a.Recipe.FlipV
-		a.stage.lastRotation90 = a.editRotation90
 	}
 	state.OnNavBoundary = func(wrapped bool, toStart bool) {
 		if state.SlideshowActive {
@@ -376,7 +368,7 @@ func NewAppUI(state *app.State) *AppUI {
 		a.metaStore.Invalidate(path)
 		a.thumbStore.Invalidate(path)
 		a.invalidateThumbAlpha(path)
-		if a.stage.ambientPath == path {
+		if platform.EqualPath(a.stage.ambientPath, path) {
 			a.stage.ambientPath = ""
 			a.stage.ambientBmp = nil
 			a.stage.prevAmbientBmp = nil
@@ -410,7 +402,7 @@ func NewAppUI(state *app.State) *AppUI {
 			a.activeEditPath = newPath
 			a.renamedActivePath = newPath
 		}
-		if a.stage.ambientPath == oldPath {
+		if platform.EqualPath(a.stage.ambientPath, oldPath) {
 			a.stage.ambientPath = newPath
 		}
 		a.metaStore.Invalidate(oldPath)
@@ -434,7 +426,6 @@ func NewAppUI(state *app.State) *AppUI {
 			state.Viewport.Rotation90 = a.editRotation90
 			state.Viewport.FlipH = a.Recipe.FlipH
 			state.Viewport.FlipV = a.Recipe.FlipV
-			a.stage.lastRotation90 = a.editRotation90
 			a.histCache.valid = false
 			a.annotateUI.clearMosaicCache()
 			a.syncCropDraftFromRecipe()
@@ -490,7 +481,6 @@ func NewAppUI(state *app.State) *AppUI {
 			a.editRotation90 = 0
 			state.Viewport.FlipH = false
 			state.Viewport.FlipV = false
-			a.stage.lastRotation90 = 0
 			a.Annotations.ResetHard()
 			a.sessionEdits = make(map[string]*imageSession)
 			a.thumbStore.Clear()
@@ -501,7 +491,6 @@ func NewAppUI(state *app.State) *AppUI {
 			state.Viewport.Rotation90 = saved.rotation90
 			state.Viewport.FlipH = saved.recipe.FlipH
 			state.Viewport.FlipV = saved.recipe.FlipV
-			a.stage.lastRotation90 = saved.rotation90
 			a.Annotations.ResetHard()
 			a.Annotations.Items = saved.annotations.Clone().Items
 			if a.Recipe.SplitCompare && (state.Mode != app.ModeQuickEdit || state.CropActive) {
@@ -512,7 +501,6 @@ func NewAppUI(state *app.State) *AppUI {
 			a.editRotation90 = 0
 			state.Viewport.FlipH = false
 			state.Viewport.FlipV = false
-			a.stage.lastRotation90 = 0
 			a.Annotations.ResetHard()
 		}
 		a.syncCropDraftFromRecipe()
@@ -635,7 +623,6 @@ func (a *AppUI) rotateCW() {
 		return
 	}
 	a.editRotation90 = a.State.Viewport.Rotation90
-	a.stage.lastRotation90 = a.editRotation90
 	a.Recipe.RotateCW90()
 	// Keep Viewport flip strictly synced to Recipe (idempotent once both Viewport & Recipe apply the D4 swap).
 	a.State.Viewport.FlipH = a.Recipe.FlipH
@@ -656,7 +643,6 @@ func (a *AppUI) rotateCCW() {
 		return
 	}
 	a.editRotation90 = a.State.Viewport.Rotation90
-	a.stage.lastRotation90 = a.editRotation90
 	a.Recipe.RotateCCW90()
 	a.State.Viewport.FlipH = a.Recipe.FlipH
 	a.State.Viewport.FlipV = a.Recipe.FlipV
@@ -887,7 +873,6 @@ func (a *AppUI) View(c *myui.Context) {
 	st := a.State
 	st.ApplyPendingHydration()
 	a.tickSlideshow(c)
-	a.stage.lastRotation90 = st.Viewport.Rotation90
 	if a.activeEditPath == "" && st.Playlist.Current() != "" {
 		a.activeEditPath = st.Playlist.Current()
 	}
@@ -947,9 +932,7 @@ func (a *AppUI) View(c *myui.Context) {
 	// When BgMica is selected AND the OS provides window vibrancy (Windows 11 DWM / macOS Vibrancy),
 	// keep Root translucent with a subtle neutral veil (and fade smoothly to cinema obsidian in Pure Canvas).
 	hasOSMaterial := st.BgStyle == app.BgMica && c.Vibrancy()
-	winActive := c.WindowActive()
 	a.hasOSMaterial = hasOSMaterial
-	a.winActive = winActive
 
 	_, rootAsset, _ := st.CurrentAsset()
 	root := myui.Box(c.Key("aicsiy-root")).Fill()
@@ -993,15 +976,13 @@ func (a *AppUI) View(c *myui.Context) {
 			// If Frame 1 rendered with the bilinear/acrylic fallback while shaders were compiling,
 			// immediately request one sharp repaint so the opened photo & chrome never stay in fallback!
 			ensureAcrylicShader()
-			ensureStagePillShader()
 			editor.PrecompilePresentShader()
 			if (a.grader.ConsumeBilinearFallback() || a.acrylicFallback.Swap(false)) && st.Host != nil {
 				st.Host.Update(func() {})
 			}
-			// Defer secondary UI shaders (dial & alphaGrid) until startup decode & +1 prefetch settle.
+			// Defer secondary alphaGrid shader until startup decode & +1 prefetch settle.
 			// The heavy Quick Edit grading uber-shader compiles on demand when entering Quick Edit or HDR.
 			time.Sleep(350 * time.Millisecond)
-			ensureDialShader()
 			ensureAlphaGridShader()
 			a.gpuWarmState.Store(2)
 		}()
@@ -1337,7 +1318,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 				st.SettingsOpen = false
 			}
 		case st.PaletteOpen:
-			st.PaletteOpen = false
+			a.setPaletteOpen(false)
 		case st.GalleryOpen:
 			st.GalleryOpen = false
 		case st.SlideshowActive:
@@ -1943,10 +1924,6 @@ func (a *AppUI) buildOpenChoiceModal(c *myui.Context) {
 	})
 }
 
-func (a *AppUI) trashCurrentImage(c *myui.Context) {
-	a.trashImagePath(c, a.State.Playlist.Current())
-}
-
 func (a *AppUI) trashImagePath(c *myui.Context, cur string) {
 	if cur == "" || a.State.Host == nil {
 		return
@@ -2001,10 +1978,6 @@ func (a *AppUI) trashImagePath(c *myui.Context, cur string) {
 			finishOK(nil)
 		})
 	}()
-}
-
-func (a *AppUI) permDeleteCurrentImage(c *myui.Context) {
-	a.permDeleteImagePath(c, a.State.Playlist.Current())
 }
 
 func (a *AppUI) permDeleteImagePath(c *myui.Context, cur string) {
@@ -2306,10 +2279,6 @@ func (a *AppUI) saveOverwriteCurrent(c *myui.Context) {
 	a.saveOverwriteCurrentWithOpts(c, nil, !a.State.Settings.PreserveMetadata)
 }
 
-func (a *AppUI) saveOverwriteCurrentThen(c *myui.Context, onDone func()) {
-	a.saveOverwriteCurrentWithOpts(c, onDone, !a.State.Settings.PreserveMetadata)
-}
-
 func (a *AppUI) saveOverwriteCurrentWithOpts(c *myui.Context, onDone func(), stripEXIF bool) {
 	a.commitPendingCropIfActive()
 	curPath := a.State.Playlist.Current()
@@ -2410,9 +2379,11 @@ func (a *AppUI) saveOverwriteCurrentWithOpts(c *myui.Context, onDone func(), str
 			a.metaStore.Invalidate(curPath)
 			a.thumbStore.Invalidate(curPath)
 			a.invalidateThumbAlpha(curPath)
-			if a.stage.ambientPath == curPath {
+			if platform.EqualPath(a.stage.ambientPath, curPath) {
 				a.stage.ambientPath = ""
 				a.stage.ambientBmp = nil
+				a.stage.prevAmbientBmp = nil
+				a.stage.ambientFadeStart = time.Time{}
 			}
 			a.histCache.valid = false
 			a.annotateUI.clearMosaicCache()
@@ -2420,15 +2391,7 @@ func (a *AppUI) saveOverwriteCurrentWithOpts(c *myui.Context, onDone func(), str
 				// Protect any newer edits the user made while the async export was running!
 				if !a.hasPendingCrop() && a.snapshotsEqual(savedSnap, a.currentEditSnapshot()) {
 					a.deleteSessionEdit(curPath)
-					a.Recipe.Reset()
-					a.Annotations.ResetHard()
-					a.editRotation90 = 0
-					a.State.Viewport.Rotation90 = 0
-					a.State.Viewport.FlipH = false
-					a.State.Viewport.FlipV = false
-					a.stage.lastRotation90 = 0
-					a.clearEditHistory()
-					a.syncCropDraftFromRecipe()
+					a.resetLiveEditState()
 					if a.isEditingMode() {
 						a.State.ExitQuickEdit()
 					}
@@ -2643,7 +2606,6 @@ func (a *AppUI) resetLiveEditState() {
 	a.State.Viewport.Rotation90 = 0
 	a.State.Viewport.FlipH = false
 	a.State.Viewport.FlipV = false
-	a.stage.lastRotation90 = 0
 	a.Annotations.ResetHard()
 	a.annotateUI.SelectedIdx = -1
 	a.annotateUI.EditingText = false

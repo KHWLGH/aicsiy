@@ -35,6 +35,13 @@ func toWin32LongPath(path string) string {
 		return path
 	}
 	clean := filepath.Clean(path)
+	if !filepath.IsAbs(clean) {
+		abs, err := filepath.Abs(clean)
+		if err != nil {
+			return path
+		}
+		clean = abs
+	}
 	if strings.HasPrefix(clean, `\\`) {
 		return `\\?\UNC\` + strings.TrimPrefix(clean, `\\`)
 	}

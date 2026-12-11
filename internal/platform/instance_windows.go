@@ -716,5 +716,3 @@ func waitForPipeClientClose(h syscall.Handle, stopEv, ioEv uintptr, timeoutMs ui
 	_, _, _ = procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(&ov)), uintptr(unsafe.Pointer(&n)), 1)
 	runtime.KeepAlive(&buf)
 }
-
-var _ = fmt.Sprintf
