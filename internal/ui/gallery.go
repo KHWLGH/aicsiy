@@ -41,9 +41,9 @@ func (a *AppUI) buildTopBarGalleryLeft(c *myui.Context, winW float32, tr *i18n.S
 	prevQuery := a.galleryQuery
 	matches := st.Playlist.Filter(a.galleryQuery)
 
-	myui.Box(c).Height(30).Padding(0, 9).Center().Radius(RadiusControl).Background(ColorControlFillBg).Shrink(0).Children(func() {
+	myui.Box(c).Padding(2, 7).Radius(RadiusControl).Background(ColorControlFillBg).Shrink(0).Children(func() {
 		myui.Text(c, fmt.Sprintf(tr.GalleryCountFmt, len(matches))).
-			FontSize(11.5).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextSecondary).NoWrap()
+			FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextSecondary).NoWrap()
 	})
 
 	searchMaxW := float32(210)
@@ -51,13 +51,13 @@ func (a *AppUI) buildTopBarGalleryLeft(c *myui.Context, winW float32, tr *i18n.S
 		searchMaxW = 136
 	}
 	searchBox := myui.Row(c.Key("gallery-search-box")).
-		Grow(1).MinWidth(80).MaxWidth(searchMaxW).Height(30).Padding(0, 9).Gap(6).
+		Grow(1).MinWidth(80).MaxWidth(searchMaxW).Height(26).Padding(0, 8).Gap(6).
 		AlignItems(myui.Center).Radius(RadiusControl).
 		Background(ColorMatteTrackBg).Border(1, ColorMatteBorder)
 	searchBox.Children(func() {
-		myui.Icon(c, IconSearch).Size(14, 14).TextColor(ColorTextMuted).Shrink(0)
+		myui.Icon(c, IconSearch).Size(12, 12).TextColor(ColorTextMuted).Shrink(0)
 		inp := myui.TextInputBase(c.Key("gallery-search-inp"), &a.galleryQuery).
-			Grow(1).MinWidth(0).FontSize(12).Padding(0).
+			Grow(1).MinWidth(0).FontSize(11.5).Padding(0).
 			Background(myui.Transparent).Border(0, myui.Transparent).
 			FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
 			Placeholder(tr.GallerySearchHint).Label(tr.GallerySearchHint)
@@ -104,14 +104,14 @@ func (a *AppUI) buildTopBarGalleryRight(c *myui.Context, winW float32, tr *i18n.
 			{app.SortBySize, tr.SortBySize},
 			{app.SortByType, tr.SortByType},
 		}
-		track := myui.Row(c.Key("gallery-sort-track")).Height(30).Padding(2).Gap(2).Shrink(0).AlignItems(myui.Center)
+		track := myui.Row(c.Key("gallery-sort-track")).Height(26).Padding(2).Gap(2).Shrink(0).AlignItems(myui.Center)
 		StyleSegmentedTrack(track, 7)
 		track.Children(func() {
 			for _, sm := range sortModes {
 				sm := sm
 				act := st.Settings.SortMode == sm.mode
 				btn := myui.Box(c.Key("gsort-"+strconv.Itoa(int(sm.mode)))).
-					Height(24).Padding(0, 8).Center().Cursor(myui.CursorPointer).Label(sm.label)
+					Height(20).Padding(0, 7).Center().Cursor(myui.CursorPointer).Label(sm.label)
 				btn.Radius(5)
 				if act {
 					btn.Background(ColorActiveNeutralBg)
@@ -125,7 +125,7 @@ func (a *AppUI) buildTopBarGalleryRight(c *myui.Context, winW float32, tr *i18n.
 					fg = ColorTextSecondary
 				}
 				btn.Children(func() {
-					myui.Text(c, sm.label).FontSize(12).FontWeight(500).TextColor(fg).NoWrap()
+					myui.Text(c, sm.label).FontSize(11).FontWeight(500).TextColor(fg).NoWrap()
 				})
 				if btn.Clicked() {
 					if act {
@@ -142,11 +142,11 @@ func (a *AppUI) buildTopBarGalleryRight(c *myui.Context, winW float32, tr *i18n.
 			dirLbl = "↓"
 		}
 		dirBtn := myui.Box(c.Key("gallery-sort-dir")).
-			Size(30, 30).Center().Cursor(myui.CursorPointer).
+			Size(26, 26).Center().Cursor(myui.CursorPointer).
 			Tooltip(tr.SortAsc + " / " + tr.SortDesc).Label(dirLbl)
 		StyleSubtleBtn(dirBtn, RadiusControl, false, dirBtn.Hovered())
 		dirBtn.Children(func() {
-			myui.Text(c, dirLbl).FontSize(13).Font(FontMono).Bold().TextColor(ColorTextPrimary)
+			myui.Text(c, dirLbl).FontSize(11.5).Font(FontMono).Bold().TextColor(ColorTextPrimary)
 		})
 		if dirBtn.Clicked() {
 			st.SetSort(st.Settings.SortMode, !st.Settings.SortDesc)
@@ -166,12 +166,12 @@ func (a *AppUI) buildTopBarGalleryRight(c *myui.Context, winW float32, tr *i18n.
 			dirSym = "↓"
 		}
 		cycBtn := myui.Row(c.Key("gallery-sort-compact")).
-			Height(30).Padding(0, 9).Gap(4).AlignItems(myui.Center).Shrink(0).
+			Height(26).Padding(0, 8).Gap(4).AlignItems(myui.Center).Shrink(0).
 			Cursor(myui.CursorPointer).Label(curSortLbl)
 		StyleSubtleBtn(cycBtn, RadiusControl, false, cycBtn.Hovered())
 		cycBtn.Children(func() {
-			myui.Text(c, curSortLbl).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
-			myui.Text(c, dirSym).FontSize(12).Font(FontMono).Bold().TextColor(ColorTextSecondary).NoWrap()
+			myui.Text(c, curSortLbl).FontSize(11).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
+			myui.Text(c, dirSym).FontSize(11).Font(FontMono).Bold().TextColor(ColorTextSecondary).NoWrap()
 		})
 		if cycBtn.Clicked() {
 			nextMode := app.SortMode((int(st.Settings.SortMode) + 1) % 4)

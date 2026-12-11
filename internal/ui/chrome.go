@@ -10,11 +10,11 @@ import (
 
 const (
 	topBarHeight          = float32(44) // Unified full-width desktop title/toolbar height
-	topBarBtnSize         = float32(32)
+	topBarBtnSize         = float32(28)
 	topBarBtnRadius       = RadiusControl // 6
 	topBarEdgeInset       = float32(12)
 	topStripHeight        = topBarHeight
-	windowControlsWidth   = float32(138) // Native Windows 11: 3 × 46px flush caption buttons
+	windowControlsWidth   = float32(132) // Balanced Windows 11: 3 × 44px flush caption buttons
 	chromeHideDelay       = 180 * time.Millisecond
 	chromeIdleTimeout     = 2200 * time.Millisecond
 	chromeLeaveTimeout    = 600 * time.Millisecond
@@ -226,9 +226,9 @@ func (a *AppUI) finishIdleChromeFrame(c *myui.Context, chromeHovered bool) {
 }
 
 // buildInlineWindowControls renders authentic Windows 11 Fluent 2 flush caption buttons
-// (3 × 46px wide, full 44px bar height, zero radius, #C42B1C close hover, native Win11 Snap Layouts).
+// (3 × 44px wide, full 44px bar height, zero radius, #C42B1C close hover, native Win11 Snap Layouts).
 func (a *AppUI) buildInlineWindowControls(c *myui.Context) {
-	a.buildWindowControlsSized(c, 46, topBarHeight-1, 0, 15.5)
+	a.buildWindowControlsSized(c, 44, topBarHeight-1, 0, 12.5)
 }
 
 func (a *AppUI) buildWindowControlsSized(c *myui.Context, btnW, btnH, radius, iconSz float32) {
@@ -343,6 +343,6 @@ func (a *AppUI) buildPureCanvasWindowControls(c *myui.Context, hot bool) {
 		a.styleAcrylicDock(pill, RadiusContainer, false, false)
 	}
 	pill.Children(func() {
-		a.buildWindowControlsSized(c, 36, 28, RadiusControl, 14)
+		a.buildWindowControlsSized(c, 36, 28, RadiusControl, 12)
 	})
 }

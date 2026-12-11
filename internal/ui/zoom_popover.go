@@ -274,16 +274,7 @@ func (a *AppUI) buildZoomCluster(
 	pctMinW := float32(48)
 	pctH := float32(26)
 	pctFont := float32(11.5)
-	if anchorID != "inspect" {
-		winW, _ := c.Size()
-		pctH = topBarBtnSize
-		pctFont = 12
-		pctMinW = 52
-		if winW < 780 {
-			pctH = 28
-			pctMinW = 46
-		}
-	} else if !compact {
+	if !compact {
 		pctMinW = 52
 		pctH = 26
 		pctFont = 11.5
