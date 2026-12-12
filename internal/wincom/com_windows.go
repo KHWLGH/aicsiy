@@ -3,7 +3,6 @@
 package wincom
 
 import (
-	"fmt"
 	"path/filepath"
 	"syscall"
 	"unsafe"
@@ -32,8 +31,7 @@ func Release(obj uintptr) {
 		Call(obj, 2)
 	}
 }
-func Failed(hr uintptr) bool            { return int32(hr) < 0 }
-func Error(op string, hr uintptr) error { return fmt.Errorf("%s: HRESULT 0x%08x", op, uint32(hr)) }
+func Failed(hr uintptr) bool { return int32(hr) < 0 }
 func DLL(name string) *syscall.LazyDLL {
 	var path [260]uint16
 	n, _, _ := syscall.NewLazyDLL("kernel32.dll").NewProc("GetSystemDirectoryW").Call(uintptr(unsafe.Pointer(&path[0])), 260)

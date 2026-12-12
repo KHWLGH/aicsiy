@@ -550,7 +550,7 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 		minimapHovered := a.buildCanvasSurface(c, stageW, stageH, imgW, imgH, insets, entryState, asset, loadErr, roaming)
 
 		// 2. Slideshow HUD (top-center below 44px top bar)
-		slideshowHovered := a.buildSlideshowHUD(c, stageW)
+		slideshowHovered := a.buildSlideshowHUD(c)
 
 		// 3. Unified docked bottom deck (optional 54px filmstrip band + 40/48px bottom console, or Pure Canvas exit)
 		pureBottomHot := false
@@ -891,14 +891,14 @@ func (a *AppUI) buildCanvasSurface(
 							HasAlpha: asset.HasAlpha,
 							Bitmap:   snapBmp,
 						}
-						a.drawImageHook(p, r, dst, tmpAsset)
+						a.drawImageHook(p, dst, tmpAsset)
 						if !roaming && !st.PureCanvas {
 							p.Stroke(dst, frameRim, 0, 1)
 						}
 						return
 					}
 				}
-				a.drawImageHook(p, r, dst, asset)
+				a.drawImageHook(p, dst, asset)
 				if !roaming && !st.PureCanvas {
 					p.Stroke(dst, frameRim, 0, 1)
 				}
@@ -981,9 +981,7 @@ func (a *AppUI) buildCanvasSurface(
 		}
 	}
 
-	if a.buildStageOverlay != nil {
-		a.buildStageOverlay(c, stageW, stageH, dispRect, asset)
-	}
+	a.buildQuickEditStageOverlay(c, dispRect, asset)
 
 	return a.buildZoomMinimap(c, stageW, stageH, imgW, imgH, insets, dispRect, asset)
 }

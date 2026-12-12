@@ -165,7 +165,7 @@ func (a *AppUI) buildLogZoomTrack(
 			}
 			if ev.Clicks >= 2 {
 				a.zoom.dialDragging = false
-				cx, cy := st.Viewport.AnchorCenter(stageW, stageH, imgW, imgH, insets)
+				cx, cy := app.AnchorCenter(stageW, stageH, insets)
 				if a.zoom.wasAtFitOnDown {
 					st.Viewport.Fit()
 				}
@@ -302,7 +302,7 @@ func (a *AppUI) buildZoomCluster(
 				a.zoom.scrubbing = false
 				a.zoom.scrubMoved = false
 				a.zoom.closeAll()
-				cx, cy := st.Viewport.AnchorCenter(stageW, stageH, imgW, imgH, insets)
+				cx, cy := app.AnchorCenter(stageW, stageH, insets)
 				st.Viewport.ToggleFitOrActual(cx, cy, stageW, stageH, imgW, imgH, insets)
 				return true
 			}

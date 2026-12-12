@@ -32,7 +32,7 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 
 	if st.PureCanvas {
 		tr := a.tr()
-		canNav := st.Playlist.Len() > 1
+		canNav := st.Mode == app.ModeInspect && st.Playlist.Len() > 1
 		exitLbl := a.tipSC(tr.ExitPureCanvas, app.ShortcutPureCanvas)
 		wrap := myui.Row(c.Key("pure-exit-wrap")).
 			Absolute().Bottom(16).Left(0).Right(0).
@@ -57,7 +57,7 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 			}
 			dock.Children(func() {
 				if canNav {
-					if pillIconBtn(c, "pure-nav-prev", IconChevronLeft, bottomDockCompactIcon, false, false, a.tipSC(tr.PrevImageTip, app.ShortcutPrevImage)).Clicked() {
+					if pillIconBtn(c, "pure-nav-prev", IconChevronLeft, bottomDockCompactIcon, false, a.tipSC(tr.PrevImageTip, app.ShortcutPrevImage)).Clicked() {
 						st.PrevImage()
 					}
 				}
@@ -75,7 +75,7 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 					st.PureCanvas = false
 				}
 				if canNav {
-					if pillIconBtn(c, "pure-nav-next", IconChevronRight, bottomDockCompactIcon, false, false, a.tipSC(tr.NextImageTip, app.ShortcutNextImage)).Clicked() {
+					if pillIconBtn(c, "pure-nav-next", IconChevronRight, bottomDockCompactIcon, false, a.tipSC(tr.NextImageTip, app.ShortcutNextImage)).Clicked() {
 						st.NextImage()
 					}
 				}
@@ -84,13 +84,13 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return false
 	}
 
-	if st.Mode == app.ModeAnnotate && a.buildAnnotatePanel != nil {
-		a.buildAnnotatePanel(c)
+	if st.Mode == app.ModeAnnotate {
+		a.buildAnnotatePanelView(c)
 		return false
 	}
 
-	if st.Mode == app.ModeQuickEdit && a.buildQuickEditDock != nil {
-		a.buildQuickEditDock(c, stageW, stageH, imgW, imgH, insets)
+	if st.Mode == app.ModeQuickEdit {
+		a.buildQuickEditDockView(c, stageW)
 		return false
 	}
 
@@ -159,13 +159,13 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 						a.buildInlineZoomBar(c, stageW, stageH, imgW, imgH, insets)
 						myui.Box(c).Width(6).Shrink(0)
 						if canNav {
-							if pillIconBtn(c, "toggle-filmstrip", IconFilmstrip, iconSize, st.Settings.ShowFilmstrip, false, a.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip)).Clicked() {
+							if pillIconBtn(c, "toggle-filmstrip", IconFilmstrip, iconSize, st.Settings.ShowFilmstrip, a.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip)).Clicked() {
 								st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
 								st.Settings.FilmstripCustomized = true
 								st.PersistSettings()
 							}
 						}
-						if pillIconBtn(c, "btn-pure-canvas", IconFullscreen, iconSize, false, false, a.tipSC(tr.OpenViewPureCanvas, app.ShortcutPureCanvas)).Clicked() {
+						if pillIconBtn(c, "btn-pure-canvas", IconFullscreen, iconSize, false, a.tipSC(tr.OpenViewPureCanvas, app.ShortcutPureCanvas)).Clicked() {
 							st.PureCanvas = true
 						}
 					})
@@ -178,18 +178,18 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 				Children(func() {
 					myui.Row(c).Gap(2).AlignItems(myui.Center).Shrink(0).Children(func() {
 						if canNav {
-							if pillIconBtn(c, "nav-prev", IconChevronLeft, iconSize, false, false, a.tipSC(tr.PrevImageTip, app.ShortcutPrevImage)).Clicked() {
+							if pillIconBtn(c, "nav-prev", IconChevronLeft, iconSize, false, a.tipSC(tr.PrevImageTip, app.ShortcutPrevImage)).Clicked() {
 								st.PrevImage()
 							}
-							if pillIconBtn(c, "nav-next", IconChevronRight, iconSize, false, false, a.tipSC(tr.NextImageTip, app.ShortcutNextImage)).Clicked() {
+							if pillIconBtn(c, "nav-next", IconChevronRight, iconSize, false, a.tipSC(tr.NextImageTip, app.ShortcutNextImage)).Clicked() {
 								st.NextImage()
 							}
 							myui.Box(c).Width(10).Shrink(0)
 						}
-						if pillIconBtn(c, "btn-rotate-ccw", IconRotateCCW, iconSize, false, false, a.tipSC(tr.RotateCCWTip, app.ShortcutRotateCCW)).Clicked() {
+						if pillIconBtn(c, "btn-rotate-ccw", IconRotateCCW, iconSize, false, a.tipSC(tr.RotateCCWTip, app.ShortcutRotateCCW)).Clicked() {
 							a.rotateCCW()
 						}
-						if pillIconBtn(c, "btn-rotate-cw", IconRotate, iconSize, false, false, a.tipSC(tr.RotateCWTip, app.ShortcutRotateCW)).Clicked() {
+						if pillIconBtn(c, "btn-rotate-cw", IconRotate, iconSize, false, a.tipSC(tr.RotateCWTip, app.ShortcutRotateCW)).Clicked() {
 							a.rotateCW()
 						}
 						if a.buildAnimOrPageInlineControls(c, stageW, asset, iconSize) {
@@ -207,28 +207,19 @@ func pillDivider(c *myui.Context, margin float32) {
 	myui.Box(c).Width(1).Height(15).Margin(0, margin).Background(myui.RGBA(255, 255, 255, 0.09)).Shrink(0)
 }
 
-func pillIconBtn(c *myui.Context, key string, ico *myui.SVG, size float32, active, disabled bool, tip string) myui.Element {
+func pillIconBtn(c *myui.Context, key string, ico *myui.SVG, size float32, active bool, tip string) myui.Element {
 	btn := myui.Box(c.Key(key)).
 		Size(size, size).Shrink(0).
 		Tooltip(tip).
-		Label(tip)
-	if !disabled {
-		btn.Cursor(myui.CursorPointer)
-	}
-	hovered := !disabled && btn.Hovered()
+		Label(tip).Cursor(myui.CursorPointer).
+		Radius(bottomDockBtnRadius).Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true})
 	fg := myui.RGBA(245, 245, 246, 0.68)
-	if disabled {
-		btn.Radius(bottomDockBtnRadius)
-		fg = myui.RGBA(245, 245, 246, 0.24)
-	} else {
-		btn.Radius(bottomDockBtnRadius).Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true})
-		if active {
-			btn.Background(ColorActiveNeutralBg).Border(1, ColorActiveNeutralBorder)
-			fg = ColorTextPrimary
-		} else if hovered {
-			btn.Background(ColorChromeHoverBg)
-			fg = ColorTextPrimary
-		}
+	if active {
+		btn.Background(ColorActiveNeutralBg).Border(1, ColorActiveNeutralBorder)
+		fg = ColorTextPrimary
+	} else if btn.Hovered() {
+		btn.Background(ColorChromeHoverBg)
+		fg = ColorTextPrimary
 	}
 	btn.Center().Children(func() {
 		myui.Icon(c, ico).Size(14, 14).TextColor(fg)

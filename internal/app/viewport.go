@@ -267,9 +267,8 @@ func (v *Viewport) IsRoaming(stageW, stageH, imgW, imgH float32, insets SafeInse
 	return s > fit*1.005
 }
 
-// AnchorCenter returns the visual center of the stage:
-// in Fit or <=Fit mode it centers within SafeRect; in Roaming mode it smoothly centers in full stage.
-func (v *Viewport) AnchorCenter(stageW, stageH, imgW, imgH float32, insets SafeInsets) (float32, float32) {
+// AnchorCenter returns the center of the stage's safe rectangle.
+func AnchorCenter(stageW, stageH float32, insets SafeInsets) (float32, float32) {
 	safe := SafeRect(stageW, stageH, insets)
 	return safe.X + safe.W/2, safe.Y + safe.H/2
 }
@@ -282,7 +281,7 @@ func (v *Viewport) DisplayRect(stageW, stageH, imgW, imgH float32, insets SafeIn
 		return ui.Rect{}
 	}
 	scale := v.EffectiveScale(stageW, stageH, imgW, imgH, insets)
-	cx, cy := v.AnchorCenter(stageW, stageH, imgW, imgH, insets)
+	cx, cy := AnchorCenter(stageW, stageH, insets)
 	w := ew * scale
 	h := eh * scale
 	return ui.Rect{
@@ -306,7 +305,7 @@ func (v *Viewport) ZoomAt(cursorX, cursorY, stageW, stageH, imgW, imgH, factor f
 		return
 	}
 	if cursorX < 0 || cursorY < 0 {
-		cursorX, cursorY = v.AnchorCenter(stageW, stageH, imgW, imgH, insets)
+		cursorX, cursorY = AnchorCenter(stageW, stageH, insets)
 	}
 
 	oldRect := v.DisplayRect(stageW, stageH, imgW, imgH, insets)
@@ -317,7 +316,7 @@ func (v *Viewport) ZoomAt(cursorX, cursorY, stageW, stageH, imgW, imgH, factor f
 		anchorY = clamp32(cursorY, oldRect.Y, oldRect.Y+oldRect.H)
 	}
 
-	cx, cy := v.AnchorCenter(stageW, stageH, imgW, imgH, insets)
+	cx, cy := AnchorCenter(stageW, stageH, insets)
 	// Current image center in stage coords is (cx + OffsetX, cy + OffsetY).
 	// Keep (anchor - imgCenter) scaled by newScale/oldScale so the exact pixel under the pointer never drifts.
 	ratio := newScale / oldScale
@@ -359,7 +358,7 @@ func (v *Viewport) SetScaleContinuous(cursorX, cursorY, stageW, stageH, imgW, im
 	if oldScale <= 0 {
 		oldScale = 1.0
 	}
-	cx, cy := v.AnchorCenter(stageW, stageH, imgW, imgH, insets)
+	cx, cy := AnchorCenter(stageW, stageH, insets)
 	if cursorX < 0 || cursorY < 0 {
 		cursorX, cursorY = cx, cy
 	}
@@ -424,7 +423,7 @@ func (v *Viewport) ToggleFitOrActual(cursorX, cursorY, stageW, stageH, imgW, img
 		return
 	}
 	if cursorX < 0 || cursorY < 0 {
-		cursorX, cursorY = v.AnchorCenter(stageW, stageH, imgW, imgH, insets)
+		cursorX, cursorY = AnchorCenter(stageW, stageH, insets)
 	}
 	fit := v.FitScale(stageW, stageH, imgW, imgH, insets)
 	actual := v.ActualScale()

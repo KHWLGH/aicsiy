@@ -35,16 +35,6 @@ func buildSampleTIFFExif(thumbJPG []byte) []byte {
 		val      [4]byte
 	}
 	var pool bytes.Buffer
-	addBytes := func(b []byte) uint32 {
-		// pool will be placed at poolBase
-		off := uint32(pool.Len())
-		pool.Write(b)
-		if pool.Len()%2 != 0 {
-			pool.WriteByte(0)
-		}
-		return off
-	}
-	_ = addBytes
 
 	// Fixed layout:
 	// IFD0 @ 8: 9 entries -> 2 + 9*12 + 4 = 114 bytes -> ends @ 122
@@ -53,7 +43,6 @@ func buildSampleTIFFExif(thumbJPG []byte) []byte {
 	// IFD1 @ 302: 2 entries -> 2 + 2*12 + 4 = 30 bytes -> ends @ 332
 	// Pool @ 332
 	const (
-		ifd0Off = 8
 		exifOff = 122
 		gpsOff  = 248
 		ifd1Off = 302

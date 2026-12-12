@@ -21,7 +21,7 @@ type AnimHUDState struct {
 }
 
 // togglePlayPause toggles playback for the active animated image or running slideshow (Space).
-func (a *AppUI) togglePlayPause(c *myui.Context) bool {
+func (a *AppUI) togglePlayPause() bool {
 	st := a.State
 	if st.SlideshowActive {
 		st.SlideshowPaused = !st.SlideshowPaused
@@ -130,7 +130,7 @@ func (a *AppUI) tickSlideshow(c *myui.Context) {
 }
 
 // buildSlideshowHUD renders a subtle top-center Liquid Glass badge while Slideshow is active.
-func (a *AppUI) buildSlideshowHUD(c *myui.Context, stageW float32) bool {
+func (a *AppUI) buildSlideshowHUD(c *myui.Context) bool {
 	st := a.State
 	if !st.SlideshowActive || st.PureCanvas {
 		return false
@@ -168,7 +168,7 @@ func (a *AppUI) buildSlideshowHUD(c *myui.Context, stageW float32) bool {
 				myui.Text(c, playLbl).FontSize(10).TextColor(ColorTextPrimary)
 			})
 			if ppBtn.Clicked() {
-				a.togglePlayPause(c)
+				a.togglePlayPause()
 			}
 
 			stopBtn := myui.Box(c.Key("ss-stop")).Size(24, 24).Center().Cursor(myui.CursorPointer).Tooltip("Esc").Label(tr.SlideshowStop)

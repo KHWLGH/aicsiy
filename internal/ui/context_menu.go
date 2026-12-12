@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/archive"
 
 	myui "github.com/egoist/mygo/ui"
 )
@@ -77,11 +78,7 @@ func (a *AppUI) buildStageContextMenu(
 			editLbl = tr.MenuExitQuickEdit
 		}
 		if ctxMenuItem(c, menu.Item(), IconEditPen, editLbl, a.scLabel(app.ShortcutQuickEdit), a.isEditingMode(), false).Clicked() {
-			if a.isEditingMode() {
-				a.requestFinishEditing()
-			} else {
-				st.ToggleQuickEdit()
-			}
+			a.ToggleQuickEdit()
 		}
 		if ctxMenuItem(c, menu.Item(), IconAnnotate, tr.AnnotateTool, a.scLabel(app.ShortcutAnnotateTab), st.Mode == app.ModeAnnotate, false).Clicked() {
 			if st.Mode == app.ModeAnnotate {
@@ -110,7 +107,7 @@ func (a *AppUI) buildStageContextMenu(
 			saveAsLbl = tr.MenuExtractSaveAs
 		}
 		if ctxMenuItem(c, menu.Item(), IconSave, saveAsLbl, saveAsShortcut, false, false).Clicked() {
-			a.saveAsCopyDirect(c)
+			a.saveAsCopyAndFinish(c)
 		}
 		if a.isEditingMode() && a.hasUnsavedEdits() && !st.Playlist.IsArchive() {
 			if ctxMenuItem(c, menu.Item(), IconCheck, tr.SaveToCurrentBtn, a.scLabel(app.ShortcutSaveOverwrite), true, false).Clicked() {
@@ -239,15 +236,13 @@ func (a *AppUI) buildCopySubmenu(c *myui.Context, menu myui.MenuParts) {
 		a.styleAcrylicPopover(subPanel, ctxMenuPanelRadius)
 
 		if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyImage, a.scLabel(app.ShortcutCopyImage), false, false).Clicked() {
-			if a.onCopyShortcut != nil {
-				a.onCopyShortcut(c)
-			}
+			a.copyEditedToClipboard(c)
 		}
 		if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyFile, a.scLabel(app.ShortcutCopyFile), false, false).Clicked() {
 			a.copyCurrentFileToClipboard(c)
 		}
 		if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyPath, "", false, false).Clicked() && curPath != "" {
-			c.WriteClipboard(curPath)
+			c.WriteClipboard(archive.ContainerPath(curPath))
 			c.Toast(tr.ToastCopiedPath)
 		}
 		if a.isEditingMode() {
@@ -280,7 +275,7 @@ func (a *AppUI) buildMoreSystemSubmenu(c *myui.Context, menu myui.MenuParts) {
 		}
 		if a.shellExtras() != nil {
 			ctxMenuSep(c)
-			if ctxMenuItem(c, menu.Item(), IconNewWindow, tr.MenuOpenWith, "", false, false).Clicked() {
+			if !a.State.Playlist.IsArchive() && ctxMenuItem(c, menu.Item(), IconNewWindow, tr.MenuOpenWith, "", false, false).Clicked() {
 				a.openCurrentWithDialog(c)
 			}
 			if ctxMenuItem(c, menu.Item(), nil, tr.MenuPrintImage, a.scLabel(app.ShortcutPrint), false, false).Clicked() {
@@ -407,7 +402,7 @@ func (a *AppUI) buildViewDarkroomSubmenu(
 			st.PersistSettings()
 		}
 		if ctxMenuItem(c, menu.Item(), IconGrid, tr.MenuGallery, a.scLabel(app.ShortcutGallery), st.GalleryOpen, false).Clicked() {
-			a.openGallery()
+			a.ToggleGallery()
 		}
 		if st.Playlist.Len() > 1 {
 			if ctxMenuItem(c, menu.Item(), nil, tr.MenuSlideshow, a.scLabel(app.ShortcutSlideshow), st.SlideshowActive, false).Clicked() {

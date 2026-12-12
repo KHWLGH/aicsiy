@@ -19,7 +19,7 @@ type zipBackend struct {
 	closed  bool
 }
 
-func openZipBackend(archivePath string, filter func(string) bool) (Backend, error) {
+func openZipBackend(ctx context.Context, archivePath string, filter func(string) bool) (Backend, error) {
 	rc, err := zip.OpenReader(archivePath)
 	if err != nil {
 		return nil, err
@@ -27,6 +27,10 @@ func openZipBackend(archivePath string, filter func(string) bool) (Backend, erro
 	entries := make([]Entry, 0, len(rc.File))
 	byPath := make(map[string]*zip.File, len(rc.File))
 	for _, f := range rc.File {
+		if err := ctx.Err(); err != nil {
+			_ = rc.Close()
+			return nil, err
+		}
 		if f.FileInfo().IsDir() {
 			continue
 		}

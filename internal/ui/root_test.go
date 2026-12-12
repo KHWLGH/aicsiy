@@ -30,9 +30,7 @@ type fakeHost struct {
 	maxToggle        int
 	maximized        bool
 	closed           int
-	pinned           bool
 	title            string
-	clipImage        []byte
 	pastePNG         []byte
 	pasteFiles       []string
 	saveDst          string
@@ -55,7 +53,7 @@ func (f *fakeHost) Minimize()                              { f.minimized++ }
 func (f *fakeHost) ToggleMaximize()                        { f.maxToggle++; f.maximized = !f.maximized }
 func (f *fakeHost) IsMaximized() bool                      { return f.maximized }
 func (f *fakeHost) Close()                                 { f.closed++ }
-func (f *fakeHost) SetAlwaysOnTop(v bool)                  { f.pinned = v }
+func (f *fakeHost) SetAlwaysOnTop(bool)                   {}
 func (f *fakeHost) SetTitle(title string)                  { f.title = title }
 func (f *fakeHost) Update(fn func())                       { fn() }
 func (f *fakeHost) OpenFileDialog(onPicked func([]string)) {
@@ -73,12 +71,7 @@ func (f *fakeHost) SaveFileDialog(def string, onPicked func(string)) {
 	}
 	onPicked(dst)
 }
-func (f *fakeHost) WriteClipboardImage(pngBytes []byte) error {
-	f.mu.Lock()
-	f.clipImage = append([]byte(nil), pngBytes...)
-	f.mu.Unlock()
-	return nil
-}
+func (f *fakeHost) WriteClipboardImage([]byte) error { return nil }
 func (f *fakeHost) ReadClipboardImageOrFiles() ([]byte, []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -855,7 +848,7 @@ func TestInspectorBentoHierarchyConciseSettingsAndZoomedCropAlignment(t *testing
 
 	stageW := float32(1280) - DrawerExpandedWidth
 	insets := st.ActiveInsets()
-	cx, cy := st.Viewport.AnchorCenter(stageW, 800, 2000, 1428, insets)
+	cx, cy := app.AnchorCenter(stageW, 800, insets)
 
 	// Zoom OUT slightly below Fit -> must stay centered (OffsetX==0, OffsetY==0), zero downward drift!
 	st.Viewport.ZoomAt(cx, cy, stageW, 800, 2000, 1428, 0.85, insets)
@@ -3284,16 +3277,22 @@ func TestProQuickEditDarkroomDockPerspectiveCurveHSLAndCrossImageRecipe(t *testi
 		t.Fatalf("expected dragging inside Tone Curve Plot to create non-identity CurveMaster")
 	}
 
-	// 4. Cross-image Copy Recipe (Ctrl+Shift+C) -> Next Image in Adjust dock -> Paste Recipe (Ctrl+Shift+V)
 	tt.Key(myui.Cmd|myui.Shift, myui.KeyC)
 	tt.Frame()
 	if !uiApp.hasCopiedRecipe {
 		t.Fatalf("expected Ctrl+Shift+C to copy active color recipe")
 	}
-	if err := tt.Click(tr.NextImageTip); err != nil {
-		t.Fatalf("Click NextImage in Adjust dock failed: %v", err)
+	uiApp.requestFinishEditing()
+	tt.Frame()
+	if err := tt.Click(tr.DontSaveBtn); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !st.NextImage() {
+		t.Fatal("cannot navigate after leaving Quick Edit")
 	}
 	waitReady(t, st)
+	st.EnterQuickEdit(false)
 	tt.Frame()
 	if uiApp.Recipe.HasColorEdits() {
 		t.Fatalf("expected second image to start unedited")

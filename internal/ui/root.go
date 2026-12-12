@@ -41,12 +41,6 @@ func drawerSidePadding(drawerW float32) float32 {
 	return 16
 }
 
-type imageSession struct {
-	recipe      editor.Recipe
-	rotation90  int
-	annotations editor.AnnotationStack
-}
-
 type thumbAlphaEntry struct {
 	img      *image.NRGBA
 	hasAlpha bool
@@ -69,7 +63,7 @@ type AppUI struct {
 	minimap    MinimapState
 	touchpad   TouchpadState
 
-	// Non-destructive Quick Edit state, full Undo/Redo history & per-image session memory
+	// Non-destructive Quick Edit state and Undo/Redo history
 	Recipe             editor.Recipe
 	editRotation90     int // Persistent 90° edit rotation (only modified inside Quick Edit / Annotate; Inspect rotation is view-only)
 	Annotations        editor.AnnotationStack
@@ -77,9 +71,7 @@ type AppUI struct {
 	grader             *editor.GPUGrader
 	dial               DialState
 	cropDrag           CropDragState
-	activeEditPath     string
 	renamedActivePath  string
-	sessionEdits       map[string]*imageSession
 	editUndo           []editSnapshot
 	editRedo           []editSnapshot
 	activeSliderDrag   string
@@ -145,7 +137,7 @@ type AppUI struct {
 	paletteScrollNeed bool
 	slideshowLastTick time.Time
 	saveStripEXIF     bool
-	saveInFlight      sync.Map
+	saveInFlight      atomic.Bool
 	saveWG            sync.WaitGroup
 	resizeWDraft      string
 	resizeHDraft      string
@@ -188,20 +180,7 @@ type AppUI struct {
 	copiedToastID  string
 	copiedToastAt  time.Time
 
-	// Extension hooks
-	buildQuickEditDrawer func(c *myui.Context, drawerW float32)
-	buildQuickEditDock   func(c *myui.Context, stageW, stageH, imgW, imgH float32, insets app.SafeInsets)
-	drawImageHook        func(p *myui.Painter, stageRect, dst myui.Rect, asset *decoder.Asset)
-	buildStageOverlay    func(c *myui.Context, stageW, stageH float32, dst myui.Rect, asset *decoder.Asset)
-	buildAnnotatePanel   func(c *myui.Context)
-	buildAnnotateStage   func(c *myui.Context, dst myui.Rect, asset *decoder.Asset)
-	buildPaletteHook     func(c *myui.Context)
-	buildSettingsHook    func(c *myui.Context)
-	onCopyShortcut       func(c *myui.Context)
-	onSaveShortcut       func(c *myui.Context)
-	onUndoShortcut       func(c *myui.Context)
-	onRedoShortcut       func(c *myui.Context)
-	hasAnnotationsFn     func() bool
+	drawImageHook func(p *myui.Painter, dst myui.Rect, asset *decoder.Asset)
 }
 
 // PrecompileStartupShaders kicks off concurrent Kage->HLSL + DXBC disk-cache/D3DCompile
@@ -219,7 +198,6 @@ func NewAppUI(state *app.State) *AppUI {
 		theme:           DarkroomTheme(),
 		Recipe:          editor.NewRecipe(),
 		grader:          editor.NewGPUGrader(),
-		sessionEdits:    make(map[string]*imageSession),
 		thumbAlphaCache: make(map[string]thumbAlphaEntry),
 	}
 	a.annotateUI.Tool = editor.AnnotateArrow
@@ -246,7 +224,7 @@ func NewAppUI(state *app.State) *AppUI {
 	a.thumbStore = cache.NewThumbStore(320, notify)
 	a.thumbStore.SkipBackground = platform.IsCloudPlaceholder
 
-	a.drawImageHook = func(p *myui.Painter, _ myui.Rect, dst myui.Rect, asset *decoder.Asset) {
+	a.drawImageHook = func(p *myui.Painter, dst myui.Rect, asset *decoder.Asset) {
 		rec := a.Recipe
 		if a.State.Mode != app.ModeQuickEdit {
 			rec.SplitCompare = false
@@ -279,9 +257,10 @@ func NewAppUI(state *app.State) *AppUI {
 					radiance.SetFloatSwapChainActive(true)
 					if prevActiveICC && !radiance.HasActiveDisplayICC() && a.State.Host != nil {
 						a.State.Host.Update(func() {
-							a.State.Cache.InvalidateSDR()
-							if _, curAst, _ := a.State.CurrentAsset(); curAst != nil && !curAst.IsHDR() {
-								a.State.ReloadCurrentFile()
+							if _, current, _ := a.State.CurrentAsset(); current != nil && current.IsHDR() {
+								a.State.Cache.InvalidateSDR()
+							} else {
+								a.State.ReloadColorManagedImages()
 							}
 						})
 					}
@@ -308,31 +287,7 @@ func NewAppUI(state *app.State) *AppUI {
 			a.isCropAppliedOnStage(),
 		)
 	}
-	a.buildQuickEditDock = a.buildQuickEditDockView
-	a.buildQuickEditDrawer = a.buildQuickEditDrawerView
-	a.buildStageOverlay = a.buildQuickEditStageOverlay
-	a.buildAnnotatePanel = a.buildAnnotatePanelView
-	a.buildAnnotateStage = a.buildAnnotateStageView
-	a.buildPaletteHook = a.buildCommandPalette
-	a.buildSettingsHook = a.buildSettingsCenter
-
 	a.Annotations.OnSnapshot = a.recordEditSnapshot
-	a.hasAnnotationsFn = func() bool { return len(a.Annotations.Items) > 0 }
-
-	a.onCopyShortcut = a.copyEditedToClipboard
-	a.onSaveShortcut = func(c *myui.Context) {
-		if a.isEditingMode() || a.hasUnsavedEdits() {
-			a.openSaveChoiceModal(c)
-			return
-		}
-		a.saveAsCopyDirect(c)
-	}
-	a.onUndoShortcut = func(c *myui.Context) {
-		a.performUndo(c)
-	}
-	a.onRedoShortcut = func(c *myui.Context) {
-		a.performRedo(c)
-	}
 
 	state.RequestExternalOpen = a.guardUnsavedBeforeSwitch
 	state.OnOpenTargets = a.requestOpenTargets
@@ -392,30 +347,8 @@ func NewAppUI(state *app.State) *AppUI {
 		a.annotateUI.clearMosaicCache()
 	}
 	state.OnFileRenamed = func(oldPath, newPath string) {
-		if key, sess, ok := a.findSessionEdit(oldPath); ok {
-			if key != newPath {
-				a.sessionEdits[newPath] = sess
-				delete(a.sessionEdits, key)
-			}
-		}
-		if a.activeEditPath != "" && platform.EqualPath(a.activeEditPath, oldPath) {
-			if state.Mode == app.ModeQuickEdit && state.CropActive && a.hasPendingCrop() {
-				next := a.effectiveDraftCrop()
-				a.Recipe.Crop = next
-				a.Recipe.CropBase = next
-			}
-			if a.Recipe.IsModified() || a.editRotation90 != 0 || a.hasAnnotations() {
-				a.sessionEdits[newPath] = &imageSession{
-					recipe:      a.Recipe,
-					rotation90:  a.editRotation90,
-					annotations: a.Annotations.Clone(),
-				}
-			} else {
-				a.deleteSessionEdit(newPath)
-			}
-			a.activeEditPath = newPath
-			a.renamedActivePath = newPath
-		}
+		a.commitPendingCropIfActive()
+		a.renamedActivePath = newPath
 		if platform.EqualPath(a.stage.ambientPath, oldPath) {
 			a.stage.ambientPath = newPath
 		}
@@ -434,7 +367,6 @@ func NewAppUI(state *app.State) *AppUI {
 		a.wakeChrome()
 		if a.renamedActivePath != "" && platform.EqualPath(a.renamedActivePath, path) {
 			a.renamedActivePath = ""
-			a.activeEditPath = path
 			// State.RenameCurrent invokes OnFileRenamed before onActiveChanged (which resets Viewport);
 			// preserve live edits, full Undo/Redo history, and persistent orientation seamlessly!
 			state.Viewport.Rotation90 = a.editRotation90
@@ -450,79 +382,33 @@ func NewAppUI(state *app.State) *AppUI {
 			return
 		}
 		a.renamedActivePath = ""
-		if a.activeEditPath != "" && !platform.EqualPath(a.activeEditPath, path) {
-			if state.Mode == app.ModeQuickEdit && state.CropActive && a.hasPendingCrop() {
-				next := a.effectiveDraftCrop()
-				a.Recipe.Crop = next
-				a.Recipe.CropBase = next
-			}
-			if a.Recipe.IsModified() || a.editRotation90 != 0 || a.hasAnnotations() {
-				a.sessionEdits[a.activeEditPath] = &imageSession{
-					recipe:      a.Recipe,
-					rotation90:  a.editRotation90,
-					annotations: a.Annotations.Clone(),
-				}
-			} else {
-				a.deleteSessionEdit(a.activeEditPath)
-			}
-		}
-		a.pruneStaleSessionEdits()
-		a.activeEditPath = path
-		a.clearEditHistory()
 		a.zoom.closeAll()
 		a.historyPopoverOpen = false
 		a.cropUI.resetDrafts()
-		a.resizeWDraft = ""
-		a.resizeHDraft = ""
-		a.cropUI.rulerActive = false
-		a.cropUI.rulerDragging = false
-		a.cropUI.resizeExpanded = false
-		a.adjustUI.autoActive = false
-		a.adjustUI.resetTransient()
-		a.dial.mode = DialModeStraighten
-		a.annotateUI.SelectedIdx = -1
-		a.annotateUI.EditingText = false
 		a.annotateUI.FontPickerOpen = false
 		a.annotateUI.FontSearchQuery = ""
-		a.annotateUI.resetActiveGestures()
-		a.annotateUI.clearMosaicCache()
-		a.histCache.valid = false
+		a.resetLiveEditState()
 		if a.grader != nil && (path == "" || state.Mode != app.ModeQuickEdit) {
 			a.grader.ShowClip = false
 		}
 		if path == "" {
-			a.Recipe.Reset()
-			a.editRotation90 = 0
-			state.Viewport.FlipH = false
-			state.Viewport.FlipV = false
-			a.Annotations.ResetHard()
-			a.sessionEdits = make(map[string]*imageSession)
 			a.thumbStore.Clear()
 			clear(a.thumbAlphaCache)
-		} else if _, saved, ok := a.findSessionEdit(path); ok {
-			a.Recipe = saved.recipe
-			a.editRotation90 = saved.rotation90
-			state.Viewport.Rotation90 = saved.rotation90
-			state.Viewport.FlipH = saved.recipe.FlipH
-			state.Viewport.FlipV = saved.recipe.FlipV
-			a.Annotations.ResetHard()
-			a.Annotations.Items = saved.annotations.Clone().Items
-			if a.Recipe.SplitCompare && (state.Mode != app.ModeQuickEdit || state.CropActive) {
-				a.Recipe.SplitCompare = false
-			}
-		} else {
-			a.Recipe.Reset()
-			a.editRotation90 = 0
-			state.Viewport.FlipH = false
-			state.Viewport.FlipV = false
-			a.Annotations.ResetHard()
 		}
-		a.syncCropDraftFromRecipe()
 		a.wasCropActive = state.Mode == app.ModeQuickEdit && state.CropActive
 		a.archivePwdLastErr = ""
 		if prevHook != nil {
 			prevHook(path)
 		}
+	}
+	state.OnArchiveReloaded = func() {
+		a.archivePwdLastErr = ""
+		a.thumbStore.Clear()
+		a.metaStore.Clear()
+		clear(a.thumbAlphaCache)
+		a.stage.ambientPath = ""
+		a.stage.ambientBmp = nil
+		a.stage.prevAmbientBmp = nil
 	}
 	state.OnArchivePasswordRequired = func(archivePath, entryPath string, wrongPassword bool) {
 		a.openArchivePasswordModal(archivePath, entryPath, wrongPassword)
@@ -624,9 +510,9 @@ func (a *AppUI) syncCropDraftFromRecipe() {
 
 // applyCrop commits the pending draft crop box as the active Recipe.Crop and locks CropBase
 // to that frame for multi-pass cropping while remaining inside the Crop tab.
-func (a *AppUI) applyCrop() bool {
+func (a *AppUI) applyCrop() {
 	if !a.hasPendingCrop() {
-		return false
+		return
 	}
 	a.commitPendingText()
 	a.recordEditSnapshot()
@@ -641,7 +527,6 @@ func (a *AppUI) applyCrop() bool {
 	a.resizeWDraft = ""
 	a.resizeHDraft = ""
 	a.State.Viewport.Fit()
-	return true
 }
 
 func (a *AppUI) rotateCW() {
@@ -772,7 +657,7 @@ func (a *AppUI) bgLabel(bg app.BgStyle) string {
 }
 
 func (a *AppUI) hasAnnotations() bool {
-	return a.hasAnnotationsFn != nil && a.hasAnnotationsFn()
+	return len(a.Annotations.Items) > 0
 }
 
 func (a *AppUI) clearEditHistory() {
@@ -831,7 +716,7 @@ func (a *AppUI) performUndo(c *myui.Context) bool {
 		a.editRedo = append(a.editRedo, cur)
 		last := a.editUndo[len(a.editUndo)-1]
 		a.editUndo = a.editUndo[:len(a.editUndo)-1]
-		a.applyEditSnapshot(last, true)
+		a.applyEditSnapshot(last)
 		if c != nil {
 			if !editor.AnnotationsEqual(cur.annotations.Items, a.Annotations.Items) {
 				c.Toast(a.tr().ToastUndoAnn)
@@ -865,7 +750,7 @@ func (a *AppUI) performRedo(c *myui.Context) bool {
 		a.editUndo = append(a.editUndo, cur)
 		next := a.editRedo[len(a.editRedo)-1]
 		a.editRedo = a.editRedo[:len(a.editRedo)-1]
-		a.applyEditSnapshot(next, true)
+		a.applyEditSnapshot(next)
 		if c != nil {
 			if !editor.AnnotationsEqual(cur.annotations.Items, a.Annotations.Items) {
 				c.Toast(a.tr().ToastRedoAnn)
@@ -901,9 +786,6 @@ func (a *AppUI) View(c *myui.Context) {
 	st := a.State
 	st.ApplyPendingHydration()
 	a.tickSlideshow(c)
-	if a.activeEditPath == "" && st.Playlist.Current() != "" {
-		a.activeEditPath = st.Playlist.Current()
-	}
 
 	st.Cache.DrainEvicted()
 	if st.Mode == app.ModeQuickEdit && a.Recipe.SplitCompare && st.CropActive {
@@ -1065,9 +947,9 @@ func (a *AppUI) View(c *myui.Context) {
 
 	root.Children(func() {
 		switch {
-		case st.SettingsOpen && a.buildSettingsHook != nil:
+		case st.SettingsOpen:
 			// First-class full-window Settings Studio directly below the unified 44px top bar (zero modal chrome overlap)
-			a.buildSettingsHook(c)
+			a.buildSettingsCenter(c)
 		case st.GalleryOpen:
 			// First-class full-window Light Table Gallery directly below the unified 44px top bar
 			a.buildGalleryOverlay(c)
@@ -1107,8 +989,8 @@ func (a *AppUI) View(c *myui.Context) {
 		}
 
 		// Compact interruptive overlays ONLY (Command Palette, Save Confirm, Rename, Delete, Open Choice)
-		if st.PaletteOpen && a.buildPaletteHook != nil {
-			a.buildPaletteHook(c)
+		if st.PaletteOpen {
+			a.buildCommandPalette(c)
 		}
 		if a.renameOpen {
 			a.buildRenameModal(c)
@@ -1124,6 +1006,19 @@ func (a *AppUI) View(c *myui.Context) {
 		}
 		if len(a.pendingOpenPaths) > 0 {
 			a.buildOpenChoiceModal(c)
+		}
+		if a.saveInFlight.Load() {
+			myui.Overlay(c, func() {
+				myui.Box(c.Key("saving")).Absolute().Fill().Modal().Center().Background(myui.RGBA(0, 0, 0, 0.32)).Children(func() {
+					myui.Text(c, a.tr().SaveInProgressToast).TextColor(ColorTextPrimary)
+				})
+			})
+		} else if st.ArchiveOpening() {
+			myui.Row(c.Key("archive-opening")).Absolute().Top(52).Left(0).Right(0).Justify(myui.Center).PassThrough().Children(func() {
+				myui.Box(c).Radius(RadiusControl).Padding(8, 12).Background(myui.RGBA(0, 0, 0, 0.76)).Children(func() {
+					myui.Text(c, a.tr().ArchiveOpening).FontSize(12).TextColor(ColorTextPrimary)
+				})
+			})
 		}
 
 		// Upper-right frosted HUD Toast cleanly tucked below the 44px top bar
@@ -1219,7 +1114,7 @@ func (a *AppUI) View(c *myui.Context) {
 
 func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH float32, insets app.SafeInsets) {
 	st := a.State
-	if a.recordingShortcut != "" {
+	if a.saveInFlight.Load() || a.recordingShortcut != "" {
 		return
 	}
 
@@ -1235,7 +1130,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		if st.GalleryOpen {
 			st.GalleryOpen = false
 		} else {
-			a.openGallery()
+			a.ToggleGallery()
 		}
 		return
 	}
@@ -1289,31 +1184,23 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			return
 		}
 		if a.matchShortcut(c, app.ShortcutCopyImage, false) {
-			if a.onCopyShortcut != nil {
-				a.onCopyShortcut(c)
-			}
+			a.copyEditedToClipboard(c)
 			return
 		}
 		if a.isEditingMode() && a.matchShortcut(c, app.ShortcutSaveOverwrite, false) {
-			a.saveOverwriteCurrent(c)
+			a.saveOverwriteAndFinish(c)
 			return
 		}
 		if a.matchShortcut(c, app.ShortcutSave, false) {
-			if a.onSaveShortcut != nil {
-				a.onSaveShortcut(c)
-			}
+			a.requestSave(c)
 			return
 		}
 		if a.isEditingMode() && a.matchShortcut(c, app.ShortcutUndo, false) {
-			if a.onUndoShortcut != nil {
-				a.onUndoShortcut(c)
-			}
+			a.performUndo(c)
 			return
 		}
 		if a.isEditingMode() && a.matchShortcut(c, app.ShortcutRedo, false) {
-			if a.onRedoShortcut != nil {
-				a.onRedoShortcut(c)
-			}
+			a.performRedo(c)
 			return
 		}
 	}
@@ -1321,6 +1208,8 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	// Escape cleanly unwinds one level up (always dismissing topmost modals/popovers before slideshow/mode)
 	if c.Shortcut(0, myui.KeyEscape) && !c.ShortcutRepeated() {
 		switch {
+		case st.CancelArchiveOpen():
+			return
 		case a.archivePwdOpen:
 			a.closeArchivePasswordModal()
 		case a.renameOpen:
@@ -1493,7 +1382,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutGallery, false) && st.HasImage() {
-		a.openGallery()
+		a.ToggleGallery()
 		return
 	}
 	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutSlideshow, false) && st.HasImage() {
@@ -1501,7 +1390,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutTogglePlay, false) {
-		if a.togglePlayPause(c) {
+		if a.togglePlayPause() {
 			a.wakeChrome()
 			return
 		}
@@ -1559,11 +1448,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 
 	// Toggle Quick Edit mode (prompt to save when finishing with unsaved edits)
 	if a.matchShortcut(c, app.ShortcutQuickEdit, false) {
-		if a.isEditingMode() {
-			a.requestFinishEditing()
-		} else {
-			st.ToggleQuickEdit()
-		}
+		a.ToggleQuickEdit()
 		return
 	}
 
@@ -1702,13 +1587,13 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 	if imgW > 0 && a.matchShortcut(c, app.ShortcutZoomIn, true) {
-		cx, cy := st.Viewport.AnchorCenter(stageW, stageH, imgW, imgH, insets)
+		cx, cy := app.AnchorCenter(stageW, stageH, insets)
 		st.Viewport.ZoomAt(cx, cy, stageW, stageH, imgW, imgH, 1.25, insets)
 		a.wakeChrome()
 		return
 	}
 	if imgW > 0 && a.matchShortcut(c, app.ShortcutZoomOut, true) {
-		cx, cy := st.Viewport.AnchorCenter(stageW, stageH, imgW, imgH, insets)
+		cx, cy := app.AnchorCenter(stageW, stageH, insets)
 		st.Viewport.ZoomAt(cx, cy, stageW, stageH, imgW, imgH, 0.8, insets)
 		a.wakeChrome()
 		return
@@ -1763,16 +1648,15 @@ func (a *AppUI) replaceCurrentWithTargets(paths []string) {
 	if len(paths) == 0 {
 		return
 	}
-	a.guardUnsavedBeforeSwitch(func() {
-		if a.isEditingMode() {
-			a.State.ExitQuickEdit()
-		}
-		a.openTargetsInCurrentWindow(paths)
-	})
+	a.guardUnsavedBeforeSwitch(func() { a.openTargetsInCurrentWindow(paths) })
 }
 
 func (a *AppUI) requestOpenTargets(paths []string) {
 	if len(paths) == 0 {
+		return
+	}
+	if a.saveInFlight.Load() && a.State.Settings.OpenTarget != app.OpenInNewWindow {
+		a.pushToast(a.tr().SaveInProgressToast)
 		return
 	}
 	if !a.State.HasImage() {
@@ -1978,13 +1862,6 @@ func (a *AppUI) trashImagePath(c *myui.Context, cur string) {
 		a.thumbStore.Invalidate(cur)
 		a.metaStore.Invalidate(cur)
 		a.invalidateThumbAlpha(cur)
-		a.deleteSessionEdit(cur)
-		if a.activeEditPath != "" && platform.EqualPath(a.activeEditPath, cur) {
-			// Clear activeEditPath & live edits BEFORE RemovePathFromPlaylist fires OnImageChanged
-			// so OnImageChanged(nextPath) never resurrects a zombie sessionEdits[cur] entry!
-			a.activeEditPath = ""
-			a.resetLiveEditState()
-		}
 		a.State.RemovePathFromPlaylist(cur)
 		if ctx != nil {
 			ctx.Toast(fmt.Sprintf(tr.ToastTrashedFmt, name))
@@ -2034,11 +1911,6 @@ func (a *AppUI) permDeleteImagePath(c *myui.Context, cur string) {
 		a.thumbStore.Invalidate(cur)
 		a.metaStore.Invalidate(cur)
 		a.invalidateThumbAlpha(cur)
-		a.deleteSessionEdit(cur)
-		if a.activeEditPath != "" && platform.EqualPath(a.activeEditPath, cur) {
-			a.activeEditPath = ""
-			a.resetLiveEditState()
-		}
 		a.State.RemovePathFromPlaylist(cur)
 		if ctx != nil {
 			ctx.Toast(fmt.Sprintf(tr.ToastPermDeletedFmt, name))
@@ -2144,25 +2016,6 @@ func (a *AppUI) currentPageIndex() int {
 	return 0
 }
 
-func (a *AppUI) beginSaveJob(path string) (func(), bool) {
-	key := platform.PathKey(filepath.Clean(path))
-	if key == "" || key == "." {
-		key = "__unnamed__"
-	}
-	if _, loaded := a.saveInFlight.LoadOrStore(key, struct{}{}); loaded {
-		return nil, false
-	}
-	a.saveWG.Add(1)
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			a.saveInFlight.Delete(key)
-			a.saveWG.Done()
-		})
-	}, true
-}
-
-// WaitForPendingSaves blocks up to timeout until all in-flight atomic export writes finish cleanly.
 func (a *AppUI) WaitForPendingSaves(timeout time.Duration) bool {
 	done := make(chan struct{})
 	go func() {
@@ -2173,6 +2026,7 @@ func (a *AppUI) WaitForPendingSaves(timeout time.Duration) bool {
 	case <-done:
 		return true
 	case <-time.After(timeout):
+		a.pushToastError(a.tr().SaveTimeout)
 		return false
 	}
 }
@@ -2214,267 +2068,6 @@ func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
 			return
 		}
 		a.pushToast(tr.ToastCopiedImg)
-	}()
-}
-
-func (a *AppUI) saveEditedCopy(c *myui.Context) {
-	a.saveEditedCopyWithOpts(c, !a.State.Settings.PreserveMetadata)
-}
-
-func (a *AppUI) saveEditedCopyWithOpts(_ *myui.Context, stripEXIF bool) {
-	a.commitPendingCropIfActive()
-	curPath := a.State.Playlist.Current()
-	if curPath == "" || a.State.Host == nil {
-		return
-	}
-	recipe := a.Recipe
-	rot90 := a.editRotation90
-	anns := a.Annotations.Clone().Items
-	jpegQ := a.State.Settings.JPEGQuality
-	visualEdited := recipe.HasColorEdits() || recipe.HasGeometryEdits() || recipe.HasResizeEdits() || len(anns) > 0
-	suggested := a.suggestCopyPath(curPath)
-	tr := a.tr()
-	animFrame := a.captureCurrentAnimFrame()
-	pageIdx := a.currentPageIndex()
-
-	a.State.Host.SaveFileDialog(suggested, func(dstPath string) {
-		if dstPath == "" {
-			return
-		}
-		release, ok := a.beginSaveJob(dstPath)
-		if !ok {
-			a.pushToast(tr.SaveInProgressToast)
-			return
-		}
-		a.pushToast(tr.ToastSavingCopy)
-		go func() {
-			defer release()
-			dstExt := strings.ToLower(filepath.Ext(dstPath))
-			srcExt := strings.ToLower(filepath.Ext(curPath))
-			// Bit-exact lossless JPEG rotation/flip when saving JPEG -> JPEG with only discrete orientation edits
-			// and the user did not opt to strip EXIF metadata.
-			if !stripEXIF && animFrame == nil && pageIdx == 0 && (srcExt == ".jpg" || srcExt == ".jpeg") && (dstExt == ".jpg" || dstExt == ".jpeg") &&
-				recipe.CanLosslessRotateFlip(rot90, len(anns)) {
-				if rawSrc, rerr := os.ReadFile(curPath); rerr == nil {
-					if rotated, ok := editor.TryLosslessJPEGRotate(rawSrc, rot90, recipe.FlipH, recipe.FlipV); ok {
-						savedPath, err := editor.SaveCopyAtomic(curPath, dstPath, rotated)
-						if err != nil {
-							a.pushToastError(tr.ToastSaveFailed + err.Error())
-							return
-						}
-						a.pushToast(fmt.Sprintf(tr.ToastLosslessRotFmt, filepath.Base(savedPath)))
-						return
-					}
-				}
-			}
-
-			var src image.Image
-			var err error
-			if animFrame != nil {
-				src = animFrame
-			} else {
-				src, _, err = decoder.DecodeSourcePage(context.Background(), curPath, pageIdx)
-				if err != nil {
-					a.pushToastError(tr.ToastSaveFailed + err.Error())
-					return
-				}
-			}
-			rendered := editor.RenderOutput(src, recipe, rot90, anns)
-			data, err := editor.EncodeWithOptions(rendered, filepath.Ext(dstPath), editor.ExportOptions{
-				Quality:          jpegQ,
-				PreserveMetadata: !stripEXIF,
-				StripEXIF:        stripEXIF,
-				StripThumbnail:   visualEdited,
-				SourcePath:       curPath,
-			})
-			if err != nil {
-				a.pushToastError(tr.ToastSaveFailed + err.Error())
-				return
-			}
-			savedPath, err := editor.SaveCopyAtomic(curPath, dstPath, data)
-			if err != nil {
-				a.pushToastError(tr.ToastSaveFailed + err.Error())
-				return
-			}
-			a.pushToast(fmt.Sprintf(tr.ToastSavedCopyFmt, filepath.Base(savedPath)))
-		}()
-	})
-}
-
-func (a *AppUI) saveOverwriteCurrent(c *myui.Context) {
-	if ok, reason := a.canOverwriteCurrent(); !ok {
-		if reason != "" {
-			if c != nil {
-				c.Toast(reason)
-			} else {
-				a.pushToast(reason)
-			}
-		}
-		a.saveEditedCopy(c)
-		return
-	}
-	a.saveOverwriteCurrentWithOpts(c, nil, !a.State.Settings.PreserveMetadata)
-}
-
-func (a *AppUI) saveOverwriteCurrentWithOpts(c *myui.Context, onDone func(), stripEXIF bool) {
-	a.commitPendingCropIfActive()
-	curPath := a.State.Playlist.Current()
-	if curPath == "" {
-		if onDone != nil {
-			onDone()
-		}
-		return
-	}
-	tr := a.tr()
-	if ok, reason := a.canOverwriteCurrent(); !ok {
-		if reason != "" {
-			if c != nil {
-				c.Toast(reason)
-			} else {
-				a.pushToast(reason)
-			}
-		}
-		a.pendingSwitchAction = onDone
-		a.saveAsCopyAndFinish(c)
-		return
-	}
-	release, ok := a.beginSaveJob(curPath)
-	if !ok {
-		if c != nil {
-			c.Toast(tr.SaveInProgressToast)
-		} else {
-			a.pushToast(tr.SaveInProgressToast)
-		}
-		return
-	}
-
-	ext := filepath.Ext(curPath)
-	savedSnap := a.currentEditSnapshot()
-	recipe := a.Recipe
-	rot90 := a.editRotation90
-	anns := a.Annotations.Clone().Items
-	jpegQ := a.State.Settings.JPEGQuality
-	visualEdited := recipe.HasColorEdits() || recipe.HasGeometryEdits() || recipe.HasResizeEdits() || len(anns) > 0
-	animFrame := a.captureCurrentAnimFrame()
-	pageIdx := a.currentPageIndex()
-
-	if c != nil {
-		c.Toast(tr.ToastSavingCopy)
-	} else {
-		a.pushToast(tr.ToastSavingCopy)
-	}
-	go func() {
-		defer release()
-		var data []byte
-		var lossless bool
-		extLow := strings.ToLower(ext)
-		if !stripEXIF && animFrame == nil && pageIdx == 0 && (extLow == ".jpg" || extLow == ".jpeg") && recipe.CanLosslessRotateFlip(rot90, len(anns)) {
-			if rawSrc, rerr := os.ReadFile(curPath); rerr == nil {
-				if rotated, ok := editor.TryLosslessJPEGRotate(rawSrc, rot90, recipe.FlipH, recipe.FlipV); ok {
-					data = rotated
-					lossless = true
-				}
-			}
-		}
-		if data == nil {
-			var src image.Image
-			var err error
-			if animFrame != nil {
-				src = animFrame
-			} else {
-				src, _, err = decoder.DecodeSourcePage(context.Background(), curPath, pageIdx)
-				if err != nil {
-					a.pushToastError(tr.ToastSaveFailed + err.Error())
-					return
-				}
-			}
-			if _, hdr := src.(*radiance.Image); hdr && !strings.EqualFold(ext, ".png") {
-				a.pushToastError(tr.SaveNoOverwriteHDR)
-				return
-			}
-			rendered := editor.RenderOutput(src, recipe, rot90, anns)
-			data, err = editor.EncodeWithOptions(rendered, ext, editor.ExportOptions{
-				Quality:          jpegQ,
-				PreserveMetadata: !stripEXIF,
-				StripEXIF:        stripEXIF,
-				StripThumbnail:   visualEdited,
-				SourcePath:       curPath,
-			})
-			if err != nil {
-				a.pushToastError(tr.ToastSaveFailed + err.Error())
-				return
-			}
-		}
-		if a.State.Watcher != nil {
-			a.State.Watcher.SuppressPath(curPath, 2*time.Second)
-		}
-		if err := editor.SaveOverwriteAtomic(curPath, data); err != nil {
-			a.pushToastError(tr.ToastSaveFailed + err.Error())
-			return
-		}
-		finish := func() {
-			a.metaStore.Invalidate(curPath)
-			a.thumbStore.Invalidate(curPath)
-			a.invalidateThumbAlpha(curPath)
-			if platform.EqualPath(a.stage.ambientPath, curPath) {
-				a.stage.ambientPath = ""
-				a.stage.ambientBmp = nil
-				a.stage.prevAmbientBmp = nil
-				a.stage.ambientFadeStart = time.Time{}
-			}
-			a.histCache.valid = false
-			a.annotateUI.clearMosaicCache()
-			if platform.EqualPath(a.State.Playlist.Current(), curPath) {
-				// Protect any newer edits the user made while the async export was running!
-				if !a.hasPendingCrop() && a.snapshotsEqual(savedSnap, a.currentEditSnapshot()) {
-					a.deleteSessionEdit(curPath)
-					a.resetLiveEditState()
-					if a.isEditingMode() {
-						a.State.ExitQuickEdit()
-					}
-					if onDone != nil {
-						a.State.Cache.Invalidate(curPath)
-						if a.HasAnyUnsavedEdits() {
-							a.continueNextUnsavedAfterSave(onDone)
-						} else {
-							onDone()
-						}
-					} else {
-						a.State.ReloadCurrentFile()
-					}
-				} else if onDone != nil {
-					a.continueNextUnsavedAfterSave(onDone)
-				}
-			} else {
-				_, sess, hasSess := a.findSessionEdit(curPath)
-				unchanged := !hasSess || a.snapshotsEqual(savedSnap, editSnapshot{
-					recipe:      sess.recipe,
-					rotation90:  sess.rotation90,
-					annotations: sess.annotations,
-				})
-				if unchanged {
-					a.deleteSessionEdit(curPath)
-					a.State.Cache.Invalidate(curPath)
-				}
-				if onDone != nil {
-					if a.HasAnyUnsavedEdits() {
-						a.continueNextUnsavedAfterSave(onDone)
-					} else {
-						onDone()
-					}
-				}
-			}
-		}
-		if a.State.Host != nil {
-			a.State.Host.Update(finish)
-		} else {
-			finish()
-		}
-		if lossless {
-			a.pushToast(fmt.Sprintf(tr.ToastLosslessRotFmt, filepath.Base(curPath)))
-		} else {
-			a.pushToast(fmt.Sprintf(tr.ToastSavedOrigFmt, filepath.Base(curPath)))
-		}
 	}()
 }
 
@@ -2578,57 +2171,6 @@ func selectGraderInput(
 		}
 	}
 	return sel
-}
-
-func (a *AppUI) findSessionEdit(path string) (string, *imageSession, bool) {
-	if path == "" || len(a.sessionEdits) == 0 {
-		return "", nil, false
-	}
-	if sess, ok := a.sessionEdits[path]; ok {
-		return path, sess, true
-	}
-	for k, sess := range a.sessionEdits {
-		if platform.EqualPath(k, path) {
-			return k, sess, true
-		}
-	}
-	return "", nil, false
-}
-
-func (a *AppUI) deleteSessionEdit(path string) {
-	if path == "" || len(a.sessionEdits) == 0 {
-		return
-	}
-	delete(a.sessionEdits, path)
-	for k := range a.sessionEdits {
-		if platform.EqualPath(k, path) {
-			delete(a.sessionEdits, k)
-		}
-	}
-}
-
-func (a *AppUI) pruneStaleSessionEdits() {
-	if len(a.sessionEdits) == 0 || a.State == nil || a.State.Playlist == nil {
-		return
-	}
-	files := a.State.Playlist.Files()
-	if len(files) == 0 {
-		clear(a.sessionEdits)
-		return
-	}
-	remaining := make(map[string]string, len(a.sessionEdits))
-	for p := range a.sessionEdits {
-		remaining[platform.PathKey(p)] = p
-	}
-	for _, f := range files {
-		if len(remaining) == 0 {
-			return
-		}
-		delete(remaining, platform.PathKey(f))
-	}
-	for _, staleKey := range remaining {
-		delete(a.sessionEdits, staleKey)
-	}
 }
 
 func (a *AppUI) resetLiveEditState() {

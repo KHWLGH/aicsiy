@@ -27,7 +27,7 @@ import (
 // TestRenameWhileEditingPreservesEditsAndUndo verifies Item 2:
 // renaming the actively edited image preserves live Recipe, orientation, Annotations, and Undo history.
 func TestRenameWhileEditingPreservesEditsAndUndo(t *testing.T) {
-	st, uiApp, tt, p1, p2 := newRaceTestHarness(t)
+	st, uiApp, tt, _, _ := newRaceTestHarness(t)
 	st.SetEditTab(app.EditTabAdjust)
 	tt.Frame()
 
@@ -79,30 +79,12 @@ func TestRenameWhileEditingPreservesEditsAndUndo(t *testing.T) {
 		t.Fatalf("rename wiped undo stack: got %d, want %d", len(uiApp.editUndo), undoBefore)
 	}
 
-	// Switch away to p2 and back to newPath -> edits must still persist under the renamed path
-	st.NextImage()
-	tt.Frame()
-	if st.Playlist.Current() != p2 {
-		t.Fatalf("expected p2, got %s", st.Playlist.Current())
-	}
-	st.PrevImage()
-	tt.Frame()
-	if st.Playlist.Current() != newPath {
-		t.Fatalf("expected %s, got %s", newPath, st.Playlist.Current())
-	}
-	if math.Abs(uiApp.Recipe.Exposure-1.25) > 1e-6 || len(uiApp.Annotations.Items) != 1 || uiApp.editRotation90 != 90 || !uiApp.Recipe.FlipH {
-		t.Fatalf("renamed session edits did not round-trip across image switch: exp=%v rot=%d flipH=%v anns=%d",
-			uiApp.Recipe.Exposure, uiApp.editRotation90, uiApp.Recipe.FlipH, len(uiApp.Annotations.Items))
-	}
-	if _, _, staleOld := uiApp.findSessionEdit(p1); staleOld {
-		t.Fatal("old pre-rename path leaked in sessionEdits")
+	if st.NextImage() || st.Playlist.Current() != newPath || !uiApp.hasUnsavedEdits() {
+		t.Fatal("renamed image must remain active while editing")
 	}
 }
 
-// TestDeleteEditedImageDoesNotResurrectZombieSessionEdits verifies Item 3:
-// trashing/permanently deleting an edited image never resurrects a zombie sessionEdits entry,
-// and externally deleted paths are pruned so unsaved-changes modals never trap the user.
-func TestDeleteEditedImageDoesNotResurrectZombieSessionEdits(t *testing.T) {
+func TestDeletedImageDoesNotLeaveUnsavedEdits(t *testing.T) {
 	dir := t.TempDir()
 	p1 := filepath.Join(dir, "01.png")
 	p2 := filepath.Join(dir, "02.png")
@@ -122,11 +104,10 @@ func TestDeleteEditedImageDoesNotResurrectZombieSessionEdits(t *testing.T) {
 	waitReady(t, st)
 	tt.Frame()
 
-	// Edit p1, then Trash p1 -> must NOT resurrect sessionEdits[p1]
 	st.SetEditTab(app.EditTabAdjust)
 	uiApp.Recipe.Exposure = 0.8
 	tt.Frame()
-	if !uiApp.HasAnyUnsavedEdits() {
+	if !uiApp.hasUnsavedEdits() {
 		t.Fatal("expected dirty edits on p1")
 	}
 	uiApp.trashImagePath(nil, st.Playlist.Current())
@@ -135,14 +116,9 @@ func TestDeleteEditedImageDoesNotResurrectZombieSessionEdits(t *testing.T) {
 	if st.Playlist.Current() != p2 {
 		t.Fatalf("expected playlist to advance to p2, got %s", st.Playlist.Current())
 	}
-	if uiApp.HasAnyUnsavedEdits() || uiApp.UnsavedImageCount() != 0 {
-		t.Fatalf("trashing edited p1 resurrected zombie sessionEdits: count=%d map=%v", uiApp.UnsavedImageCount(), uiApp.sessionEdits)
+	if uiApp.hasUnsavedEdits() || !uiApp.RequestWindowClose(nil) {
+		t.Fatal("deleted image still has unsaved edits")
 	}
-	if !uiApp.RequestWindowClose(func() {}) {
-		t.Fatal("RequestWindowClose trapped by zombie sessionEdits after Trash")
-	}
-
-	// Edit p2, then Permanently Delete p2 -> must NOT resurrect sessionEdits[p2]
 	uiApp.Recipe.Contrast = 25
 	tt.Frame()
 	uiApp.permDeleteImagePath(nil, st.Playlist.Current())
@@ -150,18 +126,8 @@ func TestDeleteEditedImageDoesNotResurrectZombieSessionEdits(t *testing.T) {
 	if st.Playlist.Current() != p3 {
 		t.Fatalf("expected playlist to advance to p3, got %s", st.Playlist.Current())
 	}
-	if uiApp.HasAnyUnsavedEdits() || uiApp.UnsavedImageCount() != 0 {
-		t.Fatalf("perm-deleting edited p2 resurrected zombie sessionEdits: count=%d", uiApp.UnsavedImageCount())
-	}
-
-	// Simulate an externally deleted file still lingering in sessionEdits -> must be pruned cleanly
-	ghost := filepath.Join(dir, "externally_deleted.png")
-	uiApp.sessionEdits[ghost] = &imageSession{recipe: editor.Recipe{Exposure: 1.0}}
-	if uiApp.HasAnyUnsavedEdits() || uiApp.UnsavedImageCount() != 0 {
-		t.Fatalf("expected stale externally-deleted sessionEdit to be pruned, count=%d", uiApp.UnsavedImageCount())
-	}
-	if uiApp.JumpToNextUnsaved() {
-		t.Fatal("JumpToNextUnsaved should return false after pruning stale entries")
+	if uiApp.hasUnsavedEdits() {
+		t.Fatal("permanent deletion left stale edits")
 	}
 }
 
@@ -326,7 +292,8 @@ func TestAsyncSaveOverwriteAndSaveAsPreservePostSaveEdits(t *testing.T) {
 	host.mu.Unlock()
 
 	onDoneFired := false
-	uiApp.saveOverwriteCurrentWithOpts(nil, func() { onDoneFired = true }, false)
+	uiApp.pendingSwitchAction = func() { onDoneFired = true }
+	uiApp.saveOverwriteAndFinish(nil)
 	if !uiApp.WaitForPendingSaves(5 * time.Second) {
 		t.Fatal("timed out waiting for async overwrite goroutine")
 	}
@@ -347,8 +314,9 @@ func TestAsyncSaveOverwriteAndSaveAsPreservePostSaveEdits(t *testing.T) {
 		t.Fatalf("async overwrite wiped newer post-save annotation: got %d", len(uiApp.Annotations.Items))
 	}
 	if onDoneFired {
-		t.Fatal("onDone fired prematurely despite newer unsaved post-save edits")
+		t.Fatal("onDone fired despite newer unsaved edits")
 	}
+	waitReady(t, st)
 
 	// 2. Async Save As while user makes newer edits before finish() runs
 	uiApp.clearSavePrompt()
@@ -377,36 +345,6 @@ func TestAsyncSaveOverwriteAndSaveAsPreservePostSaveEdits(t *testing.T) {
 		t.Fatal("expected newer edits to remain marked unsaved after Save As")
 	}
 
-	// 3. Async Overwrite when user makes newer edit and switches away to p2 before finish() runs
-	st.SetEditTab(app.EditTabAdjust)
-	uiApp.Recipe.Exposure = 0.4
-	host.mu.Lock()
-	host.holdSave = true
-	host.mu.Unlock()
-	uiApp.saveOverwriteCurrentWithOpts(nil, nil, false)
-	if !uiApp.WaitForPendingSaves(5 * time.Second) {
-		t.Fatal("timed out waiting for switched-away overwrite goroutine")
-	}
-	// Make newer edit on p1 and switch to p2 -> flushes Exposure=1.9 into sessionEdits[p1]
-	uiApp.Recipe.Exposure = 1.9
-	st.NextImage()
-	tt.Frame()
-	if st.Playlist.Current() != p2 {
-		t.Fatalf("expected p2, got %s", st.Playlist.Current())
-	}
-	host.mu.Lock()
-	host.holdSave = false
-	host.mu.Unlock()
-	host.drainUpdates()
-
-	_, sess, hasSess := uiApp.findSessionEdit(p1)
-	if !hasSess || math.Abs(sess.recipe.Exposure-1.9) > 1e-6 {
-		t.Fatalf("async overwrite deleted newer switched-away sessionEdits[p1]: hasSess=%v sess=%+v", hasSess, sess)
-	}
-	st.PrevImage()
-	tt.Frame()
-
-	// 4. Async Save As when user makes NO further edits -> clears edits cleanly
 	host.saveDst = filepath.Join(dir, "photo1_copy2.png")
 	uiApp.saveAsCopyAndFinish(nil)
 	if !uiApp.WaitForPendingSaves(5 * time.Second) {

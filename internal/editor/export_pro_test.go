@@ -160,7 +160,6 @@ func makeMinimalTIFF(orient uint16, includeOrient bool) []byte {
 		binary.LittleEndian.PutUint16(buf[pos+2:pos+4], 3)
 		binary.LittleEndian.PutUint32(buf[pos+4:pos+8], 1)
 		binary.LittleEndian.PutUint16(buf[pos+8:pos+10], orient)
-		pos += 12
 	}
 	copy(buf[makeOffset:], []byte("Cam\x00"))
 	return buf

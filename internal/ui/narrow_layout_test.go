@@ -44,9 +44,9 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 				tr := uiApp.tr()
 				var photo myui.Rect
 				drawPhoto := uiApp.drawImageHook
-				uiApp.drawImageHook = func(p *myui.Painter, canvas, dst myui.Rect, asset *decoder.Asset) {
+				uiApp.drawImageHook = func(p *myui.Painter, dst myui.Rect, asset *decoder.Asset) {
 					photo = dst
-					drawPhoto(p, canvas, dst, asset)
+					drawPhoto(p, dst, asset)
 				}
 				tt := myui.NewTester(uiApp.View, size.w, size.h)
 				settle := func() {
@@ -165,7 +165,7 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 					return find(tr.Undo)
 				}
 				undo := checkEditTop()
-				assertNarrowDistinct(t, stage, find(uiApp.tipSC(tr.PrevImageTip, app.ShortcutPrevImage)), find(tr.PasteRecipeBtn))
+				assertNarrowDistinct(t, stage, find(tr.AutoEnhanceBtn), find(tr.PasteRecipeBtn))
 				dump("adjust")
 				click(tr.CompareTool)
 				if !uiApp.Recipe.SplitCompare {

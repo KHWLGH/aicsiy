@@ -151,45 +151,32 @@ func TestModalMutualExclusion(t *testing.T) {
 		t.Fatal("setPaletteOpen(true) failed to dismiss Settings/Gallery")
 	}
 
-	uiApp.openGallery()
+	uiApp.ToggleGallery()
 	if !st.GalleryOpen || st.SettingsOpen || st.PaletteOpen {
 		t.Fatal("openGallery() failed to dismiss Settings/Palette")
 	}
 }
 
-func TestSessionEditsRestoreRespectsActiveCropTab(t *testing.T) {
-	st, uiApp, tt, p1, p2 := newRaceTestHarness(t)
-	st.SetEditTab(app.EditTabAdjust)
-	tt.Frame()
-
-	// Modify p1 with SplitCompare enabled, then switch to p2 and enter Crop tab
-	uiApp.Recipe.Exposure = 0.5
-	uiApp.Recipe.SplitCompare = true
-	st.NextImage()
-	tt.Frame()
-	if st.Playlist.Current() != p2 {
-		t.Fatalf("expected p2, got %s", st.Playlist.Current())
-	}
-	st.SetEditTab(app.EditTabCrop)
-	tt.Frame()
-
-	// Navigate back to p1 while actively in Crop tab: CropActive must stay true and SplitCompare must be cleared
-	st.PrevImage()
-	tt.Frame()
-	if st.Playlist.Current() != p1 {
-		t.Fatalf("expected p1, got %s", st.Playlist.Current())
-	}
-	if !st.CropActive {
-		t.Fatal("restoring sessionEdits with SplitCompare unexpectedly exited Crop tab")
-	}
-	if uiApp.Recipe.SplitCompare {
-		t.Fatal("SplitCompare must be cleared when restoring sessionEdits inside active Crop tab")
+func TestQuickEditKeepsActiveImageAcrossTabs(t *testing.T) {
+	st, uiApp, tt, first, _ := newRaceTestHarness(t)
+	for _, tab := range []app.EditTab{app.EditTabAdjust, app.EditTabCrop, app.EditTabAnnotate} {
+		st.SetEditTab(tab)
+		tt.Frame()
+		if st.NextImage() || st.PrevImage() || st.LastImage() || st.FirstImage() || st.JumpTo(1) || st.Playlist.Current() != first {
+			t.Fatalf("navigation changed image on tab %v", tab)
+		}
+		if tab == app.EditTabAdjust {
+			uiApp.Recipe.SplitCompare = true
+			uiApp.Recipe.Exposure = 0.5
+		} else if uiApp.Recipe.SplitCompare || uiApp.Recipe.Exposure != 0.5 {
+			t.Fatal("changing tabs should clear comparison and keep edits")
+		}
 	}
 }
 
 func TestGalleryStaysOpenUnderConfirmDeleteEscape(t *testing.T) {
 	st, uiApp, tt, _, _ := newRaceTestHarness(t)
-	uiApp.openGallery()
+	uiApp.ToggleGallery()
 	tt.Frame()
 	if !st.GalleryOpen {
 		t.Fatal("expected GalleryOpen")

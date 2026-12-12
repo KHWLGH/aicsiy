@@ -21,7 +21,7 @@ func CrashLogDir() string {
 // runtime crashes on ANY goroutine (decoders, WIC, UI, export) are persisted to disk even under
 // -H=windowsgui. Promotes any non-empty leftover crash file from a previous crashed run and returns
 // a cleanup function that removes the empty runtime log on clean exit.
-func InstallCrashOutput(version string) func() {
+func InstallCrashOutput() func() {
 	dir := CrashLogDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return func() {}
@@ -39,7 +39,6 @@ func InstallCrashOutput(version string) func() {
 		_ = os.Remove(tmpPath)
 		return func() {}
 	}
-	_ = version
 	return func() {
 		_ = debug.SetCrashOutput(nil, debug.CrashOptions{})
 		info, statErr := f.Stat()

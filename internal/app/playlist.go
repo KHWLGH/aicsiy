@@ -339,15 +339,28 @@ func (p *Playlist) OpenArchive(archivePath, password string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sess, err := archive.Open(context.Background(), abs, password, IsSupportedExt)
+	sess, err := p.prepareArchive(context.Background(), abs, password)
 	if err != nil {
 		return "", err
+	}
+	archive.DefaultManager.Activate(sess)
+	return p.Current(), nil
+}
+
+func (p *Playlist) prepareArchive(ctx context.Context, abs, password string) (*archive.Session, error) {
+	sess, err := archive.DefaultManager.Prepare(ctx, abs, password, IsSupportedExt)
+	if err != nil {
+		return nil, err
 	}
 	entries := sess.Entries()
 
 	items := make([]fileSortEntry, 0, len(entries))
 	meta := make(map[string]fileMeta, len(entries))
 	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			_ = sess.Close()
+			return nil, err
+		}
 		vp := archive.JoinVirtualPath(sess.ArchivePath, e.Path)
 		base := archive.DisplayName(vp)
 		modUnix := int64(0)
@@ -379,7 +392,7 @@ func (p *Playlist) OpenArchive(archivePath, password string) (string, error) {
 	p.index = 0
 	p.explicitList = false
 	p.gen++
-	return p.files[0], nil
+	return sess, nil
 }
 
 // Open loads either a single image file (scanning its parent directory), an archive container, or a directory.

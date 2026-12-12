@@ -18,6 +18,8 @@
 
 Select an archive with **Open Image**, drop one archive onto the window, or run `aicsiy.exe "D:\Photos\Album.cbz"`. Look for **Archive** in the title bar and use the arrow keys or filmstrip to turn pages. Press `Esc` to cancel a password prompt. Archive entries are read-only. Use **Save As** to keep edits outside the archive. Rename, delete and overwrite are available for ordinary files.
 
+Archive contents load in the background. Press `Esc` to cancel. If loading fails, you can keep browsing the previous images. Press `F5` to refresh the list and stay on the current entry if it still exists. Copy Path copies the archive path. Printing creates a temporary PNG. To use another application, save a copy outside the archive first.
+
 ![Browsing four photos inside a CBZ file](screenshots/en/archive.webp)
 
 - The built-in ZIP and CBZ reader handles unencrypted Store and Deflate entries.
@@ -114,8 +116,9 @@ Morphs in place (`E`) into a unified **Adjust**, **Crop (`C`)**, and **Annotate 
   <sub><strong>Gallery Grid (<code>G</code>) &amp; Safe Saving (<code>Ctrl+S</code>)</strong> — Instant filter, Explorer-exact Pinyin sort, and 120-item/page thumbnails across all 28 sample families.</sub>
 </p>
 
-- **Full-Window Light Table Gallery (`G`)**: Instant filename filter in the top bar, Explorer-exact `StrCmpLogicalW` sorting (`Name`, `Date Modified`, `File Size`, `File Type`), `120 items/page` pagination, and session-edit dots.
-- **3-Band Safe Save Dialog (`Ctrl+S`)**: Fluent 2 acrylic confirmation dialog promoting **Save As...** as the solid primary CTA above **Save to This Image**; blocks destructive in-place overwrite on read-only formats, animations, multi-page containers, HDR, and clipboard temp files; offers per-save EXIF/GPS privacy stripping plus graceful exit waiting (`WaitForPendingSaves`).
+- **One image at a time.** Adjust, Crop and Annotate keep the current image and page selected. Press `E` to finish editing, then use the arrow keys in View. To reuse a grade, copy the recipe with `Ctrl+Shift+C`, switch images, enter Quick Edit and paste with `Ctrl+Shift+V`.
+- **Gallery and navigation.** Gallery (`G`) supports filename filtering, sorting and 120 images per page. If you have unsaved changes, opening Gallery, choosing another image from the command palette, replacing the current image or closing the window lets you save, discard or cancel. Cancel keeps your edits.
+- **Safe saving.** In Quick Edit, press `Ctrl+S` to save a copy or overwrite the current file when supported. You can strip EXIF/GPS metadata. Wait for the image to finish loading before saving. For animations and multi-page files, Save As exports the current frame or page. Editing pauses during a save. If the write fails, you can retry.
 - **Windows Explorer Workflow**: Native **OLE drag-out** with thumbnail preview, `F2` rename, Recycle Bin / Permanent Delete confirmation, clipboard paste (`Ctrl+V`), Shell Print (`Ctrl+P`), and OneDrive cloud safety.
 
 ### 6-Pane Settings Center

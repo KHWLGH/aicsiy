@@ -654,6 +654,22 @@ func (rc *RingCache) ReplaceAsset(path string, asset *decoder.Asset) {
 	}
 }
 
+func (rc *RingCache) RenameReady(oldPath, newPath string) {
+	oldKey, newKey := cachePathKey(oldPath), cachePathKey(newPath)
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	entry := rc.entries[oldKey]
+	if entry == nil || entry.State != StateReady || entry.Asset == nil {
+		return
+	}
+	if oldKey != newKey && rc.entries[newKey] != nil {
+		return
+	}
+	delete(rc.entries, oldKey)
+	entry.Asset.Path = newPath
+	rc.entries[newKey] = &Entry{Path: newPath, key: newKey, State: StateReady, Asset: entry.Asset}
+}
+
 // Invalidate removes a single path from the cache so the next SyncWindow re-decodes it from disk.
 func (rc *RingCache) Invalidate(path string) {
 	if path == "" {

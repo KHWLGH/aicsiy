@@ -36,16 +36,6 @@ func saveTestPNG(t *testing.T, dir, name string, tt *myui.Tester) {
 	}
 }
 
-func pixelRGBADiff(a, b color.NRGBA) int {
-	abs := func(x int) int {
-		if x < 0 {
-			return -x
-		}
-		return x
-	}
-	return max(max(abs(int(a.R)-int(b.R)), abs(int(a.G)-int(b.G))), abs(int(a.B)-int(b.B)))
-}
-
 // TestSeamlessSidebarAndGroupedInspectorLayout verifies that the full-height right sidebar
 // extends seamlessly to the top/right/bottom window edges, lets ambient color breathe softly
 // across the 1px hairline separator, aligns InspectorTitle cleanly beside win-ctrl-pill without
@@ -77,12 +67,11 @@ func TestSeamlessSidebarAndGroupedInspectorLayout(t *testing.T) {
 
 	tr := uiApp.tr()
 	histHdr, okHist := tt.Find(tr.HistogramHeading)
-	minBtn, okMin := tt.Find(tr.WinMinimize)
+	_, okMin := tt.Find(tr.WinMinimize)
 	closeBtn, okClose := tt.Find(tr.WinClose)
 	if !okHist || !okMin || !okClose {
 		t.Fatalf("missing inspector elements: hist=%v min=%v close=%v", okHist, okMin, okClose)
 	}
-	_ = minBtn
 
 	// 1. Right Inspector pane starts cleanly below the unified 44px top bar (zero overlap with window controls).
 	if histHdr.Y < topBarHeight || histHdr.Y > 74 {
@@ -143,7 +132,7 @@ func TestWindowControlsSeamlessSidebarDissolve(t *testing.T) {
 	tt.SetDark(true)
 	tr := uiApp.tr()
 
-	captureCtrl := func() (minR, maxR, clsR myui.Rect, img *image.RGBA) {
+	captureCtrl := func() (minR, maxR, clsR myui.Rect) {
 		tt.Frame()
 		tt.Advance(260 * time.Millisecond)
 		tt.Frame()
@@ -154,20 +143,20 @@ func TestWindowControlsSeamlessSidebarDissolve(t *testing.T) {
 		if !ok1 || !ok2 || !ok3 {
 			t.Fatalf("missing window controls: min=%v max=%v close=%v", ok1, ok2, ok3)
 		}
-		return minR, maxR, clsR, tt.Image()
+		return minR, maxR, clsR
 	}
 
 	// State A: Sidebar closed at Fit -> unboxed unified top bar (zero gratuitous glass rim over empty darkroom)
 	st.SidebarOpen = false
-	minClosed, maxClosed, clsClosed, imgClosed := captureCtrl()
+	minClosed, maxClosed, clsClosed := captureCtrl()
 
 	// State B: Inspector sidebar open -> remains unboxed cleanly inside sidebar header
 	st.SidebarOpen = true
-	minOpen, maxOpen, clsOpen, imgOpen := captureCtrl()
+	minOpen, maxOpen, clsOpen := captureCtrl()
 
 	// State C: Quick Edit open -> remains unboxed cleanly inside editor header
 	st.SetEditTab(app.EditTabAdjust)
-	minEdit, maxEdit, clsEdit, imgEdit := captureCtrl()
+	minEdit, maxEdit, clsEdit := captureCtrl()
 
 	// 1. Exact geometric invariance across all 3 states.
 	if minClosed != minOpen || maxClosed != maxOpen || clsClosed != clsOpen {
@@ -184,15 +173,12 @@ func TestWindowControlsSeamlessSidebarDissolve(t *testing.T) {
 	if maxClosed.Y < 0 || maxClosed.Y+maxClosed.H > topBarHeight {
 		t.Fatalf("expected flush Windows 11 window controls inside %.0fpx unified top bar, got %+v", topBarHeight, maxClosed)
 	}
-	_ = imgClosed
-	_ = imgOpen
-	_ = imgEdit
 
 	// Zoom in with sidebar closed -> win-ctrl-inline keeps exact position inside unified 44px top bar.
 	st.ExitQuickEdit()
 	st.SidebarOpen = false
 	st.Viewport.SetScaleContinuous(-1, -1, winW, winH, 900, 600, 3.0, false, st.ActiveInsets())
-	minZoom, maxZoom, clsZoom, _ := captureCtrl()
+	minZoom, maxZoom, clsZoom := captureCtrl()
 	if minZoom != minClosed || maxZoom != maxClosed || clsZoom != clsClosed {
 		t.Fatalf("window controls shifted while zoomed: fit=(%+v,%+v,%+v) zoom=(%+v,%+v,%+v)",
 			minClosed, maxClosed, clsClosed, minZoom, maxZoom, clsZoom)

@@ -73,7 +73,7 @@ func checkImageConfigBounds(data []byte) error {
 
 // Decode loads and decodes an image file at path into an Asset ready for GPU display.
 // It is safe to call from background goroutines.
-func Decode(ctx context.Context, path string) (*Asset, error) {
+func Decode(ctx context.Context, path string) (decoded *Asset, decodeErr error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -93,6 +93,11 @@ func Decode(ctx context.Context, path string) (*Asset, error) {
 		if statErr != nil {
 			return nil, statErr
 		}
+		defer func() {
+			if decoded != nil {
+				decoded.SourceModified = info.ModTime()
+			}
+		}()
 
 		// Fast-path Camera RAW files via seekable stream so 40-100MB sensor payloads are never read into RAM.
 		if isRAWCandidateExt(path) || info.Size() > 8*1024*1024 {

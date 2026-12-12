@@ -8,13 +8,12 @@ import (
 	"time"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/archive"
 	"aicsiy/internal/cache"
 	"aicsiy/internal/i18n"
 
 	myui "github.com/egoist/mygo/ui"
 )
-
-const inspectorGroupRadius = RadiusContainer
 
 var (
 	colorInspectorGroupFill      = myui.RGBA(255, 255, 255, 0.048)
@@ -28,15 +27,14 @@ var (
 
 // styleInspectorGroup renders a flat, borderless studio section container (zero nested card-inside-card boxes).
 // Adjacent sections separate cleanly via 1px full-width architectural hairlines.
-func (a *AppUI) styleInspectorGroup(elem myui.Element, radius float32) myui.Element {
+func (a *AppUI) styleInspectorGroup(elem myui.Element) {
 	if a.effectiveIncreaseContrast() {
 		elem.Radius(RadiusControl).Border(1, myui.RGBA(255, 255, 255, 0.16))
 	}
-	return elem
 }
 
 // styleInspectorActionBtn styles a quiet flat tonal action button inside a grouped inspector card.
-func (a *AppUI) styleInspectorActionBtn(elem myui.Element, radius float32, hovered bool) myui.Element {
+func (a *AppUI) styleInspectorActionBtn(elem myui.Element, radius float32, hovered bool) {
 	elem.Radius(radius).Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true})
 	if hovered {
 		elem.Background(colorInspectorActionHover)
@@ -46,7 +44,6 @@ func (a *AppUI) styleInspectorActionBtn(elem myui.Element, radius float32, hover
 	if a.effectiveIncreaseContrast() {
 		elem.Border(1, myui.RGBA(255, 255, 255, 0.24))
 	}
-	return elem
 }
 
 func inspectorInsetDivider(c *myui.Context, insetX float32) {
@@ -78,8 +75,8 @@ func (a *AppUI) buildDrawer(c *myui.Context, drawerW float32) {
 		a.buildAnnotateDrawerView(c, drawerW)
 		return
 	}
-	if st.Mode == app.ModeQuickEdit && a.buildQuickEditDrawer != nil {
-		a.buildQuickEditDrawer(c, drawerW)
+	if st.Mode == app.ModeQuickEdit {
+		a.buildQuickEditDrawerView(c, drawerW)
 		return
 	}
 	a.buildInspectDrawer(c, drawerW)
@@ -219,7 +216,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 
 					// Unified 3×2 grouped specs surface with subtle internal hairlines (zero double-bordered box noise)
 					specsCard := myui.Column(c.Key("insp-specs-grid")).FillWidth()
-					a.styleInspectorGroup(specsCard, inspectorGroupRadius)
+					a.styleInspectorGroup(specsCard)
 					specsCard.Children(func() {
 						// Row 1: Resolution + Megapixels
 						myui.Row(c).FillWidth().AlignItems(myui.Stretch).Children(func() {
@@ -240,7 +237,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 						// Row 2: Format + Color Space
 						myui.Row(c).FillWidth().AlignItems(myui.Stretch).Children(func() {
 							groupedSpecCell(c, cellPad, "meta-fmt", tr.SpecFormat, asset.FormatLabel, badge, fmtTip, func() {
-								name := filepath.Base(curPath)
+								name := archive.DisplayName(curPath)
 								c.WriteClipboard(name)
 								c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, name))
 							})
@@ -296,7 +293,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 					}
 
 					techCard := myui.Column(c.Key("insp-tech-card")).FillWidth().Padding(4, 0)
-					a.styleInspectorGroup(techCard, inspectorGroupRadius)
+					a.styleInspectorGroup(techCard)
 					techCard.Children(func() {
 						for i, pr := range techRows {
 							if i > 0 {
@@ -397,7 +394,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 								})
 							}
 							expCard := myui.Column(c.Key("insp-exif-grid")).FillWidth()
-							a.styleInspectorGroup(expCard, inspectorGroupRadius)
+							a.styleInspectorGroup(expCard)
 							expCard.Children(func() {
 								// 2-column grouped grid prevents `ISO 100` / `1/4000s` from ever truncating
 								if len(tiles) > 2 {
@@ -412,7 +409,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 
 						if len(gearRows) > 0 {
 							gearCard := myui.Column(c.Key("insp-gear-card")).FillWidth().Padding(4, 0)
-							a.styleInspectorGroup(gearCard, inspectorGroupRadius)
+							a.styleInspectorGroup(gearCard)
 							gearCard.Children(func() {
 								for i, pr := range gearRows {
 									if i > 0 {
@@ -430,10 +427,14 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 				myui.Column(c.Key("insp-file-sec")).FillWidth().Gap(7).Children(func() {
 					inspectorSectionHeading(c, tr.FileHeading)
 
-					name := filepath.Base(curPath)
-					dir := filepath.Dir(curPath)
+					name := archive.DisplayName(curPath)
+					physicalPath := archive.ContainerPath(curPath)
+					dir := filepath.Dir(physicalPath)
+					if physicalPath != curPath {
+						dir = physicalPath
+					}
 					fileCard := myui.Column(c.Key("insp-file-card")).FillWidth().Padding(10, 11).Gap(9)
-					a.styleInspectorGroup(fileCard, inspectorGroupRadius)
+					a.styleInspectorGroup(fileCard)
 					fileCard.Children(func() {
 						myui.Column(c).FillWidth().Gap(3).Children(func() {
 							myui.Text(c, name).FontSize(12).FontWeight(600).LineHeight(1.35).TextColor(ColorTextPrimary).FillWidth().MinWidth(0)
@@ -445,7 +446,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 								Grow(1).Height(29).Padding(0, 10).Gap(6).
 								AlignItems(myui.Center).Justify(myui.Center).
 								Cursor(myui.CursorPointer).
-								Tooltip(tr.CopyPathTip + curPath).
+								Tooltip(tr.CopyPathTip + physicalPath).
 								Label(tr.MenuCopyPath)
 							a.styleInspectorActionBtn(copyPathBtn, 7, copyPathBtn.Hovered())
 							copyPathBtn.Children(func() {
@@ -453,7 +454,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 								myui.Text(c, tr.MenuCopyPath).FontSize(11).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 							})
 							if copyPathBtn.Clicked() {
-								c.WriteClipboard(curPath)
+								c.WriteClipboard(physicalPath)
 								c.Toast(tr.ToastCopiedPath)
 							}
 

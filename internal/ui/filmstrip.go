@@ -1,11 +1,11 @@
 package ui
 
 import (
-	"path/filepath"
 	"strconv"
 	"time"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/archive"
 	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
 
@@ -118,7 +118,7 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32) bool {
 				idx := idx
 				p := st.Playlist.At(idx)
 				active := idx == curIdx
-				name := filepath.Base(p)
+				name := archive.DisplayName(p)
 
 				var bmp *myui.Bitmap
 				_, cachedAsset, _ := st.Cache.Get(p)

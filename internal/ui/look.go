@@ -22,7 +22,6 @@ const (
 // LookProfile captures platform-idiomatic desktop details while keeping a unified
 // cross-platform desktop frosted visual grammar across all operating systems.
 type LookProfile struct {
-	Look               PlatformLook
 	NativeWindowChrome bool // OS renders window buttons (macOS traffic lights / Linux CSD)
 	FontUI             string
 	FontMono           string
@@ -83,7 +82,6 @@ func CurrentLookProfile() LookProfile {
 	switch ActiveLook() {
 	case LookMacOS:
 		return LookProfile{
-			Look:               LookMacOS,
 			NativeWindowChrome: true,
 			FontUI:             FontUIMacOS,
 			FontMono:           FontMonoMacOS,
@@ -91,7 +89,6 @@ func CurrentLookProfile() LookProfile {
 		}
 	case LookLinux:
 		return LookProfile{
-			Look:               LookLinux,
 			NativeWindowChrome: false,
 			FontUI:             FontUILinux,
 			FontMono:           FontMonoLinux,
@@ -99,7 +96,6 @@ func CurrentLookProfile() LookProfile {
 		}
 	default:
 		return LookProfile{
-			Look:               LookWindows,
 			NativeWindowChrome: false,
 			FontUI:             FontUIWindows,
 			FontMono:           FontMonoWindows,

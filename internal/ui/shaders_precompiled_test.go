@@ -52,7 +52,7 @@ func TestPrecompiledUIShadersInitAndFallbacks(t *testing.T) {
 		})
 		uiApp.styleDockedChromeBar(myui.Box(c).Absolute().Left(8).Top(56).Size(160, 44), false, true)
 		uiApp.styleAcrylicDock(myui.Box(c).Absolute().Left(8).Top(128).Size(120, 32), RadiusContainer, false, false)
-		uiApp.buildStraightenDial(c, 900, true)
+		uiApp.buildStraightenDial(c, 900)
 	}, 400, 220)
 	img := tt.Image()
 	if img.Bounds().Dx() != 400 || img.Bounds().Dy() != 220 {

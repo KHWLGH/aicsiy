@@ -207,8 +207,8 @@ func (h *mygoHost) SaveFileDialog(defaultPath string, onPicked func(dstPath stri
 			ButtonLabel: btnLbl,
 			Filters:     filters,
 		})
-		if err != nil || dst == "" {
-			return
+		if err != nil {
+			dst = ""
 		}
 		if w != nil {
 			w.Update(func() {
@@ -282,10 +282,11 @@ func applyHostBackdrop(w *mygo.Window, mode app.WindowBackdrop) {
 	w.SetVibrancy(mygo.VibrancyNone)
 }
 
-func installMacOSMenuBar(state *app.State, host *mygoHost, dispatchPaths func([]string)) {
+func installMacOSMenuBar(viewer *appUI.AppUI, host *mygoHost, dispatchPaths func([]string)) {
 	if runtime.GOOS != "darwin" {
 		return
 	}
+	state := viewer.State
 	tr := state.Strings()
 	onUI := func(fn func()) {
 		if w := host.window(); w != nil {
@@ -360,9 +361,7 @@ func installMacOSMenuBar(state *app.State, host *mygoHost, dispatchPaths func([]
 					Label: tr.Edit,
 					Click: func(*mygo.MenuItem, *mygo.Window) {
 						onUI(func() {
-							if state.HasImage() {
-								state.ToggleQuickEdit()
-							}
+							viewer.ToggleQuickEdit()
 						})
 					},
 				},
@@ -381,7 +380,7 @@ func installMacOSMenuBar(state *app.State, host *mygoHost, dispatchPaths func([]
 					Click: func(*mygo.MenuItem, *mygo.Window) {
 						onUI(func() {
 							if state.Playlist.Len() > 1 {
-								state.GalleryOpen = !state.GalleryOpen
+								viewer.ToggleGallery()
 							}
 						})
 					},
@@ -500,8 +499,6 @@ func parseCLIImageArgs(args []string, workingDir string) (paths []string, action
 		}
 		if _, err := os.Stat(p); err == nil {
 			paths = append(paths, p)
-		} else if !endOfFlags && strings.HasPrefix(a, "-") {
-			continue
 		}
 	}
 	if len(paths) > 0 && action != "print" {
@@ -652,7 +649,7 @@ func configureWindowsJumpList(zh bool) {
 
 func main() {
 	// Capture unhandled crashes across ALL goroutines (not just main) cleanly under -H=windowsgui.
-	cleanupCrashLog := platform.InstallCrashOutput(app.Version)
+	cleanupCrashLog := platform.InstallCrashOutput()
 	go archive.CleanupStaleTempDirs()
 	defer archive.CloseAll()
 	defer func() {
@@ -696,7 +693,7 @@ func main() {
 		if p != "" && !app.IsTempClipboardPath(p) {
 			// Debounce Windows Shell SHAddToRecentDocs so rapid photo scrubbing never spams .lnk I/O.
 			recentMu.Lock()
-			recentPending = p
+			recentPending = archive.ContainerPath(p)
 			if recentTimer == nil {
 				recentTimer = time.AfterFunc(350*time.Millisecond, func() {
 					recentMu.Lock()
@@ -773,8 +770,7 @@ func main() {
 			if w := host.window(); w != nil {
 				w.Update(func() {
 					if reload && state.Settings.ColorManagement && state.HasImage() {
-						state.Cache.Clear()
-						state.ReloadCurrentFile()
+						state.ReloadColorManagedImages()
 					}
 				})
 			} else {
@@ -790,8 +786,7 @@ func main() {
 					if doReload || doRepaint {
 						w.Update(func() {
 							if doReload && state.Settings.ColorManagement && state.HasImage() {
-								state.Cache.Clear()
-								state.ReloadCurrentFile()
+								state.ReloadColorManagedImages()
 							}
 						})
 					}
@@ -894,10 +889,17 @@ func main() {
 	})
 	releaseBootstrap()
 
-	mygo.App.OnBeforeQuit(func(_ *mygo.QuitEvent) {
-		if rootUI != nil {
-			rootUI.WaitForPendingSaves(5 * time.Second)
+	mygo.App.OnBeforeQuit(func(event *mygo.QuitEvent) {
+		if !rootUI.WaitForPendingSaves(5*time.Second) && !event.SessionEnding {
+			event.PreventDefault()
+			return
 		}
+		if !event.SessionEnding && !rootUI.RequestWindowClose(mygo.App.Quit) {
+			event.PreventDefault()
+			host.Update(func() {})
+			return
+		}
+		state.CancelArchiveOpen()
 		appUI.PruneOldPrintTemps(30 * time.Minute)
 		if stopIPC != nil {
 			stopIPC()
@@ -916,7 +918,9 @@ func main() {
 	if len(cliPaths) > 0 {
 		// Start decoding the primary photo IMMEDIATELY (0.05ms) and scan sibling directory
 		// asynchronously so huge 10k-photo folders never delay window creation or first paint!
-		earlyOpened = state.OpenPathsFast(cliPaths)
+		if len(cliPaths) != 1 || !archive.IsArchiveExt(cliPaths[0]) {
+			earlyOpened = state.OpenPathsFast(cliPaths)
+		}
 		if !earlyOpened {
 			pendingMu.Lock()
 			pendingPaths = append(append([]string(nil), cliPaths...), pendingPaths...)
@@ -972,7 +976,7 @@ func main() {
 			winOpts.HideWindowButtons = false
 			winOpts.Vibrancy = mygo.VibrancyNone
 		}
-		installMacOSMenuBar(state, host, dispatchPaths)
+		installMacOSMenuBar(rootUI, host, dispatchPaths)
 		win := mygo.NewWindow(winOpts)
 		pendingMu.Lock()
 		host.setWindow(win)
@@ -993,8 +997,7 @@ func main() {
 		doReload := needDisplayICCReload.Swap(false)
 		doRepaint := needDisplayRepaint.Swap(false)
 		if doReload && state.Settings.ColorManagement && state.HasImage() {
-			state.Cache.Clear()
-			state.ReloadCurrentFile()
+			state.ReloadColorManagedImages()
 		} else if doRepaint {
 			win.Update(func() {})
 		}
@@ -1033,8 +1036,7 @@ func main() {
 				if needReload || nitsChanged {
 					win.Update(func() {
 						if needReload && state.Settings.ColorManagement && state.HasImage() {
-							state.Cache.Clear()
-							state.ReloadCurrentFile()
+							state.ReloadColorManagedImages()
 						}
 					})
 				}
@@ -1070,8 +1072,7 @@ func main() {
 					win.Update(func() {
 						state.Viewport.SyncDeviceScale(scale)
 						if changed && (prevActive || nowActive) && state.Settings.ColorManagement && state.HasImage() {
-							state.Cache.Clear()
-							state.ReloadCurrentFile()
+							state.ReloadColorManagedImages()
 						}
 					})
 				})

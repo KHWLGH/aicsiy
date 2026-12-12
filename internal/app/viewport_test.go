@@ -103,7 +103,7 @@ func TestZoomFromSmallToFitSnapsAndRecognizesFit(t *testing.T) {
 	insets := DefaultInspectInsets()
 	stageW, stageH := float32(1200), float32(800)
 	imgW, imgH := float32(2400), float32(1600)
-	cx, cy := vp.AnchorCenter(stageW, stageH, imgW, imgH, insets)
+	cx, cy := AnchorCenter(stageW, stageH, insets)
 	fit := vp.FitScale(stageW, stageH, imgW, imgH, insets)
 
 	// Start zoomed well below Fit (e.g. 55% of FitScale)

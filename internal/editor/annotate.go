@@ -719,7 +719,7 @@ func (s *AnnotationStack) ResetHard() {
 	s.future = nil
 }
 
-// Clone returns an independent deep copy of the stack for per-image session persistence.
+// Clone returns an independent deep copy of the stack.
 func (s *AnnotationStack) Clone() AnnotationStack {
 	return AnnotationStack{
 		Items: cloneAnnotations(s.Items),

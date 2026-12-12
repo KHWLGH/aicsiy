@@ -436,7 +436,7 @@ type Strings struct {
 	ToastCopiedImg     string
 	ToastPastedImg     string
 	ToastClipboardEmpty string
-	ToastSavingCopy    string
+	ArchiveOpening     string
 	ToastSavedCopyFmt  string
 	ToastSavedOrigFmt  string
 	ToastResetEdits    string
@@ -632,9 +632,9 @@ type Strings struct {
 	PageNextTip             string
 	SaveStripEXIFLabel      string
 	SaveStripEXIFHint       string
-	SavePromptMultiDescFmt  string
-	SaveJumpUnsavedBtn       string
-	DiscardAllBtn            string
+	SaveNotReady string
+	SaveSourceChanged string
+	SaveTimeout string
 	SaveNoOverwriteTemp      string
 	SaveNoOverwriteAnim      string
 	SaveNoOverwriteMultiPage string
@@ -1081,7 +1081,7 @@ var zhStrings = Strings{
 	ToastCopiedImg:      "已复制图片到剪贴板",
 	ToastPastedImg:      "已打开剪贴板图片",
 	ToastClipboardEmpty: "剪贴板中没有可用的图片或图像文件",
-	ToastSavingCopy:     "正在保存编辑副本...",
+	ArchiveOpening:      "正在读取压缩包目录，按 Esc 取消",
 	ToastSavedCopyFmt:   "已保存副本：%s",
 	ToastSavedOrigFmt:   "已安全覆盖原文件：%s",
 	ToastResetEdits:     "已重置全部快编调整",
@@ -1275,15 +1275,15 @@ var zhStrings = Strings{
 	PageNextTip:             "下一页 (.)",
 	SaveStripEXIFLabel:      "去除 EXIF / GPS 等隐私元数据",
 	SaveStripEXIFHint:       "仅对本次保存生效，不保存不会更改原图（仍保留 ICC 色彩配置）",
-	SavePromptMultiDescFmt:  "当前会话共有 %d 张未保存编辑的图片（含「%s」）。",
-	SaveJumpUnsavedBtn:       "切到下一张未保存图片",
-	DiscardAllBtn:            "全部放弃并继续",
+	SaveNotReady: "图片尚未加载完成，暂时无法保存",
+	SaveSourceChanged: "源文件已被其他程序修改。已停止保存，请重新加载图片后再编辑。",
+	SaveTimeout: "保存还未完成，已暂停退出。请稍后重试。",
 	SaveNoOverwriteTemp:      "剪贴板临时图像无原路径，请使用「另存为」导出",
 	SaveNoOverwriteAnim:      "动图无法原地覆盖（会丢失动画帧），请使用「另存为」导出当前帧",
 	SaveNoOverwriteMultiPage: "多页图像无法原地覆盖（会丢失其余页），请使用「另存为」导出当前页",
 	SaveNoOverwriteHDR:       "HDR 图像请使用「另存为」导出 16-bit PQ PNG 以保留高动态范围",
 	SaveNoOverwriteFmt:       "%s 格式为只读或不支持原地覆盖，请使用「另存为」导出副本",
-	SaveInProgressToast:      "该图片正在保存中，请稍候...",
+	SaveInProgressToast:      "正在保存图片，请稍候…",
 	ScGallery:                "切换缩略图网格",
 	ScSlideshow:             "开始 / 停止幻灯片",
 	ScRenameFile:            "重命名当前图片",
@@ -1723,7 +1723,7 @@ var enStrings = Strings{
 	ToastCopiedImg:      "Copied image to clipboard",
 	ToastPastedImg:      "Opened image from clipboard",
 	ToastClipboardEmpty: "No image or image file found on clipboard",
-	ToastSavingCopy:     "Saving copy...",
+	ArchiveOpening:      "Reading archive. Press Esc to cancel.",
 	ToastSavedCopyFmt:   "Saved copy: %s",
 	ToastSavedOrigFmt:   "Saved in place: %s",
 	ToastResetEdits:     "Reset all edits",
@@ -1917,15 +1917,15 @@ var enStrings = Strings{
 	PageNextTip:             "Next Page (.)",
 	SaveStripEXIFLabel:      "Strip EXIF / GPS privacy metadata",
 	SaveStripEXIFHint:       "Applies to this save only; original stays untouched (ICC kept)",
-	SavePromptMultiDescFmt:  "%d images have unsaved edits in this session (including \"%s\").",
-	SaveJumpUnsavedBtn:       "Jump to Next Unsaved",
-	DiscardAllBtn:            "Discard All & Continue",
+	SaveNotReady: "Wait for the image to load before saving.",
+	SaveSourceChanged: "The source file changed on disk. Saving stopped. Reload the image before editing again.",
+	SaveTimeout: "Still saving. Please try quitting again in a moment.",
 	SaveNoOverwriteTemp:      "Clipboard images have no source file — use Save As to export",
 	SaveNoOverwriteAnim:      "Animated images cannot be overwritten in place — use Save As for this frame",
 	SaveNoOverwriteMultiPage: "Multi-page images cannot be overwritten in place — use Save As for this page",
 	SaveNoOverwriteHDR:       "Use Save As to export HDR images as 16-bit PQ PNG without losing dynamic range",
 	SaveNoOverwriteFmt:       "%s cannot be overwritten in place — use Save As to export a copy",
-	SaveInProgressToast:      "Save already in progress for this image...",
+	SaveInProgressToast:      "Saving image. Please wait…",
 	ScGallery:                "Toggle Gallery Grid",
 	ScSlideshow:             "Start / Stop Slideshow",
 	ScRenameFile:            "Rename Current Image",

@@ -99,6 +99,10 @@ func (a *AppUI) requestTrashCurrent(c *myui.Context) {
 		}
 		return
 	}
+	if a.isEditingMode() {
+		a.guardUnsavedBeforeSwitch(func() { a.requestTrashCurrent(nil) })
+		return
+	}
 	a.confirmPermDelete = false
 	if a.State.Settings.ConfirmDelete {
 		a.confirmDeletePath = cur
@@ -121,7 +125,10 @@ func (a *AppUI) requestPermDeleteCurrent(c *myui.Context) {
 		}
 		return
 	}
-	// Permanent deletion always shows an explicit danger confirmation modal.
+	if a.isEditingMode() {
+		a.guardUnsavedBeforeSwitch(func() { a.requestPermDeleteCurrent(nil) })
+		return
+	}
 	a.confirmPermDelete = true
 	a.confirmDeletePath = cur
 	a.confirmDeleteOpen = true
@@ -252,7 +259,7 @@ func (a *AppUI) printCurrentImage(_ *myui.Context) {
 	_, asset, _ := a.State.CurrentAsset()
 	needsSDRConvert := asset != nil && (asset.IsHDR() || isWideGamutOrCMYKProfile(asset.ColorProfile))
 	nativePrint := ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp" || ext == ".tif" || ext == ".tiff"
-	if nativePrint && !needsSDRConvert && !a.hasUnsavedEdits() {
+	if nativePrint && !archive.IsVirtualPath(cur) && !needsSDRConvert && !a.hasUnsavedEdits() {
 		go func() {
 			if err := ex.PrintFile(cur); err != nil {
 				a.pushToastError(tr.ToastPrintFailed + err.Error())
@@ -331,22 +338,30 @@ func (a *AppUI) openCurrentWithDialog(c *myui.Context) {
 	if cur == "" || ex == nil {
 		return
 	}
+	if archive.IsVirtualPath(cur) {
+		a.pushToast(a.tr().ToastArchiveReadOnly)
+		return
+	}
 	if err := ex.ShowOpenWith(cur); err != nil {
 		a.toastError(c, a.tr().ToastOpenWithFail+err.Error())
 	}
 }
 
 func (a *AppUI) refreshFolderAndCurrent(c *myui.Context) {
+	if a.isEditingMode() {
+		a.guardUnsavedBeforeSwitch(func() { a.refreshFolderAndCurrent(nil) })
+		return
+	}
+	if a.State.Playlist.IsArchive() {
+		a.State.RefreshArchive(func() { a.pushToast(a.tr().ToastRefreshed) })
+		return
+	}
 	if a.State.Host != nil && a.shellExtras() != nil {
 		a.State.RefreshFolderAsync()
 	} else {
 		a.State.RefreshFolder()
 	}
 	if a.State.HasImage() {
-		cur := a.State.Playlist.Current()
-		a.metaStore.Invalidate(cur)
-		a.thumbStore.Invalidate(cur)
-		a.invalidateThumbAlpha(cur)
 		a.State.ReloadCurrentFile()
 	}
 	if c != nil {

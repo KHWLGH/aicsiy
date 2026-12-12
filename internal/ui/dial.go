@@ -65,7 +65,7 @@ func (a *AppUI) setActiveDialValue(raw float64) {
 // buildStraightenDial renders a borderless horizontal 3D cylindrical perspective tick wheel
 // (iOS Camera / physical knurled exposure drum viewed edge-on: ticks compress and fade smoothly
 // along sin(theta) toward both limbs with a precision top pointer and live readout).
-func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32, _ bool) {
+func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 	dMode := a.dial.mode
 	targetVal := a.activeDialValue()
 	wheelW := responsiveRulerWidth(stageW)

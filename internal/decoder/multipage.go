@@ -41,7 +41,11 @@ func (a *Asset) LoadPage(idx int) (*Asset, error) {
 	if idx < 0 || idx >= cnt {
 		return nil, fmt.Errorf("page index %d out of range [0..%d)", idx, cnt)
 	}
-	return fn(idx)
+	page, err := fn(idx)
+	if page != nil {
+		page.SourceModified = a.SourceModified
+	}
+	return page, err
 }
 
 // listTIFFIFDOffsets walks the IFD chain in a classic 32-bit TIFF file and returns every page's IFD offset.

@@ -167,12 +167,22 @@ func (m *Manager) snapshotRecentPasswords() []string {
 // falls back to NanaZipC/7z on encrypted zip or non-zip formats, and silently tries recent
 // in-memory passwords before returning ErrPasswordRequired.
 func (m *Manager) Open(ctx context.Context, archivePath, password string, filter func(string) bool) (*Session, error) {
+	session, err := m.Prepare(ctx, archivePath, password, filter)
+	if err != nil {
+		return nil, err
+	}
+	m.Activate(session)
+	return session, nil
+}
+
+func (m *Manager) Prepare(ctx context.Context, archivePath, password string, filter func(string) bool) (*Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	abs, err := filepath.Abs(archivePath)
 	if err != nil {
 		abs = filepath.Clean(archivePath)
 	}
-	key := normArchiveKey(abs)
-
 	m.mu.Lock()
 	customCLI := m.customCLIPath
 	quota := m.spillQuotaBytes
@@ -181,9 +191,11 @@ func (m *Manager) Open(ctx context.Context, archivePath, password string, filter
 	var backend Backend
 	// 1. Fast path: built-in pure Go archive/zip for unencrypted .zip / .cbz.
 	if IsZipExt(abs) && password == "" {
-		b, zerr := openZipBackend(abs, filter)
+		b, zerr := openZipBackend(ctx, abs, filter)
 		if zerr == nil {
 			backend = b
+		} else if ctx.Err() != nil {
+			return nil, ctx.Err()
 		} else if !errors.Is(zerr, errZipNeedsCLI) {
 			if _, ok := DetectCLI(customCLI); !ok {
 				return nil, zerr
@@ -201,6 +213,9 @@ func (m *Manager) Open(ctx context.Context, archivePath, password string, filter
 		if cerr != nil && password == "" && errors.Is(cerr, ErrPasswordRequired) {
 			// Silently try recent in-memory passwords before prompting the user.
 			for _, cand := range m.snapshotRecentPasswords() {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
 				if b2, err2 := openCLIBackend(ctx, cli, abs, cand, quota, filter); err2 == nil {
 					b = b2
 					cerr = nil
@@ -226,14 +241,21 @@ func (m *Manager) Open(ctx context.Context, archivePath, password string, filter
 
 	byPath := make(map[string]Entry, len(entries))
 	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			_ = backend.Close()
+			return nil, err
+		}
 		byPath[e.Path] = e
 	}
-	sess := &Session{
+	return &Session{
 		ArchivePath: abs,
 		Backend:     backend,
 		entryByPath: byPath,
-	}
+	}, nil
+}
 
+func (m *Manager) Activate(sess *Session) {
+	key := normArchiveKey(sess.ArchivePath)
 	m.mu.Lock()
 	old := m.sessions[key]
 	m.sessions[key] = sess
@@ -241,7 +263,6 @@ func (m *Manager) Open(ctx context.Context, archivePath, password string, filter
 	if old != nil {
 		_ = old.Close()
 	}
-	return sess, nil
 }
 
 // ActiveSession returns the open session for archivePath (or virtualPath), if any.
@@ -344,7 +365,4 @@ func CloseAll()                             { DefaultManager.CloseAll() }
 func EntryInfo(vp string) (Entry, bool)     { return DefaultManager.EntryInfo(vp) }
 func ReadEntry(ctx context.Context, vp string, maxBytes int64) ([]byte, error) {
 	return DefaultManager.ReadEntry(ctx, vp, maxBytes)
-}
-func Open(ctx context.Context, archivePath, password string, filter func(string) bool) (*Session, error) {
-	return DefaultManager.Open(ctx, archivePath, password, filter)
 }

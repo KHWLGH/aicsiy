@@ -45,7 +45,7 @@ func (a *AppUI) pruneNoopTopSnapshot() {
 	}
 }
 
-func (a *AppUI) applyEditSnapshot(snap editSnapshot, fitIfGeomChanged bool) {
+func (a *AppUI) applyEditSnapshot(snap editSnapshot) {
 	prevRot := a.State.Viewport.Rotation90
 	prevCrop := a.Recipe.Crop
 	prevBase := a.Recipe.EffectiveCropBase()
@@ -75,13 +75,9 @@ func (a *AppUI) applyEditSnapshot(snap editSnapshot, fitIfGeomChanged bool) {
 	a.resizeLastW = 0
 	a.resizeLastH = 0
 
-	if fitIfGeomChanged {
-		geomChanged := prevRot != snap.rotation90 ||
-			!prevCrop.EqualApprox(snap.recipe.Crop) ||
-			!prevBase.EqualApprox(snap.recipe.EffectiveCropBase())
-		if geomChanged {
-			a.State.Viewport.Fit()
-		}
+	if prevRot != snap.rotation90 || !prevCrop.EqualApprox(snap.recipe.Crop) ||
+		!prevBase.EqualApprox(snap.recipe.EffectiveCropBase()) {
+		a.State.Viewport.Fit()
 	}
 }
 
@@ -126,7 +122,7 @@ func (a *AppUI) jumpToHistoryIndex(c *myui.Context, targetIdx int) bool {
 
 	a.editUndo = newUndo
 	a.editRedo = newRedo
-	a.applyEditSnapshot(target, true)
+	a.applyEditSnapshot(target)
 	if c != nil {
 		if targetIdx < activeIdx {
 			c.Toast(a.tr().Undo)

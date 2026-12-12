@@ -23,7 +23,7 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-func TestUnsavedMultiImageWindowCloseGuardAndJumpToNext(t *testing.T) {
+func TestSingleImageWindowCloseGuardAndGallery(t *testing.T) {
 	dir := t.TempDir()
 	p1 := filepath.Join(dir, "img1.png")
 	p2 := filepath.Join(dir, "img2.png")
@@ -43,70 +43,39 @@ func TestUnsavedMultiImageWindowCloseGuardAndJumpToNext(t *testing.T) {
 	// Temporary rotation in Inspect mode is view-only and must NOT mark the image dirty!
 	uiApp.rotateCW()
 	tt.Frame()
-	if st.Viewport.Rotation90 != 90 || uiApp.UnsavedImageCount() != 0 {
-		t.Fatalf("Inspect rotation must be view-only: rot=%d unsaved=%d", st.Viewport.Rotation90, uiApp.UnsavedImageCount())
+	if st.Viewport.Rotation90 != 90 || uiApp.hasUnsavedEdits() {
+		t.Fatal("Inspect rotation must be view-only")
 	}
 
 	// Entering Quick Edit resets view rotation cleanly and only Quick Edit rotation marks dirty.
 	st.ToggleQuickEdit()
 	tt.Frame()
-	if st.Viewport.Rotation90 != 0 || uiApp.UnsavedImageCount() != 0 {
-		t.Fatalf("EnterQuickEdit must not inherit Inspect temp rotation as dirty: rot=%d unsaved=%d", st.Viewport.Rotation90, uiApp.UnsavedImageCount())
+	if st.Viewport.Rotation90 != 0 || uiApp.hasUnsavedEdits() {
+		t.Fatal("Quick Edit inherited a temporary rotation")
 	}
 	uiApp.rotateCW()
 	tt.Frame()
-	if uiApp.UnsavedImageCount() != 1 {
-		t.Fatalf("expected 1 unsaved image after QuickEdit rotate, got %d", uiApp.UnsavedImageCount())
+	if !uiApp.hasUnsavedEdits() || st.NextImage() || st.Playlist.Current() != p1 {
+		t.Fatal("Quick Edit must keep the current dirty image active")
 	}
-
-	// Switch to image 2 -> image 1 is saved into sessionEdits
-	st.NextImage()
-	waitReady(t, st)
-	tt.Frame()
-	if filepath.Base(st.Playlist.Current()) != "img2.png" {
-		t.Fatalf("expected img2.png, got %s", st.Playlist.Current())
-	}
-
-	// Edit image 2 too -> now 2 total unsaved images across the session!
-	uiApp.Recipe.Exposure = 0.5
-	tt.Frame()
-	if uiApp.UnsavedImageCount() != 2 {
-		t.Fatalf("expected 2 unsaved images across session, got %d", uiApp.UnsavedImageCount())
-	}
-
-	// Simulate OS Alt+F4 / taskbar close via RequestWindowClose
-	proceeded := false
-	if uiApp.RequestWindowClose(func() { proceeded = true }) {
-		t.Fatal("RequestWindowClose must block close when unsaved edits exist")
-	}
-	if proceeded {
-		t.Fatal("proceed callback must not fire while blocked")
-	}
-	if uiApp.savePrompt != savePromptSwitch {
-		t.Fatalf("expected savePromptSwitch, got %v", uiApp.savePrompt)
+	if uiApp.RequestWindowClose(func() { t.Fatal("unexpected close") }) {
+		t.Fatal("closed with unsaved edits")
 	}
 	tt.Frame()
-	if !tt.HasText(st.Strings().SaveJumpUnsavedBtn) {
-		t.Fatalf("expected multi-unsaved modal to display %q", st.Strings().SaveJumpUnsavedBtn)
-	}
-
-	// Jump to next unsaved image (img1.png)
-	if !uiApp.JumpToNextUnsaved() {
-		t.Fatal("JumpToNextUnsaved should navigate to img1.png")
-	}
+	tt.Key(0, myui.KeyEscape)
 	tt.Frame()
-	if filepath.Base(st.Playlist.Current()) != "img1.png" {
-		t.Fatalf("expected jump to img1.png, got %s", st.Playlist.Current())
+	if !uiApp.hasUnsavedEdits() || uiApp.savePrompt != savePromptNone {
+		t.Fatal("cancel failed to preserve edits")
 	}
-
-	// DiscardAllEdits clears both current and sessionEdits -> close can now proceed cleanly!
-	uiApp.DiscardAllEdits()
+	uiApp.ToggleGallery()
 	tt.Frame()
-	if uiApp.HasAnyUnsavedEdits() {
-		t.Fatalf("expected 0 unsaved edits after DiscardAllEdits, got %d", uiApp.UnsavedImageCount())
+	if st.GalleryOpen || uiApp.savePrompt != savePromptSwitch {
+		t.Fatal("gallery bypassed save prompt")
 	}
-	if !uiApp.RequestWindowClose(func() { proceeded = true }) {
-		t.Fatal("RequestWindowClose should allow close once all edits are clean")
+	tt.Click(st.Strings().DontSaveBtn)
+	tt.Frame()
+	if !st.GalleryOpen || st.Mode != app.ModeInspect || uiApp.hasUnsavedEdits() || !uiApp.RequestWindowClose(nil) {
+		t.Fatal("discard did not resume gallery navigation")
 	}
 }
 
@@ -131,7 +100,7 @@ func TestGalleryOverlayRenameConfirmDeleteSlideshow(t *testing.T) {
 	tr := st.Strings()
 
 	// 1. Open Thumbnail Gallery Grid (G)
-	uiApp.openGallery()
+	uiApp.ToggleGallery()
 	tt.Frame()
 	if _, ok := tt.Find(tr.GalleryTitle); !ok {
 		t.Fatalf("expected Gallery overlay %q to render", tr.GalleryTitle)
@@ -192,7 +161,7 @@ func TestGalleryOverlayRenameConfirmDeleteSlideshow(t *testing.T) {
 	if _, ok := tt.Find(uiApp.tr().SlideshowStop); !ok {
 		t.Fatal("expected slideshow HUD Stop button to render")
 	}
-	uiApp.togglePlayPause(nil)
+	uiApp.togglePlayPause()
 	tt.Frame()
 	if !st.SlideshowPaused {
 		t.Fatal("Space/togglePlayPause should pause slideshow")
@@ -303,7 +272,7 @@ func TestGalleryPaginationLargeDirectory(t *testing.T) {
 	tt := myui.NewTester(uiApp.View, 1200, 780)
 	tt.Frame()
 
-	uiApp.openGallery()
+	uiApp.ToggleGallery()
 	tt.Frame()
 	if uiApp.galleryPage != 0 {
 		t.Fatalf("expected galleryPage=0, got %d", uiApp.galleryPage)
@@ -567,7 +536,7 @@ func TestInspectStripsEditActionsAndKeepsSaveAsAndTempRotate(t *testing.T) {
 	if st.Viewport.Rotation90 != 90 || !st.Viewport.FlipH || !st.Viewport.FlipV {
 		t.Fatalf("expected temporary Viewport rot=90 flipH=true flipV=true in Inspect, got rot=%d flipH=%v flipV=%v", st.Viewport.Rotation90, st.Viewport.FlipH, st.Viewport.FlipV)
 	}
-	if uiApp.Recipe.FlipH || uiApp.Recipe.FlipV || uiApp.hasUnsavedEdits() || uiApp.UnsavedImageCount() != 0 {
+	if uiApp.Recipe.FlipH || uiApp.Recipe.FlipV || uiApp.hasUnsavedEdits() {
 		t.Fatalf("Inspect temp rotation/flip must never mutate Recipe or mark unsaved edits")
 	}
 	if !uiApp.RequestWindowClose(func() {}) {
@@ -646,7 +615,7 @@ func TestTallOversizedImageRendersViaRasterTilesInStage(t *testing.T) {
 	}
 }
 
-func TestSaveModalOrderOverwriteGuardsAndMultiDirtyChain(t *testing.T) {
+func TestSaveModalOrderOverwriteGuardsAndClose(t *testing.T) {
 	dir := t.TempDir()
 	img1 := filepath.Join(dir, "01_a.png")
 	img2 := filepath.Join(dir, "02_b.png")
@@ -682,50 +651,14 @@ func TestSaveModalOrderOverwriteGuardsAndMultiDirtyChain(t *testing.T) {
 	tt.Key(0, myui.KeyEscape)
 	tt.Frame()
 
-	// 2. Multi-image dirty close chain: edit img1 AND img2, request window close, save img2 ->
-	//    proceed callback MUST NOT fire yet; app must jump to img1 and re-prompt until img1 is saved too!
-	st.NextImage()
-	waitReady(t, st)
-	tt.Frame()
-	uiApp.Recipe.Warmth = 18
-	tt.Frame()
-	if uiApp.UnsavedImageCount() != 2 {
-		t.Fatalf("expected 2 dirty images, got %d", uiApp.UnsavedImageCount())
-	}
 	closed := false
 	if uiApp.RequestWindowClose(func() { closed = true }) {
-		t.Fatal("RequestWindowClose must block while 2 images are dirty")
+		t.Fatal("RequestWindowClose must block while dirty")
 	}
 	tt.Frame()
-
-	// Save img2 (current) -> must chain to img1 instead of closing!
 	uiApp.saveOverwriteAndFinish(nil)
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if filepath.Base(st.Playlist.Current()) == "01_a.png" && uiApp.savePrompt == savePromptSwitch {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	tt.Frame()
-	if closed {
-		t.Fatal("window close callback fired prematurely while img1 still had unsaved edits!")
-	}
-	if filepath.Base(st.Playlist.Current()) != "01_a.png" || uiApp.savePrompt != savePromptSwitch {
-		t.Fatalf("expected chain to jump to 01_a.png with savePromptSwitch, got cur=%s prompt=%v", st.Playlist.Current(), uiApp.savePrompt)
-	}
-
-	// Now save img1 -> all edits clean -> close callback MUST fire!
-	uiApp.saveOverwriteAndFinish(nil)
-	deadline = time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if closed {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	if !closed {
-		t.Fatal("expected close callback to fire once final dirty image finished saving")
+	if !uiApp.WaitForPendingSaves(3*time.Second) || !closed || uiApp.hasUnsavedEdits() {
+		t.Fatal("close should proceed after saving the active image")
 	}
 
 	// 3. Read-only / SVG / animated formats MUST disallow in-place overwrite!

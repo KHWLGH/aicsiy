@@ -308,14 +308,7 @@ func (a *AppUI) buildWorkspaceModeTabs(c *myui.Context, winW float32, inline boo
 						st.GalleryOpen = false
 						return
 					}
-					if editing {
-						a.guardUnsavedBeforeSwitch(func() {
-							st.ExitQuickEdit()
-							a.openGallery()
-						})
-						return
-					}
-					a.openGallery()
+					a.ToggleGallery()
 				})
 			}
 

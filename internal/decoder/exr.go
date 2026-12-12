@@ -90,14 +90,12 @@ func decodeEXRBytes(ctx context.Context, data []byte) (image.Image, error) {
 	}
 	const (
 		flagTiled     = 0x00000200
-		flagLongNames = 0x00000400
 		flagDeep      = 0x00000800
 		flagMultiPart = 0x00001000
 	)
 	if verFlags&(flagDeep|flagMultiPart) != 0 {
 		return nil, errors.New("deep or multi-part OpenEXR not supported")
 	}
-	_ = flagLongNames
 
 	var chroma *[8]float64
 	var h exrHeader

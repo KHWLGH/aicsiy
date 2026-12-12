@@ -25,7 +25,6 @@ type Histogram struct {
 	Luma          [HistBins]float32
 	MeanLuma      float32 // 0..100 (%)
 	ShadowsPct    float32 // 0..100 (% pixels with luma < 0.25)
-	MidtonesPct   float32 // 0..100 (% pixels with luma 0.25..0.75)
 	HighlightsPct float32 // 0..100 (% pixels with luma > 0.75)
 	BlackClipPct  float32 // 0..100 (% pixels with luma < 0.012)
 	WhiteClipPct  float32 // 0..100 (% pixels with luma > 0.988)
@@ -78,7 +77,7 @@ func computeHistogramImpl(
 	invH := 1.0 / float64(ht)
 	samples := 0
 	sumLuma := 0.0
-	shadows, midtones, highlights := 0, 0, 0
+	shadows, highlights := 0, 0
 	blackClip, whiteClip := 0, 0
 
 	switch src := img.(type) {
@@ -106,8 +105,6 @@ func computeHistogramImpl(
 					shadows++
 				} else if lum > 0.75 {
 					highlights++
-				} else {
-					midtones++
 				}
 				if lum < 0.012 {
 					blackClip++
@@ -151,8 +148,6 @@ func computeHistogramImpl(
 					shadows++
 				} else if lum > 0.75 {
 					highlights++
-				} else {
-					midtones++
 				}
 				if lum < 0.012 {
 					blackClip++
@@ -186,8 +181,6 @@ func computeHistogramImpl(
 					shadows++
 				} else if lum > 0.75 {
 					highlights++
-				} else {
-					midtones++
 				}
 				if lum < 0.012 {
 					blackClip++
@@ -207,7 +200,6 @@ func computeHistogramImpl(
 	invN := 100.0 / float64(samples)
 	h.MeanLuma = float32(sumLuma * invN)
 	h.ShadowsPct = float32(float64(shadows) * invN)
-	h.MidtonesPct = float32(float64(midtones) * invN)
 	h.HighlightsPct = float32(float64(highlights) * invN)
 	h.BlackClipPct = float32(float64(blackClip) * invN)
 	h.WhiteClipPct = float32(float64(whiteClip) * invN)

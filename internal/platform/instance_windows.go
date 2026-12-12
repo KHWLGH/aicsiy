@@ -164,21 +164,21 @@ func isPIDAlive(pid int) bool {
 func BeginInstanceBootstrap(tryForward bool, paths []string, action string) (forwarded bool, release func()) {
 	noop := func() {}
 	if procCreateMutexW.Find() != nil || procWaitForSingleObject.Find() != nil {
-		if tryForward && TryForwardToExistingInstance(paths, action) {
+		if tryForward && tryForwardToExistingInstance(paths, action) {
 			return true, noop
 		}
 		return false, noop
 	}
 	mtxName, err := syscall.UTF16PtrFromString(`Local\aicsiy-launch-` + sanitizedIPCUser())
 	if err != nil {
-		if tryForward && TryForwardToExistingInstance(paths, action) {
+		if tryForward && tryForwardToExistingInstance(paths, action) {
 			return true, noop
 		}
 		return false, noop
 	}
 	hMtx, _, _ := procCreateMutexW.Call(0, 0, uintptr(unsafe.Pointer(mtxName)))
 	if hMtx == 0 {
-		if tryForward && TryForwardToExistingInstance(paths, action) {
+		if tryForward && tryForwardToExistingInstance(paths, action) {
 			return true, noop
 		}
 		return false, noop
@@ -198,16 +198,16 @@ func BeginInstanceBootstrap(tryForward bool, paths []string, action string) (for
 			_ = syscall.CloseHandle(syscall.Handle(hMtx))
 		})
 	}
-	if tryForward && TryForwardToExistingInstance(paths, action) {
+	if tryForward && tryForwardToExistingInstance(paths, action) {
 		rel()
 		return true, noop
 	}
 	return false, rel
 }
 
-// TryForwardToExistingInstance attempts to send CLI open targets to the most-recently-focused
+// tryForwardToExistingInstance attempts to send CLI open targets to the most-recently-focused
 // already-running aicsiy instance over its per-instance Windows Named Pipe.
-func TryForwardToExistingInstance(paths []string, action string) bool {
+func tryForwardToExistingInstance(paths []string, action string) bool {
 	return tryForwardInDir(defaultInstanceDir(), strconv.Itoa(os.Getpid()), paths, action)
 }
 

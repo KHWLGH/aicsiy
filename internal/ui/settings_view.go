@@ -182,10 +182,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 						st.ApplySettings()
 						st.PersistSettings()
 						if prevCM != st.Settings.ColorManagement {
-							st.Cache.Clear()
-							if st.HasImage() {
-								st.ReloadCurrentFile()
-							}
+							st.ReloadColorManagedImages()
 						}
 						c.Toast(a.tr().ToastSettingsReset)
 					}
@@ -260,7 +257,7 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 		settingsSectionLabel(c, tr.SetSecAppWindow)
 		settingsGroup(c, "set-grp-app-window", incContrast, func() {
 			settingsControlRow(c, "set-lang", tr.SetLangTitle, segStdW == 0, func() {
-				settingsSegBar(c, segStdW, false, []settingsSegOption{
+				settingsSegBar(c, segStdW, []settingsSegOption{
 					{key: "lang-opt-auto", label: tr.SetLangAuto, active: st.Settings.Language == "auto", onTap: func() {
 						st.Settings.Language = "auto"
 						st.ApplySettings()
@@ -280,7 +277,7 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 			})
 			settingsDivider(c)
 			settingsControlRow(c, "set-open-target", tr.SetOpenTargetTitle, segStdW == 0, func() {
-				settingsSegBar(c, segStdW, false, []settingsSegOption{
+				settingsSegBar(c, segStdW, []settingsSegOption{
 					{key: "ot-opt-ask", label: tr.OpenOptAsk, active: st.Settings.OpenTarget == app.OpenAskEveryTime, onTap: func() {
 						st.Settings.OpenTarget = app.OpenAskEveryTime
 						st.PersistSettings()
@@ -344,7 +341,7 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 			settingsDivider(c)
 			settingsControlRowSub(c, "set-arc-quota", tr.SetArchiveQuotaTitle, tr.SetArchiveQuotaSub, segStdW == 0, func() {
 				curMB := st.Settings.ArchiveSpillQuotaMB
-				settingsSegBar(c, segStdW, false, []settingsSegOption{
+				settingsSegBar(c, segStdW, []settingsSegOption{
 					{key: "arc-q-128", label: "128M", active: curMB == 128, onTap: func() {
 						st.Settings.ArchiveSpillQuotaMB = 128
 						st.ApplySettings()
@@ -576,7 +573,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
 		settingsSectionLabel(c, tr.SetSecAccent)
 		settingsGroup(c, "set-grp-accent", incContrast, func() {
 			settingsControlRow(c, "set-accent-mode", tr.SetAccentModeTitle, segStdW == 0, func() {
-				settingsSegBar(c, segStdW, false, []settingsSegOption{
+				settingsSegBar(c, segStdW, []settingsSegOption{
 					{key: "acc-opt-system", label: tr.AccentOptSystem, active: st.Settings.AccentMode == app.AccentSystem, onTap: func() {
 						st.Settings.AccentMode = app.AccentSystem
 						st.PersistSettings()
@@ -689,7 +686,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
 			if st.Settings.ShowAlphaGrid {
 				settingsDivider(c)
 				settingsControlRow(c, "set-alpha-tone", tr.SetAlphaGridToneTitle, segStdW == 0, func() {
-					settingsSegBar(c, segStdW, false, []settingsSegOption{
+					settingsSegBar(c, segStdW, []settingsSegOption{
 						{key: "alpha-tone-dark", label: tr.AlphaToneDark, active: !st.Settings.AlphaGridLight, onTap: func() {
 							st.Settings.AlphaGridLight = false
 							st.PersistSettings()
@@ -732,7 +729,7 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 		settingsSectionLabel(c, tr.SetSecUiChrome)
 		settingsGroup(c, "set-grp-ui-chrome", incContrast, func() {
 			settingsControlRow(c, "set-open-view", tr.SetOpenViewTitle, segStdW == 0, func() {
-				settingsSegBar(c, segStdW, false, []settingsSegOption{
+				settingsSegBar(c, segStdW, []settingsSegOption{
 					{key: "ov-opt-standard", label: tr.OpenViewStandard, active: st.Settings.OpenView == app.OpenViewStandard, onTap: func() {
 						st.Settings.OpenView = app.OpenViewStandard
 						st.PersistSettings()
@@ -768,7 +765,7 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 		settingsSectionLabel(c, tr.SetSecZoomRender)
 		settingsGroup(c, "set-grp-zoom-render", incContrast, func() {
 			settingsControlRow(c, "set-defzoom", tr.SetDefZoomTitle, segStdW == 0, func() {
-				settingsSegBar(c, segStdW, false, []settingsSegOption{
+				settingsSegBar(c, segStdW, []settingsSegOption{
 					{key: "dz-opt-fit", label: tr.DefZoomFit, active: !st.Settings.DefaultActual, onTap: func() {
 						st.Settings.DefaultActual = false
 						st.PersistSettings()
@@ -802,10 +799,7 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 				st.Settings.ColorMgmtCustomized = true
 				radiance.SetColorManagementEnabled(st.Settings.ColorManagement)
 				st.PersistSettings()
-				st.Cache.Clear()
-				if st.HasImage() {
-					st.ReloadCurrentFile()
-				}
+				st.ReloadColorManagedImages()
 			})
 		})
 	})
@@ -815,7 +809,7 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 		settingsSectionLabel(c, tr.SetSecBrowseSlide)
 		settingsGroup(c, "set-grp-browse-slide", incContrast, func() {
 			settingsControlRow(c, "set-wheel", tr.SetWheelTitle, segStdW == 0, func() {
-				settingsSegBar(c, segStdW, false, []settingsSegOption{
+				settingsSegBar(c, segStdW, []settingsSegOption{
 					{key: "wh-opt-zoom", label: tr.WheelOptZoom, active: st.Settings.WheelMode == app.WheelZoom, onTap: func() {
 						st.Settings.WheelMode = app.WheelZoom
 						st.PersistSettings()
@@ -1282,7 +1276,7 @@ func settingsControlRowSub(c *myui.Context, key, title, subtitle string, stacked
 
 // settingsSegBar renders an Apple macOS-style segmented control with strict concentric radii,
 // subtle fading inter-segment hairlines, and a smooth spring-animated sliding active thumb.
-func settingsSegBar(c *myui.Context, trackW float32, disabled bool, opts []settingsSegOption) {
+func settingsSegBar(c *myui.Context, trackW float32, opts []settingsSegOption) {
 	trackKey := "seg-track"
 	if len(opts) > 0 {
 		trackKey = "seg-track-" + opts[0].key
@@ -1308,9 +1302,6 @@ func settingsSegBar(c *myui.Context, trackW float32, disabled bool, opts []setti
 	} else {
 		track.FillWidth()
 	}
-	if disabled {
-		track.Opacity(0.42)
-	}
 
 	activeIdx := -1
 	for i, opt := range opts {
@@ -1323,24 +1314,19 @@ func settingsSegBar(c *myui.Context, trackW float32, disabled bool, opts []setti
 	segElems := make([]myui.Element, len(opts))
 	track.Children(func() {
 		for i, opt := range opts {
-			opt := opt
-			act := !disabled && opt.active
 			b := myui.Box(c.Key(opt.key)).
 				Grow(1).Basis(0).
 				Height(26).Padding(0, padX).Center().
 				Radius(settingsSegThumbRad).
 				Transition(myui.ElementTransition{Duration: 90 * time.Millisecond, Colors: true}).
-				Label(opt.label)
-			if !disabled {
-				b.Cursor(myui.CursorPointer)
-			}
-			hov := !disabled && !act && b.Hovered()
+				Label(opt.label).Cursor(myui.CursorPointer)
+			hov := !opt.active && b.Hovered()
 			if hov {
 				b.Background(myui.RGBA(255, 255, 255, 0.055))
 			}
 			fg := ColorTextSecondary
 			weight := 500
-			if act {
+			if opt.active {
 				fg = ColorTextPrimary
 				weight = 600
 			} else if hov {
@@ -1349,7 +1335,7 @@ func settingsSegBar(c *myui.Context, trackW float32, disabled bool, opts []setti
 			b.Children(func() {
 				myui.Text(c, opt.label).FontSize(12).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
 			})
-			if !disabled && b.Clicked() && opt.onTap != nil {
+			if b.Clicked() && opt.onTap != nil {
 				opt.onTap()
 			}
 			segElems[i] = b
@@ -1408,7 +1394,7 @@ func settingsSegBar(c *myui.Context, trackW float32, disabled bool, opts []setti
 		innerW := max(r.W-2*pad, 1)
 		innerH := max(r.H-2*pad, 1)
 
-		if !disabled && activeIdx >= 0 && n > 0 {
+		if activeIdx >= 0 {
 			tw := clamp32F(animWNorm*innerW, 4, innerW)
 			tx := clamp32F(innerX+animXNorm*innerW, innerX, innerX+innerW-tw)
 			thumbRight := tx + tw

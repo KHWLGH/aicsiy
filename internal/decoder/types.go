@@ -55,15 +55,16 @@ type GainMapSpec struct {
 
 // Asset holds a decoded image ready for GPU presentation in aicsiy.
 type Asset struct {
-	Path        string
-	Format      Format
-	FormatLabel string
-	FileSize    int64
-	Width       int
-	Height      int
-	BitDepth    int  // Bits per channel (8, 16, or 32)
-	HasAlpha    bool // True when image contains transparency / alpha channel
-	Channels    int  // Channel count (3=RGB, 4=RGBA)
+	Path           string
+	Format         Format
+	FormatLabel    string
+	FileSize       int64
+	SourceModified time.Time
+	Width          int
+	Height         int
+	BitDepth       int  // Bits per channel (8, 16, or 32)
+	HasAlpha       bool // True when image contains transparency / alpha channel
+	Channels       int  // Channel count (3=RGB, 4=RGBA)
 
 	// Exactly one primary visual representation is populated:
 	Bitmap      *ui.Bitmap      // Static raster image (GPU uploaded on first draw)
@@ -131,7 +132,7 @@ type Asset struct {
 	tileOrder      [][3]int
 	svgLevel       *ui.Bitmap
 	svgLevelSide   int
-	fullRaster     *image.RGBA          // Full-resolution pixel buffer for tall/wide oversized images (>12288px, <=64MP)
+	fullRaster     *image.RGBA           // Full-resolution pixel buffer for tall/wide oversized images (>12288px, <=64MP)
 	rasterTiles    map[[2]int]*ui.Bitmap // Bounded LRU cache of 1024x1024 GPU tiles sliced from fullRaster on demand
 	rasterOrder    [][2]int
 	animSnapIdx    int
@@ -240,18 +241,10 @@ func (a *Asset) IsHDR() bool {
 }
 
 // EnsureGainMapBitmap lazily uploads GainMap.Image into a reusable GPU Bitmap.
-func (a *Asset) EnsureGainMapBitmap() *ui.Bitmap {
-	if a == nil || a.GainMap == nil {
-		return nil
-	}
-	if a.GainMap.Bitmap != nil {
-		return a.GainMap.Bitmap
-	}
-	if a.GainMap.Image != nil {
+func (a *Asset) EnsureGainMapBitmap() {
+	if a != nil && a.GainMap != nil && a.GainMap.Bitmap == nil && a.GainMap.Image != nil {
 		a.GainMap.Bitmap = ui.NewBitmap(a.GainMap.Image)
-		return a.GainMap.Bitmap
 	}
-	return nil
 }
 
 // EnsurePreviewBitmap lazily uploads Preview into a reusable GPU Bitmap on the main UI thread,

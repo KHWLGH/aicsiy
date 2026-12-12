@@ -306,9 +306,12 @@ func TestQuickEditAdjustDockAndSaveCTAHierarchy(t *testing.T) {
 	}
 
 	// Verify all Adjust bottom dock controls share identical height (30px) and horizontal centerline.
+	for _, label := range []string{uiApp.tipSC(tr.PrevImageTip, app.ShortcutPrevImage), uiApp.tipSC(tr.NextImageTip, app.ShortcutNextImage)} {
+		if _, ok := tt.Find(label); ok {
+			t.Fatalf("adjust dock still shows %q", label)
+		}
+	}
 	dockLabels := []string{
-		uiApp.tipSC(tr.PrevImageTip, app.ShortcutPrevImage),
-		uiApp.tipSC(tr.NextImageTip, app.ShortcutNextImage),
 		tr.AutoEnhanceBtn,
 		tr.WBEyedropperBtn,
 		tr.RotateCCW,

@@ -18,7 +18,11 @@ import (
 // never triggers cache eviction thrashing even on 10,000+ photo directories.
 const galleryPageSize = 120
 
-func (a *AppUI) openGallery() {
+func (a *AppUI) ToggleGallery() {
+	a.guardUnsavedBeforeSwitch(a.toggleGallery)
+}
+
+func (a *AppUI) toggleGallery() {
 	st := a.State
 	if !st.HasImage() {
 		return
@@ -368,9 +372,6 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 									myui.Text(c, filepath.Base(m.Name)).
 										Grow(1).MinWidth(0).FontSize(11).TextColor(ColorTextPrimary).
 										SingleLine().TruncateMiddle()
-									if _, _, edited := a.findSessionEdit(m.Path); edited {
-										myui.Box(c).Size(6, 6).Radius(3).Background(ColorAccentCyan).Shrink(0)
-									}
 								})
 							})
 

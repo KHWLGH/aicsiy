@@ -11,9 +11,11 @@ import (
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/archive"
+	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
 	"aicsiy/internal/platform"
+	"aicsiy/internal/radiance"
 
 	myui "github.com/egoist/mygo/ui"
 )
@@ -47,14 +49,15 @@ func (a *AppUI) canOverwriteCurrent() (bool, string) {
 	if a.State.Playlist.IsArchive() || archive.IsVirtualPath(curPath) {
 		return false, tr.SaveNoOverwriteArchive
 	}
-	_, asset, _ := a.State.CurrentAsset()
-	if asset != nil {
-		if asset.AnimDecoder != nil {
-			return false, tr.SaveNoOverwriteAnim
-		}
-		if asset.HasPages() {
-			return false, tr.SaveNoOverwriteMultiPage
-		}
+	status, asset, _ := a.State.CurrentAsset()
+	if status != cache.StateReady || asset == nil || !platform.EqualPath(asset.Path, curPath) {
+		return false, tr.SaveNotReady
+	}
+	if asset.AnimDecoder != nil {
+		return false, tr.SaveNoOverwriteAnim
+	}
+	if asset.PageCount > 1 {
+		return false, tr.SaveNoOverwriteMultiPage
 	}
 	ext := filepath.Ext(curPath)
 	if a.needsHDRCopy(ext) {
@@ -70,37 +73,13 @@ func (a *AppUI) canOverwriteCurrent() (bool, string) {
 	return true, ""
 }
 
-// continueNextUnsavedAfterSave advances to the next remaining dirty image and re-opens the switch
-// confirmation sheet so multi-image close/switch actions never silently discard remaining edits.
-func (a *AppUI) continueNextUnsavedAfterSave(next func()) {
-	if !a.HasAnyUnsavedEdits() {
-		if next != nil {
-			next()
-		}
-		return
-	}
-	if a.JumpToNextUnsaved() {
-		a.pendingSwitchAction = next
-		a.initSaveModalOpts()
-		a.savePrompt = savePromptSwitch
-		return
-	}
-	// If remaining dirty entries aren't in the current playlist (e.g. from another folder),
-	// keep the modal open with the pending action so the user explicitly chooses Discard All or Cancel.
-	a.pendingSwitchAction = next
-	a.initSaveModalOpts()
-	a.savePrompt = savePromptSwitch
-}
-
-// guardUnsavedBeforeSwitch protects active Quick Edit / Annotate edits AND any other
-// dirty images in sessionEdits before closing, re-opening, pasting, dropping, or switching.
 func (a *AppUI) guardUnsavedBeforeSwitch(next func()) {
-	if next == nil {
+	if next == nil || a.saveInFlight.Load() || a.savePrompt != savePromptNone {
 		return
 	}
 	a.commitPendingText()
 	a.commitPendingCropIfActive()
-	if a.HasAnyUnsavedEdits() {
+	if a.hasUnsavedEdits() {
 		a.pendingSwitchAction = next
 		a.initSaveModalOpts()
 		a.savePrompt = savePromptSwitch
@@ -115,9 +94,13 @@ func (a *AppUI) guardUnsavedBeforeSwitch(next func()) {
 // RequestWindowClose is called by OS window close hooks (Alt+F4, taskbar close, titlebar ×).
 // Returns true if the close may proceed immediately, or false if an unsaved-changes dialog was opened.
 func (a *AppUI) RequestWindowClose(proceed func()) bool {
+	if a.saveInFlight.Load() {
+		a.pushToast(a.tr().SaveInProgressToast)
+		return false
+	}
 	a.commitPendingText()
 	a.commitPendingCropIfActive()
-	if !a.HasAnyUnsavedEdits() {
+	if !a.hasUnsavedEdits() {
 		return true
 	}
 	a.pendingSwitchAction = proceed
@@ -130,58 +113,20 @@ func (a *AppUI) hasUnsavedEdits() bool {
 	return a.Recipe.IsModified() || a.hasPendingCrop() || a.editRotation90 != 0 || a.hasAnnotations()
 }
 
-// UnsavedImageCount returns the total number of images with unsaved edits across the entire window session.
-func (a *AppUI) UnsavedImageCount() int {
-	a.pruneStaleSessionEdits()
-	cur := a.State.Playlist.Current()
-	cnt := 0
-	if cur != "" && a.hasUnsavedEdits() {
-		cnt++
-	}
-	for p := range a.sessionEdits {
-		if p != "" && !platform.EqualPath(p, cur) {
-			cnt++
-		}
-	}
-	return cnt
-}
-
-// HasAnyUnsavedEdits reports whether the current image OR any other image in sessionEdits has unsaved edits.
-func (a *AppUI) HasAnyUnsavedEdits() bool {
-	return a.UnsavedImageCount() > 0
-}
-
-// JumpToNextUnsaved navigates directly to another dirty image in sessionEdits so the user can review & save it.
-func (a *AppUI) JumpToNextUnsaved() bool {
-	a.pruneStaleSessionEdits()
-	cur := a.State.Playlist.Current()
-	files := a.State.Playlist.Files()
-	for i, f := range files {
-		if platform.EqualPath(f, cur) {
-			continue
-		}
-		if _, _, dirty := a.findSessionEdit(f); dirty {
-			a.clearSavePrompt()
-			a.State.JumpTo(i)
-			return true
-		}
-	}
-	return false
-}
-
-// DiscardAllEdits discards edits on the active image AND clears all other dirty sessionEdits.
-func (a *AppUI) DiscardAllEdits() {
-	a.sessionEdits = make(map[string]*imageSession)
-	a.discardCurrentEdits()
-}
-
 func (a *AppUI) discardCurrentEdits() {
-	curPath := a.State.Playlist.Current()
 	a.resetLiveEditState()
-	if curPath != "" {
-		a.deleteSessionEdit(curPath)
-	}
 	a.State.Viewport.Fit()
+}
+
+func (a *AppUI) ToggleQuickEdit() {
+	if a.saveInFlight.Load() || a.savePrompt != savePromptNone {
+		return
+	}
+	if a.isEditingMode() {
+		a.requestFinishEditing()
+	} else {
+		a.State.EnterQuickEdit(false)
+	}
 }
 
 // requestFinishEditing handles leaving Quick Edit ("完成" / Esc / E):
@@ -198,6 +143,14 @@ func (a *AppUI) requestFinishEditing() {
 	a.savePrompt = savePromptExit
 }
 
+func (a *AppUI) requestSave(c *myui.Context) {
+	if a.isEditingMode() || a.hasUnsavedEdits() {
+		a.openSaveChoiceModal(c)
+		return
+	}
+	a.saveAsCopyAndFinish(c)
+}
+
 // openSaveChoiceModal opens the unified Save confirmation sheet from the right-sidebar Save button or Ctrl+S.
 func (a *AppUI) openSaveChoiceModal(_ *myui.Context) {
 	a.commitPendingText()
@@ -209,160 +162,177 @@ func (a *AppUI) openSaveChoiceModal(_ *myui.Context) {
 	a.savePrompt = savePromptSidebar
 }
 
-// saveAsCopyDirect goes straight to the OS native Save File Dialog (which already provides native
-// directory, filename, and format-filter selection) without popping up a redundant custom modal first.
-func (a *AppUI) saveAsCopyDirect(c *myui.Context) {
-	a.commitPendingText()
-	a.commitPendingCropIfActive()
-	if !a.State.HasImage() {
-		return
-	}
-	a.saveAsCopyAndFinish(c)
-}
-
-func (a *AppUI) saveOverwriteAndFinish(c *myui.Context) {
-	if ok, reason := a.canOverwriteCurrent(); !ok {
-		if reason != "" {
-			if c != nil {
-				c.Toast(reason)
-			} else {
-				a.pushToast(reason)
-			}
-		}
-		a.saveAsCopyAndFinish(c)
-		return
-	}
-	stripEXIF := a.saveStripEXIF
-	if a.savePrompt == savePromptNone {
-		stripEXIF = !a.State.Settings.PreserveMetadata
-	}
-	next := a.pendingSwitchAction
-	a.clearSavePrompt()
-	// Do NOT exit Quick Edit before the atomic write succeeds; saveOverwriteCurrentWithOpts exits inside finish().
-	a.saveOverwriteCurrentWithOpts(c, next, stripEXIF)
+func (a *AppUI) saveOverwriteAndFinish(_ *myui.Context) {
+	a.startSave(true)
 }
 
 func (a *AppUI) saveAsCopyAndFinish(_ *myui.Context) {
-	a.commitPendingCropIfActive()
-	curPath := a.State.Playlist.Current()
-	next := a.pendingSwitchAction
-	if curPath == "" || a.State.Host == nil {
-		a.clearSavePrompt()
+	a.startSave(false)
+}
+
+type imageExport struct {
+	editSnapshot
+	source   string
+	size     int64
+	modified time.Time
+	page     int
+	frame    image.Image
+	options  editor.ExportOptions
+}
+
+func (job imageExport) checkSource(changedMessage string) error {
+	if job.modified.IsZero() {
+		return nil
+	}
+	info, err := os.Stat(job.source)
+	if err != nil {
+		return err
+	}
+	if info.Size() != job.size || !info.ModTime().Equal(job.modified) {
+		return fmt.Errorf("%s", changedMessage)
+	}
+	return nil
+}
+
+func (job imageExport) encode(destination string, overwrite bool, hdrWarning string) ([]byte, bool, error) {
+	isJPEG := func(path string) bool {
+		ext := filepath.Ext(path)
+		return strings.EqualFold(ext, ".jpg") || strings.EqualFold(ext, ".jpeg")
+	}
+	if !job.options.StripEXIF && job.frame == nil && job.page == 0 && isJPEG(job.source) && isJPEG(destination) && job.recipe.CanLosslessRotateFlip(job.rotation90, len(job.annotations.Items)) {
+		if raw, err := os.ReadFile(job.source); err == nil {
+			if rotated, ok := editor.TryLosslessJPEGRotate(raw, job.rotation90, job.recipe.FlipH, job.recipe.FlipV); ok {
+				return rotated, true, nil
+			}
+		}
+	}
+	source := job.frame
+	if source == nil {
+		var err error
+		source, _, err = decoder.DecodeSourcePage(context.Background(), job.source, job.page)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	ext := filepath.Ext(destination)
+	if _, hdr := source.(*radiance.Image); hdr && overwrite && !strings.EqualFold(ext, ".png") {
+		return nil, false, fmt.Errorf("%s", hdrWarning)
+	}
+	rendered := editor.RenderOutput(source, job.recipe, job.rotation90, job.annotations.Items)
+	data, err := editor.EncodeWithOptions(rendered, ext, job.options)
+	return data, false, err
+}
+
+func (a *AppUI) startSave(overwrite bool) {
+	state, tr := a.State, a.tr()
+	source := state.Playlist.Current()
+	status, asset, _ := state.CurrentAsset()
+	if status != cache.StateReady || asset == nil || !platform.EqualPath(asset.Path, source) {
+		a.pushToast(tr.SaveNotReady)
 		return
 	}
-	stripEXIF := a.saveStripEXIF
-	if a.savePrompt == savePromptNone {
-		stripEXIF = !a.State.Settings.PreserveMetadata
+	if overwrite {
+		if ok, reason := a.canOverwriteCurrent(); !ok {
+			a.pushToast(reason)
+			overwrite = false
+		}
 	}
-	jpegQ := a.State.Settings.JPEGQuality
-	fmtPref := a.State.Settings.ExportFormat
-	savedSnap := a.currentEditSnapshot()
-	recipe := a.Recipe
-	rot90 := a.editRotation90
-	anns := a.Annotations.Clone().Items
-	visualEdited := recipe.HasColorEdits() || recipe.HasGeometryEdits() || recipe.HasResizeEdits() || len(anns) > 0
-	suggested := a.suggestCopyPathWithPref(curPath, fmtPref)
-	tr := a.tr()
-	animFrame := a.captureCurrentAnimFrame()
-	pageIdx := a.currentPageIndex()
-
+	host := state.Host
+	if (!overwrite && host == nil) || !a.saveInFlight.CompareAndSwap(false, true) {
+		return
+	}
+	state.CancelArchiveOpen()
+	a.commitPendingText()
+	a.commitPendingCropIfActive()
+	prompt, next := a.savePrompt, a.pendingSwitchAction
+	strip := a.saveStripEXIF
+	if prompt == savePromptNone {
+		strip = !state.Settings.PreserveMetadata
+	}
+	job := imageExport{
+		editSnapshot: a.currentEditSnapshot(), source: source, page: asset.PageIndex, frame: a.captureCurrentAnimFrame(),
+		size: asset.FileSize, modified: asset.SourceModified,
+		options: editor.ExportOptions{
+			Quality: state.Settings.JPEGQuality, PreserveMetadata: !strip, StripEXIF: strip, SourcePath: source,
+			StripThumbnail: a.Recipe.HasColorEdits() || a.Recipe.HasGeometryEdits() || a.Recipe.HasResizeEdits() || a.hasAnnotations() || a.editRotation90 != 0,
+		},
+	}
 	a.clearSavePrompt()
-
-	a.State.Host.SaveFileDialog(suggested, func(dstPath string) {
-		if dstPath == "" {
+	watcher := state.Watcher
+	write := func(destination string) {
+		if destination == "" {
+			a.saveInFlight.Store(false)
 			return
 		}
-		release, ok := a.beginSaveJob(dstPath)
-		if !ok {
-			a.pushToast(tr.SaveInProgressToast)
-			return
-		}
-		a.pushToast(tr.ToastSavingCopy)
+		a.saveWG.Add(1)
 		go func() {
-			defer release()
+			defer a.saveWG.Done()
 			var data []byte
 			var lossless bool
-			dstExt := strings.ToLower(filepath.Ext(dstPath))
-			srcExt := strings.ToLower(filepath.Ext(curPath))
-			// Only use EXIF-tag lossless rotation when the user did NOT ask to strip EXIF metadata.
-			if !stripEXIF && animFrame == nil && pageIdx == 0 && (srcExt == ".jpg" || srcExt == ".jpeg") && (dstExt == ".jpg" || dstExt == ".jpeg") &&
-				recipe.CanLosslessRotateFlip(rot90, len(anns)) {
-				if rawSrc, rerr := os.ReadFile(curPath); rerr == nil {
-					if rotated, ok := editor.TryLosslessJPEGRotate(rawSrc, rot90, recipe.FlipH, recipe.FlipV); ok {
-						data = rotated
-						lossless = true
-					}
-				}
+			err := job.checkSource(tr.SaveSourceChanged)
+			if err == nil {
+				data, lossless, err = job.encode(destination, overwrite, tr.SaveNoOverwriteHDR)
 			}
-			if data == nil {
-				var src image.Image
-				var err error
-				if animFrame != nil {
-					src = animFrame
+			if err == nil && overwrite {
+				err = job.checkSource(tr.SaveSourceChanged)
+			}
+			saved := destination
+			if err == nil {
+				if overwrite {
+					if watcher != nil {
+						watcher.SuppressPath(source, 2*time.Second)
+					}
+					err = editor.SaveOverwriteAtomic(source, data)
 				} else {
-					src, _, err = decoder.DecodeSourcePage(context.Background(), curPath, pageIdx)
-					if err != nil {
-						a.pushToastError(tr.ToastSaveFailed + err.Error())
-						return
-					}
+					saved, err = editor.SaveCopyAtomic(source, destination, data)
 				}
-				rendered := editor.RenderOutput(src, recipe, rot90, anns)
-				data, err = editor.EncodeWithOptions(rendered, filepath.Ext(dstPath), editor.ExportOptions{
-					Quality:          jpegQ,
-					PreserveMetadata: !stripEXIF,
-					StripEXIF:        stripEXIF,
-					StripThumbnail:   visualEdited,
-					SourcePath:       curPath,
-				})
-				if err != nil {
-					a.pushToastError(tr.ToastSaveFailed + err.Error())
-					return
-				}
-			}
-			savedPath, err := editor.SaveCopyAtomic(curPath, dstPath, data)
-			if err != nil {
-				a.pushToastError(tr.ToastSaveFailed + err.Error())
-				return
 			}
 			finish := func() {
-				if platform.EqualPath(a.State.Playlist.Current(), curPath) {
-					// Never discard newer post-save edits made while the Save File Dialog / async encode ran!
-					if !a.hasPendingCrop() && a.snapshotsEqual(savedSnap, a.currentEditSnapshot()) {
-						a.deleteSessionEdit(curPath)
-						if a.isEditingMode() || a.hasUnsavedEdits() {
-							a.discardCurrentEdits()
-							a.State.ExitQuickEdit()
-						}
+				a.saveInFlight.Store(false)
+				if err != nil {
+					a.pushToastError(tr.ToastSaveFailed + err.Error())
+					a.savePrompt, a.pendingSwitchAction = prompt, next
+					return
+				}
+				message := tr.ToastSavedCopyFmt
+				if overwrite {
+					message = tr.ToastSavedOrigFmt
+				}
+				if lossless {
+					message = tr.ToastLosslessRotFmt
+				}
+				a.pushToast(fmt.Sprintf(message, filepath.Base(saved)))
+				if platform.EqualPath(state.Playlist.Current(), saved) {
+					state.ReloadCurrentFile()
+				} else {
+					state.Cache.Invalidate(saved)
+					if state.OnFileReloaded != nil {
+						state.OnFileReloaded(saved)
 					}
-				} else if _, sess, hasSess := a.findSessionEdit(curPath); hasSess {
-					if a.snapshotsEqual(savedSnap, editSnapshot{
-						recipe:      sess.recipe,
-						rotation90:  sess.rotation90,
-						annotations: sess.annotations,
-					}) {
-						a.deleteSessionEdit(curPath)
-					}
+				}
+				if !platform.EqualPath(state.Playlist.Current(), source) || a.hasPendingCrop() || !a.snapshotsEqual(job.editSnapshot, a.currentEditSnapshot()) {
+					return
+				}
+				if a.isEditingMode() || a.hasUnsavedEdits() {
+					a.discardCurrentEdits()
+					state.ExitQuickEdit()
 				}
 				if next != nil {
-					if a.HasAnyUnsavedEdits() {
-						a.continueNextUnsavedAfterSave(next)
-					} else {
-						next()
-					}
+					next()
 				}
 			}
-			if a.State.Host != nil {
-				a.State.Host.Update(finish)
+			if host != nil {
+				host.Update(finish)
 			} else {
 				finish()
 			}
-			if lossless {
-				a.pushToast(fmt.Sprintf(tr.ToastLosslessRotFmt, filepath.Base(savedPath)))
-			} else {
-				a.pushToast(fmt.Sprintf(tr.ToastSavedCopyFmt, filepath.Base(savedPath)))
-			}
 		}()
-	})
+	}
+	if overwrite {
+		write(source)
+	} else {
+		host.SaveFileDialog(a.suggestCopyPath(source), write)
+	}
 }
 
 func (a *AppUI) needsHDRCopy(ext string) bool {
@@ -387,13 +357,8 @@ func (a *AppUI) suggestCopyPathWithPref(path, format string) string {
 
 func (a *AppUI) discardAndFinish(c *myui.Context) {
 	next := a.pendingSwitchAction
-	isSwitch := a.savePrompt == savePromptSwitch
 	a.clearSavePrompt()
-	if isSwitch {
-		a.DiscardAllEdits()
-	} else {
-		a.discardCurrentEdits()
-	}
+	a.discardCurrentEdits()
 	a.State.ExitQuickEdit()
 	c.Toast(a.tr().ToastDiscardedEdits)
 	if next != nil {
@@ -403,12 +368,6 @@ func (a *AppUI) discardAndFinish(c *myui.Context) {
 
 const saveSheetRadius = RadiusModal // 10: compact desktop dialog sheet
 
-// buildSaveConfirmModal renders the centered desktop save confirmation dialog offering:
-//  1. Save As... (Primary highlighted — non-destructive default!)
-//  2. Save to This Image (Secondary overwrite — hidden/guarded on animations, multi-page, HDR, and read-only formats)
-//  3. Jump to Next Unsaved (when multiple session images are dirty)
-//  4. Don't Save / Discard All
-//  5. Cancel (Stay in Editor)
 func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 	if a.savePrompt == savePromptNone {
 		return
@@ -416,10 +375,8 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
 	winW, _ := c.Size()
-	fileName := filepath.Base(st.Playlist.Current())
+	fileName := archive.DisplayName(st.Playlist.Current())
 	dirty := a.hasUnsavedEdits()
-	totalUnsaved := a.UnsavedImageCount()
-	hasOtherUnsaved := totalUnsaved > 1 || (!dirty && totalUnsaved > 0)
 	canOverwrite, overwriteReason := a.canOverwriteCurrent()
 
 	title := tr.SavePromptExitTitle
@@ -427,9 +384,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 		title = tr.SavePromptSidebarTitle
 	}
 	desc := fmt.Sprintf(tr.SavePromptDirtyDescFmt, fileName)
-	if hasOtherUnsaved && a.savePrompt == savePromptSwitch {
-		desc = fmt.Sprintf(tr.SavePromptMultiDescFmt, totalUnsaved, fileName)
-	} else if !dirty {
+	if !dirty {
 		desc = fmt.Sprintf(tr.SavePromptCleanDescFmt, fileName)
 	}
 
@@ -443,7 +398,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 
 		backdrop.Children(func() {
 			panel := myui.Column(c.Key("save-confirm-panel")).
-				Width(min(float32(468), max(winW-32, 300))).
+				Width(min(float32(510), max(winW-32, 300))).
 				Clip().
 				Transition(myui.ElementTransition{
 					Duration: 120 * time.Millisecond,
@@ -508,25 +463,13 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 
 				// 3. Unified Native Desktop Dialog Footer Strip
 				myui.Row(c.Key("save-dialog-footer")).
-					FillWidth().MinHeight(52).Padding(10, 18).Gap(8).
+					FillWidth().MinHeight(52).Padding(10, 18).Gap(8).Wrap().
 					AlignItems(myui.Center).
 					Background(myui.RGBA(0, 0, 0, 0.20)).
 					Children(func() {
-						// Left: quiet destructive Discard / Don't Save button
-						discardLbl := tr.DontSaveBtn
-						if hasOtherUnsaved && a.savePrompt == savePromptSwitch {
-							discardLbl = tr.DiscardAllBtn
-						}
-						if studioDialogBtn(c, "save-opt-discard", discardLbl, "", dialogBtnDanger).Clicked() {
+						if studioDialogBtn(c, "save-opt-discard", tr.DontSaveBtn, "", dialogBtnDanger).Clicked() {
 							a.discardAndFinish(c)
 							return
-						}
-
-						if hasOtherUnsaved && a.savePrompt == savePromptSwitch {
-							if studioDialogBtn(c, "save-opt-jump-unsaved", tr.SaveJumpUnsavedBtn, "", dialogBtnSecondary).Clicked() {
-								a.JumpToNextUnsaved()
-								return
-							}
 						}
 
 						myui.Spacer(c)

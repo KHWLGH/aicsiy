@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -156,6 +157,11 @@ type State struct {
 	// Optional hook invoked when opening or reading an encrypted archive requires a password.
 	OnArchivePasswordRequired func(archivePath, entryPath string, wrongPassword bool)
 	OnArchiveOpenError        func(error)
+	OnArchiveReloaded         func()
+	archiveCancel             context.CancelFunc
+	pendingColorReload        bool
+	pendingFolderRefresh      bool
+	pendingFileReload         bool
 
 	navDir            int // +1 forward / -1 backward browsing momentum for asymmetric prefetch
 	openGen           atomic.Uint64
@@ -243,15 +249,17 @@ func (s *State) StartWatcher() {
 		func() {
 			if s.Host != nil {
 				s.Host.Update(func() {
-					s.RefreshFolderAsync()
+					if !s.Playlist.IsArchive() {
+						s.RefreshFolderAsync()
+					}
 				})
 			}
 		},
 		func(path string) {
 			if s.Host != nil {
 				s.Host.Update(func() {
-					if platform.EqualPath(s.Playlist.Current(), path) {
-						s.ReloadCurrentFile()
+					if platform.EqualPath(archive.ContainerPath(s.Playlist.Current()), path) {
+						s.reloadWatchedFile()
 					}
 				})
 			}
@@ -300,8 +308,12 @@ func (s *State) SetSort(mode SortMode, desc bool) {
 
 // RefreshFolder re-scans the active folder synchronously (preserving explicit multi-file lists).
 func (s *State) RefreshFolder() bool {
-	if s.Playlist.IsArchive() {
+	if s.Mode != ModeInspect {
+		s.pendingFolderRefresh = true
 		return false
+	}
+	if s.Playlist.IsArchive() {
+		return s.OpenArchive(s.Playlist.ArchivePath(), "") == nil
 	}
 	changed, activeRemoved := s.Playlist.Refresh()
 	return s.finishRefresh(changed, activeRemoved)
@@ -310,7 +322,12 @@ func (s *State) RefreshFolder() bool {
 // RefreshFolderAsync scans the active folder completely off the UI thread and applies the resulting
 // snapshot back on the UI thread with zero frame drops even in 10k+ image directories.
 func (s *State) RefreshFolderAsync() {
+	if s.Mode != ModeInspect {
+		s.pendingFolderRefresh = true
+		return
+	}
 	if s.Playlist.IsArchive() {
+		s.requestArchive(s.Playlist.ArchivePath(), "", nil)
 		return
 	}
 	if s.Host == nil {
@@ -330,6 +347,10 @@ func (s *State) RefreshFolderAsync() {
 		}
 		s.Host.Update(func() {
 			if s.openGen.Load() != gen {
+				return
+			}
+			if s.Mode != ModeInspect {
+				s.pendingFolderRefresh = true
 				return
 			}
 			changed, activeRemoved := s.Playlist.ApplySnapshot(fresh)
@@ -355,7 +376,25 @@ func (s *State) finishRefresh(changed, activeRemoved bool) bool {
 	return true
 }
 
-// ReloadCurrentFile invalidates the active image from cache and re-decodes it cleanly from disk.
+func (s *State) reloadWatchedFile() {
+	if s.Mode != ModeInspect {
+		s.pendingFileReload = true
+	} else if s.Playlist.IsArchive() {
+		s.RefreshFolderAsync()
+	} else {
+		s.ReloadCurrentFile()
+	}
+}
+
+func (s *State) ReloadColorManagedImages() {
+	if s.Mode != ModeInspect {
+		s.pendingColorReload = true
+		return
+	}
+	s.Cache.Clear()
+	s.ReloadCurrentFile()
+}
+
 func (s *State) ReloadCurrentFile() {
 	cur := s.Playlist.Current()
 	if cur == "" {
@@ -374,7 +413,7 @@ func (s *State) ReloadCurrentFile() {
 // decoding multi-page TIFF pages asynchronously off the UI thread with stale-generation guards.
 func (s *State) StepPage(delta int) bool {
 	cur := s.Playlist.Current()
-	if cur == "" || delta == 0 {
+	if s.Mode != ModeInspect || cur == "" || delta == 0 {
 		return false
 	}
 	_, asset, _ := s.CurrentAsset()
@@ -402,6 +441,7 @@ func (s *State) StepPage(delta int) bool {
 					nextAsset.Close()
 					return
 				}
+				nextAsset.Path = cur
 				s.Cache.ReplaceAsset(cur, nextAsset)
 			})
 		}()
@@ -411,6 +451,7 @@ func (s *State) StepPage(delta int) bool {
 	if err != nil || nextAsset == nil {
 		return false
 	}
+	nextAsset.Path = cur
 	s.Cache.ReplaceAsset(cur, nextAsset)
 	return true
 }
@@ -447,7 +488,9 @@ func (s *State) RenameCurrent(newBaseName string) (string, error) {
 		s.Watcher.SuppressPath(cur, 2*time.Second)
 		s.Watcher.SuppressPath(dst, 2*time.Second)
 	}
-	s.Cache.Invalidate(cur)
+	if status, _, _ := s.CurrentAsset(); status != cache.StateReady {
+		s.Cache.Invalidate(cur)
+	}
 	var renameErr error
 	retryBackoffs := [...]time.Duration{
 		2 * time.Millisecond,
@@ -473,6 +516,7 @@ func (s *State) RenameCurrent(newBaseName string) (string, error) {
 	s.openGen.Add(1)
 	s.pageGen.Add(1)
 	s.clearPendingHydration()
+	s.Cache.RenameReady(cur, dst)
 	s.Playlist.RenamePath(cur, dst)
 	if s.OnFileRenamed != nil {
 		s.OnFileRenamed(cur, dst)
@@ -561,6 +605,7 @@ func (s *State) RunExternalOpen(proceed func()) {
 
 // OpenArchive opens an archive container (zip, cbz, 7z, cb7, rar, cbr, tar*) in read-only mode.
 func (s *State) OpenArchive(target, password string) error {
+	s.CancelArchiveOpen()
 	if target == "" {
 		return nil
 	}
@@ -568,12 +613,69 @@ func (s *State) OpenArchive(target, password string) error {
 	if err != nil {
 		return err
 	}
-	s.openGen.Add(1)
-	s.clearPendingHydration()
-
 	next := NewPlaylist()
 	next.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
-	cur, err := next.OpenArchive(abs, password)
+	session, err := next.prepareArchive(context.Background(), abs, password)
+	return s.finishArchiveOpen(abs, next, session, err)
+}
+
+func (s *State) ArchiveOpening() bool {
+	return s.archiveCancel != nil
+}
+
+func (s *State) CancelArchiveOpen() bool {
+	if s.archiveCancel == nil {
+		return false
+	}
+	s.archiveCancel()
+	s.archiveCancel = nil
+	return true
+}
+
+func (s *State) requestArchive(target, password string, onSuccess func()) bool {
+	if s.Host == nil {
+		if s.OpenArchive(target, password) != nil {
+			return false
+		}
+		if onSuccess != nil {
+			onSuccess()
+		}
+		return true
+	}
+	s.CancelArchiveOpen()
+	ctx, cancel := context.WithCancel(context.Background())
+	s.archiveCancel = cancel
+	next := NewPlaylist()
+	next.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
+	host := s.Host
+	go func() {
+		session, err := next.prepareArchive(ctx, target, password)
+		stopCleanup := context.AfterFunc(ctx, func() { _ = session.Close() })
+		host.Update(func() {
+			if !stopCleanup() {
+				return
+			}
+			if ctx.Err() != nil {
+				_ = session.Close()
+				return
+			}
+			s.archiveCancel = nil
+			cancel()
+			if s.finishArchiveOpen(target, next, session, err) == nil && onSuccess != nil {
+				onSuccess()
+			}
+		})
+	}()
+	return true
+}
+
+func (s *State) RefreshArchive(onSuccess func()) {
+	if s.Playlist.IsArchive() && s.Mode == ModeInspect {
+		s.requestArchive(s.Playlist.ArchivePath(), "", onSuccess)
+	}
+}
+
+func (s *State) finishArchiveOpen(abs string, next *Playlist, session *archive.Session, err error) error {
 	if err != nil {
 		if errors.Is(err, archive.ErrPasswordRequired) || errors.Is(err, archive.ErrWrongPassword) {
 			if s.OnArchivePasswordRequired != nil {
@@ -586,12 +688,24 @@ func (s *State) OpenArchive(target, password string) error {
 		}
 		return err
 	}
-	if cur == "" {
-		return nil
+	s.openGen.Add(1)
+	s.clearPendingHydration()
+	if platform.EqualPath(abs, s.Playlist.ArchivePath()) {
+		current := s.Playlist.Current()
+		for index, path := range next.files {
+			if platform.EqualPath(path, current) {
+				next.index = index
+				break
+			}
+		}
 	}
 	s.closeActiveArchiveIfDifferent(abs)
+	archive.DefaultManager.Activate(session)
 	s.Playlist = next
 	s.Cache.Clear()
+	if s.OnArchiveReloaded != nil {
+		s.OnArchiveReloaded()
+	}
 	s.navDir = 1
 	s.SlideshowActive = false
 	s.SlideshowPaused = false
@@ -605,30 +719,31 @@ func (s *State) OpenArchive(target, password string) error {
 // (entryPath == "") or to unlock a content-encrypted entry inside an already-open archive.
 func (s *State) SubmitArchivePassword(archivePath, entryPath, password string) error {
 	if entryPath == "" {
+		if s.Host != nil {
+			s.requestArchive(archivePath, password, nil)
+			return nil
+		}
 		return s.OpenArchive(archivePath, password)
+	}
+	if !platform.EqualPath(s.Playlist.ArchivePath(), archivePath) {
+		return archive.ErrEntryNotFound
 	}
 	archive.UpdatePassword(archivePath, password)
 	s.pageGen.Add(1)
 	s.Cache.Clear()
+	if s.OnArchiveReloaded != nil {
+		s.OnArchiveReloaded()
+	}
 	s.syncPrefetch()
 	return nil
 }
 
 // OpenPath opens a file, archive container, or folder, scans sibling images, and primes the directional prefetch window.
-// When opening a single file, primary image decoding starts immediately in parallel with directory scanning.
 func (s *State) OpenPath(target string) error {
+	s.CancelArchiveOpen()
 	if archive.IsArchiveExt(target) {
 		if info, err := os.Stat(target); err != nil || !info.IsDir() {
 			return s.OpenArchive(target, "")
-		}
-	}
-	s.openGen.Add(1)
-	s.clearPendingHydration()
-	if target != "" {
-		if abs, err := filepath.Abs(target); err == nil {
-			if info, err := os.Stat(abs); err == nil && !info.IsDir() {
-				s.Cache.SyncWindow([]string{abs})
-			}
 		}
 	}
 	previousArchive := s.Playlist.ArchivePath()
@@ -639,6 +754,8 @@ func (s *State) OpenPath(target string) error {
 	if cur == "" {
 		return nil
 	}
+	s.openGen.Add(1)
+	s.clearPendingHydration()
 	if previousArchive != "" {
 		archive.CloseSession(previousArchive)
 	}
@@ -657,6 +774,7 @@ func (s *State) OpenPathsFast(paths []string) bool {
 	if len(paths) == 0 {
 		return false
 	}
+	s.CancelArchiveOpen()
 	if len(paths) == 1 && !IsTempClipboardPath(paths[0]) {
 		abs, err := filepath.Abs(paths[0])
 		if err != nil {
@@ -667,7 +785,7 @@ func (s *State) OpenPathsFast(paths []string) bool {
 			return false
 		}
 		if !info.IsDir() && archive.IsArchiveExt(abs) {
-			return s.OpenArchive(abs, "") == nil && s.Playlist.Current() != ""
+			return s.requestArchive(abs, "", nil)
 		}
 		if !info.IsDir() {
 			gen := s.openGen.Add(1)
@@ -831,19 +949,18 @@ func (s *State) OpenPaths(paths []string) bool {
 	if len(paths) == 0 {
 		return false
 	}
+	s.CancelArchiveOpen()
 	if len(paths) == 1 && !IsTempClipboardPath(paths[0]) {
-		if err := s.OpenPath(paths[0]); err != nil || s.Playlist.Current() == "" {
-			return false
-		}
-		return true
+		previous := s.openGen.Load()
+		return s.OpenPath(paths[0]) == nil && s.openGen.Load() != previous
 	}
-	s.openGen.Add(1)
-	s.clearPendingHydration()
 	previousArchive := s.Playlist.ArchivePath()
 	cur := s.Playlist.OpenList(paths)
 	if cur == "" {
 		return false
 	}
+	s.openGen.Add(1)
+	s.clearPendingHydration()
 	if previousArchive != "" {
 		archive.CloseSession(previousArchive)
 	}
@@ -902,7 +1019,7 @@ func (s *State) MaterializeClipboardTargets() ([]string, bool) {
 
 // NextImage advances to the next image in the folder (respecting Settings.LoopNavigation).
 func (s *State) NextImage() bool {
-	if s.Playlist.Len() <= 1 {
+	if s.Mode != ModeInspect || s.Playlist.Len() <= 1 {
 		return false
 	}
 	_, ok, wrapped := s.Playlist.NextWithLoop(s.Settings.LoopNavigation)
@@ -922,7 +1039,7 @@ func (s *State) NextImage() bool {
 
 // PrevImage moves to the previous image in the folder (respecting Settings.LoopNavigation).
 func (s *State) PrevImage() bool {
-	if s.Playlist.Len() <= 1 {
+	if s.Mode != ModeInspect || s.Playlist.Len() <= 1 {
 		return false
 	}
 	_, ok, wrapped := s.Playlist.PrevWithLoop(s.Settings.LoopNavigation)
@@ -955,6 +1072,9 @@ func (s *State) LastImage() bool {
 
 // JumpTo switches directly to playlist index idx.
 func (s *State) JumpTo(idx int) bool {
+	if s.Mode != ModeInspect {
+		return false
+	}
 	prev := s.Playlist.Index()
 	if _, ok := s.Playlist.Jump(idx); !ok {
 		return false
@@ -1056,6 +1176,8 @@ func (s *State) SetEditTab(tab EditTab) {
 		return
 	}
 	if s.Mode == ModeInspect {
+		s.CancelArchiveOpen()
+		s.pageGen.Add(1)
 		s.preEditSidebarOpen = s.SidebarOpen
 	}
 	wasCrop := s.Mode == ModeQuickEdit && s.CropActive
@@ -1140,6 +1262,8 @@ func (s *State) ExitAnnotate() {
 
 // CloseImage closes the active image/folder and returns cleanly to the Welcome screen.
 func (s *State) CloseImage() {
+	s.CancelArchiveOpen()
+	s.pendingFileReload, s.pendingFolderRefresh, s.pendingColorReload = false, false, false
 	s.openGen.Add(1)
 	s.pageGen.Add(1)
 	s.clearPendingHydration()
@@ -1183,15 +1307,26 @@ func (s *State) ExitQuickEdit() {
 			s.OnExitQuickEdit()
 		}
 		s.Viewport.Fit()
+		if s.pendingColorReload {
+			s.pendingColorReload = false
+			s.ReloadColorManagedImages()
+		}
+		if s.pendingFileReload {
+			s.pendingFileReload = false
+			s.reloadWatchedFile()
+		}
+		if s.pendingFolderRefresh {
+			s.pendingFolderRefresh = false
+			s.RefreshFolderAsync()
+		}
 	}
 }
 
 // ToggleLang toggles UI language between Simplified Chinese and English and persists.
-func (s *State) ToggleLang() i18n.Lang {
+func (s *State) ToggleLang() {
 	s.Lang = s.Lang.Next()
 	s.Settings.Language = s.Lang.Code()
 	s.PersistSettings()
-	return s.Lang
 }
 
 // RemovePathFromPlaylist deletes a specific file path (e.g. from an async Trash/Delete completion)

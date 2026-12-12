@@ -117,7 +117,7 @@ func extractCompactTIFFEXIF(r io.ReadSeeker, size int64) []byte {
 		}
 	}
 
-	normalizeToLE := func(typ uint16, count uint32, raw []byte) []byte {
+	normalizeToLE := func(typ uint16, raw []byte) []byte {
 		if bo == binary.LittleEndian {
 			return bytes.Clone(raw)
 		}
@@ -141,7 +141,6 @@ func extractCompactTIFFEXIF(r io.ReadSeeker, size int64) []byte {
 				binary.LittleEndian.PutUint64(out[i:i+8], binary.BigEndian.Uint64(out[i:i+8]))
 			}
 		}
-		_ = count
 		return out
 	}
 
@@ -189,14 +188,14 @@ func extractCompactTIFFEXIF(r io.ReadSeeker, size int64) []byte {
 			}
 			var valBytes []byte
 			if total <= 4 {
-				valBytes = normalizeToLE(typ, count, e[8:8+total])
+				valBytes = normalizeToLE(typ, e[8:8+total])
 			} else {
 				valOff := int64(bo.Uint32(e[8:12]))
 				rawVal := readRangeBounded(r, valOff, total, 8192)
 				if int64(len(rawVal)) != total {
 					continue
 				}
-				valBytes = normalizeToLE(typ, count, rawVal)
+				valBytes = normalizeToLE(typ, rawVal)
 			}
 			tags = append(tags, parsedTag{tag: tag, typ: typ, count: count, val: valBytes})
 		}

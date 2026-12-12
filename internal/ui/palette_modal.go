@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/archive"
 
 	myui "github.com/egoist/mygo/ui"
 )
@@ -225,7 +226,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		{
 			id: "cmd-open-newwin", title: tr.MenuOpenInNewWin, shortcut: a.scLabel(app.ShortcutOpenNewWin),
 			keywords: "open new window 新窗口 打开",
-			run:      func(c *myui.Context) { a.openFilePickerInNewWindow(c) },
+			run:      a.openFilePickerInNewWindow,
 		},
 		{
 			id: "cmd-openfolder", title: tr.CmdOpenFolder,
@@ -240,17 +241,13 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		{
 			id: "cmd-paste", title: tr.CmdPasteImage, shortcut: a.scLabel(app.ShortcutPasteImage),
 			keywords: "paste clipboard screenshot 粘贴 剪贴板 截图",
-			run:      func(c *myui.Context) { a.pasteFromClipboard(c) },
+			run:      a.pasteFromClipboard,
 		},
 		{
 			id: "cmd-edit", title: tr.CmdToggleEdit, shortcut: a.scLabel(app.ShortcutQuickEdit),
 			keywords: "quick edit adjust color crop 调色 编辑 快编 裁剪", needsImage: true,
 			run: func(_ *myui.Context) {
-				if a.isEditingMode() {
-					a.requestFinishEditing()
-				} else {
-					st.ToggleQuickEdit()
-				}
+				a.ToggleQuickEdit()
 			},
 		},
 		{
@@ -422,27 +419,27 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		{
 			id: "cmd-copy", title: tr.CmdCopyImage, shortcut: a.scLabel(app.ShortcutCopyImage),
 			keywords: "copy image pixels clipboard 复制 图片 图像", needsImage: true,
-			run: func(c *myui.Context) { a.copyEditedToClipboard(c) },
+			run: a.copyEditedToClipboard,
 		},
 		{
 			id: "cmd-copy-file", title: tr.MenuCopyFile, shortcut: a.scLabel(app.ShortcutCopyFile),
 			keywords: "copy file object explorer 复制 文件", needsImage: true,
-			run: func(c *myui.Context) { a.copyCurrentFileToClipboard(c) },
+			run: a.copyCurrentFileToClipboard,
 		},
 		{
 			id: "cmd-gallery", title: tr.MenuGallery, shortcut: a.scLabel(app.ShortcutGallery),
 			keywords: "gallery grid thumbnails overview 缩略图 网格 图库 浏览", needsImage: true,
-			run: func(_ *myui.Context) { a.openGallery() },
+			run: func(_ *myui.Context) { a.ToggleGallery() },
 		},
 		{
 			id: "cmd-slideshow", title: tr.MenuSlideshow, shortcut: a.scLabel(app.ShortcutSlideshow),
 			keywords: "slideshow autoplay present 幻灯片 放映 自动播放", needsImage: true,
-			run: func(c *myui.Context) { a.toggleSlideshow(c) },
+			run: a.toggleSlideshow,
 		},
 		{
 			id: "cmd-save-as", title: tr.MenuSaveAs,
 			keywords: "save as export convert format 另存为 导出 转换 格式", needsImage: true,
-			run: func(c *myui.Context) { a.saveAsCopyDirect(c) },
+			run: a.saveAsCopyAndFinish,
 		},
 		{
 			id: "cmd-rename", title: tr.MenuRenameFile, shortcut: a.scLabel(app.ShortcutRenameFile),
@@ -452,7 +449,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		{
 			id: "cmd-refresh", title: tr.MenuRefreshFolder, shortcut: a.scLabel(app.ShortcutRefresh),
 			keywords: "refresh reload folder rescan 刷新 重新加载", needsImage: true,
-			run: func(c *myui.Context) { a.refreshFolderAndCurrent(c) },
+			run: a.refreshFolderAndCurrent,
 		},
 		{
 			id: "cmd-sort-time", title: tr.MenuSortBy + ": " + tr.SortByModTime + " (" + tr.SortDesc + ")",
@@ -467,18 +464,14 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		{
 			id: "cmd-save", title: tr.CmdSaveCopy, shortcut: a.scLabel(app.ShortcutSave),
 			keywords: "save export 保存 导出", needsImage: true,
-			run: func(c *myui.Context) {
-				if a.onSaveShortcut != nil {
-					a.onSaveShortcut(c)
-				}
-			},
+			run: a.requestSave,
 		},
 		{
 			id: "cmd-copypath", title: tr.CmdCopyPath,
 			keywords: "copy path location 复制 路径", needsImage: true,
 			run: func(c *myui.Context) {
 				if p := st.Playlist.Current(); p != "" {
-					c.WriteClipboard(p)
+					c.WriteClipboard(archive.ContainerPath(p))
 					c.Toast(tr.ToastCopiedPath)
 				}
 			},
@@ -500,12 +493,12 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		{
 			id: "cmd-trash", title: tr.CmdTrashFile, shortcut: a.scLabel(app.ShortcutTrashFile),
 			keywords: "trash delete recycle remove 删除 回收站", needsImage: true,
-			run: func(c *myui.Context) { a.requestTrashCurrent(c) },
+			run: a.requestTrashCurrent,
 		},
 		{
 			id: "cmd-perm-delete", title: tr.MenuPermDelete, shortcut: a.scLabel(app.ShortcutPermDelete),
 			keywords: "permanent delete remove disk shift 永久 删除", needsImage: true,
-			run: func(c *myui.Context) { a.requestPermDeleteCurrent(c) },
+			run: a.requestPermDeleteCurrent,
 		},
 		{
 			id: "cmd-lang", title: tr.CmdSwitchLang, subtitle: st.Lang.DisplayName(),
@@ -522,19 +515,21 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			paletteEntry{
 				id: "cmd-wallpaper", title: tr.MenuSetWallpaper,
 				keywords: "wallpaper desktop background 设为 壁纸 桌面", needsImage: true,
-				run: func(c *myui.Context) { a.setCurrentAsWallpaper(c) },
+				run: a.setCurrentAsWallpaper,
 			},
 			paletteEntry{
 				id: "cmd-print", title: tr.MenuPrintImage, shortcut: a.scLabel(app.ShortcutPrint),
 				keywords: "print photo 打印", needsImage: true,
-				run: func(c *myui.Context) { a.printCurrentImage(c) },
-			},
-			paletteEntry{
-				id: "cmd-openwith", title: tr.MenuOpenWith,
-				keywords: "open with external editor 打开方式", needsImage: true,
-				run: func(c *myui.Context) { a.openCurrentWithDialog(c) },
+				run: a.printCurrentImage,
 			},
 		)
+		if !st.Playlist.IsArchive() {
+			allCmds = append(allCmds, paletteEntry{
+				id: "cmd-openwith", title: tr.MenuOpenWith,
+				keywords: "open with external editor 打开方式", needsImage: true,
+				run: a.openCurrentWithDialog,
+			})
+		}
 	}
 
 	if a.isEditingMode() {
@@ -542,12 +537,12 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			paletteEntry{
 				id: "cmd-copy-recipe", title: tr.CopyRecipeBtn, shortcut: a.scLabel(app.ShortcutCopyRecipe),
 				keywords: "copy recipe grade preset 复制 调色 配方", needsImage: true,
-				run: func(c *myui.Context) { a.copyColorRecipe(c) },
+				run: a.copyColorRecipe,
 			},
 			paletteEntry{
 				id: "cmd-paste-recipe", title: tr.PasteRecipeBtn, shortcut: a.scLabel(app.ShortcutPasteRecipe),
 				keywords: "paste recipe grade preset 粘贴 调色 配方", needsImage: true,
-				run: func(c *myui.Context) { a.pasteColorRecipe(c) },
+				run: a.pasteColorRecipe,
 			},
 			paletteEntry{
 				id: "cmd-auto-enhance", title: tr.HistoryAutoEnhance,

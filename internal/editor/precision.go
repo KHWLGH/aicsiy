@@ -340,11 +340,6 @@ func compositePremulOverRadiance(linear *radiance.Image, overlay *image.RGBA) {
 	if w <= 0 || h <= 0 {
 		return
 	}
-	// Pre-allocate alpha plane on linear if overlay may write alpha != 1, avoiding races in parallelRows.
-	if linear.A == nil {
-		// Check if any overlay pixel has partial alpha over a transparent pixel? linear is opaque (a=1),
-		// so outA = sa + 1*(1-sa) == 1 everywhere! linear.A stays nil and Set never allocates.
-	}
 	parallelExportRows(w, h, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
 			oRow := y * overlay.Stride

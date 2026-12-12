@@ -6,6 +6,20 @@
 
 ---
 
+## Unreleased / 尚未发布
+
+### 简体中文
+
+- 快编一次只编辑一张图片。移除调色栏的上一张和下一张按钮，保留跨图配方复制粘贴。切换图片或退出时可保存、放弃或取消。
+- 防止加载期间误覆盖多页图片、连续保存时重复旋转和另存后显示旧缓存。保存失败时保留修改，窄窗口下可见所有确认按钮。
+- 压缩包目录改为后台读取，支持 `Esc` 取消和 `F5` 刷新。Windows 下区分包内仅大小写不同的条目。修复解锁后的缓存、打印和复制路径行为。
+
+### English
+
+- Quick Edit now keeps a single image active. Adjust no longer shows Previous and Next. Recipes can still be copied between images. Switching images or closing prompts you to save, discard or cancel.
+- Protected multi-page files while loading, prevented repeated rotation on successive saves and refreshed cached Save As destinations. Failed saves retain edits for retry. All confirmation buttons fit in narrow windows.
+- Archive lists now load in the background with `Esc` to cancel and `F5` to refresh. Windows distinguishes archive entries that differ only in case. Fixed cached previews after unlocking, printing and copying paths.
+
 ## [v1.0.0] — Daily-Driver Release / 日用可发布版本
 
 ### 简体中文

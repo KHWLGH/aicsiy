@@ -104,26 +104,21 @@ func (a *AppUI) copyColorRecipe(c *myui.Context) {
 	}
 }
 
-func (a *AppUI) pasteColorRecipe(c *myui.Context) bool {
+func (a *AppUI) pasteColorRecipe(c *myui.Context) {
 	if !a.hasCopiedRecipe || !a.State.HasImage() {
-		return false
+		return
 	}
 	a.commitPendingText()
-	if a.Recipe.ColorEqualApprox(a.copiedRecipe) {
-		if c != nil {
-			c.Toast(a.tr().ToastPastedRecipe)
-		}
-		return true
+	if !a.Recipe.ColorEqualApprox(a.copiedRecipe) {
+		a.recordEditSnapshot()
+		a.Recipe.CopyColorGradeFrom(a.copiedRecipe)
+		a.adjustUI.autoActive = false
+		a.adjustUI.wbPickerActive = false
+		a.histCache.valid = false
 	}
-	a.recordEditSnapshot()
-	a.Recipe.CopyColorGradeFrom(a.copiedRecipe)
-	a.adjustUI.autoActive = false
-	a.adjustUI.wbPickerActive = false
-	a.histCache.valid = false
 	if c != nil {
 		c.Toast(a.tr().ToastPastedRecipe)
 	}
-	return true
 }
 
 func (a *AppUI) swapCropAspectOrientation() {
@@ -308,7 +303,7 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context, drawerW float32) {
 	sidePad := drawerSidePadding(drawerW)
 	st := a.State
 	tr := a.tr()
-	modified := a.Recipe.IsModified() || a.hasPendingCrop() || a.editRotation90 != 0 || a.hasAnnotations()
+	modified := a.hasUnsavedEdits()
 
 	const footerBtnH = float32(32)
 	const footerBtnR = RadiusInput // 6: crisp desktop button aligned with studio geometry
@@ -379,12 +374,12 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context, drawerW float32) {
 		copyBtn.Children(func() {
 			myui.Icon(c, IconCopy).Size(14, 14).TextColor(ColorTextPrimary)
 		})
-		if copyBtn.Clicked() && a.onCopyShortcut != nil {
+		if copyBtn.Clicked() {
 			a.commitPendingText()
 			if st.Mode == app.ModeQuickEdit && st.CropActive && a.hasPendingCrop() {
 				a.applyCrop()
 			}
-			a.onCopyShortcut(c)
+			a.copyEditedToClipboard(c)
 		}
 
 		saveBtn := myui.Row(c.Key("qe-save-copy")).
@@ -424,19 +419,15 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context, drawerW float32) {
 }
 
 // buildQuickEditDockView renders the contextual bottom stage dock for Quick Edit:
-//   - Adjust tab: unified 5-cluster Liquid Glass Darkroom Console [ ‹ › | 🪄 自动 · 💧 吸管 | ↺ ↻ | ⚠ · ◫ 对比 | ⎘ · ⎗ ]
 //   - Crop tab: balanced 2-capsule triad flanking StraightenDial:
 //     Wide:   [ ↺ ↻ | ⇆ ⇅ | ⟲ ⏢ ⏥ ] · ( Dial ) · [ 📏 拉直  ↺ | ✓ 应用裁剪 ]
 //     Narrow: [ ↺ ↻ | ⇆ ⇅ | ⟲ ⏢ ⏥ | 📏 ↺ ]  [ ✓ 应用裁剪 ] above ( Dial )
-func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, imgH float32, insets app.SafeInsets) {
+func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW float32) {
 	st := a.State
 	tr := a.tr()
 
-	roaming := st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets)
-
 	// Adjust tools sit cleanly in the full-width 48px docked bottom bar (aligned with right-pane footer).
 	if !st.CropActive {
-		canNav := st.Playlist.Len() > 1
 		clipOn := a.grader != nil && a.grader.ShowClip
 		compact := stageW < 620
 		iconSize, gap, dividerMargin := bottomDockIconSize, float32(3), float32(4)
@@ -451,21 +442,7 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 		a.styleDockedChromeBar(bar, true, false)
 
 		bar.Children(func() {
-			// Left cluster: Multi-image navigation inside Quick Edit
-			myui.Row(c).Grow(1).MinWidth(0).Gap(gap).AlignItems(myui.Center).Children(func() {
-				if canNav {
-					prevTip := a.tipSC(tr.PrevImageTip, app.ShortcutPrevImage)
-					nextTip := a.tipSC(tr.NextImageTip, app.ShortcutNextImage)
-					if qeDockPillSubBtn(c, "qe-nav-prev", IconChevronLeft, iconSize, prevTip, prevTip, false).Clicked() {
-						a.commitPendingText()
-						st.PrevImage()
-					}
-					if qeDockPillSubBtn(c, "qe-nav-next", IconChevronRight, iconSize, nextTip, nextTip, false).Clicked() {
-						a.commitPendingText()
-						st.NextImage()
-					}
-				}
-			})
+			myui.Box(c).Grow(1).MinWidth(0)
 
 			// Center cluster: Auto · WB · Rotate · Clip Warn · Compare · Copy/Paste Recipe
 			myui.Row(c).Gap(gap).AlignItems(myui.Center).Shrink(0).Children(func() {
@@ -678,7 +655,7 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 			})
 			myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 			myui.Row(c).FillWidth().Height(48).Justify(myui.Center).AlignItems(myui.Center).Children(func() {
-				a.buildStraightenDial(c, stageW, roaming)
+				a.buildStraightenDial(c, stageW)
 			})
 		})
 		return
@@ -691,7 +668,7 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW, stageH, imgW, im
 	a.styleDockedChromeBar(bar, true, false)
 	bar.Children(func() {
 		myui.Row(c.Key("qe-crop-left-capsule")).Grow(1).MinWidth(0).Gap(btnGap).AlignItems(myui.Center).Children(buildTransformAndDialControls)
-		a.buildStraightenDial(c, stageW, roaming)
+		a.buildStraightenDial(c, stageW)
 		myui.Row(c.Key("qe-crop-right-capsule")).Grow(1).MinWidth(0).Justify(myui.End).Gap(btnGap).AlignItems(myui.Center).Children(func() {
 			buildRuler()
 			buildReset()
@@ -823,7 +800,7 @@ func (a *AppUI) buildCropDrawerBody(c *myui.Context, drawerW float32, fullOrient
 	a.buildCropComposeCard(c, drawerW)
 }
 
-func styleCropTonalChip(elem myui.Element, radius float32, active, hovered, incContrast bool, restingAlpha float32) {
+func styleCropTonalChip(elem myui.Element, active, hovered, incContrast bool, restingAlpha float32) {
 	elem.Radius(RadiusControl).Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true})
 	switch {
 	case active:
@@ -1034,7 +1011,7 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 		}
 
 		aspectCard := myui.Column(c.Key("qe-aspect-card")).FillWidth().Gap(6)
-		a.styleInspectorGroup(aspectCard, inspectorGroupRadius)
+		a.styleInspectorGroup(aspectCard)
 		aspectCard.Children(func() {
 			grid := myui.Column(c.Key("aspect-segmented-grid")).FillWidth().Gap(4)
 			grid.Children(func() {
@@ -1066,7 +1043,7 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 								Cursor(myui.CursorPointer).
 								Label(dispLabel)
 							hov := btn.Hovered()
-							styleCropTonalChip(btn, 6.5, active, hov, incContrast, 0.032)
+							styleCropTonalChip(btn, active, hov, incContrast, 0.032)
 							fg, weight := ColorTextSecondary, 500
 							if active {
 								fg, weight = myui.Hex("#FFFFFF"), 600
@@ -1204,7 +1181,7 @@ func (a *AppUI) buildCropDimensionsCard(c *myui.Context, imgW, imgH float64) {
 		})
 
 		dimsCard := myui.Column(c.Key("qe-dims-card")).FillWidth().Gap(9)
-		a.styleInspectorGroup(dimsCard, inspectorGroupRadius)
+		a.styleInspectorGroup(dimsCard)
 		dimsCard.Children(func() {
 			// Upper block: Exact Pixel Crop
 			prevWDraft := a.cropUI.wDraft
@@ -1400,7 +1377,7 @@ func (a *AppUI) buildCropDimensionsCard(c *myui.Context, imgW, imgH float64) {
 							Grow(1).Basis(0).MinWidth(0).Height(26).Center().
 							Cursor(myui.CursorPointer).Label(p.label)
 						hov := btn.Hovered()
-						styleCropTonalChip(btn, 6.5, act, hov, incContrast, 0.04)
+						styleCropTonalChip(btn, act, hov, incContrast, 0.04)
 						fg, weight := ColorTextSecondary, 500
 						if act {
 							fg, weight = myui.Hex("#FFFFFF"), 600
@@ -1447,7 +1424,7 @@ func (a *AppUI) buildCropComposeCard(c *myui.Context, drawerW float32) {
 	canExpand := !base.IsFull()
 
 	composeCard := myui.Column(c.Key("qe-compose-card")).FillWidth().Gap(10)
-	a.styleInspectorGroup(composeCard, inspectorGroupRadius)
+	a.styleInspectorGroup(composeCard)
 	composeCard.Children(func() {
 		// Upper block: Composition Grid Overlay
 		myui.Column(c.Key("qe-grid-sec")).FillWidth().Gap(7).Children(func() {
@@ -2079,16 +2056,14 @@ func drawDarkroomSliderThumb(p *myui.Painter, x, y float32, hot bool) {
 //   - Straighten Ruler reference line OR Crop 9-zone + 4 outer-corner rotation handles (when CropActive)
 //   - Vector/Step/Text/Mosaic Annotation layer
 //   - Split Compare draggable curtain
-func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float32, dst myui.Rect, asset *decoder.Asset) {
+func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, dst myui.Rect, asset *decoder.Asset) {
 	if asset == nil || dst.W <= 2 || dst.H <= 2 {
 		a.cropDrag.handle = ""
 		return
 	}
 	if a.State.Mode == app.ModeAnnotate {
 		a.cropDrag.handle = ""
-		if a.buildAnnotateStage != nil {
-			a.buildAnnotateStage(c, dst, asset)
-		}
+		a.buildAnnotateStageView(c, dst, asset)
 		return
 	}
 	if a.State.PureCanvas {
@@ -2097,8 +2072,8 @@ func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float
 	}
 	if a.State.Mode != app.ModeQuickEdit {
 		a.cropDrag.handle = ""
-		if a.buildAnnotateStage != nil && len(a.Annotations.Items) > 0 {
-			a.buildAnnotateStage(c, dst, asset)
+		if a.hasAnnotations() {
+			a.buildAnnotateStageView(c, dst, asset)
 		}
 		return
 	}
@@ -2118,7 +2093,7 @@ func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float
 
 	if a.State.CropActive && !a.Recipe.SplitCompare && !a.CompareHoldActive {
 		if a.cropUI.rulerActive {
-			a.buildCropRulerOverlay(c, dst, asset)
+			a.buildCropRulerOverlay(c, dst)
 		} else {
 			a.buildCropInteractiveOverlay(c, dst, asset)
 		}
@@ -2126,9 +2101,7 @@ func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, stageW, stageH float
 		a.buildWBEyedropperOverlay(c, dst, asset)
 	}
 
-	if a.buildAnnotateStage != nil {
-		a.buildAnnotateStage(c, dst, asset)
-	}
+	a.buildAnnotateStageView(c, dst, asset)
 
 	if a.Recipe.SplitCompare && !a.CompareHoldActive {
 		a.buildSplitCompareOverlay(c, dst)
@@ -2317,7 +2290,7 @@ func (a *AppUI) buildWBEyedropperOverlay(c *myui.Context, dst myui.Rect, asset *
 	})
 }
 
-func (a *AppUI) buildCropRulerOverlay(c *myui.Context, dst myui.Rect, _ *decoder.Asset) {
+func (a *AppUI) buildCropRulerOverlay(c *myui.Context, dst myui.Rect) {
 	tr := a.tr()
 	layer := myui.Box(c.Key("crop-ruler-overlay")).
 		Absolute().Fill().
