@@ -318,11 +318,18 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
 		settingsSectionLabel(c, tr.SetSecArchive)
 		settingsGroup(c, "set-grp-archive", incContrast, func() {
-			cli, found := archive.DetectActiveCLI()
+			if time.Since(a.archiveEngineChecked) >= 5*time.Second {
+				a.archiveEngineName = ""
+				if cli, ok := archive.DetectActiveCLI(); ok {
+					a.archiveEngineName = filepath.Base(cli.Path)
+				}
+				a.archiveEngineChecked = time.Now()
+			}
+			found := a.archiveEngineName != ""
 			statusText := tr.SetArchiveEngineMissing
 			statusCol := ColorTextMuted
 			if found {
-				statusText = fmt.Sprintf(tr.SetArchiveEngineDetected, filepath.Base(cli.Path))
+				statusText = fmt.Sprintf(tr.SetArchiveEngineDetected, a.archiveEngineName)
 				statusCol = ColorAccentBright
 			}
 			settingsControlRowSub(c, "set-arc-engine", tr.SetArchiveEngineTitle, statusText, segStdW == 0, func() {

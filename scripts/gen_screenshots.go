@@ -1,6 +1,6 @@
 //go:build ignore
 
-// gen_screenshots renders all 15 aicsiy documentation screenshots completely headlessly
+// gen_screenshots renders the aicsiy documentation screenshots completely headlessly
 // via Direct3D 11 offscreen GPU rendering (github.com/egoist/mygo/plugins/render) —
 // never opening a visible window, never stealing foreground focus, and never moving the cursor.
 //
@@ -10,6 +10,7 @@
 package main
 
 import (
+	"archive/zip"
 	"context"
 	"flag"
 	"fmt"
@@ -171,7 +172,7 @@ type shotScene struct {
 	afterFirst func(st *app.State, ui *appUI.AppUI)
 }
 
-func makeScenesForLang(langCode string, includePureCanvas bool) []shotScene {
+func makeScenesForLang(langCode string, includePureCanvas bool, album string) []shotScene {
 	prefix := "en/"
 	if langCode == "zh-Hans" {
 		prefix = "zh/"
@@ -210,6 +211,16 @@ func makeScenesForLang(langCode string, includePureCanvas bool) []shotScene {
 				st.SettingsOpen = false
 				st.PureCanvas = false
 				st.SidebarOpen = false
+				st.Settings.ShowFilmstrip = true
+			},
+		},
+		shotScene{
+			name:     prefix + "archive",
+			imageRel: album,
+			quietMin: 350 * time.Millisecond,
+			quietWin: 600 * time.Millisecond,
+			quietMax: 6 * time.Second,
+			apply: func(st *app.State, _ *appUI.AppUI, _ i18n.Lang) {
 				st.Settings.ShowFilmstrip = true
 			},
 		},
@@ -438,7 +449,10 @@ func renderPass(wd, outDir, langCode string, scenes []shotScene) error {
 				if sc.imageRel == "" {
 					state.CloseImage()
 				} else {
-					absPath := filepath.Join(wd, filepath.FromSlash(sc.imageRel))
+					absPath := filepath.FromSlash(sc.imageRel)
+					if !filepath.IsAbs(absPath) {
+						absPath = filepath.Join(wd, absPath)
+					}
 					if err := state.OpenPath(absPath); err != nil {
 						log.Fatalf("scene %s: OpenPath(%s): %v", sc.name, absPath, err)
 					}
@@ -485,6 +499,48 @@ func renderPass(wd, outDir, langCode string, scenes []shotScene) error {
 	})
 }
 
+func writeSampleAlbum(file *os.File) error {
+	album := zip.NewWriter(file)
+	for _, name := range []string{"02_mountain_wilderness.png", "03_clouds_ocean_drone.webp", "04_pine_forest_fog.bmp", "05_lions_head_dusk.tif"} {
+		entry, err := album.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(filepath.Join("testdata", "samples", name))
+		if err != nil {
+			return err
+		}
+		if _, err := entry.Write(data); err != nil {
+			return err
+		}
+	}
+	return album.Close()
+}
+
+func captureScreenshots(wd, outDir string) error {
+	file, err := os.CreateTemp("", "aicsiy-*.cbz")
+	if err != nil {
+		return err
+	}
+	album := file.Name()
+	defer os.Remove(album)
+	err = writeSampleAlbum(file)
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	for _, lang := range []string{"en", "zh-Hans"} {
+		log.Printf("Starting headless D3D11 GPU capture (%s)...", lang)
+		if err := renderPass(wd, outDir, lang, makeScenesForLang(lang, lang == "en", album)); err != nil {
+			return fmt.Errorf("%s pass failed: %w", lang, err)
+		}
+	}
+	return nil
+}
+
 func main() {
 	outDir := flag.String("out", "", "output directory for raw 2560x1600 PNG screenshots")
 	flag.Parse()
@@ -518,15 +574,9 @@ func main() {
 	}
 	time.Sleep(250 * time.Millisecond)
 
-	log.Println("Starting headless D3D11 GPU capture pass 1 (en)...")
-	if err := renderPass(wd, *outDir, "en", makeScenesForLang("en", true)); err != nil {
-		log.Fatalf("en pass failed: %v", err)
+	if err := captureScreenshots(wd, *outDir); err != nil {
+		log.Fatal(err)
 	}
 
-	log.Println("Starting headless D3D11 GPU capture pass 2 (zh-Hans)...")
-	if err := renderPass(wd, *outDir, "zh-Hans", makeScenesForLang("zh-Hans", false)); err != nil {
-		log.Fatalf("zh-Hans pass failed: %v", err)
-	}
-
-	log.Println("All 15 screenshots captured headlessly.")
+	log.Println("All screenshots captured headlessly.")
 }

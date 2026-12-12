@@ -703,6 +703,8 @@ type Strings struct {
 	MenuShowArchiveInFolder  string
 	MenuExtractSaveAs        string
 	ToastArchiveBackendMiss  string
+	ToastArchiveEmpty        string
+	ToastArchiveOpenFailed   string
 	ToastArchiveReadOnly     string
 	SetSecArchive            string
 	SetArchiveEngineTitle    string
@@ -1343,6 +1345,8 @@ var zhStrings = Strings{
 	MenuShowArchiveInFolder:  "在文件夹中显示压缩包",
 	MenuExtractSaveAs:        "提取图片另存为…",
 	ToastArchiveBackendMiss:  "需要安装 NanaZip 或 7-Zip 才能打开此格式或加密压缩包",
+	ToastArchiveEmpty:        "压缩包里没有支持的图片",
+	ToastArchiveOpenFailed:   "无法打开压缩包，请检查文件是否完整且可读取",
 	ToastArchiveReadOnly:     "压缩包为只读模式，无法修改或删除内部文件",
 	SetSecArchive:            "压缩包浏览",
 	SetArchiveEngineTitle:    "外部解压引擎（7z / RAR / 加密包）",
@@ -1983,6 +1987,8 @@ var enStrings = Strings{
 	MenuShowArchiveInFolder:  "Show Archive in Folder",
 	MenuExtractSaveAs:        "Extract Image As…",
 	ToastArchiveBackendMiss:  "Install NanaZip or 7-Zip to open this archive format or encrypted archive",
+	ToastArchiveEmpty:        "This archive contains no supported images",
+	ToastArchiveOpenFailed:   "Could not open the archive. Check that the file is complete and readable.",
 	ToastArchiveReadOnly:     "Archive is read-only; internal files cannot be modified or deleted",
 	SetSecArchive:            "Archive Browsing",
 	SetArchiveEngineTitle:    "External Engine (7z / RAR / Encrypted)",

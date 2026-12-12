@@ -13,7 +13,7 @@ LicenseUrl: https://github.com/KHWLGH/aicsiy/blob/main/LICENSE
 ShortDescription: 纯 Go 原生 GPU 暗房看图软件与 120Hz 轻量快编工作台。
 Description: >-
   aicsiy (All I Can See Is You) 是一款纯 Go (CGO_ENABLED=0) 打造的零遮挡原生 GPU 暗房看图与
-  120Hz 轻量快编工作台。支持 Windows 11 暗色亚克力与液态玻璃视觉、37 种图片扩展名（含 PSD、AVIF、
+  120Hz 轻量快编工作台。支持 Fluent 2 亚克力界面、压缩包只读浏览、37 种图片扩展名（含 PSD、AVIF、
   HEIC、JPEG XL、OpenEXR、瓦片 SVG 与 9 大品牌相机 RAW）、Windows 原生 FP16 HDR 直显、实时 GPU
   调色与 11 工具独立标注工作区。
 Tags:

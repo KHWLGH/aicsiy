@@ -98,6 +98,29 @@ func TestStateArchiveBrowseAndReadOnlyGuard(t *testing.T) {
 	if got := archive.DisplayName(st.Playlist.Current()); got != "page_02.png" {
 		t.Fatalf("expected page_02.png, got %q", got)
 	}
+	empty := t.TempDir()
+	if err := st.OpenPath(empty); err != nil {
+		t.Fatal(err)
+	}
+	if st.OpenPaths([]string{empty, filepath.Join(empty, "missing.jpg")}) {
+		t.Fatal("empty selection reported success")
+	}
+	emptyZip := filepath.Join(empty, "empty.zip")
+	var contents bytes.Buffer
+	if err := zip.NewWriter(&contents).Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(emptyZip, contents.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var openErr error
+	st.OnArchiveOpenError = func(err error) { openErr = err }
+	if st.OpenPathsFast([]string{emptyZip}) || !errors.Is(openErr, archive.ErrNoImages) {
+		t.Fatalf("expected empty archive error, got %v", openErr)
+	}
+	if got, err := archive.ReadEntry(context.Background(), st.Playlist.Current(), 4096); err != nil || !bytes.Equal(got, png2) {
+		t.Fatalf("failed switch lost current archive page: %v", err)
+	}
 
 	// Closing image tears down the active archive session.
 	st.CloseImage()

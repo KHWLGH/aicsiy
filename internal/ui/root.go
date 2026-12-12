@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/archive"
 	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
@@ -126,6 +128,10 @@ type AppUI struct {
 	archivePwdReveal  bool
 	archivePwdHandle  myui.Handle
 	archivePwdLastErr string
+
+	archiveEngineName    string
+	archiveEngineChecked time.Time
+
 	confirmDeleteOpen bool
 	confirmPermDelete bool
 	confirmDeletePath string
@@ -521,8 +527,15 @@ func NewAppUI(state *app.State) *AppUI {
 	state.OnArchivePasswordRequired = func(archivePath, entryPath string, wrongPassword bool) {
 		a.openArchivePasswordModal(archivePath, entryPath, wrongPassword)
 	}
-	state.OnArchiveBackendMissing = func(_ string) {
-		a.pushToastError(a.tr().ToastArchiveBackendMiss)
+	state.OnArchiveOpenError = func(err error) {
+		switch {
+		case errors.Is(err, archive.ErrBackendNotFound):
+			a.pushToastError(a.tr().ToastArchiveBackendMiss)
+		case errors.Is(err, archive.ErrNoImages):
+			a.pushToastError(a.tr().ToastArchiveEmpty)
+		default:
+			a.pushToastError(a.tr().ToastArchiveOpenFailed)
+		}
 	}
 	return a
 }

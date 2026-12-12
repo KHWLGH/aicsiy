@@ -52,10 +52,11 @@
 
 ## 核心特性
 
-Windows x64 发布版为 **16.41 MiB**。Windows、macOS 和 Linux 的 amd64、arm64 构建均使用 `CGO_ENABLED=0`，每个可执行文件的上限为 **30 MiB**。[性能与视觉复测](docs/PERFORMANCE.zh-CN.md)
+Windows x64 主程序约 **16.72 MiB**。Windows、macOS 和 Linux 的 amd64、arm64 构建均使用 `CGO_ENABLED=0`，每个可执行文件的上限为 **30 MiB**。[性能与视觉复测](docs/PERFORMANCE.zh-CN.md)
 
 - **零遮挡暗房工作室**：支持 Windows 11 原生 `系统云母` / macOS Vibrancy、Oklab `氛围流光`、真 GPU **Fluent 2 亚克力**浮层、跟随系统/自定义强调色、极简无框空画布、静止自动隐藏工具栏（`2.2s`）与全幅无边**纯画布（`Tab`）**。
-- **37 查看 · 11 导出格式**：RAW `<10ms` 秒开并升级全尺寸，覆盖 AVIF/HEIC/JXL、EXR、PSD、瓦片 SVG、流式动图 WebP/GIF/APNG，支持无损 `VP8L` WebP 与 16 位 HDR PNG；详见 [支持格式与 HDR 参考](docs/GUIDE.zh-CN.md#支持格式与-hdr)。
+- **37 种查看格式、11 种导出格式**，涵盖相机 RAW、AVIF/HEIC/JXL、EXR、PSD、瓦片 SVG 与 WebP/GIF/APNG 动图，支持无损 `VP8L` WebP 与 16 位 HDR PNG。[支持格式与 HDR](docs/GUIDE.zh-CN.md#支持格式与-hdr)
+- **压缩包浏览**支持直接翻阅普通 ZIP 和 CBZ。安装 7-Zip 或 NanaZip 后还能打开 7z、RAR 和加密包。编辑结果可另存到包外。[使用说明](docs/GUIDE.zh-CN.md#压缩包浏览)
 - **原生 FP16 HDR 与精准色彩**：Windows HDR 下直走 Direct3D 11 FP16 scRGB 交换链，支持 OpenEXR、PQ/HLG 与 Gain-Map AVIF，搭配多屏实时 ICC 管理。
 - **120Hz 快编、裁剪与标注**：同窗实时 GPU 调色、样条曲线、6 色域 HSL、3D 圆柱旋转校直刻度轮、3D 透视矫正、11 工具标注与原子保存防误覆盖。
 - **桌面日用打磨**：Explorer 同款中文拼音排序、原生 OLE 拖出、OneDrive 云文件保护、全窗六栏设置中心与灯箱图库、以及 **52 项可自定义快捷键**，详见 [快捷键与手势](docs/GUIDE.zh-CN.md#快捷键与手势)。
@@ -67,7 +68,7 @@ Windows x64 发布版为 **16.41 MiB**。Windows、macOS 和 Linux 的 amd64、a
 | 安装方式 | 发布包文件名 | 说明 |
 | :--- | :--- | :--- |
 | **便携版 ZIP** *（推荐）* | `aicsiy-v*-windows-amd64-portable.zip` | 解压即用，同目录内置 `portable.txt`，配置、着色器缓存与日志均就近存放，零写入 `%APPDATA%`。 |
-| **Windows 安装包** | `aicsiy-v*-windows-amd64-setup.exe` | 基于 Inno Setup `HKA`（支持每用户或全用户安装）；可在 **设置 → 通用** 一键注册系统「打开方式」与**默认应用**。 |
+| **Windows 安装包** | `aicsiy-v*-windows-amd64-setup.exe` | Inno Setup 7 安装向导跟随系统深浅色。可为当前用户或所有用户安装，并选择在「打开方式」和「默认应用」中显示 aicsiy。 |
 | **SHA-256 校验文件** | `SHA256SUMS.txt` | 各发行产物的完整性校验摘要。 |
 
 ## 文档导航
@@ -92,7 +93,7 @@ Windows x64 发布版为 **16.41 MiB**。Windows、macOS 和 Linux 的 amd64、a
 需要 **Go 1.27+**（`CGO_ENABLED=0`），无需 GCC / MinGW / MSVC。完整编解码依赖、跨平台编译、着色器重建、无头 D3D11 截图与打包流程详见 **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)**。
 
 ```powershell
-# Windows 纯 Go 发行构建（~16.4 MiB，开启原生 FP16 HDR 与预编译着色器）
+# Windows 纯 Go 发行构建（约 16.7 MiB，开启原生 FP16 HDR 与预编译着色器）
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 # 静态检查与全量测试
@@ -104,6 +105,7 @@ go test -modfile build/go.hdr.mod -count=1 ./...
 ## 开源协议与致谢
 
 - **开源协议**：基于 [MIT License](LICENSE) 发布。
+- 安装版和便携包随附 `THIRD-PARTY-NOTICES.txt`，列出所用 Go 组件的许可。Windows 安装向导由 [Inno Setup](https://jrsoftware.org/isinfo.php) 生成。
 - **底层引擎**：基于 [`egoist/mygo`](https://github.com/egoist/mygo) 构建。
 - **命名灵感**：源自 r-906 的歌曲 *《あなたしか見えないの》(All I Can See Is You)*。
 - **样张溯源**：高分辨率测试素材版权与来源详见 [testdata/samples/README.md](testdata/samples/README.md)。

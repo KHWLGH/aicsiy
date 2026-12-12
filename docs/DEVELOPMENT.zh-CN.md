@@ -2,13 +2,13 @@
 
 # 技术架构与开发指南
 
-**aicsiy** 全程采用 **纯 Go（`CGO_ENABLED=0`）** 构建——无需 GCC、MinGW、MSVC、CMake 或 WebView2 运行时——在 Windows x64 下产物为单一 **`16.41 MiB`（`17,207,296 字节`）** 原生 GPU 可执行文件。
+**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 主程序约 **16.72 MiB**，可独立运行。
 
 ## 技术栈
 
 | 架构分层 | 核心技术 / 依赖 | 在 `aicsiy` 中的职责 |
 | :--- | :--- | :--- |
-| **核心语言** | `Go 1.27+`（`CGO_ENABLED=0`） | 单文件 **16.4 MiB** 静态编译、高并发无锁调度与低停顿 GC（`GOGC=200`, `GOMEMLIMIT=1.5GiB`）。 |
+| **核心语言** | `Go 1.27+`（`CGO_ENABLED=0`） | 单文件构建，GC 配置为 `GOGC=200` 和 `GOMEMLIMIT=1.5GiB`。 |
 | **原生 GPU UI** | [`egoist/mygo`](https://github.com/egoist/mygo)、`go-text/typesetting` | 即时模式原生 GPU 引擎、多实例窗口、HiDPI 中英文排版与系统文件对话框。 |
 | **着色器与图形** | 5 套预编译 `Kage` 着色器、`D3D11` / `Metal` / `OpenGL` | `present`、`hdr_present`、`grade`、`fluentAcrylic` 与 `alphaGrid`。 |
 | **系统级桥接** | `ebitengine/purego`、Win32 `DWM` / `WIC` COM | 系统云母、常驻 WIC SIMD 解码、全尺寸 RAW、OLE 拖出、`StrCmpLogicalW`、打印与 JumpList。 |
@@ -36,7 +36,7 @@ aicsiy/
 │   ├── GUIDE.zh-CN.md         # 简体中文使用手册
 │   ├── DEVELOPMENT.md         # 英文技术架构、着色器、性能与构建指南
 │   ├── DEVELOPMENT.zh-CN.md   # 简体中文技术架构与开发指南
-│   └── screenshots/           # 15 张无头 Direct3D 11 GPU 1440×900 WebP 实机截图
+│   └── screenshots/           # 17 张无头 Direct3D 11 GPU 1440×900 WebP 实机截图
 ├── internal/
 │   ├── app/                   # 状态机、异步目录水合 (StrCmpLogicalW)、配置与 52 项快捷键
 │   ├── cache/                 # 960 MiB RingCache、方向预取、320 槽位 ThumbStore、Oklab 与直方图引擎
@@ -121,7 +121,7 @@ go run -modfile build/go.hdr.mod ./scripts/gen_shaders.go
 go run ./scripts/genicon.go
 ```
 
-[`scripts/gen_screenshots.go`](../scripts/gen_screenshots.go) 基于 Direct3D 11 离屏管线（`d3d11.NewFrames`）**100% 无头渲染**全套 15 张 `2560×1600` 双语截图——不创建可见窗口、不抢占焦点、不移动光标、不写入 `%APPDATA%`：
+[`scripts/gen_screenshots.go`](../scripts/gen_screenshots.go) 使用 Direct3D 11 离屏渲染 17 张 `2560×1600` 双语截图。压缩包场景会用四张样图创建临时 CBZ，并在截图结束后清理。
 
 ```powershell
 $out = "$env:TEMP\aicsiy-shots-raw"
@@ -133,7 +133,7 @@ python -c "
 import os
 from PIL import Image
 src_root = r'$out'
-for rel in ['pure-canvas'] + [f'{l}/{n}' for l in ('en','zh') for n in ('viewer','inspector','quickedit','crop','annotate','gallery','settings')]:
+for rel in ['pure-canvas'] + [f'{l}/{n}' for l in ('en','zh') for n in ('viewer','archive','inspector','quickedit','crop','annotate','gallery','settings')]:
     sp = os.path.join(src_root, rel.replace('/', os.sep) + '.png')
     dp = os.path.join('docs', 'screenshots', rel.replace('/', os.sep) + '.webp')
     with Image.open(sp) as im:
@@ -144,10 +144,16 @@ for rel in ['pure-canvas'] + [f'{l}/{n}' for l in ('en','zh') for n in ('viewer'
 ### 发行打包（[package.ps1](../scripts/package.ps1) & [release.yml](../.github/workflows/release.yml)）
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/package.ps1
+$env:ISCC_PATH = 'C:\Program Files\Inno Setup 7\ISCC.exe'
+./scripts/package.ps1 -RequireInstaller
+./scripts/test-installer.ps1
 ```
 
-输出 `aicsiy-v*-windows-amd64-portable.zip`、可选 Inno Setup 安装包（[aicsiy.iss](../packaging/aicsiy.iss)）、`SHA256SUMS.txt` 与自动同步版本的 Winget 多文件清单（`build/winget/`）。
+在 Windows x64 的 PowerShell 中将 `ISCC_PATH` 指向实际的 Inno Setup 7 编译器，或给两个脚本传入 `-IsccPath`。打包脚本会在 `build/` 生成便携 ZIP、安装包、第三方许可和 SHA-256 校验文件，并将版本和安装包哈希写入 `build/winget/`。省略 `-RequireInstaller` 后，缺少编译器时仍可生成便携包。
+
+在尚未安装或注册 aicsiy 的 Windows 用户账户下运行安装测试。脚本用当前程序和 `0.0.0` 版本号模拟旧安装，静默升级后检查程序、许可文件、37 种文件关联和卸载清理。
+
+在 GitHub 的 **Actions → Release → Run workflow** 手动运行时，工作流会下载并校验 Inno Setup 7.1.1 x64，完成 Windows x64 测试和打包，上传 `aicsiy-windows-amd64` 构建产物。推送与程序版本一致的 `v*` 标签才会构建其他平台并创建 GitHub Release。
 
 ---
 

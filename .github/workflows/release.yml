@@ -7,10 +7,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   desktop-archives:
+    if: github.event_name == 'push'
     strategy:
       matrix:
         include:
@@ -27,8 +28,9 @@ jobs:
         run: |
           foreach ($arch in 'amd64','arm64') {
             ./scripts/build.ps1 -TargetOS ${{ matrix.target }} -TargetArch $arch
+            ./scripts/write-notices.ps1 -TargetOS ${{ matrix.target }} -TargetArch $arch
             $name = "aicsiy-${{ matrix.target }}-$arch"
-            tar -czf "build/$name.tar.gz" -C build $name -C .. LICENSE
+            tar -czf "build/$name.tar.gz" LICENSE -C build $name THIRD-PARTY-NOTICES.txt
             if ($LASTEXITCODE -ne 0 -or (Get-Item "build/$name.tar.gz").Length -gt 30MB) { throw "Packaging $name failed" }
           }
       - uses: actions/upload-artifact@v7
@@ -38,7 +40,10 @@ jobs:
 
   release-windows:
     needs: desktop-archives
-    name: Build & Publish Windows Release
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.desktop-archives.result == 'success') }}
+    name: Build and verify Windows packages
+    permissions:
+      contents: write
     runs-on: windows-latest
     env:
       CGO_ENABLED: "0"
@@ -52,15 +57,25 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Install Inno Setup 6
-        shell: pwsh
-        run: choco install innosetup -y --no-progress
-
-      - name: Verify version matches git tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Prepare Inno Setup 7.1.1 x64
         shell: pwsh
         run: |
-          $tagVer = "${{ github.ref_name }}".TrimStart('v')
+          $installer = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
+          $compilerDir = Join-Path $env:RUNNER_TEMP 'Inno Setup 7'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $installer
+          if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0') {
+            throw 'Inno Setup download failed SHA-256 verification'
+          }
+          $process = Start-Process -FilePath $installer -ArgumentList '/PORTABLE=1','/CURRENTUSER','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',('/DIR="' + $compilerDir + '"') -WindowStyle Hidden -Wait -PassThru
+          $compiler = Join-Path $compilerDir 'ISCC.exe'
+          if ($process.ExitCode -ne 0 -or (& $compiler --version) -ne '7.1.1') { throw 'Inno Setup 7.1.1 unavailable' }
+          "ISCC_PATH=$compiler" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Verify version matches git tag
+        if: github.event_name == 'push'
+        shell: pwsh
+        run: |
+          $tagVer = $env:GITHUB_REF_NAME.Substring(1)
           $stateSrc = Get-Content internal/app/state.go -Raw
           $m = [regex]::Match($stateSrc, 'Version\s*=\s*"([^"]+)"')
           if (-not $m.Success -or $m.Groups[1].Value -ne $tagVer) {
@@ -86,15 +101,33 @@ jobs:
         run: |
           powershell -ExecutionPolicy Bypass -File scripts/build.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          powershell -ExecutionPolicy Bypass -File scripts/package.ps1 -SkipBuild
+          ./scripts/package.ps1 -SkipBuild -RequireInstaller
+
+      - name: Test unattended install, upgrade, file associations and uninstall
+        shell: pwsh
+        run: ./scripts/test-installer.ps1
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: aicsiy-windows-amd64
+          if-no-files-found: error
+          path: |
+            build/aicsiy.exe
+            build/THIRD-PARTY-NOTICES.txt
+            build/aicsiy-*-windows-amd64-portable.zip
+            build/aicsiy-*-windows-amd64-setup.exe
+            build/SHA256SUMS.txt
+            build/winget/*.yaml
 
       - uses: actions/download-artifact@v8
+        if: github.event_name == 'push'
         with:
           pattern: desktop-*
           merge-multiple: true
           path: build
 
       - name: Build Windows arm64 and checksum desktop artifacts
+        if: github.event_name == 'push'
         shell: pwsh
         run: |
           ./scripts/build.ps1 -TargetArch arm64
@@ -104,11 +137,14 @@ jobs:
           }
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
+            build/aicsiy.exe
+            build/THIRD-PARTY-NOTICES.txt
             build/aicsiy-*-windows-amd64-portable.zip
             build/aicsiy-*-windows-amd64-setup.exe
             build/aicsiy-windows-arm64.exe

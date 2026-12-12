@@ -223,7 +223,7 @@ func TestCLIIntegrationEncryptedAndSolid(t *testing.T) {
 	tmpDir := t.TempDir()
 	img1 := filepath.Join(tmpDir, "01.png")
 	img2 := filepath.Join(tmpDir, "02.png")
-	p1 := []byte("PNG-PAYLOAD-ONE-SUPER-SECRET-DATA-001")
+	p1 := bytes.Repeat([]byte("PNG-PAYLOAD-ONE-SUPER-SECRET-DATA-001"), 256)
 	p2 := []byte("PNG-PAYLOAD-TWO-SUPER-SECRET-DATA-002")
 	_ = os.WriteFile(img1, p1, 0o600)
 	_ = os.WriteFile(img2, p2, 0o600)
@@ -248,12 +248,25 @@ func TestCLIIntegrationEncryptedAndSolid(t *testing.T) {
 	// 3. Encrypted ZIP (should trigger zip->CLI fallback)
 	encZip := filepath.Join(tmpDir, "enc.zip")
 	runCLI("a", "-tzip", "-pZipSecret", encZip, img1)
+	lzmaZip := filepath.Join(tmpDir, "lzma.cbz")
+	runCLI("a", "-tzip", "-mm=LZMA", lzmaZip, img1)
 
 	ctx := context.Background()
 	isPNG := func(p string) bool { return strings.HasSuffix(strings.ToLower(p), ".png") }
 
 	mgr := NewManager()
 	defer mgr.CloseAll()
+
+	lzmaSession, err := mgr.Open(ctx, lzmaZip, "", isPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := lzmaSession.Backend.(*cliBackend); !ok {
+		t.Fatalf("LZMA CBZ opened with %s, expected external decoder", lzmaSession.Kind())
+	}
+	if data, err := mgr.ReadEntry(ctx, JoinVirtualPath(lzmaZip, "01.png"), 1<<20); err != nil || !bytes.Equal(data, p1) {
+		t.Fatalf("LZMA CBZ fallback failed: %v", err)
+	}
 
 	// Header-encrypted: empty password -> ErrPasswordRequired
 	if _, err := mgr.Open(ctx, headerEnc7z, "", isPNG); !errors.Is(err, ErrPasswordRequired) {

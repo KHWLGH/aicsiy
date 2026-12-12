@@ -1,0 +1,94 @@
+param([string]$IsccPath = $env:ISCC_PATH)
+
+$ErrorActionPreference = 'Stop'
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$build = Join-Path $repoRoot 'build'
+$binary = Join-Path $build 'aicsiy.exe'
+$version = (Get-Item -LiteralPath $binary).VersionInfo.ProductVersion
+$setup = Join-Path $build "aicsiy-v$version-windows-amd64-setup.exe"
+$manifest = Get-Content -LiteralPath (Join-Path $build 'winget\aicsiy.aicsiy.installer.yaml') -Raw
+$hash = (Get-FileHash -LiteralPath $setup).Hash
+if (($manifest -split "`n" | Where-Object { $_.Trim() -eq "InstallerSha256: $hash" }).Count -ne 2) {
+    throw 'Winget installer hashes do not match the installer'
+}
+$uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F6B2D59-4C7A-4A9E-9D1C-5E7A8F2A1C01}_is1'
+$capabilities = 'HKCU:\Software\aicsiy\Capabilities'
+$classKey = 'HKCU:\Software\Classes\aicsiy.ImageFile'
+$applicationKey = 'HKCU:\Software\Classes\Applications\aicsiy.exe'
+$registeredApps = 'HKCU:\Software\RegisteredApplications'
+$expectedExtensions = [regex]::Matches($manifest, '(?m)^  - (\w+)\r?$') | ForEach-Object { '.' + $_.Groups[1].Value }
+if (!$expectedExtensions) { throw 'Winget file extensions are missing' }
+foreach ($extension in $expectedExtensions) {
+    $openWith = Get-Item -LiteralPath "HKCU:\Software\Classes\$extension\OpenWithProgids" -ErrorAction SilentlyContinue
+    if ($openWith -and $openWith.GetValueNames() -contains 'aicsiy.ImageFile') { throw "Existing aicsiy registration for $extension" }
+}
+$ownedKeys = @($uninstallKey, $capabilities, $classKey, $applicationKey, 'HKCU:\Software\Classes\aicsiy.Image')
+foreach ($key in $ownedKeys) {
+    if (Test-Path -LiteralPath $key) { throw "Existing aicsiy registration at $key. Use a clean test profile." }
+}
+if (Get-ItemProperty -LiteralPath $registeredApps -Name aicsiy -ErrorAction SilentlyContinue) {
+    throw 'Use a clean test profile without an existing aicsiy registration'
+}
+
+function Invoke-SetupProcess([string]$File, [string[]]$Options) {
+    $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-') + $Options
+    $process = Start-Process -FilePath $File -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+    if ($process.ExitCode -ne 0) { throw "$File returned $($process.ExitCode)" }
+}
+
+$testDir = Join-Path $build ("installer-test-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $testDir | Out-Null
+$installDir = Join-Path $testDir 'Installed App'
+$installed = Join-Path $installDir 'aicsiy.exe'
+$uninstaller = Join-Path $installDir 'unins000.exe'
+$options = @('/CURRENTUSER', '/NOICONS', '/TASKS=registerassoc', ('/DIR="' + $installDir + '"'))
+try {
+    & $IsccPath /Q '/DAppVersion=0.0.0' "/O$testDir" '/Fprevious' (Join-Path $repoRoot 'packaging\aicsiy.iss')
+    if ($LASTEXITCODE) { throw 'Failed to compile the upgrade fixture' }
+    Invoke-SetupProcess (Join-Path $testDir 'previous.exe') ($options + '/LANG=english')
+    if ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayVersion) -ne '0.0.0') {
+        throw 'Previous version did not register'
+    }
+    Invoke-SetupProcess $setup ($options + '/LANG=chinesesimplified')
+    foreach ($source in @((Join-Path $repoRoot 'LICENSE'), (Join-Path $build 'THIRD-PARTY-NOTICES.txt'))) {
+        $copy = Join-Path $installDir (Split-Path -Leaf $source)
+        if ((Get-FileHash -LiteralPath $copy).Hash -ne (Get-FileHash -LiteralPath $source).Hash) {
+            throw "Incorrect installed license file $copy"
+        }
+    }
+    if ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayVersion) -ne $version -or
+        (Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $binary).Hash) {
+        throw 'Upgrade did not install the expected version and executable'
+    }
+    $command = (Get-Item -LiteralPath "$classKey\shell\open\command").GetValue('')
+    if ($command -ne ('"' + $installed + '" "%1"') -or
+        (Get-ItemPropertyValue -LiteralPath $registeredApps -Name aicsiy) -ne 'Software\aicsiy\Capabilities') {
+        throw 'Invalid Windows registration or open command'
+    }
+    $associations = Get-Item -LiteralPath "$capabilities\FileAssociations"
+    $extensions = $associations.GetValueNames()
+    if (Compare-Object $expectedExtensions $extensions) { throw 'Installed associations differ from the Winget manifest' }
+    $supported = Get-Item -LiteralPath "$applicationKey\SupportedTypes"
+    if (Compare-Object $expectedExtensions $supported.GetValueNames()) { throw 'Unexpected SupportedTypes' }
+    foreach ($extension in $extensions) {
+        $openWith = Get-Item -LiteralPath "HKCU:\Software\Classes\$extension\OpenWithProgids"
+        if ($associations.GetValue($extension) -ne 'aicsiy.ImageFile' -or $openWith.GetValueNames() -notcontains 'aicsiy.ImageFile') {
+            throw "Missing file association for $extension"
+        }
+    }
+} finally {
+    if (Test-Path -LiteralPath $uninstaller) { Invoke-SetupProcess $uninstaller }
+}
+foreach ($path in ($ownedKeys + $installed + $uninstaller)) {
+    if (Test-Path -LiteralPath $path) { throw "Uninstall left $path" }
+}
+if (Get-ItemProperty -LiteralPath $registeredApps -Name aicsiy -ErrorAction SilentlyContinue) {
+    throw 'Uninstall left aicsiy registered in Default Apps'
+}
+foreach ($extension in $extensions) {
+    $openWith = Get-Item -LiteralPath "HKCU:\Software\Classes\$extension\OpenWithProgids" -ErrorAction SilentlyContinue
+    if ($openWith -and $openWith.GetValueNames() -contains 'aicsiy.ImageFile') { throw "Uninstall left $extension registered" }
+}
+Remove-Item -LiteralPath (Join-Path $testDir 'previous.exe')
+if (!(Get-ChildItem -LiteralPath $testDir -Force)) { Remove-Item -LiteralPath $testDir }
+Write-Host "Verified per-user installation, upgrade to $version, file associations and uninstall."

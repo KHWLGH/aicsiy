@@ -10,6 +10,11 @@
 
 ### 简体中文
 
+#### Windows 安装与压缩包浏览
+
+- Windows x64 安装包采用 Inno Setup 7.1.1 的原生深浅色界面。修复「打开方式」注册，安装包与便携包均附带第三方许可。GitHub Actions 支持手动打包和静默升级、卸载验证。
+- 新增只读压缩包浏览。普通 ZIP/CBZ 使用内置解压，其他压缩方式可调用 7-Zip 或 NanaZip。打开空包或损坏的压缩包时保留当前图片并提示原因。
+
 #### 暗房工作室 Fluent 2 界面、真亚克力着色器与全库清理
 - **Studio Darkroom + Windows 11 Fluent 2 亚克力重构**：
   - 全面转向统一跨平台暗房工作室架构：对称 40px 停靠顶/底栏、数学居中贴底指示条工作区标签（`图库 | 看图 | 快编`）、无边框 3D 圆柱旋转校直刻度轮、全窗灯箱图库与全窗六栏设置中心、三段式桌面确认对话框、极简无框空画布与跟随系统 / 自定义强调色。
@@ -18,10 +23,9 @@
 
 #### 保存安全、导出与编辑一致性
 - **保存弹窗安全层级优化**：「另存为...」置顶为主高亮按钮，「保存到此图片」降为次按钮，降低误覆盖原图风险；针对只读格式、动图、多页图、HDR 与剪贴板临时图增加原地覆盖拦截提示。
-- **Apple HIG 暗房界面与静止自动隐藏重构**：
-  - 全应用重塑为沉静 Apple HIG 双材质视觉体系：悬浮透明/磨砂液态玻璃胶囊搭配半透明右侧检查器栏、极简重构顶栏与纤薄底部操控坞，以及贴合画布边缘的窗口控制按钮。
+- **工具栏与侧边栏**
   - 精简看图端动图/多页控制为并排微胶囊；新增**静止自动隐藏工具栏**（默认开启，`2.2s` 指针静止 / `0.6s` 移出淡隐且不改变 `SafeInsets` 与画面尺寸）。
-  - 裁剪侧边栏重构为三大 Apple HIG 分组卡片（`裁剪比例` 3×4 无边框矩阵、`裁剪尺寸`与可折叠纳入撤销栈的`输出尺寸 Resize`、`构图网格与画幅操作`）。
+  - 裁剪侧边栏按比例、尺寸、构图与画幅操作分组，支持撤销输出尺寸调整。
   - 重构 **六栏设置中心**（通用 / 外观 / 看图 / 导出 / 快捷键 / 关于），精简画布背景为`系统云母`、`氛围流光`与`暗房柔灰`（移除卡顿的深色亚克力），并完整展示 37 种查看 + 11 种导出格式徽章与崩溃日志目录入口。
   - 新增并强化光路防泄漏裁剪（clamped acrylic refraction rays）消除液态玻璃边缘暗带，同时确保 `减弱透明度` 仅作用域透明玻璃控件。
 - **单次导出控件与完整写盘保护**：支持在保存弹窗直接选择导出格式、画质、透明垫底色（白/暗）与隐私 EXIF/GPS 剥离；修复多页 TIFF/ICO 导出、小尺寸 SVG 导出 1024px 清晰放大、CMYK/Lab 源图安全剥离无效 ICC、多图未保存连续关闭守卫、同图并发保存互斥及退出时等待写盘完成（5s）。
@@ -29,7 +33,7 @@
 
 #### 内存稳定性与日常浏览体验
 - **显存与解码防护**：`RingCache` 升级为 `960 MiB`（`DefaultMaxCacheBytes`）预算（配合 `GOGC=200` / `GOMEMLIMIT=1.5GiB`）、主视图快速切图限流与完整 `Asset.Close()` 显存释放；动图 GIF/APNG 增加像素炸弹上限防护；`ThumbStore`/`MetaStore` 升级为真 LRU；OneDrive 云端占位符支持 5 秒冷却重检。
-- **六套着色器预编译与极致力瘦身**：`present`、`hdr_present`、`grade`、`stagePillGlass`、`dialFig2`、`alphaGrid` 全量接入 `scripts/gen_shaders.go` + DEFLATE 压缩 HLSL，`patches/mygo-hdr.patch` 与 `scripts/patch_mygo.go` 压缩 `mygo` D3D11 内核 DXBC 字节码并优化编译参数，将 Windows 发布版单文件体积精简至 **15.10 MiB (`15,836,160 bytes`)**；修复预览/状态/保存同步与 P0 稳定性审计问题。
+- 预编译五套着色器并压缩 HLSL 和 D3D11 字节码。Windows x64 主程序约 16.72 MiB。
 - **零遮挡纯画布与阅读效率**：纯画布（`Tab`）真正零遮挡（移除画布整面拖动拦截、隐去幻灯片与快编浮层，支持悬停浮现 `<`/`>` 与窗口按钮）；新增 `Esc` 退出全屏、长图适应宽度（`2`）、小图不放大超过 100%、切图锁定缩放与位置（`L`）、浅/深透明棋盘格（`Shift+G`）、`减弱透明度` 实时生效、`始终置顶` 持久化，以及旋转/翻转超大图瓦片清晰渲染。
 - **Windows 日用工作流**：支持标题栏与画布原生 OLE 拖出（附带缩略图预览）、鼠标侧键与触控板横向双指滑切图、与资源管理器完全一致的 `StrCmpLogicalW` 中文拼音排序、文件夹展开与批量打开突发合并（保留首次「每次询问」打开引导弹窗）、`F2` 重命名、`Shift+Delete` 永久删除二次确认、异步删除与目录监听防抖、多行标注文本（`Shift+Enter` 换行）、图库快捷键/定位滚动及检查器精确 HDR/16-bit 显存报告。
 
@@ -42,6 +46,11 @@
 
 ### English
 
+#### Windows installation and archive browsing
+
+- The Windows x64 installer uses the native light and dark themes in Inno Setup 7.1.1. Fixed Open With registration and included third-party licenses in both Windows packages. GitHub Actions supports manual builds with unattended upgrade and uninstall checks.
+- Added read-only archive browsing with built-in ZIP/CBZ support and optional 7-Zip or NanaZip integration. Opening an empty or damaged archive shows an error and keeps the current photo visible.
+
 #### Studio Darkroom Fluent 2 Overhaul, True Acrylic Shader & Codebase Cleanup
 - **Unified Studio Darkroom & Windows 11 Fluent 2 Chrome**:
   - Overhauled the shell with symmetric 40px docked top/bottom bars, mathematically centered flush workspace tabs (`Gallery | View | Edit`), a borderless 3D cylindrical rotary straighten tick wheel, full-window Light Table Gallery & 6-Pane Settings Studio, 3-band desktop dialogs, chromeless empty canvas, and Follow-System / Custom accent colors across Windows, macOS, and Linux.
@@ -50,17 +59,16 @@
 
 #### Save Safety, Export & Editing Parity
 - **Safer Save Modal Hierarchy**: Promoted **Save As...** to the #1 Primary highlighted action and moved **Save to This Image** to #2 Secondary, with explicit overwrite guards for read-only formats, animations, multi-page containers, HDR images, and clipboard temp files.
-- **Apple HIG Darkroom Redesign & Idle Auto-Fade Chrome**:
-  - Unified the workspace around Apple HIG split-material surfaces: luminous crystal Liquid Glass capsules (with clamped acrylic rays removing dark refraction edge bands and scoped `ReduceTransparency`), translucent floating right sidebar, decluttered top/bottom dock, and integrated window controls.
+- **Toolbar and sidebars**
   - Added horizontal side-by-side animation/multi-page micro-capsule and **Auto-Hide Toolbar When Idle** (`2.2s` idle / `0.6s` leave without shifting `SafeInsets`).
-  - Redesigned the Crop sidebar into **3 calm grouped Apple HIG cards** (`Aspect` 3×4 borderless matrix, `Dimensions` + collapsible Undo-tracked `Export Size`, and `Grid & Framing`).
+  - Grouped crop controls by aspect, dimensions and framing. Changes to the export size support undo.
   - Rebuilt **Settings Center** into a macOS-inspired 6-pane layout (`General`, `Appearance`, `Viewing`, `Export`, `Shortcuts`, `About`), consolidated backdrops to `System Mica`, `Ambient Glow`, and `Studio Matte` (removing laggy Dark Acrylic), and added full 37-view + 11-export badge lists & diagnostics.
 - **Per-Save Export Controls & Atomic Protection**: Added per-save format, quality, alpha matte (White/Dark), and EXIF/GPS privacy strip controls; fixed multi-page TIFF/ICO export, 1024px minimum vector SVG export, CMYK/Lab ICC strip safety, multi-dirty session close chaining, concurrent save serialization, and graceful exit wait (`WaitForPendingSaves`).
 - **Geometry, Mosaic & WYSIWYG Parity**: Synchronized annotations across 90° rotations & flips, scaled mosaic blur/corner radius proportionally to resolution, added scene-linear HDR mosaic, matched live mosaic preview homography & vignette, added Resize Undo, and guarded numeric inputs against shortcut hijacking.
 
 #### Memory Stability & Daily Viewing Ergonomics
 - **Bounded Cache & OOM Guards**: Tuned `RingCache` to `960 MiB` (`DefaultMaxCacheBytes`) beneath `GOMEMLIMIT=1.5GiB` / `GOGC=200` with primary scrubbing throttling and complete `Asset.Close()` GPU release, animated GIF/APNG pixel-bomb caps, true LRU `ThumbStore`/`MetaStore`, and 5s OneDrive hydration re-check.
-- **6 Precompiled Kage Shaders & Release Slimming**: Precompiled `present`, `hdr_present`, `grade`, `stagePillGlass`, `dialFig2`, and `alphaGrid` (`scripts/gen_shaders.go` + DEFLATE-compressed HLSL/DXBC via `patches/mygo-hdr.patch` & `scripts/patch_mygo.go`), cutting release `aicsiy.exe` down to **`15.10 MiB` (`15,836,160 bytes`)** alongside P0 save/UI stability fixes.
+- Precompiled five shaders and compressed HLSL and D3D11 bytecode. The Windows x64 executable is about 16.72 MiB.
 - **True Zero-Occlusion Pure Canvas & Reading Modes**: Removed canvas drag interception & floating HUDs in Pure Canvas (`Tab`) with hover-reveal `<`/`>` navigation; added `Esc` exits `F11` Fullscreen, Fit-Width long-image mode (`2`), no-upscale small-image Fit, Lock Zoom & Pan (`L`), Light/Dark transparency grid (`Shift+G`), live `ReduceTransparency`, persistent `AlwaysOnTop`, and rotated/flipped tiled raster rendering.
 - **Windows Explorer Workflow**: Native OLE drag-out with thumbnail preview, mouse side-button & two-finger horizontal touchpad navigation, Explorer-exact `StrCmpLogicalW` Pinyin sorting, burst multi-file coalescing (retaining the first-run Ask-Every-Time onboarding modal), `F2` Rename, `Shift+Delete` permanent delete confirmation, async delete with watcher debounce, multiline text annotations (`Shift+Enter`), gallery keyboard ops, and accurate HDR/16-bit VRAM inspector metrics.
 

@@ -2,17 +2,27 @@
 
 # 使用手册与完整参考
 
-[快速上手](#快速上手) · [工作区与快编](#工作区与快编) · [支持格式与 HDR](#支持格式与-hdr) · [快捷键与手势](#快捷键与手势)
+[快速上手](#快速上手) · [压缩包浏览](#压缩包浏览) · [工作区与快编](#工作区与快编) · [支持格式与 HDR](#支持格式与-hdr) · [快捷键与手势](#快捷键与手势)
 
-**aicsiy** 将零遮挡暗房看图、专业 EXIF 与直方图检视、120Hz 调色裁剪以及精密标注完整收纳于同一原生 GPU 窗口内。
+**aicsiy** 在同一窗口内提供看图、EXIF 与直方图检视、调色、裁剪和标注。快编以 120 Hz 为目标，实际帧率取决于显示器、GPU 与图像负载。
 
 ## 快速上手
 
 | 使用方式 | 说明与路径行为 |
 | :--- | :--- |
-| **真便携模式** | 解压 `aicsiy-v*-windows-amd64-portable.zip` 并保留程序旁的空文件 `portable.txt`。`settings.json`、DXBC 着色器缓存与 `logs/` 均就近存于程序目录，零写入 `%APPDATA%`。 |
-| **安装版** | 运行 `aicsiy-v*-windows-amd64-setup.exe`（基于 Inno Setup `HKA`，支持非管理员每用户或全用户安装）。可在 **设置 → 通用** 一键注册 Windows「打开方式」（`HKCU`）或跳转**默认应用**。 |
-| **命令行启动** | `aicsiy.exe "D:\Photos\IMG_001.CR3"`（约 0.05 ms 秒开解码，同目录异步扫描），也可直接传入文件夹或多张照片路径。 |
+| **便携模式** | 解压 `aicsiy-v*-windows-amd64-portable.zip` 并保留程序旁的 `portable.txt`。程序将 `settings.json`、DXBC 着色器缓存和 `logs/` 存在该目录。 |
+| **安装版** | 运行 `aicsiy-v*-windows-amd64-setup.exe`，选择为当前用户或所有用户安装。可勾选在「打开方式」和「默认应用」中显示 aicsiy。要设置默认看图程序，请前往 Windows「默认应用」。 |
+| **命令行启动** | `aicsiy.exe "D:\Photos\IMG_001.CR3"` 会优先加载指定照片并在后台扫描同目录，也可以传入文件夹或多张照片路径。 |
+
+## 压缩包浏览
+
+用「打开图片」选择一个压缩包，将单个压缩包拖进窗口，或运行 `aicsiy.exe "D:\Photos\Album.cbz"`。标题栏出现「压缩包」后，可用方向键或底部缩略图翻页。遇到密码提示时按 `Esc` 可取消。包内文件只读，修改后请用「另存为」保存到包外。重命名、删除和覆盖仅适用于普通文件。
+
+![在压缩包中浏览四张照片](screenshots/zh/archive.webp)
+
+- 普通 ZIP 和 CBZ 支持内置读取，适用于未加密的 Store 和 Deflate 条目。
+- 7z/CB7、RAR/CBR、加密包和使用其他压缩算法的 ZIP 需要 7-Zip 或 NanaZip 命令行工具。RAR 支持取决于工具版本。可在 **设置 → 通用 → 压缩包浏览** 查看检测结果。
+- 同一位置可设置固实压缩包的临时磁盘缓存上限，提供 128、256（默认）、512 和 1024 MiB。加密固实包的临时缓存采用 AES-256-GCM 加密，切换或关闭压缩包时清理。
 
 ## 工作区与快编
 
@@ -50,7 +60,7 @@
   <sub><strong>专业检查器与全尺寸 RAW（<code>I</code> / <code>Alt+Enter</code>）</strong> — 128-bin 实时直方图、Oklab 5 色主色卡、3×2 规格卡与完整相机 EXIF。</sub>
 </p>
 
-- **128-bin 光色直方图（`ALL / L / R / G / B`）**：显示 `平均亮度`、`暗部占比` 与 `亮部占比`，快编调色时以 120Hz 实时联动刷新。
+- **128-bin 光色直方图（`ALL / L / R / G / B`）** 显示 `平均亮度`、`暗部占比` 与 `亮部占比`，随调色操作刷新。
 - **Oklab 5 色主色调**：基于 Oklab 感知均匀色彩空间与 K-Means++ 提取 5 枚核心色卡，点击任意色块直接复制 Hex 色值。
 - **图像规格与相机 EXIF**：全部字段支持单击复制——包括`分辨率`、`像素总量`、`格式`、`色彩空间`、`文件大小`、`显存占用`、`宽高比例`、`透明通道`、`打印密度`、`修改时间`与完整 EXIF（`光圈`、`快门`、`感光度`、`焦距`、`等效焦距`、`曝光补偿`、`白平衡`、`测光模式`、`相机`、`镜头`、`时间`、`创作软件`、`作者署名`、`GPS 坐标`），并支持资源管理器一键定位。
 
@@ -136,7 +146,7 @@
 | **常用、动图与矢量** | **13** | `.png`, `.apng`, `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.webp`, `.gif`, `.bmp`, `.dib`, `.tif`, `.tiff`, `.svg` | 常驻 Windows WIC COM 256 行 SIMD 池并自动回退纯 Go；O(1) 内存流式动图 WebP 与像素炸弹防护 GIF/APNG；多页 TIFF；无头 `.dib`；异步缩放瓦片 SVG |
 | **次世代与 HDR** | **4** | `.avif`, `.heic`, `.heif`, `.jxl` | 纯 Go `gav1d` (AVIF)、`h265` (HEIC/HEIF)、`jxl` (JPEG XL) 搭配 8-bit SDR HEIC WIC 加速；保留 ICC、CICP PQ/HLG 与 Gain-Map |
 | **专业图像与资产** | **11** | `.exr`, `.psd`, `.dds`, `.tga`, `.ico`, `.cur`, `.qoi`, `.kra`, `.jxr`, `.wdp`, `.hdp` | 严格支持 `displayWindow` 的 OpenEXR；分层 PSD（RGB/灰度/CMYK）；`.dds`；RLE `.tga`；多尺寸 `.ico`/`.cur`；`.qoi`；Krita `.kra`；WIC JPEG XR（`.jxr/.wdp/.hdp`） |
-| **相机 RAW 预览** | **9** | `.cr2`, `.cr3`, `.nef`, `.arw`, `.dng`, `.raf`, `.orf`, `.rw2`, `.pef` | `internal/imgmeta` `<10ms` 秒开内嵌预览，后台调用 Windows `Microsoft Raw Image Decoder` / WIC 无缝原地升级为全尺寸原片 |
+| **相机 RAW 预览** | **9** | `.cr2`, `.cr3`, `.nef`, `.arw`, `.dng`, `.raf`, `.orf`, `.rw2`, `.pef` | 优先显示内嵌预览。Windows WIC 解码器支持该相机时，后台加载全尺寸图像。iPhone SE DNG 和 EOS R6 CR3 两张样片的内嵌预览实测均在 10 ms 内。[测试条件](PERFORMANCE.zh-CN.md) |
 
 ### 全部 11 种导出格式（`app.SupportedExportExts()`）
 

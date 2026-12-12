@@ -13,7 +13,6 @@ var (
 	ErrEntryTooLarge = errors.New("archive entry exceeds safe size limit")
 	// ErrEntryNotFound indicates the requested entry does not exist in the archive.
 	ErrEntryNotFound = errors.New("archive entry not found")
-	// errEncryptedZip signals the built-in archive/zip backend encountered an encrypted entry
-	// and should fall back to the external 7-Zip/NanaZip backend.
-	errEncryptedZip = errors.New("encrypted zip requires external 7-Zip/NanaZip backend")
+	ErrNoImages      = errors.New("archive contains no supported images")
+	errZipNeedsCLI   = errors.New("ZIP entry requires external 7-Zip/NanaZip backend")
 )

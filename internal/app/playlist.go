@@ -344,10 +344,6 @@ func (p *Playlist) OpenArchive(archivePath, password string) (string, error) {
 		return "", err
 	}
 	entries := sess.Entries()
-	if len(entries) == 0 {
-		archive.CloseSession(abs)
-		return "", nil
-	}
 
 	items := make([]fileSortEntry, 0, len(entries))
 	meta := make(map[string]fileMeta, len(entries))
@@ -529,6 +525,9 @@ func (p *Playlist) Adopt(scanned *Playlist) {
 		return
 	}
 	p.dir = scanned.dir
+	p.archivePath = scanned.archivePath
+	p.archiveEncrypted = scanned.archiveEncrypted
+	p.archiveSolid = scanned.archiveSolid
 	p.files = scanned.files
 	p.meta = scanned.meta
 	p.index = scanned.index

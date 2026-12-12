@@ -184,8 +184,7 @@ func (m *Manager) Open(ctx context.Context, archivePath, password string, filter
 		b, zerr := openZipBackend(abs, filter)
 		if zerr == nil {
 			backend = b
-		} else if !errors.Is(zerr, errEncryptedZip) {
-			// If stdlib zip cannot parse (e.g. Deflate64 / LZMA zip), fall through to 7z/NanaZip if available.
+		} else if !errors.Is(zerr, errZipNeedsCLI) {
 			if _, ok := DetectCLI(customCLI); !ok {
 				return nil, zerr
 			}
@@ -216,11 +215,15 @@ func (m *Manager) Open(ctx context.Context, archivePath, password string, filter
 		backend = b
 	}
 
+	entries := backend.Entries()
+	if filter != nil && len(entries) == 0 {
+		_ = backend.Close()
+		return nil, ErrNoImages
+	}
 	if password != "" {
 		m.recordRecentPassword(password)
 	}
 
-	entries := backend.Entries()
 	byPath := make(map[string]Entry, len(entries))
 	for _, e := range entries {
 		byPath[e.Path] = e

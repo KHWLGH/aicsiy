@@ -2,13 +2,13 @@
 
 # Architecture & Development Guide
 
-**aicsiy** builds cleanly in **pure Go (`CGO_ENABLED=0`)** — zero GCC, MinGW, MSVC, CMake, or WebView2 runtime required — compiling into a single **16.41 MiB (`17,207,296 bytes`)** native GPU executable on Windows x64.
+**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is about **16.72 MiB**.
 
 ## Tech Stack
 
 | Layer | Technologies | Role in `aicsiy` |
 | :--- | :--- | :--- |
-| **Core Language** | `Go 1.27+` (`CGO_ENABLED=0`) | Single **16.4 MiB** static binary, zero-CGO concurrency, tuned GC (`GOGC=200`, `GOMEMLIMIT=1.5GiB`). |
+| **Core Language** | `Go 1.27+` (`CGO_ENABLED=0`) | Single executable with `GOGC=200` and `GOMEMLIMIT=1.5GiB`. |
 | **UI & Windowing** | [`egoist/mygo`](https://github.com/egoist/mygo), `go-text/typesetting` | Immediate-mode native GPU UI, multi-instance windows, CJK/EN HiDPI text shaping & OS dialogs. |
 | **GPU & Shaders** | 5 precompiled `Kage` shaders, `D3D11` / `Metal` / `OpenGL` | `present`, `hdr_present`, `grade`, `fluentAcrylic`, and `alphaGrid`. |
 | **OS Integration** | `ebitengine/purego`, Win32 `DWM` / `WIC` COM | System Mica, persistent WIC SIMD decoding, full-sensor RAW, OLE drag-out, `StrCmpLogicalW`, Print & JumpList. |
@@ -36,7 +36,7 @@ aicsiy/
 │   ├── GUIDE.zh-CN.md         # Simplified Chinese user manual
 │   ├── DEVELOPMENT.md         # English architecture, shaders, performance & build guide
 │   ├── DEVELOPMENT.zh-CN.md   # Simplified Chinese architecture & development guide
-│   └── screenshots/           # 15 headless Direct3D 11 GPU 1440×900 WebP screenshots
+│   └── screenshots/           # 17 headless Direct3D 11 GPU 1440×900 WebP screenshots
 ├── internal/
 │   ├── app/                   # State machine, async folder playlist (StrCmpLogicalW), settings & 52 shortcuts
 │   ├── cache/                 # 960 MiB RingCache, asymmetric prefetch, 320-slot ThumbStore, Oklab & histograms
@@ -121,7 +121,7 @@ go run -modfile build/go.hdr.mod ./scripts/gen_shaders.go
 go run ./scripts/genicon.go
 ```
 
-[`scripts/gen_screenshots.go`](../scripts/gen_screenshots.go) renders all **15** bilingual `2560×1600` (2× HiDPI) screenshots **100% headlessly** on Direct3D 11 (`d3d11.NewFrames`) — zero visible windows, zero focus theft, zero cursor movement, zero `%APPDATA%` writes:
+[`scripts/gen_screenshots.go`](../scripts/gen_screenshots.go) renders 17 bilingual `2560×1600` screenshots offscreen using Direct3D 11. It creates a temporary CBZ from four sample images for the archive scene and removes it after capture.
 
 ```powershell
 $out = "$env:TEMP\aicsiy-shots-raw"
@@ -133,7 +133,7 @@ python -c "
 import os
 from PIL import Image
 src_root = r'$out'
-for rel in ['pure-canvas'] + [f'{l}/{n}' for l in ('en','zh') for n in ('viewer','inspector','quickedit','crop','annotate','gallery','settings')]:
+for rel in ['pure-canvas'] + [f'{l}/{n}' for l in ('en','zh') for n in ('viewer','archive','inspector','quickedit','crop','annotate','gallery','settings')]:
     sp = os.path.join(src_root, rel.replace('/', os.sep) + '.png')
     dp = os.path.join('docs', 'screenshots', rel.replace('/', os.sep) + '.webp')
     with Image.open(sp) as im:
@@ -144,10 +144,16 @@ for rel in ['pure-canvas'] + [f'{l}/{n}' for l in ('en','zh') for n in ('viewer'
 ### Release Packaging ([package.ps1](../scripts/package.ps1) & [release.yml](../.github/workflows/release.yml))
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/package.ps1
+$env:ISCC_PATH = 'C:\Program Files\Inno Setup 7\ISCC.exe'
+./scripts/package.ps1 -RequireInstaller
+./scripts/test-installer.ps1
 ```
 
-Emits `aicsiy-v*-windows-amd64-portable.zip`, optional Inno Setup `setup.exe` ([aicsiy.iss](../packaging/aicsiy.iss)), `SHA256SUMS.txt`, and synced Winget manifests in `build/winget/`.
+In PowerShell on Windows x64, set `ISCC_PATH` to your Inno Setup 7 compiler or pass `-IsccPath` to both scripts. Packaging writes the portable ZIP, installer, third-party licenses and SHA-256 checksums to `build/`. It updates the version and installer hash in `build/winget/`. Omit `-RequireInstaller` to allow portable packaging when the compiler is unavailable.
+
+Run the installer test in a Windows profile without an existing aicsiy installation or registration. It simulates a previous installation using the current binary and version `0.0.0`, upgrades silently, then checks the executable, license files, 37 file associations and uninstall cleanup.
+
+Select **Actions → Release → Run workflow** on GitHub to download and verify Inno Setup 7.1.1 x64, run Windows x64 tests and upload the `aicsiy-windows-amd64` artifact. Pushing a `v*` tag matching the application version also builds the other platforms and creates a GitHub Release.
 
 ---
 

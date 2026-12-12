@@ -39,9 +39,9 @@ func openZipBackend(archivePath string, filter func(string) bool) (Backend, erro
 			continue
 		}
 		// Bit 0 of general purpose bit flag indicates encryption (ZipCrypto or WinZip AES).
-		if f.Flags&0x1 != 0 {
+		if f.Flags&0x1 != 0 || (f.Method != zip.Store && f.Method != zip.Deflate) {
 			_ = rc.Close()
-			return nil, errEncryptedZip
+			return nil, errZipNeedsCLI
 		}
 		if _, dup := byPath[clean]; dup {
 			continue

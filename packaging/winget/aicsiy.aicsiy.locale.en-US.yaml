@@ -14,7 +14,7 @@ Copyright: Copyright (c) 2026 KHWLGH and aicsiy contributors
 ShortDescription: Native pure-Go GPU darkroom image viewer, HDR workstation, and 120Hz quick-edit studio.
 Description: >-
   aicsiy (All I Can See Is You) is a zero-occlusion darkroom image viewer and 120Hz quick-edit studio
-  written in pure Go (CGO_ENABLED=0). Features Windows 11 Dark Acrylic, Liquid Glass UI, 37 supported
+  written in pure Go (CGO_ENABLED=0). Features Fluent 2 acrylic, read-only archive browsing, 37 supported
   image extensions including Photoshop PSD, AVIF, HEIC, JPEG XL, OpenEXR, tiled SVG, and 9 camera RAW
   formats, native FP16 HDR display, live GPU color grading, and an 11-tool annotation workspace.
 Tags:

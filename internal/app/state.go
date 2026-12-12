@@ -155,8 +155,7 @@ type State struct {
 	OnNavBoundary func(wrapped bool, toStart bool)
 	// Optional hook invoked when opening or reading an encrypted archive requires a password.
 	OnArchivePasswordRequired func(archivePath, entryPath string, wrongPassword bool)
-	// Optional hook invoked when opening an archive requires 7-Zip or NanaZip CLI which is not installed.
-	OnArchiveBackendMissing func(archivePath string)
+	OnArchiveOpenError        func(error)
 
 	navDir            int // +1 forward / -1 backward browsing momentum for asymmetric prefetch
 	openGen           atomic.Uint64
@@ -582,11 +581,8 @@ func (s *State) OpenArchive(target, password string) error {
 			}
 			return err
 		}
-		if errors.Is(err, archive.ErrBackendNotFound) {
-			if s.OnArchiveBackendMissing != nil {
-				s.OnArchiveBackendMissing(abs)
-			}
-			return err
+		if s.OnArchiveOpenError != nil {
+			s.OnArchiveOpenError(err)
 		}
 		return err
 	}
@@ -621,8 +617,10 @@ func (s *State) SubmitArchivePassword(archivePath, entryPath, password string) e
 // OpenPath opens a file, archive container, or folder, scans sibling images, and primes the directional prefetch window.
 // When opening a single file, primary image decoding starts immediately in parallel with directory scanning.
 func (s *State) OpenPath(target string) error {
-	if target != "" && archive.IsArchiveExt(target) {
-		return s.OpenArchive(target, "")
+	if archive.IsArchiveExt(target) {
+		if info, err := os.Stat(target); err != nil || !info.IsDir() {
+			return s.OpenArchive(target, "")
+		}
 	}
 	s.openGen.Add(1)
 	s.clearPendingHydration()
@@ -633,13 +631,16 @@ func (s *State) OpenPath(target string) error {
 			}
 		}
 	}
-	s.closeActiveArchiveIfDifferent("")
+	previousArchive := s.Playlist.ArchivePath()
 	cur, err := s.Playlist.Open(target)
 	if err != nil {
 		return err
 	}
 	if cur == "" {
 		return nil
+	}
+	if previousArchive != "" {
+		archive.CloseSession(previousArchive)
 	}
 	s.navDir = 1
 	s.SlideshowActive = false
@@ -838,10 +839,13 @@ func (s *State) OpenPaths(paths []string) bool {
 	}
 	s.openGen.Add(1)
 	s.clearPendingHydration()
-	s.closeActiveArchiveIfDifferent("")
+	previousArchive := s.Playlist.ArchivePath()
 	cur := s.Playlist.OpenList(paths)
 	if cur == "" {
 		return false
+	}
+	if previousArchive != "" {
+		archive.CloseSession(previousArchive)
 	}
 	s.navDir = 1
 	s.SlideshowActive = false
