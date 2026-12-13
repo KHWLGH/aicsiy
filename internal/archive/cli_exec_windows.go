@@ -18,10 +18,12 @@ func configureCommand(cmd *exec.Cmd) {
 }
 
 var (
-	modAdvapi32       = syscall.NewLazyDLL("advapi32.dll")
-	procRegOpenKeyExW = modAdvapi32.NewProc("RegOpenKeyExW")
-	procRegQueryValW  = modAdvapi32.NewProc("RegQueryValueExW")
-	procRegCloseKey   = modAdvapi32.NewProc("RegCloseKey")
+	modAdvapi32           = syscall.NewLazyDLL("advapi32.dll")
+	modKernel32           = syscall.NewLazyDLL("kernel32.dll")
+	procRegOpenKeyExW     = modAdvapi32.NewProc("RegOpenKeyExW")
+	procRegQueryValW      = modAdvapi32.NewProc("RegQueryValueExW")
+	procRegCloseKey       = modAdvapi32.NewProc("RegCloseKey")
+	procExpandEnvStringsW = modKernel32.NewProc("ExpandEnvironmentStringsW")
 )
 
 const (
@@ -87,5 +89,24 @@ func readRegString(root uintptr, subKey, valName string) (string, bool) {
 	if r1 != 0 || (typ != regSZ && typ != regExpandSZ) {
 		return "", false
 	}
-	return syscall.UTF16ToString(buf), true
+	val := syscall.UTF16ToString(buf)
+	if typ == regExpandSZ && val != "" {
+		if expanded, ok := expandEnvString(val); ok {
+			val = expanded
+		}
+	}
+	return val, true
+}
+
+func expandEnvString(s string) (string, bool) {
+	src, err := syscall.UTF16PtrFromString(s)
+	if err != nil {
+		return "", false
+	}
+	var dst [1024]uint16
+	n, _, _ := procExpandEnvStringsW.Call(uintptr(unsafe.Pointer(src)), uintptr(unsafe.Pointer(&dst[0])), uintptr(len(dst)))
+	if n == 0 || int(n) > len(dst) {
+		return "", false
+	}
+	return syscall.UTF16ToString(dst[:n]), true
 }

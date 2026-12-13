@@ -6,28 +6,15 @@
 
 ---
 
-## Unreleased / 尚未发布
-
-### 简体中文
-
-- 快编一次只编辑一张图片。移除调色栏的上一张和下一张按钮，保留跨图配方复制粘贴。切换图片或退出时可保存、放弃或取消。
-- 防止加载期间误覆盖多页图片、连续保存时重复旋转和另存后显示旧缓存。保存失败时保留修改，窄窗口下可见所有确认按钮。
-- 压缩包目录改为后台读取，支持 `Esc` 取消和 `F5` 刷新。Windows 下区分包内仅大小写不同的条目。修复解锁后的缓存、打印和复制路径行为。
-
-### English
-
-- Quick Edit now keeps a single image active. Adjust no longer shows Previous and Next. Recipes can still be copied between images. Switching images or closing prompts you to save, discard or cancel.
-- Protected multi-page files while loading, prevented repeated rotation on successive saves and refreshed cached Save As destinations. Failed saves retain edits for retry. All confirmation buttons fit in narrow windows.
-- Archive lists now load in the background with `Esc` to cancel and `F5` to refresh. Windows distinguishes archive entries that differ only in case. Fixed cached previews after unlocking, printing and copying paths.
-
 ## [v1.0.0] — Daily-Driver Release / 日用可发布版本
 
 ### 简体中文
 
-#### Windows 安装与压缩包浏览
+#### Windows 安装、便携隔离与压缩包浏览
 
-- Windows x64 安装包采用 Inno Setup 7.1.1 的原生深浅色界面。修复「打开方式」注册，安装包与便携包均附带第三方许可。GitHub Actions 支持手动打包和静默升级、卸载验证。
-- 新增只读压缩包浏览。普通 ZIP/CBZ 使用内置解压，其他压缩方式可调用 7-Zip 或 NanaZip。打开空包或损坏的压缩包时保留当前图片并提示原因。
+- Windows x64 安装包采用 Inno Setup 7.1.1 的原生深浅色界面。修复「打开方式」与 `/ALLUSERS` 全用户注册检测，安装包与便携包（含 Windows arm64 便携包）均附带第三方许可。GitHub Actions 完整执行三端测试、预编译着色器测试及静默升级/卸载验证。
+- 便携模式（`portable.txt`）真正就近隔离配置、`ShaderCache/` DXBC 着色器缓存与 `logs/` 崩溃日志，零写入 `%APPDATA%` / `%LOCALAPPDATA%`；多实例崩溃日志按存活 PID 隔离保护。
+- 新增只读压缩包浏览：普通 ZIP/CBZ 及 TAR / TAR.GZ (`.tgz`) / TAR.BZ2 (`.tbz2`) 均内置零依赖读取；安装 7-Zip 或 NanaZip 后额外支持 7z/CB7、RAR/CBR、TAR.XZ/TAR.ZST 与加密包。后台读取支持 `Esc` 取消与 `F5` 刷新（保留已解锁会话密码），多子目录按自然章节顺序排序，Windows 下严格区分仅大小写不同的包内条目，加密固实包使用 AES-256-GCM 临时缓存并在退出时自动清理加密包临时打印文件。
 
 #### 暗房工作室 Fluent 2 界面、真亚克力着色器与全库清理
 - **Studio Darkroom + Windows 11 Fluent 2 亚克力重构**：
@@ -40,16 +27,15 @@
 - **工具栏与侧边栏**
   - 精简看图端动图/多页控制为并排微胶囊；新增**静止自动隐藏工具栏**（默认开启，`2.2s` 指针静止 / `0.6s` 移出淡隐且不改变 `SafeInsets` 与画面尺寸）。
   - 裁剪侧边栏按比例、尺寸、构图与画幅操作分组，支持撤销输出尺寸调整。
-  - 重构 **六栏设置中心**（通用 / 外观 / 看图 / 导出 / 快捷键 / 关于），精简画布背景为`系统云母`、`氛围流光`与`暗房柔灰`（移除卡顿的深色亚克力），并完整展示 37 种查看 + 11 种导出格式徽章与崩溃日志目录入口。
-  - 新增并强化光路防泄漏裁剪（clamped acrylic refraction rays）消除液态玻璃边缘暗带，同时确保 `减弱透明度` 仅作用域透明玻璃控件。
-- **单次导出控件与完整写盘保护**：支持在保存弹窗直接选择导出格式、画质、透明垫底色（白/暗）与隐私 EXIF/GPS 剥离；修复多页 TIFF/ICO 导出、小尺寸 SVG 导出 1024px 清晰放大、CMYK/Lab 源图安全剥离无效 ICC、多图未保存连续关闭守卫、同图并发保存互斥及退出时等待写盘完成（5s）。
+  - 重构 **六栏设置中心**（通用 / 外观 / 看图 / 导出 / 快捷键 / 关于），精简画布背景为`系统云母`、`氛围流光`与`暗房柔灰`（移除卡顿的深色亚克力），完整展示 37 种查看 + 11 种导出格式徽章、外部压缩包引擎异步检测与崩溃日志目录入口，并确保 `减弱透明度` 仅作用于半透明亚克力浮层。
+- **单图快编与原子写盘保护**：快编一次专注编辑当前图片与页码（保留 `Ctrl+Shift+C/V` 跨图配方复制粘贴），切换、关闭或外部传图时安全引导保存/放弃/取消；支持保存弹窗单次 EXIF/GPS 隐私剥离；修复加载中误覆盖多页 TIFF、连续保存重复旋转、只读文件原子覆写临时文件残留、另存覆盖旧缓存、保存期间编辑/退出竞态及窄窗口确认按钮排布；多页 TIFF/ICO 导出、小尺寸 SVG 导出 1024px 清晰放大、CMYK/Lab 源图安全剥离无效 ICC 与退出等待写盘完成（5s）全面加固。
 - **几何、标注与实时预览所见即所得**：修复旋转/翻转后标注与马赛克不同步、马赛克圆角与模糊半径按分辨率等比缩放、场景线性 HDR 马赛克、实时马赛克透视与全套调色/暗角预览一致、输出尺寸 Resize 纳入撤销栈与输入框快捷键防穿透。
 
 #### 内存稳定性与日常浏览体验
 - **显存与解码防护**：`RingCache` 升级为 `960 MiB`（`DefaultMaxCacheBytes`）预算（配合 `GOGC=200` / `GOMEMLIMIT=1.5GiB`）、主视图快速切图限流与完整 `Asset.Close()` 显存释放；动图 GIF/APNG 增加像素炸弹上限防护；`ThumbStore`/`MetaStore` 升级为真 LRU；OneDrive 云端占位符支持 5 秒冷却重检。
-- 预编译五套着色器并压缩 HLSL 和 D3D11 字节码。Windows x64 主程序约 16.72 MiB。
+- 预编译五套着色器并压缩 HLSL 和 D3D11 字节码。Windows x64 主程序约 16.85 MiB。
 - **零遮挡纯画布与阅读效率**：纯画布（`Tab`）真正零遮挡（移除画布整面拖动拦截、隐去幻灯片与快编浮层，支持悬停浮现 `<`/`>` 与窗口按钮）；新增 `Esc` 退出全屏、长图适应宽度（`2`）、小图不放大超过 100%、切图锁定缩放与位置（`L`）、浅/深透明棋盘格（`Shift+G`）、`减弱透明度` 实时生效、`始终置顶` 持久化，以及旋转/翻转超大图瓦片清晰渲染。
-- **Windows 日用工作流**：支持标题栏与画布原生 OLE 拖出（附带缩略图预览）、鼠标侧键与触控板横向双指滑切图、与资源管理器完全一致的 `StrCmpLogicalW` 中文拼音排序、文件夹展开与批量打开突发合并（保留首次「每次询问」打开引导弹窗）、`F2` 重命名、`Shift+Delete` 永久删除二次确认、异步删除与目录监听防抖、多行标注文本（`Shift+Enter` 换行）、图库快捷键/定位滚动及检查器精确 HDR/16-bit 显存报告。
+- **Windows 日用工作流**：支持顶栏文件名原生 OLE 拖出（附带缩略图预览）、鼠标侧键与触控板横向双指滑切图、与资源管理器完全一致的 `StrCmpLogicalW` 中文拼音排序、文件夹展开与批量打开突发合并（保留首次「每次询问」打开引导弹窗）、`F2` 重命名、`Shift+Delete` 永久删除二次确认、异步删除与目录监听防抖、多行标注文本（`Shift+Enter` 换行）、图库快捷键/定位滚动及检查器精确 HDR/16-bit 显存报告。
 
 #### 色彩管理、日常格式与系统集成
 - **全链路色彩与 HDR 精度**：修复 CMYK PSD 双重屏幕 ICC、多显示器 HDR/SDR 切换动态回落与副屏启动 ICC、`MonitorSDRWhiteLevelNits` 与 `uSrcScale` 清晰度一致性、灰度 `kTRC` 与 `A2B1`/`B2A1` ICC、JXL 内嵌 ICC/EXIF、SDR CICP Display P3/BT.2020 转换、AVIF Gain Map 色域识别，以及无 GPU 硬件加速环境下的 CPU 调色预览回退。
@@ -60,10 +46,11 @@
 
 ### English
 
-#### Windows installation and archive browsing
+#### Windows installation, portable isolation & archive browsing
 
-- The Windows x64 installer uses the native light and dark themes in Inno Setup 7.1.1. Fixed Open With registration and included third-party licenses in both Windows packages. GitHub Actions supports manual builds with unattended upgrade and uninstall checks.
-- Added read-only archive browsing with built-in ZIP/CBZ support and optional 7-Zip or NanaZip integration. Opening an empty or damaged archive shows an error and keeps the current photo visible.
+- The Windows x64 installer uses native light/dark themes in Inno Setup 7.1.1 with unified `HKCU`/`HKLM` association detection and bundled third-party notices (plus a Windows arm64 portable ZIP). GitHub Actions runs full Windows/Linux/macOS tests, precompiled shader tests, and unattended install/upgrade/uninstall checks.
+- Portable Mode (`portable.txt`) keeps `settings.json`, `ShaderCache/` DXBC shader cache, and `logs/` strictly alongside `aicsiy.exe` with zero `%APPDATA%` / `%LOCALAPPDATA%` writes; multi-instance crash logging preserves active crash files of live processes.
+- Added read-only archive browsing: built-in zero-dependency support for ZIP/CBZ and TAR / TAR.GZ (`.tgz`) / TAR.BZ2 (`.tbz2`), plus optional 7-Zip or NanaZip integration for 7z/CB7, RAR/CBR, TAR.XZ/TAR.ZST, and encrypted archives. Listings load asynchronously with `Esc` cancel and `F5` refresh (preserving unlocked passwords), natural chapter-order directory sorting, case-sensitive entry identity on Windows, AES-256-GCM encrypted solid spill cache, and automatic cleanup of encrypted archive print temp files on exit.
 
 #### Studio Darkroom Fluent 2 Overhaul, True Acrylic Shader & Codebase Cleanup
 - **Unified Studio Darkroom & Windows 11 Fluent 2 Chrome**:
@@ -77,12 +64,12 @@
   - Added horizontal side-by-side animation/multi-page micro-capsule and **Auto-Hide Toolbar When Idle** (`2.2s` idle / `0.6s` leave without shifting `SafeInsets`).
   - Grouped crop controls by aspect, dimensions and framing. Changes to the export size support undo.
   - Rebuilt **Settings Center** into a macOS-inspired 6-pane layout (`General`, `Appearance`, `Viewing`, `Export`, `Shortcuts`, `About`), consolidated backdrops to `System Mica`, `Ambient Glow`, and `Studio Matte` (removing laggy Dark Acrylic), and added full 37-view + 11-export badge lists & diagnostics.
-- **Per-Save Export Controls & Atomic Protection**: Added per-save format, quality, alpha matte (White/Dark), and EXIF/GPS privacy strip controls; fixed multi-page TIFF/ICO export, 1024px minimum vector SVG export, CMYK/Lab ICC strip safety, multi-dirty session close chaining, concurrent save serialization, and graceful exit wait (`WaitForPendingSaves`).
+- **Single-Image Quick Edit & Atomic Write Protection**: Quick Edit keeps a single active image and page (retaining `Ctrl+Shift+C/V` cross-image recipe copy/paste), prompting to save, discard, or cancel on switch/close/external open; supports per-save EXIF/GPS privacy stripping; prevents overwriting multi-page files while loading, double-rotation on successive saves, read-only `.tmp` leaks on Windows, stale Save As previews, and in-flight edit/quit races; hardens multi-page TIFF/ICO export, 1024px minimum vector SVG export, CMYK/Lab ICC strip safety, and graceful exit wait (`WaitForPendingSaves` + `FlushCompletedSaves`).
 - **Geometry, Mosaic & WYSIWYG Parity**: Synchronized annotations across 90° rotations & flips, scaled mosaic blur/corner radius proportionally to resolution, added scene-linear HDR mosaic, matched live mosaic preview homography & vignette, added Resize Undo, and guarded numeric inputs against shortcut hijacking.
 
 #### Memory Stability & Daily Viewing Ergonomics
 - **Bounded Cache & OOM Guards**: Tuned `RingCache` to `960 MiB` (`DefaultMaxCacheBytes`) beneath `GOMEMLIMIT=1.5GiB` / `GOGC=200` with primary scrubbing throttling and complete `Asset.Close()` GPU release, animated GIF/APNG pixel-bomb caps, true LRU `ThumbStore`/`MetaStore`, and 5s OneDrive hydration re-check.
-- Precompiled five shaders and compressed HLSL and D3D11 bytecode. The Windows x64 executable is about 16.72 MiB.
+- Precompiled five shaders and compressed HLSL and D3D11 bytecode. The Windows x64 executable is about 16.85 MiB.
 - **True Zero-Occlusion Pure Canvas & Reading Modes**: Removed canvas drag interception & floating HUDs in Pure Canvas (`Tab`) with hover-reveal `<`/`>` navigation; added `Esc` exits `F11` Fullscreen, Fit-Width long-image mode (`2`), no-upscale small-image Fit, Lock Zoom & Pan (`L`), Light/Dark transparency grid (`Shift+G`), live `ReduceTransparency`, persistent `AlwaysOnTop`, and rotated/flipped tiled raster rendering.
 - **Windows Explorer Workflow**: Native OLE drag-out with thumbnail preview, mouse side-button & two-finger horizontal touchpad navigation, Explorer-exact `StrCmpLogicalW` Pinyin sorting, burst multi-file coalescing (retaining the first-run Ask-Every-Time onboarding modal), `F2` Rename, `Shift+Delete` permanent delete confirmation, async delete with watcher debounce, multiline text annotations (`Shift+Enter`), gallery keyboard ops, and accurate HDR/16-bit VRAM inspector metrics.
 

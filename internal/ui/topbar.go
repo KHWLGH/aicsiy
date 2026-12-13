@@ -295,7 +295,7 @@ func (a *AppUI) buildWorkspaceModeTabs(c *myui.Context, winW float32, inline boo
 					})
 				}
 			})
-			if btn.Clicked() && onClick != nil {
+			if btn.Clicked() && onClick != nil && !a.saveInFlight.Load() {
 				onClick()
 			}
 		}

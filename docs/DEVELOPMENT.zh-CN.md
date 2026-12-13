@@ -2,7 +2,7 @@
 
 # 技术架构与开发指南
 
-**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 主程序约 **16.72 MiB**，可独立运行。
+**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 主程序约 **16.85 MiB**，可独立运行。
 
 ## 技术栈
 
@@ -30,28 +30,30 @@ flowchart LR
 
 ```text
 aicsiy/
-├── cmd/aicsiy/                # 程序入口、窗口生命周期、CLI 秒开、命名管道 IPC 与 JumpList
+├── cmd/aicsiy/                # 程序入口、窗口生命周期、CLI 秒开、命名管道 IPC、JumpList 与 PE 资源 (.syso)
 ├── docs/
 │   ├── GUIDE.md               # 英文使用手册、支持格式、HDR 与 52 项快捷键
 │   ├── GUIDE.zh-CN.md         # 简体中文使用手册
 │   ├── DEVELOPMENT.md         # 英文技术架构、着色器、性能与构建指南
 │   ├── DEVELOPMENT.zh-CN.md   # 简体中文技术架构与开发指南
+│   ├── PERFORMANCE.zh-CN.md   # 桌面版性能与画质复测报告
 │   └── screenshots/           # 17 张无头 Direct3D 11 GPU 1440×900 WebP 实机截图
 ├── internal/
 │   ├── app/                   # 状态机、异步目录水合 (StrCmpLogicalW)、配置与 52 项快捷键
+│   ├── archive/               # 只读压缩包引擎 (内置 ZIP/TAR + 外部 7z/NanaZip + AES-256-GCM 固实缓存)
 │   ├── cache/                 # 960 MiB RingCache、方向预取、320 槽位 ThumbStore、Oklab 与直方图引擎
 │   ├── decoder/               # 37 扩展名路由、常驻 WIC COM 线程池、渐进式 RAW、SVG 瓦片与动图管线
 │   ├── editor/                # present/hdr_present/grade Kage 着色器、11 工具标注、WYSIWYG 导出与 VP8L
 │   ├── i18n/                  # 简体中文 / English 双语运行时词典
 │   ├── imgmeta/               # 零依赖 EXIF、GPS、IPTC/XMP 与 RAW 内嵌预览解析器
-│   ├── platform/              # Win32 文件框、OLE 拖出、系统打印、回收站、免管理员 HKCU 关联与更新检查
+│   ├── platform/              # 命名管道 IPC、系统打印/壁纸/打开方式、HKCU/HKLM 关联、多屏 ICC、崩溃日志与更新检查（文件框/OLE 拖出/回收站由 mygo 提供）
 │   ├── radiance/              # CICP / PQ / HLG / OpenEXR / Gain-Map 色彩数学及多屏 Windows ICC
 │   ├── ui/                    # 暗房工作室 Fluent 2 亚克力界面、舞台、快编工作台、圆柱刻度轮、标注与全窗设置/图库
 │   └── wincom/                # 基于 purego / syscall 的零 CGO COM 虚表封装
 ├── packaging/                 # Inno Setup 安装脚本 (.iss) 与多文件 Winget 清单
-├── patches/                   # 精简补丁 (mygo-hdr.patch：FP16 scRGB、GPU16 纹理、DXBC 缓存与无头 GPU 标志)
-├── resources/                 # icon.png、icon.ico 与 Windows PE 资源 (.syso)
-├── scripts/                   # patch_mygo.go、gen_shaders.go、gen_screenshots.go、genicon.go、build.ps1、package.ps1
+├── patches/                   # 精简补丁 (mygo-hdr.patch：FP16 scRGB、GPU16 纹理、便携 DXBC 缓存与无头 GPU 标志)
+├── resources/                 # icon.png、icon.ico 与内嵌图标资源
+├── scripts/                   # patch_mygo.go、gen_shaders.go、gen_screenshots.go、genicon.go、build.ps1、package.ps1、write-notices.ps1、test-installer.ps1
 └── testdata/samples/          # 28 种格式 CC0 / 公共领域 / BSD-3-Clause 高分辨率兼容性样张库
 ```
 

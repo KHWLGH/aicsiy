@@ -35,7 +35,9 @@ try {
         "===== $($notice.Key) ====="
         Get-Content -LiteralPath $notice.Value -Raw -Encoding UTF8
     }
-    Set-Content -LiteralPath 'build/THIRD-PARTY-NOTICES.txt' -Value $text -Encoding UTF8
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $noticesPath = Join-Path (Get-Location).Path 'build/THIRD-PARTY-NOTICES.txt'
+    [System.IO.File]::WriteAllText($noticesPath, (($text -join "`n") + "`n"), $utf8NoBom)
 } finally {
     $env:GOOS, $env:GOARCH, $env:CGO_ENABLED = $previousOS, $previousArch, $previousCGO
     Pop-Location

@@ -104,6 +104,15 @@ type ShellExtras interface {
 	OpenDefaultApps() error
 }
 
+// ShellCapabilities optionally declares which platform-specific ShellExtras actions
+// are supported on the current OS so unsupported entries are hidden cleanly.
+type ShellCapabilities interface {
+	SupportsOpenWith() bool
+	SupportsPrint() bool
+	SupportsWallpaper() bool
+	SupportsDefaultApps() bool
+}
+
 // State holds the complete application state of an aicsiy window.
 type State struct {
 	Host     WindowHost
@@ -158,6 +167,7 @@ type State struct {
 	OnArchivePasswordRequired func(archivePath, entryPath string, wrongPassword bool)
 	OnArchiveOpenError        func(error)
 	OnArchiveReloaded         func()
+	OnLanguageChanged         func(i18n.Lang)
 	archiveCancel             context.CancelFunc
 	pendingColorReload        bool
 	pendingFolderRefresh      bool
@@ -229,6 +239,7 @@ func (s *State) ApplySettings() {
 		s.Host.SetWindowBackdrop(s.WindowBackdrop())
 		s.Host.SetAlwaysOnTop(s.Pinned)
 	}
+	prevLang := s.Lang
 	switch s.Settings.Language {
 	case "zh-Hans":
 		s.Lang = i18n.LangZH
@@ -236,6 +247,9 @@ func (s *State) ApplySettings() {
 		s.Lang = i18n.LangEN
 	default:
 		s.Lang = i18n.DetectFromTags(s.OSLangTags)
+	}
+	if s.Lang != prevLang && s.OnLanguageChanged != nil {
+		s.OnLanguageChanged(s.Lang)
 	}
 }
 
@@ -249,9 +263,19 @@ func (s *State) StartWatcher() {
 		func() {
 			if s.Host != nil {
 				s.Host.Update(func() {
-					if !s.Playlist.IsArchive() {
-						s.RefreshFolderAsync()
+					if s.Playlist.IsArchive() {
+						if arc := s.Playlist.ArchivePath(); arc != "" {
+							if _, err := os.Stat(arc); errors.Is(err, os.ErrNotExist) {
+								if s.Mode == ModeInspect {
+									s.CloseImage()
+								} else {
+									s.pendingFolderRefresh = true
+								}
+							}
+						}
+						return
 					}
+					s.RefreshFolderAsync()
 				})
 			}
 		},
@@ -313,7 +337,8 @@ func (s *State) RefreshFolder() bool {
 		return false
 	}
 	if s.Playlist.IsArchive() {
-		return s.OpenArchive(s.Playlist.ArchivePath(), "") == nil
+		arc := s.Playlist.ArchivePath()
+		return s.OpenArchive(arc, archive.ActivePassword(arc)) == nil
 	}
 	changed, activeRemoved := s.Playlist.Refresh()
 	return s.finishRefresh(changed, activeRemoved)
@@ -327,7 +352,8 @@ func (s *State) RefreshFolderAsync() {
 		return
 	}
 	if s.Playlist.IsArchive() {
-		s.requestArchive(s.Playlist.ArchivePath(), "", nil)
+		arc := s.Playlist.ArchivePath()
+		s.requestArchive(arc, archive.ActivePassword(arc), nil)
 		return
 	}
 	if s.Host == nil {
@@ -354,6 +380,10 @@ func (s *State) RefreshFolderAsync() {
 				return
 			}
 			changed, activeRemoved := s.Playlist.ApplySnapshot(fresh)
+			if s.Playlist.SortMode() != s.Settings.SortMode || s.Playlist.SortDesc() != s.Settings.SortDesc {
+				s.Playlist.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
+				changed = true
+			}
 			s.finishRefresh(changed, activeRemoved)
 		})
 	}()
@@ -633,6 +663,12 @@ func (s *State) CancelArchiveOpen() bool {
 }
 
 func (s *State) requestArchive(target, password string, onSuccess func()) bool {
+	if target == "" {
+		return false
+	}
+	if abs, err := filepath.Abs(target); err == nil {
+		target = abs
+	}
 	if s.Host == nil {
 		if s.OpenArchive(target, password) != nil {
 			return false
@@ -661,6 +697,9 @@ func (s *State) requestArchive(target, password string, onSuccess func()) bool {
 			}
 			s.archiveCancel = nil
 			cancel()
+			if next.SortMode() != s.Settings.SortMode || next.SortDesc() != s.Settings.SortDesc {
+				next.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
+			}
 			if s.finishArchiveOpen(target, next, session, err) == nil && onSuccess != nil {
 				onSuccess()
 			}
@@ -671,7 +710,8 @@ func (s *State) requestArchive(target, password string, onSuccess func()) bool {
 
 func (s *State) RefreshArchive(onSuccess func()) {
 	if s.Playlist.IsArchive() && s.Mode == ModeInspect {
-		s.requestArchive(s.Playlist.ArchivePath(), "", onSuccess)
+		arc := s.Playlist.ArchivePath()
+		s.requestArchive(arc, archive.ActivePassword(arc), onSuccess)
 	}
 }
 
@@ -699,13 +739,14 @@ func (s *State) finishArchiveOpen(abs string, next *Playlist, session *archive.S
 			}
 		}
 	}
-	s.closeActiveArchiveIfDifferent(abs)
-	archive.DefaultManager.Activate(session)
-	s.Playlist = next
+	// Cancel in-flight cache/thumbnail readers before closing old archive sessions & temp spill dirs.
 	s.Cache.Clear()
 	if s.OnArchiveReloaded != nil {
 		s.OnArchiveReloaded()
 	}
+	s.closeActiveArchiveIfDifferent(abs)
+	archive.DefaultManager.Activate(session)
+	s.Playlist = next
 	s.navDir = 1
 	s.SlideshowActive = false
 	s.SlideshowPaused = false
@@ -757,6 +798,7 @@ func (s *State) OpenPath(target string) error {
 	s.openGen.Add(1)
 	s.clearPendingHydration()
 	if previousArchive != "" {
+		s.Cache.Clear()
 		archive.CloseSession(previousArchive)
 	}
 	s.navDir = 1
@@ -790,6 +832,9 @@ func (s *State) OpenPathsFast(paths []string) bool {
 		if !info.IsDir() {
 			gen := s.openGen.Add(1)
 			s.clearPendingHydration()
+			if s.Playlist.IsArchive() {
+				s.Cache.Clear()
+			}
 			s.closeActiveArchiveIfDifferent("")
 			s.openHydrating.Store(true)
 			s.navDir = 1
@@ -962,6 +1007,7 @@ func (s *State) OpenPaths(paths []string) bool {
 	s.openGen.Add(1)
 	s.clearPendingHydration()
 	if previousArchive != "" {
+		s.Cache.Clear()
 		archive.CloseSession(previousArchive)
 	}
 	s.navDir = 1
@@ -1267,6 +1313,7 @@ func (s *State) CloseImage() {
 	s.openGen.Add(1)
 	s.pageGen.Add(1)
 	s.clearPendingHydration()
+	s.Cache.Clear()
 	s.closeActiveArchiveIfDifferent("")
 	s.Mode = ModeInspect
 	s.EditTab = EditTabAdjust
@@ -1327,6 +1374,9 @@ func (s *State) ToggleLang() {
 	s.Lang = s.Lang.Next()
 	s.Settings.Language = s.Lang.Code()
 	s.PersistSettings()
+	if s.OnLanguageChanged != nil {
+		s.OnLanguageChanged(s.Lang)
+	}
 }
 
 // RemovePathFromPlaylist deletes a specific file path (e.g. from an async Trash/Delete completion)

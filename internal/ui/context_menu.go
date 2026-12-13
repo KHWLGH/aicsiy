@@ -273,15 +273,18 @@ func (a *AppUI) buildMoreSystemSubmenu(c *myui.Context, menu myui.MenuParts) {
 		if ctxMenuItem(c, menu.Item(), IconNewWindow, tr.MenuOpenInNewWin, a.scLabel(app.ShortcutOpenNewWin), false, false).Clicked() {
 			a.openFilePickerInNewWindow(c)
 		}
-		if a.shellExtras() != nil {
+		hasOpenWith := a.canOpenWith() && !a.State.Playlist.IsArchive()
+		hasPrint := a.canPrintImage()
+		hasWallpaper := a.canSetWallpaper()
+		if hasOpenWith || hasPrint || hasWallpaper {
 			ctxMenuSep(c)
-			if !a.State.Playlist.IsArchive() && ctxMenuItem(c, menu.Item(), IconNewWindow, tr.MenuOpenWith, "", false, false).Clicked() {
+			if hasOpenWith && ctxMenuItem(c, menu.Item(), IconNewWindow, tr.MenuOpenWith, "", false, false).Clicked() {
 				a.openCurrentWithDialog(c)
 			}
-			if ctxMenuItem(c, menu.Item(), nil, tr.MenuPrintImage, a.scLabel(app.ShortcutPrint), false, false).Clicked() {
+			if hasPrint && ctxMenuItem(c, menu.Item(), nil, tr.MenuPrintImage, a.scLabel(app.ShortcutPrint), false, false).Clicked() {
 				a.printCurrentImage(c)
 			}
-			if ctxMenuItem(c, menu.Item(), nil, tr.MenuSetWallpaper, "", false, false).Clicked() {
+			if hasWallpaper && ctxMenuItem(c, menu.Item(), nil, tr.MenuSetWallpaper, "", false, false).Clicked() {
 				a.setCurrentAsWallpaper(c)
 			}
 		}

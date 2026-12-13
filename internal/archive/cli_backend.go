@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,8 +21,9 @@ const (
 )
 
 type cliBackend struct {
-	cli         CLIInfo
-	archivePath string
+	cli             CLIInfo
+	archivePath     string
+	spillQuotaBytes int64
 
 	mu        sync.Mutex
 	password  string
@@ -86,15 +88,16 @@ func openCLIBackend(
 	}
 
 	return &cliBackend{
-		cli:         cli,
-		archivePath: archivePath,
-		password:    password,
-		entries:     entries,
-		byPath:      byPath,
-		encrypted:   isEncrypted,
-		solid:       solid,
-		spill:       spill,
-		sem:         make(chan struct{}, maxConcurrentCLIProcs),
+		cli:             cli,
+		archivePath:     archivePath,
+		spillQuotaBytes: spillQuotaBytes,
+		password:        password,
+		entries:         entries,
+		byPath:          byPath,
+		encrypted:       isEncrypted,
+		solid:           solid,
+		spill:           spill,
+		sem:             make(chan struct{}, maxConcurrentCLIProcs),
 	}, nil
 }
 
@@ -167,8 +170,12 @@ func parseSLTOutput(out string, filter func(string) bool) (entries []Entry, soli
 				continue
 			}
 			if k, v, ok := splitKV(line); ok {
-				if k == "Solid" && v == "+" {
+				tv := strings.TrimSpace(v)
+				if k == "Solid" && tv == "+" {
 					solid = true
+				}
+				if k == "Encrypted" && tv == "+" {
+					anyEncrypted = true
 				}
 			}
 			continue
@@ -181,6 +188,7 @@ func parseSLTOutput(out string, filter func(string) bool) (entries []Entry, soli
 		if !ok {
 			continue
 		}
+		tv := strings.TrimSpace(v)
 		switch k {
 		case "Path":
 			if hasCur {
@@ -189,21 +197,21 @@ func parseSLTOutput(out string, filter func(string) bool) (entries []Entry, soli
 			hasCur = true
 			cur.path = v
 		case "Size":
-			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			if n, err := strconv.ParseInt(tv, 10, 64); err == nil {
 				cur.size = n
 			}
 		case "Folder":
-			cur.folder = v == "+"
+			cur.folder = tv == "+"
 		case "Attributes":
-			if strings.HasPrefix(v, "D") {
+			if strings.HasPrefix(tv, "D") {
 				cur.folder = true
 			}
 		case "Encrypted":
-			cur.encrypted = v == "+"
+			cur.encrypted = tv == "+"
 		case "Block":
-			cur.blockID = v
+			cur.blockID = tv
 		case "Modified":
-			cur.modTime = parse7zTime(v)
+			cur.modTime = parse7zTime(tv)
 		}
 	}
 	flush()
@@ -215,7 +223,8 @@ func splitKV(line string) (string, string, bool) {
 	if idx <= 0 {
 		return "", "", false
 	}
-	return strings.TrimSpace(line[:idx]), strings.TrimSpace(line[idx+3:]), true
+	// Preserve leading/trailing spaces in value so archive entry RawName is never mutated.
+	return strings.TrimSpace(line[:idx]), line[idx+3:], true
 }
 
 func parse7zTime(s string) time.Time {
@@ -272,16 +281,42 @@ func (b *cliBackend) Entries() []Entry {
 	return out
 }
 
+func (b *cliBackend) Password() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.password
+}
+
 func (b *cliBackend) SetPassword(password string) {
+	var oldPlain *SpillCache
 	b.mu.Lock()
 	b.password = password
 	if password != "" {
 		b.encrypted = true
+		if b.solid && b.spill != nil && !b.spill.Encrypted() {
+			oldPlain = b.spill
+			if sc, err := NewSpillCache(true, b.spillQuotaBytes); err == nil {
+				b.spill = sc
+			} else {
+				b.spill = nil
+			}
+		}
 	}
 	b.mu.Unlock()
+	if oldPlain != nil {
+		oldPlain.Close()
+	}
 }
 
 func (b *cliBackend) ReadEntry(ctx context.Context, innerPath string, maxBytes int64) ([]byte, error) {
+	return b.readEntry(ctx, innerPath, "", false, maxBytes)
+}
+
+func (b *cliBackend) ReadEntryWithPassword(ctx context.Context, innerPath, password string, maxBytes int64) ([]byte, error) {
+	return b.readEntry(ctx, innerPath, password, true, maxBytes)
+}
+
+func (b *cliBackend) readEntry(ctx context.Context, innerPath, overridePwd string, useOverride bool, maxBytes int64) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -292,6 +327,9 @@ func (b *cliBackend) ReadEntry(ctx context.Context, innerPath string, maxBytes i
 	}
 	entry, ok := b.byPath[innerPath]
 	pwd := b.password
+	if useOverride {
+		pwd = overridePwd
+	}
 	spill := b.spill
 	solid := b.solid
 	b.mu.Unlock()
@@ -301,9 +339,13 @@ func (b *cliBackend) ReadEntry(ctx context.Context, innerPath string, maxBytes i
 	if maxBytes > 0 && entry.Size > maxBytes {
 		return nil, fmt.Errorf("%w: %s (%d bytes)", ErrEntryTooLarge, innerPath, entry.Size)
 	}
+	// Fast-fail known encrypted entries before spawning a doomed CLI process (prevents Gallery/ThumbStore CLI storms).
+	if entry.Encrypted && pwd == "" {
+		return nil, ErrPasswordRequired
+	}
 
 	// Fast path for solid archives: check quota-bounded (and AES-256-GCM encrypted when needed) spill cache.
-	if solid && spill != nil {
+	if solid && spill != nil && (!useOverride || !entry.Encrypted) {
 		if data, hit := spill.Get(innerPath); hit {
 			return data, nil
 		}
@@ -318,7 +360,7 @@ func (b *cliBackend) ReadEntry(ctx context.Context, innerPath string, maxBytes i
 	}
 
 	// Re-check spill cache after acquiring semaphore in case another goroutine populated it.
-	if solid && spill != nil {
+	if solid && spill != nil && (!useOverride || !entry.Encrypted) {
 		if data, hit := spill.Get(innerPath); hit {
 			return data, nil
 		}
@@ -328,9 +370,14 @@ func (b *cliBackend) ReadEntry(ctx context.Context, innerPath string, maxBytes i
 	defer cancel()
 
 	// -spd disables wildcard interpretation so filenames with '[' / '*' / '?' match literally.
+	// -ssc enforces case-sensitive matching on Windows so Photo.png and photo.png never concatenate.
 	args := []string{
-		"e", "-so", "-bd", "-y", "-spd", "-sccUTF-8", "-p" + pwd, "--", b.archivePath, entry.RawName,
+		"e", "-so", "-bd", "-y", "-spd", "-sccUTF-8",
 	}
+	if runtime.GOOS == "windows" {
+		args = append(args, "-ssc")
+	}
+	args = append(args, "-p"+pwd, "--", b.archivePath, entry.RawName)
 	cmd := exec.CommandContext(extCtx, b.cli.Path, args...)
 	configureCommand(cmd)
 	cmd.Stdin = nil
@@ -372,17 +419,23 @@ func (b *cliBackend) ReadEntry(ctx context.Context, innerPath string, maxBytes i
 		return nil, fmt.Errorf("archive extract failed: %w (%s)", waitErr, strings.TrimSpace(stderr.String()))
 	}
 	if len(data) == 0 && entry.Size > 0 {
-		// Some archives return exit 0 with empty stdout when password is missing for an encrypted entry.
+		// Some archives return exit 0 with empty stdout when password is missing or entry did not match.
 		if entry.Encrypted {
 			if pwd == "" {
 				return nil, ErrPasswordRequired
 			}
 			return nil, ErrWrongPassword
 		}
+		return nil, ErrEntryNotFound
 	}
 
-	if solid && spill != nil && len(data) > 0 {
-		_ = spill.Put(innerPath, data)
+	if solid && len(data) > 0 && !useOverride {
+		b.mu.Lock()
+		curSpill := b.spill
+		b.mu.Unlock()
+		if curSpill != nil && (!entry.Encrypted || curSpill.Encrypted()) {
+			_ = curSpill.Put(innerPath, data)
+		}
 	}
 	return data, nil
 }

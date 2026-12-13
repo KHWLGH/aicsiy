@@ -52,24 +52,26 @@
 
 ## 核心特性
 
-Windows x64 主程序约 **16.72 MiB**。Windows、macOS 和 Linux 的 amd64、arm64 构建均使用 `CGO_ENABLED=0`，每个可执行文件的上限为 **30 MiB**。[性能与视觉复测](docs/PERFORMANCE.zh-CN.md)
+Windows x64 主程序约 **16.85 MiB**。Windows、macOS 和 Linux 的 amd64、arm64 构建均使用 `CGO_ENABLED=0`，每个可执行文件的上限为 **30 MiB**。[性能与视觉复测](docs/PERFORMANCE.zh-CN.md)
 
 - **零遮挡暗房工作室**：支持 Windows 11 原生 `系统云母` / macOS Vibrancy、Oklab `氛围流光`、真 GPU **Fluent 2 亚克力**浮层、跟随系统/自定义强调色、极简无框空画布、静止自动隐藏工具栏（`2.2s`）与全幅无边**纯画布（`Tab`）**。
 - **37 种查看格式、11 种导出格式**，涵盖相机 RAW、AVIF/HEIC/JXL、EXR、PSD、瓦片 SVG 与 WebP/GIF/APNG 动图，支持无损 `VP8L` WebP 与 16 位 HDR PNG。[支持格式与 HDR](docs/GUIDE.zh-CN.md#支持格式与-hdr)
-- **压缩包浏览**支持直接翻阅普通 ZIP 和 CBZ。安装 7-Zip 或 NanaZip 后还能打开 7z、RAR 和加密包。编辑结果可另存到包外。[使用说明](docs/GUIDE.zh-CN.md#压缩包浏览)
+- **压缩包浏览**支持直接翻阅普通 ZIP/CBZ 与 TAR / TAR.GZ / TAR.BZ2。安装 7-Zip 或 NanaZip 后还能打开 7z、RAR、TAR.XZ/ZST 和加密包。编辑结果可另存到包外。[使用说明](docs/GUIDE.zh-CN.md#压缩包浏览)
 - **原生 FP16 HDR 与精准色彩**：Windows HDR 下直走 Direct3D 11 FP16 scRGB 交换链，支持 OpenEXR、PQ/HLG 与 Gain-Map AVIF，搭配多屏实时 ICC 管理。
 - **120Hz 快编、裁剪与标注**：同窗实时 GPU 调色、样条曲线、6 色域 HSL、3D 圆柱旋转校直刻度轮、3D 透视矫正、11 工具标注与原子保存防误覆盖。
 - **桌面日用打磨**：Explorer 同款中文拼音排序、原生 OLE 拖出、OneDrive 云文件保护、全窗六栏设置中心与灯箱图库、以及 **52 项可自定义快捷键**，详见 [快捷键与手势](docs/GUIDE.zh-CN.md#快捷键与手势)。
 
 ## 下载与安装
 
-前往 **[GitHub Releases](https://github.com/KHWLGH/aicsiy/releases/latest)** 下载 Windows 10/11 x64 最新构建。macOS 与 Linux 的构建命令见[开发指南](docs/DEVELOPMENT.zh-CN.md#环境要求与编译命令)。
+前往 **[GitHub Releases](https://github.com/KHWLGH/aicsiy/releases/latest)** 下载最新版本（主推 Windows 10/11 x64，同时提供 Windows arm64 与实验性 Linux / macOS 构建；自行编译说明见[开发指南](docs/DEVELOPMENT.zh-CN.md#环境要求与编译命令)）。
 
 | 安装方式 | 发布包文件名 | 说明 |
 | :--- | :--- | :--- |
-| **便携版 ZIP** *（推荐）* | `aicsiy-v*-windows-amd64-portable.zip` | 解压即用，同目录内置 `portable.txt`，配置、着色器缓存与日志均就近存放，零写入 `%APPDATA%`。 |
-| **Windows 安装包** | `aicsiy-v*-windows-amd64-setup.exe` | Inno Setup 7 安装向导跟随系统深浅色。可为当前用户或所有用户安装，并选择在「打开方式」和「默认应用」中显示 aicsiy。 |
-| **SHA-256 校验文件** | `SHA256SUMS.txt` | 各发行产物的完整性校验摘要。 |
+| **Windows x64 便携版 ZIP** *（推荐）* | `aicsiy-v*-windows-amd64-portable.zip` | 解压即用，同目录内置 `portable.txt`，配置、`ShaderCache/` 着色器缓存与 `logs/` 均就近存放，零写入 `%APPDATA%` / `%LOCALAPPDATA%`。 |
+| **Windows x64 安装包** | `aicsiy-v*-windows-amd64-setup.exe` | Inno Setup 7 安装向导跟随系统深浅色。可为当前用户或所有用户安装，并选择在「打开方式」和「默认应用」中显示 aicsiy。 |
+| **Windows arm64 便携版 ZIP** | `aicsiy-v*-windows-arm64-portable.zip` | 面向 Windows on ARM 设备，同样包含 `portable.txt` 与完整许可声明。 |
+| **Linux / macOS 归档** *(实验性)* | `aicsiy-{linux,darwin}-{amd64,arm64}.tar.gz` | 纯 Go 单文件构建（含许可声明；macOS 为未公证二进制，首次运行需手动放行）。 |
+| **SHA-256 校验文件** | `SHA256SUMS.txt` | 各发行产物的完整性校验摘要（未签名 Windows 构建如遇 SmartScreen 提示，请先核对 SHA-256）。 |
 
 ## 文档导航
 

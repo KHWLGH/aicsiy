@@ -514,3 +514,154 @@ func checkUnsavedButtons(test *testing.T, language string) {
 		}
 	}
 }
+
+func TestRegressionQuitFlushesCompletedSave(test *testing.T) {
+	photo := filepath.Join(test.TempDir(), "quit_flush.png")
+	writeTestPNG(test, photo, 80, 48, color.RGBA{R: 90, G: 130, B: 200, A: 255})
+	host := &deferredUpdateHost{holdSave: true}
+	state := app.NewState(host)
+	defer state.CloseImage()
+	viewer := NewAppUI(state)
+	if err := state.OpenPath(photo); err != nil {
+		test.Fatal(err)
+	}
+	waitReady(test, state)
+	state.EnterQuickEdit(false)
+	viewer.rotateCW()
+	viewer.saveOverwriteAndFinish(nil)
+	if !viewer.WaitForPendingSaves(5 * time.Second) {
+		test.Fatal("timeout waiting for background save")
+	}
+	// Simulate OnBeforeQuit on the UI thread before async host.Update queue drains:
+	viewer.FlushCompletedSaves()
+	if viewer.saveInFlight.Load() {
+		test.Fatal("FlushCompletedSaves did not clear saveInFlight")
+	}
+	if !viewer.RequestWindowClose(func() {}) {
+		test.Fatal("RequestWindowClose blocked quit after FlushCompletedSaves")
+	}
+	// Draining the queued host.Update afterwards must be a safe no-op.
+	host.drainUpdates()
+}
+
+func TestRegressionInFlightSaveBlocksModalDiscardAndRename(test *testing.T) {
+	photo := filepath.Join(test.TempDir(), "inflight_lock.png")
+	writeTestPNG(test, photo, 80, 48, color.RGBA{R: 150, G: 80, B: 40, A: 255})
+	host := &deferredUpdateHost{holdSave: true}
+	state := app.NewState(host)
+	defer state.CloseImage()
+	viewer := NewAppUI(state)
+	if err := state.OpenPath(photo); err != nil {
+		test.Fatal(err)
+	}
+	waitReady(test, state)
+	state.EnterQuickEdit(false)
+	viewer.Recipe.Exposure = 0.5
+	viewer.saveOverwriteAndFinish(nil)
+	if !viewer.WaitForPendingSaves(5 * time.Second) {
+		test.Fatal("timeout")
+	}
+	viewer.requestFinishEditing()
+	viewer.openSaveChoiceModal(nil)
+	viewer.openRenameModal()
+	viewer.discardAndFinish(nil)
+	if viewer.savePrompt != savePromptNone || viewer.renameOpen || !viewer.isEditingMode() || viewer.Recipe.Exposure != 0.5 {
+		test.Fatalf("in-flight save failed to block modal/rename/discard: prompt=%v rename=%v edit=%v exp=%v",
+			viewer.savePrompt, viewer.renameOpen, viewer.isEditingMode(), viewer.Recipe.Exposure)
+	}
+	host.drainUpdates()
+}
+
+func TestRegressionCancelSavePromptPreservesDraftCrop(test *testing.T) {
+	photo := filepath.Join(test.TempDir(), "draft_crop.png")
+	writeTestPNG(test, photo, 120, 80, color.RGBA{R: 60, G: 180, B: 100, A: 255})
+	state := app.NewState(&fakeHost{})
+	defer state.CloseImage()
+	viewer := NewAppUI(state)
+	if err := state.OpenPath(photo); err != nil {
+		test.Fatal(err)
+	}
+	waitReady(test, state)
+	state.SetEditTab(app.EditTabCrop)
+	viewer.cropUI.draftCrop = viewer.Recipe.Crop
+	viewer.cropUI.draftCrop.Left = 0.2
+	viewer.cropUI.draftCrop.Right = 0.8
+	viewer.cropUI.draftValid = true
+	if !viewer.hasPendingCrop() {
+		test.Fatal("expected pending draft crop")
+	}
+	if viewer.RequestWindowClose(func() {}) {
+		test.Fatal("expected unsaved prompt for pending draft crop")
+	}
+	viewer.dismissSavePrompt()
+	if !viewer.hasPendingCrop() || viewer.Recipe.Crop.Left != 0 {
+		test.Fatalf("cancelling save prompt eagerly committed draft crop: recipe=%+v pending=%v", viewer.Recipe.Crop, viewer.hasPendingCrop())
+	}
+}
+
+func TestRegressionQueuedExternalOpenDuringSavePrompt(test *testing.T) {
+	dir := test.TempDir()
+	p1 := filepath.Join(dir, "a.png")
+	p2 := filepath.Join(dir, "b.png")
+	writeTestPNG(test, p1, 64, 48, color.RGBA{R: 180, A: 255})
+	writeTestPNG(test, p2, 64, 48, color.RGBA{B: 180, A: 255})
+	state := app.NewState(&fakeHost{})
+	defer state.CloseImage()
+	state.Settings.OpenTarget = app.OpenAskEveryTime
+	viewer := NewAppUI(state)
+	if err := state.OpenPath(p1); err != nil {
+		test.Fatal(err)
+	}
+	waitReady(test, state)
+	state.EnterQuickEdit(false)
+	viewer.Recipe.Exposure = 0.4
+	viewer.openSaveChoiceModal(nil)
+	if viewer.savePrompt == savePromptNone {
+		test.Fatal("expected save prompt open")
+	}
+	// External open arrives while savePrompt is visible -> must queue, not stack pendingOpenPaths.
+	viewer.requestOpenTargets([]string{p2})
+	if len(viewer.pendingOpenPaths) != 0 || len(viewer.queuedOpenPaths) != 1 {
+		test.Fatalf("expected queued open without modal stacking: pending=%v queued=%v", viewer.pendingOpenPaths, viewer.queuedOpenPaths)
+	}
+	// Dismissing savePrompt drains the queued open request cleanly.
+	viewer.dismissSavePrompt()
+	if len(viewer.pendingOpenPaths) != 1 || viewer.pendingOpenPaths[0] != p2 {
+		test.Fatalf("expected queued open drained into pendingOpenPaths, got %v", viewer.pendingOpenPaths)
+	}
+}
+
+type limitedCapHost struct {
+	fakeHost
+	wallpaperCalls int
+}
+
+func (h *limitedCapHost) CopyFilesToClipboard([]string) error { return nil }
+func (h *limitedCapHost) SetWallpaper(string) error           { h.wallpaperCalls++; return nil }
+func (h *limitedCapHost) PrintFile(string) error              { return nil }
+func (h *limitedCapHost) ShowOpenWith(string) error           { return nil }
+func (h *limitedCapHost) OpenDefaultApps() error              { return nil }
+func (h *limitedCapHost) SupportsOpenWith() bool              { return false }
+func (h *limitedCapHost) SupportsPrint() bool                 { return false }
+func (h *limitedCapHost) SupportsWallpaper() bool             { return false }
+func (h *limitedCapHost) SupportsDefaultApps() bool           { return false }
+
+func TestRegressionShellCapabilitiesHideUnsupportedActions(test *testing.T) {
+	host := &limitedCapHost{}
+	state := app.NewState(host)
+	defer state.CloseImage()
+	viewer := NewAppUI(state)
+	if viewer.canOpenWith() || viewer.canPrintImage() || viewer.canSetWallpaper() || viewer.canOpenDefaultApps() {
+		test.Fatal("expected unsupported platform shell capabilities to report false")
+	}
+	p := filepath.Join(test.TempDir(), "pic.png")
+	writeTestPNG(test, p, 40, 40, color.RGBA{G: 160, A: 255})
+	if err := state.OpenPath(p); err != nil {
+		test.Fatal(err)
+	}
+	waitReady(test, state)
+	viewer.setCurrentAsWallpaper(nil)
+	if host.wallpaperCalls != 0 {
+		test.Fatal("SetWallpaper should not be invoked when SupportsWallpaper is false")
+	}
+}

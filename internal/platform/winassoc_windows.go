@@ -13,6 +13,7 @@ import (
 
 const (
 	hkeyCurrentUser   = uintptr(0x80000001)
+	hkeyLocalMachine  = uintptr(0x80000002)
 	keyRead           = 0x20019
 	keySetValue       = 0x0002
 	errorFileNotFound = 2
@@ -182,27 +183,30 @@ func notifyShellAssocChanged() {
 	procSHChangeNotify.Call(shcneAssocChg, shcnfIdList, 0, 0)
 }
 
-// IsFileAssociated reports whether aicsiy is registered in HKCU for both "Open With" AND
-// Windows Default Apps (RegisteredApplications), and that the registered command still points
-// to the current executable path (detecting moved portable executables automatically).
-func IsFileAssociated() bool {
-	cmdVal, ok := regQueryString(hkeyCurrentUser, `Software\Classes\`+progID+`\shell\open\command`, "")
+func isFileAssociatedInRoot(root uintptr, wantCmd string) bool {
+	cmdVal, ok := regQueryString(root, `Software\Classes\`+progID+`\shell\open\command`, "")
 	if !ok || cmdVal == "" {
 		return false
 	}
-	if _, hasCap := regQueryString(hkeyCurrentUser, regAppsKey, regAppValKey); !hasCap {
+	if _, hasCap := regQueryString(root, regAppsKey, regAppValKey); !hasCap {
 		return false
 	}
-	exePath, err := os.Executable()
-	if err != nil {
+	if wantCmd == "" {
 		return true
 	}
-	exePath, err = filepath.Abs(exePath)
-	if err != nil {
-		return true
-	}
-	wantCmd := fmt.Sprintf(`"%s" "%%1"`, exePath)
 	return strings.EqualFold(strings.TrimSpace(cmdVal), wantCmd)
+}
+
+// IsFileAssociated reports whether aicsiy is registered in HKCU or HKLM (/ALLUSERS) for both
+// "Open With" and Windows Default Apps, pointing to the current executable path.
+func IsFileAssociated() bool {
+	wantCmd := ""
+	if exePath, err := os.Executable(); err == nil {
+		if abs, err := filepath.Abs(exePath); err == nil {
+			wantCmd = fmt.Sprintf(`"%s" "%%1"`, abs)
+		}
+	}
+	return isFileAssociatedInRoot(hkeyCurrentUser, wantCmd) || isFileAssociatedInRoot(hkeyLocalMachine, wantCmd)
 }
 
 // RegisterFileAssociations registers the current executable in HKCU (zero admin UAC) for:
@@ -256,6 +260,7 @@ func RegisterFileAssociations() error {
 	if err := regSetString(hkeyCurrentUser, appKey+`\shell\open\command`, "", cmd); err != nil {
 		return err
 	}
+	_ = regSetString(hkeyCurrentUser, appKey+`\shell\print\command`, "", printCmd)
 
 	// 3. Register Windows Default Apps Capabilities & RegisteredApplications (HKCU, zero UAC!)
 	if err := regSetString(hkeyCurrentUser, capKeyPath, "ApplicationName", "aicsiy"); err != nil {

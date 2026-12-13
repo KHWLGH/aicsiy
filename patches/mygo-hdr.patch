@@ -626,6 +626,16 @@
  		full := EffectSource(e.src)
  		var path string
  		if e.c.dir != "" {
+@@ -128,6 +143,9 @@ func validDXBC(b []byte) bool {
+ // user, as Windows' own shader cache (D3DSCache) is, since the files'
+ // names are the SHA-256 of what they compiled from.
+ func effectCacheDir() string {
++	if dir := os.Getenv("MYGO_SHADER_CACHE_DIR"); dir != "" {
++		return dir
++	}
+ 	dir, err := os.UserCacheDir()
+ 	if err != nil {
+ 		return ""
 --- a/ui/shader/code_windows.go
 +++ b/ui/shader/code_windows.go
 @@ -36,3 +36,8 @@ float4 effect(float2 p, Effect e) {

@@ -36,9 +36,8 @@ func ArchiveExtensions() []string {
 	return []string{"zip", "cbz", "7z", "cb7", "rar", "cbr", "tar", "tgz", "tbz2", "txz", "tzst"}
 }
 
-// IsArchiveExt reports whether p has a supported archive extension.
-func IsArchiveExt(p string) bool {
-	if p == "" || IsVirtualPath(p) {
+func hasArchiveExtRaw(p string) bool {
+	if p == "" {
 		return false
 	}
 	low := strings.ToLower(p)
@@ -51,6 +50,37 @@ func IsArchiveExt(p string) bool {
 	return archiveExts[ext]
 }
 
+// TarCompression reports whether p is a plain or compressed tar archive and returns
+// its outer compression layer ("none", "gzip", "bzip2", "xz", "zstd").
+func TarCompression(p string) (string, bool) {
+	if p == "" || IsVirtualPath(p) {
+		return "", false
+	}
+	low := strings.ToLower(p)
+	switch {
+	case strings.HasSuffix(low, ".tar.gz"), strings.HasSuffix(low, ".tgz"):
+		return "gzip", true
+	case strings.HasSuffix(low, ".tar.bz2"), strings.HasSuffix(low, ".tbz2"):
+		return "bzip2", true
+	case strings.HasSuffix(low, ".tar.xz"), strings.HasSuffix(low, ".txz"):
+		return "xz", true
+	case strings.HasSuffix(low, ".tar.zst"), strings.HasSuffix(low, ".tzst"):
+		return "zstd", true
+	case strings.HasSuffix(low, ".tar"):
+		return "none", true
+	default:
+		return "", false
+	}
+}
+
+// IsArchiveExt reports whether p has a supported archive extension.
+func IsArchiveExt(p string) bool {
+	if p == "" || IsVirtualPath(p) {
+		return false
+	}
+	return hasArchiveExtRaw(p)
+}
+
 // IsZipExt reports whether p is a ZIP/CBZ archive that can be tried by the built-in Go backend.
 func IsZipExt(p string) bool {
 	ext := strings.ToLower(filepath.Ext(p))
@@ -59,7 +89,8 @@ func IsZipExt(p string) bool {
 
 // IsVirtualPath reports whether p is an archive virtual path ("archive.zip|inner/01.jpg").
 func IsVirtualPath(p string) bool {
-	return strings.Contains(p, VirtualSep)
+	_, _, ok := SplitVirtualPath(p)
+	return ok
 }
 
 // JoinVirtualPath builds a canonical virtual path for an archive entry.
@@ -68,12 +99,18 @@ func JoinVirtualPath(archivePath, innerPath string) string {
 }
 
 // SplitVirtualPath splits a virtual path into its container archive path and normalized entry path.
+// Splitting at the last '|' and verifying the container extension ensures Unix filenames or
+// directories containing '|' (e.g. "/home/user/a|b/photo.jpg") are never misclassified.
 func SplitVirtualPath(p string) (archivePath, innerPath string, ok bool) {
-	idx := strings.Index(p, VirtualSep)
+	idx := strings.LastIndex(p, VirtualSep)
 	if idx <= 0 || idx >= len(p)-1 {
 		return "", "", false
 	}
-	return p[:idx], p[idx+1:], true
+	container := p[:idx]
+	if !hasArchiveExtRaw(container) {
+		return "", "", false
+	}
+	return container, p[idx+1:], true
 }
 
 // DisplayName returns the filename portion suitable for UI display (works for both local and virtual paths).

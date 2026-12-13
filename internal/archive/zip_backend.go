@@ -50,10 +50,14 @@ func openZipBackend(ctx context.Context, archivePath string, filter func(string)
 		if _, dup := byPath[clean]; dup {
 			continue
 		}
+		size := int64(f.UncompressedSize64)
+		if f.UncompressedSize64 > 1<<62 {
+			size = 1 << 62
+		}
 		entries = append(entries, Entry{
 			Path:      clean,
 			RawName:   f.Name,
-			Size:      int64(f.UncompressedSize64),
+			Size:      size,
 			ModTime:   f.Modified,
 			Encrypted: false,
 		})
@@ -104,7 +108,7 @@ func (z *zipBackend) ReadEntry(ctx context.Context, innerPath string, maxBytes i
 	if !ok {
 		return nil, ErrEntryNotFound
 	}
-	if maxBytes > 0 && int64(f.UncompressedSize64) > maxBytes {
+	if maxBytes > 0 && f.UncompressedSize64 > uint64(maxBytes) {
 		return nil, fmt.Errorf("%w: %s (%d bytes)", ErrEntryTooLarge, innerPath, f.UncompressedSize64)
 	}
 	rc, err := f.Open()

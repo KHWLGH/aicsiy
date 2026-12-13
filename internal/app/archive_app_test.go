@@ -188,3 +188,51 @@ func TestStateEncryptedSolid7zFlow(t *testing.T) {
 	}
 	asset.Close()
 }
+
+func TestArchiveMultiChapterNaturalOrder(t *testing.T) {
+	tmpDir := t.TempDir()
+	cbzPath := filepath.Join(tmpDir, "manga.cbz")
+	f, err := os.Create(cbzPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for _, name := range []string{
+		"Ch10/001.png",
+		"Ch2/002.png",
+		"Ch2/001.png",
+		"Ch1/002.png",
+		"Ch1/001.png",
+	} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write(makeTestPNG(t, 16, 16, color.RGBA{R: 120, A: 255}))
+	}
+	_ = zw.Close()
+	_ = f.Close()
+
+	st := NewState(nil)
+	defer st.CloseImage()
+	if err := st.OpenArchive(cbzPath, ""); err != nil {
+		t.Fatalf("OpenArchive failed: %v", err)
+	}
+	want := []string{"Ch1/001.png", "Ch1/002.png", "Ch2/001.png", "Ch2/002.png", "Ch10/001.png"}
+	checkOrder := func(phase string) {
+		t.Helper()
+		files := st.Playlist.Files()
+		if len(files) != len(want) {
+			t.Fatalf("%s: got %d files, want %d", phase, len(files), len(want))
+		}
+		for i, vp := range files {
+			_, inner, ok := archive.SplitVirtualPath(vp)
+			if !ok || inner != want[i] {
+				t.Fatalf("%s: index %d got %q, want %q (all=%v)", phase, i, inner, want[i], files)
+			}
+		}
+	}
+	checkOrder("initial open")
+	st.SetSort(SortByName, false)
+	checkOrder("after SetSort(SortByName)")
+}

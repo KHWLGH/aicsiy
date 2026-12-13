@@ -66,6 +66,17 @@ func DetectCLI(customPath string) (CLIInfo, bool) {
 			return CLIInfo{Path: p, Kind: "7zip"}, true
 		}
 	}
+	if runtime.GOOS == "darwin" {
+		// GUI apps launched from Finder/Dock do not inherit Homebrew's PATH.
+		for _, dir := range []string{"/opt/homebrew/bin", "/usr/local/bin"} {
+			for _, name := range []string{"7zz", "7z", "7za"} {
+				cand := filepath.Join(dir, name)
+				if isExecutableFile(cand) {
+					return CLIInfo{Path: cand, Kind: "7zip"}, true
+				}
+			}
+		}
+	}
 	return CLIInfo{}, false
 }
 
@@ -82,8 +93,11 @@ func classifyCLIKind(p string) string {
 
 func isExecutableFile(p string) bool {
 	info, err := os.Stat(p)
-	if err != nil {
+	if err != nil || info.IsDir() {
 		return false
 	}
-	return !info.IsDir()
+	if runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {
+		return false
+	}
+	return true
 }

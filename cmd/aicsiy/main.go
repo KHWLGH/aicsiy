@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"image"
 	"log"
 	"os"
 	"os/exec"
@@ -228,7 +229,7 @@ func (h *mygoHost) ReadClipboardImageOrFiles() ([]byte, []string) {
 	if files, err := mygo.Clipboard.ReadFiles(); err == nil && len(files) > 0 {
 		valid := make([]string, 0, len(files))
 		for _, f := range files {
-			if app.IsSupportedExt(f) {
+			if app.IsSupportedExt(f) || archive.IsArchiveExt(f) {
 				valid = append(valid, f)
 			}
 		}
@@ -243,8 +244,22 @@ func (h *mygoHost) ReadClipboardImageOrFiles() ([]byte, []string) {
 }
 
 func (h *mygoHost) ShowInFolder(path string) {
-	if path != "" {
-		mygo.Shell.ShowItemInFolder(archive.ContainerPath(path))
+	if path == "" {
+		return
+	}
+	target := archive.ContainerPath(path)
+	if info, err := os.Stat(target); err == nil {
+		if info.IsDir() {
+			_ = mygo.Shell.OpenPath(target)
+			return
+		}
+		mygo.Shell.ShowItemInFolder(target)
+		return
+	}
+	parent := filepath.Dir(target)
+	if parent != "" && parent != "." {
+		_ = os.MkdirAll(parent, 0o755)
+		_ = mygo.Shell.OpenPath(parent)
 	}
 }
 
@@ -295,6 +310,10 @@ func installMacOSMenuBar(viewer *appUI.AppUI, host *mygoHost, dispatchPaths func
 		}
 		fn()
 	}
+	fileLabel, viewLabel := "File", "View"
+	if state.Lang == i18n.LangZH {
+		fileLabel, viewLabel = "文件", "视图"
+	}
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 		{
 			Label: "aicsiy",
@@ -305,7 +324,7 @@ func installMacOSMenuBar(viewer *appUI.AppUI, host *mygoHost, dispatchPaths func
 					Label:       tr.SettingsTitle,
 					Accelerator: "CmdOrCtrl+,",
 					Click: func(*mygo.MenuItem, *mygo.Window) {
-						onUI(func() { state.SettingsOpen = !state.SettingsOpen })
+						onUI(func() { viewer.ToggleSettings() })
 					},
 				},
 				{Type: mygo.MenuItemSeparator},
@@ -319,7 +338,7 @@ func installMacOSMenuBar(viewer *appUI.AppUI, host *mygoHost, dispatchPaths func
 			},
 		},
 		{
-			Label: "File",
+			Label: fileLabel,
 			Submenu: []*mygo.MenuItem{
 				{
 					Label:       tr.MenuOpenImage,
@@ -355,7 +374,7 @@ func installMacOSMenuBar(viewer *appUI.AppUI, host *mygoHost, dispatchPaths func
 		},
 		{Role: mygo.RoleEditMenu},
 		{
-			Label: "View",
+			Label: viewLabel,
 			Submenu: []*mygo.MenuItem{
 				{
 					Label: tr.Edit,
@@ -444,6 +463,11 @@ func (h *mygoHost) OpenDefaultApps() error {
 	return platform.OpenDefaultAppsSettings()
 }
 
+func (h *mygoHost) SupportsOpenWith() bool    { return runtime.GOOS == "windows" }
+func (h *mygoHost) SupportsPrint() bool       { return runtime.GOOS == "windows" }
+func (h *mygoHost) SupportsWallpaper() bool   { return runtime.GOOS == "windows" }
+func (h *mygoHost) SupportsDefaultApps() bool { return runtime.GOOS == "windows" }
+
 func (h *mygoHost) SpawnNewWindow(paths ...string) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -521,9 +545,10 @@ func preparePrintFile(path string) (printPath string, isTemp bool, err error) {
 					needsColorConvert = true
 				}
 			}
-			_, pngTr := radiance.PNGColor(raw)
+			pngPrim, pngTr := radiance.PNGColor(raw)
 			isHDRPNG := ext == ".png" && (pngTr == 16 || pngTr == 18)
-			if !needsColorConvert && !isHDRPNG {
+			isWideCICPPNG := ext == ".png" && (pngPrim == 9 || pngPrim == 12)
+			if !needsColorConvert && !isHDRPNG && !isWideCICPPNG {
 				return path, false, nil
 			}
 		}
@@ -540,6 +565,16 @@ func preparePrintFile(path string) (printPath string, isTemp bool, err error) {
 		meta := editor.ExtractMetadataFile(path)
 		if len(meta.ICC) > 0 {
 			src = radiance.ConvertImageToSRGB(src, meta.ICC)
+		} else if ext == ".png" {
+			if raw, rerr := os.ReadFile(path); rerr == nil {
+				if pngPrim, pngTr := radiance.PNGColor(raw); pngPrim == 9 || pngPrim == 12 {
+					nrgba := editor.RenderEdited(src, editor.Recipe{}, 0, nil)
+					rgba := &image.RGBA{Pix: nrgba.Pix, Stride: nrgba.Stride, Rect: nrgba.Rect}
+					if _, changed := radiance.ApplySDRCICP(rgba, pngPrim, pngTr); changed {
+						src = nrgba
+					}
+				}
+			}
 		}
 	}
 	pngData, err := editor.EncodeBytes(editor.RenderEdited(src, editor.Recipe{}, 0, nil), ".png")
@@ -673,9 +708,13 @@ func main() {
 	mygo.App.SetName("aicsiy")
 	mygo.App.SetVersion(app.Version)
 	mygo.App.SetLanguages("zh-Hans", "en")
-	// Keep window-state.json and app user data strictly alongside aicsiy.exe in true portable mode!
+	// Keep window-state.json, shader cache, logs, and app user data strictly alongside aicsiy.exe in true portable mode!
 	if platform.IsPortableMode() {
-		mygo.App.SetPath(mygo.PathUserData, platform.AppDataDir())
+		dataDir := platform.AppDataDir()
+		mygo.App.SetPath(mygo.PathUserData, dataDir)
+		mygo.App.SetPath(mygo.PathCache, filepath.Join(dataDir, "cache"))
+		mygo.App.SetPath(mygo.PathLogs, filepath.Join(dataDir, "logs"))
+		_ = os.Setenv("MYGO_SHADER_CACHE_DIR", filepath.Join(dataDir, "ShaderCache"))
 	}
 	// Force native Dark Mode across Win32 dialogs, DWM borders, and Windows 11 System Mica
 	mygo.Theme.SetSource(mygo.ThemeDark)
@@ -725,8 +764,10 @@ func main() {
 	if len(os.Args) > 1 {
 		wd, _ := os.Getwd()
 		cliPaths, cliAction, forceNewWin = parseCLIImageArgs(os.Args[1:], wd)
-		if cliAction == "print" && len(cliPaths) > 0 {
-			runShellPrintCommand(cliPaths[0])
+		if cliAction == "print" {
+			if len(cliPaths) > 0 {
+				runShellPrintCommand(cliPaths[0])
+			}
 			return
 		}
 	}
@@ -889,17 +930,33 @@ func main() {
 	})
 	releaseBootstrap()
 
+	var moveMu sync.Mutex
+	var moveTimer *time.Timer
 	mygo.App.OnBeforeQuit(func(event *mygo.QuitEvent) {
 		if !rootUI.WaitForPendingSaves(5*time.Second) && !event.SessionEnding {
 			event.PreventDefault()
 			return
 		}
+		rootUI.FlushCompletedSaves()
 		if !event.SessionEnding && !rootUI.RequestWindowClose(mygo.App.Quit) {
 			event.PreventDefault()
 			host.Update(func() {})
 			return
 		}
+		recentMu.Lock()
+		if recentTimer != nil {
+			recentTimer.Stop()
+			recentTimer = nil
+		}
+		recentMu.Unlock()
+		moveMu.Lock()
+		if moveTimer != nil {
+			moveTimer.Stop()
+			moveTimer = nil
+		}
+		moveMu.Unlock()
 		state.CancelArchiveOpen()
+		appUI.CleanupEncryptedPrintTemps()
 		appUI.PruneOldPrintTemps(30 * time.Minute)
 		if stopIPC != nil {
 			stopIPC()
@@ -953,6 +1010,15 @@ func main() {
 		if cur := state.Playlist.Current(); cur != "" {
 			initTitle = "aicsiy — " + filepath.Base(cur)
 		}
+		initVibrancy := mygo.VibrancyNone
+		if state.WindowBackdrop() == app.BackdropMica {
+			switch runtime.GOOS {
+			case "darwin":
+				initVibrancy = mygo.VibrancyUnderWindow
+			case "windows":
+				initVibrancy = mygo.VibrancyMica
+			}
+		}
 		winOpts := mygo.WindowOptions{
 			Title:             initTitle,
 			Width:             1280,
@@ -963,7 +1029,7 @@ func main() {
 			TitleBarStyle:     mygo.TitleBarHidden,
 			TitleBarHeight:    40,
 			HideWindowButtons: true,
-			Vibrancy:          mygo.VibrancyMica,
+			Vibrancy:          initVibrancy,
 			Content:           ui.View(rootUI.View),
 		}
 		switch runtime.GOOS {
@@ -971,12 +1037,14 @@ func main() {
 			winOpts.TitleBarStyle = mygo.TitleBarHiddenInset
 			winOpts.HideWindowButtons = false
 			winOpts.TrafficLightPosition = &mygo.Point{X: 16, Y: 14}
-			winOpts.Vibrancy = mygo.VibrancyUnderWindow
 		case "linux":
 			winOpts.HideWindowButtons = false
-			winOpts.Vibrancy = mygo.VibrancyNone
 		}
 		installMacOSMenuBar(rootUI, host, dispatchPaths)
+		state.OnLanguageChanged = func(lang i18n.Lang) {
+			installMacOSMenuBar(rootUI, host, dispatchPaths)
+			go configureWindowsJumpList(lang == i18n.LangZH)
+		}
 		win := mygo.NewWindow(winOpts)
 		pendingMu.Lock()
 		host.setWindow(win)
@@ -1043,8 +1111,6 @@ func main() {
 			}(hwndInit, gen)
 		}
 		// Refresh monitor scale, SDR white level & ICC profile smoothly when dragged onto another monitor.
-		var moveMu sync.Mutex
-		var moveTimer *time.Timer
 		win.OnMove(func() {
 			moveMu.Lock()
 			if moveTimer == nil {

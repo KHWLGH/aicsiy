@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"aicsiy/internal/app"
@@ -27,9 +28,53 @@ func (a *AppUI) shellExtras() app.ShellExtras {
 	return ex
 }
 
+func (a *AppUI) canOpenWith() bool {
+	if a.shellExtras() == nil {
+		return false
+	}
+	if caps, ok := a.State.Host.(app.ShellCapabilities); ok {
+		return caps.SupportsOpenWith()
+	}
+	return true
+}
+
+func (a *AppUI) canPrintImage() bool {
+	if a.shellExtras() == nil {
+		return false
+	}
+	if caps, ok := a.State.Host.(app.ShellCapabilities); ok {
+		return caps.SupportsPrint()
+	}
+	return true
+}
+
+func (a *AppUI) canSetWallpaper() bool {
+	if a.shellExtras() == nil {
+		return false
+	}
+	if caps, ok := a.State.Host.(app.ShellCapabilities); ok {
+		return caps.SupportsWallpaper()
+	}
+	return true
+}
+
+func (a *AppUI) canOpenDefaultApps() bool {
+	if a.shellExtras() == nil {
+		return false
+	}
+	if caps, ok := a.State.Host.(app.ShellCapabilities); ok {
+		return caps.SupportsDefaultApps()
+	}
+	return true
+}
+
 // openRenameModal opens the inline F2 rename dialog pre-filled with the filename stem only,
 // showing the original file extension as a fixed read-only badge so users never delete it by mistake.
 func (a *AppUI) openRenameModal() {
+	if a.saveInFlight.Load() {
+		a.pushToast(a.tr().SaveInProgressToast)
+		return
+	}
 	cur := a.State.Playlist.Current()
 	if cur == "" || app.IsTempClipboardPath(cur) {
 		return
@@ -50,7 +95,7 @@ func (a *AppUI) openRenameModal() {
 }
 
 func (a *AppUI) submitRename(c *myui.Context) {
-	if !a.renameOpen {
+	if !a.renameOpen || a.saveInFlight.Load() {
 		return
 	}
 	snapPath := a.renameTargetPath
@@ -87,6 +132,10 @@ func (a *AppUI) submitRename(c *myui.Context) {
 }
 
 func (a *AppUI) requestTrashCurrent(c *myui.Context) {
+	if a.saveInFlight.Load() {
+		a.pushToast(a.tr().SaveInProgressToast)
+		return
+	}
 	cur := a.State.Playlist.Current()
 	if cur == "" || a.State.Host == nil {
 		return
@@ -113,6 +162,10 @@ func (a *AppUI) requestTrashCurrent(c *myui.Context) {
 }
 
 func (a *AppUI) requestPermDeleteCurrent(c *myui.Context) {
+	if a.saveInFlight.Load() {
+		a.pushToast(a.tr().SaveInProgressToast)
+		return
+	}
 	cur := a.State.Playlist.Current()
 	if cur == "" || a.State.Host == nil {
 		return
@@ -199,14 +252,17 @@ func renderDisplaySafeSRGBPNG(src image.Image, sourcePath string, recipe editor.
 func (a *AppUI) setCurrentAsWallpaper(_ *myui.Context) {
 	cur := a.State.Playlist.Current()
 	ex := a.shellExtras()
-	if cur == "" || ex == nil {
+	if cur == "" || ex == nil || !a.canSetWallpaper() {
 		return
 	}
+	a.commitPendingText()
+	a.commitPendingCropIfActive()
 	tr := a.tr()
 	ext := strings.ToLower(archive.InnerExt(cur))
 	_, asset, _ := a.State.CurrentAsset()
+	animFrame := a.captureCurrentAnimFrame()
 	needsSDRConvert := asset != nil && (asset.IsHDR() || isWideGamutOrCMYKProfile(asset.ColorProfile))
-	nativeWallpaper := !archive.IsVirtualPath(cur) && (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp")
+	nativeWallpaper := !archive.IsVirtualPath(cur) && animFrame == nil && (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp")
 	if nativeWallpaper && !needsSDRConvert && !a.hasUnsavedEdits() {
 		go func() {
 			if err := ex.SetWallpaper(cur); err != nil {
@@ -217,16 +273,20 @@ func (a *AppUI) setCurrentAsWallpaper(_ *myui.Context) {
 		}()
 		return
 	}
-	// Convert WebP/HEIC/AVIF/RAW/EXR/HDR/CMYK/wide-gamut/edited images to an 8-bit sRGB PNG in config dir before applying wallpaper.
+	// Convert WebP/HEIC/AVIF/RAW/EXR/HDR/CMYK/wide-gamut/animated/edited images to an 8-bit sRGB PNG in config dir before applying wallpaper.
 	recipe := a.Recipe
 	rot90 := a.editRotation90
 	anns := a.Annotations.Clone().Items
 	pageIdx := a.currentPageIndex()
 	go func() {
-		src, _, err := decoder.DecodeSourcePage(context.Background(), cur, pageIdx)
-		if err != nil {
-			a.pushToastError(tr.ToastWallpaperFail + err.Error())
-			return
+		src := animFrame
+		var err error
+		if src == nil {
+			src, _, err = decoder.DecodeSourcePage(context.Background(), cur, pageIdx)
+			if err != nil {
+				a.pushToastError(tr.ToastWallpaperFail + err.Error())
+				return
+			}
 		}
 		pngData, err := renderDisplaySafeSRGBPNG(src, cur, recipe, rot90, anns)
 		if err != nil {
@@ -248,17 +308,47 @@ func (a *AppUI) setCurrentAsWallpaper(_ *myui.Context) {
 	}()
 }
 
+var (
+	encryptedPrintTempsMu sync.Mutex
+	encryptedPrintTemps   []string
+)
+
+func trackEncryptedPrintTemp(path string) {
+	if path == "" {
+		return
+	}
+	encryptedPrintTempsMu.Lock()
+	encryptedPrintTemps = append(encryptedPrintTemps, path)
+	encryptedPrintTempsMu.Unlock()
+}
+
+// CleanupEncryptedPrintTemps removes temporary plaintext PNGs created for printing images from
+// encrypted archives so sensitive images never remain in os.TempDir() after exit.
+func CleanupEncryptedPrintTemps() {
+	encryptedPrintTempsMu.Lock()
+	paths := encryptedPrintTemps
+	encryptedPrintTemps = nil
+	encryptedPrintTempsMu.Unlock()
+	for _, p := range paths {
+		_ = os.Remove(p)
+	}
+}
+
 func (a *AppUI) printCurrentImage(_ *myui.Context) {
 	cur := a.State.Playlist.Current()
 	ex := a.shellExtras()
-	if cur == "" || ex == nil {
+	if cur == "" || ex == nil || !a.canPrintImage() {
 		return
 	}
+	a.commitPendingText()
+	a.commitPendingCropIfActive()
 	tr := a.tr()
-	ext := strings.ToLower(filepath.Ext(cur))
+	ext := strings.ToLower(archive.InnerExt(cur))
 	_, asset, _ := a.State.CurrentAsset()
+	animFrame := a.captureCurrentAnimFrame()
+	fromEncryptedArchive := a.State.Playlist.IsArchiveEncrypted()
 	needsSDRConvert := asset != nil && (asset.IsHDR() || isWideGamutOrCMYKProfile(asset.ColorProfile))
-	nativePrint := ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp" || ext == ".tif" || ext == ".tiff"
+	nativePrint := animFrame == nil && (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp" || ext == ".tif" || ext == ".tiff")
 	if nativePrint && !archive.IsVirtualPath(cur) && !needsSDRConvert && !a.hasUnsavedEdits() {
 		go func() {
 			if err := ex.PrintFile(cur); err != nil {
@@ -274,10 +364,14 @@ func (a *AppUI) printCurrentImage(_ *myui.Context) {
 	anns := a.Annotations.Clone().Items
 	pageIdx := a.currentPageIndex()
 	go func() {
-		src, _, err := decoder.DecodeSourcePage(context.Background(), cur, pageIdx)
-		if err != nil {
-			a.pushToastError(tr.ToastPrintFailed + err.Error())
-			return
+		src := animFrame
+		var err error
+		if src == nil {
+			src, _, err = decoder.DecodeSourcePage(context.Background(), cur, pageIdx)
+			if err != nil {
+				a.pushToastError(tr.ToastPrintFailed + err.Error())
+				return
+			}
 		}
 		pngData, err := renderDisplaySafeSRGBPNG(src, cur, recipe, rot90, anns)
 		if err != nil {
@@ -307,6 +401,9 @@ func (a *AppUI) printCurrentImage(_ *myui.Context) {
 			a.pushToastError(tr.ToastPrintFailed + err.Error())
 			return
 		}
+		if fromEncryptedArchive {
+			trackEncryptedPrintTemp(tmpPath)
+		}
 		a.pushToast(tr.ToastPrintStarted)
 	}()
 }
@@ -335,7 +432,7 @@ func PruneOldPrintTemps(maxAge time.Duration) {
 func (a *AppUI) openCurrentWithDialog(c *myui.Context) {
 	cur := a.State.Playlist.Current()
 	ex := a.shellExtras()
-	if cur == "" || ex == nil {
+	if cur == "" || ex == nil || !a.canOpenWith() {
 		return
 	}
 	if archive.IsVirtualPath(cur) {

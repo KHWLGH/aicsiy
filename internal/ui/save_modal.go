@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"aicsiy/internal/app"
@@ -32,6 +33,11 @@ const (
 func (a *AppUI) clearSavePrompt() {
 	a.savePrompt = savePromptNone
 	a.pendingSwitchAction = nil
+}
+
+func (a *AppUI) dismissSavePrompt() {
+	a.clearSavePrompt()
+	a.drainQueuedOpenPaths()
 }
 
 func (a *AppUI) initSaveModalOpts() {
@@ -77,8 +83,6 @@ func (a *AppUI) guardUnsavedBeforeSwitch(next func()) {
 	if next == nil || a.saveInFlight.Load() || a.savePrompt != savePromptNone {
 		return
 	}
-	a.commitPendingText()
-	a.commitPendingCropIfActive()
 	if a.hasUnsavedEdits() {
 		a.pendingSwitchAction = next
 		a.initSaveModalOpts()
@@ -98,8 +102,6 @@ func (a *AppUI) RequestWindowClose(proceed func()) bool {
 		a.pushToast(a.tr().SaveInProgressToast)
 		return false
 	}
-	a.commitPendingText()
-	a.commitPendingCropIfActive()
 	if !a.hasUnsavedEdits() {
 		return true
 	}
@@ -110,7 +112,8 @@ func (a *AppUI) RequestWindowClose(proceed func()) bool {
 }
 
 func (a *AppUI) hasUnsavedEdits() bool {
-	return a.Recipe.IsModified() || a.hasPendingCrop() || a.editRotation90 != 0 || a.hasAnnotations()
+	hasPendingText := a.annotateUI.EditingText && strings.TrimSpace(a.annotateUI.TextDraft) != ""
+	return a.Recipe.IsModified() || a.hasPendingCrop() || a.editRotation90 != 0 || a.hasAnnotations() || hasPendingText
 }
 
 func (a *AppUI) discardCurrentEdits() {
@@ -133,8 +136,9 @@ func (a *AppUI) ToggleQuickEdit() {
 //   - If unmodified, exits cleanly to Inspect with zero friction.
 //   - If modified, opens the Save / Save As / Don't Save confirmation sheet.
 func (a *AppUI) requestFinishEditing() {
-	a.commitPendingText()
-	a.commitPendingCropIfActive()
+	if a.saveInFlight.Load() {
+		return
+	}
 	if !a.hasUnsavedEdits() {
 		a.State.ExitQuickEdit()
 		return
@@ -144,6 +148,9 @@ func (a *AppUI) requestFinishEditing() {
 }
 
 func (a *AppUI) requestSave(c *myui.Context) {
+	if a.saveInFlight.Load() || !a.State.HasImage() {
+		return
+	}
 	if a.isEditingMode() || a.hasUnsavedEdits() {
 		a.openSaveChoiceModal(c)
 		return
@@ -153,9 +160,7 @@ func (a *AppUI) requestSave(c *myui.Context) {
 
 // openSaveChoiceModal opens the unified Save confirmation sheet from the right-sidebar Save button or Ctrl+S.
 func (a *AppUI) openSaveChoiceModal(_ *myui.Context) {
-	a.commitPendingText()
-	a.commitPendingCropIfActive()
-	if !a.State.HasImage() {
+	if a.saveInFlight.Load() || !a.State.HasImage() {
 		return
 	}
 	a.initSaveModalOpts()
@@ -200,7 +205,14 @@ func (job imageExport) encode(destination string, overwrite bool, hdrWarning str
 		return strings.EqualFold(ext, ".jpg") || strings.EqualFold(ext, ".jpeg")
 	}
 	if !job.options.StripEXIF && job.frame == nil && job.page == 0 && isJPEG(job.source) && isJPEG(destination) && job.recipe.CanLosslessRotateFlip(job.rotation90, len(job.annotations.Items)) {
-		if raw, err := os.ReadFile(job.source); err == nil {
+		var raw []byte
+		var readErr error
+		if archive.IsVirtualPath(job.source) {
+			raw, readErr = archive.ReadEntry(context.Background(), job.source, 256<<20)
+		} else {
+			raw, readErr = os.ReadFile(job.source)
+		}
+		if readErr == nil {
 			if rotated, ok := editor.TryLosslessJPEGRotate(raw, job.rotation90, job.recipe.FlipH, job.recipe.FlipV); ok {
 				return rotated, true, nil
 			}
@@ -262,6 +274,7 @@ func (a *AppUI) startSave(overwrite bool) {
 	write := func(destination string) {
 		if destination == "" {
 			a.saveInFlight.Store(false)
+			a.drainQueuedOpenPaths()
 			return
 		}
 		a.saveWG.Add(1)
@@ -311,6 +324,7 @@ func (a *AppUI) startSave(overwrite bool) {
 					}
 				}
 				if !platform.EqualPath(state.Playlist.Current(), source) || a.hasPendingCrop() || !a.snapshotsEqual(job.editSnapshot, a.currentEditSnapshot()) {
+					a.drainQueuedOpenPaths()
 					return
 				}
 				if a.isEditingMode() || a.hasUnsavedEdits() {
@@ -319,12 +333,26 @@ func (a *AppUI) startSave(overwrite bool) {
 				}
 				if next != nil {
 					next()
+				} else {
+					a.drainQueuedOpenPaths()
 				}
 			}
+			var finishOnce sync.Once
+			runFinish := func() {
+				finishOnce.Do(func() {
+					a.saveFinishMu.Lock()
+					a.pendingSaveFinish = nil
+					a.saveFinishMu.Unlock()
+					finish()
+				})
+			}
+			a.saveFinishMu.Lock()
+			a.pendingSaveFinish = runFinish
+			a.saveFinishMu.Unlock()
 			if host != nil {
-				host.Update(finish)
+				host.Update(runFinish)
 			} else {
-				finish()
+				runFinish()
 			}
 		}()
 	}
@@ -344,10 +372,37 @@ func (a *AppUI) suggestCopyPath(path string) string {
 	return a.suggestCopyPathWithPref(path, a.State.Settings.ExportFormat)
 }
 
+func sanitizeExportFileName(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range name {
+		switch {
+		case r < 0x20 || strings.ContainsRune(`<>:"/\|?*`, r):
+			b.WriteByte('_')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	clean := strings.TrimRight(strings.TrimSpace(b.String()), ". ")
+	if clean == "" {
+		return "image.png"
+	}
+	ext := filepath.Ext(clean)
+	stem := strings.TrimSuffix(clean, ext)
+	upper := strings.ToUpper(strings.TrimRight(stem, ". "))
+	switch upper {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		clean = "_" + clean
+	}
+	return clean
+}
+
 func (a *AppUI) suggestCopyPathWithPref(path, format string) string {
 	basePath := path
 	if arc, _, ok := archive.SplitVirtualPath(path); ok {
-		basePath = filepath.Join(filepath.Dir(arc), archive.DisplayName(path))
+		basePath = filepath.Join(filepath.Dir(arc), sanitizeExportFileName(archive.DisplayName(path)))
 	}
 	if (format == "" || format == "auto") && a.needsHDRCopy(archive.InnerExt(path)) {
 		format = ".png"
@@ -356,13 +411,22 @@ func (a *AppUI) suggestCopyPathWithPref(path, format string) string {
 }
 
 func (a *AppUI) discardAndFinish(c *myui.Context) {
+	if a.saveInFlight.Load() {
+		return
+	}
 	next := a.pendingSwitchAction
 	a.clearSavePrompt()
 	a.discardCurrentEdits()
 	a.State.ExitQuickEdit()
-	c.Toast(a.tr().ToastDiscardedEdits)
+	if c != nil {
+		c.Toast(a.tr().ToastDiscardedEdits)
+	} else {
+		a.pushToast(a.tr().ToastDiscardedEdits)
+	}
 	if next != nil {
 		next()
+	} else {
+		a.drainQueuedOpenPaths()
 	}
 }
 
@@ -409,10 +473,11 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 			a.styleAcrylicSheet(panel, saveSheetRadius)
 
 			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
-				a.clearSavePrompt()
+				a.dismissSavePrompt()
 				return
 			}
-			if canOverwrite && a.matchOverlayShortcut(backdrop, app.ShortcutSaveOverwrite) {
+			allowOverwriteBtn := canOverwrite && (dirty || a.saveStripEXIF)
+			if allowOverwriteBtn && a.matchOverlayShortcut(backdrop, app.ShortcutSaveOverwrite) {
 				a.saveOverwriteAndFinish(c)
 				return
 			}
@@ -467,20 +532,22 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 					AlignItems(myui.Center).
 					Background(myui.RGBA(0, 0, 0, 0.20)).
 					Children(func() {
-						if studioDialogBtn(c, "save-opt-discard", tr.DontSaveBtn, "", dialogBtnDanger).Clicked() {
-							a.discardAndFinish(c)
-							return
+						if dirty || a.savePrompt != savePromptSidebar {
+							if studioDialogBtn(c, "save-opt-discard", tr.DontSaveBtn, "", dialogBtnDanger).Clicked() {
+								a.discardAndFinish(c)
+								return
+							}
 						}
 
 						myui.Spacer(c)
 
 						// Right: Cancel · Overwrite (if supported) · Primary Save As...
 						if studioDialogBtn(c, "save-opt-cancel", tr.CancelBtn, "Esc", dialogBtnGhost).Clicked() {
-							a.clearSavePrompt()
+							a.dismissSavePrompt()
 							return
 						}
 						if dirty || a.savePrompt == savePromptSidebar {
-							if canOverwrite {
+							if allowOverwriteBtn {
 								if studioDialogBtn(c, "save-opt-overwrite", tr.SaveToCurrentBtn, a.scLabel(app.ShortcutSaveOverwrite), dialogBtnSecondary).Clicked() {
 									a.saveOverwriteAndFinish(c)
 									return

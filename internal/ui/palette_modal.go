@@ -442,11 +442,6 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			run: a.saveAsCopyAndFinish,
 		},
 		{
-			id: "cmd-rename", title: tr.MenuRenameFile, shortcut: a.scLabel(app.ShortcutRenameFile),
-			keywords: "rename file f2 重命名 改名", needsImage: true,
-			run: func(_ *myui.Context) { a.openRenameModal() },
-		},
-		{
 			id: "cmd-refresh", title: tr.MenuRefreshFolder, shortcut: a.scLabel(app.ShortcutRefresh),
 			keywords: "refresh reload folder rescan 刷新 重新加载", needsImage: true,
 			run: a.refreshFolderAndCurrent,
@@ -477,11 +472,16 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			},
 		},
 		{
-			id: "cmd-reveal", title: tr.CmdShowInFolder,
-			keywords: "show reveal folder explorer finder 文件夹 显示 定位", needsImage: true,
+			id: "cmd-reveal", title: func() string {
+				if st.Playlist.IsArchive() {
+					return tr.MenuShowArchiveInFolder
+				}
+				return tr.CmdShowInFolder
+			}(),
+			keywords: "show reveal folder explorer finder archive 文件夹 显示 定位 压缩包", needsImage: true,
 			run: func(_ *myui.Context) {
 				if p := st.Playlist.Current(); p != "" && st.Host != nil {
-					st.Host.ShowInFolder(p)
+					st.Host.ShowInFolder(archive.ContainerPath(p))
 				}
 			},
 		},
@@ -489,16 +489,6 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			id: "cmd-closeimg", title: tr.CmdCloseImage,
 			keywords: "close image welcome home 关闭 图片 主页", needsImage: true,
 			run: func(_ *myui.Context) { a.guardUnsavedBeforeSwitch(func() { st.CloseImage() }) },
-		},
-		{
-			id: "cmd-trash", title: tr.CmdTrashFile, shortcut: a.scLabel(app.ShortcutTrashFile),
-			keywords: "trash delete recycle remove 删除 回收站", needsImage: true,
-			run: a.requestTrashCurrent,
-		},
-		{
-			id: "cmd-perm-delete", title: tr.MenuPermDelete, shortcut: a.scLabel(app.ShortcutPermDelete),
-			keywords: "permanent delete remove disk shift 永久 删除", needsImage: true,
-			run: a.requestPermDeleteCurrent,
 		},
 		{
 			id: "cmd-lang", title: tr.CmdSwitchLang, subtitle: st.Lang.DisplayName(),
@@ -510,26 +500,46 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 	}
 
-	if a.shellExtras() != nil {
+	if !st.Playlist.IsArchive() {
 		allCmds = append(allCmds,
 			paletteEntry{
-				id: "cmd-wallpaper", title: tr.MenuSetWallpaper,
-				keywords: "wallpaper desktop background 设为 壁纸 桌面", needsImage: true,
-				run: a.setCurrentAsWallpaper,
+				id: "cmd-rename", title: tr.MenuRenameFile, shortcut: a.scLabel(app.ShortcutRenameFile),
+				keywords: "rename file f2 重命名 改名", needsImage: true,
+				run: func(_ *myui.Context) { a.openRenameModal() },
 			},
 			paletteEntry{
-				id: "cmd-print", title: tr.MenuPrintImage, shortcut: a.scLabel(app.ShortcutPrint),
-				keywords: "print photo 打印", needsImage: true,
-				run: a.printCurrentImage,
+				id: "cmd-trash", title: tr.CmdTrashFile, shortcut: a.scLabel(app.ShortcutTrashFile),
+				keywords: "trash delete recycle remove 删除 回收站", needsImage: true,
+				run: a.requestTrashCurrent,
+			},
+			paletteEntry{
+				id: "cmd-perm-delete", title: tr.MenuPermDelete, shortcut: a.scLabel(app.ShortcutPermDelete),
+				keywords: "permanent delete remove disk shift 永久 删除", needsImage: true,
+				run: a.requestPermDeleteCurrent,
 			},
 		)
-		if !st.Playlist.IsArchive() {
-			allCmds = append(allCmds, paletteEntry{
-				id: "cmd-openwith", title: tr.MenuOpenWith,
-				keywords: "open with external editor 打开方式", needsImage: true,
-				run: a.openCurrentWithDialog,
-			})
-		}
+	}
+
+	if a.canSetWallpaper() {
+		allCmds = append(allCmds, paletteEntry{
+			id: "cmd-wallpaper", title: tr.MenuSetWallpaper,
+			keywords: "wallpaper desktop background 设为 壁纸 桌面", needsImage: true,
+			run: a.setCurrentAsWallpaper,
+		})
+	}
+	if a.canPrintImage() {
+		allCmds = append(allCmds, paletteEntry{
+			id: "cmd-print", title: tr.MenuPrintImage, shortcut: a.scLabel(app.ShortcutPrint),
+			keywords: "print photo 打印", needsImage: true,
+			run: a.printCurrentImage,
+		})
+	}
+	if a.canOpenWith() && !st.Playlist.IsArchive() {
+		allCmds = append(allCmds, paletteEntry{
+			id: "cmd-openwith", title: tr.MenuOpenWith,
+			keywords: "open with external editor 打开方式", needsImage: true,
+			run: a.openCurrentWithDialog,
+		})
 	}
 
 	if a.isEditingMode() {

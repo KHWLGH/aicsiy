@@ -458,17 +458,21 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 								c.Toast(tr.ToastCopiedPath)
 							}
 
+							revealTip := tr.MenuShowInFolder
+							if st.Playlist.IsArchive() {
+								revealTip = tr.MenuShowArchiveInFolder
+							}
 							revealBtn := myui.Box(c.Key("meta-reveal")).
 								Size(33, 29).Center().
 								Cursor(myui.CursorPointer).
-								Tooltip(tr.MenuShowInFolder).
-								Label(tr.MenuShowInFolder)
+								Tooltip(revealTip).
+								Label(revealTip)
 							a.styleInspectorActionBtn(revealBtn, 7, revealBtn.Hovered())
 							revealBtn.Children(func() {
 								myui.Icon(c, IconFolder).Size(13.5, 13.5).TextColor(ColorTextPrimary)
 							})
 							if revealBtn.Clicked() && st.Host != nil && curPath != "" {
-								st.Host.ShowInFolder(curPath)
+								st.Host.ShowInFolder(physicalPath)
 							}
 						})
 					})

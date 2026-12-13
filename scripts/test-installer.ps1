@@ -1,6 +1,23 @@
 param([string]$IsccPath = $env:ISCC_PATH)
 
 $ErrorActionPreference = 'Stop'
+if (!$IsccPath) {
+    $candidates = @(
+        "$env:ProgramFiles\Inno Setup 7\ISCC.exe"
+        "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe"
+        "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe"
+        (Get-Command ISCC.exe -CommandType Application -All -ErrorAction SilentlyContinue).Source
+    )
+    foreach ($candidate in $candidates) {
+        if (!$candidate -or !(Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+        $v = & $candidate --version 2>$null
+        if ($LASTEXITCODE -eq 0 -and $v -match '^7\.') {
+            $IsccPath = $candidate
+            break
+        }
+    }
+}
+if (!$IsccPath) { throw 'Inno Setup 7 not found. Set -IsccPath or ISCC_PATH.' }
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $repoRoot 'build'
 $binary = Join-Path $build 'aicsiy.exe'

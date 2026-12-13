@@ -10,7 +10,7 @@
 
 | Launch Option | How to Use |
 | :--- | :--- |
-| **Portable Mode** | Extract `aicsiy-v*-windows-amd64-portable.zip` and keep `portable.txt` next to `aicsiy.exe`. Stores `settings.json`, DXBC shader cache, and `logs/` locally with zero `%APPDATA%` writes. |
+| **Portable Mode** | Extract `aicsiy-v*-windows-amd64-portable.zip` and keep `portable.txt` next to `aicsiy.exe`. Stores `settings.json`, `ShaderCache/` DXBC shader cache, and `logs/` locally with zero `%APPDATA%` / `%LOCALAPPDATA%` writes. |
 | **Installer** | Run `aicsiy-v*-windows-amd64-setup.exe` for one or all users. You can add aicsiy to **Open With** and **Default Apps**. To make it your default viewer, select it in Windows **Default Apps**. |
 | **Command Line** | `aicsiy.exe "D:\Photos\IMG_001.CR3"` loads the selected photo while scanning its folder in the background. You can also pass a folder or multiple photo paths. |
 
@@ -22,9 +22,9 @@ Archive contents load in the background. Press `Esc` to cancel. If loading fails
 
 ![Browsing four photos inside a CBZ file](screenshots/en/archive.webp)
 
-- The built-in ZIP and CBZ reader handles unencrypted Store and Deflate entries.
-- 7z/CB7, RAR/CBR, encrypted archives and other ZIP compression methods require the 7-Zip or NanaZip command-line tool. RAR support depends on the tool version. Check detection under **Settings → General → Archive Browsing**.
-- The same panel lets you limit temporary disk space for solid archives to 128, 256 (default), 512 or 1024 MiB. Encrypted solid archives use AES-256-GCM for temporary cache files. Switching or closing archives clears this cache.
+- Built-in zero-dependency readers handle unencrypted Store/Deflate ZIP/CBZ and TAR / TAR.GZ (`.tgz`) / TAR.BZ2 (`.tbz2`); nested folders sort in natural chapter order.
+- 7z/CB7, RAR/CBR, TAR.XZ (`.txz`) / TAR.ZST (`.tzst`), encrypted archives, and other ZIP compression methods require the 7-Zip or NanaZip command-line tool (RAR / Zstd support depends on the tool version). Check detection under **Settings → General → Archive Browsing**.
+- The same panel lets you limit temporary disk space for solid archives to 128, 256 (default), 512, or 1024 MiB. Encrypted solid archives use AES-256-GCM for temporary cache files (cleared on switch/close), and temporary print PNGs from encrypted archives are removed on exit. *(Note: external 7-Zip / NanaZip CLI decryption passes the password via child process arguments, an inherent limitation of the 7z CLI.)*
 
 ## Workspace and Editing
 
@@ -131,7 +131,7 @@ Morphs in place (`E`) into a unified **Adjust**, **Crop (`C`)**, and **Annotate 
 
 | Pane | Configurable Options |
 | :--- | :--- |
-| **General** | Language (`System Auto`, `简体中文`, `English`), Opening Images (`Ask`, `Replace`, `New Window`), `Always On Top`, `Confirm Before Delete`, `Windows Open With` (`HKCU`), **Default Apps** |
+| **General** | Language (`System Auto`, `简体中文`, `English`), Opening Images (`Ask`, `Replace`, `New Window`), `Always On Top`, `Confirm Before Delete`, **Archive Browsing** (7-Zip/NanaZip engine status & solid spill quota), `Windows Open With` (`HKCU`/`HKLM` detection), **Default Apps** |
 | **Appearance** | Canvas (`System Mica`, `Ambient Glow`, `Studio Matte`), **Accent Color** (`Follow System` / `Custom` swatches & Hex), **Acrylic Material** (`Acrylic Opacity 0%–100%`), `Transparency Grid` (`Dark` / `Light`), `Reduce Transparency`, `Increase Contrast` |
 | **Viewing** | `Open Mode`, `Auto-Hide Toolbar When Idle`, `Bottom Filmstrip`, `Zoom Minimap`, `Initial Zoom`, `Don't Upscale Small Images`, `Lock Zoom Across Images`, `Pixelated Crisp Zoom`, `ICC Color Management`, `Scroll Wheel`, `Loop Folder Navigation`, `Slideshow Interval` (`2s–30s`) |
 | **Export** | `Default Format` (`Auto`, `PNG`, `JPEG`, `WebP`, `AVIF`, `JXL`, `HEIC`), `Lossy Quality` (`60%–100%`; WebP uses lossless VP8L), `Keep EXIF Metadata` |
@@ -257,7 +257,7 @@ All **52 shortcuts** can be searched, rebound, unbound, or individually reset in
 | **Two-Finger Horizontal Swipe** | Next / previous image navigation |
 | **Left / Middle / Right Drag** | Smooth pan when zoomed (`Space + Drag` inside Annotate) |
 | **Double-Click Canvas** | Toggle cursor-centered `Fit Stage ↔ Actual 1:1` |
-| **Drag Header / Stage Edge** | Native **OLE Drag-Out** with thumbnail preview into Explorer or other apps (Windows) |
+| **Drag Header Filename** | Native **OLE Drag-Out** with thumbnail preview into Explorer or other apps (Windows) |
 | **`Home` / `End`** | Jump to first / last image in folder |
 | **`[` / `]`** (Annotate) | Shrink / enlarge Brush, Highlighter, Mosaic Brush, or Eraser |
 | **`Shift` + Draw** (Annotate) | Snap Line to `45°` increments; constrain Square or Circle |

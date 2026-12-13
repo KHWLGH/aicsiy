@@ -103,6 +103,7 @@ type AppUI struct {
 	savePrompt          savePromptMode
 	pendingSwitchAction func()
 	pendingOpenPaths    []string
+	queuedOpenPaths     []string
 	openChoiceRemember  bool
 
 	// Daily-driver modals, Gallery Grid, Slideshow & Output Resize UI state
@@ -139,6 +140,10 @@ type AppUI struct {
 	saveStripEXIF     bool
 	saveInFlight      atomic.Bool
 	saveWG            sync.WaitGroup
+	saveFinishMu      sync.Mutex
+	pendingSaveFinish func()
+	lastWasEncArchive bool
+	archiveEngineBusy atomic.Bool
 	resizeWDraft      string
 	resizeHDraft      string
 	resizeWFocused    bool
@@ -222,7 +227,9 @@ func NewAppUI(state *app.State) *AppUI {
 	}
 	a.metaStore = cache.NewMetaStore(notify)
 	a.thumbStore = cache.NewThumbStore(320, notify)
-	a.thumbStore.SkipBackground = platform.IsCloudPlaceholder
+	a.thumbStore.SkipBackground = func(p string) bool {
+		return !archive.IsVirtualPath(p) && platform.IsCloudPlaceholder(p)
+	}
 
 	a.drawImageHook = func(p *myui.Painter, dst myui.Rect, asset *decoder.Asset) {
 		rec := a.Recipe
@@ -391,8 +398,16 @@ func NewAppUI(state *app.State) *AppUI {
 		if a.grader != nil && (path == "" || state.Mode != app.ModeQuickEdit) {
 			a.grader.ShowClip = false
 		}
-		if path == "" {
+		if a.archivePwdOpen {
+			if path == "" || !platform.EqualPath(archive.ContainerPath(path), a.archivePwdPath) {
+				a.closeArchivePasswordModal()
+			}
+		}
+		wasEncArc := a.lastWasEncArchive
+		a.lastWasEncArchive = state.Playlist.IsArchiveEncrypted()
+		if path == "" || (wasEncArc && !a.lastWasEncArchive) {
 			a.thumbStore.Clear()
+			a.metaStore.Clear()
 			clear(a.thumbAlphaCache)
 		}
 		a.wasCropActive = state.Mode == app.ModeQuickEdit && state.CropActive
@@ -433,6 +448,11 @@ func (a *AppUI) dismissTransientPopovers() {
 	a.ctxMenuOpen = false
 	a.annotateUI.FontPickerOpen = false
 	a.annotateUI.FontSearchQuery = ""
+}
+
+// ToggleSettings opens or closes Settings using the same mutual-exclusion path as Ctrl+,.
+func (a *AppUI) ToggleSettings() {
+	a.setSettingsOpen(!a.State.SettingsOpen)
 }
 
 // setSettingsOpen opens or closes Settings while enforcing mutual exclusion with other overlays.
@@ -1003,8 +1023,7 @@ func (a *AppUI) View(c *myui.Context) {
 		}
 		if a.savePrompt != savePromptNone {
 			a.buildSaveConfirmModal(c)
-		}
-		if len(a.pendingOpenPaths) > 0 {
+		} else if len(a.pendingOpenPaths) > 0 {
 			a.buildOpenChoiceModal(c)
 		}
 		if a.saveInFlight.Load() {
@@ -1179,7 +1198,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.copyCurrentFileToClipboard(c)
 			return
 		}
-		if a.matchShortcut(c, app.ShortcutPrint, false) {
+		if a.canPrintImage() && a.matchShortcut(c, app.ShortcutPrint, false) {
 			a.printCurrentImage(c)
 			return
 		}
@@ -1224,7 +1243,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.pendingOpenPaths = nil
 			a.openChoiceRemember = false
 		case a.savePrompt != savePromptNone:
-			a.clearSavePrompt()
+			a.dismissSavePrompt()
 		case a.zoom.closeAll():
 			// Closed Fine-Zoom Popover cleanly without unwinding editing mode
 		case a.historyPopoverOpen:
@@ -1651,12 +1670,49 @@ func (a *AppUI) replaceCurrentWithTargets(paths []string) {
 	a.guardUnsavedBeforeSwitch(func() { a.openTargetsInCurrentWindow(paths) })
 }
 
+func appendUniquePaths(dst, src []string) []string {
+	for _, p := range src {
+		if p == "" {
+			continue
+		}
+		dup := false
+		for _, ex := range dst {
+			if platform.EqualPath(ex, p) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			dst = append(dst, p)
+		}
+	}
+	return dst
+}
+
+func (a *AppUI) drainQueuedOpenPaths() {
+	if len(a.queuedOpenPaths) == 0 || a.savePrompt != savePromptNone || a.saveInFlight.Load() {
+		return
+	}
+	queued := a.queuedOpenPaths
+	a.queuedOpenPaths = nil
+	a.requestOpenTargets(queued)
+}
+
 func (a *AppUI) requestOpenTargets(paths []string) {
 	if len(paths) == 0 {
 		return
 	}
-	if a.saveInFlight.Load() && a.State.Settings.OpenTarget != app.OpenInNewWindow {
+	if a.State.Settings.OpenTarget == app.OpenInNewWindow && a.State.HasImage() {
+		a.openNewWindow(nil, paths...)
+		return
+	}
+	if a.saveInFlight.Load() {
+		a.queuedOpenPaths = appendUniquePaths(a.queuedOpenPaths, paths)
 		a.pushToast(a.tr().SaveInProgressToast)
+		return
+	}
+	if a.savePrompt != savePromptNone {
+		a.queuedOpenPaths = appendUniquePaths(a.queuedOpenPaths, paths)
 		return
 	}
 	if !a.State.HasImage() {
@@ -1673,21 +1729,7 @@ func (a *AppUI) requestOpenTargets(paths []string) {
 		if len(a.pendingOpenPaths) == 0 {
 			a.openChoiceRemember = false
 		}
-		for _, p := range paths {
-			if p == "" {
-				continue
-			}
-			dup := false
-			for _, ex := range a.pendingOpenPaths {
-				if platform.EqualPath(ex, p) {
-					dup = true
-					break
-				}
-			}
-			if !dup {
-				a.pendingOpenPaths = append(a.pendingOpenPaths, p)
-			}
-		}
+		a.pendingOpenPaths = appendUniquePaths(a.pendingOpenPaths, paths)
 	}
 }
 
@@ -2031,7 +2073,20 @@ func (a *AppUI) WaitForPendingSaves(timeout time.Duration) bool {
 	}
 }
 
+// FlushCompletedSaves runs any finished background save's UI completion callback
+// synchronously on the calling UI thread (safe to call from OnBeforeQuit after WaitForPendingSaves).
+func (a *AppUI) FlushCompletedSaves() {
+	a.saveFinishMu.Lock()
+	fn := a.pendingSaveFinish
+	a.pendingSaveFinish = nil
+	a.saveFinishMu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
 func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
+	a.commitPendingText()
 	a.commitPendingCropIfActive()
 	curPath := a.State.Playlist.Current()
 	if curPath == "" || a.State.Host == nil {
@@ -2044,7 +2099,11 @@ func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
 	animFrame := a.captureCurrentAnimFrame()
 	pageIdx := a.currentPageIndex()
 
-	c.Toast(tr.ToastCopyingImg)
+	if c != nil {
+		c.Toast(tr.ToastCopyingImg)
+	} else {
+		a.pushToast(tr.ToastCopyingImg)
+	}
 	go func() {
 		var src image.Image
 		var err error

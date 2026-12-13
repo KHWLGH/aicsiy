@@ -52,24 +52,26 @@
 
 ## Why aicsiy
 
-The Windows x64 executable is about **16.72 MiB**. Windows, macOS and Linux releases build for amd64 and arm64 with `CGO_ENABLED=0` and a **30 MiB** limit per executable. [Benchmark and visual results](docs/PERFORMANCE.zh-CN.md)
+The Windows x64 executable is about **16.85 MiB**. Windows, macOS and Linux releases build for amd64 and arm64 with `CGO_ENABLED=0` and a **30 MiB** limit per executable. [Benchmark and visual results](docs/PERFORMANCE.zh-CN.md)
 
 - **Zero-Occlusion Studio Darkroom**: Native Windows 11 `System Mica` / macOS Vibrancy, Oklab `Ambient Glow`, true GPU **Fluent 2 Acrylic** overlays, System/Custom accent colors, chromeless empty canvas, idle auto-hide (`2.2s`), and edge-to-edge **Pure Canvas (`Tab`)**.
 - **37 viewing and 11 export formats** include camera RAW, AVIF/HEIC/JXL, EXR, PSD, tiled SVG, animated WebP/GIF/APNG, lossless `VP8L` WebP and 16-bit HDR PNG. [Formats & HDR reference](docs/GUIDE.md#formats-raw-and-hdr)
-- **Browse archives** directly in ZIP and CBZ files. Install 7-Zip or NanaZip for 7z, RAR and encrypted archives. Save edits to a separate file. [Archive browsing](docs/GUIDE.md#archive-browsing)
+- **Browse archives** directly in ZIP/CBZ and TAR / TAR.GZ / TAR.BZ2 files. Install 7-Zip or NanaZip for 7z, RAR, TAR.XZ/ZST, and encrypted archives. Save edits to a separate file. [Archive browsing](docs/GUIDE.md#archive-browsing)
 - **Native FP16 HDR & Color Accuracy**: Direct3D 11 FP16 scRGB output for OpenEXR, PQ/HLG, and Gain-Map AVIF alongside live per-monitor ICC profile management.
 - **120Hz Quick Edit, Crop & Annotate**: Same-window GPU grading, tone curves, 6-band HSL, cylindrical rotary straighten tick wheel, 3D keystone, 11 markup tools, and atomic overwrite guards.
 - **Everyday Desktop Ergonomics**: Explorer-exact Pinyin sorting, native OLE drag-out, OneDrive placeholder safety, full-window 6-pane Settings & Light Table Gallery, and **52 customizable shortcuts** in the [Shortcuts Reference](docs/GUIDE.md#keyboard-and-mouse-shortcuts).
 
 ## Download
 
-Get the latest Windows 10/11 x64 builds from **[GitHub Releases](https://github.com/KHWLGH/aicsiy/releases/latest)** *([build macOS and Linux binaries](docs/DEVELOPMENT.md#prerequisites--builds))*.
+Get the latest builds from **[GitHub Releases](https://github.com/KHWLGH/aicsiy/releases/latest)** (Tier-1 Windows 10/11 x64 plus Windows arm64 and experimental Linux/macOS archives; *[build from source](docs/DEVELOPMENT.md#prerequisites--builds)*).
 
 | Package | Artifact | Notes |
 | :--- | :--- | :--- |
-| **Portable ZIP** *(Recommended)* | `aicsiy-v*-windows-amd64-portable.zip` | Includes `portable.txt` beside `aicsiy.exe` so settings, shader cache, and logs stay local with zero `%APPDATA%` writes. |
-| **Windows Installer** | `aicsiy-v*-windows-amd64-setup.exe` | The Inno Setup 7 wizard follows the system theme. Install for one or all users and choose whether to show aicsiy in **Open With** and **Default Apps**. |
-| **SHA-256 Checksums** | `SHA256SUMS.txt` | Verification hashes for all release packages. |
+| **Windows x64 Portable ZIP** *(Recommended)* | `aicsiy-v*-windows-amd64-portable.zip` | Includes `portable.txt` beside `aicsiy.exe` so `settings.json`, `ShaderCache/`, and `logs/` stay local with zero `%APPDATA%` / `%LOCALAPPDATA%` writes. |
+| **Windows x64 Installer** | `aicsiy-v*-windows-amd64-setup.exe` | The Inno Setup 7 wizard follows the system theme. Install for one or all users and choose whether to show aicsiy in **Open With** and **Default Apps**. |
+| **Windows arm64 Portable ZIP** | `aicsiy-v*-windows-arm64-portable.zip` | Portable build for Windows on ARM with `portable.txt` and license notices. |
+| **Linux / macOS Archives** *(Experimental)* | `aicsiy-{linux,darwin}-{amd64,arm64}.tar.gz` | Pure-Go binaries with license notices (macOS binary is unsigned/unnotarized). |
+| **SHA-256 Checksums** | `SHA256SUMS.txt` | Verification hashes for all release packages (verify SHA-256 if unsigned Windows builds trigger SmartScreen). |
 
 ## Documentation
 

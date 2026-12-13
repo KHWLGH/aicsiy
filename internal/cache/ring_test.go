@@ -519,3 +519,30 @@ func TestMetaStorePrioritizesLatestActivePath(t *testing.T) {
 		t.Fatalf("revisited superseded path %q failed to compute: %+v", revisitPath, got)
 	}
 }
+
+func TestRenameReadyReplacesStaleEntry(t *testing.T) {
+	rc := NewRingCache(2, 1, func(_ context.Context, path string) (*decoder.Asset, error) {
+		if path == "old.png" {
+			return &decoder.Asset{Path: path, Width: 100, Height: 60}, nil
+		}
+		return nil, context.DeadlineExceeded
+	}, nil)
+	rc.SyncWindow([]string{"old.png", "target.png"})
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		st1, _, _ := rc.Get("old.png")
+		st2, _, _ := rc.Get("target.png")
+		if st1 == StateReady && st2 == StateError {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	rc.RenameReady("old.png", "target.png")
+	st, ast, err := rc.Get("target.png")
+	if st != StateReady || ast == nil || ast.Width != 100 || err != nil {
+		t.Fatalf("RenameReady failed to replace stale/error target entry: st=%v ast=%v err=%v", st, ast, err)
+	}
+	if stOld, _, _ := rc.Get("old.png"); stOld != StateEmpty {
+		t.Fatalf("expected old.png removed after RenameReady, got %v", stOld)
+	}
+}

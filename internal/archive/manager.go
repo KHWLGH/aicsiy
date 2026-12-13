@@ -11,11 +11,17 @@ import (
 
 const maxRecentPasswords = 3
 
+type passwordBackend interface {
+	Password() string
+	ReadEntryWithPassword(ctx context.Context, innerPath, password string, maxBytes int64) ([]byte, error)
+}
+
 // Session represents an open read-only archive browsing session.
 type Session struct {
 	ArchivePath string
 	Backend     Backend
 
+	probeMu     sync.Mutex
 	mu          sync.RWMutex
 	entryByPath map[string]Entry
 }
@@ -57,6 +63,17 @@ func (s *Session) Kind() string {
 	return s.Backend.Kind()
 }
 
+// Password returns the active in-memory password for this session, if any.
+func (s *Session) Password() string {
+	if s == nil || s.Backend == nil {
+		return ""
+	}
+	if pb, ok := s.Backend.(passwordBackend); ok {
+		return pb.Password()
+	}
+	return ""
+}
+
 // SetPassword updates the in-memory password for this session (never persisted).
 func (s *Session) SetPassword(password string) {
 	if s == nil || s.Backend == nil {
@@ -69,6 +86,16 @@ func (s *Session) SetPassword(password string) {
 func (s *Session) ReadEntry(ctx context.Context, innerPath string, maxBytes int64) ([]byte, error) {
 	if s == nil || s.Backend == nil {
 		return nil, ErrEntryNotFound
+	}
+	return s.Backend.ReadEntry(ctx, innerPath, maxBytes)
+}
+
+func (s *Session) readEntryWithPassword(ctx context.Context, innerPath, password string, maxBytes int64) ([]byte, error) {
+	if s == nil || s.Backend == nil {
+		return nil, ErrEntryNotFound
+	}
+	if pb, ok := s.Backend.(passwordBackend); ok {
+		return pb.ReadEntryWithPassword(ctx, innerPath, password, maxBytes)
 	}
 	return s.Backend.ReadEntry(ctx, innerPath, maxBytes)
 }
@@ -203,6 +230,17 @@ func (m *Manager) Prepare(ctx context.Context, archivePath, password string, fil
 		}
 	}
 
+	// 1b. Native & two-stage tar path (.tar, .tar.gz/.tgz, .tar.bz2/.tbz2, .tar.xz/.txz, .tar.zst/.tzst).
+	if backend == nil {
+		if comp, isTar := TarCompression(abs); isTar {
+			b, terr := openTarBackend(ctx, abs, comp, customCLI, quota, filter)
+			if terr != nil {
+				return nil, terr
+			}
+			backend = b
+		}
+	}
+
 	// 2. External 7-Zip / NanaZip CLI backend.
 	if backend == nil {
 		cli, ok := DetectCLI(customCLI)
@@ -278,19 +316,26 @@ func (m *Manager) ActiveSession(pathOrVirtual string) *Session {
 	return sess
 }
 
-// UpdatePassword updates the password of an already-open content-encrypted session and records it in memory.
+// ActivePassword returns the active in-memory password for an open archive session, if any.
+func (m *Manager) ActivePassword(pathOrVirtual string) string {
+	if sess := m.ActiveSession(pathOrVirtual); sess != nil {
+		return sess.Password()
+	}
+	return ""
+}
+
+// UpdatePassword updates the password of an already-open content-encrypted session.
+// Recent-password recording is deferred until an entry is successfully decrypted so typos
+// never evict valid passwords from the in-memory recent pool.
 func (m *Manager) UpdatePassword(archivePath, password string) {
 	if sess := m.ActiveSession(archivePath); sess != nil {
 		sess.SetPassword(password)
-		if password != "" {
-			m.recordRecentPassword(password)
-		}
 	}
 }
 
 // ReadEntry reads a virtual path ("archive.7z|dir/01.jpg") using its active session.
 // If the entry is content-encrypted and no password was set yet, it silently attempts
-// recent in-memory passwords before returning ErrPasswordRequired.
+// recent in-memory passwords without mutating shared session state until one succeeds.
 func (m *Manager) ReadEntry(ctx context.Context, virtualPath string, maxBytes int64) ([]byte, error) {
 	arc, inner, ok := SplitVirtualPath(virtualPath)
 	if !ok {
@@ -301,14 +346,37 @@ func (m *Manager) ReadEntry(ctx context.Context, virtualPath string, maxBytes in
 		return nil, ErrEntryNotFound
 	}
 	data, err := sess.ReadEntry(ctx, inner, maxBytes)
-	if err != nil && errors.Is(err, ErrPasswordRequired) {
-		for _, cand := range m.snapshotRecentPasswords() {
-			sess.SetPassword(cand)
+	if err == nil {
+		if pwd := sess.Password(); pwd != "" {
+			m.recordRecentPassword(pwd)
+		}
+		return data, nil
+	}
+	if errors.Is(err, ErrPasswordRequired) {
+		sess.probeMu.Lock()
+		defer sess.probeMu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// Another goroutine or user input may have unlocked the session while we waited.
+		if pwd := sess.Password(); pwd != "" {
 			if d2, err2 := sess.ReadEntry(ctx, inner, maxBytes); err2 == nil {
+				m.recordRecentPassword(pwd)
+				return d2, nil
+			} else {
+				return nil, err2
+			}
+		}
+		for _, cand := range m.snapshotRecentPasswords() {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if d2, err2 := sess.readEntryWithPassword(ctx, inner, cand, maxBytes); err2 == nil {
+				sess.SetPassword(cand)
+				m.recordRecentPassword(cand)
 				return d2, nil
 			}
 		}
-		sess.SetPassword("")
 	}
 	return data, err
 }
@@ -359,6 +427,7 @@ func SetCustomCLI(path string)              { DefaultManager.SetCustomCLI(path) 
 func SetSpillQuotaMB(mb int)                { DefaultManager.SetSpillQuotaMB(mb) }
 func DetectActiveCLI() (CLIInfo, bool)      { return DefaultManager.DetectActiveCLI() }
 func ActiveSession(p string) *Session       { return DefaultManager.ActiveSession(p) }
+func ActivePassword(p string) string        { return DefaultManager.ActivePassword(p) }
 func UpdatePassword(arc, pwd string)        { DefaultManager.UpdatePassword(arc, pwd) }
 func CloseSession(arc string)               { DefaultManager.CloseSession(arc) }
 func CloseAll()                             { DefaultManager.CloseAll() }

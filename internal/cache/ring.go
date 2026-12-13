@@ -662,8 +662,18 @@ func (rc *RingCache) RenameReady(oldPath, newPath string) {
 	if entry == nil || entry.State != StateReady || entry.Asset == nil {
 		return
 	}
-	if oldKey != newKey && rc.entries[newKey] != nil {
-		return
+	if oldKey != newKey {
+		delete(rc.budgetEvicted, newKey)
+		if existing := rc.entries[newKey]; existing != nil {
+			if existing.cancel != nil {
+				existing.cancel()
+				existing.cancel = nil
+			}
+			if existing.Asset != nil && existing.Asset != entry.Asset {
+				rc.evicted = append(rc.evicted, existing.Asset)
+			}
+			delete(rc.entries, newKey)
+		}
 	}
 	delete(rc.entries, oldKey)
 	entry.Asset.Path = newPath

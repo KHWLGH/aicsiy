@@ -193,7 +193,7 @@ func buildVersionInfo() []byte {
 		desc string
 	}
 	langs := []langEntry{
-		{0x0804, "aicsiy — 零遮挡液态玻璃看图与快编器"},
+		{0x0804, "aicsiy — 纯 Go 原生 GPU 暗房看图与快编工作台"},
 		{0x0409, "aicsiy — All I Can See Is You"},
 	}
 
@@ -206,7 +206,7 @@ func buildVersionInfo() []byte {
 			{"FileDescription", l.desc},
 			{"FileVersion", ver4},
 			{"InternalName", "aicsiy.exe"},
-			{"LegalCopyright", "Copyright (c) 2026 aicsiy"},
+			{"LegalCopyright", "Copyright (c) 2026 KHWLGH and aicsiy contributors"},
 			{"OriginalFilename", "aicsiy.exe"},
 			{"ProductName", "aicsiy"},
 			{"ProductVersion", verStr},

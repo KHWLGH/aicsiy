@@ -259,6 +259,9 @@ func (p *Playlist) SetSort(mode SortMode, desc bool) {
 	needStat := mode == SortByModTime || mode == SortBySize
 	for i, full := range p.files {
 		base := archive.DisplayName(full)
+		if _, inner, ok := archive.SplitVirtualPath(full); ok {
+			base = inner
+		}
 		it := fileSortEntry{
 			full: full,
 			base: base,
@@ -318,19 +321,36 @@ func sortPlaylistEntries(items []fileSortEntry, mode SortMode, desc bool) {
 		}
 		if items[i].base != items[j].base {
 			if desc {
-				return NaturalLess(items[j].base, items[i].base)
+				return naturalLessPath(items[j].base, items[i].base)
 			}
-			return NaturalLess(items[i].base, items[j].base)
+			return naturalLessPath(items[i].base, items[j].base)
 		}
 		if desc {
-			return NaturalLess(items[j].full, items[i].full)
+			return naturalLessPath(items[j].full, items[i].full)
 		}
-		return NaturalLess(items[i].full, items[j].full)
+		return naturalLessPath(items[i].full, items[j].full)
 	})
 }
 
+// naturalLessPath compares slash-separated paths segment-by-segment using NaturalLess
+// so multi-chapter archive folders (e.g. "Ch2/001.jpg" vs "Ch10/001.jpg") stay grouped in reading order.
+func naturalLessPath(a, b string) bool {
+	if !strings.ContainsRune(a, '/') && !strings.ContainsRune(b, '/') {
+		return NaturalLess(a, b)
+	}
+	sa := strings.Split(a, "/")
+	sb := strings.Split(b, "/")
+	n := min(len(sa), len(sb))
+	for i := 0; i < n; i++ {
+		if sa[i] != sb[i] {
+			return NaturalLess(sa[i], sb[i])
+		}
+	}
+	return len(sa) < len(sb)
+}
+
 // OpenArchive opens an archive container (zip, cbz, 7z, cb7, rar, cbr, tar*) using the built-in
-// Go zip backend or external NanaZipC/7z CLI, populating the playlist with sorted virtual entry paths.
+// Go zip/tar backends or external NanaZipC/7z CLI, populating the playlist with sorted virtual entry paths.
 func (p *Playlist) OpenArchive(archivePath, password string) (string, error) {
 	if archivePath == "" {
 		return "", nil
@@ -339,9 +359,13 @@ func (p *Playlist) OpenArchive(archivePath, password string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	prev := p.archivePath
 	sess, err := p.prepareArchive(context.Background(), abs, password)
 	if err != nil {
 		return "", err
+	}
+	if prev != "" && !platform.EqualPath(prev, sess.ArchivePath) {
+		archive.CloseSession(prev)
 	}
 	archive.DefaultManager.Activate(sess)
 	return p.Current(), nil
@@ -362,14 +386,13 @@ func (p *Playlist) prepareArchive(ctx context.Context, abs, password string) (*a
 			return nil, err
 		}
 		vp := archive.JoinVirtualPath(sess.ArchivePath, e.Path)
-		base := archive.DisplayName(vp)
 		modUnix := int64(0)
 		if !e.ModTime.IsZero() {
 			modUnix = e.ModTime.UnixNano()
 		}
 		items = append(items, fileSortEntry{
 			full:    vp,
-			base:    base,
+			base:    e.Path,
 			ext:     strings.ToLower(archive.InnerExt(vp)),
 			modUnix: modUnix,
 			size:    e.Size,

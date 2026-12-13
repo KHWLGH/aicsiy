@@ -2,7 +2,7 @@
 
 # Architecture & Development Guide
 
-**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is about **16.72 MiB**.
+**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is about **16.85 MiB**.
 
 ## Tech Stack
 
@@ -30,28 +30,30 @@ flowchart LR
 
 ```text
 aicsiy/
-├── cmd/aicsiy/                # Entry point, window lifecycle, CLI fast-open, named-pipe IPC & JumpList
+├── cmd/aicsiy/                # Entry point, window lifecycle, CLI fast-open, named-pipe IPC, JumpList & PE .syso resources
 ├── docs/
 │   ├── GUIDE.md               # English user manual, formats, HDR & 52 shortcuts
 │   ├── GUIDE.zh-CN.md         # Simplified Chinese user manual
 │   ├── DEVELOPMENT.md         # English architecture, shaders, performance & build guide
 │   ├── DEVELOPMENT.zh-CN.md   # Simplified Chinese architecture & development guide
+│   ├── PERFORMANCE.zh-CN.md   # Desktop performance & visual benchmark report
 │   └── screenshots/           # 17 headless Direct3D 11 GPU 1440×900 WebP screenshots
 ├── internal/
 │   ├── app/                   # State machine, async folder playlist (StrCmpLogicalW), settings & 52 shortcuts
+│   ├── archive/               # Read-only archive engine (built-in ZIP/TAR + 7z/NanaZip CLI + AES-256-GCM spill cache)
 │   ├── cache/                 # 960 MiB RingCache, asymmetric prefetch, 320-slot ThumbStore, Oklab & histograms
 │   ├── decoder/               # 37-extension router, persistent WIC COM pool, progressive RAW, SVG & animated codecs
 │   ├── editor/                # present/hdr_present/grade Kage shaders, 11-tool annotations, WYSIWYG export & VP8L
 │   ├── i18n/                  # Runtime Simplified Chinese / English string catalog
 │   ├── imgmeta/               # Zero-dependency EXIF, GPS, IPTC/XMP & RAW embedded preview parser
-│   ├── platform/              # Win32 dialogs, OLE drag-out, Shell Print, Recycle Bin, HKCU associations, update check
+│   ├── platform/              # Named-pipe IPC, Shell Print/Wallpaper/Open With, HKCU/HKLM associations, ICC, crash logs & update check (dialogs/OLE drag/Recycle Bin via mygo)
 │   ├── radiance/              # CICP / PQ / HLG / OpenEXR / Gain-Map math & multi-monitor Windows ICC
 │   ├── ui/                    # Studio Darkroom Fluent 2 Acrylic chrome, stage, Quick Edit, Tick Wheel, Annotate & Settings
 │   └── wincom/                # Minimal CGO-free COM vtable helpers via purego / syscall
 ├── packaging/                 # Inno Setup installer (.iss) & multi-file Winget manifests
-├── patches/                   # Lean mygo-hdr.patch (FP16 scRGB, GPU16 textures, DXBC cache & headless GPU flag)
-├── resources/                 # icon.png, icon.ico & Windows PE .syso resources
-├── scripts/                   # patch_mygo.go, gen_shaders.go, gen_screenshots.go, genicon.go, build.ps1, package.ps1
+├── patches/                   # Lean mygo-hdr.patch (FP16 scRGB, GPU16 textures, portable DXBC cache & headless GPU flag)
+├── resources/                 # icon.png, icon.ico & embedded icon assets
+├── scripts/                   # patch_mygo.go, gen_shaders.go, gen_screenshots.go, genicon.go, build.ps1, package.ps1, write-notices.ps1, test-installer.ps1
 └── testdata/samples/          # 28 CC0 / Public Domain / BSD-3-Clause high-resolution test samples
 ```
 

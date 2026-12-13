@@ -861,14 +861,20 @@ func writeAtomic(absDst string, data []byte) error {
 		_ = os.Remove(tmpPath)
 		return err
 	}
-	_ = os.Chmod(tmpPath, perm)
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(tmpPath, perm)
+	}
 	var renameErr error
 	for attempt := 0; attempt < 6; attempt++ {
 		if renameErr = os.Rename(tmpPath, absDst); renameErr == nil {
+			if runtime.GOOS == "windows" {
+				_ = os.Chmod(absDst, perm)
+			}
 			return nil
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
+	_ = os.Chmod(tmpPath, 0o600)
 	_ = os.Remove(tmpPath)
 	return renameErr
 }

@@ -65,8 +65,9 @@ try {
     if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $staging | Out-Null
     Copy-Item $exePath (Join-Path $staging "aicsiy.exe")
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     # Include portable.txt so the portable ZIP keeps settings.json, shader cache & logs/ beside aicsiy.exe out of the box.
-    Set-Content -Path (Join-Path $staging "portable.txt") -Value "Keep this file next to aicsiy.exe to run in portable mode (stores settings.json, shader cache, and logs/ in this folder)." -Encoding UTF8
+    [System.IO.File]::WriteAllText((Join-Path $staging "portable.txt"), "Keep this file next to aicsiy.exe to run in portable mode (stores settings.json, ShaderCache/, and logs/ in this folder).`n", $utf8NoBom)
     Copy-Item -LiteralPath 'README.md','README.zh-CN.md','LICENSE','build\THIRD-PARTY-NOTICES.txt' -Destination $staging
 
     $sevenZip = Get-Command "7z" -ErrorAction SilentlyContinue
@@ -125,12 +126,12 @@ try {
         New-Item -ItemType Directory -Force -Path $wingetOut | Out-Null
         $setupHash = $hashes[$setupLeaf]
         foreach ($mf in (Get-ChildItem -Path $wingetSrc -Filter "*.yaml")) {
-            $txt = Get-Content $mf.FullName -Raw -Encoding UTF8
+            $txt = (Get-Content $mf.FullName -Raw -Encoding UTF8) -replace "`r`n", "`n"
             $txt = [regex]::Replace($txt, '(?m)^PackageVersion:\s*.+$', "PackageVersion: $version")
             $txt = [regex]::Replace($txt, '/releases/download/v[^/]+/aicsiy-v[^/\r\n]+-windows-amd64-setup\.exe', "/releases/download/v$version/$setupLeaf")
             $txt = [regex]::Replace($txt, '/releases/tag/v[^\r\n]+', "/releases/tag/v$version")
             $txt = [regex]::Replace($txt, '(?m)^(\s*InstallerSha256:\s*).+$', "`${1}$setupHash")
-            Set-Content -Path (Join-Path $wingetOut $mf.Name) -Value $txt -Encoding UTF8 -NoNewline
+            [System.IO.File]::WriteAllText((Join-Path $wingetOut $mf.Name), $txt, $utf8NoBom)
         }
     }
 

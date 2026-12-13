@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -46,9 +47,21 @@ func InstallCrashOutput() func() {
 		if statErr == nil && info.Size() == 0 {
 			_ = os.Remove(tmpPath)
 		} else if statErr == nil && info.Size() > 0 {
-			promoteRuntimeFile(dir, tmpPath)
+			promoteRuntimeFile(dir, tmpPath, os.Getpid())
 		}
 	}
+}
+
+func parseRuntimeCrashPID(name string) (int, bool) {
+	if !strings.HasPrefix(name, "crash-runtime-") || !strings.HasSuffix(name, ".log") {
+		return 0, false
+	}
+	raw := strings.TrimSuffix(strings.TrimPrefix(name, "crash-runtime-"), ".log")
+	pid, err := strconv.Atoi(raw)
+	if err != nil || pid <= 0 {
+		return 0, false
+	}
+	return pid, true
 }
 
 func promoteLeftoverRuntimeCrashes(dir string) {
@@ -56,8 +69,13 @@ func promoteLeftoverRuntimeCrashes(dir string) {
 	if err != nil {
 		return
 	}
+	myPID := os.Getpid()
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasPrefix(e.Name(), "crash-runtime-") || !strings.HasSuffix(e.Name(), ".log") {
+		if e.IsDir() {
+			continue
+		}
+		pid, ok := parseRuntimeCrashPID(e.Name())
+		if !ok || pid == myPID || isCrashPIDAlive(pid) {
 			continue
 		}
 		full := filepath.Join(dir, e.Name())
@@ -69,12 +87,20 @@ func promoteLeftoverRuntimeCrashes(dir string) {
 			_ = os.Remove(full)
 			continue
 		}
-		promoteRuntimeFile(dir, full)
+		promoteRuntimeFile(dir, full, pid)
 	}
 }
 
-func promoteRuntimeFile(dir, src string) {
-	dst := filepath.Join(dir, fmt.Sprintf("crash-%s.log", time.Now().Format("20060102-150405")))
+func promoteRuntimeFile(dir, src string, pid int) {
+	stamp := time.Now().Format("20060102-150405")
+	base := fmt.Sprintf("crash-%s-%d", stamp, pid)
+	dst := filepath.Join(dir, base+".log")
+	for suffix := 2; ; suffix++ {
+		if _, err := os.Stat(dst); os.IsNotExist(err) {
+			break
+		}
+		dst = filepath.Join(dir, fmt.Sprintf("%s-%d.log", base, suffix))
+	}
 	if err := os.Rename(src, dst); err != nil {
 		return
 	}

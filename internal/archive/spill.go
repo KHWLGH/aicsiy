@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 )
 
 const (
@@ -32,7 +31,7 @@ type spillItem struct {
 // When encrypted is true, every entry is encrypted in memory with a per-session ephemeral
 // AES-256-GCM key before touching disk, ensuring zero plaintext is ever written to %TEMP%.
 type SpillCache struct {
-	mu        sync.Mutex
+	mu        sync.RWMutex
 	dir       string
 	encrypted bool
 	maxBytes  int64
@@ -153,7 +152,22 @@ func (sc *SpillCache) Put(entryKey string, plain []byte) error {
 	sc.evictLocked(sc.maxBytes - size)
 	fn := spillFileName(entryKey, sc.encrypted)
 	dst := filepath.Join(sc.dir, fn)
-	if err := os.WriteFile(dst, payload, 0o600); err != nil {
+	tmp, err := os.CreateTemp(sc.dir, ".spill-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(payload); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, dst); err != nil {
+		_ = os.Remove(tmpName)
 		return err
 	}
 	sc.clock++
@@ -168,52 +182,63 @@ func (sc *SpillCache) Put(entryKey string, plain []byte) error {
 }
 
 // Get retrieves and (when encrypted) decrypts entryKey from the spill cache.
+// Holds RLock across os.ReadFile so Close() waits for active readers before os.RemoveAll(dir),
+// eliminating Windows handle-in-use directory leaks and Put/Get partial-read races.
 func (sc *SpillCache) Get(entryKey string) ([]byte, bool) {
 	if sc == nil || entryKey == "" {
 		return nil, false
 	}
-	sc.mu.Lock()
+	sc.mu.RLock()
 	if sc.closed {
-		sc.mu.Unlock()
+		sc.mu.RUnlock()
 		return nil, false
 	}
 	it, ok := sc.items[entryKey]
 	if !ok {
-		sc.mu.Unlock()
+		sc.mu.RUnlock()
 		return nil, false
 	}
-	sc.clock++
-	it.lastUsed = sc.clock
 	fullPath := filepath.Join(sc.dir, it.fileName)
 	encrypted := sc.encrypted
 	gcm := sc.gcm
-	sc.mu.Unlock()
-
 	raw, err := os.ReadFile(fullPath)
+	sc.mu.RUnlock()
+
 	if err != nil {
-		sc.removeKey(entryKey)
+		sc.removeItem(entryKey, it)
 		return nil, false
 	}
 	if !encrypted {
+		sc.touchItem(it)
 		return raw, true
 	}
 	ns := gcm.NonceSize()
 	if len(raw) < ns {
-		sc.removeKey(entryKey)
+		sc.removeItem(entryKey, it)
 		return nil, false
 	}
 	plain, err := gcm.Open(nil, raw[:ns], raw[ns:], []byte(entryKey))
 	if err != nil {
-		sc.removeKey(entryKey)
+		sc.removeItem(entryKey, it)
 		return nil, false
 	}
+	sc.touchItem(it)
 	return plain, true
 }
 
-func (sc *SpillCache) removeKey(entryKey string) {
+func (sc *SpillCache) touchItem(target *spillItem) {
+	sc.mu.Lock()
+	if !sc.closed && sc.items[target.key] == target {
+		sc.clock++
+		target.lastUsed = sc.clock
+	}
+	sc.mu.Unlock()
+}
+
+func (sc *SpillCache) removeItem(entryKey string, expected *spillItem) {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
-	if it, ok := sc.items[entryKey]; ok {
+	if it, ok := sc.items[entryKey]; ok && it == expected {
 		sc.curBytes -= it.size
 		_ = os.Remove(filepath.Join(sc.dir, it.fileName))
 		delete(sc.items, entryKey)
@@ -267,7 +292,7 @@ func (sc *SpillCache) Close() {
 }
 
 // CleanupStaleTempDirs removes leftover aicsiy-arc-* temp directories belonging to dead processes
-// (or older than 24h) so unexpected crashes never leave orphaned cache files behind.
+// so unexpected crashes never leave orphaned cache files behind while never touching live instances.
 func CleanupStaleTempDirs() {
 	tmpRoot := os.TempDir()
 	entries, err := os.ReadDir(tmpRoot)
@@ -275,7 +300,6 @@ func CleanupStaleTempDirs() {
 		return
 	}
 	myPID := os.Getpid()
-	cutoff := time.Now().Add(-24 * time.Hour)
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -293,13 +317,8 @@ func CleanupStaleTempDirs() {
 		if err != nil || pid == myPID {
 			continue
 		}
-		full := filepath.Join(tmpRoot, name)
 		if !isProcessAlive(pid) {
-			_ = os.RemoveAll(full)
-			continue
-		}
-		if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
-			_ = os.RemoveAll(full)
+			_ = os.RemoveAll(filepath.Join(tmpRoot, name))
 		}
 	}
 }

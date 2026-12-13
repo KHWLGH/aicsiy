@@ -315,12 +315,32 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
 		settingsSectionLabel(c, tr.SetSecArchive)
 		settingsGroup(c, "set-grp-archive", incContrast, func() {
-			if time.Since(a.archiveEngineChecked) >= 5*time.Second {
-				a.archiveEngineName = ""
-				if cli, ok := archive.DetectActiveCLI(); ok {
-					a.archiveEngineName = filepath.Base(cli.Path)
+			if time.Since(a.archiveEngineChecked) >= 10*time.Second && a.archiveEngineBusy.CompareAndSwap(false, true) {
+				if a.shellExtras() == nil {
+					name := ""
+					if cli, ok := archive.DetectActiveCLI(); ok {
+						name = filepath.Base(cli.Path)
+					}
+					a.archiveEngineName = name
+					a.archiveEngineChecked = time.Now()
+					a.archiveEngineBusy.Store(false)
+				} else {
+					host := st.Host
+					go func() {
+						defer a.archiveEngineBusy.Store(false)
+						name := ""
+						if cli, ok := archive.DetectActiveCLI(); ok {
+							name = filepath.Base(cli.Path)
+						}
+						now := time.Now()
+						if host != nil {
+							host.Update(func() {
+								a.archiveEngineName = name
+								a.archiveEngineChecked = now
+							})
+						}
+					}()
 				}
-				a.archiveEngineChecked = time.Now()
 			}
 			found := a.archiveEngineName != ""
 			statusText := tr.SetArchiveEngineMissing
@@ -330,9 +350,9 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 				statusCol = ColorAccentBright
 			}
 			settingsControlRowSub(c, "set-arc-engine", tr.SetArchiveEngineTitle, statusText, segStdW == 0, func() {
-				badgeText := "ZIP / CBZ"
+				badgeText := "ZIP / TAR"
 				if found {
-					badgeText = "7z / RAR / ZIP"
+					badgeText = "7z / RAR / ZIP / TAR"
 				}
 				myui.Box(c).Padding(4, 9).Radius(RadiusControl).Background(ColorActiveNeutralBg).Shrink(0).Children(func() {
 					myui.Text(c, badgeText).FontSize(11).Font(FontMono).TextColor(statusCol).NoWrap()
@@ -432,10 +452,12 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 								}()
 							}
 						}
-						if ex := a.shellExtras(); ex != nil {
-							defBtn := settingsNeutralBtn(c, "btn-win-defapps", nil, tr.BtnOpenDefaultApps, 30)
-							if defBtn.Clicked() {
-								_ = ex.OpenDefaultApps()
+						if a.canOpenDefaultApps() {
+							if ex := a.shellExtras(); ex != nil {
+								defBtn := settingsNeutralBtn(c, "btn-win-defapps", nil, tr.BtnOpenDefaultApps, 30)
+								if defBtn.Clicked() {
+									_ = ex.OpenDefaultApps()
+								}
 							}
 						}
 					})
