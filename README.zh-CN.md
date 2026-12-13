@@ -80,7 +80,7 @@ Windows x64 主程序约 **16.85 MiB**。Windows、macOS 和 Linux 的 amd64、a
 | **[使用手册与完整参考](docs/GUIDE.zh-CN.md)** | 快速上手与便携模式、全部工作区功能、37+11 格式与 HDR/ICC、52 项快捷键与手势 |
 | **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)** | 完整技术栈、渲染管线架构图、5 套预编译着色器、构建测试、无头 GPU 截图与发版打包 |
 
-另请参阅双语版本历史 **[CHANGELOG.md](CHANGELOG.md)** 与 28 种格式测试样张库 **[testdata/samples/](testdata/samples/README.md)**。
+另请参阅版本索引 **[CHANGELOG.md](CHANGELOG.md)**（最新 **[1.0.0](changelog/1.0.0/zh-CN.md)** · [English](changelog/1.0.0/en-US.md)）与 28 种格式测试样张库 **[testdata/samples/](testdata/samples/README.md)**。
 
 ## 技术栈与快速构建
 
@@ -95,7 +95,7 @@ Windows x64 主程序约 **16.85 MiB**。Windows、macOS 和 Linux 的 amd64、a
 需要 **Go 1.27+**（`CGO_ENABLED=0`），无需 GCC / MinGW / MSVC。完整编解码依赖、跨平台编译、着色器重建、无头 D3D11 截图与打包流程详见 **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)**。
 
 ```powershell
-# Windows 纯 Go 发行构建（约 16.7 MiB，开启原生 FP16 HDR 与预编译着色器）
+# Windows 纯 Go 发行构建（约 16.85 MiB，开启原生 FP16 HDR 与预编译着色器）
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 # 静态检查与全量测试

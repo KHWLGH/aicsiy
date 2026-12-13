@@ -30,6 +30,7 @@ flowchart LR
 
 ```text
 aicsiy/
+├── changelog/                 # Per-version & unreleased bilingual release notes (<version>/{en-US,zh-CN}.md)
 ├── cmd/aicsiy/                # Entry point, window lifecycle, CLI fast-open, named-pipe IPC, JumpList & PE .syso resources
 ├── docs/
 │   ├── GUIDE.md               # English user manual, formats, HDR & 52 shortcuts
@@ -53,7 +54,7 @@ aicsiy/
 ├── packaging/                 # Inno Setup installer (.iss) & multi-file Winget manifests
 ├── patches/                   # Lean mygo-hdr.patch (FP16 scRGB, GPU16 textures, portable DXBC cache & headless GPU flag)
 ├── resources/                 # icon.png, icon.ico & embedded icon assets
-├── scripts/                   # patch_mygo.go, gen_shaders.go, gen_screenshots.go, genicon.go, build.ps1, package.ps1, write-notices.ps1, test-installer.ps1
+├── scripts/                   # patch_mygo.go, gen_shaders.go, gen_screenshots.go, genicon.go, build.ps1, package.ps1, write-notices.ps1, release-notes.ps1, test-installer.ps1
 └── testdata/samples/          # 28 CC0 / Public Domain / BSD-3-Clause high-resolution test samples
 ```
 
@@ -155,7 +156,17 @@ In PowerShell on Windows x64, set `ISCC_PATH` to your Inno Setup 7 compiler or p
 
 Run the installer test in a Windows profile without an existing aicsiy installation or registration. It simulates a previous installation using the current binary and version `0.0.0`, upgrades silently, then checks the executable, license files, 37 file associations and uninstall cleanup.
 
-Select **Actions → Release → Run workflow** on GitHub to download and verify Inno Setup 7.1.1 x64, run Windows x64 tests and upload the `aicsiy-windows-amd64` artifact. Pushing a `v*` tag matching the application version also builds the other platforms and creates a GitHub Release.
+Select **Actions → Release → Run workflow** on GitHub to download and verify Inno Setup 7.1.1 x64, run Windows x64 tests and upload the `aicsiy-windows-amd64` artifact. Pushing a `v*` tag matching the application version also builds the other platforms, renders bilingual release notes via [`scripts/release-notes.ps1`](../scripts/release-notes.ps1), and creates a GitHub Release.
+
+### Versioning & Changelog Workflow
+
+`aicsiy` uses a single root index ([`CHANGELOG.md`](../CHANGELOG.md)) pointing to per-version and unreleased files under `changelog/<version>/{en-US,zh-CN}.md`:
+
+- **Everyday development**: Update [`changelog/unreleased/en-US.md`](../changelog/unreleased/en-US.md) and [`changelog/unreleased/zh-CN.md`](../changelog/unreleased/zh-CN.md) (`Added` / `Changed` / `Fixed` / `Performance & Maintenance`). Relative links inside those files resolve from their own directory (for example `../../docs/GUIDE.md`).
+- **Preparing a release**:
+  1. Finalize `changelog/unreleased/{en-US,zh-CN}.md` and archive them to `changelog/<version>/{en-US,zh-CN}.md` with top heading `# <version> - YYYY-MM-DD`.
+  2. Insert the new version under `<!-- releases:start -->` in [`CHANGELOG.md`](../CHANGELOG.md), keep `[Unreleased]`, and reset `changelog/unreleased/{en-US,zh-CN}.md` to `# Unreleased`.
+  3. Sync the version across [`internal/app/state.go`](../internal/app/state.go), [`mygo.json`](../mygo.json), [`packaging/winget/*.yaml`](../packaging/winget/aicsiy.aicsiy.yaml), and README changelog links, then run `go run ./scripts/genicon.go` and `./scripts/release-notes.ps1 -Version <version>` to verify the generated GitHub Release body before tagging `v<version>`.
 
 ---
 

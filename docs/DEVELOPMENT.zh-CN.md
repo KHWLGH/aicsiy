@@ -30,6 +30,7 @@ flowchart LR
 
 ```text
 aicsiy/
+├── changelog/                 # 分版本与未发布双语更新日志正文 (<version>/{zh-CN,en-US}.md)
 ├── cmd/aicsiy/                # 程序入口、窗口生命周期、CLI 秒开、命名管道 IPC、JumpList 与 PE 资源 (.syso)
 ├── docs/
 │   ├── GUIDE.md               # 英文使用手册、支持格式、HDR 与 52 项快捷键
@@ -53,7 +54,7 @@ aicsiy/
 ├── packaging/                 # Inno Setup 安装脚本 (.iss) 与多文件 Winget 清单
 ├── patches/                   # 精简补丁 (mygo-hdr.patch：FP16 scRGB、GPU16 纹理、便携 DXBC 缓存与无头 GPU 标志)
 ├── resources/                 # icon.png、icon.ico 与内嵌图标资源
-├── scripts/                   # patch_mygo.go、gen_shaders.go、gen_screenshots.go、genicon.go、build.ps1、package.ps1、write-notices.ps1、test-installer.ps1
+├── scripts/                   # patch_mygo.go、gen_shaders.go、gen_screenshots.go、genicon.go、build.ps1、package.ps1、write-notices.ps1、release-notes.ps1、test-installer.ps1
 └── testdata/samples/          # 28 种格式 CC0 / 公共领域 / BSD-3-Clause 高分辨率兼容性样张库
 ```
 
@@ -155,7 +156,17 @@ $env:ISCC_PATH = 'C:\Program Files\Inno Setup 7\ISCC.exe'
 
 在尚未安装或注册 aicsiy 的 Windows 用户账户下运行安装测试。脚本用当前程序和 `0.0.0` 版本号模拟旧安装，静默升级后检查程序、许可文件、37 种文件关联和卸载清理。
 
-在 GitHub 的 **Actions → Release → Run workflow** 手动运行时，工作流会下载并校验 Inno Setup 7.1.1 x64，完成 Windows x64 测试和打包，上传 `aicsiy-windows-amd64` 构建产物。推送与程序版本一致的 `v*` 标签才会构建其他平台并创建 GitHub Release。
+在 GitHub 的 **Actions → Release → Run workflow** 手动运行时，工作流会下载并校验 Inno Setup 7.1.1 x64，完成 Windows x64 测试和打包，上传 `aicsiy-windows-amd64` 构建产物。推送与程序版本一致的 `v*` 标签还会构建其他平台，通过 [`scripts/release-notes.ps1`](../scripts/release-notes.ps1) 生成双语发布正文并创建 GitHub Release。
+
+### 版本与更新日志流程
+
+仓库遵循「单索引 + 分版本正文」的更新日志组织方式（根目录 [`CHANGELOG.md`](../CHANGELOG.md) 仅保留版本索引，正文位于 `changelog/<version>/{zh-CN,en-US}.md`）：
+
+- **日常开发**：同步更新 [`changelog/unreleased/zh-CN.md`](../changelog/unreleased/zh-CN.md) 与 [`changelog/unreleased/en-US.md`](../changelog/unreleased/en-US.md)（按 `新增` / `Added`、`变更` / `Changed`、`修复` / `Fixed`、`性能与维护` / `Performance & Maintenance` 分类）；正文中的仓库内链接以文件所在目录为基准（例如 `../../docs/GUIDE.zh-CN.md`）。
+- **准备正式版本**：
+  1. 整理校对 `changelog/unreleased/{zh-CN,en-US}.md`，归档至 `changelog/<version>/{zh-CN,en-US}.md`（一级标题使用 `# <version> - YYYY-MM-DD`）。
+  2. 在根目录 [`CHANGELOG.md`](../CHANGELOG.md) 的 `<!-- releases:start -->` 下方插入新版本入口，保留 `[Unreleased]` 并将两份草稿重置为 `# Unreleased`。
+  3. 同步更新 [`internal/app/state.go`](../internal/app/state.go)、[`mygo.json`](../mygo.json)、[`packaging/winget/*.yaml`](../packaging/winget/aicsiy.aicsiy.yaml) 与双语 README 中的版本链接，执行 `go run ./scripts/genicon.go` 与 `./scripts/release-notes.ps1 -Version <version>` 预览校验后再打 `v<version>` 标签。
 
 ---
 

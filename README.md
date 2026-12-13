@@ -80,7 +80,7 @@ Get the latest builds from **[GitHub Releases](https://github.com/KHWLGH/aicsiy/
 | **[User Guide & Reference](docs/GUIDE.md)** | Portable/installer setup, all workspace modes, 37+11 formats, HDR/ICC, and all 52 shortcuts & gestures |
 | **[Architecture & Development](docs/DEVELOPMENT.md)** | Full tech stack, Mermaid pipeline, 5 precompiled Kage shaders, build/tests, headless screenshots & CI |
 
-See also **[CHANGELOG.md](CHANGELOG.md)** for release history and **[testdata/samples/](testdata/samples/README.md)** for the 28-family test corpus.
+See also **[CHANGELOG.md](CHANGELOG.md)** (latest **[1.0.0](changelog/1.0.0/en-US.md)** · [简体中文](changelog/1.0.0/zh-CN.md)) and **[testdata/samples/](testdata/samples/README.md)** for the 28-family test corpus.
 
 ## Tech Stack & Quick Build
 
@@ -95,7 +95,7 @@ See also **[CHANGELOG.md](CHANGELOG.md)** for release history and **[testdata/sa
 Requires **Go 1.27+** (`CGO_ENABLED=0`) with zero C/C++ toolchains. See **[Architecture & Development](docs/DEVELOPMENT.md)** for the full codec breakdown, cross-platform builds, shader regeneration, headless D3D11 screenshots, and packaging.
 
 ```powershell
-# Windows Pure-Go release build (~16.7 MiB, FP16 HDR + precompiled shaders)
+# Windows Pure-Go release build (~16.85 MiB, FP16 HDR + precompiled shaders)
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 # Static analysis and test suite

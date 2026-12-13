@@ -111,6 +111,7 @@ jobs:
             Write-Error "Tag version ($tagVer) does not match packaging/winget/aicsiy.aicsiy.yaml ($($wm.Groups[1].Value))"
             exit 1
           }
+          ./scripts/release-notes.ps1 -Version $tagVer -Repository $env:GITHUB_REPOSITORY -OutPath build/release-notes.md
 
       - name: Run full vet & test suite (default, precompiled shaders & HDR)
         shell: pwsh
@@ -187,7 +188,7 @@ jobs:
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          body_path: build/release-notes.md
           fail_on_unmatched_files: true
           files: |
             build/aicsiy.exe
