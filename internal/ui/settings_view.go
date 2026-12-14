@@ -1159,7 +1159,7 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 							})
 
 						case downloadedPath != "":
-							canReplace := upInfo.AssetIsPortable && platform.CanReplaceSelfExecutable()
+							canReplace := upInfo.AssetIsPortable && upInfo.ChecksumURL != "" && platform.CanReplaceSelfExecutable()
 							myui.Column(c.Key("about-dl-ready")).FillWidth().Gap(7).Children(func() {
 								if canReplace {
 									myui.Text(c, tr.AboutReplaceConsentTitle).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary)
@@ -1194,7 +1194,9 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 											Height(28).Padding(0, 12).Gap(5).Center().Radius(RadiusControl).
 											Cursor(myui.CursorPointer).Shrink(0).
 											Label(tr.AboutOpenFileBtn)
-										if openFileBtn.Hovered() {
+										if openFileBtn.Pressed() {
+											openFileBtn.Background(ColorAccentBtnPressed)
+										} else if openFileBtn.Hovered() {
 											openFileBtn.Background(ColorAccentBtnHover)
 										} else {
 											openFileBtn.Background(ColorAccentBtnBg)
@@ -1203,7 +1205,9 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 											myui.Text(c, tr.AboutOpenFileBtn).FontSize(12).FontWeight(600).TextColor(ColorAccentText).NoWrap().Shrink(0)
 										})
 										if openFileBtn.Clicked() {
-											_ = platform.OpenExternalURL(downloadedPath)
+											if err := platform.OpenLocalFile(downloadedPath); err != nil {
+												a.toastError(c, tr.AboutOpenFileBtn+": "+err.Error())
+											}
 										}
 									}
 									if st.Host != nil {
@@ -1586,21 +1590,36 @@ func (a *AppUI) cancelUpdateDownload() {
 }
 
 func (a *AppUI) applyConsentedPortableUpdate(c *myui.Context, updHost app.UpdateHost, downloadedPath string) {
-	if err := platform.ReplaceSelfExecutable(downloadedPath); err != nil {
-		a.updateMu.Lock()
-		a.updateReplaceErr = err.Error()
-		a.updateMu.Unlock()
+	if a.saveInFlight.Load() {
+		if c != nil {
+			c.Toast(a.tr().SaveInProgressToast)
+		}
 		return
 	}
-	a.updateMu.Lock()
-	a.updateReplaceErr = ""
-	a.updateDownloadedPath = ""
-	a.updateMu.Unlock()
-	if updHost != nil {
-		updHost.RelaunchApp()
-	} else {
-		c.Toast(a.tr().AboutDownloadedReady)
+	performReplace := func() {
+		if err := platform.ReplaceSelfExecutable(downloadedPath); err != nil {
+			a.updateMu.Lock()
+			a.updateReplaceErr = err.Error()
+			a.updateMu.Unlock()
+			a.pushToastError(fmt.Sprintf(a.tr().AboutReplaceErrFmt, err.Error()))
+			return
+		}
+		a.updateMu.Lock()
+		a.updateReplaceErr = ""
+		a.updateDownloadedPath = ""
+		a.updateMu.Unlock()
+		if updHost != nil {
+			updHost.RelaunchApp()
+		} else if c != nil {
+			c.Toast(a.tr().AboutDownloadedReady)
+		}
 	}
+	if a.hasUnsavedEdits() {
+		a.setSettingsOpen(false)
+		a.guardUnsavedBeforeSwitch(performReplace)
+		return
+	}
+	performReplace()
 }
 
 func formatUpdateBytes(n int64) string {

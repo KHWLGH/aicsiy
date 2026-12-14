@@ -2488,12 +2488,12 @@ func (a *AppUI) buildCropRulerOverlay(c *myui.Context, dst myui.Rect) {
 			dx, dy := float64(x1-x0), float64(y1-y0)
 			if math.Hypot(dx, dy) >= 8 {
 				delta := editor.AngleFromRulerLine(dx, dy)
-				angSp := myui.Span{Text: fmt.Sprintf("%+.1f°", delta), Size: 11, Weight: 600, Font: FontMono, Color: ColorTextPrimary}
+				angSp := myui.Span{Text: fmt.Sprintf("%+.1f°", delta), Size: 11, Weight: 600, Font: FontMono, Color: myui.Hex("#F3F3F3")}
 				aw, ah := p.MeasureText(0, angSp)
 				mx, my := (x0+x1)*0.5+10, (y0+y1)*0.5-ah-12
 				ab := myui.Rect{X: mx, Y: my, W: aw + 14, H: ah + 7}
 				p.Fill(ab, myui.RGBA(18, 20, 26, 0.84), ab.H*0.5)
-				p.Stroke(ab, ColorPillBorder, ab.H*0.5, 1)
+				p.Stroke(ab, myui.RGBA(255, 255, 255, 0.14), ab.H*0.5, 1)
 				p.RichText(mx+7, my+3.5, 0, angSp)
 			}
 		} else if overImage {
@@ -2848,11 +2848,11 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 				outW := max(int(math.Round(float64(ew)*draft.Width())), 1)
 				outH := max(int(math.Round(float64(eh)*draft.Height())), 1)
 				txt := fmt.Sprintf("%d × %d", outW, outH)
-				sp := myui.Span{Text: txt, Size: 10.5, Weight: 600, Color: ColorTextPrimary, Font: FontMono}
+				sp := myui.Span{Text: txt, Size: 10.5, Weight: 600, Color: myui.Hex("#F3F3F3"), Font: FontMono}
 				tw, th := p.MeasureText(0, sp)
 				br := myui.Rect{X: x0 + 8, Y: y0 + 8, W: tw + 14, H: th + 6}
-				p.Fill(br, myui.RGBA(18, 18, 20, 0.78), br.H/2)
-				p.Stroke(br, ColorPillBorder, br.H/2, 1)
+				p.Fill(br, myui.RGBA(18, 18, 20, 0.80), br.H/2)
+				p.Stroke(br, myui.RGBA(255, 255, 255, 0.14), br.H/2, 1)
 				p.RichText(br.X+7, br.Y+3, 0, sp)
 			}
 		})
@@ -2989,21 +2989,23 @@ func (a *AppUI) buildSplitCompareOverlay(c *myui.Context, dst myui.Rect) {
 		hy := r.Y + dst.Y + dst.H/2
 		p.Fill(myui.Rect{X: x - 14, Y: hy - 14, W: 28, H: 28}, myui.RGBA(22, 22, 24, 0.92), 14)
 		p.Stroke(myui.Rect{X: x - 14, Y: hy - 14, W: 28, H: 28}, myui.RGBA(255, 255, 255, 0.22), 14, 1.0)
+		hudLightFg := myui.Hex("#F3F3F3")
+		hudAccentFg := ensureAccentContrast(ColorAccentCyan, true).Mix(myui.RGB(255, 255, 255), 0.28)
 		leftChev := (&myui.Path{}).MoveTo(x-2.5, hy-3.5).LineTo(x-6.5, hy).LineTo(x-2.5, hy+3.5).Cap(myui.RoundCap).Join(myui.RoundJoin)
 		rightChev := (&myui.Path{}).MoveTo(x+2.5, hy-3.5).LineTo(x+6.5, hy).LineTo(x+2.5, hy+3.5).Cap(myui.RoundCap).Join(myui.RoundJoin)
-		p.StrokePath(leftChev, 1.4, ColorTextPrimary)
-		p.StrokePath(rightChev, 1.4, ColorTextPrimary)
+		p.StrokePath(leftChev, 1.4, hudLightFg)
+		p.StrokePath(rightChev, 1.4, hudLightFg)
 
 		drawBadge := func(bx, by float32, text string, accent bool) {
-			fg := ColorTextPrimary
+			fg := hudLightFg
 			if accent {
-				fg = ColorAccentBright
+				fg = hudAccentFg
 			}
 			sp := myui.Span{Text: text, Font: FontUI, Size: 10.5, Weight: 600, Color: fg}
 			tw, th := p.MeasureText(0, sp)
 			rect := myui.Rect{X: bx, Y: by, W: tw + 12, H: th + 7}
 			p.Fill(rect, myui.RGBA(22, 22, 24, 0.84), RadiusSubControl)
-			p.Stroke(rect, myui.RGBA(255, 255, 255, 0.10), RadiusSubControl, 1)
+			p.Stroke(rect, myui.RGBA(255, 255, 255, 0.14), RadiusSubControl, 1)
 			p.RichText(bx+6, by+3.5, 0, sp)
 		}
 		tr := a.tr()
@@ -3011,7 +3013,7 @@ func (a *AppUI) buildSplitCompareOverlay(c *myui.Context, dst myui.Rect) {
 			drawBadge(r.X+dst.X+10, r.Y+dst.Y+10, tr.OriginalBadge, false)
 		}
 		if (dst.X+dst.W)-splitX > 76 {
-			sp := myui.Span{Text: tr.EditedBadgeShort, Font: FontUI, Size: 10.5, Weight: 600, Color: ColorAccentBright}
+			sp := myui.Span{Text: tr.EditedBadgeShort, Font: FontUI, Size: 10.5, Weight: 600, Color: hudAccentFg}
 			tw, _ := p.MeasureText(0, sp)
 			drawBadge(r.X+dst.X+dst.W-tw-22, r.Y+dst.Y+10, tr.EditedBadgeShort, true)
 		}

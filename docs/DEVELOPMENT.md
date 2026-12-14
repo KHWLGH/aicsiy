@@ -2,7 +2,7 @@
 
 # Architecture & Development Guide
 
-**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is about **16.85 MiB**.
+**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is about **17.36 MiB**.
 
 ## Tech Stack
 
@@ -11,7 +11,7 @@
 | **Core Language** | `Go 1.27+` (`CGO_ENABLED=0`) | Single executable with `GOGC=200` and `GOMEMLIMIT=1.5GiB`. |
 | **UI & Windowing** | [`egoist/mygo`](https://github.com/egoist/mygo), `go-text/typesetting` | Immediate-mode native GPU UI, multi-instance windows, CJK/EN HiDPI text shaping & OS dialogs. |
 | **GPU & Shaders** | 5 precompiled `Kage` shaders, `D3D11` / `Metal` / `OpenGL` | `present`, `hdr_present`, `grade`, `fluentAcrylic`, and `alphaGrid`. |
-| **OS Integration** | `ebitengine/purego`, Win32 `DWM` / `WIC` COM | System Mica, persistent WIC SIMD decoding, full-sensor RAW, OLE drag-out, `StrCmpLogicalW`, Print & JumpList. |
+| **OS Integration** | `ebitengine/purego`, Win32 `DWM` / `WIC` COM | DWM Dark/Light rounded frames, persistent WIC SIMD decoding, full-sensor RAW, OLE drag-out, `StrCmpLogicalW`, Print & JumpList. |
 | **Codec Pipeline** | `gav1d`, `h265`, `jxl`, `picsetgo`, `x/image`, pure-Go | 37-extension viewing + 11-extension export (incl. lossless VP8L WebP & 16-bit BT.2020/PQ HDR PNG). |
 | **Color Science** | `internal/radiance`, `internal/imgmeta` | Multi-monitor ICC, CICP / PQ / HLG / OpenEXR / Gain-Map transforms, Oklab palettes & zero-dep EXIF/RAW. |
 
@@ -81,7 +81,7 @@ Windows builds embed DEFLATE-compressed D3D11 bytecode and precompiled HLSL. Eac
 | **`OpenPathsFast`** | Instant single-file prime + async folder hydration | **~0.05 ms** open in 10k-file directories |
 | **WIC COM Pool** | Locked-thread COM workers + `sync.Pool` 256-row strips | **~48 ms** 5K JPEG (`3.1×` stdlib) · **~1 ms** thumbs |
 | **Graded Histogram** | `GradeEvaluator` hoisted constants | **~0.5 ms** live 128-bin update at 120Hz |
-| **Win32 & IPC** | DWM `System Mica`, hashed named pipes (`>64 KiB`), manual WinHTTP | Zero CGO; true `portable.txt` isolation |
+| **Win32 & IPC** | DWM Dark/Light frames, hashed named pipes (`>64 KiB`), manual WinHTTP | Zero CGO; true `portable.txt` isolation & SHA-256 verified updates |
 
 ## Building, Testing & Automation
 

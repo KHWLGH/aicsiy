@@ -3,11 +3,16 @@ package platform
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -249,28 +254,56 @@ func TestReleasesListPrereleaseAssetSelectionAndDownload(t *testing.T) {
 	_ = rels
 	assets := []githubReleaseAsset{
 		{Name: "update-windows-amd64.json", Size: 500, BrowserDownloadURL: "https://example.com/u.json"},
-		{Name: "aicsiy-setup-amd64.exe", Size: 18000000, BrowserDownloadURL: "https://example.com/setup.exe"},
+		{Name: "SHA256SUMS.txt", Size: 256, BrowserDownloadURL: "https://example.com/SHA256SUMS.txt"},
+		{Name: "aicsiy-v1.2.0-windows-amd64-setup.exe", Size: 18000000, BrowserDownloadURL: "https://example.com/setup.exe"},
 		{Name: "aicsiy.exe", Size: 17000000, BrowserDownloadURL: "https://example.com/aicsiy.exe"},
 		{Name: "aicsiy-windows-arm64.exe", Size: 16000000, BrowserDownloadURL: "https://example.com/arm64.exe"},
+		{Name: "aicsiy-http.exe", Size: 17000000, BrowserDownloadURL: "http://insecure.example.com/aicsiy.exe"},
 	}
-	name, url, size, portable := selectReleaseAsset(assets, "windows", "amd64")
+	name, url, size, portable := selectReleaseAssetForMode(assets, "windows", "amd64", true)
 	if name != "aicsiy.exe" || url != "https://example.com/aicsiy.exe" || size != 17000000 || !portable {
-		t.Fatalf("amd64 selection mismatch: name=%q url=%q size=%d portable=%v", name, url, size, portable)
+		t.Fatalf("portable amd64 selection mismatch: name=%q url=%q size=%d portable=%v", name, url, size, portable)
 	}
-	nameArm, _, _, portableArm := selectReleaseAsset(assets, "windows", "arm64")
+	instName, instURL, instSize, instPortable := selectReleaseAssetForMode(assets, "windows", "amd64", false)
+	if instName != "aicsiy-v1.2.0-windows-amd64-setup.exe" || instURL != "https://example.com/setup.exe" || instSize != 18000000 || instPortable {
+		t.Fatalf("installed amd64 selection mismatch: name=%q url=%q size=%d portable=%v", instName, instURL, instSize, instPortable)
+	}
+	nameArm, _, _, portableArm := selectReleaseAssetForMode(assets, "windows", "arm64", true)
 	if nameArm != "aicsiy-windows-arm64.exe" || !portableArm {
 		t.Fatalf("arm64 selection mismatch: name=%q portable=%v", nameArm, portableArm)
 	}
+	// Plain http:// asset URLs must be rejected.
+	if n, _, _, _ := selectReleaseAssetForMode([]githubReleaseAsset{
+		{Name: "aicsiy.exe", Size: 17000000, BrowserDownloadURL: "http://insecure.example.com/aicsiy.exe"},
+	}, "windows", "amd64", true); n != "" {
+		t.Fatalf("expected non-HTTPS asset URL to be rejected, got %q", n)
+	}
+	sumName, sumURL := selectChecksumAsset(assets, "aicsiy.exe")
+	if sumName != "SHA256SUMS.txt" || sumURL != "https://example.com/SHA256SUMS.txt" {
+		t.Fatalf("expected SHA256SUMS.txt checksum asset, got name=%q url=%q", sumName, sumURL)
+	}
 
-	// Streaming download with progress + redirect + safe executable replacement
-	fakePE := append([]byte("MZ"), bytes.Repeat([]byte{0x90}, 2048)...)
+	// Streaming download with progress + redirect + SHA-256 verification + safe executable replacement
+	fakePE := makeTestPEForArch(runtime.GOARCH)
+	peHash := sha256.Sum256(fakePE)
+	peHashHex := hex.EncodeToString(peHash[:])
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/dl" {
+		switch r.URL.Path {
+		case "/dl":
 			http.Redirect(w, r, "/file", http.StatusFound)
-			return
+		case "/file":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(fakePE)
+		case "/truncated":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(fakePE[:512])
+		case "/sums-ok":
+			_, _ = fmt.Fprintf(w, "%s  aicsiy.exe\n", peHashHex)
+		case "/sums-bad":
+			_, _ = fmt.Fprintf(w, "%s  aicsiy.exe\n", strings.Repeat("0", 64))
+		default:
+			w.WriteHeader(http.StatusNotFound)
 		}
-		w.Header().Set("Content-Type", "application/octet-stream")
-		_, _ = w.Write(fakePE)
 	}))
 	defer srv.Close()
 
@@ -286,11 +319,41 @@ func TestReleasesListPrereleaseAssetSelectionAndDownload(t *testing.T) {
 		t.Fatalf("expected final progress %d/%d, got %d/%d", len(fakePE), len(fakePE), lastDown, lastTotal)
 	}
 
+	// Truncated download against expected size must fail cleanly.
+	if err := httpDownloadFile(context.Background(), srv.URL+"/truncated", "aicsiy/1.0.0", filepath.Join(dir, "trunc.exe"), int64(len(fakePE)), 1024*1024, nil); err == nil {
+		t.Fatal("expected truncated download to fail completeness check")
+	}
+
+	// Production DownloadReleaseAsset refuses plain HTTP URLs.
+	if _, err := DownloadReleaseAsset(context.Background(), UpdateInfo{AssetName: "aicsiy.exe", AssetURL: srv.URL + "/file"}, "1.0.0", nil); err == nil {
+		t.Fatal("expected DownloadReleaseAsset to reject non-HTTPS URL")
+	}
+
+	// End-to-end SHA-256 verification succeeds on matching hash and rejects mismatch.
+	dlDir := filepath.Join(dir, "updates")
+	verifiedPath, err := downloadReleaseAssetToDir(context.Background(), dlDir, UpdateInfo{
+		AssetName:   "aicsiy.exe",
+		AssetURL:    srv.URL + "/dl",
+		AssetSize:   int64(len(fakePE)),
+		ChecksumURL: srv.URL + "/sums-ok",
+	}, "1.0.0", true, nil)
+	if err != nil {
+		t.Fatalf("verified downloadReleaseAssetToDir failed: %v", err)
+	}
+	if _, err := downloadReleaseAssetToDir(context.Background(), dlDir, UpdateInfo{
+		AssetName:   "aicsiy.exe",
+		AssetURL:    srv.URL + "/dl",
+		AssetSize:   int64(len(fakePE)),
+		ChecksumURL: srv.URL + "/sums-bad",
+	}, "1.0.0", true, nil); err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
+		t.Fatalf("expected SHA-256 mismatch error, got %v", err)
+	}
+
 	curExe := filepath.Join(dir, "aicsiy.exe")
-	if err := os.WriteFile(curExe, append([]byte("MZ"), bytes.Repeat([]byte{0x11}, 2048)...), 0o755); err != nil {
+	if err := os.WriteFile(curExe, makeTestPEForArch(runtime.GOARCH), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := replaceExecutableAt(curExe, dst, true); err != nil {
+	if err := replaceExecutableAt(curExe, verifiedPath, true); err != nil {
 		t.Fatalf("replaceExecutableAt failed: %v", err)
 	}
 	gotBytes, err := os.ReadFile(curExe)
@@ -301,10 +364,64 @@ func TestReleasesListPrereleaseAssetSelectionAndDownload(t *testing.T) {
 		t.Fatalf("expected .old backup executable alongside replaced binary: %v", err)
 	}
 
-	// Reject non-PE file cleanly without touching curExe
+	// Reject non-PE file and wrong-architecture PE cleanly without touching curExe.
 	badFile := filepath.Join(dir, "not_pe.exe")
 	_ = os.WriteFile(badFile, bytes.Repeat([]byte("<html>error</html>"), 100), 0o644)
 	if err := replaceExecutableAt(curExe, badFile, true); err == nil {
 		t.Fatal("expected non-PE file to be rejected before replacing executable")
+	}
+	otherArch := "arm64"
+	if runtime.GOARCH == "arm64" {
+		otherArch = "amd64"
+	}
+	wrongArchFile := filepath.Join(dir, "wrong_arch.exe")
+	_ = os.WriteFile(wrongArchFile, makeTestPEForArch(otherArch), 0o755)
+	if err := verifyWindowsPEHeaderForArch(wrongArchFile, runtime.GOARCH); err == nil || !strings.Contains(err.Error(), "architecture mismatch") {
+		t.Fatalf("expected PE architecture mismatch error, got %v", err)
+	}
+
+	// OpenLocalFile rejects missing paths and directories.
+	if err := OpenLocalFile(""); err == nil {
+		t.Fatal("expected OpenLocalFile(\"\") to fail")
+	}
+	if err := OpenLocalFile(dir); err == nil {
+		t.Fatal("expected OpenLocalFile(directory) to fail")
+	}
+	if err := OpenLocalFile(filepath.Join(dir, "does-not-exist.exe")); err == nil {
+		t.Fatal("expected OpenLocalFile(missing) to fail")
+	}
+}
+
+func makeTestPEForArch(goarch string) []byte {
+	buf := make([]byte, 2048)
+	buf[0] = 'M'
+	buf[1] = 'Z'
+	const peOff = 0x80
+	binary.LittleEndian.PutUint32(buf[0x3C:0x40], peOff)
+	copy(buf[peOff:peOff+4], []byte{'P', 'E', 0, 0})
+	machine := uint16(0x8664)
+	if goarch == "arm64" {
+		machine = 0xAA64
+	}
+	binary.LittleEndian.PutUint16(buf[peOff+4:peOff+6], machine)
+	return buf
+}
+
+func TestCompareSemverPrereleaseNumeric(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"1.2.0-beta.10", "1.2.0-beta.2", 1},
+		{"1.2.0-beta.2", "1.2.0-beta.10", -1},
+		{"1.2.0-alpha.1", "1.2.0-alpha.beta", -1},
+		{"1.2.0-rc.1", "1.2.0-rc.1.1", -1},
+		{"1.2.0", "1.2.0-rc.1", 1},
+		{"v1.1.0", "1.1.0", 0},
+	}
+	for _, tc := range cases {
+		if got := CompareSemver(tc.a, tc.b); got != tc.want {
+			t.Errorf("CompareSemver(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
 	}
 }

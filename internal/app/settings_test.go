@@ -18,8 +18,6 @@ func TestSettingsPersistenceAndSanitize(t *testing.T) {
 	}
 	cfg.Language = "zh-Hans"
 	cfg.ThemeMode = ThemeLight
-	cfg.GlassPreset = GlassFrosted
-	cfg.GlassTint = 72
 	cfg.ReduceTransparency = true
 	cfg.IncreaseContrast = true
 	cfg.WheelMode = WheelNavigate
@@ -68,38 +66,25 @@ func TestSettingsPersistenceAndSanitize(t *testing.T) {
 	}
 }
 
-func TestAppleLiquidGlassSettingsPersistenceAndMigration(t *testing.T) {
+func TestAccessibilitySettingsPersistenceAndLegacyJSON(t *testing.T) {
 	def := DefaultSettings()
-	if def.GlassPreset != GlassClear || def.GlassTint != 24 || !def.GlassTintCustomized || def.ReduceTransparency || def.IncreaseContrast {
-		t.Fatalf("unexpected factory defaults for Apple Liquid Glass: %+v", def)
+	if def.ReduceTransparency || def.IncreaseContrast {
+		t.Fatalf("unexpected factory defaults for accessibility: %+v", def)
 	}
 
-	// Legacy JSON with old 3-stop GlassCrystal (2) migrates cleanly to GlassClear + GlassTint=12
-	legacyCrystal := filepath.Join(t.TempDir(), "legacy_crystal.json")
-	if err := os.WriteFile(legacyCrystal, []byte(`{"glass_preset":2}`), 0o644); err != nil {
+	// Legacy JSON with removed glass_preset / glass_tint / bg_style keys loads cleanly without error.
+	legacyPath := filepath.Join(t.TempDir(), "legacy_glass.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"bg_style":2,"glass_preset":1,"glass_tint":72,"reduce_transparency":true}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	gotCrystal := LoadSettings(legacyCrystal)
-	if gotCrystal.GlassPreset != GlassClear || gotCrystal.GlassTint != 12 || !gotCrystal.GlassTintCustomized {
-		t.Fatalf("expected legacy GlassPreset(2) to migrate to GlassClear/12, got %+v", gotCrystal)
+	gotLegacy := LoadSettings(legacyPath)
+	if gotLegacy.ThemeMode != ThemeSystem || !gotLegacy.ReduceTransparency {
+		t.Fatalf("expected legacy JSON to load cleanly, got %+v", gotLegacy)
 	}
 
-	// Legacy JSON with old GlassVivid (1) migrates cleanly to GlassFrosted + GlassTint=72
-	legacyVivid := filepath.Join(t.TempDir(), "legacy_vivid.json")
-	if err := os.WriteFile(legacyVivid, []byte(`{"glass_preset":1}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gotVivid := LoadSettings(legacyVivid)
-	if gotVivid.GlassPreset != GlassFrosted || gotVivid.GlassTint != 72 || !gotVivid.GlassTintCustomized {
-		t.Fatalf("expected legacy GlassPreset(1) to migrate to GlassFrosted/72, got %+v", gotVivid)
-	}
-
-	// Explicit 0% GlassTint + ReduceTransparency + IncreaseContrast round-trips cleanly
-	customPath := filepath.Join(t.TempDir(), "glass_custom.json")
+	// ReduceTransparency + IncreaseContrast round-trip cleanly.
+	customPath := filepath.Join(t.TempDir(), "a11y_custom.json")
 	cfg := DefaultSettings()
-	cfg.GlassPreset = GlassClear
-	cfg.GlassTint = 0
-	cfg.GlassTintCustomized = true
 	cfg.ReduceTransparency = true
 	cfg.IncreaseContrast = true
 	if err := SaveSettings(customPath, cfg); err != nil {
@@ -107,19 +92,7 @@ func TestAppleLiquidGlassSettingsPersistenceAndMigration(t *testing.T) {
 	}
 	reloaded := LoadSettings(customPath)
 	if !reflect.DeepEqual(reloaded, cfg) {
-		t.Fatalf("expected exact round-trip for Apple Liquid Glass settings: got %+v, want %+v", reloaded, cfg)
-	}
-
-	// Out-of-range GlassTint clamps cleanly to 0..100
-	hi := Settings{GlassTint: 150, GlassTintCustomized: true}
-	hi.Sanitize()
-	if hi.GlassTint != 100 {
-		t.Fatalf("expected GlassTint clamped to 100, got %d", hi.GlassTint)
-	}
-	lo := Settings{GlassTint: -20, GlassTintCustomized: true}
-	lo.Sanitize()
-	if lo.GlassTint != 0 {
-		t.Fatalf("expected GlassTint clamped to 0, got %d", lo.GlassTint)
+		t.Fatalf("expected exact round-trip for accessibility settings: got %+v, want %+v", reloaded, cfg)
 	}
 }
 
@@ -336,7 +309,7 @@ func TestSettingsConcurrentAsyncFlushAndSaveSerialization(t *testing.T) {
 			for i := 0; i < 15; i++ {
 				cfg := DefaultSettings()
 				cfg.JPEGQuality = 60 + ((id*7 + i) % 41)
-				cfg.GlassTint = (id*11 + i*3) % 101
+				cfg.SlideshowInterval = 2 + ((id*5 + i) % 29)
 				if (id+i)%3 == 0 {
 					_ = SaveSettings(cfgPath, cfg)
 				} else {
@@ -354,7 +327,6 @@ func TestSettingsConcurrentAsyncFlushAndSaveSerialization(t *testing.T) {
 	finalCfg := DefaultSettings()
 	finalCfg.Language = "en"
 	finalCfg.JPEGQuality = 97
-	finalCfg.GlassTint = 41
 	finalCfg.SlideshowInterval = 13
 	SaveSettingsAsync(cfgPath, finalCfg)
 	FlushPendingSettings()
@@ -368,7 +340,7 @@ func TestSettingsConcurrentAsyncFlushAndSaveSerialization(t *testing.T) {
 		t.Fatal("settings file empty after FlushPendingSettings")
 	}
 	loaded := LoadSettings(cfgPath)
-	if loaded.Language != "en" || loaded.JPEGQuality != 97 || loaded.GlassTint != 41 || loaded.SlideshowInterval != 13 {
+	if loaded.Language != "en" || loaded.JPEGQuality != 97 || loaded.SlideshowInterval != 13 {
 		t.Fatalf("older concurrent flush clobbered final settings: got %+v, want %+v", loaded, finalCfg)
 	}
 }

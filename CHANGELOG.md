@@ -11,6 +11,10 @@ During development, maintain the Unreleased drafts ([English](changelog/unreleas
 
 [English Draft](changelog/unreleased/en-US.md) · [简体中文草稿](changelog/unreleased/zh-CN.md)
 
+## [1.1.0] - 2026-12-14
+
+[English](changelog/1.1.0/en-US.md) · [简体中文](changelog/1.1.0/zh-CN.md)
+
 ## [1.0.0] - 2026-12-13
 
 [English](changelog/1.0.0/en-US.md) · [简体中文](changelog/1.0.0/zh-CN.md)

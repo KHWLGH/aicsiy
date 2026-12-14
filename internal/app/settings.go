@@ -13,16 +13,6 @@ import (
 	"aicsiy/internal/platform"
 )
 
-// GlassPreset selects the surface texture of Liquid Glass (inspired by domestic Android OS & iOS Liquid Glass):
-// GlassClear ("透明" — crystal-clear strong iOS lens refraction) vs GlassFrosted ("磨砂" — silky matte Gaussian frost),
-// decoupled from continuous GlassTint ("着色浓度" 0..100%).
-type GlassPreset uint8
-
-const (
-	GlassClear   GlassPreset = iota // Legacy clear preset
-	GlassFrosted                    // Legacy frosted preset
-)
-
 // AccentMode selects whether UI accent tokens follow the OS accent color or a user-chosen custom color.
 type AccentMode uint8
 
@@ -76,12 +66,9 @@ type Settings struct {
 	AlwaysOnTop        bool          `json:"always_on_top"`      // Persist window Always On Top across restarts
 	ThemeMode          ThemeMode     `json:"theme_mode"`         // 0=Follow System (default), 1=Dark, 2=Light
 	AccentMode         AccentMode    `json:"accent_mode"`        // 0=Follow System (default), 1=Custom
-	AccentColor       string        `json:"accent_color,omitempty"` // Custom #RRGGBB accent color when AccentMode==AccentCustom
-	GlassPreset       GlassPreset   `json:"glass_preset"`       // 0=Clear ("透明", default), 1=Frosted ("磨砂")
-	GlassTint           int           `json:"glass_tint"`            // 0..100% independent tint concentration ("着色浓度", default 24)
-	GlassTintCustomized bool          `json:"glass_tint_customized"` // Distinguishes explicit 0% from legacy missing key
-	ReduceTransparency bool          `json:"reduce_transparency"`   // Apple Accessibility: replaces translucent glass with solid dark surfaces
-	IncreaseContrast   bool          `json:"increase_contrast"`     // Apple Accessibility: sharpens rims & hairline borders
+	AccentColor        string        `json:"accent_color,omitempty"` // Custom #RRGGBB accent color when AccentMode==AccentCustom
+	ReduceTransparency bool          `json:"reduce_transparency"`    // Accessibility: replaces translucent flyouts with solid surfaces
+	IncreaseContrast   bool          `json:"increase_contrast"`      // Accessibility: sharpens borders & hairlines
 	WheelMode          WheelBehavior  `json:"wheel_mode"`           // 0=Zoom, 1=Prev/Next Image
 	OpenTarget         OpenTargetMode `json:"open_target"`          // 0=Ask, 1=Replace Current, 2=New Window
 	OpenView           OpenViewMode   `json:"open_view"`            // 0=Standard Viewing, 1=Pure Canvas
@@ -144,9 +131,6 @@ func DefaultSettings() Settings {
 		ThemeMode:           ThemeSystem,
 		AccentMode:          AccentSystem,
 		AccentColor:         DefaultAccentHex,
-		GlassPreset:         GlassClear,
-		GlassTint:           24,
-		GlassTintCustomized: true,
 		ReduceTransparency:  false,
 		IncreaseContrast:    false,
 		WheelMode:           WheelZoom,
@@ -207,22 +191,6 @@ func (s *Settings) Sanitize() {
 	if !s.AutoHideChromeCustomized {
 		s.AutoHideChrome = true
 		s.AutoHideChromeCustomized = true
-	}
-	if s.GlassPreset > GlassFrosted {
-		s.GlassPreset = GlassClear
-	}
-	if !s.GlassTintCustomized {
-		if s.GlassPreset == GlassFrosted {
-			s.GlassTint = 72
-		} else {
-			s.GlassTint = 24
-		}
-		s.GlassTintCustomized = true
-	}
-	if s.GlassTint < 0 {
-		s.GlassTint = 0
-	} else if s.GlassTint > 100 {
-		s.GlassTint = 100
 	}
 	if s.WheelMode > WheelNavigate {
 		s.WheelMode = WheelZoom
@@ -466,8 +434,6 @@ func LoadSettings(path string) Settings {
 	if err != nil {
 		return cfg
 	}
-	cfg.GlassTintCustomized = false
-	cfg.GlassTint = -1
 	cfg.AlphaGridCustomized = false
 	cfg.FilmstripCustomized = false
 	cfg.AutoHideChromeCustomized = false
@@ -476,25 +442,6 @@ func LoadSettings(path string) Settings {
 	cfg.ConfirmDeleteCustomized = false
 	cfg.LoopNavCustomized = false
 	_ = json.Unmarshal(data, &cfg)
-	if !cfg.GlassTintCustomized {
-		if cfg.GlassTint >= 0 {
-			cfg.GlassTintCustomized = true
-		} else {
-			// Migrate legacy 3-stop GlassPreset (0=Standard, 1=Vivid, 2=Crystal) into Clear/Frosted + GlassTint.
-			switch cfg.GlassPreset {
-			case 1:
-				cfg.GlassPreset = GlassFrosted
-				cfg.GlassTint = 72
-			case 2:
-				cfg.GlassPreset = GlassClear
-				cfg.GlassTint = 12
-			default:
-				cfg.GlassPreset = GlassClear
-				cfg.GlassTint = 24
-			}
-			cfg.GlassTintCustomized = true
-		}
-	}
 	cfg.Sanitize()
 	return cfg
 }

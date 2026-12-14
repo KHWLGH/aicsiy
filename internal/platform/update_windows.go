@@ -6,8 +6,10 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -370,30 +372,52 @@ func httpDownloadFile(ctx context.Context, endpoint, userAgent, destPath string,
 	}
 	userAgent = strings.NewReplacer("\r", "", "\n", "").Replace(userAgent)
 
-	partPath := destPath + ".part"
-	_ = os.Remove(partPath)
+	// Use a unique temporary file per attempt so a canceled WinHTTP goroutine still draining
+	// WinHttpReadData can never collide with an immediate retry on Windows.
+	tmp, err := os.CreateTemp(filepath.Dir(destPath), ".aicsiy-dl-*.part")
+	if err != nil {
+		return err
+	}
+	partPath := tmp.Name()
+	_ = tmp.Close()
 
+	var mu sync.Mutex
+	abandoned := false
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- winhttpDownloadSync(ctx, parsed, userAgent, partPath, expectedSize, maxBytes, onProgress)
+		dlErr := winhttpDownloadSync(ctx, parsed, userAgent, partPath, expectedSize, maxBytes, onProgress)
+		mu.Lock()
+		if abandoned || dlErr != nil || ctx.Err() != nil {
+			mu.Unlock()
+			_ = os.Remove(partPath)
+			if dlErr == nil {
+				dlErr = ctx.Err()
+			}
+			errCh <- dlErr
+			return
+		}
+		_ = os.Remove(destPath)
+		renErr := os.Rename(partPath, destPath)
+		if renErr != nil {
+			_ = os.Remove(partPath)
+		}
+		mu.Unlock()
+		errCh <- renErr
 	}()
 
 	select {
 	case dlErr := <-errCh:
 		if dlErr != nil {
-			_ = os.Remove(partPath)
 			if cerr := ctx.Err(); cerr != nil {
 				return cerr
 			}
 			return dlErr
 		}
-		_ = os.Remove(destPath)
-		if err := os.Rename(partPath, destPath); err != nil {
-			_ = os.Remove(partPath)
-			return err
-		}
 		return nil
 	case <-ctx.Done():
+		mu.Lock()
+		abandoned = true
+		mu.Unlock()
 		return ctx.Err()
 	}
 }
@@ -562,6 +586,15 @@ func winhttpDownloadSync(ctx context.Context, parsed parsedHTTPURL, userAgent, p
 		return err
 	}
 	closed = true
+	if downloaded <= 0 {
+		return fmt.Errorf("downloaded file is empty")
+	}
+	if total > 0 && downloaded != total {
+		return fmt.Errorf("incomplete download: received %d of %d bytes", downloaded, total)
+	}
+	if expectedSize > 0 && downloaded != expectedSize {
+		return fmt.Errorf("download size mismatch: received %d bytes, expected %d", downloaded, expectedSize)
+	}
 	if onProgress != nil {
 		if total <= 0 {
 			total = downloaded

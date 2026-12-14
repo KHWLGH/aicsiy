@@ -2,7 +2,7 @@
 
 # 技术架构与开发指南
 
-**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 主程序约 **16.85 MiB**，可独立运行。
+**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 主程序约 **17.36 MiB**，可独立运行。
 
 ## 技术栈
 
@@ -11,7 +11,7 @@
 | **核心语言** | `Go 1.27+`（`CGO_ENABLED=0`） | 单文件构建，GC 配置为 `GOGC=200` 和 `GOMEMLIMIT=1.5GiB`。 |
 | **原生 GPU UI** | [`egoist/mygo`](https://github.com/egoist/mygo)、`go-text/typesetting` | 即时模式原生 GPU 引擎、多实例窗口、HiDPI 中英文排版与系统文件对话框。 |
 | **着色器与图形** | 5 套预编译 `Kage` 着色器、`D3D11` / `Metal` / `OpenGL` | `present`、`hdr_present`、`grade`、`fluentAcrylic` 与 `alphaGrid`。 |
-| **系统级桥接** | `ebitengine/purego`、Win32 `DWM` / `WIC` COM | 系统云母、常驻 WIC SIMD 解码、全尺寸 RAW、OLE 拖出、`StrCmpLogicalW`、打印与 JumpList。 |
+| **系统级桥接** | `ebitengine/purego`、Win32 `DWM` / `WIC` COM | DWM 深浅色圆角窗框、常驻 WIC SIMD 解码、全尺寸 RAW、OLE 拖出、`StrCmpLogicalW`、打印与 JumpList。 |
 | **编解码管线** | `gav1d`、`h265`、`jxl`、`picsetgo`、`x/image`、自研纯 Go | 37 种查看 + 11 种导出（含无损 VP8L WebP 与 16 位 BT.2020/PQ HDR PNG）。 |
 | **色彩与元数据** | `internal/radiance`、`internal/imgmeta` | 多屏 ICC、CICP / PQ / HLG / OpenEXR / Gain-Map 转换、Oklab 色卡与零依赖 EXIF/RAW 解析。 |
 
@@ -81,7 +81,7 @@ Windows 构建使用 DEFLATE 压缩的 D3D11 字节码和预编译 HLSL。各平
 | **`OpenPathsFast`** | 单图立刻开解，同目录异步扫描与拼音排序 | 万图目录 **~0.05 ms** 抢占首帧解码 |
 | **WIC COM 线程池** | 锁定线程常驻 COM 工人 + `sync.Pool` 256 行条带池 | 5K JPEG（`5278×3519`）仅需 **~48 ms**（`3.1×` 标准库）· 缩略图 **~1 ms** |
 | **120Hz 实时直方图** | `GradeEvaluator` 将常量矩阵外提出像素循环 | **~0.5 ms** 同步刷新 128-bin 光色直方图 |
-| **Win32 与 IPC** | DWM `系统云母`、哈希命名管道（支持 `>64 KiB`）、手动 WinHTTP | 全程零 CGO；支持 `portable.txt` 目录隔离 |
+| **Win32 与 IPC** | DWM 深浅色窗框、哈希命名管道（支持 `>64 KiB`）、手动 WinHTTP | 全程零 CGO；支持 `portable.txt` 隔离与 SHA-256 校验更新 |
 
 ## 构建、测试与自动化流水线
 

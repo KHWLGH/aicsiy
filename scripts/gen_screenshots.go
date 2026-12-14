@@ -401,8 +401,6 @@ func renderPass(wd, outDir, langCode string, scenes []shotScene) error {
 	state.Settings = app.DefaultSettings()
 	state.Settings.Language = langCode
 	state.Settings.ThemeMode = app.ThemeDark
-	state.Settings.GlassPreset = app.GlassClear
-	state.Settings.GlassTint = 24
 	state.Settings.ReduceTransparency = false
 	state.Settings.IncreaseContrast = false
 	state.Settings.AutoHideChrome = false
@@ -561,7 +559,6 @@ func main() {
 
 	// Precompile all shaders up front and wait briefly so DXBC disk cache / D3DCompile completes headlessly.
 	appUI.PrecompileStartupShaders()
-	go appUI.WarmWelcomeBackdrop()
 	go editor.PrecompileShaders()
 	go editor.PrecompileHDRPresentShader()
 

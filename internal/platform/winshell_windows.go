@@ -394,3 +394,33 @@ func OpenExternalURL(rawURL string) error {
 	}
 	return nil
 }
+
+// OpenLocalFile launches an existing local file (e.g. a downloaded setup.exe or archive)
+// using the OS default handler.
+func OpenLocalFile(path string) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return fmt.Errorf("empty file path")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return fmt.Errorf("path is a directory")
+	}
+	verb, _ := syscall.UTF16PtrFromString("open")
+	filePtr, err := syscall.UTF16PtrFromString(abs)
+	if err != nil {
+		return err
+	}
+	r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(filePtr)), 0, 0, 1)
+	if r <= 32 {
+		return fmt.Errorf("failed to open local file (code %d)", r)
+	}
+	return nil
+}

@@ -508,8 +508,6 @@ type Strings struct {
 	SetLangAuto        string
 	SetAlphaGridTitle      string
 	ZoomFineHeading        string
-	SetGlassTitle       string
-	SetGlassTintSlider  string
 	SetSecAccent        string
 	SetAccentModeTitle  string
 	AccentOptSystem     string
@@ -678,7 +676,6 @@ type Strings struct {
 	AboutCheckingUpdate      string
 	AboutUpToDateFmt         string
 	AboutUpdateAvailFmt      string
-	AboutOpenReleaseBtn      string
 	AboutUpdateErrFmt        string
 	AboutStarGitHubBtn       string
 	AboutStarGitHubTip       string
@@ -1179,8 +1176,6 @@ var zhStrings = Strings{
 	SetLangAuto:        "跟随系统",
 	SetAlphaGridTitle:      "透明区域棋盘格",
 	ZoomFineHeading:        "缩放",
-	SetGlassTitle:       "亚克力材质",
-	SetGlassTintSlider:  "亚克力浓度",
 	SetSecAccent:        "强调色",
 	SetAccentModeTitle:  "色彩来源",
 	AccentOptSystem:     "跟随系统",
@@ -1348,7 +1343,6 @@ var zhStrings = Strings{
 	AboutCheckingUpdate:      "正在检查 GitHub 最新版本...",
 	AboutUpToDateFmt:         "当前已是最新版本 (%s)",
 	AboutUpdateAvailFmt:      "发现新版本 %s",
-	AboutOpenReleaseBtn:      "前往下载",
 	AboutUpdateErrFmt:        "检查更新失败：%s",
 	AboutStarGitHubBtn:       "去 Github 给个 Star",
 	AboutStarGitHubTip:       "在浏览器打开 aicsiy GitHub 仓库并点亮 Star",
@@ -1848,8 +1842,6 @@ var enStrings = Strings{
 	SetLangAuto:        "System Auto",
 	SetAlphaGridTitle:      "Transparency Grid",
 	ZoomFineHeading:        "Zoom",
-	SetGlassTitle:       "Acrylic Material",
-	SetGlassTintSlider:  "Acrylic Opacity",
 	SetSecAccent:        "Accent Color",
 	SetAccentModeTitle:  "Color Source",
 	AccentOptSystem:     "Follow System",
@@ -2017,7 +2009,6 @@ var enStrings = Strings{
 	AboutCheckingUpdate:      "Checking GitHub Releases...",
 	AboutUpToDateFmt:         "You're up to date (%s)",
 	AboutUpdateAvailFmt:      "Update available: %s",
-	AboutOpenReleaseBtn:      "Download Release",
 	AboutUpdateErrFmt:        "Update check failed: %s",
 	AboutStarGitHubBtn:       "Star on GitHub",
 	AboutStarGitHubTip:       "Open the aicsiy GitHub repository in your browser to give it a Star",

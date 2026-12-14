@@ -2,6 +2,9 @@ package platform
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,27 +25,30 @@ const (
 	ReleasesListAPIURL = "https://api.github.com/repos/KHWLGH/aicsiy/releases?per_page=10"
 	ReleasesPageURL    = "https://github.com/KHWLGH/aicsiy/releases"
 
-	releaseCheckTimeout     = 8 * time.Second
-	assetDownloadTimeout    = 10 * time.Minute
-	maxReleaseResponseBytes = 512 * 1024
-	maxDownloadAssetBytes   = 128 * 1024 * 1024
+	releaseCheckTimeout      = 8 * time.Second
+	assetDownloadTimeout     = 10 * time.Minute
+	maxReleaseResponseBytes  = 512 * 1024
+	maxChecksumResponseBytes = 64 * 1024
+	maxDownloadAssetBytes    = 128 * 1024 * 1024
 )
 
 // UpdateInfo describes the result of a release check against GitHub Releases.
 type UpdateInfo struct {
-	CurrentVersion  string
-	LatestVersion   string
-	LatestTag       string
-	ReleaseName     string
-	ReleaseNotes    string
-	PublishedAt     string // YYYY-MM-DD when available
-	ReleaseURL      string
-	Prerelease      bool
-	HasUpdate       bool
-	AssetName       string
-	AssetURL        string
-	AssetSize       int64
-	AssetIsPortable bool // true when the matched asset is a direct portable executable replacement
+	CurrentVersion    string
+	LatestVersion     string
+	LatestTag         string
+	ReleaseName       string
+	ReleaseNotes      string
+	PublishedAt       string // YYYY-MM-DD when available
+	ReleaseURL        string
+	Prerelease        bool
+	HasUpdate         bool
+	AssetName         string
+	AssetURL          string
+	AssetSize         int64
+	AssetIsPortable   bool   // true when the matched asset is a direct portable executable replacement
+	ChecksumAssetName string // matched SHA256SUMS.txt or <asset>.sha256 filename
+	ChecksumURL       string // verified https:// URL for SHA-256 verification
 }
 
 type githubReleaseAsset struct {
@@ -176,30 +182,67 @@ func buildUpdateInfoFromPayload(payload githubReleasePayload, currentVersion, go
 		pub = pub[:10]
 	}
 	notes := strings.TrimSpace(strings.ReplaceAll(payload.Body, "\r\n", "\n"))
-	assetName, assetURL, assetSize, isPortable := selectReleaseAsset(payload.Assets, goos, goarch)
+	portableMode := preferPortableReleaseAsset()
+	assetName, assetURL, assetSize, isPortable := selectReleaseAssetForMode(payload.Assets, goos, goarch, portableMode)
+	checksumName, checksumURL := selectChecksumAsset(payload.Assets, assetName)
 	return UpdateInfo{
-		CurrentVersion:  cur,
-		LatestVersion:   latest,
-		LatestTag:       tag,
-		ReleaseName:     strings.TrimSpace(payload.Name),
-		ReleaseNotes:    notes,
-		PublishedAt:     pub,
-		ReleaseURL:      releaseURL,
-		Prerelease:      payload.Prerelease,
-		HasUpdate:       CompareSemver(latest, cur) > 0,
-		AssetName:       assetName,
-		AssetURL:        assetURL,
-		AssetSize:       assetSize,
-		AssetIsPortable: isPortable,
+		CurrentVersion:    cur,
+		LatestVersion:     latest,
+		LatestTag:         tag,
+		ReleaseName:       strings.TrimSpace(payload.Name),
+		ReleaseNotes:      notes,
+		PublishedAt:       pub,
+		ReleaseURL:        releaseURL,
+		Prerelease:        payload.Prerelease,
+		HasUpdate:         CompareSemver(latest, cur) > 0,
+		AssetName:         assetName,
+		AssetURL:          assetURL,
+		AssetSize:         assetSize,
+		AssetIsPortable:   isPortable,
+		ChecksumAssetName: checksumName,
+		ChecksumURL:       checksumURL,
 	}, nil
 }
 
+func hasInnoUninstaller(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	return isRegularFile(filepath.Join(dir, "unins000.exe")) || isRegularFile(filepath.Join(dir, "unins000.dat"))
+}
+
+// preferPortableReleaseAsset reports whether this Windows process should prefer a standalone
+// portable executable over the Inno Setup installer (true for portable.txt / standalone portable
+// folders; false for Inno Setup installs or non-writable directories).
+func preferPortableReleaseAsset() bool {
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	if IsPortableMode() {
+		return true
+	}
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return false
+	}
+	dir := filepath.Dir(exe)
+	if hasInnoUninstaller(dir) {
+		return false
+	}
+	return isDirWritable(dir)
+}
+
 func selectReleaseAsset(assets []githubReleaseAsset, goos, goarch string) (name, url string, size int64, isPortable bool) {
+	return selectReleaseAssetForMode(assets, goos, goarch, true)
+}
+
+func selectReleaseAssetForMode(assets []githubReleaseAsset, goos, goarch string, portableMode bool) (name, url string, size int64, isPortable bool) {
 	bestScore := -1
 	for _, a := range assets {
 		n := strings.TrimSpace(a.Name)
 		u := strings.TrimSpace(a.BrowserDownloadURL)
-		if n == "" || (!strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://")) {
+		// Strictly require HTTPS for all release downloads.
+		if n == "" || !strings.HasPrefix(u, "https://") {
 			continue
 		}
 		low := strings.ToLower(n)
@@ -213,6 +256,9 @@ func selectReleaseAsset(assets []githubReleaseAsset, goos, goarch string) (name,
 		portable := false
 		switch goos {
 		case "windows":
+			if strings.Contains(low, "linux") || strings.Contains(low, "darwin") || strings.Contains(low, "macos") {
+				continue
+			}
 			isArm := strings.Contains(low, "arm64") || strings.Contains(low, "aarch64")
 			isAmd := strings.Contains(low, "amd64") || strings.Contains(low, "x64") || strings.Contains(low, "x86_64")
 			if goarch == "arm64" && !isArm {
@@ -221,18 +267,33 @@ func selectReleaseAsset(assets []githubReleaseAsset, goos, goarch string) (name,
 			if goarch == "amd64" && isArm {
 				continue
 			}
-			isInstaller := strings.Contains(low, "setup") || strings.Contains(low, "installer")
-			switch {
-			case strings.HasSuffix(low, ".exe") && !isInstaller:
-				score = 100
-				if isAmd || isArm || low == "aicsiy.exe" {
-					score = 120
+			isInstaller := strings.Contains(low, "setup") || strings.Contains(low, "installer") || strings.HasSuffix(low, ".msi")
+			isStandaloneExe := strings.HasSuffix(low, ".exe") && !isInstaller
+			isWinZip := strings.HasSuffix(low, ".zip") && (strings.Contains(low, "win") || isAmd || isArm)
+			if portableMode {
+				switch {
+				case isStandaloneExe:
+					score = 100
+					if isAmd || isArm || low == "aicsiy.exe" {
+						score = 120
+					}
+					portable = true
+				case isWinZip:
+					score = 90
+				case isInstaller:
+					score = 60
 				}
-				portable = true
-			case strings.HasSuffix(low, ".msi") || (strings.HasSuffix(low, ".exe") && isInstaller):
-				score = 80
-			case strings.HasSuffix(low, ".zip") && (strings.Contains(low, "win") || isAmd || isArm):
-				score = 60
+			} else {
+				// Installed app (Inno Setup or read-only directory): prefer the proper installer so
+				// Windows Uninstall metadata, notices, and file associations stay synchronized.
+				switch {
+				case isInstaller:
+					score = 120
+				case isWinZip:
+					score = 80
+				case isStandaloneExe:
+					score = 60
+				}
 			}
 		case "darwin":
 			if !strings.Contains(low, "darwin") && !strings.Contains(low, "mac") && !strings.HasSuffix(low, ".dmg") {
@@ -277,18 +338,57 @@ func selectReleaseAsset(assets []githubReleaseAsset, goos, goarch string) (name,
 	return name, url, size, isPortable
 }
 
+func selectChecksumAsset(assets []githubReleaseAsset, assetName string) (name, url string) {
+	if strings.TrimSpace(assetName) == "" {
+		return "", ""
+	}
+	exactWant := strings.ToLower(strings.TrimSpace(assetName)) + ".sha256"
+	var fallbackName, fallbackURL string
+	for _, a := range assets {
+		n := strings.TrimSpace(a.Name)
+		u := strings.TrimSpace(a.BrowserDownloadURL)
+		if n == "" || !strings.HasPrefix(u, "https://") {
+			continue
+		}
+		low := strings.ToLower(n)
+		if low == exactWant {
+			return n, u
+		}
+		if low == "sha256sums.txt" || low == "sha256sums" || low == "checksums.txt" {
+			if fallbackURL == "" || low == "sha256sums.txt" {
+				fallbackName = n
+				fallbackURL = u
+			}
+		}
+	}
+	return fallbackName, fallbackURL
+}
+
 // UpdateDownloadDir returns the local directory used to store downloaded release assets.
 func UpdateDownloadDir() string {
 	return filepath.Join(AppDataDir(), "updates")
 }
 
-// DownloadReleaseAsset streams the matched release asset to UpdateDownloadDir() with live progress callbacks.
+// DownloadReleaseAsset streams the matched release asset to UpdateDownloadDir() with live progress callbacks,
+// enforcing HTTPS, download completeness, and SHA-256 verification against SHA256SUMS.txt / *.sha256 when published.
 func DownloadReleaseAsset(ctx context.Context, info UpdateInfo, currentVersion string, onProgress func(downloaded, total int64)) (string, error) {
+	return downloadReleaseAssetToDir(ctx, UpdateDownloadDir(), info, currentVersion, false, onProgress)
+}
+
+func downloadReleaseAssetToDir(ctx context.Context, dir string, info UpdateInfo, currentVersion string, allowInsecureTestHTTP bool, onProgress func(downloaded, total int64)) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if strings.TrimSpace(info.AssetURL) == "" {
+	assetURL := strings.TrimSpace(info.AssetURL)
+	if assetURL == "" {
 		return "", fmt.Errorf("no downloadable asset URL")
+	}
+	if !allowInsecureTestHTTP && !strings.HasPrefix(assetURL, "https://") {
+		return "", fmt.Errorf("refusing non-HTTPS release asset URL")
+	}
+	checksumURL := strings.TrimSpace(info.ChecksumURL)
+	if checksumURL != "" && !allowInsecureTestHTTP && !strings.HasPrefix(checksumURL, "https://") {
+		return "", fmt.Errorf("refusing non-HTTPS checksum URL")
 	}
 	baseName := sanitizeDownloadFilename(info.AssetName)
 	if baseName == "" {
@@ -297,19 +397,112 @@ func DownloadReleaseAsset(ctx context.Context, info UpdateInfo, currentVersion s
 			baseName += ".exe"
 		}
 	}
-	dir := UpdateDownloadDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
 	destPath := filepath.Join(dir, baseName)
+	stageFile, err := os.CreateTemp(dir, ".aicsiy-stage-*")
+	if err != nil {
+		return "", err
+	}
+	stagePath := stageFile.Name()
+	_ = stageFile.Close()
+	defer func() { _ = os.Remove(stagePath) }()
+
 	dlCtx, cancel := context.WithTimeout(ctx, assetDownloadTimeout)
 	defer cancel()
 
 	ua := "aicsiy/" + strings.TrimPrefix(strings.TrimSpace(currentVersion), "v")
-	if err := httpDownloadFile(dlCtx, info.AssetURL, ua, destPath, info.AssetSize, maxDownloadAssetBytes, onProgress); err != nil {
+	if err := httpDownloadFile(dlCtx, assetURL, ua, stagePath, info.AssetSize, maxDownloadAssetBytes, onProgress); err != nil {
+		return "", err
+	}
+
+	if checksumURL != "" {
+		sumCtx, sumCancel := context.WithTimeout(dlCtx, releaseCheckTimeout)
+		status, sumBody, sumErr := httpGetUpdate(sumCtx, checksumURL, ua, "text/plain", maxChecksumResponseBytes)
+		sumCancel()
+		if sumErr != nil {
+			return "", fmt.Errorf("fetch SHA-256 checksums: %w", sumErr)
+		}
+		if status != 200 {
+			return "", fmt.Errorf("fetch SHA-256 checksums: HTTP %d", status)
+		}
+		expectedHex, ok := parseSHA256Checksum(sumBody, info.AssetName)
+		if !ok {
+			return "", fmt.Errorf("SHA-256 checksum entry missing for %s", info.AssetName)
+		}
+		if err := verifyFileSHA256(stagePath, expectedHex); err != nil {
+			return "", err
+		}
+	}
+
+	_ = os.Remove(destPath)
+	if err := os.Rename(stagePath, destPath); err != nil {
 		return "", err
 	}
 	return destPath, nil
+}
+
+func parseSHA256Checksum(body []byte, assetName string) (string, bool) {
+	want := strings.ToLower(strings.TrimSpace(filepath.Base(strings.ReplaceAll(assetName, "\\", "/"))))
+	var singleHash string
+	var validLines int
+	for _, rawLine := range strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 0 || !isValidSHA256Hex(fields[0]) {
+			continue
+		}
+		validLines++
+		hash := strings.ToLower(fields[0])
+		if len(fields) == 1 {
+			singleHash = hash
+			continue
+		}
+		fileToken := strings.TrimSpace(strings.TrimPrefix(line[len(fields[0]):], " "))
+		fileToken = strings.TrimPrefix(fileToken, "*")
+		fileBase := strings.ToLower(filepath.Base(strings.ReplaceAll(fileToken, "\\", "/")))
+		if want != "" && fileBase == want {
+			return hash, true
+		}
+	}
+	if validLines == 1 && singleHash != "" {
+		return singleHash, true
+	}
+	return "", false
+}
+
+func isValidSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func verifyFileSHA256(path, expectedHex string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return fmt.Errorf("hash downloaded file: %w", err)
+	}
+	gotHex := hex.EncodeToString(h.Sum(nil))
+	if !strings.EqualFold(gotHex, strings.TrimSpace(expectedHex)) {
+		return fmt.Errorf("SHA-256 mismatch (got %s, want %s)", gotHex[:12], strings.ToLower(strings.TrimSpace(expectedHex))[:12])
+	}
+	return nil
 }
 
 func sanitizeDownloadFilename(name string) string {
@@ -327,7 +520,7 @@ func sanitizeDownloadFilename(name string) string {
 }
 
 // CanReplaceSelfExecutable reports whether the current running binary can be safely replaced in place
-// (portable Windows .exe inside a writable directory).
+// (standalone/portable Windows .exe inside a writable directory without an Inno Setup uninstaller).
 func CanReplaceSelfExecutable() bool {
 	if runtime.GOOS != "windows" {
 		return false
@@ -336,7 +529,11 @@ func CanReplaceSelfExecutable() bool {
 	if err != nil || !strings.HasSuffix(strings.ToLower(exe), ".exe") {
 		return false
 	}
-	return isDirWritable(filepath.Dir(exe))
+	dir := filepath.Dir(exe)
+	if hasInnoUninstaller(dir) {
+		return false
+	}
+	return isDirWritable(dir)
 }
 
 func isDirWritable(dir string) bool {
@@ -351,7 +548,7 @@ func isDirWritable(dir string) bool {
 }
 
 // ReplaceSelfExecutable atomically swaps the running Windows portable executable with downloadedExePath
-// after verifying the PE header, rolling back cleanly if any step fails.
+// after verifying the PE header & CPU architecture, rolling back cleanly if any step fails.
 func ReplaceSelfExecutable(downloadedExePath string) error {
 	if runtime.GOOS != "windows" {
 		return fmt.Errorf("in-place portable replacement is only supported on Windows")
@@ -363,12 +560,15 @@ func ReplaceSelfExecutable(downloadedExePath string) error {
 	if resolved, rerr := filepath.EvalSymlinks(curExe); rerr == nil && resolved != "" {
 		curExe = resolved
 	}
+	if hasInnoUninstaller(filepath.Dir(curExe)) {
+		return fmt.Errorf("cannot replace an Inno Setup installation in place; run the installer instead")
+	}
 	return replaceExecutableAt(curExe, downloadedExePath, true)
 }
 
 func replaceExecutableAt(curExe, newExe string, verifyPE bool) error {
 	if verifyPE {
-		if err := verifyWindowsPEHeader(newExe); err != nil {
+		if err := verifyWindowsPEHeaderForArch(newExe, runtime.GOARCH); err != nil {
 			return err
 		}
 	}
@@ -386,6 +586,10 @@ func replaceExecutableAt(curExe, newExe string, verifyPE bool) error {
 }
 
 func verifyWindowsPEHeader(path string) error {
+	return verifyWindowsPEHeaderForArch(path, runtime.GOARCH)
+}
+
+func verifyWindowsPEHeaderForArch(path, goarch string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -398,12 +602,34 @@ func verifyWindowsPEHeader(path string) error {
 	if st.Size() < 1024 {
 		return fmt.Errorf("downloaded file too small (%d bytes)", st.Size())
 	}
-	var hdr [2]byte
-	if _, err := io.ReadFull(f, hdr[:]); err != nil {
+	var dos [0x40]byte
+	if _, err := io.ReadFull(f, dos[:]); err != nil {
 		return fmt.Errorf("read executable header: %w", err)
 	}
-	if hdr[0] != 'M' || hdr[1] != 'Z' {
+	if dos[0] != 'M' || dos[1] != 'Z' {
 		return fmt.Errorf("downloaded file is not a valid Windows executable")
+	}
+	peOff := int64(binary.LittleEndian.Uint32(dos[0x3C:0x40]))
+	if peOff < 0x40 || peOff+6 > st.Size() {
+		return fmt.Errorf("invalid PE header offset (%d)", peOff)
+	}
+	var peHdr [6]byte
+	if _, err := f.ReadAt(peHdr[:], peOff); err != nil {
+		return fmt.Errorf("read PE signature: %w", err)
+	}
+	if peHdr[0] != 'P' || peHdr[1] != 'E' || peHdr[2] != 0 || peHdr[3] != 0 {
+		return fmt.Errorf("missing PE signature in downloaded executable")
+	}
+	machine := binary.LittleEndian.Uint16(peHdr[4:6])
+	var wantMachine uint16
+	switch goarch {
+	case "amd64":
+		wantMachine = 0x8664
+	case "arm64":
+		wantMachine = 0xAA64
+	}
+	if wantMachine != 0 && machine != wantMachine {
+		return fmt.Errorf("downloaded executable architecture mismatch (got 0x%04x, want 0x%04x for %s)", machine, wantMachine, goarch)
 	}
 	return nil
 }
@@ -453,7 +679,8 @@ func normalizeSemverString(v string) string {
 	return v
 }
 
-// CompareSemver compares two semantic version strings (accepting optional "v" prefix and "-prerelease" suffixes).
+// CompareSemver compares two semantic version strings per SemVer 2.0.0
+// (accepting optional "v" prefix and dot-separated "-prerelease" identifiers).
 // Returns -1 if a < b, 0 if a == b, and +1 if a > b.
 func CompareSemver(a, b string) int {
 	aCore, aPre := splitSemver(normalizeSemverString(a))
@@ -469,13 +696,76 @@ func CompareSemver(a, b string) int {
 	}
 	// Release > prerelease when major.minor.patch match (e.g. 1.0.0 > 1.0.0-rc.1)
 	switch {
-	case aPre == "" && bPre != "":
+	case aPre == "" && bPre == "":
+		return 0
+	case aPre == "":
 		return 1
-	case aPre != "" && bPre == "":
+	case bPre == "":
 		return -1
-	case aPre < bPre:
+	default:
+		return compareSemverPrerelease(aPre, bPre)
+	}
+}
+
+func compareSemverPrerelease(aPre, bPre string) int {
+	aParts := strings.Split(aPre, ".")
+	bParts := strings.Split(bPre, ".")
+	n := min(len(aParts), len(bParts))
+	for i := 0; i < n; i++ {
+		ap, bp := aParts[i], bParts[i]
+		if ap == bp {
+			continue
+		}
+		aNum := isASCIIDigits(ap)
+		bNum := isASCIIDigits(bp)
+		switch {
+		case aNum && bNum:
+			if cmp := compareUnsignedDecimal(ap, bp); cmp != 0 {
+				return cmp
+			}
+		case aNum && !bNum:
+			return -1 // SemVer 2.0.0: numeric identifiers have lower precedence than non-numeric
+		case !aNum && bNum:
+			return 1
+		case ap < bp:
+			return -1
+		default:
+			return 1
+		}
+	}
+	switch {
+	case len(aParts) < len(bParts):
 		return -1
-	case aPre > bPre:
+	case len(aParts) > len(bParts):
+		return 1
+	default:
+		return 0
+	}
+}
+
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func compareUnsignedDecimal(a, b string) int {
+	a = strings.TrimLeft(a, "0")
+	b = strings.TrimLeft(b, "0")
+	switch {
+	case len(a) < len(b):
+		return -1
+	case len(a) > len(b):
+		return 1
+	case a < b:
+		return -1
+	case a > b:
 		return 1
 	default:
 		return 0

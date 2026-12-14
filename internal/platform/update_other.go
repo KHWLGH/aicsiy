@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -88,11 +89,11 @@ func httpDownloadFile(ctx context.Context, endpoint, userAgent, destPath string,
 		return fmt.Errorf("release asset exceeds %d MiB limit", maxBytes/(1024*1024))
 	}
 
-	partPath := destPath + ".part"
-	out, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	out, err := os.CreateTemp(filepath.Dir(destPath), ".aicsiy-dl-*.part")
 	if err != nil {
 		return err
 	}
+	partPath := out.Name()
 	var downloaded int64
 	var buf [32768]byte
 	var lastNotify time.Time
@@ -132,6 +133,18 @@ func httpDownloadFile(ctx context.Context, endpoint, userAgent, destPath string,
 	if err := out.Close(); err != nil {
 		_ = os.Remove(partPath)
 		return err
+	}
+	if downloaded <= 0 {
+		_ = os.Remove(partPath)
+		return fmt.Errorf("downloaded file is empty")
+	}
+	if total > 0 && downloaded != total {
+		_ = os.Remove(partPath)
+		return fmt.Errorf("incomplete download: received %d of %d bytes", downloaded, total)
+	}
+	if expectedSize > 0 && downloaded != expectedSize {
+		_ = os.Remove(partPath)
+		return fmt.Errorf("download size mismatch: received %d bytes, expected %d", downloaded, expectedSize)
 	}
 	_ = os.Remove(destPath)
 	if err := os.Rename(partPath, destPath); err != nil {

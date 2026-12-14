@@ -933,8 +933,6 @@ func TestSettingsHIGVisualDump(t *testing.T) {
 		st.Lang = i18n.LangZH
 		st.Settings.Language = "zh-Hans"
 		st.ThemeMode = app.ThemeDark
-		st.Settings.GlassPreset = app.GlassFrosted
-		st.Settings.GlassTint = 24
 		if err := st.OpenPath(absSample); err != nil {
 			t.Fatalf("OpenPath: %v", err)
 		}
@@ -1044,24 +1042,26 @@ func TestAboutGitHubStarAndEnhancedUpdaterControls(t *testing.T) {
 		t.Fatalf("expected IncludePrereleases=true synced to host, got settings=%v host=%v", st.Settings.IncludePrereleases, updHost.syncedPrerelease)
 	}
 
-	// 2. Simulate downloaded portable update -> MUST ask for explicit user consent before replacing;
+	// 2. Simulate downloaded portable update with verified checksum -> MUST ask for explicit user consent before replacing;
 	//    clicking "暂不替换" cancels cleanly without replacing or relaunching.
 	uiApp.updateMu.Lock()
 	uiApp.updateChecked = true
 	uiApp.updateManualCheck = true
 	uiApp.updateInfo = platform.UpdateInfo{
-		CurrentVersion:  "1.0.0",
-		LatestVersion:   "1.2.0",
-		LatestTag:       "v1.2.0",
-		ReleaseName:     "aicsiy v1.2.0",
-		ReleaseNotes:    "- Sharper icons\n- Enhanced updater",
-		PublishedAt:     "2026-12-14",
-		ReleaseURL:      "https://github.com/KHWLGH/aicsiy/releases/tag/v1.2.0",
-		HasUpdate:       true,
-		AssetName:       "aicsiy.exe",
-		AssetURL:        "https://github.com/KHWLGH/aicsiy/releases/download/v1.2.0/aicsiy.exe",
-		AssetSize:       17 * 1024 * 1024,
-		AssetIsPortable: true,
+		CurrentVersion:    "1.1.0",
+		LatestVersion:     "1.2.0",
+		LatestTag:         "v1.2.0",
+		ReleaseName:       "aicsiy v1.2.0",
+		ReleaseNotes:      "- Sharper icons\n- Enhanced updater",
+		PublishedAt:       "2026-12-14",
+		ReleaseURL:        "https://github.com/KHWLGH/aicsiy/releases/tag/v1.2.0",
+		HasUpdate:         true,
+		AssetName:         "aicsiy.exe",
+		AssetURL:          "https://github.com/KHWLGH/aicsiy/releases/download/v1.2.0/aicsiy.exe",
+		AssetSize:         17 * 1024 * 1024,
+		AssetIsPortable:   true,
+		ChecksumAssetName: "SHA256SUMS.txt",
+		ChecksumURL:       "https://github.com/KHWLGH/aicsiy/releases/download/v1.2.0/SHA256SUMS.txt",
 	}
 	uiApp.updateDownloadedPath = filepath.Join(t.TempDir(), "aicsiy.exe")
 	uiApp.updateMu.Unlock()
@@ -1070,6 +1070,22 @@ func TestAboutGitHubStarAndEnhancedUpdaterControls(t *testing.T) {
 	if !tt.HasText(tr.AboutReplaceLaterBtn) {
 		t.Fatalf("expected explicit user-consent prompt after portable download, texts=%v", tt.Texts())
 	}
+
+	// When unsaved edits exist, clicking Replace & Relaunch must guard via Save Prompt BEFORE swapping executable.
+	uiApp.Recipe.Exposure = 0.5
+	uiApp.applyConsentedPortableUpdate(nil, updHost, uiApp.updateDownloadedPath)
+	if uiApp.savePrompt != savePromptSwitch {
+		t.Fatalf("expected unsaved edits to trigger savePromptSwitch before portable replace, got %v", uiApp.savePrompt)
+	}
+	if updHost.relaunchCount != 0 {
+		t.Fatalf("expected unsaved edits guard to block immediate relaunch, got %d", updHost.relaunchCount)
+	}
+	uiApp.dismissSavePrompt()
+	uiApp.Recipe.Reset()
+	st.SettingsOpen = true
+	st.SettingsCat = app.SettingsAbout
+	tt.Frame()
+
 	if err := tt.Click(tr.AboutReplaceLaterBtn); err != nil {
 		t.Fatalf("click %q: %v", tr.AboutReplaceLaterBtn, err)
 	}
@@ -1080,6 +1096,20 @@ func TestAboutGitHubStarAndEnhancedUpdaterControls(t *testing.T) {
 	if uiApp.updateDownloadedPath != "" {
 		t.Fatalf("expected declining replacement to clear downloaded prompt path")
 	}
+
+	// 2b. Non-portable installer download shows "Open File" (not in-place Replace).
+	uiApp.updateMu.Lock()
+	uiApp.updateInfo.AssetName = "aicsiy-v1.2.0-windows-amd64-setup.exe"
+	uiApp.updateInfo.AssetIsPortable = false
+	uiApp.updateDownloadedPath = filepath.Join(t.TempDir(), "setup.exe")
+	uiApp.updateMu.Unlock()
+	tt.Frame()
+	if !tt.HasText(tr.AboutOpenFileBtn) {
+		t.Fatalf("expected %q button for installer download, texts=%v", tr.AboutOpenFileBtn, tt.Texts())
+	}
+	uiApp.updateMu.Lock()
+	uiApp.updateDownloadedPath = ""
+	uiApp.updateMu.Unlock()
 
 	// 3. When MyGo native signed updater is enabled, clicking Check for Updates delegates directly to MyGo native window.
 	updHost.nativeEnabled = true

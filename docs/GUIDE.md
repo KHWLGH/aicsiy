@@ -33,14 +33,14 @@ Archive contents load in the background. Press `Esc` to cancel. If loading fails
 ### Darkroom Viewer
 
 <p align="center">
-  <img src="screenshots/en/viewer.webp" alt="Studio Darkroom Viewer with Ambient Glow and Fluent 2 Acrylic" width="100%" />
+  <img src="screenshots/en/viewer.webp" alt="Fluent 2 Viewer with Dark and Light Themes" width="100%" />
   <br />
-  <sub><strong>Studio Darkroom &amp; Fluent 2 Acrylic</strong> — Photo-reactive Ambient Glow, symmetric 40px docked bars, centered workspace tabs, elevated acrylic filmstrip (<code>T</code>), and idle auto-hide chrome.</sub>
+  <sub><strong>Fluent 2 Desktop Viewer</strong> — Follow-System / Dark / Light themes, symmetric 40px seamless bars, centered workspace tabs, zero-shift bottom navigation, floating filmstrip (<code>T</code>), and idle auto-hide chrome.</sub>
 </p>
 
-- **Unified 40px Docked Top Bar**: Draggable file identity on the left (click to open **Command Palette** `Ctrl+K`; accent dot marks unsaved edits; `index/total` counter & HDR badge), mathematically centered flush workspace tabs (**Gallery `G`** · **View** · **Edit `E`**), and **Inspector (`I`)**, **Settings (`Ctrl+,`)** & Windows 11 Snap-Layouts window controls on the right (adapting automatically to native macOS traffic lights / Linux CSD).
-- **Symmetric 40px Docked Bottom Bar**: Dimensions & format badge on the left, centered Previous / Next navigation + CW/CCW `90°` preview rotation + inline animation/multi-page controls (`Space`, `,`, `.`), and a continuous logarithmic zoom slider, percentage popover, **Bottom Filmstrip (`T`)**, and **Pure Canvas (`Tab`)** on the right.
-- **Elevated Fluent 2 Acrylic Filmstrip & Chromeless Empty Canvas**: Press `T` to reveal the floating frosted acrylic filmstrip tray with spring-popped active frame; opening with no image shows a clean chromeless canvas ready for drag-and-drop or `Ctrl+V` paste.
+- **Unified 40px Seamless Top Bar**: Draggable file identity on the left (click to open **Command Palette** `Ctrl+K`; accent dot marks unsaved edits; `index/total` counter & HDR badge), mathematically centered flush workspace tabs (**Gallery `G`** · **View** · **Edit `E`**), and **Inspector (`I`)**, **Settings (`Ctrl+,`)** (with a subtle dot when an update is found) & Windows 11 Snap-Layouts window controls on the right (adapting automatically to native macOS traffic lights / Linux CSD).
+- **Symmetric 40px Zero-Shift Bottom Bar**: Dimensions, format badge, and left-anchored inline animation / multi-page controls (`Space`, `,`, `.`) on the left so the mathematically centered Previous / Next navigation + CW/CCW `90°` preview rotation cluster never shifts across formats; continuous logarithmic zoom slider, percentage popover, **Bottom Filmstrip (`T`)**, and **Pure Canvas (`Tab`)** on the right.
+- **Floating Filmstrip & Chromeless Empty Canvas**: Press `T` to reveal the floating filmstrip tray (which auto-collapses smoothly when zooming in); opening with no image shows a clean chromeless canvas ready for drag-and-drop or `Ctrl+V` paste.
 - **Auto-Hide Toolbar When Idle**: Enabled by default in **Settings → Viewing**. Fades chrome cleanly after `2.2s` of pointer stillness (`0.6s` after leaving the window) without changing `SafeInsets` or image scale.
 - **Viewing Aids**: **Fit Width (`2`)** for vertical long images with wheel scroll, **Lock Zoom & Pan (`L`)** across switches, and **Light/Dark Transparency Grid (`Shift+G`)**.
 
@@ -49,10 +49,10 @@ Archive contents load in the background. Press `Esc` to cancel. If loading fails
 <p align="center">
   <img src="screenshots/pure-canvas.webp" alt="Pure Canvas Mode" width="100%" />
   <br />
-  <sub><strong>Pure Canvas Mode (<code>Tab</code>)</strong> — Hides all docked bars, filmstrip, and window controls edge-to-edge on pure obsidian (<code>#0A0A0C</code>).</sub>
+  <sub><strong>Pure Canvas Mode (<code>Tab</code>)</strong> — Hides all bars, filmstrip, and window controls edge-to-edge on a distraction-free theme-matched canvas.</sub>
 </p>
 
-Press **`Tab`** to hide the top/bottom bars, filmstrip, slideshow HUD, and window controls edge-to-edge on pure obsidian (`#0A0A0C`) — *All I Can See Is You*. Move the cursor to the bottom edge to reveal the floating acrylic exit bar, or top-right for window controls.
+Press **`Tab`** to hide the top/bottom bars, filmstrip, slideshow HUD, and window controls edge-to-edge on a distraction-free backdrop following the active Dark (`#121214`) or Light (`#EFEFF2`) theme — *All I Can See Is You*. Move the cursor to the bottom edge to reveal the floating acrylic exit bar, or top-right for window controls.
 
 ### Pro Inspector
 
@@ -76,8 +76,8 @@ Press **`Tab`** to hide the top/bottom bars, filmstrip, slideshow HUD, and windo
 
 Morphs in place (`E`) into a unified **Adjust**, **Crop (`C`)**, and **Annotate (`A`)** workspace with full Undo (`Ctrl+Z`), Redo (`Ctrl+Y` / `Ctrl+Shift+Z`), and **Edit History** timeline jumping:
 
-- **14 GPU Sliders (`grade.kage`)**: **Light** (`Exposure` `-2..+2 EV`, `Contrast`, `Highlights`, `Shadows`, `Whites`, `Blacks`), **Color** (`Warmth`, `Tint`, `Vibrance`, `Saturation`), **Detail & Optics** (`Clarity`, `Dehaze`, `Sharpness`, `Vignette`).
-- **Film Presets (`0%–100%` Intensity)**: `Original`, `Vivid`, `Golden`, `Nordic`, `Mono`, `Punchy`, `Fuji`, and `Teal & Orange`.
+- **14 GPU Sliders in Semantic Cards (`grade.kage`)**: Grouped into tonal cards — **Light** (`Sliders` / `Curve` inline switch: `Exposure` `-2..+2 EV`, `Contrast`, `Highlights`, `Shadows`, `Whites`, `Blacks`), **Color** (`Global` / `HSL` inline switch: `Warmth`, `Tint`, `Vibrance`, `Saturation`), and **Detail** (`Clarity`, `Dehaze`, `Sharpness`, `Vignette`).
+- **Filter Presets (`0%–100%` Intensity)**: `Original`, `Vivid`, `Golden`, `Nordic`, `Mono`, `Punchy`, `Fuji`, and `Cinema`.
 - **Tone Curves & 6-Band HSL**: Monotone cubic spline curves (`Master`, `R`, `G`, `B`) on a 256×1 GPU LUT plus Hue/Saturation/Luminance for `Red`, `Orange`, `Yellow`, `Green`, `Aqua`, `Blue`.
 - **Calibration & Compare**: `Auto` enhance, `Picker` neutral-gray white balance, clipping warning (`J`), draggable Split Curtain Compare, **Hold `\`** Original preview, and recipe copy/paste (`Ctrl+Shift+C` / `Ctrl+Shift+V`).
 
@@ -126,17 +126,17 @@ Morphs in place (`E`) into a unified **Adjust**, **Crop (`C`)**, and **Annotate 
 <p align="center">
   <img src="screenshots/en/settings.webp" alt="Full-Window 6-Pane Settings Studio and Appearance" width="100%" />
   <br />
-  <sub><strong>Full-Window 6-Pane Settings Studio (<code>Ctrl+,</code>)</strong> — EN/ZH localization, System Mica / Ambient Glow / Studio Matte backdrops, System/Custom accent colors, Fluent 2 Acrylic opacity, 52 shortcuts, and diagnostics.</sub>
+  <sub><strong>Full-Window 6-Pane Settings Studio (<code>Ctrl+,</code>)</strong> — EN/ZH localization, Follow-System / Dark / Light themes, System/Custom accent colors, built-in updater, 52 shortcuts, and diagnostics.</sub>
 </p>
 
 | Pane | Configurable Options |
 | :--- | :--- |
 | **General** | Language (`System Auto`, `简体中文`, `English`), Opening Images (`Ask`, `Replace`, `New Window`), `Always On Top`, `Confirm Before Delete`, **Archive Browsing** (7-Zip/NanaZip engine status & solid spill quota), `Windows Open With` (`HKCU`/`HKLM` detection), **Default Apps** |
-| **Appearance** | Canvas (`System Mica`, `Ambient Glow`, `Studio Matte`), **Accent Color** (`Follow System` / `Custom` swatches & Hex), **Acrylic Material** (`Acrylic Opacity 0%–100%`), `Transparency Grid` (`Dark` / `Light`), `Reduce Transparency`, `Increase Contrast` |
+| **Appearance** | Theme (`Follow System`, `Dark`, `Light` live window preview cards), **Accent Color** (`Follow System` / `Custom` swatches & Hex), `Transparency Grid` (`Dark` / `Light`), `Reduce Transparency`, `Increase Contrast` |
 | **Viewing** | `Open Mode`, `Auto-Hide Toolbar When Idle`, `Bottom Filmstrip`, `Zoom Minimap`, `Initial Zoom`, `Don't Upscale Small Images`, `Lock Zoom Across Images`, `Pixelated Crisp Zoom`, `ICC Color Management`, `Scroll Wheel`, `Loop Folder Navigation`, `Slideshow Interval` (`2s–30s`) |
 | **Export** | `Default Format` (`Auto`, `PNG`, `JPEG`, `WebP`, `AVIF`, `JXL`, `HEIC`), `Lossy Quality` (`60%–100%`; WebP uses lossless VP8L), `Keep EXIF Metadata` |
 | **Shortcuts** | Live filter, keycap recorder, overlapping-scope conflict resolution, per-row Reset/Unbind across all 52 shortcuts |
-| **About** | Brand hero card, **manual-only** GitHub Release check, complete 37+11 format badge registry, and diagnostics (`Copy Info`, reveal config, open crash `logs/`) |
+| **About** | Brand hero card & `Star on GitHub`, **Software Updates** (manual check, opt-in 24h auto-check off by default, pre-release channel, release notes preview, streaming download with SHA-256 verification, portable consented replace / installer launch & skip version), complete 37+11 format badge registry, and diagnostics (`Copy Info`, reveal config, open crash `logs/`) |
 
 ## Formats, RAW and HDR
 
@@ -201,7 +201,7 @@ All **52 shortcuts** can be searched, rebound, unbound, or individually reset in
 | Bottom Filmstrip | `T` | — | Inspect |
 | Pin Always On Top | `P` | — | Inspect |
 | Pixelated Crisp Zoom | `Z` | — | Global |
-| Darkroom Backdrop | `B` | Cycles Mica / Ambient / Matte | Global |
+| Appearance Theme | `B` | Cycles Follow System / Dark / Light | Global |
 | Toggle Gallery Grid | `G` | — | Inspect |
 | Start / Stop Slideshow | `S` | — | Inspect |
 | Play / Pause Animation or Slideshow | `Space` | — | Inspect |
