@@ -8,8 +8,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func httpGetUpdate(ctx context.Context, endpoint, userAgent, accept string, maxBytes int64) (int, []byte, error) {
@@ -59,4 +61,88 @@ func httpGetUpdate(ctx context.Context, endpoint, userAgent, accept string, maxB
 		return resp.StatusCode, nil, err
 	}
 	return resp.StatusCode, body, nil
+}
+
+func httpDownloadFile(ctx context.Context, endpoint, userAgent, destPath string, expectedSize, maxBytes int64, onProgress func(downloaded, total int64)) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	if userAgent != "" {
+		req.Header.Set("User-Agent", userAgent)
+	}
+	client := &http.Client{Timeout: assetDownloadTimeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	total := expectedSize
+	if resp.ContentLength > 0 {
+		total = resp.ContentLength
+	}
+	if total > maxBytes {
+		return fmt.Errorf("release asset exceeds %d MiB limit", maxBytes/(1024*1024))
+	}
+
+	partPath := destPath + ".part"
+	out, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	var downloaded int64
+	var buf [32768]byte
+	var lastNotify time.Time
+	for {
+		if cerr := ctx.Err(); cerr != nil {
+			_ = out.Close()
+			_ = os.Remove(partPath)
+			return cerr
+		}
+		n, rerr := resp.Body.Read(buf[:])
+		if n > 0 {
+			downloaded += int64(n)
+			if downloaded > maxBytes {
+				_ = out.Close()
+				_ = os.Remove(partPath)
+				return fmt.Errorf("release asset exceeds %d MiB limit", maxBytes/(1024*1024))
+			}
+			if _, werr := out.Write(buf[:n]); werr != nil {
+				_ = out.Close()
+				_ = os.Remove(partPath)
+				return werr
+			}
+			if onProgress != nil && time.Since(lastNotify) >= 60*time.Millisecond {
+				lastNotify = time.Now()
+				onProgress(downloaded, total)
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			_ = out.Close()
+			_ = os.Remove(partPath)
+			return rerr
+		}
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(partPath)
+		return err
+	}
+	_ = os.Remove(destPath)
+	if err := os.Rename(partPath, destPath); err != nil {
+		_ = os.Remove(partPath)
+		return err
+	}
+	if onProgress != nil {
+		if total <= 0 {
+			total = downloaded
+		}
+		onProgress(downloaded, total)
+	}
+	return nil
 }

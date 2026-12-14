@@ -457,7 +457,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 			Absolute().Fill().
 			Center().
 			Padding(24, 16).
-			Background(myui.RGBA(0, 0, 0, 0.24)).
+			Background(ColorModalScrim).
 			Modal()
 
 		backdrop.Children(func() {
@@ -500,11 +500,11 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 							if a.saveStripEXIF {
 								cb.Background(ColorAccentCyan)
 							} else {
-								cb.Background(myui.RGBA(255, 255, 255, 0.06)).Border(1, myui.RGBA(255, 255, 255, 0.24))
+								cb.Background(ColorCheckboxOffBg).Border(1, ColorCheckboxOffBorder)
 							}
 							cb.Children(func() {
 								if a.saveStripEXIF {
-									myui.Icon(c, IconCheck).Size(10.5, 10.5).TextColor(myui.Hex("#0B1117"))
+									myui.Icon(c, IconCheck).Size(10.5, 10.5).TextColor(ColorAccentText)
 								}
 							})
 							myui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
@@ -530,7 +530,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 				myui.Row(c.Key("save-dialog-footer")).
 					FillWidth().MinHeight(52).Padding(10, 18).Gap(8).Wrap().
 					AlignItems(myui.Center).
-					Background(myui.RGBA(0, 0, 0, 0.20)).
+					Background(ColorSheetFooterBg).
 					Children(func() {
 						if dirty || a.savePrompt != savePromptSidebar {
 							if studioDialogBtn(c, "save-opt-discard", tr.DontSaveBtn, "", dialogBtnDanger).Clicked() {
@@ -601,13 +601,13 @@ func studioDialogBtn(c *myui.Context, key, label, tip string, style dialogBtnSty
 	case dialogBtnDanger:
 		fg = ColorDangerText
 		if hov {
-			btn.Background(myui.RGBA(239, 68, 68, 0.18)).Border(1, myui.RGBA(248, 113, 113, 0.42))
+			btn.Background(ColorDangerSoft).Border(1, ColorDangerBorder)
 		} else {
 			btn.Background(myui.Transparent).Border(1, myui.Transparent)
 		}
 	case dialogBtnSecondary:
 		if hov {
-			btn.Background(myui.RGBA(255, 255, 255, 0.095)).Border(1, myui.RGBA(255, 255, 255, 0.14))
+			btn.Background(ColorControlHoverBg).Border(1, ColorControlHoverBorder)
 		} else {
 			btn.Background(ColorControlFillBg).Border(1, ColorControlBorder)
 		}
@@ -615,7 +615,7 @@ func studioDialogBtn(c *myui.Context, key, label, tip string, style dialogBtnSty
 		fg = ColorTextSecondary
 		if hov {
 			fg = ColorTextPrimary
-			btn.Background(ColorChromeHoverBg).Border(1, myui.RGBA(255, 255, 255, 0.10))
+			btn.Background(ColorChromeHoverBg).Border(1, ColorControlBorder)
 		} else {
 			btn.Background(myui.Transparent).Border(1, myui.Transparent)
 		}

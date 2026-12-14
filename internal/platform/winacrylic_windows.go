@@ -46,32 +46,27 @@ func windowsBuildNumber() uint32 {
 }
 
 const (
-	WindowBackdropNone uint8 = 0
-	WindowBackdropMica uint8 = 1
-)
-
-const (
 	dwmwaUseImmersiveDarkModeOld = 19
 	dwmwaUseImmersiveDarkMode    = 20
 	dwmwaWindowCornerPreference  = 33
 	dwmwcpRound                  = 2
 	dwmwaSystemBackdropType      = 38
 	dwmsbtNone                   = 1
-	dwmsbtMainWindow             = 2
-	dwmsbtTabbedWindow           = 4 // Mica Alt: deeper dark-charcoal wallpaper tinting
 )
 
-// ApplyWindowBackdrop configures native Windows 11 DWM backdrop materials:
-//   - WindowBackdropMica: DWMSBT_TABBEDWINDOW (4, Mica Alt) — deep darkroom wallpaper tinting
-//   - WindowBackdropNone: DWMSBT_NONE (1) — opaque darkroom canvas
-func ApplyWindowBackdrop(hwnd uintptr, mode uint8) {
+// ApplyWindowTheme configures native Windows 11 DWM frame dark/light appearance,
+// native rounded corners, and opaque matte composition (zero Mica wallpaper bleed).
+func ApplyWindowTheme(hwnd uintptr, dark bool) {
 	if hwnd == 0 {
 		return
 	}
 
-	// Ensure DWM dark mode recipe so native Mica/titlebar renders deep neutral darkroom charcoal
+	// Sync DWM immersive dark mode so the native rounded window border & title frame match Dark/Light cleanly
 	// (tries attribute 20 for Win10 20H1+/Win11, then falls back to attribute 19 for Win10 1809–1909).
-	darkMode := uint32(1)
+	darkMode := uint32(0)
+	if dark {
+		darkMode = 1
+	}
 	if hr, _, _ := procDwmSetWindowAttributeAcr.Call(
 		hwnd,
 		dwmwaUseImmersiveDarkMode,
@@ -95,21 +90,57 @@ func ApplyWindowBackdrop(hwnd uintptr, mode uint8) {
 		unsafe.Sizeof(cornerPref),
 	)
 
-	// Native DWM System Backdrops require Windows 11 22H2+ (build >= 22621).
-	if windowsBuildNumber() < 22621 {
-		return
+	// Explicitly disable OS Mica/Acrylic backdrop on Windows 11 22H2+ (build >= 22621).
+	if windowsBuildNumber() >= 22621 {
+		backdrop := uint32(dwmsbtNone)
+		_, _, _ = procDwmSetWindowAttributeAcr.Call(
+			hwnd,
+			dwmwaSystemBackdropType,
+			uintptr(unsafe.Pointer(&backdrop)),
+			unsafe.Sizeof(backdrop),
+		)
 	}
+}
 
-	backdrop := uint32(dwmsbtNone)
-	if mode == WindowBackdropMica {
-		backdrop = dwmsbtTabbedWindow
+// IsSystemDark reports whether Windows is currently configured for Dark app mode
+// (HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme == 0).
+func IsSystemDark() bool {
+	subKey, err := syscall.UTF16PtrFromString(`Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`)
+	if err != nil {
+		return true
 	}
-	_, _, _ = procDwmSetWindowAttributeAcr.Call(
-		hwnd,
-		dwmwaSystemBackdropType,
-		uintptr(unsafe.Pointer(&backdrop)),
-		unsafe.Sizeof(backdrop),
+	valName, err := syscall.UTF16PtrFromString("AppsUseLightTheme")
+	if err != nil {
+		return true
+	}
+	var hKey uintptr
+	r, _, _ := procRegOpenKeyExW.Call(
+		hkeyCurrentUser,
+		uintptr(unsafe.Pointer(subKey)),
+		0,
+		keyRead,
+		uintptr(unsafe.Pointer(&hKey)),
 	)
+	if r != 0 {
+		return true
+	}
+	defer procRegCloseKey.Call(hKey)
+
+	var typ uint32
+	var data uint32
+	dataSize := uint32(unsafe.Sizeof(data))
+	r, _, _ = procRegQueryValueExW.Call(
+		hKey,
+		uintptr(unsafe.Pointer(valName)),
+		0,
+		uintptr(unsafe.Pointer(&typ)),
+		uintptr(unsafe.Pointer(&data)),
+		uintptr(unsafe.Pointer(&dataSize)),
+	)
+	if r != 0 {
+		return true
+	}
+	return data == 0
 }
 
 // WindowScale queries the Win32 Per-Monitor v2 DPI of hwnd (or system DPI when hwnd == 0)

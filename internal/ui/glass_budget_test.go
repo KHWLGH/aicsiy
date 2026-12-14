@@ -66,7 +66,7 @@ func TestZeroJumpDesktopAcrylic(t *testing.T) {
 
 	st := app.NewState(&fakeHost{})
 	st.Lang = i18n.LangZH
-	st.SetBgStyle(app.BgDarkroom)
+	st.SetThemeMode(app.ThemeDark)
 	st.Settings.ShowFilmstrip = true
 	uiApp := NewAppUI(st)
 	t.Cleanup(func() {
@@ -190,10 +190,16 @@ func TestSettingsAccentColorFollowSystemAndCustom(t *testing.T) {
 		t.Fatalf("expected violet accent RGB, got %v", ColorAccentCyan)
 	}
 
-	// Switch back to Follow System -> falls back cleanly to default ice-cyan in headless tester
-	if err := tt.Click(tr.AccentOptSystem); err != nil {
-		t.Fatalf("click %q: %v", tr.AccentOptSystem, err)
+	// Switch back to Follow System (in the Accent row, below Theme cards) -> falls back cleanly to default ice-cyan
+	accentRow, okRow := tt.Find(tr.SetAccentModeTitle)
+	if !okRow {
+		t.Fatalf("missing %q row", tr.SetAccentModeTitle)
 	}
+	accentSysR, okSys := findControlOnRow(tt, accentRow, tr.AccentOptSystem)
+	if !okSys {
+		t.Fatalf("missing %q on accent row", tr.AccentOptSystem)
+	}
+	tt.ClickAt(accentSysR.X+accentSysR.W*0.5, accentSysR.Y+accentSysR.H*0.5)
 	tt.Frame()
 	if st.Settings.AccentMode != app.AccentSystem {
 		t.Fatalf("expected AccentSystem after switching back")

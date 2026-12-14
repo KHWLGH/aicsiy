@@ -78,7 +78,7 @@ func (a *AppUI) buildArchivePasswordModal(c *myui.Context) {
 	myui.Overlay(c, func() {
 		backdrop := myui.Column(c.Key("arc-pwd-backdrop")).
 			Absolute().Fill().Center().Padding(24).
-			Background(myui.RGBA(0, 0, 0, 0.28)).
+			Background(ColorModalScrim).
 			Modal()
 
 		backdrop.Children(func() {
@@ -105,7 +105,7 @@ func (a *AppUI) buildArchivePasswordModal(c *myui.Context) {
 
 					inpWrap := myui.Row(c.Key("arc-pwd-inp-wrap")).
 						FillWidth().Height(36).Padding(0, 6, 0, 10).Gap(6).AlignItems(myui.Center).
-						Radius(RadiusInput).Background(myui.RGBA(0, 0, 0, 0.28)).Border(1, ColorAccentBorder)
+						Radius(RadiusInput).Background(ColorMatteTrackBg).Border(1, ColorAccentBorder)
 					inpWrap.Children(func() {
 						inp := myui.TextInputBase(c.Key("arc-pwd-text-input"), &a.archivePwdDraft).
 							Bind(&a.archivePwdHandle).
@@ -150,7 +150,7 @@ func (a *AppUI) buildArchivePasswordModal(c *myui.Context) {
 				myui.Box(c).FillWidth().Height(1).Background(ColorHairline).Shrink(0)
 
 				myui.Row(c).FillWidth().MinHeight(50).Padding(10, 18).Justify(myui.End).Gap(8).
-					AlignItems(myui.Center).Background(myui.RGBA(0, 0, 0, 0.20)).Children(func() {
+					AlignItems(myui.Center).Background(ColorSheetFooterBg).Children(func() {
 					if studioDialogBtn(c, "arc-pwd-cancel", tr.CancelBtn, "Esc", dialogBtnGhost).Clicked() {
 						a.closeArchivePasswordModal()
 					}

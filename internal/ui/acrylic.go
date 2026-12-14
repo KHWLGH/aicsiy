@@ -7,8 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"aicsiy/internal/app"
-
 	"github.com/egoist/mygo/plugins/glass"
 	myui "github.com/egoist/mygo/ui"
 )
@@ -78,9 +76,9 @@ func (m acrylicMaterial) fallbackRimColor() myui.Color {
 	case m.RimMode > 2.5:
 		return m.Accent
 	case m.RimMode > 1.5:
-		return myui.RGBA(255, 255, 255, 0.36)
+		return ColorHighContrastBorder
 	default:
-		return myui.RGBA(255, 255, 255, 0.14)
+		return ColorModalBorder
 	}
 }
 
@@ -89,9 +87,6 @@ func (m acrylicMaterial) fallbackRimColor() myui.Color {
 func (m acrylicMaterial) paintFallback(p *myui.Painter, box myui.Rect, radii [4]float32, radius float32) {
 	glass.Blur{Radius: m.Blur}.PaintMaterial(p, box, radii)
 	fillA := clamp32F(0.76+m.TintOpacity*0.20, 0.78, 0.96)
-	if m.HasOSMat > 0.5 && m.MicaAlpha > 0 {
-		fillA = clamp32F(m.MicaAlpha, 0.76, 0.96)
-	}
 	p.FillRadii(box, radii, myui.RGBA(m.Tint.R, m.Tint.G, m.Tint.B, fillA))
 	if m.SheenAmt > 0 {
 		p.FillGradient(box, myui.LinearGradient{
@@ -163,18 +158,69 @@ const (
 
 // acrylic returns an ultra-restrained, glare-free Windows 11 Fluent 2 matte-translucent material
 // strictly for transient menus, dropdown popovers, command palette, toasts, and Pure Canvas HUDs.
-// Zero top-down glass sheen (SheenAmt=0) and zero directional specular bevel rims (RimMode=0):
-// perimeter framing uses a clean, uniform 1px hairline border. Modal dialogs use pure solid matte.
+// Automatically adapts between Dark and Light theme polarity; zero top-down sheen or bevel rims.
 func (a *AppUI) acrylic(kind acrylicKind, hovered, accent bool) acrylicMaterial {
-	useOSMat := a.hasOSMaterial && !a.pureCanvasOpaque
+	dark := true
+	if a != nil && a.State != nil {
+		dark = a.State.EffectiveDark()
+	}
 
 	m := acrylicMaterial{
 		app:    a,
 		Accent: ColorAccentCyan,
 	}
-	if useOSMat {
-		m.HasOSMat = 1.0
-		m.RootVeil = a.activeRootVeil()
+
+	if !dark {
+		switch kind {
+		case acrylicFlyout:
+			m.Blur = 18
+			m.Tint = myui.RGB(250, 250, 252)
+			m.LumTarget = 0.94
+			m.LumOpacity = 0.88
+			m.TintOpacity = 0.76
+			m.SatBoost = 1.00
+			m.Exclusion = 0.0
+			m.NoiseAmt = 0.005
+			m.SheenAmt = 0.0
+			m.RimMode = 0.0
+		case acrylicHUD:
+			m.Blur = 16
+			m.Tint = myui.RGB(248, 248, 251)
+			m.LumTarget = 0.93
+			if hovered {
+				m.LumTarget = 0.95
+			}
+			m.LumOpacity = 0.88
+			m.TintOpacity = 0.78
+			m.SatBoost = 1.00
+			m.Exclusion = 0.0
+			m.NoiseAmt = 0.005
+			m.SheenAmt = 0.0
+			m.RimMode = 0.0
+		case acrylicSheet:
+			m.Blur = 18
+			m.Tint = myui.RGB(255, 255, 255)
+			m.LumTarget = 0.96
+			m.LumOpacity = 0.90
+			m.TintOpacity = 0.86
+			m.SatBoost = 1.00
+			m.Exclusion = 0.0
+			m.NoiseAmt = 0.004
+			m.SheenAmt = 0.0
+			m.RimMode = 0.0
+		case acrylicChrome:
+			m.Blur = 18
+			m.Tint = myui.RGB(245, 245, 248)
+			m.LumTarget = 0.94
+			m.LumOpacity = 0.86
+			m.TintOpacity = 0.78
+			m.SatBoost = 1.00
+			m.Exclusion = 0.0
+			m.NoiseAmt = 0.005
+			m.SheenAmt = 0.0
+			m.RimMode = 0.0
+		}
+		return m
 	}
 
 	switch kind {
@@ -188,7 +234,6 @@ func (a *AppUI) acrylic(kind acrylicKind, hovered, accent bool) acrylicMaterial 
 		m.Exclusion = 0.010
 		m.NoiseAmt = 0.008
 		m.SheenAmt = 0.0
-		m.MicaAlpha = 0.88
 		m.RimMode = 0.0
 	case acrylicHUD:
 		m.Blur = 16
@@ -203,7 +248,6 @@ func (a *AppUI) acrylic(kind acrylicKind, hovered, accent bool) acrylicMaterial 
 		m.Exclusion = 0.010
 		m.NoiseAmt = 0.008
 		m.SheenAmt = 0.0
-		m.MicaAlpha = 0.88
 		m.RimMode = 0.0
 	case acrylicSheet:
 		// Retained for unit-test coverage; live modal dialogs use solid matte ColorSheetBg below.
@@ -216,7 +260,6 @@ func (a *AppUI) acrylic(kind acrylicKind, hovered, accent bool) acrylicMaterial 
 		m.Exclusion = 0.008
 		m.NoiseAmt = 0.006
 		m.SheenAmt = 0.0
-		m.MicaAlpha = 0.94
 		m.RimMode = 0.0
 	case acrylicChrome:
 		// Retained for shader unit-test coverage; persistent chrome bars use clean Fluent layers below.
@@ -229,63 +272,43 @@ func (a *AppUI) acrylic(kind acrylicKind, hovered, accent bool) acrylicMaterial 
 		m.Exclusion = 0.010
 		m.NoiseAmt = 0.008
 		m.SheenAmt = 0.0
-		m.MicaAlpha = 0.86
 		m.RimMode = 0.0
 	}
 	return m
 }
 
-func (a *AppUI) activeRootVeil() float32 {
-	if !a.hasOSMaterial || a.pureCanvasOpaque {
-		return 0.0
-	}
-	return 0.08
-}
-
-// styleDockedChromeBar styles the seamless Windows 11 Photos top bar / bottom strip:
-// completely borderless & transparent over the unified #171719 / Mica Alt / Ambient window floor so
-// there are zero hard horizontal bar seams slicing the canvas.
+// styleDockedChromeBar styles the seamless top bar / bottom strip directly on the continuous window floor.
 func (a *AppUI) styleDockedChromeBar(elem myui.Element, _, _ bool) myui.Element {
 	return elem
 }
 
-// styleScrollChromeBar provides a clean matching canvas backdrop for scrollable views (e.g. Gallery pager)
-// so scrolled cards never bleed behind controls while preserving seamless color continuity.
+// styleScrollChromeBar provides a clean matching canvas backdrop for scrollable views (e.g. Gallery pager).
 func (a *AppUI) styleScrollChromeBar(elem myui.Element) myui.Element {
-	if a.hasOSMaterial && !a.effectiveReduceTransparency() {
-		return elem.Background(myui.RGBA(23, 23, 25, 0.88))
-	}
 	return elem.Background(ColorChromeShellBg)
 }
 
-// styleFloatingPanelCard styles the Windows 11 Photos floating inset rounded card used for both
-// the right Info panel and the right Editor panel: deep charcoal elevation over Mica Alt / Darkroom
-// with a whisper-thin hairline rim (zero chalky gray lift, zero heavy popup shadow).
+// styleFloatingPanelCard styles the floating inset rounded card used for the right Info and Editor panels.
 func (a *AppUI) styleFloatingPanelCard(elem myui.Element) myui.Element {
-	reduceTrans := a.effectiveReduceTransparency()
 	incContrast := a.effectiveIncreaseContrast()
-
 	rim := ColorFloatingCardBorder
 	if incContrast {
-		rim = myui.RGBA(255, 255, 255, 0.24)
+		rim = ColorHighContrastBorder
 	}
-	isAmbientNonMica := !a.hasOSMaterial && a.State != nil && a.State.BgStyle == app.BgAmbient
-	bg := ColorMicaCardBg
-	if reduceTrans || isAmbientNonMica {
-		bg = ColorFloatingCardBg
-	}
-	return elem.Radius(RadiusModal).
-		Background(bg).
+	elem.Radius(RadiusModal).
+		Background(ColorFloatingCardBg).
 		Border(1, rim)
+	if !IsDarkTheme {
+		elem.Shadow(0, 2, 10, 0, myui.RGBA(0, 0, 0, 0.05))
+	}
+	return elem
 }
 
-// styleDockedSidePane styles the seamless Settings left navigation rail directly on the window floor
-// (no dark slab or hard T-junction seam, matching native Windows 11 Settings).
+// styleDockedSidePane styles the seamless Settings left navigation rail directly on the window floor.
 func (a *AppUI) styleDockedSidePane(elem myui.Element, _, _ bool) myui.Element {
 	return elem
 }
 
-// styleAcrylicDock styles compact transient HUD bars that genuinely float over full-bleed canvas
+// styleAcrylicDock styles compact transient HUD bars that float over full-bleed canvas
 // (Pure Canvas hover-reveal exit/window bar and Slideshow badge) with glare-free matte micro-translucency.
 func (a *AppUI) styleAcrylicDock(elem myui.Element, radius float32, hovered, accent bool) myui.Element {
 	elem.Radius(radius)
@@ -297,15 +320,15 @@ func (a *AppUI) styleAcrylicDock(elem myui.Element, radius float32, hovered, acc
 	case accent:
 		rimCol = ColorAccentBorder
 	case incContrast:
-		rimCol = myui.RGBA(255, 255, 255, 0.34)
+		rimCol = ColorHighContrastBorder
 	}
 
 	if reduceTrans {
-		bg := myui.Hex("#202023")
+		bg := ColorPopoverSolidBg
 		if accent {
 			bg = ColorAccentSolidBg
 		} else if hovered {
-			bg = myui.Hex("#28282C")
+			bg = ColorFloatingCardBg
 		}
 		return elem.Background(bg).Border(1, rimCol)
 	}
@@ -313,22 +336,22 @@ func (a *AppUI) styleAcrylicDock(elem myui.Element, radius float32, hovered, acc
 	a.telemetry.acrylicDrawCount++
 	elem.Material(a.acrylic(acrylicHUD, hovered, accent)).
 		Border(1, rimCol).
-		Shadow(0, 6, 18, 0, myui.RGBA(0, 0, 0, 0.34))
+		Shadow(0, 6, 18, 0, ColorPopoverShadow)
 	return elem
 }
 
-// styleAcrylicPopover attaches ultra-restrained glare-free Win11 matte micro-translucency
+// styleAcrylicPopover attaches ultra-restrained glare-free matte micro-translucency
 // to transient menus, dropdown popovers, command palette, and toasts (zero specular sheen/rim).
 func (a *AppUI) styleAcrylicPopover(elem myui.Element, radius float32) myui.Element {
 	reduceTrans := a.effectiveReduceTransparency()
 	incContrast := a.effectiveIncreaseContrast()
 	rim := ColorModalBorder
 	if incContrast {
-		rim = myui.RGBA(255, 255, 255, 0.34)
+		rim = ColorHighContrastBorder
 	}
 	elem.Radius(radius).
 		Border(1, rim).
-		Shadow(0, 8, 22, 0, myui.RGBA(0, 0, 0, 0.36))
+		Shadow(0, 8, 22, 0, ColorPopoverShadow)
 
 	if reduceTrans {
 		return elem.Background(ColorPopoverSolidBg)
@@ -343,7 +366,7 @@ func (a *AppUI) styleAcrylicPopover(elem myui.Element, radius float32) myui.Elem
 func (a *AppUI) drawAcrylicBackdrop(p *myui.Painter, r myui.Rect, radius float32) {
 	rim := ColorModalBorder
 	if a.effectiveIncreaseContrast() {
-		rim = myui.RGBA(255, 255, 255, 0.34)
+		rim = ColorHighContrastBorder
 	}
 	if a.effectiveReduceTransparency() {
 		p.Fill(r, ColorPopoverSolidBg, radius)
@@ -355,14 +378,14 @@ func (a *AppUI) drawAcrylicBackdrop(p *myui.Painter, r myui.Rect, radius float32
 }
 
 // styleAcrylicSheet styles interruptive modal dialogs (Save Confirm, Rename, Delete, Archive Password, Open Choice)
-// as authentic solid matte WinUI 3 ContentDialogs (zero backdrop blur, zero glass sheen/bevel).
+// as crisp solid WinUI 3 ContentDialog matte surfaces (zero blur, zero specular bevel).
 func (a *AppUI) styleAcrylicSheet(elem myui.Element, radius float32) myui.Element {
 	rim := ColorModalBorder
 	if a.effectiveIncreaseContrast() {
-		rim = myui.RGBA(255, 255, 255, 0.34)
+		rim = ColorHighContrastBorder
 	}
 	return elem.Radius(radius).
 		Background(ColorSheetBg).
 		Border(1, rim).
-		Shadow(0, 14, 32, 0, myui.RGBA(0, 0, 0, 0.46))
+		Shadow(0, 14, 32, 0, ColorSheetShadow)
 }

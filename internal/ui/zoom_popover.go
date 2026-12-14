@@ -209,13 +209,13 @@ func (a *AppUI) buildLogZoomTrack(
 		const trackH = float32(3.0)
 
 		// Authentic Windows 11 Photos zoom track + luminous accent fill + Fit detent notch
-		p.Fill(myui.Rect{X: tx, Y: midY - trackH*0.5, W: tw, H: trackH}, myui.RGBA(255, 255, 255, 0.20), trackH*0.5)
+		p.Fill(myui.Rect{X: tx, Y: midY - trackH*0.5, W: tw, H: trackH}, ColorSliderTrack, trackH*0.5)
 		kx := tx + float32(curLogT)*tw
 		if kx-tx > 0.5 {
 			p.Fill(myui.Rect{X: tx, Y: midY - trackH*0.5, W: kx - tx, H: trackH}, ColorAccentCyan, trackH*0.5)
 		}
 		fitX := tx + float32(fitLogT)*tw
-		p.Fill(myui.Rect{X: fitX - 0.65, Y: midY - 3.6, W: 1.3, H: 7.2}, myui.RGBA(255, 255, 255, 0.42), 0.65)
+		p.Fill(myui.Rect{X: fitX - 0.65, Y: midY - 3.6, W: 1.3, H: 7.2}, ColorSliderTick, 0.65)
 
 		drawFluentSliderThumb(p, kx, midY, 6.2, hot, a.zoom.dialDragging)
 	})
@@ -277,7 +277,7 @@ func (a *AppUI) buildZoomCluster(
 	if *openPtr {
 		pctBtn.Background(ColorActiveNeutralBg).Border(1, ColorActiveNeutralBorder)
 	} else if pctBtn.Hovered() {
-		pctBtn.Background(myui.RGBA(255, 255, 255, 0.095)).Border(1, ColorControlBorder)
+		pctBtn.Background(ColorControlHoverBg).Border(1, ColorControlHoverBorder)
 	} else {
 		pctBtn.Background(ColorControlFillBg).Border(1, ColorControlBorder)
 	}

@@ -156,12 +156,10 @@ type AppUI struct {
 	CompareHoldActive bool
 	origPillPressed   bool
 
-	// Per-frame backdrop, accessibility, material telemetry & custom accent draft plus reusable shader uniforms
-	hasOSMaterial    bool
-	pureCanvasOpaque bool
-	sysReduceTrans   bool
-	sysIncContrast   bool
-	telemetry        MaterialTelemetry
+	// Per-frame accessibility, material telemetry & custom accent draft plus reusable shader uniforms
+	sysReduceTrans  bool
+	sysIncContrast  bool
+	telemetry       MaterialTelemetry
 	accentHexDraft   string
 	acrylicVals      *uiShaderValues
 	acrylicFallback  atomic.Bool
@@ -176,12 +174,21 @@ type AppUI struct {
 	toastMu       sync.Mutex
 	pendingToasts []myui.Toast
 
-	// Manual-only update check state in Settings -> About (never triggered automatically)
-	updateMu       sync.Mutex
-	updateChecking bool
-	updateChecked  bool
-	updateInfo     platform.UpdateInfo
-	updateErr      string
+	// Software update state in Settings -> About (automatic checks strictly opt-in, default OFF)
+	updateMu             sync.Mutex
+	updateChecking       bool
+	updateChecked        bool
+	updateManualCheck    bool
+	updateInfo           platform.UpdateInfo
+	updateErr            string
+	updateDownloading    bool
+	updateDownBytes      int64
+	updateTotalBytes     int64
+	updateCancel         context.CancelFunc
+	updateDownloadedPath string
+	updateDownloadErr    string
+	updateReplaceErr     string
+	updateAutoScheduled  bool
 	copiedToastID  string
 	copiedToastAt  time.Time
 
@@ -344,21 +351,12 @@ func NewAppUI(state *app.State) *AppUI {
 		a.metaStore.Invalidate(path)
 		a.thumbStore.Invalidate(path)
 		a.invalidateThumbAlpha(path)
-		if platform.EqualPath(a.stage.ambientPath, path) {
-			a.stage.ambientPath = ""
-			a.stage.ambientBmp = nil
-			a.stage.prevAmbientBmp = nil
-			a.stage.ambientFadeStart = time.Time{}
-		}
 		a.histCache.valid = false
 		a.annotateUI.clearMosaicCache()
 	}
 	state.OnFileRenamed = func(oldPath, newPath string) {
 		a.commitPendingCropIfActive()
 		a.renamedActivePath = newPath
-		if platform.EqualPath(a.stage.ambientPath, oldPath) {
-			a.stage.ambientPath = newPath
-		}
 		a.metaStore.Invalidate(oldPath)
 		a.thumbStore.Invalidate(oldPath)
 		a.invalidateThumbAlpha(oldPath)
@@ -421,9 +419,6 @@ func NewAppUI(state *app.State) *AppUI {
 		a.thumbStore.Clear()
 		a.metaStore.Clear()
 		clear(a.thumbAlphaCache)
-		a.stage.ambientPath = ""
-		a.stage.ambientBmp = nil
-		a.stage.prevAmbientBmp = nil
 	}
 	state.OnArchivePasswordRequired = func(archivePath, entryPath string, wrongPassword bool) {
 		a.openArchivePasswordModal(archivePath, entryPath, wrongPassword)
@@ -664,15 +659,15 @@ func (a *AppUI) tr() *i18n.Strings {
 	return a.State.Strings()
 }
 
-func (a *AppUI) bgLabel(bg app.BgStyle) string {
+func (a *AppUI) themeLabel(mode app.ThemeMode) string {
 	tr := a.tr()
-	switch bg {
-	case app.BgAmbient:
-		return tr.BgAmbient
-	case app.BgDarkroom:
-		return tr.BgDarkroom
+	switch mode {
+	case app.ThemeDark:
+		return tr.ThemeDark
+	case app.ThemeLight:
+		return tr.ThemeLight
 	default:
-		return tr.BgMica
+		return tr.ThemeSystem
 	}
 }
 
@@ -858,13 +853,6 @@ func (a *AppUI) View(c *myui.Context) {
 
 	winW, winH := c.Size()
 
-	// Platform-Adaptive System Mica vs Opaque Reference Backdrops:
-	// When BgMica is selected AND the OS provides window vibrancy (Windows 11 DWM / macOS Vibrancy),
-	// keep Root translucent with a subtle neutral veil (and fade smoothly to cinema obsidian in Pure Canvas).
-	hasOSMaterial := st.BgStyle == app.BgMica && c.Vibrancy()
-	a.hasOSMaterial = hasOSMaterial
-
-	_, rootAsset, _ := st.CurrentAsset()
 	root := myui.Box(c.Key("aicsiy-root")).Fill()
 	a.updateIdleChrome(c, root)
 
@@ -872,32 +860,14 @@ func (a *AppUI) View(c *myui.Context) {
 	if st.PureCanvas && st.HasImage() {
 		pureTarget = 1.0
 	}
-	pureBlackT := root.AnimateTo("pure-black-fade", pureTarget, myui.Animation{Duration: 180 * time.Millisecond, Ease: myui.EaseOut})
+	pureFadeT := root.AnimateTo("pure-canvas-fade", pureTarget, myui.Animation{Duration: 180 * time.Millisecond, Ease: myui.EaseOut})
 
-	editTarget := float32(0.0)
-	if st.BgStyle == app.BgAmbient && (st.Mode == app.ModeQuickEdit || st.Mode == app.ModeAnnotate) && st.HasImage() && !st.PureCanvas {
-		editTarget = 1.0
+	canvasBg := ColorDarkroomBg
+	if pureFadeT > 0.001 {
+		canvasBg = ColorDarkroomBg.Mix(ColorPureCanvasBg, pureFadeT)
 	}
-	editNeutralT := root.AnimateTo("edit-neutral-fade", editTarget, myui.Animation{Duration: 200 * time.Millisecond, Ease: myui.EaseOut})
-
-	a.pureCanvasOpaque = pureBlackT >= 0.999
-
-	if hasOSMaterial {
-		if a.pureCanvasOpaque {
-			c.Root().Background(ColorPureCanvasBg)
-		} else {
-			c.Root().Background(myui.RGBA(14, 14, 16, a.activeRootVeil()))
-		}
-	} else {
-		switch st.BgStyle {
-		case app.BgAmbient:
-			c.Root().Background(ColorAmbientBaseBg)
-			root.Background(ColorAmbientBaseBg)
-		default:
-			c.Root().Background(ColorDarkroomBg)
-			root.Background(ColorDarkroomBg)
-		}
-	}
+	c.Root().Background(canvasBg)
+	root.Background(canvasBg)
 
 	a.viewFrames++
 	if a.viewFrames == 1 && a.gpuWarmState.CompareAndSwap(0, 1) {
@@ -921,25 +891,12 @@ func (a *AppUI) View(c *myui.Context) {
 			a.gpuWarmState.Store(2)
 		}()
 	}
-	// Paint Ambient Glow / Studio Matte behind the viewer stage; Gallery & Settings always stay
-	// on a clean neutral Fluent 2 darkroom floor (never tinted by a single photo's ambient color).
+	// Paint clean solid neutral theme floor (Dark or Light; Pure Canvas follows active theme).
 	root.Draw(func(p *myui.Painter, r myui.Rect) {
 		if st.Viewport.SyncDeviceScale(max(p.Scale(), 1.0)) {
 			p.After(0)
 		}
-		if !hasOSMaterial && !a.pureCanvasOpaque {
-			if st.SettingsOpen || st.GalleryOpen {
-				p.Fill(r, ColorDarkroomBg, 0)
-			} else {
-				a.drawStageBackdropForm(p, r, rootAsset)
-			}
-		}
-		if editNeutralT > 0.001 && !hasOSMaterial && st.BgStyle == app.BgAmbient && !st.SettingsOpen && !st.GalleryOpen {
-			p.Fill(r, myui.RGBA(23, 23, 25, 0.84*editNeutralT), 0)
-		}
-		if pureBlackT > 0.001 {
-			p.Fill(r, myui.RGBA(10, 10, 12, pureBlackT), 0)
-		}
+		p.Fill(r, canvasBg, 0)
 		if a.gpuWarmState.CompareAndSwap(2, 3) {
 			a.grader.WarmupGPU(p)
 			_, _ = p.MeasureText(0, myui.Span{
@@ -1039,13 +996,15 @@ func (a *AppUI) View(c *myui.Context) {
 		}
 		if a.saveInFlight.Load() {
 			myui.Overlay(c, func() {
-				myui.Box(c.Key("saving")).Absolute().Fill().Modal().Center().Background(myui.RGBA(0, 0, 0, 0.32)).Children(func() {
+				myui.Box(c.Key("saving")).Absolute().Fill().Modal().Center().Background(ColorModalScrim).Children(func() {
 					myui.Text(c, a.tr().SaveInProgressToast).TextColor(ColorTextPrimary)
 				})
 			})
 		} else if st.ArchiveOpening() {
 			myui.Row(c.Key("archive-opening")).Absolute().Top(52).Left(0).Right(0).Justify(myui.Center).PassThrough().Children(func() {
-				myui.Box(c).Radius(RadiusControl).Padding(8, 12).Background(myui.RGBA(0, 0, 0, 0.76)).Children(func() {
+				pill := myui.Box(c).Padding(8, 12)
+				a.styleAcrylicPopover(pill, RadiusControl)
+				pill.Children(func() {
 					myui.Text(c, a.tr().ArchiveOpening).FontSize(12).TextColor(ColorTextPrimary)
 				})
 			})
@@ -1567,10 +1526,10 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	// Cycle darkroom backdrop
+	// Cycle theme mode (Follow System -> Dark -> Light)
 	if a.matchShortcut(c, app.ShortcutCycleBackdrop, false) {
-		st.CycleBgStyle()
-		c.Toast(fmt.Sprintf(a.tr().ToastBackdropFmt, a.bgLabel(st.BgStyle)))
+		st.CycleThemeMode()
+		c.Toast(fmt.Sprintf(a.tr().ToastBackdropFmt, a.themeLabel(st.ThemeMode)))
 		a.wakeChrome()
 		return
 	}
@@ -1805,7 +1764,7 @@ func (a *AppUI) buildOpenChoiceModal(c *myui.Context) {
 	myui.Overlay(c, func() {
 		backdrop := myui.Column(c.Key("open-choice-backdrop")).
 			Absolute().Fill().Center().Padding(24).
-			Background(myui.RGBA(0, 0, 0, 0.26)).
+			Background(ColorModalScrim).
 			Transition(myui.ElementTransition{
 				Duration: 130 * time.Millisecond,
 				Enter:    &myui.Motion{Opacity: 0},
@@ -1846,11 +1805,11 @@ func (a *AppUI) buildOpenChoiceModal(c *myui.Context) {
 						if a.openChoiceRemember {
 							cb.Background(ColorAccentCyan)
 						} else {
-							cb.Background(myui.RGBA(255, 255, 255, 0.06)).Border(1, myui.RGBA(255, 255, 255, 0.24))
+							cb.Background(ColorCheckboxOffBg).Border(1, ColorCheckboxOffBorder)
 						}
 						cb.Children(func() {
 							if a.openChoiceRemember {
-								myui.Icon(c, IconCheck).Size(10.5, 10.5).TextColor(myui.Hex("#0B1117"))
+								myui.Icon(c, IconCheck).Size(10.5, 10.5).TextColor(ColorAccentText)
 							}
 						})
 						myui.Text(c, tr.OpenChoiceRemember).Grow(1).MinWidth(0).FontSize(12).TextColor(ColorTextSecondary).SingleLine().TruncateMiddle()
@@ -1864,7 +1823,7 @@ func (a *AppUI) buildOpenChoiceModal(c *myui.Context) {
 
 				myui.Row(c).FillWidth().MinHeight(52).Padding(10, 18).Gap(8).
 					AlignItems(myui.Center).
-					Background(myui.RGBA(0, 0, 0, 0.20)).
+					Background(ColorSheetFooterBg).
 					Children(func() {
 						myui.Spacer(c)
 						if studioDialogBtn(c, "open-choice-cancel", tr.CancelBtn, "Esc", dialogBtnGhost).Clicked() {

@@ -13,6 +13,7 @@ const (
 	topBarBtnSize         = float32(28)
 	topBarBtnRadius       = RadiusControl // 6
 	topBarEdgeInset       = float32(12)
+	topBarWinCtrlRightGap = float32(8) // Breathing room right of rounded inset window controls
 	chromeHideDelay       = 180 * time.Millisecond
 	chromeIdleTimeout     = 2200 * time.Millisecond
 	chromeLeaveTimeout    = 600 * time.Millisecond
@@ -42,13 +43,13 @@ func (a *AppUI) topBarLeftInset(c *myui.Context) float32 {
 	return topBarEdgeInset
 }
 
-// topBarRightInset returns trailing horizontal clearance for the 44px top bar:
-//   - 0px when rendering authentic Windows 11 flush caption buttons (46×44px to window corner)
+// topBarRightInset returns trailing horizontal clearance for the 40px top bar:
+//   - topBarWinCtrlRightGap (8px) for rounded inset caption buttons [ - | □ | × ]
 //   - native tb.Right + 8 on Linux right-side CSD
 //   - 12px on macOS where traffic lights live on the left
 func (a *AppUI) topBarRightInset(c *myui.Context) float32 {
 	if a.showsCustomWindowControls(c) {
-		return 0
+		return topBarWinCtrlRightGap
 	}
 	if tb := c.TitleBar(); tb.Right > 0 {
 		return max(topBarEdgeInset, tb.Right+8)
@@ -224,10 +225,11 @@ func (a *AppUI) finishIdleChromeFrame(c *myui.Context, chromeHovered bool) {
 	}
 }
 
-// buildInlineWindowControls renders authentic Windows 11 Fluent 2 flush caption buttons
-// (3 × 44px wide, full 44px bar height, zero radius, #C42B1C close hover, native Win11 Snap Layouts).
+// buildInlineWindowControls renders clean rounded inset caption buttons
+// (3 × 34×28px, 6px radius, 2px gap, smooth hover/pressed transitions, native Win11 Snap Layouts)
+// matching the exact geometric language of every other icon button in the 40px title bar.
 func (a *AppUI) buildInlineWindowControls(c *myui.Context) {
-	a.buildWindowControlsSized(c, 44, topBarHeight-1, 0, 12.5)
+	a.buildWindowControlsSized(c, 34, topBarBtnSize, topBarBtnRadius, 11)
 }
 
 func (a *AppUI) buildWindowControlsSized(c *myui.Context, btnW, btnH, radius, iconSz float32) {
@@ -238,18 +240,25 @@ func (a *AppUI) buildWindowControlsSized(c *myui.Context, btnW, btnH, radius, ic
 	maximized := st.Host != nil && st.Host.IsMaximized()
 	tr := st.Strings()
 
-	myui.Row(c.Key("win-ctrl-inline")).Gap(0).AlignItems(myui.Stretch).Shrink(0).Children(func() {
+	myui.Row(c.Key("win-ctrl-inline")).Gap(2).AlignItems(myui.Center).Shrink(0).Children(func() {
 		// Minimize
 		minBtn := myui.Box(c.Key("win-btn-min")).
 			Size(btnW, btnH).Center().Radius(radius).
+			Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
 			Cursor(myui.CursorPointer).
 			Tooltip(tr.WinMinimize).
 			Label(tr.WinMinimize)
-		if minBtn.Hovered() {
+		minFg := ColorIconPrimary
+		switch {
+		case minBtn.Pressed():
+			minBtn.Background(ColorActiveNeutralBg)
+			minFg = ColorTextPrimary
+		case minBtn.Hovered():
 			minBtn.Background(ColorChromeHoverBg)
+			minFg = ColorTextPrimary
 		}
 		minBtn.Children(func() {
-			myui.Icon(c, IconWinMin).Size(iconSz, iconSz).TextColor(ColorTextPrimary)
+			myui.Icon(c, IconWinMin).Size(iconSz, iconSz).TextColor(minFg)
 		})
 		if minBtn.Clicked() && st.Host != nil {
 			st.Host.Minimize()
@@ -264,28 +273,40 @@ func (a *AppUI) buildWindowControlsSized(c *myui.Context, btnW, btnH, radius, ic
 		}
 		maxBtn := myui.Box(c.Key("win-btn-max")).
 			Size(btnW, btnH).Center().Radius(radius).
+			Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
 			Cursor(myui.CursorPointer).
 			MaximizeButton().
 			Tooltip(maxTip).
 			Label(maxTip)
-		if maxBtn.Hovered() {
+		maxFg := ColorIconPrimary
+		switch {
+		case maxBtn.Pressed():
+			maxBtn.Background(ColorActiveNeutralBg)
+			maxFg = ColorTextPrimary
+		case maxBtn.Hovered():
 			maxBtn.Background(ColorChromeHoverBg)
+			maxFg = ColorTextPrimary
 		}
 		maxBtn.Children(func() {
-			myui.Icon(c, maxIcon).Size(iconSz, iconSz).TextColor(ColorTextPrimary)
+			myui.Icon(c, maxIcon).Size(iconSz, iconSz).TextColor(maxFg)
 		})
 		if maxBtn.Clicked() && st.Host != nil {
 			st.Host.ToggleMaximize()
 		}
 
-		// Close (authentic Windows 11 #C42B1C hover)
+		// Close (authentic Windows 11 #C42B1C hover / #B22417 pressed)
 		closeBtn := myui.Box(c.Key("win-btn-close")).
 			Size(btnW, btnH).Center().Radius(radius).
+			Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
 			Cursor(myui.CursorPointer).
 			Tooltip(tr.WinClose).
 			Label(tr.WinClose)
-		closeColor := ColorTextPrimary
-		if closeBtn.Hovered() {
+		closeColor := ColorIconPrimary
+		switch {
+		case closeBtn.Pressed():
+			closeBtn.Background(ColorDangerPressed)
+			closeColor = myui.RGB(255, 255, 255)
+		case closeBtn.Hovered():
 			closeBtn.Background(ColorDangerHover)
 			closeColor = myui.RGB(255, 255, 255)
 		}

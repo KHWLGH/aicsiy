@@ -14,6 +14,7 @@ import (
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/i18n"
+	"aicsiy/internal/platform"
 
 	myui "github.com/egoist/mygo/ui"
 )
@@ -98,7 +99,7 @@ func TestSettingsHIGConcentricRadiiAndNeutralTokens(t *testing.T) {
 	// Use English so headless Linux hosts without CJK fonts installed still render readable glyphs.
 	st := app.NewState(&fakeHost{})
 	st.Lang = i18n.LangEN
-	st.BgStyle = app.BgDarkroom
+	st.ThemeMode = app.ThemeDark
 	st.SettingsOpen = true
 	st.SettingsCat = app.SettingsGeneral
 	uiApp := NewAppUI(st)
@@ -136,7 +137,7 @@ func TestSettingsHIGConcentricRadiiAndNeutralTokens(t *testing.T) {
 func TestSettingsInsetGroupedDividerAlignment(t *testing.T) {
 	st := app.NewState(&fakeHost{})
 	st.Lang = i18n.LangZH
-	st.BgStyle = app.BgDarkroom
+	st.ThemeMode = app.ThemeDark
 	st.Settings.ReduceTransparency = true
 	st.SettingsOpen = true
 	st.SettingsCat = app.SettingsGeneral
@@ -174,10 +175,33 @@ func TestSettingsInsetGroupedDividerAlignment(t *testing.T) {
 	}
 }
 
+func findControlOnRow(tt *myui.Tester, rowRef myui.Rect, name string) (myui.Rect, bool) {
+	refCY := rowRef.Y + rowRef.H*0.5
+	var best myui.Rect
+	bestDist := float32(1e9)
+	found := false
+	for _, info := range tt.AccessAll() {
+		if info.Name != name || info.Bounds.W <= 0 || info.Bounds.H <= 0 {
+			continue
+		}
+		cy := info.Bounds.Y + info.Bounds.H*0.5
+		d := cy - refCY
+		if d < 0 {
+			d = -d
+		}
+		if d < bestDist {
+			bestDist = d
+			best = info.Bounds
+			found = true
+		}
+	}
+	return best, found && bestDist < 24
+}
+
 func TestSettingsSegmentedBarSlidingThumbAnimation(t *testing.T) {
 	st := app.NewState(&fakeHost{})
 	st.Lang = i18n.LangZH
-	st.BgStyle = app.BgDarkroom
+	st.ThemeMode = app.ThemeDark
 	st.Settings.ShowAlphaGrid = true
 	st.Settings.AlphaGridLight = false
 	st.SettingsOpen = true
@@ -191,10 +215,14 @@ func TestSettingsSegmentedBarSlidingThumbAnimation(t *testing.T) {
 	}
 
 	tr := uiApp.tr()
-	darkRect, ok1 := tt.Find(tr.AlphaToneDark)
-	lightRect, ok2 := tt.Find(tr.AlphaToneLight)
+	toneRow, okRow := tt.Find(tr.SetAlphaGridToneTitle)
+	if !okRow {
+		t.Fatalf("missing %q row", tr.SetAlphaGridToneTitle)
+	}
+	darkRect, ok1 := findControlOnRow(tt, toneRow, tr.AlphaToneDark)
+	lightRect, ok2 := findControlOnRow(tt, toneRow, tr.AlphaToneLight)
 	if !ok1 || !ok2 {
-		t.Fatalf("missing segmented options: dark=%v light=%v", ok1, ok2)
+		t.Fatalf("missing segmented options on tone row: dark=%v light=%v", ok1, ok2)
 	}
 
 	// Sample the clear top strip of each segment (above text glyphs) so we measure the thumb surface cleanly.
@@ -214,9 +242,7 @@ func TestSettingsSegmentedBarSlidingThumbAnimation(t *testing.T) {
 	}
 
 	// Click Light -> sliding thumb starts gliding smoothly across the center gap.
-	if err := tt.Click(tr.AlphaToneLight); err != nil {
-		t.Fatalf("click %q: %v", tr.AlphaToneLight, err)
-	}
+	tt.ClickAt(lightRect.X+lightRect.W*0.5, lightRect.Y+lightRect.H*0.5)
 	if !st.Settings.AlphaGridLight {
 		t.Fatalf("expected AlphaGridLight=true after click")
 	}
@@ -246,7 +272,7 @@ func TestSettingsSegmentedBarSlidingThumbAnimation(t *testing.T) {
 func TestSettingsToggleSpringAndThumbDropShadow(t *testing.T) {
 	st := app.NewState(&fakeHost{})
 	st.Lang = i18n.LangZH
-	st.BgStyle = app.BgDarkroom
+	st.ThemeMode = app.ThemeDark
 	st.SettingsOpen = true
 	st.SettingsCat = app.SettingsGeneral
 	uiApp := NewAppUI(st)
@@ -305,7 +331,7 @@ func TestSettingsToggleSpringAndThumbDropShadow(t *testing.T) {
 func TestSettingsSliderDetentTickAndDoubleClickReset(t *testing.T) {
 	st := app.NewState(&fakeHost{})
 	st.Lang = i18n.LangZH
-	st.BgStyle = app.BgDarkroom
+	st.ThemeMode = app.ThemeDark
 	st.Settings.JPEGQuality = 68 // Move away from default 92% detent so track detent notch is unobstructed
 	st.SettingsOpen = true
 	st.SettingsCat = app.SettingsExport
@@ -355,7 +381,7 @@ func TestContextMenuPaletteAndSaveModalHIGLayout(t *testing.T) {
 	host := &fakeHost{}
 	st := app.NewState(host)
 	st.Lang = i18n.LangZH
-	st.BgStyle = app.BgDarkroom
+	st.ThemeMode = app.ThemeDark
 	if err := st.OpenPath(imgPath); err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +470,7 @@ func TestSettingsSixCategoriesAndCleanGrouping(t *testing.T) {
 		t.Run(langName, func(t *testing.T) {
 			st := app.NewState(&fakeHost{})
 			st.Lang = lang
-			st.BgStyle = app.BgDarkroom
+			st.ThemeMode = app.ThemeDark
 			st.SettingsOpen = true
 			uiApp := NewAppUI(st)
 			tt := myui.NewTester(uiApp.View, 1280, 800)
@@ -477,7 +503,7 @@ func TestSettingsSixCategoriesAndCleanGrouping(t *testing.T) {
 				{
 					app.SettingsAppearance,
 					tr.CatAppearance,
-					[]string{tr.SetSecBackdrop, tr.BgMica, tr.BgAmbient, tr.BgDarkroom, tr.SetSecAccent, tr.AccentOptSystem, tr.AccentOptCustom, tr.SetSecAlphaBg, tr.SetAlphaGridTitle, tr.SetAlphaGridToneTitle, tr.AlphaToneDark, tr.AlphaToneLight, tr.SetSecAccessibility, tr.SetReduceTransTitle, tr.SetIncContrastTitle},
+					[]string{tr.SetSecBackdrop, tr.ThemeSystem, tr.ThemeDark, tr.ThemeLight, tr.SetSecAccent, tr.AccentOptSystem, tr.AccentOptCustom, tr.SetSecAlphaBg, tr.SetAlphaGridTitle, tr.SetAlphaGridToneTitle, tr.AlphaToneDark, tr.AlphaToneLight, tr.SetSecAccessibility, tr.SetReduceTransTitle, tr.SetIncContrastTitle},
 				},
 				{
 					app.SettingsViewing,
@@ -531,16 +557,21 @@ func TestSettingsSixCategoriesAndCleanGrouping(t *testing.T) {
 				t.Fatalf("click Appearance: %v", err)
 			}
 			tt.Frame()
-			if err := tt.Click(tr.AlphaToneLight); err != nil {
-				t.Fatalf("click %q: %v", tr.AlphaToneLight, err)
+			toneRow, okToneRow := tt.Find(tr.SetAlphaGridToneTitle)
+			if !okToneRow {
+				t.Fatalf("missing %q row", tr.SetAlphaGridToneTitle)
 			}
+			lightOptR, okL := findControlOnRow(tt, toneRow, tr.AlphaToneLight)
+			darkOptR, okD := findControlOnRow(tt, toneRow, tr.AlphaToneDark)
+			if !okL || !okD {
+				t.Fatalf("missing alpha tone options: light=%v dark=%v", okL, okD)
+			}
+			tt.ClickAt(lightOptR.X+lightOptR.W*0.5, lightOptR.Y+lightOptR.H*0.5)
 			tt.Frame()
 			if !st.Settings.AlphaGridLight {
 				t.Fatalf("expected AlphaGridLight=true after clicking %q", tr.AlphaToneLight)
 			}
-			if err := tt.Click(tr.AlphaToneDark); err != nil {
-				t.Fatalf("click %q: %v", tr.AlphaToneDark, err)
-			}
+			tt.ClickAt(darkOptR.X+darkOptR.W*0.5, darkOptR.Y+darkOptR.H*0.5)
 			tt.Frame()
 			if st.Settings.AlphaGridLight {
 				t.Fatalf("expected AlphaGridLight=false after clicking %q", tr.AlphaToneDark)
@@ -614,7 +645,7 @@ func TestSettingsExportTwoRowChipGrid(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			st := app.NewState(&fakeHost{})
 			st.Lang = tc.lang
-			st.BgStyle = app.BgDarkroom
+			st.ThemeMode = app.ThemeDark
 			st.SettingsOpen = true
 			st.SettingsCat = app.SettingsExport
 			uiApp := NewAppUI(st)
@@ -716,7 +747,7 @@ func TestAboutCompleteFormatsAndInlineDiagnostics(t *testing.T) {
 			st := app.NewState(host)
 			st.SettingsPath = cfgPath
 			st.Lang = lang
-			st.BgStyle = app.BgDarkroom
+			st.ThemeMode = app.ThemeDark
 			st.SettingsOpen = true
 			st.SettingsCat = app.SettingsAbout
 			uiApp := NewAppUI(st)
@@ -901,7 +932,7 @@ func TestSettingsHIGVisualDump(t *testing.T) {
 		st.SettingsPath = filepath.Join(t.TempDir(), "settings.json")
 		st.Lang = i18n.LangZH
 		st.Settings.Language = "zh-Hans"
-		st.BgStyle = app.BgAmbient
+		st.ThemeMode = app.ThemeDark
 		st.Settings.GlassPreset = app.GlassFrosted
 		st.Settings.GlassTint = 24
 		if err := st.OpenPath(absSample); err != nil {
@@ -942,4 +973,123 @@ func TestSettingsHIGVisualDump(t *testing.T) {
 	capturePane(app.SettingsExport, "settings_export.png", false)
 	capturePane(app.SettingsAbout, "settings_about.png", false)
 	capturePane(app.SettingsAbout, "settings_about_scrolled.png", true)
+}
+
+type fakeUpdateHost struct {
+	fakeHost
+	nativeEnabled    bool
+	nativeAvail      string
+	nativeChecks     int
+	syncedAuto       bool
+	syncedPrerelease bool
+	relaunchCount    int
+}
+
+func (h *fakeUpdateHost) NativeUpdaterEnabled() bool          { return h.nativeEnabled }
+func (h *fakeUpdateHost) NativeAvailableVersion() string      { return h.nativeAvail }
+func (h *fakeUpdateHost) NativeLastCheck() time.Time          { return time.Time{} }
+func (h *fakeUpdateHost) TriggerNativeUpdateCheck()           { h.nativeChecks++ }
+func (h *fakeUpdateHost) RelaunchApp()                        { h.relaunchCount++ }
+func (h *fakeUpdateHost) SyncUpdaterPreferences(a, pre bool)  { h.syncedAuto, h.syncedPrerelease = a, pre }
+
+func TestAboutGitHubStarAndEnhancedUpdaterControls(t *testing.T) {
+	// 1. Default auto-check is strictly OFF; Star button lives ONLY in Settings -> About (not Command Palette).
+	cfgPath := filepath.Join(t.TempDir(), "settings.json")
+	updHost := &fakeUpdateHost{}
+	st := app.NewState(updHost)
+	st.LoadUserSettings(cfgPath, []string{"zh-Hans"})
+	if st.Settings.AutoCheckUpdates {
+		t.Fatalf("expected AutoCheckUpdates to default to false")
+	}
+	if st.Settings.IncludePrereleases {
+		t.Fatalf("expected IncludePrereleases to default to false")
+	}
+
+	uiApp := NewAppUI(st)
+	tt := myui.NewTester(uiApp.View, 1280, 860)
+	tr := uiApp.tr()
+
+	// Command Palette must NOT include the GitHub Star button.
+	st.PaletteOpen = true
+	tt.Frame()
+	if tt.HasText(tr.AboutStarGitHubBtn) {
+		t.Fatalf("expected %q ONLY in Settings -> About, not in Command Palette", tr.AboutStarGitHubBtn)
+	}
+	st.PaletteOpen = false
+
+	// Settings -> About shows "去 Github 给个 Star" + update controls.
+	st.SettingsOpen = true
+	st.SettingsCat = app.SettingsAbout
+	tt.Frame()
+	if _, ok := tt.Find(tr.AboutStarGitHubBtn); !ok {
+		t.Fatalf("missing %q button in Settings -> About", tr.AboutStarGitHubBtn)
+	}
+	if !tt.HasText(tr.AboutAutoUpdateTitle) || !tt.HasText(tr.AboutPrereleaseTitle) {
+		t.Fatalf("missing update toggle rows in Settings -> About; texts=%v", tt.Texts())
+	}
+
+	// Toggle opt-in auto check & prerelease channel -> persists & syncs to UpdateHost.
+	if err := tt.Click(tr.AboutAutoUpdateTitle); err != nil {
+		t.Fatalf("click auto-update toggle: %v", err)
+	}
+	tt.Frame()
+	if !st.Settings.AutoCheckUpdates || !updHost.syncedAuto {
+		t.Fatalf("expected AutoCheckUpdates=true synced to host, got settings=%v host=%v", st.Settings.AutoCheckUpdates, updHost.syncedAuto)
+	}
+	if err := tt.Click(tr.AboutPrereleaseTitle); err != nil {
+		t.Fatalf("click prerelease toggle: %v", err)
+	}
+	tt.Frame()
+	if !st.Settings.IncludePrereleases || !updHost.syncedPrerelease {
+		t.Fatalf("expected IncludePrereleases=true synced to host, got settings=%v host=%v", st.Settings.IncludePrereleases, updHost.syncedPrerelease)
+	}
+
+	// 2. Simulate downloaded portable update -> MUST ask for explicit user consent before replacing;
+	//    clicking "暂不替换" cancels cleanly without replacing or relaunching.
+	uiApp.updateMu.Lock()
+	uiApp.updateChecked = true
+	uiApp.updateManualCheck = true
+	uiApp.updateInfo = platform.UpdateInfo{
+		CurrentVersion:  "1.0.0",
+		LatestVersion:   "1.2.0",
+		LatestTag:       "v1.2.0",
+		ReleaseName:     "aicsiy v1.2.0",
+		ReleaseNotes:    "- Sharper icons\n- Enhanced updater",
+		PublishedAt:     "2026-12-14",
+		ReleaseURL:      "https://github.com/KHWLGH/aicsiy/releases/tag/v1.2.0",
+		HasUpdate:       true,
+		AssetName:       "aicsiy.exe",
+		AssetURL:        "https://github.com/KHWLGH/aicsiy/releases/download/v1.2.0/aicsiy.exe",
+		AssetSize:       17 * 1024 * 1024,
+		AssetIsPortable: true,
+	}
+	uiApp.updateDownloadedPath = filepath.Join(t.TempDir(), "aicsiy.exe")
+	uiApp.updateMu.Unlock()
+	tt.Frame()
+
+	if !tt.HasText(tr.AboutReplaceLaterBtn) {
+		t.Fatalf("expected explicit user-consent prompt after portable download, texts=%v", tt.Texts())
+	}
+	if err := tt.Click(tr.AboutReplaceLaterBtn); err != nil {
+		t.Fatalf("click %q: %v", tr.AboutReplaceLaterBtn, err)
+	}
+	tt.Frame()
+	if updHost.relaunchCount != 0 {
+		t.Fatalf("expected declining replacement not to relaunch, got %d", updHost.relaunchCount)
+	}
+	if uiApp.updateDownloadedPath != "" {
+		t.Fatalf("expected declining replacement to clear downloaded prompt path")
+	}
+
+	// 3. When MyGo native signed updater is enabled, clicking Check for Updates delegates directly to MyGo native window.
+	updHost.nativeEnabled = true
+	updHost.nativeAvail = "1.3.0"
+	tt.Frame()
+	if err := tt.Click(tr.AboutCheckUpdateBtn); err != nil {
+		t.Fatalf("click Check for Updates in native updater mode: %v", err)
+	}
+	tt.Frame()
+	if updHost.nativeChecks != 1 {
+		t.Fatalf("expected TriggerNativeUpdateCheck called once, got %d", updHost.nativeChecks)
+	}
 }

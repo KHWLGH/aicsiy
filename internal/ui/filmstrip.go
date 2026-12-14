@@ -179,7 +179,7 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 					if ml > 0 || mr > 0 {
 						item.Margin(0, mr, 0, ml)
 					}
-					item.Shadow(0, 2, 10, 0, myui.RGBA(0, 0, 0, 0.34))
+					item.Shadow(0, 1, 4, 0, ColorFilmstripShadow)
 				} else if !hovered && !a.effectiveReduceTransparency() {
 					item.Opacity(0.72)
 				}
@@ -190,18 +190,18 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 							painter.Image(bmp, r, myui.Cover)
 						})
 					} else {
-						painter.Fill(r, myui.RGBA(255, 255, 255, 0.06), filmstripThumbRadius)
+						painter.Fill(r, ColorControlFillBg, filmstripThumbRadius)
 					}
 					if active {
-						// Apple Photos / Windows Photos clean flush neutral white edge (zero jarring neon box or inner moat)
+						// Clean flush neutral edge matching active Dark/Light polarity
 						frame := myui.Rect{X: r.X + 0.75, Y: r.Y + 0.75, W: max(r.W-1.5, 1), H: max(r.H-1.5, 1)}
-						painter.Stroke(frame, myui.RGBA(255, 255, 255, 0.92), max(filmstripThumbRadius-0.75, 1), 1.5)
+						painter.Stroke(frame, ColorFilmstripActiveBorder, max(filmstripThumbRadius-0.75, 1), 1.5)
 					} else if hovered {
 						in := myui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: max(r.W-1, 1), H: max(r.H-1, 1)}
-						painter.Stroke(in, myui.RGBA(255, 255, 255, 0.48), max(filmstripThumbRadius-0.5, 1), 1.0)
+						painter.Stroke(in, ColorFilmstripHoverBorder, max(filmstripThumbRadius-0.5, 1), 1.0)
 					} else {
 						in := myui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: max(r.W-1, 1), H: max(r.H-1, 1)}
-						painter.Stroke(in, myui.RGBA(255, 255, 255, 0.08), max(filmstripThumbRadius-0.5, 1), 1.0)
+						painter.Stroke(in, ColorFilmstripBorder, max(filmstripThumbRadius-0.5, 1), 1.0)
 					}
 				})
 
@@ -360,8 +360,11 @@ func (a *AppUI) buildZoomMinimap(
 		if alpha < 0.02 {
 			return
 		}
-		// Sleek Lightroom-style minimal dark translucent carrier (no clunky double-bordered glass bezel)
+		// Sleek Lightroom-style minimal translucent carrier adapting cleanly to Dark / Light theme
 		bg := myui.RGBA(18, 18, 20, 0.62)
+		if !IsDarkTheme {
+			bg = myui.RGBA(255, 255, 255, 0.86)
+		}
 		if a.effectiveReduceTransparency() {
 			bg = ColorPopoverSolidBg
 		}
@@ -445,9 +448,9 @@ func (a *AppUI) buildZoomMinimap(
 		})
 		// Single whisper-thin outer hairline (zero double-wall bezel)
 		rim := myui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: max(r.W-1, 1), H: max(r.H-1, 1)}
-		rimCol := myui.RGBA(255, 255, 255, 0.16)
+		rimCol := ColorModalBorder
 		if a.effectiveIncreaseContrast() {
-			rimCol = myui.RGBA(255, 255, 255, 0.34)
+			rimCol = ColorHighContrastBorder
 		}
 		p.Stroke(rim, rimCol, max(minimapOuterRadius-0.5, 1), 1.0)
 	})

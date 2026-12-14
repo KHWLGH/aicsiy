@@ -94,8 +94,8 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 				windowControls := func() myui.Rect { return group(0, topBarHeight-1, tr.WinMinimize, tr.WinClose) }
 
 				if !wide {
-					for _, bg := range []app.BgStyle{app.BgAmbient, app.BgDarkroom} {
-						st.SetBgStyle(bg)
+					for _, mode := range []app.ThemeMode{app.ThemeDark, app.ThemeLight} {
+						st.SetThemeMode(mode)
 						settle()
 						brand := find("aicsiy")
 						utility := group(6, 36, uiApp.tipSC(tr.NewWindowTip, app.ShortcutNewWindow), uiApp.tipSC(tr.SettingsTip, app.ShortcutSettings))
@@ -104,8 +104,8 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 						if math.Abs(float64(welcome.X+welcome.W/2-win.W/2)) > 0.5 {
 							t.Fatalf("welcome actions off-center: %+v", welcome)
 						}
-						if bg == app.BgAmbient {
-							dump("welcome_ambient")
+						if mode == app.ThemeDark {
+							dump("welcome_dark")
 						}
 					}
 				}
@@ -116,7 +116,7 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 				st.JumpTo(len(paths) - 1)
 				waitReady(t, st)
 				st.Viewport.FitMode, st.Viewport.Scale = false, 3
-				st.SetBgStyle(app.BgAmbient)
+				st.SetThemeMode(app.ThemeDark)
 				for _, open := range []bool{false, true} {
 					st.SidebarOpen = open
 					settle()
@@ -224,7 +224,7 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 					items []string
 				}{
 					{tr.CatGeneral, app.SettingsGeneral, []string{tr.SetLangTitle, tr.SetOpenTargetTitle, tr.SetPinTitle}},
-					{tr.CatAppearance, app.SettingsAppearance, []string{tr.BgMica, tr.SetAlphaGridTitle}},
+					{tr.CatAppearance, app.SettingsAppearance, []string{tr.ThemeSystem, tr.ThemeDark, tr.ThemeLight, tr.SetAlphaGridTitle}},
 					{tr.CatViewing, app.SettingsViewing, []string{tr.SetOpenViewTitle, tr.SetAutoHideChromeTitle, tr.SetDefZoomTitle}},
 					{tr.CatExport, app.SettingsExport, []string{tr.SetExportFmtTitle, "PNG", "JPEG", "WebP", "AVIF", "JXL", "HEIC"}},
 					{tr.CatShortcuts, app.SettingsShortcuts, []string{tr.ScSearchHint, tr.ScResetAllBtn}},

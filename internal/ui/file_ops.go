@@ -476,7 +476,7 @@ func (a *AppUI) buildRenameModal(c *myui.Context) {
 	myui.Overlay(c, func() {
 		backdrop := myui.Column(c.Key("rename-backdrop")).
 			Absolute().Fill().Center().Padding(24).
-			Background(myui.RGBA(0, 0, 0, 0.26)).
+			Background(ColorModalScrim).
 			Modal()
 
 		backdrop.Children(func() {
@@ -503,7 +503,7 @@ func (a *AppUI) buildRenameModal(c *myui.Context) {
 
 					inpWrap := myui.Row(c.Key("rename-inp-wrap")).
 						FillWidth().Height(36).Padding(0, 8, 0, 10).Gap(6).AlignItems(myui.Center).
-						Radius(RadiusInput).Background(myui.RGBA(0, 0, 0, 0.28)).Border(1, ColorAccentBorder)
+						Radius(RadiusInput).Background(ColorMatteTrackBg).Border(1, ColorAccentBorder)
 					inpWrap.Children(func() {
 						inp := myui.TextInputBase(c.Key("rename-text-input"), &a.renameDraft).
 							Bind(&a.renameInputHandle).
@@ -515,7 +515,7 @@ func (a *AppUI) buildRenameModal(c *myui.Context) {
 							a.submitRename(c)
 						}
 						if a.renameExt != "" {
-							myui.Box(c).Padding(2, 6).Radius(4).Background(myui.RGBA(255, 255, 255, 0.08)).Shrink(0).Children(func() {
+							myui.Box(c).Padding(2, 6).Radius(4).Background(ColorControlFillBg).Shrink(0).Children(func() {
 								myui.Text(c, a.renameExt).FontSize(11).Font(FontMono).TextColor(ColorTextMuted).NoWrap()
 							})
 						}
@@ -529,7 +529,7 @@ func (a *AppUI) buildRenameModal(c *myui.Context) {
 				myui.Box(c).FillWidth().Height(1).Background(ColorHairline).Shrink(0)
 
 				myui.Row(c).FillWidth().MinHeight(50).Padding(10, 18).Justify(myui.End).Gap(8).
-					AlignItems(myui.Center).Background(myui.RGBA(0, 0, 0, 0.20)).Children(func() {
+					AlignItems(myui.Center).Background(ColorSheetFooterBg).Children(func() {
 					if studioDialogBtn(c, "rename-cancel", tr.CancelBtn, "Esc", dialogBtnGhost).Clicked() {
 						a.renameOpen = false
 						a.renameTargetPath = ""
@@ -584,7 +584,7 @@ func (a *AppUI) buildConfirmDeleteModal(c *myui.Context) {
 	myui.Overlay(c, func() {
 		backdrop := myui.Column(c.Key("del-confirm-backdrop")).
 			Absolute().Fill().Center().Padding(24).
-			Background(myui.RGBA(0, 0, 0, 0.26)).
+			Background(ColorModalScrim).
 			Modal()
 
 		backdrop.Children(func() {
@@ -618,7 +618,7 @@ func (a *AppUI) buildConfirmDeleteModal(c *myui.Context) {
 				myui.Box(c).FillWidth().Height(1).Background(ColorHairline).Shrink(0)
 
 				myui.Row(c).FillWidth().MinHeight(50).Padding(10, 18).Justify(myui.End).Gap(8).
-					AlignItems(myui.Center).Background(myui.RGBA(0, 0, 0, 0.20)).Children(func() {
+					AlignItems(myui.Center).Background(ColorSheetFooterBg).Children(func() {
 					if studioDialogBtn(c, "del-cancel", tr.CancelBtn, "Esc", dialogBtnGhost).Clicked() {
 						a.confirmDeleteOpen = false
 						a.confirmPermDelete = false
@@ -626,11 +626,11 @@ func (a *AppUI) buildConfirmDeleteModal(c *myui.Context) {
 					}
 					delBtn := myui.Row(c.Key("del-ok")).
 						Height(30).Padding(0, 14).AlignItems(myui.Center).Justify(myui.Center).Radius(RadiusControl).
-						Background(myui.RGBA(239, 68, 68, 0.22)).Border(1, myui.RGBA(248, 113, 113, 0.48)).
+						Background(ColorDangerSoft).Border(1, ColorDangerBorder).
 						Transition(myui.ElementTransition{Duration: 95 * time.Millisecond, Colors: true}).
 						Cursor(myui.CursorPointer).Label(confirmLbl)
 					if delBtn.Hovered() {
-						delBtn.Background(myui.RGBA(239, 68, 68, 0.34))
+						delBtn.Background(ColorDangerSoftHover)
 					}
 					delBtn.Children(func() {
 						myui.Text(c, confirmLbl).FontSize(12).FontWeight(600).TextColor(ColorDangerText).NoWrap()

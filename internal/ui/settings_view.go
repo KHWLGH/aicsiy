@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -112,7 +113,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 						if active {
 							nav.Background(ColorActiveNeutralBg)
 							if a.effectiveIncreaseContrast() {
-								nav.Border(1, myui.RGBA(255, 255, 255, 0.28))
+								nav.Border(1, ColorHighContrastBorder)
 							}
 							fg = ColorTextPrimary
 							icoCol = ColorAccentBright
@@ -128,9 +129,13 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 								myui.Box(c).Absolute().Left(0).Top(10).Bottom(10).Width(3).Radius(1.5).Background(ColorAccentCyan)
 							}
 							myui.Box(c).Size(18, 18).Center().Shrink(0).Children(func() {
-								myui.Icon(c, item.ico).Size(15, 15).TextColor(icoCol)
+								myui.Icon(c, item.ico).Size(16, 16).TextColor(icoCol)
 							})
 							myui.Text(c, item.label).FontSize(13.5).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
+							if item.cat == app.SettingsAbout && a.hasUnseenUpdateAvailable() {
+								myui.Spacer(c)
+								myui.Box(c).Size(6, 6).Radius(3).Background(ColorAccentCyan).Shrink(0)
+							}
 						})
 						if nav.Clicked() {
 							a.recordingShortcut = ""
@@ -166,7 +171,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 						Label(tr.SetResetDefaults)
 					rstCol := ColorTextMuted
 					if rstBtn.Hovered() {
-						rstBtn.Background(myui.RGBA(255, 255, 255, 0.07)).Border(1, myui.RGBA(255, 255, 255, 0.08))
+						rstBtn.Background(ColorChromeHoverBg).Border(1, ColorControlBorder)
 						rstCol = ColorTextPrimary
 					}
 					rstBtn.Children(func() {
@@ -191,14 +196,11 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 
 		// Subtle quiet 1px hairline separating nav rail and content workspace
 		myui.Box(c).Width(1).FillHeight().Padding(14, 0, 16, 0).Shrink(0).Children(func() {
-			myui.Box(c).Fill().Background(myui.RGBA(255, 255, 255, 0.055))
+			myui.Box(c).Fill().Background(ColorHairline)
 		})
 
 		// 2. Full-height Right Content Workspace (centered balanced WinUI 3 reading column, zero right-side void)
-		bodyCol := myui.Column(c.Key("settings-body-col")).Grow(1).FillHeight().MinWidth(0).MinHeight(0)
-		if a.effectiveReduceTransparency() || !a.hasOSMaterial {
-			bodyCol.Background(ColorDarkroomBg)
-		}
+		bodyCol := myui.Column(c.Key("settings-body-col")).Grow(1).FillHeight().MinWidth(0).MinHeight(0).Background(ColorDarkroomBg)
 		bodyCol.Children(func() {
 			var activeTitle string
 			switch st.SettingsCat {
@@ -344,7 +346,7 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 			dotCol := ColorTextMuted
 			if found {
 				statusText = fmt.Sprintf(tr.SetArchiveEngineDetected, a.archiveEngineName)
-				dotCol = myui.Hex("#30D158")
+				dotCol = ColorSuccessDot
 			}
 			settingsControlRowSub(c, "set-arc-engine", tr.SetArchiveEngineTitle, statusText, segStdW == 0, func() {
 				badgeText := "ZIP / TAR"
@@ -471,27 +473,27 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
 	tr := a.tr()
 	incContrast := a.effectiveIncreaseContrast()
 
-	// Card 1: Canvas Backdrop (3 visual mini-stage swatches with strict concentricity)
+	// Card 1: Theme Mode (Follow System / Dark / Light visual window previews)
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
 		settingsSectionLabel(c, tr.SetSecBackdrop)
 		settingsGroup(c, "set-bg", incContrast, func() {
 			myui.Column(c.Key("set-bg-cards-wrap")).
 				FillWidth().Padding(11, settingsRowPadX).Gap(8).
 				Children(func() {
-					canvasStyles := []struct {
-						bg    app.BgStyle
+					themeOpts := []struct {
+						mode  app.ThemeMode
 						key   string
 						label string
 					}{
-						{app.BgMica, "bg-opt-mica", tr.BgMica},
-						{app.BgAmbient, "bg-opt-ambient", tr.BgAmbient},
-						{app.BgDarkroom, "bg-opt-char", tr.BgDarkroom},
+						{app.ThemeSystem, "theme-opt-system", tr.ThemeSystem},
+						{app.ThemeDark, "theme-opt-dark", tr.ThemeDark},
+						{app.ThemeLight, "theme-opt-light", tr.ThemeLight},
 					}
 
 					myui.Row(c.Key("set-bg-swatch-row")).FillWidth().Gap(9).Children(func() {
-						for _, opt := range canvasStyles {
+						for _, opt := range themeOpts {
 							opt := opt
-							active := st.BgStyle == opt.bg
+							active := st.ThemeMode == opt.mode
 							card := myui.Column(c.Key(opt.key)).
 								Grow(1).Basis(0).MinWidth(0).
 								Padding(settingsSwatchCardPad, settingsSwatchCardPad, 6, settingsSwatchCardPad).Gap(5).
@@ -502,71 +504,47 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
 								Label(opt.label)
 							hov := card.Hovered()
 							if active {
-								card.Background(myui.RGBA(255, 255, 255, 0.036)).Border(1.5, ColorAccentCyan)
+								card.Background(ColorSurfaceSubtle).Border(1.5, ColorAccentCyan)
 							} else if hov {
-								card.Background(myui.RGBA(255, 255, 255, 0.055)).Border(1, myui.RGBA(255, 255, 255, 0.11))
+								card.Background(ColorChromeHoverBg).Border(1, ColorControlHoverBorder)
 							} else {
-								card.Background(myui.RGBA(255, 255, 255, 0.018)).Border(1, myui.RGBA(255, 255, 255, 0.048))
+								card.Background(ColorSurfaceSubtle).Border(1, ColorHairline)
 							}
 
 							card.Children(func() {
 								preview := myui.Box(c).FillWidth().Height(42).Radius(settingsSwatchPrevRad)
 								preview.Draw(func(p *myui.Painter, r myui.Rect) {
 									p.Clip(r, settingsSwatchPrevRad, func() {
-										switch opt.bg {
-										case app.BgMica:
-											p.FillGradient(r, myui.LinearGradient{
-												Angle: 135,
-												From:  myui.Hex("#20232B"),
-												To:    myui.Hex("#141519"),
-											}, settingsSwatchPrevRad)
-											p.FillRadialGradient(r, myui.RadialGradient{
-												Center: myui.Point{X: 0.28, Y: 0.26},
-												Stops: []myui.GradientStop{
-													{Color: myui.RGBA(120, 155, 198, 0.12), At: 0},
-													{Color: myui.RGBA(20, 20, 22, 0.0), At: 1},
-												},
-											}, settingsSwatchPrevRad)
-										case app.BgAmbient:
-											p.FillGradient(r, myui.LinearGradient{
-												Angle: 135,
-												From:  myui.Hex("#222022"),
-												To:    myui.Hex("#141417"),
-											}, settingsSwatchPrevRad)
-											p.FillRadialGradient(r, myui.RadialGradient{
-												Center: myui.Point{X: 0.28, Y: 0.35},
-												Stops: []myui.GradientStop{
-													{Color: myui.RGBA(212, 168, 128, 0.22), At: 0},
-													{Color: myui.RGBA(20, 20, 22, 0.0), At: 1},
-												},
-											}, settingsSwatchPrevRad)
-											p.FillRadialGradient(r, myui.RadialGradient{
-												Center: myui.Point{X: 0.78, Y: 0.65},
-												Stops: []myui.GradientStop{
-													{Color: myui.RGBA(118, 158, 184, 0.20), At: 0},
-													{Color: myui.RGBA(20, 20, 22, 0.0), At: 1},
-												},
-											}, settingsSwatchPrevRad)
-										case app.BgDarkroom:
-											p.FillGradient(r, myui.LinearGradient{
-												Angle: 165,
-												From:  myui.Hex("#1A1A1D"),
-												To:    myui.Hex("#121215"),
-											}, settingsSwatchPrevRad)
+										switch opt.mode {
+										case app.ThemeSystem:
+											halfW := r.W * 0.5
+											// Left: Light neutral floor + white sidebar accent
+											p.Fill(myui.Rect{X: r.X, Y: r.Y, W: halfW, H: r.H}, myui.Hex("#F3F3F5"), 0)
+											// Right: Dark neutral floor + charcoal sidebar card
+											p.Fill(myui.Rect{X: r.X + halfW, Y: r.Y, W: r.W - halfW, H: r.H}, myui.Hex("#18181A"), 0)
+											p.Fill(myui.Rect{X: r.X + r.W*0.74, Y: r.Y + 6, W: r.W*0.26 - 4, H: r.H - 10}, myui.Hex("#232327"), 3)
+											p.Line(r.X+halfW, r.Y, r.X+halfW, r.Y+r.H, 1, myui.RGBA(128, 128, 134, 0.25))
+										case app.ThemeDark:
+											p.Fill(r, myui.Hex("#18181A"), 0)
+											p.Fill(myui.Rect{X: r.X + r.W*0.74, Y: r.Y + 6, W: r.W*0.26 - 4, H: r.H - 10}, myui.Hex("#232327"), 3)
+										case app.ThemeLight:
+											p.Fill(r, myui.Hex("#F3F3F5"), 0)
+											p.Fill(myui.Rect{X: r.X + r.W*0.74, Y: r.Y + 6, W: r.W*0.26 - 4, H: r.H - 10}, myui.Hex("#FFFFFF"), 3)
+											p.Stroke(myui.Rect{X: r.X + r.W*0.74, Y: r.Y + 6, W: r.W*0.26 - 4, H: r.H - 10}, myui.RGBA(0, 0, 0, 0.08), 3, 0.75)
 										}
-										// Subtle miniature landscape photo frame centered inside each canvas preview
-										pw := r.W * 0.44
+										// Subtle miniature landscape photo frame inside each preview stage
+										pw := r.W * 0.42
 										ph := r.H * 0.56
-										pr := myui.Rect{X: r.X + (r.W-pw)*0.5, Y: r.Y + (r.H-ph)*0.5, W: pw, H: ph}
-										p.Shadow(pr, 3, 0, 1.5, 4, 0, myui.RGBA(0, 0, 0, 0.44))
+										pr := myui.Rect{X: r.X + (r.W*0.74-pw)*0.5, Y: r.Y + (r.H-ph)*0.5 + 1, W: pw, H: ph}
+										p.Shadow(pr, 3, 0, 1.5, 4, 0, myui.RGBA(0, 0, 0, 0.26))
 										p.FillGradient(pr, myui.LinearGradient{
 											Angle: 155,
 											From:  myui.Hex("#5B7FA6"),
 											To:    myui.Hex("#28394D"),
 										}, 3)
-										p.Stroke(pr, myui.RGBA(255, 255, 255, 0.12), 3, 0.75)
+										p.Stroke(pr, myui.RGBA(255, 255, 255, 0.16), 3, 0.75)
 									})
-									p.Stroke(r, myui.RGBA(255, 255, 255, 0.06), settingsSwatchPrevRad, 0.75)
+									p.Stroke(r, ColorControlBorder, settingsSwatchPrevRad, 0.75)
 								})
 
 								lblCol := ColorTextSecondary
@@ -581,7 +559,7 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
 							})
 
 							if card.Clicked() {
-								st.SetBgStyle(opt.bg)
+								st.SetThemeMode(opt.mode)
 							}
 						}
 					})
@@ -634,12 +612,12 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
 								if active {
 									dot.Border(1.75, ColorTextPrimary)
 								} else if dot.Hovered() {
-									dot.Border(1.25, myui.RGBA(255, 255, 255, 0.34))
+									dot.Border(1.25, ColorSwatchHoverRing)
 								}
 								dot.Children(func() {
 									inner := myui.Box(c).Size(14, 14).Radius(7).Background(swCol)
 									if !active {
-										inner.Border(1, myui.RGBA(255, 255, 255, 0.14))
+										inner.Border(1, ColorSwatchRim)
 									}
 								})
 								if dot.Clicked() {
@@ -891,14 +869,14 @@ func (a *AppUI) buildSettingsExportPane(c *myui.Context) {
 								fg := ColorTextSecondary
 								weight := 500
 								if active {
-									chip.Background(myui.RGBA(255, 255, 255, 0.06)).Border(1.5, ColorAccentCyan)
+									chip.Background(ColorControlFillBg).Border(1.5, ColorAccentCyan)
 									fg = ColorTextPrimary
 									weight = 600
 								} else if hov {
-									chip.Background(myui.RGBA(255, 255, 255, 0.07)).Border(1, myui.Transparent)
+									chip.Background(ColorChromeHoverBg).Border(1, myui.Transparent)
 									fg = ColorTextPrimary
 								} else {
-									chip.Background(myui.RGBA(255, 255, 255, 0.038)).Border(1, myui.Transparent)
+									chip.Background(ColorSurfaceSubtle).Border(1, myui.Transparent)
 								}
 								chip.Children(func() {
 									myui.Text(c, opt.label).FontSize(12).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
@@ -960,14 +938,37 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 	}
 	runtimeInfo := fmt.Sprintf("%s / %s · %s", runtime.GOOS, runtime.GOARCH, runtime.Version())
 
+	var updHost app.UpdateHost
+	nativeEnabled := false
+	nativeAvail := ""
+	var nativeLastCheck time.Time
+	if uh, ok := st.Host.(app.UpdateHost); ok && uh != nil {
+		updHost = uh
+		nativeEnabled = uh.NativeUpdaterEnabled()
+		if nativeEnabled {
+			nativeAvail = strings.TrimSpace(uh.NativeAvailableVersion())
+			nativeLastCheck = uh.NativeLastCheck()
+		}
+	}
+
 	a.updateMu.Lock()
 	checking := a.updateChecking
 	checked := a.updateChecked
+	manualCheck := a.updateManualCheck
 	upInfo := a.updateInfo
 	upErr := a.updateErr
+	downloading := a.updateDownloading
+	downBytes := a.updateDownBytes
+	totalBytes := a.updateTotalBytes
+	downloadedPath := a.updateDownloadedPath
+	downErr := a.updateDownloadErr
+	replaceErr := a.updateReplaceErr
 	a.updateMu.Unlock()
 
-	// Card 1: Brand Identity + Inline Manual Update Row
+	skippedVer := strings.TrimSpace(st.Settings.SkippedUpdateVersion)
+	isSkipped := upInfo.HasUpdate && skippedVer != "" && platform.CompareSemver(upInfo.LatestVersion, skippedVer) == 0
+
+	// Card 1: Brand Identity + "去 Github 给个 Star" button (exclusively in Settings -> About)
 	settingsGroup(c, "about-hero-card", incContrast, func() {
 		myui.Row(c.Key("about-brand-row")).FillWidth().Padding(16, settingsRowPadX).Gap(14).AlignItems(myui.Center).Children(func() {
 			if ico := getBrandIconBitmap(); ico != nil {
@@ -979,71 +980,321 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 				myui.Row(c).FillWidth().Gap(8).AlignItems(myui.Center).Children(func() {
 					myui.Text(c, "aicsiy").FontSize(17).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 					myui.Box(c).Padding(2, 8).Radius(RadiusControl).
-						Background(myui.RGBA(255, 255, 255, 0.08)).
-						Border(1, myui.RGBA(255, 255, 255, 0.11)).
+						Background(ColorControlFillBg).
+						Border(1, ColorControlBorder).
 						Shrink(0).Children(func() {
 						myui.Text(c, app.VersionTag).FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 					})
 				})
 				myui.Text(c, tr.AboutDesc).FontSize(12.5).LineHeight(1.35).TextColor(ColorTextSecondary)
 			})
-		})
 
-		settingsDivider(c)
-
-		myui.Row(c.Key("about-update-row")).
-			FillWidth().MinHeight(44).Padding(8, settingsRowPadX).Gap(12).AlignItems(myui.Center).
-			Children(func() {
-				statusTxt := tr.AboutUpdateIdle
-				statusCol := ColorTextMuted
-				if checking {
-					statusTxt = tr.AboutCheckingUpdate
-					statusCol = ColorAccentBright
-				} else if upErr != "" {
-					statusTxt = fmt.Sprintf(tr.AboutUpdateErrFmt, upErr)
-					statusCol = ColorDangerText
-				} else if checked {
-					if upInfo.HasUpdate {
-						statusTxt = fmt.Sprintf(tr.AboutUpdateAvailFmt, upInfo.LatestTag)
-						statusCol = ColorAccentBright
-					} else {
-						statusTxt = fmt.Sprintf(tr.AboutUpToDateFmt, app.VersionTag)
-						statusCol = myui.Hex("#30D158")
-					}
+			starBtn := myui.Row(c.Key("about-star-github-btn")).
+				Height(32).Padding(0, 12).Gap(6).AlignItems(myui.Center).Shrink(0).
+				Radius(RadiusControl).
+				Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
+				Cursor(myui.CursorPointer).
+				Tooltip(tr.AboutStarGitHubTip).
+				Label(tr.AboutStarGitHubBtn)
+			starHov := starBtn.Hovered()
+			if starBtn.Pressed() {
+				starBtn.Background(ColorActiveNeutralBg).Border(1, ColorControlHoverBorder)
+			} else if starHov {
+				starBtn.Background(ColorControlHoverBg).Border(1, ColorControlHoverBorder)
+			} else {
+				starBtn.Background(ColorControlFillBg).Border(1, ColorControlBorder)
+			}
+			if incContrast {
+				starBtn.Border(1, ColorHighContrastBorder)
+			}
+			starCol := myui.Hex("#F59E0B")
+			if !IsDarkTheme {
+				starCol = myui.Hex("#D97706")
+			}
+			starBtn.Children(func() {
+				myui.Icon(c, IconStar).Size(14, 14).TextColor(starCol).Shrink(0)
+				myui.Text(c, tr.AboutStarGitHubBtn).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+			})
+			if starBtn.Clicked() {
+				if err := platform.OpenExternalURL(platform.RepoURL); err != nil {
+					c.WriteClipboard(platform.RepoURL)
+					c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, platform.RepoURL))
 				}
-				myui.Text(c, statusTxt).Grow(1).MinWidth(0).FontSize(12).LineHeight(1.35).TextColor(statusCol)
+			}
+		})
+	})
 
-				myui.Row(c).Gap(8).AlignItems(myui.Center).Shrink(0).Children(func() {
-					if checked && !checking && upInfo.HasUpdate && upInfo.ReleaseURL != "" {
-						dlBtn := myui.Row(c.Key("about-open-release-btn")).
-							Height(28).Padding(0, 11).Gap(5).Center().Radius(RadiusControl).
-							Cursor(myui.CursorPointer).Shrink(0).
-							Label(tr.AboutOpenReleaseBtn)
-						if dlBtn.Hovered() {
-							dlBtn.Background(ColorAccentBtnHover)
+	// Card 2: Software Updates (MyGo native signed delta updater + enhanced GitHub Releases fallback)
+	myui.Column(c).FillWidth().Gap(7).Children(func() {
+		settingsSectionLabel(c, tr.AboutSecUpdate)
+		settingsGroup(c, "about-update-card", incContrast, func() {
+			// Row 1: Update Status + Last Checked + Check Button
+			myui.Row(c.Key("about-update-row")).
+				FillWidth().MinHeight(54).Padding(10, settingsRowPadX).Gap(12).AlignItems(myui.Center).
+				Children(func() {
+					statusTxt := tr.AboutUpdateIdle
+					statusCol := ColorTextSecondary
+					if nativeEnabled {
+						if nativeAvail != "" {
+							statusTxt = fmt.Sprintf(tr.AboutUpdateNativeAvail, strings.TrimPrefix(nativeAvail, "v"))
+							statusCol = ColorAccentBright
 						} else {
-							dlBtn.Background(ColorAccentBtnBg)
+							statusTxt = tr.AboutUpdateNativeIdle
 						}
-						dlBtn.Children(func() {
-							myui.Text(c, tr.AboutOpenReleaseBtn).FontSize(12).FontWeight(600).TextColor(ColorAccentText).NoWrap().Shrink(0)
-						})
-						if dlBtn.Clicked() {
-							if err := platform.OpenExternalURL(upInfo.ReleaseURL); err != nil {
-								c.WriteClipboard(upInfo.ReleaseURL)
-								c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, upInfo.ReleaseURL))
-							}
+					} else if checking {
+						statusTxt = tr.AboutCheckingUpdate
+						statusCol = ColorAccentBright
+					} else if upErr != "" {
+						statusTxt = fmt.Sprintf(tr.AboutUpdateErrFmt, upErr)
+						statusCol = ColorDangerText
+					} else if checked {
+						if upInfo.HasUpdate {
+							statusTxt = fmt.Sprintf(tr.AboutUpdateAvailFmt, upInfo.LatestTag)
+							statusCol = ColorAccentBright
+						} else {
+							statusTxt = fmt.Sprintf(tr.AboutUpToDateFmt, app.VersionTag)
+							statusCol = ColorSuccessDot
 						}
 					}
 
-					checkBtn := settingsInlineBtn(c, "about-check-update-btn", nil, tr.AboutCheckUpdateBtn, 28)
-					if checking {
+					var metaParts []string
+					lastCheckTime := nativeLastCheck
+					if lastCheckTime.IsZero() && st.Settings.LastUpdateCheckUnix > 0 {
+						lastCheckTime = time.Unix(st.Settings.LastUpdateCheckUnix, 0)
+					}
+					if !lastCheckTime.IsZero() {
+						metaParts = append(metaParts, fmt.Sprintf(tr.AboutLastCheckedFmt, lastCheckTime.Local().Format("2006-01-02 15:04")))
+					}
+					if !nativeEnabled && isSkipped {
+						metaParts = append(metaParts, fmt.Sprintf(tr.AboutSkippedVerFmt, upInfo.LatestTag))
+					}
+
+					myui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+						myui.Row(c).FillWidth().Gap(6).AlignItems(myui.Center).Children(func() {
+							myui.Text(c, statusTxt).FontSize(12.5).FontWeight(500).LineHeight(1.35).TextColor(statusCol).Shrink(1).MinWidth(0)
+							if !nativeEnabled && checked && !checking && upInfo.HasUpdate && upInfo.Prerelease {
+								myui.Box(c).Padding(1, 6).Radius(RadiusSubControl).Background(ColorWarningSoft).Border(1, ColorWarningBorder).Shrink(0).Children(func() {
+									myui.Text(c, tr.AboutPrereleaseBadge).FontSize(10).FontWeight(600).TextColor(ColorWarningText).NoWrap()
+								})
+							}
+						})
+						if len(metaParts) > 0 {
+							myui.Text(c, strings.Join(metaParts, " · ")).FontSize(11).TextColor(ColorTextMuted).SingleLine()
+						}
+					})
+
+					checkBtn := settingsInlineBtn(c, "about-check-update-btn", IconReset, tr.AboutCheckUpdateBtn, 28)
+					if checking || downloading {
 						checkBtn.Opacity(0.55)
 					}
-					if !checking && checkBtn.Clicked() {
-						a.startManualUpdateCheck()
+					if !checking && !downloading && checkBtn.Clicked() {
+						if nativeEnabled && updHost != nil {
+							updHost.TriggerNativeUpdateCheck()
+						} else {
+							a.startUpdateCheck(true)
+						}
 					}
 				})
+
+			// Expanded Release Details, Progress Bar & User-Consented Portable Replacement (GitHub Releases fallback)
+			if !nativeEnabled && checked && !checking && upInfo.HasUpdate && (manualCheck || !isSkipped || downloading || downloadedPath != "") {
+				myui.Box(c.Key("about-update-details-wrap")).FillWidth().Padding(0, settingsRowPadX, 12, settingsRowPadX).Children(func() {
+					panel := myui.Column(c.Key("about-update-details")).
+						FillWidth().Padding(11, 13).Gap(9).
+						Radius(RadiusControl).
+						Background(ColorSurfaceSubtle).
+						Border(1, ColorHairline)
+					panel.Children(func() {
+						// Release header: version / title / date / asset size
+						myui.Row(c).FillWidth().Gap(8).AlignItems(myui.Center).Children(func() {
+							title := upInfo.LatestTag
+							if upInfo.ReleaseName != "" && !strings.EqualFold(upInfo.ReleaseName, upInfo.LatestTag) {
+								title = upInfo.ReleaseName
+							}
+							myui.Text(c, title).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).SingleLine().Grow(1).MinWidth(0)
+							var rightMeta []string
+							if upInfo.PublishedAt != "" {
+								rightMeta = append(rightMeta, upInfo.PublishedAt)
+							}
+							if upInfo.AssetName != "" {
+								if upInfo.AssetSize > 0 {
+									rightMeta = append(rightMeta, fmt.Sprintf("%s · %s", upInfo.AssetName, formatUpdateBytes(upInfo.AssetSize)))
+								} else {
+									rightMeta = append(rightMeta, upInfo.AssetName)
+								}
+							}
+							if len(rightMeta) > 0 {
+								myui.Text(c, strings.Join(rightMeta, " · ")).FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap().Shrink(0)
+							}
+						})
+
+						// Release notes snippet
+						if preview := formatReleaseNotesPreview(upInfo.ReleaseNotes); preview != "" {
+							myui.Text(c, preview).FontSize(11.5).LineHeight(1.45).TextColor(ColorTextSecondary)
+						}
+
+						switch {
+						case downloading:
+							pct := float32(0)
+							progressTxt := formatUpdateBytes(downBytes)
+							if totalBytes > 0 {
+								pct = clamp01F32(float32(float64(downBytes) / float64(totalBytes)))
+								progressTxt = fmt.Sprintf("%d%% (%s / %s)", int(math.Round(float64(pct*100))), formatUpdateBytes(downBytes), formatUpdateBytes(totalBytes))
+							}
+							myui.Column(c.Key("about-dl-progress")).FillWidth().Gap(6).Children(func() {
+								myui.Row(c).FillWidth().Gap(8).AlignItems(myui.Center).Children(func() {
+									myui.Text(c, fmt.Sprintf(tr.AboutDownloadingFmt, upInfo.AssetName, progressTxt)).
+										FontSize(11.5).TextColor(ColorTextPrimary).Grow(1).MinWidth(0).SingleLine()
+									cancelBtn := settingsInlineBtn(c, "about-dl-cancel-btn", nil, tr.CancelBtn, 26)
+									if cancelBtn.Clicked() {
+										a.cancelUpdateDownload()
+									}
+								})
+								bar := myui.Box(c.Key("about-dl-bar")).FillWidth().Height(4).Radius(2).Background(ColorSliderTrack)
+								bar.Draw(func(p *myui.Painter, r myui.Rect) {
+									if pct > 0.005 {
+										p.Fill(myui.Rect{X: r.X, Y: r.Y, W: r.W * pct, H: r.H}, ColorAccentCyan, 2)
+									}
+								})
+							})
+
+						case downloadedPath != "":
+							canReplace := upInfo.AssetIsPortable && platform.CanReplaceSelfExecutable()
+							myui.Column(c.Key("about-dl-ready")).FillWidth().Gap(7).Children(func() {
+								if canReplace {
+									myui.Text(c, tr.AboutReplaceConsentTitle).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary)
+									myui.Text(c, tr.AboutReplaceConsentDesc).FontSize(11).LineHeight(1.4).TextColor(ColorTextMuted)
+								} else {
+									myui.Text(c, tr.AboutDownloadedReady).FontSize(12).FontWeight(600).TextColor(ColorSuccessDot)
+								}
+								if replaceErr != "" {
+									myui.Text(c, fmt.Sprintf(tr.AboutReplaceErrFmt, replaceErr)).FontSize(11).TextColor(ColorDangerText)
+								}
+								myui.Row(c).FillWidth().Gap(8).AlignItems(myui.Center).Children(func() {
+									if canReplace {
+										confirmBtn := myui.Row(c.Key("about-replace-confirm-btn")).
+											Height(28).Padding(0, 12).Gap(5).Center().Radius(RadiusControl).
+											Cursor(myui.CursorPointer).Shrink(0).
+											Label(tr.AboutReplaceConfirmBtn)
+										if confirmBtn.Pressed() {
+											confirmBtn.Background(ColorAccentBtnPressed)
+										} else if confirmBtn.Hovered() {
+											confirmBtn.Background(ColorAccentBtnHover)
+										} else {
+											confirmBtn.Background(ColorAccentBtnBg)
+										}
+										confirmBtn.Children(func() {
+											myui.Text(c, tr.AboutReplaceConfirmBtn).FontSize(12).FontWeight(600).TextColor(ColorAccentText).NoWrap().Shrink(0)
+										})
+										if confirmBtn.Clicked() {
+											a.applyConsentedPortableUpdate(c, updHost, downloadedPath)
+										}
+									} else {
+										openFileBtn := myui.Row(c.Key("about-open-dl-file-btn")).
+											Height(28).Padding(0, 12).Gap(5).Center().Radius(RadiusControl).
+											Cursor(myui.CursorPointer).Shrink(0).
+											Label(tr.AboutOpenFileBtn)
+										if openFileBtn.Hovered() {
+											openFileBtn.Background(ColorAccentBtnHover)
+										} else {
+											openFileBtn.Background(ColorAccentBtnBg)
+										}
+										openFileBtn.Children(func() {
+											myui.Text(c, tr.AboutOpenFileBtn).FontSize(12).FontWeight(600).TextColor(ColorAccentText).NoWrap().Shrink(0)
+										})
+										if openFileBtn.Clicked() {
+											_ = platform.OpenExternalURL(downloadedPath)
+										}
+									}
+									if st.Host != nil {
+										revealBtn := settingsInlineBtn(c, "about-reveal-dl-btn", IconFolder, tr.AboutRevealShort, 28)
+										if revealBtn.Clicked() {
+											st.Host.ShowInFolder(downloadedPath)
+										}
+									}
+									laterBtn := settingsInlineBtn(c, "about-replace-later-btn", nil, tr.AboutReplaceLaterBtn, 28)
+									if laterBtn.Clicked() {
+										a.updateMu.Lock()
+										a.updateDownloadedPath = ""
+										a.updateReplaceErr = ""
+										a.updateMu.Unlock()
+									}
+								})
+							})
+
+						default:
+							if downErr != "" {
+								myui.Text(c, fmt.Sprintf(tr.AboutDownloadErrFmt, downErr)).FontSize(11).TextColor(ColorDangerText)
+							}
+							myui.Row(c).FillWidth().Gap(8).AlignItems(myui.Center).Children(func() {
+								if upInfo.AssetURL != "" {
+									dlLabel := tr.AboutDownloadUpdateBtn
+									if downErr != "" {
+										dlLabel = tr.AboutRetryDownloadBtn
+									}
+									dlBtn := myui.Row(c.Key("about-download-update-btn")).
+										Height(28).Padding(0, 12).Gap(5).Center().Radius(RadiusControl).
+										Cursor(myui.CursorPointer).Shrink(0).
+										Label(dlLabel)
+									if dlBtn.Pressed() {
+										dlBtn.Background(ColorAccentBtnPressed)
+									} else if dlBtn.Hovered() {
+										dlBtn.Background(ColorAccentBtnHover)
+									} else {
+										dlBtn.Background(ColorAccentBtnBg)
+									}
+									dlBtn.Children(func() {
+										myui.Icon(c, IconDownload).Size(13, 13).TextColor(ColorAccentText).Shrink(0)
+										myui.Text(c, dlLabel).FontSize(12).FontWeight(600).TextColor(ColorAccentText).NoWrap().Shrink(0)
+									})
+									if dlBtn.Clicked() {
+										a.startUpdateDownload(upInfo)
+									}
+								}
+								if upInfo.ReleaseURL != "" {
+									openBtn := settingsInlineBtn(c, "about-open-release-btn", IconExternalLink, tr.AboutBrowserReleaseBtn, 28)
+									if openBtn.Clicked() {
+										if err := platform.OpenExternalURL(upInfo.ReleaseURL); err != nil {
+											c.WriteClipboard(upInfo.ReleaseURL)
+											c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, upInfo.ReleaseURL))
+										}
+									}
+								}
+								if !isSkipped {
+									skipBtn := settingsInlineBtn(c, "about-skip-version-btn", nil, tr.AboutSkipVersionBtn, 28)
+									if skipBtn.Clicked() {
+										st.Settings.SkippedUpdateVersion = upInfo.LatestVersion
+										st.PersistSettings()
+									}
+								}
+							})
+						}
+					})
+				})
+			}
+
+			settingsDivider(c)
+
+			// Row 2: Opt-in automatic background update checks (default OFF)
+			settingsToggleRowSub(c, "set-auto-update", tr.AboutAutoUpdateTitle, tr.AboutAutoUpdateDesc, st.Settings.AutoCheckUpdates, func() {
+				st.Settings.AutoCheckUpdates = !st.Settings.AutoCheckUpdates
+				st.PersistSettings()
+				if updHost != nil {
+					updHost.SyncUpdaterPreferences(st.Settings.AutoCheckUpdates, st.Settings.IncludePrereleases)
+				}
 			})
+
+			settingsDivider(c)
+
+			// Row 3: Pre-release (Beta) channel toggle (default OFF)
+			settingsToggleRowSub(c, "set-update-prerelease", tr.AboutPrereleaseTitle, tr.AboutPrereleaseDesc, st.Settings.IncludePrereleases, func() {
+				st.Settings.IncludePrereleases = !st.Settings.IncludePrereleases
+				st.PersistSettings()
+				if updHost != nil {
+					updHost.SyncUpdaterPreferences(st.Settings.AutoCheckUpdates, st.Settings.IncludePrereleases)
+				}
+			})
+		})
 	})
 
 	// Card 2: Complete Unabbreviated Supported File Formats Registry (all 37 viewing + all 11 export)
@@ -1180,17 +1431,26 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 }
 
 func (a *AppUI) startManualUpdateCheck() {
+	a.startUpdateCheck(true)
+}
+
+func (a *AppUI) startUpdateCheck(manual bool) {
 	a.updateMu.Lock()
 	if a.updateChecking {
 		a.updateMu.Unlock()
 		return
 	}
 	a.updateChecking = true
+	a.updateManualCheck = manual
 	a.updateErr = ""
+	a.updateDownloadErr = ""
+	a.updateReplaceErr = ""
 	a.updateMu.Unlock()
 
+	includePre := a.State != nil && a.State.Settings.IncludePrereleases
 	go func() {
-		info, err := platform.CheckLatestRelease(context.Background(), app.Version)
+		info, err := platform.CheckForUpdates(context.Background(), app.Version, includePre)
+		nowUnix := time.Now().Unix()
 		a.updateMu.Lock()
 		a.updateChecking = false
 		a.updateChecked = true
@@ -1199,12 +1459,189 @@ func (a *AppUI) startManualUpdateCheck() {
 		} else {
 			a.updateErr = ""
 			a.updateInfo = info
+			if !info.HasUpdate {
+				a.updateDownloadedPath = ""
+			}
 		}
 		a.updateMu.Unlock()
+
+		if err == nil && a.State != nil && a.State.Host != nil {
+			a.State.Host.Update(func() {
+				a.State.Settings.LastUpdateCheckUnix = nowUnix
+				a.State.PersistSettings()
+			})
+		} else if a.State != nil && a.State.Host != nil {
+			a.State.Host.Update(func() {})
+		}
+	}()
+}
+
+// MaybeScheduleOptInAutoUpdateCheck performs a single delayed background update check ONLY when
+// the user has explicitly enabled AutoCheckUpdates (default OFF) and >= 24h have passed since last check.
+func (a *AppUI) MaybeScheduleOptInAutoUpdateCheck() {
+	if a.State == nil || !a.State.Settings.AutoCheckUpdates {
+		return
+	}
+	if uh, ok := a.State.Host.(app.UpdateHost); ok && uh != nil && uh.NativeUpdaterEnabled() {
+		return // MyGo's native updater handles its own background timer when enabled
+	}
+	a.updateMu.Lock()
+	if a.updateAutoScheduled {
+		a.updateMu.Unlock()
+		return
+	}
+	a.updateAutoScheduled = true
+	a.updateMu.Unlock()
+
+	lastUnix := a.State.Settings.LastUpdateCheckUnix
+	if lastUnix > 0 && time.Since(time.Unix(lastUnix, 0)) < 24*time.Hour {
+		return
+	}
+	go func() {
+		time.Sleep(10 * time.Second)
+		if a.State == nil || !a.State.Settings.AutoCheckUpdates {
+			return
+		}
+		a.startUpdateCheck(false)
+	}()
+}
+
+func (a *AppUI) hasUnseenUpdateAvailable() bool {
+	if a.State == nil {
+		return false
+	}
+	if uh, ok := a.State.Host.(app.UpdateHost); ok && uh != nil && uh.NativeUpdaterEnabled() {
+		return strings.TrimSpace(uh.NativeAvailableVersion()) != ""
+	}
+	a.updateMu.Lock()
+	checked := a.updateChecked
+	info := a.updateInfo
+	a.updateMu.Unlock()
+	if !checked || !info.HasUpdate {
+		return false
+	}
+	skipped := strings.TrimSpace(a.State.Settings.SkippedUpdateVersion)
+	if skipped != "" && platform.CompareSemver(info.LatestVersion, skipped) == 0 {
+		return false
+	}
+	return true
+}
+
+func (a *AppUI) startUpdateDownload(info platform.UpdateInfo) {
+	a.updateMu.Lock()
+	if a.updateDownloading {
+		a.updateMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.updateDownloading = true
+	a.updateDownBytes = 0
+	a.updateTotalBytes = info.AssetSize
+	a.updateCancel = cancel
+	a.updateDownloadedPath = ""
+	a.updateDownloadErr = ""
+	a.updateReplaceErr = ""
+	a.updateMu.Unlock()
+
+	go func() {
+		defer cancel()
+		dstPath, err := platform.DownloadReleaseAsset(ctx, info, app.Version, func(downloaded, total int64) {
+			a.updateMu.Lock()
+			a.updateDownBytes = downloaded
+			if total > 0 {
+				a.updateTotalBytes = total
+			}
+			a.updateMu.Unlock()
+			if a.State != nil && a.State.Host != nil {
+				a.State.Host.Update(func() {})
+			}
+		})
+
+		a.updateMu.Lock()
+		a.updateDownloading = false
+		a.updateCancel = nil
+		if err != nil {
+			if ctx.Err() == nil {
+				a.updateDownloadErr = err.Error()
+			}
+		} else {
+			a.updateDownloadedPath = dstPath
+			a.updateDownloadErr = ""
+		}
+		a.updateMu.Unlock()
+
 		if a.State != nil && a.State.Host != nil {
 			a.State.Host.Update(func() {})
 		}
 	}()
+}
+
+func (a *AppUI) cancelUpdateDownload() {
+	a.updateMu.Lock()
+	cancel := a.updateCancel
+	a.updateMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (a *AppUI) applyConsentedPortableUpdate(c *myui.Context, updHost app.UpdateHost, downloadedPath string) {
+	if err := platform.ReplaceSelfExecutable(downloadedPath); err != nil {
+		a.updateMu.Lock()
+		a.updateReplaceErr = err.Error()
+		a.updateMu.Unlock()
+		return
+	}
+	a.updateMu.Lock()
+	a.updateReplaceErr = ""
+	a.updateDownloadedPath = ""
+	a.updateMu.Unlock()
+	if updHost != nil {
+		updHost.RelaunchApp()
+	} else {
+		c.Toast(a.tr().AboutDownloadedReady)
+	}
+}
+
+func formatUpdateBytes(n int64) string {
+	switch {
+	case n >= 1024*1024:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+	case n >= 1024:
+		return fmt.Sprintf("%.0f KB", float64(n)/1024)
+	case n > 0:
+		return fmt.Sprintf("%d B", n)
+	default:
+		return "0 B"
+	}
+}
+
+func formatReleaseNotesPreview(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	lines := strings.Split(s, "\n")
+	var out []string
+	for _, ln := range lines {
+		ln = strings.TrimSpace(ln)
+		if ln == "" {
+			continue
+		}
+		out = append(out, ln)
+		if len(out) >= 6 {
+			break
+		}
+	}
+	joined := strings.Join(out, "\n")
+	runes := []rune(joined)
+	if len(runes) > 360 {
+		return string(runes[:357]) + "..."
+	}
+	if len(lines) > len(out) {
+		return joined + " …"
+	}
+	return joined
 }
 
 func settingsSectionLabel(c *myui.Context, title string) {
@@ -1216,7 +1653,7 @@ func settingsSectionLabel(c *myui.Context, title string) {
 func settingsGroup(c *myui.Context, key string, increaseContrast bool, content func()) {
 	borderCol := ColorSettingsCardBorder
 	if increaseContrast {
-		borderCol = myui.RGBA(255, 255, 255, 0.26)
+		borderCol = ColorHighContrastBorder
 	}
 	section := myui.Column(c.Key(key)).
 		FillWidth().
@@ -1324,7 +1761,7 @@ func settingsSegBar(c *myui.Context, trackW float32, opts []settingsSegOption) {
 				Label(opt.label).Cursor(myui.CursorPointer)
 			hov := !opt.active && b.Hovered()
 			if hov {
-				b.Background(myui.RGBA(255, 255, 255, 0.055))
+				b.Background(ColorChromeHoverBg)
 			}
 			fg := ColorTextSecondary
 			weight := 500
@@ -1389,7 +1826,7 @@ func settingsSegBar(c *myui.Context, trackW float32, opts []settingsSegOption) {
 
 	track.Draw(func(p *myui.Painter, r myui.Rect) {
 		p.Fill(r, ColorMatteTrackBg, settingsSegTrackRad)
-		p.Stroke(r, myui.RGBA(255, 255, 255, 0.075), settingsSegTrackRad, 1)
+		p.Stroke(r, ColorMatteBorder, settingsSegTrackRad, 1)
 
 		innerX := r.X + pad
 		innerY := r.Y + pad
@@ -1411,13 +1848,16 @@ func settingsSegBar(c *myui.Context, trackW float32, opts []settingsSegOption) {
 				}
 				fade := clamp32F(dist/10.0, 0, 1)
 				if fade > 0.02 {
-					p.Fill(myui.Rect{X: dx - 0.5, Y: innerY + 6, W: 1, H: max(innerH-12, 2)}, myui.RGBA(255, 255, 255, 0.09*fade), 0.5)
+					p.Fill(myui.Rect{X: dx - 0.5, Y: innerY + 6, W: 1, H: max(innerH-12, 2)}, ColorDividerPipe.Alpha(fade), 0.5)
 				}
 			}
 
 			thumbRect := myui.Rect{X: tx, Y: innerY, W: tw, H: innerH}
-			p.Fill(thumbRect, ColorActiveNeutralBg, settingsSegThumbRad)
-			p.Stroke(thumbRect, ColorActiveNeutralBorder, settingsSegThumbRad, 1)
+			if !IsDarkTheme {
+				p.Shadow(thumbRect, settingsSegThumbRad, 0, 1, 2.5, 0, myui.RGBA(0, 0, 0, 0.07))
+			}
+			p.Fill(thumbRect, ColorSegmentedThumbBg, settingsSegThumbRad)
+			p.Stroke(thumbRect, ColorSegmentedThumbBorder, settingsSegThumbRad, 1)
 		}
 	})
 }
@@ -1482,7 +1922,7 @@ func (a *AppUI) settingsSliderRow(c *myui.Context, rowKey, sliderKey, title stri
 
 			// Unified Windows 11 Photos slider track
 			trackRect := myui.Rect{X: tx, Y: midY - trackR, W: tw, H: trackH}
-			p.Fill(trackRect, myui.RGBA(255, 255, 255, 0.20), trackR)
+			p.Fill(trackRect, ColorSliderTrack, trackR)
 
 			span := max(maxV-minV, 1)
 			t := float32(clampF64((cur-minV)/span, 0, 1))
@@ -1496,7 +1936,7 @@ func (a *AppUI) settingsSliderRow(c *myui.Context, rowKey, sliderKey, title stri
 			if resetV >= minV && resetV <= maxV {
 				resetT := float32(clampF64((resetV-minV)/span, 0, 1))
 				dx := tx + resetT*tw
-				p.Fill(myui.Rect{X: dx - 0.75, Y: midY - 3.6, W: 1.5, H: 7.2}, myui.RGBA(255, 255, 255, 0.36), 0.75)
+				p.Fill(myui.Rect{X: dx - 0.75, Y: midY - 3.6, W: 1.5, H: 7.2}, ColorSliderTick, 0.75)
 			}
 
 			// Unified Windows 11 Photos bright-core accent slider thumb
@@ -1523,7 +1963,7 @@ func settingsToggleRow(c *myui.Context, key, title string, checked bool, onToggl
 	hov := row.Hovered()
 	pressed := row.Pressed()
 	if hov {
-		row.Background(myui.RGBA(255, 255, 255, 0.038))
+		row.Background(ColorRowHoverBg)
 	}
 	row.Children(func() {
 		myui.Text(c, title).Grow(1).MinWidth(0).FontSize(13.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
@@ -1544,7 +1984,7 @@ func settingsToggleRowSub(c *myui.Context, key, title, subtitle string, checked 
 	hov := row.Hovered()
 	pressed := row.Pressed()
 	if hov {
-		row.Background(myui.RGBA(255, 255, 255, 0.038))
+		row.Background(ColorRowHoverBg)
 	}
 	row.Children(func() {
 		myui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
@@ -1579,15 +2019,15 @@ func settingsToggleSwitch(c *myui.Context, key string, checked, hov, pressed boo
 
 	sw.Draw(func(p *myui.Painter, r myui.Rect) {
 		colorT := clamp32F(knobT, 0, 1)
-		offBg := myui.RGBA(0, 0, 0, 0.14)
+		offBg := ColorToggleOffBg
 		if hov {
-			offBg = myui.RGBA(255, 255, 255, 0.05)
+			offBg = ColorToggleOffHoverBg
 		}
 		trackCol := offBg.Mix(ColorAccentCyan, colorT)
 		p.Fill(r, trackCol, 10)
-		offStroke := myui.RGBA(255, 255, 255, 0.54)
+		offStroke := ColorToggleOffBorder
 		if hov {
-			offStroke = myui.RGBA(255, 255, 255, 0.72)
+			offStroke = ColorToggleOffHoverBorder
 		}
 		strokeCol := offStroke.Mix(ColorAccentCyan, colorT)
 		p.Stroke(r, strokeCol, 10, 1.0)
@@ -1607,9 +2047,9 @@ func settingsToggleSwitch(c *myui.Context, key string, checked, hov, pressed boo
 		knobRect := myui.Rect{X: knobX, Y: knobY, W: knobW, H: knobH}
 		knobR := knobH * 0.5
 
-		offKnob := myui.RGBA(230, 230, 234, 0.88)
+		offKnob := ColorToggleOffKnob
 		if hov {
-			offKnob = myui.Hex("#FFFFFF")
+			offKnob = ColorTextPrimary
 		}
 		knobCol := offKnob.Mix(ColorAccentText, colorT)
 		p.Fill(knobRect, knobCol, knobR)
@@ -1643,7 +2083,7 @@ func settingsInlineBtn(c *myui.Context, key string, ico *myui.SVG, label string,
 		Cursor(myui.CursorPointer).
 		Label(label)
 	if btn.Hovered() {
-		btn.Background(myui.RGBA(255, 255, 255, 0.11)).Border(1, myui.RGBA(255, 255, 255, 0.14))
+		btn.Background(ColorControlHoverBg).Border(1, ColorControlHoverBorder)
 	} else {
 		btn.Background(ColorControlFillBg).Border(1, ColorControlBorder)
 	}
@@ -1665,7 +2105,7 @@ func settingsNeutralBtn(c *myui.Context, key string, ico *myui.SVG, label string
 		Cursor(myui.CursorPointer).
 		Label(label)
 	if btn.Hovered() {
-		btn.Background(myui.RGBA(255, 255, 255, 0.11)).Border(1, myui.RGBA(255, 255, 255, 0.14))
+		btn.Background(ColorControlHoverBg).Border(1, ColorControlHoverBorder)
 	} else {
 		btn.Background(ColorControlFillBg).Border(1, ColorControlBorder)
 	}

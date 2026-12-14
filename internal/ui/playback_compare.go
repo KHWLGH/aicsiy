@@ -185,13 +185,15 @@ func (a *AppUI) buildSlideshowHUD(c *myui.Context) bool {
 	return hovered
 }
 
-// buildAnimOrPageInlineControls renders compact animation / multi-page controls seamlessly inline
-// inside the 40px docked Inspect bottom bar (eliminating detached floating sibling pills).
+// buildAnimOrPageInlineControls renders compact animation / multi-page controls inside the
+// left zone of the 40px Inspect bottom bar (expanding strictly to the right so the centered
+// [<][>]|[↺][↻] navigation cluster never shifts horizontally across formats or hover states).
 func (a *AppUI) buildAnimOrPageInlineControls(
 	c *myui.Context,
-	stageW float32,
+	availW float32,
 	asset *decoder.Asset,
 	iconSize float32,
+	showDivider bool,
 ) bool {
 	st := a.State
 	if asset == nil || st.PureCanvas || st.Mode != app.ModeInspect {
@@ -204,7 +206,9 @@ func (a *AppUI) buildAnimOrPageInlineControls(
 	}
 	tr := a.tr()
 
-	pillDivider(c, 4)
+	if showDivider {
+		pillDivider(c, 3)
+	}
 
 	if isMultiPage {
 		row := myui.Row(c.Key("anim-page-hud")).Gap(3).AlignItems(myui.Center).Shrink(0)
@@ -259,8 +263,10 @@ func (a *AppUI) buildAnimOrPageInlineControls(
 		}
 	}
 
+	canExpandSteps := hasMultiFrames && availW >= 145
+	canExpandScrubber := hasMultiFrames && availW >= 245
 	target := float32(0.0)
-	if a.animHUD.expanded && hasMultiFrames {
+	if a.animHUD.expanded && canExpandSteps {
 		target = 1.0
 	}
 	expandT := pill.AnimateTo("anim-expand", target, myui.Animation{
@@ -279,24 +285,6 @@ func (a *AppUI) buildAnimOrPageInlineControls(
 	}
 
 	pill.Children(func() {
-		if hasMultiFrames && expandT > 0.01 {
-			prevSlot := myui.Row(c.Key("anim-prev-slot")).
-				Width((iconSize + 2) * expandT).Height(iconSize).
-				AlignItems(myui.Center).Clip().Shrink(0)
-			if expandT < 0.999 {
-				prevSlot.Opacity(expandT)
-			}
-			if expandT < 0.5 {
-				prevSlot.IgnoreInput(true)
-			}
-			prevSlot.Children(func() {
-				if animStepBtn(c, "anim-prev", IconStepBack, iconSize, tr.AnimPrevFrameTip).Clicked() {
-					a.stepAnimOrPage(-1)
-					a.wakeChrome()
-				}
-			})
-		}
-
 		playIcon := IconPlay
 		playTip := tr.AnimPlayTip
 		if playing {
@@ -309,7 +297,7 @@ func (a *AppUI) buildAnimOrPageInlineControls(
 			Tooltip(playTip).Label(playTip)
 		ppHov := ppBtn.Hovered()
 		ppBtn.Radius(bottomDockBtnRadius).Transition(myui.ElementTransition{Duration: 120 * time.Millisecond, Colors: true})
-		ppCol := myui.RGBA(245, 245, 247, 0.92)
+		ppCol := ColorIconPrimary
 		if !playing {
 			ppBtn.Background(ColorActiveNeutralBg).Border(1, ColorActiveNeutralBorder)
 			ppCol = ColorTextPrimary
@@ -329,28 +317,10 @@ func (a *AppUI) buildAnimOrPageInlineControls(
 			a.wakeChrome()
 		}
 
-		if hasMultiFrames && expandT > 0.01 {
-			nextSlot := myui.Row(c.Key("anim-next-slot")).
-				Width((iconSize + 2) * expandT).Height(iconSize).
-				Padding(0, 0, 0, 2).AlignItems(myui.Center).Clip().Shrink(0)
-			if expandT < 0.999 {
-				nextSlot.Opacity(expandT)
-			}
-			if expandT < 0.5 {
-				nextSlot.IgnoreInput(true)
-			}
-			nextSlot.Children(func() {
-				if animStepBtn(c, "anim-next", IconStepForward, iconSize, tr.AnimNextFrameTip).Clicked() {
-					a.stepAnimOrPage(+1)
-					a.wakeChrome()
-				}
-			})
-		}
-
 		if hasMultiFrames {
 			counterText := fmt.Sprintf("%d/%d", curIdx+1, total)
 			counterBox := myui.Box(c.Key("anim-frame-counter")).
-				MinWidth(counterMinW).Height(iconSize).Margin(0, 0, 0, 6).Center().Shrink(0).
+				MinWidth(counterMinW).Height(iconSize).Margin(0, 0, 0, 4).Center().Shrink(0).
 				Tooltip(fmt.Sprintf(tr.AnimFrameFmt, curIdx+1, total))
 			counterBox.Children(func() {
 				myui.Text(c, counterText).
@@ -358,9 +328,46 @@ func (a *AppUI) buildAnimOrPageInlineControls(
 					TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 			})
 
-			// Interactive ceramic-knob timeline scrubber (revealed on hover/drag; omitted on narrow stages < 640px).
-			if stageW >= 640 && expandT > 0.01 {
-				const scrubW = float32(108)
+			if expandT > 0.01 {
+				prevSlot := myui.Row(c.Key("anim-prev-slot")).
+					Width((iconSize + 2) * expandT).Height(iconSize).
+					Padding(0, 0, 0, 2).AlignItems(myui.Center).Clip().Shrink(0)
+				if expandT < 0.999 {
+					prevSlot.Opacity(expandT)
+				}
+				if expandT < 0.5 {
+					prevSlot.IgnoreInput(true)
+				}
+				prevSlot.Children(func() {
+					if animStepBtn(c, "anim-prev", IconStepBack, iconSize, tr.AnimPrevFrameTip).Clicked() {
+						a.stepAnimOrPage(-1)
+						a.wakeChrome()
+					}
+				})
+
+				nextSlot := myui.Row(c.Key("anim-next-slot")).
+					Width((iconSize + 2) * expandT).Height(iconSize).
+					Padding(0, 0, 0, 2).AlignItems(myui.Center).Clip().Shrink(0)
+				if expandT < 0.999 {
+					nextSlot.Opacity(expandT)
+				}
+				if expandT < 0.5 {
+					nextSlot.IgnoreInput(true)
+				}
+				nextSlot.Children(func() {
+					if animStepBtn(c, "anim-next", IconStepForward, iconSize, tr.AnimNextFrameTip).Clicked() {
+						a.stepAnimOrPage(+1)
+						a.wakeChrome()
+					}
+				})
+			}
+
+			// Interactive Fluent timeline scrubber (revealed on hover/drag strictly within available left budget).
+			if canExpandScrubber && expandT > 0.01 {
+				scrubW := float32(108)
+				if availW < 280 {
+					scrubW = 92
+				}
 				const scrubGap = float32(10)
 				const knobR = float32(4.5)
 				scrubSlot := myui.Row(c.Key("anim-scrubber-slot")).
@@ -419,7 +426,7 @@ func (a *AppUI) buildAnimOrPageInlineControls(
 						trackW := max(r.W-11.0, 1)
 						const trackH = float32(3.0)
 						ty := midY - trackH*0.5
-						p.Fill(myui.Rect{X: trackX, Y: ty, W: trackW, H: trackH}, myui.RGBA(255, 255, 255, 0.16), trackH*0.5)
+						p.Fill(myui.Rect{X: trackX, Y: ty, W: trackW, H: trackH}, ColorSliderTrack, trackH*0.5)
 						fillW := trackW * frac
 						if fillW > 0.5 {
 							p.Fill(myui.Rect{X: trackX, Y: ty, W: fillW, H: trackH}, ColorAccentCyan, trackH*0.5)
@@ -442,7 +449,7 @@ func animStepBtn(c *myui.Context, key string, ico *myui.SVG, size float32, tip s
 		Tooltip(tip).Label(tip)
 	hov := btn.Hovered()
 	StyleMattePill(btn, bottomDockBtnRadius, false, hov)
-	fg := myui.RGBA(245, 245, 247, 0.88)
+	fg := ColorIconPrimary
 	if hov {
 		fg = ColorTextPrimary
 	}

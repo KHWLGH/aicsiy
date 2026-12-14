@@ -133,24 +133,46 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 		}
 
 		bar.Children(func() {
-			// Edge row for left metadata & right zoom/view controls
+			hasInlineMedia := asset != nil && (asset.AnimDecoder != nil || asset.HasPages())
+			centerHalfW := iconSize + 1 + 10
+			if canNav {
+				centerHalfW = iconSize*2 + 10 + 10
+			}
+			leftBudget := max(stageW*0.5-centerHalfW-14, 0)
+
+			// Edge row for left metadata (+ anchored anim/page controls) & right zoom/view controls
 			myui.Row(c.Key("bottom-nav-edges")).
 				Fill().Padding(0, 14).Gap(12).AlignItems(myui.Center).
 				Children(func() {
-					// Left: crisp minimal dimensions + subtle format badge (zero "·" concatenation)
+					// Left: crisp minimal dimensions + format badge + contextual anim/multi-page controls
+					// anchored left-aligned so the centered [<][>]|[↺][↻] cluster NEVER shifts on format changes.
 					myui.Row(c).Grow(1).MinWidth(0).Gap(7).AlignItems(myui.Center).Children(func() {
-						if asset != nil && stageW >= 580 {
+						showMeta := false
+						usedLeftW := float32(0)
+						if asset != nil {
 							w, h := asset.SourceDimensions()
-							if w > 0 && h > 0 {
+							showDim := w > 0 && h > 0 && ((!hasInlineMedia && stageW >= 580) || (hasInlineMedia && leftBudget >= 280))
+							showFmt := asset.Format != "" && ((!hasInlineMedia && stageW >= 700 && showDim) || (hasInlineMedia && leftBudget >= 195))
+							if showDim {
 								myui.Text(c, fmt.Sprintf("%d × %d", w, h)).
 									FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).
 									NoWrap().Shrink(0)
-								if stageW >= 700 && asset.Format != "" {
-									myui.Box(c).Padding(1, 5).Radius(4).Background(ColorControlFillBg).Shrink(0).Children(func() {
-										myui.Text(c, string(asset.Format)).
-											FontSize(9.5).FontWeight(600).Font(FontMono).TextColor(ColorTextSecondary).NoWrap()
-									})
-								}
+								usedLeftW += 86
+								showMeta = true
+							}
+							if showFmt {
+								myui.Box(c).Padding(1, 5).Radius(4).Background(ColorControlFillBg).Shrink(0).Children(func() {
+									myui.Text(c, string(asset.Format)).
+										FontSize(9.5).FontWeight(600).Font(FontMono).TextColor(ColorTextSecondary).NoWrap()
+								})
+								usedLeftW += 44
+								showMeta = true
+							}
+						}
+						if hasInlineMedia {
+							remBudget := max(leftBudget-usedLeftW, 0)
+							if a.buildAnimOrPageInlineControls(c, remBudget, asset, iconSize, showMeta) {
+								dockHovered = true
 							}
 						}
 					})
@@ -172,7 +194,8 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 					})
 				})
 
-			// Mathematically centered (stageW / 2) navigation & orientation cluster aligned dead-center under filmstrip
+			// Mathematically centered (stageW / 2) navigation & orientation cluster permanently locked
+			// dead-center under filmstrip (zero horizontal shift across static, animated, and multi-page files).
 			myui.Row(c.Key("bottom-nav-center")).
 				Absolute().Top(0).Bottom(0).Left(0).Right(0).
 				Justify(myui.Center).AlignItems(myui.Center).PassThrough().
@@ -193,9 +216,6 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 						if pillIconBtn(c, "btn-rotate-cw", IconRotate, iconSize, false, a.tipSC(tr.RotateCWTip, app.ShortcutRotateCW)).Clicked() {
 							a.rotateCW()
 						}
-						if a.buildAnimOrPageInlineControls(c, stageW, asset, iconSize) {
-							dockHovered = true
-						}
 					})
 				})
 		})
@@ -205,7 +225,7 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 }
 
 func pillDivider(c *myui.Context, margin float32) {
-	myui.Box(c).Width(1).Height(15).Margin(0, margin).Background(myui.RGBA(255, 255, 255, 0.09)).Shrink(0)
+	myui.Box(c).Width(1).Height(15).Margin(0, margin).Background(ColorDividerPipe).Shrink(0)
 }
 
 func pillIconBtn(c *myui.Context, key string, ico *myui.SVG, size float32, active bool, tip string) myui.Element {
@@ -214,7 +234,7 @@ func pillIconBtn(c *myui.Context, key string, ico *myui.SVG, size float32, activ
 		Tooltip(tip).
 		Label(tip).Cursor(myui.CursorPointer).
 		Radius(bottomDockBtnRadius).Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true})
-	fg := myui.RGBA(243, 243, 243, 0.76)
+	fg := ColorIconPrimary
 	if active {
 		btn.Background(ColorActiveNeutralBg)
 		fg = ColorTextPrimary

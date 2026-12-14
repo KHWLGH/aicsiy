@@ -66,10 +66,6 @@ func TestStartupAndFrameMicroTimings(t *testing.T) {
 	ensureAlphaGridShader()
 	dGrid := time.Since(t3)
 
-	t4 := time.Now()
-	_ = getWelcomeAmbientBitmap()
-	dWelcome := time.Since(t4)
-
 	// Measure 64 SVG icon parses
 	t5 := time.Now()
 	for range 64 {
@@ -89,11 +85,6 @@ func TestStartupAndFrameMicroTimings(t *testing.T) {
 			})
 		}
 	}
-
-	var st StageState
-	t6 := time.Now()
-	_ = st.ensureAmbientAura(t6, "bench.jpg", thumb)
-	dAura := time.Since(t6)
 
 	t7 := time.Now()
 	_ = cache.ExtractPalette(thumb, 5)
@@ -116,6 +107,6 @@ func TestStartupAndFrameMicroTimings(t *testing.T) {
 	})
 	dHistGraded := time.Since(t9)
 
-	t.Logf("acrylicShader=%v gradeShader=%v alphaGrid=%v welcomeBmp=%v icons64=%v aura=%v palette=%v hist=%v histGraded=%v",
-		dAcrylic, dGrade, dGrid, dWelcome, dIcons, dAura, dPalette, dHist, dHistGraded)
+	t.Logf("acrylicShader=%v gradeShader=%v alphaGrid=%v icons64=%v palette=%v hist=%v histGraded=%v",
+		dAcrylic, dGrade, dGrid, dIcons, dPalette, dHist, dHistGraded)
 }

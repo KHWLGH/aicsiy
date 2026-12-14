@@ -13,11 +13,11 @@ import (
 func TestSettingsPersistenceAndSanitize(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "aicsiy", "settings.json")
 	cfg := DefaultSettings()
-	if cfg.BgStyle != BgMica {
-		t.Fatalf("expected factory default BgMica, got %v", cfg.BgStyle)
+	if cfg.ThemeMode != ThemeSystem {
+		t.Fatalf("expected factory default ThemeSystem, got %v", cfg.ThemeMode)
 	}
 	cfg.Language = "zh-Hans"
-	cfg.BgStyle = BgAmbient
+	cfg.ThemeMode = ThemeLight
 	cfg.GlassPreset = GlassFrosted
 	cfg.GlassTint = 72
 	cfg.ReduceTransparency = true
@@ -37,34 +37,34 @@ func TestSettingsPersistenceAndSanitize(t *testing.T) {
 		t.Fatalf("LoadSettings mismatch: got %+v, want %+v", got, cfg)
 	}
 
-	// All 3 valid BgStyle values survive Sanitize, and out-of-range values (>= 3) sanitize cleanly to BgMica.
-	for _, valid := range []BgStyle{BgMica, BgDarkroom, BgAmbient} {
+	// All 3 valid ThemeMode values survive Sanitize, and out-of-range values (>= 3) sanitize cleanly to ThemeSystem.
+	for _, valid := range []ThemeMode{ThemeSystem, ThemeDark, ThemeLight} {
 		check := DefaultSettings()
-		check.BgStyle = valid
+		check.ThemeMode = valid
 		check.Sanitize()
-		if check.BgStyle != valid {
-			t.Fatalf("expected valid BgStyle(%v) to survive Sanitize, got %v", valid, check.BgStyle)
+		if check.ThemeMode != valid {
+			t.Fatalf("expected valid ThemeMode(%v) to survive Sanitize, got %v", valid, check.ThemeMode)
 		}
 	}
-	legacy := Settings{BgStyle: BgStyle(3)}
+	legacy := Settings{ThemeMode: ThemeMode(3)}
 	legacy.Sanitize()
-	if legacy.BgStyle != BgMica {
-		t.Fatalf("expected out-of-range BgStyle(3) to sanitize to BgMica, got %v", legacy.BgStyle)
+	if legacy.ThemeMode != ThemeSystem {
+		t.Fatalf("expected out-of-range ThemeMode(3) to sanitize to ThemeSystem, got %v", legacy.ThemeMode)
 	}
 
-	// Legacy settings.json with bg_style=0 migrates seamlessly to BgMica.
+	// Legacy settings.json with removed bg_style migrates cleanly to ThemeSystem.
 	legacyZeroPath := filepath.Join(t.TempDir(), "legacy_zero.json")
-	if err := os.WriteFile(legacyZeroPath, []byte(`{"bg_style":0}`), 0o644); err != nil {
+	if err := os.WriteFile(legacyZeroPath, []byte(`{"bg_style":2}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if loaded := LoadSettings(legacyZeroPath); loaded.BgStyle != BgMica {
-		t.Fatalf("expected legacy bg_style=0 to migrate to BgMica, got %v", loaded.BgStyle)
+	if loaded := LoadSettings(legacyZeroPath); loaded.ThemeMode != ThemeSystem {
+		t.Fatalf("expected legacy bg_style JSON to default cleanly to ThemeSystem, got %v", loaded.ThemeMode)
 	}
 
 	st := NewState(nil)
 	st.LoadUserSettings(p, []string{"en-US"})
-	if st.Lang != i18n.LangZH || st.BgStyle != BgAmbient || !st.Viewport.Pixelated {
-		t.Fatalf("ApplySettings did not propagate loaded settings: lang=%v bg=%v pix=%v", st.Lang, st.BgStyle, st.Viewport.Pixelated)
+	if st.Lang != i18n.LangZH || st.ThemeMode != ThemeLight || !st.Viewport.Pixelated {
+		t.Fatalf("ApplySettings did not propagate loaded settings: lang=%v theme=%v pix=%v", st.Lang, st.ThemeMode, st.Viewport.Pixelated)
 	}
 }
 
@@ -170,16 +170,20 @@ func TestCustomColorsSanitizeAndPersist(t *testing.T) {
 	}
 }
 
-func TestThreeCanvasFormsCycleAndAlphaGridMigration(t *testing.T) {
+func TestThreeThemeModesCycleAndAlphaGridMigration(t *testing.T) {
 	st := NewState(nil)
-	if st.BgStyle != BgMica {
-		t.Fatalf("expected initial BgMica, got %v", st.BgStyle)
+	if st.ThemeMode != ThemeSystem || !st.EffectiveDark() {
+		t.Fatalf("expected initial ThemeSystem (SystemDark=true), got mode=%v dark=%v", st.ThemeMode, st.EffectiveDark())
 	}
-	wantCycle := []BgStyle{BgAmbient, BgDarkroom, BgMica}
+	st.SetSystemDark(false)
+	if st.EffectiveDark() {
+		t.Fatal("expected ThemeSystem to reflect SystemDark=false")
+	}
+	wantCycle := []ThemeMode{ThemeDark, ThemeLight, ThemeSystem}
 	for i, want := range wantCycle {
-		st.CycleBgStyle()
-		if st.BgStyle != want {
-			t.Fatalf("CycleBgStyle step %d: got %v, want %v", i, st.BgStyle, want)
+		st.CycleThemeMode()
+		if st.ThemeMode != want {
+			t.Fatalf("CycleThemeMode step %d: got %v, want %v", i, st.ThemeMode, want)
 		}
 	}
 

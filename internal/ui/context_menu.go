@@ -168,7 +168,7 @@ func ctxSubmenuRow(c *myui.Context, menu myui.MenuParts, ico *myui.SVG, label st
 	icoCol := ColorTextSecondary
 	chevCol := ColorTextMuted
 	if hov {
-		sub.Background(myui.RGBA(255, 255, 255, 0.13))
+		sub.Background(ColorMenuHoverBg)
 		icoCol = ColorTextPrimary
 		chevCol = ColorTextSecondary
 	}
@@ -439,16 +439,16 @@ func (a *AppUI) buildBackdropSubmenu(c *myui.Context, menu myui.MenuParts, title
 func (a *AppUI) buildBackdropRadios(c *myui.Context, menu myui.MenuParts) {
 	st := a.State
 	tr := a.tr()
-	styles := []struct {
-		bg    app.BgStyle
+	modes := []struct {
+		mode  app.ThemeMode
 		label string
 	}{
-		{app.BgMica, tr.BgMica},
-		{app.BgAmbient, tr.BgAmbient},
-		{app.BgDarkroom, tr.BgDarkroom},
+		{app.ThemeSystem, tr.ThemeSystem},
+		{app.ThemeDark, tr.ThemeDark},
+		{app.ThemeLight, tr.ThemeLight},
 	}
-	for _, opt := range styles {
-		selected := st.BgStyle == opt.bg
+	for _, opt := range modes {
+		selected := st.ThemeMode == opt.mode
 		item := menu.RadioItem(selected).
 			Height(27).FillWidth().Padding(0, 9).Radius(ctxMenuItemRadius).
 			AlignItems(myui.Center).Gap(9).
@@ -456,7 +456,7 @@ func (a *AppUI) buildBackdropRadios(c *myui.Context, menu myui.MenuParts) {
 			Cursor(myui.CursorPointer).
 			Label(opt.label)
 		if item.Highlighted() {
-			item.Background(myui.RGBA(255, 255, 255, 0.13))
+			item.Background(ColorMenuHoverBg)
 		}
 		item.Children(func() {
 			myui.Box(c).Size(15, 15).Center().Shrink(0).Children(func() {
@@ -471,7 +471,7 @@ func (a *AppUI) buildBackdropRadios(c *myui.Context, menu myui.MenuParts) {
 			myui.Text(c, opt.label).FontSize(12.5).FontWeight(weight).TextColor(ColorTextPrimary).Grow(1).SingleLine()
 		})
 		if item.Clicked() {
-			st.SetBgStyle(opt.bg)
+			st.SetThemeMode(opt.mode)
 			c.Toast(fmt.Sprintf(tr.ToastBackdropFmt, opt.label))
 		}
 	}
@@ -508,7 +508,7 @@ func ctxMenuItem(c *myui.Context, row myui.Element, ico *myui.SVG, label, shortc
 	scColor := ColorTextMuted
 	weight := 400
 	if danger {
-		fg = myui.RGB(255, 105, 97)
+		fg = ColorDangerMenuFg
 		icoColor = fg
 	} else if accent {
 		icoColor = ColorAccentBright
@@ -517,12 +517,12 @@ func ctxMenuItem(c *myui.Context, row myui.Element, ico *myui.SVG, label, shortc
 
 	if hov {
 		if danger {
-			row.Background(myui.RGBA(255, 69, 58, 0.22))
-			fg = myui.Hex("#FFD6D4")
+			row.Background(ColorDangerSoftHover)
+			fg = ColorDangerMenuHoverFg
 			icoColor = fg
-			scColor = myui.RGBA(255, 214, 212, 0.78)
+			scColor = ColorDangerMenuHoverFg.Alpha(0.78)
 		} else {
-			row.Background(myui.RGBA(255, 255, 255, 0.13))
+			row.Background(ColorMenuHoverBg)
 			if !accent {
 				icoColor = ColorTextPrimary
 			}
@@ -553,7 +553,7 @@ func ctxMenuCheckItem(c *myui.Context, row myui.Element, label, shortcut string,
 	hov := row.Highlighted()
 	scColor := ColorTextMuted
 	if hov {
-		row.Background(myui.RGBA(255, 255, 255, 0.13))
+		row.Background(ColorMenuHoverBg)
 		scColor = ColorTextSecondary
 	}
 	weight := 400
@@ -576,6 +576,6 @@ func ctxMenuCheckItem(c *myui.Context, row myui.Element, label, shortcut string,
 
 func ctxMenuSep(c *myui.Context) {
 	myui.Box(c).FillWidth().Padding(4, 9).Shrink(0).Children(func() {
-		myui.Box(c).FillWidth().Height(1).Background(myui.RGBA(255, 255, 255, 0.08))
+		myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 	})
 }

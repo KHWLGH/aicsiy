@@ -57,7 +57,7 @@ func (a *AppUI) buildTopBarGalleryLeft(c *myui.Context, winW float32, tr *i18n.S
 	searchBox := myui.Row(c.Key("gallery-search-box")).
 		Grow(1).MinWidth(80).MaxWidth(searchMaxW).Height(26).Padding(0, 8).Gap(6).
 		AlignItems(myui.Center).Radius(RadiusControl).
-		Background(myui.RGBA(255, 255, 255, 0.05)).Border(1, ColorControlBorder)
+		Background(ColorControlFillBg).Border(1, ColorControlBorder)
 	searchFocused := false
 	searchBox.Children(func() {
 		myui.Icon(c, IconSearch).Size(12, 12).TextColor(ColorTextMuted).Shrink(0)
@@ -115,7 +115,7 @@ func (a *AppUI) buildTopBarGalleryRight(c *myui.Context, winW float32, tr *i18n.
 		}
 		track := myui.Row(c.Key("gallery-sort-track")).
 			Height(26).Padding(2).Gap(2).Shrink(0).AlignItems(myui.Center).
-			Radius(RadiusControl).Background(myui.RGBA(255, 255, 255, 0.042)).Border(1, ColorControlBorder)
+			Radius(RadiusControl).Background(ColorMatteTrackBg).Border(1, ColorControlBorder)
 		track.Children(func() {
 			for _, sm := range sortModes {
 				sm := sm
@@ -124,7 +124,7 @@ func (a *AppUI) buildTopBarGalleryRight(c *myui.Context, winW float32, tr *i18n.
 					Height(20).Padding(0, 7).Center().Cursor(myui.CursorPointer).Label(sm.label)
 				btn.Radius(RadiusSubControl)
 				if act {
-					btn.Background(ColorActiveNeutralBg)
+					btn.Background(ColorSegmentedThumbBg)
 				} else if btn.Hovered() {
 					btn.Background(ColorChromeHoverBg)
 				}
@@ -348,14 +348,14 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 							hov := card.Hovered()
 							switch {
 							case isCurrent:
-								card.Background(myui.RGBA(255, 255, 255, 0.05)).
+								card.Background(ColorSurfaceCardItem).
 									Border(1.5, ColorAccentCyan)
 							case isSel || hov:
-								card.Background(myui.RGBA(255, 255, 255, 0.08)).
-									Border(1, myui.RGBA(255, 255, 255, 0.16))
+								card.Background(ColorSurfaceCardHover).
+									Border(1, ColorControlHoverBorder)
 							default:
 								card.Background(ColorSettingsCardBg).
-									Border(1, myui.Transparent)
+									Border(1, ColorSettingsCardBorder)
 							}
 
 							if isSel && a.galleryScrollNeed {
@@ -376,7 +376,7 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 											p.Image(bmp, rect, myui.Cover)
 										})
 									} else {
-										p.Fill(rect, myui.RGBA(255, 255, 255, 0.05), RadiusControl)
+										p.Fill(rect, ColorControlFillBg, RadiusControl)
 									}
 								})
 								myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(4).Children(func() {

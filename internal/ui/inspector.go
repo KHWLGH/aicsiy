@@ -29,7 +29,7 @@ var (
 // (matching Windows 11 Photos Info: zero nested box-inside-box borders!).
 func (a *AppUI) styleInspectorGroup(elem myui.Element) {
 	if a.effectiveIncreaseContrast() {
-		elem.Radius(RadiusControl).Border(1, myui.RGBA(255, 255, 255, 0.16))
+		elem.Radius(RadiusControl).Border(1, ColorHighContrastBorder)
 	}
 }
 
@@ -38,10 +38,10 @@ func (a *AppUI) styleInspectorActionBtn(elem myui.Element, radius float32, hover
 	elem.Radius(radius).Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true})
 	borderCol := ColorControlBorder
 	if a.effectiveIncreaseContrast() {
-		borderCol = myui.RGBA(255, 255, 255, 0.24)
+		borderCol = ColorHighContrastBorder
 	}
 	if hovered {
-		elem.Background(colorInspectorActionHover).Border(1, myui.RGBA(255, 255, 255, 0.14))
+		elem.Background(colorInspectorActionHover).Border(1, ColorControlHoverBorder)
 	} else {
 		elem.Background(ColorControlFillBg).Border(1, borderCol)
 	}
@@ -480,11 +480,11 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 
 					if len(asset.SVGUnsupported) > 0 {
 						myui.Box(c).FillWidth().Padding(8, 10).Radius(8).
-							Background(myui.RGBA(251, 191, 36, 0.10)).
-							Border(1, myui.RGBA(251, 191, 36, 0.24)).
+							Background(ColorWarningSoft).
+							Border(1, ColorWarningBorder).
 							Children(func() {
 								myui.Text(c, fmt.Sprintf(tr.SVGNoteFmt, len(asset.SVGUnsupported))).
-									FontSize(11).TextColor(myui.Hex("#FCD34D"))
+									FontSize(11).TextColor(ColorWarningText)
 							})
 					}
 				})
@@ -574,7 +574,7 @@ func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch, d
 				if hovered {
 					swatchBox.Border(1.5, ColorTextPrimary)
 				} else {
-					swatchBox.Border(1, myui.RGBA(255, 255, 255, 0.11))
+					swatchBox.Border(1, ColorSwatchRim)
 				}
 				hexCol := ColorTextMuted
 				if hovered {

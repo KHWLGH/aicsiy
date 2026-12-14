@@ -209,6 +209,8 @@ type Strings struct {
 	ResetGroupTip      string
 	ToneCurveTab       string
 	HSLMixerTab        string
+	LightSlidersTab    string
+	ColorGlobalTab     string
 	CurveResetTip      string
 	CurveHint          string
 	HSLHue             string
@@ -420,10 +422,10 @@ type Strings struct {
 	MenuCloseImage     string
 	MenuMoveToTrash    string
 
-	// 3 Canvas Presentation Forms + In-Bounds Alpha Grid
-	BgMica     string
-	BgAmbient  string
-	BgDarkroom string
+	// 3 Theme Modes (Follow System / Dark / Light)
+	ThemeSystem string
+	ThemeDark   string
+	ThemeLight  string
 
 	// Toasts
 	ToastPinned        string
@@ -678,6 +680,31 @@ type Strings struct {
 	AboutUpdateAvailFmt      string
 	AboutOpenReleaseBtn      string
 	AboutUpdateErrFmt        string
+	AboutStarGitHubBtn       string
+	AboutStarGitHubTip       string
+	AboutSecUpdate           string
+	AboutUpdateNativeIdle    string
+	AboutUpdateNativeAvail   string
+	AboutLastCheckedFmt      string
+	AboutSkippedVerFmt       string
+	AboutAutoUpdateTitle     string
+	AboutAutoUpdateDesc      string
+	AboutPrereleaseTitle     string
+	AboutPrereleaseDesc      string
+	AboutDownloadUpdateBtn   string
+	AboutDownloadingFmt      string
+	AboutSkipVersionBtn      string
+	AboutBrowserReleaseBtn   string
+	AboutReplaceConsentTitle string
+	AboutReplaceConsentDesc  string
+	AboutReplaceConfirmBtn   string
+	AboutReplaceLaterBtn     string
+	AboutDownloadedReady     string
+	AboutOpenFileBtn         string
+	AboutRetryDownloadBtn    string
+	AboutReplaceErrFmt       string
+	AboutDownloadErrFmt      string
+	AboutPrereleaseBadge     string
 	AspectA4Portrait         string
 	GalleryPrevPage          string
 	GalleryNextPage          string
@@ -811,7 +838,7 @@ var zhStrings = Strings{
 	LockAspectTip:      "锁定 / 解锁像素宽高比",
 	FlipH:              "水平翻转",
 	FlipV:              "垂直翻转",
-	PresetsHeading:     "胶片预设",
+	PresetsHeading:     "滤镜预设",
 	PresetOrig:         "原片",
 	PresetVivid:        "通透",
 	PresetWarm:         "暖阳",
@@ -857,10 +884,12 @@ var zhStrings = Strings{
 	SwapAspectTip:      "切换横竖构图比例 (X)",
 	LightGroupHeading:  "光影",
 	ColorGroupHeading:  "色彩",
-	OpticsGroupHeading: "质感与光学",
+	OpticsGroupHeading: "质感",
 	ResetGroupTip:      "重置本组参数",
 	ToneCurveTab:       "曲线",
-	HSLMixerTab:        "混色 HSL",
+	HSLMixerTab:        "混色",
+	LightSlidersTab:    "滑块",
+	ColorGlobalTab:     "全局",
 	CurveResetTip:      "重置当前通道曲线",
 	CurveHint:          "单击添加锚点，拖拽塑形，双击删除锚点",
 	HSLHue:             "色相",
@@ -1030,7 +1059,7 @@ var zhStrings = Strings{
 	CmdRotateCW:          "顺时针旋转 90°",
 	CmdRotateCCW:         "逆时针旋转 90°",
 	CmdTogglePixel:       "切换像素锐利放大",
-	CmdCycleBg:           "切换画布形式（系统云母 / 氛围流光 / 暗房柔灰）",
+	CmdCycleBg:           "切换外观主题（跟随系统 / 深色 / 浅色）",
 	CmdCopyImage:         "复制合成图到剪贴板",
 	CmdSaveCopy:          "保存编辑副本...",
 	CmdCopyPath:          "复制当前文件完整路径",
@@ -1057,8 +1086,8 @@ var zhStrings = Strings{
 	MenuPureCanvas:     "进入纯画布模式",
 	MenuExitPureCanvas: "退出纯画布模式",
 	MenuPin:            "窗口置顶",
-	MenuBackdrop:       "暗房底色",
-	MenuViewDarkroom:   "视图与暗房",
+	MenuBackdrop:       "外观主题",
+	MenuViewDarkroom:   "视图与主题",
 	MenuSwitchLang:     "Language: English",
 	MenuCommandPalette: "打开命令面板",
 	MenuSettings:       "设置...",
@@ -1067,9 +1096,9 @@ var zhStrings = Strings{
 	MenuCloseImage:     "关闭图片",
 	MenuMoveToTrash:    "移至回收站",
 
-	BgMica:     "系统云母",
-	BgAmbient:  "氛围流光",
-	BgDarkroom: "暗房柔灰",
+	ThemeSystem: "跟随系统",
+	ThemeDark:   "深色",
+	ThemeLight:  "浅色",
 
 	ToastPinned:         "已开启窗口置顶",
 	ToastUnpinned:       "已取消窗口置顶",
@@ -1089,7 +1118,7 @@ var zhStrings = Strings{
 	ToastRedoAnn:        "已重做标注",
 	ToastDeletedAnn:     "已删除选中标注",
 	ToastTrashedFmt:     "已移至回收站：%s",
-	ToastBackdropFmt:    "暗房底色：%s",
+	ToastBackdropFmt:    "外观主题：%s",
 	ToastLangSwitched:   "已切换语言：简体中文",
 	ToastCopyFailed:     "复制失败：",
 	ToastSaveFailed:     "保存失败：",
@@ -1110,7 +1139,7 @@ var zhStrings = Strings{
 	CatExport:              "导出",
 	CatShortcuts:           "快捷键",
 	CatAbout:               "关于",
-	SetSecBackdrop:         "画布背景",
+	SetSecBackdrop:         "主题模式",
 	SetSecSystem:           "系统集成",
 	SetSecAppWindow:        "应用与窗口",
 	SetSecFileSafety:       "文件安全",
@@ -1321,6 +1350,31 @@ var zhStrings = Strings{
 	AboutUpdateAvailFmt:      "发现新版本 %s",
 	AboutOpenReleaseBtn:      "前往下载",
 	AboutUpdateErrFmt:        "检查更新失败：%s",
+	AboutStarGitHubBtn:       "去 Github 给个 Star",
+	AboutStarGitHubTip:       "在浏览器打开 aicsiy GitHub 仓库并点亮 Star",
+	AboutSecUpdate:           "软件更新",
+	AboutUpdateNativeIdle:    "已启用 MyGo 原生签名增量更新（默认手动检查）",
+	AboutUpdateNativeAvail:   "发现新版本 v%s，点击检查更新打开原生更新窗口",
+	AboutLastCheckedFmt:      "上次检查：%s",
+	AboutSkippedVerFmt:       "已跳过版本 %s",
+	AboutAutoUpdateTitle:     "自动检查更新",
+	AboutAutoUpdateDesc:      "默认关闭；开启后会在启动片刻后静默检查（每 24 小时一次），发现新版仅以提示点提醒",
+	AboutPrereleaseTitle:     "接收预发布 (Beta) 版本",
+	AboutPrereleaseDesc:      "包含 GitHub 预发布测试版，关闭后仅检查正式稳定版",
+	AboutDownloadUpdateBtn:   "下载更新",
+	AboutDownloadingFmt:      "正在下载 %s · %s",
+	AboutSkipVersionBtn:      "跳过此版本",
+	AboutBrowserReleaseBtn:   "浏览器查看",
+	AboutReplaceConsentTitle: "新版本已下载完成，是否立即替换并重启？",
+	AboutReplaceConsentDesc:  "需经你同意才会替换当前便携程序（自动备份旧版，随后重启生效；点「暂不替换」不会更改任何文件）",
+	AboutReplaceConfirmBtn:   "同意替换并重启",
+	AboutReplaceLaterBtn:     "暂不替换",
+	AboutDownloadedReady:     "更新安装包已下载完成",
+	AboutOpenFileBtn:         "打开文件",
+	AboutRetryDownloadBtn:    "重试下载",
+	AboutReplaceErrFmt:       "替换程序失败：%s",
+	AboutDownloadErrFmt:      "下载更新失败：%s",
+	AboutPrereleaseBadge:     "Beta",
 	AspectA4Portrait:         "A4竖",
 	GalleryPrevPage:          "上一页",
 	GalleryNextPage:          "下一页",
@@ -1499,10 +1553,12 @@ var enStrings = Strings{
 	SwapAspectTip:      "Swap landscape / portrait aspect (X)",
 	LightGroupHeading:  "Light",
 	ColorGroupHeading:  "Color",
-	OpticsGroupHeading: "Detail & Optics",
+	OpticsGroupHeading: "Detail",
 	ResetGroupTip:      "Reset this group",
 	ToneCurveTab:       "Curve",
-	HSLMixerTab:        "HSL Mix",
+	HSLMixerTab:        "HSL",
+	LightSlidersTab:    "Sliders",
+	ColorGlobalTab:     "Global",
 	CurveResetTip:      "Reset active curve channel",
 	CurveHint:          "Click to add point, drag to shape, double-click point to remove",
 	HSLHue:             "Hue",
@@ -1672,7 +1728,7 @@ var enStrings = Strings{
 	CmdRotateCW:          "Rotate 90° Clockwise",
 	CmdRotateCCW:         "Rotate 90° Counter-Clockwise",
 	CmdTogglePixel:       "Toggle Pixelated Crisp Zoom",
-	CmdCycleBg:           "Cycle Canvas Style (System Mica / Ambient Glow / Studio Matte)",
+	CmdCycleBg:           "Cycle Theme (Follow System / Dark / Light)",
 	CmdCopyImage:         "Copy Edited Image to Clipboard",
 	CmdSaveCopy:          "Save Edited Copy...",
 	CmdCopyPath:          "Copy Current File Path",
@@ -1699,8 +1755,8 @@ var enStrings = Strings{
 	MenuPureCanvas:     "Pure Canvas Mode",
 	MenuExitPureCanvas: "Exit Pure Canvas",
 	MenuPin:            "Pin Always On Top",
-	MenuBackdrop:       "Darkroom Backdrop",
-	MenuViewDarkroom:   "View & Darkroom",
+	MenuBackdrop:       "Appearance Theme",
+	MenuViewDarkroom:   "View & Theme",
 	MenuSwitchLang:     "切换语言：简体中文",
 	MenuCommandPalette: "Command Palette",
 	MenuSettings:       "Settings...",
@@ -1709,9 +1765,9 @@ var enStrings = Strings{
 	MenuCloseImage:     "Close Image",
 	MenuMoveToTrash:    "Move to Trash",
 
-	BgMica:     "System Mica",
-	BgAmbient:  "Ambient Glow",
-	BgDarkroom: "Studio Matte",
+	ThemeSystem: "Follow System",
+	ThemeDark:   "Dark",
+	ThemeLight:  "Light",
 
 	ToastPinned:         "Pinned always on top",
 	ToastUnpinned:       "Unpinned",
@@ -1731,7 +1787,7 @@ var enStrings = Strings{
 	ToastRedoAnn:        "Redo annotation",
 	ToastDeletedAnn:     "Deleted selected annotation",
 	ToastTrashedFmt:     "Moved to trash: %s",
-	ToastBackdropFmt:    "Backdrop: %s",
+	ToastBackdropFmt:    "Theme: %s",
 	ToastLangSwitched:   "Language: English",
 	ToastCopyFailed:     "Copy failed: ",
 	ToastSaveFailed:     "Save failed: ",
@@ -1752,7 +1808,7 @@ var enStrings = Strings{
 	CatExport:              "Export",
 	CatShortcuts:           "Shortcuts",
 	CatAbout:               "About",
-	SetSecBackdrop:         "Canvas",
+	SetSecBackdrop:         "Theme",
 	SetSecSystem:           "System",
 	SetSecAppWindow:        "App & Window",
 	SetSecFileSafety:       "File Safety",
@@ -1963,6 +2019,31 @@ var enStrings = Strings{
 	AboutUpdateAvailFmt:      "Update available: %s",
 	AboutOpenReleaseBtn:      "Download Release",
 	AboutUpdateErrFmt:        "Update check failed: %s",
+	AboutStarGitHubBtn:       "Star on GitHub",
+	AboutStarGitHubTip:       "Open the aicsiy GitHub repository in your browser to give it a Star",
+	AboutSecUpdate:           "Software Updates",
+	AboutUpdateNativeIdle:    "MyGo signed delta updater ready (manual check by default)",
+	AboutUpdateNativeAvail:   "Version v%s is available — click Check for Updates to install",
+	AboutLastCheckedFmt:      "Last checked: %s",
+	AboutSkippedVerFmt:       "Skipped version %s",
+	AboutAutoUpdateTitle:     "Automatic Update Checks",
+	AboutAutoUpdateDesc:      "Off by default. When enabled, checks quietly after launch (once every 24 hours) and shows a subtle dot when an update is found",
+	AboutPrereleaseTitle:     "Include Pre-releases (Beta)",
+	AboutPrereleaseDesc:      "Check GitHub pre-release builds in addition to stable releases",
+	AboutDownloadUpdateBtn:   "Download Update",
+	AboutDownloadingFmt:      "Downloading %s · %s",
+	AboutSkipVersionBtn:      "Skip Version",
+	AboutBrowserReleaseBtn:   "View on GitHub",
+	AboutReplaceConsentTitle: "Download complete — replace and relaunch now?",
+	AboutReplaceConsentDesc:  "Your confirmation is required before replacing the current portable executable (old binary is backed up automatically; declining changes nothing)",
+	AboutReplaceConfirmBtn:   "Replace & Relaunch",
+	AboutReplaceLaterBtn:     "Not Now",
+	AboutDownloadedReady:     "Update package downloaded",
+	AboutOpenFileBtn:         "Open File",
+	AboutRetryDownloadBtn:    "Retry Download",
+	AboutReplaceErrFmt:       "Replace failed: %s",
+	AboutDownloadErrFmt:      "Download failed: %s",
+	AboutPrereleaseBadge:     "Beta",
 	AspectA4Portrait:         "A4 Port.",
 	GalleryPrevPage:          "Previous Page",
 	GalleryNextPage:          "Next Page",

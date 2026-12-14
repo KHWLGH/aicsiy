@@ -26,15 +26,19 @@ import (
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
+	"github.com/egoist/mygo/plugins/updater"
+	updaternative "github.com/egoist/mygo/plugins/updater/native"
 	"github.com/egoist/mygo/ui"
 )
 
 type mygoHost struct {
-	mu           sync.RWMutex
-	win          *mygo.Window
-	state        *app.State
-	vibrancySet  bool
-	lastBackdrop app.WindowBackdrop
+	mu            sync.RWMutex
+	win           *mygo.Window
+	state         *app.State
+	themeSet      bool
+	lastThemeMode app.ThemeMode
+	lastDark      bool
+	updaterReady  atomic.Bool
 }
 
 func (h *mygoHost) isZH() bool {
@@ -97,6 +101,42 @@ func (h *mygoHost) Update(fn func()) {
 	if w := h.window(); w != nil {
 		w.Update(fn)
 	}
+}
+
+func (h *mygoHost) NativeUpdaterEnabled() bool {
+	return mygo.Updater.Enabled()
+}
+
+func (h *mygoHost) NativeAvailableVersion() string {
+	if !h.updaterReady.Load() || !mygo.Updater.Enabled() {
+		return ""
+	}
+	return updater.AvailableVersion()
+}
+
+func (h *mygoHost) NativeLastCheck() time.Time {
+	if !h.updaterReady.Load() || !mygo.Updater.Enabled() {
+		return time.Time{}
+	}
+	return updater.LastCheck()
+}
+
+func (h *mygoHost) TriggerNativeUpdateCheck() {
+	if !h.updaterReady.Load() {
+		return
+	}
+	updater.CheckForUpdates()
+}
+
+func (h *mygoHost) SyncUpdaterPreferences(autoCheck, includePrereleases bool) {
+	mygo.Updater.SetPrereleases(includePrereleases)
+	if h.updaterReady.Load() && mygo.Updater.Enabled() {
+		updater.SetAutomaticChecks(autoCheck)
+	}
+}
+
+func (h *mygoHost) RelaunchApp() {
+	mygo.App.Relaunch()
 }
 
 func (h *mygoHost) OpenFileDialog(onPicked func(paths []string)) {
@@ -280,21 +320,28 @@ func (h *mygoHost) IsFullScreen() bool {
 	return false
 }
 
-func applyHostBackdrop(w *mygo.Window, mode app.WindowBackdrop) {
-	if mode == app.BackdropMica {
-		switch runtime.GOOS {
-		case "darwin":
-			w.SetVibrancy(mygo.VibrancyUnderWindow)
-		case "windows":
-			w.SetVibrancy(mygo.VibrancyTabbed)
-			platform.ApplyWindowBackdrop(w.NativeHandle(), platform.WindowBackdropMica)
-		default:
-			w.SetVibrancy(mygo.VibrancyNone)
-		}
-		return
+func themeSourceForMode(mode app.ThemeMode) mygo.ThemeSource {
+	switch mode {
+	case app.ThemeDark:
+		return mygo.ThemeDark
+	case app.ThemeLight:
+		return mygo.ThemeLight
+	default:
+		return mygo.ThemeSystem
 	}
-	platform.ApplyWindowBackdrop(w.NativeHandle(), platform.WindowBackdropNone)
+}
+
+func applyHostTheme(w *mygo.Window, mode app.ThemeMode, dark bool) {
+	src := themeSourceForMode(mode)
+	mygo.Theme.SetSource(src)
 	w.SetVibrancy(mygo.VibrancyNone)
+	w.SetWindowButtonsTheme(src)
+	if dark {
+		_ = w.SetBackgroundColor("#18181A")
+	} else {
+		_ = w.SetBackgroundColor("#F3F3F5")
+	}
+	platform.ApplyWindowTheme(w.NativeHandle(), dark)
 }
 
 func installMacOSMenuBar(viewer *appUI.AppUI, host *mygoHost, dispatchPaths func([]string)) {
@@ -422,17 +469,35 @@ func installMacOSMenuBar(viewer *appUI.AppUI, host *mygoHost, dispatchPaths func
 	}))
 }
 
-func (h *mygoHost) SetWindowBackdrop(mode app.WindowBackdrop) {
+func (h *mygoHost) SetWindowTheme(mode app.ThemeMode, dark bool) {
 	h.mu.Lock()
 	w := h.win
-	if w == nil || (h.vibrancySet && h.lastBackdrop == mode) {
+	st := h.state
+	if w == nil {
 		h.mu.Unlock()
 		return
 	}
-	h.vibrancySet = true
-	h.lastBackdrop = mode
+	if mode == app.ThemeSystem {
+		// Refresh real OS preference when switching back to Follow System.
+		if runtime.GOOS == "windows" {
+			dark = platform.IsSystemDark()
+		} else {
+			mygo.Theme.SetSource(mygo.ThemeSystem)
+			dark = mygo.Theme.IsDark()
+		}
+		if st != nil {
+			st.SystemDark = dark
+		}
+	}
+	if h.themeSet && h.lastThemeMode == mode && h.lastDark == dark {
+		h.mu.Unlock()
+		return
+	}
+	h.themeSet = true
+	h.lastThemeMode = mode
+	h.lastDark = dark
 	h.mu.Unlock()
-	applyHostBackdrop(w, mode)
+	applyHostTheme(w, mode, dark)
 }
 
 func (h *mygoHost) IsFileAssociated() bool            { return platform.IsFileAssociated() }
@@ -758,6 +823,26 @@ func main() {
 	state.LoadUserSettings(app.DefaultSettingsPath(), nil)
 	state.Viewport.SyncDeviceScale(platform.WindowScale(0))
 
+	// Register MyGo's native UI updater plugin (zero WebView dependency, Ed25519 + bsdiff delta updates
+	// when built with a signing key). Automatic background checks stay OFF by default until the user opts in.
+	updLang := ""
+	if state.Settings.Language == "zh-Hans" || state.Settings.Language == "en" {
+		updLang = state.Settings.Language
+	}
+	mygo.Use(updaternative.New(updater.Options{
+		DisableAutomaticChecks: true,
+		Icon:                   resources.IconPNG,
+		Language:               updLang,
+	}))
+	host.updaterReady.Store(true)
+	mygo.Updater.SetPrereleases(state.Settings.IncludePrereleases)
+	if mygo.Updater.Enabled() && state.Settings.AutoCheckUpdates {
+		updater.SetAutomaticChecks(true)
+	}
+	updater.OnChange(func() {
+		host.Update(func() {})
+	})
+
 	var cliPaths []string
 	var cliAction string
 	var forceNewWin bool
@@ -993,31 +1078,29 @@ func main() {
 	// Precompile primary Frame-1 shaders (Fluent 2 acrylic + viewer presentation) concurrently with
 	// Win32/D3D11 window creation so DXBC cache reads finish before Frame 1 draws.
 	appUI.PrecompileStartupShaders()
-	if !earlyOpened && state.BgStyle == app.BgAmbient {
-		// Pre-synthesize the static Welcome silk backdrop in parallel with Win32/D3D11 window creation.
-		go appUI.WarmWelcomeBackdrop()
-	}
 
 	mygo.App.WhenReady(func() {
 		state.OSLangTags = mygo.App.PreferredLanguages()
+		mygo.Theme.SetSource(mygo.ThemeSystem)
+		if runtime.GOOS == "windows" {
+			state.SystemDark = platform.IsSystemDark()
+		} else {
+			state.SystemDark = mygo.Theme.IsDark()
+		}
 		state.ApplySettings()
 
-		// Platform-adaptive window chrome & backdrop:
-		//   - macOS: native inset traffic lights centered on the 52px top bar centerline + UnderWindow vibrancy
-		//   - Windows: hidden title bar with custom Snap-Layouts buttons + DirectComposition Mica
+		// Platform-adaptive opaque matte window chrome:
+		//   - macOS: native inset traffic lights centered on the 40px top bar centerline
+		//   - Windows: hidden title bar with custom Snap-Layouts buttons + native DWM Dark/Light rounded frame
 		//   - Linux: hidden title bar respecting native desktop CSD layout via c.TitleBar()
 		initTitle := "aicsiy — All I Can See Is You"
 		if cur := state.Playlist.Current(); cur != "" {
 			initTitle = "aicsiy — " + filepath.Base(cur)
 		}
-		initVibrancy := mygo.VibrancyNone
-		if state.WindowBackdrop() == app.BackdropMica {
-			switch runtime.GOOS {
-			case "darwin":
-				initVibrancy = mygo.VibrancyUnderWindow
-			case "windows":
-				initVibrancy = mygo.VibrancyTabbed
-			}
+		initDark := state.EffectiveDark()
+		initBg := "#18181A"
+		if !initDark {
+			initBg = "#F3F3F5"
 		}
 		winOpts := mygo.WindowOptions{
 			Title:             initTitle,
@@ -1029,7 +1112,8 @@ func main() {
 			TitleBarStyle:     mygo.TitleBarHidden,
 			TitleBarHeight:    40,
 			HideWindowButtons: true,
-			Vibrancy:          initVibrancy,
+			BackgroundColor:   initBg,
+			Vibrancy:          mygo.VibrancyNone,
 			Content:           ui.View(rootUI.View),
 		}
 		switch runtime.GOOS {
@@ -1163,17 +1247,35 @@ func main() {
 				win.Update(func() {})
 			}
 		})
-		win.SetWindowButtonsTheme(mygo.ThemeDark)
 		// On Windows, rsrc_windows_*.syso already registers multi-size RT_GROUP_ICON #1 on the window class.
 		if runtime.GOOS != "windows" {
 			_ = win.SetIcon(resources.IconPNG)
 		}
-		backdropMode := state.WindowBackdrop()
+		themeMode := state.ThemeMode
+		effDark := state.EffectiveDark()
 		host.mu.Lock()
-		host.vibrancySet = true
-		host.lastBackdrop = backdropMode
+		host.themeSet = true
+		host.lastThemeMode = themeMode
+		host.lastDark = effDark
 		host.mu.Unlock()
-		applyHostBackdrop(win, backdropMode)
+		applyHostTheme(win, themeMode, effDark)
+		mygo.Theme.OnUpdated(func() {
+			if state.ThemeMode != app.ThemeSystem {
+				return
+			}
+			var sysDark bool
+			if runtime.GOOS == "windows" {
+				sysDark = platform.IsSystemDark()
+			} else {
+				sysDark = mygo.Theme.IsDark()
+			}
+			if sysDark == state.SystemDark {
+				return
+			}
+			win.Update(func() {
+				state.SetSystemDark(sysDark)
+			})
+		})
 		if state.Pinned {
 			win.SetAlwaysOnTop(true)
 		}
@@ -1194,12 +1296,14 @@ func main() {
 		// AFTER first frame so neither startup nor the first HDR photo / Quick Edit ever stalls.
 		isZH := state.Lang == i18n.LangZH
 		go func() {
+			platform.CleanupStaleOldExecutable()
 			time.Sleep(120 * time.Millisecond)
 			editor.PrecompileHDRPresentShader()
 			time.Sleep(130 * time.Millisecond)
 			configureWindowsJumpList(isZH)
 			time.Sleep(250 * time.Millisecond)
 			editor.PrecompileShaders()
+			rootUI.MaybeScheduleOptInAutoUpdateCheck()
 		}()
 	})
 

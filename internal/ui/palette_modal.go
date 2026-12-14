@@ -48,7 +48,7 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 			Absolute().Fill().
 			AlignItems(myui.Center).
 			Padding(min(float32(88), max(winH*0.10, 24)), 16, 24, 16).
-			Background(myui.RGBA(0, 0, 0, 0.16)).
+			Background(ColorModalScrim.Alpha(0.5)).
 			Modal()
 
 		backdrop.Children(func() {
@@ -113,15 +113,15 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 							}
 						}
 						myui.Box(c).Padding(2, 6).Radius(5).
-							Background(myui.RGBA(255, 255, 255, 0.06)).
-							Border(1, myui.RGBA(255, 255, 255, 0.085)).
+							Background(ColorKeyCapBg).
+							Border(1, ColorKeyCapBorder).
 							Shrink(0).
 							Children(func() {
 								myui.Text(c, "Esc").FontSize(10.5).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).SingleLine()
 							})
 					})
 
-				myui.Box(c).FillWidth().Height(1).Background(myui.RGBA(255, 255, 255, 0.08)).Shrink(0)
+				myui.Box(c).FillWidth().Height(1).Background(ColorHairline).Shrink(0)
 
 				myui.Scroll(c.Key("cmd-results-scroll")).Grow(1).FillWidth().Shrink(1).MinHeight(0).Children(func() {
 					myui.Column(c).FillWidth().Padding(paletteListPad).Gap(2).Children(func() {
@@ -178,12 +178,12 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 								}
 								if item.shortcut != "" {
 									scCol := ColorTextSecondary
-									scBg := myui.RGBA(255, 255, 255, 0.065)
-									scBorder := myui.RGBA(255, 255, 255, 0.085)
+									scBg := ColorKeyCapBg
+									scBorder := ColorKeyCapBorder
 									if selected {
 										scCol = ColorTextPrimary
-										scBg = myui.RGBA(255, 255, 255, 0.10)
-										scBorder = myui.RGBA(255, 255, 255, 0.13)
+										scBg = ColorControlHoverBg
+										scBorder = ColorControlHoverBorder
 									}
 									myui.Box(c).Padding(2, 6).Radius(5).Background(scBg).Border(1, scBorder).Shrink(0).Children(func() {
 										myui.Text(c, item.shortcut).FontSize(10.5).Font(FontMono).FontFeatures("tnum").TextColor(scCol).NoWrap().Shrink(0)
@@ -410,10 +410,10 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 		{
 			id: "cmd-bg", title: tr.CmdCycleBg, shortcut: a.scLabel(app.ShortcutCycleBackdrop),
-			keywords: "backdrop background mica desktop tinting ambient darkroom theme 背景 云母 壁纸 氛围",
+			keywords: "theme appearance dark light system backdrop background 主题 外观 深色 浅色 黑白 跟随系统",
 			run: func(c *myui.Context) {
-				st.CycleBgStyle()
-				c.Toast(fmt.Sprintf(tr.ToastBackdropFmt, a.bgLabel(st.BgStyle)))
+				st.CycleThemeMode()
+				c.Toast(fmt.Sprintf(tr.ToastBackdropFmt, a.themeLabel(st.ThemeMode)))
 			},
 		},
 		{

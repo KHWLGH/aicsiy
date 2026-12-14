@@ -68,10 +68,14 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layou
 	case histogramNarrowInspector:
 		height = 76
 	case histogramQuickEdit:
-		key, height = "qe-hist", 68
+		key, height = "qe-hist", 56
 	}
 
-	myui.Column(c.Key(key)).FillWidth().Gap(6).Children(func() {
+	colGap := float32(6)
+	if layout == histogramQuickEdit {
+		colGap = 5
+	}
+	myui.Column(c.Key(key)).FillWidth().Gap(colGap).Children(func() {
 		if heading := tr.HistogramHeading; heading != "" {
 			myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(4).Children(func() {
 				myui.Text(c, heading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
@@ -83,12 +87,16 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layou
 					label string
 					col   myui.Color
 				}
+				rChCol, gChCol, bChCol := myui.RGB(248, 113, 113), myui.RGB(52, 211, 153), myui.RGB(96, 165, 250)
+				if !IsDarkTheme {
+					rChCol, gChCol, bChCol = myui.RGB(220, 38, 38), myui.RGB(5, 150, 105), myui.RGB(37, 99, 235)
+				}
 				opts := []chOpt{
 					{0, "all", "ALL", ColorTextPrimary},
-					{1, "l", "L", myui.RGB(241, 245, 249)},
-					{2, "r", "R", myui.RGB(248, 113, 113)},
-					{3, "g", "G", myui.RGB(52, 211, 153)},
-					{4, "b", "B", myui.RGB(96, 165, 250)},
+					{1, "l", "L", ColorTextPrimary},
+					{2, "r", "R", rChCol},
+					{3, "g", "G", gChCol},
+					{4, "b", "B", bChCol},
 				}
 				myui.Row(c.Key(key + "-ch-bar")).Gap(2).AlignItems(myui.Center).Children(func() {
 					for _, opt := range opts {
@@ -122,7 +130,7 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layou
 		}
 
 		box := myui.Box(c.Key(key + "-plot")).FillWidth().Height(height).Clip().
-			Radius(RadiusControl).Background(myui.RGBA(0, 0, 0, 0.30)).Border(1, myui.RGBA(255, 255, 255, 0.042))
+			Radius(RadiusControl).Background(ColorPlotBg).Border(1, ColorPlotBorder)
 		box.Draw(func(p *myui.Painter, r myui.Rect) {
 			padX := float32(6)
 			padTop := float32(7)
@@ -133,13 +141,13 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layou
 			yBase := r.Y + padTop + ph
 
 			// Calibrated 4-zone tonal background grid (Blacks | Shadows | Highlights | Whites) + mid-level guide
-			gridCol := myui.RGBA(255, 255, 255, 0.06)
+			gridCol := ColorPlotGrid
 			for _, frac := range []float32{0.25, 0.50, 0.75} {
 				gx := x0 + pw*frac
 				p.Line(gx, r.Y+4, gx, yBase, 1, gridCol)
 			}
-			p.Line(x0, yBase-ph*0.5, x0+pw, yBase-ph*0.5, 1, myui.RGBA(255, 255, 255, 0.04))
-			p.Line(x0, yBase, x0+pw, yBase, 1, myui.RGBA(255, 255, 255, 0.10))
+			p.Line(x0, yBase-ph*0.5, x0+pw, yBase-ph*0.5, 1, ColorPlotGrid)
+			p.Line(x0, yBase, x0+pw, yBase, 1, ColorPlotAxis)
 
 			if !hist.Valid {
 				return
@@ -164,20 +172,26 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layou
 				}
 			}
 
+			lumaFill, lumaCap := myui.RGBA(226, 232, 240, 0.62), myui.RGBA(248, 250, 252, 0.95)
+			lumaAllFill, lumaAllCap := myui.RGBA(226, 232, 240, 0.42), myui.RGBA(248, 250, 252, 0.86)
+			if !IsDarkTheme {
+				lumaFill, lumaCap = myui.RGBA(71, 85, 105, 0.54), myui.RGBA(30, 41, 59, 0.88)
+				lumaAllFill, lumaAllCap = myui.RGBA(71, 85, 105, 0.34), myui.RGBA(30, 41, 59, 0.72)
+			}
 			switch ch {
 			case 1:
-				drawBars(&hist.Luma, myui.RGBA(226, 232, 240, 0.62), myui.RGBA(248, 250, 252, 0.95), true)
+				drawBars(&hist.Luma, lumaFill, lumaCap, true)
 			case 2:
-				drawBars(&hist.R, myui.RGBA(239, 68, 68, 0.65), myui.RGBA(252, 165, 165, 0.95), true)
+				drawBars(&hist.R, myui.RGBA(239, 68, 68, 0.65), myui.RGBA(220, 38, 38, 0.92), true)
 			case 3:
-				drawBars(&hist.G, myui.RGBA(16, 185, 129, 0.62), myui.RGBA(110, 231, 183, 0.95), true)
+				drawBars(&hist.G, myui.RGBA(16, 185, 129, 0.62), myui.RGBA(5, 150, 105, 0.92), true)
 			case 4:
-				drawBars(&hist.B, myui.RGBA(59, 130, 246, 0.65), myui.RGBA(147, 197, 253, 0.95), true)
+				drawBars(&hist.B, myui.RGBA(59, 130, 246, 0.65), myui.RGBA(37, 99, 235, 0.92), true)
 			default:
 				drawBars(&hist.B, myui.RGBA(59, 130, 246, 0.42), myui.Transparent, false)
 				drawBars(&hist.G, myui.RGBA(16, 185, 129, 0.38), myui.Transparent, false)
 				drawBars(&hist.R, myui.RGBA(239, 68, 68, 0.40), myui.Transparent, false)
-				drawBars(&hist.Luma, myui.RGBA(226, 232, 240, 0.42), myui.RGBA(248, 250, 252, 0.86), true)
+				drawBars(&hist.Luma, lumaAllFill, lumaAllCap, true)
 			}
 		})
 
@@ -195,18 +209,18 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layou
 				blkHov := blkBtn.Hovered()
 				blkBtn.Draw(func(p *myui.Painter, r myui.Rect) {
 					if clipOn || blkHov {
-						p.Fill(r, myui.RGBA(14, 18, 26, 0.78), 4)
-						bdr := myui.RGBA(255, 255, 255, 0.24)
+						p.Fill(r, ColorPopoverSolidBg.Alpha(0.86), 4)
+						bdr := ColorControlHoverBorder
 						if clipOn {
-							bdr = myui.RGBA(96, 165, 250, 0.72)
+							bdr = myui.RGBA(59, 130, 246, 0.78)
 						}
 						p.Stroke(r, bdr, 4, 1)
 					}
-					col := myui.RGBA(255, 255, 255, 0.22)
+					col := ColorTextDisabled
 					if hasBlk {
-						col = myui.RGB(96, 165, 250) // Ice-blue shadow crush indicator
+						col = myui.RGB(59, 130, 246) // Shadow crush indicator
 					} else if clipOn || blkHov {
-						col = myui.RGBA(255, 255, 255, 0.55)
+						col = ColorTextSecondary
 					}
 					tri := (&myui.Path{}).
 						MoveTo(r.X+3.5, r.Y+3.5).
@@ -226,18 +240,18 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layou
 				whtHov := whtBtn.Hovered()
 				whtBtn.Draw(func(p *myui.Painter, r myui.Rect) {
 					if clipOn || whtHov {
-						p.Fill(r, myui.RGBA(14, 18, 26, 0.78), 4)
-						bdr := myui.RGBA(255, 255, 255, 0.24)
+						p.Fill(r, ColorPopoverSolidBg.Alpha(0.86), 4)
+						bdr := ColorControlHoverBorder
 						if clipOn {
-							bdr = myui.RGBA(248, 113, 113, 0.72)
+							bdr = myui.RGBA(239, 68, 68, 0.78)
 						}
 						p.Stroke(r, bdr, 4, 1)
 					}
-					col := myui.RGBA(255, 255, 255, 0.22)
+					col := ColorTextDisabled
 					if hasWht {
-						col = myui.RGB(248, 113, 113) // Coral-red highlight blow indicator
+						col = myui.RGB(239, 68, 68) // Highlight blow indicator
 					} else if clipOn || whtHov {
-						col = myui.RGBA(255, 255, 255, 0.55)
+						col = ColorTextSecondary
 					}
 					tri := (&myui.Path{}).
 						MoveTo(r.X+3.5, r.Y+3.5).
@@ -268,7 +282,7 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layou
 
 func histStatChip(c *myui.Context, key, label, value string) {
 	chip := myui.Row(c.Key(key)).Grow(1).Padding(4, 7).AlignItems(myui.Center).Gap(4).
-		Radius(RadiusControl).Background(myui.RGBA(0, 0, 0, 0.18))
+		Radius(RadiusControl).Background(ColorSurfaceSubtle)
 	chip.Children(func() {
 		myui.Text(c, label).FontSize(10).FontWeight(500).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 		myui.Spacer(c)
@@ -278,7 +292,7 @@ func histStatChip(c *myui.Context, key, label, value string) {
 
 func narrowHistStatChip(c *myui.Context, key, label, value string) {
 	chip := myui.Column(c.Key(key)).Grow(1).Basis(0).MinWidth(0).Padding(5, 4).Gap(2).AlignItems(myui.Center).
-		Radius(RadiusControl).Background(myui.RGBA(0, 0, 0, 0.18))
+		Radius(RadiusControl).Background(ColorSurfaceSubtle)
 	chip.Children(func() {
 		myui.Text(c, label).FontSize(9.5).FontWeight(500).TextColor(ColorTextMuted).NoWrap()
 		myui.Text(c, value).FontSize(11).FontWeight(600).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap()

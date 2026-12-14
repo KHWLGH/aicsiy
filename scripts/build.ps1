@@ -12,6 +12,13 @@ try {
     New-Item -ItemType Directory -Force -Path build | Out-Null
     $tags = 'mygo_nowebview,mygo_noinspector,mygo_nodownload'
     $link = '-s -w -buildid= -X github.com/egoist/mygo.production=1'
+    if ($env:MYGO_UPDATE_PUBLIC_KEY) {
+        $feed = $env:MYGO_UPDATE_FEED
+        if (!$feed) {
+            $feed = "https://github.com/KHWLGH/aicsiy/releases/latest/download/update-$TargetOS-$TargetArch.json"
+        }
+        $link += " -X github.com/egoist/mygo.packageUpdateFeed=$feed -X github.com/egoist/mygo.packageUpdateKey=$($env:MYGO_UPDATE_PUBLIC_KEY)"
+    }
     $modArgs = @()
     $name = "aicsiy-$TargetOS-$TargetArch"
     if ($TargetOS -eq 'windows') {

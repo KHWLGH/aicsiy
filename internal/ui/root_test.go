@@ -41,7 +41,8 @@ type fakeHost struct {
 	trashedPath      string
 	trashCount       int
 	fullscreen       bool
-	backdrop         app.WindowBackdrop
+	themeMode        app.ThemeMode
+	themeDark        bool
 	associated       bool
 	spawnedWindows   int
 	lastSpawnedPath  string
@@ -85,7 +86,7 @@ func (f *fakeHost) TrashFile(path string) error {
 }
 func (f *fakeHost) ToggleFullScreen()                    { f.fullscreen = !f.fullscreen }
 func (f *fakeHost) IsFullScreen() bool                   { return f.fullscreen }
-func (f *fakeHost) SetWindowBackdrop(m app.WindowBackdrop) { f.backdrop = m }
+func (f *fakeHost) SetWindowTheme(m app.ThemeMode, dark bool) { f.themeMode = m; f.themeDark = dark }
 func (f *fakeHost) IsFileAssociated() bool   { return f.associated }
 func (f *fakeHost) RegisterFileAssociations() error {
 	f.associated = true
@@ -252,7 +253,7 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 	if _, dialOnAdjust := tt.Find("Straighten Dial"); dialOnAdjust {
 		t.Fatalf("Straighten Dial must NOT clutter the stage before entering Crop tab")
 	}
-	for _, want := range []string{"Adjust", "Crop", "Annotate", "Rotate CCW", "Rotate CW", "Compare", "Adjustments", "Exposure", "Tint", "Vibrance", "Vignette", "Save"} {
+	for _, want := range []string{"Adjust", "Crop", "Annotate", "Rotate CCW", "Rotate CW", "Compare", "Presets", "Light", "Sliders", "Curve", "Exposure", "Color", "Global", "HSL", "Tint", "Vibrance", "Detail", "Vignette", "Save"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Quick Edit Adjust tab missing %q; got: %v", want, tt.Texts())
 		}
@@ -499,14 +500,14 @@ func TestDarkAcrylicDefaultPasteClipboardAndSettingsCenter(t *testing.T) {
 	st.LoadUserSettings(cfgPath, []string{"zh-Hans-CN"})
 	uiApp := NewAppUI(st)
 
-	if st.BgStyle != app.BgMica || host.backdrop != app.BackdropMica {
-		t.Fatalf("expected default BgMica with BackdropMica enabled, got bg=%v backdrop=%v", st.BgStyle, host.backdrop)
+	if st.ThemeMode != app.ThemeSystem || host.themeMode != app.ThemeSystem || !host.themeDark {
+		t.Fatalf("expected default ThemeSystem (dark=true), got theme=%v hostMode=%v dark=%v", st.ThemeMode, host.themeMode, host.themeDark)
 	}
 
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.Frame()
 
-	// Open Settings Center (defaults to General), switch to Appearance and verify removed legacy styles are GONE & all 3 HIG canvas forms are present
+	// Open Settings Center (defaults to General), switch to Appearance and verify removed Mica/Ambient styles are GONE & all 3 theme modes are present
 	if err := tt.Click(uiApp.tipSC(uiApp.tr().SettingsTip, app.ShortcutSettings)); err != nil {
 		t.Fatalf("Click top-right Settings gear failed: %v", err)
 	}
@@ -515,12 +516,12 @@ func TestDarkAcrylicDefaultPasteClipboardAndSettingsCenter(t *testing.T) {
 		t.Fatalf("Click Settings category 外观 failed: %v", err)
 	}
 	tt.Frame()
-	if tt.HasText("透明棋盘格") || tt.HasText("画廊白卡") || tt.HasText("纯黑影院") || tt.HasText("暗色亚克力") || tt.HasText("亚克力浓淡") {
-		t.Fatalf("Removed canvas styles (透明棋盘格 / 画廊白卡 / 纯黑影院 / 暗色亚克力) must not appear in Settings!")
+	if tt.HasText("系统云母") || tt.HasText("氛围流光") || tt.HasText("透明棋盘格") || tt.HasText("画廊白卡") || tt.HasText("亚克力浓淡") {
+		t.Fatalf("Removed Mica/Ambient styles must not appear in Settings!")
 	}
-	for _, want := range []string{"系统云母", "氛围流光", "暗房柔灰", "透明区域棋盘格"} {
+	for _, want := range []string{"跟随系统", "深色", "浅色", "透明区域棋盘格"} {
 		if !tt.HasText(want) {
-			t.Fatalf("Settings missing canvas option %q; got: %v", want, tt.Texts())
+			t.Fatalf("Settings missing theme option %q; got: %v", want, tt.Texts())
 		}
 	}
 
@@ -532,19 +533,19 @@ func TestDarkAcrylicDefaultPasteClipboardAndSettingsCenter(t *testing.T) {
 		tt.Advance(180 * time.Millisecond)
 		tt.Frame()
 	}
-	// Switch to Studio Matte (暗房柔灰) -> backdrop disables live and persists!
-	if err := tt.Click("暗房柔灰"); err != nil {
-		t.Fatalf("Click 暗房柔灰 failed: %v", err)
+	// Switch to Light (浅色) -> theme updates live and persists!
+	if err := tt.Click("浅色"); err != nil {
+		t.Fatalf("Click 浅色 failed: %v", err)
 	}
-	if st.BgStyle != app.BgDarkroom || host.backdrop != app.BackdropNone {
-		t.Fatalf("expected BgDarkroom with BackdropNone, got bg=%v backdrop=%v", st.BgStyle, host.backdrop)
+	if st.ThemeMode != app.ThemeLight || host.themeMode != app.ThemeLight || host.themeDark {
+		t.Fatalf("expected ThemeLight (dark=false), got mode=%v hostMode=%v dark=%v", st.ThemeMode, host.themeMode, host.themeDark)
 	}
-	// Switch back to System Mica (系统云母) -> BackdropMica enables live!
-	if err := tt.Click("系统云母"); err != nil {
-		t.Fatalf("Click 系统云母 failed: %v", err)
+	// Switch to Dark (深色) -> theme updates live!
+	if err := tt.Click("深色"); err != nil {
+		t.Fatalf("Click 深色 failed: %v", err)
 	}
-	if st.BgStyle != app.BgMica || host.backdrop != app.BackdropMica {
-		t.Fatalf("expected BgMica with BackdropMica, got bg=%v backdrop=%v", st.BgStyle, host.backdrop)
+	if st.ThemeMode != app.ThemeDark || host.themeMode != app.ThemeDark || !host.themeDark {
+		t.Fatalf("expected ThemeDark (dark=true), got mode=%v hostMode=%v dark=%v", st.ThemeMode, host.themeMode, host.themeDark)
 	}
 
 	// Close Settings & press Ctrl+V to paste image directly from Windows clipboard!
@@ -733,21 +734,21 @@ func TestRightClickContextMenuAllActions(t *testing.T) {
 		t.Fatalf("expected Rotation90=0, got %d", st.Viewport.Rotation90)
 	}
 
-	// 2. View & Darkroom submenu -> Backdrop -> Ambient Glow
+	// 2. View & Theme submenu -> Appearance Theme -> Light
 	openMenu()
-	if err := tt.Click("视图与暗房"); err != nil {
-		t.Fatalf("Click 视图与暗房 submenu failed: %v", err)
+	if err := tt.Click("视图与主题"); err != nil {
+		t.Fatalf("Click 视图与主题 submenu failed: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("暗房底色"); err != nil {
-		t.Fatalf("Click 暗房底色 submenu failed: %v", err)
+	if err := tt.Click("外观主题"); err != nil {
+		t.Fatalf("Click 外观主题 submenu failed: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("氛围流光"); err != nil {
-		t.Fatalf("Click 氛围流光 failed: %v", err)
+	if err := tt.Click("浅色"); err != nil {
+		t.Fatalf("Click 浅色 failed: %v", err)
 	}
-	if st.BgStyle != app.BgAmbient {
-		t.Fatalf("expected BgAmbient, got %v", st.BgStyle)
+	if st.ThemeMode != app.ThemeLight {
+		t.Fatalf("expected ThemeLight, got %v", st.ThemeMode)
 	}
 
 	// 3. Move to Trash opens ConfirmDelete modal by default; Enter confirms and advances to 02_second.png
@@ -2357,7 +2358,7 @@ func TestWelcomeIconSettingsAlignmentZeroOffsetZoomAndStreamlinedEditTabs(t *tes
 	}
 	st.SettingsCat = app.SettingsAppearance
 	tt.Frame()
-	for _, sec := range []string{"画布背景", "系统云母", "强调色", "透明背景", "辅助清晰度", "恢复默认设置"} {
+	for _, sec := range []string{"主题模式", "跟随系统", "深色", "浅色", "强调色", "透明背景", "辅助清晰度", "恢复默认设置"} {
 		secRect, okSec := tt.Find(sec)
 		if !okSec {
 			t.Fatalf("Settings Appearance missing %q", sec)
@@ -2589,7 +2590,7 @@ func TestSymmetricWelcomeGnomeSettingsFiveCanvasStylesAndAlphaGrid(t *testing.T)
 	if !okDlg {
 		t.Fatalf("could not locate Settings dialog")
 	}
-	for _, want := range []string{"系统云母", "氛围流光", "暗房柔灰", "透明区域棋盘格"} {
+	for _, want := range []string{"跟随系统", "深色", "浅色", "透明区域棋盘格"} {
 		r, ok := tt.Find(want)
 		if !ok {
 			t.Fatalf("Settings missing %q", want)
@@ -2627,19 +2628,16 @@ func TestSymmetricWelcomeGnomeSettingsFiveCanvasStylesAndAlphaGrid(t *testing.T)
 		t.Fatalf("expected decoded asset with HasAlpha=true, got %+v", cur)
 	}
 
-	wantOrder := []app.BgStyle{
-		app.BgAmbient,
-		app.BgDarkroom,
-		app.BgMica,
+	wantOrder := []app.ThemeMode{
+		app.ThemeDark,
+		app.ThemeLight,
+		app.ThemeSystem,
 	}
-	for _, wantBg := range wantOrder {
+	for _, wantMode := range wantOrder {
 		tt.Key(0, myui.KeyB)
 		tt.Frame()
-		if st.BgStyle != wantBg {
-			t.Fatalf("B key canvas cycle mismatch: got %v, want %v", st.BgStyle, wantBg)
-		}
-		if wantBg == app.BgAmbient && uiApp.stage.ambientBmp == nil {
-			t.Fatalf("expected BgAmbient to synthesize cached stage.ambientBmp from photo thumbnail")
+		if st.ThemeMode != wantMode {
+			t.Fatalf("B key theme cycle mismatch: got %v, want %v", st.ThemeMode, wantMode)
 		}
 	}
 }
@@ -3413,11 +3411,9 @@ func TestPolishFixesCursorsDiagonalsLayoutInspectorAndSVG(t *testing.T) {
 	st.Lang = i18n.LangZH
 	st.SidebarOpen = true
 	uiApp := NewAppUI(st)
-	uiApp.hasOSMaterial = true
 
 	tt := myui.NewTester(uiApp.View, 1360, 860)
 	tt.SetDark(true)
-	tt.SetVibrancy(true)
 	tr := uiApp.tr()
 
 	// 1. Test SVG sample: 0 unrendered features (no yellow warning banner) + live Quick Edit support
@@ -3456,27 +3452,16 @@ func TestPolishFixesCursorsDiagonalsLayoutInspectorAndSVG(t *testing.T) {
 	}
 	dumpShot(tt, "fix5_inspector_contrast.png")
 
-	// Verify Ambient Glow (BgAmbient) flows continuously beneath the right sidebar (not dead flat #141720!)
+	// Verify Dark and Light themes render cleanly across sunset sample
 	sunsetPath := filepath.Join(samplesDir, "11_sunset_mountains.heif")
 	if err := st.OpenPath(sunsetPath); err == nil {
 		waitReady(t, st)
-		st.BgStyle = app.BgAmbient
-		for range 8 {
-			tt.Advance(45 * time.Millisecond)
-			tt.Frame()
-		}
-		if ambImg := tt.Image(); ambImg != nil {
-			// Sample clean header strip of right drawer (X=1120, Y=24) — warm sunset aura should tint R > B!
-			px := ambImg.RGBAAt(1120, 24)
-			if int(px.R) <= int(px.B) && int(px.R) < 28 {
-				t.Fatalf("expected Ambient Glow right sidebar to pick up warm sunset aura, got RGB(%d,%d,%d)", px.R, px.G, px.B)
-			}
-		}
-		dumpShot(tt, "backdrop_ambient_sunset.png")
-		st.BgStyle = app.BgDarkroom
+		st.SetThemeMode(app.ThemeLight)
 		tt.Frame()
-		dumpShot(tt, "backdrop_darkroom.png")
-		st.BgStyle = app.BgMica
+		dumpShot(tt, "theme_light_sunset.png")
+		st.SetThemeMode(app.ThemeDark)
+		tt.Frame()
+		dumpShot(tt, "theme_dark_sunset.png")
 		_ = st.OpenPath(pefPath)
 		waitReady(t, st)
 		tt.Frame()
@@ -3497,13 +3482,17 @@ func TestPolishFixesCursorsDiagonalsLayoutInspectorAndSVG(t *testing.T) {
 	}
 	dumpShot(tt, "fix2_adjust_sliders.png")
 
-	// Switch to Curve & HSL sub-tabs: verify Light / Color sections stay mounted underneath (zero blank void)
+	// Switch Light card in-place to Curve & Color card in-place to HSL:
+	// verify semantic cards swap in-place while sibling cards (Color/Detail/Presets) stay mounted cleanly.
 	if err := tt.Click(tr.ToneCurveTab); err != nil {
 		t.Fatalf("Click ToneCurveTab: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText(tr.LightGroupHeading) || !tt.HasText(tr.Exposure) {
-		t.Fatalf("expected Light controls mounted beneath Tone Curve to eliminate empty sidebar void")
+	if _, okCurve := tt.Find("Tone Curve Plot"); !okCurve {
+		t.Fatalf("expected Tone Curve Plot mounted in-place inside Light card")
+	}
+	if !tt.HasText(tr.ColorGroupHeading) || !tt.HasText(tr.OpticsGroupHeading) {
+		t.Fatalf("expected Color & Detail cards mounted beneath Light Curve card")
 	}
 	dumpShot(tt, "fix2_adjust_curve_filled.png")
 
@@ -3511,8 +3500,8 @@ func TestPolishFixesCursorsDiagonalsLayoutInspectorAndSVG(t *testing.T) {
 		t.Fatalf("Click HSLMixerTab: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText(tr.ColorGroupHeading) || !tt.HasText(tr.PresetsHeading) {
-		t.Fatalf("expected Color & Presets mounted beneath HSL Mixer to eliminate empty sidebar void")
+	if !tt.HasText(tr.ColorGroupHeading) || !tt.HasText(tr.HSLHue) || !tt.HasText(tr.PresetsHeading) {
+		t.Fatalf("expected HSL Mixer mounted in-place inside Color card alongside Presets")
 	}
 	dumpShot(tt, "fix2_adjust_hsl_filled.png")
 
@@ -3685,12 +3674,10 @@ func TestSettingsAlignedSegmentedLayoutAndCustomizableShortcutsSync(t *testing.T
 	st.Lang = i18n.LangZH
 	st.Settings.Language = "zh-Hans"
 	uiApp := NewAppUI(st)
-	uiApp.hasOSMaterial = true
 
 	const winW, winH = 1280, 820
 	tt := myui.NewTester(uiApp.View, winW, winH)
 	tt.SetDark(true)
-	tt.SetVibrancy(true)
 	tt.Frame()
 
 	tr := uiApp.tr()

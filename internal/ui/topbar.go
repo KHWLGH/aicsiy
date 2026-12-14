@@ -125,7 +125,7 @@ func (a *AppUI) buildTopBarWelcomeContents(c *myui.Context, tr *i18n.Strings) {
 	if topIconBtn(c, "btn-newwin-welcome", IconNewWindow, topBarBtnSize, false, a.tipSC(tr.NewWindowTip, app.ShortcutNewWindow)).Clicked() {
 		a.openNewWindow(c)
 	}
-	if topIconBtn(c, "btn-settings-welcome", IconSettings, topBarBtnSize, st.SettingsOpen, a.tipSC(tr.SettingsTip, app.ShortcutSettings)).Clicked() {
+	if a.topSettingsBtn(c, "btn-settings-welcome", topBarBtnSize, tr).Clicked() {
 		a.setSettingsOpen(!st.SettingsOpen)
 	}
 }
@@ -165,7 +165,7 @@ func (a *AppUI) buildTopBarStudioRow(c *myui.Context, winW, stageW, imgW, imgH f
 		switch {
 		case inGallery:
 			a.buildTopBarGalleryRight(c, winW, tr)
-			if topIconBtn(c, "btn-gallery-settings", IconSettings, topBarBtnSize, st.SettingsOpen, a.tipSC(tr.SettingsTip, app.ShortcutSettings)).Clicked() {
+			if a.topSettingsBtn(c, "btn-gallery-settings", topBarBtnSize, tr).Clicked() {
 				a.setSettingsOpen(!st.SettingsOpen)
 			}
 		case editing:
@@ -174,7 +174,7 @@ func (a *AppUI) buildTopBarStudioRow(c *myui.Context, winW, stageW, imgW, imgH f
 			if topIconBtn(c, "toggle-info", IconInfo, topBarBtnSize, st.SidebarOpen, a.tipSC(tr.InspectorTip, app.ShortcutInspector)).Clicked() {
 				st.ToggleSidebar()
 			}
-			if topIconBtn(c, "btn-settings", IconSettings, topBarBtnSize, st.SettingsOpen, a.tipSC(tr.SettingsTip, app.ShortcutSettings)).Clicked() {
+			if a.topSettingsBtn(c, "btn-settings", topBarBtnSize, tr).Clicked() {
 				a.setSettingsOpen(!st.SettingsOpen)
 			}
 		}
@@ -255,11 +255,11 @@ func (a *AppUI) buildWorkspaceModeTabs(c *myui.Context, winW float32, inline boo
 
 	renderTabs := func() {
 		tabsRow := myui.Row(c.Key("workspace-mode-switcher")).
-			FillHeight().Gap(2).AlignItems(myui.Stretch).Shrink(0)
+			FillHeight().Gap(3).AlignItems(myui.Center).Shrink(0)
 
 		tabBtn := func(key string, ico *myui.SVG, label, tip string, active bool, onClick func()) {
 			btn := myui.Box(c.Key(key)).
-				FillHeight().Shrink(0).
+				Height(30).Radius(topBarBtnRadius).Shrink(0).
 				Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
 				Cursor(myui.CursorPointer).
 				Label(label)
@@ -267,11 +267,12 @@ func (a *AppUI) buildWorkspaceModeTabs(c *myui.Context, winW float32, inline boo
 				btn.Tooltip(tip)
 			}
 			if compact {
-				btn.Width(30)
+				btn.Width(32)
 			} else {
-				btn.Padding(0, 14)
+				btn.Padding(0, 12)
 			}
 			hov := btn.Hovered()
+			pressed := btn.Pressed()
 			fg := ColorTextMuted
 			icoCol := ColorTextMuted
 			weight := 500
@@ -279,22 +280,29 @@ func (a *AppUI) buildWorkspaceModeTabs(c *myui.Context, winW float32, inline boo
 				fg = ColorTextPrimary
 				icoCol = ColorTextPrimary
 				weight = 600
+				if hov {
+					btn.Background(ColorChromeHoverBg)
+				}
+			} else if pressed {
+				btn.Background(ColorActiveNeutralBg)
+				fg = ColorTextPrimary
+				icoCol = ColorTextPrimary
 			} else if hov {
-				btn.Background(myui.RGBA(255, 255, 255, 0.05))
+				btn.Background(ColorChromeHoverBg)
 				fg = ColorTextSecondary
 				icoCol = ColorTextSecondary
 			}
 			btn.Children(func() {
 				myui.Row(c).FillHeight().Padding(0, 0, 2, 0).Gap(5).AlignItems(myui.Center).Justify(myui.Center).Children(func() {
-					myui.Icon(c, ico).Size(13, 13).TextColor(icoCol).Shrink(0)
+					myui.Icon(c, ico).Size(14, 14).TextColor(icoCol).Shrink(0)
 					if !compact {
 						myui.Text(c, label).FontSize(12).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
 					}
 				})
 				if active {
-					// Signature Windows 11 Fluent 2 short centered 20×3px rounded accent pill hugging the label cleanly
-					myui.Row(c).Absolute().Bottom(4).Left(0).Right(0).Justify(myui.Center).PassThrough().Children(func() {
-						myui.Box(c).Width(20).Height(3).Radius(1.5).Background(ColorAccentCyan)
+					// Signature Windows 11 Fluent 2 short centered 18×2.5px rounded accent pill tucked cleanly inside the tab
+					myui.Row(c).Absolute().Bottom(1).Left(0).Right(0).Justify(myui.Center).PassThrough().Children(func() {
+						myui.Box(c).Width(18).Height(2.5).Radius(1.25).Background(ColorAccentCyan)
 					})
 				}
 			})
@@ -421,7 +429,7 @@ func (a *AppUI) buildTopBarEditRightTools(c *myui.Context, winW, stageW, imgW, i
 	origBtn.Children(func() {
 		myui.Icon(c, IconEye).Size(14, 14).TextColor(icoCol)
 	})
-	if topIconBtn(c, "btn-"+anchorID+"-settings", IconSettings, iconSize, st.SettingsOpen, a.tipSC(tr.SettingsTip, app.ShortcutSettings)).Clicked() {
+	if a.topSettingsBtn(c, "btn-"+anchorID+"-settings", iconSize, tr).Clicked() {
 		a.setSettingsOpen(!st.SettingsOpen)
 	}
 }
@@ -473,6 +481,17 @@ func topTextActionBtn(c *myui.Context, key string, ico *myui.SVG, label string, 
 	return btn
 }
 
+func (a *AppUI) topSettingsBtn(c *myui.Context, key string, size float32, tr *i18n.Strings) myui.Element {
+	tip := a.tipSC(tr.SettingsTip, app.ShortcutSettings)
+	btn := topIconBtnWithLabel(c, key, IconSettings, size, a.State.SettingsOpen, tip, tip)
+	if a.hasUnseenUpdateAvailable() {
+		btn.Children(func() {
+			myui.Box(c).Absolute().Top(4).Right(4).Size(5.5, 5.5).Radius(2.75).Background(ColorAccentCyan).PassThrough()
+		})
+	}
+	return btn
+}
+
 func topIconBtn(c *myui.Context, key string, ico *myui.SVG, size float32, active bool, tip string) myui.Element {
 	return topIconBtnWithLabel(c, key, ico, size, active, tip, tip)
 }
@@ -495,7 +514,7 @@ func topIconBtnWithLabel(c *myui.Context, key string, ico *myui.SVG, size float3
 		fg = ColorTextPrimary
 	}
 	btn.Children(func() {
-		myui.Icon(c, ico).Size(13.5, 13.5).TextColor(fg)
+		myui.Icon(c, ico).Size(14, 14).TextColor(fg)
 	})
 	return btn
 }
@@ -519,7 +538,7 @@ func topActionIconBtn(c *myui.Context, key string, ico *myui.SVG, size float32, 
 		}
 	}
 	btn.Children(func() {
-		myui.Icon(c, ico).Size(13.5, 13.5).TextColor(fg)
+		myui.Icon(c, ico).Size(14, 14).TextColor(fg)
 	})
 	return btn
 }

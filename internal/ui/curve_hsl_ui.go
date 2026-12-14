@@ -2,7 +2,9 @@ package ui
 
 import (
 	"fmt"
+	"image"
 	"math"
+	"time"
 
 	"aicsiy/internal/cache"
 	"aicsiy/internal/editor"
@@ -10,13 +12,30 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
+const (
+	presetPreviewW = 96
+	presetPreviewH = 64
+	presetCount    = 8
+)
+
+type presetThumbCache struct {
+	path  string
+	thumb *image.NRGBA
+	bmps  [presetCount]*myui.Bitmap
+	valid bool
+}
+
 // AdjustUIState holds transient UI state for Quick Edit's Adjust workspace:
-// peer sub-panels (Sliders | Tone Curve | 6-Band HSL), collapsible groups, Auto Enhance & WB Picker.
+// semantic domain cards (Presets, Light [Sliders|Curve], Color [Global|HSL], Detail),
+// cached live preset thumbnails, Auto Enhance & WB Picker.
 type AdjustUIState struct {
-	panelTab       uint8 // 0 = Sliders (Presets + Light/Color/Detail), 1 = Tone Curve, 2 = 6-Band HSL Mixer
-	collapseLight  bool
-	collapseColor  bool
-	collapseDetail bool
+	collapsePresets bool
+	collapseLight   bool
+	collapseColor   bool
+	collapseDetail  bool
+
+	lightMode uint8 // 0 = Sliders, 1 = Tone Curve
+	colorMode uint8 // 0 = Global sliders, 1 = 6-Band HSL Mixer
 
 	autoActive    bool
 	preAutoRecipe editor.Recipe
@@ -30,12 +49,166 @@ type AdjustUIState struct {
 	curveChan     uint8 // 0 = Master RGB, 1 = Red, 2 = Green, 3 = Blue
 	curveDragKnot int   // -1 when idle
 	hslBand       int   // 0..5 (Red, Orange, Yellow, Green, Aqua, Blue)
+
+	presetCache presetThumbCache
 }
 
 func (s *AdjustUIState) resetTransient() {
 	s.wbPickerActive = false
 	s.wbHoverValid = false
 	s.curveDragKnot = -1
+}
+
+// ensurePresetThumbs lazily builds and caches tiny 96×64 graded GPU bitmaps for all 8 film presets
+// from the current image's thumbnail, reusing GPU textures across image switches (zero churn).
+func (a *AppUI) ensurePresetThumbs(path string, thumb *image.NRGBA) *[presetCount]*myui.Bitmap {
+	pc := &a.adjustUI.presetCache
+	if thumb == nil {
+		return nil
+	}
+	if pc.valid && pc.path == path && pc.thumb == thumb {
+		return &pc.bmps
+	}
+
+	base := resampleCoverNRGBA(thumb, presetPreviewW, presetPreviewH)
+	if base == nil {
+		return nil
+	}
+
+	updateSlot := func(idx int, img *image.NRGBA) {
+		if pc.bmps[idx] == nil {
+			pc.bmps[idx] = myui.NewBitmap(img)
+		} else {
+			pc.bmps[idx].Update(img)
+		}
+	}
+
+	updateSlot(int(editor.FilmOriginal), base)
+
+	dst := image.NewNRGBA(image.Rect(0, 0, presetPreviewW, presetPreviewH))
+	for p := editor.FilmPreset(1); p < presetCount; p++ {
+		rec := editor.PresetBaseRecipe(p)
+		eval := editor.NewGradeEvaluator(rec, nil)
+		hasVig := math.Abs(rec.Vignette) > 0.05
+		invW := 1.0 / float64(presetPreviewW)
+		invH := 1.0 / float64(presetPreviewH)
+
+		for y := 0; y < presetPreviewH; y++ {
+			v := (float64(y) + 0.5) * invH
+			rowOff := y * base.Stride
+			for x := 0; x < presetPreviewW; x++ {
+				off := rowOff + x*4
+				r := float64(base.Pix[off]) * (1.0 / 255.0)
+				g := float64(base.Pix[off+1]) * (1.0 / 255.0)
+				b := float64(base.Pix[off+2]) * (1.0 / 255.0)
+				aVal := base.Pix[off+3]
+
+				r, g, b = eval.Eval(r, g, b)
+				if hasVig {
+					u := (float64(x) + 0.5) * invW
+					r, g, b = editor.ApplyVignetteSRGB(r, g, b, u, v, rec.Vignette)
+				}
+				dst.Pix[off] = uint8(clamp01F64(r)*255.0 + 0.5)
+				dst.Pix[off+1] = uint8(clamp01F64(g)*255.0 + 0.5)
+				dst.Pix[off+2] = uint8(clamp01F64(b)*255.0 + 0.5)
+				dst.Pix[off+3] = aVal
+			}
+		}
+		updateSlot(int(p), dst)
+	}
+
+	pc.path = path
+	pc.thumb = thumb
+	pc.valid = true
+	return &pc.bmps
+}
+
+func clamp01F64(v float64) float64 {
+	if v <= 0 {
+		return 0
+	}
+	if v >= 1 {
+		return 1
+	}
+	return v
+}
+
+// resampleCoverNRGBA center-crops and bilinearly resamples src into a crisp dstW×dstH NRGBA image.
+func resampleCoverNRGBA(src *image.NRGBA, dstW, dstH int) *image.NRGBA {
+	if src == nil || dstW <= 0 || dstH <= 0 {
+		return nil
+	}
+	sb := src.Bounds()
+	sw, sh := sb.Dx(), sb.Dy()
+	if sw <= 0 || sh <= 0 {
+		return nil
+	}
+
+	// Center-crop aspect match (CSS object-fit: cover)
+	srcAsp := float64(sw) / float64(sh)
+	dstAsp := float64(dstW) / float64(dstH)
+	cropX, cropY := 0.0, 0.0
+	cropW, cropH := float64(sw), float64(sh)
+	if srcAsp > dstAsp {
+		cropW = float64(sh) * dstAsp
+		cropX = (float64(sw) - cropW) * 0.5
+	} else if srcAsp < dstAsp {
+		cropH = float64(sw) / dstAsp
+		cropY = (float64(sh) - cropH) * 0.5
+	}
+
+	out := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
+	maxSX := sw - 1
+	maxSY := sh - 1
+	for y := 0; y < dstH; y++ {
+		sy := cropY + (float64(y)+0.5)*cropH/float64(dstH) - 0.5
+		if sy < 0 {
+			sy = 0
+		} else if sy > float64(maxSY) {
+			sy = float64(maxSY)
+		}
+		y0 := int(sy)
+		y1 := min(y0+1, maxSY)
+		fy := sy - float64(y0)
+		wy0, wy1 := 1.0-fy, fy
+
+		row0 := y0 * src.Stride
+		row1 := y1 * src.Stride
+		dstRow := y * out.Stride
+
+		for x := 0; x < dstW; x++ {
+			sx := cropX + (float64(x)+0.5)*cropW/float64(dstW) - 0.5
+			if sx < 0 {
+				sx = 0
+			} else if sx > float64(maxSX) {
+				sx = float64(maxSX)
+			}
+			x0 := int(sx)
+			x1 := min(x0+1, maxSX)
+			fx := sx - float64(x0)
+			wx0, wx1 := 1.0-fx, fx
+
+			w00 := wx0 * wy0
+			w10 := wx1 * wy0
+			w01 := wx0 * wy1
+			w11 := wx1 * wy1
+
+			o00 := row0 + x0*4
+			o10 := row0 + x1*4
+			o01 := row1 + x0*4
+			o11 := row1 + x1*4
+
+			dOff := dstRow + x*4
+			for ch := 0; ch < 4; ch++ {
+				v := float64(src.Pix[o00+ch])*w00 +
+					float64(src.Pix[o10+ch])*w10 +
+					float64(src.Pix[o01+ch])*w01 +
+					float64(src.Pix[o11+ch])*w11
+				out.Pix[dOff+ch] = uint8(v + 0.5)
+			}
+		}
+	}
+	return out
 }
 
 func (a *AppUI) activeCurveChannelPtr() *editor.CurveChannel {
@@ -51,62 +224,73 @@ func (a *AppUI) activeCurveChannelPtr() *editor.CurveChannel {
 	}
 }
 
-// buildAdjustSubModeBar renders quiet borderless text pills [ 光色调节  曲线  混色 HSL ]
-// inside the floating Editor card — subordinate to the top stacked icon tabs without loud boxes.
-func (a *AppUI) buildAdjustSubModeBar(c *myui.Context) {
-	tr := a.tr()
-	hasSliders := a.Recipe.HasLightEdits() || a.Recipe.HasColorGroupEdits() || a.Recipe.HasDetailEdits()
+type cardModeOpt struct {
+	id       uint8
+	key      string
+	label    string
+	modified bool
+}
 
-	myui.Row(c.Key("qe-adj-submode-bar")).
-		FillWidth().Height(28).Gap(4).
-		AlignItems(myui.Stretch).
-		Children(func() {
-			tabs := []struct {
-				id       uint8
-				key      string
-				label    string
-				modified bool
-			}{
-				{0, "qe-sub-sliders", tr.AdjustHeading, hasSliders},
-				{1, "qe-sub-curve", tr.ToneCurveTab, a.Recipe.HasCurveEdits()},
-				{2, "qe-sub-hsl", tr.HSLMixerTab, a.Recipe.HasHSLEdits()},
-			}
-			for _, tb := range tabs {
-				tb := tb
-				act := a.adjustUI.panelTab == tb.id
-				btn := myui.Row(c.Key(tb.key)).
-					Grow(1).FillHeight().Gap(4).Center().
-					Radius(RadiusControl).
-					Cursor(myui.CursorPointer).
-					Label(tb.label)
-				hov := btn.Hovered()
-				fg := ColorTextMuted
-				weight := 500
-				if act {
-					btn.Background(ColorActiveNeutralBg)
-					fg = ColorTextPrimary
-					weight = 600
-				} else if hov {
-					btn.Background(ColorChromeHoverBg)
-					fg = ColorTextSecondary
+// buildCardModeSwitch renders a compact inline 2-state pill switch inside a semantic card header
+// (e.g., [ 滑块 | 曲线 ] inside Light, [ 全局 | 混色 ] inside Color), eliminating nested 2nd-level tabs.
+func (a *AppUI) buildCardModeSwitch(c *myui.Context, key string, active uint8, opts [2]cardModeOpt, onChange func(uint8)) {
+	track := myui.Row(c.Key(key)).
+		Height(22).Padding(2).Gap(2).
+		AlignItems(myui.Stretch).Shrink(0).
+		Radius(RadiusControl).
+		Background(ColorAdjustSwitchTrack)
+	if a.effectiveIncreaseContrast() {
+		track.Border(1, ColorHighContrastBorder)
+	}
+	track.Children(func() {
+		for _, opt := range opts {
+			opt := opt
+			act := active == opt.id
+			btn := myui.Row(c.Key(opt.key)).
+				FillHeight().Padding(0, 7).Gap(3).
+				AlignItems(myui.Center).Justify(myui.Center).
+				Radius(RadiusSubControl).
+				Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
+				Cursor(myui.CursorPointer).
+				Label(opt.label)
+			hov := btn.Hovered()
+			fg := ColorTextMuted
+			weight := 500
+			if act {
+				btn.Background(ColorAdjustSwitchThumb)
+				if !IsDarkTheme {
+					btn.Shadow(0, 1, 2.5, 0, myui.RGBA(0, 0, 0, 0.08))
 				}
-				btn.Children(func() {
-					myui.Text(c, tb.label).FontSize(11.5).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
-					if !act && tb.modified {
-						myui.Box(c).Size(4, 4).Radius(2).Background(ColorAccentCyan).Shrink(0)
-					}
-				})
-				if btn.Clicked() {
-					a.adjustUI.panelTab = tb.id
-					a.adjustUI.curveDragKnot = -1
-				}
+				fg = ColorTextPrimary
+				weight = 600
+			} else if hov {
+				btn.Background(ColorChromeHoverBg)
+				fg = ColorTextSecondary
 			}
-		})
+			btn.Children(func() {
+				myui.Text(c, opt.label).FontSize(10.5).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
+				if !act && opt.modified {
+					myui.Box(c).Size(4, 4).Radius(2).Background(ColorAccentCyan).Shrink(0)
+				}
+			})
+			if btn.Clicked() && onChange != nil {
+				onChange(opt.id)
+			}
+		}
+	})
 }
 
 func (a *AppUI) buildToneCurveEditor(c *myui.Context, hist cache.Histogram, drawerW float32) {
 	tr := a.tr()
 
+	masterStroke := myui.RGB(241, 245, 249)
+	masterDot := myui.RGB(226, 232, 240)
+	rStroke, gStroke, bStroke := myui.RGB(248, 113, 113), myui.RGB(52, 211, 153), myui.RGB(96, 165, 250)
+	if !IsDarkTheme {
+		masterStroke = ColorTextPrimary
+		masterDot = ColorTextSecondary
+		rStroke, gStroke, bStroke = myui.RGB(220, 38, 38), myui.RGB(5, 150, 105), myui.RGB(37, 99, 235)
+	}
 	chanDefs := []struct {
 		id     uint8
 		key    string
@@ -115,10 +299,10 @@ func (a *AppUI) buildToneCurveEditor(c *myui.Context, hist cache.Histogram, draw
 		dot    myui.Color
 		mod    bool
 	}{
-		{0, "rgb", "RGB", myui.RGB(241, 245, 249), myui.RGB(226, 232, 240), !a.Recipe.CurveMaster.IsIdentity()},
-		{1, "r", "R", myui.RGB(248, 113, 113), myui.RGB(239, 68, 68), !a.Recipe.CurveR.IsIdentity()},
-		{2, "g", "G", myui.RGB(52, 211, 153), myui.RGB(16, 185, 129), !a.Recipe.CurveG.IsIdentity()},
-		{3, "b", "B", myui.RGB(96, 165, 250), myui.RGB(59, 130, 246), !a.Recipe.CurveB.IsIdentity()},
+		{0, "rgb", "RGB", masterStroke, masterDot, !a.Recipe.CurveMaster.IsIdentity()},
+		{1, "r", "R", rStroke, myui.RGB(239, 68, 68), !a.Recipe.CurveR.IsIdentity()},
+		{2, "g", "G", gStroke, myui.RGB(16, 185, 129), !a.Recipe.CurveG.IsIdentity()},
+		{3, "b", "B", bStroke, myui.RGB(59, 130, 246), !a.Recipe.CurveB.IsIdentity()},
 	}
 
 	curChan := a.activeCurveChannelPtr()
@@ -175,8 +359,8 @@ func (a *AppUI) buildToneCurveEditor(c *myui.Context, hist cache.Histogram, draw
 		}
 	})
 
-	// Interactive 204px Darkroom Spline Plot with live histogram silhouette
-	const plotH = float32(204)
+	// Interactive 172px Darkroom Spline Plot with live histogram silhouette inside the Light card
+	const plotH = float32(172)
 	const pad = float32(10)
 
 	plot := myui.Box(c.Key("qe-curve-plot")).
@@ -184,9 +368,9 @@ func (a *AppUI) buildToneCurveEditor(c *myui.Context, hist cache.Histogram, draw
 		Cursor(myui.CursorCrosshair).
 		Tooltip(tr.CurveHint).
 		Label("Tone Curve Plot")
-	plot.Radius(RadiusControl).Background(myui.RGBA(0, 0, 0, 0.24)).Border(1, myui.RGBA(255, 255, 255, 0.05))
+	plot.Radius(RadiusControl).Background(ColorPlotBg).Border(1, ColorPlotBorder)
 
-	plotW := drawerW - 1 - 2*drawerSidePadding(drawerW) // Draw records the actual plot width.
+	plotW := drawerW - 1 - 2*drawerSidePadding(drawerW) - 20 // Draw records the actual plot width.
 	if a.lastCurvePlotW > 40 {
 		plotW = a.lastCurvePlotW
 	}
@@ -277,17 +461,17 @@ func (a *AppUI) buildToneCurveEditor(c *myui.Context, hist cache.Histogram, draw
 		// 1. Subtle live histogram backdrop matching the selected curve channel
 		if hist.Valid {
 			var bins *[cache.HistBins]float32
-			histCol := myui.RGBA(226, 232, 240, 0.12)
+			histCol := ColorTextSecondary.Alpha(0.14)
 			switch chanIdx {
 			case 1:
 				bins = &hist.R
-				histCol = myui.RGBA(248, 113, 113, 0.14)
+				histCol = myui.RGBA(239, 68, 68, 0.16)
 			case 2:
 				bins = &hist.G
-				histCol = myui.RGBA(52, 211, 153, 0.14)
+				histCol = myui.RGBA(16, 185, 129, 0.16)
 			case 3:
 				bins = &hist.B
-				histCol = myui.RGBA(96, 165, 250, 0.14)
+				histCol = myui.RGBA(59, 130, 246, 0.16)
 			default:
 				bins = &hist.Luma
 			}
@@ -304,13 +488,13 @@ func (a *AppUI) buildToneCurveEditor(c *myui.Context, hist cache.Histogram, draw
 		}
 
 		// 2. Crisp 4x4 tonal grid + linear reference diagonal
-		gridCol := myui.RGBA(255, 255, 255, 0.07)
+		gridCol := ColorPlotGrid
 		for _, f := range []float32{0.25, 0.50, 0.75} {
 			p.Line(x0+iw*f, y0, x0+iw*f, yBot, 1, gridCol)
 			p.Line(x0, y0+ih*f, x0+iw, y0+ih*f, 1, gridCol)
 		}
-		p.Stroke(myui.Rect{X: x0, Y: y0, W: iw, H: ih}, myui.RGBA(255, 255, 255, 0.10), 2, 1)
-		drawCrispLine(p, x0, yBot, x0+iw, y0, 1.1, myui.RGBA(255, 255, 255, 0.22))
+		p.Stroke(myui.Rect{X: x0, Y: y0, W: iw, H: ih}, ColorPlotBorder, 2, 1)
+		drawCrispLine(p, x0, yBot, x0+iw, y0, 1.1, ColorPlotAxis)
 
 		// 3. Faint ghost curves of inactive non-identity channels so multi-channel grading stays visible
 		drawSpline := func(cc editor.CurveChannel, col myui.Color, width float32) {
@@ -332,16 +516,16 @@ func (a *AppUI) buildToneCurveEditor(c *myui.Context, hist cache.Histogram, draw
 		}
 
 		if chanIdx != 0 && !masterCC.IsIdentity() {
-			drawSpline(masterCC, myui.RGBA(241, 245, 249, 0.28), 1.2)
+			drawSpline(masterCC, masterStroke.Alpha(0.28), 1.2)
 		}
 		if chanIdx != 1 && !rCC.IsIdentity() {
-			drawSpline(rCC, myui.RGBA(248, 113, 113, 0.30), 1.2)
+			drawSpline(rCC, rStroke.Alpha(0.30), 1.2)
 		}
 		if chanIdx != 2 && !gCC.IsIdentity() {
-			drawSpline(gCC, myui.RGBA(52, 211, 153, 0.30), 1.2)
+			drawSpline(gCC, gStroke.Alpha(0.30), 1.2)
 		}
 		if chanIdx != 3 && !bCC.IsIdentity() {
-			drawSpline(bCC, myui.RGBA(96, 165, 250, 0.30), 1.2)
+			drawSpline(bCC, bStroke.Alpha(0.30), 1.2)
 		}
 
 		// 4. Active channel spline + luminous control knots
@@ -356,7 +540,7 @@ func (a *AppUI) buildToneCurveEditor(c *myui.Context, hist cache.Histogram, draw
 				kr = 5.8
 				p.Fill(myui.Rect{X: kx - 9, Y: ky - 9, W: 18, H: 18}, ColorAccentSoft, 9)
 			}
-			p.Fill(myui.Rect{X: kx - kr, Y: ky - kr, W: kr * 2, H: kr * 2}, myui.Hex("#141720"), kr)
+			p.Fill(myui.Rect{X: kx - kr, Y: ky - kr, W: kr * 2, H: kr * 2}, ColorFloatingCardBg, kr)
 			p.Stroke(myui.Rect{X: kx - kr, Y: ky - kr, W: kr * 2, H: kr * 2}, curDef.stroke, kr, 1.8)
 		}
 	})
@@ -382,7 +566,7 @@ func (a *AppUI) buildHSLMixerEditor(c *myui.Context) {
 	a.adjustUI.hslBand = sel
 
 	// Clean Lightroom / Apple Photos row of 6 circular color swatches with concentric ring selection (zero square boxes)
-	myui.Row(c.Key("qe-hsl-swatches")).FillWidth().Justify(myui.SpaceBetween).AlignItems(myui.Center).Padding(4, 6).Children(func() {
+	myui.Row(c.Key("qe-hsl-swatches")).FillWidth().Justify(myui.SpaceBetween).AlignItems(myui.Center).Padding(2, 2).Children(func() {
 		for _, b := range bands {
 			b := b
 			act := sel == b.idx
@@ -398,12 +582,12 @@ func (a *AppUI) buildHSLMixerEditor(c *myui.Context) {
 				if act {
 					ring.Border(1.75, ColorTextPrimary)
 				} else if hov {
-					ring.Border(1.25, myui.RGBA(255, 255, 255, 0.34))
+					ring.Border(1.25, ColorSwatchHoverRing)
 				}
 				ring.Children(func() {
 					dot := myui.Box(c).Size(15, 15).Radius(7.5).Background(b.col)
 					if !act {
-						dot.Border(1, myui.RGBA(255, 255, 255, 0.14))
+						dot.Border(1, ColorSwatchRim)
 					}
 				})
 				if mod {

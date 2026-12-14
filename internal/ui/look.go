@@ -120,18 +120,32 @@ func formatPlatformShortcutText(s string) string {
 	return s
 }
 
-func ensureDarkroomAccentContrast(base myui.Color) myui.Color {
+func ensureAccentContrast(base myui.Color, dark bool) myui.Color {
 	luma := 0.2126*float32(base.R) + 0.7152*float32(base.G) + 0.0722*float32(base.B)
-	if luma < 112 {
-		t := clamp32F((112-luma)/145.0, 0.16, 0.56)
-		base = base.Mix(myui.RGB(255, 255, 255), t)
+	if dark {
+		if luma < 112 {
+			t := clamp32F((112-luma)/145.0, 0.16, 0.56)
+			base = base.Mix(myui.RGB(255, 255, 255), t)
+		}
+		return base
+	}
+	// Light theme: ensure accents have crisp WCAG contrast on white (#FFFFFF) & soft gray (#F3F3F5).
+	if luma > 124 {
+		t := clamp32F((luma-110)/145.0, 0.22, 0.54)
+		base = base.Mix(myui.RGB(0, 12, 24), t)
 	}
 	return base
 }
 
-// syncActiveAccent resolves the active accent color from Settings (Follow System vs Custom)
-// and synchronizes UI tokens + theme colors every frame without allocation overhead.
+// syncActiveAccent resolves the active theme polarity (Dark/Light) and accent color from Settings
+// (Follow System vs Custom), synchronizing all semantic UI tokens + MyGo ui.Theme every frame.
 func (a *AppUI) syncActiveAccent(c *myui.Context) {
+	dark := true
+	if a.State != nil {
+		dark = a.State.EffectiveDark()
+	}
+	applyThemePalette(dark)
+
 	base := myui.Hex(app.DefaultAccentHex)
 	if a.State != nil && a.State.Settings.AccentMode == app.AccentCustom {
 		if r, g, b, _, ok := app.NormalizeHexColor(a.State.Settings.AccentColor); ok {
@@ -142,24 +156,39 @@ func (a *AppUI) syncActiveAccent(c *myui.Context) {
 			base = myui.RGB(sys.R, sys.G, sys.B)
 		}
 	}
-	base = ensureDarkroomAccentContrast(base)
+	base = ensureAccentContrast(base, dark)
 
-	bright := base.Mix(myui.RGB(255, 255, 255), 0.28)
-	// Authentic Windows 11 Dark Mode Fluent 2 primary accent CTA (AccentFillColorDefault):
-	// luminous light accent fill (like #60CDFF in Windows 11 Photos Save button) paired with
-	// automatic WCAG-contrasting dark text (#0A0D10) on bright accents or white on dark accents.
-	luma := (0.2126*float32(base.R) + 0.7152*float32(base.G) + 0.0722*float32(base.B)) / 255.0
-	btnBg := base
-	if luma >= 0.44 && luma < 0.72 {
-		// Lift mid-bright accents slightly toward Win11 Photos' crisp light sky tone
-		btnBg = base.Mix(myui.RGB(255, 255, 255), 0.14)
-	}
-	btnLuma := (0.2126*float32(btnBg.R) + 0.7152*float32(btnBg.G) + 0.0722*float32(btnBg.B)) / 255.0
-	btnHover := btnBg.Mix(myui.RGB(255, 255, 255), 0.14)
-	btnPressed := btnBg.Mix(myui.RGB(0, 0, 0), 0.12)
-	accentFg := myui.Hex("#FFFFFF")
-	if btnLuma >= 0.44 {
-		accentFg = myui.Hex("#0A0D10")
+	var bright, btnBg, btnHover, btnPressed, accentFg myui.Color
+	if dark {
+		bright = base.Mix(myui.RGB(255, 255, 255), 0.28)
+		luma := (0.2126*float32(base.R) + 0.7152*float32(base.G) + 0.0722*float32(base.B)) / 255.0
+		btnBg = base
+		if luma >= 0.44 && luma < 0.72 {
+			btnBg = base.Mix(myui.RGB(255, 255, 255), 0.14)
+		}
+		btnLuma := (0.2126*float32(btnBg.R) + 0.7152*float32(btnBg.G) + 0.0722*float32(btnBg.B)) / 255.0
+		btnHover = btnBg.Mix(myui.RGB(255, 255, 255), 0.14)
+		btnPressed = btnBg.Mix(myui.RGB(0, 0, 0), 0.12)
+		accentFg = myui.Hex("#FFFFFF")
+		if btnLuma >= 0.44 {
+			accentFg = myui.Hex("#0A0D10")
+		}
+		ColorAccentSoft = base.Alpha(0.12)
+		ColorAccentBorder = base.Alpha(0.78)
+		ColorAccentBorderStrong = bright.Alpha(0.92)
+		ColorAccentSolidBg = base.Mix(myui.RGB(28, 28, 28), 0.72)
+		ColorAccentSolidHover = base.Mix(myui.RGB(28, 28, 28), 0.58)
+	} else {
+		bright = base.Mix(myui.RGB(0, 0, 0), 0.12)
+		btnBg = base
+		btnHover = btnBg.Mix(myui.RGB(0, 0, 0), 0.10)
+		btnPressed = btnBg.Mix(myui.RGB(0, 0, 0), 0.20)
+		accentFg = myui.Hex("#FFFFFF")
+		ColorAccentSoft = base.Alpha(0.11)
+		ColorAccentBorder = base.Alpha(0.84)
+		ColorAccentBorderStrong = bright.Alpha(0.95)
+		ColorAccentSolidBg = base.Mix(myui.RGB(255, 255, 255), 0.84)
+		ColorAccentSolidHover = base.Mix(myui.RGB(255, 255, 255), 0.76)
 	}
 
 	ColorAccentCyan = base
@@ -168,28 +197,10 @@ func (a *AppUI) syncActiveAccent(c *myui.Context) {
 	ColorAccentBtnHover = btnHover
 	ColorAccentBtnPressed = btnPressed
 	ColorAccentText = accentFg
-	ColorAccentSoft = base.Alpha(0.12)
 	ColorAccentHover = btnHover
 	ColorAccentPressed = btnPressed
-	ColorAccentBorder = base.Alpha(0.78)
-	ColorAccentBorderStrong = bright.Alpha(0.92)
-	ColorAccentSolidBg = base.Mix(myui.RGB(28, 28, 28), 0.72)
-	ColorAccentSolidHover = base.Mix(myui.RGB(28, 28, 28), 0.58)
 
-	prof := CurrentLookProfile()
-	FontUI = prof.FontUI
-	FontMono = prof.FontMono
-
-	if a.theme != nil {
-		a.theme.Accent = base
-		a.theme.AccentHover = btnHover
-		a.theme.AccentPressed = btnPressed
-		a.theme.AccentText = accentFg
-		a.theme.InactiveAccent = base
-		a.theme.Selection = base.Alpha(0.32)
-		a.theme.Focus = bright.Alpha(0.55)
-		a.theme.Font = prof.FontUI
-	}
+	syncMyGoTheme(a.theme, dark)
 }
 
 // MaterialTelemetry tracks per-frame desktop surface usage so tests can assert

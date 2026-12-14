@@ -68,7 +68,7 @@ func (h *headlessHost) ShowInFolder(string)                           {}
 func (h *headlessHost) TrashFile(string) error                        { return nil }
 func (h *headlessHost) ToggleFullScreen()                             {}
 func (h *headlessHost) IsFullScreen() bool                            { return false }
-func (h *headlessHost) SetWindowBackdrop(app.WindowBackdrop)          {}
+func (h *headlessHost) SetWindowTheme(app.ThemeMode, bool)              {}
 func (h *headlessHost) IsFileAssociated() bool                        { return false }
 func (h *headlessHost) RegisterFileAssociations() error               { return nil }
 func (h *headlessHost) UnregisterFileAssociations() error             { return nil }
@@ -400,7 +400,7 @@ func renderPass(wd, outDir, langCode string, scenes []shotScene) error {
 	state.SettingsPath = ""
 	state.Settings = app.DefaultSettings()
 	state.Settings.Language = langCode
-	state.Settings.BgStyle = app.BgAmbient
+	state.Settings.ThemeMode = app.ThemeDark
 	state.Settings.GlassPreset = app.GlassClear
 	state.Settings.GlassTint = 24
 	state.Settings.ReduceTransparency = false

@@ -45,27 +45,19 @@ const (
 	EditTabAnnotate                // Vector, Step, Text, Mosaic & Eraser Annotations
 )
 
-// WindowBackdrop selects the OS-level translucent/tinted window material.
-type WindowBackdrop uint8
+// ThemeMode selects the application appearance (Follow System, Dark, or Light).
+type ThemeMode uint8
 
 const (
-	BackdropNone WindowBackdrop = iota
-	BackdropMica
+	ThemeSystem ThemeMode = iota // 0: Follow OS light/dark appearance (default)
+	ThemeDark                    // 1: Neutral Deep Charcoal Dark
+	ThemeLight                   // 2: Neutral Soft Daylight Light
 )
 
-// BgStyle selects the canvas presentation style behind images.
-type BgStyle uint8
-
-const (
-	BgMica     BgStyle = iota // 0: Native System Mica / Desktop Tinting (default; seamlessly migrates legacy 0=Acrylic)
-	BgDarkroom                // 1: Neutral Apple Studio Matte
-	BgAmbient                 // 2: Oklab Atmospheric Ambient Glow
-)
-
-var bgCycleOrder = [...]BgStyle{
-	BgMica,
-	BgAmbient,
-	BgDarkroom,
+var themeCycleOrder = [...]ThemeMode{
+	ThemeSystem,
+	ThemeDark,
+	ThemeLight,
 }
 
 // WindowHost abstracts OS window and system dialog operations so the entire
@@ -87,7 +79,7 @@ type WindowHost interface {
 	TrashFile(path string) error
 	ToggleFullScreen()
 	IsFullScreen() bool
-	SetWindowBackdrop(mode WindowBackdrop)
+	SetWindowTheme(mode ThemeMode, dark bool)
 	IsFileAssociated() bool
 	RegisterFileAssociations() error
 	UnregisterFileAssociations() error
@@ -113,6 +105,17 @@ type ShellCapabilities interface {
 	SupportsDefaultApps() bool
 }
 
+// UpdateHost is an optional WindowHost extension bridging MyGo's native signed updater
+// (github.com/egoist/mygo/plugins/updater/native) and process relaunch into Settings -> About.
+type UpdateHost interface {
+	NativeUpdaterEnabled() bool
+	NativeAvailableVersion() string
+	NativeLastCheck() time.Time
+	TriggerNativeUpdateCheck()
+	SyncUpdaterPreferences(autoCheck, includePrereleases bool)
+	RelaunchApp()
+}
+
 // State holds the complete application state of an aicsiy window.
 type State struct {
 	Host     WindowHost
@@ -128,7 +131,8 @@ type State struct {
 	SidebarOpen        bool
 	preEditSidebarOpen bool // Remembers Inspect mode sidebar state so ExitQuickEdit restores it faithfully
 	Pinned             bool
-	BgStyle            BgStyle
+	ThemeMode          ThemeMode
+	SystemDark         bool // Tracks live OS dark/light preference (defaults to true in headless hosts)
 	PaletteOpen        bool
 	SettingsOpen       bool
 	GalleryOpen        bool
@@ -194,7 +198,8 @@ func NewState(host WindowHost) *State {
 		Mode:       ModeInspect,
 		EditTab:    EditTabAdjust,
 		CropActive: false,
-		BgStyle:    defCfg.BgStyle,
+		ThemeMode:  defCfg.ThemeMode,
+		SystemDark: true,
 		Settings:   defCfg,
 		navDir:     1,
 	}
@@ -227,7 +232,7 @@ func (s *State) LoadUserSettings(path string, osTags []string) {
 // ApplySettings synchronizes runtime State fields from s.Settings.
 func (s *State) ApplySettings() {
 	s.Settings.Sanitize()
-	s.BgStyle = s.Settings.BgStyle
+	s.ThemeMode = s.Settings.ThemeMode
 	s.Pinned = s.Settings.AlwaysOnTop
 	s.Viewport.Pixelated = s.Settings.Pixelated
 	s.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
@@ -236,7 +241,7 @@ func (s *State) ApplySettings() {
 	archive.SetSpillQuotaMB(s.Settings.ArchiveSpillQuotaMB)
 	s.Playlist.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
 	if s.Host != nil {
-		s.Host.SetWindowBackdrop(s.WindowBackdrop())
+		s.Host.SetWindowTheme(s.ThemeMode, s.EffectiveDark())
 		s.Host.SetAlwaysOnTop(s.Pinned)
 	}
 	prevLang := s.Lang
@@ -565,36 +570,51 @@ func (s *State) PersistSettings() {
 	}
 }
 
-// WindowBackdrop returns the OS window material matching the active BgStyle.
-func (s *State) WindowBackdrop() WindowBackdrop {
-	if s.BgStyle == BgMica {
-		return BackdropMica
+// EffectiveDark reports whether the active UI appearance is dark (resolving ThemeSystem via SystemDark).
+func (s *State) EffectiveDark() bool {
+	switch s.ThemeMode {
+	case ThemeDark:
+		return true
+	case ThemeLight:
+		return false
+	default:
+		return s.SystemDark
 	}
-	return BackdropNone
 }
 
-// SetBgStyle sets the canvas presentation style, updates platform backdrop vibrancy live, and persists.
-func (s *State) SetBgStyle(bg BgStyle) {
-	if bg > BgAmbient {
-		bg = BgMica
+// SetSystemDark updates the live OS dark/light preference and syncs the host window if ThemeSystem is active.
+func (s *State) SetSystemDark(dark bool) {
+	if s.SystemDark == dark {
+		return
 	}
-	s.BgStyle = bg
-	s.Settings.BgStyle = bg
+	s.SystemDark = dark
+	if s.ThemeMode == ThemeSystem && s.Host != nil {
+		s.Host.SetWindowTheme(s.ThemeMode, s.EffectiveDark())
+	}
+}
+
+// SetThemeMode updates the application theme mode, syncs native OS window framing live, and persists.
+func (s *State) SetThemeMode(mode ThemeMode) {
+	if mode > ThemeLight {
+		mode = ThemeSystem
+	}
+	s.ThemeMode = mode
+	s.Settings.ThemeMode = mode
 	if s.Host != nil {
-		s.Host.SetWindowBackdrop(s.WindowBackdrop())
+		s.Host.SetWindowTheme(mode, s.EffectiveDark())
 	}
 	s.PersistSettings()
 }
 
-// CycleBgStyle cycles through all 3 canvas presentation forms and persists.
-func (s *State) CycleBgStyle() {
-	for i, b := range bgCycleOrder {
-		if b == s.BgStyle {
-			s.SetBgStyle(bgCycleOrder[(i+1)%len(bgCycleOrder)])
+// CycleThemeMode cycles Follow System -> Dark -> Light and persists.
+func (s *State) CycleThemeMode() {
+	for i, m := range themeCycleOrder {
+		if m == s.ThemeMode {
+			s.SetThemeMode(themeCycleOrder[(i+1)%len(themeCycleOrder)])
 			return
 		}
 	}
-	s.SetBgStyle(BgMica)
+	s.SetThemeMode(ThemeSystem)
 }
 
 // ActiveInsets returns the Safe Stage Inset margins for the current mode.

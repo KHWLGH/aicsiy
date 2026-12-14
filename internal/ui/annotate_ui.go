@@ -487,7 +487,7 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 					fg = ColorTextPrimary
 				}
 				btn.Children(func() {
-					myui.Icon(c, item.ico).Size(15, 15).TextColor(fg)
+					myui.Icon(c, item.ico).Size(16, 16).TextColor(fg)
 				})
 				if btn.Clicked() {
 					a.commitPendingText()
@@ -610,13 +610,13 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context, drawerW float32) {
 										if sel {
 											ring.Border(1.75, ColorTextPrimary)
 										} else if ring.Hovered() {
-											ring.Border(1.25, myui.RGBA(255, 255, 255, 0.34))
+											ring.Border(1.25, ColorSwatchHoverRing)
 										}
 										ring.Children(func() {
 											dot := myui.Box(c).Size(innerDot, innerDot).Radius(innerDot / 2).
 												Background(myui.RGB(sw.R, sw.G, sw.B))
 											if !sel {
-												dot.Border(1, myui.RGBA(255, 255, 255, 0.14))
+												dot.Border(1, ColorSwatchRim)
 											}
 										})
 										if ring.Clicked() {
@@ -643,7 +643,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context, drawerW float32) {
 									if useCust {
 										custDot.Border(1.75, ColorTextPrimary)
 									} else if custDot.Hovered() {
-										custDot.Border(1.25, myui.RGBA(255, 255, 255, 0.34))
+										custDot.Border(1.25, ColorSwatchHoverRing)
 									}
 									custDot.Children(func() {
 										disc := myui.Box(c).Size(innerDot, innerDot).Radius(innerDot / 2)
@@ -664,7 +664,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context, drawerW float32) {
 														To:    myui.RGBA(168, 85, 247, 0.65),
 													}, rad)
 												})
-												p.Stroke(r, myui.RGBA(255, 255, 255, 0.14), rad, 1.0)
+												p.Stroke(r, ColorSwatchRim, rad, 1.0)
 											}
 										})
 									})
@@ -707,12 +707,12 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context, drawerW float32) {
 											if isAct {
 												sdot.Border(1.75, ColorTextPrimary)
 											} else if sdot.Hovered() {
-												sdot.Border(1.25, myui.RGBA(255, 255, 255, 0.34))
+												sdot.Border(1.25, ColorSwatchHoverRing)
 											}
 											sdot.Children(func() {
 												inner := myui.Box(c).Size(13, 13).Radius(6.5).Background(myui.RGB(cc.R, cc.G, cc.B))
 												if !isAct {
-													inner.Border(1, myui.RGBA(255, 255, 255, 0.14))
+													inner.Border(1, ColorSwatchRim)
 												}
 											})
 											if sdot.RightClicked() {
@@ -819,11 +819,11 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context, drawerW float32) {
 												To:    myui.RGB(0, 0, 0),
 											}, 7)
 										})
-										p.Stroke(r, myui.RGBA(255, 255, 255, 0.16), 7, 1)
+										p.Stroke(r, ColorSwatchRim, 7, 1)
 										kx := r.X + curS*r.W
 										ky := r.Y + (1.0-curV)*r.H
 										p.Fill(myui.Rect{X: kx - 6, Y: ky - 6, W: 12, H: 12}, myui.RGBA(0, 0, 0, 0.45), 6)
-										p.Stroke(myui.Rect{X: kx - 5.5, Y: ky - 5.5, W: 11, H: 11}, ColorTextPrimary, 5.5, 1.8)
+										p.Stroke(myui.Rect{X: kx - 5.5, Y: ky - 5.5, W: 11, H: 11}, myui.RGB(255, 255, 255), 5.5, 1.8)
 									})
 
 									// Horizontal 0..360 Hue Rainbow Bar
@@ -889,9 +889,9 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context, drawerW float32) {
 												}, 0)
 											}
 										})
-										p.Stroke(r, myui.RGBA(255, 255, 255, 0.16), 7, 1)
+										p.Stroke(r, ColorSwatchRim, 7, 1)
 										tx := clamp32F(r.X+curHFrac*r.W, r.X+5, r.X+r.W-5)
-										p.Fill(myui.Rect{X: tx - 4.5, Y: r.Y + 1.5, W: 9, H: r.H - 3}, ColorTextPrimary, 4.5)
+										p.Fill(myui.Rect{X: tx - 4.5, Y: r.Y + 1.5, W: 9, H: r.H - 3}, myui.RGB(255, 255, 255), 4.5)
 										p.Stroke(myui.Rect{X: tx - 4.5, Y: r.Y + 1.5, W: 9, H: r.H - 3}, myui.RGBA(0, 0, 0, 0.55), 4.5, 1)
 									})
 
@@ -902,7 +902,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context, drawerW float32) {
 										previewCol := a.annotateUI.currentColor()
 										myui.Box(c).Size(18, 18).Radius(9).Shrink(0).
 											Background(myui.RGB(previewCol.R, previewCol.G, previewCol.B)).
-											Border(1, myui.RGBA(255, 255, 255, 0.35))
+											Border(1, ColorSwatchHoverRing)
 										myui.Text(c, tr.HexColorLabel).FontSize(10.5).FontWeight(500).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 										inpBox := myui.Row(c).Grow(1).Height(26).Padding(0, 8).AlignItems(myui.Center)
 										StyleSegmentedTrack(inpBox, 7)
@@ -1182,10 +1182,10 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context, drawerW float32) {
 									previewWrap.Children(func() {
 										dot := myui.Box(c).Size(dotD, dotD).Radius(dotD * 0.5)
 										if isEraser {
-											dot.Background(myui.RGBA(255, 255, 255, 0.14)).Border(1.2, ColorTextPrimary)
+											dot.Background(ColorControlFillBg).Border(1.2, ColorTextPrimary)
 										} else {
 											sw := a.annotateUI.currentColor()
-											dot.Background(myui.RGB(sw.R, sw.G, sw.B)).Border(1, myui.RGBA(255, 255, 255, 0.16))
+											dot.Background(myui.RGB(sw.R, sw.G, sw.B)).Border(1, ColorSwatchRim)
 										}
 									})
 								}
@@ -1203,7 +1203,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context, drawerW float32) {
 								pad := float32(6)
 								tw := max(r.W-2*pad, 1)
 								tx := r.X + pad
-								p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: tw, H: 3.0}, myui.RGBA(255, 255, 255, 0.18), 1.5)
+								p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: tw, H: 3.0}, ColorSliderTrack, 1.5)
 								t := float32((szVal - minSz) / (maxSz - minSz))
 								kx := tx + t*tw
 								p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: kx - tx, H: 3.0}, ColorAccentCyan, 1.5)
@@ -1250,7 +1250,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context, drawerW float32) {
 								pad := float32(6)
 								tw := max(r.W-2*pad, 1)
 								tx := r.X + pad
-								p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: tw, H: 3.0}, myui.RGBA(255, 255, 255, 0.18), 1.5)
+								p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: tw, H: 3.0}, ColorSliderTrack, 1.5)
 								t := float32((opVal - 20) / 80.0)
 								kx := tx + t*tw
 								p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: kx - tx, H: 3.0}, ColorAccentCyan, 1.5)
@@ -1380,10 +1380,10 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context, drawerW float32) {
 													p.Fill(myui.Rect{X: r.X, Y: r.Y + hh, W: hw, H: hh}, myui.RGB(48, 56, 70), 0)
 													p.Fill(myui.Rect{X: r.X + hw, Y: r.Y + hh, W: hw, H: hh}, ColorAccentCyan, 0)
 												})
-												p.Stroke(r, myui.RGBA(255, 255, 255, 0.16), 2.5, 0.8)
+												p.Stroke(r, ColorSwatchRim, 2.5, 0.8)
 											})
 										} else {
-											myui.Box(c).Size(9, 9).Radius(4.5).Background(myui.RGB(it.Color.R, it.Color.G, it.Color.B)).Border(1, myui.RGBA(255, 255, 255, 0.16)).Shrink(0)
+											myui.Box(c).Size(9, 9).Radius(4.5).Background(myui.RGB(it.Color.R, it.Color.G, it.Color.B)).Border(1, ColorSwatchRim).Shrink(0)
 										}
 										myui.Box(c).Padding(1, 5).Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
 											myui.Text(c, kindBadge).FontSize(9.5).FontWeight(500).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
@@ -2057,7 +2057,7 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 				pad := float32(6)
 				tw := max(r.W-2*pad, 1)
 				tx := r.X + pad
-				p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: tw, H: 3.0}, myui.RGBA(255, 255, 255, 0.18), 1.5)
+				p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: tw, H: 3.0}, ColorSliderTrack, 1.5)
 				t := float32((szVal - 16) / 79.0)
 				kx := tx + t*tw
 				p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: kx - tx, H: 3.0}, ColorAccentCyan, 1.5)

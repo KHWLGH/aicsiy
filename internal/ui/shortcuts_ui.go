@@ -380,12 +380,12 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 		if hasCustom {
 			rstAll.Cursor(myui.CursorPointer)
 			if rstAll.Hovered() {
-				rstAll.Background(myui.RGBA(255, 255, 255, 0.14)).Border(1, myui.RGBA(255, 255, 255, 0.22))
+				rstAll.Background(ColorControlHoverBg).Border(1, ColorControlHoverBorder)
 			} else {
-				rstAll.Background(myui.RGBA(255, 255, 255, 0.08)).Border(1, myui.RGBA(255, 255, 255, 0.12))
+				rstAll.Background(ColorControlFillBg).Border(1, ColorControlBorder)
 			}
 		} else {
-			rstAll.Background(myui.RGBA(255, 255, 255, 0.035)).Opacity(0.45)
+			rstAll.Background(ColorSurfaceSubtle).Opacity(0.45)
 		}
 		rstAll.Children(func() {
 			myui.Icon(c, IconReset).Size(12, 12).TextColor(ColorTextSecondary).Shrink(0)
@@ -501,7 +501,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 					if recording {
 						row.Background(ColorAccentCyan.Alpha(0.10))
 					} else if rowHov {
-						row.Background(myui.RGBA(255, 255, 255, 0.035))
+						row.Background(ColorRowHoverBg)
 					}
 
 					row.Children(func() {
@@ -522,7 +522,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 								Label(tr.ScResetItemTip + ": " + title)
 							rstCol := ColorTextMuted
 							if rstBtn.Hovered() {
-								rstBtn.Background(myui.RGBA(255, 255, 255, 0.12))
+								rstBtn.Background(ColorControlHoverBg)
 								rstCol = ColorTextPrimary
 							}
 							rstBtn.Children(func() {
@@ -549,7 +549,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 								Tooltip(tr.ScDeleteItemTip).
 								Label(tr.ScDeleteItemTip + ": " + title)
 							delHov := delBtn.Hovered()
-							delCol := myui.RGBA(255, 255, 255, 0.36)
+							delCol := ColorTextDisabled
 							if delHov {
 								delBtn.Background(ColorDangerSoft)
 								delCol = ColorDangerText
@@ -619,15 +619,15 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 								})
 						case unbound:
 							if bindHov {
-								bindBtn.Background(myui.RGBA(255, 255, 255, 0.09)).Border(1, myui.RGBA(255, 255, 255, 0.20))
+								bindBtn.Background(ColorControlHoverBg).Border(1, ColorControlHoverBorder)
 							} else {
-								bindBtn.Background(myui.RGBA(0, 0, 0, 0.22)).Border(1, myui.RGBA(255, 255, 255, 0.08))
+								bindBtn.Background(ColorMatteTrackBg).Border(1, ColorMatteBorder)
 							}
 						default:
 							if bindHov {
-								bindBtn.Background(myui.RGBA(255, 255, 255, 0.15)).Border(1, myui.RGBA(255, 255, 255, 0.24))
+								bindBtn.Background(ColorControlHoverBg).Border(1, ColorControlHoverBorder)
 							} else {
-								bindBtn.Background(myui.RGBA(255, 255, 255, 0.085)).Border(1, myui.RGBA(255, 255, 255, 0.13))
+								bindBtn.Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder)
 							}
 						}
 						bindBtn.Children(func() {
@@ -635,7 +635,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 							case recording:
 								myui.Text(c, tr.ScPressNewKey).FontSize(11).FontWeight(600).TextColor(ColorAccentBright).SingleLine().MinWidth(0)
 							case unbound:
-								myui.Text(c, tr.ScUnbound).FontSize(11).FontWeight(500).TextColor(myui.RGBA(255, 255, 255, 0.42)).NoWrap().Shrink(0)
+								myui.Text(c, tr.ScUnbound).FontSize(11).FontWeight(500).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 							default:
 								myui.Text(c, disp).FontSize(11).FontWeight(600).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().MinWidth(0)
 							}

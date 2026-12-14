@@ -56,7 +56,7 @@ func TestFilmstripHIGConcentricityAndNeutralSelection(t *testing.T) {
 
 	st := app.NewState(&fakeHost{})
 	st.Lang = i18n.LangEN
-	st.SetBgStyle(app.BgDarkroom)
+	st.SetThemeMode(app.ThemeDark)
 	st.Settings.ShowFilmstrip = true
 	if !st.OpenPaths(paths) {
 		t.Fatal("OpenPaths failed")
@@ -149,7 +149,7 @@ func TestQuickEditCropConsolidatedDockCapsules(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			st := app.NewState(&fakeHost{})
 			st.Lang = tc.lang
-			st.SetBgStyle(app.BgDarkroom)
+			st.SetThemeMode(app.ThemeDark)
 			if err := st.OpenPath(imgPath); err != nil {
 				t.Fatal(err)
 			}
@@ -274,7 +274,7 @@ func TestQuickEditAdjustDockAndSaveCTAHierarchy(t *testing.T) {
 
 	st := app.NewState(&fakeHost{})
 	st.Lang = i18n.LangZH
-	st.SetBgStyle(app.BgDarkroom)
+	st.SetThemeMode(app.ThemeDark)
 	if !st.OpenPaths([]string{img1, img2}) {
 		t.Fatal("OpenPaths failed")
 	}
@@ -409,7 +409,7 @@ func TestCaptureDockHIGShots(t *testing.T) {
 
 	st := app.NewState(&fakeHost{})
 	st.Lang = i18n.LangZH
-	st.SetBgStyle(app.BgAmbient)
+	st.SetThemeMode(app.ThemeDark)
 	st.Settings.ShowFilmstrip = true
 	st.Settings.ShowMinimap = false
 	if !st.OpenPaths(paths) {
@@ -493,7 +493,7 @@ func TestAnimAndMultiPageHorizontalSideBySideHUD(t *testing.T) {
 
 	st := app.NewState(&fakeHost{})
 	st.Lang = i18n.LangEN
-	st.SetBgStyle(app.BgAmbient)
+	st.SetThemeMode(app.ThemeDark)
 	st.Settings.ShowFilmstrip = true
 	uiApp := NewAppUI(st)
 	t.Cleanup(func() {
@@ -503,6 +503,47 @@ func TestAnimAndMultiPageHorizontalSideBySideHUD(t *testing.T) {
 	if !st.OpenPaths([]string{staticPath, apngPath, icoPath}) {
 		t.Fatal("OpenPaths failed")
 	}
+	// 0. Capture locked center navigation & rotation X coordinates on static PNG first!
+	st.JumpTo(0) // static PNG
+	waitReady(t, st)
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.SetDark(true)
+	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	tr := uiApp.tr()
+
+	navPrevTip := uiApp.tipSC(tr.PrevImageTip, app.ShortcutPrevImage)
+	navNextTip := uiApp.tipSC(tr.NextImageTip, app.ShortcutNextImage)
+	rotCCWTip := uiApp.tipSC(tr.RotateCCWTip, app.ShortcutRotateCCW)
+	rotCWTip := uiApp.tipSC(tr.RotateCWTip, app.ShortcutRotateCW)
+	mustFind := func(label string) myui.Rect {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing %q", label)
+		}
+		return r
+	}
+	baseNavPrev := mustFind(navPrevTip)
+	baseNavNext := mustFind(navNextTip)
+	baseRotCCW := mustFind(rotCCWTip)
+	baseRotCW := mustFind(rotCWTip)
+	assertCenterLocked := func(phase string) {
+		t.Helper()
+		for name, pair := range map[string][2]myui.Rect{
+			"nav-prev":   {baseNavPrev, mustFind(navPrevTip)},
+			"nav-next":   {baseNavNext, mustFind(navNextTip)},
+			"rotate-ccw": {baseRotCCW, mustFind(rotCCWTip)},
+			"rotate-cw":  {baseRotCW, mustFind(rotCWTip)},
+		} {
+			if math.Abs(float64(pair[0].X-pair[1].X)) > 0.05 {
+				t.Fatalf("%s: %s shifted horizontally from X=%.2f to X=%.2f (must stay 100%% locked!)", phase, name, pair[0].X, pair[1].X)
+			}
+		}
+	}
+
+	// Switch to APNG and verify center nav cluster NEVER shifts!
 	st.JumpTo(1) // APNG
 	waitReady(t, st)
 	_, asset, _ := st.CurrentAsset()
@@ -511,15 +552,12 @@ func TestAnimAndMultiPageHorizontalSideBySideHUD(t *testing.T) {
 	}
 	player := asset.EnsurePlayer()
 	player.Play()
-
-	tt := myui.NewTester(uiApp.View, 1280, 800)
-	tt.SetDark(true)
 	tt.Frame()
 	tt.Advance(200 * time.Millisecond)
 	tt.Frame()
-	tr := uiApp.tr()
+	assertCenterLocked("apng-rest")
 
-	// 1. Compact state at rest: inline anim-play shares exact same horizontal Y centerline inside 40px docked bar.
+	// 1. Compact state at rest: inline anim-play sits in left zone, strictly left of nav-prev, sharing exact Y centerline.
 	filmBtn, okFilm := tt.Find(uiApp.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip))
 	playBtn, okPlay := tt.Find(tr.AnimPauseTip)
 	thumb2, okThumb := tt.Find("Thumb 2")
@@ -531,8 +569,8 @@ func TestAnimAndMultiPageHorizontalSideBySideHUD(t *testing.T) {
 	if math.Abs(float64(dockCY-playCY)) > 0.5 {
 		t.Fatalf("inline APNG controls must share exact Y centerline with bottom bar: dockCY=%.2f playCY=%.2f", dockCY, playCY)
 	}
-	if playBtn.X+playBtn.W >= filmBtn.X {
-		t.Fatalf("inline APNG controls in center cluster must not overlap right-aligned filmstrip toggle: play=%+v film=%+v", playBtn, filmBtn)
+	if playBtn.X+playBtn.W >= baseNavPrev.X {
+		t.Fatalf("inline APNG controls in left zone must stay strictly left of centered nav-prev: play=%+v navPrev=%+v", playBtn, baseNavPrev)
 	}
 	// Docked filmstrip band sits cleanly above the 40px bottom bar.
 	if thumb2.Y+thumb2.H >= playBtn.Y {
@@ -548,10 +586,11 @@ func TestAnimAndMultiPageHorizontalSideBySideHUD(t *testing.T) {
 		t.Fatal("compact APNG capsule must hide anim-scrubber at rest")
 	}
 
-	// 2. Hover anim capsule -> smoothly expands horizontally within 180ms to reveal [ ⇤ ⏸ ⇥  i/N  ━━━━●── ]
+	// 2. Hover anim controls -> expands strictly RIGHT inside left zone without moving anim-play OR centered nav buttons!
 	tt.Move(playBtn.X+playBtn.W*0.5, playBtn.Y+playBtn.H*0.5)
 	tt.Advance(220 * time.Millisecond)
 	tt.Frame()
+	assertCenterLocked("apng-expanded")
 
 	prevFrameR, okPrevF := tt.Find(tr.AnimPrevFrameTip)
 	playExpR, okPlayExp := tt.Find(tr.AnimPauseTip)
@@ -562,16 +601,19 @@ func TestAnimAndMultiPageHorizontalSideBySideHUD(t *testing.T) {
 		t.Fatalf("expanded APNG capsule missing controls: prev=%v play=%v next=%v scrub=%v",
 			okPrevF, okPlayExp, okNextF, okScrub)
 	}
+	if math.Abs(float64(playExpR.X-playBtn.X)) > 0.5 {
+		t.Fatalf("anim-play shifted on hover expansion: before=%.2f after=%.2f", playBtn.X, playExpR.X)
+	}
 	stage := myui.Rect{W: 1280, H: 800}
-	assertNarrowDistinct(t, stage, filmExpR, prevFrameR, playExpR, nextFrameR, scrubR)
+	assertNarrowDistinct(t, stage, playExpR, prevFrameR, nextFrameR, scrubR, baseNavPrev, filmExpR)
 	for name, r := range map[string]myui.Rect{"prev": prevFrameR, "play": playExpR, "next": nextFrameR, "scrub": scrubR} {
 		if math.Abs(float64((r.Y+r.H*0.5)-dockCY)) > 0.6 {
 			t.Fatalf("expanded APNG control %s off bottom dock centerline %.1f: %+v", name, dockCY, r)
 		}
 	}
-	if !(prevFrameR.X+prevFrameR.W <= playExpR.X+0.5 && playExpR.X+playExpR.W <= nextFrameR.X+0.5 && nextFrameR.X+nextFrameR.W < scrubR.X && scrubR.X+scrubR.W < filmExpR.X) {
-		t.Fatalf("expanded inline APNG controls out of horizontal order: prev=%+v play=%+v next=%+v scrub=%+v film=%+v",
-			prevFrameR, playExpR, nextFrameR, scrubR, filmExpR)
+	if !(playExpR.X+playExpR.W < prevFrameR.X && prevFrameR.X+prevFrameR.W <= nextFrameR.X+0.5 && nextFrameR.X+nextFrameR.W < scrubR.X && scrubR.X+scrubR.W < baseNavPrev.X) {
+		t.Fatalf("expanded left-zone APNG controls out of order or encroaching center nav: play=%+v prev=%+v next=%+v scrub=%+v navPrev=%+v",
+			playExpR, prevFrameR, nextFrameR, scrubR, baseNavPrev)
 	}
 
 	// 3. Narrow stage (< 640px): hover-expanded APNG keeps step buttons while omitting scrubber to prevent overflow
@@ -606,20 +648,21 @@ func TestAnimAndMultiPageHorizontalSideBySideHUD(t *testing.T) {
 		t.Fatal("anim capsule did not collapse after debounce + 180ms animation")
 	}
 
-	// 5. Multi-page ICO renders horizontal sibling [ ⇤ 1/N ⇥ ] on exact same Y centerline as bottom-nav-pill
+	// 5. Multi-page ICO renders in left zone on exact same Y centerline while keeping center nav 100% locked!
 	st.JumpTo(2) // multi-page ICO
 	waitReady(t, st)
 	tt.Advance(200 * time.Millisecond)
 	tt.Frame()
+	assertCenterLocked("multi-page-ico")
 	pagePrevR, okPP := tt.Find(tr.PagePrevTip)
 	pageNextR, okPNxt := tt.Find(tr.PageNextTip)
 	filmPageR, okFP := tt.Find(uiApp.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip))
 	if !okPP || !okPNxt || !okFP {
-		t.Fatalf("missing multi-page sibling controls: prev=%v next=%v film=%v", okPP, okPNxt, okFP)
+		t.Fatalf("missing multi-page left-zone controls: prev=%v next=%v film=%v", okPP, okPNxt, okFP)
 	}
-	if math.Abs(float64((pagePrevR.Y+pagePrevR.H*0.5)-(filmPageR.Y+filmPageR.H*0.5))) > 0.5 || pageNextR.X+pageNextR.W >= filmPageR.X {
-		t.Fatalf("inline multi-page controls must sit cleanly inside center cluster on same Y band: pagePrev=%+v pageNext=%+v film=%+v",
-			pagePrevR, pageNextR, filmPageR)
+	if math.Abs(float64((pagePrevR.Y+pagePrevR.H*0.5)-(filmPageR.Y+filmPageR.H*0.5))) > 0.5 || pageNextR.X+pageNextR.W >= baseNavPrev.X {
+		t.Fatalf("inline multi-page controls must sit cleanly inside left zone before nav-prev on same Y band: pagePrev=%+v pageNext=%+v navPrev=%+v",
+			pagePrevR, pageNextR, baseNavPrev)
 	}
 	if err := tt.Click(tr.PageNextTip); err != nil {
 		t.Fatalf("click page-next: %v", err)
@@ -661,7 +704,7 @@ func TestCaptureViewerDeclutterScreenshots(t *testing.T) {
 		st.Lang = i18n.LangZH
 		st.Settings.Language = "zh-Hans"
 		st.Settings.ShowFilmstrip = false
-		st.SetBgStyle(app.BgAmbient)
+		st.SetThemeMode(app.ThemeDark)
 		uiApp := NewAppUI(st)
 		t.Cleanup(func() {
 			st.Cache.Clear()
@@ -735,7 +778,7 @@ func TestCropSidebarHIGGroupedCardsAndCollapsibleResize(t *testing.T) {
 	st := app.NewState(&fakeHost{})
 	st.Lang = i18n.LangZH
 	st.Settings.Language = "zh-Hans"
-	st.SetBgStyle(app.BgDarkroom)
+	st.SetThemeMode(app.ThemeDark)
 	if err := st.OpenPath(imgPath); err != nil {
 		t.Fatalf("OpenPath failed: %v", err)
 	}
@@ -818,7 +861,7 @@ func TestCropSidebarHIGGroupedCardsAndCollapsibleResize(t *testing.T) {
 			sst := app.NewState(&fakeHost{})
 			sst.Lang = lang
 			sst.Settings.Language = langCode
-			sst.SetBgStyle(app.BgAmbient)
+			sst.SetThemeMode(app.ThemeDark)
 			if err := sst.OpenPath(photoPath); err != nil {
 				t.Fatalf("OpenPath failed for sample: %v", err)
 			}

@@ -49,7 +49,7 @@ func TestSeamlessSidebarAndGroupedInspectorLayout(t *testing.T) {
 	host := &fakeHost{}
 	st := app.NewState(host)
 	st.Lang = i18n.LangZH
-	st.SetBgStyle(app.BgAmbient)
+	st.SetThemeMode(app.ThemeDark)
 	uiApp := NewAppUI(st)
 	t.Cleanup(func() { st.Cache.Clear() })
 	if err := st.OpenPath(imgPath); err != nil {
@@ -77,21 +77,21 @@ func TestSeamlessSidebarAndGroupedInspectorLayout(t *testing.T) {
 	if histHdr.Y < topBarHeight || histHdr.Y > 74 {
 		t.Fatalf("expected histogram heading directly below %.0fpx unified top bar, got %+v", topBarHeight, histHdr)
 	}
-	if ctrlRightMargin := float32(winW) - (closeBtn.X + closeBtn.W); math.Abs(float64(ctrlRightMargin)) > 1.0 {
-		t.Fatalf("expected flush Windows 11 caption strip right margin 0.0, got %.2f", ctrlRightMargin)
+	if ctrlRightMargin := float32(winW) - (closeBtn.X + closeBtn.W); math.Abs(float64(ctrlRightMargin-topBarWinCtrlRightGap)) > 1.0 {
+		t.Fatalf("expected rounded inset caption strip right margin %.1f, got %.2f", topBarWinCtrlRightGap, ctrlRightMargin)
 	}
 
-	// 2. Floating inset right Info card stays calm & color-neutral (#272727, zero muddy ambient bleed)
-	//    while BgAmbient warm glow remains on the viewing stage outside the floating card.
+	// 2. Floating inset right Info card stays calm & color-neutral (#202023)
+	//    elevated slightly over the neutral #18181A viewing stage.
 	img := tt.Image()
 	sidebarLeft := int(winW - DrawerExpandedWidth)
 	stageEdgePx := pixelNRGBA(img, sidebarLeft-12, 400)
 	botRightPx := pixelNRGBA(img, winW-24, winH-24)
-	if int(stageEdgePx.R) <= int(stageEdgePx.B)+6 {
-		t.Fatalf("expected warm ambient stage outside sidebar, got %v", stageEdgePx)
+	if absInt(int(stageEdgePx.R)-int(stageEdgePx.B)) > 4 || absInt(int(stageEdgePx.R)-int(stageEdgePx.G)) > 4 {
+		t.Fatalf("expected neutral achromatic dark stage outside sidebar, got %v", stageEdgePx)
 	}
 	if absInt(int(botRightPx.R)-int(botRightPx.B)) > 8 || absInt(int(botRightPx.R)-int(botRightPx.G)) > 8 {
-		t.Fatalf("expected clean neutral floating right Info card without muddy color bleed: bot=%v", botRightPx)
+		t.Fatalf("expected clean neutral floating right Info card without color bleed: bot=%v", botRightPx)
 	}
 
 	// 3. Flush Quick Edit studio tabs sit immediately below the 44px unified top bar (zero dead spacer).
@@ -119,7 +119,7 @@ func TestWindowControlsSeamlessSidebarDissolve(t *testing.T) {
 	host := &fakeHost{}
 	st := app.NewState(host)
 	st.Lang = i18n.LangEN
-	st.SetBgStyle(app.BgDarkroom)
+	st.SetThemeMode(app.ThemeDark)
 	uiApp := NewAppUI(st)
 	t.Cleanup(func() { st.Cache.Clear() })
 	if err := st.OpenPath(imgPath); err != nil {
@@ -246,8 +246,8 @@ func TestTopBarCapsuleHarmonizationAndAlignment(t *testing.T) {
 		t.Fatal("missing win-btn-close")
 	}
 	assertCenterline("welcome win-btn-close", winClose)
-	if math.Abs(float64(float32(winW)-(winClose.X+winClose.W))) > 1.0 {
-		t.Fatalf("flush Windows 11 caption controls right margin expected 0.0, got %.2f", float32(winW)-(winClose.X+winClose.W))
+	if math.Abs(float64(float32(winW)-(winClose.X+winClose.W)-topBarWinCtrlRightGap)) > 1.0 {
+		t.Fatalf("rounded inset caption controls right margin expected %.1f, got %.2f", topBarWinCtrlRightGap, float32(winW)-(winClose.X+winClose.W))
 	}
 	settingsW, ok := tt.Find(uiApp.tipSC(tr.SettingsTip, app.ShortcutSettings))
 	if !ok {
@@ -465,12 +465,12 @@ func TestChromeHIGScreenshots(t *testing.T) {
 	}
 
 	const winW, winH = 1280, 800
-	newHarness := func(bg app.BgStyle, idx int) (*app.State, *AppUI, *myui.Tester) {
+	newHarness := func(mode app.ThemeMode, idx int) (*app.State, *AppUI, *myui.Tester) {
 		st := app.NewState(&fakeHost{})
 		st.Lang = i18n.LangZH
 		st.Settings.Language = "zh-Hans"
 		st.Settings.ShowFilmstrip = true
-		st.SetBgStyle(bg)
+		st.SetThemeMode(mode)
 		uiApp := NewAppUI(st)
 		t.Cleanup(func() { st.Cache.Clear() })
 		if !st.OpenPaths(paths) {
@@ -479,19 +479,19 @@ func TestChromeHIGScreenshots(t *testing.T) {
 		st.JumpTo(idx)
 		waitReady(t, st)
 		tt := myui.NewTester(uiApp.View, winW, winH)
-		tt.SetDark(true)
+		tt.SetDark(mode != app.ThemeLight)
 		tt.Frame()
 		tt.Advance(300 * time.Millisecond)
 		tt.Frame()
 		return st, uiApp, tt
 	}
 
-	// 1. Viewer (sidebar closed, Ambient Glow)
-	_, _, ttViewer := newHarness(app.BgAmbient, mountainIdx)
+	// 1. Viewer (sidebar closed, Dark)
+	_, _, ttViewer := newHarness(app.ThemeDark, mountainIdx)
 	saveTestPNG(t, dir, fmt.Sprintf("%s_viewer.png", phase), ttViewer)
 
-	// 2. Inspector open (Ambient Glow, Canon RAW with EXIF)
-	stInsp, uiInsp, ttInsp := newHarness(app.BgAmbient, canonIdx)
+	// 2. Inspector open (Dark, Canon RAW with EXIF)
+	stInsp, uiInsp, ttInsp := newHarness(app.ThemeDark, canonIdx)
 	stInsp.SidebarOpen = true
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -507,14 +507,14 @@ func TestChromeHIGScreenshots(t *testing.T) {
 	ttInsp.Frame()
 	saveTestPNG(t, dir, fmt.Sprintf("%s_inspector.png", phase), ttInsp)
 
-	// 3. Inspector open (Neutral Darkroom)
-	stInsp.SetBgStyle(app.BgDarkroom)
+	// 3. Inspector open (Light)
+	stInsp.SetThemeMode(app.ThemeLight)
 	ttInsp.Advance(300 * time.Millisecond)
 	ttInsp.Frame()
-	saveTestPNG(t, dir, fmt.Sprintf("%s_inspector_darkroom.png", phase), ttInsp)
+	saveTestPNG(t, dir, fmt.Sprintf("%s_inspector_light.png", phase), ttInsp)
 
-	// 4. Quick Edit open (Ambient Glow)
-	stQE, uiQE, ttQE := newHarness(app.BgAmbient, droneIdx)
+	// 4. Quick Edit open (Dark)
+	stQE, uiQE, ttQE := newHarness(app.ThemeDark, droneIdx)
 	stQE.SetEditTab(app.EditTabAdjust)
 	uiQE.Recipe.Contrast = 18
 	uiQE.Recipe.Highlights = -16
@@ -650,12 +650,12 @@ func TestViewerDeclutterTopBarAndBottomDock(t *testing.T) {
 		t.Fatalf("expected btn-rotate-ccw strictly left of btn-rotate-cw: ccw=%+v cw=%+v", ccwR, cwR)
 	}
 
-	// Narrow window (stageW < 520): btn-edit collapses cleanly to compact 30px icon-only flush tab.
+	// Narrow window (stageW < 520): btn-edit collapses cleanly to compact 32x30 rounded inset icon-only tab.
 	tt.SetSize(480, 640)
 	tt.Frame()
 	narrowEdit, okNarrowEdit := tt.Find(tr.Edit)
-	if !okNarrowEdit || math.Abs(float64(narrowEdit.W-30)) > 1.0 || narrowEdit.H < topBarHeight-2 {
-		t.Fatalf("expected btn-edit flush tab to collapse to compact 30x%.0f icon-only at stageW=480, ok=%v rect=%+v", topBarHeight-1, okNarrowEdit, narrowEdit)
+	if !okNarrowEdit || math.Abs(float64(narrowEdit.W-32)) > 1.0 || math.Abs(float64(narrowEdit.H-30)) > 1.0 {
+		t.Fatalf("expected btn-edit rounded inset tab to collapse to compact 32x30 icon-only at stageW=480, ok=%v rect=%+v", okNarrowEdit, narrowEdit)
 	}
 	tt.SetSize(1280, 800)
 	tt.Frame()
@@ -699,7 +699,7 @@ func TestIdleAutoFadeChromeAndGuardrails(t *testing.T) {
 
 	st := app.NewState(&fakeHost{})
 	st.Lang = i18n.LangEN
-	st.SetBgStyle(app.BgDarkroom)
+	st.SetThemeMode(app.ThemeDark)
 	if !st.Settings.AutoHideChrome {
 		t.Fatal("expected AutoHideChrome=true by default")
 	}

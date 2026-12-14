@@ -190,9 +190,9 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 			Angle: 90,
 			Stops: []myui.GradientStop{
 				{Color: myui.Transparent, At: 0.0},
-				{Color: myui.RGBA(255, 255, 255, 0.07), At: 0.25},
-				{Color: myui.RGBA(255, 255, 255, 0.14), At: 0.50},
-				{Color: myui.RGBA(255, 255, 255, 0.07), At: 0.75},
+				{Color: ColorTextPrimary.Alpha(0.08), At: 0.25},
+				{Color: ColorTextPrimary.Alpha(0.16), At: 0.50},
+				{Color: ColorTextPrimary.Alpha(0.08), At: 0.75},
 				{Color: myui.Transparent, At: 1.0},
 			},
 		}, 0)
@@ -233,20 +233,20 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 					if active {
 						col = ColorAccentBright.Alpha(0.95 * limbFade)
 					} else {
-						col = myui.RGBA(245, 245, 246, 0.92*limbFade)
+						col = ColorTextPrimary.Alpha(0.92 * limbFade)
 					}
 				case !inRange:
 					baseH = 4.0
 					tickW = 0.85
-					col = myui.RGBA(245, 245, 246, 0.10*limbFade)
+					col = ColorTextPrimary.Alpha(0.12 * limbFade)
 				case tick%5 == 0:
 					baseH = 10.5
 					tickW = 1.25
-					col = myui.RGBA(245, 245, 246, 0.84*limbFade)
+					col = ColorTextPrimary.Alpha(0.84 * limbFade)
 				default:
 					baseH = 6.0
 					tickW = 1.0
-					col = myui.RGBA(245, 245, 246, 0.34*limbFade)
+					col = ColorTextPrimary.Alpha(0.36 * limbFade)
 				}
 				th := baseH * heightScale
 				p.Fill(myui.Rect{X: tx - tickW*0.5, Y: drumTop + (drumH-th)*0.25, W: tickW, H: th}, col, tickW*0.5)
@@ -257,7 +257,7 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 					if tick > 0 {
 						lbl = "+" + lbl
 					}
-					lblAlpha := float32(math.Pow((cosT-0.42)/0.58, 0.9)) * 0.56
+					lblAlpha := float32(math.Pow((cosT-0.42)/0.58, 0.9)) * 0.62
 					if lblAlpha > 0.06 {
 						sp := myui.Span{
 							Text:     lbl,
@@ -265,7 +265,7 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 							Weight:   500,
 							Font:     FontMono,
 							Features: "tnum",
-							Color:    myui.RGBA(225, 225, 232, lblAlpha),
+							Color:    ColorTextSecondary.Alpha(lblAlpha),
 						}
 						lw, _ := p.MeasureText(0, sp)
 						p.RichText(tx-lw*0.5, drumTop+drumH+1.0, 0, sp)

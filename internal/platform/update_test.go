@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -41,9 +43,9 @@ func TestCheckLatestReleaseWinHTTPAndEdgeCases(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		case "/oversized":
 			w.Header().Set("Content-Type", "application/json")
-			// Write >300 KiB so the 256 KiB cap truncates the JSON before closing brace.
+			// Write >maxReleaseResponseBytes so the cap truncates the JSON before closing brace.
 			_, _ = w.Write([]byte(`{"tag_name":"v9.9.9","name":"`))
-			_, _ = w.Write(bytes.Repeat([]byte("a"), 300*1024))
+			_, _ = w.Write(bytes.Repeat([]byte("a"), maxReleaseResponseBytes+64*1024))
 			_, _ = w.Write([]byte(`"}`))
 		case "/hang":
 			select {
@@ -215,4 +217,94 @@ func TestCheckLatestReleaseWinHTTPAndEdgeCases(t *testing.T) {
 			t.Fatal("expected TLS certificate verification error for self-signed server")
 		}
 	})
+}
+
+func TestReleasesListPrereleaseAssetSelectionAndDownload(t *testing.T) {
+	payload := `[
+		{"tag_name":"v2.0.0-draft","draft":true,"prerelease":true,"html_url":"https://github.com/KHWLGH/aicsiy/releases/tag/v2.0.0-draft"},
+		{"tag_name":"v1.1.0","draft":false,"prerelease":false,"published_at":"2026-12-01T10:00:00Z","body":"Stable release","html_url":"https://github.com/KHWLGH/aicsiy/releases/tag/v1.1.0"},
+		{"tag_name":"v1.2.0-beta.2","draft":false,"prerelease":true,"name":"aicsiy 1.2.0 Beta 2","published_at":"2026-12-10T10:00:00Z","body":"- Crisp icons\n- Better updater","html_url":"https://github.com/KHWLGH/aicsiy/releases/tag/v1.2.0-beta.2","assets":[
+			{"name":"aicsiy.exe.sha256","size":64,"browser_download_url":"https://github.com/KHWLGH/aicsiy/releases/download/v1.2.0-beta.2/aicsiy.exe.sha256"},
+			{"name":"aicsiy-windows-arm64.exe","size":16000000,"browser_download_url":"https://github.com/KHWLGH/aicsiy/releases/download/v1.2.0-beta.2/aicsiy-windows-arm64.exe"},
+			{"name":"aicsiy.exe","size":17000000,"browser_download_url":"https://github.com/KHWLGH/aicsiy/releases/download/v1.2.0-beta.2/aicsiy.exe"}
+		]}
+	]`
+
+	info, err := parseReleasesListJSON([]byte(payload), "1.0.0")
+	if err != nil {
+		t.Fatalf("parseReleasesListJSON failed: %v", err)
+	}
+	if !info.HasUpdate || info.LatestTag != "v1.2.0-beta.2" || !info.Prerelease || info.PublishedAt != "2026-12-10" {
+		t.Fatalf("unexpected prerelease UpdateInfo: %+v", info)
+	}
+	if !strings.Contains(info.ReleaseNotes, "Crisp icons") {
+		t.Fatalf("expected release notes parsed, got %q", info.ReleaseNotes)
+	}
+
+	// Explicit asset selection matrix
+	var rels []githubReleasePayload
+	if _, err := parseReleasesListJSON([]byte(payload), "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	_ = rels
+	assets := []githubReleaseAsset{
+		{Name: "update-windows-amd64.json", Size: 500, BrowserDownloadURL: "https://example.com/u.json"},
+		{Name: "aicsiy-setup-amd64.exe", Size: 18000000, BrowserDownloadURL: "https://example.com/setup.exe"},
+		{Name: "aicsiy.exe", Size: 17000000, BrowserDownloadURL: "https://example.com/aicsiy.exe"},
+		{Name: "aicsiy-windows-arm64.exe", Size: 16000000, BrowserDownloadURL: "https://example.com/arm64.exe"},
+	}
+	name, url, size, portable := selectReleaseAsset(assets, "windows", "amd64")
+	if name != "aicsiy.exe" || url != "https://example.com/aicsiy.exe" || size != 17000000 || !portable {
+		t.Fatalf("amd64 selection mismatch: name=%q url=%q size=%d portable=%v", name, url, size, portable)
+	}
+	nameArm, _, _, portableArm := selectReleaseAsset(assets, "windows", "arm64")
+	if nameArm != "aicsiy-windows-arm64.exe" || !portableArm {
+		t.Fatalf("arm64 selection mismatch: name=%q portable=%v", nameArm, portableArm)
+	}
+
+	// Streaming download with progress + redirect + safe executable replacement
+	fakePE := append([]byte("MZ"), bytes.Repeat([]byte{0x90}, 2048)...)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/dl" {
+			http.Redirect(w, r, "/file", http.StatusFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(fakePE)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "downloaded.exe")
+	var lastDown, lastTotal int64
+	if err := httpDownloadFile(context.Background(), srv.URL+"/dl", "aicsiy/1.0.0", dst, int64(len(fakePE)), 1024*1024, func(d, tot int64) {
+		lastDown, lastTotal = d, tot
+	}); err != nil {
+		t.Fatalf("httpDownloadFile failed: %v", err)
+	}
+	if lastDown != int64(len(fakePE)) || lastTotal != int64(len(fakePE)) {
+		t.Fatalf("expected final progress %d/%d, got %d/%d", len(fakePE), len(fakePE), lastDown, lastTotal)
+	}
+
+	curExe := filepath.Join(dir, "aicsiy.exe")
+	if err := os.WriteFile(curExe, append([]byte("MZ"), bytes.Repeat([]byte{0x11}, 2048)...), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceExecutableAt(curExe, dst, true); err != nil {
+		t.Fatalf("replaceExecutableAt failed: %v", err)
+	}
+	gotBytes, err := os.ReadFile(curExe)
+	if err != nil || !bytes.Equal(gotBytes, fakePE) {
+		t.Fatalf("expected replaced executable to match downloaded PE (err=%v len=%d)", err, len(gotBytes))
+	}
+	if _, err := os.Stat(curExe + ".old"); err != nil {
+		t.Fatalf("expected .old backup executable alongside replaced binary: %v", err)
+	}
+
+	// Reject non-PE file cleanly without touching curExe
+	badFile := filepath.Join(dir, "not_pe.exe")
+	_ = os.WriteFile(badFile, bytes.Repeat([]byte("<html>error</html>"), 100), 0o644)
+	if err := replaceExecutableAt(curExe, badFile, true); err == nil {
+		t.Fatal("expected non-PE file to be rejected before replacing executable")
+	}
 }

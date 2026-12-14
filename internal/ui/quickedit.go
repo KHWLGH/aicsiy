@@ -257,7 +257,7 @@ func (a *AppUI) buildEditSidebarTabs(c *myui.Context, drawerW float32) {
 						icoCol = ColorTextPrimary
 						weight = 600
 					} else if hov {
-						btn.Background(myui.RGBA(255, 255, 255, 0.05))
+						btn.Background(ColorChromeHoverBg)
 						fg = ColorTextSecondary
 						icoCol = ColorTextSecondary
 					}
@@ -265,7 +265,7 @@ func (a *AppUI) buildEditSidebarTabs(c *myui.Context, drawerW float32) {
 						myui.Column(c).Fill().Padding(0, 0, 4, 0).Gap(4).
 							AlignItems(myui.Center).Justify(myui.Center).
 							Children(func() {
-								myui.Icon(c, item.ico).Size(15, 15).TextColor(icoCol).Shrink(0)
+								myui.Icon(c, item.ico).Size(16, 16).TextColor(icoCol).Shrink(0)
 								myui.Row(c).Gap(3).AlignItems(myui.Center).Children(func() {
 									myui.Text(c, item.label).FontSize(fontSize-0.5).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
 									if !act && item.modified {
@@ -321,17 +321,17 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context, drawerW float32) {
 			Height(footerBtnH).Padding(0, 13).Center().Radius(footerBtnR).
 			Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
 			Label(tr.Reset)
-		resetCol := myui.RGBA(245, 245, 247, 0.34)
+		resetCol := ColorTextDisabled
 		if modified {
 			resetBtn.Cursor(myui.CursorPointer)
 			resetCol = ColorTextPrimary
 			if resetBtn.Hovered() {
-				resetBtn.Background(myui.RGBA(255, 255, 255, 0.085)).Border(1, myui.RGBA(255, 255, 255, 0.12))
+				resetBtn.Background(ColorControlHoverBg).Border(1, ColorControlHoverBorder)
 			} else {
 				resetBtn.Background(ColorControlFillBg).Border(1, ColorControlBorder)
 			}
 		} else {
-			resetBtn.Background(myui.RGBA(255, 255, 255, 0.020)).Border(1, myui.RGBA(255, 255, 255, 0.045))
+			resetBtn.Background(ColorSurfaceSubtle).Border(1, ColorHairline)
 		}
 		resetBtn.Children(func() {
 			myui.Text(c, tr.Reset).FontSize(12).FontWeight(500).TextColor(resetCol).NoWrap().Shrink(0)
@@ -372,7 +372,7 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context, drawerW float32) {
 			Tooltip(a.tipSC(tr.MenuCopyImage+" ("+cmdKeySymbol()+"C)", app.ShortcutCopyImage)).
 			Label(tr.MenuCopyImage)
 		if copyBtn.Hovered() {
-			copyBtn.Background(myui.RGBA(255, 255, 255, 0.085)).Border(1, myui.RGBA(255, 255, 255, 0.12))
+			copyBtn.Background(ColorControlHoverBg).Border(1, ColorControlHoverBorder)
 		} else {
 			copyBtn.Background(ColorControlFillBg).Border(1, ColorControlBorder)
 		}
@@ -408,7 +408,7 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context, drawerW float32) {
 			}
 		} else {
 			if saveBtn.Hovered() {
-				saveBtn.Background(myui.RGBA(255, 255, 255, 0.085)).Border(1, myui.RGBA(255, 255, 255, 0.12))
+				saveBtn.Background(ColorControlHoverBg).Border(1, ColorControlHoverBorder)
 			} else {
 				saveBtn.Background(ColorControlFillBg).Border(1, ColorControlBorder)
 			}
@@ -610,7 +610,7 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW float32) {
 		} else {
 			apply.Padding(0, 10).Gap(5)
 		}
-		fg := myui.RGBA(244, 244, 246, 0.32)
+		fg := ColorTextDisabled
 		iconColor := fg
 		if canApply {
 			apply.Cursor(myui.CursorPointer)
@@ -699,16 +699,16 @@ func qeDockPillSubBtnDisabled(c *myui.Context, key string, ico *myui.SVG, size f
 			btn.Background(ColorChromeHoverBg)
 		}
 	}
-	icoCol := myui.RGBA(243, 243, 243, 0.84)
+	icoCol := ColorIconPrimary
 	if disabled {
-		icoCol = myui.RGBA(243, 243, 243, 0.28)
+		icoCol = ColorTextDisabled
 	} else if active {
 		icoCol = ColorAccentCyan
 	} else if hovered {
 		icoCol = ColorTextPrimary
 	}
 	btn.Children(func() {
-		myui.Icon(c, ico).Size(14.5, 14.5).TextColor(icoCol)
+		myui.Icon(c, ico).Size(14, 14).TextColor(icoCol)
 	})
 	return btn
 }
@@ -725,7 +725,7 @@ func qeDockLabeledBtn(c *myui.Context, key string, ico *myui.SVG, size float32, 
 		Label(label)
 	hov := btn.Hovered()
 	btn.Radius(bottomDockBtnRadius).Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true})
-	fg := myui.RGBA(245, 245, 246, 0.88)
+	fg := ColorIconPrimary
 	icoCol := ColorTextSecondary
 	weight := 500
 	if active {
@@ -767,6 +767,17 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, drawerW float32) {
 		Children(func() {
 			a.buildEditSidebarTabs(c, drawerW)
 
+			// Pin the live Histogram cleanly beneath the top tabs in Adjust mode so it stays
+			// visible as a live optical meter while scrolling Light, Color, or Detail cards below.
+			if !st.CropActive && asset != nil {
+				myui.Box(c.Key("qe-hist-pinned")).
+					FillWidth().Padding(8, sidePad, 9, sidePad).Shrink(0).
+					Children(func() {
+						a.buildHistogramCard(c, asset, true)
+					})
+				myui.Box(c).FillWidth().Height(1).Background(ColorHairline).Shrink(0)
+			}
+
 			scrollKey := "qe-scroll-adjust"
 			if st.CropActive {
 				scrollKey = "qe-scroll-crop"
@@ -774,16 +785,15 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, drawerW float32) {
 			myui.Scroll(c.Key(scrollKey)).
 				Grow(1).Shrink(1).MinHeight(0).FillWidth().
 				Children(func() {
-					myui.Column(c).FillWidth().Padding(12, sidePad, 16, sidePad).Gap(12).Children(func() {
-						if st.CropActive {
+					if st.CropActive {
+						myui.Column(c).FillWidth().Padding(12, sidePad, 16, sidePad).Gap(12).Children(func() {
 							a.buildCropDrawerBody(c, drawerW, fullOrientedW, fullOrientedH)
-						} else {
-							if asset != nil {
-								a.buildHistogramCard(c, asset, true)
-							}
+						})
+					} else {
+						myui.Column(c).FillWidth().Padding(10, sidePad, 14, sidePad).Gap(9).Children(func() {
 							a.buildAdjustmentsSection(c, asset, drawerW)
-						}
-					})
+						})
+					}
 				})
 
 			a.buildEditSidebarFooter(c, drawerW)
@@ -803,16 +813,16 @@ func styleCropTonalChip(elem myui.Element, active, hovered, incContrast bool, _ 
 	switch {
 	case active:
 		// Authentic Windows 11 Photos single active tile outline (like Freeform): clean crisp accent border, quiet fill
-		elem.Background(myui.RGBA(255, 255, 255, 0.045)).Border(1.5, ColorAccentCyan)
+		elem.Background(ColorControlFillBg).Border(1.5, ColorAccentCyan)
 	case hovered:
 		elem.Background(ColorChromeHoverBg)
 		if incContrast {
-			elem.Border(1, myui.RGBA(255, 255, 255, 0.20))
+			elem.Border(1, ColorHighContrastBorder)
 		}
 	default:
 		// Completely borderless & box-free unselected tiles (zero wireframe grid clutter!)
 		if incContrast {
-			elem.Border(1, myui.RGBA(255, 255, 255, 0.12))
+			elem.Border(1, ColorControlBorder)
 		}
 	}
 }
@@ -829,18 +839,18 @@ func cropLockBtn(c *myui.Context, key string, locked, incContrast bool, tip stri
 	lockCol := ColorTextMuted
 	switch {
 	case locked:
-		borderAlpha := float32(0.14)
+		bdr := ColorActiveNeutralBorder
 		if incContrast {
-			borderAlpha = 0.30
+			bdr = ColorHighContrastBorder
 		}
-		btn.Background(myui.RGBA(255, 255, 255, 0.12)).Border(1, myui.RGBA(255, 255, 255, borderAlpha))
+		btn.Background(ColorActiveNeutralBg).Border(1, bdr)
 		lockIco = IconLock
 		lockCol = ColorTextPrimary
 	case hovered:
-		btn.Background(myui.RGBA(255, 255, 255, 0.08))
+		btn.Background(ColorChromeHoverBg)
 		lockCol = ColorTextSecondary
 		if incContrast {
-			btn.Border(1, myui.RGBA(255, 255, 255, 0.20))
+			btn.Border(1, ColorHighContrastBorder)
 		}
 	}
 	btn.Children(func() {
@@ -854,7 +864,7 @@ func cropRecessedWell(c *myui.Context, boxKey, inpKey, prefix, label string, dra
 		Grow(1).Basis(0).MinWidth(0).Height(height).Padding(0, padX).Gap(gap).
 		AlignItems(myui.Center).
 		Radius(radius).
-		Background(myui.RGBA(0, 0, 0, 0.24))
+		Background(ColorMatteTrackBg)
 	box.Children(func() {
 		if prefix != "" {
 			myui.Text(c, prefix).FontSize(10.5).Font(FontMono).FontWeight(600).TextColor(ColorTextMuted).NoWrap().Shrink(0)
@@ -869,13 +879,13 @@ func cropRecessedWell(c *myui.Context, boxKey, inpKey, prefix, label string, dra
 		sub = inp.Submitted()
 		foc = inp.Focused()
 	})
-	borderAlpha := float32(0.07)
+	bdr := ColorMatteBorder
 	if foc {
-		borderAlpha = 0.18
+		bdr = ColorAccentBorder
 	} else if incContrast {
-		borderAlpha = 0.20
+		bdr = ColorHighContrastBorder
 	}
-	box.Border(1, myui.RGBA(255, 255, 255, borderAlpha))
+	box.Border(1, bdr)
 	return sub, foc
 }
 
@@ -910,13 +920,13 @@ func cropDimInputRow(
 			}
 		case hov:
 			icoCol = ColorTextPrimary
-			applyBtn.Background(myui.RGBA(255, 255, 255, 0.13)).Border(1, myui.RGBA(255, 255, 255, 0.14))
+			applyBtn.Background(ColorControlHoverBg).Border(1, ColorControlHoverBorder)
 		default:
-			applyBtn.Background(myui.RGBA(255, 255, 255, 0.07))
+			applyBtn.Background(ColorControlFillBg)
 			if incContrast {
-				applyBtn.Border(1, myui.RGBA(255, 255, 255, 0.18))
+				applyBtn.Border(1, ColorHighContrastBorder)
 			} else {
-				applyBtn.Border(1, myui.RGBA(255, 255, 255, 0.06))
+				applyBtn.Border(1, ColorControlBorder)
 			}
 		}
 		applyBtn.Children(func() {
@@ -961,13 +971,13 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 			swapHov := swapBtn.Hovered()
 			swapCol := ColorTextSecondary
 			if swapActive {
-				swapBtn.Background(myui.RGBA(255, 255, 255, 0.14))
+				swapBtn.Background(ColorActiveNeutralBg)
 				if incContrast {
-					swapBtn.Border(1, myui.RGBA(255, 255, 255, 0.26))
+					swapBtn.Border(1, ColorHighContrastBorder)
 				}
 				swapCol = ColorTextPrimary
 			} else if swapHov {
-				swapBtn.Background(myui.RGBA(255, 255, 255, 0.09))
+				swapBtn.Background(ColorChromeHoverBg)
 				swapCol = ColorTextPrimary
 			}
 			swapBtn.Children(func() { myui.Icon(c, IconSwapAspect).Size(12.5, 12.5).TextColor(swapCol) })
@@ -1038,7 +1048,7 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 							styleCropTonalChip(btn, active, hov, incContrast, 0.032)
 							fg, weight := ColorTextSecondary, 500
 							if active {
-								fg, weight = myui.Hex("#FFFFFF"), 600
+								fg, weight = ColorTextPrimary, 600
 							} else if hov {
 								fg = ColorTextPrimary
 							}
@@ -1104,13 +1114,13 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 					icoCol := ColorTextSecondary
 					if hov {
 						icoCol = ColorTextPrimary
-						applyCustom.Background(myui.RGBA(255, 255, 255, 0.13)).Border(1, myui.RGBA(255, 255, 255, 0.14))
+						applyCustom.Background(ColorControlHoverBg).Border(1, ColorControlHoverBorder)
 					} else {
-						applyCustom.Background(myui.RGBA(255, 255, 255, 0.07))
+						applyCustom.Background(ColorControlFillBg)
 						if incContrast {
-							applyCustom.Border(1, myui.RGBA(255, 255, 255, 0.18))
+							applyCustom.Border(1, ColorHighContrastBorder)
 						} else {
-							applyCustom.Border(1, myui.RGBA(255, 255, 255, 0.06))
+							applyCustom.Border(1, ColorControlBorder)
 						}
 					}
 					applyCustom.Children(func() {
@@ -1248,7 +1258,7 @@ func (a *AppUI) buildCropDimensionsCard(c *myui.Context, imgW, imgH float64) {
 					Label(tr.ResizeHeading)
 				hov := toggle.Hovered()
 				if hov {
-					toggle.Background(myui.RGBA(255, 255, 255, 0.055))
+					toggle.Background(ColorChromeHoverBg)
 				}
 				chev := IconChevronRight
 				if expanded {
@@ -1277,9 +1287,9 @@ func (a *AppUI) buildCropDimensionsCard(c *myui.Context, imgW, imgH float64) {
 							Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
 							Cursor(myui.CursorPointer).Label(tr.ResizeResetBtn)
 						if rst.Hovered() {
-							rst.Background(myui.RGBA(255, 255, 255, 0.13))
+							rst.Background(ColorControlHoverBg)
 						} else {
-							rst.Background(myui.RGBA(255, 255, 255, 0.07))
+							rst.Background(ColorControlFillBg)
 						}
 						rst.Children(func() {
 							myui.Text(c, tr.ResizeResetBtn).FontSize(10).TextColor(ColorAccentBright).NoWrap()
@@ -1371,7 +1381,7 @@ func (a *AppUI) buildCropDimensionsCard(c *myui.Context, imgW, imgH float64) {
 						styleCropTonalChip(btn, act, hov, incContrast, 0.04)
 						fg, weight := ColorTextSecondary, 500
 						if act {
-							fg, weight = myui.Hex("#FFFFFF"), 600
+							fg, weight = ColorTextPrimary, 600
 						} else if hov {
 							fg = ColorTextPrimary
 						}
@@ -1466,11 +1476,11 @@ func (a *AppUI) buildCropComposeCard(c *myui.Context, drawerW float32) {
 							b.Radius(RadiusSubControl).Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true})
 							switch {
 							case act:
-								borderCol := ColorActiveNeutralBorder
+								borderCol := ColorSegmentedThumbBorder
 								if incContrast {
-									borderCol = myui.RGBA(255, 255, 255, 0.30)
+									borderCol = ColorHighContrastBorder
 								}
-								b.Background(ColorActiveNeutralBg).Border(1, borderCol)
+								b.Background(ColorSegmentedThumbBg).Border(1, borderCol)
 							case hov:
 								b.Background(ColorChromeHoverBg)
 							}
@@ -1511,23 +1521,23 @@ func (a *AppUI) buildCropComposeCard(c *myui.Context, drawerW float32) {
 				Tooltip(tip).
 				Label(label)
 			hov := enabled && btn.Hovered()
-			txtCol := myui.RGBA(245, 245, 247, 0.34)
+			txtCol := ColorTextDisabled
 			icoCol := txtCol
 			if enabled {
 				btn.Cursor(myui.CursorPointer)
 				txtCol = ColorTextPrimary
 				icoCol = ColorTextSecondary
 				if hov {
-					btn.Background(myui.RGBA(255, 255, 255, 0.12)).Border(1, myui.RGBA(255, 255, 255, 0.16))
+					btn.Background(ColorControlHoverBg).Border(1, ColorControlHoverBorder)
 					icoCol = ColorTextPrimary
 				} else {
 					btn.Background(ColorControlFillBg).Border(1, ColorControlBorder)
 				}
 				if incContrast {
-					btn.Border(1, myui.RGBA(255, 255, 255, 0.22))
+					btn.Border(1, ColorHighContrastBorder)
 				}
 			} else {
-				btn.Background(myui.RGBA(255, 255, 255, 0.028)).Border(1, myui.RGBA(255, 255, 255, 0.05))
+				btn.Background(ColorSurfaceSubtle).Border(1, ColorHairline)
 			}
 			showIcon := drawerW >= 268
 			btn.Children(func() {
@@ -1579,82 +1589,125 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 		curHist = a.metaStore.Get(a.State.Playlist.Current(), asset.Thumb).Hist
 	}
 
-	myui.Column(c.Key("qe-adjust-sec")).FillWidth().Gap(12).Children(func() {
-		// Clean borderless inline sub-tabs right beneath the live Histogram: 光色调节 · 曲线 · 混色 HSL
-		a.buildAdjustSubModeBar(c)
+	var presetBmps *[presetCount]*myui.Bitmap
+	if asset != nil && asset.Thumb != nil {
+		presetBmps = a.ensurePresetThumbs(a.State.Playlist.Current(), asset.Thumb)
+	}
 
-		fmtEV := func(v float64) string {
-			if math.Abs(v) < 0.02 {
-				return "0.0"
-			}
-			if v > 0 {
-				return fmt.Sprintf("+%.2f", v)
-			}
-			return fmt.Sprintf("%.2f", v)
+	fmtEV := func(v float64) string {
+		if math.Abs(v) < 0.02 {
+			return "0.0"
 		}
-		fmtInt := func(v float64) string {
-			iv := int(math.Round(v))
-			if iv > 0 {
-				return fmt.Sprintf("+%d", iv)
-			}
-			return fmt.Sprintf("%d", iv)
+		if v > 0 {
+			return fmt.Sprintf("+%.2f", v)
 		}
-		fmtPct := func(v float64) string {
-			return fmt.Sprintf("%d", int(math.Round(v)))
+		return fmt.Sprintf("%.2f", v)
+	}
+	fmtInt := func(v float64) string {
+		iv := int(math.Round(v))
+		if iv > 0 {
+			return fmt.Sprintf("+%d", iv)
 		}
+		return fmt.Sprintf("%d", iv)
+	}
+	fmtPct := func(v float64) string {
+		return fmt.Sprintf("%d", int(math.Round(v)))
+	}
 
-		renderPresetsGroup := func() {
-			myui.Column(c.Key("qe-presets-sec")).FillWidth().Gap(6).Children(func() {
-				myui.Text(c, tr.PresetsHeading).FontSize(11).FontWeight(600).TextColor(ColorTextSecondary)
-
+	// 4 semantic Windows 11 Fluent 2 module cards:
+	//   1. Filters (2×4 live graded thumbnail preview tiles + contextual Strength slider)
+	//   2. Light   (inline [ Sliders | Curve ] switch fusing Exposure..Blacks + RGB Tone Curve)
+	//   3. Color   (inline [ Global  | HSL   ] switch fusing WB/Sat + 6-Band HSL Color Mixer)
+	//   4. Detail  (Clarity / Dehaze / Sharpness / Vignette)
+	myui.Column(c.Key("qe-adjust-sec")).FillWidth().Gap(9).Children(func() {
+		// Card 1: Live Thumbnail Filter Presets
+		a.buildSemanticAdjustCard(c, "qe-presets-sec", tr.PresetsHeading,
+			!a.adjustUI.collapsePresets,
+			a.Recipe.ActivePreset != editor.FilmOriginal,
+			func() { a.adjustUI.collapsePresets = !a.adjustUI.collapsePresets },
+			func() {
+				a.recordEditSnapshot()
+				a.adjustUI.autoActive = false
+				a.Recipe.ApplyPreset(editor.FilmOriginal)
+			},
+			nil,
+			func() {
 				type filmItem struct {
 					p   editor.FilmPreset
 					key string
 					lbl string
+					c0  myui.Color
+					c1  myui.Color
 				}
 				presetRows := [][]filmItem{
 					{
-						{editor.FilmOriginal, "none", tr.PresetOrig},
-						{editor.FilmVivid, "vivid", tr.PresetVivid},
-						{editor.FilmGolden, "warm", tr.PresetWarm},
-						{editor.FilmNordic, "cool", tr.PresetCool},
+						{editor.FilmOriginal, "none", tr.PresetOrig, myui.Hex("#64748B"), myui.Hex("#334155")},
+						{editor.FilmVivid, "vivid", tr.PresetVivid, myui.Hex("#38BDF8"), myui.Hex("#10B981")},
+						{editor.FilmGolden, "warm", tr.PresetWarm, myui.Hex("#F59E0B"), myui.Hex("#B45309")},
+						{editor.FilmNordic, "cool", tr.PresetCool, myui.Hex("#60A5FA"), myui.Hex("#1E3A5F")},
 					},
 					{
-						{editor.FilmSilverBW, "mono", tr.PresetMono},
-						{editor.FilmPunchy, "punch", tr.PresetPunch},
-						{editor.FilmFuji, "fuji", tr.PresetFuji},
-						{editor.FilmCinemaTeal, "cinema", tr.PresetCinema},
+						{editor.FilmSilverBW, "mono", tr.PresetMono, myui.Hex("#CBD5E1"), myui.Hex("#27272A")},
+						{editor.FilmPunchy, "punch", tr.PresetPunch, myui.Hex("#F97316"), myui.Hex("#18181B")},
+						{editor.FilmFuji, "fuji", tr.PresetFuji, myui.Hex("#6EE7B7"), myui.Hex("#3B5E54")},
+						{editor.FilmCinemaTeal, "cinema", tr.PresetCinema, myui.Hex("#06B6D4"), myui.Hex("#C2410C")},
 					},
 				}
-				grid := myui.Column(c.Key("film-preset-grid")).FillWidth().Gap(4)
-				grid.Children(func() {
+
+				myui.Column(c.Key("film-preset-grid")).FillWidth().Gap(6).Children(func() {
 					for ri, rowItems := range presetRows {
-						presetTrack := myui.Row(c.Key(fmt.Sprintf("film-preset-bar-%d", ri))).FillWidth().Gap(4)
-						presetTrack.Children(func() {
+						myui.Row(c.Key(fmt.Sprintf("film-preset-bar-%d", ri))).FillWidth().Gap(6).Children(func() {
 							for _, fp := range rowItems {
 								fp := fp
 								active := a.isPresetActive(fp.p)
-								b := myui.Box(c.Key("preset-" + fp.key)).
-									Grow(1).Basis(0).MinWidth(0).Height(28).Center().
-									Radius(RadiusControl).
-									Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
+								var thumbBmp *myui.Bitmap
+								if presetBmps != nil && int(fp.p) < len(presetBmps) {
+									thumbBmp = presetBmps[fp.p]
+								}
+
+								tile := myui.Column(c.Key("preset-" + fp.key)).
+									Grow(1).Basis(0).MinWidth(0).Gap(3).
+									AlignItems(myui.Center).
 									Cursor(myui.CursorPointer).
 									Label(fp.lbl)
-								hov := b.Hovered()
+								hov := tile.Hovered()
+
 								fg, weight := ColorTextSecondary, 500
 								if active {
-									b.Background(myui.RGBA(255, 255, 255, 0.045)).Border(1.5, ColorAccentCyan)
 									fg, weight = ColorTextPrimary, 600
 								} else if hov {
-									b.Background(ColorChromeHoverBg)
 									fg = ColorTextPrimary
-								} else {
-									b.Background(myui.RGBA(255, 255, 255, 0.024))
 								}
-								b.Children(func() {
-									myui.Text(c, fp.lbl).FontSize(10.5).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
+
+								tile.Children(func() {
+									preview := myui.Box(c.Key("preset-prev-" + fp.key)).
+										FillWidth().Height(36).Radius(5).Clip()
+									preview.Draw(func(p *myui.Painter, r myui.Rect) {
+										if thumbBmp != nil {
+											p.Clip(r, 5, func() {
+												p.Image(thumbBmp, r, myui.Cover)
+											})
+										} else {
+											p.FillGradient(r, myui.LinearGradient{
+												Angle: 135,
+												From:  fp.c0,
+												To:    fp.c1,
+											}, 5)
+										}
+										if active {
+											in := myui.Rect{X: r.X + 0.75, Y: r.Y + 0.75, W: max(r.W-1.5, 1), H: max(r.H-1.5, 1)}
+											p.Stroke(in, ColorAccentCyan, 4.25, 1.8)
+										} else if hov {
+											in := myui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: max(r.W-1, 1), H: max(r.H-1, 1)}
+											p.Stroke(in, ColorControlHoverBorder, 4.5, 1.0)
+										} else {
+											in := myui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: max(r.W-1, 1), H: max(r.H-1, 1)}
+											p.Stroke(in, ColorPhotoRim, 4.5, 1.0)
+										}
+									})
+									myui.Text(c, fp.lbl).FontSize(10).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
 								})
-								if b.Clicked() {
+								if tile.Clicked() {
 									a.recordEditSnapshot()
 									a.adjustUI.autoActive = false
 									a.Recipe.ApplyPreset(fp.p)
@@ -1665,109 +1718,165 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 				})
 
 				if a.Recipe.ActivePreset != editor.FilmOriginal {
+					myui.Box(c).FillWidth().Height(1).Margin(2, 0, 0, 0).Background(ColorHairline)
 					prevAmt := a.Recipe.PresetAmount
 					a.presetStrengthSlider(c, "sl-preset-amt", tr.PresetStrength, &a.Recipe.PresetAmount)
 					if math.Abs(a.Recipe.PresetAmount-prevAmt) > 0.05 {
 						a.Recipe.ApplyPresetWithAmount(a.Recipe.ActivePreset, a.Recipe.PresetAmount)
 					}
 				}
-			})
-		}
+			},
+		)
 
-		renderLightGroup := func() {
-			a.buildCollapsibleAdjustGroup(c, "grp-light", tr.LightGroupHeading, !a.adjustUI.collapseLight, a.Recipe.HasLightEdits(),
-				func() { a.adjustUI.collapseLight = !a.adjustUI.collapseLight },
-				func() {
-					a.recordEditSnapshot()
+		// Card 2: Light — Semantic Fusion of Tonal Sliders & RGB Tone Curve
+		lightExpanded := !a.adjustUI.collapseLight
+		lightHasSliders := a.Recipe.HasLightEdits()
+		lightHasCurve := a.Recipe.HasCurveEdits()
+		lightModified := lightHasSliders || lightHasCurve
+		if lightExpanded {
+			if a.adjustUI.lightMode == 1 {
+				lightModified = lightHasCurve
+			} else {
+				lightModified = lightHasSliders
+			}
+		}
+		a.buildSemanticAdjustCard(c, "grp-light", tr.LightGroupHeading,
+			lightExpanded,
+			lightModified,
+			func() { a.adjustUI.collapseLight = !a.adjustUI.collapseLight },
+			func() {
+				a.recordEditSnapshot()
+				if !lightExpanded || a.adjustUI.lightMode == 0 {
 					a.Recipe.ResetLight()
-					a.adjustUI.autoActive = false
-				},
-				func() {
-					a.darkroomSlider(c, "sl-exposure", tr.Exposure, tr.SliderResetTip, &a.Recipe.Exposure, -2.0, 2.0, fmtEV)
-					a.darkroomSlider(c, "sl-contrast", tr.Contrast, tr.SliderResetTip, &a.Recipe.Contrast, -50, 50, fmtInt)
-					a.darkroomSlider(c, "sl-highlights", tr.Highlights, tr.SliderResetTip, &a.Recipe.Highlights, -50, 50, fmtInt)
-					a.darkroomSlider(c, "sl-shadows", tr.Shadows, tr.SliderResetTip, &a.Recipe.Shadows, -50, 50, fmtInt)
-					a.darkroomSlider(c, "sl-whites", tr.Whites, tr.SliderResetTip, &a.Recipe.Whites, -50, 50, fmtInt)
-					a.darkroomSlider(c, "sl-blacks", tr.Blacks, tr.SliderResetTip, &a.Recipe.Blacks, -50, 50, fmtInt)
-				},
-			)
-		}
+				}
+				if !lightExpanded || a.adjustUI.lightMode == 1 {
+					a.Recipe.CurveMaster.Reset()
+					a.Recipe.CurveR.Reset()
+					a.Recipe.CurveG.Reset()
+					a.Recipe.CurveB.Reset()
+					a.Recipe.ActivePreset = editor.FilmOriginal
+					a.adjustUI.curveDragKnot = -1
+				}
+				a.adjustUI.autoActive = false
+			},
+			func() {
+				a.buildCardModeSwitch(c, "qe-light-mode-switch", a.adjustUI.lightMode, [2]cardModeOpt{
+					{0, "qe-sub-sliders", tr.LightSlidersTab, lightHasSliders},
+					{1, "qe-sub-curve", tr.ToneCurveTab, lightHasCurve},
+				}, func(mode uint8) {
+					a.adjustUI.lightMode = mode
+					a.adjustUI.collapseLight = false
+					a.adjustUI.curveDragKnot = -1
+				})
+			},
+			func() {
+				if a.adjustUI.lightMode == 1 {
+					a.buildToneCurveEditor(c, curHist, drawerW)
+					return
+				}
+				a.darkroomSlider(c, "sl-exposure", tr.Exposure, tr.SliderResetTip, &a.Recipe.Exposure, -2.0, 2.0, fmtEV)
+				a.darkroomSlider(c, "sl-contrast", tr.Contrast, tr.SliderResetTip, &a.Recipe.Contrast, -50, 50, fmtInt)
+				a.darkroomSlider(c, "sl-highlights", tr.Highlights, tr.SliderResetTip, &a.Recipe.Highlights, -50, 50, fmtInt)
+				a.darkroomSlider(c, "sl-shadows", tr.Shadows, tr.SliderResetTip, &a.Recipe.Shadows, -50, 50, fmtInt)
+				a.darkroomSlider(c, "sl-whites", tr.Whites, tr.SliderResetTip, &a.Recipe.Whites, -50, 50, fmtInt)
+				a.darkroomSlider(c, "sl-blacks", tr.Blacks, tr.SliderResetTip, &a.Recipe.Blacks, -50, 50, fmtInt)
+			},
+		)
 
-		renderColorGroup := func() {
-			a.buildCollapsibleAdjustGroup(c, "grp-color", tr.ColorGroupHeading, !a.adjustUI.collapseColor, a.Recipe.HasColorGroupEdits(),
-				func() { a.adjustUI.collapseColor = !a.adjustUI.collapseColor },
-				func() {
-					a.recordEditSnapshot()
+		// Card 3: Color — Semantic Fusion of Global Color & 6-Band HSL Color Mixer
+		colorExpanded := !a.adjustUI.collapseColor
+		colorHasGlobal := a.Recipe.HasColorGroupEdits()
+		colorHasHSL := a.Recipe.HasHSLEdits()
+		colorModified := colorHasGlobal || colorHasHSL
+		if colorExpanded {
+			if a.adjustUI.colorMode == 1 {
+				colorModified = colorHasHSL
+			} else {
+				colorModified = colorHasGlobal
+			}
+		}
+		a.buildSemanticAdjustCard(c, "grp-color", tr.ColorGroupHeading,
+			colorExpanded,
+			colorModified,
+			func() { a.adjustUI.collapseColor = !a.adjustUI.collapseColor },
+			func() {
+				a.recordEditSnapshot()
+				if !colorExpanded || a.adjustUI.colorMode == 0 {
 					a.Recipe.ResetColorGroup()
-					a.adjustUI.autoActive = false
-				},
-				func() {
-					a.darkroomSliderTinted(c, "sl-warmth", tr.Warmth, tr.SliderResetTip, &a.Recipe.Warmth, -50, 50, fmtInt,
-						myui.RGBA(56, 189, 248, 0.28), myui.RGBA(251, 191, 36, 0.30))
-					a.darkroomSliderTinted(c, "sl-tint", tr.Tint, tr.SliderResetTip, &a.Recipe.Tint, -50, 50, fmtInt,
-						myui.RGBA(52, 211, 153, 0.28), myui.RGBA(232, 121, 249, 0.28))
-					a.darkroomSlider(c, "sl-vibrance", tr.Vibrance, tr.SliderResetTip, &a.Recipe.Vibrance, -50, 50, fmtInt)
-					a.darkroomSlider(c, "sl-saturation", tr.Saturation, tr.SliderResetTip, &a.Recipe.Saturation, -50, 50, fmtInt)
-				},
-			)
-		}
+				}
+				if !colorExpanded || a.adjustUI.colorMode == 1 {
+					a.Recipe.HSL = [editor.HSLBandCount]editor.HSLShift{}
+					a.Recipe.ActivePreset = editor.FilmOriginal
+				}
+				a.adjustUI.autoActive = false
+			},
+			func() {
+				a.buildCardModeSwitch(c, "qe-color-mode-switch", a.adjustUI.colorMode, [2]cardModeOpt{
+					{0, "qe-sub-color-global", tr.ColorGlobalTab, colorHasGlobal},
+					{1, "qe-sub-hsl", tr.HSLMixerTab, colorHasHSL},
+				}, func(mode uint8) {
+					a.adjustUI.colorMode = mode
+					a.adjustUI.collapseColor = false
+				})
+			},
+			func() {
+				if a.adjustUI.colorMode == 1 {
+					a.buildHSLMixerEditor(c)
+					return
+				}
+				a.darkroomSliderTinted(c, "sl-warmth", tr.Warmth, tr.SliderResetTip, &a.Recipe.Warmth, -50, 50, fmtInt,
+					myui.RGBA(56, 189, 248, 0.28), myui.RGBA(251, 191, 36, 0.30))
+				a.darkroomSliderTinted(c, "sl-tint", tr.Tint, tr.SliderResetTip, &a.Recipe.Tint, -50, 50, fmtInt,
+					myui.RGBA(52, 211, 153, 0.28), myui.RGBA(232, 121, 249, 0.28))
+				a.darkroomSlider(c, "sl-vibrance", tr.Vibrance, tr.SliderResetTip, &a.Recipe.Vibrance, -50, 50, fmtInt)
+				a.darkroomSlider(c, "sl-saturation", tr.Saturation, tr.SliderResetTip, &a.Recipe.Saturation, -50, 50, fmtInt)
+			},
+		)
 
-		renderDetailGroup := func() {
-			a.buildCollapsibleAdjustGroup(c, "grp-optics", tr.OpticsGroupHeading, !a.adjustUI.collapseDetail, a.Recipe.HasDetailEdits(),
-				func() { a.adjustUI.collapseDetail = !a.adjustUI.collapseDetail },
-				func() {
-					a.recordEditSnapshot()
-					a.Recipe.ResetDetailOptics()
-					a.adjustUI.autoActive = false
-				},
-				func() {
-					a.darkroomSlider(c, "sl-clarity", tr.Clarity, tr.SliderResetTip, &a.Recipe.Clarity, -50, 50, fmtInt)
-					a.darkroomSlider(c, "sl-dehaze", tr.Dehaze, tr.SliderResetTip, &a.Recipe.Dehaze, -50, 50, fmtInt)
-					a.darkroomSlider(c, "sl-sharpness", tr.Sharpness, tr.SliderResetTip, &a.Recipe.Sharpness, 0, 100, fmtPct)
-					a.darkroomSlider(c, "sl-vignette", tr.Vignette, tr.SliderResetTip, &a.Recipe.Vignette, -50, 50, fmtInt)
-				},
-			)
-		}
-
-		switch a.adjustUI.panelTab {
-		case 1:
-			// Tone Curve paired seamlessly with Tonal Light & Detail controls below (zero blank sidebar void)
-			a.buildToneCurveEditor(c, curHist, drawerW)
-			myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
-			renderLightGroup()
-			myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
-			renderDetailGroup()
-		case 2:
-			// 6-Band HSL Mixer paired seamlessly with Global Color & Film Presets below (zero blank sidebar void)
-			a.buildHSLMixerEditor(c)
-			myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
-			renderColorGroup()
-			myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
-			renderPresetsGroup()
-		default:
-			renderPresetsGroup()
-			myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
-			renderLightGroup()
-			myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
-			renderColorGroup()
-			myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
-			renderDetailGroup()
-		}
+		// Card 4: Detail & Optics
+		a.buildSemanticAdjustCard(c, "grp-optics", tr.OpticsGroupHeading,
+			!a.adjustUI.collapseDetail,
+			a.Recipe.HasDetailEdits(),
+			func() { a.adjustUI.collapseDetail = !a.adjustUI.collapseDetail },
+			func() {
+				a.recordEditSnapshot()
+				a.Recipe.ResetDetailOptics()
+				a.adjustUI.autoActive = false
+			},
+			nil,
+			func() {
+				a.darkroomSlider(c, "sl-clarity", tr.Clarity, tr.SliderResetTip, &a.Recipe.Clarity, -50, 50, fmtInt)
+				a.darkroomSlider(c, "sl-dehaze", tr.Dehaze, tr.SliderResetTip, &a.Recipe.Dehaze, -50, 50, fmtInt)
+				a.darkroomSlider(c, "sl-sharpness", tr.Sharpness, tr.SliderResetTip, &a.Recipe.Sharpness, 0, 100, fmtPct)
+				a.darkroomSlider(c, "sl-vignette", tr.Vignette, tr.SliderResetTip, &a.Recipe.Vignette, -50, 50, fmtInt)
+			},
+		)
 	})
 }
 
-func (a *AppUI) buildCollapsibleAdjustGroup(
+func (a *AppUI) buildSemanticAdjustCard(
 	c *myui.Context,
 	key, title string,
 	expanded, modified bool,
 	onToggle func(),
 	onReset func(),
+	headerRight func(),
 	body func(),
 ) {
 	tr := a.tr()
-	myui.Column(c.Key(key)).FillWidth().Gap(7).Children(func() {
+	card := myui.Column(c.Key(key)).
+		FillWidth().Padding(9, 10, 10, 10).Gap(8).
+		Radius(RadiusContainer).
+		Background(ColorAdjustCardBg)
+	bdr := ColorAdjustCardBorder
+	if a.effectiveIncreaseContrast() {
+		bdr = ColorHighContrastBorder
+	}
+	card.Border(1, bdr)
+
+	card.Children(func() {
 		hdr := myui.Row(c.Key(key + "-hdr")).
-			FillWidth().Height(22).AlignItems(myui.Center).Gap(6)
+			FillWidth().Height(22).AlignItems(myui.Center).Gap(5)
 		hdrHov := hdr.Hovered()
 
 		hdr.Children(func() {
@@ -1779,13 +1888,13 @@ func (a *AppUI) buildCollapsibleAdjustGroup(
 			if expanded {
 				chev = IconChevronDown
 			}
-			titleCol := ColorTextSecondary
-			if toggleHit.Hovered() {
-				titleCol = ColorTextPrimary
+			titleCol := ColorTextPrimary
+			if !expanded && !toggleHit.Hovered() {
+				titleCol = ColorTextSecondary
 			}
 			toggleHit.Children(func() {
-				myui.Icon(c, chev).Size(11, 11).TextColor(ColorTextMuted).Shrink(0)
-				myui.Text(c, title).FontSize(11).FontWeight(600).TextColor(titleCol).NoWrap().Shrink(0)
+				myui.Icon(c, chev).Size(10.5, 10.5).TextColor(ColorTextMuted).Shrink(0)
+				myui.Text(c, title).FontSize(12).FontWeight(600).TextColor(titleCol).NoWrap().Shrink(0)
 				if modified {
 					myui.Box(c).Size(5, 5).Radius(2.5).Background(ColorAccentCyan).Shrink(0)
 				}
@@ -1795,14 +1904,14 @@ func (a *AppUI) buildCollapsibleAdjustGroup(
 				onToggle()
 			}
 
-			if modified && (hdrHov || !expanded) {
+			if modified && (hdrHov || !expanded || headerRight == nil) {
 				rst := myui.Box(c.Key(key+"-rst")).
-					Size(20, 20).Radius(6).Center().
+					Size(20, 20).Radius(RadiusSubControl).Center().Shrink(0).
 					Cursor(myui.CursorPointer).
 					Tooltip(tr.ResetGroupTip).
 					Label(tr.ResetGroupTip)
 				if rst.Hovered() {
-					rst.Background(ColorPillHover)
+					rst.Background(ColorChromeHoverBg)
 				}
 				rst.Children(func() {
 					myui.Icon(c, IconReset).Size(10.5, 10.5).TextColor(ColorTextSecondary)
@@ -1811,10 +1920,14 @@ func (a *AppUI) buildCollapsibleAdjustGroup(
 					onReset()
 				}
 			}
+
+			if headerRight != nil {
+				headerRight()
+			}
 		})
 
 		if expanded && body != nil {
-			myui.Column(c.Key(key + "-body")).FillWidth().Gap(7).Children(body)
+			myui.Column(c.Key(key + "-body")).FillWidth().Gap(6).Children(body)
 		}
 	})
 }
@@ -1831,7 +1944,7 @@ func (a *AppUI) isPresetActive(p editor.FilmPreset) bool {
 }
 
 func (a *AppUI) presetStrengthSlider(c *myui.Context, key, label string, value *float64) {
-	col := myui.Column(c.Key(key)).FillWidth().Gap(4)
+	col := myui.Column(c.Key(key)).FillWidth().Gap(1)
 	col.Children(func() {
 		var labelText, readout myui.Element
 		myui.Row(c.Key(key + "-hdr")).FillWidth().AlignItems(myui.Center).Children(func() {
@@ -1841,7 +1954,7 @@ func (a *AppUI) presetStrengthSlider(c *myui.Context, key, label string, value *
 		})
 		prevVal := *value
 		sl := myui.SliderBase(c.Key(key+"-base"), value, 0, 100).
-			FillWidth().Height(18).Padding(0, 6).
+			FillWidth().Height(16).Padding(0, 6).
 			Cursor(myui.CursorPointer).
 			Label(label)
 		if sl.Pressed() {
@@ -1877,13 +1990,13 @@ func (a *AppUI) presetStrengthSlider(c *myui.Context, key, label string, value *
 			pad := float32(6)
 			trackW := max(r.W-2*pad, 1)
 			trackX := r.X + pad
-			p.Fill(myui.Rect{X: trackX, Y: midY - trackH/2, W: trackW, H: trackH}, myui.RGBA(255, 255, 255, 0.18), trackH/2)
+			p.Fill(myui.Rect{X: trackX, Y: midY - trackH/2, W: trackW, H: trackH}, ColorSliderTrack, trackH/2)
 			valT := clamp01F32(float32(*value / 100.0))
 			thumbX := trackX + valT*trackW
 			if thumbX-trackX > 0.5 {
 				p.Fill(myui.Rect{X: trackX, Y: midY - trackH/2, W: thumbX - trackX, H: trackH}, ColorAccentCyan, trackH/2)
 			}
-			drawFluentSliderThumb(p, thumbX, midY, 6.2, hot, sl.Pressed())
+			drawFluentSliderThumb(p, thumbX, midY, 5.8, hot, sl.Pressed())
 		})
 	})
 }
@@ -1900,28 +2013,28 @@ func (a *AppUI) darkroomSliderTinted(
 	format func(float64) string,
 	leftTint, rightTint myui.Color,
 ) {
-	col := myui.Column(c.Key(key)).FillWidth().Gap(3)
+	col := myui.Column(c.Key(key)).FillWidth().Gap(1)
 	nonZero := math.Abs(*value) > (hi-lo)*0.005
 
 	col.Children(func() {
 		var labelText myui.Element
 		hdr := myui.Row(c.Key(key + "-hdr")).FillWidth().AlignItems(myui.Center).Gap(5)
 		hdr.Children(func() {
-			labelText = myui.Text(c, label).FontSize(12).NoWrap().Shrink(0)
+			labelText = myui.Text(c, label).FontSize(11.5).NoWrap().Shrink(0)
 			myui.Spacer(c)
 
 			// Place inline reset button to the LEFT of the numeric readout so all numbers stay
 			// razor-aligned down the right margin whether 0 or modified!
 			if nonZero {
 				rst := myui.Box(c.Key(key+"-rst")).
-					Size(16, 16).Radius(RadiusSubControl).Center().
+					Size(15, 15).Radius(RadiusSubControl).Center().
 					Cursor(myui.CursorPointer).
 					Tooltip(resetTip)
 				if rst.Hovered() {
 					rst.Background(ColorPillHover)
 				}
 				rst.Children(func() {
-					myui.Icon(c, IconReset).Size(10, 10).TextColor(ColorTextSecondary)
+					myui.Icon(c, IconReset).Size(9.5, 9.5).TextColor(ColorTextSecondary)
 				})
 				if rst.Clicked() {
 					a.recordEditSnapshot()
@@ -1935,7 +2048,7 @@ func (a *AppUI) darkroomSliderTinted(
 			if nonZero {
 				valColor = ColorAccentBright
 			}
-			myui.Text(c, format(*value)).FontSize(11.5).Font(FontMono).FontFeatures("tnum").TextColor(valColor).NoWrap().Shrink(0)
+			myui.Text(c, format(*value)).FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(valColor).NoWrap().Shrink(0)
 		})
 		if hdr.DoubleClicked() && nonZero {
 			a.recordEditSnapshot()
@@ -1946,7 +2059,7 @@ func (a *AppUI) darkroomSliderTinted(
 
 		prevVal := *value
 		sl := myui.SliderBase(c.Key(key+"-base"), value, lo, hi).
-			FillWidth().Height(19).Padding(0, 6).
+			FillWidth().Height(16).Padding(0, 6).
 			Cursor(myui.CursorPointer).
 			Label(label)
 		if sl.Pressed() {
@@ -2010,13 +2123,13 @@ func (a *AppUI) darkroomSliderTinted(
 					To:    rightTint,
 				}, trackH/2)
 			} else {
-				p.Fill(trackRect, myui.RGBA(255, 255, 255, 0.18), trackH/2)
+				p.Fill(trackRect, ColorSliderTrack, trackH/2)
 			}
 
 			zeroT := clamp01F32(float32((0 - lo) / (hi - lo)))
 			zeroX := trackX + zeroT*trackW
 			if lo < 0 && hi > 0 {
-				p.Fill(myui.Rect{X: zeroX - 0.75, Y: midY - 3.2, W: 1.5, H: 6.4}, myui.RGBA(255, 255, 255, 0.28), 0.75)
+				p.Fill(myui.Rect{X: zeroX - 0.75, Y: midY - 3.2, W: 1.5, H: 6.4}, ColorSliderTick, 0.75)
 			}
 
 			valT := clamp01F32(float32((*value - lo) / (hi - lo)))
@@ -2027,7 +2140,7 @@ func (a *AppUI) darkroomSliderTinted(
 				p.Fill(myui.Rect{X: fillLeft, Y: midY - trackH/2, W: fillRight - fillLeft, H: trackH}, ColorAccentCyan, trackH/2)
 			}
 
-			drawFluentSliderThumb(p, thumbX, midY, 6.2, hot, sl.Pressed())
+			drawFluentSliderThumb(p, thumbX, midY, 5.8, hot, sl.Pressed())
 		})
 	})
 }
