@@ -95,7 +95,8 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return false
 	}
 
-	compact := stageW < 480
+	layoutW := a.effectiveLayoutStageW(stageW)
+	compact := layoutW < 480
 	iconSize := bottomDockIconSize
 	if compact {
 		iconSize = bottomDockCompactIcon
@@ -138,7 +139,7 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 			if canNav {
 				centerHalfW = iconSize*2 + 10 + 10
 			}
-			leftBudget := max(stageW*0.5-centerHalfW-14, 0)
+			leftBudget := max(layoutW*0.5-centerHalfW-14, 0)
 
 			// Edge row for left metadata (+ anchored anim/page controls) & right zoom/view controls
 			myui.Row(c.Key("bottom-nav-edges")).
@@ -151,8 +152,8 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 						usedLeftW := float32(0)
 						if asset != nil {
 							w, h := asset.SourceDimensions()
-							showDim := w > 0 && h > 0 && ((!hasInlineMedia && stageW >= 580) || (hasInlineMedia && leftBudget >= 280))
-							showFmt := asset.Format != "" && ((!hasInlineMedia && stageW >= 700 && showDim) || (hasInlineMedia && leftBudget >= 195))
+							showDim := w > 0 && h > 0 && ((!hasInlineMedia && layoutW >= 580) || (hasInlineMedia && leftBudget >= 280))
+							showFmt := asset.Format != "" && ((!hasInlineMedia && layoutW >= 700 && showDim) || (hasInlineMedia && leftBudget >= 195))
 							if showDim {
 								myui.Text(c, fmt.Sprintf("%d × %d", w, h)).
 									FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).

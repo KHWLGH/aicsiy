@@ -72,11 +72,17 @@ func inspectorSectionHeading(c *myui.Context, title string) {
 // - Annotate mode: Dedicated Zoomable Annotation Workspace sidebar
 func (a *AppUI) buildDrawer(c *myui.Context, drawerW float32) {
 	st := a.State
-	if st.Mode == app.ModeAnnotate {
+	mode := st.Mode
+	if !st.SidebarOpen {
+		// While sliding shut after exiting Quick Edit / Annotate, keep rendering the departing mode
+		// instead of flashing into the EXIF Inspector during the 180ms close transition.
+		mode = a.lastOpenDrawerMode
+	}
+	if mode == app.ModeAnnotate {
 		a.buildAnnotateDrawerView(c, drawerW)
 		return
 	}
-	if st.Mode == app.ModeQuickEdit {
+	if mode == app.ModeQuickEdit {
 		a.buildQuickEditDrawerView(c, drawerW)
 		return
 	}

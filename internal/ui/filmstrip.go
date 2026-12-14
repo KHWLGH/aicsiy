@@ -69,19 +69,19 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 		targetH = slotTotalH
 	}
 	animH := wrap.AnimateTo("filmstrip-height", targetH, myui.Animation{
-		Duration: 170 * time.Millisecond,
+		Duration: stageTransitionDuration,
 		Ease:     myui.EaseOut,
 	})
 	if animH < 2 {
 		return false
 	}
-	wrap.Height(animH)
+	wrap.Height(float32(math.Round(float64(animH))))
 	if animH < slotTotalH-0.5 {
 		wrap.Opacity(clamp32F(animH/slotTotalH, 0, 1)).Clip()
 	}
 
 	curIdx := st.Playlist.Index()
-	maxVisible := filmstripVisibleCount(stageW, total)
+	maxVisible := filmstripVisibleCount(a.effectiveLayoutStageW(stageW), total)
 
 	startIdx := curIdx - maxVisible/2
 	if startIdx < 0 {

@@ -819,3 +819,129 @@ func TestIdleAutoFadeChromeAndGuardrails(t *testing.T) {
 		t.Fatalf("AutoHideChrome=false must keep chrome visible: hidden=%v alpha=%.3f", uiApp.chrome.idleHidden, uiApp.inspectChromeAlpha())
 	}
 }
+
+// TestSidebarOpenCloseZeroJitter verifies frame-by-frame across a 60fps open/close transition that:
+//  1. Stage width steps strictly monotonically on integer logical pixels (zero subpixel shimmer);
+//  2. Filmstrip visible count & Zoom slider width never jump/flicker mid-animation;
+//  3. Exiting Quick Edit slides the Edit card cleanly out without flashing EXIF Inspector content.
+func TestSidebarOpenCloseZeroJitter(t *testing.T) {
+	t.Setenv("AICSIY_LOOK", "windows")
+	dir := t.TempDir()
+	var paths []string
+	for i := 1; i <= 15; i++ {
+		p := filepath.Join(dir, fmt.Sprintf("%02d_img.png", i))
+		writeTestPNG(t, p, 800, 600, color.RGBA{R: uint8(40 + i*10), G: 90, B: 140, A: 255})
+		paths = append(paths, p)
+	}
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.Lang = i18n.LangEN
+	st.Settings.ShowFilmstrip = true
+	st.Settings.FilmstripCustomized = true
+	st.Settings.AutoHideChrome = false
+	uiApp := NewAppUI(st)
+	t.Cleanup(func() { st.Cache.Clear() })
+	if !st.OpenPaths(paths) {
+		t.Fatal("OpenPaths failed")
+	}
+	waitReady(t, st)
+
+	// 1100px crosses both the 960px zoom-slider breakpoint and multiple filmstrip thumbnail counts
+	// when the 316px right sidebar opens (1100 -> 784) and closes (784 -> 1100).
+	const winW, winH = 1100, 800
+	tt := myui.NewTester(uiApp.View, winW, winH)
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+
+	countVisibleThumbs := func() int {
+		n := 0
+		for i := 1; i <= len(paths); i++ {
+			if _, ok := tt.Find(fmt.Sprintf("Thumb %d", i)); ok {
+				n++
+			}
+		}
+		return n
+	}
+
+	verifyTransition := func(label string, opening bool) {
+		t.Helper()
+		prevStageW := st.StageW
+		animThumbs := -1
+		animSliderW := float32(-1)
+		sawAnimFrame := false
+
+		for step := 1; step <= 14; step++ {
+			tt.Advance(16 * time.Millisecond)
+			tt.Frame()
+
+			if math.Abs(float64(st.StageW-float32(math.Round(float64(st.StageW))))) > 0.001 {
+				t.Fatalf("%s step %d: fractional stageW=%.4f causes subpixel shimmer", label, step, st.StageW)
+			}
+			if opening && st.StageW > prevStageW+0.001 {
+				t.Fatalf("%s step %d: stageW bounced upward during open (%.1f -> %.1f)", label, step, prevStageW, st.StageW)
+			}
+			if !opening && st.StageW < prevStageW-0.001 {
+				t.Fatalf("%s step %d: stageW bounced downward during close (%.1f -> %.1f)", label, step, prevStageW, st.StageW)
+			}
+			prevStageW = st.StageW
+
+			if uiApp.drawerAnimating {
+				sawAnimFrame = true
+				thumbs := countVisibleThumbs()
+				if animThumbs < 0 {
+					animThumbs = thumbs
+				} else if thumbs != animThumbs {
+					t.Fatalf("%s step %d: filmstrip thumb count jumped mid-animation (%d -> %d) at stageW=%.1f",
+						label, step, animThumbs, thumbs, st.StageW)
+				}
+				if sl, ok := tt.Find("Zoom Vernier Dial"); ok {
+					if animSliderW < 0 {
+						animSliderW = sl.W
+					} else if math.Abs(float64(sl.W-animSliderW)) > 0.5 {
+						t.Fatalf("%s step %d: zoom slider width jumped mid-animation (%.1f -> %.1f) at stageW=%.1f",
+							label, step, animSliderW, sl.W, st.StageW)
+					}
+				}
+			}
+		}
+		if !sawAnimFrame {
+			t.Fatalf("%s: expected to observe at least one mid-transition animation frame", label)
+		}
+	}
+
+	// Open Info sidebar smoothly
+	st.ToggleSidebar()
+	tt.Frame()
+	verifyTransition("open-inspector", true)
+
+	// Close Info sidebar smoothly
+	st.ToggleSidebar()
+	tt.Frame()
+	verifyTransition("close-inspector", false)
+
+	// Enter Quick Edit, settle, then exit Quick Edit -> departing card must stay Quick Edit (never flash Inspector!)
+	st.ToggleQuickEdit()
+	tt.Frame()
+	tt.Advance(240 * time.Millisecond)
+	tt.Frame()
+	tr := uiApp.tr()
+	if !tt.HasText(tr.Exposure) {
+		t.Fatalf("expected Quick Edit Adjust controls mounted")
+	}
+
+	st.ExitQuickEdit()
+	tt.Frame()
+	tt.Advance(60 * time.Millisecond)
+	tt.Frame()
+	if !uiApp.drawerAnimating {
+		t.Fatal("expected Quick Edit close animation still in flight at 60ms")
+	}
+	if !tt.HasText(tr.Exposure) {
+		t.Fatalf("closing Quick Edit drawer flashed away from Edit UI mid-close; texts=%v", tt.Texts())
+	}
+	if tt.HasText(tr.MetadataHeading) || tt.HasText(tr.FileHeading) {
+		t.Fatalf("closing Quick Edit drawer must NOT flash Inspector sections mid-close")
+	}
+}

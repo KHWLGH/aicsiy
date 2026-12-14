@@ -434,7 +434,7 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW float32) {
 	// (matching the bare top bar and Viewer bottom bar — zero boxed pill clutter).
 	if !st.CropActive {
 		clipOn := a.grader != nil && a.grader.ShowClip
-		compact := stageW < 620
+		compact := a.effectiveLayoutStageW(stageW) < 620
 		iconSize, gap, dividerMargin := bottomDockIconSize, float32(3), float32(4)
 		if compact {
 			iconSize, gap, dividerMargin = bottomDockCompactIcon, 2, 2
@@ -498,10 +498,11 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW float32) {
 	}
 
 	// Crop mode: Floating rounded console with centered iOS Camera-style Horizontal Vernier Ruler!
-	narrow := stageW < 640
-	compactRight := stageW < 780
+	layoutW := a.effectiveLayoutStageW(stageW)
+	narrow := layoutW < 640
+	compactRight := layoutW < 780
 	iconSize, btnGap, divM := bottomDockIconSize, float32(2), float32(3)
-	if narrow || stageW < 740 {
+	if narrow || layoutW < 740 {
 		iconSize, btnGap, divM = bottomDockCompactIcon, 1, 2
 	}
 
@@ -762,6 +763,11 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, drawerW float32) {
 		fullOrientedW, fullOrientedH = float64(ew), float64(eh)
 	}
 
+	cropTab := st.CropActive
+	if !st.SidebarOpen {
+		cropTab = a.lastOpenCropActive
+	}
+
 	myui.Column(c.Key("qe-drawer-root")).
 		Grow(1).Shrink(1).MinHeight(0).FillWidth().
 		Children(func() {
@@ -769,7 +775,7 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, drawerW float32) {
 
 			// Pin the live Histogram cleanly beneath the top tabs in Adjust mode so it stays
 			// visible as a live optical meter while scrolling Light, Color, or Detail cards below.
-			if !st.CropActive && asset != nil {
+			if !cropTab && asset != nil {
 				myui.Box(c.Key("qe-hist-pinned")).
 					FillWidth().Padding(8, sidePad, 9, sidePad).Shrink(0).
 					Children(func() {
@@ -779,13 +785,13 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, drawerW float32) {
 			}
 
 			scrollKey := "qe-scroll-adjust"
-			if st.CropActive {
+			if cropTab {
 				scrollKey = "qe-scroll-crop"
 			}
 			myui.Scroll(c.Key(scrollKey)).
 				Grow(1).Shrink(1).MinHeight(0).FillWidth().
 				Children(func() {
-					if st.CropActive {
+					if cropTab {
 						myui.Column(c).FillWidth().Padding(12, sidePad, 16, sidePad).Gap(12).Children(func() {
 							a.buildCropDrawerBody(c, drawerW, fullOrientedW, fullOrientedH)
 						})

@@ -78,9 +78,17 @@ func (a *AppUI) drawInBoundsAlphaGrid(p *myui.Painter, dst myui.Rect) {
 // corner minimap, and bottom navigation / Quick Edit dial dock.
 func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH float32, insets app.SafeInsets, topHovered, chromeHovered bool) {
 	st := a.State
-	st.StageW = stageW
+	// Evaluate target Safe Stage Insets using the resting stage width so narrow (<660px)
+	// margin changes commit once at t=0 rather than popping mid-animation during sidebar slides.
+	if a.restingStageW > 0 {
+		st.StageW = a.restingStageW
+	} else {
+		st.StageW = stageW
+	}
 	st.StageH = stageH
-	insets = st.ActiveInsets()
+	targetInsets := st.ActiveInsets()
+	st.StageW = stageW
+	insets = targetInsets
 	roaming := false
 
 	entryState, asset, loadErr := st.CurrentAsset()
@@ -101,13 +109,21 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 	stage := myui.Box(c.Key("stage-root")).
 		Grow(1).FillHeight().Clip()
 
-	// Smoothly animate Safe Stage insets across Inspect / QuickEdit / Annotate / Filmstrip / PureCanvas
-	insetsAnim := myui.Animation{Duration: 160 * time.Millisecond, Ease: myui.EaseOut}
+	// Smoothly animate Safe Stage insets in lockstep with drawer-width (180ms EaseOut)
+	insetsAnim := myui.Animation{Duration: stageTransitionDuration, Ease: myui.EaseOut}
+	rawTop := stage.AnimateTo("inset-top", targetInsets.Top, insetsAnim)
+	rawBot := stage.AnimateTo("inset-bottom", targetInsets.Bottom, insetsAnim)
+	rawLeft := stage.AnimateTo("inset-left", targetInsets.Left, insetsAnim)
+	rawRight := stage.AnimateTo("inset-right", targetInsets.Right, insetsAnim)
+	insetsAnimating := math.Abs(float64(rawTop-targetInsets.Top)) > 0.25 ||
+		math.Abs(float64(rawBot-targetInsets.Bottom)) > 0.25 ||
+		math.Abs(float64(rawLeft-targetInsets.Left)) > 0.25 ||
+		math.Abs(float64(rawRight-targetInsets.Right)) > 0.25
 	insets = app.SafeInsets{
-		Top:    stage.AnimateTo("inset-top", insets.Top, insetsAnim),
-		Bottom: stage.AnimateTo("inset-bottom", insets.Bottom, insetsAnim),
-		Left:   stage.AnimateTo("inset-left", insets.Left, insetsAnim),
-		Right:  stage.AnimateTo("inset-right", insets.Right, insetsAnim),
+		Top:    float32(math.Round(float64(rawTop))),
+		Bottom: float32(math.Round(float64(rawBot))),
+		Left:   float32(math.Round(float64(rawLeft))),
+		Right:  float32(math.Round(float64(rawRight))),
 	}
 	if asset != nil {
 		roaming = st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets)
@@ -173,7 +189,7 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 
 	stage.Children(func() {
 		// 1. Canvas surface (+ corner minimap when zoomed)
-		minimapHovered := a.buildCanvasSurface(c, stageW, stageH, imgW, imgH, insets, entryState, asset, loadErr, roaming)
+		minimapHovered := a.buildCanvasSurface(c, stageW, stageH, imgW, imgH, insets, entryState, asset, loadErr, roaming, insetsAnimating)
 
 		// 2. Slideshow HUD (top-center below 44px top bar)
 		slideshowHovered := a.buildSlideshowHUD(c)
@@ -217,6 +233,7 @@ func (a *AppUI) buildCanvasSurface(
 	asset *decoder.Asset,
 	loadErr error,
 	roaming bool,
+	insetsAnimating bool,
 ) bool {
 	st := a.State
 	if !st.HasImage() {
@@ -426,7 +443,7 @@ func (a *AppUI) buildCanvasSurface(
 		switch {
 		case st.Mode == app.ModeInspect:
 			botClip = bottomBarHeight * chromeAlpha
-		case st.Mode == app.ModeQuickEdit && st.CropActive && stageW < 640:
+		case st.Mode == app.ModeQuickEdit && st.CropActive && a.effectiveLayoutStageW(stageW) < 640:
 			botClip = 84
 		case st.Mode == app.ModeQuickEdit || st.Mode == app.ModeAnnotate:
 			botClip = editBottomBarHeight
@@ -447,7 +464,9 @@ func (a *AppUI) buildCanvasSurface(
 		// views (especially odd-dimensioned photos) never straddle half-texels on HiDPI displays.
 		// Also preserve whole-pixel snapping while panning at exact 1:1 physical zoom (including 90°/270° rotated)
 		// so screenshots stay razor sharp.
-		snapDst := shouldSnapStageDst(a.stage.panning, a.zoom.scrubbing, a.zoom.dialDragging, dst, dpiScale, st.Viewport, imgW, imgH)
+		// Disable per-frame pixel quantization while the sidebar or insets are animating so the photo
+		// glides smoothly without 1px edge breathing jitter, then re-snap cleanly the instant it settles.
+		snapDst := !a.drawerAnimating && !insetsAnimating && shouldSnapStageDst(a.stage.panning, a.zoom.scrubbing, a.zoom.dialDragging, dst, dpiScale, st.Viewport, imgW, imgH)
 		if snapDst {
 			px0 := float32(math.Round(float64(dst.X * dpiScale)))
 			py0 := float32(math.Round(float64(dst.Y * dpiScale)))

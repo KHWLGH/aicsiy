@@ -228,12 +228,13 @@ func (a *AppUI) buildInlineZoomBar(
 	stageW, stageH, imgW, imgH float32,
 	insets app.SafeInsets,
 ) {
-	showSlider := stageW >= 680
+	layoutW := a.effectiveLayoutStageW(stageW)
+	showSlider := layoutW >= 680
 
 	myui.Row(c.Key("inline-zoom-bar")).Gap(4).AlignItems(myui.Center).Shrink(0).Children(func() {
 		if showSlider {
 			sliderW := float32(92)
-			if stageW >= 960 {
+			if layoutW >= 960 {
 				sliderW = 108
 			}
 			a.buildLogZoomTrack(c, "zoom-vernier-dial", sliderW, stageW, stageH, imgW, imgH, insets)

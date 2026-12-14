@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -192,7 +193,26 @@ type AppUI struct {
 	copiedToastID  string
 	copiedToastAt  time.Time
 
+	// Synchronized anti-jitter sidebar transition state
+	drawerAnimating    bool
+	stableStageW       float32
+	restingStageW      float32
+	lastOpenDrawerMode app.Mode
+	lastOpenCropActive bool
+
 	drawImageHook func(p *myui.Painter, dst myui.Rect, asset *decoder.Asset)
+}
+
+const stageTransitionDuration = 180 * time.Millisecond
+
+// effectiveLayoutStageW returns a steady width for discrete responsive breakpoints
+// (filmstrip count, bottom metadata visibility, zoom slider width, compact dock labels)
+// so opening/closing the right sidebar never triggers mid-animation layout pops or flickering.
+func (a *AppUI) effectiveLayoutStageW(stageW float32) float32 {
+	if a.drawerAnimating && a.stableStageW > 0 {
+		return a.stableStageW
+	}
+	return stageW
 }
 
 // PrecompileStartupShaders kicks off concurrent Kage->HLSL + DXBC disk-cache/D3DCompile
@@ -860,7 +880,7 @@ func (a *AppUI) View(c *myui.Context) {
 	if st.PureCanvas && st.HasImage() {
 		pureTarget = 1.0
 	}
-	pureFadeT := root.AnimateTo("pure-canvas-fade", pureTarget, myui.Animation{Duration: 180 * time.Millisecond, Ease: myui.EaseOut})
+	pureFadeT := root.AnimateTo("pure-canvas-fade", pureTarget, myui.Animation{Duration: stageTransitionDuration, Ease: myui.EaseOut})
 
 	canvasBg := ColorDarkroomBg
 	if pureFadeT > 0.001 {
@@ -910,13 +930,30 @@ func (a *AppUI) View(c *myui.Context) {
 		}
 	})
 
-	expandedDrawerW := responsiveDrawerWidth(winW)
+	expandedDrawerW := min(responsiveDrawerWidth(winW), max(winW-240, 0))
 	restingDrawerW := float32(0)
 	if st.SidebarOpen && !st.PureCanvas {
 		restingDrawerW = expandedDrawerW
+		a.lastOpenDrawerMode = st.Mode
+		a.lastOpenCropActive = st.CropActive
 	}
-	drawerW := root.AnimateTo("drawer-width", restingDrawerW, myui.Animation{Duration: 200 * time.Millisecond, Ease: myui.EaseOut})
+	rawDrawerW := root.AnimateTo("drawer-width", restingDrawerW, myui.Animation{Duration: stageTransitionDuration, Ease: myui.EaseOut})
+	drawerAnimating := math.Abs(float64(rawDrawerW-restingDrawerW)) > 0.5
+	drawerW := restingDrawerW
+	if drawerAnimating {
+		// Snap animated width to even integer logical pixels so stageW and stageW/2 stay
+		// strictly whole-pixel aligned (eliminating 1px subpixel shimmer across icons & borders).
+		drawerW = clamp32F(float32(math.Round(float64(rawDrawerW)/2.0)*2.0), 0, expandedDrawerW)
+	}
 	stageW := max(winW-drawerW, 240)
+	restingStageW := max(winW-restingDrawerW, 240)
+	a.drawerAnimating = drawerAnimating
+	a.restingStageW = restingStageW
+	if drawerAnimating {
+		a.stableStageW = max(winW-expandedDrawerW, 240)
+	} else {
+		a.stableStageW = stageW
+	}
 
 	var (
 		imgW, imgH    float32
@@ -939,27 +976,45 @@ func (a *AppUI) View(c *myui.Context) {
 			myui.Row(c.Key("main-split")).Fill().AlignItems(myui.Stretch).Children(func() {
 				imgW, imgH, insets, topHovered, chromeHovered = a.buildStage(c, stageW, winH)
 
-				if drawerW > 1 {
-					// Authentic Windows 11 Photos floating inset rounded card with WinUI 3 LayerOnMica fill
-					// and clean left/right/bottom breathing channels so zoomed photos never collide with the card.
-					const cardInsetL = float32(8)
-					const cardInsetR = float32(12)
-					const cardInsetB = float32(12)
-					cardW := max(expandedDrawerW-cardInsetR-cardInsetL, 220)
-					drawerSlot := myui.Box(c.Key("right-drawer")).
-						Width(drawerW).FillHeight().
-						Padding(topBarHeight, cardInsetR, cardInsetB, cardInsetL).
-						Shrink(0).Clip()
-					drawerSlot.Children(func() {
-						card := myui.Column(c.Key("right-drawer-card")).
-							Width(cardW).FillHeight().Shrink(0).Clip()
-						a.styleFloatingPanelCard(card)
-						card.Children(func() {
-							a.buildDrawer(c, cardW)
-						})
-					})
+				// Pure flex reservation spacer (zero padding / zero clipping collision) keeping
+				// stageW in lockstep while the full-width floating card slides smoothly on the GPU.
+				if drawerW > 0.5 {
+					myui.Box(c.Key("right-drawer")).
+						Width(drawerW).FillHeight().Shrink(0)
 				}
 			})
+
+			if drawerW > 0.5 {
+				// Authentic Windows 11 Photos floating inset rounded card: constant fixed width
+				// translated on the GPU compositor so internal text, sliders, histogram, corners,
+				// and shadow glide rigidly without ever squashing, reflowing, or popping.
+				const cardInsetL = float32(8)
+				const cardInsetR = float32(12)
+				const cardInsetB = float32(12)
+				cardW := max(expandedDrawerW-cardInsetR-cardInsetL, 220)
+				slideX := float32(math.Round(float64(expandedDrawerW - drawerW)))
+				layer := myui.Box(c.Key("right-drawer-layer")).
+					Absolute().Top(topBarHeight).Bottom(0).Left(0).Right(0).
+					Clip().PassThrough()
+				layer.Children(func() {
+					card := myui.Column(c.Key("right-drawer-card")).
+						Absolute().Top(0).Right(cardInsetR).Bottom(cardInsetB).
+						Width(cardW).Clip()
+					if slideX > 0.5 {
+						card.Translate(slideX, 0)
+					}
+					if drawerW < expandedDrawerW-0.5 && expandedDrawerW > 1 {
+						card.Opacity(clamp32F(drawerW/(expandedDrawerW*0.55), 0, 1))
+					}
+					if !st.SidebarOpen {
+						card.IgnoreInput(true)
+					}
+					a.styleFloatingPanelCard(card)
+					card.Children(func() {
+						a.buildDrawer(c, cardW)
+					})
+				})
+			}
 		}
 
 		// Unified full-width 44px desktop top bar (spanning 0..winW across all workspaces; hidden in Pure Canvas)
@@ -1012,7 +1067,7 @@ func (a *AppUI) View(c *myui.Context) {
 
 		// Upper-right frosted HUD Toast cleanly tucked below the 44px top bar
 		myui.ToastViewportBase(c, func(viewport myui.Element, toasts []myui.Toast) {
-			rightPad := restingDrawerW + 16
+			rightPad := drawerW + 16
 			if st.SettingsOpen || st.GalleryOpen {
 				rightPad = 16
 			}
