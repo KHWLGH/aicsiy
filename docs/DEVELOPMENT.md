@@ -2,7 +2,7 @@
 
 # Architecture & Development Guide
 
-**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is about **17.36 MiB**.
+**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is about **16.96 MiB**.
 
 ## Tech Stack
 

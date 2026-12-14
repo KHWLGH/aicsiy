@@ -2,7 +2,7 @@
 
 # 技术架构与开发指南
 
-**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 主程序约 **17.36 MiB**，可独立运行。
+**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 主程序约 **16.96 MiB**，可独立运行。
 
 ## 技术栈
 

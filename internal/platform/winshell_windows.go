@@ -24,7 +24,8 @@ var (
 	procCloseClipboard        = user32Shell.NewProc("CloseClipboard")
 	procEmptyClipboard        = user32Shell.NewProc("EmptyClipboard")
 	procSetClipboardData      = user32Shell.NewProc("SetClipboardData")
-	procSystemParametersInfoW = user32Shell.NewProc("SystemParametersInfoW")
+	procSystemParametersInfoW   = user32Shell.NewProc("SystemParametersInfoW")
+	procAllowSetForegroundWin   = user32Shell.NewProc("AllowSetForegroundWindow")
 	procGlobalAlloc           = kernel32Shell.NewProc("GlobalAlloc")
 	procGlobalLock            = kernel32Shell.NewProc("GlobalLock")
 	procGlobalUnlock          = kernel32Shell.NewProc("GlobalUnlock")
@@ -395,7 +396,16 @@ func OpenExternalURL(rawURL string) error {
 	return nil
 }
 
-// OpenLocalFile launches an existing local file (e.g. a downloaded setup.exe or archive)
+// AllowForegroundRelaunch grants any child process spawned during relaunch permission to take
+// foreground focus cleanly on Windows after the current window closes.
+func AllowForegroundRelaunch() {
+	if procAllowSetForegroundWin.Find() == nil {
+		const asfwAny = ^uintptr(0) // ASFW_ANY (0xFFFFFFFF)
+		_, _, _ = procAllowSetForegroundWin.Call(asfwAny)
+	}
+}
+
+// OpenLocalFile launches an existing local file (e.g. a downloaded installer)
 // using the OS default handler.
 func OpenLocalFile(path string) error {
 	path = strings.TrimSpace(path)

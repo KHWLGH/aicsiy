@@ -52,7 +52,7 @@
 
 ## Why aicsiy
 
-The Windows x64 executable is about **17.36 MiB**. Windows, macOS and Linux releases build for amd64 and arm64 with `CGO_ENABLED=0` and a **30 MiB** limit per executable. [Benchmark and visual results](docs/PERFORMANCE.zh-CN.md)
+The Windows x64 executable is about **16.96 MiB**. Windows, macOS and Linux releases build for amd64 and arm64 with `CGO_ENABLED=0` and a **30 MiB** limit per executable. [Benchmark and visual results](docs/PERFORMANCE.zh-CN.md)
 
 - **Zero-Occlusion Fluent 2 Studio**: Native Dark / Light / Follow-System themes with Windows 11 DWM rounded frames, glare-free GPU **Fluent 2 Acrylic** popovers, solid WinUI 3 dialogs, System/Custom accent colors, chromeless empty canvas, zero-shift bottom bar, idle auto-hide (`2.2s`), and edge-to-edge **Pure Canvas (`Tab`)**.
 - **37 viewing and 11 export formats** include camera RAW, AVIF/HEIC/JXL, EXR, PSD, tiled SVG, animated WebP/GIF/APNG, lossless `VP8L` WebP and 16-bit HDR PNG. [Formats & HDR reference](docs/GUIDE.md#formats-raw-and-hdr)
@@ -95,7 +95,7 @@ See also **[CHANGELOG.md](CHANGELOG.md)** (latest **[1.1.0](changelog/1.1.0/en-U
 Requires **Go 1.27+** (`CGO_ENABLED=0`) with zero C/C++ toolchains. See **[Architecture & Development](docs/DEVELOPMENT.md)** for the full codec breakdown, cross-platform builds, shader regeneration, headless D3D11 screenshots, and packaging.
 
 ```powershell
-# Windows Pure-Go release build (~17.36 MiB, FP16 HDR + precompiled shaders)
+# Windows Pure-Go release build (~16.96 MiB, FP16 HDR + precompiled shaders)
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 # Static analysis and test suite

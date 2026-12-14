@@ -55,6 +55,9 @@ func OpenExternalURL(rawURL string) error {
 	return nil
 }
 
+// AllowForegroundRelaunch is a Windows-specific foreground permission hint (no-op on macOS/Linux).
+func AllowForegroundRelaunch() {}
+
 // OpenLocalFile opens an existing local file (e.g. a downloaded release archive or DMG)
 // using the OS default handler.
 func OpenLocalFile(path string) error {

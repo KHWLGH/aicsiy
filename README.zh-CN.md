@@ -52,7 +52,7 @@
 
 ## 核心特性
 
-Windows x64 主程序约 **17.36 MiB**。Windows、macOS 和 Linux 的 amd64、arm64 构建均使用 `CGO_ENABLED=0`，每个可执行文件的上限为 **30 MiB**。[性能与视觉复测](docs/PERFORMANCE.zh-CN.md)
+Windows x64 主程序约 **16.96 MiB**。Windows、macOS 和 Linux 的 amd64、arm64 构建均使用 `CGO_ENABLED=0`，每个可执行文件的上限为 **30 MiB**。[性能与视觉复测](docs/PERFORMANCE.zh-CN.md)
 
 - **零遮挡 Fluent 2 桌面工作室**：支持**跟随系统 / 深色 / 浅色**原生主题与 Windows 11 DWM 圆角窗框、无眩光 GPU **Fluent 2 亚克力**弹出层、实底 WinUI 3 对话框、跟随系统/自定义强调色、极简无框空画布、零偏移底栏、静止自动隐藏工具栏（`2.2s`）与全幅无边**纯画布（`Tab`）**。
 - **37 种查看格式、11 种导出格式**，涵盖相机 RAW、AVIF/HEIC/JXL、EXR、PSD、瓦片 SVG 与 WebP/GIF/APNG 动图，支持无损 `VP8L` WebP 与 16 位 HDR PNG。[支持格式与 HDR](docs/GUIDE.zh-CN.md#支持格式与-hdr)
@@ -95,7 +95,7 @@ Windows x64 主程序约 **17.36 MiB**。Windows、macOS 和 Linux 的 amd64、a
 需要 **Go 1.27+**（`CGO_ENABLED=0`），无需 GCC / MinGW / MSVC。完整编解码依赖、跨平台编译、着色器重建、无头 D3D11 截图与打包流程详见 **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)**。
 
 ```powershell
-# Windows 纯 Go 发行构建（约 17.36 MiB，开启原生 FP16 HDR 与预编译着色器）
+# Windows 纯 Go 发行构建（约 16.96 MiB，开启原生 FP16 HDR 与预编译着色器）
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 # 静态检查与全量测试

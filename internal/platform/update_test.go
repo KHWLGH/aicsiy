@@ -425,3 +425,66 @@ func TestCompareSemverPrereleaseNumeric(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanupStaleOldAndUpdateDownloads(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. Missing .old executable returns immediately without waiting for retry delays.
+	missingOld := filepath.Join(dir, "missing.exe.old")
+	start := time.Now()
+	if !cleanupStaleFileWithRetry(missingOld, []time.Duration{2 * time.Second}) {
+		t.Fatal("expected missing stale file to succeed immediately")
+	}
+	if time.Since(start) > 200*time.Millisecond {
+		t.Fatalf("expected missing stale file fast path, took %v", time.Since(start))
+	}
+
+	// 2. Existing .old executable is deleted cleanly.
+	oldExe := filepath.Join(dir, "aicsiy.exe.old")
+	if err := os.WriteFile(oldExe, []byte("old-binary"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !cleanupStaleFileWithRetry(oldExe, []time.Duration{0, 10 * time.Millisecond}) {
+		t.Fatal("expected existing stale file to be removed")
+	}
+	if _, err := os.Stat(oldExe); !os.IsNotExist(err) {
+		t.Fatalf("expected %s to be deleted, stat err=%v", oldExe, err)
+	}
+
+	// 3. cleanupStaleUpdateDir removes expired packages (>=7d) and stale temp files (>=1h), keeping fresh ones.
+	dlDir := filepath.Join(dir, "updates")
+	if err := os.MkdirAll(dlDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	mkFile := func(name string, age time.Duration) string {
+		p := filepath.Join(dlDir, name)
+		if err := os.WriteFile(p, []byte("data"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ts := now.Add(-age)
+		if err := os.Chtimes(p, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	expiredPkg := mkFile("aicsiy-v1.0.0-setup.exe", 8*24*time.Hour)
+	freshPkg := mkFile("aicsiy-v1.1.0-setup.exe", 24*time.Hour)
+	stalePart := mkFile(".aicsiy-dl-12345.part", 2*time.Hour)
+	staleStage := mkFile(".aicsiy-stage-67890", 2*time.Hour)
+	freshPart := mkFile(".aicsiy-dl-active.part", 5*time.Minute)
+
+	cleanupStaleUpdateDir(dlDir, 7*24*time.Hour, time.Hour, now)
+
+	for _, gone := range []string{expiredPkg, stalePart, staleStage} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Errorf("expected stale file %s to be removed, err=%v", filepath.Base(gone), err)
+		}
+	}
+	for _, kept := range []string{freshPkg, freshPart} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Errorf("expected fresh file %s to be kept, err=%v", filepath.Base(kept), err)
+		}
+	}
+}

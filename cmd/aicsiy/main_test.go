@@ -253,3 +253,12 @@ func TestPreparePrintFileWideGamutAndNativeFastPath(t *testing.T) {
 		t.Fatalf("expected 16-bit Display P3 -> sRGB conversion to shift G < 100, got %+v", c3)
 	}
 }
+
+func TestRelaunchProcessNoopOnEmptyPath(t *testing.T) {
+	if err := relaunchProcess("", ""); err != nil {
+		t.Fatalf("expected empty relaunch path to be a no-op, got %v", err)
+	}
+	if err := relaunchProcess("   ", t.TempDir()); err != nil {
+		t.Fatalf("expected whitespace relaunch path to be a no-op, got %v", err)
+	}
+}

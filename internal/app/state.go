@@ -105,14 +105,9 @@ type ShellCapabilities interface {
 	SupportsDefaultApps() bool
 }
 
-// UpdateHost is an optional WindowHost extension bridging MyGo's native signed updater
-// (github.com/egoist/mygo/plugins/updater/native) and process relaunch into Settings -> About.
+// UpdateHost is an optional WindowHost extension enabling process relaunch
+// after a user-consented portable self-update in Settings -> About.
 type UpdateHost interface {
-	NativeUpdaterEnabled() bool
-	NativeAvailableVersion() string
-	NativeLastCheck() time.Time
-	TriggerNativeUpdateCheck()
-	SyncUpdaterPreferences(autoCheck, includePrereleases bool)
 	RelaunchApp()
 }
 

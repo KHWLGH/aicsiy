@@ -680,8 +680,6 @@ type Strings struct {
 	AboutStarGitHubBtn       string
 	AboutStarGitHubTip       string
 	AboutSecUpdate           string
-	AboutUpdateNativeIdle    string
-	AboutUpdateNativeAvail   string
 	AboutLastCheckedFmt      string
 	AboutSkippedVerFmt       string
 	AboutAutoUpdateTitle     string
@@ -1347,8 +1345,6 @@ var zhStrings = Strings{
 	AboutStarGitHubBtn:       "去 Github 给个 Star",
 	AboutStarGitHubTip:       "在浏览器打开 aicsiy GitHub 仓库并点亮 Star",
 	AboutSecUpdate:           "软件更新",
-	AboutUpdateNativeIdle:    "已启用 MyGo 原生签名增量更新（默认手动检查）",
-	AboutUpdateNativeAvail:   "发现新版本 v%s，点击检查更新打开原生更新窗口",
 	AboutLastCheckedFmt:      "上次检查：%s",
 	AboutSkippedVerFmt:       "已跳过版本 %s",
 	AboutAutoUpdateTitle:     "自动检查更新",
@@ -2013,8 +2009,6 @@ var enStrings = Strings{
 	AboutStarGitHubBtn:       "Star on GitHub",
 	AboutStarGitHubTip:       "Open the aicsiy GitHub repository in your browser to give it a Star",
 	AboutSecUpdate:           "Software Updates",
-	AboutUpdateNativeIdle:    "MyGo signed delta updater ready (manual check by default)",
-	AboutUpdateNativeAvail:   "Version v%s is available — click Check for Updates to install",
 	AboutLastCheckedFmt:      "Last checked: %s",
 	AboutSkippedVerFmt:       "Skipped version %s",
 	AboutAutoUpdateTitle:     "Automatic Update Checks",

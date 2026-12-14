@@ -975,20 +975,10 @@ func TestSettingsHIGVisualDump(t *testing.T) {
 
 type fakeUpdateHost struct {
 	fakeHost
-	nativeEnabled    bool
-	nativeAvail      string
-	nativeChecks     int
-	syncedAuto       bool
-	syncedPrerelease bool
-	relaunchCount    int
+	relaunchCount int
 }
 
-func (h *fakeUpdateHost) NativeUpdaterEnabled() bool          { return h.nativeEnabled }
-func (h *fakeUpdateHost) NativeAvailableVersion() string      { return h.nativeAvail }
-func (h *fakeUpdateHost) NativeLastCheck() time.Time          { return time.Time{} }
-func (h *fakeUpdateHost) TriggerNativeUpdateCheck()           { h.nativeChecks++ }
-func (h *fakeUpdateHost) RelaunchApp()                        { h.relaunchCount++ }
-func (h *fakeUpdateHost) SyncUpdaterPreferences(a, pre bool)  { h.syncedAuto, h.syncedPrerelease = a, pre }
+func (h *fakeUpdateHost) RelaunchApp() { h.relaunchCount++ }
 
 func TestAboutGitHubStarAndEnhancedUpdaterControls(t *testing.T) {
 	// 1. Default auto-check is strictly OFF; Star button lives ONLY in Settings -> About (not Command Palette).
@@ -1026,20 +1016,20 @@ func TestAboutGitHubStarAndEnhancedUpdaterControls(t *testing.T) {
 		t.Fatalf("missing update toggle rows in Settings -> About; texts=%v", tt.Texts())
 	}
 
-	// Toggle opt-in auto check & prerelease channel -> persists & syncs to UpdateHost.
+	// Toggle opt-in auto check & prerelease channel -> persists into settings.
 	if err := tt.Click(tr.AboutAutoUpdateTitle); err != nil {
 		t.Fatalf("click auto-update toggle: %v", err)
 	}
 	tt.Frame()
-	if !st.Settings.AutoCheckUpdates || !updHost.syncedAuto {
-		t.Fatalf("expected AutoCheckUpdates=true synced to host, got settings=%v host=%v", st.Settings.AutoCheckUpdates, updHost.syncedAuto)
+	if !st.Settings.AutoCheckUpdates {
+		t.Fatalf("expected AutoCheckUpdates=true after click")
 	}
 	if err := tt.Click(tr.AboutPrereleaseTitle); err != nil {
 		t.Fatalf("click prerelease toggle: %v", err)
 	}
 	tt.Frame()
-	if !st.Settings.IncludePrereleases || !updHost.syncedPrerelease {
-		t.Fatalf("expected IncludePrereleases=true synced to host, got settings=%v host=%v", st.Settings.IncludePrereleases, updHost.syncedPrerelease)
+	if !st.Settings.IncludePrereleases {
+		t.Fatalf("expected IncludePrereleases=true after click")
 	}
 
 	// 2. Simulate downloaded portable update with verified checksum -> MUST ask for explicit user consent before replacing;
@@ -1106,20 +1096,5 @@ func TestAboutGitHubStarAndEnhancedUpdaterControls(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText(tr.AboutOpenFileBtn) {
 		t.Fatalf("expected %q button for installer download, texts=%v", tr.AboutOpenFileBtn, tt.Texts())
-	}
-	uiApp.updateMu.Lock()
-	uiApp.updateDownloadedPath = ""
-	uiApp.updateMu.Unlock()
-
-	// 3. When MyGo native signed updater is enabled, clicking Check for Updates delegates directly to MyGo native window.
-	updHost.nativeEnabled = true
-	updHost.nativeAvail = "1.3.0"
-	tt.Frame()
-	if err := tt.Click(tr.AboutCheckUpdateBtn); err != nil {
-		t.Fatalf("click Check for Updates in native updater mode: %v", err)
-	}
-	tt.Frame()
-	if updHost.nativeChecks != 1 {
-		t.Fatalf("expected TriggerNativeUpdateCheck called once, got %d", updHost.nativeChecks)
 	}
 }

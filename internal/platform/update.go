@@ -660,7 +660,8 @@ func moveOrCopyFile(src, dst string) error {
 	return nil
 }
 
-// CleanupStaleOldExecutable removes any leftover *.exe.old backup left from a prior portable self-update.
+// CleanupStaleOldExecutable removes any leftover *.exe.old backup left from a prior portable self-update,
+// retrying briefly in case the exiting previous process has not yet released its image handle.
 func CleanupStaleOldExecutable() {
 	if runtime.GOOS != "windows" {
 		return
@@ -669,7 +670,72 @@ func CleanupStaleOldExecutable() {
 	if err != nil || curExe == "" {
 		return
 	}
-	_ = os.Remove(curExe + ".old")
+	if resolved, rerr := filepath.EvalSymlinks(curExe); rerr == nil && resolved != "" {
+		curExe = resolved
+	}
+	cleanupStaleFileWithRetry(curExe+".old", []time.Duration{
+		0,
+		150 * time.Millisecond,
+		250 * time.Millisecond,
+		400 * time.Millisecond,
+		600 * time.Millisecond,
+		800 * time.Millisecond,
+		1 * time.Second,
+		1 * time.Second,
+	})
+}
+
+func cleanupStaleFileWithRetry(path string, delays []time.Duration) bool {
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return true
+	}
+	for _, d := range delays {
+		if d > 0 {
+			time.Sleep(d)
+		}
+		err := os.Remove(path)
+		if err == nil || os.IsNotExist(err) {
+			return true
+		}
+	}
+	return false
+}
+
+// CleanupStaleUpdateDownloads prunes stale temporary transfer files (>1h) and expired downloaded
+// update packages (>maxAge) from UpdateDownloadDir().
+func CleanupStaleUpdateDownloads(maxAge time.Duration) {
+	cleanupStaleUpdateDir(UpdateDownloadDir(), maxAge, time.Hour, time.Now())
+}
+
+func cleanupStaleUpdateDir(dir string, maxAge, tempMaxAge time.Duration, now time.Time) {
+	if dir == "" {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		age := now.Sub(info.ModTime())
+		name := e.Name()
+		isTemp := strings.HasPrefix(name, ".aicsiy-dl-") || strings.HasPrefix(name, ".aicsiy-stage-") || strings.HasSuffix(name, ".part")
+		if isTemp {
+			if tempMaxAge > 0 && age >= tempMaxAge {
+				_ = os.Remove(filepath.Join(dir, name))
+			}
+			continue
+		}
+		if maxAge > 0 && age >= maxAge {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+	}
 }
 
 func normalizeSemverString(v string) string {

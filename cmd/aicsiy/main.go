@@ -26,19 +26,19 @@ import (
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
-	"github.com/egoist/mygo/plugins/updater"
-	updaternative "github.com/egoist/mygo/plugins/updater/native"
 	"github.com/egoist/mygo/ui"
 )
 
 type mygoHost struct {
-	mu            sync.RWMutex
-	win           *mygo.Window
-	state         *app.State
-	themeSet      bool
-	lastThemeMode app.ThemeMode
-	lastDark      bool
-	updaterReady  atomic.Bool
+	mu              sync.RWMutex
+	win             *mygo.Window
+	state           *app.State
+	themeSet        bool
+	lastThemeMode   app.ThemeMode
+	lastDark        bool
+	startExe        string
+	startDir        string
+	relaunchPending atomic.Bool
 }
 
 func (h *mygoHost) isZH() bool {
@@ -103,40 +103,10 @@ func (h *mygoHost) Update(fn func()) {
 	}
 }
 
-func (h *mygoHost) NativeUpdaterEnabled() bool {
-	return mygo.Updater.Enabled()
-}
-
-func (h *mygoHost) NativeAvailableVersion() string {
-	if !h.updaterReady.Load() || !mygo.Updater.Enabled() {
-		return ""
-	}
-	return updater.AvailableVersion()
-}
-
-func (h *mygoHost) NativeLastCheck() time.Time {
-	if !h.updaterReady.Load() || !mygo.Updater.Enabled() {
-		return time.Time{}
-	}
-	return updater.LastCheck()
-}
-
-func (h *mygoHost) TriggerNativeUpdateCheck() {
-	if !h.updaterReady.Load() {
-		return
-	}
-	updater.CheckForUpdates()
-}
-
-func (h *mygoHost) SyncUpdaterPreferences(autoCheck, includePrereleases bool) {
-	mygo.Updater.SetPrereleases(includePrereleases)
-	if h.updaterReady.Load() && mygo.Updater.Enabled() {
-		updater.SetAutomaticChecks(autoCheck)
-	}
-}
-
 func (h *mygoHost) RelaunchApp() {
-	mygo.App.Relaunch()
+	platform.AllowForegroundRelaunch()
+	h.relaunchPending.Store(true)
+	mygo.App.Quit()
 }
 
 func (h *mygoHost) OpenFileDialog(onPicked func(paths []string)) {
@@ -785,7 +755,15 @@ func main() {
 	mygo.Theme.SetSource(mygo.ThemeDark)
 
 	// Multi-instance enabled: each launch opens an independent GPU viewer window for side-by-side comparison.
-	host := &mygoHost{}
+	startExe, _ := os.Executable()
+	if resolved, err := filepath.EvalSymlinks(startExe); err == nil && resolved != "" {
+		startExe = resolved
+	}
+	startDir, _ := os.Getwd()
+	host := &mygoHost{
+		startExe: startExe,
+		startDir: startDir,
+	}
 	state := app.NewState(host)
 	host.state = state
 
@@ -822,26 +800,6 @@ func main() {
 	// Load persisted settings early so CLI image decoding & single-instance IPC can start BEFORE Win32/D3D11 init!
 	state.LoadUserSettings(app.DefaultSettingsPath(), nil)
 	state.Viewport.SyncDeviceScale(platform.WindowScale(0))
-
-	// Register MyGo's native UI updater plugin (zero WebView dependency, Ed25519 + bsdiff delta updates
-	// when built with a signing key). Automatic background checks stay OFF by default until the user opts in.
-	updLang := ""
-	if state.Settings.Language == "zh-Hans" || state.Settings.Language == "en" {
-		updLang = state.Settings.Language
-	}
-	mygo.Use(updaternative.New(updater.Options{
-		DisableAutomaticChecks: true,
-		Icon:                   resources.IconPNG,
-		Language:               updLang,
-	}))
-	host.updaterReady.Store(true)
-	mygo.Updater.SetPrereleases(state.Settings.IncludePrereleases)
-	if mygo.Updater.Enabled() && state.Settings.AutoCheckUpdates {
-		updater.SetAutomaticChecks(true)
-	}
-	updater.OnChange(func() {
-		host.Update(func() {})
-	})
 
 	var cliPaths []string
 	var cliAction string
@@ -1019,11 +977,13 @@ func main() {
 	var moveTimer *time.Timer
 	mygo.App.OnBeforeQuit(func(event *mygo.QuitEvent) {
 		if !rootUI.WaitForPendingSaves(5*time.Second) && !event.SessionEnding {
+			host.relaunchPending.Store(false)
 			event.PreventDefault()
 			return
 		}
 		rootUI.FlushCompletedSaves()
 		if !event.SessionEnding && !rootUI.RequestWindowClose(mygo.App.Quit) {
+			host.relaunchPending.Store(false)
 			event.PreventDefault()
 			host.Update(func() {})
 			return
@@ -1296,7 +1256,8 @@ func main() {
 		// AFTER first frame so neither startup nor the first HDR photo / Quick Edit ever stalls.
 		isZH := state.Lang == i18n.LangZH
 		go func() {
-			platform.CleanupStaleOldExecutable()
+			go platform.CleanupStaleOldExecutable()
+			go platform.CleanupStaleUpdateDownloads(7 * 24 * time.Hour)
 			time.Sleep(120 * time.Millisecond)
 			editor.PrecompileHDRPresentShader()
 			time.Sleep(130 * time.Millisecond)
@@ -1310,4 +1271,30 @@ func main() {
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
 	}
+	if host.relaunchPending.Load() {
+		archive.CloseAll()
+		_ = relaunchProcess(host.startExe, host.startDir)
+	}
+}
+
+func relaunchProcess(exePath, workDir string) error {
+	exePath = strings.TrimSpace(exePath)
+	if exePath == "" {
+		return nil
+	}
+	cmd := exec.Command(exePath)
+	if workDir != "" {
+		cmd.Dir = workDir
+	}
+	if runtime.GOOS != "windows" {
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	if cmd.Process != nil {
+		_ = cmd.Process.Release()
+	}
+	return nil
 }

@@ -939,16 +939,8 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 	runtimeInfo := fmt.Sprintf("%s / %s · %s", runtime.GOOS, runtime.GOARCH, runtime.Version())
 
 	var updHost app.UpdateHost
-	nativeEnabled := false
-	nativeAvail := ""
-	var nativeLastCheck time.Time
 	if uh, ok := st.Host.(app.UpdateHost); ok && uh != nil {
 		updHost = uh
-		nativeEnabled = uh.NativeUpdaterEnabled()
-		if nativeEnabled {
-			nativeAvail = strings.TrimSpace(uh.NativeAvailableVersion())
-			nativeLastCheck = uh.NativeLastCheck()
-		}
 	}
 
 	a.updateMu.Lock()
@@ -1024,7 +1016,7 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 		})
 	})
 
-	// Card 2: Software Updates (MyGo native signed delta updater + enhanced GitHub Releases fallback)
+	// Card 2: Software Updates (HTTPS GitHub Releases with SHA-256 verification)
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
 		settingsSectionLabel(c, tr.AboutSecUpdate)
 		settingsGroup(c, "about-update-card", incContrast, func() {
@@ -1034,14 +1026,7 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 				Children(func() {
 					statusTxt := tr.AboutUpdateIdle
 					statusCol := ColorTextSecondary
-					if nativeEnabled {
-						if nativeAvail != "" {
-							statusTxt = fmt.Sprintf(tr.AboutUpdateNativeAvail, strings.TrimPrefix(nativeAvail, "v"))
-							statusCol = ColorAccentBright
-						} else {
-							statusTxt = tr.AboutUpdateNativeIdle
-						}
-					} else if checking {
+					if checking {
 						statusTxt = tr.AboutCheckingUpdate
 						statusCol = ColorAccentBright
 					} else if upErr != "" {
@@ -1058,21 +1043,18 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 					}
 
 					var metaParts []string
-					lastCheckTime := nativeLastCheck
-					if lastCheckTime.IsZero() && st.Settings.LastUpdateCheckUnix > 0 {
-						lastCheckTime = time.Unix(st.Settings.LastUpdateCheckUnix, 0)
-					}
-					if !lastCheckTime.IsZero() {
+					if st.Settings.LastUpdateCheckUnix > 0 {
+						lastCheckTime := time.Unix(st.Settings.LastUpdateCheckUnix, 0)
 						metaParts = append(metaParts, fmt.Sprintf(tr.AboutLastCheckedFmt, lastCheckTime.Local().Format("2006-01-02 15:04")))
 					}
-					if !nativeEnabled && isSkipped {
+					if isSkipped {
 						metaParts = append(metaParts, fmt.Sprintf(tr.AboutSkippedVerFmt, upInfo.LatestTag))
 					}
 
 					myui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 						myui.Row(c).FillWidth().Gap(6).AlignItems(myui.Center).Children(func() {
 							myui.Text(c, statusTxt).FontSize(12.5).FontWeight(500).LineHeight(1.35).TextColor(statusCol).Shrink(1).MinWidth(0)
-							if !nativeEnabled && checked && !checking && upInfo.HasUpdate && upInfo.Prerelease {
+							if checked && !checking && upInfo.HasUpdate && upInfo.Prerelease {
 								myui.Box(c).Padding(1, 6).Radius(RadiusSubControl).Background(ColorWarningSoft).Border(1, ColorWarningBorder).Shrink(0).Children(func() {
 									myui.Text(c, tr.AboutPrereleaseBadge).FontSize(10).FontWeight(600).TextColor(ColorWarningText).NoWrap()
 								})
@@ -1088,16 +1070,12 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 						checkBtn.Opacity(0.55)
 					}
 					if !checking && !downloading && checkBtn.Clicked() {
-						if nativeEnabled && updHost != nil {
-							updHost.TriggerNativeUpdateCheck()
-						} else {
-							a.startUpdateCheck(true)
-						}
+						a.startUpdateCheck(true)
 					}
 				})
 
-			// Expanded Release Details, Progress Bar & User-Consented Portable Replacement (GitHub Releases fallback)
-			if !nativeEnabled && checked && !checking && upInfo.HasUpdate && (manualCheck || !isSkipped || downloading || downloadedPath != "") {
+			// Expanded Release Details, Progress Bar & User-Consented Portable Replacement
+			if checked && !checking && upInfo.HasUpdate && (manualCheck || !isSkipped || downloading || downloadedPath != "") {
 				myui.Box(c.Key("about-update-details-wrap")).FillWidth().Padding(0, settingsRowPadX, 12, settingsRowPadX).Children(func() {
 					panel := myui.Column(c.Key("about-update-details")).
 						FillWidth().Padding(11, 13).Gap(9).
@@ -1283,9 +1261,6 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 			settingsToggleRowSub(c, "set-auto-update", tr.AboutAutoUpdateTitle, tr.AboutAutoUpdateDesc, st.Settings.AutoCheckUpdates, func() {
 				st.Settings.AutoCheckUpdates = !st.Settings.AutoCheckUpdates
 				st.PersistSettings()
-				if updHost != nil {
-					updHost.SyncUpdaterPreferences(st.Settings.AutoCheckUpdates, st.Settings.IncludePrereleases)
-				}
 			})
 
 			settingsDivider(c)
@@ -1294,9 +1269,6 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 			settingsToggleRowSub(c, "set-update-prerelease", tr.AboutPrereleaseTitle, tr.AboutPrereleaseDesc, st.Settings.IncludePrereleases, func() {
 				st.Settings.IncludePrereleases = !st.Settings.IncludePrereleases
 				st.PersistSettings()
-				if updHost != nil {
-					updHost.SyncUpdaterPreferences(st.Settings.AutoCheckUpdates, st.Settings.IncludePrereleases)
-				}
 			})
 		})
 	})
@@ -1486,9 +1458,6 @@ func (a *AppUI) MaybeScheduleOptInAutoUpdateCheck() {
 	if a.State == nil || !a.State.Settings.AutoCheckUpdates {
 		return
 	}
-	if uh, ok := a.State.Host.(app.UpdateHost); ok && uh != nil && uh.NativeUpdaterEnabled() {
-		return // MyGo's native updater handles its own background timer when enabled
-	}
 	a.updateMu.Lock()
 	if a.updateAutoScheduled {
 		a.updateMu.Unlock()
@@ -1513,9 +1482,6 @@ func (a *AppUI) MaybeScheduleOptInAutoUpdateCheck() {
 func (a *AppUI) hasUnseenUpdateAvailable() bool {
 	if a.State == nil {
 		return false
-	}
-	if uh, ok := a.State.Host.(app.UpdateHost); ok && uh != nil && uh.NativeUpdaterEnabled() {
-		return strings.TrimSpace(uh.NativeAvailableVersion()) != ""
 	}
 	a.updateMu.Lock()
 	checked := a.updateChecked
