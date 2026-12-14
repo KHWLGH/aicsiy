@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"strconv"
 	"time"
 
@@ -12,26 +13,32 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-// MinimapState tracks pointer dragging inside the corner zoom navigator minimap.
+// MinimapState tracks pointer dragging and quiet idle auto-fade on the corner zoom navigator.
 type MinimapState struct {
-	dragging bool
+	dragging     bool
+	wasRoaming   bool
+	lastScale    float32
+	lastOffX     float32
+	lastOffY     float32
+	lastActiveAt time.Time
 }
 
 const (
-	filmstripBarHeight      = float32(54) // Tactile Fluent 2 Acrylic filmstrip tray with popped hero active frame
+	filmstripBarHeight      = float32(48) // Compact centered floating rounded tray hovering lightly above the seamless bottom strip
 	filmstripOuterRadius    = RadiusContainer
 	filmstripUniformPadding = float32(6)
 	filmstripThumbRadius    = RadiusControl // 6: unified control radius
-	filmstripThumbH         = float32(34)
-	filmstripActiveThumbH   = float32(42) // Active frame rises cleanly above neighbor thumbnails!
-	filmstripThumbW         = float32(46)
-	filmstripActiveThumbW   = float32(60)
+	filmstripThumbH         = float32(32)
+	filmstripActiveThumbH   = float32(36) // Clean subtle optical pop inside 48px tray (exact 6px top/bottom margin)
+	filmstripThumbW         = float32(44)
+	filmstripActiveThumbW   = float32(52)
 	filmstripThumbGap       = float32(5)
-	filmstripActiveExtraGap = float32(4)
+	filmstripActiveExtraGap = float32(5)
 
-	minimapOuterRadius = RadiusContainer // 8
-	minimapPadding     = float32(4)
-	minimapInnerRadius = minimapOuterRadius - minimapPadding // 4
+	minimapOuterRadius  = RadiusControl // 6: sleek thin-bezel Lightroom navigator
+	minimapPadding      = float32(2)
+	minimapInnerRadius  = minimapOuterRadius - minimapPadding // 4: strict concentricity
+	minimapIdleFadeTime = 1800 * time.Millisecond
 )
 
 func filmstripVisibleCount(stageW float32, total int) int {
@@ -43,21 +50,22 @@ func canSeedFilmstripThumb(asset *decoder.Asset) bool {
 	return asset != nil && asset.Thumb != nil && (asset.Format != decoder.FormatRAW || asset.PreviewOnly)
 }
 
-// buildDockedFilmstripBand renders a tactile, centered Fluent 2 Acrylic filmstrip scrubber
-// floating 8px above the 36px docked status bar with spring-animated active frame pop & hover lift.
-func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32) bool {
+// buildDockedFilmstripBand renders a frameless, centered row of thumbnails directly on the
+// continuous window floor above the bottom strip (zero outer box/border), and smoothly
+// auto-collapses whenever the user zooms beyond Fit so the zoomed photo gets the full stage.
+func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roaming bool) bool {
 	st := a.State
 	total := st.Playlist.Len()
 	if total <= 1 || st.PureCanvas || st.Mode != app.ModeInspect {
 		return false
 	}
 
-	const slotTotalH = filmstripBarHeight + 10 // 54px tray + 8px bottom breathing + 2px shadow room
+	const slotTotalH = filmstripBarHeight + 2 // 48px frameless strip + 2px breathing above bottom controls
 	wrap := myui.Row(c.Key("filmstrip-slide-wrap")).
 		FillWidth().Justify(myui.Center).AlignItems(myui.End).
-		Padding(0, 12, 8, 12).PassThrough()
+		Padding(0, 12, 2, 12).PassThrough()
 	targetH := float32(0)
-	if st.Settings.ShowFilmstrip {
+	if st.Settings.ShowFilmstrip && !roaming {
 		targetH = slotTotalH
 	}
 	animH := wrap.AnimateTo("filmstrip-height", targetH, myui.Animation{
@@ -87,10 +95,9 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32) bool {
 	wrap.Children(func() {
 		strip := myui.Row(c.Key("filmstrip-bar")).
 			Height(filmstripBarHeight).
-			Padding(filmstripUniformPadding, 8).
+			Padding(filmstripUniformPadding, 4).
 			Gap(filmstripThumbGap).
 			AlignItems(myui.Center)
-		a.styleAcrylicDock(strip, filmstripOuterRadius, false, false)
 		stripHovered = strip.Hovered()
 
 		strip.HandleInput(func(ev myui.InputEvent) bool {
@@ -172,9 +179,9 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32) bool {
 					if ml > 0 || mr > 0 {
 						item.Margin(0, mr, 0, ml)
 					}
-					item.Shadow(0, 4, 12, 0, myui.RGBA(0, 0, 0, 0.50))
+					item.Shadow(0, 2, 10, 0, myui.RGBA(0, 0, 0, 0.34))
 				} else if !hovered && !a.effectiveReduceTransparency() {
-					item.Opacity(0.84)
+					item.Opacity(0.72)
 				}
 
 				item.Draw(func(painter *myui.Painter, r myui.Rect) {
@@ -186,17 +193,15 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32) bool {
 						painter.Fill(r, myui.RGBA(255, 255, 255, 0.06), filmstripThumbRadius)
 					}
 					if active {
-						// Crisp neutral white keyline + subtle dark inner contrast stroke
-						keyline := myui.Rect{X: r.X + 2.25, Y: r.Y + 2.25, W: max(r.W-4.5, 1), H: max(r.H-4.5, 1)}
-						painter.Stroke(keyline, myui.RGBA(0, 0, 0, 0.45), max(filmstripThumbRadius-2.25, 1), 1.0)
-						frame := myui.Rect{X: r.X + 0.9, Y: r.Y + 0.9, W: max(r.W-1.8, 1), H: max(r.H-1.8, 1)}
-						painter.Stroke(frame, myui.RGBA(255, 255, 255, 0.96), max(filmstripThumbRadius-0.9, 1), 1.8)
+						// Apple Photos / Windows Photos clean flush neutral white edge (zero jarring neon box or inner moat)
+						frame := myui.Rect{X: r.X + 0.75, Y: r.Y + 0.75, W: max(r.W-1.5, 1), H: max(r.H-1.5, 1)}
+						painter.Stroke(frame, myui.RGBA(255, 255, 255, 0.92), max(filmstripThumbRadius-0.75, 1), 1.5)
 					} else if hovered {
-						in := myui.Rect{X: r.X + 0.6, Y: r.Y + 0.6, W: max(r.W-1.2, 1), H: max(r.H-1.2, 1)}
-						painter.Stroke(in, myui.RGBA(255, 255, 255, 0.65), max(filmstripThumbRadius-0.6, 1), 1.2)
+						in := myui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: max(r.W-1, 1), H: max(r.H-1, 1)}
+						painter.Stroke(in, myui.RGBA(255, 255, 255, 0.48), max(filmstripThumbRadius-0.5, 1), 1.0)
 					} else {
 						in := myui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: max(r.W-1, 1), H: max(r.H-1, 1)}
-						painter.Stroke(in, myui.RGBA(255, 255, 255, 0.10), max(filmstripThumbRadius-0.5, 1), 1.0)
+						painter.Stroke(in, myui.RGBA(255, 255, 255, 0.08), max(filmstripThumbRadius-0.5, 1), 1.0)
 					}
 				})
 
@@ -209,24 +214,28 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32) bool {
 	return stripHovered
 }
 
-// buildZoomMinimap renders an interactive Liquid Glass corner viewport navigator in the
-// bottom-right of the stage whenever zoomed beyond Fit (and Settings.ShowMinimap is true).
-// Clicking or dragging inside the minimap pans the viewport instantaneously across large images.
+// buildZoomMinimap renders a sleek, Lightroom-style corner viewport navigator that appears
+// cleanly while zooming or panning beyond Fit and softly fades away once idle so it never
+// lingers as an intrusive box over the photograph.
 func (a *AppUI) buildZoomMinimap(
 	c *myui.Context,
 	stageW, stageH, dispImgW, dispImgH float32,
 	insets app.SafeInsets,
 	dispRect myui.Rect,
+	topClip, botClip float32,
 	asset *decoder.Asset,
 ) bool {
 	st := a.State
 	if !st.Settings.ShowMinimap || st.PureCanvas || (st.Mode != app.ModeInspect && st.Mode != app.ModeAnnotate) || asset == nil {
+		a.minimap.wasRoaming = false
 		return false
 	}
 	if stageW < 380 || stageH < 280 {
+		a.minimap.wasRoaming = false
 		return false
 	}
 	if !st.Viewport.IsRoaming(stageW, stageH, dispImgW, dispImgH, insets) || dispImgW <= 0 || dispImgH <= 0 {
+		a.minimap.wasRoaming = false
 		return false
 	}
 
@@ -236,9 +245,9 @@ func (a *AppUI) buildZoomMinimap(
 		return false
 	}
 
-	maxW, maxH := float32(132), float32(96)
+	maxW, maxH := float32(118), float32(84)
 	if stageW < 560 || stageH < 420 {
-		maxW, maxH = 96, 72
+		maxW, maxH = 88, 66
 	}
 	ew, eh := st.Viewport.EffectiveSize(dispImgW, dispImgH)
 	aspect := ew / max(eh, 1)
@@ -254,16 +263,54 @@ func (a *AppUI) buildZoomMinimap(
 	botOff := bottomBarHeight + 12
 	if st.Mode == app.ModeAnnotate {
 		botOff = editBottomBarHeight + 12
-	} else if st.Settings.ShowFilmstrip && st.Playlist.Len() > 1 {
-		botOff = bottomBarHeight + filmstripBarHeight + 12
 	}
 	nav := myui.Box(c.Key("zoom-minimap")).
-		Absolute().Right(16).Bottom(botOff).
+		Absolute().Right(14).Bottom(botOff).
 		Size(mapW+2*minimapPadding, mapH+2*minimapPadding).Padding(minimapPadding).
 		Radius(minimapOuterRadius).
-		Shadow(0, 10, 24, 0, myui.RGBA(0, 0, 0, 0.30)).
+		Shadow(0, 4, 14, 0, myui.RGBA(0, 0, 0, 0.24)).
 		Cursor(myui.CursorPointer).
 		Label(a.tr().SetMinimapTitle)
+
+	now := c.Now()
+	curScale := st.Viewport.EffectiveScale(stageW, stageH, dispImgW, dispImgH, insets)
+	hovered := nav.Hovered()
+	viewportMoved := !a.minimap.wasRoaming ||
+		math.Abs(float64(curScale-a.minimap.lastScale)) > 1e-4 ||
+		math.Abs(float64(st.Viewport.OffsetX-a.minimap.lastOffX)) > 0.5 ||
+		math.Abs(float64(st.Viewport.OffsetY-a.minimap.lastOffY)) > 0.5
+	a.minimap.wasRoaming = true
+	a.minimap.lastScale = curScale
+	a.minimap.lastOffX = st.Viewport.OffsetX
+	a.minimap.lastOffY = st.Viewport.OffsetY
+	if viewportMoved || a.stage.panning || a.zoom.scrubbing || a.zoom.dialDragging || a.minimap.dragging || hovered || a.minimap.lastActiveAt.IsZero() {
+		a.minimap.lastActiveAt = now
+	}
+	elapsed := now.Sub(a.minimap.lastActiveAt)
+	targetAlpha := float32(0.0)
+	dur := 260 * time.Millisecond
+	if elapsed < minimapIdleFadeTime {
+		if hovered || a.minimap.dragging {
+			targetAlpha = 1.0
+		} else {
+			targetAlpha = 0.88
+		}
+		dur = 130 * time.Millisecond
+		if !hovered && !a.minimap.dragging && !a.stage.panning && !a.zoom.scrubbing && !a.zoom.dialDragging {
+			c.After(minimapIdleFadeTime - elapsed)
+		}
+	}
+	alpha := nav.AnimateTo("minimap-alpha", targetAlpha, myui.Animation{
+		Duration:  dur,
+		Ease:      myui.EaseOut,
+		NonMotion: true,
+	})
+	if alpha < 0.999 {
+		nav.Opacity(alpha)
+	}
+	if alpha < 0.04 {
+		nav.IgnoreInput(true)
+	}
 
 	panToNorm := func(localX, localY float32) {
 		nx := clamp01F32((localX - minimapPadding) / mapW)
@@ -310,7 +357,15 @@ func (a *AppUI) buildZoomMinimap(
 	visCrop := a.Recipe.EffectiveCropBase()
 	cropInMinimap := st.Mode == app.ModeAnnotate && !visCrop.IsFull()
 	nav.Draw(func(p *myui.Painter, r myui.Rect) {
-		a.drawAcrylicBackdrop(p, r, minimapOuterRadius)
+		if alpha < 0.02 {
+			return
+		}
+		// Sleek Lightroom-style minimal dark translucent carrier (no clunky double-bordered glass bezel)
+		bg := myui.RGBA(18, 18, 20, 0.62)
+		if a.effectiveReduceTransparency() {
+			bg = ColorPopoverSolidBg
+		}
+		p.Fill(r, bg, minimapOuterRadius)
 		inner := myui.Rect{X: r.X + minimapPadding, Y: r.Y + minimapPadding, W: mapW, H: mapH}
 		p.Clip(inner, minimapInnerRadius, func() {
 			drawRect := inner
@@ -356,11 +411,11 @@ func (a *AppUI) buildZoomMinimap(
 				p.Image(bmp, drawRect, myui.FillBox)
 			}
 
-			// Compute visible stage viewport rectangle in normalized [0..1] image coords
+			// Compute visible clipped stage viewport rectangle in normalized [0..1] image coords
 			vx0 := clamp01F32((0 - dispRect.X) / max(dispRect.W, 1))
-			vy0 := clamp01F32((0 - dispRect.Y) / max(dispRect.H, 1))
+			vy0 := clamp01F32((topClip - dispRect.Y) / max(dispRect.H, 1))
 			vx1 := clamp01F32((stageW - dispRect.X) / max(dispRect.W, 1))
-			vy1 := clamp01F32((stageH - dispRect.Y) / max(dispRect.H, 1))
+			vy1 := clamp01F32(((stageH - botClip) - dispRect.Y) / max(dispRect.H, 1))
 
 			vr := myui.Rect{
 				X: inner.X + vx0*inner.W,
@@ -368,12 +423,33 @@ func (a *AppUI) buildZoomMinimap(
 				W: max((vx1-vx0)*inner.W, 6),
 				H: max((vy1-vy0)*inner.H, 6),
 			}
-			p.Fill(vr, myui.RGBA(255, 255, 255, 0.14), 3)
-			p.Stroke(vr, myui.RGBA(0, 0, 0, 0.36), 3, 2.4)
-			p.Stroke(vr, myui.RGBA(255, 255, 255, 0.94), 3, 1.4)
+			// Dim regions outside the visible viewport (Photoshop / Lightroom Navigator aesthetic)
+			dimCol := myui.RGBA(0, 0, 0, 0.44)
+			if vr.Y > inner.Y {
+				p.Fill(myui.Rect{X: inner.X, Y: inner.Y, W: inner.W, H: vr.Y - inner.Y}, dimCol, 0)
+			}
+			vrBot := vr.Y + vr.H
+			inBot := inner.Y + inner.H
+			if inBot > vrBot {
+				p.Fill(myui.Rect{X: inner.X, Y: vrBot, W: inner.W, H: inBot - vrBot}, dimCol, 0)
+			}
+			if vr.X > inner.X {
+				p.Fill(myui.Rect{X: inner.X, Y: vr.Y, W: vr.X - inner.X, H: vr.H}, dimCol, 0)
+			}
+			vrRight := vr.X + vr.W
+			inRight := inner.X + inner.W
+			if inRight > vrRight {
+				p.Fill(myui.Rect{X: vrRight, Y: vr.Y, W: inRight - vrRight, H: vr.H}, dimCol, 0)
+			}
+			p.Stroke(vr, myui.RGBA(255, 255, 255, 0.92), 2, 1.25)
 		})
-		rim := myui.Rect{X: inner.X + 0.5, Y: inner.Y + 0.5, W: max(inner.W-1, 1), H: max(inner.H-1, 1)}
-		p.Stroke(rim, myui.RGBA(255, 255, 255, 0.16), minimapInnerRadius, 1)
+		// Single whisper-thin outer hairline (zero double-wall bezel)
+		rim := myui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: max(r.W-1, 1), H: max(r.H-1, 1)}
+		rimCol := myui.RGBA(255, 255, 255, 0.16)
+		if a.effectiveIncreaseContrast() {
+			rimCol = myui.RGBA(255, 255, 255, 0.34)
+		}
+		p.Stroke(rim, rimCol, max(minimapOuterRadius-0.5, 1), 1.0)
 	})
-	return nav.Hovered()
+	return hovered && alpha >= 0.04
 }

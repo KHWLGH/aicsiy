@@ -323,7 +323,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 	incContrast := a.effectiveIncreaseContrast()
 	bindMinW := float32(96)
 	searchPad, resetPad := float32(11), float32(12)
-	rowPadLeft, rowPadRight, rowGap := float32(16), float32(14), float32(8)
+	rowPadLeft, rowPadRight, rowGap := settingsRowPadX, float32(16), float32(10)
 	if bodyW < 430 {
 		bindMinW = 82
 		searchPad, resetPad = 8, 8
@@ -333,11 +333,11 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 	// Top filter & global Reset-All toolbar
 	myui.Row(c.Key("set-sc-toolbar")).FillWidth().Gap(8).AlignItems(myui.Center).Children(func() {
 		searchBox := myui.Row(c.Key("set-sc-search-box")).
-			Grow(1).MinWidth(0).Height(34).Padding(0, searchPad).Gap(8).
+			Grow(1).MinWidth(0).Height(36).Padding(0, searchPad).Gap(8).
 			AlignItems(myui.Center).
-			Radius(9).
-			Background(myui.RGBA(0, 0, 0, 0.26)).
-			Border(1, myui.RGBA(255, 255, 255, 0.09))
+			Radius(RadiusControl).
+			Background(ColorSettingsCardBg).
+			Border(1, ColorSettingsCardBorder)
 		if searchBox.Pressed() && a.recordingShortcut != "" {
 			a.recordingShortcut = ""
 		}
@@ -369,9 +369,9 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 
 		hasCustom := st.Settings.HasCustomShortcuts()
 		rstAll := myui.Row(c.Key("set-sc-reset-all")).
-			Height(34).Padding(0, resetPad).Gap(6).
+			Height(36).Padding(0, resetPad).Gap(6).
 			AlignItems(myui.Center).
-			Radius(9).Shrink(0).
+			Radius(RadiusControl).Shrink(0).
 			Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
 			Label(tr.ScResetAllBtn)
 		if bodyW < 240 {
@@ -495,7 +495,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 					recording := a.recordingShortcut == id
 
 					row := myui.Row(c.Key("sc-row-"+string(id))).
-						FillWidth().Height(42).Padding(0, rowPadRight, 0, rowPadLeft).Gap(rowGap).
+						FillWidth().Height(48).Padding(0, rowPadRight, 0, rowPadLeft).Gap(rowGap).
 						AlignItems(myui.Center)
 					rowHov := row.Hovered()
 					if recording {
@@ -507,7 +507,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 					row.Children(func() {
 						// Left: Action name + subtle cyan modified indicator dot
 						myui.Row(c).Grow(1).MinWidth(0).Gap(7).AlignItems(myui.Center).Children(func() {
-							myui.Text(c, title).FontSize(13).FontWeight(500).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().MinWidth(0)
+							myui.Text(c, title).FontSize(13.5).FontWeight(500).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().MinWidth(0)
 							if modified {
 								myui.Box(c).Size(5.5, 5.5).Radius(3).Background(ColorAccentCyan).Shrink(0)
 							}
@@ -575,7 +575,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 						bindBtn := myui.Row(c.Key(bindKey)).
 							MinWidth(bindMinW).Height(27).Padding(0, 10).Gap(4).
 							AlignItems(myui.Center).Justify(myui.Center).Shrink(0).
-							Radius(7).
+							Radius(RadiusControl).
 							Focusable().InputMethod(false).
 							FocusRingColor(myui.Transparent).
 							Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).

@@ -1461,7 +1461,7 @@ var enStrings = Strings{
 	PresetMono:         "Mono",
 	PresetPunch:        "Punchy",
 	PresetFuji:         "Fuji",
-	PresetCinema:       "Teal & Orange",
+	PresetCinema:       "Cinema",
 	PresetStrength:     "Intensity",
 	AdjustHeading:      "Adjustments",
 	AutoEnhanceBtn:     "Auto",

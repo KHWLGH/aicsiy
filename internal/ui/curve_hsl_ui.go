@@ -51,14 +51,16 @@ func (a *AppUI) activeCurveChannelPtr() *editor.CurveChannel {
 	}
 }
 
-// buildAdjustSubModeBar renders clean borderless inline text tabs [ 光色调节  曲线  混色 HSL ]
-// directly beneath the live Histogram — eliminating the stacked double-segmented-box clutter!
+// buildAdjustSubModeBar renders quiet borderless text pills [ 光色调节  曲线  混色 HSL ]
+// inside the floating Editor card — subordinate to the top stacked icon tabs without loud boxes.
 func (a *AppUI) buildAdjustSubModeBar(c *myui.Context) {
 	tr := a.tr()
 	hasSliders := a.Recipe.HasLightEdits() || a.Recipe.HasColorGroupEdits() || a.Recipe.HasDetailEdits()
 
-	myui.Column(c.Key("qe-adj-submode-bar")).FillWidth().Children(func() {
-		myui.Row(c).FillWidth().Height(30).Gap(4).AlignItems(myui.Stretch).Children(func() {
+	myui.Row(c.Key("qe-adj-submode-bar")).
+		FillWidth().Height(28).Gap(4).
+		AlignItems(myui.Stretch).
+		Children(func() {
 			tabs := []struct {
 				id       uint8
 				key      string
@@ -72,30 +74,26 @@ func (a *AppUI) buildAdjustSubModeBar(c *myui.Context) {
 			for _, tb := range tabs {
 				tb := tb
 				act := a.adjustUI.panelTab == tb.id
-				btn := myui.Box(c.Key(tb.key)).
-					Grow(1).FillHeight().
+				btn := myui.Row(c.Key(tb.key)).
+					Grow(1).FillHeight().Gap(4).Center().
+					Radius(RadiusControl).
 					Cursor(myui.CursorPointer).
 					Label(tb.label)
 				hov := btn.Hovered()
 				fg := ColorTextMuted
 				weight := 500
 				if act {
+					btn.Background(ColorActiveNeutralBg)
 					fg = ColorTextPrimary
 					weight = 600
 				} else if hov {
+					btn.Background(ColorChromeHoverBg)
 					fg = ColorTextSecondary
 				}
 				btn.Children(func() {
-					myui.Row(c).Fill().Gap(4).Center().Children(func() {
-						myui.Text(c, tb.label).FontSize(11.5).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
-						if !act && tb.modified {
-							myui.Box(c).Size(4, 4).Radius(2).Background(ColorAccentCyan).Shrink(0)
-						}
-					})
-					if act {
-						myui.Row(c).Absolute().Bottom(0).Left(0).Right(0).Justify(myui.Center).PassThrough().Children(func() {
-							myui.Box(c).Width(20).Height(2).Radius(1).Background(ColorAccentCyan)
-						})
+					myui.Text(c, tb.label).FontSize(11.5).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
+					if !act && tb.modified {
+						myui.Box(c).Size(4, 4).Radius(2).Background(ColorAccentCyan).Shrink(0)
 					}
 				})
 				if btn.Clicked() {
@@ -104,8 +102,6 @@ func (a *AppUI) buildAdjustSubModeBar(c *myui.Context) {
 				}
 			}
 		})
-		myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
-	})
 }
 
 func (a *AppUI) buildToneCurveEditor(c *myui.Context, hist cache.Histogram, drawerW float32) {
@@ -137,7 +133,7 @@ func (a *AppUI) buildToneCurveEditor(c *myui.Context, hist cache.Histogram, draw
 				Height(22).Padding(0, 7).Gap(4).AlignItems(myui.Center).
 				Cursor(myui.CursorPointer).
 				Label("Curve " + ch.label)
-			StyleMattePill(pill, 6, act, pill.Hovered())
+			StyleMattePill(pill, RadiusSubControl, act, pill.Hovered())
 			fg := ColorTextMuted
 			if act {
 				fg = ColorTextPrimary
@@ -188,7 +184,7 @@ func (a *AppUI) buildToneCurveEditor(c *myui.Context, hist cache.Histogram, draw
 		Cursor(myui.CursorCrosshair).
 		Tooltip(tr.CurveHint).
 		Label("Tone Curve Plot")
-	StyleMatteCard(plot, 10)
+	plot.Radius(RadiusControl).Background(myui.RGBA(0, 0, 0, 0.24)).Border(1, myui.RGBA(255, 255, 255, 0.05))
 
 	plotW := drawerW - 1 - 2*drawerSidePadding(drawerW) // Draw records the actual plot width.
 	if a.lastCurvePlotW > 40 {
@@ -385,36 +381,35 @@ func (a *AppUI) buildHSLMixerEditor(c *myui.Context) {
 	sel := clampIntUI(a.adjustUI.hslBand, 0, editor.HSLBandCount-1)
 	a.adjustUI.hslBand = sel
 
-	// Single compact row of 6 glowing color swatches
-	myui.Row(c.Key("qe-hsl-swatches")).FillWidth().Justify(myui.SpaceBetween).AlignItems(myui.Center).Padding(2, 2).Children(func() {
+	// Clean Lightroom / Apple Photos row of 6 circular color swatches with concentric ring selection (zero square boxes)
+	myui.Row(c.Key("qe-hsl-swatches")).FillWidth().Justify(myui.SpaceBetween).AlignItems(myui.Center).Padding(4, 6).Children(func() {
 		for _, b := range bands {
 			b := b
 			act := sel == b.idx
 			mod := !a.Recipe.HSL[b.idx].IsZero()
 			sw := myui.Column(c.Key(fmt.Sprintf("qe-hsl-band-%d", b.idx))).
-				Width(36).Height(38).Gap(3).AlignItems(myui.Center).Justify(myui.Center).
-				Radius(8).
+				Width(32).Height(34).Gap(3).AlignItems(myui.Center).Justify(myui.Center).
 				Cursor(myui.CursorPointer).
 				Tooltip(b.label).
 				Label("HSL " + b.label)
-			if act {
-				sw.Background(myui.RGBA(255, 255, 255, 0.12)).Border(1, myui.RGBA(255, 255, 255, 0.26))
-			} else if sw.Hovered() {
-				sw.Background(myui.RGBA(255, 255, 255, 0.07))
-			}
+			hov := sw.Hovered()
 			sw.Children(func() {
-				dotSz := float32(14)
+				ring := myui.Box(c).Size(24, 24).Radius(12).Center()
 				if act {
-					dotSz = 16
+					ring.Border(1.75, ColorTextPrimary)
+				} else if hov {
+					ring.Border(1.25, myui.RGBA(255, 255, 255, 0.34))
 				}
-				dot := myui.Box(c).Size(dotSz, dotSz).Radius(dotSz * 0.5).Background(b.col)
-				if act {
-					dot.Border(1.5, ColorTextPrimary)
-				}
+				ring.Children(func() {
+					dot := myui.Box(c).Size(15, 15).Radius(7.5).Background(b.col)
+					if !act {
+						dot.Border(1, myui.RGBA(255, 255, 255, 0.14))
+					}
+				})
 				if mod {
-					myui.Box(c).Size(4, 4).Radius(2).Background(ColorAccentBright)
+					myui.Box(c).Size(3.5, 3.5).Radius(1.75).Background(ColorTextSecondary)
 				} else {
-					myui.Box(c).Size(4, 4)
+					myui.Box(c).Size(3.5, 3.5)
 				}
 			})
 			if sw.Clicked() {

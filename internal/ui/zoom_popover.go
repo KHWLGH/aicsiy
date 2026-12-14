@@ -206,29 +206,18 @@ func (a *AppUI) buildLogZoomTrack(
 		midY := r.Y + r.H*0.5
 		tx := r.X + zoomTrackPad
 		tw := max(r.W-2*zoomTrackPad, 1)
+		const trackH = float32(3.0)
 
-		// Base quiet studio track + subtle Fit tick mark
-		p.Fill(myui.Rect{X: tx, Y: midY - 1.25, W: tw, H: 2.5}, myui.RGBA(255, 255, 255, 0.14), 1.25)
-		fitX := tx + float32(fitLogT)*tw
-		p.Fill(myui.Rect{X: fitX - 0.65, Y: midY - 4.0, W: 1.3, H: 8.0}, myui.RGBA(255, 255, 255, 0.34), 0.65)
-
-		// Active accent span from Fit to thumb
+		// Authentic Windows 11 Photos zoom track + luminous accent fill + Fit detent notch
+		p.Fill(myui.Rect{X: tx, Y: midY - trackH*0.5, W: tw, H: trackH}, myui.RGBA(255, 255, 255, 0.20), trackH*0.5)
 		kx := tx + float32(curLogT)*tw
-		spanL := min(fitX, kx)
-		spanR := max(fitX, kx)
-		if spanR-spanL > 0.5 {
-			p.Fill(myui.Rect{X: spanL, Y: midY - 1.25, W: spanR - spanL, H: 2.5}, ColorAccentCyan, 1.25)
+		if kx-tx > 0.5 {
+			p.Fill(myui.Rect{X: tx, Y: midY - trackH*0.5, W: kx - tx, H: trackH}, ColorAccentCyan, trackH*0.5)
 		}
+		fitX := tx + float32(fitLogT)*tw
+		p.Fill(myui.Rect{X: fitX - 0.65, Y: midY - 3.6, W: 1.3, H: 7.2}, myui.RGBA(255, 255, 255, 0.42), 0.65)
 
-		// Crisp desktop thumb dot
-		knobR := float32(5.0)
-		if hot {
-			knobR = 5.75
-			p.Fill(myui.Rect{X: kx - 8.5, Y: midY - 8.5, W: 17, H: 17}, ColorAccentSoft, 8.5)
-		}
-		knobRect := myui.Rect{X: kx - knobR, Y: midY - knobR, W: knobR * 2, H: knobR * 2}
-		p.Fill(knobRect, ColorTextPrimary, knobR)
-		p.Stroke(knobRect, myui.RGBA(0, 0, 0, 0.42), knobR, 1.0)
+		drawFluentSliderThumb(p, kx, midY, 6.2, hot, a.zoom.dialDragging)
 	})
 }
 
@@ -279,15 +268,18 @@ func (a *AppUI) buildZoomCluster(
 	}
 
 	zoomLbl := fmt.Sprintf("%d%%", pct)
-	pctBtn := myui.Box(c.Key("zoom-pct-"+anchorID)).
-		MinWidth(pctMinW).Height(pctH).Padding(0, 8).Radius(RadiusControl).Center().Shrink(0).
+	pctBtn := myui.Row(c.Key("zoom-pct-"+anchorID)).
+		MinWidth(pctMinW).Height(pctH).Padding(0, 8).Gap(4).Radius(RadiusControl).
+		AlignItems(myui.Center).Justify(myui.Center).Shrink(0).
 		Cursor(myui.CursorResizeEW).
 		Tooltip(tr.ZoomFineHeading).
 		Label(zoomLbl)
 	if *openPtr {
 		pctBtn.Background(ColorActiveNeutralBg).Border(1, ColorActiveNeutralBorder)
 	} else if pctBtn.Hovered() {
-		pctBtn.Background(ColorChromeHoverBg)
+		pctBtn.Background(myui.RGBA(255, 255, 255, 0.095)).Border(1, ColorControlBorder)
+	} else {
+		pctBtn.Background(ColorControlFillBg).Border(1, ColorControlBorder)
 	}
 	pctBtn.HandleInput(func(ev myui.InputEvent) bool {
 		if imgW <= 0 || imgH <= 0 {
@@ -356,7 +348,8 @@ func (a *AppUI) buildZoomCluster(
 		if *openPtr || pctBtn.Hovered() {
 			fg = ColorTextPrimary
 		}
-		myui.Text(c, zoomLbl).FontSize(pctFont).FontWeight(600).Font(FontMono).FontFeatures("tnum").TextColor(fg).NoWrap().Shrink(0)
+		myui.Text(c, zoomLbl).FontSize(pctFont).FontWeight(500).Font(FontMono).FontFeatures("tnum").TextColor(fg).NoWrap().Shrink(0)
+		myui.Icon(c, IconChevronDown).Size(9, 9).TextColor(ColorTextMuted).Shrink(0)
 	})
 
 	// Sleek vertical Studio Zoom Dropdown Menu (156px wide, compact rows with active checkmarks)
@@ -411,7 +404,7 @@ func (a *AppUI) buildZoomCluster(
 			row.Children(func() {
 				myui.Box(c).Size(12, 12).Center().Shrink(0).Children(func() {
 					if act {
-						myui.Icon(c, IconCheck).Size(11, 11).TextColor(ColorTextPrimary)
+						myui.Icon(c, IconCheck).Size(11, 11).TextColor(ColorAccentCyan)
 					}
 				})
 				tv := myui.Text(c, pr.label).Grow(1).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()

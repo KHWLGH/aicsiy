@@ -50,9 +50,11 @@ func TestDesktopRadiusScaleAndConcentricity(t *testing.T) {
 	}
 }
 
-// TestZeroJumpDesktopAcrylic verifies that Fluent 2 Acrylic stays permanently active across
-// docks, filmstrip, Welcome, Settings, Gallery, and Command Palette (zero state jumping between
-// Fit and Zoom), and cleanly degrades to 0 acrylic blur surfaces when Reduce Transparency is enabled.
+// TestZeroJumpDesktopAcrylic verifies the Fluent 2 material architecture:
+//   - Persistent docked chrome (top bar, bottom bar, docked filmstrip, side panes, Settings, Gallery, Quick Edit)
+//     uses clean solid / native OS Mica layers with ZERO in-app acrylic passes (and zero Fit/Zoom jumping).
+//   - Transient overlays (Command Palette, Context Menu, Popovers, Pure Canvas HUD) use calibrated Fluent 2 Acrylic.
+//   - ReduceTransparency cleanly suppresses all transient acrylic passes as well.
 func TestZeroJumpDesktopAcrylic(t *testing.T) {
 	dir := t.TempDir()
 	var paths []string
@@ -81,21 +83,21 @@ func TestZeroJumpDesktopAcrylic(t *testing.T) {
 		tt.Frame()
 	}
 
-	// 1. Welcome screen -> >=1 frosted acrylic top bar
+	// 1. Welcome screen -> 0 acrylic surfaces on persistent top bar
 	settle()
-	if uiApp.LastFrameAcrylicCount() == 0 {
-		t.Fatalf("Welcome expected >=1 acrylic surface, got %d", uiApp.LastFrameAcrylicCount())
+	if uiApp.LastFrameAcrylicCount() != 0 {
+		t.Fatalf("Welcome persistent chrome expected 0 acrylic surfaces, got %d", uiApp.LastFrameAcrylicCount())
 	}
 
-	// 2. Fit Inspect vs 300% Zoomed Inspect -> identical acrylic surface count (zero jumping!)
+	// 2. Fit Inspect vs 300% Zoomed Inspect -> both 0 persistent acrylic surfaces (zero material jumping!)
 	if !st.OpenPaths(paths) {
 		t.Fatal("OpenPaths failed")
 	}
 	waitReady(t, st)
 	settle()
 	fitAcrylic := uiApp.LastFrameAcrylicCount()
-	if fitAcrylic < 2 {
-		t.Fatalf("Fit Inspect expected >=2 acrylic surfaces (dock+filmstrip), got %d", fitAcrylic)
+	if fitAcrylic != 0 {
+		t.Fatalf("Fit Inspect docked chrome & filmstrip expected 0 acrylic surfaces, got %d", fitAcrylic)
 	}
 
 	st.Viewport.SetScaleContinuous(-1, -1, winW, winH, 900, 600, 3.0, false, st.ActiveInsets())
@@ -108,37 +110,38 @@ func TestZeroJumpDesktopAcrylic(t *testing.T) {
 	st.Viewport.Fit()
 	settle()
 
-	// 3. Full-window Settings, full-window Gallery, and Command Palette -> consistent acrylic shell
+	// 3. Persistent Settings & Gallery -> 0 acrylic; transient Command Palette -> >=1 acrylic
 	for _, tc := range []struct {
-		name string
-		set  func(bool)
-		minA int
+		name  string
+		set   func(bool)
+		wantA int
 	}{
-		{"Settings", func(v bool) { st.SettingsOpen = v }, 2}, // top bar + docked left rail
-		{"Gallery", func(v bool) { st.GalleryOpen = v }, 1},   // top bar
-		{"Palette", func(v bool) { st.PaletteOpen = v }, fitAcrylic + 1},
+		{"Settings", func(v bool) { st.SettingsOpen = v }, 0},
+		{"Gallery", func(v bool) { st.GalleryOpen = v }, 0},
+		{"Palette", func(v bool) { st.PaletteOpen = v }, 1},
 	} {
 		tc.set(true)
 		settle()
-		if uiApp.LastFrameAcrylicCount() < tc.minA {
-			t.Fatalf("%s expected >=%d acrylic surfaces, got %d", tc.name, tc.minA, uiApp.LastFrameAcrylicCount())
+		if uiApp.LastFrameAcrylicCount() != tc.wantA {
+			t.Fatalf("%s expected %d acrylic surfaces, got %d", tc.name, tc.wantA, uiApp.LastFrameAcrylicCount())
 		}
 		tc.set(false)
 	}
 
-	// 4. Quick Edit Adjust / Crop / Annotate -> consistent acrylic consoles
+	// 4. Quick Edit Adjust / Crop / Annotate docked bars -> 0 acrylic
 	for _, tab := range []app.EditTab{app.EditTabAdjust, app.EditTabCrop, app.EditTabAnnotate} {
 		st.SetEditTab(tab)
 		settle()
-		if uiApp.LastFrameAcrylicCount() == 0 {
-			t.Fatalf("EditTab(%v) expected >=1 acrylic surface, got 0", tab)
+		if uiApp.LastFrameAcrylicCount() != 0 {
+			t.Fatalf("EditTab(%v) persistent chrome expected 0 acrylic surfaces, got %d", tab, uiApp.LastFrameAcrylicCount())
 		}
 	}
 	st.ExitQuickEdit()
 	settle()
 
-	// 5. ReduceTransparency cleanly suppresses all frosted acrylic blur passes
+	// 5. ReduceTransparency cleanly suppresses transient acrylic passes (Command Palette)
 	st.Settings.ReduceTransparency = true
+	st.PaletteOpen = true
 	settle()
 	if uiApp.LastFrameAcrylicCount() != 0 {
 		t.Fatalf("ReduceTransparency must suppress all acrylic passes, got %d", uiApp.LastFrameAcrylicCount())

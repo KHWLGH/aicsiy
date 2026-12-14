@@ -81,17 +81,17 @@ func TestSeamlessSidebarAndGroupedInspectorLayout(t *testing.T) {
 		t.Fatalf("expected flush Windows 11 caption strip right margin 0.0, got %.2f", ctrlRightMargin)
 	}
 
-	// 2. Full-height translucent sidebar extends to right/bottom window edges while letting
-	//    BgAmbient warm glow flow softly through the frosted docked chrome (R > B).
+	// 2. Floating inset right Info card stays calm & color-neutral (#272727, zero muddy ambient bleed)
+	//    while BgAmbient warm glow remains on the viewing stage outside the floating card.
 	img := tt.Image()
 	sidebarLeft := int(winW - DrawerExpandedWidth)
 	stageEdgePx := pixelNRGBA(img, sidebarLeft-12, 400)
-	botRightPx := pixelNRGBA(img, winW-4, winH-4)
+	botRightPx := pixelNRGBA(img, winW-24, winH-24)
 	if int(stageEdgePx.R) <= int(stageEdgePx.B)+6 {
 		t.Fatalf("expected warm ambient stage outside sidebar, got %v", stageEdgePx)
 	}
-	if int(botRightPx.R) <= int(botRightPx.B) {
-		t.Fatalf("expected translucent warm ambient wash breathing through right sidebar: bot=%v", botRightPx)
+	if absInt(int(botRightPx.R)-int(botRightPx.B)) > 8 || absInt(int(botRightPx.R)-int(botRightPx.G)) > 8 {
+		t.Fatalf("expected clean neutral floating right Info card without muddy color bleed: bot=%v", botRightPx)
 	}
 
 	// 3. Flush Quick Edit studio tabs sit immediately below the 44px unified top bar (zero dead spacer).

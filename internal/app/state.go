@@ -603,12 +603,13 @@ func (s *State) ActiveInsets() SafeInsets {
 		return PureCanvasInsets()
 	}
 	insets := DefaultInspectInsets()
+	editing := s.Mode == ModeQuickEdit || s.Mode == ModeAnnotate
 	cropping := s.Mode == ModeQuickEdit && s.CropActive
-	if cropping {
+	if editing {
 		insets = QuickEditInsets()
 	} else if s.Mode == ModeInspect {
 		if s.Settings.ShowFilmstrip && s.Playlist.Len() > 1 {
-			insets.Bottom = 112 // 40px bottom bar + 8px gap + 54px acrylic filmstrip + 10px breathing
+			insets.Bottom = 108 // 40px bottom strip + 6px gap + 50px floating filmstrip + 12px breathing
 		}
 	}
 	if s.StageW > 0 && s.StageW < 660 {

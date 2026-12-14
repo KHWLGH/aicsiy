@@ -138,10 +138,24 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 					assertNarrowDistinct(t, win, title, gal, editBtn, infoBtn, setBtn, windowControls())
 					prevNav := find(uiApp.tipSC(tr.PrevImageTip, app.ShortcutPrevImage))
 					filmBtn := find(uiApp.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip))
+					// When zoomed (roaming), filmstrip auto-collapses smoothly to return the full stage to the photo,
+					// while the sleek minimap sits cleanly above the frameless bottom strip without overlapping controls.
 					first := len(paths) - filmstripVisibleCount(stage.W, len(paths)) + 1
+					if _, hasThumb := tt.Find(fmt.Sprintf("Thumb %d", first)); hasThumb {
+						t.Fatalf("expected filmstrip to auto-collapse when zoomed beyond Fit")
+					}
+					assertNarrowDistinct(t, stage, prevNav, filmBtn, find(tr.SetMinimapTitle))
+
+					// In Fit mode, the frameless filmstrip glides smoothly back above the bottom strip with zero overlap.
+					st.Viewport.Fit()
+					settle()
+					prevNav = find(uiApp.tipSC(tr.PrevImageTip, app.ShortcutPrevImage))
+					filmBtn = find(uiApp.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip))
 					stripFirst := find(fmt.Sprintf("Thumb %d", first))
 					stripLast := find(fmt.Sprintf("Thumb %d", len(paths)))
-					assertNarrowDistinct(t, stage, prevNav, filmBtn, stripFirst, stripLast, find(tr.SetMinimapTitle))
+					assertNarrowDistinct(t, stage, prevNav, filmBtn, stripFirst, stripLast)
+					st.Viewport.FitMode, st.Viewport.Scale = false, 3
+					settle()
 					if open {
 						if wide {
 							dump("inspect")
@@ -210,7 +224,7 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 					items []string
 				}{
 					{tr.CatGeneral, app.SettingsGeneral, []string{tr.SetLangTitle, tr.SetOpenTargetTitle, tr.SetPinTitle}},
-					{tr.CatAppearance, app.SettingsAppearance, []string{tr.BgMica, tr.SetGlassTintSlider}},
+					{tr.CatAppearance, app.SettingsAppearance, []string{tr.BgMica, tr.SetAlphaGridTitle}},
 					{tr.CatViewing, app.SettingsViewing, []string{tr.SetOpenViewTitle, tr.SetAutoHideChromeTitle, tr.SetDefZoomTitle}},
 					{tr.CatExport, app.SettingsExport, []string{tr.SetExportFmtTitle, "PNG", "JPEG", "WebP", "AVIF", "JXL", "HEIC"}},
 					{tr.CatShortcuts, app.SettingsShortcuts, []string{tr.ScSearchHint, tr.ScResetAllBtn}},

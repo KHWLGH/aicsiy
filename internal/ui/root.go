@@ -25,13 +25,13 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-const DrawerExpandedWidth = float32(300)
+const DrawerExpandedWidth = float32(318)
 
 func responsiveDrawerWidth(winW float32) float32 {
 	if winW >= 1040 {
 		return DrawerExpandedWidth
 	}
-	return clamp32F(winW*0.32, 236, DrawerExpandedWidth)
+	return clamp32F(winW*0.33, 248, DrawerExpandedWidth)
 }
 
 func drawerSidePadding(drawerW float32) float32 {
@@ -875,7 +875,7 @@ func (a *AppUI) View(c *myui.Context) {
 	pureBlackT := root.AnimateTo("pure-black-fade", pureTarget, myui.Animation{Duration: 180 * time.Millisecond, Ease: myui.EaseOut})
 
 	editTarget := float32(0.0)
-	if st.BgStyle == app.BgAmbient && st.Mode == app.ModeQuickEdit && st.HasImage() && !st.PureCanvas {
+	if st.BgStyle == app.BgAmbient && (st.Mode == app.ModeQuickEdit || st.Mode == app.ModeAnnotate) && st.HasImage() && !st.PureCanvas {
 		editTarget = 1.0
 	}
 	editNeutralT := root.AnimateTo("edit-neutral-fade", editTarget, myui.Animation{Duration: 200 * time.Millisecond, Ease: myui.EaseOut})
@@ -921,18 +921,21 @@ func (a *AppUI) View(c *myui.Context) {
 			a.gpuWarmState.Store(2)
 		}()
 	}
-	// Paint full-window Ambient Glow / Studio Matte across the ENTIRE root (including underneath
-	// the right sidebar!) so BgAmbient color wash flows seamlessly behind the blurred neutral drawer,
-	// while attenuating cleanly for Quick Edit color accuracy & Pure Canvas cinema obsidian.
+	// Paint Ambient Glow / Studio Matte behind the viewer stage; Gallery & Settings always stay
+	// on a clean neutral Fluent 2 darkroom floor (never tinted by a single photo's ambient color).
 	root.Draw(func(p *myui.Painter, r myui.Rect) {
 		if st.Viewport.SyncDeviceScale(max(p.Scale(), 1.0)) {
 			p.After(0)
 		}
 		if !hasOSMaterial && !a.pureCanvasOpaque {
-			a.drawStageBackdropForm(p, r, rootAsset)
+			if st.SettingsOpen || st.GalleryOpen {
+				p.Fill(r, ColorDarkroomBg, 0)
+			} else {
+				a.drawStageBackdropForm(p, r, rootAsset)
+			}
 		}
-		if editNeutralT > 0.001 {
-			p.Fill(r, myui.RGBA(24, 24, 26, 0.68*editNeutralT), 0)
+		if editNeutralT > 0.001 && !hasOSMaterial && st.BgStyle == app.BgAmbient && !st.SettingsOpen && !st.GalleryOpen {
+			p.Fill(r, myui.RGBA(23, 23, 25, 0.84*editNeutralT), 0)
 		}
 		if pureBlackT > 0.001 {
 			p.Fill(r, myui.RGBA(10, 10, 12, pureBlackT), 0)
@@ -980,14 +983,22 @@ func (a *AppUI) View(c *myui.Context) {
 				imgW, imgH, insets, topHovered, chromeHovered = a.buildStage(c, stageW, winH)
 
 				if drawerW > 1 {
-					drawer := myui.Column(c.Key("right-drawer")).
-						Width(drawerW).FillHeight().Padding(topBarHeight, 0, 0, 0).Shrink(0).Clip()
-					a.styleDockedSidePane(drawer, true, false)
-					drawer.Children(func() {
-						// Fixed inner width avoids text/slider reflow squishing while drawerW animates.
-						innerCol := myui.Column(c).Width(expandedDrawerW - 1).Grow(1).MinHeight(0).Shrink(0)
-						innerCol.Children(func() {
-							a.buildDrawer(c, expandedDrawerW)
+					// Authentic Windows 11 Photos floating inset rounded card with WinUI 3 LayerOnMica fill
+					// and clean left/right/bottom breathing channels so zoomed photos never collide with the card.
+					const cardInsetL = float32(8)
+					const cardInsetR = float32(12)
+					const cardInsetB = float32(12)
+					cardW := max(expandedDrawerW-cardInsetR-cardInsetL, 220)
+					drawerSlot := myui.Box(c.Key("right-drawer")).
+						Width(drawerW).FillHeight().
+						Padding(topBarHeight, cardInsetR, cardInsetB, cardInsetL).
+						Shrink(0).Clip()
+					drawerSlot.Children(func() {
+						card := myui.Column(c.Key("right-drawer-card")).
+							Width(cardW).FillHeight().Shrink(0).Clip()
+						a.styleFloatingPanelCard(card)
+						card.Children(func() {
+							a.buildDrawer(c, cardW)
 						})
 					})
 				}

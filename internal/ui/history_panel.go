@@ -390,8 +390,8 @@ func (a *AppUI) buildHistoryPopoverButton(c *myui.Context) {
 		Tooltip(tr.HistoryTip).
 		Label(tr.HistoryHeading)
 	hov := histBtn.Hovered()
-	StyleMattePill(histBtn, 14, a.historyPopoverOpen, hov)
-	icoCol := myui.Hex("#E8EDF5")
+	StyleMattePill(histBtn, RadiusControl, a.historyPopoverOpen, hov)
+	icoCol := ColorTextSecondary
 	if a.historyPopoverOpen || editsCount > 0 {
 		icoCol = ColorAccentBright
 	} else if hov {
@@ -424,7 +424,7 @@ func (a *AppUI) buildHistoryPopoverButton(c *myui.Context) {
 			myui.Text(c, tr.HistoryHeading).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 			myui.Spacer(c)
 			if editsCount > 0 {
-				myui.Box(c).Padding(1, 7).Radius(8).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
+				myui.Box(c).Padding(1, 7).Radius(RadiusSubControl).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
 					myui.Text(c, fmt.Sprintf("%d", editsCount)).
 						FontSize(10).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 				})
@@ -451,7 +451,7 @@ func (a *AppUI) buildHistoryPopoverButton(c *myui.Context) {
 						FillWidth().Height(28).Padding(0, 8).Gap(7).
 						AlignItems(myui.Center).
 						Cursor(myui.CursorPointer)
-					StyleSubtleBtn(row, 7, isCurrent, row.Hovered())
+					StyleSubtleBtn(row, RadiusControl, isCurrent, row.Hovered())
 
 					row.Children(func() {
 						dot := myui.Box(c).Size(6, 6).Radius(3).Shrink(0)

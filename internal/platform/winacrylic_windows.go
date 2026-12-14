@@ -58,10 +58,11 @@ const (
 	dwmwaSystemBackdropType      = 38
 	dwmsbtNone                   = 1
 	dwmsbtMainWindow             = 2
+	dwmsbtTabbedWindow           = 4 // Mica Alt: deeper dark-charcoal wallpaper tinting
 )
 
 // ApplyWindowBackdrop configures native Windows 11 DWM backdrop materials:
-//   - WindowBackdropMica: DWMSBT_MAINWINDOW (2) — native desktop wallpaper tinting
+//   - WindowBackdropMica: DWMSBT_TABBEDWINDOW (4, Mica Alt) — deep darkroom wallpaper tinting
 //   - WindowBackdropNone: DWMSBT_NONE (1) — opaque darkroom canvas
 func ApplyWindowBackdrop(hwnd uintptr, mode uint8) {
 	if hwnd == 0 {
@@ -101,7 +102,7 @@ func ApplyWindowBackdrop(hwnd uintptr, mode uint8) {
 
 	backdrop := uint32(dwmsbtNone)
 	if mode == WindowBackdropMica {
-		backdrop = dwmsbtMainWindow
+		backdrop = dwmsbtTabbedWindow
 	}
 	_, _, _ = procDwmSetWindowAttributeAcr.Call(
 		hwnd,

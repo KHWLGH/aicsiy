@@ -32,8 +32,14 @@ UninstallDisplayIcon={app}\{#AppExeName}
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern dynamic windows11
-WizardImageFile=
-WizardSmallImageFile=
+WizardImageFile=wizard-banner-light.png
+WizardImageFileDynamicDark=wizard-banner-dark.png
+WizardImageBackColor=#f1f4f8
+WizardImageBackColorDynamicDark=#16181e
+WizardSmallImageFile=wizard-small-light.png
+WizardSmallImageFileDynamicDark=wizard-small-dark.png
+WizardSmallImageBackColor=none
+WizardSmallImageBackColorDynamicDark=none
 ChangesAssociations=yes
 
 [Languages]

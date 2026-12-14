@@ -144,20 +144,22 @@ func (a *AppUI) syncActiveAccent(c *myui.Context) {
 	}
 	base = ensureDarkroomAccentContrast(base)
 
-	bright := base.Mix(myui.RGB(255, 255, 255), 0.34)
-	// Calibrated velvety Fluent 2 dark-mode button fill: tones down overly bright neon accents
-	// so primary CTAs (Save / Open Image / Save As) stay rich, calm, and legible with crisp white text.
+	bright := base.Mix(myui.RGB(255, 255, 255), 0.28)
+	// Authentic Windows 11 Dark Mode Fluent 2 primary accent CTA (AccentFillColorDefault):
+	// luminous light accent fill (like #60CDFF in Windows 11 Photos Save button) paired with
+	// automatic WCAG-contrasting dark text (#0A0D10) on bright accents or white on dark accents.
 	luma := (0.2126*float32(base.R) + 0.7152*float32(base.G) + 0.0722*float32(base.B)) / 255.0
 	btnBg := base
-	if luma > 0.48 {
-		t := clamp32F((luma-0.36)/0.64, 0.24, 0.46)
-		btnBg = base.Mix(myui.RGB(10, 22, 34), t)
+	if luma >= 0.44 && luma < 0.72 {
+		// Lift mid-bright accents slightly toward Win11 Photos' crisp light sky tone
+		btnBg = base.Mix(myui.RGB(255, 255, 255), 0.14)
 	}
-	btnHover := btnBg.Mix(myui.RGB(255, 255, 255), 0.12)
-	btnPressed := btnBg.Mix(myui.RGB(0, 0, 0), 0.14)
-	toggleKnob := myui.Hex("#FFFFFF")
-	if luma >= 0.44 {
-		toggleKnob = myui.Hex("#0B1117")
+	btnLuma := (0.2126*float32(btnBg.R) + 0.7152*float32(btnBg.G) + 0.0722*float32(btnBg.B)) / 255.0
+	btnHover := btnBg.Mix(myui.RGB(255, 255, 255), 0.14)
+	btnPressed := btnBg.Mix(myui.RGB(0, 0, 0), 0.12)
+	accentFg := myui.Hex("#FFFFFF")
+	if btnLuma >= 0.44 {
+		accentFg = myui.Hex("#0A0D10")
 	}
 
 	ColorAccentCyan = base
@@ -165,14 +167,14 @@ func (a *AppUI) syncActiveAccent(c *myui.Context) {
 	ColorAccentBtnBg = btnBg
 	ColorAccentBtnHover = btnHover
 	ColorAccentBtnPressed = btnPressed
-	ColorAccentText = toggleKnob
-	ColorAccentSoft = base.Alpha(0.18)
+	ColorAccentText = accentFg
+	ColorAccentSoft = base.Alpha(0.12)
 	ColorAccentHover = btnHover
 	ColorAccentPressed = btnPressed
-	ColorAccentBorder = base.Mix(myui.RGB(255, 255, 255), 0.22).Alpha(0.46)
-	ColorAccentBorderStrong = base.Mix(myui.RGB(255, 255, 255), 0.36).Alpha(0.76)
-	ColorAccentSolidBg = base.Mix(myui.RGB(24, 24, 26), 0.72)
-	ColorAccentSolidHover = base.Mix(myui.RGB(24, 24, 26), 0.58)
+	ColorAccentBorder = base.Alpha(0.78)
+	ColorAccentBorderStrong = bright.Alpha(0.92)
+	ColorAccentSolidBg = base.Mix(myui.RGB(28, 28, 28), 0.72)
+	ColorAccentSolidHover = base.Mix(myui.RGB(28, 28, 28), 0.58)
 
 	prof := CurrentLookProfile()
 	FontUI = prof.FontUI
@@ -182,9 +184,9 @@ func (a *AppUI) syncActiveAccent(c *myui.Context) {
 		a.theme.Accent = base
 		a.theme.AccentHover = btnHover
 		a.theme.AccentPressed = btnPressed
-		a.theme.AccentText = myui.Hex("#FFFFFF")
+		a.theme.AccentText = accentFg
 		a.theme.InactiveAccent = base
-		a.theme.Selection = base.Alpha(0.34)
+		a.theme.Selection = base.Alpha(0.32)
 		a.theme.Focus = bright.Alpha(0.55)
 		a.theme.Font = prof.FontUI
 	}

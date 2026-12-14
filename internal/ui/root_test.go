@@ -272,7 +272,7 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 		t.Fatalf("Straighten Dial not found in Crop tab")
 	}
 	if dialRect.Y < 800-editBottomBarHeight-1 || dialRect.Y+dialRect.H > 800.5 {
-		t.Fatalf("Horizontal Vernier Straighten Ruler must sit cleanly inside the %.0fpx docked Crop bottom bar, got %+v", editBottomBarHeight, dialRect)
+		t.Fatalf("Horizontal Vernier Straighten Ruler must sit cleanly inside the %.0fpx frameless Crop bottom strip, got %+v", editBottomBarHeight, dialRect)
 	}
 	if dialRect.W < 200 || dialRect.W > 320 || dialRect.H < 40 || dialRect.H > 48 {
 		t.Fatalf("expected cylindrical tick wheel (W in [200..320], H in [40..48]), got W=%.1f H=%.1f", dialRect.W, dialRect.H)
@@ -1405,33 +1405,34 @@ func TestEightUXRefinementsAcrylicZoomPopoverUndoAndReopenGuard(t *testing.T) {
 	tt := myui.NewTester(uiApp.View, 1280, 820)
 	tt.Frame()
 
-	// 1. Unified Settings panel + live Acrylic Opacity (亚克力浓度) slider persistence
+	// 1. Unified Settings panel + live Fluent 2 slider persistence (Export JPEG Quality)
 	st.SettingsOpen = true
-	st.SettingsCat = app.SettingsAppearance
+	st.SettingsCat = app.SettingsExport
 	tt.Frame()
-	if !tt.HasText("亚克力浓度") {
-		t.Fatalf("Settings appearance pane missing 亚克力浓度 slider; texts=%v", tt.Texts())
+	qualLbl := uiApp.tr().SetJpegQualTitle
+	if !tt.HasText(qualLbl) {
+		t.Fatalf("Settings export pane missing %q slider; texts=%v", qualLbl, tt.Texts())
 	}
-	lblRect, ok := tt.Find("亚克力浓度")
+	lblRect, ok := tt.Find(qualLbl)
 	if !ok {
-		t.Fatalf("could not find 亚克力浓度 label bounds")
+		t.Fatalf("could not find %q label bounds", qualLbl)
 	}
-	valRect, ok := tt.Find("24%")
+	valRect, ok := tt.Find("92%")
 	if !ok {
-		t.Fatalf("could not find 24%% readout bounds next to 着色浓度 slider")
+		t.Fatalf("could not find 92%% readout bounds next to quality slider")
 	}
-	// Click inside the slider track (between label on left and 24% readout on right) toward ~75% of track
+	// Click inside the slider track toward ~30% of track
 	trackStart := lblRect.X + lblRect.W + 10
 	trackEnd := valRect.X - 10
-	clickX := trackStart + (trackEnd-trackStart)*0.75
+	clickX := trackStart + (trackEnd-trackStart)*0.30
 	tt.ClickAt(clickX, lblRect.Y+lblRect.H*0.5)
 	tt.Frame()
-	if !st.Settings.GlassTintCustomized || st.Settings.GlassTint == 24 {
-		t.Fatalf("expected dragging 着色浓度 slider to update & customize GlassTint, got tint=%d custom=%v", st.Settings.GlassTint, st.Settings.GlassTintCustomized)
+	if st.Settings.JPEGQuality == 92 {
+		t.Fatalf("expected clicking quality slider to update JPEGQuality, still 92")
 	}
 	reloaded := app.LoadSettings(settingsPath)
-	if reloaded.GlassTint != st.Settings.GlassTint {
-		t.Fatalf("expected persisted GlassTint=%d, reloaded=%d", st.Settings.GlassTint, reloaded.GlassTint)
+	if reloaded.JPEGQuality != st.Settings.JPEGQuality {
+		t.Fatalf("expected persisted JPEGQuality=%d, reloaded=%d", st.Settings.JPEGQuality, reloaded.JPEGQuality)
 	}
 	st.SettingsOpen = false
 	tt.Frame()
@@ -1812,11 +1813,11 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 		t.Fatalf("expected right-click '新建窗口' to spawn 3rd window, got %d", host.spawnedWindows)
 	}
 
-	// 3. Appearance controls: Accent Color (Follow System / Custom) + Frosted Surface opacity slider + Accessibility
+	// 3. Appearance controls: Accent Color (Follow System / Custom) + Transparency + Accessibility (no redundant Acrylic Opacity slider)
 	st.SettingsOpen = true
 	st.SettingsCat = app.SettingsAppearance
 	tt.Frame()
-	for _, want := range []string{"强调色", "跟随系统", "自定义", "亚克力材质", "亚克力浓度", "减弱透明度", "增强对比度", "关于"} {
+	for _, want := range []string{"强调色", "跟随系统", "自定义", "透明背景", "减弱透明度", "增强对比度", "关于"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Settings Appearance missing %q; got: %v", want, tt.Texts())
 		}
@@ -1826,21 +1827,22 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 			t.Fatalf("Settings Appearance should not contain legacy '色调'")
 		}
 	}
+	for _, gone := range []string{"亚克力材质", "亚克力浓度"} {
+		if tt.HasText(gone) {
+			t.Fatalf("Settings Appearance should not contain %q", gone)
+		}
+	}
 	if tt.HasText(app.VersionTag) {
 		t.Fatalf("Version badge %q must NOT appear outside the About tab", app.VersionTag)
 	}
 
-	// Single continuous acrylic opacity slider smoothly ramps Fluent 2 acrylic TintOpacity, LumOpacity & Blur.
-	st.Settings.GlassTint = 24
-	lowMat := uiApp.acrylic(acrylicFlyout, false, false)
-	st.Settings.GlassTint = 68
-	highMat := uiApp.acrylic(acrylicFlyout, false, false)
-	if highMat.TintOpacity <= lowMat.TintOpacity || highMat.LumOpacity <= lowMat.LumOpacity || highMat.Blur <= lowMat.Blur {
-		t.Fatalf("expected higher acrylic opacity & blur at GlassTint=68%%: low=%+v high=%+v", lowMat, highMat)
+	// Calibrated transient Fluent 2 acrylic stays clean, neutral, and low-noise across flyouts & sheets.
+	flyoutMat := uiApp.acrylic(acrylicFlyout, false, false)
+	sheetMat := uiApp.acrylic(acrylicSheet, false, false)
+	if flyoutMat.SatBoost > 1.25 || flyoutMat.NoiseAmt > 0.025 || sheetMat.TintOpacity < 0.50 {
+		t.Fatalf("expected calm calibrated transient acrylic parameters: flyout=%+v sheet=%+v", flyoutMat, sheetMat)
 	}
-	st.Settings.GlassTint = 24
-
-	// Toggle Reduce Transparency ON -> hides Frosted Opacity slider cleanly
+	// Toggle Reduce Transparency ON and back OFF, then Increase Contrast ON
 	if err := tt.Click("减弱透明度"); err != nil {
 		t.Fatalf("Click 减弱透明度 failed: %v", err)
 	}
@@ -1848,17 +1850,13 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 	if !st.Settings.ReduceTransparency {
 		t.Fatalf("expected ReduceTransparency=true")
 	}
-	if tt.HasText("亚克力浓度") {
-		t.Fatalf("expected Acrylic Opacity slider hidden while ReduceTransparency is active")
-	}
 
-	// Toggle Reduce Transparency OFF and Increase Contrast ON
 	if err := tt.Click("减弱透明度"); err != nil {
 		t.Fatalf("Click 减弱透明度 (off) failed: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("亚克力浓度") {
-		t.Fatalf("expected Acrylic Opacity slider restored when ReduceTransparency is off")
+	if st.Settings.ReduceTransparency {
+		t.Fatalf("expected ReduceTransparency=false after toggling off")
 	}
 	if err := tt.Click("增强对比度"); err != nil {
 		t.Fatalf("Click 增强对比度 failed: %v", err)
@@ -2359,7 +2357,7 @@ func TestWelcomeIconSettingsAlignmentZeroOffsetZoomAndStreamlinedEditTabs(t *tes
 	}
 	st.SettingsCat = app.SettingsAppearance
 	tt.Frame()
-	for _, sec := range []string{"画布背景", "系统云母", "强调色", "亚克力材质", "亚克力浓度", "透明背景", "恢复默认设置"} {
+	for _, sec := range []string{"画布背景", "系统云母", "强调色", "透明背景", "辅助清晰度", "恢复默认设置"} {
 		secRect, okSec := tt.Find(sec)
 		if !okSec {
 			t.Fatalf("Settings Appearance missing %q", sec)
@@ -2825,25 +2823,25 @@ func TestInspectDeleteRotationSessionCtrlWUnifiedUndoSettingsScrollAndEraserText
 		t.Fatalf("expected sweeping Second Label after index shift to delete it, got %+v", uiApp.Annotations.Items)
 	}
 
-	// 6. Settings slider scroll wheel (InputScroll) updates setting value
+	// 6. Settings slider scroll wheel (InputScroll) updates setting value (Export JPEG quality)
 	st.SettingsOpen = true
-	st.SettingsCat = app.SettingsAppearance
+	st.SettingsCat = app.SettingsExport
 	tt.Frame()
-	tintLblRect, ok := tt.Find(tr.SetGlassTintSlider)
+	qualLblRect, ok := tt.Find(tr.SetJpegQualTitle)
 	if !ok {
-		t.Fatalf("could not find settings slider label %q", tr.SetGlassTintSlider)
+		t.Fatalf("could not find settings slider label %q", tr.SetJpegQualTitle)
 	}
-	tintValRect, ok := tt.Find("24%")
+	qualValRect, ok := tt.Find("92%")
 	if !ok {
-		t.Fatalf("could not find 24%% readout next to %q", tr.SetGlassTintSlider)
+		t.Fatalf("could not find 92%% readout next to %q", tr.SetJpegQualTitle)
 	}
-	beforeTint := st.Settings.GlassTint
-	sliderX := (tintLblRect.X + tintLblRect.W + tintValRect.X) * 0.5
-	sliderY := tintLblRect.Y + tintLblRect.H*0.5
-	tt.Scroll(sliderX, sliderY, 0, -24)
+	beforeQual := st.Settings.JPEGQuality
+	sliderX := (qualLblRect.X + qualLblRect.W + qualValRect.X) * 0.5
+	sliderY := qualLblRect.Y + qualLblRect.H*0.5
+	tt.Scroll(sliderX, sliderY, 0, 24)
 	tt.Frame()
-	if st.Settings.GlassTint == beforeTint {
-		t.Fatalf("expected InputScroll on Settings slider to update GlassTint from %d", beforeTint)
+	if st.Settings.JPEGQuality == beforeQual {
+		t.Fatalf("expected InputScroll on Settings slider to update JPEGQuality from %d", beforeQual)
 	}
 }
 

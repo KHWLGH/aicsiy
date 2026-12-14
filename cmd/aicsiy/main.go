@@ -286,7 +286,7 @@ func applyHostBackdrop(w *mygo.Window, mode app.WindowBackdrop) {
 		case "darwin":
 			w.SetVibrancy(mygo.VibrancyUnderWindow)
 		case "windows":
-			w.SetVibrancy(mygo.VibrancyMica)
+			w.SetVibrancy(mygo.VibrancyTabbed)
 			platform.ApplyWindowBackdrop(w.NativeHandle(), platform.WindowBackdropMica)
 		default:
 			w.SetVibrancy(mygo.VibrancyNone)
@@ -1016,7 +1016,7 @@ func main() {
 			case "darwin":
 				initVibrancy = mygo.VibrancyUnderWindow
 			case "windows":
-				initVibrancy = mygo.VibrancyMica
+				initVibrancy = mygo.VibrancyTabbed
 			}
 		}
 		winOpts := mygo.WindowOptions{

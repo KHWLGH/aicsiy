@@ -415,22 +415,17 @@ func (a *AppUI) buildAnimOrPageInlineControls(
 					barHot := bar.Hovered() || a.scrubberDragging
 					bar.Draw(func(p *myui.Painter, r myui.Rect) {
 						midY := r.Y + r.H*0.5
-						trackX := r.X + knobR
-						trackW := max(r.W-2*knobR, 1)
-						const trackH = float32(3.5)
+						trackX := r.X + 5.5
+						trackW := max(r.W-11.0, 1)
+						const trackH = float32(3.0)
 						ty := midY - trackH*0.5
 						p.Fill(myui.Rect{X: trackX, Y: ty, W: trackW, H: trackH}, myui.RGBA(255, 255, 255, 0.16), trackH*0.5)
 						fillW := trackW * frac
 						if fillW > 0.5 {
-							p.Fill(myui.Rect{X: trackX, Y: ty, W: fillW, H: trackH}, myui.RGBA(255, 255, 255, 0.84), trackH*0.5)
+							p.Fill(myui.Rect{X: trackX, Y: ty, W: fillW, H: trackH}, ColorAccentCyan, trackH*0.5)
 						}
 						kx := trackX + fillW
-						if barHot {
-							p.Fill(myui.Rect{X: kx - 6.5, Y: midY - 6.5, W: 13, H: 13}, myui.RGBA(255, 255, 255, 0.18), 6.5)
-						}
-						knobRect := myui.Rect{X: kx - knobR, Y: midY - knobR, W: knobR * 2, H: knobR * 2}
-						p.Fill(knobRect, myui.Hex("#FFFFFF"), knobR)
-						p.Stroke(knobRect, myui.RGBA(0, 0, 0, 0.30), knobR, 0.9)
+						drawFluentSliderThumb(p, kx, midY, 5.5, barHot, a.scrubberDragging)
 					})
 				})
 			}

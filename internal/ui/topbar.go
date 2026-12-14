@@ -38,11 +38,12 @@ func (a *AppUI) buildUnifiedTopBar(c *myui.Context, winW, stageW, imgW, imgH flo
 	leftInset := a.topBarLeftInset(c)
 	rightInset := a.topBarRightInset(c)
 
-	// Outer 44px full-width docked shell (allows true winW/2 centered workspace tabs via absolute overlay).
+	// Seamless full-width 40px Windows 11 Photos titlebar/toolbar (zero horizontal dividing seam and
+	// zero mid-bar zoom tint jump because zoomed photos & scrolled galleries clip cleanly below topBarHeight).
 	bar := myui.Box(c.Key("unified-top-bar")).
 		Absolute().Top(0).Left(0).Right(0).
 		Height(topBarHeight)
-	a.styleDockedChromeBar(bar, false, true)
+	a.styleDockedChromeBar(bar, false, false)
 
 	if alpha < 0.999 {
 		bar.Opacity(alpha)
@@ -68,9 +69,9 @@ func (a *AppUI) buildUnifiedTopBar(c *myui.Context, winW, stageW, imgW, imgH flo
 					a.buildTopBarStudioRow(c, winW, stageW, imgW, imgH, insets, inlineTabs, tr)
 				}
 
-				// Authentic Windows 11 flush caption strip (no divider fence before Minimize; omitted on macOS)
+				// Authentic Windows 11 flush caption strip (with calm breathing room before Minimize; omitted on macOS)
 				if a.showsCustomWindowControls(c) {
-					myui.Box(c).Width(4).Shrink(0)
+					myui.Box(c).Width(6).Shrink(0)
 					a.buildInlineWindowControls(c)
 				}
 			})
@@ -91,7 +92,7 @@ func (a *AppUI) buildTopBarSettingsContents(c *myui.Context, tr *i18n.Strings) {
 		a.recordingShortcut = ""
 		st.SettingsOpen = false
 	}
-	pillDivider(c, 2)
+	myui.Box(c).Width(4).Shrink(0)
 	myui.Text(c, tr.SettingsTitle).FontSize(13).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 	myui.Box(c.Key("top-drag-spacer-settings")).Grow(1).FillHeight().DragWindow()
 }
@@ -273,25 +274,27 @@ func (a *AppUI) buildWorkspaceModeTabs(c *myui.Context, winW float32, inline boo
 			hov := btn.Hovered()
 			fg := ColorTextMuted
 			icoCol := ColorTextMuted
+			weight := 500
 			if active {
 				fg = ColorTextPrimary
 				icoCol = ColorTextPrimary
+				weight = 600
 			} else if hov {
-				btn.Background(myui.RGBA(255, 255, 255, 0.04))
+				btn.Background(myui.RGBA(255, 255, 255, 0.05))
 				fg = ColorTextSecondary
 				icoCol = ColorTextSecondary
 			}
 			btn.Children(func() {
-				myui.Row(c).FillHeight().Gap(5).AlignItems(myui.Center).Justify(myui.Center).Children(func() {
+				myui.Row(c).FillHeight().Padding(0, 0, 2, 0).Gap(5).AlignItems(myui.Center).Justify(myui.Center).Children(func() {
 					myui.Icon(c, ico).Size(13, 13).TextColor(icoCol).Shrink(0)
 					if !compact {
-						myui.Text(c, label).FontSize(12).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
+						myui.Text(c, label).FontSize(12).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
 					}
 				})
 				if active {
-					// Signature Windows 11 Fluent 2 short centered 18×3px rounded accent pill indicator
-					myui.Row(c).Absolute().Bottom(2).Left(0).Right(0).Justify(myui.Center).PassThrough().Children(func() {
-						myui.Box(c).Width(18).Height(3).Radius(1.5).Background(ColorAccentCyan)
+					// Signature Windows 11 Fluent 2 short centered 20×3px rounded accent pill hugging the label cleanly
+					myui.Row(c).Absolute().Bottom(4).Left(0).Right(0).Justify(myui.Center).PassThrough().Children(func() {
+						myui.Box(c).Width(20).Height(3).Radius(1.5).Background(ColorAccentCyan)
 					})
 				}
 			})
@@ -457,17 +460,15 @@ func topTextActionBtn(c *myui.Context, key string, ico *myui.SVG, label string, 
 		Tooltip(tip).Label(label)
 	hov := btn.Hovered()
 	if active {
-		btn.Background(ColorActiveNeutralBg).Border(1, ColorActiveNeutralBorder)
+		btn.Background(ColorActiveNeutralBg)
 	} else if hov {
 		btn.Background(ColorChromeHoverBg)
-	} else {
-		btn.Background(ColorControlFillBg)
 	}
 	btn.Children(func() {
 		if ico != nil {
 			myui.Icon(c, ico).Size(13, 13).TextColor(ColorTextPrimary).Shrink(0)
 		}
-		myui.Text(c, label).FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+		myui.Text(c, label).FontSize(12.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 	})
 	return btn
 }
@@ -485,7 +486,7 @@ func topIconBtnWithLabel(c *myui.Context, key string, ico *myui.SVG, size float3
 	hovered := btn.Hovered()
 	btn.Radius(topBarBtnRadius).Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true})
 	if active {
-		btn.Background(ColorActiveNeutralBg).Border(1, ColorActiveNeutralBorder)
+		btn.Background(ColorActiveNeutralBg)
 	} else if hovered {
 		btn.Background(ColorChromeHoverBg)
 	}

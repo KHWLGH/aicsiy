@@ -45,7 +45,7 @@ func (a *AppUI) buildTopBarGalleryLeft(c *myui.Context, winW float32, tr *i18n.S
 	prevQuery := a.galleryQuery
 	matches := st.Playlist.Filter(a.galleryQuery)
 
-	myui.Box(c).Padding(2, 7).Radius(RadiusControl).Background(ColorControlFillBg).Shrink(0).Children(func() {
+	myui.Box(c).Padding(2, 7).Radius(RadiusControl).Background(ColorControlFillBg).Border(1, ColorControlBorder).Shrink(0).Children(func() {
 		myui.Text(c, fmt.Sprintf(tr.GalleryCountFmt, len(matches))).
 			FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextSecondary).NoWrap()
 	})
@@ -57,7 +57,8 @@ func (a *AppUI) buildTopBarGalleryLeft(c *myui.Context, winW float32, tr *i18n.S
 	searchBox := myui.Row(c.Key("gallery-search-box")).
 		Grow(1).MinWidth(80).MaxWidth(searchMaxW).Height(26).Padding(0, 8).Gap(6).
 		AlignItems(myui.Center).Radius(RadiusControl).
-		Background(ColorMatteTrackBg).Border(1, ColorMatteBorder)
+		Background(myui.RGBA(255, 255, 255, 0.05)).Border(1, ColorControlBorder)
+	searchFocused := false
 	searchBox.Children(func() {
 		myui.Icon(c, IconSearch).Size(12, 12).TextColor(ColorTextMuted).Shrink(0)
 		inp := myui.TextInputBase(c.Key("gallery-search-inp"), &a.galleryQuery).
@@ -65,6 +66,7 @@ func (a *AppUI) buildTopBarGalleryLeft(c *myui.Context, winW float32, tr *i18n.S
 			Background(myui.Transparent).Border(0, myui.Transparent).
 			FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
 			Placeholder(tr.GallerySearchHint).Label(tr.GallerySearchHint)
+		searchFocused = inp.Focused()
 		if inp.Submitted() && len(matches) > 0 {
 			sel := max(min(a.gallerySelected, len(matches)-1), 0)
 			target := matches[sel].Index
@@ -73,7 +75,7 @@ func (a *AppUI) buildTopBarGalleryLeft(c *myui.Context, winW float32, tr *i18n.S
 		}
 		if a.galleryQuery != "" {
 			clr := myui.Box(c.Key("gallery-search-clr")).
-				Size(18, 18).Radius(4).Center().Shrink(0).
+				Size(18, 18).Radius(RadiusSubControl).Center().Shrink(0).
 				Cursor(myui.CursorPointer).Label(tr.CancelBtn)
 			if clr.Hovered() {
 				clr.Background(ColorChromeHoverBg)
@@ -88,6 +90,9 @@ func (a *AppUI) buildTopBarGalleryLeft(c *myui.Context, winW float32, tr *i18n.S
 			}
 		}
 	})
+	if searchFocused {
+		searchBox.Border(1, ColorAccentBorder)
+	}
 	if a.galleryQuery != prevQuery {
 		a.galleryPage = 0
 		a.gallerySelected = 0
@@ -108,28 +113,31 @@ func (a *AppUI) buildTopBarGalleryRight(c *myui.Context, winW float32, tr *i18n.
 			{app.SortBySize, tr.SortBySize},
 			{app.SortByType, tr.SortByType},
 		}
-		track := myui.Row(c.Key("gallery-sort-track")).Height(26).Padding(2).Gap(2).Shrink(0).AlignItems(myui.Center)
-		StyleSegmentedTrack(track, 7)
+		track := myui.Row(c.Key("gallery-sort-track")).
+			Height(26).Padding(2).Gap(2).Shrink(0).AlignItems(myui.Center).
+			Radius(RadiusControl).Background(myui.RGBA(255, 255, 255, 0.042)).Border(1, ColorControlBorder)
 		track.Children(func() {
 			for _, sm := range sortModes {
 				sm := sm
 				act := st.Settings.SortMode == sm.mode
 				btn := myui.Box(c.Key("gsort-"+strconv.Itoa(int(sm.mode)))).
 					Height(20).Padding(0, 7).Center().Cursor(myui.CursorPointer).Label(sm.label)
-				btn.Radius(5)
+				btn.Radius(RadiusSubControl)
 				if act {
 					btn.Background(ColorActiveNeutralBg)
 				} else if btn.Hovered() {
 					btn.Background(ColorChromeHoverBg)
 				}
 				fg := ColorTextMuted
+				weight := 500
 				if act {
 					fg = ColorTextPrimary
+					weight = 600
 				} else if btn.Hovered() {
-					fg = ColorTextSecondary
+					fg = ColorTextPrimary
 				}
 				btn.Children(func() {
-					myui.Text(c, sm.label).FontSize(11).FontWeight(500).TextColor(fg).NoWrap()
+					myui.Text(c, sm.label).FontSize(11).FontWeight(weight).TextColor(fg).NoWrap()
 				})
 				if btn.Clicked() {
 					if act {
@@ -255,7 +263,7 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 	}
 
 	panel := myui.Box(c.Key("gallery-panel")).
-		Fill().
+		Fill().Padding(topBarHeight, 0, 0, 0).
 		Label(tr.GalleryTitle).
 		ObserveInput(func(ev myui.InputEvent) {
 			if a.confirmDeleteOpen || a.renameOpen || a.archivePwdOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 || st.SettingsOpen || st.PaletteOpen {
@@ -315,8 +323,8 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 		if totalPages > 1 {
 			bottomPad = bottomBarHeight + 20
 		}
-		myui.Scroll(c.Key("gallery-scroll-" + strconv.Itoa(a.galleryPage))).Fill().Children(func() {
-			myui.Column(c).FillWidth().Padding(topBarHeight+16, padX, bottomPad, padX).Gap(gap).Children(func() {
+		myui.Scroll(c.Key("gallery-scroll-" + strconv.Itoa(a.galleryPage))).Fill().Clip().Children(func() {
+			myui.Column(c).FillWidth().Padding(14, padX, bottomPad, padX).Gap(gap).Children(func() {
 				if len(visible) == 0 {
 					myui.Box(c).FillWidth().Padding(48).Center().Children(func() {
 						myui.Text(c, tr.CmdNoResults).FontSize(13).TextColor(ColorTextMuted)
@@ -340,11 +348,14 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 							hov := card.Hovered()
 							switch {
 							case isCurrent:
-								card.Background(myui.RGBA(255, 255, 255, 0.08)).Border(1.5, ColorAccentCyan)
+								card.Background(myui.RGBA(255, 255, 255, 0.05)).
+									Border(1.5, ColorAccentCyan)
 							case isSel || hov:
-								card.Background(myui.RGBA(255, 255, 255, 0.06)).Border(1, myui.RGBA(255, 255, 255, 0.18))
+								card.Background(myui.RGBA(255, 255, 255, 0.08)).
+									Border(1, myui.RGBA(255, 255, 255, 0.16))
 							default:
-								card.Background(myui.RGBA(255, 255, 255, 0.025)).Border(1, myui.RGBA(255, 255, 255, 0.05))
+								card.Background(ColorSettingsCardBg).
+									Border(1, myui.Transparent)
 							}
 
 							if isSel && a.galleryScrollNeed {
@@ -395,7 +406,7 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 				Absolute().Bottom(0).Left(0).Right(0).
 				Height(bottomBarHeight).Padding(0, padX).Gap(6).
 				Justify(myui.Center).AlignItems(myui.Center)
-			a.styleDockedChromeBar(pager, true, false)
+			a.styleScrollChromeBar(pager)
 			pager.Children(func() {
 				prevBtn := myui.Box(c.Key("gpage-prev")).Size(28, 28).Center().Label(tr.GalleryPrevPage)
 				if a.galleryPage > 0 {

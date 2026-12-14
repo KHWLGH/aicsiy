@@ -32,12 +32,12 @@ type DialState struct {
 	startValue float64
 }
 
-// responsiveRulerWidth sizes the borderless cylindrical tick wheel cleanly inside the docked Crop bar.
+// responsiveRulerWidth sizes the borderless cylindrical tick wheel cleanly inside the floating Crop console.
 func responsiveRulerWidth(stageW float32) float32 {
-	if stageW < 660 {
+	if stageW < 640 {
 		return clamp32F(stageW-32, 196, 320)
 	}
-	return clamp32F(stageW*0.33, 210, 310)
+	return clamp32F(stageW*0.315, 200, 310)
 }
 
 func (a *AppUI) activeDialValue() float64 {
@@ -174,18 +174,18 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 		}
 		readoutSpan := myui.Span{
 			Text:     valText,
-			Size:     10.5,
+			Size:     10.0,
 			Weight:   600,
 			Font:     FontMono,
 			Features: "tnum",
 			Color:    readoutCol,
 		}
 		rw, _ := p.MeasureText(0, readoutSpan)
-		p.RichText(cx-rw*0.5, r.Y+0.5, 0, readoutSpan)
+		p.RichText(cx-rw*0.5, r.Y+1.0, 0, readoutSpan)
 
-		// 2. Subtle borderless cylindrical drum horizon (fades smoothly to transparent at limbs)
-		drumTop := r.Y + 20.5
-		drumH := float32(12.5)
+		// 2. Subtle borderless cylindrical drum horizon (clean air gap below readout & above bottom edge)
+		drumTop := r.Y + 21.0
+		drumH := float32(11.0)
 		p.FillGradient(myui.Rect{X: r.X, Y: drumTop, W: r.W, H: 1}, myui.LinearGradient{
 			Angle: 90,
 			Stops: []myui.GradientStop{
@@ -279,7 +279,7 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 				triCol = ColorAccentCyan
 			}
 			var tri myui.Path
-			tri.MoveTo(cx-2.8, drumTop-3.2).LineTo(cx+2.8, drumTop-3.2).LineTo(cx, drumTop-0.4).Close()
+			tri.MoveTo(cx-2.6, drumTop-3.0).LineTo(cx+2.6, drumTop-3.0).LineTo(cx, drumTop-0.4).Close()
 			p.FillPath(&tri, triCol)
 
 			if a.dial.dragging {

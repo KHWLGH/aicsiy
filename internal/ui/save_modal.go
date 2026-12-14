@@ -590,8 +590,7 @@ func studioDialogBtn(c *myui.Context, key, label, tip string, style dialogBtnSty
 	switch style {
 	case dialogBtnPrimary:
 		weight = 600
-		fg = myui.Hex("#FFFFFF")
-		btn.InsetShadow(0, 1, 0, 0, myui.RGBA(255, 255, 255, 0.16))
+		fg = ColorAccentText
 		if btn.Pressed() {
 			btn.Background(ColorAccentBtnPressed).Border(1, ColorAccentBtnPressed)
 		} else if hov {
@@ -608,9 +607,9 @@ func studioDialogBtn(c *myui.Context, key, label, tip string, style dialogBtnSty
 		}
 	case dialogBtnSecondary:
 		if hov {
-			btn.Background(myui.RGBA(255, 255, 255, 0.12)).Border(1, myui.RGBA(255, 255, 255, 0.18))
+			btn.Background(myui.RGBA(255, 255, 255, 0.095)).Border(1, myui.RGBA(255, 255, 255, 0.14))
 		} else {
-			btn.Background(myui.RGBA(255, 255, 255, 0.065)).Border(1, myui.RGBA(255, 255, 255, 0.11))
+			btn.Background(ColorControlFillBg).Border(1, ColorControlBorder)
 		}
 	default: // dialogBtnGhost
 		fg = ColorTextSecondary

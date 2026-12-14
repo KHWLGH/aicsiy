@@ -98,7 +98,12 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layou
 							Height(18).Padding(0, 5).Center().
 							Cursor(myui.CursorPointer).
 							Label(opt.label)
-						StyleMattePill(b, 5, act, b.Hovered())
+						b.Radius(RadiusSubControl)
+						if act {
+							b.Background(ColorActiveNeutralBg)
+						} else if b.Hovered() {
+							b.Background(ColorChromeHoverBg)
+						}
 						fg := ColorTextMuted
 						if act {
 							fg = opt.col
@@ -116,8 +121,8 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layou
 			})
 		}
 
-		box := myui.Box(c.Key(key + "-plot")).FillWidth().Height(height).Clip()
-		StyleMatteCard(box, 10)
+		box := myui.Box(c.Key(key + "-plot")).FillWidth().Height(height).Clip().
+			Radius(RadiusControl).Background(myui.RGBA(0, 0, 0, 0.30)).Border(1, myui.RGBA(255, 255, 255, 0.042))
 		box.Draw(func(p *myui.Painter, r myui.Rect) {
 			padX := float32(6)
 			padTop := float32(7)
@@ -262,8 +267,8 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layou
 }
 
 func histStatChip(c *myui.Context, key, label, value string) {
-	chip := myui.Row(c.Key(key)).Grow(1).Padding(4, 7).AlignItems(myui.Center).Gap(4)
-	StyleMatteCard(chip, 7)
+	chip := myui.Row(c.Key(key)).Grow(1).Padding(4, 7).AlignItems(myui.Center).Gap(4).
+		Radius(RadiusControl).Background(myui.RGBA(0, 0, 0, 0.18))
 	chip.Children(func() {
 		myui.Text(c, label).FontSize(10).FontWeight(500).TextColor(ColorTextMuted).NoWrap().Shrink(0)
 		myui.Spacer(c)
@@ -272,8 +277,8 @@ func histStatChip(c *myui.Context, key, label, value string) {
 }
 
 func narrowHistStatChip(c *myui.Context, key, label, value string) {
-	chip := myui.Column(c.Key(key)).Grow(1).Basis(0).MinWidth(0).Padding(5, 4).Gap(2).AlignItems(myui.Center)
-	StyleMatteCard(chip, 7)
+	chip := myui.Column(c.Key(key)).Grow(1).Basis(0).MinWidth(0).Padding(5, 4).Gap(2).AlignItems(myui.Center).
+		Radius(RadiusControl).Background(myui.RGBA(0, 0, 0, 0.18))
 	chip.Children(func() {
 		myui.Text(c, label).FontSize(9.5).FontWeight(500).TextColor(ColorTextMuted).NoWrap()
 		myui.Text(c, value).FontSize(11).FontWeight(600).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap()

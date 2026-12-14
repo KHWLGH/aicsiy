@@ -16,33 +16,34 @@ import (
 )
 
 var (
-	colorInspectorGroupFill      = myui.RGBA(255, 255, 255, 0.048)
-	colorInspectorCellHover      = myui.RGBA(255, 255, 255, 0.068)
-	colorInspectorDivider        = myui.RGBA(255, 255, 255, 0.065)
+	colorInspectorGroupFill      = myui.RGBA(255, 255, 255, 0.032)
+	colorInspectorCellHover      = myui.RGBA(255, 255, 255, 0.052)
+	colorInspectorDivider        = myui.RGBA(255, 255, 255, 0.052)
 	colorInspectorSectionHeading = myui.RGBA(235, 235, 245, 0.68)
-	colorInspectorBadgeFill      = myui.RGBA(255, 255, 255, 0.058)
-	colorInspectorActionFill     = myui.RGBA(255, 255, 255, 0.075)
-	colorInspectorActionHover    = myui.RGBA(255, 255, 255, 0.135)
+	colorInspectorBadgeFill      = myui.RGBA(255, 255, 255, 0.045)
+	colorInspectorActionFill     = myui.RGBA(255, 255, 255, 0.045)
+	colorInspectorActionHover    = myui.RGBA(255, 255, 255, 0.095)
 )
 
-// styleInspectorGroup renders a flat, borderless studio section container (zero nested card-inside-card boxes).
-// Adjacent sections separate cleanly via 1px full-width architectural hairlines.
+// styleInspectorGroup keeps sections cleanly borderless inside the floating #272727 Info card
+// (matching Windows 11 Photos Info: zero nested box-inside-box borders!).
 func (a *AppUI) styleInspectorGroup(elem myui.Element) {
 	if a.effectiveIncreaseContrast() {
 		elem.Radius(RadiusControl).Border(1, myui.RGBA(255, 255, 255, 0.16))
 	}
 }
 
-// styleInspectorActionBtn styles a quiet flat tonal action button inside a grouped inspector card.
+// styleInspectorActionBtn styles a calm Win11 tonal action button inside the floating Info card.
 func (a *AppUI) styleInspectorActionBtn(elem myui.Element, radius float32, hovered bool) {
 	elem.Radius(radius).Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true})
-	if hovered {
-		elem.Background(colorInspectorActionHover)
-	} else {
-		elem.Background(colorInspectorActionFill)
-	}
+	borderCol := ColorControlBorder
 	if a.effectiveIncreaseContrast() {
-		elem.Border(1, myui.RGBA(255, 255, 255, 0.24))
+		borderCol = myui.RGBA(255, 255, 255, 0.24)
+	}
+	if hovered {
+		elem.Background(colorInspectorActionHover).Border(1, myui.RGBA(255, 255, 255, 0.14))
+	} else {
+		elem.Background(ColorControlFillBg).Border(1, borderCol)
 	}
 }
 
@@ -60,8 +61,8 @@ func inspectorVertDivider(c *myui.Context) {
 
 func inspectorSectionHeading(c *myui.Context, title string) {
 	myui.Text(c, title).
-		FontSize(11).FontWeight(600).
-		TextColor(colorInspectorSectionHeading).
+		FontSize(12).FontWeight(600).
+		TextColor(ColorTextPrimary).
 		Padding(0, 0, 0, 2)
 }
 
@@ -448,7 +449,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 								Cursor(myui.CursorPointer).
 								Tooltip(tr.CopyPathTip + physicalPath).
 								Label(tr.MenuCopyPath)
-							a.styleInspectorActionBtn(copyPathBtn, 7, copyPathBtn.Hovered())
+							a.styleInspectorActionBtn(copyPathBtn, RadiusControl, copyPathBtn.Hovered())
 							copyPathBtn.Children(func() {
 								myui.Icon(c, IconCopy).Size(12, 12).TextColor(ColorTextPrimary).Shrink(0)
 								myui.Text(c, tr.MenuCopyPath).FontSize(11).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
@@ -467,7 +468,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 								Cursor(myui.CursorPointer).
 								Tooltip(revealTip).
 								Label(revealTip)
-							a.styleInspectorActionBtn(revealBtn, 7, revealBtn.Hovered())
+							a.styleInspectorActionBtn(revealBtn, RadiusControl, revealBtn.Hovered())
 							revealBtn.Children(func() {
 								myui.Icon(c, IconFolder).Size(13.5, 13.5).TextColor(ColorTextPrimary)
 							})
@@ -523,11 +524,11 @@ func groupedSpecCell(c *myui.Context, padX float32, key, label, value, badge, ti
 				labelText.MinWidth(0).Shrink(1)
 			}
 			if badge != "" {
-				badgeBox := myui.Box(c).Radius(4).Background(colorInspectorBadgeFill)
+				badgeBox := myui.Box(c)
 				if narrow {
-					badgeBox.Padding(1, 4).MinWidth(0).Shrink(1)
+					badgeBox.MinWidth(0).Shrink(1)
 				} else {
-					badgeBox.Padding(1, 5).MaxWidthPercent(55).Shrink(0)
+					badgeBox.MaxWidthPercent(55).Shrink(0)
 				}
 				badgeBox.Children(func() {
 					myui.Text(c, badge).FontSize(badgeSize).FontWeight(500).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).SingleLine().TruncateMiddle().MinWidth(0)
@@ -549,7 +550,7 @@ func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch, d
 	if len(swatches) == 0 {
 		myui.Row(c.Key("swatch-row-empty")).FillWidth().Gap(6).Children(func() {
 			for i := 0; i < 5; i++ {
-				myui.Box(c.Key(i)).Grow(1).Height(34).Radius(7).
+				myui.Box(c.Key(i)).Grow(1).Height(34).Radius(RadiusControl).
 					Background(colorInspectorGroupFill)
 			}
 		})
@@ -568,7 +569,7 @@ func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch, d
 			hovered := col.Hovered()
 
 			col.Children(func() {
-				swatchBox := myui.Box(c).FillWidth().Height(34).Radius(7).
+				swatchBox := myui.Box(c).FillWidth().Height(34).Radius(RadiusControl).
 					Background(myui.RGB(sw.R, sw.G, sw.B))
 				if hovered {
 					swatchBox.Border(1.5, ColorTextPrimary)

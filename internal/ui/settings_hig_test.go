@@ -306,9 +306,9 @@ func TestSettingsSliderDetentTickAndDoubleClickReset(t *testing.T) {
 	st := app.NewState(&fakeHost{})
 	st.Lang = i18n.LangZH
 	st.BgStyle = app.BgDarkroom
-	st.Settings.GlassTint = 75 // Move away from default 24% detent so both notch & pip are unobstructed
+	st.Settings.JPEGQuality = 68 // Move away from default 92% detent so track detent notch is unobstructed
 	st.SettingsOpen = true
-	st.SettingsCat = app.SettingsAppearance
+	st.SettingsCat = app.SettingsExport
 	uiApp := NewAppUI(st)
 	tt := myui.NewTester(uiApp.View, 1280, 800)
 	tt.SetDark(true)
@@ -318,32 +318,32 @@ func TestSettingsSliderDetentTickAndDoubleClickReset(t *testing.T) {
 	}
 
 	tr := uiApp.tr()
-	slInfo, ok := tt.AccessByRole(myui.RoleSlider, tr.SetGlassTintSlider)
+	slInfo, ok := tt.AccessByRole(myui.RoleSlider, tr.SetJpegQualTitle)
 	if !ok {
-		t.Fatalf("missing slider role element %q", tr.SetGlassTintSlider)
+		t.Fatalf("missing slider role element %q", tr.SetJpegQualTitle)
 	}
 	slRect := slInfo.Bounds
-	// Compute exact default 24% detent X coordinate (trackPad = 9).
+	// Compute exact default 92% detent X coordinate within [60..100] (trackPad = 9).
 	const trackPad = float32(9)
 	tw := slRect.W - 2*trackPad
-	detentX := int(math.Round(float64(slRect.X + trackPad + 0.24*tw)))
-	pipY := int(math.Round(float64(slRect.Y + slRect.H*0.46 + 9.2)))
+	detentX := int(math.Round(float64(slRect.X + trackPad + (92.0-60.0)/(100.0-60.0)*tw)))
+	notchY := int(math.Round(float64(slRect.Y + slRect.H*0.5)))
 
 	img := tt.Image()
-	detentLuma := meanRectLuma(img, detentX-1, pipY, detentX+2, pipY+4)
-	emptyLuma := meanRectLuma(img, detentX+14, pipY, detentX+22, pipY+4)
-	if detentLuma <= emptyLuma+3.0 {
-		t.Fatalf("expected subtle default detent pip at 24%% (x=%d, y=%d) brighter than empty track margin: detent=%.2f empty=%.2f",
-			detentX, pipY, detentLuma, emptyLuma)
+	detentLuma := meanRectLuma(img, detentX-1, notchY-3, detentX+2, notchY+4)
+	emptyLuma := meanRectLuma(img, detentX-18, notchY-3, detentX-10, notchY+4)
+	if detentLuma <= emptyLuma+2.0 {
+		t.Fatalf("expected default detent notch at 92%% (x=%d, y=%d) brighter than bare track: detent=%.2f empty=%.2f",
+			detentX, notchY, detentLuma, emptyLuma)
 	}
 
-	// Double-click slider resets GlassTint cleanly back to 24%.
+	// Double-click slider resets JPEGQuality cleanly back to 92%.
 	cx, cy := slRect.X+slRect.W*0.5, slRect.Y+slRect.H*0.5
 	tt.ClickAt(cx, cy)
 	tt.ClickAt(cx, cy)
 	tt.Frame()
-	if st.Settings.GlassTint != 24 {
-		t.Fatalf("expected double-clicking tint slider to reset to 24%%, got %d%%", st.Settings.GlassTint)
+	if st.Settings.JPEGQuality != 92 {
+		t.Fatalf("expected double-clicking quality slider to reset to 92%%, got %d%%", st.Settings.JPEGQuality)
 	}
 }
 
@@ -477,7 +477,7 @@ func TestSettingsSixCategoriesAndCleanGrouping(t *testing.T) {
 				{
 					app.SettingsAppearance,
 					tr.CatAppearance,
-					[]string{tr.SetSecBackdrop, tr.BgMica, tr.BgAmbient, tr.BgDarkroom, tr.SetSecAccent, tr.AccentOptSystem, tr.AccentOptCustom, tr.SetGlassTitle, tr.SetGlassTintSlider, tr.SetSecAlphaBg, tr.SetAlphaGridTitle, tr.SetAlphaGridToneTitle, tr.AlphaToneDark, tr.AlphaToneLight, tr.SetSecAccessibility, tr.SetReduceTransTitle, tr.SetIncContrastTitle},
+					[]string{tr.SetSecBackdrop, tr.BgMica, tr.BgAmbient, tr.BgDarkroom, tr.SetSecAccent, tr.AccentOptSystem, tr.AccentOptCustom, tr.SetSecAlphaBg, tr.SetAlphaGridTitle, tr.SetAlphaGridToneTitle, tr.AlphaToneDark, tr.AlphaToneLight, tr.SetSecAccessibility, tr.SetReduceTransTitle, tr.SetIncContrastTitle},
 				},
 				{
 					app.SettingsViewing,

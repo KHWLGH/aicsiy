@@ -85,9 +85,9 @@ var getDarkroomMatteBitmap = sync.OnceValue(func() *myui.Bitmap {
 			glow := math.Exp(-0.5 * (dx*dx + dy*dy))
 			d := (bayer[y%4][x%4] + 0.5) / 16
 			o := x * 4
-			row[o+0] = uint8(20 + 7*glow + d)
-			row[o+1] = uint8(20 + 7*glow + d)
-			row[o+2] = uint8(22 + 8*glow + d)
+			row[o+0] = uint8(22 + 2.5*glow + d)
+			row[o+1] = uint8(22 + 2.5*glow + d)
+			row[o+2] = uint8(24 + 2.5*glow + d)
 			row[o+3] = 255
 		}
 	}
@@ -787,6 +787,25 @@ func (a *AppUI) buildCanvasSurface(
 	})
 
 	showAlphaGrid := st.Settings.ShowAlphaGrid && (asset.HasAlpha || asset.Format == decoder.FormatSVG)
+	// Clean Windows 11 Photos / Lightroom viewport clipping: keep zoomed photos cleanly framed
+	// between top bar & bottom bar when chrome is visible (full-bleed 0..stageH in Pure Canvas / Auto-Hide),
+	// eliminating abrupt mid-bar zoom tint seams and bright bleed behind toolbar labels.
+	var topClip, botClip float32
+	if !st.PureCanvas {
+		chromeAlpha := float32(1.0)
+		if st.Mode == app.ModeInspect && !st.SidebarOpen {
+			chromeAlpha = a.inspectChromeAlpha()
+		}
+		topClip = topBarHeight * chromeAlpha
+		switch {
+		case st.Mode == app.ModeInspect:
+			botClip = bottomBarHeight * chromeAlpha
+		case st.Mode == app.ModeQuickEdit && st.CropActive && stageW < 640:
+			botClip = 84
+		case st.Mode == app.ModeQuickEdit || st.Mode == app.ModeAnnotate:
+			botClip = editBottomBarHeight
+		}
+	}
 	canvas.Draw(func(p *myui.Painter, r myui.Rect) {
 		dpiScale := max(p.Scale(), 1.0)
 		if st.Viewport.SyncDeviceScale(dpiScale) {
@@ -816,51 +835,38 @@ func (a *AppUI) buildCanvasSurface(
 			}
 		}
 
-		if !roaming && !st.PureCanvas {
-			p.Shadow(dst, 1, 0, 6, 22, 0, ColorPhotoShadow)
+		clipRect := myui.Rect{
+			X: r.X,
+			Y: r.Y + topClip,
+			W: r.W,
+			H: max(r.H-topClip-botClip, 1),
 		}
-
-		if showAlphaGrid {
-			a.drawInBoundsAlphaGrid(p, dst)
-		}
-
-		frameRim := myui.RGBA(255, 255, 255, 0.045)
-		if a.effectiveIncreaseContrast() {
-			frameRim = myui.RGBA(255, 255, 255, 0.09)
-		}
-
-		drawContent := func() {
-			showClip := st.Mode == app.ModeQuickEdit && a.grader != nil && a.grader.ShowClip
-			// For unmodified SVGs in Inspect/Annotate within MyGo's 4096px vector atlas cap,
-			// render true resolution-independent vector geometry; otherwise grade/render via GPU Bitmap!
-			if asset.SVG != nil && !a.Recipe.IsModified() && !showClip && st.Viewport.Rotation90 == 0 && !st.Viewport.FlipH && !st.Viewport.FlipV && (dst.W*dpiScale > 4080 || dst.H*dpiScale > 4080) {
-				used := false
-				p.Clip(dst, 0, func() {
-					used = asset.DrawVectorRegion(p, dst, r, func() {
-						if st.Host != nil {
-							st.Host.Update(func() {})
-						}
-					})
-				})
-				if used {
-					if !roaming && !st.PureCanvas {
-						p.Stroke(dst, frameRim, 0, 1)
-					}
-					return
-				}
+		p.Clip(clipRect, 0, func() {
+			if !roaming && !st.PureCanvas {
+				p.Shadow(dst, 1, 0, 6, 22, 0, ColorPhotoShadow)
 			}
-			// For tall/wide oversized raster images (e.g. long screenshots / comics >12288px), stream crisp 1024px
-			// full-resolution tiles for the visible viewport once zoomed past the capped overview texture (including 90° rotate & flip!).
-			if asset.HasRasterTiles() && !a.Recipe.IsModified() && !showClip && !st.Viewport.Pixelated && asset.Bitmap != nil {
-				bw, bh := asset.Bitmap.Size()
-				rotSwap := st.Viewport.Rotation90 == 90 || st.Viewport.Rotation90 == 270
-				if rotSwap {
-					bw, bh = bh, bw
-				}
-				if dst.W*dpiScale > float32(bw)*1.02 || dst.H*dpiScale > float32(bh)*1.02 {
+
+			if showAlphaGrid {
+				a.drawInBoundsAlphaGrid(p, dst)
+			}
+
+			frameRim := myui.RGBA(255, 255, 255, 0.045)
+			if a.effectiveIncreaseContrast() {
+				frameRim = myui.RGBA(255, 255, 255, 0.09)
+			}
+
+			drawContent := func() {
+				showClip := st.Mode == app.ModeQuickEdit && a.grader != nil && a.grader.ShowClip
+				// For unmodified SVGs in Inspect/Annotate within MyGo's 4096px vector atlas cap,
+				// render true resolution-independent vector geometry; otherwise grade/render via GPU Bitmap!
+				if asset.SVG != nil && !a.Recipe.IsModified() && !showClip && st.Viewport.Rotation90 == 0 && !st.Viewport.FlipH && !st.Viewport.FlipV && (dst.W*dpiScale > 4080 || dst.H*dpiScale > 4080) {
 					used := false
 					p.Clip(dst, 0, func() {
-						used = asset.DrawRasterRegionTransformed(p, dst, r, st.Viewport.Rotation90, st.Viewport.FlipH, st.Viewport.FlipV)
+						used = asset.DrawVectorRegion(p, dst, clipRect, func() {
+							if st.Host != nil {
+								st.Host.Update(func() {})
+							}
+						})
 					})
 					if used {
 						if !roaming && !st.PureCanvas {
@@ -869,105 +875,86 @@ func (a *AppUI) buildCanvasSurface(
 						return
 					}
 				}
-			}
-			preferLiveVectorSVG := asset.SVG != nil &&
-				st.Mode != app.ModeQuickEdit &&
-				!a.Recipe.IsModified() &&
-				dst.W*dpiScale <= 4080 &&
-				dst.H*dpiScale <= 4080
-
-			if !preferLiveVectorSVG && a.drawImageHook != nil && (asset.Bitmap != nil || (asset.AnimDecoder != nil && (a.isEditingMode() || a.Recipe.IsModified()))) {
-				if asset.Bitmap == nil && asset.AnimDecoder != nil {
-					var pos time.Duration
-					if asset.Player != nil {
-						pos = asset.Player.Position()
+				// For tall/wide oversized raster images (e.g. long screenshots / comics >12288px), stream crisp 1024px
+				// full-resolution tiles for the visible viewport once zoomed past the capped overview texture (including 90° rotate & flip!).
+				if asset.HasRasterTiles() && !a.Recipe.IsModified() && !showClip && !st.Viewport.Pixelated && asset.Bitmap != nil {
+					bw, bh := asset.Bitmap.Size()
+					rotSwap := st.Viewport.Rotation90 == 90 || st.Viewport.Rotation90 == 270
+					if rotSwap {
+						bw, bh = bh, bw
 					}
-					if snapBmp := asset.EnsureAnimStaticBitmap(pos); snapBmp != nil {
-						tmpAsset := &decoder.Asset{
-							Path:     asset.Path,
-							Format:   asset.Format,
-							Width:    asset.Width,
-							Height:   asset.Height,
-							HasAlpha: asset.HasAlpha,
-							Bitmap:   snapBmp,
+					if dst.W*dpiScale > float32(bw)*1.02 || dst.H*dpiScale > float32(bh)*1.02 {
+						used := false
+						p.Clip(dst, 0, func() {
+							used = asset.DrawRasterRegionTransformed(p, dst, clipRect, st.Viewport.Rotation90, st.Viewport.FlipH, st.Viewport.FlipV)
+						})
+						if used {
+							if !roaming && !st.PureCanvas {
+								p.Stroke(dst, frameRim, 0, 1)
+							}
+							return
 						}
-						a.drawImageHook(p, dst, tmpAsset)
-						if !roaming && !st.PureCanvas {
-							p.Stroke(dst, frameRim, 0, 1)
-						}
-						return
 					}
 				}
-				a.drawImageHook(p, dst, asset)
-				if !roaming && !st.PureCanvas {
-					p.Stroke(dst, frameRim, 0, 1)
+				preferLiveVectorSVG := asset.SVG != nil &&
+					st.Mode != app.ModeQuickEdit &&
+					!a.Recipe.IsModified() &&
+					dst.W*dpiScale <= 4080 &&
+					dst.H*dpiScale <= 4080
+
+				if !preferLiveVectorSVG && a.drawImageHook != nil && (asset.Bitmap != nil || (asset.AnimDecoder != nil && (a.isEditingMode() || a.Recipe.IsModified()))) {
+					if asset.Bitmap == nil && asset.AnimDecoder != nil {
+						var pos time.Duration
+						if asset.Player != nil {
+							pos = asset.Player.Position()
+						}
+						if snapBmp := asset.EnsureAnimStaticBitmap(pos); snapBmp != nil {
+							tmpAsset := &decoder.Asset{
+								Path:     asset.Path,
+								Format:   asset.Format,
+								Width:    asset.Width,
+								Height:   asset.Height,
+								HasAlpha: asset.HasAlpha,
+								Bitmap:   snapBmp,
+							}
+							a.drawImageHook(p, dst, tmpAsset)
+							if !roaming && !st.PureCanvas {
+								p.Stroke(dst, frameRim, 0, 1)
+							}
+							return
+						}
+					}
+					a.drawImageHook(p, dst, asset)
+					if !roaming && !st.PureCanvas {
+						p.Stroke(dst, frameRim, 0, 1)
+					}
+					return
 				}
-				return
-			}
 
-			cx := dst.X + dst.W/2
-			cy := dst.Y + dst.H/2
-			unrotW, unrotH := dst.W, dst.H
-			if st.Viewport.Rotation90 == 90 || st.Viewport.Rotation90 == 270 {
-				unrotW, unrotH = dst.H, dst.W
-			}
-			unrotRect := myui.Rect{
-				X: cx - unrotW/2,
-				Y: cy - unrotH/2,
-				W: unrotW,
-				H: unrotH,
-			}
-
-			paintAsset := func() {
-				if asset.SVG != nil && unrotW*dpiScale <= 4080 && unrotH*dpiScale <= 4080 {
-					p.Image(asset.SVG, unrotRect, myui.FillBox)
-				} else if asset.Bitmap != nil {
-					p.Image(asset.Bitmap, unrotRect, myui.FillBox)
-				} else if asset.SVG != nil {
-					p.Image(asset.SVG, unrotRect, myui.FillBox)
-				}
-			}
-
-			if st.Viewport.Rotation90 != 0 || st.Viewport.FlipH || st.Viewport.FlipV {
-				sx, sy := float32(1.0), float32(1.0)
-				if st.Viewport.FlipH {
-					sx = -1.0
-				}
-				if st.Viewport.FlipV {
-					sy = -1.0
-				}
-				xform := myui.Rotation(float32(st.Viewport.Rotation90)).Then(myui.Scaling(sx, sy))
-				p.Transform(xform, cx, cy, paintAsset)
-			} else {
-				paintAsset()
-			}
-			if !roaming && !st.PureCanvas {
-				p.Stroke(dst, frameRim, 0, 1)
-			}
-		}
-
-		drawContent()
-	})
-
-	if asset.AnimDecoder != nil && !a.isEditingMode() && !a.Recipe.IsModified() {
-		if player := asset.EnsurePlayer(); player != nil {
-			canvas.Children(func() {
-				unrotW, unrotH := dispRect.W, dispRect.H
+				cx := dst.X + dst.W/2
+				cy := dst.Y + dst.H/2
+				unrotW, unrotH := dst.W, dst.H
 				if st.Viewport.Rotation90 == 90 || st.Viewport.Rotation90 == 270 {
-					unrotW, unrotH = dispRect.H, dispRect.W
+					unrotW, unrotH = dst.H, dst.W
 				}
-				cx := dispRect.X + dispRect.W/2
-				cy := dispRect.Y + dispRect.H/2
-				vid := myui.Video(c.Key("stage-anim-video"), player).
-					Absolute().
-					Left(cx-unrotW/2).Top(cy-unrotH/2).
-					Size(unrotW, unrotH).
-					Fit(myui.FillBox).
-					PassThrough()
-				if st.Viewport.Rotation90 != 0 {
-					vid.Rotate(float32(st.Viewport.Rotation90))
+				unrotRect := myui.Rect{
+					X: cx - unrotW/2,
+					Y: cy - unrotH/2,
+					W: unrotW,
+					H: unrotH,
 				}
-				if st.Viewport.FlipH || st.Viewport.FlipV {
+
+				paintAsset := func() {
+					if asset.SVG != nil && unrotW*dpiScale <= 4080 && unrotH*dpiScale <= 4080 {
+						p.Image(asset.SVG, unrotRect, myui.FillBox)
+					} else if asset.Bitmap != nil {
+						p.Image(asset.Bitmap, unrotRect, myui.FillBox)
+					} else if asset.SVG != nil {
+						p.Image(asset.SVG, unrotRect, myui.FillBox)
+					}
+				}
+
+				if st.Viewport.Rotation90 != 0 || st.Viewport.FlipH || st.Viewport.FlipV {
 					sx, sy := float32(1.0), float32(1.0)
 					if st.Viewport.FlipH {
 						sx = -1.0
@@ -975,15 +962,57 @@ func (a *AppUI) buildCanvasSurface(
 					if st.Viewport.FlipV {
 						sy = -1.0
 					}
-					vid.Scale(sx, sy)
+					xform := myui.Rotation(float32(st.Viewport.Rotation90)).Then(myui.Scaling(sx, sy))
+					p.Transform(xform, cx, cy, paintAsset)
+				} else {
+					paintAsset()
 				}
+				if !roaming && !st.PureCanvas {
+					p.Stroke(dst, frameRim, 0, 1)
+				}
+			}
+
+			drawContent()
+		})
+	})
+
+	if asset.AnimDecoder != nil && !a.isEditingMode() && !a.Recipe.IsModified() {
+		if player := asset.EnsurePlayer(); player != nil {
+			canvas.Children(func() {
+				myui.Box(c.Key("stage-anim-clip")).Absolute().Left(0).Right(0).Top(topClip).Bottom(botClip).Clip().PassThrough().Children(func() {
+					unrotW, unrotH := dispRect.W, dispRect.H
+					if st.Viewport.Rotation90 == 90 || st.Viewport.Rotation90 == 270 {
+						unrotW, unrotH = dispRect.H, dispRect.W
+					}
+					cx := dispRect.X + dispRect.W/2
+					cy := dispRect.Y + dispRect.H/2 - topClip
+					vid := myui.Video(c.Key("stage-anim-video"), player).
+						Absolute().
+						Left(cx-unrotW/2).Top(cy-unrotH/2).
+						Size(unrotW, unrotH).
+						Fit(myui.FillBox).
+						PassThrough()
+					if st.Viewport.Rotation90 != 0 {
+						vid.Rotate(float32(st.Viewport.Rotation90))
+					}
+					if st.Viewport.FlipH || st.Viewport.FlipV {
+						sx, sy := float32(1.0), float32(1.0)
+						if st.Viewport.FlipH {
+							sx = -1.0
+						}
+						if st.Viewport.FlipV {
+							sy = -1.0
+						}
+						vid.Scale(sx, sy)
+					}
+				})
 			})
 		}
 	}
 
 	a.buildQuickEditStageOverlay(c, dispRect, asset)
 
-	return a.buildZoomMinimap(c, stageW, stageH, imgW, imgH, insets, dispRect, asset)
+	return a.buildZoomMinimap(c, stageW, stageH, imgW, imgH, insets, dispRect, topClip, botClip, asset)
 }
 
 // attachFileDragOut turns el into a native OS OLE drag source for the active image path so users can

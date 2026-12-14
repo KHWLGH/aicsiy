@@ -84,6 +84,7 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return false
 	}
 
+	roaming := st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets)
 	if st.Mode == app.ModeAnnotate {
 		a.buildAnnotatePanelView(c)
 		return false
@@ -120,7 +121,7 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 
 	deck.Children(func() {
 		if canNav && alpha >= 0.01 {
-			if a.buildDockedFilmstripBand(c, stageW) {
+			if a.buildDockedFilmstripBand(c, stageW, roaming) {
 				dockHovered = true
 			}
 		}
@@ -128,7 +129,7 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 		bar := myui.Box(c.Key("bottom-nav-pill")).
 			FillWidth().Height(bottomBarHeight)
 		if alpha >= 0.01 {
-			a.styleDockedChromeBar(bar, true, false)
+			a.styleDockedChromeBar(bar, false, false)
 		}
 
 		bar.Children(func() {
@@ -184,7 +185,7 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 							if pillIconBtn(c, "nav-next", IconChevronRight, iconSize, false, a.tipSC(tr.NextImageTip, app.ShortcutNextImage)).Clicked() {
 								st.NextImage()
 							}
-							myui.Box(c).Width(10).Shrink(0)
+							pillDivider(c, 6)
 						}
 						if pillIconBtn(c, "btn-rotate-ccw", IconRotateCCW, iconSize, false, a.tipSC(tr.RotateCCWTip, app.ShortcutRotateCCW)).Clicked() {
 							a.rotateCCW()
@@ -213,9 +214,9 @@ func pillIconBtn(c *myui.Context, key string, ico *myui.SVG, size float32, activ
 		Tooltip(tip).
 		Label(tip).Cursor(myui.CursorPointer).
 		Radius(bottomDockBtnRadius).Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true})
-	fg := myui.RGBA(245, 245, 246, 0.68)
+	fg := myui.RGBA(243, 243, 243, 0.76)
 	if active {
-		btn.Background(ColorActiveNeutralBg).Border(1, ColorActiveNeutralBorder)
+		btn.Background(ColorActiveNeutralBg)
 		fg = ColorTextPrimary
 	} else if btn.Hovered() {
 		btn.Background(ColorChromeHoverBg)

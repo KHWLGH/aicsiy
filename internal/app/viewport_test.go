@@ -476,9 +476,19 @@ func TestInspectAndFilmstripActiveInsets(t *testing.T) {
 		t.Fatalf("ActiveInsets() with anim+multipage and filmstrip off = %+v, want Bottom=52", got)
 	}
 
-	// ShowFilmstrip=true with >1 images -> Bottom=112 (40px bottom bar + 8px gap + 54px acrylic filmstrip + 10px breathing).
+	// ShowFilmstrip=true with >1 images -> Bottom=108 (40px bottom strip + 6px gap + 50px floating filmstrip + 12px breathing).
 	st.Settings.ShowFilmstrip = true
-	if got := st.ActiveInsets(); got.Bottom != 112 {
-		t.Fatalf("ActiveInsets() with filmstrip on = %+v, want Bottom=112", got)
+	if got := st.ActiveInsets(); got.Bottom != 108 {
+		t.Fatalf("ActiveInsets() with filmstrip on = %+v, want Bottom=108", got)
+	}
+
+	// Quick Edit Adjust & Annotate share the 52px edit bottom bar -> Bottom=64 (12px breathing symmetric with Top=52).
+	st.EnterQuickEdit(false)
+	if got := st.ActiveInsets(); got.Bottom != 64 {
+		t.Fatalf("ActiveInsets() in Quick Edit Adjust = %+v, want Bottom=64", got)
+	}
+	st.EnterAnnotate()
+	if got := st.ActiveInsets(); got.Bottom != 64 {
+		t.Fatalf("ActiveInsets() in Annotate = %+v, want Bottom=64", got)
 	}
 }
