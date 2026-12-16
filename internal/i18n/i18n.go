@@ -1342,7 +1342,7 @@ var zhStrings = Strings{
 	AboutUpToDateFmt:         "当前已是最新版本 (%s)",
 	AboutUpdateAvailFmt:      "发现新版本 %s",
 	AboutUpdateErrFmt:        "检查更新失败：%s",
-	AboutStarGitHubBtn:       "去 Github 给个 Star",
+	AboutStarGitHubBtn:       "去 GitHub 给个 Star",
 	AboutStarGitHubTip:       "在浏览器打开 aicsiy GitHub 仓库并点亮 Star",
 	AboutSecUpdate:           "软件更新",
 	AboutLastCheckedFmt:      "上次检查：%s",

@@ -1005,7 +1005,7 @@ func TestAboutGitHubStarAndEnhancedUpdaterControls(t *testing.T) {
 	}
 	st.PaletteOpen = false
 
-	// Settings -> About shows "去 Github 给个 Star" + update controls.
+	// Settings -> About shows "去 GitHub 给个 Star" + update controls.
 	st.SettingsOpen = true
 	st.SettingsCat = app.SettingsAbout
 	tt.Frame()
@@ -1096,5 +1096,44 @@ func TestAboutGitHubStarAndEnhancedUpdaterControls(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText(tr.AboutOpenFileBtn) {
 		t.Fatalf("expected %q button for installer download, texts=%v", tr.AboutOpenFileBtn, tt.Texts())
+	}
+}
+
+func TestFormatReleaseNotesPreviewBilingual(t *testing.T) {
+	raw := `This release brings **native Dark / Light** themes ([User Guide](https://example.com/guide)).
+
+## Fixed
+
+- **OpenEXR**: Fix ` + "`Carrots.exr`" + ` unpopulated alpha.
+
+Full notes: [English](https://example.com/en)
+
+<details>
+<summary>简体中文更新日志 (1.1.1)</summary>
+
+本版本修复 **OpenEXR 零值透明通道** 并优化更新日志预览（[使用手册](https://example.com/zh)）。
+
+## 修复
+
+- **OpenEXR 兼容**：修复 ` + "`Carrots.exr`" + ` 缩略图与主图全透明问题。
+
+完整说明：[简体中文](https://example.com/zh)
+
+</details>`
+
+	zh := formatReleaseNotesPreview(raw, i18n.LangZH)
+	if !strings.Contains(zh, "本版本修复 OpenEXR 零值透明通道") || !strings.Contains(zh, "修复") || !strings.Contains(zh, "Carrots.exr") {
+		t.Fatalf("expected localized Chinese release notes preview, got %q", zh)
+	}
+	if strings.Contains(zh, "**") || strings.Contains(zh, "https://") || strings.Contains(zh, "<details>") || strings.Contains(zh, "完整说明：") {
+		t.Fatalf("expected cleaned Markdown/HTML in Chinese preview, got %q", zh)
+	}
+
+	en := formatReleaseNotesPreview(raw, i18n.LangEN)
+	if !strings.Contains(en, "This release brings native Dark / Light themes (User Guide).") || !strings.Contains(en, "Fixed") {
+		t.Fatalf("expected cleaned English release notes preview, got %q", en)
+	}
+	if strings.Contains(en, "简体中文") || strings.Contains(en, "**") || strings.Contains(en, "https://") || strings.Contains(en, "Full notes:") {
+		t.Fatalf("expected English preview without Chinese details block or raw Markdown, got %q", en)
 	}
 }

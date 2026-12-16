@@ -960,7 +960,7 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 	skippedVer := strings.TrimSpace(st.Settings.SkippedUpdateVersion)
 	isSkipped := upInfo.HasUpdate && skippedVer != "" && platform.CompareSemver(upInfo.LatestVersion, skippedVer) == 0
 
-	// Card 1: Brand Identity + "去 Github 给个 Star" button (exclusively in Settings -> About)
+	// Card 1: Brand Identity + "去 GitHub 给个 Star" button (exclusively in Settings -> About)
 	settingsGroup(c, "about-hero-card", incContrast, func() {
 		myui.Row(c.Key("about-brand-row")).FillWidth().Padding(16, settingsRowPadX).Gap(14).AlignItems(myui.Center).Children(func() {
 			if ico := getBrandIconBitmap(); ico != nil {
@@ -1107,7 +1107,7 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 						})
 
 						// Release notes snippet
-						if preview := formatReleaseNotesPreview(upInfo.ReleaseNotes); preview != "" {
+						if preview := formatReleaseNotesPreview(upInfo.ReleaseNotes, st.Lang); preview != "" {
 							myui.Text(c, preview).FontSize(11.5).LineHeight(1.45).TextColor(ColorTextSecondary)
 						}
 
@@ -1601,32 +1601,104 @@ func formatUpdateBytes(n int64) string {
 	}
 }
 
-func formatReleaseNotesPreview(raw string) string {
-	s := strings.TrimSpace(raw)
+func formatReleaseNotesPreview(raw string, lang i18n.Lang) string {
+	s := strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
 	if s == "" {
 		return ""
 	}
+	s = selectLocalizedReleaseNotes(s, lang)
 	lines := strings.Split(s, "\n")
 	var out []string
+	totalContentLines := 0
 	for _, ln := range lines {
-		ln = strings.TrimSpace(ln)
-		if ln == "" {
+		clean := cleanReleaseNotesLine(ln)
+		if clean == "" {
 			continue
 		}
-		out = append(out, ln)
-		if len(out) >= 6 {
-			break
+		totalContentLines++
+		if len(out) < 6 {
+			out = append(out, clean)
 		}
+	}
+	if len(out) == 0 {
+		return ""
 	}
 	joined := strings.Join(out, "\n")
 	runes := []rune(joined)
 	if len(runes) > 360 {
 		return string(runes[:357]) + "..."
 	}
-	if len(lines) > len(out) {
+	if totalContentLines > len(out) {
 		return joined + " …"
 	}
 	return joined
+}
+
+func selectLocalizedReleaseNotes(s string, lang i18n.Lang) string {
+	detStart := strings.Index(s, "<details>")
+	detEnd := strings.Index(s, "</details>")
+	if detStart >= 0 && detEnd > detStart {
+		inner := s[detStart+len("<details>") : detEnd]
+		if lang == i18n.LangZH {
+			if sumEnd := strings.Index(inner, "</summary>"); sumEnd >= 0 {
+				summary := inner[:sumEnd]
+				if strings.Contains(summary, "中文") {
+					body := strings.TrimSpace(inner[sumEnd+len("</summary>"):])
+					if body != "" {
+						return body
+					}
+				}
+			}
+		}
+		before := strings.TrimSpace(s[:detStart])
+		if before != "" {
+			return before
+		}
+	}
+	return s
+}
+
+func cleanReleaseNotesLine(ln string) string {
+	ln = strings.TrimSpace(ln)
+	if ln == "" || strings.HasPrefix(ln, "<") {
+		return ""
+	}
+	if strings.HasPrefix(ln, "Full notes:") || strings.HasPrefix(ln, "完整说明：") {
+		return ""
+	}
+	// Strip Markdown ATX heading markers (e.g. "## Added" -> "Added").
+	trimmedHash := strings.TrimLeft(ln, "#")
+	if len(trimmedHash) < len(ln) && (trimmedHash == "" || trimmedHash[0] == ' ') {
+		ln = strings.TrimSpace(trimmedHash)
+	}
+	// Replace Markdown inline links [label](url) with label.
+	ln = stripMarkdownLinks(ln)
+	ln = strings.NewReplacer("**", "", "__", "", "`", "").Replace(ln)
+	return strings.TrimSpace(ln)
+}
+
+func stripMarkdownLinks(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == '[' {
+			closeBracket := strings.IndexByte(s[i+1:], ']')
+			if closeBracket >= 0 {
+				mid := i + 1 + closeBracket
+				if mid+1 < len(s) && s[mid+1] == '(' {
+					closeParen := strings.IndexByte(s[mid+2:], ')')
+					if closeParen >= 0 {
+						b.WriteString(s[i+1 : mid])
+						i = mid + 2 + closeParen + 1
+						continue
+					}
+				}
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
 }
 
 func settingsSectionLabel(c *myui.Context, title string) {

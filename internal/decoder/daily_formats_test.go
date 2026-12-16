@@ -528,3 +528,53 @@ func TestBatch7CURHeaderlessDIBSVGPrologAndEXRDisplayWindow(t *testing.T) {
 		t.Fatalf("unexpected displayWindow pixel placement: (0,0)=%.2f (2,1)=%.2f (3,2)=%.2f", mapped.R[0], mapped.R[1*6+2], mapped.R[2*6+3])
 	}
 }
+
+func TestEXRNormalizeAlpha(t *testing.T) {
+	// 1. All-zero alpha with visible RGB radiance (e.g. ASWF ScanLines/Carrots.exr) -> drop unused A plane.
+	r := []float32{0, 0.25, 0.5, 1.0}
+	g := []float32{0, 0.2, 0.4, 0.8}
+	b := []float32{0, 0.1, 0.2, 0.4}
+	zeroA := []float32{0, 0, 0, 0}
+	if got := normalizeEXRAlpha(r, g, b, zeroA); got != nil {
+		t.Fatalf("expected unpopulated all-zero alpha with positive RGB to be dropped, got len=%d", len(got))
+	}
+
+	// 2. Real transparency (any pixel with A > 0) -> preserve alpha plane.
+	partialA := []float32{0, 0, 0.5, 1.0}
+	if got := normalizeEXRAlpha(r, g, b, partialA); got == nil {
+		t.Fatal("expected partial alpha channel to be preserved")
+	}
+
+	// 3. Truly blank transparent black canvas (RGB == 0 and A == 0 everywhere) -> preserve alpha plane.
+	blank := []float32{0, 0, 0, 0}
+	if got := normalizeEXRAlpha(blank, blank, blank, zeroA); got == nil {
+		t.Fatal("expected blank transparent black EXR alpha channel to be preserved")
+	}
+
+	// 4. End-to-end check on repository ASWF Carrots.exr sample.
+	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "samples", "13_hdr_carrots_aswf.exr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := decodeEXRBytes(context.Background(), data)
+	if err != nil {
+		t.Fatalf("decodeEXRBytes(Carrots.exr): %v", err)
+	}
+	rad, ok := img.(*radiance.Image)
+	if !ok {
+		t.Fatalf("expected *radiance.Image, got %T", img)
+	}
+	if rad.A != nil {
+		t.Fatalf("expected Carrots.exr unpopulated zero alpha to normalize to nil, got len=%d", len(rad.A))
+	}
+	sdr := rad.ToSDRNRGBA()
+	nonZero := 0
+	for i := 0; i+3 < len(sdr.Pix); i += 4 {
+		if sdr.Pix[i+3] == 255 && (sdr.Pix[i] > 10 || sdr.Pix[i+1] > 10 || sdr.Pix[i+2] > 10) {
+			nonZero++
+		}
+	}
+	if nonZero < (rad.W*rad.H)/2 {
+		t.Fatalf("expected visible opaque carrots image, only %d/%d pixels visible", nonZero, rad.W*rad.H)
+	}
+}

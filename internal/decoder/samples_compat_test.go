@@ -65,10 +65,22 @@ func TestRepositoryHighResFormatSamplesCompatibility(t *testing.T) {
 					t.Fatalf("expected multi-frame AnimDecoder for %s, got format=%s", name, asset.Format)
 				}
 			}
+			if ext == ".exr" && asset.HasAlpha {
+				t.Fatalf("expected unpopulated all-zero EXR alpha to normalize opaque for %s", name)
+			}
 
 			thumb, err := DecodeThumbnail(context.Background(), fullPath, 128)
 			if err != nil || thumb == nil {
 				t.Fatalf("DecodeThumbnail(%s) failed: err=%v thumb=%v", name, err, thumb)
+			}
+			visiblePx := 0
+			for i := 0; i+3 < len(thumb.Pix); i += 4 {
+				if thumb.Pix[i+3] > 0 && (thumb.Pix[i] > 0 || thumb.Pix[i+1] > 0 || thumb.Pix[i+2] > 0) {
+					visiblePx++
+				}
+			}
+			if visiblePx == 0 {
+				t.Fatalf("DecodeThumbnail(%s) produced completely empty/transparent thumbnail (%dx%d)", name, thumb.Bounds().Dx(), thumb.Bounds().Dy())
 			}
 
 			var camInfo string

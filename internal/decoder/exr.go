@@ -242,8 +242,13 @@ func decodeEXRBytes(ctx context.Context, data []byte) (image.Image, error) {
 		return nil, headerErr
 	}
 
+	planeA = normalizeEXRAlpha(planeR, planeG, planeB, planeA)
+
 	depth := 16
-	for _, i := range indices {
+	for k, i := range indices {
+		if k == 3 && planeA == nil {
+			continue
+		}
 		if i >= 0 && h.channels[i].typ != exrPixelHalf {
 			depth = 32
 		}
@@ -256,6 +261,26 @@ func decodeEXRBytes(ctx context.Context, data []byte) (image.Image, error) {
 		return nil, errors.New("invalid EXR chromaticities")
 	}
 	return im, nil
+}
+
+// normalizeEXRAlpha drops an unpopulated all-zero OpenEXR alpha channel when RGB contains visible
+// radiance (common in camera/ACES EXR writers such as ASWF ScanLines/Carrots.exr), while keeping
+// genuine transparency and truly empty transparent black canvases intact.
+func normalizeEXRAlpha(r, g, b, a []float32) []float32 {
+	if len(a) == 0 {
+		return nil
+	}
+	for _, av := range a {
+		if av > 0 {
+			return a
+		}
+	}
+	for i := range r {
+		if r[i] > 0 || g[i] > 0 || b[i] > 0 {
+			return nil
+		}
+	}
+	return a
 }
 
 // cropOrPadEXRDisplayWindow maps a decoded dataWindow radiance.Image onto the file's displayWindow
