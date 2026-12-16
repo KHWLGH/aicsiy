@@ -37,8 +37,9 @@ aicsiy/
 │   ├── GUIDE.zh-CN.md         # Simplified Chinese user manual
 │   ├── DEVELOPMENT.md         # English architecture, shaders, performance & build guide
 │   ├── DEVELOPMENT.zh-CN.md   # Simplified Chinese architecture & development guide
-│   ├── PERFORMANCE.zh-CN.md   # Desktop performance & visual benchmark report
-│   └── screenshots/           # 17 headless Direct3D 11 GPU 1440×900 WebP screenshots
+│   ├── PERFORMANCE.md         # English desktop performance & visual benchmark report
+│   ├── PERFORMANCE.zh-CN.md   # Simplified Chinese desktop performance & visual benchmark report
+│   └── screenshots/           # 19 headless Direct3D 11 GPU 1440×900 WebP screenshots
 ├── internal/
 │   ├── app/                   # State machine, async folder playlist (StrCmpLogicalW), settings & 52 shortcuts
 │   ├── archive/               # Read-only archive engine (built-in ZIP/TAR + 7z/NanaZip CLI + AES-256-GCM spill cache)
@@ -70,7 +71,7 @@ Under `-tags aicsiy_precompiled_shaders`, [`scripts/gen_shaders.go`](../scripts/
 | **`fluentAcrylic`** | `internal/ui` | True Windows 11 Fluent 2 Acrylic pass (Gaussian blur, saturation boost, Exclusion lift, W3C Luminosity blend, 1:1 micro-grain & directional specular rim) |
 | **`alphaGrid`** | `internal/ui` | Resolution-independent Light / Dark checkerboard shader behind alpha images |
 
-Windows builds embed DEFLATE-compressed D3D11 bytecode and precompiled HLSL. Each target uses standard Go inlining. The release script checks the 31,457,280-byte limit before replacing the binary. [Benchmark and pixel comparison results](PERFORMANCE.zh-CN.md)
+Windows builds embed DEFLATE-compressed D3D11 bytecode and precompiled HLSL. Each target uses standard Go inlining. The release script checks the 31,457,280-byte limit before replacing the binary. [Benchmark and pixel comparison results](PERFORMANCE.md)
 
 ## Performance & Zero-CGO Windows Architecture
 
@@ -87,7 +88,7 @@ Windows builds embed DEFLATE-compressed D3D11 bytecode and precompiled HLSL. Eac
 
 ### Prerequisites & Builds
 
-Requires **Go 1.27+** (`CGO_ENABLED=0`) on Windows 10/11 x64 for Tier-1 features:
+Requires **Go 1.27+** (`CGO_ENABLED=0`) on Windows 10/11 x64 for Tier-1 features. *(Tip: `testdata/samples/` contains ~140 MiB of real high-resolution RAW/HDR test images; use `git clone --depth=1` for a faster checkout.)*
 
 ```powershell
 # Windows Pure-Go Release Build (with FP16 HDR & Precompiled Shaders)
@@ -124,7 +125,7 @@ go run -modfile build/go.hdr.mod ./scripts/gen_shaders.go
 go run ./scripts/genicon.go
 ```
 
-[`scripts/gen_screenshots.go`](../scripts/gen_screenshots.go) renders 17 bilingual `2560×1600` screenshots offscreen using Direct3D 11. It creates a temporary CBZ from four sample images for the archive scene and removes it after capture.
+[`scripts/gen_screenshots.go`](../scripts/gen_screenshots.go) renders 19 bilingual `2560×1600` screenshots (Dark & Light themes) offscreen using Direct3D 11. It creates a temporary CBZ from four sample images for the archive scene and removes it after capture.
 
 ```powershell
 $out = "$env:TEMP\aicsiy-shots-raw"
@@ -136,7 +137,7 @@ python -c "
 import os
 from PIL import Image
 src_root = r'$out'
-for rel in ['pure-canvas'] + [f'{l}/{n}' for l in ('en','zh') for n in ('viewer','archive','inspector','quickedit','crop','annotate','gallery','settings')]:
+for rel in ['pure-canvas'] + [f'{l}/{n}' for l in ('en','zh') for n in ('viewer','viewer-light','archive','inspector','quickedit','crop','annotate','gallery','settings')]:
     sp = os.path.join(src_root, rel.replace('/', os.sep) + '.png')
     dp = os.path.join('docs', 'screenshots', rel.replace('/', os.sep) + '.webp')
     with Image.open(sp) as im:

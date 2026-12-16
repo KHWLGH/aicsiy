@@ -37,8 +37,9 @@ aicsiy/
 │   ├── GUIDE.zh-CN.md         # 简体中文使用手册
 │   ├── DEVELOPMENT.md         # 英文技术架构、着色器、性能与构建指南
 │   ├── DEVELOPMENT.zh-CN.md   # 简体中文技术架构与开发指南
-│   ├── PERFORMANCE.zh-CN.md   # 桌面版性能与画质复测报告
-│   └── screenshots/           # 17 张无头 Direct3D 11 GPU 1440×900 WebP 实机截图
+│   ├── PERFORMANCE.md         # 英文桌面版性能与画质复测报告
+│   ├── PERFORMANCE.zh-CN.md   # 简体中文桌面版性能与画质复测报告
+│   └── screenshots/           # 19 张无头 Direct3D 11 GPU 1440×900 WebP 实机截图
 ├── internal/
 │   ├── app/                   # 状态机、异步目录水合 (StrCmpLogicalW)、配置与 52 项快捷键
 │   ├── archive/               # 只读压缩包引擎 (内置 ZIP/TAR + 外部 7z/NanaZip + AES-256-GCM 固实缓存)
@@ -87,7 +88,7 @@ Windows 构建使用 DEFLATE 压缩的 D3D11 字节码和预编译 HLSL。各平
 
 ### 环境要求与编译命令
 
-需 **Go 1.27+**（`CGO_ENABLED=0`），Windows 10/11 x64 下提供一等完整特性支持：
+需 **Go 1.27+**（`CGO_ENABLED=0`），Windows 10/11 x64 下提供一等完整特性支持。*（提示：`testdata/samples/` 包含约 140 MiB 高分辨率 RAW/HDR 实拍测试样张，快速拉取源码建议使用 `git clone --depth=1`。）*
 
 ```powershell
 # Windows 纯 Go 完整发行编译（启用原生 FP16 HDR 与预编译着色器）
@@ -124,7 +125,7 @@ go run -modfile build/go.hdr.mod ./scripts/gen_shaders.go
 go run ./scripts/genicon.go
 ```
 
-[`scripts/gen_screenshots.go`](../scripts/gen_screenshots.go) 使用 Direct3D 11 离屏渲染 17 张 `2560×1600` 双语截图。压缩包场景会用四张样图创建临时 CBZ，并在截图结束后清理。
+[`scripts/gen_screenshots.go`](../scripts/gen_screenshots.go) 使用 Direct3D 11 离屏渲染 19 张 `2560×1600` 双语截图（含深浅色主题）。压缩包场景会用四张样图创建临时 CBZ，并在截图结束后清理。
 
 ```powershell
 $out = "$env:TEMP\aicsiy-shots-raw"
@@ -136,7 +137,7 @@ python -c "
 import os
 from PIL import Image
 src_root = r'$out'
-for rel in ['pure-canvas'] + [f'{l}/{n}' for l in ('en','zh') for n in ('viewer','archive','inspector','quickedit','crop','annotate','gallery','settings')]:
+for rel in ['pure-canvas'] + [f'{l}/{n}' for l in ('en','zh') for n in ('viewer','viewer-light','archive','inspector','quickedit','crop','annotate','gallery','settings')]:
     sp = os.path.join(src_root, rel.replace('/', os.sep) + '.png')
     dp = os.path.join('docs', 'screenshots', rel.replace('/', os.sep) + '.webp')
     with Image.open(sp) as im:

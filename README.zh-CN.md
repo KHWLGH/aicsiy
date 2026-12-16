@@ -31,9 +31,13 @@
 ## 界面展示
 
 <p align="center">
-  <img src="docs/screenshots/zh/viewer.webp" alt="aicsiy Fluent 2 深浅色主题看图界面" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/zh/viewer-light.webp" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/zh/viewer.webp" />
+    <img src="docs/screenshots/zh/viewer.webp" alt="aicsiy Fluent 2 深浅色主题看图界面" width="100%" />
+  </picture>
   <br />
-  <sub><strong>Fluent 2 桌面工作室</strong> — 跟随系统 / 深色 / 浅色三态外观、对称 40px 无缝顶底栏、居中工作区标签、零偏移底部导航、悬浮胶片条与静止自动隐藏界面。</sub>
+  <sub><strong>Fluent 2 桌面工作室</strong> — 跟随系统 / <a href="docs/screenshots/zh/viewer.webp">深色</a> / <a href="docs/screenshots/zh/viewer-light.webp">浅色</a> 三态外观（随 GitHub 明暗主题自动切换预览）、对称 40px 无缝顶底栏、居中工作区标签、零偏移底部导航、悬浮胶片条与静止自动隐藏界面。</sub>
 </p>
 
 <p align="center">
@@ -48,7 +52,7 @@
   <sub><strong>圆柱旋转刻度轮与三卡片裁剪（<code>C</code>）</strong> — 无边框 3D 圆柱校直刻度轮、水平校准标尺、3D 透视矫正与输出尺寸缩放。</sub>
 </p>
 
-> 更多界面截图详见 **[使用手册](docs/GUIDE.zh-CN.md#工作区与快编)**：[纯画布模式](docs/GUIDE.zh-CN.md#纯画布模式) · [专业检查器与 RAW](docs/GUIDE.zh-CN.md#专业检查器) · [11 工具标注](docs/GUIDE.zh-CN.md#11-工具标注工作区) · [图库网格](docs/GUIDE.zh-CN.md#图库网格与安全保存) · [六栏设置中心](docs/GUIDE.zh-CN.md#六栏设置中心)
+> 更多界面截图详见 **[使用手册](docs/GUIDE.zh-CN.md#工作区与快编)**：[浅色主题](docs/GUIDE.zh-CN.md#暗房看图) · [纯画布模式](docs/GUIDE.zh-CN.md#纯画布模式) · [专业检查器与 RAW](docs/GUIDE.zh-CN.md#专业检查器) · [11 工具标注](docs/GUIDE.zh-CN.md#11-工具标注工作区) · [图库网格](docs/GUIDE.zh-CN.md#图库网格与安全保存) · [六栏设置中心](docs/GUIDE.zh-CN.md#六栏设置中心)
 
 ## 核心特性
 
@@ -80,7 +84,7 @@ Windows x64 主程序约 **16.96 MiB**。Windows、macOS 和 Linux 的 amd64、a
 | **[使用手册与完整参考](docs/GUIDE.zh-CN.md)** | 快速上手与便携模式、全部工作区功能、37+11 格式与 HDR/ICC、52 项快捷键与手势 |
 | **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)** | 完整技术栈、渲染管线架构图、5 套预编译着色器、构建测试、无头 GPU 截图与发版打包 |
 
-另请参阅版本索引 **[CHANGELOG.md](CHANGELOG.md)**（最新 **[1.1.0](changelog/1.1.0/zh-CN.md)** · [English](changelog/1.1.0/en-US.md)）与 28 种格式测试样张库 **[testdata/samples/](testdata/samples/README.md)**。
+另请参阅版本索引 **[CHANGELOG.md](CHANGELOG.md)**（最新 **[1.1.1](changelog/1.1.1/zh-CN.md)** · [English](changelog/1.1.1/en-US.md)）与 28 种格式测试样张库 **[testdata/samples/](testdata/samples/README.md)**。
 
 ## 技术栈与快速构建
 
@@ -109,5 +113,6 @@ go test -modfile build/go.hdr.mod -count=1 ./...
 - **开源协议**：基于 [MIT License](LICENSE) 发布。
 - 安装版和便携包随附 `THIRD-PARTY-NOTICES.txt`，列出所用 Go 组件的许可。Windows 安装向导由 [Inno Setup](https://jrsoftware.org/isinfo.php) 生成。
 - **底层引擎**：基于 [`egoist/mygo`](https://github.com/egoist/mygo) 构建。
+- **社区交流**：欢迎在 [LINUX DO](https://linux.do/) 社区交流使用体验与反馈建议。
 - **命名灵感**：源自 r-906 的歌曲 *《あなたしか見えないの》(All I Can See Is You)*。
 - **样张溯源**：高分辨率测试素材版权与来源详见 [testdata/samples/README.md](testdata/samples/README.md)。

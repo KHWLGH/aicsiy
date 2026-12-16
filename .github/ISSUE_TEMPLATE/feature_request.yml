@@ -1,0 +1,27 @@
+name: 功能建议 / Feature Request
+description: 提出新功能、新格式支持或交互体验改进想法 / Suggest a new feature, image format, or UX improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与痛点 / Use Case & Problem
+      description: 你在什么看图/修图/管理场景下遇到不便？
+      placeholder: 例如：浏览大量漫画压缩包 / 对比多张 RAW 样片时……
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案 / Proposed Solution
+      description: 你希望 aicsiy 如何实现或交互？
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: 补充参考 / Additional Context
+      description: 可附上参考软件的交互方式、规范文档或截图

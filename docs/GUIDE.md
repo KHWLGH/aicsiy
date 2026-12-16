@@ -33,9 +33,15 @@ Archive contents load in the background. Press `Esc` to cancel. If loading fails
 ### Darkroom Viewer
 
 <p align="center">
-  <img src="screenshots/en/viewer.webp" alt="Fluent 2 Viewer with Dark and Light Themes" width="100%" />
+  <img src="screenshots/en/viewer.webp" alt="Fluent 2 Dark Theme Viewer" width="100%" />
   <br />
-  <sub><strong>Fluent 2 Desktop Viewer</strong> — Follow-System / Dark / Light themes, symmetric 40px seamless bars, centered workspace tabs, zero-shift bottom navigation, floating filmstrip (<code>T</code>), and idle auto-hide chrome.</sub>
+  <sub><strong>Fluent 2 Desktop Viewer (Dark Theme)</strong> — Follow-System / Dark / Light themes, symmetric 40px seamless bars, centered workspace tabs, zero-shift bottom navigation, floating filmstrip (<code>T</code>), and idle auto-hide chrome.</sub>
+</p>
+
+<p align="center">
+  <img src="screenshots/en/viewer-light.webp" alt="Fluent 2 Light Theme Viewer" width="100%" />
+  <br />
+  <sub><strong>Fluent 2 Desktop Viewer (Light Theme, cycle with <code>B</code>)</strong> — Neutral daylight canvas (<code>#F3F3F5</code>), native Windows 11 light rounded frames, and high-contrast controls.</sub>
 </p>
 
 - **Unified 40px Seamless Top Bar**: Draggable file identity on the left (click to open **Command Palette** `Ctrl+K`; accent dot marks unsaved edits; `index/total` counter & HDR badge), mathematically centered flush workspace tabs (**Gallery `G`** · **View** · **Edit `E`**), and **Inspector (`I`)**, **Settings (`Ctrl+,`)** (with a subtle dot when an update is found) & Windows 11 Snap-Layouts window controls on the right (adapting automatically to native macOS traffic lights / Linux CSD).
@@ -149,7 +155,7 @@ Morphs in place (`E`) into a unified **Adjust**, **Crop (`C`)**, and **Annotate 
 | **Standard, Animated & Vector** | **13** | `.png`, `.apng`, `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.webp`, `.gif`, `.bmp`, `.dib`, `.tif`, `.tiff`, `.svg` | WIC COM 256-row SIMD pool with pure-Go fallback; O(1)-RAM streaming animated WebP & guarded GIF/APNG; multi-page TIFF; headerless `.dib`; async zoom-invariant tiled SVG |
 | **Next-Gen & HDR** | **4** | `.avif`, `.heic`, `.heif`, `.jxl` | Pure-Go `gav1d` (AVIF), `h265` (HEIC/HEIF), `jxl` (JPEG XL) + WIC acceleration for 8-bit SDR HEIC; preserves ICC, CICP PQ/HLG & Gain Maps |
 | **Professional & Assets** | **11** | `.exr`, `.psd`, `.dds`, `.tga`, `.ico`, `.cur`, `.qoi`, `.kra`, `.jxr`, `.wdp`, `.hdp` | `displayWindow`-accurate OpenEXR; layered PSD (RGB/Gray/CMYK); `.dds`; RLE `.tga`; multi-size `.ico`/`.cur`; `.qoi`; Krita `.kra`; WIC JPEG XR (`.jxr/.wdp/.hdp`) |
-| **Camera RAW Previews** | **9** | `.cr2`, `.cr3`, `.nef`, `.arw`, `.dng`, `.raf`, `.orf`, `.rw2`, `.pef` | Shows the embedded preview first and loads the full image when a compatible Windows WIC codec is available. Embedded previews took under 10 ms on the iPhone SE DNG and EOS R6 CR3 samples. [Benchmark details](PERFORMANCE.zh-CN.md) |
+| **Camera RAW Previews** | **9** | `.cr2`, `.cr3`, `.nef`, `.arw`, `.dng`, `.raf`, `.orf`, `.rw2`, `.pef` | Shows the embedded preview first and loads the full image when a compatible Windows WIC codec is available. Embedded previews took under 10 ms on the iPhone SE DNG and EOS R6 CR3 samples. [Benchmark details](PERFORMANCE.md) |
 
 ### All 11 Export Extensions (`app.SupportedExportExts()`)
 

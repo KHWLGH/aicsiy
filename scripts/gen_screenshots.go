@@ -394,13 +394,43 @@ func makeScenesForLang(langCode string, includePureCanvas bool, album string) []
 	return scenes
 }
 
-func renderPass(wd, outDir, langCode string, scenes []shotScene) error {
+func makeLightScenesForLang(langCode string) []shotScene {
+	prefix := "en/"
+	if langCode == "zh-Hans" {
+		prefix = "zh/"
+	}
+	return []shotScene{
+		{
+			name:     prefix + "viewer-light",
+			imageRel: "testdata/samples/02_mountain_wilderness.png",
+			quietMin: 350 * time.Millisecond,
+			quietWin: 600 * time.Millisecond,
+			quietMax: 6 * time.Second,
+			apply: func(st *app.State, _ *appUI.AppUI, _ i18n.Lang) {
+				st.Mode = app.ModeInspect
+				st.CropActive = false
+				st.AnnotateOpen = false
+				st.GalleryOpen = false
+				st.SettingsOpen = false
+				st.PureCanvas = false
+				st.SidebarOpen = false
+				st.Settings.ShowFilmstrip = true
+			},
+		},
+	}
+}
+
+func renderPass(wd, outDir, langCode string, dark bool, scenes []shotScene) error {
 	host := &headlessHost{}
 	state := app.NewState(host)
 	state.SettingsPath = ""
 	state.Settings = app.DefaultSettings()
 	state.Settings.Language = langCode
-	state.Settings.ThemeMode = app.ThemeDark
+	if dark {
+		state.Settings.ThemeMode = app.ThemeDark
+	} else {
+		state.Settings.ThemeMode = app.ThemeLight
+	}
 	state.Settings.ReduceTransparency = false
 	state.Settings.IncreaseContrast = false
 	state.Settings.AutoHideChrome = false
@@ -425,7 +455,7 @@ func renderPass(wd, outDir, langCode string, scenes []shotScene) error {
 		FPS:    shotFPS,
 		Frames: totalFrames,
 		Scale:  shotScale,
-		Dark:   true,
+		Dark:   dark,
 		Locale: langCode,
 		View: func(c *ui.Context, f render.Frame) {
 			if f.Index < warmupFrames {
@@ -531,9 +561,13 @@ func captureScreenshots(wd, outDir string) error {
 		return closeErr
 	}
 	for _, lang := range []string{"en", "zh-Hans"} {
-		log.Printf("Starting headless D3D11 GPU capture (%s)...", lang)
-		if err := renderPass(wd, outDir, lang, makeScenesForLang(lang, lang == "en", album)); err != nil {
-			return fmt.Errorf("%s pass failed: %w", lang, err)
+		log.Printf("Starting headless D3D11 GPU capture (%s, dark)...", lang)
+		if err := renderPass(wd, outDir, lang, true, makeScenesForLang(lang, lang == "en", album)); err != nil {
+			return fmt.Errorf("%s dark pass failed: %w", lang, err)
+		}
+		log.Printf("Starting headless D3D11 GPU capture (%s, light)...", lang)
+		if err := renderPass(wd, outDir, lang, false, makeLightScenesForLang(lang)); err != nil {
+			return fmt.Errorf("%s light pass failed: %w", lang, err)
 		}
 	}
 	return nil

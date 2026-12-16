@@ -31,9 +31,13 @@
 ## Interface Showcase
 
 <p align="center">
-  <img src="docs/screenshots/en/viewer.webp" alt="aicsiy Fluent 2 Viewer with Dark and Light Themes" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/en/viewer-light.webp" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/en/viewer.webp" />
+    <img src="docs/screenshots/en/viewer.webp" alt="aicsiy Fluent 2 Viewer with Dark and Light Themes" width="100%" />
+  </picture>
   <br />
-  <sub><strong>Fluent 2 Desktop Viewer</strong> — Follow-System / Dark / Light themes, symmetric 40px seamless bars, centered workspace tabs, zero-shift bottom navigation, floating filmstrip, and idle auto-hide chrome.</sub>
+  <sub><strong>Fluent 2 Desktop Viewer</strong> — Follow-System / <a href="docs/screenshots/en/viewer.webp">Dark</a> / <a href="docs/screenshots/en/viewer-light.webp">Light</a> themes (auto-adapts to GitHub theme), symmetric 40px seamless bars, centered workspace tabs, zero-shift bottom navigation, floating filmstrip, and idle auto-hide chrome.</sub>
 </p>
 
 <p align="center">
@@ -48,11 +52,11 @@
   <sub><strong>Rotary Tick Wheel &amp; 3-Card Crop (<code>C</code>)</strong> — Cylindrical rotary straighten dial, Straighten Ruler, 3D keystone correction, and Export Size resize.</sub>
 </p>
 
-> More screenshots in the **[User Guide](docs/GUIDE.md#workspace-and-editing)**: [Pure Canvas](docs/GUIDE.md#pure-canvas-mode) · [Pro Inspector & RAW](docs/GUIDE.md#pro-inspector) · [11-Tool Annotate](docs/GUIDE.md#11-tool-annotate-workspace) · [Gallery Grid](docs/GUIDE.md#gallery-grid-and-safe-saving) · [6-Pane Settings](docs/GUIDE.md#6-pane-settings-center)
+> More screenshots in the **[User Guide](docs/GUIDE.md#workspace-and-editing)**: [Light Theme](docs/GUIDE.md#darkroom-viewer) · [Pure Canvas](docs/GUIDE.md#pure-canvas-mode) · [Pro Inspector & RAW](docs/GUIDE.md#pro-inspector) · [11-Tool Annotate](docs/GUIDE.md#11-tool-annotate-workspace) · [Gallery Grid](docs/GUIDE.md#gallery-grid-and-safe-saving) · [6-Pane Settings](docs/GUIDE.md#6-pane-settings-center)
 
 ## Why aicsiy
 
-The Windows x64 executable is about **16.96 MiB**. Windows, macOS and Linux releases build for amd64 and arm64 with `CGO_ENABLED=0` and a **30 MiB** limit per executable. [Benchmark and visual results](docs/PERFORMANCE.zh-CN.md)
+The Windows x64 executable is about **16.96 MiB**. Windows, macOS and Linux releases build for amd64 and arm64 with `CGO_ENABLED=0` and a **30 MiB** limit per executable. [Benchmark and visual results](docs/PERFORMANCE.md)
 
 - **Zero-Occlusion Fluent 2 Studio**: Native Dark / Light / Follow-System themes with Windows 11 DWM rounded frames, glare-free GPU **Fluent 2 Acrylic** popovers, solid WinUI 3 dialogs, System/Custom accent colors, chromeless empty canvas, zero-shift bottom bar, idle auto-hide (`2.2s`), and edge-to-edge **Pure Canvas (`Tab`)**.
 - **37 viewing and 11 export formats** include camera RAW, AVIF/HEIC/JXL, EXR, PSD, tiled SVG, animated WebP/GIF/APNG, lossless `VP8L` WebP and 16-bit HDR PNG. [Formats & HDR reference](docs/GUIDE.md#formats-raw-and-hdr)
@@ -80,7 +84,7 @@ Get the latest builds from **[GitHub Releases](https://github.com/KHWLGH/aicsiy/
 | **[User Guide & Reference](docs/GUIDE.md)** | Portable/installer setup, all workspace modes, 37+11 formats, HDR/ICC, and all 52 shortcuts & gestures |
 | **[Architecture & Development](docs/DEVELOPMENT.md)** | Full tech stack, Mermaid pipeline, 5 precompiled Kage shaders, build/tests, headless screenshots & CI |
 
-See also **[CHANGELOG.md](CHANGELOG.md)** (latest **[1.1.0](changelog/1.1.0/en-US.md)** · [简体中文](changelog/1.1.0/zh-CN.md)) and **[testdata/samples/](testdata/samples/README.md)** for the 28-family test corpus.
+See also **[CHANGELOG.md](CHANGELOG.md)** (latest **[1.1.1](changelog/1.1.1/en-US.md)** · [简体中文](changelog/1.1.1/zh-CN.md)) and **[testdata/samples/](testdata/samples/README.md)** for the 28-family test corpus.
 
 ## Tech Stack & Quick Build
 
@@ -109,5 +113,6 @@ go test -modfile build/go.hdr.mod -count=1 ./...
 - **License**: Released under the [MIT License](LICENSE).
 - The installer and portable ZIP include `THIRD-PARTY-NOTICES.txt` with Go component licenses. The Windows installer uses [Inno Setup](https://jrsoftware.org/isinfo.php).
 - **UI Engine**: Built with [`egoist/mygo`](https://github.com/egoist/mygo).
+- **Community**: Discuss and share feedback on [LINUX DO](https://linux.do/).
 - **Name Inspiration**: Named after r-906's *"あなたしか見えないの" (All I Can See Is You)*.
 - **Sample Corpus**: High-resolution test media attributed in [testdata/samples/README.md](testdata/samples/README.md).

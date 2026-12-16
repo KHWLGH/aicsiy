@@ -1,0 +1,70 @@
+name: Bug 反馈 / Bug Report
+description: 报告程序异常、渲染问题、格式兼容或打包安装问题 / Report a crash, rendering glitch, codec issue, or packaging bug
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先在 **设置 → 关于 → 运行环境诊断** 点击复制诊断信息（或在崩溃后附上 `logs/` 目录下的日志片段）。
+        Thanks for reporting! Copying diagnostics from **Settings → About** helps us reproduce and fix issues much faster.
+
+  - type: input
+    id: version
+    attributes:
+      label: 软件版本 / Version
+      description: 可在「设置 → 关于」顶部查看 / Found in Settings → About
+      placeholder: "v1.1.1"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_type
+    attributes:
+      label: 安装形态与平台 / Package & Platform
+      options:
+        - Windows x64 便携版 (Portable ZIP)
+        - Windows x64 安装版 (Inno Setup)
+        - Windows arm64 便携版 (Portable ZIP)
+        - Linux (实验性 / Experimental)
+        - macOS (实验性 / Experimental)
+        - 自行源码编译 / Built from source
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 系统环境与诊断信息 / OS, GPU & Diagnostics
+      description: 操作系统、显卡/HDR 显示器、缩放比例，或直接粘贴「设置 → 关于」复制的诊断信息
+      placeholder: |
+        Windows 11 24H2, 2560x1600 @ 150% DPI, HDR Off
+        GPU: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤 / Steps to Reproduce
+      description: 请尽量给出清晰步骤（若是特定图片或压缩包触发，请注明格式/扩展名）
+      placeholder: |
+        1. 打开 ... 格式图片
+        2. 按下 ... / 点击 ...
+        3. 出现 ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: 预期表现 vs 实际表现 / Expected vs Actual Behavior
+      placeholder: 预期看到……；实际却出现……
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 截图、日志或补充信息 / Screenshots, Logs, or Sample Info
+      description: 可直接拖入截图，或粘贴 `logs/` 中的崩溃/错误日志（请注意隐去隐私路径或个人信息）

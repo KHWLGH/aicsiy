@@ -1,3 +1,5 @@
+[← aicsiy](../README.zh-CN.md) · [使用手册](GUIDE.zh-CN.md) · [开发指南](DEVELOPMENT.zh-CN.md) · **性能复测** · [English](PERFORMANCE.md)
+
 # 桌面版性能与画质复测
 
 基线为 `91c0a04` 的 Windows 发布配置。两版在同一台 Core Ultra 9 285H 上使用 Go 1.27.4、`CGO_ENABLED=0`、16 个 Go 逻辑处理器、相同的测试输入与着色器。逐包串行运行，两版交替先后顺序，各测五次。下表为中位数，分配量来自 Go 的 `-benchmem`。耗时接近的项目应结合机器负载看待。
