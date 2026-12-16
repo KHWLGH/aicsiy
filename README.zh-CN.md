@@ -15,6 +15,7 @@
     <a href="https://github.com/KHWLGH/aicsiy/blob/main/LICENSE"><img src="https://img.shields.io/github/license/KHWLGH/aicsiy?style=flat-square&label=License&color=334155" alt="License" /></a>
     <a href="https://github.com/KHWLGH/aicsiy/stargazers"><img src="https://img.shields.io/github/stars/KHWLGH/aicsiy?style=flat-square&logo=github&label=Stars&color=F59E0B" alt="GitHub Stars" /></a>
     <a href="https://awesomemygo.dev/apps/aicsiy"><img src="https://awesomemygo.dev/badge.svg" alt="Listed on Awesome MyGo" /></a>
+    <a href="https://linux.do/"><img src="https://img.shields.io/badge/LINUX%20DO-%E7%90%86%E6%83%B3%E5%9E%8B%E7%A4%BE%E5%8C%BA-0F172A?style=flat-square&logo=linux&logoColor=white" alt="LINUX DO 社区" /></a>
   </p>
 
   <p>
@@ -108,11 +109,11 @@ go vet -modfile build/go.hdr.mod ./...
 go test -modfile build/go.hdr.mod -count=1 ./...
 ```
 
-## 开源协议与致谢
+## 社区交流、开源协议与致谢
 
+- **LINUX DO 社区**：感谢 [**LINUX DO**](https://linux.do/)（新的理想型社区），欢迎各位佬友在社区与 [GitHub Discussions](https://github.com/KHWLGH/aicsiy/discussions) 交流使用体验、反馈 Bug 或提出建议。
 - **开源协议**：基于 [MIT License](LICENSE) 发布。
-- 安装版和便携包随附 `THIRD-PARTY-NOTICES.txt`，列出所用 Go 组件的许可。Windows 安装向导由 [Inno Setup](https://jrsoftware.org/isinfo.php) 生成。
+- **第三方声明**：安装版和便携包随附 `THIRD-PARTY-NOTICES.txt`，列出所用 Go 组件的许可。Windows 安装向导由 [Inno Setup](https://jrsoftware.org/isinfo.php) 生成。
 - **底层引擎**：基于 [`egoist/mygo`](https://github.com/egoist/mygo) 构建。
-- **社区交流**：欢迎在 [LINUX DO](https://linux.do/) 社区交流使用体验与反馈建议。
 - **命名灵感**：源自 r-906 的歌曲 *《あなたしか見えないの》(All I Can See Is You)*。
 - **样张溯源**：高分辨率测试素材版权与来源详见 [testdata/samples/README.md](testdata/samples/README.md)。

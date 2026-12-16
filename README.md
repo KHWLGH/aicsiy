@@ -15,6 +15,7 @@
     <a href="https://github.com/KHWLGH/aicsiy/blob/main/LICENSE"><img src="https://img.shields.io/github/license/KHWLGH/aicsiy?style=flat-square&label=License&color=334155" alt="License" /></a>
     <a href="https://github.com/KHWLGH/aicsiy/stargazers"><img src="https://img.shields.io/github/stars/KHWLGH/aicsiy?style=flat-square&logo=github&label=Stars&color=F59E0B" alt="GitHub Stars" /></a>
     <a href="https://awesomemygo.dev/apps/aicsiy"><img src="https://awesomemygo.dev/badge.svg" alt="Listed on Awesome MyGo" /></a>
+    <a href="https://linux.do/"><img src="https://img.shields.io/badge/LINUX%20DO-Community-0F172A?style=flat-square&logo=linux&logoColor=white" alt="LINUX DO Community" /></a>
   </p>
 
   <p>
@@ -108,11 +109,11 @@ go vet -modfile build/go.hdr.mod ./...
 go test -modfile build/go.hdr.mod -count=1 ./...
 ```
 
-## License & Credits
+## Community, License & Credits
 
+- **LINUX DO Community**: Thanks to [**LINUX DO**](https://linux.do/) — discuss, share feedback, and report issues on LINUX DO or [GitHub Discussions](https://github.com/KHWLGH/aicsiy/discussions).
 - **License**: Released under the [MIT License](LICENSE).
-- The installer and portable ZIP include `THIRD-PARTY-NOTICES.txt` with Go component licenses. The Windows installer uses [Inno Setup](https://jrsoftware.org/isinfo.php).
+- **Third-Party Notices**: The installer and portable ZIP include `THIRD-PARTY-NOTICES.txt` with Go component licenses. The Windows installer uses [Inno Setup](https://jrsoftware.org/isinfo.php).
 - **UI Engine**: Built with [`egoist/mygo`](https://github.com/egoist/mygo).
-- **Community**: Discuss and share feedback on [LINUX DO](https://linux.do/).
 - **Name Inspiration**: Named after r-906's *"あなたしか見えないの" (All I Can See Is You)*.
 - **Sample Corpus**: High-resolution test media attributed in [testdata/samples/README.md](testdata/samples/README.md).
