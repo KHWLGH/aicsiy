@@ -275,3 +275,70 @@ func TestSpillCacheConcurrentGetPutCloseNoLeak(t *testing.T) {
 		t.Fatalf("expected spill cache dir %s cleanly deleted on Close", dir)
 	}
 }
+
+func TestTarCompressedForwardCursorAndOpportunisticSpill(t *testing.T) {
+	tmp := t.TempDir()
+	// Build a .tar.gz with 6 entries of 4 KiB each (24 KiB total) and a tiny 10 KiB spill quota
+	// so entries 3..5 miss initial prefill and exercise the persistent cursor + opportunistic spill.
+	var tarBuf bytes.Buffer
+	tw := tar.NewWriter(&tarBuf)
+	want := make(map[string][]byte, 6)
+	names := []string{"01.png", "02.png", "03.png", "04.png", "05.png", "06.png"}
+	for i, name := range names {
+		payload := bytes.Repeat([]byte{byte('A' + i)}, 4096)
+		want[name] = payload
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(payload))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var gzBuf bytes.Buffer
+	gw := gzip.NewWriter(&gzBuf)
+	if _, err := gw.Write(tarBuf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	gzPath := filepath.Join(tmp, "seq.tar.gz")
+	if err := os.WriteFile(gzPath, gzBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	isPNG := func(p string) bool { return strings.HasSuffix(p, ".png") }
+	b, err := openCompressedTar(context.Background(), gzPath, "gzip", CLIInfo{}, 10*1024, isPNG)
+	if err != nil {
+		t.Fatalf("openCompressedTar: %v", err)
+	}
+	tb := b.(*tarBackend)
+	defer tb.Close()
+
+	// Jump forward to 05.png: 04.png should be opportunistically spilled on the way!
+	got5, err := tb.ReadEntry(context.Background(), "05.png", 1<<20)
+	if err != nil || !bytes.Equal(got5, want["05.png"]) {
+		t.Fatalf("ReadEntry(05.png) failed: err=%v len=%d", err, len(got5))
+	}
+	if !tb.spill.Has("04.png") {
+		t.Fatal("expected 04.png to be opportunistically spilled while scanning to 05.png")
+	}
+	// Next sequential entry 06.png hits the warm forward cursor without rewinding!
+	got6, err := tb.ReadEntry(context.Background(), "06.png", 1<<20)
+	if err != nil || !bytes.Equal(got6, want["06.png"]) {
+		t.Fatalf("ReadEntry(06.png) failed: err=%v len=%d", err, len(got6))
+	}
+	// Jumping backward to evicted 01.png rewinds cleanly and succeeds.
+	got1, err := tb.ReadEntry(context.Background(), "01.png", 1<<20)
+	if err != nil || !bytes.Equal(got1, want["01.png"]) {
+		t.Fatalf("ReadEntry(01.png) after backward jump failed: err=%v len=%d", err, len(got1))
+	}
+	// Header prefix read returns exact requested leading bytes.
+	hdr1, err := tb.ReadEntryHeader(context.Background(), "01.png", 32)
+	if err != nil || len(hdr1) != 32 || !bytes.Equal(hdr1, want["01.png"][:32]) {
+		t.Fatalf("ReadEntryHeader(01.png) failed: err=%v len=%d", err, len(hdr1))
+	}
+}

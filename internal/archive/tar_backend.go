@@ -12,9 +12,13 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 )
 
-const maxTarSpillEntryBytes int64 = 32 << 20 // Cap eager spill prefill per entry to 32 MiB
+const (
+	maxTarSpillEntryBytes int64 = 32 << 20 // Cap eager spill prefill per entry to 32 MiB
+	tarCursorIdleTimeout        = 2 * time.Second
+)
 
 type tarEntryLoc struct {
 	entry  Entry
@@ -26,13 +30,19 @@ type tarBackend struct {
 	compression string // "none", "gzip", "bzip2", "xz", "zstd"
 	cli         CLIInfo
 
-	mu       sync.Mutex
-	streamMu sync.Mutex // Serializes sequential re-scans of compressed tar streams
-	file     *os.File   // Kept open for O(1) ReadAt on uncompressed .tar
-	entries  []Entry
-	byPath   map[string]tarEntryLoc
-	spill    *SpillCache
-	closed   bool
+	mu          sync.Mutex
+	streamMu    sync.Mutex // Serializes sequential scans and persistent forward cursor on compressed tar streams
+	closeCtx    context.Context
+	closeCancel context.CancelFunc
+	cursorTR    *tar.Reader
+	cursorClose func() error
+	cursorTimer *time.Timer
+	cursorGen   uint64
+	file        *os.File // Kept open for O(1) ReadAt on uncompressed .tar
+	entries     []Entry
+	byPath      map[string]tarEntryLoc
+	spill       *SpillCache
+	closed      bool
 }
 
 func openTarBackend(
@@ -236,7 +246,7 @@ func openCompressedTar(
 		// Eagerly populate SpillCache during the initial sequential scan so browsing images
 		// inside .tar.gz/.tar.bz2/.tar.xz/.tar.zst is O(1) instant without re-decompressing.
 		if spill != nil && hdr.Size > 0 && hdr.Size <= maxTarSpillEntryBytes && hdr.Size <= prefillBudget {
-			data, rerr := io.ReadAll(io.LimitReader(tr, hdr.Size))
+			data, rerr := readBoundedExact(ctx, tr, hdr.Size, maxTarSpillEntryBytes, clean)
 			if rerr == nil && int64(len(data)) == hdr.Size {
 				if spill.Put(clean, data) == nil {
 					prefillBudget -= hdr.Size
@@ -245,10 +255,13 @@ func openCompressedTar(
 		}
 	}
 
+	closeCtx, closeCancel := context.WithCancel(context.Background())
 	return &tarBackend{
 		archivePath: archivePath,
 		compression: compression,
 		cli:         cli,
+		closeCtx:    closeCtx,
+		closeCancel: closeCancel,
 		entries:     entries,
 		byPath:      byPath,
 		spill:       spill,
@@ -285,11 +298,13 @@ func (t *tarBackend) ReadEntry(ctx context.Context, innerPath string, maxBytes i
 		return nil, ErrEntryNotFound
 	}
 	loc, ok := t.byPath[innerPath]
+	byPath := t.byPath
 	file := t.file
 	spill := t.spill
 	comp := t.compression
 	cli := t.cli
 	arcPath := t.archivePath
+	closeCtx := t.closeCtx
 	t.mu.Unlock()
 
 	if !ok {
@@ -308,18 +323,7 @@ func (t *tarBackend) ReadEntry(ctx context.Context, innerPath string, maxBytes i
 			return nil, nil
 		}
 		sec := io.NewSectionReader(file, loc.offset, loc.entry.Size)
-		var r io.Reader = sec
-		if maxBytes > 0 {
-			r = io.LimitReader(sec, maxBytes+1)
-		}
-		data, err := io.ReadAll(r)
-		if err != nil {
-			return nil, err
-		}
-		if maxBytes > 0 && int64(len(data)) > maxBytes {
-			return nil, fmt.Errorf("%w: %s", ErrEntryTooLarge, innerPath)
-		}
-		return data, nil
+		return readBoundedExact(ctx, sec, loc.entry.Size, maxBytes, innerPath)
 	}
 
 	// Fast path 2: hit on quota-bounded spill cache
@@ -329,11 +333,15 @@ func (t *tarBackend) ReadEntry(ctx context.Context, innerPath string, maxBytes i
 		}
 	}
 
-	// Fallback: serialized sequential re-scan of compressed tar stream
+	// Fallback: serialized sequential scan using persistent forward cursor + opportunistic spilling
+	// of un-cached image entries passed along the stream, turning O(N^2) re-decompression into O(N).
 	t.streamMu.Lock()
 	defer t.streamMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if closeCtx != nil && closeCtx.Err() != nil {
+		return nil, ErrEntryNotFound
 	}
 	if spill != nil {
 		if data, hit := spill.Get(innerPath); hit {
@@ -341,51 +349,174 @@ func (t *tarBackend) ReadEntry(ctx context.Context, innerPath string, maxBytes i
 		}
 	}
 
-	r, closeStream, err := openTarStream(ctx, arcPath, comp, cli)
-	if err != nil {
-		return nil, err
+	scanStream := func(tr *tar.Reader) ([]byte, bool, error) {
+		spillHalfCap := int64(0)
+		if spill != nil {
+			spillHalfCap = min(spill.MaxBytes()/2, maxTarSpillEntryBytes)
+		}
+		for {
+			if err := ctx.Err(); err != nil {
+				return nil, false, err
+			}
+			hdr, err := tr.Next()
+			if err == io.EOF {
+				return nil, false, nil
+			}
+			if err != nil {
+				return nil, false, err
+			}
+			if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA && hdr.Typeflag != 0 {
+				continue
+			}
+			clean, valid := SanitizeInnerPath(hdr.Name)
+			if !valid {
+				continue
+			}
+			if clean == innerPath {
+				if maxBytes > 0 && hdr.Size > maxBytes {
+					return nil, false, fmt.Errorf("%w: %s (%d bytes)", ErrEntryTooLarge, innerPath, hdr.Size)
+				}
+				data, rerr := readBoundedExact(ctx, tr, hdr.Size, maxBytes, innerPath)
+				if rerr != nil {
+					return nil, false, rerr
+				}
+				if spill != nil && len(data) > 0 {
+					_ = spill.Put(innerPath, data)
+				}
+				return data, true, nil
+			}
+			// Opportunistically spill un-cached image entries we already have to decompress past.
+			if spill != nil && hdr.Size > 0 && hdr.Size <= spillHalfCap {
+				if _, isKnownImg := byPath[clean]; isKnownImg && !spill.Has(clean) {
+					data, rerr := readBoundedExact(ctx, tr, hdr.Size, spillHalfCap, clean)
+					if rerr != nil {
+						if ctx.Err() != nil {
+							return nil, false, ctx.Err()
+						}
+						return nil, false, rerr
+					}
+					if len(data) > 0 {
+						_ = spill.Put(clean, data)
+					}
+				}
+			}
+		}
 	}
-	defer closeStream()
 
-	tr := tar.NewReader(r)
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	// 1. Continue from warm forward cursor if open (O(1) for sequential browsing past spill quota!).
+	if t.cursorTR != nil {
+		t.stopCursorTimerLocked()
+		data, found, err := scanStream(t.cursorTR)
+		if found {
+			t.armCursorIdleTimerLocked()
+			return data, nil
 		}
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
+		t.closeCursorLocked()
 		if err != nil {
 			return nil, err
 		}
-		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA && hdr.Typeflag != 0 {
-			continue
-		}
-		clean, ok := SanitizeInnerPath(hdr.Name)
-		if !ok || clean != innerPath {
-			continue
-		}
-		if maxBytes > 0 && hdr.Size > maxBytes {
-			return nil, fmt.Errorf("%w: %s (%d bytes)", ErrEntryTooLarge, innerPath, hdr.Size)
-		}
-		var rr io.Reader = tr
-		if maxBytes > 0 {
-			rr = io.LimitReader(tr, maxBytes+1)
-		}
-		data, rerr := io.ReadAll(rr)
-		if rerr != nil {
-			return nil, rerr
-		}
-		if maxBytes > 0 && int64(len(data)) > maxBytes {
-			return nil, fmt.Errorf("%w: %s", ErrEntryTooLarge, innerPath)
-		}
-		if spill != nil && len(data) > 0 {
-			_ = spill.Put(innerPath, data)
-		}
+	}
+
+	// 2. Open fresh stream from byte 0 (first miss or backwards jump past spill quota).
+	streamCtx := closeCtx
+	if streamCtx == nil {
+		streamCtx = ctx
+	}
+	r, closeStream, err := openTarStream(streamCtx, arcPath, comp, cli)
+	if err != nil {
+		return nil, err
+	}
+	t.cursorTR = tar.NewReader(r)
+	t.cursorClose = closeStream
+
+	data, found, err := scanStream(t.cursorTR)
+	if found {
+		t.armCursorIdleTimerLocked()
 		return data, nil
 	}
+	t.closeCursorLocked()
+	if err != nil {
+		return nil, err
+	}
 	return nil, ErrEntryNotFound
+}
+
+func (t *tarBackend) ReadEntryHeader(ctx context.Context, innerPath string, maxHeaderBytes int64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return nil, ErrEntryNotFound
+	}
+	loc, ok := t.byPath[innerPath]
+	file := t.file
+	spill := t.spill
+	comp := t.compression
+	t.mu.Unlock()
+	if !ok {
+		return nil, ErrEntryNotFound
+	}
+	if comp == "none" {
+		if file == nil {
+			return nil, ErrEntryNotFound
+		}
+		if loc.entry.Size <= 0 {
+			return nil, nil
+		}
+		n := min(loc.entry.Size, maxHeaderBytes)
+		if n <= 0 {
+			return nil, nil
+		}
+		sec := io.NewSectionReader(file, loc.offset, n)
+		return readPrefixBounded(ctx, sec, n, maxHeaderBytes)
+	}
+	if spill != nil {
+		if data, hit := spill.GetPrefix(innerPath, maxHeaderBytes); hit {
+			return data, nil
+		}
+	}
+	// Fall back to cancellable ReadEntry (which populates SpillCache so Decode reuses it).
+	data, err := t.ReadEntry(ctx, innerPath, 32<<20)
+	if err != nil {
+		return nil, err
+	}
+	if maxHeaderBytes > 0 && int64(len(data)) > maxHeaderBytes {
+		return data[:maxHeaderBytes], nil
+	}
+	return data, nil
+}
+
+func (t *tarBackend) stopCursorTimerLocked() {
+	if t.cursorTimer != nil {
+		t.cursorTimer.Stop()
+		t.cursorTimer = nil
+	}
+}
+
+func (t *tarBackend) armCursorIdleTimerLocked() {
+	t.stopCursorTimerLocked()
+	t.cursorGen++
+	gen := t.cursorGen
+	t.cursorTimer = time.AfterFunc(tarCursorIdleTimeout, func() {
+		t.streamMu.Lock()
+		if t.cursorGen == gen {
+			t.cursorTimer = nil
+			t.closeCursorLocked()
+		}
+		t.streamMu.Unlock()
+	})
+}
+
+func (t *tarBackend) closeCursorLocked() {
+	t.cursorGen++
+	t.stopCursorTimerLocked()
+	if t.cursorClose != nil {
+		_ = t.cursorClose()
+		t.cursorClose = nil
+	}
+	t.cursorTR = nil
 }
 
 func (t *tarBackend) Close() error {
@@ -399,9 +530,18 @@ func (t *tarBackend) Close() error {
 	t.file = nil
 	spill := t.spill
 	t.spill = nil
+	cancel := t.closeCancel
+	t.closeCancel = nil
 	t.byPath = nil
 	t.entries = nil
 	t.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	t.streamMu.Lock()
+	t.closeCursorLocked()
+	t.streamMu.Unlock()
 
 	var err error
 	if file != nil {

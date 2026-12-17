@@ -16,6 +16,10 @@ type passwordBackend interface {
 	ReadEntryWithPassword(ctx context.Context, innerPath, password string, maxBytes int64) ([]byte, error)
 }
 
+type headerBackend interface {
+	ReadEntryHeader(ctx context.Context, innerPath string, maxHeaderBytes int64) ([]byte, error)
+}
+
 // Session represents an open read-only archive browsing session.
 type Session struct {
 	ArchivePath string
@@ -88,6 +92,25 @@ func (s *Session) ReadEntry(ctx context.Context, innerPath string, maxBytes int6
 		return nil, ErrEntryNotFound
 	}
 	return s.Backend.ReadEntry(ctx, innerPath, maxBytes)
+}
+
+// ReadEntryHeader reads up to maxHeaderBytes from the beginning of an internal entry
+// (avoiding full decompression for metadata/EXIF inspection on ZIP/TAR/spilled entries).
+func (s *Session) ReadEntryHeader(ctx context.Context, innerPath string, maxHeaderBytes int64) ([]byte, error) {
+	if s == nil || s.Backend == nil {
+		return nil, ErrEntryNotFound
+	}
+	if hb, ok := s.Backend.(headerBackend); ok {
+		return hb.ReadEntryHeader(ctx, innerPath, maxHeaderBytes)
+	}
+	data, err := s.Backend.ReadEntry(ctx, innerPath, 32<<20)
+	if err != nil {
+		return nil, err
+	}
+	if maxHeaderBytes > 0 && int64(len(data)) > maxHeaderBytes {
+		return data[:maxHeaderBytes], nil
+	}
+	return data, nil
 }
 
 func (s *Session) readEntryWithPassword(ctx context.Context, innerPath, password string, maxBytes int64) ([]byte, error) {
@@ -381,6 +404,19 @@ func (m *Manager) ReadEntry(ctx context.Context, virtualPath string, maxBytes in
 	return data, err
 }
 
+// ReadEntryHeader reads up to maxHeaderBytes from a virtual path for fast EXIF/header inspection.
+func (m *Manager) ReadEntryHeader(ctx context.Context, virtualPath string, maxHeaderBytes int64) ([]byte, error) {
+	arc, inner, ok := SplitVirtualPath(virtualPath)
+	if !ok {
+		return nil, ErrEntryNotFound
+	}
+	sess := m.ActiveSession(arc)
+	if sess == nil {
+		return nil, ErrEntryNotFound
+	}
+	return sess.ReadEntryHeader(ctx, inner, maxHeaderBytes)
+}
+
 // EntryInfo returns metadata for a virtual path from its active session.
 func (m *Manager) EntryInfo(virtualPath string) (Entry, bool) {
 	arc, inner, ok := SplitVirtualPath(virtualPath)
@@ -434,4 +470,7 @@ func CloseAll()                             { DefaultManager.CloseAll() }
 func EntryInfo(vp string) (Entry, bool)     { return DefaultManager.EntryInfo(vp) }
 func ReadEntry(ctx context.Context, vp string, maxBytes int64) ([]byte, error) {
 	return DefaultManager.ReadEntry(ctx, vp, maxBytes)
+}
+func ReadEntryHeader(ctx context.Context, vp string, maxHeaderBytes int64) ([]byte, error) {
+	return DefaultManager.ReadEntryHeader(ctx, vp, maxHeaderBytes)
 }

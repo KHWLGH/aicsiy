@@ -1,16 +1,24 @@
 package cache
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/color"
+	"image/jpeg"
+	"image/png"
+	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"aicsiy/internal/archive"
 	"aicsiy/internal/decoder"
 )
 
@@ -243,10 +251,10 @@ func TestThumbStoreLRUAndCloudPlaceholderRecovery(t *testing.T) {
 	ts2.mu.Unlock()
 	isCloud.Store(false)
 	_ = ts2.Bitmap("cloud.png")
-	ts2.mu.Lock()
+	ts2.mu.RLock()
 	ent := ts2.entries["cloud.png"]
-	ts2.mu.Unlock()
-	if ent == nil || (!ent.loading && !ent.failed && ent.img == nil) {
+	ts2.mu.RUnlock()
+	if ent == nil || (!ent.loading && !ent.failed && ent.bmp == nil) {
 		t.Fatalf("expected hydrated cloud file to leave placeholder state and start decoding, got %+v", ent)
 	}
 }
@@ -544,5 +552,342 @@ func TestRenameReadyReplacesStaleEntry(t *testing.T) {
 	}
 	if stOld, _, _ := rc.Get("old.png"); stOld != StateEmpty {
 		t.Fatalf("expected old.png removed after RenameReady, got %v", stOld)
+	}
+}
+
+func TestRingCacheDefaultsInFlightCapGateAndSkipNoHOLBlock(t *testing.T) {
+	if DefaultMaxCacheBytes != 384<<20 {
+		t.Fatalf("DefaultMaxCacheBytes = %d, want %d (384 MiB)", DefaultMaxCacheBytes, 384<<20)
+	}
+
+	// 1. In-flight byte reservation prevents 2 concurrent neighbor workers from stampeding past maxBytes.
+	var decodedCount atomic.Int32
+	var activeNeighbors atomic.Int32
+	var peakNeighbors atomic.Int32
+	rc := NewRingCache(2, 2, func(ctx context.Context, path string) (*decoder.Asset, error) {
+		decodedCount.Add(1)
+		if path != "p0.png" {
+			cur := activeNeighbors.Add(1)
+			for {
+				old := peakNeighbors.Load()
+				if cur <= old || peakNeighbors.CompareAndSwap(old, cur) {
+					break
+				}
+			}
+			defer activeNeighbors.Add(-1)
+			time.Sleep(25 * time.Millisecond)
+		}
+		// 1000x1000 * 4 = 4 MiB each
+		return &decoder.Asset{Path: path, Width: 1000, Height: 1000}, nil
+	}, nil)
+	if cap(rc.primarySem) != 2 {
+		t.Fatalf("primarySem cap = %d, want 2", cap(rc.primarySem))
+	}
+	rc.SetMaxBytes(9 << 20) // Fits primary (4 MiB) + at most 1 neighbor (4 MiB) = 8 MiB
+	rc.SyncWindow([]string{"p0.png", "p1.png", "p2.png", "p3.png"})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		s0, _, _ := rc.Get("p0.png")
+		s1, _, _ := rc.Get("p1.png")
+		if s0 == StateReady && s1 == StateReady {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(60 * time.Millisecond)
+	if peak := peakNeighbors.Load(); peak > 1 {
+		t.Fatalf("in-flight byte reservation allowed %d concurrent neighbors (stampede past 9 MiB cap)", peak)
+	}
+	if got := decodedCount.Load(); got != 2 {
+		t.Fatalf("expected only p0 + p1 decoded under 9 MiB budget, got %d decodes", got)
+	}
+	if rc.InFlightBytes() != 0 {
+		t.Fatalf("InFlightBytes leaked after completion: %d", rc.InFlightBytes())
+	}
+
+	// 2. SkipBackground slow stat on neighbor +1 must NOT head-of-line block local neighbor +2.
+	local2Done := make(chan struct{}, 1)
+	slowCloudRelease := make(chan struct{})
+	defer close(slowCloudRelease)
+	rc2 := NewRingCache(2, 2, func(ctx context.Context, path string) (*decoder.Asset, error) {
+		return &decoder.Asset{Path: path, Width: 32, Height: 32}, nil
+	}, func(path string) {
+		if path == "local2.png" {
+			select {
+			case local2Done <- struct{}{}:
+			default:
+			}
+		}
+	})
+	rc2.SkipBackground = func(path string) bool {
+		if path == "slow_cloud.png" {
+			<-slowCloudRelease
+			return true
+		}
+		return false
+	}
+	rc2.SyncWindow([]string{"primary.png", "slow_cloud.png", "local2.png"})
+	select {
+	case <-local2Done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("slow SkipBackground on neighbor +1 head-of-line blocked local neighbor +2")
+	}
+
+	// 3. Live primaryLoading gate: existing neighbor yields when a new uncached primary becomes active.
+	releaseNewPrimary := make(chan struct{})
+	newPrimaryEntered := make(chan struct{}, 1)
+	neighborDecoded := atomic.Bool{}
+	rc3 := NewRingCache(2, 1, func(ctx context.Context, path string) (*decoder.Asset, error) {
+		switch path {
+		case "new_primary.png":
+			select {
+			case newPrimaryEntered <- struct{}{}:
+			default:
+			}
+			<-releaseNewPrimary
+		case "keep_neighbor.png":
+			neighborDecoded.Store(true)
+		}
+		return &decoder.Asset{Path: path, Width: 32, Height: 32}, nil
+	}, nil)
+	// First hold old_primary so keep_neighbor queues behind it.
+	holdOld := make(chan struct{})
+	rc3.decode = func(ctx context.Context, path string) (*decoder.Asset, error) {
+		switch path {
+		case "old_primary.png":
+			select {
+			case <-holdOld:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		case "new_primary.png":
+			select {
+			case newPrimaryEntered <- struct{}{}:
+			default:
+			}
+			<-releaseNewPrimary
+		case "keep_neighbor.png":
+			neighborDecoded.Store(true)
+		}
+		return &decoder.Asset{Path: path, Width: 32, Height: 32}, nil
+	}
+	rc3.SyncWindow([]string{"old_primary.png", "keep_neighbor.png"})
+	time.Sleep(15 * time.Millisecond)
+	// Switch to new_primary while retaining keep_neighbor (existing entry!).
+	rc3.SyncWindow([]string{"new_primary.png", "keep_neighbor.png"})
+	close(holdOld)
+	select {
+	case <-newPrimaryEntered:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for new_primary to start")
+	}
+	time.Sleep(30 * time.Millisecond)
+	if neighborDecoded.Load() {
+		t.Fatal("existing neighbor decoded while new_primary was still loading")
+	}
+	close(releaseNewPrimary)
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if st, _, _ := rc3.Get("keep_neighbor.png"); st == StateReady {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !neighborDecoded.Load() {
+		t.Fatal("neighbor failed to resume after new_primary completed")
+	}
+}
+
+func TestRingCacheTrimTo(t *testing.T) {
+	var decodes atomic.Int32
+	rc := NewRingCache(2, 2, func(_ context.Context, path string) (*decoder.Asset, error) {
+		decodes.Add(1)
+		return &decoder.Asset{Path: path, Width: 64, Height: 64}, nil
+	}, nil)
+	rc.SyncWindow([]string{"a.png", "b.png", "c.png", "d.png"})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if rc.Len() == 4 {
+			allReady := true
+			for _, p := range []string{"a.png", "b.png", "c.png", "d.png"} {
+				if st, _, _ := rc.Get(p); st != StateReady {
+					allReady = false
+					break
+				}
+			}
+			if allReady {
+				break
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	rc.TrimTo("a.png")
+	rc.DrainEvicted()
+	if rc.Len() != 1 {
+		t.Fatalf("Len() after TrimTo(a.png) = %d, want 1", rc.Len())
+	}
+	if st, _, _ := rc.Get("a.png"); st != StateReady {
+		t.Fatalf("expected a.png kept, got state=%v", st)
+	}
+	for _, evicted := range []string{"b.png", "c.png", "d.png"} {
+		if st, _, _ := rc.Get(evicted); st != StateEmpty {
+			t.Fatalf("expected %s evicted by TrimTo, got state=%v", evicted, st)
+		}
+	}
+	beforeDecodes := decodes.Load()
+	rc.TrimTo("uncached.png")
+	time.Sleep(30 * time.Millisecond)
+	if rc.Len() != 0 || decodes.Load() != beforeDecodes {
+		t.Fatalf("TrimTo(uncached) should clear without decoding: len=%d decodes=%d->%d", rc.Len(), beforeDecodes, decodes.Load())
+	}
+}
+
+func TestThumbStoreWorkerConversionHasAlphaAndCoalescing(t *testing.T) {
+	dir := t.TempDir()
+	writePNG := func(name string, col color.NRGBA) string {
+		p := filepath.Join(dir, name)
+		im := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+		for y := 0; y < 16; y++ {
+			for x := 0; x < 16; x++ {
+				im.SetNRGBA(x, y, col)
+			}
+		}
+		f, err := os.Create(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := png.Encode(f, im); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+		f.Close()
+		return p
+	}
+
+	opaquePath := writePNG("opaque.png", color.NRGBA{R: 120, G: 200, B: 80, A: 255})
+	alphaPath := writePNG("alpha.png", color.NRGBA{R: 120, G: 200, B: 80, A: 128})
+
+	var updateCalls atomic.Int32
+	ts := NewThumbStore(32, func() {
+		updateCalls.Add(1)
+	})
+	defer ts.Clear()
+
+	if _, ok := ts.HasAlpha(opaquePath); ok {
+		t.Fatal("expected HasAlpha ok=false before load")
+	}
+	_ = ts.Bitmap(opaquePath)
+	_ = ts.Bitmap(alphaPath)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if ts.PeekBitmap(opaquePath) != nil && ts.PeekBitmap(alphaPath) != nil {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if has, ok := ts.HasAlpha(opaquePath); !ok || has {
+		t.Fatalf("HasAlpha(opaque) = (%v, %v), want (false, true)", has, ok)
+	}
+	if has, ok := ts.HasAlpha(alphaPath); !ok || !has {
+		t.Fatalf("HasAlpha(alpha) = (%v, %v), want (true, true)", has, ok)
+	}
+
+	// Seed also populates HasAlpha and Bitmap immediately.
+	seedAlpha := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	seedAlpha.SetNRGBA(0, 0, color.NRGBA{R: 255, G: 0, B: 0, A: 64})
+	ts.Seed("seeded.png", seedAlpha)
+	if has, ok := ts.HasAlpha("seeded.png"); !ok || !has {
+		t.Fatalf("HasAlpha(seeded) = (%v, %v), want (true, true)", has, ok)
+	}
+	if ts.PeekBitmap("seeded.png") == nil {
+		t.Fatal("expected Seed to populate Bitmap immediately")
+	}
+
+	// Verify onUpdate coalescing throttles bursts into far fewer callbacks.
+	var burstCalls atomic.Int32
+	tsBurst := NewThumbStore(64, func() {
+		burstCalls.Add(1)
+	})
+	defer tsBurst.Clear()
+	tsBurst.notifyInterval = 40 * time.Millisecond
+	for i := 0; i < 20; i++ {
+		tsBurst.scheduleUpdate()
+	}
+	if got := burstCalls.Load(); got != 1 {
+		t.Fatalf("expected immediate first notification + coalesced rest (1), got %d", got)
+	}
+	time.Sleep(80 * time.Millisecond)
+	if got := burstCalls.Load(); got != 2 {
+		t.Fatalf("expected exactly 2 total callbacks after 20 burst updates, got %d", got)
+	}
+}
+
+func TestMetaStoreArchiveHeaderEXIFAndCancel(t *testing.T) {
+	// Build a minimal JPEG with EXIF Make="Sony" in header followed by >512 KiB of padding.
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	var jpgBuf bytes.Buffer
+	if err := jpeg.Encode(&jpgBuf, img, &jpeg.Options{Quality: 80}); err != nil {
+		t.Fatal(err)
+	}
+	rawJPG := jpgBuf.Bytes()
+
+	// Minimal little-endian TIFF with IFD0 Make="Sony" (tag 0x010F, ASCII, 5 bytes at offset 26).
+	var tiff bytes.Buffer
+	tiff.Write([]byte{'I', 'I', 0x2A, 0x00})
+	_ = binary.Write(&tiff, binary.LittleEndian, uint32(8))  // IFD0 offset
+	_ = binary.Write(&tiff, binary.LittleEndian, uint16(1))  // 1 entry
+	_ = binary.Write(&tiff, binary.LittleEndian, uint16(0x010F))
+	_ = binary.Write(&tiff, binary.LittleEndian, uint16(2))  // ASCII
+	_ = binary.Write(&tiff, binary.LittleEndian, uint32(5))  // "Sony\0"
+	_ = binary.Write(&tiff, binary.LittleEndian, uint32(26)) // value offset
+	_ = binary.Write(&tiff, binary.LittleEndian, uint32(0))  // next IFD
+	tiff.WriteString("Sony\x00")
+
+	app1 := append([]byte("Exif\x00\x00"), tiff.Bytes()...)
+	segLen := len(app1) + 2
+	var bigJPG bytes.Buffer
+	bigJPG.Write(rawJPG[:2])
+	bigJPG.Write([]byte{0xFF, 0xE1, byte(segLen >> 8), byte(segLen)})
+	bigJPG.Write(app1)
+	bigJPG.Write(rawJPG[2:])
+	bigJPG.Write(bytes.Repeat([]byte{0x00}, 512<<10)) // > 256 KiB total payload
+
+	zipPath := filepath.Join(t.TempDir(), "exif_test.zip")
+	f, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, err := zw.Create("photo.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(bigJPG.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	sess, err := archive.DefaultManager.Open(context.Background(), zipPath, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.CloseSession(sess.ArchivePath)
+
+	vp := archive.JoinVirtualPath(sess.ArchivePath, "photo.jpg")
+	meta := ReadEXIFContext(context.Background(), vp)
+	if !meta.HasEXIF || meta.Camera != "Sony" {
+		t.Fatalf("ReadEXIFContext(archive header) failed: got %+v", meta)
+	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	metaCanceled := ReadEXIFContext(canceledCtx, vp)
+	if metaCanceled.HasEXIF {
+		t.Fatalf("expected empty metadata on canceled context, got %+v", metaCanceled)
 	}
 }

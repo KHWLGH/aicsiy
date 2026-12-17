@@ -10,8 +10,129 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+const readSeekerBufSize = 32 * 1024
+
+var readSeekerBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, readSeekerBufSize)
+		return &b
+	},
+}
+
+// bufferedReadSeeker caches a 32 KiB sliding window over unbuffered io.ReadSeeker streams
+// (such as *os.File) so small JPEG marker reads, TIFF IFD tag/rational seeks, and ISO-BMFF
+// box walks collapse from 20-60 OS syscalls down to 1-2 with zero heap churn.
+type bufferedReadSeeker struct {
+	r             io.ReadSeeker
+	buf           []byte
+	bufPtr        *[]byte
+	bufStart      int64
+	bufLen        int
+	pos           int64
+	fileSize      int64
+	underlyingPos int64
+	posValid      bool
+}
+
+func wrapBufferedReadSeeker(r io.ReadSeeker, fileSize int64) (io.ReadSeeker, func()) {
+	switch r.(type) {
+	case *bytes.Reader, *bufferedReadSeeker:
+		return r, func() {}
+	}
+	bp := readSeekerBufPool.Get().(*[]byte)
+	br := &bufferedReadSeeker{
+		r:        r,
+		buf:      *bp,
+		bufPtr:   bp,
+		fileSize: fileSize,
+	}
+	return br, func() {
+		if br.bufPtr != nil {
+			readSeekerBufPool.Put(br.bufPtr)
+			br.bufPtr = nil
+			br.buf = nil
+		}
+	}
+}
+
+func (b *bufferedReadSeeker) Seek(offset int64, whence int) (int64, error) {
+	var target int64
+	switch whence {
+	case io.SeekStart:
+		target = offset
+	case io.SeekCurrent:
+		target = b.pos + offset
+	case io.SeekEnd:
+		if b.fileSize <= 0 {
+			end, err := b.r.Seek(0, io.SeekEnd)
+			if err != nil {
+				return 0, err
+			}
+			b.fileSize = end
+			b.underlyingPos = end
+			b.posValid = true
+		}
+		target = b.fileSize + offset
+	default:
+		return 0, errors.New("imgmeta: invalid whence")
+	}
+	if target < 0 {
+		return 0, errors.New("imgmeta: negative seek position")
+	}
+	b.pos = target
+	return b.pos, nil
+}
+
+func (b *bufferedReadSeeker) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	// Fast path: serve from buffered window with zero syscalls.
+	if b.bufLen > 0 && b.pos >= b.bufStart && b.pos < b.bufStart+int64(b.bufLen) {
+		off := int(b.pos - b.bufStart)
+		n := copy(p, b.buf[off:b.bufLen])
+		b.pos += int64(n)
+		return n, nil
+	}
+	// Large read larger than buffer window: read directly into caller slice.
+	if len(p) >= len(b.buf) {
+		if !b.posValid || b.underlyingPos != b.pos {
+			if _, err := b.r.Seek(b.pos, io.SeekStart); err != nil {
+				b.posValid = false
+				return 0, err
+			}
+			b.underlyingPos = b.pos
+			b.posValid = true
+		}
+		n, err := b.r.Read(p)
+		b.pos += int64(n)
+		b.underlyingPos += int64(n)
+		return n, err
+	}
+	// Refill 32 KiB sliding window starting at b.pos in a single Read syscall.
+	if !b.posValid || b.underlyingPos != b.pos {
+		if _, err := b.r.Seek(b.pos, io.SeekStart); err != nil {
+			b.posValid = false
+			return 0, err
+		}
+		b.underlyingPos = b.pos
+		b.posValid = true
+	}
+	n, err := b.r.Read(b.buf)
+	b.bufStart = b.pos
+	b.bufLen = n
+	b.underlyingPos += int64(n)
+	if n > 0 {
+		copied := copy(p, b.buf[:n])
+		b.pos += int64(copied)
+		return copied, nil
+	}
+	return 0, err
+}
 
 // ErrNoPreview indicates no embedded JPEG preview stream was found.
 var ErrNoPreview = errors.New("no embedded JPEG preview found")
@@ -99,6 +220,8 @@ func Read(r io.ReadSeeker, fileSize int64) (Fields, bool) {
 	if fileSize < 8 {
 		return f, false
 	}
+	r, releaseBuf := wrapBufferedReadSeeker(r, fileSize)
+	defer releaseBuf()
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
 		return f, false
 	}
@@ -243,6 +366,8 @@ func ExtractEmbeddedThumbReader(r io.ReadSeeker, fileSize int64) ([]byte, int) {
 	if fileSize < 16 {
 		return nil, 0
 	}
+	r, releaseBuf := wrapBufferedReadSeeker(r, fileSize)
+	defer releaseBuf()
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
 		return nil, 0
 	}
@@ -272,6 +397,8 @@ func ExtractRAWPreviewReader(r io.ReadSeeker, fileSize int64, maxBytes int64) ([
 	if maxBytes <= 0 {
 		maxBytes = 64 * 1024 * 1024
 	}
+	r, releaseBuf := wrapBufferedReadSeeker(r, fileSize)
+	defer releaseBuf()
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}

@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"context"
 	"fmt"
-	"io"
 	"sync"
 	"unicode/utf8"
 
@@ -117,18 +116,37 @@ func (z *zipBackend) ReadEntry(ctx context.Context, innerPath string, maxBytes i
 	}
 	defer rc.Close()
 
-	var reader io.Reader = rc
-	if maxBytes > 0 {
-		reader = io.LimitReader(rc, maxBytes+1)
+	expected := int64(f.UncompressedSize64)
+	if f.UncompressedSize64 > 1<<62 {
+		expected = 0
 	}
-	data, err := io.ReadAll(reader)
+	return readBoundedExact(ctx, rc, expected, maxBytes, innerPath)
+}
+
+func (z *zipBackend) ReadEntryHeader(ctx context.Context, innerPath string, maxHeaderBytes int64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	z.mu.Lock()
+	if z.closed {
+		z.mu.Unlock()
+		return nil, ErrEntryNotFound
+	}
+	f, ok := z.byPath[innerPath]
+	z.mu.Unlock()
+	if !ok {
+		return nil, ErrEntryNotFound
+	}
+	rc, err := f.Open()
 	if err != nil {
 		return nil, err
 	}
-	if maxBytes > 0 && int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("%w: %s", ErrEntryTooLarge, innerPath)
+	defer rc.Close()
+	expected := int64(f.UncompressedSize64)
+	if f.UncompressedSize64 > 1<<62 {
+		expected = 0
 	}
-	return data, nil
+	return readPrefixBounded(ctx, rc, expected, maxHeaderBytes)
 }
 
 func (z *zipBackend) Close() error {

@@ -823,7 +823,9 @@ func (p *Playlist) RemovePath(target string) (cur string, hasMore bool, activeRe
 		return p.Current(), len(p.files) > 0, false
 	}
 	delete(p.meta, p.files[idx])
-	p.files = append(p.files[:idx], p.files[idx+1:]...)
+	copy(p.files[idx:], p.files[idx+1:])
+	p.files[len(p.files)-1] = ""
+	p.files = p.files[:len(p.files)-1]
 	p.gen++
 	if len(p.files) == 0 {
 		p.index = -1
@@ -925,10 +927,16 @@ func (p *Playlist) Jump(idx int) (string, bool) {
 	return p.files[p.index], true
 }
 
-// WindowIndicesDir returns unique valid indices ordered by browsing momentum:
+// WindowIndicesDir returns unique valid indices ordered by browsing momentum with wrap-around enabled:
 // ahead slots in the active travel direction (dir >= 0 forward, dir < 0 backward) are prioritized
-// first alongside the immediate opposite neighbor so rapid scrubbing stays 100% cache-resident.
+// first alongside the immediate opposite neighbor so rapid scrubbing stays cache-resident.
 func (p *Playlist) WindowIndicesDir(ahead, behind, dir int) []int {
+	return p.WindowIndicesDirLoop(ahead, behind, dir, true)
+}
+
+// WindowIndicesDirLoop returns unique valid indices ordered by browsing momentum.
+// When loop is false, out-of-range neighbor offsets are dropped instead of wrapping modulo len(files).
+func (p *Playlist) WindowIndicesDirLoop(ahead, behind, dir int, loop bool) []int {
 	if ahead < 0 {
 		ahead = 0
 	}
@@ -947,7 +955,11 @@ func (p *Playlist) WindowIndicesDir(ahead, behind, dir int) []int {
 	seen := make(map[int]bool, capN)
 	out := make([]int, 0, capN)
 	add := func(idx int) {
-		idx = ((idx % n) + n) % n
+		if loop {
+			idx = ((idx % n) + n) % n
+		} else if idx < 0 || idx >= n {
+			return
+		}
 		if !seen[idx] {
 			seen[idx] = true
 			out = append(out, idx)

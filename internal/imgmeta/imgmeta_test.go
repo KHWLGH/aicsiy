@@ -365,3 +365,52 @@ func TestLargeChunkCountPNGWebPJXLAndLargeHeaderJPEGPreview(t *testing.T) {
 		t.Fatalf("ExtractRAWPreviewReader dropped >64KB-header preview: err=%v gotLen=%d wantLen=%d", err, len(gotPreview), len(bigPreview))
 	}
 }
+
+type countingReadSeeker struct {
+	r     *bytes.Reader
+	reads int
+	seeks int
+}
+
+func (c *countingReadSeeker) Read(p []byte) (int, error) {
+	c.reads++
+	return c.r.Read(p)
+}
+
+func (c *countingReadSeeker) Seek(off int64, whence int) (int64, error) {
+	c.seeks++
+	return c.r.Seek(off, whence)
+}
+
+func TestReadBufferedReducesSyscalls(t *testing.T) {
+	// 1. TIFF with IFD0 + ExifIFD + GPSIFD + many string/rational tags: unbuffered issued 25+ Read/Seek pairs.
+	tiffPayload := buildSampleTIFFExif(makeTestJPEG(80, 60))
+	crs := &countingReadSeeker{r: bytes.NewReader(tiffPayload)}
+	fields, ok := Read(crs, int64(len(tiffPayload)))
+	if !ok || fields.Make != "Sony" || fields.Model != "ILCE-7M4" || !fields.HasGPS {
+		t.Fatalf("buffered Read(TIFF) mismatch: ok=%v fields=%+v", ok, fields)
+	}
+	if crs.reads > 2 || crs.seeks > 2 {
+		t.Fatalf("buffered Read(TIFF) issued too many underlying syscalls: reads=%d seeks=%d (want <=2)", crs.reads, crs.seeks)
+	}
+
+	// 2. JPEG with APP1 EXIF: must collapse 2-byte marker reads into <=2 underlying Read calls.
+	mainJPG := makeTestJPEG(160, 120)
+	app1 := append([]byte("Exif\x00\x00"), tiffPayload...)
+	segLen := len(app1) + 2
+	var jpg bytes.Buffer
+	jpg.Write(mainJPG[:2])
+	jpg.Write([]byte{0xFF, 0xE1, byte(segLen >> 8), byte(segLen)})
+	jpg.Write(app1)
+	jpg.Write(mainJPG[2:])
+	jpgBytes := jpg.Bytes()
+
+	crs2 := &countingReadSeeker{r: bytes.NewReader(jpgBytes)}
+	fields2, ok := Read(crs2, int64(len(jpgBytes)))
+	if !ok || fields2.Make != "Sony" || fields2.ISO != 100 {
+		t.Fatalf("buffered Read(JPEG) mismatch: ok=%v fields=%+v", ok, fields2)
+	}
+	if crs2.reads > 2 || crs2.seeks > 2 {
+		t.Fatalf("buffered Read(JPEG) issued too many underlying syscalls: reads=%d seeks=%d (want <=2)", crs2.reads, crs2.seeks)
+	}
+}

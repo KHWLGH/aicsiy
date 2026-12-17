@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -71,7 +72,7 @@ func openCLIBackend(
 		return nil, fmt.Errorf("archive list failed: %w (%s)", err, strings.TrimSpace(stderr.String()))
 	}
 
-	entries, solid, anyEncrypted := parseSLTOutput(stdout.String(), filter)
+	entries, solid, anyEncrypted := parseSLTReader(bytes.NewReader(stdout.Bytes()), filter)
 	byPath := make(map[string]Entry, len(entries))
 	for _, e := range entries {
 		byPath[e.Path] = e
@@ -103,7 +104,11 @@ func openCLIBackend(
 
 // parseSLTOutput parses `7z l -slt` / `NanaZipC l -slt` output into normalized Entry items.
 func parseSLTOutput(out string, filter func(string) bool) (entries []Entry, solid bool, anyEncrypted bool) {
-	scanner := bufio.NewScanner(strings.NewReader(out))
+	return parseSLTReader(strings.NewReader(out), filter)
+}
+
+func parseSLTReader(r io.Reader, filter func(string) bool) (entries []Entry, solid bool, anyEncrypted bool) {
+	scanner := bufio.NewScanner(r)
 	// Allow long paths inside archives.
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
@@ -312,6 +317,35 @@ func (b *cliBackend) ReadEntry(ctx context.Context, innerPath string, maxBytes i
 	return b.readEntry(ctx, innerPath, "", false, maxBytes)
 }
 
+func (b *cliBackend) ReadEntryHeader(ctx context.Context, innerPath string, maxHeaderBytes int64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return nil, ErrEntryNotFound
+	}
+	spill := b.spill
+	solid := b.solid
+	b.mu.Unlock()
+	if solid && spill != nil {
+		if data, hit := spill.GetPrefix(innerPath, maxHeaderBytes); hit {
+			return data, nil
+		}
+	}
+	// Fallback extracts via ReadEntry (capped at 32 MiB; populates SpillCache on solid archives
+	// so decoder.Decode immediately hits SpillCache without spawning a second CLI process).
+	data, err := b.ReadEntry(ctx, innerPath, 32<<20)
+	if err != nil {
+		return nil, err
+	}
+	if maxHeaderBytes > 0 && int64(len(data)) > maxHeaderBytes {
+		return data[:maxHeaderBytes], nil
+	}
+	return data, nil
+}
+
 func (b *cliBackend) ReadEntryWithPassword(ctx context.Context, innerPath, password string, maxBytes int64) ([]byte, error) {
 	return b.readEntry(ctx, innerPath, password, true, maxBytes)
 }
@@ -392,18 +426,14 @@ func (b *cliBackend) readEntry(ctx context.Context, innerPath, overridePwd strin
 		return nil, err
 	}
 
-	var reader io.Reader = stdoutPipe
-	if maxBytes > 0 {
-		reader = io.LimitReader(stdoutPipe, maxBytes+1)
-	}
-	data, readErr := io.ReadAll(reader)
-	if maxBytes > 0 && int64(len(data)) > maxBytes {
+	data, readErr := readBoundedExact(extCtx, stdoutPipe, entry.Size, maxBytes, innerPath)
+	if errors.Is(readErr, ErrEntryTooLarge) {
 		// Kill runaway decompression (zip bomb) immediately.
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
 		}
 		_ = cmd.Wait()
-		return nil, fmt.Errorf("%w: %s", ErrEntryTooLarge, innerPath)
+		return nil, readErr
 	}
 	waitErr := cmd.Wait()
 	if readErr != nil {

@@ -100,13 +100,33 @@ func (sc *SpillCache) Encrypted() bool {
 	return sc != nil && sc.encrypted
 }
 
+// MaxBytes returns the configured byte quota of this spill cache.
+func (sc *SpillCache) MaxBytes() int64 {
+	if sc == nil {
+		return 0
+	}
+	return sc.maxBytes
+}
+
+// Has reports whether entryKey is currently tracked in the spill cache without performing disk I/O.
+func (sc *SpillCache) Has(entryKey string) bool {
+	if sc == nil || entryKey == "" {
+		return false
+	}
+	sc.mu.RLock()
+	_, ok := sc.items[entryKey]
+	closed := sc.closed
+	sc.mu.RUnlock()
+	return !closed && ok
+}
+
 // UsedBytes returns the current on-disk byte usage of this spill cache.
 func (sc *SpillCache) UsedBytes() int64 {
 	if sc == nil {
 		return 0
 	}
-	sc.mu.Lock()
-	defer sc.mu.Unlock()
+	sc.mu.RLock()
+	defer sc.mu.RUnlock()
 	return sc.curBytes
 }
 
@@ -120,28 +140,80 @@ func spillFileName(entryKey string, encrypted bool) string {
 }
 
 // Put stores plaintext bytes for entryKey in the spill cache (encrypting with AES-256-GCM if enabled).
-// Entries larger than maxBytes are skipped without error.
+// AES-GCM encryption runs lock-free and temp-file writes run under RLock (concurrent with Gets,
+// while still blocking Close()'s os.RemoveAll until handles close); exclusive Lock is held only
+// for atomic rename + quota/map updates. Entries larger than maxBytes are skipped without error.
 func (sc *SpillCache) Put(entryKey string, plain []byte) error {
 	if sc == nil || entryKey == "" || len(plain) == 0 {
 		return nil
 	}
-	sc.mu.Lock()
-	defer sc.mu.Unlock()
+	sc.mu.RLock()
 	if sc.closed {
+		sc.mu.RUnlock()
 		return nil
 	}
+	encrypted := sc.encrypted
+	gcm := sc.gcm
+	maxBytes := sc.maxBytes
+	dir := sc.dir
+	sc.mu.RUnlock()
+
 	var payload []byte
-	if sc.encrypted {
-		nonce := make([]byte, sc.gcm.NonceSize())
-		if _, err := rand.Read(nonce); err != nil {
+	if encrypted {
+		if gcm == nil {
+			return nil
+		}
+		ns := gcm.NonceSize()
+		if int64(ns+len(plain)+gcm.Overhead()) > maxBytes {
+			return nil
+		}
+		// Single pre-allocated buffer avoids gcm.Seal reallocating and copying the nonce.
+		out := make([]byte, ns, ns+len(plain)+gcm.Overhead())
+		if _, err := rand.Read(out[:ns]); err != nil {
 			return err
 		}
-		payload = sc.gcm.Seal(nonce, nonce, plain, []byte(entryKey))
+		payload = gcm.Seal(out, out[:ns], plain, []byte(entryKey))
 	} else {
 		payload = plain
 	}
 	size := int64(len(payload))
-	if size > sc.maxBytes {
+	if size > maxBytes {
+		return nil
+	}
+
+	// Write temp file under RLock so concurrent Get() reads are never blocked by disk writes,
+	// while Close() (which takes exclusive Lock) waits for all open temp handles before RemoveAll.
+	sc.mu.RLock()
+	if sc.closed {
+		sc.mu.RUnlock()
+		return nil
+	}
+	tmp, err := os.CreateTemp(dir, ".spill-*.tmp")
+	if err != nil {
+		sc.mu.RUnlock()
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(payload); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		sc.mu.RUnlock()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		sc.mu.RUnlock()
+		return err
+	}
+	sc.mu.RUnlock()
+
+	fn := spillFileName(entryKey, encrypted)
+	dst := filepath.Join(dir, fn)
+
+	sc.mu.Lock()
+	if sc.closed {
+		sc.mu.Unlock()
+		_ = os.Remove(tmpName)
 		return nil
 	}
 	if old, ok := sc.items[entryKey]; ok {
@@ -150,23 +222,8 @@ func (sc *SpillCache) Put(entryKey string, plain []byte) error {
 		delete(sc.items, entryKey)
 	}
 	sc.evictLocked(sc.maxBytes - size)
-	fn := spillFileName(entryKey, sc.encrypted)
-	dst := filepath.Join(sc.dir, fn)
-	tmp, err := os.CreateTemp(sc.dir, ".spill-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(payload); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
 	if err := os.Rename(tmpName, dst); err != nil {
+		sc.mu.Unlock()
 		_ = os.Remove(tmpName)
 		return err
 	}
@@ -178,7 +235,65 @@ func (sc *SpillCache) Put(entryKey string, plain []byte) error {
 		lastUsed: sc.clock,
 	}
 	sc.curBytes += size
+	sc.mu.Unlock()
 	return nil
+}
+
+// GetPrefix reads at most maxBytes from a cached entry. For unencrypted spill files it reads
+// only the requested leading bytes from disk instead of loading the full entry.
+func (sc *SpillCache) GetPrefix(entryKey string, maxBytes int64) ([]byte, bool) {
+	if sc == nil || entryKey == "" || maxBytes <= 0 {
+		return nil, false
+	}
+	sc.mu.RLock()
+	if sc.closed {
+		sc.mu.RUnlock()
+		return nil, false
+	}
+	it, ok := sc.items[entryKey]
+	if !ok {
+		sc.mu.RUnlock()
+		return nil, false
+	}
+	if sc.encrypted {
+		sc.mu.RUnlock()
+		plain, hit := sc.Get(entryKey)
+		if !hit {
+			return nil, false
+		}
+		if int64(len(plain)) > maxBytes {
+			return plain[:maxBytes], true
+		}
+		return plain, true
+	}
+	fullPath := filepath.Join(sc.dir, it.fileName)
+	f, err := os.Open(fullPath)
+	if err != nil {
+		sc.mu.RUnlock()
+		sc.removeItem(entryKey, it)
+		return nil, false
+	}
+	limit := min(it.size, maxBytes)
+	if limit <= 0 {
+		_ = f.Close()
+		sc.mu.RUnlock()
+		return nil, true
+	}
+	buf := make([]byte, limit)
+	n, rerr := f.Read(buf)
+	for int64(n) < limit && rerr == nil {
+		var m int
+		m, rerr = f.Read(buf[n:])
+		n += m
+	}
+	_ = f.Close()
+	sc.mu.RUnlock()
+	if n == 0 && rerr != nil {
+		sc.removeItem(entryKey, it)
+		return nil, false
+	}
+	sc.touchItem(it)
+	return buf[:n], true
 }
 
 // Get retrieves and (when encrypted) decrypts entryKey from the spill cache.

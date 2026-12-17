@@ -53,6 +53,8 @@ type metaJob struct {
 	key    string
 	path   string
 	target *MetaRecord
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 type palJob struct {
@@ -63,24 +65,33 @@ type palJob struct {
 }
 
 // MetaStore caches EXIF parsing and 5-color palette extraction asynchronously per path with O(1) LRU eviction.
-// Pending unstarted jobs are prioritized to the latest active path so rapid scrubbing never stalls behind a FIFO backlog.
+// Pending unstarted jobs are prioritized to the latest active path, and stale in-flight EXIF jobs are canceled
+// on path switches so rapid scrubbing over archives/NAS never stalls behind old reads.
 type MetaStore struct {
-	mu            sync.Mutex
+	mu            sync.RWMutex
 	records       map[string]*MetaRecord
+	byRaw         map[string]*MetaRecord
 	lru           list.List
 	pendingMeta   *metaJob
 	pendingPal    *palJob
+	activeMeta    map[*metaJob]struct{}
 	activeWorkers int
 	maxWorkers    int
 	onUpdate      func()
 }
 
-const maxRecords = 256
+const (
+	maxRecords             = 256
+	archiveExifHeaderBytes = 256 << 10
+	archiveExifFallbackMax = 32 << 20
+)
 
 // NewMetaStore creates a new async metadata + palette cache.
 func NewMetaStore(onUpdate func()) *MetaStore {
 	return &MetaStore{
 		records:    make(map[string]*MetaRecord),
+		byRaw:      make(map[string]*MetaRecord),
+		activeMeta: make(map[*metaJob]struct{}),
 		maxWorkers: min(max(runtime.GOMAXPROCS(0)/4, 2), 4),
 		onUpdate:   onUpdate,
 	}
@@ -94,10 +105,16 @@ func (ms *MetaStore) Invalidate(path string) {
 	key := cachePathKey(path)
 	ms.mu.Lock()
 	if ms.pendingMeta != nil && ms.pendingMeta.key == key {
+		ms.pendingMeta.cancel()
 		ms.pendingMeta = nil
 	}
 	if ms.pendingPal != nil && ms.pendingPal.key == key {
 		ms.pendingPal = nil
+	}
+	for job := range ms.activeMeta {
+		if job.key == key {
+			job.cancel()
+		}
 	}
 	if rec, ok := ms.records[key]; ok {
 		if rec.lruElem != nil {
@@ -105,17 +122,27 @@ func (ms *MetaStore) Invalidate(path string) {
 			rec.lruElem = nil
 		}
 		delete(ms.records, key)
+		if ms.byRaw[rec.path] == rec {
+			delete(ms.byRaw, rec.path)
+		}
 	}
 	ms.mu.Unlock()
 }
 
-// Clear drops all cached metadata and palette records.
+// Clear drops all cached metadata and palette records and cancels any in-flight EXIF reads.
 func (ms *MetaStore) Clear() {
 	ms.mu.Lock()
-	ms.records = make(map[string]*MetaRecord)
-	ms.lru.Init()
-	ms.pendingMeta = nil
+	if ms.pendingMeta != nil {
+		ms.pendingMeta.cancel()
+		ms.pendingMeta = nil
+	}
 	ms.pendingPal = nil
+	for job := range ms.activeMeta {
+		job.cancel()
+	}
+	ms.records = make(map[string]*MetaRecord)
+	ms.byRaw = make(map[string]*MetaRecord)
+	ms.lru.Init()
 	ms.mu.Unlock()
 }
 
@@ -127,6 +154,7 @@ func (ms *MetaStore) runWorker() {
 		if ms.pendingMeta != nil {
 			mj = ms.pendingMeta
 			ms.pendingMeta = nil
+			ms.activeMeta[mj] = struct{}{}
 		} else if ms.pendingPal != nil {
 			pj = ms.pendingPal
 			ms.pendingPal = nil
@@ -138,12 +166,20 @@ func (ms *MetaStore) runWorker() {
 		ms.mu.Unlock()
 
 		if mj != nil {
-			meta := ReadEXIF(mj.path)
+			meta := ReadEXIFContext(mj.ctx, mj.path)
+			canceled := mj.ctx.Err() != nil
+			mj.cancel()
 			ms.mu.Lock()
+			delete(ms.activeMeta, mj)
 			updated := false
 			if r, exists := ms.records[mj.key]; exists && r == mj.target {
-				r.Meta = meta
-				updated = true
+				if canceled {
+					// Superseded mid-flight: allow re-scheduling if the user returns to this image.
+					r.MetaDone = false
+				} else {
+					r.Meta = meta
+					updated = true
+				}
 			}
 			cb := ms.onUpdate
 			ms.mu.Unlock()
@@ -171,16 +207,33 @@ func (ms *MetaStore) runWorker() {
 }
 
 // Get returns the current snapshot for path and triggers async EXIF / palette extraction if needed.
-// Any unstarted pending jobs for previously scrubbed paths are superseded so the active image always runs first.
+// Any unstarted or stale in-flight EXIF jobs for previously scrubbed paths are superseded/canceled
+// so the active image always runs first.
 func (ms *MetaStore) Get(path string, thumb image.Image) MetaRecord {
 	if path == "" {
 		return MetaRecord{}
 	}
+	// Fast RLock hit when record is already scheduled/complete, MRU-hot, and no stale work is queued.
+	ms.mu.RLock()
+	if rec, ok := ms.byRaw[path]; ok && rec.MetaDone && (rec.PalDone || thumb == nil) &&
+		rec.lruElem == ms.lru.Back() && ms.pendingMeta == nil && ms.pendingPal == nil && len(ms.activeMeta) == 0 {
+		snap := *rec
+		ms.mu.RUnlock()
+		return snap
+	}
+	ms.mu.RUnlock()
+
 	key := cachePathKey(path)
 	ms.mu.Lock()
 	if ms.pendingMeta != nil && ms.pendingMeta.key != key {
 		ms.pendingMeta.target.MetaDone = false
+		ms.pendingMeta.cancel()
 		ms.pendingMeta = nil
+	}
+	for job := range ms.activeMeta {
+		if job.key != key {
+			job.cancel()
+		}
 	}
 	if ms.pendingPal != nil && ms.pendingPal.key != key {
 		ms.pendingPal.target.PalDone = false
@@ -195,18 +248,23 @@ func (ms *MetaStore) Get(path string, thumb image.Image) MetaRecord {
 				ms.lru.Remove(front)
 				oldest.lruElem = nil
 				delete(ms.records, oldest.key)
+				if ms.byRaw[oldest.path] == oldest {
+					delete(ms.byRaw, oldest.path)
+				}
 			}
 		}
 		rec = &MetaRecord{path: path, key: key}
 		rec.lruElem = ms.lru.PushBack(rec)
 		ms.records[key] = rec
+		ms.byRaw[path] = rec
 	} else if rec.lruElem != nil && rec.lruElem != ms.lru.Back() {
 		ms.lru.MoveToBack(rec.lruElem)
 	}
 
 	if !rec.MetaDone {
 		rec.MetaDone = true // mark scheduled
-		ms.pendingMeta = &metaJob{key: key, path: path, target: rec}
+		ctx, cancel := context.WithCancel(context.Background())
+		ms.pendingMeta = &metaJob{key: key, path: path, target: rec, ctx: ctx, cancel: cancel}
 	}
 	if !rec.PalDone && thumb != nil {
 		rec.PalDone = true // mark scheduled
@@ -237,7 +295,20 @@ func (ms *MetaStore) Get(path string, thumb image.Image) MetaRecord {
 
 // ReadEXIF parses EXIF/camera parameters and filesystem metadata from path using zero-dependency imgmeta.
 func ReadEXIF(path string) ImageMeta {
+	return ReadEXIFContext(context.Background(), path)
+}
+
+// ReadEXIFContext parses EXIF/camera parameters and filesystem metadata from path with context cancellation.
+// For archive virtual paths, it reads a bounded 256 KiB header first instead of decompressing up to 128 MiB,
+// falling back cleanly to a cancellable 32 MiB read only when a non-JPEG container places metadata past 256 KiB.
+func ReadEXIFContext(ctx context.Context, path string) ImageMeta {
 	var m ImageMeta
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return m
+	}
 	var (
 		ex imgmeta.Fields
 		ok bool
@@ -246,11 +317,18 @@ func ReadEXIF(path string) ImageMeta {
 		if entry, found := archive.EntryInfo(path); found && !entry.ModTime.IsZero() {
 			m.ModTime = entry.ModTime.Format("2006-01-02 15:04:05")
 		}
-		data, err := archive.ReadEntry(context.Background(), path, 128<<20)
+		data, err := archive.ReadEntryHeader(ctx, path, archiveExifHeaderBytes)
 		if err != nil || len(data) == 0 {
 			return m
 		}
 		ex, ok = imgmeta.ReadBytes(data)
+		// Only fall back past 256 KiB if the header was truncated and format can store trailing EXIF
+		// (never for JPEG whose headers precede SOS within the first 256 KiB).
+		if !ok && int64(len(data)) >= archiveExifHeaderBytes && ctx.Err() == nil && !isJPEGPrefix(data) {
+			if full, ferr := archive.ReadEntry(ctx, path, archiveExifFallbackMax); ferr == nil && len(full) > len(data) {
+				ex, ok = imgmeta.ReadBytes(full)
+			}
+		}
 	} else {
 		var fileSize int64
 		if info, err := os.Stat(path); err == nil {
@@ -430,6 +508,10 @@ func FormatAspectRatio(w, h int) string {
 		return fmt.Sprintf("%d:%d", rw, rh)
 	}
 	return fmt.Sprintf("%.2f:1", r)
+}
+
+func isJPEGPrefix(data []byte) bool {
+	return len(data) >= 2 && data[0] == 0xFF && data[1] == 0xD8
 }
 
 func gcd(a, b int) int {

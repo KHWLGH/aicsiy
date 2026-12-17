@@ -1,14 +1,18 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"aicsiy/internal/cache"
+	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
 	"aicsiy/internal/platform"
 )
@@ -190,6 +194,100 @@ func TestPlaylistWindowIndicesDir(t *testing.T) {
 	wantRev := []int{4, 3, 2, 5, 1, 0, 6}
 	if !reflect.DeepEqual(gotRev, wantRev) {
 		t.Fatalf("WindowIndicesDir(-1) = %v, want %v", gotRev, wantRev)
+	}
+
+	// Non-loop WindowIndicesDirLoop must NOT wrap modulo n at start/end boundaries.
+	if _, ok := pl.Jump(0); !ok {
+		t.Fatal("failed to jump to index 0")
+	}
+	gotStartNoLoop := pl.WindowIndicesDirLoop(2, 1, +1, false)
+	wantStartNoLoop := []int{0, 1, 2}
+	if !reflect.DeepEqual(gotStartNoLoop, wantStartNoLoop) {
+		t.Fatalf("WindowIndicesDirLoop(start, loop=false) = %v, want %v", gotStartNoLoop, wantStartNoLoop)
+	}
+	gotStartLoop := pl.WindowIndicesDirLoop(2, 1, +1, true)
+	wantStartLoop := []int{0, 1, 2, 9}
+	if !reflect.DeepEqual(gotStartLoop, wantStartLoop) {
+		t.Fatalf("WindowIndicesDirLoop(start, loop=true) = %v, want %v", gotStartLoop, wantStartLoop)
+	}
+
+	if _, ok := pl.Jump(9); !ok {
+		t.Fatal("failed to jump to index 9")
+	}
+	gotEndNoLoop := pl.WindowIndicesDirLoop(2, 1, +1, false)
+	wantEndNoLoop := []int{9, 8}
+	if !reflect.DeepEqual(gotEndNoLoop, wantEndNoLoop) {
+		t.Fatalf("WindowIndicesDirLoop(end, loop=false) = %v, want %v", gotEndNoLoop, wantEndNoLoop)
+	}
+}
+
+type stubUpdateHost struct {
+	WindowHost
+	updates atomic.Int32
+}
+
+func (h *stubUpdateHost) Update(fn func()) {
+	h.updates.Add(1)
+	if fn != nil {
+		fn()
+	}
+}
+func (h *stubUpdateHost) SetTitle(string) {}
+
+func TestStatePrefetchWindowSizeAndOffscreenNotifySuppression(t *testing.T) {
+	dir := t.TempDir()
+	var paths []string
+	for i := 1; i <= 10; i++ {
+		p := filepath.Join(dir, fmt.Sprintf("pic_%02d.png", i))
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, p)
+	}
+
+	host := &stubUpdateHost{}
+	st := NewState(host)
+	defer st.Cache.Clear()
+	st.Settings.ShowFilmstrip = false
+	st.Settings.LoopNavigation = false
+	st.syncNotifyMirrors()
+
+	// Replace decode func to inspect exact prefetch window & notification suppression.
+	var readyCount atomic.Int32
+	st.Cache = cache.NewRingCache(2, 2, func(_ context.Context, path string) (*decoder.Asset, error) {
+		return &decoder.Asset{Path: path, Width: 32, Height: 32}, nil
+	}, func(path string) {
+		readyCount.Add(1)
+		if st.Host != nil && st.shouldNotifyAssetReady(path) {
+			st.Host.Update(func() {})
+		}
+	})
+
+	if err := st.OpenPath(paths[0]); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && readyCount.Load() < 3 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(40 * time.Millisecond)
+	// Index 0 with ahead=2, behind=1, loop=false => ONLY [0, 1, 2] (3 slots, NOT 7 and NOT wrapping to 9!).
+	if got := st.Cache.Len(); got != 3 {
+		t.Fatalf("Cache.Len() at index 0 with loop=false = %d, want 3", got)
+	}
+	if stLast, _, _ := st.Cache.Get(paths[9]); stLast != cache.StateEmpty {
+		t.Fatalf("expected tail image not prefetched when LoopNavigation=false, got state=%v", stLast)
+	}
+	// With ShowFilmstrip=false, ONLY the active image (paths[0]) should trigger Host.Update, not neighbors 1 & 2!
+	if got := host.updates.Load(); got != 1 {
+		t.Fatalf("Host.Update calls with ShowFilmstrip=false = %d, want 1 (offscreen neighbor redraws must be suppressed)", got)
+	}
+
+	// Enabling ShowFilmstrip allows neighbor ready events to notify the UI.
+	st.Settings.ShowFilmstrip = true
+	st.syncNotifyMirrors()
+	if !st.shouldNotifyAssetReady(paths[1]) {
+		t.Fatal("expected shouldNotifyAssetReady(neighbor)=true when ShowFilmstrip=true")
 	}
 }
 

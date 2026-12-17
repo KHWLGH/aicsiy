@@ -732,12 +732,13 @@ func main() {
 		}
 	}()
 
-	// Tune Go GC for zero-stutter high-res photo scrubbing: halve GC frequency while capping soft heap.
+	// Tune Go GC for fast high-res photo scrubbing without excessive dead-heap bloat:
+	// GOGC=100 keeps throughput high while cutting uncollected heap ~50% vs 200, under a 768 MiB soft cap.
 	if os.Getenv("GOGC") == "" {
-		debug.SetGCPercent(200)
+		debug.SetGCPercent(100)
 	}
 	if os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(1536 << 20)
+		debug.SetMemoryLimit(768 << 20)
 	}
 
 	mygo.App.SetName("aicsiy")

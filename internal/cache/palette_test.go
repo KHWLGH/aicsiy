@@ -180,11 +180,12 @@ func TestExtractPaletteDeterministicAndThumbStoreInvalidate(t *testing.T) {
 		t.Fatalf("ThumbStore.Invalidate(%s) left stale entry in cache", invPath)
 	}
 	waitBmp()
-	ts.mu.Lock()
+	ts.mu.RLock()
 	ent := ts.entries[key]
-	ts.mu.Unlock()
-	if ent == nil || ent.img == nil || ent.img.NRGBAAt(8, 8).B < 200 {
-		t.Fatalf("expected re-decoded blue thumb after Invalidate, got %+v", ent)
+	ts.mu.RUnlock()
+	redecoded := ts.Image(p)
+	if ent == nil || ent.bmp == nil || redecoded == nil || redecoded.NRGBAAt(8, 8).B < 200 {
+		t.Fatalf("expected re-decoded blue thumb after Invalidate, got ent=%+v img=%v", ent, redecoded)
 	}
 }
 

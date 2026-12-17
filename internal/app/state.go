@@ -172,18 +172,36 @@ type State struct {
 	pendingFolderRefresh      bool
 	pendingFileReload         bool
 
-	navDir            int // +1 forward / -1 backward browsing momentum for asymmetric prefetch
-	openGen           atomic.Uint64
-	pageGen           atomic.Uint64
-	refreshBusy       atomic.Bool
-	openHydrating     atomic.Bool
-	hasPendingHydrate atomic.Bool
-	hydrateMu         sync.Mutex
-	pendingHydrate    *Playlist
-	pendingHydrateGen uint64
+	navDir              int // +1 forward / -1 backward browsing momentum for asymmetric prefetch
+	openGen             atomic.Uint64
+	pageGen             atomic.Uint64
+	refreshBusy         atomic.Bool
+	openHydrating       atomic.Bool
+	hasPendingHydrate   atomic.Bool
+	showFilmstripMirror atomic.Bool
+	activePathKey       atomic.Pointer[string]
+	hydrateMu           sync.Mutex
+	pendingHydrate      *Playlist
+	pendingHydrateGen   uint64
 }
 
-// NewState initializes a new State with a directional momentum prefetch pool (4 ahead, 2 behind).
+func (s *State) syncNotifyMirrors() {
+	s.showFilmstripMirror.Store(s.Settings.ShowFilmstrip)
+	k := platform.PathKey(s.Playlist.Current())
+	s.activePathKey.Store(&k)
+}
+
+func (s *State) shouldNotifyAssetReady(path string) bool {
+	if s.showFilmstripMirror.Load() {
+		return true
+	}
+	if p := s.activePathKey.Load(); p != nil && *p != "" {
+		return *p == platform.PathKey(path)
+	}
+	return true
+}
+
+// NewState initializes a new State with a directional momentum prefetch pool (2 ahead, 1 behind).
 func NewState(host WindowHost) *State {
 	defCfg := DefaultSettings()
 	s := &State{
@@ -198,12 +216,13 @@ func NewState(host WindowHost) *State {
 		Settings:   defCfg,
 		navDir:     1,
 	}
-	workers := min(max(runtime.GOMAXPROCS(0)/2, 2), 4)
+	s.showFilmstripMirror.Store(defCfg.ShowFilmstrip)
+	workers := min(max(runtime.GOMAXPROCS(0)/4, 1), 2)
 	s.Cache = cache.NewRingCache(2, workers, decoder.Decode, func(path string) {
 		if s.OnAssetReady != nil {
 			s.OnAssetReady(path)
 		}
-		if s.Host != nil {
+		if s.Host != nil && s.shouldNotifyAssetReady(path) {
 			s.Host.Update(func() {})
 		}
 	}, decoder.OpenRAWPreview)
@@ -235,6 +254,7 @@ func (s *State) ApplySettings() {
 	archive.SetCustomCLI(s.Settings.ArchiveCLIPath)
 	archive.SetSpillQuotaMB(s.Settings.ArchiveSpillQuotaMB)
 	s.Playlist.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
+	s.showFilmstripMirror.Store(s.Settings.ShowFilmstrip)
 	if s.Host != nil {
 		s.Host.SetWindowTheme(s.ThemeMode, s.EffectiveDark())
 		s.Host.SetAlwaysOnTop(s.Pinned)
@@ -265,13 +285,21 @@ func (s *State) StartWatcher() {
 				s.Host.Update(func() {
 					if s.Playlist.IsArchive() {
 						if arc := s.Playlist.ArchivePath(); arc != "" {
-							if _, err := os.Stat(arc); errors.Is(err, os.ErrNotExist) {
-								if s.Mode == ModeInspect {
-									s.CloseImage()
-								} else {
-									s.pendingFolderRefresh = true
+							gen := s.openGen.Load()
+							go func(arcPath string, expectGen uint64) {
+								if _, err := os.Stat(arcPath); errors.Is(err, os.ErrNotExist) {
+									s.Host.Update(func() {
+										if s.openGen.Load() != expectGen || !s.Playlist.IsArchive() || !platform.EqualPath(s.Playlist.ArchivePath(), arcPath) {
+											return
+										}
+										if s.Mode == ModeInspect {
+											s.CloseImage()
+										} else {
+											s.pendingFolderRefresh = true
+										}
+									})
 								}
-							}
+							}(arc, gen)
 						}
 						return
 					}
@@ -518,16 +546,18 @@ func (s *State) RenameCurrent(newBaseName string) (string, error) {
 		s.Watcher.SuppressPath(cur, 2*time.Second)
 		s.Watcher.SuppressPath(dst, 2*time.Second)
 	}
+	hadInFlight := false
 	if status, _, _ := s.CurrentAsset(); status != cache.StateReady {
 		s.Cache.Invalidate(cur)
+		hadInFlight = true
 	}
 	var renameErr error
-	retryBackoffs := [...]time.Duration{
-		2 * time.Millisecond,
-		4 * time.Millisecond,
-		6 * time.Millisecond,
-		8 * time.Millisecond,
-		10 * time.Millisecond,
+	var retryBackoffs []time.Duration
+	if hadInFlight {
+		// Give a just-canceled background decode goroutine a brief chance to close its file handle on Windows.
+		retryBackoffs = []time.Duration{0, time.Millisecond, 2 * time.Millisecond, 3 * time.Millisecond}
+	} else {
+		retryBackoffs = []time.Duration{time.Millisecond}
 	}
 	for attempt := 0; attempt <= len(retryBackoffs); attempt++ {
 		renameErr = os.Rename(cur, dst)
@@ -535,7 +565,11 @@ func (s *State) RenameCurrent(newBaseName string) (string, error) {
 			break
 		}
 		if attempt < len(retryBackoffs) {
-			time.Sleep(retryBackoffs[attempt])
+			if d := retryBackoffs[attempt]; d <= 0 {
+				runtime.Gosched()
+			} else {
+				time.Sleep(d)
+			}
 		}
 	}
 	if renameErr != nil {
@@ -560,6 +594,7 @@ func (s *State) RenameCurrent(newBaseName string) (string, error) {
 
 // PersistSettings saves s.Settings asynchronously to s.SettingsPath if configured.
 func (s *State) PersistSettings() {
+	s.showFilmstripMirror.Store(s.Settings.ShowFilmstrip)
 	if s.SettingsPath != "" {
 		SaveSettingsAsync(s.SettingsPath, s.Settings)
 	}
@@ -614,6 +649,7 @@ func (s *State) CycleThemeMode() {
 
 // ActiveInsets returns the Safe Stage Inset margins for the current mode.
 func (s *State) ActiveInsets() SafeInsets {
+	s.showFilmstripMirror.Store(s.Settings.ShowFilmstrip)
 	if s.PureCanvas {
 		return PureCanvasInsets()
 	}
@@ -1184,15 +1220,17 @@ func (s *State) onActiveChanged() {
 }
 
 func (s *State) syncPrefetch() {
+	s.syncNotifyMirrors()
 	r := s.Cache.Radius()
 	var indices []int
 	if r <= 0 {
 		indices = s.Playlist.WindowIndices(0)
 	} else {
-		// Directional momentum window: keep 4 ahead in travel direction + 2 behind for 0ms rapid scrubbing.
-		ahead := max(r*2, 4)
-		behind := max(r, 2)
-		indices = s.Playlist.WindowIndicesDir(ahead, behind, s.navDir)
+		// Directional momentum window: keep 2 ahead in travel direction + 1 behind (4 slots total)
+		// for 0ms forward/backward stepping without blowing RAM on 7 concurrent full-res photos.
+		ahead := min(r, 2)
+		behind := 1
+		indices = s.Playlist.WindowIndicesDirLoop(ahead, behind, s.navDir, s.Settings.LoopNavigation)
 	}
 	paths := make([]string, 0, len(indices))
 	for _, idx := range indices {
@@ -1344,6 +1382,7 @@ func (s *State) CloseImage() {
 	s.SlideshowPaused = false
 	s.Playlist = NewPlaylist()
 	s.Playlist.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
+	s.syncNotifyMirrors()
 	s.syncWatcher()
 	s.Viewport.Reset()
 	s.Viewport.Pixelated = s.Settings.Pixelated

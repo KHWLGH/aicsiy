@@ -178,6 +178,12 @@ func TestZipBackendAndGBKAndSizeLimit(t *testing.T) {
 	if _, err := mgr.ReadEntry(context.Background(), vp1, 4); !errors.Is(err, ErrEntryTooLarge) {
 		t.Fatalf("expected ErrEntryTooLarge, got %v", err)
 	}
+
+	// ReadEntryHeader returns bounded prefix without failing on entries larger than maxHeaderBytes.
+	prefix, err := mgr.ReadEntryHeader(context.Background(), vp1, 8)
+	if err != nil || string(prefix) != "fake-png" {
+		t.Fatalf("ReadEntryHeader failed: got %q err=%v", string(prefix), err)
+	}
 }
 
 func TestParseSLTOutput(t *testing.T) {
