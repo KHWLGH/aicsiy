@@ -128,6 +128,7 @@ type Asset struct {
 	svgTileMu      sync.Mutex
 	svgTiles       map[[3]int]*ui.Bitmap
 	svgTilePending map[[3]int]bool
+	svgTileEvicted []*ui.Bitmap
 	svgTileClosed  atomic.Bool
 	tileOrder      [][3]int
 	svgLevel       *ui.Bitmap
@@ -658,8 +659,10 @@ func (a *Asset) Close() {
 
 	a.svgTileMu.Lock()
 	svgTiles := a.svgTiles
+	svgTileEvicted := a.svgTileEvicted
 	a.svgTiles = nil
 	a.svgTilePending = nil
+	a.svgTileEvicted = nil
 	a.tileOrder = nil
 	a.svgTileMu.Unlock()
 
@@ -734,6 +737,9 @@ func (a *Asset) Close() {
 		disposeBitmap(rt)
 	}
 	for _, st := range svgTiles {
+		disposeBitmap(st)
+	}
+	for _, st := range svgTileEvicted {
 		disposeBitmap(st)
 	}
 	if rawCICP != nil {

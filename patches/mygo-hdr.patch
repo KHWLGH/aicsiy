@@ -321,7 +321,7 @@
  	"weak"
  
  	_ "golang.org/x/image/bmp"  // DecodeBitmap
-@@ -51,8 +52,9 @@ type Bitmap struct {
+@@ -51,8 +52,10 @@ type Bitmap struct {
  	// videoPix are the pixels a frame of video was converted into, for
  	// the next (showPicture), and chroma the chroma of an I420 frame,
  	// interleaved as NV12's (UpdateYUV).
@@ -329,28 +329,41 @@
 -	chroma   []byte
 +	videoPix    []byte
 +	chroma      []byte
++	mu          sync.Mutex
 +	disposeOnce sync.Once
  }
  
  // Pixelated draws the bitmap's pixels as squares of their colors where it
-@@ -75,6 +77,54 @@ func NewBitmap(img image.Image) *Bitmap {
+@@ -75,6 +78,72 @@ func NewBitmap(img image.Image) *Bitmap {
  	return &Bitmap{img: s, w: s.W, h: s.H, source: weakImage(img)}
  }
  
 +// SetGPU16 attaches an immutable 8-byte-per-pixel RGBA16 GPU payload to b
 +// (IEEE-754 binary16 float when floatTex is true, or uint16 UNORM when false).
 +func (b *Bitmap) SetGPU16(pixels []byte, floatTex bool) {
-+	if b == nil || b.img == nil || len(pixels) != b.w*b.h*8 {
++	if b == nil {
 +		return
 +	}
-+	b.img.SetGPU16(pixels, floatTex)
++	b.mu.Lock()
++	img := b.img
++	w, h := b.w, b.h
++	b.mu.Unlock()
++	if img == nil || len(pixels) != w*h*8 {
++		return
++	}
++	img.SetGPU16(pixels, floatTex)
 +}
 +
 +// DropOnUpload marks b so GPU renderers immediately nil CPU Pix, RGBA16F, and
 +// RGBA16U buffers after upload without promoting weak image sources into strong
 +// remake closures. Uploaded GPU textures remain pinned until Dispose or GC.
 +func (b *Bitmap) DropOnUpload() {
-+	if b == nil || b.img == nil || b.img.Scene != nil {
++	if b == nil {
++		return
++	}
++	b.mu.Lock()
++	if b.img == nil || b.img.Scene != nil {
++		b.mu.Unlock()
 +		return
 +	}
 +	b.source = nil
@@ -361,6 +374,7 @@
 +			lvl.SetDropAfterUpload()
 +		}
 +	}
++	b.mu.Unlock()
 +}
 +
 +// Dispose releases CPU pixel references and queues uploaded GPU textures for
@@ -370,56 +384,160 @@
 +		return
 +	}
 +	b.disposeOnce.Do(func() {
-+		if b.img != nil {
-+			b.img.Dispose()
-+		}
-+		for _, lvl := range b.levels {
-+			if lvl != nil {
-+				lvl.Dispose()
-+			}
-+		}
++		b.mu.Lock()
++		img := b.img
++		levels := b.levels
++		b.levels = nil
 +		b.remake = nil
 +		b.source = nil
 +		b.videoPix = nil
 +		b.chroma = nil
++		b.mu.Unlock()
++		if img != nil {
++			img.Dispose()
++		}
++		for _, lvl := range levels {
++			if lvl != nil {
++				lvl.Dispose()
++			}
++		}
 +	})
 +}
 +
  // weakImage returns a function returning img while something else keeps
  // it, and nil once nothing does, for the image types of package image;
  // nil for others.
-@@ -221,9 +271,18 @@ func (b *Bitmap) Update(img image.Image) {
+@@ -205,7 +274,12 @@ func decodeImage(data []byte) (*scene.Image, error) {
+ // to show it. UpdateYUV shows frames in Y′CbCr, as decoders give them,
+ // without converting them.
+ func (b *Bitmap) Update(img image.Image) {
+-	if b.img.Scene != nil {
++	if b == nil {
++		return
++	}
++	b.mu.Lock()
++	if b.img == nil || b.img.Scene != nil {
++		b.mu.Unlock()
+ 		return // a canvas's: Canvas.Draw draws it
+ 	}
+ 	// The picture is no longer data's, nor the image's NewBitmap
+@@ -220,15 +294,29 @@ func (b *Bitmap) Update(img image.Image) {
+ 		}
  	}
  	s := scene.NewImage(img)
++	var oldImg *scene.Image
++	var oldLevels []*scene.Image
  	if s.W == b.img.W && s.H == b.img.H && b.img.Surface == nil {
 +		b.img.ClearGPU16()
  		b.img.Pix = s.Pix
  		b.img.Changed()
  	} else {
-+		if b.img != nil {
-+			b.img.Dispose()
-+		}
-+		for _, lvl := range b.levels {
-+			if lvl != nil {
-+				lvl.Dispose()
-+			}
-+		}
++		oldImg = b.img
++		oldLevels = b.levels
  		b.img = s
  		b.w, b.h = s.W, s.H
  		b.levels = nil
-@@ -275,9 +334,10 @@ func (b *Bitmap) Size() (w, h int) { return b.w, b.h }
+ 	}
+ 	b.fresh = 0
++	b.mu.Unlock()
++	if oldImg != nil {
++		oldImg.Dispose()
++	}
++	for _, lvl := range oldLevels {
++		if lvl != nil {
++			lvl.Dispose()
++		}
++	}
+ }
+ 
+ // showPicture shows a frame of video where a system's decoder left it, in
+@@ -236,6 +324,12 @@ func (b *Bitmap) Update(img image.Image) {
+ // that need pixels convert it (Picture.RGBA), into a buffer the bitmap
+ // keeps for the next frame.
+ func (b *Bitmap) showPicture(pic media.Picture) {
++	b.mu.Lock()
++	defer b.mu.Unlock()
++	b.showPictureLocked(pic)
++}
++
++func (b *Bitmap) showPictureLocked(pic media.Picture) {
+ 	b.remake, b.source, b.released = nil, nil, false
+ 	img := b.img
+ 	if img.W != pic.W || img.H != pic.H || img.Surface == nil {
+@@ -252,8 +346,11 @@ func (b *Bitmap) showPicture(pic media.Picture) {
+ 		if convert == nil {
+ 			return nil
+ 		}
++		b.mu.Lock()
+ 		b.videoPix = convert(b.videoPix)
+-		return b.videoPix
++		pix := b.videoPix
++		b.mu.Unlock()
++		return pix
+ 	}
+ 	img.Changed()
+ 	b.fresh = 0
+@@ -275,9 +372,15 @@ func (b *Bitmap) Size() (w, h int) { return b.w, b.h }
  // else to make them from and keeps them. Call it once the bitmap has
  // shown, on the main thread, as drawing does.
  func (b *Bitmap) ReleasePixels() {
 -	if b.img.Scene != nil {
-+	if b == nil || b.img == nil || b.img.Scene != nil {
++	if b == nil {
++		return
++	}
++	b.mu.Lock()
++	defer b.mu.Unlock()
++	if b.img == nil || b.img.Scene != nil {
  		return
  	}
 +	b.img.ClearGPU16()
  	if b.remake == nil {
  		var img image.Image
  		if b.source != nil {
-@@ -344,7 +404,7 @@ func (b *Bitmap) smaller(shrink float32) *scene.Image {
+@@ -301,21 +404,30 @@ func (b *Bitmap) ReleasePixels() {
+ // armBase has the base image make its pixels again, and drop them again
+ // once a renderer uploaded them.
+ func (b *Bitmap) armBase() {
+-	b.img.Restore = func() []byte {
+-		s, err := b.remake()
++	remake := b.remake
++	img := b.img
++	img.Restore = func() []byte {
++		if remake == nil {
++			return nil
++		}
++		s, err := remake()
+ 		if err != nil {
+ 			return nil
+ 		}
+ 		return s.Pix
+ 	}
+-	b.img.Dropped = func() { b.img.Pix = nil }
++	img.Dropped = func() { img.Pix = nil }
+ }
+ 
+ // levelPix re-makes the pixels of levels[i], i+1 halvings of the base,
+ // made again.
+ func (b *Bitmap) levelPix(i int) func() []byte {
++	remake := b.remake
+ 	return func() []byte {
+-		s, err := b.remake()
++		if remake == nil {
++			return nil
++		}
++		s, err := remake()
+ 		if err != nil {
+ 			return nil
+ 		}
+@@ -338,13 +450,15 @@ func (b *Bitmap) imageSize() (float32, float32) {
+ // sampling a bitmap far larger than it shows sees only some of its
+ // pixels, which shimmer, where a level averages them all.
+ func (b *Bitmap) smaller(shrink float32) *scene.Image {
++	b.mu.Lock()
++	defer b.mu.Unlock()
+ 	if b.img.Scene != nil {
+ 		return b.img // a canvas, whose pixels the GPU keeps
+ 	}
  	if b.img.Surface != nil {
  		return b.img // a frame of video, where its decoder left it
  	}
@@ -428,7 +546,7 @@
  		return b.img
  	}
  	k := int(math.Log2(float64(shrink))) // halvings that stay as large
-@@ -352,11 +412,13 @@ func (b *Bitmap) smaller(shrink float32) *scene.Image {
+@@ -352,11 +466,13 @@ func (b *Bitmap) smaller(shrink float32) *scene.Image {
  	for i := 0; i < k; i++ {
  		switch {
  		case i == len(b.levels):
@@ -444,7 +562,7 @@
  				lvl.Restore, lvl.Dropped = b.levelPix(i), func() { lvl.Pix = nil }
  				// The level was made of the previous image's pixels:
  				// released, they go again.
-@@ -364,6 +426,9 @@ func (b *Bitmap) smaller(shrink float32) *scene.Image {
+@@ -364,6 +480,9 @@ func (b *Bitmap) smaller(shrink float32) *scene.Image {
  			}
  			b.levels = append(b.levels, lvl)
  		case i >= b.fresh: // made from an earlier picture
@@ -454,9 +572,27 @@
  			if lvl := b.levels[i]; lvl.Pix == nil {
  				// Released before Update, with no pixels to redo in
  				// place: a buffer of its size, which halveInto fills.
+--- a/ui/yuv.go
++++ b/ui/yuv.go
+@@ -72,12 +72,14 @@ const (
+ // It panics on a picture its planes cannot hold, or of a format or a
+ // matrix it does not know.
+ func (b *Bitmap) UpdateYUV(img *YUVImage) {
++	b.mu.Lock()
++	defer b.mu.Unlock()
+ 	if b.img.Scene != nil {
+ 		return // a canvas's: Canvas.Draw draws it
+ 	}
+ 	s := img.surface(&b.chroma)
+ 	w, h := img.Width, img.Height
+-	b.showPicture(media.Picture{Surface: s, W: w, H: h, RGBA: func(dst []byte) []byte { return s.RGBA(dst, w, h) }})
++	b.showPictureLocked(media.Picture{Surface: s, W: w, H: h, RGBA: func(dst []byte) []byte { return s.RGBA(dst, w, h) }})
+ }
+ 
+ // surface returns the frame of video showing img, NV12's planes as they
 --- a/ui/paint.go
 +++ b/ui/paint.go
-@@ -149,6 +149,50 @@ func (p *Painter) Accelerated() bool {
+@@ -149,6 +149,74 @@ func (p *Painter) Accelerated() bool {
  	return ok && a.accelerated()
  }
  
@@ -504,12 +640,72 @@
 +	}
 +}
 +
++// GPUGeneration returns a monotonically increasing generation counter that
++// advances whenever the window's GPU renderer is created, released, or replaced.
++func (p *Painter) GPUGeneration() uint64 {
++	if p == nil || p.rt == nil {
++		return 0
++	}
++	if h, ok := p.rt.host.(*windowHost); ok {
++		return h.gpuGeneration()
++	}
++	return 0
++}
++
++// GPUGeneration returns a monotonically increasing generation counter that
++// advances whenever the window's GPU renderer is created, released, or replaced.
++func (c *Context) GPUGeneration() uint64 {
++	if c == nil || c.rt == nil {
++		return 0
++	}
++	if h, ok := c.rt.host.(*windowHost); ok {
++		return h.gpuGeneration()
++	}
++	return 0
++}
++
  // AnimationFrame asks for the element to be painted again as soon as the
  // display can show it, for a drawing that moves with Now while the layout
  // stays, as a spinner's: unless something else changed meanwhile, the next
 --- a/ui/window.go
 +++ b/ui/window.go
-@@ -571,6 +571,9 @@ func (h *windowHost) idle() {
+@@ -146,6 +146,11 @@ type windowHost struct {
+ 	// told is what accelerated last told the frame being painted, asked
+ 	// that it did.
+ 	told, asked bool
++	// gpuGen advances whenever h.gpu is created, released, or replaced so
++	// drop-on-upload callers can reload GPU textures after device resets.
++	gpuGen      uint64
++	gpuGenTold  uint64
++	gpuGenAsked bool
+ 	// path is how the last frame was drawn, for MYGO_FRAME_STATS.
+ 	path string
+ 	// background is the scene's Background the surface was last told
+@@ -328,6 +333,7 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
+ 		if h.gpu != nil {
+ 			h.gpu.Release()
+ 			h.gpu = nil
++			h.gpuGen++
+ 		}
+ 		h.gpuTried, h.retryAt = false, time.Time{}
+ 		h.requestFrame()
+@@ -340,6 +346,7 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
+ 			if h.gpu != nil {
+ 				h.gpu.Release()
+ 				h.gpu = nil
++				h.gpuGen++
+ 				h.gpuTried, h.retryAt = false, time.Time{}
+ 			}
+ 			h.requestFrame()
+@@ -498,6 +505,7 @@ func (h *windowHost) present(s *scene.Scene) {
+ 		// Drawing in software since the GPU went away: is it back?
+ 		h.gpu.Release()
+ 		h.gpu = nil
++		h.gpuGen++
+ 		h.makeGPU()
+ 	}
+ 	now := time.Now()
+@@ -571,6 +579,9 @@ func (h *windowHost) idle() {
  	}
  	h.soft.Release()
  	h.rt.text.ReleaseShaping()
@@ -519,6 +715,54 @@
  	if s, ok := h.conn.Surface.(platform.IdleSurface); ok {
  		s.Idle()
  	}
+@@ -614,6 +625,7 @@ func (h *windowHost) render(s *scene.Scene) bool {
+ 		log.Printf("mygo: drawing without the GPU: %v", err)
+ 		g.Release()
+ 		h.gpu = nil
++		h.gpuGen++
+ 		if t, ok := g.(interface{ TimedOut() bool }); ok && t.TimedOut() {
+ 			// A frame submitted now would wait the same timeout through,
+ 			// and the window would show nothing all the while.
+@@ -672,6 +684,7 @@ func (h *windowHost) makeGPU() {
+ 		h.degraded = false
+ 	}
+ 	h.gpu, h.gpuSince = r, time.Now()
++	h.gpuGen++
+ 	h.wide = false // the renderer draws sRGB until told otherwise
+ 	if p, ok := r.(interface{ SetPost(func(func())) }); ok && h.conn.Post != nil {
+ 		// Frames waiting for the display draw through the main thread.
+@@ -690,14 +703,22 @@ func (h *windowHost) accelerated() bool {
+ 	return h.told
+ }
+ 
++func (h *windowHost) gpuGeneration() uint64 {
++	h.gpuGenTold, h.gpuGenAsked = h.gpuGen, true
++	return h.gpuGen
++}
++
+ // recheck paints the window again when the frame presented draws on a GPU
+ // and accelerated told its painters otherwise, or the other way round: the
+ // GPU went away or came back as it presented.
+ func (h *windowHost) recheck() {
+-	if h.asked && h.told != (h.gpu != nil && !software(h.gpu)) && h.conn.Invalidate != nil {
++	changedAccel := h.asked && h.told != (h.gpu != nil && !software(h.gpu))
++	changedGen := h.gpuGenAsked && h.gpuGenTold != 0 && h.gpuGen != h.gpuGenTold
++	if (changedAccel || changedGen) && h.conn.Invalidate != nil {
+ 		h.invalidate()
+ 	}
+ 	h.asked = false
++	h.gpuGenAsked = false
+ }
+ 
+ // software reports whether a renderer draws on the CPU, as Direct3D's WARP.
+@@ -769,6 +790,7 @@ func (h *windowHost) detach() {
+ 	if h.gpu != nil {
+ 		h.gpu.Release()
+ 		h.gpu = nil
++		h.gpuGen++
+ 	}
+ 	// The last frame, and the bitmaps it drew, go with the window (#1281).
+ 	h.last = nil
 --- a/internal/gpu/d3d11/d3d11.go
 +++ b/internal/gpu/d3d11/d3d11.go
 @@ -18,6 +18,7 @@ import (

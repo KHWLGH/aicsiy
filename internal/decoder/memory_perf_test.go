@@ -106,6 +106,7 @@ func TestAssetCloseReleasesPointersAndDisposesBitmaps(t *testing.T) {
 	fltBmp := mkBmp(64, 64)
 	tileBmp := mkBmp(32, 32)
 	svgTileBmp := mkBmp(32, 32)
+	svgTileEvictedBmp := mkBmp(32, 32)
 	svgLvlBmp := mkBmp(64, 64)
 	snapBmp := mkBmp(32, 32)
 	gainBmp := mkBmp(32, 32)
@@ -125,9 +126,10 @@ func TestAssetCloseReleasesPointersAndDisposesBitmaps(t *testing.T) {
 		levelBitmaps:  []*ui.Bitmap{lvlBmp},
 		floatLevels:   map[int]*ui.Bitmap{0: fltBmp},
 		fullRaster:    image.NewRGBA(image.Rect(0, 0, 64, 64)),
-		rasterTiles:   map[[2]int]*ui.Bitmap{{0, 0}: tileBmp},
-		svgTiles:      map[[3]int]*ui.Bitmap{{0, 0, 0}: svgTileBmp},
-		svgLevel:      svgLvlBmp,
+		rasterTiles:    map[[2]int]*ui.Bitmap{{0, 0}: tileBmp},
+		svgTiles:       map[[3]int]*ui.Bitmap{{0, 0, 0}: svgTileBmp},
+		svgTileEvicted: []*ui.Bitmap{svgTileEvictedBmp},
+		svgLevel:       svgLvlBmp,
 		animSnapBmp:   snapBmp,
 		GainMap:       &GainMapSpec{Image: image.NewRGBA(image.Rect(0, 0, 32, 32)), Bitmap: gainBmp},
 		rawCICP:       &Asset{Width: 32, Height: 32, Bitmap: rawCICPBmp},
@@ -138,7 +140,7 @@ func TestAssetCloseReleasesPointersAndDisposesBitmaps(t *testing.T) {
 
 	wantDisposed := []*ui.Bitmap{
 		mainBmp, thumbBmp, prevBmp, lvlBmp, fltBmp,
-		tileBmp, svgTileBmp, svgLvlBmp, snapBmp, gainBmp,
+		tileBmp, svgTileBmp, svgTileEvictedBmp, svgLvlBmp, snapBmp, gainBmp,
 		rawCICPBmp, gradeProxyBmp,
 	}
 	for i, b := range wantDisposed {
@@ -149,7 +151,7 @@ func TestAssetCloseReleasesPointersAndDisposesBitmaps(t *testing.T) {
 
 	if a.Bitmap != nil || a.ThumbBitmap != nil || a.Preview != nil || a.PreviewBitmap != nil ||
 		a.base != nil || a.levels != nil || a.levelBitmaps != nil || a.floatLevels != nil ||
-		a.fullRaster != nil || a.rasterTiles != nil || a.svgTiles != nil || a.svgLevel != nil ||
+		a.fullRaster != nil || a.rasterTiles != nil || a.svgTiles != nil || a.svgTileEvicted != nil || a.svgLevel != nil ||
 		a.animSnapBmp != nil || a.GainMap != nil || a.rawCICP != nil || a.GradeProxy != nil {
 		t.Fatal("Asset.Close() left non-nil buffer or bitmap pointers")
 	}

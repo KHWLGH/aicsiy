@@ -227,6 +227,7 @@ type AppUI struct {
 	floatCanvasActive      bool
 	sdrSince               time.Time
 	wantDisableFloatCanvas bool
+	lastGPUGen             uint64
 
 	// Off-UI-thread preparation caches for HDR ProofBitmap & zoomed SVG rasterization
 	asyncPrepMu            sync.Mutex
@@ -237,6 +238,7 @@ type AppUI struct {
 	svgRasterBmp           *myui.Bitmap
 	svgRasterInFlightAsset *decoder.Asset
 	svgRasterInFlightSide  int
+	deferredDispose        []*myui.Bitmap
 	asyncOffloadForce      bool // test hook to exercise async offload even with fake hosts
 
 	// Synchronized anti-jitter sidebar transition state
@@ -359,6 +361,49 @@ func tryDisableFloatCanvas(target any) (supported bool, disabled bool) {
 	}
 }
 
+func gpuGenerationOf(target any) uint64 {
+	if target == nil {
+		return 0
+	}
+	if g, ok := target.(interface{ GPUGeneration() uint64 }); ok {
+		return g.GPUGeneration()
+	}
+	return 0
+}
+
+// handleGPUGeneration detects GPU device resets / TDR / sleep-wake / RDP software fallback
+// via mygo's monotonically increasing GPUGeneration counter. Because DropOnUpload releases CPU
+// pixels after first upload, a fresh GPU renderer needs cached assets re-decoded from disk
+// and HDR FP16 / display ICC state reset back to SDR defaults.
+func (a *AppUI) handleGPUGeneration(gen uint64) bool {
+	if gen == 0 {
+		return false
+	}
+	if a.lastGPUGen == 0 {
+		a.lastGPUGen = gen
+		return false
+	}
+	if gen == a.lastGPUGen {
+		return false
+	}
+	a.lastGPUGen = gen
+	a.floatCanvasActive = false
+	a.sdrSince = time.Time{}
+	a.wantDisableFloatCanvas = false
+	radiance.SetFloatSwapChainActive(false)
+	a.stage.drawnFrames = 0
+	a.clearGraderAssetRefs()
+	a.clearStageAsyncCaches()
+	if a.State != nil {
+		if a.State.Cache != nil {
+			a.State.Cache.Clear()
+			a.State.Cache.DrainEvicted()
+		}
+		a.State.ReloadCurrentFile()
+	}
+	return true
+}
+
 func disposeBitmapIfSupported(bmp *myui.Bitmap) {
 	if bmp == nil {
 		return
@@ -387,9 +432,24 @@ func (a *AppUI) clearGraderAssetRefs() {
 	a.grader.ClearAssetRefs()
 }
 
+func (a *AppUI) drainDeferredDisposals() {
+	a.asyncPrepMu.Lock()
+	if len(a.deferredDispose) == 0 {
+		a.asyncPrepMu.Unlock()
+		return
+	}
+	batch := a.deferredDispose
+	a.deferredDispose = nil
+	a.asyncPrepMu.Unlock()
+	for _, bmp := range batch {
+		disposeBitmapIfSupported(bmp)
+	}
+}
+
 func (a *AppUI) clearStageAsyncCaches() {
 	a.asyncPrepMu.Lock()
 	oldSVG := a.svgRasterBmp
+	deferred := a.deferredDispose
 	a.proofReadyAsset = nil
 	a.proofInFlightAsset = nil
 	a.svgRasterAsset = nil
@@ -397,8 +457,12 @@ func (a *AppUI) clearStageAsyncCaches() {
 	a.svgRasterBmp = nil
 	a.svgRasterInFlightAsset = nil
 	a.svgRasterInFlightSide = 0
+	a.deferredDispose = nil
 	a.asyncPrepMu.Unlock()
 	disposeBitmapIfSupported(oldSVG)
+	for _, bmp := range deferred {
+		disposeBitmapIfSupported(bmp)
+	}
 }
 
 func (a *AppUI) trimCacheToActive() {
@@ -492,11 +556,14 @@ func (a *AppUI) asyncSVGRasterBitmap(asset *decoder.Asset, shrink float64) *myui
 			img := svgDoc.Image(w, h, color.White)
 			bmp := myui.NewBitmap(img)
 			armDropOnUploadIfSupported(bmp)
-			var old *myui.Bitmap
 			var dropNew *myui.Bitmap
 			a.asyncPrepMu.Lock()
 			if a.svgRasterInFlightAsset == asset && a.svgRasterInFlightSide == wantSide {
-				old = a.svgRasterBmp
+				if a.svgRasterBmp != nil {
+					// Defer disposal of previously published SVG bitmap to the UI thread
+					// so an in-flight scene frame never sees a disposed texture (zero flash).
+					a.deferredDispose = append(a.deferredDispose, a.svgRasterBmp)
+				}
 				a.svgRasterAsset = asset
 				a.svgRasterSide = wantSide
 				a.svgRasterBmp = bmp
@@ -506,7 +573,6 @@ func (a *AppUI) asyncSVGRasterBitmap(asset *decoder.Asset, shrink float64) *myui
 				dropNew = bmp
 			}
 			a.asyncPrepMu.Unlock()
-			disposeBitmapIfSupported(old)
 			disposeBitmapIfSupported(dropNew)
 			if dropNew == nil && host != nil {
 				host.Update(func() {})
@@ -657,6 +723,11 @@ func NewAppUI(state *app.State) *AppUI {
 			a.CompareHoldActive,
 			a.isCropAppliedOnStage(),
 		)
+		if a.lastGPUGen == 0 {
+			if gen := gpuGenerationOf(p); gen != 0 {
+				a.lastGPUGen = gen
+			}
+		}
 	}
 	a.Annotations.OnSnapshot = a.recordEditSnapshot
 
@@ -1173,6 +1244,12 @@ func (a *AppUI) View(c *myui.Context) {
 	a.tickSlideshow(c)
 
 	st.Cache.DrainEvicted()
+	a.drainDeferredDisposals()
+	gen := gpuGenerationOf(c)
+	if gen == 0 && st.Host != nil {
+		gen = gpuGenerationOf(st.Host)
+	}
+	a.handleGPUGeneration(gen)
 	if st.Mode == app.ModeQuickEdit && a.Recipe.SplitCompare && st.CropActive {
 		st.CropActive = false
 	}
@@ -1281,6 +1358,13 @@ func (a *AppUI) View(c *myui.Context) {
 	root.Draw(func(p *myui.Painter, r myui.Rect) {
 		if st.Viewport.SyncDeviceScale(max(p.Scale(), 1.0)) {
 			p.After(0)
+		}
+		if gen := gpuGenerationOf(p); gen != 0 {
+			if a.lastGPUGen == 0 {
+				a.lastGPUGen = gen
+			} else if gen != a.lastGPUGen && st.Host != nil {
+				st.Host.Update(func() {})
+			}
 		}
 		if a.wantDisableFloatCanvas {
 			a.wantDisableFloatCanvas = false

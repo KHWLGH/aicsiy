@@ -15,6 +15,7 @@ import (
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
 	"aicsiy/internal/i18n"
+	"aicsiy/internal/radiance"
 
 	myui "github.com/egoist/mygo/ui"
 )
@@ -563,5 +564,176 @@ func (h *asyncHistHost) Update(fn func()) {
 	}
 	if h.onUpdate != nil {
 		h.onUpdate()
+	}
+}
+
+type gpuGenTestHost struct {
+	fakeHost
+	gen atomic.Uint64
+}
+
+func (h *gpuGenTestHost) GPUGeneration() uint64 {
+	return h.gen.Load()
+}
+
+func TestGPUGenerationResetReloadsCacheAndResetsHDRState(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "reset.png")
+	writeTestPNG(t, imgPath, 320, 240, color.RGBA{110, 140, 190, 255})
+
+	host := &gpuGenTestHost{}
+	host.gen.Store(1)
+	st := app.NewState(host)
+	st.Lang = i18n.LangEN
+	uiApp := NewAppUI(st)
+	t.Cleanup(func() {
+		radiance.SetFloatSwapChainActive(false)
+		st.Cache.Clear()
+		st.Cache.DrainEvicted()
+		uiApp.thumbStore.Clear()
+	})
+
+	if err := st.OpenPath(imgPath); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+	_, initialAsset, _ := st.CurrentAsset()
+	if initialAsset == nil {
+		t.Fatal("expected initial decoded asset")
+	}
+
+	// Enter Quick Edit with active edits, simulated FP16 swapchain, and cached SVG/grader refs.
+	st.EnterQuickEdit(false)
+	uiApp.Recipe.Exposure = 0.75
+	uiApp.floatCanvasActive = true
+	radiance.SetFloatSwapChainActive(true)
+	dummyNRGBA := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	dummyBmp := myui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 8, 8)))
+	uiApp.grader.SDRFallbackBmp = dummyBmp
+	uiApp.grader.SoftwarePreviewSrc = dummyNRGBA
+	uiApp.grader.GainMap = &decoder.GainMapSpec{}
+	uiApp.asyncPrepMu.Lock()
+	uiApp.svgRasterAsset = initialAsset
+	uiApp.svgRasterSide = 512
+	uiApp.svgRasterBmp = dummyBmp
+	uiApp.asyncPrepMu.Unlock()
+
+	tt := myui.NewTester(uiApp.View, 1024, 700)
+	// First frame with gen=1 records lastGPUGen=1 without spuriously reloading the cache.
+	tt.Frame()
+	if uiApp.lastGPUGen != 1 {
+		t.Fatalf("expected lastGPUGen=1 after initial frame, got %d", uiApp.lastGPUGen)
+	}
+	_, afterFirstFrame, _ := st.CurrentAsset()
+	if afterFirstFrame != initialAsset {
+		t.Fatalf("initial GPUGeneration observation must not reload RingCache")
+	}
+	if !uiApp.floatCanvasActive {
+		t.Fatalf("initial GPUGeneration observation must not clear floatCanvasActive")
+	}
+
+	// Simulate D3D11 device reset / TDR / sleep-wake / RDP fallback advancing GPUGeneration 1 -> 2.
+	uiApp.wantDisableFloatCanvas = true
+	host.gen.Store(2)
+	tt.Frame()
+
+	if uiApp.lastGPUGen != 2 {
+		t.Fatalf("expected lastGPUGen=2 after GPU reset, got %d", uiApp.lastGPUGen)
+	}
+	if uiApp.floatCanvasActive || uiApp.wantDisableFloatCanvas {
+		t.Fatalf("GPU reset must clear floatCanvasActive=%v and wantDisableFloatCanvas=%v", uiApp.floatCanvasActive, uiApp.wantDisableFloatCanvas)
+	}
+	if uiApp.grader.SDRFallbackBmp != nil || uiApp.grader.SoftwarePreviewSrc != nil || uiApp.grader.GainMap != nil {
+		t.Fatalf("GPU reset must clear stale grader asset refs")
+	}
+	uiApp.asyncPrepMu.Lock()
+	svgBmp := uiApp.svgRasterBmp
+	uiApp.asyncPrepMu.Unlock()
+	if svgBmp != nil {
+		t.Fatalf("GPU reset must clear cached svgRasterBmp")
+	}
+	if uiApp.Recipe.Exposure != 0.75 || st.Mode != app.ModeQuickEdit {
+		t.Fatalf("GPU reset recovery must preserve live Quick Edit mode/recipe: mode=%v exposure=%.2f", st.Mode, uiApp.Recipe.Exposure)
+	}
+
+	// Reloaded RingCache must decode a fresh asset instance from disk.
+	waitReady(t, st)
+	_, reloadedAsset, _ := st.CurrentAsset()
+	if reloadedAsset == nil || reloadedAsset == initialAsset {
+		t.Fatalf("expected fresh decoded asset after GPU reset, initial=%p reloaded=%p", initialAsset, reloadedAsset)
+	}
+}
+
+func TestAsyncSVGRasterDefersDisposeToUIThread(t *testing.T) {
+	svgBytes := []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#38bdf8"/></svg>`)
+	svgDoc, err := myui.ParseSVG(svgBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	doneCh := make(chan struct{}, 4)
+	host := &asyncHistHost{onUpdate: func() {
+		select {
+		case doneCh <- struct{}{}:
+		default:
+		}
+	}}
+	st := app.NewState(host)
+	st.Lang = i18n.LangEN
+	uiApp := NewAppUI(st)
+	t.Cleanup(func() {
+		uiApp.clearStageAsyncCaches()
+		st.Cache.Clear()
+		uiApp.thumbStore.Clear()
+	})
+
+	baseBmp := myui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 64, 64)))
+	oldBmp := myui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 128, 128)))
+	ast := &decoder.Asset{
+		Path:   "test.svg",
+		Format: decoder.FormatSVG,
+		Width:  64,
+		Height: 64,
+		SVG:    svgDoc,
+		Bitmap: baseBmp,
+	}
+	uiApp.asyncPrepMu.Lock()
+	uiApp.svgRasterAsset = ast
+	uiApp.svgRasterSide = 128
+	uiApp.svgRasterBmp = oldBmp
+	uiApp.asyncPrepMu.Unlock()
+
+	// Request a higher zoom level (shrink=0.25 -> target=256 > 128); returns oldBmp immediately
+	// while rasterizing 256px off-thread.
+	got := uiApp.asyncSVGRasterBitmap(ast, 0.25)
+	if got != oldBmp {
+		t.Fatalf("expected immediate fallback to existing svgRasterBmp while higher zoom rasterizes")
+	}
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for async SVG rasterization")
+	}
+
+	// Replaced oldBmp must be queued in deferredDispose (not disposed on the worker goroutine).
+	uiApp.asyncPrepMu.Lock()
+	queued := append([]*myui.Bitmap(nil), uiApp.deferredDispose...)
+	newBmp := uiApp.svgRasterBmp
+	uiApp.asyncPrepMu.Unlock()
+	if newBmp == nil || newBmp == oldBmp {
+		t.Fatalf("expected new svgRasterBmp to be installed after async rasterization")
+	}
+	if len(queued) != 1 || queued[0] != oldBmp {
+		t.Fatalf("expected oldBmp to be queued in deferredDispose for UI-thread drain, got %d items", len(queued))
+	}
+
+	// Next UI frame drains deferredDispose cleanly on the UI thread.
+	tt := myui.NewTester(uiApp.View, 800, 600)
+	tt.Frame()
+	uiApp.asyncPrepMu.Lock()
+	rem := len(uiApp.deferredDispose)
+	uiApp.asyncPrepMu.Unlock()
+	if rem != 0 {
+		t.Fatalf("expected View(c) to drain deferredDispose, %d items remain", rem)
 	}
 }

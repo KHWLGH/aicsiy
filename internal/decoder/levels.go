@@ -593,8 +593,13 @@ func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect, onReady ..
 	}
 	var draws []tileDraw
 	var missing [][3]int
+	var evictedToDispose []*ui.Bitmap
 
 	a.svgTileMu.Lock()
+	if len(a.svgTileEvicted) > 0 {
+		evictedToDispose = a.svgTileEvicted
+		a.svgTileEvicted = nil
+	}
 	if a.svgTiles == nil {
 		a.svgTiles = make(map[[3]int]*ui.Bitmap)
 	}
@@ -614,6 +619,9 @@ func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect, onReady ..
 		}
 	}
 	a.svgTileMu.Unlock()
+	for _, ev := range evictedToDispose {
+		disposeBitmap(ev)
+	}
 
 	if len(missing) > 0 {
 		innerSVG := stripSVGXMLProlog(a.svgData)
@@ -636,12 +644,15 @@ func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect, onReady ..
 					if err == nil && tile != nil {
 						img = tile.WithDark(true).Image(side, side, color.White)
 					}
-					var evicted *ui.Bitmap
 					a.svgTileMu.Lock()
 					delete(a.svgTilePending, key)
 					if !a.svgTileClosed.Load() && img != nil && a.svgTiles != nil {
 						if len(a.tileOrder) >= 64 {
-							evicted = a.svgTiles[a.tileOrder[0]]
+							if ev := a.svgTiles[a.tileOrder[0]]; ev != nil {
+								// Defer disposal to the UI thread so an in-flight scene frame
+								// referencing this tile never renders a blank flash.
+								a.svgTileEvicted = append(a.svgTileEvicted, ev)
+							}
 							delete(a.svgTiles, a.tileOrder[0])
 							a.tileOrder = a.tileOrder[1:]
 						}
@@ -652,7 +663,6 @@ func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect, onReady ..
 						anyReady = true
 					}
 					a.svgTileMu.Unlock()
-					disposeBitmap(evicted)
 				}
 				if anyReady && !a.svgTileClosed.Load() {
 					notify()
