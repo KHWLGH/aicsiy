@@ -4,13 +4,13 @@
 
 [Tech Stack](#tech-stack) · [Pipeline](#rendering--decoding-pipeline) · [Repository Structure](#repository-structure) · [Precompiled Shaders](#five-precompiled-shaders--binary-slimming) · [Performance Design](#performance--zero-cgo-windows-architecture) · [Building & Testing](#building-testing--automation) · [Versioning](#versioning--changelog-workflow)
 
-**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is about **17.11 MiB**.
+**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is about **17.21 MiB**.
 
 ## Tech Stack
 
 | Layer | Technologies | Role in `aicsiy` |
 | :--- | :--- | :--- |
-| **Core Language** | `Go 1.27+` (`CGO_ENABLED=0`) | Single executable with `GOGC=100` and `GOMEMLIMIT=768 MiB`. |
+| **Core Language** | `Go 1.27+` (`CGO_ENABLED=0`) | Single executable with `GOGC=75` and `GOMEMLIMIT=384 MiB`. |
 | **UI & Windowing** | [`egoist/mygo`](https://github.com/egoist/mygo), `go-text/typesetting` | Immediate-mode native GPU UI, multi-instance windows, CJK/EN HiDPI text shaping & OS dialogs. |
 | **GPU & Shaders** | 5 precompiled `Kage` shaders, `D3D11` / `Metal` / `OpenGL` | `present`, `hdr_present`, `grade`, `fluentAcrylic`, and `alphaGrid`. |
 | **OS Integration** | `ebitengine/purego`, Win32 `DWM` / `WIC` COM | DWM Dark/Light rounded frames, single-pass oriented WIC SIMD streaming, full-sensor RAW, OLE drag-out, `StrCmpLogicalW`, Print & JumpList. |
@@ -22,7 +22,7 @@
 ```mermaid
 flowchart LR
     Input["37 Image Formats / RAW / HDR"] --> Decode["WIC Oriented Strip Streaming / Pure-Go Codecs"]
-    Decode --> Cache["RingCache 384 MiB + ThumbStore 320"]
+    Decode --> Cache["RingCache 192 MiB (FitProxy) + ThumbStore 112/320"]
     Cache --> Color["radiance ICC / PQ / HLG / Gain-Map"]
     Color --> Shaders["5 Precompiled Kage Shaders (present / hdr_present / grade / Fluent Acrylic / Alpha)"]
     Shaders --> GPU["Direct3D 11 Swap Chain (FP16 HDR or SDR)"]
@@ -45,7 +45,7 @@ aicsiy/
 ├── internal/
 │   ├── app/                   # State machine, async folder playlist (StrCmpLogicalW), settings & 52 shortcuts
 │   ├── archive/               # Read-only archive engine (built-in ZIP/TAR + 7z/NanaZip CLI + AES-256-GCM spill cache)
-│   ├── cache/                 # 384 MiB RingCache, [+1..+2, -1] prefetch + in-flight reservation, single-copy 320-slot ThumbStore, Oklab & histograms
+│   ├── cache/                 # 192 MiB RingCache (FitProxy neighbors + single-active L0), dynamic 112/320/48 ThumbStore, Oklab & histograms
 │   ├── decoder/               # 37-extension router, single-pass oriented WIC COM pool, progressive RAW, SVG & animated codecs
 │   ├── editor/                # present/hdr_present/grade Kage shaders, 11-tool annotations, WYSIWYG export & VP8L
 │   ├── i18n/                  # Runtime Simplified Chinese / English string catalog
@@ -55,7 +55,7 @@ aicsiy/
 │   ├── ui/                    # Studio Darkroom Fluent 2 Acrylic chrome, stage, Quick Edit, Tick Wheel, Annotate & Settings
 │   └── wincom/                # Minimal CGO-free COM vtable helpers via purego / syscall
 ├── packaging/                 # Inno Setup installer (.iss) & multi-file Winget manifests
-├── patches/                   # Lean mygo-hdr.patch (FP16 scRGB + 20s revert, GPU16 textures, Dispose/DropOnUpload/GPUGeneration, native-Hz pacing, non-blocking resize, portable DXBC cache & headless GPU flag)
+├── patches/                   # Lean mygo-hdr.patch (FP16 scRGB + 20s revert, GPU16 textures, Dispose/DropOnUpload/GPUGeneration, IDXGIDevice3::Trim() & transient RT release, embedded DXBC, WM_QUERYENDSESSION/WM_ENDSESSION graceful shutdown, native-Hz pacing & headless GPU flag)
 ├── resources/                 # icon.png, icon.ico & embedded icon assets
 ├── scripts/                   # patch_mygo.go, gen_shaders.go, gen_screenshots.go, genicon.go, build.ps1, package.ps1, write-notices.ps1, release-notes.ps1, test-installer.ps1
 └── testdata/samples/          # 28 CC0 / Public Domain / BSD-3-Clause high-resolution test samples
@@ -63,7 +63,7 @@ aicsiy/
 
 ## Five Precompiled Shaders & Binary Slimming
 
-Under `-tags aicsiy_precompiled_shaders`, [`scripts/gen_shaders.go`](../scripts/gen_shaders.go) embeds **DEFLATE-compressed HLSL + uniform offset tables** for all 5 shaders:
+Under `-tags aicsiy_precompiled_shaders`, [`scripts/gen_shaders.go`](../scripts/gen_shaders.go) embeds **DEFLATE-compressed precompiled D3D11 DXBC bytecode (42.9 KiB total), HLSL, and uniform offset tables** for all 5 shaders (while `patches/mygo-hdr.patch` embeds the HDR scRGB resolve DXBC):
 
 | Shader | Package | Role |
 | :--- | :--- | :--- |
@@ -73,18 +73,18 @@ Under `-tags aicsiy_precompiled_shaders`, [`scripts/gen_shaders.go`](../scripts/
 | **`fluentAcrylic`** | `internal/ui` | True Windows 11 Fluent 2 Acrylic pass (Gaussian blur, saturation boost, Exclusion lift, W3C Luminosity blend, 1:1 micro-grain & directional specular rim) |
 | **`alphaGrid`** | `internal/ui` | Resolution-independent Light / Dark checkerboard shader behind alpha images |
 
-Windows builds embed DEFLATE-compressed D3D11 bytecode and precompiled HLSL. Each target uses standard Go inlining. The release script checks the 31,457,280-byte limit before replacing the binary. [Benchmark and pixel comparison results](PERFORMANCE.md)
+Windows release builds load all D3D11 shaders directly from embedded DEFLATE-compressed DXBC with **`0` runtime `d3dcompiler_47.dll` loads** (cold first-run readiness drops from `1,664.5 ms` to **`1.0 ms`**) and cache DXBC validation once at construction for zero-allocation per-frame checks. Each target uses standard Go inlining; the release script checks the 31,457,280-byte limit before replacing the binary. [Benchmark and pixel comparison results](PERFORMANCE.md)
 
 ## Performance & Zero-CGO Windows Architecture
 
 | Subsystem | Design & Budget | Target |
 | :--- | :--- | :--- |
-| **Go GC Tuning** | `GOGC=100`, `GOMEMLIMIT=768 MiB` | Cuts peak Go heap by **52–68%** across rapid 24MP photo bursts while keeping GC responsive |
-| **`RingCache` & GPU Memory** | `384 MiB` (`DefaultMaxCacheBytes`), `[+1..+2, -1]` prefetch with in-flight byte reservation, hide/minimize/Gallery `TrimTo`, single-copy `320`-slot `ThumbStore`, prebuilt `≤256px` mipmaps | Immediate D3D11 `Dispose()` + `DropOnUpload()` (**0** leaked textures on close, `GPUGeneration()` device-reset recovery) · **0 ms** UI-thread `DisplayBitmap` zoom-out |
+| **Go GC Tuning** | `GOGC=75`, `GOMEMLIMIT=384 MiB` + idle `FreeOSMemory()` | Cuts 8×24MP peak Go heap by **-66%** and minimized RAM by **-68–73%** with zero decode slowdown |
+| **`RingCache` & GPU Memory** | `192 MiB` (`DefaultMaxCacheBytes`), `FitProxy` `[+1..+2, -1]` neighbors + single-active full-res `L0` (`DemoteToFitProxy`), dynamic `112/320/48` `ThumbStore`, embedded DXBC (`0` `d3dcompiler_47.dll`), prebuilt `≤256px` mipmaps | Immediate D3D11 `Dispose()` + `DropOnUpload()` + `IDXGIDevice3::Trim()` & transient RT release (**0** leaked textures on close, `GPUGeneration()` device-reset recovery) · **0 ms** Fit stepping & UI zoom-out |
 | **`OpenPathsFast`** | Instant single-file prime + async folder hydration | **~0.05 ms** open in 10k-file directories |
 | **WIC COM Pool** | Locked-thread COM workers + single-pass `≤6 MiB` oriented strip streaming (fused EXIF `2..8` with 32×32 L1-tiled transpose) | **~96–98 ms** 24MP portrait JPEG (**-39% B/op**) · **~1 ms** thumbs |
 | **UI, Histogram & Archive I/O** | Zero mouse-move `View()` rebuilds, virtualized Gallery (visible rows + 1-row overscan), dynamic bilinear gesture pass + 70ms HQ settle, async batched `FillPath` histogram, 256 KiB header-only ZIP EXIF & pooled `imgmeta` reader | **-99.2%** mouse-move CPU · **-70%** Gallery Frame-1 loads · **-97.8%** histogram ops · **34.5×** archive EXIF |
-| **Win32 & IPC** | DWM Dark/Light frames, hashed named pipes (`>64 KiB`), manual WinHTTP | Zero CGO; true `portable.txt` isolation & SHA-256 verified updates |
+| **Win32, IPC & Updater** | DWM Dark/Light frames, hashed named pipes (`>64 KiB`), manual WinHTTP, `WM_QUERYENDSESSION`/`WM_ENDSESSION` + Inno Setup `CloseApplications=force` | Zero CGO; `portable.txt` isolation, SHA-256 verified updates, `~138 ms` Restart Manager graceful exit & automatic `updates/` cleanup (with SemVer checks & lock backoff) |
 
 ## Building, Testing & Automation
 

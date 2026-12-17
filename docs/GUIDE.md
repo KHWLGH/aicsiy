@@ -10,8 +10,8 @@
 
 | Launch Option | How to Use |
 | :--- | :--- |
-| **Portable Mode** | Extract `aicsiy-v*-windows-amd64-portable.zip` and keep `portable.txt` next to `aicsiy.exe`. Stores `settings.json`, `ShaderCache/` DXBC shader cache, and `logs/` locally with zero `%APPDATA%` / `%LOCALAPPDATA%` writes. |
-| **Installer** | Run `aicsiy-v*-windows-amd64-setup.exe` for one or all users. You can add aicsiy to **Open With** and **Default Apps**. To make it your default viewer, select it in Windows **Default Apps**. |
+| **Portable Mode** | Extract `aicsiy-v*-windows-amd64-portable.zip` and keep `portable.txt` next to `aicsiy.exe`. Stores `settings.json`, temporary `updates/` downloads (auto-cleaned after updates), and `logs/` locally (all 5 DXBC shaders are embedded in release builds with no disk shader cache required) with zero `%APPDATA%` / `%LOCALAPPDATA%` writes. |
+| **Installer** | Run `aicsiy-v*-windows-amd64-setup.exe` for one or all users; upgrades automatically close running `aicsiy.exe` instances gracefully via Windows Restart Manager. You can add aicsiy to **Open With** and **Default Apps**. To make it your default viewer, select it in Windows **Default Apps**. |
 | **Command Line** | `aicsiy.exe "D:\Photos\IMG_001.CR3"` loads the selected photo while scanning its folder in the background. You can also pass a folder or multiple photo paths. |
 
 ## Workspace and Editing
@@ -130,7 +130,7 @@ Morphs in place (`E`) into a unified **Adjust**, **Crop (`C`)**, and **Annotate 
 | **Viewing** | `Open Mode`, `Auto-Hide Toolbar When Idle`, `Bottom Filmstrip`, `Zoom Minimap`, `Initial Zoom`, `Don't Upscale Small Images`, `Lock Zoom Across Images`, `Pixelated Crisp Zoom`, `ICC Color Management`, `Scroll Wheel`, `Loop Folder Navigation`, `Slideshow Interval` (`2s–30s`) |
 | **Export** | `Default Format` (`Auto`, `PNG`, `JPEG`, `WebP`, `AVIF`, `JXL`, `HEIC`), `Lossy Quality` (`60%–100%`; WebP uses lossless VP8L), `Keep EXIF Metadata` |
 | **Shortcuts** | Live filter, keycap recorder, overlapping-scope conflict resolution, per-row Reset/Unbind across all 52 shortcuts |
-| **About** | Brand hero card & `Star on GitHub`, **Software Updates** (manual check, opt-in 24h auto-check off by default, pre-release channel, release notes preview, streaming download with SHA-256 verification, portable consented replace / installer launch & skip version), complete 37+11 format badge registry, and diagnostics (`Copy Info`, reveal config, open crash `logs/`) |
+| **About** | Brand hero card & `Star on GitHub`, **Software Updates** (manual check, opt-in 24h auto-check off by default, pre-release channel, release notes preview, streaming download with SHA-256 verification, portable consented replace / installer launch with unsaved-edit check and graceful app exit, automatic cleanup of consumed/outdated packages in `updates/`, and skip version), complete 37+11 format badge registry, and diagnostics (`Copy Info`, reveal config, open crash `logs/`) |
 
 ## Archive Browsing
 

@@ -2,7 +2,48 @@
 
 # Desktop Performance & Visual Verification
 
-[v1.1.2 vs v1.1.1 Overhaul](#v112-vs-v111-memory--smoothness-benchmarks) · [Opening, Browsing & Export](#opening-browsing--export) · [Seven Workspaces](#seven-workspaces) · [Visual Equivalence & Binary Size](#visual-equivalence-binary-size--platform-coverage) · [Reproducing](#reproducing)
+[v1.1.3 vs v1.1.2 Memory Overhaul](#v113-vs-v112-zero-loss-memory-optimization-benchmarks) · [v1.1.2 vs v1.1.1 Overhaul](#v112-vs-v111-memory--smoothness-benchmarks) · [Opening, Browsing & Export](#opening-browsing--export) · [Seven Workspaces](#seven-workspaces) · [Visual Equivalence & Binary Size](#visual-equivalence-binary-size--platform-coverage) · [Reproducing](#reproducing)
+
+## v1.1.3 vs v1.1.2 Zero-Loss Memory Optimization Benchmarks
+
+Head-to-head comparison of **v1.1.2 (`310955a`)** vs **v1.1.3** on the same Intel Core Ultra 9 285H (16 logical CPUs, 31.4 GiB RAM, Intel Arc 140T Laptop GPU, Windows 11 `10.0.26300`, Go `1.27.4`, `CGO_ENABLED=0`). `v1.1.3` embeds precompiled DEFLATE-compressed DXBC for all 5 app shaders + HDR resolve (`0` `d3dcompiler_47.dll` loads), adds Direct3D 11 `IDXGIDevice3::Trim()` + transient target release on idle/minimize, introduces two-stage `FitProxy` neighbor prefetch + single-active full-res `L0` (`DemoteToFitProxy`), keeps background RAW neighbors on their embedded JPEG preview, dynamically scales `ThumbStore` (`112 / 320 / 48`), and tightens defaults to `GOGC=75` / `GOMEMLIMIT=384 MiB` / `RingCache=192 MiB`.
+
+### Live Windows Process Memory (`aicsiy.exe`, Isolated Portable Runs)
+
+| Scenario (Fresh OS Process) | v1.1.2 (`310955a`) | v1.1.3 | Δ |
+|---|---:|---:|---:|
+| **Empty Window (5s idle)** `WorkingSet64` / `Private` | 148.0 / 128.9 MiB (`d3dcompiler=1`) | **144.9 / 127.0 MiB (`d3dcompiler=0`)** | **-2.1% / -1.5% · 0 `d3dcompiler_47.dll`** |
+| **Single 5K JPEG (6s idle)** `WorkingSet64` / `Private` | 268.5 / 294.3 MiB | **220.5 / 246.2 MiB** | **-17.9% / -16.3%** (-48 MiB) |
+| **28-Image Sample Folder (6s idle)** `WorkingSet64` / `Private` | 481.8 / 512.2 MiB | **316.8 / 348.7 MiB** | **-34.2% / -31.9%** (-165 MiB) |
+| **28-Image Folder Minimized (3s)** `WorkingSet64` / `Private` | 463.6 / 493.9 MiB | **153.8 / 185.3 MiB** | **-66.8% / -62.5%** (-310 MiB) |
+| **8× 24MP JPEG Folder Open (6s)** `WorkingSet64` / `Private` | 583.7 / 614.6 MiB | **296.8 / 329.6 MiB** | **-49.2% / -46.4%** (-287 MiB) |
+| **8× 24MP JPEG Folder Minimized (3s)** `WorkingSet64` / `Private` | 560.3 / 591.1 MiB | **152.5 / 184.6 MiB** | **-72.8% / -68.8%** (-408 MiB) |
+| **8× 24MP Live Keyboard Stepping (`0→7`)** Peak `WorkingSet64` / `Private` | 625.2 / 616.3 MiB | **386.3 / 378.6 MiB** | **-38.2% / -38.6%** |
+| **8× 24MP Live Keyboard Stepping (`0→7`)** Idle `WorkingSet64` / `Private` | 601.9 / 592.9 MiB | **337.5 / 328.9 MiB** | **-43.9% / -44.5%** |
+| **8× 24MP Live Keyboard Stepping (`0→7`)** Minimized `WorkingSet64` / `Private` | 602.1 / 593.1 MiB | **192.9 / 183.9 MiB** | **-68.0% / -69.0%** |
+
+### 8× 24MP SDR JPEG Stepping (CPU `RingCache` & Real D3D11 Fit Rendering)
+
+| Scenario & Metric | v1.1.2 (`310955a`) | v1.1.3 | Δ |
+|---|---:|---:|---:|
+| **CPU `RingCache`** Live Cache (Slots) | 368.24 MiB (3 slots) | **183.70 MiB (4 slots)** | **-50.1% (+1 cached slot)** |
+| **CPU `RingCache`** Peak `HeapAlloc` / `HeapSys` | 673.77 / 785.50 MiB | **226.23 / 393.81 MiB** | **-66.4% / -49.9%** |
+| **CPU `RingCache`** Peak `WorkingSet64` / `Private` | 821.29 / 813.20 MiB | **436.80 / 428.46 MiB** | **-46.8% / -47.3%** |
+| **CPU `RingCache`** Steady Post-GC `WorkingSet64` / `HeapAlloc` | 437.89 / 371.49 MiB | **251.96 / 186.99 MiB** | **-42.5% / -49.7%** |
+| **Real D3D11 (`1920×1080` Fit)** Peak `HeapAlloc` / `WorkingSet64` / `Private` | 698.30 / 937.27 / 925.37 MiB | **265.18 / 526.46 / 525.38 MiB** | **-62.0% / -43.8% / -43.2%** |
+| **Real D3D11 (`1920×1080` Fit)** Idle `HeapAlloc` / `WorkingSet64` / `Private` | 369.56 / 551.07 / 538.54 MiB | **181.54 / 336.25 / 335.04 MiB** | **-50.9% / -39.0% / -37.8%** |
+| **Real D3D11 (`1920×1080` Fit)** Close+Trim `WorkingSet64` / `Private` | 193.84 / 180.48 MiB | **166.89 / 165.19 MiB** | **-13.9% / -8.5%** |
+
+### Zero Speed Loss & Zero Quality Loss Verification
+
+| Metric | v1.1.2 (`310955a`) | v1.1.3 | Δ |
+|---|---:|---:|---:|
+| **Cold First-Run DXBC Shader Readiness (Empty Cache Dir)** | 1,664.52 ms (4 disk files) | **1.00 ms (0 disk writes, embedded DXBC)** | **1,664× faster** |
+| **24MP Neighbor Prefetch (`Decode` vs `DecodeFitProxy` Fant)** | 47.26 ms / 140.20 MiB alloc / 122.75 MiB live | **30.41 ms / 15.72 MiB alloc / 13.16 MiB live** | **-35.7% time / -88.8% B/op / -89.3% RAM** |
+| **`BenchmarkFirstDrawable`** (`.dng` / `.cr3` / `.exr` / `.jpg`) | 3.38 / 8.06 / 5.19 / 54.88 ms | **3.42 / 8.11 / 5.28 / 55.91 ms** | Parity (0 regression) |
+| **`BenchmarkRenderEdited5K`** (`ungraded` / `graded`) | 2.09 / 58.58 ms | **2.11 / 57.11 ms** | Parity (0 regression) |
+| **`BenchmarkWorkspaceFrame`** (`viewer` / `inspector` / `crop` / `gallery`) | 39.5 / 140.9 / 158.8 / 35.6 µs (239 / 366 / 466 / 59 allocs) | **40.1 / 138.8 / 153.8 / 34.8 µs (239 / 366 / 466 / 59 allocs)** | Parity (0 extra allocs) |
+| **D3D11 Photo Canvas & Workspace Visual Parity** (19 × `2560×1600`) | Baseline | **0/255 photo canvas RGB error** (0 diff pixels across all 14 main/edit/settings/gallery shots) | **Zero quality loss** |
 
 ## v1.1.2 vs v1.1.1 Memory & Smoothness Benchmarks
 
@@ -99,13 +140,14 @@ On an Intel Arc 140T using Direct3D 11 and each revision's release flags, Pure C
 
 | Executable | amd64 bytes | arm64 bytes |
 |---|---:|---:|
+| Windows (`v1.1.3`) | 18,048,512 *(17.21 MiB)* | — |
 | Windows (`v1.1.2`, `a8a25a3`) | 17,946,112 *(17.11 MiB)* | — |
 | Windows (`v1.1.1`, `be13b24`) | 17,785,856 *(16.96 MiB)* | — |
 | Windows (`v1.1.0` cross-platform reference) | 17,199,616 | 15,087,616 |
 | macOS (`v1.1.0` cross-platform reference) | 22,436,928 | 20,167,826 |
 | Linux (`v1.1.0` cross-platform reference) | 21,627,107 | 19,267,811 |
 
-Windows x64 grew by only **+160,256 bytes (+0.90%)** from `v1.1.1` (`16.96 MiB`) to `v1.1.2` (`17.11 MiB`). Build scripts enforce a **31,457,280-byte (30 MiB)** cap per executable, and packaging checks archives and installers as well.
+Windows x64 grew by only **+102,400 bytes (+0.57%)** from `v1.1.2` (`17.11 MiB`) to `v1.1.3` (`17.21 MiB`, including all 5 compressed DXBC shaders). Build scripts enforce a **31,457,280-byte (30 MiB)** cap per executable, and packaging checks archives and installers as well.
 
 All six build targets were verified on Windows, and macOS arm64 / Linux amd64 test binaries cross-compile cleanly. Repository CI runs native macOS and Linux test suites plus a real Linux window-open smoke test; pixel diffs run on Windows. macOS and Linux support core viewing, editing, and export; D3D11 FP16 HDR output, WIC full-sensor RAW development, and Windows Shell integrations (print, wallpaper, file associations) are Windows-specific.
 
