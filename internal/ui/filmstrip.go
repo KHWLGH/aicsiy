@@ -131,8 +131,11 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 				_, cachedAsset, _ := st.Cache.Get(p)
 				if canSeedFilmstripThumb(cachedAsset) {
 					if a.thumbStore != nil {
-						a.thumbStore.Seed(p, cachedAsset.Thumb)
 						bmp = a.thumbStore.PeekBitmap(p)
+						if bmp == nil {
+							a.thumbStore.Seed(p, cachedAsset.Thumb)
+							bmp = a.thumbStore.PeekBitmap(p)
+						}
 					} else {
 						bmp = cachedAsset.EnsureThumbBitmap()
 					}

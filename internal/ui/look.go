@@ -4,6 +4,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 
 	"aicsiy/internal/app"
 
@@ -54,9 +55,15 @@ var AccentSwatches = []struct {
 	{"#94A3B8", "曜银", "Silver"},
 }
 
-// ActiveLook resolves the current desktop look, honoring AICSIY_LOOK=macos|windows|linux
-// for cross-platform visual testing and headless screenshot verification.
-func ActiveLook() PlatformLook {
+var (
+	activeLookOnce   sync.Once
+	activeLookCached PlatformLook
+	// activeLookLive is false in production (caching AICSIY_LOOK once via sync.Once) and set to
+	// true only in test init() so t.Setenv("AICSIY_LOOK", ...) works dynamically across unit tests.
+	activeLookLive bool
+)
+
+func resolveActiveLook() PlatformLook {
 	if env := strings.TrimSpace(strings.ToLower(os.Getenv("AICSIY_LOOK"))); env != "" {
 		switch env {
 		case "mac", "macos", "darwin":
@@ -75,6 +82,18 @@ func ActiveLook() PlatformLook {
 	default:
 		return LookWindows
 	}
+}
+
+// ActiveLook resolves the current desktop look, honoring AICSIY_LOOK=macos|windows|linux
+// for cross-platform visual testing and headless screenshot verification.
+func ActiveLook() PlatformLook {
+	if activeLookLive {
+		return resolveActiveLook()
+	}
+	activeLookOnce.Do(func() {
+		activeLookCached = resolveActiveLook()
+	})
+	return activeLookCached
 }
 
 // CurrentLookProfile returns the active platform chrome & typography profile.
@@ -137,24 +156,57 @@ func ensureAccentContrast(base myui.Color, dark bool) myui.Color {
 	return base
 }
 
+type themeSyncKey struct {
+	dark        bool
+	accentMode  app.AccentMode
+	accentColor string
+	sysAccent   myui.Color
+	look        PlatformLook
+}
+
+var (
+	globalThemeSyncValid bool
+	globalThemeSyncKey   themeSyncKey
+)
+
 // syncActiveAccent resolves the active theme polarity (Dark/Light) and accent color from Settings
-// (Follow System vs Custom), synchronizing all semantic UI tokens + MyGo ui.Theme every frame.
+// (Follow System vs Custom), memoizing package palette tokens + MyGo ui.Theme so steady frames
+// perform zero color-table writes, hex parses, or Theme allocations.
 func (a *AppUI) syncActiveAccent(c *myui.Context) {
 	dark := true
+	accentMode := app.AccentSystem
+	accentColor := ""
 	if a.State != nil {
 		dark = a.State.EffectiveDark()
+		accentMode = a.State.Settings.AccentMode
+		accentColor = a.State.Settings.AccentColor
 	}
+	var sysAccent myui.Color
+	if accentMode != app.AccentCustom && c != nil {
+		sysAccent = c.Preferences().Accent
+	}
+	look := ActiveLook()
+	key := themeSyncKey{
+		dark:        dark,
+		accentMode:  accentMode,
+		accentColor: accentColor,
+		sysAccent:   sysAccent,
+		look:        look,
+	}
+	if a.themeSyncValid && a.themeSyncKey == key && a.theme != nil &&
+		globalThemeSyncValid && globalThemeSyncKey == key {
+		return
+	}
+
 	applyThemePalette(dark)
 
 	base := myui.Hex(app.DefaultAccentHex)
-	if a.State != nil && a.State.Settings.AccentMode == app.AccentCustom {
-		if r, g, b, _, ok := app.NormalizeHexColor(a.State.Settings.AccentColor); ok {
+	if accentMode == app.AccentCustom {
+		if r, g, b, _, ok := app.NormalizeHexColor(accentColor); ok {
 			base = myui.RGB(r, g, b)
 		}
-	} else if c != nil {
-		if sys := c.Preferences().Accent; sys.A > 0 {
-			base = myui.RGB(sys.R, sys.G, sys.B)
-		}
+	} else if sysAccent.A > 0 {
+		base = myui.RGB(sysAccent.R, sysAccent.G, sysAccent.B)
 	}
 	base = ensureAccentContrast(base, dark)
 
@@ -201,6 +253,11 @@ func (a *AppUI) syncActiveAccent(c *myui.Context) {
 	ColorAccentPressed = btnPressed
 
 	syncMyGoTheme(a.theme, dark)
+	a.themeSyncKey = key
+	a.themeSyncValid = true
+	a.themeSyncCount++
+	globalThemeSyncKey = key
+	globalThemeSyncValid = true
 }
 
 // MaterialTelemetry tracks per-frame desktop surface usage so tests can assert

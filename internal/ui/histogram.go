@@ -42,22 +42,151 @@ func (a *AppUI) buildHistogramCardForLayout(c *myui.Context, asset *decoder.Asse
 	if asset.Thumb != nil && a.Recipe.HasColorEdits() {
 		rec := a.Recipe
 		hc := &a.histCache
+		// Harvest any completed off-thread histogram computation onto the UI thread.
+		a.histMu.Lock()
+		if a.histAsync.readyValid &&
+			a.histAsync.readyPath == curPath &&
+			a.histAsync.readyThumb == asset.Thumb {
+			hc.path = a.histAsync.readyPath
+			hc.thumb = a.histAsync.readyThumb
+			hc.recipe = a.histAsync.readyRec
+			hc.hist = a.histAsync.readyHist
+			hc.valid = true
+			a.histAsync.readyValid = false
+			a.histAsync.readyThumb = nil
+		}
+		a.histMu.Unlock()
+
 		if hc.valid &&
 			hc.path == curPath &&
 			hc.thumb == asset.Thumb &&
 			hc.recipe.ColorEqualApprox(rec) {
 			hist = hc.hist
 		} else {
-			recCopy := rec
-			hist = computeGradedHistogram(asset.Thumb, recCopy)
-			hc.path = curPath
-			hc.thumb = asset.Thumb
-			hc.recipe = recCopy
-			hc.hist = hist
-			hc.valid = true
+			dragging := a.activeSliderDrag != "" || a.adjustUI.curveDragKnot >= 0
+			canAsync := a.State.Host != nil && (a.shellExtras() != nil || a.asyncOffloadForce)
+			if dragging && canAsync {
+				if hc.valid && hc.path == curPath {
+					hist = hc.hist
+				}
+				a.scheduleGradedHistogramAsync(curPath, asset.Thumb, rec)
+			} else {
+				recCopy := rec
+				hist = computeGradedHistogram(asset.Thumb, recCopy)
+				hc.path = curPath
+				hc.thumb = asset.Thumb
+				hc.recipe = recCopy
+				hc.hist = hist
+				hc.valid = true
+			}
 		}
 	}
 	a.renderHistogramCard(c, hist, layout)
+}
+
+func (a *AppUI) scheduleGradedHistogramAsync(path string, thumb *image.NRGBA, rec editor.Recipe) {
+	if thumb == nil {
+		return
+	}
+	host := a.State.Host
+	a.histMu.Lock()
+	a.histAsync.pendingPath = path
+	a.histAsync.pendingThumb = thumb
+	a.histAsync.pendingRec = rec
+	a.histAsync.pendingValid = true
+	if a.histAsync.computing {
+		a.histMu.Unlock()
+		return
+	}
+	a.histAsync.computing = true
+	a.histMu.Unlock()
+
+	go func() {
+		for {
+			a.histMu.Lock()
+			if !a.histAsync.pendingValid || a.histAsync.pendingThumb == nil {
+				a.histAsync.computing = false
+				a.histMu.Unlock()
+				return
+			}
+			p := a.histAsync.pendingPath
+			th := a.histAsync.pendingThumb
+			rc := a.histAsync.pendingRec
+			a.histAsync.pendingValid = false
+			a.histAsync.pendingThumb = nil
+			a.histMu.Unlock()
+
+			computed := computeGradedHistogram(th, rc)
+
+			a.histMu.Lock()
+			a.histAsync.readyPath = p
+			a.histAsync.readyThumb = th
+			a.histAsync.readyRec = rc
+			a.histAsync.readyHist = computed
+			a.histAsync.readyValid = true
+			more := a.histAsync.pendingValid
+			if !more {
+				a.histAsync.computing = false
+			}
+			a.histMu.Unlock()
+
+			if host != nil {
+				host.Update(func() {})
+			}
+			if !more {
+				return
+			}
+		}
+	}()
+}
+
+// buildHistogramChannelPaths collapses a 128-bin channel into a single closed fill Path
+// (plus an optional top-ridge cap Path), cutting ALL-mode draw calls from up to 640 fills
+// down to 4 FillPath + 1 StrokePath calls.
+func buildHistogramChannelPaths(bins *[cache.HistBins]float32, x0, yBase, pw, ph float32, wantCap bool) (fillPath, capPath *myui.Path) {
+	if bins == nil || pw <= 0 || ph <= 0 {
+		return nil, nil
+	}
+	step := pw / float32(cache.HistBins)
+	inRun := false
+	var lastXR float32
+	for i := 0; i < cache.HistBins; i++ {
+		v := clamp01F32(bins[i])
+		if v <= 0.008 {
+			if inRun {
+				fillPath.LineTo(lastXR, yBase).Close()
+				inRun = false
+			}
+			continue
+		}
+		bh := max(v*ph, 1.0)
+		xL := x0 + float32(i)*step
+		xR := xL + step
+		by := yBase - bh
+		if !inRun {
+			if fillPath == nil {
+				fillPath = &myui.Path{}
+			}
+			fillPath.MoveTo(xL, yBase).LineTo(xL, by).LineTo(xR, by)
+			if wantCap {
+				if capPath == nil {
+					capPath = &myui.Path{}
+				}
+				capPath.MoveTo(xL, by).LineTo(xR, by)
+			}
+			inRun = true
+		} else {
+			fillPath.LineTo(xL, by).LineTo(xR, by)
+			if wantCap {
+				capPath.LineTo(xL, by).LineTo(xR, by)
+			}
+		}
+		lastXR = xR
+	}
+	if inRun && fillPath != nil {
+		fillPath.LineTo(lastXR, yBase).Close()
+	}
+	return fillPath, capPath
 }
 
 func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layout histogramLayout) {
@@ -153,22 +282,13 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layou
 				return
 			}
 
-			step := pw / float32(cache.HistBins)
-			barW := max(step-0.35, 1.0)
-
-			drawBars := func(bins *[cache.HistBins]float32, fillCol, capCol myui.Color, drawCap bool) {
-				for i := 0; i < cache.HistBins; i++ {
-					v := clamp01F32(bins[i])
-					if v <= 0.008 {
-						continue
-					}
-					bh := max(v*ph, 1.0)
-					bx := x0 + float32(i)*step
-					by := yBase - bh
-					p.Fill(myui.Rect{X: bx, Y: by, W: barW, H: bh}, fillCol, 0)
-					if drawCap && bh >= 1.5 {
-						p.Fill(myui.Rect{X: bx, Y: by, W: barW, H: 1.2}, capCol, 0)
-					}
+			drawChannel := func(bins *[cache.HistBins]float32, fillCol, capCol myui.Color, drawCap bool) {
+				fillPath, capPath := buildHistogramChannelPaths(bins, x0, yBase, pw, ph, drawCap)
+				if fillPath != nil {
+					p.FillPath(fillPath, fillCol)
+				}
+				if drawCap && capPath != nil {
+					p.StrokePath(capPath, 1.2, capCol)
 				}
 			}
 
@@ -180,18 +300,18 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layou
 			}
 			switch ch {
 			case 1:
-				drawBars(&hist.Luma, lumaFill, lumaCap, true)
+				drawChannel(&hist.Luma, lumaFill, lumaCap, true)
 			case 2:
-				drawBars(&hist.R, myui.RGBA(239, 68, 68, 0.65), myui.RGBA(220, 38, 38, 0.92), true)
+				drawChannel(&hist.R, myui.RGBA(239, 68, 68, 0.65), myui.RGBA(220, 38, 38, 0.92), true)
 			case 3:
-				drawBars(&hist.G, myui.RGBA(16, 185, 129, 0.62), myui.RGBA(5, 150, 105, 0.92), true)
+				drawChannel(&hist.G, myui.RGBA(16, 185, 129, 0.62), myui.RGBA(5, 150, 105, 0.92), true)
 			case 4:
-				drawBars(&hist.B, myui.RGBA(59, 130, 246, 0.65), myui.RGBA(37, 99, 235, 0.92), true)
+				drawChannel(&hist.B, myui.RGBA(59, 130, 246, 0.65), myui.RGBA(37, 99, 235, 0.92), true)
 			default:
-				drawBars(&hist.B, myui.RGBA(59, 130, 246, 0.42), myui.Transparent, false)
-				drawBars(&hist.G, myui.RGBA(16, 185, 129, 0.38), myui.Transparent, false)
-				drawBars(&hist.R, myui.RGBA(239, 68, 68, 0.40), myui.Transparent, false)
-				drawBars(&hist.Luma, lumaAllFill, lumaAllCap, true)
+				drawChannel(&hist.B, myui.RGBA(59, 130, 246, 0.42), myui.Transparent, false)
+				drawChannel(&hist.G, myui.RGBA(16, 185, 129, 0.38), myui.Transparent, false)
+				drawChannel(&hist.R, myui.RGBA(239, 68, 68, 0.40), myui.Transparent, false)
+				drawChannel(&hist.Luma, lumaAllFill, lumaAllCap, true)
 			}
 		})
 

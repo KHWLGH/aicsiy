@@ -61,6 +61,7 @@ func (a *AppUI) handleCanvasWheelZoom(ev myui.InputEvent, stageW, stageH, imgW, 
 	if ev.DY == 0 || imgW <= 0 || imgH <= 0 {
 		return
 	}
+	a.noteInteractiveGesture(ev.Time)
 	if ev.Mods&myui.Alt != 0 {
 		cur := st.Viewport.EffectiveScale(stageW, stageH, imgW, imgH, insets)
 		steps := float64(ev.DY)
@@ -192,6 +193,7 @@ func (a *AppUI) buildLogZoomTrack(
 				return true
 			}
 		case myui.InputScroll:
+			a.noteInteractiveGesture(ev.Time)
 			a.stepZoomPillByScroll(ev, stageW, stageH, imgW, imgH, insets)
 			return true
 		}
@@ -339,6 +341,7 @@ func (a *AppUI) buildZoomCluster(
 			}
 			return true
 		case myui.InputScroll:
+			a.noteInteractiveGesture(ev.Time)
 			a.stepZoomPillByScroll(ev, stageW, stageH, imgW, imgH, insets)
 			return true
 		}

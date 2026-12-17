@@ -27,12 +27,14 @@ var getBrandIconBitmap = sync.OnceValue(func() *myui.Bitmap {
 
 // StageState stores ephemeral pointer gesture state & post-upload pixel release.
 type StageState struct {
-	panning     bool
-	lastX       float32
-	lastY       float32
-	displayedID string
-	drawnFrames int
-	dragOver    bool
+	panning         bool
+	snapDst         bool
+	lastX           float32
+	lastY           float32
+	displayedID     string
+	seededThumbPath string
+	drawnFrames     int
+	dragOver        bool
 
 	loadingPath  string
 	loadingSince time.Time
@@ -95,7 +97,10 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 	if asset != nil {
 		imgW, imgH = a.displayedBaseSize(float32(asset.Width), float32(asset.Height))
 		if canSeedFilmstripThumb(asset) && a.thumbStore != nil {
-			a.thumbStore.Seed(asset.Path, asset.Thumb)
+			if a.stage.seededThumbPath != asset.Path || a.thumbStore.PeekBitmap(asset.Path) == nil {
+				a.thumbStore.Seed(asset.Path, asset.Thumb)
+				a.stage.seededThumbPath = asset.Path
+			}
 		}
 		roaming = st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets)
 	}
@@ -132,12 +137,16 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 	// Fallback stage-wide wheel/pinch zoom so scrolling over any stage overlay (Crop handles, Split curtain, etc.)
 	// zooms smoothly around the cursor even when sibling overlays sit above stage-canvas.
 	stage.HandleInput(func(ev myui.InputEvent) bool {
+		if ev.Kind == myui.InputPointerMove {
+			return a.handleStagePointerMove(ev, stageW, stageH)
+		}
 		if !st.HasImage() || imgW <= 0 || imgH <= 0 {
 			return false
 		}
 		switch ev.Kind {
 		case myui.InputZoom:
 			a.wakeChrome()
+			a.noteInteractiveGesture(ev.Time)
 			if ev.Scale > 0 {
 				st.Viewport.ZoomAt(ev.X, ev.Y, stageW, stageH, imgW, imgH, ev.Scale, insets)
 			}
@@ -153,6 +162,7 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 				if !ev.Precise {
 					dy *= 48
 				}
+				a.noteInteractiveGesture(ev.Time)
 				st.Viewport.Pan(-ev.DX, dy, stageW, stageH, imgW, imgH, insets)
 				return true
 			}
@@ -172,6 +182,7 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 			if st.Viewport.FitMode {
 				return true
 			}
+			a.noteInteractiveGesture(ev.Time)
 			st.Viewport.Pan(-ev.DX, -ev.DY, stageW, stageH, imgW, imgH, insets)
 			return true
 		}
@@ -197,14 +208,8 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 		// 3. Unified docked bottom deck (optional 54px filmstrip band + 40/48px bottom console, or Pure Canvas exit)
 		pureBottomHot := false
 		if st.PureCanvas {
-			if px, py, ok := stage.PointerPosition(); ok {
-				if py >= stageH-76 {
-					pureBottomHot = true
-				}
-				if py <= 54 && px >= stageW-168 {
-					topHovered = true
-				}
-			}
+			pureBottomHot = a.chrome.pureBottomHot
+			topHovered = a.chrome.pureTopHot
 		}
 		dockHovered := a.buildBottomDock(c, stageW, stageH, imgW, imgH, insets, asset, pureBottomHot)
 		chromeHovered = slideshowHovered || dockHovered || minimapHovered
@@ -237,6 +242,7 @@ func (a *AppUI) buildCanvasSurface(
 ) bool {
 	st := a.State
 	if !st.HasImage() {
+		a.clearGraderAssetRefs()
 		a.buildEmptyState(c)
 		return false
 	}
@@ -347,6 +353,7 @@ func (a *AppUI) buildCanvasSurface(
 		switch ev.Kind {
 		case myui.InputZoom:
 			a.wakeChrome()
+			a.noteInteractiveGesture(ev.Time)
 			if ev.Scale > 0 {
 				st.Viewport.ZoomAt(ev.X, ev.Y, stageW, stageH, imgW, imgH, ev.Scale, insets)
 			}
@@ -362,6 +369,7 @@ func (a *AppUI) buildCanvasSurface(
 				if !ev.Precise {
 					dy *= 48
 				}
+				a.noteInteractiveGesture(ev.Time)
 				st.Viewport.Pan(-ev.DX, dy, stageW, stageH, imgW, imgH, insets)
 				return true
 			}
@@ -379,6 +387,7 @@ func (a *AppUI) buildCanvasSurface(
 				return true
 			}
 			if !st.Viewport.FitMode {
+				a.noteInteractiveGesture(ev.Time)
 				st.Viewport.Pan(-ev.DX, -ev.DY, stageW, stageH, imgW, imgH, insets)
 				return true
 			}
@@ -420,6 +429,7 @@ func (a *AppUI) buildCanvasSurface(
 				st.Viewport.Pan(dx, dy, stageW, stageH, imgW, imgH, insets)
 				return true
 			}
+			return a.handleStagePointerMove(ev, stageW, stageH)
 		case myui.InputPointerUp:
 			if a.stage.panning {
 				a.stage.panning = false
@@ -467,6 +477,7 @@ func (a *AppUI) buildCanvasSurface(
 		// Disable per-frame pixel quantization while the sidebar or insets are animating so the photo
 		// glides smoothly without 1px edge breathing jitter, then re-snap cleanly the instant it settles.
 		snapDst := !a.drawerAnimating && !insetsAnimating && shouldSnapStageDst(a.stage.panning, a.zoom.scrubbing, a.zoom.dialDragging, dst, dpiScale, st.Viewport, imgW, imgH)
+		a.stage.snapDst = snapDst
 		if snapDst {
 			px0 := float32(math.Round(float64(dst.X * dpiScale)))
 			py0 := float32(math.Round(float64(dst.Y * dpiScale)))
@@ -514,6 +525,7 @@ func (a *AppUI) buildCanvasSurface(
 						})
 					})
 					if used {
+						a.clearGraderAssetRefs()
 						if !roaming && !st.PureCanvas {
 							p.Stroke(dst, frameRim, 0, 1)
 						}
@@ -522,7 +534,9 @@ func (a *AppUI) buildCanvasSurface(
 				}
 				// For tall/wide oversized raster images (e.g. long screenshots / comics >12288px), stream crisp 1024px
 				// full-resolution tiles for the visible viewport once zoomed past the capped overview texture (including 90° rotate & flip!).
-				if asset.HasRasterTiles() && !a.Recipe.IsModified() && !showClip && !st.Viewport.Pixelated && asset.Bitmap != nil {
+				// Defer synchronous tile slicing during active interactive pan/zoom/resize so motion stays butter-smooth on the overview texture;
+				// crisp tiles draw immediately once the ~70ms settle timer finishes.
+				if asset.HasRasterTiles() && !a.Recipe.IsModified() && !showClip && !st.Viewport.Pixelated && asset.Bitmap != nil && !a.isContinuousGestureActive() {
 					bw, bh := asset.Bitmap.Size()
 					rotSwap := st.Viewport.Rotation90 == 90 || st.Viewport.Rotation90 == 270
 					if rotSwap {
@@ -534,6 +548,7 @@ func (a *AppUI) buildCanvasSurface(
 							used = asset.DrawRasterRegionTransformed(p, dst, clipRect, st.Viewport.Rotation90, st.Viewport.FlipH, st.Viewport.FlipV)
 						})
 						if used {
+							a.clearGraderAssetRefs()
 							if !roaming && !st.PureCanvas {
 								p.Stroke(dst, frameRim, 0, 1)
 							}
@@ -576,6 +591,7 @@ func (a *AppUI) buildCanvasSurface(
 					return
 				}
 
+				a.clearGraderAssetRefs()
 				cx := dst.X + dst.W/2
 				cy := dst.Y + dst.H/2
 				unrotW, unrotH := dst.W, dst.H
@@ -622,6 +638,7 @@ func (a *AppUI) buildCanvasSurface(
 	})
 
 	if asset.AnimDecoder != nil && !a.isEditingMode() && !a.Recipe.IsModified() {
+		a.clearGraderAssetRefs()
 		if player := asset.EnsurePlayer(); player != nil {
 			canvas.Children(func() {
 				myui.Box(c.Key("stage-anim-clip")).Absolute().Left(0).Right(0).Top(topClip).Bottom(botClip).Clip().PassThrough().Children(func() {

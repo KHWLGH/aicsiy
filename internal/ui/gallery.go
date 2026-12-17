@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"image"
+	"math"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -32,10 +33,14 @@ func (a *AppUI) toggleGallery() {
 		st.SettingsOpen = false
 		st.PaletteOpen = false
 		a.dismissTransientPopovers()
+		a.trimCacheToActive()
 		idx := max(st.Playlist.Index(), 0)
 		a.gallerySelected = idx
 		a.galleryPage = idx / galleryPageSize
 		a.galleryQuery = ""
+		a.galleryScroll = myui.ScrollState{}
+		a.galleryScrollGen++
+		a.galleryScrollNeed = true
 	}
 }
 
@@ -96,6 +101,8 @@ func (a *AppUI) buildTopBarGalleryLeft(c *myui.Context, winW float32, tr *i18n.S
 	if a.galleryQuery != prevQuery {
 		a.galleryPage = 0
 		a.gallerySelected = 0
+		a.galleryScroll = myui.ScrollState{}
+		a.galleryScrollGen++
 	}
 }
 
@@ -200,7 +207,7 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 		return
 	}
 	tr := a.tr()
-	winW, _ := c.Size()
+	winW, winH := c.Size()
 
 	matches := st.Playlist.Filter(a.galleryQuery)
 	if a.gallerySelected >= len(matches) {
@@ -255,6 +262,8 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 			page = totalPages - 1
 		}
 		a.galleryPage = page
+		a.galleryScroll = myui.ScrollState{}
+		a.galleryScrollGen++
 		start := page * galleryPageSize
 		end := min(start+galleryPageSize, len(matches))
 		if a.gallerySelected < start || a.gallerySelected >= end {
@@ -323,17 +332,62 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 		if totalPages > 1 {
 			bottomPad = bottomBarHeight + 20
 		}
-		myui.Scroll(c.Key("gallery-scroll-" + strconv.Itoa(a.galleryPage))).Fill().Clip().Children(func() {
-			myui.Column(c).FillWidth().Padding(14, padX, bottomPad, padX).Gap(gap).Children(func() {
+		const (
+			topPad       = float32(14)
+			cardPad      = float32(6)
+			cardGap      = float32(6)
+			cardLabelH   = float32(16)
+			cardBorderSl = float32(4)
+		)
+		thumbH := float32(math.Round(float64(tileW * 0.70)))
+		cardH := thumbH + cardGap + cardLabelH + cardPad*2 + cardBorderSl
+		rowStride := cardH + gap
+
+		scrollKey := fmt.Sprintf("gallery-scroll-%d-%d", a.galleryPage, a.galleryScrollGen)
+		viewH := max(winH-topBarHeight, 240)
+
+		totalRows := (len(visible) + cols - 1) / cols
+		if a.galleryScrollNeed && totalRows > 0 {
+			selRel := a.gallerySelected - startIdx
+			if selRel >= 0 && selRel < len(visible) {
+				selRow := selRel / cols
+				rowTop := topPad + float32(selRow)*rowStride
+				rowBot := rowTop + cardH
+				visTop := max(a.galleryScroll.Y, 0)
+				visBot := visTop + max(viewH-bottomPad, cardH)
+				if rowTop < visTop {
+					a.galleryScroll.Y = max(rowTop-topPad, 0)
+				} else if rowBot > visBot {
+					a.galleryScroll.Y = max(rowBot-max(viewH-bottomPad, cardH), 0)
+				}
+			}
+		}
+
+		scrollBox := myui.Scroll(c.Key(scrollKey)).Fill().Clip().TrackScroll(&a.galleryScroll)
+		if lbH := scrollBox.LayoutBounds().H; lbH > 1 {
+			viewH = lbH
+		}
+
+		startRow, endRow := galleryVisibleRowWindow(a.galleryScroll.Y, viewH, topPad, rowStride, totalRows)
+
+		scrollBox.Children(func() {
+			myui.Column(c).FillWidth().Padding(topPad, padX, bottomPad, padX).Gap(gap).Children(func() {
 				if len(visible) == 0 {
 					myui.Box(c).FillWidth().Padding(48).Center().Children(func() {
 						myui.Text(c, tr.CmdNoResults).FontSize(13).TextColor(ColorTextMuted)
 					})
 					return
 				}
-				for r := 0; r < len(visible); r += cols {
+				if startRow > 0 {
+					topSpacerH := max(float32(startRow)*rowStride-gap, 0)
+					if topSpacerH > 0 {
+						myui.Box(c.Key("g-top-spacer")).FillWidth().Height(topSpacerH).Shrink(0)
+					}
+				}
+				for rowIdx := startRow; rowIdx < endRow; rowIdx++ {
+					r := rowIdx * cols
 					rowEnd := min(r+cols, len(visible))
-					myui.Row(c.Key("grow-" + strconv.Itoa(startIdx+r))).FillWidth().Gap(gap).Children(func() {
+					myui.Row(c.Key("grow-" + strconv.Itoa(startIdx+r))).FillWidth().Height(cardH).Gap(gap).Shrink(0).Children(func() {
 						for i := r; i < rowEnd; i++ {
 							m := visible[i]
 							absPos := startIdx + i
@@ -341,7 +395,7 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 							isSel := absPos == a.gallerySelected
 
 							card := myui.Column(c.Key("gtile-" + strconv.Itoa(m.Index))).
-								Grow(1).Basis(0).MinWidth(0).Padding(6).Gap(6).
+								Grow(1).Basis(0).MinWidth(0).Height(cardH).Padding(cardPad).Gap(cardGap).
 								Radius(RadiusContainer).Cursor(myui.CursorPointer).
 								Tooltip(fmt.Sprintf("#%d · %s", m.Index+1, m.Name)).
 								Label(m.Name)
@@ -364,9 +418,18 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 							}
 
 							bmp := a.thumbStore.Bitmap(m.Path)
-							drawAlphaGrid := st.Settings.ShowAlphaGrid && bmp != nil && a.thumbHasAlpha(m.Path, a.thumbStore.Image(m.Path))
+							drawAlphaGrid := false
+							if st.Settings.ShowAlphaGrid && bmp != nil {
+								if ha, ok := any(a.thumbStore).(interface{ HasAlpha(string) (bool, bool) }); ok {
+									if hasAlpha, known := ha.HasAlpha(m.Path); known {
+										drawAlphaGrid = hasAlpha
+									}
+								} else {
+									drawAlphaGrid = a.thumbHasAlpha(m.Path, a.thumbStore.Image(m.Path))
+								}
+							}
 							card.Children(func() {
-								thumbBox := myui.Box(c).FillWidth().Height(tileW * 0.70).Radius(RadiusControl)
+								thumbBox := myui.Box(c).FillWidth().Height(thumbH).Radius(RadiusControl).Shrink(0)
 								thumbBox.Draw(func(p *myui.Painter, rect myui.Rect) {
 									if bmp != nil {
 										p.Clip(rect, RadiusControl, func() {
@@ -379,7 +442,7 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 										p.Fill(rect, ColorControlFillBg, RadiusControl)
 									}
 								})
-								myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(4).Children(func() {
+								myui.Row(c).FillWidth().Height(cardLabelH).AlignItems(myui.Center).Gap(4).Shrink(0).Children(func() {
 									myui.Text(c, filepath.Base(m.Name)).
 										Grow(1).MinWidth(0).FontSize(11).TextColor(ColorTextPrimary).
 										SingleLine().TruncateMiddle()
@@ -396,6 +459,12 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 							myui.Box(c).Grow(1).Basis(0).MinWidth(0)
 						}
 					})
+				}
+				if remRows := totalRows - endRow; remRows > 0 {
+					botSpacerH := max(float32(remRows)*rowStride-gap, 0)
+					if botSpacerH > 0 {
+						myui.Box(c.Key("g-bot-spacer")).FillWidth().Height(botSpacerH).Shrink(0)
+					}
 				}
 			})
 		})
@@ -442,6 +511,28 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 			})
 		}
 	})
+}
+
+func galleryVisibleRowWindow(scrollY, viewH, topPad, rowStride float32, totalRows int) (startRow, endRow int) {
+	if totalRows <= 0 {
+		return 0, 0
+	}
+	if rowStride <= 1 {
+		return 0, totalRows
+	}
+	y := max(scrollY, 0)
+	vh := max(viewH, rowStride)
+	firstVis := int(math.Floor(float64(max(y-topPad, 0)) / float64(rowStride)))
+	lastVis := int(math.Floor(float64(max(y+vh-topPad, 0)) / float64(rowStride)))
+	startRow = max(firstVis-1, 0)
+	endRow = min(lastVis+2, totalRows) // +1 inclusive +1 row bottom overscan
+	if startRow >= totalRows {
+		startRow = totalRows - 1
+	}
+	if endRow <= startRow {
+		endRow = min(startRow+1, totalRows)
+	}
+	return startRow, endRow
 }
 
 func formatIsAlwaysOpaque(ext string) bool {

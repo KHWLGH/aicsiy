@@ -84,13 +84,27 @@ type AppUI struct {
 	copiedRecipe       editor.Recipe
 	hasCopiedRecipe    bool
 
-	// Cached graded histogram to avoid recomputing CPU pixel histograms on non-grading frames
+	// Cached graded histogram to avoid recomputing CPU pixel histograms on non-grading frames.
+	// histCache is strictly UI-thread-only; histAsync holds off-thread slider-drag computations.
 	histCache struct {
 		path   string
 		thumb  *image.NRGBA
 		recipe editor.Recipe
 		valid  bool
 		hist   cache.Histogram
+	}
+	histMu    sync.Mutex
+	histAsync struct {
+		computing    bool
+		pendingValid bool
+		pendingPath  string
+		pendingThumb *image.NRGBA
+		pendingRec   editor.Recipe
+		readyValid   bool
+		readyPath    string
+		readyThumb   *image.NRGBA
+		readyRec     editor.Recipe
+		readyHist    cache.Histogram
 	}
 
 	// Command Palette (Ctrl+K), Right-Click Context Menu, Fine-Zoom Popover, Histogram Channel & Save Sheet state
@@ -136,6 +150,8 @@ type AppUI struct {
 	gallerySelected   int
 	galleryPage       int
 	galleryScrollNeed bool
+	galleryScroll     myui.ScrollState
+	galleryScrollGen  uint32
 	paletteScrollNeed bool
 	slideshowLastTick time.Time
 	saveStripEXIF     bool
@@ -193,6 +209,36 @@ type AppUI struct {
 	copiedToastID  string
 	copiedToastAt  time.Time
 
+	// Memoized theme/accent sync state (only recomputes palette/theme when inputs change)
+	themeSyncKey   themeSyncKey
+	themeSyncValid bool
+	themeSyncCount uint64
+
+	// Dynamic interactive gesture tracking + settle timer for fast bilinear resampling during motion
+	lastFrameNow            time.Time
+	gestureUntil            time.Time
+	lastWinW                float32
+	lastWinH                float32
+	interactiveFastResample bool
+	wasWindowHidden         bool
+	lastFolderKey           string
+
+	// HDR FP16 swapchain SDR cooldown (reclaims FP16 VRAM after staying on SDR for hdrFloatCooldown)
+	floatCanvasActive      bool
+	sdrSince               time.Time
+	wantDisableFloatCanvas bool
+
+	// Off-UI-thread preparation caches for HDR ProofBitmap & zoomed SVG rasterization
+	asyncPrepMu            sync.Mutex
+	proofReadyAsset        *decoder.Asset
+	proofInFlightAsset     *decoder.Asset
+	svgRasterAsset         *decoder.Asset
+	svgRasterSide          int
+	svgRasterBmp           *myui.Bitmap
+	svgRasterInFlightAsset *decoder.Asset
+	svgRasterInFlightSide  int
+	asyncOffloadForce      bool // test hook to exercise async offload even with fake hosts
+
 	// Synchronized anti-jitter sidebar transition state
 	drawerAnimating    bool
 	stableStageW       float32
@@ -203,7 +249,265 @@ type AppUI struct {
 	drawImageHook func(p *myui.Painter, dst myui.Rect, asset *decoder.Asset)
 }
 
-const stageTransitionDuration = 180 * time.Millisecond
+const (
+	stageTransitionDuration = 180 * time.Millisecond
+	interactiveSettleDelay  = 70 * time.Millisecond
+	hdrFloatCooldown        = 20 * time.Second
+	mipOversampleBias       = 1.02
+)
+
+func (a *AppUI) eventNow(evTime time.Time) time.Time {
+	if !evTime.IsZero() {
+		return evTime
+	}
+	if !a.lastFrameNow.IsZero() {
+		return a.lastFrameNow
+	}
+	return time.Now()
+}
+
+func (a *AppUI) noteInteractiveGesture(evTime time.Time) {
+	now := a.eventNow(evTime)
+	until := now.Add(interactiveSettleDelay)
+	if until.After(a.gestureUntil) {
+		a.gestureUntil = until
+	}
+}
+
+func (a *AppUI) isNonPanDragActive() bool {
+	return a.zoom.scrubbing ||
+		a.zoom.dialDragging ||
+		a.activeSliderDrag != "" ||
+		a.adjustUI.curveDragKnot >= 0 ||
+		a.dial.dragging ||
+		a.cropDrag.handle != "" ||
+		a.minimap.dragging ||
+		a.scrubberDragging
+}
+
+func (a *AppUI) isContinuousDragActive() bool {
+	return a.stage.panning || a.isNonPanDragActive()
+}
+
+func (a *AppUI) isContinuousGestureActive() bool {
+	return a.interactiveFastResample
+}
+
+func (a *AppUI) updateInteractiveGesture(c *myui.Context, winW, winH float32, drawerAnimating bool) {
+	now := c.Now()
+	if a.lastWinW > 0 && a.lastWinH > 0 &&
+		(math.Abs(float64(winW-a.lastWinW)) > 0.5 || math.Abs(float64(winH-a.lastWinH)) > 0.5) {
+		a.noteInteractiveGesture(now)
+	}
+	a.lastWinW = winW
+	a.lastWinH = winH
+
+	active := a.isContinuousDragActive() || drawerAnimating
+	if !a.gestureUntil.IsZero() {
+		rem := a.gestureUntil.Sub(now)
+		if rem > 0 {
+			active = true
+			c.After(rem)
+		} else {
+			a.gestureUntil = time.Time{}
+		}
+	}
+	a.interactiveFastResample = active
+}
+
+func (a *AppUI) updateHDRFloatCooldown(c *myui.Context, entryState cache.EntryState, curAsset *decoder.Asset) {
+	if !a.floatCanvasActive {
+		a.sdrSince = time.Time{}
+		a.wantDisableFloatCanvas = false
+		return
+	}
+	if curAsset != nil && curAsset.IsHDR() {
+		a.sdrSince = time.Time{}
+		a.wantDisableFloatCanvas = false
+		return
+	}
+	// Do not start or advance the SDR cooldown while the next photo is still decoding.
+	if a.State.HasImage() && curAsset == nil && entryState == cache.StateLoading {
+		return
+	}
+	now := c.Now()
+	if a.sdrSince.IsZero() {
+		a.sdrSince = now
+		c.After(hdrFloatCooldown)
+		return
+	}
+	elapsed := now.Sub(a.sdrSince)
+	if elapsed >= hdrFloatCooldown {
+		a.wantDisableFloatCanvas = true
+		return
+	}
+	c.After(hdrFloatCooldown - elapsed)
+}
+
+func tryDisableFloatCanvas(target any) (supported bool, disabled bool) {
+	if target == nil {
+		return false, false
+	}
+	switch dc := target.(type) {
+	case interface{ DisableFloatCanvas() bool }:
+		return true, dc.DisableFloatCanvas()
+	case interface{ DisableFloatCanvas() }:
+		dc.DisableFloatCanvas()
+		return true, true
+	default:
+		return false, false
+	}
+}
+
+func disposeBitmapIfSupported(bmp *myui.Bitmap) {
+	if bmp == nil {
+		return
+	}
+	if d, ok := any(bmp).(interface{ Dispose() }); ok {
+		d.Dispose()
+	}
+}
+
+func (a *AppUI) clearGraderAssetRefs() {
+	if a.grader == nil {
+		return
+	}
+	a.grader.SDRFallbackBmp = nil
+	a.grader.SoftwarePreviewSrc = nil
+	a.grader.GainMap = nil
+	if c, ok := any(a.grader).(interface{ ClearAssetRefs() }); ok {
+		c.ClearAssetRefs()
+	}
+}
+
+func (a *AppUI) clearStageAsyncCaches() {
+	a.asyncPrepMu.Lock()
+	oldSVG := a.svgRasterBmp
+	a.proofReadyAsset = nil
+	a.proofInFlightAsset = nil
+	a.svgRasterAsset = nil
+	a.svgRasterSide = 0
+	a.svgRasterBmp = nil
+	a.svgRasterInFlightAsset = nil
+	a.svgRasterInFlightSide = 0
+	a.asyncPrepMu.Unlock()
+	disposeBitmapIfSupported(oldSVG)
+}
+
+func (a *AppUI) trimCacheToActive() {
+	if a.State == nil || a.State.Cache == nil {
+		return
+	}
+	if trimmer, ok := any(a.State.Cache).(interface{ TrimTo(string) }); ok {
+		trimmer.TrimTo(a.State.Playlist.Current())
+	}
+}
+
+func folderKeyForPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	if archive.IsVirtualPath(path) {
+		return platform.PathKey(archive.ContainerPath(path))
+	}
+	return platform.PathKey(filepath.Dir(path))
+}
+
+func (a *AppUI) warmProofBitmapAsync(asset *decoder.Asset, shrink float64) {
+	if asset == nil || !asset.IsHDR() || asset.GainMap != nil {
+		return
+	}
+	host := a.State.Host
+	a.asyncPrepMu.Lock()
+	if a.proofReadyAsset == asset || a.proofInFlightAsset == asset {
+		a.asyncPrepMu.Unlock()
+		return
+	}
+	a.proofInFlightAsset = asset
+	a.asyncPrepMu.Unlock()
+
+	go func() {
+		_ = asset.ProofBitmap(shrink)
+		a.asyncPrepMu.Lock()
+		if a.proofInFlightAsset == asset {
+			a.proofInFlightAsset = nil
+			a.proofReadyAsset = asset
+		}
+		a.asyncPrepMu.Unlock()
+		if host != nil {
+			host.Update(func() {})
+		}
+	}()
+}
+
+func (a *AppUI) asyncSVGRasterBitmap(asset *decoder.Asset, shrink float64) *myui.Bitmap {
+	if asset == nil || asset.SVG == nil || asset.Bitmap == nil || shrink <= 0 {
+		if asset != nil {
+			return asset.Bitmap
+		}
+		return nil
+	}
+	side := max(asset.Width, asset.Height)
+	if side <= 0 {
+		return asset.Bitmap
+	}
+	target := float64(side) / shrink
+	bw, bh := asset.Bitmap.Size()
+	if target <= float64(max(bw, bh)) {
+		return asset.Bitmap
+	}
+	scale := math.Exp2(math.Ceil(math.Log2(target/float64(side))*2) / 2)
+	scale = min(scale, 8192/float64(side), math.Sqrt((24<<20)/(float64(asset.Width)*float64(asset.Height))))
+	w := max(1, int(math.Ceil(float64(asset.Width)*scale)))
+	h := max(1, int(math.Ceil(float64(asset.Height)*scale)))
+	wantSide := max(w, h)
+
+	a.asyncPrepMu.Lock()
+	if a.svgRasterAsset == asset && a.svgRasterSide == wantSide && a.svgRasterBmp != nil {
+		bmp := a.svgRasterBmp
+		a.asyncPrepMu.Unlock()
+		return bmp
+	}
+	fallback := asset.Bitmap
+	if a.svgRasterAsset == asset && a.svgRasterBmp != nil {
+		fallback = a.svgRasterBmp
+	}
+	shouldStart := a.svgRasterInFlightAsset != asset || a.svgRasterInFlightSide != wantSide
+	if shouldStart {
+		a.svgRasterInFlightAsset = asset
+		a.svgRasterInFlightSide = wantSide
+	}
+	a.asyncPrepMu.Unlock()
+
+	if shouldStart {
+		host := a.State.Host
+		svgDoc := asset.SVG
+		go func() {
+			img := svgDoc.Image(w, h, color.White)
+			bmp := myui.NewBitmap(img)
+			var old *myui.Bitmap
+			var dropNew *myui.Bitmap
+			a.asyncPrepMu.Lock()
+			if a.svgRasterInFlightAsset == asset && a.svgRasterInFlightSide == wantSide {
+				old = a.svgRasterBmp
+				a.svgRasterAsset = asset
+				a.svgRasterSide = wantSide
+				a.svgRasterBmp = bmp
+				a.svgRasterInFlightAsset = nil
+				a.svgRasterInFlightSide = 0
+			} else {
+				dropNew = bmp
+			}
+			a.asyncPrepMu.Unlock()
+			disposeBitmapIfSupported(old)
+			disposeBitmapIfSupported(dropNew)
+			if dropNew == nil && host != nil {
+				host.Update(func() {})
+			}
+		}()
+	}
+	return fallback
+}
 
 // effectiveLayoutStageW returns a steady width for discrete responsive breakpoints
 // (filmstrip count, bottom metadata visibility, zoom slider width, compact dock labels)
@@ -286,6 +590,9 @@ func NewAppUI(state *app.State) *AppUI {
 				prevActiveICC := radiance.HasActiveDisplayICC()
 				fpCanvas, hdrDisplay = fc.FloatCanvas()
 				if fpCanvas {
+					a.floatCanvasActive = true
+					a.sdrSince = time.Time{}
+					a.wantDisableFloatCanvas = false
 					// Once FP16 scRGB swap chain is active, DWM manages display gamut — target scRGB for SDR ICC.
 					// Only invalidate cached SDR neighbors (never re-decoding the active HDR asset itself!).
 					radiance.SetFloatSwapChainActive(true)
@@ -301,12 +608,37 @@ func NewAppUI(state *app.State) *AppUI {
 				}
 			}
 		}
-		sel := selectGraderInput(asset, rec, p.Accelerated(), fpCanvas, hdrDisplay, a.CompareHoldActive, logicalMipShrink, displayMipShrink)
+		var sel graderInputSelection
+		canAsync := a.State.Host != nil && (a.shellExtras() != nil || a.asyncOffloadForce)
+		needsProof := !fpCanvas && asset.IsHDR() && asset.GainMap == nil && rec.HasColorEdits() && !a.CompareHoldActive && p.Accelerated()
+		if canAsync && needsProof {
+			a.asyncPrepMu.Lock()
+			proofReady := a.proofReadyAsset == asset
+			a.asyncPrepMu.Unlock()
+			if !proofReady {
+				a.warmProofBitmapAsync(asset, logicalMipShrink)
+				sel.bmp = asset.DisplayBitmap(displayMipShrink)
+			} else {
+				sel = selectGraderInput(asset, rec, p.Accelerated(), fpCanvas, hdrDisplay, a.CompareHoldActive, logicalMipShrink, displayMipShrink)
+			}
+		} else if canAsync && asset.SVG != nil && displayMipShrink > 0 {
+			sel.bmp = a.asyncSVGRasterBitmap(asset, displayMipShrink)
+		} else {
+			sel = selectGraderInput(asset, rec, p.Accelerated(), fpCanvas, hdrDisplay, a.CompareHoldActive, logicalMipShrink, displayMipShrink)
+		}
 		a.grader.FloatMode = sel.floatMode
 		a.grader.HDRInput = sel.hdrInput
 		a.grader.CICPPrimaries = sel.cicpPrimaries
 		a.grader.CICPTransfer = sel.cicpTransfer
 		a.grader.GainMap = sel.gainMap
+		// Engage fast bilinear resampling during interactive motion, while preserving exact
+		// 1-tap crispness for Pixelated mode and snapped 1:1 physical panning.
+		fastResample := a.interactiveFastResample &&
+			!a.State.Viewport.Pixelated &&
+			!(a.stage.panning && a.stage.snapDst && !a.isNonPanDragActive() && !a.drawerAnimating)
+		if fr, ok := any(a.grader).(interface{ SetFastResample(bool) }); ok {
+			fr.SetFastResample(fastResample)
+		}
 		bmp := sel.bmp
 		a.grader.DrawBitmap(
 			p,
@@ -332,13 +664,18 @@ func NewAppUI(state *app.State) *AppUI {
 		state.Viewport.Rotation90 = a.editRotation90
 		state.Viewport.FlipH = a.Recipe.FlipH
 		state.Viewport.FlipV = a.Recipe.FlipV
-		if _, ast, _ := state.CurrentAsset(); ast != nil && ast.AnimDecoder != nil {
-			if p := ast.EnsurePlayer(); p != nil && p.Playing() {
-				p.Pause()
+		if _, ast, _ := state.CurrentAsset(); ast != nil {
+			if ast.IsHDR() && ast.GainMap == nil && !a.floatCanvasActive {
+				a.warmProofBitmapAsync(ast, 1.0)
 			}
-			if a.animEditNotedPath != ast.Path {
-				a.animEditNotedPath = ast.Path
-				a.pushToast(a.tr().ToastAnimStaticNote)
+			if ast.AnimDecoder != nil {
+				if p := ast.EnsurePlayer(); p != nil && p.Playing() {
+					p.Pause()
+				}
+				if a.animEditNotedPath != ast.Path {
+					a.animEditNotedPath = ast.Path
+					a.pushToast(a.tr().ToastAnimStaticNote)
+				}
 			}
 		}
 	}
@@ -371,7 +708,9 @@ func NewAppUI(state *app.State) *AppUI {
 		a.metaStore.Invalidate(path)
 		a.thumbStore.Invalidate(path)
 		a.invalidateThumbAlpha(path)
+		a.stage.seededThumbPath = ""
 		a.histCache.valid = false
+		a.histCache.thumb = nil
 		a.annotateUI.clearMosaicCache()
 	}
 	state.OnFileRenamed = func(oldPath, newPath string) {
@@ -380,7 +719,9 @@ func NewAppUI(state *app.State) *AppUI {
 		a.metaStore.Invalidate(oldPath)
 		a.thumbStore.Invalidate(oldPath)
 		a.invalidateThumbAlpha(oldPath)
+		a.stage.seededThumbPath = ""
 		a.histCache.valid = false
+		a.histCache.thumb = nil
 		a.annotateUI.clearMosaicCache()
 	}
 
@@ -423,7 +764,11 @@ func NewAppUI(state *app.State) *AppUI {
 		}
 		wasEncArc := a.lastWasEncArchive
 		a.lastWasEncArchive = state.Playlist.IsArchiveEncrypted()
-		if path == "" || (wasEncArc && !a.lastWasEncArchive) {
+		nextFolderKey := folderKeyForPath(path)
+		folderChanged := a.lastFolderKey != "" && nextFolderKey != a.lastFolderKey
+		a.lastFolderKey = nextFolderKey
+		a.stage.seededThumbPath = ""
+		if path == "" || folderChanged || (wasEncArc && !a.lastWasEncArchive) {
 			a.thumbStore.Clear()
 			a.metaStore.Clear()
 			clear(a.thumbAlphaCache)
@@ -872,8 +1217,24 @@ func (a *AppUI) View(c *myui.Context) {
 	}
 
 	winW, winH := c.Size()
+	a.lastFrameNow = c.Now()
+
+	hidden := c.WindowHidden()
+	if hidden && !a.wasWindowHidden {
+		a.trimCacheToActive()
+	}
+	a.wasWindowHidden = hidden
+
+	curState, curAsset, _ := st.CurrentAsset()
+	a.updateHDRFloatCooldown(c, curState, curAsset)
 
 	root := myui.Box(c.Key("aicsiy-root")).Fill()
+	root.HandleInput(func(ev myui.InputEvent) bool {
+		if ev.Kind == myui.InputPointerMove {
+			return a.handleStagePointerMove(ev, winW, winH)
+		}
+		return false
+	})
 	a.updateIdleChrome(c, root)
 
 	pureTarget := float32(0.0)
@@ -916,6 +1277,27 @@ func (a *AppUI) View(c *myui.Context) {
 		if st.Viewport.SyncDeviceScale(max(p.Scale(), 1.0)) {
 			p.After(0)
 		}
+		if a.wantDisableFloatCanvas {
+			a.wantDisableFloatCanvas = false
+			supported, disabled := tryDisableFloatCanvas(p)
+			if !supported && st.Host != nil {
+				supported, disabled = tryDisableFloatCanvas(st.Host)
+			}
+			if supported && disabled {
+				a.floatCanvasActive = false
+				a.sdrSince = time.Time{}
+				prevActiveICC := radiance.HasActiveDisplayICC()
+				radiance.SetFloatSwapChainActive(false)
+				if !prevActiveICC && radiance.HasActiveDisplayICC() && st.Host != nil {
+					st.Host.Update(func() {
+						st.ReloadColorManagedImages()
+					})
+				}
+			} else if !supported {
+				a.floatCanvasActive = false
+				a.sdrSince = time.Time{}
+			}
+		}
 		p.Fill(r, canvasBg, 0)
 		if a.gpuWarmState.CompareAndSwap(2, 3) {
 			a.grader.WarmupGPU(p)
@@ -954,6 +1336,7 @@ func (a *AppUI) View(c *myui.Context) {
 	} else {
 		a.stableStageW = stageW
 	}
+	a.updateInteractiveGesture(c, winW, winH, drawerAnimating)
 
 	var (
 		imgW, imgH    float32
@@ -1024,10 +1407,7 @@ func (a *AppUI) View(c *myui.Context) {
 
 		// Minimal hover-reveal corner window controls strictly in Pure Canvas mode
 		if st.PureCanvas {
-			winCtrlHot := topHovered
-			if px, py, ok := root.PointerPosition(); ok && px >= winW-148 && py <= 56 {
-				winCtrlHot = true
-			}
+			winCtrlHot := topHovered || a.chrome.pureTopHot
 			a.buildPureCanvasWindowControls(c, winCtrlHot)
 		}
 
@@ -2182,10 +2562,10 @@ func computeLogicalMipShrink(rawW, rawH int, dst myui.Rect, dpi float64, crop ed
 		w, h = h, w
 	}
 	shrink := min(w*crop.Width()/max(1, float64(dst.W)*dpi), h*crop.Height()/max(1, float64(dst.H)*dpi))
-	// Keep full-resolution source pixels straight into the 16-tap Lanczos-3 GPU pass up to
-	// ~2.5x downscale (covering 1080p/2K/4K/5K on HiDPI displays with zero intermediate mip
-	// softening), and step into the 6-tap Lanczos-3 mip pyramid above 2.5x.
-	return shrink / 1.25
+	// Step cleanly into the 6-tap Lanczos-3 mip pyramid once L1 already meets/exceeds viewport
+	// pixel density (~2% oversample guardband), avoiding needless full-res L0 GPU uploads on
+	// 1440p/4K Fit views while keeping 16-tap Lanczos-3 strictly downscaling (zero softening).
+	return shrink / mipOversampleBias
 }
 
 // computeDisplayMipShrink measures mip downscale against the actual GPU overview texture dimensions
@@ -2275,7 +2655,22 @@ func (a *AppUI) resetLiveEditState() {
 	a.annotateUI.TextDraft = ""
 	a.annotateUI.resetActiveGestures()
 	a.annotateUI.clearMosaicCache()
+	a.clearGraderAssetRefs()
+	a.clearStageAsyncCaches()
 	a.histCache.valid = false
+	a.histCache.path = ""
+	a.histCache.thumb = nil
+	a.histMu.Lock()
+	a.histAsync.pendingValid = false
+	a.histAsync.pendingPath = ""
+	a.histAsync.pendingThumb = nil
+	a.histAsync.readyValid = false
+	a.histAsync.readyPath = ""
+	a.histAsync.readyThumb = nil
+	a.histMu.Unlock()
+	a.adjustUI.presetCache.valid = false
+	a.adjustUI.presetCache.path = ""
+	a.adjustUI.presetCache.thumb = nil
 	a.clearEditHistory()
 	a.syncCropDraftFromRecipe()
 	a.resizeWDraft = ""

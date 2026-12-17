@@ -73,7 +73,58 @@ type ChromeState struct {
 	wasBlocked        bool
 	prevChromeHovered bool
 	wakeRequested     bool
+	pureTopHot        bool
+	pureBottomHot     bool
 	alpha             float32
+}
+
+// handleStagePointerMove updates idle-chrome activity and Pure Canvas edge-hover zones from
+// InputPointerMove without arming flagTrackPointer on root/stage. It returns true ONLY when a
+// visible state transition needs a new frame (waking hidden/fading chrome or crossing a Pure Canvas
+// hot-zone boundary); normal pointer movement over an already-visible UI returns false (0 rebuilds).
+func (a *AppUI) handleStagePointerMove(ev myui.InputEvent, winW, winH float32) bool {
+	st := a.State
+	cs := &a.chrome
+	px, py := ev.X, ev.Y
+	now := a.eventNow(ev.Time)
+	if st.PureCanvas {
+		newBottom := py >= winH-76
+		newTop := (py <= 54 && px >= winW-168) || (px >= winW-148 && py <= 56)
+		changed := newBottom != cs.pureBottomHot || newTop != cs.pureTopHot
+		cs.pureBottomHot = newBottom
+		cs.pureTopHot = newTop
+		return changed
+	}
+	if !cs.wasInspectActive {
+		return false
+	}
+	if !cs.ptrInside {
+		wokeFromLeave := !cs.ptrLeftAt.IsZero()
+		cs.ptrInside = true
+		cs.ptrLeftAt = time.Time{}
+		cs.lastPtrX, cs.lastPtrY = px, py
+		cs.hasLastPtr = true
+		if wokeFromLeave {
+			cs.lastActivity = now
+			if cs.idleHidden || cs.alpha < 0.999 {
+				cs.wakeRequested = true
+				return true
+			}
+		}
+		return false
+	}
+	dx := px - cs.lastPtrX
+	dy := py - cs.lastPtrY
+	if !cs.hasLastPtr || dx*dx+dy*dy > chromeWakeMoveThresh*chromeWakeMoveThresh {
+		cs.lastPtrX, cs.lastPtrY = px, py
+		cs.hasLastPtr = true
+		cs.lastActivity = now
+		if cs.idleHidden || cs.alpha < 0.999 {
+			cs.wakeRequested = true
+			return true
+		}
+	}
+	return false
 }
 
 func (a *AppUI) wakeChrome() {
@@ -94,6 +145,15 @@ func (a *AppUI) updateIdleChrome(c *myui.Context, root myui.Element) float32 {
 
 	inspectEligible := st.Mode == app.ModeInspect && st.HasImage() && !st.PureCanvas && st.Settings.AutoHideChrome
 	if !inspectEligible {
+		if st.PureCanvas {
+			if !root.Hovered() {
+				cs.pureTopHot = false
+				cs.pureBottomHot = false
+			}
+		} else {
+			cs.pureTopHot = false
+			cs.pureBottomHot = false
+		}
 		cs.wasInspectActive = false
 		cs.wasBlocked = false
 		cs.idleHidden = false
@@ -110,6 +170,8 @@ func (a *AppUI) updateIdleChrome(c *myui.Context, root myui.Element) float32 {
 		return cs.alpha
 	}
 
+	cs.pureTopHot = false
+	cs.pureBottomHot = false
 	if !cs.wasInspectActive || cs.lastActivity.IsZero() {
 		cs.wasInspectActive = true
 		cs.wasBlocked = false
@@ -118,7 +180,9 @@ func (a *AppUI) updateIdleChrome(c *myui.Context, root myui.Element) float32 {
 		cs.ptrLeftAt = time.Time{}
 	}
 
-	px, py, inside := root.PointerPosition()
+	// Use root.Hovered() (enter/leave only) instead of root.PointerPosition() (which sets
+	// flagTrackPointer and forces a full View() rebuild on every single mouse-move pixel).
+	inside := root.Hovered()
 	if inside {
 		if !cs.ptrInside {
 			if !cs.ptrLeftAt.IsZero() {
@@ -126,16 +190,6 @@ func (a *AppUI) updateIdleChrome(c *myui.Context, root myui.Element) float32 {
 			}
 			cs.ptrInside = true
 			cs.ptrLeftAt = time.Time{}
-			cs.lastPtrX, cs.lastPtrY = px, py
-			cs.hasLastPtr = true
-		} else {
-			dx := px - cs.lastPtrX
-			dy := py - cs.lastPtrY
-			if !cs.hasLastPtr || dx*dx+dy*dy > chromeWakeMoveThresh*chromeWakeMoveThresh {
-				cs.lastPtrX, cs.lastPtrY = px, py
-				cs.hasLastPtr = true
-				cs.wakeRequested = true
-			}
 		}
 	} else if cs.ptrInside {
 		cs.ptrInside = false
@@ -261,6 +315,7 @@ func (a *AppUI) buildWindowControlsSized(c *myui.Context, btnW, btnH, radius, ic
 			myui.Icon(c, IconWinMin).Size(iconSz, iconSz).TextColor(minFg)
 		})
 		if minBtn.Clicked() && st.Host != nil {
+			a.trimCacheToActive()
 			st.Host.Minimize()
 		}
 

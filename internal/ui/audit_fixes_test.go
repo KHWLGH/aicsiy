@@ -615,8 +615,9 @@ func TestOversizedTiledMipShrinkNoDoubleCount(t *testing.T) {
 	if dispShrink >= 2.0 {
 		t.Fatalf("oversized tiled overview double-counted shrink: displayMipShrink=%.3f (want < 2.0 to keep full overview)", dispShrink)
 	}
-	if math.Abs(dispShrink-0.8) > 0.02 {
-		t.Fatalf("expected displayMipShrink ~0.8 (1.0/1.25), got %.3f", dispShrink)
+	wantUnitShrink := 1.0 / mipOversampleBias
+	if math.Abs(dispShrink-wantUnitShrink) > 0.02 {
+		t.Fatalf("expected displayMipShrink ~%.3f (1.0/%.2f), got %.3f", wantUnitShrink, mipOversampleBias, dispShrink)
 	}
 	if logShrink < 2.0 {
 		t.Fatalf("expected logicalMipShrink > 2.0 for 35000->12288, got %.3f", logShrink)
@@ -625,8 +626,8 @@ func TestOversizedTiledMipShrinkNoDoubleCount(t *testing.T) {
 	// Verify 90-degree rotation swaps dimensions cleanly too
 	dstRot := myui.Rect{X: 0, Y: 0, W: 12288, H: 379}
 	dispShrinkRot := computeDisplayMipShrink(asset, dstRot, 1.0, editor.FullCrop(), 90)
-	if math.Abs(dispShrinkRot-0.8) > 0.02 {
-		t.Fatalf("expected rotated displayMipShrink ~0.8, got %.3f", dispShrinkRot)
+	if math.Abs(dispShrinkRot-wantUnitShrink) > 0.02 {
+		t.Fatalf("expected rotated displayMipShrink ~%.3f, got %.3f", wantUnitShrink, dispShrinkRot)
 	}
 
 	// Verify SVG still uses logical Width/Height (not Bitmap.Size)
@@ -637,8 +638,8 @@ func TestOversizedTiledMipShrinkNoDoubleCount(t *testing.T) {
 		Bitmap: myui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1024, 1024))),
 	}
 	svgShrink := computeDisplayMipShrink(svgAsset, myui.Rect{W: 100, H: 100}, 1.0, editor.FullCrop(), 0)
-	if math.Abs(svgShrink-0.8) > 0.02 {
-		t.Fatalf("expected SVG shrink from logical 100x100 (~0.8), got %.3f", svgShrink)
+	if math.Abs(svgShrink-wantUnitShrink) > 0.02 {
+		t.Fatalf("expected SVG shrink from logical 100x100 (~%.3f), got %.3f", wantUnitShrink, svgShrink)
 	}
 }
 

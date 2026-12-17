@@ -148,9 +148,21 @@ var (
 	FontMono = CurrentLookProfile().FontMono
 )
 
+var (
+	baseDarkTheme  = *myui.DarkTheme()
+	baseLightTheme = *myui.LightTheme()
+	paletteInit    bool
+	paletteIsDark  bool
+)
+
 // applyThemePalette switches every semantic UI surface, border, text, and control token
 // cleanly between neutral Deep Charcoal Dark (#18181A) and Soft Daylight Light (#F3F3F5).
 func applyThemePalette(dark bool) {
+	if paletteInit && paletteIsDark == dark {
+		return
+	}
+	paletteInit = true
+	paletteIsDark = dark
 	IsDarkTheme = dark
 	if dark {
 		ColorDarkroomBg = myui.Hex("#18181A")
@@ -433,13 +445,11 @@ func syncMyGoTheme(t *myui.Theme, dark bool) {
 	if t == nil {
 		return
 	}
-	var base *myui.Theme
 	if dark {
-		base = myui.DarkTheme()
+		*t = baseDarkTheme
 	} else {
-		base = myui.LightTheme()
+		*t = baseLightTheme
 	}
-	*t = *base
 	t.Dark = dark
 	t.Background = ColorDarkroomBg
 	if dark {
