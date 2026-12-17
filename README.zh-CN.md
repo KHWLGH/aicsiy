@@ -14,15 +14,18 @@
     <a href="https://github.com/KHWLGH/aicsiy/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/KHWLGH/aicsiy/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI Status" /></a>
     <a href="https://github.com/KHWLGH/aicsiy/blob/main/LICENSE"><img src="https://img.shields.io/github/license/KHWLGH/aicsiy?style=flat-square&label=License&color=334155" alt="License" /></a>
     <a href="https://github.com/KHWLGH/aicsiy/stargazers"><img src="https://img.shields.io/github/stars/KHWLGH/aicsiy?style=flat-square&logo=github&label=Stars&color=F59E0B" alt="GitHub Stars" /></a>
+    <br />
     <a href="https://awesomemygo.dev/apps/aicsiy"><img src="https://awesomemygo.dev/badge.svg" alt="Listed on Awesome MyGo" /></a>
     <a href="https://linux.do/"><img src="https://img.shields.io/badge/LINUX%20DO-%E7%90%86%E6%83%B3%E5%9E%8B%E7%A4%BE%E5%8C%BA-0F172A?style=flat-square&logo=linux&logoColor=white" alt="LINUX DO 社区" /></a>
   </p>
 
   <p>
-    <a href="README.md">English</a> · <strong>简体中文</strong> &nbsp;|&nbsp;
+    <a href="README.md">English</a> · <strong>简体中文</strong>
+    &nbsp;|&nbsp;
     <a href="#下载与安装">下载安装</a> ·
     <a href="docs/GUIDE.zh-CN.md">使用手册</a> ·
     <a href="docs/DEVELOPMENT.zh-CN.md">开发指南</a> ·
+    <a href="docs/PERFORMANCE.zh-CN.md">性能复测</a> ·
     <a href="CHANGELOG.md">更新日志</a>
   </p>
 </div>
@@ -53,18 +56,17 @@
   <sub><strong>圆柱旋转刻度轮与三卡片裁剪（<code>C</code>）</strong> — 无边框 3D 圆柱校直刻度轮、水平校准标尺、3D 透视矫正与输出尺寸缩放。</sub>
 </p>
 
-> 更多界面截图详见 **[使用手册](docs/GUIDE.zh-CN.md#工作区与快编)**：[浅色主题](docs/GUIDE.zh-CN.md#暗房看图) · [纯画布模式](docs/GUIDE.zh-CN.md#纯画布模式) · [专业检查器与 RAW](docs/GUIDE.zh-CN.md#专业检查器) · [11 工具标注](docs/GUIDE.zh-CN.md#11-工具标注工作区) · [图库网格](docs/GUIDE.zh-CN.md#图库网格与安全保存) · [六栏设置中心](docs/GUIDE.zh-CN.md#六栏设置中心)
+> 更多界面截图详见 **[使用手册](docs/GUIDE.zh-CN.md#工作区与快编)**：[浅色主题](docs/GUIDE.zh-CN.md#暗房看图) · [纯画布模式](docs/GUIDE.zh-CN.md#纯画布模式) · [专业检查器与 RAW](docs/GUIDE.zh-CN.md#专业检查器) · [11 工具标注](docs/GUIDE.zh-CN.md#11-工具标注工作区) · [图库网格](docs/GUIDE.zh-CN.md#图库网格与安全保存) · [六栏设置中心](docs/GUIDE.zh-CN.md#六栏设置中心) · [压缩包浏览](docs/GUIDE.zh-CN.md#压缩包浏览)
 
 ## 核心特性
 
-Windows x64 主程序约 **16.96 MiB**。Windows、macOS 和 Linux 的 amd64、arm64 构建均使用 `CGO_ENABLED=0`，每个可执行文件的上限为 **30 MiB**。[性能与视觉复测](docs/PERFORMANCE.zh-CN.md)
-
 - **零遮挡 Fluent 2 桌面工作室**：支持**跟随系统 / 深色 / 浅色**原生主题与 Windows 11 DWM 圆角窗框、无眩光 GPU **Fluent 2 亚克力**弹出层、实底 WinUI 3 对话框、跟随系统/自定义强调色、极简无框空画布、零偏移底栏、静止自动隐藏工具栏（`2.2s`）与全幅无边**纯画布（`Tab`）**。
-- **37 种查看格式、11 种导出格式**，涵盖相机 RAW、AVIF/HEIC/JXL、EXR、PSD、瓦片 SVG 与 WebP/GIF/APNG 动图，支持无损 `VP8L` WebP 与 16 位 HDR PNG。[支持格式与 HDR](docs/GUIDE.zh-CN.md#支持格式与-hdr)
-- **压缩包浏览**支持直接翻阅普通 ZIP/CBZ 与 TAR / TAR.GZ / TAR.BZ2。安装 7-Zip 或 NanaZip 后还能打开 7z、RAR、TAR.XZ/ZST 和加密包。编辑结果可另存到包外。[使用说明](docs/GUIDE.zh-CN.md#压缩包浏览)
+- **37 种查看与 11 种导出格式**：涵盖相机 RAW、AVIF/HEIC/JXL、EXR、PSD、瓦片 SVG 与 WebP/GIF/APNG 动图，支持无损 `VP8L` WebP 与 16 位 HDR PNG（[支持格式与 HDR](docs/GUIDE.zh-CN.md#支持格式与-hdr)）。
 - **原生 FP16 HDR 与精准色彩**：Windows HDR 下直走 Direct3D 11 FP16 scRGB 交换链，支持 OpenEXR、PQ/HLG 与 Gain-Map AVIF，搭配多屏实时 ICC 管理。
 - **120Hz 快编、裁剪与标注**：同窗实时 GPU 调色、样条曲线、6 色域 HSL、3D 圆柱旋转校直刻度轮、3D 透视矫正、11 工具标注与原子保存防误覆盖。
-- **桌面日用打磨**：Explorer 同款中文拼音排序、原生 OLE 拖出、OneDrive 云文件保护、全窗六栏设置中心与灯箱图库、内置 SHA-256 校验安全更新（**设置 → 关于**，自动检查默认关闭）、以及 **52 项可自定义快捷键**，详见 [快捷键与手势](docs/GUIDE.zh-CN.md#快捷键与手势)。
+- **压缩包直览**：内置支持直接翻阅普通 ZIP/CBZ 与 TAR / TAR.GZ / TAR.BZ2；安装 7-Zip 或 NanaZip 后扩展支持 7z、RAR、TAR.XZ/ZST 与加密包，编辑结果可另存到包外（[压缩包浏览](docs/GUIDE.zh-CN.md#压缩包浏览)）。
+- **桌面日用打磨**：Explorer 同款中文拼音排序、原生 OLE 拖出、OneDrive 云文件保护、全窗六栏设置中心与灯箱图库、内置 SHA-256 校验安全更新（**设置 → 关于**，自动检查默认关闭）以及 **52 项可自定义快捷键**（[快捷键与手势](docs/GUIDE.zh-CN.md#快捷键与手势)）。
+- **纯 Go 单文件与性能保障**：全程 `CGO_ENABLED=0` 零 C/C++ 运行时依赖；Windows x64 主程序约 **17.11 MiB**，Windows / macOS / Linux 的 amd64 与 arm64 发布产物均执行 **30 MiB** 体积上限（[性能与画质复测](docs/PERFORMANCE.zh-CN.md)）。
 
 ## 下载与安装
 
@@ -82,25 +84,18 @@ Windows x64 主程序约 **16.96 MiB**。Windows、macOS 和 Linux 的 amd64、a
 
 | 文档 | 内容覆盖 |
 | :--- | :--- |
-| **[使用手册与完整参考](docs/GUIDE.zh-CN.md)** | 快速上手与便携模式、全部工作区功能、37+11 格式与 HDR/ICC、52 项快捷键与手势 |
+| **[使用手册与完整参考](docs/GUIDE.zh-CN.md)** | 快速上手与便携模式、全部工作区与快编功能、压缩包浏览、37+11 格式与 HDR/ICC、52 项快捷键与手势 |
 | **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)** | 完整技术栈、渲染管线架构图、5 套预编译着色器、构建测试、无头 GPU 截图与发版打包 |
+| **[性能与画质复测](docs/PERFORMANCE.zh-CN.md)** | `v1.1.2` vs `v1.1.1` 内存/显存与流畅度对比、解码与七大工作区基准、零误差像素等价复核与跨平台体积 |
+| **[更新日志](CHANGELOG.md)** | 中英双语版本索引 — 最新 **[1.1.2](changelog/1.1.2/zh-CN.md)** · [English](changelog/1.1.2/en-US.md) |
+| **[测试样张库](testdata/samples/README.zh-CN.md)** | 28 种高分辨率 CC0 / 公共领域 / BSD-3-Clause 格式样张明细与来源溯源 |
 
-另请参阅版本索引 **[CHANGELOG.md](CHANGELOG.md)**（最新 **[1.1.1](changelog/1.1.1/zh-CN.md)** · [English](changelog/1.1.1/en-US.md)）与 28 种格式测试样张库 **[testdata/samples/](testdata/samples/README.md)**。
+## 从源码构建
 
-## 技术栈与快速构建
-
-<p>
-  <img src="https://img.shields.io/badge/Go-1.27%2B%20(CGO__ENABLED%3D0)-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.27+ Pure Go" />
-  <a href="https://github.com/egoist/mygo"><img src="https://img.shields.io/badge/UI-egoist%2Fmygo-0EA5E9?style=flat-square&logo=github&logoColor=white" alt="egoist/mygo" /></a>
-  <img src="https://img.shields.io/badge/Shaders-Kage%20GPU-7C3AED?style=flat-square" alt="Kage GPU Shaders" />
-  <img src="https://img.shields.io/badge/GPU-Direct3D%2011%20%C2%B7%20FP16%20HDR-1E293B?style=flat-square" alt="Direct3D 11 FP16 HDR" />
-  <img src="https://img.shields.io/badge/Windows-DWM%20Fluent%202%20%C2%B7%20WIC-0369A1?style=flat-square" alt="Windows DWM Fluent 2 and WIC" />
-</p>
-
-需要 **Go 1.27+**（`CGO_ENABLED=0`），无需 GCC / MinGW / MSVC。完整编解码依赖、跨平台编译、着色器重建、无头 D3D11 截图与打包流程详见 **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)**。
+基于 **Go 1.27+**（`CGO_ENABLED=0`）、[`egoist/mygo`](https://github.com/egoist/mygo)、**Kage GPU 着色器**、**Direct3D 11 FP16 HDR** 与 **Windows DWM Fluent 2 / WIC** 构建，无需 GCC / MinGW / MSVC。完整编解码依赖、跨平台编译、着色器重建、无头 D3D11 截图与打包流程详见 **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)**。
 
 ```powershell
-# Windows 纯 Go 发行构建（约 16.96 MiB，开启原生 FP16 HDR 与预编译着色器）
+# Windows 纯 Go 发行构建（约 17.11 MiB，开启原生 FP16 HDR 与预编译着色器）
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 # 静态检查与全量测试
@@ -109,11 +104,16 @@ go vet -modfile build/go.hdr.mod ./...
 go test -modfile build/go.hdr.mod -count=1 ./...
 ```
 
-## 社区交流、开源协议与致谢
+## 社区交流
 
-- **LINUX DO 社区**：感谢 [**LINUX DO**](https://linux.do/)（新的理想型社区），欢迎各位佬友在社区与 [GitHub Discussions](https://github.com/KHWLGH/aicsiy/discussions) 交流使用体验、反馈 Bug 或提出建议。
+- **LINUX DO 社区**：感谢 [**LINUX DO**](https://linux.do/)（新的理想型社区），欢迎各位佬友在社区交流使用体验与建议。
+- **GitHub 社区**：欢迎前往 [GitHub Discussions](https://github.com/KHWLGH/aicsiy/discussions) 讨论想法，或在 [Issues](https://github.com/KHWLGH/aicsiy/issues) 反馈问题。
+- **Awesome MyGo**：已收录于 [**Awesome MyGo**](https://awesomemygo.dev/apps/aicsiy)。
+
+## 开源协议与致谢
+
 - **开源协议**：基于 [MIT License](LICENSE) 发布。
 - **第三方声明**：安装版和便携包随附 `THIRD-PARTY-NOTICES.txt`，列出所用 Go 组件的许可。Windows 安装向导由 [Inno Setup](https://jrsoftware.org/isinfo.php) 生成。
 - **底层引擎**：基于 [`egoist/mygo`](https://github.com/egoist/mygo) 构建。
 - **命名灵感**：源自 r-906 的歌曲 *《あなたしか見えないの》(All I Can See Is You)*。
-- **样张溯源**：高分辨率测试素材版权与来源详见 [testdata/samples/README.md](testdata/samples/README.md)。
+- **样张溯源**：高分辨率测试素材版权与来源详见 [testdata/samples/README.zh-CN.md](testdata/samples/README.zh-CN.md)。

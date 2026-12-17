@@ -1,17 +1,19 @@
-[← aicsiy](../README.zh-CN.md) · [使用手册](GUIDE.zh-CN.md) · **开发指南** · [English](DEVELOPMENT.md)
+[← aicsiy](../README.zh-CN.md) · [使用手册](GUIDE.zh-CN.md) · **开发指南** · [性能复测](PERFORMANCE.zh-CN.md) · [更新日志](../CHANGELOG.md) | [English](DEVELOPMENT.md)
 
 # 技术架构与开发指南
 
-**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 主程序约 **16.96 MiB**，可独立运行。
+[技术栈](#技术栈) · [管线总览](#解码与渲染管线总览) · [目录结构](#仓库目录结构) · [预编译着色器](#五套预编译着色器与体积瘦身) · [性能设计](#性能设计与零-cgo-windows-集成) · [构建与测试](#构建测试与自动化流水线) · [版本与日志](#版本与更新日志流程)
+
+**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 主程序约 **17.11 MiB**，可独立运行。
 
 ## 技术栈
 
 | 架构分层 | 核心技术 / 依赖 | 在 `aicsiy` 中的职责 |
 | :--- | :--- | :--- |
-| **核心语言** | `Go 1.27+`（`CGO_ENABLED=0`） | 单文件构建，GC 配置为 `GOGC=200` 和 `GOMEMLIMIT=1.5GiB`。 |
+| **核心语言** | `Go 1.27+`（`CGO_ENABLED=0`） | 单文件构建，GC 配置为 `GOGC=100` 和 `GOMEMLIMIT=768 MiB`。 |
 | **原生 GPU UI** | [`egoist/mygo`](https://github.com/egoist/mygo)、`go-text/typesetting` | 即时模式原生 GPU 引擎、多实例窗口、HiDPI 中英文排版与系统文件对话框。 |
 | **着色器与图形** | 5 套预编译 `Kage` 着色器、`D3D11` / `Metal` / `OpenGL` | `present`、`hdr_present`、`grade`、`fluentAcrylic` 与 `alphaGrid`。 |
-| **系统级桥接** | `ebitengine/purego`、Win32 `DWM` / `WIC` COM | DWM 深浅色圆角窗框、常驻 WIC SIMD 解码、全尺寸 RAW、OLE 拖出、`StrCmpLogicalW`、打印与 JumpList。 |
+| **系统级桥接** | `ebitengine/purego`、Win32 `DWM` / `WIC` COM | DWM 深浅色圆角窗框、单遍定向 WIC SIMD 流式解码、全尺寸 RAW、OLE 拖出、`StrCmpLogicalW`、打印与 JumpList。 |
 | **编解码管线** | `gav1d`、`h265`、`jxl`、`picsetgo`、`x/image`、自研纯 Go | 37 种查看 + 11 种导出（含无损 VP8L WebP 与 16 位 BT.2020/PQ HDR PNG）。 |
 | **色彩与元数据** | `internal/radiance`、`internal/imgmeta` | 多屏 ICC、CICP / PQ / HLG / OpenEXR / Gain-Map 转换、Oklab 色卡与零依赖 EXIF/RAW 解析。 |
 
@@ -19,8 +21,8 @@
 
 ```mermaid
 flowchart LR
-    Input["37 种图像格式 / RAW / HDR"] --> Decode["WIC 256 行线程池 / 纯 Go 编解码"]
-    Decode --> Cache["RingCache 960 MiB + 缩略图库 320"]
+    Input["37 种图像格式 / RAW / HDR"] --> Decode["WIC 单遍定向分条流式解码 / 纯 Go 编解码"]
+    Decode --> Cache["RingCache 384 MiB + 缩略图库 320"]
     Cache --> Color["radiance ICC / PQ / HLG / Gain-Map"]
     Color --> Shaders["5 套预编译 Kage 着色器 (present / hdr_present / grade / Fluent Acrylic / Alpha)"]
     Shaders --> GPU["Direct3D 11 交换链 (FP16 HDR 或 SDR)"]
@@ -43,8 +45,8 @@ aicsiy/
 ├── internal/
 │   ├── app/                   # 状态机、异步目录水合 (StrCmpLogicalW)、配置与 52 项快捷键
 │   ├── archive/               # 只读压缩包引擎 (内置 ZIP/TAR + 外部 7z/NanaZip + AES-256-GCM 固实缓存)
-│   ├── cache/                 # 960 MiB RingCache、方向预取、320 槽位 ThumbStore、Oklab 与直方图引擎
-│   ├── decoder/               # 37 扩展名路由、常驻 WIC COM 线程池、渐进式 RAW、SVG 瓦片与动图管线
+│   ├── cache/                 # 384 MiB RingCache、[+1..+2, -1] 方向预取与在途预留、单拷贝 320 槽位 ThumbStore、Oklab 与直方图引擎
+│   ├── decoder/               # 37 扩展名路由、单遍定向 WIC COM 线程池、渐进式 RAW、SVG 瓦片与动图管线
 │   ├── editor/                # present/hdr_present/grade Kage 着色器、11 工具标注、WYSIWYG 导出与 VP8L
 │   ├── i18n/                  # 简体中文 / English 双语运行时词典
 │   ├── imgmeta/               # 零依赖 EXIF、GPS、IPTC/XMP 与 RAW 内嵌预览解析器
@@ -53,7 +55,7 @@ aicsiy/
 │   ├── ui/                    # 暗房工作室 Fluent 2 亚克力界面、舞台、快编工作台、圆柱刻度轮、标注与全窗设置/图库
 │   └── wincom/                # 基于 purego / syscall 的零 CGO COM 虚表封装
 ├── packaging/                 # Inno Setup 安装脚本 (.iss) 与多文件 Winget 清单
-├── patches/                   # 精简补丁 (mygo-hdr.patch：FP16 scRGB、GPU16 纹理、便携 DXBC 缓存与无头 GPU 标志)
+├── patches/                   # 精简补丁 (mygo-hdr.patch：FP16 scRGB 与 20s 回退、GPU16 纹理、Dispose/DropOnUpload/GPUGeneration、原生高刷节拍、无阻塞缩放、便携 DXBC 缓存与无头 GPU 标志)
 ├── resources/                 # icon.png、icon.ico 与内嵌图标资源
 ├── scripts/                   # patch_mygo.go、gen_shaders.go、gen_screenshots.go、genicon.go、build.ps1、package.ps1、write-notices.ps1、release-notes.ps1、test-installer.ps1
 └── testdata/samples/          # 28 种格式 CC0 / 公共领域 / BSD-3-Clause 高分辨率兼容性样张库
@@ -77,11 +79,11 @@ Windows 构建使用 DEFLATE 压缩的 D3D11 字节码和预编译 HLSL。各平
 
 | 子系统 | 设计与预算 | 实测 / 目标指标 |
 | :--- | :--- | :--- |
-| **Go GC 调优** | `GOGC=200`、`GOMEMLIMIT=1536 MiB`（`1.5 GiB`） | 大幅降低高速翻阅高像素连拍图时的 GC 停顿 |
-| **`RingCache` 与预烘焙** | `960 MiB`（`DefaultMaxCacheBytes`）、`[+1..+4, -1..-2]` 预取、`320` 槽位 `ThumbStore`、Fit Mipmap | 超预算按 LRU 严格淘汰并 `Asset.Close()` 释放显存 · 主线程 `DisplayBitmap` **0 ms** |
+| **Go GC 调优** | `GOGC=100`、`GOMEMLIMIT=768 MiB` | 24MP 连拍翻图峰值 Go 堆降低 **52–68%**，同时保持轻快 GC 响应 |
+| **`RingCache` 与 GPU 显存** | `384 MiB`（`DefaultMaxCacheBytes`）、`[+1..+2, -1]` 预取与在途字节预留、隐藏/最小化/图库 `TrimTo`、单拷贝 `320` 槽位 `ThumbStore`、后台预构建 `≤256px` Mipmap | 即时 D3D11 `Dispose()` + `DropOnUpload()`（关闭后 **0** 纹理泄漏，`GPUGeneration()` 驱动重置自动恢复）· 主线程 `DisplayBitmap` 缩图 **0 ms** |
 | **`OpenPathsFast`** | 单图立刻开解，同目录异步扫描与拼音排序 | 万图目录 **~0.05 ms** 抢占首帧解码 |
-| **WIC COM 线程池** | 锁定线程常驻 COM 工人 + `sync.Pool` 256 行条带池 | 5K JPEG（`5278×3519`）仅需 **~48 ms**（`3.1×` 标准库）· 缩略图 **~1 ms** |
-| **120Hz 实时直方图** | `GradeEvaluator` 将常量矩阵外提出像素循环 | **~0.5 ms** 同步刷新 128-bin 光色直方图 |
+| **WIC COM 线程池** | 锁定线程常驻 COM 工人 + 单遍 `≤6 MiB` 定向流式分条（融合 EXIF `2..8` 与 32×32 L1 分块转置） | 24MP 竖拍 JPEG 仅需 **~96–98 ms**（分配 **-39%**）· 缩略图 **~1 ms** |
+| **界面、直方图与压缩包 I/O** | 零鼠标移动整树重建、图库虚拟化（可视行+上下 1 行预载）、手势双线性降级 + 70ms 精渲染落定、异步合批 `FillPath` 直方图、256 KiB 头部直读 ZIP EXIF 与缓冲 `imgmeta` | 鼠标移动 CPU **-99.2%** · 图库首帧加载 **-70%** · 直方图绘制 **-97.8%** · 压缩包 EXIF **提速 34.5×** |
 | **Win32 与 IPC** | DWM 深浅色窗框、哈希命名管道（支持 `>64 KiB`）、手动 WinHTTP | 全程零 CGO；支持 `portable.txt` 隔离与 SHA-256 校验更新 |
 
 ## 构建、测试与自动化流水线
@@ -171,4 +173,4 @@ $env:ISCC_PATH = 'C:\Program Files\Inno Setup 7\ISCC.exe'
 
 ---
 
-[← 使用手册](GUIDE.zh-CN.md) · [返回主页](../README.zh-CN.md)
+[← 使用手册](GUIDE.zh-CN.md) · [返回主页](../README.zh-CN.md) · [性能复测 →](PERFORMANCE.zh-CN.md)

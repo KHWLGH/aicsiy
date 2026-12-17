@@ -1,17 +1,19 @@
-[← aicsiy](../README.md) · [User Guide](GUIDE.md) · **Development** · [简体中文](DEVELOPMENT.zh-CN.md)
+[← aicsiy](../README.md) · [User Guide](GUIDE.md) · **Development** · [Performance](PERFORMANCE.md) · [Changelog](../CHANGELOG.md) | [简体中文](DEVELOPMENT.zh-CN.md)
 
 # Architecture & Development Guide
 
-**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is about **16.96 MiB**.
+[Tech Stack](#tech-stack) · [Pipeline](#rendering--decoding-pipeline) · [Repository Structure](#repository-structure) · [Precompiled Shaders](#five-precompiled-shaders--binary-slimming) · [Performance Design](#performance--zero-cgo-windows-architecture) · [Building & Testing](#building-testing--automation) · [Versioning](#versioning--changelog-workflow)
+
+**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is about **17.11 MiB**.
 
 ## Tech Stack
 
 | Layer | Technologies | Role in `aicsiy` |
 | :--- | :--- | :--- |
-| **Core Language** | `Go 1.27+` (`CGO_ENABLED=0`) | Single executable with `GOGC=200` and `GOMEMLIMIT=1.5GiB`. |
+| **Core Language** | `Go 1.27+` (`CGO_ENABLED=0`) | Single executable with `GOGC=100` and `GOMEMLIMIT=768 MiB`. |
 | **UI & Windowing** | [`egoist/mygo`](https://github.com/egoist/mygo), `go-text/typesetting` | Immediate-mode native GPU UI, multi-instance windows, CJK/EN HiDPI text shaping & OS dialogs. |
 | **GPU & Shaders** | 5 precompiled `Kage` shaders, `D3D11` / `Metal` / `OpenGL` | `present`, `hdr_present`, `grade`, `fluentAcrylic`, and `alphaGrid`. |
-| **OS Integration** | `ebitengine/purego`, Win32 `DWM` / `WIC` COM | DWM Dark/Light rounded frames, persistent WIC SIMD decoding, full-sensor RAW, OLE drag-out, `StrCmpLogicalW`, Print & JumpList. |
+| **OS Integration** | `ebitengine/purego`, Win32 `DWM` / `WIC` COM | DWM Dark/Light rounded frames, single-pass oriented WIC SIMD streaming, full-sensor RAW, OLE drag-out, `StrCmpLogicalW`, Print & JumpList. |
 | **Codec Pipeline** | `gav1d`, `h265`, `jxl`, `picsetgo`, `x/image`, pure-Go | 37-extension viewing + 11-extension export (incl. lossless VP8L WebP & 16-bit BT.2020/PQ HDR PNG). |
 | **Color Science** | `internal/radiance`, `internal/imgmeta` | Multi-monitor ICC, CICP / PQ / HLG / OpenEXR / Gain-Map transforms, Oklab palettes & zero-dep EXIF/RAW. |
 
@@ -19,8 +21,8 @@
 
 ```mermaid
 flowchart LR
-    Input["37 Image Formats / RAW / HDR"] --> Decode["WIC 256-Row Pool / Pure-Go Codecs"]
-    Decode --> Cache["RingCache 960 MiB + ThumbStore 320"]
+    Input["37 Image Formats / RAW / HDR"] --> Decode["WIC Oriented Strip Streaming / Pure-Go Codecs"]
+    Decode --> Cache["RingCache 384 MiB + ThumbStore 320"]
     Cache --> Color["radiance ICC / PQ / HLG / Gain-Map"]
     Color --> Shaders["5 Precompiled Kage Shaders (present / hdr_present / grade / Fluent Acrylic / Alpha)"]
     Shaders --> GPU["Direct3D 11 Swap Chain (FP16 HDR or SDR)"]
@@ -43,8 +45,8 @@ aicsiy/
 ├── internal/
 │   ├── app/                   # State machine, async folder playlist (StrCmpLogicalW), settings & 52 shortcuts
 │   ├── archive/               # Read-only archive engine (built-in ZIP/TAR + 7z/NanaZip CLI + AES-256-GCM spill cache)
-│   ├── cache/                 # 960 MiB RingCache, asymmetric prefetch, 320-slot ThumbStore, Oklab & histograms
-│   ├── decoder/               # 37-extension router, persistent WIC COM pool, progressive RAW, SVG & animated codecs
+│   ├── cache/                 # 384 MiB RingCache, [+1..+2, -1] prefetch + in-flight reservation, single-copy 320-slot ThumbStore, Oklab & histograms
+│   ├── decoder/               # 37-extension router, single-pass oriented WIC COM pool, progressive RAW, SVG & animated codecs
 │   ├── editor/                # present/hdr_present/grade Kage shaders, 11-tool annotations, WYSIWYG export & VP8L
 │   ├── i18n/                  # Runtime Simplified Chinese / English string catalog
 │   ├── imgmeta/               # Zero-dependency EXIF, GPS, IPTC/XMP & RAW embedded preview parser
@@ -53,7 +55,7 @@ aicsiy/
 │   ├── ui/                    # Studio Darkroom Fluent 2 Acrylic chrome, stage, Quick Edit, Tick Wheel, Annotate & Settings
 │   └── wincom/                # Minimal CGO-free COM vtable helpers via purego / syscall
 ├── packaging/                 # Inno Setup installer (.iss) & multi-file Winget manifests
-├── patches/                   # Lean mygo-hdr.patch (FP16 scRGB, GPU16 textures, portable DXBC cache & headless GPU flag)
+├── patches/                   # Lean mygo-hdr.patch (FP16 scRGB + 20s revert, GPU16 textures, Dispose/DropOnUpload/GPUGeneration, native-Hz pacing, non-blocking resize, portable DXBC cache & headless GPU flag)
 ├── resources/                 # icon.png, icon.ico & embedded icon assets
 ├── scripts/                   # patch_mygo.go, gen_shaders.go, gen_screenshots.go, genicon.go, build.ps1, package.ps1, write-notices.ps1, release-notes.ps1, test-installer.ps1
 └── testdata/samples/          # 28 CC0 / Public Domain / BSD-3-Clause high-resolution test samples
@@ -77,11 +79,11 @@ Windows builds embed DEFLATE-compressed D3D11 bytecode and precompiled HLSL. Eac
 
 | Subsystem | Design & Budget | Target |
 | :--- | :--- | :--- |
-| **Go GC Tuning** | `GOGC=200`, `GOMEMLIMIT=1536 MiB` (`1.5 GiB`) | Cuts GC pauses across rapid photo bursts |
-| **`RingCache` & Pre-Bake** | `960 MiB` (`DefaultMaxCacheBytes`), `[+1..+4, -1..-2]` prefetch, `320`-slot `ThumbStore`, Fit mipmaps | Deterministic eviction + `Asset.Close()` GPU release · **0 ms** main-thread `DisplayBitmap` |
+| **Go GC Tuning** | `GOGC=100`, `GOMEMLIMIT=768 MiB` | Cuts peak Go heap by **52–68%** across rapid 24MP photo bursts while keeping GC responsive |
+| **`RingCache` & GPU Memory** | `384 MiB` (`DefaultMaxCacheBytes`), `[+1..+2, -1]` prefetch with in-flight byte reservation, hide/minimize/Gallery `TrimTo`, single-copy `320`-slot `ThumbStore`, prebuilt `≤256px` mipmaps | Immediate D3D11 `Dispose()` + `DropOnUpload()` (**0** leaked textures on close, `GPUGeneration()` device-reset recovery) · **0 ms** UI-thread `DisplayBitmap` zoom-out |
 | **`OpenPathsFast`** | Instant single-file prime + async folder hydration | **~0.05 ms** open in 10k-file directories |
-| **WIC COM Pool** | Locked-thread COM workers + `sync.Pool` 256-row strips | **~48 ms** 5K JPEG (`3.1×` stdlib) · **~1 ms** thumbs |
-| **Graded Histogram** | `GradeEvaluator` hoisted constants | **~0.5 ms** live 128-bin update at 120Hz |
+| **WIC COM Pool** | Locked-thread COM workers + single-pass `≤6 MiB` oriented strip streaming (fused EXIF `2..8` with 32×32 L1-tiled transpose) | **~96–98 ms** 24MP portrait JPEG (**-39% B/op**) · **~1 ms** thumbs |
+| **UI, Histogram & Archive I/O** | Zero mouse-move `View()` rebuilds, virtualized Gallery (visible rows + 1-row overscan), dynamic bilinear gesture pass + 70ms HQ settle, async batched `FillPath` histogram, 256 KiB header-only ZIP EXIF & pooled `imgmeta` reader | **-99.2%** mouse-move CPU · **-70%** Gallery Frame-1 loads · **-97.8%** histogram ops · **34.5×** archive EXIF |
 | **Win32 & IPC** | DWM Dark/Light frames, hashed named pipes (`>64 KiB`), manual WinHTTP | Zero CGO; true `portable.txt` isolation & SHA-256 verified updates |
 
 ## Building, Testing & Automation
@@ -171,4 +173,4 @@ Select **Actions → Release → Run workflow** on GitHub to download and verify
 
 ---
 
-[← User Guide](GUIDE.md) · [Back to README](../README.md)
+[← User Guide](GUIDE.md) · [Back to README](../README.md) · [Performance & Verification →](PERFORMANCE.md)

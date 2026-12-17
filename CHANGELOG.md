@@ -1,3 +1,5 @@
+[← README](README.md) ([简体中文](README.zh-CN.md)) · [User Guide](docs/GUIDE.md) ([使用手册](docs/GUIDE.zh-CN.md)) · [Development](docs/DEVELOPMENT.md) ([开发指南](docs/DEVELOPMENT.zh-CN.md)) · [Performance](docs/PERFORMANCE.md) ([性能复测](docs/PERFORMANCE.zh-CN.md)) · **Changelog**
+
 # Changelog
 
 This file is the version index. Release notes are maintained per version and language under `changelog/<version>/en-US.md` and `changelog/<version>/zh-CN.md`.
@@ -10,6 +12,10 @@ During development, maintain the Unreleased drafts ([English](changelog/unreleas
 ## [Unreleased]
 
 [English Draft](changelog/unreleased/en-US.md) · [简体中文草稿](changelog/unreleased/zh-CN.md)
+
+## [1.1.2] - 2026-12-17
+
+[English](changelog/1.1.2/en-US.md) · [简体中文](changelog/1.1.2/zh-CN.md)
 
 ## [1.1.1] - 2026-12-16
 

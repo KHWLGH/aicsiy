@@ -1,10 +1,10 @@
-[← aicsiy](../README.zh-CN.md) · **使用手册** · [开发指南](DEVELOPMENT.zh-CN.md) · [English](GUIDE.md)
+[← aicsiy](../README.zh-CN.md) · **使用手册** · [开发指南](DEVELOPMENT.zh-CN.md) · [性能复测](PERFORMANCE.zh-CN.md) · [更新日志](../CHANGELOG.md) | [English](GUIDE.md)
 
 # 使用手册与完整参考
 
-[快速上手](#快速上手) · [压缩包浏览](#压缩包浏览) · [工作区与快编](#工作区与快编) · [支持格式与 HDR](#支持格式与-hdr) · [快捷键与手势](#快捷键与手势)
+[快速上手](#快速上手) · [工作区与快编](#工作区与快编) · [压缩包浏览](#压缩包浏览) · [支持格式与 HDR](#支持格式与-hdr) · [快捷键与手势](#快捷键与手势)
 
-**aicsiy** 在同一窗口内提供看图、EXIF 与直方图检视、调色、裁剪和标注。快编以 120 Hz 为目标，实际帧率取决于显示器、GPU 与图像负载。
+**aicsiy** 在同一窗口内提供看图、EXIF 与直方图检视、调色、裁剪和标注，渲染节拍按高刷显示器原生刷新率自适应（120 Hz / 144 Hz / 240 Hz+）。实际帧率取决于显示器、GPU 与图像负载。
 
 ## 快速上手
 
@@ -13,18 +13,6 @@
 | **便携模式** | 解压 `aicsiy-v*-windows-amd64-portable.zip` 并保留程序旁的 `portable.txt`。程序将 `settings.json`、`ShaderCache/` DXBC 着色器缓存和 `logs/` 全部存在该目录，零写入 `%APPDATA%` / `%LOCALAPPDATA%`。 |
 | **安装版** | 运行 `aicsiy-v*-windows-amd64-setup.exe`，选择为当前用户或所有用户安装。可勾选在「打开方式」和「默认应用」中显示 aicsiy。要设置默认看图程序，请前往 Windows「默认应用」。 |
 | **命令行启动** | `aicsiy.exe "D:\Photos\IMG_001.CR3"` 会优先加载指定照片并在后台扫描同目录，也可以传入文件夹或多张照片路径。 |
-
-## 压缩包浏览
-
-用「打开图片」选择一个压缩包，将单个压缩包拖进窗口，或运行 `aicsiy.exe "D:\Photos\Album.cbz"`。标题栏出现「压缩包」后，可用方向键或底部缩略图翻页。遇到密码提示时按 `Esc` 可取消。包内文件只读，修改后请用「另存为」保存到包外。重命名、删除和覆盖仅适用于普通文件。
-
-程序会在后台读取压缩包目录。按 `Esc` 可取消，读取失败时仍能浏览原来的图片。按 `F5` 重新读取目录，如果当前条目仍在，会保留这一页。复制路径会得到压缩包本身的路径。打印时程序会生成临时 PNG。需要用其他程序打开图片时，请先将它另存到包外。
-
-![在压缩包中浏览四张照片](screenshots/zh/archive.webp)
-
-- 普通 ZIP/CBZ（未加密 Store / Deflate）与 TAR / TAR.GZ (`.tgz`) / TAR.BZ2 (`.tbz2`) 均支持内置零依赖读取；多子目录漫画/图集按章节与文件名自然排序。
-- 7z/CB7、RAR/CBR、TAR.XZ (`.txz`) / TAR.ZST (`.tzst`)、加密包和使用其他压缩算法的 ZIP 需要 7-Zip 或 NanaZip 命令行工具（RAR / Zstd 支持取决于工具版本）。可在 **设置 → 通用 → 压缩包浏览** 查看检测结果。
-- 同一位置可设置固实压缩包的临时磁盘缓存上限，提供 128、256（默认）、512 和 1024 MiB。加密固实包的临时缓存采用 AES-256-GCM 加密，切换或关闭压缩包时清理；加密包打印产生的临时 PNG 会在退出程序时自动清除。（注：调用外部 7-Zip / NanaZip CLI 解密加密包时需通过子进程参数传递密码，这是外部 7z CLI 的固有机制。）
 
 ## 工作区与快编
 
@@ -123,7 +111,7 @@
 </p>
 
 - **单张快编**。调色、裁剪和标注都锁定当前图片和页码。按 `E` 结束编辑，回到看图后再用方向键切图。要复用调色，先按 `Ctrl+Shift+C` 复制配方，切图后进入快编，按 `Ctrl+Shift+V` 粘贴。
-- **图库与切图**。图库（`G`）支持按名称筛选、排序和分页，每页 120 张。进入图库、在命令面板选择其他图片、替换当前图片或关闭窗口时，如果有未保存的修改，可以保存、放弃或取消。取消会保留当前编辑。
+- **图库与切图**。图库（`G`）支持按名称筛选、排序与每页 120 张虚拟化网格（仅挂载并加载可视行及上下 1 行预载缩略图）。进入图库、在命令面板选择其他图片、替换当前图片或关闭窗口时，如果有未保存的修改，可以保存、放弃或取消。取消会保留当前编辑。
 - **安全保存**。在快编中按 `Ctrl+S` 可另存为副本，或在格式允许时覆盖当前图片。可以选择去除 EXIF/GPS。加载完成前无法保存。动图和多页图片只能另存当前帧或当前页。保存期间暂停编辑，失败后可重试。
 - **Windows 日用细节**：顶栏文件名原生 **OLE 拖出**（带实时缩略图）、`F2` 重命名、回收站/永久删除确认、剪贴板粘贴（`Ctrl+V`）、系统打印（`Ctrl+P`）与 OneDrive 云端占位符安全保护。
 
@@ -144,15 +132,31 @@
 | **快捷键** | 搜索过滤、按键录制、同作用域冲突自动解绑、单项与全局恢复默认（共 52 项） |
 | **关于** | 品牌卡片与 `去 GitHub 给个 Star`、**软件更新**（手动检查、可选 24 小时静默检查默认关闭、预览版通道、更新说明预览、流式下载与 SHA-256 完整性校验、便携版二次确认替换 / 安装版直接启动安装包、跳过此版本）、完整 37+11 格式徽章总览及运行环境诊断（复制信息、定位配置、打开崩溃日志目录） |
 
+## 压缩包浏览
+
+<p align="center">
+  <img src="screenshots/zh/archive.webp" alt="在压缩包中浏览四张照片" width="100%" />
+  <br />
+  <sub><strong>压缩包直览</strong> — 内置免解压翻阅 ZIP/CBZ 与 TAR 系列归档，安装 7-Zip / NanaZip 后扩展支持 7z、RAR、TAR.XZ/ZST 与加密包。</sub>
+</p>
+
+用「打开图片」选择一个压缩包，将单个压缩包拖进窗口，或运行 `aicsiy.exe "D:\Photos\Album.cbz"`。标题栏出现「压缩包」后，可用方向键或底部缩略图翻页。遇到密码提示时按 `Esc` 可取消。包内文件只读，修改后请用「另存为」保存到包外。重命名、删除和覆盖仅适用于普通文件。
+
+程序会在后台读取压缩包目录。按 `Esc` 可取消，读取失败时仍能浏览原来的图片。按 `F5` 重新读取目录，如果当前条目仍在，会保留这一页。复制路径会得到压缩包本身的路径。打印时程序会生成临时 PNG。需要用其他程序打开图片时，请先将它另存到包外。
+
+- 普通 ZIP/CBZ（未加密 Store / Deflate）与 TAR / TAR.GZ (`.tgz`) / TAR.BZ2 (`.tbz2`) 均支持内置零依赖读取；多子目录漫画/图集按章节与文件名自然排序。
+- 7z/CB7、RAR/CBR、TAR.XZ (`.txz`) / TAR.ZST (`.tzst`)、加密包和使用其他压缩算法的 ZIP 需要 7-Zip 或 NanaZip 命令行工具（RAR / Zstd 支持取决于工具版本）。可在 **设置 → 通用 → 压缩包浏览** 查看检测结果。
+- 同一位置可设置固实压缩包的临时磁盘缓存上限，提供 128、256（默认）、512 和 1024 MiB。加密固实包的临时缓存采用 AES-256-GCM 加密，切换或关闭压缩包时清理；加密包打印产生的临时 PNG 会在退出程序时自动清除。（注：调用外部 7-Zip / NanaZip CLI 解密加密包时需通过子进程参数传递密码，这是外部 7z CLI 的固有机制。）
+
 ## 支持格式与 HDR
 
-**aicsiy** 全程使用纯 Go（`CGO_ENABLED=0`）编解码架构，原生覆盖 **37 种查看扩展名**与 **11 种导出格式**，在 Windows 下搭配常驻 WIC SIMD 分带线程池与硬件 FP16 scRGB HDR 直显。
+**aicsiy** 全程使用纯 Go（`CGO_ENABLED=0`）编解码架构，原生覆盖 **37 种查看扩展名**与 **11 种导出格式**，在 Windows 下搭配单遍定向 WIC SIMD 流式分条解码与硬件 FP16 scRGB HDR 直显。
 
 ### 全部 37 种查看扩展名（`app.SupportedFormatGroups()`）
 
 | 分类 | 数量 | 扩展名列表 | 解码机制 |
 | :--- | :---: | :--- | :--- |
-| **常用、动图与矢量** | **13** | `.png`, `.apng`, `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.webp`, `.gif`, `.bmp`, `.dib`, `.tif`, `.tiff`, `.svg` | 常驻 Windows WIC COM 256 行 SIMD 池并自动回退纯 Go；O(1) 内存流式动图 WebP 与像素炸弹防护 GIF/APNG；多页 TIFF；无头 `.dib`；异步缩放瓦片 SVG |
+| **常用、动图与矢量** | **13** | `.png`, `.apng`, `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.webp`, `.gif`, `.bmp`, `.dib`, `.tif`, `.tiff`, `.svg` | 单遍定向 Windows WIC COM SIMD 流式分条解码并自动回退纯 Go；2 槽环形缓冲流式动图 WebP 与像素炸弹防护 GIF/APNG；多页 TIFF；无头 `.dib`；异步缩放瓦片 SVG |
 | **次世代与 HDR** | **4** | `.avif`, `.heic`, `.heif`, `.jxl` | 纯 Go `gav1d` (AVIF)、`h265` (HEIC/HEIF)、`jxl` (JPEG XL) 搭配 8-bit SDR HEIC WIC 加速；保留 ICC、CICP PQ/HLG 与 Gain-Map |
 | **专业图像与资产** | **11** | `.exr`, `.psd`, `.dds`, `.tga`, `.ico`, `.cur`, `.qoi`, `.kra`, `.jxr`, `.wdp`, `.hdp` | 严格支持 `displayWindow` 的 OpenEXR；分层 PSD（RGB/灰度/CMYK）；`.dds`；RLE `.tga`；多尺寸 `.ico`/`.cur`；`.qoi`；Krita `.kra`；WIC JPEG XR（`.jxr/.wdp/.hdp`） |
 | **相机 RAW 预览** | **9** | `.cr2`, `.cr3`, `.nef`, `.arw`, `.dng`, `.raf`, `.orf`, `.rw2`, `.pef` | 优先显示内嵌预览。Windows WIC 解码器支持该相机时，后台加载全尺寸图像。iPhone SE DNG 和 EOS R6 CR3 两张样片的内嵌预览实测均在 10 ms 内。[测试条件](PERFORMANCE.zh-CN.md) |
@@ -169,13 +173,13 @@
 
 ### 原生 FP16 HDR 与多屏 ICC 色彩管理
 
-- **Direct3D 11 FP16 scRGB 交换链**（`patches/mygo-hdr.patch`）：Windows HDR 显示器下自动启用高精度浮点合成（`hdr_present.kage`），窗口拖回 SDR 显示器时动态回落解锁。
+- **Direct3D 11 FP16 scRGB 交换链**（`patches/mygo-hdr.patch`）：Windows HDR 显示器下自动启用高精度浮点合成（`hdr_present.kage`），离开 HDR 回到 SDR 满 20 秒后自动回退 8 位交换链（回收 FP16 显存并恢复显示器 ICC），并在显卡驱动重置 / TDR / 休眠唤醒 / RDP 切换时无感恢复画面。
 - **完整 HDR 信号管线**：支持线性浮点 `OpenEXR`、CICP `PQ (ST 2084)` 与 `HLG` 以及基于系统显示器 HDR 白电平（`MonitorDisplayColorInfo`）加权的 **ISO 21496-1 Gain-Map AVIF**。
 - **多屏显示 ICC（`internal/radiance`）**：实时读取窗口所在主/副显示器的 Windows ICC 配置，支持 Display P3、Adobe RGB、BT.2020、灰度 `kTRC` 与 CMYK/Lab `A2B1`/`B2A1` 回退（避免 CMYK PSD 双重配置文件叠加）。
 
 ### 高分辨率测试样张库
 
-仓库内全部 **28 种主力图像格式家族**（CC0 1.0 / NASA Public Domain / BSD-3-Clause）均已纳入 [`testdata/samples/`](../testdata/samples/README.md)，可通过以下命令验证解码兼容性：
+仓库内全部 **28 种主力图像格式家族**（CC0 1.0 / NASA Public Domain / BSD-3-Clause）均已纳入 [`testdata/samples/`](../testdata/samples/README.zh-CN.md)，可通过以下命令验证解码兼容性：
 
 ```powershell
 go test -modfile build/go.hdr.mod -v ./internal/decoder -run TestRepositoryHighResFormatSamplesCompatibility

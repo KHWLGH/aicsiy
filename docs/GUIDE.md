@@ -1,10 +1,10 @@
-[← aicsiy](../README.md) · **User Guide** · [Development](DEVELOPMENT.md) · [简体中文](GUIDE.zh-CN.md)
+[← aicsiy](../README.md) · **User Guide** · [Development](DEVELOPMENT.md) · [Performance](PERFORMANCE.md) · [Changelog](../CHANGELOG.md) | [简体中文](GUIDE.zh-CN.md)
 
 # User Guide & Reference
 
-[Getting Started](#getting-started) · [Archive Browsing](#archive-browsing) · [Workspace & Editing](#workspace-and-editing) · [Formats, RAW & HDR](#formats-raw-and-hdr) · [Keyboard & Mouse Shortcuts](#keyboard-and-mouse-shortcuts)
+[Getting Started](#getting-started) · [Workspace & Editing](#workspace-and-editing) · [Archive Browsing](#archive-browsing) · [Formats, RAW & HDR](#formats-raw-and-hdr) · [Keyboard & Mouse Shortcuts](#keyboard-and-mouse-shortcuts)
 
-**aicsiy** brings viewing, EXIF and color inspection, grading, cropping and annotation into one window. Quick Edit targets 120 Hz. Actual frame rates depend on the display, GPU and image workload.
+**aicsiy** brings viewing, EXIF and color inspection, grading, cropping and annotation into one window, adapting rendering pace to native high-refresh displays (120 Hz / 144 Hz / 240 Hz+). Actual frame rates depend on the display, GPU and image workload.
 
 ## Getting Started
 
@@ -13,18 +13,6 @@
 | **Portable Mode** | Extract `aicsiy-v*-windows-amd64-portable.zip` and keep `portable.txt` next to `aicsiy.exe`. Stores `settings.json`, `ShaderCache/` DXBC shader cache, and `logs/` locally with zero `%APPDATA%` / `%LOCALAPPDATA%` writes. |
 | **Installer** | Run `aicsiy-v*-windows-amd64-setup.exe` for one or all users. You can add aicsiy to **Open With** and **Default Apps**. To make it your default viewer, select it in Windows **Default Apps**. |
 | **Command Line** | `aicsiy.exe "D:\Photos\IMG_001.CR3"` loads the selected photo while scanning its folder in the background. You can also pass a folder or multiple photo paths. |
-
-## Archive browsing
-
-Select an archive with **Open Image**, drop one archive onto the window, or run `aicsiy.exe "D:\Photos\Album.cbz"`. Look for **Archive** in the title bar and use the arrow keys or filmstrip to turn pages. Press `Esc` to cancel a password prompt. Archive entries are read-only. Use **Save As** to keep edits outside the archive. Rename, delete and overwrite are available for ordinary files.
-
-Archive contents load in the background. Press `Esc` to cancel. If loading fails, you can keep browsing the previous images. Press `F5` to refresh the list and stay on the current entry if it still exists. Copy Path copies the archive path. Printing creates a temporary PNG. To use another application, save a copy outside the archive first.
-
-![Browsing four photos inside a CBZ file](screenshots/en/archive.webp)
-
-- Built-in zero-dependency readers handle unencrypted Store/Deflate ZIP/CBZ and TAR / TAR.GZ (`.tgz`) / TAR.BZ2 (`.tbz2`); nested folders sort in natural chapter order.
-- 7z/CB7, RAR/CBR, TAR.XZ (`.txz`) / TAR.ZST (`.tzst`), encrypted archives, and other ZIP compression methods require the 7-Zip or NanaZip command-line tool (RAR / Zstd support depends on the tool version). Check detection under **Settings → General → Archive Browsing**.
-- The same panel lets you limit temporary disk space for solid archives to 128, 256 (default), 512, or 1024 MiB. Encrypted solid archives use AES-256-GCM for temporary cache files (cleared on switch/close), and temporary print PNGs from encrypted archives are removed on exit. *(Note: external 7-Zip / NanaZip CLI decryption passes the password via child process arguments, an inherent limitation of the 7z CLI.)*
 
 ## Workspace and Editing
 
@@ -123,7 +111,7 @@ Morphs in place (`E`) into a unified **Adjust**, **Crop (`C`)**, and **Annotate 
 </p>
 
 - **One image at a time.** Adjust, Crop and Annotate keep the current image and page selected. Press `E` to finish editing, then use the arrow keys in View. To reuse a grade, copy the recipe with `Ctrl+Shift+C`, switch images, enter Quick Edit and paste with `Ctrl+Shift+V`.
-- **Gallery and navigation.** Gallery (`G`) supports filename filtering, sorting and 120 images per page. If you have unsaved changes, opening Gallery, choosing another image from the command palette, replacing the current image or closing the window lets you save, discard or cancel. Cancel keeps your edits.
+- **Gallery and navigation.** Gallery (`G`) supports filename filtering, sorting, and virtualized 120-image pages (mounting and loading thumbnails only for visible rows plus a 1-row overscan). If you have unsaved changes, opening Gallery, choosing another image from the command palette, replacing the current image or closing the window lets you save, discard or cancel. Cancel keeps your edits.
 - **Safe saving.** In Quick Edit, press `Ctrl+S` to save a copy or overwrite the current file when supported. You can strip EXIF/GPS metadata. Wait for the image to finish loading before saving. For animations and multi-page files, Save As exports the current frame or page. Editing pauses during a save. If the write fails, you can retry.
 - **Windows Explorer Workflow**: Native **OLE drag-out** with thumbnail preview, `F2` rename, Recycle Bin / Permanent Delete confirmation, clipboard paste (`Ctrl+V`), Shell Print (`Ctrl+P`), and OneDrive cloud safety.
 
@@ -144,6 +132,22 @@ Morphs in place (`E`) into a unified **Adjust**, **Crop (`C`)**, and **Annotate 
 | **Shortcuts** | Live filter, keycap recorder, overlapping-scope conflict resolution, per-row Reset/Unbind across all 52 shortcuts |
 | **About** | Brand hero card & `Star on GitHub`, **Software Updates** (manual check, opt-in 24h auto-check off by default, pre-release channel, release notes preview, streaming download with SHA-256 verification, portable consented replace / installer launch & skip version), complete 37+11 format badge registry, and diagnostics (`Copy Info`, reveal config, open crash `logs/`) |
 
+## Archive Browsing
+
+<p align="center">
+  <img src="screenshots/en/archive.webp" alt="Browsing four photos inside a CBZ archive" width="100%" />
+  <br />
+  <sub><strong>Direct Archive Browsing</strong> — Open ZIP/CBZ and TAR series directly in place, with optional 7-Zip / NanaZip support for 7z, RAR, TAR.XZ/ZST, and encrypted archives.</sub>
+</p>
+
+Select an archive with **Open Image**, drop one archive onto the window, or run `aicsiy.exe "D:\Photos\Album.cbz"`. Look for **Archive** in the title bar and use the arrow keys or filmstrip to turn pages. Press `Esc` to cancel a password prompt. Archive entries are read-only. Use **Save As** to keep edits outside the archive. Rename, delete and overwrite are available for ordinary files.
+
+Archive contents load in the background. Press `Esc` to cancel. If loading fails, you can keep browsing the previous images. Press `F5` to refresh the list and stay on the current entry if it still exists. Copy Path copies the archive path. Printing creates a temporary PNG. To use another application, save a copy outside the archive first.
+
+- Built-in zero-dependency readers handle unencrypted Store/Deflate ZIP/CBZ and TAR / TAR.GZ (`.tgz`) / TAR.BZ2 (`.tbz2`); nested folders sort in natural chapter order.
+- 7z/CB7, RAR/CBR, TAR.XZ (`.txz`) / TAR.ZST (`.tzst`), encrypted archives, and other ZIP compression methods require the 7-Zip or NanaZip command-line tool (RAR / Zstd support depends on the tool version). Check detection under **Settings → General → Archive Browsing**.
+- The same panel lets you limit temporary disk space for solid archives to 128, 256 (default), 512, or 1024 MiB. Encrypted solid archives use AES-256-GCM for temporary cache files (cleared on switch/close), and temporary print PNGs from encrypted archives are removed on exit. *(Note: external 7-Zip / NanaZip CLI decryption passes the password via child process arguments, an inherent limitation of the 7z CLI.)*
+
 ## Formats, RAW and HDR
 
 **aicsiy** decodes **37 viewing extensions** and exports **11 image formats** purely in Go (`CGO_ENABLED=0`), pairing persistent Windows WIC SIMD acceleration with native pure-Go codecs and FP16 scRGB HDR rendering.
@@ -152,7 +156,7 @@ Morphs in place (`E`) into a unified **Adjust**, **Crop (`C`)**, and **Annotate 
 
 | Group | Count | Extensions | Decode Mechanism |
 | :--- | :---: | :--- | :--- |
-| **Standard, Animated & Vector** | **13** | `.png`, `.apng`, `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.webp`, `.gif`, `.bmp`, `.dib`, `.tif`, `.tiff`, `.svg` | WIC COM 256-row SIMD pool with pure-Go fallback; O(1)-RAM streaming animated WebP & guarded GIF/APNG; multi-page TIFF; headerless `.dib`; async zoom-invariant tiled SVG |
+| **Standard, Animated & Vector** | **13** | `.png`, `.apng`, `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.webp`, `.gif`, `.bmp`, `.dib`, `.tif`, `.tiff`, `.svg` | Single-pass oriented WIC COM SIMD strip streaming with pure-Go fallback; 2-slot ring-buffer streaming animated WebP & guarded GIF/APNG; multi-page TIFF; headerless `.dib`; async zoom-invariant tiled SVG |
 | **Next-Gen & HDR** | **4** | `.avif`, `.heic`, `.heif`, `.jxl` | Pure-Go `gav1d` (AVIF), `h265` (HEIC/HEIF), `jxl` (JPEG XL) + WIC acceleration for 8-bit SDR HEIC; preserves ICC, CICP PQ/HLG & Gain Maps |
 | **Professional & Assets** | **11** | `.exr`, `.psd`, `.dds`, `.tga`, `.ico`, `.cur`, `.qoi`, `.kra`, `.jxr`, `.wdp`, `.hdp` | `displayWindow`-accurate OpenEXR; layered PSD (RGB/Gray/CMYK); `.dds`; RLE `.tga`; multi-size `.ico`/`.cur`; `.qoi`; Krita `.kra`; WIC JPEG XR (`.jxr/.wdp/.hdp`) |
 | **Camera RAW Previews** | **9** | `.cr2`, `.cr3`, `.nef`, `.arw`, `.dng`, `.raf`, `.orf`, `.rw2`, `.pef` | Shows the embedded preview first and loads the full image when a compatible Windows WIC codec is available. Embedded previews took under 10 ms on the iPhone SE DNG and EOS R6 CR3 samples. [Benchmark details](PERFORMANCE.md) |
@@ -169,7 +173,7 @@ Supported export formats: `.png`, `.jpg`, `.jpeg`, `.webp`, `.avif`, `.jxl`, `.h
 
 ### Native FP16 HDR & Multi-Monitor ICC
 
-- **Direct3D 11 FP16 scRGB Swap Chain** (`patches/mygo-hdr.patch`): Automatically activates float composition (`hdr_present.kage`) on Windows HDR monitors and un-latches cleanly when moved back to SDR monitors.
+- **Direct3D 11 FP16 scRGB Swap Chain** (`patches/mygo-hdr.patch`): Automatically activates float composition (`hdr_present.kage`) on Windows HDR monitors, reverts cleanly to 8-bit SDR after a 20-second cooldown when returning to SDR assets (reclaiming FP16 VRAM and restoring display ICC), and recovers seamlessly from GPU device resets (TDR / sleep-wake / RDP).
 - **Supported HDR Pipelines**: Linear `OpenEXR` floats, CICP `PQ (ST 2084)` & `HLG`, and **ISO 21496-1 Gain-Map AVIF** weighted by the monitor's Windows HDR SDR white level (`MonitorDisplayColorInfo`).
 - **Display ICC (`internal/radiance`)**: Reads active per-monitor Windows ICC profiles (incl. secondary displays), supporting Display P3, Adobe RGB, BT.2020, Gray `kTRC`, and CMYK/Lab `A2B1`/`B2A1` transforms without double-profiling PSD CMYK assets.
 
