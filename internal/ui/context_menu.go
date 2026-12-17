@@ -284,8 +284,8 @@ func (a *AppUI) buildMoreSystemSubmenu(c *myui.Context, menu myui.MenuParts) {
 			if hasPrint && ctxMenuItem(c, menu.Item(), nil, tr.MenuPrintImage, a.scLabel(app.ShortcutPrint), false, false).Clicked() {
 				a.printCurrentImage(c)
 			}
-			if hasWallpaper && ctxMenuItem(c, menu.Item(), nil, tr.MenuSetWallpaper, "", false, false).Clicked() {
-				a.setCurrentAsWallpaper(c)
+			if hasWallpaper && ctxMenuItem(c, menu.Item(), IconMonitor, tr.MenuSetWallpaper, "", false, false).Clicked() {
+				a.openWallpaperModal(c)
 			}
 		}
 		ctxMenuSep(c)

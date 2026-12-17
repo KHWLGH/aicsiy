@@ -145,6 +145,7 @@ type AppUI struct {
 	confirmDeleteOpen bool
 	confirmPermDelete bool
 	confirmDeletePath string
+	wallpaper         WallpaperModalState
 	deletingPaths     sync.Map
 	scrubberDragging  bool
 	animHUD           AnimHUDState
@@ -204,12 +205,20 @@ type AppUI struct {
 	updateDownBytes      int64
 	updateTotalBytes     int64
 	updateCancel         context.CancelFunc
-	updateDownloadedPath string
-	updateDownloadErr    string
-	updateReplaceErr     string
-	updateAutoScheduled  bool
-	copiedToastID  string
-	copiedToastAt  time.Time
+	updateDownloadedPath   string
+	updateDownloadErr      string
+	updateReplaceErr       string
+	updateAutoScheduled    bool
+	updateMirrorDraft      string
+	updateMirrorDraftInit  bool
+	updateMirrorErr        string
+	updateMirrorTesting    bool
+	updateMirrorTestDone   bool
+	updateMirrorTestResult platform.MirrorTestResult
+	updateMirrorTestGen    uint64
+	updateMirrorCancel     context.CancelFunc
+	copiedToastID          string
+	copiedToastAt          time.Time
 
 	// Memoized theme/accent sync state (only recomputes palette/theme when inputs change)
 	themeSyncKey   themeSyncKey
@@ -297,7 +306,8 @@ func (a *AppUI) isNonPanDragActive() bool {
 		a.dial.dragging ||
 		a.cropDrag.handle != "" ||
 		a.minimap.dragging ||
-		a.scrubberDragging
+		a.scrubberDragging ||
+		a.wallpaper.dragging
 }
 
 func (a *AppUI) isContinuousDragActive() bool {
@@ -918,6 +928,11 @@ func NewAppUI(state *app.State) *AppUI {
 				a.closeArchivePasswordModal()
 			}
 		}
+		if a.wallpaper.open {
+			if path == "" || !platform.EqualPath(path, a.wallpaper.targetPath) {
+				a.closeWallpaperModal()
+			}
+		}
 		wasEncArc := a.lastWasEncArchive
 		a.lastWasEncArchive = state.Playlist.IsArchiveEncrypted()
 		nextFolderKey := folderKeyForPath(path)
@@ -1363,7 +1378,7 @@ func (a *AppUI) View(c *myui.Context) {
 		a.grader.ShowClip = false
 	}
 	blockingModal := st.SettingsOpen || st.PaletteOpen || st.GalleryOpen ||
-		a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0
+		a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.wallpaper.open || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0
 	if !a.isEditingMode() || st.PureCanvas || !st.HasImage() || blockingModal {
 		a.origPillPressed = false
 		a.historyPopoverOpen = false
@@ -1608,6 +1623,9 @@ func (a *AppUI) View(c *myui.Context) {
 		if a.confirmDeleteOpen {
 			a.buildConfirmDeleteModal(c)
 		}
+		if a.wallpaper.open {
+			a.buildWallpaperModal(c)
+		}
 		if a.savePrompt != savePromptNone {
 			a.buildSaveConfirmModal(c)
 		} else if len(a.pendingOpenPaths) > 0 {
@@ -1728,7 +1746,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 
 	// Global / System shortcuts (matchShortcut guards plain single keys & text-editing chords inside text inputs).
 	// When a blocking modal is open, only allow toggling that modal, Fullscreen, or Escape below.
-	modalOpen := a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.savePrompt != savePromptNone ||
+	modalOpen := a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.wallpaper.open || a.savePrompt != savePromptNone ||
 		len(a.pendingOpenPaths) > 0 || st.SettingsOpen || st.PaletteOpen || st.GalleryOpen || a.ctxMenuOpen
 	if (!modalOpen || st.SettingsOpen) && a.matchShortcut(c, app.ShortcutSettings, false) {
 		a.setSettingsOpen(!st.SettingsOpen)
@@ -1828,6 +1846,10 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.confirmDeleteOpen = false
 			a.confirmPermDelete = false
 			a.confirmDeletePath = ""
+		case a.wallpaper.open:
+			if !a.wallpaper.applying.Load() {
+				a.closeWallpaperModal()
+			}
 		case len(a.pendingOpenPaths) > 0:
 			a.pendingOpenPaths = nil
 			a.openChoiceRemember = false
@@ -1889,7 +1911,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	}
 
 	// Never hijack stage/workspace shortcuts while typing inside a text field or browsing modal screens
-	if c.FocusTakesText() || a.annotateUI.EditingText || a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || st.GalleryOpen || st.PaletteOpen || st.SettingsOpen || a.ctxMenuOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 {
+	if c.FocusTakesText() || a.annotateUI.EditingText || a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.wallpaper.open || st.GalleryOpen || st.PaletteOpen || st.SettingsOpen || a.ctxMenuOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 {
 		return
 	}
 

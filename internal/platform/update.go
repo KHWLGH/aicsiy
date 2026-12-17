@@ -47,6 +47,8 @@ type UpdateInfo struct {
 	AssetURL          string
 	AssetSize         int64
 	AssetIsPortable   bool   // true when the matched asset is a direct portable executable replacement
+	AssetSHA256       string // optional 64-hex SHA-256 digest directly from GitHub Release asset metadata
+	TrustedDigest     bool   // true when AssetSHA256 came directly from official api.github.com
 	ChecksumAssetName string // matched SHA256SUMS.txt or <asset>.sha256 filename
 	ChecksumURL       string // verified https:// URL for SHA-256 verification
 }
@@ -54,6 +56,7 @@ type UpdateInfo struct {
 type githubReleaseAsset struct {
 	Name               string `json:"name"`
 	Size               int64  `json:"size"`
+	Digest             string `json:"digest,omitempty"`
 	BrowserDownloadURL string `json:"browser_download_url"`
 }
 
@@ -184,6 +187,7 @@ func buildUpdateInfoFromPayload(payload githubReleasePayload, currentVersion, go
 	notes := strings.TrimSpace(strings.ReplaceAll(payload.Body, "\r\n", "\n"))
 	portableMode := preferPortableReleaseAsset()
 	assetName, assetURL, assetSize, isPortable := selectReleaseAssetForMode(payload.Assets, goos, goarch, portableMode)
+	assetSHA256 := selectAssetDigest(payload.Assets, assetName)
 	checksumName, checksumURL := selectChecksumAsset(payload.Assets, assetName)
 	return UpdateInfo{
 		CurrentVersion:    cur,
@@ -199,6 +203,7 @@ func buildUpdateInfoFromPayload(payload githubReleasePayload, currentVersion, go
 		AssetURL:          assetURL,
 		AssetSize:         assetSize,
 		AssetIsPortable:   isPortable,
+		AssetSHA256:       assetSHA256,
 		ChecksumAssetName: checksumName,
 		ChecksumURL:       checksumURL,
 	}, nil
@@ -338,6 +343,21 @@ func selectReleaseAssetForMode(assets []githubReleaseAsset, goos, goarch string,
 	return name, url, size, isPortable
 }
 
+func selectAssetDigest(assets []githubReleaseAsset, assetName string) string {
+	want := strings.TrimSpace(assetName)
+	if want == "" {
+		return ""
+	}
+	for _, a := range assets {
+		if strings.EqualFold(strings.TrimSpace(a.Name), want) {
+			if h := parseGitHubAssetDigest(a.Digest); h != "" {
+				return h
+			}
+		}
+	}
+	return ""
+}
+
 func selectChecksumAsset(assets []githubReleaseAsset, assetName string) (name, url string) {
 	if strings.TrimSpace(assetName) == "" {
 		return "", ""
@@ -372,12 +392,27 @@ func UpdateDownloadDir() string {
 // DownloadReleaseAsset streams the matched release asset to UpdateDownloadDir() with live progress callbacks,
 // enforcing HTTPS, download completeness, and SHA-256 verification against SHA256SUMS.txt / *.sha256 when published.
 func DownloadReleaseAsset(ctx context.Context, info UpdateInfo, currentVersion string, onProgress func(downloaded, total int64)) (string, error) {
-	return downloadReleaseAssetToDir(ctx, UpdateDownloadDir(), info, currentVersion, false, onProgress)
+	return DownloadReleaseAssetWithMirror(ctx, info, currentVersion, "", onProgress)
+}
+
+// DownloadReleaseAssetWithMirror streams the release asset using an optional custom HTTPS GitHub
+// acceleration mirror (automatically falling back to direct GitHub if the mirror fails), while
+// strictly verifying SHA-256 against the official API asset digest or SHA256SUMS.txt.
+func DownloadReleaseAssetWithMirror(ctx context.Context, info UpdateInfo, currentVersion, mirrorURL string, onProgress func(downloaded, total int64)) (string, error) {
+	return downloadReleaseAssetToDirWithMirror(ctx, UpdateDownloadDir(), info, currentVersion, mirrorURL, false, onProgress)
 }
 
 func downloadReleaseAssetToDir(ctx context.Context, dir string, info UpdateInfo, currentVersion string, allowInsecureTestHTTP bool, onProgress func(downloaded, total int64)) (string, error) {
+	return downloadReleaseAssetToDirWithMirror(ctx, dir, info, currentVersion, "", allowInsecureTestHTTP, onProgress)
+}
+
+func downloadReleaseAssetToDirWithMirror(ctx context.Context, dir string, info UpdateInfo, currentVersion, mirrorURL string, allowInsecureTestHTTP bool, onProgress func(downloaded, total int64)) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	normMirror, merr := normalizeGitHubMirrorURL(mirrorURL, allowInsecureTestHTTP)
+	if merr != nil {
+		return "", merr
 	}
 	assetURL := strings.TrimSpace(info.AssetURL)
 	if assetURL == "" {
@@ -413,24 +448,81 @@ func downloadReleaseAssetToDir(ctx context.Context, dir string, info UpdateInfo,
 	defer cancel()
 
 	ua := "aicsiy/" + strings.TrimPrefix(strings.TrimSpace(currentVersion), "v")
-	if err := httpDownloadFile(dlCtx, assetURL, ua, stagePath, info.AssetSize, maxDownloadAssetBytes, onProgress); err != nil {
-		return "", err
+	if normMirror != "" {
+		mirroredAssetURL := applyGitHubMirror(normMirror, assetURL, allowInsecureTestHTTP)
+		if err := httpDownloadFile(dlCtx, mirroredAssetURL, ua, stagePath, info.AssetSize, maxDownloadAssetBytes, onProgress); err != nil {
+			if dlCtx.Err() != nil {
+				return "", err
+			}
+			// Mirror failed or returned an error -> reset progress cleanly and fall back to direct GitHub.
+			if onProgress != nil {
+				onProgress(0, info.AssetSize)
+			}
+			if directErr := httpDownloadFile(dlCtx, assetURL, ua, stagePath, info.AssetSize, maxDownloadAssetBytes, onProgress); directErr != nil {
+				return "", fmt.Errorf("mirror (%v) and direct (%w) download failed", err, directErr)
+			}
+		}
+	} else {
+		if err := httpDownloadFile(dlCtx, assetURL, ua, stagePath, info.AssetSize, maxDownloadAssetBytes, onProgress); err != nil {
+			return "", err
+		}
 	}
 
-	if checksumURL != "" {
-		sumCtx, sumCancel := context.WithTimeout(dlCtx, releaseCheckTimeout)
-		status, sumBody, sumErr := httpGetUpdate(sumCtx, checksumURL, ua, "text/plain", maxChecksumResponseBytes)
-		sumCancel()
+	// Cryptographic integrity verification:
+	// 1. Prefer trusted official SHA-256 digest returned directly by api.github.com (immune to mirror tampering).
+	// 2. Otherwise fetch SHA256SUMS.txt directly from GitHub first, falling back to mirror only if direct fails.
+	// 3. Fall back to embedded AssetSHA256 from Atom+SHA256SUMS when ChecksumURL is unreachable.
+	expectedHex := strings.TrimSpace(info.AssetSHA256)
+	if expectedHex != "" && info.TrustedDigest && isValidSHA256Hex(expectedHex) {
+		if err := verifyFileSHA256(stagePath, expectedHex); err != nil {
+			return "", err
+		}
+	} else if checksumURL != "" {
+		fetchSum := func(targetURL string) (string, error) {
+			sumCtx, sumCancel := context.WithTimeout(dlCtx, releaseCheckTimeout)
+			status, sumBody, sumErr := httpGetUpdate(sumCtx, targetURL, ua, "text/plain", maxChecksumResponseBytes)
+			sumCancel()
+			if sumErr != nil {
+				return "", fmt.Errorf("fetch SHA-256 checksums: %w", sumErr)
+			}
+			if status != 200 {
+				return "", fmt.Errorf("fetch SHA-256 checksums: HTTP %d", status)
+			}
+			h, ok := parseSHA256Checksum(sumBody, info.AssetName)
+			if !ok {
+				return "", fmt.Errorf("SHA-256 checksum entry missing for %s", info.AssetName)
+			}
+			return h, nil
+		}
+
+		var gotHex string
+		var sumErr error
+		if normMirror != "" {
+			directSumCtx, directSumCancel := context.WithTimeout(dlCtx, directAPIProbeTimeout)
+			status, sumBody, derr := httpGetUpdate(directSumCtx, checksumURL, ua, "text/plain", maxChecksumResponseBytes)
+			directSumCancel()
+			if derr == nil && status == 200 {
+				if h, ok := parseSHA256Checksum(sumBody, info.AssetName); ok {
+					gotHex = h
+				}
+			}
+			if gotHex == "" {
+				if isValidSHA256Hex(expectedHex) {
+					gotHex = expectedHex
+				} else {
+					gotHex, sumErr = fetchSum(applyGitHubMirror(normMirror, checksumURL, allowInsecureTestHTTP))
+				}
+			}
+		} else {
+			gotHex, sumErr = fetchSum(checksumURL)
+		}
 		if sumErr != nil {
-			return "", fmt.Errorf("fetch SHA-256 checksums: %w", sumErr)
+			return "", sumErr
 		}
-		if status != 200 {
-			return "", fmt.Errorf("fetch SHA-256 checksums: HTTP %d", status)
+		if err := verifyFileSHA256(stagePath, gotHex); err != nil {
+			return "", err
 		}
-		expectedHex, ok := parseSHA256Checksum(sumBody, info.AssetName)
-		if !ok {
-			return "", fmt.Errorf("SHA-256 checksum entry missing for %s", info.AssetName)
-		}
+	} else if isValidSHA256Hex(expectedHex) {
 		if err := verifyFileSHA256(stagePath, expectedHex); err != nil {
 			return "", err
 		}

@@ -424,3 +424,29 @@ func TestParseKeySpecPlusTokens(t *testing.T) {
 		t.Fatalf("ParseKeySpec(%q) failed: kc=%+v unbound=%v valid=%v", "+", kc2, unbound2, valid2)
 	}
 }
+
+func TestGitHubMirrorSettingSanitizeAndPersist(t *testing.T) {
+	def := DefaultSettings()
+	if def.GitHubMirrorURL != "" {
+		t.Fatalf("expected default GitHubMirrorURL empty, got %q", def.GitHubMirrorURL)
+	}
+
+	p := filepath.Join(t.TempDir(), "mirror.json")
+	cfg := DefaultSettings()
+	cfg.GitHubMirrorURL = "mirror.example.com"
+	if err := SaveSettings(p, cfg); err != nil {
+		t.Fatalf("SaveSettings failed: %v", err)
+	}
+	got := LoadSettings(p)
+	if got.GitHubMirrorURL != "https://mirror.example.com/" {
+		t.Fatalf("expected normalized https://mirror.example.com/, got %q", got.GitHubMirrorURL)
+	}
+
+	// Plain http:// mirror is rejected by Sanitize.
+	bad := DefaultSettings()
+	bad.GitHubMirrorURL = "http://insecure.example/"
+	bad.Sanitize()
+	if bad.GitHubMirrorURL != "" {
+		t.Fatalf("expected insecure http mirror cleared by Sanitize, got %q", bad.GitHubMirrorURL)
+	}
+}

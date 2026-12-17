@@ -140,6 +140,7 @@ On an Intel Arc 140T using Direct3D 11 and each revision's release flags, Pure C
 
 | Executable | amd64 bytes | arm64 bytes |
 |---|---:|---:|
+| Windows (`v1.1.4`) | 18,333,184 *(17.48 MiB)* | — |
 | Windows (`v1.1.3`) | 18,048,512 *(17.21 MiB)* | — |
 | Windows (`v1.1.2`, `a8a25a3`) | 17,946,112 *(17.11 MiB)* | — |
 | Windows (`v1.1.1`, `be13b24`) | 17,785,856 *(16.96 MiB)* | — |
@@ -147,7 +148,7 @@ On an Intel Arc 140T using Direct3D 11 and each revision's release flags, Pure C
 | macOS (`v1.1.0` cross-platform reference) | 22,436,928 | 20,167,826 |
 | Linux (`v1.1.0` cross-platform reference) | 21,627,107 | 19,267,811 |
 
-Windows x64 grew by only **+102,400 bytes (+0.57%)** from `v1.1.2` (`17.11 MiB`) to `v1.1.3` (`17.21 MiB`, including all 5 compressed DXBC shaders). Build scripts enforce a **31,457,280-byte (30 MiB)** cap per executable, and packaging checks archives and installers as well.
+Windows x64 grew by **+284,672 bytes (+1.58%)** from `v1.1.3` (`17.21 MiB`) to `v1.1.4` (`17.48 MiB`, adding the interactive wallpaper crop modal, `IDesktopWallpaper` COM integration, and custom HTTPS mirror updater without pulling `net/http` into Windows builds). Build scripts enforce a **31,457,280-byte (30 MiB)** cap per executable, and packaging checks archives and installers as well.
 
 All six build targets were verified on Windows, and macOS arm64 / Linux amd64 test binaries cross-compile cleanly. Repository CI runs native macOS and Linux test suites plus a real Linux window-open smoke test; pixel diffs run on Windows. macOS and Linux support core viewing, editing, and export; D3D11 FP16 HDR output, WIC full-sensor RAW development, and Windows Shell integrations (print, wallpaper, file associations) are Windows-specific.
 

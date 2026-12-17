@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"image/color"
@@ -1181,5 +1182,158 @@ Full notes: [English](https://example.com/en)
 	}
 	if strings.Contains(en, "简体中文") || strings.Contains(en, "**") || strings.Contains(en, "https://") || strings.Contains(en, "Full notes:") {
 		t.Fatalf("expected English preview without Chinese details block or raw Markdown, got %q", en)
+	}
+}
+
+func TestAboutGitHubMirrorAndConnectionTestButton(t *testing.T) {
+	origTestFn := testGitHubMirrorFn
+	t.Cleanup(func() { testGitHubMirrorFn = origTestFn })
+
+	probeDone := make(chan string, 4)
+	testGitHubMirrorFn = func(_ context.Context, mirrorURL, _ string) platform.MirrorTestResult {
+		probeDone <- mirrorURL
+		if mirrorURL == "" {
+			return platform.MirrorTestResult{
+				OK:      true,
+				Kind:    platform.MirrorTestDirect,
+				Latency: 42 * time.Millisecond,
+			}
+		}
+		if strings.Contains(mirrorURL, "fail.example") {
+			return platform.MirrorTestResult{
+				OK:      false,
+				Kind:    platform.MirrorTestMirror,
+				Latency: 120 * time.Millisecond,
+				Mirror:  mirrorURL,
+				Err:     "HTTP 502",
+			}
+		}
+		return platform.MirrorTestResult{
+			OK:      true,
+			Kind:    platform.MirrorTestMirror,
+			Latency: 68 * time.Millisecond,
+			Mirror:  mirrorURL,
+		}
+	}
+
+	st := app.NewState(&fakeHost{})
+	st.Lang = i18n.LangZH
+	st.ThemeMode = app.ThemeDark
+	st.SettingsOpen = true
+	st.SettingsCat = app.SettingsAbout
+	uiApp := NewAppUI(st)
+	tt := myui.NewTester(uiApp.View, 1280, 900)
+	tt.SetDark(true)
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+
+	tr := uiApp.tr()
+	if !tt.HasText(tr.AboutMirrorTitle) {
+		t.Fatalf("missing mirror row title %q", tr.AboutMirrorTitle)
+	}
+	if inpInfo, ok := tt.AccessByRole(myui.RoleTextField, tr.AboutMirrorTitle); !ok {
+		t.Fatalf("missing mirror text field labeled %q", tr.AboutMirrorTitle)
+	} else {
+		if inpInfo.Bounds.H < 28 {
+			t.Fatalf("mirror input height %.1f too short (causes glyph bottom clipping); want >= 28", inpInfo.Bounds.H)
+		}
+		if !strings.Contains(inpInfo.Placeholder, "{url}") || strings.Contains(strings.ToLower(inpInfo.Placeholder), "ghfast") {
+			t.Fatalf("unexpected mirror placeholder %q: want format-only hint without third-party proxy domain", inpInfo.Placeholder)
+		}
+	}
+	if _, ok := tt.Find(tr.AboutMirrorTestBtn); !ok {
+		t.Fatalf("missing test connection button %q", tr.AboutMirrorTestBtn)
+	}
+	if dumpDir := os.Getenv("AICSIY_DUMP_SETTINGS_HIG_SHOTS"); dumpDir != "" {
+		dumpSettingsHIGPNG(t, tt, dumpDir, "about_mirror_empty_zh.png")
+	}
+
+	// 1. Clicking Test Connection with blank mirror tests direct GitHub.
+	if err := tt.Click(tr.AboutMirrorTestBtn); err != nil {
+		t.Fatalf("click test button: %v", err)
+	}
+	select {
+	case got := <-probeDone:
+		if got != "" {
+			t.Fatalf("expected direct probe with empty mirror, got %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for direct connection test")
+	}
+	time.Sleep(15 * time.Millisecond)
+	tt.Frame()
+	wantDirect := fmt.Sprintf(tr.AboutMirrorDirectOKFmt, 42)
+	if !tt.HasText(wantDirect) {
+		t.Fatalf("expected direct OK status %q, got texts=%v", wantDirect, tt.Texts())
+	}
+
+	// 2. Typing a custom mirror and clicking Test Connection normalizes, persists, and reports latency.
+	uiApp.updateMirrorDraft = "mirror.example.com"
+	tt.Frame()
+	if err := tt.Click(tr.AboutMirrorTestBtn); err != nil {
+		t.Fatalf("click test button for custom mirror: %v", err)
+	}
+	select {
+	case got := <-probeDone:
+		if got != "https://mirror.example.com/" {
+			t.Fatalf("expected normalized https://mirror.example.com/, got %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for custom mirror probe")
+	}
+	time.Sleep(15 * time.Millisecond)
+	tt.Frame()
+	if st.Settings.GitHubMirrorURL != "https://mirror.example.com/" {
+		t.Fatalf("expected persisted GitHubMirrorURL=https://mirror.example.com/, got %q", st.Settings.GitHubMirrorURL)
+	}
+	wantProxy := fmt.Sprintf(tr.AboutMirrorProxyOKFmt, 68)
+	if !tt.HasText(wantProxy) {
+		t.Fatalf("expected proxy OK status %q, got texts=%v", wantProxy, tt.Texts())
+	}
+	if dumpDir := os.Getenv("AICSIY_DUMP_SETTINGS_HIG_SHOTS"); dumpDir != "" {
+		dumpSettingsHIGPNG(t, tt, dumpDir, "about_mirror_filled_zh.png")
+	}
+
+	// 3. Invalid plain http:// mirror shows inline validation error without firing network request.
+	uiApp.updateMirrorDraft = "http://insecure.example/"
+	tt.Frame()
+	if err := tt.Click(tr.AboutMirrorTestBtn); err != nil {
+		t.Fatalf("click test button for invalid mirror: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText(tr.AboutMirrorInvalidErr) {
+		t.Fatalf("expected inline validation error %q, got texts=%v", tr.AboutMirrorInvalidErr, tt.Texts())
+	}
+	select {
+	case unexpected := <-probeDone:
+		t.Fatalf("expected no network probe for invalid http mirror, got %q", unexpected)
+	default:
+	}
+
+	// 4. Failing mirror probe shows failure reason.
+	uiApp.updateMirrorDraft = "https://fail.example/"
+	tt.Frame()
+	if err := tt.Click(tr.AboutMirrorTestBtn); err != nil {
+		t.Fatalf("click test button for failing mirror: %v", err)
+	}
+	select {
+	case <-probeDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for failing mirror probe")
+	}
+	time.Sleep(15 * time.Millisecond)
+	tt.Frame()
+	wantFail := fmt.Sprintf(tr.AboutMirrorTestFailFmt, "HTTP 502")
+	if !tt.HasText(wantFail) {
+		t.Fatalf("expected failure status %q, got texts=%v", wantFail, tt.Texts())
+	}
+
+	// 5. Clicking Clear resets draft, persisted setting, and test feedback cleanly.
+	if err := tt.Click(tr.AboutMirrorClearBtn); err != nil {
+		t.Fatalf("click clear button: %v", err)
+	}
+	tt.Frame()
+	if uiApp.updateMirrorDraft != "" || st.Settings.GitHubMirrorURL != "" || tt.HasText(wantFail) {
+		t.Fatalf("expected Clear to reset draft/setting/status, draft=%q setting=%q", uiApp.updateMirrorDraft, st.Settings.GitHubMirrorURL)
 	}
 }

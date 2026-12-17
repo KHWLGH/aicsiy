@@ -486,6 +486,18 @@ func (h *mygoHost) SetWallpaper(path string) error {
 	return platform.SetDesktopWallpaper(path)
 }
 
+func (h *mygoHost) DesktopMonitors() []platform.DisplayMonitor {
+	var hwnd uintptr
+	if w := h.window(); w != nil {
+		hwnd = w.NativeHandle()
+	}
+	return platform.DesktopMonitors(hwnd)
+}
+
+func (h *mygoHost) SetWallpaperForMonitor(monitorID, path string) error {
+	return platform.SetDesktopWallpaperForMonitor(monitorID, path)
+}
+
 func (h *mygoHost) PrintFile(path string) error {
 	return platform.PrintImageFile(path)
 }

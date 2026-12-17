@@ -24,7 +24,7 @@ import (
 
 // Version and VersionTag identify the current aicsiy application release.
 const (
-	Version    = "1.1.3"
+	Version    = "1.1.4"
 	VersionTag = "v" + Version
 )
 
@@ -104,6 +104,13 @@ type ShellCapabilities interface {
 	SupportsPrint() bool
 	SupportsWallpaper() bool
 	SupportsDefaultApps() bool
+}
+
+// WallpaperHost is an optional WindowHost extension providing physical monitor geometry
+// (including taskbar work area) and per-monitor desktop wallpaper placement.
+type WallpaperHost interface {
+	DesktopMonitors() []platform.DisplayMonitor
+	SetWallpaperForMonitor(monitorID, path string) error
 }
 
 // UpdateHost is an optional WindowHost extension enabling process relaunch

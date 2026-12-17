@@ -700,6 +700,16 @@ type Strings struct {
 	AboutReplaceErrFmt       string
 	AboutDownloadErrFmt      string
 	AboutPrereleaseBadge     string
+	AboutMirrorTitle         string
+	AboutMirrorDesc          string
+	AboutMirrorPlaceholder   string
+	AboutMirrorTestBtn       string
+	AboutMirrorTestingBtn    string
+	AboutMirrorClearBtn      string
+	AboutMirrorDirectOKFmt   string
+	AboutMirrorProxyOKFmt    string
+	AboutMirrorTestFailFmt   string
+	AboutMirrorInvalidErr    string
 	AspectA4Portrait         string
 	GalleryPrevPage          string
 	GalleryNextPage          string
@@ -734,6 +744,23 @@ type Strings struct {
 	SetArchiveEngineMissing  string
 	SetArchiveQuotaTitle     string
 	SetArchiveQuotaSub       string
+	// Wallpaper crop & framing modal
+	WallpaperModalTitle  string
+	WallpaperModeFill    string
+	WallpaperModeFit     string
+	WallpaperModeCenter  string
+	WallpaperModeStretch string
+	WallpaperHint        string
+	WallpaperBgLabel     string
+	WallpaperBgAutoTip   string
+	WallpaperTaskbarTip  string
+	WallpaperResetTip    string
+	WallpaperApplyBtn    string
+	WallpaperApplyingBtn string
+	WallpaperMonitorAll  string
+	WallpaperMonitorFmt  string
+	WallpaperOutputFmt   string
+	WallpaperZoomTip     string
 }
 
 var zhStrings = Strings{
@@ -1365,6 +1392,16 @@ var zhStrings = Strings{
 	AboutReplaceErrFmt:       "替换程序失败：%s",
 	AboutDownloadErrFmt:      "下载更新失败：%s",
 	AboutPrereleaseBadge:     "Beta",
+	AboutMirrorTitle:         "GitHub 加速镜像",
+	AboutMirrorDesc:          "留空默认直连 GitHub；支持 https://域名/ 前缀或 {url} 模板格式，失败自动回退直连并校验 SHA-256",
+	AboutMirrorPlaceholder:   "支持格式：https://域名/ 或 https://域名/?url={url}",
+	AboutMirrorTestBtn:       "测试连接",
+	AboutMirrorTestingBtn:    "测试中…",
+	AboutMirrorClearBtn:      "清空",
+	AboutMirrorDirectOKFmt:   "GitHub 直连正常 · %d ms",
+	AboutMirrorProxyOKFmt:    "加速镜像连接正常 · %d ms",
+	AboutMirrorTestFailFmt:   "连接失败：%s",
+	AboutMirrorInvalidErr:    "请输入有效的 HTTPS 地址（支持 https://域名/ 或含 {url} 模板格式）",
 	AspectA4Portrait:         "A4竖",
 	GalleryPrevPage:          "上一页",
 	GalleryNextPage:          "下一页",
@@ -1398,6 +1435,22 @@ var zhStrings = Strings{
 	SetArchiveEngineMissing:  "未检测到 NanaZip 或 7-Zip（仅支持无加密 ZIP/CBZ）",
 	SetArchiveQuotaTitle:     "固实压缩包缓存上限",
 	SetArchiveQuotaSub:       "大固实包按配额写入临时盘（加密包全程 AES-256-GCM 密文落盘）",
+	WallpaperModalTitle:      "设为桌面壁纸",
+	WallpaperModeFill:        "填充",
+	WallpaperModeFit:         "适应",
+	WallpaperModeCenter:      "居中",
+	WallpaperModeStretch:     "拉伸",
+	WallpaperHint:            "拖动画面调整构图 · 滚轮或 +/- 缩放 · 双击重置",
+	WallpaperBgLabel:         "背景色",
+	WallpaperBgAutoTip:       "从图片边缘自动取色",
+	WallpaperTaskbarTip:      "显示 / 隐藏任务栏遮挡预览",
+	WallpaperResetTip:        "重置缩放与位置 (0)",
+	WallpaperApplyBtn:        "设为壁纸",
+	WallpaperApplyingBtn:     "正在设置…",
+	WallpaperMonitorAll:      "全部屏幕",
+	WallpaperMonitorFmt:      "屏幕 %d",
+	WallpaperOutputFmt:       "输出 %d × %d",
+	WallpaperZoomTip:         "壁纸缩放倍率",
 }
 
 var enStrings = Strings{
@@ -2029,6 +2082,16 @@ var enStrings = Strings{
 	AboutReplaceErrFmt:       "Replace failed: %s",
 	AboutDownloadErrFmt:      "Download failed: %s",
 	AboutPrereleaseBadge:     "Beta",
+	AboutMirrorTitle:         "GitHub Acceleration Mirror",
+	AboutMirrorDesc:          "Leave blank for direct GitHub. Supports https://host/ prefix or {url} template, with direct fallback and SHA-256 verification",
+	AboutMirrorPlaceholder:   "Format: https://host/ or https://host/?url={url}",
+	AboutMirrorTestBtn:       "Test",
+	AboutMirrorTestingBtn:    "Testing…",
+	AboutMirrorClearBtn:      "Clear",
+	AboutMirrorDirectOKFmt:   "Direct GitHub OK · %d ms",
+	AboutMirrorProxyOKFmt:    "Mirror connected · %d ms",
+	AboutMirrorTestFailFmt:   "Connection failed: %s",
+	AboutMirrorInvalidErr:    "Enter a valid HTTPS URL (format: https://host/ or {url} template)",
 	AspectA4Portrait:         "A4 Port.",
 	GalleryPrevPage:          "Previous Page",
 	GalleryNextPage:          "Next Page",
@@ -2062,6 +2125,22 @@ var enStrings = Strings{
 	SetArchiveEngineMissing:  "NanaZip or 7-Zip not found (unencrypted ZIP/CBZ only)",
 	SetArchiveQuotaTitle:     "Solid Archive Cache Quota",
 	SetArchiveQuotaSub:       "Quota-bounded temp cache for solid archives (AES-256-GCM encrypted when locked)",
+	WallpaperModalTitle:      "Set as Desktop Wallpaper",
+	WallpaperModeFill:        "Fill",
+	WallpaperModeFit:         "Fit",
+	WallpaperModeCenter:      "Center",
+	WallpaperModeStretch:     "Stretch",
+	WallpaperHint:            "Drag to frame · Scroll or +/- to zoom · Double-click to reset",
+	WallpaperBgLabel:         "Backdrop",
+	WallpaperBgAutoTip:       "Auto-sample image edge color",
+	WallpaperTaskbarTip:      "Show / hide taskbar safe-area preview",
+	WallpaperResetTip:        "Reset zoom & position (0)",
+	WallpaperApplyBtn:        "Set Wallpaper",
+	WallpaperApplyingBtn:     "Applying…",
+	WallpaperMonitorAll:      "All Displays",
+	WallpaperMonitorFmt:      "Display %d",
+	WallpaperOutputFmt:       "Output %d × %d",
+	WallpaperZoomTip:         "Wallpaper zoom scale",
 }
 
 // Get returns the full localized string table for lang.

@@ -523,8 +523,8 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 	if a.canSetWallpaper() {
 		allCmds = append(allCmds, paletteEntry{
 			id: "cmd-wallpaper", title: tr.MenuSetWallpaper,
-			keywords: "wallpaper desktop background 设为 壁纸 桌面", needsImage: true,
-			run: a.setCurrentAsWallpaper,
+			keywords: "wallpaper desktop background crop 设为 壁纸 桌面 裁剪", needsImage: true,
+			run: a.openWallpaperModal,
 		})
 	}
 	if a.canPrintImage() {

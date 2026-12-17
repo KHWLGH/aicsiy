@@ -65,8 +65,8 @@
 - **Native FP16 HDR & Color Accuracy**: Direct3D 11 FP16 scRGB output for OpenEXR, PQ/HLG, and Gain-Map AVIF alongside live per-monitor ICC profile management.
 - **120Hz Quick Edit, Crop & Annotate**: Same-window GPU grading, tone curves, 6-band HSL, cylindrical rotary straighten tick wheel, 3D keystone, 11 markup tools, and atomic overwrite guards.
 - **Direct Archive Browsing**: Browse ZIP/CBZ and TAR / TAR.GZ / TAR.BZ2 out of the box; install 7-Zip or NanaZip for 7z, RAR, TAR.XZ/ZST, and encrypted archives, saving edits cleanly outside the archive ([Archive Browsing](docs/GUIDE.md#archive-browsing)).
-- **Everyday Desktop Ergonomics**: Explorer-exact Pinyin sorting, native OLE drag-out, OneDrive placeholder safety, full-window 6-pane Settings & Light Table Gallery, SHA-256 verified built-in updates (**Settings → About**, opt-in auto-check off by default), and **52 customizable shortcuts** ([Shortcuts Reference](docs/GUIDE.md#keyboard-and-mouse-shortcuts)).
-- **Pure-Go Single Binary & Performance**: Built with `CGO_ENABLED=0` and zero C/C++ runtime dependencies; the Windows x64 executable is about **17.21 MiB** (with embedded precompiled DXBC shaders and zero runtime `d3dcompiler_47.dll`), and Windows, macOS, and Linux amd64/arm64 releases enforce a **30 MiB** cap per executable ([Performance & Visual Verification](docs/PERFORMANCE.md)).
+- **Everyday Desktop Ergonomics**: Explorer-exact Pinyin sorting, native OLE drag-out, OneDrive placeholder safety, interactive per-monitor **Desktop Wallpaper Crop & Framing** (`IDesktopWallpaper` COM + taskbar guide), full-window 6-pane Settings & Light Table Gallery, SHA-256 verified built-in updates with optional custom HTTPS GitHub acceleration mirror & live connection test (**Settings → About**, auto-check off by default), and **52 customizable shortcuts** ([Shortcuts Reference](docs/GUIDE.md#keyboard-and-mouse-shortcuts)).
+- **Pure-Go Single Binary & Performance**: Built with `CGO_ENABLED=0` and zero C/C++ runtime dependencies; the Windows x64 executable is about **17.48 MiB** (with embedded precompiled DXBC shaders and zero runtime `d3dcompiler_47.dll`), and Windows, macOS, and Linux amd64/arm64 releases enforce a **30 MiB** cap per executable ([Performance & Visual Verification](docs/PERFORMANCE.md)).
 
 ## Download
 
@@ -87,7 +87,7 @@ Get the latest builds from **[GitHub Releases](https://github.com/KHWLGH/aicsiy/
 | **[User Guide & Reference](docs/GUIDE.md)** | Portable/installer setup, all workspace modes, archive browsing, 37+11 formats, HDR/ICC, and all 52 shortcuts & gestures |
 | **[Architecture & Development](docs/DEVELOPMENT.md)** | Full tech stack, rendering pipeline, 5 precompiled Kage shaders, build/tests, headless GPU screenshots & release workflow |
 | **[Performance & Visual Verification](docs/PERFORMANCE.md)** | `v1.1.3` vs `v1.1.2` zero-loss memory/VRAM & speed benchmarks, decode/export/workspace timings, visual equivalence & binary sizes |
-| **[Changelog](CHANGELOG.md)** | Bilingual release index — latest **[1.1.3](changelog/1.1.3/en-US.md)** · [简体中文](changelog/1.1.3/zh-CN.md) |
+| **[Changelog](CHANGELOG.md)** | Bilingual release index — latest **[1.1.4](changelog/1.1.4/en-US.md)** · [简体中文](changelog/1.1.4/zh-CN.md) |
 | **[Test Sample Corpus](testdata/samples/README.md)** | 28 high-resolution CC0 / Public Domain / BSD-3-Clause format samples with source attribution |
 
 ## Build from Source
@@ -95,7 +95,7 @@ Get the latest builds from **[GitHub Releases](https://github.com/KHWLGH/aicsiy/
 Built with **Go 1.27+** (`CGO_ENABLED=0`), [`egoist/mygo`](https://github.com/egoist/mygo), **Kage GPU Shaders**, **Direct3D 11 FP16 HDR**, and **Windows DWM Fluent 2 & WIC** — requiring zero C/C++ toolchains. See **[Architecture & Development](docs/DEVELOPMENT.md)** for the full codec breakdown, cross-platform builds, shader regeneration, headless D3D11 screenshots, and packaging.
 
 ```powershell
-# Windows Pure-Go release build (~17.21 MiB, FP16 HDR + embedded DXBC shaders)
+# Windows Pure-Go release build (~17.48 MiB, FP16 HDR + embedded DXBC shaders)
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 # Static analysis and test suite

@@ -182,6 +182,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 					})
 					if rstBtn.Clicked() {
 						a.recordingShortcut = ""
+						a.resetMirrorDraftState("")
 						prevCM := st.Settings.ColorManagement
 						st.Settings = app.DefaultSettings()
 						st.ApplySettings()
@@ -1137,7 +1138,7 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 							})
 
 						case downloadedPath != "":
-							canReplace := upInfo.AssetIsPortable && upInfo.ChecksumURL != "" && platform.CanReplaceSelfExecutable()
+							canReplace := upInfo.AssetIsPortable && (upInfo.ChecksumURL != "" || upInfo.AssetSHA256 != "") && platform.CanReplaceSelfExecutable()
 							myui.Column(c.Key("about-dl-ready")).FillWidth().Gap(7).Children(func() {
 								if canReplace {
 									myui.Text(c, tr.AboutReplaceConsentTitle).FontSize(12).FontWeight(600).TextColor(ColorTextPrimary)
@@ -1268,6 +1269,11 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 				st.Settings.IncludePrereleases = !st.Settings.IncludePrereleases
 				st.PersistSettings()
 			})
+
+			settingsDivider(c)
+
+			// Row 4: Customizable GitHub Acceleration Mirror + Test Connection
+			a.buildAboutMirrorRow(c, checking || downloading)
 		})
 	})
 
@@ -1422,8 +1428,9 @@ func (a *AppUI) startUpdateCheck(manual bool) {
 	a.updateMu.Unlock()
 
 	includePre := a.State != nil && a.State.Settings.IncludePrereleases
+	mirrorURL := a.effectiveGitHubMirrorURL()
 	go func() {
-		info, err := platform.CheckForUpdates(context.Background(), app.Version, includePre)
+		info, err := platform.CheckForUpdatesWithMirror(context.Background(), app.Version, includePre, mirrorURL)
 		nowUnix := time.Now().Unix()
 		a.updateMu.Lock()
 		a.updateChecking = false
@@ -1512,9 +1519,10 @@ func (a *AppUI) startUpdateDownload(info platform.UpdateInfo) {
 	a.updateReplaceErr = ""
 	a.updateMu.Unlock()
 
+	mirrorURL := a.effectiveGitHubMirrorURL()
 	go func() {
 		defer cancel()
-		dstPath, err := platform.DownloadReleaseAsset(ctx, info, app.Version, func(downloaded, total int64) {
+		dstPath, err := platform.DownloadReleaseAssetWithMirror(ctx, info, app.Version, mirrorURL, func(downloaded, total int64) {
 			a.updateMu.Lock()
 			a.updateDownBytes = downloaded
 			if total > 0 {
@@ -1588,6 +1596,220 @@ func (a *AppUI) applyConsentedPortableUpdate(c *myui.Context, updHost app.Update
 }
 
 var openLocalUpdateFile = platform.OpenLocalFile
+var testGitHubMirrorFn = platform.TestGitHubMirror
+
+func (a *AppUI) effectiveGitHubMirrorURL() string {
+	if a.updateMirrorDraftInit {
+		if norm, err := platform.NormalizeGitHubMirrorURL(a.updateMirrorDraft); err == nil {
+			return norm
+		}
+	}
+	if a.State != nil {
+		return a.State.Settings.GitHubMirrorURL
+	}
+	return ""
+}
+
+func (a *AppUI) resetMirrorDraftState(val string) {
+	a.updateMu.Lock()
+	cancel := a.updateMirrorCancel
+	a.updateMirrorCancel = nil
+	a.updateMirrorTesting = false
+	a.updateMirrorTestDone = false
+	a.updateMirrorTestResult = platform.MirrorTestResult{}
+	a.updateMirrorTestGen++
+	a.updateMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	a.updateMirrorDraft = val
+	a.updateMirrorDraftInit = true
+	a.updateMirrorErr = ""
+}
+
+func (a *AppUI) startMirrorConnectionTest(mirrorURL string) {
+	a.updateMu.Lock()
+	prevCancel := a.updateMirrorCancel
+	ctx, cancel := context.WithCancel(context.Background())
+	a.updateMirrorTestGen++
+	gen := a.updateMirrorTestGen
+	a.updateMirrorTesting = true
+	a.updateMirrorTestDone = false
+	a.updateMirrorTestResult = platform.MirrorTestResult{}
+	a.updateMirrorCancel = cancel
+	a.updateMu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
+
+	go func() {
+		defer cancel()
+		res := testGitHubMirrorFn(ctx, mirrorURL, app.Version)
+		a.updateMu.Lock()
+		if a.updateMirrorTestGen == gen {
+			a.updateMirrorTesting = false
+			a.updateMirrorCancel = nil
+			if ctx.Err() == nil {
+				a.updateMirrorTestDone = true
+				a.updateMirrorTestResult = res
+			}
+		}
+		a.updateMu.Unlock()
+		if a.State != nil && a.State.Host != nil {
+			a.State.Host.Update(func() {})
+		}
+	}()
+}
+
+func (a *AppUI) buildAboutMirrorRow(c *myui.Context, busyUpdate bool) {
+	st := a.State
+	tr := a.tr()
+
+	if !a.updateMirrorDraftInit {
+		a.updateMirrorDraft = st.Settings.GitHubMirrorURL
+		a.updateMirrorDraftInit = true
+	}
+
+	a.updateMu.Lock()
+	testing := a.updateMirrorTesting
+	testDone := a.updateMirrorTestDone
+	testRes := a.updateMirrorTestResult
+	a.updateMu.Unlock()
+
+	commitDraft := func(canonicalize bool) (string, bool) {
+		norm, err := platform.NormalizeGitHubMirrorURL(a.updateMirrorDraft)
+		if err != nil {
+			a.updateMirrorErr = tr.AboutMirrorInvalidErr
+			return "", false
+		}
+		a.updateMirrorErr = ""
+		if canonicalize {
+			a.updateMirrorDraft = norm
+		}
+		if st.Settings.GitHubMirrorURL != norm {
+			st.Settings.GitHubMirrorURL = norm
+			st.PersistSettings()
+		}
+		return norm, true
+	}
+
+	myui.Column(c.Key("set-github-mirror")).
+		FillWidth().Padding(12, settingsRowPadX).Gap(9).
+		Children(func() {
+			myui.Column(c).FillWidth().Gap(3).Children(func() {
+				myui.Text(c, tr.AboutMirrorTitle).FontSize(13.5).FontWeight(500).TextColor(ColorTextPrimary)
+				myui.Text(c, tr.AboutMirrorDesc).FontSize(12).LineHeight(1.35).TextColor(ColorTextMuted)
+			})
+
+			myui.Row(c.Key("about-mirror-controls")).FillWidth().Gap(8).AlignItems(myui.Center).Wrap().Children(func() {
+				inpBorder := ColorMatteBorder
+				if a.updateMirrorErr != "" {
+					inpBorder = ColorDangerBorder
+				}
+				inpWrap := myui.Row(c.Key("about-mirror-inp-wrap")).
+					Grow(1).MinWidth(220).Height(32).Padding(0, 10).AlignItems(myui.Center).
+					Radius(RadiusInput).Background(ColorMatteTrackBg).Border(1, inpBorder)
+				inpWrap.Children(func() {
+					prev := a.updateMirrorDraft
+					inp := myui.TextInputBase(c.Key("about-mirror-input"), &a.updateMirrorDraft).
+						Grow(1).MinWidth(0).Height(30).FontSize(12.5).Padding(0).
+						Background(myui.Transparent).Border(0, myui.Transparent).
+						FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
+						Placeholder(tr.AboutMirrorPlaceholder).Label(tr.AboutMirrorTitle)
+					if a.updateMirrorErr == "" && inp.Focused() {
+						inpWrap.Border(1, ColorAccentBorder)
+					}
+					if a.updateMirrorDraft != prev {
+						a.updateMu.Lock()
+						cancel := a.updateMirrorCancel
+						a.updateMirrorCancel = nil
+						a.updateMirrorTesting = false
+						a.updateMirrorTestDone = false
+						a.updateMirrorTestGen++
+						a.updateMu.Unlock()
+						if cancel != nil {
+							cancel()
+						}
+						if strings.TrimSpace(a.updateMirrorDraft) == "" {
+							a.updateMirrorErr = ""
+							if st.Settings.GitHubMirrorURL != "" {
+								st.Settings.GitHubMirrorURL = ""
+								st.PersistSettings()
+							}
+						} else if norm, err := platform.NormalizeGitHubMirrorURL(a.updateMirrorDraft); err == nil {
+							a.updateMirrorErr = ""
+							if st.Settings.GitHubMirrorURL != norm {
+								st.Settings.GitHubMirrorURL = norm
+								st.PersistSettings()
+							}
+						} else {
+							a.updateMirrorErr = ""
+						}
+					}
+					if inp.Submitted() && !testing && !busyUpdate {
+						if norm, ok := commitDraft(true); ok {
+							a.startMirrorConnectionTest(norm)
+						}
+					}
+				})
+
+				if strings.TrimSpace(a.updateMirrorDraft) != "" || st.Settings.GitHubMirrorURL != "" {
+					clearBtn := settingsInlineBtn(c, "about-mirror-clear-btn", nil, tr.AboutMirrorClearBtn, 32)
+					if busyUpdate {
+						clearBtn.Opacity(0.55)
+					}
+					if !busyUpdate && clearBtn.Clicked() {
+						a.resetMirrorDraftState("")
+						if st.Settings.GitHubMirrorURL != "" {
+							st.Settings.GitHubMirrorURL = ""
+							st.PersistSettings()
+						}
+					}
+				}
+
+				testLbl := tr.AboutMirrorTestBtn
+				if testing {
+					testLbl = tr.AboutMirrorTestingBtn
+				}
+				testBtn := settingsInlineBtn(c, "about-mirror-test-btn", IconGlobe, testLbl, 32)
+				if testing || busyUpdate {
+					testBtn.Opacity(0.55)
+				}
+				if !testing && !busyUpdate && testBtn.Clicked() {
+					if norm, ok := commitDraft(true); ok {
+						a.startMirrorConnectionTest(norm)
+					}
+				}
+			})
+
+			switch {
+			case a.updateMirrorErr != "":
+				myui.Row(c.Key("about-mirror-err")).FillWidth().Gap(6).AlignItems(myui.Center).Children(func() {
+					myui.Box(c).Size(6, 6).Radius(3).Background(ColorDangerText).Shrink(0)
+					myui.Text(c, a.updateMirrorErr).FontSize(11.5).TextColor(ColorDangerText).MinWidth(0).Shrink(1)
+				})
+			case testDone:
+				ms := max(testRes.Latency.Milliseconds(), 1)
+				var statusMsg string
+				var statusCol myui.Color
+				if testRes.OK {
+					statusCol = ColorSuccessDot
+					if testRes.Kind == platform.MirrorTestMirror {
+						statusMsg = fmt.Sprintf(tr.AboutMirrorProxyOKFmt, ms)
+					} else {
+						statusMsg = fmt.Sprintf(tr.AboutMirrorDirectOKFmt, ms)
+					}
+				} else {
+					statusCol = ColorDangerText
+					statusMsg = fmt.Sprintf(tr.AboutMirrorTestFailFmt, testRes.Err)
+				}
+				myui.Row(c.Key("about-mirror-status")).FillWidth().Gap(6).AlignItems(myui.Center).Children(func() {
+					myui.Box(c).Size(6, 6).Radius(3).Background(statusCol).Shrink(0)
+					myui.Text(c, statusMsg).FontSize(11.5).FontFeatures("tnum").TextColor(statusCol).MinWidth(0).Shrink(1)
+				})
+			}
+		})
+}
 
 func (a *AppUI) launchDownloadedUpdate(c *myui.Context, updHost app.UpdateHost, downloadedPath string, info platform.UpdateInfo) {
 	if !platform.IsInstallerPackage(downloadedPath) {

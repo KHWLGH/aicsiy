@@ -101,6 +101,7 @@ type Settings struct {
 	ArchiveSpillQuotaMB    int               `json:"archive_spill_quota_mb,omitempty"` // Temp disk cache budget for solid archives [32..2048] MiB (default 256)
 	AutoCheckUpdates       bool              `json:"auto_check_updates"`               // Opt-in automatic background update check (default false)
 	IncludePrereleases     bool              `json:"include_prereleases"`              // Opt-in beta / prerelease update channel (default false)
+	GitHubMirrorURL        string            `json:"github_mirror_url,omitempty"`      // Optional custom HTTPS GitHub acceleration mirror prefix or {url} template
 	SkippedUpdateVersion   string            `json:"skipped_update_version,omitempty"` // User-skipped latest version tag/semver
 	LastUpdateCheckUnix    int64             `json:"last_update_check_unix,omitempty"` // Unix timestamp of last successful update check
 	Keybindings            map[string]string `json:"keybindings,omitempty"`    // Custom shortcut overrides ("none" = unbound)
@@ -202,6 +203,11 @@ func (s *Settings) Sanitize() {
 		s.OpenView = OpenViewStandard
 	}
 	s.SkippedUpdateVersion = strings.TrimSpace(s.SkippedUpdateVersion)
+	if normMirror, err := platform.NormalizeGitHubMirrorURL(s.GitHubMirrorURL); err == nil {
+		s.GitHubMirrorURL = normMirror
+	} else {
+		s.GitHubMirrorURL = ""
+	}
 	if s.LastUpdateCheckUnix < 0 {
 		s.LastUpdateCheckUnix = 0
 	}

@@ -4,7 +4,7 @@
 
 [Tech Stack](#tech-stack) · [Pipeline](#rendering--decoding-pipeline) · [Repository Structure](#repository-structure) · [Precompiled Shaders](#five-precompiled-shaders--binary-slimming) · [Performance Design](#performance--zero-cgo-windows-architecture) · [Building & Testing](#building-testing--automation) · [Versioning](#versioning--changelog-workflow)
 
-**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is about **17.21 MiB**.
+**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is about **17.48 MiB**.
 
 ## Tech Stack
 
@@ -47,12 +47,12 @@ aicsiy/
 │   ├── archive/               # Read-only archive engine (built-in ZIP/TAR + 7z/NanaZip CLI + AES-256-GCM spill cache)
 │   ├── cache/                 # 192 MiB RingCache (FitProxy neighbors + single-active L0), dynamic 112/320/48 ThumbStore, Oklab & histograms
 │   ├── decoder/               # 37-extension router, single-pass oriented WIC COM pool, progressive RAW, SVG & animated codecs
-│   ├── editor/                # present/hdr_present/grade Kage shaders, 11-tool annotations, WYSIWYG export & VP8L
+│   ├── editor/                # present/hdr_present/grade Kage shaders, 11-tool annotations, WYSIWYG export, wallpaper framing & VP8L
 │   ├── i18n/                  # Runtime Simplified Chinese / English string catalog
 │   ├── imgmeta/               # Zero-dependency EXIF, GPS, IPTC/XMP & RAW embedded preview parser
-│   ├── platform/              # Named-pipe IPC, Shell Print/Wallpaper/Open With, HKCU/HKLM associations, ICC, crash logs & update check (dialogs/OLE drag/Recycle Bin via mygo)
+│   ├── platform/              # Named-pipe IPC, Shell Print, IDesktopWallpaper COM multi-monitor wallpaper, Open With, HKCU/HKLM associations, ICC, crash logs & HTTPS mirror/direct updater (dialogs/OLE drag/Recycle Bin via mygo)
 │   ├── radiance/              # CICP / PQ / HLG / OpenEXR / Gain-Map math & multi-monitor Windows ICC
-│   ├── ui/                    # Studio Darkroom Fluent 2 Acrylic chrome, stage, Quick Edit, Tick Wheel, Annotate & Settings
+│   ├── ui/                    # Studio Darkroom Fluent 2 Acrylic chrome, stage, Quick Edit, Tick Wheel, Annotate, Wallpaper Crop modal & Settings
 │   └── wincom/                # Minimal CGO-free COM vtable helpers via purego / syscall
 ├── packaging/                 # Inno Setup installer (.iss) & multi-file Winget manifests
 ├── patches/                   # Lean mygo-hdr.patch (FP16 scRGB + 20s revert, GPU16 textures, Dispose/DropOnUpload/GPUGeneration, IDXGIDevice3::Trim() & transient RT release, embedded DXBC, WM_QUERYENDSESSION/WM_ENDSESSION graceful shutdown, native-Hz pacing & headless GPU flag)
@@ -84,7 +84,7 @@ Windows release builds load all D3D11 shaders directly from embedded DEFLATE-com
 | **`OpenPathsFast`** | Instant single-file prime + async folder hydration | **~0.05 ms** open in 10k-file directories |
 | **WIC COM Pool** | Locked-thread COM workers + single-pass `≤6 MiB` oriented strip streaming (fused EXIF `2..8` with 32×32 L1-tiled transpose) | **~96–98 ms** 24MP portrait JPEG (**-39% B/op**) · **~1 ms** thumbs |
 | **UI, Histogram & Archive I/O** | Zero mouse-move `View()` rebuilds, virtualized Gallery (visible rows + 1-row overscan), dynamic bilinear gesture pass + 70ms HQ settle, async batched `FillPath` histogram, 256 KiB header-only ZIP EXIF & pooled `imgmeta` reader | **-99.2%** mouse-move CPU · **-70%** Gallery Frame-1 loads · **-97.8%** histogram ops · **34.5×** archive EXIF |
-| **Win32, IPC & Updater** | DWM Dark/Light frames, hashed named pipes (`>64 KiB`), manual WinHTTP, `WM_QUERYENDSESSION`/`WM_ENDSESSION` + Inno Setup `CloseApplications=force` | Zero CGO; `portable.txt` isolation, SHA-256 verified updates, `~138 ms` Restart Manager graceful exit & automatic `updates/` cleanup (with SemVer checks & lock backoff) |
+| **Win32, IPC & Updater** | DWM Dark/Light frames, hashed named pipes (`>64 KiB`), `IDesktopWallpaper` COM multi-monitor framing, manual WinHTTP (direct + optional HTTPS mirror with `releases.atom` fallback & connectivity test), `WM_QUERYENDSESSION`/`WM_ENDSESSION` + Inno Setup `CloseApplications=force` | Zero CGO; `portable.txt` isolation, SHA-256 verified updates, `~138 ms` Restart Manager graceful exit & automatic `updates/` cleanup (with SemVer checks & lock backoff) |
 
 ## Building, Testing & Automation
 

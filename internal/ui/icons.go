@@ -83,6 +83,8 @@ var (
 	IconGrid       = strokeIcon24(`<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>`)
 	IconFullscreen = strokeIcon(`<path d="M2.5 5.8V3.2A.7.7 0 0 1 3.2 2.5h2.6M10.2 2.5h2.6a.7.7 0 0 1 .7.7v2.6M13.5 10.2v2.6a.7.7 0 0 1-.7.7h-2.6M5.8 13.5H3.2a.7.7 0 0 1-.7-.7v-2.6"/>`)
 	IconImageFrame = strokeIcon24(`<rect x="3" y="4" width="18" height="16" rx="2.6"/><circle cx="8.5" cy="9" r="1.4" fill="currentColor" stroke="none"/><path d="M4.2 17.2l4.4-4.4a1.4 1.4 0 0 1 2 0l3.2 3.2 1.8-1.8a1.4 1.4 0 0 1 2 0l2.2 2.2"/>`)
+	IconMonitor    = strokeIcon24(`<rect x="2.5" y="3.5" width="19" height="13" rx="2.2"/><path d="M8.5 20.5h7M12 16.5v4"/>`)
+	IconTaskbar    = strokeIcon(`<rect x="2" y="2.8" width="12" height="10.4" rx="1.6"/><path d="M2.6 10.6h10.8"/><path d="M5.6 11.9h4.8"/>`)
 	IconNewWindow  = strokeIcon(`<rect x="2" y="2.8" width="12" height="10.4" rx="1.8"/><path d="M2 5.8h12"/><path d="M8 7.6v3.6M6.2 9.4h3.6"/>`)
 	IconWand       = strokeIcon24(`<path d="M4 20L15.2 8.8"/><path d="M17.5 3v4M15.5 5h4M19.8 11.2v2.6M18.5 12.5h2.6M9.5 3.5v2.6M8.2 4.8h2.6"/>`)
 	IconEyedropper = strokeIcon(`<path d="M10.2 2.8a1.9 1.9 0 0 1 2.7 2.7l-1.5 1.5-2.7-2.7 1.5-1.5z"/><path d="M8.1 4.9l3 3"/><path d="M8.7 5.5L3.6 10.6l-.8 2.6 2.6-.8 5.1-5.1"/>`)

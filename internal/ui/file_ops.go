@@ -218,10 +218,10 @@ func isWideGamutOrCMYKProfile(prof string) bool {
 	return true
 }
 
-// renderDisplaySafeSRGBPNG renders and encodes an image into an 8-bit sRGB PNG for Windows Wallpaper
+// renderDisplaySafeSRGBImage renders an image into an 8-bit sRGB image for Windows Wallpaper
 // and Printing Wizard, cleanly tone-mapping HDR and converting wide-gamut / CMYK ICC profiles to sRGB
 // so colors never wash out or desaturate in shell consumers that ignore PNG iCCP chunks.
-func renderDisplaySafeSRGBPNG(src image.Image, sourcePath string, recipe editor.Recipe, rot90 int, anns []editor.Annotation) ([]byte, error) {
+func renderDisplaySafeSRGBImage(src image.Image, sourcePath string, recipe editor.Recipe, rot90 int, anns []editor.Annotation) image.Image {
 	var srcICC []byte
 	if sourcePath != "" {
 		meta := editor.ExtractMetadataFile(sourcePath)
@@ -233,7 +233,7 @@ func renderDisplaySafeSRGBPNG(src image.Image, sourcePath string, recipe editor.
 	}
 	outImg := editor.RenderOutput(src, recipe, rot90, anns)
 	if hdrImg, ok := outImg.(*radiance.Image); ok {
-		return editor.EncodeWithOptions(hdrImg.ToSDRNRGBA(), ".png", editor.ExportOptions{})
+		return hdrImg.ToSDRNRGBA()
 	}
 	if len(srcICC) >= 20 {
 		cs := string(srcICC[16:20])
@@ -246,6 +246,14 @@ func renderDisplaySafeSRGBPNG(src image.Image, sourcePath string, recipe editor.
 	default:
 		outImg = editor.RenderEdited(outImg, editor.Recipe{}, 0, nil)
 	}
+	return outImg
+}
+
+// renderDisplaySafeSRGBPNG renders and encodes an image into an 8-bit sRGB PNG for Windows Wallpaper
+// and Printing Wizard, cleanly tone-mapping HDR and converting wide-gamut / CMYK ICC profiles to sRGB
+// so colors never wash out or desaturate in shell consumers that ignore PNG iCCP chunks.
+func renderDisplaySafeSRGBPNG(src image.Image, sourcePath string, recipe editor.Recipe, rot90 int, anns []editor.Annotation) ([]byte, error) {
+	outImg := renderDisplaySafeSRGBImage(src, sourcePath, recipe, rot90, anns)
 	return editor.EncodeWithOptions(outImg, ".png", editor.ExportOptions{})
 }
 
