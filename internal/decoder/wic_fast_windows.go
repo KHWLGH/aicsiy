@@ -347,56 +347,6 @@ func withWICSDRFrame(data []byte, format Format, fn func(factory, frame uintptr,
 	})
 }
 
-const (
-	wicTransformRotate0        = 0x00000000
-	wicTransformRotate90       = 0x00000001
-	wicTransformRotate180      = 0x00000002
-	wicTransformRotate270      = 0x00000003
-	wicTransformFlipHorizontal = 0x00000008
-	wicTransformFlipVertical   = 0x00000010
-)
-
-// wicOrientTransform maps EXIF orientation (1..8) to WICBitmapTransformOptions.
-// WIC applies flip BEFORE rotation when both flags are combined.
-func wicOrientTransform(orient int) uintptr {
-	switch orient {
-	case 2:
-		return wicTransformFlipHorizontal
-	case 3:
-		return wicTransformRotate180
-	case 4:
-		return wicTransformFlipVertical
-	case 5:
-		return wicTransformRotate270 | wicTransformFlipHorizontal
-	case 6:
-		return wicTransformRotate90
-	case 7:
-		return wicTransformRotate90 | wicTransformFlipHorizontal
-	case 8:
-		return wicTransformRotate270
-	default:
-		return wicTransformRotate0
-	}
-}
-
-func wrapWICFlipRotator(factory, src uintptr, orient int) (uintptr, bool) {
-	opt := wicOrientTransform(orient)
-	if opt == wicTransformRotate0 {
-		return 0, false
-	}
-	var rotator uintptr
-	// IWICImagingFactory::CreateBitmapFlipRotator = vtable slot 13.
-	if wincom.Failed(wincom.Call(factory, 13, uintptr(unsafe.Pointer(&rotator)))) || rotator == 0 {
-		return 0, false
-	}
-	// IWICBitmapFlipRotator::Initialize(pISource, options) = vtable slot 8.
-	if wincom.Failed(wincom.Call(rotator, 8, src, opt)) {
-		wincom.Release(rotator)
-		return 0, false
-	}
-	return rotator, true
-}
-
 // decodeFastNativeRGBACapped decodes 8-bit SDR images via WIC, automatically streaming-scaling
 // oversized images (>12288px or >64MP) through IWICBitmapScaler so GPU textures never fail or OOM.
 func decodeFastNativeRGBACapped(data []byte, format Format) (out *image.RGBA, hasAlpha bool, channels, origW, origH int) {
@@ -405,8 +355,9 @@ func decodeFastNativeRGBACapped(data []byte, format Format) (out *image.RGBA, ha
 }
 
 // decodeFastNativeRGBACappedOriented decodes 8-bit SDR images via WIC and fuses EXIF orientation
-// (orient 2..8) directly into the WIC pipeline via IWICBitmapFlipRotator, eliminating a second
-// full-resolution RGBA copy and transpose pass for portrait/rotated photos.
+// (orient 2..8) directly while streaming unrotated sequential top-to-bottom strips from WIC into
+// the single oriented destination *image.RGBA (1 single codec pass, zero second 92 MiB buffer,
+// and immune to WIC's multi-pass re-decoding pathology under IWICBitmapFlipRotator).
 func decodeFastNativeRGBACappedOriented(data []byte, format Format, orient int) (out *image.RGBA, hasAlpha bool, channels, origW, origH int, oriented bool) {
 	if !canUseFastNative(data, format) {
 		return nil, false, 0, 0, 0, false
@@ -451,44 +402,29 @@ func decodeFastNativeRGBACappedOriented(data []byte, format Format, orient int) 
 			sw, sh = dw, dh
 		}
 
-		if orient >= 2 && orient <= 8 {
-			if rotator, ok := wrapWICFlipRotator(factory, src, orient); ok {
-				defer wincom.Release(rotator)
-				var rw, rh uint32
-				if !wincom.Failed(wincom.Call(rotator, 3, uintptr(unsafe.Pointer(&rw)), uintptr(unsafe.Pointer(&rh)))) && rw > 0 && rh > 0 {
-					src = rotator
-					sw, sh = int(rw), int(rh)
-					oriented = true
-					if orient >= 5 {
-						origW, origH = origH, origW
-					}
-					if !scaled {
-						var rpf syscall.GUID
-						if !wincom.Failed(wincom.Call(rotator, 4, uintptr(unsafe.Pointer(&rpf)))) {
-							pf = rpf
-						}
-					}
-				}
-			}
-		}
-
 		var rgba *image.RGBA
 		if scaled {
-			rgba = copyWICSourceToRGBA(factory, src, sw, sh)
+			rgba = copyWICSourceToRGBAOriented(factory, src, sw, sh, orient)
 		} else {
 			switch pf {
 			case wicPix24bppBGR:
-				rgba = copyWIC24StripToRGBA(src, sw, sh, true)
+				rgba = copyWIC24StripToRGBAOriented(src, sw, sh, true, orient)
 			case wicPix24bppRGB:
-				rgba = copyWIC24StripToRGBA(src, sw, sh, false)
+				rgba = copyWIC24StripToRGBAOriented(src, sw, sh, false, orient)
 			case wicPix32bppPRGBA, wicPix32bppPBGRA, wicPix32bppBGRA, wicPix32bppRGBA, wicPix32bppBGR:
-				rgba = copyWIC32ToRGBA(src, sw, sh, pf)
+				rgba = copyWIC32ToRGBAOriented(src, sw, sh, pf, orient)
 			default:
-				rgba = copyWICSourceToRGBA(factory, src, sw, sh)
+				rgba = copyWICSourceToRGBAOriented(factory, src, sw, sh, orient)
 			}
 		}
 		if rgba == nil {
 			return
+		}
+		if orient >= 2 && orient <= 8 {
+			oriented = true
+			if orient >= 5 {
+				origW, origH = origH, origW
+			}
 		}
 
 		ch := 3
@@ -548,23 +484,15 @@ func decodeFastNativePageRGBAOriented(data []byte, page, orient int) (out *image
 			src = scaler
 			sw, sh = dw, dh
 		}
-		if orient >= 2 && orient <= 8 {
-			if rotator, ok := wrapWICFlipRotator(factory, src, orient); ok {
-				defer wincom.Release(rotator)
-				var rw, rh uint32
-				if !wincom.Failed(wincom.Call(rotator, 3, uintptr(unsafe.Pointer(&rw)), uintptr(unsafe.Pointer(&rh)))) && rw > 0 && rh > 0 {
-					src = rotator
-					sw, sh = int(rw), int(rh)
-					oriented = true
-					if orient >= 5 {
-						origW, origH = origH, origW
-					}
-				}
-			}
-		}
-		rgba := copyWICSourceToRGBA(factory, src, sw, sh)
+		rgba := copyWICSourceToRGBAOriented(factory, src, sw, sh, orient)
 		if rgba == nil {
 			return
+		}
+		if orient >= 2 && orient <= 8 {
+			oriented = true
+			if orient >= 5 {
+				origW, origH = origH, origW
+			}
 		}
 		ch := 3
 		alpha := false
@@ -786,11 +714,198 @@ func scaleWICThumbnail(factory, src uintptr, sw, sh, maxSide int) *image.RGBA {
 }
 
 func copyWIC24StripToRGBA(frame uintptr, w, h int, isBGR bool) *image.RGBA {
-	out := image.NewRGBA(image.Rect(0, 0, w, h))
-	if !copyWIC24Strips(context.Background(), frame, out.Pix, w, h, (w*3+3)&^3, out.Stride, isBGR) {
+	return copyWIC24StripToRGBAOriented(frame, w, h, isBGR, 1)
+}
+
+func copyWIC24StripToRGBAOriented(frame uintptr, w, h int, isBGR bool, orient int) *image.RGBA {
+	if orient < 1 || orient > 8 {
+		orient = 1
+	}
+	dw, dh := w, h
+	if orient >= 5 {
+		dw, dh = h, w
+	}
+	out := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	if orient == 1 {
+		if !copyWIC24Strips(context.Background(), frame, out.Pix, w, h, (w*3+3)&^3, out.Stride, isBGR) {
+			return nil
+		}
+		return out
+	}
+	if !copyWIC24StripsOriented(context.Background(), frame, out.Pix, w, h, (w*3+3)&^3, out.Stride, isBGR, orient) {
 		return nil
 	}
 	return out
+}
+
+// copyWIC24StripsOriented streams sequential top-to-bottom 24bpp strips from an unrotated WIC
+// frame (1 single codec pass) and overlaps COM CopyPixels with parallel oriented RGB24->RGBA32
+// unpacking directly into the rotated/flipped destination buffer (zero second 92 MiB buffer).
+func copyWIC24StripsOriented(ctx context.Context, src uintptr, dstPix []byte, sw, sh, rowBytes, dstStride int, isBGR bool, orient int) bool {
+	stripRows := min(sh, max(1, min(256, (6<<20)/max(rowBytes, 1))))
+	size := rowBytes * stripRows
+	bp0 := getStripBuf(size)
+	defer putStripBuf(bp0)
+	bp1 := bp0
+	if sh > stripRows {
+		bp1 = getStripBuf(size)
+		defer putStripBuf(bp1)
+	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+
+	bp, next := bp0, bp1
+	for y := 0; y < sh; y += stripRows {
+		if ctx.Err() != nil {
+			return false
+		}
+		rows := min(stripRows, sh-y)
+		strip := (*bp)[:rowBytes*rows]
+		rect := [4]int32{0, int32(y), int32(sw), int32(rows)}
+		if wincom.Failed(wincom.Call(src, 7, uintptr(unsafe.Pointer(&rect)), uintptr(rowBytes), uintptr(len(strip)), uintptr(unsafe.Pointer(&strip[0])))) {
+			return false
+		}
+		wg.Wait()
+		if ctx.Err() != nil {
+			return false
+		}
+		yBase := y
+		if y+rows == sh {
+			unpack24StripOriented(strip, dstPix, sw, sh, yBase, rows, rowBytes, dstStride, isBGR, orient)
+			break
+		}
+		wg.Go(func() { unpack24StripOriented(strip, dstPix, sw, sh, yBase, rows, rowBytes, dstStride, isBGR, orient) })
+		bp, next = next, bp
+	}
+	return ctx.Err() == nil
+}
+
+func unpack24StripOriented(strip, dstPix []byte, sw, sh, yBase, rows, srcStride, dstStride int, isBGR bool, orient int) {
+	if sw <= 0 || sh <= 0 || rows <= 0 {
+		return
+	}
+	if orient <= 4 {
+		runRowsRange(rows, func(y0, y1 int) {
+			for ly := y0; ly < y1; ly++ {
+				src := strip[ly*srcStride : ly*srcStride+sw*3]
+				dy := yBase + ly
+				if orient == 3 || orient == 4 {
+					dy = sh - 1 - dy
+				}
+				dst := dstPix[dy*dstStride : dy*dstStride+sw*4]
+				_ = src[sw*3-1]
+				_ = dst[sw*4-1]
+				if orient == 2 || orient == 3 {
+					// Horizontal mirror: write forward into dst for write-combining, read backward from src.
+					si := (sw - 1) * 3
+					if isBGR {
+						for di := 0; di < sw*4; di += 4 {
+							v := uint32(src[si+2]) | uint32(src[si+1])<<8 | uint32(src[si+0])<<16 | 0xFF000000
+							binary.LittleEndian.PutUint32(dst[di:], v)
+							si -= 3
+						}
+					} else {
+						for di := 0; di < sw*4; di += 4 {
+							v := uint32(src[si+0]) | uint32(src[si+1])<<8 | uint32(src[si+2])<<16 | 0xFF000000
+							binary.LittleEndian.PutUint32(dst[di:], v)
+							si -= 3
+						}
+					}
+				} else {
+					// orient == 4 (vertical flip only): forward read & write.
+					si := 0
+					if isBGR {
+						for di := 0; di < sw*4; di += 4 {
+							v := uint32(src[si+2]) | uint32(src[si+1])<<8 | uint32(src[si+0])<<16 | 0xFF000000
+							binary.LittleEndian.PutUint32(dst[di:], v)
+							si += 3
+						}
+					} else {
+						for di := 0; di < sw*4; di += 4 {
+							v := uint32(src[si+0]) | uint32(src[si+1])<<8 | uint32(src[si+2])<<16 | 0xFF000000
+							binary.LittleEndian.PutUint32(dst[di:], v)
+							si += 3
+						}
+					}
+				}
+			}
+		})
+		return
+	}
+
+	// orient 5..8 (transposed): source strip [yBase, yBase+rows) maps to contiguous destination
+	// column range [dxStart, dxEnd) across destination rows dy in [0, sw).
+	// 32x32 L1-cache tiling with sequential inner dx writes eliminates cache-line thrashing.
+	const tile = 32
+	var dxStart, dxEnd int
+	flipX := orient == 6 || orient == 7 // dx = sh - 1 - (yBase + ly)
+	flipY := orient == 7 || orient == 8 // dy = sw - 1 - sx
+	if flipX {
+		dxStart = sh - yBase - rows
+		dxEnd = sh - yBase
+	} else {
+		dxStart = yBase
+		dxEnd = yBase + rows
+	}
+
+	// Partition destination rows dy in [0, sw) across workers on tile boundaries.
+	workers := min(runtime.GOMAXPROCS(0), max(1, (sw*rows)/(64*1024)))
+	runBands := func(fn func(dy0, dy1 int)) {
+		if workers <= 1 {
+			fn(0, sw)
+			return
+		}
+		chunk := (sw + workers - 1) / workers
+		chunk = ((chunk + tile - 1) / tile) * tile
+		var wg sync.WaitGroup
+		for dy0 := 0; dy0 < sw; dy0 += chunk {
+			dy1 := min(dy0+chunk, sw)
+			wg.Add(1)
+			go func(a, b int) {
+				defer wg.Done()
+				fn(a, b)
+			}(dy0, dy1)
+		}
+		wg.Wait()
+	}
+
+	runBands(func(dy0, dy1 int) {
+		for ty := dy0; ty < dy1; ty += tile {
+			tyEnd := min(ty+tile, dy1)
+			for tx := dxStart; tx < dxEnd; tx += tile {
+				txEnd := min(tx+tile, dxEnd)
+				startLy := tx - yBase
+				srcStep := srcStride
+				if flipX {
+					startLy = (sh - 1 - yBase) - tx
+					srcStep = -srcStride
+				}
+				nCols := txEnd - tx
+				for dy := ty; dy < tyEnd; dy++ {
+					sx := dy
+					if flipY {
+						sx = sw - 1 - dy
+					}
+					si := startLy*srcStride + sx*3
+					drow := dstPix[dy*dstStride+tx*4 : dy*dstStride+txEnd*4]
+					_ = drow[nCols*4-1]
+					if isBGR {
+						for di := 0; di < nCols*4; di += 4 {
+							v := uint32(strip[si+2]) | uint32(strip[si+1])<<8 | uint32(strip[si+0])<<16 | 0xFF000000
+							binary.LittleEndian.PutUint32(drow[di:], v)
+							si += srcStep
+						}
+					} else {
+						for di := 0; di < nCols*4; di += 4 {
+							v := uint32(strip[si+0]) | uint32(strip[si+1])<<8 | uint32(strip[si+2])<<16 | 0xFF000000
+							binary.LittleEndian.PutUint32(drow[di:], v)
+							si += srcStep
+						}
+					}
+				}
+			}
+		}
+	})
 }
 
 // copyWIC24Strips overlaps CopyPixels on the COM thread with unpacking the previous strip.
@@ -858,6 +973,209 @@ func unpack24Strip(strip, dstBase []byte, w, rows, srcStride, dstStride int, isB
 					binary.LittleEndian.PutUint32(dst[di:], v)
 					si += 3
 					di += 4
+				}
+			}
+		}
+	})
+}
+
+func copyWIC32ToRGBAOriented(frame uintptr, sw, sh int, pf syscall.GUID, orient int) *image.RGBA {
+	if orient <= 1 || orient > 8 {
+		return copyWIC32ToRGBA(frame, sw, sh, pf)
+	}
+	dw, dh := sw, sh
+	if orient >= 5 {
+		dw, dh = sh, sw
+	}
+	out := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	if !copyWIC32StripsOriented(context.Background(), frame, out.Pix, sw, sh, sw*4, out.Stride, pf, orient) {
+		return nil
+	}
+	return out
+}
+
+func copyWIC32StripsOriented(ctx context.Context, src uintptr, dstPix []byte, sw, sh, rowBytes, dstStride int, pf syscall.GUID, orient int) bool {
+	stripRows := min(sh, max(1, min(256, (6<<20)/max(rowBytes, 1))))
+	size := rowBytes * stripRows
+	bp0 := getStripBuf(size)
+	defer putStripBuf(bp0)
+	bp1 := bp0
+	if sh > stripRows {
+		bp1 = getStripBuf(size)
+		defer putStripBuf(bp1)
+	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+
+	bp, next := bp0, bp1
+	for y := 0; y < sh; y += stripRows {
+		if ctx.Err() != nil {
+			return false
+		}
+		rows := min(stripRows, sh-y)
+		strip := (*bp)[:rowBytes*rows]
+		rect := [4]int32{0, int32(y), int32(sw), int32(rows)}
+		if wincom.Failed(wincom.Call(src, 7, uintptr(unsafe.Pointer(&rect)), uintptr(rowBytes), uintptr(len(strip)), uintptr(unsafe.Pointer(&strip[0])))) {
+			return false
+		}
+		wg.Wait()
+		if ctx.Err() != nil {
+			return false
+		}
+		yBase := y
+		if y+rows == sh {
+			unpack32StripOriented(strip, dstPix, sw, sh, yBase, rows, rowBytes, dstStride, pf, orient)
+			break
+		}
+		wg.Go(func() { unpack32StripOriented(strip, dstPix, sw, sh, yBase, rows, rowBytes, dstStride, pf, orient) })
+		bp, next = next, bp
+	}
+	return ctx.Err() == nil
+}
+
+func packWIC32Pixel(b0, b1, b2, b3 byte, pf syscall.GUID) uint32 {
+	switch pf {
+	case wicPix32bppPRGBA:
+		return uint32(b0) | uint32(b1)<<8 | uint32(b2)<<16 | uint32(b3)<<24
+	case wicPix32bppPBGRA:
+		return uint32(b2) | uint32(b1)<<8 | uint32(b0)<<16 | uint32(b3)<<24
+	case wicPix32bppBGR:
+		return uint32(b2) | uint32(b1)<<8 | uint32(b0)<<16 | 0xFF000000
+	case wicPix32bppBGRA:
+		switch b3 {
+		case 255:
+			return uint32(b2) | uint32(b1)<<8 | uint32(b0)<<16 | 0xFF000000
+		case 0:
+			return 0
+		default:
+			a32 := uint32(b3)
+			r := (uint32(b2)*a32 + 127) / 255
+			g := (uint32(b1)*a32 + 127) / 255
+			b := (uint32(b0)*a32 + 127) / 255
+			return r | g<<8 | b<<16 | a32<<24
+		}
+	default: // wicPix32bppRGBA
+		switch b3 {
+		case 255:
+			return uint32(b0) | uint32(b1)<<8 | uint32(b2)<<16 | 0xFF000000
+		case 0:
+			return 0
+		default:
+			a32 := uint32(b3)
+			r := (uint32(b0)*a32 + 127) / 255
+			g := (uint32(b1)*a32 + 127) / 255
+			b := (uint32(b2)*a32 + 127) / 255
+			return r | g<<8 | b<<16 | a32<<24
+		}
+	}
+}
+
+func unpack32StripOriented(strip, dstPix []byte, sw, sh, yBase, rows, srcStride, dstStride int, pf syscall.GUID, orient int) {
+	if sw <= 0 || sh <= 0 || rows <= 0 {
+		return
+	}
+	isDirectPRGBA := pf == wicPix32bppPRGBA
+	if orient <= 4 {
+		runRowsRange(rows, func(y0, y1 int) {
+			for ly := y0; ly < y1; ly++ {
+				src := strip[ly*srcStride : ly*srcStride+sw*4]
+				dy := yBase + ly
+				if orient == 3 || orient == 4 {
+					dy = sh - 1 - dy
+				}
+				dst := dstPix[dy*dstStride : dy*dstStride+sw*4]
+				_ = src[sw*4-1]
+				_ = dst[sw*4-1]
+				if orient == 2 || orient == 3 {
+					si := (sw - 1) * 4
+					if isDirectPRGBA {
+						for di := 0; di < sw*4; di += 4 {
+							binary.LittleEndian.PutUint32(dst[di:], binary.LittleEndian.Uint32(src[si:]))
+							si -= 4
+						}
+					} else {
+						for di := 0; di < sw*4; di += 4 {
+							binary.LittleEndian.PutUint32(dst[di:], packWIC32Pixel(src[si], src[si+1], src[si+2], src[si+3], pf))
+							si -= 4
+						}
+					}
+				} else {
+					if isDirectPRGBA {
+						copy(dst, src)
+					} else {
+						for i := 0; i < sw*4; i += 4 {
+							binary.LittleEndian.PutUint32(dst[i:], packWIC32Pixel(src[i], src[i+1], src[i+2], src[i+3], pf))
+						}
+					}
+				}
+			}
+		})
+		return
+	}
+
+	const tile = 32
+	var dxStart, dxEnd int
+	flipX := orient == 6 || orient == 7
+	flipY := orient == 7 || orient == 8
+	if flipX {
+		dxStart = sh - yBase - rows
+		dxEnd = sh - yBase
+	} else {
+		dxStart = yBase
+		dxEnd = yBase + rows
+	}
+
+	workers := min(runtime.GOMAXPROCS(0), max(1, (sw*rows)/(64*1024)))
+	runBands := func(fn func(dy0, dy1 int)) {
+		if workers <= 1 {
+			fn(0, sw)
+			return
+		}
+		chunk := (sw + workers - 1) / workers
+		chunk = ((chunk + tile - 1) / tile) * tile
+		var wg sync.WaitGroup
+		for dy0 := 0; dy0 < sw; dy0 += chunk {
+			dy1 := min(dy0+chunk, sw)
+			wg.Add(1)
+			go func(a, b int) {
+				defer wg.Done()
+				fn(a, b)
+			}(dy0, dy1)
+		}
+		wg.Wait()
+	}
+
+	runBands(func(dy0, dy1 int) {
+		for ty := dy0; ty < dy1; ty += tile {
+			tyEnd := min(ty+tile, dy1)
+			for tx := dxStart; tx < dxEnd; tx += tile {
+				txEnd := min(tx+tile, dxEnd)
+				startLy := tx - yBase
+				srcStep := srcStride
+				if flipX {
+					startLy = (sh - 1 - yBase) - tx
+					srcStep = -srcStride
+				}
+				nCols := txEnd - tx
+				for dy := ty; dy < tyEnd; dy++ {
+					sx := dy
+					if flipY {
+						sx = sw - 1 - dy
+					}
+					si := startLy*srcStride + sx*4
+					drow := dstPix[dy*dstStride+tx*4 : dy*dstStride+txEnd*4]
+					_ = drow[nCols*4-1]
+					if isDirectPRGBA {
+						for di := 0; di < nCols*4; di += 4 {
+							binary.LittleEndian.PutUint32(drow[di:], binary.LittleEndian.Uint32(strip[si:]))
+							si += srcStep
+						}
+					} else {
+						for di := 0; di < nCols*4; di += 4 {
+							binary.LittleEndian.PutUint32(drow[di:], packWIC32Pixel(strip[si], strip[si+1], strip[si+2], strip[si+3], pf))
+							si += srcStep
+						}
+					}
 				}
 			}
 		}
@@ -945,26 +1263,44 @@ func swapWICRedBlue(pix []byte, stride, h int, opaque bool) {
 }
 
 func copyWICSourceToRGBA(factory, src uintptr, w, h int) *image.RGBA {
+	return copyWICSourceToRGBAOriented(factory, src, w, h, 1)
+}
+
+func copyWICSourceToRGBAOriented(factory, src uintptr, sw, sh, orient int) *image.RGBA {
 	var converter uintptr
 	if wincom.Failed(wincom.Call(factory, 10, uintptr(unsafe.Pointer(&converter)))) {
 		return nil
 	}
 	defer wincom.Release(converter)
 
+	convPF := wicPix32bppPRGBA
 	swapRB := false
 	if wincom.Failed(wincom.Call(converter, 8, src, uintptr(unsafe.Pointer(&wicPix32bppPRGBA)), 0, 0, 0, 0)) {
 		if wincom.Failed(wincom.Call(converter, 8, src, uintptr(unsafe.Pointer(&wicPix32bppPBGRA)), 0, 0, 0, 0)) {
 			return nil
 		}
+		convPF = wicPix32bppPBGRA
 		swapRB = true
 	}
 
-	out := image.NewRGBA(image.Rect(0, 0, w, h))
+	if orient >= 2 && orient <= 8 {
+		dw, dh := sw, sh
+		if orient >= 5 {
+			dw, dh = sh, sw
+		}
+		out := image.NewRGBA(image.Rect(0, 0, dw, dh))
+		if !copyWIC32StripsOriented(context.Background(), converter, out.Pix, sw, sh, sw*4, out.Stride, convPF, orient) {
+			return nil
+		}
+		return out
+	}
+
+	out := image.NewRGBA(image.Rect(0, 0, sw, sh))
 	if wincom.Failed(wincom.Call(converter, 7, 0, uintptr(out.Stride), uintptr(len(out.Pix)), uintptr(unsafe.Pointer(&out.Pix[0])))) {
 		return nil
 	}
 	if swapRB {
-		swapWICRedBlue(out.Pix, out.Stride, h, false)
+		swapWICRedBlue(out.Pix, out.Stride, sh, false)
 	}
 	return out
 }
