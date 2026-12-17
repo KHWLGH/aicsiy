@@ -97,6 +97,7 @@ func orientIntoRGBA(dst *image.RGBA, img image.Image, o int) *image.RGBA {
 		workers = 1
 	}
 
+	const orientTile = 32
 	runRows := func(fn func(y0, y1 int)) {
 		if workers == 1 {
 			fn(0, dh)
@@ -104,6 +105,9 @@ func orientIntoRGBA(dst *image.RGBA, img image.Image, o int) *image.RGBA {
 		}
 		var wg sync.WaitGroup
 		chunk := (dh + workers - 1) / workers
+		if o >= 5 && chunk > orientTile {
+			chunk = ((chunk + orientTile - 1) / orientTile) * orientTile
+		}
 		for wi := 0; wi < workers; wi++ {
 			y0 := wi * chunk
 			y1 := min(y0+chunk, dh)
@@ -117,6 +121,23 @@ func orientIntoRGBA(dst *image.RGBA, img image.Image, o int) *image.RGBA {
 			}(y0, y1)
 		}
 		wg.Wait()
+	}
+	runTiles := func(fn func(x0, y0, x1, y1 int)) {
+		if o < 5 {
+			runRows(func(y0, y1 int) { fn(0, y0, dw, y1) })
+			return
+		}
+		// 32x32 block tiling keeps both source columns and destination rows L1-cache-hot
+		// during 90/270-degree portrait transposes (o = 5..8).
+		runRows(func(y0, y1 int) {
+			for ty := y0; ty < y1; ty += orientTile {
+				ty1 := min(ty+orientTile, y1)
+				for tx := 0; tx < dw; tx += orientTile {
+					tx1 := min(tx+orientTile, dw)
+					fn(tx, ty, tx1, ty1)
+				}
+			}
+		})
 	}
 
 	switch s := img.(type) {
@@ -133,10 +154,10 @@ func orientIntoRGBA(dst *image.RGBA, img image.Image, o int) *image.RGBA {
 			})
 			return dst
 		}
-		runRows(func(y0, y1 int) {
+		runTiles(func(x0, y0, x1, y1 int) {
 			for y := y0; y < y1; y++ {
 				drow := dst.Pix[y*dst.Stride:]
-				for x := 0; x < dw; x++ {
+				for x := x0; x < x1; x++ {
 					sx, sy := mapOrientCoord(x, y, w, h, o)
 					soff := (baseY+sy)*s.Stride + (baseX+sx)*4
 					doff := x * 4
@@ -152,10 +173,10 @@ func orientIntoRGBA(dst *image.RGBA, img image.Image, o int) *image.RGBA {
 	case *image.NRGBA:
 		baseX := b.Min.X - s.Rect.Min.X
 		baseY := b.Min.Y - s.Rect.Min.Y
-		runRows(func(y0, y1 int) {
+		runTiles(func(x0, y0, x1, y1 int) {
 			for y := y0; y < y1; y++ {
 				drow := dst.Pix[y*dst.Stride:]
-				for x := 0; x < dw; x++ {
+				for x := x0; x < x1; x++ {
 					sx, sy := x, y
 					if o > 1 {
 						sx, sy = mapOrientCoord(x, y, w, h, o)
@@ -187,10 +208,10 @@ func orientIntoRGBA(dst *image.RGBA, img image.Image, o int) *image.RGBA {
 		return dst
 
 	case *image.YCbCr:
-		runRows(func(y0, y1 int) {
-			for y := y0; y < y1; y++ {
-				drow := dst.Pix[y*dst.Stride:]
-				if o == 1 {
+		if o == 1 {
+			runRows(func(y0, y1 int) {
+				for y := y0; y < y1; y++ {
+					drow := dst.Pix[y*dst.Stride:]
 					py := b.Min.Y + y
 					yiBase := (py-s.Rect.Min.Y)*s.YStride + (b.Min.X - s.Rect.Min.X)
 					for x := 0; x < dw; x++ {
@@ -203,9 +224,14 @@ func orientIntoRGBA(dst *image.RGBA, img image.Image, o int) *image.RGBA {
 						drow[doff+2] = bl
 						drow[doff+3] = 0xFF
 					}
-					continue
 				}
-				for x := 0; x < dw; x++ {
+			})
+			return dst
+		}
+		runTiles(func(x0, y0, x1, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				for x := x0; x < x1; x++ {
 					sx, sy := mapOrientCoord(x, y, w, h, o)
 					px, py := b.Min.X+sx, b.Min.Y+sy
 					yi := s.YOffset(px, py)
@@ -222,10 +248,10 @@ func orientIntoRGBA(dst *image.RGBA, img image.Image, o int) *image.RGBA {
 		return dst
 
 	case *image.NYCbCrA:
-		runRows(func(y0, y1 int) {
-			for y := y0; y < y1; y++ {
-				drow := dst.Pix[y*dst.Stride:]
-				if o == 1 {
+		if o == 1 {
+			runRows(func(y0, y1 int) {
+				for y := y0; y < y1; y++ {
+					drow := dst.Pix[y*dst.Stride:]
 					py := b.Min.Y + y
 					yiBase := (py-s.Rect.Min.Y)*s.YStride + (b.Min.X - s.Rect.Min.X)
 					aiBase := (py-s.Rect.Min.Y)*s.AStride + (b.Min.X - s.Rect.Min.X)
@@ -249,9 +275,14 @@ func orientIntoRGBA(dst *image.RGBA, img image.Image, o int) *image.RGBA {
 							drow[doff+3] = a
 						}
 					}
-					continue
 				}
-				for x := 0; x < dw; x++ {
+			})
+			return dst
+		}
+		runTiles(func(x0, y0, x1, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				for x := x0; x < x1; x++ {
 					sx, sy := mapOrientCoord(x, y, w, h, o)
 					px, py := b.Min.X+sx, b.Min.Y+sy
 					a := s.A[s.AOffset(px, py)]
@@ -280,10 +311,10 @@ func orientIntoRGBA(dst *image.RGBA, img image.Image, o int) *image.RGBA {
 	case *image.CMYK:
 		baseX := b.Min.X - s.Rect.Min.X
 		baseY := b.Min.Y - s.Rect.Min.Y
-		runRows(func(y0, y1 int) {
+		runTiles(func(x0, y0, x1, y1 int) {
 			for y := y0; y < y1; y++ {
 				drow := dst.Pix[y*dst.Stride:]
-				for x := 0; x < dw; x++ {
+				for x := x0; x < x1; x++ {
 					sx, sy := x, y
 					if o > 1 {
 						sx, sy = mapOrientCoord(x, y, w, h, o)
@@ -300,10 +331,10 @@ func orientIntoRGBA(dst *image.RGBA, img image.Image, o int) *image.RGBA {
 	case *image.Gray:
 		baseX := b.Min.X - s.Rect.Min.X
 		baseY := b.Min.Y - s.Rect.Min.Y
-		runRows(func(y0, y1 int) {
+		runTiles(func(x0, y0, x1, y1 int) {
 			for y := y0; y < y1; y++ {
 				drow := dst.Pix[y*dst.Stride:]
-				for x := 0; x < dw; x++ {
+				for x := x0; x < x1; x++ {
 					sx, sy := x, y
 					if o > 1 {
 						sx, sy = mapOrientCoord(x, y, w, h, o)

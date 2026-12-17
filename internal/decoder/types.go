@@ -138,6 +138,59 @@ type Asset struct {
 	animSnapIdx    int
 	animSnapBmp    *ui.Bitmap
 	pixelsReleased atomic.Bool
+	closed         atomic.Bool
+}
+
+type disposableBitmap interface {
+	Dispose()
+}
+
+type dropOnUploadBitmap interface {
+	DropOnUpload()
+}
+
+// dropOnUploadMinPixels preserves tiny test/icon bitmaps (such as 24x24 HDR readback
+// fixtures reused across multiple D3D11 test renderers) while freeing all real photo mips.
+const dropOnUploadMinPixels = 256 * 256
+
+var (
+	testOnDispose      func(*ui.Bitmap)
+	testOnDropOnUpload func(*ui.Bitmap)
+)
+
+func disposeBitmap(b *ui.Bitmap) {
+	if b == nil {
+		return
+	}
+	if fn := testOnDispose; fn != nil {
+		fn(b)
+	}
+	if d, ok := any(b).(disposableBitmap); ok {
+		d.Dispose()
+	}
+}
+
+func armDropOnUpload(b *ui.Bitmap) {
+	if b == nil {
+		return
+	}
+	if bw, bh := b.Size(); bw*bh <= dropOnUploadMinPixels {
+		return
+	}
+	if fn := testOnDropOnUpload; fn != nil {
+		fn(b)
+	}
+	if d, ok := any(b).(dropOnUploadBitmap); ok {
+		d.DropOnUpload()
+	}
+}
+
+func supportsDropOnUpload(b *ui.Bitmap) bool {
+	if b == nil {
+		return false
+	}
+	_, ok := any(b).(dropOnUploadBitmap)
+	return ok
 }
 
 // SourceDimensions returns the original full-resolution pixel dimensions (even if GPU display was safely capped).
@@ -242,9 +295,16 @@ func (a *Asset) IsHDR() bool {
 
 // EnsureGainMapBitmap lazily uploads GainMap.Image into a reusable GPU Bitmap.
 func (a *Asset) EnsureGainMapBitmap() {
-	if a != nil && a.GainMap != nil && a.GainMap.Bitmap == nil && a.GainMap.Image != nil {
-		a.GainMap.Bitmap = ui.NewBitmap(a.GainMap.Image)
+	if a == nil {
+		return
 	}
+	a.mu.Lock()
+	if a.GainMap != nil && a.GainMap.Bitmap == nil && a.GainMap.Image != nil {
+		bmp := ui.NewBitmap(a.GainMap.Image)
+		armDropOnUpload(bmp)
+		a.GainMap.Bitmap = bmp
+	}
+	a.mu.Unlock()
 }
 
 // EnsurePreviewBitmap lazily uploads Preview into a reusable GPU Bitmap on the main UI thread,
@@ -253,13 +313,19 @@ func (a *Asset) EnsurePreviewBitmap() *ui.Bitmap {
 	if a == nil {
 		return nil
 	}
+	a.mu.Lock()
 	if a.PreviewBitmap != nil {
-		return a.PreviewBitmap
+		bmp := a.PreviewBitmap
+		a.mu.Unlock()
+		return bmp
 	}
 	if a.Preview != nil {
-		a.PreviewBitmap = ui.NewBitmap(a.Preview)
-		return a.PreviewBitmap
+		bmp := ui.NewBitmap(a.Preview)
+		a.PreviewBitmap = bmp
+		a.mu.Unlock()
+		return bmp
 	}
+	a.mu.Unlock()
 	return a.EnsureThumbBitmap()
 }
 
@@ -268,14 +334,21 @@ func (a *Asset) EnsureThumbBitmap() *ui.Bitmap {
 	if a == nil {
 		return nil
 	}
+	a.mu.Lock()
 	if a.ThumbBitmap != nil {
-		return a.ThumbBitmap
+		bmp := a.ThumbBitmap
+		a.mu.Unlock()
+		return bmp
 	}
 	if a.Thumb != nil {
-		a.ThumbBitmap = ui.NewBitmap(a.Thumb)
-		return a.ThumbBitmap
+		bmp := ui.NewBitmap(a.Thumb)
+		a.ThumbBitmap = bmp
+		a.mu.Unlock()
+		return bmp
 	}
-	return a.Bitmap
+	bmp := a.Bitmap
+	a.mu.Unlock()
+	return bmp
 }
 
 // EnsurePlayer creates the ui.VideoPlayer on the main UI thread if this asset is animated.
@@ -312,23 +385,37 @@ func (a *Asset) EnsurePlayer() *ui.VideoPlayer {
 // MarkDisplayed releases redundant CPU pixel copies once the bitmap has uploaded to GPU.
 // Must be called on the main UI thread after at least one rendered frame.
 func (a *Asset) MarkDisplayed() {
-	if a == nil || a.Bitmap == nil {
+	if a == nil || a.closed.Load() {
 		return
 	}
 	if a.pixelsReleased.CompareAndSwap(false, true) {
-		a.mu.RLock()
+		a.mu.Lock()
+		bmp := a.Bitmap
 		hasBase := a.base != nil
-		b0 := a.floatLevels[0]
-		a.mu.RUnlock()
-		// Bitmaps wrapped around a.base share its RGBA backing slice without copying; calling
-		// ReleasePixels on them while a.base is still alive promotes the weak reference into a
-		// permanent closure and forces a Restore() copy on zoom-in without freeing any RAM.
-		// Only release bitmaps backed by compressed data or separate GPU16 staging buffers.
-		if !hasBase {
-			a.Bitmap.ReleasePixels()
+		// When mygo supports DropOnUpload and SDR mips are prebuilt down to <=256px,
+		// DisplayBitmap no longer needs a.base: clearing a.base lets Go GC reclaim the
+		// full-res L0 buffer as soon as D3D11 uploads a.Bitmap (while keeping a.Bitmap's
+		// CPU pixels intact if L0 hasn't uploaded yet or on a CPU software renderer).
+		if bmp != nil && supportsDropOnUpload(bmp) && len(a.levelBitmaps) > 0 {
+			a.base = nil
 		}
-		if b0 != nil {
-			b0.ReleasePixels()
+		var floatBmps []*ui.Bitmap
+		for _, fb := range a.floatLevels {
+			if fb != nil {
+				floatBmps = append(floatBmps, fb)
+			}
+		}
+		a.mu.Unlock()
+		if bmp == nil {
+			return
+		}
+		// Only call legacy ReleasePixels when not backed by a.base (e.g. compressed DecodeBitmap)
+		// so we never promote a weak a.base reference into a permanent strong closure.
+		if !hasBase && !supportsDropOnUpload(bmp) {
+			bmp.ReleasePixels()
+		}
+		for _, fb := range floatBmps {
+			armDropOnUpload(fb)
 		}
 	}
 }
@@ -383,8 +470,8 @@ func estimateAnimDecoderBytes(dec ui.VideoDecoder, w, h int, fileSize int64) int
 	case *StreamingWebPDecoder:
 		var sum int64
 		if d.w > 0 && d.h > 0 {
-			// canvas + outBuf + firstFrame RGBA working buffers
-			sum += int64(d.w) * int64(d.h) * 4 * 3
+			// canvas + 2-slot outRing + firstFrame RGBA working buffers
+			sum += int64(d.w) * int64(d.h) * 4 * 4
 		}
 		if fileSize > 0 {
 			sum += fileSize
@@ -395,6 +482,10 @@ func estimateAnimDecoderBytes(dec ui.VideoDecoder, w, h int, fileSize int64) int
 		if w > 0 && h > 0 {
 			// first + snapBuf + underlying decoder working canvas
 			sum += int64(w) * int64(h) * 4 * 3
+		}
+		if d.hiddenBytes > 0 {
+			// Account for full-sequence paletted frames retained inside gif.DecodeAll.
+			sum += d.hiddenBytes
 		}
 		if fileSize > 0 {
 			sum += fileSize
@@ -415,7 +506,7 @@ func estimateAnimDecoderBytes(dec ui.VideoDecoder, w, h int, fileSize int64) int
 // EstimatedBytes returns a conservative estimate of CPU/GPU pixel bytes retained by this Asset
 // so RingCache can enforce a deterministic memory budget under GOMEMLIMIT.
 func (a *Asset) EstimatedBytes() int64 {
-	if a == nil {
+	if a == nil || a.closed.Load() {
 		return 0
 	}
 	a.mu.RLock()
@@ -428,9 +519,15 @@ func (a *Asset) EstimatedBytes() int64 {
 			total += int64(bw) * int64(bh) * 4
 		}
 	}
-	for _, lvl := range a.levels {
-		if lvl != nil {
-			total += int64(len(lvl.Pix))
+	nLevels := max(len(a.levels), len(a.levelBitmaps))
+	for i := 0; i < nLevels; i++ {
+		if i < len(a.levels) && a.levels[i] != nil {
+			total += int64(len(a.levels[i].Pix))
+		} else if i < len(a.levelBitmaps) && a.levelBitmaps[i] != nil {
+			bw, bh := a.levelBitmaps[i].Size()
+			if bw > 0 && bh > 0 {
+				total += int64(bw) * int64(bh) * 4
+			}
 		}
 	}
 	if a.fullRaster != nil {
@@ -452,7 +549,10 @@ func (a *Asset) EstimatedBytes() int64 {
 			}
 		}
 	}
-	total += int64(len(a.cicpTailBuf))
+	// cicpTailBuf aliases floatLevels[cicpTailLevel] when present; avoid double-counting.
+	if len(a.cicpTailBuf) > 0 && a.floatLevels[a.cicpTailLevel] == nil {
+		total += int64(len(a.cicpTailBuf))
+	}
 	if len(a.floatTailR) > 0 && (a.Linear == nil || len(a.Linear.R) == 0 || &a.floatTailR[0] != &a.Linear.R[0]) {
 		total += int64(len(a.floatTailR)+len(a.floatTailG)+len(a.floatTailB)+len(a.floatTailA)) * 4
 	}
@@ -473,8 +573,20 @@ func (a *Asset) EstimatedBytes() int64 {
 	if a.Thumb != nil {
 		total += int64(len(a.Thumb.Pix))
 	}
+	if a.ThumbBitmap != nil {
+		bw, bh := a.ThumbBitmap.Size()
+		if bw > 0 && bh > 0 {
+			total += int64(bw) * int64(bh) * 4
+		}
+	}
 	if a.Preview != nil {
 		total += int64(len(a.Preview.Pix))
+	}
+	if a.PreviewBitmap != nil {
+		bw, bh := a.PreviewBitmap.Size()
+		if bw > 0 && bh > 0 {
+			total += int64(bw) * int64(bh) * 4
+		}
 	}
 	if a.GainMap != nil && a.GainMap.Image != nil {
 		b := a.GainMap.Image.Bounds()
@@ -486,12 +598,19 @@ func (a *Asset) EstimatedBytes() int64 {
 			total += int64(bw) * int64(bh) * 4
 		}
 	}
+	if a.svgLevel != nil {
+		bw, bh := a.svgLevel.Size()
+		if bw > 0 && bh > 0 {
+			total += int64(bw) * int64(bh) * 4
+		}
+	}
 	total += int64(len(a.svgData))
 	for _, pd := range a.PageDatas {
 		total += int64(len(pd))
 	}
 	total += a.pageRawBytes
 	dec := a.AnimDecoder
+	hasPlayer := a.Player != nil
 	rawCICP := a.rawCICP
 	gradeProxy := a.GradeProxy
 	w, h, fsz := a.Width, a.Height, a.FileSize
@@ -499,6 +618,10 @@ func (a *Asset) EstimatedBytes() int64 {
 
 	if dec != nil {
 		total += estimateAnimDecoderBytes(dec, w, h, fsz)
+	}
+	if hasPlayer && w > 0 && h > 0 {
+		// VideoPlayer holds 4 pooled RGBA frame buffers (first + videoAhead+2).
+		total += int64(w) * int64(h) * 4 * 4
 	}
 	if rawCICP != nil {
 		total += rawCICP.EstimatedBytes()
@@ -523,49 +646,100 @@ func (a *Asset) EstimatedBytes() int64 {
 	return total
 }
 
-// Close releases active resources (such as an animated VideoPlayer, pixel pyramids, and oversized tile buffers) on eviction.
-// Must be called on the main UI thread if Player != nil.
+// Close releases active resources (such as an animated VideoPlayer, GPU bitmaps, pixel pyramids,
+// and oversized tile buffers) on eviction. Safe to call from any goroutine when Player == nil;
+// must be called on the main UI thread if Player != nil.
 func (a *Asset) Close() {
 	if a == nil {
 		return
 	}
-	if a.Player != nil {
-		a.Player.Close()
-		a.Player = nil
-	}
-	if a.Bitmap != nil {
-		a.Bitmap.ReleasePixels()
-	}
+	a.closed.Store(true)
 	a.svgTileClosed.Store(true)
+
 	a.svgTileMu.Lock()
+	svgTiles := a.svgTiles
 	a.svgTiles = nil
 	a.svgTilePending = nil
 	a.tileOrder = nil
 	a.svgTileMu.Unlock()
 
 	a.mu.Lock()
+	player := a.Player
+	a.Player = nil
+	bmp := a.Bitmap
+	a.Bitmap = nil
+	thumbBmp := a.ThumbBitmap
+	a.ThumbBitmap = nil
+	// Keep the tiny <=128px CPU Thumb pointer intact until GC reclaims the Asset shell
+	// because ThumbStore.Seed callers/tests compare previewA.Thumb identity after eviction.
+	previewBmp := a.PreviewBitmap
+	a.PreviewBitmap = nil
+	a.Preview = nil
+	levelBmps := a.levelBitmaps
 	a.base = nil
 	a.levels = nil
 	a.levelBitmaps = nil
 	a.wideSource = nil
 	a.Linear = nil
+	floatLevels := a.floatLevels
 	a.floatLevels = nil
 	a.cicpTailBuf = nil
 	a.cicpTailW, a.cicpTailH, a.cicpTailLevel = 0, 0, 0
 	a.floatTailR, a.floatTailG, a.floatTailB, a.floatTailA = nil, nil, nil, nil
 	a.floatTailW, a.floatTailH, a.floatTailLevel = 0, 0, 0
+	rawCICP := a.rawCICP
 	a.rawCICP = nil
+	gradeProxy := a.GradeProxy
 	a.GradeProxy = nil
+	var gainBmp *ui.Bitmap
+	if a.GainMap != nil {
+		gainBmp = a.GainMap.Bitmap
+		a.GainMap.Bitmap = nil
+		a.GainMap.Image = nil
+	}
 	a.GainMap = nil
 	a.svgData = nil
+	svgLevel := a.svgLevel
 	a.svgLevel = nil
+	a.svgLevelSide = 0
 	a.fullRaster = nil
+	rasterTiles := a.rasterTiles
 	a.rasterTiles = nil
 	a.rasterOrder = nil
 	a.loadPage = nil
 	a.PageDatas = nil
 	a.pageRawBytes = 0
 	a.AnimDecoder = nil
+	animSnapBmp := a.animSnapBmp
 	a.animSnapBmp = nil
+	a.animSnapIdx = 0
 	a.mu.Unlock()
+
+	if player != nil {
+		player.Close()
+	}
+	disposeBitmap(bmp)
+	disposeBitmap(thumbBmp)
+	disposeBitmap(previewBmp)
+	disposeBitmap(svgLevel)
+	disposeBitmap(animSnapBmp)
+	disposeBitmap(gainBmp)
+	for _, lb := range levelBmps {
+		disposeBitmap(lb)
+	}
+	for _, fb := range floatLevels {
+		disposeBitmap(fb)
+	}
+	for _, rt := range rasterTiles {
+		disposeBitmap(rt)
+	}
+	for _, st := range svgTiles {
+		disposeBitmap(st)
+	}
+	if rawCICP != nil {
+		rawCICP.Close()
+	}
+	if gradeProxy != nil {
+		gradeProxy.Close()
+	}
 }

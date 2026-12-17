@@ -32,15 +32,10 @@ func decodePSD(ctx context.Context, path string, data []byte) (*Asset, error) {
 	if !cmykManaged {
 		colorProf = radiance.ApplyImageICC(rgba, data)
 	}
-	var wideSource image.Image
-	if parsed.depth == 16 && (parsed.colorMode == 1 || parsed.colorMode == 3) {
-		wideSource, _ = psdPlanesToSourceImage(parsed, data)
-	}
 	origW, origH := rgba.Rect.Dx(), rgba.Rect.Dy()
 	overview, fullRaster, w, h, oversized := attachTiledDisplayRGBA(rgba, origW, origH)
 	bmp := ui.NewBitmap(overview)
 	asset := &Asset{
-		wideSource:   wideSource,
 		Path:         path,
 		Format:       FormatPSD,
 		FormatLabel:  "PSD",

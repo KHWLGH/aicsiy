@@ -1,6 +1,10 @@
 package radiance
 
-import "math"
+import (
+	"math"
+	"runtime"
+	"sync"
+)
 
 type matrix [3][3]float64
 
@@ -61,9 +65,34 @@ func (im *Image) ConvertChromaticities(xy [8]float64) bool {
 			transform[i][col] = v[i]
 		}
 	}
-	for i := range im.R {
-		v := transform.mul([3]float64{float64(im.R[i]), float64(im.G[i]), float64(im.B[i])})
-		im.R[i], im.G[i], im.B[i] = float32(v[0]), float32(v[1]), float32(v[2])
+	n := len(im.R)
+	workers := min(runtime.GOMAXPROCS(0), max(1, n/65536))
+	if workers <= 1 {
+		for i := range n {
+			v := transform.mul([3]float64{float64(im.R[i]), float64(im.G[i]), float64(im.B[i])})
+			im.R[i], im.G[i], im.B[i] = float32(v[0]), float32(v[1]), float32(v[2])
+		}
+		return true
 	}
+	chunk := (n + workers - 1) / workers
+	var wg sync.WaitGroup
+	for start := 0; start < n; start += chunk {
+		end := min(start+chunk, n)
+		wg.Add(1)
+		go func(lo, hi int) {
+			defer wg.Done()
+			r, g, b := im.R, im.G, im.B
+			m00, m01, m02 := transform[0][0], transform[0][1], transform[0][2]
+			m10, m11, m12 := transform[1][0], transform[1][1], transform[1][2]
+			m20, m21, m22 := transform[2][0], transform[2][1], transform[2][2]
+			for i := lo; i < hi; i++ {
+				rv, gv, bv := float64(r[i]), float64(g[i]), float64(b[i])
+				r[i] = float32(m00*rv + m01*gv + m02*bv)
+				g[i] = float32(m10*rv + m11*gv + m12*bv)
+				b[i] = float32(m20*rv + m21*gv + m22*bv)
+			}
+		}(start, end)
+	}
+	wg.Wait()
 	return true
 }

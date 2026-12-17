@@ -12,8 +12,16 @@ func decodeFastNativeRGBACapped(_ []byte, _ Format) (*image.RGBA, bool, int, int
 	return nil, false, 0, 0, 0
 }
 
+func decodeFastNativeRGBACappedOriented(_ []byte, _ Format, _ int) (*image.RGBA, bool, int, int, int, bool) {
+	return nil, false, 0, 0, 0, false
+}
+
 func decodeFastNativePageRGBA(_ []byte, _ int) (*image.RGBA, bool, int, int, int, int) {
 	return nil, false, 0, 0, 0, 0
+}
+
+func decodeFastNativePageRGBAOriented(_ []byte, _, _ int) (*image.RGBA, bool, int, int, int, int, bool) {
+	return nil, false, 0, 0, 0, 0, false
 }
 
 func decodeFastNativePageNRGBA(_ []byte, _ int) *image.NRGBA {

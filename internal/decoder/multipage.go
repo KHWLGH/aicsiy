@@ -224,7 +224,8 @@ func decodeTIFFPage(path string, data []byte, size int64, page int) (*Asset, err
 	skipWICForCMYK := radiance.ColorManagementEnabled() && len(pageICC) >= 40 && string(pageICC[16:20]) == "CMYK"
 
 	buildFromWIC := func() *Asset {
-		nativeRGBA, hasAlpha, channels, wicPages, origW, origH := decodeFastNativePageRGBA(data, page)
+		o := pageOrient
+		nativeRGBA, hasAlpha, channels, wicPages, origW, origH, oriented := decodeFastNativePageRGBAOriented(data, page, o)
 		if nativeRGBA == nil {
 			return nil
 		}
@@ -232,9 +233,8 @@ func decodeTIFFPage(path string, data []byte, size int64, page int) (*Asset, err
 			pageCount = wicPages
 		}
 		colorProf := radiance.ApplyICCBytes(nativeRGBA, pageICC)
-		o := pageOrient
 		rgba := nativeRGBA
-		if o > 1 {
+		if o > 1 && !oriented {
 			rgba = orientToRGBA(nativeRGBA, o)
 			if o >= 5 {
 				origW, origH = origH, origW
@@ -320,12 +320,7 @@ func decodeTIFFPage(path string, data []byte, size int64, page int) (*Asset, err
 			overview, fullRaster, w, h, oversized := attachTiledDisplayRGBA(rgba, origW, origH)
 			bitDepth, hasAlpha, channels := inspectImageChannels(img, FormatTIFF)
 			bmp := ui.NewBitmap(overview)
-			var precision image.Image
-			if bitDepth > 8 {
-				precision = orientImage(img, o)
-			}
 			asset = &Asset{
-				wideSource:   precision,
 				Path:         path,
 				Format:       FormatTIFF,
 				FormatLabel:  "TIFF",

@@ -152,6 +152,7 @@ type GPUGrader struct {
 	hdrPresentVals     *shaderVals
 	vals               *shaderVals
 	ShowClip           bool // Toggled via J shortcut or Histogram clipping indicators
+	FastResample       bool // When true (and not pixelated), uses 1-tap hardware bilinear for interactive gestures
 	curveBmp           *ui.Bitmap
 	curveValid         bool
 	lastMaster         CurveChannel
@@ -181,6 +182,44 @@ func (g *GPUGrader) ConsumeBilinearFallback() bool {
 // NewGPUGrader creates a reusable GPU shader uniform buffer (lazily initialized on first shader draw).
 func NewGPUGrader() *GPUGrader {
 	return &GPUGrader{}
+}
+
+// SetFastResample switches non-pixelated shader resampling between 1-tap hardware bilinear
+// (fast=true, for interactive pan/zoom/resize/slider drags) and high-quality Catmull-Rom/Lanczos
+// (fast=false, default).
+func (g *GPUGrader) SetFastResample(fast bool) {
+	if g != nil {
+		g.FastResample = fast
+	}
+}
+
+func (g *GPUGrader) hqResampleEnabled(pixelated bool) bool {
+	if g == nil {
+		return true
+	}
+	return pixelated || !g.FastResample
+}
+
+type disposableBitmap interface {
+	Dispose()
+}
+
+// ClearAssetRefs releases all references to the previously displayed asset's bitmaps,
+// gain map, and software-grading cache so evicted or closed assets can be reclaimed immediately.
+func (g *GPUGrader) ClearAssetRefs() {
+	if g == nil {
+		return
+	}
+	g.SDRFallbackBmp = nil
+	g.SoftwarePreviewSrc = nil
+	g.GainMap = nil
+	g.swCacheSrc = nil
+	if g.swCacheBmp != nil {
+		if d, ok := any(g.swCacheBmp).(disposableBitmap); ok {
+			d.Dispose()
+		}
+		g.swCacheBmp = nil
+	}
 }
 
 func (g *GPUGrader) computePresentUniforms(
@@ -394,7 +433,12 @@ func (g *GPUGrader) ensureCurveBitmap(rec Recipe) *ui.Bitmap {
 		g.lastB.EqualApprox(rec.CurveB) {
 		return g.curveBmp
 	}
-	g.curveBmp = ui.NewBitmap(BuildCurveLUTImage(rec))
+	lutImg := BuildCurveLUTImage(rec)
+	if g.curveBmp != nil {
+		g.curveBmp.Update(lutImg)
+	} else {
+		g.curveBmp = ui.NewBitmap(lutImg)
+	}
 	g.lastMaster = rec.CurveMaster
 	g.lastR = rec.CurveR
 	g.lastG = rec.CurveG
@@ -542,8 +586,14 @@ func (g *GPUGrader) DrawBitmap(
 		return
 	}
 
+	hq := g.hqResampleEnabled(pixelated)
+	hqF := float32(0)
+	if hq {
+		hqF = 1
+	}
+
 	if usePresentOnly {
-		u, imgs := g.computePresentUniforms(bmp, rotation90, recipe.FlipH, recipe.FlipV, pixelated, true, crop)
+		u, imgs := g.computePresentUniforms(bmp, rotation90, recipe.FlipH, recipe.FlipV, pixelated, hq, crop)
 		g.drewFallback.Store(false)
 		g.shaderWarmed.Store(true)
 		g.drawPresentRaw(p, dst, u, imgs)
@@ -569,14 +619,14 @@ func (g *GPUGrader) DrawBitmap(
 				return
 			}
 			if presentShaderReady.Load() && presentShaderDXBCReady() {
-				u, imgs := g.computePresentUniforms(fallback, rotation90, recipe.FlipH, recipe.FlipV, pixelated, true, crop)
+				u, imgs := g.computePresentUniforms(fallback, rotation90, recipe.FlipH, recipe.FlipV, pixelated, hq, crop)
 				g.drawPresentRaw(p, dst, u, imgs)
 				return
 			}
 			p.Image(fallback, dst, ui.FillBox)
 			return
 		}
-		u, imgs := g.computeHDRPresentUniforms(bmp, rotation90, recipe.FlipH, recipe.FlipV, pixelated, true, crop)
+		u, imgs := g.computeHDRPresentUniforms(bmp, rotation90, recipe.FlipH, recipe.FlipV, pixelated, hq, crop)
 		g.drewFallback.Store(false)
 		g.shaderWarmed.Store(true)
 		g.drawHDRPresentRaw(p, dst, u, imgs)
@@ -594,7 +644,7 @@ func (g *GPUGrader) DrawBitmap(
 		g.drewFallback.Store(true)
 		p.After(24 * time.Millisecond)
 		if presentShaderReady.Load() && presentShaderDXBCReady() {
-			u, imgs := g.computePresentUniforms(fallback, rotation90, recipe.FlipH, recipe.FlipV, pixelated, true, crop)
+			u, imgs := g.computePresentUniforms(fallback, rotation90, recipe.FlipH, recipe.FlipV, pixelated, hq, crop)
 			g.drawPresentRaw(p, dst, u, imgs)
 			return
 		}
@@ -602,7 +652,7 @@ func (g *GPUGrader) DrawBitmap(
 		return
 	}
 
-	u, imgs := g.computeGradeUniforms(bmp, rawW, rawH, recipe, rotation90, pixelated, showOriginal, crop, 1)
+	u, imgs := g.computeGradeUniforms(bmp, rawW, rawH, recipe, rotation90, pixelated, showOriginal, crop, hqF)
 	g.drewFallback.Store(false)
 	g.shaderWarmed.Store(true)
 	g.drawGradeRaw(p, dst, u, imgs)

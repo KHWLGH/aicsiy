@@ -851,14 +851,14 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 		}
 	}
 	if !skipWICForCMYK && (format == FormatJPEG || format == FormatPNG || format == FormatWebP || format == FormatBMP) {
-		if nativeRGBA, hasAlpha, channels, origW, origH := decodeFastNativeRGBACapped(data, format); nativeRGBA != nil {
+		o := readEXIFOrientation(data)
+		if o <= 1 && fallbackOrient > 1 {
+			o = fallbackOrient
+		}
+		if nativeRGBA, hasAlpha, channels, origW, origH, oriented := decodeFastNativeRGBACappedOriented(data, format, o); nativeRGBA != nil {
 			colorProf := applyRGBAImageColorWithICC(nativeRGBA, format, data, embeddedICC)
-			o := readEXIFOrientation(data)
-			if o <= 1 && fallbackOrient > 1 {
-				o = fallbackOrient
-			}
 			rgba := nativeRGBA
-			if o > 1 {
+			if o > 1 && !oriented {
 				rgba = orientToRGBA(nativeRGBA, o)
 				if o >= 5 {
 					origW, origH = origH, origW
@@ -942,12 +942,7 @@ func decodeStandardBitmapWithFallbackOrient(path string, format Format, data []b
 	overview, fullRaster, w, h, oversized := attachTiledDisplayRGBA(rgba, origW, origH)
 	bmp := ui.NewBitmap(overview)
 
-	var precision image.Image
-	if bitDepth > 8 {
-		precision = orientImage(src, o)
-	}
 	asset := &Asset{
-		wideSource:   precision,
 		Path:         path,
 		Format:       format,
 		FormatLabel:  string(format),
@@ -1069,7 +1064,13 @@ func decodeAnimatedGIF(path string, data []byte, size int64) (*Asset, error) {
 	if err != nil {
 		return nil, err
 	}
-	wrapped := WrapStreamAnimDecoder(dec, max(frameBudget(cfg), 2), parseGIFLoopCount(data))
+	nFrames := countGIFFrames(data)
+	// ui.NewGIFDecoder calls gif.DecodeAll, retaining all paletted frames (~1 B/px each) in RAM.
+	var hiddenGIFBytes int64
+	if nFrames > 0 && cfg.Width > 0 && cfg.Height > 0 {
+		hiddenGIFBytes = int64(nFrames) * int64(cfg.Width) * int64(cfg.Height)
+	}
+	wrapped := wrapStreamAnimDecoderWithHint(dec, max(frameBudget(cfg), 2), nFrames, hiddenGIFBytes, parseGIFLoopCount(data))
 	var thumb, preview *image.NRGBA
 	bitDepth, hasAlpha, channels := 8, true, 4
 	if ins, ok := wrapped.(AnimInspector); ok && ins.FrameCount() > 0 {
@@ -1078,6 +1079,10 @@ func decodeAnimatedGIF(path string, data []byte, size int64) (*Asset, error) {
 			preview = MakePreview(rgba, PreviewMaxSide)
 			thumb = MakePreview(preview, 128)
 		}
+	} else if tr, ok := wrapped.(*trackingAnimDecoder); ok && tr.first != nil {
+		rgba := orientToRGBA(tr.first, 1)
+		preview = MakePreview(rgba, PreviewMaxSide)
+		thumb = MakePreview(preview, 128)
 	}
 	if thumb == nil {
 		if first, _, err := image.Decode(bytes.NewReader(data)); err == nil {
@@ -1115,7 +1120,8 @@ func decodeAnimatedPNG(path string, data []byte, size int64) (*Asset, error) {
 	if err != nil {
 		return nil, err
 	}
-	wrapped := WrapStreamAnimDecoder(dec, max(frameBudget(cfg), 2), parseAPNGLoopCount(data))
+	nFrames, apngPlays := parseAPNGActl(data)
+	wrapped := wrapStreamAnimDecoderWithHint(dec, max(frameBudget(cfg), 2), nFrames, 0, apngPlays)
 	var thumb, preview *image.NRGBA
 	bitDepth, hasAlpha, channels := 8, true, 4
 	if ins, ok := wrapped.(AnimInspector); ok && ins.FrameCount() > 0 {
@@ -1124,6 +1130,10 @@ func decodeAnimatedPNG(path string, data []byte, size int64) (*Asset, error) {
 			preview = MakePreview(rgba, PreviewMaxSide)
 			thumb = MakePreview(preview, 128)
 		}
+	} else if tr, ok := wrapped.(*trackingAnimDecoder); ok && tr.first != nil {
+		rgba := orientToRGBA(tr.first, 1)
+		preview = MakePreview(rgba, PreviewMaxSide)
+		thumb = MakePreview(preview, 128)
 	}
 	if thumb == nil {
 		if first, _, err := image.Decode(bytes.NewReader(data)); err == nil {
@@ -1225,7 +1235,7 @@ func buildAssetFromImage(path string, format Format, label string, size int64, i
 	previewSrc := asset.PrepareDisplayLevels()
 	asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
 	asset.Thumb = MakePreview(asset.Preview, 128)
-	if bitDepth > 8 || wide != nil {
+	if wide != nil || cicpTransfer == 16 || cicpTransfer == 18 {
 		asset.wideSource = img
 	}
 	// Pre-pack fit-view FP16 levels on background worker so UI thread never stalls on EXR open.

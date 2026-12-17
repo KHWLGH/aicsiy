@@ -166,18 +166,41 @@ func (d *FrameSequenceDecoder) FrameImageAt(idx int) image.Image {
 // WrapStreamAnimDecoder pre-indexes a streaming ui.VideoDecoder (such as APNG or giant GIF)
 // into a FrameSequenceDecoder when it fits within budget, or wraps it cleanly for playback.
 func WrapStreamAnimDecoder(dec ui.VideoDecoder, maxFrames int, loopCount ...int) ui.VideoDecoder {
-	if dec == nil {
-		return nil
-	}
 	lc := 0
 	if len(loopCount) > 0 && loopCount[0] > 0 {
 		lc = loopCount[0]
+	}
+	known := 0
+	if fc, ok := dec.(interface{ FrameCount() int }); ok {
+		known = fc.FrameCount()
+	}
+	return wrapStreamAnimDecoderWithHint(dec, maxFrames, known, 0, lc)
+}
+
+func wrapStreamAnimDecoderWithHint(dec ui.VideoDecoder, maxFrames, knownFrames int, hiddenBytes int64, lc int) ui.VideoDecoder {
+	if dec == nil {
+		return nil
 	}
 	if _, ok := dec.(AnimInspector); ok {
 		return dec
 	}
 	if maxFrames < 2 {
 		maxFrames = 120
+	}
+	// When container metadata already proves the clip exceeds frameBudget, stream directly
+	// without eagerly decoding and cloning up to 64 MiB of frames only to discard them.
+	if knownFrames > maxFrames {
+		var first image.Image
+		if fr, err := dec.Next(); err == nil && fr.Image != nil {
+			first = cloneRGBAImage(fr.Image)
+		}
+		_ = dec.Rewind()
+		return &trackingAnimDecoder{
+			inner:       dec,
+			first:       first,
+			loopCount:   lc,
+			hiddenBytes: hiddenBytes,
+		}
 	}
 	frames := make([]image.Image, 0, min(maxFrames, 64))
 	delays := make([]float64, 0, min(maxFrames, 64))
@@ -198,7 +221,12 @@ func WrapStreamAnimDecoder(dec ui.VideoDecoder, maxFrames int, loopCount ...int)
 	_ = dec.Rewind()
 	if len(frames) > 1 {
 		// Exceeded budget: keep streaming decoder wrapped with reusable snapshot buffer (zero per-frame GC churn).
-		return &trackingAnimDecoder{inner: dec, first: frames[0], loopCount: lc}
+		return &trackingAnimDecoder{
+			inner:       dec,
+			first:       frames[0],
+			loopCount:   lc,
+			hiddenBytes: hiddenBytes,
+		}
 	}
 	if len(frames) == 1 {
 		return NewFrameSequenceDecoder(frames, delays).SetLoopCount(lc)
@@ -228,12 +256,13 @@ func copyIntoRGBA(dst *image.RGBA, src image.Image) {
 }
 
 type trackingAnimDecoder struct {
-	mu        sync.Mutex
-	inner     ui.VideoDecoder
-	first     image.Image
-	snapBuf   *image.RGBA
-	hasSnap   bool
-	loopCount int
+	mu          sync.Mutex
+	inner       ui.VideoDecoder
+	first       image.Image
+	snapBuf     *image.RGBA
+	hasSnap     bool
+	loopCount   int
+	hiddenBytes int64 // Extra retained RAM inside inner decoder (e.g. gif.DecodeAll paletted frames)
 }
 
 func (t *trackingAnimDecoder) Next() (ui.VideoFrame, error) {
@@ -305,26 +334,94 @@ func parseGIFLoopCount(data []byte) int {
 
 // parseAPNGLoopCount reads num_plays from the PNG acTL chunk (0 = infinite, >0 = exact play count).
 func parseAPNGLoopCount(data []byte) int {
+	_, plays := parseAPNGActl(data)
+	return plays
+}
+
+// countAPNGFrames reads num_frames from the PNG acTL chunk without decoding pixels.
+func countAPNGFrames(data []byte) int {
+	frames, _ := parseAPNGActl(data)
+	return frames
+}
+
+func parseAPNGActl(data []byte) (numFrames, numPlays int) {
 	if len(data) < 33 {
-		return 0
+		return 0, 0
 	}
 	i := 8
 	for i+12 <= len(data) {
 		sz := int(uint32(data[i])<<24 | uint32(data[i+1])<<16 | uint32(data[i+2])<<8 | uint32(data[i+3]))
 		typ := string(data[i+4 : i+8])
 		if typ == "IDAT" || typ == "IEND" {
-			return 0
+			return 0, 0
 		}
 		if typ == "acTL" && sz >= 8 && i+16 <= len(data) {
-			return int(uint32(data[i+12])<<24 | uint32(data[i+13])<<16 | uint32(data[i+14])<<8 | uint32(data[i+15]))
+			frames := int(uint32(data[i+8])<<24 | uint32(data[i+9])<<16 | uint32(data[i+10])<<8 | uint32(data[i+11]))
+			plays := int(uint32(data[i+12])<<24 | uint32(data[i+13])<<16 | uint32(data[i+14])<<8 | uint32(data[i+15]))
+			return frames, plays
 		}
 		next := i + 12 + sz
 		if next <= i || next > len(data) {
-			return 0
+			return 0, 0
 		}
 		i = next
 	}
-	return 0
+	return 0, 0
+}
+
+// countGIFFrames walks GIF block framing without LZW decompression to count total frames in O(blocks).
+func countGIFFrames(data []byte) int {
+	if len(data) < 14 || (string(data[:6]) != "GIF87a" && string(data[:6]) != "GIF89a") {
+		return 0
+	}
+	pos := 13
+	if data[10]&0x80 != 0 {
+		pos += 3 << ((data[10] & 0x07) + 1)
+	}
+	skipSubBlocks := func(p int) int {
+		for p < len(data) {
+			sz := int(data[p])
+			p++
+			if sz == 0 {
+				return p
+			}
+			p += sz
+		}
+		return len(data)
+	}
+	frames := 0
+	for pos < len(data) {
+		switch data[pos] {
+		case 0x2C: // Image Descriptor
+			if pos+10 > len(data) {
+				return frames
+			}
+			frames++
+			packed := data[pos+9]
+			pos += 10
+			if packed&0x80 != 0 {
+				pos += 3 << ((packed & 0x07) + 1)
+			}
+			if pos >= len(data) {
+				return frames
+			}
+			pos++ // LZW minimum code size
+			pos = skipSubBlocks(pos)
+		case 0x21: // Extension
+			if pos+2 > len(data) {
+				return frames
+			}
+			pos += 2
+			pos = skipSubBlocks(pos)
+		case 0x3B: // Trailer
+			return frames
+		case 0x00:
+			pos++
+		default:
+			return frames
+		}
+	}
+	return frames
 }
 
 func bytesIndex(haystack, needle []byte) int {

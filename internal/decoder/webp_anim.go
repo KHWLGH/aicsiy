@@ -112,11 +112,15 @@ type StreamingWebPDecoder struct {
 	total     time.Duration
 	xf        *radiance.ICCTransform
 
-	canvas     *image.RGBA // Running composited canvas at state just AFTER compositedIdx
-	outBuf     *image.RGBA // Reusable ICC-adjusted display buffer for current frame
-	firstFrame *image.RGBA // Frame 0 cached for fast thumbnails / rewind
-	compIdx    int         // Last composited frame index (-1 = clean empty canvas)
-	cursor     int         // Next frame index to yield from Next()
+	canvas     *image.RGBA    // Running composited canvas at state just AFTER compIdx
+	outRing    [2]*image.RGBA // 2-slot reusable ICC-adjusted output ring (eliminates per-frame cloneRGBAImage GC churn)
+	ringIdx    [2]int         // Frame index currently rendered in each outRing slot (-1 = stale)
+	ringSlot   int            // Last slot yielded by Next()
+	firstFrame *image.RGBA    // Frame 0 cached for fast thumbnails / rewind
+	compIdx    int            // Last composited frame index (-1 = clean empty canvas)
+	cursor     int            // Next frame index to yield from Next()
+	anmfBody   bytes.Buffer   // Reused per-frame ANMF chunk staging buffer
+	anmfRiff   bytes.Buffer   // Reused per-frame RIFF/WEBP wrapper buffer
 }
 
 func newStreamingWebPDecoder(w, h, loopCount int, meta []webpFrameMeta, xf *radiance.ICCTransform) (*StreamingWebPDecoder, error) {
@@ -135,13 +139,17 @@ func newStreamingWebPDecoder(w, h, loopCount int, meta []webpFrameMeta, xf *radi
 		total:     total,
 		xf:        xf,
 		canvas:    image.NewRGBA(image.Rect(0, 0, w, h)),
-		outBuf:    image.NewRGBA(image.Rect(0, 0, w, h)),
-		compIdx:   -1,
+		outRing: [2]*image.RGBA{
+			image.NewRGBA(image.Rect(0, 0, w, h)),
+			image.NewRGBA(image.Rect(0, 0, w, h)),
+		},
+		ringIdx: [2]int{-1, -1},
+		compIdx: -1,
 	}
 	if err := d.advanceCanvasToLocked(0); err != nil {
 		return nil, err
 	}
-	d.firstFrame = cloneRGBAImage(d.outBuf)
+	d.firstFrame = cloneRGBAImage(d.renderOutSlotLocked(0))
 	return d, nil
 }
 
@@ -158,7 +166,7 @@ func (d *StreamingWebPDecoder) compositeNextLocked() error {
 		}
 	}
 	m := d.meta[nextIdx]
-	subImg, err := decodeANMFFrame(m.chunks, m.fw, m.fh)
+	subImg, err := decodeANMFFrameInto(&d.anmfBody, &d.anmfRiff, m.chunks, m.fw, m.fh)
 	if err == nil && subImg != nil {
 		subRect := image.Rect(m.fx, m.fy, m.fx+m.fw, m.fy+m.fh).Intersect(d.canvas.Bounds())
 		if !subRect.Empty() {
@@ -190,11 +198,20 @@ func (d *StreamingWebPDecoder) advanceCanvasToLocked(target int) error {
 			return err
 		}
 	}
-	copy(d.outBuf.Pix, d.canvas.Pix)
-	if d.xf != nil && !d.xf.IsNoop() {
-		d.xf.TransformRGBA(d.outBuf)
-	}
 	return nil
+}
+
+func (d *StreamingWebPDecoder) renderOutSlotLocked(slot int) *image.RGBA {
+	buf := d.outRing[slot]
+	if d.ringIdx[slot] == d.compIdx {
+		return buf
+	}
+	copy(buf.Pix, d.canvas.Pix)
+	if d.xf != nil && !d.xf.IsNoop() {
+		d.xf.TransformRGBA(buf)
+	}
+	d.ringIdx[slot] = d.compIdx
+	return buf
 }
 
 func (d *StreamingWebPDecoder) Next() (ui.VideoFrame, error) {
@@ -207,9 +224,11 @@ func (d *StreamingWebPDecoder) Next() (ui.VideoFrame, error) {
 	if err := d.advanceCanvasToLocked(idx); err != nil {
 		return ui.VideoFrame{}, err
 	}
+	d.ringSlot ^= 1
+	buf := d.renderOutSlotLocked(d.ringSlot)
 	d.cursor++
 	return ui.VideoFrame{
-		Image:    cloneRGBAImage(d.outBuf),
+		Image:    buf,
 		Duration: d.meta[idx].dur,
 	}, nil
 }
@@ -283,7 +302,7 @@ func (d *StreamingWebPDecoder) FrameImageAt(idx int) image.Image {
 	if err := d.advanceCanvasToLocked(idx); err != nil {
 		return d.firstFrame
 	}
-	return cloneRGBAImage(d.outBuf)
+	return cloneRGBAImage(d.renderOutSlotLocked(d.ringSlot))
 }
 
 // decodeAnimatedWebP parses an extended WebP (VP8X + ANIM + ANMF) container in pure Go,
@@ -472,6 +491,11 @@ func decodeWebPAnimationFrames(ctx context.Context, data []byte, limitFrames int
 // decodeANMFFrame wraps the ALPH + VP8/VP8L sub-chunks inside an ANMF frame into a valid
 // single-frame RIFF WEBP buffer so golang.org/x/image/webp can decode it directly.
 func decodeANMFFrame(frameChunks []byte, fw, fh int) (image.Image, error) {
+	var body, riff bytes.Buffer
+	return decodeANMFFrameInto(&body, &riff, frameChunks, fw, fh)
+}
+
+func decodeANMFFrameInto(body, riff *bytes.Buffer, frameChunks []byte, fw, fh int) (image.Image, error) {
 	if err := validateWebPAnimDims(fw, fh); err != nil {
 		return nil, err
 	}
@@ -503,7 +527,7 @@ func decodeANMFFrame(frameChunks []byte, fw, fh int) (image.Image, error) {
 		return nil, fmt.Errorf("ANMF missing VP8/VP8L payload")
 	}
 
-	var body bytes.Buffer
+	body.Reset()
 	writeChunk := func(tag string, p []byte) {
 		body.WriteString(tag)
 		var u32 [4]byte
@@ -526,7 +550,7 @@ func decodeANMFFrame(frameChunks []byte, fw, fh int) (image.Image, error) {
 	}
 	writeChunk(bitTag, bitChunk)
 
-	var riff bytes.Buffer
+	riff.Reset()
 	riff.Grow(12 + body.Len())
 	riff.WriteString("RIFF")
 	var u32 [4]byte

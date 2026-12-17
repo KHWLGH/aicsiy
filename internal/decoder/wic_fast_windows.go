@@ -63,7 +63,7 @@ func getStripBuf(n int) *[]byte {
 }
 
 func putStripBuf(bp *[]byte) {
-	if bp != nil && cap(*bp) <= 16<<20 {
+	if bp != nil && cap(*bp) <= 8<<20 {
 		wicStripPool.Put(bp)
 	}
 }
@@ -347,18 +347,76 @@ func withWICSDRFrame(data []byte, format Format, fn func(factory, frame uintptr,
 	})
 }
 
+const (
+	wicTransformRotate0        = 0x00000000
+	wicTransformRotate90       = 0x00000001
+	wicTransformRotate180      = 0x00000002
+	wicTransformRotate270      = 0x00000003
+	wicTransformFlipHorizontal = 0x00000008
+	wicTransformFlipVertical   = 0x00000010
+)
+
+// wicOrientTransform maps EXIF orientation (1..8) to WICBitmapTransformOptions.
+// WIC applies flip BEFORE rotation when both flags are combined.
+func wicOrientTransform(orient int) uintptr {
+	switch orient {
+	case 2:
+		return wicTransformFlipHorizontal
+	case 3:
+		return wicTransformRotate180
+	case 4:
+		return wicTransformFlipVertical
+	case 5:
+		return wicTransformRotate270 | wicTransformFlipHorizontal
+	case 6:
+		return wicTransformRotate90
+	case 7:
+		return wicTransformRotate90 | wicTransformFlipHorizontal
+	case 8:
+		return wicTransformRotate270
+	default:
+		return wicTransformRotate0
+	}
+}
+
+func wrapWICFlipRotator(factory, src uintptr, orient int) (uintptr, bool) {
+	opt := wicOrientTransform(orient)
+	if opt == wicTransformRotate0 {
+		return 0, false
+	}
+	var rotator uintptr
+	// IWICImagingFactory::CreateBitmapFlipRotator = vtable slot 13.
+	if wincom.Failed(wincom.Call(factory, 13, uintptr(unsafe.Pointer(&rotator)))) || rotator == 0 {
+		return 0, false
+	}
+	// IWICBitmapFlipRotator::Initialize(pISource, options) = vtable slot 8.
+	if wincom.Failed(wincom.Call(rotator, 8, src, opt)) {
+		wincom.Release(rotator)
+		return 0, false
+	}
+	return rotator, true
+}
+
 // decodeFastNativeRGBACapped decodes 8-bit SDR images via WIC, automatically streaming-scaling
 // oversized images (>12288px or >64MP) through IWICBitmapScaler so GPU textures never fail or OOM.
 func decodeFastNativeRGBACapped(data []byte, format Format) (out *image.RGBA, hasAlpha bool, channels, origW, origH int) {
+	out, hasAlpha, channels, origW, origH, _ = decodeFastNativeRGBACappedOriented(data, format, 1)
+	return
+}
+
+// decodeFastNativeRGBACappedOriented decodes 8-bit SDR images via WIC and fuses EXIF orientation
+// (orient 2..8) directly into the WIC pipeline via IWICBitmapFlipRotator, eliminating a second
+// full-resolution RGBA copy and transpose pass for portrait/rotated photos.
+func decodeFastNativeRGBACappedOriented(data []byte, format Format, orient int) (out *image.RGBA, hasAlpha bool, channels, origW, origH int, oriented bool) {
 	if !canUseFastNative(data, format) {
-		return nil, false, 0, 0, 0
+		return nil, false, 0, 0, 0, false
 	}
 	if format == FormatHEIC {
 		// Some Windows HEIF WIC codecs expose an 8-bit pixel format even for 10/12-bit HEIC sources,
 		// silently truncating high-bit-depth SDR photos; fall back to pure-Go h265 when >8-bit.
 		cfg, err := heic.DecodeConfig(bytes.NewReader(data))
 		if err != nil || cfg.ColorModel != color.NRGBAModel {
-			return nil, false, 0, 0, 0
+			return nil, false, 0, 0, 0, false
 		}
 	}
 	withWICFrame(data, func(factory, frame uintptr) {
@@ -378,25 +436,55 @@ func decodeFastNativeRGBACapped(data []byte, format Format) (out *image.RGBA, ha
 			scaled = false
 		}
 
-		var rgba *image.RGBA
+		src := frame
+		sw, sh := int(w), int(h)
 		if scaled {
 			var scaler uintptr
-			if !wincom.Failed(wincom.Call(factory, 11, uintptr(unsafe.Pointer(&scaler)))) {
-				defer wincom.Release(scaler)
-				if !wincom.Failed(wincom.Call(scaler, 8, frame, uintptr(dw), uintptr(dh), 3)) {
-					rgba = copyWICSourceToRGBA(factory, scaler, dw, dh)
+			if wincom.Failed(wincom.Call(factory, 11, uintptr(unsafe.Pointer(&scaler)))) {
+				return
+			}
+			defer wincom.Release(scaler)
+			if wincom.Failed(wincom.Call(scaler, 8, frame, uintptr(dw), uintptr(dh), 3)) {
+				return
+			}
+			src = scaler
+			sw, sh = dw, dh
+		}
+
+		if orient >= 2 && orient <= 8 {
+			if rotator, ok := wrapWICFlipRotator(factory, src, orient); ok {
+				defer wincom.Release(rotator)
+				var rw, rh uint32
+				if !wincom.Failed(wincom.Call(rotator, 3, uintptr(unsafe.Pointer(&rw)), uintptr(unsafe.Pointer(&rh)))) && rw > 0 && rh > 0 {
+					src = rotator
+					sw, sh = int(rw), int(rh)
+					oriented = true
+					if orient >= 5 {
+						origW, origH = origH, origW
+					}
+					if !scaled {
+						var rpf syscall.GUID
+						if !wincom.Failed(wincom.Call(rotator, 4, uintptr(unsafe.Pointer(&rpf)))) {
+							pf = rpf
+						}
+					}
 				}
 			}
+		}
+
+		var rgba *image.RGBA
+		if scaled {
+			rgba = copyWICSourceToRGBA(factory, src, sw, sh)
 		} else {
 			switch pf {
 			case wicPix24bppBGR:
-				rgba = copyWIC24StripToRGBA(frame, int(w), int(h), true)
+				rgba = copyWIC24StripToRGBA(src, sw, sh, true)
 			case wicPix24bppRGB:
-				rgba = copyWIC24StripToRGBA(frame, int(w), int(h), false)
+				rgba = copyWIC24StripToRGBA(src, sw, sh, false)
 			case wicPix32bppPRGBA, wicPix32bppPBGRA, wicPix32bppBGRA, wicPix32bppRGBA, wicPix32bppBGR:
-				rgba = copyWIC32ToRGBA(frame, int(w), int(h), pf)
+				rgba = copyWIC32ToRGBA(src, sw, sh, pf)
 			default:
-				rgba = copyWICSourceToRGBA(factory, frame, int(w), int(h))
+				rgba = copyWICSourceToRGBA(factory, src, sw, sh)
 			}
 		}
 		if rgba == nil {
@@ -415,13 +503,19 @@ func decodeFastNativeRGBACapped(data []byte, format Format) (out *image.RGBA, ha
 		}
 		out, hasAlpha, channels = rgba, alpha, ch
 	})
-	return out, hasAlpha, channels, origW, origH
+	return out, hasAlpha, channels, origW, origH, oriented
 }
 
 // decodeFastNativePageRGBA decodes a specific 0-based page from a multi-page container (TIFF/ICO) via WIC.
 func decodeFastNativePageRGBA(data []byte, page int) (out *image.RGBA, hasAlpha bool, channels, pageCount, origW, origH int) {
+	out, hasAlpha, channels, pageCount, origW, origH, _ = decodeFastNativePageRGBAOriented(data, page, 1)
+	return
+}
+
+// decodeFastNativePageRGBAOriented decodes a multi-page TIFF/ICO page via WIC with fused orientation.
+func decodeFastNativePageRGBAOriented(data []byte, page, orient int) (out *image.RGBA, hasAlpha bool, channels, pageCount, origW, origH int, oriented bool) {
 	if page < 0 || len(data) < 16 {
-		return nil, false, 0, 0, 0, 0
+		return nil, false, 0, 0, 0, 0, false
 	}
 	withWICFrameIndex(data, uint32(page), func(factory, frame uintptr, count uint32) {
 		pageCount = int(count)
@@ -440,18 +534,35 @@ func decodeFastNativePageRGBA(data []byte, page int) (out *image.RGBA, hasAlpha 
 		if scaled && uint64(w)*uint64(h) <= maxGPUPixels {
 			scaled = false
 		}
-		var rgba *image.RGBA
+		src := frame
+		sw, sh := int(w), int(h)
 		if scaled {
 			var scaler uintptr
-			if !wincom.Failed(wincom.Call(factory, 11, uintptr(unsafe.Pointer(&scaler)))) {
-				defer wincom.Release(scaler)
-				if !wincom.Failed(wincom.Call(scaler, 8, frame, uintptr(dw), uintptr(dh), 3)) {
-					rgba = copyWICSourceToRGBA(factory, scaler, dw, dh)
+			if wincom.Failed(wincom.Call(factory, 11, uintptr(unsafe.Pointer(&scaler)))) {
+				return
+			}
+			defer wincom.Release(scaler)
+			if wincom.Failed(wincom.Call(scaler, 8, frame, uintptr(dw), uintptr(dh), 3)) {
+				return
+			}
+			src = scaler
+			sw, sh = dw, dh
+		}
+		if orient >= 2 && orient <= 8 {
+			if rotator, ok := wrapWICFlipRotator(factory, src, orient); ok {
+				defer wincom.Release(rotator)
+				var rw, rh uint32
+				if !wincom.Failed(wincom.Call(rotator, 3, uintptr(unsafe.Pointer(&rw)), uintptr(unsafe.Pointer(&rh)))) && rw > 0 && rh > 0 {
+					src = rotator
+					sw, sh = int(rw), int(rh)
+					oriented = true
+					if orient >= 5 {
+						origW, origH = origH, origW
+					}
 				}
 			}
-		} else {
-			rgba = copyWICSourceToRGBA(factory, frame, int(w), int(h))
 		}
+		rgba := copyWICSourceToRGBA(factory, src, sw, sh)
 		if rgba == nil {
 			return
 		}
@@ -467,7 +578,7 @@ func decodeFastNativePageRGBA(data []byte, page int) (out *image.RGBA, hasAlpha 
 		}
 		out, hasAlpha, channels = rgba, alpha, ch
 	})
-	return out, hasAlpha, channels, pageCount, origW, origH
+	return out, hasAlpha, channels, pageCount, origW, origH, oriented
 }
 
 // decodeFastNativeRGBA decodes 8-bit SDR images through WIC into premultiplied RGBA.

@@ -81,7 +81,7 @@ func developWithWIC(ctx context.Context, path string, data []byte) image.Image {
 		// streams L3-hot pooled strips and unpacks rows in parallel into premultiplied *image.RGBA.
 		if pf == wicPix24bppRGB || pf == wicPix24bppBGR {
 			out := image.NewRGBA(image.Rect(0, 0, int(w), int(h)))
-			if copyWIC24Strips(ctx, frame, out.Pix, int(w), int(h), int(w)*3, out.Stride, pf == wicPix24bppBGR) {
+			if copyWIC24Strips(ctx, frame, out.Pix, int(w), int(h), (int(w)*3+3)&^3, out.Stride, pf == wicPix24bppBGR) {
 				result = out
 			}
 			return
@@ -129,7 +129,7 @@ func developWithWIC(ctx context.Context, path string, data []byte) image.Image {
 			return
 		}
 		out := image.NewRGBA(image.Rect(0, 0, int(w), int(h)))
-		if copyWIC24Strips(ctx, converter, out.Pix, int(w), int(h), int(w)*3, out.Stride, false) {
+		if copyWIC24Strips(ctx, converter, out.Pix, int(w), int(h), (int(w)*3+3)&^3, out.Stride, false) {
 			result = out
 		}
 	})

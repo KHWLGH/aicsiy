@@ -19,10 +19,24 @@ type gpu16Setter interface {
 	SetGPU16(pixels []byte, floatTex bool)
 }
 
+// gpu16StubPix is a 1-byte non-nil sentinel slice passed to ui.NewBitmap when native GPU16
+// payloads (RGBA16F/RGBA16U) are attached. D3D11 checks pix != nil and immediately replaces
+// it with RGBA16F/RGBA16U, avoiding 30+ MiB of unused 4 B/px RGBA fallback allocations.
+var gpu16StubPix = []byte{0}
+
+func gpu16StubRGBA(dw, dh int) *image.RGBA {
+	return &image.RGBA{
+		Pix:    gpu16StubPix,
+		Stride: 4 * dw,
+		Rect:   image.Rect(0, 0, dw, dh),
+	}
+}
+
 func attachGPU16(fallback *image.RGBA, pixels []byte, floatTex bool) *ui.Bitmap {
 	bmp := ui.NewBitmap(fallback)
 	if s, ok := any(bmp).(gpu16Setter); ok {
 		s.SetGPU16(pixels, floatTex)
+		armDropOnUpload(bmp)
 	}
 	return bmp
 }
@@ -35,37 +49,55 @@ func hasNativeGPU16(bmp *ui.Bitmap) bool {
 	return ok
 }
 
-// PrepareDisplayLevels pre-computes fit-view mip levels on the background decode worker
-// so DisplayBitmap(shrink) on the main UI thread never blocks running CPU downsampling.
-// Returns the smallest pre-built level whose longest side is still >= PreviewMaxSide
-// so MakePreview scans 4x-16x fewer pixels.
+const prebuiltMipMaxSide = 256
+
+// PrepareDisplayLevels pre-computes display mip levels down to <=256px on the background decode
+// worker so DisplayBitmap(shrink) on the main UI thread never blocks running CPU downsampling.
+// Intermediate CPU RGBA slices are dropped after wrapping in levelBitmaps (which release CPU
+// pixels upon D3D11 upload via DropOnUpload), keeping only the tiny <=256px tail for deeper zoom-out.
+// Returns the smallest pre-built level whose longest side is still >= PreviewMaxSide so MakePreview
+// scans 4x-16x fewer pixels.
 func (a *Asset) PrepareDisplayLevels() *image.RGBA {
 	if a == nil {
 		return nil
 	}
 	a.mu.RLock()
 	src := a.base
+	baseBmp := a.Bitmap
 	a.mu.RUnlock()
 	if src == nil {
 		return nil
 	}
+	armDropOnUpload(baseBmp)
+
+	previewSrc := src
 	var built []*image.RGBA
 	var builtBmps []*ui.Bitmap
-	for max(src.Rect.Dx(), src.Rect.Dy()) > 1600 {
+	for max(src.Rect.Dx(), src.Rect.Dy()) > prebuiltMipMaxSide {
 		dst := halveSharpRGBA(src)
+		bmp := ui.NewBitmap(dst)
+		armDropOnUpload(bmp)
 		built = append(built, dst)
-		builtBmps = append(builtBmps, ui.NewBitmap(dst))
+		builtBmps = append(builtBmps, bmp)
 		src = dst
+		if max(dst.Rect.Dx(), dst.Rect.Dy()) >= PreviewMaxSide {
+			previewSrc = dst
+		}
 	}
 	if len(built) > 0 {
+		// Drop intermediate CPU slices so levelBitmaps are the sole owners and D3D11
+		// DropOnUpload immediately reclaims RAM after upload; keep only the tiny <=256px tail.
+		for i := 0; i < len(built)-1; i++ {
+			built[i] = nil
+		}
 		a.mu.Lock()
-		if a.base != nil && len(a.levels) == 0 {
+		if a.base != nil && len(a.levels) == 0 && len(a.levelBitmaps) == 0 {
 			a.levels = built
 			a.levelBitmaps = builtBmps
 		}
 		a.mu.Unlock()
 	}
-	return src
+	return previewSrc
 }
 
 // DisplayBitmap selects a sharp Catmull-Rom / Lanczos-2 mip level for shader minification.
@@ -77,55 +109,117 @@ func (a *Asset) DisplayBitmap(shrink float64) *ui.Bitmap {
 	if a.SVG != nil && shrink > 0 {
 		return a.vectorBitmap(shrink)
 	}
-	if shrink < 2 {
-		return a.Bitmap
-	}
 	a.mu.RLock()
-	src := a.base
+	baseBmp := a.Bitmap
 	a.mu.RUnlock()
-	if src == nil {
-		return a.Bitmap
+	if shrink < 2 || baseBmp == nil {
+		return baseBmp
 	}
-	level := 0
+	bw, bh := baseBmp.Size()
+	if bw <= 1 && bh <= 1 {
+		return baseBmp
+	}
+	target := 0
+	rem := shrink
+	tw, th := bw, bh
+	for rem >= 2 && (tw > 1 || th > 1) {
+		target++
+		rem /= 2
+		tw = (tw + 1) / 2
+		th = (th + 1) / 2
+	}
+	if target == 0 {
+		return baseBmp
+	}
+	idx := target - 1
+
+	a.mu.RLock()
+	if idx < len(a.levelBitmaps) && a.levelBitmaps[idx] != nil {
+		bmp := a.levelBitmaps[idx]
+		a.mu.RUnlock()
+		return bmp
+	}
+	tailIdx := -1
+	var tailSrc *image.RGBA
+	for i := len(a.levels) - 1; i >= 0; i-- {
+		if a.levels[i] != nil {
+			tailIdx = i
+			tailSrc = a.levels[i]
+			break
+		}
+	}
+	if tailSrc == nil {
+		tailSrc = a.base
+	}
+	if tailSrc == nil && len(a.levelBitmaps) > 0 {
+		bmp := a.levelBitmaps[len(a.levelBitmaps)-1]
+		a.mu.RUnlock()
+		if bmp != nil {
+			return bmp
+		}
+		return baseBmp
+	}
+	a.mu.RUnlock()
+	if tailSrc == nil {
+		return baseBmp
+	}
+
+	cur := tailSrc
 	var lastBmp *ui.Bitmap
-	for shrink >= 2 && (src.Rect.Dx() > 1 || src.Rect.Dy() > 1) {
+	for lvl := tailIdx + 1; lvl <= idx; lvl++ {
 		a.mu.RLock()
-		var nextSrc *image.RGBA
-		var nextBmp *ui.Bitmap
-		if level < len(a.levels) {
-			nextSrc = a.levels[level]
-			nextBmp = a.levelBitmaps[level]
+		if lvl < len(a.levelBitmaps) && a.levelBitmaps[lvl] != nil {
+			lastBmp = a.levelBitmaps[lvl]
+			if lvl < len(a.levels) && a.levels[lvl] != nil {
+				cur = a.levels[lvl]
+			}
+			a.mu.RUnlock()
+			continue
 		}
 		a.mu.RUnlock()
-		if nextSrc == nil {
-			dst := halveSharpRGBA(src)
-			bmp := ui.NewBitmap(dst)
-			a.mu.Lock()
-			if a.base == nil {
-				a.mu.Unlock()
-				return a.Bitmap
-			}
-			if level < len(a.levels) {
-				nextSrc = a.levels[level]
-				nextBmp = a.levelBitmaps[level]
-			} else if level == len(a.levels) {
-				a.levels = append(a.levels, dst)
-				a.levelBitmaps = append(a.levelBitmaps, bmp)
-				nextSrc = dst
-				nextBmp = bmp
+
+		dst := halveSharpRGBA(cur)
+		bmp := ui.NewBitmap(dst)
+		armDropOnUpload(bmp)
+		a.mu.Lock()
+		if a.Bitmap == nil {
+			a.mu.Unlock()
+			disposeBitmap(bmp)
+			return nil
+		}
+		if lvl < len(a.levelBitmaps) && a.levelBitmaps[lvl] != nil {
+			lastBmp = a.levelBitmaps[lvl]
+			if lvl < len(a.levels) && a.levels[lvl] != nil {
+				cur = a.levels[lvl]
 			} else {
-				nextSrc = dst
-				nextBmp = bmp
+				cur = dst
 			}
 			a.mu.Unlock()
+			disposeBitmap(bmp)
+			continue
 		}
-		src = nextSrc
-		lastBmp = nextBmp
-		level++
-		shrink /= 2
+		for len(a.levels) < lvl {
+			a.levels = append(a.levels, nil)
+		}
+		for len(a.levelBitmaps) < lvl {
+			a.levelBitmaps = append(a.levelBitmaps, nil)
+		}
+		if lvl == len(a.levels) {
+			a.levels = append(a.levels, dst)
+		} else {
+			a.levels[lvl] = dst
+		}
+		if lvl == len(a.levelBitmaps) {
+			a.levelBitmaps = append(a.levelBitmaps, bmp)
+		} else {
+			a.levelBitmaps[lvl] = bmp
+		}
+		cur = dst
+		lastBmp = bmp
+		a.mu.Unlock()
 	}
-	if level == 0 || lastBmp == nil {
-		return a.Bitmap
+	if lastBmp == nil {
+		return baseBmp
 	}
 	return lastBmp
 }
@@ -386,18 +480,28 @@ func clampDisplayTextureRGBA(src *image.RGBA) (*image.RGBA, bool) {
 }
 
 func (a *Asset) vectorBitmap(shrink float64) *ui.Bitmap {
+	a.mu.RLock()
+	baseBmp := a.Bitmap
+	a.mu.RUnlock()
+	if baseBmp == nil || a.SVG == nil {
+		return baseBmp
+	}
 	side := max(a.Width, a.Height)
 	target := float64(side) / shrink
-	bw, bh := a.Bitmap.Size()
+	bw, bh := baseBmp.Size()
 	if target <= float64(max(bw, bh)) {
-		return a.Bitmap
+		return baseBmp
 	}
 	scale := math.Exp2(math.Ceil(math.Log2(target/float64(side))*2) / 2)
 	scale = min(scale, 8192/float64(side), math.Sqrt((24<<20)/(float64(a.Width)*float64(a.Height))))
 	w, h := max(1, int(math.Ceil(float64(a.Width)*scale))), max(1, int(math.Ceil(float64(a.Height)*scale)))
 	if a.svgLevelSide != max(w, h) {
-		a.svgLevel = ui.NewBitmap(a.SVG.Image(w, h, color.White))
+		old := a.svgLevel
+		bmp := ui.NewBitmap(a.SVG.Image(w, h, color.White))
+		armDropOnUpload(bmp)
+		a.svgLevel = bmp
 		a.svgLevelSide = max(w, h)
+		disposeBitmap(old)
 	}
 	return a.svgLevel
 }
@@ -532,18 +636,23 @@ func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect, onReady ..
 					if err == nil && tile != nil {
 						img = tile.WithDark(true).Image(side, side, color.White)
 					}
+					var evicted *ui.Bitmap
 					a.svgTileMu.Lock()
 					delete(a.svgTilePending, key)
 					if !a.svgTileClosed.Load() && img != nil && a.svgTiles != nil {
 						if len(a.tileOrder) >= 64 {
+							evicted = a.svgTiles[a.tileOrder[0]]
 							delete(a.svgTiles, a.tileOrder[0])
 							a.tileOrder = a.tileOrder[1:]
 						}
-						a.svgTiles[key] = ui.NewBitmap(img)
+						bmp := ui.NewBitmap(img)
+						armDropOnUpload(bmp)
+						a.svgTiles[key] = bmp
 						a.tileOrder = append(a.tileOrder, key)
 						anyReady = true
 					}
 					a.svgTileMu.Unlock()
+					disposeBitmap(evicted)
 				}
 				if anyReady && !a.svgTileClosed.Load() {
 					notify()
@@ -569,10 +678,13 @@ func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect, onReady ..
 					return false
 				}
 				bmp := ui.NewBitmap(tile.WithDark(true).Image(side, side, color.White))
+				armDropOnUpload(bmp)
+				var evicted *ui.Bitmap
 				a.svgTileMu.Lock()
 				delete(a.svgTilePending, key)
 				if a.svgTiles != nil {
 					if len(a.tileOrder) >= 64 {
+						evicted = a.svgTiles[a.tileOrder[0]]
 						delete(a.svgTiles, a.tileOrder[0])
 						a.tileOrder = a.tileOrder[1:]
 					}
@@ -580,6 +692,7 @@ func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect, onReady ..
 					a.tileOrder = append(a.tileOrder, key)
 				}
 				a.svgTileMu.Unlock()
+				disposeBitmap(evicted)
 				draws[i].bmp = bmp
 			}
 		}
@@ -761,24 +874,36 @@ func (a *Asset) DrawRasterRegionTransformed(p *ui.Painter, dst, visible ui.Rect,
 					copy(tileImg.Pix[dstOff:dstOff+tw*4], full.Pix[srcOff:srcOff+tw*4])
 				}
 				bmp = ui.NewBitmap(tileImg)
+				armDropOnUpload(bmp)
+				var evicted, discarded *ui.Bitmap
 				a.mu.Lock()
 				if a.fullRaster != nil {
 					if a.rasterTiles == nil {
 						a.rasterTiles = make(map[[2]int]*ui.Bitmap, 16)
 					}
 					if existing := a.rasterTiles[key]; existing != nil {
+						discarded = bmp
 						bmp = existing
 					} else {
 						if len(a.rasterOrder) >= maxCachedTiles {
 							evict := a.rasterOrder[0]
 							a.rasterOrder = a.rasterOrder[1:]
+							evicted = a.rasterTiles[evict]
 							delete(a.rasterTiles, evict)
 						}
 						a.rasterTiles[key] = bmp
 						a.rasterOrder = append(a.rasterOrder, key)
 					}
+				} else {
+					discarded = bmp
+					bmp = nil
 				}
 				a.mu.Unlock()
+				disposeBitmap(evicted)
+				disposeBitmap(discarded)
+				if bmp == nil {
+					return false
+				}
 			}
 			tileRect := ui.Rect{
 				X: dst.X + float32(px0)*scaleX,
@@ -818,13 +943,19 @@ func (a *Asset) ProofBitmap(shrink float64) *ui.Bitmap {
 	if proxyAsset == nil {
 		proxy, _ := clampDisplayTextureRGBA(lin.PQProxy())
 		proxyAsset = &Asset{Bitmap: ui.NewBitmap(proxy), base: proxy}
+		proxyAsset.PrepareDisplayLevels()
+		var discarded *Asset
 		a.mu.Lock()
 		if a.GradeProxy == nil {
 			a.GradeProxy = proxyAsset
 		} else {
+			discarded = proxyAsset
 			proxyAsset = a.GradeProxy
 		}
 		a.mu.Unlock()
+		if discarded != nil {
+			discarded.Close()
+		}
 	}
 	return proxyAsset.DisplayBitmap(shrink)
 }
@@ -837,13 +968,19 @@ func (a *Asset) rawCICPBitmap(shrink float64) *ui.Bitmap {
 	if rc == nil && src != nil {
 		rawRGBA, _ := clampDisplayTextureRGBA(packRawPremulRGBA8(src))
 		rc = &Asset{Bitmap: ui.NewBitmap(rawRGBA), base: rawRGBA}
+		rc.PrepareDisplayLevels()
+		var discarded *Asset
 		a.mu.Lock()
 		if a.rawCICP == nil {
 			a.rawCICP = rc
 		} else {
+			discarded = rc
 			rc = a.rawCICP
 		}
 		a.mu.Unlock()
+		if discarded != nil {
+			discarded.Close()
+		}
 	}
 	if rc != nil {
 		return rc.DisplayBitmap(shrink)
@@ -1115,7 +1252,7 @@ func (a *Asset) PrepareCICPBitmaps() {
 	built[0] = attachGPU16(fb0, buf, false)
 	pw, ph := w, h
 	tailLevel := 0
-	for level := 1; max(pw, ph) > 1280 && (pw > 1 || ph > 1); level++ {
+	for level := 1; max(pw, ph) > prebuiltMipMaxSide && (pw > 1 || ph > 1); level++ {
 		buf, pw, ph = halveRGBA16U(buf, pw, ph)
 		a.mu.RLock()
 		fallback := a.gpu16FallbackForLevelLocked(level, pw, ph)
@@ -1140,8 +1277,13 @@ func (a *Asset) PrepareCICPBitmaps() {
 }
 
 // gpu16FallbackForLevelLocked returns an RGBA fallback whose dimensions strictly equal (dw, dh)
-// so ui.Bitmap.SetGPU16 never silently no-ops on dimension mismatch. Caller must hold a.mu.
+// so ui.Bitmap.SetGPU16 never silently no-ops on dimension mismatch. When native GPU16 is active,
+// it returns a zero-allocation stub backed by a shared 1-byte sentinel (avoiding 30+ MiB of
+// unused 4 B/px RGBA fallback allocations). Caller must hold a.mu.
 func (a *Asset) gpu16FallbackForLevelLocked(level, dw, dh int) *image.RGBA {
+	if hasNativeGPU16(a.Bitmap) {
+		return gpu16StubRGBA(dw, dh)
+	}
 	if level == 0 {
 		if a.base != nil && a.base.Rect.Dx() == dw && a.base.Rect.Dy() == dh {
 			return a.base
@@ -1541,7 +1683,7 @@ func (a *Asset) PrepareFloatBitmaps() {
 	a.mu.RUnlock()
 	built[0] = attachGPU16(fb0, buf0, true)
 	tailLevel := 0
-	for level := 1; max(pw, ph) > 1280 && (pw > 1 || ph > 1); level++ {
+	for level := 1; max(pw, ph) > prebuiltMipMaxSide && (pw > 1 || ph > 1); level++ {
 		pr, pg, pb, pa, pw, ph = halveLinearFloat(pr, pg, pb, pa, pw, ph)
 		buf := packLinearFP16(pr, pg, pb, pa, pw, ph)
 		a.mu.RLock()
