@@ -40,6 +40,8 @@ WizardSmallImageFile=wizard-small-light.png
 WizardSmallImageFileDynamicDark=wizard-small-dark.png
 WizardSmallImageBackColor=none
 WizardSmallImageBackColorDynamicDark=none
+CloseApplications=force
+CloseApplicationsFilter=*.exe
 ChangesAssociations=yes
 
 [Languages]

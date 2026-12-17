@@ -440,6 +440,11 @@ func downloadReleaseAssetToDir(ctx context.Context, dir string, info UpdateInfo,
 	if err := os.Rename(stagePath, destPath); err != nil {
 		return "", err
 	}
+	pruneOtherUpdatePackages(dir, baseName)
+	writeUpdateDownloadState(dir, updateDownloadState{
+		FileName:      baseName,
+		TargetVersion: normalizeSemverString(info.LatestVersion),
+	})
 	return destPath, nil
 }
 
@@ -563,7 +568,11 @@ func ReplaceSelfExecutable(downloadedExePath string) error {
 	if hasInnoUninstaller(filepath.Dir(curExe)) {
 		return fmt.Errorf("cannot replace an Inno Setup installation in place; run the installer instead")
 	}
-	return replaceExecutableAt(curExe, downloadedExePath, true)
+	if err := replaceExecutableAt(curExe, downloadedExePath, true); err != nil {
+		return err
+	}
+	cleanupAfterPortableReplace(downloadedExePath)
+	return nil
 }
 
 func replaceExecutableAt(curExe, newExe string, verifyPE bool) error {
@@ -701,13 +710,163 @@ func cleanupStaleFileWithRetry(path string, delays []time.Duration) bool {
 	return false
 }
 
+const updateStateFilename = ".aicsiy-update-state.json"
+
+type updateDownloadState struct {
+	FileName      string `json:"file_name"`
+	TargetVersion string `json:"target_version,omitempty"`
+	LaunchedAt    int64  `json:"launched_at,omitempty"`
+}
+
+var updateCleanupRetryDelays = []time.Duration{
+	0,
+	200 * time.Millisecond,
+	300 * time.Millisecond,
+	500 * time.Millisecond,
+	800 * time.Millisecond,
+	1 * time.Second,
+	1500 * time.Millisecond,
+	2 * time.Second,
+	2 * time.Second,
+	3 * time.Second,
+	4 * time.Second,
+}
+
+// IsInstallerPackage reports whether path refers to a Windows installer package
+// (such as Inno Setup *-setup.exe, *installer*.exe, or *.msi) that overwrites the
+// installed application and therefore requires running instances to close cleanly.
+func IsInstallerPackage(path string) bool {
+	base := strings.ToLower(strings.TrimSpace(filepath.Base(strings.ReplaceAll(path, "\\", "/"))))
+	if base == "" {
+		return false
+	}
+	if strings.HasSuffix(base, ".msi") {
+		return true
+	}
+	return strings.HasSuffix(base, ".exe") && (strings.Contains(base, "setup") || strings.Contains(base, "installer"))
+}
+
+// MarkUpdatePackageLaunched records that a downloaded update package inside UpdateDownloadDir()
+// was launched so subsequent startups can remove it even if its filename does not embed a version.
+func MarkUpdatePackageLaunched(path, targetVersion string) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return
+	}
+	absDir, err := filepath.Abs(UpdateDownloadDir())
+	if err != nil {
+		return
+	}
+	if !sameCleanPath(filepath.Dir(absPath), absDir) {
+		return
+	}
+	markUpdatePackageLaunchedInDir(absDir, filepath.Base(absPath), targetVersion, time.Now())
+}
+
+func markUpdatePackageLaunchedInDir(dir, fileName, targetVersion string, now time.Time) {
+	if dir == "" || fileName == "" {
+		return
+	}
+	st, ok := readUpdateDownloadState(dir)
+	ver := normalizeSemverString(targetVersion)
+	if ver == "" && ok && sameFilename(st.FileName, fileName) {
+		ver = normalizeSemverString(st.TargetVersion)
+	}
+	writeUpdateDownloadState(dir, updateDownloadState{
+		FileName:      fileName,
+		TargetVersion: ver,
+		LaunchedAt:    now.Unix(),
+	})
+}
+
+func readUpdateDownloadState(dir string) (updateDownloadState, bool) {
+	raw, err := os.ReadFile(filepath.Join(dir, updateStateFilename))
+	if err != nil || len(raw) == 0 {
+		return updateDownloadState{}, false
+	}
+	var st updateDownloadState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return updateDownloadState{}, false
+	}
+	return st, true
+}
+
+func writeUpdateDownloadState(dir string, st updateDownloadState) {
+	if dir == "" || st.FileName == "" {
+		return
+	}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(filepath.Join(dir, updateStateFilename), raw, 0o644)
+}
+
+func isUpdateTempName(name string) bool {
+	return strings.HasPrefix(name, ".aicsiy-dl-") || strings.HasPrefix(name, ".aicsiy-stage-") || strings.HasSuffix(name, ".part")
+}
+
+func pruneOtherUpdatePackages(dir, keepName string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if name == updateStateFilename || isUpdateTempName(name) || sameFilename(name, keepName) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(dir, name))
+	}
+}
+
+func cleanupAfterPortableReplace(downloadedExePath string) {
+	downloadedExePath = strings.TrimSpace(downloadedExePath)
+	if downloadedExePath == "" {
+		return
+	}
+	absPath, err := filepath.Abs(downloadedExePath)
+	if err != nil {
+		return
+	}
+	absDir, err := filepath.Abs(UpdateDownloadDir())
+	if err != nil {
+		return
+	}
+	if !sameCleanPath(filepath.Dir(absPath), absDir) {
+		return
+	}
+	if st, ok := readUpdateDownloadState(absDir); !ok || sameFilename(st.FileName, filepath.Base(absPath)) {
+		_ = os.Remove(filepath.Join(absDir, updateStateFilename))
+	}
+	removeDirIfEmpty(absDir)
+}
+
+// CleanupUpdateDownloads removes stale temporary transfer files (>1h), downloaded update
+// packages whose version is already installed (<= currentVersion, retrying briefly while an
+// exiting installer releases its file handle), expired packages (>maxAge), and an empty updates dir.
+func CleanupUpdateDownloads(currentVersion string, maxAge time.Duration) {
+	cleanupUpdateDir(UpdateDownloadDir(), currentVersion, maxAge, time.Hour, time.Now(), updateCleanupRetryDelays)
+}
+
 // CleanupStaleUpdateDownloads prunes stale temporary transfer files (>1h) and expired downloaded
 // update packages (>maxAge) from UpdateDownloadDir().
 func CleanupStaleUpdateDownloads(maxAge time.Duration) {
-	cleanupStaleUpdateDir(UpdateDownloadDir(), maxAge, time.Hour, time.Now())
+	cleanupUpdateDir(UpdateDownloadDir(), "", maxAge, time.Hour, time.Now(), updateCleanupRetryDelays)
 }
 
 func cleanupStaleUpdateDir(dir string, maxAge, tempMaxAge time.Duration, now time.Time) {
+	cleanupUpdateDir(dir, "", maxAge, tempMaxAge, now, []time.Duration{0})
+}
+
+func cleanupUpdateDir(dir, currentVersion string, maxAge, tempMaxAge time.Duration, now time.Time, retryDelays []time.Duration) {
 	if dir == "" {
 		return
 	}
@@ -715,6 +874,15 @@ func cleanupStaleUpdateDir(dir string, maxAge, tempMaxAge time.Duration, now tim
 	if err != nil {
 		return
 	}
+	if len(retryDelays) == 0 {
+		retryDelays = []time.Duration{0}
+	}
+	curVer := normalizeSemverString(currentVersion)
+	hasCurVer := isValidCoreSemver(curVer)
+	st, hasState := readUpdateDownloadState(dir)
+	stateEntryPresent := false
+	var stateAge time.Duration
+
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
@@ -725,17 +893,184 @@ func cleanupStaleUpdateDir(dir string, maxAge, tempMaxAge time.Duration, now tim
 		}
 		age := now.Sub(info.ModTime())
 		name := e.Name()
-		isTemp := strings.HasPrefix(name, ".aicsiy-dl-") || strings.HasPrefix(name, ".aicsiy-stage-") || strings.HasSuffix(name, ".part")
-		if isTemp {
+		if name == updateStateFilename {
+			stateEntryPresent = true
+			stateAge = age
+			continue
+		}
+		if isUpdateTempName(name) {
 			if tempMaxAge > 0 && age >= tempMaxAge {
 				_ = os.Remove(filepath.Join(dir, name))
 			}
 			continue
 		}
-		if maxAge > 0 && age >= maxAge {
-			_ = os.Remove(filepath.Join(dir, name))
+		shouldRemove := false
+		if hasCurVer {
+			if pkgVer, ok := parseUpdatePackageVersion(name); ok && CompareSemver(pkgVer, curVer) <= 0 {
+				shouldRemove = true
+			} else if hasState && sameFilename(name, st.FileName) && isValidCoreSemver(st.TargetVersion) && CompareSemver(st.TargetVersion, curVer) <= 0 {
+				shouldRemove = true
+			}
+		}
+		if !shouldRemove && maxAge > 0 && age >= maxAge {
+			shouldRemove = true
+		}
+		if shouldRemove {
+			cleanupStaleFileWithRetry(filepath.Join(dir, name), retryDelays)
 		}
 	}
+
+	if stateEntryPresent {
+		removeState := !hasState || st.FileName == ""
+		if !removeState {
+			if _, statErr := os.Stat(filepath.Join(dir, st.FileName)); os.IsNotExist(statErr) {
+				removeState = true
+			}
+		}
+		if !removeState && hasCurVer && isValidCoreSemver(st.TargetVersion) && CompareSemver(st.TargetVersion, curVer) <= 0 {
+			removeState = true
+		}
+		if !removeState && maxAge > 0 && stateAge >= maxAge {
+			removeState = true
+		}
+		if removeState {
+			_ = os.Remove(filepath.Join(dir, updateStateFilename))
+		}
+	}
+
+	removeDirIfEmpty(dir)
+}
+
+func removeDirIfEmpty(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err == nil && len(entries) == 0 {
+		_ = os.Remove(dir)
+	}
+}
+
+func sameCleanPath(a, b string) bool {
+	ca, cb := filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
+func sameFilename(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+func isValidCoreSemver(v string) bool {
+	v = normalizeSemverString(v)
+	if v == "" {
+		return false
+	}
+	core, _ := splitSemverCoreAndTail(v)
+	return core != ""
+}
+
+func splitSemverCoreAndTail(s string) (core, tail string) {
+	pos := 0
+	for part := 0; part < 3; part++ {
+		if part > 0 {
+			if pos >= len(s) || s[pos] != '.' {
+				return "", ""
+			}
+			pos++
+		}
+		start := pos
+		for pos < len(s) && s[pos] >= '0' && s[pos] <= '9' {
+			pos++
+		}
+		if pos == start {
+			return "", ""
+		}
+	}
+	if pos < len(s) && s[pos] != '-' && s[pos] != '+' {
+		return "", ""
+	}
+	return s[:pos], s[pos:]
+}
+
+func stripUpdateAssetExt(name string) string {
+	low := strings.ToLower(name)
+	for _, ext := range []string{".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".exe", ".msi", ".zip", ".dmg", ".appimage", ".pkg", ".deb", ".rpm"} {
+		if strings.HasSuffix(low, ext) {
+			return name[:len(name)-len(ext)]
+		}
+	}
+	return name
+}
+
+func isUpdateAssetPlatformToken(tok string) bool {
+	switch strings.ToLower(tok) {
+	case "windows", "win", "win64", "win32",
+		"darwin", "macos", "mac", "osx",
+		"linux",
+		"amd64", "arm64", "aarch64", "x64", "x86_64", "386", "universal",
+		"setup", "installer", "portable", "update":
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidPrereleaseToken(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	for i := 0; i < len(tok); i++ {
+		c := tok[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.') {
+			return false
+		}
+	}
+	return !strings.HasPrefix(tok, ".") && !strings.HasSuffix(tok, ".") && !strings.Contains(tok, "..")
+}
+
+// parseUpdatePackageVersion extracts a semantic version (including optional prerelease labels)
+// from a release package filename such as "aicsiy-v1.1.2-windows-amd64-setup.exe" or
+// "aicsiy-v1.2.0-beta.2-windows-amd64-portable.zip".
+func parseUpdatePackageVersion(filename string) (string, bool) {
+	base := strings.TrimSpace(filepath.Base(strings.ReplaceAll(filename, "\\", "/")))
+	if base == "" {
+		return "", false
+	}
+	stem := stripUpdateAssetExt(base)
+	for i := 0; i < len(stem); i++ {
+		if stem[i] != 'v' && stem[i] != 'V' {
+			continue
+		}
+		if i > 0 && stem[i-1] != '-' && stem[i-1] != '_' {
+			continue
+		}
+		core, tail := splitSemverCoreAndTail(stem[i+1:])
+		if core == "" {
+			continue
+		}
+		if tail == "" {
+			return core, true
+		}
+		if !strings.HasPrefix(tail, "-") {
+			return core, true
+		}
+		parts := strings.Split(tail[1:], "-")
+		var pre []string
+		for _, tok := range parts {
+			if tok == "" || isUpdateAssetPlatformToken(tok) || !isValidPrereleaseToken(tok) {
+				break
+			}
+			pre = append(pre, tok)
+		}
+		if len(pre) > 0 {
+			return core + "-" + strings.Join(pre, "-"), true
+		}
+		return core, true
+	}
+	return "", false
 }
 
 func normalizeSemverString(v string) string {

@@ -976,9 +976,11 @@ func TestSettingsHIGVisualDump(t *testing.T) {
 type fakeUpdateHost struct {
 	fakeHost
 	relaunchCount int
+	quitCount     int
 }
 
 func (h *fakeUpdateHost) RelaunchApp() { h.relaunchCount++ }
+func (h *fakeUpdateHost) QuitApp()     { h.quitCount++ }
 
 func TestAboutGitHubStarAndEnhancedUpdaterControls(t *testing.T) {
 	// 1. Default auto-check is strictly OFF; Star button lives ONLY in Settings -> About (not Command Palette).
@@ -1087,15 +1089,59 @@ func TestAboutGitHubStarAndEnhancedUpdaterControls(t *testing.T) {
 		t.Fatalf("expected declining replacement to clear downloaded prompt path")
 	}
 
-	// 2b. Non-portable installer download shows "Open File" (not in-place Replace).
+	// 2b. Non-portable installer download shows "Open File" (not in-place Replace),
+	//     guards unsaved edits, launches installer, and quits cleanly so the installer can replace aicsiy.exe.
+	installerPath := filepath.Join(t.TempDir(), "aicsiy-v1.2.0-windows-amd64-setup.exe")
 	uiApp.updateMu.Lock()
 	uiApp.updateInfo.AssetName = "aicsiy-v1.2.0-windows-amd64-setup.exe"
 	uiApp.updateInfo.AssetIsPortable = false
-	uiApp.updateDownloadedPath = filepath.Join(t.TempDir(), "setup.exe")
+	uiApp.updateDownloadedPath = installerPath
 	uiApp.updateMu.Unlock()
 	tt.Frame()
 	if !tt.HasText(tr.AboutOpenFileBtn) {
 		t.Fatalf("expected %q button for installer download, texts=%v", tr.AboutOpenFileBtn, tt.Texts())
+	}
+
+	origOpenLocal := openLocalUpdateFile
+	t.Cleanup(func() { openLocalUpdateFile = origOpenLocal })
+	var launchedPaths []string
+	openLocalUpdateFile = func(p string) error {
+		launchedPaths = append(launchedPaths, p)
+		return nil
+	}
+
+	// Unsaved edits must prompt before launching the installer or quitting.
+	uiApp.Recipe.Exposure = 0.4
+	uiApp.launchDownloadedUpdate(nil, updHost, installerPath, uiApp.updateInfo)
+	if uiApp.savePrompt != savePromptSwitch {
+		t.Fatalf("expected unsaved edits to trigger savePromptSwitch before installer launch, got %v", uiApp.savePrompt)
+	}
+	if len(launchedPaths) != 0 || updHost.quitCount != 0 {
+		t.Fatalf("expected unsaved edits guard to block installer launch/quit, launched=%v quit=%d", launchedPaths, updHost.quitCount)
+	}
+	uiApp.dismissSavePrompt()
+	uiApp.Recipe.Reset()
+
+	// Clean launch starts installer, clears downloaded path, and quits aicsiy.
+	uiApp.launchDownloadedUpdate(nil, updHost, installerPath, uiApp.updateInfo)
+	if len(launchedPaths) != 1 || launchedPaths[0] != installerPath {
+		t.Fatalf("expected installer %q to be launched, got %v", installerPath, launchedPaths)
+	}
+	if updHost.quitCount != 1 {
+		t.Fatalf("expected installer launch to quit running app once, got %d", updHost.quitCount)
+	}
+	if uiApp.updateDownloadedPath != "" {
+		t.Fatalf("expected downloaded path to be cleared after installer launch")
+	}
+
+	// Non-installer archive (.zip) opens without quitting the app.
+	zipPath := filepath.Join(t.TempDir(), "aicsiy-v1.2.0-windows-amd64-portable.zip")
+	uiApp.launchDownloadedUpdate(nil, updHost, zipPath, uiApp.updateInfo)
+	if len(launchedPaths) != 2 || launchedPaths[1] != zipPath {
+		t.Fatalf("expected archive %q to be opened, got %v", zipPath, launchedPaths)
+	}
+	if updHost.quitCount != 1 {
+		t.Fatalf("expected non-installer open not to quit app, got quitCount=%d", updHost.quitCount)
 	}
 }
 

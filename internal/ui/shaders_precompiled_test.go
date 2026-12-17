@@ -41,6 +41,9 @@ func TestPrecompiledUIShadersInitAndFallbacks(t *testing.T) {
 	if alphaGridPreShdr == nil || acrylicPreShader == nil {
 		t.Fatalf("expected all precompiled UI shaders to initialize")
 	}
+	if !alphaGridPreShdr.Compiled() || !acrylicPreShader.Compiled() {
+		t.Fatalf("expected embedded UI DXBC checksums to validate immediately without D3DCompile")
+	}
 
 	st := app.NewState(nil)
 	uiApp := NewAppUI(st)

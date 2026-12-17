@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -23,7 +24,7 @@ import (
 
 // Version and VersionTag identify the current aicsiy application release.
 const (
-	Version    = "1.1.2"
+	Version    = "1.1.3"
 	VersionTag = "v" + Version
 )
 
@@ -106,9 +107,10 @@ type ShellCapabilities interface {
 }
 
 // UpdateHost is an optional WindowHost extension enabling process relaunch
-// after a user-consented portable self-update in Settings -> About.
+// or graceful quit when applying updates in Settings -> About.
 type UpdateHost interface {
 	RelaunchApp()
+	QuitApp()
 }
 
 // State holds the complete application state of an aicsiy window.
@@ -180,6 +182,8 @@ type State struct {
 	hasPendingHydrate   atomic.Bool
 	showFilmstripMirror atomic.Bool
 	activePathKey       atomic.Pointer[string]
+	fitMaxSide          atomic.Int32
+	fullNeighbor        atomic.Bool
 	hydrateMu           sync.Mutex
 	pendingHydrate      *Playlist
 	pendingHydrateGen   uint64
@@ -189,6 +193,32 @@ func (s *State) syncNotifyMirrors() {
 	s.showFilmstripMirror.Store(s.Settings.ShowFilmstrip)
 	k := platform.PathKey(s.Playlist.Current())
 	s.activePathKey.Store(&k)
+	s.fullNeighbor.Store(s.Settings.DefaultActual || (s.Settings.LockZoom && !s.Viewport.FitMode && !s.Viewport.FitWidthMode))
+}
+
+// SyncFitProxyHint updates the physical viewport longest-side hint used for FitProxy neighbor
+// scaling and full-res neighbor policy (safe to call on every UI frame).
+func (s *State) SyncFitProxyHint(stageW, stageH float32, dpi float64) {
+	if s == nil {
+		return
+	}
+	if dpi < 1 {
+		dpi = 1
+	}
+	phys := int(math.Ceil(max(float64(stageW), float64(stageH)) * dpi))
+	if phys > 0 {
+		phys = min(max(phys, 1440), 3840)
+		s.fitMaxSide.Store(int32(phys))
+	}
+	s.fullNeighbor.Store(s.Settings.DefaultActual || (s.Settings.LockZoom && !s.Viewport.FitMode && !s.Viewport.FitWidthMode))
+}
+
+// FitProxyMaxSide returns the current physical viewport longest-side hint for FitProxy scaling/demotion.
+func (s *State) FitProxyMaxSide() int {
+	if v := int(s.fitMaxSide.Load()); v > 0 {
+		return v
+	}
+	return 2048
 }
 
 func (s *State) shouldNotifyAssetReady(path string) bool {
@@ -232,6 +262,9 @@ func NewState(host WindowHost) *State {
 		}
 		return platform.IsCloudPlaceholder(path)
 	}
+	s.Cache.NeighborFitDecode = decoder.DecodeFitProxy
+	s.Cache.FitProxyMaxSide = s.FitProxyMaxSide
+	s.Cache.FullNeighborMode = s.fullNeighbor.Load
 	return s
 }
 
@@ -1291,6 +1324,9 @@ func (s *State) SetEditTab(tab EditTab) {
 	s.SlideshowPaused = false
 	s.SidebarOpen = true
 	s.EditTab = tab
+	if s.Cache != nil {
+		s.Cache.EnsureFullRes(s.Playlist.Current())
+	}
 
 	switch tab {
 	case EditTabCrop:

@@ -16,6 +16,10 @@ func decodeFastNativeRGBACappedOriented(_ []byte, _ Format, _ int) (*image.RGBA,
 	return nil, false, 0, 0, 0, false
 }
 
+func decodeFastNativeFitProxyOriented(_ []byte, _ Format, _, _ int) (*image.RGBA, bool, int, int, int, bool) {
+	return nil, false, 0, 0, 0, false
+}
+
 func decodeFastNativePageRGBA(_ []byte, _ int) (*image.RGBA, bool, int, int, int, int) {
 	return nil, false, 0, 0, 0, 0
 }

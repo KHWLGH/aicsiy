@@ -556,8 +556,8 @@ func TestRenameReadyReplacesStaleEntry(t *testing.T) {
 }
 
 func TestRingCacheDefaultsInFlightCapGateAndSkipNoHOLBlock(t *testing.T) {
-	if DefaultMaxCacheBytes != 384<<20 {
-		t.Fatalf("DefaultMaxCacheBytes = %d, want %d (384 MiB)", DefaultMaxCacheBytes, 384<<20)
+	if DefaultMaxCacheBytes != 192<<20 {
+		t.Fatalf("DefaultMaxCacheBytes = %d, want %d (192 MiB)", DefaultMaxCacheBytes, 192<<20)
 	}
 
 	// 1. In-flight byte reservation prevents 2 concurrent neighbor workers from stampeding past maxBytes.
@@ -889,5 +889,112 @@ func TestMetaStoreArchiveHeaderEXIFAndCancel(t *testing.T) {
 	metaCanceled := ReadEXIFContext(canceledCtx, vp)
 	if metaCanceled.HasEXIF {
 		t.Fatalf("expected empty metadata on canceled context, got %+v", metaCanceled)
+	}
+}
+
+func TestRingCacheFitProxyPrefetchDemoteAndUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	writeJPG := func(name string, w, h int, r uint8) string {
+		img := image.NewRGBA(image.Rect(0, 0, w, h))
+		for y := 0; y < h; y++ {
+			row := img.Pix[y*img.Stride : y*img.Stride+w*4]
+			for x := 0; x < w; x++ {
+				o := x * 4
+				row[o+0], row[o+1], row[o+2], row[o+3] = r, uint8(x&255), uint8(y&255), 255
+			}
+		}
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 88}); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	p0 := writeJPG("p0.jpg", 3200, 2400, 200)
+	p1 := writeJPG("p1.jpg", 3200, 2400, 120)
+
+	var fullCount, fitCount atomic.Int32
+	rc := NewRingCache(2, 2, func(ctx context.Context, path string) (*decoder.Asset, error) {
+		fullCount.Add(1)
+		return decoder.Decode(ctx, path)
+	}, nil)
+	rc.NeighborFitDecode = func(ctx context.Context, path string, maxSide int) (*decoder.Asset, error) {
+		fitCount.Add(1)
+		return decoder.DecodeFitProxy(ctx, path, maxSide)
+	}
+	rc.FitProxyMaxSide = func() int { return 1600 }
+	defer rc.Clear()
+
+	// 1. Open p0 (primary) with p1 (neighbor): p0 must be full-res, p1 must be FitProxy!
+	rc.SyncWindow([]string{p0, p1})
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		s0, a0, _ := rc.Get(p0)
+		s1, a1, _ := rc.Get(p1)
+		if s0 == StateReady && a0 != nil && s1 == StateReady && a1 != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	s0, a0, _ := rc.Get(p0)
+	s1, a1, _ := rc.Get(p1)
+	if s0 != StateReady || a0 == nil || a0.IsFitProxy() {
+		t.Fatalf("primary p0 should be full-res, got state=%v proxy=%v", s0, a0 != nil && a0.IsFitProxy())
+	}
+	if s1 != StateReady || a1 == nil || !a1.IsFitProxy() {
+		t.Fatalf("neighbor p1 should be FitProxy, got state=%v proxy=%v", s1, a1 != nil && a1.IsFitProxy())
+	}
+	if fitCount.Load() < 1 {
+		t.Fatalf("expected NeighborFitDecode called for neighbor, got %d", fitCount.Load())
+	}
+
+	// 2. Step forward to p1 (primary) with p0 behind (-1):
+	//    - p0 must be immediately demoted to FitProxy (single-active L0!)
+	//    - p1 must stay StateReady IMMEDIATELY (0ms Fit stepping!)
+	//    - EnsureFullRes(p1) must promote p1 to full-res cleanly.
+	rc.SyncWindow([]string{p1, p0})
+	if st, ast, _ := rc.Get(p1); st != StateReady || ast == nil {
+		t.Fatalf("stepping to prefetched FitProxy p1 must be StateReady immediately, got %v", st)
+	}
+	if _, ast0, _ := rc.Get(p0); ast0 == nil || !ast0.IsFitProxy() {
+		t.Fatalf("former primary p0 moving to neighbor slot must be demoted to FitProxy")
+	}
+	rc.EnsureFullRes(p1)
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, ast1, _ := rc.Get(p1); ast1 != nil && !ast1.IsFitProxy() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, ast1, _ := rc.Get(p1); ast1 == nil || ast1.IsFitProxy() {
+		t.Fatal("EnsureFullRes failed to upgrade active FitProxy p1 to full resolution")
+	}
+	rc.DrainEvicted()
+}
+
+func TestThumbStoreSetMaxItems(t *testing.T) {
+	ts := NewThumbStore(64, nil)
+	defer ts.Clear()
+	mk := func() *image.NRGBA { return image.NewNRGBA(image.Rect(0, 0, 8, 8)) }
+	for i := 0; i < 40; i++ {
+		ts.Seed(fmt.Sprintf("item_%02d.png", i), mk())
+	}
+	if ts.Len() != 40 {
+		t.Fatalf("Len() = %d, want 40", ts.Len())
+	}
+	ts.SetMaxItems(16)
+	if ts.Len() != 16 {
+		t.Fatalf("Len() after shrink = %d, want 16", ts.Len())
+	}
+	if ts.Image("item_00.png") != nil {
+		t.Fatal("expected oldest entry item_00.png evicted on SetMaxItems shrink")
+	}
+	if ts.Image("item_39.png") == nil {
+		t.Fatal("expected newest entry item_39.png preserved on SetMaxItems shrink")
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -221,7 +223,12 @@ type AppUI struct {
 	lastWinH                float32
 	interactiveFastResample bool
 	wasWindowHidden         bool
+	wasHasImage             bool
+	lastThumbCap            int
 	lastFolderKey           string
+	idleMemMu               sync.Mutex
+	idleMemTimer            *time.Timer
+	lastOSFreeNano          atomic.Int64
 
 	// HDR FP16 swapchain SDR cooldown (reclaims FP16 VRAM after staying on SDR for hdrFloatCooldown)
 	floatCanvasActive      bool
@@ -256,6 +263,12 @@ const (
 	interactiveSettleDelay  = 70 * time.Millisecond
 	hdrFloatCooldown        = 20 * time.Second
 	mipOversampleBias       = 1.02
+	thumbCapDefault         = 112
+	thumbCapGallery         = 320
+	thumbCapHidden          = 48
+	idleMemorySettleDelay   = 2500 * time.Millisecond
+	idleOSFreeMinInterval   = 3 * time.Second
+	idleOSFreeMinDeadBytes  = 24 << 20
 )
 
 func (a *AppUI) eventNow(evTime time.Time) time.Time {
@@ -465,12 +478,67 @@ func (a *AppUI) clearStageAsyncCaches() {
 	}
 }
 
-func (a *AppUI) trimCacheToActive() {
-	if a.State == nil || a.State.Cache == nil {
+func tryTrimGPU(target any) {
+	if target == nil {
 		return
 	}
-	a.State.Cache.TrimTo(a.State.Playlist.Current())
-	a.State.Cache.DrainEvicted()
+	if t, ok := target.(interface{ TrimGPU() }); ok {
+		t.TrimGPU()
+	}
+}
+
+func (a *AppUI) triggerIdleMemoryReturn(force bool) {
+	now := time.Now().UnixNano()
+	prev := a.lastOSFreeNano.Load()
+	if !force && now-prev < int64(idleOSFreeMinInterval) {
+		return
+	}
+	if !a.lastOSFreeNano.CompareAndSwap(prev, now) {
+		return
+	}
+	go func() {
+		if !force {
+			var ms runtime.MemStats
+			runtime.ReadMemStats(&ms)
+			if ms.HeapSys <= ms.HeapReleased+idleOSFreeMinDeadBytes*2 {
+				return
+			}
+		}
+		debug.FreeOSMemory()
+	}()
+}
+
+func (a *AppUI) armIdleMemorySettle() {
+	if a == nil || a.State == nil || a.State.Host == nil {
+		return
+	}
+	a.idleMemMu.Lock()
+	if a.idleMemTimer != nil {
+		a.idleMemTimer.Reset(idleMemorySettleDelay)
+	} else {
+		a.idleMemTimer = time.AfterFunc(idleMemorySettleDelay, func() {
+			a.triggerIdleMemoryReturn(false)
+		})
+	}
+	a.idleMemMu.Unlock()
+}
+
+func (a *AppUI) trimCacheToActive(c *myui.Context, shrinkThumbs bool) {
+	if a.State != nil && a.State.Cache != nil {
+		if shrinkThumbs && !a.isEditingMode() && a.State.Viewport.FitMode {
+			if _, curAsset, _ := a.State.CurrentAsset(); curAsset != nil && !curAsset.IsFitProxy() {
+				curAsset.DemoteToFitProxy(a.State.FitProxyMaxSide())
+			}
+		}
+		a.State.Cache.TrimTo(a.State.Playlist.Current())
+		a.State.Cache.DrainEvicted()
+	}
+	if shrinkThumbs && a.thumbStore != nil && a.lastThumbCap != thumbCapHidden {
+		a.thumbStore.SetMaxItems(thumbCapHidden)
+		a.lastThumbCap = thumbCapHidden
+	}
+	tryTrimGPU(c)
+	a.triggerIdleMemoryReturn(true)
 }
 
 func folderKeyForPath(path string) string {
@@ -630,7 +698,8 @@ func NewAppUI(state *app.State) *AppUI {
 		}
 	}
 	a.metaStore = cache.NewMetaStore(notify)
-	a.thumbStore = cache.NewThumbStore(320, notify)
+	a.thumbStore = cache.NewThumbStore(thumbCapDefault, notify)
+	a.lastThumbCap = thumbCapDefault
 	a.thumbStore.SkipBackground = func(p string) bool {
 		return !archive.IsVirtualPath(p) && platform.IsCloudPlaceholder(p)
 	}
@@ -650,6 +719,9 @@ func NewAppUI(state *app.State) *AppUI {
 		dpi := float64(max(p.Scale(), 1))
 		logicalMipShrink := computeLogicalMipShrink(asset.Width, asset.Height, dst, dpi, crop, a.State.Viewport.Rotation90)
 		displayMipShrink := computeDisplayMipShrink(asset, dst, dpi, crop, a.State.Viewport.Rotation90)
+		if asset.IsFitProxy() && (displayMipShrink < 1.05 || a.isEditingMode()) && a.State != nil && a.State.Cache != nil {
+			a.State.Cache.EnsureFullRes(asset.Path)
+		}
 		a.grader.FloatMode = 0
 		a.grader.HDRInput = false
 		a.grader.CICPPrimaries = 0
@@ -801,8 +873,16 @@ func NewAppUI(state *app.State) *AppUI {
 		a.annotateUI.clearMosaicCache()
 	}
 
+	prevReady := state.OnAssetReady
+	state.OnAssetReady = func(path string) {
+		a.armIdleMemorySettle()
+		if prevReady != nil {
+			prevReady(path)
+		}
+	}
 	prevHook := state.OnImageChanged
 	state.OnImageChanged = func(path string) {
+		a.armIdleMemorySettle()
 		a.scrubberDragging = false
 		a.animHUD.expanded = false
 		a.animHUD.lastHot = time.Time{}
@@ -1300,12 +1380,26 @@ func (a *AppUI) View(c *myui.Context) {
 
 	winW, winH := c.Size()
 	a.lastFrameNow = c.Now()
+	st.SyncFitProxyHint(winW, winH, float64(st.Viewport.DeviceRatio()))
 
 	hidden := c.WindowHidden()
+	hasImg := st.HasImage()
 	if hidden && !a.wasWindowHidden {
-		a.trimCacheToActive()
+		a.trimCacheToActive(c, true)
+	} else if !hasImg && a.wasHasImage {
+		a.trimCacheToActive(c, true)
+	} else if !hidden && a.thumbStore != nil {
+		wantThumbCap := thumbCapDefault
+		if st.GalleryOpen {
+			wantThumbCap = thumbCapGallery
+		}
+		if a.lastThumbCap != wantThumbCap {
+			a.thumbStore.SetMaxItems(wantThumbCap)
+			a.lastThumbCap = wantThumbCap
+		}
 	}
 	a.wasWindowHidden = hidden
+	a.wasHasImage = hasImg
 
 	curState, curAsset, _ := st.CurrentAsset()
 	a.updateHDRFloatCooldown(c, curState, curAsset)
@@ -1347,10 +1441,8 @@ func (a *AppUI) View(c *myui.Context) {
 			if (a.grader.ConsumeBilinearFallback() || a.acrylicFallback.Swap(false)) && st.Host != nil {
 				st.Host.Update(func() {})
 			}
-			// Defer secondary alphaGrid shader until startup decode & +1 prefetch settle.
-			// The heavy Quick Edit grading uber-shader compiles on demand when entering Quick Edit or HDR.
-			time.Sleep(350 * time.Millisecond)
-			ensureAlphaGridShader()
+			// alphaGrid, HDR present, and Quick Edit grading shaders carry precompiled DXBC
+			// and initialize lazily on first transparent/HDR/editing frame (<0.1ms).
 			a.gpuWarmState.Store(2)
 		}()
 	}

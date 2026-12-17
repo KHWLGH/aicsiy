@@ -36,20 +36,25 @@ var (
 	gradePreShader      *ui.PrecompiledShader
 )
 
-func inflateShaderHLSL(data []byte) string {
+func inflateShaderBytes(data []byte) []byte {
+	if len(data) == 0 {
+		return nil
+	}
 	r := flate.NewReader(bytes.NewReader(data))
 	out, err := io.ReadAll(r)
 	_ = r.Close()
 	if err != nil {
-		panic("editor: corrupt precompiled shader HLSL: " + err.Error())
+		panic("editor: corrupt precompiled shader payload: " + err.Error())
 	}
-	return string(out)
+	return out
 }
 
 func newPrecompiledEditorShader(b precompiledShaderBlob) *ui.PrecompiledShader {
 	return ui.NewPrecompiledShader(ui.PrecompiledShaderSpec{
 		Name:     b.name,
-		HLSL:     inflateShaderHLSL(b.hlslFlate),
+		HLSL:     string(inflateShaderBytes(b.hlslFlate)),
+		DXBC:     inflateShaderBytes(b.dxbcFlate),
+		DXBCSum:  b.dxbcSum,
 		Lanes:    b.lanes,
 		CBSize:   b.cbSize,
 		Words:    b.words,

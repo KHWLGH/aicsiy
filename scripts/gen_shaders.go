@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 )
 
@@ -44,11 +45,29 @@ type compiledResult struct {
 	target    shaderTarget
 	rawHLSL   int
 	hlslFlate []byte
+	rawDXBC   int
+	dxbcFlate []byte
+	dxbcSum   string
 	lanes     []int32
 	cbSize    int
 	words     int
 	backdrop  bool
 	uniforms  map[string]int
+}
+
+func flateBytes(label string, data []byte) []byte {
+	var buf bytes.Buffer
+	zw, err := flate.NewWriter(&buf, flate.BestCompression)
+	if err != nil {
+		log.Fatalf("flate writer %s: %v", label, err)
+	}
+	if _, err := zw.Write(data); err != nil {
+		log.Fatalf("flate write %s: %v", label, err)
+	}
+	if err := zw.Close(); err != nil {
+		log.Fatalf("flate close %s: %v", label, err)
+	}
+	return buf.Bytes()
 }
 
 func compileOne(t shaderTarget) compiledResult {
@@ -62,21 +81,21 @@ func compileOne(t shaderTarget) compiledResult {
 		log.Fatalf("invalid precompiled output for %s: hlsl=%d lanes=%d cbSize=%d words=%d",
 			t.shaderName, len(hlsl), len(lanes), cbSize, words)
 	}
-	var buf bytes.Buffer
-	zw, err := flate.NewWriter(&buf, flate.BestCompression)
+	dxbc, dxbcSum, err := ui.CompileEffectDXBC(hlsl)
 	if err != nil {
-		log.Fatalf("flate writer %s: %v", t.shaderName, err)
+		log.Fatalf("compile DXBC for %s: %v", t.shaderName, err)
 	}
-	if _, err := zw.Write([]byte(hlsl)); err != nil {
-		log.Fatalf("flate write %s: %v", t.shaderName, err)
-	}
-	if err := zw.Close(); err != nil {
-		log.Fatalf("flate close %s: %v", t.shaderName, err)
+	var dxbcFlate []byte
+	if len(dxbc) > 0 {
+		dxbcFlate = flateBytes(t.shaderName+"/dxbc", dxbc)
 	}
 	return compiledResult{
 		target:    t,
 		rawHLSL:   len(hlsl),
-		hlslFlate: buf.Bytes(),
+		hlslFlate: flateBytes(t.shaderName+"/hlsl", []byte(hlsl)),
+		rawDXBC:   len(dxbc),
+		dxbcFlate: dxbcFlate,
+		dxbcSum:   dxbcSum,
 		lanes:     lanes,
 		cbSize:    cbSize,
 		words:     words,
@@ -182,6 +201,8 @@ func writeGeneratedFile(outPath, pkgName, blobTypeName string, results []compile
 	fmt.Fprintf(&sb, "type %s struct {\n", blobTypeName)
 	sb.WriteString("\tname      string\n")
 	sb.WriteString("\thlslFlate []byte\n")
+	sb.WriteString("\tdxbcFlate []byte\n")
+	sb.WriteString("\tdxbcSum   string\n")
 	sb.WriteString("\tlanes     []int32\n")
 	sb.WriteString("\tcbSize    int\n")
 	sb.WriteString("\twords     int\n")
@@ -207,6 +228,10 @@ func writeGeneratedFile(outPath, pkgName, blobTypeName string, results []compile
 		fmt.Fprintf(&sb, "var %s = %s{\n", r.target.specVar, blobTypeName)
 		fmt.Fprintf(&sb, "\tname:      %q,\n", r.target.shaderName)
 		fmt.Fprintf(&sb, "\thlslFlate: %s,\n", formatByteSlice(r.hlslFlate))
+		if len(r.dxbcFlate) > 0 {
+			fmt.Fprintf(&sb, "\tdxbcFlate: %s,\n", formatByteSlice(r.dxbcFlate))
+			fmt.Fprintf(&sb, "\tdxbcSum:   %q,\n", r.dxbcSum)
+		}
 		fmt.Fprintf(&sb, "\tlanes:     %s,\n", formatInt32Slice(r.lanes))
 		fmt.Fprintf(&sb, "\tcbSize:    %d,\n", r.cbSize)
 		fmt.Fprintf(&sb, "\twords:     %d,\n", r.words)
@@ -271,25 +296,31 @@ func main() {
 
 	var editorRes []compiledResult
 	var uiRes []compiledResult
-	totalRaw, totalFlate := 0, 0
+	totalRaw, totalFlate, totalDXBCRaw, totalDXBCFlate := 0, 0, 0, 0
 	for _, t := range editorTargets {
 		r := compileOne(t)
 		editorRes = append(editorRes, r)
 		totalRaw += r.rawHLSL
 		totalFlate += len(r.hlslFlate)
-		log.Printf("editor/%-14s HLSL=%5d B -> flate=%4d B (words=%d, cb=%d, lanes=%d, uniforms=%d, backdrop=%v)",
-			t.shaderName, r.rawHLSL, len(r.hlslFlate), r.words, r.cbSize, len(r.lanes), len(r.uniforms), r.backdrop)
+		totalDXBCRaw += r.rawDXBC
+		totalDXBCFlate += len(r.dxbcFlate)
+		log.Printf("editor/%-14s HLSL=%5d B (flate=%4d B) DXBC=%6d B (flate=%5d B) words=%d cb=%d lanes=%d uniforms=%d backdrop=%v",
+			t.shaderName, r.rawHLSL, len(r.hlslFlate), r.rawDXBC, len(r.dxbcFlate), r.words, r.cbSize, len(r.lanes), len(r.uniforms), r.backdrop)
 	}
 	for _, t := range uiTargets {
 		r := compileOne(t)
 		uiRes = append(uiRes, r)
 		totalRaw += r.rawHLSL
 		totalFlate += len(r.hlslFlate)
-		log.Printf("ui/%-18s HLSL=%5d B -> flate=%4d B (words=%d, cb=%d, lanes=%d, uniforms=%d, backdrop=%v)",
-			t.shaderName, r.rawHLSL, len(r.hlslFlate), r.words, r.cbSize, len(r.lanes), len(r.uniforms), r.backdrop)
+		totalDXBCRaw += r.rawDXBC
+		totalDXBCFlate += len(r.dxbcFlate)
+		log.Printf("ui/%-18s HLSL=%5d B (flate=%4d B) DXBC=%6d B (flate=%5d B) words=%d cb=%d lanes=%d uniforms=%d backdrop=%v",
+			t.shaderName, r.rawHLSL, len(r.hlslFlate), r.rawDXBC, len(r.dxbcFlate), r.words, r.cbSize, len(r.lanes), len(r.uniforms), r.backdrop)
 	}
 
 	writeGeneratedFile(filepath.Join("internal", "editor", "shaders_precompiled_gen.go"), "editor", "precompiledShaderBlob", editorRes)
 	writeGeneratedFile(filepath.Join("internal", "ui", "shaders_precompiled_gen.go"), "ui", "precompiledUIShaderBlob", uiRes)
-	log.Printf("Total: %d shaders, raw HLSL=%d B -> flate=%d B (%.1f%%)", len(editorRes)+len(uiRes), totalRaw, totalFlate, 100.0*float64(totalFlate)/float64(totalRaw))
+	log.Printf("Total: %d shaders, HLSL=%d B -> flate=%d B (%.1f%%), DXBC=%d B -> flate=%d B (%.1f%%)",
+		len(editorRes)+len(uiRes), totalRaw, totalFlate, 100.0*float64(totalFlate)/float64(totalRaw),
+		totalDXBCRaw, totalDXBCFlate, 100.0*float64(totalDXBCFlate)/float64(max(totalDXBCRaw, 1)))
 }

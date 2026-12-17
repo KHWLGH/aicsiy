@@ -14,6 +14,7 @@ import (
 	"math"
 	"os"
 	"sync"
+	"time"
 
 	"aicsiy/internal/archive"
 	"aicsiy/internal/imgmeta"
@@ -168,6 +169,125 @@ func Decode(ctx context.Context, path string) (decoded *Asset, decodeErr error) 
 		}
 		return nil, fmt.Errorf("unsupported image format %q: %s", format, path)
 	}
+}
+
+// DecodeFitProxy decodes a large static 8-bit SDR image (>4.5MP) directly scaled to <=maxSide
+// with full EXIF orientation and ICC color management so background neighbor prefetch uses
+// ~10-20 MiB instead of 90-122 MiB while preserving 0ms Fit-mode stepping.
+// Returns (nil, nil) when the image is small, HDR, animated, RAW, multi-page, or unsupported
+// for scaled decode, signaling the caller to fall back to standard Decode.
+func DecodeFitProxy(ctx context.Context, path string, maxSide int) (*Asset, error) {
+	if maxSide <= 0 {
+		return nil, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var (
+		data     []byte
+		fileSize int64
+		modTime  time.Time
+		err      error
+	)
+	if archive.IsVirtualPath(path) {
+		data, err = archive.ReadEntry(ctx, path, maxDecodeFileBytes)
+		if err != nil {
+			return nil, err
+		}
+		fileSize = int64(len(data))
+	} else {
+		info, statErr := os.Stat(path)
+		if statErr != nil {
+			return nil, statErr
+		}
+		modTime = info.ModTime()
+		if isRAWCandidateExt(path) || info.Size() > maxDecodeFileBytes {
+			return nil, nil
+		}
+		if f, openErr := os.Open(path); openErr == nil {
+			var head [32]byte
+			n, _ := io.ReadFull(f, head[:])
+			_ = f.Close()
+			if n > 0 {
+				switch Sniff(head[:n], path) {
+				case FormatJPEG, FormatPNG, FormatWebP, FormatBMP:
+				default:
+					return nil, nil
+				}
+			}
+		}
+		data, err = os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		fileSize = info.Size()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	format := Sniff(data, path)
+	switch format {
+	case FormatJPEG, FormatPNG, FormatWebP, FormatBMP:
+	default:
+		return nil, nil
+	}
+	if format == FormatBMP {
+		data = wrapHeaderlessDIB(data)
+	}
+	if err := checkImageConfigBounds(data); err != nil {
+		return nil, err
+	}
+	if format == FormatPNG {
+		if _, tr := radiance.PNGColor(data); tr == 16 || tr == 18 {
+			return nil, nil
+		}
+	}
+
+	var embeddedICC []byte
+	if format == FormatJPEG || format == FormatPNG || format == FormatWebP {
+		embeddedICC = radiance.ExtractICC(data)
+		if format == FormatJPEG && radiance.ColorManagementEnabled() && len(embeddedICC) >= 40 && string(embeddedICC[16:20]) == "CMYK" {
+			return nil, nil
+		}
+	}
+
+	o := readEXIFOrientation(data)
+	nativeRGBA, hasAlpha, channels, origW, origH, oriented := decodeFastNativeFitProxyOriented(data, format, o, maxSide)
+	if nativeRGBA == nil {
+		return nil, nil
+	}
+	colorProf := applyRGBAImageColorWithICC(nativeRGBA, format, data, embeddedICC)
+	rgba := nativeRGBA
+	if o > 1 && !oriented {
+		rgba = orientToRGBA(nativeRGBA, o)
+		if o >= 5 {
+			origW, origH = origH, origW
+		}
+	}
+	bmp := ui.NewBitmap(rgba)
+	asset := &Asset{
+		Path:           path,
+		Format:         format,
+		FormatLabel:    string(format),
+		FileSize:       fileSize,
+		SourceModified: modTime,
+		Width:          origW,
+		Height:         origH,
+		OrigWidth:      origW,
+		OrigHeight:     origH,
+		BitDepth:       8,
+		HasAlpha:       hasAlpha,
+		Channels:       channels,
+		ColorProfile:   colorProf,
+		Bitmap:         bmp,
+		base:           rgba,
+	}
+	asset.fitProxy.Store(true)
+	previewSrc := asset.PrepareDisplayLevels()
+	asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
+	asset.Thumb = MakePreview(asset.Preview, 128)
+	return asset, nil
 }
 
 // DecodeThumbnail decodes a lightweight <=maxSide thumbnail without allocating a full-resolution

@@ -138,6 +138,7 @@ type Asset struct {
 	rasterOrder    [][2]int
 	animSnapIdx    int
 	animSnapBmp    *ui.Bitmap
+	fitProxy       atomic.Bool
 	pixelsReleased atomic.Bool
 	closed         atomic.Bool
 }
@@ -203,6 +204,95 @@ func (a *Asset) SourceDimensions() (int, int) {
 		return a.OrigWidth, a.OrigHeight
 	}
 	return a.Width, a.Height
+}
+
+// fitProxyMinPixels keeps small/medium images (<=4.5MP, ~18 MiB RGBA) full-resolution everywhere
+// while letting large multi-megapixel SDR photos use FitProxy in neighbor slots.
+const fitProxyMinPixels = 4_500_000
+
+// IsFitProxy reports whether a currently holds a screen-fit scaled proxy bitmap rather than
+// full-resolution L0 pixels (used for low-memory neighbor prefetch with 0ms Fit stepping).
+func (a *Asset) IsFitProxy() bool {
+	return a != nil && a.fitProxy.Load()
+}
+
+// DemoteToFitProxy drops full-resolution L0 (and levels larger than the selected Fit level)
+// from a large static single-page SDR raster Asset, promoting its already-computed Lanczos-3
+// mip level (>= minSide on longest axis) to Bitmap without re-decoding. True logical dimensions
+// (Width/Height/OrigWidth/OrigHeight) stay intact and existing VRAM residency is preserved.
+func (a *Asset) DemoteToFitProxy(minSide int) bool {
+	if a == nil || a.closed.Load() || a.fitProxy.Load() || minSide <= 0 {
+		return false
+	}
+	a.mu.Lock()
+	if a.Bitmap == nil || a.SVG != nil || a.AnimDecoder != nil || a.Player != nil ||
+		a.PageCount > 1 || a.Oversized || a.Linear != nil || a.CICPTransfer != 0 ||
+		a.GainMap != nil || a.wideSource != nil || len(a.levelBitmaps) == 0 {
+		a.mu.Unlock()
+		return false
+	}
+	bw, bh := a.Bitmap.Size()
+	if max(bw, bh) <= minSide || uint64(bw)*uint64(bh) <= fitProxyMinPixels {
+		a.mu.Unlock()
+		return false
+	}
+	keepIdx := -1
+	for i, lb := range a.levelBitmaps {
+		if lb == nil {
+			continue
+		}
+		lw, lh := lb.Size()
+		if max(lw, lh) >= minSide {
+			keepIdx = i
+		} else {
+			break
+		}
+	}
+	if keepIdx < 0 {
+		a.mu.Unlock()
+		return false
+	}
+	promoted := a.levelBitmaps[keepIdx]
+	toDispose := make([]*ui.Bitmap, 0, keepIdx+1+len(a.rasterTiles))
+	toDispose = append(toDispose, a.Bitmap)
+	for i := 0; i < keepIdx; i++ {
+		if a.levelBitmaps[i] != nil {
+			toDispose = append(toDispose, a.levelBitmaps[i])
+		}
+	}
+	for _, rt := range a.rasterTiles {
+		if rt != nil {
+			toDispose = append(toDispose, rt)
+		}
+	}
+	a.Bitmap = promoted
+	a.base = nil
+	a.fullRaster = nil
+	a.rasterTiles = nil
+	a.rasterOrder = nil
+	if keepIdx+1 < len(a.levelBitmaps) {
+		remBmps := a.levelBitmaps[keepIdx+1:]
+		newBmps := make([]*ui.Bitmap, len(remBmps))
+		copy(newBmps, remBmps)
+		a.levelBitmaps = newBmps
+	} else {
+		a.levelBitmaps = nil
+	}
+	if keepIdx+1 < len(a.levels) {
+		remLvls := a.levels[keepIdx+1:]
+		newLvls := make([]*image.RGBA, len(remLvls))
+		copy(newLvls, remLvls)
+		a.levels = newLvls
+	} else {
+		a.levels = nil
+	}
+	a.fitProxy.Store(true)
+	a.mu.Unlock()
+
+	for _, b := range toDispose {
+		disposeBitmap(b)
+	}
+	return true
 }
 
 // AnimInfo returns the frame-level AnimInspector if supported by this asset's animated decoder.

@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"image/gif"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"os"
@@ -494,5 +495,109 @@ func TestTiledOrientToRGBAParityAll8Orientations(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestFitProxyDecodeAndDemoteToFitProxy(t *testing.T) {
+	dir := t.TempDir()
+
+	writeJPG := func(name string, w, h int) string {
+		img := image.NewRGBA(image.Rect(0, 0, w, h))
+		for y := 0; y < h; y++ {
+			row := img.Pix[y*img.Stride : y*img.Stride+w*4]
+			for x := 0; x < w; x++ {
+				o := x * 4
+				row[o+0] = uint8((x * 255) / max(w-1, 1))
+				row[o+1] = uint8((y * 255) / max(h-1, 1))
+				row[o+2] = 140
+				row[o+3] = 255
+			}
+		}
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	smallPath := writeJPG("small.jpg", 800, 600)
+	largePath := writeJPG("large.jpg", 3200, 2400) // 7.68MP (> 4.5MP FitProxy threshold)
+
+	// 1. Small images skip FitProxy and return (nil, nil) so callers decode full-res once.
+	if proxy, err := DecodeFitProxy(context.Background(), smallPath, 1600); err != nil || proxy != nil {
+		t.Fatalf("DecodeFitProxy(small) = (%v, %v), want (nil, nil)", proxy, err)
+	}
+
+	// 2. Large JPEG on Windows decodes directly to <=1600px while preserving true 3200x2400 metadata.
+	fullAsset, err := Decode(context.Background(), largePath)
+	if err != nil {
+		t.Fatalf("Decode(large): %v", err)
+	}
+	defer fullAsset.Close()
+	if fullAsset.IsFitProxy() {
+		t.Fatal("Decode(large) must not mark full asset as FitProxy")
+	}
+	fullBytes := fullAsset.EstimatedBytes()
+
+	proxyAsset, err := DecodeFitProxy(context.Background(), largePath, 1600)
+	if err != nil {
+		t.Fatalf("DecodeFitProxy(large): %v", err)
+	}
+	if proxyAsset != nil {
+		defer proxyAsset.Close()
+		if !proxyAsset.IsFitProxy() {
+			t.Fatal("DecodeFitProxy asset must report IsFitProxy() == true")
+		}
+		if proxyAsset.Width != 3200 || proxyAsset.Height != 2400 {
+			t.Fatalf("FitProxy logical dims = %dx%d, want 3200x2400", proxyAsset.Width, proxyAsset.Height)
+		}
+		bw, bh := proxyAsset.Bitmap.Size()
+		if bw != 1600 || bh != 1200 {
+			t.Fatalf("FitProxy bitmap dims = %dx%d, want 1600x1200", bw, bh)
+		}
+		if proxyAsset.EstimatedBytes() >= fullBytes/2 {
+			t.Fatalf("FitProxy EstimatedBytes=%d not significantly smaller than full=%d", proxyAsset.EstimatedBytes(), fullBytes)
+		}
+	}
+
+	// 3. DemoteToFitProxy drops L0 from a decoded full-res Asset and promotes exact Lanczos-3 L1.
+	disposed := map[*ui.Bitmap]int{}
+	prevHook := testOnDispose
+	testOnDispose = func(b *ui.Bitmap) { disposed[b]++ }
+	defer func() { testOnDispose = prevHook }()
+
+	origL0 := fullAsset.Bitmap
+	origL1 := fullAsset.levelBitmaps[0] // 1600x1200
+	if !fullAsset.DemoteToFitProxy(1600) {
+		t.Fatal("expected DemoteToFitProxy(1600) to demote 3200x2400 full asset")
+	}
+	if !fullAsset.IsFitProxy() {
+		t.Fatal("expected IsFitProxy() == true after DemoteToFitProxy")
+	}
+	if disposed[origL0] != 1 {
+		t.Fatalf("expected orig L0 disposed once, got %d", disposed[origL0])
+	}
+	if fullAsset.Bitmap != origL1 {
+		t.Fatal("expected orig Lanczos-3 L1 promoted directly to Bitmap without re-decoding")
+	}
+	if fullAsset.Width != 3200 || fullAsset.Height != 2400 {
+		t.Fatalf("logical dims mutated after demote: %dx%d", fullAsset.Width, fullAsset.Height)
+	}
+	if fullAsset.EstimatedBytes() >= fullBytes/2 {
+		t.Fatalf("demoted EstimatedBytes=%d not significantly smaller than full=%d", fullAsset.EstimatedBytes(), fullBytes)
+	}
+	// Deeper DisplayBitmap(2) must shift cleanly to 800x600.
+	if half := fullAsset.DisplayBitmap(2); half == nil {
+		t.Fatal("DisplayBitmap(2) returned nil after DemoteToFitProxy")
+	} else if hw, hh := half.Size(); hw != 800 || hh != 600 {
+		t.Fatalf("DisplayBitmap(2) after demote = %dx%d, want 800x600", hw, hh)
+	}
+	// Second DemoteToFitProxy is an idempotent no-op.
+	if fullAsset.DemoteToFitProxy(1600) {
+		t.Fatal("expected second DemoteToFitProxy to be a no-op")
 	}
 }

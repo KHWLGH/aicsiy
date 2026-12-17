@@ -27,20 +27,25 @@ var (
 	acrylicPreShader *myui.PrecompiledShader
 )
 
-func inflateUIShaderHLSL(data []byte) string {
+func inflateUIShaderBytes(data []byte) []byte {
+	if len(data) == 0 {
+		return nil
+	}
 	r := flate.NewReader(bytes.NewReader(data))
 	out, err := io.ReadAll(r)
 	_ = r.Close()
 	if err != nil {
-		panic("ui: corrupt precompiled shader HLSL: " + err.Error())
+		panic("ui: corrupt precompiled shader payload: " + err.Error())
 	}
-	return string(out)
+	return out
 }
 
 func newPrecompiledUIShader(b precompiledUIShaderBlob) *myui.PrecompiledShader {
 	return myui.NewPrecompiledShader(myui.PrecompiledShaderSpec{
 		Name:     b.name,
-		HLSL:     inflateUIShaderHLSL(b.hlslFlate),
+		HLSL:     string(inflateUIShaderBytes(b.hlslFlate)),
+		DXBC:     inflateUIShaderBytes(b.dxbcFlate),
+		DXBCSum:  b.dxbcSum,
 		Lanes:    b.lanes,
 		CBSize:   b.cbSize,
 		Words:    b.words,

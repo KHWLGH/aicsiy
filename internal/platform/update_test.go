@@ -488,3 +488,165 @@ func TestCleanupStaleOldAndUpdateDownloads(t *testing.T) {
 		}
 	}
 }
+
+func TestParseUpdatePackageVersionAndInstallerDetection(t *testing.T) {
+	cases := []struct {
+		name    string
+		wantVer string
+		wantOK  bool
+	}{
+		{"aicsiy-v1.1.2-windows-amd64-setup.exe", "1.1.2", true},
+		{"aicsiy-v1.1.2-windows-amd64-portable.zip", "1.1.2", true},
+		{"aicsiy-v1.2.0-beta.2-windows-amd64-setup.exe", "1.2.0-beta.2", true},
+		{"aicsiy-v1.2.0-rc.1-darwin-arm64.tar.gz", "1.2.0-rc.1", true},
+		{"aicsiy-v1.0.0-setup.exe", "1.0.0", true},
+		{"aicsiy-v1.1.2.exe", "1.1.2", true},
+		{"aicsiy-v1.2.0-alpha-1-linux-amd64.tar.gz", "1.2.0-alpha-1", true},
+		{"aicsiy.exe", "", false},
+		{"aicsiy-windows-arm64.exe", "", false},
+		{"setup.exe", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := parseUpdatePackageVersion(tc.name)
+		if ok != tc.wantOK || got != tc.wantVer {
+			t.Errorf("parseUpdatePackageVersion(%q) = (%q, %v), want (%q, %v)", tc.name, got, ok, tc.wantVer, tc.wantOK)
+		}
+	}
+
+	instCases := []struct {
+		path string
+		want bool
+	}{
+		{`C:\Users\me\AppData\Roaming\aicsiy\updates\aicsiy-v1.1.2-windows-amd64-setup.exe`, true},
+		{"aicsiy-installer.exe", true},
+		{"aicsiy-v1.1.2.msi", true},
+		{"aicsiy.exe", false},
+		{"aicsiy-windows-arm64.exe", false},
+		{"aicsiy-v1.1.2-windows-amd64-portable.zip", false},
+		{"aicsiy-v1.1.2-darwin-arm64.tar.gz", false},
+	}
+	for _, tc := range instCases {
+		if got := IsInstallerPackage(tc.path); got != tc.want {
+			t.Errorf("IsInstallerPackage(%q) = %v, want %v", tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestCleanupUpdateDirVersionAwareAndEmptyDirRemoval(t *testing.T) {
+	now := time.Now()
+
+	t.Run("removes_installed_and_older_installers_immediately_and_prunes_empty_dir", func(t *testing.T) {
+		dlDir := filepath.Join(t.TempDir(), "updates")
+		if err := os.MkdirAll(dlDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		sameVer := filepath.Join(dlDir, "aicsiy-v1.1.2-windows-amd64-setup.exe")
+		olderVer := filepath.Join(dlDir, "aicsiy-v1.1.1-windows-amd64-setup.exe")
+		preVer := filepath.Join(dlDir, "aicsiy-v1.1.2-rc.1-windows-amd64-setup.exe")
+		for _, p := range []string{sameVer, olderVer, preVer} {
+			if err := os.WriteFile(p, []byte("installer"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeUpdateDownloadState(dlDir, updateDownloadState{
+			FileName:      filepath.Base(sameVer),
+			TargetVersion: "1.1.2",
+		})
+
+		// Running 1.1.2: all three packages are <= 1.1.2 and must be deleted immediately even though age is ~0s.
+		cleanupUpdateDir(dlDir, "1.1.2", 7*24*time.Hour, time.Hour, now, []time.Duration{0})
+
+		if _, err := os.Stat(dlDir); !os.IsNotExist(err) {
+			entries, _ := os.ReadDir(dlDir)
+			t.Fatalf("expected empty updates dir to be removed after cleaning installed packages, err=%v entries=%d", err, len(entries))
+		}
+	})
+
+	t.Run("keeps_newer_pending_installer_until_installed_or_expired", func(t *testing.T) {
+		dlDir := filepath.Join(t.TempDir(), "updates")
+		if err := os.MkdirAll(dlDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		newerPkg := filepath.Join(dlDir, "aicsiy-v1.2.0-windows-amd64-setup.exe")
+		olderPkg := filepath.Join(dlDir, "aicsiy-v1.1.2-windows-amd64-setup.exe")
+		for _, p := range []string{newerPkg, olderPkg} {
+			if err := os.WriteFile(p, []byte("installer"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeUpdateDownloadState(dlDir, updateDownloadState{
+			FileName:      filepath.Base(newerPkg),
+			TargetVersion: "1.2.0",
+		})
+
+		cleanupUpdateDir(dlDir, "1.1.2", 7*24*time.Hour, time.Hour, now, []time.Duration{0})
+
+		if _, err := os.Stat(olderPkg); !os.IsNotExist(err) {
+			t.Fatalf("expected installed 1.1.2 package to be removed, err=%v", err)
+		}
+		if _, err := os.Stat(newerPkg); err != nil {
+			t.Fatalf("expected pending newer 1.2.0 package to be kept while on 1.1.2, err=%v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dlDir, updateStateFilename)); err != nil {
+			t.Fatalf("expected state file for kept package to remain, err=%v", err)
+		}
+	})
+
+	t.Run("removes_unversioned_package_via_state_metadata", func(t *testing.T) {
+		dlDir := filepath.Join(t.TempDir(), "updates")
+		if err := os.MkdirAll(dlDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		unversioned := filepath.Join(dlDir, "aicsiy-setup.exe")
+		if err := os.WriteFile(unversioned, []byte("installer"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		markUpdatePackageLaunchedInDir(dlDir, "aicsiy-setup.exe", "v1.1.2", now)
+
+		cleanupUpdateDir(dlDir, "1.1.2", 7*24*time.Hour, time.Hour, now, []time.Duration{0})
+
+		if _, err := os.Stat(unversioned); !os.IsNotExist(err) {
+			t.Fatalf("expected unversioned launched installer to be removed once on 1.1.2, err=%v", err)
+		}
+		if _, err := os.Stat(dlDir); !os.IsNotExist(err) {
+			t.Fatalf("expected empty updates dir to be removed, err=%v", err)
+		}
+	})
+
+	t.Run("download_prunes_older_packages_and_records_state", func(t *testing.T) {
+		payload := makeTestPEForArch(runtime.GOARCH)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write(payload)
+		}))
+		defer srv.Close()
+
+		dlDir := filepath.Join(t.TempDir(), "updates")
+		if err := os.MkdirAll(dlDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		staleInstaller := filepath.Join(dlDir, "aicsiy-v1.1.1-windows-amd64-setup.exe")
+		if err := os.WriteFile(staleInstaller, []byte("old"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		dst, err := downloadReleaseAssetToDir(context.Background(), dlDir, UpdateInfo{
+			LatestVersion: "1.1.3",
+			AssetName:     "aicsiy-v1.1.3-windows-amd64-setup.exe",
+			AssetURL:      srv.URL + "/setup.exe",
+			AssetSize:     int64(len(payload)),
+		}, "1.1.2", true, nil)
+		if err != nil {
+			t.Fatalf("downloadReleaseAssetToDir failed: %v", err)
+		}
+		if _, err := os.Stat(dst); err != nil {
+			t.Fatalf("expected downloaded installer at %s: %v", dst, err)
+		}
+		if _, err := os.Stat(staleInstaller); !os.IsNotExist(err) {
+			t.Fatalf("expected previous installer %s to be pruned on new download, err=%v", staleInstaller, err)
+		}
+		st, ok := readUpdateDownloadState(dlDir)
+		if !ok || st.FileName != "aicsiy-v1.1.3-windows-amd64-setup.exe" || st.TargetVersion != "1.1.3" {
+			t.Fatalf("unexpected update state metadata: ok=%v st=%+v", ok, st)
+		}
+	})
+}

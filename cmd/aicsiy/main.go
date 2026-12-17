@@ -109,6 +109,10 @@ func (h *mygoHost) RelaunchApp() {
 	mygo.App.Quit()
 }
 
+func (h *mygoHost) QuitApp() {
+	mygo.App.Quit()
+}
+
 func (h *mygoHost) OpenFileDialog(onPicked func(paths []string)) {
 	w := h.window()
 	zh := h.isZH()
@@ -733,12 +737,13 @@ func main() {
 	}()
 
 	// Tune Go GC for fast high-res photo scrubbing without excessive dead-heap bloat:
-	// GOGC=100 keeps throughput high while cutting uncollected heap ~50% vs 200, under a 768 MiB soft cap.
+	// GOGC=75 + GOMEMLIMIT=384 MiB pairs with FitProxy neighbor prefetch (~10-23 MiB/slot) and
+	// single-active full-res L0 to keep steady RAM lean while preserving full native WIC speed.
 	if os.Getenv("GOGC") == "" {
-		debug.SetGCPercent(100)
+		debug.SetGCPercent(75)
 	}
 	if os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(768 << 20)
+		debug.SetMemoryLimit(384 << 20)
 	}
 
 	mygo.App.SetName("aicsiy")
@@ -974,6 +979,7 @@ func main() {
 	})
 	releaseBootstrap()
 
+	var allowClose atomic.Bool
 	var moveMu sync.Mutex
 	var moveTimer *time.Timer
 	mygo.App.OnBeforeQuit(func(event *mygo.QuitEvent) {
@@ -989,6 +995,7 @@ func main() {
 			host.Update(func() {})
 			return
 		}
+		allowClose.Store(true)
 		recentMu.Lock()
 		if recentTimer != nil {
 			recentTimer.Stop()
@@ -1193,7 +1200,6 @@ func main() {
 			moveMu.Unlock()
 		})
 		state.StartWatcher()
-		var allowClose atomic.Bool
 		win.OnClose(func(e *mygo.CloseEvent) {
 			if allowClose.Load() {
 				return
@@ -1253,18 +1259,16 @@ func main() {
 			triggerAction(act)
 		}
 
-		// Register Explorer JumpList and pre-warm HDR / Quick Edit GPU shaders asynchronously
-		// AFTER first frame so neither startup nor the first HDR photo / Quick Edit ever stalls.
+		// Register Explorer JumpList and clean stale update packages asynchronously
+		// after the first frame. HDR and Quick Edit shaders carry precompiled DXBC
+		// and initialize lazily on demand (<0.1ms) without allocating unused GPU state.
 		isZH := state.Lang == i18n.LangZH
 		go func() {
 			go platform.CleanupStaleOldExecutable()
-			go platform.CleanupStaleUpdateDownloads(7 * 24 * time.Hour)
-			time.Sleep(120 * time.Millisecond)
-			editor.PrecompileHDRPresentShader()
-			time.Sleep(130 * time.Millisecond)
+			go platform.CleanupUpdateDownloads(app.Version, 7*24*time.Hour)
+			time.Sleep(250 * time.Millisecond)
 			configureWindowsJumpList(isZH)
 			time.Sleep(250 * time.Millisecond)
-			editor.PrecompileShaders()
 			rootUI.MaybeScheduleOptInAutoUpdateCheck()
 		}()
 	})

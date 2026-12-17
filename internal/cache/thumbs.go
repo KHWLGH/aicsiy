@@ -528,6 +528,46 @@ func (ts *ThumbStore) evictIfNeededLocked(disposed []*ui.Bitmap) []*ui.Bitmap {
 	return disposed
 }
 
+// Len returns the number of thumbnail entries currently tracked by the store.
+func (ts *ThumbStore) Len() int {
+	ts.mu.RLock()
+	n := len(ts.entries)
+	ts.mu.RUnlock()
+	return n
+}
+
+// SetMaxItems dynamically adjusts the thumbnail LRU capacity (clamped to >=12),
+// immediately evicting cold LRU entries and disposing their GPU textures when shrinking.
+func (ts *ThumbStore) SetMaxItems(maxItems int) {
+	if maxItems < 12 {
+		maxItems = 12
+	}
+	var disposed []*ui.Bitmap
+	ts.mu.Lock()
+	ts.maxItems = maxItems
+	for ts.lru.Len() > ts.maxItems {
+		front := ts.lru.Front()
+		if front == nil {
+			break
+		}
+		ent := front.Value.(*thumbEntry)
+		if ent.cancel != nil {
+			ent.cancel()
+			ent.cancel = nil
+		}
+		if ent.bmp != nil {
+			disposed = append(disposed, ent.bmp)
+			ent.bmp = nil
+			ent.rgba = nil
+		}
+		ts.removeEntryLocked(ent)
+	}
+	ts.mu.Unlock()
+	for _, b := range disposed {
+		disposeBitmap(b)
+	}
+}
+
 // Invalidate removes and cancels a single cached thumbnail entry for path.
 func (ts *ThumbStore) Invalidate(path string) {
 	if path == "" {

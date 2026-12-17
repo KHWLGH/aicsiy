@@ -315,7 +315,7 @@ func (a *AppUI) buildWindowControlsSized(c *myui.Context, btnW, btnH, radius, ic
 			myui.Icon(c, IconWinMin).Size(iconSz, iconSz).TextColor(minFg)
 		})
 		if minBtn.Clicked() && st.Host != nil {
-			a.trimCacheToActive()
+			a.trimCacheToActive(c, true)
 			st.Host.Minimize()
 		}
 

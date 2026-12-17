@@ -33,7 +33,7 @@ func (a *AppUI) toggleGallery() {
 		st.SettingsOpen = false
 		st.PaletteOpen = false
 		a.dismissTransientPopovers()
-		a.trimCacheToActive()
+		a.trimCacheToActive(nil, false)
 		idx := max(st.Playlist.Index(), 0)
 		a.gallerySelected = idx
 		a.galleryPage = idx / galleryPageSize

@@ -1183,9 +1183,7 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 											myui.Text(c, tr.AboutOpenFileBtn).FontSize(12).FontWeight(600).TextColor(ColorAccentText).NoWrap().Shrink(0)
 										})
 										if openFileBtn.Clicked() {
-											if err := platform.OpenLocalFile(downloadedPath); err != nil {
-												a.toastError(c, tr.AboutOpenFileBtn+": "+err.Error())
-											}
+											a.launchDownloadedUpdate(c, updHost, downloadedPath, upInfo)
 										}
 									}
 									if st.Host != nil {
@@ -1437,6 +1435,7 @@ func (a *AppUI) startUpdateCheck(manual bool) {
 			a.updateInfo = info
 			if !info.HasUpdate {
 				a.updateDownloadedPath = ""
+				go platform.CleanupUpdateDownloads(app.Version, 7*24*time.Hour)
 			}
 		}
 		a.updateMu.Unlock()
@@ -1586,6 +1585,52 @@ func (a *AppUI) applyConsentedPortableUpdate(c *myui.Context, updHost app.Update
 		return
 	}
 	performReplace()
+}
+
+var openLocalUpdateFile = platform.OpenLocalFile
+
+func (a *AppUI) launchDownloadedUpdate(c *myui.Context, updHost app.UpdateHost, downloadedPath string, info platform.UpdateInfo) {
+	if !platform.IsInstallerPackage(downloadedPath) {
+		if err := openLocalUpdateFile(downloadedPath); err != nil {
+			if c != nil {
+				a.toastError(c, a.tr().AboutOpenFileBtn+": "+err.Error())
+			} else {
+				a.pushToastError(a.tr().AboutOpenFileBtn + ": " + err.Error())
+			}
+		}
+		return
+	}
+	if a.saveInFlight.Load() {
+		if c != nil {
+			c.Toast(a.tr().SaveInProgressToast)
+		}
+		return
+	}
+	performLaunch := func() {
+		platform.AllowForegroundRelaunch()
+		platform.MarkUpdatePackageLaunched(downloadedPath, info.LatestVersion)
+		if err := openLocalUpdateFile(downloadedPath); err != nil {
+			if c != nil {
+				a.toastError(c, a.tr().AboutOpenFileBtn+": "+err.Error())
+			} else {
+				a.pushToastError(a.tr().AboutOpenFileBtn + ": " + err.Error())
+			}
+			return
+		}
+		a.updateMu.Lock()
+		a.updateDownloadedPath = ""
+		a.updateReplaceErr = ""
+		a.updateMu.Unlock()
+		if updHost != nil {
+			updHost.QuitApp()
+		}
+	}
+	if a.hasUnsavedEdits() {
+		a.setSettingsOpen(false)
+		a.guardUnsavedBeforeSwitch(performLaunch)
+		return
+	}
+	performLaunch()
 }
 
 func formatUpdateBytes(n int64) string {

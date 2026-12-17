@@ -30,15 +30,20 @@ type Entry struct {
 	Asset *decoder.Asset
 	Err   error
 
-	key       string
-	ctx       context.Context
-	cancel    context.CancelFunc
-	done      chan struct{}
-	promote   chan struct{}
-	promoted  bool
-	bgChecked bool
-	yielding  bool
-	decoding  bool
+	key                 string
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	done                chan struct{}
+	promote             chan struct{}
+	promoted            bool
+	bgChecked           bool
+	previewDone         bool
+	yielding            bool
+	decoding            bool
+	upgrading           bool
+	upgradeCancel       context.CancelFunc
+	upgradeUrgent       chan struct{}
+	upgradeUrgentClosed bool
 }
 
 func (e *Entry) markPromotedLocked() {
@@ -48,12 +53,41 @@ func (e *Entry) markPromotedLocked() {
 	}
 }
 
+func (e *Entry) cancelUpgradeLocked() {
+	if e.upgradeCancel != nil {
+		e.upgradeCancel()
+		e.upgradeCancel = nil
+	}
+	e.upgrading = false
+}
+
+func (e *Entry) cancelAllLocked() {
+	if e.cancel != nil {
+		e.cancel()
+		e.cancel = nil
+	}
+	e.cancelUpgradeLocked()
+}
+
+func (e *Entry) markUpgradeUrgentLocked() {
+	if e.upgradeUrgent != nil && !e.upgradeUrgentClosed {
+		e.upgradeUrgentClosed = true
+		close(e.upgradeUrgent)
+	}
+}
+
 // DecodeFunc decodes a file path into an Asset. Defaults to decoder.Decode.
 type DecodeFunc func(ctx context.Context, path string) (*decoder.Asset, error)
 
-// DefaultMaxCacheBytes caps total RingCache retained memory safely beneath GOMEMLIMIT (768 MiB)
-// while keeping 3-6+ high-resolution photos cache-resident for instant 0ms stepping.
-const DefaultMaxCacheBytes int64 = 384 << 20
+// FitDecodeFunc decodes a scaled screen-fit proxy Asset (<= maxSide) for background neighbors.
+type FitDecodeFunc func(ctx context.Context, path string, maxSide int) (*decoder.Asset, error)
+
+const fitProxyUpgradeDebounce = 90 * time.Millisecond
+
+// DefaultMaxCacheBytes caps total RingCache retained memory safely beneath GOMEMLIMIT (384 MiB).
+// With FitProxy neighbor prefetch (~10-23 MiB per neighbor) and single-active full-res L0, 192 MiB
+// keeps the active full-res 24MP photo plus 3-4 FitProxy neighbors cache-resident for 0ms stepping.
+const DefaultMaxCacheBytes int64 = 192 << 20
 
 // primaryFastLaneCap bounds concurrent active-image decodes during rapid key-hold scrubbing so
 // canceled non-abortable decodes never cause 10-way CPU/RAM storms while keeping latest image fast.
@@ -81,8 +115,34 @@ type RingCache struct {
 	onReady        func(path string)
 	entries        map[string]*Entry
 	byRaw          map[string]*Entry // exact path fast-path for zero-alloc Get() hits
-	evicted        []*decoder.Asset
-	SkipBackground func(path string) bool // Optional guard (e.g. OneDrive cloud placeholders) to skip neighbor prefetch
+	evicted           []*decoder.Asset
+	SkipBackground    func(path string) bool // Optional guard (e.g. OneDrive cloud placeholders) to skip neighbor prefetch
+	NeighborFitDecode FitDecodeFunc          // Optional scaled FitProxy decode for neighbor slots
+	FitProxyMaxSide   func() int             // Optional physical viewport longest side for FitProxy scaling/demotion
+	FullNeighborMode  func() bool            // Optional predicate; when true (1:1 / locked zoom), neighbors decode full-res
+}
+
+func (rc *RingCache) fitProxyMaxSide() int {
+	if rc.FitProxyMaxSide == nil {
+		return 0
+	}
+	return rc.FitProxyMaxSide()
+}
+
+func (rc *RingCache) isFullNeighborMode() bool {
+	return rc.FullNeighborMode != nil && rc.FullNeighborMode()
+}
+
+func fitProxyEstBytes(maxSide int) int64 {
+	if maxSide <= 0 {
+		return 0
+	}
+	// Typical 3:2 photo at maxSide (~0.67 * maxSide^2 * 4 bytes * 1.33 mip pyramid ≈ 3.55 * maxSide^2).
+	est := int64(maxSide) * int64(maxSide) * 7 / 2
+	if est < 8<<20 {
+		return 8 << 20
+	}
+	return est
 }
 
 // NewRingCache creates a prefetch cache with sliding radius (e.g. 2)
@@ -179,7 +239,7 @@ func (rc *RingCache) hasHigherPriorityReadyLocked(key string) bool {
 		if k == key {
 			return false
 		}
-		if ent, ok := rc.entries[k]; ok && ent.State == StateLoading && ent.bgChecked && !ent.yielding && !ent.decoding && !ent.promoted {
+		if ent, ok := rc.entries[k]; ok && ent.State == StateLoading && ent.bgChecked && ent.previewDone && !ent.yielding && !ent.decoding && !ent.promoted {
 			return true
 		}
 	}
@@ -260,10 +320,7 @@ func (rc *RingCache) enforceByteBudgetLocked(fresh *decoder.Asset) (evictedFresh
 			continue
 		}
 		if ent, ok := rc.entries[k]; ok {
-			if ent.cancel != nil {
-				ent.cancel()
-				ent.cancel = nil
-			}
+			ent.cancelAllLocked()
 			if ent.Asset != nil {
 				total -= ent.Asset.EstimatedBytes()
 				if fresh != nil && ent.Asset == fresh {
@@ -318,7 +375,12 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 	}
 	var firstPaint *Entry
 	var primaryTask *pendingTask
+	var upgradeEntry *Entry
+	var upgradeCtx context.Context
 	var neighborTasks []pendingTask
+
+	fullNeighbors := rc.isFullNeighborMode()
+	fitMax := rc.fitProxyMaxSide()
 
 	rc.mu.Lock()
 	if primaryKey != rc.lastPrimaryKey {
@@ -328,14 +390,22 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 	rc.windowOrder = append(rc.windowOrder[:0], orderedKeys...)
 	for k, entry := range rc.entries {
 		if !keep[k] {
-			if entry.cancel != nil {
-				entry.cancel()
-				entry.cancel = nil
-			}
+			entry.cancelAllLocked()
 			if entry.Asset != nil {
 				rc.evicted = append(rc.evicted, entry.Asset)
 			}
 			rc.deleteEntryLocked(k)
+		}
+	}
+	// Enforce single-active full-res L0: any former primary moving into a neighbor slot drops L0
+	// immediately and retains its already-computed Lanczos-3 Fit mip for 0ms back-stepping.
+	for k, entry := range rc.entries {
+		if k == primaryKey {
+			continue
+		}
+		entry.cancelUpgradeLocked()
+		if !fullNeighbors && fitMax > 0 && entry.State == StateReady && entry.Asset != nil && !entry.Asset.IsFitProxy() {
+			entry.Asset.DemoteToFitProxy(fitMax)
 		}
 	}
 	rc.enforceByteBudgetLocked(nil)
@@ -347,19 +417,35 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 					firstPaint = existing
 				}
 				existing.markPromotedLocked()
+			} else if existing.State == StateReady && existing.Asset != nil && existing.Asset.IsFitProxy() {
+				if !existing.upgrading {
+					upCtx, upCancel := context.WithCancel(context.Background())
+					existing.upgrading = true
+					existing.upgradeCancel = upCancel
+					existing.upgradeUrgent = make(chan struct{})
+					existing.upgradeUrgentClosed = false
+					if fullNeighbors {
+						existing.markUpgradeUrgentLocked()
+					}
+					upgradeEntry = existing
+					upgradeCtx = upCtx
+				} else if fullNeighbors {
+					existing.markUpgradeUrgentLocked()
+				}
 			}
 		} else {
 			ctx, cancel := context.WithCancel(context.Background())
 			ent := &Entry{
-				Path:      primaryPath,
-				key:       primaryKey,
-				State:     StateLoading,
-				ctx:       ctx,
-				cancel:    cancel,
-				done:      make(chan struct{}),
-				promote:   make(chan struct{}),
-				promoted:  true,
-				bgChecked: true,
+				Path:        primaryPath,
+				key:         primaryKey,
+				State:       StateLoading,
+				ctx:         ctx,
+				cancel:      cancel,
+				done:        make(chan struct{}),
+				promote:     make(chan struct{}),
+				promoted:    true,
+				bgChecked:   true,
+				previewDone: true,
 			}
 			close(ent.promote)
 			rc.putEntryLocked(ent)
@@ -369,7 +455,6 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 		}
 	}
 
-	neighborOrder := 0
 	budgetAlreadyFull := rc.maxBytes > 0 && rc.totalBytesLocked()+rc.inflightBytes >= rc.maxBytes
 	skipBg := rc.SkipBackground
 	for i, k := range orderedKeys {
@@ -382,23 +467,24 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 		}
 		if _, exists := rc.entries[k]; !exists {
 			ctx, cancel := context.WithCancel(context.Background())
+			wantPreview := rc.preview != nil
 			ent := &Entry{
-				Path:      orderedPaths[i],
-				key:       k,
-				State:     StateLoading,
-				ctx:       ctx,
-				cancel:    cancel,
-				done:      make(chan struct{}),
-				promote:   make(chan struct{}),
-				bgChecked: skipBg == nil,
+				Path:        orderedPaths[i],
+				key:         k,
+				State:       StateLoading,
+				ctx:         ctx,
+				cancel:      cancel,
+				done:        make(chan struct{}),
+				promote:     make(chan struct{}),
+				bgChecked:   skipBg == nil,
+				previewDone: !wantPreview,
 			}
 			rc.putEntryLocked(ent)
 			neighborTasks = append(neighborTasks, pendingTask{
 				ctx:         ctx,
 				entry:       ent,
-				wantPreview: neighborOrder < 2, // +1 and next neighbor get instant RAW preview prefetch
+				wantPreview: wantPreview, // All 3 neighbors (+1, +2, -1) get instant RAW preview prefetch
 			})
-			neighborOrder++
 		}
 	}
 	rc.cond.Broadcast()
@@ -409,6 +495,9 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 	}
 	if primaryTask != nil {
 		go rc.loadAsync(primaryTask.ctx, primaryTask.entry, nil)
+	}
+	if upgradeEntry != nil {
+		go rc.upgradeFitProxy(upgradeCtx, upgradeEntry)
 	}
 	if len(neighborTasks) > 0 {
 		for _, t := range neighborTasks {
@@ -422,6 +511,16 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 }
 
 func (rc *RingCache) loadPreview(target *Entry, notify, primary bool, skipBg func(string) bool) {
+	markDone := func() {
+		rc.mu.Lock()
+		if !target.previewDone {
+			target.previewDone = true
+			rc.cond.Broadcast()
+		}
+		rc.mu.Unlock()
+	}
+	defer markDone()
+
 	ctx := target.ctx
 	if !primary {
 		select {
@@ -451,11 +550,23 @@ func (rc *RingCache) loadPreview(target *Entry, notify, primary bool, skipBg fun
 	if img == nil {
 		return
 	}
+	if !primary && !rc.isFullNeighborMode() {
+		if fitMax := rc.fitProxyMaxSide(); fitMax > 0 {
+			select {
+			case <-target.promote:
+				primary = true
+			default:
+				img.DemoteToFitProxy(fitMax)
+			}
+		}
+	}
 	rc.mu.Lock()
 	current := rc.entries[target.key] == target && target.State == StateLoading && target.Asset == nil && ctx.Err() == nil
 	if current {
 		target.Asset = img
 	}
+	target.previewDone = true
+	rc.cond.Broadcast()
 	shouldNotify := current && (notify || target.promoted)
 	cb := rc.onReady
 	rc.mu.Unlock()
@@ -527,7 +638,6 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, skipBg func(s
 		}
 	}()
 
-	didRawYield := false
 	rc.mu.Lock()
 	for {
 		if ctx.Err() != nil || rc.entries[target.key] != target {
@@ -543,33 +653,29 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, skipBg func(s
 			rc.cond.Wait()
 			continue
 		}
-		// If a neighbor RAW already has an instant preview ready, briefly yield before starting
-		// heavy full-sensor demosaicing so rapid scrubbing never clogs workers with canceled RAWs.
-		if target.Asset != nil && !didRawYield {
-			didRawYield = true
+		// Wait briefly for the fast RAW preview check (~50ns for non-RAW, ~5ms for RAW) before
+		// committing a neighbor worker slot so RAW neighbors stay on their embedded JPEG preview.
+		if !target.previewDone {
+			rc.cond.Wait()
+			continue
+		}
+		// If a neighbor RAW already has an instant embedded preview ready, hold off heavy
+		// full-sensor demosaicing until the user navigates to it (target.promoted), avoiding
+		// 100-150 MiB background RAM spikes and CPU storms while keeping 0ms Fit stepping.
+		if target.Asset != nil && target.Asset.PreviewOnly {
 			target.yielding = true
 			rc.cond.Broadcast()
-			rc.mu.Unlock()
-			timer := time.NewTimer(110 * time.Millisecond)
-			select {
-			case <-timer.C:
-			case <-target.promote:
-			case <-ctx.Done():
-				timer.Stop()
-				rc.mu.Lock()
-				target.yielding = false
-				rc.cond.Broadcast()
-				rc.mu.Unlock()
-				return
-			}
-			timer.Stop()
-			rc.mu.Lock()
+			rc.cond.Wait()
 			target.yielding = false
-			rc.cond.Broadcast()
 			continue
 		}
 		// Pre-flight byte reservation check: prevent concurrent neighbor workers from stampeding past maxBytes.
 		est := rc.estimateNextLocked()
+		if rc.NeighborFitDecode != nil && !rc.isFullNeighborMode() {
+			if fitEst := fitProxyEstBytes(rc.fitProxyMaxSide()); fitEst > 0 && (est <= 0 || est > fitEst) {
+				est = fitEst
+			}
+		}
 		if rc.maxBytes > 0 {
 			cached := rc.totalBytesLocked()
 			used := cached + rc.inflightBytes
@@ -634,7 +740,34 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, skipBg func(s
 		return
 	}
 
-	asset, err := rc.decode(ctx, target.Path)
+	var (
+		asset *decoder.Asset
+		err   error
+	)
+	fitMax := 0
+	useFit := !isPrimary && rc.NeighborFitDecode != nil && !rc.isFullNeighborMode()
+	if useFit {
+		fitMax = rc.fitProxyMaxSide()
+		useFit = fitMax > 0
+	}
+	if useFit {
+		asset, err = rc.NeighborFitDecode(ctx, target.Path, fitMax)
+		if err == nil && asset == nil && ctx.Err() == nil {
+			asset, err = rc.decode(ctx, target.Path)
+			if err == nil && asset != nil && !rc.isFullNeighborMode() {
+				select {
+				case <-target.promote:
+				default:
+					asset.DemoteToFitProxy(fitMax)
+				}
+			}
+		}
+	} else {
+		asset, err = rc.decode(ctx, target.Path)
+	}
+
+	fullNeighbors := rc.isFullNeighborMode()
+	demoteMax := rc.fitProxyMaxSide()
 
 	rc.mu.Lock()
 	if reserved > 0 {
@@ -661,16 +794,34 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, skipBg func(s
 		entry.cancel = nil
 	}
 	var evictedFresh bool
+	var upgradeCtx context.Context
+	var upgradeEntry *Entry
 	if err != nil {
 		entry.State = StateError
 		entry.Err = err
 	} else {
+		isCurrentPrimary := rc.lastPrimaryKey == target.key
+		if !isCurrentPrimary && !fullNeighbors && demoteMax > 0 && asset != nil && !asset.IsFitProxy() {
+			asset.DemoteToFitProxy(demoteMax)
+		}
 		entry.State = StateReady
 		entry.Asset = asset
-		if asset != nil {
+		if asset != nil && !asset.IsFitProxy() {
 			rc.recordDecodedSizeLocked(asset.EstimatedBytes())
 		}
 		evictedFresh = rc.enforceByteBudgetLocked(asset)
+		if !evictedFresh && isCurrentPrimary && asset != nil && asset.IsFitProxy() && !entry.upgrading {
+			upCtx, upCancel := context.WithCancel(context.Background())
+			entry.upgrading = true
+			entry.upgradeCancel = upCancel
+			entry.upgradeUrgent = make(chan struct{})
+			entry.upgradeUrgentClosed = false
+			if fullNeighbors {
+				entry.markUpgradeUrgentLocked()
+			}
+			upgradeCtx = upCtx
+			upgradeEntry = entry
+		}
 	}
 	stillCached := rc.entries[target.key] == target
 	cb := rc.onReady
@@ -680,7 +831,104 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, skipBg func(s
 	if evictedFresh {
 		rc.closeDetachedAsset(asset)
 	}
+	if upgradeEntry != nil {
+		go rc.upgradeFitProxy(upgradeCtx, upgradeEntry)
+	}
 	if stillCached && cb != nil {
+		cb(target.Path)
+	}
+}
+
+// EnsureFullRes immediately promotes a cached FitProxy entry for path to full resolution
+// without waiting for the settle debounce (used when zooming in, viewing 1:1, or editing).
+func (rc *RingCache) EnsureFullRes(path string) {
+	if path == "" {
+		return
+	}
+	key := cachePathKey(path)
+	var upEntry *Entry
+	var upCtx context.Context
+	rc.mu.Lock()
+	if ent, ok := rc.entries[key]; ok && ent.State == StateReady && ent.Asset != nil && ent.Asset.IsFitProxy() {
+		if ent.upgrading {
+			ent.markUpgradeUrgentLocked()
+		} else {
+			ctx, cancel := context.WithCancel(context.Background())
+			ent.upgrading = true
+			ent.upgradeCancel = cancel
+			ent.upgradeUrgent = make(chan struct{})
+			ent.upgradeUrgentClosed = false
+			ent.markUpgradeUrgentLocked()
+			upEntry = ent
+			upCtx = ctx
+		}
+	}
+	rc.mu.Unlock()
+	if upEntry != nil {
+		go rc.upgradeFitProxy(upCtx, upEntry)
+	}
+}
+
+func (rc *RingCache) upgradeFitProxy(ctx context.Context, target *Entry) {
+	timer := time.NewTimer(fitProxyUpgradeDebounce)
+	select {
+	case <-timer.C:
+	case <-target.upgradeUrgent:
+	case <-ctx.Done():
+		timer.Stop()
+		return
+	}
+	timer.Stop()
+	if ctx.Err() != nil {
+		return
+	}
+	select {
+	case rc.primarySem <- struct{}{}:
+		defer func() { <-rc.primarySem }()
+	case <-ctx.Done():
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	asset, err := rc.decode(ctx, target.Path)
+	if err != nil || asset == nil {
+		rc.closeDetachedAsset(asset)
+		rc.mu.Lock()
+		if rc.entries[target.key] == target {
+			target.upgrading = false
+			target.upgradeCancel = nil
+		}
+		rc.cond.Broadcast()
+		rc.mu.Unlock()
+		return
+	}
+	rc.mu.Lock()
+	entry, ok := rc.entries[target.key]
+	stillPrimary := ok && entry == target && ctx.Err() == nil && rc.lastPrimaryKey == target.key
+	if !stillPrimary {
+		if ok && entry == target {
+			target.upgrading = false
+			target.upgradeCancel = nil
+		}
+		rc.cond.Broadcast()
+		rc.mu.Unlock()
+		rc.closeDetachedAsset(asset)
+		return
+	}
+	oldAsset := entry.Asset
+	entry.Asset = asset
+	entry.upgrading = false
+	entry.upgradeCancel = nil
+	if oldAsset != nil {
+		rc.evicted = append(rc.evicted, oldAsset)
+	}
+	rc.recordDecodedSizeLocked(asset.EstimatedBytes())
+	rc.enforceByteBudgetLocked(nil)
+	cb := rc.onReady
+	rc.cond.Broadcast()
+	rc.mu.Unlock()
+	if cb != nil {
 		cb(target.Path)
 	}
 }
@@ -741,10 +989,7 @@ func (rc *RingCache) TrimTo(keepPath string) {
 		if k == keepKey {
 			continue
 		}
-		if ent.cancel != nil {
-			ent.cancel()
-			ent.cancel = nil
-		}
+		ent.cancelAllLocked()
 		if ent.Asset != nil {
 			rc.evicted = append(rc.evicted, ent.Asset)
 		}
@@ -775,10 +1020,7 @@ func (rc *RingCache) InvalidateSDR() {
 		if ent.Asset != nil && ent.Asset.IsHDR() {
 			continue
 		}
-		if ent.cancel != nil {
-			ent.cancel()
-			ent.cancel = nil
-		}
+		ent.cancelAllLocked()
 		if ent.Asset != nil {
 			rc.evicted = append(rc.evicted, ent.Asset)
 		}
@@ -805,10 +1047,7 @@ func (rc *RingCache) ReplaceAsset(path string, asset *decoder.Asset) {
 		rc.closeDetachedAsset(asset)
 		return
 	}
-	if ent.cancel != nil {
-		ent.cancel()
-		ent.cancel = nil
-	}
+	ent.cancelAllLocked()
 	if ent.Asset != nil && ent.Asset != asset {
 		rc.evicted = append(rc.evicted, ent.Asset)
 	}
@@ -837,13 +1076,11 @@ func (rc *RingCache) RenameReady(oldPath, newPath string) {
 	if entry == nil || entry.State != StateReady || entry.Asset == nil {
 		return
 	}
+	entry.cancelUpgradeLocked()
 	if oldKey != newKey {
 		delete(rc.budgetEvicted, newKey)
 		if existing := rc.entries[newKey]; existing != nil {
-			if existing.cancel != nil {
-				existing.cancel()
-				existing.cancel = nil
-			}
+			existing.cancelAllLocked()
 			if existing.Asset != nil && existing.Asset != entry.Asset {
 				rc.evicted = append(rc.evicted, existing.Asset)
 			}
@@ -865,10 +1102,7 @@ func (rc *RingCache) Invalidate(path string) {
 	rc.mu.Lock()
 	delete(rc.budgetEvicted, key)
 	if ent, ok := rc.entries[key]; ok {
-		if ent.cancel != nil {
-			ent.cancel()
-			ent.cancel = nil
-		}
+		ent.cancelAllLocked()
 		if ent.Asset != nil {
 			rc.evicted = append(rc.evicted, ent.Asset)
 		}

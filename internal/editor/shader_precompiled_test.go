@@ -344,6 +344,9 @@ func TestPrecompiledEditorShadersInitAndFallback(t *testing.T) {
 	if !PresentShaderReady() || !HDRPresentShaderReady() || !GradeShaderReady() {
 		t.Fatalf("expected all precompiled editor shaders to report ready")
 	}
+	if !presentShaderDXBCReady() || !hdrPresentShaderDXBCReady() || !gradeShaderDXBCReady() {
+		t.Fatalf("expected embedded DXBC checksums to validate immediately without D3DCompile")
+	}
 
 	src := image.NewNRGBA(image.Rect(0, 0, 16, 16))
 	for y := range 16 {
