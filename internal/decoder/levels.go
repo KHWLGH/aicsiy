@@ -946,7 +946,10 @@ func (a *Asset) ProofBitmap(shrink float64) *ui.Bitmap {
 		proxyAsset.PrepareDisplayLevels()
 		var discarded *Asset
 		a.mu.Lock()
-		if a.GradeProxy == nil {
+		if a.closed.Load() {
+			discarded = proxyAsset
+			proxyAsset = nil
+		} else if a.GradeProxy == nil {
 			a.GradeProxy = proxyAsset
 		} else {
 			discarded = proxyAsset
@@ -955,6 +958,9 @@ func (a *Asset) ProofBitmap(shrink float64) *ui.Bitmap {
 		a.mu.Unlock()
 		if discarded != nil {
 			discarded.Close()
+		}
+		if proxyAsset == nil {
+			return nil
 		}
 	}
 	return proxyAsset.DisplayBitmap(shrink)
@@ -971,7 +977,10 @@ func (a *Asset) rawCICPBitmap(shrink float64) *ui.Bitmap {
 		rc.PrepareDisplayLevels()
 		var discarded *Asset
 		a.mu.Lock()
-		if a.rawCICP == nil {
+		if a.closed.Load() {
+			discarded = rc
+			rc = nil
+		} else if a.rawCICP == nil {
 			a.rawCICP = rc
 		} else {
 			discarded = rc
@@ -980,6 +989,9 @@ func (a *Asset) rawCICPBitmap(shrink float64) *ui.Bitmap {
 		a.mu.Unlock()
 		if discarded != nil {
 			discarded.Close()
+		}
+		if rc == nil {
+			return nil
 		}
 	}
 	if rc != nil {
@@ -1353,13 +1365,26 @@ func (a *Asset) CICPBitmap(shrink float64) *ui.Bitmap {
 			built[l] = attachGPU16(fb, buf, false)
 		}
 	}
+	var discard []*ui.Bitmap
 	a.mu.Lock()
+	if a.closed.Load() {
+		for _, bmp := range built {
+			discard = append(discard, bmp)
+		}
+		a.mu.Unlock()
+		for _, bmp := range discard {
+			disposeBitmap(bmp)
+		}
+		return nil
+	}
 	if a.floatLevels == nil {
 		a.floatLevels = make(map[int]*ui.Bitmap, len(built))
 	}
 	for l, bmp := range built {
 		if a.floatLevels[l] == nil {
 			a.floatLevels[l] = bmp
+		} else {
+			discard = append(discard, bmp)
 		}
 	}
 	if level >= a.cicpTailLevel && len(buf) > 0 {
@@ -1370,6 +1395,9 @@ func (a *Asset) CICPBitmap(shrink float64) *ui.Bitmap {
 	}
 	res := a.floatLevels[level]
 	a.mu.Unlock()
+	for _, bmp := range discard {
+		disposeBitmap(bmp)
+	}
 	return res
 }
 
@@ -1759,13 +1787,26 @@ func (a *Asset) FloatBitmap(shrink float64) *ui.Bitmap {
 				built[l] = attachGPU16(fb, packLinearFP16(pr, pg, pb, pa, pw, ph), true)
 			}
 		}
+		var discard []*ui.Bitmap
 		a.mu.Lock()
+		if a.closed.Load() {
+			for _, bmp := range built {
+				discard = append(discard, bmp)
+			}
+			a.mu.Unlock()
+			for _, bmp := range discard {
+				disposeBitmap(bmp)
+			}
+			return nil
+		}
 		if a.floatLevels == nil {
 			a.floatLevels = make(map[int]*ui.Bitmap, len(built))
 		}
 		for l, bmp := range built {
 			if a.floatLevels[l] == nil {
 				a.floatLevels[l] = bmp
+			} else {
+				discard = append(discard, bmp)
 			}
 		}
 		if level >= a.floatTailLevel && len(pr) > 0 {
@@ -1774,6 +1815,9 @@ func (a *Asset) FloatBitmap(shrink float64) *ui.Bitmap {
 		}
 		res := a.floatLevels[level]
 		a.mu.Unlock()
+		for _, bmp := range discard {
+			disposeBitmap(bmp)
+		}
 		return res
 	}
 
@@ -1840,16 +1884,24 @@ func (a *Asset) FloatBitmap(shrink float64) *ui.Bitmap {
 	fallback := a.gpu16FallbackForLevelLocked(level, dw, dh)
 	a.mu.RUnlock()
 	bmp := attachGPU16(fallback, buf, true)
+	var discard *ui.Bitmap
 	a.mu.Lock()
-	if a.floatLevels == nil {
-		a.floatLevels = make(map[int]*ui.Bitmap)
-	}
-	if a.floatLevels[level] == nil {
-		a.floatLevels[level] = bmp
+	if a.closed.Load() {
+		discard = bmp
+		bmp = nil
 	} else {
-		bmp = a.floatLevels[level]
+		if a.floatLevels == nil {
+			a.floatLevels = make(map[int]*ui.Bitmap)
+		}
+		if a.floatLevels[level] == nil {
+			a.floatLevels[level] = bmp
+		} else {
+			discard = bmp
+			bmp = a.floatLevels[level]
+		}
 	}
 	a.mu.Unlock()
+	disposeBitmap(discard)
 	return bmp
 }
 

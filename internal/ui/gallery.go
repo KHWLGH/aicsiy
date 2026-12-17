@@ -419,13 +419,9 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 
 							bmp := a.thumbStore.Bitmap(m.Path)
 							drawAlphaGrid := false
-							if st.Settings.ShowAlphaGrid && bmp != nil {
-								if ha, ok := any(a.thumbStore).(interface{ HasAlpha(string) (bool, bool) }); ok {
-									if hasAlpha, known := ha.HasAlpha(m.Path); known {
-										drawAlphaGrid = hasAlpha
-									}
-								} else {
-									drawAlphaGrid = a.thumbHasAlpha(m.Path, a.thumbStore.Image(m.Path))
+							if st.Settings.ShowAlphaGrid && bmp != nil && !formatIsAlwaysOpaque(filepath.Ext(m.Path)) {
+								if hasAlpha, known := a.thumbStore.HasAlpha(m.Path); known {
+									drawAlphaGrid = hasAlpha
 								}
 							}
 							card.Children(func() {

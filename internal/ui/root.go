@@ -368,16 +368,23 @@ func disposeBitmapIfSupported(bmp *myui.Bitmap) {
 	}
 }
 
+func armDropOnUploadIfSupported(bmp *myui.Bitmap) {
+	if bmp == nil {
+		return
+	}
+	if bw, bh := bmp.Size(); bw*bh <= 256*256 {
+		return
+	}
+	if d, ok := any(bmp).(interface{ DropOnUpload() }); ok {
+		d.DropOnUpload()
+	}
+}
+
 func (a *AppUI) clearGraderAssetRefs() {
 	if a.grader == nil {
 		return
 	}
-	a.grader.SDRFallbackBmp = nil
-	a.grader.SoftwarePreviewSrc = nil
-	a.grader.GainMap = nil
-	if c, ok := any(a.grader).(interface{ ClearAssetRefs() }); ok {
-		c.ClearAssetRefs()
-	}
+	a.grader.ClearAssetRefs()
 }
 
 func (a *AppUI) clearStageAsyncCaches() {
@@ -398,9 +405,8 @@ func (a *AppUI) trimCacheToActive() {
 	if a.State == nil || a.State.Cache == nil {
 		return
 	}
-	if trimmer, ok := any(a.State.Cache).(interface{ TrimTo(string) }); ok {
-		trimmer.TrimTo(a.State.Playlist.Current())
-	}
+	a.State.Cache.TrimTo(a.State.Playlist.Current())
+	a.State.Cache.DrainEvicted()
 }
 
 func folderKeyForPath(path string) string {
@@ -485,6 +491,7 @@ func (a *AppUI) asyncSVGRasterBitmap(asset *decoder.Asset, shrink float64) *myui
 		go func() {
 			img := svgDoc.Image(w, h, color.White)
 			bmp := myui.NewBitmap(img)
+			armDropOnUploadIfSupported(bmp)
 			var old *myui.Bitmap
 			var dropNew *myui.Bitmap
 			a.asyncPrepMu.Lock()
@@ -636,9 +643,7 @@ func NewAppUI(state *app.State) *AppUI {
 		fastResample := a.interactiveFastResample &&
 			!a.State.Viewport.Pixelated &&
 			!(a.stage.panning && a.stage.snapDst && !a.isNonPanDragActive() && !a.drawerAnimating)
-		if fr, ok := any(a.grader).(interface{ SetFastResample(bool) }); ok {
-			fr.SetFastResample(fastResample)
-		}
+		a.grader.SetFastResample(fastResample)
 		bmp := sel.bmp
 		a.grader.DrawBitmap(
 			p,
@@ -1279,7 +1284,10 @@ func (a *AppUI) View(c *myui.Context) {
 		}
 		if a.wantDisableFloatCanvas {
 			a.wantDisableFloatCanvas = false
-			supported, disabled := tryDisableFloatCanvas(p)
+			supported, disabled := false, false
+			if p.Accelerated() {
+				supported, disabled = tryDisableFloatCanvas(p)
+			}
 			if !supported && st.Host != nil {
 				supported, disabled = tryDisableFloatCanvas(st.Host)
 			}
