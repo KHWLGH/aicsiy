@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 PackageIdentifier: aicsiy.aicsiy
-PackageVersion: 1.1.5
+PackageVersion: 1.1.6
 InstallerLocale: en-US
 Platform:
   - Windows.Desktop
@@ -49,13 +49,13 @@ FileExtensions:
 Installers:
   - Architecture: x64
     Scope: user
-    InstallerUrl: https://github.com/KHWLGH/aicsiy/releases/download/v1.1.5/aicsiy-v1.1.5-windows-amd64-setup.exe
+    InstallerUrl: https://github.com/KHWLGH/aicsiy/releases/download/v1.1.6/aicsiy-v1.1.6-windows-amd64-setup.exe
     InstallerSha256: <REPLACE_WITH_SHA256_FROM_BUILD_SHA256SUMS_TXT>
     InstallerSwitches:
       Custom: /CURRENTUSER
   - Architecture: x64
     Scope: machine
-    InstallerUrl: https://github.com/KHWLGH/aicsiy/releases/download/v1.1.5/aicsiy-v1.1.5-windows-amd64-setup.exe
+    InstallerUrl: https://github.com/KHWLGH/aicsiy/releases/download/v1.1.6/aicsiy-v1.1.6-windows-amd64-setup.exe
     InstallerSha256: <REPLACE_WITH_SHA256_FROM_BUILD_SHA256SUMS_TXT>
     InstallerSwitches:
       Custom: /ALLUSERS

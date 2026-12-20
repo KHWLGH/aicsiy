@@ -67,7 +67,7 @@
 - **Direct Archive Browsing**: Browse ZIP/CBZ and TAR / TAR.GZ / TAR.BZ2 out of the box; install 7-Zip or NanaZip for 7z, RAR, TAR.XZ/ZST, and encrypted archives, saving edits cleanly outside the archive ([Archive Browsing](docs/GUIDE.md#archive-browsing)).
 - **Read-Only Dual-Image Compare (`C`)**: Side-by-Side & Split Curtain views (`Ctrl+Click` filmstrip thumb, Level-1 context menu, or `C`), normalized Fit-relative Sync Zoom & Pan, Hold-`\` Flicker peek, Inspector A/B specs diff, and disabled Delete/Rename safeguards.
 - **Everyday Desktop Ergonomics**: Explorer-exact Pinyin sorting, native OLE drag-out, OneDrive placeholder safety, in-app **Custom UI Scale (`75%–200%`)** independent of OS DPI, interactive per-monitor **Desktop Wallpaper Crop & Framing** (`IDesktopWallpaper` COM + taskbar guide), full-window 6-pane Settings & Light Table Gallery, SHA-256 verified built-in updates with optional custom HTTPS GitHub acceleration mirror & live connection test (**Settings → About**, auto-check off by default, silent background failures), and **53 customizable shortcuts** ([Shortcuts Reference](docs/GUIDE.md#keyboard-and-mouse-shortcuts)).
-- **Pure-Go Single Binary & Performance**: Built with `CGO_ENABLED=0` and zero C/C++ runtime dependencies; the Windows x64 executable is about **17.66 MiB** (with embedded precompiled DXBC shaders and zero runtime `d3dcompiler_47.dll`), and Windows, macOS, and Linux amd64/arm64 releases enforce a **30 MiB** cap per executable ([Performance & Visual Verification](docs/PERFORMANCE.md)).
+- **Pure-Go Single Binary & Performance**: Built with `CGO_ENABLED=0` and zero C/C++ runtime dependencies; the Windows x64 executable is about **17.67 MiB** (with embedded precompiled DXBC shaders and zero runtime `d3dcompiler_47.dll`), and Windows, macOS, and Linux amd64/arm64 releases enforce a **30 MiB** cap per executable ([Performance & Visual Verification](docs/PERFORMANCE.md)).
 
 ## Download
 
@@ -88,7 +88,7 @@ Get the latest builds from **[GitHub Releases](https://github.com/KHWLGH/aicsiy/
 | **[User Guide & Reference](docs/GUIDE.md)** | Portable/installer setup, all workspace modes, archive browsing, 37+11 formats, HDR/ICC, and all 53 shortcuts & gestures |
 | **[Architecture & Development](docs/DEVELOPMENT.md)** | Full tech stack, rendering pipeline, 5 precompiled Kage shaders, build/tests, headless GPU screenshots & release workflow |
 | **[Performance & Visual Verification](docs/PERFORMANCE.md)** | `v1.1.3` vs `v1.1.2` zero-loss memory/VRAM & speed benchmarks, decode/export/workspace timings, visual equivalence & binary sizes |
-| **[Changelog](CHANGELOG.md)** | Bilingual release index — latest **[1.1.5](changelog/1.1.5/en-US.md)** · [简体中文](changelog/1.1.5/zh-CN.md) |
+| **[Changelog](CHANGELOG.md)** | Bilingual release index — latest **[1.1.6](changelog/1.1.6/en-US.md)** · [简体中文](changelog/1.1.6/zh-CN.md) |
 | **[Test Sample Corpus](testdata/samples/README.md)** | 28 high-resolution CC0 / Public Domain / BSD-3-Clause format samples with source attribution |
 
 ## Build from Source

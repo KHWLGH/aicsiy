@@ -140,6 +140,7 @@ On an Intel Arc 140T using Direct3D 11 and each revision's release flags, Pure C
 
 | Executable | amd64 bytes | arm64 bytes |
 |---|---:|---:|
+| Windows (`v1.1.6`) | 18,524,672 *(17.67 MiB)* | — |
 | Windows (`v1.1.5`) | 18,514,432 *(17.66 MiB)* | — |
 | Windows (`v1.1.4`) | 18,333,184 *(17.48 MiB)* | — |
 | Windows (`v1.1.3`) | 18,048,512 *(17.21 MiB)* | — |
@@ -149,7 +150,7 @@ On an Intel Arc 140T using Direct3D 11 and each revision's release flags, Pure C
 | macOS (`v1.1.0` cross-platform reference) | 22,436,928 | 20,167,826 |
 | Linux (`v1.1.0` cross-platform reference) | 21,627,107 | 19,267,811 |
 
-Windows x64 grew by **+181,248 bytes (+0.99%)** from `v1.1.4` (`17.48 MiB`) to `v1.1.5` (`17.66 MiB`, adding in-app custom UI scaling `75%–200%`, read-only Dual-Image Compare with Flicker peek & Inspector A/B diff, rebalanced context menus, and silent background auto-update failures). Build scripts enforce a **31,457,280-byte (30 MiB)** cap per executable, and packaging checks archives and installers as well.
+Windows x64 grew by **+10,240 bytes (+0.06%)** from `v1.1.5` (`17.66 MiB`) to `v1.1.6` (`17.67 MiB`, fixing animated image playback, corner badge alignment, and background/HDR/archive slot preservation in Dual-Image Compare). Build scripts enforce a **31,457,280-byte (30 MiB)** cap per executable, and packaging checks archives and installers as well.
 
 All six build targets were verified on Windows, and macOS arm64 / Linux amd64 test binaries cross-compile cleanly. Repository CI runs native macOS and Linux test suites plus a real Linux window-open smoke test; pixel diffs run on Windows. macOS and Linux support core viewing, editing, and export; D3D11 FP16 HDR output, WIC full-sensor RAW development, and Windows Shell integrations (print, wallpaper, file associations) are Windows-specific.
 
