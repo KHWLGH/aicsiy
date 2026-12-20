@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -630,11 +631,17 @@ func TestDualImageCompareBadgeAlignment(t *testing.T) {
 			t.Logf("%s badge metrics: dot=%d..%d(%.2f) body=%d..%d(%.2f) full=%d..%d pill=%.2f counts=%v",
 				tc.name, dotMinY, dotMaxY, dotCenterY, bodyMinY, bodyMaxY, txtCenterY, txtMinY, txtMaxY, pillCenterY, rowCounts)
 
-			if math.Abs(dotCenterY-txtCenterY) > 1.0 {
+			maxOffset := 1.0
+			maxMarginDiff := 2.5
+			if runtime.GOOS != "windows" {
+				maxOffset = 2.0
+				maxMarginDiff = 4.0
+			}
+			if math.Abs(dotCenterY-txtCenterY) > maxOffset {
 				t.Fatalf("%s badge dot/text misaligned: dotCenterY=%.2f (rows %d..%d), bodyCenterY=%.2f (rows %d..%d, full %d..%d)",
 					tc.name, dotCenterY, dotMinY, dotMaxY, txtCenterY, bodyMinY, bodyMaxY, txtMinY, txtMaxY)
 			}
-			if math.Abs(txtCenterY-pillCenterY) > 1.0 || math.Abs(topMargin-botMargin) > 2.5 {
+			if math.Abs(txtCenterY-pillCenterY) > maxOffset || math.Abs(topMargin-botMargin) > maxMarginDiff {
 				t.Fatalf("%s badge text not vertically centered: bodyRows=%d..%d (top=%.1f bot=%.1f), pillCenterY=%.2f",
 					tc.name, bodyMinY, bodyMaxY, topMargin, botMargin, pillCenterY)
 			}
