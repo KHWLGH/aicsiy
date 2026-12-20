@@ -2,13 +2,17 @@ package ui
 
 import (
 	"fmt"
+	"image"
 	"image/color"
+	"image/gif"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/i18n"
 
@@ -356,4 +360,374 @@ func TestDualImageCompareFullFlow(t *testing.T) {
 		t.Fatalf("expected single-image Compare placeholder text %q and %q", tr.CompareEmptyTitle, tr.ComparePickBtn)
 	}
 	_ = os.Remove(soloImg)
+}
+
+func writeTestAnimGIF(t *testing.T, path string, w, h int, colors []color.RGBA) {
+	t.Helper()
+	g := &gif.GIF{LoopCount: 0}
+	for _, c := range colors {
+		pal := color.Palette{c, color.RGBA{R: 0, G: 0, B: 0, A: 255}}
+		fr := image.NewPaletted(image.Rect(0, 0, w, h), pal)
+		g.Image = append(g.Image, fr)
+		g.Delay = append(g.Delay, 20)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := gif.EncodeAll(f, g); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDualImageCompareAnimatedPlaybackAndSplit(t *testing.T) {
+	dir := t.TempDir()
+	gifA := filepath.Join(dir, "01_anim_red.gif")
+	gifB := filepath.Join(dir, "02_anim_blue.gif")
+	writeTestAnimGIF(t, gifA, 240, 180, []color.RGBA{
+		{R: 220, G: 30, B: 30, A: 255},
+		{R: 200, G: 90, B: 20, A: 255},
+	})
+	writeTestAnimGIF(t, gifB, 240, 180, []color.RGBA{
+		{R: 20, G: 60, B: 230, A: 255},
+		{R: 20, G: 180, B: 220, A: 255},
+	})
+
+	host := &fakeHost{}
+	st := app.NewState(host)
+	st.SettingsPath = filepath.Join(t.TempDir(), "settings.json")
+	st.Lang = i18n.LangZH
+	st.ThemeMode = app.ThemeDark
+	if !st.OpenPaths([]string{gifA, gifB}) {
+		t.Fatal("OpenPaths failed")
+	}
+	waitReady(t, st)
+
+	uiApp := NewAppUI(st)
+	t.Cleanup(func() {
+		st.Cache.Clear()
+		uiApp.thumbStore.Clear()
+	})
+	st.EnterCompare()
+	aA := waitCompareReady(t, st, app.CompareSlotA)
+	aB := waitCompareReady(t, st, app.CompareSlotB)
+	if aA.AnimDecoder == nil || aB.AnimDecoder == nil {
+		t.Fatalf("expected animated decoders for both compare slots, got A=%v B=%v", aA.AnimDecoder, aB.AnimDecoder)
+	}
+
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.SetDark(true)
+	for range 3 {
+		tt.Frame()
+	}
+
+	// Side-by-side: left pane renders vivid red GIF A, right pane renders vivid blue GIF B.
+	imgSBS := tt.Image()
+	pxL := pixelNRGBA(imgSBS, 320, 400)
+	pxR := pixelNRGBA(imgSBS, 960, 400)
+	if pxL.R < 150 || pxL.B > 80 {
+		t.Fatalf("expected Side-by-Side Pane A animated GIF red pixel, got %+v", pxL)
+	}
+	if pxR.B < 150 || pxR.R > 80 {
+		t.Fatalf("expected Side-by-Side Pane B animated GIF blue pixel, got %+v", pxR)
+	}
+
+	// Space pauses both animated players when SyncLock is ON.
+	pA := aA.EnsurePlayer()
+	pB := aB.EnsurePlayer()
+	if !pA.Playing() || !pB.Playing() {
+		t.Fatalf("expected both animated compare players initially playing: A=%v B=%v", pA.Playing(), pB.Playing())
+	}
+	tt.Key(0, myui.KeySpace)
+	tt.Frame()
+	if pA.Playing() || pB.Playing() {
+		t.Fatalf("expected Space to pause both synced animated players: A=%v B=%v", pA.Playing(), pB.Playing())
+	}
+	// Period (.) steps frame forward on both synced animated players.
+	tt.Key(0, myui.KeyPeriod)
+	tt.Frame()
+	posA := pA.Position()
+	posB := pB.Position()
+	if posA < 150*time.Millisecond || posB < 150*time.Millisecond {
+		t.Fatalf("expected '.' to step both synced animated players to frame 2, got posA=%v posB=%v", posA, posB)
+	}
+	// Space resumes both.
+	tt.Key(0, myui.KeySpace)
+	tt.Frame()
+	if !pA.Playing() || !pB.Playing() {
+		t.Fatalf("expected second Space to resume both synced animated players: A=%v B=%v", pA.Playing(), pB.Playing())
+	}
+	// Seek back to frame 0 (vivid red / vivid blue) and pause for deterministic pixel checks.
+	pA.Pause()
+	pB.Pause()
+	pA.Seek(0)
+	pB.Seek(0)
+	tt.Frame()
+
+	// Hold-`\` flicker peek on focused Slot A swaps animated GIF B (blue) into Pane A.
+	tt.KeyDown(myui.KeyBackslash)
+	tt.Frame()
+	imgFlick := tt.Image()
+	pxFlick := pixelNRGBA(imgFlick, 320, 400)
+	if pxFlick.B < 150 || pxFlick.R > 80 {
+		t.Fatalf("expected flicker peek on Slot A to show animated GIF B (blue), got %+v", pxFlick)
+	}
+	tt.KeyUp(myui.KeyBackslash)
+	tt.Frame()
+
+	// Split Curtain: left of splitX renders red GIF A, right of splitX renders blue GIF B.
+	tr := uiApp.tr()
+	if err := tt.Click(tr.CompareSplitTip); err != nil {
+		t.Fatalf("click Split layout: %v", err)
+	}
+	for range 3 {
+		tt.Frame()
+	}
+	imgSplit := tt.Image()
+	pxSplitL := pixelNRGBA(imgSplit, 450, 400)
+	pxSplitR := pixelNRGBA(imgSplit, 830, 400)
+	if pxSplitL.R < 150 || pxSplitL.B > 80 {
+		t.Fatalf("expected Split Curtain left half to show animated GIF A (red), got %+v", pxSplitL)
+	}
+	if pxSplitR.B < 150 || pxSplitR.R > 80 {
+		t.Fatalf("expected Split Curtain right half to show animated GIF B (blue), got %+v", pxSplitR)
+	}
+
+	// Flicker peek in Split Curtain shows opposite animated GIF B across the full stage.
+	tt.KeyDown(myui.KeyBackslash)
+	tt.Frame()
+	imgSplitFlick := tt.Image()
+	pxSplitFlickL := pixelNRGBA(imgSplitFlick, 450, 400)
+	if pxSplitFlickL.B < 150 || pxSplitFlickL.R > 80 {
+		t.Fatalf("expected Split Curtain flicker peek to show GIF B (blue) full-frame, got %+v", pxSplitFlickL)
+	}
+	tt.KeyUp(myui.KeyBackslash)
+	tt.Frame()
+}
+
+func TestDualImageCompareBadgeAlignment(t *testing.T) {
+	dir := t.TempDir()
+	p0 := filepath.Join(dir, "02_mountain_wilderness.png")
+	p1 := filepath.Join(dir, "03_clouds_ocean_drone.webp")
+	writeTestPNG(t, p0, 800, 600, color.RGBA{R: 230, G: 230, B: 235, A: 255})
+	writeTestPNG(t, p1, 800, 600, color.RGBA{R: 230, G: 230, B: 235, A: 255})
+
+	for _, tc := range []struct {
+		name string
+		mode app.ThemeMode
+		dark bool
+	}{
+		{name: "Light", mode: app.ThemeLight, dark: false},
+		{name: "Dark", mode: app.ThemeDark, dark: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := app.NewState(&fakeHost{})
+			st.SettingsPath = filepath.Join(t.TempDir(), "settings.json")
+			st.Lang = i18n.LangZH
+			st.ThemeMode = tc.mode
+			st.Settings.ThemeMode = tc.mode
+			if !st.OpenPaths([]string{p0, p1}) {
+				t.Fatal("OpenPaths failed")
+			}
+			waitReady(t, st)
+			uiApp := NewAppUI(st)
+			t.Cleanup(func() {
+				st.Cache.Clear()
+				uiApp.thumbStore.Clear()
+			})
+			st.EnterCompare()
+			waitCompareReady(t, st, app.CompareSlotA)
+			waitCompareReady(t, st, app.CompareSlotB)
+
+			tt := myui.NewTester(uiApp.View, 1280, 800)
+			tt.SetDark(tc.dark)
+			for range 3 {
+				tt.Frame()
+			}
+			img := tt.Image()
+
+			// Badge A is anchored at Left=12, Top=topBarHeight(40)+10=50, Height=24 (y in [50..73]).
+			const badgeY0 = 50
+			const badgeY1 = 73
+			bgSample := pixelNRGBA(img, 17, 62)
+
+			// Locate cyan focus dot x-range around Left=12+padding(8)=20..27.
+			dotMinY, dotMaxY := badgeY1, badgeY0
+			dotSumY, dotCnt := 0.0, 0
+			for y := badgeY0 + 2; y <= badgeY1-2; y++ {
+				for x := 16; x <= 32; x++ {
+					px := pixelNRGBA(img, x, y)
+					// Accent cyan/blue dot stands out sharply in saturation/channel difference from neutral pill fill.
+					if int(px.B)-int(px.R) > 35 || int(px.G)-int(px.R) > 25 {
+						if y < dotMinY {
+							dotMinY = y
+						}
+						if y > dotMaxY {
+							dotMaxY = y
+						}
+						dotSumY += float64(y)
+						dotCnt++
+					}
+				}
+			}
+			if dotCnt == 0 {
+				t.Fatalf("did not find focus dot pixels inside Badge A (%s)", tc.name)
+			}
+			dotCenterY := dotSumY / float64(dotCnt)
+
+			// Locate text glyph rows (x in [33..185]) contrasting with the badge interior background.
+			// Use the main glyph body (cap-to-baseline rows excluding sparse descenders like 'g' in ".png")
+			// for optical dot/text alignment, while also logging the full row bounds including descenders.
+			txtMinY, txtMaxY := badgeY1, badgeY0
+			bodyMinY, bodyMaxY := badgeY1, badgeY0
+			var rowCounts [badgeY1 - badgeY0 + 1]int
+			maxRowCnt := 0
+			txtCnt := 0
+			for y := badgeY0 + 2; y <= badgeY1-2; y++ {
+				cnt := 0
+				for x := 33; x <= 185; x++ {
+					px := pixelNRGBA(img, x, y)
+					dist := math.Abs(float64(px.R)-float64(bgSample.R)) +
+						math.Abs(float64(px.G)-float64(bgSample.G)) +
+						math.Abs(float64(px.B)-float64(bgSample.B))
+					if dist > 90 {
+						cnt++
+						txtCnt++
+					}
+				}
+				rowCounts[y-badgeY0] = cnt
+				if cnt > 0 {
+					if y < txtMinY {
+						txtMinY = y
+					}
+					if y > txtMaxY {
+						txtMaxY = y
+					}
+					if cnt > maxRowCnt {
+						maxRowCnt = cnt
+					}
+				}
+			}
+			if txtCnt == 0 {
+				t.Fatalf("did not find text glyph pixels inside Badge A (%s)", tc.name)
+			}
+			bodyThresh := max(maxRowCnt/5, 2)
+			for y := badgeY0 + 2; y <= badgeY1-2; y++ {
+				if rowCounts[y-badgeY0] >= bodyThresh {
+					if y < bodyMinY {
+						bodyMinY = y
+					}
+					if y > bodyMaxY {
+						bodyMaxY = y
+					}
+				}
+			}
+			txtCenterY := float64(bodyMinY+bodyMaxY) * 0.5
+			pillCenterY := float64(badgeY0+badgeY1) * 0.5
+			topMargin := float64(bodyMinY - badgeY0)
+			botMargin := float64(badgeY1 - bodyMaxY)
+			t.Logf("%s badge metrics: dot=%d..%d(%.2f) body=%d..%d(%.2f) full=%d..%d pill=%.2f counts=%v",
+				tc.name, dotMinY, dotMaxY, dotCenterY, bodyMinY, bodyMaxY, txtCenterY, txtMinY, txtMaxY, pillCenterY, rowCounts)
+
+			if math.Abs(dotCenterY-txtCenterY) > 1.0 {
+				t.Fatalf("%s badge dot/text misaligned: dotCenterY=%.2f (rows %d..%d), bodyCenterY=%.2f (rows %d..%d, full %d..%d)",
+					tc.name, dotCenterY, dotMinY, dotMaxY, txtCenterY, bodyMinY, bodyMaxY, txtMinY, txtMaxY)
+			}
+			if math.Abs(txtCenterY-pillCenterY) > 1.0 || math.Abs(topMargin-botMargin) > 2.5 {
+				t.Fatalf("%s badge text not vertically centered: bodyRows=%d..%d (top=%.1f bot=%.1f), pillCenterY=%.2f",
+					tc.name, bodyMinY, bodyMaxY, topMargin, botMargin, pillCenterY)
+			}
+		})
+	}
+}
+
+func TestDualImageCompareSurvivesBackgroundSwitchAndSDRReload(t *testing.T) {
+	dir := t.TempDir()
+	p0 := filepath.Join(dir, "00_red.png")
+	p1 := filepath.Join(dir, "01_green.png")
+	p2 := filepath.Join(dir, "02_blue.png")
+	writeTestPNG(t, p0, 800, 600, color.RGBA{R: 220, G: 30, B: 30, A: 255})
+	writeTestPNG(t, p1, 800, 600, color.RGBA{R: 30, G: 210, B: 30, A: 255})
+	writeTestPNG(t, p2, 800, 600, color.RGBA{R: 30, G: 60, B: 230, A: 255})
+
+	st := app.NewState(&fakeHost{})
+	st.SettingsPath = filepath.Join(t.TempDir(), "settings.json")
+	st.Lang = i18n.LangZH
+	st.ThemeMode = app.ThemeDark
+	if !st.OpenPaths([]string{p0, p1, p2}) {
+		t.Fatal("OpenPaths failed")
+	}
+	waitReady(t, st)
+
+	uiApp := NewAppUI(st)
+	t.Cleanup(func() {
+		st.Cache.Clear()
+		uiApp.thumbStore.Clear()
+	})
+	st.EnterCompare()
+	waitCompareReady(t, st, app.CompareSlotA)
+	waitCompareReady(t, st, app.CompareSlotB)
+
+	// Focus Slot B and select p2 (distinct from Playlist.Current() == p0).
+	st.SetCompareFocus(app.CompareSlotB)
+	if !st.StepCompareFocused(+1) || st.Compare.SlotB.Path != p2 {
+		t.Fatalf("expected Slot B stepped to p2, got %q", st.Compare.SlotB.Path)
+	}
+	waitCompareReady(t, st, app.CompareSlotB)
+
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.SetDark(true)
+	tt.Frame()
+
+	// Simulate switching app to background (hidden/minimized).
+	tt.SetWindowHidden(true)
+	tt.Frame()
+
+	sA, aA, _ := st.CompareAsset(app.CompareSlotA)
+	sB, aB, _ := st.CompareAsset(app.CompareSlotB)
+	if sA != cache.StateReady || aA == nil {
+		t.Fatalf("expected Slot A (%q) preserved across SetWindowHidden(true), got state=%v asset=%v", p0, sA, aA)
+	}
+	if sB != cache.StateReady || aB == nil {
+		t.Fatalf("expected Slot B (%q) preserved across SetWindowHidden(true), got state=%v asset=%v", p2, sB, aB)
+	}
+
+	// Simulate returning app to foreground.
+	tt.SetWindowHidden(false)
+	tt.Frame()
+	img := tt.Image()
+	pxL := pixelNRGBA(img, 320, 400)
+	pxR := pixelNRGBA(img, 960, 400)
+	if pxL.R < 150 || pxL.B > 80 {
+		t.Fatalf("expected Slot A red image visible after foreground return, got %+v", pxL)
+	}
+	if pxR.B < 150 || pxR.R > 80 {
+		t.Fatalf("expected Slot B blue image visible after foreground return, got %+v", pxR)
+	}
+
+	// Verify ReloadSDRCache reloads SDR compare slots instead of leaving them StateEmpty.
+	st.ReloadSDRCache()
+	waitCompareReady(t, st, app.CompareSlotA)
+	waitCompareReady(t, st, app.CompareSlotB)
+
+	// Single-image folder with Focus on empty Slot B + SetWindowHidden(true) must preserve Slot A.
+	soloDir := t.TempDir()
+	soloPath := filepath.Join(soloDir, "only_red.png")
+	writeTestPNG(t, soloPath, 640, 480, color.RGBA{R: 220, G: 30, B: 30, A: 255})
+	if err := st.OpenPath(soloPath); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+	st.EnterCompare()
+	waitCompareReady(t, st, app.CompareSlotA)
+	st.SetCompareFocus(app.CompareSlotB)
+	tt.SetWindowHidden(true)
+	tt.Frame()
+	sSolo, aSolo, _ := st.CompareAsset(app.CompareSlotA)
+	if sSolo != cache.StateReady || aSolo == nil {
+		t.Fatalf("expected solo Slot A preserved when focusing empty Slot B on hide, got state=%v asset=%v", sSolo, aSolo)
+	}
+	tt.SetWindowHidden(false)
+	tt.Frame()
 }

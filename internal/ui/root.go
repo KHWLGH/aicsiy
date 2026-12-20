@@ -545,13 +545,36 @@ func (a *AppUI) armIdleMemorySettle() {
 
 func (a *AppUI) trimCacheToActive(c *myui.Context, shrinkThumbs bool) {
 	if a.State != nil && a.State.Cache != nil {
-		if shrinkThumbs && !a.isEditingMode() && a.State.Viewport.FitMode {
-			if _, curAsset, _ := a.State.CurrentAsset(); curAsset != nil && !curAsset.IsFitProxy() {
-				curAsset.DemoteToFitProxy(a.State.FitProxyMaxSide())
+		if a.State.Compare.Active {
+			keepPrimary := a.State.CompareFocusedPath()
+			keepPinned := a.State.CompareOtherPath()
+			if keepPrimary == "" {
+				keepPrimary = keepPinned
+				keepPinned = ""
 			}
+			if shrinkThumbs && !a.isEditingMode() {
+				maxSide := a.State.FitProxyMaxSide()
+				for _, slot := range []app.CompareSlot{app.CompareSlotA, app.CompareSlotB} {
+					if a.State.CompareSlotRef(slot).Viewport.FitMode {
+						if _, asset, _ := a.State.CompareAsset(slot); asset != nil && !asset.IsFitProxy() {
+							asset.DemoteToFitProxy(maxSide)
+						}
+					}
+				}
+			}
+			a.State.Cache.SetPinnedPath(keepPinned)
+			a.State.Cache.TrimTo(keepPrimary)
+			a.State.Cache.DrainEvicted()
+			a.clearGraderAssetRefs()
+		} else {
+			if shrinkThumbs && !a.isEditingMode() && a.State.Viewport.FitMode {
+				if _, curAsset, _ := a.State.CurrentAsset(); curAsset != nil && !curAsset.IsFitProxy() {
+					curAsset.DemoteToFitProxy(a.State.FitProxyMaxSide())
+				}
+			}
+			a.State.Cache.TrimTo(a.State.Playlist.Current())
+			a.State.Cache.DrainEvicted()
 		}
-		a.State.Cache.TrimTo(a.State.Playlist.Current())
-		a.State.Cache.DrainEvicted()
 	}
 	if shrinkThumbs && a.thumbStore != nil && a.lastThumbCap != thumbCapHidden {
 		a.thumbStore.SetMaxItems(thumbCapHidden)
@@ -765,7 +788,7 @@ func NewAppUI(state *app.State) *AppUI {
 					if prevActiveICC && !radiance.HasActiveDisplayICC() && a.State.Host != nil {
 						a.State.Host.Update(func() {
 							if _, current, _ := a.State.CurrentAsset(); current != nil && current.IsHDR() {
-								a.State.Cache.InvalidateSDR()
+								a.State.ReloadSDRCache()
 							} else {
 								a.State.ReloadColorManagedImages()
 							}
@@ -1468,14 +1491,19 @@ func (a *AppUI) View(c *myui.Context) {
 		a.trimCacheToActive(c, true)
 	} else if !hasImg && a.wasHasImage {
 		a.trimCacheToActive(c, true)
-	} else if !hidden && a.thumbStore != nil {
-		wantThumbCap := thumbCapDefault
-		if st.GalleryOpen {
-			wantThumbCap = thumbCapGallery
+	} else if !hidden {
+		if a.wasWindowHidden && hasImg {
+			st.RestorePrefetch()
 		}
-		if a.lastThumbCap != wantThumbCap {
-			a.thumbStore.SetMaxItems(wantThumbCap)
-			a.lastThumbCap = wantThumbCap
+		if a.thumbStore != nil {
+			wantThumbCap := thumbCapDefault
+			if st.GalleryOpen {
+				wantThumbCap = thumbCapGallery
+			}
+			if a.lastThumbCap != wantThumbCap {
+				a.thumbStore.SetMaxItems(wantThumbCap)
+				a.lastThumbCap = wantThumbCap
+			}
 		}
 	}
 	a.wasWindowHidden = hidden
@@ -1485,9 +1513,14 @@ func (a *AppUI) View(c *myui.Context) {
 	if st.Compare.Active {
 		sA, aA, _ := st.CompareAsset(app.CompareSlotA)
 		sB, aB, _ := st.CompareAsset(app.CompareSlotB)
-		if aB != nil && aB.IsHDR() {
+		switch {
+		case aB != nil && aB.IsHDR():
 			curState, curAsset = sB, aB
-		} else {
+		case aA != nil && aA.IsHDR():
+			curState, curAsset = sA, aA
+		case (st.Compare.SlotA.Path != "" && sA == cache.StateLoading) || (st.Compare.SlotB.Path != "" && sB == cache.StateLoading):
+			curState, curAsset = cache.StateLoading, nil
+		default:
 			curState, curAsset = sA, aA
 		}
 	}
@@ -2103,19 +2136,19 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		a.toggleSlideshow(c)
 		return
 	}
-	if st.Mode == app.ModeInspect && !st.Compare.Active && a.matchShortcut(c, app.ShortcutTogglePlay, false) {
+	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutTogglePlay, false) {
 		if a.togglePlayPause() {
 			a.wakeChrome()
 			return
 		}
 	}
-	if st.Mode == app.ModeInspect && !st.Compare.Active && a.matchShortcut(c, app.ShortcutPrevFrame, true) {
+	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutPrevFrame, true) {
 		if a.stepAnimOrPage(-1) {
 			a.wakeChrome()
 			return
 		}
 	}
-	if st.Mode == app.ModeInspect && !st.Compare.Active && a.matchShortcut(c, app.ShortcutNextFrame, true) {
+	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutNextFrame, true) {
 		if a.stepAnimOrPage(+1) {
 			a.wakeChrome()
 			return

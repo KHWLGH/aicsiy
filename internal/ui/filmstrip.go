@@ -130,8 +130,15 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 			return false
 		})
 
-		curState, curAsset, _ := st.CurrentAsset()
-		primaryLoading := curState == cache.StateLoading && curAsset == nil
+		var primaryLoading bool
+		if st.Compare.Active {
+			sA, aA, _ := st.CompareAsset(app.CompareSlotA)
+			sB, aB, _ := st.CompareAsset(app.CompareSlotB)
+			primaryLoading = (sA == cache.StateLoading && aA == nil) || (sB == cache.StateLoading && aB == nil)
+		} else {
+			curState, curAsset, _ := st.CurrentAsset()
+			primaryLoading = curState == cache.StateLoading && curAsset == nil
+		}
 
 		strip.Children(func() {
 			lastIdx := startIdx + maxVisible - 1

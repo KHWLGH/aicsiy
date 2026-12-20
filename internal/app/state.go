@@ -212,6 +212,10 @@ func (s *State) syncNotifyMirrors() {
 	empty := ""
 	s.activePathKey.Store(&k)
 	s.compareOtherPathKey.Store(&empty)
+	if s.Compare.Active {
+		s.fullNeighbor.Store(s.Settings.DefaultActual || !s.Compare.SlotA.Viewport.FitMode || !s.Compare.SlotB.Viewport.FitMode)
+		return
+	}
 	s.fullNeighbor.Store(s.Settings.DefaultActual || (s.Settings.LockZoom && !s.Viewport.FitMode && !s.Viewport.FitWidthMode))
 }
 
@@ -228,6 +232,10 @@ func (s *State) SyncFitProxyHint(stageW, stageH float32, dpi float64) {
 	if phys > 0 {
 		phys = min(max(phys, 1440), 3840)
 		s.fitMaxSide.Store(int32(phys))
+	}
+	if s.Compare.Active {
+		s.fullNeighbor.Store(s.Settings.DefaultActual || !s.Compare.SlotA.Viewport.FitMode || !s.Compare.SlotB.Viewport.FitMode)
+		return
 	}
 	s.fullNeighbor.Store(s.Settings.DefaultActual || (s.Settings.LockZoom && !s.Viewport.FitMode && !s.Viewport.FitWidthMode))
 }
@@ -518,16 +526,41 @@ func (s *State) ReloadColorManagedImages() {
 
 func (s *State) ReloadCurrentFile() {
 	cur := s.Playlist.Current()
-	if cur == "" {
+	if cur == "" && !s.Compare.Active {
 		return
 	}
 	s.pageGen.Add(1)
-	s.Cache.Invalidate(cur)
+	if s.Compare.Active {
+		if s.Compare.SlotA.Path != "" {
+			s.Cache.Invalidate(s.Compare.SlotA.Path)
+		}
+		if s.Compare.SlotB.Path != "" {
+			s.Cache.Invalidate(s.Compare.SlotB.Path)
+		}
+	}
+	if cur != "" {
+		s.Cache.Invalidate(cur)
+	}
 	s.syncPrefetch()
 	s.syncWatcher()
-	if s.OnFileReloaded != nil {
+	if cur != "" && s.OnFileReloaded != nil {
 		s.OnFileReloaded(cur)
 	}
+}
+
+// RestorePrefetch re-synchronizes the cache prefetch window for the active or compare slots.
+func (s *State) RestorePrefetch() {
+	if s.HasImage() {
+		s.syncPrefetch()
+	}
+}
+
+// ReloadSDRCache evicts SDR entries while preserving HDR entries, then restores active/compare prefetch slots.
+func (s *State) ReloadSDRCache() {
+	if s.Cache != nil {
+		s.Cache.InvalidateSDR()
+	}
+	s.syncPrefetch()
 }
 
 // StepPage advances or rewinds a multi-page TIFF or multi-size ICO asset cleanly,
@@ -845,6 +878,7 @@ func (s *State) finishArchiveOpen(abs string, next *Playlist, session *archive.S
 	}
 	s.openGen.Add(1)
 	s.clearPendingHydration()
+	s.clearCompareState()
 	if platform.EqualPath(abs, s.Playlist.ArchivePath()) {
 		current := s.Playlist.Current()
 		for index, path := range next.files {

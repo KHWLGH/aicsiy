@@ -1,6 +1,10 @@
 package app
 
 import (
+	"archive/zip"
+	"bytes"
+	"image"
+	"image/png"
 	"math"
 	"os"
 	"path/filepath"
@@ -22,7 +26,7 @@ func TestCompareStateLifecycleSwapAndStepping(t *testing.T) {
 	ext := mkFile("ext.png")
 
 	st := NewState(nil)
-	defer st.Cache.Clear()
+	defer st.CloseImage()
 
 	if !st.OpenPaths([]string{p0, p1, p2}) {
 		t.Fatal("OpenPaths failed")
@@ -152,5 +156,60 @@ func TestSyncCompareViewportAndTransferLayout(t *testing.T) {
 	newFit := a.FitScale(1280, paneH, 4000, 3000, splitInsets)
 	if math.Abs(float64(a.Scale/newFit-2.5)) > 0.02 {
 		t.Fatalf("TransferCompareLayout relZoom = %.4f, want ~2.50", a.Scale/newFit)
+	}
+}
+
+func TestOpenArchiveClearsCompareState(t *testing.T) {
+	dir := t.TempDir()
+	p0 := filepath.Join(dir, "00.png")
+	p1 := filepath.Join(dir, "01.png")
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	pngBytes := pngBuf.Bytes()
+	if err := os.WriteFile(p0, pngBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p1, pngBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cbzPath := filepath.Join(dir, "album.cbz")
+	zf, err := os.Create(cbzPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(zf)
+	entry, err := zw.Create("page01.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write(pngBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zf.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st := NewState(nil)
+	defer st.CloseImage()
+	if !st.OpenPaths([]string{p0, p1}) {
+		t.Fatal("OpenPaths failed")
+	}
+	if !st.EnterCompare() || !st.Compare.Active {
+		t.Fatal("EnterCompare failed")
+	}
+	if err := st.OpenArchive(cbzPath, ""); err != nil {
+		t.Fatalf("OpenArchive failed: %v", err)
+	}
+	if st.Compare.Active {
+		t.Fatal("expected OpenArchive to clear Compare.Active")
+	}
+	if !st.Playlist.IsArchive() {
+		t.Fatal("expected Playlist.IsArchive() == true after OpenArchive")
 	}
 }

@@ -20,12 +20,66 @@ type AnimHUDState struct {
 	lastPath string
 }
 
+func stepAnimAsset(asset *decoder.Asset, delta int) bool {
+	if asset == nil || asset.AnimDecoder == nil || delta == 0 {
+		return false
+	}
+	player := asset.EnsurePlayer()
+	ins := asset.AnimInfo()
+	if player == nil || ins == nil || ins.FrameCount() <= 1 {
+		return false
+	}
+	player.Pause()
+	cur := ins.FrameIndexAt(player.Position())
+	n := ins.FrameCount()
+	next := (cur + delta) % n
+	if next < 0 {
+		next += n
+	}
+	player.Seek(ins.FrameStartTime(next))
+	return true
+}
+
 // togglePlayPause toggles playback for the active animated image or running slideshow (Space).
 func (a *AppUI) togglePlayPause() bool {
 	st := a.State
 	if st.SlideshowActive {
 		st.SlideshowPaused = !st.SlideshowPaused
 		a.slideshowLastTick = time.Now()
+		return true
+	}
+	if st.Compare.Active {
+		_, primary, _ := st.CompareAsset(st.Compare.Focus)
+		otherSlot := app.CompareSlotB
+		if st.Compare.Focus == app.CompareSlotB {
+			otherSlot = app.CompareSlotA
+		}
+		_, other, _ := st.CompareAsset(otherSlot)
+		if primary == nil || primary.AnimDecoder == nil {
+			primary, other = other, primary
+		}
+		if primary == nil || primary.AnimDecoder == nil {
+			return false
+		}
+		player := primary.EnsurePlayer()
+		if player == nil {
+			return false
+		}
+		shouldPlay := !player.Playing()
+		if shouldPlay {
+			player.Play()
+		} else {
+			player.Pause()
+		}
+		if st.Compare.SyncLock && other != nil && other.AnimDecoder != nil {
+			if op := other.EnsurePlayer(); op != nil {
+				if shouldPlay {
+					op.Play()
+				} else {
+					op.Pause()
+				}
+			}
+		}
 		return true
 	}
 	_, asset, _ := st.CurrentAsset()
@@ -45,29 +99,33 @@ func (a *AppUI) togglePlayPause() bool {
 // stepAnimOrPage steps one frame forward/backward on an animated image, or one page on a multi-page TIFF/ICO.
 func (a *AppUI) stepAnimOrPage(delta int) bool {
 	st := a.State
+	if delta == 0 {
+		return false
+	}
+	if st.Compare.Active {
+		_, primary, _ := st.CompareAsset(st.Compare.Focus)
+		otherSlot := app.CompareSlotB
+		if st.Compare.Focus == app.CompareSlotB {
+			otherSlot = app.CompareSlotA
+		}
+		_, other, _ := st.CompareAsset(otherSlot)
+		if primary == nil || primary.AnimDecoder == nil {
+			primary, other = other, primary
+		}
+		stepped := stepAnimAsset(primary, delta)
+		if stepped && st.Compare.SyncLock && other != nil && other.AnimDecoder != nil {
+			stepAnimAsset(other, delta)
+		}
+		return stepped
+	}
 	_, asset, _ := st.CurrentAsset()
-	if asset == nil || delta == 0 {
+	if asset == nil {
 		return false
 	}
 	if asset.HasPages() {
 		return st.StepPage(delta)
 	}
-	if asset.AnimDecoder != nil {
-		player := asset.EnsurePlayer()
-		ins := asset.AnimInfo()
-		if player != nil && ins != nil && ins.FrameCount() > 1 {
-			player.Pause()
-			cur := ins.FrameIndexAt(player.Position())
-			n := ins.FrameCount()
-			next := (cur + delta) % n
-			if next < 0 {
-				next += n
-			}
-			player.Seek(ins.FrameStartTime(next))
-			return true
-		}
-	}
-	return false
+	return stepAnimAsset(asset, delta)
 }
 
 // toggleSlideshow starts or stops auto-advancing Slideshow mode cleanly.

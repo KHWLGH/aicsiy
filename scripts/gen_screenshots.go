@@ -258,6 +258,13 @@ func makeScenesForLang(langCode string, includePureCanvas bool, album string) []
 			quietWin: 600 * time.Millisecond,
 			quietMax: 6 * time.Second,
 			apply: func(st *app.State, _ *appUI.AppUI, _ i18n.Lang) {
+				st.Mode = app.ModeInspect
+				st.CropActive = false
+				st.AnnotateOpen = false
+				st.GalleryOpen = false
+				st.SettingsOpen = false
+				st.PureCanvas = false
+				st.SidebarOpen = false
 				st.Settings.ShowFilmstrip = true
 			},
 		},

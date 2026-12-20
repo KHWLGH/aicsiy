@@ -253,6 +253,17 @@ func (a *AppUI) drawCompareSlotImage(
 			a.drawInBoundsAlphaGrid(p, dst)
 		}
 
+		// Animated images (GIF / APNG / animated WebP, AVIF, HEIF, JXL) render via myui.Video child overlay.
+		if asset.AnimDecoder != nil {
+			if grader != nil {
+				grader.ClearAssetRefs()
+			}
+			if !roaming && !st.PureCanvas {
+				p.Stroke(dst, frameRim, 0, 1)
+			}
+			return
+		}
+
 		// SVG vector tiles when deeply zoomed (>4080px).
 		if asset.SVG != nil && vp.Rotation90 == 0 && !vp.FlipH && !vp.FlipV && (dst.W*dpiScale > 4080 || dst.H*dpiScale > 4080) {
 			used := false
@@ -348,7 +359,7 @@ func (a *AppUI) drawCompareSlotImage(
 					radiance.SetFloatSwapChainActive(true)
 					if prevActiveICC && !radiance.HasActiveDisplayICC() && st.Host != nil {
 						st.Host.Update(func() {
-							st.Cache.InvalidateSDR()
+							st.ReloadSDRCache()
 						})
 					}
 				}
@@ -377,8 +388,71 @@ func (a *AppUI) drawCompareSlotImage(
 	})
 }
 
-func (a *AppUI) drawCompareCornerBadge(p *myui.Painter, x, y, maxW float32, alignRight bool, slot app.CompareSlot, path string, focused, flickering bool, alpha float32) {
-	if alpha < 0.02 || p == nil {
+func (a *AppUI) mountCompareAnimVideo(
+	c *myui.Context,
+	clipKey, videoKey string,
+	clipLeft, clipW, topClip, botClip float32,
+	fullWidth bool,
+	dispRect myui.Rect,
+	vp app.Viewport,
+	asset *decoder.Asset,
+) {
+	if asset == nil || asset.AnimDecoder == nil || dispRect.W <= 0 || dispRect.H <= 0 {
+		return
+	}
+	if !fullWidth && clipW <= 0 {
+		return
+	}
+	player := asset.EnsurePlayer()
+	if player == nil {
+		return
+	}
+	clipBox := myui.Box(c.Key(clipKey)).Absolute().Top(topClip).Bottom(botClip).Clip().PassThrough()
+	if fullWidth {
+		clipBox.Left(0).Right(0)
+	} else {
+		clipBox.Left(clipLeft).Width(clipW)
+	}
+	clipBox.Children(func() {
+		unrotW, unrotH := dispRect.W, dispRect.H
+		if vp.Rotation90 == 90 || vp.Rotation90 == 270 {
+			unrotW, unrotH = dispRect.H, dispRect.W
+		}
+		cx := dispRect.X + dispRect.W*0.5 - clipLeft
+		cy := dispRect.Y + dispRect.H*0.5 - topClip
+		vid := myui.Video(c.Key(videoKey), player).
+			Absolute().
+			Left(cx-unrotW*0.5).Top(cy-unrotH*0.5).
+			Size(unrotW, unrotH).
+			Fit(myui.FillBox).
+			PassThrough()
+		if vp.Rotation90 != 0 {
+			vid.Rotate(float32(vp.Rotation90))
+		}
+		if vp.FlipH || vp.FlipV {
+			sx, sy := float32(1.0), float32(1.0)
+			if vp.FlipH {
+				sx = -1.0
+			}
+			if vp.FlipV {
+				sy = -1.0
+			}
+			vid.Scale(sx, sy)
+		}
+	})
+}
+
+func (a *AppUI) buildCompareCornerBadge(
+	c *myui.Context,
+	key string,
+	top, maxW float32,
+	alignRight bool,
+	slot app.CompareSlot,
+	path string,
+	focused, flickering bool,
+	alpha float32,
+) {
+	if alpha < 0.02 {
 		return
 	}
 	name := filepath.Base(archive.DisplayName(path))
@@ -389,61 +463,42 @@ func (a *AppUI) drawCompareCornerBadge(p *myui.Painter, x, y, maxW float32, alig
 	if flickering {
 		label = label + " · " + a.tr().CompareFlickerBadge
 	}
-	// Truncate very long filenames cleanly inside half-pane width.
-	textCol := myui.RGBA(243, 243, 245, alpha)
-	bgCol := myui.RGBA(24, 24, 27, 0.84*alpha)
-	borderCol := myui.RGBA(255, 255, 255, 0.14*alpha)
+	textCol := myui.RGBA(243, 243, 245, 1)
+	bgCol := myui.RGBA(24, 24, 27, 0.84)
+	borderCol := myui.RGBA(255, 255, 255, 0.14)
 	if focused {
-		borderCol = ColorAccentCyan.Alpha(0.40 * alpha)
+		borderCol = ColorAccentCyan.Alpha(0.40)
 	}
 	if !IsDarkTheme {
-		textCol = myui.RGBA(24, 24, 27, alpha)
-		bgCol = myui.RGBA(255, 255, 255, 0.88*alpha)
-		borderCol = myui.RGBA(0, 0, 0, 0.10*alpha)
+		textCol = myui.RGBA(24, 24, 27, 1)
+		bgCol = myui.RGBA(255, 255, 255, 0.88)
+		borderCol = myui.RGBA(0, 0, 0, 0.10)
 		if focused {
-			borderCol = ColorAccentCyan.Alpha(0.38 * alpha)
+			borderCol = ColorAccentCyan.Alpha(0.38)
 		}
 	}
-	sp := myui.Span{Text: label, Font: FontUI, Size: 10.5, Weight: 600, Color: textCol}
-	tw, th := p.MeasureText(0, sp)
-	dotPad := float32(0)
-	if focused {
-		dotPad = 11
-	}
-	maxTextW := max(maxW-14-dotPad, 40)
-	if tw > maxTextW && len([]rune(name)) > 8 {
-		runes := []rune(name)
-		for keep := len(runes) - 2; keep >= 6; keep-- {
-			short := string(runes[:keep]) + "…"
-			cand := compareSlotTag(slot) + " · " + short
-			if flickering {
-				cand += " · " + a.tr().CompareFlickerBadge
-			}
-			sp.Text = cand
-			tw, th = p.MeasureText(0, sp)
-			if tw <= maxTextW {
-				break
-			}
-		}
-	}
-	bw := tw + 14 + dotPad
-	bh := th + 7
-	bx := x
+	badge := myui.Row(c.Key(key)).
+		Absolute().Top(top).Height(24).MaxWidth(max(maxW, 64)).
+		Padding(0, 8).Gap(6).AlignItems(myui.Center).Justify(myui.Center).
+		Radius(RadiusSubControl).Background(bgCol).Border(1, borderCol).
+		IgnoreInput(true).PassThrough()
 	if alignRight {
-		bx = x - bw
+		badge.Right(12)
+	} else {
+		badge.Left(12)
 	}
-	rect := myui.Rect{X: bx, Y: y, W: bw, H: bh}
 	if !IsDarkTheme {
-		p.Shadow(rect, RadiusSubControl, 0, 2, 8, 0, myui.RGBA(0, 0, 0, 0.08*alpha))
+		badge.Shadow(0, 2, 8, 0, myui.RGBA(0, 0, 0, 0.08))
 	}
-	p.Fill(rect, bgCol, RadiusSubControl)
-	p.Stroke(rect, borderCol, RadiusSubControl, 1)
-	tx := bx + 7
-	if focused {
-		p.Fill(myui.Rect{X: bx + 7, Y: y + (bh-5.5)*0.5, W: 5.5, H: 5.5}, ColorAccentCyan.Alpha(alpha), 2.75)
-		tx += dotPad
+	if alpha < 0.999 {
+		badge.Opacity(alpha)
 	}
-	p.RichText(tx, y+(bh-th)*0.5, 0, sp)
+	badge.Children(func() {
+		if focused {
+			myui.Box(c.Key(key+"-dot")).Size(6, 6).Radius(3).Background(ColorAccentCyan).Shrink(0)
+		}
+		myui.Text(c, label).Margin(0, 0, 2, 0).FontSize(11).FontWeight(600).TextColor(textCol).SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
+	})
 }
 
 func (a *AppUI) buildCompareStage(
@@ -458,6 +513,11 @@ func (a *AppUI) buildCompareStage(
 
 	stateA, assetA, _ := st.CompareAsset(app.CompareSlotA)
 	stateB, assetB, _ := st.CompareAsset(app.CompareSlotB)
+	if (st.Compare.SlotA.Path != "" && stateA == cache.StateEmpty) || (st.Compare.SlotB.Path != "" && stateB == cache.StateEmpty) {
+		st.RestorePrefetch()
+		stateA, assetA, _ = st.CompareAsset(app.CompareSlotA)
+		stateB, assetB, _ = st.CompareAsset(app.CompareSlotB)
+	}
 
 	paneW, paneH := comparePaneSize(st.Compare.Layout, stageW, stageH)
 	paneIns := comparePaneInsets(st.Compare.Layout, baseInsets, st.PureCanvas)
@@ -690,50 +750,55 @@ func (a *AppUI) buildCompareSideBySideView(
 			return a.handleComparePaneInput(ev, slot, width, stageH, asset, insets)
 		})
 
+		// In-place hold-`\` Flicker peek: swap the opposite image directly into the focused pane.
+		drawAsset := asset
+		drawSlot := slot
+		drawVP := slotRef.Viewport
+		drawRect := dispRect
+		drawGrader := grader
+		drawRoam := roaming
+		flickering := a.CompareFlickerActive && focused && otherAsset != nil
+		if flickering {
+			ow, oh := compareAssetDims(otherAsset)
+			drawAsset = otherAsset
+			drawSlot = otherSlot
+			drawVP = otherRef.Viewport
+			drawRect = otherRef.Viewport.DisplayRect(width, stageH, ow, oh, insets)
+			drawRoam = otherRef.Viewport.IsRoaming(width, stageH, ow, oh, insets)
+			if otherSlot == app.CompareSlotB {
+				drawGrader = a.compareGrader
+			} else {
+				drawGrader = a.grader
+			}
+		}
+		badgePath := slotRef.Path
+		badgeSlot := slot
+		if flickering {
+			badgePath = otherRef.Path
+			badgeSlot = otherSlot
+		}
+
 		pane.Draw(func(p *myui.Painter, r myui.Rect) {
 			clipRect := myui.Rect{X: r.X, Y: r.Y + topClip, W: r.W, H: max(r.H-topClip-botClip, 1)}
-			// In-place hold-`\` Flicker peek: swap the opposite image directly into the focused pane.
-			drawAsset := asset
-			drawSlot := slot
-			drawVP := slotRef.Viewport
-			drawRect := dispRect
-			drawGrader := grader
-			drawRoam := roaming
-			flickering := a.CompareFlickerActive && focused && otherAsset != nil
-			if flickering {
-				ow, oh := compareAssetDims(otherAsset)
-				drawAsset = otherAsset
-				drawSlot = otherSlot
-				drawVP = otherRef.Viewport
-				drawRect = otherRef.Viewport.DisplayRect(width, stageH, ow, oh, insets)
-				drawRoam = otherRef.Viewport.IsRoaming(width, stageH, ow, oh, insets)
-				if otherSlot == app.CompareSlotB {
-					drawGrader = a.compareGrader
-				} else {
-					drawGrader = a.grader
-				}
-			}
-
 			if drawAsset != nil {
 				dst := myui.Rect{X: r.X + drawRect.X, Y: r.Y + drawRect.Y, W: drawRect.W, H: drawRect.H}
 				a.drawCompareSlotImage(p, dst, clipRect, drawSlot, drawAsset, drawGrader, drawVP, drawRoam, !insetsAnimating)
-			}
-
-			if !st.PureCanvas && chromeAlpha >= 0.02 {
-				badgePath := slotRef.Path
-				badgeSlot := slot
-				if flickering {
-					badgePath = otherRef.Path
-					badgeSlot = otherSlot
-				}
-				if badgePath != "" || slot == app.CompareSlotA {
-					a.drawCompareCornerBadge(p, r.X+12, r.Y+topClip+10, r.W-24, false, badgeSlot, badgePath, focused, flickering, chromeAlpha)
+			} else if slotRef.Path != "" && entryState == cache.StateLoading && a.thumbStore != nil {
+				if thumbBmp := a.thumbStore.PeekBitmap(slotRef.Path); thumbBmp != nil {
+					if tw, th := thumbBmp.Size(); tw > 0 && th > 0 {
+						tDisp := slotRef.Viewport.DisplayRect(width, stageH, float32(tw), float32(th), insets)
+						p.Clip(clipRect, 0, func() {
+							p.Image(thumbBmp, myui.Rect{X: r.X + tDisp.X, Y: r.Y + tDisp.Y, W: tDisp.W, H: tDisp.H}, myui.FillBox)
+						})
+					}
 				}
 			}
 		})
 
-		if slotRef.Path == "" {
-			pane.Children(func() {
+		pane.Children(func() {
+			a.mountCompareAnimVideo(c, key+"-anim-clip", key+"-anim-video", 0, width, topClip, botClip, true, drawRect, drawVP, drawAsset)
+
+			if slotRef.Path == "" {
 				myui.Column(c.Key(key+"-empty")).
 					Absolute().Top(topClip).Bottom(botClip).Left(0).Right(0).
 					Center().Padding(24).Gap(10).
@@ -767,9 +832,7 @@ func (a *AppUI) buildCompareSideBySideView(
 							}
 						})
 					})
-			})
-		} else if asset == nil && entryState == cache.StateError {
-			pane.Children(func() {
+			} else if asset == nil && entryState == cache.StateError {
 				myui.Column(c.Key(key+"-err")).
 					Absolute().Top(topClip).Bottom(botClip).Left(0).Right(0).
 					Center().Padding(20).Gap(8).
@@ -777,8 +840,12 @@ func (a *AppUI) buildCompareSideBySideView(
 						myui.Text(c, tr.DecodeFailed).FontSize(13).FontWeight(600).TextColor(ColorTextPrimary)
 						myui.Text(c, filepath.Base(slotRef.Path)).FontSize(11.5).TextColor(ColorTextMuted)
 					})
-			})
-		}
+			}
+
+			if !st.PureCanvas && chromeAlpha >= 0.02 && (badgePath != "" || slot == app.CompareSlotA) {
+				a.buildCompareCornerBadge(c, key+"-badge", topClip+10, width-24, false, badgeSlot, badgePath, focused, flickering, chromeAlpha)
+			}
+		})
 	}
 
 	myui.Row(c.Key("compare-sbs-row")).Fill().AlignItems(myui.Stretch).Children(func() {
@@ -867,7 +934,77 @@ func (a *AppUI) buildCompareSplitView(
 	}
 	splitBox.HandleInput(handleSplitInput)
 
+	targetSlot := app.CompareSlotB
+	targetAsset := assetB
+	targetRect := dispB
+	targetVP := st.Compare.SlotB.Viewport
+	targetGrader := a.compareGrader
+	if st.Compare.Focus == app.CompareSlotB {
+		targetSlot = app.CompareSlotA
+		targetAsset = assetA
+		targetRect = dispA
+		targetVP = st.Compare.SlotA.Viewport
+		targetGrader = a.grader
+	}
+
+	splitBox.Draw(func(p *myui.Painter, r myui.Rect) {
+		clipFull := myui.Rect{X: r.X, Y: r.Y + topClip, W: r.W, H: max(r.H-topClip-botClip, 1)}
+		drawSplitThumb := func(slot app.CompareSlot, entryState cache.EntryState, clip myui.Rect) {
+			slotRef := st.CompareSlotRef(slot)
+			if slotRef.Path == "" || entryState != cache.StateLoading || a.thumbStore == nil {
+				return
+			}
+			thumbBmp := a.thumbStore.PeekBitmap(slotRef.Path)
+			if thumbBmp == nil {
+				return
+			}
+			if tw, th := thumbBmp.Size(); tw > 0 && th > 0 {
+				tDisp := slotRef.Viewport.DisplayRect(stageW, stageH, float32(tw), float32(th), insets)
+				p.Clip(clip, 0, func() {
+					p.Image(thumbBmp, myui.Rect{X: r.X + tDisp.X, Y: r.Y + tDisp.Y, W: tDisp.W, H: tDisp.H}, myui.FillBox)
+				})
+			}
+		}
+
+		if a.CompareFlickerActive {
+			if targetAsset != nil {
+				dst := myui.Rect{X: r.X + targetRect.X, Y: r.Y + targetRect.Y, W: targetRect.W, H: targetRect.H}
+				a.drawCompareSlotImage(p, dst, clipFull, targetSlot, targetAsset, targetGrader, targetVP, true, !insetsAnimating)
+			} else {
+				targetState := stateB
+				if targetSlot == app.CompareSlotA {
+					targetState = stateA
+				}
+				drawSplitThumb(targetSlot, targetState, clipFull)
+			}
+			return
+		}
+
+		leftClip := myui.Rect{X: r.X, Y: clipFull.Y, W: max(splitX, 0), H: clipFull.H}
+		rightClip := myui.Rect{X: r.X + splitX, Y: clipFull.Y, W: max(r.W-splitX, 0), H: clipFull.H}
+		if assetA != nil {
+			dstA := myui.Rect{X: r.X + dispA.X, Y: r.Y + dispA.Y, W: dispA.W, H: dispA.H}
+			a.drawCompareSlotImage(p, dstA, leftClip, app.CompareSlotA, assetA, a.grader, st.Compare.SlotA.Viewport, true, !insetsAnimating)
+		} else {
+			drawSplitThumb(app.CompareSlotA, stateA, leftClip)
+		}
+		if assetB != nil {
+			dstB := myui.Rect{X: r.X + dispB.X, Y: r.Y + dispB.Y, W: dispB.W, H: dispB.H}
+			a.drawCompareSlotImage(p, dstB, rightClip, app.CompareSlotB, assetB, a.compareGrader, st.Compare.SlotB.Viewport, true, !insetsAnimating)
+		} else {
+			drawSplitThumb(app.CompareSlotB, stateB, rightClip)
+		}
+	})
+
 	splitBox.Children(func() {
+		// Animated images render via myui.Video above the painter surface, clipped cleanly to each half.
+		if a.CompareFlickerActive {
+			a.mountCompareAnimVideo(c, "compare-split-flicker-anim-clip", "compare-split-flicker-anim-video", 0, stageW, topClip, botClip, true, targetRect, targetVP, targetAsset)
+		} else {
+			a.mountCompareAnimVideo(c, "compare-split-a-anim-clip", "compare-split-a-anim-video", 0, max(splitX, 0), topClip, botClip, false, dispA, st.Compare.SlotA.Viewport, assetA)
+			a.mountCompareAnimVideo(c, "compare-split-b-anim-clip", "compare-split-b-anim-video", splitX, max(stageW-splitX, 0), topClip, botClip, false, dispB, st.Compare.SlotB.Viewport, assetB)
+		}
+
 		// Dual left/right file-drop zones forwarding pointer input to the split handler so both
 		// per-half OS file drops and curtain dragging/panning work accurately across the stage.
 		myui.Row(c.Key("compare-split-drops")).Absolute().Fill().Children(func() {
@@ -896,63 +1033,35 @@ func (a *AppUI) buildCompareSplitView(
 				dropB.Border(2, ColorAccentCyan)
 			}
 		})
-	})
 
-	splitBox.Draw(func(p *myui.Painter, r myui.Rect) {
-		clipFull := myui.Rect{X: r.X, Y: r.Y + topClip, W: r.W, H: max(r.H-topClip-botClip, 1)}
-		if a.CompareFlickerActive {
-			targetSlot := app.CompareSlotB
-			targetAsset := assetB
-			targetRect := dispB
-			targetVP := st.Compare.SlotB.Viewport
-			targetGrader := a.compareGrader
-			if st.Compare.Focus == app.CompareSlotB {
-				targetSlot = app.CompareSlotA
-				targetAsset = assetA
-				targetRect = dispA
-				targetVP = st.Compare.SlotA.Viewport
-				targetGrader = a.grader
-			}
-			if targetAsset != nil {
-				dst := myui.Rect{X: r.X + targetRect.X, Y: r.Y + targetRect.Y, W: targetRect.W, H: targetRect.H}
-				a.drawCompareSlotImage(p, dst, clipFull, targetSlot, targetAsset, targetGrader, targetVP, true, !insetsAnimating)
-			}
-			if !st.PureCanvas && chromeAlpha >= 0.02 {
-				a.drawCompareCornerBadge(p, r.X+12, r.Y+topClip+10, r.W-24, false, targetSlot, st.CompareSlotRef(targetSlot).Path, true, true, chromeAlpha)
-			}
-			return
+		// Quick Edit–consistent split curtain divider + 28px circular handle rendered ABOVE all static & animated layers.
+		if !a.CompareFlickerActive {
+			myui.Box(c.Key("compare-split-curtain")).Absolute().Fill().PassThrough().Draw(func(p *myui.Painter, r myui.Rect) {
+				lx := r.X + splitX
+				y0 := r.Y + dividerTop
+				y1 := max(r.Y+r.H-dividerBot, y0+28)
+				p.Line(lx, y0, lx, y1, 1.5, myui.RGBA(255, 255, 255, 0.88))
+				hy := (y0 + y1) * 0.5
+				p.Fill(myui.Rect{X: lx - 14, Y: hy - 14, W: 28, H: 28}, myui.RGBA(22, 22, 24, 0.92), 14)
+				p.Stroke(myui.Rect{X: lx - 14, Y: hy - 14, W: 28, H: 28}, myui.RGBA(255, 255, 255, 0.22), 14, 1.0)
+				hudLightFg := myui.Hex("#F3F3F3")
+				leftChev := (&myui.Path{}).MoveTo(lx-2.5, hy-3.5).LineTo(lx-6.5, hy).LineTo(lx-2.5, hy+3.5).Cap(myui.RoundCap).Join(myui.RoundJoin)
+				rightChev := (&myui.Path{}).MoveTo(lx+2.5, hy-3.5).LineTo(lx+6.5, hy).LineTo(lx+2.5, hy+3.5).Cap(myui.RoundCap).Join(myui.RoundJoin)
+				p.StrokePath(leftChev, 1.4, hudLightFg)
+				p.StrokePath(rightChev, 1.4, hudLightFg)
+			})
 		}
 
-		leftClip := myui.Rect{X: r.X, Y: clipFull.Y, W: max(splitX, 0), H: clipFull.H}
-		rightClip := myui.Rect{X: r.X + splitX, Y: clipFull.Y, W: max(r.W-splitX, 0), H: clipFull.H}
-		if assetA != nil {
-			dstA := myui.Rect{X: r.X + dispA.X, Y: r.Y + dispA.Y, W: dispA.W, H: dispA.H}
-			a.drawCompareSlotImage(p, dstA, leftClip, app.CompareSlotA, assetA, a.grader, st.Compare.SlotA.Viewport, true, !insetsAnimating)
-		}
-		if assetB != nil {
-			dstB := myui.Rect{X: r.X + dispB.X, Y: r.Y + dispB.Y, W: dispB.W, H: dispB.H}
-			a.drawCompareSlotImage(p, dstB, rightClip, app.CompareSlotB, assetB, a.compareGrader, st.Compare.SlotB.Viewport, true, !insetsAnimating)
-		}
-
-		// Quick Edit–consistent split curtain divider + 28px circular handle.
-		lx := r.X + splitX
-		y0 := r.Y + dividerTop
-		y1 := max(r.Y+r.H-dividerBot, y0+28)
-		p.Line(lx, y0, lx, y1, 1.5, myui.RGBA(255, 255, 255, 0.88))
-		hy := (y0 + y1) * 0.5
-		p.Fill(myui.Rect{X: lx - 14, Y: hy - 14, W: 28, H: 28}, myui.RGBA(22, 22, 24, 0.92), 14)
-		p.Stroke(myui.Rect{X: lx - 14, Y: hy - 14, W: 28, H: 28}, myui.RGBA(255, 255, 255, 0.22), 14, 1.0)
-		hudLightFg := myui.Hex("#F3F3F3")
-		leftChev := (&myui.Path{}).MoveTo(lx-2.5, hy-3.5).LineTo(lx-6.5, hy).LineTo(lx-2.5, hy+3.5).Cap(myui.RoundCap).Join(myui.RoundJoin)
-		rightChev := (&myui.Path{}).MoveTo(lx+2.5, hy-3.5).LineTo(lx+6.5, hy).LineTo(lx+2.5, hy+3.5).Cap(myui.RoundCap).Join(myui.RoundJoin)
-		p.StrokePath(leftChev, 1.4, hudLightFg)
-		p.StrokePath(rightChev, 1.4, hudLightFg)
-
+		// Corner badges rendered last so they stay cleanly above both static and animated media.
 		if !st.PureCanvas && chromeAlpha >= 0.02 {
-			halfMax := max(r.W*0.42, 64)
-			a.drawCompareCornerBadge(p, r.X+12, r.Y+topClip+10, halfMax, false, app.CompareSlotA, st.Compare.SlotA.Path, st.Compare.Focus == app.CompareSlotA, false, chromeAlpha)
-			if st.Compare.SlotB.Path != "" {
-				a.drawCompareCornerBadge(p, r.X+r.W-12, r.Y+topClip+10, halfMax, true, app.CompareSlotB, st.Compare.SlotB.Path, st.Compare.Focus == app.CompareSlotB, false, chromeAlpha)
+			if a.CompareFlickerActive {
+				a.buildCompareCornerBadge(c, "compare-split-badge-flicker", topClip+10, stageW-24, false, targetSlot, st.CompareSlotRef(targetSlot).Path, true, true, chromeAlpha)
+			} else {
+				halfMax := max(stageW*0.42, 64)
+				a.buildCompareCornerBadge(c, "compare-split-badge-a", topClip+10, halfMax, false, app.CompareSlotA, st.Compare.SlotA.Path, st.Compare.Focus == app.CompareSlotA, false, chromeAlpha)
+				if st.Compare.SlotB.Path != "" {
+					a.buildCompareCornerBadge(c, "compare-split-badge-b", topClip+10, halfMax, true, app.CompareSlotB, st.Compare.SlotB.Path, st.Compare.Focus == app.CompareSlotB, false, chromeAlpha)
+				}
 			}
 		}
 	})
