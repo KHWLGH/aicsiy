@@ -1843,6 +1843,12 @@ func TestAppleLiquidGlassControlsAboutTabWelcomeAndMultiInstance(t *testing.T) {
 	if flyoutMat.SatBoost > 1.25 || flyoutMat.NoiseAmt > 0.025 || sheetMat.TintOpacity < 0.50 {
 		t.Fatalf("expected calm calibrated transient acrylic parameters: flyout=%+v sheet=%+v", flyoutMat, sheetMat)
 	}
+	// Scroll Appearance pane so Card 5 (Reduce Transparency / Increase Contrast) stays inside the
+	// 800px viewport across Windows, macOS, and Linux (Noto Sans CJK) font metrics.
+	for i := 0; i < 6; i++ {
+		tt.Scroll(760, 440, 0, 120)
+		tt.Frame()
+	}
 	// Toggle Reduce Transparency ON and back OFF, then Increase Contrast ON
 	if err := tt.Click("减弱透明度"); err != nil {
 		t.Fatalf("Click 减弱透明度 failed: %v", err)
