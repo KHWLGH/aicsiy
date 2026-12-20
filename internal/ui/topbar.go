@@ -171,6 +171,13 @@ func (a *AppUI) buildTopBarStudioRow(c *myui.Context, winW, stageW, imgW, imgH f
 		case editing:
 			a.buildTopBarEditRightTools(c, winW, stageW, imgW, imgH, insets, tr)
 		default:
+			if st.HasImage() {
+				if topIconBtn(c, "toggle-compare", IconCompare, topBarBtnSize, st.Compare.Active, a.tipSC(tr.DualCompareTip, app.ShortcutDualCompare)).Clicked() {
+					if st.ToggleCompare() {
+						c.Toast(tr.ToastCompareEntered)
+					}
+				}
+			}
 			if topIconBtn(c, "toggle-info", IconInfo, topBarBtnSize, st.SidebarOpen, a.tipSC(tr.InspectorTip, app.ShortcutInspector)).Clicked() {
 				st.ToggleSidebar()
 			}
@@ -185,9 +192,15 @@ func (a *AppUI) buildTopBarFileIdentity(c *myui.Context, winW, maxW float32, tr 
 	st := a.State
 	curPath := st.Playlist.Current()
 	isArc := st.Playlist.IsArchive()
+	_, curAsset, _ := st.CurrentAsset()
+	if st.Compare.Active {
+		if fp := st.CompareFocusedPath(); fp != "" {
+			curPath = fp
+		}
+		_, curAsset, _ = st.CompareAsset(st.Compare.Focus)
+	}
 	fileName := archive.DisplayName(curPath)
 	modified := a.hasUnsavedEdits()
-	_, curAsset, _ := st.CurrentAsset()
 
 	titleTip := fmt.Sprintf("%s\n%s", fileName, a.tipSC(tr.TitleClickTip, app.ShortcutCommandPalette))
 	if isArc {
@@ -210,12 +223,25 @@ func (a *AppUI) buildTopBarFileIdentity(c *myui.Context, winW, maxW float32, tr 
 				myui.Image(c, ico).Size(15, 15).Radius(3.5).Shrink(0)
 			}
 		}
+		if st.Compare.Active {
+			myui.Box(c).Padding(1, 5).Radius(4).Background(ColorActiveNeutralBg).Shrink(0).Children(func() {
+				myui.Text(c, compareSlotTag(st.Compare.Focus)).FontSize(9.5).FontWeight(700).Font(FontMono).TextColor(ColorAccentBright).NoWrap()
+			})
+		}
 		myui.Text(c, fileName).
 			FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).
 			SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
 		if st.Playlist.Len() > 1 && winW >= 740 {
-			myui.Text(c, fmt.Sprintf("%d/%d", st.Playlist.Index()+1, st.Playlist.Len())).
-				FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap().Shrink(0)
+			idx := st.Playlist.Index()
+			if st.Compare.Active {
+				if ci := st.Playlist.IndexOf(curPath); ci >= 0 {
+					idx = ci
+				}
+			}
+			if idx >= 0 {
+				myui.Text(c, fmt.Sprintf("%d/%d", idx+1, st.Playlist.Len())).
+					FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap().Shrink(0)
+			}
 		}
 		if isArc && winW >= 860 {
 			badge := tr.ArchiveReadOnlyBadge

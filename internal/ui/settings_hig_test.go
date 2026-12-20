@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/decoder"
 	"aicsiy/internal/i18n"
 	"aicsiy/internal/platform"
 
@@ -504,7 +505,7 @@ func TestSettingsSixCategoriesAndCleanGrouping(t *testing.T) {
 				{
 					app.SettingsAppearance,
 					tr.CatAppearance,
-					[]string{tr.SetSecBackdrop, tr.ThemeSystem, tr.ThemeDark, tr.ThemeLight, tr.SetSecAccent, tr.AccentOptSystem, tr.AccentOptCustom, tr.SetSecAlphaBg, tr.SetAlphaGridTitle, tr.SetAlphaGridToneTitle, tr.AlphaToneDark, tr.AlphaToneLight, tr.SetSecAccessibility, tr.SetReduceTransTitle, tr.SetIncContrastTitle},
+					[]string{tr.SetSecBackdrop, tr.ThemeSystem, tr.ThemeDark, tr.ThemeLight, tr.SetSecAccent, tr.AccentOptSystem, tr.AccentOptCustom, tr.SetSecUIScale, tr.SetUIScaleTitle, "90%", "100%", "110%", "125%", "150%", tr.SetUIScaleCustomTitle, tr.SetSecAlphaBg, tr.SetAlphaGridTitle, tr.SetAlphaGridToneTitle, tr.AlphaToneDark, tr.AlphaToneLight, tr.SetSecAccessibility, tr.SetReduceTransTitle, tr.SetIncContrastTitle},
 				},
 				{
 					app.SettingsViewing,
@@ -1335,5 +1336,315 @@ func TestAboutGitHubMirrorAndConnectionTestButton(t *testing.T) {
 	tt.Frame()
 	if uiApp.updateMirrorDraft != "" || st.Settings.GitHubMirrorURL != "" || tt.HasText(wantFail) {
 		t.Fatalf("expected Clear to reset draft/setting/status, draft=%q setting=%q", uiApp.updateMirrorDraft, st.Settings.GitHubMirrorURL)
+	}
+}
+
+func TestUIScaleSettingsPresetsCustomInputAndCanvasInvariance(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "settings.json")
+	st := app.NewState(&fakeHost{})
+	st.LoadUserSettings(cfgPath, []string{"zh-Hans"})
+	st.ThemeMode = app.ThemeDark
+	st.SettingsOpen = true
+	st.SettingsCat = app.SettingsAppearance
+
+	uiApp := NewAppUI(st)
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.SetDark(true)
+	for range 3 {
+		tt.Advance(60 * time.Millisecond)
+		tt.Frame()
+	}
+
+	tr := uiApp.tr()
+	baseNavRect, ok := tt.Find(tr.CatAppearance)
+	if !ok {
+		t.Fatalf("missing Appearance nav item %q", tr.CatAppearance)
+	}
+
+	// 1. Clicking presets updates setting, persists, and scales rendered chrome in window DIPs.
+	for _, tc := range []struct {
+		pct   int
+		label string
+	}{
+		{90, "90%"},
+		{110, "110%"},
+		{125, "125%"},
+		{150, "150%"},
+		{100, "100%"},
+	} {
+		if err := tt.Click(tc.label); err != nil {
+			t.Fatalf("click preset %q at target %d%%: %v", tc.label, tc.pct, err)
+		}
+		tt.Frame()
+		tt.Advance(60 * time.Millisecond)
+		tt.Frame()
+		if st.Settings.UIScale != tc.pct {
+			t.Fatalf("after clicking %s: UIScale=%d, want %d", tc.label, st.Settings.UIScale, tc.pct)
+		}
+		navRect, okNav := tt.Find(tr.CatAppearance)
+		if !okNav {
+			t.Fatalf("missing Appearance nav item after scaling to %d%%", tc.pct)
+		}
+		wantH := baseNavRect.H * float32(tc.pct) / 100.0
+		if math.Abs(float64(navRect.H-wantH)) > 1.5 {
+			t.Fatalf("at %d%% UI scale: nav item height=%.2f, want ~%.2f (base=%.2f)", tc.pct, navRect.H, wantH, baseNavRect.H)
+		}
+	}
+
+	// Persist check after preset change to 125% and back via stepper.
+	if err := tt.Click(tr.UIScaleIncreaseTip); err != nil {
+		t.Fatalf("click increase stepper: %v", err)
+	}
+	tt.Frame()
+	if st.Settings.UIScale != 105 {
+		t.Fatalf("after +5 stepper from 100%%: got %d, want 105", st.Settings.UIScale)
+	}
+	if err := tt.Click(tr.UIScaleDecreaseTip); err != nil {
+		t.Fatalf("click decrease stepper: %v", err)
+	}
+	tt.Frame()
+	if st.Settings.UIScale != 100 {
+		t.Fatalf("after -5 stepper from 105%%: got %d, want 100", st.Settings.UIScale)
+	}
+
+	findScaleInput := func() myui.Rect {
+		t.Helper()
+		var best myui.Rect
+		found := false
+		for _, info := range tt.AccessAll() {
+			if info.Name != tr.SetUIScaleCustomTitle || info.Bounds.W <= 0 || info.Bounds.H <= 0 {
+				continue
+			}
+			if !found || info.Bounds.X > best.X {
+				best = info.Bounds
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("missing custom UI scale input %q", tr.SetUIScaleCustomTitle)
+		}
+		return best
+	}
+
+	replaceScaleInput := func(text string) {
+		t.Helper()
+		r := findScaleInput()
+		tt.ClickAt(r.X+r.W*0.5, r.Y+r.H*0.5)
+		tt.Frame()
+		tt.Key(myui.Cmd, myui.KeyA)
+		tt.Type(text)
+		tt.Frame()
+	}
+
+	// 2. Typing mid-keystroke does NOT apply until Enter or blur.
+	replaceScaleInput("115")
+	if st.Settings.UIScale != 100 {
+		t.Fatalf("custom scale must not apply mid-keystroke, got %d", st.Settings.UIScale)
+	}
+	tt.Key(0, myui.KeyEnter)
+	tt.Frame()
+	if st.Settings.UIScale != 115 {
+		t.Fatalf("after Enter on 115: got %d, want 115", st.Settings.UIScale)
+	}
+
+	// 3. Suffix '%' + blur commits cleanly.
+	replaceScaleInput("135%")
+	if st.Settings.UIScale != 115 {
+		t.Fatalf("135%% must not apply before blur/Enter, got %d", st.Settings.UIScale)
+	}
+	if err := tt.Click(tr.SetUIScaleTitle); err != nil {
+		t.Fatalf("blur click failed: %v", err)
+	}
+	tt.Frame()
+	if st.Settings.UIScale != 135 {
+		t.Fatalf("after blur on 135%%: got %d, want 135", st.Settings.UIScale)
+	}
+
+	// 4. Invalid text reverts cleanly without mutating scale.
+	replaceScaleInput("abc")
+	tt.Key(0, myui.KeyEnter)
+	tt.Frame()
+	if st.Settings.UIScale != 135 || uiApp.uiScaleDraft != "135" {
+		t.Fatalf("invalid input should revert to 135: UIScale=%d draft=%q", st.Settings.UIScale, uiApp.uiScaleDraft)
+	}
+
+	// 5. Out-of-bounds values clamp to [75, 200].
+	replaceScaleInput("300")
+	tt.Key(0, myui.KeyEnter)
+	tt.Frame()
+	if st.Settings.UIScale != 200 {
+		t.Fatalf("300 should clamp to 200, got %d", st.Settings.UIScale)
+	}
+	replaceScaleInput("40")
+	tt.Key(0, myui.KeyEnter)
+	tt.Frame()
+	if st.Settings.UIScale != 75 {
+		t.Fatalf("40 should clamp to 75, got %d", st.Settings.UIScale)
+	}
+
+	// 6. Inline reset button restores 100%.
+	if err := tt.Click(tr.UIScaleResetBtn); err != nil {
+		t.Fatalf("click inline reset button: %v", err)
+	}
+	tt.Frame()
+	if st.Settings.UIScale != 100 {
+		t.Fatalf("after inline reset: got %d, want 100", st.Settings.UIScale)
+	}
+
+	// 7. Command Palette UI Scale commands work and persist.
+	st.SettingsOpen = false
+	uiApp.setPaletteOpen(true)
+	tt.Frame()
+	if err := tt.Click(tr.CmdUIScaleUp); err != nil {
+		t.Fatalf("click palette %q: %v", tr.CmdUIScaleUp, err)
+	}
+	tt.Frame()
+	if st.Settings.UIScale != 110 {
+		t.Fatalf("after palette UI Scale Up from 100%%: got %d, want 110", st.Settings.UIScale)
+	}
+	app.FlushPendingSettings()
+	if reloaded := app.LoadSettings(cfgPath); reloaded.UIScale != 110 {
+		t.Fatalf("expected persisted UIScale=110, got %d", reloaded.UIScale)
+	}
+
+	uiApp.setPaletteOpen(true)
+	tt.Frame()
+	if err := tt.Click(tr.CmdUIScaleDown); err != nil {
+		t.Fatalf("click palette %q: %v", tr.CmdUIScaleDown, err)
+	}
+	tt.Frame()
+	if st.Settings.UIScale != 100 {
+		t.Fatalf("after palette UI Scale Down from 110%%: got %d, want 100", st.Settings.UIScale)
+	}
+
+	uiApp.setPaletteOpen(true)
+	tt.Frame()
+	if err := tt.Click(tr.CmdUIScaleUp); err != nil {
+		t.Fatalf("click palette %q second time: %v", tr.CmdUIScaleUp, err)
+	}
+	tt.Frame()
+	uiApp.setPaletteOpen(true)
+	uiApp.paletteQuery = "界面缩放"
+	tt.Frame()
+	if err := tt.Click(tr.CmdUIScaleReset); err != nil {
+		t.Fatalf("click palette %q: %v", tr.CmdUIScaleReset, err)
+	}
+	tt.Frame()
+	if st.Settings.UIScale != 100 {
+		t.Fatalf("after palette UI Scale Reset: got %d, want 100", st.Settings.UIScale)
+	}
+
+	// 8. Settings "Reset to Defaults" resets UIScale to 100%.
+	st.Settings.UIScale = 150
+	st.SettingsOpen = true
+	tt.Frame()
+	if err := tt.Click(tr.SetResetDefaults); err != nil {
+		t.Fatalf("click %q: %v", tr.SetResetDefaults, err)
+	}
+	tt.Frame()
+	if st.Settings.UIScale != 100 {
+		t.Fatalf("after Settings Reset Defaults: got %d, want 100", st.Settings.UIScale)
+	}
+
+	// 9. Main canvas physical pixel invariance across hostScale=1.0 (sub-1.0 effective scales 0.75 & 0.90)
+	//    and hostScale=1.10 (the exact custom 110% Windows DPI reported in Issue #3).
+	imgPath := filepath.Join(t.TempDir(), "canvas_invariance.png")
+	const imgW, imgH = 1200, 800
+	writeTestPNG(t, imgPath, imgW, imgH, color.RGBA{R: 60, G: 120, B: 180, A: 255})
+
+	for _, hostScale := range []float32{1.0, 1.10} {
+		t.Run(fmt.Sprintf("hostScale=%.2f", hostScale), func(t *testing.T) {
+			cst := app.NewState(&fakeHost{})
+			cst.SettingsPath = filepath.Join(t.TempDir(), "settings.json")
+			cst.Lang = i18n.LangZH
+			cst.ThemeMode = app.ThemeDark
+			cst.SidebarOpen = false
+			if err := cst.OpenPath(imgPath); err != nil {
+				t.Fatalf("OpenPath: %v", err)
+			}
+			waitReady(t, cst)
+
+			cui := NewAppUI(cst)
+			var lastDst myui.Rect
+			var lastPScale float32
+			origHook := cui.drawImageHook
+			cui.drawImageHook = func(p *myui.Painter, dst myui.Rect, asset *decoder.Asset) {
+				lastDst = dst
+				lastPScale = p.Scale()
+				origHook(p, dst, asset)
+			}
+			ctt := myui.NewTester(cui.View, 1280, 800)
+			ctt.SetScale(hostScale)
+			ctt.SetDark(true)
+			for range 3 {
+				ctt.Advance(60 * time.Millisecond)
+				ctt.Frame()
+			}
+
+			// 9a. 1:1 Actual Size stays physically 1200px wide & 100% across 75..150% UI scales.
+			cst.Viewport.SetActualSize(-1, -1, cst.StageW, cst.StageH, imgW, imgH, cst.ActiveInsets())
+			for _, pct := range []int{75, 90, 100, 110, 125, 150} {
+				cst.Settings.UIScale = pct
+				for range 3 {
+					ctt.Frame()
+				}
+				wantPScale := hostScale * float32(pct) / 100.0
+				if math.Abs(float64(lastPScale-wantPScale)) > 0.01 {
+					t.Fatalf("1:1 at UI=%d%%: p.Scale()=%.3f, want %.3f", pct, lastPScale, wantPScale)
+				}
+				physW := lastDst.W * lastPScale
+				if math.Abs(float64(physW-imgW)) > 1.5 {
+					t.Fatalf("1:1 at UI=%d%%: physical width=%.2f, want %d (dst.W=%.2f pScale=%.3f)", pct, physW, imgW, lastDst.W, lastPScale)
+				}
+				if gotPct := cst.Viewport.Percent(cst.StageW, cst.StageH, imgW, imgH, cst.ActiveInsets()); gotPct != 100 {
+					t.Fatalf("1:1 at UI=%d%%: viewport percent=%d, want 100", pct, gotPct)
+				}
+			}
+
+			// 9b. Manual 200% zoom + non-zero pan preserves 200% and physical image width across 100 -> 125 -> 90.
+			cst.Settings.UIScale = 100
+			for range 3 {
+				ctt.Frame()
+			}
+			insets := cst.ActiveInsets()
+			cst.Viewport.SetScaleContinuous(-1, -1, cst.StageW, cst.StageH, imgW, imgH, 2.0*cst.Viewport.ActualScale(), false, insets)
+			cst.Viewport.Pan(40, -20, cst.StageW, cst.StageH, imgW, imgH, insets)
+			for _, pct := range []int{100, 125, 90} {
+				cst.Settings.UIScale = pct
+				for range 3 {
+					ctt.Frame()
+				}
+				physW := lastDst.W * lastPScale
+				if math.Abs(float64(physW-imgW*2)) > 1.5 {
+					t.Fatalf("200%% at UI=%d%%: physical width=%.2f, want %d (dst.W=%.2f pScale=%.3f)", pct, physW, imgW*2, lastDst.W, lastPScale)
+				}
+				if gotPct := cst.Viewport.Percent(cst.StageW, cst.StageH, imgW, imgH, cst.ActiveInsets()); gotPct != 200 {
+					t.Fatalf("200%% at UI=%d%%: viewport percent=%d, want 200", pct, gotPct)
+				}
+			}
+
+			// 9c. Fit mode with sidebar open at 125% and 150% UI scale stays strictly inside safe area.
+			cst.SidebarOpen = true
+			cst.Viewport.Fit()
+			for _, pct := range []int{125, 150} {
+				cst.Settings.UIScale = pct
+				for range 6 {
+					ctt.Advance(60 * time.Millisecond)
+					ctt.Frame()
+				}
+				z := float32(pct) / 100.0
+				winDst := myui.Rect{X: lastDst.X * z, Y: lastDst.Y * z, W: lastDst.W * z, H: lastDst.H * z}
+				if winDst.Y < topBarHeight*z-1.0 {
+					t.Fatalf("Fit at UI=%d%%: image top %.2f overlaps top bar %.2f", pct, winDst.Y, topBarHeight*z)
+				}
+				if winDst.Y+winDst.H > 800-bottomBarHeight*z+1.0 {
+					t.Fatalf("Fit at UI=%d%%: image bottom %.2f overlaps bottom bar %.2f", pct, winDst.Y+winDst.H, 800-bottomBarHeight*z)
+				}
+				wantRightEdge := 1280 - responsiveDrawerWidth(1280/z)*z
+				if winDst.X+winDst.W > wantRightEdge+1.5 {
+					t.Fatalf("Fit at UI=%d%%: image right %.2f overlaps right drawer %.2f", pct, winDst.X+winDst.W, wantRightEdge)
+				}
+			}
+		})
 	}
 }

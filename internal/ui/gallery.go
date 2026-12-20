@@ -30,6 +30,9 @@ func (a *AppUI) toggleGallery() {
 	}
 	st.GalleryOpen = !st.GalleryOpen
 	if st.GalleryOpen {
+		if st.Compare.Active {
+			st.ExitCompare(true)
+		}
 		st.SettingsOpen = false
 		st.PaletteOpen = false
 		a.dismissTransientPopovers()
@@ -449,6 +452,17 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 								a.gallerySelected = absPos
 								st.GalleryOpen = false
 								st.JumpTo(m.Index)
+							}
+							if !isCurrent {
+								gMenu := myui.ContextMenuBase(c, card, a.compareUI.itemCtxOpenPtr("gal:"+m.Path))
+								gMenu.Popup(func(panel myui.Element) {
+									panel.Width(210).Padding(ctxMenuPanelPad).Gap(1)
+									a.styleAcrylicPopover(panel, ctxMenuPanelRadius)
+									if ctxMenuItem(c, gMenu.Item(), IconCompare, tr.MenuCompareWithCur, "", false, false).Clicked() {
+										st.GalleryOpen = false
+										st.EnterCompareWith(m.Path)
+									}
+								})
 							}
 						}
 						for pad := rowEnd - r; pad < cols; pad++ {

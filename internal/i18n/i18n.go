@@ -513,8 +513,58 @@ type Strings struct {
 	AccentOptSystem     string
 	AccentOptCustom     string
 	SetAccentColorTitle string
-	SetReduceTransTitle string
-	SetIncContrastTitle string
+	SetReduceTransTitle   string
+	SetIncContrastTitle   string
+	SetSecUIScale         string
+	SetUIScaleTitle       string
+	SetUIScaleSub         string
+	SetUIScaleCustomTitle string
+	SetUIScaleCustomSub   string
+	UIScaleDecreaseTip    string
+	UIScaleIncreaseTip    string
+	UIScaleResetBtn       string
+	CmdUIScaleUp          string
+	CmdUIScaleDown        string
+	CmdUIScaleReset       string
+	ToastUIScaleFmt       string
+	DualCompareTip        string
+	MenuDualCompare       string
+	MenuCompareWithCur    string
+	CompareSideBySideTip  string
+	CompareSplitTip       string
+	CompareSyncLockTip    string
+	CompareSyncUnlockTip  string
+	CompareSwapTip        string
+	CompareExitTip        string
+	CompareEmptyTitle     string
+	CompareEmptyHint      string
+	ComparePickBtn        string
+	ComparePasteBtn       string
+	CompareReplaceA       string
+	CompareReplaceB       string
+	CompareExitKeep       string
+	CompareCopySlotFmt        string
+	CompareShowInFolderFmt    string
+	CompareSwitchToSplit      string
+	CompareSwitchToSideBySide string
+	CompareViewSub            string
+	CompareSyncShort          string
+	CompareSwapShort          string
+	CompareExitShort          string
+	CompareFlickerBadge   string
+	CompareFlickerHint    string
+	CompareDiffHeading    string
+	CompareDiffSame       string
+	CmdDualCompare        string
+	CmdCompareToggleLayout string
+	CmdCompareToggleSync  string
+	CmdCompareSwap        string
+	CmdComparePickB       string
+	ScDualCompare         string
+	ToastCompareEntered   string
+	ToastCompareSyncOn    string
+	ToastCompareSyncOff   string
+	ToastCompareSwapped   string
 	SetPinTitle        string
 	SetWinAssocTitle   string
 	BtnRegisterAssoc   string
@@ -1206,8 +1256,58 @@ var zhStrings = Strings{
 	AccentOptSystem:     "跟随系统",
 	AccentOptCustom:     "自定义",
 	SetAccentColorTitle: "自定义颜色",
-	SetReduceTransTitle: "减弱透明度",
-	SetIncContrastTitle: "增强对比度",
+	SetReduceTransTitle:   "减弱透明度",
+	SetIncContrastTitle:   "增强对比度",
+	SetSecUIScale:         "界面缩放",
+	SetUIScaleTitle:       "应用内缩放比例",
+	SetUIScaleSub:         "独立调整工具栏、面板与文字大小，不影响画布实际像素缩放",
+	SetUIScaleCustomTitle: "自定义倍率",
+	SetUIScaleCustomSub:   "75%–200% 微调，回车或失焦生效",
+	UIScaleDecreaseTip:    "缩小界面 (-5%)",
+	UIScaleIncreaseTip:    "放大界面 (+5%)",
+	UIScaleResetBtn:       "恢复 100%",
+	CmdUIScaleUp:          "界面缩放：放大",
+	CmdUIScaleDown:        "界面缩放：缩小",
+	CmdUIScaleReset:       "界面缩放：恢复 100%",
+	ToastUIScaleFmt:       "界面缩放：%d%%",
+	DualCompareTip:        "双图对比 (C)",
+	MenuDualCompare:       "双图对比",
+	MenuCompareWithCur:    "与当前图对比",
+	CompareSideBySideTip:  "左右并排对比",
+	CompareSplitTip:       "卷帘叠图对比",
+	CompareSyncLockTip:    "同步缩放与平移（点击解锁）",
+	CompareSyncUnlockTip:  "独立缩放与平移（点击同步）",
+	CompareSwapTip:        "交换左右图片 (A ⇄ B)",
+	CompareExitTip:        "退出双图对比 (Esc)",
+	CompareEmptyTitle:     "选择或拖入对比图片",
+	CompareEmptyHint:      "支持拖放图片到此处、选择文件或 Ctrl+V 粘贴",
+	ComparePickBtn:        "选择图片",
+	ComparePasteBtn:       "粘贴图片",
+	CompareReplaceA:       "替换 A 图...",
+	CompareReplaceB:       "替换 B 图...",
+	CompareExitKeep:       "退出并保留当前焦点图",
+	CompareCopySlotFmt:        "复制 %s 图",
+	CompareShowInFolderFmt:    "在资源管理器中显示 %s 图",
+	CompareSwitchToSplit:      "切换为卷帘对比",
+	CompareSwitchToSideBySide: "切换为并排对比",
+	CompareViewSub:            "视图",
+	CompareSyncShort:          "同步缩放与平移",
+	CompareSwapShort:          "交换 A / B",
+	CompareExitShort:          "退出双图对比",
+	CompareFlickerBadge:   "瞬切",
+	CompareFlickerHint:    "按住 \\ 瞬切另一张",
+	CompareDiffHeading:    "A / B 规格对照",
+	CompareDiffSame:       "一致",
+	CmdDualCompare:        "开启 / 退出双图对比",
+	CmdCompareToggleLayout: "双图对比：切换并排 / 卷帘",
+	CmdCompareToggleSync:  "双图对比：切换同步缩放",
+	CmdCompareSwap:        "双图对比：交换 A ⇄ B",
+	CmdComparePickB:       "双图对比：选择替换 B 图...",
+	ScDualCompare:         "双图对比",
+	ToastCompareEntered:   "已进入双图对比（按住 \\ 瞬切，Esc 退出）",
+	ToastCompareSyncOn:    "已开启同步缩放与平移",
+	ToastCompareSyncOff:   "已切换为独立缩放与平移",
+	ToastCompareSwapped:   "已交换 A / B 图片",
 	SetPinTitle:        "窗口始终置顶",
 	SetWinAssocTitle:   "默认打开方式",
 	BtnRegisterAssoc:   "立即注册",
@@ -1896,8 +1996,58 @@ var enStrings = Strings{
 	AccentOptSystem:     "Follow System",
 	AccentOptCustom:     "Custom",
 	SetAccentColorTitle: "Custom Color",
-	SetReduceTransTitle: "Reduce Transparency",
-	SetIncContrastTitle: "Increase Contrast",
+	SetReduceTransTitle:   "Reduce Transparency",
+	SetIncContrastTitle:   "Increase Contrast",
+	SetSecUIScale:         "Interface Scale",
+	SetUIScaleTitle:       "UI Scale",
+	SetUIScaleSub:         "Scale toolbars, panels, and text independently of canvas pixels",
+	SetUIScaleCustomTitle: "Custom Scale",
+	SetUIScaleCustomSub:   "75%–200% fine-tune; Enter or blur to apply",
+	UIScaleDecreaseTip:    "Decrease UI scale (-5%)",
+	UIScaleIncreaseTip:    "Increase UI scale (+5%)",
+	UIScaleResetBtn:       "Reset",
+	CmdUIScaleUp:          "UI Scale: Increase",
+	CmdUIScaleDown:        "UI Scale: Decrease",
+	CmdUIScaleReset:       "UI Scale: Reset to 100%",
+	ToastUIScaleFmt:       "UI Scale: %d%%",
+	DualCompareTip:        "Dual-Image Compare (C)",
+	MenuDualCompare:       "Dual-Image Compare",
+	MenuCompareWithCur:    "Compare with Current",
+	CompareSideBySideTip:  "Side-by-Side Compare",
+	CompareSplitTip:       "Split Curtain Compare",
+	CompareSyncLockTip:    "Sync Zoom & Pan (click to unlock)",
+	CompareSyncUnlockTip:  "Independent Zoom & Pan (click to sync)",
+	CompareSwapTip:        "Swap Images (A ⇄ B)",
+	CompareExitTip:        "Exit Compare (Esc)",
+	CompareEmptyTitle:     "Drop or Choose a Second Image",
+	CompareEmptyHint:      "Drop an image here, browse files, or paste with Ctrl+V",
+	ComparePickBtn:        "Choose Image",
+	ComparePasteBtn:       "Paste Image",
+	CompareReplaceA:       "Replace Image A...",
+	CompareReplaceB:       "Replace Image B...",
+	CompareExitKeep:       "Exit & Keep Focused Image",
+	CompareCopySlotFmt:        "Copy Image %s",
+	CompareShowInFolderFmt:    "Show Image %s in Folder",
+	CompareSwitchToSplit:      "Switch to Split Curtain",
+	CompareSwitchToSideBySide: "Switch to Side-by-Side",
+	CompareViewSub:            "View",
+	CompareSyncShort:          "Sync Zoom & Pan",
+	CompareSwapShort:          "Swap A / B",
+	CompareExitShort:          "Exit Compare",
+	CompareFlickerBadge:   "Peek",
+	CompareFlickerHint:    "Hold \\ to peek",
+	CompareDiffHeading:    "A vs B Comparison",
+	CompareDiffSame:       "Same",
+	CmdDualCompare:        "Toggle Dual-Image Compare",
+	CmdCompareToggleLayout: "Compare: Toggle Side-by-Side / Split",
+	CmdCompareToggleSync:  "Compare: Toggle Sync Zoom & Pan",
+	CmdCompareSwap:        "Compare: Swap A ⇄ B",
+	CmdComparePickB:       "Compare: Choose Image B...",
+	ScDualCompare:         "Dual-Image Compare",
+	ToastCompareEntered:   "Dual-Image Compare (hold \\ to peek, Esc to exit)",
+	ToastCompareSyncOn:    "Sync zoom & pan enabled",
+	ToastCompareSyncOff:   "Independent zoom & pan enabled",
+	ToastCompareSwapped:   "Swapped images A and B",
 	SetPinTitle:        "Always On Top",
 	SetWinAssocTitle:   "Windows Open With",
 	BtnRegisterAssoc:   "Register",

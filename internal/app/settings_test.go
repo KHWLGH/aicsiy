@@ -450,3 +450,96 @@ func TestGitHubMirrorSettingSanitizeAndPersist(t *testing.T) {
 		t.Fatalf("expected insecure http mirror cleared by Sanitize, got %q", bad.GitHubMirrorURL)
 	}
 }
+
+func TestUIScaleSettingSanitizeStepAndPersist(t *testing.T) {
+	def := DefaultSettings()
+	if def.UIScale != DefaultUIScale || DefaultUIScale != 100 {
+		t.Fatalf("expected default UIScale=100, got %d", def.UIScale)
+	}
+	if def.EffectiveUIScale() != 1.0 {
+		t.Fatalf("expected default EffectiveUIScale=1.0, got %v", def.EffectiveUIScale())
+	}
+
+	clampCases := []struct {
+		in, want int
+	}{
+		{-25, 100},
+		{0, 100},
+		{1, 75},
+		{50, 75},
+		{75, 75},
+		{90, 90},
+		{110, 110},
+		{115, 115},
+		{200, 200},
+		{250, 200},
+	}
+	for _, tc := range clampCases {
+		if got := ClampUIScale(tc.in); got != tc.want {
+			t.Fatalf("ClampUIScale(%d) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+
+	stepCases := []struct {
+		cur, delta, want int
+	}{
+		{75, -1, 75},
+		{75, +1, 80},
+		{80, +1, 90},
+		{90, +1, 100},
+		{100, +1, 110},
+		{110, +1, 125},
+		{125, +1, 150},
+		{150, +1, 175},
+		{175, +1, 200},
+		{200, +1, 200},
+		{200, -1, 175},
+		{115, +1, 125},
+		{115, -1, 110},
+		{115, 0, 115},
+		{0, +1, 110},
+		{0, -1, 90},
+	}
+	for _, tc := range stepCases {
+		if got := StepUIScale(tc.cur, tc.delta); got != tc.want {
+			t.Fatalf("StepUIScale(%d, %d) = %d, want %d", tc.cur, tc.delta, got, tc.want)
+		}
+	}
+
+	// Legacy settings.json without ui_scale defaults cleanly to 100.
+	legacyPath := filepath.Join(t.TempDir(), "legacy_no_uiscale.json")
+	if err := os.WriteFile(legacyPath, []byte(`{"language":"zh-Hans"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if loaded := LoadSettings(legacyPath); loaded.UIScale != 100 {
+		t.Fatalf("expected legacy JSON without ui_scale to default to 100, got %d", loaded.UIScale)
+	}
+
+	// Round-trip valid custom scale.
+	cfgPath := filepath.Join(t.TempDir(), "uiscale.json")
+	cfg := DefaultSettings()
+	cfg.UIScale = 125
+	if err := SaveSettings(cfgPath, cfg); err != nil {
+		t.Fatalf("SaveSettings failed: %v", err)
+	}
+	reloaded := LoadSettings(cfgPath)
+	if reloaded.UIScale != 125 || reloaded.EffectiveUIScale() != 1.25 {
+		t.Fatalf("expected UIScale=125 (1.25) after reload, got %d (%v)", reloaded.UIScale, reloaded.EffectiveUIScale())
+	}
+
+	// Out-of-range JSON values sanitize cleanly on load.
+	highPath := filepath.Join(t.TempDir(), "uiscale_high.json")
+	if err := os.WriteFile(highPath, []byte(`{"ui_scale":350}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if loaded := LoadSettings(highPath); loaded.UIScale != 200 {
+		t.Fatalf("expected ui_scale=350 to sanitize to 200, got %d", loaded.UIScale)
+	}
+	lowPath := filepath.Join(t.TempDir(), "uiscale_low.json")
+	if err := os.WriteFile(lowPath, []byte(`{"ui_scale":40}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if loaded := LoadSettings(lowPath); loaded.UIScale != 75 {
+		t.Fatalf("expected ui_scale=40 to sanitize to 75, got %d", loaded.UIScale)
+	}
+}

@@ -23,6 +23,53 @@ const (
 
 const DefaultAccentHex = "#38BDF8"
 
+const (
+	MinUIScale     = 75
+	MaxUIScale     = 200
+	DefaultUIScale = 100
+)
+
+var (
+	UIScalePresets = []int{90, 100, 110, 125, 150}
+	UIScaleLadder  = []int{75, 80, 90, 100, 110, 125, 150, 175, 200}
+)
+
+// ClampUIScale normalizes a UI scale percentage to [MinUIScale, MaxUIScale], defaulting <= 0 to DefaultUIScale.
+func ClampUIScale(pct int) int {
+	if pct <= 0 {
+		return DefaultUIScale
+	}
+	if pct < MinUIScale {
+		return MinUIScale
+	}
+	if pct > MaxUIScale {
+		return MaxUIScale
+	}
+	return pct
+}
+
+// StepUIScale steps cur along UIScaleLadder in the direction of delta (+1 up, -1 down).
+func StepUIScale(cur, delta int) int {
+	cur = ClampUIScale(cur)
+	if delta > 0 {
+		for _, v := range UIScaleLadder {
+			if v > cur {
+				return v
+			}
+		}
+		return MaxUIScale
+	}
+	if delta < 0 {
+		for i := len(UIScaleLadder) - 1; i >= 0; i-- {
+			if UIScaleLadder[i] < cur {
+				return UIScaleLadder[i]
+			}
+		}
+		return MinUIScale
+	}
+	return cur
+}
+
 // WheelBehavior controls plain mouse wheel notches over the canvas (Ctrl+Wheel always zooms).
 type WheelBehavior uint8
 
@@ -67,6 +114,7 @@ type Settings struct {
 	ThemeMode          ThemeMode     `json:"theme_mode"`         // 0=Follow System (default), 1=Dark, 2=Light
 	AccentMode         AccentMode    `json:"accent_mode"`        // 0=Follow System (default), 1=Custom
 	AccentColor        string        `json:"accent_color,omitempty"` // Custom #RRGGBB accent color when AccentMode==AccentCustom
+	UIScale            int           `json:"ui_scale,omitempty"`     // In-app UI scale percentage [75..200] (default 100 = match system DPI)
 	ReduceTransparency bool          `json:"reduce_transparency"`    // Accessibility: replaces translucent flyouts with solid surfaces
 	IncreaseContrast   bool          `json:"increase_contrast"`      // Accessibility: sharpens borders & hairlines
 	WheelMode          WheelBehavior  `json:"wheel_mode"`           // 0=Zoom, 1=Prev/Next Image
@@ -125,6 +173,11 @@ func NormalizeHexColor(raw string) (r, g, b uint8, norm string, ok bool) {
 	return rawBytes[0], rawBytes[1], rawBytes[2], fmt.Sprintf("#%02X%02X%02X", rawBytes[0], rawBytes[1], rawBytes[2]), true
 }
 
+// EffectiveUIScale returns the active in-app UI zoom multiplier (e.g., 1.25 for 125%).
+func (s Settings) EffectiveUIScale() float32 {
+	return float32(ClampUIScale(s.UIScale)) / 100.0
+}
+
 // DefaultSettings returns factory default settings tuned for neutral Dark / Light / Follow System themes.
 func DefaultSettings() Settings {
 	return Settings{
@@ -132,6 +185,7 @@ func DefaultSettings() Settings {
 		ThemeMode:           ThemeSystem,
 		AccentMode:          AccentSystem,
 		AccentColor:         DefaultAccentHex,
+		UIScale:             DefaultUIScale,
 		ReduceTransparency:  false,
 		IncreaseContrast:    false,
 		WheelMode:           WheelZoom,
@@ -181,6 +235,7 @@ func (s *Settings) Sanitize() {
 	} else {
 		s.AccentColor = DefaultAccentHex
 	}
+	s.UIScale = ClampUIScale(s.UIScale)
 	if !s.AlphaGridCustomized {
 		s.ShowAlphaGrid = true
 		s.AlphaGridCustomized = true

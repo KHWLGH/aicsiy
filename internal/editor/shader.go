@@ -497,7 +497,11 @@ func (g *GPUGrader) DrawBitmap(
 		(math.Abs(recipe.StraightenDeg) > 0.005 || recipe.HasPerspectiveEdits())
 	showClip := g.ShowClip && !showOriginal
 
-	dpiScale := float64(max(p.Scale(), 1.0))
+	ps := p.Scale()
+	if ps <= 0 {
+		ps = 1.0
+	}
+	dpiScale := float64(max(ps, 0.25))
 	physW := max(float64(dst.W)*dpiScale, 1.0)
 	physH := max(float64(dst.H)*dpiScale, 1.0)
 	texW, texH := float64(max(rawW, 1)), float64(max(rawH, 1))

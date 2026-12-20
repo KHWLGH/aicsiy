@@ -134,7 +134,7 @@ func paintAcrylicNoise(p *myui.Painter, box myui.Rect, radius, alpha float32) {
 	if bmp == nil {
 		return
 	}
-	s := max(p.Scale(), 1)
+	s := safePixelScale(p.Scale())
 	tile := float32(acrylicNoiseTile) / s
 	opt := myui.ImageOptions{Tint: myui.RGBA(255, 255, 255, alpha)}
 	p.Clip(box, radius, func() {

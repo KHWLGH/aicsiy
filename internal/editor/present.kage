@@ -160,7 +160,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 	var c vec4
 	if HQResample > 0.5 {
-		stepDIP := 1.0 / max(pixelScale(), 1.0)
+		stepDIP := 1.0 / max(pixelScale(), 0.25)
 		dxPx := mapPosToSrcPx(pos+vec2(stepDIP, 0.0), rs, sz).xy - px
 		dyPx := mapPosToSrcPx(pos+vec2(0.0, stepDIP), rs, sz).xy - px
 		lenX := length(dxPx)

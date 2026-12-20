@@ -31,6 +31,7 @@ const (
 	ShortcutTrashFile     ShortcutID = "trash_file"
 	ShortcutPermDelete    ShortcutID = "perm_delete"
 	ShortcutGallery       ShortcutID = "gallery"
+	ShortcutDualCompare   ShortcutID = "dual_compare"
 	ShortcutSlideshow     ShortcutID = "slideshow"
 	ShortcutRenameFile    ShortcutID = "rename_file"
 	ShortcutRefresh       ShortcutID = "refresh"
@@ -131,6 +132,7 @@ var allShortcutDefs = []ShortcutDef{
 	{ShortcutTrashFile, ScopeInspect, "Delete"},
 	{ShortcutPermDelete, ScopeInspect, "Shift+Delete"},
 	{ShortcutGallery, ScopeInspect, "G"},
+	{ShortcutDualCompare, ScopeInspect, "C"},
 	{ShortcutSlideshow, ScopeInspect, "S"},
 	{ShortcutRenameFile, ScopeInspect, "F2"},
 	{ShortcutRefresh, ScopeInspect, "F5"},

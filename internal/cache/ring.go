@@ -107,6 +107,7 @@ type RingCache struct {
 	estBytesAvg    int64
 	windowOrder    []string // normalized cache keys in priority order (primary first)
 	lastPrimaryKey string
+	pinnedKey      string          // Optional secondary slot pinned during Dual-Image Compare
 	budgetEvicted  map[string]bool // neighbors already evicted for budget under current primary
 	previewGate    chan struct{}
 	primarySem     chan struct{}
@@ -229,6 +230,26 @@ func (rc *RingCache) isPrimaryLoadingLocked() bool {
 	return ok && ent.State == StateLoading
 }
 
+func (rc *RingCache) isPrimaryOrPinnedLocked(k string) bool {
+	return k != "" && (k == rc.lastPrimaryKey || k == rc.pinnedKey)
+}
+
+// SetPinnedPath pins an optional secondary image path (e.g. Dual-Image Compare partner slot)
+// so it stays fast-lane decoded, resists byte-budget eviction, and retains full-res upgrades.
+func (rc *RingCache) SetPinnedPath(path string) {
+	key := ""
+	if path != "" {
+		key = cachePathKey(path)
+	}
+	rc.mu.Lock()
+	rc.pinnedKey = key
+	if key != "" && rc.budgetEvicted != nil {
+		delete(rc.budgetEvicted, key)
+	}
+	rc.cond.Broadcast()
+	rc.mu.Unlock()
+}
+
 // hasHigherPriorityReadyLocked reports whether any higher-priority neighbor in windowOrder
 // has already finished its SkipBackground check and is waiting to claim a worker slot.
 // Entries still running SkipBackground or yielding for RAW preview never head-of-line block
@@ -313,10 +334,10 @@ func (rc *RingCache) enforceByteBudgetLocked(fresh *decoder.Asset) (evictedFresh
 	if len(rc.windowOrder) > 0 {
 		primary = rc.windowOrder[0]
 	}
-	// Evict in reverse window priority order (furthest neighbor first).
+	// Evict in reverse window priority order (furthest neighbor first), never evicting primary or pinned compare slot.
 	for i := len(rc.windowOrder) - 1; i >= 1 && total > rc.maxBytes; i-- {
 		k := rc.windowOrder[i]
-		if k == "" || k == primary {
+		if k == "" || k == primary || k == rc.pinnedKey {
 			continue
 		}
 		if ent, ok := rc.entries[k]; ok {
@@ -375,6 +396,8 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 	}
 	var firstPaint *Entry
 	var primaryTask *pendingTask
+	var pinnedFirstPaint *Entry
+	var pinnedTask *pendingTask
 	var upgradeEntry *Entry
 	var upgradeCtx context.Context
 	var neighborTasks []pendingTask
@@ -399,8 +422,9 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 	}
 	// Enforce single-active full-res L0: any former primary moving into a neighbor slot drops L0
 	// immediately and retains its already-computed Lanczos-3 Fit mip for 0ms back-stepping.
+	// Pinned compare partner slots keep full-res & active upgrades intact.
 	for k, entry := range rc.entries {
-		if k == primaryKey {
+		if k == primaryKey || k == rc.pinnedKey {
 			continue
 		}
 		entry.cancelUpgradeLocked()
@@ -461,13 +485,22 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 		if k == "" || k == primaryKey {
 			continue
 		}
-		if budgetAlreadyFull || rc.budgetEvicted[k] {
+		isPinned := k == rc.pinnedKey
+		if existing, exists := rc.entries[k]; exists {
+			if isPinned && existing.State == StateLoading && !existing.promoted {
+				if existing.Asset == nil {
+					pinnedFirstPaint = existing
+				}
+				existing.markPromotedLocked()
+			}
+			continue
+		}
+		if !isPinned && (budgetAlreadyFull || rc.budgetEvicted[k]) {
 			// Already at/over byte budget or previously evicted under current primary: do not thrash.
 			continue
 		}
-		if _, exists := rc.entries[k]; !exists {
-			ctx, cancel := context.WithCancel(context.Background())
-			wantPreview := rc.preview != nil
+		ctx, cancel := context.WithCancel(context.Background())
+		if isPinned {
 			ent := &Entry{
 				Path:        orderedPaths[i],
 				key:         k,
@@ -476,16 +509,35 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 				cancel:      cancel,
 				done:        make(chan struct{}),
 				promote:     make(chan struct{}),
-				bgChecked:   skipBg == nil,
-				previewDone: !wantPreview,
+				promoted:    true,
+				bgChecked:   true,
+				previewDone: true,
 			}
+			close(ent.promote)
 			rc.putEntryLocked(ent)
-			neighborTasks = append(neighborTasks, pendingTask{
-				ctx:         ctx,
-				entry:       ent,
-				wantPreview: wantPreview, // All 3 neighbors (+1, +2, -1) get instant RAW preview prefetch
-			})
+			pinnedFirstPaint = ent
+			t := pendingTask{ctx: ctx, entry: ent}
+			pinnedTask = &t
+			continue
 		}
+		wantPreview := rc.preview != nil
+		ent := &Entry{
+			Path:        orderedPaths[i],
+			key:         k,
+			State:       StateLoading,
+			ctx:         ctx,
+			cancel:      cancel,
+			done:        make(chan struct{}),
+			promote:     make(chan struct{}),
+			bgChecked:   skipBg == nil,
+			previewDone: !wantPreview,
+		}
+		rc.putEntryLocked(ent)
+		neighborTasks = append(neighborTasks, pendingTask{
+			ctx:         ctx,
+			entry:       ent,
+			wantPreview: wantPreview, // All 3 neighbors (+1, +2, -1) get instant RAW preview prefetch
+		})
 	}
 	rc.cond.Broadcast()
 	rc.mu.Unlock()
@@ -495,6 +547,12 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 	}
 	if primaryTask != nil {
 		go rc.loadAsync(primaryTask.ctx, primaryTask.entry, nil)
+	}
+	if pinnedFirstPaint != nil && rc.preview != nil {
+		go rc.loadPreview(pinnedFirstPaint, true, true, nil)
+	}
+	if pinnedTask != nil {
+		go rc.loadAsync(pinnedTask.ctx, pinnedTask.entry, nil)
 	}
 	if upgradeEntry != nil {
 		go rc.upgradeFitProxy(upgradeCtx, upgradeEntry)
@@ -800,7 +858,7 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, skipBg func(s
 		entry.State = StateError
 		entry.Err = err
 	} else {
-		isCurrentPrimary := rc.lastPrimaryKey == target.key
+		isCurrentPrimary := rc.isPrimaryOrPinnedLocked(target.key)
 		if !isCurrentPrimary && !fullNeighbors && demoteMax > 0 && asset != nil && !asset.IsFitProxy() {
 			asset.DemoteToFitProxy(demoteMax)
 		}
@@ -905,7 +963,7 @@ func (rc *RingCache) upgradeFitProxy(ctx context.Context, target *Entry) {
 	}
 	rc.mu.Lock()
 	entry, ok := rc.entries[target.key]
-	stillPrimary := ok && entry == target && ctx.Err() == nil && rc.lastPrimaryKey == target.key
+	stillPrimary := ok && entry == target && ctx.Err() == nil && rc.isPrimaryOrPinnedLocked(target.key)
 	if !stillPrimary {
 		if ok && entry == target {
 			target.upgrading = false
@@ -986,7 +1044,7 @@ func (rc *RingCache) TrimTo(keepPath string) {
 	rc.mu.Lock()
 	clear(rc.budgetEvicted)
 	for k, ent := range rc.entries {
-		if k == keepKey {
+		if k == keepKey || (rc.pinnedKey != "" && k == rc.pinnedKey) {
 			continue
 		}
 		ent.cancelAllLocked()
@@ -995,12 +1053,17 @@ func (rc *RingCache) TrimTo(keepPath string) {
 		}
 		rc.deleteEntryLocked(k)
 	}
+	rc.windowOrder = rc.windowOrder[:0]
 	if _, kept := rc.entries[keepKey]; kept {
-		rc.windowOrder = append(rc.windowOrder[:0], keepKey)
+		rc.windowOrder = append(rc.windowOrder, keepKey)
 		rc.lastPrimaryKey = keepKey
 	} else {
-		rc.windowOrder = rc.windowOrder[:0]
 		rc.lastPrimaryKey = ""
+	}
+	if rc.pinnedKey != "" && rc.pinnedKey != keepKey {
+		if _, kept := rc.entries[rc.pinnedKey]; kept {
+			rc.windowOrder = append(rc.windowOrder, rc.pinnedKey)
+		}
 	}
 	rc.cond.Broadcast()
 	rc.mu.Unlock()

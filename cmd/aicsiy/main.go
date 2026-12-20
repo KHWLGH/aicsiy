@@ -817,7 +817,7 @@ func main() {
 
 	// Load persisted settings early so CLI image decoding & single-instance IPC can start BEFORE Win32/D3D11 init!
 	state.LoadUserSettings(app.DefaultSettingsPath(), nil)
-	state.Viewport.SyncDeviceScale(platform.WindowScale(0))
+	state.SyncDeviceScale(platform.WindowScale(0) * state.Settings.EffectiveUIScale())
 
 	var cliPaths []string
 	var cliAction string
@@ -1138,7 +1138,7 @@ func main() {
 		})
 		state.ApplyPendingHydration()
 		hwndInit := win.NativeHandle()
-		state.Viewport.SyncDeviceScale(platform.WindowScale(hwndInit))
+		state.SyncDeviceScale(platform.WindowScale(hwndInit) * state.Settings.EffectiveUIScale())
 		// Fast check (~0.01ms): re-query display ICC / SDR white level off the UI thread if the restored
 		// window landed on a different monitor than the primary display probed at startup, or if the
 		// startup probe has not resolved the monitor name yet.
@@ -1200,7 +1200,7 @@ func main() {
 					nowActive := radiance.HasActiveDisplayICC()
 					initMonMu.Unlock()
 					win.Update(func() {
-						state.Viewport.SyncDeviceScale(scale)
+						state.SyncDeviceScale(scale * state.Settings.EffectiveUIScale())
 						if changed && (prevActive || nowActive) && state.Settings.ColorManagement && state.HasImage() {
 							state.ReloadColorManagedImages()
 						}

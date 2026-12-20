@@ -141,7 +141,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 	// 7. Crisp 1:1 physical-pixel monochrome frosted acrylic micro-grain (compensated for Mica alpha).
 	if NoiseAmt > 0.0001 {
-		px := floor(pos * max(pixelScale(), 1.0))
+		px := floor(pos * max(pixelScale(), 0.25))
 		noiseGain := 1.0 / max(alpha, 0.55)
 		col = col + vec3(acrylicNoise(px) * NoiseAmt * noiseGain)
 	}
@@ -175,7 +175,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 			nrm = vec2(0.0, sy)
 		}
 
-		pw := 1.0 / max(pixelScale(), 1.0)
+		pw := 1.0 / max(pixelScale(), 0.25)
 		rimW := max(1.0, pw)
 		rimMask := 1.0 - smoothstep(rimW * 0.35, rimW * 1.35, inDist)
 

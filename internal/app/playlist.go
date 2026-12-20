@@ -865,6 +865,19 @@ func (p *Playlist) At(i int) string {
 	return p.files[i]
 }
 
+// IndexOf returns the 0-based index of target in the playlist (using platform path comparison), or -1 if absent.
+func (p *Playlist) IndexOf(target string) int {
+	if target == "" {
+		return -1
+	}
+	for i, f := range p.files {
+		if platform.EqualPath(f, target) {
+			return i
+		}
+	}
+	return -1
+}
+
 // Files returns a copy of all paths in the playlist.
 func (p *Playlist) Files() []string {
 	out := make([]string, len(p.files))

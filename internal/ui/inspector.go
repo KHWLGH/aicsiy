@@ -101,6 +101,10 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 	tr := a.tr()
 	_, asset, _ := st.CurrentAsset()
 	curPath := st.Playlist.Current()
+	if st.Compare.Active {
+		_, asset, _ = st.CompareAsset(st.Compare.Focus)
+		curPath = st.CompareFocusedPath()
+	}
 
 	var rec cache.MetaRecord
 	if curPath != "" {
@@ -115,6 +119,9 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 		Grow(1).Shrink(1).MinHeight(0).FillWidth().
 		Children(func() {
 			myui.Column(c).FillWidth().Padding(12, sidePad, 16, sidePad).Gap(16).Children(func() {
+				if st.Compare.Active {
+					a.buildCompareInspectorHeader(c, drawerW, cellPad, dividerInset)
+				}
 				if asset == nil {
 					myui.Text(c, tr.EmptyInspector).FontSize(12).TextColor(ColorTextMuted)
 					return

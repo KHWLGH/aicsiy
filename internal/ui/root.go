@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -72,6 +73,8 @@ type AppUI struct {
 	Annotations        editor.AnnotationStack
 	annotateUI         AnnotateUIState
 	grader             *editor.GPUGrader
+	compareGrader      *editor.GPUGrader
+	compareUI          CompareUIState
 	dial               DialState
 	cropDrag           CropDragState
 	renamedActivePath  string
@@ -173,15 +176,20 @@ type AppUI struct {
 	resizeLockAspect  bool
 	animEditNotedPath string
 
-	CompareHoldActive bool
-	origPillPressed   bool
+	CompareHoldActive    bool
+	CompareFlickerActive bool
+	origPillPressed      bool
 
 	// Per-frame accessibility, material telemetry & custom accent draft plus reusable shader uniforms
-	sysReduceTrans  bool
-	sysIncContrast  bool
-	telemetry       MaterialTelemetry
-	accentHexDraft   string
-	acrylicVals      *uiShaderValues
+	sysReduceTrans     bool
+	sysIncContrast     bool
+	telemetry          MaterialTelemetry
+	accentHexDraft     string
+	uiScaleDraft       string
+	uiScaleFocused     bool
+	uiScaleScrollNeed  bool
+	lastAppliedUIScale float32
+	acrylicVals        *uiShaderValues
 	acrylicFallback  atomic.Bool
 	viewFrames       uint32
 	gpuWarmState     atomic.Uint32 // 0=cold, 1=compiling AST async, 2=ready for 1x1 GPU warmup, 3=warmed
@@ -449,10 +457,12 @@ func armDropOnUploadIfSupported(bmp *myui.Bitmap) {
 }
 
 func (a *AppUI) clearGraderAssetRefs() {
-	if a.grader == nil {
-		return
+	if a.grader != nil {
+		a.grader.ClearAssetRefs()
 	}
-	a.grader.ClearAssetRefs()
+	if a.compareGrader != nil {
+		a.compareGrader.ClearAssetRefs()
+	}
 }
 
 func (a *AppUI) drainDeferredDisposals() {
@@ -685,6 +695,7 @@ func NewAppUI(state *app.State) *AppUI {
 		theme:           DarkroomTheme(),
 		Recipe:          editor.NewRecipe(),
 		grader:          editor.NewGPUGrader(),
+		compareGrader:   editor.NewGPUGrader(),
 		thumbAlphaCache: make(map[string]thumbAlphaEntry),
 	}
 	a.annotateUI.Tool = editor.AnnotateArrow
@@ -726,7 +737,7 @@ func NewAppUI(state *app.State) *AppUI {
 		if a.isCropAppliedOnStage() {
 			crop = rec.Crop
 		}
-		dpi := float64(max(p.Scale(), 1))
+		dpi := float64(safePixelScale(p.Scale()))
 		logicalMipShrink := computeLogicalMipShrink(asset.Width, asset.Height, dst, dpi, crop, a.State.Viewport.Rotation90)
 		displayMipShrink := computeDisplayMipShrink(asset, dst, dpi, crop, a.State.Viewport.Rotation90)
 		if asset.IsFitProxy() && (displayMipShrink < 1.05 || a.isEditingMode()) && a.State != nil && a.State.Cache != nil {
@@ -1321,6 +1332,58 @@ func (a *AppUI) performRedo(c *myui.Context) bool {
 	return false
 }
 
+func safePixelScale(s float32) float32 {
+	if s <= 0 || math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) {
+		return 1.0
+	}
+	return max(s, 0.25)
+}
+
+func (a *AppUI) syncUIScale(c *myui.Context) {
+	if a == nil || a.State == nil {
+		return
+	}
+	target := a.State.Settings.EffectiveUIScale()
+	if a.lastAppliedUIScale > 0 && math.Abs(float64(target-a.lastAppliedUIScale)) > 1e-4 && a.State.Viewport.DeviceScale > 0 {
+		a.State.Viewport.SyncDeviceScale(a.State.Viewport.DeviceScale * (target / a.lastAppliedUIScale))
+	}
+	a.lastAppliedUIScale = target
+	if c != nil {
+		c.SetZoom(target)
+	}
+}
+
+func (a *AppUI) setUIScalePct(c *myui.Context, pct int) {
+	if a == nil || a.State == nil {
+		return
+	}
+	pct = app.ClampUIScale(pct)
+	a.uiScaleDraft = strconv.Itoa(pct)
+	if a.State.Settings.UIScale != pct {
+		a.State.Settings.UIScale = pct
+		a.State.PersistSettings()
+		if a.State.SettingsOpen && a.State.SettingsCat == app.SettingsAppearance {
+			a.uiScaleScrollNeed = true
+		}
+	}
+	if c != nil {
+		a.syncUIScale(c)
+	}
+}
+
+func parseUIScaleInput(raw string) (int, bool) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimSpace(strings.TrimSuffix(s, "%"))
+	if s == "" {
+		return 0, false
+	}
+	v, err := strconv.Atoi(s)
+	if err != nil || v <= 0 {
+		return 0, false
+	}
+	return app.ClampUIScale(v), true
+}
+
 // View is the root MyGo native GPU view builder invoked every frame.
 func (a *AppUI) View(c *myui.Context) {
 	prefs := c.Preferences()
@@ -1329,6 +1392,7 @@ func (a *AppUI) View(c *myui.Context) {
 	a.telemetry = MaterialTelemetry{}
 	a.syncActiveAccent(c)
 	c.SetTheme(a.theme)
+	a.syncUIScale(c)
 
 	// Enable OS IME strictly when a text field (Command Palette, Rename, Password, Gallery Search, or Text Annotation) takes focus;
 	// keep IME disabled otherwise so single-key viewer shortcuts work seamlessly under Chinese IMEs!
@@ -1384,6 +1448,7 @@ func (a *AppUI) View(c *myui.Context) {
 		a.historyPopoverOpen = false
 	}
 	a.CompareHoldActive = a.isEditingMode() && !blockingModal && (a.isHoldOriginalKeyDown(c) || a.origPillPressed)
+	a.CompareFlickerActive = st.Mode == app.ModeInspect && st.Compare.Active && !blockingModal && a.isHoldOriginalKeyDown(c)
 
 	a.toastMu.Lock()
 	queuedToasts := a.pendingToasts
@@ -1417,6 +1482,15 @@ func (a *AppUI) View(c *myui.Context) {
 	a.wasHasImage = hasImg
 
 	curState, curAsset, _ := st.CurrentAsset()
+	if st.Compare.Active {
+		sA, aA, _ := st.CompareAsset(app.CompareSlotA)
+		sB, aB, _ := st.CompareAsset(app.CompareSlotB)
+		if aB != nil && aB.IsHDR() {
+			curState, curAsset = sB, aB
+		} else {
+			curState, curAsset = sA, aA
+		}
+	}
 	a.updateHDRFloatCooldown(c, curState, curAsset)
 
 	root := myui.Box(c.Key("aicsiy-root")).Fill()
@@ -1463,7 +1537,7 @@ func (a *AppUI) View(c *myui.Context) {
 	}
 	// Paint clean solid neutral theme floor (Dark or Light; Pure Canvas follows active theme).
 	root.Draw(func(p *myui.Painter, r myui.Rect) {
-		if st.Viewport.SyncDeviceScale(max(p.Scale(), 1.0)) {
+		if st.SyncDeviceScale(safePixelScale(p.Scale())) {
 			p.After(0)
 		}
 		if gen := gpuGenerationOf(p); gen != 0 {
@@ -1884,6 +1958,8 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			st.PureCanvas = false
 		case st.Host != nil && st.Host.IsFullScreen():
 			st.Host.ToggleFullScreen()
+		case st.Compare.Active:
+			st.ExitCompare(true)
 		case a.adjustUI.wbPickerActive:
 			a.adjustUI.wbPickerActive = false
 			a.adjustUI.wbHoverValid = false
@@ -1995,15 +2071,16 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		}
 		return
 	}
-	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutPermDelete, false) {
+	// Read-only Dual-Image Compare strictly disables Delete / Shift+Delete / Rename / Slideshow.
+	if st.Mode == app.ModeInspect && !st.Compare.Active && a.matchShortcut(c, app.ShortcutPermDelete, false) {
 		a.requestPermDeleteCurrent(c)
 		return
 	}
-	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutTrashFile, false) {
+	if st.Mode == app.ModeInspect && !st.Compare.Active && a.matchShortcut(c, app.ShortcutTrashFile, false) {
 		a.requestTrashCurrent(c)
 		return
 	}
-	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutRenameFile, false) {
+	if st.Mode == app.ModeInspect && !st.Compare.Active && a.matchShortcut(c, app.ShortcutRenameFile, false) {
 		a.openRenameModal()
 		return
 	}
@@ -2015,23 +2092,30 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		a.ToggleGallery()
 		return
 	}
-	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutSlideshow, false) && st.HasImage() {
+	if st.Mode == app.ModeInspect && st.HasImage() && a.matchShortcut(c, app.ShortcutDualCompare, false) {
+		if st.ToggleCompare() {
+			c.Toast(a.tr().ToastCompareEntered)
+		}
+		a.wakeChrome()
+		return
+	}
+	if st.Mode == app.ModeInspect && !st.Compare.Active && a.matchShortcut(c, app.ShortcutSlideshow, false) && st.HasImage() {
 		a.toggleSlideshow(c)
 		return
 	}
-	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutTogglePlay, false) {
+	if st.Mode == app.ModeInspect && !st.Compare.Active && a.matchShortcut(c, app.ShortcutTogglePlay, false) {
 		if a.togglePlayPause() {
 			a.wakeChrome()
 			return
 		}
 	}
-	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutPrevFrame, true) {
+	if st.Mode == app.ModeInspect && !st.Compare.Active && a.matchShortcut(c, app.ShortcutPrevFrame, true) {
 		if a.stepAnimOrPage(-1) {
 			a.wakeChrome()
 			return
 		}
 	}
-	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutNextFrame, true) {
+	if st.Mode == app.ModeInspect && !st.Compare.Active && a.matchShortcut(c, app.ShortcutNextFrame, true) {
 		if a.stepAnimOrPage(+1) {
 			a.wakeChrome()
 			return
@@ -2120,6 +2204,8 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	if a.matchShortcut(c, app.ShortcutPixelZoom, false) {
 		st.Viewport.Pixelated = !st.Viewport.Pixelated
 		st.Settings.Pixelated = st.Viewport.Pixelated
+		st.Compare.SlotA.Viewport.Pixelated = st.Settings.Pixelated
+		st.Compare.SlotB.Viewport.Pixelated = st.Settings.Pixelated
 		st.PersistSettings()
 		if st.Viewport.Pixelated {
 			c.Toast(a.tr().ToastPixelOn)
@@ -2177,7 +2263,25 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 
 	// Fit / 1:1 Actual Size / Fit Width / Lock Zoom / Alpha Grid Light / Zoom In / Zoom Out
 	if a.matchShortcut(c, app.ShortcutFitStage, false) {
-		st.Viewport.Fit()
+		if st.Compare.Active {
+			pW, pH := comparePaneSize(st.Compare.Layout, stageW, stageH)
+			pIns := comparePaneInsets(st.Compare.Layout, insets, st.PureCanvas)
+			st.CompareFocusedSlot().Viewport.Fit()
+			a.syncComparePartner(st.Compare.Focus, pW, pH, pIns)
+		} else {
+			st.Viewport.Fit()
+		}
+		a.wakeChrome()
+		return
+	}
+	if st.Compare.Active && a.matchShortcut(c, app.ShortcutActualSize, false) {
+		pW, pH := comparePaneSize(st.Compare.Layout, stageW, stageH)
+		pIns := comparePaneInsets(st.Compare.Layout, insets, st.PureCanvas)
+		_, fAsset, _ := st.CompareAsset(st.Compare.Focus)
+		if fw, fh := compareAssetDims(fAsset); fw > 0 && fh > 0 {
+			st.CompareFocusedSlot().Viewport.SetActualSize(-1, -1, pW, pH, fw, fh, pIns)
+			a.syncComparePartner(st.Compare.Focus, pW, pH, pIns)
+		}
 		a.wakeChrome()
 		return
 	}
@@ -2216,9 +2320,33 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		a.wakeChrome()
 		return
 	}
+	if st.Compare.Active && a.matchShortcut(c, app.ShortcutZoomIn, true) {
+		pW, pH := comparePaneSize(st.Compare.Layout, stageW, stageH)
+		pIns := comparePaneInsets(st.Compare.Layout, insets, st.PureCanvas)
+		_, fAsset, _ := st.CompareAsset(st.Compare.Focus)
+		if fw, fh := compareAssetDims(fAsset); fw > 0 && fh > 0 {
+			cx, cy := app.AnchorCenter(pW, pH, pIns)
+			st.CompareFocusedSlot().Viewport.ZoomAt(cx, cy, pW, pH, fw, fh, 1.25, pIns)
+			a.syncComparePartner(st.Compare.Focus, pW, pH, pIns)
+		}
+		a.wakeChrome()
+		return
+	}
 	if imgW > 0 && a.matchShortcut(c, app.ShortcutZoomIn, true) {
 		cx, cy := app.AnchorCenter(stageW, stageH, insets)
 		st.Viewport.ZoomAt(cx, cy, stageW, stageH, imgW, imgH, 1.25, insets)
+		a.wakeChrome()
+		return
+	}
+	if st.Compare.Active && a.matchShortcut(c, app.ShortcutZoomOut, true) {
+		pW, pH := comparePaneSize(st.Compare.Layout, stageW, stageH)
+		pIns := comparePaneInsets(st.Compare.Layout, insets, st.PureCanvas)
+		_, fAsset, _ := st.CompareAsset(st.Compare.Focus)
+		if fw, fh := compareAssetDims(fAsset); fw > 0 && fh > 0 {
+			cx, cy := app.AnchorCenter(pW, pH, pIns)
+			st.CompareFocusedSlot().Viewport.ZoomAt(cx, cy, pW, pH, fw, fh, 0.8, pIns)
+			a.syncComparePartner(st.Compare.Focus, pW, pH, pIns)
+		}
 		a.wakeChrome()
 		return
 	}
@@ -2232,19 +2360,35 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	// Image Navigation (Inspect mode): Prev / Next (plus Home/End)
 	if st.Mode == app.ModeInspect {
 		if a.matchShortcut(c, app.ShortcutNextImage, true) {
-			st.NextImage()
+			if st.Compare.Active {
+				st.StepCompareFocused(+1)
+			} else {
+				st.NextImage()
+			}
 			return
 		}
 		if a.matchShortcut(c, app.ShortcutPrevImage, true) {
-			st.PrevImage()
+			if st.Compare.Active {
+				st.StepCompareFocused(-1)
+			} else {
+				st.PrevImage()
+			}
 			return
 		}
 		if c.Shortcut(0, myui.KeyHome) && !c.ShortcutRepeated() {
-			st.FirstImage()
+			if st.Compare.Active {
+				st.JumpCompareFocused(0)
+			} else {
+				st.FirstImage()
+			}
 			return
 		}
 		if c.Shortcut(0, myui.KeyEnd) && !c.ShortcutRepeated() {
-			st.LastImage()
+			if st.Compare.Active {
+				st.JumpCompareFocused(st.Playlist.Len() - 1)
+			} else {
+				st.LastImage()
+			}
 			return
 		}
 	}
@@ -2252,6 +2396,10 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 
 func (a *AppUI) pasteFromClipboard(c *myui.Context) {
 	if a.State.Host == nil {
+		return
+	}
+	if a.State.Compare.Active {
+		a.pasteIntoCompare(c)
 		return
 	}
 	paths, ok := a.State.MaterializeClipboardTargets()

@@ -9,6 +9,7 @@ import (
 	"aicsiy/internal/archive"
 	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
+	"aicsiy/internal/platform"
 
 	myui "github.com/egoist/mygo/ui"
 )
@@ -81,6 +82,11 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 	}
 
 	curIdx := st.Playlist.Index()
+	if st.Compare.Active {
+		if fi := st.Playlist.IndexOf(st.CompareFocusedPath()); fi >= 0 {
+			curIdx = fi
+		}
+	}
 	maxVisible := filmstripVisibleCount(a.effectiveLayoutStageW(stageW), total)
 
 	startIdx := curIdx - maxVisible/2
@@ -106,10 +112,18 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 				ev = a.normalizeScroll(ev)
 				steps := a.touchpad.filmstrip.Steps(ev, dominantScroll(ev, 1), 60)
 				for ; steps > 0; steps-- {
-					st.NextImage()
+					if st.Compare.Active {
+						st.StepCompareFocused(+1)
+					} else {
+						st.NextImage()
+					}
 				}
 				for ; steps < 0; steps++ {
-					st.PrevImage()
+					if st.Compare.Active {
+						st.StepCompareFocused(-1)
+					} else {
+						st.PrevImage()
+					}
 				}
 				return true
 			}
@@ -124,7 +138,14 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 			for idx := startIdx; idx <= lastIdx; idx++ {
 				idx := idx
 				p := st.Playlist.At(idx)
+				isCmpA := st.Compare.Active && st.Compare.SlotA.Path != "" && platform.EqualPath(p, st.Compare.SlotA.Path)
+				isCmpB := st.Compare.Active && st.Compare.SlotB.Path != "" && platform.EqualPath(p, st.Compare.SlotB.Path)
+				isCmpSlot := isCmpA || isCmpB
 				active := idx == curIdx
+				if st.Compare.Active {
+					active = (st.Compare.Focus == app.CompareSlotA && isCmpA) || (st.Compare.Focus == app.CompareSlotB && isCmpB)
+				}
+				isCmpPartner := st.Compare.Active && isCmpSlot && !active
 				name := archive.DisplayName(p)
 
 				var bmp *myui.Bitmap
@@ -183,7 +204,7 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 						item.Margin(0, mr, 0, ml)
 					}
 					item.Shadow(0, 1, 4, 0, ColorFilmstripShadow)
-				} else if !hovered && !a.effectiveReduceTransparency() {
+				} else if !hovered && !isCmpPartner && !a.effectiveReduceTransparency() {
 					item.Opacity(0.72)
 				}
 
@@ -195,7 +216,13 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 					} else {
 						painter.Fill(r, ColorControlFillBg, filmstripThumbRadius)
 					}
-					if active {
+					if st.Compare.Active && active {
+						frame := myui.Rect{X: r.X + 1.0, Y: r.Y + 1.0, W: max(r.W-2.0, 1), H: max(r.H-2.0, 1)}
+						painter.Stroke(frame, ColorAccentCyan, max(filmstripThumbRadius-1.0, 1), 2.0)
+					} else if st.Compare.Active && isCmpPartner {
+						frame := myui.Rect{X: r.X + 0.75, Y: r.Y + 0.75, W: max(r.W-1.5, 1), H: max(r.H-1.5, 1)}
+						painter.Stroke(frame, ColorFilmstripActiveBorder, max(filmstripThumbRadius-0.75, 1), 1.5)
+					} else if active {
 						// Clean flush neutral edge matching active Dark/Light polarity
 						frame := myui.Rect{X: r.X + 0.75, Y: r.Y + 0.75, W: max(r.W-1.5, 1), H: max(r.H-1.5, 1)}
 						painter.Stroke(frame, ColorFilmstripActiveBorder, max(filmstripThumbRadius-0.75, 1), 1.5)
@@ -208,8 +235,63 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 					}
 				})
 
-				if item.Clicked() && idx != curIdx {
-					st.JumpTo(idx)
+				if isCmpSlot {
+					badge := "A"
+					badgeW := float32(16)
+					if isCmpA && isCmpB {
+						badge = "A·B"
+						badgeW = 26
+					} else if isCmpB {
+						badge = "B"
+					}
+					var bg, fg, bdr myui.Color
+					switch {
+					case active:
+						bg = ColorAccentCyan
+						fg = ColorAccentText
+						bdr = myui.RGBA(255, 255, 255, 0.28)
+					case !IsDarkTheme:
+						bg = myui.RGBA(24, 24, 27, 0.90)
+						fg = myui.Hex("#FFFFFF")
+						bdr = myui.RGBA(255, 255, 255, 0.22)
+					default:
+						bg = myui.RGBA(244, 244, 246, 0.92)
+						fg = myui.Hex("#18181B")
+						bdr = myui.RGBA(0, 0, 0, 0.16)
+					}
+					item.Children(func() {
+						myui.Box(c.Key("fs-cmp-badge-"+strconv.Itoa(idx))).
+							Absolute().Top(2).Left(2).Size(badgeW, 15).
+							Radius(4).Background(bg).Border(1, bdr).
+							Center().PassThrough().
+							Children(func() {
+								myui.Text(c, badge).Font(FontMono).FontSize(9.5).FontWeight(700).TextColor(fg).NoWrap()
+							})
+					})
+				}
+
+				if item.Clicked() {
+					if st.Compare.Active {
+						st.SetCompareSlotPath(st.Compare.Focus, p)
+					} else if idx != curIdx {
+						if c.Modifiers()&(myui.Ctrl|myui.Cmd) != 0 {
+							if st.EnterCompareWith(p) {
+								c.Toast(a.tr().ToastCompareEntered)
+							}
+						} else {
+							st.JumpTo(idx)
+						}
+					}
+				}
+				if !st.Compare.Active && idx != curIdx {
+					fMenu := myui.ContextMenuBase(c, item, a.compareUI.itemCtxOpenPtr("fs:"+p))
+					fMenu.Popup(func(panel myui.Element) {
+						panel.Width(210).Padding(ctxMenuPanelPad).Gap(1)
+						a.styleAcrylicPopover(panel, ctxMenuPanelRadius)
+						if ctxMenuItem(c, fMenu.Item(), IconCompare, a.tr().MenuCompareWithCur, "", false, false).Clicked() {
+							st.EnterCompareWith(p)
+						}
+					})
 				}
 			}
 		})

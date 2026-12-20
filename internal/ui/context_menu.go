@@ -72,7 +72,14 @@ func (a *AppUI) buildStageContextMenu(
 			return
 		}
 
-		// --- Group 1: Edit, Transform & View ---
+		// --- Group 1: Compare, Edit, Transform & View ---
+		if st.Mode == app.ModeInspect {
+			if ctxMenuItem(c, menu.Item(), IconCompare, tr.MenuDualCompare, a.scLabel(app.ShortcutDualCompare), st.Compare.Active, false).Clicked() {
+				if st.ToggleCompare() {
+					c.Toast(tr.ToastCompareEntered)
+				}
+			}
+		}
 		editLbl := tr.MenuQuickEdit
 		if a.isEditingMode() {
 			editLbl = tr.MenuExitQuickEdit
@@ -117,11 +124,8 @@ func (a *AppUI) buildStageContextMenu(
 
 		ctxMenuSep(c)
 
-		// --- Group 3: Open & System ---
+		// --- Group 3: File & System ---
 		curPath := st.Playlist.Current()
-		if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuOpenImage, a.scLabel(app.ShortcutOpenImage), false, false).Clicked() {
-			a.openFilePicker()
-		}
 		revealLbl := tr.MenuShowInFolder
 		revealTarget := curPath
 		if st.Playlist.IsArchive() {
@@ -140,18 +144,11 @@ func (a *AppUI) buildStageContextMenu(
 		}
 		a.buildMoreSystemSubmenu(c, menu)
 
-		ctxMenuSep(c)
-
-		// --- Group 4: Close & Trash ---
-		if ctxMenuItem(c, menu.Item(), IconArrowLeft, tr.MenuCloseImage, "", false, false).Clicked() {
-			a.guardUnsavedBeforeSwitch(func() { st.CloseImage() })
-		}
+		// --- Group 4: Safe Delete Zone ---
 		if !st.Playlist.IsArchive() {
+			ctxMenuSep(c)
 			if ctxMenuItem(c, menu.Item(), IconTrash, tr.MenuMoveToTrash, a.scLabel(app.ShortcutTrashFile), false, true).Clicked() {
 				a.requestTrashCurrent(c)
-			}
-			if ctxMenuItem(c, menu.Item(), IconTrash, tr.MenuPermDelete, a.scLabel(app.ShortcutPermDelete), false, true).Clicked() {
-				a.requestPermDeleteCurrent(c)
 			}
 		}
 	})
@@ -260,6 +257,7 @@ func (a *AppUI) buildCopySubmenu(c *myui.Context, menu myui.MenuParts) {
 }
 
 func (a *AppUI) buildMoreSystemSubmenu(c *myui.Context, menu myui.MenuParts) {
+	st := a.State
 	tr := a.tr()
 
 	sub := ctxSubmenuRow(c, menu, IconSettings, tr.MenuMoreSub)
@@ -267,13 +265,16 @@ func (a *AppUI) buildMoreSystemSubmenu(c *myui.Context, menu myui.MenuParts) {
 		subPanel.Width(234).Padding(ctxMenuPanelPad).Gap(1)
 		a.styleAcrylicPopover(subPanel, ctxMenuPanelRadius)
 
+		if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuOpenImage, a.scLabel(app.ShortcutOpenImage), false, false).Clicked() {
+			a.openFilePicker()
+		}
 		if ctxMenuItem(c, menu.Item(), IconPlus, tr.MenuNewWindow, a.scLabel(app.ShortcutNewWindow), false, false).Clicked() {
 			a.openNewWindow(c)
 		}
 		if ctxMenuItem(c, menu.Item(), IconNewWindow, tr.MenuOpenInNewWin, a.scLabel(app.ShortcutOpenNewWin), false, false).Clicked() {
 			a.openFilePickerInNewWindow(c)
 		}
-		hasOpenWith := a.canOpenWith() && !a.State.Playlist.IsArchive()
+		hasOpenWith := a.canOpenWith() && !st.Playlist.IsArchive()
 		hasPrint := a.canPrintImage()
 		hasWallpaper := a.canSetWallpaper()
 		if hasOpenWith || hasPrint || hasWallpaper {
@@ -297,6 +298,15 @@ func (a *AppUI) buildMoreSystemSubmenu(c *myui.Context, menu myui.MenuParts) {
 		}
 		if ctxMenuItem(c, menu.Item(), IconSettings, tr.MenuSettings, a.scLabel(app.ShortcutSettings), false, false).Clicked() {
 			a.setSettingsOpen(true)
+		}
+		ctxMenuSep(c)
+		if ctxMenuItem(c, menu.Item(), IconArrowLeft, tr.MenuCloseImage, "", false, false).Clicked() {
+			a.guardUnsavedBeforeSwitch(func() { st.CloseImage() })
+		}
+		if !st.Playlist.IsArchive() {
+			if ctxMenuItem(c, menu.Item(), IconTrash, tr.MenuPermDelete, a.scLabel(app.ShortcutPermDelete), false, true).Clicked() {
+				a.requestPermDeleteCurrent(c)
+			}
 		}
 	})
 }
@@ -395,17 +405,6 @@ func (a *AppUI) buildViewDarkroomSubmenu(
 			if st.Host != nil {
 				st.Host.ToggleFullScreen()
 			}
-		}
-		if ctxMenuCheckItem(c, menu.CheckItem(st.SidebarOpen), tr.MenuInspector, a.scLabel(app.ShortcutInspector), st.SidebarOpen).Clicked() {
-			st.ToggleSidebar()
-		}
-		if ctxMenuCheckItem(c, menu.CheckItem(st.Settings.ShowFilmstrip), tr.MenuFilmstrip, a.scLabel(app.ShortcutFilmstrip), st.Settings.ShowFilmstrip).Clicked() {
-			st.Settings.ShowFilmstrip = !st.Settings.ShowFilmstrip
-			st.Settings.FilmstripCustomized = true
-			st.PersistSettings()
-		}
-		if ctxMenuItem(c, menu.Item(), IconGrid, tr.MenuGallery, a.scLabel(app.ShortcutGallery), st.GalleryOpen, false).Clicked() {
-			a.ToggleGallery()
 		}
 		if st.Playlist.Len() > 1 {
 			if ctxMenuItem(c, menu.Item(), nil, tr.MenuSlideshow, a.scLabel(app.ShortcutSlideshow), st.SlideshowActive, false).Clicked() {

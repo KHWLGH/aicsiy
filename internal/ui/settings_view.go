@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -183,9 +184,12 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 					if rstBtn.Clicked() {
 						a.recordingShortcut = ""
 						a.resetMirrorDraftState("")
+						a.uiScaleDraft = ""
+						a.uiScaleFocused = false
 						prevCM := st.Settings.ColorManagement
 						st.Settings = app.DefaultSettings()
 						st.ApplySettings()
+						a.syncUIScale(c)
 						st.PersistSettings()
 						if prevCM != st.Settings.ColorManagement {
 							st.ReloadColorManagedImages()
@@ -228,7 +232,7 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 							myui.Text(c, activeTitle).Padding(0, 0, 2, 2).FontSize(26).FontWeight(600).TextColor(ColorTextPrimary).NoWrap()
 							switch st.SettingsCat {
 							case app.SettingsAppearance:
-								a.buildSettingsAppearancePane(c, segStdW)
+								a.buildSettingsAppearancePane(c, segStdW, bodyInnerW)
 							case app.SettingsViewing:
 								a.buildSettingsViewingPane(c, segStdW)
 							case app.SettingsExport:
@@ -469,7 +473,7 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 	}
 }
 
-func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
+func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW, bodyInnerW float32) {
 	st := a.State
 	tr := a.tr()
 	incContrast := a.effectiveIncreaseContrast()
@@ -684,7 +688,95 @@ func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW float32) {
 		})
 	})
 
-	// Card 4: Accessibility (Reduce Transparency + Increase Contrast)
+	// Card 4: Interface Scale (independent of system DPI; leaves canvas physical zoom untouched)
+	scaleSec := myui.Column(c.Key("set-ui-scale-sec")).FillWidth().Gap(7)
+	if a.uiScaleScrollNeed {
+		scaleSec.ScrollIntoView()
+		a.uiScaleScrollNeed = false
+	}
+	scaleSec.Children(func() {
+		settingsSectionLabel(c, tr.SetSecUIScale)
+		settingsGroup(c, "set-grp-ui-scale", incContrast, func() {
+			curPct := app.ClampUIScale(st.Settings.UIScale)
+			scaleSegW := float32(0)
+			if segStdW > 0 {
+				scaleSegW = clamp32F(max(segStdW, 276), segStdW, max(bodyInnerW-180, segStdW))
+			}
+			scaleOpts := make([]settingsSegOption, len(app.UIScalePresets))
+			for i, preset := range app.UIScalePresets {
+				preset := preset
+				scaleOpts[i] = settingsSegOption{
+					key:    fmt.Sprintf("ui-scale-opt-%d", preset),
+					label:  fmt.Sprintf("%d%%", preset),
+					active: curPct == preset,
+					onTap: func() {
+						a.uiScaleFocused = false
+						a.setUIScalePct(c, preset)
+					},
+				}
+			}
+			settingsControlRowSub(c, "set-ui-scale-presets", tr.SetUIScaleTitle, tr.SetUIScaleSub, segStdW == 0, func() {
+				settingsSegBar(c, scaleSegW, scaleOpts)
+			})
+			settingsDivider(c)
+			if !a.uiScaleFocused {
+				a.uiScaleDraft = strconv.Itoa(curPct)
+			}
+			settingsControlRowSub(c, "set-ui-scale-custom", tr.SetUIScaleCustomTitle, tr.SetUIScaleCustomSub, segStdW == 0, func() {
+				myui.Row(c).AlignItems(myui.Center).Gap(6).Wrap().Children(func() {
+					canDec := curPct > app.MinUIScale
+					if settingsScaleStepBtn(c, "ui-scale-dec", IconMinus, tr.UIScaleDecreaseTip, !canDec, incContrast).Clicked() && canDec {
+						a.uiScaleFocused = false
+						a.setUIScalePct(c, app.ClampUIScale(st.Settings.UIScale)-5)
+					}
+
+					inpBorder := ColorMatteBorder
+					if a.uiScaleFocused {
+						inpBorder = ColorAccentBorder
+					} else if incContrast {
+						inpBorder = ColorHighContrastBorder
+					}
+					inpWrap := myui.Row(c.Key("ui-scale-input-wrap")).
+						Width(76).Height(28).Padding(0, 8).Gap(2).AlignItems(myui.Center).
+						Radius(RadiusControl).Background(ColorMatteTrackBg).Border(1, inpBorder).Shrink(0)
+					inpWrap.Children(func() {
+						wasFocused := a.uiScaleFocused
+						inp := myui.TextInputBase(c.Key("ui-scale-input"), &a.uiScaleDraft).
+							Grow(1).MinWidth(0).FontSize(12).Font(FontMono).FontFeatures("tnum").Padding(0).
+							Background(myui.Transparent).Border(0, myui.Transparent).
+							FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
+							Placeholder("100").Label(tr.SetUIScaleCustomTitle)
+						foc := inp.Focused()
+						a.uiScaleFocused = foc
+						if inp.Submitted() || (wasFocused && !foc) {
+							if pct, ok := parseUIScaleInput(a.uiScaleDraft); ok {
+								a.setUIScalePct(c, pct)
+							} else {
+								a.uiScaleDraft = strconv.Itoa(app.ClampUIScale(st.Settings.UIScale))
+							}
+						}
+						myui.Text(c, "%").FontSize(11.5).Font(FontMono).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+					})
+
+					latestPct := app.ClampUIScale(st.Settings.UIScale)
+					canInc := latestPct < app.MaxUIScale
+					if settingsScaleStepBtn(c, "ui-scale-inc", IconPlus, tr.UIScaleIncreaseTip, !canInc, incContrast).Clicked() && canInc {
+						a.uiScaleFocused = false
+						a.setUIScalePct(c, app.ClampUIScale(st.Settings.UIScale)+5)
+					}
+
+					if app.ClampUIScale(st.Settings.UIScale) != app.DefaultUIScale {
+						if settingsInlineBtn(c, "ui-scale-reset", IconReset, tr.UIScaleResetBtn, 28).Clicked() {
+							a.uiScaleFocused = false
+							a.setUIScalePct(c, app.DefaultUIScale)
+						}
+					}
+				})
+			})
+		})
+	})
+
+	// Card 5: Accessibility (Reduce Transparency + Increase Contrast)
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
 		settingsSectionLabel(c, tr.SetSecAccessibility)
 		settingsGroup(c, "set-grp-a11y", incContrast, func() {
@@ -2390,6 +2482,35 @@ func settingsFormatBadge(c *myui.Context, key, ext string) {
 		Children(func() {
 			myui.Text(c, ext).FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 		})
+}
+
+func settingsScaleStepBtn(c *myui.Context, key string, ico *myui.SVG, tip string, disabled, incContrast bool) myui.Element {
+	borderCol := ColorControlBorder
+	if incContrast {
+		borderCol = ColorHighContrastBorder
+	}
+	btn := myui.Box(c.Key(key)).
+		Size(28, 28).Center().Radius(RadiusControl).Shrink(0).
+		Background(ColorControlFillBg).Border(1, borderCol).
+		Transition(myui.ElementTransition{Duration: 90 * time.Millisecond, Colors: true}).
+		Tooltip(tip).Label(tip)
+	fg := ColorTextPrimary
+	if disabled {
+		btn.Opacity(0.42)
+		fg = ColorTextMuted
+	} else {
+		btn.Cursor(myui.CursorPointer)
+		if btn.Hovered() {
+			btn.Background(ColorControlHoverBg)
+			if !incContrast {
+				btn.Border(1, ColorControlHoverBorder)
+			}
+		}
+	}
+	btn.Children(func() {
+		myui.Icon(c, ico).Size(12, 12).TextColor(fg)
+	})
+	return btn
 }
 
 func settingsInlineBtn(c *myui.Context, key string, ico *myui.SVG, label string, height float32) myui.Element {

@@ -139,6 +139,8 @@ func (a *AppUI) shortcutActionTitle(id app.ShortcutID) string {
 		return tr.ScPermDelete
 	case app.ShortcutGallery:
 		return tr.ScGallery
+	case app.ShortcutDualCompare:
+		return tr.ScDualCompare
 	case app.ShortcutSlideshow:
 		return tr.ScSlideshow
 	case app.ShortcutRenameFile:
@@ -414,6 +416,7 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 		app.ShortcutPureCanvas,
 		app.ShortcutFullscreen,
 		app.ShortcutInspector,
+		app.ShortcutDualCompare,
 		app.ShortcutFilmstrip,
 		app.ShortcutPin,
 		app.ShortcutPixelZoom,

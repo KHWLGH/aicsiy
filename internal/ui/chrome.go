@@ -207,6 +207,7 @@ func (a *AppUI) updateIdleChrome(c *myui.Context, root myui.Element) float32 {
 		st.PaletteOpen ||
 		st.GalleryOpen ||
 		a.ctxMenuOpen ||
+		a.compareUI.anyCtxOpen() ||
 		a.zoom.anyOpen() ||
 		a.renameOpen ||
 		a.archivePwdOpen ||

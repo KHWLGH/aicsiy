@@ -417,6 +417,32 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			},
 		},
 		{
+			id: "cmd-ui-scale-up", title: tr.CmdUIScaleUp, subtitle: fmt.Sprintf("%d%%", app.ClampUIScale(st.Settings.UIScale)),
+			keywords: "ui scale zoom larger bigger interface dpi 界面 缩放 放大 倍率",
+			run: func(c *myui.Context) {
+				next := app.StepUIScale(st.Settings.UIScale, +1)
+				a.setUIScalePct(c, next)
+				c.Toast(fmt.Sprintf(tr.ToastUIScaleFmt, next))
+			},
+		},
+		{
+			id: "cmd-ui-scale-down", title: tr.CmdUIScaleDown, subtitle: fmt.Sprintf("%d%%", app.ClampUIScale(st.Settings.UIScale)),
+			keywords: "ui scale zoom smaller interface dpi 界面 缩放 缩小 倍率",
+			run: func(c *myui.Context) {
+				next := app.StepUIScale(st.Settings.UIScale, -1)
+				a.setUIScalePct(c, next)
+				c.Toast(fmt.Sprintf(tr.ToastUIScaleFmt, next))
+			},
+		},
+		{
+			id: "cmd-ui-scale-reset", title: tr.CmdUIScaleReset, subtitle: fmt.Sprintf("%d%%", app.ClampUIScale(st.Settings.UIScale)),
+			keywords: "ui scale reset 100% default interface dpi 界面 缩放 重置 恢复 默认",
+			run: func(c *myui.Context) {
+				a.setUIScalePct(c, app.DefaultUIScale)
+				c.Toast(fmt.Sprintf(tr.ToastUIScaleFmt, app.DefaultUIScale))
+			},
+		},
+		{
 			id: "cmd-copy", title: tr.CmdCopyImage, shortcut: a.scLabel(app.ShortcutCopyImage),
 			keywords: "copy image pixels clipboard 复制 图片 图像", needsImage: true,
 			run: a.copyEditedToClipboard,
@@ -430,6 +456,15 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			id: "cmd-gallery", title: tr.MenuGallery, shortcut: a.scLabel(app.ShortcutGallery),
 			keywords: "gallery grid thumbnails overview 缩略图 网格 图库 浏览", needsImage: true,
 			run: func(_ *myui.Context) { a.ToggleGallery() },
+		},
+		{
+			id: "cmd-dual-compare", title: tr.CmdDualCompare, shortcut: a.scLabel(app.ShortcutDualCompare),
+			keywords: "compare dual side by side split curtain ab flicker 对比 双图 并排 卷帘 瞬切", needsImage: true,
+			run: func(c *myui.Context) {
+				if st.ToggleCompare() {
+					c.Toast(tr.ToastCompareEntered)
+				}
+			},
 		},
 		{
 			id: "cmd-slideshow", title: tr.MenuSlideshow, shortcut: a.scLabel(app.ShortcutSlideshow),
@@ -500,7 +535,49 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 	}
 
-	if !st.Playlist.IsArchive() {
+	if st.Compare.Active {
+		allCmds = append(allCmds,
+			paletteEntry{
+				id: "cmd-compare-layout", title: tr.CmdCompareToggleLayout,
+				keywords: "compare layout side by side split curtain 对比 并排 卷帘", needsImage: true,
+				run: func(_ *myui.Context) {
+					a.toggleCompareLayout(st.StageW, st.StageH, st.ActiveInsets())
+				},
+			},
+			paletteEntry{
+				id: "cmd-compare-sync", title: tr.CmdCompareToggleSync,
+				keywords: "compare sync lock zoom pan 对比 同步 缩放", needsImage: true,
+				run: func(c *myui.Context) {
+					st.Compare.SyncLock = !st.Compare.SyncLock
+					if st.Compare.SyncLock {
+						pW, pH := comparePaneSize(st.Compare.Layout, st.StageW, st.StageH)
+						pIns := comparePaneInsets(st.Compare.Layout, st.ActiveInsets(), st.PureCanvas)
+						a.syncComparePartner(st.Compare.Focus, pW, pH, pIns)
+						c.Toast(tr.ToastCompareSyncOn)
+					} else {
+						c.Toast(tr.ToastCompareSyncOff)
+					}
+				},
+			},
+			paletteEntry{
+				id: "cmd-compare-swap", title: tr.CmdCompareSwap,
+				keywords: "compare swap ab 对比 交换", needsImage: true,
+				run: func(c *myui.Context) {
+					st.SwapCompareSlots()
+					c.Toast(tr.ToastCompareSwapped)
+				},
+			},
+			paletteEntry{
+				id: "cmd-compare-pick-b", title: tr.CmdComparePickB,
+				keywords: "compare replace pick b file 对比 替换 选择", needsImage: true,
+				run: func(_ *myui.Context) {
+					a.openCompareFilePicker(app.CompareSlotB)
+				},
+			},
+		)
+	}
+
+	if !st.Playlist.IsArchive() && !st.Compare.Active {
 		allCmds = append(allCmds,
 			paletteEntry{
 				id: "cmd-rename", title: tr.MenuRenameFile, shortcut: a.scLabel(app.ShortcutRenameFile),

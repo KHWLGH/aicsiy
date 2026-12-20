@@ -127,6 +127,13 @@ func (a *AppUI) buildBottomDock(c *myui.Context, stageW, stageH, imgW, imgH floa
 			}
 		}
 
+		if st.Compare.Active {
+			if a.buildCompareBottomBar(c, stageW, stageH, insets, layoutW, iconSize, alpha) {
+				dockHovered = true
+			}
+			return
+		}
+
 		bar := myui.Box(c.Key("bottom-nav-pill")).
 			FillWidth().Height(bottomBarHeight)
 		if alpha >= 0.01 {

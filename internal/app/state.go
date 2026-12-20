@@ -125,6 +125,7 @@ type State struct {
 	Host     WindowHost
 	Playlist *Playlist
 	Viewport Viewport
+	Compare  CompareState
 	Cache    *cache.RingCache
 
 	Mode               Mode
@@ -189,6 +190,7 @@ type State struct {
 	hasPendingHydrate   atomic.Bool
 	showFilmstripMirror atomic.Bool
 	activePathKey       atomic.Pointer[string]
+	compareOtherPathKey atomic.Pointer[string]
 	fitMaxSide          atomic.Int32
 	fullNeighbor        atomic.Bool
 	hydrateMu           sync.Mutex
@@ -198,8 +200,18 @@ type State struct {
 
 func (s *State) syncNotifyMirrors() {
 	s.showFilmstripMirror.Store(s.Settings.ShowFilmstrip)
+	if s.Compare.Active {
+		k1 := platform.PathKey(s.CompareFocusedPath())
+		k2 := platform.PathKey(s.CompareOtherPath())
+		s.activePathKey.Store(&k1)
+		s.compareOtherPathKey.Store(&k2)
+		s.fullNeighbor.Store(s.Settings.DefaultActual || !s.Compare.SlotA.Viewport.FitMode || !s.Compare.SlotB.Viewport.FitMode)
+		return
+	}
 	k := platform.PathKey(s.Playlist.Current())
+	empty := ""
 	s.activePathKey.Store(&k)
+	s.compareOtherPathKey.Store(&empty)
 	s.fullNeighbor.Store(s.Settings.DefaultActual || (s.Settings.LockZoom && !s.Viewport.FitMode && !s.Viewport.FitWidthMode))
 }
 
@@ -209,7 +221,7 @@ func (s *State) SyncFitProxyHint(stageW, stageH float32, dpi float64) {
 	if s == nil {
 		return
 	}
-	if dpi < 1 {
+	if dpi <= 0 {
 		dpi = 1
 	}
 	phys := int(math.Ceil(max(float64(stageW), float64(stageH)) * dpi))
@@ -232,8 +244,15 @@ func (s *State) shouldNotifyAssetReady(path string) bool {
 	if s.showFilmstripMirror.Load() {
 		return true
 	}
+	pk := platform.PathKey(path)
 	if p := s.activePathKey.Load(); p != nil && *p != "" {
-		return *p == platform.PathKey(path)
+		if *p == pk {
+			return true
+		}
+		if o := s.compareOtherPathKey.Load(); o != nil && *o != "" && *o == pk {
+			return true
+		}
+		return false
 	}
 	return true
 }
@@ -290,6 +309,10 @@ func (s *State) ApplySettings() {
 	s.Pinned = s.Settings.AlwaysOnTop
 	s.Viewport.Pixelated = s.Settings.Pixelated
 	s.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
+	s.Compare.SlotA.Viewport.Pixelated = s.Settings.Pixelated
+	s.Compare.SlotA.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
+	s.Compare.SlotB.Viewport.Pixelated = s.Settings.Pixelated
+	s.Compare.SlotB.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
 	radiance.SetColorManagementEnabled(s.Settings.ColorManagement)
 	archive.SetCustomCLI(s.Settings.ArchiveCLIPath)
 	archive.SetSpillQuotaMB(s.Settings.ArchiveSpillQuotaMB)
@@ -889,6 +912,7 @@ func (s *State) OpenPath(target string) error {
 	}
 	s.openGen.Add(1)
 	s.clearPendingHydration()
+	s.clearCompareState()
 	if previousArchive != "" {
 		s.Cache.Clear()
 		archive.CloseSession(previousArchive)
@@ -924,6 +948,7 @@ func (s *State) OpenPathsFast(paths []string) bool {
 		if !info.IsDir() {
 			gen := s.openGen.Add(1)
 			s.clearPendingHydration()
+			s.clearCompareState()
 			if s.Playlist.IsArchive() {
 				s.Cache.Clear()
 			}
@@ -1098,6 +1123,7 @@ func (s *State) OpenPaths(paths []string) bool {
 	}
 	s.openGen.Add(1)
 	s.clearPendingHydration()
+	s.clearCompareState()
 	if previousArchive != "" {
 		s.Cache.Clear()
 		archive.CloseSession(previousArchive)
@@ -1261,6 +1287,37 @@ func (s *State) onActiveChanged() {
 
 func (s *State) syncPrefetch() {
 	s.syncNotifyMirrors()
+	if s.Compare.Active {
+		focusedPath := s.CompareFocusedPath()
+		otherPath := s.CompareOtherPath()
+		s.Cache.SetPinnedPath(otherPath)
+		paths := make([]string, 0, 6)
+		if focusedPath != "" {
+			paths = append(paths, focusedPath)
+		}
+		if otherPath != "" && !platform.EqualPath(otherPath, focusedPath) {
+			paths = append(paths, otherPath)
+		}
+		anchorIdx := s.Playlist.IndexOf(focusedPath)
+		if anchorIdx < 0 {
+			anchorIdx = s.Playlist.Index()
+		}
+		if anchorIdx >= 0 {
+			n := s.Playlist.Len()
+			for _, off := range []int{1, 2, -1} {
+				idx := anchorIdx + off
+				if s.Settings.LoopNavigation && n > 0 {
+					idx = ((idx % n) + n) % n
+				}
+				if p := s.Playlist.At(idx); p != "" {
+					paths = append(paths, p)
+				}
+			}
+		}
+		s.Cache.SyncWindow(paths)
+		return
+	}
+	s.Cache.SetPinnedPath("")
 	r := s.Cache.Radius()
 	var indices []int
 	if r <= 0 {
@@ -1324,6 +1381,7 @@ func (s *State) SetEditTab(tab EditTab) {
 	wasInspect := s.Mode == ModeInspect
 
 	s.PureCanvas = false
+	s.clearCompareState()
 	s.SettingsOpen = false
 	s.PaletteOpen = false
 	s.GalleryOpen = false
@@ -1410,6 +1468,7 @@ func (s *State) CloseImage() {
 	s.openGen.Add(1)
 	s.pageGen.Add(1)
 	s.clearPendingHydration()
+	s.clearCompareState()
 	s.Cache.Clear()
 	s.closeActiveArchiveIfDifferent("")
 	s.Mode = ModeInspect
@@ -1430,6 +1489,10 @@ func (s *State) CloseImage() {
 	s.Viewport.Reset()
 	s.Viewport.Pixelated = s.Settings.Pixelated
 	s.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
+	s.Compare.SlotA.Viewport.Pixelated = s.Settings.Pixelated
+	s.Compare.SlotA.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
+	s.Compare.SlotB.Viewport.Pixelated = s.Settings.Pixelated
+	s.Compare.SlotB.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
 	s.Cache.Clear()
 	if s.Host != nil {
 		s.Host.SetTitle("aicsiy — All I Can See Is You")

@@ -998,3 +998,86 @@ func TestThumbStoreSetMaxItems(t *testing.T) {
 		t.Fatal("expected newest entry item_39.png preserved on SetMaxItems shrink")
 	}
 }
+
+func TestRingCachePinnedCompareSlotSurvivesBudgetAndUpgrades(t *testing.T) {
+	dir := t.TempDir()
+	mkJPG := func(name string, r uint8) string {
+		img := image.NewRGBA(image.Rect(0, 0, 3200, 2400))
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 80}); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	pA := mkJPG("a.jpg", 180)
+	pB := mkJPG("b.jpg", 120)
+	pC := mkJPG("c.jpg", 60)
+
+	var fitCount atomic.Int32
+	rc := NewRingCache(2, 2, decoder.Decode, nil)
+	rc.NeighborFitDecode = func(ctx context.Context, path string, maxSide int) (*decoder.Asset, error) {
+		fitCount.Add(1)
+		return decoder.DecodeFitProxy(ctx, path, maxSide)
+	}
+	rc.FitProxyMaxSide = func() int { return 1600 }
+	// Extremely tight budget (1 byte): only primary + pinned compare slot should stay resident.
+	rc.SetMaxBytes(1)
+	rc.SetPinnedPath(pB)
+	rc.SyncWindow([]string{pA, pB, pC})
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		stA, astA, _ := rc.Get(pA)
+		stB, astB, _ := rc.Get(pB)
+		if stA == StateReady && astA != nil && stB == StateReady && astB != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	stA, astA, errA := rc.Get(pA)
+	stB, astB, errB := rc.Get(pB)
+	if stA != StateReady || astA == nil || errA != nil {
+		t.Fatalf("primary A missing under tight budget: (%v, %v, %v)", stA, astA, errA)
+	}
+	if stB != StateReady || astB == nil || errB != nil {
+		t.Fatalf("pinned B missing under tight budget: (%v, %v, %v)", stB, astB, errB)
+	}
+	if astB.IsFitProxy() {
+		t.Fatal("expected pinned compare slot B decoded at full-res via fast lane")
+	}
+
+	// Ensure TrimTo preserves both A and pinned B.
+	rc.TrimTo(pA)
+	if stB2, _, _ := rc.Get(pB); stB2 != StateReady {
+		t.Fatalf("TrimTo(pA) should keep pinned compare slot pB resident, got %v", stB2)
+	}
+
+	// Demote B to FitProxy then verify EnsureFullRes upgrades B while pinned.
+	astB.DemoteToFitProxy(1600)
+	if !astB.IsFitProxy() {
+		t.Fatal("expected astB demoted to FitProxy")
+	}
+	rc.EnsureFullRes(pB)
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, curB, _ := rc.Get(pB); curB != nil && !curB.IsFitProxy() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, curB, _ := rc.Get(pB); curB == nil || curB.IsFitProxy() {
+		t.Fatal("EnsureFullRes failed to upgrade pinned compare slot B")
+	}
+
+	// Unpinning B allows normal budget eviction on next SyncWindow.
+	rc.SetPinnedPath("")
+	rc.SyncWindow([]string{pA, pC})
+	if stB3, _, _ := rc.Get(pB); stB3 != StateEmpty {
+		t.Fatalf("expected unpinned pB evicted on SyncWindow([pA,pC]), got %v", stB3)
+	}
+	rc.DrainEvicted()
+}

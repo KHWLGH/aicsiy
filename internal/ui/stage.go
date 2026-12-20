@@ -134,6 +134,11 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 		roaming = st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets)
 	}
 
+	if st.Mode == app.ModeInspect && st.Compare.Active {
+		topHovered, chromeHovered = a.buildCompareStage(c, stage, stageW, stageH, insets, insetsAnimating)
+		return 0, 0, insets, topHovered, chromeHovered
+	}
+
 	// Fallback stage-wide wheel/pinch zoom so scrolling over any stage overlay (Crop handles, Split curtain, etc.)
 	// zooms smoothly around the cursor even when sibling overlays sit above stage-canvas.
 	stage.HandleInput(func(ev myui.InputEvent) bool {
@@ -460,7 +465,7 @@ func (a *AppUI) buildCanvasSurface(
 		}
 	}
 	canvas.Draw(func(p *myui.Painter, r myui.Rect) {
-		dpiScale := max(p.Scale(), 1.0)
+		dpiScale := safePixelScale(p.Scale())
 		if st.Viewport.SyncDeviceScale(dpiScale) {
 			p.After(0)
 		}

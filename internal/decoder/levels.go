@@ -570,7 +570,11 @@ func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect, onReady ..
 		return false
 	}
 	const side = 768
-	scale := float64(max(p.Scale(), 1))
+	ps := p.Scale()
+	if ps <= 0 {
+		ps = 1
+	}
+	scale := float64(max(ps, 0.25))
 	level := int(math.Ceil(math.Log2(max(float64(dst.W)*scale/float64(a.Width), float64(dst.H)*scale/float64(a.Height))) * 4))
 	density := math.Exp2(float64(level) / 4)
 	tw, th := float32(side/(density*float64(a.Width)))*dst.W, float32(side/(density*float64(a.Height)))*dst.H
