@@ -1513,41 +1513,53 @@ func (a *AppUI) startUpdateCheck(manual bool) {
 		return
 	}
 	a.updateChecking = true
-	a.updateManualCheck = manual
-	a.updateErr = ""
-	a.updateDownloadErr = ""
-	a.updateReplaceErr = ""
+	if manual {
+		a.updateManualCheck = true
+		a.updateErr = ""
+		a.updateDownloadErr = ""
+		a.updateReplaceErr = ""
+	}
 	a.updateMu.Unlock()
 
 	includePre := a.State != nil && a.State.Settings.IncludePrereleases
 	mirrorURL := a.effectiveGitHubMirrorURL()
 	go func() {
 		info, err := platform.CheckForUpdatesWithMirror(context.Background(), app.Version, includePre, mirrorURL)
-		nowUnix := time.Now().Unix()
-		a.updateMu.Lock()
-		a.updateChecking = false
-		a.updateChecked = true
-		if err != nil {
-			a.updateErr = err.Error()
-		} else {
-			a.updateErr = ""
-			a.updateInfo = info
-			if !info.HasUpdate {
-				a.updateDownloadedPath = ""
-				go platform.CleanupUpdateDownloads(app.Version, 7*24*time.Hour)
-			}
-		}
-		a.updateMu.Unlock()
-
-		if err == nil && a.State != nil && a.State.Host != nil {
-			a.State.Host.Update(func() {
-				a.State.Settings.LastUpdateCheckUnix = nowUnix
-				a.State.PersistSettings()
-			})
-		} else if a.State != nil && a.State.Host != nil {
-			a.State.Host.Update(func() {})
-		}
+		a.finishUpdateCheck(manual, info, err, time.Now().Unix())
 	}()
+}
+
+func (a *AppUI) finishUpdateCheck(manual bool, info platform.UpdateInfo, err error, nowUnix int64) {
+	a.updateMu.Lock()
+	a.updateChecking = false
+	if err != nil {
+		// Background auto-checks fail silently so transient offline/timeout errors never
+		// linger as red errors inside Settings -> About or overwrite a prior good state.
+		if manual {
+			a.updateChecked = true
+			a.updateManualCheck = true
+			a.updateErr = err.Error()
+		}
+	} else {
+		a.updateChecked = true
+		a.updateManualCheck = manual
+		a.updateErr = ""
+		a.updateInfo = info
+		if !info.HasUpdate {
+			a.updateDownloadedPath = ""
+			go platform.CleanupUpdateDownloads(app.Version, 7*24*time.Hour)
+		}
+	}
+	a.updateMu.Unlock()
+
+	if err == nil && a.State != nil && a.State.Host != nil {
+		a.State.Host.Update(func() {
+			a.State.Settings.LastUpdateCheckUnix = nowUnix
+			a.State.PersistSettings()
+		})
+	} else if a.State != nil && a.State.Host != nil {
+		a.State.Host.Update(func() {})
+	}
 }
 
 // MaybeScheduleOptInAutoUpdateCheck performs a single delayed background update check ONLY when

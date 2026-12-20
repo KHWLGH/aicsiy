@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -1646,5 +1647,69 @@ func TestUIScaleSettingsPresetsCustomInputAndCanvasInvariance(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAutoUpdateBackgroundFailureIsSilent(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "settings.json")
+	updHost := &fakeUpdateHost{}
+	st := app.NewState(updHost)
+	st.LoadUserSettings(cfgPath, []string{"zh-Hans"})
+
+	uiApp := NewAppUI(st)
+	tt := myui.NewTester(uiApp.View, 1280, 860)
+	tr := uiApp.tr()
+
+	st.SettingsOpen = true
+	st.SettingsCat = app.SettingsAbout
+	tt.Frame()
+
+	// Case 1: Background check failure from idle stays completely silent.
+	const timeoutMsg = "context deadline exceeded"
+	uiApp.updateChecking = true
+	uiApp.finishUpdateCheck(false, platform.UpdateInfo{}, errors.New(timeoutMsg), time.Now().Unix())
+	tt.Frame()
+	if uiApp.updateErr != "" {
+		t.Fatalf("expected background failure to leave updateErr empty, got %q", uiApp.updateErr)
+	}
+	if uiApp.updateChecked {
+		t.Fatal("expected background failure to leave updateChecked false")
+	}
+	if st.Settings.LastUpdateCheckUnix != 0 {
+		t.Fatalf("expected failed background check not to update LastUpdateCheckUnix, got %d", st.Settings.LastUpdateCheckUnix)
+	}
+	if !tt.HasText(tr.AboutUpdateIdle) {
+		t.Fatalf("expected idle status %q after silent background failure, got texts=%v", tr.AboutUpdateIdle, tt.Texts())
+	}
+	if tt.HasText(fmt.Sprintf(tr.AboutUpdateErrFmt, timeoutMsg)) {
+		t.Fatalf("expected no red error message after silent background failure, got texts=%v", tt.Texts())
+	}
+
+	// Case 2: Manual check failure surfaces the error message as expected.
+	uiApp.updateChecking = true
+	uiApp.finishUpdateCheck(true, platform.UpdateInfo{}, errors.New(timeoutMsg), time.Now().Unix())
+	tt.Frame()
+	if uiApp.updateErr != timeoutMsg {
+		t.Fatalf("expected manual failure updateErr=%q, got %q", timeoutMsg, uiApp.updateErr)
+	}
+	if !uiApp.updateChecked {
+		t.Fatal("expected manual failure to set updateChecked true")
+	}
+	if !tt.HasText(fmt.Sprintf(tr.AboutUpdateErrFmt, timeoutMsg)) {
+		t.Fatalf("expected error text %q after manual failure, got texts=%v", fmt.Sprintf(tr.AboutUpdateErrFmt, timeoutMsg), tt.Texts())
+	}
+
+	// Case 3: Background failure after a prior successful check preserves the prior state & timestamp.
+	uiApp.finishUpdateCheck(false, platform.UpdateInfo{LatestVersion: "9.9.9", LatestTag: "v9.9.9", HasUpdate: true}, nil, 1700000000)
+	uiApp.finishUpdateCheck(false, platform.UpdateInfo{}, errors.New("offline"), 1700009999)
+	tt.Frame()
+	if uiApp.updateErr != "" {
+		t.Fatalf("expected background failure not to set updateErr after prior success, got %q", uiApp.updateErr)
+	}
+	if !uiApp.updateChecked || !uiApp.updateInfo.HasUpdate {
+		t.Fatalf("expected prior successful update state preserved, got checked=%v info=%+v", uiApp.updateChecked, uiApp.updateInfo)
+	}
+	if st.Settings.LastUpdateCheckUnix != 1700000000 {
+		t.Fatalf("expected LastUpdateCheckUnix preserved at 1700000000, got %d", st.Settings.LastUpdateCheckUnix)
 	}
 }
