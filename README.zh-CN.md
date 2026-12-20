@@ -56,7 +56,7 @@
   <sub><strong>圆柱旋转刻度轮与三卡片裁剪（<code>C</code>）</strong> — 无边框 3D 圆柱校直刻度轮、水平校准标尺、3D 透视矫正与输出尺寸缩放。</sub>
 </p>
 
-> 更多界面截图详见 **[使用手册](docs/GUIDE.zh-CN.md#工作区与快编)**：[浅色主题](docs/GUIDE.zh-CN.md#暗房看图) · [纯画布模式](docs/GUIDE.zh-CN.md#纯画布模式) · [专业检查器与 RAW](docs/GUIDE.zh-CN.md#专业检查器) · [11 工具标注](docs/GUIDE.zh-CN.md#11-工具标注工作区) · [图库网格](docs/GUIDE.zh-CN.md#图库网格与安全保存) · [六栏设置中心](docs/GUIDE.zh-CN.md#六栏设置中心) · [压缩包浏览](docs/GUIDE.zh-CN.md#压缩包浏览)
+> 更多界面截图详见 **[使用手册](docs/GUIDE.zh-CN.md#工作区与快编)**：[浅色主题](docs/GUIDE.zh-CN.md#暗房看图) · [双图对比](docs/GUIDE.zh-CN.md#双图对比) · [纯画布模式](docs/GUIDE.zh-CN.md#纯画布模式) · [专业检查器与 RAW](docs/GUIDE.zh-CN.md#专业检查器) · [11 工具标注](docs/GUIDE.zh-CN.md#11-工具标注工作区) · [图库网格](docs/GUIDE.zh-CN.md#图库网格与安全保存) · [六栏设置中心](docs/GUIDE.zh-CN.md#六栏设置中心) · [压缩包浏览](docs/GUIDE.zh-CN.md#压缩包浏览)
 
 ## 核心特性
 
@@ -65,8 +65,9 @@
 - **原生 FP16 HDR 与精准色彩**：Windows HDR 下直走 Direct3D 11 FP16 scRGB 交换链，支持 OpenEXR、PQ/HLG 与 Gain-Map AVIF，搭配多屏实时 ICC 管理。
 - **120Hz 快编、裁剪与标注**：同窗实时 GPU 调色、样条曲线、6 色域 HSL、3D 圆柱旋转校直刻度轮、3D 透视矫正、11 工具标注与原子保存防误覆盖。
 - **压缩包直览**：内置支持直接翻阅普通 ZIP/CBZ 与 TAR / TAR.GZ / TAR.BZ2；安装 7-Zip 或 NanaZip 后扩展支持 7z、RAR、TAR.XZ/ZST 与加密包，编辑结果可另存到包外（[压缩包浏览](docs/GUIDE.zh-CN.md#压缩包浏览)）。
-- **桌面日用打磨**：Explorer 同款中文拼音排序、原生 OLE 拖出、OneDrive 云文件保护、交互式多屏**桌面壁纸裁剪与构图**（`IDesktopWallpaper` COM + 任务栏参考线）、全窗六栏设置中心与灯箱图库、内置 SHA-256 校验安全更新（**设置 → 关于**，支持自定义 HTTPS GitHub 加速镜像与连接测试，自动检查默认关闭）以及 **52 项可自定义快捷键**（[快捷键与手势](docs/GUIDE.zh-CN.md#快捷键与手势)）。
-- **纯 Go 单文件与性能保障**：全程 `CGO_ENABLED=0` 零 C/C++ 运行时依赖；Windows x64 主程序约 **17.48 MiB**（内嵌预编译 DXBC 着色器，运行时 0 加载 `d3dcompiler_47.dll`），Windows / macOS / Linux 的 amd64 与 arm64 发布产物均执行 **30 MiB** 体积上限（[性能与画质复测](docs/PERFORMANCE.zh-CN.md)）。
+- **只读双图对比（`C`）**：支持左右并排与卷帘叠图（`Ctrl+点击` 胶片条缩略图、看图右键一级菜单或按 `C` 直达）、归一化 Fit 同步缩放与平移、按住 `\` 瞬切叠影、检查器 A/B 规格对照与只读防误删保护。
+- **桌面日用打磨**：Explorer 同款中文拼音排序、原生 OLE 拖出、OneDrive 云文件保护、独立于系统 DPI 的**应用内自定义 UI 缩放（`75%–200%`）**、交互式多屏**桌面壁纸裁剪与构图**（`IDesktopWallpaper` COM + 任务栏参考线）、全窗六栏设置中心与灯箱图库、内置 SHA-256 校验安全更新（**设置 → 关于**，支持自定义 HTTPS GitHub 加速镜像与连接测试，自动检查默认关闭且后台失败静默）以及 **53 项可自定义快捷键**（[快捷键与手势](docs/GUIDE.zh-CN.md#快捷键与手势)）。
+- **纯 Go 单文件与性能保障**：全程 `CGO_ENABLED=0` 零 C/C++ 运行时依赖；Windows x64 主程序约 **17.66 MiB**（内嵌预编译 DXBC 着色器，运行时 0 加载 `d3dcompiler_47.dll`），Windows / macOS / Linux 的 amd64 与 arm64 发布产物均执行 **30 MiB** 体积上限（[性能与画质复测](docs/PERFORMANCE.zh-CN.md)）。
 
 ## 下载与安装
 
@@ -84,10 +85,10 @@
 
 | 文档 | 内容覆盖 |
 | :--- | :--- |
-| **[使用手册与完整参考](docs/GUIDE.zh-CN.md)** | 快速上手与便携模式、全部工作区与快编功能、压缩包浏览、37+11 格式与 HDR/ICC、52 项快捷键与手势 |
+| **[使用手册与完整参考](docs/GUIDE.zh-CN.md)** | 快速上手与便携模式、全部工作区与快编功能、压缩包浏览、37+11 格式与 HDR/ICC、53 项快捷键与手势 |
 | **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)** | 完整技术栈、渲染管线架构图、5 套预编译着色器、构建测试、无头 GPU 截图与发版打包 |
 | **[性能与画质复测](docs/PERFORMANCE.zh-CN.md)** | `v1.1.3` vs `v1.1.2` 零损内存/显存与流畅度对比、解码与七大工作区基准、零误差像素等价复核与跨平台体积 |
-| **[更新日志](CHANGELOG.md)** | 中英双语版本索引 — 最新 **[1.1.4](changelog/1.1.4/zh-CN.md)** · [English](changelog/1.1.4/en-US.md) |
+| **[更新日志](CHANGELOG.md)** | 中英双语版本索引 — 最新 **[1.1.5](changelog/1.1.5/zh-CN.md)** · [English](changelog/1.1.5/en-US.md) |
 | **[测试样张库](testdata/samples/README.zh-CN.md)** | 28 种高分辨率 CC0 / 公共领域 / BSD-3-Clause 格式样张明细与来源溯源 |
 
 ## 从源码构建
@@ -95,7 +96,7 @@
 基于 **Go 1.27+**（`CGO_ENABLED=0`）、[`egoist/mygo`](https://github.com/egoist/mygo)、**Kage GPU 着色器**、**Direct3D 11 FP16 HDR** 与 **Windows DWM Fluent 2 / WIC** 构建，无需 GCC / MinGW / MSVC。完整编解码依赖、跨平台编译、着色器重建、无头 D3D11 截图与打包流程详见 **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)**。
 
 ```powershell
-# Windows 纯 Go 发行构建（约 17.48 MiB，开启原生 FP16 HDR 与内嵌 DXBC 着色器）
+# Windows 纯 Go 发行构建（约 17.66 MiB，开启原生 FP16 HDR 与内嵌 DXBC 着色器）
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 # 静态检查与全量测试

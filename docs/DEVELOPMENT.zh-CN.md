@@ -4,7 +4,7 @@
 
 [技术栈](#技术栈) · [管线总览](#解码与渲染管线总览) · [目录结构](#仓库目录结构) · [预编译着色器](#五套预编译着色器与体积瘦身) · [性能设计](#性能设计与零-cgo-windows-集成) · [构建与测试](#构建测试与自动化流水线) · [版本与日志](#版本与更新日志流程)
 
-**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 主程序约 **17.48 MiB**，可独立运行。
+**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 主程序约 **17.66 MiB**，可独立运行。
 
 ## 技术栈
 
@@ -35,17 +35,17 @@ aicsiy/
 ├── changelog/                 # 分版本与未发布双语更新日志正文 (<version>/{zh-CN,en-US}.md)
 ├── cmd/aicsiy/                # 程序入口、窗口生命周期、CLI 秒开、命名管道 IPC、JumpList 与 PE 资源 (.syso)
 ├── docs/
-│   ├── GUIDE.md               # 英文使用手册、支持格式、HDR 与 52 项快捷键
+│   ├── GUIDE.md               # 英文使用手册、支持格式、HDR 与 53 项快捷键
 │   ├── GUIDE.zh-CN.md         # 简体中文使用手册
 │   ├── DEVELOPMENT.md         # 英文技术架构、着色器、性能与构建指南
 │   ├── DEVELOPMENT.zh-CN.md   # 简体中文技术架构与开发指南
 │   ├── PERFORMANCE.md         # 英文桌面版性能与画质复测报告
 │   ├── PERFORMANCE.zh-CN.md   # 简体中文桌面版性能与画质复测报告
-│   └── screenshots/           # 19 张无头 Direct3D 11 GPU 1440×900 WebP 实机截图
+│   └── screenshots/           # 21 张无头 Direct3D 11 GPU 1440×900 WebP 实机截图
 ├── internal/
-│   ├── app/                   # 状态机、异步目录水合 (StrCmpLogicalW)、配置与 52 项快捷键
+│   ├── app/                   # 状态机、异步目录水合 (StrCmpLogicalW)、双图对比状态、配置（含 UI 缩放）与 53 项快捷键
 │   ├── archive/               # 只读压缩包引擎 (内置 ZIP/TAR + 外部 7z/NanaZip + AES-256-GCM 固实缓存)
-│   ├── cache/                 # 192 MiB RingCache（FitProxy 邻居 + 单活跃 L0）、动态 112/320/48 槽位 ThumbStore、Oklab 与直方图引擎
+│   ├── cache/                 # 192 MiB RingCache（FitProxy 邻居、对比槽位锁定 + 单活跃 L0）、动态 112/320/48 槽位 ThumbStore、Oklab 与直方图引擎
 │   ├── decoder/               # 37 扩展名路由、单遍定向 WIC COM 线程池、渐进式 RAW、SVG 瓦片与动图管线
 │   ├── editor/                # present/hdr_present/grade Kage 着色器、11 工具标注、WYSIWYG 导出、壁纸构图合成与 VP8L
 │   ├── i18n/                  # 简体中文 / English 双语运行时词典
@@ -127,7 +127,7 @@ go run -modfile build/go.hdr.mod ./scripts/gen_shaders.go
 go run ./scripts/genicon.go
 ```
 
-[`scripts/gen_screenshots.go`](../scripts/gen_screenshots.go) 使用 Direct3D 11 离屏渲染 19 张 `2560×1600` 双语截图（含深浅色主题）。压缩包场景会用四张样图创建临时 CBZ，并在截图结束后清理。
+[`scripts/gen_screenshots.go`](../scripts/gen_screenshots.go) 使用 Direct3D 11 离屏渲染 21 张 `2560×1600` 双语截图（含深浅色主题及双图对比）。压缩包场景会用四张样图创建临时 CBZ，并在截图结束后清理。
 
 ```powershell
 $out = "$env:TEMP\aicsiy-shots-raw"
@@ -139,7 +139,7 @@ python -c "
 import os
 from PIL import Image
 src_root = r'$out'
-for rel in ['pure-canvas'] + [f'{l}/{n}' for l in ('en','zh') for n in ('viewer','viewer-light','archive','inspector','quickedit','crop','annotate','gallery','settings')]:
+for rel in ['pure-canvas'] + [f'{l}/{n}' for l in ('en','zh') for n in ('viewer','viewer-light','compare','archive','inspector','quickedit','crop','annotate','gallery','settings')]:
     sp = os.path.join(src_root, rel.replace('/', os.sep) + '.png')
     dp = os.path.join('docs', 'screenshots', rel.replace('/', os.sep) + '.webp')
     with Image.open(sp) as im:

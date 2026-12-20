@@ -136,6 +136,21 @@ func waitForActiveAsset(st *app.State, host *headlessHost, wantFullRAW bool, max
 	}
 }
 
+func waitForCompareAssets(st *app.State, host *headlessHost, maxWait time.Duration) {
+	deadline := time.Now().Add(maxWait)
+	for time.Now().Before(deadline) {
+		host.Drain()
+		sA, aA, errA := st.CompareAsset(app.CompareSlotA)
+		sB, aB, errB := st.CompareAsset(app.CompareSlotB)
+		aDone := (sA == cache.StateReady && aA != nil) || sA == cache.StateError || errA != nil
+		bDone := (sB == cache.StateReady && aB != nil) || sB == cache.StateError || errB != nil || st.Compare.SlotB.Path == ""
+		if aDone && bDone {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func saveOpaquePNG(outPath string, img *image.RGBA) error {
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 		return err
@@ -212,6 +227,28 @@ func makeScenesForLang(langCode string, includePureCanvas bool, album string) []
 				st.PureCanvas = false
 				st.SidebarOpen = false
 				st.Settings.ShowFilmstrip = true
+			},
+		},
+		shotScene{
+			name:     prefix + "compare",
+			imageRel: "testdata/samples/10_ocean_shore_waves.heic",
+			quietMin: 350 * time.Millisecond,
+			quietWin: 650 * time.Millisecond,
+			quietMax: 6 * time.Second,
+			apply: func(st *app.State, _ *appUI.AppUI, _ i18n.Lang) {
+				st.Mode = app.ModeInspect
+				st.CropActive = false
+				st.AnnotateOpen = false
+				st.GalleryOpen = false
+				st.SettingsOpen = false
+				st.PureCanvas = false
+				st.Settings.ShowFilmstrip = true
+				st.SidebarOpen = true
+				deadline := time.Now().Add(3 * time.Second)
+				for st.Playlist.Len() < 2 && time.Now().Before(deadline) {
+					time.Sleep(15 * time.Millisecond)
+				}
+				st.EnterCompare()
 			},
 		},
 		shotScene{
@@ -436,7 +473,7 @@ func renderPass(wd, outDir, langCode string, dark bool, scenes []shotScene) erro
 	state.Settings.AutoHideChrome = false
 	state.Settings.ShowFilmstrip = false
 	state.ApplySettings()
-	state.Viewport.SyncDeviceScale(shotScale)
+	state.SyncDeviceScale(shotScale)
 
 	lang := i18n.LangEN
 	if langCode == "zh-Hans" {
@@ -487,6 +524,9 @@ func renderPass(wd, outDir, langCode string, dark bool, scenes []shotScene) erro
 					waitForActiveAsset(state, host, sc.wantRAW, 8*time.Second)
 				}
 				sc.apply(state, rootUI, lang)
+				if state.Compare.Active {
+					waitForCompareAssets(state, host, 8*time.Second)
+				}
 			} else if subFrame == 1 && sc.afterFirst != nil {
 				sc.afterFirst(state, rootUI)
 			}

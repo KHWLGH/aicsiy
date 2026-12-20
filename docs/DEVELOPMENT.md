@@ -4,7 +4,7 @@
 
 [Tech Stack](#tech-stack) · [Pipeline](#rendering--decoding-pipeline) · [Repository Structure](#repository-structure) · [Precompiled Shaders](#five-precompiled-shaders--binary-slimming) · [Performance Design](#performance--zero-cgo-windows-architecture) · [Building & Testing](#building-testing--automation) · [Versioning](#versioning--changelog-workflow)
 
-**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is about **17.48 MiB**.
+**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is about **17.66 MiB**.
 
 ## Tech Stack
 
@@ -35,17 +35,17 @@ aicsiy/
 ├── changelog/                 # Per-version & unreleased bilingual release notes (<version>/{en-US,zh-CN}.md)
 ├── cmd/aicsiy/                # Entry point, window lifecycle, CLI fast-open, named-pipe IPC, JumpList & PE .syso resources
 ├── docs/
-│   ├── GUIDE.md               # English user manual, formats, HDR & 52 shortcuts
+│   ├── GUIDE.md               # English user manual, formats, HDR & 53 shortcuts
 │   ├── GUIDE.zh-CN.md         # Simplified Chinese user manual
 │   ├── DEVELOPMENT.md         # English architecture, shaders, performance & build guide
 │   ├── DEVELOPMENT.zh-CN.md   # Simplified Chinese architecture & development guide
 │   ├── PERFORMANCE.md         # English desktop performance & visual benchmark report
 │   ├── PERFORMANCE.zh-CN.md   # Simplified Chinese desktop performance & visual benchmark report
-│   └── screenshots/           # 19 headless Direct3D 11 GPU 1440×900 WebP screenshots
+│   └── screenshots/           # 21 headless Direct3D 11 GPU 1440×900 WebP screenshots
 ├── internal/
-│   ├── app/                   # State machine, async folder playlist (StrCmpLogicalW), settings & 52 shortcuts
+│   ├── app/                   # State machine, async folder playlist (StrCmpLogicalW), Dual-Image Compare state, settings (incl. UI scale) & 53 shortcuts
 │   ├── archive/               # Read-only archive engine (built-in ZIP/TAR + 7z/NanaZip CLI + AES-256-GCM spill cache)
-│   ├── cache/                 # 192 MiB RingCache (FitProxy neighbors + single-active L0), dynamic 112/320/48 ThumbStore, Oklab & histograms
+│   ├── cache/                 # 192 MiB RingCache (FitProxy neighbors, pinned compare slot & single-active L0), dynamic 112/320/48 ThumbStore, Oklab & histograms
 │   ├── decoder/               # 37-extension router, single-pass oriented WIC COM pool, progressive RAW, SVG & animated codecs
 │   ├── editor/                # present/hdr_present/grade Kage shaders, 11-tool annotations, WYSIWYG export, wallpaper framing & VP8L
 │   ├── i18n/                  # Runtime Simplified Chinese / English string catalog
@@ -127,7 +127,7 @@ go run -modfile build/go.hdr.mod ./scripts/gen_shaders.go
 go run ./scripts/genicon.go
 ```
 
-[`scripts/gen_screenshots.go`](../scripts/gen_screenshots.go) renders 19 bilingual `2560×1600` screenshots (Dark & Light themes) offscreen using Direct3D 11. It creates a temporary CBZ from four sample images for the archive scene and removes it after capture.
+[`scripts/gen_screenshots.go`](../scripts/gen_screenshots.go) renders 21 bilingual `2560×1600` screenshots (Dark & Light themes, including Dual-Image Compare) offscreen using Direct3D 11. It creates a temporary CBZ from four sample images for the archive scene and removes it after capture.
 
 ```powershell
 $out = "$env:TEMP\aicsiy-shots-raw"
@@ -139,7 +139,7 @@ python -c "
 import os
 from PIL import Image
 src_root = r'$out'
-for rel in ['pure-canvas'] + [f'{l}/{n}' for l in ('en','zh') for n in ('viewer','viewer-light','archive','inspector','quickedit','crop','annotate','gallery','settings')]:
+for rel in ['pure-canvas'] + [f'{l}/{n}' for l in ('en','zh') for n in ('viewer','viewer-light','compare','archive','inspector','quickedit','crop','annotate','gallery','settings')]:
     sp = os.path.join(src_root, rel.replace('/', os.sep) + '.png')
     dp = os.path.join('docs', 'screenshots', rel.replace('/', os.sep) + '.webp')
     with Image.open(sp) as im:

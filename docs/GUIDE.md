@@ -16,7 +16,7 @@
 
 ## Workspace and Editing
 
-[Darkroom Viewer](#darkroom-viewer) · [Pure Canvas](#pure-canvas-mode) · [Pro Inspector](#pro-inspector) · [Quick Edit](#120hz-quick-edit) · [Crop & Dial](#crop-and-straighten-dial) · [Annotate](#11-tool-annotate-workspace) · [Gallery & Save](#gallery-grid-and-safe-saving) · [Settings](#6-pane-settings-center)
+[Darkroom Viewer](#darkroom-viewer) · [Dual-Image Compare](#dual-image-compare) · [Pure Canvas](#pure-canvas-mode) · [Pro Inspector](#pro-inspector) · [Quick Edit](#120hz-quick-edit) · [Crop & Dial](#crop-and-straighten-dial) · [Annotate](#11-tool-annotate-workspace) · [Gallery & Save](#gallery-grid-and-safe-saving) · [Settings](#6-pane-settings-center)
 
 ### Darkroom Viewer
 
@@ -32,11 +32,24 @@
   <sub><strong>Fluent 2 Desktop Viewer (Light Theme, cycle with <code>B</code>)</strong> — Neutral daylight canvas (<code>#F3F3F5</code>), native Windows 11 light rounded frames, and high-contrast controls.</sub>
 </p>
 
-- **Unified 40px Seamless Top Bar**: Draggable file identity on the left (click to open **Command Palette** `Ctrl+K`; accent dot marks unsaved edits; `index/total` counter & HDR badge), mathematically centered flush workspace tabs (**Gallery `G`** · **View** · **Edit `E`**), and **Inspector (`I`)**, **Settings (`Ctrl+,`)** (with a subtle dot when an update is found) & Windows 11 Snap-Layouts window controls on the right (adapting automatically to native macOS traffic lights / Linux CSD).
+- **Unified 40px Seamless Top Bar**: Draggable file identity on the left (click to open **Command Palette** `Ctrl+K`; accent dot marks unsaved edits; `index/total` counter & HDR badge), mathematically centered flush workspace tabs (**Gallery `G`** · **View** · **Edit `E`**), and **Dual-Image Compare (`C`)**, **Inspector (`I`)**, **Settings (`Ctrl+,`)** (with a subtle dot when an update is found) & Windows 11 Snap-Layouts window controls on the right (adapting automatically to native macOS traffic lights / Linux CSD).
 - **Symmetric 40px Zero-Shift Bottom Bar**: Dimensions, format badge, and left-anchored inline animation / multi-page controls (`Space`, `,`, `.`) on the left so the mathematically centered Previous / Next navigation + CW/CCW `90°` preview rotation cluster never shifts across formats; continuous logarithmic zoom slider, percentage popover, **Bottom Filmstrip (`T`)**, and **Pure Canvas (`Tab`)** on the right.
 - **Floating Filmstrip & Chromeless Empty Canvas**: Press `T` to reveal the floating filmstrip tray (which auto-collapses smoothly when zooming in); opening with no image shows a clean chromeless canvas ready for drag-and-drop or `Ctrl+V` paste.
 - **Auto-Hide Toolbar When Idle**: Enabled by default in **Settings → Viewing**. Fades chrome cleanly after `2.2s` of pointer stillness (`0.6s` after leaving the window) without changing `SafeInsets` or image scale.
 - **Viewing Aids**: **Fit Width (`2`)** for vertical long images with wheel scroll, **Lock Zoom & Pan (`L`)** across switches, and **Light/Dark Transparency Grid (`Shift+G`)**.
+
+### Dual-Image Compare
+
+<p align="center">
+  <img src="screenshots/en/compare.webp" alt="Read-Only Dual-Image Compare with Inspector A/B Diff" width="100%" />
+  <br />
+  <sub><strong>Read-Only Dual-Image Compare (<code>C</code>)</strong> — Side-by-Side &amp; Split Curtain layouts, Fit-relative Sync Zoom &amp; Pan, Hold-<code>\</code> Flicker peek, theme-aware filmstrip A/B badges, and Inspector A/B specs diff.</sub>
+</p>
+
+- **Quick Entry**: Open from the Level-1 Inspect context menu, press **`C`**, click the top-bar Compare icon, **`Ctrl+Click`** another filmstrip thumbnail, right-click any item in the Filmstrip or Gallery (**Compare with Current**), or run it from the Command Palette (`Ctrl+K`).
+- **Side-by-Side & Split Curtain**: Compare two images side by side (with a subtle divider stopping cleanly above the filmstrip and a calm empty Slot B prompt on single-image folders) or drag the Split Curtain handle. Both panes accept independent drag-and-drop replacement and independent arrow-key stepping on the focused slot.
+- **Sync Lock & Flicker Peek**: Fit-relative **Sync Zoom & Pan** stays enabled by default (toggleable) and transfers smoothly across Side-by-Side ↔ Split Curtain. **Hold `\`** to peek at the opposite image in-place inside the focused pane (or full-frame in Split Curtain).
+- **Inspector A/B Diff & Read-Only Safety**: Expanding **Inspector (`I`)** adds an A/B focus capsule and a compact specs diff card (resolution, file size with signed `%` delta, format / color profile). Compare mode is strictly read-only (`Delete`, `Shift+Delete`, `F2` rename, and slideshow are disabled; the slot-aware right-click menu exposes Replace, Copy, Show in Folder, layout toggle, Swap, Sync, View, and Exit).
 
 ### Pure Canvas Mode
 
@@ -126,11 +139,11 @@ Morphs in place (`E`) into a unified **Adjust**, **Crop (`C`)**, and **Annotate 
 | Pane | Configurable Options |
 | :--- | :--- |
 | **General** | Language (`System Auto`, `简体中文`, `English`), Opening Images (`Ask`, `Replace`, `New Window`), `Always On Top`, `Confirm Before Delete`, **Archive Browsing** (7-Zip/NanaZip engine status & solid spill quota), `Windows Open With` (`HKCU`/`HKLM` detection), **Default Apps** |
-| **Appearance** | Theme (`Follow System`, `Dark`, `Light` live window preview cards), **Accent Color** (`Follow System` / `Custom` swatches & Hex), `Transparency Grid` (`Dark` / `Light`), `Reduce Transparency`, `Increase Contrast` |
+| **Appearance** | Theme (`Follow System`, `Dark`, `Light` live window preview cards), **Interface Scale** (`90/100/110/125/150%` presets + `75%–200%` custom input, independent of OS DPI with invariant canvas pixel zoom), **Accent Color** (`Follow System` / `Custom` swatches & Hex), `Transparency Grid` (`Dark` / `Light`), `Reduce Transparency`, `Increase Contrast` |
 | **Viewing** | `Open Mode`, `Auto-Hide Toolbar When Idle`, `Bottom Filmstrip`, `Zoom Minimap`, `Initial Zoom`, `Don't Upscale Small Images`, `Lock Zoom Across Images`, `Pixelated Crisp Zoom`, `ICC Color Management`, `Scroll Wheel`, `Loop Folder Navigation`, `Slideshow Interval` (`2s–30s`) |
 | **Export** | `Default Format` (`Auto`, `PNG`, `JPEG`, `WebP`, `AVIF`, `JXL`, `HEIC`), `Lossy Quality` (`60%–100%`; WebP uses lossless VP8L), `Keep EXIF Metadata` |
 | **Shortcuts** | Live filter, keycap recorder, overlapping-scope conflict resolution, per-row Reset/Unbind across all 52 shortcuts |
-| **About** | Brand hero card & `Star on GitHub`, **Software Updates** (manual check, opt-in 24h auto-check off by default, pre-release channel, optional **GitHub Acceleration Mirror** supporting `https://host/` prefix or `https://host/?url={url}` template with live **Test** latency probe, automatic direct fallback, and no prefilled proxy URL, release notes preview, streaming download with SHA-256 verification, portable consented replace / installer launch with unsaved-edit check and graceful app exit, automatic cleanup of consumed/outdated packages in `updates/`, and skip version), complete 37+11 format badge registry, and diagnostics (`Copy Info`, reveal config, open crash `logs/`) |
+| **About** | Brand hero card & `Star on GitHub`, **Software Updates** (manual check, opt-in 24h auto-check off by default with silent background failure handling, pre-release channel, optional **GitHub Acceleration Mirror** supporting `https://host/` prefix or `https://host/?url={url}` template with live **Test** latency probe, automatic direct fallback, and no prefilled proxy URL, release notes preview, streaming download with SHA-256 verification, portable consented replace / installer launch with unsaved-edit check and graceful app exit, automatic cleanup of consumed/outdated packages in `updates/`, and skip version), complete 37+11 format badge registry, and diagnostics (`Copy Info`, reveal config, open crash `logs/`) |
 
 ## Archive Browsing
 
@@ -187,12 +200,12 @@ go test -modfile build/go.hdr.mod -v ./internal/decoder -run TestRepositoryHighR
 
 ## Keyboard and Mouse Shortcuts
 
-All **52 shortcuts** can be searched, rebound, unbound, or individually reset in **Settings → Shortcuts (`Ctrl+,`)**. Rebinding a key already assigned in an overlapping scope (`Global`, `Inspect`, `Editing`, `Crop`) automatically unbinds the conflicting action.
+All **53 shortcuts** can be searched, rebound, unbound, or individually reset in **Settings → Shortcuts (`Ctrl+,`)**. Rebinding a key already assigned in an overlapping scope (`Global`, `Inspect`, `Editing`, `Crop`) automatically unbinds the conflicting action.
 
 > [!NOTE]
 > On macOS builds (`GOOS=darwin`), `Ctrl` in `Mod+...` bindings maps automatically to `⌘ Command`.
 
-### Viewing & Stage (25 Actions)
+### Viewing & Stage (26 Actions)
 
 | Action | Default | Ergonomic Aliases | Scope |
 | :--- | :--- | :--- | :--- |
@@ -213,6 +226,7 @@ All **52 shortcuts** can be searched, rebound, unbound, or individually reset in
 | Pixelated Crisp Zoom | `Z` | — | Global |
 | Appearance Theme | `B` | Cycles Follow System / Dark / Light | Global |
 | Toggle Gallery Grid | `G` | — | Inspect |
+| Dual-Image Compare | `C` | Read-only Side-by-Side / Split | Inspect |
 | Start / Stop Slideshow | `S` | — | Inspect |
 | Play / Pause Animation or Slideshow | `Space` | — | Inspect |
 | Previous Frame / Page | `,` | — | Inspect |
@@ -263,6 +277,8 @@ All **52 shortcuts** can be searched, rebound, unbound, or individually reset in
 
 | Input | Behavior |
 | :--- | :--- |
+| **Hold `\`** (Compare) | Flicker peek — swap opposite image in-place (or full-frame in Split Curtain) |
+| **`Ctrl+Click` Filmstrip Thumb** | Enter Dual-Image Compare with current image (A) and clicked thumbnail (B) |
 | **Wheel / Trackpad Pinch** | Cursor-anchored zoom (or vertical scroll in **Fit Width `2`**; switchable to navigation in Settings) |
 | **Two-Finger Horizontal Swipe** | Next / previous image navigation |
 | **Left / Middle / Right Drag** | Smooth pan when zoomed (`Space + Drag` inside Annotate) |
