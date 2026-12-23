@@ -10,8 +10,8 @@
 
 | 使用方式 | 说明与路径行为 |
 | :--- | :--- |
-| **便携模式** | 解压 `aicsiy-v*-windows-amd64-portable.zip` 并保留程序旁的 `portable.txt`。程序将 `settings.json`、临时更新目录 `updates/`（升级后自动清理）和 `logs/` 全部存在该目录（5 组 DXBC 着色器已直接内嵌主程序，发行构建无需磁盘着色器缓存），零写入 `%APPDATA%` / `%LOCALAPPDATA%`。 |
-| **安装版** | 运行 `aicsiy-v*-windows-amd64-setup.exe`，选择为当前用户或所有用户安装；升级覆盖安装时会自动通过 Windows Restart Manager 优雅关闭运行中的 `aicsiy.exe`。可勾选在「打开方式」和「默认应用」中显示 aicsiy。要设置默认看图程序，请前往 Windows「默认应用」。 |
+| **便携模式** | 解压 `aicsiy-v*-windows-amd64-portable.zip` 并保留程序旁的 `portable.txt`（及可选 `aicsiy-raw.dll`）。程序将 `settings.json`、临时更新目录 `updates/`（升级后自动清理）和 `logs/` 全部存在该目录（5 组 DXBC 着色器已直接内嵌主程序，发行构建无需磁盘着色器缓存），零写入 `%APPDATA%` / `%LOCALAPPDATA%`。 |
+| **安装版** | 运行 `aicsiy-v*-windows-amd64-setup.exe`，选择为当前用户或所有用户安装；升级覆盖安装时会自动通过 Windows Restart Manager 优雅关闭运行中的 `aicsiy.exe`。可勾选在「打开方式」和「默认应用」中显示 aicsiy，并可选启用 `aicsiy-thumb.dll` 资源管理器缩略图扩展（PSD/EXR/DDS/TGA/QOI/KRA/SVG 及缺失系统解码器时的 JXL）。要设置默认看图程序，请前往 Windows「默认应用」。 |
 | **命令行启动** | `aicsiy.exe "D:\Photos\IMG_001.CR3"` 会优先加载指定照片并在后台扫描同目录，也可以传入文件夹或多张照片路径。 |
 
 ## 工作区与快编
@@ -133,16 +133,16 @@
 <p align="center">
   <img src="screenshots/zh/settings.webp" alt="全窗六栏设置中心与外观配置" width="100%" />
   <br />
-  <sub><strong>全窗六栏设置中心（<code>Ctrl+,</code>）</strong> — 中英双语实时切换、跟随系统 / 深色 / 浅色主题预览卡片、跟随系统/自定义强调色、内置软件更新、52 项快捷键管理与运行诊断。</sub>
+  <sub><strong>全窗六栏设置中心（<code>Ctrl+,</code>）</strong> — 中英双语实时切换、跟随系统 / 深色 / 浅色主题预览卡片、跟随系统/自定义强调色、内置软件更新、53 项快捷键管理与运行诊断。</sub>
 </p>
 
 | 分栏 | 核心配置项 |
 | :--- | :--- |
-| **通用** | `界面语言`（跟随系统 / 简体中文 / English）、`打开新图片`（每次询问 / 替换当前 / 新建窗口）、`窗口始终置顶`、`删除前二次确认`、**压缩包浏览**（7-Zip/NanaZip 引擎状态与固实缓存上限）、`默认打开方式`（`HKCU`/`HKLM` 检测）、**系统默认应用** |
+| **通用** | `界面语言`（跟随系统 / 简体中文 / English）、`打开新图片`（每次询问 / 替换当前 / 新建窗口）、`窗口始终置顶`、`删除前二次确认`、**压缩包浏览**（7-Zip/NanaZip 引擎状态与固实缓存上限）、**RAW 解码引擎**（`Rust Multi-Core RAW` / `Windows WIC` 状态）、**资源管理器缩略图扩展**（按扩展名安全启停 HKCU 缩略图注册，涵盖 PSD/EXR/DDS/TGA/QOI/KRA/SVG 及条件 JXL）、`默认打开方式`（`HKCU`/`HKLM` 检测）、**系统默认应用** |
 | **外观** | `主题外观`（`跟随系统`、`深色`、`浅色`可视化窗口预览卡片）、**界面缩放**（`90/100/110/125/150%` 预设与 `75%–200%` 自定义输入，独立于系统 DPI 且主画布物理像素缩放比例不变）、**强调色**（`跟随系统` / `自定义` 色卡与 Hex）、`透明区域棋盘格`（`深色` / `浅色`）、`减弱透明度`、`增强对比度` |
 | **看图** | `打开模式`、`静止自动隐藏工具栏`、`底部胶片栏`、`缩放漫游小地图`、`打开初始缩放`、`小图禁止放大`、`切图锁定缩放`、`像素锐利放大`、`ICC 色彩管理`、`滚轮默认动作`、`循环浏览文件夹`、`幻灯片间隔`（`2s–30s`） |
 | **导出** | `默认另存格式`（跟随原图 / PNG / JPEG / WebP / AVIF / JXL / HEIC）、`有损导出品质`（`60%–100%`；WebP 采用纯 Go 无损 VP8L）、`默认保留 EXIF 元数据` |
-| **快捷键** | 搜索过滤、按键录制、同作用域冲突自动解绑、单项与全局恢复默认（共 52 项） |
+| **快捷键** | 搜索过滤、按键录制、同作用域冲突自动解绑、单项与全局恢复默认（共 53 项） |
 | **关于** | 品牌卡片与 `去 GitHub 给个 Star`、**软件更新**（手动检查、可选 24 小时静默检查默认关闭且失败不留红字报错、预览版通道、可选**GitHub 加速镜像**——默认留空不预设代理地址，仅支持 `https://域名/` 前缀或 `https://域名/?url={url}` 模板格式并内置**测试连接**延迟探测与直连自动回退、更新说明预览、流式下载与 SHA-256 完整性校验、便携版二次确认替换 / 安装版检查未保存编辑后启动安装包并优雅退出、升级后自动清理 `updates/` 残留与过时安装包、跳过此版本）、完整 37+11 格式徽章总览及运行环境诊断（复制信息、定位配置、打开崩溃日志目录） |
 
 ## 压缩包浏览
@@ -172,7 +172,7 @@
 | **常用、动图与矢量** | **13** | `.png`, `.apng`, `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.webp`, `.gif`, `.bmp`, `.dib`, `.tif`, `.tiff`, `.svg` | 单遍定向 Windows WIC COM SIMD 流式分条解码并自动回退纯 Go；2 槽环形缓冲流式动图 WebP 与像素炸弹防护 GIF/APNG；多页 TIFF；无头 `.dib`；异步缩放瓦片 SVG |
 | **次世代与 HDR** | **4** | `.avif`, `.heic`, `.heif`, `.jxl` | 纯 Go `gav1d` (AVIF)、`h265` (HEIC/HEIF)、`jxl` (JPEG XL) 搭配 8-bit SDR HEIC WIC 加速；保留 ICC、CICP PQ/HLG 与 Gain-Map |
 | **专业图像与资产** | **11** | `.exr`, `.psd`, `.dds`, `.tga`, `.ico`, `.cur`, `.qoi`, `.kra`, `.jxr`, `.wdp`, `.hdp` | 严格支持 `displayWindow` 的 OpenEXR；分层 PSD（RGB/灰度/CMYK）；`.dds`；RLE `.tga`；多尺寸 `.ico`/`.cur`；`.qoi`；Krita `.kra`；WIC JPEG XR（`.jxr/.wdp/.hdp`） |
-| **相机 RAW 预览** | **9** | `.cr2`, `.cr3`, `.nef`, `.arw`, `.dng`, `.raf`, `.orf`, `.rw2`, `.pef` | 优先显示内嵌预览。Windows WIC 解码器支持该相机时，后台加载全尺寸图像。iPhone SE DNG 和 EOS R6 CR3 两张样片的内嵌预览实测均在 10 ms 内。[测试条件](PERFORMANCE.zh-CN.md) |
+| **相机 RAW（真 RAW 显影）** | **9** | `.cr2`, `.cr3`, `.nef`, `.arw`, `.dng`, `.raf`, `.orf`, `.rw2`, `.pef` | 可选纯 Rust 多核 `aicsiy-raw.dll`（ABI v3）执行同源两级真 RAW 显影（半尺寸瞬开 + 150ms 防抖 5×5 MHC 全分辨率升级，零内嵌 JPEG 色彩跳变），支持 DNG 双光源校准、Display P3 直出与真 16 位导出源；缺失或禁用时平滑回退至 Windows WIC 与内嵌预览。[基准与 CIEDE2000 详情](PERFORMANCE.zh-CN.md) |
 
 ### 全部 11 种导出格式（`app.SupportedExportExts()`）
 
@@ -188,11 +188,12 @@
 
 - **Direct3D 11 FP16 scRGB 交换链**（`patches/mygo-hdr.patch`）：Windows HDR 显示器下自动启用高精度浮点合成（`hdr_present.kage`），离开 HDR 回到 SDR 满 20 秒后自动回退 8 位交换链（回收 FP16 显存并恢复显示器 ICC），并在显卡驱动重置 / TDR / 休眠唤醒 / RDP 切换时无感恢复画面。
 - **完整 HDR 信号管线**：支持线性浮点 `OpenEXR`、CICP `PQ (ST 2084)` 与 `HLG` 以及基于系统显示器 HDR 白电平（`MonitorDisplayColorInfo`）加权的 **ISO 21496-1 Gain-Map AVIF**。
-- **多屏显示 ICC（`internal/radiance`）**：实时读取窗口所在主/副显示器的 Windows ICC 配置，支持 Display P3、Adobe RGB、BT.2020、灰度 `kTRC` 与 CMYK/Lab `A2B1`/`B2A1` 回退（避免 CMYK PSD 双重配置文件叠加）。
+- **多屏显示 ICC 与色彩准确度（`internal/radiance`）**：实时读取窗口所在主/副显示器的 Windows ICC 配置，收紧 sRGB/恒等判定，支持 16 位矩阵 `InFine`/`InCoarse` TRC、33³ `uint16` 3D LUT + Sakamoto 四面体插值、`float64` 4D CMYK CLUT、ISO 18619 黑点补偿、PNG `gAMA`/`cHRM` 与 JPEG EXIF `R03` Adobe RGB 回退，以及 14 位线性光 Lanczos-3 Mipmap 与 GPU Lanczos-16 下采样（避免 CMYK PSD 双重配置文件叠加）。
+- **云端占位缩略图**：OneDrive / iCloud 按需同步未下载文件通过 Windows `IShellItemImageFactory` 直接读取云端预览（不触发原图下载），主动打开下载后自动覆盖升级并配有约 200ms 延迟加载状态胶囊。
 
-### 高分辨率测试样张库
+### 高分辨率测试样张库与 37 扩展名兼容集
 
-仓库内全部 **28 种主力图像格式家族**（CC0 1.0 / NASA Public Domain / BSD-3-Clause）均已纳入 [`testdata/samples/`](../testdata/samples/README.zh-CN.md)，可通过以下命令验证解码兼容性：
+仓库内全部 **28 种主力图像格式家族**（CC0 1.0 / NASA Public Domain / BSD-3-Clause）均已纳入 [`testdata/samples/`](../testdata/samples/README.zh-CN.md)，并配套轻量化 **37/37 全扩展名兼容测试集** `testdata/compat/`（覆盖分层 PSD、CMYK JPEG、多页 16-bit TIFF、动图 WebP/AVIF/JXL、HDR PQ PNG、压缩包与畸形负向样本）：
 
 ```powershell
 go test -modfile build/go.hdr.mod -v ./internal/decoder -run TestRepositoryHighResFormatSamplesCompatibility

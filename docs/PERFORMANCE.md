@@ -2,7 +2,70 @@
 
 # Desktop Performance & Visual Verification
 
-[v1.1.3 vs v1.1.2 Memory Overhaul](#v113-vs-v112-zero-loss-memory-optimization-benchmarks) · [v1.1.2 vs v1.1.1 Overhaul](#v112-vs-v111-memory--smoothness-benchmarks) · [Opening, Browsing & Export](#opening-browsing--export) · [Seven Workspaces](#seven-workspaces) · [Visual Equivalence & Binary Size](#visual-equivalence-binary-size--platform-coverage) · [Reproducing](#reproducing)
+[v1.2.0 vs v1.1.6 RAW, Thumbnails & Accuracy](#v120-vs-v116-raw-thumbnail-grading-color-accuracy--size-benchmarks) · [v1.1.3 vs v1.1.2 Memory Overhaul](#v113-vs-v112-zero-loss-memory-optimization-benchmarks) · [v1.1.2 vs v1.1.1 Overhaul](#v112-vs-v111-memory--smoothness-benchmarks) · [Opening, Browsing & Export](#opening-browsing--export) · [Seven Workspaces](#seven-workspaces) · [Visual Equivalence & Binary Size](#visual-equivalence-binary-size--platform-coverage) · [Reproducing](#reproducing)
+
+## v1.2.0 vs v1.1.6 RAW, Thumbnail, Grading, Color Accuracy & Size Benchmarks
+
+Head-to-head comparison measured on the same Intel Core Ultra 9 285H (16 logical CPUs, 31.4 GiB RAM, Intel Arc 140T Laptop GPU, Windows 11 `10.0.26300`, Go `1.27.4`, `CGO_ENABLED=0`). `v1.2.0` adds the optional pure-Rust companion DLLs (`aicsiy-raw.dll` ABI v3 with OS mmap, runtime `AVX2+FMA`, parallel SuperCCD 45°, DNG dual-illuminant calibration, Display P3 direct output & 16-bit source decoding; `aicsiy-thumb.dll` out-of-process Explorer thumbnails), embedded/mip thumbnail fast paths, ICC ISO 18619 BPC + 33³ tetrahedral 3D LUTs, linear-light 14-bit Lanczos-3 mipmaps & GPU Lanczos-16 downsampling, and broad grading/PNG/UI hot-path optimizations.
+
+### 1. 9-Camera Full-Sensor RAW Development (`v1.1.6` WIC → Rust v1 → `v1.2.0` ABI v3)
+
+| Camera RAW Sample | `v1.1.6` WIC *(ms)* | Rust v1 `05570a8` *(ms / B/op)* | `v1.2.0` ABI v3 `BenchmarkRAWDevelop` *(ms / B/op)* | Half-Size First Paint *(ms)* | Speedup vs WIC |
+|---|---:|---:|---:|---:|---:|
+| `20_canon_eos_1000d.cr2` | ~460 | 121.4 *(70.7 MB)* | **95.9 *(55.5 MB)*** | 129.0 *(full 111.3)* | **4.8×** |
+| `21_canon_eos_r6.cr3` | ~660 | 183.3 *(126.4 MB)* | **150.5 *(108.1 MB)*** | 105.9 | **4.4×** |
+| `22_nikon_d3.nef` | ~490 | 106.6 *(81.7 MB)* | **96.3 *(66.2 MB)*** | 66.3 | **5.1×** |
+| `23_sony_alpha_a200.arw` | ~410 | 141.6 *(70.9 MB)* | **132.9 *(55.6 MB)*** | 112.5 | **3.1×** |
+| `24_apple_iphone_se.dng` | ~480 | 62.6 *(82.4 MB)* | **47.3 *(66.8 MB)*** | 24.2 | **10.1×** |
+| `25_fujifilm_finepix_s5200.raf` | ~260 | 194.8 *(42.4 MB)* | **50.9 *(28.5 MB)*** | 39.4 | **5.1×** *(3.8× vs v1)* |
+| `26_olympus_e510.orf` | ~520 | 181.8 *(69.9 MB)* | **171.8 *(55.4 MB)*** | 151.5 | **3.0×** |
+| `27_panasonic_lumix_lx7.rw2` | ~340 | 48.7 *(71.3 MB)* | **37.7 *(54.8 MB)*** | 18.2 | **9.0×** |
+| `28_pentax_k200d.pef` | ~370 | 95.4 *(70.3 MB)* | **82.6 *(55.1 MB)*** | 60.5 | **4.5×** |
+
+*`v1.1.6` WIC timings come from `TestRepositoryHighResFormatSamplesCompatibility` on the same host. `v1.2.0` `BenchmarkRAWDevelop` includes Go `Asset` construction, full 14-bit linear-light `PrepareDisplayLevels()` mipmaps, and DNG dual-illuminant calibration; pure Rust half-size timings come from `test_all_9_raw_samples_parity_and_speed`.*
+
+### 2. In-App Thumbnail Decode (`BenchmarkDecodeThumbnail`: `05570a8` → `v1.2.0`)
+
+| Sample | Baseline `05570a8` | `v1.2.0` Optimized | Δ |
+|---|---:|---:|---:|
+| `01_polar_lights_5k.jpg` | 2.50 ms | **0.83 ms** | **3.0× faster** |
+| `02_mountain_wilderness.png` | 30.39 ms | **19.2–19.6 ms** | **1.55× faster** |
+| `03_clouds_ocean_drone.webp` | 86.07 ms | **55.2–58.9 ms** | **1.5× faster** *(-66% ~ -91% B/op)* |
+| `09_sea_of_clouds_peaks.avif` | 61.69 ms | **25.4–27.3 ms** | **2.3× faster** *(-93% B/op)* |
+| `10_ocean_shore_waves.heic` | 107.53 ms | **94.6–95.4 ms** | **1.13× faster** *(-58% ~ -65% B/op)* |
+| `12_forest_clearing_aerial.jxl` | 24.52 ms *(102.6 MB)* | **24.3 ms *(74.5 MB)*** | **-27% B/op** |
+| `13_hdr_carrots_aswf.exr` | 27.09 ms *(175k allocs)* | **2.76 ms *(1.1k allocs)*** | **9.8× faster / -99% allocs** |
+| `14_beach_mountain.dds` | 18.63 ms *(147k allocs)* | **2.82 ms *(16 allocs)*** | **6.6× faster / -99.99% allocs** |
+| `18_mailboxes_krita_doc.kra` | 1.82 ms | **0.86 ms** | **2.1× faster** |
+| `01_layered_rgba.psd` | 0.37 ms | **0.26 ms** | **1.4× faster** |
+| `24_apple_iphone_se.dng` / `21_canon_eos_r6.cr3` | 1.59 / 3.35 ms | **1.26 / 3.29 ms** | Faster embedded extraction |
+
+### 3. Grading, Export, Palette & 120Hz Workspace Frames (Pre-Opt Baseline → `v1.2.0`)
+
+| Benchmark | Pre-Opt Baseline | `v1.2.0` | Δ |
+|---|---:|---:|---:|
+| `BenchmarkRenderEdited5K/graded` | 59.2 ms | **14.48–14.85 ms** | **4.0× faster (-75%)** |
+| `BenchmarkEncodeClipboardPNG` | 55.4 ms *(1.18 MB)* | **7.47–8.08 ms *(0.28–0.38 MB / 52–54 allocs)*** | **7.1× faster / -70% B/op** |
+| `BenchmarkOpaqueExportMatte` | 1.89 ms | **0.22–0.23 ms** | **8.4× faster** |
+| `BenchmarkLosslessWebPExport` | 2.43 ms | **1.89–2.04 ms** | **-19% time** |
+| `BenchmarkInspectorPalette` | 571 µs *(295.8 KB)* | **364–371 µs *(368–408 B / 9 allocs)*** | **-35% / -99.9% B/op** |
+| `BenchmarkHalveSharpRGBA` *(14-bit linear Lanczos-3)* | — | **8.93 ms *(opaque)* / 39.51 ms *(alpha)*** *(18.7 MB/op)* | Energy-conserving linear light |
+| `BenchmarkWorkspaceFrame/settings` | 2,070 µs *(58.6 KB / 1,740 allocs)* | **102.5–105 µs *(2.6 KB / 78 allocs)*** | **20× faster / -95.5% allocs** |
+| `BenchmarkWorkspaceFrame/viewer` | 43.0 µs *(252 allocs)* | **35.4–35.9 µs *(51 allocs)*** | **-80% allocs** |
+| `BenchmarkWorkspaceFrame/inspector` | 142.7 µs *(379 allocs)* | **129.3–130.5 µs *(85 allocs)*** | **-78% allocs** |
+| `BenchmarkWorkspaceFrame/adjust` | 161.1 µs *(586 allocs)* | **142.4–142.8 µs *(216 allocs)*** | **-63% allocs** |
+| `BenchmarkWorkspaceFrame/crop` | 159.5 µs *(466 allocs)* | **145.9–148.4 µs *(196 allocs)*** | **-58% allocs** |
+| `BenchmarkWorkspaceFrame/annotate` | 94.4 µs *(321 allocs)* | **84.2–84.8 µs *(116 allocs)*** | **-64% allocs** |
+| `BenchmarkWorkspaceFrame/gallery` | 35.9 µs *(59 allocs)* | **34.0–35.3 µs *(40 allocs)*** | **-32% allocs** |
+
+### 4. RAW Colorimetric Accuracy Audit (`v1.2.0`, 16×16 CIE Lab / CIEDE2000, 9 RAWs)
+
+| Comparison | Pre-Upgrade Baseline | `v1.2.0` ABI v3 | Highlights |
+|---|---:|---:|---|
+| **vs Windows WIC (avg `ΔE00` / `ΔE00(ab)`)** | 2.79 / 1.27 | **2.75 / 1.24** | Chromaticity well below JND ≈ 2.0; `\|ΔH\| = 2.2°`; highlight clipping **`0.0%`** vs WIC `1.3%` |
+| **Per-camera chromaticity improvements** | 1000D `1.97 / 1.74` · R6 `2.50 / 1.08` · E-510 `2.63 / 0.93` · LX7 `2.87 / 0.75` | **1000D `1.80 / 1.42` · R6 `2.40 / 0.98` · E-510 `2.59 / 0.85` · LX7 `2.68 / 0.74`** | Exact McCamy CCT dual-illuminant solver + Bradford `D50→D65` + pre-demosaic WB |
+| **vs Embedded Camera JPEG (`ΔE00` / `ΔE00(ab)`)** | 5.25 / 2.08 *(8 RAWs)* | **5.34 / 2.17** *(9 RAWs)* | Difference dominated by camera vendor Picture Styles (`R6` improved `6.10 → 5.86`) |
+| **Half-Size vs Full-Size (`ΔE00`)** | 0.28 | **0.324** *(0.122–0.944)* | Seamless first-paint to full-res transition (1000D `0.370 → 0.212`) |
 
 ## v1.1.3 vs v1.1.2 Zero-Loss Memory Optimization Benchmarks
 
@@ -140,6 +203,7 @@ On an Intel Arc 140T using Direct3D 11 and each revision's release flags, Pure C
 
 | Executable | amd64 bytes | arm64 bytes |
 |---|---:|---:|
+| Windows (`v1.2.0`) | 18,944,512 *(18.07 MiB)* | — |
 | Windows (`v1.1.6`) | 18,524,672 *(17.67 MiB)* | — |
 | Windows (`v1.1.5`) | 18,514,432 *(17.66 MiB)* | — |
 | Windows (`v1.1.4`) | 18,333,184 *(17.48 MiB)* | — |
@@ -150,7 +214,7 @@ On an Intel Arc 140T using Direct3D 11 and each revision's release flags, Pure C
 | macOS (`v1.1.0` cross-platform reference) | 22,436,928 | 20,167,826 |
 | Linux (`v1.1.0` cross-platform reference) | 21,627,107 | 19,267,811 |
 
-Windows x64 grew by **+10,240 bytes (+0.06%)** from `v1.1.5` (`17.66 MiB`) to `v1.1.6` (`17.67 MiB`, fixing animated image playback, corner badge alignment, and background/HDR/archive slot preservation in Dual-Image Compare). Build scripts enforce a **31,457,280-byte (30 MiB)** cap per executable, and packaging checks archives and installers as well.
+Windows x64 grew by **+419,840 bytes (+2.27%)** from `v1.1.6` (`17.67 MiB`) to `v1.2.0` (`18.07 MiB`, adding ABI v3 wide-gamut/16-bit RAW wiring, cloud-placeholder thumbnails, Explorer thumbnail management, ISO 18619 BPC / 33³ tetrahedral ICC, and linear-light mipmaps/GPU downscaling). Optional pure-Rust companion DLLs remain well under the 8 MiB DLL budget: **`aicsiy-raw.dll` = 6,004,736 bytes (5.73 MiB, ABI v3, down from peak 6.24 MiB)** and **`aicsiy-thumb.dll` = 3,869,184 bytes (3.69 MiB, down -17.4% from 4.47 MiB)**, both verified with OS/UCRT-only PE imports. Build scripts enforce a **31,457,280-byte (30 MiB)** cap per executable, and packaging checks archives and installers as well.
 
 All six build targets were verified on Windows, and macOS arm64 / Linux amd64 test binaries cross-compile cleanly. Repository CI runs native macOS and Linux test suites plus a real Linux window-open smoke test; pixel diffs run on Windows. macOS and Linux support core viewing, editing, and export; D3D11 FP16 HDR output, WIC full-sensor RAW development, and Windows Shell integrations (print, wallpaper, file associations) are Windows-specific.
 

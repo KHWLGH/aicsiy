@@ -61,13 +61,13 @@
 ## Why aicsiy
 
 - **Zero-Occlusion Fluent 2 Studio**: Native Dark / Light / Follow-System themes with Windows 11 DWM rounded frames, glare-free GPU **Fluent 2 Acrylic** popovers, solid WinUI 3 dialogs, System/Custom accent colors, chromeless empty canvas, zero-shift bottom bar, idle auto-hide (`2.2s`), and edge-to-edge **Pure Canvas (`Tab`)**.
-- **37 Viewing & 11 Export Formats**: Includes camera RAW, AVIF/HEIC/JXL, EXR, PSD, tiled SVG, animated WebP/GIF/APNG, lossless `VP8L` WebP, and 16-bit HDR PNG ([Formats & HDR Reference](docs/GUIDE.md#formats-raw-and-hdr)).
-- **Native FP16 HDR & Color Accuracy**: Direct3D 11 FP16 scRGB output for OpenEXR, PQ/HLG, and Gain-Map AVIF alongside live per-monitor ICC profile management.
+- **37 Viewing & 11 Export Formats**: Includes fast multi-core camera RAW (`aicsiy-raw.dll`, ABI v3 DNG dual-illuminant / Display P3 / 16-bit), AVIF/HEIC/JXL, EXR, PSD, tiled SVG, animated WebP/GIF/APNG, lossless `VP8L` WebP, and 16-bit HDR PNG ([Formats & HDR Reference](docs/GUIDE.md#formats-raw-and-hdr)).
+- **Native FP16 HDR & Color Accuracy**: Direct3D 11 FP16 scRGB output for OpenEXR, PQ/HLG, and Gain-Map AVIF, live per-monitor ICC with ISO 18619 BPC and 33³ tetrahedral 3D LUTs, PNG `gAMA`/`cHRM` & JPEG EXIF Adobe RGB fallbacks, and linear-light Lanczos mipmaps & GPU downscaling.
 - **120Hz Quick Edit, Crop & Annotate**: Same-window GPU grading, tone curves, 6-band HSL, cylindrical rotary straighten tick wheel, 3D keystone, 11 markup tools, and atomic overwrite guards.
 - **Direct Archive Browsing**: Browse ZIP/CBZ and TAR / TAR.GZ / TAR.BZ2 out of the box; install 7-Zip or NanaZip for 7z, RAR, TAR.XZ/ZST, and encrypted archives, saving edits cleanly outside the archive ([Archive Browsing](docs/GUIDE.md#archive-browsing)).
 - **Read-Only Dual-Image Compare (`C`)**: Side-by-Side & Split Curtain views (`Ctrl+Click` filmstrip thumb, Level-1 context menu, or `C`), normalized Fit-relative Sync Zoom & Pan, Hold-`\` Flicker peek, Inspector A/B specs diff, and disabled Delete/Rename safeguards.
-- **Everyday Desktop Ergonomics**: Explorer-exact Pinyin sorting, native OLE drag-out, OneDrive placeholder safety, in-app **Custom UI Scale (`75%–200%`)** independent of OS DPI, interactive per-monitor **Desktop Wallpaper Crop & Framing** (`IDesktopWallpaper` COM + taskbar guide), full-window 6-pane Settings & Light Table Gallery, SHA-256 verified built-in updates with optional custom HTTPS GitHub acceleration mirror & live connection test (**Settings → About**, auto-check off by default, silent background failures), and **53 customizable shortcuts** ([Shortcuts Reference](docs/GUIDE.md#keyboard-and-mouse-shortcuts)).
-- **Pure-Go Single Binary & Performance**: Built with `CGO_ENABLED=0` and zero C/C++ runtime dependencies; the Windows x64 executable is about **17.67 MiB** (with embedded precompiled DXBC shaders and zero runtime `d3dcompiler_47.dll`), and Windows, macOS, and Linux amd64/arm64 releases enforce a **30 MiB** cap per executable ([Performance & Visual Verification](docs/PERFORMANCE.md)).
+- **Everyday Desktop Ergonomics**: Explorer-exact Pinyin sorting, native OLE drag-out, OneDrive/iCloud cloud-placeholder thumbnails & delayed loading pill, optional Windows Explorer thumbnail extension (`aicsiy-thumb.dll` for PSD/EXR/DDS/TGA/QOI/KRA/SVG/JXL), in-app **Custom UI Scale (`75%–200%`)** independent of OS DPI, interactive per-monitor **Desktop Wallpaper Crop & Framing** (`IDesktopWallpaper` COM + taskbar guide), full-window 6-pane Settings & Light Table Gallery, SHA-256 verified built-in updates with optional custom HTTPS GitHub acceleration mirror & live connection test (**Settings → About**, auto-check off by default, silent background failures), and **53 customizable shortcuts** ([Shortcuts Reference](docs/GUIDE.md#keyboard-and-mouse-shortcuts)).
+- **Pure-Go Single Binary & Performance**: Main `aicsiy.exe` is built with `CGO_ENABLED=0` and zero C/C++ runtime dependencies (~**18.07 MiB** on Windows x64 with embedded precompiled DXBC shaders and zero runtime `d3dcompiler_47.dll`); optional pure-Rust companion DLLs (`aicsiy-raw.dll` `5.73 MiB`, `aicsiy-thumb.dll` `3.69 MiB`) use OS/UCRT-only imports. Windows, macOS, and Linux amd64/arm64 releases enforce a **30 MiB** cap per executable ([Performance & Visual Verification](docs/PERFORMANCE.md)).
 
 ## Download
 
@@ -75,8 +75,8 @@ Get the latest builds from **[GitHub Releases](https://github.com/KHWLGH/aicsiy/
 
 | Package | Artifact | Notes |
 | :--- | :--- | :--- |
-| **Windows x64 Portable ZIP** *(Recommended)* | `aicsiy-v*-windows-amd64-portable.zip` | Includes `portable.txt` beside `aicsiy.exe` so `settings.json`, temporary `updates/` downloads (auto-cleaned after updates), and `logs/` stay local (DXBC shaders are embedded in the binary) with zero `%APPDATA%` / `%LOCALAPPDATA%` writes. |
-| **Windows x64 Installer** | `aicsiy-v*-windows-amd64-setup.exe` | The Inno Setup 7 wizard follows the system theme and gracefully closes running instances during upgrades via Windows Restart Manager. Install for one or all users and choose whether to show aicsiy in **Open With** and **Default Apps**. |
+| **Windows x64 Portable ZIP** *(Recommended)* | `aicsiy-v*-windows-amd64-portable.zip` | Includes `portable.txt` and `aicsiy-raw.dll` beside `aicsiy.exe` so `settings.json`, temporary `updates/` downloads (auto-cleaned after updates), and `logs/` stay local (DXBC shaders are embedded in the binary) with zero `%APPDATA%` / `%LOCALAPPDATA%` writes. |
+| **Windows x64 Installer** | `aicsiy-v*-windows-amd64-setup.exe` | The Inno Setup 7 wizard follows the system theme and gracefully closes running instances during upgrades via Windows Restart Manager. Install for one or all users, show aicsiy in **Open With** / **Default Apps**, and optionally enable `aicsiy-thumb.dll` Explorer thumbnails (PSD/EXR/DDS/TGA/QOI/KRA/SVG & conditional JXL). |
 | **Windows arm64 Portable ZIP** | `aicsiy-v*-windows-arm64-portable.zip` | Portable build for Windows on ARM with `portable.txt` and license notices. |
 | **Linux / macOS Archives** *(Experimental)* | `aicsiy-{linux,darwin}-{amd64,arm64}.tar.gz` | Pure-Go binaries with license notices (macOS binary is unsigned/unnotarized). |
 | **SHA-256 Checksums** | `SHA256SUMS.txt` | Verification hashes for all release packages (verify SHA-256 if unsigned Windows builds trigger SmartScreen). |
@@ -87,8 +87,8 @@ Get the latest builds from **[GitHub Releases](https://github.com/KHWLGH/aicsiy/
 | :--- | :--- |
 | **[User Guide & Reference](docs/GUIDE.md)** | Portable/installer setup, all workspace modes, archive browsing, 37+11 formats, HDR/ICC, and all 53 shortcuts & gestures |
 | **[Architecture & Development](docs/DEVELOPMENT.md)** | Full tech stack, rendering pipeline, 5 precompiled Kage shaders, build/tests, headless GPU screenshots & release workflow |
-| **[Performance & Visual Verification](docs/PERFORMANCE.md)** | `v1.1.3` vs `v1.1.2` zero-loss memory/VRAM & speed benchmarks, decode/export/workspace timings, visual equivalence & binary sizes |
-| **[Changelog](CHANGELOG.md)** | Bilingual release index — latest **[1.1.6](changelog/1.1.6/en-US.md)** · [简体中文](changelog/1.1.6/zh-CN.md) |
+| **[Performance & Visual Verification](docs/PERFORMANCE.md)** | `v1.2.0` vs `v1.1.6` RAW/thumbnail/grading/CIEDE2000 benchmarks plus historical memory/VRAM baselines, visual equivalence & binary sizes |
+| **[Changelog](CHANGELOG.md)** | Bilingual release index — latest **[1.2.0](changelog/1.2.0/en-US.md)** · [简体中文](changelog/1.2.0/zh-CN.md) |
 | **[Test Sample Corpus](testdata/samples/README.md)** | 28 high-resolution CC0 / Public Domain / BSD-3-Clause format samples with source attribution |
 
 ## Build from Source
@@ -96,8 +96,11 @@ Get the latest builds from **[GitHub Releases](https://github.com/KHWLGH/aicsiy/
 Built with **Go 1.27+** (`CGO_ENABLED=0`), [`egoist/mygo`](https://github.com/egoist/mygo), **Kage GPU Shaders**, **Direct3D 11 FP16 HDR**, and **Windows DWM Fluent 2 & WIC** — requiring zero C/C++ toolchains. See **[Architecture & Development](docs/DEVELOPMENT.md)** for the full codec breakdown, cross-platform builds, shader regeneration, headless D3D11 screenshots, and packaging.
 
 ```powershell
-# Windows Pure-Go release build (~17.66 MiB, FP16 HDR + embedded DXBC shaders)
+# Windows Pure-Go release build (~18.07 MiB, FP16 HDR + embedded DXBC shaders)
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
+
+# Optional pure-Rust companion DLLs (aicsiy-raw.dll + aicsiy-thumb.dll)
+powershell -ExecutionPolicy Bypass -File scripts/build-native.ps1
 
 # Static analysis and test suite
 $env:CGO_ENABLED = "0"

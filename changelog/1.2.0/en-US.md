@@ -1,0 +1,28 @@
+**English** | [简体中文](zh-CN.md)
+
+# 1.2.0 - 2026-12-23
+
+This major release introduces optional pure-Rust companion DLLs for **multi-core true-RAW development (`aicsiy-raw.dll`, ABI v3)** and **Windows Explorer thumbnails (`aicsiy-thumb.dll`)**, **cloud-placeholder thumbnail previews**, a comprehensive **colorimetric & linear-light rendering accuracy overhaul**, **37/37 extension compatibility coverage**, and broad **speed, allocation, and DLL size optimizations** across viewing, thumbnails, grading, and export (see the [User Guide](../../docs/GUIDE.md) and [Performance Report](../../docs/PERFORMANCE.md)).
+
+## Added
+
+- **Pure-Rust multi-core true-RAW engine (`aicsiy-raw.dll`, ABI v3)**: Optional zero-CGo companion DLL loaded dynamically via `syscall` (main `aicsiy.exe` stays strictly `CGO_ENABLED=0`). Uses same-source two-tier RAW development (binned half-size first paint + 150ms debounced 5×5 Malvar-He-Cutler full-res upgrade sharing identical white balance and color matrices) to eliminate color-mismatched embedded JPEG flashes. Includes OS mmap + direct Go pixel buffer writes, runtime `AVX2+FMA` dispatch, parallel Fujifilm SuperCCD 45° rotation, full DNG calibration tags (`CalibrationIlluminant1/2`, `ColorMatrix1/2`, `CameraCalibration1/2`, `ForwardMatrix1/2`, `AnalogBalance`, `BaselineExposure`) with McCamy CCT dual-illuminant `1/T` interpolation and Bradford `D50→D65`, direct **Display P3 (RAW)** output, and genuine **16-bit `*image.NRGBA64`** export source decoding.
+- **Windows Explorer thumbnail extension (`aicsiy-thumb.dll`)**: Isolated out-of-process `IThumbnailProvider` COM handler (`dllhost.exe`) covering only formats missing native Windows handlers (`.psd`, `.exr`, `.dds`, `.tga`, `.qoi`, `.kra`, `.svg`, plus `.jxl` only when no system/third-party codec exists), with safe per-extension HKCU management in Settings and the Inno Setup installer without clobbering existing handlers. Also adds zero-code `.apng`/`.dib` native `PhotoThumbnailProvider` registration and `PerceivedType="image"`.
+- **Cloud-placeholder thumbnails & delayed loading pill**: Pure-Go Windows `IShellItemImageFactory` STA thumbnail fallback for unhydrated OneDrive / iCloud Files On-Demand placeholders without downloading originals, seamless `ThumbStore.Seed` local HD upgrade after opening, and a lightweight non-occluding loading status pill after ~200ms in Stage and Dual-Image Compare.
+- **Full-format compatibility suite & CI guardrails**: Added lightweight 37/37 extension compatibility fixtures (`testdata/compat/`), `BenchmarkRAWDevelop` and `BenchmarkDecodeThumbnail`, Go native `Fuzz*` targets, and a Linux `-race` CI job.
+
+## Changed
+
+- **ICC accuracy, ISO 18619 BPC & metadata fallbacks**: Tightened `checkIsSRGBProfile` / identity checks so subtle monitor calibrations and lifted black points are preserved; upgraded 16-bit Matrix `InFine`/`InCoarse` TRC, 33³ `uint16` 3D LUT with Sakamoto tetrahedral interpolation, `float64` 4D CMYK CLUT, 1024-entry curve sequences, ISO 18619 Black Point Compensation (`bkpt` + dark neutral `A2B0` probe), PNG `gAMA`/`cHRM` fallback, and JPEG EXIF `ColorSpace=0xFFFF + InteropIndex="R03"` Adobe RGB fallback.
+- **Linear-light mipmaps & GPU downsampling**: Upgraded CPU `halveSharpRGBAWithMode` to exact separable 14-bit linear-light 6-tap Lanczos-3 (energy-conserving opaque and premultiplied-alpha paths), and updated `present.kage` & `grade.kage` (`HDRInput < 0.5`) to pair perceptual Catmull-Rom 9-tap upscaling with linear-light Lanczos-16 downsampling using perceptual-sRGB soft-knee anti-ringing.
+- **In-app thumbnail upgrades**: Added embedded/mip fast paths (PSD 1036, EXR `preview`, KRA `preview.png`, DDS mip, archive entries, static AVIF WIC), HiDPI 128/256/384px Gallery sizing, LIFO prioritization with viewport cancellation, and failed-tile warning badges.
+
+## Fixed
+
+- **12-bit RAW dark exposure bug**: Fixed upstream `rawler 0.8.0` 14-bit `WhiteLevel` mismatch on 12-bit Canon EOS 1000D `.cr2` and Sony DSLR-A200 `.arw`, adding bounded exposure headroom (`p99 → 0.90`, max `2.60×`) and a C1 continuous hyperbolic highlight shoulder (`0.72` knee) for `0.0%` hard highlight clipping.
+- **Correctness & concurrency fixes**: Fixed `NRGBA64` preview overflow & `+Inf` guards, `ApplyCMYKICC` / `ConvertImageToSRGB` non-zero `Bounds().Min` sub-image offsets, `halveLinearFloat` positive-alpha envelope init, `StreamingWebPDecoder.FrameImageAt` ring overwrite race, TIFF tag 274 `LONG`/`SHORT` parsing, `ThumbStore` HiDPI cancellation & UI-thread `DrainDisposed` bitmap release, `MetaStore` cancel-reopen latch, `RingCache` `upgradeFitProxy` race & `RenameReady` key sync, Compare histogram focus tracking, wide-gamut PNG print color preservation, and safe HKCU thumbnail uninstall preserving sibling registry values.
+
+## Performance & Maintenance
+
+- **RAW & thumbnail speedups**: Full-sensor RAW development is **3.0×–10.1× faster** than Windows WIC (`47–172 ms` incl. 14-bit linear mipmaps; Fuji S5200 `.raf` **3.8× faster** than early Rust v1); EXR/DDS thumbnails **9.8× / 6.6× faster** (`-99%` allocs), JPG `3.0×`, AVIF `2.3×`, KRA `2.1×`.
+- **Grading, export, UI & DLL slimming**: 5K graded export **4.0× faster** (`59.2 → 14.5 ms`), clipboard PNG **7.1× faster** (`55.4 → 7.5 ms`), opaque matte flattening **8.4× faster**, Inspector palette `-99.9%` B/op, Settings frame **20× faster** (`-95.5%` allocs), and all other workspaces `-32%` to `-80%` allocs. Companion DLLs slimmed via `opt-level="z"` on cold crates and `--gc-sections --icf=all` (`aicsiy-thumb.dll` `-17.4%` to `3.69 MiB`, `aicsiy-raw.dll` `5.73 MiB` with ABI v3).

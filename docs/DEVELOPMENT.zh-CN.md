@@ -4,7 +4,7 @@
 
 [技术栈](#技术栈) · [管线总览](#解码与渲染管线总览) · [目录结构](#仓库目录结构) · [预编译着色器](#五套预编译着色器与体积瘦身) · [性能设计](#性能设计与零-cgo-windows-集成) · [构建与测试](#构建测试与自动化流水线) · [版本与日志](#版本与更新日志流程)
 
-**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 主程序约 **17.66 MiB**，可独立运行。
+**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 主程序约 **18.07 MiB**，可独立运行；可选纯 Rust 伴随动态库（`aicsiy-raw.dll` `5.73 MiB`、`aicsiy-thumb.dll` `3.69 MiB`）通过 `syscall` / COM 动态加载。
 
 ## 技术栈
 
@@ -14,8 +14,8 @@
 | **原生 GPU UI** | [`egoist/mygo`](https://github.com/egoist/mygo)、`go-text/typesetting` | 即时模式原生 GPU 引擎、多实例窗口、HiDPI 中英文排版与系统文件对话框。 |
 | **着色器与图形** | 5 套预编译 `Kage` 着色器、`D3D11` / `Metal` / `OpenGL` | `present`、`hdr_present`、`grade`、`fluentAcrylic` 与 `alphaGrid`。 |
 | **系统级桥接** | `ebitengine/purego`、Win32 `DWM` / `WIC` COM | DWM 深浅色圆角窗框、单遍定向 WIC SIMD 流式解码、全尺寸 RAW、OLE 拖出、`StrCmpLogicalW`、打印与 JumpList。 |
-| **编解码管线** | `gav1d`、`h265`、`jxl`、`picsetgo`、`x/image`、自研纯 Go | 37 种查看 + 11 种导出（含无损 VP8L WebP 与 16 位 BT.2020/PQ HDR PNG）。 |
-| **色彩与元数据** | `internal/radiance`、`internal/imgmeta` | 多屏 ICC、CICP / PQ / HLG / OpenEXR / Gain-Map 转换、Oklab 色卡与零依赖 EXIF/RAW 解析。 |
+| **编解码管线** | `gav1d`、`h265`、`jxl`、`picsetgo`、`x/image`、自研纯 Go、可选 `aicsiy-raw.dll` / `aicsiy-thumb.dll` | 37 种查看 + 11 种导出（含无损 VP8L WebP、16 位 BT.2020/PQ HDR PNG、ABI v3 多核真 RAW 与资源管理器 `IThumbnailProvider`）。 |
+| **色彩与元数据** | `internal/radiance`、`internal/imgmeta` | 多屏 ICC、ISO 18619 黑点补偿、33³ 四面体 3D LUT、PNG `gAMA`/`cHRM` 与 EXIF `R03` Adobe RGB 回退、CICP / PQ / HLG / OpenEXR / Gain-Map、Oklab 色卡与零依赖 EXIF/RAW 解析。 |
 
 ## 解码与渲染管线总览
 
@@ -57,17 +57,22 @@ aicsiy/
 ├── packaging/                 # Inno Setup 安装脚本 (.iss) 与多文件 Winget 清单
 ├── patches/                   # 精简补丁 (mygo-hdr.patch：FP16 scRGB 与 20s 回退、GPU16 纹理、Dispose/DropOnUpload/GPUGeneration、IDXGIDevice3::Trim() 与瞬态 RT 回收、内嵌 DXBC、WM_QUERYENDSESSION/WM_ENDSESSION 优雅退出、原生高刷节拍与无头 GPU 标志)
 ├── resources/                 # icon.png、icon.ico 与内嵌图标资源
-├── scripts/                   # patch_mygo.go、gen_shaders.go、gen_screenshots.go、genicon.go、build.ps1、package.ps1、write-notices.ps1、release-notes.ps1、test-installer.ps1
-└── testdata/samples/          # 28 种格式 CC0 / 公共领域 / BSD-3-Clause 高分辨率兼容性样张库
+├── scripts/                   # patch_mygo.go、gen_shaders.go、gen_screenshots.go、genicon.go、build.ps1、build-native.ps1、package.ps1、write-notices.ps1、release-notes.ps1、test-installer.ps1
+├── testdata/
+│   ├── compat/                # 轻量化 37/37 全扩展名、动图、HDR、压缩包与畸形负向兼容测试集
+│   └── samples/               # 28 种格式 CC0 / 公共领域 / BSD-3-Clause 高分辨率兼容性样张库
+└── tools/
+    ├── winraw/                # 可选纯 Rust 多核真 RAW 伴随库（aicsiy-raw.dll，ABI v3，rawler + rayon）
+    └── winthumb/              # 可选隔离进程资源管理器 IThumbnailProvider COM DLL（aicsiy-thumb.dll）
 ```
 
 ## 五套预编译着色器与体积瘦身
 
-开启 `-tags aicsiy_precompiled_shaders` 时，[`scripts/gen_shaders.go`](../scripts/gen_shaders.go) 为全部 5 套核心着色器内嵌 **DEFLATE 压缩的预编译 D3D11 DXBC 字节码（总计 42.9 KiB）、HLSL 与统一常量偏移表**（`patches/mygo-hdr.patch` 同步内嵌 HDR 合成着色器 DXBC）：
+开启 `-tags aicsiy_precompiled_shaders` 时，[`scripts/gen_shaders.go`](../scripts/gen_shaders.go) 为全部 5 套核心着色器内嵌 **DEFLATE 压缩的预编译 D3D11 DXBC 字节码（总计 43.7 KiB）、HLSL 与统一常量偏移表**（`patches/mygo-hdr.patch` 同步内嵌 HDR 合成着色器 DXBC）：
 
 | 着色器 | 所属包 | 核心职责 |
 | :--- | :--- | :--- |
-| **`present`** | `internal/editor` | 极致轻量 SDR 看图着色器（9-tap Catmull-Rom 缩图 / 16-tap Lanczos-3 放大），零首帧阻塞 |
+| **`present`** | `internal/editor` | 极致轻量 SDR 看图着色器（9-tap 感知空间 Catmull-Rom 放大 / 16-tap 线性光 Lanczos 下采样 + 感知 sRGB 软膝抗振铃），零首帧阻塞 |
 | **`hdr_present`** | `internal/editor` | 面向线性 OpenEXR、CICP PQ/HLG 与 Gain-Map HDR 的轻量 FP16 scRGB 直显通道 |
 | **`grade`** | `internal/editor` | 120Hz 调色着色器：14 项滑块、256×1 曲线 LUT、6 色域 HSL、透视矩阵、卷帘对比与溢出警示 |
 | **`fluentAcrylic`** | `internal/ui` | 真 Windows 11 Fluent 2 亚克力着色器（硬件高斯模糊、饱和度补偿、Exclusion 柔光提亮、W3C 亮度混合、1:1 物理微颗粒与顶光高光边） |
@@ -95,6 +100,9 @@ Windows 发行构建直接从内嵌 DEFLATE 压缩 DXBC 加载全部 D3D11 着�
 ```powershell
 # Windows 纯 Go 完整发行编译（启用原生 FP16 HDR 与预编译着色器）
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
+
+# 可选：构建纯 Rust 伴随 DLL（aicsiy-raw.dll 与 aicsiy-thumb.dll，仅依赖 OS/UCRT）
+powershell -ExecutionPolicy Bypass -File scripts/build-native.ps1
 
 # 开发模式快速运行
 go run ./scripts/patch_mygo.go | Out-Null

@@ -10,8 +10,8 @@
 
 | Launch Option | How to Use |
 | :--- | :--- |
-| **Portable Mode** | Extract `aicsiy-v*-windows-amd64-portable.zip` and keep `portable.txt` next to `aicsiy.exe`. Stores `settings.json`, temporary `updates/` downloads (auto-cleaned after updates), and `logs/` locally (all 5 DXBC shaders are embedded in release builds with no disk shader cache required) with zero `%APPDATA%` / `%LOCALAPPDATA%` writes. |
-| **Installer** | Run `aicsiy-v*-windows-amd64-setup.exe` for one or all users; upgrades automatically close running `aicsiy.exe` instances gracefully via Windows Restart Manager. You can add aicsiy to **Open With** and **Default Apps**. To make it your default viewer, select it in Windows **Default Apps**. |
+| **Portable Mode** | Extract `aicsiy-v*-windows-amd64-portable.zip` and keep `portable.txt` (and optional `aicsiy-raw.dll`) next to `aicsiy.exe`. Stores `settings.json`, temporary `updates/` downloads (auto-cleaned after updates), and `logs/` locally (all 5 DXBC shaders are embedded in release builds with no disk shader cache required) with zero `%APPDATA%` / `%LOCALAPPDATA%` writes. |
+| **Installer** | Run `aicsiy-v*-windows-amd64-setup.exe` for one or all users; upgrades automatically close running `aicsiy.exe` instances gracefully via Windows Restart Manager. You can add aicsiy to **Open With** / **Default Apps** and optionally enable Explorer thumbnails (`aicsiy-thumb.dll`) for PSD/EXR/DDS/TGA/QOI/KRA/SVG (and JXL when absent). To make it your default viewer, select it in Windows **Default Apps**. |
 | **Command Line** | `aicsiy.exe "D:\Photos\IMG_001.CR3"` loads the selected photo while scanning its folder in the background. You can also pass a folder or multiple photo paths. |
 
 ## Workspace and Editing
@@ -133,16 +133,16 @@ Morphs in place (`E`) into a unified **Adjust**, **Crop (`C`)**, and **Annotate 
 <p align="center">
   <img src="screenshots/en/settings.webp" alt="Full-Window 6-Pane Settings Studio and Appearance" width="100%" />
   <br />
-  <sub><strong>Full-Window 6-Pane Settings Studio (<code>Ctrl+,</code>)</strong> — EN/ZH localization, Follow-System / Dark / Light themes, System/Custom accent colors, built-in updater, 52 shortcuts, and diagnostics.</sub>
+  <sub><strong>Full-Window 6-Pane Settings Studio (<code>Ctrl+,</code>)</strong> — EN/ZH localization, Follow-System / Dark / Light themes, System/Custom accent colors, built-in updater, 53 shortcuts, and diagnostics.</sub>
 </p>
 
 | Pane | Configurable Options |
 | :--- | :--- |
-| **General** | Language (`System Auto`, `简体中文`, `English`), Opening Images (`Ask`, `Replace`, `New Window`), `Always On Top`, `Confirm Before Delete`, **Archive Browsing** (7-Zip/NanaZip engine status & solid spill quota), `Windows Open With` (`HKCU`/`HKLM` detection), **Default Apps** |
+| **General** | Language (`System Auto`, `简体中文`, `English`), Opening Images (`Ask`, `Replace`, `New Window`), `Always On Top`, `Confirm Before Delete`, **Archive Browsing** (7-Zip/NanaZip engine status & solid spill quota), **RAW Engine** status (`Rust Multi-Core RAW` / `Windows WIC`), **Explorer Thumbnail Extension** toggle (safe per-extension HKCU registration for PSD/EXR/DDS/TGA/QOI/KRA/SVG & conditional JXL), `Windows Open With` (`HKCU`/`HKLM` detection), **Default Apps** |
 | **Appearance** | Theme (`Follow System`, `Dark`, `Light` live window preview cards), **Interface Scale** (`90/100/110/125/150%` presets + `75%–200%` custom input, independent of OS DPI with invariant canvas pixel zoom), **Accent Color** (`Follow System` / `Custom` swatches & Hex), `Transparency Grid` (`Dark` / `Light`), `Reduce Transparency`, `Increase Contrast` |
 | **Viewing** | `Open Mode`, `Auto-Hide Toolbar When Idle`, `Bottom Filmstrip`, `Zoom Minimap`, `Initial Zoom`, `Don't Upscale Small Images`, `Lock Zoom Across Images`, `Pixelated Crisp Zoom`, `ICC Color Management`, `Scroll Wheel`, `Loop Folder Navigation`, `Slideshow Interval` (`2s–30s`) |
 | **Export** | `Default Format` (`Auto`, `PNG`, `JPEG`, `WebP`, `AVIF`, `JXL`, `HEIC`), `Lossy Quality` (`60%–100%`; WebP uses lossless VP8L), `Keep EXIF Metadata` |
-| **Shortcuts** | Live filter, keycap recorder, overlapping-scope conflict resolution, per-row Reset/Unbind across all 52 shortcuts |
+| **Shortcuts** | Live filter, keycap recorder, overlapping-scope conflict resolution, per-row Reset/Unbind across all 53 shortcuts |
 | **About** | Brand hero card & `Star on GitHub`, **Software Updates** (manual check, opt-in 24h auto-check off by default with silent background failure handling, pre-release channel, optional **GitHub Acceleration Mirror** supporting `https://host/` prefix or `https://host/?url={url}` template with live **Test** latency probe, automatic direct fallback, and no prefilled proxy URL, release notes preview, streaming download with SHA-256 verification, portable consented replace / installer launch with unsaved-edit check and graceful app exit, automatic cleanup of consumed/outdated packages in `updates/`, and skip version), complete 37+11 format badge registry, and diagnostics (`Copy Info`, reveal config, open crash `logs/`) |
 
 ## Archive Browsing
@@ -172,7 +172,7 @@ Archive contents load in the background. Press `Esc` to cancel. If loading fails
 | **Standard, Animated & Vector** | **13** | `.png`, `.apng`, `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.webp`, `.gif`, `.bmp`, `.dib`, `.tif`, `.tiff`, `.svg` | Single-pass oriented WIC COM SIMD strip streaming with pure-Go fallback; 2-slot ring-buffer streaming animated WebP & guarded GIF/APNG; multi-page TIFF; headerless `.dib`; async zoom-invariant tiled SVG |
 | **Next-Gen & HDR** | **4** | `.avif`, `.heic`, `.heif`, `.jxl` | Pure-Go `gav1d` (AVIF), `h265` (HEIC/HEIF), `jxl` (JPEG XL) + WIC acceleration for 8-bit SDR HEIC; preserves ICC, CICP PQ/HLG & Gain Maps |
 | **Professional & Assets** | **11** | `.exr`, `.psd`, `.dds`, `.tga`, `.ico`, `.cur`, `.qoi`, `.kra`, `.jxr`, `.wdp`, `.hdp` | `displayWindow`-accurate OpenEXR; layered PSD (RGB/Gray/CMYK); `.dds`; RLE `.tga`; multi-size `.ico`/`.cur`; `.qoi`; Krita `.kra`; WIC JPEG XR (`.jxr/.wdp/.hdp`) |
-| **Camera RAW Previews** | **9** | `.cr2`, `.cr3`, `.nef`, `.arw`, `.dng`, `.raf`, `.orf`, `.rw2`, `.pef` | Shows the embedded preview first and loads the full image when a compatible Windows WIC codec is available. Embedded previews took under 10 ms on the iPhone SE DNG and EOS R6 CR3 samples. [Benchmark details](PERFORMANCE.md) |
+| **Camera RAW (True-RAW)** | **9** | `.cr2`, `.cr3`, `.nef`, `.arw`, `.dng`, `.raf`, `.orf`, `.rw2`, `.pef` | Optional pure-Rust multi-core `aicsiy-raw.dll` (ABI v3) runs two-tier same-source true-RAW development (fast half-size first paint + 150ms debounced 5×5 MHC full-res upgrade, zero JPEG color flash) with DNG dual-illuminant calibration, Display P3 direct output & 16-bit export source decoding; falls back cleanly to Windows WIC and embedded previews. [Benchmark & CIEDE2000 details](PERFORMANCE.md) |
 
 ### All 11 Export Extensions (`app.SupportedExportExts()`)
 
@@ -188,11 +188,12 @@ Supported export formats: `.png`, `.jpg`, `.jpeg`, `.webp`, `.avif`, `.jxl`, `.h
 
 - **Direct3D 11 FP16 scRGB Swap Chain** (`patches/mygo-hdr.patch`): Automatically activates float composition (`hdr_present.kage`) on Windows HDR monitors, reverts cleanly to 8-bit SDR after a 20-second cooldown when returning to SDR assets (reclaiming FP16 VRAM and restoring display ICC), and recovers seamlessly from GPU device resets (TDR / sleep-wake / RDP).
 - **Supported HDR Pipelines**: Linear `OpenEXR` floats, CICP `PQ (ST 2084)` & `HLG`, and **ISO 21496-1 Gain-Map AVIF** weighted by the monitor's Windows HDR SDR white level (`MonitorDisplayColorInfo`).
-- **Display ICC (`internal/radiance`)**: Reads active per-monitor Windows ICC profiles (incl. secondary displays), supporting Display P3, Adobe RGB, BT.2020, Gray `kTRC`, and CMYK/Lab `A2B1`/`B2A1` transforms without double-profiling PSD CMYK assets.
+- **Display ICC & Color Accuracy (`internal/radiance`)**: Reads active per-monitor Windows ICC profiles (incl. secondary displays) with tightened sRGB/identity checks, 16-bit Matrix `InFine`/`InCoarse` TRC, 33³ `uint16` 3D LUT + Sakamoto tetrahedral interpolation, `float64` 4D CMYK CLUT, ISO 18619 Black Point Compensation, PNG `gAMA`/`cHRM` & JPEG EXIF `R03` Adobe RGB fallbacks, and linear-light 14-bit Lanczos-3 mipmaps + GPU Lanczos-16 downscaling (without double-profiling PSD CMYK assets).
+- **Cloud-Placeholder Thumbnails**: Unhydrated OneDrive / iCloud Files On-Demand placeholders load previews via Windows `IShellItemImageFactory` without downloading original files, upgrading automatically once opened alongside a ~200ms delayed loading pill.
 
-### High-Resolution Sample Corpus
+### High-Resolution Sample Corpus & 37-Extension Compat Suite
 
-All primary format families are verified by `TestRepositoryHighResFormatSamplesCompatibility` against **28 high-resolution CC0 / Public Domain / BSD-3-Clause files** in [`testdata/samples/`](../testdata/samples/README.md):
+All primary format families are verified by `TestRepositoryHighResFormatSamplesCompatibility` against **28 high-resolution CC0 / Public Domain / BSD-3-Clause files** in [`testdata/samples/`](../testdata/samples/README.md), complemented by lightweight **37/37 extension compatibility fixtures** in `testdata/compat/` (incl. layered PSD, CMYK JPEG, multi-page 16-bit TIFF, animated WebP/AVIF/JXL, HDR PQ PNG, archives & malformed inputs):
 
 ```powershell
 go test -modfile build/go.hdr.mod -v ./internal/decoder -run TestRepositoryHighResFormatSamplesCompatibility
