@@ -49,18 +49,18 @@ const (
 	// siigbfInCacheOnly 只允许使用本地缓存，绝不触发在线/离线回调。
 	siigbfInCacheOnly = 0x00000010
 
-	// coinitApartmentThreadedThumb 对应 COINIT_APARTMENTTHREADED (0x2)。
-	coinitApartmentThreadedThumb = 0x2
 	// rpcEChangedMode 对应 RPC_E_CHANGED_MODE (0x80010106)。
 	rpcEChangedMode = 0x80010106
 
 	// shellThumbWorkerCount 是 STA COM 工作协程数量。
-	shellThumbWorkerCount = 2
-	// shellThumbQueueCap 是任务队列缓冲容量。
-	shellThumbQueueCap = 64
+	shellThumbWorkerCount = 4
+	// shellThumbQueueCap 是任务队列缓冲容量（大于等于单页图库数量，避免首屏阻塞）。
+	shellThumbQueueCap = 128
 	// shellThumbDefaultMaxSide 是未指定最大边长时的默认缩略图边长。
 	shellThumbDefaultMaxSide = 128
-	// shellThumbTimeout 是单次缩略图请求的最长等待时间。
+	// shellThumbQueueTimeout 是排队等待空闲 STA 线程的安全上限。
+	shellThumbQueueTimeout = 30 * time.Second
+	// shellThumbTimeout 是单个任务被 STA 线程取走执行后的最长等待时间。
 	shellThumbTimeout = 5 * time.Second
 	// shellThumbMinRequest / shellThumbMaxRequest 限制向 Shell 请求的尺寸范围。
 	shellThumbMinRequest = 32
@@ -106,6 +106,7 @@ type shellThumbJob struct {
 	ctx     context.Context
 	path    string
 	maxSide int
+	started chan struct{}
 	done    chan shellThumbResult
 }
 
@@ -122,7 +123,7 @@ var (
 
 // CloudPlaceholderThumbnail 使用 Windows Shell 的 IID_IShellItemImageFactory 为云占位符
 // （OneDrive / iCloud 等按需文件）生成不超过 maxSide 的缩略图。
-// 该实现完全基于纯 Go 系统调用（零 CGO），内部维护 2 个 STA COM 工作协程，
+// 该实现完全基于纯 Go 系统调用（零 CGO），内部维护 4 个 STA COM 工作协程，
 // 对纯离线占位符只读取本地缓存，避免触发网络下载。
 // ctx 为 nil 时使用 context.Background()；path 为空时返回 (nil, nil)；maxSide <= 0 时默认 128。
 func CloudPlaceholderThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGBA, error) {
@@ -139,30 +140,62 @@ func CloudPlaceholderThumbnail(ctx context.Context, path string, maxSide int) (*
 		maxSide = shellThumbDefaultMaxSide
 	}
 
-	// 为单次请求附加有界超时，避免网络缩略图提供程序无限阻塞调用方。
-	reqCtx, cancel := context.WithTimeout(ctx, shellThumbTimeout)
-	defer cancel()
+	// 将排队等待与单次 COM 执行超时分离：图库首屏并发入队时不会误触发执行超时，
+	// 而调用方取消或任一超时都会立即取消 jobCtx，让工作协程在 O(1) 内跳过已放弃任务。
+	jobCtx, cancelJob := context.WithCancel(ctx)
+	defer cancelJob()
 
 	ensureShellThumbPool()
 
+	started := make(chan struct{})
 	done := make(chan shellThumbResult, 1)
 	job := shellThumbJob{
-		ctx:     reqCtx,
+		ctx:     jobCtx,
 		path:    normalizeShellPath(path),
 		maxSide: maxSide,
+		started: started,
 		done:    done,
 	}
-	// 入队阶段检查取消信号；队列满时也能被取消快速打断。
+
+	queueTimer := time.NewTimer(shellThumbQueueTimeout)
+	defer queueTimer.Stop()
+
+	// 入队阶段检查取消信号；队列满时也能被取消或排队超时快速打断。
 	select {
 	case shellThumbJobs <- job:
-	case <-reqCtx.Done():
-		return nil, reqCtx.Err()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-queueTimer.C:
+		return nil, context.DeadlineExceeded
 	}
+
+	// 阶段 1：等待工作协程取走任务（排队时间不计入 shellThumbTimeout）。
 	select {
 	case res := <-done:
 		return res.img, res.err
-	case <-reqCtx.Done():
-		return nil, reqCtx.Err()
+	case <-started:
+		if !queueTimer.Stop() {
+			select {
+			case <-queueTimer.C:
+			default:
+			}
+		}
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-queueTimer.C:
+		return nil, context.DeadlineExceeded
+	}
+
+	// 阶段 2：工作协程已开始执行，应用单次 COM/Shell 执行超时。
+	execTimer := time.NewTimer(shellThumbTimeout)
+	defer execTimer.Stop()
+	select {
+	case res := <-done:
+		return res.img, res.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-execTimer.C:
+		return nil, context.DeadlineExceeded
 	}
 }
 
@@ -195,6 +228,7 @@ func shellThumbWorker() {
 			job.done <- shellThumbResult{err: initErr}
 			continue
 		}
+		close(job.started)
 		img, err := shellThumbFetch(job.ctx, job.path, job.maxSide)
 		job.done <- shellThumbResult{img: img, err: err}
 	}
@@ -206,7 +240,7 @@ func initShellThumbCOM() error {
 	if procCoInitializeExThumb.Find() != nil {
 		return nil
 	}
-	hr, _, _ := procCoInitializeExThumb.Call(0, coinitApartmentThreadedThumb)
+	hr, _, _ := procCoInitializeExThumb.Call(0, coinitApartmentThreaded|coinitDisableOLE1DDE)
 	switch uint32(hr) {
 	case 0, 1:
 		// S_OK / S_FALSE：本线程成功初始化，后续可配对 CoUninitialize（工作协程常驻不退出）。
@@ -268,7 +302,7 @@ func shellThumbFetch(ctx context.Context, path string, maxSide int) (*image.NRGB
 	var hrImage uintptr
 	if unsafe.Sizeof(uintptr(0)) == 8 {
 		// 64 位 ABI：8 字节的 SIZE{cx, cy} 按值通过单个寄存器传递，需打包为 uintptr。
-		packed := uintptr(uint32(int32(req))) | (uintptr(uint32(int32(req))) << 32)
+		packed := uintptr(uint64(uint32(int32(req))) | (uint64(uint32(int32(req))) << 32))
 		hrImage = wincom.Call(factory, 3, packed, uintptr(flags), uintptr(unsafe.Pointer(&hbm)))
 	} else {
 		// 32 位回退：SIZE 拆为两个 4 字节参数依次入栈。
@@ -283,6 +317,9 @@ func shellThumbFetch(ctx context.Context, path string, maxSide int) (*image.NRGB
 		return nil, fmt.Errorf("IShellItemImageFactory.GetImage 失败: 0x%08x", uint32(hrImage))
 	}
 	defer deleteObject(hbm)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	return hbitmapToNRGBA(hbm, maxSide)
 }
@@ -296,7 +333,7 @@ func normalizeShellPath(path string) string {
 	p := path
 	const uncPrefix = `\\?\UNC\`
 	const longPrefix = `\\?\`
-	if strings.HasPrefix(p, uncPrefix) {
+	if len(p) >= len(uncPrefix) && strings.EqualFold(p[:len(uncPrefix)], uncPrefix) {
 		p = `\\` + p[len(uncPrefix):]
 	} else if strings.HasPrefix(p, longPrefix) {
 		p = p[len(longPrefix):]
@@ -373,7 +410,7 @@ func hbitmapToNRGBA(hbm uintptr, maxSide int) (*image.NRGBA, error) {
 		return nil, fmt.Errorf("GetDIBits 读取位图失败")
 	}
 
-	nrgba := bgraDIBToNRGBA(pix, w, h)
+	nrgba := bgraDIBToNRGBAWithOpaque(pix, w, h, bm.bmBitsPixel > 0 && bm.bmBitsPixel < 32)
 	return downscaleNRGBA(nrgba, maxSide), nil
 }
 
@@ -391,26 +428,34 @@ func deleteObject(hbm uintptr) {
 //  2. 直通 alpha（通道值可大于 alpha）；
 //  3. 预乘 PARGB32（标准 Shell 透明缩略图），需反预乘还原。
 func bgraDIBToNRGBA(pix []byte, w, h int) *image.NRGBA {
+	return bgraDIBToNRGBAWithOpaque(pix, w, h, false)
+}
+
+// bgraDIBToNRGBAWithOpaque 将 32 位 BGRA/BGRX DIB 像素数据转换为 NRGBA。
+// 当 forceOpaque 为 true（如原始 HBITMAP 位深小于 32bpp）时直接忽略第 4 字节并强制 A=255。
+func bgraDIBToNRGBAWithOpaque(pix []byte, w, h int, forceOpaque bool) *image.NRGBA {
 	out := image.NewNRGBA(image.Rect(0, 0, w, h))
 	n := w * h
 	hasNonZeroAlpha := false
 	straightAlpha := false
-	for i := 0; i < n; i++ {
-		o := i * 4
-		if o+3 >= len(pix) {
-			break
-		}
-		b, g, r, a := int(pix[o]), int(pix[o+1]), int(pix[o+2]), int(pix[o+3])
-		if a != 0 {
-			hasNonZeroAlpha = true
-			if r > a || g > a || b > a {
-				straightAlpha = true
+	if !forceOpaque {
+		for i := 0; i < n; i++ {
+			o := i * 4
+			if o+3 >= len(pix) {
+				break
+			}
+			b, g, r, a := int(pix[o]), int(pix[o+1]), int(pix[o+2]), int(pix[o+3])
+			if a != 0 {
+				hasNonZeroAlpha = true
+				if r > a || g > a || b > a {
+					straightAlpha = true
+				}
 			}
 		}
 	}
 
 	switch {
-	case !hasNonZeroAlpha:
+	case forceOpaque || !hasNonZeroAlpha:
 		// 不透明位图：alpha 全为 0，按 GDI 约定视为完全不透明。
 		for i := 0; i < n; i++ {
 			o := i * 4

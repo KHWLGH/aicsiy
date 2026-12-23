@@ -66,6 +66,13 @@ func (cs *CompareUIState) anyCtxOpen() bool {
 	return false
 }
 
+func (cs *CompareUIState) resetLoadingTimers() {
+	cs.loadingPathA = ""
+	cs.loadingSinceA = time.Time{}
+	cs.loadingPathB = ""
+	cs.loadingSinceB = time.Time{}
+}
+
 // trackCompareLoading 跟踪单个对比槽位的加载状态与起始时间。
 // 当槽位不再加载或路径变化时重置计时；加载持续时间达到延迟阈值后返回 true。
 func (a *AppUI) trackCompareLoading(c *myui.Context, slot app.CompareSlot, path string, loading bool) bool {
@@ -87,7 +94,7 @@ func (a *AppUI) trackCompareLoading(c *myui.Context, slot app.CompareSlot, path 
 	}
 	elapsed := now.Sub(*loadingSince)
 	if elapsed < previewLoadingPillDelay {
-		c.After(previewLoadingPillDelay - elapsed)
+		c.After(max(previewLoadingPillDelay-elapsed, time.Millisecond))
 		return false
 	}
 	return true
@@ -550,6 +557,13 @@ func (a *AppUI) buildCompareStage(
 		stateA, assetA, _ = st.CompareAsset(app.CompareSlotA)
 		stateB, assetB, _ = st.CompareAsset(app.CompareSlotB)
 	}
+	if a.thumbStore != nil {
+		for _, ca := range []*decoder.Asset{assetA, assetB} {
+			if canSeedFilmstripThumb(ca) && (a.thumbStore.PeekBitmap(ca.Path) == nil || a.thumbStore.IsCloudThumb(ca.Path)) {
+				a.thumbStore.Seed(ca.Path, ca.Thumb)
+			}
+		}
+	}
 
 	paneW, paneH := comparePaneSize(st.Compare.Layout, stageW, stageH)
 	paneIns := comparePaneInsets(st.Compare.Layout, baseInsets, st.PureCanvas)
@@ -874,10 +888,10 @@ func (a *AppUI) buildCompareSideBySideView(
 					})
 			}
 
-			// 慢速/云端槽位延迟显示轻量加载状态胶囊（居中于当前窗格内）。
+			// 慢速/云端槽位延迟显示轻量加载状态胶囊（居中于当前窗格内，并避开底部胶片条）。
 			isLoading := slotRef.Path != "" && asset == nil && (entryState == cache.StateLoading || entryState == cache.StateEmpty)
-			if a.trackCompareLoading(c, slot, slotRef.Path, isLoading) {
-				a.buildLoadingStatusPill(c, key+"-loading-pill", slotRef.Path, botClip+12, myui.Center, 0)
+			if a.trackCompareLoading(c, slot, slotRef.Path, isLoading) && !flickering {
+				a.buildLoadingStatusPill(c, key+"-loading-pill", slotRef.Path, dividerBot+12, myui.Center, 0)
 			}
 
 			if !st.PureCanvas && chromeAlpha >= 0.02 && (badgePath != "" || slot == app.CompareSlotA) {
@@ -1077,14 +1091,14 @@ func (a *AppUI) buildCompareSplitView(
 		showB := a.trackCompareLoading(c, app.CompareSlotB, st.Compare.SlotB.Path, st.Compare.SlotB.Path != "" && assetB == nil && (stateB == cache.StateLoading || stateB == cache.StateEmpty))
 		if a.CompareFlickerActive {
 			if (targetSlot == app.CompareSlotA && showA) || (targetSlot == app.CompareSlotB && showB) {
-				a.buildLoadingStatusPill(c, "compare-split-loading-flicker", st.CompareSlotRef(targetSlot).Path, botClip+12, myui.Center, 0)
+				a.buildLoadingStatusPill(c, "compare-split-loading-flicker", st.CompareSlotRef(targetSlot).Path, dividerBot+12, myui.Center, 0)
 			}
 		} else {
 			if showA {
-				a.buildLoadingStatusPill(c, "compare-split-loading-a", st.Compare.SlotA.Path, botClip+12, myui.Start, 12)
+				a.buildLoadingStatusPill(c, "compare-split-loading-a", st.Compare.SlotA.Path, dividerBot+12, myui.Start, 12)
 			}
 			if showB {
-				a.buildLoadingStatusPill(c, "compare-split-loading-b", st.Compare.SlotB.Path, botClip+12, myui.End, 12)
+				a.buildLoadingStatusPill(c, "compare-split-loading-b", st.Compare.SlotB.Path, dividerBot+12, myui.End, 12)
 			}
 		}
 

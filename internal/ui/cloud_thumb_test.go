@@ -319,6 +319,12 @@ func TestCompareDelayedLoadingPill(t *testing.T) {
 			close(releaseB)
 			waitCompareReady(t, st, app.CompareSlotB)
 			tt.Frame()
+			if uiApp.thumbStore.IsCloudThumb(pB) {
+				t.Fatal("expected compare stage Seed to replace cloud thumbnail even with filmstrip hidden")
+			}
+			if got := uiApp.thumbStore.Image(pB); got != localB.Thumb {
+				t.Fatal("expected ThumbStore to contain the hydrated local thumbnail for slot B")
+			}
 			tt.Advance(250 * time.Millisecond)
 			tt.Frame()
 			if tt.HasText(want) {
@@ -326,6 +332,99 @@ func TestCompareDelayedLoadingPill(t *testing.T) {
 			}
 			if got := uiApp.LastFrameAcrylicCount(); got != 0 {
 				t.Fatalf("settled Compare expected 0 acrylic surfaces, got %d", got)
+			}
+		})
+	}
+}
+
+// TestCompareDelayedLoadingPillClearsFilmstripAndResetsOnExit 验证双图对比开启胶片条时
+// 加载状态胶囊位于胶片条上方无遮挡，且退出并重新进入对比后会重置加载计时。
+func TestCompareDelayedLoadingPillClearsFilmstripAndResetsOnExit(t *testing.T) {
+	layouts := []struct {
+		name   string
+		layout app.CompareLayout
+	}{
+		{"side-by-side", app.CompareSideBySide},
+		{"split", app.CompareSplit},
+	}
+	for _, tc := range layouts {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			pA := filepath.Join(dir, "00_a.png")
+			pB := filepath.Join(dir, "01_b_cloud.png")
+			writeTestPNG(t, pA, 200, 160, color.RGBA{G: 180, A: 255})
+			writeTestPNG(t, pB, 200, 160, color.RGBA{B: 180, A: 255})
+			localA := decoder.AssetFromImage(pA, decoder.FormatPNG, "PNG", 0, solidFilmstripImage(color.NRGBA{G: 255, A: 255}))
+			localB := decoder.AssetFromImage(pB, decoder.FormatPNG, "PNG", 0, solidFilmstripImage(color.NRGBA{B: 255, A: 255}))
+
+			releaseB := make(chan struct{})
+			st := app.NewState(&fakeHost{})
+			st.Lang = i18n.LangZH
+			st.ThemeMode = app.ThemeDark
+			st.Settings.ShowFilmstrip = true
+			st.Cache = cache.NewRingCache(1, 2, func(ctx context.Context, path string) (*decoder.Asset, error) {
+				if path == pB {
+					select {
+					case <-releaseB:
+						return localB, nil
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+				return localA, nil
+			}, func(string) {})
+			t.Cleanup(func() {
+				close(releaseB)
+				st.Cache.Clear()
+			})
+
+			if !st.OpenPaths([]string{pA, pB}) {
+				t.Fatal("failed to open compare fixtures")
+			}
+			waitReady(t, st)
+			if !st.EnterCompare() {
+				t.Fatal("EnterCompare failed")
+			}
+			st.Compare.Layout = tc.layout
+
+			uiApp := NewAppUI(st)
+			t.Cleanup(uiApp.thumbStore.Clear)
+			uiApp.thumbStore.SkipBackground = func(string) bool { return true }
+			uiApp.thumbStore.CloudThumbnail = func(context.Context, string, int) (*image.NRGBA, error) {
+				return solidCloudThumb(color.NRGBA{R: 255, A: 255}), nil
+			}
+			uiApp.thumbStore.Bitmap(pB)
+			waitCloudThumbReady(t, uiApp, pB)
+
+			want := uiApp.tr().DownloadingCloudImage
+			tt := myui.NewTester(uiApp.View, 1280, 800)
+			tt.SetDark(true)
+			tt.Frame()
+			tt.Advance(250 * time.Millisecond)
+			tt.Frame()
+
+			pillRect, okPill := tt.Find(want)
+			if !okPill {
+				t.Fatalf("expected compare loading pill %q with filmstrip enabled, texts=%v", want, tt.Texts())
+			}
+			thumbRect, okThumb := tt.Find("Thumb 1")
+			if !okThumb {
+				t.Fatalf("expected filmstrip Thumb 1 to be visible, texts=%v", tt.Texts())
+			}
+			if pillRect.Y+pillRect.H >= thumbRect.Y {
+				t.Fatalf("loading pill overlaps filmstrip: pill=%+v thumb=%+v", pillRect, thumbRect)
+			}
+
+			// 退出对比回到单图舞台再重新进入：加载计时应已清零，t=0 不得立即闪出胶囊。
+			st.ExitCompare(false)
+			tt.Frame()
+			if !st.EnterCompare() {
+				t.Fatal("re-EnterCompare failed")
+			}
+			st.Compare.Layout = tc.layout
+			tt.Frame()
+			if tt.HasText(want) {
+				t.Fatalf("compare loading pill flashed immediately after re-entering compare, texts=%v", tt.Texts())
 			}
 		})
 	}

@@ -56,7 +56,7 @@ func (a *AppUI) loadingStatusLabel(path string) string {
 // buildLoadingStatusPill 在预览缩略图或慢速槽位上方渲染轻量、非遮挡的浮层状态胶囊。
 func (a *AppUI) buildLoadingStatusPill(c *myui.Context, key, path string, bottom float32, align myui.Align, sidePad float32) {
 	msg := a.loadingStatusLabel(path)
-	anchor := myui.Row(c.Key(key + "-anchor")).Absolute().Bottom(bottom).Left(0).Right(0).Justify(align).PassThrough()
+	anchor := myui.Row(c.Key(key + "-anchor")).Absolute().Bottom(bottom).Left(0).Right(0).Justify(align).IgnoreInput(true).PassThrough()
 	switch align {
 	case myui.Start:
 		anchor.Padding(0, 0, 0, sidePad)
@@ -64,10 +64,10 @@ func (a *AppUI) buildLoadingStatusPill(c *myui.Context, key, path string, bottom
 		anchor.Padding(0, sidePad, 0, 0)
 	}
 	anchor.Children(func() {
-		pill := myui.Row(c.Key(key)).Height(28).Padding(0, 12, 0, 10).Gap(7).AlignItems(myui.Center).PassThrough()
+		pill := myui.Row(c.Key(key)).Height(28).Padding(0, 12, 0, 10).Gap(7).AlignItems(myui.Center).IgnoreInput(true).PassThrough()
 		a.styleAcrylicPopover(pill, RadiusContainer)
 		pill.Children(func() {
-			myui.Spinner(c).FontSize(12.5).TextColor(ColorTextSecondary).Label(msg).Shrink(0)
+			myui.Spinner(c).FontSize(12.5).TextColor(ColorTextSecondary).Shrink(0)
 			myui.Text(c, msg).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 		})
 	})
@@ -168,9 +168,12 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 	}
 
 	if st.Mode == app.ModeInspect && st.Compare.Active {
+		a.stage.loadingPath = ""
+		a.stage.loadingSince = time.Time{}
 		topHovered, chromeHovered = a.buildCompareStage(c, stage, stageW, stageH, insets, insetsAnimating)
 		return 0, 0, insets, topHovered, chromeHovered
 	}
+	a.compareUI.resetLoadingTimers()
 
 	// Fallback stage-wide wheel/pinch zoom so scrolling over any stage overlay (Crop handles, Split curtain, etc.)
 	// zooms smoothly around the cursor even when sibling overlays sit above stage-canvas.
@@ -307,7 +310,7 @@ func (a *AppUI) buildCanvasSurface(
 					})
 					// 延迟约 200ms 后再显示轻量状态胶囊，避免本地快速解码闪烁。
 					if elapsed < previewLoadingPillDelay {
-						c.After(previewLoadingPillDelay - elapsed)
+						c.After(max(previewLoadingPillDelay-elapsed, time.Millisecond))
 					} else {
 						a.buildLoadingStatusPill(c, "stage-loading-pill", curPath, insets.Bottom+14, myui.Center, 0)
 					}

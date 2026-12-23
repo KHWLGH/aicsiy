@@ -53,11 +53,20 @@ func TestBGRA_DIBToNRGBA_Premultiplied(t *testing.T) {
 
 // TestBGRA_DIBToNRGBA_StraightAlpha 验证直通 alpha 的 BGRA 像素仅交换 B/R，不改变通道值。
 func TestBGRA_DIBToNRGBA_StraightAlpha(t *testing.T) {
-	// 像素 (B=200,G=50,R=20,A=64)：r>a 判定为直通 alpha
+	// 像素 (B=200,G=50,R=20,A=64)：b>a 判定为直通 alpha
 	pix := []byte{200, 50, 20, 64}
 	img := bgraDIBToNRGBA(pix, 1, 1)
 	if got := img.NRGBAAt(0, 0); got != (color.NRGBA{R: 20, G: 50, B: 200, A: 64}) {
 		t.Fatalf("直通像素 = %+v", got)
+	}
+}
+
+// TestBGRA_DIBToNRGBA_ForceOpaque 验证非 32bpp 源位图强制忽略保留字节并设为 A=255。
+func TestBGRA_DIBToNRGBA_ForceOpaque(t *testing.T) {
+	pix := []byte{10, 20, 30, 42}
+	img := bgraDIBToNRGBAWithOpaque(pix, 1, 1, true)
+	if got := img.NRGBAAt(0, 0); got != (color.NRGBA{R: 30, G: 20, B: 10, A: 255}) {
+		t.Fatalf("forceOpaque 像素 = %+v, 期望 R=30 G=20 B=10 A=255", got)
 	}
 }
 
@@ -93,11 +102,15 @@ func TestNormalizeShellPath(t *testing.T) {
 		t.Fatalf("normalizeShellPath(\\\\?\\C:) = %q, 期望 %q", got, want)
 	}
 
-	// UNC 长路径前缀应还原为 \\server\share 形式
+	// UNC 长路径前缀应还原为 \\server\share 形式（大小写不敏感）
 	gotUNC := normalizeShellPath(`\\?\UNC\server\share\dir\a.png`)
 	wantUNC := `\\server\share\dir\a.png`
 	if gotUNC != wantUNC {
 		t.Fatalf("normalizeShellPath(\\\\?\\UNC\\) = %q, 期望 %q", gotUNC, wantUNC)
+	}
+	gotUNCLower := normalizeShellPath(`\\?\unc\server\share\dir\a.png`)
+	if gotUNCLower != wantUNC {
+		t.Fatalf("normalizeShellPath(\\\\?\\unc\\) = %q, 期望 %q", gotUNCLower, wantUNC)
 	}
 
 	// 含多余分隔符的路径应被 filepath.Clean 清理

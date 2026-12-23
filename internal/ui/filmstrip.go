@@ -160,8 +160,9 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 				if canSeedFilmstripThumb(cachedAsset) {
 					if a.thumbStore != nil {
 						bmp = a.thumbStore.PeekBitmap(p)
-						// 云端缩略图在本地资源就绪后需要升级为本地高清缩略图。
-						if bmp == nil || a.thumbStore.IsCloudThumb(p) {
+						// 云端缩略图在本地资源就绪后需要升级为本地高清缩略图；主舞台仍在加载时延后到下一帧升级，
+						// 避免同帧释放主舞台 Draw 回调已捕获的旧云端位图。
+						if bmp == nil || (a.thumbStore.IsCloudThumb(p) && !primaryLoading) {
 							a.thumbStore.Seed(p, cachedAsset.Thumb)
 							bmp = a.thumbStore.PeekBitmap(p)
 						}
