@@ -569,6 +569,12 @@ func parseCLIImageArgs(args []string, workingDir string) (paths []string, action
 			case "--print":
 				action = "print"
 				continue
+			case "--register-shell-thumb":
+				action = "register-shell-thumb"
+				continue
+			case "--unregister-shell-thumb":
+				action = "unregister-shell-thumb"
+				continue
 			}
 		}
 		p := a
@@ -579,7 +585,7 @@ func parseCLIImageArgs(args []string, workingDir string) (paths []string, action
 			paths = append(paths, p)
 		}
 	}
-	if len(paths) > 0 && action != "print" {
+	if len(paths) > 0 && action != "print" && action != "register-shell-thumb" && action != "unregister-shell-thumb" {
 		action = ""
 	}
 	return paths, action, forceNewWin
@@ -843,6 +849,14 @@ func main() {
 			if len(cliPaths) > 0 {
 				runShellPrintCommand(cliPaths[0])
 			}
+			return
+		}
+		if cliAction == "register-shell-thumb" {
+			_ = platform.RegisterShellThumb()
+			return
+		}
+		if cliAction == "unregister-shell-thumb" {
+			_ = platform.UnregisterShellThumb()
 			return
 		}
 	}

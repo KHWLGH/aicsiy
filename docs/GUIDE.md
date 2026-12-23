@@ -85,7 +85,7 @@ Morphs in place (`E`) into a unified **Adjust**, **Crop (`C`)**, and **Annotate 
 
 - **14 GPU Sliders in Semantic Cards (`grade.kage`)**: Grouped into tonal cards — **Light** (`Sliders` / `Curve` inline switch: `Exposure` `-2..+2 EV`, `Contrast`, `Highlights`, `Shadows`, `Whites`, `Blacks`), **Color** (`Global` / `HSL` inline switch: `Warmth`, `Tint`, `Vibrance`, `Saturation`), and **Detail** (`Clarity`, `Dehaze`, `Sharpness`, `Vignette`).
 - **Filter Presets (`0%–100%` Intensity)**: `Original`, `Vivid`, `Golden`, `Nordic`, `Mono`, `Punchy`, `Fuji`, and `Cinema`.
-- **Tone Curves & 6-Band HSL**: Monotone cubic spline curves (`Master`, `R`, `G`, `B`) on a 256×1 GPU LUT plus Hue/Saturation/Luminance for `Red`, `Orange`, `Yellow`, `Green`, `Aqua`, `Blue`.
+- **Tone Curves & 6-Band HSL**: Monotone cubic spline curves (`Master`, `R`, `G`, `B`) on a 256×1 GPU LUT with **horizontal and vertical dragging for both black/white-point endpoints and interior knots** (double-click resets/removes a knot), plus Hue/Saturation/Luminance for `Red`, `Orange`, `Yellow`, `Green`, `Aqua`, `Blue`.
 - **Calibration & Compare**: `Auto` enhance, `Picker` neutral-gray white balance, clipping warning (`J`), draggable Split Curtain Compare, **Hold `\`** Original preview, and recipe copy/paste (`Ctrl+Shift+C` / `Ctrl+Shift+V`).
 
 ### Crop and Straighten Dial
@@ -138,7 +138,7 @@ Morphs in place (`E`) into a unified **Adjust**, **Crop (`C`)**, and **Annotate 
 
 | Pane | Configurable Options |
 | :--- | :--- |
-| **General** | Language (`System Auto`, `简体中文`, `English`), Opening Images (`Ask`, `Replace`, `New Window`), `Always On Top`, `Confirm Before Delete`, **Archive Browsing** (7-Zip/NanaZip engine status & solid spill quota), **RAW Engine** status (`Rust Multi-Core RAW` / `Windows WIC`), **Explorer Thumbnail Extension** toggle (safe per-extension HKCU registration for PSD/EXR/DDS/TGA/QOI/KRA/SVG & conditional JXL), `Windows Open With` (`HKCU`/`HKLM` detection), **Default Apps** |
+| **General** | Language (`System Auto`, `简体中文`, `English`), Opening Images (`Ask`, `Replace`, `New Window`), `Always On Top`, `Confirm Before Delete`, **Archive Browsing** (7-Zip/NanaZip engine status & solid spill quota), **RAW Engine** status (`Rust Multi-Core RAW` / `Windows WIC`), **Explorer Thumbnail Extension** toggle (safe per-extension HKCU registration for PSD/EXR/DDS/TGA/QOI/KRA/SVG & conditional JXL with live COM/WIC stub probing, orphaned CLSID recovery, `PerceivedType="image"` fallback, `IInitializeWithFile`, and AppContainer `(RX)` ACL; tray-resident third-party file managers such as Arke may require a full restart to refresh cached handler lookups), `Windows Open With` (`HKCU`/`HKLM` detection), **Default Apps** |
 | **Appearance** | Theme (`Follow System`, `Dark`, `Light` live window preview cards), **Interface Scale** (`90/100/110/125/150%` presets + `75%–200%` custom input, independent of OS DPI with invariant canvas pixel zoom), **Accent Color** (`Follow System` / `Custom` swatches & Hex), `Transparency Grid` (`Dark` / `Light`), `Reduce Transparency`, `Increase Contrast` |
 | **Viewing** | `Open Mode`, `Auto-Hide Toolbar When Idle`, `Bottom Filmstrip`, `Zoom Minimap`, `Initial Zoom`, `Don't Upscale Small Images`, `Lock Zoom Across Images`, `Pixelated Crisp Zoom`, `ICC Color Management`, `Scroll Wheel`, `Loop Folder Navigation`, `Slideshow Interval` (`2s–30s`) |
 | **Export** | `Default Format` (`Auto`, `PNG`, `JPEG`, `WebP`, `AVIF`, `JXL`, `HEIC`), `Lossy Quality` (`60%–100%`; WebP uses lossless VP8L), `Keep EXIF Metadata` |

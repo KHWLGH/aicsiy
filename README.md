@@ -88,7 +88,7 @@ Get the latest builds from **[GitHub Releases](https://github.com/KHWLGH/aicsiy/
 | **[User Guide & Reference](docs/GUIDE.md)** | Portable/installer setup, all workspace modes, archive browsing, 37+11 formats, HDR/ICC, and all 53 shortcuts & gestures |
 | **[Architecture & Development](docs/DEVELOPMENT.md)** | Full tech stack, rendering pipeline, 5 precompiled Kage shaders, build/tests, headless GPU screenshots & release workflow |
 | **[Performance & Visual Verification](docs/PERFORMANCE.md)** | `v1.2.0` vs `v1.1.6` RAW/thumbnail/grading/CIEDE2000 benchmarks plus historical memory/VRAM baselines, visual equivalence & binary sizes |
-| **[Changelog](CHANGELOG.md)** | Bilingual release index — latest **[1.2.0](changelog/1.2.0/en-US.md)** · [简体中文](changelog/1.2.0/zh-CN.md) |
+| **[Changelog](CHANGELOG.md)** | Bilingual release index — latest **[1.2.1](changelog/1.2.1/en-US.md)** · [简体中文](changelog/1.2.1/zh-CN.md) |
 | **[Test Sample Corpus](testdata/samples/README.md)** | 28 high-resolution CC0 / Public Domain / BSD-3-Clause format samples with source attribution |
 
 ## Build from Source

@@ -65,15 +65,17 @@ func regDeleteEmptySubKey(root uintptr, subKey string) {
 
 func registerBuiltinPhotoThumbIfMissing(ext string) {
 	exKey := `Software\Classes\` + ext + `\` + shellThumbExKey
-	if val, ok := regQueryString(hkeyCurrentUser, exKey, ""); ok && strings.TrimSpace(val) != "" {
-		return
+	ensureExtPerceivedTypeImageAt(`Software\Classes`, ext)
+	if val, ok := regQueryString(hkeyCurrentUser, exKey, ""); ok {
+		val = strings.TrimSpace(val)
+		if val != "" && (strings.EqualFold(val, photoThumbProviderID) || isRegisteredCOMCLSIDLive(val)) {
+			return
+		}
 	}
-	if val, ok := regQueryString(hkeyLocalMachine, exKey, ""); ok && strings.TrimSpace(val) != "" {
-		return
-	}
-	if _, ok := regQueryString(hkeyCurrentUser, `Software\Classes\`+ext, "PerceivedType"); !ok {
-		if _, okLM := regQueryString(hkeyLocalMachine, `Software\Classes\`+ext, "PerceivedType"); !okLM {
-			_ = regSetString(hkeyCurrentUser, `Software\Classes\`+ext, "PerceivedType", "image")
+	if val, ok := regQueryString(hkeyLocalMachine, exKey, ""); ok {
+		val = strings.TrimSpace(val)
+		if val != "" && isRegisteredCOMCLSIDLive(val) {
+			return
 		}
 	}
 	_ = regSetString(hkeyCurrentUser, exKey, "", photoThumbProviderID)

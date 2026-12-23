@@ -2570,14 +2570,23 @@ func (a *AppUI) buildWBEyedropperOverlay(c *myui.Context, dst myui.Rect, asset *
 	})
 }
 
+func (a *AppUI) cropOverlayStageYBounds() (minY, maxY float32) {
+	minY = topBarHeight
+	dockH := editBottomBarHeight
+	if a.effectiveLayoutStageW(a.State.StageW) < 640 {
+		dockH = 84 // narrow 2-row crop console (36px tools + 48px dial)
+	}
+	maxY = max(a.State.StageH-dockH, minY+20)
+	return minY, maxY
+}
+
 func (a *AppUI) buildCropRulerOverlay(c *myui.Context, dst myui.Rect) {
 	tr := a.tr()
 	layer := myui.Box(c.Key("crop-ruler-overlay")).
 		Absolute().Fill().
 		Label("Straighten Ruler Overlay")
 
-	minStageY := float32(52)
-	maxStageY := max(a.State.StageH-92, minStageY+20)
+	minStageY, maxStageY := a.cropOverlayStageYBounds()
 
 	ptrX, ptrY, overLayer := layer.PointerPosition()
 	overImage := overLayer && ptrY >= minStageY && ptrY <= maxStageY &&
@@ -2768,8 +2777,7 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 		a.setDraftCrop(base.SubCrop(constrained))
 	}
 
-	minStageY := float32(52)
-	maxStageY := max(a.State.StageH-90, minStageY+20)
+	minStageY, maxStageY := a.cropOverlayStageYBounds()
 	maxStageX := max(a.State.StageW, 120)
 
 	mountZone := func(part string, x, y, w, h float32) {

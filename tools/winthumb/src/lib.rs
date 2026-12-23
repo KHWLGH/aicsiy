@@ -1,16 +1,22 @@
 pub mod decode;
 
-use std::ffi::c_void;
+use std::ffi::{c_void, OsString};
+use std::fs::File;
+use std::io::Read;
+use std::os::windows::ffi::OsStringExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use windows::core::{implement, Error, Interface, GUID, HRESULT};
+use windows::core::{implement, Error, Interface, GUID, HRESULT, PCWSTR};
 use windows::Win32::Foundation::{BOOL, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_INVALIDARG, E_POINTER, S_FALSE, S_OK};
 use windows::Win32::Graphics::Gdi::{CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC};
 use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl, IStream, STATFLAG_NONAME, STATSTG};
-use windows::Win32::UI::Shell::PropertiesSystem::{IInitializeWithStream, IInitializeWithStream_Impl};
+use windows::Win32::UI::Shell::PropertiesSystem::{
+    IInitializeWithFile, IInitializeWithFile_Impl, IInitializeWithStream, IInitializeWithStream_Impl,
+};
 use windows::Win32::UI::Shell::{IThumbnailProvider, IThumbnailProvider_Impl, WTSAT_ARGB, WTS_ALPHATYPE};
 
 /// {7C4A9D21-6E3B-4A8F-9B12-A1C517000001}
@@ -22,7 +28,7 @@ const CHUNK_SIZE: usize = 64 * 1024;
 static ACTIVE_OBJECTS: AtomicUsize = AtomicUsize::new(0);
 static SERVER_LOCKS: AtomicUsize = AtomicUsize::new(0);
 
-#[implement(IInitializeWithStream, IThumbnailProvider)]
+#[implement(IInitializeWithStream, IInitializeWithFile, IThumbnailProvider)]
 struct AicsiyThumbProvider {
     data: Mutex<Option<Arc<[u8]>>>,
 }
@@ -72,6 +78,33 @@ impl IInitializeWithStream_Impl for AicsiyThumbProvider_Impl {
             if hr == S_FALSE {
                 break;
             }
+        }
+        let mut guard = self.data.lock().map_err(|_| Error::from_hresult(E_FAIL))?;
+        *guard = Some(Arc::from(buf.into_boxed_slice()));
+        Ok(())
+    }
+}
+
+impl IInitializeWithFile_Impl for AicsiyThumbProvider_Impl {
+    fn Initialize(&self, pszfilepath: &PCWSTR, _grfmode: u32) -> windows::core::Result<()> {
+        if pszfilepath.is_null() {
+            return Err(Error::from_hresult(E_INVALIDARG));
+        }
+        let wide = unsafe { pszfilepath.as_wide() };
+        if wide.is_empty() {
+            return Err(Error::from_hresult(E_INVALIDARG));
+        }
+        let path = PathBuf::from(OsString::from_wide(wide));
+        let file = File::open(&path).map_err(|_| Error::from_hresult(E_FAIL))?;
+        if file.metadata().map(|m| m.len()).unwrap_or(0) > MAX_STREAM_BYTES as u64 {
+            return Err(Error::from_hresult(E_FAIL));
+        }
+        let mut buf = Vec::new();
+        file.take((MAX_STREAM_BYTES + 1) as u64)
+            .read_to_end(&mut buf)
+            .map_err(|_| Error::from_hresult(E_FAIL))?;
+        if buf.len() > MAX_STREAM_BYTES {
+            return Err(Error::from_hresult(E_FAIL));
         }
         let mut guard = self.data.lock().map_err(|_| Error::from_hresult(E_FAIL))?;
         *guard = Some(Arc::from(buf.into_boxed_slice()));
@@ -223,5 +256,61 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
         S_OK
     } else {
         S_FALSE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    fn wide_null(p: &Path) -> Vec<u16> {
+        p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    fn test_init_with_file_sample(rel: &str) {
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+        assert!(sample.exists(), "sample missing: {}", sample.display());
+        let provider: IThumbnailProvider = AicsiyThumbProvider::new().into();
+        let init: IInitializeWithFile = provider.cast().expect("IInitializeWithFile QI failed");
+        let w = wide_null(&sample);
+        unsafe { init.Initialize(PCWSTR(w.as_ptr()), 0) }.expect("IInitializeWithFile::Initialize failed");
+        let mut hbmp = HBITMAP::default();
+        let mut alpha = WTSAT_ARGB;
+        unsafe { provider.GetThumbnail(256, &mut hbmp, &mut alpha) }.expect("GetThumbnail failed");
+        assert!(!hbmp.is_invalid(), "expected valid HBITMAP for {}", rel);
+        unsafe {
+            let _ = DeleteObject(hbmp);
+        }
+    }
+
+    #[test]
+    fn init_with_file_dds_and_jxl() {
+        test_init_with_file_sample("../../testdata/samples/14_beach_mountain.dds");
+        test_init_with_file_sample("../../testdata/samples/12_forest_clearing_aerial.jxl");
+    }
+
+    #[test]
+    fn init_with_file_rejects_missing_and_oversized() {
+        let provider: IThumbnailProvider = AicsiyThumbProvider::new().into();
+        let init: IInitializeWithFile = provider.cast().expect("IInitializeWithFile QI failed");
+        let empty = [0u16];
+        assert!(unsafe { init.Initialize(PCWSTR(empty.as_ptr()), 0) }.is_err());
+        let missing = wide_null(Path::new(r"Z:\__aicsiy_missing_thumb_test__.dds"));
+        assert!(unsafe { init.Initialize(PCWSTR(missing.as_ptr()), 0) }.is_err());
+
+        let big_path = std::env::temp_dir().join(format!("aicsiy_oversize_{}.bin", std::process::id()));
+        let f = File::create(&big_path).expect("create temp oversize");
+        let ok_len = f.set_len((MAX_STREAM_BYTES as u64) + 1);
+        drop(f);
+        if ok_len.is_ok() {
+            let bw = wide_null(&big_path);
+            let res = unsafe { init.Initialize(PCWSTR(bw.as_ptr()), 0) };
+            let _ = std::fs::remove_file(&big_path);
+            assert!(res.is_err(), "expected oversized file to be rejected");
+        } else {
+            let _ = std::fs::remove_file(&big_path);
+        }
     }
 }

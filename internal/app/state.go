@@ -24,7 +24,7 @@ import (
 
 // Version and VersionTag identify the current aicsiy application release.
 const (
-	Version    = "1.2.0"
+	Version    = "1.2.1"
 	VersionTag = "v" + Version
 )
 

@@ -63,7 +63,7 @@ aicsiy/
 │   └── samples/               # 28 种格式 CC0 / 公共领域 / BSD-3-Clause 高分辨率兼容性样张库
 └── tools/
     ├── winraw/                # 可选纯 Rust 多核真 RAW 伴随库（aicsiy-raw.dll，ABI v3，rawler + rayon）
-    └── winthumb/              # 可选隔离进程资源管理器 IThumbnailProvider COM DLL（aicsiy-thumb.dll）
+    └── winthumb/              # 可选隔离进程资源管理器 IThumbnailProvider COM DLL（aicsiy-thumb.dll，支持 IInitializeWithStream + IInitializeWithFile，接入 --register-shell-thumb）
 ```
 
 ## 五套预编译着色器与体积瘦身

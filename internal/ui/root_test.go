@@ -3475,7 +3475,8 @@ func TestPolishFixesCursorsDiagonalsLayoutInspectorAndSVG(t *testing.T) {
 
 	// 3. Enter Quick Edit: verify compact group headers (zero 31px empty gap) + WB Eyedropper single-layer cursor
 	st.EnterQuickEdit(false)
-	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
 
 	lightHdr, okL := tt.Find(tr.LightGroupHeading)
@@ -4174,5 +4175,117 @@ func TestSettingsOpenViewModeToggleAndOpenFlow(t *testing.T) {
 	persisted := app.LoadSettings(cfgPath)
 	if persisted.OpenView != app.OpenViewStandard {
 		t.Fatalf("expected persisted OpenViewStandard, got %v", persisted.OpenView)
+	}
+}
+
+func TestToneCurveHorizontalEndpointDrag(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "curve_ep.png")
+	writeTestPNG(t, imgPath, 400, 300, color.RGBA{R: 128, G: 128, B: 128, A: 255})
+	st := app.NewState(&fakeHost{})
+	st.Lang = i18n.LangZH
+	if err := st.OpenPath(imgPath); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+	uiApp := NewAppUI(st)
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.SetDark(true)
+	tt.Frame()
+
+	st.EnterQuickEdit(false)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click(uiApp.tr().ToneCurveTab); err != nil {
+		t.Fatalf("Click ToneCurveTab failed: %v", err)
+	}
+	tt.Frame()
+	curveRect, ok := tt.Find("Tone Curve Plot")
+	if !ok {
+		t.Fatal("Tone Curve Plot not found")
+	}
+
+	const pad = float32(10)
+	iw := curveRect.W - pad*2
+	ih := curveRect.H - pad*2
+	// Drag bottom-left endpoint rightward
+	blX, blY := curveRect.X+pad, curveRect.Y+pad+ih
+	tt.Press(blX, blY)
+	tt.Move(blX+iw*0.25, blY)
+	tt.Release(blX+iw*0.25, blY)
+	tt.Frame()
+
+	// Drag top-right endpoint leftward
+	trX, trY := curveRect.X+pad+iw, curveRect.Y+pad
+	tt.Press(trX, trY)
+	tt.Move(trX-iw*0.25, trY)
+	tt.Release(trX-iw*0.25, trY)
+	tt.Frame()
+
+	knots := uiApp.Recipe.CurveMaster.NormalizedKnots()
+	if len(knots) < 2 || knots[0].X <= 0.15 || knots[len(knots)-1].X >= 0.85 {
+		t.Fatalf("expected horizontal endpoint dragging to shift endpoints (0.15 < x0, xLast < 0.85), got %+v", knots)
+	}
+}
+
+func TestCropBottomAndTopEdgeHitZonesWideAndNarrow(t *testing.T) {
+	if cursorForCropHandle("b") != myui.CursorResizeNS {
+		t.Fatalf("expected cursorForCropHandle(b)=CursorResizeNS, got %v", cursorForCropHandle("b"))
+	}
+	cases := []struct {
+		name string
+		winW int
+		winH int
+	}{
+		{name: "wide", winW: 1280, winH: 800},
+		{name: "narrow", winW: 720, winH: 800},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			imgPath := filepath.Join(dir, "tall.png")
+			writeTestPNG(t, imgPath, 400, 1000, color.RGBA{R: 90, G: 140, B: 200, A: 255})
+			st := app.NewState(&fakeHost{})
+			st.Lang = i18n.LangZH
+			if err := st.OpenPath(imgPath); err != nil {
+				t.Fatal(err)
+			}
+			waitReady(t, st)
+			uiApp := NewAppUI(st)
+			tt := myui.NewTester(uiApp.View, tc.winW, tc.winH)
+			tt.SetDark(true)
+			tt.Frame()
+
+			st.SetEditTab(app.EditTabCrop)
+			tt.Frame()
+			tt.Advance(300 * time.Millisecond)
+			tt.Frame()
+
+			stageW := st.StageW
+			dst := st.Viewport.DisplayRect(stageW, float32(tc.winH), 400, 1000, st.ActiveInsets())
+			// Bottom edge midpoint drag upward
+			midX := dst.X + dst.W*0.5
+			botY := dst.Y + dst.H
+			tt.Press(midX, botY)
+			tt.Move(midX, botY-120)
+			tt.Release(midX, botY-120)
+			tt.Frame()
+			draft := uiApp.effectiveDraftCrop()
+			if draft.Bottom >= 0.90 {
+				t.Fatalf("%s: expected dragging bottom crop edge upward to shrink draft.Bottom < 0.90, got %+v (dst=%+v stageW=%.1f stageH=%.1f)", tc.name, draft, dst, st.StageW, st.StageH)
+			}
+
+			// Top edge midpoint drag downward
+			topY := dst.Y
+			tt.Press(midX, topY)
+			tt.Move(midX, topY+80)
+			tt.Release(midX, topY+80)
+			tt.Frame()
+			draft = uiApp.effectiveDraftCrop()
+			if draft.Top <= 0.05 {
+				t.Fatalf("%s: expected dragging top crop edge downward to raise draft.Top > 0.05, got %+v (dst=%+v)", tc.name, draft, dst)
+			}
+		})
 	}
 }

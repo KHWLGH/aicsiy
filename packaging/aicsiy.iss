@@ -105,7 +105,9 @@ Root: HKA; Subkey: "Software\Classes\.{#Extension}\OpenWithProgids"; ValueType: 
 #endsub
 #for {Remaining = Extensions + " "; Len(Remaining) > 0; Remaining = Copy(Remaining, Pos(" ", Remaining) + 1, Len(Remaining))} RegisterExtension
 
+Root: HKA; Subkey: "Software\Classes\.apng"; ValueType: string; ValueName: "PerceivedType"; ValueData: "image"; Tasks: registerassoc; Check: ShouldSetPerceivedTypeImage('.apng')
 Root: HKA; Subkey: "Software\Classes\.apng\ShellEx\{{E357FCCD-A995-4576-B01F-234630154E96}"; ValueType: string; ValueName: ""; ValueData: "{{C7657C4A-9F68-40fa-A4DF-96BC08EB3551}"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: registerassoc; Check: ShouldRegisterPhotoThumb('.apng')
+Root: HKA; Subkey: "Software\Classes\.dib"; ValueType: string; ValueName: "PerceivedType"; ValueData: "image"; Tasks: registerassoc; Check: ShouldSetPerceivedTypeImage('.dib')
 Root: HKA; Subkey: "Software\Classes\.dib\ShellEx\{{E357FCCD-A995-4576-B01F-234630154E96}"; ValueType: string; ValueName: ""; ValueData: "{{C7657C4A-9F68-40fa-A4DF-96BC08EB3551}"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: registerassoc; Check: ShouldRegisterPhotoThumb('.dib')
 
 Root: HKA; Subkey: "Software\Classes\CLSID\{{7C4A9D21-6E3B-4A8F-9B12-A1C517000001}"; ValueType: string; ValueName: ""; ValueData: "aicsiy Explorer Thumbnail Provider"; Flags: uninsdeletekey; Tasks: shellthumb; Check: HasShellThumbDLL
@@ -116,6 +118,7 @@ Root: HKA; Subkey: "Software\Classes\CLSID\{{7C4A9D21-6E3B-4A8F-9B12-A1C51700000
 #define ThumbRemaining
 #sub RegisterShellThumbExt
   #define ThumbExt Copy(ThumbRemaining, 1, Pos(" ", ThumbRemaining) - 1)
+Root: HKA; Subkey: "Software\Classes\.{#ThumbExt}"; ValueType: string; ValueName: "PerceivedType"; ValueData: "image"; Tasks: shellthumb; Check: ShouldRegisterShellThumb('.{#ThumbExt}') and ShouldSetPerceivedTypeImage('.{#ThumbExt}')
 Root: HKA; Subkey: "Software\Classes\.{#ThumbExt}\ShellEx\{{E357FCCD-A995-4576-B01F-234630154E96}"; ValueType: string; ValueName: ""; ValueData: "{{7C4A9D21-6E3B-4A8F-9B12-A1C517000001}"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: shellthumb; Check: ShouldRegisterShellThumb('.{#ThumbExt}')
 #endsub
 #for {ThumbRemaining = ThumbExtensions + " "; Len(ThumbRemaining) > 0; ThumbRemaining = Copy(ThumbRemaining, Pos(" ", ThumbRemaining) + 1, Len(ThumbRemaining))} RegisterShellThumbExt
@@ -132,6 +135,52 @@ begin
   Result := FileExists(ExpandConstant('{app}\aicsiy-thumb.dll'));
 end;
 
+function IsCOMCLSIDLive(CLSID: String): Boolean;
+var
+  DllPath: String;
+begin
+  Result := False;
+  CLSID := Trim(CLSID);
+  if CLSID = '' then
+    Exit;
+  if RegQueryStringValue(HKCR, 'CLSID\' + CLSID + '\InprocServer32', '', DllPath) then
+  begin
+    DllPath := Trim(DllPath);
+    if (Length(DllPath) >= 2) and (DllPath[1] = '"') and (DllPath[Length(DllPath)] = '"') then
+      DllPath := Copy(DllPath, 2, Length(DllPath) - 2);
+    StringChangeEx(DllPath, '%SystemRoot%', ExpandConstant('{win}'), True);
+    StringChangeEx(DllPath, '%WINDIR%', ExpandConstant('{win}'), True);
+    StringChangeEx(DllPath, '%ProgramFiles%', ExpandConstant('{commonpf}'), True);
+    if DllPath <> '' then
+    begin
+      if FileExists(DllPath) then
+      begin
+        Result := True;
+        Exit;
+      end;
+      if (Pos('\', DllPath) = 0) and (Pos('/', DllPath) = 0) and FileExists(ExpandConstant('{sys}\') + DllPath) then
+      begin
+        Result := True;
+        Exit;
+      end;
+    end;
+  end;
+  if RegKeyExists(HKLM, 'SOFTWARE\Classes\PackagedCom\ClassIndex\' + CLSID) or
+     RegKeyExists(HKCU, 'SOFTWARE\Classes\PackagedCom\ClassIndex\' + CLSID) then
+    Result := True;
+end;
+
+function ShouldSetPerceivedTypeImage(Ext: String): Boolean;
+var
+  Existing: String;
+begin
+  Result := True;
+  if RegQueryStringValue(HKCU, 'Software\Classes\' + Ext, 'PerceivedType', Existing) and (Trim(Existing) <> '') then
+    Result := False
+  else if RegQueryStringValue(HKLM, 'Software\Classes\' + Ext, 'PerceivedType', Existing) and (Trim(Existing) <> '') then
+    Result := False;
+end;
+
 function ShouldRegisterPhotoThumb(Ext: String): Boolean;
 var
   Existing: String;
@@ -140,7 +189,7 @@ begin
   if RegQueryStringValue(HKCR, Ext + '\ShellEx\' + ThumbHandlerIID, '', Existing) then
   begin
     Existing := Trim(Existing);
-    if (Existing <> '') and (CompareText(Existing, PhotoThumbCLSID) <> 0) then
+    if (Existing <> '') and (CompareText(Existing, PhotoThumbCLSID) <> 0) and IsCOMCLSIDLive(Existing) then
       Result := False;
   end;
 end;
@@ -185,28 +234,28 @@ begin
     Existing := Trim(Existing);
     if (Existing <> '') and (CompareText(Existing, ShellThumbCLSID) <> 0) then
     begin
-      Result := False;
-      Exit;
+      if (CompareText(Ext, '.jxl') <> 0) or (CompareText(Existing, PhotoThumbCLSID) <> 0) then
+      begin
+        if IsCOMCLSIDLive(Existing) then
+        begin
+          Result := False;
+          Exit;
+        end;
+      end;
     end;
   end;
   if CompareText(Ext, '.jxl') = 0 then
   begin
-    if RegQueryStringValue(HKCR, 'SystemFileAssociations\.jxl\ShellEx\' + ThumbHandlerIID, '', Existing) then
-    begin
-      if Trim(Existing) <> '' then
-      begin
-        Result := False;
-        Exit;
-      end;
-    end;
-    if HasWICDecoderForExt('.jxl') then
-    begin
-      Result := False;
-      Exit;
-    end;
+    // Always defer .jxl final decision to `--register-shell-thumb`, which probes CoCreateInstance on WIC decoders.
+    Result := False;
+    Exit;
   end;
   Result := True;
 end;
 
 [Run]
+Filename: "{app}\{#AppExeName}"; Parameters: "--register-shell-thumb"; Flags: runhidden waituntilterminated; Tasks: shellthumb; Check: HasShellThumbDLL
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{app}\{#AppExeName}"; Parameters: "--unregister-shell-thumb"; Flags: runhidden waituntilterminated; RunOnceId: "UnregShellThumb"

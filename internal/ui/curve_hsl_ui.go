@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"sort"
 	"time"
 
 	"aicsiy/internal/cache"
@@ -386,7 +387,7 @@ func (a *AppUI) buildToneCurveEditor(c *myui.Context, hist cache.Histogram, draw
 	findNearKnot := func(nx, ny float64) int {
 		knots := curChan.NormalizedKnots()
 		best := -1
-		bestDist := 0.065
+		bestDist := 0.075
 		for i, k := range knots {
 			d := math.Hypot(float64(k.X)-nx, float64(k.Y)-ny)
 			if d < bestDist {
@@ -492,14 +493,29 @@ func (a *AppUI) buildToneCurveEditor(c *myui.Context, hist cache.Histogram, draw
 		// 3. Faint ghost curves of inactive non-identity channels so multi-channel grading stays visible
 		drawSpline := func(cc editor.CurveChannel, col myui.Color, width float32) {
 			const samples = 64
-			var path myui.Path
+			knots := cc.NormalizedKnots()
+			xs := make([]float64, 0, samples+1+len(knots))
 			for i := 0; i <= samples; i++ {
-				t := float64(i) / float64(samples)
+				xs = append(xs, float64(i)/float64(samples))
+			}
+			for _, k := range knots {
+				xs = append(xs, clampF64(float64(k.X), 0, 1))
+			}
+			sort.Float64s(xs)
+			var path myui.Path
+			prevX := -1.0
+			first := true
+			for _, t := range xs {
+				if !first && t-prevX < 1e-5 {
+					continue
+				}
+				prevX = t
 				vy := editor.EvalCurveChannel(cc, t)
 				px := x0 + float32(t)*iw
 				py := yBot - float32(vy)*ih
-				if i == 0 {
+				if first {
 					path.MoveTo(px, py)
+					first = false
 				} else {
 					path.LineTo(px, py)
 				}

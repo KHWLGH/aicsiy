@@ -63,7 +63,7 @@ aicsiy/
 │   └── samples/               # 28 CC0 / Public Domain / BSD-3-Clause high-resolution test samples
 └── tools/
     ├── winraw/                # Optional pure-Rust multi-core true-RAW companion DLL (aicsiy-raw.dll, ABI v3, rawler + rayon)
-    └── winthumb/              # Optional out-of-process Explorer IThumbnailProvider COM DLL (aicsiy-thumb.dll)
+    └── winthumb/              # Optional out-of-process Explorer IThumbnailProvider COM DLL (aicsiy-thumb.dll, IInitializeWithStream + IInitializeWithFile, wired via --register-shell-thumb)
 ```
 
 ## Five Precompiled Shaders & Binary Slimming

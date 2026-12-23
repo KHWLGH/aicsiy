@@ -5,6 +5,7 @@ package platform
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -25,10 +26,31 @@ func TestShellThumbRegistrySafeLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Simulate an existing third-party thumbnail handler on .psd and a system JXL handler.
+	// Simulate a live third-party thumbnail handler on .psd, a dead MysticThumbs CLSID on .dds,
+	// and a stale CLSID pointing to a missing DLL on .tga.
 	thirdPartyCLSID := "{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}"
+	thirdPartyDLL := filepath.Join(t.TempDir(), "third-party-thumb.dll")
+	if err := os.WriteFile(thirdPartyDLL, []byte("MZ"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := regSetString(hkeyCurrentUser, baseKey+`\CLSID\`+thirdPartyCLSID+`\InprocServer32`, "", thirdPartyDLL); err != nil {
+		t.Fatal(err)
+	}
 	psdKey := baseKey + `\.psd\ShellEx\` + ShellThumbHandlerIID
 	if err := regSetString(hkeyCurrentUser, psdKey, "", thirdPartyCLSID); err != nil {
+		t.Fatal(err)
+	}
+	deadCLSID := "{68C300AC-2314-4992-99E3-957A9F6C6D79}"
+	ddsKey := baseKey + `\.dds\ShellEx\` + ShellThumbHandlerIID
+	if err := regSetString(hkeyCurrentUser, ddsKey, "", deadCLSID); err != nil {
+		t.Fatal(err)
+	}
+	missingDLLCLSID := "{BBBBBBBB-CCCC-DDDD-EEEE-FFFFFFFFFFFF}"
+	if err := regSetString(hkeyCurrentUser, baseKey+`\CLSID\`+missingDLLCLSID+`\InprocServer32`, "", filepath.Join(t.TempDir(), "deleted.dll")); err != nil {
+		t.Fatal(err)
+	}
+	tgaKey := baseKey + `\.tga\ShellEx\` + ShellThumbHandlerIID
+	if err := regSetString(hkeyCurrentUser, tgaKey, "", missingDLLCLSID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -45,7 +67,7 @@ func TestShellThumbRegistrySafeLifecycle(t *testing.T) {
 		t.Fatal("expected isShellThumbRegisteredAt=false when DLL path mismatches")
 	}
 
-	// Third-party .psd handler must NOT be clobbered.
+	// Live third-party .psd handler must NOT be clobbered.
 	if got, ok := regQueryString(hkeyCurrentUser, psdKey, ""); !ok || got != thirdPartyCLSID {
 		t.Fatalf(".psd handler was clobbered: got=%q ok=%v", got, ok)
 	}
@@ -54,12 +76,16 @@ func TestShellThumbRegistrySafeLifecycle(t *testing.T) {
 	if got, ok := regQueryString(hkeyCurrentUser, jxlKey, ""); ok && got != "" {
 		t.Fatalf(".jxl should be skipped when system JXL handler exists, got=%q", got)
 	}
-	// Core unowned extensions must point to ShellThumbCLSID.
+	// Dead/missing external handlers on .dds/.tga and unowned core extensions must point to ShellThumbCLSID
+	// and receive PerceivedType=image.
 	for _, ext := range []string{".exr", ".dds", ".tga", ".qoi", ".kra", ".svg"} {
 		k := baseKey + `\` + ext + `\ShellEx\` + ShellThumbHandlerIID
 		got, ok := regQueryString(hkeyCurrentUser, k, "")
 		if !ok || !strings.EqualFold(got, ShellThumbCLSID) {
 			t.Fatalf("%s handler mismatch: got=%q ok=%v", ext, got, ok)
+		}
+		if pt, okPT := regQueryString(hkeyCurrentUser, baseKey+`\`+ext, "PerceivedType"); !okPT || pt != "image" {
+			t.Fatalf("%s PerceivedType mismatch: got=%q ok=%v", ext, pt, okPT)
 		}
 	}
 	// ThreadingModel must be Apartment and DisableProcessIsolation must NOT be set.
@@ -138,5 +164,35 @@ func TestRegQueryStringExpandsRegExpandSZ(t *testing.T) {
 	want := `C:\AicsiyExpandTest\aicsiy-thumb.dll`
 	if !ok || got != want {
 		t.Fatalf("regQueryString REG_EXPAND_SZ: got=%q ok=%v, want=%q", got, ok, want)
+	}
+}
+
+func TestGrantAppContainerReadExec(t *testing.T) {
+	tmp := filepath.Join(t.TempDir(), "aicsiy-thumb.dll")
+	if err := os.WriteFile(tmp, []byte("MZ"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := grantAppContainerReadExec(tmp); err != nil {
+		t.Fatalf("grantAppContainerReadExec failed: %v", err)
+	}
+	out, err := exec.Command("icacls", tmp).CombinedOutput()
+	if err != nil {
+		t.Fatalf("icacls failed: %v (%s)", err, string(out))
+	}
+	s := string(out)
+	if !strings.Contains(s, "ALL APPLICATION PACKAGES") && !strings.Contains(s, "S-1-15-2-1") {
+		t.Fatalf("expected ALL APPLICATION PACKAGES ACE in icacls output:\n%s", s)
+	}
+	if !strings.Contains(s, "(RX)") {
+		t.Fatalf("expected (RX) permission in icacls output:\n%s", s)
+	}
+}
+
+func TestWin11JXLEmptyWICStubDetection(t *testing.T) {
+	if isRegisteredCOMCLSIDLive("{68C300AC-2314-4992-99E3-957A9F6C6D79}") {
+		t.Fatal("expected dead MysticThumbs CLSID to report not live")
+	}
+	if canInstantiateWICDecoder("{00000000-0000-0000-0000-000000000000}") {
+		t.Fatal("expected zero CLSID WIC decoder not to instantiate")
 	}
 }

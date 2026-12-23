@@ -1,7 +1,7 @@
 {
   "name": "aicsiy",
   "identifier": "dev.aicsiy.app",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "main": "./cmd/aicsiy",
   "icon": "resources/icon.png",
   "languages": ["zh-Hans", "en"]

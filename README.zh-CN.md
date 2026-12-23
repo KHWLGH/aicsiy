@@ -88,7 +88,7 @@
 | **[使用手册与完整参考](docs/GUIDE.zh-CN.md)** | 快速上手与便携模式、全部工作区与快编功能、压缩包浏览、37+11 格式与 HDR/ICC、53 项快捷键与手势 |
 | **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)** | 完整技术栈、渲染管线架构图、5 套预编译着色器、构建测试、无头 GPU 截图与发版打包 |
 | **[性能与画质复测](docs/PERFORMANCE.zh-CN.md)** | `v1.2.0` vs `v1.1.6` RAW / 缩略图 / 调色 / CIEDE2000 显色准确度复测、历史内存与显存基线、像素等价复核与体积 |
-| **[更新日志](CHANGELOG.md)** | 中英双语版本索引 — 最新 **[1.2.0](changelog/1.2.0/zh-CN.md)** · [English](changelog/1.2.0/en-US.md) |
+| **[更新日志](CHANGELOG.md)** | 中英双语版本索引 — 最新 **[1.2.1](changelog/1.2.1/zh-CN.md)** · [English](changelog/1.2.1/en-US.md) |
 | **[测试样张库](testdata/samples/README.zh-CN.md)** | 28 种高分辨率 CC0 / 公共领域 / BSD-3-Clause 格式样张明细与来源溯源 |
 
 ## 从源码构建

@@ -15,14 +15,7 @@ func (cc *CurveChannel) AddOrSelectKnot(x, y float64) int {
 
 	for i := range knots {
 		if math.Abs(float64(knots[i].X-xf)) <= 0.035 {
-			if i == 0 {
-				xf = 0
-			} else if i == len(knots)-1 {
-				xf = 1
-			}
-			knots[i] = CurveKnot{X: xf, Y: yf}
-			cc.setSorted(knots)
-			return i
+			return cc.UpdateKnot(i, x, y)
 		}
 	}
 	if len(knots) >= MaxCurveKnots {
@@ -51,12 +44,22 @@ func (cc *CurveChannel) UpdateKnot(idx int, x, y float64) int {
 	}
 	yf := float32(clamp01(y))
 	if idx == 0 {
-		knots[0] = CurveKnot{X: 0, Y: yf}
+		hi := float64(knots[1].X) - 0.02
+		if hi < 0 {
+			hi = 0
+		}
+		xf := float32(clampF(x, 0, hi))
+		knots[0] = CurveKnot{X: xf, Y: yf}
 		cc.setSorted(knots)
 		return 0
 	}
 	if idx == len(knots)-1 {
-		knots[idx] = CurveKnot{X: 1, Y: yf}
+		lo := float64(knots[idx-1].X) + 0.02
+		if lo > 1 {
+			lo = 1
+		}
+		xf := float32(clampF(x, lo, 1))
+		knots[idx] = CurveKnot{X: xf, Y: yf}
 		cc.setSorted(knots)
 		return idx
 	}
@@ -98,14 +101,16 @@ func (cc *CurveChannel) setSorted(knots []CurveKnot) {
 }
 
 func (cc *CurveChannel) setSortedWithTarget(knots []CurveKnot, targetX float32) int {
+	for i := range knots {
+		knots[i].X = float32(clamp01(float64(knots[i].X)))
+		knots[i].Y = float32(clamp01(float64(knots[i].Y)))
+	}
 	sort.SliceStable(knots, func(i, j int) bool {
 		return knots[i].X < knots[j].X
 	})
 	if len(knots) > MaxCurveKnots {
 		knots = knots[:MaxCurveKnots]
 	}
-	knots[0].X = 0
-	knots[len(knots)-1].X = 1
 
 	var next CurveChannel
 	next.Len = uint8(len(knots))

@@ -638,6 +638,53 @@ func TestSoftKneeHighlightRecoveryAutoEnhanceWBAndHomography(t *testing.T) {
 		prevY = y
 	}
 
+	// Endpoints can move both horizontally and vertically while staying clamped against neighbors
+	var ep CurveChannel
+	if idx := ep.UpdateKnot(0, 0.25, 0.05); idx != 0 {
+		t.Fatalf("expected UpdateKnot(0) to return 0, got %d", idx)
+	}
+	if ep.IsIdentity() {
+		t.Fatal("expected horizontally shifted black-point endpoint to be non-identity")
+	}
+	knots := ep.NormalizedKnots()
+	if math.Abs(float64(knots[0].X)-0.25) > 0.002 || math.Abs(float64(knots[0].Y)-0.05) > 0.002 {
+		t.Fatalf("unexpected moved black endpoint: %+v", knots[0])
+	}
+	if got := EvalCurveChannel(ep, 0.10); math.Abs(got-0.05) > 0.002 {
+		t.Fatalf("expected flat clipped black region at x=0.10 -> 0.05, got %.4f", got)
+	}
+	if idx := ep.UpdateKnot(len(knots)-1, 0.75, 0.95); idx != len(knots)-1 {
+		t.Fatalf("expected UpdateKnot(last) to return %d, got %d", len(knots)-1, idx)
+	}
+	knots = ep.NormalizedKnots()
+	if math.Abs(float64(knots[len(knots)-1].X)-0.75) > 0.002 || math.Abs(float64(knots[len(knots)-1].Y)-0.95) > 0.002 {
+		t.Fatalf("unexpected moved white endpoint: %+v", knots[len(knots)-1])
+	}
+	if got := EvalCurveChannel(ep, 0.90); math.Abs(got-0.95) > 0.002 {
+		t.Fatalf("expected flat clipped white region at x=0.90 -> 0.95, got %.4f", got)
+	}
+	// Add interior knot and verify clamping keeps >= 0.02 spacing on both endpoints and interior knot
+	midIdx := ep.AddOrSelectKnot(0.50, 0.45)
+	if midIdx != 1 {
+		t.Fatalf("expected interior knot index 1, got %d", midIdx)
+	}
+	ep.UpdateKnot(0, 0.90, 0.10)
+	ep.UpdateKnot(2, 0.10, 0.90)
+	ep.UpdateKnot(1, 0.55, 0.60)
+	knots = ep.NormalizedKnots()
+	if knots[1].X-knots[0].X < 0.019 || knots[2].X-knots[1].X < 0.019 {
+		t.Fatalf("expected >= 0.02 knot spacing after clamping, got %+v", knots)
+	}
+	if math.Abs(float64(knots[1].X)-0.52) > 0.02 && math.Abs(float64(knots[1].Y)-0.60) > 0.002 {
+		t.Fatalf("expected interior knot to adjust horizontally and vertically, got %+v", knots[1])
+	}
+	ep.RemoveKnot(0)
+	ep.RemoveKnot(len(ep.NormalizedKnots()) - 1)
+	knots = ep.NormalizedKnots()
+	if knots[0].X != 0 || knots[0].Y != 0 || knots[len(knots)-1].X != 1 || knots[len(knots)-1].Y != 1 {
+		t.Fatalf("expected RemoveKnot on endpoints to reset to (0,0)/(1,1), got %+v", knots)
+	}
+
 	var hsl [HSLBandCount]HSLShift
 	hsl[HSLBlue] = HSLShift{Hue: -15, Sat: 30, Lum: -25}
 	// Pure skin/orange tone should remain untouched when only Blue band is shifted
