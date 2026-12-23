@@ -98,7 +98,11 @@ type AppUI struct {
 		valid  bool
 		hist   cache.Histogram
 	}
-	histMu    sync.Mutex
+	histPathCaches [3]histPathCache
+	histStatCache  histStatStrCache
+	inspSpecCache  inspectorSpecCache
+	topBarIDCache  topBarIDCache
+	histMu         sync.Mutex
 	histAsync struct {
 		computing    bool
 		pendingValid bool
@@ -183,6 +187,8 @@ type AppUI struct {
 	resizeHFocused    bool
 	resizeLastW       int
 	resizeLastH       int
+	resizeLastWStr    string
+	resizeLastHStr    string
 	resizeLockAspect  bool
 	animEditNotedPath string
 

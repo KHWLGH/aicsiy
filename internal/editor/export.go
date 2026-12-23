@@ -31,9 +31,9 @@ import (
 
 var (
 	exportLumaPool sync.Pool
-	fastPNGZPool   sync.Pool
-	fastPNGBufPool sync.Pool
-	fastPNGRowPool sync.Pool
+	fastPNGZPool     sync.Pool
+	fastPNGBufPool   sync.Pool
+	fastPNGStripPool sync.Pool
 	pngIDATTag     = []byte("IDAT")
 	pngIDATCRC     = crc32.ChecksumIEEE(pngIDATTag)
 	pngSignature   = []byte{137, 80, 78, 71, 13, 10, 26, 10}
@@ -692,10 +692,19 @@ func renderAlignedNRGBARows(dst, input *image.NRGBA, recipe Recipe, rotSteps int
 	hasVignette := math.Abs(recipe.Vignette) > 0.05
 	invOW := 1.0 / float64(ow)
 
+	tileH, tileW := y1-y0, ow
+	if stepX.Y != 0 {
+		// Quarter turns stride by full source rows; tile in 32x32 blocks so input.Pix and lumaPlane stay L1-hot.
+		tileH, tileW = 32, 32
+	}
+
 	if hasSpatial && allOpaque && len(lumaPlane) >= sw*sh {
+		sharpScale := (recipe.Sharpness / 100.0) * 1.35
+		clarScale := (recipe.Clarity / 50.0) * 0.72
+		vigScale := (recipe.Vignette / 50.0) * 0.65
 		d := int(math.Floor(rClar))
-		f := rClar - float64(d)
-		mOff, fxm := -d, 0.0
+		f := float32(rClar - float64(d))
+		mOff, fxm := -d, float32(0)
 		if f > 0 {
 			mOff = -d - 1
 			fxm = 1.0 - f
@@ -710,85 +719,156 @@ func renderAlignedNRGBARows(dst, input *image.NRGBA, recipe Recipe, rotSteps int
 		mpIdx := pOff*sw + mOff
 		ppIdx := pOff*sw + pOff
 		pad := d + 1
-		for oy := y0; oy < y1; oy++ {
-			v := (float64(oy) + 0.5) / float64(oh)
-			row := dst.Pix[oy*dst.Stride:][:ow*4]
-			start := origin.Add(stepY.Mul(oy))
-			for ox, sx, sy := 0, start.X, start.Y; ox < ow; ox, sx, sy = ox+1, sx+stepX.X, sy+stepX.Y {
-				si := sy*input.Stride + sx*4
-				p := input.Pix[si : si+4]
-				r, g, b := exportU8ToF64[p[0]], exportU8ToF64[p[1]], exportU8ToF64[p[2]]
-				var lumCross, lumDiag float64
-				if d >= 1 && sx >= pad && sx < sw-pad && sy >= pad && sy < sh-pad {
-					li := sy*sw + sx
-					if hasSharpness {
-						lumCross = 0.25 * (float64(lumaPlane[li-1]) + float64(lumaPlane[li+1]) + float64(lumaPlane[li-sw]) + float64(lumaPlane[li+sw]))
-					}
-					if hasClarity {
-						i0 := li + mmIdx
-						lMM := float64(lumaPlane[i0])*wMM00 + float64(lumaPlane[i0+1])*wMM10 + float64(lumaPlane[i0+sw])*wMM01 + float64(lumaPlane[i0+sw+1])*wMM11
-						i1 := li + pmIdx
-						lPM := float64(lumaPlane[i1])*wPM00 + float64(lumaPlane[i1+1])*wPM10 + float64(lumaPlane[i1+sw])*wPM01 + float64(lumaPlane[i1+sw+1])*wPM11
-						i2 := li + mpIdx
-						lMP := float64(lumaPlane[i2])*wMP00 + float64(lumaPlane[i2+1])*wMP10 + float64(lumaPlane[i2+sw])*wMP01 + float64(lumaPlane[i2+sw+1])*wMP11
-						i3 := li + ppIdx
-						lPP := float64(lumaPlane[i3])*wPP00 + float64(lumaPlane[i3+1])*wPP10 + float64(lumaPlane[i3+sw])*wPP01 + float64(lumaPlane[i3+sw+1])*wPP11
-						lumDiag = 0.25 * (lMM + lPM + lMP + lPP)
-					}
-				} else {
-					if hasSharpness {
-						lumCross = 0.25 * (alignedExportLuma(input, max(sx-1, 0), sy) + alignedExportLuma(input, min(sx+1, sw-1), sy) + alignedExportLuma(input, sx, max(sy-1, 0)) + alignedExportLuma(input, sx, min(sy+1, sh-1)))
-					}
-					if hasClarity {
-						lumDiag = sampleExportClarity(input, float64(sx), float64(sy), rClar)
+		for ty := y0; ty < y1; ty += tileH {
+			tyEnd := min(ty+tileH, y1)
+			for tx := 0; tx < ow; tx += tileW {
+				txEnd := min(tx+tileW, ow)
+				for oy := ty; oy < tyEnd; oy++ {
+					v := (float64(oy) + 0.5) / float64(oh)
+					dy := (v - 0.5) * 2.0
+					dy2 := dy * dy
+					row := dst.Pix[oy*dst.Stride:][:ow*4]
+					start := origin.Add(stepY.Mul(oy))
+					sx := start.X + tx*stepX.X
+					sy := start.Y + tx*stepX.Y
+					for ox := tx; ox < txEnd; ox, sx, sy = ox+1, sx+stepX.X, sy+stepX.Y {
+						si := sy*input.Stride + sx*4
+						p := input.Pix[si : si+4]
+						r, g, b := exportU8ToF64[p[0]], exportU8ToF64[p[1]], exportU8ToF64[p[2]]
+						li := sy*sw + sx
+						lum0 := float64(lumaPlane[li])
+						var lumCross, lumDiag float64
+						if d >= 1 && sx >= pad && sx < sw-pad && sy >= pad && sy < sh-pad {
+							if hasSharpness {
+								lumCross = 0.25 * float64(lumaPlane[li-1]+lumaPlane[li+1]+lumaPlane[li-sw]+lumaPlane[li+sw])
+							}
+							if hasClarity {
+								i0 := li + mmIdx
+								lMM := lumaPlane[i0]*wMM00 + lumaPlane[i0+1]*wMM10 + lumaPlane[i0+sw]*wMM01 + lumaPlane[i0+sw+1]*wMM11
+								i1 := li + pmIdx
+								lPM := lumaPlane[i1]*wPM00 + lumaPlane[i1+1]*wPM10 + lumaPlane[i1+sw]*wPM01 + lumaPlane[i1+sw+1]*wPM11
+								i2 := li + mpIdx
+								lMP := lumaPlane[i2]*wMP00 + lumaPlane[i2+1]*wMP10 + lumaPlane[i2+sw]*wMP01 + lumaPlane[i2+sw+1]*wMP11
+								i3 := li + ppIdx
+								lPP := lumaPlane[i3]*wPP00 + lumaPlane[i3+1]*wPP10 + lumaPlane[i3+sw]*wPP01 + lumaPlane[i3+sw+1]*wPP11
+								lumDiag = 0.25 * float64(lMM+lPM+lMP+lPP)
+							}
+						} else {
+							if hasSharpness {
+								lumCross = 0.25 * float64(lumaPlane[sy*sw+max(sx-1, 0)]+lumaPlane[sy*sw+min(sx+1, sw-1)]+lumaPlane[max(sy-1, 0)*sw+sx]+lumaPlane[min(sy+1, sh-1)*sw+sx])
+							}
+							if hasClarity {
+								fsx, fsy := float64(sx), float64(sy)
+								lumDiag = 0.25 * (sampleLumaPlaneBilinear(lumaPlane, sw, sh, fsx-rClar, fsy-rClar) +
+									sampleLumaPlaneBilinear(lumaPlane, sw, sh, fsx+rClar, fsy-rClar) +
+									sampleLumaPlaneBilinear(lumaPlane, sw, sh, fsx-rClar, fsy+rClar) +
+									sampleLumaPlaneBilinear(lumaPlane, sw, sh, fsx+rClar, fsy+rClar))
+							}
+						}
+						var delta float64
+						if hasSharpness {
+							hp := lum0 - lumCross
+							core := smoothstepF(0.006, 0.032, math.Abs(hp))
+							haloGuard := 1.0 - 0.55*smoothstepF(0.85, 1.0, lum0)
+							delta += hp * sharpScale * core * haloGuard
+						}
+						if hasClarity {
+							midMask := 4.0 * lum0 * (1.0 - lum0)
+							delta += (lum0 - lumDiag) * clarScale * midMask
+						}
+						if delta > 1e-6 || delta < -1e-6 {
+							r = clamp01(r + delta)
+							g = clamp01(g + delta)
+							b = clamp01(b + delta)
+						}
+						r, g, b = gradeEval.Eval(r, g, b)
+						if hasVignette {
+							dx := ((float64(ox)+0.5)*invOW - 0.5) * 2.0
+							d2 := dx*dx + dy2
+							if d2 > 0.42*0.42 {
+								dist := math.Sqrt(d2)
+								t := clamp01((dist - 0.42) / 1.00)
+								amount := vigScale * t * t * (3.0 - 2.0*t)
+								if amount < 0 {
+									scale := clamp01(1.0 + amount)
+									r *= scale
+									g *= scale
+									b *= scale
+								} else {
+									k := amount * 0.75
+									r = clamp01(r + (1.0-r)*k)
+									g = clamp01(g + (1.0-g)*k)
+									b = clamp01(b + (1.0-b)*k)
+								}
+							}
+						}
+						rb := uint32(clamp01(r)*255 + .5)
+						gb := uint32(clamp01(g)*255 + .5)
+						bb := uint32(clamp01(b)*255 + .5)
+						binary.LittleEndian.PutUint32(row[ox*4:], rb|gb<<8|bb<<16|0xFF000000)
 					}
 				}
-				r, g, b = ApplySpatialDetailSRGB(r, g, b, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
-				r, g, b = gradeEval.Eval(r, g, b)
-				if hasVignette {
-					r, g, b = ApplyVignetteSRGB(r, g, b, (float64(ox)+0.5)*invOW, v, recipe.Vignette)
-				}
-				rb := uint32(clamp01(r)*255 + .5)
-				gb := uint32(clamp01(g)*255 + .5)
-				bb := uint32(clamp01(b)*255 + .5)
-				binary.LittleEndian.PutUint32(row[ox*4:], rb|gb<<8|bb<<16|0xFF000000)
 			}
 		}
 		return
 	}
 
-	for oy := y0; oy < y1; oy++ {
-		v := (float64(oy) + 0.5) / float64(oh)
-		row := dst.Pix[oy*dst.Stride:][:ow*4]
-		start := origin.Add(stepY.Mul(oy))
-		for ox, sx, sy := 0, start.X, start.Y; ox < ow; ox, sx, sy = ox+1, sx+stepX.X, sy+stepX.Y {
-			si := sy*input.Stride + sx*4
-			p := input.Pix[si : si+4]
-			if p[3] == 0 {
-				continue
-			}
-			r, g, b, a := exportU8ToF64[p[0]], exportU8ToF64[p[1]], exportU8ToF64[p[2]], exportU8ToF64[p[3]]
-			if hasSpatial {
-				var lumCross, lumDiag float64
-				if hasSharpness {
-					lumCross = 0.25 * (alignedExportLuma(input, max(sx-1, 0), sy) + alignedExportLuma(input, min(sx+1, sw-1), sy) + alignedExportLuma(input, sx, max(sy-1, 0)) + alignedExportLuma(input, sx, min(sy+1, sh-1)))
+	for ty := y0; ty < y1; ty += tileH {
+		tyEnd := min(ty+tileH, y1)
+		for tx := 0; tx < ow; tx += tileW {
+			txEnd := min(tx+tileW, ow)
+			for oy := ty; oy < tyEnd; oy++ {
+				v := (float64(oy) + 0.5) / float64(oh)
+				row := dst.Pix[oy*dst.Stride:][:ow*4]
+				start := origin.Add(stepY.Mul(oy))
+				sx := start.X + tx*stepX.X
+				sy := start.Y + tx*stepX.Y
+				for ox := tx; ox < txEnd; ox, sx, sy = ox+1, sx+stepX.X, sy+stepX.Y {
+					si := sy*input.Stride + sx*4
+					p := input.Pix[si : si+4]
+					if p[3] == 0 {
+						continue
+					}
+					r, g, b, a := exportU8ToF64[p[0]], exportU8ToF64[p[1]], exportU8ToF64[p[2]], exportU8ToF64[p[3]]
+					if hasSpatial {
+						var lumCross, lumDiag float64
+						if hasSharpness {
+							lumCross = 0.25 * (alignedExportLuma(input, max(sx-1, 0), sy) + alignedExportLuma(input, min(sx+1, sw-1), sy) + alignedExportLuma(input, sx, max(sy-1, 0)) + alignedExportLuma(input, sx, min(sy+1, sh-1)))
+						}
+						if hasClarity {
+							lumDiag = sampleExportClarity(input, float64(sx), float64(sy), rClar)
+						}
+						r, g, b = ApplySpatialDetailSRGB(r, g, b, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
+					}
+					r, g, b = gradeEval.Eval(r, g, b)
+					if hasVignette {
+						r, g, b = ApplyVignetteSRGB(r, g, b, (float64(ox)+0.5)*invOW, v, recipe.Vignette)
+					}
+					out := row[ox*4:][:4]
+					out[0] = uint8(clamp01(r)*255 + .5)
+					out[1] = uint8(clamp01(g)*255 + .5)
+					out[2] = uint8(clamp01(b)*255 + .5)
+					out[3] = uint8(clamp01(a)*255 + .5)
 				}
-				if hasClarity {
-					lumDiag = sampleExportClarity(input, float64(sx), float64(sy), rClar)
-				}
-				r, g, b = ApplySpatialDetailSRGB(r, g, b, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
 			}
-			r, g, b = gradeEval.Eval(r, g, b)
-			if hasVignette {
-				r, g, b = ApplyVignetteSRGB(r, g, b, (float64(ox)+0.5)*invOW, v, recipe.Vignette)
-			}
-			out := row[ox*4:][:4]
-			out[0] = uint8(clamp01(r)*255 + .5)
-			out[1] = uint8(clamp01(g)*255 + .5)
-			out[2] = uint8(clamp01(b)*255 + .5)
-			out[3] = uint8(clamp01(a)*255 + .5)
 		}
 	}
+}
+
+func sampleLumaPlaneBilinear(luma []float32, sw, sh int, fx, fy float64) float64 {
+	x0 := int(math.Floor(fx))
+	y0 := int(math.Floor(fy))
+	tx := float32(fx - float64(x0))
+	ty := float32(fy - float64(y0))
+	x1 := clampInt(x0+1, 0, sw-1)
+	y1 := clampInt(y0+1, 0, sh-1)
+	x0 = clampInt(x0, 0, sw-1)
+	y0 = clampInt(y0, 0, sh-1)
+	r0 := y0 * sw
+	r1 := y1 * sw
+	itx := 1.0 - tx
+	ity := 1.0 - ty
+	return float64(luma[r0+x0]*itx*ity + luma[r0+x1]*tx*ity + luma[r1+x0]*itx*ty + luma[r1+x1]*tx*ty)
 }
 
 func alignedExportLuma(input *image.NRGBA, x, y int) float64 {
@@ -1090,28 +1170,134 @@ func encodeFastLosslessPNG(w io.Writer, img image.Image) (bool, error) {
 	defer fastPNGZPool.Put(zw)
 
 	rowLen := 1 + width*bpp
-	var rowPtr *[]byte
-	if v := fastPNGRowPool.Get(); v != nil {
-		p := v.(*[]byte)
-		if cap(*p) >= rowLen {
-			*p = (*p)[:rowLen]
-			rowPtr = p
-		}
-	}
-	if rowPtr == nil {
-		s := make([]byte, rowLen)
-		rowPtr = &s
-	}
-	defer func() {
-		if cap(*rowPtr) <= 1<<20 {
-			fastPNGRowPool.Put(rowPtr)
-		}
-	}()
-	row := *rowPtr
-	row[0] = 1 // PNG Sub filter
+	stripRows := min(64, height)
+	stripRows = max(1, min(stripRows, (2<<20)/max(rowLen, 1)))
+	stripBytes := stripRows * rowLen
 
-	for y := range height {
+	getStrip := func() *[]byte {
+		if v := fastPNGStripPool.Get(); v != nil {
+			p := v.(*[]byte)
+			if cap(*p) >= stripBytes {
+				*p = (*p)[:stripBytes]
+				return p
+			}
+		}
+		s := make([]byte, stripBytes)
+		return &s
+	}
+	putStrip := func(p *[]byte) {
+		if p != nil && cap(*p) <= 4<<20 {
+			fastPNGStripPool.Put(p)
+		}
+	}
+
+	if height <= stripRows || width*height < 65536 {
+		stripPtr := getStrip()
+		defer putStrip(stripPtr)
+		strip := *stripPtr
+		for y := 0; y < height; y += stripRows {
+			yEnd := min(y+stripRows, height)
+			nBytes := (yEnd - y) * rowLen
+			filterPNGSubRows(strip[:nBytes], pix, stride, width, y, yEnd, bpp, opaque, isPremul)
+			if _, err := zw.Write(strip[:nBytes]); err != nil {
+				return false, err
+			}
+		}
+	} else {
+		curPtr := getStrip()
+		nextPtr := getStrip()
+		defer putStrip(curPtr)
+		defer putStrip(nextPtr)
+
+		firstEnd := min(stripRows, height)
+		filterPNGSubRows((*curPtr)[:firstEnd*rowLen], pix, stride, width, 0, firstEnd, bpp, opaque, isPremul)
+
+		type pngStripJob struct {
+			dst []byte
+			y0  int
+			y1  int
+		}
+		reqCh := make(chan pngStripJob, 1)
+		doneCh := make(chan struct{}, 1)
+		workerDone := make(chan struct{})
+		go func() {
+			defer close(workerDone)
+			for job := range reqCh {
+				filterPNGSubRows(job.dst, pix, stride, width, job.y0, job.y1, bpp, opaque, isPremul)
+				doneCh <- struct{}{}
+			}
+		}()
+		// Deferred AFTER putStrip so LIFO shuts down the worker BEFORE buffers return to the pool.
+		defer func() {
+			close(reqCh)
+			<-workerDone
+		}()
+
+		for y := 0; y < height; y += stripRows {
+			curEnd := min(y+stripRows, height)
+			pending := false
+			if curEnd < height {
+				nextEnd := min(curEnd+stripRows, height)
+				reqCh <- pngStripJob{
+					dst: (*nextPtr)[:(nextEnd-curEnd)*rowLen],
+					y0:  curEnd,
+					y1:  nextEnd,
+				}
+				pending = true
+			}
+			_, writeErr := zw.Write((*curPtr)[:(curEnd-y)*rowLen])
+			if pending {
+				<-doneCh
+			}
+			if writeErr != nil {
+				return false, writeErr
+			}
+			curPtr, nextPtr = nextPtr, curPtr
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return false, err
+	}
+
+	if _, err := w.Write(pngSignature); err != nil {
+		return false, err
+	}
+	var ihdr [13]byte
+	binary.BigEndian.PutUint32(ihdr[0:4], uint32(width))
+	binary.BigEndian.PutUint32(ihdr[4:8], uint32(height))
+	ihdr[8] = 8
+	ihdr[9] = colorType
+	if err := writeFastPNGChunk(w, []byte("IHDR"), ihdr[:]); err != nil {
+		return false, err
+	}
+	// Write IDAT using precomputed CRC-32("IDAT").
+	payload := zbuf.Bytes()
+	var hdr [8]byte
+	binary.BigEndian.PutUint32(hdr[0:4], uint32(len(payload)))
+	copy(hdr[4:8], pngIDATTag)
+	if _, err := w.Write(hdr[:]); err != nil {
+		return false, err
+	}
+	if _, err := w.Write(payload); err != nil {
+		return false, err
+	}
+	var tail [4]byte
+	binary.BigEndian.PutUint32(tail[:], crc32.Update(pngIDATCRC, crc32.IEEETable, payload))
+	if _, err := w.Write(tail[:]); err != nil {
+		return false, err
+	}
+	if _, err := w.Write(pngIENDChunk); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func filterPNGSubRows(dst, pix []byte, stride, width, y0, y1, bpp int, opaque, isPremul bool) {
+	rowLen := 1 + width*bpp
+	for y := y0; y < y1; y++ {
 		srow := pix[y*stride : y*stride+width*4]
+		row := dst[(y-y0)*rowLen : (y-y0+1)*rowLen]
+		row[0] = 1 // PNG Sub filter
 		if opaque {
 			var pr, pg, pb byte
 			di := 1
@@ -1160,45 +1346,7 @@ func encodeFastLosslessPNG(w io.Writer, img image.Image) (bool, error) {
 				di += 4
 			}
 		}
-		if _, err := zw.Write(row); err != nil {
-			return false, err
-		}
 	}
-	if err := zw.Close(); err != nil {
-		return false, err
-	}
-
-	if _, err := w.Write(pngSignature); err != nil {
-		return false, err
-	}
-	var ihdr [13]byte
-	binary.BigEndian.PutUint32(ihdr[0:4], uint32(width))
-	binary.BigEndian.PutUint32(ihdr[4:8], uint32(height))
-	ihdr[8] = 8
-	ihdr[9] = colorType
-	if err := writeFastPNGChunk(w, []byte("IHDR"), ihdr[:]); err != nil {
-		return false, err
-	}
-	// Write IDAT using precomputed CRC-32("IDAT").
-	payload := zbuf.Bytes()
-	var hdr [8]byte
-	binary.BigEndian.PutUint32(hdr[0:4], uint32(len(payload)))
-	copy(hdr[4:8], pngIDATTag)
-	if _, err := w.Write(hdr[:]); err != nil {
-		return false, err
-	}
-	if _, err := w.Write(payload); err != nil {
-		return false, err
-	}
-	var tail [4]byte
-	binary.BigEndian.PutUint32(tail[:], crc32.Update(pngIDATCRC, crc32.IEEETable, payload))
-	if _, err := w.Write(tail[:]); err != nil {
-		return false, err
-	}
-	if _, err := w.Write(pngIENDChunk); err != nil {
-		return false, err
-	}
-	return true, nil
 }
 
 // SaveCopyAtomic writes data safely to dstPath via a sibling temp file, refusing to overwrite srcPath.

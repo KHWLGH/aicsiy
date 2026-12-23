@@ -462,6 +462,46 @@ func mapPosToSrcPx(pDIP vec2, rs vec2, sz vec2) vec3 {
 	return vec3(srcU*sz.x, srcV*sz.y, valid)
 }
 
+func srgbToLinCh(v float) float {
+	if v <= 0.04045 {
+		return v / 12.92
+	}
+	return pow((v+0.055)/1.055, 2.4)
+}
+
+func linToSrgbCh(v float) float {
+	if v <= 0.0031308 {
+		return v * 12.92
+	}
+	return 1.055*pow(v, 1.0/2.4) - 0.055
+}
+
+func srgbToLinPremul(c vec4) vec4 {
+	if c.a <= 0.0001 {
+		return vec4(0.0)
+	}
+	a := clamp(c.a, 0.0, 1.0)
+	s := clamp(c.rgb/a, vec3(0.0), vec3(1.0))
+	return vec4(srgbToLinCh(s.r)*a, srgbToLinCh(s.g)*a, srgbToLinCh(s.b)*a, a)
+}
+
+func linToSrgbPremul(c vec4) vec4 {
+	if c.a <= 0.0001 {
+		return vec4(0.0)
+	}
+	a := clamp(c.a, 0.0, 1.0)
+	l := clamp(c.rgb/a, vec3(0.0), vec3(1.0))
+	return vec4(linToSrgbCh(l.r)*a, linToSrgbCh(l.g)*a, linToSrgbCh(l.b)*a, a)
+}
+
+func sampleResampleTap(p vec2) vec4 {
+	c := image0Sample(p)
+	if HDRInput < 0.5 {
+		return srgbToLinPremul(c)
+	}
+	return c
+}
+
 func sampleCatmullRom9(px vec2, sz vec2) vec4 {
 	minB := vec2(0.5)
 	maxB := max(sz-vec2(0.5), vec2(0.5))
@@ -522,25 +562,25 @@ func sampleDownscaleLanczos16(px vec2, dxPx vec2, dyPx vec2, sz vec2) vec4 {
 	xF := 1.12 * dxPx
 	xN := 0.30 * dxPx
 
-	c00 := image0Sample(clamp(y0-xF, minB, maxB))
-	c10 := image0Sample(clamp(y0-xN, minB, maxB))
-	c20 := image0Sample(clamp(y0+xN, minB, maxB))
-	c30 := image0Sample(clamp(y0+xF, minB, maxB))
+	c00 := sampleResampleTap(clamp(y0-xF, minB, maxB))
+	c10 := sampleResampleTap(clamp(y0-xN, minB, maxB))
+	c20 := sampleResampleTap(clamp(y0+xN, minB, maxB))
+	c30 := sampleResampleTap(clamp(y0+xF, minB, maxB))
 
-	c01 := image0Sample(clamp(y1-xF, minB, maxB))
-	c11 := image0Sample(clamp(y1-xN, minB, maxB))
-	c21 := image0Sample(clamp(y1+xN, minB, maxB))
-	c31 := image0Sample(clamp(y1+xF, minB, maxB))
+	c01 := sampleResampleTap(clamp(y1-xF, minB, maxB))
+	c11 := sampleResampleTap(clamp(y1-xN, minB, maxB))
+	c21 := sampleResampleTap(clamp(y1+xN, minB, maxB))
+	c31 := sampleResampleTap(clamp(y1+xF, minB, maxB))
 
-	c02 := image0Sample(clamp(y2-xF, minB, maxB))
-	c12 := image0Sample(clamp(y2-xN, minB, maxB))
-	c22 := image0Sample(clamp(y2+xN, minB, maxB))
-	c32 := image0Sample(clamp(y2+xF, minB, maxB))
+	c02 := sampleResampleTap(clamp(y2-xF, minB, maxB))
+	c12 := sampleResampleTap(clamp(y2-xN, minB, maxB))
+	c22 := sampleResampleTap(clamp(y2+xN, minB, maxB))
+	c32 := sampleResampleTap(clamp(y2+xF, minB, maxB))
 
-	c03 := image0Sample(clamp(y3-xF, minB, maxB))
-	c13 := image0Sample(clamp(y3-xN, minB, maxB))
-	c23 := image0Sample(clamp(y3+xN, minB, maxB))
-	c33 := image0Sample(clamp(y3+xF, minB, maxB))
+	c03 := sampleResampleTap(clamp(y3-xF, minB, maxB))
+	c13 := sampleResampleTap(clamp(y3-xN, minB, maxB))
+	c23 := sampleResampleTap(clamp(y3+xN, minB, maxB))
+	c33 := sampleResampleTap(clamp(y3+xF, minB, maxB))
 
 	r0 := -0.11*(c00+c30) + 0.61*(c10+c20)
 	r1 := -0.11*(c01+c31) + 0.61*(c11+c21)
@@ -552,6 +592,16 @@ func sampleDownscaleLanczos16(px vec2, dxPx vec2, dyPx vec2, sz vec2) vec4 {
 	hi4 := max(max(c11, c21), max(c12, c22))
 
 	clamped := clamp(acc, lo4, hi4)
+	if HDRInput < 0.5 {
+		clamped.a = clamp(clamped.a, 0.0, 1.0)
+		clamped.rgb = clamp(clamped.rgb, vec3(0.0), vec3(clamped.a))
+		over := acc - clamped
+		sClamped := linToSrgbPremul(clamped)
+		res := sClamped + over/(vec4(1.0)+abs(over)*16.0)
+		res.a = clamp(res.a, 0.0, 1.0)
+		res.rgb = clamp(res.rgb, vec3(0.0), vec3(res.a))
+		return res
+	}
 	over := acc - clamped
 	if CICPTransfer < 0.5 && HasGainMap < 0.5 && HDRInput > 1.5 && HDRInput < 3.5 {
 		res := clamped + over/(vec4(1.0)+abs(over)*16.0)

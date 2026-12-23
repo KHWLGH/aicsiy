@@ -3,96 +3,104 @@ package editor
 import "math"
 
 var (
-	srgbToLinLUT     [256]float64
+	srgbToLinLUT     [257]float64
 	srgbToLinFineLUT [257]float64
-	linToSRGBLUT     [1025]float64
+	linToSRGBLUT     [4098]float64
 	linToSRGBFineLUT [1025]float64
 	linToSRGBExtLUT  [2049]float64
 )
 
 func init() {
-	for i := range srgbToLinLUT {
+	for i := 0; i < 256; i++ {
 		srgbToLinLUT[i] = math.Pow(float64(i)/255.0, 2.2)
 	}
+	srgbToLinLUT[256] = 1.0
 	for i := range srgbToLinFineLUT {
 		srgbToLinFineLUT[i] = math.Pow((float64(i)/256.0)/255.0, 2.2)
 	}
-	for i := range linToSRGBLUT {
-		linToSRGBLUT[i] = math.Pow(float64(i)/1024.0, 1.0/2.2)
+	for i := 0; i <= 4096; i++ {
+		linToSRGBLUT[i] = math.Pow(float64(i)/4096.0, 1.0/2.2)
 	}
+	linToSRGBLUT[4097] = 1.0
 	for i := range linToSRGBFineLUT {
-		linToSRGBFineLUT[i] = math.Pow((float64(i)/1024.0)*(32.0/1024.0), 1.0/2.2)
+		linToSRGBFineLUT[i] = math.Pow((float64(i)/1024.0)*(4.0/1024.0), 1.0/2.2)
 	}
 	for i := range linToSRGBExtLUT {
 		linToSRGBExtLUT[i] = math.Pow(1.0+float64(i)*(16.0/2048.0), 1.0/2.2)
 	}
 }
 
+func fastSRGBToLinDark(x float64) float64 {
+	fx := x * 256.0
+	fi := int(fx)
+	if fi >= 256 {
+		return srgbToLinFineLUT[256]
+	}
+	f := fx - float64(fi)
+	return srgbToLinFineLUT[fi] + (srgbToLinFineLUT[fi+1]-srgbToLinFineLUT[fi])*f
+}
+
 func fastSRGBToLin(v float64) float64 {
-	v = clamp01(v)
-	if v == 0 {
+	if !(v > 0) {
 		return 0
+	}
+	if v >= 1.0 {
+		return 1.0
 	}
 	x := v * 255.0
 	i := int(x)
 	if i == 0 {
-		fx := x * 256.0
-		fi := int(fx)
-		if fi >= 256 {
-			return srgbToLinFineLUT[256]
-		}
-		f := fx - float64(fi)
-		return srgbToLinFineLUT[fi] + (srgbToLinFineLUT[fi+1]-srgbToLinFineLUT[fi])*f
+		return fastSRGBToLinDark(x)
 	}
 	if i >= 255 {
-		return srgbToLinLUT[255]
+		return 1.0
 	}
 	f := x - float64(i)
 	return srgbToLinLUT[i] + (srgbToLinLUT[i+1]-srgbToLinLUT[i])*f
 }
 
+func fastLinToSRGBShadow(v float64) float64 {
+	const (
+		fineStep    = (4.0 / 1024.0) / 1024.0
+		invFineStep = 1.0 / fineStep
+		a           = 1.0 / 2.2
+		c2          = a * (a - 1.0) * 0.5
+		c3          = a * (a - 1.0) * (a - 2.0) / 6.0
+	)
+	i := int(v*invFineStep + 0.5)
+	if i < 2 {
+		return math.Pow(v, a)
+	}
+	if i > 1024 {
+		i = 1024
+	}
+	x0 := float64(i) * fineStep
+	t := (v - x0) / x0
+	return linToSRGBFineLUT[i] * (1.0 + t*(a+t*(c2+t*c3)))
+}
+
 func fastLinToSRGB(v float64) float64 {
-	v = clamp01(v)
-	if v == 0 {
+	if !(v > 0) {
 		return 0
 	}
-	if v < 32.0/1024.0 {
-		const (
-			fineStep    = (32.0 / 1024.0) / 1024.0
-			invFineStep = 1.0 / fineStep
-			a           = 1.0 / 2.2
-			c2          = a * (a - 1.0) * 0.5
-			c3          = a * (a - 1.0) * (a - 2.0) / 6.0
-		)
-		i := int(v*invFineStep + 0.5)
-		if i < 6 {
-			return math.Pow(v, a)
-		}
-		if i > 1024 {
-			i = 1024
-		}
-		x0 := float64(i) * fineStep
-		t := (v - x0) / x0
-		return linToSRGBFineLUT[i] * (1.0 + t*(a+t*(c2+t*c3)))
+	if v >= 1.0 {
+		return 1.0
 	}
-	x := v * 1024.0
+	if v < 4.0/1024.0 {
+		return fastLinToSRGBShadow(v)
+	}
+	x := v * 4096.0
 	i := int(x)
-	if i <= 0 {
-		return linToSRGBLUT[0]
-	}
-	if i >= 1024 {
-		return linToSRGBLUT[1024]
+	if i >= 4096 {
+		return 1.0
 	}
 	f := x - float64(i)
 	return linToSRGBLUT[i] + (linToSRGBLUT[i+1]-linToSRGBLUT[i])*f
 }
 
-func extendedLinToSRGB(v float64) float64 {
-	if !(v > 0) {
-		return 0
-	}
-	if v <= 1.0 {
-		return fastLinToSRGB(v)
+func extendedLinToSRGBOver(v float64) float64 {
+	if v == 1.0 {
+		return 1.0
 	}
 	if v <= 17.0 {
 		fx := (v - 1.0) * (2048.0 / 16.0)
@@ -104,6 +112,25 @@ func extendedLinToSRGB(v float64) float64 {
 		return linToSRGBExtLUT[fi] + (linToSRGBExtLUT[fi+1]-linToSRGBExtLUT[fi])*f
 	}
 	return math.Pow(v, 1.0/2.2)
+}
+
+func extendedLinToSRGB(v float64) float64 {
+	if !(v > 0) {
+		return 0
+	}
+	if v >= 1.0 {
+		return extendedLinToSRGBOver(v)
+	}
+	if v < 4.0/1024.0 {
+		return fastLinToSRGBShadow(v)
+	}
+	x := v * 4096.0
+	i := int(x)
+	if i >= 4096 {
+		return 1.0
+	}
+	f := x - float64(i)
+	return linToSRGBLUT[i] + (linToSRGBLUT[i+1]-linToSRGBLUT[i])*f
 }
 
 func cleanParam(v float64) float64 {
@@ -149,10 +176,10 @@ func EvalGradeSRGB(r, g, b float64, rec Recipe) (float64, float64, float64) {
 // (120Hz live QuickEdit histograms, multi-megapixel CPU exports, and graded mosaic previews)
 // avoid redundant per-pixel Exp2/NaN/HSL-presence checks and skip linear gamma round-trips when unused.
 type GradeEvaluator struct {
-	needLinear    bool
-	gainR, gainG  float64
-	gainB         float64
-	hasToneZones  bool
+	needLinear             bool
+	srgbGainR, srgbGainG   float64
+	srgbGainB              float64
+	hasToneZones           bool
 	highlights    float64
 	shScale       float64
 	hiScale       float64
@@ -186,9 +213,9 @@ func NewGradeEvaluator(rec Recipe, curveLUT *CurveLUT256) GradeEvaluator {
 	saturation := cleanParam(rec.Saturation)
 
 	ev := GradeEvaluator{
-		gainR:         1.0,
-		gainG:         1.0,
-		gainB:         1.0,
+		srgbGainR:     1.0,
+		srgbGainG:     1.0,
+		srgbGainB:     1.0,
 		hasToneZones:  shadows != 0 || highlights != 0 || whites != 0 || blacks != 0,
 		highlights:    highlights,
 		shScale:       (shadows / 50.0) * 0.28,
@@ -211,23 +238,42 @@ func NewGradeEvaluator(rec Recipe, curveLUT *CurveLUT256) GradeEvaluator {
 	}
 	if exposure != 0 || warmth != 0 || tint != 0 {
 		ev.needLinear = true
+		gR, gG, gB := 1.0, 1.0, 1.0
 		if exposure != 0 {
 			gain := math.Exp2(exposure)
-			ev.gainR *= gain
-			ev.gainG *= gain
-			ev.gainB *= gain
+			gR *= gain
+			gG *= gain
+			gB *= gain
 		}
 		if warmth != 0 {
 			w := warmth / 50.0
-			ev.gainR *= 1.0 + 0.24*w
-			ev.gainG *= 1.0 + 0.02*w
-			ev.gainB *= 1.0 - 0.26*w
+			gR *= 1.0 + 0.24*w
+			gG *= 1.0 + 0.02*w
+			gB *= 1.0 - 0.26*w
 		}
 		if tint != 0 {
 			t := tint / 50.0
-			ev.gainR *= 1.0 + 0.10*t
-			ev.gainG *= 1.0 - 0.18*t
-			ev.gainB *= 1.0 + 0.10*t
+			gR *= 1.0 + 0.10*t
+			gG *= 1.0 - 0.18*t
+			gB *= 1.0 + 0.10*t
+		}
+		// Algebraically collapse (max(sr^2.2 * gain, 0))^(1/2.2) == sr * max(gain, 0)^(1/2.2)
+		// for sr in [0, 1], eliminating all 6 per-pixel gamma LUT lookups to machine epsilon.
+		const invGamma = 1.0 / 2.2
+		if gR > 0 {
+			ev.srgbGainR = math.Pow(gR, invGamma)
+		} else {
+			ev.srgbGainR = 0
+		}
+		if gG > 0 {
+			ev.srgbGainG = math.Pow(gG, invGamma)
+		} else {
+			ev.srgbGainG = 0
+		}
+		if gB > 0 {
+			ev.srgbGainB = math.Pow(gB, invGamma)
+		} else {
+			ev.srgbGainB = 0
 		}
 	}
 	return ev
@@ -239,14 +285,11 @@ func (ev *GradeEvaluator) Eval(r, g, b float64) (float64, float64, float64) {
 	sg := clamp01(g)
 	sb := clamp01(b)
 
-	// 1-4. Linear Exposure & WB (skipped cleanly when exposure==warmth==tint==0)
+	// 1-4. Linear Exposure & WB collapsed into exact sRGB-space multipliers (skipped when 0).
 	if ev.needLinear {
-		lr := fastSRGBToLin(sr) * ev.gainR
-		lg := fastSRGBToLin(sg) * ev.gainG
-		lb := fastSRGBToLin(sb) * ev.gainB
-		sr = extendedLinToSRGB(lr)
-		sg = extendedLinToSRGB(lg)
-		sb = extendedLinToSRGB(lb)
+		sr *= ev.srgbGainR
+		sg *= ev.srgbGainG
+		sb *= ev.srgbGainB
 	}
 
 	// 5. Ratio-preserving Highlights / Shadows / Whites / Blacks tonal zones + filmic soft-shoulder rolloff

@@ -15,11 +15,13 @@ import (
 	"unsafe"
 
 	"aicsiy/internal/archive"
+	"aicsiy/internal/radiance"
 )
 
 const (
 	aicsiyRawABIVersionV1 = 1
 	aicsiyRawABIVersionV2 = 2
+	aicsiyRawABIVersionV3 = 3
 )
 
 type aicsiyRawOutput struct {
@@ -43,15 +45,17 @@ type aicsiyRawMeta struct {
 }
 
 type fastRAWBackend struct {
-	ok               bool
-	abiVer           uint32
-	dll              *syscall.LazyDLL
-	procDecode       *syscall.LazyProc
-	procFree         *syscall.LazyProc
-	procOpenFile     *syscall.LazyProc
-	procOpenBytes    *syscall.LazyProc
-	procDemosaicInto *syscall.LazyProc
-	procClose        *syscall.LazyProc
+	ok                bool
+	abiVer            uint32
+	dll               *syscall.LazyDLL
+	procDecode        *syscall.LazyProc
+	procFree          *syscall.LazyProc
+	procOpenFile      *syscall.LazyProc
+	procOpenBytes     *syscall.LazyProc
+	procDemosaicInto  *syscall.LazyProc
+	procDemosaicGamut *syscall.LazyProc
+	procDemosaic16    *syscall.LazyProc
+	procClose         *syscall.LazyProc
 }
 
 var (
@@ -137,6 +141,16 @@ func loadFastRAWBackend() fastRAWBackend {
 				be.procOpenBytes = pOpenBytes
 				be.procDemosaicInto = pDemosaic
 				be.procClose = pClose
+				if be.abiVer >= aicsiyRawABIVersionV3 {
+					pGamut := dll.NewProc("aicsiy_raw_demosaic_into_gamut")
+					if pGamut.Find() == nil {
+						be.procDemosaicGamut = pGamut
+					}
+					p16 := dll.NewProc("aicsiy_raw_demosaic_16_into")
+					if p16.Find() == nil {
+						be.procDemosaic16 = p16
+					}
+				}
 			}
 		}
 		if !be.ok && be.abiVer >= aicsiyRawABIVersionV1 {
@@ -178,53 +192,100 @@ func IsRAWFastProxyCandidate(path string) bool {
 	return path != "" && HasFastRAWBackend() && !archive.IsVirtualPath(path) && isRAWCandidateExt(path)
 }
 
-func demosaicHandleIntoGoRGBA(ctx context.Context, be fastRAWBackend, handle uintptr, meta aicsiyRawMeta) (*image.RGBA, int, int, bool) {
+// rawDisplayGamut selects Display P3 direct RAW output when a non-sRGB display ICC profile
+// is active and the ABI v3 DLL supports wide-gamut development.
+func rawDisplayGamut() uint32 {
+	if radiance.HasActiveDisplayICC() && loadFastRAWBackend().procDemosaicGamut != nil {
+		return 1
+	}
+	return 0
+}
+
+func demosaicHandleIntoGoRGBA(ctx context.Context, be fastRAWBackend, handle uintptr, meta aicsiyRawMeta, gamut uint32) (*image.RGBA, int, int, uint32, bool) {
 	if handle == 0 {
-		return nil, 0, 0, false
+		return nil, 0, 0, 0, false
 	}
 	defer be.procClose.Call(handle)
 	if meta.errCode != 0 || meta.width == 0 || meta.height == 0 {
-		return nil, 0, 0, false
+		return nil, 0, 0, 0, false
 	}
 	pxCount := uint64(meta.width) * uint64(meta.height)
 	if pxCount > maxDecodePixels || ctx.Err() != nil {
-		return nil, 0, 0, false
+		return nil, 0, 0, 0, false
 	}
 	rgba := image.NewRGBA(image.Rect(0, 0, int(meta.width), int(meta.height)))
-	rc, _, _ := be.procDemosaicInto.Call(
-		handle,
-		uintptr(unsafe.Pointer(&rgba.Pix[0])),
-		uintptr(len(rgba.Pix)),
-	)
+	usedGamut := uint32(0)
+	var rc uintptr
+	if gamut != 0 && be.procDemosaicGamut != nil {
+		rc, _, _ = be.procDemosaicGamut.Call(
+			handle,
+			uintptr(unsafe.Pointer(&rgba.Pix[0])),
+			uintptr(len(rgba.Pix)),
+			uintptr(gamut),
+		)
+		usedGamut = gamut
+	} else {
+		rc, _, _ = be.procDemosaicInto.Call(
+			handle,
+			uintptr(unsafe.Pointer(&rgba.Pix[0])),
+			uintptr(len(rgba.Pix)),
+		)
+	}
 	runtime.KeepAlive(rgba)
 	if int32(rc) != 0 || ctx.Err() != nil {
-		return nil, 0, 0, false
+		return nil, 0, 0, 0, false
 	}
 	origW, origH := int(meta.origWidth), int(meta.origHeight)
 	if origW <= 0 || origH <= 0 {
 		origW, origH = int(meta.width), int(meta.height)
 	}
-	return rgba, origW, origH, true
+	return rgba, origW, origH, usedGamut, true
+}
+
+func demosaicHandleIntoGoNRGBA64(ctx context.Context, be fastRAWBackend, handle uintptr, meta aicsiyRawMeta) (*image.NRGBA64, bool) {
+	if handle == 0 {
+		return nil, false
+	}
+	defer be.procClose.Call(handle)
+	if be.procDemosaic16 == nil || meta.errCode != 0 || meta.width == 0 || meta.height == 0 {
+		return nil, false
+	}
+	pxCount := uint64(meta.width) * uint64(meta.height)
+	if pxCount > maxDecodePixels || ctx.Err() != nil {
+		return nil, false
+	}
+	img16 := image.NewNRGBA64(image.Rect(0, 0, int(meta.width), int(meta.height)))
+	rc, _, _ := be.procDemosaic16.Call(
+		handle,
+		uintptr(unsafe.Pointer(&img16.Pix[0])),
+		uintptr(len(img16.Pix)),
+		0,
+	)
+	runtime.KeepAlive(img16)
+	if int32(rc) != 0 || ctx.Err() != nil {
+		return nil, false
+	}
+	return img16, true
 }
 
 // decodeFastRAWFile opens a RAW directly via Rust OS mmap (zero Go ReadFile, zero Rust file copy)
 // and demosaics+orients directly into Go's *image.RGBA buffer (zero intermediate output buffer).
-func decodeFastRAWFile(ctx context.Context, path string, halfSize bool) (*image.RGBA, int, int, bool) {
+func decodeFastRAWFile(ctx context.Context, path string, halfSize bool) (*image.RGBA, int, int, uint32, bool) {
 	if ctx.Err() != nil || path == "" || isFastRAWDisabled() {
-		return nil, 0, 0, false
+		return nil, 0, 0, 0, false
 	}
 	be := loadFastRAWBackend()
 	if !be.ok || be.procOpenFile == nil {
-		return nil, 0, 0, false
+		return nil, 0, 0, 0, false
 	}
 	select {
 	case rawSem <- struct{}{}:
 		defer func() { <-rawSem }()
 	case <-ctx.Done():
-		return nil, 0, 0, false
+		return nil, 0, 0, 0, false
 	}
 	if ctx.Err() != nil {
-		return nil, 0, 0, false
+		return nil, 0, 0, 0, false
 	}
 	var halfByte uintptr
 	if halfSize {
@@ -239,25 +300,25 @@ func decodeFastRAWFile(ctx context.Context, path string, halfSize bool) (*image.
 		uintptr(unsafe.Pointer(&meta)),
 	)
 	runtime.KeepAlive(pb)
-	return demosaicHandleIntoGoRGBA(ctx, be, handle, meta)
+	return demosaicHandleIntoGoRGBA(ctx, be, handle, meta, rawDisplayGamut())
 }
 
-func decodeFastRAW(ctx context.Context, data []byte, halfSize bool) (*image.RGBA, int, int, bool) {
+func decodeFastRAW(ctx context.Context, data []byte, halfSize bool) (*image.RGBA, int, int, uint32, bool) {
 	if ctx.Err() != nil || len(data) == 0 || isFastRAWDisabled() {
-		return nil, 0, 0, false
+		return nil, 0, 0, 0, false
 	}
 	be := loadFastRAWBackend()
 	if !be.ok {
-		return nil, 0, 0, false
+		return nil, 0, 0, 0, false
 	}
 	select {
 	case rawSem <- struct{}{}:
 		defer func() { <-rawSem }()
 	case <-ctx.Done():
-		return nil, 0, 0, false
+		return nil, 0, 0, 0, false
 	}
 	if ctx.Err() != nil {
-		return nil, 0, 0, false
+		return nil, 0, 0, 0, false
 	}
 
 	var halfByte uintptr
@@ -273,7 +334,7 @@ func decodeFastRAW(ctx context.Context, data []byte, halfSize bool) (*image.RGBA
 			uintptr(unsafe.Pointer(&meta)),
 		)
 		runtime.KeepAlive(data)
-		return demosaicHandleIntoGoRGBA(ctx, be, handle, meta)
+		return demosaicHandleIntoGoRGBA(ctx, be, handle, meta, rawDisplayGamut())
 	}
 
 	// Fallback for legacy ABI v1 DLLs.
@@ -289,15 +350,15 @@ func decodeFastRAW(ctx context.Context, data []byte, halfSize bool) (*image.RGBA
 		defer be.procFree.Call(out.pixels, out.pixelsLen)
 	}
 	if int32(rc) != 0 || out.errCode != 0 || out.pixels == 0 || out.width == 0 || out.height == 0 {
-		return nil, 0, 0, false
+		return nil, 0, 0, 0, false
 	}
 	pxCount := uint64(out.width) * uint64(out.height)
 	if pxCount > maxDecodePixels {
-		return nil, 0, 0, false
+		return nil, 0, 0, 0, false
 	}
 	need := int(pxCount) * 4
 	if int(out.pixelsLen) < need || ctx.Err() != nil {
-		return nil, 0, 0, false
+		return nil, 0, 0, 0, false
 	}
 	rgba := image.NewRGBA(image.Rect(0, 0, int(out.width), int(out.height)))
 	procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&rgba.Pix[0])), out.pixels, uintptr(need))
@@ -305,5 +366,62 @@ func decodeFastRAW(ctx context.Context, data []byte, halfSize bool) (*image.RGBA
 	if origW <= 0 || origH <= 0 {
 		origW, origH = int(out.width), int(out.height)
 	}
-	return rgba, origW, origH, true
+	return rgba, origW, origH, 0, true
+}
+
+func decodeFastRAW16(ctx context.Context, data []byte) (*image.NRGBA64, bool) {
+	if ctx.Err() != nil || len(data) == 0 || isFastRAWDisabled() {
+		return nil, false
+	}
+	be := loadFastRAWBackend()
+	if !be.ok || be.procOpenBytes == nil || be.procDemosaic16 == nil {
+		return nil, false
+	}
+	select {
+	case rawSem <- struct{}{}:
+		defer func() { <-rawSem }()
+	case <-ctx.Done():
+		return nil, false
+	}
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	var meta aicsiyRawMeta
+	handle, _, _ := be.procOpenBytes.Call(
+		uintptr(unsafe.Pointer(&data[0])),
+		uintptr(len(data)),
+		0,
+		uintptr(unsafe.Pointer(&meta)),
+	)
+	runtime.KeepAlive(data)
+	return demosaicHandleIntoGoNRGBA64(ctx, be, handle, meta)
+}
+
+func decodeFastRAWFile16(ctx context.Context, path string) (*image.NRGBA64, bool) {
+	if ctx.Err() != nil || path == "" || isFastRAWDisabled() {
+		return nil, false
+	}
+	be := loadFastRAWBackend()
+	if !be.ok || be.procOpenFile == nil || be.procDemosaic16 == nil {
+		return nil, false
+	}
+	select {
+	case rawSem <- struct{}{}:
+		defer func() { <-rawSem }()
+	case <-ctx.Done():
+		return nil, false
+	}
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	pb := []byte(path)
+	var meta aicsiyRawMeta
+	handle, _, _ := be.procOpenFile.Call(
+		uintptr(unsafe.Pointer(&pb[0])),
+		uintptr(len(pb)),
+		0,
+		uintptr(unsafe.Pointer(&meta)),
+	)
+	runtime.KeepAlive(pb)
+	return demosaicHandleIntoGoNRGBA64(ctx, be, handle, meta)
 }

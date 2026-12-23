@@ -188,6 +188,21 @@ func (a *AppUI) buildTopBarStudioRow(c *myui.Context, winW, stageW, imgW, imgH f
 	})
 }
 
+type topBarIDCache struct {
+	valid       bool
+	curPath     string
+	isArc       bool
+	archivePath string
+	lang        i18n.Lang
+	titleTipSC  string
+	idx         int
+	total       int
+
+	fileName   string
+	titleTip   string
+	counterStr string
+}
+
 func (a *AppUI) buildTopBarFileIdentity(c *myui.Context, winW, maxW float32, tr *i18n.Strings) {
 	st := a.State
 	curPath := st.Playlist.Current()
@@ -199,13 +214,55 @@ func (a *AppUI) buildTopBarFileIdentity(c *myui.Context, winW, maxW float32, tr 
 		}
 		_, curAsset, _ = st.CompareAsset(st.Compare.Focus)
 	}
-	fileName := archive.DisplayName(curPath)
 	modified := a.hasUnsavedEdits()
-
-	titleTip := fmt.Sprintf("%s\n%s", fileName, a.tipSC(tr.TitleClickTip, app.ShortcutCommandPalette))
+	arcPath := ""
 	if isArc {
-		titleTip = fmt.Sprintf("%s · %s\n%s", filepath.Base(st.Playlist.ArchivePath()), fileName, a.tipSC(tr.TitleClickTip, app.ShortcutCommandPalette))
+		arcPath = st.Playlist.ArchivePath()
 	}
+	total := st.Playlist.Len()
+	idx := -1
+	if total > 1 {
+		idx = st.Playlist.Index()
+		if st.Compare.Active {
+			if ci := st.Playlist.IndexOf(curPath); ci >= 0 {
+				idx = ci
+			}
+		}
+	}
+	titleTipSC := a.tipSC(tr.TitleClickTip, app.ShortcutCommandPalette)
+	tc := &a.topBarIDCache
+	if !tc.valid ||
+		tc.curPath != curPath ||
+		tc.isArc != isArc ||
+		tc.archivePath != arcPath ||
+		tc.lang != st.Lang ||
+		tc.titleTipSC != titleTipSC ||
+		tc.idx != idx ||
+		tc.total != total {
+		tc.curPath = curPath
+		tc.isArc = isArc
+		tc.archivePath = arcPath
+		tc.lang = st.Lang
+		tc.titleTipSC = titleTipSC
+		tc.idx = idx
+		tc.total = total
+		tc.fileName = archive.DisplayName(curPath)
+		if isArc {
+			tc.titleTip = filepath.Base(arcPath) + " · " + tc.fileName + "\n" + titleTipSC
+		} else {
+			tc.titleTip = tc.fileName + "\n" + titleTipSC
+		}
+		if total > 1 && idx >= 0 {
+			tc.counterStr = fmt.Sprintf("%d/%d", idx+1, total)
+		} else {
+			tc.counterStr = ""
+		}
+		tc.valid = true
+	}
+	fileName := tc.fileName
+	titleTip := tc.titleTip
+	counterStr := tc.counterStr
+
 	titleTrigger := myui.Row(c.Key("title-trigger")).
 		Height(topBarBtnSize).MaxWidth(maxW).Padding(0, 7).Gap(6).
 		AlignItems(myui.Center).Radius(topBarBtnRadius).
@@ -231,17 +288,9 @@ func (a *AppUI) buildTopBarFileIdentity(c *myui.Context, winW, maxW float32, tr 
 		myui.Text(c, fileName).
 			FontSize(12.5).FontWeight(600).TextColor(ColorTextPrimary).
 			SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
-		if st.Playlist.Len() > 1 && winW >= 740 {
-			idx := st.Playlist.Index()
-			if st.Compare.Active {
-				if ci := st.Playlist.IndexOf(curPath); ci >= 0 {
-					idx = ci
-				}
-			}
-			if idx >= 0 {
-				myui.Text(c, fmt.Sprintf("%d/%d", idx+1, st.Playlist.Len())).
-					FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap().Shrink(0)
-			}
+		if counterStr != "" && winW >= 740 {
+			myui.Text(c, counterStr).
+				FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap().Shrink(0)
 		}
 		if isArc && winW >= 860 {
 			badge := tr.ArchiveReadOnlyBadge

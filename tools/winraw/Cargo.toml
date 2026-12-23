@@ -17,3 +17,36 @@ lto = true
 codegen-units = 1
 panic = "unwind"
 strip = true
+
+[profile.release.package."*"]
+opt-level = "z"
+
+[profile.release.package.rawler]
+opt-level = 3
+
+[profile.release.package.rayon]
+opt-level = 3
+
+[profile.release.package.zune-jpeg]
+opt-level = 3
+
+[profile.release.package.miniz_oxide]
+opt-level = 3
+
+[profile.release.package.libflate]
+opt-level = 3
+
+[profile.release.package.weezl]
+opt-level = 3
+
+[profile.release.package.bitstream-io]
+opt-level = 3
+
+[profile.release.package.byteorder]
+opt-level = 3
+
+[profile.release.package.byteorder-lite]
+opt-level = 3
+
+[profile.release.package.rle-decode-fast]
+opt-level = 3

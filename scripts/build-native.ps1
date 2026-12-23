@@ -50,18 +50,18 @@ try {
         $savedEnv['CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER'] = $env:CARGO_TARGET_X86_PC_WINDOWS_GNULLVM_LINKER
         $savedEnv['CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS'] = $env:CARGO_TARGET_X86_PC_WINDOWS_GNULLVM_RUSTFLAGS
         $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER = 'rust-lld'
-        $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS = '-C link-self-contained=yes'
+        $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS = '-C link-self-contained=yes -C link-arg=--gc-sections -C link-arg=--icf=all'
     } elseif ($rustTarget -eq 'aarch64-pc-windows-gnullvm') {
         $savedEnv['CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER'] = $env:CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER
         $savedEnv['CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_RUSTFLAGS'] = $env:CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_RUSTFLAGS
         $env:CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER = 'rust-lld'
-        $env:CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_RUSTFLAGS = '-C link-self-contained=yes'
+        $env:CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_RUSTFLAGS = '-C link-self-contained=yes -C link-arg=--gc-sections -C link-arg=--icf=all'
     } elseif ($rustTarget -eq 'x86_64-pc-windows-msvc') {
         $savedEnv['CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS'] = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
-        $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
+        $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static -C link-arg=/OPT:REF -C link-arg=/OPT:ICF'
     } elseif ($rustTarget -eq 'aarch64-pc-windows-msvc') {
         $savedEnv['CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS'] = $env:CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS
-        $env:CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
+        $env:CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static -C link-arg=/OPT:REF -C link-arg=/OPT:ICF'
     }
 
     try {

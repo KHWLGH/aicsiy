@@ -68,7 +68,7 @@ func getStripBuf(n int) *[]byte {
 }
 
 func putStripBuf(bp *[]byte) {
-	if bp != nil && cap(*bp) <= 8<<20 {
+	if bp != nil && cap(*bp) <= 24<<20 {
 		wicStripPool.Put(bp)
 	}
 }

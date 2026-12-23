@@ -13,6 +13,7 @@ import (
 
 	"aicsiy/internal/archive"
 	"aicsiy/internal/imgmeta"
+	"aicsiy/internal/radiance"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -51,6 +52,11 @@ func OpenRAWPreview(ctx context.Context, path string) (*Asset, error) {
 }
 
 func decodeRAW(ctx context.Context, path string, data []byte) (*Asset, error) {
+	if len(data) > 0 && HasFastRAWBackend() {
+		if rgba, _, _, usedGamut, ok := decodeFastRAW(ctx, data, false); ok && rgba != nil {
+			return nativeRAWAssetWithGamut(path, int64(len(data)), rgba, data, usedGamut), nil
+		}
+	}
 	if img, err := developBufferOrFile(ctx, path, data); err != nil {
 		return nil, err
 	} else if img != nil {
@@ -65,8 +71,8 @@ func decodeRAW(ctx context.Context, path string, data []byte) (*Asset, error) {
 
 func decodeRAWFile(ctx context.Context, path string, fileSize int64) (*Asset, error) {
 	if HasFastRAWBackend() {
-		if rgba, _, _, ok := decodeFastRAWFile(ctx, path, false); ok && rgba != nil {
-			return nativeRAWAsset(path, fileSize, rgba, nil), nil
+		if rgba, _, _, usedGamut, ok := decodeFastRAWFile(ctx, path, false); ok && rgba != nil {
+			return nativeRAWAssetWithGamut(path, fileSize, rgba, nil, usedGamut), nil
 		}
 	}
 	img, data, err := developFileWithData(ctx, path)
@@ -122,7 +128,18 @@ func buildRAWAsset(path string, jpegBytes, rawData []byte, fileSize int64) (*Ass
 }
 
 func nativeRAWAsset(path string, size int64, img image.Image, data []byte) *Asset {
-	a := assetFromOwnedImageColorManaged(path, FormatRAW, rawFormatLabel(path), size, img, nil, nil, 0, 0)
+	return nativeRAWAssetWithGamut(path, size, img, data, 0)
+}
+
+func nativeRAWAssetWithGamut(path string, size int64, img image.Image, data []byte, usedGamut uint32) *Asset {
+	var prim, tr uint16
+	if usedGamut == 1 {
+		prim, tr = 12, 13
+	}
+	a := assetFromOwnedImageColorManaged(path, FormatRAW, rawFormatLabel(path), size, img, nil, nil, prim, tr)
+	if usedGamut == 1 {
+		a.ColorProfile = "Display P3 (RAW)"
+	}
 	// Some system codecs expose the DNG's reduced IFD0 as their decoded frame.
 	if len(data) > 0 && strings.EqualFold(filepath.Ext(path), ".dng") {
 		w, h := imgmeta.ReducedTIFFDimensions(data)
@@ -165,6 +182,17 @@ func decodeRAWPreviewSource(data []byte, path string) (image.Image, error) {
 }
 
 func decodeRAWSource(ctx context.Context, path string, data []byte) (image.Image, error) {
+	if HasFastRAWBackend() {
+		if len(data) > 0 {
+			if img16, ok := decodeFastRAW16(ctx, data); ok && img16 != nil {
+				return img16, ctx.Err()
+			}
+		} else if path != "" && !archive.IsVirtualPath(path) {
+			if img16, ok := decodeFastRAWFile16(ctx, path); ok && img16 != nil {
+				return img16, ctx.Err()
+			}
+		}
+	}
 	if img, err := developBufferOrFile(ctx, path, data); err != nil {
 		return nil, err
 	} else if img != nil {
@@ -207,7 +235,7 @@ func DecodeRAWFitProxy(ctx context.Context, path string) (*Asset, error) {
 	if st.Size() <= 0 || st.Size() > maxDecodeFileBytes {
 		return nil, nil
 	}
-	rgba, origW, origH, ok := decodeFastRAWFile(ctx, path, true)
+	rgba, origW, origH, usedGamut, ok := decodeFastRAWFile(ctx, path, true)
 	if !ok || rgba == nil {
 		data, rerr := os.ReadFile(path)
 		if rerr != nil {
@@ -216,12 +244,18 @@ func DecodeRAWFitProxy(ctx context.Context, path string) (*Asset, error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		rgba, origW, origH, ok = decodeFastRAW(ctx, data, true)
+		rgba, origW, origH, usedGamut, ok = decodeFastRAW(ctx, data, true)
 	}
 	if !ok || rgba == nil {
 		return nil, ctx.Err()
 	}
-	colorProf := applyRGBAImageColorWithICC(rgba, FormatRAW, nil, nil)
+	var colorProf string
+	if usedGamut == 1 {
+		_, _ = radiance.ApplySDRCICP(rgba, 12, 13)
+		colorProf = "Display P3 (RAW)"
+	} else {
+		colorProf = applyRGBAImageColorWithICC(rgba, FormatRAW, nil, nil)
+	}
 	overview, fullRaster, w, h, oversized := attachTiledDisplayRGBA(rgba, rgba.Rect.Dx(), rgba.Rect.Dy())
 	if origW <= 0 || origH <= 0 {
 		origW, origH = w, h
@@ -269,7 +303,7 @@ func developBufferOrFile(ctx context.Context, path string, data []byte) (image.I
 		return nil, err
 	}
 	if len(data) > 0 && HasFastRAWBackend() {
-		if rgba, _, _, ok := decodeFastRAW(ctx, data, false); ok && rgba != nil {
+		if rgba, _, _, _, ok := decodeFastRAW(ctx, data, false); ok && rgba != nil {
 			return rgba, ctx.Err()
 		}
 	}

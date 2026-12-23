@@ -29,6 +29,23 @@ type ZoomUIState struct {
 
 	dialDragging   bool
 	wasAtFitOnDown bool
+
+	lastPctValid bool
+	lastPct      int
+	lastPctStr   string
+}
+
+func zoomPctKey(anchorID string) string {
+	switch anchorID {
+	case "inspect":
+		return "zoom-pct-inspect"
+	case "quickedit":
+		return "zoom-pct-quickedit"
+	case "annotate":
+		return "zoom-pct-annotate"
+	default:
+		return "zoom-pct-" + anchorID
+	}
 }
 
 func (z *ZoomUIState) openPtr(anchorID string) *bool {
@@ -270,8 +287,13 @@ func (a *AppUI) buildZoomCluster(
 		pctFont = 11.5
 	}
 
-	zoomLbl := fmt.Sprintf("%d%%", pct)
-	pctBtn := myui.Row(c.Key("zoom-pct-"+anchorID)).
+	if !a.zoom.lastPctValid || a.zoom.lastPct != pct {
+		a.zoom.lastPct = pct
+		a.zoom.lastPctStr = fmt.Sprintf("%d%%", pct)
+		a.zoom.lastPctValid = true
+	}
+	zoomLbl := a.zoom.lastPctStr
+	pctBtn := myui.Row(c.Key(zoomPctKey(anchorID))).
 		MinWidth(pctMinW).Height(pctH).Padding(0, 8).Gap(4).Radius(RadiusControl).
 		AlignItems(myui.Center).Justify(myui.Center).Shrink(0).
 		Cursor(myui.CursorResizeEW).

@@ -25,8 +25,8 @@ func TestMinificationIntegratesAcrossAllStripePhases(t *testing.T) {
 		if w, h := b.Size(); w != 16 || h != 4 {
 			t.Fatalf("level %dx%d", w, h)
 		}
-		if c := a.levels[2].RGBAAt(8, 2); c.R != 128 {
-			t.Fatalf("phase %d -> %v", phase, c)
+		if c := a.levels[2].RGBAAt(8, 2); c.R != 188 {
+			t.Fatalf("phase %d -> %v (want linear-light 188)", phase, c)
 		}
 		if a.DisplayBitmap(1) != a.Bitmap || a.DisplayBitmap(8) != b {
 			t.Fatal("incorrect native size or mip cache")
@@ -98,6 +98,43 @@ func TestHalveSharpRGBAPremulAndOddDims(t *testing.T) {
 			if got := out.RGBAAt(x, y); got != want {
 				t.Fatalf("constant field drifted at (%d,%d): got %+v want %+v", x, y, got, want)
 			}
+		}
+	}
+}
+
+func TestHalveSharpRGBALinearLightEnergyConservation(t *testing.T) {
+	// 50/50 black+white and red+green checkerboards must average near linear 0.5 (sRGB ~188),
+	// not gamma-space ~128.
+	bw := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	rg := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	for y := range 64 {
+		for x := range 64 {
+			if (x+y)%2 == 0 {
+				bw.SetRGBA(x, y, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+				rg.SetRGBA(x, y, color.RGBA{R: 255, G: 0, B: 0, A: 255})
+			} else {
+				bw.SetRGBA(x, y, color.RGBA{R: 0, G: 0, B: 0, A: 255})
+				rg.SetRGBA(x, y, color.RGBA{R: 0, G: 255, B: 0, A: 255})
+			}
+		}
+	}
+	// Two halvings smear any 1px phase cleanly to DC linear 0.5.
+	bwOut := halveSharpRGBAWithMode(halveSharpRGBAWithMode(bw, true), true)
+	rgOut := halveSharpRGBAWithMode(halveSharpRGBAWithMode(rg, true), true)
+	cBW := bwOut.RGBAAt(bwOut.Rect.Dx()/2, bwOut.Rect.Dy()/2)
+	cRG := rgOut.RGBAAt(rgOut.Rect.Dx()/2, rgOut.Rect.Dy()/2)
+	if cBW.R < 182 || cBW.R > 194 || cBW.R != cBW.G || cBW.G != cBW.B {
+		t.Fatalf("linear B/W checkerboard avg = %+v, want ~188", cBW)
+	}
+	if cRG.R < 182 || cRG.R > 194 || cRG.G < 182 || cRG.G > 194 || cRG.B != 0 {
+		t.Fatalf("linear R/G checkerboard avg = %+v, want ~(188,188,0)", cRG)
+	}
+
+	// Verify all 256 flat opaque sRGB values round-trip bit-exactly through srgbToLin14/lin14ToSrgb.
+	for v := range 256 {
+		want := color.RGBA{R: byte(v), G: byte(v), B: byte(v), A: 255}
+		if got := lin14ToSrgb[srgbToLin14[v]]; got != want.R {
+			t.Fatalf("sRGB round-trip drift for %d: got %d", v, got)
 		}
 	}
 }

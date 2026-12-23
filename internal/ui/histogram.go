@@ -192,22 +192,87 @@ func buildHistogramChannelPaths(bins *[cache.HistBins]float32, x0, yBase, pw, ph
 	return fillPath, capPath
 }
 
+type histPathCache struct {
+	valid     bool
+	hist      cache.Histogram
+	ch        uint8
+	x0, yBase float32
+	pw, ph    float32
+	bFill     *myui.Path
+	gFill     *myui.Path
+	rFill     *myui.Path
+	lumaFill  *myui.Path
+	capPath   *myui.Path
+}
+
+type histStatStrCache struct {
+	valid      bool
+	meanLuma   float32
+	shadowsPct float32
+	highPct    float32
+	meanStr    string
+	shdStr     string
+	hiStr      string
+}
+
+type histKeySet struct {
+	root    string
+	chBar   string
+	chOpts  [5]string
+	plot    string
+	clipBlk string
+	clipWht string
+	stats   string
+	stMean  string
+	stShd   string
+	stHi    string
+}
+
+var (
+	histKeysInsp = histKeySet{
+		root:    "insp-hist",
+		chBar:   "insp-hist-ch-bar",
+		chOpts:  [5]string{"insp-hist-ch-all", "insp-hist-ch-l", "insp-hist-ch-r", "insp-hist-ch-g", "insp-hist-ch-b"},
+		plot:    "insp-hist-plot",
+		clipBlk: "insp-hist-clip-blk",
+		clipWht: "insp-hist-clip-wht",
+		stats:   "insp-hist-stats",
+		stMean:  "insp-hist-st-mean",
+		stShd:   "insp-hist-st-shd",
+		stHi:    "insp-hist-st-hi",
+	}
+	histKeysQE = histKeySet{
+		root:    "qe-hist",
+		chBar:   "qe-hist-ch-bar",
+		chOpts:  [5]string{"qe-hist-ch-all", "qe-hist-ch-l", "qe-hist-ch-r", "qe-hist-ch-g", "qe-hist-ch-b"},
+		plot:    "qe-hist-plot",
+		clipBlk: "qe-hist-clip-blk",
+		clipWht: "qe-hist-clip-wht",
+		stats:   "qe-hist-stats",
+		stMean:  "qe-hist-st-mean",
+		stShd:   "qe-hist-st-shd",
+		stHi:    "qe-hist-st-hi",
+	}
+	histKeysTable = [3]histKeySet{histKeysInsp, histKeysInsp, histKeysQE}
+)
+
 func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layout histogramLayout) {
 	tr := a.tr()
 	ch := a.histChannel
-	key, height := "insp-hist", float32(84)
+	keys := &histKeysTable[layout]
+	height := float32(84)
 	switch layout {
 	case histogramNarrowInspector:
 		height = 76
 	case histogramQuickEdit:
-		key, height = "qe-hist", 56
+		height = 56
 	}
 
 	colGap := float32(6)
 	if layout == histogramQuickEdit {
 		colGap = 5
 	}
-	myui.Column(c.Key(key)).FillWidth().Gap(colGap).Children(func() {
+	myui.Column(c.Key(keys.root)).FillWidth().Gap(colGap).Children(func() {
 		if heading := tr.HistogramHeading; heading != "" {
 			myui.Row(c).FillWidth().AlignItems(myui.Center).Gap(4).Children(func() {
 				myui.Text(c, heading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
@@ -215,7 +280,6 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layou
 
 				type chOpt struct {
 					id    uint8
-					key   string
 					label string
 					col   myui.Color
 				}
@@ -223,18 +287,17 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layou
 				if !IsDarkTheme {
 					rChCol, gChCol, bChCol = myui.RGB(220, 38, 38), myui.RGB(5, 150, 105), myui.RGB(37, 99, 235)
 				}
-				opts := []chOpt{
-					{0, "all", "ALL", ColorTextPrimary},
-					{1, "l", "L", ColorTextPrimary},
-					{2, "r", "R", rChCol},
-					{3, "g", "G", gChCol},
-					{4, "b", "B", bChCol},
+				opts := [5]chOpt{
+					{0, "ALL", ColorTextPrimary},
+					{1, "L", ColorTextPrimary},
+					{2, "R", rChCol},
+					{3, "G", gChCol},
+					{4, "B", bChCol},
 				}
-				myui.Row(c.Key(key + "-ch-bar")).Gap(2).AlignItems(myui.Center).Children(func() {
-					for _, opt := range opts {
-						opt := opt
+				myui.Row(c.Key(keys.chBar)).Gap(2).AlignItems(myui.Center).Children(func() {
+					for i, opt := range opts {
 						act := ch == opt.id
-						b := myui.Box(c.Key(key + "-ch-" + opt.key)).
+						b := myui.Box(c.Key(keys.chOpts[i])).
 							Height(18).Padding(0, 5).Center().
 							Cursor(myui.CursorPointer).
 							Label(opt.label)
@@ -261,7 +324,7 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layou
 			})
 		}
 
-		box := myui.Box(c.Key(key + "-plot")).FillWidth().Height(height).Clip().
+		box := myui.Box(c.Key(keys.plot)).FillWidth().Height(height).Clip().
 			Radius(RadiusControl).Background(ColorPlotBg).Border(1, ColorPlotBorder)
 		box.Draw(func(p *myui.Painter, r myui.Rect) {
 			padX := float32(6)
@@ -274,10 +337,9 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layou
 
 			// Calibrated 4-zone tonal background grid (Blacks | Shadows | Highlights | Whites) + mid-level guide
 			gridCol := ColorPlotGrid
-			for _, frac := range []float32{0.25, 0.50, 0.75} {
-				gx := x0 + pw*frac
-				p.Line(gx, r.Y+4, gx, yBase, 1, gridCol)
-			}
+			p.Line(x0+pw*0.25, r.Y+4, x0+pw*0.25, yBase, 1, gridCol)
+			p.Line(x0+pw*0.50, r.Y+4, x0+pw*0.50, yBase, 1, gridCol)
+			p.Line(x0+pw*0.75, r.Y+4, x0+pw*0.75, yBase, 1, gridCol)
 			p.Line(x0, yBase-ph*0.5, x0+pw, yBase-ph*0.5, 1, ColorPlotGrid)
 			p.Line(x0, yBase, x0+pw, yBase, 1, ColorPlotAxis)
 
@@ -285,14 +347,31 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layou
 				return
 			}
 
-			drawChannel := func(bins *[cache.HistBins]float32, fillCol, capCol myui.Color, drawCap bool) {
-				fillPath, capPath := buildHistogramChannelPaths(bins, x0, yBase, pw, ph, drawCap)
-				if fillPath != nil {
-					p.FillPath(fillPath, fillCol)
+			pc := &a.histPathCaches[layout]
+			if !pc.valid || pc.ch != ch || pc.x0 != x0 || pc.yBase != yBase || pc.pw != pw || pc.ph != ph || pc.hist != hist {
+				pc.bFill, pc.gFill, pc.rFill, pc.lumaFill, pc.capPath = nil, nil, nil, nil, nil
+				switch ch {
+				case 1:
+					pc.lumaFill, pc.capPath = buildHistogramChannelPaths(&hist.Luma, x0, yBase, pw, ph, true)
+				case 2:
+					pc.rFill, pc.capPath = buildHistogramChannelPaths(&hist.R, x0, yBase, pw, ph, true)
+				case 3:
+					pc.gFill, pc.capPath = buildHistogramChannelPaths(&hist.G, x0, yBase, pw, ph, true)
+				case 4:
+					pc.bFill, pc.capPath = buildHistogramChannelPaths(&hist.B, x0, yBase, pw, ph, true)
+				default:
+					pc.bFill, _ = buildHistogramChannelPaths(&hist.B, x0, yBase, pw, ph, false)
+					pc.gFill, _ = buildHistogramChannelPaths(&hist.G, x0, yBase, pw, ph, false)
+					pc.rFill, _ = buildHistogramChannelPaths(&hist.R, x0, yBase, pw, ph, false)
+					pc.lumaFill, pc.capPath = buildHistogramChannelPaths(&hist.Luma, x0, yBase, pw, ph, true)
 				}
-				if drawCap && capPath != nil {
-					p.StrokePath(capPath, 1.2, capCol)
-				}
+				pc.hist = hist
+				pc.ch = ch
+				pc.x0 = x0
+				pc.yBase = yBase
+				pc.pw = pw
+				pc.ph = ph
+				pc.valid = true
 			}
 
 			lumaFill, lumaCap := myui.RGBA(226, 232, 240, 0.62), myui.RGBA(248, 250, 252, 0.95)
@@ -303,18 +382,49 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layou
 			}
 			switch ch {
 			case 1:
-				drawChannel(&hist.Luma, lumaFill, lumaCap, true)
+				if pc.lumaFill != nil {
+					p.FillPath(pc.lumaFill, lumaFill)
+				}
+				if pc.capPath != nil {
+					p.StrokePath(pc.capPath, 1.2, lumaCap)
+				}
 			case 2:
-				drawChannel(&hist.R, myui.RGBA(239, 68, 68, 0.65), myui.RGBA(220, 38, 38, 0.92), true)
+				if pc.rFill != nil {
+					p.FillPath(pc.rFill, myui.RGBA(239, 68, 68, 0.65))
+				}
+				if pc.capPath != nil {
+					p.StrokePath(pc.capPath, 1.2, myui.RGBA(220, 38, 38, 0.92))
+				}
 			case 3:
-				drawChannel(&hist.G, myui.RGBA(16, 185, 129, 0.62), myui.RGBA(5, 150, 105, 0.92), true)
+				if pc.gFill != nil {
+					p.FillPath(pc.gFill, myui.RGBA(16, 185, 129, 0.62))
+				}
+				if pc.capPath != nil {
+					p.StrokePath(pc.capPath, 1.2, myui.RGBA(5, 150, 105, 0.92))
+				}
 			case 4:
-				drawChannel(&hist.B, myui.RGBA(59, 130, 246, 0.65), myui.RGBA(37, 99, 235, 0.92), true)
+				if pc.bFill != nil {
+					p.FillPath(pc.bFill, myui.RGBA(59, 130, 246, 0.65))
+				}
+				if pc.capPath != nil {
+					p.StrokePath(pc.capPath, 1.2, myui.RGBA(37, 99, 235, 0.92))
+				}
 			default:
-				drawChannel(&hist.B, myui.RGBA(59, 130, 246, 0.42), myui.Transparent, false)
-				drawChannel(&hist.G, myui.RGBA(16, 185, 129, 0.38), myui.Transparent, false)
-				drawChannel(&hist.R, myui.RGBA(239, 68, 68, 0.40), myui.Transparent, false)
-				drawChannel(&hist.Luma, lumaAllFill, lumaAllCap, true)
+				if pc.bFill != nil {
+					p.FillPath(pc.bFill, myui.RGBA(59, 130, 246, 0.42))
+				}
+				if pc.gFill != nil {
+					p.FillPath(pc.gFill, myui.RGBA(16, 185, 129, 0.38))
+				}
+				if pc.rFill != nil {
+					p.FillPath(pc.rFill, myui.RGBA(239, 68, 68, 0.40))
+				}
+				if pc.lumaFill != nil {
+					p.FillPath(pc.lumaFill, lumaAllFill)
+				}
+				if pc.capPath != nil {
+					p.StrokePath(pc.capPath, 1.2, lumaAllCap)
+				}
 			}
 		})
 
@@ -325,7 +435,7 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layou
 				hasBlk := hist.BlackClipPct >= 0.15
 				hasWht := hist.WhiteClipPct >= 0.15
 
-				blkBtn := myui.Box(c.Key(key + "-clip-blk")).
+				blkBtn := myui.Box(c.Key(keys.clipBlk)).
 					Absolute().Top(5).Left(5).Size(15, 15).Radius(4).
 					Cursor(myui.CursorPointer).
 					Tooltip(a.clipCornerTip(tr.BlackClipTip, hist.BlackClipPct))
@@ -356,7 +466,7 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layou
 					a.grader.ShowClip = !a.grader.ShowClip
 				}
 
-				whtBtn := myui.Box(c.Key(key + "-clip-wht")).
+				whtBtn := myui.Box(c.Key(keys.clipWht)).
 					Absolute().Top(5).Right(5).Size(15, 15).Radius(4).
 					Cursor(myui.CursorPointer).
 					Tooltip(a.clipCornerTip(tr.WhiteClipTip, hist.WhiteClipPct))
@@ -390,14 +500,24 @@ func (a *AppUI) renderHistogramCard(c *myui.Context, hist cache.Histogram, layou
 		}
 
 		if layout != histogramQuickEdit && hist.Valid {
+			sc := &a.histStatCache
+			if !sc.valid || sc.meanLuma != hist.MeanLuma || sc.shadowsPct != hist.ShadowsPct || sc.highPct != hist.HighlightsPct {
+				sc.meanLuma = hist.MeanLuma
+				sc.shadowsPct = hist.ShadowsPct
+				sc.highPct = hist.HighlightsPct
+				sc.meanStr = fmt.Sprintf("%.0f%%", hist.MeanLuma)
+				sc.shdStr = fmt.Sprintf("%.0f%%", hist.ShadowsPct)
+				sc.hiStr = fmt.Sprintf("%.0f%%", hist.HighlightsPct)
+				sc.valid = true
+			}
 			statChip, gap := histStatChip, float32(6)
 			if layout == histogramNarrowInspector {
 				statChip, gap = narrowHistStatChip, 5
 			}
-			myui.Row(c.Key(key + "-stats")).FillWidth().Gap(gap).Children(func() {
-				statChip(c, key+"-st-mean", tr.HistMeanLuma, fmt.Sprintf("%.0f%%", hist.MeanLuma))
-				statChip(c, key+"-st-shd", tr.HistShadows, fmt.Sprintf("%.0f%%", hist.ShadowsPct))
-				statChip(c, key+"-st-hi", tr.HistHighlights, fmt.Sprintf("%.0f%%", hist.HighlightsPct))
+			myui.Row(c.Key(keys.stats)).FillWidth().Gap(gap).Children(func() {
+				statChip(c, keys.stMean, tr.HistMeanLuma, sc.meanStr)
+				statChip(c, keys.stShd, tr.HistShadows, sc.shdStr)
+				statChip(c, keys.stHi, tr.HistHighlights, sc.hiStr)
 			})
 		}
 	})

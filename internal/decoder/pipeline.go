@@ -1554,6 +1554,16 @@ func applyRGBAColorManagement(rgba *image.RGBA, rawData, explicitICC []byte, cic
 	if (cicpPrimaries == 12 || cicpPrimaries == 9) && cicpTransfer != 16 && cicpTransfer != 18 {
 		return radiance.ApplySDRCICP(rgba, cicpPrimaries, cicpTransfer)
 	}
+	if len(rawData) > 0 {
+		if fb := radiance.FallbackProfileFromRawData(rawData); fb != nil {
+			xf := radiance.BuildColorTransform(fb, radiance.EffectiveDisplayICCProfile())
+			if !xf.IsNoop() {
+				xf.TransformRGBA(rgba)
+				return fb.Description, true
+			}
+			return fb.Description, false
+		}
+	}
 	if radiance.HasActiveDisplayICC() {
 		return radiance.ApplyICCBytesChecked(rgba, nil)
 	}
@@ -1630,6 +1640,17 @@ func applyRGBAImageColorWithICC(rgba *image.RGBA, format Format, data, icc []byt
 			if name, _ := radiance.ApplySDRCICP(rgba, prim, tr); name != "" {
 				return name
 			}
+		}
+	}
+	if len(data) > 0 && (format == FormatPNG || format == FormatJPEG) {
+		if fb := radiance.FallbackProfileFromRawData(data); fb != nil {
+			if radiance.ColorManagementEnabled() {
+				xf := radiance.BuildColorTransform(fb, radiance.EffectiveDisplayICCProfile())
+				if !xf.IsNoop() {
+					xf.TransformRGBA(rgba)
+				}
+			}
+			return fb.Description
 		}
 	}
 	return radiance.ApplyICCBytes(rgba, nil)

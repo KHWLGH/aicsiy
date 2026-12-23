@@ -21,12 +21,15 @@ type ICCProfile struct {
 	ColorSpace  string // "RGB ", "GRAY", "CMYK"
 	PCS         string // "XYZ ", "Lab "
 	HasMatrix   bool
-	ToXYZD50    matrix          // RGB linear -> PCS XYZ (D50)
-	FromXYZD50  matrix          // PCS XYZ (D50) -> RGB linear
-	InLUT       [3][256]float64 // Encoded [0..255] -> linear [0..1]
-	OutLUT      [3][4097]uint8  // Linear [0..1] -> encoded [0..255]
-	A2B0        *ICCLUT         // Optional Device -> PCS LUT (RGB 3D or CMYK 4D)
-	B2A0        *ICCLUT         // Optional PCS -> Device LUT (Display 3D)
+	ToXYZD50    matrix             // RGB linear -> PCS XYZ (D50)
+	FromXYZD50  matrix             // PCS XYZ (D50) -> RGB linear
+	InLUT       [3][256]float64    // Encoded [0..255] -> linear [0..1]
+	InFine      [3][1025]float64   // Encoded [0..1/64] step 1/65536 for 16-bit Matrix precision
+	InCoarse    [3][4097]float64   // Encoded [0..1] step 1/4096 for 16-bit Matrix precision
+	OutLUT      [3][4097]uint8     // Linear [0..1] -> encoded [0..255]
+	BlackPointY float64            // Neutral black point Y in XYZ D50 (ISO 18619 BPC), 0 = ideal black
+	A2B0        *ICCLUT            // Optional Device -> PCS LUT (RGB 3D or CMYK 4D)
+	B2A0        *ICCLUT            // Optional PCS -> Device LUT (Display 3D)
 	isSRGB      bool
 }
 
@@ -47,7 +50,7 @@ type ICCTransform struct {
 	outLUT       [3][4097]uint8
 	outFine      [3][1025]uint8 // Linear [0..1/64] indexed by v*65536 (step 1/65536)
 	outCoarse    [3][4097]uint8 // Linear [0..1] indexed by v*4096 (step 1/4096)
-	lut3D        *[lut3DGrid * lut3DGrid * lut3DGrid][3]uint8
+	lut3D        *[lut3DGrid * lut3DGrid * lut3DGrid][3]uint16
 	noop         bool
 }
 
@@ -101,6 +104,22 @@ var (
 		var lut [256]float64
 		for i := 0; i < 256; i++ {
 			lut[i] = Linear(float64(i) / 255.0)
+		}
+		return lut
+	}()
+
+	srgbInFine = func() [1025]float64 {
+		var lut [1025]float64
+		for i := 0; i <= 1024; i++ {
+			lut[i] = Linear(float64(i) / 65536.0)
+		}
+		return lut
+	}()
+
+	srgbInCoarse = func() [4097]float64 {
+		var lut [4097]float64
+		for i := 0; i <= 4096; i++ {
+			lut[i] = Linear(float64(i) / 4096.0)
 		}
 		return lut
 	}()
@@ -229,6 +248,8 @@ func ParseICC(data []byte) (*ICCProfile, bool) {
 					p.FromXYZD50 = inv
 					p.HasMatrix = true
 					p.InLUT = [3][256]float64{rTRC.inLUT, gTRC.inLUT, bTRC.inLUT}
+					p.InFine = [3][1025]float64{rTRC.inFine, gTRC.inFine, bTRC.inFine}
+					p.InCoarse = [3][4097]float64{rTRC.inCoarse, gTRC.inCoarse, bTRC.inCoarse}
 					p.OutLUT = [3][4097]uint8{rTRC.outLUT, gTRC.outLUT, bTRC.outLUT}
 					p.isSRGB = checkIsSRGBProfile(p)
 				}
@@ -243,6 +264,8 @@ func ParseICC(data []byte) (*ICCProfile, bool) {
 			p.FromXYZD50 = xyzD50ToSRGB
 			p.HasMatrix = true
 			p.InLUT = [3][256]float64{kTRC.inLUT, kTRC.inLUT, kTRC.inLUT}
+			p.InFine = [3][1025]float64{kTRC.inFine, kTRC.inFine, kTRC.inFine}
+			p.InCoarse = [3][4097]float64{kTRC.inCoarse, kTRC.inCoarse, kTRC.inCoarse}
 			p.OutLUT = [3][4097]uint8{kTRC.outLUT, kTRC.outLUT, kTRC.outLUT}
 			p.isSRGB = checkIsSRGBProfile(p)
 		}
@@ -273,6 +296,40 @@ func ParseICC(data []byte) (*ICCProfile, bool) {
 		}
 	}
 
+	if bkpt, ok := parseICCXYZ(tags["bkpt"]); ok && bkpt[1] > 0.0005 && bkpt[1] < 0.08 {
+		_, a, b := xyzD50ToLab(bkpt)
+		if math.Hypot(a, b) < 10.0 {
+			p.BlackPointY = bkpt[1]
+		}
+	}
+	if p.BlackPointY == 0 && p.A2B0 != nil {
+		if p.ColorSpace == "RGB " && p.A2B0.InCh == 3 {
+			pcs := p.A2B0.Eval([4]float64{0, 0, 0, 0})
+			xyz := pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV2Lab16)
+			if xyz[1] > 0.0005 && xyz[1] < 0.08 {
+				_, a, b := xyzD50ToLab(xyz)
+				if math.Hypot(a, b) < 10.0 {
+					p.BlackPointY = xyz[1]
+				}
+			}
+		} else if p.ColorSpace == "CMYK" && p.A2B0.InCh == 4 {
+			pcs1 := p.A2B0.Eval([4]float64{1, 1, 1, 1})
+			xyz1 := pcsToXYZD50(p.PCS, pcs1, p.A2B0.IsV2Lab16)
+			pcs2 := p.A2B0.Eval([4]float64{0.75, 0.65, 0.65, 1.0})
+			xyz2 := pcsToXYZD50(p.PCS, pcs2, p.A2B0.IsV2Lab16)
+			best := xyz1
+			if xyz2[1] < best[1] {
+				best = xyz2
+			}
+			if best[1] > 0.0005 && best[1] < 0.08 {
+				_, a, b := xyzD50ToLab(best)
+				if math.Hypot(a, b) < 10.0 {
+					p.BlackPointY = best[1]
+				}
+			}
+		}
+	}
+
 	if p.Description == "" {
 		if p.isSRGB {
 			p.Description = "sRGB"
@@ -292,10 +349,10 @@ func ParseICC(data []byte) (*ICCProfile, bool) {
 }
 
 func checkIsSRGBProfile(p *ICCProfile) bool {
-	if !p.HasMatrix {
+	if !p.HasMatrix || p.BlackPointY > 0.0005 {
 		return false
 	}
-	// Check if ToXYZD50 * xyzD50ToSRGB is within 1.5% of the 3x3 identity matrix AND TRC matches sRGB.
+	// Check if ToXYZD50 * xyzD50ToSRGB is within 0.2% of the 3x3 identity matrix AND TRC matches sRGB within 0.3%.
 	m := matMul(xyzD50ToSRGB, p.ToXYZD50)
 	for i := 0; i < 3; i++ {
 		for j := 0; j < 3; j++ {
@@ -303,14 +360,14 @@ func checkIsSRGBProfile(p *ICCProfile) bool {
 			if i == j {
 				want = 1.0
 			}
-			if math.Abs(m[i][j]-want) > 0.015 {
+			if math.Abs(m[i][j]-want) > 0.002 {
 				return false
 			}
 		}
 	}
 	for ch := 0; ch < 3; ch++ {
-		for _, idx := range []int{16, 64, 128, 192, 240} {
-			if math.Abs(p.InLUT[ch][idx]-srgbDecodeLUT[idx]) > 0.015 {
+		for _, idx := range []int{8, 16, 64, 128, 192, 240, 248} {
+			if math.Abs(p.InLUT[ch][idx]-srgbDecodeLUT[idx]) > 0.003 {
 				return false
 			}
 		}
@@ -319,16 +376,23 @@ func checkIsSRGBProfile(p *ICCProfile) bool {
 }
 
 // BuildColorTransform creates an RGB color transform from srcICC to dstICC (nil dstICC = sRGB; nil srcICC = sRGB).
-// Supports both Matrix+TRC fast paths and 3D LUT (A2B0/B2A0) profiles seamlessly.
+// Supports Matrix+TRC fast paths, 33^3 16-bit tetrahedral LUT (A2B0/B2A0) profiles, and ISO 18619 BPC seamlessly.
 func BuildColorTransform(srcICC, dstICC *ICCProfile) *ICCTransform {
 	srcHasLUT := srcICC != nil && !srcICC.HasMatrix && srcICC.ColorSpace == "RGB " && srcICC.A2B0 != nil && srcICC.A2B0.InCh == 3
 	dstHasLUT := dstICC != nil && !dstICC.HasMatrix && dstICC.ColorSpace == "RGB " && dstICC.B2A0 != nil && dstICC.B2A0.InCh == 3
 
 	// Same profile check (fast no-op when photo already matches monitor profile!)
-	if srcICC != nil && dstICC != nil && bytes.Equal(srcICC.Raw, dstICC.Raw) {
+	if srcICC != nil && dstICC != nil && len(srcICC.Raw) > 0 && bytes.Equal(srcICC.Raw, dstICC.Raw) {
 		return &ICCTransform{noop: true}
 	}
-	if srcHasLUT || dstHasLUT {
+	var srcBP, dstBP float64
+	if srcICC != nil {
+		srcBP = srcICC.BlackPointY
+	}
+	if dstICC != nil {
+		dstBP = dstICC.BlackPointY
+	}
+	if srcHasLUT || dstHasLUT || math.Abs(srcBP-dstBP) > 0.0005 {
 		return buildLUT3DTransform(srcICC, dstICC)
 	}
 
@@ -364,7 +428,7 @@ func BuildColorTransform(srcICC, dstICC *ICCProfile) *ICCTransform {
 			if i == j {
 				want = 1.0
 			}
-			if math.Abs(t.mat[i][j]-want) > 0.008 {
+			if math.Abs(t.mat[i][j]-want) > 0.002 {
 				isIdent = false
 				break
 			}
@@ -372,10 +436,10 @@ func BuildColorTransform(srcICC, dstICC *ICCProfile) *ICCTransform {
 	}
 	if isIdent {
 		for ch := 0; ch < 3 && isIdent; ch++ {
-			for _, v := range []int{32, 128, 224} {
+			for _, v := range []int{8, 32, 64, 128, 192, 224, 248} {
 				lin := t.inLUT[ch][v]
 				idx := outLUTIndex(lin)
-				if absInt(int(t.outLUT[ch][idx])-v) > 2 {
+				if absInt(int(t.outLUT[ch][idx])-v) > 0 {
 					isIdent = false
 					break
 				}
@@ -541,8 +605,10 @@ func runICCRows(h int, fn func(y0, y1 int)) {
 }
 
 type iccTRC struct {
-	inLUT  [256]float64
-	outLUT [4097]uint8
+	inLUT    [256]float64
+	inFine   [1025]float64
+	inCoarse [4097]float64
+	outLUT   [4097]uint8
 }
 
 func parseICCXYZ(b []byte) ([3]float64, bool) {
@@ -665,6 +731,12 @@ func parseICCTRCWithMode(b []byte, needOutLUT bool) (iccTRC, bool) {
 	}
 	if !needOutLUT {
 		return t, true
+	}
+	for i := 0; i <= 1024; i++ {
+		t.inFine[i] = max(0, min(1, eval(float64(i)/65536.0)))
+	}
+	for i := 0; i <= 4096; i++ {
+		t.inCoarse[i] = max(0, min(1, eval(float64(i)/4096.0)))
 	}
 	if pureGamma > 0 {
 		invG := 1.0 / pureGamma
@@ -1058,10 +1130,24 @@ func DisplayICCProfile() *ICCProfile {
 	return p
 }
 
-// ApplyImageICC parses any embedded ICC profile in rawData, transforms img into the active
-// display color space (when ColorManagementEnabled() is true), and returns the detected profile name.
+// ApplyImageICC parses any embedded ICC profile (or PNG gAMA/cHRM / JPEG EXIF Adobe RGB fallback)
+// in rawData, transforms img into the active display color space (when ColorManagementEnabled() is true),
+// and returns the detected profile name.
 func ApplyImageICC(img *image.RGBA, rawData []byte) string {
-	return ApplyICCBytes(img, ExtractICC(rawData))
+	icc := ExtractICC(rawData)
+	if len(icc) > 0 {
+		return ApplyICCBytes(img, icc)
+	}
+	if fb := FallbackProfileFromRawData(rawData); fb != nil {
+		if ColorManagementEnabled() && img != nil {
+			xf := BuildColorTransform(fb, EffectiveDisplayICCProfile())
+			if !xf.IsNoop() {
+				xf.TransformRGBA(img)
+			}
+		}
+		return fb.Description
+	}
+	return ApplyICCBytes(img, nil)
 }
 
 // ApplyICCBytes transforms img from explicit iccBytes (or sRGB when iccBytes is empty) into the
@@ -1158,8 +1244,8 @@ func (t *ICCTransform) TransformNRGBA(img *image.NRGBA) {
 	})
 }
 
-// ApplyNRGBAICC applies embedded or active-monitor ICC color management to a straight-alpha *image.NRGBA
-// (used for fast Filmstrip/Gallery thumbnails so they match the color-managed Stage).
+// ApplyNRGBAICC applies embedded or active-monitor ICC color management (with PNG gAMA/cHRM and
+// JPEG EXIF Adobe RGB fallbacks) to a straight-alpha *image.NRGBA.
 func ApplyNRGBAICC(img *image.NRGBA, rawData []byte) {
 	if !ColorManagementEnabled() || img == nil {
 		return
@@ -1168,7 +1254,16 @@ func ApplyNRGBAICC(img *image.NRGBA, rawData []byte) {
 	if len(rawData) >= 12 {
 		iccBytes = ExtractICC(rawData)
 	}
-	ApplyNRGBAICCBytes(img, iccBytes)
+	if len(iccBytes) > 0 {
+		ApplyNRGBAICCBytes(img, iccBytes)
+		return
+	}
+	var srcProf *ICCProfile
+	if len(rawData) >= 12 {
+		srcProf = FallbackProfileFromRawData(rawData)
+	}
+	xf := BuildColorTransform(srcProf, EffectiveDisplayICCProfile())
+	xf.TransformNRGBA(img)
 }
 
 // ApplyNRGBAICCBytes transforms a straight-alpha *image.NRGBA from pre-extracted iccBytes
@@ -1253,9 +1348,325 @@ func syntheticCICPProfile(primaries uint16) (*ICCProfile, string) {
 		ToXYZD50:    toXYZD50,
 		FromXYZD50:  fromXYZD50,
 		InLUT:       [3][256]float64{srgbDecodeLUT, srgbDecodeLUT, srgbDecodeLUT},
+		InFine:      [3][1025]float64{srgbInFine, srgbInFine, srgbInFine},
+		InCoarse:    [3][4097]float64{srgbInCoarse, srgbInCoarse, srgbInCoarse},
 		OutLUT:      [3][4097]uint8{srgbEncodeLUT, srgbEncodeLUT, srgbEncodeLUT},
 	}
 	return p, name
+}
+
+var (
+	adobeRGBOnce sync.Once
+	adobeRGBProf *ICCProfile
+)
+
+// AdobeRGBProfile returns the canonical Adobe RGB (1998) D50-adapted Matrix+TRC profile.
+func AdobeRGBProfile() *ICCProfile {
+	adobeRGBOnce.Do(func() {
+		const gamma = 2.19921875
+		toXYZ := matrix{
+			{0.60974, 0.20528, 0.14919},
+			{0.31111, 0.62567, 0.06322},
+			{0.01947, 0.06087, 0.74457},
+		}
+		fromXYZ, _ := toXYZ.inverse()
+		var inLUT [256]float64
+		var inFine [1025]float64
+		var inCoarse [4097]float64
+		var outLUT [4097]uint8
+		for i := 0; i < 256; i++ {
+			inLUT[i] = math.Pow(float64(i)/255.0, gamma)
+		}
+		for i := 0; i <= 1024; i++ {
+			inFine[i] = math.Pow(float64(i)/65536.0, gamma)
+		}
+		for i := 0; i <= 4096; i++ {
+			x := float64(i) / 4096.0
+			inCoarse[i] = math.Pow(x, gamma)
+			v := math.Pow(x*x, 1.0/gamma)
+			outLUT[i] = uint8(min(max(math.Round(v*255.0), 0), 255))
+		}
+		adobeRGBProf = &ICCProfile{
+			Description: "Adobe RGB (EXIF)",
+			ColorSpace:  "RGB ",
+			PCS:         "XYZ ",
+			HasMatrix:   true,
+			ToXYZD50:    toXYZ,
+			FromXYZD50:  fromXYZ,
+			InLUT:       [3][256]float64{inLUT, inLUT, inLUT},
+			InFine:      [3][1025]float64{inFine, inFine, inFine},
+			InCoarse:    [3][4097]float64{inCoarse, inCoarse, inCoarse},
+			OutLUT:      [3][4097]uint8{outLUT, outLUT, outLUT},
+		}
+	})
+	return adobeRGBProf
+}
+
+// ParsePNGChromaticityProfile constructs a Matrix+TRC profile from PNG gAMA/cHRM chunks when
+// no cICP, iCCP, or sRGB chunk is present. Returns nil when absent or effectively sRGB.
+func ParsePNGChromaticityProfile(data []byte) *ICCProfile {
+	if len(data) < 20 || !bytes.Equal(data[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
+		return nil
+	}
+	var hasGamma, hasCHRM bool
+	var gamma float64
+	var chrm [8]float64 // rx, ry, gx, gy, bx, by, wx, wy
+	pos := 8
+	for pos+12 <= len(data) {
+		sz := int(binary.BigEndian.Uint32(data[pos : pos+4]))
+		typ := string(data[pos+4 : pos+8])
+		next := pos + 12 + sz
+		if sz < 0 || next > len(data) || next <= pos {
+			break
+		}
+		switch typ {
+		case "cICP", "iCCP", "sRGB":
+			return nil
+		case "gAMA":
+			if sz == 4 {
+				gRaw := binary.BigEndian.Uint32(data[pos+8 : pos+12])
+				if gRaw > 0 {
+					inv := 100000.0 / float64(gRaw)
+					if inv >= 0.5 && inv <= 5.0 {
+						gamma = inv
+						hasGamma = true
+					}
+				}
+			}
+		case "cHRM":
+			if sz == 32 {
+				wx := float64(binary.BigEndian.Uint32(data[pos+8:pos+12])) / 100000.0
+				wy := float64(binary.BigEndian.Uint32(data[pos+12:pos+16])) / 100000.0
+				rx := float64(binary.BigEndian.Uint32(data[pos+16:pos+20])) / 100000.0
+				ry := float64(binary.BigEndian.Uint32(data[pos+20:pos+24])) / 100000.0
+				gx := float64(binary.BigEndian.Uint32(data[pos+24:pos+28])) / 100000.0
+				gy := float64(binary.BigEndian.Uint32(data[pos+28:pos+32])) / 100000.0
+				bx := float64(binary.BigEndian.Uint32(data[pos+32:pos+36])) / 100000.0
+				by := float64(binary.BigEndian.Uint32(data[pos+36:pos+40])) / 100000.0
+				if wy > 0.01 && ry > 0.01 && gy > 0.01 && by > 0.01 {
+					chrm = [8]float64{rx, ry, gx, gy, bx, by, wx, wy}
+					hasCHRM = true
+				}
+			}
+		case "IDAT", "IEND":
+			pos = len(data)
+			continue
+		}
+		pos = next
+	}
+	if !hasGamma && !hasCHRM {
+		return nil
+	}
+	toXYZD50 := srgbToXYZD50
+	if hasCHRM {
+		var basis matrix
+		for i := 0; i < 3; i++ {
+			x, y := chrm[2*i], chrm[2*i+1]
+			basis[0][i], basis[1][i], basis[2][i] = x, y, 1-x-y
+		}
+		invBasis, ok := basis.inverse()
+		if !ok {
+			return nil
+		}
+		wx, wy := chrm[6], chrm[7]
+		white := [3]float64{wx / wy, 1.0, (1 - wx - wy) / wy}
+		scales := invBasis.mul(white)
+		sW := bradford.mul(white)
+		dW := bradford.mul([3]float64{0.96422, 1.0, 0.82521})
+		if math.Abs(sW[0]) < 1e-12 || math.Abs(sW[1]) < 1e-12 || math.Abs(sW[2]) < 1e-12 {
+			return nil
+		}
+		invB, _ := bradford.inverse()
+		diag := matrix{{dW[0] / sW[0], 0, 0}, {0, dW[1] / sW[1], 0}, {0, 0, dW[2] / sW[2]}}
+		adapt := matMul(invB, matMul(diag, bradford))
+		primMat := matrix{
+			{basis[0][0] * scales[0], basis[0][1] * scales[1], basis[0][2] * scales[2]},
+			{basis[1][0] * scales[0], basis[1][1] * scales[1], basis[1][2] * scales[2]},
+			{basis[2][0] * scales[0], basis[2][1] * scales[1], basis[2][2] * scales[2]},
+		}
+		toXYZD50 = matMul(adapt, primMat)
+	}
+	fromXYZD50, ok := toXYZD50.inverse()
+	if !ok {
+		return nil
+	}
+	inLUT, inFine, inCoarse, outLUT := srgbDecodeLUT, srgbInFine, srgbInCoarse, srgbEncodeLUT
+	if hasGamma {
+		for i := 0; i < 256; i++ {
+			inLUT[i] = math.Pow(float64(i)/255.0, gamma)
+		}
+		for i := 0; i <= 1024; i++ {
+			inFine[i] = math.Pow(float64(i)/65536.0, gamma)
+		}
+		for i := 0; i <= 4096; i++ {
+			x := float64(i) / 4096.0
+			inCoarse[i] = math.Pow(x, gamma)
+			v := math.Pow(x*x, 1.0/gamma)
+			outLUT[i] = uint8(min(max(math.Round(v*255.0), 0), 255))
+		}
+	}
+	p := &ICCProfile{
+		Description: "PNG gAMA/cHRM",
+		ColorSpace:  "RGB ",
+		PCS:         "XYZ ",
+		HasMatrix:   true,
+		ToXYZD50:    toXYZD50,
+		FromXYZD50:  fromXYZD50,
+		InLUT:       [3][256]float64{inLUT, inLUT, inLUT},
+		InFine:      [3][1025]float64{inFine, inFine, inFine},
+		InCoarse:    [3][4097]float64{inCoarse, inCoarse, inCoarse},
+		OutLUT:      [3][4097]uint8{outLUT, outLUT, outLUT},
+	}
+	if checkIsSRGBProfile(p) {
+		return nil
+	}
+	return p
+}
+
+// IsJPEGExifAdobeRGB reports whether a JPEG without ICC carries EXIF ColorSpace=0xFFFF (uncalibrated)
+// paired with InteropIFD InteropIndex="R03" (Adobe RGB 1998 per DCF 2.0).
+func IsJPEGExifAdobeRGB(data []byte) bool {
+	if len(data) < 24 || data[0] != 0xFF || data[1] != 0xD8 {
+		return false
+	}
+	pos := 2
+	for pos+4 <= len(data) {
+		if data[pos] != 0xFF {
+			break
+		}
+		for pos < len(data) && data[pos] == 0xFF {
+			pos++
+		}
+		if pos >= len(data) {
+			break
+		}
+		m := data[pos]
+		pos++
+		if m == 0xD9 || m == 0xDA {
+			break
+		}
+		if m == 0x01 || (m >= 0xD0 && m <= 0xD7) {
+			continue
+		}
+		if pos+2 > len(data) {
+			break
+		}
+		segLen := int(binary.BigEndian.Uint16(data[pos : pos+2]))
+		if segLen < 2 || pos+segLen > len(data) {
+			break
+		}
+		payload := data[pos+2 : pos+segLen]
+		pos += segLen
+		if m == 0xE1 && len(payload) > 14 && bytes.Equal(payload[:6], []byte("Exif\x00\x00")) {
+			tiff := payload[6:]
+			var bo binary.ByteOrder = binary.LittleEndian
+			if bytes.Equal(tiff[:2], []byte("MM")) {
+				bo = binary.BigEndian
+			} else if !bytes.Equal(tiff[:2], []byte("II")) {
+				return false
+			}
+			if bo.Uint16(tiff[2:4]) != 0x2A {
+				return false
+			}
+			ifd0 := int(bo.Uint32(tiff[4:8]))
+			exifOff := findTIFFTagUint32(tiff, ifd0, bo, 0x8769)
+			if exifOff <= 0 || exifOff+2 > len(tiff) {
+				return false
+			}
+			cs, hasCS := findTIFFTagUint16(tiff, exifOff, bo, 0xA001)
+			if !hasCS || cs != 0xFFFF {
+				return false
+			}
+			iopOff := findTIFFTagUint32(tiff, exifOff, bo, 0xA005)
+			if iopOff <= 0 || iopOff+2 > len(tiff) {
+				return false
+			}
+			idxStr := findTIFFTagASCII(tiff, iopOff, bo, 0x0001)
+			return strings.HasPrefix(idxStr, "R03")
+		}
+	}
+	return false
+}
+
+func findTIFFTagUint32(tiff []byte, ifdOff int, bo binary.ByteOrder, want uint16) int {
+	if ifdOff < 8 || ifdOff+2 > len(tiff) {
+		return -1
+	}
+	cnt := int(bo.Uint16(tiff[ifdOff : ifdOff+2]))
+	off := ifdOff + 2
+	for i := 0; i < cnt && off+12 <= len(tiff); i++ {
+		if bo.Uint16(tiff[off:off+2]) == want {
+			return int(bo.Uint32(tiff[off+8 : off+12]))
+		}
+		off += 12
+	}
+	return -1
+}
+
+func findTIFFTagUint16(tiff []byte, ifdOff int, bo binary.ByteOrder, want uint16) (uint16, bool) {
+	if ifdOff < 8 || ifdOff+2 > len(tiff) {
+		return 0, false
+	}
+	cnt := int(bo.Uint16(tiff[ifdOff : ifdOff+2]))
+	off := ifdOff + 2
+	for i := 0; i < cnt && off+12 <= len(tiff); i++ {
+		if bo.Uint16(tiff[off:off+2]) == want {
+			typ := bo.Uint16(tiff[off+2 : off+4])
+			if typ == 3 {
+				return bo.Uint16(tiff[off+8 : off+10]), true
+			}
+			if typ == 4 {
+				return uint16(bo.Uint32(tiff[off+8 : off+12])), true
+			}
+			return 0, false
+		}
+		off += 12
+	}
+	return 0, false
+}
+
+func findTIFFTagASCII(tiff []byte, ifdOff int, bo binary.ByteOrder, want uint16) string {
+	if ifdOff < 8 || ifdOff+2 > len(tiff) {
+		return ""
+	}
+	cnt := int(bo.Uint16(tiff[ifdOff : ifdOff+2]))
+	off := ifdOff + 2
+	for i := 0; i < cnt && off+12 <= len(tiff); i++ {
+		if bo.Uint16(tiff[off:off+2]) == want {
+			n := int(bo.Uint32(tiff[off+4 : off+8]))
+			if n <= 0 || n > 64 {
+				return ""
+			}
+			var raw []byte
+			if n <= 4 {
+				raw = tiff[off+8 : off+8+n]
+			} else {
+				valOff := int(bo.Uint32(tiff[off+8 : off+12]))
+				if valOff < 8 || valOff+n > len(tiff) {
+					return ""
+				}
+				raw = tiff[valOff : valOff+n]
+			}
+			return strings.TrimRight(string(raw), "\x00 ")
+		}
+		off += 12
+	}
+	return ""
+}
+
+// FallbackProfileFromRawData returns a synthetic color profile for images without an embedded ICC
+// profile (PNG gAMA/cHRM chunks or JPEG EXIF Adobe RGB DCF 2.0 R03 tag).
+func FallbackProfileFromRawData(data []byte) *ICCProfile {
+	if len(data) < 20 {
+		return nil
+	}
+	if data[0] == 0xFF && data[1] == 0xD8 && IsJPEGExifAdobeRGB(data) {
+		return AdobeRGBProfile()
+	}
+	if bytes.Equal(data[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
+		return ParsePNGChromaticityProfile(data)
+	}
+	return nil
 }
 
 // ApplySDRCICP transforms an SDR *image.RGBA tagged with wide-gamut CICP primaries (Display P3 or BT.2020)

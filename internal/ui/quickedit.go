@@ -23,6 +23,8 @@ type CropUIState struct {
 	hDraft          string
 	lastSyncOutW    int
 	lastSyncOutH    int
+	lastSyncOutWStr string
+	lastSyncOutHStr string
 	wFocused        bool
 	hFocused        bool
 	lockExactAspect bool
@@ -47,8 +49,147 @@ func (s *CropUIState) resetDrafts() {
 	s.hDraft = ""
 	s.lastSyncOutW = 0
 	s.lastSyncOutH = 0
+	s.lastSyncOutWStr = ""
+	s.lastSyncOutHStr = ""
 	s.wFocused = false
 	s.hFocused = false
+}
+
+type sliderKeySet struct {
+	root string
+	hdr  string
+	rst  string
+	base string
+}
+
+func makeSliderKeys(root string) sliderKeySet {
+	return sliderKeySet{root: root, hdr: root + "-hdr", rst: root + "-rst", base: root + "-base"}
+}
+
+type adjustCardKeySet struct {
+	root   string
+	hdr    string
+	toggle string
+	rst    string
+	body   string
+}
+
+func makeAdjustCardKeys(root string) adjustCardKeySet {
+	return adjustCardKeySet{root: root, hdr: root + "-hdr", toggle: root + "-toggle", rst: root + "-rst", body: root + "-body"}
+}
+
+var (
+	signedIntReadouts [101]string
+	pctIntReadouts    [101]string
+
+	cardPresetsKeys = makeAdjustCardKeys("qe-presets-sec")
+	cardLightKeys   = makeAdjustCardKeys("grp-light")
+	cardColorKeys   = makeAdjustCardKeys("grp-color")
+	cardOpticsKeys  = makeAdjustCardKeys("grp-optics")
+
+	slExposureKeys   = makeSliderKeys("sl-exposure")
+	slContrastKeys   = makeSliderKeys("sl-contrast")
+	slHighlightsKeys = makeSliderKeys("sl-highlights")
+	slShadowsKeys    = makeSliderKeys("sl-shadows")
+	slWhitesKeys     = makeSliderKeys("sl-whites")
+	slBlacksKeys     = makeSliderKeys("sl-blacks")
+	slWarmthKeys     = makeSliderKeys("sl-warmth")
+	slTintKeys       = makeSliderKeys("sl-tint")
+	slVibranceKeys   = makeSliderKeys("sl-vibrance")
+	slSaturationKeys = makeSliderKeys("sl-saturation")
+	slClarityKeys    = makeSliderKeys("sl-clarity")
+	slDehazeKeys     = makeSliderKeys("sl-dehaze")
+	slSharpnessKeys  = makeSliderKeys("sl-sharpness")
+	slVignetteKeys   = makeSliderKeys("sl-vignette")
+
+	hslHueSliderKeys = [6]sliderKeySet{
+		makeSliderKeys("sl-hsl-hue-0"), makeSliderKeys("sl-hsl-hue-1"), makeSliderKeys("sl-hsl-hue-2"),
+		makeSliderKeys("sl-hsl-hue-3"), makeSliderKeys("sl-hsl-hue-4"), makeSliderKeys("sl-hsl-hue-5"),
+	}
+	hslSatSliderKeys = [6]sliderKeySet{
+		makeSliderKeys("sl-hsl-sat-0"), makeSliderKeys("sl-hsl-sat-1"), makeSliderKeys("sl-hsl-sat-2"),
+		makeSliderKeys("sl-hsl-sat-3"), makeSliderKeys("sl-hsl-sat-4"), makeSliderKeys("sl-hsl-sat-5"),
+	}
+	hslLumSliderKeys = [6]sliderKeySet{
+		makeSliderKeys("sl-hsl-lum-0"), makeSliderKeys("sl-hsl-lum-1"), makeSliderKeys("sl-hsl-lum-2"),
+		makeSliderKeys("sl-hsl-lum-3"), makeSliderKeys("sl-hsl-lum-4"), makeSliderKeys("sl-hsl-lum-5"),
+	}
+
+	filmPresetBarKeys = [2]string{"film-preset-bar-0", "film-preset-bar-1"}
+)
+
+func init() {
+	for i := range 101 {
+		v := i - 50
+		if v > 0 {
+			signedIntReadouts[i] = "+" + strconv.Itoa(v)
+		} else {
+			signedIntReadouts[i] = strconv.Itoa(v)
+		}
+		pctIntReadouts[i] = strconv.Itoa(i)
+	}
+}
+
+func formatEVReadout(v float64) string {
+	if math.Abs(v) < 0.02 {
+		return "0.0"
+	}
+	if v > 0 {
+		return fmt.Sprintf("+%.2f", v)
+	}
+	return fmt.Sprintf("%.2f", v)
+}
+
+func formatSignedInt(v float64) string {
+	iv := int(math.Round(v))
+	if iv >= -50 && iv <= 50 {
+		return signedIntReadouts[iv+50]
+	}
+	if iv > 0 {
+		return fmt.Sprintf("+%d", iv)
+	}
+	return fmt.Sprintf("%d", iv)
+}
+
+func formatPctInt(v float64) string {
+	iv := int(math.Round(v))
+	if iv >= 0 && iv <= 100 {
+		return pctIntReadouts[iv]
+	}
+	return fmt.Sprintf("%d", iv)
+}
+
+func cropHitKey(part string) string {
+	switch part {
+	case "tl":
+		return "crop-hit-tl"
+	case "tr":
+		return "crop-hit-tr"
+	case "bl":
+		return "crop-hit-bl"
+	case "br":
+		return "crop-hit-br"
+	case "l":
+		return "crop-hit-l"
+	case "r":
+		return "crop-hit-r"
+	case "t":
+		return "crop-hit-t"
+	case "b":
+		return "crop-hit-b"
+	case "move":
+		return "crop-hit-move"
+	case "rot-tl":
+		return "crop-hit-rot-tl"
+	case "rot-tr":
+		return "crop-hit-rot-tr"
+	case "rot-bl":
+		return "crop-hit-rot-bl"
+	case "rot-br":
+		return "crop-hit-rot-br"
+	default:
+		return "crop-hit-" + part
+	}
 }
 
 // CropDragState tracks active dragging of crop handles, outer-corner freehand rotation, or split curtain.
@@ -217,7 +358,7 @@ func (a *AppUI) buildEditSidebarTabs(c *myui.Context, drawerW float32) {
 	hasColor := a.Recipe.HasColorEdits()
 	hasAnn := a.hasAnnotations()
 
-	tabs := []struct {
+	tabs := [3]struct {
 		tab      app.EditTab
 		key      string
 		ico      *myui.SVG
@@ -1165,15 +1306,19 @@ func (a *AppUI) buildCropDimensionsCard(c *myui.Context, imgW, imgH float64) {
 
 	if !a.cropUI.wFocused && !a.cropUI.hFocused &&
 		(a.cropUI.wDraft == "" || a.cropUI.hDraft == "" || outW != a.cropUI.lastSyncOutW || outH != a.cropUI.lastSyncOutH) {
-		a.cropUI.wDraft = strconv.Itoa(outW)
-		a.cropUI.hDraft = strconv.Itoa(outH)
+		a.cropUI.lastSyncOutWStr = strconv.Itoa(outW)
+		a.cropUI.lastSyncOutHStr = strconv.Itoa(outH)
+		a.cropUI.wDraft = a.cropUI.lastSyncOutWStr
+		a.cropUI.hDraft = a.cropUI.lastSyncOutHStr
 		a.cropUI.lastSyncOutW = outW
 		a.cropUI.lastSyncOutH = outH
 	}
 	if !a.resizeWFocused && !a.resizeHFocused &&
 		(a.resizeWDraft == "" || a.resizeHDraft == "" || effW != a.resizeLastW || effH != a.resizeLastH) {
-		a.resizeWDraft = strconv.Itoa(effW)
-		a.resizeHDraft = strconv.Itoa(effH)
+		a.resizeLastWStr = strconv.Itoa(effW)
+		a.resizeLastHStr = strconv.Itoa(effH)
+		a.resizeWDraft = a.resizeLastWStr
+		a.resizeHDraft = a.resizeLastHStr
 		a.resizeLastW = effW
 		a.resizeLastH = effH
 	}
@@ -1193,8 +1338,16 @@ func (a *AppUI) buildCropDimensionsCard(c *myui.Context, imgW, imgH float64) {
 			// Upper block: Exact Pixel Crop
 			prevWDraft := a.cropUI.wDraft
 			prevHDraft := a.cropUI.hDraft
-			exactDirty := strings.TrimSpace(a.cropUI.wDraft) != strconv.Itoa(outW) ||
-				strings.TrimSpace(a.cropUI.hDraft) != strconv.Itoa(outH)
+			outWStr := a.cropUI.lastSyncOutWStr
+			if outW != a.cropUI.lastSyncOutW || outWStr == "" {
+				outWStr = strconv.Itoa(outW)
+			}
+			outHStr := a.cropUI.lastSyncOutHStr
+			if outH != a.cropUI.lastSyncOutH || outHStr == "" {
+				outHStr = strconv.Itoa(outH)
+			}
+			exactDirty := strings.TrimSpace(a.cropUI.wDraft) != outWStr ||
+				strings.TrimSpace(a.cropUI.hDraft) != outHStr
 
 			submittedW, submittedH, focusedW, focusedH, exactClicked := cropDimInputRow(
 				c, "qe-exact-row",
@@ -1243,8 +1396,10 @@ func (a *AppUI) buildCropDimensionsCard(c *myui.Context, imgW, imgH float64) {
 					a.setDraftCrop(next)
 					a.cropUI.lastSyncOutW = tw
 					a.cropUI.lastSyncOutH = th
-					a.cropUI.wDraft = strconv.Itoa(tw)
-					a.cropUI.hDraft = strconv.Itoa(th)
+					a.cropUI.lastSyncOutWStr = strconv.Itoa(tw)
+					a.cropUI.lastSyncOutHStr = strconv.Itoa(th)
+					a.cropUI.wDraft = a.cropUI.lastSyncOutWStr
+					a.cropUI.hDraft = a.cropUI.lastSyncOutHStr
 					a.cropUI.wFocused = false
 					a.cropUI.hFocused = false
 					st.Viewport.Fit()
@@ -1317,8 +1472,16 @@ func (a *AppUI) buildCropDimensionsCard(c *myui.Context, imgW, imgH float64) {
 
 			if expanded {
 				prevW, prevH := a.resizeWDraft, a.resizeHDraft
-				resizeDirty := strings.TrimSpace(a.resizeWDraft) != strconv.Itoa(effW) ||
-					strings.TrimSpace(a.resizeHDraft) != strconv.Itoa(effH)
+				effWStr := a.resizeLastWStr
+				if effW != a.resizeLastW || effWStr == "" {
+					effWStr = strconv.Itoa(effW)
+				}
+				effHStr := a.resizeLastHStr
+				if effH != a.resizeLastH || effHStr == "" {
+					effHStr = strconv.Itoa(effH)
+				}
+				resizeDirty := strings.TrimSpace(a.resizeWDraft) != effWStr ||
+					strings.TrimSpace(a.resizeHDraft) != effHStr
 
 				subW, subH, focW, focH, resClicked := cropDimInputRow(
 					c, "qe-resize-inputs",
@@ -1367,20 +1530,22 @@ func (a *AppUI) buildCropDimensionsCard(c *myui.Context, imgW, imgH float64) {
 				type resPreset struct {
 					key   string
 					label string
-					apply func() (int, int)
+					tw    int
+					th    int
 				}
-				presets := []resPreset{
-					{"50p", "50%", func() (int, int) { return max(outW/2, 1), max(outH/2, 1) }},
-					{"75p", "75%", func() (int, int) { return max(outW*3/4, 1), max(outH*3/4, 1) }},
-					{"1920", "1920", func() (int, int) { return fitLongEdge(outW, outH, 1920) }},
-					{"3840", "4K", func() (int, int) { return fitLongEdge(outW, outH, 3840) }},
+				tw1920, th1920 := fitLongEdge(outW, outH, 1920)
+				tw3840, th3840 := fitLongEdge(outW, outH, 3840)
+				presets := [4]resPreset{
+					{"qe-res-pre-50p", "50%", max(outW/2, 1), max(outH/2, 1)},
+					{"qe-res-pre-75p", "75%", max(outW*3/4, 1), max(outH*3/4, 1)},
+					{"qe-res-pre-1920", "1920", tw1920, th1920},
+					{"qe-res-pre-3840", "4K", tw3840, th3840},
 				}
 				myui.Row(c.Key("qe-resize-presets")).FillWidth().Gap(4).Children(func() {
 					for _, p := range presets {
-						p := p
-						tw, th := p.apply()
+						tw, th := p.tw, p.th
 						act := a.Recipe.ResizeW == tw && a.Recipe.ResizeH == th && a.Recipe.HasResizeEdits()
-						btn := myui.Box(c.Key("qe-res-pre-" + p.key)).
+						btn := myui.Box(c.Key(p.key)).
 							Grow(1).Basis(0).MinWidth(0).Height(26).Center().
 							Cursor(myui.CursorPointer).Label(p.label)
 						hov := btn.Hovered()
@@ -1600,26 +1765,6 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 		presetBmps = a.ensurePresetThumbs(a.State.Playlist.Current(), asset.Thumb)
 	}
 
-	fmtEV := func(v float64) string {
-		if math.Abs(v) < 0.02 {
-			return "0.0"
-		}
-		if v > 0 {
-			return fmt.Sprintf("+%.2f", v)
-		}
-		return fmt.Sprintf("%.2f", v)
-	}
-	fmtInt := func(v float64) string {
-		iv := int(math.Round(v))
-		if iv > 0 {
-			return fmt.Sprintf("+%d", iv)
-		}
-		return fmt.Sprintf("%d", iv)
-	}
-	fmtPct := func(v float64) string {
-		return fmt.Sprintf("%d", int(math.Round(v)))
-	}
-
 	// 4 semantic Windows 11 Fluent 2 module cards:
 	//   1. Filters (2×4 live graded thumbnail preview tiles + contextual Strength slider)
 	//   2. Light   (inline [ Sliders | Curve ] switch fusing Exposure..Blacks + RGB Tone Curve)
@@ -1627,7 +1772,7 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 	//   4. Detail  (Clarity / Dehaze / Sharpness / Vignette)
 	myui.Column(c.Key("qe-adjust-sec")).FillWidth().Gap(9).Children(func() {
 		// Card 1: Live Thumbnail Filter Presets
-		a.buildSemanticAdjustCard(c, "qe-presets-sec", tr.PresetsHeading,
+		a.buildSemanticAdjustCardKeys(c, cardPresetsKeys, tr.PresetsHeading,
 			!a.adjustUI.collapsePresets,
 			a.Recipe.ActivePreset != editor.FilmOriginal,
 			func() { a.adjustUI.collapsePresets = !a.adjustUI.collapsePresets },
@@ -1639,30 +1784,31 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 			nil,
 			func() {
 				type filmItem struct {
-					p   editor.FilmPreset
-					key string
-					lbl string
-					c0  myui.Color
-					c1  myui.Color
+					p       editor.FilmPreset
+					tileKey string
+					prevKey string
+					lbl     string
+					c0      myui.Color
+					c1      myui.Color
 				}
-				presetRows := [][]filmItem{
+				presetRows := [2][4]filmItem{
 					{
-						{editor.FilmOriginal, "none", tr.PresetOrig, myui.Hex("#64748B"), myui.Hex("#334155")},
-						{editor.FilmVivid, "vivid", tr.PresetVivid, myui.Hex("#38BDF8"), myui.Hex("#10B981")},
-						{editor.FilmGolden, "warm", tr.PresetWarm, myui.Hex("#F59E0B"), myui.Hex("#B45309")},
-						{editor.FilmNordic, "cool", tr.PresetCool, myui.Hex("#60A5FA"), myui.Hex("#1E3A5F")},
+						{editor.FilmOriginal, "preset-none", "preset-prev-none", tr.PresetOrig, myui.Hex("#64748B"), myui.Hex("#334155")},
+						{editor.FilmVivid, "preset-vivid", "preset-prev-vivid", tr.PresetVivid, myui.Hex("#38BDF8"), myui.Hex("#10B981")},
+						{editor.FilmGolden, "preset-warm", "preset-prev-warm", tr.PresetWarm, myui.Hex("#F59E0B"), myui.Hex("#B45309")},
+						{editor.FilmNordic, "preset-cool", "preset-prev-cool", tr.PresetCool, myui.Hex("#60A5FA"), myui.Hex("#1E3A5F")},
 					},
 					{
-						{editor.FilmSilverBW, "mono", tr.PresetMono, myui.Hex("#CBD5E1"), myui.Hex("#27272A")},
-						{editor.FilmPunchy, "punch", tr.PresetPunch, myui.Hex("#F97316"), myui.Hex("#18181B")},
-						{editor.FilmFuji, "fuji", tr.PresetFuji, myui.Hex("#6EE7B7"), myui.Hex("#3B5E54")},
-						{editor.FilmCinemaTeal, "cinema", tr.PresetCinema, myui.Hex("#06B6D4"), myui.Hex("#C2410C")},
+						{editor.FilmSilverBW, "preset-mono", "preset-prev-mono", tr.PresetMono, myui.Hex("#CBD5E1"), myui.Hex("#27272A")},
+						{editor.FilmPunchy, "preset-punch", "preset-prev-punch", tr.PresetPunch, myui.Hex("#F97316"), myui.Hex("#18181B")},
+						{editor.FilmFuji, "preset-fuji", "preset-prev-fuji", tr.PresetFuji, myui.Hex("#6EE7B7"), myui.Hex("#3B5E54")},
+						{editor.FilmCinemaTeal, "preset-cinema", "preset-prev-cinema", tr.PresetCinema, myui.Hex("#06B6D4"), myui.Hex("#C2410C")},
 					},
 				}
 
 				myui.Column(c.Key("film-preset-grid")).FillWidth().Gap(6).Children(func() {
 					for ri, rowItems := range presetRows {
-						myui.Row(c.Key(fmt.Sprintf("film-preset-bar-%d", ri))).FillWidth().Gap(6).Children(func() {
+						myui.Row(c.Key(filmPresetBarKeys[ri])).FillWidth().Gap(6).Children(func() {
 							for _, fp := range rowItems {
 								fp := fp
 								active := a.isPresetActive(fp.p)
@@ -1671,7 +1817,7 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 									thumbBmp = presetBmps[fp.p]
 								}
 
-								tile := myui.Column(c.Key("preset-" + fp.key)).
+								tile := myui.Column(c.Key(fp.tileKey)).
 									Grow(1).Basis(0).MinWidth(0).Gap(3).
 									AlignItems(myui.Center).
 									Cursor(myui.CursorPointer).
@@ -1686,7 +1832,7 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 								}
 
 								tile.Children(func() {
-									preview := myui.Box(c.Key("preset-prev-" + fp.key)).
+									preview := myui.Box(c.Key(fp.prevKey)).
 										FillWidth().Height(36).Radius(5).Clip()
 									preview.Draw(func(p *myui.Painter, r myui.Rect) {
 										if thumbBmp != nil {
@@ -1746,7 +1892,7 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 				lightModified = lightHasSliders
 			}
 		}
-		a.buildSemanticAdjustCard(c, "grp-light", tr.LightGroupHeading,
+		a.buildSemanticAdjustCardKeys(c, cardLightKeys, tr.LightGroupHeading,
 			lightExpanded,
 			lightModified,
 			func() { a.adjustUI.collapseLight = !a.adjustUI.collapseLight },
@@ -1780,12 +1926,12 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 					a.buildToneCurveEditor(c, curHist, drawerW)
 					return
 				}
-				a.darkroomSlider(c, "sl-exposure", tr.Exposure, tr.SliderResetTip, &a.Recipe.Exposure, -2.0, 2.0, fmtEV)
-				a.darkroomSlider(c, "sl-contrast", tr.Contrast, tr.SliderResetTip, &a.Recipe.Contrast, -50, 50, fmtInt)
-				a.darkroomSlider(c, "sl-highlights", tr.Highlights, tr.SliderResetTip, &a.Recipe.Highlights, -50, 50, fmtInt)
-				a.darkroomSlider(c, "sl-shadows", tr.Shadows, tr.SliderResetTip, &a.Recipe.Shadows, -50, 50, fmtInt)
-				a.darkroomSlider(c, "sl-whites", tr.Whites, tr.SliderResetTip, &a.Recipe.Whites, -50, 50, fmtInt)
-				a.darkroomSlider(c, "sl-blacks", tr.Blacks, tr.SliderResetTip, &a.Recipe.Blacks, -50, 50, fmtInt)
+				a.darkroomSliderKeys(c, slExposureKeys, tr.Exposure, tr.SliderResetTip, &a.Recipe.Exposure, -2.0, 2.0, formatEVReadout)
+				a.darkroomSliderKeys(c, slContrastKeys, tr.Contrast, tr.SliderResetTip, &a.Recipe.Contrast, -50, 50, formatSignedInt)
+				a.darkroomSliderKeys(c, slHighlightsKeys, tr.Highlights, tr.SliderResetTip, &a.Recipe.Highlights, -50, 50, formatSignedInt)
+				a.darkroomSliderKeys(c, slShadowsKeys, tr.Shadows, tr.SliderResetTip, &a.Recipe.Shadows, -50, 50, formatSignedInt)
+				a.darkroomSliderKeys(c, slWhitesKeys, tr.Whites, tr.SliderResetTip, &a.Recipe.Whites, -50, 50, formatSignedInt)
+				a.darkroomSliderKeys(c, slBlacksKeys, tr.Blacks, tr.SliderResetTip, &a.Recipe.Blacks, -50, 50, formatSignedInt)
 			},
 		)
 
@@ -1801,7 +1947,7 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 				colorModified = colorHasGlobal
 			}
 		}
-		a.buildSemanticAdjustCard(c, "grp-color", tr.ColorGroupHeading,
+		a.buildSemanticAdjustCardKeys(c, cardColorKeys, tr.ColorGroupHeading,
 			colorExpanded,
 			colorModified,
 			func() { a.adjustUI.collapseColor = !a.adjustUI.collapseColor },
@@ -1830,17 +1976,17 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 					a.buildHSLMixerEditor(c)
 					return
 				}
-				a.darkroomSliderTinted(c, "sl-warmth", tr.Warmth, tr.SliderResetTip, &a.Recipe.Warmth, -50, 50, fmtInt,
+				a.darkroomSliderTintedKeys(c, slWarmthKeys, tr.Warmth, tr.SliderResetTip, &a.Recipe.Warmth, -50, 50, formatSignedInt,
 					myui.RGBA(56, 189, 248, 0.28), myui.RGBA(251, 191, 36, 0.30))
-				a.darkroomSliderTinted(c, "sl-tint", tr.Tint, tr.SliderResetTip, &a.Recipe.Tint, -50, 50, fmtInt,
+				a.darkroomSliderTintedKeys(c, slTintKeys, tr.Tint, tr.SliderResetTip, &a.Recipe.Tint, -50, 50, formatSignedInt,
 					myui.RGBA(52, 211, 153, 0.28), myui.RGBA(232, 121, 249, 0.28))
-				a.darkroomSlider(c, "sl-vibrance", tr.Vibrance, tr.SliderResetTip, &a.Recipe.Vibrance, -50, 50, fmtInt)
-				a.darkroomSlider(c, "sl-saturation", tr.Saturation, tr.SliderResetTip, &a.Recipe.Saturation, -50, 50, fmtInt)
+				a.darkroomSliderKeys(c, slVibranceKeys, tr.Vibrance, tr.SliderResetTip, &a.Recipe.Vibrance, -50, 50, formatSignedInt)
+				a.darkroomSliderKeys(c, slSaturationKeys, tr.Saturation, tr.SliderResetTip, &a.Recipe.Saturation, -50, 50, formatSignedInt)
 			},
 		)
 
 		// Card 4: Detail & Optics
-		a.buildSemanticAdjustCard(c, "grp-optics", tr.OpticsGroupHeading,
+		a.buildSemanticAdjustCardKeys(c, cardOpticsKeys, tr.OpticsGroupHeading,
 			!a.adjustUI.collapseDetail,
 			a.Recipe.HasDetailEdits(),
 			func() { a.adjustUI.collapseDetail = !a.adjustUI.collapseDetail },
@@ -1851,10 +1997,10 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 			},
 			nil,
 			func() {
-				a.darkroomSlider(c, "sl-clarity", tr.Clarity, tr.SliderResetTip, &a.Recipe.Clarity, -50, 50, fmtInt)
-				a.darkroomSlider(c, "sl-dehaze", tr.Dehaze, tr.SliderResetTip, &a.Recipe.Dehaze, -50, 50, fmtInt)
-				a.darkroomSlider(c, "sl-sharpness", tr.Sharpness, tr.SliderResetTip, &a.Recipe.Sharpness, 0, 100, fmtPct)
-				a.darkroomSlider(c, "sl-vignette", tr.Vignette, tr.SliderResetTip, &a.Recipe.Vignette, -50, 50, fmtInt)
+				a.darkroomSliderKeys(c, slClarityKeys, tr.Clarity, tr.SliderResetTip, &a.Recipe.Clarity, -50, 50, formatSignedInt)
+				a.darkroomSliderKeys(c, slDehazeKeys, tr.Dehaze, tr.SliderResetTip, &a.Recipe.Dehaze, -50, 50, formatSignedInt)
+				a.darkroomSliderKeys(c, slSharpnessKeys, tr.Sharpness, tr.SliderResetTip, &a.Recipe.Sharpness, 0, 100, formatPctInt)
+				a.darkroomSliderKeys(c, slVignetteKeys, tr.Vignette, tr.SliderResetTip, &a.Recipe.Vignette, -50, 50, formatSignedInt)
 			},
 		)
 	})
@@ -1869,8 +2015,21 @@ func (a *AppUI) buildSemanticAdjustCard(
 	headerRight func(),
 	body func(),
 ) {
+	a.buildSemanticAdjustCardKeys(c, makeAdjustCardKeys(key), title, expanded, modified, onToggle, onReset, headerRight, body)
+}
+
+func (a *AppUI) buildSemanticAdjustCardKeys(
+	c *myui.Context,
+	keys adjustCardKeySet,
+	title string,
+	expanded, modified bool,
+	onToggle func(),
+	onReset func(),
+	headerRight func(),
+	body func(),
+) {
 	tr := a.tr()
-	card := myui.Column(c.Key(key)).
+	card := myui.Column(c.Key(keys.root)).
 		FillWidth().Padding(9, 10, 10, 10).Gap(8).
 		Radius(RadiusContainer).
 		Background(ColorAdjustCardBg)
@@ -1881,12 +2040,12 @@ func (a *AppUI) buildSemanticAdjustCard(
 	card.Border(1, bdr)
 
 	card.Children(func() {
-		hdr := myui.Row(c.Key(key + "-hdr")).
+		hdr := myui.Row(c.Key(keys.hdr)).
 			FillWidth().Height(22).AlignItems(myui.Center).Gap(5)
 		hdrHov := hdr.Hovered()
 
 		hdr.Children(func() {
-			toggleHit := myui.Row(c.Key(key + "-toggle")).
+			toggleHit := myui.Row(c.Key(keys.toggle)).
 				Grow(1).FillHeight().AlignItems(myui.Center).Gap(5).
 				Cursor(myui.CursorPointer).
 				Label(title)
@@ -1911,7 +2070,7 @@ func (a *AppUI) buildSemanticAdjustCard(
 			}
 
 			if modified && (hdrHov || !expanded || headerRight == nil) {
-				rst := myui.Box(c.Key(key+"-rst")).
+				rst := myui.Box(c.Key(keys.rst)).
 					Size(20, 20).Radius(RadiusSubControl).Center().Shrink(0).
 					Cursor(myui.CursorPointer).
 					Tooltip(tr.ResetGroupTip).
@@ -1933,7 +2092,7 @@ func (a *AppUI) buildSemanticAdjustCard(
 		})
 
 		if expanded && body != nil {
-			myui.Column(c.Key(key + "-body")).FillWidth().Gap(6).Children(body)
+			myui.Column(c.Key(keys.body)).FillWidth().Gap(6).Children(body)
 		}
 	})
 }
@@ -2008,7 +2167,11 @@ func (a *AppUI) presetStrengthSlider(c *myui.Context, key, label string, value *
 }
 
 func (a *AppUI) darkroomSlider(c *myui.Context, key, label, resetTip string, value *float64, lo, hi float64, format func(float64) string) {
-	a.darkroomSliderTinted(c, key, label, resetTip, value, lo, hi, format, myui.Transparent, myui.Transparent)
+	a.darkroomSliderTintedKeys(c, makeSliderKeys(key), label, resetTip, value, lo, hi, format, myui.Transparent, myui.Transparent)
+}
+
+func (a *AppUI) darkroomSliderKeys(c *myui.Context, keys sliderKeySet, label, resetTip string, value *float64, lo, hi float64, format func(float64) string) {
+	a.darkroomSliderTintedKeys(c, keys, label, resetTip, value, lo, hi, format, myui.Transparent, myui.Transparent)
 }
 
 func (a *AppUI) darkroomSliderTinted(
@@ -2019,12 +2182,25 @@ func (a *AppUI) darkroomSliderTinted(
 	format func(float64) string,
 	leftTint, rightTint myui.Color,
 ) {
-	col := myui.Column(c.Key(key)).FillWidth().Gap(1)
+	a.darkroomSliderTintedKeys(c, makeSliderKeys(key), label, resetTip, value, lo, hi, format, leftTint, rightTint)
+}
+
+func (a *AppUI) darkroomSliderTintedKeys(
+	c *myui.Context,
+	keys sliderKeySet,
+	label, resetTip string,
+	value *float64,
+	lo, hi float64,
+	format func(float64) string,
+	leftTint, rightTint myui.Color,
+) {
+	key := keys.root
+	col := myui.Column(c.Key(keys.root)).FillWidth().Gap(1)
 	nonZero := math.Abs(*value) > (hi-lo)*0.005
 
 	col.Children(func() {
 		var labelText myui.Element
-		hdr := myui.Row(c.Key(key + "-hdr")).FillWidth().AlignItems(myui.Center).Gap(5)
+		hdr := myui.Row(c.Key(keys.hdr)).FillWidth().AlignItems(myui.Center).Gap(5)
 		hdr.Children(func() {
 			labelText = myui.Text(c, label).FontSize(11.5).NoWrap().Shrink(0)
 			myui.Spacer(c)
@@ -2032,7 +2208,7 @@ func (a *AppUI) darkroomSliderTinted(
 			// Place inline reset button to the LEFT of the numeric readout so all numbers stay
 			// razor-aligned down the right margin whether 0 or modified!
 			if nonZero {
-				rst := myui.Box(c.Key(key+"-rst")).
+				rst := myui.Box(c.Key(keys.rst)).
 					Size(15, 15).Radius(RadiusSubControl).Center().
 					Cursor(myui.CursorPointer).
 					Tooltip(resetTip)
@@ -2064,7 +2240,7 @@ func (a *AppUI) darkroomSliderTinted(
 		}
 
 		prevVal := *value
-		sl := myui.SliderBase(c.Key(key+"-base"), value, lo, hi).
+		sl := myui.SliderBase(c.Key(keys.base), value, lo, hi).
 			FillWidth().Height(16).Padding(0, 6).
 			Cursor(myui.CursorPointer).
 			Label(label)
@@ -2617,7 +2793,7 @@ func (a *AppUI) buildCropInteractiveOverlay(c *myui.Context, dst myui.Rect, asse
 			h = max(h, 2)
 		}
 		cur := cursorForCropHandle(part)
-		zone := myui.Box(c.Key("crop-hit-"+part)).
+		zone := myui.Box(c.Key(cropHitKey(part))).
 			Absolute().Left(x0).Top(y0).Size(w, h).
 			Cursor(cur)
 		zone.HandleInput(func(ev myui.InputEvent) bool {

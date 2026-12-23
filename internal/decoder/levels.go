@@ -231,7 +231,20 @@ func (a *Asset) DisplayBitmap(shrink float64) *ui.Bitmap {
 	return lastBmp
 }
 
-var sharpSlabPool sync.Pool
+var (
+	sharpSlabPool sync.Pool
+	srgbToLin14   [256]uint16
+	lin14ToSrgb   [16384]uint8
+)
+
+func init() {
+	for i := range 256 {
+		srgbToLin14[i] = uint16(math.Round(radiance.Linear(float64(i)/255.0) * 16383.0))
+	}
+	for i := range 16384 {
+		lin14ToSrgb[i] = uint8(math.Round(radiance.SRGB(float64(i)/16383.0) * 255.0))
+	}
+}
 
 func getSharpSlab(n int) *[]int32 {
 	if v := sharpSlabPool.Get(); v != nil {
@@ -252,8 +265,8 @@ func putSharpSlab(sp *[]int32) {
 }
 
 // halveSharpRGBA downsamples src by 2x using an exact separable 6-tap Lanczos-3 kernel
-// ([+6, -35, +157, +157, -35, +6] / 256) with a per-worker L2-cache-resident 6-row ring buffer,
-// matching desktop Lanczos-3 viewers while preserving premultiplied alpha invariants.
+// ([+6, -35, +157, +157, -35, +6] / 256) in linear light with a per-worker L2-cache-resident
+// 6-row ring buffer, conserving optical energy while preserving premultiplied alpha invariants.
 func halveSharpRGBA(src *image.RGBA) *image.RGBA {
 	return halveSharpRGBAWithMode(src, false)
 }
@@ -272,6 +285,7 @@ func halveSharpRGBAWithMode(src *image.RGBA, opaque bool) *image.RGBA {
 	}
 
 	if opaque {
+		stride32 := dw * 3
 		filterRowRGB := func(sy int, out []int32) {
 			if sy < 0 {
 				sy = 0
@@ -279,17 +293,20 @@ func halveSharpRGBAWithMode(src *image.RGBA, opaque bool) *image.RGBA {
 				sy = h - 1
 			}
 			srow := src.Pix[sy*src.Stride : sy*src.Stride+w*4]
+			loadAt := func(o int) (int32, int32, int32) {
+				return int32(srgbToLin14[srow[o]]), int32(srgbToLin14[srow[o+1]]), int32(srgbToLin14[srow[o+2]])
+			}
 			for x := 0; x < innerStart; x++ {
-				i0 := max(2*x-2, 0) * 4
-				i1 := max(2*x-1, 0) * 4
-				i2 := min(2*x, w-1) * 4
-				i3 := min(2*x+1, w-1) * 4
-				i4 := min(2*x+2, w-1) * 4
-				i5 := min(2*x+3, w-1) * 4
+				r0, g0, b0 := loadAt(max(2*x-2, 0) * 4)
+				r1, g1, b1 := loadAt(max(2*x-1, 0) * 4)
+				r2, g2, b2 := loadAt(min(2*x, w-1) * 4)
+				r3, g3, b3 := loadAt(min(2*x+1, w-1) * 4)
+				r4, g4, b4 := loadAt(min(2*x+2, w-1) * 4)
+				r5, g5, b5 := loadAt(min(2*x+3, w-1) * 4)
 				d := x * 3
-				out[d+0] = 6*(int32(srow[i0+0])+int32(srow[i5+0])) - 35*(int32(srow[i1+0])+int32(srow[i4+0])) + 157*(int32(srow[i2+0])+int32(srow[i3+0]))
-				out[d+1] = 6*(int32(srow[i0+1])+int32(srow[i5+1])) - 35*(int32(srow[i1+1])+int32(srow[i4+1])) + 157*(int32(srow[i2+1])+int32(srow[i3+1]))
-				out[d+2] = 6*(int32(srow[i0+2])+int32(srow[i5+2])) - 35*(int32(srow[i1+2])+int32(srow[i4+2])) + 157*(int32(srow[i2+2])+int32(srow[i3+2]))
+				out[d+0] = 6*(r0+r5) - 35*(r1+r4) + 157*(r2+r3)
+				out[d+1] = 6*(g0+g5) - 35*(g1+g4) + 157*(g2+g3)
+				out[d+2] = 6*(b0+b5) - 35*(b1+b4) + 157*(b2+b3)
 			}
 			if innerEnd > innerStart {
 				n := innerEnd - innerStart
@@ -297,15 +314,15 @@ func halveSharpRGBAWithMode(src *image.RGBA, opaque bool) *image.RGBA {
 				dstOut := out[innerStart*3 : innerEnd*3]
 				_ = s[n*8+15]
 				_ = dstOut[n*3-1]
-				r0, g0, b0 := int32(s[0]), int32(s[1]), int32(s[2])
-				r1, g1, b1 := int32(s[4]), int32(s[5]), int32(s[6])
-				r2, g2, b2 := int32(s[8]), int32(s[9]), int32(s[10])
-				r3, g3, b3 := int32(s[12]), int32(s[13]), int32(s[14])
+				r0, g0, b0 := int32(srgbToLin14[s[0]]), int32(srgbToLin14[s[1]]), int32(srgbToLin14[s[2]])
+				r1, g1, b1 := int32(srgbToLin14[s[4]]), int32(srgbToLin14[s[5]]), int32(srgbToLin14[s[6]])
+				r2, g2, b2 := int32(srgbToLin14[s[8]]), int32(srgbToLin14[s[9]]), int32(srgbToLin14[s[10]])
+				r3, g3, b3 := int32(srgbToLin14[s[12]]), int32(srgbToLin14[s[13]]), int32(srgbToLin14[s[14]])
 				so := 16
 				d := 0
 				for range n {
-					r4, g4, b4 := int32(s[so+0]), int32(s[so+1]), int32(s[so+2])
-					r5, g5, b5 := int32(s[so+4]), int32(s[so+5]), int32(s[so+6])
+					r4, g4, b4 := int32(srgbToLin14[s[so+0]]), int32(srgbToLin14[s[so+1]]), int32(srgbToLin14[s[so+2]])
+					r5, g5, b5 := int32(srgbToLin14[s[so+4]]), int32(srgbToLin14[s[so+5]]), int32(srgbToLin14[s[so+6]])
 					dstOut[d+0] = 6*(r0+r5) - 35*(r1+r4) + 157*(r2+r3)
 					dstOut[d+1] = 6*(g0+g5) - 35*(g1+g4) + 157*(g2+g3)
 					dstOut[d+2] = 6*(b0+b5) - 35*(b1+b4) + 157*(b2+b3)
@@ -318,23 +335,22 @@ func halveSharpRGBAWithMode(src *image.RGBA, opaque bool) *image.RGBA {
 				}
 			}
 			for x := innerEnd; x < dw; x++ {
-				i0 := max(2*x-2, 0) * 4
-				i1 := max(2*x-1, 0) * 4
-				i2 := min(2*x, w-1) * 4
-				i3 := min(2*x+1, w-1) * 4
-				i4 := min(2*x+2, w-1) * 4
-				i5 := min(2*x+3, w-1) * 4
+				r0, g0, b0 := loadAt(max(2*x-2, 0) * 4)
+				r1, g1, b1 := loadAt(max(2*x-1, 0) * 4)
+				r2, g2, b2 := loadAt(min(2*x, w-1) * 4)
+				r3, g3, b3 := loadAt(min(2*x+1, w-1) * 4)
+				r4, g4, b4 := loadAt(min(2*x+2, w-1) * 4)
+				r5, g5, b5 := loadAt(min(2*x+3, w-1) * 4)
 				d := x * 3
-				out[d+0] = 6*(int32(srow[i0+0])+int32(srow[i5+0])) - 35*(int32(srow[i1+0])+int32(srow[i4+0])) + 157*(int32(srow[i2+0])+int32(srow[i3+0]))
-				out[d+1] = 6*(int32(srow[i0+1])+int32(srow[i5+1])) - 35*(int32(srow[i1+1])+int32(srow[i4+1])) + 157*(int32(srow[i2+1])+int32(srow[i3+1]))
-				out[d+2] = 6*(int32(srow[i0+2])+int32(srow[i5+2])) - 35*(int32(srow[i1+2])+int32(srow[i4+2])) + 157*(int32(srow[i2+2])+int32(srow[i3+2]))
+				out[d+0] = 6*(r0+r5) - 35*(r1+r4) + 157*(r2+r3)
+				out[d+1] = 6*(g0+g5) - 35*(g1+g4) + 157*(g2+g3)
+				out[d+2] = 6*(b0+b5) - 35*(b1+b4) + 157*(b2+b3)
 			}
 		}
 		runRowsRange(dh, func(y0, y1 int) {
 			if y0 >= y1 {
 				return
 			}
-			stride32 := dw * 3
 			sp := getSharpSlab(stride32 * 6)
 			defer putSharpSlab(sp)
 			slab := *sp
@@ -366,34 +382,61 @@ func halveSharpRGBAWithMode(src *image.RGBA, opaque bool) *image.RGBA {
 				_ = r4[stride32-1]
 				_ = r5[stride32-1]
 				_ = drow[dw*4-1]
-				si := 0
-				for di := 0; di < dw*4; di += 4 {
-					rv := (6*(r0[si+0]+r5[si+0]) - 35*(r1[si+0]+r4[si+0]) + 157*(r2[si+0]+r3[si+0]) + 32768) >> 16
-					gv := (6*(r0[si+1]+r5[si+1]) - 35*(r1[si+1]+r4[si+1]) + 157*(r2[si+1]+r3[si+1]) + 32768) >> 16
-					bv := (6*(r0[si+2]+r5[si+2]) - 35*(r1[si+2]+r4[si+2]) + 157*(r2[si+2]+r3[si+2]) + 32768) >> 16
+				for x := 0; x < dw; x++ {
+					i := x * 3
+					rv := (6*(r0[i+0]+r5[i+0]) - 35*(r1[i+0]+r4[i+0]) + 157*(r2[i+0]+r3[i+0]) + 32768) >> 16
+					gv := (6*(r0[i+1]+r5[i+1]) - 35*(r1[i+1]+r4[i+1]) + 157*(r2[i+1]+r3[i+1]) + 32768) >> 16
+					bv := (6*(r0[i+2]+r5[i+2]) - 35*(r1[i+2]+r4[i+2]) + 157*(r2[i+2]+r3[i+2]) + 32768) >> 16
 					if rv < 0 {
 						rv = 0
-					} else if rv > 255 {
-						rv = 255
+					} else if rv > 16383 {
+						rv = 16383
 					}
 					if gv < 0 {
 						gv = 0
-					} else if gv > 255 {
-						gv = 255
+					} else if gv > 16383 {
+						gv = 16383
 					}
 					if bv < 0 {
 						bv = 0
-					} else if bv > 255 {
-						bv = 255
+					} else if bv > 16383 {
+						bv = 16383
 					}
-					binary.LittleEndian.PutUint32(drow[di:], uint32(rv)|uint32(gv)<<8|uint32(bv)<<16|0xFF000000)
-					si += 3
+					binary.LittleEndian.PutUint32(drow[x*4:], uint32(lin14ToSrgb[rv])|uint32(lin14ToSrgb[gv])<<8|uint32(lin14ToSrgb[bv])<<16|0xFF000000)
 				}
 			}
 		})
 		return dst
 	}
 
+	// Alpha path: unpremultiply straight sRGB, linearize to 14-bit, re-premultiply by alpha,
+	// filter (lr, lg, lb, a) in int32, then unpremultiply linear -> sRGB -> premultiply sRGB.
+	loadPremulLin := func(r, g, b, a uint8) (int32, int32, int32, int32) {
+		if a == 0 {
+			return 0, 0, 0, 0
+		}
+		if a == 255 {
+			return int32(srgbToLin14[r]), int32(srgbToLin14[g]), int32(srgbToLin14[b]), 255
+		}
+		ai := int32(a)
+		sr := (int32(min(r, a))*255 + ai/2) / ai
+		sg := (int32(min(g, a))*255 + ai/2) / ai
+		sb := (int32(min(b, a))*255 + ai/2) / ai
+		if sr > 255 {
+			sr = 255
+		}
+		if sg > 255 {
+			sg = 255
+		}
+		if sb > 255 {
+			sb = 255
+		}
+		lr := (int32(srgbToLin14[sr])*ai + 127) / 255
+		lg := (int32(srgbToLin14[sg])*ai + 127) / 255
+		lb := (int32(srgbToLin14[sb])*ai + 127) / 255
+		return lr, lg, lb, ai
+	}
+	stride32 := dw * 4
 	filterRow := func(sy int, out []int32) {
 		if sy < 0 {
 			sy = 0
@@ -401,36 +444,37 @@ func halveSharpRGBAWithMode(src *image.RGBA, opaque bool) *image.RGBA {
 			sy = h - 1
 		}
 		srow := src.Pix[sy*src.Stride : sy*src.Stride+w*4]
-		// Left edge (x = 0)
-		for x := 0; x < innerStart; x++ {
-			i0 := max(2*x-2, 0) * 4
-			i1 := max(2*x-1, 0) * 4
-			i2 := min(2*x, w-1) * 4
-			i3 := min(2*x+1, w-1) * 4
-			i4 := min(2*x+2, w-1) * 4
-			i5 := min(2*x+3, w-1) * 4
-			d := x * 4
-			out[d+0] = 6*(int32(srow[i0+0])+int32(srow[i5+0])) - 35*(int32(srow[i1+0])+int32(srow[i4+0])) + 157*(int32(srow[i2+0])+int32(srow[i3+0]))
-			out[d+1] = 6*(int32(srow[i0+1])+int32(srow[i5+1])) - 35*(int32(srow[i1+1])+int32(srow[i4+1])) + 157*(int32(srow[i2+1])+int32(srow[i3+1]))
-			out[d+2] = 6*(int32(srow[i0+2])+int32(srow[i5+2])) - 35*(int32(srow[i1+2])+int32(srow[i4+2])) + 157*(int32(srow[i2+2])+int32(srow[i3+2]))
-			out[d+3] = 6*(int32(srow[i0+3])+int32(srow[i5+3])) - 35*(int32(srow[i1+3])+int32(srow[i4+3])) + 157*(int32(srow[i2+3])+int32(srow[i3+3]))
+		loadAt := func(o int) (int32, int32, int32, int32) {
+			return loadPremulLin(srow[o], srow[o+1], srow[o+2], srow[o+3])
 		}
-		// Unclamped interior fast path: 2*x-2 >= 0 and 2*x+3 < w
+		for x := 0; x < innerStart; x++ {
+			r0, g0, b0, a0 := loadAt(max(2*x-2, 0) * 4)
+			r1, g1, b1, a1 := loadAt(max(2*x-1, 0) * 4)
+			r2, g2, b2, a2 := loadAt(min(2*x, w-1) * 4)
+			r3, g3, b3, a3 := loadAt(min(2*x+1, w-1) * 4)
+			r4, g4, b4, a4 := loadAt(min(2*x+2, w-1) * 4)
+			r5, g5, b5, a5 := loadAt(min(2*x+3, w-1) * 4)
+			d := x * 4
+			out[d+0] = 6*(r0+r5) - 35*(r1+r4) + 157*(r2+r3)
+			out[d+1] = 6*(g0+g5) - 35*(g1+g4) + 157*(g2+g3)
+			out[d+2] = 6*(b0+b5) - 35*(b1+b4) + 157*(b2+b3)
+			out[d+3] = 6*(a0+a5) - 35*(a1+a4) + 157*(a2+a3)
+		}
 		if innerEnd > innerStart {
 			n := innerEnd - innerStart
 			s := srow[(2*innerStart-2)*4 : (2*(innerEnd-1)+3)*4+4]
 			dstOut := out[innerStart*4 : innerEnd*4]
 			_ = s[n*8+15]
 			_ = dstOut[n*4-1]
-			r0, g0, b0, a0 := int32(s[0]), int32(s[1]), int32(s[2]), int32(s[3])
-			r1, g1, b1, a1 := int32(s[4]), int32(s[5]), int32(s[6]), int32(s[7])
-			r2, g2, b2, a2 := int32(s[8]), int32(s[9]), int32(s[10]), int32(s[11])
-			r3, g3, b3, a3 := int32(s[12]), int32(s[13]), int32(s[14]), int32(s[15])
+			r0, g0, b0, a0 := loadPremulLin(s[0], s[1], s[2], s[3])
+			r1, g1, b1, a1 := loadPremulLin(s[4], s[5], s[6], s[7])
+			r2, g2, b2, a2 := loadPremulLin(s[8], s[9], s[10], s[11])
+			r3, g3, b3, a3 := loadPremulLin(s[12], s[13], s[14], s[15])
 			so := 16
 			d := 0
 			for range n {
-				r4, g4, b4, a4 := int32(s[so+0]), int32(s[so+1]), int32(s[so+2]), int32(s[so+3])
-				r5, g5, b5, a5 := int32(s[so+4]), int32(s[so+5]), int32(s[so+6]), int32(s[so+7])
+				r4, g4, b4, a4 := loadPremulLin(s[so+0], s[so+1], s[so+2], s[so+3])
+				r5, g5, b5, a5 := loadPremulLin(s[so+4], s[so+5], s[so+6], s[so+7])
 				dstOut[d+0] = 6*(r0+r5) - 35*(r1+r4) + 157*(r2+r3)
 				dstOut[d+1] = 6*(g0+g5) - 35*(g1+g4) + 157*(g2+g3)
 				dstOut[d+2] = 6*(b0+b5) - 35*(b1+b4) + 157*(b2+b3)
@@ -443,19 +487,18 @@ func halveSharpRGBAWithMode(src *image.RGBA, opaque bool) *image.RGBA {
 				d += 4
 			}
 		}
-		// Right edge
 		for x := innerEnd; x < dw; x++ {
-			i0 := max(2*x-2, 0) * 4
-			i1 := max(2*x-1, 0) * 4
-			i2 := min(2*x, w-1) * 4
-			i3 := min(2*x+1, w-1) * 4
-			i4 := min(2*x+2, w-1) * 4
-			i5 := min(2*x+3, w-1) * 4
+			r0, g0, b0, a0 := loadAt(max(2*x-2, 0) * 4)
+			r1, g1, b1, a1 := loadAt(max(2*x-1, 0) * 4)
+			r2, g2, b2, a2 := loadAt(min(2*x, w-1) * 4)
+			r3, g3, b3, a3 := loadAt(min(2*x+1, w-1) * 4)
+			r4, g4, b4, a4 := loadAt(min(2*x+2, w-1) * 4)
+			r5, g5, b5, a5 := loadAt(min(2*x+3, w-1) * 4)
 			d := x * 4
-			out[d+0] = 6*(int32(srow[i0+0])+int32(srow[i5+0])) - 35*(int32(srow[i1+0])+int32(srow[i4+0])) + 157*(int32(srow[i2+0])+int32(srow[i3+0]))
-			out[d+1] = 6*(int32(srow[i0+1])+int32(srow[i5+1])) - 35*(int32(srow[i1+1])+int32(srow[i4+1])) + 157*(int32(srow[i2+1])+int32(srow[i3+1]))
-			out[d+2] = 6*(int32(srow[i0+2])+int32(srow[i5+2])) - 35*(int32(srow[i1+2])+int32(srow[i4+2])) + 157*(int32(srow[i2+2])+int32(srow[i3+2]))
-			out[d+3] = 6*(int32(srow[i0+3])+int32(srow[i5+3])) - 35*(int32(srow[i1+3])+int32(srow[i4+3])) + 157*(int32(srow[i2+3])+int32(srow[i3+3]))
+			out[d+0] = 6*(r0+r5) - 35*(r1+r4) + 157*(r2+r3)
+			out[d+1] = 6*(g0+g5) - 35*(g1+g4) + 157*(g2+g3)
+			out[d+2] = 6*(b0+b5) - 35*(b1+b4) + 157*(b2+b3)
+			out[d+3] = 6*(a0+a5) - 35*(a1+a4) + 157*(a2+a3)
 		}
 	}
 
@@ -463,7 +506,6 @@ func halveSharpRGBAWithMode(src *image.RGBA, opaque bool) *image.RGBA {
 		if y0 >= y1 {
 			return
 		}
-		stride32 := dw * 4
 		sp := getSharpSlab(stride32 * 6)
 		defer putSharpSlab(sp)
 		slab := *sp
@@ -494,38 +536,42 @@ func halveSharpRGBAWithMode(src *image.RGBA, opaque bool) *image.RGBA {
 			_ = r3[stride32-1]
 			_ = r4[stride32-1]
 			_ = r5[stride32-1]
-			_ = drow[stride32-1]
-			for d := 0; d < stride32; d += 4 {
-				a := (6*(r0[d+3]+r5[d+3]) - 35*(r1[d+3]+r4[d+3]) + 157*(r2[d+3]+r3[d+3]) + 32768) >> 16
+			_ = drow[dw*4-1]
+			for x := 0; x < dw; x++ {
+				i := x * 4
+				a := (6*(r0[i+3]+r5[i+3]) - 35*(r1[i+3]+r4[i+3]) + 157*(r2[i+3]+r3[i+3]) + 32768) >> 16
 				if a <= 0 {
-					drow[d+0], drow[d+1], drow[d+2], drow[d+3] = 0, 0, 0, 0
+					binary.LittleEndian.PutUint32(drow[i:], 0)
 					continue
 				}
 				if a > 255 {
 					a = 255
 				}
-				rv := (6*(r0[d+0]+r5[d+0]) - 35*(r1[d+0]+r4[d+0]) + 157*(r2[d+0]+r3[d+0]) + 32768) >> 16
-				gv := (6*(r0[d+1]+r5[d+1]) - 35*(r1[d+1]+r4[d+1]) + 157*(r2[d+1]+r3[d+1]) + 32768) >> 16
-				bv := (6*(r0[d+2]+r5[d+2]) - 35*(r1[d+2]+r4[d+2]) + 157*(r2[d+2]+r3[d+2]) + 32768) >> 16
-				if rv < 0 {
-					rv = 0
-				} else if rv > a {
-					rv = a
+				lvR := (6*(r0[i+0]+r5[i+0]) - 35*(r1[i+0]+r4[i+0]) + 157*(r2[i+0]+r3[i+0]) + 32768) >> 16
+				lvG := (6*(r0[i+1]+r5[i+1]) - 35*(r1[i+1]+r4[i+1]) + 157*(r2[i+1]+r3[i+1]) + 32768) >> 16
+				lvB := (6*(r0[i+2]+r5[i+2]) - 35*(r1[i+2]+r4[i+2]) + 157*(r2[i+2]+r3[i+2]) + 32768) >> 16
+				uR := (lvR*255 + a/2) / a
+				uG := (lvG*255 + a/2) / a
+				uB := (lvB*255 + a/2) / a
+				if uR < 0 {
+					uR = 0
+				} else if uR > 16383 {
+					uR = 16383
 				}
-				if gv < 0 {
-					gv = 0
-				} else if gv > a {
-					gv = a
+				if uG < 0 {
+					uG = 0
+				} else if uG > 16383 {
+					uG = 16383
 				}
-				if bv < 0 {
-					bv = 0
-				} else if bv > a {
-					bv = a
+				if uB < 0 {
+					uB = 0
+				} else if uB > 16383 {
+					uB = 16383
 				}
-				drow[d+0] = byte(rv)
-				drow[d+1] = byte(gv)
-				drow[d+2] = byte(bv)
-				drow[d+3] = byte(a)
+				rv := (int32(lin14ToSrgb[uR])*a + 127) / 255
+				gv := (int32(lin14ToSrgb[uG])*a + 127) / 255
+				bv := (int32(lin14ToSrgb[uB])*a + 127) / 255
+				binary.LittleEndian.PutUint32(drow[i:], uint32(rv)|uint32(gv)<<8|uint32(bv)<<16|uint32(a)<<24)
 			}
 		}
 	})

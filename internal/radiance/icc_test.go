@@ -349,3 +349,275 @@ func TestGrayscaleICCAndSDRCICPAndSDRWhiteLevel(t *testing.T) {
 		t.Fatal("SetFloatSwapChainActive(false) must report changed=true when un-latching from true")
 	}
 }
+
+func buildTestRGBICCWithBKPT(desc string, rXYZ, gXYZ, bXYZ [3]float64, gamma float64, bkptY float64) []byte {
+	writeTagXYZ := func(xyz [3]float64) []byte {
+		b := make([]byte, 20)
+		copy(b[0:4], "XYZ ")
+		binary.BigEndian.PutUint32(b[8:12], uint32(int32(math.Round(xyz[0]*65536))))
+		binary.BigEndian.PutUint32(b[12:16], uint32(int32(math.Round(xyz[1]*65536))))
+		binary.BigEndian.PutUint32(b[16:20], uint32(int32(math.Round(xyz[2]*65536))))
+		return b
+	}
+	writeTagCurvGamma := func(g float64) []byte {
+		b := make([]byte, 16)
+		copy(b[0:4], "curv")
+		binary.BigEndian.PutUint32(b[8:12], 1)
+		binary.BigEndian.PutUint16(b[12:14], uint16(math.Round(g*256)))
+		return b
+	}
+	writeTagDesc := func(s string) []byte {
+		raw := append([]byte(s), 0)
+		b := make([]byte, 12+len(raw))
+		copy(b[0:4], "desc")
+		binary.BigEndian.PutUint32(b[8:12], uint32(len(raw)))
+		copy(b[12:], raw)
+		for len(b)%4 != 0 {
+			b = append(b, 0)
+		}
+		return b
+	}
+	type tagRec struct {
+		sig  string
+		data []byte
+	}
+	tags := []tagRec{
+		{"desc", writeTagDesc(desc)},
+		{"rXYZ", writeTagXYZ(rXYZ)},
+		{"gXYZ", writeTagXYZ(gXYZ)},
+		{"bXYZ", writeTagXYZ(bXYZ)},
+		{"rTRC", writeTagCurvGamma(gamma)},
+		{"gTRC", writeTagCurvGamma(gamma)},
+		{"bTRC", writeTagCurvGamma(gamma)},
+	}
+	if bkptY > 0 {
+		tags = append(tags, tagRec{"bkpt", writeTagXYZ([3]float64{bkptY * 0.96422, bkptY, bkptY * 0.82521})})
+	}
+	header := make([]byte, 128)
+	copy(header[16:20], "RGB ")
+	copy(header[20:24], "XYZ ")
+	copy(header[36:40], "acsp")
+	var out bytes.Buffer
+	out.Write(header)
+	var u32 [4]byte
+	binary.BigEndian.PutUint32(u32[:], uint32(len(tags)))
+	out.Write(u32[:])
+	dataOff := 128 + 4 + len(tags)*12
+	for _, tg := range tags {
+		out.WriteString(tg.sig)
+		binary.BigEndian.PutUint32(u32[:], uint32(dataOff))
+		out.Write(u32[:])
+		binary.BigEndian.PutUint32(u32[:], uint32(len(tg.data)))
+		out.Write(u32[:])
+		dataOff += len(tg.data)
+	}
+	for _, tg := range tags {
+		out.Write(tg.data)
+	}
+	raw := out.Bytes()
+	binary.BigEndian.PutUint32(raw[0:4], uint32(len(raw)))
+	return raw
+}
+
+func TestTightSRGBCheckPreservesSubtleMonitorCalibration(t *testing.T) {
+	// D50-adapted sRGB primaries with a subtle +0.005 shift on rXYZ.X (previously falsely collapsed to noop by 0.012 tol).
+	r := [3]float64{0.43607, 0.22249, 0.01392}
+	g := [3]float64{0.38515, 0.71687, 0.09708}
+	b := [3]float64{0.14307, 0.06061, 0.71410}
+	shiftedRaw := buildTestRGBICCWithBKPT("Subtle Calibrated sRGB", [3]float64{r[0] + 0.005, r[1], r[2]}, g, b, 2.2, 0)
+	shifted, ok := ParseICC(shiftedRaw)
+	if !ok {
+		t.Fatal("ParseICC failed for subtly shifted sRGB")
+	}
+	if shifted.IsSRGB() {
+		t.Fatal("expected subtly shifted profile (+0.005 rXYZ.X) not to be collapsed to sRGB")
+	}
+	if BuildColorTransform(shifted, nil).IsNoop() {
+		t.Fatal("expected transform for subtly shifted sRGB profile not to be noop")
+	}
+
+	// Elevated bkpt Y=0.002 must also disable sRGB noop so BPC runs.
+	bkptRaw := buildTestRGBICCWithBKPT("Elevated Black sRGB", r, g, b, 2.2, 0.002)
+	bkptProf, ok := ParseICC(bkptRaw)
+	if !ok {
+		t.Fatal("ParseICC failed for elevated bkpt sRGB")
+	}
+	if bkptProf.IsSRGB() || bkptProf.BlackPointY < 0.0015 {
+		t.Fatalf("expected bkpt profile non-sRGB with BlackPointY~0.002, got isSRGB=%v bkpt=%.5f", bkptProf.IsSRGB(), bkptProf.BlackPointY)
+	}
+	if BuildColorTransform(bkptProf, nil).IsNoop() {
+		t.Fatal("expected transform for elevated bkpt profile not to be noop")
+	}
+}
+
+func TestLUT3DTetrahedralAccuracyAndBPC(t *testing.T) {
+	// Build a 3D mft1 Lab profile representing an elevated-black sRGB device (bkpt Y=0.004)
+	// that encodes the neutral ramp cleanly across grid vertices.
+	const grid = 2
+	labProf := buildTestMFT1ICC("RGB ", "Lab ", 3, func(idx [4]int) [3]uint8 {
+		r := float64(idx[0]) / float64(grid-1)
+		g := float64(idx[1]) / float64(grid-1)
+		b := float64(idx[2]) / float64(grid-1)
+		lin := [3]float64{
+			0.004 + 0.996*Linear(r),
+			0.004 + 0.996*Linear(g),
+			0.004 + 0.996*Linear(b),
+		}
+		xyz := srgbToXYZD50.mul(lin)
+		fXYZ := func(t float64) float64 {
+			if t > 0.008856 {
+				return math.Cbrt(t)
+			}
+			return 7.787*t + 16.0/116.0
+		}
+		fx, fy, fz := fXYZ(xyz[0]/0.96422), fXYZ(xyz[1]/1.0), fXYZ(xyz[2]/0.82521)
+		L := 116*fy - 16
+		a := 500 * (fx - fy)
+		bb := 200 * (fy - fz)
+		enc := func(v, lo, hi float64) uint8 {
+			return uint8(min(max(math.Round((v-lo)/(hi-lo)*255.0), 0), 255))
+		}
+		return [3]uint8{enc(L, 0, 100), enc(a, -128, 127), enc(bb, -128, 127)}
+	})
+	p, ok := ParseICC(labProf)
+	if !ok || p.A2B0 == nil {
+		t.Fatal("failed to parse Lab mft1 ICC")
+	}
+	if p.BlackPointY <= 0.0005 {
+		t.Fatalf("expected dark neutral probe to detect elevated BlackPointY, got %.6f", p.BlackPointY)
+	}
+	xf := BuildColorTransform(p, nil)
+	if xf.IsNoop() || xf.lut3D == nil {
+		t.Fatal("expected 33^3 uint16 3D LUT transform")
+	}
+	if len(*xf.lut3D) != 33*33*33 {
+		t.Fatalf("unexpected 3D LUT size: %d", len(*xf.lut3D))
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 4, 1))
+	img.SetRGBA(0, 0, color.RGBA{R: 0, G: 0, B: 0, A: 255})
+	img.SetRGBA(1, 0, color.RGBA{R: 64, G: 64, B: 64, A: 255})
+	img.SetRGBA(2, 0, color.RGBA{R: 128, G: 128, B: 128, A: 255})
+	img.SetRGBA(3, 0, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+	xf.TransformRGBA(img)
+	black := img.RGBAAt(0, 0)
+	if black.R > 3 || black.G > 3 || black.B > 3 {
+		t.Fatalf("BPC failed to map elevated black point down to ~0: %+v", black)
+	}
+	prev := int(black.R)
+	for x := 1; x < 4; x++ {
+		c := img.RGBAAt(x, 0)
+		if int(c.R) < prev {
+			t.Fatalf("3D LUT neutral ramp non-monotonic at x=%d: %d < %d", x, c.R, prev)
+		}
+		if absInt(int(c.R)-int(c.G)) > 3 || absInt(int(c.G)-int(c.B)) > 3 {
+			t.Fatalf("tetrahedral 3D LUT neutral drift at x=%d: %+v", x, c)
+		}
+		prev = int(c.R)
+	}
+}
+
+func Test16BitMatrixTRCShadowPrecision(t *testing.T) {
+	// Linear-gamma (1.0) wide-gamut profile keeps extreme 16-bit shadow steps distinct after sRGB conversion.
+	rawICC := buildTestRGBICC(
+		"Linear Adobe RGB Test",
+		[3]float64{0.60974, 0.31111, 0.01947},
+		[3]float64{0.20528, 0.62567, 0.06087},
+		[3]float64{0.14919, 0.06322, 0.74457},
+		1.0,
+	)
+	src := image.NewNRGBA64(image.Rect(0, 0, 6, 1))
+	vals := []uint16{0, 100, 200, 300, 400, 500}
+	for i, v := range vals {
+		src.SetNRGBA64(i, 0, color.NRGBA64{R: v, G: v, B: v, A: 65535})
+	}
+	converted := ConvertImageToSRGB(src, rawICC)
+	out, ok := converted.(*image.NRGBA64)
+	if !ok {
+		t.Fatalf("expected *image.NRGBA64 output, got %T", converted)
+	}
+	prev := out.NRGBA64At(0, 0).R
+	for i := 1; i < len(vals); i++ {
+		cur := out.NRGBA64At(i, 0).R
+		if cur <= prev {
+			t.Fatalf("16-bit shadow quantization collapsed at i=%d (in=%d): prev=%d cur=%d", i, vals[i], prev, cur)
+		}
+		prev = cur
+	}
+}
+
+func TestPNGGammaChrmAndJPEGExifAdobeRGB(t *testing.T) {
+	// 1. Minimal PNG with gAMA=100000 (file gamma 1.0 -> linear encoding brightens midtone 128 to ~188).
+	writeChunk := func(buf *bytes.Buffer, typ string, payload []byte) {
+		_ = binary.Write(buf, binary.BigEndian, uint32(len(payload)))
+		buf.WriteString(typ)
+		buf.Write(payload)
+		_ = binary.Write(buf, binary.BigEndian, uint32(0)) // CRC unused by header scanner
+	}
+	var pngBuf bytes.Buffer
+	pngBuf.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	writeChunk(&pngBuf, "IHDR", make([]byte, 13))
+	gama := make([]byte, 4)
+	binary.BigEndian.PutUint32(gama, 100000)
+	writeChunk(&pngBuf, "gAMA", gama)
+	writeChunk(&pngBuf, "IDAT", []byte{0})
+	p := FallbackProfileFromRawData(pngBuf.Bytes())
+	if p == nil || p.IsSRGB() {
+		t.Fatalf("expected non-sRGB fallback profile for PNG gAMA=1.0, got %+v", p)
+	}
+	pImg := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	pImg.SetRGBA(0, 0, color.RGBA{128, 128, 128, 255})
+	BuildColorTransform(p, nil).TransformRGBA(pImg)
+	if g := pImg.RGBAAt(0, 0).G; g < 180 || g > 196 {
+		t.Fatalf("PNG gAMA=1.0 midtone 128 -> %d, want ~188", g)
+	}
+
+	// 2. Minimal JPEG with EXIF ColorSpace=0xFFFF + InteropIndex="R03\x00" (Adobe RGB 1998).
+	buildEXIFJPEG := func(colorSpace uint16, interop string) []byte {
+		tiff := make([]byte, 128)
+		copy(tiff[0:2], "II")
+		binary.LittleEndian.PutUint16(tiff[2:4], 0x2A)
+		binary.LittleEndian.PutUint32(tiff[4:8], 8) // IFD0 at 8
+		// IFD0: 1 entry (ExifIFD 0x8769 -> offset 26)
+		binary.LittleEndian.PutUint16(tiff[8:10], 1)
+		binary.LittleEndian.PutUint16(tiff[10:12], 0x8769)
+		binary.LittleEndian.PutUint16(tiff[12:14], 4)
+		binary.LittleEndian.PutUint32(tiff[14:18], 1)
+		binary.LittleEndian.PutUint32(tiff[18:22], 26)
+		// ExifIFD at 26: 2 entries (ColorSpace 0xA001, InteropIFD 0xA005 -> offset 56)
+		binary.LittleEndian.PutUint16(tiff[26:28], 2)
+		binary.LittleEndian.PutUint16(tiff[28:30], 0xA001)
+		binary.LittleEndian.PutUint16(tiff[30:32], 3)
+		binary.LittleEndian.PutUint32(tiff[32:36], 1)
+		binary.LittleEndian.PutUint16(tiff[36:38], colorSpace)
+		binary.LittleEndian.PutUint16(tiff[40:42], 0xA005)
+		binary.LittleEndian.PutUint16(tiff[42:44], 4)
+		binary.LittleEndian.PutUint32(tiff[44:48], 1)
+		binary.LittleEndian.PutUint32(tiff[48:52], 56)
+		// InteropIFD at 56: 1 entry (InteropIndex 0x0001 ASCII inline <=4 bytes)
+		binary.LittleEndian.PutUint16(tiff[56:58], 1)
+		binary.LittleEndian.PutUint16(tiff[58:60], 0x0001)
+		binary.LittleEndian.PutUint16(tiff[60:62], 2)
+		binary.LittleEndian.PutUint32(tiff[62:66], uint32(len(interop)))
+		copy(tiff[66:66+len(interop)], interop)
+
+		var jb bytes.Buffer
+		jb.Write([]byte{0xFF, 0xD8})
+		segLen := uint16(2 + 6 + len(tiff))
+		jb.Write([]byte{0xFF, 0xE1, byte(segLen >> 8), byte(segLen)})
+		jb.WriteString("Exif\x00\x00")
+		jb.Write(tiff)
+		jb.Write([]byte{0xFF, 0xD9})
+		return jb.Bytes()
+	}
+	adobeJPG := buildEXIFJPEG(0xFFFF, "R03\x00")
+	if !IsJPEGExifAdobeRGB(adobeJPG) {
+		t.Fatal("expected IsJPEGExifAdobeRGB=true for ColorSpace=0xFFFF + InteropIndex=R03")
+	}
+	if fp := FallbackProfileFromRawData(adobeJPG); fp == nil || fp.Description != "Adobe RGB (EXIF)" {
+		t.Fatalf("unexpected fallback profile for Adobe RGB JPEG: %+v", fp)
+	}
+	srgbJPG := buildEXIFJPEG(1, "R03\x00")
+	if IsJPEGExifAdobeRGB(srgbJPG) {
+		t.Fatal("expected IsJPEGExifAdobeRGB=false when ColorSpace=1 (sRGB)")
+	}
+}

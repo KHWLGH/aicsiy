@@ -105,6 +105,27 @@ func refHalveSharpRGBA(src *image.RGBA, opaque bool) *image.RGBA {
 	if w <= 0 || h <= 0 {
 		return dst
 	}
+	load := func(row []byte, off int, ch int) int32 {
+		if opaque {
+			return int32(srgbToLin14[row[off+ch]])
+		}
+		a := row[off+3]
+		if ch == 3 {
+			return int32(a)
+		}
+		if a == 0 {
+			return 0
+		}
+		if a == 255 {
+			return int32(srgbToLin14[row[off+ch]])
+		}
+		ai := int32(a)
+		sv := (int32(min(row[off+ch], a))*255 + ai/2) / ai
+		if sv > 255 {
+			sv = 255
+		}
+		return (int32(srgbToLin14[sv])*ai + 127) / 255
+	}
 	filt := func(sy int, x int, ch int) int32 {
 		if sy < 0 {
 			sy = 0
@@ -112,13 +133,15 @@ func refHalveSharpRGBA(src *image.RGBA, opaque bool) *image.RGBA {
 			sy = h - 1
 		}
 		row := src.Pix[sy*src.Stride:]
-		i0 := max(2*x-2, 0)*4 + ch
-		i1 := max(2*x-1, 0)*4 + ch
-		i2 := min(2*x, w-1)*4 + ch
-		i3 := min(2*x+1, w-1)*4 + ch
-		i4 := min(2*x+2, w-1)*4 + ch
-		i5 := min(2*x+3, w-1)*4 + ch
-		return 6*(int32(row[i0])+int32(row[i5])) - 35*(int32(row[i1])+int32(row[i4])) + 157*(int32(row[i2])+int32(row[i3]))
+		i0 := max(2*x-2, 0) * 4
+		i1 := max(2*x-1, 0) * 4
+		i2 := min(2*x, w-1) * 4
+		i3 := min(2*x+1, w-1) * 4
+		i4 := min(2*x+2, w-1) * 4
+		i5 := min(2*x+3, w-1) * 4
+		return 6*(load(row, i0, ch)+load(row, i5, ch)) -
+			35*(load(row, i1, ch)+load(row, i4, ch)) +
+			157*(load(row, i2, ch)+load(row, i3, ch))
 	}
 	for y := 0; y < dh; y++ {
 		for x := 0; x < dw; x++ {
@@ -129,9 +152,9 @@ func refHalveSharpRGBA(src *image.RGBA, opaque bool) *image.RGBA {
 			}
 			d := y*dst.Stride + x*4
 			if opaque {
-				dst.Pix[d+0] = byte(max(0, min(255, int(v(0)))))
-				dst.Pix[d+1] = byte(max(0, min(255, int(v(1)))))
-				dst.Pix[d+2] = byte(max(0, min(255, int(v(2)))))
+				dst.Pix[d+0] = lin14ToSrgb[max(0, min(16383, int(v(0))))]
+				dst.Pix[d+1] = lin14ToSrgb[max(0, min(16383, int(v(1))))]
+				dst.Pix[d+2] = lin14ToSrgb[max(0, min(16383, int(v(2))))]
 				dst.Pix[d+3] = 255
 				continue
 			}
@@ -142,9 +165,11 @@ func refHalveSharpRGBA(src *image.RGBA, opaque bool) *image.RGBA {
 			if a > 255 {
 				a = 255
 			}
-			dst.Pix[d+0] = byte(max(0, min(int(a), int(v(0)))))
-			dst.Pix[d+1] = byte(max(0, min(int(a), int(v(1)))))
-			dst.Pix[d+2] = byte(max(0, min(int(a), int(v(2)))))
+			for ch := range 3 {
+				u := (v(ch)*255 + a/2) / a
+				u = max(0, min(16383, u))
+				dst.Pix[d+ch] = byte((int32(lin14ToSrgb[u])*a + 127) / 255)
+			}
 			dst.Pix[d+3] = byte(a)
 		}
 	}

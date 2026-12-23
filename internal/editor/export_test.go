@@ -687,3 +687,70 @@ func TestHDRPresentShaderMatchesGradeShader(t *testing.T) {
 		}
 	}
 }
+
+func TestEncodeClipboardPNGMultiStripBitExact(t *testing.T) {
+	const w, h = 360, 220
+	parentNRGBA := image.NewNRGBA(image.Rect(-5, -3, w+7, h+5))
+	parentRGBA := image.NewRGBA(image.Rect(-5, -3, w+7, h+5))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			a := uint8(255)
+			if (x+y)%17 == 0 {
+				a = 0
+			} else if (x*3+y)%13 == 0 {
+				a = uint8(1 + (x*11+y*7)%254)
+			}
+			nr := color.NRGBA{R: uint8((x*3 + y) % 256), G: uint8((x + y*5) % 256), B: uint8((x*7 + y*2) % 256), A: a}
+			parentNRGBA.SetNRGBA(x, y, nr)
+			parentRGBA.SetRGBA(x, y, color.RGBAModel.Convert(nr).(color.RGBA))
+		}
+	}
+	subNRGBA := parentNRGBA.SubImage(image.Rect(0, 0, w, h)).(*image.NRGBA)
+	subRGBA := parentRGBA.SubImage(image.Rect(0, 0, w, h)).(*image.RGBA)
+	opaqueNRGBA := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			opaqueNRGBA.SetNRGBA(x, y, color.NRGBA{R: uint8(x), G: uint8(y), B: uint8(x + y), A: 255})
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		img  image.Image
+	}{
+		{"nrgba_opaque_multistrip", opaqueNRGBA},
+		{"nrgba_alpha_subimage_multistrip", subNRGBA},
+		{"rgba_alpha_subimage_multistrip", subRGBA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fastData, err := EncodeClipboardPNG(tc.img)
+			if err != nil {
+				t.Fatalf("EncodeClipboardPNG failed: %v", err)
+			}
+			var stdBuf bytes.Buffer
+			if err := (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&stdBuf, tc.img); err != nil {
+				t.Fatalf("stdlib png encode failed: %v", err)
+			}
+			gotImg, err := png.Decode(bytes.NewReader(fastData))
+			if err != nil {
+				t.Fatalf("decode fast PNG failed: %v", err)
+			}
+			wantImg, err := png.Decode(bytes.NewReader(stdBuf.Bytes()))
+			if err != nil {
+				t.Fatalf("decode std PNG failed: %v", err)
+			}
+			if gotImg.Bounds() != wantImg.Bounds() {
+				t.Fatalf("bounds mismatch: %v vs %v", gotImg.Bounds(), wantImg.Bounds())
+			}
+			b := wantImg.Bounds()
+			for y := b.Min.Y; y < b.Max.Y; y++ {
+				for x := b.Min.X; x < b.Max.X; x++ {
+					gc := color.NRGBAModel.Convert(gotImg.At(x, y)).(color.NRGBA)
+					wc := color.NRGBAModel.Convert(wantImg.At(x, y)).(color.NRGBA)
+					if gc != wc {
+						t.Fatalf("pixel (%d,%d) mismatch: got %+v want %+v", x, y, gc, wc)
+					}
+				}
+			}
+		})
+	}
+}

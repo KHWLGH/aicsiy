@@ -595,18 +595,10 @@ func (a *AppUI) buildHSLMixerEditor(c *myui.Context) {
 		}
 	})
 
-	fmtInt := func(v float64) string {
-		iv := int(math.Round(v))
-		if iv > 0 {
-			return fmt.Sprintf("+%d", iv)
-		}
-		return fmt.Sprintf("%d", iv)
-	}
-
 	bandCol := bands[sel].col
 	bandTint := myui.RGBA(bandCol.R, bandCol.G, bandCol.B, 0.45)
 	bandPtr := &a.Recipe.HSL[sel]
-	a.darkroomSliderTinted(c, fmt.Sprintf("sl-hsl-hue-%d", sel), tr.HSLHue, tr.SliderResetTip, &bandPtr.Hue, -50, 50, fmtInt, myui.Transparent, myui.Transparent)
-	a.darkroomSliderTinted(c, fmt.Sprintf("sl-hsl-sat-%d", sel), tr.HSLSat, tr.SliderResetTip, &bandPtr.Sat, -50, 50, fmtInt, myui.RGBA(148, 163, 184, 0.22), bandTint)
-	a.darkroomSliderTinted(c, fmt.Sprintf("sl-hsl-lum-%d", sel), tr.HSLLum, tr.SliderResetTip, &bandPtr.Lum, -50, 50, fmtInt, myui.RGBA(15, 23, 42, 0.45), myui.RGBA(248, 250, 252, 0.35))
+	a.darkroomSliderTintedKeys(c, hslHueSliderKeys[sel], tr.HSLHue, tr.SliderResetTip, &bandPtr.Hue, -50, 50, formatSignedInt, myui.Transparent, myui.Transparent)
+	a.darkroomSliderTintedKeys(c, hslSatSliderKeys[sel], tr.HSLSat, tr.SliderResetTip, &bandPtr.Sat, -50, 50, formatSignedInt, myui.RGBA(148, 163, 184, 0.22), bandTint)
+	a.darkroomSliderTintedKeys(c, hslLumSliderKeys[sel], tr.HSLLum, tr.SliderResetTip, &bandPtr.Lum, -50, 50, formatSignedInt, myui.RGBA(15, 23, 42, 0.45), myui.RGBA(248, 250, 252, 0.35))
 }

@@ -239,6 +239,18 @@ func TestFastCbrtF32AndPaletteParity(t *testing.T) {
 			maxErr = d
 		}
 	}
+	for _, v := range []float32{
+		-0.5, -1e-4, 0,
+		math.Nextafter32(1.0/256.0, 0), 1.0 / 256.0,
+		math.Nextafter32(1.0/16.0, 0), 1.0 / 16.0,
+		math.Nextafter32(1.0, 0), 1.0,
+	} {
+		got := float64(fastCbrtF32(v))
+		want := math.Cbrt(float64(v))
+		if d := math.Abs(got - want); d > maxErr {
+			maxErr = d
+		}
+	}
 	if maxErr > 1e-5 {
 		t.Fatalf("fastCbrtF32 max error = %g > 1e-5", maxErr)
 	}

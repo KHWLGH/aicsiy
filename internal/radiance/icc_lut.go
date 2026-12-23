@@ -125,28 +125,34 @@ func (l *ICCLUT) evalCLUT(v [4]float64) [3]float64 {
 		p1 := clamp01F(v[1]) * float64(g1-1)
 		p2 := clamp01F(v[2]) * float64(g2-1)
 		i0, i1, i2 := min(int(p0), g0-2), min(int(p1), g1-2), min(int(p2), g2-2)
-		f0, f1, f2 := p0-float64(i0), p1-float64(i1), p2-float64(i2)
+		fr, fg, fb := p0-float64(i0), p1-float64(i1), p2-float64(i2)
 		s2 := l.OutCh
 		s1 := g2 * s2
 		s0 := g1 * s1
 		base := i0*s0 + i1*s1 + i2*s2
+		clut := l.CLUT
 		var out [3]float64
 		for c := 0; c < 3 && c < l.OutCh; c++ {
-			c000 := l.CLUT[base+c]
-			c001 := l.CLUT[base+s2+c]
-			c010 := l.CLUT[base+s1+c]
-			c011 := l.CLUT[base+s1+s2+c]
-			c100 := l.CLUT[base+s0+c]
-			c101 := l.CLUT[base+s0+s2+c]
-			c110 := l.CLUT[base+s0+s1+c]
-			c111 := l.CLUT[base+s0+s1+s2+c]
-			c00 := c000 + (c001-c000)*f2
-			c01 := c010 + (c011-c010)*f2
-			c10 := c100 + (c101-c100)*f2
-			c11 := c110 + (c111-c110)*f2
-			c0 := c00 + (c01-c00)*f1
-			c1 := c10 + (c11-c10)*f1
-			out[c] = c0 + (c1-c0)*f0
+			b0 := base + c
+			c000 := clut[b0]
+			c111 := clut[b0+s0+s1+s2]
+			if fr >= fg {
+				if fg >= fb {
+					out[c] = (1-fr)*c000 + (fr-fg)*clut[b0+s0] + (fg-fb)*clut[b0+s0+s1] + fb*c111
+				} else if fr >= fb {
+					out[c] = (1-fr)*c000 + (fr-fb)*clut[b0+s0] + (fb-fg)*clut[b0+s0+s2] + fg*c111
+				} else {
+					out[c] = (1-fb)*c000 + (fb-fr)*clut[b0+s2] + (fr-fg)*clut[b0+s0+s2] + fg*c111
+				}
+			} else {
+				if fb >= fg {
+					out[c] = (1-fb)*c000 + (fb-fg)*clut[b0+s2] + (fg-fr)*clut[b0+s1+s2] + fr*c111
+				} else if fb >= fr {
+					out[c] = (1-fg)*c000 + (fg-fb)*clut[b0+s1] + (fb-fr)*clut[b0+s1+s2] + fr*c111
+				} else {
+					out[c] = (1-fg)*c000 + (fg-fr)*clut[b0+s1] + (fr-fb)*clut[b0+s0+s1] + fb*c111
+				}
+			}
 		}
 		return out
 	case 4:
@@ -159,7 +165,7 @@ func (l *ICCLUT) evalCLUT(v [4]float64) [3]float64 {
 		p2 := clamp01F(v[2]) * float64(g2-1)
 		p3 := clamp01F(v[3]) * float64(g3-1)
 		i0, i1, i2, i3 := min(int(p0), g0-2), min(int(p1), g1-2), min(int(p2), g2-2), min(int(p3), g3-2)
-		f0, f1, f2, f3 := float32(p0-float64(i0)), float32(p1-float64(i1)), float32(p2-float64(i2)), float32(p3-float64(i3))
+		f0, f1, f2, f3 := p0-float64(i0), p1-float64(i1), p2-float64(i2), p3-float64(i3)
 		s3 := l.OutCh
 		s2 := g3 * s3
 		s1 := g2 * s2
@@ -169,22 +175,22 @@ func (l *ICCLUT) evalCLUT(v [4]float64) [3]float64 {
 		var out [3]float64
 		for c := 0; c < 3 && c < l.OutCh; c++ {
 			b0 := base + c
-			c000 := float32(clut[b0]) + (float32(clut[b0+s3])-float32(clut[b0]))*f3
-			c001 := float32(clut[b0+s2]) + (float32(clut[b0+s2+s3])-float32(clut[b0+s2]))*f3
-			c010 := float32(clut[b0+s1]) + (float32(clut[b0+s1+s3])-float32(clut[b0+s1]))*f3
-			c011 := float32(clut[b0+s1+s2]) + (float32(clut[b0+s1+s2+s3])-float32(clut[b0+s1+s2]))*f3
+			c000 := clut[b0] + (clut[b0+s3]-clut[b0])*f3
+			c001 := clut[b0+s2] + (clut[b0+s2+s3]-clut[b0+s2])*f3
+			c010 := clut[b0+s1] + (clut[b0+s1+s3]-clut[b0+s1])*f3
+			c011 := clut[b0+s1+s2] + (clut[b0+s1+s2+s3]-clut[b0+s1+s2])*f3
 			b1 := b0 + s0
-			c100 := float32(clut[b1]) + (float32(clut[b1+s3])-float32(clut[b1]))*f3
-			c101 := float32(clut[b1+s2]) + (float32(clut[b1+s2+s3])-float32(clut[b1+s2]))*f3
-			c110 := float32(clut[b1+s1]) + (float32(clut[b1+s1+s3])-float32(clut[b1+s1]))*f3
-			c111 := float32(clut[b1+s1+s2]) + (float32(clut[b1+s1+s2+s3])-float32(clut[b1+s1+s2]))*f3
+			c100 := clut[b1] + (clut[b1+s3]-clut[b1])*f3
+			c101 := clut[b1+s2] + (clut[b1+s2+s3]-clut[b1+s2])*f3
+			c110 := clut[b1+s1] + (clut[b1+s1+s3]-clut[b1+s1])*f3
+			c111 := clut[b1+s1+s2] + (clut[b1+s1+s2+s3]-clut[b1+s1+s2])*f3
 			c00 := c000 + (c001-c000)*f2
 			c01 := c010 + (c011-c010)*f2
 			c10 := c100 + (c101-c100)*f2
 			c11 := c110 + (c111-c110)*f2
 			c0 := c00 + (c01-c00)*f1
 			c1 := c10 + (c11-c10)*f1
-			out[c] = float64(c0 + (c1-c0)*f0)
+			out[c] = c0 + (c1-c0)*f0
 		}
 		return out
 	default:
@@ -503,8 +509,48 @@ func parseCurveSequence(b []byte, count int) ([][]float64, bool) {
 		if !ok {
 			return nil, false
 		}
-		tbl := make([]float64, 256)
-		copy(tbl, trc.inLUT[:])
+		tbl := make([]float64, 1024)
+		for j := 0; j < 1024; j++ {
+			pos255 := float64(j) * 255.0 / 1023.0
+			lo := int(pos255)
+			if lo >= 255 {
+				tbl[j] = trc.inLUT[255]
+			} else {
+				frac := pos255 - float64(lo)
+				tbl[j] = trc.inLUT[lo]*(1-frac) + trc.inLUT[lo+1]*frac
+			}
+		}
+		// Sample exact curve values when available so 1024-entry curves avoid 256-entry pre-quantization.
+		switch tag {
+		case "curv":
+			cnt := int(binary.BigEndian.Uint32(b[pos+8 : pos+12]))
+			if cnt == 0 {
+				for j := 0; j < 1024; j++ {
+					tbl[j] = float64(j) / 1023.0
+				}
+			} else if cnt == 1 {
+				gamma := float64(binary.BigEndian.Uint16(b[pos+12:pos+14])) / 256.0
+				if gamma > 0.01 && gamma <= 20 {
+					for j := 0; j < 1024; j++ {
+						tbl[j] = math.Pow(float64(j)/1023.0, gamma)
+					}
+				}
+			} else if cnt > 1 {
+				srcPts := make([]float64, cnt)
+				for k := 0; k < cnt; k++ {
+					srcPts[k] = float64(binary.BigEndian.Uint16(b[pos+12+k*2:pos+14+k*2])) / 65535.0
+				}
+				for j := 0; j < 1024; j++ {
+					tbl[j] = evalCurveTable(srcPts, float64(j)/1023.0)
+				}
+			}
+		case "para":
+			if trc2, ok2 := parseICCTRCWithMode(b[pos:pos+sz], true); ok2 {
+				for j := 0; j < 1024; j++ {
+					tbl[j] = evalInTRC(&trc2.inFine, &trc2.inCoarse, float64(j)/1023.0)
+				}
+			}
+		}
 		out = append(out, tbl)
 		pos += sz
 		if rem := pos & 3; rem != 0 {
@@ -596,15 +642,50 @@ func xyzD50ToLab(xyz [3]float64) (L, a, b float64) {
 	return 116.0*fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)
 }
 
+func applyBPCXYZ(xyz [3]float64, srcBP, dstBP float64) [3]float64 {
+	if math.Abs(srcBP-dstBP) <= 0.0005 || srcBP >= 0.9 || dstBP >= 0.9 {
+		return xyz
+	}
+	scale := (1.0 - dstBP) / (1.0 - srcBP)
+	offset := (dstBP - srcBP) / (1.0 - srcBP)
+	return [3]float64{
+		max(0, xyz[0]*scale+0.96422*offset),
+		max(0, xyz[1]*scale+offset),
+		max(0, xyz[2]*scale+0.82521*offset),
+	}
+}
+
+func evalInTRC(fine *[1025]float64, coarse *[4097]float64, x float64) float64 {
+	x = clamp01F(x)
+	const fineMax = 1.0 / 64.0
+	if x <= fineMax {
+		pos := x * 65536.0
+		lo := min(int(pos), 1023)
+		frac := pos - float64(lo)
+		return fine[lo]*(1-frac) + fine[lo+1]*frac
+	}
+	pos := x * 4096.0
+	lo := min(int(pos), 4095)
+	frac := pos - float64(lo)
+	return coarse[lo]*(1-frac) + coarse[lo+1]*frac
+}
+
 // rgbToXYZD50 maps normalized [0..1] RGB through Matrix+TRC or A2B0 LUT into CIE XYZ D50.
 func (p *ICCProfile) rgbToXYZD50(r, g, b float64) [3]float64 {
 	if p == nil || p.IsSRGB() {
 		return srgbToXYZD50.mul([3]float64{Linear(r), Linear(g), Linear(b)})
 	}
 	if p.HasMatrix {
-		lr := evalLUT256(&p.InLUT[0], r)
-		lg := evalLUT256(&p.InLUT[1], g)
-		lb := evalLUT256(&p.InLUT[2], b)
+		var lr, lg, lb float64
+		if p.InCoarse[0][4096] > 0 {
+			lr = evalInTRC(&p.InFine[0], &p.InCoarse[0], r)
+			lg = evalInTRC(&p.InFine[1], &p.InCoarse[1], g)
+			lb = evalInTRC(&p.InFine[2], &p.InCoarse[2], b)
+		} else {
+			lr = evalLUT256(&p.InLUT[0], r)
+			lg = evalLUT256(&p.InLUT[1], g)
+			lb = evalLUT256(&p.InLUT[2], b)
+		}
 		return p.ToXYZD50.mul([3]float64{lr, lg, lb})
 	}
 	if p.A2B0 != nil && p.A2B0.InCh == 3 {
@@ -646,7 +727,7 @@ func evalLUT256(lut *[256]float64, x float64) float64 {
 	return lut[lo]*(1-frac) + lut[lo+1]*frac
 }
 
-const lut3DGrid = 17
+const lut3DGrid = 33
 
 type lut3DCacheEntry struct {
 	srcRaw []byte
@@ -701,7 +782,14 @@ func buildLUT3DTransform(srcICC, dstICC *ICCProfile) *ICCTransform {
 	}
 	lut3DCacheMu.RUnlock()
 
-	tbl := new([lut3DGrid * lut3DGrid * lut3DGrid][3]uint8)
+	tbl := new([lut3DGrid * lut3DGrid * lut3DGrid][3]uint16)
+	var srcBP, dstBP float64
+	if srcICC != nil {
+		srcBP = srcICC.BlackPointY
+	}
+	if dstICC != nil {
+		dstBP = dstICC.BlackPointY
+	}
 	const inv = 1.0 / float64(lut3DGrid-1)
 	for ri := 0; ri < lut3DGrid; ri++ {
 		r := float64(ri) * inv
@@ -709,12 +797,12 @@ func buildLUT3DTransform(srcICC, dstICC *ICCProfile) *ICCTransform {
 			g := float64(gi) * inv
 			for bi := 0; bi < lut3DGrid; bi++ {
 				b := float64(bi) * inv
-				xyz := srcICC.rgbToXYZD50(r, g, b)
+				xyz := applyBPCXYZ(srcICC.rgbToXYZD50(r, g, b), srcBP, dstBP)
 				out := dstICC.xyzD50ToRGB(xyz)
 				idx := (ri*lut3DGrid+gi)*lut3DGrid + bi
-				tbl[idx][0] = uint8(clamp01F(out[0])*255.0 + 0.5)
-				tbl[idx][1] = uint8(clamp01F(out[1])*255.0 + 0.5)
-				tbl[idx][2] = uint8(clamp01F(out[2])*255.0 + 0.5)
+				tbl[idx][0] = uint16(clamp01F(out[0])*65535.0 + 0.5)
+				tbl[idx][1] = uint16(clamp01F(out[1])*65535.0 + 0.5)
+				tbl[idx][2] = uint16(clamp01F(out[2])*65535.0 + 0.5)
 			}
 		}
 	}
@@ -746,20 +834,26 @@ func (t *ICCTransform) evalLUT3D(r8, g8, b8 uint8) (uint8, uint8, uint8) {
 	var res [3]uint8
 	for c := 0; c < 3; c++ {
 		c000 := float64(tbl[base][c])
-		c001 := float64(tbl[base+1][c])
-		c010 := float64(tbl[base+s1][c])
-		c011 := float64(tbl[base+s1+1][c])
-		c100 := float64(tbl[base+s0][c])
-		c101 := float64(tbl[base+s0+1][c])
-		c110 := float64(tbl[base+s0+s1][c])
 		c111 := float64(tbl[base+s0+s1+1][c])
-		c00 := c000 + (c001-c000)*fb
-		c01 := c010 + (c011-c010)*fb
-		c10 := c100 + (c101-c100)*fb
-		c11 := c110 + (c111-c110)*fb
-		c0 := c00 + (c01-c00)*fg
-		c1 := c10 + (c11-c10)*fg
-		res[c] = uint8(min(max(c0+(c1-c0)*fr+0.5, 0), 255))
+		var v float64
+		if fr >= fg {
+			if fg >= fb {
+				v = (1-fr)*c000 + (fr-fg)*float64(tbl[base+s0][c]) + (fg-fb)*float64(tbl[base+s0+s1][c]) + fb*c111
+			} else if fr >= fb {
+				v = (1-fr)*c000 + (fr-fb)*float64(tbl[base+s0][c]) + (fb-fg)*float64(tbl[base+s0+1][c]) + fg*c111
+			} else {
+				v = (1-fb)*c000 + (fb-fr)*float64(tbl[base+1][c]) + (fr-fg)*float64(tbl[base+s0+1][c]) + fg*c111
+			}
+		} else {
+			if fb >= fg {
+				v = (1-fb)*c000 + (fb-fg)*float64(tbl[base+1][c]) + (fg-fr)*float64(tbl[base+s1+1][c]) + fr*c111
+			} else if fb >= fr {
+				v = (1-fg)*c000 + (fg-fb)*float64(tbl[base+s1][c]) + (fb-fr)*float64(tbl[base+s1+1][c]) + fr*c111
+			} else {
+				v = (1-fg)*c000 + (fg-fr)*float64(tbl[base+s1][c]) + (fr-fb)*float64(tbl[base+s0+s1][c]) + fb*c111
+			}
+		}
+		res[c] = uint8(min(max((v*255.0/65535.0)+0.5, 0), 255))
 	}
 	return res[0], res[1], res[2]
 }
@@ -782,6 +876,11 @@ func ApplyCMYKICC(src *image.CMYK, rawData []byte) (*image.RGBA, string) {
 	dstProf := EffectiveDisplayICCProfile()
 	dstIsSRGB := dstProf == nil || dstProf.IsSRGB()
 	dstIsMat := !dstIsSRGB && dstProf.HasMatrix
+	var dstBP float64
+	if dstProf != nil {
+		dstBP = dstProf.BlackPointY
+	}
+	srcBP := p.BlackPointY
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
 	baseX, baseY := b.Min.X-src.Rect.Min.X, b.Min.Y-src.Rect.Min.Y
@@ -799,7 +898,7 @@ func ApplyCMYKICC(src *image.CMYK, rawData []byte) (*image.RGBA, string) {
 					float64(srow[i+3]) / 255.0,
 				}
 				pcs := p.A2B0.Eval(cmyk)
-				xyz := pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV2Lab16)
+				xyz := applyBPCXYZ(pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV2Lab16), srcBP, dstBP)
 				switch {
 				case dstIsSRGB:
 					lin := xyzD50ToSRGB.mul(xyz)
@@ -858,7 +957,7 @@ func ConvertImageToSRGB(src image.Image, iccBytes []byte) image.Image {
 							float64(srow[i+2]) / 255.0,
 							float64(srow[i+3]) / 255.0,
 						})
-						xyz := pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV2Lab16)
+						xyz := applyBPCXYZ(pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV2Lab16), p.BlackPointY, 0)
 						lin := xyzD50ToSRGB.mul(xyz)
 						drow[i+0] = srgbEncodeLUT[outLUTIndex(lin[0])]
 						drow[i+1] = srgbEncodeLUT[outLUTIndex(lin[1])]
@@ -894,6 +993,7 @@ func ConvertImageToSRGB(src image.Image, iccBytes []byte) image.Image {
 		out := image.NewNRGBA64(image.Rect(0, 0, w, h))
 		read := StraightSampler(src)
 		useLUT3D := xf.lut3D != nil
+		useInHi := p.HasMatrix && p.InCoarse[0][4096] > 0
 		m := xf.mat
 		m00, m01, m02 := m[0][0], m[0][1], m[0][2]
 		m10, m11, m12 := m[1][0], m[1][1], m[1][2]
@@ -911,9 +1011,16 @@ func ConvertImageToSRGB(src image.Image, iccBytes []byte) image.Image {
 						rf, gf, bf := float64(r16)*inv65535, float64(g16)*inv65535, float64(b16)*inv65535
 						var dr, dg, db float64
 						if useLUT3D {
-							xyz := p.rgbToXYZD50(rf, gf, bf)
+							xyz := applyBPCXYZ(p.rgbToXYZD50(rf, gf, bf), p.BlackPointY, 0)
 							lin := xyzD50ToSRGB.mul(xyz)
 							dr, dg, db = lin[0], lin[1], lin[2]
+						} else if useInHi {
+							lr := evalInTRC(&p.InFine[0], &p.InCoarse[0], rf)
+							lg := evalInTRC(&p.InFine[1], &p.InCoarse[1], gf)
+							lb := evalInTRC(&p.InFine[2], &p.InCoarse[2], bf)
+							dr = m00*lr + m01*lg + m02*lb
+							dg = m10*lr + m11*lg + m12*lb
+							db = m20*lr + m21*lg + m22*lb
 						} else {
 							lr := evalLUT256(inR, rf)
 							lg := evalLUT256(inG, gf)

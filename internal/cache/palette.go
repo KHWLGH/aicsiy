@@ -1,7 +1,6 @@
 package cache
 
 import (
-	"fmt"
 	"image"
 	"image/color"
 	"math"
@@ -141,7 +140,13 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 	// Pick first centroid as the darkest/most common anchor, then iteratively pick the
 	// farthest point in perceptual Oklab distance (with a small chroma boost so luminous
 	// accents like moonlight or highlights earn their own swatch).
-	centroids := make([]oklab, 0, k)
+	var centBuf [16]oklab
+	var centroids []oklab
+	if k <= len(centBuf) {
+		centroids = centBuf[:0]
+	} else {
+		centroids = make([]oklab, 0, k)
+	}
 	firstIdx := 0
 	minL := float32(math.MaxFloat32)
 	for i, s := range samples {
@@ -181,8 +186,17 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 	}
 
 	actualK := len(centroids)
-	counts := make([]int, actualK)
-	sums := make([]oklab, actualK)
+	var countsBuf [16]int
+	var sumsBuf [16]oklab
+	var counts []int
+	var sums []oklab
+	if actualK <= len(countsBuf) {
+		counts = countsBuf[:actualK]
+		sums = sumsBuf[:actualK]
+	} else {
+		counts = make([]int, actualK)
+		sums = make([]oklab, actualK)
+	}
 	var prevAssign []uint8
 	var prevAssignWide []int
 	if actualK <= 255 {
@@ -193,46 +207,135 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 	}
 
 	// Run up to 12 iterations of Lloyd's K-Means in Oklab space.
-	for iter := 0; iter < 12; iter++ {
-		for j := 0; j < actualK; j++ {
-			counts[j] = 0
-			sums[j] = oklab{}
-		}
-		changed := iter == 0
-		for i, s := range samples {
-			bestJ := 0
-			bestD := dist2Oklab(s, centroids[0])
-			for j := 1; j < actualK; j++ {
-				if d := dist2Oklab(s, centroids[j]); d < bestD {
+	if actualK == 5 {
+		_ = prevAssign[len(samples)-1]
+		c0l, c0a, c0b := centroids[0].l, centroids[0].a, centroids[0].b
+		c1l, c1a, c1b := centroids[1].l, centroids[1].a, centroids[1].b
+		c2l, c2a, c2b := centroids[2].l, centroids[2].a, centroids[2].b
+		c3l, c3a, c3b := centroids[3].l, centroids[3].a, centroids[3].b
+		c4l, c4a, c4b := centroids[4].l, centroids[4].a, centroids[4].b
+		for iter := 0; iter < 12; iter++ {
+			var cnt [5]int
+			var sum [5]oklab
+			changed := iter == 0
+			for i, s := range samples {
+				dl := s.l - c0l
+				da := s.a - c0a
+				db := s.b - c0b
+				bestD := dl*dl + da*da + db*db
+				bestJ := uint8(0)
+
+				dl = s.l - c1l
+				da = s.a - c1a
+				db = s.b - c1b
+				if d := dl*dl + da*da + db*db; d < bestD {
 					bestD = d
-					bestJ = j
+					bestJ = 1
 				}
-			}
-			if prevAssign != nil {
-				bj := uint8(bestJ)
-				if prevAssign[i] != bj {
-					prevAssign[i] = bj
+				dl = s.l - c2l
+				da = s.a - c2a
+				db = s.b - c2b
+				if d := dl*dl + da*da + db*db; d < bestD {
+					bestD = d
+					bestJ = 2
+				}
+				dl = s.l - c3l
+				da = s.a - c3a
+				db = s.b - c3b
+				if d := dl*dl + da*da + db*db; d < bestD {
+					bestD = d
+					bestJ = 3
+				}
+				dl = s.l - c4l
+				da = s.a - c4a
+				db = s.b - c4b
+				if d := dl*dl + da*da + db*db; d < bestD {
+					bestJ = 4
+				}
+
+				if prevAssign[i] != bestJ {
+					prevAssign[i] = bestJ
 					changed = true
 				}
-			} else if prevAssignWide[i] != bestJ {
-				prevAssignWide[i] = bestJ
-				changed = true
+				cnt[bestJ]++
+				sum[bestJ].l += s.l
+				sum[bestJ].a += s.a
+				sum[bestJ].b += s.b
 			}
-			counts[bestJ]++
-			sums[bestJ].l += s.l
-			sums[bestJ].a += s.a
-			sums[bestJ].b += s.b
+			for j := range 5 {
+				counts[j] = cnt[j]
+			}
+			if !changed {
+				break
+			}
+			if cnt[0] > 0 {
+				inv := float32(1.0) / float32(cnt[0])
+				c0l, c0a, c0b = sum[0].l*inv, sum[0].a*inv, sum[0].b*inv
+			}
+			if cnt[1] > 0 {
+				inv := float32(1.0) / float32(cnt[1])
+				c1l, c1a, c1b = sum[1].l*inv, sum[1].a*inv, sum[1].b*inv
+			}
+			if cnt[2] > 0 {
+				inv := float32(1.0) / float32(cnt[2])
+				c2l, c2a, c2b = sum[2].l*inv, sum[2].a*inv, sum[2].b*inv
+			}
+			if cnt[3] > 0 {
+				inv := float32(1.0) / float32(cnt[3])
+				c3l, c3a, c3b = sum[3].l*inv, sum[3].a*inv, sum[3].b*inv
+			}
+			if cnt[4] > 0 {
+				inv := float32(1.0) / float32(cnt[4])
+				c4l, c4a, c4b = sum[4].l*inv, sum[4].a*inv, sum[4].b*inv
+			}
 		}
-		if !changed {
-			break
-		}
-		for j := 0; j < actualK; j++ {
-			if counts[j] > 0 {
-				inv := float32(1.0) / float32(counts[j])
-				centroids[j] = oklab{
-					l: sums[j].l * inv,
-					a: sums[j].a * inv,
-					b: sums[j].b * inv,
+		centroids[0] = oklab{l: c0l, a: c0a, b: c0b}
+		centroids[1] = oklab{l: c1l, a: c1a, b: c1b}
+		centroids[2] = oklab{l: c2l, a: c2a, b: c2b}
+		centroids[3] = oklab{l: c3l, a: c3a, b: c3b}
+		centroids[4] = oklab{l: c4l, a: c4a, b: c4b}
+	} else {
+		for iter := 0; iter < 12; iter++ {
+			for j := 0; j < actualK; j++ {
+				counts[j] = 0
+				sums[j] = oklab{}
+			}
+			changed := iter == 0
+			for i, s := range samples {
+				bestJ := 0
+				bestD := dist2Oklab(s, centroids[0])
+				for j := 1; j < actualK; j++ {
+					if d := dist2Oklab(s, centroids[j]); d < bestD {
+						bestD = d
+						bestJ = j
+					}
+				}
+				if prevAssign != nil {
+					bj := uint8(bestJ)
+					if prevAssign[i] != bj {
+						prevAssign[i] = bj
+						changed = true
+					}
+				} else if prevAssignWide[i] != bestJ {
+					prevAssignWide[i] = bestJ
+					changed = true
+				}
+				counts[bestJ]++
+				sums[bestJ].l += s.l
+				sums[bestJ].a += s.a
+				sums[bestJ].b += s.b
+			}
+			if !changed {
+				break
+			}
+			for j := 0; j < actualK; j++ {
+				if counts[j] > 0 {
+					inv := float32(1.0) / float32(counts[j])
+					centroids[j] = oklab{
+						l: sums[j].l * inv,
+						a: sums[j].a * inv,
+						b: sums[j].b * inv,
+					}
 				}
 			}
 		}
@@ -240,22 +343,42 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 
 	total := float64(len(samples))
 	swatches := make([]Swatch, 0, actualK)
-	seenHex := make(map[string]bool, actualK)
+	var seenBuf [16]uint32
+	seenCount := 0
+	var seenRGB map[uint32]bool
+	if actualK > len(seenBuf) {
+		seenRGB = make(map[uint32]bool, actualK)
+	}
 	for j := 0; j < actualK; j++ {
 		if counts[j] == 0 {
 			continue
 		}
 		r, g, b := oklabToSRGB(centroids[j])
-		hex := fmt.Sprintf("#%02X%02X%02X", r, g, b)
-		if seenHex[hex] {
-			continue
+		rgbKey := uint32(r)<<16 | uint32(g)<<8 | uint32(b)
+		if seenRGB != nil {
+			if seenRGB[rgbKey] {
+				continue
+			}
+			seenRGB[rgbKey] = true
+		} else {
+			dup := false
+			for i := range seenCount {
+				if seenBuf[i] == rgbKey {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				continue
+			}
+			seenBuf[seenCount] = rgbKey
+			seenCount++
 		}
-		seenHex[hex] = true
 		swatches = append(swatches, Swatch{
 			R:      r,
 			G:      g,
 			B:      b,
-			Hex:    hex,
+			Hex:    formatHexRGB(r, g, b),
 			L:      float64(centroids[j].l),
 			Weight: float64(counts[j]) / total,
 		})
@@ -271,6 +394,12 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 		return swatches[i].Weight > swatches[j].Weight
 	})
 	return swatches
+}
+
+func formatHexRGB(r, g, b uint8) string {
+	const digits = "0123456789ABCDEF"
+	buf := [7]byte{'#', digits[r>>4], digits[r&0xF], digits[g>>4], digits[g&0xF], digits[b>>4], digits[b&0xF]}
+	return string(buf[:])
 }
 
 func dist2Oklab(x, y oklab) float32 {
@@ -293,17 +422,17 @@ var (
 		}
 		return t
 	}()
-	cbrtFineLUT = func() [257]float32 {
-		var t [257]float32
+	cbrtFineLUT = func() [1025]float32 {
+		var t [1025]float32
 		for i := range t {
-			t[i] = float32(math.Cbrt((float64(i) / 256.0) / 64.0))
+			t[i] = float32(math.Cbrt(1.0/256.0 + (float64(i)/1024.0)*(15.0/256.0)))
 		}
 		return t
 	}()
 	cbrtCoarseLUT = func() [1025]float32 {
 		var t [1025]float32
 		for i := range t {
-			t[i] = float32(math.Cbrt(float64(i) / 1024.0))
+			t[i] = float32(math.Cbrt(1.0/16.0 + (float64(i)/1024.0)*(15.0/16.0)))
 		}
 		return t
 	}()
@@ -313,37 +442,34 @@ func fastCbrtF32(v float32) float32 {
 	if v == 0 {
 		return 0
 	}
-	if v < 0 {
+	if v < 1.0/256.0 {
 		return float32(math.Cbrt(float64(v)))
 	}
 	if v >= 1.0 {
 		return 1.0
 	}
-	if v < 1.0/16384.0 {
-		return float32(math.Cbrt(float64(v)))
-	}
-	var y float32
-	if v < 1.0/64.0 {
-		fx := v * (64.0 * 256.0)
+	if v < 1.0/16.0 {
+		fx := (v - 1.0/256.0) * (1024.0 / (15.0 / 256.0))
 		i := int(fx)
-		if i >= 256 {
-			y = cbrtFineLUT[256]
-		} else {
-			f := fx - float32(i)
-			y = cbrtFineLUT[i] + (cbrtFineLUT[i+1]-cbrtFineLUT[i])*f
+		if i < 0 {
+			i = 0
 		}
-	} else {
-		fx := v * 1024.0
-		i := int(fx)
 		if i >= 1024 {
-			y = cbrtCoarseLUT[1024]
-		} else {
-			f := fx - float32(i)
-			y = cbrtCoarseLUT[i] + (cbrtCoarseLUT[i+1]-cbrtCoarseLUT[i])*f
+			return cbrtFineLUT[1024]
 		}
+		f := fx - float32(i)
+		return cbrtFineLUT[i] + (cbrtFineLUT[i+1]-cbrtFineLUT[i])*f
 	}
-	// One Newton step brings both tiers below 1e-6 max error across [1/16384, 1].
-	return (2.0*y + v/(y*y)) * (1.0 / 3.0)
+	fx := (v - 1.0/16.0) * (1024.0 / (15.0 / 16.0))
+	i := int(fx)
+	if i < 0 {
+		i = 0
+	}
+	if i >= 1024 {
+		return cbrtCoarseLUT[1024]
+	}
+	f := fx - float32(i)
+	return cbrtCoarseLUT[i] + (cbrtCoarseLUT[i+1]-cbrtCoarseLUT[i])*f
 }
 
 func srgbToLinear(u uint8) float32 {

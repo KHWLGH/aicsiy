@@ -10,9 +10,57 @@ import (
 	"aicsiy/internal/app"
 	"aicsiy/internal/archive"
 	"aicsiy/internal/cache"
+	"aicsiy/internal/decoder"
 	"aicsiy/internal/i18n"
 
 	myui "github.com/egoist/mygo/ui"
+)
+
+type inspectorSpecCache struct {
+	valid          bool
+	asset          *decoder.Asset
+	curPath        string
+	outW, outH     int
+	lang           i18n.Lang
+	pageIndex      int
+	pageCount      int
+	previewOnly    bool
+	animFrames     int
+	fileSize       int64
+	bitDepth       int
+	isHDR          bool
+	colorProfile   string
+	metaColorSpace string
+
+	resStr       string
+	aspect       string
+	exactAspect  string
+	mpStr        string
+	badge        string
+	colorSpace   string
+	bitBadge     string
+	bppBadge     string
+	vramStr      string
+	vramFmt      string
+	sizeStr      string
+	name         string
+	physicalPath string
+	dir          string
+	copyPathTip  string
+}
+
+var (
+	techRowKeys = [...]string{
+		"tech-row-0", "tech-row-1", "tech-row-2", "tech-row-3",
+		"tech-row-4", "tech-row-5", "tech-row-6", "tech-row-7",
+	}
+	exifRowKeys = [...]string{
+		"exif-row-0", "exif-row-1", "exif-row-2", "exif-row-3", "exif-row-4",
+		"exif-row-5", "exif-row-6", "exif-row-7", "exif-row-8", "exif-row-9",
+	}
+	swatchKeys = [...]string{
+		"sw-0", "sw-1", "sw-2", "sw-3", "sw-4", "sw-5", "sw-6", "sw-7",
+	}
 )
 
 var (
@@ -144,60 +192,91 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 				myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 
 				// 3. Structured 3×2 Image Specs + Technical Details (flat hairline architecture)
-				myui.Column(c.Key("insp-specs-sec")).FillWidth().Gap(7).Children(func() {
-					inspectorSectionHeading(c, tr.MetadataHeading)
-
-					srcW, srcH := asset.SourceDimensions()
-					ew, eh := float32(srcW), float32(srcH)
-					if a.editRotation90 == 90 || a.editRotation90 == 270 {
-						ew, eh = eh, ew
+				srcW, srcH := asset.SourceDimensions()
+				ew, eh := float32(srcW), float32(srcH)
+				if a.editRotation90 == 90 || a.editRotation90 == 270 {
+					ew, eh = eh, ew
+				}
+				cropW := max(int(math.Round(float64(ew)*a.Recipe.Crop.Width())), 1)
+				cropH := max(int(math.Round(float64(eh)*a.Recipe.Crop.Height())), 1)
+				outW, outH := a.Recipe.EffectiveOutputSize(cropW, cropH)
+				animFrames := 0
+				if asset.AnimDecoder != nil {
+					if ins := asset.AnimInfo(); ins != nil {
+						animFrames = ins.FrameCount()
 					}
-					cropW := max(int(math.Round(float64(ew)*a.Recipe.Crop.Width())), 1)
-					cropH := max(int(math.Round(float64(eh)*a.Recipe.Crop.Height())), 1)
-					outW, outH := a.Recipe.EffectiveOutputSize(cropW, cropH)
-					resStr := fmt.Sprintf("%d × %d", outW, outH)
-					aspect := cache.FormatAspectRatio(outW, outH)
+				}
+				sc := &a.inspSpecCache
+				isHDR := asset.IsHDR()
+				if !sc.valid ||
+					sc.asset != asset ||
+					sc.curPath != curPath ||
+					sc.outW != outW ||
+					sc.outH != outH ||
+					sc.lang != st.Lang ||
+					sc.pageIndex != asset.PageIndex ||
+					sc.pageCount != asset.PageCount ||
+					sc.previewOnly != asset.PreviewOnly ||
+					sc.animFrames != animFrames ||
+					sc.fileSize != asset.FileSize ||
+					sc.bitDepth != asset.BitDepth ||
+					sc.isHDR != isHDR ||
+					sc.colorProfile != asset.ColorProfile ||
+					sc.metaColorSpace != rec.Meta.ColorSpace {
+					sc.asset = asset
+					sc.curPath = curPath
+					sc.outW = outW
+					sc.outH = outH
+					sc.lang = st.Lang
+					sc.pageIndex = asset.PageIndex
+					sc.pageCount = asset.PageCount
+					sc.previewOnly = asset.PreviewOnly
+					sc.animFrames = animFrames
+					sc.fileSize = asset.FileSize
+					sc.bitDepth = asset.BitDepth
+					sc.isHDR = isHDR
+					sc.colorProfile = asset.ColorProfile
+					sc.metaColorSpace = rec.Meta.ColorSpace
+
 					totalPx := int64(outW) * int64(outH)
-					mpStr := fmt.Sprintf("%.2f MP", float64(totalPx)/1e6)
+					sc.resStr = fmt.Sprintf("%d × %d", outW, outH)
+					sc.aspect = cache.FormatAspectRatio(outW, outH)
+					sc.exactAspect = fmt.Sprintf("%s (%.3f:1)", sc.aspect, float64(outW)/float64(outH))
 					if totalPx < 100000 {
-						mpStr = fmt.Sprintf("%.3f MP", float64(totalPx)/1e6)
-					}
-					orientBadge := tr.OrientLandscape
-					if outH > outW {
-						orientBadge = tr.OrientPortrait
-					} else if outW == outH {
-						orientBadge = tr.OrientSquare
+						sc.mpStr = fmt.Sprintf("%.3f MP", float64(totalPx)/1e6)
+					} else {
+						sc.mpStr = fmt.Sprintf("%.2f MP", float64(totalPx)/1e6)
 					}
 
-					badge := "IMG"
+					sc.badge = "IMG"
 					if asset.PreviewOnly {
-						badge = "JPEG preview"
+						sc.badge = "JPEG preview"
 						if st.Lang == i18n.LangZH {
-							badge = "JPEG 预览"
+							sc.badge = "JPEG 预览"
 						}
 					} else if asset.HasPages() {
-						badge = fmt.Sprintf("P%d/%d", asset.PageIndex+1, asset.PageCount)
+						sc.badge = fmt.Sprintf("P%d/%d", asset.PageIndex+1, asset.PageCount)
 					} else if asset.AnimDecoder != nil {
-						if ins := asset.AnimInfo(); ins != nil && ins.FrameCount() > 1 {
-							badge = fmt.Sprintf("%dF", ins.FrameCount())
+						if animFrames > 1 {
+							sc.badge = fmt.Sprintf("%dF", animFrames)
 						} else {
-							badge = "ANIM"
+							sc.badge = "ANIM"
 						}
 					} else if asset.SVG != nil {
-						badge = "VEC"
+						sc.badge = "VEC"
 					}
 
-					colorSpace := asset.ColorProfile
-					if colorSpace == "" {
-						colorSpace = rec.Meta.ColorSpace
+					cs := asset.ColorProfile
+					if cs == "" {
+						cs = rec.Meta.ColorSpace
 					}
-					if colorSpace == "" {
-						colorSpace = "sRGB"
+					if cs == "" {
+						cs = "sRGB"
 					}
 					bitBadge := fmt.Sprintf("%d-bit", asset.BitDepth)
-					if asset.IsHDR() {
-						if !strings.Contains(strings.ToUpper(colorSpace), "HDR") {
-							colorSpace = colorSpace + " · HDR"
+					if isHDR {
+						if !strings.Contains(strings.ToUpper(cs), "HDR") {
+							cs += " · HDR"
 						}
 						if asset.BitDepth <= 8 {
 							bitBadge = "HDR FP16"
@@ -205,23 +284,53 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 							bitBadge = fmt.Sprintf("%d-bit HDR", asset.BitDepth)
 						}
 					}
+					sc.colorSpace = cs
+					sc.bitBadge = bitBadge
 
-					bppBadge := ""
+					sc.bppBadge = ""
 					if asset.FileSize > 0 && totalPx > 0 {
-						bpp := float64(asset.FileSize*8) / float64(totalPx)
-						bppBadge = fmt.Sprintf("%.1f bpp", bpp)
+						sc.bppBadge = fmt.Sprintf("%.1f bpp", float64(asset.FileSize*8)/float64(totalPx))
 					}
 					vramBytesPerPx := int64(4)
-					vramFmt := "RGBA8"
-					if asset.IsHDR() {
+					sc.vramFmt = "RGBA8"
+					if isHDR {
 						vramBytesPerPx = 8
-						vramFmt = "RGBA16F"
+						sc.vramFmt = "RGBA16F"
 					} else if asset.BitDepth > 8 {
 						vramBytesPerPx = 8
-						vramFmt = "RGBA16U"
+						sc.vramFmt = "RGBA16U"
 					}
-					vramStr := FormatFileSize(totalPx * vramBytesPerPx)
-					sizeStr := FormatFileSize(asset.FileSize)
+					sc.vramStr = FormatFileSize(totalPx * vramBytesPerPx)
+					sc.sizeStr = FormatFileSize(asset.FileSize)
+					sc.name = archive.DisplayName(curPath)
+					sc.physicalPath = archive.ContainerPath(curPath)
+					sc.dir = filepath.Dir(sc.physicalPath)
+					if sc.physicalPath != curPath {
+						sc.dir = sc.physicalPath
+					}
+					sc.copyPathTip = tr.CopyPathTip + sc.physicalPath
+					sc.valid = true
+				}
+				totalPx := int64(outW) * int64(outH)
+				orientBadge := tr.OrientLandscape
+				if outH > outW {
+					orientBadge = tr.OrientPortrait
+				} else if outW == outH {
+					orientBadge = tr.OrientSquare
+				}
+				resStr := sc.resStr
+				aspect := sc.aspect
+				mpStr := sc.mpStr
+				badge := sc.badge
+				colorSpace := sc.colorSpace
+				bitBadge := sc.bitBadge
+				bppBadge := sc.bppBadge
+				vramStr := sc.vramStr
+				vramFmt := sc.vramFmt
+				sizeStr := sc.sizeStr
+
+				myui.Column(c.Key("insp-specs-sec")).FillWidth().Gap(7).Children(func() {
+					inspectorSectionHeading(c, tr.MetadataHeading)
 
 					fmtTip := tr.CopyFilenameTip
 					if len(asset.Warnings) > 0 {
@@ -251,7 +360,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 						// Row 2: Format + Color Space
 						myui.Row(c).FillWidth().AlignItems(myui.Stretch).Children(func() {
 							groupedSpecCell(c, cellPad, "meta-fmt", tr.SpecFormat, asset.FormatLabel, badge, fmtTip, func() {
-								name := archive.DisplayName(curPath)
+								name := sc.name
 								c.WriteClipboard(name)
 								c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, name))
 							})
@@ -288,32 +397,42 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 					if asset.HasAlpha {
 						alphaVal = tr.AlphaYes
 					}
-					exactAspect := fmt.Sprintf("%s (%.3f:1)", aspect, float64(outW)/float64(outH))
-					techRows := []infoRowSpec{
-						{tr.SpecAspectExact, exactAspect, true},
-						{tr.SpecAlpha, alphaVal, false},
-					}
+					var techBuf [6]infoRowSpec
+					techBuf[0] = infoRowSpec{tr.SpecAspectExact, sc.exactAspect, true}
+					techBuf[1] = infoRowSpec{tr.SpecAlpha, alphaVal, false}
+					nTech := 2
 					if rec.Meta.DPI != "" {
-						techRows = append(techRows, infoRowSpec{tr.SpecDPI, rec.Meta.DPI, true})
+						techBuf[nTech] = infoRowSpec{tr.SpecDPI, rec.Meta.DPI, true}
+						nTech++
 					}
 					if rec.Meta.Software != "" {
-						techRows = append(techRows, infoRowSpec{tr.SpecSoftware, rec.Meta.Software, false})
+						techBuf[nTech] = infoRowSpec{tr.SpecSoftware, rec.Meta.Software, false}
+						nTech++
 					}
 					if rec.Meta.Artist != "" {
-						techRows = append(techRows, infoRowSpec{tr.SpecArtist, rec.Meta.Artist, false})
+						techBuf[nTech] = infoRowSpec{tr.SpecArtist, rec.Meta.Artist, false}
+						nTech++
 					}
 					if rec.Meta.ModTime != "" {
-						techRows = append(techRows, infoRowSpec{tr.SpecModified, rec.Meta.ModTime, true})
+						techBuf[nTech] = infoRowSpec{tr.SpecModified, rec.Meta.ModTime, true}
+						nTech++
 					}
 
 					techCard := myui.Column(c.Key("insp-tech-card")).FillWidth().Padding(4, 0)
 					a.styleInspectorGroup(techCard)
 					techCard.Children(func() {
-						for i, pr := range techRows {
+						for i := range nTech {
+							pr := techBuf[i]
 							if i > 0 {
 								inspectorInsetDivider(c, 11)
 							}
-							infoCopyableRow(c, fmt.Sprintf("tech-row-%d", i), pr.label, pr.val, pr.mono, tr.ClickCopyValueTip, tr.ToastCopiedFmt)
+							rowKey := ""
+							if i < len(techRowKeys) {
+								rowKey = techRowKeys[i]
+							} else {
+								rowKey = fmt.Sprintf("tech-row-%d", i)
+							}
+							infoCopyableRow(c, rowKey, pr.label, pr.val, pr.mono, tr.ClickCopyValueTip, tr.ToastCopiedFmt)
 						}
 					})
 				})
@@ -332,32 +451,41 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 					val   string
 					mono  bool
 				}
-				gearRows := make([]gearRowSpec, 0, 8)
+				var gearBuf [8]gearRowSpec
+				nGear := 0
 				if rec.Meta.Camera != "" {
-					gearRows = append(gearRows, gearRowSpec{tr.CameraLabel, rec.Meta.Camera, false})
+					gearBuf[nGear] = gearRowSpec{tr.CameraLabel, rec.Meta.Camera, false}
+					nGear++
 				}
 				if rec.Meta.Lens != "" {
-					gearRows = append(gearRows, gearRowSpec{tr.LensLabel, rec.Meta.Lens, false})
+					gearBuf[nGear] = gearRowSpec{tr.LensLabel, rec.Meta.Lens, false}
+					nGear++
 				}
 				if rec.Meta.FocalLength35mm != "" {
-					gearRows = append(gearRows, gearRowSpec{tr.SpecFocal35, rec.Meta.FocalLength35mm, true})
+					gearBuf[nGear] = gearRowSpec{tr.SpecFocal35, rec.Meta.FocalLength35mm, true}
+					nGear++
 				}
 				if rec.Meta.ExposureBias != "" {
-					gearRows = append(gearRows, gearRowSpec{tr.SpecExpBias, rec.Meta.ExposureBias, true})
+					gearBuf[nGear] = gearRowSpec{tr.SpecExpBias, rec.Meta.ExposureBias, true}
+					nGear++
 				}
 				if wbLabel != "" {
-					gearRows = append(gearRows, gearRowSpec{tr.SpecWB, wbLabel, false})
+					gearBuf[nGear] = gearRowSpec{tr.SpecWB, wbLabel, false}
+					nGear++
 				}
 				if rec.Meta.MeteringMode != "" {
-					gearRows = append(gearRows, gearRowSpec{tr.SpecMetering, rec.Meta.MeteringMode, false})
+					gearBuf[nGear] = gearRowSpec{tr.SpecMetering, rec.Meta.MeteringMode, false}
+					nGear++
 				}
 				if rec.Meta.DateTaken != "" {
-					gearRows = append(gearRows, gearRowSpec{tr.CapturedLabel, rec.Meta.DateTaken, true})
+					gearBuf[nGear] = gearRowSpec{tr.CapturedLabel, rec.Meta.DateTaken, true}
+					nGear++
 				}
 				if rec.Meta.GPS != "" {
-					gearRows = append(gearRows, gearRowSpec{tr.SpecGPS, rec.Meta.GPS, true})
+					gearBuf[nGear] = gearRowSpec{tr.SpecGPS, rec.Meta.GPS, true}
+					nGear++
 				}
-				if rec.Meta.HasEXIF || hasExposure || len(gearRows) > 0 {
+				if rec.Meta.HasEXIF || hasExposure || nGear > 0 {
 					myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 					myui.Column(c.Key("insp-exif-sec")).FillWidth().Gap(7).Children(func() {
 						inspectorSectionHeading(c, tr.ExifHeading)
@@ -368,31 +496,35 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 								label string
 								val   string
 							}
-							tiles := make([]expTile, 0, 4)
+							var tileBuf [4]expTile
+							nTiles := 0
 							if rec.Meta.Aperture != "" {
-								tiles = append(tiles, expTile{"ap", tr.SpecAperture, rec.Meta.Aperture})
+								tileBuf[nTiles] = expTile{"exif-ap", tr.SpecAperture, rec.Meta.Aperture}
+								nTiles++
 							}
 							if rec.Meta.Shutter != "" {
-								tiles = append(tiles, expTile{"sh", tr.SpecShutter, rec.Meta.Shutter})
+								tileBuf[nTiles] = expTile{"exif-sh", tr.SpecShutter, rec.Meta.Shutter}
+								nTiles++
 							}
 							if rec.Meta.ISO != "" {
-								tiles = append(tiles, expTile{"iso", tr.SpecISO, rec.Meta.ISO})
+								tileBuf[nTiles] = expTile{"exif-iso", tr.SpecISO, rec.Meta.ISO}
+								nTiles++
 							}
 							if rec.Meta.FocalLength != "" {
-								tiles = append(tiles, expTile{"fl", tr.SpecFocal, rec.Meta.FocalLength})
+								tileBuf[nTiles] = expTile{"exif-fl", tr.SpecFocal, rec.Meta.FocalLength}
+								nTiles++
 							}
 							renderExpRow := func(rowKey string, rowItems []expTile) {
 								myui.Row(c.Key(rowKey)).FillWidth().AlignItems(myui.Stretch).Children(func() {
 									for idx, t := range rowItems {
-										t := t
 										if idx > 0 {
 											inspectorVertDivider(c)
 										}
-										tile := myui.Column(c.Key("exif-" + t.key)).
+										tile := myui.Column(c.Key(t.key)).
 											Grow(1).Basis(0).MinWidth(0).Padding(8, cellPad).Gap(3).
 											Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
 											Cursor(myui.CursorPointer).
-											Tooltip(fmt.Sprintf("%s: %s\n%s", t.label, t.val, tr.ExposureParamsTip))
+											Tooltip(t.label + ": " + t.val + "\n" + tr.ExposureParamsTip)
 										if tile.Hovered() {
 											tile.Background(colorInspectorCellHover)
 										}
@@ -411,25 +543,32 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 							a.styleInspectorGroup(expCard)
 							expCard.Children(func() {
 								// 2-column grouped grid prevents `ISO 100` / `1/4000s` from ever truncating
-								if len(tiles) > 2 {
-									renderExpRow("exif-exp-r1", tiles[:2])
+								if nTiles > 2 {
+									renderExpRow("exif-exp-r1", tileBuf[:2])
 									inspectorInsetDivider(c, dividerInset)
-									renderExpRow("exif-exp-r2", tiles[2:])
+									renderExpRow("exif-exp-r2", tileBuf[2:nTiles])
 								} else {
-									renderExpRow("exif-exp-r1", tiles)
+									renderExpRow("exif-exp-r1", tileBuf[:nTiles])
 								}
 							})
 						}
 
-						if len(gearRows) > 0 {
+						if nGear > 0 {
 							gearCard := myui.Column(c.Key("insp-gear-card")).FillWidth().Padding(4, 0)
 							a.styleInspectorGroup(gearCard)
 							gearCard.Children(func() {
-								for i, pr := range gearRows {
+								for i := range nGear {
+									pr := gearBuf[i]
 									if i > 0 {
 										inspectorInsetDivider(c, 11)
 									}
-									infoCopyableRow(c, fmt.Sprintf("exif-row-%d", i), pr.label, pr.val, pr.mono, tr.ClickCopyValueTip, tr.ToastCopiedFmt)
+									rowKey := ""
+									if i < len(exifRowKeys) {
+										rowKey = exifRowKeys[i]
+									} else {
+										rowKey = fmt.Sprintf("exif-row-%d", i)
+									}
+									infoCopyableRow(c, rowKey, pr.label, pr.val, pr.mono, tr.ClickCopyValueTip, tr.ToastCopiedFmt)
 								}
 							})
 						}
@@ -441,12 +580,9 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 				myui.Column(c.Key("insp-file-sec")).FillWidth().Gap(7).Children(func() {
 					inspectorSectionHeading(c, tr.FileHeading)
 
-					name := archive.DisplayName(curPath)
-					physicalPath := archive.ContainerPath(curPath)
-					dir := filepath.Dir(physicalPath)
-					if physicalPath != curPath {
-						dir = physicalPath
-					}
+					name := sc.name
+					physicalPath := sc.physicalPath
+					dir := sc.dir
 					fileCard := myui.Column(c.Key("insp-file-card")).FillWidth().Padding(10, 11).Gap(9)
 					a.styleInspectorGroup(fileCard)
 					fileCard.Children(func() {
@@ -460,7 +596,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 								Grow(1).Height(29).Padding(0, 10).Gap(6).
 								AlignItems(myui.Center).Justify(myui.Center).
 								Cursor(myui.CursorPointer).
-								Tooltip(tr.CopyPathTip + physicalPath).
+								Tooltip(sc.copyPathTip).
 								Label(tr.MenuCopyPath)
 							a.styleInspectorActionBtn(copyPathBtn, RadiusControl, copyPathBtn.Hovered())
 							copyPathBtn.Children(func() {
@@ -519,9 +655,11 @@ func groupedSpecCell(c *myui.Context, padX float32, key, label, value, badge, ti
 	}
 	if onClick != nil {
 		cell.Cursor(myui.CursorPointer)
-		fullTip := fmt.Sprintf("%s: %s", label, value)
+		var fullTip string
 		if tip != "" {
-			fullTip += "\n" + tip
+			fullTip = label + ": " + value + "\n" + tip
+		} else {
+			fullTip = label + ": " + value
 		}
 		cell.Tooltip(fullTip)
 		if cell.Hovered() {
@@ -573,8 +711,13 @@ func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch, d
 	myui.Row(c.Key("swatch-row")).FillWidth().Gap(6).Children(func() {
 		tr := a.tr()
 		for i, sw := range swatches {
-			sw := sw
-			col := myui.Column(c.Key(fmt.Sprintf("sw-%d", i))).
+			swKey := ""
+			if i < len(swatchKeys) {
+				swKey = swatchKeys[i]
+			} else {
+				swKey = fmt.Sprintf("sw-%d", i)
+			}
+			col := myui.Column(c.Key(swKey)).
 				Grow(1).Gap(4).AlignItems(myui.Center).
 				Cursor(myui.CursorPointer).
 				Tooltip(tr.CopySwatchTip + sw.Hex).
@@ -605,9 +748,11 @@ func (a *AppUI) buildPaletteSwatches(c *myui.Context, swatches []cache.Swatch, d
 }
 
 func infoCopyableRow(c *myui.Context, key, label, value string, mono bool, tip, copiedFmt string) {
-	fullTip := fmt.Sprintf("%s: %s", label, value)
+	var fullTip string
 	if tip != "" {
-		fullTip += "\n" + tip
+		fullTip = label + ": " + value + "\n" + tip
+	} else {
+		fullTip = label + ": " + value
 	}
 	row := myui.Row(c.Key(key)).
 		FillWidth().Padding(6, 11).Gap(10).
