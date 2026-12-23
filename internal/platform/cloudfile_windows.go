@@ -28,6 +28,37 @@ func isCloudPlaceholderAttr(attrs uint32) bool {
 	return attrs&(fileAttrRecallOnDataAccess|fileAttrRecallOnOpen|fileAttrOffline) != 0
 }
 
+// isCloudRecallAttr 报告属性是否包含按需召回标志（打开或数据访问时触发云端回调）。
+func isCloudRecallAttr(attrs uint32) bool {
+	if attrs == invalidFileAttributes {
+		return false
+	}
+	return attrs&(fileAttrRecallOnDataAccess|fileAttrRecallOnOpen) != 0
+}
+
+// isOfflineOnlyAttr 报告属性是否为纯离线占位符：带有 FILE_ATTRIBUTE_OFFLINE 且不含任何召回标志。
+// 对这类文件请求缩略图只允许命中本地缓存，绝不能触发旧式离线召回下载。
+func isOfflineOnlyAttr(attrs uint32) bool {
+	if attrs == invalidFileAttributes || isCloudRecallAttr(attrs) {
+		return false
+	}
+	return attrs&fileAttrOffline != 0
+}
+
+// fileAttributes 通过 GetFileAttributesW 读取路径属性，失败时返回 (invalidFileAttributes, false)。
+func fileAttributes(path string) (uint32, bool) {
+	if path == "" || procGetFileAttributesW.Find() != nil {
+		return invalidFileAttributes, false
+	}
+	p, err := syscall.UTF16PtrFromString(toWin32LongPath(path))
+	if err != nil {
+		return invalidFileAttributes, false
+	}
+	r, _, _ := procGetFileAttributesW.Call(uintptr(unsafe.Pointer(p)))
+	attrs := uint32(r)
+	return attrs, attrs != invalidFileAttributes
+}
+
 // toWin32LongPath adds the \\?\ or \\?\UNC\ extended-length prefix for paths >= 248 chars
 // so Win32 APIs such as GetFileAttributesW work beyond MAX_PATH (260 chars).
 func toWin32LongPath(path string) string {
@@ -52,13 +83,9 @@ func toWin32LongPath(path string) string {
 // (such as OneDrive / iCloud Drive Files On-Demand) whose read would trigger a network download.
 // Background thumbnail & neighbor prefetch workers skip these files until explicitly opened by the user.
 func IsCloudPlaceholder(path string) bool {
-	if path == "" || procGetFileAttributesW.Find() != nil {
+	attrs, ok := fileAttributes(path)
+	if !ok {
 		return false
 	}
-	p, err := syscall.UTF16PtrFromString(toWin32LongPath(path))
-	if err != nil {
-		return false
-	}
-	r, _, _ := procGetFileAttributesW.Call(uintptr(unsafe.Pointer(p)))
-	return isCloudPlaceholderAttr(uint32(r))
+	return isCloudPlaceholderAttr(attrs)
 }

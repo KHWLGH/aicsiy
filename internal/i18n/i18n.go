@@ -64,8 +64,9 @@ type Strings struct {
 	HintPureCanvas  string
 	HintQuickEdit   string
 	HintCommands    string
-	DecodingImage   string
-	DecodeFailed    string
+	DecodingImage         string
+	DownloadingCloudImage string
+	DecodeFailed          string
 	ChooseAnother   string
 
 	// Window controls
@@ -820,8 +821,9 @@ var zhStrings = Strings{
 	HintPureCanvas:  "纯画布",
 	HintQuickEdit:   "轻量快编",
 	HintCommands:    "命令面板",
-	DecodingImage:   "正在解码图像...",
-	DecodeFailed:    "无法解码该图像",
+	DecodingImage:         "正在解码图像...",
+	DownloadingCloudImage: "正在从云端加载...",
+	DecodeFailed:          "无法解码该图像",
 	ChooseAnother:   "选择其他文件",
 
 	WinMinimize: "最小化",
@@ -1560,8 +1562,9 @@ var enStrings = Strings{
 	HintPureCanvas:  "Pure Canvas",
 	HintQuickEdit:   "Quick Edit",
 	HintCommands:    "Commands",
-	DecodingImage:   "Decoding image...",
-	DecodeFailed:    "Unable to decode image",
+	DecodingImage:         "Decoding image...",
+	DownloadingCloudImage: "Loading from cloud...",
+	DecodeFailed:          "Unable to decode image",
 	ChooseAnother:   "Choose Another File",
 
 	WinMinimize: "Minimize",
