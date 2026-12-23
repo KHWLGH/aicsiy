@@ -41,6 +41,38 @@ type StageState struct {
 	gridVals     *uiShaderValues
 }
 
+// previewLoadingPillDelay 为预览缩略图或慢速加载态显示轻量状态胶囊前的延迟阈值，避免本地快速解码闪烁。
+const previewLoadingPillDelay = 200 * time.Millisecond
+
+// loadingStatusLabel 返回加载态文案：仅当缩略图来自云端回退时显示云端加载文案，否则显示本地解码文案。
+// 纯内存查询，UI 线程零文件 I/O。
+func (a *AppUI) loadingStatusLabel(path string) string {
+	if path != "" && a.thumbStore != nil && a.thumbStore.IsCloudThumb(path) {
+		return a.tr().DownloadingCloudImage
+	}
+	return a.tr().DecodingImage
+}
+
+// buildLoadingStatusPill 在预览缩略图或慢速槽位上方渲染轻量、非遮挡的浮层状态胶囊。
+func (a *AppUI) buildLoadingStatusPill(c *myui.Context, key, path string, bottom float32, align myui.Align, sidePad float32) {
+	msg := a.loadingStatusLabel(path)
+	anchor := myui.Row(c.Key(key + "-anchor")).Absolute().Bottom(bottom).Left(0).Right(0).Justify(align).PassThrough()
+	switch align {
+	case myui.Start:
+		anchor.Padding(0, 0, 0, sidePad)
+	case myui.End:
+		anchor.Padding(0, sidePad, 0, 0)
+	}
+	anchor.Children(func() {
+		pill := myui.Row(c.Key(key)).Height(28).Padding(0, 12, 0, 10).Gap(7).AlignItems(myui.Center).PassThrough()
+		a.styleAcrylicPopover(pill, RadiusContainer)
+		pill.Children(func() {
+			myui.Spinner(c).FontSize(12.5).TextColor(ColorTextSecondary).Label(msg).Shrink(0)
+			myui.Text(c, msg).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
+		})
+	})
+}
+
 func (a *AppUI) drawInBoundsAlphaGrid(p *myui.Painter, dst myui.Rect) {
 	light := a.State.Settings.AlphaGridLight
 	if p.Accelerated() {
@@ -97,7 +129,8 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 	if asset != nil {
 		imgW, imgH = a.displayedBaseSize(float32(asset.Width), float32(asset.Height))
 		if canSeedFilmstripThumb(asset) && a.thumbStore != nil {
-			if a.stage.seededThumbPath != asset.Path || a.thumbStore.PeekBitmap(asset.Path) == nil {
+			// 云端缩略图在本地资源就绪后需要升级为本地高清缩略图。
+			if a.stage.seededThumbPath != asset.Path || a.thumbStore.PeekBitmap(asset.Path) == nil || a.thumbStore.IsCloudThumb(asset.Path) {
 				a.thumbStore.Seed(asset.Path, asset.Thumb)
 				a.stage.seededThumbPath = asset.Path
 			}
@@ -247,6 +280,8 @@ func (a *AppUI) buildCanvasSurface(
 ) bool {
 	st := a.State
 	if !st.HasImage() {
+		a.stage.loadingPath = ""
+		a.stage.loadingSince = time.Time{}
 		a.clearGraderAssetRefs()
 		a.buildEmptyState(c)
 		return false
@@ -254,10 +289,12 @@ func (a *AppUI) buildCanvasSurface(
 
 	if asset == nil && (entryState == cache.StateLoading || entryState == cache.StateEmpty) {
 		curPath := st.Playlist.Current()
-		if curPath != a.stage.loadingPath {
+		now := c.Now()
+		if curPath != a.stage.loadingPath || a.stage.loadingSince.IsZero() {
 			a.stage.loadingPath = curPath
-			a.stage.loadingSince = time.Now()
+			a.stage.loadingSince = now
 		}
+		elapsed := now.Sub(a.stage.loadingSince)
 		// 1. Instant 0ms visual arrival from already-cached filmstrip thumbnail while full image finishes decoding!
 		if curPath != "" && a.thumbStore != nil {
 			if thumbBmp := a.thumbStore.PeekBitmap(curPath); thumbBmp != nil {
@@ -268,24 +305,30 @@ func (a *AppUI) buildCanvasSurface(
 						dst := myui.Rect{X: r.X + disp.X, Y: r.Y + disp.Y, W: disp.W, H: disp.H}
 						p.Image(thumbBmp, dst, myui.FillBox)
 					})
+					// 延迟约 200ms 后再显示轻量状态胶囊，避免本地快速解码闪烁。
+					if elapsed < previewLoadingPillDelay {
+						c.After(previewLoadingPillDelay - elapsed)
+					} else {
+						a.buildLoadingStatusPill(c, "stage-loading-pill", curPath, insets.Bottom+14, myui.Center, 0)
+					}
 					return false
 				}
 			}
 		}
 		// 2. Suppress spinner flash for fast (<90ms) cold decodes so switching feels seamless.
-		if time.Since(a.stage.loadingSince) < 90*time.Millisecond {
-			myui.Box(c.Key("stage-loading-quiet")).Absolute().Fill().DragWindow().Draw(func(p *myui.Painter, _ myui.Rect) {
-				p.After(95 * time.Millisecond)
-			})
+		if elapsed < 90*time.Millisecond {
+			c.After(max(95*time.Millisecond-elapsed, time.Millisecond))
+			myui.Box(c.Key("stage-loading-quiet")).Absolute().Fill().DragWindow()
 			return false
 		}
 		myui.Column(c.Key("stage-loading")).Fill().Center().Gap(10).DragWindow().Children(func() {
 			myui.Spinner(c)
-			myui.Text(c, a.tr().DecodingImage).FontSize(12.5).TextColor(ColorTextSecondary)
+			myui.Text(c, a.loadingStatusLabel(curPath)).FontSize(12.5).TextColor(ColorTextSecondary)
 		})
 		return false
 	}
 	a.stage.loadingPath = ""
+	a.stage.loadingSince = time.Time{}
 
 	if entryState == cache.StateError || asset == nil {
 		tr := a.tr()

@@ -747,6 +747,13 @@ func NewAppUI(state *app.State) *AppUI {
 	a.thumbStore.SkipBackground = func(p string) bool {
 		return !archive.IsVirtualPath(p) && platform.IsCloudPlaceholder(p)
 	}
+	// 云端占位文件回退：从云端加载轻量缩略图占位，虚拟归档路径直接跳过。
+	a.thumbStore.CloudThumbnail = func(ctx context.Context, p string, maxSide int) (*image.NRGBA, error) {
+		if archive.IsVirtualPath(p) {
+			return nil, nil
+		}
+		return platform.CloudPlaceholderThumbnail(ctx, p, maxSide)
+	}
 
 	a.drawImageHook = func(p *myui.Painter, dst myui.Rect, asset *decoder.Asset) {
 		rec := a.Recipe

@@ -40,6 +40,7 @@ type thumbEntry struct {
 	bmp            *ui.Bitmap
 	hasAlpha       bool
 	hasAlphaKnown  bool
+	fromCloud      bool // 当前位图是否来自云端缩略图回退（可被 Seed 升级为本地高清图）
 	loading        bool
 	failed         bool
 	cloudSkippedAt time.Time
@@ -64,6 +65,10 @@ type ThumbStore struct {
 	notifyInterval time.Duration
 	lastNotify     time.Time
 	SkipBackground func(path string) bool // Optional guard (e.g. OneDrive cloud placeholders)
+
+	// CloudThumbnail 是可选解耦回调：当 SkipBackground 判定为云端占位文件时，用于获取云端缩略图回退。
+	// 回调由调用方自行控制并发，不会占用本地解码信号量 sem；可为 nil 以保持旧的跳过占位逻辑。
+	CloudThumbnail func(ctx context.Context, path string, maxSide int) (*image.NRGBA, error)
 }
 
 // NewThumbStore creates an async filmstrip/gallery thumbnail cache capped at maxItems.
@@ -204,8 +209,9 @@ func (ts *ThumbStore) Seed(path string, thumb *image.NRGBA) {
 		return
 	}
 	// Zero-alloc RLock fast path for already-seeded hot entries (e.g. active stage or filmstrip).
+	// 仅在位图存在且非云端回退图时提前返回，云端缩略图需继续走升级流程。
 	ts.mu.RLock()
-	if e, ok := ts.byRaw[path]; ok && e.bmp != nil && e.lruElem == ts.lru.Back() {
+	if e, ok := ts.byRaw[path]; ok && e.bmp != nil && !e.fromCloud && e.lruElem == ts.lru.Back() {
 		ts.mu.RUnlock()
 		return
 	}
@@ -213,7 +219,7 @@ func (ts *ThumbStore) Seed(path string, thumb *image.NRGBA) {
 
 	key := cachePathKey(path)
 	ts.mu.RLock()
-	if e, ok := ts.entries[key]; ok && e.bmp != nil {
+	if e, ok := ts.entries[key]; ok && e.bmp != nil && !e.fromCloud {
 		alreadyBack := e.lruElem == ts.lru.Back()
 		ts.mu.RUnlock()
 		if !alreadyBack {
@@ -235,20 +241,26 @@ func (ts *ThumbStore) Seed(path string, thumb *image.NRGBA) {
 	var evictedBmps []*ui.Bitmap
 	ts.mu.Lock()
 	if e, ok := ts.entries[key]; ok {
-		if e.bmp == nil {
+		if e.bmp == nil || e.fromCloud {
 			if e.cancel != nil {
 				e.cancel()
 				e.cancel = nil
+			}
+			// 若替换的是云端回退位图，旧位图需在释放锁后统一释放，避免持锁调用 Dispose。
+			if e.bmp != nil {
+				evictedBmps = append(evictedBmps, e.bmp)
 			}
 			e.bmp = bmp
 			e.rgba = rgba
 			e.seedWeak = seedRef
 			e.hasAlpha = hasAlpha
 			e.hasAlphaKnown = true
+			e.fromCloud = false
 			e.loading = false
 			e.failed = false
 			e.cloudSkippedAt = time.Time{}
 		} else {
+			// 已存在本地高清位图：新创建的位图未被采用，同样在锁外释放。
 			evictedBmps = append(evictedBmps, bmp)
 		}
 		ts.touchLRULocked(e)
@@ -366,6 +378,19 @@ func (ts *ThumbStore) PeekBitmap(path string) *ui.Bitmap {
 	return bmp
 }
 
+// IsCloudThumb 报告 path 当前缓存的位图是否来自云端缩略图回退（而非本地解码或 Seed 注入）。
+// 纯内存 RLock 查询，不触发任何文件 I/O 或分配；仅当条目存在、位图非空且 fromCloud 为 true 时返回 true。
+func (ts *ThumbStore) IsCloudThumb(path string) bool {
+	if path == "" {
+		return false
+	}
+	ts.mu.RLock()
+	e, ok := ts.lookupLocked(path)
+	isCloud := ok && e.bmp != nil && e.fromCloud
+	ts.mu.RUnlock()
+	return isCloud
+}
+
 // Bitmap returns a ready GPU-friendly *ui.Bitmap for path, or triggers an async background decode
 // and returns nil until ready. Must be called from the UI thread.
 func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
@@ -404,6 +429,7 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 	}
 
 	skipBg := ts.SkipBackground
+	cloudFn := ts.CloudThumbnail
 	evictedBmps = ts.evictIfNeededLocked(evictedBmps)
 	ctx, cancel := context.WithCancel(context.Background())
 	entry := &thumbEntry{key: key, path: path, loading: true, cancel: cancel}
@@ -416,21 +442,71 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 		disposeBitmap(b)
 	}
 
-	go func(k, p string, ctx context.Context, cancel context.CancelFunc, target *thumbEntry, skip func(string) bool) {
+	go func(k, p string, ctx context.Context, cancel context.CancelFunc, target *thumbEntry, skip func(string) bool, cloud func(context.Context, string, int) (*image.NRGBA, error)) {
 		defer cancel()
 		if ctx.Err() != nil {
 			return
 		}
 		if skip != nil && skip(p) {
-			// Record TTL-bounded cloud placeholder completely off the UI thread so Filmstrip/Gallery
-			// never block on Win32 GetFileAttributesW syscalls or trigger mass OneDrive downloads.
-			ts.mu.Lock()
-			if ent, exists := ts.entries[k]; exists && ent == target && ent.loading {
-				ent.loading = false
-				ent.cancel = nil
-				ent.cloudSkippedAt = time.Now()
+			if cloud == nil {
+				// 未配置云端回退：保持原有行为，记录 TTL 后直接跳过。
+				ts.mu.Lock()
+				if ent, exists := ts.entries[k]; exists && ent == target && ent.loading {
+					ent.loading = false
+					ent.cancel = nil
+					ent.cloudSkippedAt = time.Now()
+				}
+				ts.mu.Unlock()
+				return
 			}
-			ts.mu.Unlock()
+			// 云端回退分支：严禁获取 ts.sem，避免云端网络请求阻塞本地解码并发额度。
+			if ctx.Err() != nil {
+				return
+			}
+			cloudThumb, err := cloud(ctx, p, 128)
+			if err == nil && cloudThumb != nil && ctx.Err() == nil {
+				// 像素转换与位图创建均在锁外、UI 线程外执行，随后立即丢弃临时 NRGBA。
+				rgb, hasAlpha := nrgbaToPremulRGBAAndAlpha(cloudThumb)
+				bmp := ui.NewBitmap(rgb)
+				cloudThumb = nil
+				var unusedBmp *ui.Bitmap
+				updated := false
+				ts.mu.Lock()
+				ent, exists := ts.entries[k]
+				// 校验条目身份与 loading 状态，防止与 Seed 升级或 LRU 淘汰发生竞争。
+				if exists && ent == target && ent.loading && ctx.Err() == nil {
+					ent.loading = false
+					ent.cancel = nil
+					ent.bmp = bmp
+					ent.rgba = rgb
+					ent.hasAlpha = hasAlpha
+					ent.hasAlphaKnown = true
+					ent.fromCloud = true
+					ent.failed = false
+					ent.cloudSkippedAt = time.Time{}
+					updated = true
+				} else {
+					unusedBmp = bmp
+				}
+				ts.mu.Unlock()
+				if unusedBmp != nil {
+					disposeBitmap(unusedBmp)
+				}
+				if updated {
+					ts.scheduleUpdate()
+				}
+				return
+			}
+			// 云端回退失败（或已取消）：保持 failed=false，并记录 cloudSkippedAt 供 TTL 冷却后重试。
+			if ctx.Err() == nil {
+				ts.mu.Lock()
+				if ent, exists := ts.entries[k]; exists && ent == target && ent.loading {
+					ent.loading = false
+					ent.cancel = nil
+					ent.cloudSkippedAt = time.Now()
+				}
+				ts.mu.Unlock()
+			}
 			return
 		}
 		select {
@@ -482,7 +558,7 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 		if updated {
 			ts.scheduleUpdate()
 		}
-	}(key, path, ctx, cancel, entry, skipBg)
+	}(key, path, ctx, cancel, entry, skipBg, cloudFn)
 
 	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -256,6 +257,242 @@ func TestThumbStoreLRUAndCloudPlaceholderRecovery(t *testing.T) {
 	ts2.mu.RUnlock()
 	if ent == nil || (!ent.loading && !ent.failed && ent.bmp == nil) {
 		t.Fatalf("expected hydrated cloud file to leave placeholder state and start decoding, got %+v", ent)
+	}
+}
+
+func TestThumbStoreCloudThumbnailFallbackAndUpgrade(t *testing.T) {
+	mkSolid := func(r, g, b uint8) *image.NRGBA {
+		im := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+		for y := 0; y < 8; y++ {
+			for x := 0; x < 8; x++ {
+				im.SetNRGBA(x, y, color.NRGBA{R: r, G: g, B: b, A: 255})
+			}
+		}
+		return im
+	}
+	var updates atomic.Int32
+	var gotMaxSide atomic.Int32
+	ts := NewThumbStore(12, func() { updates.Add(1) })
+	defer ts.Clear()
+
+	// 完全占满本地解码信号量：云端回退不得获取 ts.sem，否则此处会超时卡死。
+	for i := 0; i < cap(ts.sem); i++ {
+		ts.sem <- struct{}{}
+	}
+	defer func() {
+		for i := 0; i < cap(ts.sem); i++ {
+			<-ts.sem
+		}
+	}()
+
+	path := "cloud_placeholder.jpg"
+	ts.SkipBackground = func(p string) bool { return p == path }
+	ts.CloudThumbnail = func(ctx context.Context, p string, maxSide int) (*image.NRGBA, error) {
+		gotMaxSide.Store(int32(maxSide))
+		return mkSolid(255, 0, 0), nil
+	}
+
+	if bmp := ts.Bitmap(path); bmp != nil {
+		t.Fatal("云端回退尚在进行时应返回 nil 位图")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if ts.IsCloudThumb(path) && ts.PeekBitmap(path) != nil && updates.Load() > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !ts.IsCloudThumb(path) || ts.PeekBitmap(path) == nil {
+		t.Fatalf("云端缩略图回退未生效: isCloud=%v bmpNil=%v", ts.IsCloudThumb(path), ts.PeekBitmap(path) == nil)
+	}
+	if updates.Load() == 0 {
+		t.Fatal("云端缩略图回退完成后应触发 onUpdate")
+	}
+	if side := gotMaxSide.Load(); side != 128 {
+		t.Fatalf("CloudThumbnail maxSide = %d, want 128", side)
+	}
+	img := ts.Image(path)
+	if img == nil || img.NRGBAAt(0, 0).R != 255 || img.NRGBAAt(0, 0).G != 0 || img.NRGBAAt(0, 0).B != 0 {
+		t.Fatalf("云端缩略图颜色不符 (期望红): %+v", img)
+	}
+
+	// Seed 本地高清图应无缝升级云端缩略图并翻转 IsCloudThumb。
+	local := mkSolid(0, 255, 0)
+	ts.Seed(path, local)
+	if ts.IsCloudThumb(path) {
+		t.Fatal("Seed 后 IsCloudThumb 应翻转为 false")
+	}
+	img = ts.Image(path)
+	if img == nil || img.NRGBAAt(0, 0).G != 255 || img.NRGBAAt(0, 0).R != 0 || img.NRGBAAt(0, 0).B != 0 {
+		t.Fatalf("Seed 后应反映本地高清颜色 (期望绿), got %+v", img)
+	}
+
+	// 已存在本地高清图时再次 Seed 必须保持 no-op（不采用新位图）。
+	ts.Seed(path, mkSolid(0, 0, 255))
+	img = ts.Image(path)
+	if img == nil || img.NRGBAAt(0, 0).G != 255 || img.NRGBAAt(0, 0).B != 0 {
+		t.Fatalf("重复 Seed 不应覆盖本地高清图 (期望仍为绿), got %+v", img)
+	}
+}
+
+func TestThumbStoreCloudThumbnailFailureFallsBackToTTL(t *testing.T) {
+	mkSolid := func(r uint8) *image.NRGBA {
+		im := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+		for y := 0; y < 8; y++ {
+			for x := 0; x < 8; x++ {
+				im.SetNRGBA(x, y, color.NRGBA{R: r, G: r, B: r, A: 255})
+			}
+		}
+		return im
+	}
+	errPath := "cloud_err.jpg"
+	nilPath := "cloud_nil.jpg"
+	ts := NewThumbStore(12, nil)
+	defer ts.Clear()
+	ts.SkipBackground = func(p string) bool { return p == errPath || p == nilPath }
+
+	var failErr atomic.Bool
+	failErr.Store(true)
+	var errCalls atomic.Int32
+	ts.CloudThumbnail = func(ctx context.Context, p string, maxSide int) (*image.NRGBA, error) {
+		if p == nilPath {
+			return nil, nil
+		}
+		errCalls.Add(1)
+		if failErr.Load() {
+			return nil, errors.New("cloud offline")
+		}
+		return mkSolid(200), nil
+	}
+
+	waitCloudSkipped := func(p string) bool {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			ts.mu.RLock()
+			ent := ts.entries[cachePathKey(p)]
+			ready := ent != nil && !ent.cloudSkippedAt.IsZero() && !ent.loading
+			ts.mu.RUnlock()
+			if ready {
+				return true
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		return false
+	}
+
+	// 1. CloudThumbnail 返回错误：记录 cloudSkippedAt / failed=false / 非云端缩略图。
+	_ = ts.Bitmap(errPath)
+	if !waitCloudSkipped(errPath) {
+		t.Fatal("CloudThumbnail 返回错误后应记录 cloudSkippedAt 并结束 loading")
+	}
+	if ts.Failed(errPath) {
+		t.Fatal("云端回退失败不应置 failed=true（需保留 TTL 重试能力）")
+	}
+	if ts.IsCloudThumb(errPath) {
+		t.Fatal("云端回退失败时 IsCloudThumb 应为 false")
+	}
+	if errCalls.Load() != 1 {
+		t.Fatalf("首次应调用 CloudThumbnail 1 次, got %d", errCalls.Load())
+	}
+
+	// 冷却期内 TTL 未过：Bitmap 返回 nil 且不重新发起云端请求。
+	_ = ts.Bitmap(errPath)
+	time.Sleep(30 * time.Millisecond)
+	if errCalls.Load() != 1 {
+		t.Fatalf("TTL 冷却期内不应重试 CloudThumbnail, calls=%d", errCalls.Load())
+	}
+
+	// 冷却期过期且云端恢复：重新尝试并成功落为云端缩略图。
+	ts.mu.Lock()
+	ts.entries[cachePathKey(errPath)].cloudSkippedAt = time.Now().Add(-cloudSkipRecheckInterval - time.Second)
+	ts.mu.Unlock()
+	failErr.Store(false)
+	_ = ts.Bitmap(errPath)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if ts.IsCloudThumb(errPath) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !ts.IsCloudThumb(errPath) {
+		t.Fatal("TTL 冷却过期后应重新尝试并成功获取云端缩略图")
+	}
+	if errCalls.Load() < 2 {
+		t.Fatalf("TTL 过期后应再次调用 CloudThumbnail, calls=%d", errCalls.Load())
+	}
+
+	// 2. CloudThumbnail 返回 (nil, nil)：同样走 TTL 冷却分支且不标记 failed。
+	_ = ts.Bitmap(nilPath)
+	if !waitCloudSkipped(nilPath) {
+		t.Fatal("CloudThumbnail 返回 (nil,nil) 后应记录 cloudSkippedAt 并结束 loading")
+	}
+	if ts.Failed(nilPath) || ts.IsCloudThumb(nilPath) {
+		t.Fatalf("(nil,nil) 时 Failed=%v IsCloudThumb=%v, 均应为 false", ts.Failed(nilPath), ts.IsCloudThumb(nilPath))
+	}
+}
+
+func TestThumbStoreSeedCancelsInFlightCloudThumbnail(t *testing.T) {
+	mkSolid := func(r, g, b uint8) *image.NRGBA {
+		im := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+		for y := 0; y < 8; y++ {
+			for x := 0; x < 8; x++ {
+				im.SetNRGBA(x, y, color.NRGBA{R: r, G: g, B: b, A: 255})
+			}
+		}
+		return im
+	}
+	path := "cloud_inflight.jpg"
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	release := make(chan struct{})
+	returned := make(chan struct{})
+	ts := NewThumbStore(12, nil)
+	defer ts.Clear()
+	ts.SkipBackground = func(p string) bool { return p == path }
+	ts.CloudThumbnail = func(ctx context.Context, p string, maxSide int) (*image.NRGBA, error) {
+		close(started)
+		go func() {
+			<-ctx.Done()
+			close(canceled)
+		}()
+		<-release
+		defer close(returned)
+		return mkSolid(255, 0, 0), nil
+	}
+
+	_ = ts.Bitmap(path)
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("超时等待 CloudThumbnail 启动")
+	}
+
+	// 云端请求进行中注入本地 Seed：应取消云端请求的 ctx。
+	local := mkSolid(0, 255, 0)
+	ts.Seed(path, local)
+	select {
+	case <-canceled:
+	case <-time.After(time.Second):
+		t.Fatal("Seed 未取消进行中的云端缩略图请求")
+	}
+
+	// 放行云端回调返回不同的红色图像：绝不可覆盖本地 Seed 的绿色图像。
+	close(release)
+	select {
+	case <-returned:
+	case <-time.After(time.Second):
+		t.Fatal("超时等待 CloudThumbnail 返回")
+	}
+	time.Sleep(80 * time.Millisecond)
+
+	if ts.IsCloudThumb(path) {
+		t.Fatal("本地 Seed 后 IsCloudThumb 应保持 false")
+	}
+	img := ts.Image(path)
+	if img == nil || img.NRGBAAt(0, 0).G != 255 || img.NRGBAAt(0, 0).R != 0 || img.NRGBAAt(0, 0).B != 0 {
+		t.Fatalf("本地 Seed 图像被云端返回覆盖 (期望绿), got %+v", img)
 	}
 }
 
@@ -836,8 +1073,8 @@ func TestMetaStoreArchiveHeaderEXIFAndCancel(t *testing.T) {
 	// Minimal little-endian TIFF with IFD0 Make="Sony" (tag 0x010F, ASCII, 5 bytes at offset 26).
 	var tiff bytes.Buffer
 	tiff.Write([]byte{'I', 'I', 0x2A, 0x00})
-	_ = binary.Write(&tiff, binary.LittleEndian, uint32(8))  // IFD0 offset
-	_ = binary.Write(&tiff, binary.LittleEndian, uint16(1))  // 1 entry
+	_ = binary.Write(&tiff, binary.LittleEndian, uint32(8)) // IFD0 offset
+	_ = binary.Write(&tiff, binary.LittleEndian, uint16(1)) // 1 entry
 	_ = binary.Write(&tiff, binary.LittleEndian, uint16(0x010F))
 	_ = binary.Write(&tiff, binary.LittleEndian, uint16(2))  // ASCII
 	_ = binary.Write(&tiff, binary.LittleEndian, uint32(5))  // "Sony\0"

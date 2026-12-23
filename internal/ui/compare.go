@@ -31,6 +31,11 @@ type CompareUIState struct {
 	lastPaneH     float32
 	ctxOpens      map[string]*bool
 	drawSlotHook  func(slot app.CompareSlot, p *myui.Painter, dst myui.Rect, asset *decoder.Asset)
+	// 对比槽位加载计时：用于延迟显示轻量加载状态胶囊，避免本地快速解码闪烁。
+	loadingPathA  string
+	loadingSinceA time.Time
+	loadingPathB  string
+	loadingSinceB time.Time
 }
 
 func (cs *CompareUIState) itemCtxOpenPtr(key string) *bool {
@@ -59,6 +64,33 @@ func (cs *CompareUIState) anyCtxOpen() bool {
 		}
 	}
 	return false
+}
+
+// trackCompareLoading 跟踪单个对比槽位的加载状态与起始时间。
+// 当槽位不再加载或路径变化时重置计时；加载持续时间达到延迟阈值后返回 true。
+func (a *AppUI) trackCompareLoading(c *myui.Context, slot app.CompareSlot, path string, loading bool) bool {
+	loadingPath := &a.compareUI.loadingPathA
+	loadingSince := &a.compareUI.loadingSinceA
+	if slot == app.CompareSlotB {
+		loadingPath = &a.compareUI.loadingPathB
+		loadingSince = &a.compareUI.loadingSinceB
+	}
+	if !loading || path == "" {
+		*loadingPath = ""
+		*loadingSince = time.Time{}
+		return false
+	}
+	now := c.Now()
+	if *loadingPath != path || loadingSince.IsZero() {
+		*loadingPath = path
+		*loadingSince = now
+	}
+	elapsed := now.Sub(*loadingSince)
+	if elapsed < previewLoadingPillDelay {
+		c.After(previewLoadingPillDelay - elapsed)
+		return false
+	}
+	return true
 }
 
 func comparePaneSize(layout app.CompareLayout, stageW, stageH float32) (paneW, paneH float32) {
@@ -799,7 +831,7 @@ func (a *AppUI) buildCompareSideBySideView(
 			a.mountCompareAnimVideo(c, key+"-anim-clip", key+"-anim-video", 0, width, topClip, botClip, true, drawRect, drawVP, drawAsset)
 
 			if slotRef.Path == "" {
-				myui.Column(c.Key(key+"-empty")).
+				myui.Column(c.Key(key + "-empty")).
 					Absolute().Top(topClip).Bottom(botClip).Left(0).Right(0).
 					Center().Padding(24).Gap(10).
 					Children(func() {
@@ -833,13 +865,19 @@ func (a *AppUI) buildCompareSideBySideView(
 						})
 					})
 			} else if asset == nil && entryState == cache.StateError {
-				myui.Column(c.Key(key+"-err")).
+				myui.Column(c.Key(key + "-err")).
 					Absolute().Top(topClip).Bottom(botClip).Left(0).Right(0).
 					Center().Padding(20).Gap(8).
 					Children(func() {
 						myui.Text(c, tr.DecodeFailed).FontSize(13).FontWeight(600).TextColor(ColorTextPrimary)
 						myui.Text(c, filepath.Base(slotRef.Path)).FontSize(11.5).TextColor(ColorTextMuted)
 					})
+			}
+
+			// 慢速/云端槽位延迟显示轻量加载状态胶囊（居中于当前窗格内）。
+			isLoading := slotRef.Path != "" && asset == nil && (entryState == cache.StateLoading || entryState == cache.StateEmpty)
+			if a.trackCompareLoading(c, slot, slotRef.Path, isLoading) {
+				a.buildLoadingStatusPill(c, key+"-loading-pill", slotRef.Path, botClip+12, myui.Center, 0)
 			}
 
 			if !st.PureCanvas && chromeAlpha >= 0.02 && (badgePath != "" || slot == app.CompareSlotA) {
@@ -1033,6 +1071,22 @@ func (a *AppUI) buildCompareSplitView(
 				dropB.Border(2, ColorAccentCyan)
 			}
 		})
+
+		// 慢速/云端槽位延迟显示轻量加载状态胶囊；分屏模式下左右槽位各自贴边显示。
+		showA := a.trackCompareLoading(c, app.CompareSlotA, st.Compare.SlotA.Path, st.Compare.SlotA.Path != "" && assetA == nil && (stateA == cache.StateLoading || stateA == cache.StateEmpty))
+		showB := a.trackCompareLoading(c, app.CompareSlotB, st.Compare.SlotB.Path, st.Compare.SlotB.Path != "" && assetB == nil && (stateB == cache.StateLoading || stateB == cache.StateEmpty))
+		if a.CompareFlickerActive {
+			if (targetSlot == app.CompareSlotA && showA) || (targetSlot == app.CompareSlotB && showB) {
+				a.buildLoadingStatusPill(c, "compare-split-loading-flicker", st.CompareSlotRef(targetSlot).Path, botClip+12, myui.Center, 0)
+			}
+		} else {
+			if showA {
+				a.buildLoadingStatusPill(c, "compare-split-loading-a", st.Compare.SlotA.Path, botClip+12, myui.Start, 12)
+			}
+			if showB {
+				a.buildLoadingStatusPill(c, "compare-split-loading-b", st.Compare.SlotB.Path, botClip+12, myui.End, 12)
+			}
+		}
 
 		// Quick Edit–consistent split curtain divider + 28px circular handle rendered ABOVE all static & animated layers.
 		if !a.CompareFlickerActive {

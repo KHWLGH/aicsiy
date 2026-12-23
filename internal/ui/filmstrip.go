@@ -160,7 +160,8 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 				if canSeedFilmstripThumb(cachedAsset) {
 					if a.thumbStore != nil {
 						bmp = a.thumbStore.PeekBitmap(p)
-						if bmp == nil {
+						// 云端缩略图在本地资源就绪后需要升级为本地高清缩略图。
+						if bmp == nil || a.thumbStore.IsCloudThumb(p) {
 							a.thumbStore.Seed(p, cachedAsset.Thumb)
 							bmp = a.thumbStore.PeekBitmap(p)
 						}
@@ -179,7 +180,7 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 				}
 
 				idxStr := strconv.Itoa(idx + 1)
-				item := myui.Box(c.Key("fs-item-"+strconv.Itoa(idx))).
+				item := myui.Box(c.Key("fs-item-" + strconv.Itoa(idx))).
 					Radius(filmstripThumbRadius).
 					Cursor(myui.CursorPointer).
 					Tooltip(idxStr + " / " + strconv.Itoa(total) + " · " + name).
