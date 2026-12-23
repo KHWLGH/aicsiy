@@ -122,9 +122,9 @@ func buildRAWAsset(path string, jpegBytes, rawData []byte, fileSize int64) (*Ass
 }
 
 func nativeRAWAsset(path string, size int64, img image.Image, data []byte) *Asset {
-	a := assetFromImageColorManaged(path, FormatRAW, rawFormatLabel(path), size, img, nil, nil, 0, 0)
+	a := assetFromOwnedImageColorManaged(path, FormatRAW, rawFormatLabel(path), size, img, nil, nil, 0, 0)
 	// Some system codecs expose the DNG's reduced IFD0 as their decoded frame.
-	if strings.EqualFold(filepath.Ext(path), ".dng") {
+	if len(data) > 0 && strings.EqualFold(filepath.Ext(path), ".dng") {
 		w, h := imgmeta.ReducedTIFFDimensions(data)
 		a.PreviewOnly = w > 0 && h > 0 && ((w == a.Width && h == a.Height) || (w == a.Height && h == a.Width))
 	}

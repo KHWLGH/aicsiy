@@ -33,23 +33,22 @@ func stripTrailingShortcutSuffix(s string) string {
 // tipSC formats a localized tooltip or button label with the current live shortcut(s),
 // omitting the parenthetical completely when all referenced shortcuts are unbound/deleted.
 func (a *AppUI) tipSC(base string, ids ...app.ShortcutID) string {
-	stem := stripTrailingShortcutSuffix(base)
-	if len(ids) == 0 {
-		return stem
-	}
-	// Preserve legacy secondary aliases in default tooltips so factory-state labels stay 100% familiar,
-	// while custom or deleted bindings immediately display the exact configured shortcut.
 	if len(ids) == 1 {
 		id := ids[0]
-		lbl := a.scLabel(id)
 		_, unbound, isDef := a.State.Settings.ShortcutChord(id)
+		if isDef && !unbound {
+			return formatPlatformShortcutText(base)
+		}
+		stem := stripTrailingShortcutSuffix(base)
+		lbl := a.scLabel(id)
 		if unbound || lbl == "" {
 			return stem
 		}
-		if isDef {
-			return formatPlatformShortcutText(base)
-		}
 		return stem + " (" + lbl + ")"
+	}
+	stem := stripTrailingShortcutSuffix(base)
+	if len(ids) == 0 {
+		return stem
 	}
 	var parts []string
 	for _, id := range ids {

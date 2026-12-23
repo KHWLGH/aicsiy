@@ -567,14 +567,17 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 				}
 				settingsDivider(c)
 				settingsControlRow(c, "set-win-rawengine", tr.SetRAWEngineTitle, segStdW == 0, func() {
+					fastRAW := decoder.HasFastRAWBackend()
 					dotCol := ColorTextMuted
-					if decoder.HasFastRAWBackend() {
+					engineName := "Windows WIC"
+					if fastRAW {
 						dotCol = ColorSuccessDot
+						engineName = "Rust Multi-Core RAW"
 					}
 					myui.Row(c).Height(28).Padding(0, 10).Gap(7).AlignItems(myui.Center).
 						Radius(RadiusControl).Background(ColorControlFillBg).Border(1, ColorControlBorder).Shrink(0).Children(func() {
 						myui.Box(c).Size(6, 6).Radius(3).Background(dotCol).Shrink(0)
-						myui.Text(c, decoder.RAWBackendName()).FontSize(11.5).Font(FontMono).TextColor(ColorTextSecondary).NoWrap()
+						myui.Text(c, engineName).FontSize(11.5).Font(FontMono).TextColor(ColorTextSecondary).NoWrap()
 					})
 				})
 			})
@@ -2320,6 +2323,7 @@ func settingsSegBar(c *myui.Context, trackW float32, opts []settingsSegOption) {
 
 	n := len(opts)
 	var targetXNorm, targetWNorm float32
+	hasLayout := false
 	if n > 0 && activeIdx >= 0 {
 		estInnerW := max(trackW-2*pad, 240)
 		segFrac := (estInnerW - gap*float32(n-1)) / (float32(n) * estInnerW)
@@ -2331,6 +2335,7 @@ func settingsSegBar(c *myui.Context, trackW float32, opts []settingsSegOption) {
 		activeLB := segElems[activeIdx].LayoutBounds()
 		innerW := trackLB.W - 2*pad
 		if innerW > 1 && activeLB.W > 1 {
+			hasLayout = true
 			targetXNorm = clamp32F((activeLB.X-(trackLB.X+pad))/innerW, 0, 1)
 			targetWNorm = clamp32F(activeLB.W/innerW, 0, 1)
 		}
@@ -2339,8 +2344,13 @@ func settingsSegBar(c *myui.Context, trackW float32, opts []settingsSegOption) {
 	spring := myui.Animation{Spring: myui.SpringOptions{Duration: 210 * time.Millisecond, Bounce: 0.06}}
 	var animXNorm, animWNorm float32
 	if activeIdx >= 0 {
-		animXNorm = track.AnimateTo("seg-thumb-x", targetXNorm, spring)
-		animWNorm = track.AnimateTo("seg-thumb-w", targetWNorm, spring)
+		if hasLayout {
+			animXNorm = track.AnimateTo("seg-thumb-x", targetXNorm, spring)
+			animWNorm = track.AnimateTo("seg-thumb-w", targetWNorm, spring)
+		} else {
+			animXNorm = targetXNorm
+			animWNorm = targetWNorm
+		}
 	}
 
 	divNorms := make([]float32, 0, max(n-1, 0))

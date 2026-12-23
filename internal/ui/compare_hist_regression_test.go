@@ -62,3 +62,37 @@ func TestCompareHistogramUsesFocusedSlot(t *testing.T) {
 		t.Fatalf("expected blue slot histogram valid & blue-dominated, got %+v", blueHist)
 	}
 }
+
+func TestSettingsPanesSettleIdle(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "photo.png")
+	writeTestPNG(t, p, 64, 64, color.RGBA{R: 30, G: 100, B: 200, A: 255})
+
+	for _, tc := range []struct {
+		name string
+		cat  app.SettingsCat
+	}{
+		{"general", app.SettingsGeneral},
+		{"appearance", app.SettingsAppearance},
+		{"viewing", app.SettingsViewing},
+		{"export", app.SettingsExport},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := app.NewState(&fakeHost{})
+			view := NewAppUI(st)
+			defer st.Cache.Clear()
+			if err := st.OpenPath(p); err != nil {
+				t.Fatal(err)
+			}
+			waitReady(t, st)
+			st.SettingsOpen = true
+			st.SettingsCat = tc.cat
+			tester := myui.NewTester(view.View, 1280, 800)
+			tester.Frame()
+			tester.Frame()
+			if tester.FramePending() {
+				t.Fatalf("settings/%s still has pending animation frames after layout settled", tc.name)
+			}
+		})
+	}
+}

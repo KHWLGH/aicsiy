@@ -292,14 +292,29 @@ func halveSharpRGBAWithMode(src *image.RGBA, opaque bool) *image.RGBA {
 				out[d+2] = 6*(int32(srow[i0+2])+int32(srow[i5+2])) - 35*(int32(srow[i1+2])+int32(srow[i4+2])) + 157*(int32(srow[i2+2])+int32(srow[i3+2]))
 			}
 			if innerEnd > innerStart {
-				_ = out[innerEnd*3-1]
-				_ = srow[(2*(innerEnd-1)+3)*4+2]
-				for x := innerStart; x < innerEnd; x++ {
-					o := (2*x - 2) * 4
-					d := x * 3
-					out[d+0] = 6*(int32(srow[o+0])+int32(srow[o+20])) - 35*(int32(srow[o+4])+int32(srow[o+16])) + 157*(int32(srow[o+8])+int32(srow[o+12]))
-					out[d+1] = 6*(int32(srow[o+1])+int32(srow[o+21])) - 35*(int32(srow[o+5])+int32(srow[o+17])) + 157*(int32(srow[o+9])+int32(srow[o+13]))
-					out[d+2] = 6*(int32(srow[o+2])+int32(srow[o+22])) - 35*(int32(srow[o+6])+int32(srow[o+18])) + 157*(int32(srow[o+10])+int32(srow[o+14]))
+				n := innerEnd - innerStart
+				s := srow[(2*innerStart-2)*4 : (2*(innerEnd-1)+3)*4+4]
+				dstOut := out[innerStart*3 : innerEnd*3]
+				_ = s[n*8+15]
+				_ = dstOut[n*3-1]
+				r0, g0, b0 := int32(s[0]), int32(s[1]), int32(s[2])
+				r1, g1, b1 := int32(s[4]), int32(s[5]), int32(s[6])
+				r2, g2, b2 := int32(s[8]), int32(s[9]), int32(s[10])
+				r3, g3, b3 := int32(s[12]), int32(s[13]), int32(s[14])
+				so := 16
+				d := 0
+				for range n {
+					r4, g4, b4 := int32(s[so+0]), int32(s[so+1]), int32(s[so+2])
+					r5, g5, b5 := int32(s[so+4]), int32(s[so+5]), int32(s[so+6])
+					dstOut[d+0] = 6*(r0+r5) - 35*(r1+r4) + 157*(r2+r3)
+					dstOut[d+1] = 6*(g0+g5) - 35*(g1+g4) + 157*(g2+g3)
+					dstOut[d+2] = 6*(b0+b5) - 35*(b1+b4) + 157*(b2+b3)
+					r0, g0, b0 = r2, g2, b2
+					r1, g1, b1 = r3, g3, b3
+					r2, g2, b2 = r4, g4, b4
+					r3, g3, b3 = r5, g5, b5
+					so += 8
+					d += 3
 				}
 			}
 			for x := innerEnd; x < dw; x++ {
@@ -371,10 +386,7 @@ func halveSharpRGBAWithMode(src *image.RGBA, opaque bool) *image.RGBA {
 					} else if bv > 255 {
 						bv = 255
 					}
-					drow[di+0] = byte(rv)
-					drow[di+1] = byte(gv)
-					drow[di+2] = byte(bv)
-					drow[di+3] = 255
+					binary.LittleEndian.PutUint32(drow[di:], uint32(rv)|uint32(gv)<<8|uint32(bv)<<16|0xFF000000)
 					si += 3
 				}
 			}
@@ -405,15 +417,30 @@ func halveSharpRGBAWithMode(src *image.RGBA, opaque bool) *image.RGBA {
 		}
 		// Unclamped interior fast path: 2*x-2 >= 0 and 2*x+3 < w
 		if innerEnd > innerStart {
-			_ = out[innerEnd*4-1]
-			_ = srow[(2*(innerEnd-1)+3)*4+3]
-			for x := innerStart; x < innerEnd; x++ {
-				o := (2*x - 2) * 4
-				d := x * 4
-				out[d+0] = 6*(int32(srow[o+0])+int32(srow[o+20])) - 35*(int32(srow[o+4])+int32(srow[o+16])) + 157*(int32(srow[o+8])+int32(srow[o+12]))
-				out[d+1] = 6*(int32(srow[o+1])+int32(srow[o+21])) - 35*(int32(srow[o+5])+int32(srow[o+17])) + 157*(int32(srow[o+9])+int32(srow[o+13]))
-				out[d+2] = 6*(int32(srow[o+2])+int32(srow[o+22])) - 35*(int32(srow[o+6])+int32(srow[o+18])) + 157*(int32(srow[o+10])+int32(srow[o+14]))
-				out[d+3] = 6*(int32(srow[o+3])+int32(srow[o+23])) - 35*(int32(srow[o+7])+int32(srow[o+19])) + 157*(int32(srow[o+11])+int32(srow[o+15]))
+			n := innerEnd - innerStart
+			s := srow[(2*innerStart-2)*4 : (2*(innerEnd-1)+3)*4+4]
+			dstOut := out[innerStart*4 : innerEnd*4]
+			_ = s[n*8+15]
+			_ = dstOut[n*4-1]
+			r0, g0, b0, a0 := int32(s[0]), int32(s[1]), int32(s[2]), int32(s[3])
+			r1, g1, b1, a1 := int32(s[4]), int32(s[5]), int32(s[6]), int32(s[7])
+			r2, g2, b2, a2 := int32(s[8]), int32(s[9]), int32(s[10]), int32(s[11])
+			r3, g3, b3, a3 := int32(s[12]), int32(s[13]), int32(s[14]), int32(s[15])
+			so := 16
+			d := 0
+			for range n {
+				r4, g4, b4, a4 := int32(s[so+0]), int32(s[so+1]), int32(s[so+2]), int32(s[so+3])
+				r5, g5, b5, a5 := int32(s[so+4]), int32(s[so+5]), int32(s[so+6]), int32(s[so+7])
+				dstOut[d+0] = 6*(r0+r5) - 35*(r1+r4) + 157*(r2+r3)
+				dstOut[d+1] = 6*(g0+g5) - 35*(g1+g4) + 157*(g2+g3)
+				dstOut[d+2] = 6*(b0+b5) - 35*(b1+b4) + 157*(b2+b3)
+				dstOut[d+3] = 6*(a0+a5) - 35*(a1+a4) + 157*(a2+a3)
+				r0, g0, b0, a0 = r2, g2, b2, a2
+				r1, g1, b1, a1 = r3, g3, b3, a3
+				r2, g2, b2, a2 = r4, g4, b4, a4
+				r3, g3, b3, a3 = r5, g5, b5, a5
+				so += 8
+				d += 4
 			}
 		}
 		// Right edge

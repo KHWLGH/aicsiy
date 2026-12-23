@@ -353,6 +353,21 @@ func BenchmarkHalveRGBA(b *testing.B) {
 	}
 }
 
+func BenchmarkHalveSharpRGBA(b *testing.B) {
+	src := image.NewRGBA(image.Rect(0, 0, 5278, 3519))
+	_, _ = rand.New(rand.NewSource(3)).Read(src.Pix)
+	b.Run("opaque", func(b *testing.B) {
+		for b.Loop() {
+			halveSharpRGBAWithMode(src, true)
+		}
+	})
+	b.Run("alpha", func(b *testing.B) {
+		for b.Loop() {
+			halveSharpRGBAWithMode(src, false)
+		}
+	})
+}
+
 func BenchmarkMakePreviewNRGBA(b *testing.B) {
 	src := image.NewNRGBA(image.Rect(0, 0, 5278, 3519))
 	_, _ = rand.New(rand.NewSource(4)).Read(src.Pix)

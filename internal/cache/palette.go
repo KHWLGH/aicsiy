@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"math"
 	"sort"
+	"sync"
 )
 
 // Swatch represents one extracted dominant color in sRGB and Oklab coordinates.
@@ -17,7 +18,51 @@ type Swatch struct {
 }
 
 type oklab struct {
-	l, a, b float64
+	l, a, b float32
+}
+
+type paletteScratch struct {
+	samples     []oklab
+	minDist     []float32
+	chromaBoost []float32
+	prevAssign  []uint8
+}
+
+var paletteScratchPool sync.Pool
+
+func getPaletteScratch(capHint int) *paletteScratch {
+	if v := paletteScratchPool.Get(); v != nil {
+		sc := v.(*paletteScratch)
+		sc.samples = sc.samples[:0]
+		if cap(sc.minDist) < capHint {
+			sc.minDist = make([]float32, capHint)
+		} else {
+			sc.minDist = sc.minDist[:capHint]
+		}
+		if cap(sc.chromaBoost) < capHint {
+			sc.chromaBoost = make([]float32, capHint)
+		} else {
+			sc.chromaBoost = sc.chromaBoost[:capHint]
+		}
+		if cap(sc.prevAssign) < capHint {
+			sc.prevAssign = make([]uint8, capHint)
+		} else {
+			sc.prevAssign = sc.prevAssign[:capHint]
+		}
+		return sc
+	}
+	return &paletteScratch{
+		samples:     make([]oklab, 0, capHint),
+		minDist:     make([]float32, capHint),
+		chromaBoost: make([]float32, capHint),
+		prevAssign:  make([]uint8, capHint),
+	}
+}
+
+func putPaletteScratch(sc *paletteScratch) {
+	if sc != nil && cap(sc.samples) <= 8192 {
+		paletteScratchPool.Put(sc)
+	}
 }
 
 // ExtractPalette computes k perceptually distinct dominant swatches (typically 5)
@@ -35,7 +80,10 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 	// Sample up to ~4096 pixels evenly across the thumbnail (zero-boxing direct slice fast paths).
 	stepX := max(w/64, 1)
 	stepY := max(h/64, 1)
-	samples := make([]oklab, 0, (1+(w-1)/stepX)*(1+(h-1)/stepY))
+	est := (1 + (w-1)/stepX) * (1 + (h-1)/stepY)
+	sc := getPaletteScratch(est)
+	defer putPaletteScratch(sc)
+	samples := sc.samples
 	switch m := img.(type) {
 	case *image.NRGBA:
 		for y := bounds.Min.Y; y < bounds.Max.Y; y += stepY {
@@ -79,6 +127,7 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 			}
 		}
 	}
+	sc.samples = samples
 	if len(samples) == 0 {
 		return nil
 	}
@@ -94,7 +143,7 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 	// accents like moonlight or highlights earn their own swatch).
 	centroids := make([]oklab, 0, k)
 	firstIdx := 0
-	minL := math.MaxFloat64
+	minL := float32(math.MaxFloat32)
 	for i, s := range samples {
 		if s.l < minL {
 			minL = s.l
@@ -103,17 +152,17 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 	}
 	centroids = append(centroids, samples[firstIdx])
 
-	minDist := make([]float64, len(samples))
-	chromaBoost := make([]float64, len(samples))
+	minDist := sc.minDist[:len(samples)]
+	chromaBoost := sc.chromaBoost[:len(samples)]
 	for i, s := range samples {
-		minDist[i] = math.MaxFloat64
-		chromaBoost[i] = 1.0 + 1.8*math.Sqrt(s.a*s.a+s.b*s.b)
+		minDist[i] = math.MaxFloat32
+		chromaBoost[i] = 1.0 + 1.8*float32(math.Sqrt(float64(s.a*s.a+s.b*s.b)))
 	}
 
 	for len(centroids) < k {
 		last := centroids[len(centroids)-1]
 		bestIdx := -1
-		bestScore := -1.0
+		bestScore := float32(-1.0)
 		for i, s := range samples {
 			d := dist2Oklab(s, last)
 			if d < minDist[i] {
@@ -134,7 +183,14 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 	actualK := len(centroids)
 	counts := make([]int, actualK)
 	sums := make([]oklab, actualK)
-	prevAssign := make([]int, len(samples))
+	var prevAssign []uint8
+	var prevAssignWide []int
+	if actualK <= 255 {
+		prevAssign = sc.prevAssign[:len(samples)]
+		clear(prevAssign)
+	} else {
+		prevAssignWide = make([]int, len(samples))
+	}
 
 	// Run up to 12 iterations of Lloyd's K-Means in Oklab space.
 	for iter := 0; iter < 12; iter++ {
@@ -152,8 +208,14 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 					bestJ = j
 				}
 			}
-			if prevAssign[i] != bestJ {
-				prevAssign[i] = bestJ
+			if prevAssign != nil {
+				bj := uint8(bestJ)
+				if prevAssign[i] != bj {
+					prevAssign[i] = bj
+					changed = true
+				}
+			} else if prevAssignWide[i] != bestJ {
+				prevAssignWide[i] = bestJ
 				changed = true
 			}
 			counts[bestJ]++
@@ -166,7 +228,7 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 		}
 		for j := 0; j < actualK; j++ {
 			if counts[j] > 0 {
-				inv := 1.0 / float64(counts[j])
+				inv := float32(1.0) / float32(counts[j])
 				centroids[j] = oklab{
 					l: sums[j].l * inv,
 					a: sums[j].a * inv,
@@ -194,7 +256,7 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 			G:      g,
 			B:      b,
 			Hex:    hex,
-			L:      centroids[j].l,
+			L:      float64(centroids[j].l),
 			Weight: float64(counts[j]) / total,
 		})
 	}
@@ -211,31 +273,84 @@ func ExtractPalette(img image.Image, k int) []Swatch {
 	return swatches
 }
 
-func dist2Oklab(x, y oklab) float64 {
+func dist2Oklab(x, y oklab) float32 {
 	dl := x.l - y.l
 	da := x.a - y.a
 	db := x.b - y.b
 	return dl*dl + da*da + db*db
 }
 
-var srgbToLinearLUT = func() [256]float64 {
-	var t [256]float64
-	for i := 0; i < 256; i++ {
-		v := float64(i) / 255.0
-		if v <= 0.04045 {
-			t[i] = v / 12.92
+var (
+	srgbToLinearLUT = func() [256]float32 {
+		var t [256]float32
+		for i := 0; i < 256; i++ {
+			v := float64(i) / 255.0
+			if v <= 0.04045 {
+				t[i] = float32(v / 12.92)
+			} else {
+				t[i] = float32(math.Pow((v+0.055)/1.055, 2.4))
+			}
+		}
+		return t
+	}()
+	cbrtFineLUT = func() [257]float32 {
+		var t [257]float32
+		for i := range t {
+			t[i] = float32(math.Cbrt((float64(i) / 256.0) / 64.0))
+		}
+		return t
+	}()
+	cbrtCoarseLUT = func() [1025]float32 {
+		var t [1025]float32
+		for i := range t {
+			t[i] = float32(math.Cbrt(float64(i) / 1024.0))
+		}
+		return t
+	}()
+)
+
+func fastCbrtF32(v float32) float32 {
+	if v == 0 {
+		return 0
+	}
+	if v < 0 {
+		return float32(math.Cbrt(float64(v)))
+	}
+	if v >= 1.0 {
+		return 1.0
+	}
+	if v < 1.0/16384.0 {
+		return float32(math.Cbrt(float64(v)))
+	}
+	var y float32
+	if v < 1.0/64.0 {
+		fx := v * (64.0 * 256.0)
+		i := int(fx)
+		if i >= 256 {
+			y = cbrtFineLUT[256]
 		} else {
-			t[i] = math.Pow((v+0.055)/1.055, 2.4)
+			f := fx - float32(i)
+			y = cbrtFineLUT[i] + (cbrtFineLUT[i+1]-cbrtFineLUT[i])*f
+		}
+	} else {
+		fx := v * 1024.0
+		i := int(fx)
+		if i >= 1024 {
+			y = cbrtCoarseLUT[1024]
+		} else {
+			f := fx - float32(i)
+			y = cbrtCoarseLUT[i] + (cbrtCoarseLUT[i+1]-cbrtCoarseLUT[i])*f
 		}
 	}
-	return t
-}()
+	// One Newton step brings both tiers below 1e-6 max error across [1/16384, 1].
+	return (2.0*y + v/(y*y)) * (1.0 / 3.0)
+}
 
-func srgbToLinear(u uint8) float64 {
+func srgbToLinear(u uint8) float32 {
 	return srgbToLinearLUT[u]
 }
 
-func linearToSRGB(v float64) uint8 {
+func linearToSRGB(v float32) uint8 {
 	if v <= 0 {
 		return 0
 	}
@@ -244,9 +359,9 @@ func linearToSRGB(v float64) uint8 {
 	}
 	var s float64
 	if v <= 0.0031308 {
-		s = 12.92 * v
+		s = 12.92 * float64(v)
 	} else {
-		s = 1.055*math.Pow(v, 1.0/2.4) - 0.055
+		s = 1.055*math.Pow(float64(v), 1.0/2.4) - 0.055
 	}
 	return uint8(math.Round(clamp01(s) * 255.0))
 }
@@ -271,9 +386,9 @@ func srgbToOklab(r8, g8, b8 uint8) oklab {
 	m := 0.2119034982*r + 0.6806995451*g + 0.1073969566*b
 	s := 0.0883024619*r + 0.2817188376*g + 0.6299787005*b
 
-	l_ := math.Cbrt(l)
-	m_ := math.Cbrt(m)
-	s_ := math.Cbrt(s)
+	l_ := fastCbrtF32(l)
+	m_ := fastCbrtF32(m)
+	s_ := fastCbrtF32(s)
 
 	return oklab{
 		l: 0.2104542553*l_ + 0.7936177850*m_ - 0.0040720468*s_,

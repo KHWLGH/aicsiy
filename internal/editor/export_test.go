@@ -78,6 +78,71 @@ func TestRenderEditedAlignedParity(t *testing.T) {
 			t.Fatal("expected the near-full crop to resample at the original dimensions")
 		}
 	})
+
+	t.Run("opaque aligned spatial fast path parity", func(t *testing.T) {
+		opSrc := image.NewNRGBA(image.Rect(0, 0, 48, 36))
+		for y := 0; y < 36; y++ {
+			for x := 0; x < 48; x++ {
+				opSrc.SetNRGBA(x, y, color.NRGBA{
+					R: uint8((x*17 + y*5) & 255),
+					G: uint8((x*7 + y*23) & 255),
+					B: uint8((x*29 + y*11) & 255),
+					A: 255,
+				})
+			}
+		}
+		for _, rot := range []int{0, 90, 180, 270} {
+			for _, flipH := range []bool{false, true} {
+				recipe := NewRecipe()
+				recipe.FlipH = flipH
+				recipe.Exposure = 0.25
+				recipe.Clarity = 20
+				recipe.Sharpness = 30
+				recipe.Vignette = -18
+				aligned := RenderEdited(opSrc, recipe, rot, nil)
+				recipe.Crop.Left = 1e-12
+				general := RenderEdited(opSrc, recipe, rot, nil)
+				for y := 0; y < aligned.Rect.Dy(); y++ {
+					a := aligned.Pix[y*aligned.Stride:][:aligned.Rect.Dx()*4]
+					g := general.Pix[y*general.Stride:][:general.Rect.Dx()*4]
+					for i, v := range a {
+						if diff := int(v) - int(g[i]); diff != 0 {
+							t.Fatalf("opaque rot=%d flipH=%v (%d,%d) ch=%d diff=%d", rot, flipH, i/4, y, i%4, diff)
+						}
+					}
+				}
+			}
+		}
+	})
+}
+
+func TestColorMathLUTParity(t *testing.T) {
+	for i := 0; i <= 1000; i++ {
+		v := float64(i) / 1000.0
+		if d := math.Abs(fastSRGBToLin(v) - math.Pow(v, 2.2)); d > 1e-5 {
+			t.Fatalf("fastSRGBToLin(%v) diff=%g > 1e-5", v, d)
+		}
+		if d := math.Abs(fastLinToSRGB(v) - math.Pow(v, 1.0/2.2)); d > 1e-5 {
+			t.Fatalf("fastLinToSRGB(%v) diff=%g > 1e-5", v, d)
+		}
+	}
+	for i := 0; i <= 200; i++ {
+		v := float64(i) / 1000.0 * (4.0 / 1024.0)
+		if d := math.Abs(fastLinToSRGB(v) - math.Pow(v, 1.0/2.2)); d > 1e-5 {
+			t.Fatalf("fastLinToSRGB shadow(%v) diff=%g > 1e-5", v, d)
+		}
+	}
+	for i := 0; i <= 1000; i++ {
+		v := 1.0 + float64(i)*(16.0/1000.0)
+		if d := math.Abs(extendedLinToSRGB(v) - math.Pow(v, 1.0/2.2)); d > 1e-5 {
+			t.Fatalf("extendedLinToSRGB(%v) diff=%g > 1e-5", v, d)
+		}
+	}
+	// Center pixel inside radius 0.42 must be untouched by Vignette.
+	r, g, b := ApplyVignetteSRGB(0.3, 0.5, 0.7, 0.5, 0.5, -35)
+	if r != 0.3 || g != 0.5 || b != 0.7 {
+		t.Fatalf("vignette modified center pixel: %v %v %v", r, g, b)
+	}
 }
 
 func TestEncodeClipboardPNGLossless(t *testing.T) {
@@ -85,6 +150,17 @@ func TestEncodeClipboardPNGLossless(t *testing.T) {
 	sdr.SetNRGBA(0, 0, color.NRGBA{R: 213, G: 76, B: 18, A: 255})
 	sdr.SetNRGBA(1, 0, color.NRGBA{R: 8, G: 129, B: 244, A: 113})
 	sdr.SetNRGBA(2, 0, color.NRGBA{R: 19, G: 37, B: 211, A: 0})
+	opParent := image.NewNRGBA(image.Rect(-2, -1, 10, 7))
+	for y := -1; y < 7; y++ {
+		for x := -2; x < 10; x++ {
+			opParent.SetNRGBA(x, y, color.NRGBA{R: uint8(x*19 + 40), G: uint8(y*31 + 50), B: uint8((x + y) * 17), A: 255})
+		}
+	}
+	opSub := opParent.SubImage(image.Rect(1, 1, 7, 5)).(*image.NRGBA)
+	rgbaParent := image.NewRGBA(image.Rect(0, 0, 8, 6))
+	rgbaParent.SetRGBA(2, 2, color.RGBA{R: 100, G: 50, B: 25, A: 128})
+	rgbaParent.SetRGBA(3, 2, color.RGBA{R: 20, G: 200, B: 80, A: 255})
+	rgbaSub := rgbaParent.SubImage(image.Rect(2, 2, 6, 5)).(*image.RGBA)
 	hdr := radiance.New(3, 1)
 	hdr.Set(0, 1.5, 0.4, 0.25, 1)
 	hdr.Set(1, 0.65, 2, 0.75, 0.35)
@@ -95,6 +171,8 @@ func TestEncodeClipboardPNGLossless(t *testing.T) {
 		want image.Image
 	}{
 		{"SDR", sdr, sdr},
+		{"OpaqueSubimage", opSub, opSub},
+		{"RGBASubimage", rgbaSub, rgbaSub},
 		{"HDR", hdr, hdr.PQImage()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -111,12 +189,17 @@ func TestEncodeClipboardPNGLossless(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.Bounds() != tc.want.Bounds() {
-				t.Fatalf("decoded bounds %v, want %v", got.Bounds(), tc.want.Bounds())
+			wb := tc.want.Bounds()
+			if got.Bounds().Size() != wb.Size() {
+				t.Fatalf("decoded bounds %v, want size %v", got.Bounds(), wb.Size())
 			}
-			for x := 0; x < got.Bounds().Dx(); x++ {
-				if p, want := got.At(x, 0), tc.want.At(x, 0); p != want {
-					t.Fatalf("decoded pixel %d = %v, want %v", x, p, want)
+			for y := 0; y < wb.Dy(); y++ {
+				for x := 0; x < wb.Dx(); x++ {
+					p := color.NRGBAModel.Convert(got.At(got.Bounds().Min.X+x, got.Bounds().Min.Y+y))
+					want := color.NRGBAModel.Convert(tc.want.At(wb.Min.X+x, wb.Min.Y+y))
+					if p != want {
+						t.Fatalf("decoded pixel (%d,%d) = %v, want %v", x, y, p, want)
+					}
 				}
 			}
 		})

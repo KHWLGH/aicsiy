@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -218,4 +219,49 @@ func TestMetaStoreCancelReopenNotStuck(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatal("p1 metadata stayed stuck after cancel and reopen")
+}
+
+func TestFastCbrtF32AndPaletteParity(t *testing.T) {
+	maxErr := 0.0
+	for i := 0; i <= 4096; i++ {
+		v := float32(i) / 4096.0
+		got := float64(fastCbrtF32(v))
+		want := math.Cbrt(float64(v))
+		if d := math.Abs(got - want); d > maxErr {
+			maxErr = d
+		}
+	}
+	for i := 1; i <= 512; i++ {
+		v := float32(i) / (64.0 * 512.0)
+		got := float64(fastCbrtF32(v))
+		want := math.Cbrt(float64(v))
+		if d := math.Abs(got - want); d > maxErr {
+			maxErr = d
+		}
+	}
+	if maxErr > 1e-5 {
+		t.Fatalf("fastCbrtF32 max error = %g > 1e-5", maxErr)
+	}
+	// Verify ExtractPalette deterministic 5-swatch parity across repeated runs (exercises scratch pool).
+	img := image.NewNRGBA(image.Rect(0, 0, 128, 96))
+	for y := range 96 {
+		for x := range 128 {
+			img.SetNRGBA(x, y, color.NRGBA{uint8(x * 2), uint8(y * 2), uint8(x + y), 255})
+		}
+	}
+	first := ExtractPalette(img, 5)
+	if len(first) != 5 {
+		t.Fatalf("expected 5 swatches, got %d", len(first))
+	}
+	for range 4 {
+		got := ExtractPalette(img, 5)
+		if len(got) != len(first) {
+			t.Fatalf("len mismatch: %d vs %d", len(got), len(first))
+		}
+		for i := range first {
+			if got[i] != first[i] {
+				t.Fatalf("swatch %d mismatch: got %+v want %+v", i, got[i], first[i])
+			}
+		}
+	}
 }

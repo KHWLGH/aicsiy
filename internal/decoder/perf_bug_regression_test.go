@@ -1,9 +1,11 @@
 package decoder
 
 import (
+	"bytes"
 	"image"
 	"image/color"
 	"math"
+	"math/rand"
 	"testing"
 	"time"
 
@@ -93,5 +95,97 @@ func TestStreamingWebPFrameImageAtDoesNotClobberOutRing(t *testing.T) {
 	}
 	if ring0.RGBAAt(0, 0).R != 10 {
 		t.Fatalf("FrameImageAt(1) clobbered outRing[0] in-flight buffer: got %+v", ring0.RGBAAt(0, 0))
+	}
+}
+
+func refHalveSharpRGBA(src *image.RGBA, opaque bool) *image.RGBA {
+	w, h := src.Rect.Dx(), src.Rect.Dy()
+	dw, dh := (w+1)/2, (h+1)/2
+	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	if w <= 0 || h <= 0 {
+		return dst
+	}
+	filt := func(sy int, x int, ch int) int32 {
+		if sy < 0 {
+			sy = 0
+		} else if sy >= h {
+			sy = h - 1
+		}
+		row := src.Pix[sy*src.Stride:]
+		i0 := max(2*x-2, 0)*4 + ch
+		i1 := max(2*x-1, 0)*4 + ch
+		i2 := min(2*x, w-1)*4 + ch
+		i3 := min(2*x+1, w-1)*4 + ch
+		i4 := min(2*x+2, w-1)*4 + ch
+		i5 := min(2*x+3, w-1)*4 + ch
+		return 6*(int32(row[i0])+int32(row[i5])) - 35*(int32(row[i1])+int32(row[i4])) + 157*(int32(row[i2])+int32(row[i3]))
+	}
+	for y := 0; y < dh; y++ {
+		for x := 0; x < dw; x++ {
+			v := func(ch int) int32 {
+				return (6*(filt(2*y-2, x, ch)+filt(2*y+3, x, ch)) -
+					35*(filt(2*y-1, x, ch)+filt(2*y+2, x, ch)) +
+					157*(filt(2*y, x, ch)+filt(2*y+1, x, ch)) + 32768) >> 16
+			}
+			d := y*dst.Stride + x*4
+			if opaque {
+				dst.Pix[d+0] = byte(max(0, min(255, int(v(0)))))
+				dst.Pix[d+1] = byte(max(0, min(255, int(v(1)))))
+				dst.Pix[d+2] = byte(max(0, min(255, int(v(2)))))
+				dst.Pix[d+3] = 255
+				continue
+			}
+			a := v(3)
+			if a <= 0 {
+				continue
+			}
+			if a > 255 {
+				a = 255
+			}
+			dst.Pix[d+0] = byte(max(0, min(int(a), int(v(0)))))
+			dst.Pix[d+1] = byte(max(0, min(int(a), int(v(1)))))
+			dst.Pix[d+2] = byte(max(0, min(int(a), int(v(2)))))
+			dst.Pix[d+3] = byte(a)
+		}
+	}
+	return dst
+}
+
+func TestHalveSharpRGBASlidingWindowBitExact(t *testing.T) {
+	rng := rand.New(rand.NewSource(42))
+	for _, sz := range [][2]int{{1, 1}, {2, 3}, {5, 7}, {6, 6}, {7, 8}, {15, 13}, {64, 33}, {129, 97}} {
+		w, h := sz[0], sz[1]
+		parent := image.NewRGBA(image.Rect(-2, -1, w+3, h+2))
+		_, _ = rng.Read(parent.Pix)
+		src := parent.SubImage(image.Rect(0, 0, w, h)).(*image.RGBA)
+		for _, opaque := range []bool{true, false} {
+			got := halveSharpRGBAWithMode(src, opaque)
+			want := refHalveSharpRGBA(src, opaque)
+			if !bytes.Equal(got.Pix, want.Pix) {
+				t.Fatalf("halveSharpRGBAWithMode(%dx%d, opaque=%v) mismatch vs reference", w, h, opaque)
+			}
+		}
+	}
+}
+
+func TestIsOpaque8BitAlphaSubimage(t *testing.T) {
+	parent := image.NewNRGBA(image.Rect(-3, -2, 610, 520))
+	for i := 3; i < len(parent.Pix); i += 4 {
+		parent.Pix[i] = 255
+	}
+	sub := parent.SubImage(image.Rect(2, 3, 591, 513)).(*image.NRGBA)
+	b := sub.Bounds()
+	if !isOpaque8BitAlpha(sub.Pix[sub.PixOffset(b.Min.X, b.Min.Y):], sub.Stride, b.Dx(), b.Dy()) {
+		t.Fatal("expected opaque subimage")
+	}
+	// Set a pixel outside subimage to transparent -> subimage must still be opaque.
+	parent.SetNRGBA(0, 0, color.NRGBA{A: 100})
+	if !isOpaque8BitAlpha(sub.Pix[sub.PixOffset(b.Min.X, b.Min.Y):], sub.Stride, b.Dx(), b.Dy()) {
+		t.Fatal("pixel outside subimage affected opacity check")
+	}
+	// Set the odd trailing bottom-right pixel inside subimage to 254 -> must return false.
+	sub.SetNRGBA(b.Max.X-1, b.Max.Y-1, color.NRGBA{R: 10, G: 20, B: 30, A: 254})
+	if isOpaque8BitAlpha(sub.Pix[sub.PixOffset(b.Min.X, b.Min.Y):], sub.Stride, b.Dx(), b.Dy()) {
+		t.Fatal("expected non-opaque when trailing pixel alpha=254")
 	}
 }

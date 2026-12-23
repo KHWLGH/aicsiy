@@ -817,15 +817,18 @@ func decodeThumbFastNative(data []byte, format Format, maxSide, fallbackOrient i
 			}
 		}
 
-		var thumbSrc uintptr
-		if !wincom.Failed(wincom.Call(frame, 10, uintptr(unsafe.Pointer(&thumbSrc)))) && thumbSrc != 0 {
-			defer wincom.Release(thumbSrc)
-			var tw, th uint32
-			if !wincom.Failed(wincom.Call(thumbSrc, 3, uintptr(unsafe.Pointer(&tw)), uintptr(unsafe.Pointer(&th)))) && tw >= 80 && th >= 80 {
-				mainAspect := float64(sw) / float64(sh)
-				thumbAspect := float64(tw) / float64(th)
-				if math.Abs(mainAspect-thumbAspect)/max(mainAspect, 0.01) < 0.06 {
-					rgba = scaleWICThumbnailDirect(factory, thumbSrc, int(tw), int(th), maxSide)
+		if format == FormatJPEG || format == FormatJXR || format == FormatTIFF {
+			var thumbSrc uintptr
+			if !wincom.Failed(wincom.Call(frame, 10, uintptr(unsafe.Pointer(&thumbSrc)))) && thumbSrc != 0 {
+				defer wincom.Release(thumbSrc)
+				var tw, th uint32
+				if !wincom.Failed(wincom.Call(thumbSrc, 3, uintptr(unsafe.Pointer(&tw)), uintptr(unsafe.Pointer(&th)))) && tw >= 80 && th >= 80 {
+					mainAspect := float64(sw) / float64(sh)
+					thumbAspect := float64(tw) / float64(th)
+					if math.Abs(mainAspect-thumbAspect)/max(mainAspect, 0.01) < 0.06 &&
+						(uint64(tw)*uint64(th)*4 <= uint64(sw)*uint64(sh) || (int(tw) <= maxSide*4 && int(th) <= maxSide*4)) {
+						rgba = scaleWICThumbnailDirect(factory, thumbSrc, int(tw), int(th), maxSide)
+					}
 				}
 			}
 		}

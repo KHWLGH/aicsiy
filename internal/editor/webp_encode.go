@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"math/bits"
 	"sort"
 	"sync/atomic"
 )
@@ -269,11 +270,7 @@ func vp8lEncodePrefixVal(val int) (sym int, extra uint64, extraBits uint) {
 		return val - 1, 0, 0
 	}
 	v := val - 1
-	// Find highest set bit position hb (for v >= 4, hb >= 2).
-	hb := uint(0)
-	for t := v; t > 1; t >>= 1 {
-		hb++
-	}
+	hb := uint(bits.Len(uint(v)) - 1)
 	extraBits = hb - 1
 	secondBit := (v >> extraBits) & 1
 	sym = int(2*hb) + secondBit
@@ -294,19 +291,24 @@ func (w *vp8lBitWriter) writeBits(val uint64, n uint) {
 	}
 	w.acc |= (val & ((uint64(1) << n) - 1)) << w.bits
 	w.bits += n
-	for w.bits >= 8 {
-		w.buf = append(w.buf, byte(w.acc))
-		w.acc >>= 8
-		w.bits -= 8
+	if w.bits >= 32 {
+		w.buf = binary.LittleEndian.AppendUint32(w.buf, uint32(w.acc))
+		w.acc >>= 32
+		w.bits -= 32
 	}
 }
 
 func (w *vp8lBitWriter) finish() []byte {
-	if w.bits > 0 {
+	for w.bits > 0 {
 		w.buf = append(w.buf, byte(w.acc))
-		w.acc = 0
-		w.bits = 0
+		w.acc >>= 8
+		if w.bits >= 8 {
+			w.bits -= 8
+		} else {
+			w.bits = 0
+		}
 	}
+	w.acc = 0
 	return w.buf
 }
 
@@ -619,10 +621,8 @@ func assignCanonicalReversedCodes(lens []uint, out []uint32) {
 }
 
 func reverseBits(v uint32, n uint) uint32 {
-	var r uint32
-	for i := uint(0); i < n; i++ {
-		r = (r << 1) | (v & 1)
-		v >>= 1
+	if n == 0 {
+		return 0
 	}
-	return r
+	return bits.Reverse32(v) >> (32 - n)
 }

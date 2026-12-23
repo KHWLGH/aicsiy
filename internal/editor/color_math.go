@@ -3,16 +3,28 @@ package editor
 import "math"
 
 var (
-	srgbToLinLUT [256]float64
-	linToSRGBLUT [1025]float64
+	srgbToLinLUT     [256]float64
+	srgbToLinFineLUT [257]float64
+	linToSRGBLUT     [1025]float64
+	linToSRGBFineLUT [1025]float64
+	linToSRGBExtLUT  [2049]float64
 )
 
 func init() {
 	for i := range srgbToLinLUT {
 		srgbToLinLUT[i] = math.Pow(float64(i)/255.0, 2.2)
 	}
+	for i := range srgbToLinFineLUT {
+		srgbToLinFineLUT[i] = math.Pow((float64(i)/256.0)/255.0, 2.2)
+	}
 	for i := range linToSRGBLUT {
 		linToSRGBLUT[i] = math.Pow(float64(i)/1024.0, 1.0/2.2)
+	}
+	for i := range linToSRGBFineLUT {
+		linToSRGBFineLUT[i] = math.Pow((float64(i)/1024.0)*(32.0/1024.0), 1.0/2.2)
+	}
+	for i := range linToSRGBExtLUT {
+		linToSRGBExtLUT[i] = math.Pow(1.0+float64(i)*(16.0/2048.0), 1.0/2.2)
 	}
 }
 
@@ -24,7 +36,13 @@ func fastSRGBToLin(v float64) float64 {
 	x := v * 255.0
 	i := int(x)
 	if i == 0 {
-		return math.Pow(v, 2.2)
+		fx := x * 256.0
+		fi := int(fx)
+		if fi >= 256 {
+			return srgbToLinFineLUT[256]
+		}
+		f := fx - float64(fi)
+		return srgbToLinFineLUT[fi] + (srgbToLinFineLUT[fi+1]-srgbToLinFineLUT[fi])*f
 	}
 	if i >= 255 {
 		return srgbToLinLUT[255]
@@ -38,8 +56,24 @@ func fastLinToSRGB(v float64) float64 {
 	if v == 0 {
 		return 0
 	}
-	if v < 4.0/1024.0 {
-		return math.Pow(v, 1.0/2.2)
+	if v < 32.0/1024.0 {
+		const (
+			fineStep    = (32.0 / 1024.0) / 1024.0
+			invFineStep = 1.0 / fineStep
+			a           = 1.0 / 2.2
+			c2          = a * (a - 1.0) * 0.5
+			c3          = a * (a - 1.0) * (a - 2.0) / 6.0
+		)
+		i := int(v*invFineStep + 0.5)
+		if i < 6 {
+			return math.Pow(v, a)
+		}
+		if i > 1024 {
+			i = 1024
+		}
+		x0 := float64(i) * fineStep
+		t := (v - x0) / x0
+		return linToSRGBFineLUT[i] * (1.0 + t*(a+t*(c2+t*c3)))
 	}
 	x := v * 1024.0
 	i := int(x)
@@ -59,6 +93,15 @@ func extendedLinToSRGB(v float64) float64 {
 	}
 	if v <= 1.0 {
 		return fastLinToSRGB(v)
+	}
+	if v <= 17.0 {
+		fx := (v - 1.0) * (2048.0 / 16.0)
+		fi := int(fx)
+		if fi >= 2048 {
+			return linToSRGBExtLUT[2048]
+		}
+		f := fx - float64(fi)
+		return linToSRGBExtLUT[fi] + (linToSRGBExtLUT[fi+1]-linToSRGBExtLUT[fi])*f
 	}
 	return math.Pow(v, 1.0/2.2)
 }
@@ -398,7 +441,11 @@ func ApplyVignetteSRGB(r, g, b, u, v, vignette float64) (float64, float64, float
 	}
 	dx := (u - 0.5) * 2.0
 	dy := (v - 0.5) * 2.0
-	dist := math.Hypot(dx, dy)
+	d2 := dx*dx + dy*dy
+	if d2 <= 0.42*0.42 {
+		return r, g, b
+	}
+	dist := math.Sqrt(d2)
 	t := clamp01((dist - 0.42) / 1.00)
 	falloff := t * t * (3.0 - 2.0*t)
 	amount := (vignette / 50.0) * 0.65 * falloff

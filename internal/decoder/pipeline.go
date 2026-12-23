@@ -16,6 +16,7 @@ import (
 	"math/bits"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"aicsiy/internal/archive"
@@ -1710,10 +1711,19 @@ func inspectImageChannels(src image.Image, format Format) (bitDepth int, hasAlph
 	}
 	if op, ok := src.(interface{ Opaque() bool }); ok {
 		b := src.Bounds()
-		if b.Dx()*b.Dy() > 512*512 && sampleAlphaGrid(src, b) {
-			hasAlpha = true
-		} else {
-			hasAlpha = !op.Opaque()
+		if b.Dx() > 0 && b.Dy() > 0 {
+			switch s := src.(type) {
+			case *image.RGBA:
+				hasAlpha = !isOpaque8BitAlpha(s.Pix[s.PixOffset(b.Min.X, b.Min.Y):], s.Stride, b.Dx(), b.Dy())
+			case *image.NRGBA:
+				hasAlpha = !isOpaque8BitAlpha(s.Pix[s.PixOffset(b.Min.X, b.Min.Y):], s.Stride, b.Dx(), b.Dy())
+			default:
+				if b.Dx()*b.Dy() > 512*512 && sampleAlphaGrid(src, b) {
+					hasAlpha = true
+				} else {
+					hasAlpha = !op.Opaque()
+				}
+			}
 		}
 	} else if format == FormatPNG || format == FormatAPNG || format == FormatWebP || format == FormatGIF || format == FormatGIFAnimated || format == FormatICO || format == FormatSVG {
 		hasAlpha = sampleAlphaGrid(src, src.Bounds())
@@ -1722,6 +1732,60 @@ func inspectImageChannels(src image.Image, format Format) (bitDepth int, hasAlph
 		channels = 4
 	}
 	return bitDepth, hasAlpha, channels
+}
+
+// isOpaque8BitAlpha checks whether all w*h pixels in an 8-bit RGBA/NRGBA buffer have alpha == 255.
+// Caller must pass pix starting at the top-left pixel (PixOffset(Rect.Min.X, Rect.Min.Y)).
+func isOpaque8BitAlpha(pix []byte, stride, w, h int) bool {
+	if w <= 0 || h <= 0 {
+		return true
+	}
+	const alphaMask = uint64(0xFF000000FF000000)
+	checkRow := func(row []byte) bool {
+		x := 0
+		for ; x+8 <= w; x += 8 {
+			o := x * 4
+			v0 := binary.LittleEndian.Uint64(row[o:])
+			v1 := binary.LittleEndian.Uint64(row[o+8:])
+			v2 := binary.LittleEndian.Uint64(row[o+16:])
+			v3 := binary.LittleEndian.Uint64(row[o+24:])
+			if (v0 & v1 & v2 & v3 & alphaMask) != alphaMask {
+				return false
+			}
+		}
+		for ; x+2 <= w; x += 2 {
+			if (binary.LittleEndian.Uint64(row[x*4:]) & alphaMask) != alphaMask {
+				return false
+			}
+		}
+		if x < w && row[x*4+3] != 0xFF {
+			return false
+		}
+		return true
+	}
+	if w*h < 262144 {
+		rowBytes := w * 4
+		for y := range h {
+			if !checkRow(pix[y*stride : y*stride+rowBytes]) {
+				return false
+			}
+		}
+		return true
+	}
+	var notOpaque atomic.Bool
+	rowBytes := w * 4
+	runRowsRange(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			if notOpaque.Load() {
+				return
+			}
+			if !checkRow(pix[y*stride : y*stride+rowBytes]) {
+				notOpaque.Store(true)
+				return
+			}
+		}
+	})
+	return !notOpaque.Load()
 }
 
 func sampleAlphaGrid(src image.Image, b image.Rectangle) bool {

@@ -3,6 +3,7 @@ package app
 import (
 	"runtime"
 	"strings"
+	"sync"
 
 	myui "github.com/egoist/mygo/ui"
 )
@@ -418,34 +419,114 @@ func FormatChordDisplay(kc KeyChord) string {
 	return strings.Join(parts, "+")
 }
 
+type resolvedShortcut struct {
+	chord KeyChord
+	label string
+}
+
+type parsedKeySpec struct {
+	chord   KeyChord
+	unbound bool
+	valid   bool
+}
+
+var (
+	defaultShortcutTable = func() map[ShortcutID]resolvedShortcut {
+		m := make(map[ShortcutID]resolvedShortcut, len(allShortcutDefs))
+		for _, d := range allShortcutDefs {
+			kc, ub, _ := ParseKeySpec(d.DefaultSpec)
+			lbl := ""
+			if !ub && !kc.IsEmpty() {
+				lbl = FormatChordDisplay(kc)
+			}
+			m[d.ID] = resolvedShortcut{chord: kc, label: lbl}
+		}
+		return m
+	}()
+
+	keySpecCacheMu sync.RWMutex
+	keySpecCache   = map[string]parsedKeySpec{}
+	chordLblMu     sync.RWMutex
+	chordLblCache  = map[KeyChord]string{}
+)
+
+func parseKeySpecCached(spec string) (KeyChord, bool, bool) {
+	keySpecCacheMu.RLock()
+	ent, ok := keySpecCache[spec]
+	keySpecCacheMu.RUnlock()
+	if ok {
+		return ent.chord, ent.unbound, ent.valid
+	}
+	kc, ub, valid := ParseKeySpec(spec)
+	keySpecCacheMu.Lock()
+	if len(keySpecCache) >= 256 {
+		clear(keySpecCache)
+	}
+	keySpecCache[spec] = parsedKeySpec{chord: kc, unbound: ub, valid: valid}
+	keySpecCacheMu.Unlock()
+	return kc, ub, valid
+}
+
+func formatChordDisplayCached(kc KeyChord) string {
+	chordLblMu.RLock()
+	lbl, ok := chordLblCache[kc]
+	chordLblMu.RUnlock()
+	if ok {
+		return lbl
+	}
+	lbl = FormatChordDisplay(kc)
+	chordLblMu.Lock()
+	if len(chordLblCache) >= 256 {
+		clear(chordLblCache)
+	}
+	chordLblCache[kc] = lbl
+	chordLblMu.Unlock()
+	return lbl
+}
+
 // ShortcutChord returns the active KeyChord for id, whether it is unbound, and whether it uses the factory default.
 func (s *Settings) ShortcutChord(id ShortcutID) (chord KeyChord, unbound bool, isDefault bool) {
-	def, ok := shortcutDefMap[id]
+	def, ok := defaultShortcutTable[id]
 	if !ok {
 		return KeyChord{}, true, true
 	}
 	if s != nil && len(s.Keybindings) > 0 {
 		if raw, exists := s.Keybindings[string(id)]; exists {
-			if kc, ub, valid := ParseKeySpec(raw); valid {
-				defKC, _, _ := ParseKeySpec(def.DefaultSpec)
-				if !ub && kc == defKC {
+			if kc, ub, valid := parseKeySpecCached(raw); valid {
+				if !ub && kc == def.chord {
 					return kc, false, true
 				}
 				return kc, ub, false
 			}
 		}
 	}
-	kc, _, _ := ParseKeySpec(def.DefaultSpec)
-	return kc, false, true
+	return def.chord, false, true
 }
 
 // ShortcutLabel returns the live UI display string for id (or "" when deleted/unbound).
 func (s *Settings) ShortcutLabel(id ShortcutID) string {
-	kc, unbound, _ := s.ShortcutChord(id)
-	if unbound || kc.IsEmpty() {
+	def, ok := defaultShortcutTable[id]
+	if !ok {
 		return ""
 	}
-	return FormatChordDisplay(kc)
+	if s == nil || len(s.Keybindings) == 0 {
+		return def.label
+	}
+	raw, exists := s.Keybindings[string(id)]
+	if !exists {
+		return def.label
+	}
+	kc, ub, valid := parseKeySpecCached(raw)
+	if !valid {
+		return def.label
+	}
+	if ub || kc.IsEmpty() {
+		return ""
+	}
+	if kc == def.chord {
+		return def.label
+	}
+	return formatChordDisplayCached(kc)
 }
 
 // IsShortcutModified reports whether id differs from its factory default (custom bound or deleted).

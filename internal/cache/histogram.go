@@ -8,11 +8,20 @@ import (
 
 const HistBins = 128
 
-var histU8ToF64 [256]float64
+var (
+	histU8ToF64 [256]float64
+	histLumaR   [256]float64
+	histLumaG   [256]float64
+	histLumaB   [256]float64
+)
 
 func init() {
 	for i := range histU8ToF64 {
-		histU8ToF64[i] = float64(i) / 255.0
+		v := float64(i) / 255.0
+		histU8ToF64[i] = v
+		histLumaR[i] = 0.2126 * v
+		histLumaG[i] = 0.7152 * v
+		histLumaB[i] = 0.0722 * v
 	}
 }
 
@@ -82,6 +91,37 @@ func computeHistogramImpl(
 
 	switch src := img.(type) {
 	case *image.NRGBA:
+		if fn == nil && uvFn == nil {
+			for y := b.Min.Y; y < b.Max.Y; y += stepY {
+				offRow := (y - b.Min.Y) * src.Stride
+				for x := b.Min.X; x < b.Max.X; x += stepX {
+					off := offRow + (x-b.Min.X)*4
+					if src.Pix[off+3] < 16 {
+						continue
+					}
+					r8, g8, b8 := src.Pix[off+0], src.Pix[off+1], src.Pix[off+2]
+					rCnt[r8>>1]++
+					gCnt[g8>>1]++
+					bCnt[b8>>1]++
+					lum := histLumaR[r8] + histLumaG[g8] + histLumaB[b8]
+					lCnt[clampBin(int(lum*float64(HistBins)))]++
+					sumLuma += lum
+					if lum < 0.25 {
+						shadows++
+					} else if lum > 0.75 {
+						highlights++
+					}
+					if lum < 0.012 {
+						blackClip++
+					}
+					if lum > 0.988 {
+						whiteClip++
+					}
+					samples++
+				}
+			}
+			break
+		}
 		for y := b.Min.Y; y < b.Max.Y; y += stepY {
 			offRow := (y - b.Min.Y) * src.Stride
 			v := (float64(y-b.Min.Y) + 0.5) * invH
@@ -96,7 +136,7 @@ func computeHistogramImpl(
 				if uvFn != nil {
 					u := (float64(x-b.Min.X) + 0.5) * invW
 					rf, gf, bf = uvFn(u, v, rf, gf, bf)
-				} else if fn != nil {
+				} else {
 					rf, gf, bf = fn(rf, gf, bf)
 				}
 				lum := accumulateHist(&rCnt, &gCnt, &bCnt, &lCnt, rf, gf, bf)
@@ -116,6 +156,44 @@ func computeHistogramImpl(
 			}
 		}
 	case *image.RGBA:
+		if fn == nil && uvFn == nil {
+			for y := b.Min.Y; y < b.Max.Y; y += stepY {
+				offRow := (y - b.Min.Y) * src.Stride
+				for x := b.Min.X; x < b.Max.X; x += stepX {
+					off := offRow + (x-b.Min.X)*4
+					a := src.Pix[off+3]
+					if a < 16 {
+						continue
+					}
+					var lum float64
+					if a == 255 {
+						r8, g8, b8 := src.Pix[off+0], src.Pix[off+1], src.Pix[off+2]
+						rCnt[r8>>1]++
+						gCnt[g8>>1]++
+						bCnt[b8>>1]++
+						lum = histLumaR[r8] + histLumaG[g8] + histLumaB[b8]
+						lCnt[clampBin(int(lum*float64(HistBins)))]++
+					} else {
+						invA := 1.0 / float64(a)
+						lum = accumulateHist(&rCnt, &gCnt, &bCnt, &lCnt, float64(src.Pix[off+0])*invA, float64(src.Pix[off+1])*invA, float64(src.Pix[off+2])*invA)
+					}
+					sumLuma += lum
+					if lum < 0.25 {
+						shadows++
+					} else if lum > 0.75 {
+						highlights++
+					}
+					if lum < 0.012 {
+						blackClip++
+					}
+					if lum > 0.988 {
+						whiteClip++
+					}
+					samples++
+				}
+			}
+			break
+		}
 		for y := b.Min.Y; y < b.Max.Y; y += stepY {
 			offRow := (y - b.Min.Y) * src.Stride
 			v := (float64(y-b.Min.Y) + 0.5) * invH
@@ -139,7 +217,7 @@ func computeHistogramImpl(
 				if uvFn != nil {
 					u := (float64(x-b.Min.X) + 0.5) * invW
 					rf, gf, bf = uvFn(u, v, rf, gf, bf)
-				} else if fn != nil {
+				} else {
 					rf, gf, bf = fn(rf, gf, bf)
 				}
 				lum := accumulateHist(&rCnt, &gCnt, &bCnt, &lCnt, rf, gf, bf)

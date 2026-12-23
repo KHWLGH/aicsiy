@@ -2,17 +2,22 @@ package editor
 
 import (
 	"bytes"
+	"compress/zlib"
+	"encoding/binary"
 	"fmt"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"aicsiy/internal/radiance"
@@ -23,6 +28,86 @@ import (
 	"golang.org/x/image/bmp"
 	"golang.org/x/image/tiff"
 )
+
+var (
+	exportLumaPool sync.Pool
+	fastPNGZPool   sync.Pool
+	fastPNGBufPool sync.Pool
+	fastPNGRowPool sync.Pool
+	pngIDATTag     = []byte("IDAT")
+	pngIDATCRC     = crc32.ChecksumIEEE(pngIDATTag)
+	pngSignature   = []byte{137, 80, 78, 71, 13, 10, 26, 10}
+	pngIENDChunk   = []byte{0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xAE, 0x42, 0x60, 0x82}
+)
+
+func getExportLumaPlane(n int) *[]float32 {
+	if v := exportLumaPool.Get(); v != nil {
+		p := v.(*[]float32)
+		if cap(*p) >= n {
+			*p = (*p)[:n]
+			return p
+		}
+	}
+	s := make([]float32, n)
+	return &s
+}
+
+func putExportLumaPlane(p *[]float32) {
+	if p != nil && cap(*p) <= 32<<20 {
+		exportLumaPool.Put(p)
+	}
+}
+
+func isOpaque8BitAlpha(pix []byte, stride, w, h int) bool {
+	if w <= 0 || h <= 0 {
+		return true
+	}
+	const alphaMask = uint64(0xFF000000FF000000)
+	checkRow := func(row []byte) bool {
+		x := 0
+		for ; x+8 <= w; x += 8 {
+			o := x * 4
+			v0 := binary.LittleEndian.Uint64(row[o:])
+			v1 := binary.LittleEndian.Uint64(row[o+8:])
+			v2 := binary.LittleEndian.Uint64(row[o+16:])
+			v3 := binary.LittleEndian.Uint64(row[o+24:])
+			if (v0 & v1 & v2 & v3 & alphaMask) != alphaMask {
+				return false
+			}
+		}
+		for ; x+2 <= w; x += 2 {
+			if (binary.LittleEndian.Uint64(row[x*4:]) & alphaMask) != alphaMask {
+				return false
+			}
+		}
+		if x < w && row[x*4+3] != 0xFF {
+			return false
+		}
+		return true
+	}
+	rowBytes := w * 4
+	if w*h < 262144 {
+		for y := range h {
+			if !checkRow(pix[y*stride : y*stride+rowBytes]) {
+				return false
+			}
+		}
+		return true
+	}
+	var notOpaque atomic.Bool
+	parallelExportRows(w, h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			if notOpaque.Load() {
+				return
+			}
+			if !checkRow(pix[y*stride : y*stride+rowBytes]) {
+				notOpaque.Store(true)
+				return
+			}
+		}
+	})
+	return !notOpaque.Load()
+}
 
 var exportU8ToF64 = func() [256]float64 {
 	var lut [256]float64
@@ -364,6 +449,43 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 		return dst
 	}
 
+	var (
+		lumaPlanePtr *[]float32
+		lumaPlane    []float32
+		allOpaque    bool
+	)
+	if aligned && hasGrade && hasSpatial {
+		lumaPlanePtr = getExportLumaPlane(sw * sh)
+		defer putExportLumaPlane(lumaPlanePtr)
+		lumaPlane = *lumaPlanePtr
+		var hasTrans atomic.Bool
+		parallelExportRows(sw, sh, func(y0, y1 int) {
+			localTrans := false
+			for y := y0; y < y1; y++ {
+				srow := input.Pix[y*input.Stride : y*input.Stride+sw*4]
+				lrow := lumaPlane[y*sw : (y+1)*sw]
+				for x := range sw {
+					p := srow[x*4 : x*4+4]
+					a := p[3]
+					if a == 255 {
+						lrow[x] = float32(0.2126*exportU8ToF64[p[0]] + 0.7152*exportU8ToF64[p[1]] + 0.0722*exportU8ToF64[p[2]])
+					} else {
+						localTrans = true
+						if a == 0 {
+							lrow[x] = 0
+						} else {
+							lrow[x] = float32(0.2126*exportU8ToF64[p[0]] + 0.7152*exportU8ToF64[p[1]] + 0.0722*exportU8ToF64[p[2]])
+						}
+					}
+				}
+			}
+			if localTrans {
+				hasTrans.Store(true)
+			}
+		})
+		allOpaque = !hasTrans.Load()
+	}
+
 	var wg sync.WaitGroup
 	rowsPerWorker := (outH + workers - 1) / workers
 
@@ -377,7 +499,7 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 		go func(y0, y1 int) {
 			defer wg.Done()
 			if aligned {
-				renderAlignedNRGBARows(out8, input, recipe, rotSteps, gradeEval, hasGrade, rClar, y0, y1)
+				renderAlignedNRGBARows(out8, input, recipe, rotSteps, gradeEval, hasGrade, rClar, lumaPlane, allOpaque, y0, y1)
 				return
 			}
 			for oy := y0; oy < y1; oy++ {
@@ -504,7 +626,7 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 	return dst
 }
 
-func renderAlignedNRGBARows(dst, input *image.NRGBA, recipe Recipe, rotSteps int, gradeEval GradeEvaluator, hasGrade bool, rClar float64, y0, y1 int) {
+func renderAlignedNRGBARows(dst, input *image.NRGBA, recipe Recipe, rotSteps int, gradeEval GradeEvaluator, hasGrade bool, rClar float64, lumaPlane []float32, allOpaque bool, y0, y1 int) {
 	sw, sh := input.Rect.Dx(), input.Rect.Dy()
 	ow, oh := dst.Rect.Dx(), dst.Rect.Dy()
 	// Map output (0, 0) and the two output axes into source pixel coordinates.
@@ -528,26 +650,38 @@ func renderAlignedNRGBARows(dst, input *image.NRGBA, recipe Recipe, rotSteps int
 	hasSpatial := recipe.HasSpatialDetailEdits()
 	if !hasGrade && !hasSpatial {
 		step := stepX.X*4 + stepX.Y*input.Stride
-		block := ow
 		if stepX.Y != 0 {
-			// A quarter turn reads down source columns. Reuse cache lines across
-			// adjacent output rows before moving on to the next 32 source rows.
-			block = 32
+			// A quarter turn reads down source columns. Tile both axes in 32x32 blocks
+			// so both source columns and destination rows stay L1-cache-hot.
+			const block = 32
+			for ty := y0; ty < y1; ty += block {
+				tyEnd := min(ty+block, y1)
+				for tx := 0; tx < ow; tx += block {
+					txEnd := min(tx+block, ow)
+					for oy := ty; oy < tyEnd; oy++ {
+						start := origin.Add(stepY.Mul(oy))
+						si := start.Y*input.Stride + start.X*4 + tx*step
+						row := dst.Pix[oy*dst.Stride+tx*4 : oy*dst.Stride+txEnd*4]
+						for di := 0; di < len(row); di += 4 {
+							binary.LittleEndian.PutUint32(row[di:], binary.LittleEndian.Uint32(input.Pix[si:]))
+							si += step
+						}
+					}
+				}
+			}
+			return
 		}
-		for x := 0; x < ow; x += block {
-			end := min(x+block, ow)
-			for oy := y0; oy < y1; oy++ {
-				start := origin.Add(stepY.Mul(oy))
-				si := start.Y*input.Stride + start.X*4 + x*step
-				row := dst.Pix[oy*dst.Stride+x*4 : oy*dst.Stride+end*4]
-				if step == 4 {
-					copy(row, input.Pix[si:si+len(row)])
-					continue
-				}
-				for di := 0; di < len(row); di += 4 {
-					copy(row[di:di+4], input.Pix[si:si+4])
-					si += step
-				}
+		for oy := y0; oy < y1; oy++ {
+			start := origin.Add(stepY.Mul(oy))
+			si := start.Y*input.Stride + start.X*4
+			row := dst.Pix[oy*dst.Stride : oy*dst.Stride+ow*4]
+			if step == 4 {
+				copy(row, input.Pix[si:si+len(row)])
+				continue
+			}
+			for di := 0; di < len(row); di += 4 {
+				binary.LittleEndian.PutUint32(row[di:], binary.LittleEndian.Uint32(input.Pix[si:]))
+				si += step
 			}
 		}
 		return
@@ -555,6 +689,74 @@ func renderAlignedNRGBARows(dst, input *image.NRGBA, recipe Recipe, rotSteps int
 
 	hasSharpness := recipe.Sharpness > 0.05
 	hasClarity := math.Abs(recipe.Clarity) > 0.05
+	hasVignette := math.Abs(recipe.Vignette) > 0.05
+	invOW := 1.0 / float64(ow)
+
+	if hasSpatial && allOpaque && len(lumaPlane) >= sw*sh {
+		d := int(math.Floor(rClar))
+		f := rClar - float64(d)
+		mOff, fxm := -d, 0.0
+		if f > 0 {
+			mOff = -d - 1
+			fxm = 1.0 - f
+		}
+		pOff, fxp := d, f
+		wMM00, wMM10, wMM01, wMM11 := (1-fxm)*(1-fxm), fxm*(1-fxm), (1-fxm)*fxm, fxm*fxm
+		wPM00, wPM10, wPM01, wPM11 := (1-fxp)*(1-fxm), fxp*(1-fxm), (1-fxp)*fxm, fxp*fxm
+		wMP00, wMP10, wMP01, wMP11 := (1-fxm)*(1-fxp), fxm*(1-fxp), (1-fxm)*fxp, fxm*fxp
+		wPP00, wPP10, wPP01, wPP11 := (1-fxp)*(1-fxp), fxp*(1-fxp), (1-fxp)*fxp, fxp*fxp
+		mmIdx := mOff*sw + mOff
+		pmIdx := mOff*sw + pOff
+		mpIdx := pOff*sw + mOff
+		ppIdx := pOff*sw + pOff
+		pad := d + 1
+		for oy := y0; oy < y1; oy++ {
+			v := (float64(oy) + 0.5) / float64(oh)
+			row := dst.Pix[oy*dst.Stride:][:ow*4]
+			start := origin.Add(stepY.Mul(oy))
+			for ox, sx, sy := 0, start.X, start.Y; ox < ow; ox, sx, sy = ox+1, sx+stepX.X, sy+stepX.Y {
+				si := sy*input.Stride + sx*4
+				p := input.Pix[si : si+4]
+				r, g, b := exportU8ToF64[p[0]], exportU8ToF64[p[1]], exportU8ToF64[p[2]]
+				var lumCross, lumDiag float64
+				if d >= 1 && sx >= pad && sx < sw-pad && sy >= pad && sy < sh-pad {
+					li := sy*sw + sx
+					if hasSharpness {
+						lumCross = 0.25 * (float64(lumaPlane[li-1]) + float64(lumaPlane[li+1]) + float64(lumaPlane[li-sw]) + float64(lumaPlane[li+sw]))
+					}
+					if hasClarity {
+						i0 := li + mmIdx
+						lMM := float64(lumaPlane[i0])*wMM00 + float64(lumaPlane[i0+1])*wMM10 + float64(lumaPlane[i0+sw])*wMM01 + float64(lumaPlane[i0+sw+1])*wMM11
+						i1 := li + pmIdx
+						lPM := float64(lumaPlane[i1])*wPM00 + float64(lumaPlane[i1+1])*wPM10 + float64(lumaPlane[i1+sw])*wPM01 + float64(lumaPlane[i1+sw+1])*wPM11
+						i2 := li + mpIdx
+						lMP := float64(lumaPlane[i2])*wMP00 + float64(lumaPlane[i2+1])*wMP10 + float64(lumaPlane[i2+sw])*wMP01 + float64(lumaPlane[i2+sw+1])*wMP11
+						i3 := li + ppIdx
+						lPP := float64(lumaPlane[i3])*wPP00 + float64(lumaPlane[i3+1])*wPP10 + float64(lumaPlane[i3+sw])*wPP01 + float64(lumaPlane[i3+sw+1])*wPP11
+						lumDiag = 0.25 * (lMM + lPM + lMP + lPP)
+					}
+				} else {
+					if hasSharpness {
+						lumCross = 0.25 * (alignedExportLuma(input, max(sx-1, 0), sy) + alignedExportLuma(input, min(sx+1, sw-1), sy) + alignedExportLuma(input, sx, max(sy-1, 0)) + alignedExportLuma(input, sx, min(sy+1, sh-1)))
+					}
+					if hasClarity {
+						lumDiag = sampleExportClarity(input, float64(sx), float64(sy), rClar)
+					}
+				}
+				r, g, b = ApplySpatialDetailSRGB(r, g, b, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
+				r, g, b = gradeEval.Eval(r, g, b)
+				if hasVignette {
+					r, g, b = ApplyVignetteSRGB(r, g, b, (float64(ox)+0.5)*invOW, v, recipe.Vignette)
+				}
+				rb := uint32(clamp01(r)*255 + .5)
+				gb := uint32(clamp01(g)*255 + .5)
+				bb := uint32(clamp01(b)*255 + .5)
+				binary.LittleEndian.PutUint32(row[ox*4:], rb|gb<<8|bb<<16|0xFF000000)
+			}
+		}
+		return
+	}
+
 	for oy := y0; oy < y1; oy++ {
 		v := (float64(oy) + 0.5) / float64(oh)
 		row := dst.Pix[oy*dst.Stride:][:ow*4]
@@ -577,7 +779,9 @@ func renderAlignedNRGBARows(dst, input *image.NRGBA, recipe Recipe, rotSteps int
 				r, g, b = ApplySpatialDetailSRGB(r, g, b, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
 			}
 			r, g, b = gradeEval.Eval(r, g, b)
-			r, g, b = ApplyVignetteSRGB(r, g, b, (float64(ox)+0.5)/float64(ow), v, recipe.Vignette)
+			if hasVignette {
+				r, g, b = ApplyVignetteSRGB(r, g, b, (float64(ox)+0.5)*invOW, v, recipe.Vignette)
+			}
 			out := row[ox*4:][:4]
 			out[0] = uint8(clamp01(r)*255 + .5)
 			out[1] = uint8(clamp01(g)*255 + .5)
@@ -790,6 +994,10 @@ func EncodeClipboardPNG(img image.Image) ([]byte, error) {
 	hdr, wide := img.(*radiance.Image)
 	if wide {
 		img = hdr.PQImage()
+	} else if ok, err := encodeFastLosslessPNG(&buf, img); err != nil {
+		return nil, err
+	} else if ok {
+		return buf.Bytes(), nil
 	}
 	enc := png.Encoder{CompressionLevel: png.BestSpeed}
 	if err := enc.Encode(&buf, img); err != nil {
@@ -799,6 +1007,198 @@ func EncodeClipboardPNG(img image.Image) ([]byte, error) {
 		return radiance.TagPNG(buf.Bytes()), nil
 	}
 	return buf.Bytes(), nil
+}
+
+func writeFastPNGChunk(w io.Writer, tag []byte, payload []byte) error {
+	var hdr [8]byte
+	binary.BigEndian.PutUint32(hdr[0:4], uint32(len(payload)))
+	copy(hdr[4:8], tag)
+	if _, err := w.Write(hdr[:]); err != nil {
+		return err
+	}
+	if len(payload) > 0 {
+		if _, err := w.Write(payload); err != nil {
+			return err
+		}
+	}
+	crc := crc32.Update(crc32.ChecksumIEEE(tag), crc32.IEEETable, payload)
+	var tail [4]byte
+	binary.BigEndian.PutUint32(tail[:], crc)
+	_, err := w.Write(tail[:])
+	return err
+}
+
+func encodeFastLosslessPNG(w io.Writer, img image.Image) (bool, error) {
+	var (
+		pix     []byte
+		stride  int
+		b       image.Rectangle
+		isPremul bool
+	)
+	switch s := img.(type) {
+	case *image.NRGBA:
+		b = s.Rect
+		if b.Dx() <= 0 || b.Dy() <= 0 {
+			return false, nil
+		}
+		pix = s.Pix[s.PixOffset(b.Min.X, b.Min.Y):]
+		stride = s.Stride
+	case *image.RGBA:
+		b = s.Rect
+		if b.Dx() <= 0 || b.Dy() <= 0 {
+			return false, nil
+		}
+		pix = s.Pix[s.PixOffset(b.Min.X, b.Min.Y):]
+		stride = s.Stride
+		isPremul = true
+	default:
+		return false, nil
+	}
+	width, height := b.Dx(), b.Dy()
+	opaque := isOpaque8BitAlpha(pix, stride, width, height)
+	bpp := 4
+	colorType := byte(6)
+	if opaque {
+		bpp = 3
+		colorType = 2
+	}
+
+	var zbuf *bytes.Buffer
+	if v := fastPNGBufPool.Get(); v != nil {
+		zbuf = v.(*bytes.Buffer)
+		zbuf.Reset()
+	} else {
+		zbuf = new(bytes.Buffer)
+	}
+	defer func() {
+		if zbuf.Cap() <= 16<<20 {
+			fastPNGBufPool.Put(zbuf)
+		}
+	}()
+
+	var zw *zlib.Writer
+	if v := fastPNGZPool.Get(); v != nil {
+		zw = v.(*zlib.Writer)
+		zw.Reset(zbuf)
+	} else {
+		var err error
+		zw, err = zlib.NewWriterLevel(zbuf, zlib.BestSpeed)
+		if err != nil {
+			return false, err
+		}
+	}
+	defer fastPNGZPool.Put(zw)
+
+	rowLen := 1 + width*bpp
+	var rowPtr *[]byte
+	if v := fastPNGRowPool.Get(); v != nil {
+		p := v.(*[]byte)
+		if cap(*p) >= rowLen {
+			*p = (*p)[:rowLen]
+			rowPtr = p
+		}
+	}
+	if rowPtr == nil {
+		s := make([]byte, rowLen)
+		rowPtr = &s
+	}
+	defer func() {
+		if cap(*rowPtr) <= 1<<20 {
+			fastPNGRowPool.Put(rowPtr)
+		}
+	}()
+	row := *rowPtr
+	row[0] = 1 // PNG Sub filter
+
+	for y := range height {
+		srow := pix[y*stride : y*stride+width*4]
+		if opaque {
+			var pr, pg, pb byte
+			di := 1
+			for si := 0; si < width*4; si += 4 {
+				r, g, bl := srow[si+0], srow[si+1], srow[si+2]
+				row[di+0] = r - pr
+				row[di+1] = g - pg
+				row[di+2] = bl - pb
+				pr, pg, pb = r, g, bl
+				di += 3
+			}
+		} else if isPremul {
+			var pr, pg, pb, pa byte
+			di := 1
+			for si := 0; si < width*4; si += 4 {
+				r, g, bl, a := srow[si+0], srow[si+1], srow[si+2], srow[si+3]
+				switch a {
+				case 255:
+				case 0:
+					r, g, bl = 0, 0, 0
+				default:
+					// Match Go stdlib image/png writer & color.NRGBAModel.Convert bit-for-bit.
+					const m = 0x101 * 0xffff
+					a16 := uint32(a) * 0x101
+					r = uint8((uint32(r) * m / a16) >> 8)
+					g = uint8((uint32(g) * m / a16) >> 8)
+					bl = uint8((uint32(bl) * m / a16) >> 8)
+				}
+				row[di+0] = r - pr
+				row[di+1] = g - pg
+				row[di+2] = bl - pb
+				row[di+3] = a - pa
+				pr, pg, pb, pa = r, g, bl, a
+				di += 4
+			}
+		} else {
+			var pr, pg, pb, pa byte
+			di := 1
+			for si := 0; si < width*4; si += 4 {
+				r, g, bl, a := srow[si+0], srow[si+1], srow[si+2], srow[si+3]
+				row[di+0] = r - pr
+				row[di+1] = g - pg
+				row[di+2] = bl - pb
+				row[di+3] = a - pa
+				pr, pg, pb, pa = r, g, bl, a
+				di += 4
+			}
+		}
+		if _, err := zw.Write(row); err != nil {
+			return false, err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return false, err
+	}
+
+	if _, err := w.Write(pngSignature); err != nil {
+		return false, err
+	}
+	var ihdr [13]byte
+	binary.BigEndian.PutUint32(ihdr[0:4], uint32(width))
+	binary.BigEndian.PutUint32(ihdr[4:8], uint32(height))
+	ihdr[8] = 8
+	ihdr[9] = colorType
+	if err := writeFastPNGChunk(w, []byte("IHDR"), ihdr[:]); err != nil {
+		return false, err
+	}
+	// Write IDAT using precomputed CRC-32("IDAT").
+	payload := zbuf.Bytes()
+	var hdr [8]byte
+	binary.BigEndian.PutUint32(hdr[0:4], uint32(len(payload)))
+	copy(hdr[4:8], pngIDATTag)
+	if _, err := w.Write(hdr[:]); err != nil {
+		return false, err
+	}
+	if _, err := w.Write(payload); err != nil {
+		return false, err
+	}
+	var tail [4]byte
+	binary.BigEndian.PutUint32(tail[:], crc32.Update(pngIDATCRC, crc32.IEEETable, payload))
+	if _, err := w.Write(tail[:]); err != nil {
+		return false, err
+	}
+	if _, err := w.Write(pngIENDChunk); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // SaveCopyAtomic writes data safely to dstPath via a sibling temp file, refusing to overwrite srcPath.
@@ -1114,11 +1514,13 @@ func flattenForJPEG(src image.Image, matte color.RGBA) *image.RGBA {
 	// premultiplied pixels have identical bytes, including in strided subimages.
 	switch m := src.(type) {
 	case *image.RGBA:
-		if m.Opaque() {
+		b := m.Rect
+		if b.Dx() > 0 && b.Dy() > 0 && isOpaque8BitAlpha(m.Pix[m.PixOffset(b.Min.X, b.Min.Y):], m.Stride, b.Dx(), b.Dy()) {
 			return m
 		}
 	case *image.NRGBA:
-		if m.Opaque() {
+		b := m.Rect
+		if b.Dx() > 0 && b.Dy() > 0 && isOpaque8BitAlpha(m.Pix[m.PixOffset(b.Min.X, b.Min.Y):], m.Stride, b.Dx(), b.Dy()) {
 			return &image.RGBA{Pix: m.Pix, Stride: m.Stride, Rect: m.Rect}
 		}
 	}

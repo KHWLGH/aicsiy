@@ -55,9 +55,11 @@ type fastRAWBackend struct {
 }
 
 var (
-	fastRAWOnce       sync.Once
-	fastRAWState      fastRAWBackend
-	procRtlMoveMemory = syscall.NewLazyDLL("kernel32.dll").NewProc("RtlMoveMemory")
+	fastRAWOnce         sync.Once
+	fastRAWState        fastRAWBackend
+	fastRAWDisabledOnce sync.Once
+	fastRAWDisabledVal  bool
+	procRtlMoveMemory   = syscall.NewLazyDLL("kernel32.dll").NewProc("RtlMoveMemory")
 )
 
 func findFastRAWDLL() string {
@@ -146,7 +148,13 @@ func loadFastRAWBackend() fastRAWBackend {
 }
 
 func isFastRAWDisabled() bool {
-	return strings.EqualFold(strings.TrimSpace(os.Getenv("AICSIY_RAW_DLL")), "off")
+	if testing.Testing() {
+		return strings.EqualFold(strings.TrimSpace(os.Getenv("AICSIY_RAW_DLL")), "off")
+	}
+	fastRAWDisabledOnce.Do(func() {
+		fastRAWDisabledVal = strings.EqualFold(strings.TrimSpace(os.Getenv("AICSIY_RAW_DLL")), "off")
+	})
+	return fastRAWDisabledVal
 }
 
 // HasFastRAWBackend reports whether the pure-Rust multi-core true-RAW companion DLL is active.

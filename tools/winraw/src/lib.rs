@@ -75,6 +75,10 @@ struct PreparedRaw {
     raw: RawImage,
     half_size: bool,
     bayer_fast: bool,
+    fuji_bayer_fast: bool,
+    fuji_rot_dim: (usize, usize),
+    fuji_crop: Rect,
+    fuji_extra_rotate: bool,
     roi: Rect,
     out_w: u32,
     out_h: u32,
@@ -82,6 +86,16 @@ struct PreparedRaw {
     orig_h: u32,
     orient_code: u16,
     pre_inter: Option<Intermediate>,
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn has_avx2_fma() -> bool {
+    static HAS: OnceLock<bool> = OnceLock::new();
+    *HAS.get_or_init(|| {
+        std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("fma")
+    })
 }
 
 #[no_mangle]
@@ -418,16 +432,27 @@ fn compute_cam_to_srgb_wb(raw: &RawImage) -> ([[f32; 3]; 3], [[f32; 4]; 3]) {
 
 #[inline(always)]
 fn mat_wb_to_rgba(r: f32, g: f32, b: f32, m: &[[f32; 3]; 3], lut: &[u8; LUT_SIZE]) -> [u8; 4] {
-    let srgb = [
-        m[0][0] * r + m[0][1] * g + m[0][2] * b,
-        m[1][0] * r + m[1][1] * g + m[1][2] * b,
-        m[2][0] * r + m[2][1] * g + m[2][2] * b,
-    ];
-    let clipped = clip_euclidean_norm_avg(&srgb);
+    let sr = m[0][0] * r + m[0][1] * g + m[0][2] * b;
+    let sg = m[1][0] * r + m[1][1] * g + m[1][2] * b;
+    let sb = m[2][0] * r + m[2][1] * g + m[2][2] * b;
+    let sr = if sr > 0.0 { sr } else { 0.0 };
+    let sg = if sg > 0.0 { sg } else { 0.0 };
+    let sb = if sb > 0.0 { sb } else { 0.0 };
+    let max_val = sr.max(sg).max(sb);
+    if max_val <= 1.0 {
+        const SCALE: f32 = (LUT_SIZE - 1) as f32;
+        let ir = (sr * SCALE + 0.5) as usize;
+        let ig = (sg * SCALE + 0.5) as usize;
+        let ib = (sb * SCALE + 0.5) as usize;
+        return [lut[ir], lut[ig], lut[ib], 255];
+    }
+    const INV_SQRT3: f32 = 0.577_350_26;
+    let inv_max = 1.0 / max_val;
+    let eucl = (sr * sr + sg * sg + sb * sb).sqrt() * INV_SQRT3;
     [
-        linear_to_srgb_u8(clipped[0], lut),
-        linear_to_srgb_u8(clipped[1], lut),
-        linear_to_srgb_u8(clipped[2], lut),
+        linear_to_srgb_u8((sr * inv_max + eucl) * 0.5, lut),
+        linear_to_srgb_u8((sg * inv_max + eucl) * 0.5, lut),
+        linear_to_srgb_u8((sb * inv_max + eucl) * 0.5, lut),
         255,
     ]
 }
@@ -469,6 +494,18 @@ fn develop_intermediate_linear(raw: &RawImage) -> Result<Intermediate, i32> {
     dev.develop_intermediate(raw).map_err(|_| -20)
 }
 
+fn fuji_calc_dimension(width: usize, fuji_rotation_width: usize) -> (usize, usize) {
+    let t = fuji_rotation_width as f64;
+    let s = width as f64;
+    let crop_w = (t * std::f64::consts::SQRT_2).floor() as usize;
+    let crop_h = ((s - t) * std::f64::consts::SQRT_2).floor() as usize;
+    if crop_w > crop_h {
+        (crop_w, crop_h)
+    } else {
+        (crop_h, crop_w)
+    }
+}
+
 fn prepare_raw(raw: RawImage, half_size: bool) -> Result<PreparedRaw, i32> {
     if raw.width == 0 || raw.height == 0 || (raw.width as u64) * (raw.height as u64) > MAX_PIXELS {
         return Err(-5);
@@ -482,9 +519,24 @@ fn prepare_raw(raw: RawImage, half_size: bool) -> Result<PreparedRaw, i32> {
                 && cfg.sensor == SensorType::Bayer
                 && samples.len() >= raw.width * raw.height
     );
+    let fuji_bayer_fast = !bayer_fast
+        && matches!(
+            (&raw.photometric, &raw.data),
+            (RawPhotometricInterpretation::Cfa(cfg), RawImageData::Integer(samples))
+                if raw.cpp == 1
+                    && raw.fuji_rotation_width.is_some()
+                    && raw.active_area.is_none()
+                    && cfg.cfa.is_rgb()
+                    && cfg.sensor == SensorType::Bayer
+                    && samples.len() >= raw.width * raw.height
+        );
     let roi = resolve_crop_rect(&raw);
     let orient_code = raw.orientation.to_u16();
     let orient_code = if (2..=8).contains(&orient_code) { orient_code } else { 1 };
+
+    let mut fuji_rot_dim = (0usize, 0usize);
+    let mut fuji_crop = Rect::new(Point::new(0, 0), Dim2::new(0, 0));
+    let mut fuji_extra_rotate = false;
 
     let (un_w, un_h, orig_w, orig_h, pre_inter) = if bayer_fast {
         let (ow, oh) = if half_size && roi.d.w >= 4 && roi.d.h >= 4 {
@@ -493,6 +545,26 @@ fn prepare_raw(raw: RawImage, half_size: bool) -> Result<PreparedRaw, i32> {
             (roi.d.w, roi.d.h)
         };
         (ow, oh, roi.d.w, roi.d.h, None)
+    } else if fuji_bayer_fast {
+        fuji_extra_rotate = raw.camera.find_hint("fuji_rotate_90cw");
+        let rot_src_w = if fuji_extra_rotate { raw.height } else { raw.width };
+        let fuji_w = raw.fuji_rotation_width.unwrap();
+        let (rot_w, rot_h) = fuji_calc_dimension(rot_src_w, fuji_w);
+        if rot_w == 0 || rot_h == 0 || (rot_w as u64) * (rot_h as u64) > MAX_PIXELS {
+            return Err(-21);
+        }
+        fuji_rot_dim = (rot_w, rot_h);
+        let full_rot = Rect::new(Point::new(0, 0), Dim2::new(rot_w, rot_h));
+        fuji_crop = match raw.crop_area {
+            Some(c) => clamp_rect(c, rot_w, rot_h).unwrap_or(full_rot),
+            None => full_rot,
+        };
+        let (ow, oh) = if half_size && fuji_crop.d.w >= 4 && fuji_crop.d.h >= 4 {
+            (fuji_crop.d.w / 2, fuji_crop.d.h / 2)
+        } else {
+            (fuji_crop.d.w, fuji_crop.d.h)
+        };
+        (ow, oh, fuji_crop.d.w, fuji_crop.d.h, None)
     } else {
         let inter = develop_intermediate_linear(&raw)?;
         let dim = inter.dim();
@@ -519,6 +591,10 @@ fn prepare_raw(raw: RawImage, half_size: bool) -> Result<PreparedRaw, i32> {
         raw,
         half_size,
         bayer_fast,
+        fuji_bayer_fast,
+        fuji_rot_dim,
+        fuji_crop,
+        fuji_extra_rotate,
         roi,
         out_w,
         out_h,
@@ -607,7 +683,7 @@ fn write_oriented_row_1_to_4(
 }
 
 #[inline(always)]
-fn normalize_bayer_row(
+fn normalize_bayer_row_core(
     src_u16: &[u16],
     raw_w: usize,
     x0: usize,
@@ -618,6 +694,7 @@ fn normalize_bayer_row(
     dst: &mut [f32],
 ) {
     let srow = &src_u16[sy * raw_w + x0..sy * raw_w + x0 + w];
+    let dst = &mut dst[..w];
     let b_row = (sy & 1) * 2;
     let px0 = x0 & 1;
     let b0 = bl[b_row + px0];
@@ -636,6 +713,42 @@ fn normalize_bayer_row(
         let v0 = (srow[x] as f32 - b0) * s0;
         dst[x] = if v0 > 0.0 { v0 } else { 0.0 };
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn normalize_bayer_row_avx2(
+    src_u16: &[u16],
+    raw_w: usize,
+    x0: usize,
+    w: usize,
+    sy: usize,
+    bl: &[f32; 4],
+    scale: &[f32; 4],
+    dst: &mut [f32],
+) {
+    normalize_bayer_row_core(src_u16, raw_w, x0, w, sy, bl, scale, dst);
+}
+
+#[inline(always)]
+fn normalize_bayer_row(
+    src_u16: &[u16],
+    raw_w: usize,
+    x0: usize,
+    w: usize,
+    sy: usize,
+    bl: &[f32; 4],
+    scale: &[f32; 4],
+    dst: &mut [f32],
+) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2_fma() {
+            unsafe { normalize_bayer_row_avx2(src_u16, raw_w, x0, w, sy, bl, scale, dst) };
+            return;
+        }
+    }
+    normalize_bayer_row_core(src_u16, raw_w, x0, w, sy, bl, scale, dst);
 }
 
 #[inline(always)]
@@ -681,6 +794,137 @@ fn sample_border_bilinear(
     ]
 }
 
+#[inline(always)]
+fn demosaic_bayer_half_row_core(
+    r0: &[u16],
+    r1: &[u16],
+    out_w: usize,
+    phase: u8,
+    colors: [usize; 4],
+    b00: f32,
+    s00: f32,
+    b01: f32,
+    s01: f32,
+    b10: f32,
+    s10: f32,
+    b11: f32,
+    s11: f32,
+    m_wb: &[[f32; 3]; 3],
+    lut: &[u8; LUT_SIZE],
+    row_dst: &mut [u8],
+) {
+    let n2 = out_w * 2;
+    let r0 = &r0[..n2];
+    let r1 = &r1[..n2];
+    let row_dst = &mut row_dst[..out_w * 4];
+    match phase {
+        0 => {
+            // RGGB
+            for ox in 0..out_w {
+                let sx = ox * 2;
+                let r = ((r0[sx] as f32 - b00) * s00).max(0.0);
+                let g0 = ((r0[sx + 1] as f32 - b01) * s01).max(0.0);
+                let g1 = ((r1[sx] as f32 - b10) * s10).max(0.0);
+                let b = ((r1[sx + 1] as f32 - b11) * s11).max(0.0);
+                let rgba = mat_wb_to_rgba(r, (g0 + g1) * 0.5, b, m_wb, lut);
+                row_dst[ox * 4..ox * 4 + 4].copy_from_slice(&rgba);
+            }
+        }
+        1 => {
+            // BGGR
+            for ox in 0..out_w {
+                let sx = ox * 2;
+                let b = ((r0[sx] as f32 - b00) * s00).max(0.0);
+                let g0 = ((r0[sx + 1] as f32 - b01) * s01).max(0.0);
+                let g1 = ((r1[sx] as f32 - b10) * s10).max(0.0);
+                let r = ((r1[sx + 1] as f32 - b11) * s11).max(0.0);
+                let rgba = mat_wb_to_rgba(r, (g0 + g1) * 0.5, b, m_wb, lut);
+                row_dst[ox * 4..ox * 4 + 4].copy_from_slice(&rgba);
+            }
+        }
+        2 => {
+            // GRBG
+            for ox in 0..out_w {
+                let sx = ox * 2;
+                let g0 = ((r0[sx] as f32 - b00) * s00).max(0.0);
+                let r = ((r0[sx + 1] as f32 - b01) * s01).max(0.0);
+                let b = ((r1[sx] as f32 - b10) * s10).max(0.0);
+                let g1 = ((r1[sx + 1] as f32 - b11) * s11).max(0.0);
+                let rgba = mat_wb_to_rgba(r, (g0 + g1) * 0.5, b, m_wb, lut);
+                row_dst[ox * 4..ox * 4 + 4].copy_from_slice(&rgba);
+            }
+        }
+        3 => {
+            // GBRG
+            for ox in 0..out_w {
+                let sx = ox * 2;
+                let g0 = ((r0[sx] as f32 - b00) * s00).max(0.0);
+                let b = ((r0[sx + 1] as f32 - b01) * s01).max(0.0);
+                let r = ((r1[sx] as f32 - b10) * s10).max(0.0);
+                let g1 = ((r1[sx + 1] as f32 - b11) * s11).max(0.0);
+                let rgba = mat_wb_to_rgba(r, (g0 + g1) * 0.5, b, m_wb, lut);
+                row_dst[ox * 4..ox * 4 + 4].copy_from_slice(&rgba);
+            }
+        }
+        _ => {
+            for ox in 0..out_w {
+                let sx = ox * 2;
+                let vals = [
+                    ((r0[sx] as f32 - b00) * s00).max(0.0),
+                    ((r0[sx + 1] as f32 - b01) * s01).max(0.0),
+                    ((r1[sx] as f32 - b10) * s10).max(0.0),
+                    ((r1[sx + 1] as f32 - b11) * s11).max(0.0),
+                ];
+                let mut r = 0.0f32;
+                let mut g = 0.0f32;
+                let mut g_cnt = 0.0f32;
+                let mut b = 0.0f32;
+                for i in 0..4 {
+                    match colors[i] {
+                        0 => r += vals[i],
+                        1 => {
+                            g += vals[i];
+                            g_cnt += 1.0;
+                        }
+                        2 => b += vals[i],
+                        _ => {}
+                    }
+                }
+                if g_cnt > 0.0 {
+                    g /= g_cnt;
+                }
+                let rgba = mat_wb_to_rgba(r, g, b, m_wb, lut);
+                row_dst[ox * 4..ox * 4 + 4].copy_from_slice(&rgba);
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn demosaic_bayer_half_row_avx2(
+    r0: &[u16],
+    r1: &[u16],
+    out_w: usize,
+    phase: u8,
+    colors: [usize; 4],
+    b00: f32,
+    s00: f32,
+    b01: f32,
+    s01: f32,
+    b10: f32,
+    s10: f32,
+    b11: f32,
+    s11: f32,
+    m_wb: &[[f32; 3]; 3],
+    lut: &[u8; LUT_SIZE],
+    row_dst: &mut [u8],
+) {
+    demosaic_bayer_half_row_core(
+        r0, r1, out_w, phase, colors, b00, s00, b01, s01, b10, s10, b11, s11, m_wb, lut, row_dst,
+    );
+}
+
 fn demosaic_bayer_half_into(
     data: &[u16],
     raw_w: usize,
@@ -697,7 +941,7 @@ fn demosaic_bayer_half_into(
     let y0 = roi.p.y;
     let out_w = roi.d.w / 2;
     let out_h = roi.d.h / 2;
-    if out_w == 0 || out_h == 0 {
+    if out_w == 0 || out_h == 0 || x0 + out_w * 2 > raw_w || y0 + out_h * 2 > raw_h {
         return Err(-10);
     }
     let scale = [
@@ -714,52 +958,44 @@ fn demosaic_bayer_half_into(
         cfa.color_at(cfa_y + 1, cfa_x),
         cfa.color_at(cfa_y + 1, cfa_x + 1),
     ];
+    let phase = match colors {
+        [0, 1, 1, 2] => 0u8,
+        [2, 1, 1, 0] => 1u8,
+        [1, 0, 2, 1] => 2u8,
+        [1, 2, 0, 1] => 3u8,
+        _ => 4u8,
+    };
     let lut = srgb_lut();
     let row_bytes = out_w * 4;
     let dst_ptr = dst.as_mut_ptr() as usize;
+    #[cfg(target_arch = "x86_64")]
+    let use_avx2 = has_avx2_fma();
 
     let render_half_row = |oy: usize, row_dst: &mut [u8]| {
         let sy0 = y0 + oy * 2;
-        let sy1 = (sy0 + 1).min(raw_h - 1);
-        let r0 = &data[sy0 * raw_w..sy0 * raw_w + raw_w];
-        let r1 = &data[sy1 * raw_w..sy1 * raw_w + raw_w];
-        let b0 = (sy0 & 1) * 2;
-        let b1 = (sy1 & 1) * 2;
-        for ox in 0..out_w {
-            let sx0 = x0 + ox * 2;
-            let sx1 = (sx0 + 1).min(raw_w - 1);
-            let idx0 = b0 + (sx0 & 1);
-            let idx1 = b0 + (sx1 & 1);
-            let idx2 = b1 + (sx0 & 1);
-            let idx3 = b1 + (sx1 & 1);
-            let vals = [
-                ((r0[sx0] as f32 - bl[idx0]) * scale[idx0]).max(0.0),
-                ((r0[sx1] as f32 - bl[idx1]) * scale[idx1]).max(0.0),
-                ((r1[sx0] as f32 - bl[idx2]) * scale[idx2]).max(0.0),
-                ((r1[sx1] as f32 - bl[idx3]) * scale[idx3]).max(0.0),
-            ];
-            let mut r = 0.0f32;
-            let mut g = 0.0f32;
-            let mut g_cnt = 0.0f32;
-            let mut b = 0.0f32;
-            for i in 0..4 {
-                match colors[i] {
-                    0 => r += vals[i],
-                    1 => {
-                        g += vals[i];
-                        g_cnt += 1.0;
-                    }
-                    2 => b += vals[i],
-                    _ => {}
-                }
+        let sy1 = sy0 + 1;
+        let r0 = &data[sy0 * raw_w + x0..sy0 * raw_w + x0 + out_w * 2];
+        let r1 = &data[sy1 * raw_w + x0..sy1 * raw_w + x0 + out_w * 2];
+        let br0 = (sy0 & 1) * 2;
+        let br1 = (sy1 & 1) * 2;
+        let i00 = br0 + cfa_x;
+        let i01 = br0 + (cfa_x ^ 1);
+        let i10 = br1 + cfa_x;
+        let i11 = br1 + (cfa_x ^ 1);
+        #[cfg(target_arch = "x86_64")]
+        if use_avx2 {
+            unsafe {
+                demosaic_bayer_half_row_avx2(
+                    r0, r1, out_w, phase, colors, bl[i00], scale[i00], bl[i01], scale[i01],
+                    bl[i10], scale[i10], bl[i11], scale[i11], m_wb, lut, row_dst,
+                );
             }
-            if g_cnt > 0.0 {
-                g /= g_cnt;
-            }
-            let rgba = mat_wb_to_rgba(r, g, b, m_wb, lut);
-            let di = ox * 4;
-            row_dst[di..di + 4].copy_from_slice(&rgba);
+            return;
         }
+        demosaic_bayer_half_row_core(
+            r0, r1, out_w, phase, colors, bl[i00], scale[i00], bl[i01], scale[i01],
+            bl[i10], scale[i10], bl[i11], scale[i11], m_wb, lut, row_dst,
+        );
     };
 
     if orient == 1 {
@@ -793,6 +1029,134 @@ fn demosaic_bayer_half_into(
         });
     }
     Ok(())
+}
+
+#[inline(always)]
+fn mhc_row_interior_core(
+    rm2: &[f32],
+    rm1: &[f32],
+    r0: &[f32],
+    rp1: &[f32],
+    rp2: &[f32],
+    w: usize,
+    row_kind: u8,
+    m_wb: &[[f32; 3]; 3],
+    lut: &[u8; LUT_SIZE],
+    out_row: &mut [u8],
+) -> usize {
+    let mut x = 2usize;
+    match row_kind {
+        0 => {
+            while x + 1 < w - 2 {
+                // Even x: R
+                let (c, n, s, ww, e) = (r0[x], rm1[x], rp1[x], r0[x - 1], r0[x + 1]);
+                let (nn, ss, www, ee) = (rm2[x], rp2[x], r0[x - 2], r0[x + 2]);
+                let (nw, ne, sw, se) = (rm1[x - 1], rm1[x + 1], rp1[x - 1], rp1[x + 1]);
+                let g = ((4.0 * c + 2.0 * (n + s + ww + e) - (nn + ss + www + ee)) * 0.125).max(0.0);
+                let b = ((6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (nn + ss + www + ee)) * 0.125).max(0.0);
+                let p0 = mat_wb_to_rgba(c, g, b, m_wb, lut);
+                out_row[x * 4..x * 4 + 4].copy_from_slice(&p0);
+
+                // Odd x+1: G on R row
+                let x1 = x + 1;
+                let (c, n, s, ww, e) = (r0[x1], rm1[x1], rp1[x1], r0[x1 - 1], r0[x1 + 1]);
+                let (nn, ss, www, ee) = (rm2[x1], rp2[x1], r0[x1 - 2], r0[x1 + 2]);
+                let (nw, ne, sw, se) = (rm1[x1 - 1], rm1[x1 + 1], rp1[x1 - 1], rp1[x1 + 1]);
+                let r = ((5.0 * c + 4.0 * (ww + e) - (www + ee) + 0.5 * (nn + ss) - (nw + ne + sw + se)) * 0.125).max(0.0);
+                let b = ((5.0 * c + 4.0 * (n + s) - (nn + ss) + 0.5 * (www + ee) - (nw + ne + sw + se)) * 0.125).max(0.0);
+                let p1 = mat_wb_to_rgba(r, c, b, m_wb, lut);
+                out_row[x1 * 4..x1 * 4 + 4].copy_from_slice(&p1);
+                x += 2;
+            }
+        }
+        1 => {
+            while x + 1 < w - 2 {
+                // Even x: G on R row
+                let (c, n, s, ww, e) = (r0[x], rm1[x], rp1[x], r0[x - 1], r0[x + 1]);
+                let (nn, ss, www, ee) = (rm2[x], rp2[x], r0[x - 2], r0[x + 2]);
+                let (nw, ne, sw, se) = (rm1[x - 1], rm1[x + 1], rp1[x - 1], rp1[x + 1]);
+                let r = ((5.0 * c + 4.0 * (ww + e) - (www + ee) + 0.5 * (nn + ss) - (nw + ne + sw + se)) * 0.125).max(0.0);
+                let b = ((5.0 * c + 4.0 * (n + s) - (nn + ss) + 0.5 * (www + ee) - (nw + ne + sw + se)) * 0.125).max(0.0);
+                let p0 = mat_wb_to_rgba(r, c, b, m_wb, lut);
+                out_row[x * 4..x * 4 + 4].copy_from_slice(&p0);
+
+                // Odd x+1: R
+                let x1 = x + 1;
+                let (c, n, s, ww, e) = (r0[x1], rm1[x1], rp1[x1], r0[x1 - 1], r0[x1 + 1]);
+                let (nn, ss, www, ee) = (rm2[x1], rp2[x1], r0[x1 - 2], r0[x1 + 2]);
+                let (nw, ne, sw, se) = (rm1[x1 - 1], rm1[x1 + 1], rp1[x1 - 1], rp1[x1 + 1]);
+                let g = ((4.0 * c + 2.0 * (n + s + ww + e) - (nn + ss + www + ee)) * 0.125).max(0.0);
+                let b = ((6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (nn + ss + www + ee)) * 0.125).max(0.0);
+                let p1 = mat_wb_to_rgba(c, g, b, m_wb, lut);
+                out_row[x1 * 4..x1 * 4 + 4].copy_from_slice(&p1);
+                x += 2;
+            }
+        }
+        2 => {
+            while x + 1 < w - 2 {
+                // Even x: B
+                let (c, n, s, ww, e) = (r0[x], rm1[x], rp1[x], r0[x - 1], r0[x + 1]);
+                let (nn, ss, www, ee) = (rm2[x], rp2[x], r0[x - 2], r0[x + 2]);
+                let (nw, ne, sw, se) = (rm1[x - 1], rm1[x + 1], rp1[x - 1], rp1[x + 1]);
+                let g = ((4.0 * c + 2.0 * (n + s + ww + e) - (nn + ss + www + ee)) * 0.125).max(0.0);
+                let r = ((6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (nn + ss + www + ee)) * 0.125).max(0.0);
+                let p0 = mat_wb_to_rgba(r, g, c, m_wb, lut);
+                out_row[x * 4..x * 4 + 4].copy_from_slice(&p0);
+
+                // Odd x+1: G on B row
+                let x1 = x + 1;
+                let (c, n, s, ww, e) = (r0[x1], rm1[x1], rp1[x1], r0[x1 - 1], r0[x1 + 1]);
+                let (nn, ss, www, ee) = (rm2[x1], rp2[x1], r0[x1 - 2], r0[x1 + 2]);
+                let (nw, ne, sw, se) = (rm1[x1 - 1], rm1[x1 + 1], rp1[x1 - 1], rp1[x1 + 1]);
+                let r = ((5.0 * c + 4.0 * (n + s) - (nn + ss) + 0.5 * (www + ee) - (nw + ne + sw + se)) * 0.125).max(0.0);
+                let b = ((5.0 * c + 4.0 * (ww + e) - (www + ee) + 0.5 * (nn + ss) - (nw + ne + sw + se)) * 0.125).max(0.0);
+                let p1 = mat_wb_to_rgba(r, c, b, m_wb, lut);
+                out_row[x1 * 4..x1 * 4 + 4].copy_from_slice(&p1);
+                x += 2;
+            }
+        }
+        _ => {
+            while x + 1 < w - 2 {
+                // Even x: G on B row
+                let (c, n, s, ww, e) = (r0[x], rm1[x], rp1[x], r0[x - 1], r0[x + 1]);
+                let (nn, ss, www, ee) = (rm2[x], rp2[x], r0[x - 2], r0[x + 2]);
+                let (nw, ne, sw, se) = (rm1[x - 1], rm1[x + 1], rp1[x - 1], rp1[x + 1]);
+                let r = ((5.0 * c + 4.0 * (n + s) - (nn + ss) + 0.5 * (www + ee) - (nw + ne + sw + se)) * 0.125).max(0.0);
+                let b = ((5.0 * c + 4.0 * (ww + e) - (www + ee) + 0.5 * (nn + ss) - (nw + ne + sw + se)) * 0.125).max(0.0);
+                let p0 = mat_wb_to_rgba(r, c, b, m_wb, lut);
+                out_row[x * 4..x * 4 + 4].copy_from_slice(&p0);
+
+                // Odd x+1: B
+                let x1 = x + 1;
+                let (c, n, s, ww, e) = (r0[x1], rm1[x1], rp1[x1], r0[x1 - 1], r0[x1 + 1]);
+                let (nn, ss, www, ee) = (rm2[x1], rp2[x1], r0[x1 - 2], r0[x1 + 2]);
+                let (nw, ne, sw, se) = (rm1[x1 - 1], rm1[x1 + 1], rp1[x1 - 1], rp1[x1 + 1]);
+                let g = ((4.0 * c + 2.0 * (n + s + ww + e) - (nn + ss + www + ee)) * 0.125).max(0.0);
+                let r = ((6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (nn + ss + www + ee)) * 0.125).max(0.0);
+                let p1 = mat_wb_to_rgba(r, g, c, m_wb, lut);
+                out_row[x1 * 4..x1 * 4 + 4].copy_from_slice(&p1);
+                x += 2;
+            }
+        }
+    }
+    x
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn mhc_row_interior_avx2(
+    rm2: &[f32],
+    rm1: &[f32],
+    r0: &[f32],
+    rp1: &[f32],
+    rp2: &[f32],
+    w: usize,
+    row_kind: u8,
+    m_wb: &[[f32; 3]; 3],
+    lut: &[u8; LUT_SIZE],
+    out_row: &mut [u8],
+) -> usize {
+    mhc_row_interior_core(rm2, rm1, r0, rp1, rp2, w, row_kind, m_wb, lut, out_row)
 }
 
 /// 5-row L2-cache-resident streaming Malvar-He-Cutler 5x5 demosaic with branch-free
@@ -917,101 +1281,14 @@ fn demosaic_bayer_full_mhc_into(
                     (false, _) => 3u8, // G B G B ...
                 };
 
-                let mut x = 2usize;
-                match row_kind {
-                    0 => {
-                        while x + 1 < w - 2 {
-                            // Even x: R
-                            let (c, n, s, ww, e) = (r0[x], rm1[x], rp1[x], r0[x - 1], r0[x + 1]);
-                            let (nn, ss, www, ee) = (rm2[x], rp2[x], r0[x - 2], r0[x + 2]);
-                            let (nw, ne, sw, se) = (rm1[x - 1], rm1[x + 1], rp1[x - 1], rp1[x + 1]);
-                            let g = ((4.0 * c + 2.0 * (n + s + ww + e) - (nn + ss + www + ee)) * 0.125).max(0.0);
-                            let b = ((6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (nn + ss + www + ee)) * 0.125).max(0.0);
-                            let p0 = mat_wb_to_rgba(c, g, b, m_wb, lut);
-                            out_row[x * 4..x * 4 + 4].copy_from_slice(&p0);
-
-                            // Odd x+1: G on R row
-                            let x1 = x + 1;
-                            let (c, n, s, ww, e) = (r0[x1], rm1[x1], rp1[x1], r0[x1 - 1], r0[x1 + 1]);
-                            let (nn, ss, www, ee) = (rm2[x1], rp2[x1], r0[x1 - 2], r0[x1 + 2]);
-                            let (nw, ne, sw, se) = (rm1[x1 - 1], rm1[x1 + 1], rp1[x1 - 1], rp1[x1 + 1]);
-                            let r = ((5.0 * c + 4.0 * (ww + e) - (www + ee) + 0.5 * (nn + ss) - (nw + ne + sw + se)) * 0.125).max(0.0);
-                            let b = ((5.0 * c + 4.0 * (n + s) - (nn + ss) + 0.5 * (www + ee) - (nw + ne + sw + se)) * 0.125).max(0.0);
-                            let p1 = mat_wb_to_rgba(r, c, b, m_wb, lut);
-                            out_row[x1 * 4..x1 * 4 + 4].copy_from_slice(&p1);
-                            x += 2;
-                        }
-                    }
-                    1 => {
-                        while x + 1 < w - 2 {
-                            // Even x: G on R row
-                            let (c, n, s, ww, e) = (r0[x], rm1[x], rp1[x], r0[x - 1], r0[x + 1]);
-                            let (nn, ss, www, ee) = (rm2[x], rp2[x], r0[x - 2], r0[x + 2]);
-                            let (nw, ne, sw, se) = (rm1[x - 1], rm1[x + 1], rp1[x - 1], rp1[x + 1]);
-                            let r = ((5.0 * c + 4.0 * (ww + e) - (www + ee) + 0.5 * (nn + ss) - (nw + ne + sw + se)) * 0.125).max(0.0);
-                            let b = ((5.0 * c + 4.0 * (n + s) - (nn + ss) + 0.5 * (www + ee) - (nw + ne + sw + se)) * 0.125).max(0.0);
-                            let p0 = mat_wb_to_rgba(r, c, b, m_wb, lut);
-                            out_row[x * 4..x * 4 + 4].copy_from_slice(&p0);
-
-                            // Odd x+1: R
-                            let x1 = x + 1;
-                            let (c, n, s, ww, e) = (r0[x1], rm1[x1], rp1[x1], r0[x1 - 1], r0[x1 + 1]);
-                            let (nn, ss, www, ee) = (rm2[x1], rp2[x1], r0[x1 - 2], r0[x1 + 2]);
-                            let (nw, ne, sw, se) = (rm1[x1 - 1], rm1[x1 + 1], rp1[x1 - 1], rp1[x1 + 1]);
-                            let g = ((4.0 * c + 2.0 * (n + s + ww + e) - (nn + ss + www + ee)) * 0.125).max(0.0);
-                            let b = ((6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (nn + ss + www + ee)) * 0.125).max(0.0);
-                            let p1 = mat_wb_to_rgba(c, g, b, m_wb, lut);
-                            out_row[x1 * 4..x1 * 4 + 4].copy_from_slice(&p1);
-                            x += 2;
-                        }
-                    }
-                    2 => {
-                        while x + 1 < w - 2 {
-                            // Even x: B
-                            let (c, n, s, ww, e) = (r0[x], rm1[x], rp1[x], r0[x - 1], r0[x + 1]);
-                            let (nn, ss, www, ee) = (rm2[x], rp2[x], r0[x - 2], r0[x + 2]);
-                            let (nw, ne, sw, se) = (rm1[x - 1], rm1[x + 1], rp1[x - 1], rp1[x + 1]);
-                            let g = ((4.0 * c + 2.0 * (n + s + ww + e) - (nn + ss + www + ee)) * 0.125).max(0.0);
-                            let r = ((6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (nn + ss + www + ee)) * 0.125).max(0.0);
-                            let p0 = mat_wb_to_rgba(r, g, c, m_wb, lut);
-                            out_row[x * 4..x * 4 + 4].copy_from_slice(&p0);
-
-                            // Odd x+1: G on B row
-                            let x1 = x + 1;
-                            let (c, n, s, ww, e) = (r0[x1], rm1[x1], rp1[x1], r0[x1 - 1], r0[x1 + 1]);
-                            let (nn, ss, www, ee) = (rm2[x1], rp2[x1], r0[x1 - 2], r0[x1 + 2]);
-                            let (nw, ne, sw, se) = (rm1[x1 - 1], rm1[x1 + 1], rp1[x1 - 1], rp1[x1 + 1]);
-                            let r = ((5.0 * c + 4.0 * (n + s) - (nn + ss) + 0.5 * (www + ee) - (nw + ne + sw + se)) * 0.125).max(0.0);
-                            let b = ((5.0 * c + 4.0 * (ww + e) - (www + ee) + 0.5 * (nn + ss) - (nw + ne + sw + se)) * 0.125).max(0.0);
-                            let p1 = mat_wb_to_rgba(r, c, b, m_wb, lut);
-                            out_row[x1 * 4..x1 * 4 + 4].copy_from_slice(&p1);
-                            x += 2;
-                        }
-                    }
-                    _ => {
-                        while x + 1 < w - 2 {
-                            // Even x: G on B row
-                            let (c, n, s, ww, e) = (r0[x], rm1[x], rp1[x], r0[x - 1], r0[x + 1]);
-                            let (nn, ss, www, ee) = (rm2[x], rp2[x], r0[x - 2], r0[x + 2]);
-                            let (nw, ne, sw, se) = (rm1[x - 1], rm1[x + 1], rp1[x - 1], rp1[x + 1]);
-                            let r = ((5.0 * c + 4.0 * (n + s) - (nn + ss) + 0.5 * (www + ee) - (nw + ne + sw + se)) * 0.125).max(0.0);
-                            let b = ((5.0 * c + 4.0 * (ww + e) - (www + ee) + 0.5 * (nn + ss) - (nw + ne + sw + se)) * 0.125).max(0.0);
-                            let p0 = mat_wb_to_rgba(r, c, b, m_wb, lut);
-                            out_row[x * 4..x * 4 + 4].copy_from_slice(&p0);
-
-                            // Odd x+1: B
-                            let x1 = x + 1;
-                            let (c, n, s, ww, e) = (r0[x1], rm1[x1], rp1[x1], r0[x1 - 1], r0[x1 + 1]);
-                            let (nn, ss, www, ee) = (rm2[x1], rp2[x1], r0[x1 - 2], r0[x1 + 2]);
-                            let (nw, ne, sw, se) = (rm1[x1 - 1], rm1[x1 + 1], rp1[x1 - 1], rp1[x1 + 1]);
-                            let g = ((4.0 * c + 2.0 * (n + s + ww + e) - (nn + ss + www + ee)) * 0.125).max(0.0);
-                            let r = ((6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (nn + ss + www + ee)) * 0.125).max(0.0);
-                            let p1 = mat_wb_to_rgba(r, g, c, m_wb, lut);
-                            out_row[x1 * 4..x1 * 4 + 4].copy_from_slice(&p1);
-                            x += 2;
-                        }
-                    }
-                }
+                #[cfg(target_arch = "x86_64")]
+                let x = if has_avx2_fma() {
+                    unsafe { mhc_row_interior_avx2(rm2, rm1, r0, rp1, rp2, w, row_kind, m_wb, lut, out_row) }
+                } else {
+                    mhc_row_interior_core(rm2, rm1, r0, rp1, rp2, w, row_kind, m_wb, lut, out_row)
+                };
+                #[cfg(not(target_arch = "x86_64"))]
+                let x = mhc_row_interior_core(rm2, rm1, r0, rp1, rp2, w, row_kind, m_wb, lut, out_row);
 
                 // Remaining odd interior pixel + right 2 border pixels
                 for bx in x..w {
@@ -1171,6 +1448,354 @@ fn render_linear_intermediate_into(
     Ok(())
 }
 
+#[inline(always)]
+fn mhc_linear_row_interior_core(
+    rm2: &[f32],
+    rm1: &[f32],
+    r0: &[f32],
+    rp1: &[f32],
+    rp2: &[f32],
+    w: usize,
+    row_kind: u8,
+    out_row: &mut [[f32; 3]],
+) -> usize {
+    let mut x = 2usize;
+    match row_kind {
+        0 => {
+            while x + 1 < w - 2 {
+                let (c, n, s, ww, e) = (r0[x], rm1[x], rp1[x], r0[x - 1], r0[x + 1]);
+                let (nn, ss, www, ee) = (rm2[x], rp2[x], r0[x - 2], r0[x + 2]);
+                let (nw, ne, sw, se) = (rm1[x - 1], rm1[x + 1], rp1[x - 1], rp1[x + 1]);
+                let g = ((4.0 * c + 2.0 * (n + s + ww + e) - (nn + ss + www + ee)) * 0.125).max(0.0);
+                let b = ((6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (nn + ss + www + ee)) * 0.125).max(0.0);
+                out_row[x] = [c, g, b];
+
+                let x1 = x + 1;
+                let (c, n, s, ww, e) = (r0[x1], rm1[x1], rp1[x1], r0[x1 - 1], r0[x1 + 1]);
+                let (nn, ss, www, ee) = (rm2[x1], rp2[x1], r0[x1 - 2], r0[x1 + 2]);
+                let (nw, ne, sw, se) = (rm1[x1 - 1], rm1[x1 + 1], rp1[x1 - 1], rp1[x1 + 1]);
+                let r = ((5.0 * c + 4.0 * (ww + e) - (www + ee) + 0.5 * (nn + ss) - (nw + ne + sw + se)) * 0.125).max(0.0);
+                let b = ((5.0 * c + 4.0 * (n + s) - (nn + ss) + 0.5 * (www + ee) - (nw + ne + sw + se)) * 0.125).max(0.0);
+                out_row[x1] = [r, c, b];
+                x += 2;
+            }
+        }
+        1 => {
+            while x + 1 < w - 2 {
+                let (c, n, s, ww, e) = (r0[x], rm1[x], rp1[x], r0[x - 1], r0[x + 1]);
+                let (nn, ss, www, ee) = (rm2[x], rp2[x], r0[x - 2], r0[x + 2]);
+                let (nw, ne, sw, se) = (rm1[x - 1], rm1[x + 1], rp1[x - 1], rp1[x + 1]);
+                let r = ((5.0 * c + 4.0 * (ww + e) - (www + ee) + 0.5 * (nn + ss) - (nw + ne + sw + se)) * 0.125).max(0.0);
+                let b = ((5.0 * c + 4.0 * (n + s) - (nn + ss) + 0.5 * (www + ee) - (nw + ne + sw + se)) * 0.125).max(0.0);
+                out_row[x] = [r, c, b];
+
+                let x1 = x + 1;
+                let (c, n, s, ww, e) = (r0[x1], rm1[x1], rp1[x1], r0[x1 - 1], r0[x1 + 1]);
+                let (nn, ss, www, ee) = (rm2[x1], rp2[x1], r0[x1 - 2], r0[x1 + 2]);
+                let (nw, ne, sw, se) = (rm1[x1 - 1], rm1[x1 + 1], rp1[x1 - 1], rp1[x1 + 1]);
+                let g = ((4.0 * c + 2.0 * (n + s + ww + e) - (nn + ss + www + ee)) * 0.125).max(0.0);
+                let b = ((6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (nn + ss + www + ee)) * 0.125).max(0.0);
+                out_row[x1] = [c, g, b];
+                x += 2;
+            }
+        }
+        2 => {
+            while x + 1 < w - 2 {
+                let (c, n, s, ww, e) = (r0[x], rm1[x], rp1[x], r0[x - 1], r0[x + 1]);
+                let (nn, ss, www, ee) = (rm2[x], rp2[x], r0[x - 2], r0[x + 2]);
+                let (nw, ne, sw, se) = (rm1[x - 1], rm1[x + 1], rp1[x - 1], rp1[x + 1]);
+                let g = ((4.0 * c + 2.0 * (n + s + ww + e) - (nn + ss + www + ee)) * 0.125).max(0.0);
+                let r = ((6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (nn + ss + www + ee)) * 0.125).max(0.0);
+                out_row[x] = [r, g, c];
+
+                let x1 = x + 1;
+                let (c, n, s, ww, e) = (r0[x1], rm1[x1], rp1[x1], r0[x1 - 1], r0[x1 + 1]);
+                let (nn, ss, www, ee) = (rm2[x1], rp2[x1], r0[x1 - 2], r0[x1 + 2]);
+                let (nw, ne, sw, se) = (rm1[x1 - 1], rm1[x1 + 1], rp1[x1 - 1], rp1[x1 + 1]);
+                let r = ((5.0 * c + 4.0 * (n + s) - (nn + ss) + 0.5 * (www + ee) - (nw + ne + sw + se)) * 0.125).max(0.0);
+                let b = ((5.0 * c + 4.0 * (ww + e) - (www + ee) + 0.5 * (nn + ss) - (nw + ne + sw + se)) * 0.125).max(0.0);
+                out_row[x1] = [r, c, b];
+                x += 2;
+            }
+        }
+        _ => {
+            while x + 1 < w - 2 {
+                let (c, n, s, ww, e) = (r0[x], rm1[x], rp1[x], r0[x - 1], r0[x + 1]);
+                let (nn, ss, www, ee) = (rm2[x], rp2[x], r0[x - 2], r0[x + 2]);
+                let (nw, ne, sw, se) = (rm1[x - 1], rm1[x + 1], rp1[x - 1], rp1[x + 1]);
+                let r = ((5.0 * c + 4.0 * (n + s) - (nn + ss) + 0.5 * (www + ee) - (nw + ne + sw + se)) * 0.125).max(0.0);
+                let b = ((5.0 * c + 4.0 * (ww + e) - (www + ee) + 0.5 * (nn + ss) - (nw + ne + sw + se)) * 0.125).max(0.0);
+                out_row[x] = [r, c, b];
+
+                let x1 = x + 1;
+                let (c, n, s, ww, e) = (r0[x1], rm1[x1], rp1[x1], r0[x1 - 1], r0[x1 + 1]);
+                let (nn, ss, www, ee) = (rm2[x1], rp2[x1], r0[x1 - 2], r0[x1 + 2]);
+                let (nw, ne, sw, se) = (rm1[x1 - 1], rm1[x1 + 1], rp1[x1 - 1], rp1[x1 + 1]);
+                let g = ((4.0 * c + 2.0 * (n + s + ww + e) - (nn + ss + www + ee)) * 0.125).max(0.0);
+                let r = ((6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (nn + ss + www + ee)) * 0.125).max(0.0);
+                out_row[x1] = [r, g, c];
+                x += 2;
+            }
+        }
+    }
+    x
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn mhc_linear_row_interior_avx2(
+    rm2: &[f32],
+    rm1: &[f32],
+    r0: &[f32],
+    rp1: &[f32],
+    rp2: &[f32],
+    w: usize,
+    row_kind: u8,
+    out_row: &mut [[f32; 3]],
+) -> usize {
+    mhc_linear_row_interior_core(rm2, rm1, r0, rp1, rp2, w, row_kind, out_row)
+}
+
+fn demosaic_bayer_to_linear_rgb(
+    data: &[u16],
+    w: usize,
+    h: usize,
+    cfa: &CFA,
+    bl: &[f32; 4],
+    wl: &[f32; 4],
+) -> Vec<[f32; 3]> {
+    let scale = [
+        1.0 / (wl[0] - bl[0]).max(1.0),
+        1.0 / (wl[1] - bl[1]).max(1.0),
+        1.0 / (wl[2] - bl[2]).max(1.0),
+        1.0 / (wl[3] - bl[3]).max(1.0),
+    ];
+    let row0_has_r = cfa.color_at(0, 0) == 0 || cfa.color_at(0, 1) == 0;
+    let mut rgb = vec![[0.0f32; 3]; w * h];
+    let rgb_ptr = rgb.as_mut_ptr() as usize;
+
+    const BAND: usize = 32;
+    let num_bands = (h + BAND - 1) / BAND;
+    #[cfg(target_arch = "x86_64")]
+    let use_avx2 = has_avx2_fma();
+
+    (0..num_bands).into_par_iter().for_each(|bi| {
+        let y_start = bi * BAND;
+        let rows = (h - y_start).min(BAND);
+        let mut ring = vec![0.0f32; w * 5];
+        let mut slot = [0usize, 1, 2, 3, 4];
+        let load_row = |ry: isize, buf: &mut [f32]| {
+            let cy = ry.clamp(0, (h - 1) as isize) as usize;
+            normalize_bayer_row(data, w, 0, w, cy, bl, &scale, buf);
+        };
+        for k in 0..5isize {
+            let off = slot[k as usize] * w;
+            load_row(y_start as isize + k - 2, &mut ring[off..off + w]);
+        }
+        for ly in 0..rows {
+            let y = y_start + ly;
+            if ly > 0 {
+                slot.rotate_left(1);
+                let new_off = slot[4] * w;
+                load_row(y as isize + 2, &mut ring[new_off..new_off + w]);
+            }
+            let out_row = unsafe {
+                std::slice::from_raw_parts_mut((rgb_ptr as *mut [f32; 3]).add(y * w), w)
+            };
+            let rm2 = &ring[slot[0] * w..slot[0] * w + w];
+            let rm1 = &ring[slot[1] * w..slot[1] * w + w];
+            let r0 = &ring[slot[2] * w..slot[2] * w + w];
+            let rp1 = &ring[slot[3] * w..slot[3] * w + w];
+            let rp2 = &ring[slot[4] * w..slot[4] * w + w];
+            let row_at = |ny: usize| -> *const f32 {
+                let dy = ny as isize - y as isize;
+                let si = (dy + 2).clamp(0, 4) as usize;
+                ring[slot[si] * w..].as_ptr()
+            };
+            if y < 2 || y + 2 >= h || w <= 4 {
+                for x in 0..w {
+                    out_row[x] = sample_border_bilinear(row_at, w, h, x, y, cfa, 0, 0);
+                }
+            } else {
+                for x in 0..2 {
+                    out_row[x] = sample_border_bilinear(row_at, w, h, x, y, cfa, 0, 0);
+                }
+                let is_r_row = if (y & 1) == 0 { row0_has_r } else { !row0_has_r };
+                let c0 = cfa.color_at(y, 0);
+                let row_kind = match (is_r_row, c0) {
+                    (true, 0) => 0u8,
+                    (true, _) => 1u8,
+                    (false, 2) => 2u8,
+                    (false, _) => 3u8,
+                };
+                #[cfg(target_arch = "x86_64")]
+                let x = if use_avx2 {
+                    unsafe { mhc_linear_row_interior_avx2(rm2, rm1, r0, rp1, rp2, w, row_kind, out_row) }
+                } else {
+                    mhc_linear_row_interior_core(rm2, rm1, r0, rp1, rp2, w, row_kind, out_row)
+                };
+                #[cfg(not(target_arch = "x86_64"))]
+                let x = mhc_linear_row_interior_core(rm2, rm1, r0, rp1, rp2, w, row_kind, out_row);
+                for bx in x..w {
+                    out_row[bx] = sample_border_bilinear(row_at, w, h, bx, y, cfa, 0, 0);
+                }
+            }
+        }
+    });
+    rgb
+}
+
+#[inline(always)]
+fn sample_fuji_rot_rgb(
+    src: &[[f32; 3]],
+    raw_w: usize,
+    raw_h: usize,
+    extra_rotate: bool,
+    rot_src_w: usize,
+    rot_src_h: usize,
+    src_cx: f64,
+    src_cy: f64,
+    crop_cx: f64,
+    crop_cy: f64,
+    row: usize,
+    col: usize,
+) -> [f32; 3] {
+    let dx = col as f64 - crop_cx;
+    let dy = row as f64 - crop_cy;
+    let inv_sqrt2 = std::f64::consts::FRAC_1_SQRT_2;
+    let src_x = (dx + dy) * inv_sqrt2 + src_cx;
+    let src_y = (dy - dx) * inv_sqrt2 + src_cy;
+
+    let sx = src_x.round() as isize;
+    let sy = src_y.round() as isize;
+    if sx < 0 || sx >= rot_src_w as isize || sy < 0 || sy >= rot_src_h as isize {
+        return [0.0, 0.0, 0.0];
+    }
+    let at = |ry: usize, rx: usize| -> [f32; 3] {
+        if extra_rotate {
+            // Color2D::rotate_90cw: out[ry][rx] = orig[raw_h - 1 - rx][ry]
+            src[(raw_h - 1 - rx) * raw_w + ry]
+        } else {
+            src[ry * raw_w + rx]
+        }
+    };
+    let x0 = src_x.floor() as isize;
+    let y0 = src_y.floor() as isize;
+    let x1 = x0 + 1;
+    let y1 = y0 + 1;
+    if x0 < 0 || y0 < 0 || x1 >= rot_src_w as isize || y1 >= rot_src_h as isize {
+        return at(sy as usize, sx as usize);
+    }
+    let fx = (src_x - x0 as f64) as f32;
+    let fy = (src_y - y0 as f64) as f32;
+    let w00 = (1.0 - fx) * (1.0 - fy);
+    let w10 = fx * (1.0 - fy);
+    let w01 = (1.0 - fx) * fy;
+    let w11 = fx * fy;
+    let p00 = at(y0 as usize, x0 as usize);
+    let p10 = at(y0 as usize, x1 as usize);
+    let p01 = at(y1 as usize, x0 as usize);
+    let p11 = at(y1 as usize, x1 as usize);
+    [
+        p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11,
+        p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11,
+        p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11,
+    ]
+}
+
+fn fuji_rotate_45cw_into(
+    src: &[[f32; 3]],
+    raw_w: usize,
+    raw_h: usize,
+    extra_rotate: bool,
+    rot_dim: (usize, usize),
+    fuji_crop: Rect,
+    half_size: bool,
+    m_wb: &[[f32; 3]; 3],
+    orient: u16,
+    dst: &mut [u8],
+) -> Result<(), i32> {
+    let (rot_w, rot_h) = rot_dim;
+    let rot_src_w = if extra_rotate { raw_h } else { raw_w };
+    let rot_src_h = if extra_rotate { raw_w } else { raw_h };
+    let src_cx = rot_src_w as f64 / 2.0;
+    let src_cy = rot_src_h as f64 / 2.0;
+    let crop_cx = rot_w as f64 / 2.0;
+    let crop_cy = rot_h as f64 / 2.0;
+    let is_half = half_size && fuji_crop.d.w >= 4 && fuji_crop.d.h >= 4;
+    let (out_w, out_h) = if is_half {
+        (fuji_crop.d.w / 2, fuji_crop.d.h / 2)
+    } else {
+        (fuji_crop.d.w, fuji_crop.d.h)
+    };
+    let lut = srgb_lut();
+    let row_bytes = out_w * 4;
+    let dst_ptr = dst.as_mut_ptr() as usize;
+
+    let render_row = |oy: usize, row_dst: &mut [u8]| {
+        if is_half {
+            let r0 = fuji_crop.p.y + oy * 2;
+            let r1 = r0 + 1;
+            for ox in 0..out_w {
+                let c0 = fuji_crop.p.x + ox * 2;
+                let c1 = c0 + 1;
+                let a = sample_fuji_rot_rgb(src, raw_w, raw_h, extra_rotate, rot_src_w, rot_src_h, src_cx, src_cy, crop_cx, crop_cy, r0, c0);
+                let b = sample_fuji_rot_rgb(src, raw_w, raw_h, extra_rotate, rot_src_w, rot_src_h, src_cx, src_cy, crop_cx, crop_cy, r0, c1);
+                let c = sample_fuji_rot_rgb(src, raw_w, raw_h, extra_rotate, rot_src_w, rot_src_h, src_cx, src_cy, crop_cx, crop_cy, r1, c0);
+                let d = sample_fuji_rot_rgb(src, raw_w, raw_h, extra_rotate, rot_src_w, rot_src_h, src_cx, src_cy, crop_cx, crop_cy, r1, c1);
+                let rgba = mat_wb_to_rgba(
+                    (a[0] + b[0] + c[0] + d[0]) * 0.25,
+                    (a[1] + b[1] + c[1] + d[1]) * 0.25,
+                    (a[2] + b[2] + c[2] + d[2]) * 0.25,
+                    m_wb,
+                    lut,
+                );
+                row_dst[ox * 4..ox * 4 + 4].copy_from_slice(&rgba);
+            }
+        } else {
+            let row = fuji_crop.p.y + oy;
+            for ox in 0..out_w {
+                let col = fuji_crop.p.x + ox;
+                let p = sample_fuji_rot_rgb(src, raw_w, raw_h, extra_rotate, rot_src_w, rot_src_h, src_cx, src_cy, crop_cx, crop_cy, row, col);
+                let rgba = mat_wb_to_rgba(p[0], p[1], p[2], m_wb, lut);
+                row_dst[ox * 4..ox * 4 + 4].copy_from_slice(&rgba);
+            }
+        }
+    };
+
+    if orient == 1 {
+        dst.par_chunks_exact_mut(row_bytes)
+            .enumerate()
+            .for_each(|(oy, row_dst)| render_row(oy, row_dst));
+    } else if orient <= 4 {
+        const BAND: usize = 32;
+        let num_bands = (out_h + BAND - 1) / BAND;
+        (0..num_bands).into_par_iter().for_each(|bi| {
+            let y_start = bi * BAND;
+            let y_end = (y_start + BAND).min(out_h);
+            let mut tmp = vec![0u8; row_bytes];
+            for oy in y_start..y_end {
+                render_row(oy, &mut tmp);
+                write_oriented_row_1_to_4(&tmp, dst_ptr, out_w, out_h, oy, orient);
+            }
+        });
+    } else {
+        const BAND: usize = 32;
+        let num_bands = (out_h + BAND - 1) / BAND;
+        (0..num_bands).into_par_iter().for_each(|bi| {
+            let y_start = bi * BAND;
+            let rows = (out_h - y_start).min(BAND);
+            let mut band = vec![0u8; row_bytes * rows];
+            for ly in 0..rows {
+                render_row(y_start + ly, &mut band[ly * row_bytes..(ly + 1) * row_bytes]);
+            }
+            let dst_mut = unsafe { std::slice::from_raw_parts_mut(dst_ptr as *mut u8, out_w * out_h * 4) };
+            scatter_band_transposed(&band, dst_mut, out_w, out_h, y_start, rows, orient);
+        });
+    }
+    Ok(())
+}
+
 fn demosaic_prepared_into(prep: &mut PreparedRaw, dst: &mut [u8]) -> Result<(), i32> {
     if prep.bayer_fast {
         if let (RawPhotometricInterpretation::Cfa(cfg), RawImageData::Integer(samples)) =
@@ -1201,6 +1826,35 @@ fn demosaic_prepared_into(prep: &mut PreparedRaw, dst: &mut [u8]) -> Result<(), 
                 &cfg.cfa,
                 &bl,
                 &wl,
+                &m_wb,
+                prep.orient_code,
+                dst,
+            );
+        }
+    }
+    if prep.fuji_bayer_fast {
+        if let (RawPhotometricInterpretation::Cfa(cfg), RawImageData::Integer(samples)) =
+            (&prep.raw.photometric, &prep.raw.data)
+        {
+            let bl = safe_bayer_black(&prep.raw);
+            let wl = safe_bayer_white(&prep.raw);
+            let (m_wb, _) = compute_cam_to_srgb_wb(&prep.raw);
+            let linear_rgb = demosaic_bayer_to_linear_rgb(
+                samples,
+                prep.raw.width,
+                prep.raw.height,
+                &cfg.cfa,
+                &bl,
+                &wl,
+            );
+            return fuji_rotate_45cw_into(
+                &linear_rgb,
+                prep.raw.width,
+                prep.raw.height,
+                prep.fuji_extra_rotate,
+                prep.fuji_rot_dim,
+                prep.fuji_crop,
+                prep.half_size,
                 &m_wb,
                 prep.orient_code,
                 dst,
@@ -1416,5 +2070,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_fuji_superccd_fast_matches_rawler() {
+        let path = sample_path("25_fujifilm_finepix_s5200.raf");
+        let source = RawSource::new(&path).expect("open RAF");
+        let raw = rawler::decode(&source, &RawDecodeParams::default()).expect("decode RAF");
+        drop(source);
+        let mut prep = prepare_raw(raw.clone(), false).expect("prepare RAF");
+        assert!(prep.fuji_bayer_fast, "expected fuji_bayer_fast=true for S5200 RAF");
+        let (fw, fh) = (prep.out_w as usize, prep.out_h as usize);
+        let mut fast_buf = vec![0u8; fw * fh * 4];
+        demosaic_prepared_into(&mut prep, &mut fast_buf).expect("fast fuji demosaic");
+
+        let inter = develop_intermediate_linear(&raw).expect("rawler develop");
+        let dim = inter.dim();
+        let orient_code = prep.orient_code;
+        let (rw, rh) = if orient_code >= 5 { (dim.h, dim.w) } else { (dim.w, dim.h) };
+        assert_eq!((fw, fh), (rw, rh), "fuji fast dims mismatch vs rawler");
+        let mut ref_buf = vec![0u8; rw * rh * 4];
+        render_linear_intermediate_into(&inter, &raw, false, orient_code, &mut ref_buf).expect("render ref");
+
+        let bw = fw / 8;
+        let bh = fh / 8;
+        let mut diff_sum = 0.0f64;
+        let mut cnt = 0.0f64;
+        for by in (0..bh).step_by((bh / 16).max(1)) {
+            for bx in (0..bw).step_by((bw / 16).max(1)) {
+                let (mut fs, mut rs) = ([0.0f64; 3], [0.0f64; 3]);
+                for dy in 0..8 {
+                    for dx in 0..8 {
+                        let i = ((by * 8 + dy) * fw + (bx * 8 + dx)) * 4;
+                        for c in 0..3 {
+                            fs[c] += fast_buf[i + c] as f64;
+                            rs[c] += ref_buf[i + c] as f64;
+                        }
+                    }
+                }
+                for c in 0..3 {
+                    diff_sum += (fs[c] / 64.0 - rs[c] / 64.0).abs();
+                }
+                cnt += 3.0;
+            }
+        }
+        let mae8 = diff_sum / cnt.max(1.0);
+        println!("fuji fast vs rawler: {fw}x{fh} mae8x8={mae8:.3}");
+        assert!(mae8 < 2.0, "fuji fast mae8x8={mae8:.3} >= 2.0");
     }
 }
