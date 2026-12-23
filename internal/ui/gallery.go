@@ -373,6 +373,26 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 
 		startRow, endRow := galleryVisibleRowWindow(a.galleryScroll.Y, viewH, topPad, rowStride, totalRows)
 
+		if a.thumbStore != nil {
+			dpi := float32(max(st.Viewport.DeviceRatio(), 1))
+			wantSide := int(math.Round(float64(tileW * dpi)))
+			a.thumbStore.SetTargetSide(wantSide)
+			if len(visible) > 0 {
+				keep := make(map[string]bool, (endRow-startRow)*cols+2)
+				if curPath != "" {
+					keep[platform.PathKey(curPath)] = true
+				}
+				for rowIdx := startRow; rowIdx < endRow; rowIdx++ {
+					r := rowIdx * cols
+					rowEnd := min(r+cols, len(visible))
+					for i := r; i < rowEnd; i++ {
+						keep[platform.PathKey(visible[i].Path)] = true
+					}
+				}
+				a.thumbStore.CancelOutside(keep)
+			}
+		}
+
 		scrollBox.Children(func() {
 			myui.Column(c).FillWidth().Padding(topPad, padX, bottomPad, padX).Gap(gap).Children(func() {
 				if len(visible) == 0 {
@@ -421,6 +441,7 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 							}
 
 							bmp := a.thumbStore.Bitmap(m.Path)
+							failed := bmp == nil && a.thumbStore.Failed(m.Path)
 							drawAlphaGrid := false
 							if st.Settings.ShowAlphaGrid && bmp != nil && !formatIsAlwaysOpaque(filepath.Ext(m.Path)) {
 								if hasAlpha, known := a.thumbStore.HasAlpha(m.Path); known {
@@ -441,6 +462,11 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 										p.Fill(rect, ColorControlFillBg, RadiusControl)
 									}
 								})
+								if failed {
+									thumbBox.Center().Children(func() {
+										myui.Icon(c, IconClipWarn).Size(18, 18).TextColor(ColorTextMuted)
+									})
+								}
 								myui.Row(c).FillWidth().Height(cardLabelH).AlignItems(myui.Center).Gap(4).Shrink(0).Children(func() {
 									myui.Text(c, filepath.Base(m.Name)).
 										Grow(1).MinWidth(0).FontSize(11).TextColor(ColorTextPrimary).

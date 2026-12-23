@@ -452,10 +452,13 @@ type Strings struct {
 	ToastCopyFailed    string
 	ToastSaveFailed    string
 	ToastTrashFailed   string
-	ToastAssocDone     string
-	ToastAssocRemoved  string
-	ToastAssocFailed   string
-	ToastNewWinFailed  string
+	ToastAssocDone          string
+	ToastAssocRemoved       string
+	ToastAssocFailed        string
+	ToastShellThumbEnabled  string
+	ToastShellThumbDisabled string
+	ToastShellThumbFailed   string
+	ToastNewWinFailed       string
 	ToastClickCopyTip  string
 	ToastCopiedBadge   string
 	ToastDismissTip    string
@@ -566,10 +569,15 @@ type Strings struct {
 	ToastCompareSyncOn    string
 	ToastCompareSyncOff   string
 	ToastCompareSwapped   string
-	SetPinTitle        string
-	SetWinAssocTitle   string
-	BtnRegisterAssoc   string
-	BtnUnregisterAssoc string
+	SetPinTitle          string
+	SetWinAssocTitle     string
+	BtnRegisterAssoc     string
+	BtnUnregisterAssoc   string
+	SetShellThumbTitle   string
+	SetShellThumbSub     string
+	BtnEnableShellThumb  string
+	BtnDisableShellThumb string
+	SetRAWEngineTitle    string
 	SetWheelTitle         string
 	WheelOptZoom          string
 	WheelOptNav           string
@@ -1197,10 +1205,13 @@ var zhStrings = Strings{
 	ToastCopyFailed:     "复制失败：",
 	ToastSaveFailed:     "保存失败：",
 	ToastTrashFailed:    "删除失败：",
-	ToastAssocDone:      "已将 aicsiy 注册到 Windows「打开方式」菜单",
-	ToastAssocRemoved:   "已移除 Windows「打开方式」关联",
-	ToastAssocFailed:    "文件关联操作失败：",
-	ToastNewWinFailed:   "无法打开新窗口：",
+	ToastAssocDone:          "已将 aicsiy 注册到 Windows「打开方式」菜单",
+	ToastAssocRemoved:       "已移除 Windows「打开方式」关联",
+	ToastAssocFailed:        "文件关联操作失败：",
+	ToastShellThumbEnabled:  "已启用资源管理器缩略图扩展",
+	ToastShellThumbDisabled: "已禁用资源管理器缩略图扩展",
+	ToastShellThumbFailed:   "缩略图扩展设置失败：",
+	ToastNewWinFailed:       "无法打开新窗口：",
 	ToastClickCopyTip:   "点击复制提示内容",
 	ToastCopiedBadge:    "已复制",
 	ToastDismissTip:     "关闭提示",
@@ -1310,10 +1321,15 @@ var zhStrings = Strings{
 	ToastCompareSyncOn:    "已开启同步缩放与平移",
 	ToastCompareSyncOff:   "已切换为独立缩放与平移",
 	ToastCompareSwapped:   "已交换 A / B 图片",
-	SetPinTitle:        "窗口始终置顶",
-	SetWinAssocTitle:   "默认打开方式",
-	BtnRegisterAssoc:   "立即注册",
-	BtnUnregisterAssoc: "取消关联",
+	SetPinTitle:          "窗口始终置顶",
+	SetWinAssocTitle:     "默认打开方式",
+	BtnRegisterAssoc:     "立即注册",
+	BtnUnregisterAssoc:   "取消关联",
+	SetShellThumbTitle:   "资源管理器缩略图扩展",
+	SetShellThumbSub:     "为 PSD、EXR、DDS、TGA、QOI、KRA、SVG（及缺失系统解码器时的 JXL）提供缩略图",
+	BtnEnableShellThumb:  "启用缩略图",
+	BtnDisableShellThumb: "禁用缩略图",
+	SetRAWEngineTitle:    "RAW 解码引擎",
 	SetWheelTitle:         "滚轮默认动作",
 	WheelOptZoom:          "光标缩放",
 	WheelOptNav:           "切换图片",
@@ -1938,10 +1954,13 @@ var enStrings = Strings{
 	ToastCopyFailed:     "Copy failed: ",
 	ToastSaveFailed:     "Save failed: ",
 	ToastTrashFailed:    "Trash failed: ",
-	ToastAssocDone:      "Registered aicsiy in Windows 'Open With' menu",
-	ToastAssocRemoved:   "Removed Windows 'Open With' registration",
-	ToastAssocFailed:    "Association update failed: ",
-	ToastNewWinFailed:   "Unable to launch new window: ",
+	ToastAssocDone:          "Registered aicsiy in Windows 'Open With' menu",
+	ToastAssocRemoved:       "Removed Windows 'Open With' registration",
+	ToastAssocFailed:        "Association update failed: ",
+	ToastShellThumbEnabled:  "Enabled Explorer thumbnail extension",
+	ToastShellThumbDisabled: "Disabled Explorer thumbnail extension",
+	ToastShellThumbFailed:   "Thumbnail extension update failed: ",
+	ToastNewWinFailed:       "Unable to launch new window: ",
 	ToastClickCopyTip:   "Click to copy message",
 	ToastCopiedBadge:    "Copied",
 	ToastDismissTip:     "Dismiss toast",
@@ -2051,10 +2070,15 @@ var enStrings = Strings{
 	ToastCompareSyncOn:    "Sync zoom & pan enabled",
 	ToastCompareSyncOff:   "Independent zoom & pan enabled",
 	ToastCompareSwapped:   "Swapped images A and B",
-	SetPinTitle:        "Always On Top",
-	SetWinAssocTitle:   "Windows Open With",
-	BtnRegisterAssoc:   "Register",
-	BtnUnregisterAssoc: "Unregister",
+	SetPinTitle:          "Always On Top",
+	SetWinAssocTitle:     "Windows Open With",
+	BtnRegisterAssoc:     "Register",
+	BtnUnregisterAssoc:   "Unregister",
+	SetShellThumbTitle:   "Explorer Thumbnail Extension",
+	SetShellThumbSub:     "Thumbnails for PSD, EXR, DDS, TGA, QOI, KRA, SVG (and JXL when system codec is absent)",
+	BtnEnableShellThumb:  "Enable",
+	BtnDisableShellThumb: "Disable",
+	SetRAWEngineTitle:    "RAW Engine",
 	SetWheelTitle:         "Scroll Wheel",
 	WheelOptZoom:          "Zoom",
 	WheelOptNav:           "Switch Image",

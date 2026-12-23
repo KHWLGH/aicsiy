@@ -1,0 +1,4 @@
+EXPORTS
+    aicsiy_raw_abi_version @1
+    aicsiy_raw_decode      @2
+    aicsiy_raw_free        @3

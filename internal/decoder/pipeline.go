@@ -1,6 +1,7 @@
 package decoder
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -20,6 +21,7 @@ import (
 	"aicsiy/internal/imgmeta"
 	"aicsiy/internal/radiance"
 
+	"codeberg.org/rabenauge/picsetgo/formats/dds"
 	"github.com/egoist/mygo/ui"
 	"github.com/gen2brain/gav1d/avif"
 	"github.com/gen2brain/h265/heic"
@@ -201,7 +203,13 @@ func DecodeFitProxy(ctx context.Context, path string, maxSide int) (*Asset, erro
 			return nil, statErr
 		}
 		modTime = info.ModTime()
-		if isRAWCandidateExt(path) || info.Size() > maxDecodeFileBytes {
+		if isRAWCandidateExt(path) {
+			if IsRAWFastProxyCandidate(path) {
+				return DecodeRAWFitProxy(ctx, path)
+			}
+			return nil, nil
+		}
+		if info.Size() > maxDecodeFileBytes {
 			return nil, nil
 		}
 		if f, openErr := os.Open(path); openErr == nil {
@@ -467,6 +475,114 @@ func readISOBMFFColorHeader(r io.ReadSeeker, size int64) (iccContainer []byte, s
 	return nil, 0
 }
 
+func tryEmbeddedThumbFromReader(r io.ReadSeeker, size int64, format Format, maxSide int) (*image.NRGBA, []byte, uint16, bool) {
+	switch format {
+	case FormatAVIF, FormatHEIC:
+		_, _ = r.Seek(0, io.SeekStart)
+		var embedded image.Image
+		var err error
+		if format == FormatHEIC {
+			embedded, err = heic.DecodeThumbnail(r, heic.Options{AutoRotate: true})
+		} else {
+			embedded, err = avif.DecodeThumbnail(r, avif.Options{AutoRotate: true})
+		}
+		if err == nil && embedded != nil {
+			iccBuf, sdrPrim := readISOBMFFColorHeader(r, size)
+			return MakePreview(embedded, maxSide), iccBuf, sdrPrim, true
+		}
+	case FormatJPEG:
+		if thumbBytes, mainOrient := imgmeta.ExtractEmbeddedThumbReader(r, size); len(thumbBytes) > 0 {
+			if checkImageConfigBounds(thumbBytes) == nil {
+				_, _ = r.Seek(0, io.SeekStart)
+				mainCfg, _, errMain := image.DecodeConfig(r)
+				thumbImg, _, errThumb := image.Decode(bytes.NewReader(thumbBytes))
+				if errMain == nil && errThumb == nil && mainCfg.Width > 0 && mainCfg.Height > 0 {
+					tb := thumbImg.Bounds()
+					tw, th := tb.Dx(), tb.Dy()
+					if tw >= 80 && th >= 80 {
+						mainAspect := float64(mainCfg.Width) / float64(mainCfg.Height)
+						thumbAspect := float64(tw) / float64(th)
+						if math.Abs(mainAspect-thumbAspect)/max(mainAspect, 0.01) < 0.06 {
+							iccData := readJPEGHeaderForICC(r, size)
+							if len(iccData) == 0 {
+								iccData = thumbBytes
+							}
+							o := readEXIFOrientation(thumbBytes)
+							if o <= 1 {
+								o = mainOrient
+							}
+							if o > 1 {
+								thumbImg = orientToNRGBA(thumbImg, o)
+							}
+							return MakePreview(thumbImg, maxSide), iccData, 0, true
+						}
+					}
+				}
+			}
+		}
+	}
+	return nil, nil, 0, false
+}
+
+func extractKRAPreviewThumb(data []byte, maxSide int) *image.NRGBA {
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil
+	}
+	for _, f := range zr.File {
+		if f.Name == "preview.png" || f.Name == "mergedimage.png" {
+			if f.Name == "mergedimage.png" {
+				continue // only use fast preview.png here; full fallback handles mergedimage.png
+			}
+			rc, err := f.Open()
+			if err != nil {
+				return nil
+			}
+			pngBytes, err := io.ReadAll(io.LimitReader(rc, 8<<20))
+			_ = rc.Close()
+			if err != nil || len(pngBytes) == 0 || checkImageConfigBounds(pngBytes) != nil {
+				return nil
+			}
+			if fast := decodeThumbFastNative(pngBytes, FormatPNG, maxSide, 0); fast != nil {
+				return fast
+			}
+			if img, _, err := image.Decode(bytes.NewReader(pngBytes)); err == nil && img != nil {
+				return MakePreview(img, maxSide)
+			}
+		}
+	}
+	return nil
+}
+
+func decodeDDSThumb(data []byte, maxSide int) *image.NRGBA {
+	cfg, err := dds.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil
+	}
+	if max(cfg.Width, cfg.Height) <= maxSide {
+		return nil
+	}
+	// Select the smallest mip level whose longest side is still >= maxSide.
+	w, h := cfg.Width, cfg.Height
+	bestLevel := 0
+	for lvl := 1; lvl < 16; lvl++ {
+		nw, nh := max(w>>1, 1), max(h>>1, 1)
+		if max(nw, nh) < maxSide {
+			break
+		}
+		w, h = nw, nh
+		bestLevel = lvl
+	}
+	if bestLevel == 0 {
+		return nil
+	}
+	img, err := dds.DecodeMipLevel(bytes.NewReader(data), bestLevel)
+	if err != nil || img == nil {
+		return nil
+	}
+	return MakePreview(img, maxSide)
+}
+
 func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*image.NRGBA, []byte, uint16, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, 0, err
@@ -485,6 +601,9 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 			return nil, nil, 0, err
 		}
 		format = Sniff(data, path)
+		if th, iccBuf, sdrPrim, ok := tryEmbeddedThumbFromReader(bytes.NewReader(data), int64(len(data)), format, maxSide); ok {
+			return th, iccBuf, sdrPrim, nil
+		}
 	} else {
 		f, err := os.Open(path)
 		if err != nil {
@@ -500,53 +619,7 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 		n, _ := io.ReadFull(f, head[:])
 		format = Sniff(head[:n], path)
 
-		switch format {
-		case FormatAVIF, FormatHEIC:
-			_, _ = f.Seek(0, io.SeekStart)
-			var embedded image.Image
-			if format == FormatHEIC {
-				embedded, err = heic.DecodeThumbnail(f, heic.Options{AutoRotate: true})
-			} else {
-				embedded, err = avif.DecodeThumbnail(f, avif.Options{AutoRotate: true})
-			}
-			if err == nil && embedded != nil {
-				iccBuf, sdrPrim := readISOBMFFColorHeader(f, size)
-				_ = f.Close()
-				return MakePreview(embedded, maxSide), iccBuf, sdrPrim, nil
-			}
-		case FormatJPEG:
-			// Try embedded EXIF IFD1 thumbnail first (~15 KB vs multi-MB full photo) when aspect ratio matches.
-			if thumbBytes, mainOrient := imgmeta.ExtractEmbeddedThumbReader(f, size); len(thumbBytes) > 0 {
-				if checkImageConfigBounds(thumbBytes) == nil {
-					_, _ = f.Seek(0, io.SeekStart)
-					mainCfg, _, errMain := image.DecodeConfig(f)
-					thumbImg, _, errThumb := image.Decode(bytes.NewReader(thumbBytes))
-					if errMain == nil && errThumb == nil && mainCfg.Width > 0 && mainCfg.Height > 0 {
-						tb := thumbImg.Bounds()
-						tw, th := tb.Dx(), tb.Dy()
-						if tw >= 80 && th >= 80 {
-							mainAspect := float64(mainCfg.Width) / float64(mainCfg.Height)
-							thumbAspect := float64(tw) / float64(th)
-							if math.Abs(mainAspect-thumbAspect)/max(mainAspect, 0.01) < 0.06 {
-								iccData := readJPEGHeaderForICC(f, size)
-								if len(iccData) == 0 {
-									iccData = thumbBytes
-								}
-								_ = f.Close()
-								o := readEXIFOrientation(thumbBytes)
-								if o <= 1 {
-									o = mainOrient
-								}
-								if o > 1 {
-									thumbImg = orientToNRGBA(thumbImg, o)
-								}
-								return MakePreview(thumbImg, maxSide), iccData, 0, nil
-							}
-						}
-					}
-				}
-			}
-		case FormatRAW:
+		if format == FormatRAW {
 			if jpgBytes, err := imgmeta.ExtractRAWPreviewReader(f, size, maxRawPreviewBytes); err == nil && len(jpgBytes) > 0 {
 				var rawOrient int
 				if meta, ok := imgmeta.Read(f, size); ok {
@@ -556,6 +629,9 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 				th, terr := decodeRAWPreviewThumb(jpgBytes, maxSide, rawOrient)
 				return th, jpgBytes, 0, terr
 			}
+		} else if th, iccBuf, sdrPrim, ok := tryEmbeddedThumbFromReader(f, size, format, maxSide); ok {
+			_ = f.Close()
+			return th, iccBuf, sdrPrim, nil
 		}
 		_ = f.Close()
 
@@ -570,6 +646,32 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 			return nil, nil, 0, err
 		}
 		format = Sniff(data, path)
+	}
+
+	if format == FormatPSD {
+		if jpg, ok := extractPSDThumbnailJPEG(data); ok && checkImageConfigBounds(jpg) == nil {
+			if fast := decodeThumbFastNative(jpg, FormatJPEG, maxSide, 0); fast != nil {
+				return fast, data, 0, nil
+			}
+			if img, _, err := image.Decode(bytes.NewReader(jpg)); err == nil && img != nil {
+				return MakePreview(img, maxSide), data, 0, nil
+			}
+		}
+	}
+	if format == FormatEXR {
+		if prev, ok := extractEXRPreview(data); ok && prev != nil {
+			return MakePreview(prev, maxSide), nil, 0, nil
+		}
+	}
+	if format == FormatKRA {
+		if th := extractKRAPreviewThumb(data, maxSide); th != nil {
+			return th, nil, 0, nil
+		}
+	}
+	if format == FormatDDS {
+		if th := decodeDDSThumb(data, maxSide); th != nil {
+			return th, data, 0, nil
+		}
 	}
 
 	if format == FormatRAW {
@@ -629,8 +731,8 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 
 	switch format {
 	case FormatAVIF, FormatHEIC, FormatJXL:
-		if format == FormatHEIC {
-			if fast := decodeThumbFastNative(data, FormatHEIC, maxSide, 0); fast != nil {
+		if format == FormatHEIC || format == FormatAVIF {
+			if fast := decodeThumbFastNative(data, format, maxSide, 0); fast != nil {
 				return fast, data, extractISOBMFFSDRPrimaries(data), nil
 			}
 		}

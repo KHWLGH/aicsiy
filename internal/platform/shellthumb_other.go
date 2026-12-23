@@ -11,3 +11,8 @@ import (
 func CloudPlaceholderThumbnail(_ context.Context, _ string, _ int) (*image.NRGBA, error) {
 	return nil, nil
 }
+
+// CachedShellThumbnail 在非 Windows 平台始终返回 (nil, nil)。
+func CachedShellThumbnail(_ context.Context, _ string, _ int) (*image.NRGBA, error) {
+	return nil, nil
+}

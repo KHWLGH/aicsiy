@@ -14,6 +14,7 @@ import (
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/archive"
+	"aicsiy/internal/decoder"
 	"aicsiy/internal/i18n"
 	"aicsiy/internal/platform"
 	"aicsiy/internal/radiance"
@@ -466,6 +467,85 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 								}
 							}
 						}
+					})
+				})
+				if thHost, ok := st.Host.(app.ShellThumbHost); ok {
+					if !a.shellThumbValid {
+						a.shellThumbAvail = thHost.IsShellThumbAvailable()
+						if a.shellThumbAvail {
+							a.shellThumbCached = thHost.IsShellThumbRegistered()
+						}
+						a.shellThumbValid = true
+					}
+					if a.shellThumbAvail {
+						settingsDivider(c)
+						thumbReg := a.shellThumbCached
+						settingsControlRowSub(c, "set-win-shellthumb", tr.SetShellThumbTitle, tr.SetShellThumbSub, segStdW == 0, func() {
+							btnLbl := tr.BtnEnableShellThumb
+							if thumbReg {
+								btnLbl = tr.BtnDisableShellThumb
+							}
+							busy := a.shellThumbBusy.Load()
+							btn := settingsNeutralBtn(c, "btn-win-shellthumb", nil, btnLbl, 32)
+							if busy {
+								btn.Opacity(0.55)
+							}
+							if btn.Clicked() && !busy {
+								if a.shellExtras() == nil {
+									if thumbReg {
+										if err := thHost.UnregisterShellThumb(); err != nil {
+											a.toastError(c, tr.ToastShellThumbFailed+err.Error())
+										} else {
+											c.Toast(tr.ToastShellThumbDisabled)
+										}
+									} else {
+										if err := thHost.RegisterShellThumb(); err != nil {
+											a.toastError(c, tr.ToastShellThumbFailed+err.Error())
+										} else {
+											c.Toast(tr.ToastShellThumbEnabled)
+										}
+									}
+									a.shellThumbCached = thHost.IsShellThumbRegistered()
+									a.shellThumbValid = true
+								} else if a.shellThumbBusy.CompareAndSwap(false, true) {
+									wantUnreg := thumbReg
+									host := st.Host
+									go func() {
+										defer a.shellThumbBusy.Store(false)
+										var err error
+										if wantUnreg {
+											err = thHost.UnregisterShellThumb()
+										} else {
+											err = thHost.RegisterShellThumb()
+										}
+										newReg := thHost.IsShellThumbRegistered()
+										host.Update(func() {
+											a.shellThumbCached = newReg
+											a.shellThumbValid = true
+											if err != nil {
+												a.pushToastError(tr.ToastShellThumbFailed + err.Error())
+											} else if wantUnreg {
+												a.pushToast(tr.ToastShellThumbDisabled)
+											} else {
+												a.pushToast(tr.ToastShellThumbEnabled)
+											}
+										})
+									}()
+								}
+							}
+						})
+					}
+				}
+				settingsDivider(c)
+				settingsControlRow(c, "set-win-rawengine", tr.SetRAWEngineTitle, segStdW == 0, func() {
+					dotCol := ColorTextMuted
+					if decoder.HasFastRAWBackend() {
+						dotCol = ColorSuccessDot
+					}
+					myui.Row(c).Height(28).Padding(0, 10).Gap(7).AlignItems(myui.Center).
+						Radius(RadiusControl).Background(ColorControlFillBg).Border(1, ColorControlBorder).Shrink(0).Children(func() {
+						myui.Box(c).Size(6, 6).Radius(3).Background(dotCol).Shrink(0)
+						myui.Text(c, decoder.RAWBackendName()).FontSize(11.5).Font(FontMono).TextColor(ColorTextSecondary).NoWrap()
 					})
 				})
 			})

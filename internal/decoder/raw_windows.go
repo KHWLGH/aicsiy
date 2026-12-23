@@ -29,27 +29,28 @@ var (
 
 func init() { developRAW = developWithWIC }
 
-func developWithWIC(ctx context.Context, path string, data []byte) image.Image {
+func developWithWIC(ctx context.Context, path string, data []byte, orient int) (image.Image, bool) {
 	if ctx.Err() != nil || (path == "" && len(data) == 0) {
-		return nil
+		return nil, false
 	}
 	select {
 	case rawSem <- struct{}{}:
 		defer func() { <-rawSem }()
 	case <-ctx.Done():
-		return nil
+		return nil, false
 	}
 
 	if len(data) == 0 && path != "" {
 		var err error
 		data, err = os.ReadFile(path)
 		if err != nil || len(data) == 0 || ctx.Err() != nil {
-			return nil
+			return nil, false
 		}
 	}
 	defer runtime.KeepAlive(data)
 
 	var result image.Image
+	var alreadyOriented bool
 	withWICFactory(func(factory uintptr) {
 		if ctx.Err() != nil {
 			return
@@ -78,11 +79,25 @@ func developWithWIC(ctx context.Context, path string, data []byte) image.Image {
 		}
 
 		// Fast zero-intermediate path for 24bppRGB / 24bppBGR (native output of Microsoft Raw Image Decoder):
-		// streams L3-hot pooled strips and unpacks rows in parallel into premultiplied *image.RGBA.
+		// streams L3-hot pooled strips and unpacks rows in parallel directly into oriented premultiplied *image.RGBA.
 		if pf == wicPix24bppRGB || pf == wicPix24bppBGR {
+			isBGR := pf == wicPix24bppBGR
+			if orient >= 2 && orient <= 8 {
+				dw, dh := int(w), int(h)
+				if orient >= 5 {
+					dw, dh = int(h), int(w)
+				}
+				out := image.NewRGBA(image.Rect(0, 0, dw, dh))
+				if copyWIC24StripsOriented(ctx, frame, out.Pix, int(w), int(h), (int(w)*3+3)&^3, out.Stride, isBGR, orient) {
+					result = out
+					alreadyOriented = true
+				}
+				return
+			}
 			out := image.NewRGBA(image.Rect(0, 0, int(w), int(h)))
-			if copyWIC24Strips(ctx, frame, out.Pix, int(w), int(h), (int(w)*3+3)&^3, out.Stride, pf == wicPix24bppBGR) {
+			if copyWIC24Strips(ctx, frame, out.Pix, int(w), int(h), (int(w)*3+3)&^3, out.Stride, isBGR) {
 				result = out
+				alreadyOriented = true
 			}
 			return
 		}
@@ -128,12 +143,25 @@ func developWithWIC(ctx context.Context, path string, data []byte) image.Image {
 		if wincom.Failed(wincom.Call(converter, 8, frame, uintptr(unsafe.Pointer(&wicPix24bppRGB)), 0, 0, 0, 0)) {
 			return
 		}
+		if orient >= 2 && orient <= 8 {
+			dw, dh := int(w), int(h)
+			if orient >= 5 {
+				dw, dh = int(h), int(w)
+			}
+			out := image.NewRGBA(image.Rect(0, 0, dw, dh))
+			if copyWIC24StripsOriented(ctx, converter, out.Pix, int(w), int(h), (int(w)*3+3)&^3, out.Stride, false, orient) {
+				result = out
+				alreadyOriented = true
+			}
+			return
+		}
 		out := image.NewRGBA(image.Rect(0, 0, int(w), int(h)))
 		if copyWIC24Strips(ctx, converter, out.Pix, int(w), int(h), (int(w)*3+3)&^3, out.Stride, false) {
 			result = out
+			alreadyOriented = true
 		}
 	})
-	return result
+	return result, alreadyOriented
 }
 
 // openWICRawDecoder initializes WIC from an in-memory buffer (closing the OS file handle

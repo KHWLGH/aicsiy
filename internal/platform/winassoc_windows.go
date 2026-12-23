@@ -43,12 +43,49 @@ var (
 )
 
 const (
-	progID       = "aicsiy.ImageFile"
-	legacyProgID = "aicsiy.Image" // Cleaned up during register/unregister to eliminate historical installer ProgID splits
-	capKeyPath   = `Software\aicsiy\Capabilities`
-	regAppsKey   = `Software\RegisteredApplications`
-	regAppValKey = "aicsiy"
+	progID                = "aicsiy.ImageFile"
+	legacyProgID          = "aicsiy.Image" // Cleaned up during register/unregister to eliminate historical installer ProgID splits
+	capKeyPath            = `Software\aicsiy\Capabilities`
+	regAppsKey            = `Software\RegisteredApplications`
+	regAppValKey          = "aicsiy"
+	shellThumbExKey       = `ShellEx\{E357FCCD-A995-4576-B01F-234630154E96}`
+	photoThumbProviderID  = "{C7657C4A-9F68-40fa-A4DF-96BC08EB3551}"
 )
+
+var builtinPhotoThumbExts = []string{".apng", ".dib"}
+
+func regDeleteEmptySubKey(root uintptr, subKey string) {
+	if p, err := syscall.UTF16PtrFromString(subKey); err == nil {
+		// RegDeleteKeyW only deletes empty keys, so non-empty sibling ShellEx keys stay untouched.
+		modAdvapi32.NewProc("RegDeleteKeyW").Call(root, uintptr(unsafe.Pointer(p)))
+	}
+}
+
+func registerBuiltinPhotoThumbIfMissing(ext string) {
+	exKey := `Software\Classes\` + ext + `\` + shellThumbExKey
+	if val, ok := regQueryString(hkeyCurrentUser, exKey, ""); ok && strings.TrimSpace(val) != "" {
+		return
+	}
+	if val, ok := regQueryString(hkeyLocalMachine, exKey, ""); ok && strings.TrimSpace(val) != "" {
+		return
+	}
+	if _, ok := regQueryString(hkeyCurrentUser, `Software\Classes\`+ext, "PerceivedType"); !ok {
+		if _, okLM := regQueryString(hkeyLocalMachine, `Software\Classes\`+ext, "PerceivedType"); !okLM {
+			_ = regSetString(hkeyCurrentUser, `Software\Classes\`+ext, "PerceivedType", "image")
+		}
+	}
+	_ = regSetString(hkeyCurrentUser, exKey, "", photoThumbProviderID)
+}
+
+func unregisterBuiltinPhotoThumb(ext string) {
+	exKey := `Software\Classes\` + ext + `\` + shellThumbExKey
+	val, ok := regQueryString(hkeyCurrentUser, exKey, "")
+	if !ok || !strings.EqualFold(strings.TrimSpace(val), photoThumbProviderID) {
+		return
+	}
+	regDeleteEmptySubKey(hkeyCurrentUser, exKey)
+	regDeleteEmptySubKey(hkeyCurrentUser, `Software\Classes\`+ext+`\ShellEx`)
+}
 
 func regSetString(root uintptr, subKey, valueName, data string) error {
 	subPtr, err := syscall.UTF16PtrFromString(subKey)
@@ -232,6 +269,8 @@ func RegisterFileAssociations() error {
 	if err := regSetString(hkeyCurrentUser, `Software\Classes\`+progID, "FriendlyTypeName", "aicsiy Image"); err != nil {
 		return err
 	}
+	// Preserve Windows native / Store WIC thumbnails when aicsiy is chosen as default viewer.
+	_ = regSetString(hkeyCurrentUser, `Software\Classes\`+progID, "PerceivedType", "image")
 	if err := regSetString(hkeyCurrentUser, `Software\Classes\`+progID+`\DefaultIcon`, "", ico); err != nil {
 		return err
 	}
@@ -289,6 +328,11 @@ func RegisterFileAssociations() error {
 		}
 	}
 
+	// Enable Windows built-in PhotoThumbnailProvider for .apng (first frame) and .dib when unset.
+	for _, ext := range builtinPhotoThumbExts {
+		registerBuiltinPhotoThumbIfMissing(ext)
+	}
+
 	// Best-effort cleanup of legacy installer ProgID so Windows Default Apps sees a single unified ProgID.
 	if kPtr, err := syscall.UTF16PtrFromString(`Software\Classes\` + legacyProgID); err == nil {
 		procRegDeleteTreeW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(kPtr)))
@@ -326,6 +370,10 @@ func UnregisterFileAssociations() error {
 		} else {
 			recordErr(r0)
 		}
+	}
+
+	for _, ext := range builtinPhotoThumbExts {
+		unregisterBuiltinPhotoThumb(ext)
 	}
 
 	// Remove RegisteredApplications\aicsiy value

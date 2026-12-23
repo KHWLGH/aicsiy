@@ -158,6 +158,13 @@ func canUseFastNative(data []byte, format Format) bool {
 	}
 }
 
+func canUseFastNativeThumb(data []byte, format Format) bool {
+	if format == FormatAVIF {
+		return len(data) >= 16 && !bytes.Contains(data, []byte("avis")) && !bytes.Contains(data, []byte("moov")) && !isHDRISOBMFF(data)
+	}
+	return canUseFastNative(data, format)
+}
+
 func isWICHighBitDepth(pf syscall.GUID) bool {
 	// Most high-precision formats use the standard WIC GUID family.
 	if pf.Data1 == wicPix48bppRGB.Data1 && pf.Data2 == wicPix48bppRGB.Data2 && pf.Data3 == wicPix48bppRGB.Data3 {
@@ -704,7 +711,7 @@ func decodeFastNativeNRGBA(data []byte, format Format) (out *image.NRGBA) {
 // decodeThumbFastNative decodes and scales SDR thumbnails inside WIC using Fant area averaging
 // so large images thumbnail in ~8-20ms without allocating full-res Go RGBA buffers.
 func decodeThumbFastNative(data []byte, format Format, maxSide, fallbackOrient int) *image.NRGBA {
-	if maxSide <= 0 || !canUseFastNative(data, format) {
+	if maxSide <= 0 || !canUseFastNativeThumb(data, format) {
 		return nil
 	}
 	var rgba *image.RGBA
@@ -748,7 +755,7 @@ func decodeThumbFastNative(data []byte, format Format, maxSide, fallbackOrient i
 		if o <= 1 && fallbackOrient > 1 {
 			o = fallbackOrient
 		}
-	} else if format != FormatHEIC {
+	} else if format != FormatHEIC && format != FormatAVIF {
 		o = readEXIFOrientation(data)
 		if o <= 1 && fallbackOrient > 1 {
 			o = fallbackOrient

@@ -196,6 +196,10 @@ type AppUI struct {
 	fileAssocCached  bool
 	fileAssocValid   bool
 	fileAssocBusy    atomic.Bool
+	shellThumbValid  bool
+	shellThumbAvail  bool
+	shellThumbCached bool
+	shellThumbBusy   atomic.Bool
 	thumbAlphaCache  map[string]thumbAlphaEntry
 
 	// Pending toast messages sent from async export/clipboard workers to display on main UI thread
@@ -1511,6 +1515,9 @@ func (a *AppUI) View(c *myui.Context) {
 				a.thumbStore.SetMaxItems(wantThumbCap)
 				a.lastThumbCap = wantThumbCap
 			}
+			if !st.GalleryOpen && a.thumbStore.TargetSide() != 128 {
+				a.thumbStore.SetTargetSide(128)
+			}
 		}
 	}
 	a.wasWindowHidden = hidden
@@ -1668,6 +1675,7 @@ func (a *AppUI) View(c *myui.Context) {
 			a.buildGalleryOverlay(c)
 		default:
 			a.fileAssocValid = false
+			a.shellThumbValid = false
 			a.recordingShortcut = ""
 			myui.Row(c.Key("main-split")).Fill().AlignItems(myui.Stretch).Children(func() {
 				imgW, imgH, insets, topHovered, chromeHovered = a.buildStage(c, stageW, winH)

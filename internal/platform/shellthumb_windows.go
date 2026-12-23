@@ -103,11 +103,12 @@ type bitmapInfo struct {
 
 // shellThumbJob 表示一次投递到 STA 工作池的缩略图任务。
 type shellThumbJob struct {
-	ctx     context.Context
-	path    string
-	maxSide int
-	started chan struct{}
-	done    chan shellThumbResult
+	ctx            context.Context
+	path           string
+	maxSide        int
+	forceCacheOnly bool
+	started        chan struct{}
+	done           chan shellThumbResult
 }
 
 // shellThumbResult 是工作协程返回的缩略图结果。
@@ -127,6 +128,16 @@ var (
 // 对纯离线占位符只读取本地缓存，避免触发网络下载。
 // ctx 为 nil 时使用 context.Background()；path 为空时返回 (nil, nil)；maxSide <= 0 时默认 128。
 func CloudPlaceholderThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGBA, error) {
+	return requestShellThumbnail(ctx, path, maxSide, false)
+}
+
+// CachedShellThumbnail 仅查询 Windows 资源管理器本地缩略图缓存（强制 SIIGBF_INCACHEONLY），
+// 绝不触发后台重新解码或云端文件下载；缓存未命中时返回错误。复用 CloudPlaceholderThumbnail 的 STA COM 池。
+func CachedShellThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGBA, error) {
+	return requestShellThumbnail(ctx, path, maxSide, true)
+}
+
+func requestShellThumbnail(ctx context.Context, path string, maxSide int, forceCacheOnly bool) (*image.NRGBA, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -150,11 +161,12 @@ func CloudPlaceholderThumbnail(ctx context.Context, path string, maxSide int) (*
 	started := make(chan struct{})
 	done := make(chan shellThumbResult, 1)
 	job := shellThumbJob{
-		ctx:     jobCtx,
-		path:    normalizeShellPath(path),
-		maxSide: maxSide,
-		started: started,
-		done:    done,
+		ctx:            jobCtx,
+		path:           normalizeShellPath(path),
+		maxSide:        maxSide,
+		forceCacheOnly: forceCacheOnly,
+		started:        started,
+		done:           done,
 	}
 
 	queueTimer := time.NewTimer(shellThumbQueueTimeout)
@@ -229,7 +241,7 @@ func shellThumbWorker() {
 			continue
 		}
 		close(job.started)
-		img, err := shellThumbFetch(job.ctx, job.path, job.maxSide)
+		img, err := shellThumbFetch(job.ctx, job.path, job.maxSide, job.forceCacheOnly)
 		job.done <- shellThumbResult{img: img, err: err}
 	}
 }
@@ -257,7 +269,7 @@ func initShellThumbCOM() error {
 }
 
 // shellThumbFetch 在 STA 线程上同步执行一次 Shell 缩略图提取与像素转换。
-func shellThumbFetch(ctx context.Context, path string, maxSide int) (*image.NRGBA, error) {
+func shellThumbFetch(ctx context.Context, path string, maxSide int, forceCacheOnly bool) (*image.NRGBA, error) {
 	if procSHCreateItemFromParsingName.Find() != nil ||
 		procGetObjectWThumb.Find() != nil ||
 		procCreateCompatibleDCThumb.Find() != nil ||
@@ -274,9 +286,14 @@ func shellThumbFetch(ctx context.Context, path string, maxSide int) (*image.NRGB
 		return nil, err
 	}
 
-	// 读取文件属性以决定是否需要限制为仅缓存（纯离线占位符绝不触发召回）。
-	attrs, _ := fileAttributes(path)
-	flags := shellThumbFlagsForAttr(attrs)
+	// 读取文件属性以决定是否需要限制为仅缓存（纯离线占位符或 forceCacheOnly 绝不触发召回）。
+	var flags uint32
+	if forceCacheOnly {
+		flags = uint32(siigbfThumbnailOnly | siigbfBiggerSizeOK | siigbfInCacheOnly)
+	} else {
+		attrs, _ := fileAttributes(path)
+		flags = shellThumbFlagsForAttr(attrs)
+	}
 
 	var factory uintptr
 	hr, _, _ := procSHCreateItemFromParsingName.Call(

@@ -2,6 +2,7 @@
 /build/
 /dist/
 /tmp/
+/tools/*/target/
 *.exe
 *.dll
 *.so

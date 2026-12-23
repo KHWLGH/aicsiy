@@ -1,4 +1,4 @@
-param([string]$TargetOS = 'windows', [string]$TargetArch = 'amd64')
+﻿param([string]$TargetOS = 'windows', [string]$TargetArch = 'amd64')
 
 $ErrorActionPreference = 'Stop'
 $previousOS, $previousArch, $previousCGO = $env:GOOS, $env:GOARCH, $env:CGO_ENABLED
@@ -34,6 +34,35 @@ try {
     $text = foreach ($notice in $notices.GetEnumerator()) {
         "===== $($notice.Key) ====="
         Get-Content -LiteralPath $notice.Value -Raw -Encoding UTF8
+    }
+    if ($TargetOS -eq 'windows') {
+        $companionNotes = @()
+        if ((Test-Path -LiteralPath 'tools/winraw/Cargo.toml') -and ((Test-Path -LiteralPath 'build/aicsiy-raw.dll') -or (Test-Path -LiteralPath 'build/aicsiy-raw-arm64.dll'))) {
+            $companionNotes += @"
+===== aicsiy-raw.dll (Optional Dynamically Loaded Companion Library) =====
+aicsiy loads aicsiy-raw.dll dynamically via Windows LoadLibrary/GetProcAddress (CGO_ENABLED=0).
+Core components in aicsiy-raw.dll:
+- rawler 0.8 (https://github.com/dnglab/dnglab) — LGPL-2.1-only
+- rayon 1.x — MIT OR Apache-2.0
+Because it is distributed as a separate replaceable companion DLL, users may replace aicsiy-raw.dll with a modified compatible build implementing the documented 3-function ABI.
+"@
+        }
+        if ((Test-Path -LiteralPath 'tools/winthumb/Cargo.toml') -and ((Test-Path -LiteralPath 'build/aicsiy-thumb.dll') -or (Test-Path -LiteralPath 'build/aicsiy-thumb-arm64.dll'))) {
+            $companionNotes += @"
+===== aicsiy-thumb.dll (Optional Windows Explorer IThumbnailProvider COM DLL) =====
+Core components in aicsiy-thumb.dll:
+- windows-rs 0.58 — MIT OR Apache-2.0
+- image 0.25 — MIT OR Apache-2.0
+- jxl-oxide 0.12 — MIT OR Apache-2.0
+- exr 1.74 — BSD-3-Clause
+- ddsfile 0.5 — MIT
+- zip 2.x — MIT
+- resvg 0.45 / usvg / tiny-skia — MIT OR Apache-2.0
+"@
+        }
+        if ($companionNotes.Count -gt 0) {
+            $text = @($text) + $companionNotes
+        }
     }
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     $noticesPath = Join-Path (Get-Location).Path 'build/THIRD-PARTY-NOTICES.txt'

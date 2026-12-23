@@ -51,15 +51,20 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.i
 [CustomMessages]
 english.WinIntegrationGroup=Windows Integration:
 english.RegisterAssocTask=Show aicsiy in Open With and Default Apps
+english.ShellThumbTask=Enable Explorer thumbnails for PSD, EXR, DDS, TGA, QOI, KRA, SVG (and JXL if missing)
 chinesesimplified.WinIntegrationGroup=Windows 系统集成：
 chinesesimplified.RegisterAssocTask=在「打开方式」和「默认应用」中显示 aicsiy
+chinesesimplified.ShellThumbTask=为 PSD、EXR、DDS、TGA、QOI、KRA、SVG（及缺失系统解码器时的 JXL）启用资源管理器缩略图
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "registerassoc"; Description: "{cm:RegisterAssocTask}"; GroupDescription: "{cm:WinIntegrationGroup}"
+Name: "shellthumb"; Description: "{cm:ShellThumbTask}"; GroupDescription: "{cm:WinIntegrationGroup}"
 
 [Files]
 Source: "..\build\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\aicsiy-raw.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete skipifsourcedoesntexist
+Source: "..\build\aicsiy-thumb.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete skipifsourcedoesntexist
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\build\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
@@ -72,6 +77,7 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 Root: HKA; Subkey: "Software\Classes\aicsiy.Image"; Flags: deletekey dontcreatekey; Tasks: registerassoc
 Root: HKA; Subkey: "Software\Classes\{#ProgID}"; ValueType: string; ValueName: ""; ValueData: "aicsiy Image"; Flags: uninsdeletekey; Tasks: registerassoc
 Root: HKA; Subkey: "Software\Classes\{#ProgID}"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "aicsiy Image"; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\{#ProgID}"; ValueType: string; ValueName: "PerceivedType"; ValueData: "image"; Tasks: registerassoc
 Root: HKA; Subkey: "Software\Classes\{#ProgID}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"",0"; Tasks: registerassoc
 Root: HKA; Subkey: "Software\Classes\{#ProgID}\shell\open"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "aicsiy"; Tasks: registerassoc
 Root: HKA; Subkey: "Software\Classes\{#ProgID}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""; Tasks: registerassoc
@@ -98,6 +104,109 @@ Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: s
 Root: HKA; Subkey: "Software\Classes\.{#Extension}\OpenWithProgids"; ValueType: string; ValueName: "{#ProgID}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: registerassoc
 #endsub
 #for {Remaining = Extensions + " "; Len(Remaining) > 0; Remaining = Copy(Remaining, Pos(" ", Remaining) + 1, Len(Remaining))} RegisterExtension
+
+Root: HKA; Subkey: "Software\Classes\.apng\ShellEx\{{E357FCCD-A995-4576-B01F-234630154E96}"; ValueType: string; ValueName: ""; ValueData: "{{C7657C4A-9F68-40fa-A4DF-96BC08EB3551}"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: registerassoc; Check: ShouldRegisterPhotoThumb('.apng')
+Root: HKA; Subkey: "Software\Classes\.dib\ShellEx\{{E357FCCD-A995-4576-B01F-234630154E96}"; ValueType: string; ValueName: ""; ValueData: "{{C7657C4A-9F68-40fa-A4DF-96BC08EB3551}"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: registerassoc; Check: ShouldRegisterPhotoThumb('.dib')
+
+Root: HKA; Subkey: "Software\Classes\CLSID\{{7C4A9D21-6E3B-4A8F-9B12-A1C517000001}"; ValueType: string; ValueName: ""; ValueData: "aicsiy Explorer Thumbnail Provider"; Flags: uninsdeletekey; Tasks: shellthumb; Check: HasShellThumbDLL
+Root: HKA; Subkey: "Software\Classes\CLSID\{{7C4A9D21-6E3B-4A8F-9B12-A1C517000001}\InprocServer32"; ValueType: string; ValueName: ""; ValueData: "{app}\aicsiy-thumb.dll"; Tasks: shellthumb; Check: HasShellThumbDLL
+Root: HKA; Subkey: "Software\Classes\CLSID\{{7C4A9D21-6E3B-4A8F-9B12-A1C517000001}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; Tasks: shellthumb; Check: HasShellThumbDLL
+
+#define ThumbExtensions "psd exr dds tga qoi kra svg jxl"
+#define ThumbRemaining
+#sub RegisterShellThumbExt
+  #define ThumbExt Copy(ThumbRemaining, 1, Pos(" ", ThumbRemaining) - 1)
+Root: HKA; Subkey: "Software\Classes\.{#ThumbExt}\ShellEx\{{E357FCCD-A995-4576-B01F-234630154E96}"; ValueType: string; ValueName: ""; ValueData: "{{7C4A9D21-6E3B-4A8F-9B12-A1C517000001}"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: shellthumb; Check: ShouldRegisterShellThumb('.{#ThumbExt}')
+#endsub
+#for {ThumbRemaining = ThumbExtensions + " "; Len(ThumbRemaining) > 0; ThumbRemaining = Copy(ThumbRemaining, Pos(" ", ThumbRemaining) + 1, Len(ThumbRemaining))} RegisterShellThumbExt
+
+[Code]
+const
+  ShellThumbCLSID = '{7C4A9D21-6E3B-4A8F-9B12-A1C517000001}';
+  PhotoThumbCLSID = '{C7657C4A-9F68-40fa-A4DF-96BC08EB3551}';
+  ThumbHandlerIID = '{E357FCCD-A995-4576-B01F-234630154E96}';
+  WICDecodersKey  = 'CLSID\{7ED96837-96F0-4812-B211-F13C24117ED3}\Instance';
+
+function HasShellThumbDLL: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\aicsiy-thumb.dll'));
+end;
+
+function ShouldRegisterPhotoThumb(Ext: String): Boolean;
+var
+  Existing: String;
+begin
+  Result := True;
+  if RegQueryStringValue(HKCR, Ext + '\ShellEx\' + ThumbHandlerIID, '', Existing) then
+  begin
+    Existing := Trim(Existing);
+    if (Existing <> '') and (CompareText(Existing, PhotoThumbCLSID) <> 0) then
+      Result := False;
+  end;
+end;
+
+function HasWICDecoderForExt(Ext: String): Boolean;
+var
+  Names: TArrayOfString;
+  I: Integer;
+  CLSID, Exts: String;
+begin
+  Result := False;
+  if RegGetSubkeyNames(HKCR, WICDecodersKey, Names) then
+  begin
+    for I := 0 to GetArrayLength(Names) - 1 do
+    begin
+      if RegQueryStringValue(HKCR, WICDecodersKey + '\' + Names[I], 'CLSID', CLSID) then
+      begin
+        if RegQueryStringValue(HKCR, 'CLSID\' + Trim(CLSID), 'FileExtensions', Exts) then
+        begin
+          if Pos(LowerCase(Ext), LowerCase(Exts)) > 0 then
+          begin
+            Result := True;
+            Exit;
+          end;
+        end;
+      end;
+    end;
+  end;
+end;
+
+function ShouldRegisterShellThumb(Ext: String): Boolean;
+var
+  Existing: String;
+begin
+  if not HasShellThumbDLL then
+  begin
+    Result := False;
+    Exit;
+  end;
+  if RegQueryStringValue(HKCR, Ext + '\ShellEx\' + ThumbHandlerIID, '', Existing) then
+  begin
+    Existing := Trim(Existing);
+    if (Existing <> '') and (CompareText(Existing, ShellThumbCLSID) <> 0) then
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
+  if CompareText(Ext, '.jxl') = 0 then
+  begin
+    if RegQueryStringValue(HKCR, 'SystemFileAssociations\.jxl\ShellEx\' + ThumbHandlerIID, '', Existing) then
+    begin
+      if Trim(Existing) <> '' then
+      begin
+        Result := False;
+        Exit;
+      end;
+    end;
+    if HasWICDecoderForExt('.jxl') then
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
+  Result := True;
+end;
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent

@@ -13,6 +13,8 @@ import (
 
 	"aicsiy/internal/archive"
 	"aicsiy/internal/imgmeta"
+
+	"github.com/egoist/mygo/ui"
 )
 
 const maxRawPreviewBytes = 64 * 1024 * 1024
@@ -186,8 +188,66 @@ func developFileWithData(ctx context.Context, path string) (image.Image, []byte,
 	return img, data, err
 }
 
+// DecodeRAWFitProxy decodes a fast half-size true-RAW asset sharing the exact same color
+// pipeline as full-resolution Rust RAW development (zero color shift, zero embedded JPEG flash).
+// Returns (nil, nil) when the companion DLL is unavailable, path is not RAW, or decoding misses.
+func DecodeRAWFitProxy(ctx context.Context, path string) (*Asset, error) {
+	if !IsRAWFastProxyCandidate(path) || ctx.Err() != nil {
+		return nil, nil
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if st.Size() <= 0 || st.Size() > maxDecodeFileBytes {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	rgba, origW, origH, ok := decodeFastRAW(ctx, data, true)
+	if !ok || rgba == nil {
+		return nil, ctx.Err()
+	}
+	colorProf := applyRGBAImageColorWithICC(rgba, FormatRAW, nil, nil)
+	overview, fullRaster, w, h, oversized := attachTiledDisplayRGBA(rgba, rgba.Rect.Dx(), rgba.Rect.Dy())
+	if origW <= 0 || origH <= 0 {
+		origW, origH = w, h
+	}
+	bmp := ui.NewBitmap(overview)
+	asset := &Asset{
+		Path:           path,
+		Format:         FormatRAW,
+		FormatLabel:    rawFormatLabel(path),
+		FileSize:       st.Size(),
+		SourceModified: st.ModTime(),
+		Width:          origW,
+		Height:         origH,
+		OrigWidth:      origW,
+		OrigHeight:     origH,
+		Oversized:      oversized,
+		BitDepth:       8,
+		HasAlpha:       false,
+		Channels:       3,
+		ColorProfile:   colorProf,
+		PreviewOnly:    false,
+		Bitmap:         bmp,
+		base:           overview,
+		fullRaster:     fullRaster,
+	}
+	asset.fitProxy.Store(true)
+	previewSrc := asset.PrepareDisplayLevels()
+	asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
+	asset.Thumb = MakePreview(asset.Preview, 128)
+	return asset, nil
+}
+
 func developBufferOrFile(ctx context.Context, path string, data []byte) (image.Image, error) {
-	if err := ctx.Err(); err != nil || developRAW == nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if len(data) == 0 && path != "" {
@@ -200,8 +260,12 @@ func developBufferOrFile(ctx context.Context, path string, data []byte) (image.I
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	img := developRAW(ctx, path, data)
-	if img == nil {
+	if len(data) > 0 && HasFastRAWBackend() {
+		if rgba, _, _, ok := decodeFastRAW(ctx, data, false); ok && rgba != nil {
+			return rgba, ctx.Err()
+		}
+	}
+	if developRAW == nil {
 		return nil, ctx.Err()
 	}
 	var orient int
@@ -222,7 +286,11 @@ func developBufferOrFile(ctx context.Context, path string, data []byte) (image.I
 			_ = f.Close()
 		}
 	}
-	if orient > 1 {
+	img, alreadyOriented := developRAW(ctx, path, data, orient)
+	if img == nil {
+		return nil, ctx.Err()
+	}
+	if orient > 1 && !alreadyOriented {
 		img = orientImage(img, orient)
 	}
 	return img, ctx.Err()

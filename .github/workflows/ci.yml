@@ -31,6 +31,13 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Set up Rust toolchain for companion DLLs
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build & test pure-Rust companion DLLs (winraw, winthumb)
+        shell: pwsh
+        run: ./scripts/build-native.ps1
+
       - name: Apply HDR patch & generate build/go.hdr.mod
         shell: pwsh
         run: |
@@ -115,3 +122,26 @@ jobs:
             timeout 30s xdotool search --sync --onlyvisible --name "02_mountain_wilderness[.]png"
             kill -0 "$viewer"
           '
+
+  race-detector:
+    name: Race Detector (Linux CGO=1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CGO_ENABLED: "1"
+      GOFLAGS: "-tags=mygo_nowebview,mygo_noinspector,mygo_nodownload"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install runtime & run -race tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-0t64 libgl1-mesa-dri fonts-dejavu-core fonts-noto-cjk xvfb xauth
+          xvfb-run -a go test -race -count=1 ./internal/app ./internal/cache ./internal/archive ./internal/decoder ./internal/radiance ./internal/imgmeta

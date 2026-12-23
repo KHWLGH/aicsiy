@@ -38,12 +38,15 @@ type thumbEntry struct {
 	seedWeak       weak.Pointer[image.NRGBA] // Zero-pin identity ref for Seed() compatibility
 	rgba           *image.RGBA               // Shares backing Pix slice zero-copy with bmp
 	bmp            *ui.Bitmap
+	reqSide        int
+	readyForLocal  bool
 	hasAlpha       bool
 	hasAlphaKnown  bool
 	fromCloud      bool // 当前位图是否来自云端缩略图回退（可被 Seed 升级为本地高清图）
 	loading        bool
 	failed         bool
 	cloudSkippedAt time.Time
+	ctx            context.Context
 	cancel         context.CancelFunc
 	lruElem        *list.Element
 }
@@ -57,8 +60,11 @@ type ThumbStore struct {
 	entries        map[string]*thumbEntry
 	byRaw          map[string]*thumbEntry // exact path fast-path for zero-alloc hits
 	lru            list.List
+	pending        []*thumbEntry // LIFO priority queue so newly scrolled visible rows decode first
+	activeWorkers  int
+	maxWorkers     int
+	targetSide     int
 	maxItems       int
-	sem            chan struct{}
 	onUpdate       func()
 	notifyMu       sync.Mutex
 	notifyTimer    *time.Timer
@@ -71,19 +77,100 @@ type ThumbStore struct {
 	CloudThumbnail func(ctx context.Context, path string, maxSide int) (*image.NRGBA, error)
 }
 
+func defaultThumbWorkers(maxItems int) int {
+	if maxItems >= 200 {
+		return min(max(runtime.GOMAXPROCS(0)/2, 2), 6)
+	}
+	return min(max(runtime.GOMAXPROCS(0)/4, 2), 3)
+}
+
+func snapThumbSide(px int) int {
+	switch {
+	case px <= 160:
+		return 128
+	case px <= 280:
+		return 256
+	default:
+		return 384
+	}
+}
+
 // NewThumbStore creates an async filmstrip/gallery thumbnail cache capped at maxItems.
 func NewThumbStore(maxItems int, onUpdate func()) *ThumbStore {
 	if maxItems < 12 {
 		maxItems = 36
 	}
+	workers := defaultThumbWorkers(maxItems)
 	return &ThumbStore{
 		entries:        make(map[string]*thumbEntry, maxItems),
 		byRaw:          make(map[string]*thumbEntry, maxItems),
+		maxWorkers:     workers,
+		targetSide:     128,
 		maxItems:       maxItems,
-		sem:            make(chan struct{}, min(max(runtime.GOMAXPROCS(0)/4, 2), 3)),
 		onUpdate:       onUpdate,
 		notifyInterval: thumbNotifyCoalesce,
 	}
+}
+
+// SetTargetSide configures the desired longest-edge thumbnail resolution snapped to 128/256/384px.
+func (ts *ThumbStore) SetTargetSide(px int) {
+	snapped := snapThumbSide(px)
+	ts.mu.Lock()
+	ts.targetSide = snapped
+	ts.mu.Unlock()
+}
+
+// TargetSide returns the currently configured snapped thumbnail side (128/256/384).
+func (ts *ThumbStore) TargetSide() int {
+	ts.mu.RLock()
+	side := ts.targetSide
+	ts.mu.RUnlock()
+	if side <= 0 {
+		return 128
+	}
+	return side
+}
+
+// CancelOutside cancels in-flight uncached thumbnail loads whose normalized path key is not in keep,
+// letting rapid Gallery scrolling redirect worker bandwidth immediately to visible rows.
+func (ts *ThumbStore) CancelOutside(keep map[string]bool) {
+	ts.mu.Lock()
+	keptPending := ts.pending[:0]
+	for _, ent := range ts.pending {
+		if ent == nil || !ent.loading {
+			continue
+		}
+		if keep[ent.key] {
+			keptPending = append(keptPending, ent)
+			continue
+		}
+		if ent.cancel != nil {
+			ent.cancel()
+			ent.cancel = nil
+		}
+		ent.loading = false
+		if ent.bmp == nil {
+			ts.removeEntryLocked(ent)
+		}
+	}
+	clear(ts.pending[len(keptPending):])
+	ts.pending = keptPending
+	for _, ent := range ts.entries {
+		if ent == nil || !ent.loading || keep[ent.key] {
+			continue
+		}
+		if ent.cancel != nil {
+			ent.cancel()
+			ent.cancel = nil
+		}
+		ent.ctx = nil
+		ent.loading = false
+		ent.readyForLocal = false
+		if ent.bmp == nil {
+			ts.removeEntryLocked(ent)
+		}
+	}
+	ts.mu.Unlock()
 }
 
 // nrgbaToPremulRGBAAndAlpha converts src into a contiguous premultiplied *image.RGBA
@@ -397,9 +484,13 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 	if path == "" {
 		return nil
 	}
-	// Fast RLock hit when bitmap is ready and already at MRU back (zero allocations, no write lock).
+	// Fast RLock hit when bitmap is ready at desired resolution and already at MRU back (zero allocations, no write lock).
 	ts.mu.RLock()
-	if e, ok := ts.byRaw[path]; ok && e.bmp != nil && e.lruElem == ts.lru.Back() {
+	wantSide := ts.targetSide
+	if wantSide <= 0 {
+		wantSide = 128
+	}
+	if e, ok := ts.byRaw[path]; ok && e.bmp != nil && e.lruElem == ts.lru.Back() && (e.fromCloud || e.reqSide == 0 || e.reqSide >= wantSide || e.loading) {
 		bmp := e.bmp
 		ts.mu.RUnlock()
 		return bmp
@@ -409,6 +500,10 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 	key := cachePathKey(path)
 	var evictedBmps []*ui.Bitmap
 	ts.mu.Lock()
+	wantSide = ts.targetSide
+	if wantSide <= 0 {
+		wantSide = 128
+	}
 	e, ok := ts.entries[key]
 	if ok {
 		// Pure in-memory TTL check (zero UI-thread filesystem I/O): once cooldown expires, drop the
@@ -420,6 +515,18 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 			}
 			e.cloudSkippedAt = time.Time{}
 			ts.removeEntryLocked(e)
+		} else if e.bmp != nil && !e.fromCloud && !e.loading && e.reqSide > 0 && e.reqSide < wantSide {
+			// Lazily upgrade lower-res cached thumbnail while keeping current bitmap visible (zero flicker).
+			ctx, cancel := context.WithCancel(context.Background())
+			e.loading = true
+			e.ctx = ctx
+			e.cancel = cancel
+			e.reqSide = wantSide
+			ts.touchLRULocked(e)
+			bmp := e.bmp
+			ts.enqueueLocked(e, ctx, cancel, wantSide, ts.SkipBackground, ts.CloudThumbnail)
+			ts.mu.Unlock()
+			return bmp
 		} else {
 			ts.touchLRULocked(e)
 			bmp := e.bmp
@@ -432,73 +539,46 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 	cloudFn := ts.CloudThumbnail
 	evictedBmps = ts.evictIfNeededLocked(evictedBmps)
 	ctx, cancel := context.WithCancel(context.Background())
-	entry := &thumbEntry{key: key, path: path, loading: true, cancel: cancel}
+	entry := &thumbEntry{key: key, path: path, reqSide: wantSide, loading: true, ctx: ctx, cancel: cancel}
 	entry.lruElem = ts.lru.PushBack(entry)
 	ts.entries[key] = entry
 	ts.byRaw[path] = entry
+	ts.enqueueLocked(entry, ctx, cancel, wantSide, skipBg, cloudFn)
 	ts.mu.Unlock()
 
 	for _, b := range evictedBmps {
 		disposeBitmap(b)
 	}
+	return nil
+}
 
-	go func(k, p string, ctx context.Context, cancel context.CancelFunc, target *thumbEntry, skip func(string) bool, cloud func(context.Context, string, int) (*image.NRGBA, error)) {
-		defer cancel()
-		if ctx.Err() != nil {
-			return
-		}
-		if skip != nil && skip(p) {
-			if cloud == nil {
-				// 未配置云端回退：保持原有行为，记录 TTL 后直接跳过。
-				ts.mu.Lock()
-				if ent, exists := ts.entries[k]; exists && ent == target && ent.loading {
-					ent.loading = false
-					ent.cancel = nil
-					ent.cloudSkippedAt = time.Now()
-				}
-				ts.mu.Unlock()
-				return
-			}
-			// 云端回退分支：严禁获取 ts.sem，避免云端网络请求阻塞本地解码并发额度。
+func (ts *ThumbStore) enqueueLocked(entry *thumbEntry, ctx context.Context, cancel context.CancelFunc, reqSide int, skip func(string) bool, cloud func(context.Context, string, int) (*image.NRGBA, error)) {
+	entry.ctx = ctx
+	entry.cancel = cancel
+	if skip != nil {
+		// Record in pending so CancelOutside can abort queued cloud checks too.
+		ts.pending = append(ts.pending, entry)
+		go func(k, p string, ctx context.Context, cancel context.CancelFunc, target *thumbEntry, side int) {
 			if ctx.Err() != nil {
+				cancel()
 				return
 			}
-			cloudThumb, err := cloud(ctx, p, 128)
-			if err == nil && cloudThumb != nil && ctx.Err() == nil {
-				// 像素转换与位图创建均在锁外、UI 线程外执行，随后立即丢弃临时 NRGBA。
-				rgb, hasAlpha := nrgbaToPremulRGBAAndAlpha(cloudThumb)
-				bmp := ui.NewBitmap(rgb)
-				cloudThumb = nil
-				var unusedBmp *ui.Bitmap
-				updated := false
+			if !skip(p) {
 				ts.mu.Lock()
-				ent, exists := ts.entries[k]
-				// 校验条目身份与 loading 状态，防止与 Seed 升级或 LRU 淘汰发生竞争。
-				if exists && ent == target && ent.loading && ctx.Err() == nil {
-					ent.loading = false
-					ent.cancel = nil
-					ent.bmp = bmp
-					ent.rgba = rgb
-					ent.hasAlpha = hasAlpha
-					ent.hasAlphaKnown = true
-					ent.fromCloud = true
-					ent.failed = false
-					ent.cloudSkippedAt = time.Time{}
-					updated = true
+				if ent, exists := ts.entries[k]; exists && ent == target && ent.loading && ctx.Err() == nil {
+					ts.removePendingLocked(target)
+					ts.pushLocalQueueLocked(target)
 				} else {
-					unusedBmp = bmp
+					cancel()
 				}
 				ts.mu.Unlock()
-				if unusedBmp != nil {
-					disposeBitmap(unusedBmp)
-				}
-				if updated {
-					ts.scheduleUpdate()
-				}
 				return
 			}
-			// 云端回退失败（或已取消）：保持 failed=false，并记录 cloudSkippedAt 供 TTL 冷却后重试。
-			if ctx.Err() == nil {
+			defer cancel()
+			ts.mu.Lock()
+			ts.removePendingLocked(target)
+			ts.mu.Unlock()
+			if cloud == nil {
 				ts.mu.Lock()
 				if ent, exists := ts.entries[k]; exists && ent == target && ent.loading {
 					ent.loading = false
@@ -506,61 +586,178 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 					ent.cloudSkippedAt = time.Now()
 				}
 				ts.mu.Unlock()
+				return
 			}
-			return
-		}
-		select {
-		case ts.sem <- struct{}{}:
-			defer func() { <-ts.sem }()
-		case <-ctx.Done():
-			return
-		}
-		if ctx.Err() != nil {
-			return
-		}
+			ts.runCloudFallback(k, p, ctx, target, side, cloud)
+		}(entry.key, entry.path, ctx, cancel, entry, reqSide)
+		return
+	}
+	ts.pushLocalQueueLocked(entry)
+}
 
-		thumb, err := decoder.DecodeThumbnail(ctx, p, 128)
-		var rgba *image.RGBA
-		var bmp *ui.Bitmap
-		var hasAlpha bool
-		if err == nil && thumb != nil && ctx.Err() == nil {
-			// Perform NRGBA->RGBA conversion, alpha scan, and zero-copy ui.NewBitmap OFF lock & OFF UI thread,
-			// then immediately drop the temporary NRGBA buffer.
-			rgba, hasAlpha = nrgbaToPremulRGBAAndAlpha(thumb)
-			bmp = ui.NewBitmap(rgba)
-			thumb = nil
-		}
+func (ts *ThumbStore) pushLocalQueueLocked(entry *thumbEntry) {
+	entry.readyForLocal = true
+	ts.pending = append(ts.pending, entry)
+	// Spawn a worker loop only up to maxWorkers.
+	if ts.activeWorkers < ts.maxWorkers {
+		ts.activeWorkers++
+		go ts.localDecodeWorkerLoop()
+	}
+}
 
+func (ts *ThumbStore) localDecodeWorkerLoop() {
+	for {
+		ts.mu.Lock()
+		// Pop LIFO from tail so the most recently visible Gallery row decodes first.
+		var target *thumbEntry
+		for i := len(ts.pending) - 1; i >= 0; i-- {
+			cand := ts.pending[i]
+			if cand == nil || !cand.loading || cand.cancel == nil {
+				copy(ts.pending[i:], ts.pending[i+1:])
+				ts.pending[len(ts.pending)-1] = nil
+				ts.pending = ts.pending[:len(ts.pending)-1]
+				continue
+			}
+			if !cand.readyForLocal {
+				continue
+			}
+			target = cand
+			copy(ts.pending[i:], ts.pending[i+1:])
+			ts.pending[len(ts.pending)-1] = nil
+			ts.pending = ts.pending[:len(ts.pending)-1]
+			break
+		}
+		if target == nil {
+			ts.activeWorkers--
+			ts.mu.Unlock()
+			return
+		}
+		k, p, reqSide := target.key, target.path, target.reqSide
+		ts.mu.Unlock()
+
+		ts.decodeOneLocal(k, p, target, reqSide)
+	}
+}
+
+func (ts *ThumbStore) decodeOneLocal(k, p string, target *thumbEntry, reqSide int) {
+	ts.mu.RLock()
+	ctx := target.ctx
+	cancel := target.cancel
+	loading := target.loading
+	ts.mu.RUnlock()
+	if !loading || cancel == nil || ctx == nil || ctx.Err() != nil {
+		if cancel != nil {
+			cancel()
+		}
+		return
+	}
+	defer cancel()
+	thumb, err := decoder.DecodeThumbnail(ctx, p, reqSide)
+	var rgba *image.RGBA
+	var bmp *ui.Bitmap
+	var hasAlpha bool
+	if err == nil && thumb != nil && ctx.Err() == nil {
+		rgba, hasAlpha = nrgbaToPremulRGBAAndAlpha(thumb)
+		bmp = ui.NewBitmap(rgba)
+		thumb = nil
+	}
+	var unusedBmp *ui.Bitmap
+	ts.mu.Lock()
+	ent, exists := ts.entries[k]
+	updated := false
+	if exists && ent == target && ent.loading && ctx.Err() == nil {
+		ent.loading = false
+		ent.ctx = nil
+		ent.cancel = nil
+		if err != nil || bmp == nil {
+			if ent.bmp == nil {
+				ent.failed = true
+			}
+		} else {
+			if ent.bmp != nil {
+				unusedBmp = ent.bmp
+			}
+			ent.bmp = bmp
+			ent.rgba = rgba
+			ent.reqSide = reqSide
+			ent.hasAlpha = hasAlpha
+			ent.hasAlphaKnown = true
+			ent.fromCloud = false
+			ent.failed = false
+		}
+		updated = true
+	} else if bmp != nil {
+		unusedBmp = bmp
+	}
+	ts.mu.Unlock()
+	if unusedBmp != nil {
+		disposeBitmap(unusedBmp)
+	}
+	if updated {
+		ts.scheduleUpdate()
+	}
+}
+
+func (ts *ThumbStore) removePendingLocked(target *thumbEntry) {
+	for i := len(ts.pending) - 1; i >= 0; i-- {
+		if ts.pending[i] == target {
+			copy(ts.pending[i:], ts.pending[i+1:])
+			ts.pending[len(ts.pending)-1] = nil
+			ts.pending = ts.pending[:len(ts.pending)-1]
+			return
+		}
+	}
+}
+
+func (ts *ThumbStore) runCloudFallback(k, p string, ctx context.Context, target *thumbEntry, reqSide int, cloud func(context.Context, string, int) (*image.NRGBA, error)) {
+	if ctx.Err() != nil {
+		return
+	}
+	cloudThumb, err := cloud(ctx, p, reqSide)
+	if err == nil && cloudThumb != nil && ctx.Err() == nil {
+		rgb, hasAlpha := nrgbaToPremulRGBAAndAlpha(cloudThumb)
+		bmp := ui.NewBitmap(rgb)
+		cloudThumb = nil
 		var unusedBmp *ui.Bitmap
+		updated := false
 		ts.mu.Lock()
 		ent, exists := ts.entries[k]
-		updated := false
 		if exists && ent == target && ent.loading && ctx.Err() == nil {
 			ent.loading = false
 			ent.cancel = nil
-			if err != nil || bmp == nil {
-				ent.failed = true
-			} else {
-				ent.bmp = bmp
-				ent.rgba = rgba
-				ent.hasAlpha = hasAlpha
-				ent.hasAlphaKnown = true
+			if ent.bmp != nil {
+				unusedBmp = ent.bmp
 			}
+			ent.bmp = bmp
+			ent.rgba = rgb
+			ent.hasAlpha = hasAlpha
+			ent.hasAlphaKnown = true
+			ent.fromCloud = true
+			ent.failed = false
+			ent.cloudSkippedAt = time.Time{}
 			updated = true
-		} else if bmp != nil {
+		} else {
 			unusedBmp = bmp
 		}
 		ts.mu.Unlock()
-
 		if unusedBmp != nil {
 			disposeBitmap(unusedBmp)
 		}
 		if updated {
 			ts.scheduleUpdate()
 		}
-	}(key, path, ctx, cancel, entry, skipBg, cloudFn)
-
-	return nil
+		return
+	}
+	if ctx.Err() == nil {
+		ts.mu.Lock()
+		if ent, exists := ts.entries[k]; exists && ent == target && ent.loading {
+			ent.loading = false
+			ent.ctx = nil
+			ent.cancel = nil
+			ent.cloudSkippedAt = time.Now()
+		}
+		ts.mu.Unlock()
+	}
 }
 
 func (ts *ThumbStore) touchLRULocked(e *thumbEntry) {
@@ -618,9 +815,13 @@ func (ts *ThumbStore) SetMaxItems(maxItems int) {
 	if maxItems < 12 {
 		maxItems = 12
 	}
+	workers := defaultThumbWorkers(maxItems)
 	var disposed []*ui.Bitmap
 	ts.mu.Lock()
 	ts.maxItems = maxItems
+	if workers != ts.maxWorkers {
+		ts.maxWorkers = workers
+	}
 	for ts.lru.Len() > ts.maxItems {
 		front := ts.lru.Front()
 		if front == nil {
@@ -692,6 +893,7 @@ func (ts *ThumbStore) Clear() {
 	}
 	ts.entries = make(map[string]*thumbEntry, ts.maxItems)
 	ts.byRaw = make(map[string]*thumbEntry, ts.maxItems)
+	ts.pending = nil
 	ts.lru.Init()
 	ts.mu.Unlock()
 

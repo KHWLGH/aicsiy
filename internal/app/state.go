@@ -120,6 +120,15 @@ type UpdateHost interface {
 	QuitApp()
 }
 
+// ShellThumbHost is an optional WindowHost extension managing Windows Explorer
+// thumbnail handler registration for formats Windows lacks native handlers for.
+type ShellThumbHost interface {
+	IsShellThumbAvailable() bool
+	IsShellThumbRegistered() bool
+	RegisterShellThumb() error
+	UnregisterShellThumb() error
+}
+
 // State holds the complete application state of an aicsiy window.
 type State struct {
 	Host     WindowHost
@@ -282,6 +291,13 @@ func NewState(host WindowHost) *State {
 	}
 	s.showFilmstripMirror.Store(defCfg.ShowFilmstrip)
 	workers := min(max(runtime.GOMAXPROCS(0)/4, 1), 2)
+	rawPreview := func(ctx context.Context, path string) (*decoder.Asset, error) {
+		if decoder.HasFastRAWBackend() {
+			// Skip color-mismatched embedded JPEG preview when fast same-source true-RAW backend is active.
+			return nil, nil
+		}
+		return decoder.OpenRAWPreview(ctx, path)
+	}
 	s.Cache = cache.NewRingCache(2, workers, decoder.Decode, func(path string) {
 		if s.OnAssetReady != nil {
 			s.OnAssetReady(path)
@@ -289,12 +305,18 @@ func NewState(host WindowHost) *State {
 		if s.Host != nil && s.shouldNotifyAssetReady(path) {
 			s.Host.Update(func() {})
 		}
-	}, decoder.OpenRAWPreview)
+	}, rawPreview)
 	s.Cache.SkipBackground = func(path string) bool {
 		if archive.IsVirtualPath(path) {
 			return false
 		}
 		return platform.IsCloudPlaceholder(path)
+	}
+	s.Cache.PrimaryFitDecode = func(ctx context.Context, path string, maxSide int) (*decoder.Asset, error) {
+		if !decoder.IsRAWFastProxyCandidate(path) {
+			return nil, nil
+		}
+		return decoder.DecodeRAWFitProxy(ctx, path)
 	}
 	s.Cache.NeighborFitDecode = decoder.DecodeFitProxy
 	s.Cache.FitProxyMaxSide = s.FitProxyMaxSide

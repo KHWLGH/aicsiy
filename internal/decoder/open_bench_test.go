@@ -388,3 +388,66 @@ func BenchmarkFirstDrawable(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkDecodeThumbnail(b *testing.B) {
+	cases := []string{
+		"01_polar_lights_5k.jpg",
+		"02_mountain_wilderness.png",
+		"03_clouds_ocean_drone.webp",
+		"09_sea_of_clouds_peaks.avif",
+		"10_ocean_shore_waves.heic",
+		"12_forest_clearing_aerial.jxl",
+		"13_hdr_carrots_aswf.exr",
+		"14_beach_mountain.dds",
+		"18_mailboxes_krita_doc.kra",
+		"21_canon_eos_r6.cr3",
+		"22_nikon_d3.nef",
+		"24_apple_iphone_se.dng",
+	}
+	for _, name := range cases {
+		p := filepath.Join("..", "..", "testdata", "samples", name)
+		b.Run(name, func(b *testing.B) {
+			for b.Loop() {
+				if _, err := DecodeThumbnail(context.Background(), p, 128); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+	psdPath := filepath.Join("..", "..", "testdata", "compat", "01_layered_rgba.psd")
+	if _, err := os.Stat(psdPath); err == nil {
+		b.Run("01_layered_rgba.psd", func(b *testing.B) {
+			for b.Loop() {
+				if _, err := DecodeThumbnail(context.Background(), psdPath, 128); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkRAWDevelop(b *testing.B) {
+	raws := []string{
+		"20_canon_eos_1000d.cr2",
+		"21_canon_eos_r6.cr3",
+		"22_nikon_d3.nef",
+		"23_sony_alpha_a200.arw",
+		"24_apple_iphone_se.dng",
+		"25_fujifilm_finepix_s5200.raf",
+		"26_olympus_e510.orf",
+		"27_panasonic_lumix_lx7.rw2",
+		"28_pentax_k200d.pef",
+	}
+	for _, name := range raws {
+		p := filepath.Join("..", "..", "testdata", "samples", name)
+		b.Run(name, func(b *testing.B) {
+			for b.Loop() {
+				asset, err := Decode(context.Background(), p)
+				if err != nil {
+					b.Fatal(err)
+				}
+				asset.Close()
+			}
+		})
+	}
+}

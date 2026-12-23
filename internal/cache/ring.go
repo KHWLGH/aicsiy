@@ -82,7 +82,10 @@ type DecodeFunc func(ctx context.Context, path string) (*decoder.Asset, error)
 // FitDecodeFunc decodes a scaled screen-fit proxy Asset (<= maxSide) for background neighbors.
 type FitDecodeFunc func(ctx context.Context, path string, maxSide int) (*decoder.Asset, error)
 
-const fitProxyUpgradeDebounce = 90 * time.Millisecond
+const (
+	fitProxyUpgradeDebounce    = 90 * time.Millisecond
+	rawFitProxyUpgradeDebounce = 150 * time.Millisecond
+)
 
 // DefaultMaxCacheBytes caps total RingCache retained memory safely beneath GOMEMLIMIT (384 MiB).
 // With FitProxy neighbor prefetch (~10-23 MiB per neighbor) and single-active full-res L0, 192 MiB
@@ -118,6 +121,7 @@ type RingCache struct {
 	byRaw          map[string]*Entry // exact path fast-path for zero-alloc Get() hits
 	evicted           []*decoder.Asset
 	SkipBackground    func(path string) bool // Optional guard (e.g. OneDrive cloud placeholders) to skip neighbor prefetch
+	PrimaryFitDecode  FitDecodeFunc          // Optional fast same-source FitProxy decode for cold primary opens (e.g. true-RAW half-size)
 	NeighborFitDecode FitDecodeFunc          // Optional scaled FitProxy decode for neighbor slots
 	FitProxyMaxSide   func() int             // Optional physical viewport longest side for FitProxy scaling/demotion
 	FullNeighborMode  func() bool            // Optional predicate; when true (1:1 / locked zoom), neighbors decode full-res
@@ -803,12 +807,22 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, skipBg func(s
 		err   error
 	)
 	fitMax := 0
+	usePrimaryFit := isPrimary && rc.PrimaryFitDecode != nil && !rc.isFullNeighborMode()
+	if usePrimaryFit {
+		fitMax = rc.fitProxyMaxSide()
+		usePrimaryFit = fitMax > 0
+	}
 	useFit := !isPrimary && rc.NeighborFitDecode != nil && !rc.isFullNeighborMode()
 	if useFit {
 		fitMax = rc.fitProxyMaxSide()
 		useFit = fitMax > 0
 	}
-	if useFit {
+	if usePrimaryFit {
+		asset, err = rc.PrimaryFitDecode(ctx, target.Path, fitMax)
+		if err == nil && asset == nil && ctx.Err() == nil {
+			asset, err = rc.decode(ctx, target.Path)
+		}
+	} else if useFit {
 		asset, err = rc.NeighborFitDecode(ctx, target.Path, fitMax)
 		if err == nil && asset == nil && ctx.Err() == nil {
 			asset, err = rc.decode(ctx, target.Path)
@@ -928,7 +942,13 @@ func (rc *RingCache) EnsureFullRes(path string) {
 }
 
 func (rc *RingCache) upgradeFitProxy(ctx context.Context, target *Entry) {
-	timer := time.NewTimer(fitProxyUpgradeDebounce)
+	debounce := fitProxyUpgradeDebounce
+	rc.mu.RLock()
+	if target.Asset != nil && target.Asset.Format == decoder.FormatRAW {
+		debounce = rawFitProxyUpgradeDebounce
+	}
+	rc.mu.RUnlock()
+	timer := time.NewTimer(debounce)
 	select {
 	case <-timer.C:
 	case <-target.upgradeUrgent:

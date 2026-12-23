@@ -275,14 +275,14 @@ func TestThumbStoreCloudThumbnailFallbackAndUpgrade(t *testing.T) {
 	ts := NewThumbStore(12, func() { updates.Add(1) })
 	defer ts.Clear()
 
-	// 完全占满本地解码信号量：云端回退不得获取 ts.sem，否则此处会超时卡死。
-	for i := 0; i < cap(ts.sem); i++ {
-		ts.sem <- struct{}{}
-	}
+	// 完全占满本地解码工作槽：云端回退不得等待本地解码队列，否则此处会超时卡死。
+	ts.mu.Lock()
+	ts.activeWorkers = ts.maxWorkers
+	ts.mu.Unlock()
 	defer func() {
-		for i := 0; i < cap(ts.sem); i++ {
-			<-ts.sem
-		}
+		ts.mu.Lock()
+		ts.activeWorkers = 0
+		ts.mu.Unlock()
 	}()
 
 	path := "cloud_placeholder.jpg"

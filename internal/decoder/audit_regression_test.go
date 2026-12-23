@@ -1117,9 +1117,9 @@ func TestRAWDecodeSourceSingleWICAttemptOnMiss(t *testing.T) {
 
 	prevDev := developRAW
 	calls := 0
-	developRAW = func(_ context.Context, _ string, _ []byte) image.Image {
+	developRAW = func(_ context.Context, _ string, _ []byte, _ int) (image.Image, bool) {
 		calls++
-		return nil
+		return nil, false
 	}
 	t.Cleanup(func() { developRAW = prevDev })
 

@@ -75,6 +75,13 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Set up Rust toolchain for companion DLLs
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build & test pure-Rust companion DLLs (winraw, winthumb)
+        shell: pwsh
+        run: ./scripts/build-native.ps1
+
       - name: Prepare Inno Setup 7.1.1 x64
         shell: pwsh
         run: |
@@ -149,6 +156,8 @@ jobs:
           if-no-files-found: error
           path: |
             build/aicsiy.exe
+            build/aicsiy-raw.dll
+            build/aicsiy-thumb.dll
             build/THIRD-PARTY-NOTICES.txt
             build/aicsiy-*-windows-amd64-portable.zip
             build/aicsiy-*-windows-amd64-setup.exe

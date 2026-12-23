@@ -477,6 +477,10 @@ func (h *mygoHost) SetWindowTheme(mode app.ThemeMode, dark bool) {
 func (h *mygoHost) IsFileAssociated() bool            { return platform.IsFileAssociated() }
 func (h *mygoHost) RegisterFileAssociations() error   { return platform.RegisterFileAssociations() }
 func (h *mygoHost) UnregisterFileAssociations() error { return platform.UnregisterFileAssociations() }
+func (h *mygoHost) IsShellThumbAvailable() bool       { return platform.IsShellThumbAvailable() }
+func (h *mygoHost) IsShellThumbRegistered() bool      { return platform.IsShellThumbRegistered() }
+func (h *mygoHost) RegisterShellThumb() error         { return platform.RegisterShellThumb() }
+func (h *mygoHost) UnregisterShellThumb() error       { return platform.UnregisterShellThumb() }
 
 func (h *mygoHost) CopyFilesToClipboard(paths []string) error {
 	return platform.CopyFilesToClipboard(paths)

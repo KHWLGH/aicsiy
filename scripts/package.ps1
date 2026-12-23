@@ -10,6 +10,11 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $repoRoot
 try {
     if (-not $SkipBuild) {
+        if (Get-Command cargo -ErrorAction SilentlyContinue) {
+            Write-Host "==> Building companion native DLLs..."
+            & "$PSScriptRoot\build-native.ps1"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
         Write-Host "==> Building release binary..."
         & "$PSScriptRoot\build.ps1"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -65,6 +70,10 @@ try {
     if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $staging | Out-Null
     Copy-Item $exePath (Join-Path $staging "aicsiy.exe")
+    $rawDll = Join-Path $repoRoot "build\aicsiy-raw.dll"
+    if (Test-Path -LiteralPath $rawDll -PathType Leaf) {
+        Copy-Item -LiteralPath $rawDll -Destination (Join-Path $staging "aicsiy-raw.dll")
+    }
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     # Include portable.txt so the portable ZIP keeps settings.json, shader cache & logs/ beside aicsiy.exe out of the box.
     [System.IO.File]::WriteAllText((Join-Path $staging "portable.txt"), "Keep this file next to aicsiy.exe to run in portable mode (stores settings.json, ShaderCache/, and logs/ in this folder).`n", $utf8NoBom)

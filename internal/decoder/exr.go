@@ -77,6 +77,53 @@ func (h *exrHeader) scanlinesPerChunk() int {
 	}
 }
 
+// extractEXRPreview extracts an embedded OpenEXR header "preview" attribute (8-bit RGBA preview)
+// in O(header size) without decompressing full HDR scanlines or tiles.
+func extractEXRPreview(data []byte) (*image.NRGBA, bool) {
+	if len(data) < 32 || data[0] != 0x76 || data[1] != 0x2F || data[2] != 0x31 || data[3] != 0x01 {
+		return nil, false
+	}
+	if binary.LittleEndian.Uint32(data[4:8])&0xFF != 2 {
+		return nil, false
+	}
+	pos := 8
+	for pos < len(data) {
+		if data[pos] == 0 {
+			return nil, false
+		}
+		attrName, nextPos, ok := readCString(data, pos, 256)
+		if !ok {
+			return nil, false
+		}
+		attrType, nextPos, ok := readCString(data, nextPos, 256)
+		if !ok || nextPos+4 > len(data) {
+			return nil, false
+		}
+		attrSize := int(binary.LittleEndian.Uint32(data[nextPos : nextPos+4]))
+		nextPos += 4
+		if attrSize < 0 || nextPos+attrSize > len(data) {
+			return nil, false
+		}
+		val := data[nextPos : nextPos+attrSize]
+		pos = nextPos + attrSize
+		if attrName == "preview" && attrType == "preview" && len(val) >= 8 {
+			w := int(binary.LittleEndian.Uint32(val[0:4]))
+			h := int(binary.LittleEndian.Uint32(val[4:8]))
+			if w <= 0 || h <= 0 || w > 4096 || h > 4096 {
+				return nil, false
+			}
+			need := uint64(w) * uint64(h) * 4
+			if uint64(len(val)-8) != need {
+				return nil, false
+			}
+			img := image.NewNRGBA(image.Rect(0, 0, w, h))
+			copy(img.Pix, val[8:])
+			return img, true
+		}
+	}
+	return nil, false
+}
+
 func decodeEXRBytes(ctx context.Context, data []byte) (image.Image, error) {
 	if len(data) > exrMaxBytes {
 		return nil, errors.New("OpenEXR file exceeds size limit")

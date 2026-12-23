@@ -18,6 +18,66 @@ func init() {
 	Register(FormatPSD, decodePSD, decodePSDSource)
 }
 
+// extractPSDThumbnailJPEG extracts the embedded JPEG preview from Photoshop Image Resource
+// ID 1036 (0x040C, kJpegRGB, 28-byte header) without decompressing full merged layers.
+func extractPSDThumbnailJPEG(data []byte) ([]byte, bool) {
+	if len(data) < 34 || !bytes.Equal(data[:4], []byte("8BPS")) || binary.BigEndian.Uint16(data[4:6]) != 1 {
+		return nil, false
+	}
+	pos := 26
+	if pos+4 > len(data) {
+		return nil, false
+	}
+	colorLen := int(binary.BigEndian.Uint32(data[pos : pos+4]))
+	pos += 4
+	if colorLen < 0 || pos+colorLen+4 > len(data) {
+		return nil, false
+	}
+	pos += colorLen
+	resLen := int(binary.BigEndian.Uint32(data[pos : pos+4]))
+	pos += 4
+	if resLen <= 0 || pos+resLen > len(data) {
+		return nil, false
+	}
+	end := pos + resLen
+	for pos+12 <= end {
+		if !bytes.Equal(data[pos:pos+4], []byte("8BIM")) {
+			return nil, false
+		}
+		resID := binary.BigEndian.Uint16(data[pos+4 : pos+6])
+		nameLen := int(data[pos+6])
+		pos += 7 + nameLen
+		// Pascal string length + content is padded to even bytes.
+		if (1+nameLen)%2 != 0 {
+			pos++
+		}
+		if pos+4 > end {
+			return nil, false
+		}
+		blockLen := int(binary.BigEndian.Uint32(data[pos : pos+4]))
+		pos += 4
+		if blockLen < 0 || pos+blockLen > end {
+			return nil, false
+		}
+		block := data[pos : pos+blockLen]
+		pos += blockLen
+		if blockLen%2 != 0 {
+			pos++
+		}
+		if resID == 1036 && len(block) > 28 {
+			fmtCode := binary.BigEndian.Uint32(block[0:4])
+			// Format 1 == kJpegRGB; skip 28-byte Photoshop thumbnail header.
+			if fmtCode == 1 {
+				jpg := block[28:]
+				if len(jpg) >= 4 && jpg[0] == 0xFF && jpg[1] == 0xD8 && jpg[2] == 0xFF {
+					return jpg, true
+				}
+			}
+		}
+	}
+	return nil, false
+}
+
 func decodePSD(ctx context.Context, path string, data []byte) (*Asset, error) {
 	parsed, err := parsePSDPlanes(ctx, data)
 	if err != nil {

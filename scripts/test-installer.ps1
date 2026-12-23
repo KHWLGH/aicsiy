@@ -39,7 +39,8 @@ foreach ($extension in $expectedExtensions) {
     $openWith = Get-Item -LiteralPath "HKCU:\Software\Classes\$extension\OpenWithProgids" -ErrorAction SilentlyContinue
     if ($openWith -and $openWith.GetValueNames() -contains 'aicsiy.ImageFile') { throw "Existing aicsiy registration for $extension" }
 }
-$ownedKeys = @($uninstallKey, $capabilities, $classKey, $applicationKey, 'HKCU:\Software\Classes\aicsiy.Image')
+$thumbClsidKey = 'HKCU:\Software\Classes\CLSID\{7C4A9D21-6E3B-4A8F-9B12-A1C517000001}'
+$ownedKeys = @($uninstallKey, $capabilities, $classKey, $applicationKey, 'HKCU:\Software\Classes\aicsiy.Image', $thumbClsidKey)
 foreach ($key in $ownedKeys) {
     if (Test-Path -LiteralPath $key) { throw "Existing aicsiy registration at $key. Use a clean test profile." }
 }
@@ -58,7 +59,10 @@ New-Item -ItemType Directory -Path $testDir | Out-Null
 $installDir = Join-Path $testDir 'Installed App'
 $installed = Join-Path $installDir 'aicsiy.exe'
 $uninstaller = Join-Path $installDir 'unins000.exe'
-$options = @('/CURRENTUSER', '/NOICONS', '/TASKS=registerassoc', ('/DIR="' + $installDir + '"'))
+$hasThumbDll = Test-Path -LiteralPath (Join-Path $build 'aicsiy-thumb.dll') -PathType Leaf
+$hasRawDll = Test-Path -LiteralPath (Join-Path $build 'aicsiy-raw.dll') -PathType Leaf
+$taskList = if ($hasThumbDll) { '/TASKS=registerassoc,shellthumb' } else { '/TASKS=registerassoc' }
+$options = @('/CURRENTUSER', '/NOICONS', $taskList, ('/DIR="' + $installDir + '"'))
 try {
     & $IsccPath /Q '/DAppVersion=0.0.0' "/O$testDir" '/Fprevious' (Join-Path $repoRoot 'packaging\aicsiy.iss')
     if ($LASTEXITCODE) { throw 'Failed to compile the upgrade fixture' }
@@ -76,6 +80,22 @@ try {
     if ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayVersion) -ne $version -or
         (Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $binary).Hash) {
         throw 'Upgrade did not install the expected version and executable'
+    }
+    if ($hasRawDll) {
+        $rawCopy = Join-Path $installDir 'aicsiy-raw.dll'
+        if ((Get-FileHash -LiteralPath $rawCopy).Hash -ne (Get-FileHash -LiteralPath (Join-Path $build 'aicsiy-raw.dll')).Hash) {
+            throw 'Installed aicsiy-raw.dll does not match build artifact'
+        }
+    }
+    if ($hasThumbDll) {
+        $thumbCopy = Join-Path $installDir 'aicsiy-thumb.dll'
+        if ((Get-FileHash -LiteralPath $thumbCopy).Hash -ne (Get-FileHash -LiteralPath (Join-Path $build 'aicsiy-thumb.dll')).Hash) {
+            throw 'Installed aicsiy-thumb.dll does not match build artifact'
+        }
+        $srv = (Get-Item -LiteralPath "$thumbClsidKey\InprocServer32").GetValue('')
+        if ($srv -ne $thumbCopy) {
+            throw "Unexpected shell thumb InprocServer32 path: $srv"
+        }
     }
     $command = (Get-Item -LiteralPath "$classKey\shell\open\command").GetValue('')
     if ($command -ne ('"' + $installed + '" "%1"') -or
