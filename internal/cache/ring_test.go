@@ -536,7 +536,7 @@ func TestRingCacheReplaceAssetMissingCancelAndBudget(t *testing.T) {
 	if notifyCount.Load() != 0 {
 		t.Fatalf("ReplaceAsset on missing key spuriously fired onReady %d times", notifyCount.Load())
 	}
-	if orphan.PageDatas != nil {
+	if !orphan.IsClosed() {
 		t.Fatal("ReplaceAsset on missing key leaked asset instead of closing it")
 	}
 
@@ -695,12 +695,12 @@ func TestRingCacheNoOversizedNeighborThrashAndImmediateCancelClose(t *testing.T)
 	close(release)
 	deadline = time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		if returnedAsset.PageDatas == nil {
+		if returnedAsset.IsClosed() {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if returnedAsset.PageDatas != nil {
+	if !returnedAsset.IsClosed() {
 		t.Fatal("cancelled non-Player asset was not closed immediately off UI thread")
 	}
 	rc2.mu.Lock()

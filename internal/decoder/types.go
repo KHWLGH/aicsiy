@@ -743,6 +743,11 @@ func (a *Asset) EstimatedBytes() int64 {
 	return total
 }
 
+// IsClosed reports whether Close has been called on this asset. Safe for concurrent use.
+func (a *Asset) IsClosed() bool {
+	return a == nil || a.closed.Load()
+}
+
 // Close releases active resources (such as an animated VideoPlayer, GPU bitmaps, pixel pyramids,
 // and oversized tile buffers) on eviction. Safe to call from any goroutine when Player == nil;
 // must be called on the main UI thread if Player != nil.
