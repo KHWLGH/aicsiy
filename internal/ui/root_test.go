@@ -493,6 +493,7 @@ func TestAlwaysVisibleWindowControlsDualRotateAndBlueprintQuickEdit(t *testing.T
 
 func TestDarkAcrylicDefaultPasteClipboardAndSettingsCenter(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "settings.json")
+	t.Cleanup(app.FlushPendingSettings)
 	host := &fakeHost{
 		pastePNG: makePNGBytes(320, 240, color.RGBA{R: 40, G: 160, B: 220, A: 255}),
 	}
@@ -1391,6 +1392,7 @@ func TestEightUXRefinementsAcrylicZoomPopoverUndoAndReopenGuard(t *testing.T) {
 	writeTestPNG(t, img1, 2000, 1428, color.RGBA{R: 110, G: 170, B: 235, A: 255})
 	writeTestPNG(t, img2, 1600, 1200, color.RGBA{R: 70, G: 175, B: 110, A: 255})
 	settingsPath := filepath.Join(dir, "settings.json")
+	t.Cleanup(app.FlushPendingSettings)
 
 	host := &fakeHost{}
 	st := app.NewState(host)
@@ -4099,6 +4101,7 @@ func TestInspectorFullTextWrapSettingsRailSpacingAndHiDPIZoomStops(t *testing.T)
 func TestSettingsOpenViewModeToggleAndOpenFlow(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "settings.json")
+	t.Cleanup(app.FlushPendingSettings)
 	imgPath := filepath.Join(dir, "sample.png")
 	src := image.NewRGBA(image.Rect(0, 0, 120, 80))
 	for y := 0; y < 80; y++ {

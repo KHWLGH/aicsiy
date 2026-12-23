@@ -585,6 +585,7 @@ func TestSettingsSixCategoriesAndCleanGrouping(t *testing.T) {
 
 func TestSettingsViewingCustomFlagsPersist(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "settings.json")
+	t.Cleanup(app.FlushPendingSettings)
 	st := app.NewState(&fakeHost{})
 	st.LoadUserSettings(cfgPath, []string{"zh-Hans"})
 	// Start from explicit false customized flags to verify UI clicks set them to true before persisting.
@@ -988,6 +989,7 @@ func (h *fakeUpdateHost) QuitApp()     { h.quitCount++ }
 func TestAboutGitHubStarAndEnhancedUpdaterControls(t *testing.T) {
 	// 1. Default auto-check is strictly OFF; Star button lives ONLY in Settings -> About (not Command Palette).
 	cfgPath := filepath.Join(t.TempDir(), "settings.json")
+	t.Cleanup(app.FlushPendingSettings)
 	updHost := &fakeUpdateHost{}
 	st := app.NewState(updHost)
 	st.LoadUserSettings(cfgPath, []string{"zh-Hans"})
@@ -1342,6 +1344,7 @@ func TestAboutGitHubMirrorAndConnectionTestButton(t *testing.T) {
 
 func TestUIScaleSettingsPresetsCustomInputAndCanvasInvariance(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "settings.json")
+	t.Cleanup(app.FlushPendingSettings)
 	st := app.NewState(&fakeHost{})
 	st.LoadUserSettings(cfgPath, []string{"zh-Hans"})
 	st.ThemeMode = app.ThemeDark
@@ -1652,6 +1655,7 @@ func TestUIScaleSettingsPresetsCustomInputAndCanvasInvariance(t *testing.T) {
 
 func TestAutoUpdateBackgroundFailureIsSilent(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "settings.json")
+	t.Cleanup(app.FlushPendingSettings)
 	updHost := &fakeUpdateHost{}
 	st := app.NewState(updHost)
 	st.LoadUserSettings(cfgPath, []string{"zh-Hans"})
