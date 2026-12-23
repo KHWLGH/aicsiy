@@ -4,12 +4,12 @@ use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use windows::core::{implement, Error, Interface, GUID, HRESULT};
 use windows::Win32::Foundation::{BOOL, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_INVALIDARG, E_POINTER, S_FALSE, S_OK};
-use windows::Win32::Graphics::Gdi::{CreateDIBSection, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC};
-use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl, IStream};
+use windows::Win32::Graphics::Gdi::{CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC};
+use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl, IStream, STATFLAG_NONAME, STATSTG};
 use windows::Win32::UI::Shell::PropertiesSystem::{IInitializeWithStream, IInitializeWithStream_Impl};
 use windows::Win32::UI::Shell::{IThumbnailProvider, IThumbnailProvider_Impl, WTSAT_ARGB, WTS_ALPHATYPE};
 
@@ -24,7 +24,7 @@ static SERVER_LOCKS: AtomicUsize = AtomicUsize::new(0);
 
 #[implement(IInitializeWithStream, IThumbnailProvider)]
 struct AicsiyThumbProvider {
-    data: Mutex<Option<Vec<u8>>>,
+    data: Mutex<Option<Arc<[u8]>>>,
 }
 
 impl AicsiyThumbProvider {
@@ -45,12 +45,20 @@ impl Drop for AicsiyThumbProvider {
 impl IInitializeWithStream_Impl for AicsiyThumbProvider_Impl {
     fn Initialize(&self, pstream: Option<&IStream>, _grfmode: u32) -> windows::core::Result<()> {
         let stream = pstream.ok_or_else(|| Error::from_hresult(E_INVALIDARG))?;
-        let mut buf = Vec::new();
+        let mut cap = 0usize;
+        let mut stat = STATSTG::default();
+        if unsafe { stream.Stat(&mut stat, STATFLAG_NONAME) }.is_ok() {
+            if stat.cbSize > MAX_STREAM_BYTES as u64 {
+                return Err(Error::from_hresult(E_FAIL));
+            }
+            cap = stat.cbSize as usize;
+        }
+        let mut buf = Vec::with_capacity(cap);
         let mut chunk = vec![0u8; CHUNK_SIZE];
         loop {
             let mut read = 0u32;
             let hr = unsafe { stream.Read(chunk.as_mut_ptr() as *mut c_void, chunk.len() as u32, Some(&mut read)) };
-            if hr.is_err() && read == 0 {
+            if hr.is_err() {
                 return Err(Error::from_hresult(E_FAIL));
             }
             if read == 0 {
@@ -66,7 +74,7 @@ impl IInitializeWithStream_Impl for AicsiyThumbProvider_Impl {
             }
         }
         let mut guard = self.data.lock().map_err(|_| Error::from_hresult(E_FAIL))?;
-        *guard = Some(buf);
+        *guard = Some(Arc::from(buf.into_boxed_slice()));
         Ok(())
     }
 }
@@ -84,7 +92,7 @@ impl IThumbnailProvider_Impl for AicsiyThumbProvider_Impl {
         let bytes = {
             let guard = self.data.lock().map_err(|_| Error::from_hresult(E_FAIL))?;
             match guard.as_ref() {
-                Some(v) if !v.is_empty() => v.clone(),
+                Some(v) if !v.is_empty() => Arc::clone(v),
                 _ => return Err(Error::from_hresult(E_FAIL)),
             }
         };
@@ -118,6 +126,9 @@ impl IThumbnailProvider_Impl for AicsiyThumbProvider_Impl {
         let hbmp = unsafe { CreateDIBSection(HDC::default(), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) }
             .map_err(|_| Error::from_hresult(E_FAIL))?;
         if bits.is_null() {
+            unsafe {
+                let _ = DeleteObject(hbmp);
+            }
             return Err(Error::from_hresult(E_FAIL));
         }
         unsafe {
@@ -172,7 +183,18 @@ impl IClassFactory_Impl for ThumbClassFactory_Impl {
         if flock.as_bool() {
             SERVER_LOCKS.fetch_add(1, Ordering::AcqRel);
         } else {
-            SERVER_LOCKS.fetch_sub(1, Ordering::AcqRel);
+            let mut cur = SERVER_LOCKS.load(Ordering::Acquire);
+            while cur > 0 {
+                match SERVER_LOCKS.compare_exchange_weak(
+                    cur,
+                    cur - 1,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => break,
+                    Err(next) => cur = next,
+                }
+            }
         }
         Ok(())
     }

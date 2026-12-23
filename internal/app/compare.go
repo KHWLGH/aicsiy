@@ -129,7 +129,9 @@ func (s *State) ExitCompare(commitFocused bool) {
 			s.syncPrefetch()
 			return
 		}
-		_ = s.OpenPath(target)
+		if !s.OpenPathsFast([]string{target}) {
+			_ = s.OpenPath(target)
+		}
 		return
 	}
 	s.syncPrefetch()

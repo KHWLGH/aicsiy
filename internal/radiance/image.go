@@ -105,6 +105,11 @@ func sanitizeHDRF32(v float32) float32 {
 	return v
 }
 
+// LinearToSRGBByte maps linear [0..1] light to an 8-bit sRGB byte via the cached 8193-entry LUT.
+func LinearToSRGBByte(v float32) uint8 {
+	return srgbByteLUT()[srgbByteLUTIdx(v)]
+}
+
 func srgbByteLUTIdx(v float32) int {
 	if !(v > 0) {
 		return 0
@@ -148,22 +153,40 @@ func (im *Image) ToSDRNRGBA() *image.NRGBA {
 	w, h := im.W, im.H
 	out := image.NewNRGBA(image.Rect(0, 0, w, h))
 	lut := srgbByteLUT()
-	hasA := im.A != nil
+	if im.A == nil {
+		parallelRows(h, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := out.Pix[y*out.Stride : y*out.Stride+w*4]
+				base := y * w
+				for x := 0; x < w; x++ {
+					i := base + x
+					r := sanitizeHDRF32(im.R[i])
+					g := sanitizeHDRF32(im.G[i])
+					b := sanitizeHDRF32(im.B[i])
+					k := 1 / (1 + 0.2126*r + 0.7152*g + 0.0722*b)
+					o := x * 4
+					drow[o+0] = lut[srgbByteLUTIdx(r*k)]
+					drow[o+1] = lut[srgbByteLUTIdx(g*k)]
+					drow[o+2] = lut[srgbByteLUTIdx(b*k)]
+					drow[o+3] = 255
+				}
+			}
+		})
+		return out
+	}
 	parallelRows(h, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
 			drow := out.Pix[y*out.Stride : y*out.Stride+w*4]
 			base := y * w
 			for x := 0; x < w; x++ {
 				i := base + x
-				a := float32(1)
-				if hasA {
-					rawA := im.A[i]
-					if !(rawA > 0) {
-						continue
-					}
-					if rawA < 1 {
-						a = rawA
-					}
+				rawA := im.A[i]
+				if !(rawA > 0) {
+					continue
+				}
+				a := rawA
+				if a > 1 {
+					a = 1
 				}
 				invA := 1 / a
 				r := sanitizeHDRF32(im.R[i] * invA)
@@ -235,6 +258,23 @@ var srgbByteLUT = sync.OnceValue(func() *[8193]uint8 {
 	return &lut
 })
 
+var hlgScaleTable = sync.OnceValue(func() *[4097]float32 {
+	var table [4097]float32
+	for i := range table {
+		table[i] = float32((1000.0 / White) * math.Pow(float64(i)/4096.0, 0.2))
+	}
+	return &table
+})
+
+var pqEncode16Table = sync.OnceValue(func() *[65536]uint16 {
+	var table [65536]uint16
+	for i := range table {
+		v := float64(i) / 65535.0
+		table[i] = u16(ToPQ(v * v * (10000.0 / White)))
+	}
+	return &table
+})
+
 var proxyPQTable = sync.OnceValue(func() *[65536]float32 {
 	var table [65536]float32
 	for i := range table {
@@ -272,27 +312,53 @@ func ToSDRRGBA(im *Image) *image.RGBA {
 	if im == nil {
 		return nil
 	}
+	dst := image.NewRGBA(image.Rect(0, 0, im.W, im.H))
+	return ToSDRRGBAInto(im, dst)
+}
+
+// ToSDRRGBAInto tone-maps im into a pre-allocated zero-origin *image.RGBA matching im's size.
+func ToSDRRGBAInto(im *Image, dst *image.RGBA) *image.RGBA {
+	if im == nil || dst == nil {
+		return nil
+	}
 	w, h := im.W, im.H
-	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	lut := srgbByteLUT()
-	hasA := im.A != nil
+	if im.A == nil {
+		parallelRows(h, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				row := dst.Pix[y*dst.Stride : y*dst.Stride+w*4]
+				base := y * w
+				for x := 0; x < w; x++ {
+					i := base + x
+					r := sanitizeHDRF32(im.R[i])
+					g := sanitizeHDRF32(im.G[i])
+					b := sanitizeHDRF32(im.B[i])
+					k := 1 / (1 + 0.2126*r + 0.7152*g + 0.0722*b)
+					o := x * 4
+					row[o+0] = lut[srgbByteLUTIdx(r*k)]
+					row[o+1] = lut[srgbByteLUTIdx(g*k)]
+					row[o+2] = lut[srgbByteLUTIdx(b*k)]
+					row[o+3] = 255
+				}
+			}
+		})
+		return dst
+	}
 
 	parallelRows(h, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
-			row := dst.Pix[y*dst.Stride:]
+			row := dst.Pix[y*dst.Stride : y*dst.Stride+w*4]
 			base := y * w
 			for x := 0; x < w; x++ {
 				i := base + x
-				a := float32(1)
-				if hasA {
-					rawA := im.A[i]
-					if !(rawA > 0) {
-						clear(row[4*x : 4*x+4])
-						continue
-					}
-					if rawA < 1 {
-						a = rawA
-					}
+				rawA := im.A[i]
+				if !(rawA > 0) {
+					clear(row[4*x : 4*x+4])
+					continue
+				}
+				a := rawA
+				if a > 1 {
+					a = 1
 				}
 				invA := 1 / a
 				r := sanitizeHDRF32(im.R[i] * invA)
@@ -334,6 +400,10 @@ func CICPToSDRRGBA(src image.Image, primaries, transfer uint16) *image.RGBA {
 	}
 	srgbLUT := srgbByteLUT()
 	isHLG := transfer == 18
+	var hlgScale *[4097]float32
+	if isHLG {
+		hlgScale = hlgScaleTable()
+	}
 
 	toneMapPixel := func(r16, g16, b16, a16 uint16, row []byte, off int) {
 		if a16 == 0 {
@@ -350,7 +420,12 @@ func CICPToSDRRGBA(src image.Image, primaries, transfer uint16) *image.RGBA {
 		if isHLG {
 			lum := max(float32(0), 0.2126*r+0.7152*g+0.0722*bl)
 			if lum > 0 {
-				scale := float32((1000.0 / White) * math.Pow(float64(lum), 0.2))
+				var scale float32
+				if lum <= 1 {
+					scale = hlgScale[int(lum*4096.0+0.5)]
+				} else {
+					scale = float32((1000.0 / White) * math.Pow(float64(lum), 0.2))
+				}
 				r, g, bl = r*scale, g*scale, bl*scale
 			}
 		}
@@ -587,14 +662,26 @@ func FromCICP(src image.Image, primaries, transfer uint16) image.Image {
 // PQImage is a straight-alpha, BT.2020/PQ 16-bit interchange image.
 func (im *Image) PQImage() *image.NRGBA64 {
 	dst := image.NewNRGBA64(im.Bounds())
+	table := pqEncode16Table()
+	const scale = White / 10000.0
 	w := im.W
+	encode16 := func(light float64) uint16 {
+		if !(light > 0) {
+			return 0
+		}
+		n := light * scale
+		if n >= 1 {
+			return 65535
+		}
+		return table[int(math.Sqrt(n)*65535.0+0.5)]
+	}
 	parallelRows(im.H, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
 			row := dst.Pix[y*dst.Stride:]
 			for x := 0; x < w; x++ {
 				r, g, b, a := im.Straight(y*w + x)
 				r, g, b = toBT2020(r, g, b)
-				rq, gq, bq, aq := u16(ToPQ(r)), u16(ToPQ(g)), u16(ToPQ(b)), u16(a)
+				rq, gq, bq, aq := encode16(r), encode16(g), encode16(b), u16(a)
 				i := x * 8
 				row[i], row[i+1] = uint8(rq>>8), uint8(rq)
 				row[i+2], row[i+3] = uint8(gq>>8), uint8(gq)

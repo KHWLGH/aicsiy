@@ -378,18 +378,32 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 			wantSide := int(math.Round(float64(tileW * dpi)))
 			a.thumbStore.SetTargetSide(wantSide)
 			if len(visible) > 0 {
-				keep := make(map[string]bool, (endRow-startRow)*cols+2)
-				if curPath != "" {
-					keep[platform.PathKey(curPath)] = true
-				}
-				for rowIdx := startRow; rowIdx < endRow; rowIdx++ {
-					r := rowIdx * cols
-					rowEnd := min(r+cols, len(visible))
-					for i := r; i < rowEnd; i++ {
-						keep[platform.PathKey(visible[i].Path)] = true
+				ck := &a.galleryCancelKey
+				pGen := st.Playlist.Gen()
+				if !ck.valid || ck.startRow != startRow || ck.endRow != endRow ||
+					ck.page != a.galleryPage || ck.query != a.galleryQuery ||
+					ck.playlistGen != pGen || ck.cols != cols || ck.curPath != curPath {
+					keep := make(map[string]bool, (endRow-startRow)*cols+2)
+					if curPath != "" {
+						keep[platform.PathKey(curPath)] = true
 					}
+					for rowIdx := startRow; rowIdx < endRow; rowIdx++ {
+						r := rowIdx * cols
+						rowEnd := min(r+cols, len(visible))
+						for i := r; i < rowEnd; i++ {
+							keep[platform.PathKey(visible[i].Path)] = true
+						}
+					}
+					a.thumbStore.CancelOutside(keep)
+					ck.valid = true
+					ck.startRow = startRow
+					ck.endRow = endRow
+					ck.page = a.galleryPage
+					ck.query = a.galleryQuery
+					ck.playlistGen = pGen
+					ck.cols = cols
+					ck.curPath = curPath
 				}
-				a.thumbStore.CancelOutside(keep)
 			}
 		}
 

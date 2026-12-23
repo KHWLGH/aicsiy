@@ -36,6 +36,9 @@ func (a *AppUI) buildHistogramCardForLayout(c *myui.Context, asset *decoder.Asse
 	}
 	var hist cache.Histogram
 	curPath := a.State.Playlist.Current()
+	if a.State.Compare.Active {
+		curPath = a.State.CompareFocusedPath()
+	}
 	if curPath != "" {
 		hist = a.metaStore.Get(curPath, asset.Thumb).Hist
 	}

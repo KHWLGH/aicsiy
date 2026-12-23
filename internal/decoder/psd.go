@@ -338,63 +338,76 @@ func parsePSDPlanes(ctx context.Context, data []byte) (*psdDecoded, error) {
 
 	bytesPerSample := depth / 8
 	rowBytes := width * bytesPerSample
+	planeSz := rowBytes * height
 	useCh := min(nCh, 5) // enough for CMYK+A or RGB+A
 	planes := make([][]byte, useCh)
-	for c := 0; c < useCh; c++ {
-		planes[c] = make([]byte, rowBytes*height)
-	}
 
 	switch comp {
 	case 0: // Raw planar
 		for c := 0; c < useCh; c++ {
-			need := rowBytes * height
-			if pos+need > len(data) {
+			planes[c] = make([]byte, planeSz)
+			if pos+planeSz > len(data) {
 				return nil, fmt.Errorf("psd: truncated raw channel %d", c)
 			}
-			copy(planes[c], data[pos:pos+need])
-			pos += need
+			copy(planes[c], data[pos:pos+planeSz])
+			pos += planeSz
 		}
-	case 1: // RLE PackBits per scanline across all channels
+	case 1: // RLE PackBits per scanline across all channels (parallelized per row)
+		for c := 0; c < useCh; c++ {
+			planes[c] = make([]byte, planeSz)
+		}
 		totalScanlines := nCh * height
 		if pos+totalScanlines*2 > len(data) {
 			return nil, fmt.Errorf("psd: truncated RLE scanline table")
 		}
-		lineLens := make([]int, totalScanlines)
-		for i := 0; i < totalScanlines; i++ {
-			lineLens[i] = int(binary.BigEndian.Uint16(data[pos+i*2 : pos+i*2+2]))
-		}
-		pos += totalScanlines * 2
+		lineOffs := make([]int, useCh*height)
+		lineLens := make([]int, useCh*height)
+		cur := pos + totalScanlines*2
 		for c := 0; c < nCh; c++ {
-			if ctx != nil && ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
 			for y := 0; y < height; y++ {
-				sz := lineLens[c*height+y]
-				if pos+sz > len(data) {
+				i := c*height + y
+				sz := int(binary.BigEndian.Uint16(data[pos+i*2 : pos+i*2+2]))
+				if cur+sz > len(data) {
 					return nil, fmt.Errorf("psd: truncated RLE scanline")
 				}
 				if c < useCh {
-					decodePackBits(planes[c][y*rowBytes:(y+1)*rowBytes], data[pos:pos+sz])
+					lineOffs[i] = cur
+					lineLens[i] = sz
 				}
-				pos += sz
+				cur += sz
 			}
 		}
-	case 2, 3: // ZIP without/with horizontal differencing prediction
+		if ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		for c := 0; c < useCh; c++ {
+			if ctx != nil && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			dstPlane := planes[c]
+			baseIdx := c * height
+			runRowsRange(height, func(y0, y1 int) {
+				for y := y0; y < y1; y++ {
+					i := baseIdx + y
+					off := lineOffs[i]
+					sz := lineLens[i]
+					decodePackBits(dstPlane[y*rowBytes:(y+1)*rowBytes], data[off:off+sz])
+				}
+			})
+		}
+	case 2, 3: // ZIP without/with horizontal differencing prediction (single slab, zero double copy)
 		zr, err := zlib.NewReader(bytes.NewReader(data[pos:]))
 		if err != nil {
 			return nil, fmt.Errorf("psd: zlib open: %w", err)
 		}
-		raw, err := io.ReadAll(io.LimitReader(zr, int64(useCh)*int64(rowBytes)*int64(height)+1024))
+		slab := make([]byte, useCh*planeSz)
+		_, err = io.ReadFull(zr, slab)
 		_ = zr.Close()
 		if err != nil {
-			return nil, fmt.Errorf("psd: zlib read: %w", err)
-		}
-		planeSz := rowBytes * height
-		if len(raw) < useCh*planeSz {
-			return nil, fmt.Errorf("psd: truncated zip payload")
+			return nil, fmt.Errorf("psd: truncated zip payload: %w", err)
 		}
 		for c := 0; c < useCh; c++ {
-			copy(planes[c], raw[c*planeSz:(c+1)*planeSz])
+			planes[c] = slab[c*planeSz : (c+1)*planeSz]
 			if comp == 3 {
 				undoPSDPredictor(planes[c], width, height, bytesPerSample)
 			}

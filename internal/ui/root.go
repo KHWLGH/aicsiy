@@ -158,6 +158,16 @@ type AppUI struct {
 	galleryScrollNeed bool
 	galleryScroll     myui.ScrollState
 	galleryScrollGen  uint32
+	galleryCancelKey  struct {
+		valid       bool
+		startRow    int
+		endRow      int
+		page        int
+		query       string
+		playlistGen uint64
+		cols        int
+		curPath     string
+	}
 	paletteScrollNeed bool
 	slideshowLastTick time.Time
 	saveStripEXIF     bool
@@ -469,15 +479,28 @@ func (a *AppUI) clearGraderAssetRefs() {
 	}
 }
 
-func (a *AppUI) drainDeferredDisposals() {
-	a.asyncPrepMu.Lock()
-	if len(a.deferredDispose) == 0 {
-		a.asyncPrepMu.Unlock()
+func (a *AppUI) deferDisposeBitmaps(bmps ...*myui.Bitmap) {
+	if len(bmps) == 0 {
 		return
 	}
+	a.asyncPrepMu.Lock()
+	for _, b := range bmps {
+		if b != nil {
+			a.deferredDispose = append(a.deferredDispose, b)
+		}
+	}
+	a.asyncPrepMu.Unlock()
+}
+
+func (a *AppUI) drainDeferredDisposals() {
+	a.asyncPrepMu.Lock()
 	batch := a.deferredDispose
 	a.deferredDispose = nil
 	a.asyncPrepMu.Unlock()
+	if len(a.annotateUI.retiredBmps) > 0 {
+		batch = append(batch, a.annotateUI.retiredBmps...)
+		a.annotateUI.retiredBmps = nil
+	}
 	for _, bmp := range batch {
 		disposeBitmapIfSupported(bmp)
 	}
@@ -1379,7 +1402,7 @@ func (a *AppUI) syncUIScale(c *myui.Context) {
 	}
 	target := a.State.Settings.EffectiveUIScale()
 	if a.lastAppliedUIScale > 0 && math.Abs(float64(target-a.lastAppliedUIScale)) > 1e-4 && a.State.Viewport.DeviceScale > 0 {
-		a.State.Viewport.SyncDeviceScale(a.State.Viewport.DeviceScale * (target / a.lastAppliedUIScale))
+		a.State.SyncDeviceScale(a.State.Viewport.DeviceScale * (target / a.lastAppliedUIScale))
 	}
 	a.lastAppliedUIScale = target
 	if c != nil {
@@ -1437,6 +1460,9 @@ func (a *AppUI) View(c *myui.Context) {
 	a.tickSlideshow(c)
 
 	st.Cache.DrainEvicted()
+	if a.thumbStore != nil {
+		a.thumbStore.DrainDisposed()
+	}
 	a.drainDeferredDisposals()
 	gen := gpuGenerationOf(c)
 	if gen == 0 && st.Host != nil {

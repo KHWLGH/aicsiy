@@ -1,11 +1,10 @@
 package decoder
 
 import (
-	"bytes"
 	"context"
 	"image"
-	"io"
 
+	"codeberg.org/rabenauge/picsetgo"
 	"codeberg.org/rabenauge/picsetgo/formats/dds"
 	"codeberg.org/rabenauge/picsetgo/formats/krita"
 	"codeberg.org/rabenauge/picsetgo/formats/qoi"
@@ -27,8 +26,8 @@ func init() {
 		}
 		return AssetFromImage(path, FormatEXR, "OpenEXR", int64(len(data)), img), nil
 	}, exrSource)
-	registerPicset(FormatDDS, "DDS", dds.Decode)
-	registerPicset(FormatTGA, "TGA", tga.Decode)
+	registerPicsetBytes(FormatDDS, "DDS", func(data []byte) (*picsetgo.Image, error) { return dds.Decoder{}.Decode(data) })
+	registerPicsetBytes(FormatTGA, "TGA", func(data []byte) (*picsetgo.Image, error) { return tga.Decoder{}.Decode(data) })
 	Register(
 		FormatICO,
 		func(_ context.Context, path string, data []byte) (*Asset, error) {
@@ -38,23 +37,34 @@ func init() {
 			return decodeICOBytes(data)
 		},
 	)
-	registerPicset(FormatQOI, "QOI", qoi.Decode)
-	registerPicset(FormatKRA, "Krita", krita.Decode)
+	registerPicsetBytes(FormatQOI, "QOI", func(data []byte) (*picsetgo.Image, error) { return qoi.Decoder{}.Decode(data) })
+	registerPicsetBytes(FormatKRA, "Krita", func(data []byte) (*picsetgo.Image, error) { return krita.Decoder{}.Decode(data) })
 	Register(FormatJXR, decodeJXRAsset, decodeJXRSource)
 }
 
-func registerPicset(f Format, label string, fn func(io.Reader) (image.Image, error)) {
+func unwrapPicsetImage(img image.Image) image.Image {
+	if pi, ok := img.(*picsetgo.Image); ok && pi != nil && pi.Image != nil {
+		return pi.Image
+	}
+	return img
+}
+
+func registerPicsetBytes(f Format, label string, fn func([]byte) (*picsetgo.Image, error)) {
 	Register(
 		f,
 		func(_ context.Context, path string, data []byte) (*Asset, error) {
-			img, err := fn(bytes.NewReader(data))
+			pi, err := fn(data)
 			if err != nil {
 				return nil, err
 			}
-			return assetFromImageColorManaged(path, f, label, int64(len(data)), img, data, nil, 0, 0), nil
+			return assetFromOwnedImageColorManaged(path, f, label, int64(len(data)), unwrapPicsetImage(pi), data, nil, 0, 0), nil
 		},
 		func(_ context.Context, _ string, data []byte) (image.Image, error) {
-			return fn(bytes.NewReader(data))
+			pi, err := fn(data)
+			if err != nil {
+				return nil, err
+			}
+			return unwrapPicsetImage(pi), nil
 		},
 	)
 }

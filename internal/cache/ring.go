@@ -38,9 +38,11 @@ type Entry struct {
 	promoted            bool
 	bgChecked           bool
 	previewDone         bool
+	previewStarted      bool
 	yielding            bool
 	decoding            bool
 	upgrading           bool
+	upgradeGen          uint64
 	upgradeCancel       context.CancelFunc
 	upgradeUrgent       chan struct{}
 	upgradeUrgentClosed bool
@@ -58,7 +60,10 @@ func (e *Entry) cancelUpgradeLocked() {
 		e.upgradeCancel()
 		e.upgradeCancel = nil
 	}
+	e.upgradeGen++
 	e.upgrading = false
+	e.upgradeUrgent = nil
+	e.upgradeUrgentClosed = false
 }
 
 func (e *Entry) cancelAllLocked() {
@@ -404,6 +409,8 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 	var pinnedTask *pendingTask
 	var upgradeEntry *Entry
 	var upgradeCtx context.Context
+	var upgradeUrgent <-chan struct{}
+	var upgradeGen uint64
 	var neighborTasks []pendingTask
 
 	fullNeighbors := rc.isFullNeighborMode()
@@ -441,22 +448,27 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 	if primaryKey != "" {
 		if existing, ok := rc.entries[primaryKey]; ok {
 			if existing.State == StateLoading {
-				if !existing.promoted && existing.Asset == nil {
+				if !existing.promoted && !existing.previewStarted && existing.Asset == nil {
+					existing.previewStarted = true
 					firstPaint = existing
 				}
 				existing.markPromotedLocked()
 			} else if existing.State == StateReady && existing.Asset != nil && existing.Asset.IsFitProxy() {
 				if !existing.upgrading {
 					upCtx, upCancel := context.WithCancel(context.Background())
+					urg := make(chan struct{})
+					existing.upgradeGen++
 					existing.upgrading = true
 					existing.upgradeCancel = upCancel
-					existing.upgradeUrgent = make(chan struct{})
+					existing.upgradeUrgent = urg
 					existing.upgradeUrgentClosed = false
 					if fullNeighbors {
 						existing.markUpgradeUrgentLocked()
 					}
 					upgradeEntry = existing
 					upgradeCtx = upCtx
+					upgradeUrgent = urg
+					upgradeGen = existing.upgradeGen
 				} else if fullNeighbors {
 					existing.markUpgradeUrgentLocked()
 				}
@@ -464,16 +476,17 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 		} else {
 			ctx, cancel := context.WithCancel(context.Background())
 			ent := &Entry{
-				Path:        primaryPath,
-				key:         primaryKey,
-				State:       StateLoading,
-				ctx:         ctx,
-				cancel:      cancel,
-				done:        make(chan struct{}),
-				promote:     make(chan struct{}),
-				promoted:    true,
-				bgChecked:   true,
-				previewDone: true,
+				Path:           primaryPath,
+				key:            primaryKey,
+				State:          StateLoading,
+				ctx:            ctx,
+				cancel:         cancel,
+				done:           make(chan struct{}),
+				promote:        make(chan struct{}),
+				promoted:       true,
+				bgChecked:      true,
+				previewDone:    true,
+				previewStarted: rc.preview != nil,
 			}
 			close(ent.promote)
 			rc.putEntryLocked(ent)
@@ -492,7 +505,8 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 		isPinned := k == rc.pinnedKey
 		if existing, exists := rc.entries[k]; exists {
 			if isPinned && existing.State == StateLoading && !existing.promoted {
-				if existing.Asset == nil {
+				if !existing.previewStarted && existing.Asset == nil {
+					existing.previewStarted = true
 					pinnedFirstPaint = existing
 				}
 				existing.markPromotedLocked()
@@ -506,16 +520,17 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 		ctx, cancel := context.WithCancel(context.Background())
 		if isPinned {
 			ent := &Entry{
-				Path:        orderedPaths[i],
-				key:         k,
-				State:       StateLoading,
-				ctx:         ctx,
-				cancel:      cancel,
-				done:        make(chan struct{}),
-				promote:     make(chan struct{}),
-				promoted:    true,
-				bgChecked:   true,
-				previewDone: true,
+				Path:           orderedPaths[i],
+				key:            k,
+				State:          StateLoading,
+				ctx:            ctx,
+				cancel:         cancel,
+				done:           make(chan struct{}),
+				promote:        make(chan struct{}),
+				promoted:       true,
+				bgChecked:      true,
+				previewDone:    true,
+				previewStarted: rc.preview != nil,
 			}
 			close(ent.promote)
 			rc.putEntryLocked(ent)
@@ -526,15 +541,16 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 		}
 		wantPreview := rc.preview != nil
 		ent := &Entry{
-			Path:        orderedPaths[i],
-			key:         k,
-			State:       StateLoading,
-			ctx:         ctx,
-			cancel:      cancel,
-			done:        make(chan struct{}),
-			promote:     make(chan struct{}),
-			bgChecked:   skipBg == nil,
-			previewDone: !wantPreview,
+			Path:           orderedPaths[i],
+			key:            k,
+			State:          StateLoading,
+			ctx:            ctx,
+			cancel:         cancel,
+			done:           make(chan struct{}),
+			promote:        make(chan struct{}),
+			bgChecked:      skipBg == nil,
+			previewDone:    !wantPreview,
+			previewStarted: wantPreview,
 		}
 		rc.putEntryLocked(ent)
 		neighborTasks = append(neighborTasks, pendingTask{
@@ -559,7 +575,7 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 		go rc.loadAsync(pinnedTask.ctx, pinnedTask.entry, nil)
 	}
 	if upgradeEntry != nil {
-		go rc.upgradeFitProxy(upgradeCtx, upgradeEntry)
+		go rc.upgradeFitProxy(upgradeCtx, upgradeEntry, upgradeUrgent, upgradeGen)
 	}
 	if len(neighborTasks) > 0 {
 		for _, t := range neighborTasks {
@@ -867,6 +883,8 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, skipBg func(s
 	}
 	var evictedFresh bool
 	var upgradeCtx context.Context
+	var upgradeUrgent <-chan struct{}
+	var upgradeGen uint64
 	var upgradeEntry *Entry
 	if err != nil {
 		entry.State = StateError
@@ -884,14 +902,18 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, skipBg func(s
 		evictedFresh = rc.enforceByteBudgetLocked(asset)
 		if !evictedFresh && isCurrentPrimary && asset != nil && asset.IsFitProxy() && !entry.upgrading {
 			upCtx, upCancel := context.WithCancel(context.Background())
+			urg := make(chan struct{})
+			entry.upgradeGen++
 			entry.upgrading = true
 			entry.upgradeCancel = upCancel
-			entry.upgradeUrgent = make(chan struct{})
+			entry.upgradeUrgent = urg
 			entry.upgradeUrgentClosed = false
 			if fullNeighbors {
 				entry.markUpgradeUrgentLocked()
 			}
 			upgradeCtx = upCtx
+			upgradeUrgent = urg
+			upgradeGen = entry.upgradeGen
 			upgradeEntry = entry
 		}
 	}
@@ -904,7 +926,7 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, skipBg func(s
 		rc.closeDetachedAsset(asset)
 	}
 	if upgradeEntry != nil {
-		go rc.upgradeFitProxy(upgradeCtx, upgradeEntry)
+		go rc.upgradeFitProxy(upgradeCtx, upgradeEntry, upgradeUrgent, upgradeGen)
 	}
 	if stillCached && cb != nil {
 		cb(target.Path)
@@ -920,28 +942,34 @@ func (rc *RingCache) EnsureFullRes(path string) {
 	key := cachePathKey(path)
 	var upEntry *Entry
 	var upCtx context.Context
+	var upUrgent <-chan struct{}
+	var upGen uint64
 	rc.mu.Lock()
 	if ent, ok := rc.entries[key]; ok && ent.State == StateReady && ent.Asset != nil && ent.Asset.IsFitProxy() {
 		if ent.upgrading {
 			ent.markUpgradeUrgentLocked()
 		} else {
 			ctx, cancel := context.WithCancel(context.Background())
+			urg := make(chan struct{})
+			ent.upgradeGen++
 			ent.upgrading = true
 			ent.upgradeCancel = cancel
-			ent.upgradeUrgent = make(chan struct{})
+			ent.upgradeUrgent = urg
 			ent.upgradeUrgentClosed = false
 			ent.markUpgradeUrgentLocked()
 			upEntry = ent
 			upCtx = ctx
+			upUrgent = urg
+			upGen = ent.upgradeGen
 		}
 	}
 	rc.mu.Unlock()
 	if upEntry != nil {
-		go rc.upgradeFitProxy(upCtx, upEntry)
+		go rc.upgradeFitProxy(upCtx, upEntry, upUrgent, upGen)
 	}
 }
 
-func (rc *RingCache) upgradeFitProxy(ctx context.Context, target *Entry) {
+func (rc *RingCache) upgradeFitProxy(ctx context.Context, target *Entry, urgent <-chan struct{}, gen uint64) {
 	debounce := fitProxyUpgradeDebounce
 	rc.mu.RLock()
 	if target.Asset != nil && target.Asset.Format == decoder.FormatRAW {
@@ -951,7 +979,7 @@ func (rc *RingCache) upgradeFitProxy(ctx context.Context, target *Entry) {
 	timer := time.NewTimer(debounce)
 	select {
 	case <-timer.C:
-	case <-target.upgradeUrgent:
+	case <-urgent:
 	case <-ctx.Done():
 		timer.Stop()
 		return
@@ -973,9 +1001,11 @@ func (rc *RingCache) upgradeFitProxy(ctx context.Context, target *Entry) {
 	if err != nil || asset == nil {
 		rc.closeDetachedAsset(asset)
 		rc.mu.Lock()
-		if rc.entries[target.key] == target {
+		if rc.entries[target.key] == target && target.upgradeGen == gen {
 			target.upgrading = false
 			target.upgradeCancel = nil
+			target.upgradeUrgent = nil
+			target.upgradeUrgentClosed = false
 		}
 		rc.cond.Broadcast()
 		rc.mu.Unlock()
@@ -983,11 +1013,13 @@ func (rc *RingCache) upgradeFitProxy(ctx context.Context, target *Entry) {
 	}
 	rc.mu.Lock()
 	entry, ok := rc.entries[target.key]
-	stillPrimary := ok && entry == target && ctx.Err() == nil && rc.isPrimaryOrPinnedLocked(target.key)
+	stillPrimary := ok && entry == target && entry.upgradeGen == gen && ctx.Err() == nil && rc.isPrimaryOrPinnedLocked(target.key)
 	if !stillPrimary {
-		if ok && entry == target {
+		if ok && entry == target && entry.upgradeGen == gen {
 			target.upgrading = false
 			target.upgradeCancel = nil
+			target.upgradeUrgent = nil
+			target.upgradeUrgentClosed = false
 		}
 		rc.cond.Broadcast()
 		rc.mu.Unlock()
@@ -998,6 +1030,8 @@ func (rc *RingCache) upgradeFitProxy(ctx context.Context, target *Entry) {
 	entry.Asset = asset
 	entry.upgrading = false
 	entry.upgradeCancel = nil
+	entry.upgradeUrgent = nil
+	entry.upgradeUrgentClosed = false
 	if oldAsset != nil {
 		rc.evicted = append(rc.evicted, oldAsset)
 	}
@@ -1171,6 +1205,17 @@ func (rc *RingCache) RenameReady(oldPath, newPath string) {
 		}
 	}
 	rc.deleteEntryLocked(oldKey)
+	if rc.lastPrimaryKey == oldKey {
+		rc.lastPrimaryKey = newKey
+	}
+	if rc.pinnedKey == oldKey {
+		rc.pinnedKey = newKey
+	}
+	for i, wk := range rc.windowOrder {
+		if wk == oldKey {
+			rc.windowOrder[i] = newKey
+		}
+	}
 	entry.Asset.Path = newPath
 	rc.putEntryLocked(&Entry{Path: newPath, key: newKey, State: StateReady, Asset: entry.Asset, bgChecked: true})
 	rc.cond.Broadcast()

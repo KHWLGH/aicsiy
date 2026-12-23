@@ -40,11 +40,15 @@ func (p *ICCProfile) IsSRGB() bool {
 
 // ICCTransform maps 8-bit RGB pixels from a source ICC color space into a destination display space.
 type ICCTransform struct {
-	inLUT  [3][256]float64
-	mat    matrix
-	outLUT [3][4097]uint8
-	lut3D  *[lut3DGrid * lut3DGrid * lut3DGrid][3]uint8
-	noop   bool
+	inLUT        [3][256]float64
+	inLUT32      [3][256]float32
+	mat          matrix
+	mat32        [3][3]float32
+	outLUT       [3][4097]uint8
+	outFine      [3][1025]uint8 // Linear [0..1/64] indexed by v*65536 (step 1/65536)
+	outCoarse    [3][4097]uint8 // Linear [0..1] indexed by v*4096 (step 1/4096)
+	lut3D        *[lut3DGrid * lut3DGrid * lut3DGrid][3]uint8
+	noop         bool
 }
 
 // IsNoop reports whether the transform is an identity mapping.
@@ -197,20 +201,37 @@ func ParseICC(data []byte) (*ICCProfile, bool) {
 		gXYZ, okG := parseICCXYZ(tags["gXYZ"])
 		bXYZ, okB := parseICCXYZ(tags["bXYZ"])
 		rTRC, okRT := parseICCTRC(tags["rTRC"])
-		gTRC, okGT := parseICCTRC(tags["gTRC"])
-		bTRC, okBT := parseICCTRC(tags["bTRC"])
-		if okR && okG && okB && okRT && okGT && okBT {
-			p.ToXYZD50 = matrix{
-				{rXYZ[0], gXYZ[0], bXYZ[0]},
-				{rXYZ[1], gXYZ[1], bXYZ[1]},
-				{rXYZ[2], gXYZ[2], bXYZ[2]},
+		if !okRT {
+			// skip matrix setup
+		} else {
+			gRaw, bRaw := tags["gTRC"], tags["bTRC"]
+			var gTRC, bTRC iccTRC
+			var okGT, okBT bool
+			if bytes.Equal(gRaw, tags["rTRC"]) {
+				gTRC, okGT = rTRC, true
+			} else {
+				gTRC, okGT = parseICCTRC(gRaw)
 			}
-			if inv, ok := p.ToXYZD50.inverse(); ok {
-				p.FromXYZD50 = inv
-				p.HasMatrix = true
-				p.InLUT = [3][256]float64{rTRC.inLUT, gTRC.inLUT, bTRC.inLUT}
-				p.OutLUT = [3][4097]uint8{rTRC.outLUT, gTRC.outLUT, bTRC.outLUT}
-				p.isSRGB = checkIsSRGBProfile(p)
+			if bytes.Equal(bRaw, tags["rTRC"]) {
+				bTRC, okBT = rTRC, true
+			} else if bytes.Equal(bRaw, gRaw) {
+				bTRC, okBT = gTRC, okGT
+			} else {
+				bTRC, okBT = parseICCTRC(bRaw)
+			}
+			if okR && okG && okB && okGT && okBT {
+				p.ToXYZD50 = matrix{
+					{rXYZ[0], gXYZ[0], bXYZ[0]},
+					{rXYZ[1], gXYZ[1], bXYZ[1]},
+					{rXYZ[2], gXYZ[2], bXYZ[2]},
+				}
+				if inv, ok := p.ToXYZD50.inverse(); ok {
+					p.FromXYZD50 = inv
+					p.HasMatrix = true
+					p.InLUT = [3][256]float64{rTRC.inLUT, gTRC.inLUT, bTRC.inLUT}
+					p.OutLUT = [3][4097]uint8{rTRC.outLUT, gTRC.outLUT, bTRC.outLUT}
+					p.isSRGB = checkIsSRGBProfile(p)
+				}
 			}
 		}
 	} else if p.ColorSpace == "GRAY" && p.PCS == "XYZ " {
@@ -362,6 +383,22 @@ func BuildColorTransform(srcICC, dstICC *ICCProfile) *ICCTransform {
 		}
 	}
 	t.noop = isIdent
+	if !t.noop {
+		for ch := 0; ch < 3; ch++ {
+			for i := 0; i < 256; i++ {
+				t.inLUT32[ch][i] = float32(t.inLUT[ch][i])
+			}
+			for r := 0; r < 3; r++ {
+				t.mat32[ch][r] = float32(t.mat[ch][r])
+			}
+			for i := 0; i <= 1024; i++ {
+				t.outFine[ch][i] = t.outLUT[ch][outLUTIndex(float64(i)/65536.0)]
+			}
+			for i := 0; i <= 4096; i++ {
+				t.outCoarse[ch][i] = t.outLUT[ch][outLUTIndex(float64(i)/4096.0)]
+			}
+		}
+	}
 	return t
 }
 
@@ -424,12 +461,27 @@ func (t *ICCTransform) TransformRGBA(img *image.RGBA) {
 		})
 		return
 	}
-	m := t.mat
+	m := t.mat32
 	m00, m01, m02 := m[0][0], m[0][1], m[0][2]
 	m10, m11, m12 := m[1][0], m[1][1], m[1][2]
 	m20, m21, m22 := m[2][0], m[2][1], m[2][2]
-	inR, inG, inB := &t.inLUT[0], &t.inLUT[1], &t.inLUT[2]
-	outR, outG, outB := &t.outLUT[0], &t.outLUT[1], &t.outLUT[2]
+	inR, inG, inB := &t.inLUT32[0], &t.inLUT32[1], &t.inLUT32[2]
+	fineR, fineG, fineB := &t.outFine[0], &t.outFine[1], &t.outFine[2]
+	coarseR, coarseG, coarseB := &t.outCoarse[0], &t.outCoarse[1], &t.outCoarse[2]
+
+	const fineMax = float32(1.0 / 64.0)
+	mapCh := func(v float32, fine *[1025]uint8, coarse *[4097]uint8) uint8 {
+		if !(v > 0) {
+			return 0
+		}
+		if v <= fineMax {
+			return fine[int(v*65536.0+0.5)]
+		}
+		if v >= 1 {
+			return coarse[4096]
+		}
+		return coarse[int(v*4096.0+0.5)]
+	}
 
 	runICCRows(h, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
@@ -440,46 +492,30 @@ func (t *ICCTransform) TransformRGBA(img *image.RGBA) {
 			_ = row[len(row)-1]
 			for i := 0; i < len(row); i += 4 {
 				a := row[i+3]
+				if a == 255 {
+					lr, lg, lb := inR[row[i+0]], inG[row[i+1]], inB[row[i+2]]
+					dr := m00*lr + m01*lg + m02*lb
+					dg := m10*lr + m11*lg + m12*lb
+					db := m20*lr + m21*lg + m22*lb
+					row[i+0] = mapCh(dr, fineR, coarseR)
+					row[i+1] = mapCh(dg, fineG, coarseG)
+					row[i+2] = mapCh(db, fineB, coarseB)
+					continue
+				}
 				if a == 0 {
 					continue
 				}
-				r8, g8, b8 := row[i+0], row[i+1], row[i+2]
-				if a < 255 {
-					a32 := uint32(a)
-					r8 = uint8(min((uint32(r8)*255+a32/2)/a32, 255))
-					g8 = uint8(min((uint32(g8)*255+a32/2)/a32, 255))
-					b8 = uint8(min((uint32(b8)*255+a32/2)/a32, 255))
-				}
+				a32 := uint32(a)
+				r8 := uint8(min((uint32(row[i+0])*255+a32/2)/a32, 255))
+				g8 := uint8(min((uint32(row[i+1])*255+a32/2)/a32, 255))
+				b8 := uint8(min((uint32(row[i+2])*255+a32/2)/a32, 255))
 				lr, lg, lb := inR[r8], inG[g8], inB[b8]
-				dr := m00*lr + m01*lg + m02*lb
-				dg := m10*lr + m11*lg + m12*lb
-				db := m20*lr + m21*lg + m22*lb
-
-				if !(dr > 0) {
-					dr = 0
-				} else if dr > 1 {
-					dr = 1
-				}
-				if !(dg > 0) {
-					dg = 0
-				} else if dg > 1 {
-					dg = 1
-				}
-				if !(db > 0) {
-					db = 0
-				} else if db > 1 {
-					db = 1
-				}
-				nr := outR[int(math.Sqrt(dr)*4096.0+0.5)]
-				ng := outG[int(math.Sqrt(dg)*4096.0+0.5)]
-				nb := outB[int(math.Sqrt(db)*4096.0+0.5)]
-				if a < 255 {
-					a32 := uint32(a)
-					nr = uint8((uint32(nr)*a32 + 127) / 255)
-					ng = uint8((uint32(ng)*a32 + 127) / 255)
-					nb = uint8((uint32(nb)*a32 + 127) / 255)
-				}
-				row[i+0], row[i+1], row[i+2] = nr, ng, nb
+				nr := mapCh(m00*lr+m01*lg+m02*lb, fineR, coarseR)
+				ng := mapCh(m10*lr+m11*lg+m12*lb, fineG, coarseG)
+				nb := mapCh(m20*lr+m21*lg+m22*lb, fineB, coarseB)
+				row[i+0] = uint8((uint32(nr)*a32 + 127) / 255)
+				row[i+1] = uint8((uint32(ng)*a32 + 127) / 255)
+				row[i+2] = uint8((uint32(nb)*a32 + 127) / 255)
 			}
 		}
 	})
@@ -534,17 +570,20 @@ func parseICCTRCWithMode(b []byte, needOutLUT bool) (iccTRC, bool) {
 		return t, false
 	}
 	var eval func(x float64) float64
+	pureGamma := 0.0
 	switch string(b[0:4]) {
 	case "curv":
 		count := int(binary.BigEndian.Uint32(b[8:12]))
 		switch {
 		case count == 0:
+			pureGamma = 1.0
 			eval = func(x float64) float64 { return x }
 		case count == 1 && len(b) >= 14:
 			gamma := float64(binary.BigEndian.Uint16(b[12:14])) / 256.0
 			if gamma <= 0.01 || gamma > 20 {
 				return t, false
 			}
+			pureGamma = gamma
 			eval = func(x float64) float64 { return math.Pow(max(0, min(1, x)), gamma) }
 		case count > 1 && count <= (len(b)-12)/2:
 			table := make([]float64, count)
@@ -582,6 +621,9 @@ func parseICCTRCWithMode(b []byte, needOutLUT bool) (iccTRC, bool) {
 			x = max(0, min(1, x))
 			switch fnType {
 			case 0:
+				if g <= 0.01 || g > 20 {
+					return x
+				}
 				return math.Pow(x, g)
 			case 1:
 				if a != 0 && x >= -bp/a {
@@ -614,7 +656,23 @@ func parseICCTRCWithMode(b []byte, needOutLUT bool) (iccTRC, bool) {
 	for i := 0; i < 256; i++ {
 		t.inLUT[i] = max(0, min(1, eval(float64(i)/255.0)))
 	}
+	// Set analytical inverse gamma for pure-gamma parametric curves.
+	if string(b[0:4]) == "para" && binary.BigEndian.Uint16(b[8:10]) == 0 {
+		g := s15Fixed16(b[12:16])
+		if g > 0.01 && g <= 20 {
+			pureGamma = g
+		}
+	}
 	if !needOutLUT {
+		return t, true
+	}
+	if pureGamma > 0 {
+		invG := 1.0 / pureGamma
+		for i := 0; i <= 4096; i++ {
+			u := float64(i) / 4096.0
+			v := math.Pow(u*u, invG)
+			t.outLUT[i] = uint8(min(max(math.Round(v*255.0), 0), 255))
+		}
 		return t, true
 	}
 	// Invert monotonic TRC by binary search on eval() to construct a sqrt-indexed 4097-entry encoding LUT.
@@ -1036,38 +1094,98 @@ func ApplyICCBytesChecked(img *image.RGBA, iccBytes []byte) (string, bool) {
 	return name, false
 }
 
-// ApplyNRGBAICC applies embedded or active-monitor ICC color management to a straight-alpha *image.NRGBA
-// (used for fast Filmstrip/Gallery thumbnails so they match the color-managed Stage).
-func ApplyNRGBAICC(img *image.NRGBA, rawData []byte) {
-	if !ColorManagementEnabled() || img == nil {
-		return
-	}
-	var srcProf *ICCProfile
-	if len(rawData) >= 12 {
-		if iccBytes := ExtractICC(rawData); len(iccBytes) >= 132 {
-			if p, ok := ParseICC(iccBytes); ok && p.ColorSpace != "CMYK" {
-				srcProf = p
-			}
-		}
-	}
-	dstProf := EffectiveDisplayICCProfile()
-	xf := BuildColorTransform(srcProf, dstProf)
-	if xf.IsNoop() {
+// TransformNRGBA applies the ICC color transform in-place to a straight-alpha *image.NRGBA
+// across all CPU cores while preserving straight alpha cleanly (zero premul/unpremul rounding).
+func (t *ICCTransform) TransformNRGBA(img *image.NRGBA) {
+	if t == nil || t.noop || img == nil {
 		return
 	}
 	w, h := img.Rect.Dx(), img.Rect.Dy()
 	if w <= 0 || h <= 0 {
 		return
 	}
-	for y := 0; y < h; y++ {
-		row := img.Pix[y*img.Stride : y*img.Stride+w*4]
-		for i := 0; i < len(row); i += 4 {
-			if row[i+3] == 0 {
+	if t.lut3D != nil {
+		runICCRows(h, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				row := img.Pix[y*img.Stride : y*img.Stride+w*4]
+				for i := 0; i < len(row); i += 4 {
+					if row[i+3] == 0 {
+						continue
+					}
+					row[i+0], row[i+1], row[i+2] = t.evalLUT3D(row[i+0], row[i+1], row[i+2])
+				}
+			}
+		})
+		return
+	}
+	m := t.mat32
+	m00, m01, m02 := m[0][0], m[0][1], m[0][2]
+	m10, m11, m12 := m[1][0], m[1][1], m[1][2]
+	m20, m21, m22 := m[2][0], m[2][1], m[2][2]
+	inR, inG, inB := &t.inLUT32[0], &t.inLUT32[1], &t.inLUT32[2]
+	fineR, fineG, fineB := &t.outFine[0], &t.outFine[1], &t.outFine[2]
+	coarseR, coarseG, coarseB := &t.outCoarse[0], &t.outCoarse[1], &t.outCoarse[2]
+	const fineMax = float32(1.0 / 64.0)
+	mapCh := func(v float32, fine *[1025]uint8, coarse *[4097]uint8) uint8 {
+		if !(v > 0) {
+			return 0
+		}
+		if v <= fineMax {
+			return fine[int(v*65536.0+0.5)]
+		}
+		if v >= 1 {
+			return coarse[4096]
+		}
+		return coarse[int(v*4096.0+0.5)]
+	}
+	runICCRows(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			row := img.Pix[y*img.Stride : y*img.Stride+w*4]
+			if len(row) < 4 {
 				continue
 			}
-			row[i+0], row[i+1], row[i+2] = xf.evalPixel(row[i+0], row[i+1], row[i+2])
+			_ = row[len(row)-1]
+			for i := 0; i < len(row); i += 4 {
+				if row[i+3] == 0 {
+					continue
+				}
+				lr, lg, lb := inR[row[i+0]], inG[row[i+1]], inB[row[i+2]]
+				row[i+0] = mapCh(m00*lr+m01*lg+m02*lb, fineR, coarseR)
+				row[i+1] = mapCh(m10*lr+m11*lg+m12*lb, fineG, coarseG)
+				row[i+2] = mapCh(m20*lr+m21*lg+m22*lb, fineB, coarseB)
+			}
+		}
+	})
+}
+
+// ApplyNRGBAICC applies embedded or active-monitor ICC color management to a straight-alpha *image.NRGBA
+// (used for fast Filmstrip/Gallery thumbnails so they match the color-managed Stage).
+func ApplyNRGBAICC(img *image.NRGBA, rawData []byte) {
+	if !ColorManagementEnabled() || img == nil {
+		return
+	}
+	var iccBytes []byte
+	if len(rawData) >= 12 {
+		iccBytes = ExtractICC(rawData)
+	}
+	ApplyNRGBAICCBytes(img, iccBytes)
+}
+
+// ApplyNRGBAICCBytes transforms a straight-alpha *image.NRGBA from pre-extracted iccBytes
+// (or sRGB when empty) into the active display color space without re-scanning containers.
+func ApplyNRGBAICCBytes(img *image.NRGBA, iccBytes []byte) {
+	if !ColorManagementEnabled() || img == nil {
+		return
+	}
+	var srcProf *ICCProfile
+	if len(iccBytes) >= 132 {
+		if p, ok := ParseICC(iccBytes); ok && p.ColorSpace != "CMYK" {
+			srcProf = p
 		}
 	}
+	dstProf := EffectiveDisplayICCProfile()
+	xf := BuildColorTransform(srcProf, dstProf)
+	xf.TransformNRGBA(img)
 }
 
 var (
@@ -1156,6 +1274,45 @@ func ApplySDRCICP(img *image.RGBA, primaries, transfer uint16) (string, bool) {
 	xf := BuildColorTransform(srcProf, EffectiveDisplayICCProfile())
 	if !xf.IsNoop() {
 		xf.TransformRGBA(img)
+		return name, true
+	}
+	return name, false
+}
+
+// ApplyNRGBASDRCICP transforms a straight-alpha *image.NRGBA tagged with wide-gamut SDR CICP
+// primaries (Display P3 / BT.2020) into the active display color space.
+func ApplyNRGBASDRCICP(img *image.NRGBA, primaries, transfer uint16) (string, bool) {
+	if transfer == 16 || transfer == 18 {
+		return "", false
+	}
+	srcProf, name := syntheticCICPProfile(primaries)
+	if srcProf == nil {
+		return "", false
+	}
+	if !ColorManagementEnabled() || img == nil {
+		return name, false
+	}
+	xf := BuildColorTransform(srcProf, EffectiveDisplayICCProfile())
+	if !xf.IsNoop() {
+		xf.TransformNRGBA(img)
+		return name, true
+	}
+	return name, false
+}
+
+// ConvertSDRCICPToSRGB converts a straight-alpha *image.NRGBA tagged with wide-gamut SDR CICP
+// primaries (Display P3 / BT.2020) strictly into standard sRGB (never baking monitor ICC).
+func ConvertSDRCICPToSRGB(img *image.NRGBA, primaries, transfer uint16) (string, bool) {
+	if transfer == 16 || transfer == 18 {
+		return "", false
+	}
+	srcProf, name := syntheticCICPProfile(primaries)
+	if srcProf == nil || img == nil {
+		return name, false
+	}
+	xf := BuildColorTransform(srcProf, nil)
+	if !xf.IsNoop() {
+		xf.TransformNRGBA(img)
 		return name, true
 	}
 	return name, false

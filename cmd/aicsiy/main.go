@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"image"
 	"log"
 	"os"
 	"os/exec"
@@ -589,9 +588,13 @@ func parseCLIImageArgs(args []string, workingDir string) (paths []string, action
 func preparePrintFile(path string) (printPath string, isTemp bool, err error) {
 	ext := strings.ToLower(filepath.Ext(path))
 	nativePrint := ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp" || ext == ".tif" || ext == ".tiff"
+	var raw []byte
+	var icc []byte
+	var pngPrim, pngTr uint16
 	if nativePrint {
-		if raw, rerr := os.ReadFile(path); rerr == nil {
-			icc := radiance.ExtractICC(raw)
+		if b, rerr := os.ReadFile(path); rerr == nil {
+			raw = b
+			icc = radiance.ExtractICC(raw)
 			needsColorConvert := false
 			if len(icc) >= 132 {
 				if p, ok := radiance.ParseICC(icc); ok && !p.IsSRGB() {
@@ -600,7 +603,9 @@ func preparePrintFile(path string) (printPath string, isTemp bool, err error) {
 					needsColorConvert = true
 				}
 			}
-			pngPrim, pngTr := radiance.PNGColor(raw)
+			if ext == ".png" {
+				pngPrim, pngTr = radiance.PNGColor(raw)
+			}
 			isHDRPNG := ext == ".png" && (pngTr == 16 || pngTr == 18)
 			isWideCICPPNG := ext == ".png" && (pngPrim == 9 || pngPrim == 12)
 			if !needsColorConvert && !isHDRPNG && !isWideCICPPNG {
@@ -617,17 +622,22 @@ func preparePrintFile(path string) (printPath string, isTemp bool, err error) {
 	} else {
 		// Convert wide-gamut / CMYK / Lab source images cleanly into sRGB before encoding an
 		// untagged 8-bit PNG for Windows Photo Printing Wizard so colors never desaturate.
-		meta := editor.ExtractMetadataFile(path)
-		if len(meta.ICC) > 0 {
-			src = radiance.ConvertImageToSRGB(src, meta.ICC)
+		if len(icc) == 0 {
+			meta := editor.ExtractMetadataFile(path)
+			icc = meta.ICC
+		}
+		if len(icc) > 0 {
+			src = radiance.ConvertImageToSRGB(src, icc)
 		} else if ext == ".png" {
-			if raw, rerr := os.ReadFile(path); rerr == nil {
-				if pngPrim, pngTr := radiance.PNGColor(raw); pngPrim == 9 || pngPrim == 12 {
-					nrgba := editor.RenderEdited(src, editor.Recipe{}, 0, nil)
-					rgba := &image.RGBA{Pix: nrgba.Pix, Stride: nrgba.Stride, Rect: nrgba.Rect}
-					if _, changed := radiance.ApplySDRCICP(rgba, pngPrim, pngTr); changed {
-						src = nrgba
-					}
+			if pngPrim == 0 && pngTr == 0 && len(raw) == 0 {
+				if b, rerr := os.ReadFile(path); rerr == nil {
+					pngPrim, pngTr = radiance.PNGColor(b)
+				}
+			}
+			if (pngPrim == 9 || pngPrim == 12) && pngTr != 16 && pngTr != 18 {
+				nrgba := editor.RenderEdited(src, editor.Recipe{}, 0, nil)
+				if _, changed := radiance.ConvertSDRCICPToSRGB(nrgba, pngPrim, pngTr); changed {
+					src = nrgba
 				}
 			}
 		}

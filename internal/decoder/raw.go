@@ -64,6 +64,11 @@ func decodeRAW(ctx context.Context, path string, data []byte) (*Asset, error) {
 }
 
 func decodeRAWFile(ctx context.Context, path string, fileSize int64) (*Asset, error) {
+	if HasFastRAWBackend() {
+		if rgba, _, _, ok := decodeFastRAWFile(ctx, path, false); ok && rgba != nil {
+			return nativeRAWAsset(path, fileSize, rgba, nil), nil
+		}
+	}
 	img, data, err := developFileWithData(ctx, path)
 	if err != nil {
 		return nil, err
@@ -202,14 +207,17 @@ func DecodeRAWFitProxy(ctx context.Context, path string) (*Asset, error) {
 	if st.Size() <= 0 || st.Size() > maxDecodeFileBytes {
 		return nil, nil
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
+	rgba, origW, origH, ok := decodeFastRAWFile(ctx, path, true)
+	if !ok || rgba == nil {
+		data, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return nil, rerr
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		rgba, origW, origH, ok = decodeFastRAW(ctx, data, true)
 	}
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	rgba, origW, origH, ok := decodeFastRAW(ctx, data, true)
 	if !ok || rgba == nil {
 		return nil, ctx.Err()
 	}

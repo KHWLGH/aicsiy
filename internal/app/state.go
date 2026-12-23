@@ -510,6 +510,30 @@ func (s *State) RefreshFolderAsync() {
 	}()
 }
 
+func (s *State) reconcileCompareSlotsAfterPlaylistChange() {
+	if !s.Compare.Active {
+		return
+	}
+	if s.Playlist.Len() == 0 {
+		s.clearCompareState()
+		return
+	}
+	if s.Compare.SlotA.Path != "" && s.Playlist.IndexOf(s.Compare.SlotA.Path) < 0 {
+		s.Compare.SlotA.Path = s.Playlist.Current()
+		s.Compare.SlotA.Viewport = newCompareViewport(s.Viewport)
+	}
+	if s.Compare.SlotB.Path != "" && s.Playlist.IndexOf(s.Compare.SlotB.Path) < 0 {
+		alt := ""
+		if cur := s.Compare.SlotA.Path; cur != "" {
+			if idx := s.Playlist.IndexOf(cur); idx >= 0 && s.Playlist.Len() > 1 {
+				alt = s.Playlist.At((idx + 1) % s.Playlist.Len())
+			}
+		}
+		s.Compare.SlotB.Path = alt
+		s.Compare.SlotB.Viewport = newCompareViewport(s.Viewport)
+	}
+}
+
 func (s *State) finishRefresh(changed, activeRemoved bool) bool {
 	if !changed {
 		return false
@@ -518,6 +542,7 @@ func (s *State) finishRefresh(changed, activeRemoved bool) bool {
 		s.CloseImage()
 		return true
 	}
+	s.reconcileCompareSlotsAfterPlaylistChange()
 	if activeRemoved {
 		s.onActiveChanged()
 	} else {
@@ -971,6 +996,9 @@ func (s *State) OpenPath(target string) error {
 	s.clearCompareState()
 	if previousArchive != "" {
 		s.Cache.Clear()
+		if s.OnArchiveReloaded != nil {
+			s.OnArchiveReloaded()
+		}
 		archive.CloseSession(previousArchive)
 	}
 	s.navDir = 1
@@ -1007,6 +1035,9 @@ func (s *State) OpenPathsFast(paths []string) bool {
 			s.clearCompareState()
 			if s.Playlist.IsArchive() {
 				s.Cache.Clear()
+				if s.OnArchiveReloaded != nil {
+					s.OnArchiveReloaded()
+				}
 			}
 			s.closeActiveArchiveIfDifferent("")
 			s.openHydrating.Store(true)
@@ -1182,6 +1213,9 @@ func (s *State) OpenPaths(paths []string) bool {
 	s.clearCompareState()
 	if previousArchive != "" {
 		s.Cache.Clear()
+		if s.OnArchiveReloaded != nil {
+			s.OnArchiveReloaded()
+		}
 		archive.CloseSession(previousArchive)
 	}
 	s.navDir = 1
@@ -1526,6 +1560,9 @@ func (s *State) CloseImage() {
 	s.clearPendingHydration()
 	s.clearCompareState()
 	s.Cache.Clear()
+	if s.OnArchiveReloaded != nil {
+		s.OnArchiveReloaded()
+	}
 	s.closeActiveArchiveIfDifferent("")
 	s.Mode = ModeInspect
 	s.EditTab = EditTabAdjust
@@ -1604,6 +1641,7 @@ func (s *State) RemovePathFromPlaylist(path string) {
 		s.CloseImage()
 		return
 	}
+	s.reconcileCompareSlotsAfterPlaylistChange()
 	if activeRemoved {
 		s.onActiveChanged()
 	} else {

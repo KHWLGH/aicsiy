@@ -61,6 +61,7 @@ func orientToRGBA(img image.Image, o int) *image.RGBA {
 	if img == nil {
 		return nil
 	}
+	img = unwrapPicsetImage(img)
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if w <= 0 || h <= 0 {
@@ -68,6 +69,13 @@ func orientToRGBA(img image.Image, o int) *image.RGBA {
 	}
 	if o < 1 || o > 8 {
 		o = 1
+	}
+	if rad, ok := img.(*radiance.Image); ok {
+		sdr := radiance.ToSDRRGBA(rad)
+		if o == 1 {
+			return sdr
+		}
+		return orientToRGBA(sdr, o)
 	}
 	if o == 1 {
 		if rgba, ok := img.(*image.RGBA); ok && b.Min.X == 0 && b.Min.Y == 0 && rgba.Stride == 4*w {
@@ -209,20 +217,56 @@ func orientIntoRGBA(dst *image.RGBA, img image.Image, o int) *image.RGBA {
 
 	case *image.YCbCr:
 		if o == 1 {
+			ratio := s.SubsampleRatio
+			minX, minY := b.Min.X, b.Min.Y
+			sMinX, sMinY := s.Rect.Min.X, s.Rect.Min.Y
 			runRows(func(y0, y1 int) {
 				for y := y0; y < y1; y++ {
-					drow := dst.Pix[y*dst.Stride:]
-					py := b.Min.Y + y
-					yiBase := (py-s.Rect.Min.Y)*s.YStride + (b.Min.X - s.Rect.Min.X)
-					for x := 0; x < dw; x++ {
-						px := b.Min.X + x
-						ci := s.COffset(px, py)
-						r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
-						doff := x * 4
-						drow[doff+0] = r
-						drow[doff+1] = g
-						drow[doff+2] = bl
-						drow[doff+3] = 0xFF
+					drow := dst.Pix[y*dst.Stride : y*dst.Stride+dw*4]
+					py := minY + y
+					yiBase := (py-sMinY)*s.YStride + (minX - sMinX)
+					switch ratio {
+					case image.YCbCrSubsampleRatio444:
+						ciBase := (py-sMinY)*s.CStride + (minX - sMinX)
+						for x := 0; x < dw; x++ {
+							r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ciBase+x], s.Cr[ciBase+x])
+							doff := x * 4
+							drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+						}
+					case image.YCbCrSubsampleRatio422:
+						ciRow := (py - sMinY) * s.CStride
+						cxOff := sMinX / 2
+						for x := 0; x < dw; x++ {
+							ci := ciRow + (minX+x)/2 - cxOff
+							r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
+							doff := x * 4
+							drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+						}
+					case image.YCbCrSubsampleRatio420:
+						ciRow := (py/2 - sMinY/2) * s.CStride
+						cxOff := sMinX / 2
+						for x := 0; x < dw; x++ {
+							ci := ciRow + (minX+x)/2 - cxOff
+							r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
+							doff := x * 4
+							drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+						}
+					case image.YCbCrSubsampleRatio440:
+						ciRow := (py/2 - sMinY/2) * s.CStride
+						cxOff := minX - sMinX
+						for x := 0; x < dw; x++ {
+							ci := ciRow + cxOff + x
+							r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
+							doff := x * 4
+							drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+						}
+					default:
+						for x := 0; x < dw; x++ {
+							ci := s.COffset(minX+x, py)
+							r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
+							doff := x * 4
+							drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+						}
 					}
 				}
 			})
@@ -381,11 +425,10 @@ func orientIntoRGBA(dst *image.RGBA, img image.Image, o int) *image.RGBA {
 		return dst
 
 	case *radiance.Image:
-		sdr := radiance.ToSDRRGBA(s)
 		if o <= 1 {
-			return sdr
+			return radiance.ToSDRRGBAInto(s, dst)
 		}
-		return orientToRGBA(sdr, o)
+		return orientIntoRGBA(dst, radiance.ToSDRRGBA(s), o)
 
 	case *image.NRGBA64:
 		baseX := b.Min.X - s.Rect.Min.X
@@ -522,6 +565,7 @@ func toNRGBAFast(img image.Image) *image.NRGBA {
 }
 
 func orientToNRGBA(img image.Image, o int) *image.NRGBA {
+	img = unwrapPicsetImage(img)
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if w <= 0 || h <= 0 {
@@ -546,6 +590,7 @@ func orientToNRGBA(img image.Image, o int) *image.NRGBA {
 		workers = 1
 	}
 
+	const orientTile = 32
 	runRows := func(fn func(y0, y1 int)) {
 		if workers == 1 {
 			fn(0, dh)
@@ -553,6 +598,9 @@ func orientToNRGBA(img image.Image, o int) *image.NRGBA {
 		}
 		var wg sync.WaitGroup
 		chunk := (dh + workers - 1) / workers
+		if o >= 5 && chunk > orientTile {
+			chunk = ((chunk + orientTile - 1) / orientTile) * orientTile
+		}
 		for wi := 0; wi < workers; wi++ {
 			y0 := wi * chunk
 			y1 := min(y0+chunk, dh)
@@ -566,6 +614,21 @@ func orientToNRGBA(img image.Image, o int) *image.NRGBA {
 			}(y0, y1)
 		}
 		wg.Wait()
+	}
+	runTiles := func(fn func(x0, y0, x1, y1 int)) {
+		if o < 5 {
+			runRows(func(y0, y1 int) { fn(0, y0, dw, y1) })
+			return
+		}
+		runRows(func(y0, y1 int) {
+			for ty := y0; ty < y1; ty += orientTile {
+				ty1 := min(ty+orientTile, y1)
+				for tx := 0; tx < dw; tx += orientTile {
+					tx1 := min(tx+orientTile, dw)
+					fn(tx, ty, tx1, ty1)
+				}
+			}
+		})
 	}
 
 	switch s := img.(type) {
@@ -582,10 +645,10 @@ func orientToNRGBA(img image.Image, o int) *image.NRGBA {
 		}
 		baseX := b.Min.X - s.Rect.Min.X
 		baseY := b.Min.Y - s.Rect.Min.Y
-		runRows(func(y0, y1 int) {
+		runTiles(func(x0, y0, x1, y1 int) {
 			for y := y0; y < y1; y++ {
 				drow := dst.Pix[y*dst.Stride:]
-				for x := 0; x < dw; x++ {
+				for x := x0; x < x1; x++ {
 					sx, sy := mapOrientCoord(x, y, w, h, o)
 					soff := (baseY+sy)*s.Stride + (baseX+sx)*4
 					doff := x * 4
@@ -601,10 +664,10 @@ func orientToNRGBA(img image.Image, o int) *image.NRGBA {
 	case *image.RGBA:
 		baseX := b.Min.X - s.Rect.Min.X
 		baseY := b.Min.Y - s.Rect.Min.Y
-		runRows(func(y0, y1 int) {
+		runTiles(func(x0, y0, x1, y1 int) {
 			for y := y0; y < y1; y++ {
 				drow := dst.Pix[y*dst.Stride:]
-				for x := 0; x < dw; x++ {
+				for x := x0; x < x1; x++ {
 					sx, sy := x, y
 					if o > 1 {
 						sx, sy = mapOrientCoord(x, y, w, h, o)
@@ -636,35 +699,73 @@ func orientToNRGBA(img image.Image, o int) *image.NRGBA {
 		return dst
 
 	case *image.YCbCr:
-		runRows(func(y0, y1 int) {
+		if o == 1 {
+			ratio := s.SubsampleRatio
+			minX, minY := b.Min.X, b.Min.Y
+			sMinX, sMinY := s.Rect.Min.X, s.Rect.Min.Y
+			runRows(func(y0, y1 int) {
+				for y := y0; y < y1; y++ {
+					drow := dst.Pix[y*dst.Stride : y*dst.Stride+dw*4]
+					py := minY + y
+					yiBase := (py-sMinY)*s.YStride + (minX - sMinX)
+					switch ratio {
+					case image.YCbCrSubsampleRatio444:
+						ciBase := (py-sMinY)*s.CStride + (minX - sMinX)
+						for x := 0; x < dw; x++ {
+							r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ciBase+x], s.Cr[ciBase+x])
+							doff := x * 4
+							drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+						}
+					case image.YCbCrSubsampleRatio422:
+						ciRow := (py - sMinY) * s.CStride
+						cxOff := sMinX / 2
+						for x := 0; x < dw; x++ {
+							ci := ciRow + (minX+x)/2 - cxOff
+							r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
+							doff := x * 4
+							drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+						}
+					case image.YCbCrSubsampleRatio420:
+						ciRow := (py/2 - sMinY/2) * s.CStride
+						cxOff := sMinX / 2
+						for x := 0; x < dw; x++ {
+							ci := ciRow + (minX+x)/2 - cxOff
+							r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
+							doff := x * 4
+							drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+						}
+					case image.YCbCrSubsampleRatio440:
+						ciRow := (py/2 - sMinY/2) * s.CStride
+						cxOff := minX - sMinX
+						for x := 0; x < dw; x++ {
+							ci := ciRow + cxOff + x
+							r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
+							doff := x * 4
+							drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+						}
+					default:
+						for x := 0; x < dw; x++ {
+							ci := s.COffset(minX+x, py)
+							r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
+							doff := x * 4
+							drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+						}
+					}
+				}
+			})
+			return dst
+		}
+		runTiles(func(x0, y0, x1, y1 int) {
 			for y := y0; y < y1; y++ {
 				drow := dst.Pix[y*dst.Stride:]
-				if o == 1 {
-					py := b.Min.Y + y
-					yiBase := (py-s.Rect.Min.Y)*s.YStride + (b.Min.X - s.Rect.Min.X)
-					for x := 0; x < dw; x++ {
-						px := b.Min.X + x
-						ci := s.COffset(px, py)
-						r, g, bl := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
-						doff := x * 4
-						drow[doff+0] = r
-						drow[doff+1] = g
-						drow[doff+2] = bl
-						drow[doff+3] = 0xFF
-					}
-					continue
-				}
-				for x := 0; x < dw; x++ {
+				for x := x0; x < x1; x++ {
 					sx, sy := mapOrientCoord(x, y, w, h, o)
 					px, py := b.Min.X+sx, b.Min.Y+sy
 					yi := s.YOffset(px, py)
 					ci := s.COffset(px, py)
 					r, g, bl := fastYCbCrToRGB(s.Y[yi], s.Cb[ci], s.Cr[ci])
 					doff := x * 4
-					drow[doff+0] = r
-					drow[doff+1] = g
-					drow[doff+2] = bl
-					drow[doff+3] = 0xFF
+					drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
 				}
 			}
 		})
@@ -793,6 +894,47 @@ func orientToNRGBA(img image.Image, o int) *image.NRGBA {
 					a16 := uint32(s.Pix[soff+6])<<8 | uint32(s.Pix[soff+7])
 					d := bayer4[(sy&3)*4+(sx&3)]
 					doff := x * 4
+					drow[doff+0] = quantize16(r16, d)
+					drow[doff+1] = quantize16(g16, d)
+					drow[doff+2] = quantize16(b16, d)
+					drow[doff+3] = uint8((a16 + 128) / 257)
+				}
+			}
+		})
+		return dst
+
+	case *image.RGBA64:
+		baseX := b.Min.X - s.Rect.Min.X
+		baseY := b.Min.Y - s.Rect.Min.Y
+		runTiles(func(x0, y0, x1, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				for x := x0; x < x1; x++ {
+					sx, sy := x, y
+					if o > 1 {
+						sx, sy = mapOrientCoord(x, y, w, h, o)
+					}
+					soff := (baseY+sy)*s.Stride + (baseX+sx)*8
+					r16 := uint32(s.Pix[soff])<<8 | uint32(s.Pix[soff+1])
+					g16 := uint32(s.Pix[soff+2])<<8 | uint32(s.Pix[soff+3])
+					b16 := uint32(s.Pix[soff+4])<<8 | uint32(s.Pix[soff+5])
+					a16 := uint32(s.Pix[soff+6])<<8 | uint32(s.Pix[soff+7])
+					doff := x * 4
+					if a16 == 0 {
+						clear(drow[doff : doff+4])
+						continue
+					}
+					d := bayer4[(sy&3)*4+(sx&3)]
+					if a16 == 0xFFFF {
+						drow[doff+0] = quantize16(r16, d)
+						drow[doff+1] = quantize16(g16, d)
+						drow[doff+2] = quantize16(b16, d)
+						drow[doff+3] = 0xFF
+						continue
+					}
+					r16 = min((r16*65535+a16/2)/a16, 65535)
+					g16 = min((g16*65535+a16/2)/a16, 65535)
+					b16 = min((b16*65535+a16/2)/a16, 65535)
 					drow[doff+0] = quantize16(r16, d)
 					drow[doff+1] = quantize16(g16, d)
 					drow[doff+2] = quantize16(b16, d)

@@ -399,15 +399,21 @@ func readEXRChunks(ctx context.Context, data []byte, pos int, h *exrHeader, widt
 		if h.tiled {
 			tx := int(int32(binary.LittleEndian.Uint32(header[0:4])))
 			ty := int(int32(binary.LittleEndian.Uint32(header[4:8])))
+			lx := int32(binary.LittleEndian.Uint32(header[8:12]))
+			ly := int32(binary.LittleEndian.Uint32(header[12:16]))
+			if lx != 0 || ly != 0 {
+				return chunks, overlap, errors.New("unsupported OpenEXR mip/rip tile level")
+			}
 			if tx < 0 || ty < 0 || tx >= nx || ty >= ny {
 				return chunks, overlap, errors.New("invalid EXR tile coordinates")
 			}
 			x, y, slot = tx*chunkW, ty*chunkH, ty*nx+tx
 		} else {
 			line := int64(int32(binary.LittleEndian.Uint32(header[0:4]))) - int64(h.dataWin.minY)
-			if line >= 0 && line < int64(height) {
-				y = int(line)
+			if line < 0 || line >= int64(height) {
+				return chunks, overlap, errors.New("OpenEXR scanline chunk out of bounds")
 			}
+			y = int(line)
 		}
 		w, ht := min(chunkW, width-x), min(chunkH, height-y)
 		packed := binary.LittleEndian.Uint32(header[headerLen-4:])

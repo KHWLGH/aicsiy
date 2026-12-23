@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/draw"
 	"math"
+	"runtime"
 
 	"aicsiy/internal/radiance"
 
@@ -47,7 +48,7 @@ func decodeAVIF(ctx context.Context, path string, data []byte) (*Asset, error) {
 				asset.EnsureGainMapBitmap()
 				return asset, nil
 			}
-			return assetFromImageColorManaged(path, FormatAVIF, "AVIF", int64(len(data)), baseImg, data, nil, basePrim, 13), nil
+			return assetFromOwnedImageColorManaged(path, FormatAVIF, "AVIF", int64(len(data)), baseImg, data, nil, basePrim, 13), nil
 		}
 	}
 
@@ -305,22 +306,255 @@ func decodeJXLSource(_ context.Context, _ string, data []byte) (image.Image, err
 	return radiance.FromCICP(img, ci.Primaries, ci.Transfer), nil
 }
 
-// decodeNextGenThumbSource decodes a single frame without running full-image HDR float or gain-map math.
-func decodeNextGenThumbSource(format Format, data []byte) (image.Image, uint16, uint16, error) {
+// decodeNextGenThumb decodes and downsamples a single AVIF/HEIC/JXL thumbnail directly from
+// YCbCr (AVIF/HEIC) or native float samples (JXL) without allocating full-resolution NRGBA buffers.
+func decodeNextGenThumb(format Format, data []byte, maxSide int) (*image.NRGBA, uint16, uint16, error) {
+	threads := min(runtime.GOMAXPROCS(0), 6)
 	switch format {
-	case FormatAVIF:
-		img, ci, err := avif.DecodeColor(bytes.NewReader(data), avif.Options{AutoRotate: true})
-		return img, ci.Primaries, ci.Transfer, err
-	case FormatHEIC:
-		img, ci, err := heic.DecodeColor(bytes.NewReader(data), heic.Options{AutoRotate: true})
-		return img, ci.Primaries, ci.Transfer, err
 	case FormatJXL:
-		img, ci, err := jxl.DecodeColor(bytes.NewReader(data))
-		return img, ci.Primaries, ci.Transfer, err
+		if fl, err := jxl.DecodeFloat(bytes.NewReader(data), jxl.Options{MaxFrames: 1, Threads: threads}); err == nil && fl != nil && len(fl.Frames) > 0 && (fl.Channels == 1 || fl.Channels == 3) {
+			if fl.Color.Transfer == 16 || fl.Color.Transfer == 18 {
+				small16 := downsampleJXLFloatToNRGBA64(fl.Frames[0], fl.Width, fl.Height, fl.Channels, maxSide)
+				if small16 != nil {
+					return orientToNRGBA(radiance.CICPToSDRRGBA(small16, fl.Color.Primaries, fl.Color.Transfer), 1), fl.Color.Primaries, fl.Color.Transfer, nil
+				}
+			} else if small := downsampleJXLFloatToNRGBA(fl.Frames[0], fl.Width, fl.Height, fl.Channels, maxSide); small != nil {
+				return small, fl.Color.Primaries, fl.Color.Transfer, nil
+			}
+		}
+		img, ci, err := jxl.DecodeColor(bytes.NewReader(data), jxl.Options{Threads: threads})
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		if ci.Transfer == 16 || ci.Transfer == 18 {
+			return MakePreview(radiance.CICPToSDRRGBA(MakePreview(img, maxSide), ci.Primaries, ci.Transfer), maxSide), ci.Primaries, ci.Transfer, nil
+		}
+		return MakePreview(img, maxSide), ci.Primaries, ci.Transfer, nil
+	case FormatAVIF:
+		img, ci, err := avif.DecodeColor(bytes.NewReader(data), avif.Options{AutoRotate: true, ToYCbCr: true})
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		if ci.Transfer == 16 || ci.Transfer == 18 {
+			return MakePreview(radiance.CICPToSDRRGBA(MakePreview(img, maxSide), ci.Primaries, ci.Transfer), maxSide), ci.Primaries, ci.Transfer, nil
+		}
+		if _, isY := img.(*image.YCbCr); isY && !isSupportedYCbCrMatrix(ci.Matrix) {
+			img, ci, err = avif.DecodeColor(bytes.NewReader(data), avif.Options{AutoRotate: true})
+			if err != nil {
+				return nil, 0, 0, err
+			}
+			return MakePreview(img, maxSide), ci.Primaries, ci.Transfer, nil
+		}
+		if _, isYA := img.(*image.NYCbCrA); isYA && !isSupportedYCbCrMatrix(ci.Matrix) {
+			img, ci, err = avif.DecodeColor(bytes.NewReader(data), avif.Options{AutoRotate: true})
+			if err != nil {
+				return nil, 0, 0, err
+			}
+			return MakePreview(img, maxSide), ci.Primaries, ci.Transfer, nil
+		}
+		return makeYCbCrPreview(img, ci.Matrix, ci.FullRange, maxSide), ci.Primaries, ci.Transfer, nil
+	case FormatHEIC:
+		img, ci, err := heic.DecodeColor(bytes.NewReader(data), heic.Options{AutoRotate: true, ToYCbCr: true, Threads: threads})
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		if ci.Transfer == 16 || ci.Transfer == 18 {
+			return MakePreview(radiance.CICPToSDRRGBA(MakePreview(img, maxSide), ci.Primaries, ci.Transfer), maxSide), ci.Primaries, ci.Transfer, nil
+		}
+		if _, isY := img.(*image.YCbCr); isY && !isSupportedYCbCrMatrix(ci.Matrix) {
+			img, ci, err = heic.DecodeColor(bytes.NewReader(data), heic.Options{AutoRotate: true, Threads: threads})
+			if err != nil {
+				return nil, 0, 0, err
+			}
+			return MakePreview(img, maxSide), ci.Primaries, ci.Transfer, nil
+		}
+		if _, isYA := img.(*image.NYCbCrA); isYA && !isSupportedYCbCrMatrix(ci.Matrix) {
+			img, ci, err = heic.DecodeColor(bytes.NewReader(data), heic.Options{AutoRotate: true, Threads: threads})
+			if err != nil {
+				return nil, 0, 0, err
+			}
+			return MakePreview(img, maxSide), ci.Primaries, ci.Transfer, nil
+		}
+		return makeYCbCrPreview(img, ci.Matrix, ci.FullRange, maxSide), ci.Primaries, ci.Transfer, nil
 	default:
 		img, _, err := image.Decode(bytes.NewReader(data))
-		return img, 0, 0, err
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		return MakePreview(img, maxSide), 0, 0, nil
 	}
+}
+
+func isSupportedYCbCrMatrix(m uint16) bool {
+	return m == 1 || m == 2 || m == 5 || m == 6 || m == 9
+}
+
+func downsampleJXLFloatToNRGBA(samples []float32, sw, sh, ch, maxSide int) *image.NRGBA {
+	if sw <= 0 || sh <= 0 || (ch != 1 && ch != 3) || len(samples) < sw*sh*ch {
+		return nil
+	}
+	dw, dh := sw, sh
+	if sw > maxSide || sh > maxSide {
+		if sw >= sh {
+			dw = maxSide
+			dh = max(int(math.Round(float64(sh)*float64(maxSide)/float64(sw))), 1)
+		} else {
+			dh = maxSide
+			dw = max(int(math.Round(float64(sw)*float64(maxSide)/float64(sh))), 1)
+		}
+	}
+	ratio := math.Max(float64(sw)/float64(dw), float64(sh)/float64(dh))
+	k := min(max(int(math.Ceil(ratio)), 1), 4)
+	fx, fy := float64(sw)/float64(dw), float64(sh)/float64(dh)
+	cols := make([]int, dw*k)
+	for ox := 0; ox < dw; ox++ {
+		for i := 0; i < k; i++ {
+			cols[ox*k+i] = min(int((float64(ox)+(float64(i)+0.5)/float64(k))*fx), sw-1) * ch
+		}
+	}
+	dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
+	inv := float32(255.0 / float64(k*k))
+	process := func(y0, y1 int) {
+		var rows [4]int
+		for oy := y0; oy < y1; oy++ {
+			for j := 0; j < k; j++ {
+				rows[j] = min(int((float64(oy)+(float64(j)+0.5)/float64(k))*fy), sh-1) * sw * ch
+			}
+			dRow := dst.Pix[oy*dst.Stride : oy*dst.Stride+dw*4]
+			for ox := 0; ox < dw; ox++ {
+				cSlice := cols[ox*k : ox*k+k]
+				o := ox * 4
+				if ch == 1 {
+					var sv float32
+					for j := 0; j < k; j++ {
+						rb := rows[j]
+						for _, coff := range cSlice {
+							v := samples[rb+coff]
+							if v > 0 {
+								if v > 1 {
+									v = 1
+								}
+								sv += v
+							}
+						}
+					}
+					g := uint8(min(sv*inv+0.5, 255))
+					dRow[o+0], dRow[o+1], dRow[o+2], dRow[o+3] = g, g, g, 255
+					continue
+				}
+				var sr, sg, sb float32
+				for j := 0; j < k; j++ {
+					rb := rows[j]
+					for _, coff := range cSlice {
+						off := rb + coff
+						r, g, b := samples[off], samples[off+1], samples[off+2]
+						if r > 0 {
+							if r > 1 {
+								r = 1
+							}
+							sr += r
+						}
+						if g > 0 {
+							if g > 1 {
+								g = 1
+							}
+							sg += g
+						}
+						if b > 0 {
+							if b > 1 {
+								b = 1
+							}
+							sb += b
+						}
+					}
+				}
+				dRow[o+0] = uint8(min(sr*inv+0.5, 255))
+				dRow[o+1] = uint8(min(sg*inv+0.5, 255))
+				dRow[o+2] = uint8(min(sb*inv+0.5, 255))
+				dRow[o+3] = 255
+			}
+		}
+	}
+	if dw*dh >= 32768 {
+		runRowsRange(dh, process)
+	} else {
+		process(0, dh)
+	}
+	return dst
+}
+
+func downsampleJXLFloatToNRGBA64(samples []float32, sw, sh, ch, maxSide int) *image.NRGBA64 {
+	if sw <= 0 || sh <= 0 || (ch != 1 && ch != 3) || len(samples) < sw*sh*ch {
+		return nil
+	}
+	dw, dh := sw, sh
+	if sw > maxSide || sh > maxSide {
+		if sw >= sh {
+			dw = maxSide
+			dh = max(int(math.Round(float64(sh)*float64(maxSide)/float64(sw))), 1)
+		} else {
+			dh = maxSide
+			dw = max(int(math.Round(float64(sw)*float64(maxSide)/float64(sh))), 1)
+		}
+	}
+	ratio := math.Max(float64(sw)/float64(dw), float64(sh)/float64(dh))
+	k := min(max(int(math.Ceil(ratio)), 1), 4)
+	fx, fy := float64(sw)/float64(dw), float64(sh)/float64(dh)
+	cols := make([]int, dw*k)
+	for ox := 0; ox < dw; ox++ {
+		for i := 0; i < k; i++ {
+			cols[ox*k+i] = min(int((float64(ox)+(float64(i)+0.5)/float64(k))*fx), sw-1) * ch
+		}
+	}
+	dst := image.NewNRGBA64(image.Rect(0, 0, dw, dh))
+	inv := float32(65535.0 / float64(k*k))
+	process := func(y0, y1 int) {
+		var rows [4]int
+		for oy := y0; oy < y1; oy++ {
+			for j := 0; j < k; j++ {
+				rows[j] = min(int((float64(oy)+(float64(j)+0.5)/float64(k))*fy), sh-1) * sw * ch
+			}
+			dRow := dst.Pix[oy*dst.Stride : oy*dst.Stride+dw*8]
+			for ox := 0; ox < dw; ox++ {
+				cSlice := cols[ox*k : ox*k+k]
+				o := ox * 8
+				var sr, sg, sb float32
+				for j := 0; j < k; j++ {
+					rb := rows[j]
+					for _, coff := range cSlice {
+						off := rb + coff
+						r := samples[off]
+						g, b := r, r
+						if ch == 3 {
+							g, b = samples[off+1], samples[off+2]
+						}
+						if r > 0 {
+							sr += min(r, 1)
+						}
+						if g > 0 {
+							sg += min(g, 1)
+						}
+						if b > 0 {
+							sb += min(b, 1)
+						}
+					}
+				}
+				r16 := uint16(min(sr*inv+0.5, 65535))
+				g16 := uint16(min(sg*inv+0.5, 65535))
+				b16 := uint16(min(sb*inv+0.5, 65535))
+				dRow[o+0], dRow[o+1] = uint8(r16>>8), uint8(r16)
+				dRow[o+2], dRow[o+3] = uint8(g16>>8), uint8(g16)
+				dRow[o+4], dRow[o+5] = uint8(b16>>8), uint8(b16)
+				dRow[o+6], dRow[o+7] = 0xFF, 0xFF
+			}
+		}
+	}
+	if dw*dh >= 32768 {
+		runRowsRange(dh, process)
+	} else {
+		process(0, dh)
+	}
+	return dst
 }
 
 func frameBudget(cfg image.Config) int {

@@ -675,21 +675,29 @@ func TestSoftwareFallbackSharpnessClarityAndCroppedVignette(t *testing.T) {
 	if bmpLeft == nil {
 		t.Fatal("ensureSoftwareGradedBitmap returned nil")
 	}
-	// Changing crop must invalidate the software vignette cache.
-	bmpFull := g.ensureSoftwareGradedBitmap(rec, FullCrop(), 0)
-	if bmpFull == bmpLeft {
-		t.Fatal("expected crop change to invalidate software graded bitmap cache under Vignette")
-	}
 
 	// Render bmpLeft into Tester to read pixels and confirm crop center (x=16,y=32) is brighter than crop edge (x=31,y=2).
-	tt := ui.NewTester(func(c *ui.Context) {
+	ttLeft := ui.NewTester(func(c *ui.Context) {
 		ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) { p.Image(bmpLeft, r, ui.FillBox) })
 	}, 64, 64)
-	img := tt.Image()
-	centerV := img.RGBAAt(16, 32).R
-	cropCornerV := img.RGBAAt(31, 2).R
+	imgLeft := ttLeft.Image()
+	centerV := imgLeft.RGBAAt(16, 32).R
+	cropCornerV := imgLeft.RGBAAt(31, 2).R
 	if !(centerV > cropCornerV+25) {
 		t.Fatalf("expected crop-space vignette center (%d) brighter than crop corner (%d)", centerV, cropCornerV)
+	}
+
+	// Changing crop must invalidate the software vignette cache contents (reusing GPU bitmap via Update is allowed).
+	bmpFull := g.ensureSoftwareGradedBitmap(rec, FullCrop(), 0)
+	if bmpFull == nil {
+		t.Fatal("ensureSoftwareGradedBitmap(FullCrop) returned nil")
+	}
+	ttFull := ui.NewTester(func(c *ui.Context) {
+		ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) { p.Image(bmpFull, r, ui.FillBox) })
+	}, 64, 64)
+	imgFull := ttFull.Image()
+	if !(imgFull.RGBAAt(31, 2).R > cropCornerV+25) {
+		t.Fatalf("expected FullCrop() top-mid (%d) much brighter than leftHalf crop edge (%d)", imgFull.RGBAAt(31, 2).R, cropCornerV)
 	}
 
 	// Sharpness & Clarity must visibly affect a high-contrast step edge in software fallback.

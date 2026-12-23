@@ -178,6 +178,9 @@ type Playlist struct {
 	explicitList     bool
 	gen              uint64
 
+	pathIndexGen uint64
+	pathIndex    map[string]int
+
 	filterGen   uint64
 	filterQuery string
 	filterCache []FilterMatch
@@ -335,18 +338,30 @@ func sortPlaylistEntries(items []fileSortEntry, mode SortMode, desc bool) {
 // naturalLessPath compares slash-separated paths segment-by-segment using NaturalLess
 // so multi-chapter archive folders (e.g. "Ch2/001.jpg" vs "Ch10/001.jpg") stay grouped in reading order.
 func naturalLessPath(a, b string) bool {
-	if !strings.ContainsRune(a, '/') && !strings.ContainsRune(b, '/') {
-		return NaturalLess(a, b)
-	}
-	sa := strings.Split(a, "/")
-	sb := strings.Split(b, "/")
-	n := min(len(sa), len(sb))
-	for i := 0; i < n; i++ {
-		if sa[i] != sb[i] {
-			return NaturalLess(sa[i], sb[i])
+	ia, ib := 0, 0
+	for ia < len(a) && ib < len(b) {
+		na := strings.IndexByte(a[ia:], '/')
+		nb := strings.IndexByte(b[ib:], '/')
+		var sa, sb string
+		if na < 0 {
+			sa = a[ia:]
+			ia = len(a)
+		} else {
+			sa = a[ia : ia+na]
+			ia += na + 1
+		}
+		if nb < 0 {
+			sb = b[ib:]
+			ib = len(b)
+		} else {
+			sb = b[ib : ib+nb]
+			ib += nb + 1
+		}
+		if sa != sb {
+			return NaturalLess(sa, sb)
 		}
 	}
-	return len(sa) < len(sb)
+	return ia == len(a) && ib < len(b)
 }
 
 // OpenArchive opens an archive container (zip, cbz, 7z, cb7, rar, cbr, tar*) using the built-in
@@ -865,15 +880,27 @@ func (p *Playlist) At(i int) string {
 	return p.files[i]
 }
 
+// Gen returns the playlist mutation generation counter for cache invalidation.
+func (p *Playlist) Gen() uint64 { return p.gen }
+
 // IndexOf returns the 0-based index of target in the playlist (using platform path comparison), or -1 if absent.
 func (p *Playlist) IndexOf(target string) int {
-	if target == "" {
+	if target == "" || len(p.files) == 0 {
 		return -1
 	}
-	for i, f := range p.files {
-		if platform.EqualPath(f, target) {
-			return i
+	if p.pathIndex == nil || p.pathIndexGen != p.gen {
+		idx := make(map[string]int, len(p.files))
+		for i, f := range p.files {
+			k := platform.PathKey(f)
+			if _, exists := idx[k]; !exists {
+				idx[k] = i
+			}
 		}
+		p.pathIndex = idx
+		p.pathIndexGen = p.gen
+	}
+	if i, ok := p.pathIndex[platform.PathKey(target)]; ok {
+		return i
 	}
 	return -1
 }

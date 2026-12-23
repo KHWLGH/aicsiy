@@ -253,8 +253,15 @@ func normalizeInlineStyleAttr(style string, hasText, liftTransform bool) (cleane
 		}
 		name := strings.TrimSpace(part[:colon])
 		val := strings.TrimSpace(part[colon+1:])
-		if idx := strings.Index(strings.ToLower(val), "!important"); idx >= 0 {
-			val = strings.TrimSpace(val[:idx])
+		if len(val) >= len("!important") {
+			// Scan case-insensitively on raw ASCII bytes so non-ASCII runes whose lowercase
+			// UTF-8 length differs never shift the slice index.
+			for i := 0; i+len("!important") <= len(val); i++ {
+				if strings.EqualFold(val[i:i+len("!important")], "!important") {
+					val = strings.TrimSpace(val[:i])
+					break
+				}
+			}
 		}
 		nl := strings.ToLower(name)
 		if strings.HasPrefix(nl, "-inkscape-") || strings.HasPrefix(nl, "-sodipodi-") {

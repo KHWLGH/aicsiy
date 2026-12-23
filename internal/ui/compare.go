@@ -1500,6 +1500,14 @@ func (a *AppUI) buildCompareContextMenu(
 		}
 		if ctxMenuCheckItem(c, menu.CheckItem(st.Compare.SyncLock), tr.CompareSyncShort, "", st.Compare.SyncLock).Clicked() {
 			st.Compare.SyncLock = !st.Compare.SyncLock
+			if st.Compare.SyncLock {
+				pW, pH := comparePaneSize(st.Compare.Layout, stageW, stageH)
+				pIns := comparePaneInsets(st.Compare.Layout, baseInsets, st.PureCanvas)
+				a.syncComparePartner(st.Compare.Focus, pW, pH, pIns)
+				c.Toast(tr.ToastCompareSyncOn)
+			} else {
+				c.Toast(tr.ToastCompareSyncOff)
+			}
 		}
 
 		viewSub := ctxSubmenuRow(c, menu, IconEye, tr.CompareViewSub)

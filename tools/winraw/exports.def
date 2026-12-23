@@ -1,4 +1,8 @@
 EXPORTS
-    aicsiy_raw_abi_version @1
-    aicsiy_raw_decode      @2
-    aicsiy_raw_free        @3
+    aicsiy_raw_abi_version   @1
+    aicsiy_raw_decode        @2
+    aicsiy_raw_free          @3
+    aicsiy_raw_open_file     @4
+    aicsiy_raw_open_bytes    @5
+    aicsiy_raw_demosaic_into @6
+    aicsiy_raw_close         @7

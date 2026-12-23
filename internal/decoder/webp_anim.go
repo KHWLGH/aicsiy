@@ -171,15 +171,91 @@ func (d *StreamingWebPDecoder) compositeNextLocked() error {
 		subRect := image.Rect(m.fx, m.fy, m.fx+m.fw, m.fy+m.fh).Intersect(d.canvas.Bounds())
 		if !subRect.Empty() {
 			srcPt := image.Pt(subRect.Min.X-m.fx+subImg.Bounds().Min.X, subRect.Min.Y-m.fy+subImg.Bounds().Min.Y)
-			op := draw.Over
-			if m.noBlend {
-				op = draw.Src
-			}
-			draw.Draw(d.canvas, subRect, subImg, srcPt, op)
+			compositeWebPFrame(d.canvas, subRect, subImg, srcPt, m.noBlend)
 		}
 	}
 	d.compIdx = nextIdx
 	return nil
+}
+
+func compositeWebPFrame(dst *image.RGBA, r image.Rectangle, src image.Image, sp image.Point, noBlend bool) {
+	switch s := src.(type) {
+	case *image.YCbCr:
+		// YCbCr is opaque: always draw.Src without per-pixel Porter-Duff blending.
+		bx := sp.X - s.Rect.Min.X
+		by := sp.Y - s.Rect.Min.Y
+		dx0, dy0 := r.Min.X-dst.Rect.Min.X, r.Min.Y-dst.Rect.Min.Y
+		w, h := r.Dx(), r.Dy()
+		for y := 0; y < h; y++ {
+			drow := dst.Pix[(dy0+y)*dst.Stride+dx0*4:]
+			py := s.Rect.Min.Y + by + y
+			yiBase := (py-s.Rect.Min.Y)*s.YStride + bx
+			for x := 0; x < w; x++ {
+				px := s.Rect.Min.X + bx + x
+				ci := s.COffset(px, py)
+				rr, gg, bb := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
+				o := x * 4
+				drow[o+0], drow[o+1], drow[o+2], drow[o+3] = rr, gg, bb, 255
+			}
+		}
+		return
+	case *image.NYCbCrA:
+		bx := sp.X - s.Rect.Min.X
+		by := sp.Y - s.Rect.Min.Y
+		dx0, dy0 := r.Min.X-dst.Rect.Min.X, r.Min.Y-dst.Rect.Min.Y
+		w, h := r.Dx(), r.Dy()
+		for y := 0; y < h; y++ {
+			drow := dst.Pix[(dy0+y)*dst.Stride+dx0*4:]
+			py := s.Rect.Min.Y + by + y
+			yiBase := (py-s.Rect.Min.Y)*s.YStride + bx
+			aiBase := (py-s.Rect.Min.Y)*s.AStride + bx
+			for x := 0; x < w; x++ {
+				a := s.A[aiBase+x]
+				o := x * 4
+				if noBlend {
+					if a == 0 {
+						drow[o+0], drow[o+1], drow[o+2], drow[o+3] = 0, 0, 0, 0
+						continue
+					}
+					px := s.Rect.Min.X + bx + x
+					ci := s.COffset(px, py)
+					rr, gg, bb := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
+					if a == 255 {
+						drow[o+0], drow[o+1], drow[o+2], drow[o+3] = rr, gg, bb, 255
+					} else {
+						a32 := uint32(a)
+						drow[o+0] = uint8((uint32(rr)*a32 + 127) / 255)
+						drow[o+1] = uint8((uint32(gg)*a32 + 127) / 255)
+						drow[o+2] = uint8((uint32(bb)*a32 + 127) / 255)
+						drow[o+3] = a
+					}
+					continue
+				}
+				if a == 0 {
+					continue
+				}
+				px := s.Rect.Min.X + bx + x
+				ci := s.COffset(px, py)
+				rr, gg, bb := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
+				if a == 255 {
+					drow[o+0], drow[o+1], drow[o+2], drow[o+3] = rr, gg, bb, 255
+				} else {
+					a32 := uint32(a)
+					inv := 255 - a32
+					drow[o+0] = uint8(min((uint32(rr)*a32+uint32(drow[o+0])*inv+127)/255, 255))
+					drow[o+1] = uint8(min((uint32(gg)*a32+uint32(drow[o+1])*inv+127)/255, 255))
+					drow[o+2] = uint8(min((uint32(bb)*a32+uint32(drow[o+2])*inv+127)/255, 255))
+					drow[o+3] = uint8(min((a32*255+uint32(drow[o+3])*inv+127)/255, 255))
+				}
+			}
+		}
+		return
+	}
+	op := draw.Over
+	if noBlend {
+		op = draw.Src
+	}
+	draw.Draw(dst, r, src, sp, op)
 }
 
 func (d *StreamingWebPDecoder) advanceCanvasToLocked(target int) error {
@@ -302,7 +378,11 @@ func (d *StreamingWebPDecoder) FrameImageAt(idx int) image.Image {
 	if err := d.advanceCanvasToLocked(idx); err != nil {
 		return d.firstFrame
 	}
-	return cloneRGBAImage(d.renderOutSlotLocked(d.ringSlot))
+	snap := cloneRGBAImage(d.canvas)
+	if d.xf != nil && !d.xf.IsNoop() {
+		d.xf.TransformRGBA(snap)
+	}
+	return snap
 }
 
 // decodeAnimatedWebP parses an extended WebP (VP8X + ANIM + ANMF) container in pure Go,
@@ -335,7 +415,7 @@ func decodeAnimatedWebP(ctx context.Context, path string, data []byte, fileSize 
 		if err != nil || len(frames) == 0 {
 			return nil, fmt.Errorf("animated WebP frame decode failed: %w", err)
 		}
-		return assetFromImageColorManaged(path, FormatWebP, "WebP", fileSize, frames[0], data, nil, 0, 0), nil
+		return assetFromOwnedImageColorManaged(path, FormatWebP, "WebP", fileSize, frames[0], data, nil, 0, 0), nil
 	}
 
 	budget := max(frameBudget(image.Config{Width: canvasW, Height: canvasH}), 2)
@@ -462,11 +542,7 @@ func decodeWebPAnimationFrames(ctx context.Context, data []byte, limitFrames int
 			subRect := image.Rect(fx, fy, fx+fw, fy+fh).Intersect(canvas.Bounds())
 			if !subRect.Empty() {
 				srcPt := image.Pt(subRect.Min.X-fx+subImg.Bounds().Min.X, subRect.Min.Y-fy+subImg.Bounds().Min.Y)
-				op := draw.Over
-				if noBlend {
-					op = draw.Src
-				}
-				draw.Draw(canvas, subRect, subImg, srcPt, op)
+				compositeWebPFrame(canvas, subRect, subImg, srcPt, noBlend)
 			}
 
 			snap := image.NewRGBA(canvas.Bounds())

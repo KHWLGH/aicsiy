@@ -149,8 +149,14 @@ func readTIFFIFDMetadata(data []byte, bo binary.ByteOrder, ifdOff uint32) (orien
 	for i := 0; i < count && off+12 <= len(data); i++ {
 		tag := bo.Uint16(data[off : off+2])
 		switch tag {
-		case 274: // Orientation (SHORT)
-			v := int(bo.Uint16(data[off+8 : off+10]))
+		case 274: // Orientation (SHORT or LONG)
+			typ := bo.Uint16(data[off+2 : off+4])
+			var v int
+			if typ == 4 {
+				v = int(bo.Uint32(data[off+8 : off+12]))
+			} else if typ == 3 {
+				v = int(bo.Uint16(data[off+8 : off+10]))
+			}
 			if v >= 1 && v <= 8 {
 				orient = v
 			}
@@ -441,10 +447,14 @@ func buildSingleEntryICO(e icoDirEntry) []byte {
 func decodeICOBytes(data []byte) (image.Image, error) {
 	if entries := parseICOEntries(data); len(entries) > 0 {
 		if img, err := ico.Decode(bytes.NewReader(buildSingleEntryICO(entries[0]))); err == nil {
-			return img, nil
+			return unwrapPicsetImage(img), nil
 		}
 	}
-	return ico.Decode(bytes.NewReader(data))
+	img, err := ico.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	return unwrapPicsetImage(img), nil
 }
 
 func decodeICOPage(path string, data []byte, size int64, page int) (*Asset, error) {
@@ -458,7 +468,7 @@ func decodeICOPage(path string, data []byte, size int64, page int) (*Asset, erro
 		if err != nil {
 			return nil, err
 		}
-		return assetFromImageColorManaged(path, FormatICO, label, size, img, nil, nil, 0, 0), nil
+		return assetFromOwnedImageColorManaged(path, FormatICO, label, size, unwrapPicsetImage(img), nil, nil, 0, 0), nil
 	}
 	if page < 0 || page >= len(entries) {
 		page = 0
@@ -472,7 +482,7 @@ func decodeICOPage(path string, data []byte, size int64, page int) (*Asset, erro
 			return nil, err
 		}
 	}
-	asset := assetFromImageColorManaged(path, FormatICO, label, size, img, nil, nil, 0, 0)
+	asset := assetFromOwnedImageColorManaged(path, FormatICO, label, size, unwrapPicsetImage(img), nil, nil, 0, 0)
 	asset.PageIndex = page
 	if len(entries) > 1 {
 		asset.PageCount = len(entries)

@@ -26,7 +26,8 @@ var (
 	// ShellThumbOptionalExts are registered only when no OS or third-party WIC/Shell handler exists.
 	ShellThumbOptionalExts = []string{".jxl"}
 
-	procRegEnumKeyExW = modAdvapi32.NewProc("RegEnumKeyExW")
+	procRegEnumKeyExW   = modAdvapi32.NewProc("RegEnumKeyExW")
+	procRegQueryInfoKey = modAdvapi32.NewProc("RegQueryInfoKeyW")
 )
 
 // ShellThumbDLLPath returns the full path to aicsiy-thumb.dll beside the running executable, or "".
@@ -47,19 +48,23 @@ func IsShellThumbAvailable() bool {
 	return ShellThumbDLLPath() != ""
 }
 
-// IsShellThumbRegistered reports whether HKCU registers our CLSID pointing at an existing DLL
-// and at least one core extension points to ShellThumbCLSID.
+// IsShellThumbRegistered reports whether HKCU registers our CLSID pointing at the active
+// aicsiy-thumb.dll beside the executable and at least one core/optional extension points to ShellThumbCLSID.
 func IsShellThumbRegistered() bool {
-	return isShellThumbRegisteredAt(`Software\Classes`)
+	return isShellThumbRegisteredAt(`Software\Classes`, ShellThumbDLLPath())
 }
 
-func isShellThumbRegisteredAt(classesBase string) bool {
+func isShellThumbRegisteredAt(classesBase, wantDLL string) bool {
 	srvKey := classesBase + `\CLSID\` + ShellThumbCLSID + `\InprocServer32`
 	dllPath, ok := regQueryString(hkeyCurrentUser, srvKey, "")
 	if !ok || strings.TrimSpace(dllPath) == "" {
 		return false
 	}
-	if fi, err := os.Stat(strings.TrimSpace(dllPath)); err != nil || fi.IsDir() {
+	dllPath = strings.TrimSpace(dllPath)
+	if fi, err := os.Stat(dllPath); err != nil || fi.IsDir() {
+		return false
+	}
+	if wantDLL != "" && !strings.EqualFold(filepath.Clean(dllPath), filepath.Clean(wantDLL)) {
 		return false
 	}
 	for _, ext := range ShellThumbCoreExts {
@@ -68,7 +73,35 @@ func isShellThumbRegisteredAt(classesBase string) bool {
 			return true
 		}
 	}
+	for _, ext := range ShellThumbOptionalExts {
+		exKey := classesBase + `\` + ext + `\ShellEx\` + ShellThumbHandlerIID
+		if val, ok := regQueryString(hkeyCurrentUser, exKey, ""); ok && strings.EqualFold(strings.TrimSpace(val), ShellThumbCLSID) {
+			return true
+		}
+	}
 	return false
+}
+
+func regKeyIsEmpty(root uintptr, subKey string) bool {
+	subPtr, err := syscall.UTF16PtrFromString(subKey)
+	if err != nil {
+		return false
+	}
+	var hKey uintptr
+	if r0, _, _ := procRegOpenKeyExW.Call(root, uintptr(unsafe.Pointer(subPtr)), 0, keyRead, uintptr(unsafe.Pointer(&hKey))); r0 != 0 {
+		return false
+	}
+	defer procRegCloseKey.Call(hKey)
+	var subKeys, values uint32
+	r1, _, _ := procRegQueryInfoKey.Call(
+		hKey,
+		0, 0, 0,
+		uintptr(unsafe.Pointer(&subKeys)),
+		0, 0,
+		uintptr(unsafe.Pointer(&values)),
+		0, 0, 0, 0,
+	)
+	return r1 == 0 && subKeys == 0 && values == 0
 }
 
 // hasSystemJXLHandler reports whether Windows or a third-party package already provides
@@ -208,14 +241,24 @@ func unregisterShellThumbAt(classesBase string) error {
 		val, ok := regQueryString(hkeyCurrentUser, exKey, "")
 		if ok && strings.EqualFold(strings.TrimSpace(val), ShellThumbCLSID) {
 			regDeleteEmptySubKey(hkeyCurrentUser, exKey)
-			regDeleteEmptySubKey(hkeyCurrentUser, classesBase+`\`+ext+`\ShellEx`)
-			regDeleteEmptySubKey(hkeyCurrentUser, classesBase+`\`+ext)
+			shellExKey := classesBase + `\` + ext + `\ShellEx`
+			if regKeyIsEmpty(hkeyCurrentUser, shellExKey) {
+				regDeleteEmptySubKey(hkeyCurrentUser, shellExKey)
+			}
+			// Never delete classesBase+"\\"+ext if it has any sibling values (e.g. PerceivedType/Default) or subkeys.
+			extKey := classesBase + `\` + ext
+			if regKeyIsEmpty(hkeyCurrentUser, extKey) {
+				regDeleteEmptySubKey(hkeyCurrentUser, extKey)
+			}
 		}
 	}
 	clsidKey := classesBase + `\CLSID\` + ShellThumbCLSID
 	if p, err := syscall.UTF16PtrFromString(clsidKey); err == nil {
 		procRegDeleteTreeW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(p)))
 	}
-	regDeleteEmptySubKey(hkeyCurrentUser, classesBase+`\CLSID`)
+	clsidRoot := classesBase + `\CLSID`
+	if regKeyIsEmpty(hkeyCurrentUser, clsidRoot) {
+		regDeleteEmptySubKey(hkeyCurrentUser, clsidRoot)
+	}
 	return nil
 }

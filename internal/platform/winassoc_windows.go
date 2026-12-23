@@ -18,14 +18,16 @@ const (
 	keySetValue       = 0x0002
 	errorFileNotFound = 2
 	regSz             = 1
+	regExpandSz       = 2
 	regNone           = 0
 	shcneAssocChg     = 0x08000000
 	shcnfIdList       = 0x0000
 )
 
 var (
-	modAdvapi32           = syscall.NewLazyDLL("advapi32.dll")
-	modShell32            = syscall.NewLazyDLL("shell32.dll")
+	modAdvapi32                  = syscall.NewLazyDLL("advapi32.dll")
+	modShell32                   = syscall.NewLazyDLL("shell32.dll")
+	procExpandEnvironmentStrings = syscall.NewLazyDLL("kernel32.dll").NewProc("ExpandEnvironmentStringsW")
 	procRegCreateKeyExW   = modAdvapi32.NewProc("RegCreateKeyExW")
 	procRegOpenKeyExW     = modAdvapi32.NewProc("RegOpenKeyExW")
 	procRegQueryValueExW  = modAdvapi32.NewProc("RegQueryValueExW")
@@ -171,10 +173,45 @@ func regQueryString(root uintptr, subKey, valueName string) (string, bool) {
 		uintptr(unsafe.Pointer(&buf[0])),
 		uintptr(unsafe.Pointer(&cb)),
 	)
-	if r1 != 0 || typ != regSz || cb < 2 {
+	if r1 != 0 || (typ != regSz && typ != regExpandSz) || cb < 2 {
 		return "", false
 	}
-	return syscall.UTF16ToString(buf[:cb/2]), true
+	val := syscall.UTF16ToString(buf[:cb/2])
+	if typ == regExpandSz && strings.ContainsRune(val, '%') {
+		if expanded, ok := expandEnvString(val); ok {
+			return expanded, true
+		}
+	}
+	return val, true
+}
+
+func expandEnvString(s string) (string, bool) {
+	inPtr, err := syscall.UTF16PtrFromString(s)
+	if err != nil {
+		return s, false
+	}
+	var out [1024]uint16
+	n, _, _ := procExpandEnvironmentStrings.Call(
+		uintptr(unsafe.Pointer(inPtr)),
+		uintptr(unsafe.Pointer(&out[0])),
+		uintptr(len(out)),
+	)
+	if n == 0 {
+		return s, false
+	}
+	if int(n) > len(out) {
+		big := make([]uint16, n)
+		n2, _, _ := procExpandEnvironmentStrings.Call(
+			uintptr(unsafe.Pointer(inPtr)),
+			uintptr(unsafe.Pointer(&big[0])),
+			uintptr(len(big)),
+		)
+		if n2 == 0 || int(n2) > len(big) {
+			return s, false
+		}
+		return syscall.UTF16ToString(big[:n2]), true
+	}
+	return syscall.UTF16ToString(out[:n]), true
 }
 
 func regSetEmptyNone(root uintptr, subKey, valueName string) error {

@@ -1,4 +1,5 @@
 use std::io::{Cursor, Read};
+use std::sync::OnceLock;
 
 use ddsfile::{D3DFormat, Dds, DxgiFormat};
 use image::imageops::FilterType;
@@ -16,15 +17,18 @@ pub fn decode_thumbnail_premul_bgra(data: &[u8], max_side: u32) -> Option<(u32, 
     if data.len() < 4 || max_side == 0 {
         return None;
     }
-    // Check SVG directly (renders straight into premultiplied RGBA8 at target size).
     if looks_like_svg(data) {
         let (w, h, mut rgba) = decode_svg_premul_rgba(data, max_side)?;
         rgba_to_bgra_inplace(&mut rgba);
         return Some((w, h, rgba));
     }
-    let (w, h, rgba) = decode_thumbnail_rgba(data, max_side)?;
-    let bgra = straight_rgba_to_premul_bgra(&rgba);
-    Some((w, h, bgra))
+    let (w, h, mut rgba, already_premul) = decode_thumbnail_rgba_inner(data, max_side)?;
+    if already_premul {
+        rgba_to_bgra_inplace(&mut rgba);
+    } else {
+        straight_rgba_to_premul_bgra_inplace(&mut rgba);
+    }
+    Some((w, h, rgba))
 }
 
 /// Decodes into straight RGBA8 with longest side <= `max_side` (never upscaling).
@@ -32,28 +36,36 @@ pub fn decode_thumbnail_rgba(data: &[u8], max_side: u32) -> Option<(u32, u32, Ve
     if data.len() < 4 || max_side == 0 {
         return None;
     }
-    let img = if data.starts_with(b"8BPS") {
-        decode_psd(data)?
-    } else if data.starts_with(&[0x76, 0x2f, 0x31, 0x01]) {
-        decode_exr(data)?
-    } else if data.starts_with(b"DDS ") {
-        decode_dds(data, max_side)?
-    } else if data.starts_with(b"PK\x03\x04") {
-        decode_kra(data)?
-    } else if data.starts_with(b"qoif") {
-        decode_with_image(data, ImageFormat::Qoi)?
-    } else if is_jxl(data) {
-        decode_jxl(data)?
-    } else if looks_like_svg(data) {
+    if looks_like_svg(data) {
         let (w, h, mut premul) = decode_svg_premul_rgba(data, max_side)?;
         unpremul_rgba_inplace(&mut premul);
         return Some((w, h, premul));
+    }
+    let (w, h, mut rgba, already_premul) = decode_thumbnail_rgba_inner(data, max_side)?;
+    if already_premul {
+        unpremul_rgba_inplace(&mut rgba);
+    }
+    Some((w, h, rgba))
+}
+
+fn decode_thumbnail_rgba_inner(data: &[u8], max_side: u32) -> Option<(u32, u32, Vec<u8>, bool)> {
+    let (img, already_premul) = if data.starts_with(b"8BPS") {
+        (decode_psd(data)?, false)
+    } else if data.starts_with(&[0x76, 0x2f, 0x31, 0x01]) {
+        (decode_exr(data)?, false)
+    } else if data.starts_with(b"DDS ") {
+        decode_dds(data, max_side)?
+    } else if data.starts_with(b"PK\x03\x04") {
+        (decode_kra(data)?, false)
+    } else if data.starts_with(b"qoif") {
+        (decode_with_image(data, ImageFormat::Qoi)?, false)
+    } else if is_jxl(data) {
+        decode_jxl(data)?
     } else {
-        // Fallback: TGA (no strict leading magic).
-        decode_tga(data)?
+        (decode_tga(data)?, false)
     };
     let (w, h) = (img.width(), img.height());
-    if w == 0 || h == 0 || w > MAX_DIM || h > MAX_DIM || (w as u64) * (h as u64) > MAX_PIXELS {
+    if !dims_safe(w, h) {
         return None;
     }
     let (tw, th) = fit_dims(w, h, max_side);
@@ -62,7 +74,7 @@ pub fn decode_thumbnail_rgba(data: &[u8], max_side: u32) -> Option<(u32, u32, Ve
     } else {
         image::imageops::resize(&img, tw, th, FilterType::Triangle)
     };
-    Some((out.width(), out.height(), out.into_raw()))
+    Some((out.width(), out.height(), out.into_raw(), already_premul))
 }
 
 fn fit_dims(w: u32, h: u32, max_side: u32) -> (u32, u32) {
@@ -80,23 +92,23 @@ fn dims_safe(w: u32, h: u32) -> bool {
     w > 0 && h > 0 && w <= MAX_DIM && h <= MAX_DIM && (w as u64) * (h as u64) <= MAX_PIXELS
 }
 
-fn straight_rgba_to_premul_bgra(rgba: &[u8]) -> Vec<u8> {
-    let mut out = vec![0u8; rgba.len()];
-    for (s, d) in rgba.chunks_exact(4).zip(out.chunks_exact_mut(4)) {
-        let a = s[3] as u32;
+fn straight_rgba_to_premul_bgra_inplace(buf: &mut [u8]) {
+    for px in buf.chunks_exact_mut(4) {
+        let a = px[3] as u32;
         if a == 255 {
-            d[0] = s[2];
-            d[1] = s[1];
-            d[2] = s[0];
-            d[3] = 255;
-        } else if a != 0 {
-            d[0] = ((s[2] as u32 * a + 127) / 255) as u8;
-            d[1] = ((s[1] as u32 * a + 127) / 255) as u8;
-            d[2] = ((s[0] as u32 * a + 127) / 255) as u8;
-            d[3] = a as u8;
+            px.swap(0, 2);
+        } else if a == 0 {
+            px[0] = 0;
+            px[1] = 0;
+            px[2] = 0;
+        } else {
+            let r = px[0] as u32;
+            let b = px[2] as u32;
+            px[0] = ((b * a + 127) / 255) as u8;
+            px[1] = ((px[1] as u32 * a + 127) / 255) as u8;
+            px[2] = ((r * a + 127) / 255) as u8;
         }
     }
-    out
 }
 
 fn rgba_to_bgra_inplace(buf: &mut [u8]) {
@@ -116,16 +128,36 @@ fn unpremul_rgba_inplace(buf: &mut [u8]) {
     }
 }
 
+const SRGB_LUT_LEN: usize = 4096;
+
+fn srgb_lut() -> &'static [u8; SRGB_LUT_LEN] {
+    static LUT: OnceLock<[u8; SRGB_LUT_LEN]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut t = [0u8; SRGB_LUT_LEN];
+        let denom = (SRGB_LUT_LEN - 1) as f32;
+        for (i, slot) in t.iter_mut().enumerate() {
+            let v = i as f32 / denom;
+            let s = if v <= 0.0031308 {
+                v * 12.92
+            } else {
+                1.055 * v.powf(1.0 / 2.4) - 0.055
+            };
+            *slot = (s.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        }
+        t
+    })
+}
+
+#[inline(always)]
 fn srgb_u8_from_linear(v: f32) -> u8 {
     if !v.is_finite() || v <= 0.0 {
         return 0;
     }
-    let s = if v <= 0.0031308 {
-        v * 12.92
-    } else {
-        1.055 * v.powf(1.0 / 2.4) - 0.055
-    };
-    (s.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+    if v >= 1.0 {
+        return 255;
+    }
+    let idx = (v * (SRGB_LUT_LEN - 1) as f32 + 0.5) as usize;
+    srgb_lut()[idx.min(SRGB_LUT_LEN - 1)]
 }
 
 fn decode_with_image(data: &[u8], fmt: ImageFormat) -> Option<RgbaImage> {
@@ -191,9 +223,16 @@ fn decode_psd(data: &[u8]) -> Option<RgbaImage> {
             break;
         }
         if (id == 1036 || id == 1033) && sz > 28 {
+            let fmt_code = be_u32(data, d_off).unwrap_or(0);
             let jpg = &data[d_off + 28..d_end];
-            if jpg.starts_with(&[0xFF, 0xD8]) {
-                if let Some(img) = decode_with_image(jpg, ImageFormat::Jpeg) {
+            if fmt_code == 1 && jpg.starts_with(&[0xFF, 0xD8]) {
+                if let Some(mut img) = decode_with_image(jpg, ImageFormat::Jpeg) {
+                    if id == 1033 {
+                        // Legacy Photoshop resource 1033 stores BGR channel order.
+                        for px in img.as_mut().chunks_exact_mut(4) {
+                            px.swap(0, 2);
+                        }
+                    }
                     return Some(img);
                 }
             }
@@ -201,7 +240,8 @@ fn decode_psd(data: &[u8]) -> Option<RgbaImage> {
         rp = d_end.checked_add(sz & 1)?;
     }
 
-    // Fallback: skip Layer & Mask Info section and decode flattened composite Image Data.
+    // Fallback: inspect Layer & Mask Info layerCount (< 0 means composite has real transparency
+    // matted against white) and skip to flattened composite Image Data.
     pos = res_end;
     let lm_len = if version == 2 {
         let hi = be_u32(data, pos)? as u64;
@@ -213,6 +253,26 @@ fn decode_psd(data: &[u8]) -> Option<RgbaImage> {
         pos = pos.checked_add(4)?;
         l
     };
+    let mut composite_has_alpha = false;
+    if lm_len >= 10 {
+        let li_len = if version == 2 {
+            let hi = be_u32(data, pos).unwrap_or(0) as u64;
+            let lo = be_u32(data, pos + 4).unwrap_or(0) as u64;
+            if hi == 0 && lo >= 2 && pos + 10 <= data.len() {
+                let lc = be_u16(data, pos + 8).unwrap_or(0) as i16;
+                composite_has_alpha = lc < 0;
+            }
+            hi | lo
+        } else {
+            let l = be_u32(data, pos).unwrap_or(0) as u64;
+            if l >= 2 && pos + 6 <= data.len() {
+                let lc = be_u16(data, pos + 4).unwrap_or(0) as i16;
+                composite_has_alpha = lc < 0;
+            }
+            l
+        };
+        let _ = li_len;
+    }
     pos = pos.checked_add(lm_len)?;
     if pos + 2 > data.len() {
         return None;
@@ -234,7 +294,11 @@ fn decode_psd(data: &[u8]) -> Option<RgbaImage> {
         4 => 4usize,          // CMYK
         _ => return None,
     };
-    let read_ch = channels.min(need_ch + 1);
+    let read_ch = if composite_has_alpha {
+        channels.min(need_ch + 1)
+    } else {
+        channels.min(need_ch)
+    };
 
     let planes = match compression {
         0 => {
@@ -287,33 +351,62 @@ fn decode_psd(data: &[u8]) -> Option<RgbaImage> {
         }
     };
 
+    let unmatte_white = |c_u8: u8, a_u8: u8| -> u8 {
+        if a_u8 == 0 {
+            return 0;
+        }
+        if a_u8 == 255 {
+            return c_u8;
+        }
+        let a = a_u8 as f32 / 255.0;
+        let c = c_u8 as f32 / 255.0;
+        (((c - (1.0 - a)) / a).clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+    };
     let mut rgba = vec![255u8; w * h * 4];
     for i in 0..w * h {
         let di = i * 4;
         match color_mode {
             1 => {
-                let v = sample_u8(0, i);
+                let a = if composite_has_alpha && read_ch >= 2 { sample_u8(1, i) } else { 255 };
+                let v = if composite_has_alpha && read_ch >= 2 { unmatte_white(sample_u8(0, i), a) } else { sample_u8(0, i) };
                 rgba[di] = v;
                 rgba[di + 1] = v;
                 rgba[di + 2] = v;
-                rgba[di + 3] = if read_ch >= 2 { sample_u8(1, i) } else { 255 };
+                rgba[di + 3] = a;
             }
             3 => {
-                rgba[di] = sample_u8(0, i);
-                rgba[di + 1] = sample_u8(1, i);
-                rgba[di + 2] = sample_u8(2, i);
-                rgba[di + 3] = if read_ch >= 4 { sample_u8(3, i) } else { 255 };
+                let a = if composite_has_alpha && read_ch >= 4 { sample_u8(3, i) } else { 255 };
+                if composite_has_alpha && read_ch >= 4 {
+                    rgba[di] = unmatte_white(sample_u8(0, i), a);
+                    rgba[di + 1] = unmatte_white(sample_u8(1, i), a);
+                    rgba[di + 2] = unmatte_white(sample_u8(2, i), a);
+                } else {
+                    rgba[di] = sample_u8(0, i);
+                    rgba[di + 1] = sample_u8(1, i);
+                    rgba[di + 2] = sample_u8(2, i);
+                }
+                rgba[di + 3] = a;
             }
             4 => {
                 // PSD stores CMYK inverted (0 = full ink, 255 = no ink).
+                let a = if composite_has_alpha && read_ch >= 5 { sample_u8(4, i) } else { 255 };
                 let c = sample_u8(0, i) as f32 / 255.0;
                 let m = sample_u8(1, i) as f32 / 255.0;
                 let y = sample_u8(2, i) as f32 / 255.0;
                 let k = sample_u8(3, i) as f32 / 255.0;
-                rgba[di] = (c * k * 255.0 + 0.5) as u8;
-                rgba[di + 1] = (m * k * 255.0 + 0.5) as u8;
-                rgba[di + 2] = (y * k * 255.0 + 0.5) as u8;
-                rgba[di + 3] = if read_ch >= 5 { sample_u8(4, i) } else { 255 };
+                let r = (c * k * 255.0 + 0.5) as u8;
+                let g = (m * k * 255.0 + 0.5) as u8;
+                let b = (y * k * 255.0 + 0.5) as u8;
+                if composite_has_alpha && read_ch >= 5 {
+                    rgba[di] = unmatte_white(r, a);
+                    rgba[di + 1] = unmatte_white(g, a);
+                    rgba[di + 2] = unmatte_white(b, a);
+                } else {
+                    rgba[di] = r;
+                    rgba[di + 1] = g;
+                    rgba[di + 2] = b;
+                }
+                rgba[di + 3] = a;
             }
             _ => return None,
         }
@@ -426,16 +519,48 @@ fn decode_exr(data: &[u8]) -> Option<RgbaImage> {
         .from_buffered(Cursor::new(data))
         .ok()?;
 
-    let (w, h, buf) = decoded.layer_data.channel_data.pixels;
+    let (w, h, mut buf) = decoded.layer_data.channel_data.pixels;
     if buf.is_empty() || !dims_safe(w as u32, h as u32) {
         return None;
     }
 
-    // Simple Reinhard tone mapping with median/mean exposure anchor -> sRGB8.
+    // Match Go's normalizeEXRAlpha: RGB-only EXRs populated with all-zero A should render opaque.
+    let mut any_alpha = false;
+    let mut any_rgb = false;
+    for px in buf.chunks_exact(4) {
+        if px[3] > 1e-4 {
+            any_alpha = true;
+            break;
+        }
+        if px[0] > 0.0 || px[1] > 0.0 || px[2] > 0.0 {
+            any_rgb = true;
+        }
+    }
+    if !any_alpha && any_rgb {
+        for px in buf.chunks_exact_mut(4) {
+            px[3] = 1.0;
+        }
+    }
+
+    // Un-premultiply before tone-mapping (EXR channels are premultiplied linear).
+    for px in buf.chunks_exact_mut(4) {
+        let a = px[3];
+        if a > 1e-4 && a < 0.9999 {
+            let inv = 1.0 / a;
+            px[0] *= inv;
+            px[1] *= inv;
+            px[2] *= inv;
+        }
+    }
+
+    // Simple Reinhard tone mapping with median/mean exposure anchor -> sRGB8 LUT.
     let mut sum_l = 0.0f64;
     let mut cnt = 0usize;
     let step = ((w * h) / 4096).max(1);
     for px in buf.chunks_exact(4).step_by(step) {
+        if px[3] <= 1e-4 {
+            continue;
+        }
         let l: f32 = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
         if l.is_finite() && l > 1e-4 {
             sum_l += (l as f64).ln();
@@ -471,52 +596,60 @@ enum DdsPixKind {
     Bc2,
     Bc3,
     Bc4,
+    Bc4Snorm,
     Bc5,
+    Bc5Snorm,
 }
 
-fn dds_kind(dds: &Dds) -> Option<DdsPixKind> {
+fn dds_kind(dds: &Dds) -> Option<(DdsPixKind, bool)> {
     if let Some(dxgi) = dds.get_dxgi_format() {
         return match dxgi {
-            DxgiFormat::R8G8B8A8_UNorm | DxgiFormat::R8G8B8A8_UNorm_sRGB => Some(DdsPixKind::Rgba8),
+            DxgiFormat::R8G8B8A8_UNorm | DxgiFormat::R8G8B8A8_UNorm_sRGB => Some((DdsPixKind::Rgba8, false)),
             DxgiFormat::B8G8R8A8_UNorm
             | DxgiFormat::B8G8R8A8_UNorm_sRGB
             | DxgiFormat::B8G8R8X8_UNorm
-            | DxgiFormat::B8G8R8X8_UNorm_sRGB => Some(DdsPixKind::Bgra8),
-            DxgiFormat::BC1_UNorm | DxgiFormat::BC1_UNorm_sRGB => Some(DdsPixKind::Bc1),
-            DxgiFormat::BC2_UNorm | DxgiFormat::BC2_UNorm_sRGB => Some(DdsPixKind::Bc2),
-            DxgiFormat::BC3_UNorm | DxgiFormat::BC3_UNorm_sRGB => Some(DdsPixKind::Bc3),
-            DxgiFormat::BC4_UNorm | DxgiFormat::BC4_SNorm => Some(DdsPixKind::Bc4),
-            DxgiFormat::BC5_UNorm | DxgiFormat::BC5_SNorm => Some(DdsPixKind::Bc5),
+            | DxgiFormat::B8G8R8X8_UNorm_sRGB => Some((DdsPixKind::Bgra8, false)),
+            DxgiFormat::BC1_UNorm | DxgiFormat::BC1_UNorm_sRGB => Some((DdsPixKind::Bc1, false)),
+            DxgiFormat::BC2_UNorm | DxgiFormat::BC2_UNorm_sRGB => Some((DdsPixKind::Bc2, false)),
+            DxgiFormat::BC3_UNorm | DxgiFormat::BC3_UNorm_sRGB => Some((DdsPixKind::Bc3, false)),
+            DxgiFormat::BC4_UNorm => Some((DdsPixKind::Bc4, false)),
+            DxgiFormat::BC4_SNorm => Some((DdsPixKind::Bc4Snorm, false)),
+            DxgiFormat::BC5_UNorm => Some((DdsPixKind::Bc5, false)),
+            DxgiFormat::BC5_SNorm => Some((DdsPixKind::Bc5Snorm, false)),
             _ => None,
         };
     }
     if let Some(d3d) = dds.get_d3d_format() {
         return match d3d {
-            D3DFormat::A8B8G8R8 | D3DFormat::X8B8G8R8 => Some(DdsPixKind::Rgba8),
-            D3DFormat::A8R8G8B8 | D3DFormat::X8R8G8B8 => Some(DdsPixKind::Bgra8),
-            D3DFormat::R8G8B8 => Some(DdsPixKind::Bgr8),
-            D3DFormat::DXT1 => Some(DdsPixKind::Bc1),
-            D3DFormat::DXT2 | D3DFormat::DXT3 => Some(DdsPixKind::Bc2),
-            D3DFormat::DXT4 | D3DFormat::DXT5 => Some(DdsPixKind::Bc3),
+            D3DFormat::A8B8G8R8 | D3DFormat::X8B8G8R8 => Some((DdsPixKind::Rgba8, false)),
+            D3DFormat::A8R8G8B8 | D3DFormat::X8R8G8B8 => Some((DdsPixKind::Bgra8, false)),
+            D3DFormat::R8G8B8 => Some((DdsPixKind::Bgr8, false)),
+            D3DFormat::DXT1 => Some((DdsPixKind::Bc1, false)),
+            D3DFormat::DXT2 => Some((DdsPixKind::Bc2, true)),
+            D3DFormat::DXT3 => Some((DdsPixKind::Bc2, false)),
+            D3DFormat::DXT4 => Some((DdsPixKind::Bc3, true)),
+            D3DFormat::DXT5 => Some((DdsPixKind::Bc3, false)),
             _ => None,
         };
     }
     let spf = &dds.header.spf;
     if let Some(ref cc) = spf.fourcc {
         return match cc.0 {
-            0x31545844 => Some(DdsPixKind::Bc1), // DXT1
-            0x32545844 | 0x33545844 => Some(DdsPixKind::Bc2), // DXT2/3
-            0x34545844 | 0x35545844 => Some(DdsPixKind::Bc3), // DXT4/5
-            0x31495441 => Some(DdsPixKind::Bc4), // ATI1
-            0x32495441 => Some(DdsPixKind::Bc5), // ATI2
+            0x31545844 => Some((DdsPixKind::Bc1, false)), // DXT1
+            0x32545844 => Some((DdsPixKind::Bc2, true)),  // DXT2 (premul)
+            0x33545844 => Some((DdsPixKind::Bc2, false)), // DXT3
+            0x34545844 => Some((DdsPixKind::Bc3, true)),  // DXT4 (premul)
+            0x35545844 => Some((DdsPixKind::Bc3, false)), // DXT5
+            0x31495441 => Some((DdsPixKind::Bc4, false)), // ATI1
+            0x32495441 => Some((DdsPixKind::Bc5, false)), // ATI2
             _ => None,
         };
     }
     match (spf.rgb_bit_count, spf.r_bit_mask, spf.g_bit_mask, spf.b_bit_mask) {
-        (Some(32), Some(0x00FF0000), Some(0x0000FF00), Some(0x000000FF)) => Some(DdsPixKind::Bgra8),
-        (Some(32), Some(0x000000FF), Some(0x0000FF00), Some(0x00FF0000)) => Some(DdsPixKind::Rgba8),
-        (Some(24), Some(0x00FF0000), Some(0x0000FF00), Some(0x000000FF)) => Some(DdsPixKind::Bgr8),
-        (Some(24), Some(0x000000FF), Some(0x0000FF00), Some(0x00FF0000)) => Some(DdsPixKind::Rgb8),
+        (Some(32), Some(0x00FF0000), Some(0x0000FF00), Some(0x000000FF)) => Some((DdsPixKind::Bgra8, false)),
+        (Some(32), Some(0x000000FF), Some(0x0000FF00), Some(0x00FF0000)) => Some((DdsPixKind::Rgba8, false)),
+        (Some(24), Some(0x00FF0000), Some(0x0000FF00), Some(0x000000FF)) => Some((DdsPixKind::Bgr8, false)),
+        (Some(24), Some(0x000000FF), Some(0x0000FF00), Some(0x00FF0000)) => Some((DdsPixKind::Rgb8, false)),
         _ => None,
     }
 }
@@ -527,19 +660,19 @@ fn dds_mip_size(kind: DdsPixKind, w: u32, h: u32) -> usize {
     match kind {
         DdsPixKind::Rgba8 | DdsPixKind::Bgra8 => w * h * 4,
         DdsPixKind::Rgb8 | DdsPixKind::Bgr8 => w * h * 3,
-        DdsPixKind::Bc1 | DdsPixKind::Bc4 => ((w + 3) / 4) * ((h + 3) / 4) * 8,
-        DdsPixKind::Bc2 | DdsPixKind::Bc3 | DdsPixKind::Bc5 => ((w + 3) / 4) * ((h + 3) / 4) * 16,
+        DdsPixKind::Bc1 | DdsPixKind::Bc4 | DdsPixKind::Bc4Snorm => ((w + 3) / 4) * ((h + 3) / 4) * 8,
+        DdsPixKind::Bc2 | DdsPixKind::Bc3 | DdsPixKind::Bc5 | DdsPixKind::Bc5Snorm => ((w + 3) / 4) * ((h + 3) / 4) * 16,
     }
 }
 
-fn decode_dds(data: &[u8], max_side: u32) -> Option<RgbaImage> {
+fn decode_dds(data: &[u8], max_side: u32) -> Option<(RgbaImage, bool)> {
     let dds = Dds::read(&mut Cursor::new(data)).ok()?;
     let w0 = dds.get_width();
     let h0 = dds.get_height();
     if !dims_safe(w0, h0) {
         return None;
     }
-    let kind = dds_kind(&dds)?;
+    let (kind, premul) = dds_kind(&dds)?;
     let mip_count = dds.get_num_mipmap_levels().max(1);
     let layer0 = dds.get_data(0).ok()?;
 
@@ -611,9 +744,11 @@ fn decode_dds(data: &[u8], max_side: u32) -> Option<RgbaImage> {
         DdsPixKind::Bc2 => decode_bc_blocks(mip, w, h, 16, decode_bc2_block),
         DdsPixKind::Bc3 => decode_bc_blocks(mip, w, h, 16, decode_bc3_block),
         DdsPixKind::Bc4 => decode_bc_blocks(mip, w, h, 8, decode_bc4_block),
+        DdsPixKind::Bc4Snorm => decode_bc_blocks(mip, w, h, 8, decode_bc4_snorm_block),
         DdsPixKind::Bc5 => decode_bc_blocks(mip, w, h, 16, decode_bc5_block),
+        DdsPixKind::Bc5Snorm => decode_bc_blocks(mip, w, h, 16, decode_bc5_snorm_block),
     };
-    RgbaImage::from_raw(w, h, rgba)
+    Some((RgbaImage::from_raw(w, h, rgba)?, premul))
 }
 
 fn rgb565(c: u16) -> [u8; 3] {
@@ -749,6 +884,42 @@ fn decode_bc4_block(b: &[u8], out: &mut [[u8; 4]; 16]) {
     }
 }
 
+fn decode_bc4_snorm_channel(b: &[u8]) -> [u8; 16] {
+    let a0 = (b[0] as i8).max(-127) as i32;
+    let a1 = (b[1] as i8).max(-127) as i32;
+    let mut pal = [0i32; 8];
+    pal[0] = a0;
+    pal[1] = a1;
+    if a0 > a1 {
+        for i in 1..=6i32 {
+            pal[(i + 1) as usize] = ((7 - i) * a0 + i * a1) / 7;
+        }
+    } else {
+        for i in 1..=4i32 {
+            pal[(i + 1) as usize] = ((5 - i) * a0 + i * a1) / 5;
+        }
+        pal[6] = -127;
+        pal[7] = 127;
+    }
+    let mut bits = 0u64;
+    for i in 0..6 {
+        bits |= (b[2 + i] as u64) << (i * 8);
+    }
+    let mut out = [0u8; 16];
+    for i in 0..16 {
+        let v = pal[((bits >> (i * 3)) & 7) as usize];
+        out[i] = (v + 128).clamp(0, 255) as u8;
+    }
+    out
+}
+
+fn decode_bc4_snorm_block(b: &[u8], out: &mut [[u8; 4]; 16]) {
+    let r = decode_bc4_snorm_channel(b);
+    for i in 0..16 {
+        out[i] = [r[i], r[i], r[i], 255];
+    }
+}
+
 fn decode_bc5_block(b: &[u8], out: &mut [[u8; 4]; 16]) {
     let r = decode_bc4_channel(&b[0..8]);
     let g = decode_bc4_channel(&b[8..16]);
@@ -757,18 +928,30 @@ fn decode_bc5_block(b: &[u8], out: &mut [[u8; 4]; 16]) {
     }
 }
 
+fn decode_bc5_snorm_block(b: &[u8], out: &mut [[u8; 4]; 16]) {
+    let r = decode_bc4_snorm_channel(&b[0..8]);
+    let g = decode_bc4_snorm_channel(&b[8..16]);
+    for i in 0..16 {
+        out[i] = [r[i], g[i], 128, 255];
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 4. KRA (ZIP `preview.png` fast path + `mergedimage.png` fallback)
 // ---------------------------------------------------------------------------
+const MAX_ZIP_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+
 fn decode_kra(data: &[u8]) -> Option<RgbaImage> {
     let mut arc = ZipArchive::new(Cursor::new(data)).ok()?;
     for entry in ["preview.png", "mergedimage.png"] {
-        if let Ok(mut f) = arc.by_name(entry) {
-            if f.size() == 0 || f.size() > 64 * 1024 * 1024 {
+        if let Ok(f) = arc.by_name(entry) {
+            if f.size() == 0 || f.size() > MAX_ZIP_ENTRY_BYTES {
                 continue;
             }
             let mut buf = Vec::with_capacity(f.size().min(4 * 1024 * 1024) as usize);
-            if f.read_to_end(&mut buf).is_ok() {
+            if f.take(MAX_ZIP_ENTRY_BYTES + 1).read_to_end(&mut buf).is_ok()
+                && (buf.len() as u64) <= MAX_ZIP_ENTRY_BYTES
+            {
                 if let Some(img) = decode_with_image(&buf, ImageFormat::Png) {
                     return Some(img);
                 }
@@ -785,13 +968,19 @@ fn is_jxl(data: &[u8]) -> bool {
     data.starts_with(&[0xFF, 0x0A]) || (data.len() >= 12 && &data[0..12] == b"\x00\x00\x00\x0CJXL \x0D\x0A\x87\x0A")
 }
 
-fn decode_jxl(data: &[u8]) -> Option<RgbaImage> {
+fn decode_jxl(data: &[u8]) -> Option<(RgbaImage, bool)> {
     let img = JxlImage::builder().read(Cursor::new(data)).ok()?;
     let hdr = img.image_header();
     let (w, h) = (hdr.size.width, hdr.size.height);
     if !dims_safe(w, h) {
         return None;
     }
+    let alpha_associated = hdr
+        .metadata
+        .ec_info
+        .iter()
+        .find_map(|info| info.alpha_associated())
+        .unwrap_or(false);
     let render = img.render_frame(0).ok()?;
     let fb = render.image_all_channels();
     let ch = fb.channels();
@@ -820,7 +1009,7 @@ fn decode_jxl(data: &[u8]) -> Option<RgbaImage> {
             }
         }
     }
-    RgbaImage::from_raw(fw as u32, fh as u32, rgba)
+    Some((RgbaImage::from_raw(fw as u32, fh as u32, rgba)?, alpha_associated && ch >= 4))
 }
 
 // ---------------------------------------------------------------------------
@@ -907,6 +1096,11 @@ mod tests {
             println!("{rel}: thumb={}x{} ({} bytes)", w, h, bgra.len());
             assert!(w > 0 && h > 0 && w.max(h) <= 256, "{rel}: invalid dims {w}x{h}");
             assert_eq!(bgra.len(), (w as usize) * (h as usize) * 4);
+            if rel.ends_with("13_hdr_carrots_aswf.exr") {
+                let non_zero_alpha = bgra.chunks_exact(4).filter(|p| p[3] > 0).count();
+                let visible_rgb = bgra.chunks_exact(4).filter(|p| p[0] > 0 || p[1] > 0 || p[2] > 0).count();
+                assert!(non_zero_alpha > 0 && visible_rgb > 0, "EXR carrots rendered invisible/blank!");
+            }
         }
     }
 

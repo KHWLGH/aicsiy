@@ -44,6 +44,7 @@ type MetaRecord struct {
 	Hist     Histogram
 	MetaDone bool
 	PalDone  bool
+	metaGen  uint64
 	path     string
 	key      string
 	lruElem  *list.Element
@@ -52,6 +53,7 @@ type MetaRecord struct {
 type metaJob struct {
 	key    string
 	path   string
+	gen    uint64
 	target *MetaRecord
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -172,7 +174,7 @@ func (ms *MetaStore) runWorker() {
 			ms.mu.Lock()
 			delete(ms.activeMeta, mj)
 			updated := false
-			if r, exists := ms.records[mj.key]; exists && r == mj.target {
+			if r, exists := ms.records[mj.key]; exists && r == mj.target && r.metaGen == mj.gen {
 				if canceled {
 					// Superseded mid-flight: allow re-scheduling if the user returns to this image.
 					r.MetaDone = false
@@ -226,12 +228,15 @@ func (ms *MetaStore) Get(path string, thumb image.Image) MetaRecord {
 	key := cachePathKey(path)
 	ms.mu.Lock()
 	if ms.pendingMeta != nil && ms.pendingMeta.key != key {
+		ms.pendingMeta.target.metaGen++
 		ms.pendingMeta.target.MetaDone = false
 		ms.pendingMeta.cancel()
 		ms.pendingMeta = nil
 	}
 	for job := range ms.activeMeta {
 		if job.key != key {
+			job.target.metaGen++
+			job.target.MetaDone = false
 			job.cancel()
 		}
 	}
@@ -263,8 +268,9 @@ func (ms *MetaStore) Get(path string, thumb image.Image) MetaRecord {
 
 	if !rec.MetaDone {
 		rec.MetaDone = true // mark scheduled
+		rec.metaGen++
 		ctx, cancel := context.WithCancel(context.Background())
-		ms.pendingMeta = &metaJob{key: key, path: path, target: rec, ctx: ctx, cancel: cancel}
+		ms.pendingMeta = &metaJob{key: key, path: path, gen: rec.metaGen, target: rec, ctx: ctx, cancel: cancel}
 	}
 	if !rec.PalDone && thumb != nil {
 		rec.PalDone = true // mark scheduled
@@ -330,17 +336,17 @@ func ReadEXIFContext(ctx context.Context, path string) ImageMeta {
 			}
 		}
 	} else {
-		var fileSize int64
-		if info, err := os.Stat(path); err == nil {
-			m.ModTime = info.ModTime().Format("2006-01-02 15:04:05")
-			fileSize = info.Size()
-		}
-
 		f, err := os.Open(path)
 		if err != nil {
 			return m
 		}
 		defer f.Close()
+
+		var fileSize int64
+		if info, err := f.Stat(); err == nil {
+			m.ModTime = info.ModTime().Format("2006-01-02 15:04:05")
+			fileSize = info.Size()
+		}
 
 		ex, ok = imgmeta.Read(f, fileSize)
 	}

@@ -397,8 +397,20 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 	// Card 3: Windows System Integration (File Associations + Default Apps)
 	if runtime.GOOS == "windows" && st.Host != nil {
 		if !a.fileAssocValid {
-			a.fileAssocCached = st.Host.IsFileAssociated()
-			a.fileAssocValid = true
+			if a.shellExtras() == nil {
+				a.fileAssocCached = st.Host.IsFileAssociated()
+				a.fileAssocValid = true
+			} else if a.fileAssocBusy.CompareAndSwap(false, true) {
+				host := st.Host
+				go func() {
+					defer a.fileAssocBusy.Store(false)
+					val := host.IsFileAssociated()
+					host.Update(func() {
+						a.fileAssocCached = val
+						a.fileAssocValid = true
+					})
+				}()
+			}
 		}
 		assoc := a.fileAssocCached
 		myui.Column(c).FillWidth().Gap(7).Children(func() {
@@ -471,11 +483,28 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 				})
 				if thHost, ok := st.Host.(app.ShellThumbHost); ok {
 					if !a.shellThumbValid {
-						a.shellThumbAvail = thHost.IsShellThumbAvailable()
-						if a.shellThumbAvail {
-							a.shellThumbCached = thHost.IsShellThumbRegistered()
+						if a.shellExtras() == nil {
+							a.shellThumbAvail = thHost.IsShellThumbAvailable()
+							if a.shellThumbAvail {
+								a.shellThumbCached = thHost.IsShellThumbRegistered()
+							}
+							a.shellThumbValid = true
+						} else if a.shellThumbBusy.CompareAndSwap(false, true) {
+							host := st.Host
+							go func() {
+								defer a.shellThumbBusy.Store(false)
+								avail := thHost.IsShellThumbAvailable()
+								reg := false
+								if avail {
+									reg = thHost.IsShellThumbRegistered()
+								}
+								host.Update(func() {
+									a.shellThumbAvail = avail
+									a.shellThumbCached = reg
+									a.shellThumbValid = true
+								})
+							}()
 						}
-						a.shellThumbValid = true
 					}
 					if a.shellThumbAvail {
 						settingsDivider(c)
@@ -934,7 +963,7 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 			settingsDivider(c)
 			settingsToggleRowSub(c, "set-fit-noupscale", tr.SetFitNoUpscaleTitle, tr.SetFitNoUpscaleSub, st.Settings.FitNoUpscale, func() {
 				st.Settings.FitNoUpscale = !st.Settings.FitNoUpscale
-				st.Viewport.NoUpscaleFit = st.Settings.FitNoUpscale
+				st.ApplySettings()
 				st.PersistSettings()
 			})
 			settingsDivider(c)
@@ -945,7 +974,7 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 			settingsDivider(c)
 			settingsToggleRow(c, "set-pixel", tr.SetPixelTitle, st.Settings.Pixelated, func() {
 				st.Settings.Pixelated = !st.Settings.Pixelated
-				st.Viewport.Pixelated = st.Settings.Pixelated
+				st.ApplySettings()
 				st.PersistSettings()
 			})
 			settingsDivider(c)

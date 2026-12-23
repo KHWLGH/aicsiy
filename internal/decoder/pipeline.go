@@ -13,6 +13,7 @@ import (
 	_ "image/png"
 	"io"
 	"math"
+	"math/bits"
 	"os"
 	"sync"
 	"time"
@@ -308,17 +309,18 @@ func DecodeThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGB
 	if err != nil || thumb == nil {
 		return thumb, err
 	}
-	if len(data) > 0 && len(radiance.ExtractICC(data)) > 0 {
-		radiance.ApplyNRGBAICC(thumb, data)
+	var icc []byte
+	if len(data) > 0 {
+		icc = radiance.ExtractICC(data)
+	}
+	if len(icc) > 0 {
+		radiance.ApplyNRGBAICCBytes(thumb, icc)
 	} else if sdrPrimaries == 12 || sdrPrimaries == 9 {
 		if radiance.ColorManagementEnabled() {
-			rgba := orientToRGBA(thumb, 1)
-			if _, changed := radiance.ApplySDRCICP(rgba, sdrPrimaries, 13); changed {
-				thumb = orientToNRGBA(rgba, 1)
-			}
+			radiance.ApplyNRGBASDRCICP(thumb, sdrPrimaries, 13)
 		}
 	} else {
-		radiance.ApplyNRGBAICC(thumb, nil)
+		radiance.ApplyNRGBAICCBytes(thumb, nil)
 	}
 	return thumb, nil
 }
@@ -524,16 +526,13 @@ func tryEmbeddedThumbFromReader(r io.ReadSeeker, size int64, format Format, maxS
 	return nil, nil, 0, false
 }
 
-func extractKRAPreviewThumb(data []byte, maxSide int) *image.NRGBA {
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+func extractKRAPreviewThumbReader(r io.ReaderAt, size int64, maxSide int) *image.NRGBA {
+	zr, err := zip.NewReader(r, size)
 	if err != nil {
 		return nil
 	}
 	for _, f := range zr.File {
-		if f.Name == "preview.png" || f.Name == "mergedimage.png" {
-			if f.Name == "mergedimage.png" {
-				continue // only use fast preview.png here; full fallback handles mergedimage.png
-			}
+		if f.Name == "preview.png" {
 			rc, err := f.Open()
 			if err != nil {
 				return nil
@@ -554,33 +553,136 @@ func extractKRAPreviewThumb(data []byte, maxSide int) *image.NRGBA {
 	return nil
 }
 
+func extractKRAPreviewThumb(data []byte, maxSide int) *image.NRGBA {
+	return extractKRAPreviewThumbReader(bytes.NewReader(data), int64(len(data)), maxSide)
+}
+
+func maskShiftBits(mask uint32) (shift int, maxVal uint32) {
+	if mask == 0 {
+		return 0, 0
+	}
+	shift = bits.TrailingZeros32(mask)
+	return shift, mask >> shift
+}
+
 func decodeDDSThumb(data []byte, maxSide int) *image.NRGBA {
-	cfg, err := dds.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+	if len(data) < 128 || string(data[0:4]) != "DDS " {
 		return nil
 	}
-	if max(cfg.Width, cfg.Height) <= maxSide {
+	sh := int(binary.LittleEndian.Uint32(data[12:16]))
+	sw := int(binary.LittleEndian.Uint32(data[16:20]))
+	mipCount := int(binary.LittleEndian.Uint32(data[28:32]))
+	pfFlags := binary.LittleEndian.Uint32(data[80:84])
+	bpp := int(binary.LittleEndian.Uint32(data[88:92]))
+	if sw <= 0 || sh <= 0 || max(sw, sh) <= maxSide {
 		return nil
 	}
-	// Select the smallest mip level whose longest side is still >= maxSide.
-	w, h := cfg.Width, cfg.Height
-	bestLevel := 0
-	for lvl := 1; lvl < 16; lvl++ {
-		nw, nh := max(w>>1, 1), max(h>>1, 1)
-		if max(nw, nh) < maxSide {
-			break
+	if mipCount > 1 {
+		// Select the smallest existing mip level whose longest side is still >= maxSide.
+		w, h := sw, sh
+		bestLevel := 0
+		for lvl := 1; lvl < mipCount && lvl < 16; lvl++ {
+			nw, nh := max(w>>1, 1), max(h>>1, 1)
+			if max(nw, nh) < maxSide {
+				break
+			}
+			w, h = nw, nh
+			bestLevel = lvl
 		}
-		w, h = nw, nh
-		bestLevel = lvl
+		if bestLevel > 0 {
+			if pi, err := (dds.Decoder{}).DecodeMipLevel(data, bestLevel); err == nil && pi != nil {
+				return MakePreview(unwrapPicsetImage(pi), maxSide)
+			}
+		}
 	}
-	if bestLevel == 0 {
-		return nil
+	// Fast direct box-sampling for single-mip uncompressed 24/32bpp DDS (avoids full-res decode).
+	if pfFlags&0x40 != 0 && pfFlags&0x04 == 0 && (bpp == 24 || bpp == 32) {
+		bytesPerPx := bpp / 8
+		if len(data) >= 128+sw*sh*bytesPerPx {
+			rMask := binary.LittleEndian.Uint32(data[92:96])
+			gMask := binary.LittleEndian.Uint32(data[96:100])
+			bMask := binary.LittleEndian.Uint32(data[100:104])
+			aMask := binary.LittleEndian.Uint32(data[104:108])
+			rSh, rMax := maskShiftBits(rMask)
+			gSh, gMax := maskShiftBits(gMask)
+			bSh, bMax := maskShiftBits(bMask)
+			hasA := pfFlags&0x01 != 0 && aMask != 0
+			aSh, aMax := maskShiftBits(aMask)
+			if rMax > 0 && gMax > 0 && bMax > 0 {
+				dw, dh := maxSide, maxSide
+				if sw >= sh {
+					dh = max(int(math.Round(float64(sh)*float64(maxSide)/float64(sw))), 1)
+				} else {
+					dw = max(int(math.Round(float64(sw)*float64(maxSide)/float64(sh))), 1)
+				}
+				ratio := math.Max(float64(sw)/float64(dw), float64(sh)/float64(dh))
+				k := min(max(int(math.Ceil(ratio)), 1), 4)
+				fx, fy := float64(sw)/float64(dw), float64(sh)/float64(dh)
+				cols := make([]int, dw*k)
+				for ox := 0; ox < dw; ox++ {
+					for i := 0; i < k; i++ {
+						cols[ox*k+i] = min(int((float64(ox)+(float64(i)+0.5)/float64(k))*fx), sw-1) * bytesPerPx
+					}
+				}
+				pix := data[128:]
+				stride := sw * bytesPerPx
+				dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
+				nSamples := uint64(k * k)
+				process := func(y0, y1 int) {
+					var rows [4]int
+					for oy := y0; oy < y1; oy++ {
+						for j := 0; j < k; j++ {
+							rows[j] = min(int((float64(oy)+(float64(j)+0.5)/float64(k))*fy), sh-1) * stride
+						}
+						dRow := dst.Pix[oy*dst.Stride : oy*dst.Stride+dw*4]
+						for ox := 0; ox < dw; ox++ {
+							var sr, sg, sb, sa uint64
+							cSlice := cols[ox*k : ox*k+k]
+							for j := 0; j < k; j++ {
+								rb := rows[j]
+								for _, coff := range cSlice {
+									off := rb + coff
+									var px uint32
+									if bytesPerPx == 4 {
+										px = binary.LittleEndian.Uint32(pix[off:])
+									} else {
+										px = uint32(pix[off]) | uint32(pix[off+1])<<8 | uint32(pix[off+2])<<16
+									}
+									r := ((px & rMask) >> rSh) * 255 / rMax
+									g := ((px & gMask) >> gSh) * 255 / gMax
+									b := ((px & bMask) >> bSh) * 255 / bMax
+									a := uint32(255)
+									if hasA {
+										a = ((px & aMask) >> aSh) * 255 / aMax
+									}
+									sr += uint64(r) * uint64(a)
+									sg += uint64(g) * uint64(a)
+									sb += uint64(b) * uint64(a)
+									sa += uint64(a)
+								}
+							}
+							o := ox * 4
+							if sa == 0 {
+								clear(dRow[o : o+4])
+							} else {
+								dRow[o+0] = uint8(min((sr+sa/2)/sa, 255))
+								dRow[o+1] = uint8(min((sg+sa/2)/sa, 255))
+								dRow[o+2] = uint8(min((sb+sa/2)/sa, 255))
+								dRow[o+3] = uint8((sa + nSamples/2) / nSamples)
+							}
+						}
+					}
+				}
+				if dw*dh >= 32768 {
+					runRowsRange(dh, process)
+				} else {
+					process(0, dh)
+				}
+				return dst
+			}
+		}
 	}
-	img, err := dds.DecodeMipLevel(bytes.NewReader(data), bestLevel)
-	if err != nil || img == nil {
-		return nil
-	}
-	return MakePreview(img, maxSide)
+	return nil
 }
 
 func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*image.NRGBA, []byte, uint16, error) {
@@ -628,6 +730,11 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 				_ = f.Close()
 				th, terr := decodeRAWPreviewThumb(jpgBytes, maxSide, rawOrient)
 				return th, jpgBytes, 0, terr
+			}
+		} else if format == FormatKRA {
+			if th := extractKRAPreviewThumbReader(f, size, maxSide); th != nil {
+				_ = f.Close()
+				return th, nil, 0, nil
 			}
 		} else if th, iccBuf, sdrPrim, ok := tryEmbeddedThumbFromReader(f, size, format, maxSide); ok {
 			_ = f.Close()
@@ -736,18 +843,18 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 				return fast, data, extractISOBMFFSDRPrimaries(data), nil
 			}
 		}
-		img, prim, tr, err := decodeNextGenThumbSource(format, data)
+		th, prim, tr, err := decodeNextGenThumb(format, data, maxSide)
 		if err != nil {
 			return nil, nil, 0, err
 		}
 		if tr == 16 || tr == 18 {
-			return MakePreview(radiance.CICPToSDRRGBA(MakePreview(img, maxSide), prim, tr), maxSide), nil, 0, nil
+			return th, nil, 0, nil
 		}
 		var sdrPrim uint16
 		if prim == 12 || prim == 9 {
 			sdrPrim = prim
 		}
-		return MakePreview(img, maxSide), data, sdrPrim, nil
+		return th, data, sdrPrim, nil
 	}
 
 	if format == FormatWebPAnimated {
@@ -1383,21 +1490,53 @@ func decodeAnimatedPNG(path string, data []byte, size int64) (*Asset, error) {
 
 // AssetFromImage wraps any decoded image.Image into an Asset with a zero-copy GPU bitmap and thumbnail.
 func AssetFromImage(path string, format Format, label string, size int64, img image.Image) *Asset {
-	return buildAssetFromImage(path, format, label, size, img, false, nil, nil, 0, 0)
+	return buildAssetFromImage(path, format, label, size, img, false, false, nil, nil, 0, 0)
 }
 
 // assetFromImageColorManaged applies ICC / SDR CICP / active monitor color management BEFORE
 // attachTiledDisplayRGBA and BEFORE building mipmaps, Preview, and Thumb so oversized fullRaster
 // zoom tiles maintain exact ICC parity and mipmaps/previews are never built twice.
 func assetFromImageColorManaged(path string, format Format, label string, size int64, img image.Image, rawData, explicitICC []byte, cicpPrimaries, cicpTransfer uint16) *Asset {
-	return buildAssetFromImage(path, format, label, size, img, true, rawData, explicitICC, cicpPrimaries, cicpTransfer)
+	return buildAssetFromImage(path, format, label, size, img, true, false, rawData, explicitICC, cicpPrimaries, cicpTransfer)
+}
+
+// assetFromOwnedImageColorManaged is identical to assetFromImageColorManaged except callers transfer
+// ownership of img so an *image.NRGBA can be premultiplied in-place and wrapped zero-copy as *image.RGBA.
+func assetFromOwnedImageColorManaged(path string, format Format, label string, size int64, img image.Image, rawData, explicitICC []byte, cicpPrimaries, cicpTransfer uint16) *Asset {
+	return buildAssetFromImage(path, format, label, size, img, true, true, rawData, explicitICC, cicpPrimaries, cicpTransfer)
 }
 
 func assetFromCICPColorManaged(path string, format Format, label string, size int64, img image.Image, rawData, explicitICC []byte, primaries, transfer uint16) *Asset {
 	if transfer == 16 || transfer == 18 {
 		return AssetFromCICP(path, format, label, size, img, primaries, transfer)
 	}
-	return assetFromImageColorManaged(path, format, label, size, img, rawData, explicitICC, primaries, transfer)
+	return assetFromOwnedImageColorManaged(path, format, label, size, img, rawData, explicitICC, primaries, transfer)
+}
+
+func premulOwnedNRGBAToRGBA(n *image.NRGBA) *image.RGBA {
+	w, h := n.Rect.Dx(), n.Rect.Dy()
+	if h > 0 && w > 0 {
+		runRowsRange(h, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				row := n.Pix[y*n.Stride : y*n.Stride+w*4]
+				for i := 0; i < len(row); i += 4 {
+					a := row[i+3]
+					if a == 255 {
+						continue
+					}
+					if a == 0 {
+						row[i+0], row[i+1], row[i+2] = 0, 0, 0
+						continue
+					}
+					a32 := uint32(a)
+					row[i+0] = uint8((uint32(row[i+0])*a32 + 127) / 255)
+					row[i+1] = uint8((uint32(row[i+1])*a32 + 127) / 255)
+					row[i+2] = uint8((uint32(row[i+2])*a32 + 127) / 255)
+				}
+			}
+		})
+	}
+	return &image.RGBA{Pix: n.Pix, Stride: n.Stride, Rect: n.Rect}
 }
 
 func applyRGBAColorManagement(rgba *image.RGBA, rawData, explicitICC []byte, cicpPrimaries, cicpTransfer uint16) (colorProf string, changed bool) {
@@ -1420,10 +1559,18 @@ func applyRGBAColorManagement(rgba *image.RGBA, rawData, explicitICC []byte, cic
 	return "", false
 }
 
-func buildAssetFromImage(path string, format Format, label string, size int64, img image.Image, manageColor bool, rawData, explicitICC []byte, cicpPrimaries, cicpTransfer uint16) *Asset {
+func buildAssetFromImage(path string, format Format, label string, size int64, img image.Image, manageColor, ownsImg bool, rawData, explicitICC []byte, cicpPrimaries, cicpTransfer uint16) *Asset {
 	wide, _ := img.(*radiance.Image)
 	bitDepth, hasAlpha, channels := inspectImageChannels(img, format)
-	rgba := orientToRGBA(img, 1)
+	var rgba *image.RGBA
+	if ownsImg && wide == nil {
+		if n, ok := img.(*image.NRGBA); ok && n.Rect.Min == (image.Point{}) && n.Stride == 4*n.Rect.Dx() {
+			rgba = premulOwnedNRGBAToRGBA(n)
+		}
+	}
+	if rgba == nil {
+		rgba = orientToRGBA(img, 1)
+	}
 	var colorProf string
 	if manageColor && wide == nil {
 		colorProf, _ = applyRGBAColorManagement(rgba, rawData, explicitICC, cicpPrimaries, cicpTransfer)

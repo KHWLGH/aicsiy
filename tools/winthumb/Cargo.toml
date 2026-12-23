@@ -29,5 +29,5 @@ resvg = "0.45"
 opt-level = "z"
 lto = true
 codegen-units = 1
-panic = "abort"
+panic = "unwind"
 strip = true

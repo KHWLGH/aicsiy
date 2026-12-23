@@ -71,10 +71,11 @@ func (a *Asset) PrepareDisplayLevels() *image.RGBA {
 	armDropOnUpload(baseBmp)
 
 	previewSrc := src
+	opaque := !a.HasAlpha
 	var built []*image.RGBA
 	var builtBmps []*ui.Bitmap
 	for max(src.Rect.Dx(), src.Rect.Dy()) > prebuiltMipMaxSide {
-		dst := halveSharpRGBA(src)
+		dst := halveSharpRGBAWithMode(src, opaque)
 		bmp := ui.NewBitmap(dst)
 		armDropOnUpload(bmp)
 		built = append(built, dst)
@@ -90,12 +91,18 @@ func (a *Asset) PrepareDisplayLevels() *image.RGBA {
 		for i := 0; i < len(built)-1; i++ {
 			built[i] = nil
 		}
+		var discard []*ui.Bitmap
 		a.mu.Lock()
-		if a.base != nil && len(a.levels) == 0 && len(a.levelBitmaps) == 0 {
+		if !a.closed.Load() && a.base != nil && len(a.levels) == 0 && len(a.levelBitmaps) == 0 {
 			a.levels = built
 			a.levelBitmaps = builtBmps
+		} else {
+			discard = builtBmps
 		}
 		a.mu.Unlock()
+		for _, bmp := range discard {
+			disposeBitmap(bmp)
+		}
 	}
 	return previewSrc
 }
@@ -178,7 +185,7 @@ func (a *Asset) DisplayBitmap(shrink float64) *ui.Bitmap {
 		}
 		a.mu.RUnlock()
 
-		dst := halveSharpRGBA(cur)
+		dst := halveSharpRGBAWithMode(cur, !a.HasAlpha)
 		bmp := ui.NewBitmap(dst)
 		armDropOnUpload(bmp)
 		a.mu.Lock()
@@ -224,10 +231,34 @@ func (a *Asset) DisplayBitmap(shrink float64) *ui.Bitmap {
 	return lastBmp
 }
 
+var sharpSlabPool sync.Pool
+
+func getSharpSlab(n int) *[]int32 {
+	if v := sharpSlabPool.Get(); v != nil {
+		sp := v.(*[]int32)
+		if cap(*sp) >= n {
+			*sp = (*sp)[:n]
+			return sp
+		}
+	}
+	s := make([]int32, n)
+	return &s
+}
+
+func putSharpSlab(sp *[]int32) {
+	if sp != nil && cap(*sp) <= 1<<20 {
+		sharpSlabPool.Put(sp)
+	}
+}
+
 // halveSharpRGBA downsamples src by 2x using an exact separable 6-tap Lanczos-3 kernel
 // ([+6, -35, +157, +157, -35, +6] / 256) with a per-worker L2-cache-resident 6-row ring buffer,
 // matching desktop Lanczos-3 viewers while preserving premultiplied alpha invariants.
 func halveSharpRGBA(src *image.RGBA) *image.RGBA {
+	return halveSharpRGBAWithMode(src, false)
+}
+
+func halveSharpRGBAWithMode(src *image.RGBA, opaque bool) *image.RGBA {
 	w, h := src.Rect.Dx(), src.Rect.Dy()
 	dw, dh := (w+1)/2, (h+1)/2
 	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
@@ -238,6 +269,117 @@ func halveSharpRGBA(src *image.RGBA) *image.RGBA {
 	innerEnd := max((w-3)/2, innerStart)
 	if innerEnd > dw {
 		innerEnd = dw
+	}
+
+	if opaque {
+		filterRowRGB := func(sy int, out []int32) {
+			if sy < 0 {
+				sy = 0
+			} else if sy >= h {
+				sy = h - 1
+			}
+			srow := src.Pix[sy*src.Stride : sy*src.Stride+w*4]
+			for x := 0; x < innerStart; x++ {
+				i0 := max(2*x-2, 0) * 4
+				i1 := max(2*x-1, 0) * 4
+				i2 := min(2*x, w-1) * 4
+				i3 := min(2*x+1, w-1) * 4
+				i4 := min(2*x+2, w-1) * 4
+				i5 := min(2*x+3, w-1) * 4
+				d := x * 3
+				out[d+0] = 6*(int32(srow[i0+0])+int32(srow[i5+0])) - 35*(int32(srow[i1+0])+int32(srow[i4+0])) + 157*(int32(srow[i2+0])+int32(srow[i3+0]))
+				out[d+1] = 6*(int32(srow[i0+1])+int32(srow[i5+1])) - 35*(int32(srow[i1+1])+int32(srow[i4+1])) + 157*(int32(srow[i2+1])+int32(srow[i3+1]))
+				out[d+2] = 6*(int32(srow[i0+2])+int32(srow[i5+2])) - 35*(int32(srow[i1+2])+int32(srow[i4+2])) + 157*(int32(srow[i2+2])+int32(srow[i3+2]))
+			}
+			if innerEnd > innerStart {
+				_ = out[innerEnd*3-1]
+				_ = srow[(2*(innerEnd-1)+3)*4+2]
+				for x := innerStart; x < innerEnd; x++ {
+					o := (2*x - 2) * 4
+					d := x * 3
+					out[d+0] = 6*(int32(srow[o+0])+int32(srow[o+20])) - 35*(int32(srow[o+4])+int32(srow[o+16])) + 157*(int32(srow[o+8])+int32(srow[o+12]))
+					out[d+1] = 6*(int32(srow[o+1])+int32(srow[o+21])) - 35*(int32(srow[o+5])+int32(srow[o+17])) + 157*(int32(srow[o+9])+int32(srow[o+13]))
+					out[d+2] = 6*(int32(srow[o+2])+int32(srow[o+22])) - 35*(int32(srow[o+6])+int32(srow[o+18])) + 157*(int32(srow[o+10])+int32(srow[o+14]))
+				}
+			}
+			for x := innerEnd; x < dw; x++ {
+				i0 := max(2*x-2, 0) * 4
+				i1 := max(2*x-1, 0) * 4
+				i2 := min(2*x, w-1) * 4
+				i3 := min(2*x+1, w-1) * 4
+				i4 := min(2*x+2, w-1) * 4
+				i5 := min(2*x+3, w-1) * 4
+				d := x * 3
+				out[d+0] = 6*(int32(srow[i0+0])+int32(srow[i5+0])) - 35*(int32(srow[i1+0])+int32(srow[i4+0])) + 157*(int32(srow[i2+0])+int32(srow[i3+0]))
+				out[d+1] = 6*(int32(srow[i0+1])+int32(srow[i5+1])) - 35*(int32(srow[i1+1])+int32(srow[i4+1])) + 157*(int32(srow[i2+1])+int32(srow[i3+1]))
+				out[d+2] = 6*(int32(srow[i0+2])+int32(srow[i5+2])) - 35*(int32(srow[i1+2])+int32(srow[i4+2])) + 157*(int32(srow[i2+2])+int32(srow[i3+2]))
+			}
+		}
+		runRowsRange(dh, func(y0, y1 int) {
+			if y0 >= y1 {
+				return
+			}
+			stride32 := dw * 3
+			sp := getSharpSlab(stride32 * 6)
+			defer putSharpSlab(sp)
+			slab := *sp
+			r0 := slab[0:stride32]
+			r1 := slab[stride32 : 2*stride32]
+			r2 := slab[2*stride32 : 3*stride32]
+			r3 := slab[3*stride32 : 4*stride32]
+			r4 := slab[4*stride32 : 5*stride32]
+			r5 := slab[5*stride32 : 6*stride32]
+
+			filterRowRGB(2*y0-2, r0)
+			filterRowRGB(2*y0-1, r1)
+			filterRowRGB(2*y0, r2)
+			filterRowRGB(2*y0+1, r3)
+			filterRowRGB(2*y0+2, r4)
+			filterRowRGB(2*y0+3, r5)
+
+			for y := y0; y < y1; y++ {
+				if y > y0 {
+					r0, r1, r2, r3, r4, r5 = r2, r3, r4, r5, r0, r1
+					filterRowRGB(2*y+2, r4)
+					filterRowRGB(2*y+3, r5)
+				}
+				drow := dst.Pix[y*dst.Stride : y*dst.Stride+dw*4]
+				_ = r0[stride32-1]
+				_ = r1[stride32-1]
+				_ = r2[stride32-1]
+				_ = r3[stride32-1]
+				_ = r4[stride32-1]
+				_ = r5[stride32-1]
+				_ = drow[dw*4-1]
+				si := 0
+				for di := 0; di < dw*4; di += 4 {
+					rv := (6*(r0[si+0]+r5[si+0]) - 35*(r1[si+0]+r4[si+0]) + 157*(r2[si+0]+r3[si+0]) + 32768) >> 16
+					gv := (6*(r0[si+1]+r5[si+1]) - 35*(r1[si+1]+r4[si+1]) + 157*(r2[si+1]+r3[si+1]) + 32768) >> 16
+					bv := (6*(r0[si+2]+r5[si+2]) - 35*(r1[si+2]+r4[si+2]) + 157*(r2[si+2]+r3[si+2]) + 32768) >> 16
+					if rv < 0 {
+						rv = 0
+					} else if rv > 255 {
+						rv = 255
+					}
+					if gv < 0 {
+						gv = 0
+					} else if gv > 255 {
+						gv = 255
+					}
+					if bv < 0 {
+						bv = 0
+					} else if bv > 255 {
+						bv = 255
+					}
+					drow[di+0] = byte(rv)
+					drow[di+1] = byte(gv)
+					drow[di+2] = byte(bv)
+					drow[di+3] = 255
+					si += 3
+				}
+			}
+		})
+		return dst
 	}
 
 	filterRow := func(sy int, out []int32) {
@@ -295,7 +437,9 @@ func halveSharpRGBA(src *image.RGBA) *image.RGBA {
 			return
 		}
 		stride32 := dw * 4
-		slab := make([]int32, stride32*6)
+		sp := getSharpSlab(stride32 * 6)
+		defer putSharpSlab(sp)
+		slab := *sp
 		r0 := slab[0:stride32]
 		r1 := slab[stride32 : 2*stride32]
 		r2 := slab[2*stride32 : 3*stride32]
@@ -496,14 +640,30 @@ func (a *Asset) vectorBitmap(shrink float64) *ui.Bitmap {
 	scale = min(scale, 8192/float64(side), math.Sqrt((24<<20)/(float64(a.Width)*float64(a.Height))))
 	w, h := max(1, int(math.Ceil(float64(a.Width)*scale))), max(1, int(math.Ceil(float64(a.Height)*scale)))
 	if a.svgLevelSide != max(w, h) {
-		old := a.svgLevel
+		sideKey := max(w, h)
 		bmp := ui.NewBitmap(a.SVG.Image(w, h, color.White))
 		armDropOnUpload(bmp)
-		a.svgLevel = bmp
-		a.svgLevelSide = max(w, h)
-		disposeBitmap(old)
+		var discard *ui.Bitmap
+		a.mu.Lock()
+		if a.closed.Load() {
+			discard = bmp
+			bmp = nil
+		} else if a.svgLevelSide != sideKey {
+			discard = a.svgLevel
+			a.svgLevel = bmp
+			a.svgLevelSide = sideKey
+		} else {
+			discard = bmp
+			bmp = a.svgLevel
+		}
+		a.mu.Unlock()
+		disposeBitmap(discard)
+		return bmp
 	}
-	return a.svgLevel
+	a.mu.RLock()
+	lvl := a.svgLevel
+	a.mu.RUnlock()
+	return lvl
 }
 
 // stripSVGXMLProlog removes leading UTF-8 BOM, <?xml ...?> processing instructions, <!DOCTYPE ...>,
@@ -1286,20 +1446,32 @@ func (a *Asset) PrepareCICPBitmaps() {
 		built[level] = attachGPU16(fallback, buf, false)
 		tailLevel = level
 	}
+	var discard []*ui.Bitmap
 	a.mu.Lock()
-	if a.wideSource != nil {
+	if !a.closed.Load() && a.wideSource != nil {
 		if a.floatLevels == nil {
 			a.floatLevels = make(map[int]*ui.Bitmap, len(built))
 		}
 		for lvl, bmp := range built {
-			a.floatLevels[lvl] = bmp
+			if a.floatLevels[lvl] == nil {
+				a.floatLevels[lvl] = bmp
+			} else {
+				discard = append(discard, bmp)
+			}
 		}
 		a.cicpTailBuf = buf
 		a.cicpTailW = pw
 		a.cicpTailH = ph
 		a.cicpTailLevel = tailLevel
+	} else {
+		for _, bmp := range built {
+			discard = append(discard, bmp)
+		}
 	}
 	a.mu.Unlock()
+	for _, bmp := range discard {
+		disposeBitmap(bmp)
+	}
 }
 
 // gpu16FallbackForLevelLocked returns an RGBA fallback whose dimensions strictly equal (dw, dh)
@@ -1621,6 +1793,7 @@ func halveLinearFloat(sr, sg, sb, sa []float32, w, h int) (dr, dg, db, da []floa
 						sx0 := max(2*x-1, 0)
 						sx1 := min(2*x+2, w-1)
 						var minSR, maxSR, minSG, maxSG, minSB, maxSB float32
+						hasValidR, hasValidG, hasValidB := false, false, false
 						for sy := sy0; sy <= sy1; sy++ {
 							sRow := sy * w
 							for sx := sx0; sx <= sx1; sx++ {
@@ -1631,34 +1804,58 @@ func halveLinearFloat(sr, sg, sb, sa []float32, w, h int) (dr, dg, db, da []floa
 								}
 								invA := float32(1) / srcA
 								if tr := sr[si] * invA; tr == tr {
-									if tr < minSR {
-										minSR = tr
-									}
-									if tr > maxSR {
-										maxSR = tr
+									if !hasValidR {
+										minSR, maxSR, hasValidR = tr, tr, true
+									} else {
+										if tr < minSR {
+											minSR = tr
+										}
+										if tr > maxSR {
+											maxSR = tr
+										}
 									}
 								}
 								if tg := sg[si] * invA; tg == tg {
-									if tg < minSG {
-										minSG = tg
-									}
-									if tg > maxSG {
-										maxSG = tg
+									if !hasValidG {
+										minSG, maxSG, hasValidG = tg, tg, true
+									} else {
+										if tg < minSG {
+											minSG = tg
+										}
+										if tg > maxSG {
+											maxSG = tg
+										}
 									}
 								}
 								if tb := sb[si] * invA; tb == tb {
-									if tb < minSB {
-										minSB = tb
-									}
-									if tb > maxSB {
-										maxSB = tb
+									if !hasValidB {
+										minSB, maxSB, hasValidB = tb, tb, true
+									} else {
+										if tb < minSB {
+											minSB = tb
+										}
+										if tb > maxSB {
+											maxSB = tb
+										}
 									}
 								}
 							}
 						}
-						dr[idx] = clampF32(rv, a*minSR, a*maxSR)
-						dg[idx] = clampF32(gv, a*minSG, a*maxSG)
-						db[idx] = clampF32(bv, a*minSB, a*maxSB)
+						if hasValidR {
+							dr[idx] = clampF32(rv, a*minSR, a*maxSR)
+						} else {
+							dr[idx] = 0
+						}
+						if hasValidG {
+							dg[idx] = clampF32(gv, a*minSG, a*maxSG)
+						} else {
+							dg[idx] = 0
+						}
+						if hasValidB {
+							db[idx] = clampF32(bv, a*minSB, a*maxSB)
+						} else {
+							db[idx] = 0
+						}
 						continue
 					}
 				}
@@ -1734,18 +1931,30 @@ func (a *Asset) PrepareFloatBitmaps() {
 		built[level] = attachGPU16(fallback, buf, true)
 		tailLevel = level
 	}
+	var discard []*ui.Bitmap
 	a.mu.Lock()
-	if a.Linear != nil {
+	if !a.closed.Load() && a.Linear != nil {
 		if a.floatLevels == nil {
 			a.floatLevels = make(map[int]*ui.Bitmap, len(built))
 		}
 		for lvl, bmp := range built {
-			a.floatLevels[lvl] = bmp
+			if a.floatLevels[lvl] == nil {
+				a.floatLevels[lvl] = bmp
+			} else {
+				discard = append(discard, bmp)
+			}
 		}
 		a.floatTailR, a.floatTailG, a.floatTailB, a.floatTailA = pr, pg, pb, pa
 		a.floatTailW, a.floatTailH, a.floatTailLevel = pw, ph, tailLevel
+	} else {
+		for _, bmp := range built {
+			discard = append(discard, bmp)
+		}
 	}
 	a.mu.Unlock()
+	for _, bmp := range discard {
+		disposeBitmap(bmp)
+	}
 }
 
 // FloatBitmap packs linear FP16 texels (OpenEXR) for the requested mip level.

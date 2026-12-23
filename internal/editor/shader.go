@@ -3,6 +3,7 @@ package editor
 import (
 	"image"
 	"math"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -698,66 +699,95 @@ func (g *GPUGrader) ensureSoftwareGradedBitmap(recipe Recipe, crop CropRect, rot
 	invH := 1.0 / float64(max(h, 1))
 	invCropW := 1.0 / crop.Width()
 	invCropH := 1.0 / crop.Height()
-	for y := 0; y < h; y++ {
-		srow := src.Pix[y*src.Stride : y*src.Stride+w*4]
-		drow := out.Pix[y*out.Stride : y*out.Stride+w*4]
-		srcV := (float64(y) + 0.5) * invH
-		for x := 0; x < w; x++ {
-			o := x * 4
-			a8 := srow[o+3]
-			if a8 == 0 {
-				continue
-			}
-			r := exportU8ToF64[srow[o+0]]
-			gv := exportU8ToF64[srow[o+1]]
-			bv := exportU8ToF64[srow[o+2]]
-			if hasSpatial {
-				var lumCross, lumDiag float64
-				if hasSharpness {
-					lumCross = 0.25 * (alignedExportLuma(src, max(x-1, 0), y) + alignedExportLuma(src, min(x+1, w-1), y) + alignedExportLuma(src, x, max(y-1, 0)) + alignedExportLuma(src, x, min(y+1, h-1)))
-				}
-				if hasClarity {
-					lumDiag = sampleExportClarity(src, float64(x), float64(y), rClar)
-				}
-				r, gv, bv = ApplySpatialDetailSRGB(r, gv, bv, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
-			}
-			r, gv, bv = eval.Eval(r, gv, bv)
-			if hasVig {
-				srcU := (float64(x) + 0.5) * invW
-				var su, sv float64
-				switch rotSteps {
-				case 1:
-					su, sv = 1.0-srcV, srcU
-				case 2:
-					su, sv = 1.0-srcU, 1.0-srcV
-				case 3:
-					su, sv = srcV, 1.0-srcU
-				default:
-					su, sv = srcU, srcV
-				}
-				if recipe.FlipH {
-					su = 1.0 - su
-				}
-				if recipe.FlipV {
-					sv = 1.0 - sv
-				}
-				outU := (su - crop.Left) * invCropW
-				outV := (sv - crop.Top) * invCropH
-				r, gv, bv = ApplyVignetteSRGB(r, gv, bv, outU, outV, recipe.Vignette)
-			}
-			a := exportU8ToF64[a8]
-			drow[o+0] = uint8(math.Round(clamp01(r) * a * 255.0))
-			drow[o+1] = uint8(math.Round(clamp01(gv) * a * 255.0))
-			drow[o+2] = uint8(math.Round(clamp01(bv) * a * 255.0))
-			drow[o+3] = a8
+	runRows := func(fn func(y0, y1 int)) {
+		workers := min(runtime.GOMAXPROCS(0), max(1, h/32))
+		if workers <= 1 || w*h < 65536 {
+			fn(0, h)
+			return
 		}
+		chunk := (h + workers - 1) / workers
+		var wg sync.WaitGroup
+		for y0 := 0; y0 < h; y0 += chunk {
+			y1 := min(y0+chunk, h)
+			wg.Add(1)
+			go func(a, b int) {
+				defer wg.Done()
+				fn(a, b)
+			}(y0, y1)
+		}
+		wg.Wait()
 	}
+	runRows(func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			srow := src.Pix[y*src.Stride : y*src.Stride+w*4]
+			drow := out.Pix[y*out.Stride : y*out.Stride+w*4]
+			srcV := (float64(y) + 0.5) * invH
+			for x := 0; x < w; x++ {
+				o := x * 4
+				a8 := srow[o+3]
+				if a8 == 0 {
+					continue
+				}
+				r := exportU8ToF64[srow[o+0]]
+				gv := exportU8ToF64[srow[o+1]]
+				bv := exportU8ToF64[srow[o+2]]
+				if hasSpatial {
+					var lumCross, lumDiag float64
+					if hasSharpness {
+						lumCross = 0.25 * (alignedExportLuma(src, max(x-1, 0), y) + alignedExportLuma(src, min(x+1, w-1), y) + alignedExportLuma(src, x, max(y-1, 0)) + alignedExportLuma(src, x, min(y+1, h-1)))
+					}
+					if hasClarity {
+						lumDiag = sampleExportClarity(src, float64(x), float64(y), rClar)
+					}
+					r, gv, bv = ApplySpatialDetailSRGB(r, gv, bv, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
+				}
+				r, gv, bv = eval.Eval(r, gv, bv)
+				if hasVig {
+					srcU := (float64(x) + 0.5) * invW
+					var su, sv float64
+					switch rotSteps {
+					case 1:
+						su, sv = 1.0-srcV, srcU
+					case 2:
+						su, sv = 1.0-srcU, 1.0-srcV
+					case 3:
+						su, sv = srcV, 1.0-srcU
+					default:
+						su, sv = srcU, srcV
+					}
+					if recipe.FlipH {
+						su = 1.0 - su
+					}
+					if recipe.FlipV {
+						sv = 1.0 - sv
+					}
+					outU := (su - crop.Left) * invCropW
+					outV := (sv - crop.Top) * invCropH
+					r, gv, bv = ApplyVignetteSRGB(r, gv, bv, outU, outV, recipe.Vignette)
+				}
+				a := exportU8ToF64[a8]
+				drow[o+0] = uint8(math.Round(clamp01(r) * a * 255.0))
+				drow[o+1] = uint8(math.Round(clamp01(gv) * a * 255.0))
+				drow[o+2] = uint8(math.Round(clamp01(bv) * a * 255.0))
+				drow[o+3] = a8
+			}
+		}
+	})
 	g.swCacheSrc = src
 	g.swCacheRecipe = recipe
 	g.swCacheCrop = crop
 	g.swCacheRot = rot
 	g.swCacheFlipH = recipe.FlipH
 	g.swCacheFlipV = recipe.FlipV
+	if g.swCacheBmp != nil {
+		if bw, bh := g.swCacheBmp.Size(); bw == w && bh == h {
+			g.swCacheBmp.Update(out)
+			return g.swCacheBmp
+		}
+		if d, ok := any(g.swCacheBmp).(disposableBitmap); ok {
+			d.Dispose()
+		}
+	}
 	g.swCacheBmp = ui.NewBitmap(out)
 	return g.swCacheBmp
 }

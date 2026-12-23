@@ -38,7 +38,8 @@ type thumbEntry struct {
 	seedWeak       weak.Pointer[image.NRGBA] // Zero-pin identity ref for Seed() compatibility
 	rgba           *image.RGBA               // Shares backing Pix slice zero-copy with bmp
 	bmp            *ui.Bitmap
-	reqSide        int
+	reqSide        int // Longest-side resolution actually decoded into bmp
+	pendingSide    int // In-flight target resolution during initial load or HiDPI upgrade
 	readyForLocal  bool
 	hasAlpha       bool
 	hasAlphaKnown  bool
@@ -61,6 +62,8 @@ type ThumbStore struct {
 	byRaw          map[string]*thumbEntry // exact path fast-path for zero-alloc hits
 	lru            list.List
 	pending        []*thumbEntry // LIFO priority queue so newly scrolled visible rows decode first
+	disposed       []*ui.Bitmap  // GPU bitmaps retired by background workers awaiting UI-thread Dispose
+	skipSem        chan struct{} // Bounds concurrent SkipBackground stat goroutines
 	activeWorkers  int
 	maxWorkers     int
 	targetSide     int
@@ -104,6 +107,7 @@ func NewThumbStore(maxItems int, onUpdate func()) *ThumbStore {
 	return &ThumbStore{
 		entries:        make(map[string]*thumbEntry, maxItems),
 		byRaw:          make(map[string]*thumbEntry, maxItems),
+		skipSem:        make(chan struct{}, max(workers*2, 8)),
 		maxWorkers:     workers,
 		targetSide:     128,
 		maxItems:       maxItems,
@@ -148,7 +152,10 @@ func (ts *ThumbStore) CancelOutside(keep map[string]bool) {
 			ent.cancel()
 			ent.cancel = nil
 		}
+		ent.ctx = nil
 		ent.loading = false
+		ent.pendingSide = 0
+		ent.readyForLocal = false
 		if ent.bmp == nil {
 			ts.removeEntryLocked(ent)
 		}
@@ -165,6 +172,7 @@ func (ts *ThumbStore) CancelOutside(keep map[string]bool) {
 		}
 		ent.ctx = nil
 		ent.loading = false
+		ent.pendingSide = 0
 		ent.readyForLocal = false
 		if ent.bmp == nil {
 			ts.removeEntryLocked(ent)
@@ -344,6 +352,8 @@ func (ts *ThumbStore) Seed(path string, thumb *image.NRGBA) {
 			e.hasAlphaKnown = true
 			e.fromCloud = false
 			e.loading = false
+			e.pendingSide = 0
+			e.ctx = nil
 			e.failed = false
 			e.cloudSkippedAt = time.Time{}
 		} else {
@@ -517,11 +527,12 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 			ts.removeEntryLocked(e)
 		} else if e.bmp != nil && !e.fromCloud && !e.loading && e.reqSide > 0 && e.reqSide < wantSide {
 			// Lazily upgrade lower-res cached thumbnail while keeping current bitmap visible (zero flicker).
+			// Keep e.reqSide at the actually decoded resolution until completion so canceled upgrades re-trigger.
 			ctx, cancel := context.WithCancel(context.Background())
 			e.loading = true
 			e.ctx = ctx
 			e.cancel = cancel
-			e.reqSide = wantSide
+			e.pendingSide = wantSide
 			ts.touchLRULocked(e)
 			bmp := e.bmp
 			ts.enqueueLocked(e, ctx, cancel, wantSide, ts.SkipBackground, ts.CloudThumbnail)
@@ -539,7 +550,7 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 	cloudFn := ts.CloudThumbnail
 	evictedBmps = ts.evictIfNeededLocked(evictedBmps)
 	ctx, cancel := context.WithCancel(context.Background())
-	entry := &thumbEntry{key: key, path: path, reqSide: wantSide, loading: true, ctx: ctx, cancel: cancel}
+	entry := &thumbEntry{key: key, path: path, pendingSide: wantSide, loading: true, ctx: ctx, cancel: cancel}
 	entry.lruElem = ts.lru.PushBack(entry)
 	ts.entries[key] = entry
 	ts.byRaw[path] = entry
@@ -555,17 +566,28 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 func (ts *ThumbStore) enqueueLocked(entry *thumbEntry, ctx context.Context, cancel context.CancelFunc, reqSide int, skip func(string) bool, cloud func(context.Context, string, int) (*image.NRGBA, error)) {
 	entry.ctx = ctx
 	entry.cancel = cancel
+	entry.pendingSide = reqSide
 	if skip != nil {
 		// Record in pending so CancelOutside can abort queued cloud checks too.
 		ts.pending = append(ts.pending, entry)
+		sem := ts.skipSem
 		go func(k, p string, ctx context.Context, cancel context.CancelFunc, target *thumbEntry, side int) {
+			if sem != nil {
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					cancel()
+					return
+				}
+			}
 			if ctx.Err() != nil {
 				cancel()
 				return
 			}
 			if !skip(p) {
 				ts.mu.Lock()
-				if ent, exists := ts.entries[k]; exists && ent == target && ent.loading && ctx.Err() == nil {
+				if ent, exists := ts.entries[k]; exists && ent == target && ent.loading && ent.ctx == ctx && ctx.Err() == nil {
 					ts.removePendingLocked(target)
 					ts.pushLocalQueueLocked(target)
 				} else {
@@ -580,8 +602,10 @@ func (ts *ThumbStore) enqueueLocked(entry *thumbEntry, ctx context.Context, canc
 			ts.mu.Unlock()
 			if cloud == nil {
 				ts.mu.Lock()
-				if ent, exists := ts.entries[k]; exists && ent == target && ent.loading {
+				if ent, exists := ts.entries[k]; exists && ent == target && ent.loading && ent.ctx == ctx && ctx.Err() == nil {
 					ent.loading = false
+					ent.pendingSide = 0
+					ent.ctx = nil
 					ent.cancel = nil
 					ent.cloudSkippedAt = time.Now()
 				}
@@ -632,20 +656,22 @@ func (ts *ThumbStore) localDecodeWorkerLoop() {
 			ts.mu.Unlock()
 			return
 		}
-		k, p, reqSide := target.key, target.path, target.reqSide
+		reqSide := target.pendingSide
+		if reqSide <= 0 {
+			reqSide = target.reqSide
+		}
+		if reqSide <= 0 {
+			reqSide = 128
+		}
+		k, p, ctx, cancel := target.key, target.path, target.ctx, target.cancel
 		ts.mu.Unlock()
 
-		ts.decodeOneLocal(k, p, target, reqSide)
+		ts.decodeOneLocal(k, p, ctx, cancel, target, reqSide)
 	}
 }
 
-func (ts *ThumbStore) decodeOneLocal(k, p string, target *thumbEntry, reqSide int) {
-	ts.mu.RLock()
-	ctx := target.ctx
-	cancel := target.cancel
-	loading := target.loading
-	ts.mu.RUnlock()
-	if !loading || cancel == nil || ctx == nil || ctx.Err() != nil {
+func (ts *ThumbStore) decodeOneLocal(k, p string, ctx context.Context, cancel context.CancelFunc, target *thumbEntry, reqSide int) {
+	if cancel == nil || ctx == nil || ctx.Err() != nil {
 		if cancel != nil {
 			cancel()
 		}
@@ -661,12 +687,12 @@ func (ts *ThumbStore) decodeOneLocal(k, p string, target *thumbEntry, reqSide in
 		bmp = ui.NewBitmap(rgba)
 		thumb = nil
 	}
-	var unusedBmp *ui.Bitmap
 	ts.mu.Lock()
 	ent, exists := ts.entries[k]
 	updated := false
-	if exists && ent == target && ent.loading && ctx.Err() == nil {
+	if exists && ent == target && ent.loading && ent.ctx == ctx && ctx.Err() == nil {
 		ent.loading = false
+		ent.pendingSide = 0
 		ent.ctx = nil
 		ent.cancel = nil
 		if err != nil || bmp == nil {
@@ -675,7 +701,7 @@ func (ts *ThumbStore) decodeOneLocal(k, p string, target *thumbEntry, reqSide in
 			}
 		} else {
 			if ent.bmp != nil {
-				unusedBmp = ent.bmp
+				ts.disposed = append(ts.disposed, ent.bmp)
 			}
 			ent.bmp = bmp
 			ent.rgba = rgba
@@ -687,12 +713,9 @@ func (ts *ThumbStore) decodeOneLocal(k, p string, target *thumbEntry, reqSide in
 		}
 		updated = true
 	} else if bmp != nil {
-		unusedBmp = bmp
+		ts.disposed = append(ts.disposed, bmp)
 	}
 	ts.mu.Unlock()
-	if unusedBmp != nil {
-		disposeBitmap(unusedBmp)
-	}
 	if updated {
 		ts.scheduleUpdate()
 	}
@@ -718,15 +741,16 @@ func (ts *ThumbStore) runCloudFallback(k, p string, ctx context.Context, target 
 		rgb, hasAlpha := nrgbaToPremulRGBAAndAlpha(cloudThumb)
 		bmp := ui.NewBitmap(rgb)
 		cloudThumb = nil
-		var unusedBmp *ui.Bitmap
 		updated := false
 		ts.mu.Lock()
 		ent, exists := ts.entries[k]
-		if exists && ent == target && ent.loading && ctx.Err() == nil {
+		if exists && ent == target && ent.loading && ent.ctx == ctx && ctx.Err() == nil {
 			ent.loading = false
+			ent.pendingSide = 0
+			ent.ctx = nil
 			ent.cancel = nil
 			if ent.bmp != nil {
-				unusedBmp = ent.bmp
+				ts.disposed = append(ts.disposed, ent.bmp)
 			}
 			ent.bmp = bmp
 			ent.rgba = rgb
@@ -737,12 +761,9 @@ func (ts *ThumbStore) runCloudFallback(k, p string, ctx context.Context, target 
 			ent.cloudSkippedAt = time.Time{}
 			updated = true
 		} else {
-			unusedBmp = bmp
+			ts.disposed = append(ts.disposed, bmp)
 		}
 		ts.mu.Unlock()
-		if unusedBmp != nil {
-			disposeBitmap(unusedBmp)
-		}
 		if updated {
 			ts.scheduleUpdate()
 		}
@@ -750,13 +771,30 @@ func (ts *ThumbStore) runCloudFallback(k, p string, ctx context.Context, target 
 	}
 	if ctx.Err() == nil {
 		ts.mu.Lock()
-		if ent, exists := ts.entries[k]; exists && ent == target && ent.loading {
+		if ent, exists := ts.entries[k]; exists && ent == target && ent.loading && ent.ctx == ctx {
 			ent.loading = false
+			ent.pendingSide = 0
 			ent.ctx = nil
 			ent.cancel = nil
 			ent.cloudSkippedAt = time.Now()
 		}
 		ts.mu.Unlock()
+	}
+}
+
+// DrainDisposed disposes any GPU bitmaps retired by background thumbnail workers.
+// Must be called on the main UI thread (e.g. at the start of AppUI.View).
+func (ts *ThumbStore) DrainDisposed() {
+	ts.mu.Lock()
+	if len(ts.disposed) == 0 {
+		ts.mu.Unlock()
+		return
+	}
+	batch := ts.disposed
+	ts.disposed = nil
+	ts.mu.Unlock()
+	for _, b := range batch {
+		disposeBitmap(b)
 	}
 }
 
@@ -880,6 +918,10 @@ func (ts *ThumbStore) Clear() {
 
 	var disposed []*ui.Bitmap
 	ts.mu.Lock()
+	if len(ts.disposed) > 0 {
+		disposed = append(disposed, ts.disposed...)
+		ts.disposed = nil
+	}
 	for _, ent := range ts.entries {
 		if ent.cancel != nil {
 			ent.cancel()

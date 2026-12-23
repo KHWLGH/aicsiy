@@ -333,7 +333,7 @@ func (a *Asset) CurrentAnimFrame(pos time.Duration) image.Image {
 // EnsureAnimStaticBitmap returns a GPU Bitmap of the current animated frame so Quick Edit /
 // Annotate shaders render live on paused animated GIF/APNG/WebP/AVIF/JXL frames.
 func (a *Asset) EnsureAnimStaticBitmap(pos time.Duration) *ui.Bitmap {
-	if a == nil {
+	if a == nil || a.closed.Load() {
 		return nil
 	}
 	a.mu.RLock()
@@ -344,6 +344,22 @@ func (a *Asset) EnsureAnimStaticBitmap(pos time.Duration) *ui.Bitmap {
 	if dec == nil {
 		return a.Bitmap
 	}
+	storeSnap := func(bmp *ui.Bitmap, idx int) *ui.Bitmap {
+		armDropOnUpload(bmp)
+		var discard *ui.Bitmap
+		a.mu.Lock()
+		if a.closed.Load() {
+			discard = bmp
+			bmp = nil
+		} else {
+			discard = a.animSnapBmp
+			a.animSnapBmp = bmp
+			a.animSnapIdx = idx
+		}
+		a.mu.Unlock()
+		disposeBitmap(discard)
+		return bmp
+	}
 	idx := -1
 	if ins, ok := dec.(AnimInspector); ok {
 		idx = ins.FrameIndexAt(pos)
@@ -351,24 +367,14 @@ func (a *Asset) EnsureAnimStaticBitmap(pos time.Duration) *ui.Bitmap {
 			return snapBmp
 		}
 		if fr := ins.FrameImageAt(idx); fr != nil {
-			bmp := ui.NewBitmap(orientToRGBA(fr, 1))
-			a.mu.Lock()
-			a.animSnapBmp = bmp
-			a.animSnapIdx = idx
-			a.mu.Unlock()
-			return bmp
+			return storeSnap(ui.NewBitmap(orientToRGBA(fr, 1)), idx)
 		}
 	}
 	if snapBmp != nil {
 		return snapBmp
 	}
 	if fr := a.CurrentAnimFrame(pos); fr != nil {
-		bmp := ui.NewBitmap(orientToRGBA(fr, 1))
-		a.mu.Lock()
-		a.animSnapBmp = bmp
-		a.animSnapIdx = idx
-		a.mu.Unlock()
-		return bmp
+		return storeSnap(ui.NewBitmap(orientToRGBA(fr, 1)), idx)
 	}
 	return a.EnsurePreviewBitmap()
 }

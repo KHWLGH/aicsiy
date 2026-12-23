@@ -475,15 +475,8 @@ func (a *AppUI) buildToneCurveEditor(c *myui.Context, hist cache.Histogram, draw
 			default:
 				bins = &hist.Luma
 			}
-			step := iw / float32(cache.HistBins)
-			bw := max(step, 1.0)
-			for i := 0; i < cache.HistBins; i++ {
-				v := clamp01F32(bins[i])
-				if v <= 0.01 {
-					continue
-				}
-				bh := v * ih * 0.86
-				p.Fill(myui.Rect{X: x0 + float32(i)*step, Y: yBot - bh, W: bw, H: bh}, histCol, 0)
+			if fillPath, _ := buildHistogramChannelPaths(bins, x0, yBot, iw, ih*0.86, false); fillPath != nil {
+				p.FillPath(fillPath, histCol)
 			}
 		}
 

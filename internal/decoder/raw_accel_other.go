@@ -16,6 +16,10 @@ func RAWBackendName() string { return "Embedded Preview" }
 // IsRAWFastProxyCandidate reports whether path should use fast half-size true-RAW first-paint.
 func IsRAWFastProxyCandidate(string) bool { return false }
 
+func decodeFastRAWFile(context.Context, string, bool) (*image.RGBA, int, int, bool) {
+	return nil, 0, 0, false
+}
+
 func decodeFastRAW(context.Context, []byte, bool) (*image.RGBA, int, int, bool) {
 	return nil, 0, 0, false
 }

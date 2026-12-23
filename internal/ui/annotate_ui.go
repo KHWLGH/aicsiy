@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -122,6 +123,7 @@ type AnnotateUIState struct {
 	gradedThumb     *image.NRGBA
 	mosaicPatches   []cachedMosaicPatch
 	draftPatch      cachedMosaicPatch
+	retiredBmps     []*myui.Bitmap
 
 	EditingText bool
 	EditingIdx  int // -1 for new text, >=0 when editing existing text item
@@ -186,6 +188,14 @@ func (s *AnnotateUIState) clearMosaicCache() {
 	s.gradedThumb = nil
 	s.mosaicThumbKey = mosaicThumbKey{}
 	s.mosaicLastBuild = time.Time{}
+	for _, mp := range s.mosaicPatches {
+		if mp.bmp != nil {
+			s.retiredBmps = append(s.retiredBmps, mp.bmp)
+		}
+	}
+	if s.draftPatch.bmp != nil {
+		s.retiredBmps = append(s.retiredBmps, s.draftPatch.bmp)
+	}
 	s.mosaicPatches = nil
 	s.draftPatch = cachedMosaicPatch{}
 }
@@ -3121,10 +3131,15 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				paintAnnotationLive(p, fullBox, visCrop, item, patch, selected, false, exactTextRect)
 			}
 			if mosaicSlot < len(a.annotateUI.mosaicPatches) {
+				var retired []*myui.Bitmap
 				for j := mosaicSlot; j < len(a.annotateUI.mosaicPatches); j++ {
+					if a.annotateUI.mosaicPatches[j].bmp != nil {
+						retired = append(retired, a.annotateUI.mosaicPatches[j].bmp)
+					}
 					a.annotateUI.mosaicPatches[j] = cachedMosaicPatch{}
 				}
 				a.annotateUI.mosaicPatches = a.annotateUI.mosaicPatches[:mosaicSlot]
+				a.deferDisposeBitmaps(retired...)
 			}
 			if interactive && a.annotateUI.drawing {
 				var draftPatch *cachedMosaicPatch
@@ -3340,32 +3355,6 @@ func (a *AppUI) ensureGradedMosaicThumb(
 	hasWarp := math.Abs(rec.StraightenDeg) > 0.005 || rec.HasPerspectiveEdits()
 	h0, h1, h2, _ := editor.BuildUVHomography(rec.StraightenDeg, rec.PerspectiveV, rec.PerspectiveH, fullAspect)
 
-	sampleBilinear := func(u, v float64) (uint8, uint8, uint8, uint8) {
-		fx := clampF64(u*float64(tw)-0.5, 0, float64(tw-1))
-		fy := clampF64(v*float64(th)-0.5, 0, float64(th-1))
-		x0 := int(math.Floor(fx))
-		y0 := int(math.Floor(fy))
-		x1 := min(x0+1, tw-1)
-		y1 := min(y0+1, th-1)
-		tx := fx - float64(x0)
-		ty := fy - float64(y0)
-
-		o00 := y0*thumb.Stride + x0*4
-		o10 := y0*thumb.Stride + x1*4
-		o01 := y1*thumb.Stride + x0*4
-		o11 := y1*thumb.Stride + x1*4
-		w00 := (1 - tx) * (1 - ty)
-		w10 := tx * (1 - ty)
-		w01 := (1 - tx) * ty
-		w11 := tx * ty
-		ch := func(k int) uint8 {
-			val := float64(thumb.Pix[o00+k])*w00 + float64(thumb.Pix[o10+k])*w10 +
-				float64(thumb.Pix[o01+k])*w01 + float64(thumb.Pix[o11+k])*w11
-			return uint8(math.Round(clampF64(val, 0, 255)))
-		}
-		return ch(0), ch(1), ch(2), ch(3)
-	}
-
 	var gradeEval editor.GradeEvaluator
 	if hasGrade {
 		var lutPtr *editor.CurveLUT256
@@ -3386,63 +3375,124 @@ func (a *AppUI) ensureGradedMosaicThumb(
 		lumaBuf = make([]float64, ow*oh)
 	}
 
-	for oy := 0; oy < oh; oy++ {
-		v := (float64(oy) + 0.5) / float64(oh)
-		outV := (v - visCrop.Top) / cropH
-		dRow := oy * out.Stride
-		lRow := oy * ow
-		for ox := 0; ox < ow; ox++ {
-			u := (float64(ox) + 0.5) / float64(ow)
-			su, sv := u, v
-			if hasWarp {
-				su, sv = editor.EvalUVHomography(h0, h1, h2, su, sv)
-			}
-			if rec.FlipH {
-				su = 1.0 - su
-			}
-			if rec.FlipV {
-				sv = 1.0 - sv
-			}
-			var srcU, srcV float64
-			switch rotSteps {
-			case 1:
-				srcU, srcV = sv, 1.0-su
-			case 2:
-				srcU, srcV = 1.0-su, 1.0-sv
-			case 3:
-				srcU, srcV = 1.0-sv, su
-			default:
-				srcU, srcV = su, sv
-			}
-			r8, g8, b8, a8 := sampleBilinear(srcU, srcV)
-			if hasSpatial {
+	runMosaicRows := func(fn func(oy0, oy1 int)) {
+		workers := min(runtime.GOMAXPROCS(0), max(1, oh/32))
+		if workers <= 1 || ow*oh < 32768 {
+			fn(0, oh)
+			return
+		}
+		chunk := (oh + workers - 1) / workers
+		var wg sync.WaitGroup
+		for y0 := 0; y0 < oh; y0 += chunk {
+			y1 := min(y0+chunk, oh)
+			wg.Add(1)
+			go func(yA, yB int) {
+				defer wg.Done()
+				fn(yA, yB)
+			}(y0, y1)
+		}
+		wg.Wait()
+	}
+
+	tPix := thumb.Pix
+	tStride := thumb.Stride
+	twF := float64(tw)
+	thF := float64(th)
+	maxX := float64(tw - 1)
+	maxY := float64(th - 1)
+	twM1 := tw - 1
+	thM1 := th - 1
+
+	runMosaicRows(func(oy0, oy1 int) {
+		for oy := oy0; oy < oy1; oy++ {
+			v := (float64(oy) + 0.5) / float64(oh)
+			outV := (v - visCrop.Top) / cropH
+			dRow := oy * out.Stride
+			lRow := oy * ow
+			for ox := 0; ox < ow; ox++ {
+				u := (float64(ox) + 0.5) / float64(ow)
+				su, sv := u, v
+				if hasWarp {
+					su, sv = editor.EvalUVHomography(h0, h1, h2, su, sv)
+				}
+				if rec.FlipH {
+					su = 1.0 - su
+				}
+				if rec.FlipV {
+					sv = 1.0 - sv
+				}
+				var srcU, srcV float64
+				switch rotSteps {
+				case 1:
+					srcU, srcV = sv, 1.0-su
+				case 2:
+					srcU, srcV = 1.0-su, 1.0-sv
+				case 3:
+					srcU, srcV = 1.0-sv, su
+				default:
+					srcU, srcV = su, sv
+				}
+				fx := srcU*twF - 0.5
+				if fx < 0 {
+					fx = 0
+				} else if fx > maxX {
+					fx = maxX
+				}
+				fy := srcV*thF - 0.5
+				if fy < 0 {
+					fy = 0
+				} else if fy > maxY {
+					fy = maxY
+				}
+				x0 := int(fx)
+				y0 := int(fy)
+				x1 := min(x0+1, twM1)
+				y1 := min(y0+1, thM1)
+				tx := fx - float64(x0)
+				ty := fy - float64(y0)
+				itx := 1.0 - tx
+				ity := 1.0 - ty
+				w00 := itx * ity
+				w10 := tx * ity
+				w01 := itx * ty
+				w11 := tx * ty
+				o00 := y0*tStride + x0*4
+				o10 := y0*tStride + x1*4
+				o01 := y1*tStride + x0*4
+				o11 := y1*tStride + x1*4
+				r8 := uint8(float64(tPix[o00+0])*w00 + float64(tPix[o10+0])*w10 + float64(tPix[o01+0])*w01 + float64(tPix[o11+0])*w11 + 0.5)
+				g8 := uint8(float64(tPix[o00+1])*w00 + float64(tPix[o10+1])*w10 + float64(tPix[o01+1])*w01 + float64(tPix[o11+1])*w11 + 0.5)
+				b8 := uint8(float64(tPix[o00+2])*w00 + float64(tPix[o10+2])*w10 + float64(tPix[o01+2])*w01 + float64(tPix[o11+2])*w11 + 0.5)
+				a8 := uint8(float64(tPix[o00+3])*w00 + float64(tPix[o10+3])*w10 + float64(tPix[o01+3])*w01 + float64(tPix[o11+3])*w11 + 0.5)
+				if hasSpatial {
+					do := dRow + ox*4
+					out.Pix[do+0] = r8
+					out.Pix[do+1] = g8
+					out.Pix[do+2] = b8
+					out.Pix[do+3] = a8
+					if a8 > 0 {
+						lumaBuf[lRow+ox] = (0.2126*float64(r8) + 0.7152*float64(g8) + 0.0722*float64(b8)) / 255.0
+					}
+					continue
+				}
+				if hasGrade {
+					rf, gf, bf := gradeEval.Eval(float64(r8)/255.0, float64(g8)/255.0, float64(b8)/255.0)
+					if hasVig {
+						outU := (u - visCrop.Left) / cropW
+						rf, gf, bf = editor.ApplyVignetteSRGB(rf, gf, bf, outU, outV, rec.Vignette)
+					}
+					r8 = uint8(math.Round(clampF64(rf, 0, 1) * 255))
+					g8 = uint8(math.Round(clampF64(gf, 0, 1) * 255))
+					b8 = uint8(math.Round(clampF64(bf, 0, 1) * 255))
+				}
 				do := dRow + ox*4
 				out.Pix[do+0] = r8
 				out.Pix[do+1] = g8
 				out.Pix[do+2] = b8
 				out.Pix[do+3] = a8
-				if a8 > 0 {
-					lumaBuf[lRow+ox] = (0.2126*float64(r8) + 0.7152*float64(g8) + 0.0722*float64(b8)) / 255.0
-				}
-				continue
 			}
-			if hasGrade {
-				rf, gf, bf := gradeEval.Eval(float64(r8)/255.0, float64(g8)/255.0, float64(b8)/255.0)
-				if hasVig {
-					outU := (u - visCrop.Left) / cropW
-					rf, gf, bf = editor.ApplyVignetteSRGB(rf, gf, bf, outU, outV, rec.Vignette)
-				}
-				r8 = uint8(math.Round(clampF64(rf, 0, 1) * 255))
-				g8 = uint8(math.Round(clampF64(gf, 0, 1) * 255))
-				b8 = uint8(math.Round(clampF64(bf, 0, 1) * 255))
-			}
-			do := dRow + ox*4
-			out.Pix[do+0] = r8
-			out.Pix[do+1] = g8
-			out.Pix[do+2] = b8
-			out.Pix[do+3] = a8
 		}
-	}
+	})
 
 	if hasSpatial {
 		rClar := max(int(math.Round(clampF64(float64(min(ow, oh))*0.006, 1.5, 10.0))), 1)
@@ -3459,37 +3509,39 @@ func (a *AppUI) ensureGradedMosaicThumb(
 			}
 			return lumaBuf[y*ow+x]
 		}
-		for oy := 0; oy < oh; oy++ {
-			v := (float64(oy) + 0.5) / float64(oh)
-			outV := (v - visCrop.Top) / cropH
-			dRow := oy * out.Stride
-			for ox := 0; ox < ow; ox++ {
-				do := dRow + ox*4
-				if out.Pix[do+3] == 0 {
-					continue
+		runMosaicRows(func(oy0, oy1 int) {
+			for oy := oy0; oy < oy1; oy++ {
+				v := (float64(oy) + 0.5) / float64(oh)
+				outV := (v - visCrop.Top) / cropH
+				dRow := oy * out.Stride
+				for ox := 0; ox < ow; ox++ {
+					do := dRow + ox*4
+					if out.Pix[do+3] == 0 {
+						continue
+					}
+					rf := float64(out.Pix[do+0]) / 255.0
+					gf := float64(out.Pix[do+1]) / 255.0
+					bf := float64(out.Pix[do+2]) / 255.0
+					var lumCross, lumDiag float64
+					if hasSharpness {
+						lumCross = 0.25 * (lumAt(ox-1, oy) + lumAt(ox+1, oy) + lumAt(ox, oy-1) + lumAt(ox, oy+1))
+					}
+					if hasClarity {
+						lumDiag = 0.25 * (lumAt(ox-rClar, oy-rClar) + lumAt(ox+rClar, oy-rClar) + lumAt(ox-rClar, oy+rClar) + lumAt(ox+rClar, oy+rClar))
+					}
+					rf, gf, bf = editor.ApplySpatialDetailSRGB(rf, gf, bf, lumCross, lumDiag, rec.Clarity, rec.Sharpness)
+					rf, gf, bf = gradeEval.Eval(rf, gf, bf)
+					if hasVig {
+						u := (float64(ox) + 0.5) / float64(ow)
+						outU := (u - visCrop.Left) / cropW
+						rf, gf, bf = editor.ApplyVignetteSRGB(rf, gf, bf, outU, outV, rec.Vignette)
+					}
+					out.Pix[do+0] = uint8(math.Round(clampF64(rf, 0, 1) * 255))
+					out.Pix[do+1] = uint8(math.Round(clampF64(gf, 0, 1) * 255))
+					out.Pix[do+2] = uint8(math.Round(clampF64(bf, 0, 1) * 255))
 				}
-				rf := float64(out.Pix[do+0]) / 255.0
-				gf := float64(out.Pix[do+1]) / 255.0
-				bf := float64(out.Pix[do+2]) / 255.0
-				var lumCross, lumDiag float64
-				if hasSharpness {
-					lumCross = 0.25 * (lumAt(ox-1, oy) + lumAt(ox+1, oy) + lumAt(ox, oy-1) + lumAt(ox, oy+1))
-				}
-				if hasClarity {
-					lumDiag = 0.25 * (lumAt(ox-rClar, oy-rClar) + lumAt(ox+rClar, oy-rClar) + lumAt(ox-rClar, oy+rClar) + lumAt(ox+rClar, oy+rClar))
-				}
-				rf, gf, bf = editor.ApplySpatialDetailSRGB(rf, gf, bf, lumCross, lumDiag, rec.Clarity, rec.Sharpness)
-				rf, gf, bf = gradeEval.Eval(rf, gf, bf)
-				if hasVig {
-					u := (float64(ox) + 0.5) / float64(ow)
-					outU := (u - visCrop.Left) / cropW
-					rf, gf, bf = editor.ApplyVignetteSRGB(rf, gf, bf, outU, outV, rec.Vignette)
-				}
-				out.Pix[do+0] = uint8(math.Round(clampF64(rf, 0, 1) * 255))
-				out.Pix[do+1] = uint8(math.Round(clampF64(gf, 0, 1) * 255))
-				out.Pix[do+2] = uint8(math.Round(clampF64(bf, 0, 1) * 255))
 			}
-		}
+		})
 	}
 
 	a.annotateUI.mosaicThumbKey = key
@@ -3548,6 +3600,7 @@ func (a *AppUI) getCachedMosaicPatch(slot int, ann editor.Annotation, isDraft bo
 	if entry.bmp == nil {
 		entry.bmp = myui.NewBitmap(patch)
 	} else if bw, bh := entry.bmp.Size(); bw != pb.Dx() || bh != pb.Dy() {
+		a.deferDisposeBitmaps(entry.bmp)
 		entry.bmp = myui.NewBitmap(patch)
 	} else {
 		entry.bmp.Update(patch)

@@ -159,30 +159,32 @@ func (l *ICCLUT) evalCLUT(v [4]float64) [3]float64 {
 		p2 := clamp01F(v[2]) * float64(g2-1)
 		p3 := clamp01F(v[3]) * float64(g3-1)
 		i0, i1, i2, i3 := min(int(p0), g0-2), min(int(p1), g1-2), min(int(p2), g2-2), min(int(p3), g3-2)
-		f0, f1, f2, f3 := p0-float64(i0), p1-float64(i1), p2-float64(i2), p3-float64(i3)
+		f0, f1, f2, f3 := float32(p0-float64(i0)), float32(p1-float64(i1)), float32(p2-float64(i2)), float32(p3-float64(i3))
 		s3 := l.OutCh
 		s2 := g3 * s3
 		s1 := g2 * s2
 		s0 := g1 * s1
 		base := i0*s0 + i1*s1 + i2*s2 + i3*s3
-		w0 := [2]float64{1 - f0, f0}
-		w1 := [2]float64{1 - f1, f1}
-		w2 := [2]float64{1 - f2, f2}
-		w3 := [2]float64{1 - f3, f3}
+		clut := l.CLUT
 		var out [3]float64
-		for d0 := 0; d0 < 2; d0++ {
-			for d1 := 0; d1 < 2; d1++ {
-				w01 := w0[d0] * w1[d1]
-				for d2 := 0; d2 < 2; d2++ {
-					w012 := w01 * w2[d2]
-					off := base + d0*s0 + d1*s1 + d2*s2
-					wA := w012 * w3[0]
-					wB := w012 * w3[1]
-					for c := 0; c < 3 && c < l.OutCh; c++ {
-						out[c] += l.CLUT[off+c]*wA + l.CLUT[off+s3+c]*wB
-					}
-				}
-			}
+		for c := 0; c < 3 && c < l.OutCh; c++ {
+			b0 := base + c
+			c000 := float32(clut[b0]) + (float32(clut[b0+s3])-float32(clut[b0]))*f3
+			c001 := float32(clut[b0+s2]) + (float32(clut[b0+s2+s3])-float32(clut[b0+s2]))*f3
+			c010 := float32(clut[b0+s1]) + (float32(clut[b0+s1+s3])-float32(clut[b0+s1]))*f3
+			c011 := float32(clut[b0+s1+s2]) + (float32(clut[b0+s1+s2+s3])-float32(clut[b0+s1+s2]))*f3
+			b1 := b0 + s0
+			c100 := float32(clut[b1]) + (float32(clut[b1+s3])-float32(clut[b1]))*f3
+			c101 := float32(clut[b1+s2]) + (float32(clut[b1+s2+s3])-float32(clut[b1+s2]))*f3
+			c110 := float32(clut[b1+s1]) + (float32(clut[b1+s1+s3])-float32(clut[b1+s1]))*f3
+			c111 := float32(clut[b1+s1+s2]) + (float32(clut[b1+s1+s2+s3])-float32(clut[b1+s1+s2]))*f3
+			c00 := c000 + (c001-c000)*f2
+			c01 := c010 + (c011-c010)*f2
+			c10 := c100 + (c101-c100)*f2
+			c11 := c110 + (c111-c110)*f2
+			c0 := c00 + (c01-c00)*f1
+			c1 := c10 + (c11-c10)*f1
+			out[c] = float64(c0 + (c1-c0)*f0)
 		}
 		return out
 	default:
@@ -782,10 +784,12 @@ func ApplyCMYKICC(src *image.CMYK, rawData []byte) (*image.RGBA, string) {
 	dstIsMat := !dstIsSRGB && dstProf.HasMatrix
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
+	baseX, baseY := b.Min.X-src.Rect.Min.X, b.Min.Y-src.Rect.Min.Y
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
 	runICCRows(h, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
-			srow := src.Pix[y*src.Stride : y*src.Stride+w*4]
+			srow := src.Pix[(baseY+y)*src.Stride+baseX*4:]
+			srow = srow[:w*4]
 			drow := out.Pix[y*out.Stride : y*out.Stride+w*4]
 			for i := 0; i < w*4; i += 4 {
 				cmyk := [4]float64{
@@ -840,10 +844,12 @@ func ConvertImageToSRGB(src image.Image, iccBytes []byte) image.Image {
 		if cm, ok := src.(*image.CMYK); ok && p.A2B0 != nil && p.A2B0.InCh == 4 {
 			b := cm.Bounds()
 			w, h := b.Dx(), b.Dy()
+			baseX, baseY := b.Min.X-cm.Rect.Min.X, b.Min.Y-cm.Rect.Min.Y
 			out := image.NewNRGBA(image.Rect(0, 0, w, h))
 			runICCRows(h, func(y0, y1 int) {
 				for y := y0; y < y1; y++ {
-					srow := cm.Pix[y*cm.Stride : y*cm.Stride+w*4]
+					srow := cm.Pix[(baseY+y)*cm.Stride+baseX*4:]
+					srow = srow[:w*4]
 					drow := out.Pix[y*out.Stride : y*out.Stride+w*4]
 					for i := 0; i < w*4; i += 4 {
 						pcs := p.A2B0.Eval([4]float64{

@@ -398,8 +398,8 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			id: "cmd-pix", title: tr.CmdTogglePixel, shortcut: a.scLabel(app.ShortcutPixelZoom),
 			keywords: "pixel art nearest neighbor sharp 像素 模式 邻近", needsImage: true,
 			run: func(c *myui.Context) {
-				st.Viewport.Pixelated = !st.Viewport.Pixelated
-				st.Settings.Pixelated = st.Viewport.Pixelated
+				st.Settings.Pixelated = !st.Settings.Pixelated
+				st.ApplySettings()
 				st.PersistSettings()
 				if st.Viewport.Pixelated {
 					c.Toast(tr.ToastPixelOn)
