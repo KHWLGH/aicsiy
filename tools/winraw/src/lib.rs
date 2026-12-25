@@ -2,17 +2,20 @@ use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use rawler::decoders::{FormatHint, RawDecodeParams, WellKnownIFD};
-use rawler::formats::tiff::IFD;
+use rawler::formats::tiff::{Value as TiffValue, IFD};
 use rawler::imgop::chromatic_adaption::{adapt_bradford, BRADFORD_ADAPTION, BRADFORD_ADAPTION_INVERSE};
 use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
 use rawler::imgop::matrix::{multiply, normalize, pseudo_inverse, transform_1d, IDENTITY_MATRIX_3};
-use rawler::imgop::sensor::SensorType;
+use rawler::imgop::sensor::xtrans::markesteijn::XTransMarkesteijnDemosaic;
+use rawler::imgop::sensor::{Demosaic, SensorType};
 use rawler::imgop::srgb::srgb_apply_gamma;
 use rawler::imgop::xyz::{Illuminant, SRGB_TO_XYZ_D65};
 use rawler::imgop::{Dim2, Point, Rect};
+use rawler::pixarray::PixF32;
 use rawler::rawimage::RawPhotometricInterpretation;
 use rawler::rawsource::RawSource;
 use rawler::tags::DngTag;
@@ -20,6 +23,7 @@ use rawler::{RawImage, RawImageData, CFA};
 use rayon::prelude::*;
 
 const MAX_PIXELS: u64 = 128 * 1024 * 1024;
+const ERR_CANCELLED: i32 = -100;
 const SHOULDER_KNEE: f32 = 0.72;
 const EXPOSURE_TARGET_P99: f32 = 0.90;
 const EXPOSURE_MAX_GAIN: f32 = 2.60;
@@ -69,7 +73,170 @@ impl OutputGamut {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
+struct DngGainMap {
+    top: usize,
+    left: usize,
+    bottom: usize,
+    right: usize,
+    row_pitch: usize,
+    col_pitch: usize,
+    map_points_v: usize,
+    map_points_h: usize,
+    map_spacing_v: f64,
+    map_spacing_h: f64,
+    map_origin_v: f64,
+    map_origin_h: f64,
+    map_planes: usize,
+    gains: Vec<f32>,
+}
+
+impl DngGainMap {
+    #[inline(always)]
+    fn gain_at(&self, rel_y: usize, rel_x: usize) -> f32 {
+        if rel_y < self.top || rel_y >= self.bottom || rel_x < self.left || rel_x >= self.right {
+            return 1.0;
+        }
+        let dy = rel_y - self.top;
+        let dx = rel_x - self.left;
+        if (self.row_pitch > 1 && dy % self.row_pitch != 0)
+            || (self.col_pitch > 1 && dx % self.col_pitch != 0)
+        {
+            return 1.0;
+        }
+        let span_v = (self.bottom - self.top) as f64;
+        let span_h = (self.right - self.left) as f64;
+        let v_norm = dy as f64 / span_v;
+        let h_norm = dx as f64 / span_h;
+        let row_f = if self.map_spacing_v > 0.0 && self.map_points_v > 1 {
+            ((v_norm - self.map_origin_v) / self.map_spacing_v)
+                .clamp(0.0, (self.map_points_v - 1) as f64)
+        } else {
+            0.0
+        };
+        let col_f = if self.map_spacing_h > 0.0 && self.map_points_h > 1 {
+            ((h_norm - self.map_origin_h) / self.map_spacing_h)
+                .clamp(0.0, (self.map_points_h - 1) as f64)
+        } else {
+            0.0
+        };
+        let r0 = row_f.floor() as usize;
+        let c0 = col_f.floor() as usize;
+        let r1 = (r0 + 1).min(self.map_points_v - 1);
+        let c1 = (c0 + 1).min(self.map_points_h - 1);
+        let fr = (row_f - r0 as f64) as f32;
+        let fc = (col_f - c0 as f64) as f32;
+        let mp = self.map_planes;
+        let stride = self.map_points_h * mp;
+        let g00 = self.gains[r0 * stride + c0 * mp];
+        let g01 = self.gains[r0 * stride + c1 * mp];
+        let g10 = self.gains[r1 * stride + c0 * mp];
+        let g11 = self.gains[r1 * stride + c1 * mp];
+        let top_g = g00 + (g01 - g00) * fc;
+        let bot_g = g10 + (g11 - g10) * fc;
+        top_g + (bot_g - top_g) * fr
+    }
+}
+
+fn parse_opcode_list2_gain_maps(bytes: &[u8]) -> Vec<DngGainMap> {
+    let mut out = Vec::new();
+    if bytes.len() < 4 {
+        return out;
+    }
+    let count = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    let count = count.min(256);
+    let mut pos = 4usize;
+    for _ in 0..count {
+        if pos + 16 > bytes.len() {
+            break;
+        }
+        let op_id = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]);
+        let param_len = u32::from_be_bytes([bytes[pos + 12], bytes[pos + 13], bytes[pos + 14], bytes[pos + 15]]) as usize;
+        pos += 16;
+        if pos.checked_add(param_len).map_or(true, |end| end > bytes.len()) {
+            break;
+        }
+        let p = &bytes[pos..pos + param_len];
+        pos += param_len;
+        if op_id != 9 || p.len() < 76 {
+            continue;
+        }
+        let ru32 = |o: usize| u32::from_be_bytes([p[o], p[o + 1], p[o + 2], p[o + 3]]) as usize;
+        let rf64 = |o: usize| f64::from_be_bytes([p[o], p[o + 1], p[o + 2], p[o + 3], p[o + 4], p[o + 5], p[o + 6], p[o + 7]]);
+        let top = ru32(0);
+        let left = ru32(4);
+        let bottom = ru32(8);
+        let right = ru32(12);
+        let plane = ru32(16);
+        let planes = ru32(20);
+        let row_pitch = ru32(24);
+        let col_pitch = ru32(28);
+        let map_points_v = ru32(32);
+        let map_points_h = ru32(36);
+        let map_spacing_v = rf64(40);
+        let map_spacing_h = rf64(48);
+        let map_origin_v = rf64(56);
+        let map_origin_h = rf64(64);
+        let map_planes = ru32(72);
+        if top >= bottom
+            || left >= right
+            || plane != 0
+            || planes == 0
+            || row_pitch == 0
+            || col_pitch == 0
+            || map_points_v == 0
+            || map_points_h == 0
+            || map_points_v > 4096
+            || map_points_h > 4096
+            || map_planes == 0
+            || map_planes > 4
+            || !map_spacing_v.is_finite()
+            || !map_spacing_h.is_finite()
+            || !map_origin_v.is_finite()
+            || !map_origin_h.is_finite()
+        {
+            continue;
+        }
+        let n_vals = match map_points_v
+            .checked_mul(map_points_h)
+            .and_then(|n| n.checked_mul(map_planes))
+        {
+            Some(n) => n,
+            None => continue,
+        };
+        let need_bytes = match n_vals.checked_mul(4).and_then(|b| b.checked_add(76)) {
+            Some(b) if b <= p.len() => b,
+            _ => continue,
+        };
+        let _ = need_bytes;
+        let mut gains = Vec::with_capacity(n_vals);
+        let mut off = 76usize;
+        for _ in 0..n_vals {
+            let v = f32::from_be_bytes([p[off], p[off + 1], p[off + 2], p[off + 3]]);
+            gains.push(if v.is_finite() && v > 0.0 { v.clamp(0.1, 16.0) } else { 1.0 });
+            off += 4;
+        }
+        out.push(DngGainMap {
+            top,
+            left,
+            bottom,
+            right,
+            row_pitch,
+            col_pitch,
+            map_points_v,
+            map_points_h,
+            map_spacing_v,
+            map_spacing_h,
+            map_origin_v,
+            map_origin_h,
+            map_planes,
+            gains,
+        });
+    }
+    out
+}
+
+#[derive(Clone, Debug)]
 struct DngColorCalib {
     illu1: Option<Illuminant>,
     illu2: Option<Illuminant>,
@@ -81,6 +248,7 @@ struct DngColorCalib {
     fm2: Option<[[f32; 3]; 3]>,
     analog_balance: [f32; 3],
     baseline_exposure: Option<f32>,
+    gain_maps: Vec<DngGainMap>,
 }
 
 impl Default for DngColorCalib {
@@ -96,6 +264,7 @@ impl Default for DngColorCalib {
             fm2: None,
             analog_balance: [1.0, 1.0, 1.0],
             baseline_exposure: None,
+            gain_maps: Vec::new(),
         }
     }
 }
@@ -156,6 +325,7 @@ struct PreparedRaw {
     half_size: bool,
     bayer_fast: bool,
     fuji_bayer_fast: bool,
+    xtrans_fast: bool,
     fuji_rot_dim: (usize, usize),
     fuji_crop: Rect,
     fuji_extra_rotate: bool,
@@ -166,6 +336,52 @@ struct PreparedRaw {
     orig_h: u32,
     orient_code: u16,
     pre_inter: Option<Intermediate>,
+}
+
+impl PreparedRaw {
+    fn dims_for(&self, half_size: bool) -> (u32, u32) {
+        let (un_orig_w, un_orig_h) = if self.orient_code >= 5 {
+            (self.orig_h as usize, self.orig_w as usize)
+        } else {
+            (self.orig_w as usize, self.orig_h as usize)
+        };
+        let (un_w, un_h) = if half_size && un_orig_w >= 4 && un_orig_h >= 4 {
+            (un_orig_w / 2, un_orig_h / 2)
+        } else {
+            (un_orig_w, un_orig_h)
+        };
+        if self.orient_code >= 5 {
+            (un_h as u32, un_w as u32)
+        } else {
+            (un_w as u32, un_h as u32)
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CancelToken(*const AtomicU32);
+unsafe impl Send for CancelToken {}
+unsafe impl Sync for CancelToken {}
+
+impl CancelToken {
+    #[inline(always)]
+    fn none() -> Self {
+        Self(ptr::null())
+    }
+
+    #[inline(always)]
+    fn from_ptr(p: *const AtomicU32) -> Self {
+        Self(p)
+    }
+
+    #[inline(always)]
+    fn is_cancelled(self) -> bool {
+        if self.0.is_null() {
+            false
+        } else {
+            unsafe { (*self.0).load(Ordering::Relaxed) != 0 }
+        }
+    }
 }
 
 fn read_ifd_matrix3(ifd: &IFD, tag: DngTag) -> Option<[[f32; 3]; 3]> {
@@ -224,6 +440,18 @@ fn read_dng_calib_from_ifds(root: Option<&IFD>, raw: Option<&IFD>) -> DngColorCa
             }
         }
     }
+    if let Some(entry) = raw
+        .and_then(|i| i.get_entry(DngTag::OpcodeList2))
+        .or_else(|| root.and_then(|i| i.get_entry(DngTag::OpcodeList2)))
+    {
+        let raw_bytes: Option<&[u8]> = match &entry.value {
+            TiffValue::Undefined(v) | TiffValue::Byte(v) | TiffValue::Unknown(_, v) => Some(v.as_slice()),
+            _ => None,
+        };
+        if let Some(b) = raw_bytes {
+            cal.gain_maps = parse_opcode_list2_gain_maps(b);
+        }
+    }
     cal
 }
 
@@ -262,7 +490,159 @@ fn has_avx2_fma() -> bool {
 
 #[no_mangle]
 pub extern "C" fn aicsiy_raw_abi_version() -> u32 {
-    3
+    4
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn aicsiy_raw_open_file_v4(
+    path_utf8: *const u8,
+    path_len: usize,
+    cancel_flag: *const AtomicU32,
+    out_meta: *mut AicsiyRawMeta,
+) -> *mut c_void {
+    if out_meta.is_null() {
+        return ptr::null_mut();
+    }
+    *out_meta = AicsiyRawMeta::default();
+    let cancel = CancelToken::from_ptr(cancel_flag);
+    if cancel.is_cancelled() {
+        (*out_meta).err_code = ERR_CANCELLED;
+        return ptr::null_mut();
+    }
+    if path_utf8.is_null() || path_len == 0 {
+        (*out_meta).err_code = -2;
+        return ptr::null_mut();
+    }
+    let slice = std::slice::from_raw_parts(path_utf8, path_len);
+    let path_str = match std::str::from_utf8(slice) {
+        Ok(s) => s,
+        Err(_) => {
+            (*out_meta).err_code = -2;
+            return ptr::null_mut();
+        }
+    };
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        if cancel.is_cancelled() {
+            return Err(ERR_CANCELLED);
+        }
+        let p = Path::new(path_str);
+        let source = RawSource::new(p)
+            .or_else(|_| std::fs::read(p).map(|v| RawSource::new_from_shared_vec(Arc::new(v))))
+            .map_err(|_| -3)?;
+        if cancel.is_cancelled() {
+            return Err(ERR_CANCELLED);
+        }
+        let (raw, calib) = decode_raw_with_calib(&source)?;
+        drop(source);
+        if cancel.is_cancelled() {
+            return Err(ERR_CANCELLED);
+        }
+        prepare_raw(raw, calib, false)
+    }));
+    finish_open(res, out_meta)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn aicsiy_raw_open_bytes_v4(
+    data: *const u8,
+    len: usize,
+    cancel_flag: *const AtomicU32,
+    out_meta: *mut AicsiyRawMeta,
+) -> *mut c_void {
+    if out_meta.is_null() {
+        return ptr::null_mut();
+    }
+    *out_meta = AicsiyRawMeta::default();
+    let cancel = CancelToken::from_ptr(cancel_flag);
+    if cancel.is_cancelled() {
+        (*out_meta).err_code = ERR_CANCELLED;
+        return ptr::null_mut();
+    }
+    if data.is_null() || len < 16 {
+        (*out_meta).err_code = -2;
+        return ptr::null_mut();
+    }
+    let slice = std::slice::from_raw_parts(data, len);
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        if cancel.is_cancelled() {
+            return Err(ERR_CANCELLED);
+        }
+        let source = RawSource::new_from_slice(slice);
+        let (raw, calib) = decode_raw_with_calib(&source)?;
+        drop(source);
+        if cancel.is_cancelled() {
+            return Err(ERR_CANCELLED);
+        }
+        prepare_raw(raw, calib, false)
+    }));
+    finish_open(res, out_meta)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn aicsiy_raw_query_dims(
+    handle: *const c_void,
+    half_size: u8,
+    out_meta: *mut AicsiyRawMeta,
+) -> i32 {
+    if handle.is_null() || out_meta.is_null() {
+        return -1;
+    }
+    let prep = &*(handle as *const PreparedRaw);
+    let (w, h) = prep.dims_for(half_size != 0);
+    *out_meta = AicsiyRawMeta {
+        width: w,
+        height: h,
+        orig_width: prep.orig_w,
+        orig_height: prep.orig_h,
+        orientation: 1,
+        err_code: 0,
+    };
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn aicsiy_raw_demosaic_v4(
+    handle: *mut c_void,
+    half_size: u8,
+    gamut: u32,
+    bits: u32,
+    quality: u32,
+    cancel_flag: *const AtomicU32,
+    dst: *mut u8,
+    dst_len: usize,
+) -> i32 {
+    if handle.is_null() || dst.is_null() {
+        return -1;
+    }
+    let cancel = CancelToken::from_ptr(cancel_flag);
+    if cancel.is_cancelled() {
+        return ERR_CANCELLED;
+    }
+    let prep = &mut *(handle as *mut PreparedRaw);
+    let half = half_size != 0;
+    let (w, h) = prep.dims_for(half);
+    let bpp = if bits == 16 { 8usize } else { 4usize };
+    let need = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|n| n.checked_mul(bpp));
+    let need = match need {
+        Some(n) if n > 0 && dst_len >= n => n,
+        _ => return -6,
+    };
+    let out_slice = std::slice::from_raw_parts_mut(dst, need);
+    let g = OutputGamut::from_u32(gamut);
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        if bpp == 8 {
+            demosaic_prepared_with_opts::<8, _>(prep, half, g, lut16_for_gamut(g), quality, cancel, out_slice)
+        } else {
+            demosaic_prepared_with_opts::<4, _>(prep, half, g, lut_for_gamut(g), quality, cancel, out_slice)
+        }
+    }));
+    match res {
+        Ok(Ok(())) => 0,
+        Ok(Err(code)) => code,
+        Err(_) => -99,
+    }
 }
 
 #[no_mangle]
@@ -620,6 +1000,7 @@ fn lut16_for_gamut(g: OutputGamut) -> &'static TransferLut16 {
 
 trait PixelEnc: Copy + Sync {
     fn encode_rgb(self, sr: f32, sg: f32, sb: f32, dst: &mut [u8]);
+    fn encode_tonemapped_rgb(self, r: f32, g: f32, b: f32, dst: &mut [u8]);
     fn encode_mono(self, v: f32, dst: &mut [u8]);
 }
 
@@ -628,6 +1009,14 @@ impl PixelEnc for &TransferLut {
     fn encode_rgb(self, sr: f32, sg: f32, sb: f32, dst: &mut [u8]) {
         let px = tonemap_linear_rgb_to_rgba(sr, sg, sb, self);
         dst[..4].copy_from_slice(&px);
+    }
+
+    #[inline(always)]
+    fn encode_tonemapped_rgb(self, r: f32, g: f32, b: f32, dst: &mut [u8]) {
+        dst[0] = self.encode(r);
+        dst[1] = self.encode(g);
+        dst[2] = self.encode(b);
+        dst[3] = 255;
     }
 
     #[inline(always)]
@@ -642,6 +1031,14 @@ impl PixelEnc for &TransferLut16 {
     fn encode_rgb(self, sr: f32, sg: f32, sb: f32, dst: &mut [u8]) {
         let px = tonemap_linear_rgb_to_rgba16(sr, sg, sb, self);
         dst[..8].copy_from_slice(&px);
+    }
+
+    #[inline(always)]
+    fn encode_tonemapped_rgb(self, r: f32, g: f32, b: f32, dst: &mut [u8]) {
+        let [rh, rl] = self.encode(r).to_be_bytes();
+        let [gh, gl] = self.encode(g).to_be_bytes();
+        let [bh, bl] = self.encode(b).to_be_bytes();
+        dst[..8].copy_from_slice(&[rh, rl, gh, gl, bh, bl, 0xFF, 0xFF]);
     }
 
     #[inline(always)]
@@ -1345,6 +1742,237 @@ fn solve_post_wb_matrix(
 }
 
 #[inline(always)]
+fn reconstruct_highlight_rgb(r: f32, g: f32, b: f32, clip: [f32; 3]) -> (f32, f32, f32) {
+    let tr = clip[0];
+    let tg = clip[1];
+    let tb = clip[2];
+    if r < tr * 0.94 && g < tg * 0.94 && b < tb * 0.94 {
+        return (r, g, b);
+    }
+    let cr = smoothstep(tr * 0.94, tr * 0.995, r);
+    let cg = smoothstep(tg * 0.94, tg * 0.995, g);
+    let cb = smoothstep(tb * 0.94, tb * 0.995, b);
+    let clip_sum = cr + cg + cb;
+    if clip_sum <= 0.0 {
+        return (r, g, b);
+    }
+    let peak = r.max(g).max(b);
+    let nr = if cr > 0.0 && peak > r { r + (peak - r) * cr } else { r };
+    let ng = if cg > 0.0 && peak > g { g + (peak - g) * cg } else { g };
+    let nb = if cb > 0.0 && peak > b { b + (peak - b) * cb } else { b };
+    if clip_sum > 1.5 {
+        let w = ((clip_sum - 1.5) * (1.0 / 1.5)).clamp(0.0, 1.0);
+        let l = nr.max(ng).max(nb);
+        return (nr + (l - nr) * w, ng + (l - ng) * w, nb + (l - nb) * w);
+    }
+    (nr, ng, nb)
+}
+
+#[inline(always)]
+fn apply_dng_gain_maps_row(
+    gain_maps: &[DngGainMap],
+    active_origin: Point,
+    sy: usize,
+    x0: usize,
+    dst: &mut [f32],
+) {
+    if gain_maps.is_empty() || sy < active_origin.y {
+        return;
+    }
+    let rel_y = sy - active_origin.y;
+    for gm in gain_maps {
+        if rel_y < gm.top || rel_y >= gm.bottom {
+            continue;
+        }
+        if gm.row_pitch > 1 && (rel_y - gm.top) % gm.row_pitch != 0 {
+            continue;
+        }
+        for (x, slot) in dst.iter_mut().enumerate() {
+            let sx = x0 + x;
+            if sx >= active_origin.x {
+                let rel_x = sx - active_origin.x;
+                let g = gm.gain_at(rel_y, rel_x);
+                if g != 1.0 {
+                    *slot *= g;
+                }
+            }
+        }
+    }
+}
+
+#[inline(always)]
+fn process_rgb_strip_scalar(
+    r_buf: &mut [f32],
+    g_buf: &mut [f32],
+    b_buf: &mut [f32],
+    clip: [f32; 3],
+    m: &[[f32; 3]; 3],
+) {
+    let n = r_buf.len().min(g_buf.len()).min(b_buf.len());
+    for i in 0..n {
+        let (r, g, b) = reconstruct_highlight_rgb(r_buf[i], g_buf[i], b_buf[i], clip);
+        let sr = m[0][0] * r + m[0][1] * g + m[0][2] * b;
+        let sg = m[1][0] * r + m[1][1] * g + m[1][2] * b;
+        let sb = m[2][0] * r + m[2][1] * g + m[2][2] * b;
+        match shoulder_rgb_linear(sr, sg, sb) {
+            Some((or, og, ob)) => {
+                r_buf[i] = or;
+                g_buf[i] = og;
+                b_buf[i] = ob;
+            }
+            None => {
+                r_buf[i] = 1.0;
+                g_buf[i] = 1.0;
+                b_buf[i] = 1.0;
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn process_rgb_strip_avx2(
+    r_buf: &mut [f32],
+    g_buf: &mut [f32],
+    b_buf: &mut [f32],
+    clip: [f32; 3],
+    m: &[[f32; 3]; 3],
+) {
+    use std::arch::x86_64::*;
+    let n = r_buf.len().min(g_buf.len()).min(b_buf.len());
+    let zero = _mm256_setzero_ps();
+    let one = _mm256_set1_ps(1.0);
+    let three = _mm256_set1_ps(3.0);
+    let two = _mm256_set1_ps(2.0);
+    let knee = _mm256_set1_ps(SHOULDER_KNEE);
+    let span = _mm256_set1_ps(1.0 - SHOULDER_KNEE);
+    let inv_span = _mm256_set1_ps(1.0 / (1.0 - SHOULDER_KNEE));
+    let desat_lo = _mm256_set1_ps(1.2);
+    let desat_max = _mm256_set1_ps(0.40);
+    let eps = _mm256_set1_ps(1e-20);
+
+    let tr0 = _mm256_set1_ps(clip[0] * 0.94);
+    let tg0 = _mm256_set1_ps(clip[1] * 0.94);
+    let tb0 = _mm256_set1_ps(clip[2] * 0.94);
+    let inv_tr = _mm256_set1_ps(1.0 / (clip[0] * 0.055).max(1e-5));
+    let inv_tg = _mm256_set1_ps(1.0 / (clip[1] * 0.055).max(1e-5));
+    let inv_tb = _mm256_set1_ps(1.0 / (clip[2] * 0.055).max(1e-5));
+    let c15 = _mm256_set1_ps(1.5);
+    let inv_15 = _mm256_set1_ps(1.0 / 1.5);
+
+    let m00 = _mm256_set1_ps(m[0][0]);
+    let m01 = _mm256_set1_ps(m[0][1]);
+    let m02 = _mm256_set1_ps(m[0][2]);
+    let m10 = _mm256_set1_ps(m[1][0]);
+    let m11 = _mm256_set1_ps(m[1][1]);
+    let m12 = _mm256_set1_ps(m[1][2]);
+    let m20 = _mm256_set1_ps(m[2][0]);
+    let m21 = _mm256_set1_ps(m[2][1]);
+    let m22 = _mm256_set1_ps(m[2][2]);
+
+    let rp = r_buf.as_mut_ptr();
+    let gp = g_buf.as_mut_ptr();
+    let bp = b_buf.as_mut_ptr();
+
+    let mut i = 0usize;
+    while i + 8 <= n {
+        let mut r = _mm256_loadu_ps(rp.add(i));
+        let mut g = _mm256_loadu_ps(gp.add(i));
+        let mut b = _mm256_loadu_ps(bp.add(i));
+
+        // Fast mask check: skip highlight reconstruction when all 8 lanes are below 94% clip
+        let any_clip_mask = _mm256_movemask_ps(_mm256_or_ps(
+            _mm256_or_ps(_mm256_cmp_ps::<_CMP_GE_OQ>(r, tr0), _mm256_cmp_ps::<_CMP_GE_OQ>(g, tg0)),
+            _mm256_cmp_ps::<_CMP_GE_OQ>(b, tb0),
+        ));
+        if any_clip_mask != 0 {
+            let ur = _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_mul_ps(_mm256_sub_ps(r, tr0), inv_tr)));
+            let ug = _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_mul_ps(_mm256_sub_ps(g, tg0), inv_tg)));
+            let ub = _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_mul_ps(_mm256_sub_ps(b, tb0), inv_tb)));
+            let cr = _mm256_mul_ps(_mm256_mul_ps(ur, ur), _mm256_fnmadd_ps(two, ur, three));
+            let cg = _mm256_mul_ps(_mm256_mul_ps(ug, ug), _mm256_fnmadd_ps(two, ug, three));
+            let cb = _mm256_mul_ps(_mm256_mul_ps(ub, ub), _mm256_fnmadd_ps(two, ub, three));
+            let peak = _mm256_max_ps(r, _mm256_max_ps(g, b));
+            r = _mm256_fmadd_ps(_mm256_sub_ps(peak, r), cr, r);
+            g = _mm256_fmadd_ps(_mm256_sub_ps(peak, g), cg, g);
+            b = _mm256_fmadd_ps(_mm256_sub_ps(peak, b), cb, b);
+            let csum = _mm256_add_ps(_mm256_add_ps(cr, cg), cb);
+            let w = _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_mul_ps(_mm256_sub_ps(csum, c15), inv_15)));
+            let l = _mm256_max_ps(r, _mm256_max_ps(g, b));
+            r = _mm256_fmadd_ps(_mm256_sub_ps(l, r), w, r);
+            g = _mm256_fmadd_ps(_mm256_sub_ps(l, g), w, g);
+            b = _mm256_fmadd_ps(_mm256_sub_ps(l, b), w, b);
+        }
+
+        // 8-wide FMA 3x3 color matrix multiply (camera WB -> target gamut linear)
+        let mut sr = _mm256_max_ps(zero, _mm256_fmadd_ps(m00, r, _mm256_fmadd_ps(m01, g, _mm256_mul_ps(m02, b))));
+        let mut sg = _mm256_max_ps(zero, _mm256_fmadd_ps(m10, r, _mm256_fmadd_ps(m11, g, _mm256_mul_ps(m12, b))));
+        let mut sb = _mm256_max_ps(zero, _mm256_fmadd_ps(m20, r, _mm256_fmadd_ps(m21, g, _mm256_mul_ps(m22, b))));
+
+        let maxv = _mm256_max_ps(sr, _mm256_max_ps(sg, sb));
+        let over_mask = _mm256_cmp_ps::<_CMP_GT_OQ>(maxv, knee);
+        if _mm256_movemask_ps(over_mask) != 0 {
+            let t = _mm256_max_ps(zero, _mm256_mul_ps(_mm256_sub_ps(maxv, knee), inv_span));
+            let out_max = _mm256_fmadd_ps(span, _mm256_div_ps(t, _mm256_add_ps(one, t)), knee);
+            let sc = _mm256_div_ps(out_max, _mm256_max_ps(maxv, eps));
+            let mut tr = _mm256_mul_ps(sr, sc);
+            let mut tg = _mm256_mul_ps(sg, sc);
+            let mut tb = _mm256_mul_ps(sb, sc);
+            let desat = _mm256_min_ps(
+                desat_max,
+                _mm256_max_ps(zero, _mm256_div_ps(_mm256_sub_ps(maxv, desat_lo), _mm256_add_ps(maxv, two))),
+            );
+            tr = _mm256_fmadd_ps(_mm256_sub_ps(out_max, tr), desat, tr);
+            tg = _mm256_fmadd_ps(_mm256_sub_ps(out_max, tg), desat, tg);
+            tb = _mm256_fmadd_ps(_mm256_sub_ps(out_max, tb), desat, tb);
+            sr = _mm256_blendv_ps(sr, tr, over_mask);
+            sg = _mm256_blendv_ps(sg, tg, over_mask);
+            sb = _mm256_blendv_ps(sb, tb, over_mask);
+        }
+
+        _mm256_storeu_ps(rp.add(i), sr);
+        _mm256_storeu_ps(gp.add(i), sg);
+        _mm256_storeu_ps(bp.add(i), sb);
+        i += 8;
+    }
+    if i < n {
+        process_rgb_strip_scalar(&mut r_buf[i..n], &mut g_buf[i..n], &mut b_buf[i..n], clip, m);
+    }
+}
+
+#[inline(always)]
+fn process_rgb_strip(
+    r_buf: &mut [f32],
+    g_buf: &mut [f32],
+    b_buf: &mut [f32],
+    clip: [f32; 3],
+    m: &[[f32; 3]; 3],
+) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if has_avx2_fma() {
+            unsafe { process_rgb_strip_avx2(r_buf, g_buf, b_buf, clip, m) };
+            return;
+        }
+    }
+    process_rgb_strip_scalar(r_buf, g_buf, b_buf, clip, m);
+}
+
+#[inline(always)]
+fn encode_tonemapped_strip<const BPP: usize, E: PixelEnc>(
+    r_buf: &[f32],
+    g_buf: &[f32],
+    b_buf: &[f32],
+    enc: E,
+    out_row: &mut [u8],
+) {
+    let n = r_buf.len().min(g_buf.len()).min(b_buf.len());
+    for i in 0..n {
+        enc.encode_tonemapped_rgb(r_buf[i], g_buf[i], b_buf[i], &mut out_row[i * BPP..i * BPP + BPP]);
+    }
+}
+
+#[inline(always)]
 fn shoulder_rgb_linear(sr: f32, sg: f32, sb: f32) -> Option<(f32, f32, f32)> {
     let sr = if sr > 0.0 { sr } else { 0.0 };
     let sg = if sg > 0.0 { sg } else { 0.0 };
@@ -1499,6 +2127,17 @@ fn prepare_raw(raw: RawImage, calib: DngColorCalib, half_size: bool) -> Result<P
                     && cfg.sensor == SensorType::Bayer
                     && samples.len() >= raw.width * raw.height
         );
+    let xtrans_fast = !bayer_fast
+        && !fuji_bayer_fast
+        && matches!(
+            (&raw.photometric, &raw.data),
+            (RawPhotometricInterpretation::Cfa(cfg), RawImageData::Integer(samples))
+                if raw.cpp == 1
+                    && raw.fuji_rotation_width.is_none()
+                    && cfg.cfa.is_rgb()
+                    && cfg.sensor == SensorType::Xtrans
+                    && samples.len() >= raw.width * raw.height
+        );
     let roi = resolve_crop_rect(&raw);
     let orient_code = raw.orientation.to_u16();
     let orient_code = if (2..=8).contains(&orient_code) { orient_code } else { 1 };
@@ -1507,7 +2146,7 @@ fn prepare_raw(raw: RawImage, calib: DngColorCalib, half_size: bool) -> Result<P
     let mut fuji_crop = Rect::new(Point::new(0, 0), Dim2::new(0, 0));
     let mut fuji_extra_rotate = false;
 
-    let (un_w, un_h, orig_w, orig_h, pre_inter) = if bayer_fast {
+    let (un_w, un_h, orig_w, orig_h, pre_inter) = if bayer_fast || xtrans_fast {
         let (ow, oh) = if half_size && roi.d.w >= 4 && roi.d.h >= 4 {
             (roi.d.w / 2, roi.d.h / 2)
         } else {
@@ -1562,6 +2201,7 @@ fn prepare_raw(raw: RawImage, calib: DngColorCalib, half_size: bool) -> Result<P
         half_size,
         bayer_fast,
         fuji_bayer_fast,
+        xtrans_fast,
         fuji_rot_dim,
         fuji_crop,
         fuji_extra_rotate,
@@ -1697,7 +2337,57 @@ unsafe fn normalize_bayer_row_avx2(
     scale: &[f32; 4],
     dst: &mut [f32],
 ) {
-    normalize_bayer_row_core(src_u16, raw_w, x0, w, sy, bl, scale, dst);
+    use std::arch::x86_64::*;
+    let srow = &src_u16[sy * raw_w + x0..sy * raw_w + x0 + w];
+    let dst = &mut dst[..w];
+    let b_row = (sy & 1) * 2;
+    let px0 = x0 & 1;
+    let b0 = bl[b_row + px0];
+    let s0 = scale[b_row + px0];
+    let b1 = bl[b_row + (px0 ^ 1)];
+    let s1 = scale[b_row + (px0 ^ 1)];
+    let vb = _mm256_setr_ps(b0, b1, b0, b1, b0, b1, b0, b1);
+    let vs = _mm256_setr_ps(s0, s1, s0, s1, s0, s1, s0, s1);
+    let zero = _mm256_setzero_ps();
+    let sp = srow.as_ptr();
+    let dp = dst.as_mut_ptr();
+    let mut x = 0usize;
+    while x + 8 <= w {
+        let u16v = _mm_loadu_si128(sp.add(x) as *const __m128i);
+        let i32v = _mm256_cvtepu16_epi32(u16v);
+        let f32v = _mm256_cvtepi32_ps(i32v);
+        let norm = _mm256_max_ps(zero, _mm256_mul_ps(_mm256_sub_ps(f32v, vb), vs));
+        _mm256_storeu_ps(dp.add(x), norm);
+        x += 8;
+    }
+    while x + 1 < w {
+        let v0 = (srow[x] as f32 - b0) * s0;
+        let v1 = (srow[x + 1] as f32 - b1) * s1;
+        dst[x] = if v0 > 0.0 { v0 } else { 0.0 };
+        dst[x + 1] = if v1 > 0.0 { v1 } else { 0.0 };
+        x += 2;
+    }
+    if x < w {
+        let v0 = (srow[x] as f32 - b0) * s0;
+        dst[x] = if v0 > 0.0 { v0 } else { 0.0 };
+    }
+}
+
+#[inline(always)]
+fn normalize_bayer_row_with_gain(
+    src_u16: &[u16],
+    raw_w: usize,
+    x0: usize,
+    w: usize,
+    sy: usize,
+    bl: &[f32; 4],
+    scale: &[f32; 4],
+    gain_maps: &[DngGainMap],
+    active_origin: Point,
+    dst: &mut [f32],
+) {
+    normalize_bayer_row(src_u16, raw_w, x0, w, sy, bl, scale, dst);
+    apply_dng_gain_maps_row(gain_maps, active_origin, sy, x0, &mut dst[..w]);
 }
 
 #[inline(always)]
@@ -1765,125 +2455,71 @@ fn sample_border_bilinear(
 }
 
 #[inline(always)]
-fn demosaic_bayer_half_row_core<const BPP: usize, E: PixelEnc>(
-    r0: &[u16],
-    r1: &[u16],
+fn bayer_half_row_rgb(
+    n0: &[f32],
+    n1: &[f32],
     out_w: usize,
     phase: u8,
     colors: [usize; 4],
-    b00: f32,
-    s00: f32,
-    b01: f32,
-    s01: f32,
-    b10: f32,
-    s10: f32,
-    b11: f32,
-    s11: f32,
-    m_post: &[[f32; 3]; 3],
-    enc: E,
-    row_dst: &mut [u8],
+    r_out: &mut [f32],
+    g_out: &mut [f32],
+    b_out: &mut [f32],
 ) {
-    let n2 = out_w * 2;
-    let r0 = &r0[..n2];
-    let r1 = &r1[..n2];
-    let row_dst = &mut row_dst[..out_w * BPP];
     match phase {
         0 => {
             for ox in 0..out_w {
                 let sx = ox * 2;
-                let r = ((r0[sx] as f32 - b00) * s00).max(0.0);
-                let g0 = ((r0[sx + 1] as f32 - b01) * s01).max(0.0);
-                let g1 = ((r1[sx] as f32 - b10) * s10).max(0.0);
-                let b = ((r1[sx + 1] as f32 - b11) * s11).max(0.0);
-                mat_wb_to_enc(r, (g0 + g1) * 0.5, b, m_post, enc, &mut row_dst[ox * BPP..ox * BPP + BPP]);
+                r_out[ox] = n0[sx];
+                g_out[ox] = (n0[sx + 1] + n1[sx]) * 0.5;
+                b_out[ox] = n1[sx + 1];
             }
         }
         1 => {
             for ox in 0..out_w {
                 let sx = ox * 2;
-                let b = ((r0[sx] as f32 - b00) * s00).max(0.0);
-                let g0 = ((r0[sx + 1] as f32 - b01) * s01).max(0.0);
-                let g1 = ((r1[sx] as f32 - b10) * s10).max(0.0);
-                let r = ((r1[sx + 1] as f32 - b11) * s11).max(0.0);
-                mat_wb_to_enc(r, (g0 + g1) * 0.5, b, m_post, enc, &mut row_dst[ox * BPP..ox * BPP + BPP]);
+                b_out[ox] = n0[sx];
+                g_out[ox] = (n0[sx + 1] + n1[sx]) * 0.5;
+                r_out[ox] = n1[sx + 1];
             }
         }
         2 => {
             for ox in 0..out_w {
                 let sx = ox * 2;
-                let g0 = ((r0[sx] as f32 - b00) * s00).max(0.0);
-                let r = ((r0[sx + 1] as f32 - b01) * s01).max(0.0);
-                let b = ((r1[sx] as f32 - b10) * s10).max(0.0);
-                let g1 = ((r1[sx + 1] as f32 - b11) * s11).max(0.0);
-                mat_wb_to_enc(r, (g0 + g1) * 0.5, b, m_post, enc, &mut row_dst[ox * BPP..ox * BPP + BPP]);
+                g_out[ox] = (n0[sx] + n1[sx + 1]) * 0.5;
+                r_out[ox] = n0[sx + 1];
+                b_out[ox] = n1[sx];
             }
         }
         3 => {
             for ox in 0..out_w {
                 let sx = ox * 2;
-                let g0 = ((r0[sx] as f32 - b00) * s00).max(0.0);
-                let b = ((r0[sx + 1] as f32 - b01) * s01).max(0.0);
-                let r = ((r1[sx] as f32 - b10) * s10).max(0.0);
-                let g1 = ((r1[sx + 1] as f32 - b11) * s11).max(0.0);
-                mat_wb_to_enc(r, (g0 + g1) * 0.5, b, m_post, enc, &mut row_dst[ox * BPP..ox * BPP + BPP]);
+                g_out[ox] = (n0[sx] + n1[sx + 1]) * 0.5;
+                b_out[ox] = n0[sx + 1];
+                r_out[ox] = n1[sx];
             }
         }
         _ => {
             for ox in 0..out_w {
                 let sx = ox * 2;
-                let vals = [
-                    ((r0[sx] as f32 - b00) * s00).max(0.0),
-                    ((r0[sx + 1] as f32 - b01) * s01).max(0.0),
-                    ((r1[sx] as f32 - b10) * s10).max(0.0),
-                    ((r1[sx + 1] as f32 - b11) * s11).max(0.0),
-                ];
-                let mut r = 0.0f32;
-                let mut g = 0.0f32;
-                let mut g_cnt = 0.0f32;
-                let mut b = 0.0f32;
+                let vals = [n0[sx], n0[sx + 1], n1[sx], n1[sx + 1]];
+                let (mut r, mut g, mut gc, mut b) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
                 for i in 0..4 {
                     match colors[i] {
                         0 => r += vals[i],
                         1 => {
                             g += vals[i];
-                            g_cnt += 1.0;
+                            gc += 1.0;
                         }
                         2 => b += vals[i],
                         _ => {}
                     }
                 }
-                if g_cnt > 0.0 {
-                    g /= g_cnt;
-                }
-                mat_wb_to_enc(r, g, b, m_post, enc, &mut row_dst[ox * BPP..ox * BPP + BPP]);
+                r_out[ox] = r;
+                g_out[ox] = if gc > 0.0 { g / gc } else { 0.0 };
+                b_out[ox] = b;
             }
         }
     }
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2", enable = "fma")]
-unsafe fn demosaic_bayer_half_row_avx2<const BPP: usize, E: PixelEnc>(
-    r0: &[u16],
-    r1: &[u16],
-    out_w: usize,
-    phase: u8,
-    colors: [usize; 4],
-    b00: f32,
-    s00: f32,
-    b01: f32,
-    s01: f32,
-    b10: f32,
-    s10: f32,
-    b11: f32,
-    s11: f32,
-    m_post: &[[f32; 3]; 3],
-    enc: E,
-    row_dst: &mut [u8],
-) {
-    demosaic_bayer_half_row_core::<BPP, E>(
-        r0, r1, out_w, phase, colors, b00, s00, b01, s01, b10, s10, b11, s11, m_post, enc, row_dst,
-    );
 }
 
 fn demosaic_bayer_half_into<const BPP: usize, E: PixelEnc>(
@@ -1895,9 +2531,12 @@ fn demosaic_bayer_half_into<const BPP: usize, E: PixelEnc>(
     bl: &[f32; 4],
     wl: &[f32; 4],
     wb: &[f32; 4],
+    gain_maps: &[DngGainMap],
+    active_origin: Point,
     m_post: &[[f32; 3]; 3],
     enc: E,
     orient: u16,
+    cancel: CancelToken,
     dst: &mut [u8],
 ) -> Result<(), i32> {
     let x0 = roi.p.x;
@@ -1913,6 +2552,7 @@ fn demosaic_bayer_half_into<const BPP: usize, E: PixelEnc>(
         wb[cfa.color_at(1, 0).min(3)] / (wl[2] - bl[2]).max(1.0),
         wb[cfa.color_at(1, 1).min(3)] / (wl[3] - bl[3]).max(1.0),
     ];
+    let clip = [wb[0], wb[1], wb[2]];
     let cfa_x = x0 & 1;
     let cfa_y = y0 & 1;
     let colors = [
@@ -1930,71 +2570,59 @@ fn demosaic_bayer_half_into<const BPP: usize, E: PixelEnc>(
     };
     let row_bytes = out_w * BPP;
     let dst_ptr = dst.as_mut_ptr() as usize;
-    #[cfg(target_arch = "x86_64")]
-    let use_avx2 = has_avx2_fma();
+    let cancelled = AtomicBool::new(false);
+    const BAND: usize = 32;
+    let num_bands = (out_h + BAND - 1) / BAND;
 
-    let render_half_row = |oy: usize, row_dst: &mut [u8]| {
-        let sy0 = y0 + oy * 2;
-        let sy1 = sy0 + 1;
-        let r0 = &data[sy0 * raw_w + x0..sy0 * raw_w + x0 + out_w * 2];
-        let r1 = &data[sy1 * raw_w + x0..sy1 * raw_w + x0 + out_w * 2];
-        let br0 = (sy0 & 1) * 2;
-        let br1 = (sy1 & 1) * 2;
-        let i00 = br0 + cfa_x;
-        let i01 = br0 + (cfa_x ^ 1);
-        let i10 = br1 + cfa_x;
-        let i11 = br1 + (cfa_x ^ 1);
-        #[cfg(target_arch = "x86_64")]
-        if use_avx2 {
-            unsafe {
-                demosaic_bayer_half_row_avx2::<BPP, E>(
-                    r0, r1, out_w, phase, colors, bl[i00], scale[i00], bl[i01], scale[i01],
-                    bl[i10], scale[i10], bl[i11], scale[i11], m_post, enc, row_dst,
-                );
-            }
+    (0..num_bands).into_par_iter().for_each(|bi| {
+        if cancelled.load(Ordering::Relaxed) || cancel.is_cancelled() {
+            cancelled.store(true, Ordering::Relaxed);
             return;
         }
-        demosaic_bayer_half_row_core::<BPP, E>(
-            r0, r1, out_w, phase, colors, bl[i00], scale[i00], bl[i01], scale[i01],
-            bl[i10], scale[i10], bl[i11], scale[i11], m_post, enc, row_dst,
-        );
-    };
+        let y_start = bi * BAND;
+        let rows = (out_h - y_start).min(BAND);
+        let mut n0 = vec![0.0f32; out_w * 2];
+        let mut n1 = vec![0.0f32; out_w * 2];
+        let mut r_row = vec![0.0f32; out_w];
+        let mut g_row = vec![0.0f32; out_w];
+        let mut b_row = vec![0.0f32; out_w];
+        let mut band_tmp = if orient >= 5 { vec![0u8; row_bytes * rows] } else { Vec::new() };
+        let mut row_tmp = if (2..=4).contains(&orient) { vec![0u8; row_bytes] } else { Vec::new() };
 
-    if orient == 1 {
-        dst.par_chunks_exact_mut(row_bytes)
-            .enumerate()
-            .for_each(|(oy, row_dst)| render_half_row(oy, row_dst));
-    } else if orient <= 4 {
-        const BAND: usize = 32;
-        let num_bands = (out_h + BAND - 1) / BAND;
-        (0..num_bands).into_par_iter().for_each(|bi| {
-            let y_start = bi * BAND;
-            let y_end = (y_start + BAND).min(out_h);
-            let mut tmp = vec![0u8; row_bytes];
-            for oy in y_start..y_end {
-                render_half_row(oy, &mut tmp);
-                write_oriented_row_1_to_4::<BPP>(&tmp, dst_ptr, out_w, out_h, oy, orient);
+        for ly in 0..rows {
+            let oy = y_start + ly;
+            let sy0 = y0 + oy * 2;
+            let sy1 = sy0 + 1;
+            normalize_bayer_row_with_gain(data, raw_w, x0, out_w * 2, sy0, bl, &scale, gain_maps, active_origin, &mut n0);
+            normalize_bayer_row_with_gain(data, raw_w, x0, out_w * 2, sy1, bl, &scale, gain_maps, active_origin, &mut n1);
+            bayer_half_row_rgb(&n0, &n1, out_w, phase, colors, &mut r_row, &mut g_row, &mut b_row);
+            process_rgb_strip(&mut r_row, &mut g_row, &mut b_row, clip, m_post);
+
+            let out_row: &mut [u8] = if orient == 1 {
+                unsafe { std::slice::from_raw_parts_mut((dst_ptr + oy * row_bytes) as *mut u8, row_bytes) }
+            } else if orient <= 4 {
+                &mut row_tmp
+            } else {
+                &mut band_tmp[ly * row_bytes..(ly + 1) * row_bytes]
+            };
+            encode_tonemapped_strip::<BPP, E>(&r_row, &g_row, &b_row, enc, out_row);
+            if (2..=4).contains(&orient) {
+                write_oriented_row_1_to_4::<BPP>(&row_tmp, dst_ptr, out_w, out_h, oy, orient);
             }
-        });
-    } else {
-        const BAND: usize = 32;
-        let num_bands = (out_h + BAND - 1) / BAND;
-        (0..num_bands).into_par_iter().for_each(|bi| {
-            let y_start = bi * BAND;
-            let rows = (out_h - y_start).min(BAND);
-            let mut band = vec![0u8; row_bytes * rows];
-            for ly in 0..rows {
-                render_half_row(y_start + ly, &mut band[ly * row_bytes..(ly + 1) * row_bytes]);
-            }
+        }
+        if orient >= 5 {
             let dst_mut = unsafe { std::slice::from_raw_parts_mut(dst_ptr as *mut u8, out_w * out_h * BPP) };
-            scatter_band_transposed::<BPP>(&band, dst_mut, out_w, out_h, y_start, rows, orient);
-        });
+            scatter_band_transposed::<BPP>(&band_tmp, dst_mut, out_w, out_h, y_start, rows, orient);
+        }
+    });
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(ERR_CANCELLED);
     }
     Ok(())
 }
 
 #[inline(always)]
-fn mhc_row_interior_core<const BPP: usize, E: PixelEnc>(
+fn mhc_strip_interior_core(
     rm2: &[f32],
     rm1: &[f32],
     r0: &[f32],
@@ -2002,9 +2630,9 @@ fn mhc_row_interior_core<const BPP: usize, E: PixelEnc>(
     rp2: &[f32],
     w: usize,
     row_kind: u8,
-    m_post: &[[f32; 3]; 3],
-    enc: E,
-    out_row: &mut [u8],
+    r_out: &mut [f32],
+    g_out: &mut [f32],
+    b_out: &mut [f32],
 ) -> usize {
     let mut x = 2usize;
     match row_kind {
@@ -2013,17 +2641,17 @@ fn mhc_row_interior_core<const BPP: usize, E: PixelEnc>(
                 let (c, n, s, ww, e) = (r0[x], rm1[x], rp1[x], r0[x - 1], r0[x + 1]);
                 let (nn, ss, www, ee) = (rm2[x], rp2[x], r0[x - 2], r0[x + 2]);
                 let (nw, ne, sw, se) = (rm1[x - 1], rm1[x + 1], rp1[x - 1], rp1[x + 1]);
-                let g = ((4.0 * c + 2.0 * (n + s + ww + e) - (nn + ss + www + ee)) * 0.125).max(0.0);
-                let b = ((6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (nn + ss + www + ee)) * 0.125).max(0.0);
-                mat_wb_to_enc(c, g, b, m_post, enc, &mut out_row[x * BPP..x * BPP + BPP]);
+                r_out[x] = c;
+                g_out[x] = ((4.0 * c + 2.0 * (n + s + ww + e) - (nn + ss + www + ee)) * 0.125).max(0.0);
+                b_out[x] = ((6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (nn + ss + www + ee)) * 0.125).max(0.0);
 
                 let x1 = x + 1;
                 let (c, n, s, ww, e) = (r0[x1], rm1[x1], rp1[x1], r0[x1 - 1], r0[x1 + 1]);
                 let (nn, ss, www, ee) = (rm2[x1], rp2[x1], r0[x1 - 2], r0[x1 + 2]);
                 let (nw, ne, sw, se) = (rm1[x1 - 1], rm1[x1 + 1], rp1[x1 - 1], rp1[x1 + 1]);
-                let r = ((5.0 * c + 4.0 * (ww + e) - (www + ee) + 0.5 * (nn + ss) - (nw + ne + sw + se)) * 0.125).max(0.0);
-                let b = ((5.0 * c + 4.0 * (n + s) - (nn + ss) + 0.5 * (www + ee) - (nw + ne + sw + se)) * 0.125).max(0.0);
-                mat_wb_to_enc(r, c, b, m_post, enc, &mut out_row[x1 * BPP..x1 * BPP + BPP]);
+                r_out[x1] = ((5.0 * c + 4.0 * (ww + e) - (www + ee) + 0.5 * (nn + ss) - (nw + ne + sw + se)) * 0.125).max(0.0);
+                g_out[x1] = c;
+                b_out[x1] = ((5.0 * c + 4.0 * (n + s) - (nn + ss) + 0.5 * (www + ee) - (nw + ne + sw + se)) * 0.125).max(0.0);
                 x += 2;
             }
         }
@@ -2032,17 +2660,17 @@ fn mhc_row_interior_core<const BPP: usize, E: PixelEnc>(
                 let (c, n, s, ww, e) = (r0[x], rm1[x], rp1[x], r0[x - 1], r0[x + 1]);
                 let (nn, ss, www, ee) = (rm2[x], rp2[x], r0[x - 2], r0[x + 2]);
                 let (nw, ne, sw, se) = (rm1[x - 1], rm1[x + 1], rp1[x - 1], rp1[x + 1]);
-                let r = ((5.0 * c + 4.0 * (ww + e) - (www + ee) + 0.5 * (nn + ss) - (nw + ne + sw + se)) * 0.125).max(0.0);
-                let b = ((5.0 * c + 4.0 * (n + s) - (nn + ss) + 0.5 * (www + ee) - (nw + ne + sw + se)) * 0.125).max(0.0);
-                mat_wb_to_enc(r, c, b, m_post, enc, &mut out_row[x * BPP..x * BPP + BPP]);
+                r_out[x] = ((5.0 * c + 4.0 * (ww + e) - (www + ee) + 0.5 * (nn + ss) - (nw + ne + sw + se)) * 0.125).max(0.0);
+                g_out[x] = c;
+                b_out[x] = ((5.0 * c + 4.0 * (n + s) - (nn + ss) + 0.5 * (www + ee) - (nw + ne + sw + se)) * 0.125).max(0.0);
 
                 let x1 = x + 1;
                 let (c, n, s, ww, e) = (r0[x1], rm1[x1], rp1[x1], r0[x1 - 1], r0[x1 + 1]);
                 let (nn, ss, www, ee) = (rm2[x1], rp2[x1], r0[x1 - 2], r0[x1 + 2]);
                 let (nw, ne, sw, se) = (rm1[x1 - 1], rm1[x1 + 1], rp1[x1 - 1], rp1[x1 + 1]);
-                let g = ((4.0 * c + 2.0 * (n + s + ww + e) - (nn + ss + www + ee)) * 0.125).max(0.0);
-                let b = ((6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (nn + ss + www + ee)) * 0.125).max(0.0);
-                mat_wb_to_enc(c, g, b, m_post, enc, &mut out_row[x1 * BPP..x1 * BPP + BPP]);
+                r_out[x1] = c;
+                g_out[x1] = ((4.0 * c + 2.0 * (n + s + ww + e) - (nn + ss + www + ee)) * 0.125).max(0.0);
+                b_out[x1] = ((6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (nn + ss + www + ee)) * 0.125).max(0.0);
                 x += 2;
             }
         }
@@ -2051,17 +2679,17 @@ fn mhc_row_interior_core<const BPP: usize, E: PixelEnc>(
                 let (c, n, s, ww, e) = (r0[x], rm1[x], rp1[x], r0[x - 1], r0[x + 1]);
                 let (nn, ss, www, ee) = (rm2[x], rp2[x], r0[x - 2], r0[x + 2]);
                 let (nw, ne, sw, se) = (rm1[x - 1], rm1[x + 1], rp1[x - 1], rp1[x + 1]);
-                let g = ((4.0 * c + 2.0 * (n + s + ww + e) - (nn + ss + www + ee)) * 0.125).max(0.0);
-                let r = ((6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (nn + ss + www + ee)) * 0.125).max(0.0);
-                mat_wb_to_enc(r, g, c, m_post, enc, &mut out_row[x * BPP..x * BPP + BPP]);
+                r_out[x] = ((6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (nn + ss + www + ee)) * 0.125).max(0.0);
+                g_out[x] = ((4.0 * c + 2.0 * (n + s + ww + e) - (nn + ss + www + ee)) * 0.125).max(0.0);
+                b_out[x] = c;
 
                 let x1 = x + 1;
                 let (c, n, s, ww, e) = (r0[x1], rm1[x1], rp1[x1], r0[x1 - 1], r0[x1 + 1]);
                 let (nn, ss, www, ee) = (rm2[x1], rp2[x1], r0[x1 - 2], r0[x1 + 2]);
                 let (nw, ne, sw, se) = (rm1[x1 - 1], rm1[x1 + 1], rp1[x1 - 1], rp1[x1 + 1]);
-                let r = ((5.0 * c + 4.0 * (n + s) - (nn + ss) + 0.5 * (www + ee) - (nw + ne + sw + se)) * 0.125).max(0.0);
-                let b = ((5.0 * c + 4.0 * (ww + e) - (www + ee) + 0.5 * (nn + ss) - (nw + ne + sw + se)) * 0.125).max(0.0);
-                mat_wb_to_enc(r, c, b, m_post, enc, &mut out_row[x1 * BPP..x1 * BPP + BPP]);
+                r_out[x1] = ((5.0 * c + 4.0 * (n + s) - (nn + ss) + 0.5 * (www + ee) - (nw + ne + sw + se)) * 0.125).max(0.0);
+                g_out[x1] = c;
+                b_out[x1] = ((5.0 * c + 4.0 * (ww + e) - (www + ee) + 0.5 * (nn + ss) - (nw + ne + sw + se)) * 0.125).max(0.0);
                 x += 2;
             }
         }
@@ -2070,17 +2698,17 @@ fn mhc_row_interior_core<const BPP: usize, E: PixelEnc>(
                 let (c, n, s, ww, e) = (r0[x], rm1[x], rp1[x], r0[x - 1], r0[x + 1]);
                 let (nn, ss, www, ee) = (rm2[x], rp2[x], r0[x - 2], r0[x + 2]);
                 let (nw, ne, sw, se) = (rm1[x - 1], rm1[x + 1], rp1[x - 1], rp1[x + 1]);
-                let r = ((5.0 * c + 4.0 * (n + s) - (nn + ss) + 0.5 * (www + ee) - (nw + ne + sw + se)) * 0.125).max(0.0);
-                let b = ((5.0 * c + 4.0 * (ww + e) - (www + ee) + 0.5 * (nn + ss) - (nw + ne + sw + se)) * 0.125).max(0.0);
-                mat_wb_to_enc(r, c, b, m_post, enc, &mut out_row[x * BPP..x * BPP + BPP]);
+                r_out[x] = ((5.0 * c + 4.0 * (n + s) - (nn + ss) + 0.5 * (www + ee) - (nw + ne + sw + se)) * 0.125).max(0.0);
+                g_out[x] = c;
+                b_out[x] = ((5.0 * c + 4.0 * (ww + e) - (www + ee) + 0.5 * (nn + ss) - (nw + ne + sw + se)) * 0.125).max(0.0);
 
                 let x1 = x + 1;
                 let (c, n, s, ww, e) = (r0[x1], rm1[x1], rp1[x1], r0[x1 - 1], r0[x1 + 1]);
                 let (nn, ss, www, ee) = (rm2[x1], rp2[x1], r0[x1 - 2], r0[x1 + 2]);
                 let (nw, ne, sw, se) = (rm1[x1 - 1], rm1[x1 + 1], rp1[x1 - 1], rp1[x1 + 1]);
-                let g = ((4.0 * c + 2.0 * (n + s + ww + e) - (nn + ss + www + ee)) * 0.125).max(0.0);
-                let r = ((6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (nn + ss + www + ee)) * 0.125).max(0.0);
-                mat_wb_to_enc(r, g, c, m_post, enc, &mut out_row[x1 * BPP..x1 * BPP + BPP]);
+                r_out[x1] = ((6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (nn + ss + www + ee)) * 0.125).max(0.0);
+                g_out[x1] = ((4.0 * c + 2.0 * (n + s + ww + e) - (nn + ss + www + ee)) * 0.125).max(0.0);
+                b_out[x1] = c;
                 x += 2;
             }
         }
@@ -2090,7 +2718,7 @@ fn mhc_row_interior_core<const BPP: usize, E: PixelEnc>(
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2", enable = "fma")]
-unsafe fn mhc_row_interior_avx2<const BPP: usize, E: PixelEnc>(
+unsafe fn mhc_strip_interior_avx2(
     rm2: &[f32],
     rm1: &[f32],
     r0: &[f32],
@@ -2098,15 +2726,15 @@ unsafe fn mhc_row_interior_avx2<const BPP: usize, E: PixelEnc>(
     rp2: &[f32],
     w: usize,
     row_kind: u8,
-    m_post: &[[f32; 3]; 3],
-    enc: E,
-    out_row: &mut [u8],
+    r_out: &mut [f32],
+    g_out: &mut [f32],
+    b_out: &mut [f32],
 ) -> usize {
-    mhc_row_interior_core::<BPP, E>(rm2, rm1, r0, rp1, rp2, w, row_kind, m_post, enc, out_row)
+    mhc_strip_interior_core(rm2, rm1, r0, rp1, rp2, w, row_kind, r_out, g_out, b_out)
 }
 
 /// 5-row L2-cache-resident streaming Malvar-He-Cutler 5x5 demosaic with pre-demosaic WB,
-/// branch-free row-parity specialization, and fused orientation directly into `dst`.
+/// decoupled 8-wide AVX2+FMA highlight+matrix strip pipeline, and fused orientation.
 fn demosaic_bayer_full_mhc_into<const BPP: usize, E: PixelEnc>(
     data: &[u16],
     raw_w: usize,
@@ -2116,9 +2744,12 @@ fn demosaic_bayer_full_mhc_into<const BPP: usize, E: PixelEnc>(
     bl: &[f32; 4],
     wl: &[f32; 4],
     wb: &[f32; 4],
+    gain_maps: &[DngGainMap],
+    active_origin: Point,
     m_post: &[[f32; 3]; 3],
     enc: E,
     orient: u16,
+    cancel: CancelToken,
     dst: &mut [u8],
 ) -> Result<(), i32> {
     let w = roi.d.w;
@@ -2132,24 +2763,33 @@ fn demosaic_bayer_full_mhc_into<const BPP: usize, E: PixelEnc>(
         wb[cfa.color_at(1, 0).min(3)] / (wl[2] - bl[2]).max(1.0),
         wb[cfa.color_at(1, 1).min(3)] / (wl[3] - bl[3]).max(1.0),
     ];
+    let clip = [wb[0], wb[1], wb[2]];
     let cfa_ox = roi.p.x & 1;
     let cfa_oy = roi.p.y & 1;
     let row0_has_r = cfa.color_at(cfa_oy, cfa_ox) == 0 || cfa.color_at(cfa_oy, cfa_ox + 1) == 0;
     let row_bytes = w * BPP;
     let dst_ptr = dst.as_mut_ptr() as usize;
+    let cancelled = AtomicBool::new(false);
 
     const BAND: usize = 32;
     let num_bands = (h + BAND - 1) / BAND;
 
     (0..num_bands).into_par_iter().for_each(|bi| {
+        if cancelled.load(Ordering::Relaxed) || cancel.is_cancelled() {
+            cancelled.store(true, Ordering::Relaxed);
+            return;
+        }
         let y_start = bi * BAND;
         let rows = (h - y_start).min(BAND);
         let mut ring = vec![0.0f32; w * 5];
         let mut slot = [0usize, 1, 2, 3, 4];
+        let mut r_row = vec![0.0f32; w];
+        let mut g_row = vec![0.0f32; w];
+        let mut b_row = vec![0.0f32; w];
 
         let load_row = |ry: isize, buf: &mut [f32]| {
             let cy = ry.clamp(0, (h - 1) as isize) as usize;
-            normalize_bayer_row(data, raw_w, roi.p.x, w, roi.p.y + cy, bl, &scale, buf);
+            normalize_bayer_row_with_gain(data, raw_w, roi.p.x, w, roi.p.y + cy, bl, &scale, gain_maps, active_origin, buf);
         };
         for k in 0..5isize {
             let ry = y_start as isize + k - 2;
@@ -2157,16 +2797,8 @@ fn demosaic_bayer_full_mhc_into<const BPP: usize, E: PixelEnc>(
             load_row(ry, &mut ring[off..off + w]);
         }
 
-        let mut band_tmp = if orient >= 5 {
-            vec![0u8; row_bytes * rows]
-        } else {
-            Vec::new()
-        };
-        let mut row_tmp = if (2..=4).contains(&orient) {
-            vec![0u8; row_bytes]
-        } else {
-            Vec::new()
-        };
+        let mut band_tmp = if orient >= 5 { vec![0u8; row_bytes * rows] } else { Vec::new() };
+        let mut row_tmp = if (2..=4).contains(&orient) { vec![0u8; row_bytes] } else { Vec::new() };
 
         for ly in 0..rows {
             let y = y_start + ly;
@@ -2176,43 +2808,31 @@ fn demosaic_bayer_full_mhc_into<const BPP: usize, E: PixelEnc>(
                 load_row(y as isize + 2, &mut ring[new_off..new_off + w]);
             }
 
-            let out_row: &mut [u8] = if orient == 1 {
-                unsafe { std::slice::from_raw_parts_mut((dst_ptr + y * row_bytes) as *mut u8, row_bytes) }
-            } else if orient <= 4 {
-                &mut row_tmp
-            } else {
-                &mut band_tmp[ly * row_bytes..(ly + 1) * row_bytes]
-            };
-
             let rm2 = &ring[slot[0] * w..slot[0] * w + w];
             let rm1 = &ring[slot[1] * w..slot[1] * w + w];
             let r0 = &ring[slot[2] * w..slot[2] * w + w];
             let rp1 = &ring[slot[3] * w..slot[3] * w + w];
             let rp2 = &ring[slot[4] * w..slot[4] * w + w];
+            let row_at = |ny: usize| -> *const f32 {
+                let dy = ny as isize - y as isize;
+                let si = (dy + 2).clamp(0, 4) as usize;
+                ring[slot[si] * w..].as_ptr()
+            };
 
             if y < 2 || y + 2 >= h || w <= 4 {
-                let row_at = |ny: usize| -> *const f32 {
-                    let dy = ny as isize - y as isize;
-                    let si = (dy + 2).clamp(0, 4) as usize;
-                    ring[slot[si] * w..].as_ptr()
-                };
                 for x in 0..w {
                     let rgb = sample_border_bilinear(row_at, w, h, x, y, cfa, cfa_ox, cfa_oy);
-                    let di = x * BPP;
-                    mat_wb_to_enc(rgb[0], rgb[1], rgb[2], m_post, enc, &mut out_row[di..di + BPP]);
+                    r_row[x] = rgb[0];
+                    g_row[x] = rgb[1];
+                    b_row[x] = rgb[2];
                 }
             } else {
-                let row_at = |ny: usize| -> *const f32 {
-                    let dy = ny as isize - y as isize;
-                    let si = (dy + 2).clamp(0, 4) as usize;
-                    ring[slot[si] * w..].as_ptr()
-                };
                 for x in 0..2 {
                     let rgb = sample_border_bilinear(row_at, w, h, x, y, cfa, cfa_ox, cfa_oy);
-                    let di = x * BPP;
-                    mat_wb_to_enc(rgb[0], rgb[1], rgb[2], m_post, enc, &mut out_row[di..di + BPP]);
+                    r_row[x] = rgb[0];
+                    g_row[x] = rgb[1];
+                    b_row[x] = rgb[2];
                 }
-
                 let is_r_row = if (y & 1) == 0 { row0_has_r } else { !row0_has_r };
                 let c0 = cfa.color_at(y + cfa_oy, cfa_ox);
                 let row_kind = match (is_r_row, c0) {
@@ -2221,23 +2841,31 @@ fn demosaic_bayer_full_mhc_into<const BPP: usize, E: PixelEnc>(
                     (false, 2) => 2u8,
                     (false, _) => 3u8,
                 };
-
                 #[cfg(target_arch = "x86_64")]
                 let x = if has_avx2_fma() {
-                    unsafe { mhc_row_interior_avx2::<BPP, E>(rm2, rm1, r0, rp1, rp2, w, row_kind, m_post, enc, out_row) }
+                    unsafe { mhc_strip_interior_avx2(rm2, rm1, r0, rp1, rp2, w, row_kind, &mut r_row, &mut g_row, &mut b_row) }
                 } else {
-                    mhc_row_interior_core::<BPP, E>(rm2, rm1, r0, rp1, rp2, w, row_kind, m_post, enc, out_row)
+                    mhc_strip_interior_core(rm2, rm1, r0, rp1, rp2, w, row_kind, &mut r_row, &mut g_row, &mut b_row)
                 };
                 #[cfg(not(target_arch = "x86_64"))]
-                let x = mhc_row_interior_core::<BPP, E>(rm2, rm1, r0, rp1, rp2, w, row_kind, m_post, enc, out_row);
-
+                let x = mhc_strip_interior_core(rm2, rm1, r0, rp1, rp2, w, row_kind, &mut r_row, &mut g_row, &mut b_row);
                 for bx in x..w {
                     let rgb = sample_border_bilinear(row_at, w, h, bx, y, cfa, cfa_ox, cfa_oy);
-                    let di = bx * BPP;
-                    mat_wb_to_enc(rgb[0], rgb[1], rgb[2], m_post, enc, &mut out_row[di..di + BPP]);
+                    r_row[bx] = rgb[0];
+                    g_row[bx] = rgb[1];
+                    b_row[bx] = rgb[2];
                 }
             }
 
+            process_rgb_strip(&mut r_row, &mut g_row, &mut b_row, clip, m_post);
+            let out_row: &mut [u8] = if orient == 1 {
+                unsafe { std::slice::from_raw_parts_mut((dst_ptr + y * row_bytes) as *mut u8, row_bytes) }
+            } else if orient <= 4 {
+                &mut row_tmp
+            } else {
+                &mut band_tmp[ly * row_bytes..(ly + 1) * row_bytes]
+            };
+            encode_tonemapped_strip::<BPP, E>(&r_row, &g_row, &b_row, enc, out_row);
             if (2..=4).contains(&orient) {
                 write_oriented_row_1_to_4::<BPP>(&row_tmp, dst_ptr, w, h, y, orient);
             }
@@ -2249,6 +2877,812 @@ fn demosaic_bayer_full_mhc_into<const BPP: usize, E: PixelEnc>(
         }
     });
 
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(ERR_CANCELLED);
+    }
+    Ok(())
+}
+
+#[inline(always)]
+fn reflect_cfa_coord(i: isize, len: usize) -> usize {
+    if i < 0 {
+        ((-i) as usize).min(len - 1)
+    } else if (i as usize) >= len {
+        let over = (i as usize) - (len - 1);
+        let t = (len - 1).saturating_sub(over);
+        if ((t ^ (i as usize)) & 1) != 0 {
+            if t > 0 { t - 1 } else if t + 1 < len { t + 1 } else { t }
+        } else {
+            t
+        }
+    } else {
+        i as usize
+    }
+}
+
+#[inline(always)]
+fn rcd_tile_core(
+    cfa_tile: &[f32],
+    tw: usize,
+    th: usize,
+    tile_cfa_ox: usize,
+    tile_cfa_oy: usize,
+    cfa: &CFA,
+    vh_raw: &mut [f32],
+    vh_dir: &mut [f32],
+    r_plane: &mut [f32],
+    g_plane: &mut [f32],
+    b_plane: &mut [f32],
+) {
+    let eps = 1e-10f32;
+    // Pass 1: Vertical vs Horizontal directional discrimination
+    for y in 3..(th - 3) {
+        let row = y * tw;
+        let rm3 = (y - 3) * tw;
+        let rm2 = (y - 2) * tw;
+        let rm1 = (y - 1) * tw;
+        let rp1 = (y + 1) * tw;
+        let rp2 = (y + 2) * tw;
+        let rp3 = (y + 3) * tw;
+        for x in 3..(tw - 3) {
+            let c = cfa_tile[row + x];
+            let v1 = cfa_tile[rm1 + x] - cfa_tile[rp1 + x];
+            let v2 = cfa_tile[rm2 + x] - c;
+            let v3 = cfa_tile[rp2 + x] - c;
+            let v4 = cfa_tile[rm3 + x] - cfa_tile[rm1 + x];
+            let v5 = cfa_tile[rp3 + x] - cfa_tile[rp1 + x];
+            let v_stat = v1 * v1 + 0.5 * (v2 * v2 + v3 * v3) + 0.25 * (v4 * v4 + v5 * v5);
+
+            let h1 = cfa_tile[row + x - 1] - cfa_tile[row + x + 1];
+            let h2 = cfa_tile[row + x - 2] - c;
+            let h3 = cfa_tile[row + x + 2] - c;
+            let h4 = cfa_tile[row + x - 3] - cfa_tile[row + x - 1];
+            let h5 = cfa_tile[row + x + 3] - cfa_tile[row + x + 1];
+            let h_stat = h1 * h1 + 0.5 * (h2 * h2 + h3 * h3) + 0.25 * (h4 * h4 + h5 * h5);
+
+            vh_raw[row + x] = v_stat / (v_stat + h_stat + eps);
+        }
+    }
+
+    // Pass 2: 3x3 smoothing of VH_Dir for coherent edge locking
+    for y in 4..(th - 4) {
+        let row = y * tw;
+        let rm1 = (y - 1) * tw;
+        let rp1 = (y + 1) * tw;
+        for x in 4..(tw - 4) {
+            let s = vh_raw[row + x] * 4.0
+                + (vh_raw[rm1 + x] + vh_raw[rp1 + x] + vh_raw[row + x - 1] + vh_raw[row + x + 1]) * 2.0
+                + (vh_raw[rm1 + x - 1] + vh_raw[rm1 + x + 1] + vh_raw[rp1 + x - 1] + vh_raw[rp1 + x + 1]);
+            vh_dir[row + x] = s * (1.0 / 16.0);
+        }
+    }
+
+    // Copy known CFA values into G/R/B planes
+    for y in 3..(th - 3) {
+        let row = y * tw;
+        let c0 = cfa.color_at(y + tile_cfa_oy, tile_cfa_ox);
+        let c1 = cfa.color_at(y + tile_cfa_oy, tile_cfa_ox + 1);
+        for x in 3..(tw - 3) {
+            let col = if (x & 1) == 0 { c0 } else { c1 };
+            let v = cfa_tile[row + x];
+            match col {
+                0 => r_plane[row + x] = v,
+                1 => g_plane[row + x] = v,
+                _ => b_plane[row + x] = v,
+            }
+        }
+    }
+
+    // Pass 3: Directional inverse-gradient Green interpolation at R/B pixels
+    for y in 4..(th - 4) {
+        let row = y * tw;
+        let rm3 = (y - 3) * tw;
+        let rm2 = (y - 2) * tw;
+        let rm1 = (y - 1) * tw;
+        let rp1 = (y + 1) * tw;
+        let rp2 = (y + 2) * tw;
+        let rp3 = (y + 3) * tw;
+        let c0 = cfa.color_at(y + tile_cfa_oy, tile_cfa_ox);
+        let start_x = if c0 == 1 { 5 } else { 4 };
+        let mut x = start_x;
+        while x < tw - 4 {
+            let c = cfa_tile[row + x];
+            let gn = cfa_tile[rm1 + x];
+            let gs = cfa_tile[rp1 + x];
+            let gw = cfa_tile[row + x - 1];
+            let ge = cfa_tile[row + x + 1];
+            let cn2 = cfa_tile[rm2 + x];
+            let cs2 = cfa_tile[rp2 + x];
+            let cw2 = cfa_tile[row + x - 2];
+            let ce2 = cfa_tile[row + x + 2];
+            let gn3 = cfa_tile[rm3 + x];
+            let gs3 = cfa_tile[rp3 + x];
+            let gw3 = cfa_tile[row + x - 3];
+            let ge3 = cfa_tile[row + x + 3];
+
+            let g_ns = (gn - gs).abs();
+            let g_we = (gw - ge).abs();
+            let n_grad = 1e-6 + g_ns + (c - cn2).abs() + 0.5 * (gn - gn3).abs();
+            let s_grad = 1e-6 + g_ns + (c - cs2).abs() + 0.5 * (gs - gs3).abs();
+            let w_grad = 1e-6 + g_we + (c - cw2).abs() + 0.5 * (gw - gw3).abs();
+            let e_grad = 1e-6 + g_we + (c - ce2).abs() + 0.5 * (ge - ge3).abs();
+
+            let n_est = gn + 0.5 * (c - cn2);
+            let s_est = gs + 0.5 * (c - cs2);
+            let w_est = gw + 0.5 * (c - cw2);
+            let e_est = ge + 0.5 * (c - ce2);
+
+            let ng2 = n_grad * n_grad;
+            let sg2 = s_grad * s_grad;
+            let wg2 = w_grad * w_grad;
+            let eg2 = e_grad * e_grad;
+
+            let g_v = (n_est * sg2 + s_est * ng2) / (ng2 + sg2);
+            let g_h = (w_est * eg2 + e_est * wg2) / (wg2 + eg2);
+            let d = vh_dir[row + x];
+            g_plane[row + x] = (g_v * (1.0 - d) + g_h * d).max(0.0);
+            x += 2;
+        }
+    }
+
+    // Pass 4: Diagonal PQ-directional R-at-B and B-at-R color-difference interpolation
+    for y in 5..(th - 5) {
+        let row = y * tw;
+        let rm2 = (y - 2) * tw;
+        let rm1 = (y - 1) * tw;
+        let rp1 = (y + 1) * tw;
+        let rp2 = (y + 2) * tw;
+        let c0 = cfa.color_at(y + tile_cfa_oy, tile_cfa_ox);
+        let is_r_row = c0 == 0 || cfa.color_at(y + tile_cfa_oy, tile_cfa_ox + 1) == 0;
+        let start_x = if c0 == 1 { 5 } else { 6 };
+        let mut x = start_x;
+        while x < tw - 5 {
+            let c = cfa_tile[row + x];
+            let gc = g_plane[row + x];
+            let nw = cfa_tile[rm1 + x - 1] - g_plane[rm1 + x - 1];
+            let ne = cfa_tile[rm1 + x + 1] - g_plane[rm1 + x + 1];
+            let sw = cfa_tile[rp1 + x - 1] - g_plane[rp1 + x - 1];
+            let se = cfa_tile[rp1 + x + 1] - g_plane[rp1 + x + 1];
+
+            let p_grad = 1e-6 + (nw - se).abs() + (c - cfa_tile[rm2 + x - 2]).abs() + (c - cfa_tile[rp2 + x + 2]).abs();
+            let q_grad = 1e-6 + (ne - sw).abs() + (c - cfa_tile[rm2 + x + 2]).abs() + (c - cfa_tile[rp2 + x - 2]).abs();
+            let pg2 = p_grad * p_grad;
+            let qg2 = q_grad * q_grad;
+            let diff = (0.5 * (nw + se) * qg2 + 0.5 * (ne + sw) * pg2) / (pg2 + qg2);
+            let val = (gc + diff).max(0.0);
+            if is_r_row {
+                b_plane[row + x] = val;
+            } else {
+                r_plane[row + x] = val;
+            }
+            x += 2;
+        }
+    }
+
+    // Pass 5: VH-directional R and B interpolation at G sites using full color differences
+    for y in 6..(th - 6) {
+        let row = y * tw;
+        let rm1 = (y - 1) * tw;
+        let rp1 = (y + 1) * tw;
+        let c0 = cfa.color_at(y + tile_cfa_oy, tile_cfa_ox);
+        let start_x = if c0 == 1 { 6 } else { 7 };
+        let mut x = start_x;
+        while x < tw - 6 {
+            let gc = g_plane[row + x];
+            let d = vh_dir[row + x];
+            let dr_v = 0.5 * ((r_plane[rm1 + x] - g_plane[rm1 + x]) + (r_plane[rp1 + x] - g_plane[rp1 + x]));
+            let dr_h = 0.5 * ((r_plane[row + x - 1] - g_plane[row + x - 1]) + (r_plane[row + x + 1] - g_plane[row + x + 1]));
+            let db_v = 0.5 * ((b_plane[rm1 + x] - g_plane[rm1 + x]) + (b_plane[rp1 + x] - g_plane[rp1 + x]));
+            let db_h = 0.5 * ((b_plane[row + x - 1] - g_plane[row + x - 1]) + (b_plane[row + x + 1] - g_plane[row + x + 1]));
+            r_plane[row + x] = (gc + dr_v * (1.0 - d) + dr_h * d).max(0.0);
+            b_plane[row + x] = (gc + db_v * (1.0 - d) + db_h * d).max(0.0);
+            x += 2;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn rcd_tile_avx2(
+    cfa_tile: &[f32],
+    tw: usize,
+    th: usize,
+    tile_cfa_ox: usize,
+    tile_cfa_oy: usize,
+    cfa: &CFA,
+    vh_raw: &mut [f32],
+    vh_dir: &mut [f32],
+    r_plane: &mut [f32],
+    g_plane: &mut [f32],
+    b_plane: &mut [f32],
+) {
+    rcd_tile_core(cfa_tile, tw, th, tile_cfa_ox, tile_cfa_oy, cfa, vh_raw, vh_dir, r_plane, g_plane, b_plane);
+}
+
+/// L2-cache-resident tiled Ratio Corrected Demosaicing (RCD) for Bayer sensors with
+/// DNG GainMap flat-field correction, highlight clipping reconstruction, 8-wide AVX2+FMA
+/// matrix/tonemap pipeline, fused orientation, and per-band cancellation.
+fn demosaic_bayer_full_rcd_into<const BPP: usize, E: PixelEnc>(
+    data: &[u16],
+    raw_w: usize,
+    raw_h: usize,
+    roi: Rect,
+    cfa: &CFA,
+    bl: &[f32; 4],
+    wl: &[f32; 4],
+    wb: &[f32; 4],
+    gain_maps: &[DngGainMap],
+    active_origin: Point,
+    m_post: &[[f32; 3]; 3],
+    enc: E,
+    orient: u16,
+    cancel: CancelToken,
+    dst: &mut [u8],
+) -> Result<(), i32> {
+    let w = roi.d.w;
+    let h = roi.d.h;
+    if w < 12 || h < 12 {
+        return demosaic_bayer_full_mhc_into::<BPP, E>(
+            data, raw_w, raw_h, roi, cfa, bl, wl, wb, gain_maps, active_origin, m_post, enc, orient, cancel, dst,
+        );
+    }
+    if roi.p.x + w > raw_w || roi.p.y + h > raw_h {
+        return Err(-12);
+    }
+    let scale = [
+        wb[cfa.color_at(0, 0).min(3)] / (wl[0] - bl[0]).max(1.0),
+        wb[cfa.color_at(0, 1).min(3)] / (wl[1] - bl[1]).max(1.0),
+        wb[cfa.color_at(1, 0).min(3)] / (wl[2] - bl[2]).max(1.0),
+        wb[cfa.color_at(1, 1).min(3)] / (wl[3] - bl[3]).max(1.0),
+    ];
+    let clip = [wb[0], wb[1], wb[2]];
+    let cfa_ox = roi.p.x & 1;
+    let cfa_oy = roi.p.y & 1;
+    let row_bytes = w * BPP;
+    let dst_ptr = dst.as_mut_ptr() as usize;
+    let cancelled = AtomicBool::new(false);
+
+    const PAD: usize = 6;
+    const BAND_H: usize = 32;
+    const TILE_W: usize = 256;
+    let num_bands = (h + BAND_H - 1) / BAND_H;
+    #[cfg(target_arch = "x86_64")]
+    let use_avx2 = has_avx2_fma();
+
+    (0..num_bands).into_par_iter().for_each(|bi| {
+        if cancelled.load(Ordering::Relaxed) || cancel.is_cancelled() {
+            cancelled.store(true, Ordering::Relaxed);
+            return;
+        }
+        let y_start = bi * BAND_H;
+        let rows = (h - y_start).min(BAND_H);
+        let th = rows + 2 * PAD;
+        let max_tw = TILE_W.min(w) + 2 * PAD;
+        let max_sz = th * max_tw;
+
+        // Pre-normalize full-width band rows once into L2-hot strip (avoids re-normalizing overlaps)
+        let mut norm_band = vec![0.0f32; th * w];
+        for ty in 0..th {
+            let gy = reflect_cfa_coord(y_start as isize + ty as isize - PAD as isize, h);
+            normalize_bayer_row_with_gain(
+                data,
+                raw_w,
+                roi.p.x,
+                w,
+                roi.p.y + gy,
+                bl,
+                &scale,
+                gain_maps,
+                active_origin,
+                &mut norm_band[ty * w..(ty + 1) * w],
+            );
+        }
+
+        let mut cfa_tile = vec![0.0f32; max_sz];
+        let mut vh_raw = vec![0.0f32; max_sz];
+        let mut vh_dir = vec![0.0f32; max_sz];
+        let mut r_plane = vec![0.0f32; max_sz];
+        let mut g_plane = vec![0.0f32; max_sz];
+        let mut b_plane = vec![0.0f32; max_sz];
+
+        let mut r_out = vec![0.0f32; rows * w];
+        let mut g_out = vec![0.0f32; rows * w];
+        let mut b_out = vec![0.0f32; rows * w];
+
+        let mut x_start = 0usize;
+        while x_start < w {
+            let cols = (w - x_start).min(TILE_W);
+            let tw = cols + 2 * PAD;
+            let sz = th * tw;
+
+            for ty in 0..th {
+                let src_row = &norm_band[ty * w..(ty + 1) * w];
+                let dst_row = &mut cfa_tile[ty * tw..(ty + 1) * tw];
+                // Left pad
+                for tx in 0..PAD {
+                    let gx = reflect_cfa_coord(x_start as isize + tx as isize - PAD as isize, w);
+                    dst_row[tx] = src_row[gx];
+                }
+                // Interior copy
+                dst_row[PAD..PAD + cols].copy_from_slice(&src_row[x_start..x_start + cols]);
+                // Right pad
+                for tx in 0..PAD {
+                    let gx = reflect_cfa_coord((x_start + cols + tx) as isize, w);
+                    dst_row[PAD + cols + tx] = src_row[gx];
+                }
+            }
+
+            // Tile origin parity: (y_start - PAD) & 1 == y_start & 1 because PAD=6 is even!
+            let tile_cfa_ox = (cfa_ox + x_start) & 1;
+            let tile_cfa_oy = (cfa_oy + y_start) & 1;
+
+            #[cfg(target_arch = "x86_64")]
+            if use_avx2 {
+                unsafe {
+                    rcd_tile_avx2(
+                        &cfa_tile[..sz],
+                        tw,
+                        th,
+                        tile_cfa_ox,
+                        tile_cfa_oy,
+                        cfa,
+                        &mut vh_raw[..sz],
+                        &mut vh_dir[..sz],
+                        &mut r_plane[..sz],
+                        &mut g_plane[..sz],
+                        &mut b_plane[..sz],
+                    );
+                }
+            } else {
+                rcd_tile_core(
+                    &cfa_tile[..sz],
+                    tw,
+                    th,
+                    tile_cfa_ox,
+                    tile_cfa_oy,
+                    cfa,
+                    &mut vh_raw[..sz],
+                    &mut vh_dir[..sz],
+                    &mut r_plane[..sz],
+                    &mut g_plane[..sz],
+                    &mut b_plane[..sz],
+                );
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            rcd_tile_core(
+                &cfa_tile[..sz],
+                tw,
+                th,
+                tile_cfa_ox,
+                tile_cfa_oy,
+                cfa,
+                &mut vh_raw[..sz],
+                &mut vh_dir[..sz],
+                &mut r_plane[..sz],
+                &mut g_plane[..sz],
+                &mut b_plane[..sz],
+            );
+
+            for ly in 0..rows {
+                let soff = (ly + PAD) * tw + PAD;
+                let doff = ly * w + x_start;
+                r_out[doff..doff + cols].copy_from_slice(&r_plane[soff..soff + cols]);
+                g_out[doff..doff + cols].copy_from_slice(&g_plane[soff..soff + cols]);
+                b_out[doff..doff + cols].copy_from_slice(&b_plane[soff..soff + cols]);
+            }
+            x_start += cols;
+        }
+
+        let mut band_tmp = if orient >= 5 { vec![0u8; row_bytes * rows] } else { Vec::new() };
+        let mut row_tmp = if (2..=4).contains(&orient) { vec![0u8; row_bytes] } else { Vec::new() };
+
+        for ly in 0..rows {
+            let y = y_start + ly;
+            let off = ly * w;
+            process_rgb_strip(
+                &mut r_out[off..off + w],
+                &mut g_out[off..off + w],
+                &mut b_out[off..off + w],
+                clip,
+                m_post,
+            );
+            let out_row: &mut [u8] = if orient == 1 {
+                unsafe { std::slice::from_raw_parts_mut((dst_ptr + y * row_bytes) as *mut u8, row_bytes) }
+            } else if orient <= 4 {
+                &mut row_tmp
+            } else {
+                &mut band_tmp[ly * row_bytes..(ly + 1) * row_bytes]
+            };
+            encode_tonemapped_strip::<BPP, E>(
+                &r_out[off..off + w],
+                &g_out[off..off + w],
+                &b_out[off..off + w],
+                enc,
+                out_row,
+            );
+            if (2..=4).contains(&orient) {
+                write_oriented_row_1_to_4::<BPP>(&row_tmp, dst_ptr, w, h, y, orient);
+            }
+        }
+        if orient >= 5 {
+            let dst_mut = unsafe { std::slice::from_raw_parts_mut(dst_ptr as *mut u8, w * h * BPP) };
+            scatter_band_transposed::<BPP>(&band_tmp, dst_mut, w, h, y_start, rows, orient);
+        }
+    });
+
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(ERR_CANCELLED);
+    }
+    Ok(())
+}
+
+struct XTransLevels {
+    bl: Vec<f32>,
+    bl_w: usize,
+    bl_h: usize,
+    wl: Vec<f32>,
+}
+
+impl XTransLevels {
+    fn from_raw(raw: &RawImage) -> Self {
+        let bl: Vec<f32> = if raw.blacklevel.levels.is_empty() {
+            vec![0.0]
+        } else {
+            raw.blacklevel.levels.iter().map(|r| r.as_f32()).collect()
+        };
+        let bl_w = raw.blacklevel.width.max(1);
+        let bl_h = raw.blacklevel.height.max(1);
+        let wl: Vec<f32> = if raw.whitelevel.0.is_empty() {
+            vec![65535.0]
+        } else {
+            raw.whitelevel.0.iter().map(|&v| v as f32).collect()
+        };
+        Self { bl, bl_w, bl_h, wl }
+    }
+
+    #[inline(always)]
+    fn bl_at(&self, y: usize, x: usize) -> f32 {
+        if self.bl.len() >= self.bl_w * self.bl_h {
+            self.bl[(y % self.bl_h) * self.bl_w + (x % self.bl_w)]
+        } else {
+            self.bl[0]
+        }
+    }
+
+    #[inline(always)]
+    fn wl_at(&self, y: usize, x: usize) -> f32 {
+        match self.wl.len() {
+            36 => self.wl[(y % 6) * 6 + (x % 6)],
+            4 => self.wl[(y & 1) * 2 + (x & 1)],
+            _ => self.wl[0],
+        }
+    }
+}
+
+fn estimate_xtrans_exposure_gain(
+    samples: &[u16],
+    raw_w: usize,
+    roi: Rect,
+    cfa: &CFA,
+    lvl: &XTransLevels,
+    wb: &[f32; 4],
+    m_post: &[[f32; 3]; 3],
+    baseline_ev: Option<f32>,
+) -> f32 {
+    let half_w = roi.d.w / 2;
+    let half_h = roi.d.h / 2;
+    if half_w < 2 || half_h < 2 {
+        return 1.0;
+    }
+    let sy_step = (half_h / 64).max(1);
+    let sx_step = (half_w / 64).max(1);
+    let mut vals = Vec::with_capacity(4225);
+    let mut oy = 1usize;
+    while oy + 1 < half_h {
+        let cy = roi.p.y + oy * 2;
+        let mut ox = 1usize;
+        while ox + 1 < half_w {
+            let cx = roi.p.x + ox * 2;
+            let mut sum = [0.0f32; 3];
+            let mut cnt = [0.0f32; 3];
+            for dy in 0..3 {
+                let sy = cy + dy - 1;
+                let row_off = sy * raw_w;
+                for dx in 0..3 {
+                    let sx = cx + dx - 1;
+                    let c = cfa.color_at(sy, sx);
+                    if c < 3 {
+                        let b = lvl.bl_at(sy, sx);
+                        let w = lvl.wl_at(sy, sx);
+                        let v = ((samples[row_off + sx] as f32 - b) * wb[c] / (w - b).max(1.0)).max(0.0);
+                        sum[c] += v;
+                        cnt[c] += 1.0;
+                    }
+                }
+            }
+            let r = if cnt[0] > 0.0 { sum[0] / cnt[0] } else { 0.0 };
+            let g = if cnt[1] > 0.0 { sum[1] / cnt[1] } else { 0.0 };
+            let b = if cnt[2] > 0.0 { sum[2] / cnt[2] } else { 0.0 };
+            let sr = m_post[0][0] * r + m_post[0][1] * g + m_post[0][2] * b;
+            let sg = m_post[1][0] * r + m_post[1][1] * g + m_post[1][2] * b;
+            let sb = m_post[2][0] * r + m_post[2][1] * g + m_post[2][2] * b;
+            let mx = sr.max(sg).max(sb).max(0.0);
+            vals.push(if mx.is_finite() { mx } else { 0.0 });
+            ox += sx_step;
+        }
+        oy += sy_step;
+    }
+    exposure_gain_from_p99_with_baseline(percentile_99(&mut vals), baseline_ev)
+}
+
+/// Fast streaming 6x6-superpixel half-size demosaic for Fujifilm X-Trans sensors.
+/// Eliminates the ~480 MiB full-frame f32 intermediate allocation previously paid for half-res previews.
+fn demosaic_xtrans_half_into<const BPP: usize, E: PixelEnc>(
+    samples: &[u16],
+    raw_w: usize,
+    raw_h: usize,
+    roi: Rect,
+    cfa: &CFA,
+    lvl: &XTransLevels,
+    wb: &[f32; 4],
+    gain_maps: &[DngGainMap],
+    active_origin: Point,
+    m_post: &[[f32; 3]; 3],
+    enc: E,
+    orient: u16,
+    cancel: CancelToken,
+    dst: &mut [u8],
+) -> Result<(), i32> {
+    let out_w = roi.d.w / 2;
+    let out_h = roi.d.h / 2;
+    if out_w == 0 || out_h == 0 || roi.p.x + out_w * 2 > raw_w || roi.p.y + out_h * 2 > raw_h {
+        return Err(-10);
+    }
+    let clip = [wb[0], wb[1], wb[2]];
+    // Precompute 6x6-periodic 3x3 phase kernel (every 3 half-res pixels = 6 full-res X-Trans period).
+    // Each half-res pixel (ox, oy) covers the 2x2 cell centered at (2*ox + 0.5, 2*oy + 0.5),
+    // sampling the surrounding 4x4 window [-1..=2] with inverse-distance weights per color channel.
+    // Every 4x4 window in X-Trans 6x6 is mathematically guaranteed to contain R, G, and B!
+    #[derive(Clone, Copy)]
+    struct Tap {
+        dy: isize,
+        dx: isize,
+        col: u8,
+        weight: f32,
+    }
+    let mut phase_taps: [[[Tap; 16]; 3]; 3] = [[[Tap { dy: 0, dx: 0, col: 0, weight: 0.0 }; 16]; 3]; 3];
+    for py in 0..3usize {
+        for px in 0..3usize {
+            let base_y = roi.p.y + py * 2;
+            let base_x = roi.p.x + px * 2;
+            let mut ch_sum = [0.0f32; 3];
+            let mut raw_taps = [Tap { dy: 0, dx: 0, col: 0, weight: 0.0 }; 16];
+            let mut idx = 0usize;
+            for dy in -1isize..=2 {
+                for dx in -1isize..=2 {
+                    let sy = (base_y as isize + dy).rem_euclid(6) as usize;
+                    let sx = (base_x as isize + dx).rem_euclid(6) as usize;
+                    let col = cfa.color_at(sy, sx).min(2);
+                    // Inner 2x2 gets high weight (1.0), 1px halo gets 0.35 (corners 0.15)
+                    let inner_y = dy == 0 || dy == 1;
+                    let inner_x = dx == 0 || dx == 1;
+                    let w = match (inner_y, inner_x) {
+                        (true, true) => 1.0f32,
+                        (true, false) | (false, true) => 0.35f32,
+                        (false, false) => 0.15f32,
+                    };
+                    raw_taps[idx] = Tap { dy, dx, col: col as u8, weight: w };
+                    ch_sum[col] += w;
+                    idx += 1;
+                }
+            }
+            for t in &mut raw_taps {
+                let s = ch_sum[t.col as usize];
+                if s > 0.0 {
+                    t.weight /= s;
+                }
+            }
+            phase_taps[py][px] = raw_taps;
+        }
+    }
+
+    let row_bytes = out_w * BPP;
+    let dst_ptr = dst.as_mut_ptr() as usize;
+    let cancelled = AtomicBool::new(false);
+    const BAND: usize = 32;
+    let num_bands = (out_h + BAND - 1) / BAND;
+
+    (0..num_bands).into_par_iter().for_each(|bi| {
+        if cancelled.load(Ordering::Relaxed) || cancel.is_cancelled() {
+            cancelled.store(true, Ordering::Relaxed);
+            return;
+        }
+        let y_start = bi * BAND;
+        let rows = (out_h - y_start).min(BAND);
+        let mut r_row = vec![0.0f32; out_w];
+        let mut g_row = vec![0.0f32; out_w];
+        let mut b_row = vec![0.0f32; out_w];
+        let mut band_tmp = if orient >= 5 { vec![0u8; row_bytes * rows] } else { Vec::new() };
+        let mut row_tmp = if (2..=4).contains(&orient) { vec![0u8; row_bytes] } else { Vec::new() };
+
+        // Normalize the 4*rows-wide strip? Faster: normalize the exact needed full-res rows once per band!
+        let sy_min = (roi.p.y + y_start * 2).saturating_sub(1);
+        let sy_max = (roi.p.y + (y_start + rows - 1) * 2 + 2).min(raw_h - 1);
+        let strip_h = sy_max - sy_min + 1;
+        let sx_min = roi.p.x.saturating_sub(1);
+        let sx_max = (roi.p.x + (out_w - 1) * 2 + 2).min(raw_w - 1);
+        let strip_w = sx_max - sx_min + 1;
+        let mut norm = vec![0.0f32; strip_h * strip_w];
+        for sy in sy_min..=sy_max {
+            let srow = &samples[sy * raw_w + sx_min..sy * raw_w + sx_min + strip_w];
+            let nrow = &mut norm[(sy - sy_min) * strip_w..(sy - sy_min + 1) * strip_w];
+            for (lx, &raw_v) in srow.iter().enumerate() {
+                let sx = sx_min + lx;
+                let c = cfa.color_at(sy, sx).min(2);
+                let b = lvl.bl_at(sy, sx);
+                let w = lvl.wl_at(sy, sx);
+                let v = (raw_v as f32 - b) * wb[c] / (w - b).max(1.0);
+                nrow[lx] = if v > 0.0 { v } else { 0.0 };
+            }
+            apply_dng_gain_maps_row(gain_maps, active_origin, sy, sx_min, nrow);
+        }
+
+        for ly in 0..rows {
+            let oy = y_start + ly;
+            let py = oy % 3;
+            let base_y = (roi.p.y + oy * 2) as isize;
+            for ox in 0..out_w {
+                let px = ox % 3;
+                let base_x = (roi.p.x + ox * 2) as isize;
+                let taps = &phase_taps[py][px];
+                let mut acc = [0.0f32; 3];
+                for t in taps {
+                    let sy = (base_y + t.dy).clamp(sy_min as isize, sy_max as isize) as usize;
+                    let sx = (base_x + t.dx).clamp(sx_min as isize, sx_max as isize) as usize;
+                    acc[t.col as usize] += norm[(sy - sy_min) * strip_w + (sx - sx_min)] * t.weight;
+                }
+                r_row[ox] = acc[0];
+                g_row[ox] = acc[1];
+                b_row[ox] = acc[2];
+            }
+            process_rgb_strip(&mut r_row, &mut g_row, &mut b_row, clip, m_post);
+            let out_row: &mut [u8] = if orient == 1 {
+                unsafe { std::slice::from_raw_parts_mut((dst_ptr + oy * row_bytes) as *mut u8, row_bytes) }
+            } else if orient <= 4 {
+                &mut row_tmp
+            } else {
+                &mut band_tmp[ly * row_bytes..(ly + 1) * row_bytes]
+            };
+            encode_tonemapped_strip::<BPP, E>(&r_row, &g_row, &b_row, enc, out_row);
+            if (2..=4).contains(&orient) {
+                write_oriented_row_1_to_4::<BPP>(&row_tmp, dst_ptr, out_w, out_h, oy, orient);
+            }
+        }
+        if orient >= 5 {
+            let dst_mut = unsafe { std::slice::from_raw_parts_mut(dst_ptr as *mut u8, out_w * out_h * BPP) };
+            scatter_band_transposed::<BPP>(&band_tmp, dst_mut, out_w, out_h, y_start, rows, orient);
+        }
+    });
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(ERR_CANCELLED);
+    }
+    Ok(())
+}
+
+/// Full-resolution Fujifilm X-Trans demosaic invoking rawler's built-in Markesteijn algorithm
+/// directly (1-pass for 8-bit viewing, 3-pass for 16-bit export or highest quality).
+fn demosaic_xtrans_markesteijn_into<const BPP: usize, E: PixelEnc>(
+    samples: &[u16],
+    raw_w: usize,
+    raw_h: usize,
+    roi: Rect,
+    cfa: &CFA,
+    colors: &rawler::cfa::PlaneColor,
+    lvl: &XTransLevels,
+    wb: &[f32; 4],
+    gain_maps: &[DngGainMap],
+    active_origin: Point,
+    m_post: &[[f32; 3]; 3],
+    enc: E,
+    passes: usize,
+    orient: u16,
+    cancel: CancelToken,
+    dst: &mut [u8],
+) -> Result<(), i32> {
+    let w = roi.d.w;
+    let h = roi.d.h;
+    if w == 0 || h == 0 || roi.p.x + w > raw_w || roi.p.y + h > raw_h {
+        return Err(-12);
+    }
+    if cancel.is_cancelled() {
+        return Err(ERR_CANCELLED);
+    }
+    let clip = [wb[0], wb[1], wb[2]];
+
+    // Normalize ROI into WB-balanced f32 mosaic for Markesteijn CIELab homogeneity voting
+    let mut norm = vec![0.0f32; w * h];
+    let cancelled = AtomicBool::new(false);
+    norm.par_chunks_exact_mut(w).enumerate().for_each(|(ly, nrow)| {
+        if cancelled.load(Ordering::Relaxed) || cancel.is_cancelled() {
+            cancelled.store(true, Ordering::Relaxed);
+            return;
+        }
+        let sy = roi.p.y + ly;
+        let srow = &samples[sy * raw_w + roi.p.x..sy * raw_w + roi.p.x + w];
+        for (lx, &raw_v) in srow.iter().enumerate() {
+            let sx = roi.p.x + lx;
+            let c = cfa.color_at(sy, sx).min(2);
+            let b = lvl.bl_at(sy, sx);
+            let wl = lvl.wl_at(sy, sx);
+            let v = (raw_v as f32 - b) * wb[c] / (wl - b).max(1.0);
+            nrow[lx] = if v > 0.0 { v } else { 0.0 };
+        }
+        apply_dng_gain_maps_row(gain_maps, active_origin, sy, roi.p.x, nrow);
+    });
+    if cancelled.load(Ordering::Relaxed) || cancel.is_cancelled() {
+        return Err(ERR_CANCELLED);
+    }
+
+    let pix = PixF32::new_with(norm, w, h);
+    let shifted_cfa = cfa.shift(roi.p.x, roi.p.y);
+    let mark = if passes >= 3 {
+        XTransMarkesteijnDemosaic::new_pass_3()
+    } else {
+        XTransMarkesteijnDemosaic::new_pass_1()
+    };
+    let rgb2d = mark.demosaic(&pix, &shifted_cfa, colors, Rect::new(Point::new(0, 0), Dim2::new(w, h)));
+    drop(pix);
+    if cancel.is_cancelled() {
+        return Err(ERR_CANCELLED);
+    }
+
+    let row_bytes = w * BPP;
+    let dst_ptr = dst.as_mut_ptr() as usize;
+    const BAND: usize = 32;
+    let num_bands = (h + BAND - 1) / BAND;
+
+    (0..num_bands).into_par_iter().for_each(|bi| {
+        if cancelled.load(Ordering::Relaxed) || cancel.is_cancelled() {
+            cancelled.store(true, Ordering::Relaxed);
+            return;
+        }
+        let y_start = bi * BAND;
+        let rows = (h - y_start).min(BAND);
+        let mut r_row = vec![0.0f32; w];
+        let mut g_row = vec![0.0f32; w];
+        let mut b_row = vec![0.0f32; w];
+        let mut band_tmp = if orient >= 5 { vec![0u8; row_bytes * rows] } else { Vec::new() };
+        let mut row_tmp = if (2..=4).contains(&orient) { vec![0u8; row_bytes] } else { Vec::new() };
+
+        for ly in 0..rows {
+            let y = y_start + ly;
+            let src_row = &rgb2d.data[y * w..(y + 1) * w];
+            for x in 0..w {
+                r_row[x] = src_row[x][0];
+                g_row[x] = src_row[x][1];
+                b_row[x] = src_row[x][2];
+            }
+            process_rgb_strip(&mut r_row, &mut g_row, &mut b_row, clip, m_post);
+            let out_row: &mut [u8] = if orient == 1 {
+                unsafe { std::slice::from_raw_parts_mut((dst_ptr + y * row_bytes) as *mut u8, row_bytes) }
+            } else if orient <= 4 {
+                &mut row_tmp
+            } else {
+                &mut band_tmp[ly * row_bytes..(ly + 1) * row_bytes]
+            };
+            encode_tonemapped_strip::<BPP, E>(&r_row, &g_row, &b_row, enc, out_row);
+            if (2..=4).contains(&orient) {
+                write_oriented_row_1_to_4::<BPP>(&row_tmp, dst_ptr, w, h, y, orient);
+            }
+        }
+        if orient >= 5 {
+            let dst_mut = unsafe { std::slice::from_raw_parts_mut(dst_ptr as *mut u8, w * h * BPP) };
+            scatter_band_transposed::<BPP>(&band_tmp, dst_mut, w, h, y_start, rows, orient);
+        }
+    });
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(ERR_CANCELLED);
+    }
     Ok(())
 }
 
@@ -2743,12 +4177,31 @@ fn demosaic_prepared_into<const BPP: usize, E: PixelEnc>(
     enc: E,
     dst: &mut [u8],
 ) -> Result<(), i32> {
+    demosaic_prepared_with_opts::<BPP, E>(prep, prep.half_size, gamut, enc, 0, CancelToken::none(), dst)
+}
+
+fn demosaic_prepared_with_opts<const BPP: usize, E: PixelEnc>(
+    prep: &mut PreparedRaw,
+    half_size: bool,
+    gamut: OutputGamut,
+    enc: E,
+    quality: u32,
+    cancel: CancelToken,
+    dst: &mut [u8],
+) -> Result<(), i32> {
+    if cancel.is_cancelled() {
+        return Err(ERR_CANCELLED);
+    }
+    let active_origin = prep.raw.active_area.map(|r| r.p).unwrap_or(Point::new(0, 0));
     if prep.bayer_fast {
         if let (RawPhotometricInterpretation::Cfa(cfg), RawImageData::Integer(samples)) =
             (&prep.raw.photometric, &prep.raw.data)
         {
             let (bl, wl) = resolve_bayer_levels(&prep.raw, samples, prep.roi);
             let (wb, m_post, _) = compute_cam_color_pipeline(&prep.raw, &prep.calib, gamut);
+            if cancel.is_cancelled() {
+                return Err(ERR_CANCELLED);
+            }
             let gain = estimate_bayer_exposure_gain(
                 samples,
                 prep.raw.width,
@@ -2762,7 +4215,7 @@ fn demosaic_prepared_into<const BPP: usize, E: PixelEnc>(
                 prep.calib.baseline_exposure,
             );
             let m_post = scale_mat3(&m_post, gain);
-            if prep.half_size && prep.roi.d.w >= 4 && prep.roi.d.h >= 4 {
+            if half_size && prep.roi.d.w >= 4 && prep.roi.d.h >= 4 {
                 return demosaic_bayer_half_into::<BPP, E>(
                     samples,
                     prep.raw.width,
@@ -2772,13 +4225,35 @@ fn demosaic_prepared_into<const BPP: usize, E: PixelEnc>(
                     &bl,
                     &wl,
                     &wb,
+                    &prep.calib.gain_maps,
+                    active_origin,
                     &m_post,
                     enc,
                     prep.orient_code,
+                    cancel,
                     dst,
                 );
             }
-            return demosaic_bayer_full_mhc_into::<BPP, E>(
+            if quality == 1 {
+                return demosaic_bayer_full_mhc_into::<BPP, E>(
+                    samples,
+                    prep.raw.width,
+                    prep.raw.height,
+                    prep.roi,
+                    &cfg.cfa,
+                    &bl,
+                    &wl,
+                    &wb,
+                    &prep.calib.gain_maps,
+                    active_origin,
+                    &m_post,
+                    enc,
+                    prep.orient_code,
+                    cancel,
+                    dst,
+                );
+            }
+            return demosaic_bayer_full_rcd_into::<BPP, E>(
                 samples,
                 prep.raw.width,
                 prep.raw.height,
@@ -2787,9 +4262,71 @@ fn demosaic_prepared_into<const BPP: usize, E: PixelEnc>(
                 &bl,
                 &wl,
                 &wb,
+                &prep.calib.gain_maps,
+                active_origin,
                 &m_post,
                 enc,
                 prep.orient_code,
+                cancel,
+                dst,
+            );
+        }
+    }
+    if prep.xtrans_fast {
+        if let (RawPhotometricInterpretation::Cfa(cfg), RawImageData::Integer(samples)) =
+            (&prep.raw.photometric, &prep.raw.data)
+        {
+            let lvl = XTransLevels::from_raw(&prep.raw);
+            let (wb, m_post, _) = compute_cam_color_pipeline(&prep.raw, &prep.calib, gamut);
+            if cancel.is_cancelled() {
+                return Err(ERR_CANCELLED);
+            }
+            let gain = estimate_xtrans_exposure_gain(
+                samples,
+                prep.raw.width,
+                prep.roi,
+                &cfg.cfa,
+                &lvl,
+                &wb,
+                &m_post,
+                prep.calib.baseline_exposure,
+            );
+            let m_post = scale_mat3(&m_post, gain);
+            if half_size && prep.roi.d.w >= 4 && prep.roi.d.h >= 4 {
+                return demosaic_xtrans_half_into::<BPP, E>(
+                    samples,
+                    prep.raw.width,
+                    prep.raw.height,
+                    prep.roi,
+                    &cfg.cfa,
+                    &lvl,
+                    &wb,
+                    &prep.calib.gain_maps,
+                    active_origin,
+                    &m_post,
+                    enc,
+                    prep.orient_code,
+                    cancel,
+                    dst,
+                );
+            }
+            let passes = if BPP == 8 || quality >= 2 { 3 } else { 1 };
+            return demosaic_xtrans_markesteijn_into::<BPP, E>(
+                samples,
+                prep.raw.width,
+                prep.raw.height,
+                prep.roi,
+                &cfg.cfa,
+                &cfg.colors,
+                &lvl,
+                &wb,
+                &prep.calib.gain_maps,
+                active_origin,
+                &m_post,
+                enc,
+                passes,
+                prep.orient_code,
+                cancel,
                 dst,
             );
         }
@@ -2801,6 +4338,9 @@ fn demosaic_prepared_into<const BPP: usize, E: PixelEnc>(
             let full_roi = Rect::new(Point::new(0, 0), Dim2::new(prep.raw.width, prep.raw.height));
             let (bl, wl) = resolve_bayer_levels(&prep.raw, samples, full_roi);
             let (wb, m_post, _) = compute_cam_color_pipeline(&prep.raw, &prep.calib, gamut);
+            if cancel.is_cancelled() {
+                return Err(ERR_CANCELLED);
+            }
             let linear_rgb = demosaic_bayer_to_linear_rgb(
                 samples,
                 prep.raw.width,
@@ -2810,6 +4350,9 @@ fn demosaic_prepared_into<const BPP: usize, E: PixelEnc>(
                 &wl,
                 &wb,
             );
+            if cancel.is_cancelled() {
+                return Err(ERR_CANCELLED);
+            }
             let gain = estimate_fuji_exposure_gain(
                 &linear_rgb,
                 prep.raw.width,
@@ -2828,7 +4371,7 @@ fn demosaic_prepared_into<const BPP: usize, E: PixelEnc>(
                 prep.fuji_extra_rotate,
                 prep.fuji_rot_dim,
                 prep.fuji_crop,
-                prep.half_size,
+                half_size,
                 &m_post,
                 enc,
                 prep.orient_code,
@@ -2846,7 +4389,7 @@ fn demosaic_prepared_into<const BPP: usize, E: PixelEnc>(
         &prep.calib,
         gamut,
         enc,
-        prep.half_size,
+        half_size,
         prep.orient_code,
         dst,
     )
@@ -2905,7 +4448,7 @@ mod tests {
     #[test]
     fn test_malformed_and_empty_inputs() {
         unsafe {
-            assert_eq!(aicsiy_raw_abi_version(), 3);
+            assert_eq!(aicsiy_raw_abi_version(), 4);
             let mut out = AicsiyRawOutput::default();
             assert_ne!(aicsiy_raw_decode(ptr::null(), 0, 1, &mut out), 0);
             let garbage = b"not a raw image at all!";
@@ -3096,7 +4639,7 @@ mod tests {
         let source = RawSource::new(&path).expect("open RAF");
         let (raw, calib) = decode_raw_with_calib(&source).expect("decode RAF");
         drop(source);
-        let mut prep = prepare_raw(raw.clone(), calib, false).expect("prepare RAF");
+        let mut prep = prepare_raw(raw.clone(), calib.clone(), false).expect("prepare RAF");
         assert!(prep.fuji_bayer_fast, "expected fuji_bayer_fast=true for S5200 RAF");
         let (fw, fh) = (prep.out_w as usize, prep.out_h as usize);
         let mut fast_buf = vec![0u8; fw * fh * 4];
@@ -3225,5 +4768,167 @@ mod tests {
             assert!(p3_diff > 16, "Display P3 output unexpectedly identical to sRGB: p3_diff={p3_diff}");
             assert!(adobe8.chunks_exact(4).any(|px| px[3] == 255));
         }
+    }
+
+    #[test]
+    fn test_abi_v4_handle_reuse_and_cancellation() {
+        let path = sample_path("20_canon_eos_1000d.cr2");
+        let s = path.to_str().unwrap();
+        let cancel = AtomicU32::new(0);
+        let mut meta = AicsiyRawMeta::default();
+        unsafe {
+            let h = aicsiy_raw_open_file_v4(s.as_ptr(), s.len(), &cancel, &mut meta);
+            assert!(!h.is_null(), "open_file_v4 failed: err={}", meta.err_code);
+            let (full_w, full_h) = (meta.width, meta.height);
+            assert!(full_w > 100 && full_h > 100);
+
+            let mut half_meta = AicsiyRawMeta::default();
+            assert_eq!(aicsiy_raw_query_dims(h, 1, &mut half_meta), 0);
+            assert_eq!(half_meta.width, full_w / 2);
+            assert_eq!(half_meta.height, full_h / 2);
+            assert_eq!(half_meta.orig_width, full_w);
+            assert_eq!(half_meta.orig_height, full_h);
+
+            // Reuse same handle: half 8-bit -> full 8-bit (RCD) -> full 16-bit (RCD)
+            let mut half_buf = vec![0u8; (half_meta.width as usize) * (half_meta.height as usize) * 4];
+            assert_eq!(aicsiy_raw_demosaic_v4(h, 1, 0, 8, 0, &cancel, half_buf.as_mut_ptr(), half_buf.len()), 0);
+
+            let mut full_buf = vec![0u8; (full_w as usize) * (full_h as usize) * 4];
+            assert_eq!(aicsiy_raw_demosaic_v4(h, 0, 0, 8, 0, &cancel, full_buf.as_mut_ptr(), full_buf.len()), 0);
+
+            let mut full16_buf = vec![0u8; (full_w as usize) * (full_h as usize) * 8];
+            assert_eq!(aicsiy_raw_demosaic_v4(h, 0, 0, 16, 2, &cancel, full16_buf.as_mut_ptr(), full16_buf.len()), 0);
+
+            // Cancellation check: pre-set cancel flag must return ERR_CANCELLED immediately
+            cancel.store(1, Ordering::Relaxed);
+            assert_eq!(aicsiy_raw_demosaic_v4(h, 0, 0, 8, 0, &cancel, full_buf.as_mut_ptr(), full_buf.len()), ERR_CANCELLED);
+            aicsiy_raw_close(h);
+
+            let mut cmeta = AicsiyRawMeta::default();
+            let ch = aicsiy_raw_open_file_v4(s.as_ptr(), s.len(), &cancel, &mut cmeta);
+            assert!(ch.is_null());
+            assert_eq!(cmeta.err_code, ERR_CANCELLED);
+        }
+    }
+
+    #[test]
+    fn test_highlight_reconstruction_eliminates_magenta() {
+        // Classic clipped neutral white: WB = [2.1, 1.0, 1.6], sensor raw = [0.85, 1.0 (clipped), 1.0 (clipped)]
+        // Post-WB before reconstruction = [1.785, 1.0, 1.6] -> would be strongly magenta without reconstruction!
+        let clip = [2.1f32, 1.0, 1.6];
+        let (r, g, b) = reconstruct_highlight_rgb(1.785, 1.0, 1.6, clip);
+        assert!((r - g).abs() < 0.05 && (r - b).abs() < 0.05, "expected neutral reconstructed highlight, got ({r}, {g}, {b})");
+        // Verify unclipped saturated red stays untouched
+        let (sr, sg, sb) = reconstruct_highlight_rgb(1.5, 0.1, 0.08, clip);
+        assert!((sr - 1.5).abs() < 1e-6 && (sg - 0.1).abs() < 1e-6 && (sb - 0.08).abs() < 1e-6);
+        // Verify AVX2+scalar strip parity
+        let mut r_avx = vec![0.3, 1.785, 1.5, 0.5, 2.1, 0.0, 0.9, 1.2, 0.4];
+        let mut g_avx = vec![0.4, 1.0, 0.1, 0.5, 1.0, 0.0, 0.95, 1.0, 0.4];
+        let mut b_avx = vec![0.2, 1.6, 0.08, 0.5, 1.6, 0.0, 0.85, 1.1, 0.4];
+        let mut r_sc = r_avx.clone();
+        let mut g_sc = g_avx.clone();
+        let mut b_sc = b_avx.clone();
+        process_rgb_strip(&mut r_avx, &mut g_avx, &mut b_avx, clip, &IDENTITY_MATRIX_3);
+        process_rgb_strip_scalar(&mut r_sc, &mut g_sc, &mut b_sc, clip, &IDENTITY_MATRIX_3);
+        for i in 0..r_avx.len() {
+            assert!((r_avx[i] - r_sc[i]).abs() < 1e-4 && (g_avx[i] - g_sc[i]).abs() < 1e-4 && (b_avx[i] - b_sc[i]).abs() < 1e-4,
+                "AVX2 vs scalar mismatch at {i}: avx=({},{},{}) sc=({},{},{})", r_avx[i], g_avx[i], b_avx[i], r_sc[i], g_sc[i], b_sc[i]);
+        }
+    }
+
+    #[test]
+    fn test_dng_opcode_list2_gain_map_parse_and_eval() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&1u32.to_be_bytes()); // count = 1
+        buf.extend_from_slice(&9u32.to_be_bytes()); // opcode_id = 9 (GainMap)
+        buf.extend_from_slice(&0x01030000u32.to_be_bytes()); // dng_version
+        buf.extend_from_slice(&0u32.to_be_bytes()); // flags
+        let param_len = 76u32 + 4 * 4;
+        buf.extend_from_slice(&param_len.to_be_bytes());
+        // top=0, left=0, bottom=100, right=100, plane=0, planes=1, row_pitch=1, col_pitch=1, mpv=2, mph=2
+        for v in [0u32, 0, 100, 100, 0, 1, 1, 1, 2, 2] {
+            buf.extend_from_slice(&v.to_be_bytes());
+        }
+        // spacing_v=1.0, spacing_h=1.0, origin_v=0.0, origin_h=0.0
+        for v in [1.0f64, 1.0, 0.0, 0.0] {
+            buf.extend_from_slice(&v.to_be_bytes());
+        }
+        buf.extend_from_slice(&1u32.to_be_bytes()); // map_planes = 1
+        // 2x2 gains: TL=1.0, TR=2.0, BL=2.0, BR=3.0
+        for v in [1.0f32, 2.0, 2.0, 3.0] {
+            buf.extend_from_slice(&v.to_be_bytes());
+        }
+        let gms = parse_opcode_list2_gain_maps(&buf);
+        assert_eq!(gms.len(), 1);
+        assert!((gms[0].gain_at(0, 0) - 1.0).abs() < 1e-5);
+        assert!((gms[0].gain_at(50, 50) - 2.0).abs() < 1e-4);
+        assert!((gms[0].gain_at(0, 50) - 1.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_xtrans_6x6_superpixel_and_markesteijn_parity() {
+        // Canonical Fujifilm X-Trans 6x6 CFA:
+        // row 0: G B G G R G
+        // row 1: R G R B G B
+        // row 2: G B G G R G
+        // row 3: G R G G B G
+        // row 4: B G B R G R
+        // row 5: G R G G B G
+        let cfa = CFA::new("GBGGRGRGRBGBGBGGRGGRGGBGBGBRGRGRGGBG");
+        assert_eq!(cfa.width, 6);
+        assert_eq!(cfa.height, 6);
+        let w = 120usize;
+        let h = 120usize;
+        let mut samples = vec![0u16; w * h];
+        // Synthetic smooth neutral gradient + colored square so both half & Markesteijn can be verified
+        for y in 0..h {
+            for x in 0..w {
+                let c = cfa.color_at(y, x);
+                let base = 2000.0 + (x as f32 / w as f32) * 8000.0;
+                let v = match c {
+                    0 => base * 0.5, // will be balanced by wb=[2,1,1.5]
+                    1 => base,
+                    _ => base / 1.5,
+                };
+                samples[y * w + x] = (v as u16).min(16383);
+            }
+        }
+        let roi = Rect::new(Point::new(0, 0), Dim2::new(w, h));
+        let lvl = XTransLevels { bl: vec![0.0], bl_w: 1, bl_h: 1, wl: vec![16383.0] };
+        let wb = [2.0f32, 1.0, 1.5, 1.0];
+        let colors = rawler::cfa::PlaneColor::default();
+
+        let mut half_buf = vec![0u8; (w / 2) * (h / 2) * 4];
+        demosaic_xtrans_half_into::<4, _>(
+            &samples, w, h, roi, &cfa, &lvl, &wb, &[], Point::new(0, 0),
+            &IDENTITY_MATRIX_3, srgb_lut(), 1, CancelToken::none(), &mut half_buf,
+        ).expect("xtrans half");
+
+        let mut full1_buf = vec![0u8; w * h * 4];
+        demosaic_xtrans_markesteijn_into::<4, _>(
+            &samples, w, h, roi, &cfa, &colors, &lvl, &wb, &[], Point::new(0, 0),
+            &IDENTITY_MATRIX_3, srgb_lut(), 1, 1, CancelToken::none(), &mut full1_buf,
+        ).expect("xtrans markesteijn 1-pass");
+
+        let mut full3_buf = vec![0u8; w * h * 8];
+        demosaic_xtrans_markesteijn_into::<8, _>(
+            &samples, w, h, roi, &cfa, &colors, &lvl, &wb, &[], Point::new(0, 0),
+            &IDENTITY_MATRIX_3, srgb_lut16(), 3, 1, CancelToken::none(), &mut full3_buf,
+        ).expect("xtrans markesteijn 3-pass 16-bit");
+
+        // Center pixel should be neutral gray (R ≈ G ≈ B) and half ≈ full1 ≈ full3
+        let ci_h = ((h / 4) * (w / 2) + (w / 4)) * 4;
+        let ci_f = ((h / 2) * w + (w / 2)) * 4;
+        let ci_16 = ((h / 2) * w + (w / 2)) * 8;
+        let hr = half_buf[ci_h] as i32;
+        let hg = half_buf[ci_h + 1] as i32;
+        let hb = half_buf[ci_h + 2] as i32;
+        let fr = full1_buf[ci_f] as i32;
+        let fg = full1_buf[ci_f + 1] as i32;
+        let fb = full1_buf[ci_f + 2] as i32;
+        let r16 = (u16::from_be_bytes([full3_buf[ci_16], full3_buf[ci_16 + 1]]) >> 8) as i32;
+        assert!((hr - hg).abs() <= 4 && (hg - hb).abs() <= 4, "xtrans half not neutral: ({hr},{hg},{hb})");
+        assert!((fr - fg).abs() <= 4 && (fg - fb).abs() <= 4, "xtrans mark1 not neutral: ({fr},{fg},{fb})");
+        assert!((hr - fr).abs() <= 6 && (fr - r16).abs() <= 4, "xtrans half/mark1/mark3 mismatch: {hr}/{fr}/{r16}");
     }
 }

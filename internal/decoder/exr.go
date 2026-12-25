@@ -37,8 +37,10 @@ const (
 )
 
 type exrChannel struct {
-	name string
-	typ  int
+	name      string
+	typ       int
+	xSampling int
+	ySampling int
 }
 
 func (c exrChannel) sampleSize() int {
@@ -48,20 +50,47 @@ func (c exrChannel) sampleSize() int {
 	return 4
 }
 
+func exrFloorDiv(a, b int) int {
+	q := a / b
+	r := a % b
+	if r < 0 {
+		q--
+	}
+	return q
+}
+
+func exrMod(a, b int) int {
+	r := a % b
+	if r < 0 {
+		r += b
+	}
+	return r
+}
+
+func exrSubsampledCount(minCoord, maxCoord, sampling int) int {
+	if sampling <= 1 {
+		return maxCoord - minCoord + 1
+	}
+	return exrFloorDiv(maxCoord, sampling) - exrFloorDiv(minCoord-1, sampling)
+}
+
 type exrBox2i struct {
 	minX, minY, maxX, maxY int32
 }
 
 type exrHeader struct {
-	channels    []exrChannel
-	compression byte
-	dataWin     exrBox2i
-	hasDataWin  bool
-	dispWin     exrBox2i
-	hasDispWin  bool
-	tiled       bool
-	tileX       uint32
-	tileY       uint32
+	channels       []exrChannel
+	compression    byte
+	dataWin        exrBox2i
+	hasDataWin     bool
+	dispWin        exrBox2i
+	hasDispWin     bool
+	tiled          bool
+	multiPart      bool
+	hasSubsampling bool
+	isYC           bool
+	tileX          uint32
+	tileY          uint32
 }
 
 func (h *exrHeader) scanlinesPerChunk() int {
@@ -140,13 +169,14 @@ func decodeEXRBytes(ctx context.Context, data []byte) (image.Image, error) {
 		flagDeep      = 0x00000800
 		flagMultiPart = 0x00001000
 	)
-	if verFlags&(flagDeep|flagMultiPart) != 0 {
-		return nil, errors.New("deep or multi-part OpenEXR not supported")
+	if verFlags&flagDeep != 0 {
+		return nil, errors.New("deep OpenEXR not supported")
 	}
 
 	var chroma *[8]float64
 	var h exrHeader
 	h.tiled = verFlags&flagTiled != 0
+	h.multiPart = verFlags&flagMultiPart != 0
 	pos := 8
 	for {
 		if pos >= len(data) {
@@ -173,6 +203,16 @@ func decodeEXRBytes(ctx context.Context, data []byte) (image.Image, error) {
 		pos = nextPos + attrSize
 
 		switch attrName {
+		case "type":
+			partType := strings.TrimRight(string(val), "\x00")
+			switch partType {
+			case "deepscanline", "deeptile":
+				return nil, errors.New("deep OpenEXR part not supported")
+			case "tiledimage":
+				h.tiled = true
+			case "scanlineimage":
+				h.tiled = false
+			}
 		case "channels":
 			if attrType != "chlist" {
 				return nil, errors.New("invalid OpenEXR channels attribute")
@@ -182,6 +222,12 @@ func decodeEXRBytes(ctx context.Context, data []byte) (image.Image, error) {
 				return nil, err
 			}
 			h.channels = chs
+			for _, c := range chs {
+				if c.xSampling > 1 || c.ySampling > 1 {
+					h.hasSubsampling = true
+					break
+				}
+			}
 		case "chromaticities":
 			if attrType == "chromaticities" && len(val) == 32 {
 				chroma = new([8]float64)
@@ -222,6 +268,43 @@ func decodeEXRBytes(ctx context.Context, data []byte) (image.Image, error) {
 		}
 	}
 
+	// For multi-part EXR files, skip headers of Parts 1..N until the empty header terminator (0x00)
+	// so pos points directly at Part 0's chunk offset table.
+	if h.multiPart {
+		for {
+			if pos >= len(data) {
+				return nil, errors.New("truncated multi-part OpenEXR header list")
+			}
+			if data[pos] == 0 {
+				pos++
+				break
+			}
+			for {
+				if pos >= len(data) {
+					return nil, errors.New("truncated multi-part OpenEXR header")
+				}
+				if data[pos] == 0 {
+					pos++
+					break
+				}
+				_, nextPos, ok := readCString(data, pos, 256)
+				if !ok {
+					return nil, errors.New("invalid multi-part OpenEXR attribute name")
+				}
+				_, nextPos, ok = readCString(data, nextPos, 256)
+				if !ok || nextPos+4 > len(data) {
+					return nil, errors.New("invalid multi-part OpenEXR attribute type")
+				}
+				attrSize := int(binary.LittleEndian.Uint32(data[nextPos : nextPos+4]))
+				nextPos += 4
+				if attrSize < 0 || nextPos+attrSize > len(data) {
+					return nil, errors.New("truncated multi-part OpenEXR attribute value")
+				}
+				pos = nextPos + attrSize
+			}
+		}
+	}
+
 	if !h.hasDataWin || len(h.channels) == 0 {
 		return nil, errors.New("OpenEXR missing dataWindow or channels")
 	}
@@ -231,10 +314,11 @@ func decodeEXRBytes(ctx context.Context, data []byte) (image.Image, error) {
 		return nil, fmt.Errorf("invalid OpenEXR dimensions %dx%d", width, height)
 	}
 
-	idxR, idxG, idxB, idxA := selectEXRChannelIndices(h.channels)
+	idxR, idxG, idxB, idxA, isYC := selectEXRChannelIndices(h.channels)
 	if idxR < 0 && idxG < 0 && idxB < 0 {
 		return nil, errors.New("no displayable OpenEXR color channels")
 	}
+	h.isYC = isYC
 
 	chunkW, chunkH := width, h.scanlinesPerChunk()
 	chunkHdrLen := 8
@@ -244,6 +328,9 @@ func decodeEXRBytes(ctx context.Context, data []byte) (image.Image, error) {
 		}
 		chunkW, chunkH = int(h.tileX), int(h.tileY)
 		chunkHdrLen = 20
+	}
+	if h.multiPart {
+		chunkHdrLen += 4 // leading uint32 partNumber before tile/scanline header
 	}
 
 	nxChunks := (width + chunkW - 1) / chunkW
@@ -268,7 +355,7 @@ func decodeEXRBytes(ctx context.Context, data []byte) (image.Image, error) {
 
 	indices := [4]int{idxR, idxG, idxB, idxA}
 	decoder := exrChunkDecoder{
-		header: &h, width: width, indices: indices,
+		header: &h, width: width, height: height, indices: indices,
 		planes: [4][]float32{planeR, planeG, planeB, planeA},
 	}
 	for _, ch := range h.channels {
@@ -287,6 +374,23 @@ func decodeEXRBytes(ctx context.Context, data []byte) (image.Image, error) {
 	// An earlier chunk's decode error takes precedence over a later malformed header.
 	if headerErr != nil {
 		return nil, headerErr
+	}
+
+	if h.hasSubsampling {
+		for k := 0; k < 4; k++ {
+			ci := indices[k]
+			if ci < 0 || decoder.planes[k] == nil {
+				continue
+			}
+			ch := h.channels[ci]
+			if ch.xSampling > 1 || ch.ySampling > 1 {
+				upsampleEXRPlane(decoder.planes[k], width, height, int(h.dataWin.minX), int(h.dataWin.minY), ch.xSampling, ch.ySampling)
+			}
+		}
+	}
+	if h.isYC {
+		yw := exrLuminanceWeights(chroma)
+		convertEXRYCToRGB(planeR, planeG, planeB, yw)
 	}
 
 	planeA = normalizeEXRAlpha(planeR, planeG, planeB, planeA)
@@ -395,6 +499,13 @@ func readEXRChunks(ctx context.Context, data []byte, pos int, h *exrHeader, widt
 		}
 		start := int(off) + headerLen
 		header := data[int(off):start]
+		if h.multiPart {
+			partNum := binary.LittleEndian.Uint32(header[0:4])
+			if partNum != 0 {
+				return chunks, overlap, fmt.Errorf("OpenEXR multi-part chunk references part %d (expected 0)", partNum)
+			}
+			header = header[4:]
+		}
 		x, y, slot := 0, i*chunkH, 0
 		if h.tiled {
 			tx := int(int32(binary.LittleEndian.Uint32(header[0:4])))
@@ -416,7 +527,7 @@ func readEXRChunks(ctx context.Context, data []byte, pos int, h *exrHeader, widt
 			y = int(line)
 		}
 		w, ht := min(chunkW, width-x), min(chunkH, height-y)
-		packed := binary.LittleEndian.Uint32(header[headerLen-4:])
+		packed := binary.LittleEndian.Uint32(header[len(header)-4:])
 		if uint64(packed) > uint64(len(data)-start) {
 			return chunks, overlap, errors.New("OpenEXR chunk payload out of bounds")
 		}
@@ -440,7 +551,7 @@ func readEXRChunks(ctx context.Context, data []byte, pos int, h *exrHeader, widt
 
 type exrChunkDecoder struct {
 	header                      *exrHeader
-	width                       int
+	width, height               int
 	sampleBytes, pxrSampleBytes int
 	indices                     [4]int
 	planes                      [4][]float32
@@ -503,16 +614,46 @@ func (d *exrChunkDecoder) decodeChunk(ctx context.Context, data []byte, c exrChu
 	if w <= 0 || ht <= 0 || d.sampleBytes <= 0 {
 		return errors.New("invalid OpenEXR chunk dimensions")
 	}
-	rowBytes64 := uint64(w) * uint64(d.sampleBytes)
-	expected64 := uint64(ht) * rowBytes64
-	pxrExpected64 := uint64(w) * uint64(ht) * uint64(d.pxrSampleBytes)
-	if rowBytes64 > exrMaxChunkBytes || expected64 > exrMaxChunkBytes || pxrExpected64 > exrMaxChunkBytes {
+	var expected64, pxrExpected64 uint64
+	if d.header.hasSubsampling {
+		minX := int(d.header.dataWin.minX) + x
+		maxX := minX + w - 1
+		minY := int(d.header.dataWin.minY) + y
+		for row := 0; row < ht; row++ {
+			absY := minY + row
+			for _, ch := range d.header.channels {
+				if exrMod(absY, ch.ySampling) != 0 {
+					continue
+				}
+				nx := uint64(exrSubsampledCount(minX, maxX, ch.xSampling))
+				expected64 += nx * uint64(ch.sampleSize())
+				psz := ch.sampleSize()
+				if ch.typ == exrPixelFloat {
+					psz--
+				}
+				pxrExpected64 += nx * uint64(psz)
+			}
+		}
+	} else {
+		rowBytes64 := uint64(w) * uint64(d.sampleBytes)
+		if rowBytes64 > exrMaxChunkBytes {
+			return fmt.Errorf("OpenEXR chunk payload (%d bytes) exceeds safe limit", rowBytes64)
+		}
+		expected64 = uint64(ht) * rowBytes64
+		pxrExpected64 = uint64(w) * uint64(ht) * uint64(d.pxrSampleBytes)
+	}
+	if expected64 > exrMaxChunkBytes || pxrExpected64 > exrMaxChunkBytes {
 		return fmt.Errorf("OpenEXR chunk payload (%d bytes) exceeds safe limit", expected64)
 	}
 	packed := data[c.start:c.end]
-	rowBytes := int(rowBytes64)
 	expected := int(expected64)
-	raw, err := scratch.unpack(packed, d.header.compression, expected, int(pxrExpected64))
+	var raw []byte
+	var err error
+	if d.header.compression == exrCompPIZ {
+		raw, err = unpackEXRPIZ(packed, d.header, x, y, w, ht, expected, scratch)
+	} else {
+		raw, err = scratch.unpack(packed, d.header.compression, expected, int(pxrExpected64))
+	}
 	if err != nil {
 		return err
 	}
@@ -522,6 +663,11 @@ func (d *exrChunkDecoder) decodeChunk(ctx context.Context, data []byte, c exrChu
 		return nil
 	}
 
+	if d.header.hasSubsampling {
+		return d.scatterSubsampledChunk(raw, x, y, w, ht)
+	}
+
+	rowBytes := w * d.sampleBytes
 	chOff := 0
 	for ci, ch := range d.header.channels {
 		chBytes := w * ch.sampleSize()
@@ -566,6 +712,192 @@ func (d *exrChunkDecoder) decodeChunk(ctx context.Context, data []byte, c exrChu
 	return nil
 }
 
+func (d *exrChunkDecoder) scatterSubsampledChunk(raw []byte, x, y, w, ht int) error {
+	minX := int(d.header.dataWin.minX) + x
+	maxX := minX + w - 1
+	minY := int(d.header.dataWin.minY) + y
+	half := exrHalfToF32LUT()
+	pos := 0
+	for row := 0; row < ht; row++ {
+		absY := minY + row
+		dstRowBase := (y + row) * d.width
+		for ci, ch := range d.header.channels {
+			if exrMod(absY, ch.ySampling) != 0 {
+				continue
+			}
+			nx := exrSubsampledCount(minX, maxX, ch.xSampling)
+			chBytes := nx * ch.sampleSize()
+			if pos+chBytes > len(raw) {
+				return errors.New("OpenEXR subsampled chunk truncated")
+			}
+			var targets [4][]float32
+			n := 0
+			for i, idx := range d.indices {
+				if idx == ci && d.planes[i] != nil {
+					targets[n] = d.planes[i]
+					n++
+				}
+			}
+			if n > 0 && nx > 0 {
+				src := raw[pos : pos+chBytes]
+				xs := ch.xSampling
+				firstX := minX
+				if xs > 1 {
+					rem := exrMod(minX, xs)
+					if rem != 0 {
+						firstX += xs - rem
+					}
+				}
+				for col := 0; col < nx; col++ {
+					var v float32
+					switch ch.typ {
+					case exrPixelHalf:
+						v = half[binary.LittleEndian.Uint16(src[2*col:])]
+					case exrPixelFloat:
+						v = math.Float32frombits(binary.LittleEndian.Uint32(src[4*col:]))
+					case exrPixelUint:
+						v = float32(binary.LittleEndian.Uint32(src[4*col:])) / 4294967295.0
+					}
+					localX := (firstX + col*xs) - int(d.header.dataWin.minX)
+					if localX >= 0 && localX < d.width {
+						dstIdx := dstRowBase + localX
+						for _, t := range targets[:n] {
+							t[dstIdx] = v
+						}
+					}
+				}
+			}
+			pos += chBytes
+		}
+	}
+	return nil
+}
+
+// upsampleEXRPlane bilinearly reconstructs a subsampled (xSampling x ySampling) OpenEXR plane in place.
+func upsampleEXRPlane(plane []float32, w, h, minX, minY, xs, ys int) {
+	if xs <= 1 && ys <= 1 {
+		return
+	}
+	if xs <= 0 {
+		xs = 1
+	}
+	if ys <= 0 {
+		ys = 1
+	}
+	// First interpolate horizontally on every sampled row.
+	firstX := 0
+	if rem := exrMod(minX, xs); rem != 0 {
+		firstX = xs - rem
+	}
+	firstY := 0
+	if rem := exrMod(minY, ys); rem != 0 {
+		firstY = ys - rem
+	}
+	if xs > 1 {
+		for y := firstY; y < h; y += ys {
+			row := plane[y*w : (y+1)*w]
+			if firstX >= w {
+				continue
+			}
+			for x := 0; x < firstX; x++ {
+				row[x] = row[firstX]
+			}
+			lastX := firstX
+			for sx := firstX; sx < w; sx += xs {
+				lastX = sx
+				nextX := sx + xs
+				if nextX < w {
+					v0, v1 := row[sx], row[nextX]
+					for k := 1; k < xs; k++ {
+						t := float32(k) / float32(xs)
+						row[sx+k] = v0*(1-t) + v1*t
+					}
+				}
+			}
+			for x := lastX + 1; x < w; x++ {
+				row[x] = row[lastX]
+			}
+		}
+	}
+	// Then interpolate vertically across rows.
+	if ys > 1 {
+		if firstY >= h {
+			return
+		}
+		for y := 0; y < firstY; y++ {
+			copy(plane[y*w:(y+1)*w], plane[firstY*w:(firstY+1)*w])
+		}
+		lastY := firstY
+		for sy := firstY; sy < h; sy += ys {
+			lastY = sy
+			nextY := sy + ys
+			if nextY < h {
+				r0 := plane[sy*w : (sy+1)*w]
+				r1 := plane[nextY*w : (nextY+1)*w]
+				for k := 1; k < ys; k++ {
+					t := float32(k) / float32(ys)
+					inv := 1 - t
+					dst := plane[(sy+k)*w : (sy+k+1)*w]
+					for x := 0; x < w; x++ {
+						dst[x] = r0[x]*inv + r1[x]*t
+					}
+				}
+			}
+		}
+		for y := lastY + 1; y < h; y++ {
+			copy(plane[y*w:(y+1)*w], plane[lastY*w:(lastY+1)*w])
+		}
+	}
+}
+
+func exrLuminanceWeights(chroma *[8]float64) [3]float32 {
+	if chroma != nil {
+		rx, ry := chroma[0], chroma[1]
+		gx, gy := chroma[2], chroma[3]
+		bx, by := chroma[4], chroma[5]
+		wx, wy := chroma[6], chroma[7]
+		if ry > 1e-6 && gy > 1e-6 && by > 1e-6 && wy > 1e-6 {
+			X := wx / wy
+			Z := (1 - wx - wy) / wy
+			m00, m01, m02 := rx/ry, gx/gy, bx/by
+			m10, m11, m12 := 1.0, 1.0, 1.0
+			m20, m21, m22 := (1-rx-ry)/ry, (1-gx-gy)/gy, (1-bx-by)/by
+			det := m00*(m11*m22-m12*m21) - m01*(m10*m22-m12*m20) + m02*(m10*m21-m11*m20)
+			if math.Abs(det) > 1e-9 {
+				inv := 1.0 / det
+				sr := ((m11*m22-m12*m21)*X + (m02*m21-m01*m22)*1.0 + (m01*m12-m02*m11)*Z) * inv
+				sg := ((m12*m20-m10*m22)*X + (m00*m22-m02*m20)*1.0 + (m02*m10-m00*m12)*Z) * inv
+				sb := ((m10*m21-m11*m20)*X + (m01*m20-m00*m21)*1.0 + (m00*m11-m01*m10)*Z) * inv
+				if sr > 0 && sg > 1e-4 && sb > 0 {
+					return [3]float32{float32(sr), float32(sg), float32(sb)}
+				}
+			}
+		}
+	}
+	return [3]float32{0.2126, 0.7152, 0.0722}
+}
+
+// convertEXRYCToRGB converts OpenEXR luminance-chroma planes (Y in planeR, RY in planeG, BY in planeB)
+// into linear RGB in-place per OpenEXR ImfRgbaYca::YCAtoRGBA.
+func convertEXRYCToRGB(planeY, planeRY, planeBY []float32, yw [3]float32) {
+	invYwG := float32(1.0) / yw[1]
+	for i := range planeY {
+		y := planeY[i]
+		ry := planeRY[i]
+		by := planeBY[i]
+		if y == 0 {
+			planeY[i], planeRY[i], planeBY[i] = 0, 0, 0
+			continue
+		}
+		r := (ry + 1) * y
+		b := (by + 1) * y
+		g := (y - r*yw[0] - b*yw[2]) * invYwG
+		planeY[i] = r
+		planeRY[i] = g
+		planeBY[i] = b
+	}
+}
+
 func readCString(b []byte, pos, maxLen int) (string, int, bool) {
 	limit := min(len(b), pos+maxLen)
 	for i := pos; i < limit; i++ {
@@ -591,18 +923,23 @@ func parseEXRChannels(val []byte) ([]exrChannel, error) {
 		if pt != exrPixelUint && pt != exrPixelHalf && pt != exrPixelFloat {
 			return nil, fmt.Errorf("unsupported OpenEXR pixel type %d", pt)
 		}
+		xSamp := int(int32(binary.LittleEndian.Uint32(val[next+8 : next+12])))
+		ySamp := int(int32(binary.LittleEndian.Uint32(val[next+12 : next+16])))
+		if xSamp <= 0 || ySamp <= 0 || xSamp > 8 || ySamp > 8 {
+			return nil, fmt.Errorf("unsupported OpenEXR channel sampling %dx%d", xSamp, ySamp)
+		}
 		if len(chs) >= exrMaxChannels {
 			return nil, fmt.Errorf("OpenEXR channel count exceeds safe limit (%d)", exrMaxChannels)
 		}
-		chs = append(chs, exrChannel{name: name, typ: pt})
+		chs = append(chs, exrChannel{name: name, typ: pt, xSampling: xSamp, ySampling: ySamp})
 		pos = next + 16
 	}
 	return chs, nil
 }
 
-func selectEXRChannelIndices(chs []exrChannel) (idxR, idxG, idxB, idxA int) {
+func selectEXRChannelIndices(chs []exrChannel) (idxR, idxG, idxB, idxA int, isYC bool) {
 	idxR, idxG, idxB, idxA = -1, -1, -1, -1
-	idxY := -1
+	idxY, idxRY, idxBY := -1, -1, -1
 	for i, c := range chs {
 		short := c.name
 		if dot := strings.LastIndexByte(short, '.'); dot >= 0 {
@@ -629,19 +966,30 @@ func selectEXRChannelIndices(chs []exrChannel) (idxR, idxG, idxB, idxA int) {
 			if idxY < 0 {
 				idxY = i
 			}
+		case "RY":
+			if idxRY < 0 {
+				idxRY = i
+			}
+		case "BY":
+			if idxBY < 0 {
+				idxBY = i
+			}
 		}
 	}
 	if idxR < 0 && idxG < 0 && idxB < 0 {
+		if idxY >= 0 && idxRY >= 0 && idxBY >= 0 {
+			return idxY, idxRY, idxBY, idxA, true
+		}
 		if idxY >= 0 {
-			return idxY, idxY, idxY, idxA
+			return idxY, idxY, idxY, idxA, false
 		}
 		if len(chs) >= 3 {
-			return 0, 1, 2, idxA
+			return 0, 1, 2, idxA, false
 		}
 		if len(chs) >= 1 {
-			return 0, 0, 0, idxA
+			return 0, 0, 0, idxA, false
 		}
-		return -1, -1, -1, -1
+		return -1, -1, -1, -1, false
 	}
 	fallback := max(idxR, max(idxG, idxB))
 	if idxR < 0 {
@@ -653,7 +1001,7 @@ func selectEXRChannelIndices(chs []exrChannel) (idxR, idxG, idxB, idxA int) {
 	if idxB < 0 {
 		idxB = fallback
 	}
-	return idxR, idxG, idxB, idxA
+	return idxR, idxG, idxB, idxA, false
 }
 
 type exrScratch struct {

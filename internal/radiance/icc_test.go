@@ -621,3 +621,103 @@ func TestPNGGammaChrmAndJPEGExifAdobeRGB(t *testing.T) {
 		t.Fatal("expected IsJPEGExifAdobeRGB=false when ColorSpace=1 (sRGB)")
 	}
 }
+
+func TestICCLUTPrecedenceAndSyntheticKeyAndNegativeGamut(t *testing.T) {
+	// 1. A2B0 3D LUT must take precedence over HasMatrix when both exist on an RGB profile.
+	// Build a minimal 2x2x2 CLUT that maps input (1,0,0) -> D50 XYZ of green, while HasMatrix has identity sRGB.
+	clut := make([]float64, 2*2*2*3)
+	greenXYZ := srgbToXYZD50.mul([3]float64{0, 1, 0})
+	for r := 0; r < 2; r++ {
+		for g := 0; g < 2; g++ {
+			for b := 0; b < 2; b++ {
+				idx := ((r*2+g)*2 + b) * 3
+				var xyz [3]float64
+				if r == 1 && g == 0 && b == 0 {
+					xyz = greenXYZ
+				} else {
+					xyz = srgbToXYZD50.mul([3]float64{float64(r), float64(g), float64(b)})
+				}
+				clut[idx+0] = clamp01F(xyz[0] / iccXYZMax)
+				clut[idx+1] = clamp01F(xyz[1] / iccXYZMax)
+				clut[idx+2] = clamp01F(xyz[2] / iccXYZMax)
+			}
+		}
+	}
+	dualProf := &ICCProfile{
+		Description: "Dual Matrix+A2B0",
+		ColorSpace:  "RGB ",
+		PCS:         "XYZ ",
+		HasMatrix:   true,
+		ToXYZD50:    srgbToXYZD50,
+		FromXYZD50:  xyzD50ToSRGB,
+		InLUT:       [3][256]float64{srgbDecodeLUT, srgbDecodeLUT, srgbDecodeLUT},
+		OutLUT:      [3][4097]uint8{srgbEncodeLUT, srgbEncodeLUT, srgbEncodeLUT},
+		OutLUT16:    [3][4097]float64{srgbEncode16LUT, srgbEncode16LUT, srgbEncode16LUT},
+		A2B0: &ICCLUT{
+			InCh:    3,
+			OutCh:   3,
+			GridPts: [4]int{2, 2, 2, 0},
+			CLUT:    clut,
+		},
+	}
+	xf := BuildColorTransform(dualProf, nil)
+	if xf.IsNoop() || xf.lut3D == nil {
+		t.Fatal("expected A2B0 3D LUT transform to take precedence over HasMatrix")
+	}
+	r8, g8, b8 := xf.evalPixel(255, 0, 0)
+	if g8 < 220 || r8 > 40 || b8 > 40 {
+		t.Fatalf("A2B0 precedence failed: (255,0,0) -> (%d,%d,%d), want green", r8, g8, b8)
+	}
+
+	// 2. Two distinct synthetic profiles with identical Description must NOT collide in profileTransformKey.
+	pA := &ICCProfile{Description: "PNG gAMA/cHRM", ColorSpace: "RGB ", PCS: "XYZ ", HasMatrix: true, ToXYZD50: srgbToXYZD50, FromXYZD50: xyzD50ToSRGB}
+	pB := &ICCProfile{Description: "PNG gAMA/cHRM", ColorSpace: "RGB ", PCS: "XYZ ", HasMatrix: true, ToXYZD50: AdobeRGBProfile().ToXYZD50, FromXYZD50: AdobeRGBProfile().FromXYZD50}
+	kA, _ := profileTransformKey(pA)
+	kB, _ := profileTransformKey(pB)
+	if kA == kB {
+		t.Fatalf("distinct synthetic profiles collided on key %v", kA)
+	}
+
+	// 3. Exact D65 Display P3 -> sRGB matrix row sums must equal 1.000000 (zero white-point drift).
+	for row := 0; row < 3; row++ {
+		sum := p3ToSRGB[row][0] + p3ToSRGB[row][1] + p3ToSRGB[row][2]
+		if math.Abs(sum-1.0) > 1e-6 {
+			t.Fatalf("p3ToSRGB row %d sum = %.8f, want 1.0", row, sum)
+		}
+	}
+
+	// 4. Smooth negative-gamut chroma compression preserves exact luminance while eliminating <0 channels.
+	cr, cg, cb := compressNegativeGamutRGB(1.22494018, -0.04205695, -0.01963755)
+	if cr < 0 || cg < 0 || cb < 0 {
+		t.Fatalf("expected non-negative compressed RGB, got (%v,%v,%v)", cr, cg, cb)
+	}
+	origY := 0.2126*1.22494018 + 0.7152*(-0.04205695) + 0.0722*(-0.01963755)
+	compY := 0.2126*float64(cr) + 0.7152*float64(cg) + 0.0722*float64(cb)
+	if math.Abs(origY-compY) > 1e-4 {
+		t.Fatalf("negative-gamut compression shifted luminance: orig=%.5f comp=%.5f", origY, compY)
+	}
+
+	// 5. Convert16BitToDisplayRGBA applies 16-bit ICC + 4x4 Bayer dithering on smooth gradients.
+	src16 := image.NewNRGBA64(image.Rect(0, 0, 16, 4))
+	for y := 0; y < 4; y++ {
+		for x := 0; x < 16; x++ {
+			// Mid-step between 8-bit levels (100.5/255) so 4x4 Bayer produces a mix of 100 and 101.
+			src16.SetNRGBA64(x, y, color.NRGBA64{R: 25828, G: 25828, B: 25828, A: 65535})
+		}
+	}
+	disp := Convert16BitToDisplayRGBA(src16, nil, nil)
+	loCnt, hiCnt := 0, 0
+	for y := 0; y < 4; y++ {
+		for x := 0; x < 16; x++ {
+			v := disp.RGBAAt(x, y).R
+			if v == 100 {
+				loCnt++
+			} else if v == 101 {
+				hiCnt++
+			}
+		}
+	}
+	if loCnt == 0 || hiCnt == 0 {
+		t.Fatalf("expected Bayer dithering mix of 100 and 101, got lo=%d hi=%d", loCnt, hiCnt)
+	}
+}

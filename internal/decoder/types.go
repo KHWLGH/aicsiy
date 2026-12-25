@@ -40,7 +40,7 @@ const (
 	FormatRAW          Format = "RAW"
 )
 
-// GainMapSpec holds ISO 21496-1 gain map metadata and GPU texture for live HDR reconstruction.
+// GainMapSpec holds ISO 21496-1 / UltraHDR / Apple HDR gain map metadata and GPU texture for live HDR reconstruction.
 type GainMapSpec struct {
 	Image         image.Image
 	Bitmap        *ui.Bitmap
@@ -51,6 +51,9 @@ type GainMapSpec struct {
 	AltOffset     [3]float32
 	BasePrimaries uint16
 	MathPrimaries uint16
+	BaseHeadroom  float32 // log2(base HDR headroom); 0 for SDR base, >0 for HDR base
+	AltHeadroom   float32 // log2(alternate HDR headroom); >0 for HDR alternate, 0 for SDR alternate
+	BaseIsHDR     bool    // True when BaseHeadroom > AltHeadroom (HDR base + SDR alternate)
 }
 
 // Asset holds a decoded image ready for GPU presentation in aicsiy.
@@ -462,7 +465,15 @@ func (a *Asset) EnsurePlayer() *ui.VideoPlayer {
 	if dec == nil {
 		return nil
 	}
-	p, err := ui.NewVideoPlayer(dec)
+	loopCount := 0
+	if lc, ok := dec.(interface{ LoopCount() int }); ok {
+		loopCount = lc.LoopCount()
+	}
+	playDec := dec
+	if loopCount > 1 {
+		playDec = wrapFiniteLoopDecoder(dec, loopCount)
+	}
+	p, err := ui.NewVideoPlayer(playDec)
 	if err != nil {
 		a.mu.Lock()
 		a.AnimDecoder = nil
@@ -470,7 +481,7 @@ func (a *Asset) EnsurePlayer() *ui.VideoPlayer {
 		return nil
 	}
 	p.SetMuted(true)
-	if lc, ok := dec.(interface{ LoopCount() int }); ok && lc.LoopCount() == 1 {
+	if loopCount >= 1 {
 		p.SetLoop(false)
 	} else {
 		p.SetLoop(true)

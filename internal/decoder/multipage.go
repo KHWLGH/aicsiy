@@ -273,18 +273,19 @@ func decodeTIFFPage(path string, data []byte, size int64, page int) (*Asset, err
 		return a
 	}
 
+	var rdr io.ReadSeeker = bytes.NewReader(data)
+	if len(offsets) > 1 && page > 0 && bo != nil {
+		rdr = newPatchedTIFFReader(data, bo, offsets[page])
+	}
+	if err := checkTIFFConfigBounds(rdr); err != nil {
+		return nil, err
+	}
+
 	var asset *Asset
 	if !skipWICForCMYK {
 		asset = buildFromWIC()
 	}
 	if asset == nil {
-		var rdr io.ReadSeeker = bytes.NewReader(data)
-		if len(offsets) > 1 && page > 0 && bo != nil {
-			rdr = newPatchedTIFFReader(data, bo, offsets[page])
-		}
-		if err := checkTIFFConfigBounds(rdr); err != nil {
-			return nil, err
-		}
 		img, err := tiff.Decode(rdr)
 		if err != nil {
 			// Pure-Go x/image/tiff does not support Photometric=5 (CMYK); try raw WIC 32bppCMYK
@@ -298,6 +299,16 @@ func decodeTIFFPage(path string, data []byte, size int64, page int) (*Asset, err
 			}
 		}
 		if err != nil {
+			// Try 16-bit integer / 32-bit float multi-page TIFF fallback via WIC.
+			if hiImg, wicPages := decodeFastNativePageHighDepth(data, page); hiImg != nil {
+				if wicPages > pageCount {
+					pageCount = wicPages
+				}
+				img = hiImg
+				err = nil
+			}
+		}
+		if err != nil {
 			// If we skipped WIC for CMYK ICC and pure-Go tiff.Decode doesn't support the compression, fall back to WIC.
 			if skipWICForCMYK {
 				asset = buildFromWIC()
@@ -305,6 +316,11 @@ func decodeTIFFPage(path string, data []byte, size int64, page int) (*Asset, err
 			if asset == nil {
 				return nil, err
 			}
+		} else if _, isHDR := img.(*radiance.Image); isHDR {
+			if pageOrient > 1 {
+				img = orientImage(img, pageOrient)
+			}
+			asset = buildAssetFromImage(path, FormatTIFF, "TIFF", size, img, false, true, data, pageICC, 0, 0)
 		} else {
 			o := pageOrient
 			var rgba *image.RGBA
@@ -317,6 +333,8 @@ func decodeTIFFPage(path string, data []byte, size int64, page int) (*Asset, err
 						rgba = orientToRGBA(rgba, o)
 					}
 				}
+			} else if is16BitSDRImage(img) {
+				rgba, colorProf = convert16BitSDRForDisplay(img, FormatTIFF, data, pageICC, 0, 0, o)
 			}
 			if rgba == nil {
 				rgba = orientToRGBA(img, o)
@@ -351,9 +369,11 @@ func decodeTIFFPage(path string, data []byte, size int64, page int) (*Asset, err
 		}
 	}
 
-	previewSrc := asset.PrepareDisplayLevels()
-	asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
-	asset.Thumb = MakePreview(asset.Preview, 128)
+	if asset.Preview == nil {
+		previewSrc := asset.PrepareDisplayLevels()
+		asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
+		asset.Thumb = MakePreview(asset.Preview, 128)
+	}
 	asset.PageIndex = page
 	asset.PageCount = pageCount
 	if pageCount > 1 {

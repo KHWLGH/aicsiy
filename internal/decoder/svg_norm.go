@@ -3,10 +3,53 @@ package decoder
 import (
 	"bytes"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"strconv"
 	"strings"
 )
+
+const (
+	svgMaxNodes     = 200_000
+	svgMaxNestDepth = 256
+)
+
+// validateSVGLimits streams the XML token structure of an SVG and rejects pathological
+// DoS payloads exceeding svgMaxNodes elements or svgMaxNestDepth nesting depth BEFORE
+// full DOM construction or vector rasterization.
+func validateSVGLimits(data []byte) error {
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec.Strict = false
+	dec.CharsetReader = func(charset string, input io.Reader) (io.Reader, error) {
+		return input, nil
+	}
+	nodes := 0
+	depth := 0
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return nil // let ui.ParseSVG report syntax errors normally
+		}
+		switch tok.(type) {
+		case xml.StartElement:
+			nodes++
+			depth++
+			if nodes > svgMaxNodes {
+				return fmt.Errorf("svg: element count exceeds safe limit (%d)", svgMaxNodes)
+			}
+			if depth > svgMaxNestDepth {
+				return fmt.Errorf("svg: XML nesting depth exceeds safe limit (%d)", svgMaxNestDepth)
+			}
+		case xml.EndElement:
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+}
 
 type svgNormNode struct {
 	name    string
@@ -66,6 +109,7 @@ func normalizeSVGData(data []byte) []byte {
 	var stack []*svgNormNode
 	skipDepth := 0
 	inTextDepth := 0
+	nodeCount := 0
 
 	for {
 		tok, err := dec.Token()
@@ -77,6 +121,10 @@ func normalizeSVGData(data []byte) []byte {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			nodeCount++
+			if nodeCount > svgMaxNodes || len(stack)+skipDepth >= svgMaxNestDepth {
+				return data
+			}
 			if skipDepth > 0 {
 				skipDepth++
 				continue

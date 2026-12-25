@@ -24,6 +24,7 @@ import (
 
 	"github.com/gen2brain/gav1d/avif"
 	"github.com/gen2brain/h265/heic"
+	"github.com/gen2brain/h265/hevc"
 	"github.com/gen2brain/jxl"
 	"golang.org/x/image/bmp"
 	"golang.org/x/image/tiff"
@@ -247,14 +248,23 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 	// IsFull also accepts small insets, which still require resampling.
 	aligned := out8 != nil && !hasWarp && !recipe.HasResizeEdits() && crop == FullCrop() && outW == ow && outH == oh
 
-	var curveLUT *CurveLUT256
-	if hasGrade && recipe.HasCurveEdits() {
-		built := BuildCurveLUT256(recipe)
-		curveLUT = &built
-	}
 	var gradeEval GradeEvaluator
 	if hasGrade {
-		gradeEval = NewGradeEvaluator(recipe, curveLUT)
+		if out8 == nil {
+			var curveLUT16 *CurveLUT16
+			if recipe.HasCurveEdits() {
+				built := BuildCurveLUT16(recipe)
+				curveLUT16 = &built
+			}
+			gradeEval = NewGradeEvaluator16(recipe, curveLUT16)
+		} else {
+			var curveLUT *CurveLUT256
+			if recipe.HasCurveEdits() {
+				built := BuildCurveLUT256(recipe)
+				curveLUT = &built
+			}
+			gradeEval = NewGradeEvaluator(recipe, curveLUT)
+		}
 	}
 
 	sampleLumaAt := func(x, y, headroom float64) float64 {
@@ -894,13 +904,14 @@ func sampleExportClarity(input *image.NRGBA, x, y, radius float64) float64 {
 
 // ExportOptions configures fidelity-preserving image export.
 type ExportOptions struct {
-	Quality          int            // 60..100 for lossy codecs (JPEG, AVIF, JXL, HEIC)
-	PreserveMetadata bool           // Keep EXIF (Orientation=1), XMP, and ICC profiles
-	StripEXIF        bool           // Strip privacy metadata (EXIF & XMP) while keeping ICC color profile
-	StripThumbnail   bool           // Scrub embedded EXIF IFD1 thumbnail when pixels were edited (crop/mosaic/grade)
-	AlphaMatte       *color.RGBA    // Background matte color when flattening alpha to JPEG/BMP (nil = pure white #FFFFFF)
-	Metadata         SourceMetadata // Pre-extracted metadata (if empty and SourcePath != "", extracted automatically)
-	SourcePath       string         // Optional source path for metadata extraction
+	Quality             int            // 60..100 for lossy codecs (JPEG, AVIF, JXL, HEIC)
+	PreserveMetadata    bool           // Keep EXIF (Orientation=1), XMP, IPTC, and ICC profiles
+	StripEXIF           bool           // Strip privacy metadata (EXIF, XMP, IPTC) while keeping ICC color profile
+	StripThumbnail      bool           // Scrub embedded EXIF IFD1 thumbnail when pixels were edited (crop/mosaic/grade)
+	AlphaMatte          *color.RGBA    // Background matte color when flattening alpha to JPEG/BMP (nil = pure white #FFFFFF)
+	Metadata            SourceMetadata // Pre-extracted metadata (if empty and SourcePath != "", extracted automatically)
+	SourcePath          string         // Optional source path for metadata extraction
+	SourceCICPPrimaries uint16         // Optional CICP primaries override (e.g. 12 = Display P3 SDR) when source lacks ICC
 }
 
 // SupportsEncodeExt reports whether ext can be encoded cleanly by EncodeBytesWithQuality.
@@ -938,22 +949,36 @@ func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte,
 
 	// Resolve source metadata up front so HEIC native options & wide-gamut sRGB safety can use it.
 	var meta SourceMetadata
-	if opts.PreserveMetadata || opts.StripEXIF || opts.SourcePath != "" || !opts.Metadata.IsEmpty() {
+	if opts.PreserveMetadata || opts.StripEXIF || opts.SourcePath != "" || !opts.Metadata.IsEmpty() || opts.Metadata.CICPPrimaries != 0 {
 		meta = opts.Metadata
-		if meta.IsEmpty() && opts.SourcePath != "" {
+		if meta.IsEmpty() && meta.CICPPrimaries == 0 && opts.SourcePath != "" {
 			meta = ExtractMetadataFile(opts.SourcePath)
 		}
 	}
 	srcICC := meta.ICC
+	cicpPrim := opts.SourceCICPPrimaries
+	if cicpPrim == 0 && meta.CICPTransfer != 16 && meta.CICPTransfer != 18 {
+		cicpPrim = meta.CICPPrimaries
+	}
 	keepMeta := opts.PreserveMetadata || opts.StripEXIF
 	if keepMeta {
 		if opts.StripEXIF {
-			// Strip privacy metadata (EXIF & XMP) while keeping ICC color profile for accurate color reproduction.
+			// Strip privacy metadata (EXIF, XMP, IPTC) while keeping ICC color profile for accurate color reproduction.
 			meta.EXIF = nil
 			meta.XMP = nil
-		} else if opts.StripThumbnail && len(meta.EXIF) > 0 {
-			// Scrub stale unedited IFD1 thumbnail so cropped/mosaicked exports never leak original imagery.
-			meta.EXIF = StripEXIFThumbnail(meta.EXIF)
+			meta.IPTC = nil
+		} else {
+			if opts.StripThumbnail && len(meta.EXIF) > 0 {
+				// Scrub stale unedited IFD1 thumbnail so cropped/mosaicked exports never leak original imagery.
+				meta.EXIF = StripEXIFThumbnail(meta.EXIF)
+			}
+			if len(meta.EXIF) > 0 {
+				b := img.Bounds()
+				meta.EXIF = PatchEXIFDimensions(meta.EXIF, b.Dx(), b.Dy())
+			}
+			if len(meta.XMP) > 0 {
+				meta.XMP = ResetXMPOrientation(meta.XMP)
+			}
 		}
 	} else {
 		meta = SourceMetadata{}
@@ -973,13 +998,25 @@ func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte,
 		}
 	}
 
+	// Pure-CICP Display P3 SDR source (no embedded ICC): synthesize a Display P3 ICC profile so
+	// formats supporting ICC embed accurate P3 color and non-ICC targets convert cleanly to sRGB
+	// instead of exporting washed-out untagged Display P3 pixels.
+	if !wide && len(srcICC) == 0 && cicpPrim == 12 {
+		p3ICC := radiance.DisplayP3ICCBytes()
+		srcICC = p3ICC
+		if keepMeta {
+			meta.ICC = p3ICC
+		}
+	}
+
 	if wide {
-		// *radiance.Image is already in scene-linear sRGB/scRGB and encodes as either BT.2020/PQ+cICP (PNG)
-		// or Reinhard tone-mapped sRGB (all other formats), so source wide-gamut/PQ ICC must never be attached.
+		// *radiance.Image is already in scene-linear sRGB/scRGB and encodes as BT.2020 PQ
+		// (PNG/AVIF/JXL/HEIC) or tone-mapped sRGB (JPEG/WebP/TIFF/BMP), so SDR ICC must never be attached.
 		meta.ICC = nil
 	}
 
-	canEmbedICC := ext == "" || ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".tif" || ext == ".tiff" || ext == ".heic" || ext == ".heif"
+	canEmbedICC := ext == "" || ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" ||
+		ext == ".tif" || ext == ".tiff" || ext == ".heic" || ext == ".heif" || ext == ".avif" || ext == ".jxl"
 	if !wide && len(srcICC) > 0 && (!canEmbedICC || len(meta.ICC) == 0) {
 		// Target container won't carry the source wide-gamut ICC -> convert pixels cleanly into sRGB.
 		img = radiance.ConvertImageToSRGB(img, srcICC)
@@ -994,7 +1031,7 @@ func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte,
 	if wide && pngOut {
 		img = hdr.PQImage()
 	}
-	heicInjected := false
+	metaInjected := false
 	switch ext {
 	case ".jpg", ".jpeg":
 		if err := jpeg.Encode(&buf, flattenForJPEG(img, matte), &jpeg.Options{Quality: quality}); err != nil {
@@ -1020,40 +1057,63 @@ func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte,
 	case ".avif":
 		// Map UI quality [60..100] cleanly onto AVIF quality [55..95].
 		q := clampInt(55+(quality-60), 55, 95)
+		if wide {
+			yccImg := pqImageToBT2020YCbCr420(hdr.PQImage())
+			if err := avif.Encode(&buf, yccImg, avif.EncodeOptions{Quality: q, Speed: 6}); err != nil {
+				return nil, err
+			}
+			raw := patchISOBMFFNCLX(buf.Bytes(), 9, 16, 9, true)
+			if !meta.IsEmpty() {
+				raw = injectAVIFMetadata(raw, meta)
+			}
+			return raw, nil
+		}
 		if err := avif.Encode(&buf, img, avif.EncodeOptions{Quality: q, Speed: 6}); err != nil {
 			return nil, err
 		}
 	case ".jxl":
+		if wide {
+			if err := jxl.Encode(&buf, hdr.PQImage(), jxl.EncodeOptions{Lossless: true, Effort: 4}); err != nil {
+				return nil, err
+			}
+			cs := patchJXLCodestreamBT2100PQ(buf.Bytes())
+			return injectJXLMetadata(cs, meta, true), nil
+		}
 		if err := jxl.Encode(&buf, img, jxl.EncodeOptions{Quality: quality, Effort: 4}); err != nil {
 			return nil, err
 		}
 	case ".heic", ".heif":
 		q := clampInt(58+(quality-60), 58, 96)
+		if wide {
+			return encodeHDRHEIC10(hdr, q, meta)
+		}
 		hOpts := heic.EncodeOptions{Quality: q}
-		if !wide {
-			switch img.ColorModel() {
-			case color.NRGBA64Model, color.RGBA64Model, color.Gray16Model:
-				hOpts.BitDepth = 12
-			}
+		switch img.ColorModel() {
+		case color.NRGBA64Model, color.RGBA64Model, color.Gray16Model:
+			hOpts.BitDepth = 12
 		}
 		if !meta.IsEmpty() {
-			if len(meta.ICC) > 0 && !wide {
+			if len(meta.ICC) > 0 {
 				hOpts.ICC = meta.ICC
 			}
 			if len(meta.EXIF) > 0 {
 				hOpts.Exif = ResetEXIFOrientation(meta.EXIF)
 			}
 			if len(meta.XMP) > 0 {
-				hOpts.XMP = meta.XMP
+				hOpts.XMP = ResetXMPOrientation(meta.XMP)
 			}
-			heicInjected = true
+			metaInjected = true
 		}
 		if err := heic.Encode(&buf, img, hOpts); err != nil {
 			return nil, err
 		}
 	case "", ".png":
-		if err := png.Encode(&buf, img); err != nil {
+		if ok, err := encodeFastLosslessPNG(&buf, img); err != nil {
 			return nil, err
+		} else if !ok {
+			if err := png.Encode(&buf, img); err != nil {
+				return nil, err
+			}
 		}
 	default:
 		return nil, fmt.Errorf("unsupported export format %q", ext)
@@ -1062,10 +1122,478 @@ func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte,
 	if wide && pngOut {
 		raw = radiance.TagPNG(raw)
 	}
-	if !heicInjected && !meta.IsEmpty() {
+	if !metaInjected && !meta.IsEmpty() {
 		raw = InjectMetadata(raw, ext, meta)
 	}
 	return raw, nil
+}
+
+// pqImageToBT2020YCbCr420 converts a 16-bit BT.2020 PQ *image.NRGBA64 into full-range
+// BT.2020-NCL (CICP Matrix=9) 4:2:0 *image.YCbCr (or *image.NYCbCrA if non-opaque) with
+// 4x4 Bayer dithering so AVIF HDR exports carry true BT.2020 PQ + nclx(9,16,9,full) planes.
+func pqImageToBT2020YCbCr420(pq *image.NRGBA64) image.Image {
+	b := pq.Bounds()
+	w, h := b.Dx(), b.Dy()
+	cw, ch := (w+1)/2, (h+1)/2
+	ycc := image.NewYCbCr(image.Rect(0, 0, w, h), image.YCbCrSubsampleRatio420)
+	opaque := isOpaque16BitAlpha(pq.Pix, pq.Stride, w, h)
+	var alpha []byte
+	if !opaque {
+		alpha = make([]byte, w*h)
+	}
+
+	// BT.2020-NCL luma coefficients (ITU-R BT.2020-2): Kr=0.2627, Kg=0.6780, Kb=0.0593
+	const (
+		kr = 0.2627
+		kg = 0.6780
+		kb = 0.0593
+		invCb = 1.0 / (2.0 * (1.0 - kb))
+		invCr = 1.0 / (2.0 * (1.0 - kr))
+		inv65535 = 1.0 / 65535.0
+	)
+	cbRow := make([]float64, w*2)
+	crRow := make([]float64, w*2)
+	clamp8 := func(v float64) uint8 {
+		if v <= 0 {
+			return 0
+		}
+		if v >= 255 {
+			return 255
+		}
+		return uint8(v)
+	}
+
+	for y := 0; y < h; y++ {
+		srow := pq.Pix[y*pq.Stride : y*pq.Stride+w*8]
+		yDst := ycc.Y[y*ycc.YStride : y*ycc.YStride+w]
+		bufRow := (y & 1) * w
+		cbCur := cbRow[bufRow : bufRow+w]
+		crCur := crRow[bufRow : bufRow+w]
+		for x := 0; x < w; x++ {
+			o := x * 8
+			r := float64(uint16(srow[o+0])<<8|uint16(srow[o+1])) * inv65535
+			g := float64(uint16(srow[o+2])<<8|uint16(srow[o+3])) * inv65535
+			bl := float64(uint16(srow[o+4])<<8|uint16(srow[o+5])) * inv65535
+			yf := kr*r + kg*g + kb*bl
+			dith := (float64(exportBayer4x4[y&3][x&3])+0.5)/16.0 - 0.5
+			yDst[x] = clamp8(math.Floor(yf*255.0 + 0.5 + dith))
+			cbCur[x] = (bl - yf) * invCb
+			crCur[x] = (r - yf) * invCr
+			if alpha != nil {
+				a16 := uint32(srow[o+6])<<8 | uint32(srow[o+7])
+				alpha[y*w+x] = uint8((a16*255 + 32767) / 65535)
+			}
+		}
+		if y&1 == 1 || y == h-1 {
+			cy := y / 2
+			rows := 2
+			if y&1 == 0 {
+				rows = 1
+			}
+			cbDst := ycc.Cb[cy*ycc.CStride : cy*ycc.CStride+cw]
+			crDst := ycc.Cr[cy*ycc.CStride : cy*ycc.CStride+cw]
+			invN := 1.0 / float64(rows*2)
+			for cx := 0; cx < cw; cx++ {
+				x0, x1 := cx*2, min(cx*2+1, w-1)
+				sb := cbRow[x0] + cbRow[x1]
+				sr := crRow[x0] + crRow[x1]
+				if rows == 2 {
+					sb += cbRow[w+x0] + cbRow[w+x1]
+					sr += crRow[w+x0] + crRow[w+x1]
+				}
+				dith := (float64(exportBayer4x4[cy&3][cx&3])+0.5)/16.0 - 0.5
+				cbDst[cx] = clamp8(math.Floor((sb*invN*255.0 + 128.0) + 0.5 + dith))
+				crDst[cx] = clamp8(math.Floor((sr*invN*255.0 + 128.0) + 0.5 + dith))
+			}
+		}
+	}
+	_ = ch
+	if alpha != nil {
+		return &image.NYCbCrA{YCbCr: *ycc, A: alpha, AStride: w}
+	}
+	return ycc
+}
+
+// encodeHDRHEIC10 encodes a linear HDR *radiance.Image directly as 10-bit HEVC Main 10
+// carrying BT.2020 primaries (9), PQ transfer (16), BT.2020-NCL matrix (9), and full range
+// in BOTH the HEVC SPS VUI and the HEIF container colr/nclx(9,16,9,full) box.
+func encodeHDRHEIC10(hdr *radiance.Image, quality int, meta SourceMetadata) ([]byte, error) {
+	pq := hdr.PQImage()
+	b := pq.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return nil, fmt.Errorf("heic hdr: invalid dimensions %dx%d", w, h)
+	}
+	const depth = 10
+	sw, sh := 2, 2 // 4:2:0
+	evenW := (w + sw - 1) &^ (sw - 1)
+	evenH := (h + sh - 1) &^ (sh - 1)
+	cw, ch := evenW/sw, evenH/sh
+
+	y16 := make([]uint16, evenW*evenH)
+	cb16 := make([]uint16, cw*ch)
+	cr16 := make([]uint16, cw*ch)
+	opaque := isOpaque16BitAlpha(pq.Pix, pq.Stride, w, h)
+	var a16 []uint16
+	if !opaque {
+		a16 = make([]uint16, evenW*evenH)
+	}
+
+	const (
+		kr       = 0.2627
+		kg       = 0.6780
+		kb       = 0.0593
+		invCb    = 1.0 / (2.0 * (1.0 - kb))
+		invCr    = 1.0 / (2.0 * (1.0 - kr))
+		inv65535 = 1.0 / 65535.0
+		top10    = 1023.0
+	)
+	clamp10 := func(v float64) uint16 {
+		if v <= 0 {
+			return 0
+		}
+		if v >= top10 {
+			return 1023
+		}
+		return uint16(v + 0.5)
+	}
+
+	for cy := 0; cy < ch; cy++ {
+		for cx := 0; cx < cw; cx++ {
+			var sumCb, sumCr float64
+			for dy := 0; dy < 2; dy++ {
+				ey := cy*2 + dy
+				sy := min(ey, h-1)
+				srow := pq.Pix[sy*pq.Stride:]
+				for dx := 0; dx < 2; dx++ {
+					ex := cx*2 + dx
+					sx := min(ex, w-1)
+					o := sx * 8
+					r := float64(uint16(srow[o+0])<<8|uint16(srow[o+1])) * inv65535
+					g := float64(uint16(srow[o+2])<<8|uint16(srow[o+3])) * inv65535
+					bl := float64(uint16(srow[o+4])<<8|uint16(srow[o+5])) * inv65535
+					yf := kr*r + kg*g + kb*bl
+					y16[ey*evenW+ex] = clamp10(yf * top10)
+					sumCb += (bl - yf) * invCb
+					sumCr += (r - yf) * invCr
+					if a16 != nil {
+						av := uint16(srow[o+6])<<8 | uint16(srow[o+7])
+						a16[ey*evenW+ex] = av >> (16 - depth)
+					}
+				}
+			}
+			cb16[cy*cw+cx] = clamp10(sumCb*0.25*top10 + 512.0)
+			cr16[cy*cw+cx] = clamp10(sumCr*0.25*top10 + 512.0)
+		}
+	}
+
+	qp := 51 - clampInt(quality, 1, 100)*50/100
+	baseOpts := hevc.EncoderOptions{
+		Chroma:   hevc.Chroma420,
+		BitDepth: depth,
+		Color: hevc.ColorDescription{
+			Primaries: 9,  // BT.2020
+			Transfer:  16, // SMPTE ST 2084 PQ
+			Matrix:    9,  // BT.2020-NCL
+			FullRange: true,
+		},
+		QP: qp,
+	}
+
+	encodeHEVCItem := func(opts hevc.EncoderOptions, fr hevc.Frame) ([]byte, []byte, error) {
+		enc, err := hevc.NewEncoder(opts)
+		if err != nil {
+			return nil, nil, err
+		}
+		nals, err := enc.Encode(fr)
+		if err != nil || len(nals) != 4 {
+			return nil, nil, fmt.Errorf("hevc hdr encode failed: %v", err)
+		}
+		sample := hevc.MarshalNAL(nals[3])
+		data := make([]byte, 4+len(sample))
+		binary.BigEndian.PutUint32(data[0:4], uint32(len(sample)))
+		copy(data[4:], sample)
+
+		// Build hvcC configuration record from VPS/SPS/PPS NALs.
+		var ptl, sps []byte
+		for _, nal := range nals[:3] {
+			if nal.Type == hevc.NALSPS {
+				var ok bool
+				ptl, ok = hevc.ProfileTierLevel(nal.RBSP)
+				if !ok {
+					return nil, nil, fmt.Errorf("hevc hdr invalid SPS PTL")
+				}
+				sps = nal.RBSP
+			}
+		}
+		chroma, depthY, depthC, ok := hevc.SPSFormat(sps)
+		if !ok || len(ptl) == 0 {
+			return nil, nil, fmt.Errorf("hevc hdr invalid SPS format")
+		}
+		hvcc := append([]byte{1}, ptl...)
+		hvcc = append(hvcc, 0xf0, 0, 0xfc,
+			0xfc|byte(chroma),
+			0xf8|byte(depthY-8),
+			0xf8|byte(depthC-8),
+			0, 0, 0x0f, 3)
+		for _, nal := range nals[:3] {
+			nb := hevc.MarshalNAL(nal)
+			hvcc = append(hvcc, 0x80|byte(nal.Type), 0, 1, byte(len(nb)>>8), byte(len(nb)))
+			hvcc = append(hvcc, nb...)
+		}
+		return data, hvcc, nil
+	}
+
+	cutTile16 := func(src []uint16, srcW, srcH, x0, y0, tw, th int) []uint16 {
+		out := make([]uint16, tw*th)
+		for ty := 0; ty < th; ty++ {
+			sy := min(y0+ty, srcH-1)
+			for tx := 0; tx < tw; tx++ {
+				sx := min(x0+tx, srcW-1)
+				out[ty*tw+tx] = src[sy*srcW+sx]
+			}
+		}
+		return out
+	}
+
+	type hItem struct {
+		id     uint16
+		typ    string
+		name   string
+		mime   string
+		hidden bool
+		data   []byte
+		assoc  []byte
+		ref    string
+		to     []uint16
+	}
+	var items []hItem
+	var ipco bytes.Buffer
+	nProps := byte(0)
+	sharedProps := map[string]byte{}
+	addProp := func(boxBytes []byte, essential bool) byte {
+		if idx, ok := sharedProps[string(boxBytes)]; ok {
+			return idx
+		}
+		ipco.Write(boxBytes)
+		nProps++
+		idx := nProps
+		if essential {
+			idx |= 0x80
+		}
+		sharedProps[string(boxBytes)] = idx
+		return idx
+	}
+	ispeBox := func(pw, ph int) byte {
+		var b [8]byte
+		binary.BigEndian.PutUint32(b[0:4], uint32(pw))
+		binary.BigEndian.PutUint32(b[4:8], uint32(ph))
+		return addProp(makeISOBMFFFullBox("ispe", 0, 0, b[:]), true)
+	}
+	pixi3 := addProp(makeISOBMFFFullBox("pixi", 0, 0, []byte{3, depth, depth, depth}), true)
+	var nclxBody [11]byte
+	copy(nclxBody[0:4], "nclx")
+	binary.BigEndian.PutUint16(nclxBody[4:6], 9)
+	binary.BigEndian.PutUint16(nclxBody[6:8], 16)
+	binary.BigEndian.PutUint16(nclxBody[8:10], 9)
+	nclxBody[10] = 0x80
+	colrIdx := addProp(makeISOBMFFBox("colr", nclxBody[:]), false)
+
+	useGrid := evenW*evenH > hevc.MaxLumaSamples
+	if !useGrid {
+		opts := baseOpts
+		opts.Width, opts.Height = evenW, evenH
+		sample, hvcc, err := encodeHEVCItem(opts, hevc.Frame{
+			Y16: y16, Cb16: cb16, Cr16: cr16, StrideY: evenW, StrideC: cw,
+		})
+		if err != nil {
+			return nil, err
+		}
+		assoc := []byte{ispeBox(evenW, evenH), pixi3, addProp(makeISOBMFFBox("hvcC", hvcc), true), colrIdx}
+		if evenW != w || evenH != h {
+			var clap [32]byte
+			vals := [8]int32{int32(w), 1, int32(h), 1, -int32(evenW - w), 2, -int32(evenH - h), 2}
+			for i, v := range vals {
+				binary.BigEndian.PutUint32(clap[i*4:], uint32(v))
+			}
+			assoc = append(assoc, addProp(makeISOBMFFBox("clap", clap[:]), false))
+		}
+		items = append(items, hItem{id: 1, typ: "hvc1", name: "image", data: sample, assoc: assoc})
+		if a16 != nil {
+			aOpts := opts
+			aOpts.Chroma = hevc.ChromaMono
+			aSample, aHVCC, err := encodeHEVCItem(aOpts, hevc.Frame{Y16: a16, StrideY: evenW})
+			if err != nil {
+				return nil, err
+			}
+			pixi1 := addProp(makeISOBMFFFullBox("pixi", 0, 0, []byte{1, depth}), true)
+			auxC := addProp(makeISOBMFFFullBox("auxC", 0, 0, append([]byte("urn:mpeg:hevc:2015:auxid:1"), 0)), true)
+			items = append(items, hItem{
+				id: 2, typ: "hvc1", name: "alpha", hidden: true, data: aSample,
+				assoc: []byte{ispeBox(evenW, evenH), pixi1, addProp(makeISOBMFFBox("hvcC", aHVCC), true), auxC},
+				ref: "auxl", to: []uint16{1},
+			})
+		}
+	} else {
+		const tile = 512
+		cols := (evenW + tile - 1) / tile
+		rows := (evenH + tile - 1) / tile
+		desc := []byte{0, 1, byte(rows - 1), byte(cols - 1),
+			byte(w >> 24), byte(w >> 16), byte(w >> 8), byte(w),
+			byte(h >> 24), byte(h >> 16), byte(h >> 8), byte(h)}
+		gridItem := hItem{
+			id: 1, typ: "grid", name: "grid", data: desc,
+			assoc: []byte{ispeBox(w, h), pixi3, colrIdx},
+			ref:   "dimg",
+		}
+		items = append(items, gridItem)
+		tOpts := baseOpts
+		tOpts.Width, tOpts.Height = tile, tile
+		tIspe := ispeBox(tile, tile)
+		for i := 0; i < rows*cols; i++ {
+			tx, ty := (i%cols)*tile, (i/cols)*tile
+			fr := hevc.Frame{
+				Y16:     cutTile16(y16, evenW, evenH, tx, ty, tile, tile),
+				Cb16:    cutTile16(cb16, cw, ch, tx/2, ty/2, tile/2, tile/2),
+				Cr16:    cutTile16(cr16, cw, ch, tx/2, ty/2, tile/2, tile/2),
+				StrideY: tile,
+				StrideC: tile / 2,
+			}
+			sample, hvcc, err := encodeHEVCItem(tOpts, fr)
+			if err != nil {
+				return nil, err
+			}
+			id := uint16(2 + i)
+			items[0].to = append(items[0].to, id)
+			items = append(items, hItem{
+				id: id, typ: "hvc1", name: "tile", hidden: true, data: sample,
+				assoc: []byte{tIspe, pixi3, addProp(makeISOBMFFBox("hvcC", hvcc), true)},
+			})
+		}
+		if a16 != nil {
+			aOpts := tOpts
+			aOpts.Chroma = hevc.ChromaMono
+			pixi1 := addProp(makeISOBMFFFullBox("pixi", 0, 0, []byte{1, depth}), true)
+			auxC := addProp(makeISOBMFFFullBox("auxC", 0, 0, append([]byte("urn:mpeg:hevc:2015:auxid:1"), 0)), true)
+			for i := 0; i < rows*cols; i++ {
+				tx, ty := (i%cols)*tile, (i/cols)*tile
+				fr := hevc.Frame{Y16: cutTile16(a16, evenW, evenH, tx, ty, tile, tile), StrideY: tile}
+				aSample, aHVCC, err := encodeHEVCItem(aOpts, fr)
+				if err != nil {
+					return nil, err
+				}
+				id := uint16(2 + rows*cols + i)
+				items = append(items, hItem{
+					id: id, typ: "hvc1", name: "alpha", hidden: true, data: aSample,
+					assoc: []byte{tIspe, pixi1, addProp(makeISOBMFFBox("hvcC", aHVCC), true), auxC},
+					ref: "auxl", to: []uint16{uint16(2 + i)},
+				})
+			}
+		}
+	}
+
+	if len(meta.EXIF) > 0 {
+		exifData := make([]byte, 4+len(meta.EXIF))
+		copy(exifData[4:], ResetEXIFOrientation(meta.EXIF))
+		items = append(items, hItem{
+			id: uint16(len(items) + 1), typ: "Exif", name: "exif", data: exifData,
+			ref: "cdsc", to: []uint16{1},
+		})
+	}
+	if len(meta.XMP) > 0 {
+		items = append(items, hItem{
+			id: uint16(len(items) + 1), typ: "mime", name: "xmp", mime: "application/rdf+xml",
+			data: ResetXMPOrientation(meta.XMP), ref: "cdsc", to: []uint16{1},
+		})
+	}
+
+	ftyp := makeISOBMFFBox("ftyp", []byte("heic\x00\x00\x00\x00mif1heic"))
+	buildMeta := func(baseOff uint32) []byte {
+		hdlr := makeISOBMFFFullBox("hdlr", 0, 0, append([]byte("\x00\x00\x00\x00pict"), make([]byte, 13)...))
+		pitm := makeISOBMFFFullBox("pitm", 0, 0, []byte{0, 1})
+		var infes, ilocs, irefs, ipmas bytes.Buffer
+		assocCount := uint32(0)
+		off := baseOff
+		for _, it := range items {
+			var flags uint32
+			if it.hidden {
+				flags = 1
+			}
+			var e bytes.Buffer
+			_ = binary.Write(&e, binary.BigEndian, it.id)
+			_ = binary.Write(&e, binary.BigEndian, uint16(0))
+			e.WriteString(it.typ)
+			e.WriteString(it.name)
+			e.WriteByte(0)
+			if it.typ == "mime" {
+				e.WriteString(it.mime)
+				e.Write([]byte{0, 0})
+			}
+			infes.Write(makeISOBMFFFullBox("infe", 2, flags, e.Bytes()))
+
+			_ = binary.Write(&ilocs, binary.BigEndian, it.id)
+			_ = binary.Write(&ilocs, binary.BigEndian, uint16(0))
+			_ = binary.Write(&ilocs, binary.BigEndian, uint16(1))
+			_ = binary.Write(&ilocs, binary.BigEndian, off)
+			_ = binary.Write(&ilocs, binary.BigEndian, uint32(len(it.data)))
+			off += uint32(len(it.data))
+
+			if it.ref != "" {
+				var rb bytes.Buffer
+				_ = binary.Write(&rb, binary.BigEndian, it.id)
+				_ = binary.Write(&rb, binary.BigEndian, uint16(len(it.to)))
+				for _, tid := range it.to {
+					_ = binary.Write(&rb, binary.BigEndian, tid)
+				}
+				irefs.Write(makeISOBMFFBox(it.ref, rb.Bytes()))
+			}
+			if len(it.assoc) > 0 {
+				_ = binary.Write(&ipmas, binary.BigEndian, it.id)
+				ipmas.WriteByte(byte(len(it.assoc)))
+				ipmas.Write(it.assoc)
+				assocCount++
+			}
+		}
+		var iinfBody bytes.Buffer
+		_ = binary.Write(&iinfBody, binary.BigEndian, uint16(len(items)))
+		iinfBody.Write(infes.Bytes())
+		iinf := makeISOBMFFFullBox("iinf", 0, 0, iinfBody.Bytes())
+
+		var ilocBody bytes.Buffer
+		ilocBody.Write([]byte{0x44, 0x00})
+		_ = binary.Write(&ilocBody, binary.BigEndian, uint16(len(items)))
+		ilocBody.Write(ilocs.Bytes())
+		iloc := makeISOBMFFFullBox("iloc", 0, 0, ilocBody.Bytes())
+
+		var ipmaBody bytes.Buffer
+		_ = binary.Write(&ipmaBody, binary.BigEndian, assocCount)
+		ipmaBody.Write(ipmas.Bytes())
+		iprp := makeISOBMFFBox("iprp", append(makeISOBMFFBox("ipco", ipco.Bytes()), makeISOBMFFFullBox("ipma", 0, 0, ipmaBody.Bytes())...))
+
+		var mb bytes.Buffer
+		mb.Write(hdlr)
+		mb.Write(pitm)
+		mb.Write(iinf)
+		mb.Write(iloc)
+		if irefs.Len() > 0 {
+			mb.Write(makeISOBMFFFullBox("iref", 0, 0, irefs.Bytes()))
+		}
+		mb.Write(iprp)
+		return makeISOBMFFFullBox("meta", 0, 0, mb.Bytes())
+	}
+
+	meta1 := buildMeta(0)
+	metaFinal := buildMeta(uint32(len(ftyp) + len(meta1) + 8))
+	var mdatPayload bytes.Buffer
+	for _, it := range items {
+		mdatPayload.Write(it.data)
+	}
+	mdat := makeISOBMFFBox("mdat", mdatPayload.Bytes())
+	out := make([]byte, 0, len(ftyp)+len(metaFinal)+len(mdat))
+	out = append(out, ftyp...)
+	out = append(out, metaFinal...)
+	out = append(out, mdat...)
+	return out, nil
 }
 
 // EncodeClipboardPNG encodes a lossless PNG with a compression level tuned for speed.
@@ -1074,9 +1602,13 @@ func EncodeClipboardPNG(img image.Image) ([]byte, error) {
 	hdr, wide := img.(*radiance.Image)
 	if wide {
 		img = hdr.PQImage()
-	} else if ok, err := encodeFastLosslessPNG(&buf, img); err != nil {
+	}
+	if ok, err := encodeFastLosslessPNG(&buf, img); err != nil {
 		return nil, err
 	} else if ok {
+		if wide {
+			return radiance.TagPNG(buf.Bytes()), nil
+		}
 		return buf.Bytes(), nil
 	}
 	enc := png.Encoder{CompressionLevel: png.BestSpeed}
@@ -1108,12 +1640,51 @@ func writeFastPNGChunk(w io.Writer, tag []byte, payload []byte) error {
 	return err
 }
 
+func isOpaque16BitAlpha(pix []byte, stride, w, h int) bool {
+	if w <= 0 || h <= 0 {
+		return true
+	}
+	checkRow := func(row []byte) bool {
+		for x := 0; x < w; x++ {
+			o := x * 8
+			if row[o+6] != 0xFF || row[o+7] != 0xFF {
+				return false
+			}
+		}
+		return true
+	}
+	rowBytes := w * 8
+	if w*h < 131072 {
+		for y := 0; y < h; y++ {
+			if !checkRow(pix[y*stride : y*stride+rowBytes]) {
+				return false
+			}
+		}
+		return true
+	}
+	var notOpaque atomic.Bool
+	parallelExportRows(w, h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			if notOpaque.Load() {
+				return
+			}
+			if !checkRow(pix[y*stride : y*stride+rowBytes]) {
+				notOpaque.Store(true)
+				return
+			}
+		}
+	})
+	return !notOpaque.Load()
+}
+
 func encodeFastLosslessPNG(w io.Writer, img image.Image) (bool, error) {
 	var (
-		pix     []byte
-		stride  int
-		b       image.Rectangle
+		pix      []byte
+		stride   int
+		b        image.Rectangle
 		isPremul bool
+		bitDepth byte = 8
+		isGray16 bool
 	)
 	switch s := img.(type) {
 	case *image.NRGBA:
@@ -1131,16 +1702,63 @@ func encodeFastLosslessPNG(w io.Writer, img image.Image) (bool, error) {
 		pix = s.Pix[s.PixOffset(b.Min.X, b.Min.Y):]
 		stride = s.Stride
 		isPremul = true
+	case *image.NRGBA64:
+		b = s.Rect
+		if b.Dx() <= 0 || b.Dy() <= 0 {
+			return false, nil
+		}
+		pix = s.Pix[s.PixOffset(b.Min.X, b.Min.Y):]
+		stride = s.Stride
+		bitDepth = 16
+	case *image.RGBA64:
+		b = s.Rect
+		if b.Dx() <= 0 || b.Dy() <= 0 {
+			return false, nil
+		}
+		pix = s.Pix[s.PixOffset(b.Min.X, b.Min.Y):]
+		stride = s.Stride
+		bitDepth = 16
+		isPremul = true
+	case *image.Gray16:
+		b = s.Rect
+		if b.Dx() <= 0 || b.Dy() <= 0 {
+			return false, nil
+		}
+		pix = s.Pix[s.PixOffset(b.Min.X, b.Min.Y):]
+		stride = s.Stride
+		bitDepth = 16
+		isGray16 = true
 	default:
 		return false, nil
 	}
 	width, height := b.Dx(), b.Dy()
-	opaque := isOpaque8BitAlpha(pix, stride, width, height)
-	bpp := 4
-	colorType := byte(6)
-	if opaque {
-		bpp = 3
-		colorType = 2
+	var (
+		opaque    bool
+		bpp       int
+		colorType byte
+	)
+	if isGray16 {
+		opaque = true
+		bpp = 2
+		colorType = 0 // 16-bit Grayscale
+	} else if bitDepth == 16 {
+		opaque = isOpaque16BitAlpha(pix, stride, width, height)
+		if opaque {
+			bpp = 6
+			colorType = 2 // 48-bit RGB
+		} else {
+			bpp = 8
+			colorType = 6 // 64-bit RGBA
+		}
+	} else {
+		opaque = isOpaque8BitAlpha(pix, stride, width, height)
+		if opaque {
+			bpp = 3
+			colorType = 2
+		} else {
+			bpp = 4
+			colorType = 6
+		}
 	}
 
 	var zbuf *bytes.Buffer
@@ -1191,6 +1809,14 @@ func encodeFastLosslessPNG(w io.Writer, img image.Image) (bool, error) {
 		}
 	}
 
+	filterStrip := func(dst []byte, y0, y1 int) {
+		if bitDepth == 16 {
+			filterPNGSubRows16(dst, pix, stride, width, y0, y1, bpp, opaque, isPremul, isGray16)
+		} else {
+			filterPNGSubRows(dst, pix, stride, width, y0, y1, bpp, opaque, isPremul)
+		}
+	}
+
 	if height <= stripRows || width*height < 65536 {
 		stripPtr := getStrip()
 		defer putStrip(stripPtr)
@@ -1198,7 +1824,7 @@ func encodeFastLosslessPNG(w io.Writer, img image.Image) (bool, error) {
 		for y := 0; y < height; y += stripRows {
 			yEnd := min(y+stripRows, height)
 			nBytes := (yEnd - y) * rowLen
-			filterPNGSubRows(strip[:nBytes], pix, stride, width, y, yEnd, bpp, opaque, isPremul)
+			filterStrip(strip[:nBytes], y, yEnd)
 			if _, err := zw.Write(strip[:nBytes]); err != nil {
 				return false, err
 			}
@@ -1210,7 +1836,7 @@ func encodeFastLosslessPNG(w io.Writer, img image.Image) (bool, error) {
 		defer putStrip(nextPtr)
 
 		firstEnd := min(stripRows, height)
-		filterPNGSubRows((*curPtr)[:firstEnd*rowLen], pix, stride, width, 0, firstEnd, bpp, opaque, isPremul)
+		filterStrip((*curPtr)[:firstEnd*rowLen], 0, firstEnd)
 
 		type pngStripJob struct {
 			dst []byte
@@ -1223,7 +1849,7 @@ func encodeFastLosslessPNG(w io.Writer, img image.Image) (bool, error) {
 		go func() {
 			defer close(workerDone)
 			for job := range reqCh {
-				filterPNGSubRows(job.dst, pix, stride, width, job.y0, job.y1, bpp, opaque, isPremul)
+				filterStrip(job.dst, job.y0, job.y1)
 				doneCh <- struct{}{}
 			}
 		}()
@@ -1265,7 +1891,7 @@ func encodeFastLosslessPNG(w io.Writer, img image.Image) (bool, error) {
 	var ihdr [13]byte
 	binary.BigEndian.PutUint32(ihdr[0:4], uint32(width))
 	binary.BigEndian.PutUint32(ihdr[4:8], uint32(height))
-	ihdr[8] = 8
+	ihdr[8] = bitDepth
 	ihdr[9] = colorType
 	if err := writeFastPNGChunk(w, []byte("IHDR"), ihdr[:]); err != nil {
 		return false, err
@@ -1290,6 +1916,84 @@ func encodeFastLosslessPNG(w io.Writer, img image.Image) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// filterPNGSubRows16 applies the PNG Sub filter (byte stride = bpp: 2 for Gray16, 6 for RGB16, 8 for RGBA16)
+// across rows [y0, y1) of a 16-bit big-endian source buffer.
+func filterPNGSubRows16(dst, pix []byte, stride, width, y0, y1, bpp int, opaque, isPremul, isGray16 bool) {
+	rowLen := 1 + width*bpp
+	for y := y0; y < y1; y++ {
+		row := dst[(y-y0)*rowLen : (y-y0+1)*rowLen]
+		row[0] = 1 // PNG Sub filter
+		if isGray16 {
+			srow := pix[y*stride : y*stride+width*2]
+			var p0, p1 byte
+			di := 1
+			for si := 0; si < width*2; si += 2 {
+				c0, c1 := srow[si], srow[si+1]
+				row[di], row[di+1] = c0-p0, c1-p1
+				p0, p1 = c0, c1
+				di += 2
+			}
+			continue
+		}
+		srow := pix[y*stride : y*stride+width*8]
+		if opaque {
+			var p0, p1, p2, p3, p4, p5 byte
+			di := 1
+			for si := 0; si < width*8; si += 8 {
+				c0, c1, c2, c3, c4, c5 := srow[si+0], srow[si+1], srow[si+2], srow[si+3], srow[si+4], srow[si+5]
+				row[di+0] = c0 - p0
+				row[di+1] = c1 - p1
+				row[di+2] = c2 - p2
+				row[di+3] = c3 - p3
+				row[di+4] = c4 - p4
+				row[di+5] = c5 - p5
+				p0, p1, p2, p3, p4, p5 = c0, c1, c2, c3, c4, c5
+				di += 6
+			}
+		} else if isPremul {
+			var prev [8]byte
+			di := 1
+			for si := 0; si < width*8; si += 8 {
+				r := uint32(srow[si+0])<<8 | uint32(srow[si+1])
+				g := uint32(srow[si+2])<<8 | uint32(srow[si+3])
+				b := uint32(srow[si+4])<<8 | uint32(srow[si+5])
+				a := uint32(srow[si+6])<<8 | uint32(srow[si+7])
+				switch a {
+				case 0xFFFF:
+				case 0:
+					r, g, b = 0, 0, 0
+				default:
+					r = min((r*0xFFFF)/a, 0xFFFF)
+					g = min((g*0xFFFF)/a, 0xFFFF)
+					b = min((b*0xFFFF)/a, 0xFFFF)
+				}
+				cur := [8]byte{
+					byte(r >> 8), byte(r),
+					byte(g >> 8), byte(g),
+					byte(b >> 8), byte(b),
+					byte(a >> 8), byte(a),
+				}
+				for k := 0; k < 8; k++ {
+					row[di+k] = cur[k] - prev[k]
+				}
+				prev = cur
+				di += 8
+			}
+		} else {
+			var prev [8]byte
+			di := 1
+			for si := 0; si < width*8; si += 8 {
+				for k := 0; k < 8; k++ {
+					c := srow[si+k]
+					row[di+k] = c - prev[k]
+					prev[k] = c
+				}
+				di += 8
+			}
+		}
+	}
 }
 
 func filterPNGSubRows(dst, pix []byte, stride, width, y0, y1, bpp int, opaque, isPremul bool) {
@@ -1475,6 +2179,32 @@ func SuggestCopyPathWithFormat(srcPath, preferredExt string) string {
 	return filepath.Join(dir, stem+"_edited_copy"+outExt)
 }
 
+var exportBayer4x4 = [4][4]uint32{
+	{0, 8, 2, 10},
+	{12, 4, 14, 6},
+	{3, 11, 1, 9},
+	{15, 7, 13, 5},
+}
+
+// dither16To8 converts a 16-bit channel value [0..65535] to 8-bit [0..255] using 4x4 Bayer ordered dithering,
+// preventing smooth-gradient posterization when exporting 16-bit RAW/PNG/TIFF down to 8-bit JPEG/PNG/WebP.
+func dither16To8(v16 uint32, bayer uint32) uint8 {
+	if v16 == 0 {
+		return 0
+	}
+	if v16 >= 65535 {
+		return 255
+	}
+	// Exact fixed-point: round((v16*255)/65535 + (bayer+0.5)/16 - 0.5)
+	// Scaled by 65535*32: v16*255*32 + (2*bayer + 1)*65535 = v16*8160 + (2*bayer+1)*65535
+	num := v16*8160 + (2*bayer+1)*65535
+	q := num / (65535 * 32)
+	if q > 255 {
+		return 255
+	}
+	return uint8(q)
+}
+
 func toNRGBA(src image.Image) *image.NRGBA {
 	if m, ok := src.(*image.NRGBA); ok && m.Bounds().Min == (image.Point{}) {
 		return m
@@ -1517,16 +2247,18 @@ func toNRGBA(src image.Image) *image.NRGBA {
 			for y := y0; y < y1; y++ {
 				srow := s.Pix[y*s.Stride:][:w*8]
 				drow := dst.Pix[y*dst.Stride:][:w*4]
+				brow := exportBayer4x4[y&3]
 				for x := 0; x < w; x++ {
 					si := x * 8
 					di := x * 4
+					bv := brow[x&3]
 					r16 := uint32(srow[si])<<8 | uint32(srow[si+1])
 					g16 := uint32(srow[si+2])<<8 | uint32(srow[si+3])
 					b16 := uint32(srow[si+4])<<8 | uint32(srow[si+5])
 					a16 := uint32(srow[si+6])<<8 | uint32(srow[si+7])
-					drow[di+0] = uint8((r16*255 + 32767) / 65535)
-					drow[di+1] = uint8((g16*255 + 32767) / 65535)
-					drow[di+2] = uint8((b16*255 + 32767) / 65535)
+					drow[di+0] = dither16To8(r16, bv)
+					drow[di+1] = dither16To8(g16, bv)
+					drow[di+2] = dither16To8(b16, bv)
 					drow[di+3] = uint8((a16*255 + 32767) / 65535)
 				}
 			}
@@ -1534,6 +2266,7 @@ func toNRGBA(src image.Image) *image.NRGBA {
 			for y := y0; y < y1; y++ {
 				srow := s.Pix[y*s.Stride:][:w*8]
 				drow := dst.Pix[y*dst.Stride:][:w*4]
+				brow := exportBayer4x4[y&3]
 				for x := 0; x < w; x++ {
 					si := x * 8
 					di := x * 4
@@ -1541,18 +2274,22 @@ func toNRGBA(src image.Image) *image.NRGBA {
 					if a16 == 0 {
 						continue
 					}
+					bv := brow[x&3]
 					r16 := uint32(srow[si])<<8 | uint32(srow[si+1])
 					g16 := uint32(srow[si+2])<<8 | uint32(srow[si+3])
 					b16 := uint32(srow[si+4])<<8 | uint32(srow[si+5])
 					if a16 == 65535 {
-						drow[di+0] = uint8((r16*255 + 32767) / 65535)
-						drow[di+1] = uint8((g16*255 + 32767) / 65535)
-						drow[di+2] = uint8((b16*255 + 32767) / 65535)
+						drow[di+0] = dither16To8(r16, bv)
+						drow[di+1] = dither16To8(g16, bv)
+						drow[di+2] = dither16To8(b16, bv)
 						drow[di+3] = 255
 					} else {
-						drow[di+0] = uint8(min((r16*255+a16/2)/a16, 255))
-						drow[di+1] = uint8(min((g16*255+a16/2)/a16, 255))
-						drow[di+2] = uint8(min((b16*255+a16/2)/a16, 255))
+						ur := min((r16*65535+a16/2)/a16, 65535)
+						ug := min((g16*65535+a16/2)/a16, 65535)
+						ub := min((b16*65535+a16/2)/a16, 65535)
+						drow[di+0] = dither16To8(ur, bv)
+						drow[di+1] = dither16To8(ug, bv)
+						drow[di+2] = dither16To8(ub, bv)
 						drow[di+3] = uint8((a16*255 + 32767) / 65535)
 					}
 				}
@@ -1561,9 +2298,10 @@ func toNRGBA(src image.Image) *image.NRGBA {
 			for y := y0; y < y1; y++ {
 				srow := s.Pix[y*s.Stride:][:w*2]
 				drow := dst.Pix[y*dst.Stride:][:w*4]
+				brow := exportBayer4x4[y&3]
 				for x := 0; x < w; x++ {
 					v16 := uint32(srow[x*2])<<8 | uint32(srow[x*2+1])
-					v8 := uint8((v16*255 + 32767) / 65535)
+					v8 := dither16To8(v16, brow[x&3])
 					di := x * 4
 					drow[di+0], drow[di+1], drow[di+2], drow[di+3] = v8, v8, v8, 255
 				}

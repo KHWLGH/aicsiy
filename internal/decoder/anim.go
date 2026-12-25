@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"aicsiy/internal/radiance"
+
 	"github.com/egoist/mygo/ui"
 )
 
@@ -54,7 +56,7 @@ func NewFrameSequenceDecoder(frames []image.Image, delaysSec []float64) *FrameSe
 	var total time.Duration
 	for i := range frames {
 		sec := 0.1
-		if i < len(delaysSec) && delaysSec[i] > 0.005 {
+		if i < len(delaysSec) && delaysSec[i] > 0 {
 			sec = delaysSec[i]
 		}
 		d := time.Duration(sec * float64(time.Second))
@@ -178,6 +180,10 @@ func WrapStreamAnimDecoder(dec ui.VideoDecoder, maxFrames int, loopCount ...int)
 }
 
 func wrapStreamAnimDecoderWithHint(dec ui.VideoDecoder, maxFrames, knownFrames int, hiddenBytes int64, lc int) ui.VideoDecoder {
+	return wrapStreamAnimDecoderWithColor(dec, maxFrames, knownFrames, hiddenBytes, lc, nil)
+}
+
+func wrapStreamAnimDecoderWithColor(dec ui.VideoDecoder, maxFrames, knownFrames int, hiddenBytes int64, lc int, xf *radiance.ICCTransform) ui.VideoDecoder {
 	if dec == nil {
 		return nil
 	}
@@ -187,12 +193,18 @@ func wrapStreamAnimDecoderWithHint(dec ui.VideoDecoder, maxFrames, knownFrames i
 	if maxFrames < 2 {
 		maxFrames = 120
 	}
+	applyXF := func(img *image.RGBA) *image.RGBA {
+		if img != nil && xf != nil && !xf.IsNoop() {
+			xf.TransformRGBA(img)
+		}
+		return img
+	}
 	// When container metadata already proves the clip exceeds frameBudget, stream directly
 	// without eagerly decoding and cloning up to 64 MiB of frames only to discard them.
 	if knownFrames > maxFrames {
 		var first image.Image
 		if fr, err := dec.Next(); err == nil && fr.Image != nil {
-			first = cloneRGBAImage(fr.Image)
+			first = applyXF(cloneRGBAImage(fr.Image))
 		}
 		_ = dec.Rewind()
 		return &trackingAnimDecoder{
@@ -200,6 +212,7 @@ func wrapStreamAnimDecoderWithHint(dec ui.VideoDecoder, maxFrames, knownFrames i
 			first:       first,
 			loopCount:   lc,
 			hiddenBytes: hiddenBytes,
+			xf:          xf,
 		}
 	}
 	frames := make([]image.Image, 0, min(maxFrames, 64))
@@ -214,7 +227,7 @@ func wrapStreamAnimDecoderWithHint(dec ui.VideoDecoder, maxFrames, knownFrames i
 		}
 		if fr.Image != nil {
 			// Clone RGBA frame because streaming decoders often reuse their backing canvas buffer!
-			frames = append(frames, cloneRGBAImage(fr.Image))
+			frames = append(frames, applyXF(cloneRGBAImage(fr.Image)))
 			delays = append(delays, fr.Duration.Seconds())
 		}
 	}
@@ -226,6 +239,7 @@ func wrapStreamAnimDecoderWithHint(dec ui.VideoDecoder, maxFrames, knownFrames i
 			first:       frames[0],
 			loopCount:   lc,
 			hiddenBytes: hiddenBytes,
+			xf:          xf,
 		}
 	}
 	if len(frames) == 1 {
@@ -263,6 +277,7 @@ type trackingAnimDecoder struct {
 	hasSnap     bool
 	loopCount   int
 	hiddenBytes int64 // Extra retained RAM inside inner decoder (e.g. gif.DecodeAll paletted frames)
+	xf          *radiance.ICCTransform
 }
 
 func (t *trackingAnimDecoder) Next() (ui.VideoFrame, error) {
@@ -276,11 +291,138 @@ func (t *trackingAnimDecoder) Next() (ui.VideoFrame, error) {
 				t.snapBuf = image.NewRGBA(image.Rect(0, 0, w, h))
 			}
 			copyIntoRGBA(t.snapBuf, fr.Image)
+			if t.xf != nil && !t.xf.IsNoop() {
+				t.xf.TransformRGBA(t.snapBuf)
+				fr.Image = t.snapBuf
+			}
 			t.hasSnap = true
 			t.mu.Unlock()
 		}
 	}
 	return fr, err
+}
+
+// finiteLoopDecoder enforces exact finite playback counts (loopCount > 1) on top of
+// ui.VideoPlayer (whose SetLoop only supports play-once vs infinite) while preserving Seek/Inspector.
+type finiteLoopDecoder struct {
+	mu        sync.Mutex
+	inner     ui.VideoDecoder
+	loopCount int
+	completed int
+}
+
+func wrapFiniteLoopDecoder(dec ui.VideoDecoder, loopCount int) ui.VideoDecoder {
+	if dec == nil || loopCount <= 1 {
+		return dec
+	}
+	return &finiteLoopDecoder{inner: dec, loopCount: loopCount}
+}
+
+func (f *finiteLoopDecoder) Next() (ui.VideoFrame, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fr, err := f.inner.Next()
+	if err == io.EOF {
+		f.completed++
+		if f.completed < f.loopCount {
+			if rerr := f.inner.Rewind(); rerr != nil {
+				return ui.VideoFrame{}, rerr
+			}
+			return f.inner.Next()
+		}
+	}
+	return fr, err
+}
+
+func (f *finiteLoopDecoder) Rewind() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.completed = 0
+	return f.inner.Rewind()
+}
+
+func (f *finiteLoopDecoder) Duration() time.Duration {
+	if d, ok := f.inner.(interface{ Duration() time.Duration }); ok {
+		return d.Duration()
+	}
+	return 0
+}
+
+func (f *finiteLoopDecoder) LoopCount() int {
+	return f.loopCount
+}
+
+func (f *finiteLoopDecoder) Seek(pos time.Duration) (time.Duration, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.completed = 0
+	if sk, ok := f.inner.(ui.VideoSeeker); ok {
+		return sk.Seek(pos)
+	}
+	if err := f.inner.Rewind(); err != nil {
+		return 0, err
+	}
+	return 0, nil
+}
+
+func (f *finiteLoopDecoder) FrameCount() int {
+	if ins, ok := f.inner.(AnimInspector); ok {
+		return ins.FrameCount()
+	}
+	return 0
+}
+
+func (f *finiteLoopDecoder) FrameStartTime(idx int) time.Duration {
+	if ins, ok := f.inner.(AnimInspector); ok {
+		return ins.FrameStartTime(idx)
+	}
+	return 0
+}
+
+func (f *finiteLoopDecoder) FrameIndexAt(pos time.Duration) int {
+	if ins, ok := f.inner.(AnimInspector); ok {
+		return ins.FrameIndexAt(pos)
+	}
+	return 0
+}
+
+func (f *finiteLoopDecoder) FrameImageAt(idx int) image.Image {
+	if ins, ok := f.inner.(AnimInspector); ok {
+		return ins.FrameImageAt(idx)
+	}
+	return nil
+}
+
+// applyAnimFramesColorManagement applies ICC / SDR CICP / active display ICC color management
+// to an eager slice of animation frames and returns the detected source profile label.
+func applyAnimFramesColorManagement(frames []image.Image, rawData, explicitICC []byte, primaries, transfer uint16) string {
+	if len(frames) == 0 {
+		return ""
+	}
+	srcProf, colorProf := resolveSDRSourceProfile(FormatUnknown, rawData, explicitICC, primaries, transfer)
+	if !radiance.ColorManagementEnabled() {
+		return colorProf
+	}
+	xf := radiance.BuildColorTransform(srcProf, radiance.EffectiveDisplayICCProfile())
+	if xf.IsNoop() {
+		return colorProf
+	}
+	for i, fr := range frames {
+		if fr == nil {
+			continue
+		}
+		switch img := fr.(type) {
+		case *image.RGBA:
+			xf.TransformRGBA(img)
+		case *image.NRGBA:
+			xf.TransformNRGBA(img)
+		default:
+			rgba := orientToRGBA(fr, 1)
+			xf.TransformRGBA(rgba)
+			frames[i] = rgba
+		}
+	}
+	return colorProf
 }
 
 func (t *trackingAnimDecoder) Rewind() error {

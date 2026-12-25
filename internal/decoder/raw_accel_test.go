@@ -347,3 +347,153 @@ func TestRAW16BitSourceAndWideGamutDisplay(t *testing.T) {
 		t.Fatalf("expected Display P3 (RAW) profile on fit/full, got %q / %q", fit.ColorProfile, full.ColorProfile)
 	}
 }
+
+func buildTestAdobeRGBICC() []byte {
+	writeXYZ := func(xyz [3]float64) []byte {
+		b := make([]byte, 20)
+		copy(b[0:4], "XYZ ")
+		binary.BigEndian.PutUint32(b[8:12], uint32(int32(math.Round(xyz[0]*65536))))
+		binary.BigEndian.PutUint32(b[12:16], uint32(int32(math.Round(xyz[1]*65536))))
+		binary.BigEndian.PutUint32(b[16:20], uint32(int32(math.Round(xyz[2]*65536))))
+		return b
+	}
+	writeGamma := func(g float64) []byte {
+		b := make([]byte, 16)
+		copy(b[0:4], "curv")
+		binary.BigEndian.PutUint32(b[8:12], 1)
+		binary.BigEndian.PutUint16(b[12:14], uint16(math.Round(g*256)))
+		return b
+	}
+	writeDesc := func(s string) []byte {
+		raw := append([]byte(s), 0)
+		b := make([]byte, 12+len(raw))
+		copy(b[0:4], "desc")
+		binary.BigEndian.PutUint32(b[8:12], uint32(len(raw)))
+		copy(b[12:], raw)
+		for len(b)%4 != 0 {
+			b = append(b, 0)
+		}
+		return b
+	}
+	type tag struct {
+		sig  string
+		data []byte
+	}
+	tags := []tag{
+		{"desc", writeDesc("Adobe RGB (1998)")},
+		{"rXYZ", writeXYZ([3]float64{0.60974, 0.31111, 0.01947})},
+		{"gXYZ", writeXYZ([3]float64{0.20528, 0.62567, 0.06087})},
+		{"bXYZ", writeXYZ([3]float64{0.14919, 0.06322, 0.74457})},
+		{"rTRC", writeGamma(2.19921875)},
+		{"gTRC", writeGamma(2.19921875)},
+		{"bTRC", writeGamma(2.19921875)},
+	}
+	hdr := make([]byte, 128)
+	copy(hdr[16:20], "RGB ")
+	copy(hdr[20:24], "XYZ ")
+	copy(hdr[36:40], "acsp")
+	var buf bytes.Buffer
+	buf.Write(hdr)
+	_ = binary.Write(&buf, binary.BigEndian, uint32(len(tags)))
+	off := 128 + 4 + len(tags)*12
+	for _, tg := range tags {
+		buf.WriteString(tg.sig)
+		_ = binary.Write(&buf, binary.BigEndian, uint32(off))
+		_ = binary.Write(&buf, binary.BigEndian, uint32(len(tg.data)))
+		off += len(tg.data)
+	}
+	for _, tg := range tags {
+		buf.Write(tg.data)
+	}
+	out := buf.Bytes()
+	binary.BigEndian.PutUint32(out[0:4], uint32(len(out)))
+	return out
+}
+
+func TestRAWDecodeSource16BitAndNoP3Shift(t *testing.T) {
+	if !HasFastRAWBackend() {
+		t.Skip("aicsiy-raw.dll not built")
+	}
+	ctx := context.Background()
+	p := filepath.Join("..", "..", "testdata", "samples", "20_canon_eos_1000d.cr2")
+
+	// DecodeSource with sRGB display
+	prevFloat := radiance.SetFloatSwapChainActive(false)
+	defer radiance.SetFloatSwapChainActive(prevFloat)
+	radiance.SetDisplayICCProfile(nil)
+	srcSRGB, fmt1, err := DecodeSource(ctx, p)
+	if err != nil || srcSRGB == nil || fmt1 != FormatRAW {
+		t.Fatalf("DecodeSource(sRGB): img=%v fmt=%v err=%v", srcSRGB, fmt1, err)
+	}
+	n16SRGB, ok := srcSRGB.(*image.NRGBA64)
+	if !ok {
+		t.Fatalf("DecodeSource(RAW) must return 16-bit *image.NRGBA64, got %T", srcSRGB)
+	}
+
+	// DecodeSource with Display P3 monitor ICC active must STILL return identical sRGB 16-bit pixels (zero P3 shift).
+	radiance.SetDisplayICCProfile(buildTestDisplayP3ICC())
+	defer radiance.SetDisplayICCProfile(nil)
+	srcP3Mon, fmt2, err := DecodeSource(ctx, p)
+	if err != nil || srcP3Mon == nil || fmt2 != FormatRAW {
+		t.Fatalf("DecodeSource(P3 monitor): img=%v fmt=%v err=%v", srcP3Mon, fmt2, err)
+	}
+	n16P3Mon, ok := srcP3Mon.(*image.NRGBA64)
+	if !ok {
+		t.Fatalf("DecodeSource(RAW, P3 monitor) must return 16-bit *image.NRGBA64, got %T", srcP3Mon)
+	}
+	if !bytes.Equal(n16SRGB.Pix, n16P3Mon.Pix) {
+		t.Fatalf("DecodeSource(RAW) pixels shifted when P3 monitor ICC was active!")
+	}
+}
+
+func TestRAWV4HandleReuseAdobeRGBAndCancel(t *testing.T) {
+	if !HasFastRAWBackend() {
+		t.Skip("aicsiy-raw.dll not built")
+	}
+	ctx := context.Background()
+	p := filepath.Join("..", "..", "testdata", "samples", "20_canon_eos_1000d.cr2")
+
+	// 1. Handle reuse across FitProxy -> Full -> DecodeSource (ABI v4)
+	rawHandleCache.clear()
+	beforeHits := rawHandleCache.hits.Load()
+	fit, err := DecodeRAWFitProxy(ctx, p)
+	if err != nil || fit == nil {
+		t.Fatalf("DecodeRAWFitProxy failed: %v", err)
+	}
+	defer fit.Close()
+	full, err := Decode(ctx, p)
+	if err != nil || full == nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+	defer full.Close()
+	if loadFastRAWBackend().abiVer >= aicsiyRawABIVersionV4 {
+		if rawHandleCache.hits.Load() <= beforeHits {
+			t.Fatalf("expected ABI v4 PreparedRaw handle cache hit on FitProxy->Full, hits=%d", rawHandleCache.hits.Load()-beforeHits)
+		}
+	}
+	rawHandleCache.clear()
+
+	// 2. Adobe RGB display ICC selects gamut=2
+	prevFloat := radiance.SetFloatSwapChainActive(false)
+	defer radiance.SetFloatSwapChainActive(prevFloat)
+	radiance.SetDisplayICCProfile(buildTestAdobeRGBICC())
+	defer radiance.SetDisplayICCProfile(nil)
+	if g := rawDisplayGamut(); g != 2 {
+		t.Fatalf("rawDisplayGamut(Adobe RGB ICC) = %d, want 2", g)
+	}
+	adobeAsset, err := DecodeRAWFitProxy(ctx, p)
+	if err != nil || adobeAsset == nil {
+		t.Fatalf("DecodeRAWFitProxy(Adobe RGB) failed: %v", err)
+	}
+	defer adobeAsset.Close()
+	if adobeAsset.ColorProfile != "Adobe RGB (RAW)" {
+		t.Fatalf("expected Adobe RGB (RAW) profile, got %q", adobeAsset.ColorProfile)
+	}
+
+	// 3. Pre-cancelled context aborts immediately
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if rgba, _, _, _, ok := decodeFastRAWFile(cctx, p, false); ok || rgba != nil {
+		t.Fatalf("expected cancelled decodeFastRAWFile to abort cleanly")
+	}
+}

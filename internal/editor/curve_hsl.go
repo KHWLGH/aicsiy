@@ -280,6 +280,54 @@ func (lut *CurveLUT256) sampleCh(ch int, v float64) float64 {
 	return lut.Table[i][ch] + (lut.Table[i+1][ch]-lut.Table[i][ch])*f
 }
 
+// CurveLUT16 holds an unquantized high-precision 4097-entry RGB curve lookup table for
+// 16-bit and HDR CPU export (eliminating 8-bit /255 curve quantization banding).
+type CurveLUT16 struct {
+	Active bool
+	Table  [4097][3]float64
+}
+
+// BuildCurveLUT16 synthesizes the combined Master -> per-channel R/G/B unquantized float64 lookup table.
+func BuildCurveLUT16(rec Recipe) CurveLUT16 {
+	var lut CurveLUT16
+	if !rec.HasCurveEdits() {
+		return lut
+	}
+	lut.Active = true
+	for i := 0; i <= 4096; i++ {
+		x := float64(i) / 4096.0
+		xm := EvalCurveChannel(rec.CurveMaster, x)
+		lut.Table[i] = [3]float64{
+			clamp01(EvalCurveChannel(rec.CurveR, xm)),
+			clamp01(EvalCurveChannel(rec.CurveG, xm)),
+			clamp01(EvalCurveChannel(rec.CurveB, xm)),
+		}
+	}
+	return lut
+}
+
+// Sample linearly interpolates the 4097-entry unquantized curve LUT for 16-bit/HDR pipelines.
+func (lut *CurveLUT16) Sample(r, g, b float64) (float64, float64, float64) {
+	if lut == nil || !lut.Active {
+		return r, g, b
+	}
+	return lut.sampleCh(0, r), lut.sampleCh(1, g), lut.sampleCh(2, b)
+}
+
+func (lut *CurveLUT16) sampleCh(ch int, v float64) float64 {
+	v = clamp01(v)
+	x := v * 4096.0
+	i := int(x)
+	if i < 0 {
+		return lut.Table[0][ch]
+	}
+	if i >= 4096 {
+		return lut.Table[4096][ch]
+	}
+	f := x - float64(i)
+	return lut.Table[i][ch] + (lut.Table[i+1][ch]-lut.Table[i][ch])*f
+}
+
 var hslBandCenters = [HSLBandCount]float64{0.0, 28.0, 58.0, 120.0, 184.0, 238.0}
 var hslBandWidths = [HSLBandCount]float64{42.0, 34.0, 36.0, 62.0, 52.0, 68.0}
 

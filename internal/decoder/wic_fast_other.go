@@ -36,6 +36,10 @@ func decodeFastNativePageCMYK(_ []byte, _ int) (*image.CMYK, int) {
 	return nil, 0
 }
 
+func decodeFastNativePageHighDepth(_ []byte, _ int) (image.Image, int) {
+	return nil, 0
+}
+
 func decodeFastNativeNRGBA(_ []byte, _ Format) *image.NRGBA {
 	return nil
 }

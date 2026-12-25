@@ -144,6 +144,40 @@ func (im *Image) NRGBA64At(x, y int) color.NRGBA64 {
 	return color.NRGBA64{R: u16(r), G: u16(g), B: u16(b), A: u16(a)}
 }
 
+// compressNegativeGamutRGB softly compresses out-of-gamut negative RGB channels toward the
+// neutral luminance axis before clamping, preserving luminance and hue angle instead of hard clipping.
+func compressNegativeGamutRGB(r, g, b float32) (float32, float32, float32) {
+	minC := r
+	if g < minC {
+		minC = g
+	}
+	if b < minC {
+		minC = b
+	}
+	if minC >= 0 {
+		return r, g, b
+	}
+	lum := 0.2126*r + 0.7152*g + 0.0722*b
+	if lum <= 0 {
+		return 0, 0, 0
+	}
+	t := lum / (lum - minC)
+	return max(float32(0), lum+(r-lum)*t), max(float32(0), lum+(g-lum)*t), max(float32(0), lum+(b-lum)*t)
+}
+
+func sanitizeHDRSignedF32(v float32) float32 {
+	if math.IsNaN(float64(v)) {
+		return 0
+	}
+	if math.IsInf(float64(v), 1) {
+		return 65504
+	}
+	if math.IsInf(float64(v), -1) {
+		return -65504
+	}
+	return v
+}
+
 // ToSDRNRGBA tone-maps a linear HDR Image into a standard 8-bit straight-alpha sRGB *image.NRGBA
 // suitable for SDR-only OS targets such as Windows Desktop Wallpaper and the Photo Printing Wizard.
 func (im *Image) ToSDRNRGBA() *image.NRGBA {
@@ -160,9 +194,7 @@ func (im *Image) ToSDRNRGBA() *image.NRGBA {
 				base := y * w
 				for x := 0; x < w; x++ {
 					i := base + x
-					r := sanitizeHDRF32(im.R[i])
-					g := sanitizeHDRF32(im.G[i])
-					b := sanitizeHDRF32(im.B[i])
+					r, g, b := compressNegativeGamutRGB(sanitizeHDRSignedF32(im.R[i]), sanitizeHDRSignedF32(im.G[i]), sanitizeHDRSignedF32(im.B[i]))
 					k := 1 / (1 + 0.2126*r + 0.7152*g + 0.0722*b)
 					o := x * 4
 					drow[o+0] = lut[srgbByteLUTIdx(r*k)]
@@ -189,9 +221,7 @@ func (im *Image) ToSDRNRGBA() *image.NRGBA {
 					a = 1
 				}
 				invA := 1 / a
-				r := sanitizeHDRF32(im.R[i] * invA)
-				g := sanitizeHDRF32(im.G[i] * invA)
-				b := sanitizeHDRF32(im.B[i] * invA)
+				r, g, b := compressNegativeGamutRGB(sanitizeHDRSignedF32(im.R[i]*invA), sanitizeHDRSignedF32(im.G[i]*invA), sanitizeHDRSignedF32(im.B[i]*invA))
 				k := 1 / (1 + 0.2126*r + 0.7152*g + 0.0722*b)
 				o := x * 4
 				drow[o+0] = lut[srgbByteLUTIdx(r*k)]
@@ -206,6 +236,82 @@ func (im *Image) ToSDRNRGBA() *image.NRGBA {
 		}
 	})
 	return out
+}
+
+// ToSDRPreview tone-maps and box-downsamples a linear HDR Image directly into a <=maxSide
+// straight-alpha 8-bit sRGB *image.NRGBA without allocating a full-resolution 8-bit SDR buffer.
+func ToSDRPreview(im *Image, maxSide int) *image.NRGBA {
+	if im == nil || im.W <= 0 || im.H <= 0 {
+		return image.NewNRGBA(image.Rectangle{})
+	}
+	if maxSide <= 0 || (im.W <= maxSide && im.H <= maxSide) {
+		return im.ToSDRNRGBA()
+	}
+	var dw, dh int
+	if im.W >= im.H {
+		dw = maxSide
+		dh = max(1, (im.H*maxSide+im.W/2)/im.W)
+	} else {
+		dh = maxSide
+		dw = max(1, (im.W*maxSide+im.H/2)/im.H)
+	}
+	dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
+	lut := srgbByteLUT()
+	scaleX := float64(im.W) / float64(dw)
+	scaleY := float64(im.H) / float64(dh)
+	parallelRows(dh, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			sy0 := int(float64(y) * scaleY)
+			sy1 := min(im.H, max(sy0+1, int(float64(y+1)*scaleY)))
+			stepY := max(1, (sy1-sy0)/4)
+			drow := dst.Pix[y*dst.Stride : y*dst.Stride+dw*4]
+			for x := 0; x < dw; x++ {
+				sx0 := int(float64(x) * scaleX)
+				sx1 := min(im.W, max(sx0+1, int(float64(x+1)*scaleX)))
+				stepX := max(1, (sx1-sx0)/4)
+				var sr, sg, sb, sa float32
+				var cnt float32
+				for sy := sy0; sy < sy1; sy += stepY {
+					rowOff := sy * im.W
+					for sx := sx0; sx < sx1; sx += stepX {
+						i := rowOff + sx
+						sr += sanitizeHDRSignedF32(im.R[i])
+						sg += sanitizeHDRSignedF32(im.G[i])
+						sb += sanitizeHDRSignedF32(im.B[i])
+						if im.A != nil {
+							a := im.A[i]
+							if a > 0 {
+								if a > 1 {
+									a = 1
+								}
+								sa += a
+							}
+						} else {
+							sa += 1
+						}
+						cnt++
+					}
+				}
+				if cnt <= 0 || sa <= 0 {
+					continue
+				}
+				invA := 1.0 / sa
+				r, g, b := compressNegativeGamutRGB(sr*invA, sg*invA, sb*invA)
+				k := 1 / (1 + 0.2126*r + 0.7152*g + 0.0722*b)
+				o := x * 4
+				drow[o+0] = lut[srgbByteLUTIdx(r*k)]
+				drow[o+1] = lut[srgbByteLUTIdx(g*k)]
+				drow[o+2] = lut[srgbByteLUTIdx(b*k)]
+				avgA := sa / cnt
+				if avgA >= 0.9999 {
+					drow[o+3] = 255
+				} else {
+					drow[o+3] = uint8(avgA*255 + 0.5)
+				}
+			}
+		}
+	})
+	return dst
 }
 
 const (
@@ -330,9 +436,7 @@ func ToSDRRGBAInto(im *Image, dst *image.RGBA) *image.RGBA {
 				base := y * w
 				for x := 0; x < w; x++ {
 					i := base + x
-					r := sanitizeHDRF32(im.R[i])
-					g := sanitizeHDRF32(im.G[i])
-					b := sanitizeHDRF32(im.B[i])
+					r, g, b := compressNegativeGamutRGB(sanitizeHDRSignedF32(im.R[i]), sanitizeHDRSignedF32(im.G[i]), sanitizeHDRSignedF32(im.B[i]))
 					k := 1 / (1 + 0.2126*r + 0.7152*g + 0.0722*b)
 					o := x * 4
 					row[o+0] = lut[srgbByteLUTIdx(r*k)]
@@ -361,9 +465,7 @@ func ToSDRRGBAInto(im *Image, dst *image.RGBA) *image.RGBA {
 					a = 1
 				}
 				invA := 1 / a
-				r := sanitizeHDRF32(im.R[i] * invA)
-				g := sanitizeHDRF32(im.G[i] * invA)
-				b := sanitizeHDRF32(im.B[i] * invA)
+				r, g, b := compressNegativeGamutRGB(sanitizeHDRSignedF32(im.R[i]*invA), sanitizeHDRSignedF32(im.G[i]*invA), sanitizeHDRSignedF32(im.B[i]*invA))
 				k := 1 / (1 + 0.2126*r + 0.7152*g + 0.0722*b)
 				sr := lut[srgbByteLUTIdx(r*k)]
 				sg := lut[srgbByteLUTIdx(g*k)]
@@ -415,7 +517,7 @@ func CICPToSDRRGBA(src image.Image, primaries, transfer uint16) *image.RGBA {
 		case 9:
 			r, g, bl = 1.660491*r-.587641*g-.072850*bl, -.124550*r+1.132900*g-.008349*bl, -.018151*r-.100579*g+1.118730*bl
 		case 12:
-			r, g, bl = 1.224745*r-.224904*g, -.042058*r+1.042081*g, -.019642*r-.078655*g+1.098537*bl
+			r, g, bl = 1.22494018*r-.22494018*g, -.04205695*r+1.04205695*g, -.01963755*r-.07863605*g+1.09827360*bl
 		}
 		if isHLG {
 			lum := max(float32(0), 0.2126*r+0.7152*g+0.0722*bl)
@@ -429,7 +531,7 @@ func CICPToSDRRGBA(src image.Image, primaries, transfer uint16) *image.RGBA {
 				r, g, bl = r*scale, g*scale, bl*scale
 			}
 		}
-		r, g, bl = max(r, 0), max(g, 0), max(bl, 0)
+		r, g, bl = compressNegativeGamutRGB(r, g, bl)
 		k := 1 / (1 + 0.2126*r + 0.7152*g + 0.0722*bl)
 		sr := srgbLUT[min(int(r*k*8192+0.5), 8192)]
 		sg := srgbLUT[min(int(g*k*8192+0.5), 8192)]
@@ -635,7 +737,7 @@ func FromCICP(src image.Image, primaries, transfer uint16) image.Image {
 				case 9:
 					r, g, bl = 1.660491*r-.587641*g-.072850*bl, -.124550*r+1.132900*g-.008349*bl, -.018151*r-.100579*g+1.118730*bl
 				case 12:
-					r, g, bl = 1.224745*r-.224904*g, -.042058*r+1.042081*g, -.019642*r-.078655*g+1.098537*bl
+					r, g, bl = 1.22494018*r-.22494018*g, -.04205695*r+1.04205695*g, -.01963755*r-.07863605*g+1.09827360*bl
 				}
 				if transfer == 18 {
 					k := 1000 / White * math.Pow(max(0, .2126*r+.7152*g+.0722*bl), .2)

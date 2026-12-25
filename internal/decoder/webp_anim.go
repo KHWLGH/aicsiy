@@ -82,7 +82,7 @@ func parseWebPAnimIndex(data []byte) (canvasW, canvasH, loopCount int, meta []we
 				return 0, 0, 0, nil, err
 			}
 			durMs := int(uint32(payload[12]) | uint32(payload[13])<<8 | uint32(payload[14])<<16)
-			if durMs < 10 {
+			if durMs == 0 {
 				durMs = 100
 			}
 			flags := payload[15]
@@ -101,8 +101,13 @@ func parseWebPAnimIndex(data []byte) (canvasW, canvasH, loopCount int, meta []we
 	return canvasW, canvasH, loopCount, meta, nil
 }
 
-// StreamingWebPDecoder plays arbitrarily long high-resolution animated WebP files with O(1) RAM
-// (zero 8-frame 1080p truncation) while supporting full AnimInspector seeking & frame stepping.
+const (
+	webpKeyframeInterval = 45
+	webpKeyframeMaxBytes = 64 << 20
+)
+
+// StreamingWebPDecoder plays arbitrarily long high-resolution animated WebP files with bounded RAM
+// (zero 8-frame 1080p truncation) while supporting fast backward seeking via periodic keyframes.
 type StreamingWebPDecoder struct {
 	mu        sync.Mutex
 	w, h      int
@@ -112,15 +117,18 @@ type StreamingWebPDecoder struct {
 	total     time.Duration
 	xf        *radiance.ICCTransform
 
-	canvas     *image.RGBA    // Running composited canvas at state just AFTER compIdx
-	outRing    [2]*image.RGBA // 2-slot reusable ICC-adjusted output ring (eliminates per-frame cloneRGBAImage GC churn)
-	ringIdx    [2]int         // Frame index currently rendered in each outRing slot (-1 = stale)
-	ringSlot   int            // Last slot yielded by Next()
-	firstFrame *image.RGBA    // Frame 0 cached for fast thumbnails / rewind
-	compIdx    int            // Last composited frame index (-1 = clean empty canvas)
-	cursor     int            // Next frame index to yield from Next()
-	anmfBody   bytes.Buffer   // Reused per-frame ANMF chunk staging buffer
-	anmfRiff   bytes.Buffer   // Reused per-frame RIFF/WEBP wrapper buffer
+	canvas        *image.RGBA    // Running composited canvas at state just AFTER compIdx
+	outRing       [2]*image.RGBA // 2-slot reusable ICC-adjusted output ring (eliminates per-frame cloneRGBAImage GC churn)
+	ringIdx       [2]int         // Frame index currently rendered in each outRing slot (-1 = stale)
+	ringSlot      int            // Last slot yielded by Next()
+	firstFrame    *image.RGBA    // Frame 0 cached for fast thumbnails / rewind
+	compIdx       int            // Last composited frame index (-1 = clean empty canvas)
+	cursor        int            // Next frame index to yield from Next()
+	anmfBody      bytes.Buffer   // Reused per-frame ANMF chunk staging buffer
+	anmfRiff      bytes.Buffer   // Reused per-frame RIFF/WEBP wrapper buffer
+	keyframes     map[int][]byte // Periodic canvas snapshots every 45 frames for fast backward seek
+	keyframeOrder []int          // Insertion order for bounded eviction
+	keyframeBytes int64
 }
 
 func newStreamingWebPDecoder(w, h, loopCount int, meta []webpFrameMeta, xf *radiance.ICCTransform) (*StreamingWebPDecoder, error) {
@@ -175,7 +183,36 @@ func (d *StreamingWebPDecoder) compositeNextLocked() error {
 		}
 	}
 	d.compIdx = nextIdx
+	if nextIdx > 0 && nextIdx%webpKeyframeInterval == 0 {
+		d.storeKeyframeLocked(nextIdx)
+	}
 	return nil
+}
+
+func (d *StreamingWebPDecoder) storeKeyframeLocked(idx int) {
+	if _, exists := d.keyframes[idx]; exists {
+		return
+	}
+	frameBytes := int64(len(d.canvas.Pix))
+	if frameBytes <= 0 || frameBytes > webpKeyframeMaxBytes {
+		return
+	}
+	if d.keyframes == nil {
+		d.keyframes = make(map[int][]byte, 8)
+	}
+	for d.keyframeBytes+frameBytes > webpKeyframeMaxBytes && len(d.keyframeOrder) > 0 {
+		evict := d.keyframeOrder[0]
+		d.keyframeOrder = d.keyframeOrder[1:]
+		if b, ok := d.keyframes[evict]; ok {
+			d.keyframeBytes -= int64(len(b))
+			delete(d.keyframes, evict)
+		}
+	}
+	snap := make([]byte, len(d.canvas.Pix))
+	copy(snap, d.canvas.Pix)
+	d.keyframes[idx] = snap
+	d.keyframeOrder = append(d.keyframeOrder, idx)
+	d.keyframeBytes += frameBytes
 }
 
 func compositeWebPFrame(dst *image.RGBA, r image.Rectangle, src image.Image, sp image.Point, noBlend bool) {
@@ -193,7 +230,7 @@ func compositeWebPFrame(dst *image.RGBA, r image.Rectangle, src image.Image, sp 
 			for x := 0; x < w; x++ {
 				px := s.Rect.Min.X + bx + x
 				ci := s.COffset(px, py)
-				rr, gg, bb := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
+				rr, gg, bb := fastWebPYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
 				o := x * 4
 				drow[o+0], drow[o+1], drow[o+2], drow[o+3] = rr, gg, bb, 255
 			}
@@ -219,7 +256,7 @@ func compositeWebPFrame(dst *image.RGBA, r image.Rectangle, src image.Image, sp 
 					}
 					px := s.Rect.Min.X + bx + x
 					ci := s.COffset(px, py)
-					rr, gg, bb := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
+					rr, gg, bb := fastWebPYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
 					if a == 255 {
 						drow[o+0], drow[o+1], drow[o+2], drow[o+3] = rr, gg, bb, 255
 					} else {
@@ -236,7 +273,7 @@ func compositeWebPFrame(dst *image.RGBA, r image.Rectangle, src image.Image, sp 
 				}
 				px := s.Rect.Min.X + bx + x
 				ci := s.COffset(px, py)
-				rr, gg, bb := fastYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
+				rr, gg, bb := fastWebPYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
 				if a == 255 {
 					drow[o+0], drow[o+1], drow[o+2], drow[o+3] = rr, gg, bb, 255
 				} else {
@@ -266,8 +303,21 @@ func (d *StreamingWebPDecoder) advanceCanvasToLocked(target int) error {
 		return nil
 	}
 	if target < d.compIdx {
-		clear(d.canvas.Pix)
-		d.compIdx = -1
+		bestIdx := -1
+		var bestSnap []byte
+		for k, snap := range d.keyframes {
+			if k <= target && k > bestIdx {
+				bestIdx = k
+				bestSnap = snap
+			}
+		}
+		if bestIdx >= 0 && len(bestSnap) == len(d.canvas.Pix) {
+			copy(d.canvas.Pix, bestSnap)
+			d.compIdx = bestIdx
+		} else {
+			clear(d.canvas.Pix)
+			d.compIdx = -1
+		}
 	}
 	for d.compIdx < target {
 		if err := d.compositeNextLocked(); err != nil {
@@ -549,7 +599,7 @@ func decodeWebPAnimationFrames(ctx context.Context, data []byte, limitFrames int
 			copy(snap.Pix, canvas.Pix)
 			frames = append(frames, snap)
 			sec := float64(durMs) / 1000.0
-			if sec < 0.01 {
+			if durMs == 0 {
 				sec = 0.1
 			}
 			delays = append(delays, sec)

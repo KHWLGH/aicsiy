@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !darwin && !linux
 
 package decoder
 
@@ -7,7 +7,7 @@ import (
 	"image"
 )
 
-// HasFastRAWBackend reports whether the pure-Rust multi-core true-RAW companion DLL is active.
+// HasFastRAWBackend reports whether the pure-Rust multi-core true-RAW companion library is active.
 func HasFastRAWBackend() bool { return false }
 
 // RAWBackendName returns the human-readable active RAW development engine label.
@@ -21,6 +21,10 @@ func decodeFastRAWFile(context.Context, string, bool) (*image.RGBA, int, int, ui
 }
 
 func decodeFastRAW(context.Context, []byte, bool) (*image.RGBA, int, int, uint32, bool) {
+	return nil, 0, 0, 0, false
+}
+
+func decodeFastRAWWithGamut(context.Context, []byte, bool, uint32) (*image.RGBA, int, int, uint32, bool) {
 	return nil, 0, 0, 0, false
 }
 

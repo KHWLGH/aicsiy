@@ -152,30 +152,34 @@ var (
 
 // Fields holds parsed EXIF, TIFF, and GPS metadata fields.
 type Fields struct {
-	Make            string
-	Model           string
-	LensMake        string
-	LensModel       string
-	ISO             uint32
-	REI             uint32
-	FNumber         float64
-	ExposureTime    string
-	FocalLength     float64
-	FocalLength35mm uint32
-	ExposureBias    string
-	WhiteBalance    int // -1 = unset, 0 = auto, 1 = manual
-	MeteringMode    string
-	Software        string
-	Artist          string
-	Copyright       string
-	XResolution     float64
-	ResolutionUnit  uint16 // 1 = none, 2 = inches, 3 = cm
-	HasGPS          bool
-	GPSLat          float64
-	GPSLon          float64
-	DateTime        time.Time
-	ColorSpace      uint16
-	Orientation     int
+	Make               string
+	Model              string
+	LensMake           string
+	LensModel          string
+	ISO                uint32
+	REI                uint32
+	ISOSpeed           uint32 // EXIF 2.3+ tag 0x8833 (supports ISO > 65535)
+	FNumber            float64
+	ExposureTime       string
+	FocalLength        float64
+	FocalLength35mm    uint32
+	ExposureBias       string
+	WhiteBalance       int // -1 = unset, 0 = auto, 1 = manual
+	MeteringMode       string
+	Software           string
+	Artist             string
+	Copyright          string
+	XResolution        float64
+	ResolutionUnit     uint16 // 1 = none, 2 = inches, 3 = cm
+	HasGPS             bool
+	GPSLat             float64
+	GPSLon             float64
+	HasGPSAlt          bool
+	GPSAlt             float64 // meters (+ above sea level, - below sea level)
+	DateTime           time.Time
+	OffsetTimeOriginal string // tag 0x9011 (e.g. "+08:00", "-05:00", "Z")
+	ColorSpace         uint16
+	Orientation        int
 }
 
 type previewSpan struct {
@@ -199,7 +203,7 @@ func ReadOrientation(data []byte) int {
 		}
 		return 0
 	}
-	if isTIFFMagic(data) {
+	if isTIFFMagic(data) || isJXRMagic(data) {
 		return parseTIFFOrientationFast(data)
 	}
 	f, ok := ReadBytes(data)
@@ -261,8 +265,16 @@ func Read(r io.ReadSeeker, fileSize int64) (Fields, bool) {
 		ok = parseTIFFMetadata(&f, bytes.NewReader(tiffBuf), int64(len(tiffBuf)))
 		return f, ok
 
-	case isTIFFMagic(magic[:n]):
+	case isTIFFMagic(magic[:n]) || isJXRMagic(magic[:n]):
 		ok := parseTIFFMetadata(&f, r, fileSize)
+		return f, ok
+
+	case string(magic[:4]) == "8BPS":
+		tiffBuf, ok := readPSDExifReader(r, fileSize)
+		if !ok {
+			return f, false
+		}
+		ok = parseTIFFMetadata(&f, bytes.NewReader(tiffBuf), int64(len(tiffBuf)))
 		return f, ok
 
 	case string(magic[:8]) == "\x89PNG\r\n\x1a\n":
@@ -442,6 +454,103 @@ func (ra readerAtFromSeeker) ReadAt(p []byte, off int64) (int, error) {
 	return io.ReadFull(ra.rs, p)
 }
 
+func isJXRMagic(b []byte) bool {
+	return len(b) >= 4 && b[0] == 'I' && b[1] == 'I' && b[2] == 0xBC && b[3] == 0x01
+}
+
+// readPSDExifReader locates EXIF Data 1 (8BIM resource ID 1058 / 0x0422) inside a PSD/PSB stream
+// without reading composite image planes.
+func readPSDExifReader(r io.ReadSeeker, fileSize int64) ([]byte, bool) {
+	if fileSize < 34 {
+		return nil, false
+	}
+	if _, err := r.Seek(0, io.SeekStart); err != nil {
+		return nil, false
+	}
+	var hdr [26]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return nil, false
+	}
+	if string(hdr[0:4]) != "8BPS" {
+		return nil, false
+	}
+	ver := binary.BigEndian.Uint16(hdr[4:6])
+	if ver != 1 && ver != 2 {
+		return nil, false
+	}
+	var u32 [4]byte
+	if _, err := io.ReadFull(r, u32[:]); err != nil {
+		return nil, false
+	}
+	colorLen := int64(binary.BigEndian.Uint32(u32[:]))
+	resPos := int64(30) + colorLen
+	if colorLen < 0 || resPos+4 > fileSize {
+		return nil, false
+	}
+	if _, err := r.Seek(resPos, io.SeekStart); err != nil {
+		return nil, false
+	}
+	if _, err := io.ReadFull(r, u32[:]); err != nil {
+		return nil, false
+	}
+	resLen := int64(binary.BigEndian.Uint32(u32[:]))
+	pos := resPos + 4
+	end := min(pos+resLen, fileSize)
+	if resLen <= 0 || end <= pos {
+		return nil, false
+	}
+	var blockHdr [7]byte
+	for blocks := 0; blocks < maxContainerChunks && pos+12 <= end; blocks++ {
+		if _, err := r.Seek(pos, io.SeekStart); err != nil {
+			return nil, false
+		}
+		if _, err := io.ReadFull(r, blockHdr[:]); err != nil {
+			return nil, false
+		}
+		if string(blockHdr[0:4]) != "8BIM" {
+			return nil, false
+		}
+		resID := binary.BigEndian.Uint16(blockHdr[4:6])
+		nameLen := int64(blockHdr[6])
+		nameTotal := 1 + nameLen
+		if nameTotal&1 == 1 {
+			nameTotal++
+		}
+		pos += 6 + nameTotal
+		if pos+4 > end {
+			return nil, false
+		}
+		if _, err := r.Seek(pos, io.SeekStart); err != nil {
+			return nil, false
+		}
+		if _, err := io.ReadFull(r, u32[:]); err != nil {
+			return nil, false
+		}
+		sz := int64(binary.BigEndian.Uint32(u32[:]))
+		pos += 4
+		if sz < 0 || pos+sz > end {
+			return nil, false
+		}
+		if (resID == 1058 || resID == 1059) && sz >= 8 && sz <= maxTIFFWindowBytes {
+			buf := make([]byte, sz)
+			if _, err := io.ReadFull(r, buf); err != nil {
+				return nil, false
+			}
+			if len(buf) > 6 && string(buf[:6]) == "Exif\x00\x00" {
+				buf = buf[6:]
+			}
+			if isTIFFMagic(buf) {
+				return buf, true
+			}
+		}
+		pos += sz
+		if sz&1 == 1 {
+			pos++
+		}
+	}
+	return nil, false
+}
+
 func isTIFFMagic(b []byte) bool {
 	if len(b) < 4 {
 		return false
@@ -459,7 +568,7 @@ func tiffByteOrder(b []byte) (binary.ByteOrder, bool) {
 	if len(b) < 4 {
 		return nil, false
 	}
-	if b[0] == 'I' && b[1] == 'I' && ((b[2] == 0x2A && b[3] == 0x00) || (b[2] == 0x55 && b[3] == 0x00) || (b[2] == 'R' && (b[3] == 'O' || b[3] == 'S'))) {
+	if b[0] == 'I' && b[1] == 'I' && ((b[2] == 0x2A && b[3] == 0x00) || (b[2] == 0x55 && b[3] == 0x00) || (b[2] == 0xBC && b[3] == 0x01) || (b[2] == 'R' && (b[3] == 'O' || b[3] == 'S'))) {
 		return binary.LittleEndian, true
 	}
 	if b[0] == 'M' && b[1] == 'M' && b[2] == 0x00 && b[3] == 0x2A {
@@ -919,9 +1028,11 @@ func parseTIFFMetadata(f *Fields, r io.ReadSeeker, size int64) bool {
 	}
 	tr := &tiffReader{r: r, size: size, bo: bo}
 	var dateOrig, dateDig, dateIFD0 string
+	var offsetOrig, offsetDig, offsetIFD0 string
 	var latRef, lonRef string
-	var latVal, lonVal float64
-	var hasLat, hasLon bool
+	var latVal, lonVal, altVal float64
+	var altRef uint32
+	var hasLat, hasLon, hasAlt bool
 
 	var exifOff, gpsOff uint32
 	tr.walkIFD(firstIFD, func(tag, typ uint16, count uint32, val []byte) {
@@ -957,21 +1068,21 @@ func parseTIFFMetadata(f *Fields, r io.ReadSeeker, size int64) bool {
 
 	if exifOff >= 8 && int64(exifOff) < size {
 		tr.walkIFD(exifOff, func(tag, typ uint16, count uint32, val []byte) {
-			parseExifTag(f, tr, tag, typ, count, val, &dateOrig, &dateDig)
+			parseExifTag(f, tr, tag, typ, count, val, &dateOrig, &dateDig, &offsetOrig, &offsetDig, &offsetIFD0)
 		})
 	}
 
 	if gpsOff >= 8 && int64(gpsOff) < size {
 		tr.walkIFD(gpsOff, func(tag, typ uint16, count uint32, val []byte) {
-			parseGPSTag(tr, tag, typ, count, val, &latRef, &lonRef, &latVal, &lonVal, &hasLat, &hasLon)
+			parseGPSTag(tr, tag, typ, count, val, &latRef, &lonRef, &latVal, &lonVal, &hasLat, &hasLon, &altRef, &altVal, &hasAlt)
 		})
 	}
 
-	finalizeMetadata(f, dateOrig, dateDig, dateIFD0, latRef, lonRef, latVal, lonVal, hasLat, hasLon)
+	finalizeMetadata(f, dateOrig, dateDig, dateIFD0, offsetOrig, offsetDig, offsetIFD0, latRef, lonRef, latVal, lonVal, hasLat, hasLon, altRef, altVal, hasAlt)
 	return true
 }
 
-func parseExifTag(f *Fields, tr *tiffReader, tag, typ uint16, count uint32, val []byte, dateOrig, dateDig *string) {
+func parseExifTag(f *Fields, tr *tiffReader, tag, typ uint16, count uint32, val []byte, dateOrig, dateDig, offsetOrig, offsetDig, offsetIFD0 *string) {
 	switch tag {
 	case 0x829A: // ExposureTime
 		if num, den, ok := tr.readURational(typ, count, val); ok && num > 0 {
@@ -989,10 +1100,20 @@ func parseExifTag(f *Fields, tr *tiffReader, tag, typ uint16, count uint32, val 
 		if v := readInlineUint(tr.bo, typ, val); v > 0 {
 			f.REI = v
 		}
+	case 0x8833: // ISOSpeed (EXIF 2.3+, supports ISO > 65535)
+		if v := readInlineUint(tr.bo, typ, val); v > 0 {
+			f.ISOSpeed = v
+		}
 	case 0x9003: // DateTimeOriginal
 		*dateOrig = tr.readString(typ, count, val)
 	case 0x9004: // DateTimeDigitized
 		*dateDig = tr.readString(typ, count, val)
+	case 0x9010: // OffsetTime
+		*offsetIFD0 = tr.readString(typ, count, val)
+	case 0x9011: // OffsetTimeOriginal
+		*offsetOrig = tr.readString(typ, count, val)
+	case 0x9012: // OffsetTimeDigitized
+		*offsetDig = tr.readString(typ, count, val)
 	case 0x9204: // ExposureBiasValue
 		if num, den, ok := tr.readSRational(typ, count, val); ok {
 			f.ExposureBias = formatExposureBias(num, den)
@@ -1016,7 +1137,7 @@ func parseExifTag(f *Fields, tr *tiffReader, tag, typ uint16, count uint32, val 
 	}
 }
 
-func parseGPSTag(tr *tiffReader, tag, typ uint16, count uint32, val []byte, latRef, lonRef *string, latVal, lonVal *float64, hasLat, hasLon *bool) {
+func parseGPSTag(tr *tiffReader, tag, typ uint16, count uint32, val []byte, latRef, lonRef *string, latVal, lonVal *float64, hasLat, hasLon *bool, altRef *uint32, altVal *float64, hasAlt *bool) {
 	switch tag {
 	case 0x0001:
 		*latRef = strings.ToUpper(tr.readString(typ, count, val))
@@ -1032,12 +1153,61 @@ func parseGPSTag(tr *tiffReader, tag, typ uint16, count uint32, val []byte, latR
 			*lonVal = v
 			*hasLon = true
 		}
+	case 0x0005: // GPSAltitudeRef (0 = above sea level, 1 = below sea level)
+		*altRef = readInlineUint(tr.bo, typ, val)
+	case 0x0006: // GPSAltitude (URational meters)
+		if num, den, ok := tr.readURational(typ, count, val); ok {
+			v := float64(num) / float64(den)
+			if !math.IsNaN(v) && !math.IsInf(v, 0) {
+				*altVal = v
+				*hasAlt = true
+			}
+		}
 	}
 }
 
-func finalizeMetadata(f *Fields, dateOrig, dateDig, dateIFD0, latRef, lonRef string, latVal, lonVal float64, hasLat, hasLon bool) {
+func parseEXIFOffsetSeconds(s string) (int, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, false
+	}
+	if s == "Z" || s == "z" {
+		return 0, true
+	}
+	if len(s) != 6 || (s[0] != '+' && s[0] != '-') || s[3] != ':' {
+		return 0, false
+	}
+	hh, err1 := strconv.Atoi(s[1:3])
+	mm, err2 := strconv.Atoi(s[4:6])
+	if err1 != nil || err2 != nil || hh < 0 || hh > 14 || mm < 0 || mm > 59 {
+		return 0, false
+	}
+	sec := hh*3600 + mm*60
+	if s[0] == '-' {
+		sec = -sec
+	}
+	return sec, true
+}
+
+func finalizeMetadata(f *Fields, dateOrig, dateDig, dateIFD0, offsetOrig, offsetDig, offsetIFD0, latRef, lonRef string, latVal, lonVal float64, hasLat, hasLon bool, altRef uint32, altVal float64, hasAlt bool) {
+	if f.ISOSpeed > 0 && (f.ISO == 0 || (f.ISO == 65535 && f.ISOSpeed > 65535)) {
+		f.ISO = f.ISOSpeed
+	}
+	chosenOff := ""
+	for _, o := range []string{offsetOrig, offsetDig, offsetIFD0} {
+		o = strings.TrimSpace(o)
+		if _, ok := parseEXIFOffsetSeconds(o); ok {
+			chosenOff = o
+			break
+		}
+	}
+	f.OffsetTimeOriginal = chosenOff
 	for _, s := range []string{dateOrig, dateDig, dateIFD0} {
 		if dt, ok := parseEXIFTime(s); ok {
+			if sec, hasOff := parseEXIFOffsetSeconds(chosenOff); hasOff {
+				loc := time.FixedZone(chosenOff, sec)
+				dt = time.Date(dt.Year(), dt.Month(), dt.Day(), dt.Hour(), dt.Minute(), dt.Second(), 0, loc)
+			}
 			f.DateTime = dt
 			break
 		}
@@ -1052,6 +1222,13 @@ func finalizeMetadata(f *Fields, dateOrig, dateDig, dateIFD0, latRef, lonRef str
 		f.HasGPS = true
 		f.GPSLat = latVal
 		f.GPSLon = lonVal
+	}
+	if hasAlt {
+		if altRef == 1 {
+			altVal = -math.Abs(altVal)
+		}
+		f.HasGPSAlt = true
+		f.GPSAlt = altVal
 	}
 }
 
@@ -1234,9 +1411,11 @@ func nextBMFFBox(r io.ReadSeeker, pos, limit int64) (bmffBox, bool) {
 
 func parseCR3Metadata(f *Fields, r io.ReadSeeker, fileSize int64) bool {
 	var dateOrig, dateDig, dateIFD0 string
+	var offsetOrig, offsetDig, offsetIFD0 string
 	var latRef, lonRef string
-	var latVal, lonVal float64
-	var hasLat, hasLon bool
+	var latVal, lonVal, altVal float64
+	var altRef uint32
+	var hasLat, hasLon, hasAlt bool
 	foundAny := false
 
 	for pos := int64(0); pos < fileSize; {
@@ -1301,12 +1480,12 @@ func parseCR3Metadata(f *Fields, r io.ReadSeeker, fileSize int64) bool {
 											case "CMT2":
 												foundAny = true
 												tr.walkIFD(ifd, func(tag, typ uint16, count uint32, val []byte) {
-													parseExifTag(f, tr, tag, typ, count, val, &dateOrig, &dateDig)
+													parseExifTag(f, tr, tag, typ, count, val, &dateOrig, &dateDig, &offsetOrig, &offsetDig, &offsetIFD0)
 												})
 											case "CMT4":
 												foundAny = true
 												tr.walkIFD(ifd, func(tag, typ uint16, count uint32, val []byte) {
-													parseGPSTag(tr, tag, typ, count, val, &latRef, &lonRef, &latVal, &lonVal, &hasLat, &hasLon)
+													parseGPSTag(tr, tag, typ, count, val, &latRef, &lonRef, &latVal, &lonVal, &hasLat, &hasLon, &altRef, &altVal, &hasAlt)
 												})
 											}
 										}
@@ -1324,7 +1503,7 @@ func parseCR3Metadata(f *Fields, r io.ReadSeeker, fileSize int64) bool {
 		pos = b.end
 	}
 	if foundAny {
-		finalizeMetadata(f, dateOrig, dateDig, dateIFD0, latRef, lonRef, latVal, lonVal, hasLat, hasLon)
+		finalizeMetadata(f, dateOrig, dateDig, dateIFD0, offsetOrig, offsetDig, offsetIFD0, latRef, lonRef, latVal, lonVal, hasLat, hasLon, altRef, altVal, hasAlt)
 	}
 	return foundAny
 }

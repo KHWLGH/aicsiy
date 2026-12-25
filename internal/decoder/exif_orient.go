@@ -1035,6 +1035,156 @@ func fastYCbCrToRGB(y, cb, cr uint8) (uint8, uint8, uint8) {
 	return uint8(r), uint8(g), uint8(b)
 }
 
+// fastWebPYCbCrToRGB converts VP8/WebP studio-range BT.601 YCbCr (Y in [16..235], Cb/Cr in [16..240])
+// to full-range sRGB [0..255], eliminating the +15 black-level lift produced by JPEG full-range math.
+func fastWebPYCbCrToRGB(y, cb, cr uint8) (uint8, uint8, uint8) {
+	yy := (int32(y) - 16) * 76284
+	cb1 := int32(cb) - 128
+	cr1 := int32(cr) - 128
+
+	r := (yy + 104595*cr1 + 32768) >> 16
+	if r < 0 {
+		r = 0
+	} else if r > 255 {
+		r = 255
+	}
+	g := (yy - 25675*cb1 - 53279*cr1 + 32768) >> 16
+	if g < 0 {
+		g = 0
+	} else if g > 255 {
+		g = 255
+	}
+	b := (yy + 132201*cb1 + 32768) >> 16
+	if b < 0 {
+		b = 0
+	} else if b > 255 {
+		b = 255
+	}
+	return uint8(r), uint8(g), uint8(b)
+}
+
+// orientWebPToRGBA converts a WebP decoded image (handling VP8 studio-range *image.YCbCr and
+// *image.NYCbCrA accurately) into premultiplied *image.RGBA with EXIF orientation o applied.
+func orientWebPToRGBA(img image.Image, o int) *image.RGBA {
+	if o < 1 || o > 8 {
+		o = 1
+	}
+	switch s := img.(type) {
+	case *image.YCbCr:
+		b := s.Bounds()
+		w, h := b.Dx(), b.Dy()
+		dw, dh := w, h
+		if o >= 5 {
+			dw, dh = h, w
+		}
+		dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+		runRowsRange(dh, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				for x := 0; x < dw; x++ {
+					sx, sy := x, y
+					if o > 1 {
+						sx, sy = mapOrientCoord(x, y, w, h, o)
+					}
+					px, py := b.Min.X+sx, b.Min.Y+sy
+					yi := s.YOffset(px, py)
+					ci := s.COffset(px, py)
+					r, g, bl := fastWebPYCbCrToRGB(s.Y[yi], s.Cb[ci], s.Cr[ci])
+					doff := x * 4
+					drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 0xFF
+				}
+			}
+		})
+		return dst
+	case *image.NYCbCrA:
+		b := s.Bounds()
+		w, h := b.Dx(), b.Dy()
+		dw, dh := w, h
+		if o >= 5 {
+			dw, dh = h, w
+		}
+		dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+		runRowsRange(dh, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				for x := 0; x < dw; x++ {
+					sx, sy := x, y
+					if o > 1 {
+						sx, sy = mapOrientCoord(x, y, w, h, o)
+					}
+					px, py := b.Min.X+sx, b.Min.Y+sy
+					a := s.A[s.AOffset(px, py)]
+					doff := x * 4
+					if a == 0 {
+						continue
+					}
+					yi := s.YOffset(px, py)
+					ci := s.COffset(px, py)
+					r, g, bl := fastWebPYCbCrToRGB(s.Y[yi], s.Cb[ci], s.Cr[ci])
+					if a == 255 {
+						drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 255
+					} else {
+						a32 := uint32(a)
+						drow[doff+0] = uint8((uint32(r)*a32 + 127) / 255)
+						drow[doff+1] = uint8((uint32(g)*a32 + 127) / 255)
+						drow[doff+2] = uint8((uint32(bl)*a32 + 127) / 255)
+						drow[doff+3] = a
+					}
+				}
+			}
+		})
+		return dst
+	default:
+		return orientToRGBA(img, o)
+	}
+}
+
+// webpYCbCrToNRGBA converts studio-range VP8 *image.YCbCr / *image.NYCbCrA to straight-alpha *image.NRGBA
+// for export/DecodeSource without black-level lift. Non-YCbCr WebP (lossless VP8L) is returned as-is.
+func webpYCbCrToNRGBA(img image.Image) image.Image {
+	switch s := img.(type) {
+	case *image.YCbCr:
+		b := s.Bounds()
+		w, h := b.Dx(), b.Dy()
+		dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+		runRowsRange(h, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				py := b.Min.Y + y
+				yiBase := (py-s.Rect.Min.Y)*s.YStride + (b.Min.X - s.Rect.Min.X)
+				for x := 0; x < w; x++ {
+					ci := s.COffset(b.Min.X+x, py)
+					r, g, bl := fastWebPYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
+					doff := x * 4
+					drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, 255
+				}
+			}
+		})
+		return dst
+	case *image.NYCbCrA:
+		b := s.Bounds()
+		w, h := b.Dx(), b.Dy()
+		dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+		runRowsRange(h, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				drow := dst.Pix[y*dst.Stride:]
+				py := b.Min.Y + y
+				yiBase := (py-s.Rect.Min.Y)*s.YStride + (b.Min.X - s.Rect.Min.X)
+				aiBase := (py-s.Rect.Min.Y)*s.AStride + (b.Min.X - s.Rect.Min.X)
+				for x := 0; x < w; x++ {
+					ci := s.COffset(b.Min.X+x, py)
+					r, g, bl := fastWebPYCbCrToRGB(s.Y[yiBase+x], s.Cb[ci], s.Cr[ci])
+					doff := x * 4
+					drow[doff+0], drow[doff+1], drow[doff+2], drow[doff+3] = r, g, bl, s.A[aiBase+x]
+				}
+			}
+		})
+		return dst
+	default:
+		return img
+	}
+}
+
 func fastCMYKToRGB(c, m, y, k uint8) (uint8, uint8, uint8) {
 	w := 0xffff - uint32(k)*0x101
 	r := (0xffff - uint32(c)*0x101) * w / 0xffff

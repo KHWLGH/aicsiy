@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"math"
 
 	"aicsiy/internal/radiance"
 
@@ -18,10 +19,14 @@ func init() {
 	Register(FormatPSD, decodePSD, decodePSDSource)
 }
 
-// extractPSDThumbnailJPEG extracts the embedded JPEG preview from Photoshop Image Resource
+// extractPSDThumbnailJPEG extracts the embedded JPEG preview from Photoshop PSD/PSB Image Resource
 // ID 1036 (0x040C, kJpegRGB, 28-byte header) without decompressing full merged layers.
 func extractPSDThumbnailJPEG(data []byte) ([]byte, bool) {
-	if len(data) < 34 || !bytes.Equal(data[:4], []byte("8BPS")) || binary.BigEndian.Uint16(data[4:6]) != 1 {
+	if len(data) < 34 || !bytes.Equal(data[:4], []byte("8BPS")) {
+		return nil, false
+	}
+	ver := binary.BigEndian.Uint16(data[4:6])
+	if ver != 1 && ver != 2 {
 		return nil, false
 	}
 	pos := 26
@@ -83,14 +88,43 @@ func decodePSD(ctx context.Context, path string, data []byte) (*Asset, error) {
 	if err != nil {
 		return nil, err
 	}
+	label := "PSD"
+	if parsed.version == 2 {
+		label = "PSB"
+	}
+	if parsed.depth == 32 {
+		radImg, err := psdPlanesToRadiance(parsed)
+		if err != nil {
+			return nil, err
+		}
+		return buildAssetFromImage(path, FormatPSD, label, int64(len(data)), radImg, false, true, nil, nil, 0, 0), nil
+	}
 	var colorProf string
 	var cmykManaged bool
-	rgba, hasAlpha, channels, err := psdPlanesToRGBA(parsed, data, &colorProf, &cmykManaged)
-	if err != nil {
-		return nil, err
-	}
-	if !cmykManaged {
-		colorProf = radiance.ApplyImageICC(rgba, data)
+	var rgba *image.RGBA
+	var hasAlpha bool
+	var channels int
+	if parsed.bytesPerSample == 2 && (parsed.colorMode == 1 || parsed.colorMode == 3 || parsed.colorMode == 8) {
+		src16, serr := psdPlanesToSourceImage(parsed, data)
+		if serr != nil {
+			return nil, serr
+		}
+		rgba, colorProf = convert16BitSDRForDisplay(src16, FormatPSD, data, nil, 0, 0, 1)
+		cmykManaged = true // ICC already applied in 16-bit space with Bayer dithering
+		_, hasAlpha, channels = inspectImageChannels(src16, FormatPSD)
+		if parsed.colorMode == 1 || parsed.colorMode == 8 {
+			if !hasAlpha {
+				channels = 1
+			}
+		}
+	} else {
+		rgba, hasAlpha, channels, err = psdPlanesToRGBA(parsed, data, &colorProf, &cmykManaged)
+		if err != nil {
+			return nil, err
+		}
+		if !cmykManaged {
+			colorProf = radiance.ApplyImageICC(rgba, data)
+		}
 	}
 	origW, origH := rgba.Rect.Dx(), rgba.Rect.Dy()
 	overview, fullRaster, w, h, oversized := attachTiledDisplayRGBA(rgba, origW, origH)
@@ -98,7 +132,7 @@ func decodePSD(ctx context.Context, path string, data []byte) (*Asset, error) {
 	asset := &Asset{
 		Path:         path,
 		Format:       FormatPSD,
-		FormatLabel:  "PSD",
+		FormatLabel:  label,
 		FileSize:     int64(len(data)),
 		Width:        w,
 		Height:       h,
@@ -128,15 +162,33 @@ func decodePSDSource(ctx context.Context, _ string, data []byte) (image.Image, e
 	if err != nil {
 		return nil, err
 	}
+	if parsed.depth == 32 {
+		return psdPlanesToRadiance(parsed)
+	}
 	return psdPlanesToSourceImage(parsed, data)
 }
 
-// decodePSDRGBA parses an Adobe Photoshop PSD (8BPS v1) file's composite Merged Image Data
-// supporting Raw, RLE PackBits, ZIP, and ZIP-with-prediction across RGB, Grayscale, Indexed, and CMYK (8/16-bit).
+// decodePSDRGBA parses an Adobe Photoshop PSD/PSB (8BPS v1/v2) file's composite Merged Image Data
+// supporting Raw, RLE PackBits, ZIP, and ZIP-with-prediction across RGB, Grayscale, Duotone,
+// Indexed, Lab, and CMYK (8/16/32-bit).
 func decodePSDRGBA(ctx context.Context, data []byte) (*image.RGBA, int, bool, int, error) {
 	parsed, err := parsePSDPlanes(ctx, data)
 	if err != nil {
 		return nil, 0, false, 0, err
+	}
+	if parsed.depth == 32 {
+		radImg, err := psdPlanesToRadiance(parsed)
+		if err != nil {
+			return nil, 0, false, 0, err
+		}
+		sdr := radImg.ToSDRNRGBA()
+		rgba := orientToRGBA(sdr, 1)
+		hasAlpha := radImg.A != nil
+		outCh := 3
+		if hasAlpha {
+			outCh = 4
+		}
+		return rgba, 32, hasAlpha, outCh, nil
 	}
 	rgba, hasAlpha, outCh, err := psdPlanesToRGBA(parsed, data, nil, nil)
 	if err != nil {
@@ -145,7 +197,10 @@ func decodePSDRGBA(ctx context.Context, data []byte) (*image.RGBA, int, bool, in
 	return rgba, parsed.depth, hasAlpha, outCh, nil
 }
 
+const psdMaxPlanesBytes = 384 << 20 // 384 MiB cap across all decoded planar buffers
+
 type psdDecoded struct {
+	version               int
 	width, height         int
 	depth                 int
 	colorMode             int
@@ -172,6 +227,15 @@ func (p *psdDecoded) sample16(ch, idx int) uint32 {
 		return uint32(pl[idx*2])<<8 | uint32(pl[idx*2+1])
 	}
 	return uint32(pl[idx]) * 257
+}
+
+func (p *psdDecoded) sampleFloat32(ch, idx int) float32 {
+	pl := p.planes[ch]
+	v := math.Float32frombits(binary.BigEndian.Uint32(pl[idx*4 : idx*4+4]))
+	if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+		return 0
+	}
+	return v
 }
 
 // psdUnmattePremul8 converts a PSD merged composite sample into premultiplied 8-bit RGB.
@@ -261,9 +325,9 @@ func parsePSDPlanes(ctx context.Context, data []byte) (*psdDecoded, error) {
 	if len(data) < 34 || !bytes.Equal(data[:4], []byte("8BPS")) {
 		return nil, fmt.Errorf("psd: invalid signature")
 	}
-	ver := binary.BigEndian.Uint16(data[4:6])
-	if ver != 1 {
-		return nil, fmt.Errorf("psd: unsupported version %d (PSB not yet supported)", ver)
+	ver := int(binary.BigEndian.Uint16(data[4:6]))
+	if ver != 1 && ver != 2 {
+		return nil, fmt.Errorf("psd: unsupported version %d", ver)
 	}
 	nCh := int(binary.BigEndian.Uint16(data[12:14]))
 	height := int(binary.BigEndian.Uint32(data[14:18]))
@@ -271,10 +335,14 @@ func parsePSDPlanes(ctx context.Context, data []byte) (*psdDecoded, error) {
 	depth := int(binary.BigEndian.Uint16(data[22:24]))
 	colorMode := int(binary.BigEndian.Uint16(data[24:26]))
 
-	if width <= 0 || height <= 0 || width > 30000 || height > 30000 || uint64(width)*uint64(height) > 128<<20 {
+	maxDim := 30000
+	if ver == 2 {
+		maxDim = maxDecodeDim
+	}
+	if width <= 0 || height <= 0 || width > maxDim || height > maxDim || uint64(width)*uint64(height) > maxDecodePixels {
 		return nil, fmt.Errorf("psd: invalid dimensions %dx%d", width, height)
 	}
-	if depth != 8 && depth != 16 {
+	if depth != 8 && depth != 16 && depth != 32 {
 		return nil, fmt.Errorf("psd: unsupported bit depth %d", depth)
 	}
 	if nCh < 1 || nCh > 56 {
@@ -282,7 +350,7 @@ func parsePSDPlanes(ctx context.Context, data []byte) (*psdDecoded, error) {
 	}
 
 	pos := 26
-	// 1. Color Mode Data (768-byte RGB palette for Indexed mode = 2)
+	// 1. Color Mode Data (768-byte RGB palette for Indexed mode = 2; duotone curve data for mode = 8)
 	if pos+4 > len(data) {
 		return nil, fmt.Errorf("psd: truncated color mode data")
 	}
@@ -305,29 +373,43 @@ func parsePSDPlanes(ctx context.Context, data []byte) (*psdDecoded, error) {
 	}
 	pos += resLen
 
-	// 3. Layer and Mask Information Section
+	// 3. Layer and Mask Information Section (4-byte length in PSD v1, 8-byte length in PSB v2).
 	// Per Adobe PSD spec: when a LayerInfo section exists, a NEGATIVE LayerCount signals that the
 	// first alpha channel in merged composite data is real transparency (matted over white); a
 	// positive/zero LayerCount means extra channels are saved selection/spot masks.
-	if pos+4 > len(data) {
+	lenSize := 4
+	if ver == 2 {
+		lenSize = 8
+	}
+	if pos+lenSize > len(data) {
 		return nil, fmt.Errorf("psd: truncated layer/mask section")
 	}
-	layerLen := int(binary.BigEndian.Uint32(data[pos : pos+4]))
-	pos += 4
-	if layerLen < 0 || pos+layerLen > len(data) {
+	var layerLen uint64
+	if ver == 2 {
+		layerLen = binary.BigEndian.Uint64(data[pos : pos+8])
+	} else {
+		layerLen = uint64(binary.BigEndian.Uint32(data[pos : pos+4]))
+	}
+	pos += lenSize
+	if layerLen > uint64(len(data)-pos) {
 		return nil, fmt.Errorf("psd: invalid layer/mask section length")
 	}
 	mergedHasTransparency := true
 	isWhiteMatted := false
-	if layerLen >= 6 {
-		layerInfoLen := int(binary.BigEndian.Uint32(data[pos : pos+4]))
-		if layerInfoLen >= 2 && pos+6 <= len(data) {
-			layerCount := int16(binary.BigEndian.Uint16(data[pos+4 : pos+6]))
+	if layerLen >= uint64(lenSize+2) {
+		var layerInfoLen uint64
+		if ver == 2 {
+			layerInfoLen = binary.BigEndian.Uint64(data[pos : pos+8])
+		} else {
+			layerInfoLen = uint64(binary.BigEndian.Uint32(data[pos : pos+4]))
+		}
+		if layerInfoLen >= 2 && pos+lenSize+2 <= len(data) {
+			layerCount := int16(binary.BigEndian.Uint16(data[pos+lenSize : pos+lenSize+2]))
 			mergedHasTransparency = layerCount < 0
 			isWhiteMatted = layerCount < 0
 		}
 	}
-	pos += layerLen
+	pos += int(layerLen)
 
 	// 4. Composite Image Data Section
 	if pos+2 > len(data) {
@@ -338,47 +420,62 @@ func parsePSDPlanes(ctx context.Context, data []byte) (*psdDecoded, error) {
 
 	bytesPerSample := depth / 8
 	rowBytes := width * bytesPerSample
-	planeSz := rowBytes * height
+	planeSz64 := uint64(rowBytes) * uint64(height)
 	useCh := min(nCh, 5) // enough for CMYK+A or RGB+A
+	totalPlanes64 := uint64(useCh) * planeSz64
+	if planeSz64 == 0 || totalPlanes64 > psdMaxPlanesBytes {
+		return nil, fmt.Errorf("psd: decoded planar size %d MB exceeds safe memory limit (%d MB)", totalPlanes64>>20, psdMaxPlanesBytes>>20)
+	}
+	planeSz := int(planeSz64)
 	planes := make([][]byte, useCh)
 
 	switch comp {
-	case 0: // Raw planar
+	case 0: // Raw planar (zero-copy slice directly over input data)
+		if totalPlanes64 > uint64(len(data)-pos) {
+			return nil, fmt.Errorf("psd: truncated raw channel data")
+		}
 		for c := 0; c < useCh; c++ {
-			planes[c] = make([]byte, planeSz)
-			if pos+planeSz > len(data) {
-				return nil, fmt.Errorf("psd: truncated raw channel %d", c)
-			}
-			copy(planes[c], data[pos:pos+planeSz])
+			planes[c] = data[pos : pos+planeSz]
 			pos += planeSz
 		}
-	case 1: // RLE PackBits per scanline across all channels (parallelized per row)
-		for c := 0; c < useCh; c++ {
-			planes[c] = make([]byte, planeSz)
+	case 1: // RLE PackBits per scanline across all channels (validate table BEFORE allocating planes)
+		rowCountBytes := 2
+		if ver == 2 {
+			rowCountBytes = 4
 		}
-		totalScanlines := nCh * height
-		if pos+totalScanlines*2 > len(data) {
+		totalScanlines64 := uint64(nCh) * uint64(height)
+		tableBytes64 := totalScanlines64 * uint64(rowCountBytes)
+		if tableBytes64 > uint64(len(data)-pos) {
 			return nil, fmt.Errorf("psd: truncated RLE scanline table")
 		}
 		lineOffs := make([]int, useCh*height)
 		lineLens := make([]int, useCh*height)
-		cur := pos + totalScanlines*2
+		cur := pos + int(tableBytes64)
 		for c := 0; c < nCh; c++ {
 			for y := 0; y < height; y++ {
 				i := c*height + y
-				sz := int(binary.BigEndian.Uint16(data[pos+i*2 : pos+i*2+2]))
-				if cur+sz > len(data) {
+				var sz64 uint64
+				if ver == 2 {
+					sz64 = uint64(binary.BigEndian.Uint32(data[pos+i*4 : pos+i*4+4]))
+				} else {
+					sz64 = uint64(binary.BigEndian.Uint16(data[pos+i*2 : pos+i*2+2]))
+				}
+				if sz64 > uint64(len(data)-cur) {
 					return nil, fmt.Errorf("psd: truncated RLE scanline")
 				}
 				if c < useCh {
 					lineOffs[i] = cur
-					lineLens[i] = sz
+					lineLens[i] = int(sz64)
 				}
-				cur += sz
+				cur += int(sz64)
 			}
 		}
 		if ctx != nil && ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		slab := make([]byte, int(totalPlanes64))
+		for c := 0; c < useCh; c++ {
+			planes[c] = slab[c*planeSz : (c+1)*planeSz]
 		}
 		for c := 0; c < useCh; c++ {
 			if ctx != nil && ctx.Err() != nil {
@@ -400,7 +497,7 @@ func parsePSDPlanes(ctx context.Context, data []byte) (*psdDecoded, error) {
 		if err != nil {
 			return nil, fmt.Errorf("psd: zlib open: %w", err)
 		}
-		slab := make([]byte, useCh*planeSz)
+		slab := make([]byte, int(totalPlanes64))
 		_, err = io.ReadFull(zr, slab)
 		_ = zr.Close()
 		if err != nil {
@@ -417,6 +514,7 @@ func parsePSDPlanes(ctx context.Context, data []byte) (*psdDecoded, error) {
 	}
 
 	return &psdDecoded{
+		version:               ver,
 		width:                 width,
 		height:                height,
 		depth:                 depth,
@@ -430,6 +528,119 @@ func parsePSDPlanes(ctx context.Context, data []byte) (*psdDecoded, error) {
 	}, nil
 }
 
+// psdPlanesToRadiance converts a 32-bit float HDR PSD/PSB (RGB or Grayscale/Duotone)
+// into a linear *radiance.Image preserving full scene-referred dynamic range.
+func psdPlanesToRadiance(p *psdDecoded) (*radiance.Image, error) {
+	if p.depth != 32 || p.bytesPerSample != 4 {
+		return nil, fmt.Errorf("psd: expected 32-bit float planes")
+	}
+	w, h := p.width, p.height
+	switch p.colorMode {
+	case 1, 8: // 32-bit Grayscale / Duotone
+		hasA := p.mergedHasTransparency && p.useCh >= 2
+		im := radiance.New(w, h)
+		im.Depth = 32
+		anyTrans := false
+		for i := 0; i < w*h; i++ {
+			v := p.sampleFloat32(0, i)
+			a := float32(1)
+			if hasA {
+				a = clamp01F32(p.sampleFloat32(1, i))
+				if a < 0.9999 {
+					anyTrans = true
+				}
+			}
+			if p.isWhiteMatted && a < 1 {
+				if a <= 0 {
+					v = 0
+				} else {
+					v = max(v-(1-a), 0)
+				}
+			} else if a < 1 {
+				v *= a
+			}
+			im.R[i], im.G[i], im.B[i], im.A[i] = v, v, v, a
+		}
+		if !anyTrans {
+			im.A = nil
+		}
+		return im, nil
+	case 3: // 32-bit RGB
+		if p.useCh < 3 {
+			return nil, fmt.Errorf("psd: 32-bit RGB image has only %d channels", p.useCh)
+		}
+		hasA := p.mergedHasTransparency && p.useCh >= 4
+		im := radiance.New(w, h)
+		im.Depth = 32
+		anyTrans := false
+		for i := 0; i < w*h; i++ {
+			r := p.sampleFloat32(0, i)
+			g := p.sampleFloat32(1, i)
+			b := p.sampleFloat32(2, i)
+			a := float32(1)
+			if hasA {
+				a = clamp01F32(p.sampleFloat32(3, i))
+				if a < 0.9999 {
+					anyTrans = true
+				}
+			}
+			if p.isWhiteMatted && a < 1 {
+				if a <= 0 {
+					r, g, b = 0, 0, 0
+				} else {
+					r = max(r-(1-a), 0)
+					g = max(g-(1-a), 0)
+					b = max(b-(1-a), 0)
+				}
+			} else if a < 1 {
+				r *= a
+				g *= a
+				b *= a
+			}
+			im.R[i], im.G[i], im.B[i], im.A[i] = r, g, b, a
+		}
+		if !anyTrans {
+			im.A = nil
+		}
+		return im, nil
+	default:
+		return nil, fmt.Errorf("psd: unsupported 32-bit color mode %d", p.colorMode)
+	}
+}
+
+// labD50ToSRGBFloat converts CIELAB D50 (L in [0..100], a/b in [-128..127]) to sRGB [0..1].
+func labD50ToSRGBFloat(L, a, b float64) (float64, float64, float64) {
+	fy := (L + 16.0) / 116.0
+	fx := fy + a/500.0
+	fz := fy - b/200.0
+	inv := func(t float64) float64 {
+		if t > 6.0/29.0 {
+			return t * t * t
+		}
+		return (t - 16.0/116.0) * (108.0 / 841.0)
+	}
+	X := inv(fx) * 0.96422
+	Y := inv(fy) * 1.00000
+	Z := inv(fz) * 0.82521
+	// D50 XYZ -> linear sRGB (Bradford adapted D50->D65 * XYZ->sRGB)
+	lr := 3.1338561*X - 1.6168667*Y - 0.4906146*Z
+	lg := -0.9787684*X + 1.9161415*Y + 0.0334540*Z
+	lb := 0.0719453*X - 0.2289914*Y + 1.4052427*Z
+	enc := func(c float64) float64 {
+		if c <= 0 {
+			return 0
+		}
+		if c >= 1 {
+			return 1
+		}
+		if c <= 0.0031308 {
+			return 12.92 * c
+		}
+		return 1.055*math.Pow(c, 1.0/2.4) - 0.055
+	}
+	return enc(lr), enc(lg), enc(lb)
+}
+
 func psdPlanesToRGBA(p *psdDecoded, data []byte, colorProfOut *string, cmykManagedOut *bool) (*image.RGBA, bool, int, error) {
 	width, height := p.width, p.height
 	out := image.NewRGBA(image.Rect(0, 0, width, height))
@@ -437,7 +648,7 @@ func psdPlanesToRGBA(p *psdDecoded, data []byte, colorProfOut *string, cmykManag
 	outCh := 3
 
 	switch p.colorMode {
-	case 1: // Grayscale
+	case 1, 8: // Grayscale / Duotone (Adobe PSD spec stores Duotone image data as grayscale)
 		outCh = 1
 		hasA := p.mergedHasTransparency && p.useCh >= 2
 		runRowsRange(height, func(y0, y1 int) {
@@ -555,15 +766,23 @@ func psdPlanesToRGBA(p *psdDecoded, data []byte, colorProfOut *string, cmykManag
 				outCh = 4
 			}
 		}
-	case 4: // CMYK (inverted 0..255 where 255 = 0% ink in PSD!)
+	case 4: // CMYK (inverted 0..255 or 0..65535 where max = 0% ink in PSD!)
 		if p.useCh < 4 {
 			return nil, false, 0, fmt.Errorf("psd: CMYK image has only %d channels", p.useCh)
 		}
 		hasA := p.mergedHasTransparency && p.useCh >= 5
 		usedCMYKICC := false
 		if radiance.ColorManagementEnabled() {
-			cmykImg := buildPSDCMYKImage(p)
-			if converted, cp := radiance.ApplyCMYKICC(cmykImg, data); converted != nil {
+			var converted *image.RGBA
+			var cp string
+			if p.bytesPerSample == 2 {
+				cmyk16 := buildPSDCMYK16(p)
+				converted, cp = radiance.ApplyCMYK16ICC(cmyk16, width, height, data)
+			} else {
+				cmykImg := buildPSDCMYKImage(p)
+				converted, cp = radiance.ApplyCMYKICC(cmykImg, data)
+			}
+			if converted != nil {
 				out = converted
 				usedCMYKICC = true
 				if colorProfOut != nil {
@@ -598,6 +817,31 @@ func psdPlanesToRGBA(p *psdDecoded, data []byte, colorProfOut *string, cmykManag
 					row := out.Pix[y*out.Stride:]
 					base := y * width
 					for x := 0; x < width; x++ {
+						o := x * 4
+						if p.bytesPerSample == 2 {
+							c := p.sample16(0, base+x)
+							m := p.sample16(1, base+x)
+							yv := p.sample16(2, base+x)
+							k := p.sample16(3, base+x)
+							r16 := (c*k + 32767) / 65535
+							g16 := (m*k + 32767) / 65535
+							b16 := (yv*k + 32767) / 65535
+							a16 := uint32(65535)
+							if hasA {
+								a16 = p.sample16(4, base+x)
+							}
+							if a16 == 0 {
+								clear(row[o : o+4])
+								continue
+							}
+							d := bayer4[(y&3)*4+(x&3)]
+							a := uint8((a16 + 128) / 257)
+							row[o+0] = min(quantize16(psdUnmattePremul16(r16, a16, p.isWhiteMatted), d), a)
+							row[o+1] = min(quantize16(psdUnmattePremul16(g16, a16, p.isWhiteMatted), d), a)
+							row[o+2] = min(quantize16(psdUnmattePremul16(b16, a16, p.isWhiteMatted), d), a)
+							row[o+3] = a
+							continue
+						}
 						c := uint32(p.sample8(0, base+x))
 						m := uint32(p.sample8(1, base+x))
 						yv := uint32(p.sample8(2, base+x))
@@ -609,7 +853,6 @@ func psdPlanesToRGBA(p *psdDecoded, data []byte, colorProfOut *string, cmykManag
 						if hasA {
 							a = p.sample8(4, base+x)
 						}
-						o := x * 4
 						if a < 255 {
 							r = psdUnmattePremul8(r, a, p.isWhiteMatted)
 							g = psdUnmattePremul8(g, a, p.isWhiteMatted)
@@ -626,11 +869,75 @@ func psdPlanesToRGBA(p *psdDecoded, data []byte, colorProfOut *string, cmykManag
 				outCh = 4
 			}
 		}
+	case 9: // Lab (CIELAB D50: L*, a*, b* + optional alpha)
+		if p.useCh < 3 {
+			return nil, false, 0, fmt.Errorf("psd: Lab image has only %d channels", p.useCh)
+		}
+		hasA := p.mergedHasTransparency && p.useCh >= 4
+		runRowsRange(height, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				row := out.Pix[y*out.Stride:]
+				base := y * width
+				for x := 0; x < width; x++ {
+					var L, aCh, bCh float64
+					if p.bytesPerSample == 2 {
+						L = float64(p.sample16(0, base+x)) * (100.0 / 65535.0)
+						aCh = float64(p.sample16(1, base+x))/256.0 - 128.0
+						bCh = float64(p.sample16(2, base+x))/256.0 - 128.0
+					} else {
+						L = float64(p.sample8(0, base+x)) * (100.0 / 255.0)
+						aCh = float64(p.sample8(1, base+x)) - 128.0
+						bCh = float64(p.sample8(2, base+x)) - 128.0
+					}
+					sr, sg, sb := labD50ToSRGBFloat(L, aCh, bCh)
+					d := float64(bayer4[(y&3)*4+(x&3)])/16.0 - 0.5
+					r := uint8(min(max(math.Floor(sr*255.0+0.5+d), 0), 255))
+					g := uint8(min(max(math.Floor(sg*255.0+0.5+d), 0), 255))
+					b := uint8(min(max(math.Floor(sb*255.0+0.5+d), 0), 255))
+					a := uint8(255)
+					if hasA {
+						a = p.sample8(3, base+x)
+					}
+					o := x * 4
+					if a < 255 {
+						r = psdUnmattePremul8(r, a, p.isWhiteMatted)
+						g = psdUnmattePremul8(g, a, p.isWhiteMatted)
+						b = psdUnmattePremul8(b, a, p.isWhiteMatted)
+					}
+					row[o], row[o+1], row[o+2], row[o+3] = r, g, b, a
+				}
+			}
+		})
+		if hasA {
+			hasAlpha = sampleAlphaGrid(out, out.Bounds())
+			if hasAlpha {
+				outCh = 4
+			}
+		}
 	default:
 		return nil, false, 0, fmt.Errorf("psd: unsupported color mode %d", p.colorMode)
 	}
 
 	return out, hasAlpha, outCh, nil
+}
+
+func buildPSDCMYK16(p *psdDecoded) []uint16 {
+	width, height := p.width, p.height
+	out := make([]uint16, width*height*4)
+	runRowsRange(height, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			row := out[y*width*4 : (y+1)*width*4]
+			base := y * width
+			for x := 0; x < width; x++ {
+				o := x * 4
+				row[o+0] = uint16(65535 - p.sample16(0, base+x))
+				row[o+1] = uint16(65535 - p.sample16(1, base+x))
+				row[o+2] = uint16(65535 - p.sample16(2, base+x))
+				row[o+3] = uint16(65535 - p.sample16(3, base+x))
+			}
+		}
+	})
+	return out
 }
 
 func buildPSDCMYKImage(p *psdDecoded) *image.CMYK {
@@ -659,7 +966,7 @@ func buildPSDCMYKImage(p *psdDecoded) *image.CMYK {
 func psdPlanesToSourceImage(p *psdDecoded, data []byte) (image.Image, error) {
 	width, height := p.width, p.height
 	switch p.colorMode {
-	case 1: // Grayscale
+	case 1, 8: // Grayscale / Duotone
 		hasA := p.mergedHasTransparency && p.useCh >= 2
 		if p.bytesPerSample == 2 {
 			out := image.NewNRGBA64(image.Rect(0, 0, width, height))
@@ -781,6 +1088,52 @@ func psdPlanesToSourceImage(p *psdDecoded, data []byte) (image.Image, error) {
 			return nil, fmt.Errorf("psd: CMYK image has only %d channels", p.useCh)
 		}
 		hasA := p.mergedHasTransparency && p.useCh >= 5
+		if p.bytesPerSample == 2 {
+			cmyk16 := buildPSDCMYK16(p)
+			out := radiance.ConvertCMYK16ToSRGB16(cmyk16, width, height, radiance.ExtractICC(data))
+			if out == nil {
+				out = image.NewNRGBA64(image.Rect(0, 0, width, height))
+				runRowsRange(height, func(y0, y1 int) {
+					for y := y0; y < y1; y++ {
+						row := out.Pix[y*out.Stride:]
+						base := y * width
+						for x := 0; x < width; x++ {
+							c := p.sample16(0, base+x)
+							m := p.sample16(1, base+x)
+							yv := p.sample16(2, base+x)
+							k := p.sample16(3, base+x)
+							o := x * 8
+							binary.BigEndian.PutUint16(row[o+0:], uint16((c*k+32767)/65535))
+							binary.BigEndian.PutUint16(row[o+2:], uint16((m*k+32767)/65535))
+							binary.BigEndian.PutUint16(row[o+4:], uint16((yv*k+32767)/65535))
+							binary.BigEndian.PutUint16(row[o+6:], 65535)
+						}
+					}
+				})
+			}
+			if hasA {
+				runRowsRange(height, func(y0, y1 int) {
+					for y := y0; y < y1; y++ {
+						row := out.Pix[y*out.Stride:]
+						base := y * width
+						for x := 0; x < width; x++ {
+							a16 := p.sample16(4, base+x)
+							if a16 < 65535 {
+								o := x * 8
+								r16 := uint32(binary.BigEndian.Uint16(row[o+0:]))
+								g16 := uint32(binary.BigEndian.Uint16(row[o+2:]))
+								b16 := uint32(binary.BigEndian.Uint16(row[o+4:]))
+								binary.BigEndian.PutUint16(row[o+0:], psdUnmatteStraight16(r16, a16, p.isWhiteMatted))
+								binary.BigEndian.PutUint16(row[o+2:], psdUnmatteStraight16(g16, a16, p.isWhiteMatted))
+								binary.BigEndian.PutUint16(row[o+4:], psdUnmatteStraight16(b16, a16, p.isWhiteMatted))
+								binary.BigEndian.PutUint16(row[o+6:], uint16(a16))
+							}
+						}
+					}
+				})
+			}
+			return out, nil
+		}
 		cmykImg := buildPSDCMYKImage(p)
 		var out *image.NRGBA
 		if converted, ok := radiance.ConvertImageToSRGB(cmykImg, radiance.ExtractICC(data)).(*image.NRGBA); ok {
@@ -806,6 +1159,66 @@ func psdPlanesToSourceImage(p *psdDecoded, data []byte) (image.Image, error) {
 				}
 			})
 		}
+		return out, nil
+
+	case 9: // Lab -> sRGB (preserving 16-bit precision for 16-bit Lab PSDs)
+		if p.useCh < 3 {
+			return nil, fmt.Errorf("psd: Lab image has only %d channels", p.useCh)
+		}
+		hasA := p.mergedHasTransparency && p.useCh >= 4
+		if p.bytesPerSample == 2 {
+			out := image.NewNRGBA64(image.Rect(0, 0, width, height))
+			runRowsRange(height, func(y0, y1 int) {
+				for y := y0; y < y1; y++ {
+					row := out.Pix[y*out.Stride:]
+					base := y * width
+					for x := 0; x < width; x++ {
+						L := float64(p.sample16(0, base+x)) * (100.0 / 65535.0)
+						aCh := float64(p.sample16(1, base+x))/256.0 - 128.0
+						bCh := float64(p.sample16(2, base+x))/256.0 - 128.0
+						sr, sg, sb := labD50ToSRGBFloat(L, aCh, bCh)
+						r16 := uint32(min(max(math.Round(sr*65535.0), 0), 65535))
+						g16 := uint32(min(max(math.Round(sg*65535.0), 0), 65535))
+						b16 := uint32(min(max(math.Round(sb*65535.0), 0), 65535))
+						a16 := uint32(65535)
+						if hasA {
+							a16 = p.sample16(3, base+x)
+						}
+						o := x * 8
+						binary.BigEndian.PutUint16(row[o+0:], psdUnmatteStraight16(r16, a16, p.isWhiteMatted))
+						binary.BigEndian.PutUint16(row[o+2:], psdUnmatteStraight16(g16, a16, p.isWhiteMatted))
+						binary.BigEndian.PutUint16(row[o+4:], psdUnmatteStraight16(b16, a16, p.isWhiteMatted))
+						binary.BigEndian.PutUint16(row[o+6:], uint16(a16))
+					}
+				}
+			})
+			return out, nil
+		}
+		out := image.NewNRGBA(image.Rect(0, 0, width, height))
+		runRowsRange(height, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				row := out.Pix[y*out.Stride:]
+				base := y * width
+				for x := 0; x < width; x++ {
+					L := float64(p.sample8(0, base+x)) * (100.0 / 255.0)
+					aCh := float64(p.sample8(1, base+x)) - 128.0
+					bCh := float64(p.sample8(2, base+x)) - 128.0
+					sr, sg, sb := labD50ToSRGBFloat(L, aCh, bCh)
+					r := uint8(min(max(math.Round(sr*255.0), 0), 255))
+					g := uint8(min(max(math.Round(sg*255.0), 0), 255))
+					b := uint8(min(max(math.Round(sb*255.0), 0), 255))
+					a := uint8(255)
+					if hasA {
+						a = p.sample8(3, base+x)
+					}
+					o := x * 4
+					row[o+0] = psdUnmatteStraight8(r, a, p.isWhiteMatted)
+					row[o+1] = psdUnmatteStraight8(g, a, p.isWhiteMatted)
+					row[o+2] = psdUnmatteStraight8(b, a, p.isWhiteMatted)
+					row[o+3] = a
+				}
+			}
+		})
 		return out, nil
 
 	default:
@@ -850,17 +1263,35 @@ func decodePackBits(dst, src []byte) {
 
 func undoPSDPredictor(plane []byte, width, height, bytesPerSample int) {
 	rowBytes := width * bytesPerSample
+	var tmp []byte
+	if bytesPerSample == 4 {
+		tmp = make([]byte, rowBytes)
+	}
 	for y := 0; y < height; y++ {
 		row := plane[y*rowBytes : (y+1)*rowBytes]
-		if bytesPerSample == 1 {
+		switch bytesPerSample {
+		case 1:
 			for x := 1; x < width; x++ {
 				row[x] += row[x-1]
 			}
-		} else {
+		case 2:
 			for x := 1; x < width; x++ {
 				prev := binary.BigEndian.Uint16(row[(x-1)*2 : x*2])
 				cur := binary.BigEndian.Uint16(row[x*2 : (x+1)*2])
 				binary.BigEndian.PutUint16(row[x*2:(x+1)*2], prev+cur)
+			}
+		case 4:
+			// Photoshop 32-bit ZIP+Prediction stores byte-lane de-interleaved big-endian float32s
+			// with horizontal byte delta coding across the entire row.
+			for i := 1; i < rowBytes; i++ {
+				row[i] += row[i-1]
+			}
+			copy(tmp, row)
+			for x := 0; x < width; x++ {
+				row[x*4+0] = tmp[x]
+				row[x*4+1] = tmp[width+x]
+				row[x*4+2] = tmp[2*width+x]
+				row[x*4+3] = tmp[3*width+x]
 			}
 		}
 	}

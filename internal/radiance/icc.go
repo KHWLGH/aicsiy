@@ -27,6 +27,7 @@ type ICCProfile struct {
 	InFine      [3][1025]float64   // Encoded [0..1/64] step 1/65536 for 16-bit Matrix precision
 	InCoarse    [3][4097]float64   // Encoded [0..1] step 1/4096 for 16-bit Matrix precision
 	OutLUT      [3][4097]uint8     // Linear [0..1] -> encoded [0..255]
+	OutLUT16    [3][4097]float64   // Linear [0..1] (sqrt-indexed) -> exact float64 [0..1] for 16-bit/33^3 LUT precision
 	BlackPointY float64            // Neutral black point Y in XYZ D50 (ISO 18619 BPC), 0 = ideal black
 	A2B0        *ICCLUT            // Optional Device -> PCS LUT (RGB 3D or CMYK 4D)
 	B2A0        *ICCLUT            // Optional PCS -> Device LUT (Display 3D)
@@ -251,6 +252,7 @@ func ParseICC(data []byte) (*ICCProfile, bool) {
 					p.InFine = [3][1025]float64{rTRC.inFine, gTRC.inFine, bTRC.inFine}
 					p.InCoarse = [3][4097]float64{rTRC.inCoarse, gTRC.inCoarse, bTRC.inCoarse}
 					p.OutLUT = [3][4097]uint8{rTRC.outLUT, gTRC.outLUT, bTRC.outLUT}
+					p.OutLUT16 = [3][4097]float64{rTRC.outLUT16, gTRC.outLUT16, bTRC.outLUT16}
 					p.isSRGB = checkIsSRGBProfile(p)
 				}
 			}
@@ -267,6 +269,7 @@ func ParseICC(data []byte) (*ICCProfile, bool) {
 			p.InFine = [3][1025]float64{kTRC.inFine, kTRC.inFine, kTRC.inFine}
 			p.InCoarse = [3][4097]float64{kTRC.inCoarse, kTRC.inCoarse, kTRC.inCoarse}
 			p.OutLUT = [3][4097]uint8{kTRC.outLUT, kTRC.outLUT, kTRC.outLUT}
+			p.OutLUT16 = [3][4097]float64{kTRC.outLUT16, kTRC.outLUT16, kTRC.outLUT16}
 			p.isSRGB = checkIsSRGBProfile(p)
 		}
 	}
@@ -294,6 +297,9 @@ func ParseICC(data []byte) (*ICCProfile, bool) {
 				p.B2A0 = lut
 			}
 		}
+	}
+	if p.A2B0 != nil || p.B2A0 != nil {
+		p.isSRGB = false
 	}
 
 	if bkpt, ok := parseICCXYZ(tags["bkpt"]); ok && bkpt[1] > 0.0005 && bkpt[1] < 0.08 {
@@ -349,7 +355,7 @@ func ParseICC(data []byte) (*ICCProfile, bool) {
 }
 
 func checkIsSRGBProfile(p *ICCProfile) bool {
-	if !p.HasMatrix || p.BlackPointY > 0.0005 {
+	if !p.HasMatrix || p.BlackPointY > 0.0005 || p.A2B0 != nil || p.B2A0 != nil {
 		return false
 	}
 	// Check if ToXYZD50 * xyzD50ToSRGB is within 0.2% of the 3x3 identity matrix AND TRC matches sRGB within 0.3%.
@@ -377,9 +383,10 @@ func checkIsSRGBProfile(p *ICCProfile) bool {
 
 // BuildColorTransform creates an RGB color transform from srcICC to dstICC (nil dstICC = sRGB; nil srcICC = sRGB).
 // Supports Matrix+TRC fast paths, 33^3 16-bit tetrahedral LUT (A2B0/B2A0) profiles, and ISO 18619 BPC seamlessly.
+// Per ICC specification, A2B0/B2A0 multi-dimensional LUT tags take precedence over Matrix+TRC when both exist.
 func BuildColorTransform(srcICC, dstICC *ICCProfile) *ICCTransform {
-	srcHasLUT := srcICC != nil && !srcICC.HasMatrix && srcICC.ColorSpace == "RGB " && srcICC.A2B0 != nil && srcICC.A2B0.InCh == 3
-	dstHasLUT := dstICC != nil && !dstICC.HasMatrix && dstICC.ColorSpace == "RGB " && dstICC.B2A0 != nil && dstICC.B2A0.InCh == 3
+	srcHasLUT := srcICC != nil && srcICC.ColorSpace == "RGB " && srcICC.A2B0 != nil && srcICC.A2B0.InCh == 3
+	dstHasLUT := dstICC != nil && dstICC.ColorSpace == "RGB " && dstICC.B2A0 != nil && dstICC.B2A0.InCh == 3
 
 	// Same profile check (fast no-op when photo already matches monitor profile!)
 	if srcICC != nil && dstICC != nil && len(srcICC.Raw) > 0 && bytes.Equal(srcICC.Raw, dstICC.Raw) {
@@ -609,6 +616,7 @@ type iccTRC struct {
 	inFine   [1025]float64
 	inCoarse [4097]float64
 	outLUT   [4097]uint8
+	outLUT16 [4097]float64
 }
 
 func parseICCXYZ(b []byte) ([3]float64, bool) {
@@ -630,33 +638,30 @@ func parseICCTRC(b []byte) (iccTRC, bool) {
 	return parseICCTRCWithMode(b, true)
 }
 
-func parseICCTRCWithMode(b []byte, needOutLUT bool) (iccTRC, bool) {
-	var t iccTRC
+// evalICCTRCFunc parses a 'curv' or 'para' tag into its forward evaluation function and optional pure gamma
+// without performing any inverse LUT construction (used by both parseICCTRCWithMode and mAB/mBA curve sequences).
+func evalICCTRCFunc(b []byte) (eval func(x float64) float64, pureGamma float64, ok bool) {
 	if len(b) < 12 {
-		return t, false
+		return nil, 0, false
 	}
-	var eval func(x float64) float64
-	pureGamma := 0.0
 	switch string(b[0:4]) {
 	case "curv":
 		count := int(binary.BigEndian.Uint32(b[8:12]))
 		switch {
 		case count == 0:
-			pureGamma = 1.0
-			eval = func(x float64) float64 { return x }
+			return func(x float64) float64 { return max(0, min(1, x)) }, 1.0, true
 		case count == 1 && len(b) >= 14:
 			gamma := float64(binary.BigEndian.Uint16(b[12:14])) / 256.0
 			if gamma <= 0.01 || gamma > 20 {
-				return t, false
+				return nil, 0, false
 			}
-			pureGamma = gamma
-			eval = func(x float64) float64 { return math.Pow(max(0, min(1, x)), gamma) }
+			return func(x float64) float64 { return math.Pow(max(0, min(1, x)), gamma) }, gamma, true
 		case count > 1 && count <= (len(b)-12)/2:
 			table := make([]float64, count)
 			for i := 0; i < count; i++ {
 				table[i] = float64(binary.BigEndian.Uint16(b[12+i*2:14+i*2])) / 65535.0
 			}
-			eval = func(x float64) float64 {
+			return func(x float64) float64 {
 				x = max(0, min(1, x))
 				pos := x * float64(count-1)
 				lo := int(pos)
@@ -665,25 +670,28 @@ func parseICCTRCWithMode(b []byte, needOutLUT bool) (iccTRC, bool) {
 				}
 				frac := pos - float64(lo)
 				return table[lo]*(1-frac) + table[lo+1]*frac
-			}
+			}, 0, true
 		default:
-			return t, false
+			return nil, 0, false
 		}
 	case "para":
 		if len(b) < 16 {
-			return t, false
+			return nil, 0, false
 		}
 		fnType := binary.BigEndian.Uint16(b[8:10])
 		need := []int{1, 3, 4, 5, 7}
 		if int(fnType) >= len(need) || len(b) < 12+need[fnType]*4 {
-			return t, false
+			return nil, 0, false
 		}
 		var p [7]float64
 		for i := 0; i < need[fnType]; i++ {
 			p[i] = s15Fixed16(b[12+i*4 : 16+i*4])
 		}
 		g, a, bp, cp, dp, ep, fp := p[0], p[1], p[2], p[3], p[4], p[5], p[6]
-		eval = func(x float64) float64 {
+		if fnType == 0 && g > 0.01 && g <= 20 {
+			pureGamma = g
+		}
+		return func(x float64) float64 {
 			x = max(0, min(1, x))
 			switch fnType {
 			case 0:
@@ -714,20 +722,20 @@ func parseICCTRCWithMode(b []byte, needOutLUT bool) (iccTRC, bool) {
 			default:
 				return x
 			}
-		}
+		}, pureGamma, true
 	default:
+		return nil, 0, false
+	}
+}
+
+func parseICCTRCWithMode(b []byte, needOutLUT bool) (iccTRC, bool) {
+	var t iccTRC
+	eval, pureGamma, ok := evalICCTRCFunc(b)
+	if !ok {
 		return t, false
 	}
-
 	for i := 0; i < 256; i++ {
 		t.inLUT[i] = max(0, min(1, eval(float64(i)/255.0)))
-	}
-	// Set analytical inverse gamma for pure-gamma parametric curves.
-	if string(b[0:4]) == "para" && binary.BigEndian.Uint16(b[8:10]) == 0 {
-		g := s15Fixed16(b[12:16])
-		if g > 0.01 && g <= 20 {
-			pureGamma = g
-		}
 	}
 	if !needOutLUT {
 		return t, true
@@ -743,6 +751,7 @@ func parseICCTRCWithMode(b []byte, needOutLUT bool) (iccTRC, bool) {
 		for i := 0; i <= 4096; i++ {
 			u := float64(i) / 4096.0
 			v := math.Pow(u*u, invG)
+			t.outLUT16[i] = clamp01F(v)
 			t.outLUT[i] = uint8(min(max(math.Round(v*255.0), 0), 255))
 		}
 		return t, true
@@ -761,7 +770,9 @@ func parseICCTRCWithMode(b []byte, needOutLUT bool) (iccTRC, bool) {
 				hi = mid
 			}
 		}
-		t.outLUT[i] = uint8(min(max(math.Round((lo+hi)*0.5*255.0), 0), 255))
+		v := (lo + hi) * 0.5
+		t.outLUT16[i] = clamp01F(v)
+		t.outLUT[i] = uint8(min(max(math.Round(v*255.0), 0), 255))
 	}
 	return t, true
 }
@@ -1284,10 +1295,11 @@ func ApplyNRGBAICCBytes(img *image.NRGBA, iccBytes []byte) {
 }
 
 var (
+	// Exact D65 Display P3 -> sRGB/BT.709 linear matrix (row sums == 1.00000000).
 	p3ToSRGB = matrix{
-		{1.224745, -0.224904, 0.0},
-		{-0.042058, 1.042081, 0.0},
-		{-0.019642, -0.078655, 1.098537},
+		{1.22494018, -0.22494018, 0.0},
+		{-0.04205695, 1.04205695, 0.0},
+		{-0.01963755, -0.07863605, 1.09827360},
 	}
 	bt2020ToSRGB = matrix{
 		{1.660491, -0.587641, -0.072850},
@@ -1351,8 +1363,15 @@ func syntheticCICPProfile(primaries uint16) (*ICCProfile, string) {
 		InFine:      [3][1025]float64{srgbInFine, srgbInFine, srgbInFine},
 		InCoarse:    [3][4097]float64{srgbInCoarse, srgbInCoarse, srgbInCoarse},
 		OutLUT:      [3][4097]uint8{srgbEncodeLUT, srgbEncodeLUT, srgbEncodeLUT},
+		OutLUT16:    [3][4097]float64{srgbEncode16LUT, srgbEncode16LUT, srgbEncode16LUT},
 	}
 	return p, name
+}
+
+// SyntheticCICPProfile returns a synthetic Matrix+TRC ICCProfile for wide-gamut SDR CICP primaries
+// (12 = Display P3, 9 = BT.2020), or nil if primaries is standard sRGB / unsupported.
+func SyntheticCICPProfile(primaries uint16) (*ICCProfile, string) {
+	return syntheticCICPProfile(primaries)
 }
 
 var (
@@ -1374,6 +1393,7 @@ func AdobeRGBProfile() *ICCProfile {
 		var inFine [1025]float64
 		var inCoarse [4097]float64
 		var outLUT [4097]uint8
+		var outLUT16 [4097]float64
 		for i := 0; i < 256; i++ {
 			inLUT[i] = math.Pow(float64(i)/255.0, gamma)
 		}
@@ -1384,6 +1404,7 @@ func AdobeRGBProfile() *ICCProfile {
 			x := float64(i) / 4096.0
 			inCoarse[i] = math.Pow(x, gamma)
 			v := math.Pow(x*x, 1.0/gamma)
+			outLUT16[i] = clamp01F(v)
 			outLUT[i] = uint8(min(max(math.Round(v*255.0), 0), 255))
 		}
 		adobeRGBProf = &ICCProfile{
@@ -1397,6 +1418,7 @@ func AdobeRGBProfile() *ICCProfile {
 			InFine:      [3][1025]float64{inFine, inFine, inFine},
 			InCoarse:    [3][4097]float64{inCoarse, inCoarse, inCoarse},
 			OutLUT:      [3][4097]uint8{outLUT, outLUT, outLUT},
+			OutLUT16:    [3][4097]float64{outLUT16, outLUT16, outLUT16},
 		}
 	})
 	return adobeRGBProf
@@ -1490,7 +1512,7 @@ func ParsePNGChromaticityProfile(data []byte) *ICCProfile {
 	if !ok {
 		return nil
 	}
-	inLUT, inFine, inCoarse, outLUT := srgbDecodeLUT, srgbInFine, srgbInCoarse, srgbEncodeLUT
+	inLUT, inFine, inCoarse, outLUT, outLUT16 := srgbDecodeLUT, srgbInFine, srgbInCoarse, srgbEncodeLUT, srgbEncode16LUT
 	if hasGamma {
 		for i := 0; i < 256; i++ {
 			inLUT[i] = math.Pow(float64(i)/255.0, gamma)
@@ -1502,6 +1524,7 @@ func ParsePNGChromaticityProfile(data []byte) *ICCProfile {
 			x := float64(i) / 4096.0
 			inCoarse[i] = math.Pow(x, gamma)
 			v := math.Pow(x*x, 1.0/gamma)
+			outLUT16[i] = clamp01F(v)
 			outLUT[i] = uint8(min(max(math.Round(v*255.0), 0), 255))
 		}
 	}
@@ -1516,6 +1539,7 @@ func ParsePNGChromaticityProfile(data []byte) *ICCProfile {
 		InFine:      [3][1025]float64{inFine, inFine, inFine},
 		InCoarse:    [3][4097]float64{inCoarse, inCoarse, inCoarse},
 		OutLUT:      [3][4097]uint8{outLUT, outLUT, outLUT},
+		OutLUT16:    [3][4097]float64{outLUT16, outLUT16, outLUT16},
 	}
 	if checkIsSRGBProfile(p) {
 		return nil
@@ -1727,4 +1751,124 @@ func ConvertSDRCICPToSRGB(img *image.NRGBA, primaries, transfer uint16) (string,
 		return name, true
 	}
 	return name, false
+}
+
+var displayP3ICCOnce = sync.OnceValue(func() []byte {
+	p, _ := syntheticCICPProfile(12)
+	return buildSyntheticMatrixICC("Display P3", p.ToXYZD50)
+})
+
+// DisplayP3ICCBytes returns a spec-compliant ICC v2.4 Display P3 profile (Bradford D50 matrix +
+// IEC 61966-2-1 sRGB TRC) suitable for embedding into PNG/JPEG/WebP/TIFF/AVIF/HEIC/JXL exports
+// when the source carried pure CICP Display P3 primaries without an embedded ICC profile.
+func DisplayP3ICCBytes() []byte {
+	return bytes.Clone(displayP3ICCOnce())
+}
+
+func buildSyntheticMatrixICC(desc string, toXYZD50 matrix) []byte {
+	encodeS15Fixed16 := func(v float64) uint32 {
+		return uint32(int32(math.Round(v * 65536.0)))
+	}
+	makeXYZTag := func(x, y, z float64) []byte {
+		b := make([]byte, 20)
+		copy(b[0:4], "XYZ ")
+		binary.BigEndian.PutUint32(b[8:12], encodeS15Fixed16(x))
+		binary.BigEndian.PutUint32(b[12:16], encodeS15Fixed16(y))
+		binary.BigEndian.PutUint32(b[16:20], encodeS15Fixed16(z))
+		return b
+	}
+	// ICC v2 'desc' tag
+	descBytes := append([]byte(desc), 0)
+	descTag := make([]byte, 12+len(descBytes)+78)
+	copy(descTag[0:4], "desc")
+	binary.BigEndian.PutUint32(descTag[8:12], uint32(len(descBytes)))
+	copy(descTag[12:], descBytes)
+
+	// ICC v2 'text' copyright tag
+	cprtStr := "Public Domain\x00"
+	cprtTag := make([]byte, 8+len(cprtStr))
+	copy(cprtTag[0:4], "text")
+	copy(cprtTag[8:], cprtStr)
+
+	// Shared 1024-entry IEC 61966-2-1 sRGB 'curv' TRC
+	const nCurv = 1024
+	curvTag := make([]byte, 12+nCurv*2)
+	copy(curvTag[0:4], "curv")
+	binary.BigEndian.PutUint32(curvTag[8:12], nCurv)
+	for i := 0; i < nCurv; i++ {
+		lin := Linear(float64(i) / float64(nCurv-1))
+		v16 := uint16(min(max(math.Round(lin*65535.0), 0), 65535))
+		binary.BigEndian.PutUint16(curvTag[12+i*2:14+i*2], v16)
+	}
+
+	wtptTag := makeXYZTag(0.96420288, 1.0, 0.82490540)
+	rXYZTag := makeXYZTag(toXYZD50[0][0], toXYZD50[1][0], toXYZD50[2][0])
+	gXYZTag := makeXYZTag(toXYZD50[0][1], toXYZD50[1][1], toXYZD50[2][1])
+	bXYZTag := makeXYZTag(toXYZD50[0][2], toXYZD50[1][2], toXYZD50[2][2])
+
+	type tagEntry struct {
+		sig  string
+		data []byte
+		off  uint32
+		sz   uint32
+	}
+	entries := []tagEntry{
+		{sig: "desc", data: descTag},
+		{sig: "cprt", data: cprtTag},
+		{sig: "wtpt", data: wtptTag},
+		{sig: "rXYZ", data: rXYZTag},
+		{sig: "gXYZ", data: gXYZTag},
+		{sig: "bXYZ", data: bXYZTag},
+		{sig: "rTRC", data: curvTag},
+		{sig: "gTRC", data: nil}, // shares rTRC offset
+		{sig: "bTRC", data: nil}, // shares rTRC offset
+	}
+
+	headerAndTable := 128 + 4 + len(entries)*12
+	var body bytes.Buffer
+	var trcOff, trcSz uint32
+	for i := range entries {
+		if entries[i].data == nil {
+			entries[i].off = trcOff
+			entries[i].sz = trcSz
+			continue
+		}
+		for body.Len()%4 != 0 {
+			body.WriteByte(0)
+		}
+		off := uint32(headerAndTable + body.Len())
+		sz := uint32(len(entries[i].data))
+		entries[i].off = off
+		entries[i].sz = sz
+		if entries[i].sig == "rTRC" {
+			trcOff, trcSz = off, sz
+		}
+		body.Write(entries[i].data)
+	}
+	for body.Len()%4 != 0 {
+		body.WriteByte(0)
+	}
+
+	totalSize := headerAndTable + body.Len()
+	out := make([]byte, totalSize)
+	binary.BigEndian.PutUint32(out[0:4], uint32(totalSize))
+	binary.BigEndian.PutUint32(out[8:12], 0x02400000) // ICC v2.4
+	copy(out[12:16], "mntr")
+	copy(out[16:20], "RGB ")
+	copy(out[20:24], "XYZ ")
+	copy(out[36:40], "acsp")
+	// D50 PCS illuminant
+	binary.BigEndian.PutUint32(out[68:72], 0x0000F6D6)
+	binary.BigEndian.PutUint32(out[72:76], 0x00010000)
+	binary.BigEndian.PutUint32(out[76:80], 0x0000D32D)
+
+	binary.BigEndian.PutUint32(out[128:132], uint32(len(entries)))
+	for i, e := range entries {
+		p := 132 + i*12
+		copy(out[p:p+4], e.sig)
+		binary.BigEndian.PutUint32(out[p+4:p+8], e.off)
+		binary.BigEndian.PutUint32(out[p+8:p+12], e.sz)
+	}
+	copy(out[headerAndTable:], body.Bytes())
+	return out
 }

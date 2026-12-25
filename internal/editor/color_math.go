@@ -190,6 +190,7 @@ type GradeEvaluator struct {
 	hasContrast   bool
 	cNorm         float64
 	curveLUT      *CurveLUT256
+	curveLUT16    *CurveLUT16
 	hasHSL        bool
 	hsl           [HSLBandCount]HSLShift
 	hasVibrance   bool
@@ -275,6 +276,16 @@ func NewGradeEvaluator(rec Recipe, curveLUT *CurveLUT256) GradeEvaluator {
 		} else {
 			ev.srgbGainB = 0
 		}
+	}
+	return ev
+}
+
+// NewGradeEvaluator16 constructs a GradeEvaluator using an unquantized 4097-entry CurveLUT16
+// for 16-bit and HDR CPU export paths (avoiding 8-bit curve posterization).
+func NewGradeEvaluator16(rec Recipe, curveLUT16 *CurveLUT16) GradeEvaluator {
+	ev := NewGradeEvaluator(rec, nil)
+	if curveLUT16 != nil && curveLUT16.Active {
+		ev.curveLUT16 = curveLUT16
 	}
 	return ev
 }
@@ -374,8 +385,10 @@ func (ev *GradeEvaluator) Eval(r, g, b float64) (float64, float64, float64) {
 		sb = evalSCurveContrast(sb, ev.cNorm)
 	}
 
-	// 8. Monotone Cubic Spline Tone Curves (Master + R/G/B 256-step LUT)
-	if ev.curveLUT != nil {
+	// 8. Monotone Cubic Spline Tone Curves (unquantized CurveLUT16 for 16-bit/HDR or 256-step LUT for 8-bit GPU parity)
+	if ev.curveLUT16 != nil {
+		sr, sg, sb = ev.curveLUT16.Sample(sr, sg, sb)
+	} else if ev.curveLUT != nil {
 		sr, sg, sb = ev.curveLUT.Sample(sr, sg, sb)
 	}
 

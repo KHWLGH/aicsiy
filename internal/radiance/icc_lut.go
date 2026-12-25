@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"runtime"
 	"sync"
 )
 
@@ -505,51 +506,13 @@ func parseCurveSequence(b []byte, count int) ([][]float64, bool) {
 		if pos+sz > len(b) {
 			return nil, false
 		}
-		trc, ok := parseICCTRCWithMode(b[pos:pos+sz], false)
+		eval, _, ok := evalICCTRCFunc(b[pos : pos+sz])
 		if !ok {
 			return nil, false
 		}
 		tbl := make([]float64, 1024)
 		for j := 0; j < 1024; j++ {
-			pos255 := float64(j) * 255.0 / 1023.0
-			lo := int(pos255)
-			if lo >= 255 {
-				tbl[j] = trc.inLUT[255]
-			} else {
-				frac := pos255 - float64(lo)
-				tbl[j] = trc.inLUT[lo]*(1-frac) + trc.inLUT[lo+1]*frac
-			}
-		}
-		// Sample exact curve values when available so 1024-entry curves avoid 256-entry pre-quantization.
-		switch tag {
-		case "curv":
-			cnt := int(binary.BigEndian.Uint32(b[pos+8 : pos+12]))
-			if cnt == 0 {
-				for j := 0; j < 1024; j++ {
-					tbl[j] = float64(j) / 1023.0
-				}
-			} else if cnt == 1 {
-				gamma := float64(binary.BigEndian.Uint16(b[pos+12:pos+14])) / 256.0
-				if gamma > 0.01 && gamma <= 20 {
-					for j := 0; j < 1024; j++ {
-						tbl[j] = math.Pow(float64(j)/1023.0, gamma)
-					}
-				}
-			} else if cnt > 1 {
-				srcPts := make([]float64, cnt)
-				for k := 0; k < cnt; k++ {
-					srcPts[k] = float64(binary.BigEndian.Uint16(b[pos+12+k*2:pos+14+k*2])) / 65535.0
-				}
-				for j := 0; j < 1024; j++ {
-					tbl[j] = evalCurveTable(srcPts, float64(j)/1023.0)
-				}
-			}
-		case "para":
-			if trc2, ok2 := parseICCTRCWithMode(b[pos:pos+sz], true); ok2 {
-				for j := 0; j < 1024; j++ {
-					tbl[j] = evalInTRC(&trc2.inFine, &trc2.inCoarse, float64(j)/1023.0)
-				}
-			}
+			tbl[j] = clamp01F(eval(float64(j) / 1023.0))
 		}
 		out = append(out, tbl)
 		pos += sz
@@ -670,10 +633,33 @@ func evalInTRC(fine *[1025]float64, coarse *[4097]float64, x float64) float64 {
 	return coarse[lo]*(1-frac) + coarse[lo+1]*frac
 }
 
-// rgbToXYZD50 maps normalized [0..1] RGB through Matrix+TRC or A2B0 LUT into CIE XYZ D50.
+func evalOutTRC16(lut16 *[4097]float64, lut8 *[4097]uint8, lin float64) float64 {
+	if !(lin > 0) {
+		return 0
+	}
+	if lin >= 1 {
+		if lut16[4096] > 0 {
+			return lut16[4096]
+		}
+		return float64(lut8[4096]) / 255.0
+	}
+	pos := math.Sqrt(lin) * 4096.0
+	lo := min(int(pos), 4095)
+	frac := pos - float64(lo)
+	if lut16[4096] > 0 {
+		return lut16[lo]*(1-frac) + lut16[lo+1]*frac
+	}
+	return (float64(lut8[lo])*(1-frac) + float64(lut8[lo+1])*frac) / 255.0
+}
+
+// rgbToXYZD50 maps normalized [0..1] RGB through A2B0 LUT (preferred per ICC spec) or Matrix+TRC into CIE XYZ D50.
 func (p *ICCProfile) rgbToXYZD50(r, g, b float64) [3]float64 {
 	if p == nil || p.IsSRGB() {
 		return srgbToXYZD50.mul([3]float64{Linear(r), Linear(g), Linear(b)})
+	}
+	if p.A2B0 != nil && p.A2B0.InCh == 3 {
+		pcs := p.A2B0.Eval([4]float64{r, g, b, 0})
+		return pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV2Lab16)
 	}
 	if p.HasMatrix {
 		var lr, lg, lb float64
@@ -688,30 +674,26 @@ func (p *ICCProfile) rgbToXYZD50(r, g, b float64) [3]float64 {
 		}
 		return p.ToXYZD50.mul([3]float64{lr, lg, lb})
 	}
-	if p.A2B0 != nil && p.A2B0.InCh == 3 {
-		pcs := p.A2B0.Eval([4]float64{r, g, b, 0})
-		return pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV2Lab16)
-	}
 	return srgbToXYZD50.mul([3]float64{Linear(r), Linear(g), Linear(b)})
 }
 
-// xyzD50ToRGB maps CIE XYZ D50 into normalized [0..1] display RGB through Matrix+TRC or B2A0 LUT.
+// xyzD50ToRGB maps CIE XYZ D50 into normalized [0..1] display RGB through B2A0 LUT (preferred) or full-precision Matrix+TRC.
 func (p *ICCProfile) xyzD50ToRGB(xyz [3]float64) [3]float64 {
 	if p == nil || p.IsSRGB() {
 		lin := xyzD50ToSRGB.mul(xyz)
 		return [3]float64{SRGB(clamp01F(lin[0])), SRGB(clamp01F(lin[1])), SRGB(clamp01F(lin[2]))}
 	}
-	if p.HasMatrix {
-		lin := p.FromXYZD50.mul(xyz)
-		return [3]float64{
-			float64(p.OutLUT[0][outLUTIndex(lin[0])]) / 255.0,
-			float64(p.OutLUT[1][outLUTIndex(lin[1])]) / 255.0,
-			float64(p.OutLUT[2][outLUTIndex(lin[2])]) / 255.0,
-		}
-	}
 	if p.B2A0 != nil && p.B2A0.InCh == 3 {
 		pcs := xyzD50ToPCS(p.PCS, xyz, p.B2A0.IsV2Lab16)
 		return p.B2A0.Eval([4]float64{pcs[0], pcs[1], pcs[2], 0})
+	}
+	if p.HasMatrix {
+		lin := p.FromXYZD50.mul(xyz)
+		return [3]float64{
+			evalOutTRC16(&p.OutLUT16[0], &p.OutLUT[0], lin[0]),
+			evalOutTRC16(&p.OutLUT16[1], &p.OutLUT[1], lin[1]),
+			evalOutTRC16(&p.OutLUT16[2], &p.OutLUT[2], lin[2]),
+		}
 	}
 	lin := xyzD50ToSRGB.mul(xyz)
 	return [3]float64{SRGB(clamp01F(lin[0])), SRGB(clamp01F(lin[1])), SRGB(clamp01F(lin[2]))}
@@ -749,7 +731,28 @@ func profileTransformKey(p *ICCProfile) ([2]uint64, []byte) {
 	if len(p.Raw) > 0 {
 		return iccCacheKey(p.Raw), p.Raw
 	}
-	return iccCacheKey([]byte("synth:" + p.Description)), nil
+	// Synthetic profiles (e.g. PNG gAMA/cHRM, CICP, AdobeRGB) share descriptions; hash actual math parameters.
+	var buf [256]byte
+	n := copy(buf[:32], "synth:")
+	n += copy(buf[n:64], p.Description)
+	writeF64 := func(v float64) {
+		if n+8 <= len(buf) {
+			binary.LittleEndian.PutUint64(buf[n:n+8], math.Float64bits(v))
+			n += 8
+		}
+	}
+	writeF64(p.BlackPointY)
+	for r := 0; r < 3; r++ {
+		for c := 0; c < 3; c++ {
+			writeF64(p.ToXYZD50[r][c])
+		}
+	}
+	for ch := 0; ch < 3; ch++ {
+		writeF64(p.InLUT[ch][64])
+		writeF64(p.InLUT[ch][128])
+		writeF64(p.InLUT[ch][192])
+	}
+	return iccCacheKey(buf[:n]), nil
 }
 
 func sameCachedProfile(cur *ICCProfile, curRaw []byte, cached *ICCProfile, cachedRaw []byte) bool {
@@ -762,11 +765,18 @@ func sameCachedProfile(cur *ICCProfile, curRaw []byte, cached *ICCProfile, cache
 	if len(curRaw) > 0 && len(cachedRaw) > 0 {
 		return bytes.Equal(curRaw, cachedRaw)
 	}
+	if cur != nil && cached != nil && len(curRaw) == 0 && len(cachedRaw) == 0 &&
+		cur.HasMatrix && cached.HasMatrix && cur.A2B0 == nil && cached.A2B0 == nil &&
+		cur.B2A0 == nil && cached.B2A0 == nil {
+		return cur.ToXYZD50 == cached.ToXYZD50 && cur.BlackPointY == cached.BlackPointY &&
+			cur.InLUT[0][128] == cached.InLUT[0][128] && cur.InLUT[1][128] == cached.InLUT[1][128] &&
+			cur.InLUT[2][128] == cached.InLUT[2][128]
+	}
 	return false
 }
 
-// buildLUT3DTransform precomputes a cache-friendly 17x17x17 3D RGB LUT for any source/destination
-// ICC pair where at least one side uses an A2B0/B2A0 multi-dimensional LUT profile.
+// buildLUT3DTransform precomputes a cache-friendly 33x33x33 16-bit 3D RGB LUT in parallel for any
+// source/destination ICC pair where at least one side uses an A2B0/B2A0 multi-dimensional LUT or BPC.
 // Results are cached in a bounded read-only map keyed by (srcHash, dstHash).
 func buildLUT3DTransform(srcICC, dstICC *ICCProfile) *ICCTransform {
 	sk, sRaw := profileTransformKey(srcICC)
@@ -791,20 +801,53 @@ func buildLUT3DTransform(srcICC, dstICC *ICCProfile) *ICCTransform {
 		dstBP = dstICC.BlackPointY
 	}
 	const inv = 1.0 / float64(lut3DGrid-1)
-	for ri := 0; ri < lut3DGrid; ri++ {
-		r := float64(ri) * inv
-		for gi := 0; gi < lut3DGrid; gi++ {
-			g := float64(gi) * inv
-			for bi := 0; bi < lut3DGrid; bi++ {
-				b := float64(bi) * inv
-				xyz := applyBPCXYZ(srcICC.rgbToXYZD50(r, g, b), srcBP, dstBP)
-				out := dstICC.xyzD50ToRGB(xyz)
-				idx := (ri*lut3DGrid+gi)*lut3DGrid + bi
-				tbl[idx][0] = uint16(clamp01F(out[0])*65535.0 + 0.5)
-				tbl[idx][1] = uint16(clamp01F(out[1])*65535.0 + 0.5)
-				tbl[idx][2] = uint16(clamp01F(out[2])*65535.0 + 0.5)
+	workers := min(runtime.GOMAXPROCS(0), lut3DGrid)
+	if workers <= 1 {
+		for ri := 0; ri < lut3DGrid; ri++ {
+			r := float64(ri) * inv
+			for gi := 0; gi < lut3DGrid; gi++ {
+				g := float64(gi) * inv
+				for bi := 0; bi < lut3DGrid; bi++ {
+					b := float64(bi) * inv
+					xyz := applyBPCXYZ(srcICC.rgbToXYZD50(r, g, b), srcBP, dstBP)
+					out := dstICC.xyzD50ToRGB(xyz)
+					idx := (ri*lut3DGrid+gi)*lut3DGrid + bi
+					tbl[idx][0] = uint16(clamp01F(out[0])*65535.0 + 0.5)
+					tbl[idx][1] = uint16(clamp01F(out[1])*65535.0 + 0.5)
+					tbl[idx][2] = uint16(clamp01F(out[2])*65535.0 + 0.5)
+				}
 			}
 		}
+	} else {
+		var wg sync.WaitGroup
+		chunk := (lut3DGrid + workers - 1) / workers
+		for w := 0; w < workers; w++ {
+			rStart := w * chunk
+			rEnd := min(rStart+chunk, lut3DGrid)
+			if rStart >= rEnd {
+				break
+			}
+			wg.Add(1)
+			go func(rs, re int) {
+				defer wg.Done()
+				for ri := rs; ri < re; ri++ {
+					r := float64(ri) * inv
+					for gi := 0; gi < lut3DGrid; gi++ {
+						g := float64(gi) * inv
+						for bi := 0; bi < lut3DGrid; bi++ {
+							b := float64(bi) * inv
+							xyz := applyBPCXYZ(srcICC.rgbToXYZD50(r, g, b), srcBP, dstBP)
+							out := dstICC.xyzD50ToRGB(xyz)
+							idx := (ri*lut3DGrid+gi)*lut3DGrid + bi
+							tbl[idx][0] = uint16(clamp01F(out[0])*65535.0 + 0.5)
+							tbl[idx][1] = uint16(clamp01F(out[1])*65535.0 + 0.5)
+							tbl[idx][2] = uint16(clamp01F(out[2])*65535.0 + 0.5)
+						}
+					}
+				}
+			}(rStart, rEnd)
+		}
+		wg.Wait()
 	}
 	xf := &ICCTransform{lut3D: tbl}
 	lut3DCacheMu.Lock()
@@ -921,6 +964,113 @@ func ApplyCMYKICC(src *image.CMYK, rawData []byte) (*image.RGBA, string) {
 		}
 	})
 	return out, p.Description
+}
+
+// ApplyCMYK16ICC converts 16-bit interleaved CMYK ink samples (0..65535 per channel, 4*w*h length)
+// into premultiplied 8-bit display *image.RGBA using the embedded CMYK ICC profile at full 16-bit
+// float precision with 4x4 Bayer dithering. Returns (nil, "") when no CMYK ICC profile exists.
+func ApplyCMYK16ICC(cmyk16 []uint16, w, h int, rawData []byte) (*image.RGBA, string) {
+	if w <= 0 || h <= 0 || len(cmyk16) < w*h*4 || len(rawData) < 12 || !ColorManagementEnabled() {
+		return nil, ""
+	}
+	iccBytes := ExtractICC(rawData)
+	if len(iccBytes) < 132 {
+		return nil, ""
+	}
+	p, ok := ParseICC(iccBytes)
+	if !ok || p.ColorSpace != "CMYK" || p.A2B0 == nil || p.A2B0.InCh != 4 {
+		return nil, ""
+	}
+	dstProf := EffectiveDisplayICCProfile()
+	dstIsSRGB := dstProf == nil || dstProf.IsSRGB()
+	dstIsMat := !dstIsSRGB && dstProf.HasMatrix
+	var dstBP float64
+	if dstProf != nil {
+		dstBP = dstProf.BlackPointY
+	}
+	srcBP := p.BlackPointY
+	out := image.NewRGBA(image.Rect(0, 0, w, h))
+	const inv65535 = 1.0 / 65535.0
+	runICCRows(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			srow := cmyk16[y*w*4 : (y+1)*w*4]
+			drow := out.Pix[y*out.Stride : y*out.Stride+w*4]
+			bayerRow := bayer4x4ICC[y&3]
+			for x := 0; x < w; x++ {
+				i := x * 4
+				cmyk := [4]float64{
+					float64(srow[i+0]) * inv65535,
+					float64(srow[i+1]) * inv65535,
+					float64(srow[i+2]) * inv65535,
+					float64(srow[i+3]) * inv65535,
+				}
+				pcs := p.A2B0.Eval(cmyk)
+				xyz := applyBPCXYZ(pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV2Lab16), srcBP, dstBP)
+				var or, og, ob float64
+				switch {
+				case dstIsSRGB:
+					lin := xyzD50ToSRGB.mul(xyz)
+					or = evalOutTRC16(&srgbEncode16LUT, &srgbEncodeLUT, lin[0])
+					og = evalOutTRC16(&srgbEncode16LUT, &srgbEncodeLUT, lin[1])
+					ob = evalOutTRC16(&srgbEncode16LUT, &srgbEncodeLUT, lin[2])
+				case dstIsMat:
+					lin := dstProf.FromXYZD50.mul(xyz)
+					or = evalOutTRC16(&dstProf.OutLUT16[0], &dstProf.OutLUT[0], lin[0])
+					og = evalOutTRC16(&dstProf.OutLUT16[1], &dstProf.OutLUT[1], lin[1])
+					ob = evalOutTRC16(&dstProf.OutLUT16[2], &dstProf.OutLUT[2], lin[2])
+				default:
+					rgb := dstProf.xyzD50ToRGB(xyz)
+					or, og, ob = clamp01F(rgb[0]), clamp01F(rgb[1]), clamp01F(rgb[2])
+				}
+				dith := bayerRow[x&3]
+				drow[i+0] = uint8(min(max(math.Floor(or*255.0+0.5+dith), 0), 255))
+				drow[i+1] = uint8(min(max(math.Floor(og*255.0+0.5+dith), 0), 255))
+				drow[i+2] = uint8(min(max(math.Floor(ob*255.0+0.5+dith), 0), 255))
+				drow[i+3] = 255
+			}
+		}
+	})
+	return out, p.Description
+}
+
+// ConvertCMYK16ToSRGB16 converts 16-bit interleaved CMYK ink samples (0..65535) into a 16-bit
+// standard sRGB *image.NRGBA64 using the embedded CMYK ICC profile when present (returns nil if absent).
+func ConvertCMYK16ToSRGB16(cmyk16 []uint16, w, h int, iccBytes []byte) *image.NRGBA64 {
+	if w <= 0 || h <= 0 || len(cmyk16) < w*h*4 || len(iccBytes) < 132 {
+		return nil
+	}
+	p, ok := ParseICC(iccBytes)
+	if !ok || p.ColorSpace != "CMYK" || p.A2B0 == nil || p.A2B0.InCh != 4 {
+		return nil
+	}
+	out := image.NewNRGBA64(image.Rect(0, 0, w, h))
+	const inv65535 = 1.0 / 65535.0
+	runICCRows(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			srow := cmyk16[y*w*4 : (y+1)*w*4]
+			drow := out.Pix[y*out.Stride : y*out.Stride+w*8]
+			for x := 0; x < w; x++ {
+				si := x * 4
+				pcs := p.A2B0.Eval([4]float64{
+					float64(srow[si+0]) * inv65535,
+					float64(srow[si+1]) * inv65535,
+					float64(srow[si+2]) * inv65535,
+					float64(srow[si+3]) * inv65535,
+				})
+				xyz := applyBPCXYZ(pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV2Lab16), p.BlackPointY, 0)
+				lin := xyzD50ToSRGB.mul(xyz)
+				r16 := srgbEncode16(lin[0])
+				g16 := srgbEncode16(lin[1])
+				b16 := srgbEncode16(lin[2])
+				o := x * 8
+				drow[o+0], drow[o+1] = uint8(r16>>8), uint8(r16)
+				drow[o+2], drow[o+3] = uint8(g16>>8), uint8(g16)
+				drow[o+4], drow[o+5] = uint8(b16>>8), uint8(b16)
+				drow[o+6], drow[o+7] = 0xFF, 0xFF
+			}
+		}
+	})
+	return out
 }
 
 // ConvertImageToSRGB converts an SDR image tagged with iccBytes into standard sRGB when
@@ -1106,4 +1256,153 @@ func EffectiveDisplayICCProfile() *ICCProfile {
 		return nil
 	}
 	return DisplayICCProfile()
+}
+
+var bayer4x4ICC = [4][4]float64{
+	{0.0/16.0 - 0.5, 8.0/16.0 - 0.5, 2.0/16.0 - 0.5, 10.0/16.0 - 0.5},
+	{12.0/16.0 - 0.5, 4.0/16.0 - 0.5, 14.0/16.0 - 0.5, 6.0/16.0 - 0.5},
+	{3.0/16.0 - 0.5, 11.0/16.0 - 0.5, 1.0/16.0 - 0.5, 9.0/16.0 - 0.5},
+	{15.0/16.0 - 0.5, 7.0/16.0 - 0.5, 13.0/16.0 - 0.5, 5.0/16.0 - 0.5},
+}
+
+// evalLUT3DFloat evaluates the 33^3 16-bit tetrahedral LUT on normalized float64 [0..1] inputs
+// and returns normalized float64 [0..1] RGB without 8-bit input or output truncation.
+func (t *ICCTransform) evalLUT3DFloat(r, g, b float64) (float64, float64, float64) {
+	const scale = float64(lut3DGrid - 1)
+	pr, pg, pb := clamp01F(r)*scale, clamp01F(g)*scale, clamp01F(b)*scale
+	ir, ig, ib := min(int(pr), lut3DGrid-2), min(int(pg), lut3DGrid-2), min(int(pb), lut3DGrid-2)
+	fr, fg, fb := pr-float64(ir), pg-float64(ig), pb-float64(ib)
+	const s1 = lut3DGrid
+	const s2 = lut3DGrid * lut3DGrid
+	base := ir*s2 + ig*s1 + ib
+	lut := t.lut3D
+	c000 := lut[base]
+	c111 := lut[base+s2+s1+1]
+
+	var cA, cB [3]uint16
+	var w0, wA, wB, w1 float64
+	if fr >= fg {
+		if fg >= fb {
+			cA, cB = lut[base+s2], lut[base+s2+s1]
+			w0, wA, wB, w1 = 1-fr, fr-fg, fg-fb, fb
+		} else if fr >= fb {
+			cA, cB = lut[base+s2], lut[base+s2+1]
+			w0, wA, wB, w1 = 1-fr, fr-fb, fb-fg, fg
+		} else {
+			cA, cB = lut[base+1], lut[base+s2+1]
+			w0, wA, wB, w1 = 1-fb, fb-fr, fr-fg, fg
+		}
+	} else {
+		if fb >= fg {
+			cA, cB = lut[base+1], lut[base+s1+1]
+			w0, wA, wB, w1 = 1-fb, fb-fg, fg-fr, fr
+		} else if fb >= fr {
+			cA, cB = lut[base+s1], lut[base+s1+1]
+			w0, wA, wB, w1 = 1-fg, fg-fb, fb-fr, fr
+		} else {
+			cA, cB = lut[base+s1], lut[base+s2+s1]
+			w0, wA, wB, w1 = 1-fg, fg-fr, fr-fb, fb
+		}
+	}
+	const inv65535 = 1.0 / 65535.0
+	or := (w0*float64(c000[0]) + wA*float64(cA[0]) + wB*float64(cB[0]) + w1*float64(c111[0])) * inv65535
+	og := (w0*float64(c000[1]) + wA*float64(cA[1]) + wB*float64(cB[1]) + w1*float64(c111[1])) * inv65535
+	ob := (w0*float64(c000[2]) + wA*float64(cA[2]) + wB*float64(cB[2]) + w1*float64(c111[2])) * inv65535
+	return clamp01F(or), clamp01F(og), clamp01F(ob)
+}
+
+// Convert16BitToDisplayRGBA performs full 16-bit/float ICC color management from srcProf to dstProf
+// (nil = sRGB) BEFORE quantizing to premultiplied 8-bit display *image.RGBA with 4x4 Bayer dithering,
+// preventing shadow/gradient banding on 16-bit ProPhoto, Adobe RGB, and Display P3 images.
+func Convert16BitToDisplayRGBA(src image.Image, srcProf, dstProf *ICCProfile) *image.RGBA {
+	if src == nil {
+		return nil
+	}
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	if w <= 0 || h <= 0 {
+		return dst
+	}
+	var xf *ICCTransform
+	if ColorManagementEnabled() {
+		xf = BuildColorTransform(srcProf, dstProf)
+	}
+	noop := xf == nil || xf.IsNoop()
+	useLUT3D := !noop && xf.lut3D != nil
+	srcIsSRGB := srcProf == nil || !srcProf.HasMatrix || srcProf.IsSRGB()
+	dstIsSRGB := dstProf == nil || !dstProf.HasMatrix || dstProf.IsSRGB()
+	var m matrix
+	if !noop && !useLUT3D {
+		m = xf.mat
+	}
+	read := StraightSampler(src)
+	const inv65535 = 1.0 / 65535.0
+
+	runICCRows(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			drow := dst.Pix[y*dst.Stride : y*dst.Stride+w*4]
+			bayerRow := bayer4x4ICC[y&3]
+			sy := b.Min.Y + y
+			for x := 0; x < w; x++ {
+				px := read(b.Min.X+x, sy)
+				if px.A == 0 {
+					continue
+				}
+				rf := float64(px.R) * inv65535
+				gf := float64(px.G) * inv65535
+				bf := float64(px.B) * inv65535
+				var or, og, ob float64
+				switch {
+				case noop:
+					or, og, ob = rf, gf, bf
+				case useLUT3D:
+					or, og, ob = xf.evalLUT3DFloat(rf, gf, bf)
+				default:
+					var lr, lg, lb float64
+					if srcIsSRGB {
+						lr = evalInTRC(&srgbInFine, &srgbInCoarse, rf)
+						lg = evalInTRC(&srgbInFine, &srgbInCoarse, gf)
+						lb = evalInTRC(&srgbInFine, &srgbInCoarse, bf)
+					} else if srcProf.InCoarse[0][4096] > 0 {
+						lr = evalInTRC(&srcProf.InFine[0], &srcProf.InCoarse[0], rf)
+						lg = evalInTRC(&srcProf.InFine[1], &srcProf.InCoarse[1], gf)
+						lb = evalInTRC(&srcProf.InFine[2], &srcProf.InCoarse[2], bf)
+					} else {
+						lr = evalLUT256(&srcProf.InLUT[0], rf)
+						lg = evalLUT256(&srcProf.InLUT[1], gf)
+						lb = evalLUT256(&srcProf.InLUT[2], bf)
+					}
+					dr := m[0][0]*lr + m[0][1]*lg + m[0][2]*lb
+					dg := m[1][0]*lr + m[1][1]*lg + m[1][2]*lb
+					db := m[2][0]*lr + m[2][1]*lg + m[2][2]*lb
+					if dstIsSRGB {
+						or = evalOutTRC16(&srgbEncode16LUT, &srgbEncodeLUT, dr)
+						og = evalOutTRC16(&srgbEncode16LUT, &srgbEncodeLUT, dg)
+						ob = evalOutTRC16(&srgbEncode16LUT, &srgbEncodeLUT, db)
+					} else {
+						or = evalOutTRC16(&dstProf.OutLUT16[0], &dstProf.OutLUT[0], dr)
+						og = evalOutTRC16(&dstProf.OutLUT16[1], &dstProf.OutLUT[1], dg)
+						ob = evalOutTRC16(&dstProf.OutLUT16[2], &dstProf.OutLUT[2], db)
+					}
+				}
+				dith := bayerRow[x&3]
+				r8 := uint8(min(max(math.Floor(or*255.0+0.5+dith), 0), 255))
+				g8 := uint8(min(max(math.Floor(og*255.0+0.5+dith), 0), 255))
+				b8 := uint8(min(max(math.Floor(ob*255.0+0.5+dith), 0), 255))
+				o := x * 4
+				if px.A == 65535 {
+					drow[o+0], drow[o+1], drow[o+2], drow[o+3] = r8, g8, b8, 255
+				} else {
+					a8 := uint8((uint32(px.A)*255 + 32767) / 65535)
+					a32 := uint32(a8)
+					drow[o+0] = uint8((uint32(r8)*a32 + 127) / 255)
+					drow[o+1] = uint8((uint32(g8)*a32 + 127) / 255)
+					drow[o+2] = uint8((uint32(b8)*a32 + 127) / 255)
+					drow[o+3] = a8
+				}
+			}
+		}
+	})
+	return dst
 }

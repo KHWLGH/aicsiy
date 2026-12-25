@@ -133,12 +133,29 @@ func nativeRAWAsset(path string, size int64, img image.Image, data []byte) *Asse
 
 func nativeRAWAssetWithGamut(path string, size int64, img image.Image, data []byte, usedGamut uint32) *Asset {
 	var prim, tr uint16
-	if usedGamut == 1 {
+	switch usedGamut {
+	case 1:
 		prim, tr = 12, 13
+	case 2:
+		if rgba, ok := img.(*image.RGBA); ok && radiance.ColorManagementEnabled() {
+			xf := radiance.BuildColorTransform(radiance.AdobeRGBProfile(), radiance.EffectiveDisplayICCProfile())
+			if !xf.IsNoop() {
+				xf.TransformRGBA(rgba)
+			}
+			a := buildAssetFromImage(path, FormatRAW, rawFormatLabel(path), size, rgba, false, true, nil, nil, 0, 0)
+			a.ColorProfile = "Adobe RGB (RAW)"
+			if len(data) > 0 && strings.EqualFold(filepath.Ext(path), ".dng") {
+				w, h := imgmeta.ReducedTIFFDimensions(data)
+				a.PreviewOnly = w > 0 && h > 0 && ((w == a.Width && h == a.Height) || (w == a.Height && h == a.Width))
+			}
+			return a
+		}
 	}
 	a := assetFromOwnedImageColorManaged(path, FormatRAW, rawFormatLabel(path), size, img, nil, nil, prim, tr)
 	if usedGamut == 1 {
 		a.ColorProfile = "Display P3 (RAW)"
+	} else if usedGamut == 2 {
+		a.ColorProfile = "Adobe RGB (RAW)"
 	}
 	// Some system codecs expose the DNG's reduced IFD0 as their decoded frame.
 	if len(data) > 0 && strings.EqualFold(filepath.Ext(path), ".dng") {
@@ -250,10 +267,19 @@ func DecodeRAWFitProxy(ctx context.Context, path string) (*Asset, error) {
 		return nil, ctx.Err()
 	}
 	var colorProf string
-	if usedGamut == 1 {
+	switch usedGamut {
+	case 1:
 		_, _ = radiance.ApplySDRCICP(rgba, 12, 13)
 		colorProf = "Display P3 (RAW)"
-	} else {
+	case 2:
+		if radiance.ColorManagementEnabled() {
+			xf := radiance.BuildColorTransform(radiance.AdobeRGBProfile(), radiance.EffectiveDisplayICCProfile())
+			if !xf.IsNoop() {
+				xf.TransformRGBA(rgba)
+			}
+		}
+		colorProf = "Adobe RGB (RAW)"
+	default:
 		colorProf = applyRGBAImageColorWithICC(rgba, FormatRAW, nil, nil)
 	}
 	overview, fullRaster, w, h, oversized := attachTiledDisplayRGBA(rgba, rgba.Rect.Dx(), rgba.Rect.Dy())
@@ -303,7 +329,9 @@ func developBufferOrFile(ctx context.Context, path string, data []byte) (image.I
 		return nil, err
 	}
 	if len(data) > 0 && HasFastRAWBackend() {
-		if rgba, _, _, _, ok := decodeFastRAW(ctx, data, false); ok && rgba != nil {
+		// Always develop into sRGB (gamut=0) on the export/source fallback path so
+		// wide-gamut display ICC never contaminates untagged exported pixels.
+		if rgba, _, _, _, ok := decodeFastRAWWithGamut(ctx, data, false, 0); ok && rgba != nil {
 			return rgba, ctx.Err()
 		}
 	}

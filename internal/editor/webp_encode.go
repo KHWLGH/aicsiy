@@ -9,36 +9,94 @@ import (
 	"sync/atomic"
 )
 
-func vp8lFindMatch(res []uint32, i, w int) (bestLen int, bestDistSym uint8) {
-	maxLen := min(4096, len(res)-i)
-	if maxLen < 3 {
-		return 0, 0
-	}
-	if i >= 1 && res[i] == res[i-1] && res[i+1] == res[i] && res[i+2] == res[i+1] {
-		l := 3
-		for l < maxLen && res[i+l] == res[i+l-1] {
-			l++
+const (
+	vp8lColorCacheBits = 6
+	vp8lColorCacheSize = 1 << vp8lColorCacheBits // 64
+	vp8lColorCacheMul  = 0x1e35a7bd
+	vp8lHashBits       = 14
+	vp8lHashSize       = 1 << vp8lHashBits
+	vp8lWindowSize     = 1 << 15 // 32768-pixel LZ77 search window
+	vp8lWindowMask     = vp8lWindowSize - 1
+	vp8lMaxChainDepth  = 16
+)
+
+var vp8lDistanceMapTable = [120]uint8{
+	0x18, 0x07, 0x17, 0x19, 0x28, 0x06, 0x27, 0x29, 0x16, 0x1a,
+	0x26, 0x2a, 0x38, 0x05, 0x37, 0x39, 0x15, 0x1b, 0x36, 0x3a,
+	0x25, 0x2b, 0x48, 0x04, 0x47, 0x49, 0x14, 0x1c, 0x35, 0x3b,
+	0x46, 0x4a, 0x24, 0x2c, 0x58, 0x45, 0x4b, 0x34, 0x3c, 0x03,
+	0x57, 0x59, 0x13, 0x1d, 0x56, 0x5a, 0x23, 0x2d, 0x44, 0x4c,
+	0x55, 0x5b, 0x33, 0x3d, 0x68, 0x02, 0x67, 0x69, 0x12, 0x1e,
+	0x66, 0x6a, 0x22, 0x2e, 0x54, 0x5c, 0x43, 0x4d, 0x65, 0x6b,
+	0x32, 0x3e, 0x78, 0x01, 0x77, 0x79, 0x53, 0x5d, 0x11, 0x1f,
+	0x64, 0x6c, 0x42, 0x4e, 0x76, 0x7a, 0x21, 0x2f, 0x75, 0x7b,
+	0x31, 0x3f, 0x63, 0x6d, 0x52, 0x5e, 0x00, 0x74, 0x7c, 0x41,
+	0x4f, 0x10, 0x20, 0x62, 0x6e, 0x30, 0x73, 0x7d, 0x51, 0x5f,
+	0x40, 0x72, 0x7e, 0x61, 0x6f, 0x50, 0x71, 0x7f, 0x60, 0x70,
+}
+
+// vp8lDist2D maps (dy [0..7], dx+7 [0..15]) -> 1-based VP8L 2D distance plane code [1..120].
+var vp8lDist2D = func() [8][16]uint8 {
+	var m [8][16]uint8
+	for idx, v := range vp8lDistanceMapTable {
+		dy := int(v >> 4)
+		dx := 8 - int(v&0x0F)
+		if dy >= 0 && dy < 8 && dx >= -7 && dx <= 8 {
+			m[dy][dx+7] = uint8(idx + 1)
 		}
-		bestLen = l
-		bestDistSym = 1 // distanceMap(w, 2) == 1
 	}
-	if i >= w && bestLen < maxLen && res[i] == res[i-w] && res[i+1] == res[i+1-w] && res[i+2] == res[i+2-w] {
-		l := 3
-		for l < maxLen && res[i+l] == res[i+l-w] {
-			l++
-		}
-		if l > bestLen {
-			bestLen = l
-			bestDistSym = 0 // distanceMap(w, 1) == w
+	return m
+}()
+
+func vp8lDistToPlaneCode(dist, w int) int {
+	if dist <= 0 {
+		return 1
+	}
+	if w > 0 {
+		dy := (dist + 7) / w
+		if dy >= 0 && dy < 8 {
+			dx := dist - dy*w
+			if dx >= -7 && dx <= 8 {
+				if pc := vp8lDist2D[dy][dx+7]; pc != 0 && dy*w+dx == dist {
+					return int(pc)
+				}
+			}
 		}
 	}
-	return bestLen, bestDistSym
+	return dist + 120
+}
+
+// vp8lResToARGB converts our internal packed ABGR residual (R|G<<8|B<<16|A<<24) to VP8L ARGB order.
+func vp8lResToARGB(px uint32) uint32 {
+	r := px & 0xFF
+	g := (px >> 8) & 0xFF
+	b := (px >> 16) & 0xFF
+	a := px >> 24
+	return a<<24 | r<<16 | g<<8 | b
+}
+
+func vp8lColorCacheHash(argb uint32) uint32 {
+	return (argb * vp8lColorCacheMul) >> (32 - vp8lColorCacheBits)
+}
+
+func vp8lPairHash(a, b uint32) uint32 {
+	h := (a * 0x1e35a7bd) ^ (b * 0x9e3779b1)
+	return (h ^ (h >> 15)) & (vp8lHashSize - 1)
+}
+
+// vp8lToken packs a Pass-1 encoding decision:
+//   - kind 0 (literal):     val = raw packed residual uint32
+//   - kind 1 (color cache): val = cache index [0..63]
+//   - kind 2 (LZ77 match):  val = uint32(length-1) | (uint32(planeCode) << 12)
+type vp8lToken struct {
+	kind uint8
+	val  uint32
 }
 
 // EncodeWebPLossless encodes src as a spec-compliant pure-Go lossless WebP (VP8L) image.
 // Supports arbitrary dimensions up to 16384x16384, full 8-bit RGBA transparency,
-// SubtractGreen + Select spatial predictor decorrelation, LZ77 RLE/row-copy back-references,
-// and canonical Huffman coding with zero CGO dependencies.
+// SubtractGreen + Select spatial predictor decorrelation, hash-chain LZ77 with 2D distance map,
+// 6-bit Color Cache, and canonical Huffman coding with zero CGO dependencies.
 func EncodeWebPLossless(src image.Image) ([]byte, error) {
 	if src == nil {
 		return nil, fmt.Errorf("webp: nil image")
@@ -120,24 +178,168 @@ func EncodeWebPLossless(src image.Image) ([]byte, error) {
 		}
 	})
 
-	// Step 3 (Pass 1): Count symbol frequencies directly over res without allocating a token slice.
-	var freqG [280]int
+	// Step 3 (Pass 1): Hash-chain LZ77 + 6-bit Color Cache tokenization and symbol frequency counting.
+	var freqG [256 + 24 + vp8lColorCacheSize]int
 	var freqR, freqB, freqA [256]int
 	var freqD [40]int
 
+	var ccEntries [vp8lColorCacheSize]uint32
+	var ccValid [vp8lColorCacheSize]bool
+
+	head := make([]int32, vp8lHashSize)
+	for k := range head {
+		head[k] = -1
+	}
+	prev := make([]int32, vp8lWindowSize)
+	for k := range prev {
+		prev[k] = -1
+	}
+
+	insertHash := func(pos int) {
+		if pos+1 >= nPix {
+			return
+		}
+		h := vp8lPairHash(res[pos], res[pos+1])
+		prev[pos&vp8lWindowMask] = head[h]
+		head[h] = int32(pos)
+	}
+
+	tokens := make([]vp8lToken, 0, min(nPix, nPix/2+64))
+
+	// Check high-value 2D neighbor distances (dist=1, w, w-1, w+1, 2, 2w) plus hash chain candidates.
+	var quickDists [6]int
+	nQuick := 0
+	addQuick := func(d int) {
+		if d <= 0 || d > vp8lWindowSize {
+			return
+		}
+		for k := 0; k < nQuick; k++ {
+			if quickDists[k] == d {
+				return
+			}
+		}
+		quickDists[nQuick] = d
+		nQuick++
+	}
+	addQuick(1)
+	addQuick(w)
+	if w > 1 {
+		addQuick(w - 1)
+	}
+	addQuick(w + 1)
+	addQuick(2)
+	addQuick(2 * w)
+
 	for i := 0; i < nPix; {
-		if bestLen, bestDistSym := vp8lFindMatch(res, i, w); bestLen >= 3 {
+		bestLen := 0
+		bestDist := 0
+		maxLen := min(4096, nPix-i)
+
+		if maxLen >= 2 {
+			p0, p1 := res[i], res[i+1]
+			// 1. Check nearby 2D spatial distances first (cheapest plane codes).
+			for q := 0; q < nQuick; q++ {
+				d := quickDists[q]
+				if i < d {
+					continue
+				}
+				srcPos := i - d
+				if res[srcPos] != p0 || res[srcPos+1] != p1 {
+					continue
+				}
+				l := 2
+				for l < maxLen && res[srcPos+l] == res[i+l] {
+					l++
+				}
+				if l > bestLen {
+					bestLen = l
+					bestDist = d
+					if bestLen == maxLen {
+						break
+					}
+				}
+			}
+
+			// 2. Walk hash chain for longer or non-local matches (skip if already very long).
+			if bestLen < 64 && maxLen >= 3 {
+				h := vp8lPairHash(p0, p1)
+				cand := int(head[h])
+				minPos := max(0, i-vp8lWindowSize)
+				steps := 0
+				for cand >= minPos && steps < vp8lMaxChainDepth {
+					d := i - cand
+					if d > 0 && res[cand] == p0 && res[cand+1] == p1 {
+						// Quick-reject using bestLen probe before full scan.
+						if bestLen < 3 || (cand+bestLen < nPix && res[cand+bestLen] == res[i+bestLen]) {
+							l := 2
+							for l < maxLen && res[cand+l] == res[i+l] {
+								l++
+							}
+							if l >= 3 && (l > bestLen || (l == bestLen && d < bestDist)) {
+								bestLen = l
+								bestDist = d
+								if bestLen >= 128 || bestLen == maxLen {
+									break
+								}
+							}
+						}
+					}
+					next := int(prev[cand&vp8lWindowMask])
+					if next >= cand {
+						break
+					}
+					cand = next
+					steps++
+				}
+			}
+		}
+
+		// Accept a length-2 match only when it maps to a very compact 2D plane code (<=12),
+		// otherwise require length >= 3 so literals/color cache win on random textures.
+		useMatch := bestLen >= 3
+		if !useMatch && bestLen == 2 && vp8lDistToPlaneCode(bestDist, w) <= 12 {
+			useMatch = true
+		}
+
+		if useMatch {
+			planeCode := vp8lDistToPlaneCode(bestDist, w)
 			lenSym, _, _ := vp8lEncodePrefixVal(bestLen)
+			distSym, _, _ := vp8lEncodePrefixVal(planeCode)
 			freqG[256+lenSym]++
-			freqD[bestDistSym]++
+			freqD[distSym]++
+			tokens = append(tokens, vp8lToken{
+				kind: 2,
+				val:  uint32(bestLen-1) | (uint32(planeCode) << 12),
+			})
+			// Update hash chain and color cache for every pixel covered by the match.
+			for k := 0; k < bestLen; k++ {
+				pos := i + k
+				insertHash(pos)
+				argb := vp8lResToARGB(res[pos])
+				cIdx := vp8lColorCacheHash(argb)
+				ccEntries[cIdx] = argb
+				ccValid[cIdx] = true
+			}
 			i += bestLen
 			continue
 		}
+
 		px := res[i]
-		freqR[uint8(px)]++
-		freqG[uint8(px>>8)]++
-		freqB[uint8(px>>16)]++
-		freqA[uint8(px>>24)]++
+		insertHash(i)
+		argb := vp8lResToARGB(px)
+		cIdx := vp8lColorCacheHash(argb)
+		if ccValid[cIdx] && ccEntries[cIdx] == argb {
+			freqG[280+int(cIdx)]++
+			tokens = append(tokens, vp8lToken{kind: 1, val: cIdx})
+		} else {
+			ccEntries[cIdx] = argb
+			ccValid[cIdx] = true
+			freqR[uint8(px)]++
+			freqG[uint8(px>>8)]++
+			freqB[uint8(px>>16)]++
+			freqA[uint8(px>>24)]++
+			tokens = append(tokens, vp8lToken{kind: 0, val: px})
+		}
 		i++
 	}
 
@@ -180,55 +382,66 @@ func EncodeWebPLossless(src image.Image) ([]byte, error) {
 	// End of transforms
 	bw.writeBits(0, 1)
 
-	// No color cache, no meta prefix codes.
-	bw.writeBits(0, 1)
+	// 6-bit Color Cache enabled, no meta prefix codes.
+	bw.writeBits(1, 1)
+	bw.writeBits(vp8lColorCacheBits, 4)
 	bw.writeBits(0, 1)
 
-	// Write the 5 prefix codes: Green, Red, Blue, Alpha, Distance.
+	// Write the 5 prefix codes: Green (256+24+64=344), Red, Blue, Alpha, Distance.
 	writeVP8LPrefixCode(&bw, &codeG)
 	writeVP8LPrefixCode(&bw, &codeR)
 	writeVP8LPrefixCode(&bw, &codeB)
 	writeVP8LPrefixCode(&bw, &codeA)
 	writeVP8LPrefixCode(&bw, &codeD)
 
-	// Step 4 (Pass 2): Encode literals & LZ77 backward references directly from res.
+	// Step 4 (Pass 2): Emit cached literals, color-cache hits, and LZ77 backward references.
 	gBits, gLens := codeG.revCodes, codeG.lengths
 	rBits, rLens := codeR.revCodes, codeR.lengths
 	bBits, bLens := codeB.revCodes, codeB.lengths
 	aBits, aLens := codeA.revCodes, codeA.lengths
 	dBits, dLens := codeD.revCodes, codeD.lengths
 
-	for i := 0; i < nPix; {
-		if bestLen, bestDistSym := vp8lFindMatch(res, i, w); bestLen >= 3 {
-			lenSym, extra, nExtra := vp8lEncodePrefixVal(bestLen)
+	for _, tok := range tokens {
+		switch tok.kind {
+		case 0: // Literal ARGB
+			px := tok.val
+			r, g, b, a := uint8(px), uint8(px>>8), uint8(px>>16), uint8(px>>24)
+			if l := gLens[g]; l > 0 {
+				bw.writeBits(uint64(gBits[g]), l)
+			}
+			if l := rLens[r]; l > 0 {
+				bw.writeBits(uint64(rBits[r]), l)
+			}
+			if l := bLens[b]; l > 0 {
+				bw.writeBits(uint64(bBits[b]), l)
+			}
+			if l := aLens[a]; l > 0 {
+				bw.writeBits(uint64(aBits[a]), l)
+			}
+		case 1: // Color cache hit
+			gSym := 280 + int(tok.val)
+			if l := gLens[gSym]; l > 0 {
+				bw.writeBits(uint64(gBits[gSym]), l)
+			}
+		case 2: // LZ77 backward reference
+			length := int(tok.val&0xFFF) + 1
+			planeCode := int(tok.val >> 12)
+			lenSym, lenExtra, lenExtraBits := vp8lEncodePrefixVal(length)
 			gSym := 256 + lenSym
 			if l := gLens[gSym]; l > 0 {
 				bw.writeBits(uint64(gBits[gSym]), l)
 			}
-			if nExtra > 0 {
-				bw.writeBits(extra, nExtra)
+			if lenExtraBits > 0 {
+				bw.writeBits(lenExtra, lenExtraBits)
 			}
-			if l := dLens[bestDistSym]; l > 0 {
-				bw.writeBits(uint64(dBits[bestDistSym]), l)
+			distSym, distExtra, distExtraBits := vp8lEncodePrefixVal(planeCode)
+			if l := dLens[distSym]; l > 0 {
+				bw.writeBits(uint64(dBits[distSym]), l)
 			}
-			i += bestLen
-			continue
+			if distExtraBits > 0 {
+				bw.writeBits(distExtra, distExtraBits)
+			}
 		}
-		px := res[i]
-		r, g, b, a := uint8(px), uint8(px>>8), uint8(px>>16), uint8(px>>24)
-		if l := gLens[g]; l > 0 {
-			bw.writeBits(uint64(gBits[g]), l)
-		}
-		if l := rLens[r]; l > 0 {
-			bw.writeBits(uint64(rBits[r]), l)
-		}
-		if l := bLens[b]; l > 0 {
-			bw.writeBits(uint64(bBits[b]), l)
-		}
-		if l := aLens[a]; l > 0 {
-			bw.writeBits(uint64(aBits[a]), l)
-		}
-		i++
 	}
 	out := bw.finish()
 	payloadLen := len(out) - 20

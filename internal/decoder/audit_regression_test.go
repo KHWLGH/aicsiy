@@ -390,17 +390,23 @@ func TestOversizedCICPAndEXRFloatBitmapsGPU16Parity(t *testing.T) {
 		}
 	}
 	exrAsset := AssetFromImage("hdri_16k.exr", FormatEXR, "OpenEXR", 4096, lin)
-	if exrAsset.base.Rect.Dx() > gpuSafeMaxDim {
-		t.Fatalf("EXR base exceeded GPU cap: %dx%d", exrAsset.base.Rect.Dx(), exrAsset.base.Rect.Dy())
+	wantW, wantH, _ := gpuSafeDims(exrW, exrH)
+	if exrAsset.base != nil {
+		if exrAsset.base.Rect.Dx() > gpuSafeMaxDim {
+			t.Fatalf("EXR base exceeded GPU cap: %dx%d", exrAsset.base.Rect.Dx(), exrAsset.base.Rect.Dy())
+		}
+		wantW, wantH = exrAsset.base.Rect.Dx(), exrAsset.base.Rect.Dy()
+	} else if len(exrAsset.levelBitmaps) != 0 {
+		t.Fatalf("GPU16 EXR should skip 8-bit SDR mip pyramid, got %d levelBitmaps", len(exrAsset.levelBitmaps))
 	}
-	// Even with Width=16384 != base.Rect.Dx()=12288, FloatBitmap must return GPU-safe matched dimensions!
+	// Even with OrigWidth=16384, FloatBitmap must return GPU-safe matched dimensions!
 	fb0 := exrAsset.FloatBitmap(1)
 	if fb0 == nil {
 		t.Fatal("FloatBitmap(1) returned nil")
 	}
 	fbw, fbh := fb0.Size()
-	if fbw > gpuSafeMaxDim || fbh > gpuSafeMaxDim || fbw != exrAsset.base.Rect.Dx() || fbh != exrAsset.base.Rect.Dy() {
-		t.Fatalf("FloatBitmap(1) size=%dx%d mismatched GPU-safe base=%dx%d", fbw, fbh, exrAsset.base.Rect.Dx(), exrAsset.base.Rect.Dy())
+	if fbw > gpuSafeMaxDim || fbh > gpuSafeMaxDim || fbw != wantW || fbh != wantH {
+		t.Fatalf("FloatBitmap(1) size=%dx%d mismatched GPU-safe target=%dx%d", fbw, fbh, wantW, wantH)
 	}
 	// Verify downsampleLinearFloat preserved the bright right half (not stride-scrambled or cropped).
 	dr, _, _, _ := downsampleLinearFloat(lin.R, lin.G, lin.B, lin.A, exrW, exrH, fbw, fbh)

@@ -11,19 +11,24 @@ import (
 	"strings"
 
 	"aicsiy/internal/archive"
+	"aicsiy/internal/radiance"
 )
 
-// SourceMetadata holds raw EXIF (TIFF payload), XMP XML, and ICC profile bytes
-// extracted from a source image so edited exports preserve camera info, GPS, timestamps, and color profiles.
+// SourceMetadata holds raw EXIF (TIFF payload), XMP XML, IPTC (APP13), ICC profile bytes,
+// and CICP color signaling extracted from a source image so edited exports preserve camera info,
+// GPS, timestamps, IPTC captions, and wide-gamut color profiles.
 type SourceMetadata struct {
-	EXIF []byte // Raw TIFF payload starting with "II*\0" or "MM\0*" (without "Exif\0\0")
-	XMP  []byte // Raw UTF-8 XMP XML document
-	ICC  []byte // Raw ICC color profile bytes
+	EXIF          []byte // Raw TIFF payload starting with "II*\0" or "MM\0*" (without "Exif\0\0")
+	XMP           []byte // Raw UTF-8 XMP XML document
+	ICC           []byte // Raw ICC color profile bytes
+	IPTC          []byte // Raw JPEG APP13 Photoshop 3.0 / IPTC payload
+	CICPPrimaries uint16 // Detected CICP primaries (e.g. 12 = Display P3, 9 = BT.2020)
+	CICPTransfer  uint16 // Detected CICP transfer (e.g. 13 = sRGB, 16 = PQ, 18 = HLG)
 }
 
-// IsEmpty reports whether no metadata blocks were extracted.
+// IsEmpty reports whether no embeddable metadata blocks were extracted.
 func (m SourceMetadata) IsEmpty() bool {
-	return len(m.EXIF) == 0 && len(m.XMP) == 0 && len(m.ICC) == 0
+	return len(m.EXIF) == 0 && len(m.XMP) == 0 && len(m.ICC) == 0 && len(m.IPTC) == 0
 }
 
 // ExtractMetadataFile reads path and extracts EXIF, XMP, and ICC blocks across JPEG, PNG, WebP,
@@ -91,9 +96,14 @@ func ExtractMetadata(data []byte) SourceMetadata {
 	case bytes.Equal(data[:4], []byte("8BPS")):
 		return extractPSDMetadata(data)
 	case isISOBMFFHeader(data):
+		if len(data) >= 12 && string(data[8:12]) == "crx " {
+			return extractCR3MetadataReader(bytes.NewReader(data), int64(len(data)))
+		}
 		return extractISOBMFFMetadataBytes(data)
 	case isJXLContainerHeader(data):
 		return extractJXLMetadata(data)
+	case len(data) >= 2 && data[0] == 0xFF && data[1] == 0x0A:
+		return extractJXLCodestreamCICP(data)
 	}
 	return SourceMetadata{}
 }
@@ -154,6 +164,11 @@ func extractJPEGMetadata(data []byte) SourceMetadata {
 					}
 				}
 			}
+		case 0xED: // APP13: Photoshop 3.0 / IPTC
+			if len(meta.IPTC) == 0 && len(payload) > 14 &&
+				(bytes.HasPrefix(payload, []byte("Photoshop 3.0\x00")) || bytes.Contains(payload[:min(len(payload), 32)], []byte("8BIM"))) {
+				meta.IPTC = bytes.Clone(payload)
+			}
 		}
 	}
 
@@ -169,6 +184,10 @@ func extractJPEGMetadata(data []byte) SourceMetadata {
 
 func extractPNGMetadata(data []byte) SourceMetadata {
 	var meta SourceMetadata
+	if prim, tr := radiance.PNGColor(data); prim != 0 || tr != 0 {
+		meta.CICPPrimaries = prim
+		meta.CICPTransfer = tr
+	}
 	pos := 8
 	for pos+12 <= len(data) {
 		chunkLen := int(binary.BigEndian.Uint32(data[pos : pos+4]))
@@ -372,6 +391,116 @@ func ResetEXIFOrientation(tiff []byte) []byte {
 	return out
 }
 
+// PatchEXIFDimensions updates ExifIFD PixelXDimension (0xA002) / PixelYDimension (0xA003)
+// (and IFD0 ImageWidth 0x0100 / ImageLength 0x0101 if present) on a cloned EXIF TIFF buffer
+// so cropped/resized exports report accurate dimensions in metadata inspectors.
+func PatchEXIFDimensions(tiff []byte, width, height int) []byte {
+	if len(tiff) < 14 || width <= 0 || height <= 0 {
+		return bytes.Clone(tiff)
+	}
+	var bo binary.ByteOrder
+	switch {
+	case tiff[0] == 'I' && tiff[1] == 'I' && tiff[2] == 0x2A && tiff[3] == 0x00:
+		bo = binary.LittleEndian
+	case tiff[0] == 'M' && tiff[1] == 'M' && tiff[2] == 0x00 && tiff[3] == 0x2A:
+		bo = binary.BigEndian
+	default:
+		return bytes.Clone(tiff)
+	}
+	out := bytes.Clone(tiff)
+	patchDim := func(ifdOff int, wTag, hTag uint16) int {
+		if ifdOff < 8 || ifdOff+2 > len(out) {
+			return 0
+		}
+		cnt := int(bo.Uint16(out[ifdOff : ifdOff+2]))
+		off := ifdOff + 2
+		var exifPtr int
+		for i := 0; i < cnt && off+12 <= len(out); i++ {
+			tag := bo.Uint16(out[off : off+2])
+			typ := bo.Uint16(out[off+2 : off+4])
+			valCnt := bo.Uint32(out[off+4 : off+8])
+			if tag == 0x8769 && (typ == 4 || typ == 3) && valCnt == 1 {
+				if typ == 4 {
+					exifPtr = int(bo.Uint32(out[off+8 : off+12]))
+				} else {
+					exifPtr = int(bo.Uint16(out[off+8 : off+10]))
+				}
+			}
+			if (tag == wTag || tag == hTag) && valCnt == 1 {
+				v := width
+				if tag == hTag {
+					v = height
+				}
+				if typ == 3 && v <= 0xFFFF {
+					bo.PutUint16(out[off+8:off+10], uint16(v))
+				} else if typ == 4 {
+					bo.PutUint32(out[off+8:off+12], uint32(v))
+				}
+			}
+			off += 12
+		}
+		return exifPtr
+	}
+	ifd0Off := int(bo.Uint32(out[4:8]))
+	exifOff := patchDim(ifd0Off, 0x0100, 0x0101)
+	if exifOff >= 8 && exifOff+2 <= len(out) {
+		patchDim(exifOff, 0xA002, 0xA003)
+	}
+	return out
+}
+
+// ResetXMPOrientation rewrites any tiff:Orientation attribute or element value in XMP XML to "1"
+// so pixel-baked exports are never double-rotated by XMP-aware viewers.
+func ResetXMPOrientation(xmp []byte) []byte {
+	if len(xmp) == 0 || !bytes.Contains(xmp, []byte("tiff:Orientation")) {
+		return xmp
+	}
+	out := bytes.Clone(xmp)
+	const attrKey = "tiff:Orientation="
+	for i := 0; i < len(out); {
+		idx := bytes.Index(out[i:], []byte(attrKey))
+		if idx < 0 {
+			break
+		}
+		p := i + idx + len(attrKey)
+		if p+2 < len(out) && (out[p] == '"' || out[p] == '\'') {
+			q := out[p]
+			end := bytes.IndexByte(out[p+1:], q)
+			if end >= 1 && end <= 2 {
+				repl := make([]byte, 0, len(out)-end+1)
+				repl = append(repl, out[:p+1]...)
+				repl = append(repl, '1')
+				repl = append(repl, out[p+1+end:]...)
+				out = repl
+				i = p + 3
+				continue
+			}
+		}
+		i = p
+	}
+	const elemOpen = "<tiff:Orientation>"
+	const elemClose = "</tiff:Orientation>"
+	for i := 0; i < len(out); {
+		idx := bytes.Index(out[i:], []byte(elemOpen))
+		if idx < 0 {
+			break
+		}
+		p := i + idx + len(elemOpen)
+		end := bytes.Index(out[p:], []byte(elemClose))
+		if end >= 1 && end <= 8 {
+			repl := make([]byte, 0, len(out)-end+1)
+			repl = append(repl, out[:p]...)
+			repl = append(repl, '1')
+			repl = append(repl, out[p+end:]...)
+			out = repl
+			i = p + 1 + len(elemClose)
+			continue
+		}
+		i = p
+	}
+	return out
+}
+
 // StripEXIFThumbnail returns a copy of raw TIFF EXIF bytes with IFD1 disconnected (IFD0 nextIFD=0)
 // and any embedded IFD1 JPEG thumbnail bytes zeroed out, so cropped/mosaicked exports never leak
 // stale unedited imagery while retaining all IFD0 / ExifIFD / GPSIFD camera metadata intact.
@@ -501,8 +630,8 @@ func readTIFFOrientationQuick(tiff []byte) int {
 	return 1
 }
 
-// InjectMetadata inserts preserved EXIF (with Orientation reset to 1), XMP, and ICC metadata
-// into encoded JPEG, PNG, WebP, or TIFF output bytes.
+// InjectMetadata inserts preserved EXIF (with Orientation reset to 1), XMP (with tiff:Orientation reset),
+// IPTC (JPEG APP13), and ICC metadata into encoded JPEG, PNG, WebP, TIFF, AVIF, or JXL output bytes.
 func InjectMetadata(encoded []byte, ext string, meta SourceMetadata) []byte {
 	if len(encoded) == 0 || meta.IsEmpty() {
 		return encoded
@@ -516,6 +645,10 @@ func InjectMetadata(encoded []byte, ext string, meta SourceMetadata) []byte {
 		return injectWebPMetadata(encoded, meta)
 	case ".tif", ".tiff":
 		return injectTIFFMetadata(encoded, meta)
+	case ".avif":
+		return injectAVIFMetadata(encoded, meta)
+	case ".jxl":
+		return injectJXLMetadata(encoded, meta, false)
 	default:
 		return encoded
 	}
@@ -525,7 +658,7 @@ func injectJPEGMetadata(jpegBytes []byte, meta SourceMetadata) []byte {
 	if len(jpegBytes) < 4 || jpegBytes[0] != 0xFF || jpegBytes[1] != 0xD8 {
 		return jpegBytes
 	}
-	// Preserve JFIF APP0 right after SOI if present, then insert EXIF / XMP / ICC segments.
+	// Preserve JFIF APP0 right after SOI if present, then insert EXIF / XMP / IPTC / ICC segments.
 	insertPos := 2
 	if len(jpegBytes) >= 6 && jpegBytes[2] == 0xFF && jpegBytes[3] == 0xE0 {
 		segLen := int(binary.BigEndian.Uint16(jpegBytes[4:6]))
@@ -535,19 +668,39 @@ func injectJPEGMetadata(jpegBytes []byte, meta SourceMetadata) []byte {
 	}
 
 	var extra bytes.Buffer
-	if len(meta.EXIF) > 0 && len(meta.EXIF)+8 <= 65535 {
-		exif := ResetEXIFOrientation(meta.EXIF)
-		segLen := uint16(2 + 6 + len(exif))
-		extra.Write([]byte{0xFF, 0xE1, byte(segLen >> 8), byte(segLen)})
-		extra.WriteString("Exif\x00\x00")
-		extra.Write(exif)
+	if len(meta.EXIF) > 0 {
+		exif := meta.EXIF
+		if len(exif)+8 > 65535 {
+			// Oversized EXIF (typically large camera MakerNotes >64KB): fall back to compact EXIF
+			// (IFD0 + ExifIFD + GPSIFD) instead of silently dropping all camera/GPS metadata.
+			if compact := extractCompactTIFFEXIF(bytes.NewReader(exif), int64(len(exif))); len(compact) > 0 && len(compact)+8 <= 65535 {
+				exif = compact
+			} else {
+				exif = nil
+			}
+		}
+		if len(exif) > 0 && len(exif)+8 <= 65535 {
+			exif = ResetEXIFOrientation(exif)
+			segLen := uint16(2 + 6 + len(exif))
+			extra.Write([]byte{0xFF, 0xE1, byte(segLen >> 8), byte(segLen)})
+			extra.WriteString("Exif\x00\x00")
+			extra.Write(exif)
+		}
 	}
-	if len(meta.XMP) > 0 && len(meta.XMP)+31 <= 65535 {
-		const xmpHdr = "http://ns.adobe.com/xap/1.0/\x00"
-		segLen := uint16(2 + len(xmpHdr) + len(meta.XMP))
-		extra.Write([]byte{0xFF, 0xE1, byte(segLen >> 8), byte(segLen)})
-		extra.WriteString(xmpHdr)
-		extra.Write(meta.XMP)
+	if len(meta.XMP) > 0 {
+		xmp := ResetXMPOrientation(meta.XMP)
+		if len(xmp)+31 <= 65535 {
+			const xmpHdr = "http://ns.adobe.com/xap/1.0/\x00"
+			segLen := uint16(2 + len(xmpHdr) + len(xmp))
+			extra.Write([]byte{0xFF, 0xE1, byte(segLen >> 8), byte(segLen)})
+			extra.WriteString(xmpHdr)
+			extra.Write(xmp)
+		}
+	}
+	if len(meta.IPTC) > 0 && len(meta.IPTC)+2 <= 65535 {
+		segLen := uint16(2 + len(meta.IPTC))
+		extra.Write([]byte{0xFF, 0xED, byte(segLen >> 8), byte(segLen)})
+		extra.Write(meta.IPTC)
 	}
 	if len(meta.ICC) > 0 {
 		const maxChunk = 65519 // 65535 - 2(len) - 12("ICC_PROFILE\0") - 2(seq/cnt)
@@ -623,7 +776,7 @@ func injectPNGMetadata(pngBytes []byte, meta SourceMetadata) []byte {
 	if len(meta.XMP) > 0 {
 		var itxt bytes.Buffer
 		itxt.WriteString("XML:com.adobe.xmp\x00\x00\x00\x00\x00")
-		itxt.Write(meta.XMP)
+		itxt.Write(ResetXMPOrientation(meta.XMP))
 		writePNGChunk(&chunks, "iTXt", itxt.Bytes())
 	}
 	if chunks.Len() == 0 {
@@ -702,7 +855,7 @@ func injectWebPMetadata(webpBytes []byte, meta SourceMetadata) []byte {
 		writeChunk("EXIF", ResetEXIFOrientation(meta.EXIF))
 	}
 	if len(meta.XMP) > 0 {
-		writeChunk("XMP ", meta.XMP)
+		writeChunk("XMP ", ResetXMPOrientation(meta.XMP))
 	}
 
 	var out bytes.Buffer
