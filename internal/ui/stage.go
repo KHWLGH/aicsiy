@@ -326,6 +326,7 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 			a.noteInteractiveGesture(ev.Time)
 			if ev.Scale > 0 {
 				st.Viewport.ZoomAt(ev.X, ev.Y, stageW, stageH, imgW, imgH, ev.Scale, insets)
+				a.requestFullResIfNeeded(st.Playlist.Current(), st.Viewport, false)
 			}
 			return true
 		case myui.InputScroll:
@@ -560,6 +561,7 @@ func (a *AppUI) buildCanvasSurface(
 			a.noteInteractiveGesture(ev.Time)
 			if ev.Scale > 0 {
 				st.Viewport.ZoomAt(ev.X, ev.Y, stageW, stageH, imgW, imgH, ev.Scale, insets)
+				a.requestFullResIfNeeded(st.Playlist.Current(), st.Viewport, false)
 			}
 			return true
 		case myui.InputScroll:
@@ -617,6 +619,9 @@ func (a *AppUI) buildCanvasSurface(
 			if ev.Button == 0 && ev.Clicks >= 2 && (st.Mode == app.ModeInspect || st.Mode == app.ModeAnnotate) {
 				a.stage.panning = false
 				st.Viewport.ToggleFitOrActual(ev.X, ev.Y, stageW, stageH, imgW, imgH, insets)
+				if !st.Viewport.FitMode {
+					a.requestFullResIfNeeded(st.Playlist.Current(), st.Viewport, true)
+				}
 				return true
 			}
 			if (ev.Button == 0 && pannable && (st.Mode == app.ModeInspect || spaceHeld || st.Mode == app.ModeAnnotate)) || (ev.Button == 2 && !a.spotHealActive()) {
@@ -750,10 +755,9 @@ func (a *AppUI) buildCanvasSurface(
 					}
 				}
 				// For tall/wide oversized raster images (e.g. long screenshots / comics >12288px), stream crisp 1024px
-				// full-resolution tiles for the visible viewport once zoomed past the capped overview texture (including 90° rotate & flip!).
-				// Defer synchronous tile slicing during active interactive pan/zoom/resize so motion stays butter-smooth on the overview texture;
-				// crisp tiles draw immediately once the ~70ms settle timer finishes.
-				if pageAsset.HasRasterTiles() && !a.Recipe.IsModified() && !showClip && !st.Viewport.Pixelated && pageAsset.Bitmap != nil && !a.isContinuousGestureActive() {
+				// full-resolution tiles asynchronously for the visible viewport once zoomed past the capped overview
+				// texture (including 90° rotate & flip!), smoothly falling back to the overview while tiles slice off-thread.
+				if pageAsset.HasRasterTiles() && !a.Recipe.IsModified() && !showClip && !st.Viewport.Pixelated && pageAsset.Bitmap != nil {
 					bw, bh := pageAsset.Bitmap.Size()
 					rotSwap := st.Viewport.Rotation90 == 90 || st.Viewport.Rotation90 == 270
 					if rotSwap {
@@ -761,8 +765,14 @@ func (a *AppUI) buildCanvasSurface(
 					}
 					if pageDst.W*dpiScale > float32(bw)*1.02 || pageDst.H*dpiScale > float32(bh)*1.02 {
 						used := false
+						var tileOpts decoder.RasterRegionOptions
+						if st.Host != nil {
+							tileOpts.OnReady = func() {
+								st.Host.Update(func() {})
+							}
+						}
 						p.Clip(pageDst, 0, func() {
-							used = pageAsset.DrawRasterRegionTransformed(p, pageDst, clipRect, st.Viewport.Rotation90, st.Viewport.FlipH, st.Viewport.FlipV)
+							used = pageAsset.DrawRasterRegionTransformed(p, pageDst, clipRect, st.Viewport.Rotation90, st.Viewport.FlipH, st.Viewport.FlipV, tileOpts)
 						})
 						if used {
 							a.clearGraderAssetRefs()

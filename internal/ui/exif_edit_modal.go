@@ -13,6 +13,7 @@ import (
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/archive"
+	"aicsiy/internal/editor"
 	"aicsiy/internal/imgmeta"
 	"aicsiy/internal/platform"
 
@@ -22,8 +23,15 @@ import (
 var errEXIFEditUnavailable = errors.New("exif edit writer unavailable")
 
 // updateEditableEXIFFn persists edited basic EXIF metadata (DateTimeOriginal, Description, Artist, Copyright)
-// atomically to path without re-encoding pixels. Wired by integrator to editor.UpdateEditableEXIF.
-var updateEditableEXIFFn func(path, dateTime, desc, artist, copyright string) error = defaultUpdateEditableEXIF
+// atomically to path without re-encoding pixels.
+var updateEditableEXIFFn func(path, dateTime, desc, artist, copyright string) error = func(path, dateTime, desc, artist, copyright string) error {
+	return editor.UpdateEditableEXIF(path, editor.EditableEXIF{
+		DateTimeOriginal: dateTime,
+		Description:      desc,
+		Artist:           artist,
+		Copyright:        copyright,
+	})
+}
 
 func defaultUpdateEditableEXIF(path, dateTime, desc, artist, copyright string) error {
 	return errEXIFEditUnavailable

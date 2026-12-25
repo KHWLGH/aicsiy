@@ -480,7 +480,7 @@ func (job imageExport) encode(destination string, overwrite bool, hdrWarning str
 		ext := filepath.Ext(path)
 		return strings.EqualFold(ext, ".jpg") || strings.EqualFold(ext, ".jpeg")
 	}
-	if !job.options.StripEXIF && job.options.Frame.Style == editor.FrameNone && !job.options.Watermark.Enabled &&
+	if job.options.Frame.Style == editor.FrameNone && !job.options.Watermark.Enabled &&
 		job.frame == nil && job.page == 0 && isJPEG(job.source) && isJPEG(destination) && job.recipe.CanLosslessRotateFlip(job.rotation90, len(job.annotations.Items)) {
 		var raw []byte
 		var readErr error
@@ -490,7 +490,11 @@ func (job imageExport) encode(destination string, overwrite bool, hdrWarning str
 			raw, readErr = os.ReadFile(job.source)
 		}
 		if readErr == nil {
-			if rotated, ok := editor.TryLosslessJPEGRotate(raw, job.rotation90, job.recipe.FlipH, job.recipe.FlipV); ok {
+			if job.options.StripEXIF {
+				if rotated, ok := editor.TryLosslessJPEGRotateDCT(raw, job.rotation90, job.recipe.FlipH, job.recipe.FlipV, true); ok {
+					return rotated, true, nil
+				}
+			} else if rotated, ok := editor.TryLosslessJPEGRotate(raw, job.rotation90, job.recipe.FlipH, job.recipe.FlipV); ok {
 				return rotated, true, nil
 			}
 		}

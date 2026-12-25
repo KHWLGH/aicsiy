@@ -208,6 +208,7 @@ func (a *AppUI) copyCurrentFileToClipboard(c *myui.Context) {
 		a.toastError(c, a.tr().ToastCopyFailed+err.Error())
 		return
 	}
+	a.State.MarkClipboardNonSensitive()
 	if c != nil {
 		c.Toast(a.tr().ToastCopyFileClip)
 	}
@@ -330,6 +331,7 @@ func trackEncryptedPrintTemp(path string) {
 	if path == "" {
 		return
 	}
+	platform.RegisterSensitiveTempFile(path)
 	encryptedPrintTempsMu.Lock()
 	encryptedPrintTemps = append(encryptedPrintTemps, path)
 	encryptedPrintTempsMu.Unlock()

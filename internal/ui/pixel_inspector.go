@@ -104,7 +104,9 @@ func (a *AppUI) setPixelInspectorActive(c *myui.Context, active bool) {
 	a.pixelInsp.pointerDown = false
 	a.pixelInsp.dragging = false
 	a.pixelInsp.rulerActive = false
-	if !active {
+	if active {
+		a.requestFullResIfNeeded(a.activeTargetPath(), a.State.Viewport, true)
+	} else {
 		a.clearPixelInspectorSource()
 	}
 	if c != nil {

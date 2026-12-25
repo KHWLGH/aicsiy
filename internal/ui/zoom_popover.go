@@ -123,6 +123,7 @@ func (a *AppUI) handleCanvasWheelZoom(ev myui.InputEvent, stageW, stageH, imgW, 
 		cur := st.Viewport.EffectiveScale(stageW, stageH, imgW, imgH, insets)
 		target := cur * float32(math.Pow(1.012, clampF64(float64(-ev.DY), -40, 40)))
 		st.Viewport.SetScaleContinuous(ev.X, ev.Y, stageW, stageH, imgW, imgH, target, true, insets)
+		a.requestFullResIfNeeded(st.Playlist.Current(), st.Viewport, false)
 		return
 	}
 	var factor float32 = 1.0
@@ -133,6 +134,7 @@ func (a *AppUI) handleCanvasWheelZoom(ev myui.InputEvent, stageW, stageH, imgW, 
 	}
 	if factor != 1.0 {
 		st.Viewport.ZoomAt(ev.X, ev.Y, stageW, stageH, imgW, imgH, factor, insets)
+		a.requestFullResIfNeeded(st.Playlist.Current(), st.Viewport, false)
 	}
 }
 

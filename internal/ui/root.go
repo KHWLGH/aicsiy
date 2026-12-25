@@ -74,6 +74,7 @@ type AppUI struct {
 	annotateUI         AnnotateUIState
 	grader             *editor.GPUGrader
 	compareGrader      *editor.GPUGrader
+	displayLUTKeys     map[*editor.GPUGrader]displayICCLUTKey
 	compareUI          CompareUIState
 	dial               DialState
 	cropDrag           CropDragState
@@ -917,8 +918,8 @@ func NewAppUI(state *app.State) *AppUI {
 		dpi := float64(safePixelScale(p.Scale()))
 		logicalMipShrink := computeLogicalMipShrink(asset.Width, asset.Height, dst, dpi, crop, a.State.Viewport.Rotation90)
 		displayMipShrink := computeDisplayMipShrink(asset, dst, dpi, crop, a.State.Viewport.Rotation90)
-		if asset.IsFitProxy() && (displayMipShrink < 1.05 || a.isEditingMode()) && a.State != nil && a.State.Cache != nil {
-			a.State.Cache.EnsureFullRes(asset.Path)
+		if asset.IsFitProxy() && (displayMipShrink < 1.05 || a.isEditingMode() || a.pixelInsp.active || (!a.State.Viewport.FitMode && !a.State.Viewport.FitWidthMode && !a.State.Viewport.FitHeightMode && a.State.Viewport.Scale >= a.State.Viewport.ActualScale()*0.98)) && a.State != nil && a.State.Cache != nil {
+			a.State.Cache.RequestFullRes(asset.Path)
 		}
 		a.grader.FloatMode = 0
 		a.grader.HDRInput = false
@@ -975,6 +976,7 @@ func NewAppUI(state *app.State) *AppUI {
 		a.grader.CICPTransfer = sel.cicpTransfer
 		a.grader.GainMap = sel.gainMap
 		a.grader.DisplayHeadroom = computeDisplayHeadroom(p, hdrDisplay)
+		a.syncGraderDisplayICCLUT(a.grader, asset, sel)
 		// Engage fast bilinear resampling during interactive motion, while preserving exact
 		// 1-tap crispness for Pixelated mode and snapped 1:1 physical panning.
 		fastResample := a.interactiveFastResample &&
@@ -1087,6 +1089,7 @@ func NewAppUI(state *app.State) *AppUI {
 		a.paradeCache.valid = false
 		a.paradeCache.thumb = nil
 		a.clearGraderAssetRefs()
+		a.clearAllGraderDisplayICCLUTs()
 		a.clearStageAsyncCaches()
 		a.clearPixelInspectorSource()
 		if prevColorChanged != nil {
@@ -2834,12 +2837,14 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		if fw, fh := compareAssetDims(fAsset); fw > 0 && fh > 0 {
 			st.CompareFocusedSlot().Viewport.SetActualSize(-1, -1, pW, pH, fw, fh, pIns)
 			a.syncComparePartner(st.Compare.Focus, pW, pH, pIns)
+			a.requestFullResIfNeeded(st.CompareFocusedPath(), st.CompareFocusedSlot().Viewport, true)
 		}
 		a.wakeChrome()
 		return
 	}
 	if imgW > 0 && a.matchShortcut(c, app.ShortcutActualSize, false) {
 		st.Viewport.SetActualSize(-1, -1, stageW, stageH, imgW, imgH, insets)
+		a.requestFullResIfNeeded(st.Playlist.Current(), st.Viewport, true)
 		a.wakeChrome()
 		return
 	}
@@ -2891,6 +2896,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			cx, cy := app.AnchorCenter(pW, pH, pIns)
 			st.CompareFocusedSlot().Viewport.ZoomAt(cx, cy, pW, pH, fw, fh, 1.25, pIns)
 			a.syncComparePartner(st.Compare.Focus, pW, pH, pIns)
+			a.requestFullResIfNeeded(st.CompareFocusedPath(), st.CompareFocusedSlot().Viewport, false)
 		}
 		a.wakeChrome()
 		return
@@ -2898,6 +2904,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	if imgW > 0 && a.matchShortcut(c, app.ShortcutZoomIn, true) {
 		cx, cy := app.AnchorCenter(stageW, stageH, insets)
 		st.Viewport.ZoomAt(cx, cy, stageW, stageH, imgW, imgH, 1.25, insets)
+		a.requestFullResIfNeeded(st.Playlist.Current(), st.Viewport, false)
 		a.wakeChrome()
 		return
 	}
@@ -3533,6 +3540,7 @@ func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
 	_, asset, _ := a.activeAsset()
 	animFrame := captureAssetAnimFrame(asset)
 	pageIdx := assetPageIndex(asset)
+	fromEncryptedArchive := archive.IsVirtualPath(curPath) && a.State.Playlist.IsArchiveEncrypted()
 
 	if c != nil {
 		c.Toast(tr.ToastCopyingImg)
@@ -3561,6 +3569,11 @@ func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
 			a.pushToastError(tr.ToastCopyFailed + err.Error())
 			return
 		}
+		if fromEncryptedArchive {
+			a.State.MarkClipboardFromEncryptedArchive(pngBytes)
+		} else {
+			a.State.MarkClipboardNonSensitive()
+		}
 		a.pushToast(tr.ToastCopiedImg)
 	}()
 }
@@ -3579,6 +3592,124 @@ func captureAssetAnimFrame(asset *decoder.Asset) image.Image {
 func (a *AppUI) captureCurrentAnimFrame() image.Image {
 	_, asset, _ := a.activeAsset()
 	return captureAssetAnimFrame(asset)
+}
+
+type displayICCLUTKey struct {
+	active  bool
+	dstProf *radiance.ICCProfile
+	intent  radiance.RenderIntent
+}
+
+// shouldApplyGPUDisplayICCLUT reports whether GPU 33^3 Display ICC 3D LUT proofing should be
+// enabled for this draw call. Standard SDR assets and Gain-Map SDR base layers already have
+// EffectiveDisplayICCProfile() baked during CPU decoding, so enabling the GPU LUT for them
+// would double-apply monitor ICC color management! Only non-GainMap HDR assets (Linear float
+// or CICP PQ/HLG) rendered onto SDR proof paths (floatMode != 2) safely apply the GPU LUT.
+func shouldApplyGPUDisplayICCLUT(asset *decoder.Asset, sel graderInputSelection) bool {
+	if asset == nil || !asset.IsHDR() || asset.GainMap != nil {
+		return false
+	}
+	if sel.floatMode == 2 {
+		return false
+	}
+	return true
+}
+
+func (a *AppUI) clearAllGraderDisplayICCLUTs() {
+	if a == nil {
+		return
+	}
+	if a.grader != nil {
+		a.grader.ClearDisplayICCLUT()
+	}
+	if a.compareGrader != nil {
+		a.compareGrader.ClearDisplayICCLUT()
+	}
+	for _, g := range a.compareUI.quadGraders {
+		if g != nil {
+			g.ClearDisplayICCLUT()
+		}
+	}
+	clear(a.displayLUTKeys)
+}
+
+func (a *AppUI) syncGraderDisplayICCLUT(grader *editor.GPUGrader, asset *decoder.Asset, sel graderInputSelection) {
+	if grader == nil {
+		return
+	}
+	if !shouldApplyGPUDisplayICCLUT(asset, sel) {
+		grader.ClearDisplayICCLUT()
+		if a != nil && a.displayLUTKeys != nil {
+			delete(a.displayLUTKeys, grader)
+		}
+		return
+	}
+	if !radiance.ColorManagementEnabled() {
+		grader.ClearDisplayICCLUT()
+		if a != nil && a.displayLUTKeys != nil {
+			delete(a.displayLUTKeys, grader)
+		}
+		return
+	}
+	dstProf := radiance.EffectiveDisplayICCProfile()
+	if dstProf == nil || dstProf.IsSRGB() {
+		grader.ClearDisplayICCLUT()
+		if a != nil && a.displayLUTKeys != nil {
+			delete(a.displayLUTKeys, grader)
+		}
+		return
+	}
+	key := displayICCLUTKey{
+		active:  true,
+		dstProf: dstProf,
+		intent:  radiance.ActiveRenderIntent(),
+	}
+	if a != nil && grader.HasDisplayICCLUT() && a.displayLUTKeys[grader] == key {
+		return
+	}
+	if rgba, w, h, n, ok := radiance.BuildDisplayICCLUT33Slice(); ok {
+		grader.SetDisplayICCLUT(rgba, w, h, n)
+		if a != nil {
+			if a.displayLUTKeys == nil {
+				a.displayLUTKeys = make(map[*editor.GPUGrader]displayICCLUTKey, 4)
+			}
+			a.displayLUTKeys[grader] = key
+		}
+	} else {
+		grader.ClearDisplayICCLUT()
+		if a != nil && a.displayLUTKeys != nil {
+			delete(a.displayLUTKeys, grader)
+		}
+	}
+}
+
+// requestFullResIfNeeded promotes a cached FitProxy asset to full-resolution L0 whenever
+// the user switches to 1:1, zooms past the FitProxy bitmap resolution, or enters Quick Edit,
+// Annotate, or Pixel Inspector.
+func (a *AppUI) requestFullResIfNeeded(path string, vp app.Viewport, force bool) {
+	if a == nil || a.State == nil || a.State.Cache == nil || path == "" {
+		return
+	}
+	if force || a.isEditingMode() || a.pixelInsp.active {
+		a.State.Cache.RequestFullRes(path)
+		return
+	}
+	_, asset, _ := a.State.Cache.Get(path)
+	if asset == nil || !asset.IsFitProxy() || vp.FitMode {
+		return
+	}
+	if !vp.FitWidthMode && !vp.FitHeightMode && vp.Scale >= vp.ActualScale()*0.98 {
+		a.State.Cache.RequestFullRes(path)
+		return
+	}
+	if asset.Bitmap != nil && asset.Width > 0 && asset.Height > 0 {
+		bw, bh := asset.Bitmap.Size()
+		dpi := float64(vp.DeviceRatio())
+		if float64(vp.Scale)*dpi*float64(asset.Width) > float64(bw)*0.95 ||
+			float64(vp.Scale)*dpi*float64(asset.Height) > float64(bh)*0.95 {
+			a.State.Cache.RequestFullRes(path)
+		}
+	}
 }
 
 type graderInputSelection struct {

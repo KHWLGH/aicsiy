@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math"
@@ -243,8 +244,11 @@ type State struct {
 	hydrateMu           sync.Mutex
 	pendingHydrate      *Playlist
 	pendingHydrateGen   uint64
-	pageDimsMu          sync.RWMutex
-	pageDims            map[string][2]int
+	pageDimsMu           sync.RWMutex
+	pageDims             map[string][2]int
+	sensitiveClipMu      sync.Mutex
+	sensitiveClipActive  bool
+	sensitiveClipDigests map[[32]byte]struct{}
 }
 
 func (s *State) syncNotifyMirrors() {
@@ -408,6 +412,7 @@ func NewState(host WindowHost) *State {
 	s.Cache.NeighborFitDecode = decoder.DecodeFitProxy
 	s.Cache.FitProxyMaxSide = s.FitProxyMaxSide
 	s.Cache.FullNeighborMode = s.fullNeighbor.Load
+	s.Cache.PrimaryFitOnDemand = true
 	return s
 }
 
@@ -1934,6 +1939,58 @@ func (s *State) applyOpenViewMode() {
 	s.PureCanvas = s.Settings.OpenView == OpenViewPureCanvas
 }
 
+// MarkClipboardFromEncryptedArchive records that the clipboard image originated from an
+// encrypted archive so any temporary PNG materialized during paste is registered for secure
+// zero-wipe deletion on process exit.
+func (s *State) MarkClipboardFromEncryptedArchive(pngBytes []byte) {
+	if s == nil {
+		return
+	}
+	s.sensitiveClipMu.Lock()
+	s.sensitiveClipActive = true
+	if len(pngBytes) > 0 {
+		if s.sensitiveClipDigests == nil {
+			s.sensitiveClipDigests = make(map[[32]byte]struct{}, 8)
+		} else if len(s.sensitiveClipDigests) >= 16 {
+			clear(s.sensitiveClipDigests)
+		}
+		s.sensitiveClipDigests[sha256.Sum256(pngBytes)] = struct{}{}
+	}
+	s.sensitiveClipMu.Unlock()
+}
+
+// MarkClipboardNonSensitive clears the active encrypted-archive clipboard flag after a
+// non-encrypted image or file is written to the clipboard.
+func (s *State) MarkClipboardNonSensitive() {
+	if s == nil {
+		return
+	}
+	s.sensitiveClipMu.Lock()
+	s.sensitiveClipActive = false
+	s.sensitiveClipMu.Unlock()
+}
+
+// IsClipboardImageSensitive reports whether materialized clipboard PNG bytes should be treated
+// as sensitive encrypted-archive plaintext and wiped on process exit.
+func (s *State) IsClipboardImageSensitive(pngBytes []byte) bool {
+	if s == nil {
+		return false
+	}
+	if s.Playlist != nil && s.Playlist.IsArchiveEncrypted() {
+		return true
+	}
+	s.sensitiveClipMu.Lock()
+	defer s.sensitiveClipMu.Unlock()
+	if s.sensitiveClipActive {
+		return true
+	}
+	if len(pngBytes) > 0 && len(s.sensitiveClipDigests) > 0 {
+		_, ok := s.sensitiveClipDigests[sha256.Sum256(pngBytes)]
+		return ok
+	}
+	return false
+}
+
 // MaterializeClipboardTargets reads image files or writes clipboard PNG bytes to a temp file,
 // returning local file paths that can be opened either in the current window or in a spawned window.
 func (s *State) MaterializeClipboardTargets() ([]string, bool) {
@@ -1962,6 +2019,9 @@ func (s *State) MaterializeClipboardTargets() ([]string, bool) {
 		if err := f.Close(); err != nil {
 			_ = os.Remove(dst)
 			return nil, false
+		}
+		if s.IsClipboardImageSensitive(pngBytes) {
+			platform.RegisterSensitiveTempFile(dst)
 		}
 		pruneTempClipboardDirAsync(dir, 23, dst)
 		return []string{dst}, true
@@ -2222,7 +2282,7 @@ func (s *State) SetEditTab(tab EditTab) {
 	s.SidebarOpen = true
 	s.EditTab = tab
 	if s.Cache != nil {
-		s.Cache.EnsureFullRes(s.Playlist.Current())
+		s.Cache.RequestFullRes(s.Playlist.Current())
 	}
 
 	switch tab {

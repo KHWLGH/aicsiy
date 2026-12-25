@@ -477,7 +477,7 @@ func (a *AppUI) drawCompareSlotImage(
 		}
 
 		// Oversized raster streaming tiles when zoomed past overview cap.
-		if asset.HasRasterTiles() && !vp.Pixelated && asset.Bitmap != nil && !a.isContinuousGestureActive() {
+		if asset.HasRasterTiles() && !vp.Pixelated && asset.Bitmap != nil {
 			bw, bh := asset.Bitmap.Size()
 			rotSwap := vp.Rotation90 == 90 || vp.Rotation90 == 270
 			if rotSwap {
@@ -485,8 +485,14 @@ func (a *AppUI) drawCompareSlotImage(
 			}
 			if dst.W*dpiScale > float32(bw)*1.02 || dst.H*dpiScale > float32(bh)*1.02 {
 				used := false
+				var tileOpts decoder.RasterRegionOptions
+				if st.Host != nil {
+					tileOpts.OnReady = func() {
+						st.Host.Update(func() {})
+					}
+				}
 				p.Clip(dst, 0, func() {
-					used = asset.DrawRasterRegionTransformed(p, dst, clipRect, vp.Rotation90, vp.FlipH, vp.FlipV)
+					used = asset.DrawRasterRegionTransformed(p, dst, clipRect, vp.Rotation90, vp.FlipH, vp.FlipV, tileOpts)
 				})
 				if used {
 					if grader != nil {
@@ -526,8 +532,8 @@ func (a *AppUI) drawCompareSlotImage(
 		dpi := float64(dpiScale)
 		logicalMipShrink := computeLogicalMipShrink(asset.Width, asset.Height, dst, dpi, crop, vp.Rotation90)
 		displayMipShrink := computeDisplayMipShrink(asset, dst, dpi, crop, vp.Rotation90)
-		if asset.IsFitProxy() && displayMipShrink < 1.05 && st.Cache != nil {
-			st.Cache.EnsureFullRes(asset.Path)
+		if asset.IsFitProxy() && (displayMipShrink < 1.05 || (!vp.FitMode && !vp.FitWidthMode && !vp.FitHeightMode && vp.Scale >= vp.ActualScale()*0.98)) && st.Cache != nil {
+			st.Cache.RequestFullRes(asset.Path)
 		}
 
 		grader.FloatMode = 0
@@ -570,6 +576,7 @@ func (a *AppUI) drawCompareSlotImage(
 		grader.CICPTransfer = sel.cicpTransfer
 		grader.GainMap = sel.gainMap
 		grader.DisplayHeadroom = computeDisplayHeadroom(p, hdrDisplay)
+		a.syncGraderDisplayICCLUT(grader, asset, sel)
 		fastResample := a.interactiveFastResample && !vp.Pixelated && !(a.compareUI.panning && snapDst)
 		grader.SetFastResample(fastResample)
 		grader.DrawBitmap(p, dst, sel.bmp, asset.Width, asset.Height, rec, vp.Rotation90, vp.Pixelated, false, false)
