@@ -40,9 +40,13 @@ const (
 	ShortcutSlideshow     ShortcutID = "slideshow"
 	ShortcutRenameFile    ShortcutID = "rename_file"
 	ShortcutRefresh       ShortcutID = "refresh"
-	ShortcutTogglePlay    ShortcutID = "toggle_play"
-	ShortcutPrevFrame     ShortcutID = "prev_frame"
-	ShortcutNextFrame     ShortcutID = "next_frame"
+	ShortcutTogglePlay     ShortcutID = "toggle_play"
+	ShortcutPrevFrame      ShortcutID = "prev_frame"
+	ShortcutNextFrame      ShortcutID = "next_frame"
+	ShortcutPixelInspector ShortcutID = "pixel_inspector"
+	ShortcutQuickTriage    ShortcutID = "quick_triage"
+	ShortcutToggleDualPage ShortcutID = "toggle_dual_page"
+	ShortcutCompareDiff    ShortcutID = "compare_diff"
 
 	// Group 2: Quick Edit & Annotate
 	ShortcutQuickEdit    ShortcutID = "quick_edit"
@@ -58,6 +62,20 @@ const (
 	ShortcutFlipV        ShortcutID = "flip_v"
 	ShortcutCopyRecipe   ShortcutID = "copy_recipe"
 	ShortcutPasteRecipe  ShortcutID = "paste_recipe"
+
+	// Group 2b: Dedicated Annotation Tools (ScopeAnnotate)
+	ShortcutAnnSelect    ShortcutID = "ann_tool_select"
+	ShortcutAnnArrow     ShortcutID = "ann_tool_arrow"
+	ShortcutAnnLine      ShortcutID = "ann_tool_line"
+	ShortcutAnnRect      ShortcutID = "ann_tool_rect"
+	ShortcutAnnEllipse   ShortcutID = "ann_tool_ellipse"
+	ShortcutAnnPen       ShortcutID = "ann_tool_pen"
+	ShortcutAnnMarker    ShortcutID = "ann_tool_marker"
+	ShortcutAnnStep      ShortcutID = "ann_tool_step"
+	ShortcutAnnText      ShortcutID = "ann_tool_text"
+	ShortcutAnnMosaic    ShortcutID = "ann_tool_mosaic"
+	ShortcutAnnEraser    ShortcutID = "ann_tool_eraser"
+	ShortcutAnnSpotlight ShortcutID = "ann_tool_spotlight"
 
 	// Group 3: File & System
 	ShortcutOpenImage      ShortcutID = "open_image"
@@ -88,6 +106,7 @@ const (
 	ScopeCompare
 	ScopeEditing
 	ScopeCrop
+	ScopeAnnotate
 )
 
 func scopesOverlap(a, b ShortcutScope) bool {
@@ -95,6 +114,9 @@ func scopesOverlap(a, b ShortcutScope) bool {
 		return true
 	}
 	if (a == ScopeEditing && b == ScopeCrop) || (a == ScopeCrop && b == ScopeEditing) {
+		return true
+	}
+	if (a == ScopeEditing && b == ScopeAnnotate) || (a == ScopeAnnotate && b == ScopeEditing) {
 		return true
 	}
 	if (a == ScopeInspect && b == ScopeCompare) || (a == ScopeCompare && b == ScopeInspect) {
@@ -152,6 +174,10 @@ var allShortcutDefs = []ShortcutDef{
 	{ShortcutTogglePlay, ScopeInspect, "Space"},
 	{ShortcutPrevFrame, ScopeInspect, "Comma"},
 	{ShortcutNextFrame, ScopeInspect, "Period"},
+	{ShortcutPixelInspector, ScopeInspect, "Shift+I"},
+	{ShortcutQuickTriage, ScopeInspect, "M"},
+	{ShortcutToggleDualPage, ScopeInspect, "3"},
+	{ShortcutCompareDiff, ScopeCompare, "Shift+D"},
 
 	// Quick Edit & Annotate
 	{ShortcutQuickEdit, ScopeGlobal, "E"},
@@ -167,6 +193,20 @@ var allShortcutDefs = []ShortcutDef{
 	{ShortcutFlipV, ScopeGlobal, "V"},
 	{ShortcutCopyRecipe, ScopeEditing, "Mod+Shift+C"},
 	{ShortcutPasteRecipe, ScopeEditing, "Mod+Shift+V"},
+
+	// Annotation Tools (ScopeAnnotate — zero overlap with ScopeGlobal / ScopeEditing / aliases)
+	{ShortcutAnnSelect, ScopeAnnotate, "S"},
+	{ShortcutAnnArrow, ScopeAnnotate, "W"},
+	{ShortcutAnnLine, ScopeAnnotate, "L"},
+	{ShortcutAnnRect, ScopeAnnotate, "U"},
+	{ShortcutAnnEllipse, ScopeAnnotate, "O"},
+	{ShortcutAnnPen, ScopeAnnotate, "P"},
+	{ShortcutAnnMarker, ScopeAnnotate, "K"},
+	{ShortcutAnnStep, ScopeAnnotate, "N"},
+	{ShortcutAnnText, ScopeAnnotate, "T"},
+	{ShortcutAnnMosaic, ScopeAnnotate, "M"},
+	{ShortcutAnnEraser, ScopeAnnotate, "X"},
+	{ShortcutAnnSpotlight, ScopeAnnotate, "G"},
 
 	// File & System
 	{ShortcutOpenImage, ScopeGlobal, "Mod+O"},
@@ -197,6 +237,13 @@ var shortcutDefMap = func() map[ShortcutID]ShortcutDef {
 func LookupShortcutDef(id ShortcutID) (ShortcutDef, bool) {
 	d, ok := shortcutDefMap[id]
 	return d, ok
+}
+
+// AllShortcutDefs returns a copy of all registered shortcut definitions.
+func AllShortcutDefs() []ShortcutDef {
+	out := make([]ShortcutDef, len(allShortcutDefs))
+	copy(out, allShortcutDefs)
+	return out
 }
 
 type keyTokenEntry struct {

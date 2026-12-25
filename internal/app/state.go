@@ -55,6 +55,34 @@ const (
 	ThemeLight                   // 2: Neutral Soft Daylight Light
 )
 
+// ReadingLayout selects single-page vs dual-page manga/comic spread viewing in Inspect mode.
+type ReadingLayout uint8
+
+const (
+	ReadingSingle  ReadingLayout = iota // Standard single-page view (default)
+	ReadingDualLTR                      // Two-page spread, left-to-right
+	ReadingDualRTL                      // Two-page spread, right-to-left (Japanese manga)
+)
+
+// DualPageSpread describes the rendered page pair for a given playlist index in dual-page reading mode.
+// PartnerIdx / RightIdx is -1 when only one page is shown (single mode, wide spread w > h, or trailing odd page).
+type DualPageSpread struct {
+	PrimaryIdx int
+	PartnerIdx int
+	LeftIdx    int
+	RightIdx   int
+	IsPaired   bool
+	IsWideSolo bool
+}
+
+// IsWideSpread reports whether an image's natural dimensions represent a horizontal double-page spread (w > h).
+func IsWideSpread(w, h int) bool {
+	return w > 0 && h > 0 && w > h
+}
+
+// AnimSpeedPresets lists the supported animated image playback speed multipliers.
+var AnimSpeedPresets = []float64{0.25, 0.5, 1.0, 1.5, 2.0}
+
 var themeCycleOrder = [...]ThemeMode{
 	ThemeSystem,
 	ThemeDark,
@@ -156,9 +184,12 @@ type State struct {
 	SettingsPath       string
 	OSLangTags         []string
 
-	// Daily-driver browsing modes: Slideshow and Live Directory Watcher
+	// Daily-driver browsing modes: Slideshow, Reading Layout, Animation Speed, Triage Undo & Live Directory Watcher
 	SlideshowActive bool
 	SlideshowPaused bool
+	ReadingLayout   ReadingLayout
+	AnimSpeed       float64
+	TriageUndo      *platform.TriageUndoStack
 	Watcher         *DirWatcher
 	OnFileReloaded  func(path string)
 	OnFileRenamed   func(oldPath, newPath string)
@@ -187,6 +218,8 @@ type State struct {
 	OnArchiveReloaded         func()
 	OnLanguageChanged         func(i18n.Lang)
 	archiveCancel             context.CancelFunc
+	openCancel                context.CancelFunc
+	dateTakenCancel           context.CancelFunc
 	pendingColorReload        bool
 	pendingFolderRefresh      bool
 	pendingFileReload         bool
@@ -205,6 +238,8 @@ type State struct {
 	hydrateMu           sync.Mutex
 	pendingHydrate      *Playlist
 	pendingHydrateGen   uint64
+	pageDimsMu          sync.RWMutex
+	pageDims            map[string][2]int
 }
 
 func (s *State) syncNotifyMirrors() {
@@ -287,6 +322,8 @@ func NewState(host WindowHost) *State {
 		ThemeMode:  defCfg.ThemeMode,
 		SystemDark: true,
 		Settings:   defCfg,
+		AnimSpeed:  1.0,
+		TriageUndo: platform.NewTriageUndoStack(32),
 		navDir:     1,
 	}
 	s.showFilmstripMirror.Store(defCfg.ShowFilmstrip)
@@ -345,8 +382,14 @@ func (s *State) ApplySettings() {
 	s.Compare.SlotB.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
 	radiance.SetColorManagementEnabled(s.Settings.ColorManagement)
 	archive.SetCustomCLI(s.Settings.ArchiveCLIPath)
+	archive.SetEncodingOverride(s.Settings.ArchiveEncoding)
 	archive.SetSpillQuotaMB(s.Settings.ArchiveSpillQuotaMB)
 	s.Playlist.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
+	if s.Settings.SortMode == SortByDateTaken {
+		s.scheduleDateTakenScan()
+	} else {
+		s.cancelDateTakenScan()
+	}
 	s.showFilmstripMirror.Store(s.Settings.ShowFilmstrip)
 	if s.Host != nil {
 		s.Host.SetWindowTheme(s.ThemeMode, s.EffectiveDark())
@@ -405,6 +448,10 @@ func (s *State) StartWatcher() {
 				s.Host.Update(func() {
 					if platform.EqualPath(archive.ContainerPath(s.Playlist.Current()), path) {
 						s.reloadWatchedFile()
+						return
+					}
+					if s.Compare.Active && (platform.EqualPath(s.Compare.SlotA.Path, path) || platform.EqualPath(s.Compare.SlotB.Path, path)) {
+						s.reloadWatchedCompareSlot(path)
 					}
 				})
 			}
@@ -420,9 +467,43 @@ func (s *State) syncWatcher() {
 	if s.Playlist.IsArchive() {
 		arc := s.Playlist.ArchivePath()
 		s.Watcher.Track(filepath.Dir(arc), arc)
+		s.Watcher.SetSecondaryPath("")
+		return
+	}
+	if s.Compare.Active {
+		primary := s.Compare.SlotA.Path
+		if primary == "" {
+			primary = s.Playlist.Current()
+		}
+		secondary := s.Compare.SlotB.Path
+		if archive.IsVirtualPath(secondary) {
+			secondary = ""
+		}
+		dir := s.Playlist.Dir()
+		if dir == "" && primary != "" && !archive.IsVirtualPath(primary) {
+			dir = filepath.Dir(primary)
+		}
+		s.Watcher.Track(dir, primary)
+		s.Watcher.SetSecondaryPath(secondary)
 		return
 	}
 	s.Watcher.Track(s.Playlist.Dir(), s.Playlist.Current())
+	s.Watcher.SetSecondaryPath("")
+}
+
+func (s *State) reloadWatchedCompareSlot(path string) {
+	if s.Mode != ModeInspect {
+		s.pendingFileReload = true
+		return
+	}
+	if path != "" && s.Cache != nil {
+		s.Cache.Invalidate(path)
+	}
+	s.syncPrefetch()
+	s.syncWatcher()
+	if path != "" && s.OnFileReloaded != nil {
+		s.OnFileReloaded(path)
+	}
 }
 
 func (s *State) closeActiveArchiveIfDifferent(nextArchive string) {
@@ -440,15 +521,302 @@ func (s *State) closeActiveArchiveIfDifferent(nextArchive string) {
 }
 
 // SetSort updates the playlist sort order, persists it to settings, and refreshes prefetch.
+// When SortByDateTaken is chosen, EXIF DateTimeOriginal timestamps are populated asynchronously off the UI thread.
 func (s *State) SetSort(mode SortMode, desc bool) {
-	if mode > SortByType {
+	if mode > SortByShuffle {
 		mode = SortByName
 	}
 	s.Settings.SortMode = mode
 	s.Settings.SortDesc = desc
 	s.Playlist.SetSort(mode, desc)
+	if mode == SortByDateTaken {
+		s.scheduleDateTakenScan()
+	} else {
+		s.cancelDateTakenScan()
+	}
 	s.syncPrefetch()
 	s.PersistSettings()
+}
+
+// Reshuffle re-rolls the playlist shuffle order, activates SortByShuffle, updates prefetch, and persists.
+func (s *State) Reshuffle() {
+	s.cancelDateTakenScan()
+	s.Settings.SortMode = SortByShuffle
+	s.Playlist.Reshuffle()
+	s.syncPrefetch()
+	s.PersistSettings()
+}
+
+// SetArchiveEncoding updates the archive filename encoding override, forwards it to archive.SetEncodingOverride,
+// and persists it to settings.json.
+func (s *State) SetArchiveEncoding(enc string) {
+	s.Settings.ArchiveEncoding = sanitizeArchiveEncoding(enc)
+	archive.SetEncodingOverride(s.Settings.ArchiveEncoding)
+	s.PersistSettings()
+}
+
+func (s *State) cancelDateTakenScan() {
+	if s.dateTakenCancel != nil {
+		s.dateTakenCancel()
+		s.dateTakenCancel = nil
+	}
+}
+
+func (s *State) scheduleDateTakenScan() {
+	s.cancelDateTakenScan()
+	if s.Host == nil || s.Playlist.SortMode() != SortByDateTaken {
+		return
+	}
+	pending := s.Playlist.PendingDateTakenPaths()
+	if len(pending) == 0 {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.dateTakenCancel = cancel
+	gen := s.openGen.Load()
+	host := s.Host
+	go func() {
+		const batchCap = 32
+		batch := make(map[string]int64, batchCap)
+		lastFlush := time.Now()
+		flush := func() {
+			if len(batch) == 0 || ctx.Err() != nil {
+				return
+			}
+			send := batch
+			batch = make(map[string]int64, batchCap)
+			lastFlush = time.Now()
+			host.Update(func() {
+				if ctx.Err() != nil || s.openGen.Load() != gen || s.Playlist.SortMode() != SortByDateTaken {
+					return
+				}
+				if s.Playlist.ApplyDateTaken(send) {
+					s.syncPrefetch()
+				}
+			})
+		}
+		for _, p := range pending {
+			if ctx.Err() != nil || s.openGen.Load() != gen {
+				return
+			}
+			if ts, ok := ReadDateTakenUnix(ctx, p); ok {
+				batch[p] = ts
+			} else {
+				batch[p] = 0
+			}
+			if len(batch) >= batchCap || time.Since(lastFlush) >= 80*time.Millisecond {
+				flush()
+			}
+		}
+		flush()
+	}()
+}
+
+// EffectiveAnimSpeed returns the active animated image playback speed multiplier (default 1.0, clamped [0.25..2.0]).
+func (s *State) EffectiveAnimSpeed() float64 {
+	if s.AnimSpeed <= 0 {
+		return 1.0
+	}
+	if s.AnimSpeed < 0.25 {
+		return 0.25
+	}
+	if s.AnimSpeed > 2.0 {
+		return 2.0
+	}
+	return s.AnimSpeed
+}
+
+// SetAnimSpeed sets the animated image playback speed multiplier (clamped to [0.25, 2.0], <=0 resets to 1.0).
+func (s *State) SetAnimSpeed(speed float64) float64 {
+	if speed <= 0 {
+		speed = 1.0
+	} else if speed < 0.25 {
+		speed = 0.25
+	} else if speed > 2.0 {
+		speed = 2.0
+	}
+	s.AnimSpeed = speed
+	return s.AnimSpeed
+}
+
+// CycleAnimSpeed advances AnimSpeed through AnimSpeedPresets (0.25 -> 0.5 -> 1.0 -> 1.5 -> 2.0 -> 0.25).
+func (s *State) CycleAnimSpeed() float64 {
+	cur := s.EffectiveAnimSpeed()
+	for i, v := range AnimSpeedPresets {
+		if cur < v-1e-6 {
+			return s.SetAnimSpeed(v)
+		}
+		if math.Abs(cur-v) <= 1e-6 {
+			return s.SetAnimSpeed(AnimSpeedPresets[(i+1)%len(AnimSpeedPresets)])
+		}
+	}
+	return s.SetAnimSpeed(AnimSpeedPresets[0])
+}
+
+// SetReadingLayout switches between Single, Dual LTR, and Dual RTL reading layouts and syncs prefetch.
+func (s *State) SetReadingLayout(layout ReadingLayout) {
+	if layout > ReadingDualRTL {
+		layout = ReadingSingle
+	}
+	if s.ReadingLayout == layout {
+		return
+	}
+	s.ReadingLayout = layout
+	s.syncPrefetch()
+}
+
+// CycleReadingLayout cycles ReadingSingle -> ReadingDualLTR -> ReadingDualRTL -> ReadingSingle.
+func (s *State) CycleReadingLayout() ReadingLayout {
+	next := ReadingLayout((uint8(s.ReadingLayout) + 1) % 3)
+	s.SetReadingLayout(next)
+	return next
+}
+
+// ToggleDualPage toggles between ReadingSingle and ReadingDualLTR (or exits Dual back to Single).
+func (s *State) ToggleDualPage() ReadingLayout {
+	if s.ReadingLayout == ReadingSingle {
+		s.SetReadingLayout(ReadingDualLTR)
+	} else {
+		s.SetReadingLayout(ReadingSingle)
+	}
+	return s.ReadingLayout
+}
+
+// SetPageDims records known natural pixel dimensions for path (optional fast hint for DualPagePair spread checks).
+func (s *State) SetPageDims(path string, w, h int) {
+	if path == "" || w <= 0 || h <= 0 {
+		return
+	}
+	key := platform.PathKey(path)
+	s.pageDimsMu.Lock()
+	if s.pageDims == nil {
+		s.pageDims = make(map[string][2]int)
+	}
+	s.pageDims[key] = [2]int{w, h}
+	s.pageDimsMu.Unlock()
+}
+
+func (s *State) lookupPageDims(index int) (w, h int, ok bool) {
+	p := s.Playlist.At(index)
+	if p == "" {
+		return 0, 0, false
+	}
+	if s.Cache != nil {
+		if st, asset, _ := s.Cache.Get(p); st == cache.StateReady && asset != nil && asset.Width > 0 && asset.Height > 0 {
+			return asset.Width, asset.Height, true
+		}
+	}
+	s.pageDimsMu.RLock()
+	dims, found := s.pageDims[platform.PathKey(p)]
+	s.pageDimsMu.RUnlock()
+	if found && dims[0] > 0 && dims[1] > 0 {
+		return dims[0], dims[1], true
+	}
+	return 0, 0, false
+}
+
+// DualPagePair computes the left/right playlist indices to render for playlist index in dual-page mode.
+// Wide double-page spreads (w > h) automatically display solo (IsWideSolo=true), and a portrait page
+// preceding a wide spread is also displayed solo so the spread starts cleanly on its own view.
+func (s *State) DualPagePair(index int) DualPageSpread {
+	n := s.Playlist.Len()
+	if index < 0 || index >= n {
+		return DualPageSpread{PrimaryIdx: -1, PartnerIdx: -1, LeftIdx: -1, RightIdx: -1}
+	}
+	if s.ReadingLayout == ReadingSingle || n <= 1 {
+		return DualPageSpread{PrimaryIdx: index, PartnerIdx: -1, LeftIdx: index, RightIdx: -1}
+	}
+	if w, h, ok := s.lookupPageDims(index); ok && IsWideSpread(w, h) {
+		return DualPageSpread{PrimaryIdx: index, PartnerIdx: -1, LeftIdx: index, RightIdx: -1, IsWideSolo: true}
+	}
+	partner := index + 1
+	if partner >= n {
+		return DualPageSpread{PrimaryIdx: index, PartnerIdx: -1, LeftIdx: index, RightIdx: -1}
+	}
+	if pw, ph, ok := s.lookupPageDims(partner); ok && IsWideSpread(pw, ph) {
+		return DualPageSpread{PrimaryIdx: index, PartnerIdx: -1, LeftIdx: index, RightIdx: -1}
+	}
+	if s.ReadingLayout == ReadingDualRTL {
+		return DualPageSpread{
+			PrimaryIdx: index,
+			PartnerIdx: partner,
+			LeftIdx:    partner,
+			RightIdx:   index,
+			IsPaired:   true,
+		}
+	}
+	return DualPageSpread{
+		PrimaryIdx: index,
+		PartnerIdx: partner,
+		LeftIdx:    index,
+		RightIdx:   partner,
+		IsPaired:   true,
+	}
+}
+
+// StepDualPage advances (+1) or rewinds (-1) by one spread (2 pages when paired, 1 page for wide spreads or single mode).
+func (s *State) StepDualPage(delta int) bool {
+	if s.Mode != ModeInspect || delta == 0 || s.Playlist.Len() <= 1 {
+		return false
+	}
+	if s.ReadingLayout == ReadingSingle {
+		if delta > 0 {
+			return s.NextImage()
+		}
+		return s.PrevImage()
+	}
+	cur := s.Playlist.Index()
+	n := s.Playlist.Len()
+	if delta > 0 {
+		spread := s.DualPagePair(cur)
+		step := 1
+		if spread.IsPaired {
+			step = 2
+		}
+		next := cur + step
+		if next >= n {
+			if !s.Settings.LoopNavigation {
+				if s.OnNavBoundary != nil {
+					s.OnNavBoundary(false, false)
+				}
+				return false
+			}
+			next = 0
+			if s.JumpTo(next) {
+				if s.OnNavBoundary != nil {
+					s.OnNavBoundary(true, true)
+				}
+				return true
+			}
+			return false
+		}
+		return s.JumpTo(next)
+	}
+	// Stepping backward: step 2 pages unless cur-1 or cur-2 is a wide solo spread.
+	if cur <= 0 {
+		if !s.Settings.LoopNavigation {
+			if s.OnNavBoundary != nil {
+				s.OnNavBoundary(false, true)
+			}
+			return false
+		}
+		last := n - 1
+		if last > 0 && s.DualPagePair(last-1).IsPaired {
+			last--
+		}
+		if s.JumpTo(last) {
+			if s.OnNavBoundary != nil {
+				s.OnNavBoundary(true, false)
+			}
+			return true
+		}
+		return false
+	}
+	target := cur - 2
+	if target < 0 || !s.DualPagePair(target).IsPaired {
+		target = cur - 1
+	}
+	return s.JumpTo(target)
 }
 
 // RefreshFolder re-scans the active folder synchronously (preserving explicit multi-file lists).
@@ -719,6 +1087,9 @@ func (s *State) RenameCurrent(newBaseName string) (string, error) {
 		s.syncPrefetch()
 		return "", renameErr
 	}
+	if s.Watcher != nil {
+		s.Watcher.MarkDirSynced(2 * time.Second)
+	}
 	wasHydrating := s.openHydrating.Load()
 	s.openGen.Add(1)
 	s.pageGen.Add(1)
@@ -733,6 +1104,41 @@ func (s *State) RenameCurrent(newBaseName string) (string, error) {
 		s.RefreshFolderAsync()
 	}
 	return dst, nil
+}
+
+// DeleteCurrent moves the active image to the Recycle Bin (permanent=false) or deletes it permanently
+// (permanent=true), suppressing and syncing the directory watcher baseline via MarkDirSynced.
+func (s *State) DeleteCurrent(permanent bool) (string, error) {
+	cur := s.Playlist.Current()
+	if cur == "" {
+		return "", fmt.Errorf("no active image")
+	}
+	if s.Playlist.IsArchive() || archive.IsVirtualPath(cur) {
+		return "", fmt.Errorf("cannot delete files inside an archive")
+	}
+	if s.Watcher != nil {
+		s.Watcher.SuppressPath(cur, 2*time.Second)
+	}
+	if permanent {
+		if err := os.Remove(cur); err != nil {
+			return "", err
+		}
+	} else {
+		if s.Host == nil {
+			return "", fmt.Errorf("trash requires a desktop window host")
+		}
+		if err := s.Host.TrashFile(cur); err != nil {
+			return "", err
+		}
+	}
+	if s.Watcher != nil {
+		s.Watcher.MarkDirSynced(2 * time.Second)
+	}
+	if s.Cache != nil {
+		s.Cache.Invalidate(cur)
+	}
+	s.RemovePathFromPlaylist(cur)
+	return cur, nil
 }
 
 // PersistSettings saves s.Settings asynchronously to s.SettingsPath if configured.
@@ -1010,13 +1416,204 @@ func (s *State) OpenPath(target string) error {
 	return nil
 }
 
-// OpenPathsFast opens target paths with zero directory-scan stall on single-file launch:
-// it starts decoding the selected file in <0.1ms and hydrates sibling directory entries asynchronously.
+// CancelPendingOpen cancels any in-flight asynchronous folder or multi-file scan.
+func (s *State) CancelPendingOpen() {
+	if s.openCancel != nil {
+		s.openCancel()
+		s.openCancel = nil
+	}
+}
+
+// OpenAsyncPath scans a file or folder completely off the UI thread via OpenAsync and adopts it when ready.
+func (s *State) OpenAsyncPath(target string, onDone func(loaded bool)) bool {
+	if target == "" {
+		return false
+	}
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return false
+	}
+	if !info.IsDir() && archive.IsArchiveExt(abs) {
+		return s.requestArchive(abs, "", func() {
+			if onDone != nil {
+				onDone(true)
+			}
+		})
+	}
+	if s.Host == nil {
+		err := s.OpenPath(abs)
+		ok := err == nil && s.HasImage()
+		if onDone != nil {
+			onDone(ok)
+		}
+		return ok
+	}
+	if info.IsDir() && !dirHasPotentialImages(abs) {
+		if onDone != nil {
+			onDone(false)
+		}
+		return false
+	}
+	s.CancelArchiveOpen()
+	s.CancelPendingOpen()
+	ctx, cancel := context.WithCancel(context.Background())
+	s.openCancel = cancel
+	gen := s.openGen.Add(1)
+	mode, desc := s.Settings.SortMode, s.Settings.SortDesc
+	host := s.Host
+	go func() {
+		scanned, cur, err := OpenAsync(ctx, abs, mode, desc)
+		host.Update(func() {
+			if ctx.Err() != nil || s.openGen.Load() != gen {
+				return
+			}
+			s.openCancel = nil
+			cancel()
+			if err != nil || cur == "" || scanned == nil {
+				if onDone != nil {
+					onDone(false)
+				}
+				return
+			}
+			s.adoptOpenedPlaylist(scanned)
+			if onDone != nil {
+				onDone(true)
+			}
+		})
+	}()
+	return true
+}
+
+// OpenListAsyncPaths scans an explicit list of files/folders off the UI thread via OpenListAsync.
+func (s *State) OpenListAsyncPaths(paths []string, onDone func(loaded bool)) bool {
+	if len(paths) == 0 {
+		return false
+	}
+	if s.Host == nil {
+		ok := s.OpenPaths(paths)
+		if onDone != nil {
+			onDone(ok)
+		}
+		return ok
+	}
+	hasValidCandidate := false
+	for _, raw := range paths {
+		if raw == "" {
+			continue
+		}
+		abs, err := filepath.Abs(raw)
+		if err != nil {
+			continue
+		}
+		info, err := os.Stat(abs)
+		if err != nil {
+			continue
+		}
+		if !info.IsDir() || dirHasPotentialImages(abs) {
+			hasValidCandidate = true
+			break
+		}
+	}
+	if !hasValidCandidate {
+		if onDone != nil {
+			onDone(false)
+		}
+		return false
+	}
+	s.CancelArchiveOpen()
+	s.CancelPendingOpen()
+	ctx, cancel := context.WithCancel(context.Background())
+	s.openCancel = cancel
+	gen := s.openGen.Add(1)
+	mode, desc := s.Settings.SortMode, s.Settings.SortDesc
+	pathsCopy := append([]string(nil), paths...)
+	host := s.Host
+	go func() {
+		scanned, cur := OpenListAsync(ctx, pathsCopy, mode, desc)
+		host.Update(func() {
+			if ctx.Err() != nil || s.openGen.Load() != gen {
+				return
+			}
+			s.openCancel = nil
+			cancel()
+			if cur == "" || scanned == nil {
+				if onDone != nil {
+					onDone(false)
+				}
+				return
+			}
+			s.adoptOpenedPlaylist(scanned)
+			if onDone != nil {
+				onDone(true)
+			}
+		})
+	}()
+	return true
+}
+
+func (s *State) adoptOpenedPlaylist(scanned *Playlist) {
+	previousArchive := s.Playlist.ArchivePath()
+	s.clearPendingHydration()
+	s.clearCompareState()
+	if previousArchive != "" {
+		s.Cache.Clear()
+		if s.OnArchiveReloaded != nil {
+			s.OnArchiveReloaded()
+		}
+		archive.CloseSession(previousArchive)
+	}
+	s.Playlist = scanned
+	if s.Playlist.SortMode() != s.Settings.SortMode || s.Playlist.SortDesc() != s.Settings.SortDesc {
+		s.Playlist.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
+	}
+	s.navDir = 1
+	s.SlideshowActive = false
+	s.SlideshowPaused = false
+	s.GalleryOpen = false
+	s.applyOpenViewMode()
+	s.onActiveChanged()
+	if s.Playlist.SortMode() == SortByDateTaken {
+		s.scheduleDateTakenScan()
+	}
+}
+
+// dirHasPotentialImages performs an O(1) bounded peek (at most 64 entries) so empty directories
+// fail immediately without scanning 10k+ folders synchronously on the UI thread.
+func dirHasPotentialImages(dir string) bool {
+	f, err := os.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	entries, err := f.ReadDir(64)
+	if len(entries) == 0 {
+		return false
+	}
+	for _, e := range entries {
+		if !e.IsDir() && IsSupportedExt(e.Name()) {
+			return true
+		}
+	}
+	// If we hit EOF within 64 entries and found zero supported images, the folder has no images.
+	if err != nil || len(entries) < 64 {
+		return false
+	}
+	// Large directory (>64 entries): defer full scan to OpenAsync off the UI thread.
+	return true
+}
+
+// OpenPathsFast opens target paths with zero directory-scan stall on single-file launch,
+// large directory opens (via OpenAsync), and multi-file/folder selections (via OpenListAsync).
 func (s *State) OpenPathsFast(paths []string) bool {
 	if len(paths) == 0 {
 		return false
 	}
 	s.CancelArchiveOpen()
+	s.CancelPendingOpen()
 	if len(paths) == 1 && !IsTempClipboardPath(paths[0]) {
 		abs, err := filepath.Abs(paths[0])
 		if err != nil {
@@ -1029,53 +1626,61 @@ func (s *State) OpenPathsFast(paths []string) bool {
 		if !info.IsDir() && archive.IsArchiveExt(abs) {
 			return s.requestArchive(abs, "", nil)
 		}
-		if !info.IsDir() {
-			gen := s.openGen.Add(1)
-			s.clearPendingHydration()
-			s.clearCompareState()
-			if s.Playlist.IsArchive() {
-				s.Cache.Clear()
-				if s.OnArchiveReloaded != nil {
-					s.OnArchiveReloaded()
-				}
+		if info.IsDir() {
+			if s.Host != nil {
+				return s.OpenAsyncPath(abs, nil)
 			}
-			s.closeActiveArchiveIfDifferent("")
-			s.openHydrating.Store(true)
-			s.navDir = 1
-			s.SlideshowActive = false
-			s.SlideshowPaused = false
-			s.GalleryOpen = false
-			s.Playlist.OpenSingle(abs)
-			s.applyOpenViewMode()
-			s.onActiveChanged()
-
-			go func(target string, expectGen uint64, mode SortMode, desc bool) {
-				scanned := NewPlaylist()
-				scanned.SetSort(mode, desc)
-				if cur, err := scanned.Open(target); err != nil || cur == "" {
-					if s.openGen.Load() == expectGen {
-						s.openHydrating.Store(false)
-					}
-					return
-				}
-				if s.openGen.Load() != expectGen {
-					return
-				}
-				s.hydrateMu.Lock()
-				if s.openGen.Load() == expectGen {
-					s.pendingHydrate = scanned
-					s.pendingHydrateGen = expectGen
-					s.hasPendingHydrate.Store(true)
-				}
-				s.hydrateMu.Unlock()
-				if s.Host != nil {
-					s.Host.Update(func() {
-						s.ApplyPendingHydration()
-					})
-				}
-			}(abs, gen, s.Settings.SortMode, s.Settings.SortDesc)
-			return true
+			return s.OpenPath(abs) == nil && s.HasImage()
 		}
+		gen := s.openGen.Add(1)
+		s.clearPendingHydration()
+		s.clearCompareState()
+		if s.Playlist.IsArchive() {
+			s.Cache.Clear()
+			if s.OnArchiveReloaded != nil {
+				s.OnArchiveReloaded()
+			}
+		}
+		s.closeActiveArchiveIfDifferent("")
+		s.openHydrating.Store(true)
+		s.navDir = 1
+		s.SlideshowActive = false
+		s.SlideshowPaused = false
+		s.GalleryOpen = false
+		s.Playlist.OpenSingle(abs)
+		s.applyOpenViewMode()
+		s.onActiveChanged()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		s.openCancel = cancel
+		go func(target string, expectGen uint64, mode SortMode, desc bool) {
+			scanned, cur, err := OpenAsync(ctx, target, mode, desc)
+			if err != nil || cur == "" || scanned == nil || ctx.Err() != nil {
+				if s.openGen.Load() == expectGen {
+					s.openHydrating.Store(false)
+				}
+				return
+			}
+			if s.openGen.Load() != expectGen {
+				return
+			}
+			s.hydrateMu.Lock()
+			if s.openGen.Load() == expectGen {
+				s.pendingHydrate = scanned
+				s.pendingHydrateGen = expectGen
+				s.hasPendingHydrate.Store(true)
+			}
+			s.hydrateMu.Unlock()
+			if s.Host != nil {
+				s.Host.Update(func() {
+					s.ApplyPendingHydration()
+				})
+			}
+		}(abs, gen, s.Settings.SortMode, s.Settings.SortDesc)
+		return true
+	}
+	if s.Host != nil && len(paths) > 1 {
+		return s.OpenListAsyncPaths(paths, nil)
 	}
 	return s.OpenPaths(paths)
 }
@@ -1109,6 +1714,9 @@ func (s *State) ApplyPendingHydration() {
 	s.Playlist.Adopt(scanned)
 	if s.Playlist.SortMode() != s.Settings.SortMode || s.Playlist.SortDesc() != s.Settings.SortDesc {
 		s.Playlist.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
+	}
+	if s.Playlist.SortMode() == SortByDateTaken {
+		s.scheduleDateTakenScan()
 	}
 	s.syncPrefetch()
 }
@@ -1434,10 +2042,26 @@ func (s *State) syncPrefetch() {
 		behind := 1
 		indices = s.Playlist.WindowIndicesDirLoop(ahead, behind, s.navDir, s.Settings.LoopNavigation)
 	}
-	paths := make([]string, 0, len(indices))
+	paths := make([]string, 0, len(indices)+1)
 	for _, idx := range indices {
 		if p := s.Playlist.At(idx); p != "" {
 			paths = append(paths, p)
+		}
+	}
+	if s.ReadingLayout != ReadingSingle {
+		if spread := s.DualPagePair(s.Playlist.Index()); spread.IsPaired && spread.PartnerIdx >= 0 {
+			if partnerPath := s.Playlist.At(spread.PartnerIdx); partnerPath != "" {
+				found := false
+				for _, p := range paths {
+					if platform.EqualPath(p, partnerPath) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					paths = append(paths, partnerPath)
+				}
+			}
 		}
 	}
 	s.Cache.SyncWindow(paths)
@@ -1569,11 +2193,16 @@ func (s *State) ExitAnnotate() {
 // CloseImage closes the active image/folder and returns cleanly to the Welcome screen.
 func (s *State) CloseImage() {
 	s.CancelArchiveOpen()
+	s.CancelPendingOpen()
+	s.cancelDateTakenScan()
 	s.pendingFileReload, s.pendingFolderRefresh, s.pendingColorReload = false, false, false
 	s.openGen.Add(1)
 	s.pageGen.Add(1)
 	s.clearPendingHydration()
 	s.clearCompareState()
+	s.pageDimsMu.Lock()
+	s.pageDims = nil
+	s.pageDimsMu.Unlock()
 	s.Cache.Clear()
 	if s.OnArchiveReloaded != nil {
 		s.OnArchiveReloaded()
@@ -1651,6 +2280,9 @@ func (s *State) ToggleLang() {
 // RemovePathFromPlaylist deletes a specific file path (e.g. from an async Trash/Delete completion)
 // and updates the active view safely even if the user switched images while the operation was in flight.
 func (s *State) RemovePathFromPlaylist(path string) {
+	if s.Watcher != nil {
+		s.Watcher.MarkDirSynced(2 * time.Second)
+	}
 	_, hasMore, activeRemoved := s.Playlist.RemovePath(path)
 	if !hasMore {
 		s.CloseImage()

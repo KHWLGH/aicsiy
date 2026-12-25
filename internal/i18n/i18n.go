@@ -831,6 +831,248 @@ type Strings struct {
 	SetArchiveCLIBrowse      string
 	SetArchiveCLIClear       string
 	SetArchiveCLIInvalidErr  string
+
+	// Wave 2: Sorting, Filtering, Gallery Multi-Select & Batch Ops
+	SortByDateTaken          string
+	SortByShuffle            string
+	ReshuffleBtn             string
+	ToastReshuffled          string
+	FilterAll                string
+	FilterRAW                string
+	FilterAnimated           string
+	FilterStatic             string
+	GalleryFilterHint        string
+	GallerySelectMode        string
+	GallerySelectAll         string
+	GalleryClearSelection    string
+	GallerySelectedFmt       string
+	GalleryBatchMove         string
+	GalleryBatchCopy         string
+	GalleryBatchRename       string
+	GalleryBatchConvert      string
+	GalleryBatchTrash        string
+	GalleryBatchCompare      string
+	BatchRenameTitle         string
+	BatchRenamePatternLbl    string
+	BatchRenamePatternHint   string
+	BatchRenameStartLbl      string
+	BatchRenamePreviewHdr    string
+	BatchRenameApplyBtn      string
+	ToastBatchRenamedFmt     string
+	ToastBatchRenameFailFmt  string
+	BatchConvertTitle        string
+	BatchConvertFormatLbl    string
+	BatchConvertQualityLbl   string
+	BatchConvertOutputLbl    string
+	BatchConvertPickDir      string
+	BatchConvertStripMeta    string
+	BatchConvertStartBtn     string
+	BatchConvertProgressFmt  string
+	ToastBatchConvertedFmt   string
+	ToastBatchConvertFailFmt string
+	ToastBatchTrashedFmt     string
+
+	// Wave 2: Quick Triage Archiving & Undo
+	TriageTitle           string
+	TriageHint            string
+	TriageMoveMode        string
+	TriageCopyMode        string
+	TriageEmptySlot       string
+	TriageAssignFolder    string
+	TriageClearSlot       string
+	TriagePickFolder      string
+	TriageUndoBtn         string
+	TriageSettingsTitle   string
+	TriageSettingsSub     string
+	MenuQuickTriage       string
+	CmdQuickTriage        string
+	ScQuickTriage         string
+	ToastTriageMovedFmt   string
+	ToastTriageCopiedFmt  string
+	ToastTriageUndoneFmt  string
+	ToastTriageFailed     string
+
+	// Wave 2: Custom Presets, .cube 3D LUT & 8-Color HSL
+	PresetCustomHeading   string
+	PresetSaveBtn         string
+	PresetSaveTitle       string
+	PresetNamePlaceholder string
+	PresetRenameBtn       string
+	PresetDeleteBtn       string
+	PresetImportBtn       string
+	PresetExportBtn       string
+	ToastPresetSavedFmt   string
+	ToastPresetDeletedFmt string
+	ToastPresetImported   string
+	ToastPresetExported   string
+	ToastPresetFailed     string
+	LUTHeading            string
+	LUTLoadBtn            string
+	LUTClearBtn           string
+	LUTIntensity          string
+	LUTNone               string
+	ToastLUTLoadedFmt     string
+	ToastLUTFailed        string
+	ColorPurple           string
+	ColorMagenta          string
+
+	// Wave 2: Denoise, Grain, Spot Heal, Smart Trim, Nearest Resize, Frame & Watermark
+	Denoise               string
+	Grain                 string
+	SpotHealBtn           string
+	SpotHealTip           string
+	SpotHealHint          string
+	SpotHealSize          string
+	SpotHealClear         string
+	ToastSpotHealApplied  string
+	HistorySpotHeal       string
+	SmartTrimBtn          string
+	SmartTrimTip          string
+	ToastSmartTrimmed     string
+	ToastSmartTrimNone    string
+	ResizeNearestLabel    string
+	ResizeNearestTip      string
+	FrameWatermarkHeading string
+	FrameExifToggle       string
+	FrameStyleDarkroom    string
+	FrameStyleWhite       string
+	FrameStyleMinimal     string
+	WatermarkToggle       string
+	WatermarkPlaceholder  string
+	WatermarkPosition     string
+	WatermarkPosBR        string
+	WatermarkPosBL        string
+	WatermarkPosTR        string
+	WatermarkPosTL        string
+	WatermarkOpacity      string
+	ClipShadowOnly        string
+	ClipHighlightOnly     string
+
+	// Wave 2: Pixel Inspector Loupe & Ruler
+	PixelInspectorTitle    string
+	PixelInspectorTip      string
+	MenuPixelInspector     string
+	CmdPixelInspector      string
+	ScPixelInspector       string
+	PixelCoordsFmt         string
+	PixelRGBFmt            string
+	PixelHexFmt            string
+	PixelHSLFmt            string
+	PixelRulerHint         string
+	PixelRulerDistFmt      string
+	PixelCopyHexTip        string
+	ToastPixelInspectorOn  string
+	ToastPixelInspectorOff string
+
+	// Wave 2: GPS Map Jump, Privacy Strip & Histogram Hover / Parade
+	SpecGPSAlt               string
+	GPSOpenMapBtn            string
+	GPSOpenMapTip            string
+	SetMapProviderTitle      string
+	SetMapProviderSub        string
+	MapProviderOSM           string
+	MapProviderGoogle        string
+	MapProviderAMap          string
+	MenuStripMetadata        string
+	CmdStripMetadata         string
+	ToastMetadataStrippedFmt string
+	ToastMetadataStripFailed string
+	HistHoverFmt             string
+	HistModeRGB              string
+	HistModeParade           string
+
+	// Wave 2: Dual-Page Manga/Comic Reading Mode
+	ReadingSingle     string
+	ReadingDualLTR    string
+	ReadingDualRTL    string
+	MenuReadingLayout string
+	CmdToggleDualPage string
+	ScToggleDualPage  string
+	ToastDualPageLTR  string
+	ToastDualPageRTL  string
+	ToastSinglePage   string
+
+	// Wave 2: Animation Speed & Frame Extraction
+	AnimSpeedLabel             string
+	AnimSpeedTip               string
+	AnimExportFramesBtn        string
+	AnimExportFramesTip        string
+	MenuExportAnimFrames       string
+	CmdExportAnimFrames        string
+	ToastAnimSpeedFmt          string
+	ToastAnimFramesExportedFmt string
+	ToastAnimFramesFailed      string
+
+	// Wave 2: Annotation 12-Tool Shortcuts, Spotlight, Text Align & Step Start
+	ToolSpotlight         string
+	SpotlightShapeRect    string
+	SpotlightShapeEllipse string
+	SpotlightDimLabel     string
+	TextAlignHeading      string
+	TextAlignLeft         string
+	TextAlignCenter       string
+	TextAlignRight        string
+	StepStartLabel        string
+	ScAnnGroup            string
+	ScAnnSelect           string
+	ScAnnArrow            string
+	ScAnnLine             string
+	ScAnnRect             string
+	ScAnnEllipse          string
+	ScAnnPen              string
+	ScAnnMarker           string
+	ScAnnStep             string
+	ScAnnText             string
+	ScAnnMosaic           string
+	ScAnnEraser           string
+	ScAnnSpotlight        string
+
+	// Wave 2: Compare Top-Bottom & Diff Heatmap
+	CompareTopBottomTip      string
+	CompareDiffHeatmapTip    string
+	CompareSwitchToTopBottom string
+	CompareSwitchToDiff      string
+	CmdCompareDiff           string
+	ScCompareDiff            string
+	ToastCompareDiffOn       string
+	ToastCompareDiffOff      string
+
+	// Wave 2: Recent Files, OCR & QR Code Recognition
+	RecentHeading      string
+	RecentEmpty        string
+	RecentClearBtn     string
+	MenuOpenRecent     string
+	ToastRecentCleared string
+	MenuOCR            string
+	CmdOCR             string
+	OCRRunning         string
+	OCRResultTitle     string
+	OCRCopyAllBtn      string
+	OCRNoText          string
+	OCRUnsupported     string
+	OCRFailedFmt       string
+	ToastOCRCopied     string
+	MenuScanQR         string
+	CmdScanQR          string
+	QRResultTitle      string
+	QRCopyBtn          string
+	QROpenURLBtn       string
+	QRNotFound         string
+	QRFailedFmt        string
+	ToastQRCopied      string
+
+	// Wave 2: Slideshow Extras & Archive Encoding Override
+	SetSlideshowShuffleTitle    string
+	SetSlideshowPureCanvasTitle string
+	SetArchiveEncodingTitle     string
+	SetArchiveEncodingSub       string
+	ArchiveEncAuto              string
+	ArchiveEncUTF8              string
+	ArchiveEncGB18030           string
+	ArchiveEncShiftJIS          string
+	ArchiveEncBig5              string
+	ArchiveEncEUCKR             string
+	ArchiveEncCP437             string
 }
 
 var zhStrings = Strings{
@@ -1590,6 +1832,248 @@ var zhStrings = Strings{
 	SetArchiveCLIBrowse:      "浏览",
 	SetArchiveCLIClear:       "清除",
 	SetArchiveCLIInvalidErr:  "路径不存在或不是可执行文件，请检查后重试",
+
+	// Wave 2: Sorting, Filtering, Gallery Multi-Select & Batch Ops
+	SortByDateTaken:          "拍摄时间",
+	SortByShuffle:            "随机乱序",
+	ReshuffleBtn:             "重新打乱",
+	ToastReshuffled:          "已重新随机排列当前目录",
+	FilterAll:                "全部",
+	FilterRAW:                "RAW",
+	FilterAnimated:           "动图",
+	FilterStatic:             "静图",
+	GalleryFilterHint:        "搜索文件名或输入 ext:cr3 / type:raw…",
+	GallerySelectMode:        "多选",
+	GallerySelectAll:         "全选",
+	GalleryClearSelection:    "取消选择",
+	GallerySelectedFmt:       "已选 %d 项",
+	GalleryBatchMove:         "移动到…",
+	GalleryBatchCopy:         "复制到…",
+	GalleryBatchRename:       "批量重命名",
+	GalleryBatchConvert:      "批量转码",
+	GalleryBatchTrash:        "批量删除",
+	GalleryBatchCompare:      "对比所选两张",
+	BatchRenameTitle:         "批量重命名",
+	BatchRenamePatternLbl:    "命名模板",
+	BatchRenamePatternHint:   "支持 {name} 原名、{n} / {n:03} 序号、{date} 日期",
+	BatchRenameStartLbl:      "起始序号",
+	BatchRenamePreviewHdr:    "重命名预览",
+	BatchRenameApplyBtn:      "开始重命名",
+	ToastBatchRenamedFmt:     "已批量重命名 %d 个文件",
+	ToastBatchRenameFailFmt:  "批量重命名部分失败：%s",
+	BatchConvertTitle:        "批量转码导出",
+	BatchConvertFormatLbl:    "目标格式",
+	BatchConvertQualityLbl:   "有损品质",
+	BatchConvertOutputLbl:    "输出目录",
+	BatchConvertPickDir:      "选择目录…",
+	BatchConvertStripMeta:    "剥离 EXIF / GPS 隐私元数据",
+	BatchConvertStartBtn:     "开始转码",
+	BatchConvertProgressFmt:  "正在转码 %d / %d…",
+	ToastBatchConvertedFmt:   "已批量导出 %d 张图片",
+	ToastBatchConvertFailFmt: "批量转码失败：%s",
+	ToastBatchTrashedFmt:     "已将 %d 个文件移至回收站",
+
+	// Wave 2: Quick Triage Archiving & Undo
+	TriageTitle:           "快捷分类归档",
+	TriageHint:            "按数字键 1–9 快速归档到对应目录 · Ctrl+Z 撤回上次移动",
+	TriageMoveMode:        "移动",
+	TriageCopyMode:        "复制",
+	TriageEmptySlot:       "点击绑定归档目录",
+	TriageAssignFolder:    "设置目录…",
+	TriageClearSlot:       "清空槽位",
+	TriagePickFolder:      "选择归档目标目录",
+	TriageUndoBtn:         "撤回上次归档 (Ctrl+Z)",
+	TriageSettingsTitle:   "快捷归档目录",
+	TriageSettingsSub:     "最多配置 9 个常用分类目录，看图或图库中按 M 键一键分拣",
+	MenuQuickTriage:       "快捷分类归档…",
+	CmdQuickTriage:        "打开快捷分类归档 (1–9)",
+	ScQuickTriage:         "快捷分类归档弹窗",
+	ToastTriageMovedFmt:   "已移动 %d 项到「%s」（Ctrl+Z 可撤回）",
+	ToastTriageCopiedFmt:  "已复制 %d 项到「%s」",
+	ToastTriageUndoneFmt:  "已撤回上次归档（还原 %d 项）",
+	ToastTriageFailed:     "归档操作失败：",
+
+	// Wave 2: Custom Presets, .cube 3D LUT & 8-Color HSL
+	PresetCustomHeading:   "自定义预设",
+	PresetSaveBtn:         "存为预设",
+	PresetSaveTitle:       "保存自定义调色预设",
+	PresetNamePlaceholder: "输入预设名称…",
+	PresetRenameBtn:       "重命名",
+	PresetDeleteBtn:       "删除",
+	PresetImportBtn:       "导入预设…",
+	PresetExportBtn:       "导出预设…",
+	ToastPresetSavedFmt:   "已保存预设「%s」",
+	ToastPresetDeletedFmt: "已删除预设「%s」",
+	ToastPresetImported:   "已导入调色预设",
+	ToastPresetExported:   "已导出调色预设",
+	ToastPresetFailed:     "预设操作失败：",
+	LUTHeading:            "3D LUT (.cube)",
+	LUTLoadBtn:            "加载 .cube…",
+	LUTClearBtn:           "移除 LUT",
+	LUTIntensity:          "LUT 强度",
+	LUTNone:               "未加载 LUT",
+	ToastLUTLoadedFmt:     "已加载 LUT：%s",
+	ToastLUTFailed:        "无法加载 .cube LUT：",
+	ColorPurple:           "紫",
+	ColorMagenta:          "品红",
+
+	// Wave 2: Denoise, Grain, Spot Heal, Smart Trim, Nearest Resize, Frame & Watermark
+	Denoise:               "降噪",
+	Grain:                 "胶片颗粒",
+	SpotHealBtn:           "点修",
+	SpotHealTip:           "瑕疵点修画笔（点击画面局部修复污点/灰尘）",
+	SpotHealHint:          "点击瑕疵位置进行周边融合修复，右键或 Esc 退出",
+	SpotHealSize:          "修复半径",
+	SpotHealClear:         "清空点修",
+	ToastSpotHealApplied:  "已添加局部点修",
+	HistorySpotHeal:       "瑕疵点修",
+	SmartTrimBtn:          "智能去白边",
+	SmartTrimTip:          "自动检测并裁去图像四周纯色或透明白边",
+	ToastSmartTrimmed:     "已智能裁去纯色/透明边距",
+	ToastSmartTrimNone:    "未检测到可裁去的均匀边距",
+	ResizeNearestLabel:    "邻近插值（像素画）",
+	ResizeNearestTip:      "导出缩放时保留硬朗像素边缘，适合像素画与图标",
+	FrameWatermarkHeading: "相框与水印",
+	FrameExifToggle:       "导出 EXIF 相框",
+	FrameStyleDarkroom:    "暗房黑边",
+	FrameStyleWhite:       "画廊白边",
+	FrameStyleMinimal:     "极简底栏",
+	WatermarkToggle:       "角落文字水印",
+	WatermarkPlaceholder:  "输入水印文字（如 © 摄影师）…",
+	WatermarkPosition:     "水印位置",
+	WatermarkPosBR:        "右下",
+	WatermarkPosBL:        "左下",
+	WatermarkPosTR:        "右上",
+	WatermarkPosTL:        "左上",
+	WatermarkOpacity:      "水印透明度",
+	ClipShadowOnly:        "暗部溢出",
+	ClipHighlightOnly:     "高光溢出",
+
+	// Wave 2: Pixel Inspector Loupe & Ruler
+	PixelInspectorTitle:    "像素取色与标尺",
+	PixelInspectorTip:      "开启像素取色放大镜与测距标尺 (Shift+I)",
+	MenuPixelInspector:     "像素取色放大镜 / 标尺",
+	CmdPixelInspector:      "切换像素取色放大镜与标尺",
+	ScPixelInspector:       "像素取色放大镜 / 标尺",
+	PixelCoordsFmt:         "X %d · Y %d",
+	PixelRGBFmt:            "RGB %d, %d, %d",
+	PixelHexFmt:            "HEX %s",
+	PixelHSLFmt:            "HSL %d° %d%% %d%%",
+	PixelRulerHint:         "左键点击复制色值 · 拖拽两点测量像素距离与角度",
+	PixelRulerDistFmt:      "距离 %.1f px · Δ(%d, %d) · %.1f°",
+	PixelCopyHexTip:        "点击复制当前像素色值",
+	ToastPixelInspectorOn:  "已开启像素取色放大镜（左键复制色值，拖拽测距）",
+	ToastPixelInspectorOff: "已关闭像素取色放大镜",
+
+	// Wave 2: GPS Map Jump, Privacy Strip & Histogram Hover / Parade
+	SpecGPSAlt:               "拍摄海拔",
+	GPSOpenMapBtn:            "在地图中查看",
+	GPSOpenMapTip:            "在浏览器打开该拍摄坐标位置",
+	SetMapProviderTitle:      "GPS 地图服务",
+	SetMapProviderSub:        "点击照片拍摄坐标时默认跳转的在线地图",
+	MapProviderOSM:           "OpenStreetMap",
+	MapProviderGoogle:        "Google Maps",
+	MapProviderAMap:          "高德地图",
+	MenuStripMetadata:        "剥离隐私元数据另存为…",
+	CmdStripMetadata:         "剥离 EXIF / GPS 隐私元数据并另存为…",
+	ToastMetadataStrippedFmt: "已剥离隐私元数据并保存：%s",
+	ToastMetadataStripFailed: "剥离元数据失败：",
+	HistHoverFmt:             "灰阶 %d · 占比 %.2f%%",
+	HistModeRGB:              "RGB 直方图",
+	HistModeParade:           "RGB 分量波",
+
+	// Wave 2: Dual-Page Manga/Comic Reading Mode
+	ReadingSingle:     "单页模式",
+	ReadingDualLTR:    "双页（从左到右）",
+	ReadingDualRTL:    "双页（日漫从右到左）",
+	MenuReadingLayout: "阅读排版",
+	CmdToggleDualPage: "切换单页 / 双页漫画阅读模式",
+	ScToggleDualPage:  "切换单页 / 双页阅读",
+	ToastDualPageLTR:  "已切换为双页阅读（从左到右，跨页宽图自动单页）",
+	ToastDualPageRTL:  "已切换为日漫双页阅读（从右到左，跨页宽图自动单页）",
+	ToastSinglePage:   "已恢复单页看图模式",
+
+	// Wave 2: Animation Speed & Frame Extraction
+	AnimSpeedLabel:             "倍速",
+	AnimSpeedTip:               "切换动图播放倍速 (0.25x – 2.0x)",
+	AnimExportFramesBtn:        "拆帧导出",
+	AnimExportFramesTip:        "将动图全部帧导出为 PNG 序列",
+	MenuExportAnimFrames:       "导出动图全部帧…",
+	CmdExportAnimFrames:        "动图拆帧导出为 PNG 序列…",
+	ToastAnimSpeedFmt:          "动图播放速度：%.2gx",
+	ToastAnimFramesExportedFmt: "已导出 %d 帧至「%s」",
+	ToastAnimFramesFailed:      "动图拆帧失败：",
+
+	// Wave 2: Annotation 12-Tool Shortcuts, Spotlight, Text Align & Step Start
+	ToolSpotlight:         "聚光灯",
+	SpotlightShapeRect:    "圆角矩形",
+	SpotlightShapeEllipse: "椭圆聚光",
+	SpotlightDimLabel:     "周边暗化",
+	TextAlignHeading:      "对齐方式",
+	TextAlignLeft:         "左对齐",
+	TextAlignCenter:       "居中",
+	TextAlignRight:        "右对齐",
+	StepStartLabel:        "起始序号",
+	ScAnnGroup:            "标注工具",
+	ScAnnSelect:           "标注：选择/漫游",
+	ScAnnArrow:            "标注：箭头",
+	ScAnnLine:             "标注：直线",
+	ScAnnRect:             "标注：矩形",
+	ScAnnEllipse:          "标注：椭圆",
+	ScAnnPen:              "标注：画笔",
+	ScAnnMarker:           "标注：荧光笔",
+	ScAnnStep:             "标注：序号",
+	ScAnnText:             "标注：文字",
+	ScAnnMosaic:           "标注：马赛克",
+	ScAnnEraser:           "标注：橡皮擦",
+	ScAnnSpotlight:        "标注：聚光灯",
+
+	// Wave 2: Compare Top-Bottom & Diff Heatmap
+	CompareTopBottomTip:      "上下并排对比",
+	CompareDiffHeatmapTip:    "像素差异热力图 (Shift+D)",
+	CompareSwitchToTopBottom: "切换为上下并排",
+	CompareSwitchToDiff:      "切换为差异热力图",
+	CmdCompareDiff:           "双图对比：切换差异热力图",
+	ScCompareDiff:            "双图对比：差异热力图",
+	ToastCompareDiffOn:       "已开启像素差异热力图 (|A - B| × 4)",
+	ToastCompareDiffOff:      "已退出像素差异热力图",
+
+	// Wave 2: Recent Files, OCR & QR Code Recognition
+	RecentHeading:      "最近打开",
+	RecentEmpty:        "暂无最近打开记录",
+	RecentClearBtn:     "清空记录",
+	MenuOpenRecent:     "最近打开",
+	ToastRecentCleared: "已清空最近打开记录",
+	MenuOCR:            "识别图中文字 (OCR)",
+	CmdOCR:             "识别当前图片文字 (Windows 原生 OCR)",
+	OCRRunning:         "正在识别文字…",
+	OCRResultTitle:     "文字识别结果 (OCR)",
+	OCRCopyAllBtn:      "复制全部文本",
+	OCRNoText:          "未在当前图片中识别到可读文字",
+	OCRUnsupported:     "当前系统不支持原生 OCR 识别",
+	OCRFailedFmt:       "文字识别失败：%s",
+	ToastOCRCopied:     "已复制识别出的文字",
+	MenuScanQR:         "识别二维码",
+	CmdScanQR:          "扫描识别当前图片中的二维码",
+	QRResultTitle:      "二维码识别结果",
+	QRCopyBtn:          "复制内容",
+	QROpenURLBtn:       "打开链接",
+	QRNotFound:         "未在当前图片中检测到标准二维码",
+	QRFailedFmt:        "二维码识别失败：%s",
+	ToastQRCopied:      "已复制二维码内容",
+
+	// Wave 2: Slideshow Extras & Archive Encoding Override
+	SetSlideshowShuffleTitle:    "幻灯片随机播放",
+	SetSlideshowPureCanvasTitle: "放映时自动进入纯画布",
+	SetArchiveEncodingTitle:     "压缩包文件名编码",
+	SetArchiveEncodingSub:       "自动检测适用于绝大多数 CJK 压缩包；遇乱码可手动指定编码",
+	ArchiveEncAuto:              "自动检测",
+	ArchiveEncUTF8:              "UTF-8",
+	ArchiveEncGB18030:           "简体中文 (GB18030)",
+	ArchiveEncShiftJIS:          "日文 (Shift-JIS)",
+	ArchiveEncBig5:              "繁体中文 (Big5)",
+	ArchiveEncEUCKR:             "韩文 (EUC-KR)",
+	ArchiveEncCP437:             "西文 DOS (CP437)",
 }
 
 var enStrings = Strings{
@@ -2349,6 +2833,248 @@ var enStrings = Strings{
 	SetArchiveCLIBrowse:      "Browse",
 	SetArchiveCLIClear:       "Clear",
 	SetArchiveCLIInvalidErr:  "Path does not exist or is not a valid file",
+
+	// Wave 2: Sorting, Filtering, Gallery Multi-Select & Batch Ops
+	SortByDateTaken:          "Date Taken",
+	SortByShuffle:            "Shuffle",
+	ReshuffleBtn:             "Reshuffle",
+	ToastReshuffled:          "Reshuffled folder order",
+	FilterAll:                "All",
+	FilterRAW:                "RAW",
+	FilterAnimated:           "Animated",
+	FilterStatic:             "Static",
+	GalleryFilterHint:        "Filter name or ext:cr3 / type:raw…",
+	GallerySelectMode:        "Select",
+	GallerySelectAll:         "Select All",
+	GalleryClearSelection:    "Clear",
+	GallerySelectedFmt:       "%d selected",
+	GalleryBatchMove:         "Move To…",
+	GalleryBatchCopy:         "Copy To…",
+	GalleryBatchRename:       "Batch Rename",
+	GalleryBatchConvert:      "Batch Convert",
+	GalleryBatchTrash:        "Move to Trash",
+	GalleryBatchCompare:      "Compare 2 Selected",
+	BatchRenameTitle:         "Batch Rename",
+	BatchRenamePatternLbl:    "Naming Pattern",
+	BatchRenamePatternHint:   "Tokens: {name} stem, {n} / {n:03} index, {date} date",
+	BatchRenameStartLbl:      "Start Number",
+	BatchRenamePreviewHdr:    "Preview",
+	BatchRenameApplyBtn:      "Rename Files",
+	ToastBatchRenamedFmt:     "Renamed %d files",
+	ToastBatchRenameFailFmt:  "Batch rename finished with errors: %s",
+	BatchConvertTitle:        "Batch Convert & Export",
+	BatchConvertFormatLbl:    "Output Format",
+	BatchConvertQualityLbl:   "Lossy Quality",
+	BatchConvertOutputLbl:    "Output Folder",
+	BatchConvertPickDir:      "Choose Folder…",
+	BatchConvertStripMeta:    "Strip EXIF / GPS privacy metadata",
+	BatchConvertStartBtn:     "Start Export",
+	BatchConvertProgressFmt:  "Converting %d / %d…",
+	ToastBatchConvertedFmt:   "Exported %d images",
+	ToastBatchConvertFailFmt: "Batch conversion failed: %s",
+	ToastBatchTrashedFmt:     "Moved %d files to Recycle Bin",
+
+	// Wave 2: Quick Triage Archiving & Undo
+	TriageTitle:           "Quick Triage",
+	TriageHint:            "Press 1–9 to file into a folder · Ctrl+Z undoes last move",
+	TriageMoveMode:        "Move",
+	TriageCopyMode:        "Copy",
+	TriageEmptySlot:       "Click to assign folder",
+	TriageAssignFolder:    "Assign Folder…",
+	TriageClearSlot:       "Clear Slot",
+	TriagePickFolder:      "Choose Triage Folder",
+	TriageUndoBtn:         "Undo Last Triage (Ctrl+Z)",
+	TriageSettingsTitle:   "Quick Triage Folders",
+	TriageSettingsSub:     "Configure up to 9 destination folders and press M to sort photos fast",
+	MenuQuickTriage:       "Quick Triage…",
+	CmdQuickTriage:        "Open Quick Triage (1–9)",
+	ScQuickTriage:         "Quick Triage Popover",
+	ToastTriageMovedFmt:   "Moved %d item(s) to \"%s\" (Ctrl+Z to undo)",
+	ToastTriageCopiedFmt:  "Copied %d item(s) to \"%s\"",
+	ToastTriageUndoneFmt:  "Undid last triage (restored %d item(s))",
+	ToastTriageFailed:     "Triage failed: ",
+
+	// Wave 2: Custom Presets, .cube 3D LUT & 8-Color HSL
+	PresetCustomHeading:   "Custom Presets",
+	PresetSaveBtn:         "Save Preset",
+	PresetSaveTitle:       "Save Custom Preset",
+	PresetNamePlaceholder: "Enter preset name…",
+	PresetRenameBtn:       "Rename",
+	PresetDeleteBtn:       "Delete",
+	PresetImportBtn:       "Import…",
+	PresetExportBtn:       "Export…",
+	ToastPresetSavedFmt:   "Saved preset \"%s\"",
+	ToastPresetDeletedFmt: "Deleted preset \"%s\"",
+	ToastPresetImported:   "Imported custom preset",
+	ToastPresetExported:   "Exported custom preset",
+	ToastPresetFailed:     "Preset error: ",
+	LUTHeading:            "3D LUT (.cube)",
+	LUTLoadBtn:            "Load .cube…",
+	LUTClearBtn:           "Remove LUT",
+	LUTIntensity:          "LUT Strength",
+	LUTNone:               "No LUT loaded",
+	ToastLUTLoadedFmt:     "Loaded LUT: %s",
+	ToastLUTFailed:        "Failed to load .cube LUT: ",
+	ColorPurple:           "Purple",
+	ColorMagenta:          "Magenta",
+
+	// Wave 2: Denoise, Grain, Spot Heal, Smart Trim, Nearest Resize, Frame & Watermark
+	Denoise:               "Denoise",
+	Grain:                 "Film Grain",
+	SpotHealBtn:           "Heal",
+	SpotHealTip:           "Spot Heal Brush (click blemishes or sensor dust to blend)",
+	SpotHealHint:          "Click a spot to heal with surrounding texture · Right-click or Esc to exit",
+	SpotHealSize:          "Brush Radius",
+	SpotHealClear:         "Clear Heals",
+	ToastSpotHealApplied:  "Applied spot heal",
+	HistorySpotHeal:       "Spot Heal",
+	SmartTrimBtn:          "Smart Trim",
+	SmartTrimTip:          "Auto-detect and crop uniform solid or transparent borders",
+	ToastSmartTrimmed:     "Trimmed uniform borders",
+	ToastSmartTrimNone:    "No uniform borders detected to trim",
+	ResizeNearestLabel:    "Nearest-Neighbor (Pixel Art)",
+	ResizeNearestTip:      "Preserve crisp hard pixel edges when resizing pixel art or sprites",
+	FrameWatermarkHeading: "Frame & Watermark",
+	FrameExifToggle:       "Export EXIF Frame",
+	FrameStyleDarkroom:    "Darkroom",
+	FrameStyleWhite:       "Gallery White",
+	FrameStyleMinimal:     "Minimal Bar",
+	WatermarkToggle:       "Corner Text Watermark",
+	WatermarkPlaceholder:  "Watermark text (e.g. © Photographer)…",
+	WatermarkPosition:     "Position",
+	WatermarkPosBR:        "Bottom Right",
+	WatermarkPosBL:        "Bottom Left",
+	WatermarkPosTR:        "Top Right",
+	WatermarkPosTL:        "Top Left",
+	WatermarkOpacity:      "Opacity",
+	ClipShadowOnly:        "Shadow Clip",
+	ClipHighlightOnly:     "Highlight Clip",
+
+	// Wave 2: Pixel Inspector Loupe & Ruler
+	PixelInspectorTitle:    "Pixel Loupe & Ruler",
+	PixelInspectorTip:      "Toggle Pixel Eyedropper Loupe & Distance Ruler (Shift+I)",
+	MenuPixelInspector:     "Pixel Loupe / Ruler",
+	CmdPixelInspector:      "Toggle Pixel Loupe & Ruler",
+	ScPixelInspector:       "Pixel Loupe & Ruler",
+	PixelCoordsFmt:         "X %d · Y %d",
+	PixelRGBFmt:            "RGB %d, %d, %d",
+	PixelHexFmt:            "HEX %s",
+	PixelHSLFmt:            "HSL %d° %d%% %d%%",
+	PixelRulerHint:         "Click to copy hex color · Drag to measure pixel distance & angle",
+	PixelRulerDistFmt:      "Dist %.1f px · Δ(%d, %d) · %.1f°",
+	PixelCopyHexTip:        "Click to copy pixel hex color",
+	ToastPixelInspectorOn:  "Pixel Loupe ON (click to copy hex, drag to measure)",
+	ToastPixelInspectorOff: "Pixel Loupe OFF",
+
+	// Wave 2: GPS Map Jump, Privacy Strip & Histogram Hover / Parade
+	SpecGPSAlt:               "Altitude",
+	GPSOpenMapBtn:            "View on Map",
+	GPSOpenMapTip:            "Open photo GPS coordinates in browser",
+	SetMapProviderTitle:      "GPS Map Provider",
+	SetMapProviderSub:        "Default online map opened when clicking photo GPS coordinates",
+	MapProviderOSM:           "OpenStreetMap",
+	MapProviderGoogle:        "Google Maps",
+	MapProviderAMap:          "AMap (Gaode)",
+	MenuStripMetadata:        "Export Without EXIF / GPS…",
+	CmdStripMetadata:         "Strip Privacy Metadata (EXIF / GPS) & Save As…",
+	ToastMetadataStrippedFmt: "Saved privacy-stripped copy: %s",
+	ToastMetadataStripFailed: "Failed to strip metadata: ",
+	HistHoverFmt:             "Level %d · %.2f%%",
+	HistModeRGB:              "RGB Histogram",
+	HistModeParade:           "RGB Parade",
+
+	// Wave 2: Dual-Page Manga/Comic Reading Mode
+	ReadingSingle:     "Single Page",
+	ReadingDualLTR:    "Dual Page (L → R)",
+	ReadingDualRTL:    "Dual Page (Manga R → L)",
+	MenuReadingLayout: "Reading Layout",
+	CmdToggleDualPage: "Toggle Single / Dual-Page Reading Mode",
+	ScToggleDualPage:  "Toggle Dual-Page Reading",
+	ToastDualPageLTR:  "Dual-Page Reading (Left-to-Right; wide spreads auto-solo)",
+	ToastDualPageRTL:  "Manga Dual-Page Reading (Right-to-Left; wide spreads auto-solo)",
+	ToastSinglePage:   "Returned to Single-Page Viewing",
+
+	// Wave 2: Animation Speed & Frame Extraction
+	AnimSpeedLabel:             "Speed",
+	AnimSpeedTip:               "Cycle animation playback speed (0.25x – 2.0x)",
+	AnimExportFramesBtn:        "Export Frames",
+	AnimExportFramesTip:        "Extract all animation frames as a PNG sequence",
+	MenuExportAnimFrames:       "Export Animation Frames…",
+	CmdExportAnimFrames:        "Extract Animation Frames as PNG Sequence…",
+	ToastAnimSpeedFmt:          "Animation speed: %.2gx",
+	ToastAnimFramesExportedFmt: "Exported %d frames to \"%s\"",
+	ToastAnimFramesFailed:      "Frame export failed: ",
+
+	// Wave 2: Annotation 12-Tool Shortcuts, Spotlight, Text Align & Step Start
+	ToolSpotlight:         "Spotlight",
+	SpotlightShapeRect:    "Rounded Rect",
+	SpotlightShapeEllipse: "Ellipse",
+	SpotlightDimLabel:     "Backdrop Dim",
+	TextAlignHeading:      "Alignment",
+	TextAlignLeft:         "Left",
+	TextAlignCenter:       "Center",
+	TextAlignRight:        "Right",
+	StepStartLabel:        "Start #",
+	ScAnnGroup:            "Annotation Tools",
+	ScAnnSelect:           "Annotate: Select / Pan",
+	ScAnnArrow:            "Annotate: Arrow",
+	ScAnnLine:             "Annotate: Line",
+	ScAnnRect:             "Annotate: Rectangle",
+	ScAnnEllipse:          "Annotate: Ellipse",
+	ScAnnPen:              "Annotate: Pen",
+	ScAnnMarker:           "Annotate: Highlighter",
+	ScAnnStep:             "Annotate: Step Counter",
+	ScAnnText:             "Annotate: Text",
+	ScAnnMosaic:           "Annotate: Mosaic",
+	ScAnnEraser:           "Annotate: Eraser",
+	ScAnnSpotlight:        "Annotate: Spotlight",
+
+	// Wave 2: Compare Top-Bottom & Diff Heatmap
+	CompareTopBottomTip:      "Top / Bottom Compare",
+	CompareDiffHeatmapTip:    "Pixel Diff Heatmap (Shift+D)",
+	CompareSwitchToTopBottom: "Switch to Top / Bottom",
+	CompareSwitchToDiff:      "Switch to Diff Heatmap",
+	CmdCompareDiff:           "Compare: Toggle Diff Heatmap",
+	ScCompareDiff:            "Compare: Diff Heatmap",
+	ToastCompareDiffOn:       "Pixel Diff Heatmap ON (|A - B| × 4)",
+	ToastCompareDiffOff:      "Exited Pixel Diff Heatmap",
+
+	// Wave 2: Recent Files, OCR & QR Code Recognition
+	RecentHeading:      "Recent",
+	RecentEmpty:        "No recent items",
+	RecentClearBtn:     "Clear Recent",
+	MenuOpenRecent:     "Open Recent",
+	ToastRecentCleared: "Cleared recent history",
+	MenuOCR:            "Recognize Text (OCR)",
+	CmdOCR:             "Recognize Text in Image (Windows Native OCR)",
+	OCRRunning:         "Recognizing text…",
+	OCRResultTitle:     "Recognized Text (OCR)",
+	OCRCopyAllBtn:      "Copy All Text",
+	OCRNoText:          "No readable text detected in this image",
+	OCRUnsupported:     "Native OCR is not supported on this operating system",
+	OCRFailedFmt:       "OCR failed: %s",
+	ToastOCRCopied:     "Copied recognized text",
+	MenuScanQR:         "Scan QR Code",
+	CmdScanQR:          "Scan & Decode QR Code in Image",
+	QRResultTitle:      "QR Code Result",
+	QRCopyBtn:          "Copy",
+	QROpenURLBtn:       "Open Link",
+	QRNotFound:         "No standard QR code detected in this image",
+	QRFailedFmt:        "QR scan failed: %s",
+	ToastQRCopied:      "Copied QR content",
+
+	// Wave 2: Slideshow Extras & Archive Encoding Override
+	SetSlideshowShuffleTitle:    "Shuffle Slideshow Order",
+	SetSlideshowPureCanvasTitle: "Auto Pure Canvas in Slideshow",
+	SetArchiveEncodingTitle:     "Archive Filename Encoding",
+	SetArchiveEncodingSub:       "Auto-detect works for most CJK archives; pick a codepage if names look garbled",
+	ArchiveEncAuto:              "Auto Detect",
+	ArchiveEncUTF8:              "UTF-8",
+	ArchiveEncGB18030:           "Chinese Simplified (GB18030)",
+	ArchiveEncShiftJIS:          "Japanese (Shift-JIS)",
+	ArchiveEncBig5:              "Chinese Traditional (Big5)",
+	ArchiveEncEUCKR:             "Korean (EUC-KR)",
+	ArchiveEncCP437:             "Western DOS (CP437)",
 }
 
 // Get returns the full localized string table for lang.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,9 @@ const (
 )
 
 const DefaultAccentHex = "#38BDF8"
+
+// MaxTriageFolders caps the number of quick-triage archive destination slots (1..9).
+const MaxTriageFolders = 9
 
 const (
 	MinUIScale     = 75
@@ -133,7 +137,7 @@ type Settings struct {
 	AutoHideChrome           bool              `json:"auto_hide_chrome"`           // Auto-fade floating viewer chrome when pointer is idle over canvas
 	AutoHideChromeCustomized bool              `json:"auto_hide_chrome_customized"` // Distinguishes explicit false from legacy missing key
 	ShowMinimap              bool              `json:"show_minimap"`               // Show corner navigator minimap when zoomed > Fit
-	SortMode               SortMode          `json:"sort_mode"`                // 0=Name, 1=ModTime, 2=Size, 3=Type
+	SortMode               SortMode          `json:"sort_mode"`                // 0=Name, 1=ModTime, 2=Size, 3=Type, 4=DateTaken, 5=Shuffle
 	SortDesc               bool              `json:"sort_desc"`                // Reverse sort order (e.g. newest first)
 	ColorManagement        bool              `json:"color_management"`         // Apply embedded ICC + monitor ICC color management
 	ColorMgmtCustomized    bool              `json:"color_mgmt_customized"`    // Distinguishes explicit false from legacy missing key
@@ -144,10 +148,17 @@ type Settings struct {
 	LoopNavigation          bool              `json:"loop_navigation"`           // Wrap from last image back to first (and vice versa)
 	LoopNavCustomized       bool              `json:"loop_nav_customized"`       // Distinguishes explicit false from legacy missing key
 	SlideshowInterval      int               `json:"slideshow_interval"`       // Slideshow seconds per image [2..30] (default 4)
+	SlideshowShuffle       bool              `json:"slideshow_shuffle,omitempty"`     // Randomize slideshow playback order
+	SlideshowPureCanvas    bool              `json:"slideshow_pure_canvas,omitempty"` // Automatically enter Pure Canvas during slideshow
 	ExportFormat           string            `json:"export_format"`            // "auto", ".png", ".jpg", ".webp", ".tif", ".bmp", ".avif", ".jxl"
 	JPEGQuality            int               `json:"jpeg_quality"`             // 60..100 (default 92, shared across lossy codecs)
 	ArchiveCLIPath         string            `json:"archive_cli_path,omitempty"`   // Optional custom path to NanaZipC.exe or 7z.exe (empty = auto-detect)
 	ArchiveSpillQuotaMB    int               `json:"archive_spill_quota_mb,omitempty"` // Temp disk cache budget for solid archives [32..2048] MiB (default 256)
+	ArchiveEncoding        string            `json:"archive_encoding,omitempty"`   // Optional filename encoding override ("", "auto", "utf-8", "gb18030", "shift-jis", "big5", "euc-kr", "cp437")
+	TriageFolders          []string          `json:"triage_folders,omitempty"`     // Up to 9 quick-triage archive destination folders
+	MapProvider            string            `json:"map_provider,omitempty"`       // GPS map jump provider: "osm" (default), "google", "amap"
+	CropGrid               string            `json:"crop_grid,omitempty"`          // Persisted crop overlay grid: "thirds" (default), "golden", "spiral", "diag", "center", "none"
+	CustomCropRatio        string            `json:"custom_crop_ratio,omitempty"`  // Persisted custom aspect ratio text (e.g. "2.39:1")
 	AutoCheckUpdates       bool              `json:"auto_check_updates"`               // Opt-in automatic background update check (default false)
 	IncludePrereleases     bool              `json:"include_prereleases"`              // Opt-in beta / prerelease update channel (default false)
 	SkippedUpdateVersion   string            `json:"skipped_update_version,omitempty"` // User-skipped latest version tag/semver
@@ -215,6 +226,8 @@ func DefaultSettings() Settings {
 		SlideshowInterval:      4,
 		ExportFormat:           "auto",
 		JPEGQuality:            92,
+		MapProvider:            "osm",
+		CropGrid:               "thirds",
 	}
 }
 
@@ -265,7 +278,7 @@ func (s *Settings) Sanitize() {
 	if s.LastUpdateCheckUnix < 0 {
 		s.LastUpdateCheckUnix = 0
 	}
-	if s.SortMode > SortByType {
+	if s.SortMode > SortByShuffle {
 		s.SortMode = SortByName
 	}
 	if !s.ColorMgmtCustomized {
@@ -303,6 +316,48 @@ func (s *Settings) Sanitize() {
 		s.ArchiveSpillQuotaMB = 2048
 	}
 	s.ArchiveCLIPath = strings.TrimSpace(s.ArchiveCLIPath)
+	s.ArchiveEncoding = sanitizeArchiveEncoding(s.ArchiveEncoding)
+	switch strings.ToLower(strings.TrimSpace(s.MapProvider)) {
+	case "osm", "google", "amap":
+		s.MapProvider = strings.ToLower(strings.TrimSpace(s.MapProvider))
+	default:
+		s.MapProvider = "osm"
+	}
+	switch strings.ToLower(strings.TrimSpace(s.CropGrid)) {
+	case "thirds", "golden", "spiral", "diag", "center", "none":
+		s.CropGrid = strings.ToLower(strings.TrimSpace(s.CropGrid))
+	default:
+		s.CropGrid = "thirds"
+	}
+	s.CustomCropRatio = strings.TrimSpace(s.CustomCropRatio)
+	if len(s.CustomCropRatio) > 32 {
+		s.CustomCropRatio = s.CustomCropRatio[:32]
+	}
+	if len(s.TriageFolders) > 0 {
+		seenDir := make(map[string]struct{}, len(s.TriageFolders))
+		cleanDirs := make([]string, 0, min(len(s.TriageFolders), MaxTriageFolders))
+		for _, raw := range s.TriageFolders {
+			d := strings.TrimSpace(raw)
+			if d == "" {
+				continue
+			}
+			d = filepath.Clean(d)
+			key := platform.PathKey(d)
+			if _, dup := seenDir[key]; dup {
+				continue
+			}
+			seenDir[key] = struct{}{}
+			cleanDirs = append(cleanDirs, d)
+			if len(cleanDirs) >= MaxTriageFolders {
+				break
+			}
+		}
+		if len(cleanDirs) == 0 {
+			s.TriageFolders = nil
+		} else {
+			s.TriageFolders = cleanDirs
+		}
+	}
 	if len(s.CustomColors) > 0 {
 		seenCol := make(map[string]struct{}, len(s.CustomColors))
 		cleanCol := make([]string, 0, min(len(s.CustomColors), 6))
@@ -391,6 +446,9 @@ func lockSettingsPath(key string) *sync.Mutex {
 
 func cloneSettings(cfg Settings) Settings {
 	cfg.CustomColors = append([]string(nil), cfg.CustomColors...)
+	if len(cfg.TriageFolders) > 0 {
+		cfg.TriageFolders = append([]string(nil), cfg.TriageFolders...)
+	}
 	if len(cfg.Keybindings) > 0 {
 		kb := make(map[string]string, len(cfg.Keybindings))
 		for k, v := range cfg.Keybindings {
@@ -399,6 +457,31 @@ func cloneSettings(cfg Settings) Settings {
 		cfg.Keybindings = kb
 	}
 	return cfg
+}
+
+func sanitizeArchiveEncoding(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch s {
+	case "", "auto":
+		return ""
+	case "utf-8", "utf8", "65001":
+		return "utf-8"
+	case "gb18030", "gbk", "gb2312", "cp936", "936":
+		return "gb18030"
+	case "shift-jis", "shift_jis", "shiftjis", "sjis", "cp932", "932":
+		return "shift-jis"
+	case "big5", "cp950", "950":
+		return "big5"
+	case "euc-kr", "euckr", "cp949", "949":
+		return "euc-kr"
+	case "cp437", "437":
+		return "cp437"
+	default:
+		if n, err := strconv.Atoi(s); err == nil && n > 0 && n <= 65535 {
+			return strconv.Itoa(n)
+		}
+		return ""
+	}
 }
 
 func settingsMapKey(path string) string {

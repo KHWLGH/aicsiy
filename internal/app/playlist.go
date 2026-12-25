@@ -3,13 +3,18 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
+	"hash/fnv"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
+	"time"
 	"unicode"
 
 	"aicsiy/internal/archive"
+	"aicsiy/internal/imgmeta"
 	"aicsiy/internal/platform"
 )
 
@@ -135,25 +140,114 @@ func SupportedExtensions() []string {
 type SortMode uint8
 
 const (
-	SortByName    SortMode = iota // Natural filename order (default)
-	SortByModTime                 // File modification timestamp
-	SortBySize                    // File byte size
-	SortByType                    // File extension, then natural name
+	SortByName      SortMode = iota // Natural filename order (default)
+	SortByModTime                   // File modification timestamp
+	SortBySize                      // File byte size
+	SortByType                      // File extension, then natural name
+	SortByDateTaken                 // EXIF DateTimeOriginal (falls back to ModTime; populated asynchronously)
+	SortByShuffle                   // Deterministic seeded shuffle order (call Reshuffle() to re-roll)
 )
 
+// FilterKind categorizes images by media class for Gallery / Playlist filtering.
+type FilterKind uint8
+
+const (
+	FilterAll      FilterKind = iota // Show all supported images
+	FilterRAW                        // Camera RAW formats (.cr2/.cr3/.nef/.arw/.dng/.raf/.orf/.rw2/.pef)
+	FilterAnimated                   // Animated formats (.gif/.apng, plus decoded multi-frame .webp/.avif)
+	FilterStatic                     // Static non-RAW images
+)
+
+var rawExts = map[string]bool{
+	".cr2": true,
+	".cr3": true,
+	".nef": true,
+	".arw": true,
+	".dng": true,
+	".raf": true,
+	".orf": true,
+	".rw2": true,
+	".pef": true,
+}
+
+var animatedExts = map[string]bool{
+	".gif":  true,
+	".apng": true,
+}
+
+// IsRAWExt reports whether path has a camera RAW file extension.
+func IsRAWExt(path string) bool {
+	return rawExts[strings.ToLower(archive.InnerExt(path))]
+}
+
+// IsAnimatedExt reports whether path has a natively animated extension (.gif, .apng).
+func IsAnimatedExt(path string) bool {
+	return animatedExts[strings.ToLower(archive.InnerExt(path))]
+}
+
+// MatchesFilterKind reports whether path matches the requested FilterKind based on extension.
+func MatchesFilterKind(path string, kind FilterKind) bool {
+	switch kind {
+	case FilterRAW:
+		return IsRAWExt(path)
+	case FilterAnimated:
+		return IsAnimatedExt(path)
+	case FilterStatic:
+		return !IsRAWExt(path) && !IsAnimatedExt(path)
+	default:
+		return true
+	}
+}
+
+var shuffleSeedCounter atomic.Uint64
+
+func nextShuffleSeed(prev uint64) uint64 {
+	for {
+		c := shuffleSeedCounter.Add(1)
+		s := uint64(time.Now().UnixNano()) ^ (c * 0x9E3779B97F4A7C15)
+		s ^= s >> 30
+		s *= 0xBF58476D1CE4E5B9
+		s ^= s >> 27
+		s *= 0x94D049BB133111EB
+		s ^= s >> 31
+		if s != 0 && s != prev {
+			return s
+		}
+	}
+}
+
+func shuffleRank(seed uint64, fullPath string) uint64 {
+	h := fnv.New64a()
+	var buf [8]byte
+	binary.LittleEndian.PutUint64(buf[:], seed)
+	_, _ = h.Write(buf[:])
+	_, _ = h.Write([]byte(platform.PathKey(fullPath)))
+	x := h.Sum64()
+	x ^= x >> 30
+	x *= 0xBF58476D1CE4E5B9
+	x ^= x >> 27
+	x *= 0x94D049BB133111EB
+	x ^= x >> 31
+	return x
+}
+
 type fileMeta struct {
-	modUnix int64
-	size    int64
+	modUnix    int64
+	size       int64
+	takenUnix  int64
+	takenKnown bool
 }
 
 type fileSortEntry struct {
-	full    string
-	base    string
-	ext     string
-	modUnix int64
-	size    int64
-	sortKey []byte
-	hasKey  bool
+	full       string
+	base       string
+	ext        string
+	modUnix    int64
+	size       int64
+	takenUnix  int64
+	shuffleKey uint64
+	sortKey    []byte
+	hasKey     bool
 }
 
 // SupportedOpenExtensions returns all supported image extensions plus archive container extensions
@@ -178,15 +272,19 @@ type Playlist struct {
 	index            int
 	sortMode         SortMode
 	sortDesc         bool
+	shuffleSeed      uint64
 	explicitList     bool
 	gen              uint64
 
 	pathIndexGen uint64
 	pathIndex    map[string]int
 
-	filterGen   uint64
-	filterQuery string
-	filterCache []FilterMatch
+	filterKind      FilterKind
+	animatedPaths   map[string]bool
+	filterGen       uint64
+	filterCacheKind FilterKind
+	filterQuery     string
+	filterCache     []FilterMatch
 }
 
 // PlaylistSnapshot carries a pre-scanned file list and cached file metadata from a background scan.
@@ -200,6 +298,7 @@ type PlaylistScanConfig struct {
 	Dir          string
 	SortMode     SortMode
 	SortDesc     bool
+	ShuffleSeed  uint64
 	ExplicitList bool
 	Files        []string
 }
@@ -214,6 +313,7 @@ func (p *Playlist) ScanConfig() PlaylistScanConfig {
 		Dir:          p.dir,
 		SortMode:     p.sortMode,
 		SortDesc:     p.sortDesc,
+		ShuffleSeed:  p.shuffleSeed,
 		ExplicitList: p.explicitList,
 		Files:        filesCopy,
 	}
@@ -249,20 +349,52 @@ func (p *Playlist) SortMode() SortMode { return p.sortMode }
 // SortDesc reports whether folder sorting is descending (e.g. newest first).
 func (p *Playlist) SortDesc() bool { return p.sortDesc }
 
+// ShuffleSeed returns the active deterministic shuffle seed (0 if never shuffled).
+func (p *Playlist) ShuffleSeed() uint64 { return p.shuffleSeed }
+
+// Reshuffle generates a fresh shuffle seed, enables SortByShuffle, and re-orders the playlist
+// while keeping the currently active file selected.
+func (p *Playlist) Reshuffle() {
+	prevOrder := append([]string(nil), p.files...)
+	for attempt := 0; attempt < 4; attempt++ {
+		p.shuffleSeed = nextShuffleSeed(p.shuffleSeed)
+		p.SetSort(SortByShuffle, p.sortDesc)
+		if len(p.files) <= 1 || !equalStringSlice(prevOrder, p.files) {
+			break
+		}
+	}
+}
+
+func equalStringSlice(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // SetSort updates the sort order and re-sorts the current playlist while keeping the active image selected.
-// Uses cached fileMeta populated during directory scans so sorting 10k+ images never blocks the UI thread on os.Stat.
+// Uses cached fileMeta populated during directory scans so sorting 10k+ images never blocks the UI thread on os.Stat
+// or synchronous EXIF reads (SortByDateTaken falls back to ModTime until background EXIF dates arrive).
 func (p *Playlist) SetSort(mode SortMode, desc bool) {
-	if mode > SortByType {
+	if mode > SortByShuffle {
 		mode = SortByName
 	}
 	p.sortMode = mode
 	p.sortDesc = desc
+	if mode == SortByShuffle && p.shuffleSeed == 0 {
+		p.shuffleSeed = nextShuffleSeed(0)
+	}
 	if len(p.files) <= 1 {
 		return
 	}
 	cur := p.Current()
 	items := make([]fileSortEntry, len(p.files))
-	needStat := mode == SortByModTime || mode == SortBySize
+	needStat := mode == SortByModTime || mode == SortBySize || mode == SortByDateTaken
 	for i, full := range p.files {
 		base := archive.DisplayName(full)
 		if _, inner, ok := archive.SplitVirtualPath(full); ok {
@@ -277,6 +409,7 @@ func (p *Playlist) SetSort(mode SortMode, desc bool) {
 			if fm, ok := p.meta[full]; ok {
 				it.modUnix = fm.modUnix
 				it.size = fm.size
+				it.takenUnix = fm.takenUnix
 			} else if !archive.IsVirtualPath(full) {
 				if info, err := os.Stat(full); err == nil {
 					it.modUnix = info.ModTime().UnixNano()
@@ -287,6 +420,12 @@ func (p *Playlist) SetSort(mode SortMode, desc bool) {
 					p.meta[full] = fileMeta{modUnix: it.modUnix, size: it.size}
 				}
 			}
+			if it.takenUnix == 0 {
+				it.takenUnix = it.modUnix
+			}
+		}
+		if mode == SortByShuffle {
+			it.shuffleKey = shuffleRank(p.shuffleSeed, full)
 		}
 		items[i] = it
 	}
@@ -300,10 +439,116 @@ func (p *Playlist) SetSort(mode SortMode, desc bool) {
 	p.gen++
 }
 
+// ReadDateTakenUnix reads the EXIF DateTimeOriginal timestamp for path (header-only for archives).
+// Returns (unixNano, true) when a valid EXIF capture date is present, or (0, false) otherwise.
+func ReadDateTakenUnix(ctx context.Context, path string) (int64, bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil || path == "" {
+		return 0, false
+	}
+	var (
+		ex imgmeta.Fields
+		ok bool
+	)
+	if archive.IsVirtualPath(path) {
+		data, err := archive.ReadEntryHeader(ctx, path, 256<<10)
+		if err != nil || len(data) == 0 {
+			return 0, false
+		}
+		ex, ok = imgmeta.ReadBytes(data)
+	} else {
+		f, err := os.Open(path)
+		if err != nil {
+			return 0, false
+		}
+		defer f.Close()
+		var sz int64
+		if info, err := f.Stat(); err == nil {
+			sz = info.Size()
+		}
+		ex, ok = imgmeta.Read(f, sz)
+	}
+	if !ok || ex.DateTime.IsZero() {
+		return 0, false
+	}
+	return ex.DateTime.UnixNano(), true
+}
+
+// PendingDateTakenPaths returns paths in the playlist whose EXIF DateTimeOriginal has not been probed yet.
+func (p *Playlist) PendingDateTakenPaths() []string {
+	if len(p.files) == 0 {
+		return nil
+	}
+	var pending []string
+	for _, full := range p.files {
+		if fm, ok := p.meta[full]; ok && fm.takenKnown {
+			continue
+		}
+		pending = append(pending, full)
+	}
+	return pending
+}
+
+// ApplyDateTaken merges incrementally resolved EXIF DateTimeOriginal timestamps (0 = no EXIF, fall back to ModTime)
+// into cached metadata and re-sorts in memory if SortByDateTaken is currently active.
+// Returns true if the playlist order changed.
+func (p *Playlist) ApplyDateTaken(updates map[string]int64) bool {
+	if len(updates) == 0 {
+		return false
+	}
+	if p.meta == nil {
+		p.meta = make(map[string]fileMeta, len(p.files))
+	}
+	anyNewTime := false
+	for full, ts := range updates {
+		fm := p.meta[full]
+		if !fm.takenKnown || fm.takenUnix != ts {
+			if ts != 0 && fm.takenUnix != ts {
+				anyNewTime = true
+			}
+			fm.takenUnix = ts
+			fm.takenKnown = true
+			p.meta[full] = fm
+		}
+	}
+	if p.sortMode != SortByDateTaken || !anyNewTime || len(p.files) <= 1 {
+		return false
+	}
+	prev := append([]string(nil), p.files...)
+	p.SetSort(SortByDateTaken, p.sortDesc)
+	return !equalStringSlice(prev, p.files)
+}
+
+// ScanDateTaken resolves EXIF DateTimeOriginal for all pending playlist entries synchronously (honoring ctx)
+// and applies the results to the playlist. Intended for background goroutines and headless tests.
+func (p *Playlist) ScanDateTaken(ctx context.Context) int {
+	pending := p.PendingDateTakenPaths()
+	if len(pending) == 0 {
+		return 0
+	}
+	updates := make(map[string]int64, len(pending))
+	found := 0
+	for _, path := range pending {
+		if ctx != nil && ctx.Err() != nil {
+			break
+		}
+		if ts, ok := ReadDateTakenUnix(ctx, path); ok {
+			updates[path] = ts
+			found++
+		} else {
+			updates[path] = 0
+		}
+	}
+	p.ApplyDateTaken(updates)
+	return found
+}
+
 func sortPlaylistEntries(items []fileSortEntry, mode SortMode, desc bool) {
 	// Precompute Windows LCMapStringEx(LCMAP_SORTKEY | SORT_DIGITSASNUMBERS) binary sort keys
 	// once per item in O(N) instead of O(N log N) Win32 StrCmpLogicalW syscalls during sort.Slice.
-	if len(items) > 1 {
+	if len(items) > 1 && mode != SortByShuffle {
 		for i := range items {
 			if strings.IndexByte(items[i].base, '/') < 0 {
 				if key, ok := platform.LogicalSortKey(items[i].base); ok {
@@ -345,6 +590,27 @@ func sortPlaylistEntries(items []fileSortEntry, mode SortMode, desc bool) {
 					return items[i].ext > items[j].ext
 				}
 				return items[i].ext < items[j].ext
+			}
+		case SortByDateTaken:
+			ti, tj := items[i].takenUnix, items[j].takenUnix
+			if ti == 0 {
+				ti = items[i].modUnix
+			}
+			if tj == 0 {
+				tj = items[j].modUnix
+			}
+			if ti != tj {
+				if desc {
+					return ti > tj
+				}
+				return ti < tj
+			}
+		case SortByShuffle:
+			if items[i].shuffleKey != items[j].shuffleKey {
+				if desc {
+					return items[i].shuffleKey > items[j].shuffleKey
+				}
+				return items[i].shuffleKey < items[j].shuffleKey
 			}
 		}
 		if items[i].base != items[j].base {
@@ -440,6 +706,14 @@ func (p *Playlist) prepareArchive(ctx context.Context, abs, password string) (*a
 		meta[vp] = fileMeta{modUnix: modUnix, size: e.Size}
 	}
 
+	if p.sortMode == SortByShuffle {
+		if p.shuffleSeed == 0 {
+			p.shuffleSeed = nextShuffleSeed(0)
+		}
+		for i := range items {
+			items[i].shuffleKey = shuffleRank(p.shuffleSeed, items[i].full)
+		}
+	}
 	sortPlaylistEntries(items, p.sortMode, p.sortDesc)
 	files := make([]string, len(items))
 	for i, it := range items {
@@ -597,6 +871,14 @@ func (p *Playlist) openWithContext(ctx context.Context, target string) (string, 
 		return "", nil
 	}
 
+	if p.sortMode == SortByShuffle {
+		if p.shuffleSeed == 0 {
+			p.shuffleSeed = nextShuffleSeed(0)
+		}
+		for i := range items {
+			items[i].shuffleKey = shuffleRank(p.shuffleSeed, items[i].full)
+		}
+	}
 	sortPlaylistEntries(items, p.sortMode, p.sortDesc)
 
 	files := make([]string, len(items))
@@ -649,6 +931,9 @@ func (p *Playlist) Adopt(scanned *Playlist) {
 	p.index = scanned.index
 	p.sortMode = scanned.sortMode
 	p.sortDesc = scanned.sortDesc
+	if scanned.shuffleSeed != 0 {
+		p.shuffleSeed = scanned.shuffleSeed
+	}
 	p.explicitList = scanned.explicitList
 	p.gen++
 }
@@ -706,6 +991,15 @@ func ScanDirectorySnapshot(cfg PlaylistScanConfig) (PlaylistSnapshot, bool) {
 		}
 		items = append(items, it)
 	}
+	if cfg.SortMode == SortByShuffle {
+		seed := cfg.ShuffleSeed
+		if seed == 0 {
+			seed = nextShuffleSeed(0)
+		}
+		for i := range items {
+			items[i].shuffleKey = shuffleRank(seed, items[i].full)
+		}
+	}
 	sortPlaylistEntries(items, cfg.SortMode, cfg.SortDesc)
 	out := make([]string, len(items))
 	for i, it := range items {
@@ -722,6 +1016,16 @@ func (p *Playlist) ApplySnapshot(snap PlaylistSnapshot) (changed bool, activeRem
 	prevIdx := p.index
 	prevFiles := p.files
 	if snap.Meta != nil || len(freshFiles) == 0 {
+		// Preserve previously resolved EXIF takenUnix timestamps across folder refreshes when mtime/size are unchanged.
+		if len(p.meta) > 0 && len(snap.Meta) > 0 {
+			for k, nm := range snap.Meta {
+				if om, ok := p.meta[k]; ok && om.takenKnown && om.modUnix == nm.modUnix && om.size == nm.size {
+					nm.takenUnix = om.takenUnix
+					nm.takenKnown = true
+					snap.Meta[k] = nm
+				}
+			}
+		}
 		p.meta = snap.Meta
 	}
 
@@ -803,6 +1107,13 @@ func (p *Playlist) RenamePath(oldPath, newPath string) bool {
 // OpenList replaces the playlist with an explicit list of image paths and/or dropped folders,
 // filtering to supported image formats, deduplicating, and honoring the active sort mode.
 func (p *Playlist) OpenList(paths []string) string {
+	return p.openListWithContext(context.Background(), paths)
+}
+
+func (p *Playlist) openListWithContext(ctx context.Context, paths []string) string {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	items := make([]fileSortEntry, 0, len(paths))
 	meta := make(map[string]fileMeta, len(paths))
 	seen := make(map[string]struct{}, len(paths))
@@ -829,6 +1140,9 @@ func (p *Playlist) OpenList(paths []string) string {
 	var fallbackFile string
 	var fallbackInfo os.FileInfo
 	for _, raw := range paths {
+		if ctx.Err() != nil {
+			return ""
+		}
 		if raw == "" {
 			continue
 		}
@@ -849,7 +1163,10 @@ func (p *Playlist) OpenList(paths []string) string {
 			if !strings.HasSuffix(dirPrefix, string(os.PathSeparator)) {
 				dirPrefix += string(os.PathSeparator)
 			}
-			for _, e := range entries {
+			for idx, e := range entries {
+				if idx&0x3FF == 0 && ctx.Err() != nil {
+					return ""
+				}
 				if e.IsDir() || !IsSupportedExt(e.Name()) {
 					continue
 				}
@@ -869,11 +1186,22 @@ func (p *Playlist) OpenList(paths []string) string {
 			fallbackInfo = info
 		}
 	}
+	if ctx.Err() != nil {
+		return ""
+	}
 	if len(items) == 0 && fallbackFile != "" {
 		addEntry(fallbackFile, fallbackInfo)
 	}
 	if len(items) == 0 {
 		return ""
+	}
+	if p.sortMode == SortByShuffle {
+		if p.shuffleSeed == 0 {
+			p.shuffleSeed = nextShuffleSeed(0)
+		}
+		for i := range items {
+			items[i].shuffleKey = shuffleRank(p.shuffleSeed, items[i].full)
+		}
 	}
 	sortPlaylistEntries(items, p.sortMode, p.sortDesc)
 	cleaned := make([]string, len(items))
@@ -901,6 +1229,9 @@ func OpenAsync(ctx context.Context, target string, mode SortMode, desc bool) (*P
 	pl := NewPlaylist()
 	pl.sortMode = mode
 	pl.sortDesc = desc
+	if mode == SortByShuffle {
+		pl.shuffleSeed = nextShuffleSeed(0)
+	}
 	cur, err := pl.openWithContext(ctx, target)
 	if err != nil {
 		return nil, "", err
@@ -920,7 +1251,10 @@ func OpenListAsync(ctx context.Context, paths []string, mode SortMode, desc bool
 	pl := NewPlaylist()
 	pl.sortMode = mode
 	pl.sortDesc = desc
-	cur := pl.OpenList(paths)
+	if mode == SortByShuffle {
+		pl.shuffleSeed = nextShuffleSeed(0)
+	}
+	cur := pl.openListWithContext(ctx, paths)
 	if ctx.Err() != nil {
 		return nil, ""
 	}
@@ -936,7 +1270,7 @@ func SortSnapshotAsync(ctx context.Context, files []string, cachedMeta map[strin
 	if ctx.Err() != nil {
 		return PlaylistSnapshot{}, false
 	}
-	if mode > SortByType {
+	if mode > SortByShuffle {
 		mode = SortByName
 	}
 	n := len(files)
@@ -948,7 +1282,11 @@ func SortSnapshotAsync(ctx context.Context, files []string, cachedMeta map[strin
 	for k, v := range cachedMeta {
 		meta[k] = v
 	}
-	needStat := mode == SortByModTime || mode == SortBySize
+	var seed uint64
+	if mode == SortByShuffle {
+		seed = nextShuffleSeed(0)
+	}
+	needStat := mode == SortByModTime || mode == SortBySize || mode == SortByDateTaken
 	for i, full := range files {
 		if i&0x3FF == 0 && ctx.Err() != nil {
 			return PlaylistSnapshot{}, false
@@ -966,6 +1304,7 @@ func SortSnapshotAsync(ctx context.Context, files []string, cachedMeta map[strin
 			if fm, ok := meta[full]; ok {
 				it.modUnix = fm.modUnix
 				it.size = fm.size
+				it.takenUnix = fm.takenUnix
 			} else if !archive.IsVirtualPath(full) {
 				if info, err := os.Stat(full); err == nil {
 					it.modUnix = info.ModTime().UnixNano()
@@ -973,6 +1312,12 @@ func SortSnapshotAsync(ctx context.Context, files []string, cachedMeta map[strin
 					meta[full] = fileMeta{modUnix: it.modUnix, size: it.size}
 				}
 			}
+			if it.takenUnix == 0 {
+				it.takenUnix = it.modUnix
+			}
+		}
+		if mode == SortByShuffle {
+			it.shuffleKey = shuffleRank(seed, full)
 		}
 		items[i] = it
 	}
@@ -1227,26 +1572,187 @@ type FilterMatch struct {
 	Name  string
 }
 
-// Filter returns playlist items whose base filename matches query (case-insensitive substring or subsequence).
-// Results are cached by (playlist generation, query) so 10k-file directories do zero work per 120Hz UI frame.
+// FilterKind returns the active media type filter for Playlist.Filter.
+func (p *Playlist) FilterKind() FilterKind { return p.filterKind }
+
+// SetFilterKind updates the active media type filter and invalidates the cached filter slice.
+func (p *Playlist) SetFilterKind(kind FilterKind) {
+	if kind > FilterStatic {
+		kind = FilterAll
+	}
+	if p.filterKind == kind {
+		return
+	}
+	p.filterKind = kind
+	p.filterCache = nil
+}
+
+// SetAnimated records runtime-decoded animation status for container formats such as .webp / .avif
+// so FilterAnimated and FilterStatic reflect true multi-frame content when known.
+func (p *Playlist) SetAnimated(path string, animated bool) {
+	if path == "" {
+		return
+	}
+	key := platform.PathKey(path)
+	if p.animatedPaths == nil {
+		if !animated {
+			return
+		}
+		p.animatedPaths = make(map[string]bool)
+	}
+	if prev, ok := p.animatedPaths[key]; ok && prev == animated {
+		return
+	}
+	p.animatedPaths[key] = animated
+	p.filterCache = nil
+}
+
+func (p *Playlist) matchesKind(path string, kind FilterKind) bool {
+	if kind == FilterAll {
+		return true
+	}
+	isRaw := IsRAWExt(path)
+	isAnim := IsAnimatedExt(path)
+	if len(p.animatedPaths) > 0 {
+		if known, ok := p.animatedPaths[platform.PathKey(path)]; ok {
+			isAnim = known
+		}
+	}
+	switch kind {
+	case FilterRAW:
+		return isRaw
+	case FilterAnimated:
+		return isAnim
+	case FilterStatic:
+		return !isRaw && !isAnim
+	default:
+		return true
+	}
+}
+
+type parsedFilterQuery struct {
+	includeExts map[string]struct{}
+	excludeExts map[string]struct{}
+	kind        FilterKind
+	hasKind     bool
+	terms       [][]rune
+}
+
+func parseFilterQuery(q string) parsedFilterQuery {
+	var pq parsedFilterQuery
+	for _, tok := range strings.Fields(q) {
+		switch {
+		case strings.HasPrefix(tok, "ext:") && len(tok) > 4:
+			if pq.includeExts == nil {
+				pq.includeExts = make(map[string]struct{})
+			}
+			for _, rawExt := range strings.Split(tok[4:], ",") {
+				e := strings.TrimPrefix(strings.TrimSpace(rawExt), ".")
+				if e != "" {
+					pq.includeExts["."+e] = struct{}{}
+				}
+			}
+		case strings.HasPrefix(tok, "-ext:") && len(tok) > 5:
+			if pq.excludeExts == nil {
+				pq.excludeExts = make(map[string]struct{})
+			}
+			for _, rawExt := range strings.Split(tok[5:], ",") {
+				e := strings.TrimPrefix(strings.TrimSpace(rawExt), ".")
+				if e != "" {
+					pq.excludeExts["."+e] = struct{}{}
+				}
+			}
+		case strings.HasPrefix(tok, "type:") || strings.HasPrefix(tok, "is:"):
+			val := tok[strings.IndexByte(tok, ':')+1:]
+			switch val {
+			case "raw":
+				pq.kind, pq.hasKind = FilterRAW, true
+			case "animated", "anim", "gif":
+				pq.kind, pq.hasKind = FilterAnimated, true
+			case "static":
+				pq.kind, pq.hasKind = FilterStatic, true
+			case "all":
+				pq.kind, pq.hasKind = FilterAll, true
+			}
+		default:
+			pq.terms = append(pq.terms, []rune(tok))
+		}
+	}
+	return pq
+}
+
+// Filter returns playlist items matching the active FilterKind and query.
+// Supports lightweight filter syntax such as "ext:cr3", "ext:jpg,png", "-ext:gif",
+// "type:raw", "type:animated", "type:static" alongside case-insensitive fuzzy filename matching.
+// Results are cached by (playlist generation, filter kind, query) so 10k-file folders do zero work per frame.
 func (p *Playlist) Filter(query string) []FilterMatch {
+	return p.FilterWithKind(query, p.filterKind)
+}
+
+// FilterWithKind filters playlist items by an explicit FilterKind and query (supporting "ext:cr3" light syntax).
+func (p *Playlist) FilterWithKind(query string, kind FilterKind) []FilterMatch {
+	if kind > FilterStatic {
+		kind = FilterAll
+	}
 	q := strings.ToLower(strings.TrimSpace(query))
-	if p.filterCache != nil && p.filterGen == p.gen && p.filterQuery == q {
+	if p.filterCache != nil && p.filterGen == p.gen && p.filterCacheKind == kind && p.filterQuery == q {
 		return p.filterCache
 	}
 	capacity := min(len(p.files), 64)
-	if q == "" {
+	if q == "" && kind == FilterAll {
 		capacity = len(p.files)
 	}
 	out := make([]FilterMatch, 0, capacity)
-	pattern := []rune(q)
-	for i, path := range p.files {
-		name := archive.DisplayName(path)
-		if len(pattern) == 0 || fuzzyMatch(name, pattern) {
-			out = append(out, FilterMatch{Index: i, Path: path, Name: name})
+
+	if !strings.ContainsAny(q, ": \t") {
+		pattern := []rune(q)
+		for i, path := range p.files {
+			if kind != FilterAll && !p.matchesKind(path, kind) {
+				continue
+			}
+			name := archive.DisplayName(path)
+			if len(pattern) == 0 || fuzzyMatch(name, pattern) {
+				out = append(out, FilterMatch{Index: i, Path: path, Name: name})
+			}
+		}
+	} else {
+		pq := parseFilterQuery(q)
+		effKind := kind
+		if pq.hasKind {
+			effKind = pq.kind
+		}
+		for i, path := range p.files {
+			if effKind != FilterAll && !p.matchesKind(path, effKind) {
+				continue
+			}
+			if len(pq.includeExts) > 0 || len(pq.excludeExts) > 0 {
+				ext := strings.ToLower(archive.InnerExt(path))
+				if len(pq.includeExts) > 0 {
+					if _, ok := pq.includeExts[ext]; !ok {
+						continue
+					}
+				}
+				if len(pq.excludeExts) > 0 {
+					if _, excluded := pq.excludeExts[ext]; excluded {
+						continue
+					}
+				}
+			}
+			name := archive.DisplayName(path)
+			matched := true
+			for _, term := range pq.terms {
+				if !fuzzyMatch(name, term) {
+					matched = false
+					break
+				}
+			}
+			if matched {
+				out = append(out, FilterMatch{Index: i, Path: path, Name: name})
+			}
 		}
 	}
 	p.filterGen = p.gen
+	p.filterCacheKind = kind
 	p.filterQuery = q
 	p.filterCache = out
 	return out

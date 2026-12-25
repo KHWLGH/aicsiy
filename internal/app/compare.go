@@ -14,6 +14,8 @@ type CompareLayout uint8
 const (
 	CompareSideBySide CompareLayout = iota
 	CompareSplit
+	CompareTopBottom
+	CompareDiffHeatmap
 )
 
 // CompareSlot identifies one side of the Dual-Image Compare workspace.
@@ -32,13 +34,14 @@ type CompareSlotState struct {
 
 // CompareState tracks the read-only Dual-Image Compare view inside Inspect mode.
 type CompareState struct {
-	Active   bool
-	Layout   CompareLayout
-	Focus    CompareSlot
-	SyncLock bool
-	SplitPos float64
-	SlotA    CompareSlotState
-	SlotB    CompareSlotState
+	Active     bool
+	Layout     CompareLayout
+	PrevLayout CompareLayout // Last non-heatmap layout restored when toggling off CompareDiffHeatmap
+	Focus      CompareSlot
+	SyncLock   bool
+	SplitPos   float64
+	SlotA      CompareSlotState
+	SlotB      CompareSlotState
 }
 
 func newCompareViewport(base Viewport) Viewport {
@@ -50,11 +53,15 @@ func newCompareViewport(base Viewport) Viewport {
 }
 
 func (s *State) clearCompareState() {
+	wasActive := s.Compare.Active
 	s.Compare.Active = false
 	s.Compare.SlotA.Path = ""
 	s.Compare.SlotB.Path = ""
 	if s.Cache != nil {
 		s.Cache.SetPinnedPath("")
+	}
+	if wasActive {
+		s.syncWatcher()
 	}
 }
 
@@ -79,15 +86,17 @@ func (s *State) EnterCompare() bool {
 	s.SlideshowPaused = false
 	s.GalleryOpen = false
 	s.Compare = CompareState{
-		Active:   true,
-		Layout:   CompareSideBySide,
-		Focus:    CompareSlotA,
-		SyncLock: true,
-		SplitPos: 0.5,
-		SlotA:    CompareSlotState{Path: cur, Viewport: newCompareViewport(s.Viewport)},
-		SlotB:    CompareSlotState{Path: pathB, Viewport: newCompareViewport(s.Viewport)},
+		Active:     true,
+		Layout:     CompareSideBySide,
+		PrevLayout: CompareSideBySide,
+		Focus:      CompareSlotA,
+		SyncLock:   true,
+		SplitPos:   0.5,
+		SlotA:      CompareSlotState{Path: cur, Viewport: newCompareViewport(s.Viewport)},
+		SlotB:      CompareSlotState{Path: pathB, Viewport: newCompareViewport(s.Viewport)},
 	}
 	s.syncPrefetch()
+	s.syncWatcher()
 	return true
 }
 
@@ -101,15 +110,17 @@ func (s *State) EnterCompareWith(pathB string) bool {
 	s.SlideshowPaused = false
 	s.GalleryOpen = false
 	s.Compare = CompareState{
-		Active:   true,
-		Layout:   CompareSideBySide,
-		Focus:    CompareSlotB,
-		SyncLock: true,
-		SplitPos: 0.5,
-		SlotA:    CompareSlotState{Path: cur, Viewport: newCompareViewport(s.Viewport)},
-		SlotB:    CompareSlotState{Path: pathB, Viewport: newCompareViewport(s.Viewport)},
+		Active:     true,
+		Layout:     CompareSideBySide,
+		PrevLayout: CompareSideBySide,
+		Focus:      CompareSlotB,
+		SyncLock:   true,
+		SplitPos:   0.5,
+		SlotA:      CompareSlotState{Path: cur, Viewport: newCompareViewport(s.Viewport)},
+		SlotB:      CompareSlotState{Path: pathB, Viewport: newCompareViewport(s.Viewport)},
 	}
 	s.syncPrefetch()
+	s.syncWatcher()
 	return true
 }
 
@@ -186,6 +197,48 @@ func (s *State) CompareAsset(slot CompareSlot) (cache.EntryState, *decoder.Asset
 	return s.Cache.Get(p)
 }
 
+// SetCompareLayout updates the active Compare layout while remembering the last non-heatmap layout.
+func (s *State) SetCompareLayout(layout CompareLayout) {
+	if !s.Compare.Active || layout > CompareDiffHeatmap {
+		return
+	}
+	if s.Compare.Layout != CompareDiffHeatmap {
+		s.Compare.PrevLayout = s.Compare.Layout
+	}
+	s.Compare.Layout = layout
+	if layout != CompareDiffHeatmap {
+		s.Compare.PrevLayout = layout
+	}
+}
+
+// ToggleCompareDiffHeatmap toggles CompareDiffHeatmap on/off, restoring the previous non-heatmap layout.
+func (s *State) ToggleCompareDiffHeatmap() CompareLayout {
+	if !s.Compare.Active {
+		return s.Compare.Layout
+	}
+	if s.Compare.Layout == CompareDiffHeatmap {
+		prev := s.Compare.PrevLayout
+		if prev >= CompareDiffHeatmap {
+			prev = CompareSideBySide
+		}
+		s.Compare.Layout = prev
+		return prev
+	}
+	s.Compare.PrevLayout = s.Compare.Layout
+	s.Compare.Layout = CompareDiffHeatmap
+	return CompareDiffHeatmap
+}
+
+// CycleCompareLayout cycles Compare layouts: SideBySide -> Split -> TopBottom -> DiffHeatmap -> SideBySide.
+func (s *State) CycleCompareLayout() CompareLayout {
+	if !s.Compare.Active {
+		return s.Compare.Layout
+	}
+	next := CompareLayout((uint8(s.Compare.Layout) + 1) % 4)
+	s.SetCompareLayout(next)
+	return next
+}
+
 // SetCompareFocus switches active focus between Slot A and Slot B.
 func (s *State) SetCompareFocus(slot CompareSlot) {
 	if !s.Compare.Active || s.Compare.Focus == slot {
@@ -193,6 +246,7 @@ func (s *State) SetCompareFocus(slot CompareSlot) {
 	}
 	s.Compare.Focus = slot
 	s.syncPrefetch()
+	s.syncWatcher()
 }
 
 // SetCompareSlotPath replaces the image in slot and resets its viewport to Fit.
@@ -204,6 +258,7 @@ func (s *State) SetCompareSlotPath(slot CompareSlot, path string) {
 	ref.Path = path
 	ref.Viewport = newCompareViewport(s.Viewport)
 	s.syncPrefetch()
+	s.syncWatcher()
 }
 
 // SetCompareBothPaths replaces both slots simultaneously and resets both viewports to Fit.
@@ -214,6 +269,7 @@ func (s *State) SetCompareBothPaths(pathA, pathB string) {
 	s.Compare.SlotA = CompareSlotState{Path: pathA, Viewport: newCompareViewport(s.Viewport)}
 	s.Compare.SlotB = CompareSlotState{Path: pathB, Viewport: newCompareViewport(s.Viewport)}
 	s.syncPrefetch()
+	s.syncWatcher()
 }
 
 // SwapCompareSlots exchanges Slots A and B (both paths and viewports).
@@ -223,6 +279,7 @@ func (s *State) SwapCompareSlots() {
 	}
 	s.Compare.SlotA, s.Compare.SlotB = s.Compare.SlotB, s.Compare.SlotA
 	s.syncPrefetch()
+	s.syncWatcher()
 }
 
 // StepCompareFocused steps the focused slot along the playlist by delta (+1 or -1),

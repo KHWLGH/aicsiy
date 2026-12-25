@@ -26,18 +26,68 @@ func init() {
 }
 
 // Histogram holds normalized [0..1] 128-bin RGB and perceptual Luminance distributions
-// plus tonal telemetry (average luminance, shadow/midtone/highlight ratios, and clipping).
+// plus tonal telemetry (average luminance, shadow/midtone/highlight ratios, clipping, and exact per-bin % shares).
 type Histogram struct {
 	R             [HistBins]float32
 	G             [HistBins]float32
 	B             [HistBins]float32
 	Luma          [HistBins]float32
+	RPct          [HistBins]float32 // Exact unsmoothed % of sampled pixels in each bin (0..100)
+	GPct          [HistBins]float32
+	BPct          [HistBins]float32
+	LumaPct       [HistBins]float32
+	Samples       int
 	MeanLuma      float32 // 0..100 (%)
 	ShadowsPct    float32 // 0..100 (% pixels with luma < 0.25)
 	HighlightsPct float32 // 0..100 (% pixels with luma > 0.75)
 	BlackClipPct  float32 // 0..100 (% pixels with luma < 0.012)
 	WhiteClipPct  float32 // 0..100 (% pixels with luma > 0.988)
 	Valid         bool
+}
+
+// HistogramLevelSample summarizes pixel distribution metrics at a hovered 8-bit tonal level (0..255).
+type HistogramLevelSample struct {
+	Level      int     // Clamped 0..255 input level
+	Bin        int     // Corresponding 128-bin index (level >> 1)
+	LumaPct    float32 // % of pixels in this luminance bin (0..100)
+	RPct       float32 // % of pixels in this Red bin (0..100)
+	GPct       float32 // % of pixels in this Green bin (0..100)
+	BPct       float32 // % of pixels in this Blue bin (0..100)
+	CumLumaPct float32 // Cumulative % of pixels with luminance <= bin (0..100)
+}
+
+// QueryLevel inspects the histogram at an 8-bit tonal level (0..255) for interactive hover readouts.
+func (h Histogram) QueryLevel(level int) HistogramLevelSample {
+	if level < 0 {
+		level = 0
+	} else if level > 255 {
+		level = 255
+	}
+	bin := clampBin(level >> 1)
+	if !h.Valid {
+		return HistogramLevelSample{Level: level, Bin: bin}
+	}
+	var cum float32
+	for i := 0; i <= bin; i++ {
+		cum += h.LumaPct[i]
+	}
+	if cum > 100 {
+		cum = 100
+	}
+	return HistogramLevelSample{
+		Level:      level,
+		Bin:        bin,
+		LumaPct:    h.LumaPct[bin],
+		RPct:       h.RPct[bin],
+		GPct:       h.GPct[bin],
+		BPct:       h.BPct[bin],
+		CumLumaPct: cum,
+	}
+}
+
+// LevelPct returns the luminance pixel percentage (0..100%) at gray level 0..255.
+func (h Histogram) LevelPct(level int) float32 {
+	return h.QueryLevel(level).LumaPct
 }
 
 // ComputeHistogram computes a 128-bin RGB + Rec.709 Luminance histogram from img.
@@ -276,11 +326,18 @@ func computeHistogramImpl(
 	}
 
 	invN := 100.0 / float64(samples)
+	h.Samples = samples
 	h.MeanLuma = float32(sumLuma * invN)
 	h.ShadowsPct = float32(float64(shadows) * invN)
 	h.HighlightsPct = float32(float64(highlights) * invN)
 	h.BlackClipPct = float32(float64(blackClip) * invN)
 	h.WhiteClipPct = float32(float64(whiteClip) * invN)
+	for i := 0; i < HistBins; i++ {
+		h.RPct[i] = float32(rCnt[i] * invN)
+		h.GPct[i] = float32(gCnt[i] * invN)
+		h.BPct[i] = float32(bCnt[i] * invN)
+		h.LumaPct[i] = float32(lCnt[i] * invN)
+	}
 
 	// Light 3-tap smoothing + gentle gamma compression preserves crisp discrete histogram column peaks
 	// while keeping midtone and highlight distributions legible even with extreme spikes.
@@ -290,6 +347,137 @@ func computeHistogramImpl(
 	smoothAndNormalize(&lCnt, &h.Luma)
 	h.Valid = true
 	return h
+}
+
+const (
+	DefaultParadeCols = 64
+	DefaultParadeBins = 64
+)
+
+// RGBParade holds optional normalized [0..1] horizontal-column waveform distributions for R, G, and B channels.
+// Each slice has length Cols*Bins indexed as [col*Bins + bin], where col is left-to-right image X
+// and bin is dark (0) to bright (Bins-1).
+type RGBParade struct {
+	Cols  int
+	Bins  int
+	R     []float32
+	G     []float32
+	B     []float32
+	Valid bool
+}
+
+// At returns the normalized [0..1] RGB parade intensity at horizontal column col and brightness bin.
+func (p RGBParade) At(col, bin int) (r, g, b float32) {
+	if !p.Valid || col < 0 || col >= p.Cols || bin < 0 || bin >= p.Bins {
+		return 0, 0, 0
+	}
+	idx := col*p.Bins + bin
+	return p.R[idx], p.G[idx], p.B[idx]
+}
+
+// ComputeRGBParade computes an opt-in RGB Parade scope from img without affecting ComputeHistogram overhead.
+func ComputeRGBParade(img image.Image, cols, bins int) RGBParade {
+	return ComputeTransformedRGBParade(img, cols, bins, nil)
+}
+
+// ComputeTransformedRGBParade computes an opt-in RGB Parade scope after applying an optional sRGB transfer fn.
+func ComputeTransformedRGBParade(img image.Image, cols, bins int, fn func(r, g, b float64) (float64, float64, float64)) RGBParade {
+	var p RGBParade
+	if img == nil {
+		return p
+	}
+	b := img.Bounds()
+	w, ht := b.Dx(), b.Dy()
+	if w <= 0 || ht <= 0 {
+		return p
+	}
+	if cols <= 0 {
+		cols = DefaultParadeCols
+	} else if cols > 256 {
+		cols = 256
+	}
+	if bins <= 0 {
+		bins = DefaultParadeBins
+	} else if bins > 128 {
+		bins = 128
+	}
+
+	nCells := cols * bins
+	rRaw := make([]float64, nCells)
+	gRaw := make([]float64, nCells)
+	bRaw := make([]float64, nCells)
+	stepX := max(w/(cols*2), 1)
+	stepY := max(ht/96, 1)
+	samples := 0
+
+	clampParadeBin := func(v float64) int {
+		bi := int(v * float64(bins))
+		if bi < 0 {
+			return 0
+		}
+		if bi >= bins {
+			return bins - 1
+		}
+		return bi
+	}
+
+	for y := b.Min.Y; y < b.Max.Y; y += stepY {
+		for x := b.Min.X; x < b.Max.X; x += stepX {
+			c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+			if c.A < 16 {
+				continue
+			}
+			rf, gf, bf := histU8ToF64[c.R], histU8ToF64[c.G], histU8ToF64[c.B]
+			if fn != nil {
+				rf, gf, bf = fn(rf, gf, bf)
+			}
+			col := ((x - b.Min.X) * cols) / w
+			if col >= cols {
+				col = cols - 1
+			}
+			base := col * bins
+			rRaw[base+clampParadeBin(rf)]++
+			gRaw[base+clampParadeBin(gf)]++
+			bRaw[base+clampParadeBin(bf)]++
+			samples++
+		}
+	}
+	if samples == 0 {
+		return p
+	}
+
+	p.Cols = cols
+	p.Bins = bins
+	p.R = make([]float32, nCells)
+	p.G = make([]float32, nCells)
+	p.B = make([]float32, nCells)
+	normalizeParadeChannel(rRaw, p.R, cols, bins)
+	normalizeParadeChannel(gRaw, p.G, cols, bins)
+	normalizeParadeChannel(bRaw, p.B, cols, bins)
+	p.Valid = true
+	return p
+}
+
+func normalizeParadeChannel(raw []float64, out []float32, cols, bins int) {
+	peak := 0.0
+	for _, v := range raw {
+		if v > peak {
+			peak = v
+		}
+	}
+	if peak <= 1e-9 {
+		return
+	}
+	invPeak := 1.0 / math.Pow(peak, 0.55)
+	for i, v := range raw {
+		if v > 0 {
+			val := math.Pow(v, 0.55) * invPeak
+			if val > 1 {
+				val = 1
+			}
+			out[i] = float32(val)
+		}
+	}
 }
 
 func accumulateHist(rCnt, gCnt, bCnt, lCnt *[HistBins]float64, r, g, b float64) float64 {

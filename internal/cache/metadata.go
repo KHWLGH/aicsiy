@@ -29,8 +29,13 @@ type ImageMeta struct {
 	MeteringMode    string // e.g. "Multi-segment"
 	Software        string // e.g. "Adobe Photoshop"
 	Artist          string // e.g. "Photographer / Copyright"
-	DPI             string // e.g. "300 DPI"
-	GPS             string // e.g. "35.6895° N, 139.6917° E"
+	DPI             string  // e.g. "300 DPI"
+	GPS             string  // e.g. "35.6895° N, 139.6917° E"
+	GPSLat          float64 // Signed decimal latitude (+N / -S)
+	GPSLon          float64 // Signed decimal longitude (+E / -W)
+	HasGPS          bool
+	GPSAlt          float64 // Altitude in meters (+ above sea level, - below sea level)
+	HasGPSAlt       bool
 	DateTaken       string // e.g. "2026-11-29 21:42:10"
 	ModTime         string // File modification timestamp from os.Stat
 	ColorSpace      string // e.g. "sRGB" / "Adobe RGB"
@@ -440,19 +445,26 @@ func ReadEXIFContext(ctx context.Context, path string) ImageMeta {
 
 	if ex.HasGPS {
 		lat, lon := ex.GPSLat, ex.GPSLon
-		if (lat != 0 || lon != 0) && !math.IsNaN(lat) && !math.IsNaN(lon) {
-			ns := "N"
-			if lat < 0 {
+		if (lat != 0 || lon != 0) && !math.IsNaN(lat) && !math.IsNaN(lon) && !math.IsInf(lat, 0) && !math.IsInf(lon, 0) {
+			m.HasGPS = true
+			m.GPSLat = lat
+			m.GPSLon = lon
+			absLat, ns := lat, "N"
+			if absLat < 0 {
 				ns = "S"
-				lat = -lat
+				absLat = -absLat
 			}
-			ew := "E"
-			if lon < 0 {
+			absLon, ew := lon, "E"
+			if absLon < 0 {
 				ew = "W"
-				lon = -lon
+				absLon = -absLon
 			}
-			m.GPS = fmt.Sprintf("%.4f°%s, %.4f°%s", lat, ns, lon, ew)
+			m.GPS = fmt.Sprintf("%.4f°%s, %.4f°%s", absLat, ns, absLon, ew)
 		}
+	}
+	if ex.HasGPSAlt && !math.IsNaN(ex.GPSAlt) && !math.IsInf(ex.GPSAlt, 0) {
+		m.HasGPSAlt = true
+		m.GPSAlt = ex.GPSAlt
 	}
 
 	if !ex.DateTime.IsZero() {
@@ -468,8 +480,28 @@ func ReadEXIFContext(ctx context.Context, path string) ImageMeta {
 		m.ColorSpace = "Uncalibrated"
 	}
 
-	m.HasEXIF = m.Camera != "" || m.Lens != "" || m.ISO != "" || m.Aperture != "" || m.Shutter != "" || m.FocalLength != "" || m.DateTaken != "" || m.GPS != ""
+	m.HasEXIF = m.Camera != "" || m.Lens != "" || m.ISO != "" || m.Aperture != "" || m.Shutter != "" || m.FocalLength != "" || m.DateTaken != "" || m.GPS != "" || m.HasGPSAlt
 	return m
+}
+
+// MapURL builds an HTTPS map link for the given WGS-84 coordinates and map provider ("osm", "google", "amap").
+// Unknown or empty providers default to OpenStreetMap ("osm"). Invalid coordinates return "".
+func MapURL(provider string, lat, lon float64) string {
+	if math.IsNaN(lat) || math.IsNaN(lon) || math.IsInf(lat, 0) || math.IsInf(lon, 0) {
+		return ""
+	}
+	if lat < -90 || lat > 90 || lon < -180 || lon > 180 {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "google":
+		return fmt.Sprintf("https://www.google.com/maps/search/?api=1&query=%.6f,%.6f", lat, lon)
+	case "amap":
+		// AMap (Gaode) URI specifies longitude first, then latitude: position=lng,lat.
+		return fmt.Sprintf("https://uri.amap.com/marker?position=%.6f,%.6f", lon, lat)
+	default: // "osm"
+		return fmt.Sprintf("https://www.openstreetmap.org/?mlat=%.6f&mlon=%.6f#map=15/%.6f/%.6f", lat, lon, lat, lon)
+	}
 }
 
 // FormatAperture formats an f-number cleanly (e.g., 1.8 -> "f/1.8", 8.0 -> "f/8").
