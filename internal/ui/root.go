@@ -445,13 +445,14 @@ func (a *AppUI) handleGPUGeneration(gen uint64) bool {
 	a.stage.drawnFrames = 0
 	a.clearGraderAssetRefs()
 	a.clearStageAsyncCaches()
+	if a.thumbStore != nil {
+		a.thumbStore.ResetGPU()
+	}
 	if a.State != nil {
 		if a.State.Cache != nil {
 			a.State.Cache.Clear()
 			a.State.Cache.DrainEvicted()
 		}
-		// TODO(integrator): call a.thumbStore.ResetGPU() once exposed by w1-gfx-cache
-		// to drop/rebuild DropOnUpload filmstrip & gallery thumbnails after GPU TDR.
 		if a.State.Compare.Active {
 			if a.State.Compare.SlotA.Path != "" {
 				a.State.Cache.Invalidate(a.State.Compare.SlotA.Path)
@@ -906,7 +907,7 @@ func NewAppUI(state *app.State) *AppUI {
 			a.isCropAppliedOnStage(),
 		)
 		if a.lastGPUGen == 0 {
-			// TODO(integrator): call decoder.SyncGPUMaxTextureDim(p) once merged from w1-gfx-cache.
+			decoder.SyncGPUMaxTextureDim(p)
 			if gen := gpuGenerationOf(p); gen != 0 {
 				a.lastGPUGen = gen
 			}
@@ -1760,6 +1761,7 @@ func (a *AppUI) View(c *myui.Context) {
 		if st.SyncDeviceScale(safePixelScale(p.Scale())) {
 			p.After(0)
 		}
+		decoder.SyncGPUMaxTextureDim(p)
 		if gen := gpuGenerationOf(p); gen != 0 {
 			if a.lastGPUGen == 0 {
 				a.lastGPUGen = gen

@@ -467,17 +467,20 @@ func (w *DirWatcher) verifyAndNotifyFileEdit(target string) bool {
 	stillTracked := (isPrimary && platform.EqualPath(w.activeFile, target)) ||
 		(isSecondary && platform.EqualPath(w.secondaryFile, target))
 	suppressed := w.isSuppressedLocked(target, now)
+	alreadyNotified := false
 	if stillTracked {
 		if isPrimary {
+			alreadyNotified = w.fileModNano == settledMod && w.fileSize == settledSz
 			w.fileModNano = settledMod
 			w.fileSize = settledSz
 		} else {
+			alreadyNotified = w.secModNano == settledMod && w.secSize == settledSz
 			w.secModNano = settledMod
 			w.secSize = settledSz
 		}
 	}
 	w.mu.Unlock()
-	if stillTracked && !suppressed && w.onFileEdited != nil {
+	if stillTracked && !suppressed && !alreadyNotified && w.onFileEdited != nil {
 		w.onFileEdited(target)
 		return true
 	}
@@ -516,17 +519,20 @@ func (w *DirWatcher) pollWatchedFile(target string, isPrimary bool, prevMod, pre
 			stillTracked := (isPrimary && platform.EqualPath(w.activeFile, target)) ||
 				(!isPrimary && platform.EqualPath(w.secondaryFile, target))
 			suppressed := w.isSuppressedLocked(target, now)
+			alreadyNotified := false
 			if stillTracked {
 				if isPrimary {
+					alreadyNotified = w.fileModNano == settledMod && w.fileSize == settledSz
 					w.fileModNano = settledMod
 					w.fileSize = settledSz
 				} else {
+					alreadyNotified = w.secModNano == settledMod && w.secSize == settledSz
 					w.secModNano = settledMod
 					w.secSize = settledSz
 				}
 			}
 			w.mu.Unlock()
-			if stillTracked && !suppressed {
+			if stillTracked && !suppressed && !alreadyNotified {
 				return true, false
 			}
 		}

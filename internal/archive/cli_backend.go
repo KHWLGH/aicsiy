@@ -611,10 +611,10 @@ func (b *cliBackend) selectSolidBatch(target cliEntryMeta, spill *SpillCache) []
 		usedRaw[m.entry.RawName] = true
 	}
 
-	// 2. Fill a small backward window if room remains (e.g. user jumped near end of block).
-	backAdded := 0
-	maxBack := solidBatchMaxEntries / 4
-	for i := target.index - 1; i >= 0 && len(batch) < solidBatchMaxEntries && backAdded < maxBack; i-- {
+	// 2. Fill remaining batch budget backward if room remains (e.g. user jumped near end of
+	// solid block or concurrent gallery reads hit entries out of order; solid decompression
+	// must walk past earlier entries in the block anyway).
+	for i := target.index - 1; i >= 0 && len(batch) < solidBatchMaxEntries; i-- {
 		m := metas[i]
 		if !canAdd(m) {
 			continue
@@ -622,7 +622,6 @@ func (b *cliBackend) selectSolidBatch(target cliEntryMeta, spill *SpillCache) []
 		batch = append(batch, m)
 		usedBytes += entryCost(m.entry.Size)
 		usedRaw[m.entry.RawName] = true
-		backAdded++
 	}
 
 	if len(batch) < 2 {

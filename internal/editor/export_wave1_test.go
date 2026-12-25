@@ -520,3 +520,32 @@ func TestCurveLUT16AndExportBayerDithering(t *testing.T) {
 		t.Fatalf("expected balanced 4x4 Bayer dithering around 128.5, got count(128)=%d count(129)=%d", c128, c129)
 	}
 }
+
+func TestEncodeWebPLosslessSmallSolidImages(t *testing.T) {
+	// Regression test for LZ77 quick-reject probe when bestLen == maxLen < 64 on small solid images.
+	for _, sz := range [][2]int{{1, 1}, {2, 2}, {4, 4}, {8, 8}, {7, 9}} {
+		w, h := sz[0], sz[1]
+		src := image.NewNRGBA(image.Rect(0, 0, w, h))
+		want := color.NRGBA{R: 255, G: 100, B: 100, A: 255}
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				src.SetNRGBA(x, y, want)
+			}
+		}
+		enc, err := EncodeWebPLossless(src)
+		if err != nil {
+			t.Fatalf("EncodeWebPLossless(%dx%d) failed: %v", w, h, err)
+		}
+		dec, err := webp.Decode(bytes.NewReader(enc))
+		if err != nil {
+			t.Fatalf("webp.Decode(%dx%d) failed: %v", w, h, err)
+		}
+		if dec.Bounds().Dx() != w || dec.Bounds().Dy() != h {
+			t.Fatalf("%dx%d decoded as %v", w, h, dec.Bounds())
+		}
+		got := color.NRGBAModel.Convert(dec.At(0, 0)).(color.NRGBA)
+		if got != want {
+			t.Fatalf("%dx%d pixel mismatch: got %+v want %+v", w, h, got, want)
+		}
+	}
+}

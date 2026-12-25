@@ -260,8 +260,8 @@ func EncodeWebPLossless(src image.Image) ([]byte, error) {
 				}
 			}
 
-			// 2. Walk hash chain for longer or non-local matches (skip if already very long).
-			if bestLen < 64 && maxLen >= 3 {
+			// 2. Walk hash chain for longer or non-local matches (skip if already very long or at maxLen).
+			if bestLen < 64 && bestLen < maxLen && maxLen >= 3 {
 				h := vp8lPairHash(p0, p1)
 				cand := int(head[h])
 				minPos := max(0, i-vp8lWindowSize)
@@ -270,7 +270,7 @@ func EncodeWebPLossless(src image.Image) ([]byte, error) {
 					d := i - cand
 					if d > 0 && res[cand] == p0 && res[cand+1] == p1 {
 						// Quick-reject using bestLen probe before full scan.
-						if bestLen < 3 || (cand+bestLen < nPix && res[cand+bestLen] == res[i+bestLen]) {
+						if bestLen < 3 || (cand+bestLen < nPix && i+bestLen < nPix && res[cand+bestLen] == res[i+bestLen]) {
 							l := 2
 							for l < maxLen && res[cand+l] == res[i+l] {
 								l++
