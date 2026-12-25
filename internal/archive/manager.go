@@ -347,10 +347,19 @@ func (m *Manager) Prepare(ctx context.Context, archivePath, password string, fil
 	quota := m.spillQuotaBytes
 	m.mu.Unlock()
 
+	// Include supported nested sub-archives (.zip/.cbz/.tar/.tar.gz/.tar.bz2) in outer scan
+	// so multi-volume archive collections expand transparently (read-only) with strict bomb guards.
+	outerFilter := filter
+	if filter != nil {
+		outerFilter = func(p string) bool {
+			return filter(p) || IsNestedArchiveExt(p)
+		}
+	}
+
 	var backend Backend
 	// 1. Fast path: built-in pure Go archive/zip for unencrypted .zip / .cbz.
 	if IsZipExt(abs) && password == "" {
-		b, zerr := openZipBackendWithEncoding(ctx, abs, encOverride, filter)
+		b, zerr := openZipBackendWithEncoding(ctx, abs, encOverride, outerFilter)
 		if zerr == nil {
 			backend = b
 		} else if ctx.Err() != nil {
@@ -365,7 +374,7 @@ func (m *Manager) Prepare(ctx context.Context, archivePath, password string, fil
 	// 1b. Native & two-stage tar path (.tar, .tar.gz/.tgz, .tar.bz2/.tbz2, .tar.xz/.txz, .tar.zst/.tzst).
 	if backend == nil {
 		if comp, isTar := TarCompression(abs); isTar {
-			b, terr := openTarBackendWithEncoding(ctx, abs, comp, customCLI, encOverride, quota, filter)
+			b, terr := openTarBackendWithEncoding(ctx, abs, comp, customCLI, encOverride, quota, outerFilter)
 			if terr != nil {
 				return nil, terr
 			}
@@ -381,7 +390,7 @@ func (m *Manager) Prepare(ctx context.Context, archivePath, password string, fil
 		if !ok {
 			return nil, ErrBackendNotFound
 		}
-		b, cerr := openCLIBackendWithEncoding(ctx, cli, abs, password, encOverride, quota, filter)
+		b, cerr := openCLIBackendWithEncoding(ctx, cli, abs, password, encOverride, quota, outerFilter)
 		if cerr != nil && password == "" && errors.Is(cerr, ErrPasswordRequired) {
 			// Silently try recent in-memory passwords before prompting the user.
 			cands := m.snapshotRecentPasswords()
@@ -390,7 +399,7 @@ func (m *Manager) Prepare(ctx context.Context, archivePath, password string, fil
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
-				if b2, err2 := openCLIBackendWithEncoding(ctx, cli, abs, string(cand), encOverride, quota, filter); err2 == nil {
+				if b2, err2 := openCLIBackendWithEncoding(ctx, cli, abs, string(cand), encOverride, quota, outerFilter); err2 == nil {
 					b = b2
 					cerr = nil
 					matchedRecent = cloneBytes(cand)
@@ -402,6 +411,38 @@ func (m *Manager) Prepare(ctx context.Context, archivePath, password string, fil
 			return nil, cerr
 		}
 		backend = b
+	}
+
+	// 3. Read-only recursive expansion of nested archives (up to maxArchiveNestDepth = 2).
+	if hasNestedArchiveEntries(backend.Entries()) {
+		nb, nerr := expandNestedBackend(ctx, backend, encOverride, quota, filter)
+		if nerr != nil && password == "" && errors.Is(nerr, ErrPasswordRequired) {
+			// Content-encrypted outer archive containing only nested archives: silently try recent passwords.
+			cands := m.snapshotRecentPasswords()
+			defer wipePasswordSlices(cands)
+			for _, cand := range cands {
+				if ctx.Err() != nil {
+					_ = backend.Close()
+					return nil, ctx.Err()
+				}
+				candStr := string(cand)
+				backend.SetPassword(candStr)
+				if nb2, err2 := expandNestedBackend(ctx, backend, encOverride, quota, filter); err2 == nil {
+					nb = nb2
+					nerr = nil
+					matchedRecent = cloneBytes(cand)
+					break
+				}
+			}
+			if nerr != nil {
+				backend.SetPassword("")
+			}
+		}
+		if nerr != nil {
+			_ = backend.Close()
+			return nil, nerr
+		}
+		backend = nb
 	}
 
 	entries := backend.Entries()

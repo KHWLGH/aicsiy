@@ -18,7 +18,7 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Gdi",
     "implement",
 ] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tga", "qoi"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tga", "qoi", "webp"] }
 jxl-oxide = { version = "0.12", default-features = false }
 exr = { version = "1.73", default-features = false }
 ddsfile = "0.5"

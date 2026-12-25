@@ -70,7 +70,7 @@ pub(crate) fn decode_raw_preview<R: Read + Seek>(
 // ---------------------------------------------------------------------------
 // EXIF orientation helpers (JPEG APP1 & TIFF IFD0)
 // ---------------------------------------------------------------------------
-fn apply_orientation(img: RgbaImage, orientation: u16) -> RgbaImage {
+pub(crate) fn apply_orientation(img: RgbaImage, orientation: u16) -> RgbaImage {
     use image::imageops;
     match orientation {
         2 => imageops::flip_horizontal(&img),
@@ -84,7 +84,7 @@ fn apply_orientation(img: RgbaImage, orientation: u16) -> RgbaImage {
     }
 }
 
-fn parse_tiff_orientation_from_slice(tiff: &[u8]) -> Option<u16> {
+pub(crate) fn parse_tiff_orientation_from_slice(tiff: &[u8]) -> Option<u16> {
     if tiff.len() < 8 {
         return None;
     }
@@ -202,7 +202,7 @@ fn is_decodable_jpeg_header(jpg: &[u8]) -> bool {
     true
 }
 
-fn decode_jpeg_with_orientation(jpg: &[u8], fallback_orientation: Option<u16>) -> Option<RgbaImage> {
+pub(crate) fn decode_jpeg_with_orientation(jpg: &[u8], fallback_orientation: Option<u16>) -> Option<RgbaImage> {
     if !is_decodable_jpeg_header(jpg) {
         return None;
     }

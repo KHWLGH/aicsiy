@@ -300,3 +300,15 @@ func TestParseCLIArgsFullScopePrintToHealthAndCascade(t *testing.T) {
 		t.Fatalf("resolveCascadedWindowOrigin = (%d,%d,%d,%d,%v), want (128,228,1100,700,true)", cx, cy, cw, ch, ok)
 	}
 }
+
+func TestShouldPrecompileStartupShadersEagerly(t *testing.T) {
+	if shouldPrecompileStartupShadersEagerly(nil, "") {
+		t.Fatal("empty-window cold start must defer startup shader precompilation")
+	}
+	if !shouldPrecompileStartupShadersEagerly([]string{`C:\photo.jpg`}, "") {
+		t.Fatal("CLI file launch should precompile startup shaders eagerly")
+	}
+	if !shouldPrecompileStartupShadersEagerly(nil, "open") {
+		t.Fatal("CLI --open action should precompile startup shaders eagerly")
+	}
+}

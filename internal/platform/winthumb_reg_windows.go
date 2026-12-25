@@ -25,8 +25,9 @@ const (
 var (
 	// ShellThumbCoreExts are the 7 formats Windows 11 lacks native Explorer thumbnail handlers for.
 	ShellThumbCoreExts = []string{".psd", ".exr", ".dds", ".tga", ".qoi", ".kra", ".svg"}
-	// ShellThumbOptionalExts are registered only when no OS or third-party WIC/Shell handler exists.
-	ShellThumbOptionalExts = []string{".jxl"}
+	// ShellThumbOptionalExts are registered ONLY when no live OS/Store WIC decoder or third-party
+	// Explorer thumbnail handler exists (e.g. Win10/LTSC without Store extensions, or Win11 without JXL).
+	ShellThumbOptionalExts = []string{".jxl", ".webp", ".heic", ".avif"}
 
 	kernel32ThumbReg           = wincom.DLL("kernel32.dll")
 	procRegEnumKeyExW          = modAdvapi32.NewProc("RegEnumKeyExW")
@@ -52,12 +53,32 @@ const (
 	allAppPackagesSID       = "S-1-15-2-1"
 )
 
-var iidIWICBitmapDecoder = [16]byte{
-	0xe7, 0xe9, 0xdd, 0x9e,
-	0xee, 0x8d,
-	0xea, 0x47,
-	0x99, 0xdf, 0xe6, 0xfa, 0xf2, 0xed, 0x44, 0xbf,
-}
+var (
+	clsidWICImagingFactory = [16]byte{
+		0x62, 0xf2, 0xca, 0xca,
+		0x70, 0x93,
+		0x15, 0x46,
+		0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a,
+	}
+	iidIWICImagingFactory = [16]byte{
+		0xa9, 0xc8, 0x5e, 0xec,
+		0x95, 0xc3,
+		0x14, 0x43,
+		0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70,
+	}
+	iidIWICBitmapDecoderInfo = [16]byte{
+		0x7f, 0x00, 0xcd, 0xd8,
+		0x8f, 0xd0,
+		0x91, 0x41,
+		0x9b, 0xfc, 0x23, 0x6e, 0xa7, 0xf0, 0xe4, 0xb5,
+	}
+	iidIWICBitmapDecoder = [16]byte{
+		0xe7, 0xe9, 0xdd, 0x9e,
+		0xee, 0x8d,
+		0xea, 0x47,
+		0x99, 0xdf, 0xe6, 0xfa, 0xf2, 0xed, 0x44, 0xbf,
+	}
+)
 
 type trusteeW struct {
 	multipleTrustee          uintptr
@@ -267,7 +288,16 @@ func canInstantiateWICDecoder(clsidStr string) bool {
 	return <-resCh
 }
 
-func isLiveThirdPartyJXLHandler(key string) bool {
+func isShellThumbOptionalExt(ext string) bool {
+	for _, opt := range ShellThumbOptionalExts {
+		if strings.EqualFold(ext, opt) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLiveThirdPartyOptionalHandler(key string) bool {
 	val, ok := regQueryString(hkeyClassesRoot, key, "")
 	if !ok {
 		return false
@@ -279,20 +309,167 @@ func isLiveThirdPartyJXLHandler(key string) bool {
 	return isRegisteredCOMCLSIDLive(val)
 }
 
-// hasSystemJXLHandler reports whether Windows or a third-party package provides a live
-// Explorer thumbnail handler or an actually instantiable WIC decoder for .jxl files.
+// hasSystemOptionalThumbHandler reports whether Windows, a Microsoft Store packaged codec
+// extension (WebP/HEIF/AV1/JXL), or a third-party package provides a live Explorer thumbnail
+// handler or an actually instantiable WIC decoder for ext.
+func hasSystemOptionalThumbHandler(ext string) bool {
+	extLower := strings.ToLower(strings.TrimSpace(ext))
+	if extLower == "" {
+		return false
+	}
+	if isLiveThirdPartyOptionalHandler(extLower + `\ShellEx\` + ShellThumbHandlerIID) {
+		return true
+	}
+	if isLiveThirdPartyOptionalHandler(`SystemFileAssociations\` + extLower + `\ShellEx\` + ShellThumbHandlerIID) {
+		return true
+	}
+	return hasWICDecoderForExt(extLower)
+}
+
 func hasSystemJXLHandler() bool {
-	if isLiveThirdPartyJXLHandler(`.jxl\ShellEx\` + ShellThumbHandlerIID) {
-		return true
+	return hasSystemOptionalThumbHandler(".jxl")
+}
+
+// probeLiveWICDecoderExts enumerates all installed WIC decoders (including Microsoft Store
+// MSIX packaged extensions such as WebP, HEIF, AV1, and JXL) in a single IWICImagingFactory
+// pass and verifies each matching decoder can actually be instantiated via CreateInstance.
+func probeLiveWICDecoderExts(exts []string) (map[string]bool, bool) {
+	result := make(map[string]bool, len(exts))
+	remaining := make(map[string]bool, len(exts))
+	for _, e := range exts {
+		el := strings.ToLower(strings.TrimSpace(e))
+		if el != "" {
+			remaining[el] = true
+		}
 	}
-	if isLiveThirdPartyJXLHandler(`SystemFileAssociations\.jxl\ShellEx\` + ShellThumbHandlerIID) {
-		return true
+	if len(remaining) == 0 {
+		return result, true
 	}
-	return hasWICDecoderForExt(".jxl")
+	if procCoInitializeExShell.Find() != nil || procCoCreateInstanceWP.Find() != nil {
+		return nil, false
+	}
+	type wicRes struct {
+		found     map[string]bool
+		factoryOK bool
+	}
+	resCh := make(chan wicRes, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		hr, _, _ := procCoInitializeExShell.Call(0, coinitApartmentThreaded|coinitDisableOLE1DDE)
+		needUninit := hr == 0 || hr == 1
+		if !needUninit && uint32(hr) != rpcEChangedMode && wincom.Failed(hr) {
+			resCh <- wicRes{}
+			return
+		}
+		if needUninit && procCoUninitializeShell.Find() == nil {
+			defer procCoUninitializeShell.Call()
+		}
+
+		var factory uintptr
+		hr, _, _ = procCoCreateInstanceWP.Call(
+			uintptr(unsafe.Pointer(&clsidWICImagingFactory[0])),
+			0,
+			clsctxInprocServer,
+			uintptr(unsafe.Pointer(&iidIWICImagingFactory[0])),
+			uintptr(unsafe.Pointer(&factory)),
+		)
+		if wincom.Failed(hr) || factory == 0 {
+			resCh <- wicRes{}
+			return
+		}
+		defer wincom.Release(factory)
+
+		const (
+			wicDecoderType           = 0x1
+			wicEnumerateDefault      = 0x0
+			slotCreateCompEnumerator = 23
+			slotEnumNext             = 3
+			slotGetFileExtensions    = 17
+			slotCreateDecoderInst    = 25
+		)
+		var enumObj uintptr
+		hr = wincom.Call(factory, slotCreateCompEnumerator, wicDecoderType, wicEnumerateDefault, uintptr(unsafe.Pointer(&enumObj)))
+		if wincom.Failed(hr) || enumObj == 0 {
+			resCh <- wicRes{}
+			return
+		}
+		defer wincom.Release(enumObj)
+
+		var buf [512]uint16
+		var matched []string
+		for range 256 {
+			if len(remaining) == 0 {
+				break
+			}
+			var unk uintptr
+			var fetched uint32
+			hr = wincom.Call(enumObj, slotEnumNext, 1, uintptr(unsafe.Pointer(&unk)), uintptr(unsafe.Pointer(&fetched)))
+			if wincom.Failed(hr) || fetched == 0 || unk == 0 {
+				break
+			}
+			var infoObj uintptr
+			qhr := wincom.Call(unk, 0, uintptr(unsafe.Pointer(&iidIWICBitmapDecoderInfo[0])), uintptr(unsafe.Pointer(&infoObj)))
+			wincom.Release(unk)
+			if wincom.Failed(qhr) || infoObj == 0 {
+				continue
+			}
+
+			matched = matched[:0]
+			var actual uint32
+			ehr := wincom.Call(infoObj, slotGetFileExtensions, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&actual)))
+			if !wincom.Failed(ehr) && actual > 0 {
+				n := min(int(actual), len(buf))
+				extList := strings.ToLower(syscall.UTF16ToString(buf[:n]))
+				for _, tok := range strings.Split(extList, ",") {
+					t := strings.TrimSpace(tok)
+					if remaining[t] {
+						matched = append(matched, t)
+					}
+				}
+			}
+			if len(matched) > 0 {
+				var decObj uintptr
+				chr := wincom.Call(infoObj, slotCreateDecoderInst, uintptr(unsafe.Pointer(&decObj)))
+				if !wincom.Failed(chr) && decObj != 0 {
+					wincom.Release(decObj)
+					for _, m := range matched {
+						result[m] = true
+						delete(remaining, m)
+					}
+				}
+			}
+			wincom.Release(infoObj)
+		}
+		resCh <- wicRes{found: result, factoryOK: true}
+	}()
+	r := <-resCh
+	return r.found, r.factoryOK
+}
+
+// hasWICDecoderViaFactory queries IWICImagingFactory::CreateComponentEnumerator(WICDecoder)
+// for a single extension.
+func hasWICDecoderViaFactory(extLower string) (found bool, factoryOK bool) {
+	m, ok := probeLiveWICDecoderExts([]string{extLower})
+	if !ok {
+		return false, false
+	}
+	return m[extLower], true
 }
 
 func hasWICDecoderForExt(ext string) bool {
-	extLower := strings.ToLower(ext)
+	extLower := strings.ToLower(strings.TrimSpace(ext))
+	if extLower == "" {
+		return false
+	}
+	if found, ok := hasWICDecoderViaFactory(extLower); ok {
+		return found
+	}
+	return hasWICDecoderForExtRegistry(extLower)
+}
+
+func hasWICDecoderForExtRegistry(extLower string) bool {
 	subPtr, err := syscall.UTF16PtrFromString(wicDecodersCLSIDKey)
 	if err != nil {
 		return false
@@ -450,9 +627,24 @@ func RegisterShellThumbForScope(scope string) error {
 	if strings.EqualFold(strings.TrimSpace(scope), "machine") {
 		root = hkeyLocalMachine
 	}
+	liveWIC, wicOK := probeLiveWICDecoderExts(ShellThumbOptionalExts)
+	hasSystemOpt := func(ext string) bool {
+		el := strings.ToLower(strings.TrimSpace(ext))
+		if el == "" {
+			return false
+		}
+		if isLiveThirdPartyOptionalHandler(el+`\ShellEx\`+ShellThumbHandlerIID) ||
+			isLiveThirdPartyOptionalHandler(`SystemFileAssociations\`+el+`\ShellEx\`+ShellThumbHandlerIID) {
+			return true
+		}
+		if wicOK {
+			return liveWIC[el]
+		}
+		return hasWICDecoderForExtRegistry(el)
+	}
 	err := registerShellThumbAtRoot(root, `Software\Classes`, dllPath, func(ext string) bool {
-		return existingExternalThumbHandlerFor(hkeyClassesRoot, "", ext, strings.EqualFold(ext, ".jxl"))
-	}, hasSystemJXLHandler)
+		return existingExternalThumbHandlerFor(hkeyClassesRoot, "", ext, isShellThumbOptionalExt(ext))
+	}, hasSystemOpt)
 	if err == nil {
 		notifyShellAssocChanged()
 	}
@@ -482,11 +674,11 @@ func existingExternalThumbHandlerFor(root uintptr, classesPrefix, ext string, ig
 	return isCOMCLSIDLiveAt(root, classesPrefix, val, root == hkeyClassesRoot && classesPrefix == "")
 }
 
-func registerShellThumbAt(classesBase, dllPath string, hasExternal func(ext string) bool, hasSystemJXL func() bool) error {
-	return registerShellThumbAtRoot(hkeyCurrentUser, classesBase, dllPath, hasExternal, hasSystemJXL)
+func registerShellThumbAt(classesBase, dllPath string, hasExternal func(ext string) bool, hasSystemOptional func(ext string) bool) error {
+	return registerShellThumbAtRoot(hkeyCurrentUser, classesBase, dllPath, hasExternal, hasSystemOptional)
 }
 
-func registerShellThumbAtRoot(root uintptr, classesBase, dllPath string, hasExternal func(ext string) bool, hasSystemJXL func() bool) error {
+func registerShellThumbAtRoot(root uintptr, classesBase, dllPath string, hasExternal func(ext string) bool, hasSystemOptional func(ext string) bool) error {
 	clsidKey := classesBase + `\CLSID\` + ShellThumbCLSID
 	if err := regSetString(root, clsidKey, "", "aicsiy Explorer Thumbnail Provider"); err != nil {
 		return err
@@ -512,7 +704,7 @@ func registerShellThumbAtRoot(root uintptr, classesBase, dllPath string, hasExte
 		if hasExternal != nil && hasExternal(ext) {
 			continue
 		}
-		if ext == ".jxl" && hasSystemJXL != nil && hasSystemJXL() {
+		if hasSystemOptional != nil && hasSystemOptional(ext) {
 			continue
 		}
 		exKey := classesBase + `\` + ext + `\ShellEx\` + ShellThumbHandlerIID

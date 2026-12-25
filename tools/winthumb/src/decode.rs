@@ -15,7 +15,10 @@ use crate::bc::{
     decode_bc5_block, decode_bc5_snorm_block, decode_bc6h_sf16_block, decode_bc6h_uf16_block,
     decode_bc7_block, decode_bc_blocks, f16_to_f32,
 };
-use crate::raw::{decode_raw_preview, detect_raw_kind};
+use crate::raw::{
+    apply_orientation, decode_jpeg_with_orientation, decode_raw_preview, detect_raw_kind,
+    parse_tiff_orientation_from_slice,
+};
 
 const MAX_DIM: u32 = 32768;
 const MAX_PIXELS: u64 = 64_000_000;
@@ -31,6 +34,8 @@ const MAX_SVG_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_JXL_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_JXL_ALLOC_BYTES: usize = 128 * 1024 * 1024;
 const MAX_BUFFERED_RASTER_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_ISOBMFF_META_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ISOBMFF_THUMB_BYTES: usize = 16 * 1024 * 1024;
 const SNIFF_BYTES: usize = 4096;
 
 /// Decoded thumbnail in premultiplied BGRA8 format ready for Windows `CreateDIBSection`.
@@ -92,10 +97,14 @@ pub fn decode_thumbnail_reader_premul_bgra<R: Read + Seek>(
         (decode_kra_reader(&mut reader)?, false)
     } else if head.starts_with(b"qoif") {
         (decode_qoi_reader(&mut reader, file_len)?, false)
+    } else if is_webp(&head) {
+        (decode_webp_reader(&mut reader, file_len, &head)?, false)
     } else if is_jxl(&head) {
         decode_jxl_reader(&mut reader, file_len, max_side)?
     } else if let Some(raw_kind) = detect_raw_kind(&head) {
         (decode_raw_preview(&mut reader, file_len, raw_kind)?, false)
+    } else if is_heif_avif(&head) {
+        (decode_heif_avif_thmb_reader(&mut reader, file_len)?, false)
     } else {
         (decode_tga_reader(&mut reader, file_len)?, false)
     };
@@ -1646,6 +1655,580 @@ fn decode_tga_reader<R: Read + Seek>(reader: &mut R, file_len: u64) -> Option<Rg
     decode_with_image(&data, ImageFormat::Tga)
 }
 
+// ---------------------------------------------------------------------------
+// 8. WebP (pure-Rust `image-webp` fallback for Win10/LTSC without Store extension)
+// ---------------------------------------------------------------------------
+fn is_webp(head: &[u8]) -> bool {
+    head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP"
+}
+
+fn parse_webp_dimensions(head: &[u8]) -> Option<(u32, u32)> {
+    if head.len() < 30 || &head[0..4] != b"RIFF" || &head[8..12] != b"WEBP" {
+        return None;
+    }
+    match &head[12..16] {
+        b"VP8X" => {
+            let w = 1u32 + (head[24] as u32 | ((head[25] as u32) << 8) | ((head[26] as u32) << 16));
+            let h = 1u32 + (head[27] as u32 | ((head[28] as u32) << 8) | ((head[29] as u32) << 16));
+            Some((w, h))
+        }
+        b"VP8L" => {
+            if head[20] != 0x2F {
+                return None;
+            }
+            let bits = u32::from_le_bytes([head[21], head[22], head[23], head[24]]);
+            let w = (bits & 0x3FFF) + 1;
+            let h = ((bits >> 14) & 0x3FFF) + 1;
+            Some((w, h))
+        }
+        b"VP8 " => {
+            if head[23] != 0x9D || head[24] != 0x01 || head[25] != 0x2A {
+                return None;
+            }
+            let w = (u16::from_le_bytes([head[26], head[27]]) & 0x3FFF) as u32;
+            let h = (u16::from_le_bytes([head[28], head[29]]) & 0x3FFF) as u32;
+            Some((w, h))
+        }
+        _ => None,
+    }
+}
+
+fn decode_webp_reader<R: Read + Seek>(
+    reader: &mut R,
+    file_len: u64,
+    head: &[u8],
+) -> Option<RgbaImage> {
+    if file_len < 30 || file_len > MAX_BUFFERED_RASTER_BYTES {
+        return None;
+    }
+    let (w, h) = parse_webp_dimensions(head)?;
+    if !dims_safe(w, h) || (w as u64) * (h as u64) > MAX_DIRECT_RASTER_PIXELS {
+        return None;
+    }
+    reader.seek(SeekFrom::Start(0)).ok()?;
+    let data = read_bounded(reader, file_len, MAX_BUFFERED_RASTER_BYTES)?;
+    decode_with_image(&data, ImageFormat::WebP)
+}
+
+// ---------------------------------------------------------------------------
+// 9. HEIC / HEIF / AVIF (zero-heavy-dependency streaming ISOBMFF `thmb` box extractor)
+// ---------------------------------------------------------------------------
+fn is_heif_avif_brand(b: &[u8]) -> bool {
+    matches!(
+        b,
+        b"avif"
+            | b"avis"
+            | b"heic"
+            | b"heix"
+            | b"hevc"
+            | b"hevx"
+            | b"heim"
+            | b"heis"
+            | b"hevm"
+            | b"hevs"
+            | b"mif1"
+            | b"msf1"
+    )
+}
+
+fn is_heif_avif(head: &[u8]) -> bool {
+    if head.len() < 12 || &head[4..8] != b"ftyp" {
+        return false;
+    }
+    if is_heif_avif_brand(&head[8..12]) {
+        return true;
+    }
+    let box_sz = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+    let end = box_sz.min(head.len());
+    if end >= 20 {
+        for chunk in head[16..end].chunks_exact(4) {
+            if is_heif_avif_brand(chunk) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+struct IlocItem {
+    item_id: u32,
+    construction_method: u8, // 0 = file offset, 1 = idat offset
+    base_offset: u64,
+    extents: Vec<(u64, u64)>, // (offset, length)
+}
+
+fn read_be_var(buf: &[u8], pos: &mut usize, size: u8) -> Option<u64> {
+    match size {
+        0 => Some(0),
+        4 => {
+            let b: [u8; 4] = buf.get(*pos..*pos + 4)?.try_into().ok()?;
+            *pos += 4;
+            Some(u32::from_be_bytes(b) as u64)
+        }
+        8 => {
+            let b: [u8; 8] = buf.get(*pos..*pos + 8)?.try_into().ok()?;
+            *pos += 8;
+            Some(u64::from_be_bytes(b))
+        }
+        _ => None,
+    }
+}
+
+fn decode_embedded_thumb_bytes(
+    payload: &[u8],
+    fallback_orientation: Option<u16>,
+) -> Option<RgbaImage> {
+    if payload.len() < 16 || payload.len() > MAX_ISOBMFF_THUMB_BYTES {
+        return None;
+    }
+    if payload.starts_with(&[0xFF, 0xD8]) {
+        return decode_jpeg_with_orientation(payload, fallback_orientation);
+    }
+    if payload.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        let img = decode_with_image(payload, ImageFormat::Png)?;
+        return Some(match fallback_orientation {
+            Some(o) => apply_orientation(img, o),
+            None => img,
+        });
+    }
+    if is_webp(payload) {
+        let (w, h) = parse_webp_dimensions(payload)?;
+        if !dims_safe(w, h) || (w as u64) * (h as u64) > MAX_DIRECT_RASTER_PIXELS {
+            return None;
+        }
+        let img = decode_with_image(payload, ImageFormat::WebP)?;
+        return Some(match fallback_orientation {
+            Some(o) => apply_orientation(img, o),
+            None => img,
+        });
+    }
+    None
+}
+
+fn extract_tiff_ifd_jpeg_thumb(tiff: &[u8]) -> Option<RgbaImage> {
+    if tiff.len() < 16 {
+        return None;
+    }
+    let be = match &tiff[0..4] {
+        [b'I', b'I', 0x2A, 0x00] => false,
+        [b'M', b'M', 0x00, 0x2A] => true,
+        _ => return None,
+    };
+    let r16 = |off: usize| -> Option<u16> {
+        let b: [u8; 2] = tiff.get(off..off + 2)?.try_into().ok()?;
+        Some(if be { u16::from_be_bytes(b) } else { u16::from_le_bytes(b) })
+    };
+    let r32 = |off: usize| -> Option<u32> {
+        let b: [u8; 4] = tiff.get(off..off + 4)?.try_into().ok()?;
+        Some(if be { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) })
+    };
+    let orientation = parse_tiff_orientation_from_slice(tiff);
+    let mut ifd_off = r32(4)? as usize;
+    for _ in 0..8 {
+        if ifd_off < 8 || ifd_off + 2 > tiff.len() {
+            break;
+        }
+        let count = (r16(ifd_off)? as usize).min(256);
+        let next_pos = ifd_off.checked_add(2)?.checked_add(count.checked_mul(12)?)?;
+        if next_pos + 4 > tiff.len() {
+            break;
+        }
+        let mut jpg_off: Option<usize> = None;
+        let mut jpg_len: Option<usize> = None;
+        for i in 0..count {
+            let ent = ifd_off + 2 + i * 12;
+            let tag = r16(ent)?;
+            let typ = r16(ent + 2)?;
+            let val = if typ == 3 { r16(ent + 8)? as usize } else { r32(ent + 8)? as usize };
+            match tag {
+                0x0201 => jpg_off = Some(val),
+                0x0202 => jpg_len = Some(val),
+                _ => {}
+            }
+        }
+        if let (Some(off), Some(len)) = (jpg_off, jpg_len) {
+            if len >= 128 && len <= MAX_ISOBMFF_THUMB_BYTES {
+                if let Some(slice) = tiff.get(off..off.checked_add(len)?) {
+                    if let Some(img) = decode_embedded_thumb_bytes(slice, orientation) {
+                        return Some(img);
+                    }
+                }
+            }
+        }
+        let next_ifd = r32(next_pos)? as usize;
+        if next_ifd == 0 || next_ifd == ifd_off {
+            break;
+        }
+        ifd_off = next_ifd;
+    }
+    None
+}
+
+fn read_iloc_item_payload<R: Read + Seek>(
+    reader: &mut R,
+    file_len: u64,
+    idat: &[u8],
+    item: &IlocItem,
+) -> Option<Vec<u8>> {
+    if item.extents.is_empty() || item.extents.len() > 64 {
+        return None;
+    }
+    let mut total_len = 0usize;
+    for &(_, len) in &item.extents {
+        if len == 0 || len > MAX_ISOBMFF_THUMB_BYTES as u64 {
+            return None;
+        }
+        total_len = total_len.checked_add(len as usize)?;
+        if total_len > MAX_ISOBMFF_THUMB_BYTES {
+            return None;
+        }
+    }
+    let mut out = Vec::with_capacity(total_len);
+    for &(ext_off, ext_len) in &item.extents {
+        let abs_off = item.base_offset.checked_add(ext_off)?;
+        let len_usize = ext_len as usize;
+        match item.construction_method {
+            0 => {
+                if abs_off.checked_add(ext_len)? > file_len {
+                    return None;
+                }
+                reader.seek(SeekFrom::Start(abs_off)).ok()?;
+                let start = out.len();
+                out.resize(start + len_usize, 0);
+                reader.read_exact(&mut out[start..]).ok()?;
+            }
+            1 => {
+                let start = usize::try_from(abs_off).ok()?;
+                let end = start.checked_add(len_usize)?;
+                out.extend_from_slice(idat.get(start..end)?);
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+fn parse_isobmff_meta_boxes(
+    meta: &[u8],
+    primary_id: &mut Option<u32>,
+    item_types: &mut Vec<(u32, [u8; 4])>,
+    thmb_refs: &mut Vec<(u32, u32)>,
+    iloc_items: &mut Vec<IlocItem>,
+    idat: &mut Vec<u8>,
+    direct_thmb: &mut Option<Vec<u8>>,
+) {
+    // `meta` is a FullBox: 1 byte version + 3 bytes flags followed by child boxes.
+    let mut pos = 4usize;
+    let mut boxes_seen = 0usize;
+    while pos + 8 <= meta.len() && boxes_seen < 256 {
+        boxes_seen += 1;
+        let raw_sz = u32::from_be_bytes([meta[pos], meta[pos + 1], meta[pos + 2], meta[pos + 3]]) as u64;
+        let bt = [meta[pos + 4], meta[pos + 5], meta[pos + 6], meta[pos + 7]];
+        let (box_sz, hdr_len) = if raw_sz == 1 && pos + 16 <= meta.len() {
+            let sz64 = u64::from_be_bytes(meta[pos + 8..pos + 16].try_into().unwrap());
+            (sz64 as usize, 16usize)
+        } else if raw_sz == 0 {
+            (meta.len() - pos, 8usize)
+        } else {
+            (raw_sz as usize, 8usize)
+        };
+        if box_sz < hdr_len || pos.checked_add(box_sz).map_or(true, |e| e > meta.len()) {
+            break;
+        }
+        let body = &meta[pos + hdr_len..pos + box_sz];
+        match &bt {
+            b"pitm" if body.len() >= 6 => {
+                let ver = body[0];
+                if ver == 0 {
+                    *primary_id = Some(u16::from_be_bytes([body[4], body[5]]) as u32);
+                } else if body.len() >= 8 {
+                    *primary_id = Some(u32::from_be_bytes([body[4], body[5], body[6], body[7]]));
+                }
+            }
+            b"iinf" if body.len() >= 6 => {
+                let ver = body[0];
+                let mut ip = if ver == 0 { 6usize } else { 8usize };
+                let mut cnt = 0usize;
+                while ip + 8 <= body.len() && cnt < 4096 {
+                    cnt += 1;
+                    let esz = u32::from_be_bytes([body[ip], body[ip + 1], body[ip + 2], body[ip + 3]]) as usize;
+                    if esz < 8 || ip + esz > body.len() {
+                        break;
+                    }
+                    if &body[ip + 4..ip + 8] == b"infe" && esz >= 20 {
+                        let ib = &body[ip + 8..ip + esz];
+                        let iver = ib[0];
+                        if iver == 2 && ib.len() >= 12 {
+                            let id = u16::from_be_bytes([ib[4], ib[5]]) as u32;
+                            let typ = [ib[8], ib[9], ib[10], ib[11]];
+                            item_types.push((id, typ));
+                        } else if iver == 3 && ib.len() >= 14 {
+                            let id = u32::from_be_bytes([ib[4], ib[5], ib[6], ib[7]]);
+                            let typ = [ib[10], ib[11], ib[12], ib[13]];
+                            item_types.push((id, typ));
+                        }
+                    }
+                    ip += esz;
+                }
+            }
+            b"iref" if body.len() >= 4 => {
+                let ver = body[0];
+                let mut rp = 4usize;
+                let mut rcnt = 0usize;
+                while rp + 8 <= body.len() && rcnt < 1024 {
+                    rcnt += 1;
+                    let rsz = u32::from_be_bytes([body[rp], body[rp + 1], body[rp + 2], body[rp + 3]]) as usize;
+                    if rsz < 8 || rp + rsz > body.len() {
+                        break;
+                    }
+                    if &body[rp + 4..rp + 8] == b"thmb" {
+                        let rb = &body[rp + 8..rp + rsz];
+                        if ver == 0 && rb.len() >= 4 {
+                            let from_id = u16::from_be_bytes([rb[0], rb[1]]) as u32;
+                            let ref_count = (u16::from_be_bytes([rb[2], rb[3]]) as usize).min(64);
+                            for k in 0..ref_count {
+                                let off = 4 + k * 2;
+                                if off + 2 > rb.len() {
+                                    break;
+                                }
+                                let to_id = u16::from_be_bytes([rb[off], rb[off + 1]]) as u32;
+                                thmb_refs.push((from_id, to_id));
+                            }
+                        } else if ver >= 1 && rb.len() >= 6 {
+                            let from_id = u32::from_be_bytes([rb[0], rb[1], rb[2], rb[3]]);
+                            let ref_count = (u16::from_be_bytes([rb[4], rb[5]]) as usize).min(64);
+                            for k in 0..ref_count {
+                                let off = 6 + k * 4;
+                                if off + 4 > rb.len() {
+                                    break;
+                                }
+                                let to_id = u32::from_be_bytes([rb[off], rb[off + 1], rb[off + 2], rb[off + 3]]);
+                                thmb_refs.push((from_id, to_id));
+                            }
+                        }
+                    }
+                    rp += rsz;
+                }
+            }
+            b"iloc" if body.len() >= 8 => {
+                let ver = body[0];
+                let off_sz = body[4] >> 4;
+                let len_sz = body[4] & 0x0F;
+                let base_sz = body[5] >> 4;
+                let idx_sz = if ver == 1 || ver == 2 { body[5] & 0x0F } else { 0 };
+                let mut lp = 6usize;
+                let item_count = if ver < 2 {
+                    if lp + 2 > body.len() {
+                        0
+                    } else {
+                        let c = u16::from_be_bytes([body[lp], body[lp + 1]]) as usize;
+                        lp += 2;
+                        c
+                    }
+                } else if lp + 4 <= body.len() {
+                    let c = u32::from_be_bytes([body[lp], body[lp + 1], body[lp + 2], body[lp + 3]]) as usize;
+                    lp += 4;
+                    c
+                } else {
+                    0
+                };
+                for _ in 0..item_count.min(4096) {
+                    let item_id = if ver < 2 {
+                        if lp + 2 > body.len() {
+                            break;
+                        }
+                        let v = u16::from_be_bytes([body[lp], body[lp + 1]]) as u32;
+                        lp += 2;
+                        v
+                    } else {
+                        if lp + 4 > body.len() {
+                            break;
+                        }
+                        let v = u32::from_be_bytes([body[lp], body[lp + 1], body[lp + 2], body[lp + 3]]);
+                        lp += 4;
+                        v
+                    };
+                    let method = if ver == 1 || ver == 2 {
+                        if lp + 2 > body.len() {
+                            break;
+                        }
+                        let m = body[lp + 1] & 0x0F;
+                        lp += 2;
+                        m
+                    } else {
+                        0
+                    };
+                    if lp + 2 > body.len() {
+                        break;
+                    }
+                    let _data_ref_idx = u16::from_be_bytes([body[lp], body[lp + 1]]);
+                    lp += 2;
+                    let Some(base_offset) = read_be_var(body, &mut lp, base_sz) else {
+                        break;
+                    };
+                    if lp + 2 > body.len() {
+                        break;
+                    }
+                    let ext_count = u16::from_be_bytes([body[lp], body[lp + 1]]) as usize;
+                    lp += 2;
+                    let mut extents = Vec::with_capacity(ext_count.min(64));
+                    let mut ok_ext = true;
+                    for _ in 0..ext_count.min(64) {
+                        if (ver == 1 || ver == 2) && idx_sz > 0 {
+                            if read_be_var(body, &mut lp, idx_sz).is_none() {
+                                ok_ext = false;
+                                break;
+                            }
+                        }
+                        let (Some(eo), Some(el)) =
+                            (read_be_var(body, &mut lp, off_sz), read_be_var(body, &mut lp, len_sz))
+                        else {
+                            ok_ext = false;
+                            break;
+                        };
+                        extents.push((eo, el));
+                    }
+                    if !ok_ext {
+                        break;
+                    }
+                    iloc_items.push(IlocItem {
+                        item_id,
+                        construction_method: method,
+                        base_offset,
+                        extents,
+                    });
+                }
+            }
+            b"idat" => {
+                if body.len() <= MAX_ISOBMFF_META_BYTES && idat.is_empty() {
+                    idat.extend_from_slice(body);
+                }
+            }
+            b"thmb" => {
+                if direct_thmb.is_none() && body.len() >= 16 && body.len() <= MAX_ISOBMFF_THUMB_BYTES {
+                    *direct_thmb = Some(body.to_vec());
+                }
+            }
+            _ => {}
+        }
+        pos += box_sz;
+    }
+}
+
+fn decode_heif_avif_thmb_reader<R: Read + Seek>(
+    reader: &mut R,
+    file_len: u64,
+) -> Option<RgbaImage> {
+    let mut pos = 0u64;
+    let mut meta_buf: Option<Vec<u8>> = None;
+    let mut direct_thmb: Option<Vec<u8>> = None;
+
+    for _ in 0..64 {
+        if pos + 8 > file_len {
+            break;
+        }
+        reader.seek(SeekFrom::Start(pos)).ok()?;
+        let mut hdr = [0u8; 16];
+        reader.read_exact(&mut hdr[..8]).ok()?;
+        let raw_sz = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as u64;
+        let bt = [hdr[4], hdr[5], hdr[6], hdr[7]];
+        let (box_sz, hdr_len) = if raw_sz == 1 {
+            if pos + 16 > file_len {
+                break;
+            }
+            reader.read_exact(&mut hdr[8..16]).ok()?;
+            (u64::from_be_bytes(hdr[8..16].try_into().ok()?), 16u64)
+        } else if raw_sz == 0 {
+            (file_len - pos, 8u64)
+        } else {
+            (raw_sz, 8u64)
+        };
+        if box_sz < hdr_len || pos.checked_add(box_sz)? > file_len {
+            break;
+        }
+        let payload_len = box_sz - hdr_len;
+        if &bt == b"meta" && meta_buf.is_none() && payload_len >= 12 && payload_len <= MAX_ISOBMFF_META_BYTES as u64 {
+            let mut buf = vec![0u8; payload_len as usize];
+            reader.read_exact(&mut buf).ok()?;
+            meta_buf = Some(buf);
+        } else if &bt == b"thmb" && direct_thmb.is_none() && payload_len >= 16 && payload_len <= MAX_ISOBMFF_THUMB_BYTES as u64 {
+            let mut buf = vec![0u8; payload_len as usize];
+            reader.read_exact(&mut buf).ok()?;
+            direct_thmb = Some(buf);
+        }
+        pos += box_sz;
+    }
+
+    if let Some(meta) = meta_buf {
+        let mut primary_id: Option<u32> = None;
+        let mut item_types: Vec<(u32, [u8; 4])> = Vec::new();
+        let mut thmb_refs: Vec<(u32, u32)> = Vec::new();
+        let mut iloc_items: Vec<IlocItem> = Vec::new();
+        let mut idat: Vec<u8> = Vec::new();
+
+        parse_isobmff_meta_boxes(
+            &meta,
+            &mut primary_id,
+            &mut item_types,
+            &mut thmb_refs,
+            &mut iloc_items,
+            &mut idat,
+            &mut direct_thmb,
+        );
+
+        // 1. Standard ISO/IEC 23008-12 `iref` -> `thmb` referenced thumbnail items (preferring primary_id match).
+        let mut thmb_ids: Vec<u32> = Vec::new();
+        if let Some(pid) = primary_id {
+            for &(from_id, to_id) in &thmb_refs {
+                if to_id == pid && !thmb_ids.contains(&from_id) {
+                    thmb_ids.push(from_id);
+                }
+            }
+        }
+        for &(from_id, _) in &thmb_refs {
+            if !thmb_ids.contains(&from_id) {
+                thmb_ids.push(from_id);
+            }
+        }
+        for tid in thmb_ids {
+            if let Some(loc) = iloc_items.iter().find(|it| it.item_id == tid) {
+                if let Some(payload) = read_iloc_item_payload(reader, file_len, &idat, loc) {
+                    if let Some(img) = decode_embedded_thumb_bytes(&payload, None) {
+                        return Some(img);
+                    }
+                }
+            }
+        }
+
+        // 2. Embedded EXIF item (`iinf` `Exif`) IFD1 JPEG thumbnail fallback (common in camera/phone HEICs).
+        for &(id, typ) in &item_types {
+            if &typ != b"Exif" {
+                continue;
+            }
+            if let Some(loc) = iloc_items.iter().find(|it| it.item_id == id) {
+                if let Some(payload) = read_iloc_item_payload(reader, file_len, &idat, loc) {
+                    if payload.len() > 16 {
+                        let tiff_off = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
+                        if let Some(tiff) = payload.get(4usize.checked_add(tiff_off)?..) {
+                            if let Some(img) = extract_tiff_ifd_jpeg_thumb(tiff) {
+                                return Some(img);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Direct `thmb` box containing raw JPEG/PNG/WebP bytes.
+    if let Some(raw) = direct_thmb {
+        if let Some(img) = decode_embedded_thumb_bytes(&raw, None) {
+            return Some(img);
+        }
+    }
+    None
+}
+
 /// Convenience wrapper for `BufReader<File>` callers to avoid unnecessary small syscalls.
 pub fn decode_thumbnail_file_premul_bgra(
     file: std::fs::File,
@@ -2330,5 +2913,143 @@ mod tests {
         assert!(!tf16.opaque);
         assert_eq!(tf16.bgra[3], 128);
         assert!(tf16.bgra[2] > 80 && tf16.bgra[1] == 0 && tf16.bgra[0] == 0);
+    }
+
+    fn make_isobmff_box(typ: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + body.len());
+        out.extend_from_slice(&((8 + body.len()) as u32).to_be_bytes());
+        out.extend_from_slice(typ);
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[test]
+    fn test_decode_webp_samples_and_bomb_guard() {
+        let cases = [
+            ("testdata/samples/03_clouds_ocean_drone.webp", true),
+            ("testdata/compat/16_alpha_transparent.webp", false),
+            ("testdata/compat/11_animated_vp8x.webp", false),
+        ];
+        for (rel, expect_opaque) in cases {
+            let p = repo_file(rel);
+            let f = std::fs::File::open(&p).unwrap_or_else(|e| panic!("open {}: {}", p.display(), e));
+            let res = decode_thumbnail_file_premul_bgra(f, 256)
+                .unwrap_or_else(|| panic!("WebP decode failed for {}", rel));
+            assert!(res.width > 0 && res.height > 0 && res.width.max(res.height) <= 256);
+            assert_eq!(res.bgra.len(), (res.width as usize) * (res.height as usize) * 4);
+            if expect_opaque {
+                assert!(res.opaque, "expected opaque WebP for {}", rel);
+            }
+        }
+        // Synthetic WebP VP8X dimension bomb (16000x16000 = 256MP > MAX_DIRECT_RASTER_PIXELS) must be rejected.
+        let mut bomb = Vec::new();
+        bomb.extend_from_slice(b"RIFF");
+        bomb.extend_from_slice(&26u32.to_le_bytes());
+        bomb.extend_from_slice(b"WEBP");
+        bomb.extend_from_slice(b"VP8X");
+        bomb.extend_from_slice(&10u32.to_le_bytes());
+        bomb.extend_from_slice(&[0u8; 4]);
+        let dim_m1: u32 = 15999;
+        bomb.extend_from_slice(&dim_m1.to_le_bytes()[0..3]);
+        bomb.extend_from_slice(&dim_m1.to_le_bytes()[0..3]);
+        assert!(decode_thumbnail_premul_bgra(&bomb, 256).is_none());
+    }
+
+    #[test]
+    fn test_decode_heic_and_avif_isobmff_thmb_streaming() {
+        // 1. Standard ISO/IEC 23008-12 HEIC with iref(thmb) + iloc(v0, mdat) pointing to embedded JPEG
+        // inside a >64 MiB (96 MiB) sparse stream!
+        let jpg = make_minimal_jpeg(48, 32, [230, 80, 30]);
+        let jpg_off: u32 = 80 * 1024 * 1024;
+        let ftyp = make_isobmff_box(b"ftyp", b"heic\x00\x00\x00\x00mif1heic");
+        let pitm = make_isobmff_box(b"pitm", &[0, 0, 0, 0, 0, 1]); // primary item = 1
+        let mut thmb_ref = Vec::new();
+        thmb_ref.extend_from_slice(&2u16.to_be_bytes()); // from_item_id = 2 (thumbnail)
+        thmb_ref.extend_from_slice(&1u16.to_be_bytes()); // ref_count = 1
+        thmb_ref.extend_from_slice(&1u16.to_be_bytes()); // to_item_id = 1 (primary)
+        let mut iref_body = vec![0u8; 4]; // version 0, flags 0
+        iref_body.extend_from_slice(&make_isobmff_box(b"thmb", &thmb_ref));
+        let iref = make_isobmff_box(b"iref", &iref_body);
+
+        let mut iloc_body = vec![
+            0, 0, 0, 0, // version 0, flags 0
+            0x44,       // offset_size=4, length_size=4
+            0x00,       // base_offset_size=0, reserved=0
+            0, 1,       // item_count = 1
+        ];
+        iloc_body.extend_from_slice(&2u16.to_be_bytes()); // item_id = 2
+        iloc_body.extend_from_slice(&0u16.to_be_bytes()); // data_ref_index = 0
+        iloc_body.extend_from_slice(&1u16.to_be_bytes()); // extent_count = 1
+        iloc_body.extend_from_slice(&jpg_off.to_be_bytes());
+        iloc_body.extend_from_slice(&(jpg.len() as u32).to_be_bytes());
+        let iloc = make_isobmff_box(b"iloc", &iloc_body);
+
+        let mut meta_body = vec![0u8; 4]; // FullBox version/flags
+        meta_body.extend_from_slice(&pitm);
+        meta_body.extend_from_slice(&iref);
+        meta_body.extend_from_slice(&iloc);
+        let meta = make_isobmff_box(b"meta", &meta_body);
+
+        let mut hdr = Vec::new();
+        hdr.extend_from_slice(&ftyp);
+        hdr.extend_from_slice(&meta);
+
+        let mut sparse_heic = SparseStream::new(96 * 1024 * 1024);
+        sparse_heic.put(0, hdr);
+        sparse_heic.put(jpg_off as u64, jpg);
+        let res_heic = decode_thumbnail_reader_premul_bgra(sparse_heic, 256)
+            .expect("96 MiB HEIC thmb JPEG extraction failed");
+        assert_eq!((res_heic.width, res_heic.height), (48, 32));
+        assert!(res_heic.opaque);
+
+        // 2. Standard AVIF with iref(thmb) + iloc(v1, construction_method=1 idat) pointing to transparent PNG!
+        let png = make_minimal_png(24, 16, [40, 200, 100, 128]);
+        let ftyp_avif = make_isobmff_box(b"ftyp", b"avif\x00\x00\x00\x00avifmif1");
+        let idat_box = make_isobmff_box(b"idat", &png);
+        let mut iloc_v1 = vec![
+            1, 0, 0, 0, // version 1, flags 0
+            0x44,       // offset_size=4, length_size=4
+            0x00,       // base_offset_size=0, index_size=0
+            0, 1,       // item_count = 1
+        ];
+        iloc_v1.extend_from_slice(&2u16.to_be_bytes()); // item_id = 2
+        iloc_v1.extend_from_slice(&1u16.to_be_bytes()); // construction_method = 1 (idat)
+        iloc_v1.extend_from_slice(&0u16.to_be_bytes()); // data_ref_index = 0
+        iloc_v1.extend_from_slice(&1u16.to_be_bytes()); // extent_count = 1
+        iloc_v1.extend_from_slice(&0u32.to_be_bytes()); // offset 0 in idat
+        iloc_v1.extend_from_slice(&(png.len() as u32).to_be_bytes());
+        let iloc_avif = make_isobmff_box(b"iloc", &iloc_v1);
+
+        let mut meta_avif_body = vec![0u8; 4];
+        meta_avif_body.extend_from_slice(&pitm);
+        meta_avif_body.extend_from_slice(&iref);
+        meta_avif_body.extend_from_slice(&iloc_avif);
+        meta_avif_body.extend_from_slice(&idat_box);
+        let mut avif_bytes = Vec::new();
+        avif_bytes.extend_from_slice(&ftyp_avif);
+        avif_bytes.extend_from_slice(&make_isobmff_box(b"meta", &meta_avif_body));
+
+        let res_avif = decode_thumbnail_premul_bgra_with_alpha(&avif_bytes, 256)
+            .expect("AVIF idat thmb PNG extraction failed");
+        assert_eq!((res_avif.width, res_avif.height), (24, 16));
+        assert!(!res_avif.opaque);
+        assert_eq!(res_avif.bgra[3], 128);
+
+        // 3. Real testdata HEIC/AVIF without embedded JPEG/PNG thmb must fail gracefully (never panic).
+        for rel in [
+            "testdata/samples/09_sea_of_clouds_peaks.avif",
+            "testdata/samples/10_ocean_shore_waves.heic",
+        ] {
+            let f = std::fs::File::open(repo_file(rel)).unwrap();
+            let _ = decode_thumbnail_file_premul_bgra(f, 256);
+        }
+
+        // 4. Truncated/malformed ISOBMFF must never panic.
+        for bad in [
+            &b"\x00\x00\x00\x14ftypheic\x00\x00\x00\x00mif1\x00\x00\x00\x08meta"[..],
+            &b"\x00\x00\x00\x10ftypavif\x00\x00\x00\x00\xFF\xFF\xFF\xFFmeta"[..],
+        ] {
+            assert!(decode_thumbnail_premul_bgra(bad, 256).is_none());
+        }
     }
 }

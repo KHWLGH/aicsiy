@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -933,6 +934,10 @@ func configureWindowsJumpList(zh bool) {
 	})
 }
 
+func shouldPrecompileStartupShadersEagerly(cliPaths []string, cliAction string) bool {
+	return len(cliPaths) > 0 || cliAction != ""
+}
+
 func main() {
 	// Restrict unqualified Win32 DLL lookups to System32 immediately (CWE-427 defense-in-depth
 	// before any Win32/COM/graphics call; absolute-path companion DLLs are unaffected).
@@ -949,18 +954,32 @@ func main() {
 		}
 	}
 
-	// Capture unhandled crashes across ALL goroutines (not just main) cleanly under -H=windowsgui.
-	cleanupCrashLog := platform.InstallCrashOutput()
-	go archive.CleanupStaleTempDirs()
+	// Register only the zero-I/O panic hook and process-exit cleanup chain synchronously here;
+	// runtime crash-log creation and old log directory cleanup are deferred until after CLI
+	// single-instance forwarding and OpenPathsFast so cold-start image decode starts first.
+	var (
+		crashCleanupMu sync.Mutex
+		crashCleanupFn func()
+		crashClosed    bool
+	)
+	runCrashCleanup := func() {
+		crashCleanupMu.Lock()
+		crashClosed = true
+		fn := crashCleanupFn
+		crashCleanupFn = nil
+		crashCleanupMu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	}
 	defer archive.CloseAll()
+	defer platform.CleanupSensitiveTempFiles()
 	defer func() {
 		if r := recover(); r != nil {
 			platform.WriteCrashReport(r, app.Version)
 			panic(r)
 		}
-		if cleanupCrashLog != nil {
-			cleanupCrashLog()
-		}
+		runCrashCleanup()
 	}()
 
 	// Tune Go GC for fast high-res photo scrubbing without excessive dead-heap bloat:
@@ -1000,11 +1019,21 @@ func main() {
 	state := app.NewState(host)
 	host.state = state
 
+	var startupShadersOnce sync.Once
+	ensureStartupShaders := func() {
+		startupShadersOnce.Do(func() {
+			appUI.PrecompileStartupShaders()
+		})
+	}
+
 	var recentMu sync.Mutex
 	var recentTimer *time.Timer
 	var recentPending string
 	prevChanged := state.OnImageChanged
 	state.OnImageChanged = func(p string) {
+		if p != "" {
+			ensureStartupShaders()
+		}
 		if p != "" && !app.IsTempClipboardPath(p) {
 			// Debounce Windows Shell SHAddToRecentDocs so rapid photo scrubbing never spams .lnk I/O.
 			recentMu.Lock()
@@ -1081,12 +1110,62 @@ func main() {
 	}
 	defer releaseBootstrap()
 
+	rootUI := appUI.NewAppUI(state)
+
+	var pendingMu sync.Mutex
+	var pendingPaths []string
+	var pendingAction string
+
+	// Direct CLI launch without forwarding: kick off OpenPathsFast BEFORE installing runtime
+	// crash-log files, old log directory cleanup, or display/IPC background probes so primary
+	// image decoding starts immediately on Frame 0!
+	var earlyOpened bool
+	if len(cliPaths) > 0 {
+		if len(cliPaths) != 1 || !archive.IsArchiveExt(cliPaths[0]) {
+			earlyOpened = state.OpenPathsFast(cliPaths)
+		}
+		if !earlyOpened {
+			pendingMu.Lock()
+			pendingPaths = append(append([]string(nil), cliPaths...), pendingPaths...)
+			pendingMu.Unlock()
+		}
+	} else if cliAction != "" {
+		pendingMu.Lock()
+		if pendingAction == "" {
+			pendingAction = cliAction
+		}
+		pendingMu.Unlock()
+	}
+
+	// Empty-window cold start (no CLI paths/action) defers startup shader precompilation until
+	// the first file is opened or dropped, reducing idle memory and cold-start latency.
+	if shouldPrecompileStartupShadersEagerly(cliPaths, cliAction) {
+		ensureStartupShaders()
+	}
+
+	// Capture unhandled crashes across ALL goroutines and clean stale logs/temp dirs asynchronously
+	// off the cold-start critical path now that direct-open decoding is already underway.
+	go func() {
+		fn := platform.InstallCrashOutput()
+		crashCleanupMu.Lock()
+		if crashClosed {
+			crashCleanupMu.Unlock()
+			if fn != nil {
+				fn()
+			}
+			return
+		}
+		crashCleanupFn = fn
+		crashCleanupMu.Unlock()
+	}()
+	go archive.CleanupStaleTempDirs()
+
 	var initMonMu sync.Mutex
 	var initMonName string
 	var iccGen atomic.Uint64
 	var needDisplayICCReload atomic.Bool
 	var needDisplayRepaint atomic.Bool
-	// Probe display ICC + SDR white level off the startup critical path so QueryDisplayConfig / GDI DC /
+	// Probe display ICC + SDR white level off the startup critical path so QueryDisplayConfig / WCS /
 	// disk ICC I/O never delays OpenPathsFast or Win32/D3D11 window creation. Standard sRGB monitors are a
 	// 0ms no-op; if a custom wide-gamut / calibrated display ICC or non-default HDR SDR white level is
 	// detected, refresh the active photo cleanly.
@@ -1139,16 +1218,11 @@ func main() {
 		}
 	}(startGen)
 
-	rootUI := appUI.NewAppUI(state)
-
-	var pendingMu sync.Mutex
-	var pendingPaths []string
-	var pendingAction string
-
 	dispatchPaths := func(paths []string) {
 		if len(paths) == 0 {
 			return
 		}
+		ensureStartupShaders()
 		if state.OnOpenTargets != nil {
 			state.OnOpenTargets(paths)
 			return
@@ -1236,6 +1310,23 @@ func main() {
 	var allowClose atomic.Bool
 	var moveMu sync.Mutex
 	var moveTimer *time.Timer
+	var dispWatchMu sync.Mutex
+	var stopDisplayWatcher func()
+	var dispStopCh chan struct{}
+	stopDisplayMonitoring := func() {
+		dispWatchMu.Lock()
+		stopFn := stopDisplayWatcher
+		stopDisplayWatcher = nil
+		ch := dispStopCh
+		dispStopCh = nil
+		dispWatchMu.Unlock()
+		if ch != nil {
+			close(ch)
+		}
+		if stopFn != nil {
+			stopFn()
+		}
+	}
 	mygo.App.OnBeforeQuit(func(event *mygo.QuitEvent) {
 		if !rootUI.WaitForPendingSaves(5*time.Second) && !event.SessionEnding {
 			host.relaunchPending.Store(false)
@@ -1262,9 +1353,11 @@ func main() {
 			moveTimer = nil
 		}
 		moveMu.Unlock()
+		stopDisplayMonitoring()
 		state.CancelArchiveOpen()
 		appUI.CleanupEncryptedPrintTemps()
 		appUI.PruneOldPrintTemps(30 * time.Minute)
+		platform.CleanupSensitiveTempFiles()
 		if stopIPC != nil {
 			stopIPC()
 		}
@@ -1272,34 +1365,8 @@ func main() {
 			state.Watcher.Stop()
 		}
 		app.FlushPendingSettings()
-		if cleanupCrashLog != nil {
-			cleanupCrashLog()
-			cleanupCrashLog = nil
-		}
+		runCrashCleanup()
 	})
-
-	var earlyOpened bool
-	if len(cliPaths) > 0 {
-		// Start decoding the primary photo IMMEDIATELY (0.05ms) and scan sibling directory
-		// asynchronously so huge 10k-photo folders never delay window creation or first paint!
-		if len(cliPaths) != 1 || !archive.IsArchiveExt(cliPaths[0]) {
-			earlyOpened = state.OpenPathsFast(cliPaths)
-		}
-		if !earlyOpened {
-			pendingMu.Lock()
-			pendingPaths = append(append([]string(nil), cliPaths...), pendingPaths...)
-			pendingMu.Unlock()
-		}
-	} else if cliAction != "" {
-		pendingMu.Lock()
-		if pendingAction == "" {
-			pendingAction = cliAction
-		}
-		pendingMu.Unlock()
-	}
-	// Precompile primary Frame-1 shaders (Fluent 2 acrylic + viewer presentation) concurrently with
-	// Win32/D3D11 window creation so DXBC cache reads finish before Frame 1 draws.
-	appUI.PrecompileStartupShaders()
 
 	mygo.App.WhenReady(func() {
 		state.OSLangTags = mygo.App.PreferredLanguages()
@@ -1376,6 +1443,7 @@ func main() {
 		// processes 1..N) with earlyOpened cliPaths so process 1's image is never dropped.
 		openedMerged := false
 		if merged, shouldOpen := mergeStartupPaths(earlyOpened, cliPaths, initial); shouldOpen {
+			ensureStartupShaders()
 			state.OpenPathsFast(merged)
 			openedMerged = true
 		}
@@ -1387,12 +1455,66 @@ func main() {
 		} else if doRepaint {
 			win.Update(func() {})
 		}
+
+		var lastWinScale atomic.Uint32
+		refreshDisplayColor := func(syncScaleAlways bool) {
+			gen := iccGen.Add(1)
+			hwnd := win.NativeHandle()
+			scale := platform.WindowScale(hwnd)
+			scaleBits := math.Float32bits(scale)
+			scaleChanged := lastWinScale.Swap(scaleBits) != scaleBits
+			icc, nits, devName := platform.MonitorDisplayColorInfo(hwnd)
+			initMonMu.Lock()
+			if iccGen.Load() != gen {
+				initMonMu.Unlock()
+				return
+			}
+			if devName != "" {
+				initMonName = devName
+			}
+			prevNits := radiance.DisplaySDRWhiteNits()
+			radiance.SetDisplaySDRWhiteNits(nits)
+			nitsChanged := radiance.DisplaySDRWhiteNits() != prevNits
+			prevActive := radiance.HasActiveDisplayICC()
+			changed := radiance.SetDisplayICCProfile(icc)
+			nowActive := radiance.HasActiveDisplayICC()
+			initMonMu.Unlock()
+			needReload := changed && (prevActive || nowActive)
+			if syncScaleAlways || scaleChanged || needReload || nitsChanged {
+				win.Update(func() {
+					if syncScaleAlways || scaleChanged {
+						state.SyncDeviceScale(scale * state.Settings.EffectiveUIScale())
+					}
+					if needReload && state.Settings.ColorManagement && state.HasImage() {
+						state.ReloadColorManagedImages()
+					}
+				})
+			}
+		}
+		scheduleDisplayRefresh := func(delay time.Duration, syncScaleAlways bool) {
+			moveMu.Lock()
+			if moveTimer == nil {
+				moveTimer = time.AfterFunc(delay, func() {
+					moveMu.Lock()
+					moveTimer = nil
+					moveMu.Unlock()
+					refreshDisplayColor(syncScaleAlways)
+				})
+			} else {
+				moveTimer.Reset(delay)
+			}
+			moveMu.Unlock()
+		}
+
 		win.OnFocus(func() {
 			go platform.MarkInstanceActive()
+			scheduleDisplayRefresh(250*time.Millisecond, false)
 		})
 		state.ApplyPendingHydration()
 		hwndInit := win.NativeHandle()
-		state.SyncDeviceScale(platform.WindowScale(hwndInit) * state.Settings.EffectiveUIScale())
+		initScale := platform.WindowScale(hwndInit)
+		lastWinScale.Store(math.Float32bits(initScale))
+		state.SyncDeviceScale(initScale * state.Settings.EffectiveUIScale())
 		// Fast check (~0.01ms): re-query display ICC / SDR white level off the UI thread if the restored
 		// window landed on a different monitor than the primary display probed at startup, or if the
 		// startup probe has not resolved the monitor name yet.
@@ -1400,71 +1522,33 @@ func main() {
 		prevMon := initMonName
 		initMonMu.Unlock()
 		if curMon := platform.MonitorDeviceName(hwndInit); curMon != "" && (prevMon == "" || curMon != prevMon) {
-			gen := iccGen.Add(1)
-			go func(h uintptr, gen uint64) {
-				icc, nits, devName := platform.MonitorDisplayColorInfo(h)
-				initMonMu.Lock()
-				if iccGen.Load() != gen {
-					initMonMu.Unlock()
-					return
-				}
-				if devName != "" {
-					initMonName = devName
-				}
-				prevNits := radiance.DisplaySDRWhiteNits()
-				radiance.SetDisplaySDRWhiteNits(nits)
-				nitsChanged := radiance.DisplaySDRWhiteNits() != prevNits
-				prevActive := radiance.HasActiveDisplayICC()
-				changed := radiance.SetDisplayICCProfile(icc)
-				nowActive := radiance.HasActiveDisplayICC()
-				initMonMu.Unlock()
-				needReload := changed && (prevActive || nowActive)
-				if needReload || nitsChanged {
-					win.Update(func() {
-						if needReload && state.Settings.ColorManagement && state.HasImage() {
-							state.ReloadColorManagedImages()
-						}
-					})
-				}
-			}(hwndInit, gen)
+			go refreshDisplayColor(false)
 		}
-		// Refresh monitor scale, SDR white level & ICC profile smoothly when dragged onto another monitor.
+		// Refresh monitor scale, SDR white level & ICC profile smoothly when dragged onto another monitor,
+		// when Windows broadcasts WM_DISPLAYCHANGE, or when display ICC/topology changes in system settings.
 		win.OnMove(func() {
-			moveMu.Lock()
-			if moveTimer == nil {
-				moveTimer = time.AfterFunc(300*time.Millisecond, func() {
-					moveMu.Lock()
-					moveTimer = nil
-					moveMu.Unlock()
-					gen := iccGen.Add(1)
-					hwnd := win.NativeHandle()
-					scale := platform.WindowScale(hwnd)
-					icc, nits, devName := platform.MonitorDisplayColorInfo(hwnd)
-					initMonMu.Lock()
-					if iccGen.Load() != gen {
-						initMonMu.Unlock()
-						return
-					}
-					if devName != "" {
-						initMonName = devName
-					}
-					prevActive := radiance.HasActiveDisplayICC()
-					radiance.SetDisplaySDRWhiteNits(nits)
-					changed := radiance.SetDisplayICCProfile(icc)
-					nowActive := radiance.HasActiveDisplayICC()
-					initMonMu.Unlock()
-					win.Update(func() {
-						state.SyncDeviceScale(scale * state.Settings.EffectiveUIScale())
-						if changed && (prevActive || nowActive) && state.Settings.ColorManagement && state.HasImage() {
-							state.ReloadColorManagedImages()
-						}
-					})
-				})
-			} else {
-				moveTimer.Reset(300 * time.Millisecond)
-			}
-			moveMu.Unlock()
+			scheduleDisplayRefresh(300*time.Millisecond, true)
 		})
+		dispStop := make(chan struct{})
+		watcherStop := platform.WatchDisplayChanges(func() {
+			scheduleDisplayRefresh(250*time.Millisecond, true)
+		})
+		dispWatchMu.Lock()
+		stopDisplayWatcher = watcherStop
+		dispStopCh = dispStop
+		dispWatchMu.Unlock()
+		go func(stopCh <-chan struct{}) {
+			ticker := time.NewTicker(5 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopCh:
+					return
+				case <-ticker.C:
+					refreshDisplayColor(false)
+				}
+			}
+		}(dispStop)
 		state.StartWatcher()
 		win.OnClose(func(e *mygo.CloseEvent) {
 			if allowClose.Load() {
@@ -1515,6 +1599,7 @@ func main() {
 
 		win.OnFileDrop(func(e *mygo.FileDropEvent) {
 			if len(e.Paths) > 0 {
+				ensureStartupShaders()
 				win.Update(func() {
 					dispatchPaths(e.Paths)
 				})

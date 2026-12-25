@@ -57,7 +57,8 @@ func TestShellThumbRegistrySafeLifecycle(t *testing.T) {
 	hasExt := func(ext string) bool {
 		return existingExternalThumbHandler(hkeyCurrentUser, baseKey, ext)
 	}
-	if err := registerShellThumbAt(baseKey, fakeDLL, hasExt, func() bool { return true }); err != nil {
+	// Simulate system WIC / Store extensions installed for .jxl, .webp, .heic, .avif.
+	if err := registerShellThumbAt(baseKey, fakeDLL, hasExt, func(string) bool { return true }); err != nil {
 		t.Fatalf("registerShellThumbAt failed: %v", err)
 	}
 	if !isShellThumbRegisteredAt(baseKey, fakeDLL) {
@@ -71,10 +72,12 @@ func TestShellThumbRegistrySafeLifecycle(t *testing.T) {
 	if got, ok := regQueryString(hkeyCurrentUser, psdKey, ""); !ok || got != thirdPartyCLSID {
 		t.Fatalf(".psd handler was clobbered: got=%q ok=%v", got, ok)
 	}
-	// System JXL handler simulated -> .jxl must NOT be registered.
-	jxlKey := baseKey + `\.jxl\ShellEx\` + ShellThumbHandlerIID
-	if got, ok := regQueryString(hkeyCurrentUser, jxlKey, ""); ok && got != "" {
-		t.Fatalf(".jxl should be skipped when system JXL handler exists, got=%q", got)
+	// System/Store handlers simulated -> .jxl/.webp/.heic/.avif must NOT be registered or overwritten.
+	for _, optExt := range []string{".jxl", ".webp", ".heic", ".avif"} {
+		optKey := baseKey + `\` + optExt + `\ShellEx\` + ShellThumbHandlerIID
+		if got, ok := regQueryString(hkeyCurrentUser, optKey, ""); ok && got != "" {
+			t.Fatalf("%s should be skipped when system/Store handler exists, got=%q", optExt, got)
+		}
 	}
 	// Dead/missing external handlers on .dds/.tga and unowned core extensions must point to ShellThumbCLSID
 	// and receive PerceivedType=image.
@@ -97,12 +100,30 @@ func TestShellThumbRegistrySafeLifecycle(t *testing.T) {
 		t.Fatal("DisableProcessIsolation must not be set (keep dllhost.exe isolation)")
 	}
 
-	// Idempotent re-register with no system JXL handler registers .jxl cleanly.
-	if err := registerShellThumbAt(baseKey, fakeDLL, hasExt, func() bool { return false }); err != nil {
-		t.Fatalf("second registerShellThumbAt failed: %v", err)
+	// Idempotent re-register on Win10/LTSC (no system/Store handlers for .jxl/.webp/.heic/.avif)
+	// registers optional formats on demand while still skipping formats that have system handlers.
+	if err := registerShellThumbAt(baseKey, fakeDLL, hasExt, func(ext string) bool { return ext == ".heic" }); err != nil {
+		t.Fatalf("partial optional registerShellThumbAt failed: %v", err)
 	}
-	if got, ok := regQueryString(hkeyCurrentUser, jxlKey, ""); !ok || !strings.EqualFold(got, ShellThumbCLSID) {
-		t.Fatalf("expected .jxl to register when system handler absent, got=%q ok=%v", got, ok)
+	if got, ok := regQueryString(hkeyCurrentUser, baseKey+`\.heic\ShellEx\`+ShellThumbHandlerIID, ""); ok && got != "" {
+		t.Fatalf("expected .heic to stay skipped when system handler present, got=%q", got)
+	}
+	for _, optExt := range []string{".jxl", ".webp", ".avif"} {
+		k := baseKey + `\` + optExt + `\ShellEx\` + ShellThumbHandlerIID
+		if got, ok := regQueryString(hkeyCurrentUser, k, ""); !ok || !strings.EqualFold(got, ShellThumbCLSID) {
+			t.Fatalf("expected %s to register when system handler absent, got=%q ok=%v", optExt, got, ok)
+		}
+	}
+
+	// Register all optional formats when none exist on system (clean Win10/LTSC).
+	if err := registerShellThumbAt(baseKey, fakeDLL, hasExt, func(string) bool { return false }); err != nil {
+		t.Fatalf("full optional registerShellThumbAt failed: %v", err)
+	}
+	for _, optExt := range []string{".jxl", ".webp", ".heic", ".avif"} {
+		k := baseKey + `\` + optExt + `\ShellEx\` + ShellThumbHandlerIID
+		if got, ok := regQueryString(hkeyCurrentUser, k, ""); !ok || !strings.EqualFold(got, ShellThumbCLSID) {
+			t.Fatalf("expected %s to register when system handler absent, got=%q ok=%v", optExt, got, ok)
+		}
 	}
 
 	// Preserve sibling (Default)/PerceivedType values on extension keys during unregister.
@@ -130,7 +151,7 @@ func TestShellThumbRegistrySafeLifecycle(t *testing.T) {
 	if got, ok := regQueryString(hkeyCurrentUser, psdKey, ""); !ok || got != thirdPartyCLSID {
 		t.Fatalf("unregister touched third-party .psd handler: got=%q ok=%v", got, ok)
 	}
-	for _, ext := range []string{".exr", ".dds", ".tga", ".qoi", ".kra", ".svg", ".jxl"} {
+	for _, ext := range []string{".exr", ".dds", ".tga", ".qoi", ".kra", ".svg", ".jxl", ".webp", ".heic", ".avif"} {
 		k := baseKey + `\` + ext + `\ShellEx\` + ShellThumbHandlerIID
 		if got, ok := regQueryString(hkeyCurrentUser, k, ""); ok && got != "" {
 			t.Fatalf("unregister left %s handler: %q", ext, got)
@@ -195,4 +216,17 @@ func TestWin11JXLEmptyWICStubDetection(t *testing.T) {
 	if canInstantiateWICDecoder("{00000000-0000-0000-0000-000000000000}") {
 		t.Fatal("expected zero CLSID WIC decoder not to instantiate")
 	}
+	// Single-pass IWICImagingFactory probe detects built-in .png and installed Store codecs without redundant COM activation.
+	probed, ok := probeLiveWICDecoderExts([]string{".png", ".aicsiy_nonexistent_ext", ".jxl", ".webp", ".heic", ".avif"})
+	if !ok {
+		t.Fatal("probeLiveWICDecoderExts failed to initialize IWICImagingFactory")
+	}
+	if !probed[".png"] {
+		t.Fatal("expected IWICImagingFactory to detect built-in .png decoder")
+	}
+	if probed[".aicsiy_nonexistent_ext"] {
+		t.Fatal("expected bogus extension not to match WIC decoder")
+	}
+	t.Logf("live WIC decoders: .jxl=%v .webp=%v .heic=%v .avif=%v",
+		probed[".jxl"], probed[".webp"], probed[".heic"], probed[".avif"])
 }

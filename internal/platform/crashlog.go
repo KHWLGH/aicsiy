@@ -40,7 +40,10 @@ func InstallCrashOutput() func() {
 		return func() {}
 	}
 	// Promote/prune leftover crash files from dead prior PIDs asynchronously off the cold-start critical path.
-	go promoteLeftoverRuntimeCrashes(dir)
+	go func() {
+		promoteLeftoverRuntimeCrashes(dir)
+		pruneCrashLogs(dir, 20)
+	}()
 	return func() {
 		_ = debug.SetCrashOutput(nil, debug.CrashOptions{})
 		info, statErr := f.Stat()

@@ -688,3 +688,146 @@ func (t *tarBackend) Close() error {
 	}
 	return err
 }
+
+func openTarBytesStream(data []byte, compression string, maxExpandedBytes int64) (io.Reader, func(), error) {
+	base := bytes.NewReader(data)
+	var r io.Reader
+	cleanup := func() {}
+	switch compression {
+	case "none":
+		r = base
+	case "gzip":
+		gz, err := gzip.NewReader(base)
+		if err != nil {
+			return nil, cleanup, err
+		}
+		r = gz
+		cleanup = func() { _ = gz.Close() }
+	case "bzip2":
+		r = bzip2.NewReader(base)
+	default:
+		return nil, cleanup, fmt.Errorf("unsupported nested tar compression %q", compression)
+	}
+	if maxExpandedBytes > 0 {
+		r = io.LimitReader(r, maxExpandedBytes+1)
+	}
+	return r, cleanup, nil
+}
+
+// listTarBytesWithEncoding scans an in-memory .tar / .tar.gz / .tar.bz2 buffer with strict
+// decompressed stream byte limits against decompression bombs (zero disk writes).
+func listTarBytesWithEncoding(ctx context.Context, data []byte, compression, encodingOverride string, maxExpandedBytes int64, filter func(string) bool) ([]Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	r, cleanup, err := openTarBytesStream(data, compression, maxExpandedBytes)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+
+	tr := tar.NewReader(r)
+	overrideEnc, _, _ := parseEncodingOverride(encodingOverride)
+	hasExplicitOverride := overrideEnc != nil
+
+	type rawEnt struct {
+		rawName string
+		size    int64
+		modTime time.Time
+	}
+	var rawList []rawEnt
+	var nonUTF8 []string
+	var totalDecompressed int64
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if hdr.Size < 0 {
+			continue
+		}
+		totalDecompressed += hdr.Size
+		if maxExpandedBytes > 0 && totalDecompressed > maxExpandedBytes {
+			return nil, fmt.Errorf("%w: nested tar exceeds %d bytes", ErrEntryTooLarge, maxExpandedBytes)
+		}
+		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA && hdr.Typeflag != 0 {
+			continue
+		}
+		if !hasExplicitOverride && !utf8.ValidString(hdr.Name) {
+			nonUTF8 = append(nonUTF8, hdr.Name)
+		}
+		rawList = append(rawList, rawEnt{
+			rawName: hdr.Name,
+			size:    hdr.Size,
+			modTime: hdr.ModTime,
+		})
+	}
+
+	enc, forceUTF8 := selectArchiveEncoding(encodingOverride, nonUTF8)
+	out := make([]Entry, 0, len(rawList))
+	seen := make(map[string]bool, len(rawList))
+	for _, re := range rawList {
+		decoded := decodeArchiveEntryName(re.rawName, false, enc, forceUTF8, hasExplicitOverride)
+		clean, ok := SanitizeInnerPath(decoded)
+		if !ok || seen[clean] {
+			continue
+		}
+		if filter != nil && !filter(clean) {
+			continue
+		}
+		seen[clean] = true
+		out = append(out, Entry{
+			Path:    clean,
+			RawName: re.rawName,
+			Size:    re.size,
+			ModTime: re.modTime,
+		})
+	}
+	return out, nil
+}
+
+func readTarBytesEntry(ctx context.Context, data []byte, compression, targetRawName string, innerPath string, maxExpandedBytes, maxBytes int64, headerOnly bool) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	r, cleanup, err := openTarBytesStream(data, compression, maxExpandedBytes)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+
+	tr := tar.NewReader(r)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA && hdr.Typeflag != 0 {
+			continue
+		}
+		if hdr.Name != targetRawName {
+			continue
+		}
+		if headerOnly {
+			return readPrefixBounded(ctx, tr, hdr.Size, maxBytes)
+		}
+		if maxBytes > 0 && hdr.Size > maxBytes {
+			return nil, fmt.Errorf("%w: %s (%d bytes)", ErrEntryTooLarge, innerPath, hdr.Size)
+		}
+		return readBoundedExact(ctx, tr, hdr.Size, maxBytes, innerPath)
+	}
+	return nil, ErrEntryNotFound
+}
