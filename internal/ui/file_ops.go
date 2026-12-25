@@ -188,7 +188,7 @@ func (a *AppUI) requestPermDeleteCurrent(c *myui.Context) {
 }
 
 func (a *AppUI) copyCurrentFileToClipboard(c *myui.Context) {
-	cur := a.State.Playlist.Current()
+	cur := a.activeTargetPath()
 	if cur == "" {
 		return
 	}
@@ -258,7 +258,7 @@ func renderDisplaySafeSRGBPNG(src image.Image, sourcePath string, recipe editor.
 }
 
 func (a *AppUI) setCurrentAsWallpaper(_ *myui.Context) {
-	cur := a.State.Playlist.Current()
+	cur := a.activeTargetPath()
 	ex := a.shellExtras()
 	if cur == "" || ex == nil || !a.canSetWallpaper() {
 		return
@@ -267,11 +267,13 @@ func (a *AppUI) setCurrentAsWallpaper(_ *myui.Context) {
 	a.commitPendingCropIfActive()
 	tr := a.tr()
 	ext := strings.ToLower(archive.InnerExt(cur))
-	_, asset, _ := a.State.CurrentAsset()
-	animFrame := a.captureCurrentAnimFrame()
+	_, asset, _ := a.activeAsset()
+	animFrame := captureAssetAnimFrame(asset)
+	recipe, rot90, anns := a.effectiveExportState()
+	hasOrientation := rot90 != 0 || recipe.FlipH || recipe.FlipV
 	needsSDRConvert := asset != nil && (asset.IsHDR() || isWideGamutOrCMYKProfile(asset.ColorProfile))
 	nativeWallpaper := !archive.IsVirtualPath(cur) && animFrame == nil && (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp")
-	if nativeWallpaper && !needsSDRConvert && !a.hasUnsavedEdits() {
+	if nativeWallpaper && !needsSDRConvert && !a.hasUnsavedEdits() && !hasOrientation {
 		go func() {
 			if err := ex.SetWallpaper(cur); err != nil {
 				a.pushToastError(tr.ToastWallpaperFail + err.Error())
@@ -282,10 +284,7 @@ func (a *AppUI) setCurrentAsWallpaper(_ *myui.Context) {
 		return
 	}
 	// Convert WebP/HEIC/AVIF/RAW/EXR/HDR/CMYK/wide-gamut/animated/edited images to an 8-bit sRGB PNG in config dir before applying wallpaper.
-	recipe := a.Recipe
-	rot90 := a.editRotation90
-	anns := a.Annotations.Clone().Items
-	pageIdx := a.currentPageIndex()
+	pageIdx := assetPageIndex(asset)
 	go func() {
 		src := animFrame
 		var err error
@@ -343,7 +342,7 @@ func CleanupEncryptedPrintTemps() {
 }
 
 func (a *AppUI) printCurrentImage(_ *myui.Context) {
-	cur := a.State.Playlist.Current()
+	cur := a.activeTargetPath()
 	ex := a.shellExtras()
 	if cur == "" || ex == nil || !a.canPrintImage() {
 		return
@@ -352,12 +351,14 @@ func (a *AppUI) printCurrentImage(_ *myui.Context) {
 	a.commitPendingCropIfActive()
 	tr := a.tr()
 	ext := strings.ToLower(archive.InnerExt(cur))
-	_, asset, _ := a.State.CurrentAsset()
-	animFrame := a.captureCurrentAnimFrame()
-	fromEncryptedArchive := a.State.Playlist.IsArchiveEncrypted()
+	_, asset, _ := a.activeAsset()
+	animFrame := captureAssetAnimFrame(asset)
+	recipe, rot90, anns := a.effectiveExportState()
+	hasOrientation := rot90 != 0 || recipe.FlipH || recipe.FlipV
+	fromEncryptedArchive := archive.IsVirtualPath(cur) && a.State.Playlist.IsArchiveEncrypted()
 	needsSDRConvert := asset != nil && (asset.IsHDR() || isWideGamutOrCMYKProfile(asset.ColorProfile))
 	nativePrint := animFrame == nil && (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp" || ext == ".tif" || ext == ".tiff")
-	if nativePrint && !archive.IsVirtualPath(cur) && !needsSDRConvert && !a.hasUnsavedEdits() {
+	if nativePrint && !archive.IsVirtualPath(cur) && !needsSDRConvert && !a.hasUnsavedEdits() && !hasOrientation {
 		go func() {
 			if err := ex.PrintFile(cur); err != nil {
 				a.pushToastError(tr.ToastPrintFailed + err.Error())
@@ -367,10 +368,7 @@ func (a *AppUI) printCurrentImage(_ *myui.Context) {
 		}()
 		return
 	}
-	recipe := a.Recipe
-	rot90 := a.editRotation90
-	anns := a.Annotations.Clone().Items
-	pageIdx := a.currentPageIndex()
+	pageIdx := assetPageIndex(asset)
 	go func() {
 		src := animFrame
 		var err error
@@ -438,7 +436,7 @@ func PruneOldPrintTemps(maxAge time.Duration) {
 }
 
 func (a *AppUI) openCurrentWithDialog(c *myui.Context) {
-	cur := a.State.Playlist.Current()
+	cur := a.activeTargetPath()
 	ex := a.shellExtras()
 	if cur == "" || ex == nil || !a.canOpenWith() {
 		return

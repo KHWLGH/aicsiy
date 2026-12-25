@@ -9,8 +9,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"runtime"
 	"runtime/debug"
+	"runtime/metrics"
 	"strconv"
 	"strings"
 	"sync"
@@ -117,11 +117,15 @@ type AppUI struct {
 	}
 
 	// Command Palette (Ctrl+K), Right-Click Context Menu, Fine-Zoom Popover, Histogram Channel & Save Sheet state
-	paletteQuery        string
-	paletteSelected     int
-	recordingShortcut   app.ShortcutID
-	shortcutFilter      string
-	ctxMenuOpen         bool
+	paletteQuery            string
+	palettePrevQuery        string
+	paletteSelected         int
+	recordingShortcut       app.ShortcutID
+	shortcutFilter          string
+	shortcutAliasesExpanded bool
+	scrollUndoKey           string
+	scrollUndoAt            time.Time
+	ctxMenuOpen             bool
 	zoom                ZoomUIState
 	histChannel         uint8 // 0=All(RGB+Luma), 1=Luma, 2=R, 3=G, 4=B
 	savePrompt          savePromptMode
@@ -148,6 +152,9 @@ type AppUI struct {
 
 	archiveEngineName    string
 	archiveEngineChecked time.Time
+	archiveCLIDraft      string
+	archiveCLIDraftInit  bool
+	archiveCLIErr        string
 
 	confirmDeleteOpen bool
 	confirmPermDelete bool
@@ -234,19 +241,11 @@ type AppUI struct {
 	updateTotalBytes     int64
 	updateCancel         context.CancelFunc
 	updateDownloadedPath   string
-	updateDownloadErr      string
-	updateReplaceErr       string
-	updateAutoScheduled    bool
-	updateMirrorDraft      string
-	updateMirrorDraftInit  bool
-	updateMirrorErr        string
-	updateMirrorTesting    bool
-	updateMirrorTestDone   bool
-	updateMirrorTestResult platform.MirrorTestResult
-	updateMirrorTestGen    uint64
-	updateMirrorCancel     context.CancelFunc
-	copiedToastID          string
-	copiedToastAt          time.Time
+	updateDownloadErr    string
+	updateReplaceErr     string
+	updateAutoScheduled  bool
+	copiedToastID        string
+	copiedToastAt        time.Time
 
 	// Memoized theme/accent sync state (only recomputes palette/theme when inputs change)
 	themeSyncKey   themeSyncKey
@@ -303,9 +302,10 @@ const (
 	thumbCapDefault         = 112
 	thumbCapGallery         = 320
 	thumbCapHidden          = 48
-	idleMemorySettleDelay   = 2500 * time.Millisecond
-	idleOSFreeMinInterval   = 3 * time.Second
-	idleOSFreeMinDeadBytes  = 24 << 20
+	idleMemorySettleDelay    = 8 * time.Second
+	idleOSFreeMinInterval    = 3 * time.Second
+	idleOSFreeMinDeadBytes   = 24 << 20
+	scrollUndoCoalesceWindow = 400 * time.Millisecond
 )
 
 func (a *AppUI) eventNow(evTime time.Time) time.Time {
@@ -450,7 +450,28 @@ func (a *AppUI) handleGPUGeneration(gen uint64) bool {
 			a.State.Cache.Clear()
 			a.State.Cache.DrainEvicted()
 		}
-		a.State.ReloadCurrentFile()
+		// TODO(integrator): call a.thumbStore.ResetGPU() once exposed by w1-gfx-cache
+		// to drop/rebuild DropOnUpload filmstrip & gallery thumbnails after GPU TDR.
+		if a.State.Compare.Active {
+			if a.State.Compare.SlotA.Path != "" {
+				a.State.Cache.Invalidate(a.State.Compare.SlotA.Path)
+			}
+			if a.State.Compare.SlotB.Path != "" {
+				a.State.Cache.Invalidate(a.State.Compare.SlotB.Path)
+			}
+			a.State.ReloadCurrentFile()
+			a.State.RestorePrefetch()
+			if a.State.OnFileReloaded != nil {
+				if p := a.State.Compare.SlotA.Path; p != "" {
+					a.State.OnFileReloaded(p)
+				}
+				if p := a.State.Compare.SlotB.Path; p != "" && !platform.EqualPath(p, a.State.Compare.SlotA.Path) {
+					a.State.OnFileReloaded(p)
+				}
+			}
+		} else {
+			a.State.ReloadCurrentFile()
+		}
 	}
 	return true
 }
@@ -551,10 +572,15 @@ func (a *AppUI) triggerIdleMemoryReturn(force bool) {
 	}
 	go func() {
 		if !force {
-			var ms runtime.MemStats
-			runtime.ReadMemStats(&ms)
-			if ms.HeapSys <= ms.HeapReleased+idleOSFreeMinDeadBytes*2 {
-				return
+			// Zero-STW heap query via runtime/metrics (avoids runtime.ReadMemStats stop-the-world pause).
+			samples := [1]metrics.Sample{
+				{Name: "/memory/classes/heap/free:bytes"},
+			}
+			metrics.Read(samples[:])
+			if samples[0].Value.Kind() == metrics.KindUint64 {
+				if samples[0].Value.Uint64() <= idleOSFreeMinDeadBytes*2 {
+					return
+				}
 			}
 		}
 		debug.FreeOSMemory()
@@ -880,6 +906,7 @@ func NewAppUI(state *app.State) *AppUI {
 			a.isCropAppliedOnStage(),
 		)
 		if a.lastGPUGen == 0 {
+			// TODO(integrator): call decoder.SyncGPUMaxTextureDim(p) once merged from w1-gfx-cache.
 			if gen := gpuGenerationOf(p); gen != 0 {
 				a.lastGPUGen = gen
 			}
@@ -892,7 +919,17 @@ func NewAppUI(state *app.State) *AppUI {
 	state.OnEnterQuickEdit = func() {
 		go editor.PrecompileShaders()
 		a.Recipe.SplitCompare = false
-		// Sync display rotation & flip strictly to editable state so temporary Inspect preview transforms never leak into Quick Edit.
+		vpRot := ((state.Viewport.Rotation90 % 360) + 360) % 360
+		if vpRot != a.editRotation90 || state.Viewport.FlipH != a.Recipe.FlipH || state.Viewport.FlipV != a.Recipe.FlipV {
+			// Inherit non-zero Inspect preview rotation/flip seamlessly into Quick Edit
+			// and record an undoable baseline snapshot so Ctrl+Z cleanly restores 0°/unflipped.
+			a.recordEditSnapshot()
+			a.editRotation90 = vpRot
+			a.Recipe.FlipH = state.Viewport.FlipH
+			a.Recipe.FlipV = state.Viewport.FlipV
+			a.resizeWDraft = ""
+			a.resizeHDraft = ""
+		}
 		state.Viewport.Rotation90 = a.editRotation90
 		state.Viewport.FlipH = a.Recipe.FlipH
 		state.Viewport.FlipV = a.Recipe.FlipV
@@ -1083,6 +1120,7 @@ func (a *AppUI) setPaletteOpen(open bool) {
 		a.dismissTransientPopovers()
 	} else {
 		a.paletteQuery = ""
+		a.palettePrevQuery = ""
 		a.paletteSelected = 0
 	}
 }
@@ -1154,7 +1192,69 @@ func (a *AppUI) applyCrop() {
 	a.State.Viewport.Fit()
 }
 
+// activeTargetPath returns the active image path, respecting Dual-Image Compare focus.
+func (a *AppUI) activeTargetPath() string {
+	if a == nil || a.State == nil {
+		return ""
+	}
+	if a.State.Compare.Active {
+		return a.State.CompareFocusedPath()
+	}
+	return a.State.Playlist.Current()
+}
+
+// activeAsset returns the decoded asset for the active image, respecting Dual-Image Compare focus.
+func (a *AppUI) activeAsset() (cache.EntryState, *decoder.Asset, error) {
+	if a == nil || a.State == nil {
+		return cache.StateEmpty, nil, nil
+	}
+	if a.State.Compare.Active {
+		return a.State.CompareAsset(a.State.Compare.Focus)
+	}
+	return a.State.CurrentAsset()
+}
+
+// activeViewport returns the active viewport (focused Compare slot when Compare is active, else main Viewport).
+func (a *AppUI) activeViewport() *app.Viewport {
+	if a == nil || a.State == nil {
+		return nil
+	}
+	if a.State.Compare.Active {
+		return &a.State.CompareFocusedSlot().Viewport
+	}
+	return &a.State.Viewport
+}
+
+// effectiveExportState returns the recipe, 90° rotation, and annotations to render for export/copy/print/wallpaper.
+// In Dual-Image Compare it uses only the focused slot's preview orientation; in Inspect mode it honors
+// the visible viewport rotation/flip consistently with Wallpaper Preview and Quick Edit inheritance.
+func (a *AppUI) effectiveExportState() (editor.Recipe, int, []editor.Annotation) {
+	if a.State.Compare.Active {
+		rec := editor.NewRecipe()
+		vp := a.activeViewport()
+		if vp == nil {
+			return rec, 0, nil
+		}
+		rec.FlipH = vp.FlipH
+		rec.FlipV = vp.FlipV
+		return rec, ((vp.Rotation90 % 360) + 360) % 360, nil
+	}
+	rec := a.Recipe
+	rot := a.editRotation90
+	anns := a.Annotations.Clone().Items
+	if !a.isEditingMode() && !a.hasUnsavedEdits() {
+		rot = ((a.State.Viewport.Rotation90 % 360) + 360) % 360
+		rec.FlipH = a.State.Viewport.FlipH
+		rec.FlipV = a.State.Viewport.FlipV
+	}
+	return rec, rot, anns
+}
+
 func (a *AppUI) rotateCW() {
+	if a.State.Compare.Active && !a.isEditingMode() {
+		a.State.CompareFocusedSlot().Viewport.RotateCW()
+		return
+	}
 	a.State.Viewport.RotateCW()
 	if !a.isEditingMode() {
 		// In Inspect mode, rotation is strictly an ephemeral preview transform (never marks dirty or mutates Recipe).
@@ -1175,6 +1275,10 @@ func (a *AppUI) rotateCW() {
 }
 
 func (a *AppUI) rotateCCW() {
+	if a.State.Compare.Active && !a.isEditingMode() {
+		a.State.CompareFocusedSlot().Viewport.RotateCCW()
+		return
+	}
 	a.State.Viewport.RotateCCW()
 	if !a.isEditingMode() {
 		// In Inspect mode, rotation is strictly an ephemeral preview transform (never marks dirty or mutates Recipe).
@@ -1194,6 +1298,10 @@ func (a *AppUI) rotateCCW() {
 }
 
 func (a *AppUI) toggleFlipH() {
+	if a.State.Compare.Active && !a.isEditingMode() {
+		a.State.CompareFocusedSlot().Viewport.ToggleFlipH()
+		return
+	}
 	a.State.Viewport.ToggleFlipH()
 	if !a.isEditingMode() {
 		// In Inspect mode, flip is strictly an ephemeral preview transform (never marks dirty or mutates Recipe).
@@ -1210,6 +1318,10 @@ func (a *AppUI) toggleFlipH() {
 }
 
 func (a *AppUI) toggleFlipV() {
+	if a.State.Compare.Active && !a.isEditingMode() {
+		a.State.CompareFocusedSlot().Viewport.ToggleFlipV()
+		return
+	}
 	a.State.Viewport.ToggleFlipV()
 	if !a.isEditingMode() {
 		// In Inspect mode, flip is strictly an ephemeral preview transform (never marks dirty or mutates Recipe).
@@ -1289,10 +1401,14 @@ func (a *AppUI) clearEditHistory() {
 	a.editUndo = nil
 	a.editRedo = nil
 	a.activeSliderDrag = ""
+	a.scrollUndoKey = ""
+	a.scrollUndoAt = time.Time{}
 	a.historyPopoverOpen = false
 }
 
 func (a *AppUI) recordEditSnapshot() {
+	a.scrollUndoKey = ""
+	a.scrollUndoAt = time.Time{}
 	snap := a.currentEditSnapshot()
 	if n := len(a.editUndo); n > 0 {
 		if a.snapshotsEqual(a.editUndo[n-1], snap) {
@@ -1304,6 +1420,21 @@ func (a *AppUI) recordEditSnapshot() {
 		a.editUndo = a.editUndo[1:]
 	}
 	a.editRedo = nil
+}
+
+// recordScrollEditSnapshot coalesces rapid scroll-wheel nudges on the same edit control within 400ms
+// into a single Undo snapshot so fine-stepping never exhausts the 64-step Undo history.
+func (a *AppUI) recordScrollEditSnapshot(controlKey string, evTime time.Time) {
+	now := a.eventNow(evTime)
+	if controlKey != "" && a.scrollUndoKey == controlKey && !a.scrollUndoAt.IsZero() {
+		if d := now.Sub(a.scrollUndoAt); d >= 0 && d <= scrollUndoCoalesceWindow {
+			a.scrollUndoAt = now
+			return
+		}
+	}
+	a.recordEditSnapshot()
+	a.scrollUndoKey = controlKey
+	a.scrollUndoAt = now
 }
 
 func (a *AppUI) canUndo() bool {
@@ -1319,6 +1450,8 @@ func (a *AppUI) canRedo() bool {
 }
 
 func (a *AppUI) performUndo(c *myui.Context) bool {
+	a.scrollUndoKey = ""
+	a.scrollUndoAt = time.Time{}
 	a.commitPendingText()
 	if a.State.Mode == app.ModeQuickEdit && a.State.CropActive &&
 		(a.hasPendingCrop() || !a.Recipe.EffectiveCropBase().EqualApprox(a.Recipe.Crop)) {
@@ -1362,6 +1495,8 @@ func (a *AppUI) performUndo(c *myui.Context) bool {
 }
 
 func (a *AppUI) performRedo(c *myui.Context) bool {
+	a.scrollUndoKey = ""
+	a.scrollUndoAt = time.Time{}
 	a.commitPendingText()
 	if a.State.Mode == app.ModeAnnotate && a.Annotations.Redo() {
 		a.annotateUI.SelectedIdx = -1
@@ -1501,8 +1636,14 @@ func (a *AppUI) View(c *myui.Context) {
 	} else if st.Mode == app.ModeInspect {
 		a.zoom.quickEditOpen = false
 		a.zoom.annotateOpen = false
+		if st.Compare.Active {
+			a.zoom.inspectOpen = false
+		} else {
+			a.zoom.compareOpen = false
+		}
 	} else {
 		a.zoom.inspectOpen = false
+		a.zoom.compareOpen = false
 	}
 	if st.Mode != app.ModeQuickEdit && a.grader != nil {
 		a.grader.ShowClip = false
@@ -1809,7 +1950,7 @@ func (a *AppUI) View(c *myui.Context) {
 			}
 			topPad := float32(52)
 			if a.zoom.quickEditOpen || a.zoom.annotateOpen {
-				topPad = 296
+				topPad = 360
 			}
 			tr := a.tr()
 			viewport.Padding(topPad, rightPad, 0, 16).Gap(6).
@@ -2179,6 +2320,42 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		a.wakeChrome()
 		return
 	}
+	if st.Mode == app.ModeInspect && st.Compare.Active {
+		if a.matchShortcut(c, app.ShortcutCompareFocus, false) {
+			nextSlot := app.CompareSlotB
+			if st.Compare.Focus == app.CompareSlotB {
+				nextSlot = app.CompareSlotA
+			}
+			st.SetCompareFocus(nextSlot)
+			c.Toast(fmt.Sprintf(a.tr().ToastCompareFocusFmt, compareSlotTag(nextSlot)))
+			a.wakeChrome()
+			return
+		}
+		if a.matchShortcut(c, app.ShortcutCompareSwap, false) {
+			st.SwapCompareSlots()
+			c.Toast(a.tr().ToastCompareSwapped)
+			a.wakeChrome()
+			return
+		}
+		if a.matchShortcut(c, app.ShortcutCompareLayout, false) {
+			a.toggleCompareLayout(stageW, stageH, insets)
+			a.wakeChrome()
+			return
+		}
+		if a.matchShortcut(c, app.ShortcutCompareSync, false) {
+			st.Compare.SyncLock = !st.Compare.SyncLock
+			if st.Compare.SyncLock {
+				pW, pH := comparePaneSize(st.Compare.Layout, stageW, stageH)
+				pIns := comparePaneInsets(st.Compare.Layout, insets, st.PureCanvas)
+				a.syncComparePartner(st.Compare.Focus, pW, pH, pIns)
+				c.Toast(a.tr().ToastCompareSyncOn)
+			} else {
+				c.Toast(a.tr().ToastCompareSyncOff)
+			}
+			a.wakeChrome()
+			return
+		}
+	}
 	if st.Mode == app.ModeInspect && !st.Compare.Active && a.matchShortcut(c, app.ShortcutSlideshow, false) && st.HasImage() {
 		a.toggleSlideshow(c)
 		return
@@ -2367,6 +2544,18 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	}
 	if imgW > 0 && a.matchShortcut(c, app.ShortcutActualSize, false) {
 		st.Viewport.SetActualSize(-1, -1, stageW, stageH, imgW, imgH, insets)
+		a.wakeChrome()
+		return
+	}
+	if st.Compare.Active && a.matchShortcut(c, app.ShortcutFitWidth, false) {
+		pW, pH := comparePaneSize(st.Compare.Layout, stageW, stageH)
+		pIns := comparePaneInsets(st.Compare.Layout, insets, st.PureCanvas)
+		_, fAsset, _ := st.CompareAsset(st.Compare.Focus)
+		if fw, fh := compareAssetDims(fAsset); fw > 0 && fh > 0 {
+			st.CompareFocusedSlot().Viewport.FitWidth(pW, pH, fw, fh, pIns)
+			a.syncComparePartner(st.Compare.Focus, pW, pH, pIns)
+			c.Toast(a.tr().ToastFitWidthOn)
+		}
 		a.wakeChrome()
 		return
 	}
@@ -2656,6 +2845,19 @@ func (a *AppUI) buildOpenChoiceModal(c *myui.Context) {
 				a.openChoiceRemember = false
 				return
 			}
+			confirmNewWin := func() {
+				if a.openChoiceRemember {
+					st.Settings.OpenTarget = app.OpenInNewWindow
+					st.PersistSettings()
+				}
+				a.pendingOpenPaths = nil
+				a.openChoiceRemember = false
+				a.openNewWindow(c, paths...)
+			}
+			if backdrop.OverlayShortcut(0, myui.KeyEnter) {
+				confirmNewWin()
+				return
+			}
 
 			panel.Children(func() {
 				myui.Column(c).FillWidth().Padding(20, 22, 18, 22).Gap(12).Children(func() {
@@ -2710,14 +2912,8 @@ func (a *AppUI) buildOpenChoiceModal(c *myui.Context) {
 							a.replaceCurrentWithTargets(paths)
 							return
 						}
-						if studioDialogBtn(c, "open-choice-newwin", tr.OpenChoiceNewWinBtn, "", dialogBtnPrimary).Clicked() {
-							if a.openChoiceRemember {
-								st.Settings.OpenTarget = app.OpenInNewWindow
-								st.PersistSettings()
-							}
-							a.pendingOpenPaths = nil
-							a.openChoiceRemember = false
-							a.openNewWindow(c, paths...)
+						if studioDialogBtn(c, "open-choice-newwin", tr.OpenChoiceNewWinBtn, "Enter", dialogBtnPrimary).Clicked() {
+							confirmNewWin()
 							return
 						}
 					})
@@ -2886,15 +3082,19 @@ func (a *AppUI) commitPendingCropIfActive() {
 	}
 }
 
-func (a *AppUI) currentPageIndex() int {
-	if a.State == nil {
-		return 0
-	}
-	_, asset, _ := a.State.CurrentAsset()
+func assetPageIndex(asset *decoder.Asset) int {
 	if asset != nil && asset.PageCount > 1 && asset.PageIndex > 0 {
 		return asset.PageIndex
 	}
 	return 0
+}
+
+func (a *AppUI) currentPageIndex() int {
+	if a.State == nil {
+		return 0
+	}
+	_, asset, _ := a.activeAsset()
+	return assetPageIndex(asset)
 }
 
 func (a *AppUI) WaitForPendingSaves(timeout time.Duration) bool {
@@ -2927,16 +3127,15 @@ func (a *AppUI) FlushCompletedSaves() {
 func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
 	a.commitPendingText()
 	a.commitPendingCropIfActive()
-	curPath := a.State.Playlist.Current()
+	curPath := a.activeTargetPath()
 	if curPath == "" || a.State.Host == nil {
 		return
 	}
-	recipe := a.Recipe
-	rot90 := a.editRotation90
-	anns := a.Annotations.Clone().Items
+	recipe, rot90, anns := a.effectiveExportState()
 	tr := a.tr()
-	animFrame := a.captureCurrentAnimFrame()
-	pageIdx := a.currentPageIndex()
+	_, asset, _ := a.activeAsset()
+	animFrame := captureAssetAnimFrame(asset)
+	pageIdx := assetPageIndex(asset)
 
 	if c != nil {
 		c.Toast(tr.ToastCopyingImg)
@@ -2969,8 +3168,7 @@ func (a *AppUI) copyEditedToClipboard(c *myui.Context) {
 	}()
 }
 
-func (a *AppUI) captureCurrentAnimFrame() image.Image {
-	_, asset, _ := a.State.CurrentAsset()
+func captureAssetAnimFrame(asset *decoder.Asset) image.Image {
 	if asset == nil || asset.AnimDecoder == nil {
 		return nil
 	}
@@ -2979,6 +3177,11 @@ func (a *AppUI) captureCurrentAnimFrame() image.Image {
 		pos = asset.Player.Position()
 	}
 	return asset.CurrentAnimFrame(pos)
+}
+
+func (a *AppUI) captureCurrentAnimFrame() image.Image {
+	_, asset, _ := a.activeAsset()
+	return captureAssetAnimFrame(asset)
 }
 
 type graderInputSelection struct {

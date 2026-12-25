@@ -75,9 +75,15 @@ func (a *AppUI) wallpaperOrientedSize(asset *decoder.Asset) (float64, float64) {
 		return 1, 1
 	}
 	ow, oh := float64(asset.Width), float64(asset.Height)
-	rot := ((a.State.Viewport.Rotation90 % 360) + 360) % 360
+	rot := 0
+	if vp := a.activeViewport(); vp != nil {
+		rot = ((vp.Rotation90 % 360) + 360) % 360
+	}
 	if rot == 90 || rot == 270 {
 		ow, oh = oh, ow
+	}
+	if a.State.Compare.Active {
+		return math.Max(math.Round(ow), 1), math.Max(math.Round(oh), 1)
 	}
 	crop := a.Recipe.Crop
 	crop.Clamp()
@@ -194,12 +200,12 @@ func (a *AppUI) openWallpaperModal(_ *myui.Context) {
 		a.pushToast(a.tr().SaveInProgressToast)
 		return
 	}
-	cur := a.State.Playlist.Current()
+	cur := a.activeTargetPath()
 	ex := a.shellExtras()
 	if cur == "" || ex == nil || !a.canSetWallpaper() {
 		return
 	}
-	status, asset, _ := a.State.CurrentAsset()
+	status, asset, _ := a.activeAsset()
 	if status != cache.StateReady || asset == nil || !platform.EqualPath(asset.Path, cur) {
 		a.pushToast(a.tr().SaveNotReady)
 		return
@@ -258,7 +264,7 @@ func (a *AppUI) applyWallpaperModal(_ *myui.Context) {
 	if !wp.open || !wp.applying.CompareAndSwap(false, true) {
 		return
 	}
-	cur := a.State.Playlist.Current()
+	cur := a.activeTargetPath()
 	ex := a.shellExtras()
 	if cur == "" || ex == nil || !a.canSetWallpaper() || !platform.EqualPath(cur, wp.targetPath) {
 		wp.applying.Store(false)
@@ -274,16 +280,13 @@ func (a *AppUI) applyWallpaperModal(_ *myui.Context) {
 		fileName = fmt.Sprintf("wallpaper-%d.png", mon.Index)
 	}
 
-	recipe := a.Recipe
-	// Keep View-mode flips synced and clear Save Resize so wallpaper renders strictly at monitor resolution.
-	recipe.FlipH = a.State.Viewport.FlipH
-	recipe.FlipV = a.State.Viewport.FlipV
+	recipe, rot90, anns := a.effectiveExportState()
+	// Clear Save Resize so wallpaper renders strictly at monitor resolution.
 	recipe.ResizeW = 0
 	recipe.ResizeH = 0
-	rot90 := a.State.Viewport.Rotation90
-	anns := a.Annotations.Clone().Items
-	pageIdx := a.currentPageIndex()
-	animFrame := a.captureCurrentAnimFrame()
+	_, asset, _ := a.activeAsset()
+	pageIdx := assetPageIndex(asset)
+	animFrame := captureAssetAnimFrame(asset)
 	spec := editor.WallpaperSpec{
 		TargetW:    mon.Width,
 		TargetH:    mon.Height,
@@ -403,8 +406,8 @@ func (a *AppUI) buildWallpaperModal(c *myui.Context) {
 	if !wp.open {
 		return
 	}
-	cur := a.State.Playlist.Current()
-	_, asset, _ := a.State.CurrentAsset()
+	cur := a.activeTargetPath()
+	_, asset, _ := a.activeAsset()
 	if cur == "" || asset == nil || !platform.EqualPath(cur, wp.targetPath) {
 		a.closeWallpaperModal()
 		return

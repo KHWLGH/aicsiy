@@ -179,7 +179,12 @@ func (a *AppUI) tickSlideshow(c *myui.Context) {
 	}
 	elapsed := now.Sub(a.slideshowLastTick)
 	if elapsed >= interval {
-		st.NextImage()
+		if !st.NextImage() {
+			st.SlideshowPaused = true
+			a.slideshowLastTick = now
+			c.Toast(a.tr().ToastSlideshowFinished)
+			return
+		}
 		a.slideshowLastTick = now
 		c.After(interval)
 	} else {

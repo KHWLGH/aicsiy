@@ -243,8 +243,9 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 		// 1. Canvas surface (+ corner minimap when zoomed)
 		minimapHovered := a.buildCanvasSurface(c, stageW, stageH, imgW, imgH, insets, entryState, asset, loadErr, roaming, insetsAnimating)
 
-		// 2. Slideshow HUD (top-center below 44px top bar)
+		// 2. Slideshow HUD + narrow-window active tool hint (top-center below 44px top bar)
 		slideshowHovered := a.buildSlideshowHUD(c)
+		a.buildFloatingStageToolHint(c)
 
 		// 3. Unified docked bottom deck (optional 54px filmstrip band + 40/48px bottom console, or Pure Canvas exit)
 		pureBottomHot := false
@@ -389,7 +390,7 @@ func (a *AppUI) buildCanvasSurface(
 	// Interactive full-stage viewport canvas (supports zoom & pan across Inspect, QuickEdit, and Annotate!)
 	canvas := myui.Box(c.Key("stage-canvas")).Absolute().Fill()
 	spaceHeld := c.KeyDown(myui.KeySpace) && !a.annotateUI.EditingText && !c.FocusTakesText()
-	pannable := st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets) || st.Viewport.FitWidthMode
+	pannable := st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets) || st.Viewport.FitWidthMode || st.Viewport.FitHeightMode
 	canPan := pannable && (st.Mode == app.ModeInspect || spaceHeld || (st.Mode == app.ModeAnnotate && a.annotateUI.Tool == 0))
 	if a.stage.panning {
 		canvas.Cursor(myui.CursorGrabbing)

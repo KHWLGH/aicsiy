@@ -140,7 +140,7 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 			if steps == 0 {
 				return true
 			}
-			a.recordEditSnapshot()
+			a.recordScrollEditSnapshot(fmt.Sprintf("straighten-dial-%d", dMode), ev.Time)
 			a.setActiveDialValue(a.activeDialValue() - 0.5*float64(steps))
 			return true
 		}

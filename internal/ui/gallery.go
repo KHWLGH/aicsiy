@@ -193,11 +193,21 @@ func (a *AppUI) buildTopBarGalleryRight(c *myui.Context, winW float32, tr *i18n.
 		StyleSubtleBtn(cycBtn, RadiusControl, false, cycBtn.Hovered())
 		cycBtn.Children(func() {
 			myui.Text(c, curSortLbl).FontSize(11).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
-			myui.Text(c, dirSym).FontSize(11).Font(FontMono).Bold().TextColor(ColorTextSecondary).NoWrap()
 		})
 		if cycBtn.Clicked() {
 			nextMode := app.SortMode((int(st.Settings.SortMode) + 1) % 4)
 			st.SetSort(nextMode, nextMode == app.SortByModTime || nextMode == app.SortBySize)
+		}
+
+		dirBtn := myui.Box(c.Key("gallery-sort-dir-compact")).
+			Size(26, 26).Center().Shrink(0).Cursor(myui.CursorPointer).
+			Tooltip(tr.SortAsc + " / " + tr.SortDesc).Label(dirSym)
+		StyleSubtleBtn(dirBtn, RadiusControl, false, dirBtn.Hovered())
+		dirBtn.Children(func() {
+			myui.Text(c, dirSym).FontSize(11.5).Font(FontMono).Bold().TextColor(ColorTextPrimary)
+		})
+		if dirBtn.Clicked() {
+			st.SetSort(st.Settings.SortMode, !st.Settings.SortDesc)
 		}
 	}
 }

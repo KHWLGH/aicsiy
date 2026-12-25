@@ -33,6 +33,10 @@ const (
 	ShortcutPermDelete    ShortcutID = "perm_delete"
 	ShortcutGallery       ShortcutID = "gallery"
 	ShortcutDualCompare   ShortcutID = "dual_compare"
+	ShortcutCompareFocus  ShortcutID = "compare_focus"
+	ShortcutCompareSwap   ShortcutID = "compare_swap"
+	ShortcutCompareLayout ShortcutID = "compare_layout"
+	ShortcutCompareSync   ShortcutID = "compare_sync"
 	ShortcutSlideshow     ShortcutID = "slideshow"
 	ShortcutRenameFile    ShortcutID = "rename_file"
 	ShortcutRefresh       ShortcutID = "refresh"
@@ -81,6 +85,7 @@ type ShortcutScope uint8
 const (
 	ScopeGlobal ShortcutScope = iota
 	ScopeInspect
+	ScopeCompare
 	ScopeEditing
 	ScopeCrop
 )
@@ -90,6 +95,9 @@ func scopesOverlap(a, b ShortcutScope) bool {
 		return true
 	}
 	if (a == ScopeEditing && b == ScopeCrop) || (a == ScopeCrop && b == ScopeEditing) {
+		return true
+	}
+	if (a == ScopeInspect && b == ScopeCompare) || (a == ScopeCompare && b == ScopeInspect) {
 		return true
 	}
 	return false
@@ -134,6 +142,10 @@ var allShortcutDefs = []ShortcutDef{
 	{ShortcutPermDelete, ScopeInspect, "Shift+Delete"},
 	{ShortcutGallery, ScopeInspect, "G"},
 	{ShortcutDualCompare, ScopeInspect, "C"},
+	{ShortcutCompareFocus, ScopeCompare, "Q"},
+	{ShortcutCompareSwap, ScopeCompare, "X"},
+	{ShortcutCompareLayout, ScopeCompare, "W"},
+	{ShortcutCompareSync, ScopeCompare, "K"},
 	{ShortcutSlideshow, ScopeInspect, "S"},
 	{ShortcutRenameFile, ScopeInspect, "F2"},
 	{ShortcutRefresh, ScopeInspect, "F5"},
@@ -535,9 +547,16 @@ func (s *Settings) IsShortcutModified(id ShortcutID) bool {
 	return !isDef
 }
 
-// HasCustomShortcuts reports whether any shortcut has been customized or deleted.
+// HasCustomShortcuts reports whether any shortcut has been customized or deleted,
+// or secondary ergonomic aliases have been disabled.
 func (s *Settings) HasCustomShortcuts() bool {
-	if s == nil || len(s.Keybindings) == 0 {
+	if s == nil {
+		return false
+	}
+	if s.DisableShortcutAliases {
+		return true
+	}
+	if len(s.Keybindings) == 0 {
 		return false
 	}
 	for _, def := range allShortcutDefs {
@@ -546,6 +565,126 @@ func (s *Settings) HasCustomShortcuts() bool {
 		}
 	}
 	return false
+}
+
+// ShortcutAliasDef describes a built-in ergonomic secondary keybinding active when its
+// target shortcut stays at factory default and aliases are not disabled/shadowed.
+type ShortcutAliasDef struct {
+	TargetID ShortcutID
+	Spec     string
+	Scope    ShortcutScope
+	Chord    KeyChord
+}
+
+var allShortcutAliases = func() []ShortcutAliasDef {
+	raw := []struct {
+		target ShortcutID
+		spec   string
+		scope  ShortcutScope
+	}{
+		{ShortcutInspector, "Alt+Enter", ScopeGlobal},
+		{ShortcutRedo, "Mod+Shift+Z", ScopeEditing},
+		{ShortcutFitStage, "F", ScopeGlobal},
+		{ShortcutPrevImage, "A", ScopeInspect},
+		{ShortcutPrevImage, "PageUp", ScopeInspect},
+		{ShortcutPrevImage, "MouseBack", ScopeInspect},
+		{ShortcutNextImage, "D", ScopeInspect},
+		{ShortcutNextImage, "PageDown", ScopeInspect},
+		{ShortcutNextImage, "MouseForward", ScopeInspect},
+	}
+	out := make([]ShortcutAliasDef, 0, len(raw))
+	for _, r := range raw {
+		kc, ub, valid := ParseKeySpec(r.spec)
+		if !valid || ub || kc.IsEmpty() {
+			continue
+		}
+		out = append(out, ShortcutAliasDef{
+			TargetID: r.target,
+			Spec:     r.spec,
+			Scope:    r.scope,
+			Chord:    kc,
+		})
+	}
+	return out
+}()
+
+// ShortcutAliases returns the immutable registry of built-in ergonomic secondary bindings.
+func ShortcutAliases() []ShortcutAliasDef {
+	out := make([]ShortcutAliasDef, len(allShortcutAliases))
+	copy(out, allShortcutAliases)
+	return out
+}
+
+// ShortcutAliasesFor returns all secondary aliases targeting id.
+func ShortcutAliasesFor(id ShortcutID) []ShortcutAliasDef {
+	var out []ShortcutAliasDef
+	for _, al := range allShortcutAliases {
+		if al.TargetID == id {
+			out = append(out, al)
+		}
+	}
+	return out
+}
+
+// AliasShadowedBy reports whether al is currently shadowed by a primary shortcut in an overlapping scope.
+func (s *Settings) AliasShadowedBy(al ShortcutAliasDef) ShortcutID {
+	if s == nil {
+		return ""
+	}
+	for _, other := range allShortcutDefs {
+		if other.ID == al.TargetID || !scopesOverlap(al.Scope, other.Scope) {
+			continue
+		}
+		otherKC, otherUnbound, _ := s.ShortcutChord(other.ID)
+		if !otherUnbound && otherKC == al.Chord {
+			return other.ID
+		}
+	}
+	return ""
+}
+
+// IsAliasActive reports whether ergonomic secondary alias al should fire at runtime.
+func (s *Settings) IsAliasActive(al ShortcutAliasDef) bool {
+	if s == nil || s.DisableShortcutAliases {
+		return false
+	}
+	_, unbound, isDef := s.ShortcutChord(al.TargetID)
+	if unbound || !isDef {
+		return false
+	}
+	return s.AliasShadowedBy(al) == ""
+}
+
+// FindActiveAliasConflict returns the target ShortcutID of any active ergonomic secondary alias
+// in an overlapping scope that uses chord (excluding aliases belonging to id itself).
+func (s *Settings) FindActiveAliasConflict(id ShortcutID, chord KeyChord) ShortcutID {
+	if s == nil || s.DisableShortcutAliases {
+		return ""
+	}
+	def, ok := shortcutDefMap[id]
+	if !ok {
+		return ""
+	}
+	for _, al := range allShortcutAliases {
+		if al.TargetID == id || al.Chord != chord || !scopesOverlap(def.Scope, al.Scope) {
+			continue
+		}
+		if s.IsAliasActive(al) {
+			return al.TargetID
+		}
+	}
+	return ""
+}
+
+// SetShortcutWithAlias assigns chord to id, automatically unbinding any conflicting primary action
+// in an overlapping scope and reporting any active secondary ergonomic alias shadowed by chord.
+func (s *Settings) SetShortcutWithAlias(id ShortcutID, chord KeyChord) (displaced ShortcutID, shadowedAlias ShortcutID) {
+	if _, ok := shortcutDefMap[id]; !ok || !IsBindableKey(chord.Key) {
+		return "", ""
+	}
+	shadowedAlias = s.FindActiveAliasConflict(id, chord)
+	displaced = s.SetShortcut(id, chord)
+	return displaced, shadowedAlias
 }
 
 // SetShortcut assigns chord to id, automatically unbinding any conflicting action in an overlapping scope.
@@ -616,4 +755,5 @@ func (s *Settings) ResetAllShortcuts() {
 		return
 	}
 	s.Keybindings = nil
+	s.DisableShortcutAliases = false
 }

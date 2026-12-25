@@ -509,6 +509,69 @@ func (a *AppUI) buildTopBarEditRightTools(c *myui.Context, winW, stageW, imgW, i
 	}
 }
 
+// buildFloatingStageToolHint renders the Straighten Ruler / WB Eyedropper hint gently floating
+// at top-center of the stage on narrow / HiDPI windows (winW < 1140) where the top bar omits it.
+func (a *AppUI) buildFloatingStageToolHint(c *myui.Context) {
+	st := a.State
+	winW, _ := c.Size()
+	if winW >= 1140 || st.PureCanvas || st.Mode != app.ModeQuickEdit || a.CompareHoldActive {
+		return
+	}
+	tr := a.tr()
+	var (
+		key      string
+		ico      *myui.SVG
+		text     string
+		onCancel func()
+	)
+	if st.CropActive && a.cropUI.rulerActive && !a.cropUI.rulerDragging {
+		key = "ruler-stage-hint-pill"
+		ico = IconRuler
+		text = tr.RulerStageHint
+		onCancel = func() {
+			a.cropUI.rulerActive = false
+			a.cropUI.rulerDragging = false
+		}
+	} else if !st.CropActive && a.adjustUI.wbPickerActive {
+		key = "wb-stage-hint-pill"
+		ico = IconEyedropper
+		text = tr.WBEyedropperHint
+		onCancel = func() {
+			a.adjustUI.wbPickerActive = false
+			a.adjustUI.wbHoverValid = false
+		}
+	} else {
+		return
+	}
+	myui.Row(c.Key(key + "-float-wrap")).
+		Absolute().Top(topBarHeight+8).Left(12).Right(12).
+		Justify(myui.Center).PassThrough().
+		Children(func() {
+			chip := myui.Row(c.Key(key)).
+				Height(28).MaxWidth(max(st.StageW-24, 180)).Padding(0, 6, 0, 10).Gap(6).
+				AlignItems(myui.Center)
+			a.styleAcrylicPopover(chip, RadiusControl)
+			chip.Children(func() {
+				myui.Icon(c, ico).Size(12.5, 12.5).TextColor(ColorAccentBright).Shrink(0)
+				myui.Text(c, text).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
+				closeBtn := myui.Box(c.Key(key+"-close")).
+					Height(18).Padding(0, 5).Radius(4).Center().Shrink(0).
+					Cursor(myui.CursorPointer).Tooltip("Esc").Label("Esc")
+				if closeBtn.Hovered() {
+					closeBtn.Background(ColorPillHover)
+				} else {
+					closeBtn.Background(ColorKeyCapBg)
+				}
+				closeBtn.Children(func() {
+					myui.Text(c, "Esc").FontSize(9.5).Font(FontMono).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+				})
+				if closeBtn.Clicked() && onCancel != nil {
+					onCancel()
+				}
+			})
+		})
+}
+
 func (a *AppUI) buildInlineTopToolHint(c *myui.Context, key string, ico *myui.SVG, text string, onCancel func()) {
 	chip := myui.Row(c.Key(key)).
 		Height(26).Padding(0, 6, 0, 9).Gap(6).

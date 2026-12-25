@@ -41,17 +41,19 @@ func PureCanvasInsets() SafeInsets {
 // Figma-style cursor-anchored zooming, Zoom > Fit full-bleed roaming (Decision 1A),
 // and discrete 90-degree viewing rotation.
 type Viewport struct {
-	FitMode      bool
-	FitWidthMode bool    // Fit image width to safe stage width (starts at top, wheel scrolls vertically on long images)
-	NoUpscaleFit bool    // When true, FitScale caps at 1:1 physical pixels so small icons stay crisp instead of blurry upscaling
-	Scale        float32 // DIPs per image pixel (1/DeviceRatio() == 100% / 1:1 physical pixel)
-	DeviceScale  float32 // Physical screen pixels per DIP (e.g. 2.0 on 200% HiDPI; <=0 treated as 1.0)
-	OffsetX      float32 // Pan offset from safe/stage center in DIPs
-	OffsetY      float32
-	Rotation90   int // 0, 90, 180, 270 clockwise
-	FlipH        bool
-	FlipV        bool
-	Pixelated    bool
+	FitMode              bool
+	FitWidthMode         bool    // Fit image width to safe stage width (starts at top, wheel scrolls vertically on long images)
+	FitHeightMode        bool    // Fit image height to safe stage height (starts at left, ideal for ultra-wide panoramas)
+	FitWidthAlignPending int8    // Pending edge alignment on next ClampPan/DisplayRect in FitWidthMode (+1=top, -1=bottom)
+	NoUpscaleFit         bool    // When true, FitScale caps at 1:1 physical pixels so small icons stay crisp instead of blurry upscaling
+	Scale                float32 // DIPs per image pixel (1/DeviceRatio() == 100% / 1:1 physical pixel)
+	DeviceScale          float32 // Physical screen pixels per DIP (e.g. 2.0 on 200% HiDPI; <=0 treated as 1.0)
+	OffsetX              float32 // Pan offset from safe/stage center in DIPs
+	OffsetY              float32
+	Rotation90           int // 0, 90, 180, 270 clockwise
+	FlipH                bool
+	FlipV                bool
+	Pixelated            bool
 }
 
 // NewViewport creates a viewport defaulted to zero-occlusion Fit mode.
@@ -100,6 +102,8 @@ func (v *Viewport) SyncDeviceScale(scale float32) bool {
 func (v *Viewport) Reset() {
 	v.FitMode = true
 	v.FitWidthMode = false
+	v.FitHeightMode = false
+	v.FitWidthAlignPending = 0
 	v.Scale = v.ActualScale()
 	v.OffsetX = 0
 	v.OffsetY = 0
@@ -112,6 +116,8 @@ func (v *Viewport) Reset() {
 func (v *Viewport) Fit() {
 	v.FitMode = true
 	v.FitWidthMode = false
+	v.FitHeightMode = false
+	v.FitWidthAlignPending = 0
 	v.OffsetX = 0
 	v.OffsetY = 0
 }
@@ -128,6 +134,8 @@ func (v *Viewport) FitWidth(stageW, stageH, imgW, imgH float32, insets SafeInset
 	s = clamp32(s, lo, hi)
 	v.FitMode = false
 	v.FitWidthMode = true
+	v.FitHeightMode = false
+	v.FitWidthAlignPending = 0
 	v.Scale = s
 	v.OffsetX = 0
 	dispH := eh * s
@@ -138,6 +146,56 @@ func (v *Viewport) FitWidth(stageW, stageH, imgW, imgH float32, insets SafeInset
 	} else {
 		v.OffsetY = 0
 	}
+}
+
+// FitHeight scales the image to fill the safe stage height and aligns the left edge of wide panoramas to the left safe margin.
+func (v *Viewport) FitHeight(stageW, stageH, imgW, imgH float32, insets SafeInsets) {
+	ew, eh := v.EffectiveSize(imgW, imgH)
+	if ew <= 0 || eh <= 0 || stageW <= 0 || stageH <= 0 {
+		return
+	}
+	safe := SafeRect(stageW, stageH, insets)
+	s := safe.H / eh
+	lo, hi := v.scaleBounds(stageW, stageH, imgW, imgH, insets)
+	s = clamp32(s, lo, hi)
+	v.FitMode = false
+	v.FitWidthMode = false
+	v.FitHeightMode = true
+	v.FitWidthAlignPending = 0
+	v.Scale = s
+	v.OffsetY = 0
+	dispW := ew * s
+	if dispW > safe.W {
+		v.OffsetX = (dispW - safe.W) * 0.5
+	} else {
+		v.OffsetX = 0
+	}
+}
+
+func (v *Viewport) applyPendingFitWidthAlign(stageW, stageH, imgW, imgH float32, insets SafeInsets) {
+	if !v.FitWidthMode || v.FitWidthAlignPending == 0 {
+		return
+	}
+	ew, eh := v.EffectiveSize(imgW, imgH)
+	if ew <= 0 || eh <= 0 || stageW <= 0 || stageH <= 0 {
+		return
+	}
+	safe := SafeRect(stageW, stageH, insets)
+	s := v.EffectiveScale(stageW, stageH, imgW, imgH, insets)
+	v.Scale = s
+	v.OffsetX = 0
+	dispH := eh * s
+	if dispH > safe.H {
+		maxY := (dispH - safe.H) * 0.5
+		if v.FitWidthAlignPending < 0 {
+			v.OffsetY = -maxY
+		} else {
+			v.OffsetY = maxY
+		}
+	} else {
+		v.OffsetY = 0
+	}
+	v.FitWidthAlignPending = 0
 }
 
 // RotateCW rotates the display orientation 90 degrees clockwise and re-fits if in FitMode.
@@ -220,7 +278,7 @@ func (v *Viewport) scaleBounds(stageW, stageH, imgW, imgH float32, insets SafeIn
 	return min(float32(MinZoomScale)/dr, fit), max(float32(MaxZoomScale)/dr, fit)
 }
 
-// EffectiveScale returns the actual active scale (resolving FitMode / FitWidthMode dynamically).
+// EffectiveScale returns the actual active scale (resolving FitMode / FitWidthMode / FitHeightMode dynamically).
 func (v *Viewport) EffectiveScale(stageW, stageH, imgW, imgH float32, insets SafeInsets) float32 {
 	if v.FitMode {
 		return v.FitScale(stageW, stageH, imgW, imgH, insets)
@@ -231,6 +289,13 @@ func (v *Viewport) EffectiveScale(stageW, stageH, imgW, imgH float32, insets Saf
 		if ew > 0 {
 			safe := SafeRect(stageW, stageH, insets)
 			return clamp32(safe.W/ew, lo, hi)
+		}
+	}
+	if v.FitHeightMode {
+		_, eh := v.EffectiveSize(imgW, imgH)
+		if eh > 0 {
+			safe := SafeRect(stageW, stageH, insets)
+			return clamp32(safe.H/eh, lo, hi)
 		}
 	}
 	return clamp32(v.Scale, lo, hi)
@@ -280,6 +345,7 @@ func (v *Viewport) DisplayRect(stageW, stageH, imgW, imgH float32, insets SafeIn
 	if ew <= 0 || eh <= 0 {
 		return ui.Rect{}
 	}
+	v.applyPendingFitWidthAlign(stageW, stageH, imgW, imgH, insets)
 	scale := v.EffectiveScale(stageW, stageH, imgW, imgH, insets)
 	cx, cy := AnchorCenter(stageW, stageH, insets)
 	w := ew * scale
@@ -328,6 +394,8 @@ func (v *Viewport) ZoomAt(cursorX, cursorY, stageW, stageH, imgW, imgH, factor f
 
 	v.FitMode = false
 	v.FitWidthMode = false
+	v.FitHeightMode = false
+	v.FitWidthAlignPending = 0
 	v.Scale = newScale
 	v.OffsetX = newCenterX - cx
 	v.OffsetY = newCenterY - cy
@@ -386,6 +454,8 @@ func (v *Viewport) SetScaleContinuous(cursorX, cursorY, stageW, stageH, imgW, im
 
 	v.FitMode = false
 	v.FitWidthMode = false
+	v.FitHeightMode = false
+	v.FitWidthAlignPending = 0
 	v.Scale = newScale
 	v.OffsetX = newCenterX - cx
 	v.OffsetY = newCenterY - cy
@@ -441,6 +511,7 @@ func (v *Viewport) Pan(dx, dy, stageW, stageH, imgW, imgH float32, insets SafeIn
 	if v.FitMode {
 		return
 	}
+	v.applyPendingFitWidthAlign(stageW, stageH, imgW, imgH, insets)
 	ew, eh := v.EffectiveSize(imgW, imgH)
 	if ew <= 0 || eh <= 0 {
 		return
@@ -472,6 +543,7 @@ func (v *Viewport) ClampPan(stageW, stageH, imgW, imgH float32, insets SafeInset
 		return
 	}
 	if v.FitWidthMode {
+		v.applyPendingFitWidthAlign(stageW, stageH, imgW, imgH, insets)
 		ew, eh := v.EffectiveSize(imgW, imgH)
 		if ew <= 0 || eh <= 0 {
 			return
@@ -485,6 +557,23 @@ func (v *Viewport) ClampPan(stageW, stageH, imgW, imgH float32, insets SafeInset
 			v.OffsetY = clamp32(v.OffsetY, -maxY, maxY)
 		} else {
 			v.OffsetY = 0
+		}
+		return
+	}
+	if v.FitHeightMode {
+		ew, eh := v.EffectiveSize(imgW, imgH)
+		if ew <= 0 || eh <= 0 {
+			return
+		}
+		safe := SafeRect(stageW, stageH, insets)
+		scale := v.EffectiveScale(stageW, stageH, imgW, imgH, insets)
+		dispW := ew * scale
+		v.OffsetY = 0
+		if dispW > safe.W {
+			maxX := (dispW - safe.W) * 0.5
+			v.OffsetX = clamp32(v.OffsetX, -maxX, maxX)
+		} else {
+			v.OffsetX = 0
 		}
 		return
 	}

@@ -646,7 +646,7 @@ func (a *AppUI) handleComparePaneInput(ev myui.InputEvent, slot app.CompareSlot,
 			a.syncComparePartner(slot, paneW, paneH, insets)
 			return true
 		}
-		if ev.Button == 0 && (vp.IsRoaming(paneW, paneH, imgW, imgH, insets) || vp.FitWidthMode) || ev.Button == 2 {
+		if ev.Button == 0 && (vp.IsRoaming(paneW, paneH, imgW, imgH, insets) || vp.FitWidthMode || vp.FitHeightMode) || ev.Button == 2 {
 			a.compareUI.panning = true
 			a.compareUI.panSlot = slot
 			a.compareUI.lastX = ev.X
@@ -784,7 +784,7 @@ func (a *AppUI) buildCompareSideBySideView(
 			pane.Border(2, ColorAccentCyan)
 		}
 
-		if asset != nil && (slotRef.Viewport.IsRoaming(width, stageH, imgW, imgH, insets) || slotRef.Viewport.FitWidthMode) {
+		if asset != nil && (slotRef.Viewport.IsRoaming(width, stageH, imgW, imgH, insets) || slotRef.Viewport.FitWidthMode || slotRef.Viewport.FitHeightMode) {
 			if a.compareUI.panning && a.compareUI.panSlot == slot {
 				pane.Cursor(myui.CursorGrabbing)
 			} else {
@@ -955,6 +955,17 @@ func (a *AppUI) buildCompareSplitView(
 		}
 		switch ev.Kind {
 		case myui.InputPointerDown:
+			if ev.Button == 1 {
+				a.wakeChrome()
+				if !a.CompareFlickerActive {
+					if ev.X > splitX {
+						st.SetCompareFocus(app.CompareSlotB)
+					} else {
+						st.SetCompareFocus(app.CompareSlotA)
+					}
+				}
+				return false
+			}
 			if ev.Button == 0 && math.Abs(float64(ev.X-splitX)) <= 18 && !a.CompareFlickerActive {
 				a.wakeChrome()
 				a.compareUI.draggingSplit = true
@@ -1153,16 +1164,10 @@ func (a *AppUI) buildCompareZoomBar(
 	paneW, paneH := comparePaneSize(st.Compare.Layout, stageW, stageH)
 	paneIns := comparePaneInsets(st.Compare.Layout, baseInsets, st.PureCanvas)
 
-	ds := vp.DeviceRatio()
-	fitScalePhys := vp.FitScale(paneW, paneH, imgW, imgH, paneIns) * ds
-	fitLogT := scaleToLogSlider(fitScalePhys)
-	oneLogT := scaleToLogSlider(1.0)
-
-	showSlider := layoutW >= 680
-	pct := vp.Percent(paneW, paneH, imgW, imgH, paneIns)
-	if imgW <= 0 || imgH <= 0 {
-		pct = 100
+	syncPartner := func() {
+		a.syncComparePartner(slot, paneW, paneH, paneIns)
 	}
+	showSlider := layoutW >= 680
 
 	myui.Row(c.Key("compare-inline-zoom")).Gap(4).AlignItems(myui.Center).Shrink(0).Children(func() {
 		if showSlider && imgW > 0 && imgH > 0 {
@@ -1170,104 +1175,10 @@ func (a *AppUI) buildCompareZoomBar(
 			if layoutW >= 980 {
 				sliderW = 100
 			}
-			vernier := myui.Box(c.Key("compare-zoom-dial")).
-				Width(sliderW).Height(24).Shrink(0).
-				Cursor(myui.CursorPointer).
-				Label("Compare Zoom Slider")
-			resolvedW := vernier.LayoutBounds().W
-			if resolvedW <= 1 {
-				resolvedW = sliderW
-			}
-			applyTrack := func(localX float32, mods myui.Modifiers) {
-				tw := max(resolvedW-2*zoomTrackPad, 1)
-				t := clampF64(float64(localX-zoomTrackPad)/float64(tw), 0, 1)
-				if mods&(myui.Shift|myui.Alt) == 0 {
-					if math.Abs(t-fitLogT) <= 0.016 {
-						vp.Fit()
-						a.syncComparePartner(slot, paneW, paneH, paneIns)
-						return
-					}
-					if math.Abs(t-oneLogT) <= 0.016 {
-						vp.SetScaleContinuous(-1, -1, paneW, paneH, imgW, imgH, vp.ActualScale(), false, paneIns)
-						a.syncComparePartner(slot, paneW, paneH, paneIns)
-						return
-					}
-				}
-				nextPhys := logSliderToScale(t)
-				vp.SetScaleContinuous(-1, -1, paneW, paneH, imgW, imgH, nextPhys/ds, false, paneIns)
-				a.syncComparePartner(slot, paneW, paneH, paneIns)
-			}
-			vernier.HandleInput(func(ev myui.InputEvent) bool {
-				switch ev.Kind {
-				case myui.InputPointerDown:
-					if ev.Button != 0 {
-						return false
-					}
-					if ev.Clicks >= 2 {
-						a.zoom.dialDragging = false
-						cx, cy := app.AnchorCenter(paneW, paneH, paneIns)
-						vp.ToggleFitOrActual(cx, cy, paneW, paneH, imgW, imgH, paneIns)
-						a.syncComparePartner(slot, paneW, paneH, paneIns)
-						return true
-					}
-					a.zoom.dialDragging = true
-					applyTrack(ev.X, ev.Mods)
-					return true
-				case myui.InputPointerMove:
-					if !a.zoom.dialDragging {
-						return false
-					}
-					if ev.Button < 0 {
-						a.zoom.dialDragging = false
-						return false
-					}
-					applyTrack(ev.X, ev.Mods)
-					return true
-				case myui.InputPointerUp:
-					if a.zoom.dialDragging {
-						a.zoom.dialDragging = false
-						return true
-					}
-				}
-				return false
-			})
-
-			curLogT := scaleToLogSlider(vp.EffectiveScale(paneW, paneH, imgW, imgH, paneIns) * ds)
-			hot := vernier.Hovered() || a.zoom.dialDragging
-			vernier.Draw(func(p *myui.Painter, r myui.Rect) {
-				midY := r.Y + r.H*0.5
-				tx := r.X + zoomTrackPad
-				tw := max(r.W-2*zoomTrackPad, 1)
-				const trackH = float32(3.0)
-				p.Fill(myui.Rect{X: tx, Y: midY - trackH*0.5, W: tw, H: trackH}, ColorSliderTrack, trackH*0.5)
-				kx := tx + float32(curLogT)*tw
-				if kx-tx > 0.5 {
-					p.Fill(myui.Rect{X: tx, Y: midY - trackH*0.5, W: kx - tx, H: trackH}, ColorAccentCyan, trackH*0.5)
-				}
-				fitX := tx + float32(fitLogT)*tw
-				p.Fill(myui.Rect{X: fitX - 0.65, Y: midY - 3.6, W: 1.3, H: 7.2}, ColorSliderTick, 0.65)
-				drawFluentSliderThumb(p, kx, midY, 6.2, hot, a.zoom.dialDragging)
-			})
+			a.buildLogZoomTrackForViewport(c, "compare-zoom-dial", sliderW, vp, paneW, paneH, imgW, imgH, paneIns, syncPartner)
 		}
 
-		pctBtn := myui.Row(c.Key("compare-zoom-pct")).
-			MinWidth(48).Height(26).Padding(0, 8).Radius(RadiusControl).
-			AlignItems(myui.Center).Justify(myui.Center).Shrink(0).
-			Cursor(myui.CursorPointer).
-			Background(ColorControlFillBg).Border(1, ColorControlBorder).
-			Tooltip(a.tr().ZoomFineHeading).
-			Label(fmt.Sprintf("%d%%", pct))
-		if pctBtn.Hovered() {
-			pctBtn.Background(ColorControlHoverBg).Border(1, ColorControlHoverBorder)
-		}
-		pctBtn.Children(func() {
-			myui.Text(c, fmt.Sprintf("%d%%", pct)).FontSize(11.5).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextPrimary).NoWrap()
-		})
-		if pctBtn.Clicked() && imgW > 0 && imgH > 0 {
-			cx, cy := app.AnchorCenter(paneW, paneH, paneIns)
-			vp.ToggleFitOrActual(cx, cy, paneW, paneH, imgW, imgH, paneIns)
-			a.syncComparePartner(slot, paneW, paneH, paneIns)
-		}
+		a.buildZoomClusterForViewport(c, "compare", vp, paneW, paneH, imgW, imgH, paneIns, !showSlider, syncPartner)
 	})
 }
 
@@ -1465,10 +1376,10 @@ func (a *AppUI) buildCompareContextMenu(
 			menu.Submenu(copySub, func(subPanel myui.Element) {
 				subPanel.Width(220).Padding(ctxMenuPanelPad).Gap(1)
 				a.styleAcrylicPopover(subPanel, ctxMenuPanelRadius)
-				if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyImage, "", false, false).Clicked() {
-					a.copyCompareSlotImageToClipboard(c, slotPath)
+				if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyImage, a.scLabel(app.ShortcutCopyImage), false, false).Clicked() {
+					a.copyEditedToClipboard(c)
 				}
-				if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyFile, "", false, false).Clicked() {
+				if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyFile, a.scLabel(app.ShortcutCopyFile), false, false).Clicked() {
 					a.copyCompareSlotFileToClipboard(c, slotPath)
 				}
 				if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyPath, "", false, false).Clicked() {
@@ -1492,13 +1403,13 @@ func (a *AppUI) buildCompareContextMenu(
 			toggleIco = IconSideBySide
 			toggleLbl = tr.CompareSwitchToSideBySide
 		}
-		if ctxMenuItem(c, menu.Item(), toggleIco, toggleLbl, "", false, false).Clicked() {
+		if ctxMenuItem(c, menu.Item(), toggleIco, toggleLbl, a.scLabel(app.ShortcutCompareLayout), false, false).Clicked() {
 			a.toggleCompareLayout(stageW, stageH, baseInsets)
 		}
-		if ctxMenuItem(c, menu.Item(), IconSwapAspect, tr.CompareSwapShort, "", false, false).Clicked() {
+		if ctxMenuItem(c, menu.Item(), IconSwapAspect, tr.CompareSwapShort, a.scLabel(app.ShortcutCompareSwap), false, false).Clicked() {
 			st.SwapCompareSlots()
 		}
-		if ctxMenuCheckItem(c, menu.CheckItem(st.Compare.SyncLock), tr.CompareSyncShort, "", st.Compare.SyncLock).Clicked() {
+		if ctxMenuCheckItem(c, menu.CheckItem(st.Compare.SyncLock), tr.CompareSyncShort, a.scLabel(app.ShortcutCompareSync), st.Compare.SyncLock).Clicked() {
 			st.Compare.SyncLock = !st.Compare.SyncLock
 			if st.Compare.SyncLock {
 				pW, pH := comparePaneSize(st.Compare.Layout, stageW, stageH)
@@ -1526,6 +1437,14 @@ func (a *AppUI) buildCompareContextMenu(
 			}
 			if ctxMenuItem(c, menu.Item(), nil, tr.MenuActual, a.scLabel(app.ShortcutActualSize), false, false).Clicked() && iw > 0 {
 				vp.SetActualSize(-1, -1, paneW, paneH, iw, ih, paneIns)
+				a.syncComparePartner(slot, paneW, paneH, paneIns)
+			}
+			if ctxMenuItem(c, menu.Item(), nil, tr.MenuFitWidth, a.scLabel(app.ShortcutFitWidth), vp.FitWidthMode, false).Clicked() && iw > 0 {
+				vp.FitWidth(paneW, paneH, iw, ih, paneIns)
+				a.syncComparePartner(slot, paneW, paneH, paneIns)
+			}
+			if ctxMenuItem(c, menu.Item(), nil, tr.ZoomStopFitHeight, "", vp.FitHeightMode, false).Clicked() && iw > 0 {
+				vp.FitHeight(paneW, paneH, iw, ih, paneIns)
 				a.syncComparePartner(slot, paneW, paneH, paneIns)
 			}
 			if ctxMenuCheckItem(c, menu.CheckItem(st.Settings.Pixelated), tr.MenuPixelZoom, a.scLabel(app.ShortcutPixelZoom), st.Settings.Pixelated).Clicked() {

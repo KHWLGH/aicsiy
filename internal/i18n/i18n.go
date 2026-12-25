@@ -759,16 +759,6 @@ type Strings struct {
 	AboutReplaceErrFmt       string
 	AboutDownloadErrFmt      string
 	AboutPrereleaseBadge     string
-	AboutMirrorTitle         string
-	AboutMirrorDesc          string
-	AboutMirrorPlaceholder   string
-	AboutMirrorTestBtn       string
-	AboutMirrorTestingBtn    string
-	AboutMirrorClearBtn      string
-	AboutMirrorDirectOKFmt   string
-	AboutMirrorProxyOKFmt    string
-	AboutMirrorTestFailFmt   string
-	AboutMirrorInvalidErr    string
 	AspectA4Portrait         string
 	GalleryPrevPage          string
 	GalleryNextPage          string
@@ -820,6 +810,27 @@ type Strings struct {
 	WallpaperMonitorFmt  string
 	WallpaperOutputFmt   string
 	WallpaperZoomTip     string
+	// Wave 1 UI & workflow refinements
+	ZoomStopFitHeight        string
+	ZoomCustomPlaceholder    string
+	DefZoomFitWidth          string
+	ToastSlideshowFinished   string
+	ScCompareFocus           string
+	ScCompareSwap            string
+	ScCompareLayout          string
+	ScCompareSync            string
+	ToastCompareFocusFmt     string
+	CmdCompareSwitchFocus    string
+	ScAliasesHeading         string
+	ScAliasesSub             string
+	ScAliasShadowed          string
+	ToastScAliasShadowFmt    string
+	SetArchiveCLITitle       string
+	SetArchiveCLISub         string
+	SetArchiveCLIPlaceholder string
+	SetArchiveCLIBrowse      string
+	SetArchiveCLIClear       string
+	SetArchiveCLIInvalidErr  string
 }
 
 var zhStrings = Strings{
@@ -1510,16 +1521,6 @@ var zhStrings = Strings{
 	AboutReplaceErrFmt:       "替换程序失败：%s",
 	AboutDownloadErrFmt:      "下载更新失败：%s",
 	AboutPrereleaseBadge:     "Beta",
-	AboutMirrorTitle:         "GitHub 加速镜像",
-	AboutMirrorDesc:          "留空默认直连 GitHub；支持 https://域名/ 前缀或 {url} 模板格式，失败自动回退直连并校验 SHA-256",
-	AboutMirrorPlaceholder:   "支持格式：https://域名/ 或 https://域名/?url={url}",
-	AboutMirrorTestBtn:       "测试连接",
-	AboutMirrorTestingBtn:    "测试中…",
-	AboutMirrorClearBtn:      "清空",
-	AboutMirrorDirectOKFmt:   "GitHub 直连正常 · %d ms",
-	AboutMirrorProxyOKFmt:    "加速镜像连接正常 · %d ms",
-	AboutMirrorTestFailFmt:   "连接失败：%s",
-	AboutMirrorInvalidErr:    "请输入有效的 HTTPS 地址（支持 https://域名/ 或含 {url} 模板格式）",
 	AspectA4Portrait:         "A4竖",
 	GalleryPrevPage:          "上一页",
 	GalleryNextPage:          "下一页",
@@ -1569,6 +1570,26 @@ var zhStrings = Strings{
 	WallpaperMonitorFmt:      "屏幕 %d",
 	WallpaperOutputFmt:       "输出 %d × %d",
 	WallpaperZoomTip:         "壁纸缩放倍率",
+	ZoomStopFitHeight:        "适应高度",
+	ZoomCustomPlaceholder:    "自定义 %",
+	DefZoomFitWidth:          "适应宽度",
+	ToastSlideshowFinished:   "幻灯片已播至最后一张",
+	ScCompareFocus:           "切换对比焦点 (A / B)",
+	ScCompareSwap:            "交换对比图片 (A ↔ B)",
+	ScCompareLayout:          "切换对比布局 (并排 / 卷帘)",
+	ScCompareSync:            "切换对比同步缩放",
+	ToastCompareFocusFmt:     "对比焦点已切换至槽位 %s",
+	CmdCompareSwitchFocus:    "双图对比：切换 A / B 焦点",
+	ScAliasesHeading:         "常用副键（第二绑定）",
+	ScAliasesSub:             "默认启用；当主快捷键被重新绑定或发生冲突时自动让位",
+	ScAliasShadowed:          "已让位",
+	ToastScAliasShadowFmt:    "已将「%s」设为 %s（已停用「%s」的副键）",
+	SetArchiveCLITitle:       "自定义解压程序路径",
+	SetArchiveCLISub:         "留空自动检测 NanaZip / 7-Zip；也可指定 7z.exe 或 NanaZipC.exe 完整路径",
+	SetArchiveCLIPlaceholder: "例如 C:\\Program Files\\7-Zip\\7z.exe",
+	SetArchiveCLIBrowse:      "浏览",
+	SetArchiveCLIClear:       "清除",
+	SetArchiveCLIInvalidErr:  "路径不存在或不是可执行文件，请检查后重试",
 }
 
 var enStrings = Strings{
@@ -2259,16 +2280,6 @@ var enStrings = Strings{
 	AboutReplaceErrFmt:       "Replace failed: %s",
 	AboutDownloadErrFmt:      "Download failed: %s",
 	AboutPrereleaseBadge:     "Beta",
-	AboutMirrorTitle:         "GitHub Acceleration Mirror",
-	AboutMirrorDesc:          "Leave blank for direct GitHub. Supports https://host/ prefix or {url} template, with direct fallback and SHA-256 verification",
-	AboutMirrorPlaceholder:   "Format: https://host/ or https://host/?url={url}",
-	AboutMirrorTestBtn:       "Test",
-	AboutMirrorTestingBtn:    "Testing…",
-	AboutMirrorClearBtn:      "Clear",
-	AboutMirrorDirectOKFmt:   "Direct GitHub OK · %d ms",
-	AboutMirrorProxyOKFmt:    "Mirror connected · %d ms",
-	AboutMirrorTestFailFmt:   "Connection failed: %s",
-	AboutMirrorInvalidErr:    "Enter a valid HTTPS URL (format: https://host/ or {url} template)",
 	AspectA4Portrait:         "A4 Port.",
 	GalleryPrevPage:          "Previous Page",
 	GalleryNextPage:          "Next Page",
@@ -2318,6 +2329,26 @@ var enStrings = Strings{
 	WallpaperMonitorFmt:      "Display %d",
 	WallpaperOutputFmt:       "Output %d × %d",
 	WallpaperZoomTip:         "Wallpaper zoom scale",
+	ZoomStopFitHeight:        "Fit Height",
+	ZoomCustomPlaceholder:    "Custom %",
+	DefZoomFitWidth:          "Fit Width",
+	ToastSlideshowFinished:   "Slideshow reached the last image",
+	ScCompareFocus:           "Switch Compare Focus (A / B)",
+	ScCompareSwap:            "Swap Compare Images (A ↔ B)",
+	ScCompareLayout:          "Toggle Compare Layout (Side / Split)",
+	ScCompareSync:            "Toggle Compare Sync Zoom",
+	ToastCompareFocusFmt:     "Compare focus switched to Slot %s",
+	CmdCompareSwitchFocus:    "Dual Compare: Switch A / B Focus",
+	ScAliasesHeading:         "Secondary Ergonomic Keys",
+	ScAliasesSub:             "Enabled by default; automatically yields if a primary binding conflicts",
+	ScAliasShadowed:          "Overridden",
+	ToastScAliasShadowFmt:    "Bound \"%s\" to %s (disabled \"%s\" alias)",
+	SetArchiveCLITitle:       "Custom Extractor Path",
+	SetArchiveCLISub:         "Leave blank to auto-detect NanaZip / 7-Zip, or specify path to 7z.exe / NanaZipC.exe",
+	SetArchiveCLIPlaceholder: "e.g. C:\\Program Files\\7-Zip\\7z.exe",
+	SetArchiveCLIBrowse:      "Browse",
+	SetArchiveCLIClear:       "Clear",
+	SetArchiveCLIInvalidErr:  "Path does not exist or is not a valid file",
 }
 
 // Get returns the full localized string table for lang.

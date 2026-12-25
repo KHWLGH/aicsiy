@@ -1345,12 +1345,23 @@ func (s *State) JumpTo(idx int) bool {
 func (s *State) onActiveChanged() {
 	s.pageGen.Add(1)
 	if s.Settings.LockZoom {
-		// Preserve zoom scale, Fit/FitWidth mode, and pan offset across image switches; reset ephemeral rotation/flip.
+		// Preserve zoom scale, Fit/FitWidth/FitHeight mode, and pan offset across image switches; reset ephemeral rotation/flip.
 		s.Viewport.Rotation90 = 0
 		s.Viewport.FlipH = false
 		s.Viewport.FlipV = false
 		s.Viewport.Pixelated = s.Settings.Pixelated
 		s.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
+		if s.Viewport.FitWidthMode {
+			// In Fit-Width long-image / manga reading mode, avoid inheriting the previous page's bottom OffsetY:
+			// advancing forward lands cleanly at the top of the new page, while stepping backward lands at the bottom.
+			s.Viewport.OffsetX = 0
+			s.Viewport.OffsetY = 0
+			if s.navDir < 0 {
+				s.Viewport.FitWidthAlignPending = -1
+			} else {
+				s.Viewport.FitWidthAlignPending = 1
+			}
+		}
 	} else {
 		s.Viewport.Reset()
 		s.Viewport.Pixelated = s.Settings.Pixelated
@@ -1358,6 +1369,10 @@ func (s *State) onActiveChanged() {
 		if s.Settings.DefaultActual {
 			s.Viewport.FitMode = false
 			s.Viewport.Scale = s.Viewport.ActualScale()
+		} else if s.Settings.DefaultFitWidth {
+			s.Viewport.FitMode = false
+			s.Viewport.FitWidthMode = true
+			s.Viewport.FitWidthAlignPending = 1
 		}
 	}
 	s.syncPrefetch()

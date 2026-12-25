@@ -2273,7 +2273,7 @@ func (a *AppUI) darkroomSliderTintedKeys(
 				if f == 0 {
 					return true
 				}
-				a.recordEditSnapshot()
+				a.recordScrollEditSnapshot(key, ev.Time)
 				step := (hi - lo) * 0.02
 				*value = clampF64(*value-step*f, lo, hi)
 				a.Recipe.ActivePreset = editor.FilmOriginal

@@ -184,7 +184,10 @@ func (a *AppUI) buildSettingsCenter(c *myui.Context) {
 					})
 					if rstBtn.Clicked() {
 						a.recordingShortcut = ""
-						a.resetMirrorDraftState("")
+						a.archiveCLIDraft = ""
+						a.archiveCLIDraftInit = false
+						a.archiveCLIErr = ""
+						a.archiveEngineChecked = time.Time{}
 						a.uiScaleDraft = ""
 						a.uiScaleFocused = false
 						prevCM := st.Settings.ColorManagement
@@ -365,6 +368,8 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 					myui.Text(c, badgeText).FontSize(11.5).Font(FontMono).TextColor(ColorTextSecondary).NoWrap()
 				})
 			})
+			settingsDivider(c)
+			a.buildArchiveCLIRow(c)
 			settingsDivider(c)
 			settingsControlRowSub(c, "set-arc-quota", tr.SetArchiveQuotaTitle, tr.SetArchiveQuotaSub, segStdW == 0, func() {
 				curMB := st.Settings.ArchiveSpillQuotaMB
@@ -953,12 +958,19 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 		settingsGroup(c, "set-grp-zoom-render", incContrast, func() {
 			settingsControlRow(c, "set-defzoom", tr.SetDefZoomTitle, segStdW == 0, func() {
 				settingsSegBar(c, segStdW, []settingsSegOption{
-					{key: "dz-opt-fit", label: tr.DefZoomFit, active: !st.Settings.DefaultActual, onTap: func() {
+					{key: "dz-opt-fit", label: tr.DefZoomFit, active: !st.Settings.DefaultActual && !st.Settings.DefaultFitWidth, onTap: func() {
 						st.Settings.DefaultActual = false
+						st.Settings.DefaultFitWidth = false
+						st.PersistSettings()
+					}},
+					{key: "dz-opt-fitw", label: tr.DefZoomFitWidth, active: st.Settings.DefaultFitWidth && !st.Settings.DefaultActual, onTap: func() {
+						st.Settings.DefaultActual = false
+						st.Settings.DefaultFitWidth = true
 						st.PersistSettings()
 					}},
 					{key: "dz-opt-1to1", label: tr.DefZoomActual, active: st.Settings.DefaultActual, onTap: func() {
 						st.Settings.DefaultActual = true
+						st.Settings.DefaultFitWidth = false
 						st.PersistSettings()
 					}},
 				})
@@ -1473,11 +1485,6 @@ func (a *AppUI) buildSettingsAboutPane(c *myui.Context) {
 				st.Settings.IncludePrereleases = !st.Settings.IncludePrereleases
 				st.PersistSettings()
 			})
-
-			settingsDivider(c)
-
-			// Row 4: Customizable GitHub Acceleration Mirror + Test Connection
-			a.buildAboutMirrorRow(c, checking || downloading)
 		})
 	})
 
@@ -1634,9 +1641,8 @@ func (a *AppUI) startUpdateCheck(manual bool) {
 	a.updateMu.Unlock()
 
 	includePre := a.State != nil && a.State.Settings.IncludePrereleases
-	mirrorURL := a.effectiveGitHubMirrorURL()
 	go func() {
-		info, err := platform.CheckForUpdatesWithMirror(context.Background(), app.Version, includePre, mirrorURL)
+		info, err := platform.CheckForUpdates(context.Background(), app.Version, includePre)
 		a.finishUpdateCheck(manual, info, err, time.Now().Unix())
 	}()
 }
@@ -1735,10 +1741,9 @@ func (a *AppUI) startUpdateDownload(info platform.UpdateInfo) {
 	a.updateReplaceErr = ""
 	a.updateMu.Unlock()
 
-	mirrorURL := a.effectiveGitHubMirrorURL()
 	go func() {
 		defer cancel()
-		dstPath, err := platform.DownloadReleaseAssetWithMirror(ctx, info, app.Version, mirrorURL, func(downloaded, total int64) {
+		dstPath, err := platform.DownloadReleaseAsset(ctx, info, app.Version, func(downloaded, total int64) {
 			a.updateMu.Lock()
 			a.updateDownBytes = downloaded
 			if total > 0 {
@@ -1812,217 +1817,101 @@ func (a *AppUI) applyConsentedPortableUpdate(c *myui.Context, updHost app.Update
 }
 
 var openLocalUpdateFile = platform.OpenLocalFile
-var testGitHubMirrorFn = platform.TestGitHubMirror
 
-func (a *AppUI) effectiveGitHubMirrorURL() string {
-	if a.updateMirrorDraftInit {
-		if norm, err := platform.NormalizeGitHubMirrorURL(a.updateMirrorDraft); err == nil {
-			return norm
-		}
-	}
-	if a.State != nil {
-		return a.State.Settings.GitHubMirrorURL
-	}
-	return ""
-}
-
-func (a *AppUI) resetMirrorDraftState(val string) {
-	a.updateMu.Lock()
-	cancel := a.updateMirrorCancel
-	a.updateMirrorCancel = nil
-	a.updateMirrorTesting = false
-	a.updateMirrorTestDone = false
-	a.updateMirrorTestResult = platform.MirrorTestResult{}
-	a.updateMirrorTestGen++
-	a.updateMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	a.updateMirrorDraft = val
-	a.updateMirrorDraftInit = true
-	a.updateMirrorErr = ""
-}
-
-func (a *AppUI) startMirrorConnectionTest(mirrorURL string) {
-	a.updateMu.Lock()
-	prevCancel := a.updateMirrorCancel
-	ctx, cancel := context.WithCancel(context.Background())
-	a.updateMirrorTestGen++
-	gen := a.updateMirrorTestGen
-	a.updateMirrorTesting = true
-	a.updateMirrorTestDone = false
-	a.updateMirrorTestResult = platform.MirrorTestResult{}
-	a.updateMirrorCancel = cancel
-	a.updateMu.Unlock()
-	if prevCancel != nil {
-		prevCancel()
-	}
-
-	go func() {
-		defer cancel()
-		res := testGitHubMirrorFn(ctx, mirrorURL, app.Version)
-		a.updateMu.Lock()
-		if a.updateMirrorTestGen == gen {
-			a.updateMirrorTesting = false
-			a.updateMirrorCancel = nil
-			if ctx.Err() == nil {
-				a.updateMirrorTestDone = true
-				a.updateMirrorTestResult = res
-			}
-		}
-		a.updateMu.Unlock()
-		if a.State != nil && a.State.Host != nil {
-			a.State.Host.Update(func() {})
-		}
-	}()
-}
-
-func (a *AppUI) buildAboutMirrorRow(c *myui.Context, busyUpdate bool) {
+func (a *AppUI) buildArchiveCLIRow(c *myui.Context) {
 	st := a.State
 	tr := a.tr()
 
-	if !a.updateMirrorDraftInit {
-		a.updateMirrorDraft = st.Settings.GitHubMirrorURL
-		a.updateMirrorDraftInit = true
+	if !a.archiveCLIDraftInit {
+		a.archiveCLIDraft = st.Settings.ArchiveCLIPath
+		a.archiveCLIDraftInit = true
 	}
 
-	a.updateMu.Lock()
-	testing := a.updateMirrorTesting
-	testDone := a.updateMirrorTestDone
-	testRes := a.updateMirrorTestResult
-	a.updateMu.Unlock()
-
-	commitDraft := func(canonicalize bool) (string, bool) {
-		norm, err := platform.NormalizeGitHubMirrorURL(a.updateMirrorDraft)
-		if err != nil {
-			a.updateMirrorErr = tr.AboutMirrorInvalidErr
-			return "", false
+	applyCLIPath := func(raw string) {
+		clean := strings.Trim(strings.TrimSpace(raw), "\"'")
+		a.archiveCLIDraft = clean
+		if clean == "" {
+			a.archiveCLIErr = ""
+			if st.Settings.ArchiveCLIPath != "" {
+				st.Settings.ArchiveCLIPath = ""
+				st.ApplySettings()
+				st.PersistSettings()
+				a.archiveEngineChecked = time.Time{}
+			}
+			return
 		}
-		a.updateMirrorErr = ""
-		if canonicalize {
-			a.updateMirrorDraft = norm
+		info, err := os.Stat(clean)
+		if err != nil || info.IsDir() {
+			a.archiveCLIErr = tr.SetArchiveCLIInvalidErr
+			return
 		}
-		if st.Settings.GitHubMirrorURL != norm {
-			st.Settings.GitHubMirrorURL = norm
+		a.archiveCLIErr = ""
+		if st.Settings.ArchiveCLIPath != clean {
+			st.Settings.ArchiveCLIPath = clean
+			st.ApplySettings()
 			st.PersistSettings()
 		}
-		return norm, true
+		a.archiveEngineChecked = time.Time{}
 	}
 
-	myui.Column(c.Key("set-github-mirror")).
+	myui.Column(c.Key("set-arc-cli")).
 		FillWidth().Padding(12, settingsRowPadX).Gap(9).
 		Children(func() {
 			myui.Column(c).FillWidth().Gap(3).Children(func() {
-				myui.Text(c, tr.AboutMirrorTitle).FontSize(13.5).FontWeight(500).TextColor(ColorTextPrimary)
-				myui.Text(c, tr.AboutMirrorDesc).FontSize(12).LineHeight(1.35).TextColor(ColorTextMuted)
+				myui.Text(c, tr.SetArchiveCLITitle).FontSize(13.5).FontWeight(500).TextColor(ColorTextPrimary)
+				myui.Text(c, tr.SetArchiveCLISub).FontSize(12).LineHeight(1.35).TextColor(ColorTextMuted)
 			})
 
-			myui.Row(c.Key("about-mirror-controls")).FillWidth().Gap(8).AlignItems(myui.Center).Wrap().Children(func() {
+			myui.Row(c.Key("arc-cli-controls")).FillWidth().Gap(8).AlignItems(myui.Center).Wrap().Children(func() {
 				inpBorder := ColorMatteBorder
-				if a.updateMirrorErr != "" {
+				if a.archiveCLIErr != "" {
 					inpBorder = ColorDangerBorder
 				}
-				inpWrap := myui.Row(c.Key("about-mirror-inp-wrap")).
-					Grow(1).MinWidth(220).Height(32).Padding(0, 10).AlignItems(myui.Center).
+				inpWrap := myui.Row(c.Key("arc-cli-inp-wrap")).
+					Grow(1).MinWidth(160).Height(32).Padding(0, 10).AlignItems(myui.Center).
 					Radius(RadiusInput).Background(ColorMatteTrackBg).Border(1, inpBorder)
 				inpWrap.Children(func() {
-					prev := a.updateMirrorDraft
-					inp := myui.TextInputBase(c.Key("about-mirror-input"), &a.updateMirrorDraft).
+					prev := a.archiveCLIDraft
+					inp := myui.TextInputBase(c.Key("arc-cli-input"), &a.archiveCLIDraft).
 						Grow(1).MinWidth(0).Height(30).FontSize(12.5).Padding(0).
 						Background(myui.Transparent).Border(0, myui.Transparent).
 						FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
-						Placeholder(tr.AboutMirrorPlaceholder).Label(tr.AboutMirrorTitle)
-					if a.updateMirrorErr == "" && inp.Focused() {
+						Placeholder(tr.SetArchiveCLIPlaceholder).Label(tr.SetArchiveCLITitle)
+					if a.archiveCLIErr == "" && inp.Focused() {
 						inpWrap.Border(1, ColorAccentBorder)
 					}
-					if a.updateMirrorDraft != prev {
-						a.updateMu.Lock()
-						cancel := a.updateMirrorCancel
-						a.updateMirrorCancel = nil
-						a.updateMirrorTesting = false
-						a.updateMirrorTestDone = false
-						a.updateMirrorTestGen++
-						a.updateMu.Unlock()
-						if cancel != nil {
-							cancel()
-						}
-						if strings.TrimSpace(a.updateMirrorDraft) == "" {
-							a.updateMirrorErr = ""
-							if st.Settings.GitHubMirrorURL != "" {
-								st.Settings.GitHubMirrorURL = ""
-								st.PersistSettings()
-							}
-						} else if norm, err := platform.NormalizeGitHubMirrorURL(a.updateMirrorDraft); err == nil {
-							a.updateMirrorErr = ""
-							if st.Settings.GitHubMirrorURL != norm {
-								st.Settings.GitHubMirrorURL = norm
-								st.PersistSettings()
-							}
-						} else {
-							a.updateMirrorErr = ""
+					if a.archiveCLIDraft != prev {
+						a.archiveCLIErr = ""
+						if strings.TrimSpace(a.archiveCLIDraft) == "" && st.Settings.ArchiveCLIPath != "" {
+							st.Settings.ArchiveCLIPath = ""
+							st.ApplySettings()
+							st.PersistSettings()
+							a.archiveEngineChecked = time.Time{}
 						}
 					}
-					if inp.Submitted() && !testing && !busyUpdate {
-						if norm, ok := commitDraft(true); ok {
-							a.startMirrorConnectionTest(norm)
-						}
+					if inp.Submitted() {
+						applyCLIPath(a.archiveCLIDraft)
 					}
 				})
 
-				if strings.TrimSpace(a.updateMirrorDraft) != "" || st.Settings.GitHubMirrorURL != "" {
-					clearBtn := settingsInlineBtn(c, "about-mirror-clear-btn", nil, tr.AboutMirrorClearBtn, 32)
-					if busyUpdate {
-						clearBtn.Opacity(0.55)
-					}
-					if !busyUpdate && clearBtn.Clicked() {
-						a.resetMirrorDraftState("")
-						if st.Settings.GitHubMirrorURL != "" {
-							st.Settings.GitHubMirrorURL = ""
-							st.PersistSettings()
-						}
+				if st.Host != nil {
+					if settingsInlineBtn(c, "arc-cli-browse-btn", IconFolder, tr.SetArchiveCLIBrowse, 32).Clicked() {
+						st.Host.OpenFileDialog(func(paths []string) {
+							if len(paths) > 0 && strings.TrimSpace(paths[0]) != "" {
+								applyCLIPath(paths[0])
+							}
+						})
 					}
 				}
-
-				testLbl := tr.AboutMirrorTestBtn
-				if testing {
-					testLbl = tr.AboutMirrorTestingBtn
-				}
-				testBtn := settingsInlineBtn(c, "about-mirror-test-btn", IconGlobe, testLbl, 32)
-				if testing || busyUpdate {
-					testBtn.Opacity(0.55)
-				}
-				if !testing && !busyUpdate && testBtn.Clicked() {
-					if norm, ok := commitDraft(true); ok {
-						a.startMirrorConnectionTest(norm)
+				if strings.TrimSpace(a.archiveCLIDraft) != "" || st.Settings.ArchiveCLIPath != "" {
+					if settingsInlineBtn(c, "arc-cli-clear-btn", nil, tr.SetArchiveCLIClear, 32).Clicked() {
+						applyCLIPath("")
 					}
 				}
 			})
 
-			switch {
-			case a.updateMirrorErr != "":
-				myui.Row(c.Key("about-mirror-err")).FillWidth().Gap(6).AlignItems(myui.Center).Children(func() {
-					myui.Box(c).Size(6, 6).Radius(3).Background(ColorDangerText).Shrink(0)
-					myui.Text(c, a.updateMirrorErr).FontSize(11.5).TextColor(ColorDangerText).MinWidth(0).Shrink(1)
-				})
-			case testDone:
-				ms := max(testRes.Latency.Milliseconds(), 1)
-				var statusMsg string
-				var statusCol myui.Color
-				if testRes.OK {
-					statusCol = ColorSuccessDot
-					if testRes.Kind == platform.MirrorTestMirror {
-						statusMsg = fmt.Sprintf(tr.AboutMirrorProxyOKFmt, ms)
-					} else {
-						statusMsg = fmt.Sprintf(tr.AboutMirrorDirectOKFmt, ms)
-					}
-				} else {
-					statusCol = ColorDangerText
-					statusMsg = fmt.Sprintf(tr.AboutMirrorTestFailFmt, testRes.Err)
-				}
-				myui.Row(c.Key("about-mirror-status")).FillWidth().Gap(6).AlignItems(myui.Center).Children(func() {
-					myui.Box(c).Size(6, 6).Radius(3).Background(statusCol).Shrink(0)
-					myui.Text(c, statusMsg).FontSize(11.5).FontFeatures("tnum").TextColor(statusCol).MinWidth(0).Shrink(1)
-				})
+			if a.archiveCLIErr != "" {
+				myui.Text(c, a.archiveCLIErr).FontSize(11.5).TextColor(ColorDangerText)
 			}
 		})
 }

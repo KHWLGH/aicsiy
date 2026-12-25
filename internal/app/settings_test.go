@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"aicsiy/internal/i18n"
+
+	myui "github.com/egoist/mygo/ui"
 )
 
 func TestSettingsPersistenceAndSanitize(t *testing.T) {
@@ -425,29 +427,14 @@ func TestParseKeySpecPlusTokens(t *testing.T) {
 	}
 }
 
-func TestGitHubMirrorSettingSanitizeAndPersist(t *testing.T) {
-	def := DefaultSettings()
-	if def.GitHubMirrorURL != "" {
-		t.Fatalf("expected default GitHubMirrorURL empty, got %q", def.GitHubMirrorURL)
-	}
-
-	p := filepath.Join(t.TempDir(), "mirror.json")
-	cfg := DefaultSettings()
-	cfg.GitHubMirrorURL = "mirror.example.com"
-	if err := SaveSettings(p, cfg); err != nil {
-		t.Fatalf("SaveSettings failed: %v", err)
+func TestLegacyRemovedMirrorSettingIgnoredGracefully(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "legacy_mirror.json")
+	if err := os.WriteFile(p, []byte(`{"language":"zh-Hans","github_mirror_url":"https://mirror.example.com/","jpeg_quality":88}`), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	got := LoadSettings(p)
-	if got.GitHubMirrorURL != "https://mirror.example.com/" {
-		t.Fatalf("expected normalized https://mirror.example.com/, got %q", got.GitHubMirrorURL)
-	}
-
-	// Plain http:// mirror is rejected by Sanitize.
-	bad := DefaultSettings()
-	bad.GitHubMirrorURL = "http://insecure.example/"
-	bad.Sanitize()
-	if bad.GitHubMirrorURL != "" {
-		t.Fatalf("expected insecure http mirror cleared by Sanitize, got %q", bad.GitHubMirrorURL)
+	if got.Language != "zh-Hans" || got.JPEGQuality != 88 {
+		t.Fatalf("expected legacy settings with removed github_mirror_url to load remaining fields cleanly, got lang=%q q=%d", got.Language, got.JPEGQuality)
 	}
 }
 
@@ -541,5 +528,77 @@ func TestUIScaleSettingSanitizeStepAndPersist(t *testing.T) {
 	}
 	if loaded := LoadSettings(lowPath); loaded.UIScale != 75 {
 		t.Fatalf("expected ui_scale=40 to sanitize to 75, got %d", loaded.UIScale)
+	}
+}
+
+func TestDefaultFitWidthCompareShortcutsAndAliasConflicts(t *testing.T) {
+	// 1. DefaultFitWidth persistence + mutual exclusion with DefaultActual.
+	cfgPath := filepath.Join(t.TempDir(), "fitwidth_aliases.json")
+	cfg := DefaultSettings()
+	cfg.DefaultFitWidth = true
+	cfg.DisableShortcutAliases = true
+	if err := SaveSettings(cfgPath, cfg); err != nil {
+		t.Fatalf("SaveSettings failed: %v", err)
+	}
+	loaded := LoadSettings(cfgPath)
+	if !loaded.DefaultFitWidth || loaded.DefaultActual || !loaded.DisableShortcutAliases {
+		t.Fatalf("expected DefaultFitWidth=true DefaultActual=false DisableShortcutAliases=true, got %+v", loaded)
+	}
+	loaded.DefaultActual = true
+	loaded.Sanitize()
+	if loaded.DefaultFitWidth {
+		t.Fatal("expected Sanitize to enforce mutual exclusion between DefaultActual and DefaultFitWidth")
+	}
+
+	// 2. ScopeCompare defaults have zero conflicts with ScopeGlobal or ScopeInspect.
+	s := DefaultSettings()
+	wantCompare := map[ShortcutID]string{
+		ShortcutCompareFocus:  "Q",
+		ShortcutCompareSwap:   "X",
+		ShortcutCompareLayout: "W",
+		ShortcutCompareSync:   "K",
+	}
+	for id, wantLbl := range wantCompare {
+		if got := s.ShortcutLabel(id); got != wantLbl {
+			t.Fatalf("default %s = %q, want %q", id, got, wantLbl)
+		}
+		kc, ub, _ := s.ShortcutChord(id)
+		if ub || kc.IsEmpty() {
+			t.Fatalf("default %s should be bound", id)
+		}
+		if conflict := s.FindActiveAliasConflict(id, kc); conflict != "" {
+			t.Fatalf("default compare shortcut %s (%s) conflicts with alias for %s", id, wantLbl, conflict)
+		}
+	}
+
+	// 3. Secondary alias conflict detection & shadowing:
+	//    Rebinding Fullscreen to F shadows FitStage's ergonomic alias F and marks that alias inactive.
+	displaced, shadowed := s.SetShortcutWithAlias(ShortcutFullscreen, KeyChord{Key: myui.KeyF})
+	if displaced != "" {
+		t.Fatalf("expected no primary shortcut displaced by F, got %q", displaced)
+	}
+	if shadowed != ShortcutFitStage {
+		t.Fatalf("expected binding Fullscreen to F to report shadowed alias ShortcutFitStage, got %q", shadowed)
+	}
+	fitAliases := ShortcutAliasesFor(ShortcutFitStage)
+	if len(fitAliases) == 0 {
+		t.Fatal("expected ergonomic alias F for ShortcutFitStage")
+	}
+	if s.IsAliasActive(fitAliases[0]) {
+		t.Fatal("expected FitStage alias F to become inactive while Fullscreen is bound to F")
+	}
+	if by := s.AliasShadowedBy(fitAliases[0]); by != ShortcutFullscreen {
+		t.Fatalf("expected AliasShadowedBy == ShortcutFullscreen, got %q", by)
+	}
+
+	// ResetAllShortcuts restores both keybindings and DisableShortcutAliases=false.
+	s.DisableShortcutAliases = true
+	if !s.HasCustomShortcuts() {
+		t.Fatal("expected HasCustomShortcuts=true when aliases disabled")
+	}
+	s.ResetAllShortcuts()
+	if s.HasCustomShortcuts() || s.DisableShortcutAliases || !s.IsAliasActive(fitAliases[0]) {
+		t.Fatalf("expected ResetAllShortcuts to restore aliases cleanly: custom=%v dis=%v active=%v",
+			s.HasCustomShortcuts(), s.DisableShortcutAliases, s.IsAliasActive(fitAliases[0]))
 	}
 }

@@ -36,6 +36,12 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 	winW, winH := c.Size()
 	entries := a.buildPaletteEntries()
 
+	if a.paletteQuery != a.palettePrevQuery {
+		a.palettePrevQuery = a.paletteQuery
+		a.paletteSelected = 0
+		a.paletteScrollNeed = true
+	}
+
 	if a.paletteSelected >= len(entries) {
 		a.paletteSelected = max(len(entries)-1, 0)
 	}
@@ -79,6 +85,7 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 			if backdrop.OverlayShortcut(0, myui.KeyEscape) || a.matchOverlayShortcut(backdrop, app.ShortcutCommandPalette) || panel.PressedOutside() {
 				st.PaletteOpen = false
 				a.paletteQuery = ""
+				a.palettePrevQuery = ""
 				a.paletteSelected = 0
 				return
 			}
@@ -107,6 +114,7 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 							act := entries[a.paletteSelected].run
 							st.PaletteOpen = false
 							a.paletteQuery = ""
+							a.palettePrevQuery = ""
 							a.paletteSelected = 0
 							if act != nil {
 								act(c)
@@ -194,6 +202,7 @@ func (a *AppUI) buildCommandPalette(c *myui.Context) {
 							if row.Clicked() {
 								st.PaletteOpen = false
 								a.paletteQuery = ""
+								a.palettePrevQuery = ""
 								a.paletteSelected = 0
 								if item.run != nil {
 									item.run(c)
@@ -287,12 +296,31 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		{
 			id: "cmd-fit", title: tr.CmdFitStage, shortcut: a.scLabel(app.ShortcutFitStage),
 			keywords: "fit window stage zoom reset 适应 窗口 缩放", needsImage: true,
-			run: func(_ *myui.Context) { st.Viewport.Fit() },
+			run: func(_ *myui.Context) {
+				if st.Compare.Active {
+					pW, pH := comparePaneSize(st.Compare.Layout, st.StageW, st.StageH)
+					pIns := comparePaneInsets(st.Compare.Layout, st.ActiveInsets(), st.PureCanvas)
+					st.CompareFocusedSlot().Viewport.Fit()
+					a.syncComparePartner(st.Compare.Focus, pW, pH, pIns)
+					return
+				}
+				st.Viewport.Fit()
+			},
 		},
 		{
 			id: "cmd-actual", title: tr.CmdActualSize, shortcut: a.scLabel(app.ShortcutActualSize),
 			keywords: "actual size 100% 1:1 original zoom 实际 大小 原寸", needsImage: true,
 			run: func(_ *myui.Context) {
+				if st.Compare.Active {
+					pW, pH := comparePaneSize(st.Compare.Layout, st.StageW, st.StageH)
+					pIns := comparePaneInsets(st.Compare.Layout, st.ActiveInsets(), st.PureCanvas)
+					_, fAsset, _ := st.CompareAsset(st.Compare.Focus)
+					if fw, fh := compareAssetDims(fAsset); fw > 0 && fh > 0 {
+						st.CompareFocusedSlot().Viewport.SetActualSize(-1, -1, pW, pH, fw, fh, pIns)
+						a.syncComparePartner(st.Compare.Focus, pW, pH, pIns)
+					}
+					return
+				}
 				if _, ast, _ := st.CurrentAsset(); ast != nil {
 					iw, ih := a.displayedBaseSize(float32(ast.Width), float32(ast.Height))
 					st.Viewport.SetActualSize(-1, -1, st.StageW, st.StageH, iw, ih, st.ActiveInsets())
@@ -303,6 +331,17 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			id: "cmd-fit-width", title: tr.MenuFitWidth, shortcut: a.scLabel(app.ShortcutFitWidth),
 			keywords: "fit width long image manga scroll 适应 宽度 长图 漫画", needsImage: true,
 			run: func(c *myui.Context) {
+				if st.Compare.Active {
+					pW, pH := comparePaneSize(st.Compare.Layout, st.StageW, st.StageH)
+					pIns := comparePaneInsets(st.Compare.Layout, st.ActiveInsets(), st.PureCanvas)
+					_, fAsset, _ := st.CompareAsset(st.Compare.Focus)
+					if fw, fh := compareAssetDims(fAsset); fw > 0 && fh > 0 {
+						st.CompareFocusedSlot().Viewport.FitWidth(pW, pH, fw, fh, pIns)
+						a.syncComparePartner(st.Compare.Focus, pW, pH, pIns)
+						c.Toast(tr.ToastFitWidthOn)
+					}
+					return
+				}
 				if _, ast, _ := st.CurrentAsset(); ast != nil {
 					iw, ih := a.displayedBaseSize(float32(ast.Width), float32(ast.Height))
 					st.Viewport.FitWidth(st.StageW, st.StageH, iw, ih, st.ActiveInsets())
@@ -482,14 +521,29 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			run: a.refreshFolderAndCurrent,
 		},
 		{
+			id: "cmd-sort-name", title: tr.MenuSortBy + ": " + tr.SortByName,
+			keywords: "sort name alphabetical natural 排序 文件名", needsImage: true,
+			run: func(_ *myui.Context) { st.SetSort(app.SortByName, false) },
+		},
+		{
 			id: "cmd-sort-time", title: tr.MenuSortBy + ": " + tr.SortByModTime + " (" + tr.SortDesc + ")",
 			keywords: "sort date time newest 排序 修改时间 最新", needsImage: true,
 			run: func(_ *myui.Context) { st.SetSort(app.SortByModTime, true) },
 		},
 		{
-			id: "cmd-sort-name", title: tr.MenuSortBy + ": " + tr.SortByName,
-			keywords: "sort name alphabetical natural 排序 文件名", needsImage: true,
-			run: func(_ *myui.Context) { st.SetSort(app.SortByName, false) },
+			id: "cmd-sort-size", title: tr.MenuSortBy + ": " + tr.SortBySize + " (" + tr.SortDesc + ")",
+			keywords: "sort size bytes largest file 排序 文件大小 大小", needsImage: true,
+			run: func(_ *myui.Context) { st.SetSort(app.SortBySize, true) },
+		},
+		{
+			id: "cmd-sort-type", title: tr.MenuSortBy + ": " + tr.SortByType,
+			keywords: "sort type format extension 排序 格式 类型 扩展名", needsImage: true,
+			run: func(_ *myui.Context) { st.SetSort(app.SortByType, false) },
+		},
+		{
+			id: "cmd-sort-dir", title: tr.MenuSortBy + ": " + tr.SortAsc + " / " + tr.SortDesc,
+			keywords: "sort reverse ascending descending direction 排序 升序 降序 反转", needsImage: true,
+			run: func(_ *myui.Context) { st.SetSort(st.Settings.SortMode, !st.Settings.SortDesc) },
 		},
 		{
 			id: "cmd-save", title: tr.CmdSaveCopy, shortcut: a.scLabel(app.ShortcutSave),
@@ -500,7 +554,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			id: "cmd-copypath", title: tr.CmdCopyPath,
 			keywords: "copy path location 复制 路径", needsImage: true,
 			run: func(c *myui.Context) {
-				if p := st.Playlist.Current(); p != "" {
+				if p := a.activeTargetPath(); p != "" {
 					c.WriteClipboard(archive.ContainerPath(p))
 					c.Toast(tr.ToastCopiedPath)
 				}
@@ -508,14 +562,14 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		},
 		{
 			id: "cmd-reveal", title: func() string {
-				if st.Playlist.IsArchive() {
+				if p := a.activeTargetPath(); archive.IsVirtualPath(p) || (!st.Compare.Active && st.Playlist.IsArchive()) {
 					return tr.MenuShowArchiveInFolder
 				}
 				return tr.CmdShowInFolder
 			}(),
 			keywords: "show reveal folder explorer finder archive 文件夹 显示 定位 压缩包", needsImage: true,
 			run: func(_ *myui.Context) {
-				if p := st.Playlist.Current(); p != "" && st.Host != nil {
+				if p := a.activeTargetPath(); p != "" && st.Host != nil {
 					st.Host.ShowInFolder(archive.ContainerPath(p))
 				}
 			},
@@ -538,14 +592,26 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 	if st.Compare.Active {
 		allCmds = append(allCmds,
 			paletteEntry{
-				id: "cmd-compare-layout", title: tr.CmdCompareToggleLayout,
+				id: "cmd-compare-focus", title: tr.CmdCompareSwitchFocus, shortcut: a.scLabel(app.ShortcutCompareFocus),
+				keywords: "compare focus slot a b switch 对比 焦点 切换 槽位", needsImage: true,
+				run: func(c *myui.Context) {
+					nextSlot := app.CompareSlotB
+					if st.Compare.Focus == app.CompareSlotB {
+						nextSlot = app.CompareSlotA
+					}
+					st.SetCompareFocus(nextSlot)
+					c.Toast(fmt.Sprintf(tr.ToastCompareFocusFmt, compareSlotTag(nextSlot)))
+				},
+			},
+			paletteEntry{
+				id: "cmd-compare-layout", title: tr.CmdCompareToggleLayout, shortcut: a.scLabel(app.ShortcutCompareLayout),
 				keywords: "compare layout side by side split curtain 对比 并排 卷帘", needsImage: true,
 				run: func(_ *myui.Context) {
 					a.toggleCompareLayout(st.StageW, st.StageH, st.ActiveInsets())
 				},
 			},
 			paletteEntry{
-				id: "cmd-compare-sync", title: tr.CmdCompareToggleSync,
+				id: "cmd-compare-sync", title: tr.CmdCompareToggleSync, shortcut: a.scLabel(app.ShortcutCompareSync),
 				keywords: "compare sync lock zoom pan 对比 同步 缩放", needsImage: true,
 				run: func(c *myui.Context) {
 					st.Compare.SyncLock = !st.Compare.SyncLock
@@ -560,7 +626,7 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 				},
 			},
 			paletteEntry{
-				id: "cmd-compare-swap", title: tr.CmdCompareSwap,
+				id: "cmd-compare-swap", title: tr.CmdCompareSwap, shortcut: a.scLabel(app.ShortcutCompareSwap),
 				keywords: "compare swap ab 对比 交换", needsImage: true,
 				run: func(c *myui.Context) {
 					st.SwapCompareSlots()

@@ -99,17 +99,30 @@ func (s *scrollAccum) Steps(ev myui.InputEvent, v, threshold float32) int {
 	return steps
 }
 
-// stepZoomPillByScroll steps the zoom pill / vernier one detent per wheel notch, or one detent per
-// 24 DIPs of touchpad travel. Scrolling up / right zooms in.
-func (a *AppUI) stepZoomPillByScroll(ev myui.InputEvent, stageW, stageH, imgW, imgH float32, insets app.SafeInsets) {
+// stepViewportZoomByScroll steps vp one percentage point per wheel notch, or per 24 DIPs of
+// touchpad travel. Scrolling up / right zooms in. Returns true if vp was stepped.
+func (a *AppUI) stepViewportZoomByScroll(ev myui.InputEvent, vp *app.Viewport, stageW, stageH, imgW, imgH float32, insets app.SafeInsets) bool {
+	if vp == nil || imgW <= 0 || imgH <= 0 {
+		return false
+	}
 	ev = a.normalizeScroll(ev)
 	steps := a.touchpad.zoomPill.Steps(ev, dominantScroll(ev, -1), 24)
+	if steps == 0 {
+		return false
+	}
 	for ; steps > 0; steps-- {
-		a.State.Viewport.StepPercent(stageW, stageH, imgW, imgH, -1, insets)
+		vp.StepPercent(stageW, stageH, imgW, imgH, -1, insets)
 	}
 	for ; steps < 0; steps++ {
-		a.State.Viewport.StepPercent(stageW, stageH, imgW, imgH, +1, insets)
+		vp.StepPercent(stageW, stageH, imgW, imgH, +1, insets)
 	}
+	return true
+}
+
+// stepZoomPillByScroll steps the primary viewport zoom pill / vernier one detent per wheel notch,
+// or one detent per 24 DIPs of touchpad travel. Scrolling up / right zooms in.
+func (a *AppUI) stepZoomPillByScroll(ev myui.InputEvent, stageW, stageH, imgW, imgH float32, insets app.SafeInsets) {
+	a.stepViewportZoomByScroll(ev, &a.State.Viewport, stageW, stageH, imgW, imgH, insets)
 }
 
 func (t *TouchpadState) settingsSliderAccum(key string) *scrollAccum {

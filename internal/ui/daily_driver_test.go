@@ -47,11 +47,19 @@ func TestSingleImageWindowCloseGuardAndGallery(t *testing.T) {
 		t.Fatal("Inspect rotation must be view-only")
 	}
 
-	// Entering Quick Edit resets view rotation cleanly and only Quick Edit rotation marks dirty.
+	// Entering Quick Edit seamlessly inherits non-zero Inspect preview rotation and records an undoable snapshot!
 	st.ToggleQuickEdit()
 	tt.Frame()
-	if st.Viewport.Rotation90 != 0 || uiApp.hasUnsavedEdits() {
-		t.Fatal("Quick Edit inherited a temporary rotation")
+	if st.Viewport.Rotation90 != 90 || uiApp.editRotation90 != 90 || !uiApp.hasUnsavedEdits() || !uiApp.canUndo() {
+		t.Fatalf("expected Quick Edit to inherit 90° Inspect rotation with undoable snapshot, got vpRot=%d editRot=%d dirty=%v undo=%v",
+			st.Viewport.Rotation90, uiApp.editRotation90, uiApp.hasUnsavedEdits(), uiApp.canUndo())
+	}
+	// Undoing cleanly restores 0° and leaves edits clean.
+	uiApp.performUndo(nil)
+	tt.Frame()
+	if st.Viewport.Rotation90 != 0 || uiApp.editRotation90 != 0 || uiApp.hasUnsavedEdits() {
+		t.Fatalf("expected Undo to revert inherited rotation cleanly, got vpRot=%d editRot=%d dirty=%v",
+			st.Viewport.Rotation90, uiApp.editRotation90, uiApp.hasUnsavedEdits())
 	}
 	uiApp.rotateCW()
 	tt.Frame()
@@ -574,11 +582,19 @@ func TestInspectStripsEditActionsAndKeepsSaveAsAndTempRotate(t *testing.T) {
 	}
 	uiApp.WaitForPendingSaves(3 * time.Second)
 
-	// 4. Entering Quick Edit does NOT inherit Inspect temp flip; flipping inside Quick Edit mutates Recipe and marks dirty.
+	// 4. Entering Quick Edit inherits Inspect preview rotation/flip cleanly into Recipe with an undoable snapshot!
 	st.ToggleQuickEdit()
 	tt.Frame()
-	if st.Viewport.FlipH || st.Viewport.FlipV || uiApp.Recipe.FlipH || uiApp.Recipe.FlipV || uiApp.hasUnsavedEdits() {
-		t.Fatalf("EnterQuickEdit must not inherit Inspect temp flip: vp=(%v,%v) rec=(%v,%v)", st.Viewport.FlipH, st.Viewport.FlipV, uiApp.Recipe.FlipH, uiApp.Recipe.FlipV)
+	if st.Viewport.Rotation90 != 90 || uiApp.editRotation90 != 90 || !st.Viewport.FlipH || !st.Viewport.FlipV || !uiApp.Recipe.FlipH || !uiApp.Recipe.FlipV || !uiApp.hasUnsavedEdits() {
+		t.Fatalf("EnterQuickEdit must inherit Inspect preview orientation: vp=(%d,%v,%v) rec=(%d,%v,%v) dirty=%v",
+			st.Viewport.Rotation90, st.Viewport.FlipH, st.Viewport.FlipV, uiApp.editRotation90, uiApp.Recipe.FlipH, uiApp.Recipe.FlipV, uiApp.hasUnsavedEdits())
+	}
+	// Undoing reverts the inherited orientation back to 0°/unflipped; flipping inside Quick Edit then mutates Recipe and marks dirty.
+	uiApp.performUndo(nil)
+	tt.Frame()
+	if st.Viewport.Rotation90 != 0 || st.Viewport.FlipH || st.Viewport.FlipV || uiApp.Recipe.FlipH || uiApp.Recipe.FlipV || uiApp.hasUnsavedEdits() {
+		t.Fatalf("Undo must revert inherited orientation cleanly: vp=(%d,%v,%v) rec=(%d,%v,%v) dirty=%v",
+			st.Viewport.Rotation90, st.Viewport.FlipH, st.Viewport.FlipV, uiApp.editRotation90, uiApp.Recipe.FlipH, uiApp.Recipe.FlipV, uiApp.hasUnsavedEdits())
 	}
 	tt.Key(0, myui.KeyH)
 	tt.Frame()

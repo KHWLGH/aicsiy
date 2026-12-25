@@ -120,8 +120,9 @@ type Settings struct {
 	WheelMode          WheelBehavior  `json:"wheel_mode"`           // 0=Zoom, 1=Prev/Next Image
 	OpenTarget         OpenTargetMode `json:"open_target"`          // 0=Ask, 1=Replace Current, 2=New Window
 	OpenView           OpenViewMode   `json:"open_view"`            // 0=Standard Viewing, 1=Pure Canvas
-	DefaultActual       bool           `json:"default_actual"`        // false=Fit Safe Stage, true=1:1 Actual Pixels
-	FitNoUpscale        bool           `json:"fit_no_upscale"`        // When true, Fit mode never upscales small images past 100% physical pixels
+	DefaultActual          bool           `json:"default_actual"`                 // false=Fit Safe Stage, true=1:1 Actual Pixels
+	DefaultFitWidth        bool           `json:"default_fit_width,omitempty"`    // When true (and !DefaultActual), open images in Fit-Width reading mode
+	FitNoUpscale           bool           `json:"fit_no_upscale"`                 // When true, Fit mode never upscales small images past 100% physical pixels
 	LockZoom            bool           `json:"lock_zoom"`             // Preserve zoom & pan across image switches (ideal for comparisons / manga)
 	Pixelated           bool           `json:"pixelated"`             // Nearest-neighbor crisp pixel zoom
 	ShowAlphaGrid       bool           `json:"show_alpha_grid"`       // Show subtle checkerboard strictly inside transparent image bounds
@@ -149,10 +150,10 @@ type Settings struct {
 	ArchiveSpillQuotaMB    int               `json:"archive_spill_quota_mb,omitempty"` // Temp disk cache budget for solid archives [32..2048] MiB (default 256)
 	AutoCheckUpdates       bool              `json:"auto_check_updates"`               // Opt-in automatic background update check (default false)
 	IncludePrereleases     bool              `json:"include_prereleases"`              // Opt-in beta / prerelease update channel (default false)
-	GitHubMirrorURL        string            `json:"github_mirror_url,omitempty"`      // Optional custom HTTPS GitHub acceleration mirror prefix or {url} template
 	SkippedUpdateVersion   string            `json:"skipped_update_version,omitempty"` // User-skipped latest version tag/semver
 	LastUpdateCheckUnix    int64             `json:"last_update_check_unix,omitempty"` // Unix timestamp of last successful update check
-	Keybindings            map[string]string `json:"keybindings,omitempty"`    // Custom shortcut overrides ("none" = unbound)
+	Keybindings            map[string]string `json:"keybindings,omitempty"`              // Custom shortcut overrides ("none" = unbound)
+	DisableShortcutAliases bool              `json:"disable_shortcut_aliases,omitempty"` // When true, disables built-in ergonomic secondary key aliases (F/A/D/PgUp/PgDn/Alt+Enter/Mod+Shift+Z)
 	CustomColors           []string          `json:"custom_colors,omitempty"`
 }
 
@@ -257,12 +258,10 @@ func (s *Settings) Sanitize() {
 	if s.OpenView > OpenViewPureCanvas {
 		s.OpenView = OpenViewStandard
 	}
-	s.SkippedUpdateVersion = strings.TrimSpace(s.SkippedUpdateVersion)
-	if normMirror, err := platform.NormalizeGitHubMirrorURL(s.GitHubMirrorURL); err == nil {
-		s.GitHubMirrorURL = normMirror
-	} else {
-		s.GitHubMirrorURL = ""
+	if s.DefaultActual && s.DefaultFitWidth {
+		s.DefaultFitWidth = false
 	}
+	s.SkippedUpdateVersion = strings.TrimSpace(s.SkippedUpdateVersion)
 	if s.LastUpdateCheckUnix < 0 {
 		s.LastUpdateCheckUnix = 0
 	}

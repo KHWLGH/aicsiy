@@ -140,6 +140,14 @@ func (a *AppUI) shortcutActionTitle(id app.ShortcutID) string {
 		return tr.ScGallery
 	case app.ShortcutDualCompare:
 		return tr.ScDualCompare
+	case app.ShortcutCompareFocus:
+		return tr.ScCompareFocus
+	case app.ShortcutCompareSwap:
+		return tr.ScCompareSwap
+	case app.ShortcutCompareLayout:
+		return tr.ScCompareLayout
+	case app.ShortcutCompareSync:
+		return tr.ScCompareSync
 	case app.ShortcutSlideshow:
 		return tr.ScSlideshow
 	case app.ShortcutRenameFile:
@@ -231,18 +239,19 @@ func (a *AppUI) matchShortcut(c *myui.Context, id app.ShortcutID, allowRepeat bo
 	if !isDef {
 		return false
 	}
-	// Built-in ergonomic secondary keys active strictly when the shortcut remains at factory default:
-	switch id {
-	case app.ShortcutInspector:
-		return c.Shortcut(myui.Alt, myui.KeyEnter)
-	case app.ShortcutRedo:
-		return !inText && c.Shortcut(myui.Cmd|myui.Shift, myui.KeyZ)
-	case app.ShortcutFitStage:
-		return !inText && c.Shortcut(0, myui.KeyF)
-	case app.ShortcutPrevImage:
-		return !inText && (c.Shortcut(0, myui.KeyA) || c.Shortcut(0, myui.KeyPageUp) || c.Shortcut(0, myui.KeyBack))
-	case app.ShortcutNextImage:
-		return !inText && (c.Shortcut(0, myui.KeyD) || c.Shortcut(0, myui.KeyPageDown) || c.Shortcut(0, myui.KeyForward))
+	// Built-in ergonomic secondary keys active strictly when the shortcut remains at factory default,
+	// aliases are enabled, and no primary shortcut in an overlapping scope claims the same chord:
+	for _, al := range app.ShortcutAliasesFor(id) {
+		if !a.State.Settings.IsAliasActive(al) {
+			continue
+		}
+		alSysMod := al.Chord.Mods&(myui.Ctrl|myui.Alt|myui.Super) != 0
+		if inText && alSysMod && isTextEditChord(al.Chord) {
+			continue
+		}
+		if (!inText || alSysMod) && c.Shortcut(al.Chord.Mods, al.Chord.Key) {
+			return true
+		}
 	}
 	return false
 }
@@ -430,6 +439,12 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 		app.ShortcutTrashFile,
 		app.ShortcutPermDelete,
 	}
+	compareGroup := []app.ShortcutID{
+		app.ShortcutCompareFocus,
+		app.ShortcutCompareSwap,
+		app.ShortcutCompareLayout,
+		app.ShortcutCompareSync,
+	}
 	editGroup := []app.ShortcutID{
 		app.ShortcutQuickEdit,
 		app.ShortcutCropTab,
@@ -608,12 +623,14 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 										return true
 									}
 									chord := app.KeyChord{Mods: ev.Mods, Key: ev.Key}
-									displaced := st.Settings.SetShortcut(id, chord)
+									displaced, shadowedAlias := st.Settings.SetShortcutWithAlias(id, chord)
 									st.PersistSettings()
 									a.recordingShortcut = ""
 									newDisp := st.Settings.ShortcutLabel(id)
 									if displaced != "" {
 										a.toastShortcut(nil, fmt.Sprintf(tr.ToastScConflictFmt, title, newDisp, a.shortcutActionTitle(displaced)))
+									} else if shadowedAlias != "" {
+										a.toastShortcut(nil, fmt.Sprintf(tr.ToastScAliasShadowFmt, title, newDisp, a.shortcutActionTitle(shadowedAlias)))
 									} else {
 										a.toastShortcut(nil, fmt.Sprintf(tr.ToastScReboundFmt, title, newDisp))
 									}
@@ -656,6 +673,93 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 	}
 
 	renderShortcutGroup(tr.CatViewing, "set-sc-view", viewGroup)
+	renderShortcutGroup(tr.MenuDualCompare, "set-sc-compare", compareGroup)
 	renderShortcutGroup(tr.HintQuickEdit, "set-sc-edit", editGroup)
 	renderShortcutGroup(tr.SetSecFileSystem, "set-sc-sys", sysGroup)
+
+	// Collapsible Secondary Ergonomic Keys section (shows all built-in secondary aliases + enable toggle)
+	aliases := app.ShortcutAliases()
+	visibleAliases := make([]app.ShortcutAliasDef, 0, len(aliases))
+	for _, al := range aliases {
+		if q == "" {
+			visibleAliases = append(visibleAliases, al)
+			continue
+		}
+		targetTitle := strings.ToLower(a.shortcutActionTitle(al.TargetID))
+		aliasDisp := strings.ToLower(formatPlatformShortcutText(app.FormatChordDisplay(al.Chord)))
+		if strings.Contains(targetTitle, q) || strings.Contains(aliasDisp, q) || strings.Contains(strings.ToLower(tr.ScAliasesHeading), q) {
+			visibleAliases = append(visibleAliases, al)
+		}
+	}
+	if len(visibleAliases) > 0 {
+		aliasesEnabled := !st.Settings.DisableShortcutAliases
+		expanded := a.shortcutAliasesExpanded || q != ""
+		myui.Column(c.Key("set-sc-aliases-sec")).FillWidth().Gap(7).Children(func() {
+			settingsGroup(c, "set-sc-aliases", incContrast, func() {
+				hdrRow := myui.Row(c.Key("sc-aliases-hdr")).
+					FillWidth().MinHeight(56).Padding(10, rowPadRight, 10, rowPadLeft).Gap(12).
+					AlignItems(myui.Center)
+				hdrRow.Children(func() {
+					expBtn := myui.Row(c.Key("sc-aliases-expand")).
+						Grow(1).MinWidth(0).Gap(10).AlignItems(myui.Center).
+						Cursor(myui.CursorPointer).Label(tr.ScAliasesHeading)
+					expBtn.Children(func() {
+						chev := IconChevronRight
+						if expanded {
+							chev = IconChevronDown
+						}
+						myui.Icon(c, chev).Size(12, 12).TextColor(ColorTextMuted).Shrink(0)
+						myui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+							myui.Text(c, tr.ScAliasesHeading).FontSize(13.5).FontWeight(500).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle()
+							myui.Text(c, tr.ScAliasesSub).FontSize(11.5).LineHeight(1.3).TextColor(ColorTextMuted)
+						})
+					})
+					if expBtn.Clicked() {
+						a.shortcutAliasesExpanded = !a.shortcutAliasesExpanded
+					}
+
+					togWrap := myui.Box(c.Key("sc-aliases-toggle")).
+						Padding(4).Cursor(myui.CursorPointer).Shrink(0).
+						Label(tr.ScAliasesHeading + " Toggle")
+					togWrap.Children(func() {
+						settingsToggleSwitch(c, "sc-aliases-switch", aliasesEnabled, togWrap.Hovered(), togWrap.Pressed())
+					})
+					if togWrap.Clicked() {
+						st.Settings.DisableShortcutAliases = !st.Settings.DisableShortcutAliases
+						st.PersistSettings()
+					}
+				})
+
+				if expanded {
+					for _, al := range visibleAliases {
+						settingsDivider(c)
+						title := a.shortcutActionTitle(al.TargetID)
+						disp := formatPlatformShortcutText(app.FormatChordDisplay(al.Chord))
+						active := st.Settings.IsAliasActive(al)
+						shadowedBy := st.Settings.AliasShadowedBy(al)
+						row := myui.Row(c.Key("sc-alias-row-"+string(al.TargetID)+"-"+al.Spec)).
+							FillWidth().Height(42).Padding(0, rowPadRight, 0, rowPadLeft+22).Gap(rowGap).
+							AlignItems(myui.Center)
+						if !aliasesEnabled {
+							row.Opacity(0.55)
+						}
+						row.Children(func() {
+							myui.Text(c, title).Grow(1).MinWidth(0).FontSize(12.5).FontWeight(400).TextColor(ColorTextSecondary).SingleLine().TruncateMiddle()
+							if aliasesEnabled && (!active || shadowedBy != "") {
+								myui.Box(c).Padding(2, 6).Radius(4).Background(ColorSurfaceSubtle).Shrink(0).Children(func() {
+									myui.Text(c, tr.ScAliasShadowed).FontSize(10.5).TextColor(ColorTextMuted).NoWrap()
+								})
+							}
+							myui.Row(c).MinWidth(min(bindMinW, 76)).Height(25).Padding(0, 8).
+								AlignItems(myui.Center).Justify(myui.Center).Shrink(0).
+								Radius(RadiusControl).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).
+								Children(func() {
+									myui.Text(c, disp).FontSize(11).FontWeight(500).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextSecondary).NoWrap()
+								})
+						})
+					}
+				}
+			})
+		})
+	}
 }

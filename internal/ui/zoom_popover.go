@@ -3,6 +3,8 @@ package ui
 import (
 	"fmt"
 	"math"
+	"strconv"
+	"strings"
 
 	"aicsiy/internal/app"
 
@@ -19,8 +21,11 @@ const (
 // ZoomUIState tracks zoom percentage scrubbing, menu popover state, and inline logarithmic slider dragging.
 type ZoomUIState struct {
 	inspectOpen   bool
+	compareOpen   bool
 	quickEditOpen bool
 	annotateOpen  bool
+
+	customDraft string
 
 	scrubbing       bool
 	scrubMoved      bool
@@ -39,6 +44,8 @@ func zoomPctKey(anchorID string) string {
 	switch anchorID {
 	case "inspect":
 		return "zoom-pct-inspect"
+	case "compare":
+		return "compare-zoom-pct"
 	case "quickedit":
 		return "zoom-pct-quickedit"
 	case "annotate":
@@ -50,6 +57,8 @@ func zoomPctKey(anchorID string) string {
 
 func (z *ZoomUIState) openPtr(anchorID string) *bool {
 	switch anchorID {
+	case "compare":
+		return &z.compareOpen
 	case "quickedit":
 		return &z.quickEditOpen
 	case "annotate":
@@ -60,16 +69,31 @@ func (z *ZoomUIState) openPtr(anchorID string) *bool {
 }
 
 func (z *ZoomUIState) closeAll() bool {
-	was := z.inspectOpen || z.quickEditOpen || z.annotateOpen
+	was := z.inspectOpen || z.compareOpen || z.quickEditOpen || z.annotateOpen
 	z.inspectOpen = false
+	z.compareOpen = false
 	z.quickEditOpen = false
 	z.annotateOpen = false
+	z.customDraft = ""
 	z.dialDragging = false
 	return was
 }
 
 func (z *ZoomUIState) anyOpen() bool {
-	return z.inspectOpen || z.quickEditOpen || z.annotateOpen
+	return z.inspectOpen || z.compareOpen || z.quickEditOpen || z.annotateOpen
+}
+
+func parseZoomPercentInput(raw string) (float64, bool) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimSpace(strings.TrimSuffix(s, "%"))
+	if s == "" {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return 0, false
+	}
+	return clampF64(v, float64(app.MinZoomScale)*100.0, float64(app.MaxZoomScale)*100.0), true
 }
 
 // handleCanvasWheelZoom applies cursor-anchored zoom for mouse wheel & trackpad scroll events.
@@ -129,9 +153,23 @@ func (a *AppUI) buildLogZoomTrack(
 	stageW, stageH, imgW, imgH float32,
 	insets app.SafeInsets,
 ) {
-	st := a.State
-	ds := st.Viewport.DeviceRatio()
-	fitScalePhys := st.Viewport.FitScale(stageW, stageH, imgW, imgH, insets) * ds
+	a.buildLogZoomTrackForViewport(c, key, width, &a.State.Viewport, stageW, stageH, imgW, imgH, insets, nil)
+}
+
+func (a *AppUI) buildLogZoomTrackForViewport(
+	c *myui.Context,
+	key string,
+	width float32,
+	vp *app.Viewport,
+	stageW, stageH, imgW, imgH float32,
+	insets app.SafeInsets,
+	onChanged func(),
+) {
+	if vp == nil {
+		return
+	}
+	ds := vp.DeviceRatio()
+	fitScalePhys := vp.FitScale(stageW, stageH, imgW, imgH, insets) * ds
 	fitLogT := scaleToLogSlider(fitScalePhys)
 	oneLogT := scaleToLogSlider(1.0)
 
@@ -160,16 +198,25 @@ func (a *AppUI) buildLogZoomTrack(
 		gentleSnap := mods&(myui.Shift|myui.Alt) == 0
 		if gentleSnap {
 			if math.Abs(t-fitLogT) <= 0.016 {
-				st.Viewport.Fit()
+				vp.Fit()
+				if onChanged != nil {
+					onChanged()
+				}
 				return
 			}
 			if math.Abs(t-oneLogT) <= 0.016 {
-				st.Viewport.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, st.Viewport.ActualScale(), false, insets)
+				vp.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, vp.ActualScale(), false, insets)
+				if onChanged != nil {
+					onChanged()
+				}
 				return
 			}
 		}
 		nextPhysScale := logSliderToScale(t)
-		st.Viewport.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, nextPhysScale/ds, false, insets)
+		vp.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, nextPhysScale/ds, false, insets)
+		if onChanged != nil {
+			onChanged()
+		}
 	}
 
 	vernier.HandleInput(func(ev myui.InputEvent) bool {
@@ -185,12 +232,15 @@ func (a *AppUI) buildLogZoomTrack(
 				a.zoom.dialDragging = false
 				cx, cy := app.AnchorCenter(stageW, stageH, insets)
 				if a.zoom.wasAtFitOnDown {
-					st.Viewport.Fit()
+					vp.Fit()
 				}
-				st.Viewport.ToggleFitOrActual(cx, cy, stageW, stageH, imgW, imgH, insets)
+				vp.ToggleFitOrActual(cx, cy, stageW, stageH, imgW, imgH, insets)
+				if onChanged != nil {
+					onChanged()
+				}
 				return true
 			}
-			a.zoom.wasAtFitOnDown = st.Viewport.IsAtFit(stageW, stageH, imgW, imgH, insets)
+			a.zoom.wasAtFitOnDown = vp.IsAtFit(stageW, stageH, imgW, imgH, insets)
 			a.zoom.dialDragging = true
 			applyTrackPointer(ev.X, ev.Mods)
 			return true
@@ -211,13 +261,15 @@ func (a *AppUI) buildLogZoomTrack(
 			}
 		case myui.InputScroll:
 			a.noteInteractiveGesture(ev.Time)
-			a.stepZoomPillByScroll(ev, stageW, stageH, imgW, imgH, insets)
+			if a.stepViewportZoomByScroll(ev, vp, stageW, stageH, imgW, imgH, insets) && onChanged != nil {
+				onChanged()
+			}
 			return true
 		}
 		return false
 	})
 
-	curScalePhys := st.Viewport.EffectiveScale(stageW, stageH, imgW, imgH, insets) * ds
+	curScalePhys := vp.EffectiveScale(stageW, stageH, imgW, imgH, insets) * ds
 	curLogT := scaleToLogSlider(curScalePhys)
 	hot := vernier.Hovered() || a.zoom.dialDragging
 
@@ -264,7 +316,7 @@ func (a *AppUI) buildInlineZoomBar(
 }
 
 // buildZoomCluster renders the compact clickable/scrubbable percentage trigger (e.g. "36%")
-// paired with a crisp vertical Studio Dropdown Menu (replacing the legacy bulky 296px floating pill popover).
+// paired with a crisp vertical Studio Dropdown Menu for the primary viewport.
 func (a *AppUI) buildZoomCluster(
 	c *myui.Context,
 	anchorID string,
@@ -272,10 +324,27 @@ func (a *AppUI) buildZoomCluster(
 	insets app.SafeInsets,
 	compact bool,
 ) {
-	st := a.State
+	a.buildZoomClusterForViewport(c, anchorID, &a.State.Viewport, stageW, stageH, imgW, imgH, insets, compact, nil)
+}
+
+func (a *AppUI) buildZoomClusterForViewport(
+	c *myui.Context,
+	anchorID string,
+	vp *app.Viewport,
+	stageW, stageH, imgW, imgH float32,
+	insets app.SafeInsets,
+	compact bool,
+	onChanged func(),
+) {
+	if vp == nil {
+		return
+	}
 	tr := a.tr()
 
-	pct := st.Viewport.Percent(stageW, stageH, imgW, imgH, insets)
+	pct := 100
+	if imgW > 0 && imgH > 0 {
+		pct = vp.Percent(stageW, stageH, imgW, imgH, insets)
+	}
 	openPtr := a.zoom.openPtr(anchorID)
 
 	pctMinW := float32(48)
@@ -320,13 +389,16 @@ func (a *AppUI) buildZoomCluster(
 				a.zoom.scrubMoved = false
 				a.zoom.closeAll()
 				cx, cy := app.AnchorCenter(stageW, stageH, insets)
-				st.Viewport.ToggleFitOrActual(cx, cy, stageW, stageH, imgW, imgH, insets)
+				vp.ToggleFitOrActual(cx, cy, stageW, stageH, imgW, imgH, insets)
+				if onChanged != nil {
+					onChanged()
+				}
 				return true
 			}
 			a.zoom.scrubbing = true
 			a.zoom.scrubMoved = false
 			a.zoom.scrubStartX = ev.X
-			a.zoom.scrubStartScale = st.Viewport.EffectiveScale(stageW, stageH, imgW, imgH, insets)
+			a.zoom.scrubStartScale = vp.EffectiveScale(stageW, stageH, imgW, imgH, insets)
 			return true
 		case myui.InputPointerMove:
 			if !a.zoom.scrubbing {
@@ -343,7 +415,10 @@ func (a *AppUI) buildZoomCluster(
 			}
 			if a.zoom.scrubMoved {
 				target := a.zoom.scrubStartScale * float32(math.Exp(float64(dx)*0.0045))
-				st.Viewport.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, target, false, insets)
+				vp.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, target, false, insets)
+				if onChanged != nil {
+					onChanged()
+				}
 			}
 			return true
 		case myui.InputPointerUp:
@@ -358,13 +433,16 @@ func (a *AppUI) buildZoomCluster(
 				a.zoom.closeAll()
 				if want {
 					a.historyPopoverOpen = false
+					a.zoom.customDraft = ""
 				}
 				*openPtr = want
 			}
 			return true
 		case myui.InputScroll:
 			a.noteInteractiveGesture(ev.Time)
-			a.stepZoomPillByScroll(ev, stageW, stageH, imgW, imgH, insets)
+			if a.stepViewportZoomByScroll(ev, vp, stageW, stageH, imgW, imgH, insets) && onChanged != nil {
+				onChanged()
+			}
 			return true
 		}
 		return false
@@ -378,44 +456,47 @@ func (a *AppUI) buildZoomCluster(
 		myui.Icon(c, IconChevronDown).Size(9, 9).TextColor(ColorTextMuted).Shrink(0)
 	})
 
-	// Sleek vertical Studio Zoom Dropdown Menu (156px wide, compact rows with active checkmarks)
+	// Sleek vertical Studio Zoom Dropdown Menu (172px wide, compact rows with active checkmarks & exact % entry)
 	myui.PopoverBase(c, pctBtn, openPtr, func(panel myui.Element) {
-		if anchorID == "inspect" {
+		if anchorID == "inspect" || anchorID == "compare" {
 			panel.AttachTo(pctBtn, myui.AnchorTop, myui.AnchorBottom).Margin(0, 0, 8, 0)
 		} else {
 			panel.AttachTo(pctBtn, myui.AnchorBottom, myui.AnchorTop).Margin(8, 0, 0, 0)
 		}
-		panel.Width(164).Padding(4).Gap(2).Label(tr.ZoomFineHeading)
+		panel.Width(172).Padding(4).Gap(2).Label(tr.ZoomFineHeading)
 		a.styleAcrylicPopover(panel, RadiusContainer)
 
-		isFit := st.Viewport.IsAtFit(stageW, stageH, imgW, imgH, insets)
-		curPct := st.Viewport.Percent(stageW, stageH, imgW, imgH, insets)
-		ds := st.Viewport.DeviceRatio()
+		isFit := vp.IsAtFit(stageW, stageH, imgW, imgH, insets)
+		curPct := pct
+		ds := vp.DeviceRatio()
 
 		stops := []struct {
-			key      string
-			label    string
-			shortcut string
-			fit      bool
-			fitWidth bool
-			scale    float32
+			key       string
+			label     string
+			shortcut  string
+			fit       bool
+			fitWidth  bool
+			fitHeight bool
+			scale     float32
 		}{
-			{"fit", tr.Fit, "0", true, false, 0},
-			{"fitw", tr.ZoomStopFitWidth, "W", false, true, 0},
-			{"0.5x", "50%", "", false, false, 0.5},
-			{"1x", "100%", "1", false, false, 1.0},
-			{"2x", "200%", "", false, false, 2.0},
-			{"4x", "400%", "", false, false, 4.0},
+			{"fit", tr.Fit, a.scLabel(app.ShortcutFitStage), true, false, false, 0},
+			{"fitw", tr.ZoomStopFitWidth, a.scLabel(app.ShortcutFitWidth), false, true, false, 0},
+			{"fith", tr.ZoomStopFitHeight, "", false, false, true, 0},
+			{"0.5x", "50%", "", false, false, false, 0.5},
+			{"1x", "100%", a.scLabel(app.ShortcutActualSize), false, false, false, 1.0},
+			{"2x", "200%", "", false, false, false, 2.0},
+			{"4x", "400%", "", false, false, false, 4.0},
 		}
 
 		for idx, pr := range stops {
 			pr := pr
-			if idx == 2 {
+			if idx == 3 {
 				myui.Box(c).FillWidth().Height(1).Margin(2, 6).Background(ColorHairline)
 			}
 			act := (pr.fit && isFit) ||
-				(pr.fitWidth && st.Viewport.FitWidthMode) ||
-				(!pr.fit && !pr.fitWidth && !isFit && !st.Viewport.FitWidthMode && curPct == int(math.Round(float64(pr.scale)*100)))
+				(pr.fitWidth && vp.FitWidthMode) ||
+				(pr.fitHeight && vp.FitHeightMode) ||
+				(!pr.fit && !pr.fitWidth && !pr.fitHeight && !isFit && !vp.FitWidthMode && !vp.FitHeightMode && curPct == int(math.Round(float64(pr.scale)*100)))
 
 			row := myui.Row(c.Key("zf-pre-"+pr.key)).
 				FillWidth().Height(26).Padding(0, 8).Gap(6).
@@ -434,7 +515,7 @@ func (a *AppUI) buildZoomCluster(
 					}
 				})
 				tv := myui.Text(c, pr.label).Grow(1).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
-				if !pr.fit && !pr.fitWidth {
+				if !pr.fit && !pr.fitWidth && !pr.fitHeight {
 					tv.Font(FontMono).FontFeatures("tnum")
 				}
 				if pr.shortcut != "" {
@@ -443,21 +524,59 @@ func (a *AppUI) buildZoomCluster(
 			})
 			if row.Clicked() && imgW > 0 {
 				if pr.fit {
-					st.Viewport.Fit()
+					vp.Fit()
 				} else if pr.fitWidth {
-					st.Viewport.FitWidth(stageW, stageH, imgW, imgH, insets)
+					vp.FitWidth(stageW, stageH, imgW, imgH, insets)
+				} else if pr.fitHeight {
+					vp.FitHeight(stageW, stageH, imgW, imgH, insets)
 				} else {
-					st.Viewport.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, pr.scale/ds, false, insets)
+					vp.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, pr.scale/ds, false, insets)
+				}
+				if onChanged != nil {
+					onChanged()
 				}
 				*openPtr = false
+				a.zoom.customDraft = ""
 			}
 		}
 
-		// When inline slider isn't visible (narrow inspect or top-right edit trigger), include compact slider row at bottom
-		if anchorID != "inspect" || compact {
+		// Compact single-line exact zoom percentage entry (Enter applies, Esc cancels)
+		myui.Box(c).FillWidth().Height(1).Margin(2, 6).Background(ColorHairline)
+		myui.Box(c).FillWidth().Padding(1, 4).Children(func() {
+			inpWrap := myui.Row(c.Key("zf-custom-row-"+anchorID)).
+				FillWidth().Height(26).Padding(0, 7).Gap(4).
+				AlignItems(myui.Center).Radius(RadiusControl).
+				Background(ColorMatteTrackBg).Border(1, ColorMatteBorder)
+			inpWrap.Children(func() {
+				inp := myui.TextInputBase(c.Key("zf-custom-pct-"+anchorID), &a.zoom.customDraft).
+					Grow(1).MinWidth(0).Height(22).Padding(0).
+					FontSize(11.5).Font(FontMono).FontFeatures("tnum").
+					Background(myui.Transparent).Border(0, myui.Transparent).
+					FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
+					Placeholder(tr.ZoomCustomPlaceholder).
+					Label(tr.ZoomCustomPlaceholder)
+				if inp.Focused() {
+					inpWrap.Border(1, ColorAccentBorder)
+				}
+				myui.Text(c, "%").FontSize(11).Font(FontMono).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+				if inp.Submitted() {
+					if targetPct, ok := parseZoomPercentInput(a.zoom.customDraft); ok && imgW > 0 {
+						vp.SetScaleContinuous(-1, -1, stageW, stageH, imgW, imgH, (float32(targetPct)/100.0)/ds, false, insets)
+						if onChanged != nil {
+							onChanged()
+						}
+					}
+					*openPtr = false
+					a.zoom.customDraft = ""
+				}
+			})
+		})
+
+		// When inline slider isn't visible (narrow inspect/compare or top-right edit trigger), include compact slider row at bottom
+		if (anchorID != "inspect" && anchorID != "compare") || compact {
 			myui.Box(c).FillWidth().Height(1).Margin(2, 6).Background(ColorHairline)
 			myui.Box(c).FillWidth().Padding(2, 4).Children(func() {
-				a.buildLogZoomTrack(c, "zoom-vernier-dial", 0, stageW, stageH, imgW, imgH, insets)
+				a.buildLogZoomTrackForViewport(c, "zoom-vernier-dial", 0, vp, stageW, stageH, imgW, imgH, insets, onChanged)
 			})
 		}
 	})

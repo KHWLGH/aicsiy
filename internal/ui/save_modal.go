@@ -48,6 +48,9 @@ func (a *AppUI) initSaveModalOpts() {
 // destroying animations, multi-page frames, HDR dynamic range, or read-only/unencodable formats.
 func (a *AppUI) canOverwriteCurrent() (bool, string) {
 	tr := a.tr()
+	if a.State.Compare.Active {
+		return false, ""
+	}
 	curPath := a.State.Playlist.Current()
 	if curPath == "" || app.IsTempClipboardPath(curPath) {
 		return false, tr.SaveNoOverwriteTemp
@@ -154,6 +157,10 @@ func (a *AppUI) requestSave(c *myui.Context) {
 	if a.saveInFlight.Load() || !a.State.HasImage() {
 		return
 	}
+	if a.State.Compare.Active {
+		a.saveAsCopyAndFinish(c)
+		return
+	}
 	if a.isEditingMode() || a.hasUnsavedEdits() {
 		a.openSaveChoiceModal(c)
 		return
@@ -240,13 +247,16 @@ func (job imageExport) encode(destination string, overwrite bool, hdrWarning str
 
 func (a *AppUI) startSave(overwrite bool) {
 	state, tr := a.State, a.tr()
-	source := state.Playlist.Current()
-	status, asset, _ := state.CurrentAsset()
+	inCompare := state.Compare.Active
+	source := a.activeTargetPath()
+	status, asset, _ := a.activeAsset()
 	if status != cache.StateReady || asset == nil || !platform.EqualPath(asset.Path, source) {
 		a.pushToast(tr.SaveNotReady)
 		return
 	}
-	if overwrite {
+	if inCompare {
+		overwrite = false
+	} else if overwrite {
 		if ok, reason := a.canOverwriteCurrent(); !ok {
 			a.pushToast(reason)
 			overwrite = false
@@ -264,12 +274,18 @@ func (a *AppUI) startSave(overwrite bool) {
 	if prompt == savePromptNone {
 		strip = !state.Settings.PreserveMetadata
 	}
+	rec, rot90, anns := a.effectiveExportState()
+	snap := editSnapshot{
+		recipe:      rec,
+		rotation90:  rot90,
+		annotations: editor.AnnotationStack{Items: anns},
+	}
 	job := imageExport{
-		editSnapshot: a.currentEditSnapshot(), source: source, page: asset.PageIndex, frame: a.captureCurrentAnimFrame(),
+		editSnapshot: snap, source: source, page: asset.PageIndex, frame: captureAssetAnimFrame(asset),
 		size: asset.FileSize, modified: asset.SourceModified,
 		options: editor.ExportOptions{
 			Quality: state.Settings.JPEGQuality, PreserveMetadata: !strip, StripEXIF: strip, SourcePath: source,
-			StripThumbnail: a.Recipe.HasColorEdits() || a.Recipe.HasGeometryEdits() || a.Recipe.HasResizeEdits() || a.hasAnnotations() || a.editRotation90 != 0,
+			StripThumbnail: rec.HasColorEdits() || rec.HasGeometryEdits() || rec.HasResizeEdits() || len(anns) > 0 || rot90 != 0,
 		},
 	}
 	a.clearSavePrompt()
@@ -367,7 +383,7 @@ func (a *AppUI) startSave(overwrite bool) {
 }
 
 func (a *AppUI) needsHDRCopy(ext string) bool {
-	_, asset, _ := a.State.CurrentAsset()
+	_, asset, _ := a.activeAsset()
 	return asset != nil && asset.IsHDR() && !strings.EqualFold(ext, ".png")
 }
 
@@ -484,6 +500,10 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 				a.saveOverwriteAndFinish(c)
 				return
 			}
+			if (dirty || a.savePrompt == savePromptSidebar) && backdrop.OverlayShortcut(0, myui.KeyEnter) {
+				a.saveAsCopyAndFinish(c)
+				return
+			}
 
 			panel.Children(func() {
 				// 1. Clean Dialog Body (Header + description + inline privacy option — zero nested card boxes)
@@ -556,7 +576,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 									return
 								}
 							}
-							if studioDialogBtn(c, "save-opt-save-as", tr.SaveAsNewBtn, "", dialogBtnPrimary).Clicked() {
+							if studioDialogBtn(c, "save-opt-save-as", tr.SaveAsNewBtn, "Enter", dialogBtnPrimary).Clicked() {
 								a.saveAsCopyAndFinish(c)
 								return
 							}

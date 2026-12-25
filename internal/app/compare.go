@@ -339,6 +339,8 @@ func SyncCompareViewport(
 
 	dst.FitMode = false
 	dst.FitWidthMode = false
+	dst.FitHeightMode = false
+	dst.FitWidthAlignPending = 0
 	dst.Scale = dstScale
 	dst.OffsetX = normOffX * dstDispW
 	dst.OffsetY = normOffY * dstDispH
@@ -371,6 +373,8 @@ func TransferCompareLayout(v *Viewport, oldW, oldH, newW, newH, imgW, imgH float
 	}
 	v.FitMode = false
 	v.FitWidthMode = false
+	v.FitHeightMode = false
+	v.FitWidthAlignPending = 0
 	v.Scale = newScale
 	v.OffsetX = normOffX * ew * newScale
 	v.OffsetY = normOffY * eh * newScale

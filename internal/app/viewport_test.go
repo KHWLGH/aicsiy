@@ -2,6 +2,7 @@ package app
 
 import (
 	"image"
+	"image/png"
 	"math"
 	"os"
 	"path/filepath"
@@ -490,5 +491,100 @@ func TestInspectAndFilmstripActiveInsets(t *testing.T) {
 	st.EnterAnnotate()
 	if got := st.ActiveInsets(); got.Bottom != 64 {
 		t.Fatalf("ActiveInsets() in Annotate = %+v, want Bottom=64", got)
+	}
+}
+
+func TestFitHeightPanoramaAndLockZoomFitWidthAlignment(t *testing.T) {
+	ins := DefaultInspectInsets()
+	stageW, stageH := float32(1280), float32(820)
+	safe := SafeRect(stageW, stageH, ins)
+
+	// 1. FitHeight on an ultra-wide 4000x500 panorama fills safe height and aligns left edge to safe.X.
+	vp := NewViewport()
+	vp.FitHeight(stageW, stageH, 4000, 500, ins)
+	if !vp.FitHeightMode || vp.FitMode || vp.FitWidthMode {
+		t.Fatalf("expected FitHeightMode=true only, got fit=%v fitW=%v fitH=%v", vp.FitMode, vp.FitWidthMode, vp.FitHeightMode)
+	}
+	r := vp.DisplayRect(stageW, stageH, 4000, 500, ins)
+	if math.Abs(float64(r.H-safe.H)) > 0.5 {
+		t.Fatalf("FitHeight height=%.1f want safe.H=%.1f", r.H, safe.H)
+	}
+	if math.Abs(float64(r.X-safe.X)) > 0.5 {
+		t.Fatalf("FitHeight left=%.1f want safe.X=%.1f (panorama must start at left edge)", r.X, safe.X)
+	}
+	// Vertical pan stays locked at 0 while horizontal pan moves smoothly!
+	vp.Pan(-300, 200, stageW, stageH, 4000, 500, ins)
+	if vp.OffsetY != 0 {
+		t.Fatalf("expected FitHeight vertical pan locked to 0, got OffsetY=%.2f", vp.OffsetY)
+	}
+	rPanned := vp.DisplayRect(stageW, stageH, 4000, 500, ins)
+	if rPanned.X >= r.X-100 {
+		t.Fatalf("expected horizontal pan to shift panorama left: before=%.1f after=%.1f", r.X, rPanned.X)
+	}
+
+	// 2. LockZoom=true + FitWidthMode across NextImage / PrevImage:
+	//    next page lands at TOP (never inherits previous page's bottom OffsetY), prev page lands at BOTTOM.
+	dir := t.TempDir()
+	p1 := filepath.Join(dir, "01_tall.png")
+	p2 := filepath.Join(dir, "02_tall.png")
+	writeTinyPNG := func(path string) {
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, image.NewNRGBA(image.Rect(0, 0, 16, 64))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTinyPNG(p1)
+	writeTinyPNG(p2)
+
+	st := NewState(nil)
+	defer st.Cache.Clear()
+	st.Settings.LockZoom = true
+	if !st.OpenPaths([]string{p1, p2}) {
+		t.Fatal("OpenPaths failed")
+	}
+	st.Viewport.FitWidth(stageW, stageH, 400, 3000, ins)
+	// Scroll all the way to the bottom of page 1.
+	st.Viewport.Pan(0, -100000, stageW, stageH, 400, 3000, ins)
+	if st.Viewport.OffsetY >= 0 {
+		t.Fatalf("expected scrolled-to-bottom OffsetY < 0, got %.1f", st.Viewport.OffsetY)
+	}
+
+	// Advance to page 2 -> must land cleanly at top of page 2!
+	if !st.NextImage() {
+		t.Fatal("NextImage failed")
+	}
+	if !st.Viewport.FitWidthMode {
+		t.Fatal("expected LockZoom to preserve FitWidthMode across NextImage")
+	}
+	rNext := st.Viewport.DisplayRect(stageW, stageH, 400, 3000, ins)
+	if math.Abs(float64(rNext.Y-safe.Y)) > 0.5 || st.Viewport.OffsetY <= 0 {
+		t.Fatalf("expected NextImage in LockZoom+FitWidth to align top (r.Y=%.1f safe.Y=%.1f offY=%.1f)", rNext.Y, safe.Y, st.Viewport.OffsetY)
+	}
+
+	// Step back to page 1 -> aligns to bottom of previous page cleanly!
+	if !st.PrevImage() {
+		t.Fatal("PrevImage failed")
+	}
+	rPrev := st.Viewport.DisplayRect(stageW, stageH, 400, 3000, ins)
+	if math.Abs(float64((rPrev.Y+rPrev.H)-(safe.Y+safe.H))) > 0.5 || st.Viewport.OffsetY >= 0 {
+		t.Fatalf("expected PrevImage in LockZoom+FitWidth to align bottom (bottom=%.1f safeBot=%.1f offY=%.1f)", rPrev.Y+rPrev.H, safe.Y+safe.H, st.Viewport.OffsetY)
+	}
+
+	// 3. DefaultFitWidth opens fresh images directly in FitWidthMode aligned to top when LockZoom=false.
+	st.Settings.LockZoom = false
+	st.Settings.DefaultFitWidth = true
+	if !st.NextImage() {
+		t.Fatal("NextImage(DefaultFitWidth) failed")
+	}
+	if !st.Viewport.FitWidthMode || st.Viewport.FitMode {
+		t.Fatalf("expected DefaultFitWidth to start image in FitWidthMode")
+	}
+	rDef := st.Viewport.DisplayRect(stageW, stageH, 400, 3000, ins)
+	if math.Abs(float64(rDef.Y-safe.Y)) > 0.5 {
+		t.Fatalf("expected DefaultFitWidth to align new image to top: r.Y=%.1f safe.Y=%.1f", rDef.Y, safe.Y)
 	}
 }
