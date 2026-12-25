@@ -3,13 +3,11 @@
 package decoder
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
-	"image/color"
 	"math"
 	"runtime"
 	"sync"
@@ -19,8 +17,6 @@ import (
 
 	"aicsiy/internal/radiance"
 	"aicsiy/internal/wincom"
-
-	"github.com/gen2brain/h265/heic"
 )
 
 var (
@@ -117,84 +113,12 @@ func wicWorkerLoop() {
 	}
 }
 
-// walkISOBMFFHeaderBoxes walks top-level ISOBMFF boxes by size, skipping 'mdat' payloads so
-// detection never scans megabytes of compressed bitstream bytes or triggers false marker hits.
-func walkISOBMFFHeaderBoxes(data []byte, fn func(boxType string, payload []byte) bool) {
-	size := uint64(len(data))
-	var pos uint64
-	for range 1024 {
-		if pos+8 > size {
-			return
-		}
-		boxSz := uint64(binary.BigEndian.Uint32(data[pos : pos+4]))
-		boxTyp := string(data[pos+4 : pos+8])
-		hdrLen := uint64(8)
-		if boxSz == 1 {
-			if pos+16 > size {
-				return
-			}
-			boxSz = binary.BigEndian.Uint64(data[pos+8 : pos+16])
-			hdrLen = 16
-		} else if boxSz == 0 {
-			boxSz = size - pos
-		}
-		if boxSz < hdrLen || boxSz > size-pos {
-			return
-		}
-		if boxTyp != "mdat" && boxTyp != "free" && boxTyp != "skip" {
-			if !fn(boxTyp, data[pos+hdrLen:pos+boxSz]) {
-				return
-			}
-		}
-		pos += boxSz
-	}
-}
-
 func isHDRISOBMFF(data []byte) bool {
-	hdr := false
-	walkISOBMFFHeaderBoxes(data, func(boxType string, payload []byte) bool {
-		if boxType != "meta" && boxType != "moov" {
-			return true
-		}
-		if bytes.Contains(payload, []byte("tmap")) || bytes.Contains(payload, []byte("hdrgainmap")) || bytes.Contains(payload, []byte("urn:iso:std:iso:ts:21496")) {
-			hdr = true
-			return false
-		}
-		off := 0
-		for off < len(payload) {
-			idx := bytes.Index(payload[off:], []byte("nclx"))
-			if idx < 0 {
-				break
-			}
-			pos := off + idx + 4
-			if pos+4 <= len(payload) {
-				tr := binary.BigEndian.Uint16(payload[pos+2 : pos+4])
-				if tr == 16 || tr == 18 {
-					hdr = true
-					return false
-				}
-			}
-			off = pos
-		}
-		return true
-	})
-	return hdr
+	return isHDRISOBMFFContainer(data)
 }
 
 func isAnimatedISOBMFF(data []byte) bool {
-	anim := false
-	walkISOBMFFHeaderBoxes(data, func(boxType string, payload []byte) bool {
-		if boxType == "moov" {
-			anim = true
-			return false
-		}
-		if boxType == "ftyp" && bytes.Contains(payload, []byte("avis")) {
-			anim = true
-			return false
-		}
-		return true
-	})
-	return anim
+	return isAnimatedISOBMFFContainer(data)
 }
 
 func canUseFastNative(data []byte, format Format) bool {
@@ -446,14 +370,27 @@ func decodeFastNativeRGBACapped(data []byte, format Format) (out *image.RGBA, ha
 }
 
 // decodeFastNativeFitProxyOriented decodes large (>4.5MP) 8-bit SDR images via WIC directly
-// downscaled to <=maxSide through IWICBitmapScaler (Fant) for JPEG/JXR/BMP/TIFF (avoiding WebP/PNG
-// multi-pass scaler pathologies) and fuses EXIF orientation in a single pass. Returns nil for small
-// images, high-bit-depth/CMYK inputs, WebP/PNG, or extreme aspect ratios so callers decode cleanly.
+// downscaled to <=maxSide through IWICBitmapScaler (Fant) for JPEG/JXR/BMP/TIFF or single-pass
+// strip downsampling for HEIC/AVIF (avoiding WebP/PNG/HEIC/AVIF multi-pass scaler pathologies)
+// and fuses EXIF orientation in a single pass. Returns nil for small images, high-bit-depth/CMYK
+// inputs, WebP/PNG, or extreme aspect ratios so callers decode cleanly.
 func decodeFastNativeFitProxyOriented(data []byte, format Format, orient, maxSide int) (out *image.RGBA, hasAlpha bool, channels, origW, origH int, oriented bool) {
-	if maxSide <= 0 || !canUseFastNative(data, format) || format == FormatWebP || format == FormatPNG {
+	if maxSide <= 0 || format == FormatWebP || format == FormatPNG {
 		return nil, false, 0, 0, 0, false
 	}
-	withWICFrame(data, func(factory, frame uintptr) {
+	if format == FormatAVIF {
+		if !canUseFastNativeThumb(data, FormatAVIF) || !isISOBMFF8Bit(data, FormatAVIF) {
+			return nil, false, 0, 0, 0, false
+		}
+	} else {
+		if !canUseFastNative(data, format) {
+			return nil, false, 0, 0, 0, false
+		}
+		if format == FormatHEIC && !isISOBMFF8Bit(data, FormatHEIC) {
+			return nil, false, 0, 0, 0, false
+		}
+	}
+	withWICFrameFormat(data, format, func(factory, frame uintptr) {
 		var w, h uint32
 		if wincom.Failed(wincom.Call(frame, 3, uintptr(unsafe.Pointer(&w)), uintptr(unsafe.Pointer(&h)))) ||
 			w == 0 || h == 0 || w > maxDecodeDim || h > maxDecodeDim || uint64(w)*uint64(h) > maxDecodePixels {
@@ -474,22 +411,33 @@ func decodeFastNativeFitProxyOriented(data []byte, format Format, orient, maxSid
 		if min(dw, dh) < 512 && min(iw, ih) >= 512 {
 			return
 		}
-		var scaler uintptr
-		if wincom.Failed(wincom.Call(factory, 11, uintptr(unsafe.Pointer(&scaler)))) {
-			return
+		var rgba *image.RGBA
+		if format == FormatHEIC || format == FormatAVIF {
+			// Stream sequential <=6 MiB strips via wicStripPool instead of IWICBitmapScaler
+			// so Windows HEIF/AV1 codecs never trigger multi-pass re-decoding stalls.
+			// Windows HEIF/AV1 WIC codecs already apply container rotation.
+			if nrgba := copyAndDownsampleWICThumb(factory, frame, iw, ih, pf, maxSide); nrgba != nil {
+				rgba = premulOwnedNRGBAToRGBA(nrgba)
+				oriented = true
+			}
+		} else {
+			var scaler uintptr
+			if wincom.Failed(wincom.Call(factory, 11, uintptr(unsafe.Pointer(&scaler)))) {
+				return
+			}
+			defer wincom.Release(scaler)
+			// WICBitmapInterpolationModeFant (3) unlocks native JPEG DCT downscale (~2x faster than full
+			// decode) with proper area anti-aliasing and ~9x lower memory allocation.
+			if wincom.Failed(wincom.Call(scaler, 8, frame, uintptr(dw), uintptr(dh), 3)) {
+				return
+			}
+			rgba = copyWICSourceToRGBAOriented(factory, scaler, dw, dh, orient)
 		}
-		defer wincom.Release(scaler)
-		// WICBitmapInterpolationModeFant (3) unlocks native JPEG DCT downscale (~2x faster than full
-		// decode) with proper area anti-aliasing and ~9x lower memory allocation.
-		if wincom.Failed(wincom.Call(scaler, 8, frame, uintptr(dw), uintptr(dh), 3)) {
-			return
-		}
-		rgba := copyWICSourceToRGBAOriented(factory, scaler, dw, dh, orient)
 		if rgba == nil {
 			return
 		}
 		origW, origH = iw, ih
-		if orient >= 2 && orient <= 8 {
+		if !oriented && orient >= 2 && orient <= 8 {
 			oriented = true
 			if orient >= 5 {
 				origW, origH = origH, origW
@@ -520,9 +468,9 @@ func decodeFastNativeRGBACappedOriented(data []byte, format Format, orient int) 
 	}
 	if format == FormatHEIC {
 		// Some Windows HEIF WIC codecs expose an 8-bit pixel format even for 10/12-bit HEIC sources,
-		// silently truncating high-bit-depth SDR photos; fall back to pure-Go h265 when >8-bit.
-		cfg, err := heic.DecodeConfig(bytes.NewReader(data))
-		if err != nil || cfg.ColorModel != color.NRGBAModel {
+		// silently truncating high-bit-depth SDR photos; probe ISOBMFF hvcC/pixi in O(header) bytes
+		// and fall back to pure-Go h265 whenever >8-bit.
+		if !isISOBMFF8Bit(data, FormatHEIC) {
 			return nil, false, 0, 0, 0, false
 		}
 	}
@@ -814,14 +762,10 @@ func decodeFastNativeNRGBA(data []byte, format Format) (out *image.NRGBA) {
 			return nil
 		}
 	}
+	if format == FormatHEIC && !isISOBMFF8Bit(data, FormatHEIC) {
+		return nil
+	}
 	withWICSDRFrame(data, format, func(factory, frame uintptr, w, h int, pf syscall.GUID) {
-		if format == FormatHEIC {
-			// Some WIC codecs expose an 8-bit pixel format for higher-depth HEIF sources.
-			cfg, err := heic.DecodeConfig(bytes.NewReader(data))
-			if err != nil || cfg.ColorModel != color.NRGBAModel {
-				return
-			}
-		}
 		out = copyWICFrameToNRGBA(factory, frame, w, h, pf)
 	})
 	return out

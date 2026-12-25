@@ -24,7 +24,41 @@ const (
 	aicsiyRawABIVersionV3 = 3
 	aicsiyRawABIVersionV4 = 4
 	aicsiyRawErrCancelled = -100
+
+	// ABI v4 high-bit flags passed in quality parameter of aicsiy_raw_demosaic_v4.
+	RAWFlagDisableAutoExposure uint32 = 1 << 8
+	RAWFlagChromaDenoise       uint32 = 1 << 9
 )
+
+var (
+	rawDisableAutoExposure atomic.Bool
+	rawChromaDenoise       atomic.Bool
+)
+
+// SetRAWDisableAutoExposure controls whether the Rust RAW backend skips automatic p99 exposure
+// lifting to preserve original dark/night-scene tones (default false = backward-compatible).
+func SetRAWDisableAutoExposure(disable bool) { rawDisableAutoExposure.Store(disable) }
+
+// RAWDisableAutoExposure reports whether automatic RAW exposure gain lifting is disabled.
+func RAWDisableAutoExposure() bool { return rawDisableAutoExposure.Load() }
+
+// SetRAWChromaDenoise controls whether the Rust RAW backend applies optional light 5x5 YCbCr
+// chroma denoising during demosaic output (default false).
+func SetRAWChromaDenoise(enable bool) { rawChromaDenoise.Store(enable) }
+
+// RAWChromaDenoise reports whether optional light RAW chroma denoising is enabled.
+func RAWChromaDenoise() bool { return rawChromaDenoise.Load() }
+
+func rawDemosaicQualityFlags(baseQuality uint32) uint32 {
+	q := baseQuality & 0xFF
+	if rawDisableAutoExposure.Load() {
+		q |= RAWFlagDisableAutoExposure
+	}
+	if rawChromaDenoise.Load() {
+		q |= RAWFlagChromaDenoise
+	}
+	return q
+}
 
 type aicsiyRawOutput struct {
 	pixels      uintptr
@@ -353,7 +387,7 @@ func demosaicV4HandleRGBA(ctx context.Context, be fastRAWBackend, handle uintptr
 		return nil, 0, 0, 0, false
 	}
 	rgba := image.NewRGBA(image.Rect(0, 0, int(meta.width), int(meta.height)))
-	rc := be.demosaicV4(handle, halfByte, gamut, 8, 0, cancelPtr, uintptr(unsafe.Pointer(&rgba.Pix[0])), uintptr(len(rgba.Pix)))
+	rc := be.demosaicV4(handle, halfByte, gamut, 8, rawDemosaicQualityFlags(0), cancelPtr, uintptr(unsafe.Pointer(&rgba.Pix[0])), uintptr(len(rgba.Pix)))
 	runtime.KeepAlive(rgba)
 	runtime.KeepAlive(cancelPtr)
 	if rc != 0 || ctx.Err() != nil {
@@ -376,7 +410,7 @@ func demosaicV4HandleNRGBA64(ctx context.Context, be fastRAWBackend, handle uint
 		return nil, false
 	}
 	img16 := image.NewNRGBA64(image.Rect(0, 0, int(meta.width), int(meta.height)))
-	rc := be.demosaicV4(handle, 0, 0, 16, 2, cancelPtr, uintptr(unsafe.Pointer(&img16.Pix[0])), uintptr(len(img16.Pix)))
+	rc := be.demosaicV4(handle, 0, 0, 16, rawDemosaicQualityFlags(2), cancelPtr, uintptr(unsafe.Pointer(&img16.Pix[0])), uintptr(len(img16.Pix)))
 	runtime.KeepAlive(img16)
 	runtime.KeepAlive(cancelPtr)
 	if rc != 0 || ctx.Err() != nil {

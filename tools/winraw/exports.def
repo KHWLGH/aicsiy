@@ -12,3 +12,5 @@ EXPORTS
     aicsiy_raw_open_bytes_v4       @11
     aicsiy_raw_query_dims          @12
     aicsiy_raw_demosaic_v4         @13
+    aicsiy_raw_set_disable_auto_exposure @14
+    aicsiy_raw_set_chroma_denoise  @15

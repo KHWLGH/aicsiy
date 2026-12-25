@@ -978,9 +978,10 @@ func sampleExportClarity(input *image.NRGBA, x, y, radius float64) float64 {
 
 // ExportOptions configures fidelity-preserving image export.
 type ExportOptions struct {
-	Quality             int              // 60..100 for lossy codecs (JPEG, AVIF, JXL, HEIC)
-	PreserveMetadata    bool             // Keep EXIF (Orientation=1), XMP, IPTC, and ICC profiles
-	StripEXIF           bool             // Strip privacy metadata (EXIF, XMP, IPTC) while keeping ICC color profile
+	Quality             int              // 1..100 for WebP (100 = lossless), 60..100 for other lossy codecs (JPEG, AVIF, JXL, HEIC)
+	Lossless            bool             // Prefer lossless encoding when supported (e.g. WebP VP8L)
+	PreserveMetadata    bool             // Keep EXIF (Orientation=1), XMP, IPTC, ICC, and HDR cLLI/mDCV metadata
+	StripEXIF           bool             // Strip privacy metadata (EXIF, XMP, IPTC) while keeping ICC & HDR display metadata
 	StripThumbnail      bool             // Scrub embedded EXIF IFD1 thumbnail when pixels were edited (crop/mosaic/grade)
 	AlphaMatte          *color.RGBA      // Background matte color when flattening alpha to JPEG/BMP (nil = pure white #FFFFFF)
 	Metadata            SourceMetadata   // Pre-extracted metadata (if empty and SourcePath != "", extracted automatically)
@@ -1045,9 +1046,10 @@ func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte,
 	keepMeta := opts.PreserveMetadata || opts.StripEXIF
 	if keepMeta {
 		if opts.StripEXIF {
-			// Strip privacy metadata (EXIF, XMP, IPTC) while keeping ICC color profile for accurate color reproduction.
+			// Strip privacy metadata (EXIF, XMP, ExtendedXMP, IPTC) while keeping ICC & HDR display metadata.
 			meta.EXIF = nil
 			meta.XMP = nil
+			meta.ExtendedXMP = nil
 			meta.IPTC = nil
 		} else {
 			if opts.StripThumbnail && len(meta.EXIF) > 0 {
@@ -1060,6 +1062,9 @@ func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte,
 			}
 			if len(meta.XMP) > 0 {
 				meta.XMP = ResetXMPOrientation(meta.XMP)
+			}
+			if len(meta.ExtendedXMP) > 0 {
+				meta.ExtendedXMP = ResetXMPOrientation(meta.ExtendedXMP)
 			}
 		}
 	} else {
@@ -1120,7 +1125,19 @@ func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte,
 			return nil, err
 		}
 	case ".webp":
-		encoded, err := EncodeWebPLossless(img)
+		webpQuality := opts.Quality
+		if webpQuality <= 0 || webpQuality > 100 {
+			webpQuality = 92
+		}
+		var (
+			encoded []byte
+			err     error
+		)
+		if opts.Lossless || webpQuality >= 100 {
+			encoded, err = EncodeWebPLossless(img)
+		} else {
+			encoded, err = EncodeWebPLossy(img, webpQuality)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1183,6 +1200,8 @@ func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte,
 			}
 			if len(meta.XMP) > 0 {
 				hOpts.XMP = ResetXMPOrientation(meta.XMP)
+			} else if len(meta.ExtendedXMP) > 0 {
+				hOpts.XMP = ResetXMPOrientation(meta.ExtendedXMP)
 			}
 			metaInjected = true
 		}
@@ -1480,6 +1499,13 @@ func encodeHDRHEIC10(hdr *radiance.Image, quality int, meta SourceMetadata) ([]b
 	binary.BigEndian.PutUint16(nclxBody[8:10], 9)
 	nclxBody[10] = 0x80
 	colrIdx := addProp(makeISOBMFFBox("colr", nclxBody[:]), false)
+	var extraHDRProps []byte
+	if clli4 := encodeISOBMFFCLLI(meta.CLLI); len(clli4) == 4 {
+		extraHDRProps = append(extraHDRProps, addProp(makeISOBMFFBox("clli", clli4), false))
+	}
+	if len(meta.MDCV) == 24 {
+		extraHDRProps = append(extraHDRProps, addProp(makeISOBMFFBox("mdcv", meta.MDCV), false))
+	}
 
 	useGrid := evenW*evenH > hevc.MaxLumaSamples
 	if !useGrid {
@@ -1492,6 +1518,7 @@ func encodeHDRHEIC10(hdr *radiance.Image, quality int, meta SourceMetadata) ([]b
 			return nil, err
 		}
 		assoc := []byte{ispeBox(evenW, evenH), pixi3, addProp(makeISOBMFFBox("hvcC", hvcc), true), colrIdx}
+		assoc = append(assoc, extraHDRProps...)
 		if evenW != w || evenH != h {
 			var clap [32]byte
 			vals := [8]int32{int32(w), 1, int32(h), 1, -int32(evenW - w), 2, -int32(evenH - h), 2}
@@ -1525,7 +1552,7 @@ func encodeHDRHEIC10(hdr *radiance.Image, quality int, meta SourceMetadata) ([]b
 			byte(h >> 24), byte(h >> 16), byte(h >> 8), byte(h)}
 		gridItem := hItem{
 			id: 1, typ: "grid", name: "grid", data: desc,
-			assoc: []byte{ispeBox(w, h), pixi3, colrIdx},
+			assoc: append([]byte{ispeBox(w, h), pixi3, colrIdx}, extraHDRProps...),
 			ref:   "dimg",
 		}
 		items = append(items, gridItem)
@@ -2399,6 +2426,20 @@ func toNRGBA(src image.Image) *image.NRGBA {
 					i := x * 4
 					_ = drow[i+3]
 					drow[i], drow[i+1], drow[i+2], drow[i+3] = r, g, bl, 0xFF
+				}
+			}
+		case *image.NYCbCrA:
+			for y := y0; y < y1; y++ {
+				py := b.Min.Y + y
+				yrow := s.Y[y*s.YStride:][:w]
+				arow := s.A[y*s.AStride:][:w]
+				drow := dst.Pix[y*dst.Stride:][:w*4]
+				for x, luma := range yrow {
+					ci := s.COffset(b.Min.X+x, py)
+					r, g, bl := color.YCbCrToRGB(luma, s.Cb[ci], s.Cr[ci])
+					i := x * 4
+					_ = drow[i+3]
+					drow[i], drow[i+1], drow[i+2], drow[i+3] = r, g, bl, arow[x]
 				}
 			}
 		default:

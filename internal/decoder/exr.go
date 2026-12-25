@@ -29,6 +29,10 @@ const (
 	exrCompZIP   = 3
 	exrCompPIZ   = 4
 	exrCompPXR24 = 5
+	exrCompB44   = 6
+	exrCompB44A  = 7
+	exrCompDWAA  = 8
+	exrCompDWAB  = 9
 
 	exrMaxDim        = 32768
 	exrMaxBytes      = 256 * 1024 * 1024
@@ -99,8 +103,10 @@ func (h *exrHeader) scanlinesPerChunk() int {
 		return 1
 	case exrCompZIP, exrCompPXR24:
 		return 16
-	case exrCompPIZ:
+	case exrCompPIZ, exrCompB44, exrCompB44A, exrCompDWAA:
 		return 32
+	case exrCompDWAB:
+		return 256
 	default:
 		return 16
 	}
@@ -649,9 +655,14 @@ func (d *exrChunkDecoder) decodeChunk(ctx context.Context, data []byte, c exrChu
 	expected := int(expected64)
 	var raw []byte
 	var err error
-	if d.header.compression == exrCompPIZ {
+	switch d.header.compression {
+	case exrCompPIZ:
 		raw, err = unpackEXRPIZ(packed, d.header, x, y, w, ht, expected, scratch)
-	} else {
+	case exrCompB44, exrCompB44A:
+		raw, err = unpackEXRB44(packed, d.header, x, y, w, ht, expected, scratch)
+	case exrCompDWAA, exrCompDWAB:
+		raw, err = unpackEXRDWA(packed, d.header, x, y, w, ht, expected, scratch)
+	default:
 		raw, err = scratch.unpack(packed, d.header.compression, expected, int(pxrExpected64))
 	}
 	if err != nil {

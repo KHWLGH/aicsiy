@@ -9,7 +9,9 @@ import (
 	"image/draw"
 	"math"
 	"runtime"
+	"time"
 
+	"aicsiy/internal/imgmeta"
 	"aicsiy/internal/radiance"
 
 	"github.com/egoist/mygo/ui"
@@ -532,30 +534,358 @@ func decodeJXLSource(_ context.Context, _ string, data []byte) (image.Image, err
 	return radiance.FromCICP(img, ci.Primaries, ci.Transfer), nil
 }
 
+// jxlThumbSem limits simultaneous full-frame JXL thumbnail decodes so concurrent gallery
+// thumbnail goroutines never stack multiple 2x float32 frame buffers in RAM simultaneously.
+var jxlThumbSem = make(chan struct{}, max(1, min(2, runtime.GOMAXPROCS(0)/4)))
+
+// extractJXLExifThumb checks a JXL container's Exif box for a valid, aspect-matching embedded
+// IFD1 JPEG thumbnail so gallery thumbnails avoid decoding full-resolution JXL float32 planes.
+func extractJXLExifThumb(data []byte, maxSide int) (*image.NRGBA, bool) {
+	if len(data) < 24 || !bytes.Equal(data[4:8], []byte("JXL ")) {
+		return nil, false
+	}
+	rawExif, err := jxl.RawExif(bytes.NewReader(data))
+	if err != nil || len(rawExif) < 16 {
+		return nil, false
+	}
+	// Wrap raw TIFF EXIF payload in a synthetic JPEG SOI + APP1 Exif header for imgmeta extraction.
+	if len(rawExif)+8 > 65535 {
+		return nil, false
+	}
+	var synth bytes.Buffer
+	synth.Grow(len(rawExif) + 14)
+	synth.Write([]byte{0xFF, 0xD8, 0xFF, 0xE1})
+	segLen := uint16(2 + 6 + len(rawExif))
+	synth.Write([]byte{byte(segLen >> 8), byte(segLen)})
+	synth.WriteString("Exif\x00\x00")
+	synth.Write(rawExif)
+	synth.Write([]byte{0xFF, 0xD9})
+	sb := synth.Bytes()
+
+	thumbBytes, mainOrient := imgmeta.ExtractEmbeddedThumbReader(bytes.NewReader(sb), int64(len(sb)))
+	if len(thumbBytes) == 0 || checkImageConfigBounds(thumbBytes) != nil {
+		return nil, false
+	}
+	cfg, errCfg := jxl.DecodeConfig(bytes.NewReader(data))
+	if errCfg != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, false
+	}
+	thumbImg, _, errThumb := image.Decode(bytes.NewReader(thumbBytes))
+	if errThumb != nil || thumbImg == nil {
+		return nil, false
+	}
+	tb := thumbImg.Bounds()
+	tw, th := tb.Dx(), tb.Dy()
+	if tw < 80 || th < 80 {
+		return nil, false
+	}
+	mainAspect := float64(cfg.Width) / float64(cfg.Height)
+	thumbAspect := float64(tw) / float64(th)
+	if math.Abs(mainAspect-thumbAspect)/max(mainAspect, 0.01) >= 0.06 {
+		return nil, false
+	}
+	o := readEXIFOrientation(thumbBytes)
+	if o <= 1 {
+		o = mainOrient
+	}
+	if o > 1 {
+		thumbImg = orientToNRGBA(thumbImg, o)
+	}
+	return MakePreview(thumbImg, maxSide), true
+}
+
+func normalizeJXLPrimaries(p uint16) uint16 {
+	if p == 11 { // jxl prP3 -> CICP Display P3 (12)
+		return 12
+	}
+	return p
+}
+
+// decodeJXLThumbLowMem decodes a JXL thumbnail with bounded peak memory:
+// 1. Reuses valid embedded EXIF IFD1 thumbnails in JXL containers with zero pixel decode.
+// 2. Gates concurrent heavy JXL decodes and caps worker threads to shrink per-worker scratch arenas.
+// 3. Avoids DecodeFloat double-decode on animated/multi-frame JXL (uses DecodeColor which halts at frame 1).
+// 4. For static still JXL, samples directly from the single float32 frame without allocating a
+//    full-resolution *image.NRGBA and releases the float32 slice immediately before returning.
+func decodeJXLThumbLowMem(data []byte, maxSide int) (*image.NRGBA, uint16, uint16, error) {
+	if th, ok := extractJXLExifThumb(data, maxSide); ok && th != nil {
+		return th, 0, 0, nil
+	}
+	cfg, errCfg := jxl.DecodeConfig(bytes.NewReader(data))
+	if errCfg == nil && (cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxDecodeDim || cfg.Height > maxDecodeDim ||
+		uint64(cfg.Width)*uint64(cfg.Height) > maxDecodePixels) {
+		return nil, 0, 0, fmt.Errorf("jxl dimensions %dx%d exceed safe decode limit", cfg.Width, cfg.Height)
+	}
+
+	jxlThumbSem <- struct{}{}
+	defer func() { <-jxlThumbSem }()
+
+	// Low worker thread count keeps VarDCT per-worker scratch memory minimal while gallery
+	// parallelism runs across multiple files.
+	lowThreads := min(runtime.GOMAXPROCS(0), 2)
+	if errCfg == nil && uint64(cfg.Width)*uint64(cfg.Height) > fitProxyMinPixels {
+		lowThreads = 1
+	}
+
+	if isJXLStaticDefaultHeader(data) {
+		var (
+			out  *image.NRGBA
+			prim uint16
+			tr   uint16
+		)
+		// Isolated scope guarantees the full-res []float32 frame is dropped immediately after sampling.
+		func() {
+			fl, err := jxl.DecodeFloat(bytes.NewReader(data), jxl.Options{
+				MaxFrames:      1,
+				Threads:        lowThreads,
+				FrameSizeLimit: maxDecodePixels,
+			})
+			if err != nil || fl == nil || len(fl.Frames) == 0 || fl.Channels < 1 || fl.Channels > 4 {
+				return
+			}
+			samples := fl.Frames[0]
+			w, h, ch := fl.Width, fl.Height, fl.Channels
+			prim = normalizeJXLPrimaries(fl.Color.Primaries)
+			tr = fl.Color.Transfer
+			if tr == 16 || tr == 18 {
+				if small16 := downsampleJXLFloatToNRGBA64(samples, w, h, ch, maxSide); small16 != nil {
+					out = orientToNRGBA(radiance.CICPToSDRRGBA(small16, prim, tr), 1)
+				}
+			} else {
+				out = downsampleJXLFloatToNRGBA(samples, w, h, ch, maxSide)
+			}
+			fl.Frames[0] = nil
+			fl.Frames = nil
+		}()
+		if out != nil {
+			return out, prim, tr, nil
+		}
+	}
+
+	// Non-static / animated / multi-layer JXL: DecodeColor stops on the first visible frame
+	// without allocating all animation frames or failing MaxFrames: 1.
+	img, ci, err := jxl.DecodeColor(bytes.NewReader(data), jxl.Options{
+		Threads:        lowThreads,
+		FrameSizeLimit: maxDecodePixels,
+	})
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	prim := normalizeJXLPrimaries(ci.Primaries)
+	if ci.Transfer == 16 || ci.Transfer == 18 {
+		return MakePreview(radiance.CICPToSDRRGBA(MakePreview(img, maxSide), prim, ci.Transfer), maxSide), prim, ci.Transfer, nil
+	}
+	return MakePreview(img, maxSide), prim, ci.Transfer, nil
+}
+
+// fitProxyDims validates whether an image of size (iw, ih) qualifies for scaled FitProxy decoding
+// (>4.5MP, longest side > maxSide, and not an extreme panorama/webtoon needing tiled rendering).
+func fitProxyDims(iw, ih, maxSide int) (dw, dh int, ok bool) {
+	if iw <= 0 || ih <= 0 || maxSide <= 0 || iw > maxDecodeDim || ih > maxDecodeDim ||
+		uint64(iw)*uint64(ih) > maxDecodePixels || uint64(iw)*uint64(ih) <= fitProxyMinPixels || max(iw, ih) <= maxSide {
+		return 0, 0, false
+	}
+	scale := float64(maxSide) / float64(max(iw, ih))
+	dw = max(int(math.Round(float64(iw)*scale)), 1)
+	dh = max(int(math.Round(float64(ih)*scale)), 1)
+	if min(dw, dh) < 512 && min(iw, ih) >= 512 {
+		return 0, 0, false
+	}
+	return dw, dh, true
+}
+
+// decodeNextGenFitProxy decodes a large static SDR HEIC, AVIF, or JXL (>4.5MP) directly scaled
+// to <=maxSide with full ICC/CICP color management for low-memory neighbor prefetch.
+// Returns (nil, nil) for small, animated, HDR (PQ/HLG/GainMap), or extreme-aspect images.
+func decodeNextGenFitProxy(ctx context.Context, path string, format Format, data []byte, fileSize int64, modTime time.Time, maxSide int) (*Asset, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	switch format {
+	case FormatHEIC, FormatAVIF:
+		if isAnimatedISOBMFFContainer(data) || isHDRISOBMFFContainer(data) {
+			return nil, nil
+		}
+		// Fast Windows native WIC strip-downsampled path for 8-bit SDR HEIC/AVIF.
+		if nativeRGBA, hasAlpha, channels, origW, origH, _ := decodeFastNativeFitProxyOriented(data, format, 1, maxSide); nativeRGBA != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			var colorProf string
+			if icc := radiance.ExtractICC(data); len(icc) > 0 {
+				colorProf = radiance.ApplyICCBytes(nativeRGBA, icc)
+			} else if prim := radiance.ExtractISOBMFFPrimaries(data); prim == 12 || prim == 9 {
+				colorProf, _ = radiance.ApplySDRCICP(nativeRGBA, prim, 13)
+			} else {
+				colorProf = radiance.ApplyICCBytes(nativeRGBA, nil)
+			}
+			return buildFitProxyAsset(path, format, string(format), fileSize, modTime, origW, origH, 8, hasAlpha, channels, colorProf, nativeRGBA), nil
+		}
+
+		// Pure-Go cross-platform / >8-bit SDR path: validate dims via DecodeConfig before pixel decode.
+		var cfg image.Config
+		var err error
+		if format == FormatHEIC {
+			cfg, err = heic.DecodeConfig(bytes.NewReader(data))
+		} else {
+			cfg, err = avif.DecodeConfig(bytes.NewReader(data))
+		}
+		if err != nil {
+			return nil, nil
+		}
+		if _, _, ok := fitProxyDims(cfg.Width, cfg.Height, maxSide); !ok {
+			return nil, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		threads := min(runtime.GOMAXPROCS(0), 6)
+		var (
+			img      image.Image
+			prim, tr uint16
+			matCode  uint16
+			fullRng  bool
+		)
+		if format == FormatHEIC {
+			var ci heic.ColorInfo
+			img, ci, err = heic.DecodeColor(bytes.NewReader(data), heic.Options{AutoRotate: true, ToYCbCr: true, Threads: threads, FrameSizeLimit: maxDecodePixels})
+			if err != nil {
+				return nil, nil
+			}
+			prim, tr, matCode, fullRng = ci.Primaries, ci.Transfer, ci.Matrix, ci.FullRange
+			if tr != 16 && tr != 18 && !isSupportedYCbCrMatrix(matCode) {
+				if _, isY := img.(*image.YCbCr); isY {
+					img, ci, err = heic.DecodeColor(bytes.NewReader(data), heic.Options{AutoRotate: true, Threads: threads, FrameSizeLimit: maxDecodePixels})
+					if err != nil {
+						return nil, nil
+					}
+					prim, tr = ci.Primaries, ci.Transfer
+				} else if _, isYA := img.(*image.NYCbCrA); isYA {
+					img, ci, err = heic.DecodeColor(bytes.NewReader(data), heic.Options{AutoRotate: true, Threads: threads, FrameSizeLimit: maxDecodePixels})
+					if err != nil {
+						return nil, nil
+					}
+					prim, tr = ci.Primaries, ci.Transfer
+				}
+			}
+		} else {
+			var ci avif.ColorInfo
+			img, ci, err = avif.DecodeColor(bytes.NewReader(data), avif.Options{AutoRotate: true, ToYCbCr: true, FrameSizeLimit: maxDecodePixels})
+			if err != nil {
+				return nil, nil
+			}
+			prim, tr, matCode, fullRng = ci.Primaries, ci.Transfer, ci.Matrix, ci.FullRange
+			if tr != 16 && tr != 18 && !isSupportedYCbCrMatrix(matCode) {
+				if _, isY := img.(*image.YCbCr); isY {
+					img, ci, err = avif.DecodeColor(bytes.NewReader(data), avif.Options{AutoRotate: true, FrameSizeLimit: maxDecodePixels})
+					if err != nil {
+						return nil, nil
+					}
+					prim, tr = ci.Primaries, ci.Transfer
+				} else if _, isYA := img.(*image.NYCbCrA); isYA {
+					img, ci, err = avif.DecodeColor(bytes.NewReader(data), avif.Options{AutoRotate: true, FrameSizeLimit: maxDecodePixels})
+					if err != nil {
+						return nil, nil
+					}
+					prim, tr = ci.Primaries, ci.Transfer
+				}
+			}
+		}
+		if tr == 16 || tr == 18 || img == nil {
+			return nil, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		b := img.Bounds()
+		origW, origH := b.Dx(), b.Dy()
+		if _, _, ok := fitProxyDims(origW, origH, maxSide); !ok {
+			return nil, nil
+		}
+		bitDepth, hasAlpha, channels := inspectImageChannels(img, format)
+		var scaled *image.NRGBA
+		switch img.(type) {
+		case *image.YCbCr, *image.NYCbCrA:
+			scaled = makeYCbCrPreview(img, matCode, fullRng, maxSide)
+		default:
+			scaled = MakePreview(img, maxSide)
+		}
+		img = nil
+		if scaled == nil {
+			return nil, nil
+		}
+		rgba := premulOwnedNRGBAToRGBA(scaled)
+		colorProf, _ := applyRGBAColorManagement(rgba, data, nil, prim, tr)
+		return buildFitProxyAsset(path, format, string(format), fileSize, modTime, origW, origH, bitDepth, hasAlpha, channels, colorProf, rgba), nil
+
+	case FormatJXL:
+		if !isJXLStaticDefaultHeader(data) {
+			return nil, nil
+		}
+		cfg, err := jxl.DecodeConfig(bytes.NewReader(data))
+		if err != nil {
+			return nil, nil
+		}
+		if _, _, ok := fitProxyDims(cfg.Width, cfg.Height, maxSide); !ok {
+			return nil, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		threads := min(runtime.GOMAXPROCS(0), 4)
+		var (
+			scaled     *image.NRGBA
+			origW      int
+			origH      int
+			ch         int
+			iccp       []byte
+			prim, tr   uint16
+			isHDR      bool
+		)
+		func() {
+			fl, derr := jxl.DecodeFloat(bytes.NewReader(data), jxl.Options{
+				MaxFrames:      1,
+				Threads:        threads,
+				FrameSizeLimit: maxDecodePixels,
+			})
+			if derr != nil || fl == nil || len(fl.Frames) == 0 || fl.Channels < 1 || fl.Channels > 4 {
+				return
+			}
+			prim = normalizeJXLPrimaries(fl.Color.Primaries)
+			tr = fl.Color.Transfer
+			if tr == 16 || tr == 18 {
+				isHDR = true
+				fl.Frames[0] = nil
+				fl.Frames = nil
+				return
+			}
+			origW, origH, ch = fl.Width, fl.Height, fl.Channels
+			iccp = fl.Color.ICCP
+			if _, _, ok := fitProxyDims(origW, origH, maxSide); ok {
+				scaled = downsampleJXLFloatToNRGBA(fl.Frames[0], origW, origH, ch, maxSide)
+			}
+			fl.Frames[0] = nil
+			fl.Frames = nil
+		}()
+		if isHDR || scaled == nil {
+			return nil, nil
+		}
+		rgba := premulOwnedNRGBAToRGBA(scaled)
+		colorProf, _ := applyRGBAColorManagement(rgba, data, iccp, prim, tr)
+		hasAlpha := (ch == 2 || ch == 4) && sampleAlphaGrid(rgba, rgba.Bounds())
+		return buildFitProxyAsset(path, FormatJXL, "JPEG XL", fileSize, modTime, origW, origH, 8, hasAlpha, ch, colorProf, rgba), nil
+	}
+	return nil, nil
+}
+
 // decodeNextGenThumb decodes and downsamples a single AVIF/HEIC/JXL thumbnail directly from
 // YCbCr (AVIF/HEIC) or native float samples (JXL) without allocating full-resolution NRGBA buffers.
 func decodeNextGenThumb(format Format, data []byte, maxSide int) (*image.NRGBA, uint16, uint16, error) {
 	threads := min(runtime.GOMAXPROCS(0), 6)
 	switch format {
 	case FormatJXL:
-		if fl, err := jxl.DecodeFloat(bytes.NewReader(data), jxl.Options{MaxFrames: 1, Threads: threads, FrameSizeLimit: maxDecodePixels}); err == nil && fl != nil && len(fl.Frames) > 0 && fl.Channels >= 1 && fl.Channels <= 4 {
-			if fl.Color.Transfer == 16 || fl.Color.Transfer == 18 {
-				small16 := downsampleJXLFloatToNRGBA64(fl.Frames[0], fl.Width, fl.Height, fl.Channels, maxSide)
-				if small16 != nil {
-					return orientToNRGBA(radiance.CICPToSDRRGBA(small16, fl.Color.Primaries, fl.Color.Transfer), 1), fl.Color.Primaries, fl.Color.Transfer, nil
-				}
-			} else if small := downsampleJXLFloatToNRGBA(fl.Frames[0], fl.Width, fl.Height, fl.Channels, maxSide); small != nil {
-				return small, fl.Color.Primaries, fl.Color.Transfer, nil
-			}
-		}
-		img, ci, err := jxl.DecodeColor(bytes.NewReader(data), jxl.Options{Threads: threads, FrameSizeLimit: maxDecodePixels})
-		if err != nil {
-			return nil, 0, 0, err
-		}
-		if ci.Transfer == 16 || ci.Transfer == 18 {
-			return MakePreview(radiance.CICPToSDRRGBA(MakePreview(img, maxSide), ci.Primaries, ci.Transfer), maxSide), ci.Primaries, ci.Transfer, nil
-		}
-		return MakePreview(img, maxSide), ci.Primaries, ci.Transfer, nil
+		return decodeJXLThumbLowMem(data, maxSide)
 	case FormatAVIF:
 		img, ci, err := avif.DecodeColor(bytes.NewReader(data), avif.Options{AutoRotate: true, ToYCbCr: true, FrameSizeLimit: maxDecodePixels})
 		if err != nil {

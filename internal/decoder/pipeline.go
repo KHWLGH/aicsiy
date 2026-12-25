@@ -220,7 +220,8 @@ func DecodeFitProxy(ctx context.Context, path string, maxSide int) (*Asset, erro
 			_ = f.Close()
 			if n > 0 {
 				switch Sniff(head[:n], path) {
-				case FormatJPEG, FormatPNG, FormatWebP, FormatBMP:
+				case FormatJPEG, FormatPNG, FormatWebP, FormatBMP,
+					FormatHEIC, FormatAVIF, FormatJXL, FormatTIFF, FormatPSD:
 				default:
 					return nil, nil
 				}
@@ -238,6 +239,12 @@ func DecodeFitProxy(ctx context.Context, path string, maxSide int) (*Asset, erro
 
 	format := Sniff(data, path)
 	switch format {
+	case FormatHEIC, FormatAVIF, FormatJXL:
+		return decodeNextGenFitProxy(ctx, path, format, data, fileSize, modTime, maxSide)
+	case FormatTIFF:
+		return decodeTIFFFitProxy(path, data, fileSize, modTime, maxSide)
+	case FormatPSD:
+		return decodePSDFitProxy(ctx, path, data, fileSize, modTime, maxSide)
 	case FormatJPEG, FormatPNG, FormatWebP, FormatBMP:
 	default:
 		return nil, nil
@@ -278,18 +285,22 @@ func DecodeFitProxy(ctx context.Context, path string, maxSide int) (*Asset, erro
 			origW, origH = origH, origW
 		}
 	}
+	return buildFitProxyAsset(path, format, string(format), fileSize, modTime, origW, origH, 8, hasAlpha, channels, colorProf, rgba), nil
+}
+
+func buildFitProxyAsset(path string, format Format, label string, fileSize int64, modTime time.Time, origW, origH, bitDepth int, hasAlpha bool, channels int, colorProf string, rgba *image.RGBA) *Asset {
 	bmp := ui.NewBitmap(rgba)
 	asset := &Asset{
 		Path:           path,
 		Format:         format,
-		FormatLabel:    string(format),
+		FormatLabel:    label,
 		FileSize:       fileSize,
 		SourceModified: modTime,
 		Width:          origW,
 		Height:         origH,
 		OrigWidth:      origW,
 		OrigHeight:     origH,
-		BitDepth:       8,
+		BitDepth:       bitDepth,
 		HasAlpha:       hasAlpha,
 		Channels:       channels,
 		ColorProfile:   colorProf,
@@ -300,7 +311,7 @@ func DecodeFitProxy(ctx context.Context, path string, maxSide int) (*Asset, erro
 	previewSrc := asset.PrepareDisplayLevels()
 	asset.Preview = MakePreview(previewSrc, PreviewMaxSide)
 	asset.Thumb = MakePreview(asset.Preview, 128)
-	return asset, nil
+	return asset
 }
 
 // DecodeThumbnail decodes a lightweight <=maxSide thumbnail without allocating a full-resolution
@@ -824,20 +835,26 @@ func decodeThumbnailWithRaw(ctx context.Context, path string, maxSide int) (*ima
 	}
 
 	if format == FormatTIFF {
-		if fast := decodeThumbFastNative(data, FormatTIFF, maxSide, 0); fast != nil {
-			return fast, data, 0, nil
+		tiffData := data
+		if bigOffs, bigBO := listBigTIFFIFDOffsets(data); len(bigOffs) > 0 && bigBO != nil {
+			if classic, cerr := buildClassicTIFFFromBigTIFFPage(data, bigBO, bigOffs[0]); cerr == nil {
+				tiffData = classic
+			}
 		}
-		if err := checkImageConfigBounds(data); err != nil {
+		if fast := decodeThumbFastNative(tiffData, FormatTIFF, maxSide, 0); fast != nil {
+			return fast, tiffData, 0, nil
+		}
+		if err := checkImageConfigBounds(tiffData); err != nil {
 			return nil, nil, 0, err
 		}
-		img, err := tiff.Decode(bytes.NewReader(data))
+		img, err := tiff.Decode(bytes.NewReader(tiffData))
 		if err != nil {
 			return nil, nil, 0, err
 		}
-		if o := readEXIFOrientation(data); o > 1 {
+		if o := readEXIFOrientation(tiffData); o > 1 {
 			img = orientToNRGBA(img, o)
 		}
-		return MakePreview(img, maxSide), data, 0, nil
+		return MakePreview(img, maxSide), tiffData, 0, nil
 	}
 
 	switch format {
@@ -1000,6 +1017,22 @@ func DecodeSourcePage(ctx context.Context, path string, page int) (image.Image, 
 		}
 	}
 	format := Sniff(data, path)
+
+	// BigTIFF single/multi-page translation for DecodeSourcePage (both page 0 and page > 0).
+	if format == FormatTIFF {
+		if bigOffs, bigBO := listBigTIFFIFDOffsets(data); len(bigOffs) > 0 && bigBO != nil {
+			idx := page
+			if idx < 0 || idx >= len(bigOffs) {
+				idx = 0
+			}
+			classic, cerr := buildClassicTIFFFromBigTIFFPage(data, bigBO, bigOffs[idx])
+			if cerr != nil {
+				return nil, format, cerr
+			}
+			data = classic
+			page = 0
+		}
+	}
 
 	// Multi-page container page-specific extraction (prevents always exporting page 0).
 	if page > 0 {

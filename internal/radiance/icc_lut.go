@@ -652,14 +652,171 @@ func evalOutTRC16(lut16 *[4097]float64, lut8 *[4097]uint8, lin float64) float64 
 	return (float64(lut8[lo])*(1-frac) + float64(lut8[lo+1])*frac) / 255.0
 }
 
-// rgbToXYZD50 maps normalized [0..1] RGB through A2B0 LUT (preferred per ICC spec) or Matrix+TRC into CIE XYZ D50.
+func (p *ICCProfile) hasAnyTable() bool {
+	if p == nil {
+		return false
+	}
+	return p.A2B0 != nil || p.A2B1 != nil || p.B2A0 != nil || p.B2A1 != nil ||
+		p.D2B0 != nil || p.D2B1 != nil || p.B2D0 != nil || p.B2D1 != nil
+}
+
+// selectForward3Ch selects the preferred 3-in, 3-out forward pipeline (Device -> PCS) for intent.
+// Priority follows intent first (Perceptual: D2B0 -> A2B0 -> D2B1 -> A2B1;
+// Relative+BPC: D2B1 -> A2B1 -> D2B0 -> A2B0), preferring floating-point MPE over fixed-point LUT
+// within the same intent.
+func (p *ICCProfile) selectForward3Ch(intent RenderIntent) (*ICCMPE, *ICCLUT) {
+	if p == nil {
+		return nil, nil
+	}
+	validMPE := func(m *ICCMPE) bool { return m != nil && m.InCh == 3 && m.OutCh == 3 }
+	validLUT := func(l *ICCLUT) bool { return l != nil && l.InCh == 3 && l.OutCh == 3 }
+	if intent == IntentPerceptual {
+		if validMPE(p.D2B0) {
+			return p.D2B0, nil
+		}
+		if validLUT(p.A2B0) {
+			return nil, p.A2B0
+		}
+		if validMPE(p.D2B1) {
+			return p.D2B1, nil
+		}
+		if validLUT(p.A2B1) {
+			return nil, p.A2B1
+		}
+		return nil, nil
+	}
+	if validMPE(p.D2B1) {
+		return p.D2B1, nil
+	}
+	if validLUT(p.A2B1) {
+		return nil, p.A2B1
+	}
+	if validMPE(p.D2B0) {
+		return p.D2B0, nil
+	}
+	if validLUT(p.A2B0) {
+		return nil, p.A2B0
+	}
+	return nil, nil
+}
+
+// selectReverse3Ch selects the preferred 3-in, 3-out reverse pipeline (PCS -> Device) for intent.
+func (p *ICCProfile) selectReverse3Ch(intent RenderIntent) (*ICCMPE, *ICCLUT) {
+	if p == nil {
+		return nil, nil
+	}
+	validMPE := func(m *ICCMPE) bool { return m != nil && m.InCh == 3 && m.OutCh == 3 }
+	validLUT := func(l *ICCLUT) bool { return l != nil && l.InCh == 3 && l.OutCh == 3 }
+	if intent == IntentPerceptual {
+		if validMPE(p.B2D0) {
+			return p.B2D0, nil
+		}
+		if validLUT(p.B2A0) {
+			return nil, p.B2A0
+		}
+		if validMPE(p.B2D1) {
+			return p.B2D1, nil
+		}
+		if validLUT(p.B2A1) {
+			return nil, p.B2A1
+		}
+		return nil, nil
+	}
+	if validMPE(p.B2D1) {
+		return p.B2D1, nil
+	}
+	if validLUT(p.B2A1) {
+		return nil, p.B2A1
+	}
+	if validMPE(p.B2D0) {
+		return p.B2D0, nil
+	}
+	if validLUT(p.B2A0) {
+		return nil, p.B2A0
+	}
+	return nil, nil
+}
+
+// selectForward4Ch selects the preferred 4-in, 3-out CMYK forward pipeline (CMYK -> PCS) for intent.
+func (p *ICCProfile) selectForward4Ch(intent RenderIntent) (*ICCMPE, *ICCLUT) {
+	if p == nil {
+		return nil, nil
+	}
+	validMPE := func(m *ICCMPE) bool { return m != nil && m.InCh == 4 && m.OutCh == 3 }
+	validLUT := func(l *ICCLUT) bool { return l != nil && l.InCh == 4 && l.OutCh == 3 }
+	if intent == IntentPerceptual {
+		if validMPE(p.D2B0) {
+			return p.D2B0, nil
+		}
+		if validLUT(p.A2B0) {
+			return nil, p.A2B0
+		}
+		if validMPE(p.D2B1) {
+			return p.D2B1, nil
+		}
+		if validLUT(p.A2B1) {
+			return nil, p.A2B1
+		}
+		return nil, nil
+	}
+	if validMPE(p.D2B1) {
+		return p.D2B1, nil
+	}
+	if validLUT(p.A2B1) {
+		return nil, p.A2B1
+	}
+	if validMPE(p.D2B0) {
+		return p.D2B0, nil
+	}
+	if validLUT(p.A2B0) {
+		return nil, p.A2B0
+	}
+	return nil, nil
+}
+
+func (p *ICCProfile) hasForward3ChPipeline(intent RenderIntent) bool {
+	mpe, lut := p.selectForward3Ch(intent)
+	return mpe != nil || lut != nil
+}
+
+func (p *ICCProfile) hasReverse3ChPipeline(intent RenderIntent) bool {
+	mpe, lut := p.selectReverse3Ch(intent)
+	return mpe != nil || lut != nil
+}
+
+func (p *ICCProfile) hasAnyReverse3ChPipeline() bool {
+	return p.hasReverse3ChPipeline(IntentRelativeBPC) || p.hasReverse3ChPipeline(IntentPerceptual)
+}
+
+func (p *ICCProfile) hasForward4ChPipeline(intent RenderIntent) bool {
+	mpe, lut := p.selectForward4Ch(intent)
+	return mpe != nil || lut != nil
+}
+
+// rgbToXYZD50 maps normalized [0..1] RGB/Lab/Gray through the active rendering intent pipeline into CIE XYZ D50.
 func (p *ICCProfile) rgbToXYZD50(r, g, b float64) [3]float64 {
+	return p.rgbToXYZD50WithIntent(r, g, b, ActiveRenderIntent())
+}
+
+// rgbToXYZD50WithIntent maps normalized [0..1] RGB/Lab/Gray through D2B*/A2B* (preferred per ICC spec),
+// direct Lab PCS (for ColorSpace=="Lab "), or Matrix+TRC into CIE XYZ D50.
+func (p *ICCProfile) rgbToXYZD50WithIntent(r, g, b float64, intent RenderIntent) [3]float64 {
 	if p == nil || p.IsSRGB() {
 		return srgbToXYZD50.mul([3]float64{Linear(r), Linear(g), Linear(b)})
 	}
-	if p.A2B0 != nil && p.A2B0.InCh == 3 {
-		pcs := p.A2B0.Eval([4]float64{r, g, b, 0})
-		return pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV2Lab16)
+	if mpe, lut := p.selectForward3Ch(intent); mpe != nil || lut != nil {
+		if mpe != nil {
+			in := [3]float64{r, g, b}
+			if p.ColorSpace == "Lab " {
+				in = [3]float64{r * 100.0, g*255.0 - 128.0, b*255.0 - 128.0}
+			}
+			return mpePCSToXYZD50(p.PCS, mpe.eval3(in))
+		}
+		pcs := lut.Eval([4]float64{r, g, b, 0})
+		return pcsToXYZD50(p.PCS, pcs, lut.IsV2Lab16)
+	}
+	if p.ColorSpace == "Lab " {
+		return pcsToXYZD50("Lab ", [3]float64{r, g, b}, false)
 	}
 	if p.HasMatrix {
 		var lr, lg, lb float64
@@ -677,15 +834,26 @@ func (p *ICCProfile) rgbToXYZD50(r, g, b float64) [3]float64 {
 	return srgbToXYZD50.mul([3]float64{Linear(r), Linear(g), Linear(b)})
 }
 
-// xyzD50ToRGB maps CIE XYZ D50 into normalized [0..1] display RGB through B2A0 LUT (preferred) or full-precision Matrix+TRC.
+// xyzD50ToRGB maps CIE XYZ D50 into normalized [0..1] display RGB using the active rendering intent.
 func (p *ICCProfile) xyzD50ToRGB(xyz [3]float64) [3]float64 {
+	return p.xyzD50ToRGBWithIntent(xyz, ActiveRenderIntent())
+}
+
+// xyzD50ToRGBWithIntent maps CIE XYZ D50 into normalized [0..1] display RGB through B2D*/B2A* (preferred)
+// or full-precision Matrix+TRC.
+func (p *ICCProfile) xyzD50ToRGBWithIntent(xyz [3]float64, intent RenderIntent) [3]float64 {
 	if p == nil || p.IsSRGB() {
 		lin := xyzD50ToSRGB.mul(xyz)
 		return [3]float64{SRGB(clamp01F(lin[0])), SRGB(clamp01F(lin[1])), SRGB(clamp01F(lin[2]))}
 	}
-	if p.B2A0 != nil && p.B2A0.InCh == 3 {
-		pcs := xyzD50ToPCS(p.PCS, xyz, p.B2A0.IsV2Lab16)
-		return p.B2A0.Eval([4]float64{pcs[0], pcs[1], pcs[2], 0})
+	if mpe, lut := p.selectReverse3Ch(intent); mpe != nil || lut != nil {
+		if mpe != nil {
+			pcs := xyzD50ToMPEPCS(p.PCS, xyz)
+			out := mpe.eval3(pcs)
+			return [3]float64{clamp01F(out[0]), clamp01F(out[1]), clamp01F(out[2])}
+		}
+		pcs := xyzD50ToPCS(p.PCS, xyz, lut.IsV2Lab16)
+		return lut.Eval([4]float64{pcs[0], pcs[1], pcs[2], 0})
 	}
 	if p.HasMatrix {
 		lin := p.FromXYZD50.mul(xyz)
@@ -697,6 +865,21 @@ func (p *ICCProfile) xyzD50ToRGB(xyz [3]float64) [3]float64 {
 	}
 	lin := xyzD50ToSRGB.mul(xyz)
 	return [3]float64{SRGB(clamp01F(lin[0])), SRGB(clamp01F(lin[1])), SRGB(clamp01F(lin[2]))}
+}
+
+func (p *ICCProfile) cmykToXYZD50WithIntent(c, m, y, k float64, intent RenderIntent) ([3]float64, bool) {
+	if p == nil || p.ColorSpace != "CMYK" {
+		return [3]float64{}, false
+	}
+	mpe, lut := p.selectForward4Ch(intent)
+	if mpe != nil {
+		return mpePCSToXYZD50(p.PCS, mpe.eval4To3([4]float64{c, m, y, k})), true
+	}
+	if lut != nil {
+		pcs := lut.Eval([4]float64{c, m, y, k})
+		return pcsToXYZD50(p.PCS, pcs, lut.IsV2Lab16), true
+	}
+	return [3]float64{}, false
 }
 
 func evalLUT256(lut *[256]float64, x float64) float64 {
@@ -716,12 +899,13 @@ type lut3DCacheEntry struct {
 	dstRaw []byte
 	srcPtr *ICCProfile
 	dstPtr *ICCProfile
+	intent RenderIntent
 	xf     *ICCTransform
 }
 
 var (
 	lut3DCacheMu sync.RWMutex
-	lut3DCache   = make(map[[4]uint64]lut3DCacheEntry, 16)
+	lut3DCache   = make(map[[5]uint64]lut3DCacheEntry, 16)
 )
 
 func profileTransformKey(p *ICCProfile) ([2]uint64, []byte) {
@@ -735,6 +919,8 @@ func profileTransformKey(p *ICCProfile) ([2]uint64, []byte) {
 	var buf [256]byte
 	n := copy(buf[:32], "synth:")
 	n += copy(buf[n:64], p.Description)
+	n += copy(buf[n:72], p.ColorSpace)
+	n += copy(buf[n:80], p.PCS)
 	writeF64 := func(v float64) {
 		if n+8 <= len(buf) {
 			binary.LittleEndian.PutUint64(buf[n:n+8], math.Float64bits(v))
@@ -766,8 +952,8 @@ func sameCachedProfile(cur *ICCProfile, curRaw []byte, cached *ICCProfile, cache
 		return bytes.Equal(curRaw, cachedRaw)
 	}
 	if cur != nil && cached != nil && len(curRaw) == 0 && len(cachedRaw) == 0 &&
-		cur.HasMatrix && cached.HasMatrix && cur.A2B0 == nil && cached.A2B0 == nil &&
-		cur.B2A0 == nil && cached.B2A0 == nil {
+		cur.ColorSpace == cached.ColorSpace && cur.PCS == cached.PCS &&
+		cur.HasMatrix && cached.HasMatrix && !cur.hasAnyTable() && !cached.hasAnyTable() {
 		return cur.ToXYZD50 == cached.ToXYZD50 && cur.BlackPointY == cached.BlackPointY &&
 			cur.InLUT[0][128] == cached.InLUT[0][128] && cur.InLUT[1][128] == cached.InLUT[1][128] &&
 			cur.InLUT[2][128] == cached.InLUT[2][128]
@@ -775,16 +961,22 @@ func sameCachedProfile(cur *ICCProfile, curRaw []byte, cached *ICCProfile, cache
 	return false
 }
 
-// buildLUT3DTransform precomputes a cache-friendly 33x33x33 16-bit 3D RGB LUT in parallel for any
-// source/destination ICC pair where at least one side uses an A2B0/B2A0 multi-dimensional LUT or BPC.
-// Results are cached in a bounded read-only map keyed by (srcHash, dstHash).
+// buildLUT3DTransform precomputes a 33x33x33 16-bit 3D LUT using ActiveRenderIntent().
 func buildLUT3DTransform(srcICC, dstICC *ICCProfile) *ICCTransform {
+	return buildLUT3DTransformWithIntent(srcICC, dstICC, ActiveRenderIntent())
+}
+
+// buildLUT3DTransformWithIntent precomputes a cache-friendly 33x33x33 16-bit 3D LUT in parallel
+// for any source/destination ICC pair using LUT/MPE/Lab/BPC.
+// Results are cached in a bounded read-only map keyed by (srcHash, dstHash, intent).
+func buildLUT3DTransformWithIntent(srcICC, dstICC *ICCProfile, intent RenderIntent) *ICCTransform {
 	sk, sRaw := profileTransformKey(srcICC)
 	dk, dRaw := profileTransformKey(dstICC)
-	key := [4]uint64{sk[0], sk[1], dk[0], dk[1]}
+	key := [5]uint64{sk[0], sk[1], dk[0], dk[1], uint64(intent)}
 
 	lut3DCacheMu.RLock()
 	if ent, ok := lut3DCache[key]; ok &&
+		ent.intent == intent &&
 		sameCachedProfile(srcICC, sRaw, ent.srcPtr, ent.srcRaw) &&
 		sameCachedProfile(dstICC, dRaw, ent.dstPtr, ent.dstRaw) {
 		lut3DCacheMu.RUnlock()
@@ -793,24 +985,29 @@ func buildLUT3DTransform(srcICC, dstICC *ICCProfile) *ICCTransform {
 	lut3DCacheMu.RUnlock()
 
 	tbl := new([lut3DGrid * lut3DGrid * lut3DGrid][3]uint16)
+	useBPC := intent == IntentRelativeBPC
 	var srcBP, dstBP float64
-	if srcICC != nil {
-		srcBP = srcICC.BlackPointY
-	}
-	if dstICC != nil {
-		dstBP = dstICC.BlackPointY
+	if useBPC {
+		if srcICC != nil {
+			srcBP = srcICC.BlackPointY
+		}
+		if dstICC != nil {
+			dstBP = dstICC.BlackPointY
+		}
 	}
 	const inv = 1.0 / float64(lut3DGrid-1)
-	workers := min(runtime.GOMAXPROCS(0), lut3DGrid)
-	if workers <= 1 {
-		for ri := 0; ri < lut3DGrid; ri++ {
+	fillSlice := func(rs, re int) {
+		for ri := rs; ri < re; ri++ {
 			r := float64(ri) * inv
 			for gi := 0; gi < lut3DGrid; gi++ {
 				g := float64(gi) * inv
 				for bi := 0; bi < lut3DGrid; bi++ {
 					b := float64(bi) * inv
-					xyz := applyBPCXYZ(srcICC.rgbToXYZD50(r, g, b), srcBP, dstBP)
-					out := dstICC.xyzD50ToRGB(xyz)
+					xyz := srcICC.rgbToXYZD50WithIntent(r, g, b, intent)
+					if useBPC {
+						xyz = applyBPCXYZ(xyz, srcBP, dstBP)
+					}
+					out := dstICC.xyzD50ToRGBWithIntent(xyz, intent)
 					idx := (ri*lut3DGrid+gi)*lut3DGrid + bi
 					tbl[idx][0] = uint16(clamp01F(out[0])*65535.0 + 0.5)
 					tbl[idx][1] = uint16(clamp01F(out[1])*65535.0 + 0.5)
@@ -818,6 +1015,10 @@ func buildLUT3DTransform(srcICC, dstICC *ICCProfile) *ICCTransform {
 				}
 			}
 		}
+	}
+	workers := min(runtime.GOMAXPROCS(0), lut3DGrid)
+	if workers <= 1 {
+		fillSlice(0, lut3DGrid)
 	} else {
 		var wg sync.WaitGroup
 		chunk := (lut3DGrid + workers - 1) / workers
@@ -830,21 +1031,7 @@ func buildLUT3DTransform(srcICC, dstICC *ICCProfile) *ICCTransform {
 			wg.Add(1)
 			go func(rs, re int) {
 				defer wg.Done()
-				for ri := rs; ri < re; ri++ {
-					r := float64(ri) * inv
-					for gi := 0; gi < lut3DGrid; gi++ {
-						g := float64(gi) * inv
-						for bi := 0; bi < lut3DGrid; bi++ {
-							b := float64(bi) * inv
-							xyz := applyBPCXYZ(srcICC.rgbToXYZD50(r, g, b), srcBP, dstBP)
-							out := dstICC.xyzD50ToRGB(xyz)
-							idx := (ri*lut3DGrid+gi)*lut3DGrid + bi
-							tbl[idx][0] = uint16(clamp01F(out[0])*65535.0 + 0.5)
-							tbl[idx][1] = uint16(clamp01F(out[1])*65535.0 + 0.5)
-							tbl[idx][2] = uint16(clamp01F(out[2])*65535.0 + 0.5)
-						}
-					}
-				}
+				fillSlice(rs, re)
 			}(rStart, rEnd)
 		}
 		wg.Wait()
@@ -859,6 +1046,7 @@ func buildLUT3DTransform(srcICC, dstICC *ICCProfile) *ICCTransform {
 		dstRaw: dRaw,
 		srcPtr: srcICC,
 		dstPtr: dstICC,
+		intent: intent,
 		xf:     xf,
 	}
 	lut3DCacheMu.Unlock()
@@ -901,8 +1089,261 @@ func (t *ICCTransform) evalLUT3D(r8, g8, b8 uint8) (uint8, uint8, uint8) {
 	return res[0], res[1], res[2]
 }
 
+const (
+	cmykLUTGrid     = 17
+	cmykLUTLen      = cmykLUTGrid * cmykLUTGrid * cmykLUTGrid * cmykLUTGrid // 83,521 nodes (~501 KB as [3]uint16)
+	cmykS3          = 1
+	cmykS2          = cmykLUTGrid
+	cmykS1          = cmykLUTGrid * cmykLUTGrid
+	cmykS0          = cmykLUTGrid * cmykLUTGrid * cmykLUTGrid
+	cmykSDiag       = cmykS0 + cmykS1 + cmykS2 + cmykS3
+	maxCMYKLUTCache = 8
+)
+
+var (
+	cmykOffC  [256]int
+	cmykOffM  [256]int
+	cmykOffY  [256]int
+	cmykOffK  [256]int
+	cmykFrac8 [256]float32
+)
+
+func init() {
+	const scale = float64(cmykLUTGrid-1) / 255.0
+	for i := 0; i < 256; i++ {
+		p := float64(i) * scale
+		idx := int(p)
+		if idx > cmykLUTGrid-2 {
+			idx = cmykLUTGrid - 2
+		}
+		cmykOffC[i] = idx * cmykS0
+		cmykOffM[i] = idx * cmykS1
+		cmykOffY[i] = idx * cmykS2
+		cmykOffK[i] = idx * cmykS3
+		cmykFrac8[i] = float32(p - float64(idx))
+	}
+}
+
+type cmykLUT17 struct {
+	table [cmykLUTLen][3]uint16
+}
+
+type cmykLUTCacheEntry struct {
+	srcRaw []byte
+	dstRaw []byte
+	srcPtr *ICCProfile
+	dstPtr *ICCProfile
+	intent RenderIntent
+	lut    *cmykLUT17
+}
+
+var (
+	cmykLUTCacheMu sync.RWMutex
+	cmykLUTCache   = make(map[[5]uint64]cmykLUTCacheEntry, maxCMYKLUTCache)
+)
+
+// evalCMYKPixelRef evaluates a single normalized CMYK sample through the exact reference
+// pipeline (D2B*/A2B* -> PCS -> XYZ D50 -> optional BPC -> dstICC RGB in [0..1]).
+func evalCMYKPixelRef(srcICC, dstICC *ICCProfile, intent RenderIntent, c, m, y, k float64) [3]float64 {
+	xyz, ok := srcICC.cmykToXYZD50WithIntent(c, m, y, k, intent)
+	if !ok {
+		return [3]float64{}
+	}
+	if intent == IntentRelativeBPC {
+		var dstBP float64
+		if dstICC != nil {
+			dstBP = dstICC.BlackPointY
+		}
+		xyz = applyBPCXYZ(xyz, srcICC.BlackPointY, dstBP)
+	}
+	return dstICC.xyzD50ToRGBWithIntent(xyz, intent)
+}
+
+// getOrBuildCMYKLUT17 returns a cached 17^4 CMYK->Display 16-bit LUT for (srcICC, dstICC, intent),
+// building it in parallel across CPU cores on cache miss.
+func getOrBuildCMYKLUT17(srcICC, dstICC *ICCProfile, intent RenderIntent) *cmykLUT17 {
+	sk, sRaw := profileTransformKey(srcICC)
+	dk, dRaw := profileTransformKey(dstICC)
+	key := [5]uint64{sk[0], sk[1], dk[0], dk[1], uint64(intent)}
+
+	cmykLUTCacheMu.RLock()
+	if ent, ok := cmykLUTCache[key]; ok &&
+		ent.intent == intent &&
+		sameCachedProfile(srcICC, sRaw, ent.srcPtr, ent.srcRaw) &&
+		sameCachedProfile(dstICC, dRaw, ent.dstPtr, ent.dstRaw) {
+		cmykLUTCacheMu.RUnlock()
+		return ent.lut
+	}
+	cmykLUTCacheMu.RUnlock()
+
+	lut := new(cmykLUT17)
+	useBPC := intent == IntentRelativeBPC
+	srcBP := srcICC.BlackPointY
+	var dstBP float64
+	if dstICC != nil {
+		dstBP = dstICC.BlackPointY
+	}
+	dstIsSRGB := dstICC == nil || dstICC.IsSRGB()
+	dstHasRev := !dstIsSRGB && dstICC.hasReverse3ChPipeline(intent)
+	dstIsMat := !dstIsSRGB && !dstHasRev && dstICC.HasMatrix
+	mpe4, a2b4 := srcICC.selectForward4Ch(intent)
+
+	const inv = 1.0 / float64(cmykLUTGrid-1)
+	fillRange := func(cStart, cEnd int) {
+		tbl := &lut.table
+		for c0 := cStart; c0 < cEnd; c0++ {
+			cf := float64(c0) * inv
+			base0 := c0 * cmykS0
+			for c1 := 0; c1 < cmykLUTGrid; c1++ {
+				mf := float64(c1) * inv
+				base1 := base0 + c1*cmykS1
+				for c2 := 0; c2 < cmykLUTGrid; c2++ {
+					yf := float64(c2) * inv
+					base2 := base1 + c2*cmykS2
+					for c3 := 0; c3 < cmykLUTGrid; c3++ {
+						kf := float64(c3) * inv
+						var xyz [3]float64
+						if mpe4 != nil {
+							xyz = mpePCSToXYZD50(srcICC.PCS, mpe4.eval4To3([4]float64{cf, mf, yf, kf}))
+						} else if a2b4 != nil {
+							pcs := a2b4.Eval([4]float64{cf, mf, yf, kf})
+							xyz = pcsToXYZD50(srcICC.PCS, pcs, a2b4.IsV2Lab16)
+						}
+						if useBPC {
+							xyz = applyBPCXYZ(xyz, srcBP, dstBP)
+						}
+						var rgb [3]float64
+						switch {
+						case dstIsSRGB:
+							lin := xyzD50ToSRGB.mul(xyz)
+							rgb = [3]float64{
+								evalOutTRC16(&srgbEncode16LUT, &srgbEncodeLUT, lin[0]),
+								evalOutTRC16(&srgbEncode16LUT, &srgbEncodeLUT, lin[1]),
+								evalOutTRC16(&srgbEncode16LUT, &srgbEncodeLUT, lin[2]),
+							}
+						case dstIsMat:
+							lin := dstICC.FromXYZD50.mul(xyz)
+							rgb = [3]float64{
+								evalOutTRC16(&dstICC.OutLUT16[0], &dstICC.OutLUT[0], lin[0]),
+								evalOutTRC16(&dstICC.OutLUT16[1], &dstICC.OutLUT[1], lin[1]),
+								evalOutTRC16(&dstICC.OutLUT16[2], &dstICC.OutLUT[2], lin[2]),
+							}
+						default:
+							rgb = dstICC.xyzD50ToRGBWithIntent(xyz, intent)
+						}
+						idx := base2 + c3
+						tbl[idx][0] = uint16(clamp01F(rgb[0])*65535.0 + 0.5)
+						tbl[idx][1] = uint16(clamp01F(rgb[1])*65535.0 + 0.5)
+						tbl[idx][2] = uint16(clamp01F(rgb[2])*65535.0 + 0.5)
+					}
+				}
+			}
+		}
+	}
+
+	workers := min(runtime.GOMAXPROCS(0), cmykLUTGrid)
+	if workers <= 1 {
+		fillRange(0, cmykLUTGrid)
+	} else {
+		var wg sync.WaitGroup
+		chunk := (cmykLUTGrid + workers - 1) / workers
+		for w := 0; w < workers; w++ {
+			cStart := w * chunk
+			cEnd := min(cStart+chunk, cmykLUTGrid)
+			if cStart >= cEnd {
+				break
+			}
+			wg.Add(1)
+			go func(lo, hi int) {
+				defer wg.Done()
+				fillRange(lo, hi)
+			}(cStart, cEnd)
+		}
+		wg.Wait()
+	}
+
+	cmykLUTCacheMu.Lock()
+	if len(cmykLUTCache) >= maxCMYKLUTCache {
+		clear(cmykLUTCache)
+	}
+	cmykLUTCache[key] = cmykLUTCacheEntry{
+		srcRaw: sRaw,
+		dstRaw: dRaw,
+		srcPtr: srcICC,
+		dstPtr: dstICC,
+		intent: intent,
+		lut:    lut,
+	}
+	cmykLUTCacheMu.Unlock()
+	return lut
+}
+
+// eval4SimplexF32 interpolates the 17^4 uint16 LUT using 4D 5-simplex (Kuhn triangulation)
+// and returns interpolated 16-bit values in [0..65535].
+func (l *cmykLUT17) eval4SimplexF32(base int, a0, a1, a2, a3 float32) (float32, float32, float32) {
+	d0, d1, d2, d3 := cmykS0, cmykS1, cmykS2, cmykS3
+	if a0 < a1 {
+		a0, a1 = a1, a0
+		d0, d1 = d1, d0
+	}
+	if a2 < a3 {
+		a2, a3 = a3, a2
+		d2, d3 = d3, d2
+	}
+	if a0 < a2 {
+		a0, a2 = a2, a0
+		d0, d2 = d2, d0
+	}
+	if a1 < a3 {
+		a1, a3 = a3, a1
+		d1, d3 = d3, d1
+	}
+	if a1 < a2 {
+		a1, a2 = a2, a1
+		d1, d2 = d2, d1
+	}
+
+	tbl := &l.table
+	v0 := tbl[base]
+	i1 := base + d0
+	v1 := tbl[i1]
+	i2 := i1 + d1
+	v2 := tbl[i2]
+	i3 := i2 + d2
+	v3 := tbl[i3]
+	v4 := tbl[base+cmykSDiag]
+
+	w0 := 1 - a0
+	w1 := a0 - a1
+	w2 := a1 - a2
+	w3 := a2 - a3
+	w4 := a3
+	r := w0*float32(v0[0]) + w1*float32(v1[0]) + w2*float32(v2[0]) + w3*float32(v3[0]) + w4*float32(v4[0])
+	g := w0*float32(v0[1]) + w1*float32(v1[1]) + w2*float32(v2[1]) + w3*float32(v3[1]) + w4*float32(v4[1])
+	b := w0*float32(v0[2]) + w1*float32(v1[2]) + w2*float32(v2[2]) + w3*float32(v3[2]) + w4*float32(v4[2])
+	return r, g, b
+}
+
+func (l *cmykLUT17) evalU8(c, m, y, k uint8) (uint8, uint8, uint8) {
+	base := cmykOffC[c] + cmykOffM[m] + cmykOffY[y] + cmykOffK[k]
+	r, g, b := l.eval4SimplexF32(base, cmykFrac8[c], cmykFrac8[m], cmykFrac8[y], cmykFrac8[k])
+	const toU8 = float32(255.0 / 65535.0)
+	r8 := int(r*toU8 + 0.5)
+	g8 := int(g*toU8 + 0.5)
+	b8 := int(b*toU8 + 0.5)
+	return uint8(min(max(r8, 0), 255)), uint8(min(max(g8, 0), 255)), uint8(min(max(b8, 0), 255))
+}
+
+func (l *cmykLUT17) evalU16(c, m, y, k uint16) (float32, float32, float32) {
+	const scale16 = float32(cmykLUTGrid-1) / 65535.0
+	p0, p1, p2, p3 := float32(c)*scale16, float32(m)*scale16, float32(y)*scale16, float32(k)*scale16
+	i0, i1, i2, i3 := min(int(p0), cmykLUTGrid-2), min(int(p1), cmykLUTGrid-2), min(int(p2), cmykLUTGrid-2), min(int(p3), cmykLUTGrid-2)
+	base := i0*cmykS0 + i1*cmykS1 + i2*cmykS2 + i3*cmykS3
+	return l.eval4SimplexF32(base, p0-float32(i0), p1-float32(i1), p2-float32(i2), p3-float32(i3))
+}
+
 // ApplyCMYKICC converts a CMYK *image.CMYK buffer into premultiplied *image.RGBA using the
-// image's embedded CMYK ICC profile (A2B0 4D CLUT -> active display space) when present.
+// image's embedded CMYK ICC profile (17^4 cached 5-simplex CMYK -> display LUT) when present.
 // Returns (nil, "") when no usable CMYK ICC profile exists so callers fall back cleanly.
 func ApplyCMYKICC(src *image.CMYK, rawData []byte) (*image.RGBA, string) {
 	if src == nil || len(rawData) < 12 || !ColorManagementEnabled() {
@@ -913,52 +1354,76 @@ func ApplyCMYKICC(src *image.CMYK, rawData []byte) (*image.RGBA, string) {
 		return nil, ""
 	}
 	p, ok := ParseICC(iccBytes)
-	if !ok || p.ColorSpace != "CMYK" || p.A2B0 == nil || p.A2B0.InCh != 4 {
+	intent := ActiveRenderIntent()
+	if !ok || p.ColorSpace != "CMYK" || !p.hasForward4ChPipeline(intent) {
 		return nil, ""
 	}
 	dstProf := EffectiveDisplayICCProfile()
-	dstIsSRGB := dstProf == nil || dstProf.IsSRGB()
-	dstIsMat := !dstIsSRGB && dstProf.HasMatrix
-	var dstBP float64
-	if dstProf != nil {
-		dstBP = dstProf.BlackPointY
-	}
-	srcBP := p.BlackPointY
+	lut := getOrBuildCMYKLUT17(p, dstProf, intent)
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
 	baseX, baseY := b.Min.X-src.Rect.Min.X, b.Min.Y-src.Rect.Min.Y
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
 	runICCRows(h, func(y0, y1 int) {
+		tbl := &lut.table
+		_ = tbl[cmykLUTLen-1]
+		const toU8 = float32(255.0 / 65535.0)
 		for y := y0; y < y1; y++ {
 			srow := src.Pix[(baseY+y)*src.Stride+baseX*4:]
 			srow = srow[:w*4]
 			drow := out.Pix[y*out.Stride : y*out.Stride+w*4]
-			for i := 0; i < w*4; i += 4 {
-				cmyk := [4]float64{
-					float64(srow[i+0]) / 255.0,
-					float64(srow[i+1]) / 255.0,
-					float64(srow[i+2]) / 255.0,
-					float64(srow[i+3]) / 255.0,
+			if len(srow) < 4 {
+				continue
+			}
+			_ = srow[len(srow)-1]
+			_ = drow[len(drow)-1]
+			for i := 0; i < len(srow); i += 4 {
+				c, m, yv, k := srow[i+0], srow[i+1], srow[i+2], srow[i+3]
+				base := cmykOffC[c] + cmykOffM[m] + cmykOffY[yv] + cmykOffK[k]
+				a0, d0 := cmykFrac8[c], cmykS0
+				a1, d1 := cmykFrac8[m], cmykS1
+				a2, d2 := cmykFrac8[yv], cmykS2
+				a3, d3 := cmykFrac8[k], cmykS3
+				if a0 < a1 {
+					a0, a1 = a1, a0
+					d0, d1 = d1, d0
 				}
-				pcs := p.A2B0.Eval(cmyk)
-				xyz := applyBPCXYZ(pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV2Lab16), srcBP, dstBP)
-				switch {
-				case dstIsSRGB:
-					lin := xyzD50ToSRGB.mul(xyz)
-					drow[i+0] = srgbEncodeLUT[outLUTIndex(lin[0])]
-					drow[i+1] = srgbEncodeLUT[outLUTIndex(lin[1])]
-					drow[i+2] = srgbEncodeLUT[outLUTIndex(lin[2])]
-				case dstIsMat:
-					lin := dstProf.FromXYZD50.mul(xyz)
-					drow[i+0] = dstProf.OutLUT[0][outLUTIndex(lin[0])]
-					drow[i+1] = dstProf.OutLUT[1][outLUTIndex(lin[1])]
-					drow[i+2] = dstProf.OutLUT[2][outLUTIndex(lin[2])]
-				default:
-					rgb := dstProf.xyzD50ToRGB(xyz)
-					drow[i+0] = uint8(clamp01F(rgb[0])*255.0 + 0.5)
-					drow[i+1] = uint8(clamp01F(rgb[1])*255.0 + 0.5)
-					drow[i+2] = uint8(clamp01F(rgb[2])*255.0 + 0.5)
+				if a2 < a3 {
+					a2, a3 = a3, a2
+					d2, d3 = d3, d2
 				}
+				if a0 < a2 {
+					a0, a2 = a2, a0
+					d0, d2 = d2, d0
+				}
+				if a1 < a3 {
+					a1, a3 = a3, a1
+					d1, d3 = d3, d1
+				}
+				if a1 < a2 {
+					a1, a2 = a2, a1
+					d1, d2 = d2, d1
+				}
+				v0 := tbl[base]
+				i1 := base + d0
+				v1 := tbl[i1]
+				i2 := i1 + d1
+				v2 := tbl[i2]
+				i3 := i2 + d2
+				v3 := tbl[i3]
+				v4 := tbl[base+cmykSDiag]
+
+				w0 := 1 - a0
+				w1 := a0 - a1
+				w2 := a1 - a2
+				w3 := a2 - a3
+				w4 := a3
+				r := (w0*float32(v0[0]) + w1*float32(v1[0]) + w2*float32(v2[0]) + w3*float32(v3[0]) + w4*float32(v4[0])) * toU8
+				g := (w0*float32(v0[1]) + w1*float32(v1[1]) + w2*float32(v2[1]) + w3*float32(v3[1]) + w4*float32(v4[1])) * toU8
+				b := (w0*float32(v0[2]) + w1*float32(v1[2]) + w2*float32(v2[2]) + w3*float32(v3[2]) + w4*float32(v4[2])) * toU8
+				drow[i+0] = uint8(min(max(int(r+0.5), 0), 255))
+				drow[i+1] = uint8(min(max(int(g+0.5), 0), 255))
+				drow[i+2] = uint8(min(max(int(b+0.5), 0), 255))
 				drow[i+3] = 255
 			}
 		}
@@ -967,8 +1432,8 @@ func ApplyCMYKICC(src *image.CMYK, rawData []byte) (*image.RGBA, string) {
 }
 
 // ApplyCMYK16ICC converts 16-bit interleaved CMYK ink samples (0..65535 per channel, 4*w*h length)
-// into premultiplied 8-bit display *image.RGBA using the embedded CMYK ICC profile at full 16-bit
-// float precision with 4x4 Bayer dithering. Returns (nil, "") when no CMYK ICC profile exists.
+// into premultiplied 8-bit display *image.RGBA using the cached 17^4 16-bit CMYK->display LUT
+// with 4x4 Bayer dithering. Returns (nil, "") when no CMYK ICC profile exists.
 func ApplyCMYK16ICC(cmyk16 []uint16, w, h int, rawData []byte) (*image.RGBA, string) {
 	if w <= 0 || h <= 0 || len(cmyk16) < w*h*4 || len(rawData) < 12 || !ColorManagementEnabled() {
 		return nil, ""
@@ -978,19 +1443,14 @@ func ApplyCMYK16ICC(cmyk16 []uint16, w, h int, rawData []byte) (*image.RGBA, str
 		return nil, ""
 	}
 	p, ok := ParseICC(iccBytes)
-	if !ok || p.ColorSpace != "CMYK" || p.A2B0 == nil || p.A2B0.InCh != 4 {
+	intent := ActiveRenderIntent()
+	if !ok || p.ColorSpace != "CMYK" || !p.hasForward4ChPipeline(intent) {
 		return nil, ""
 	}
 	dstProf := EffectiveDisplayICCProfile()
-	dstIsSRGB := dstProf == nil || dstProf.IsSRGB()
-	dstIsMat := !dstIsSRGB && dstProf.HasMatrix
-	var dstBP float64
-	if dstProf != nil {
-		dstBP = dstProf.BlackPointY
-	}
-	srcBP := p.BlackPointY
+	lut := getOrBuildCMYKLUT17(p, dstProf, intent)
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
-	const inv65535 = 1.0 / 65535.0
+	const toF255 = 255.0 / 65535.0
 	runICCRows(h, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
 			srow := cmyk16[y*w*4 : (y+1)*w*4]
@@ -998,34 +1458,11 @@ func ApplyCMYK16ICC(cmyk16 []uint16, w, h int, rawData []byte) (*image.RGBA, str
 			bayerRow := bayer4x4ICC[y&3]
 			for x := 0; x < w; x++ {
 				i := x * 4
-				cmyk := [4]float64{
-					float64(srow[i+0]) * inv65535,
-					float64(srow[i+1]) * inv65535,
-					float64(srow[i+2]) * inv65535,
-					float64(srow[i+3]) * inv65535,
-				}
-				pcs := p.A2B0.Eval(cmyk)
-				xyz := applyBPCXYZ(pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV2Lab16), srcBP, dstBP)
-				var or, og, ob float64
-				switch {
-				case dstIsSRGB:
-					lin := xyzD50ToSRGB.mul(xyz)
-					or = evalOutTRC16(&srgbEncode16LUT, &srgbEncodeLUT, lin[0])
-					og = evalOutTRC16(&srgbEncode16LUT, &srgbEncodeLUT, lin[1])
-					ob = evalOutTRC16(&srgbEncode16LUT, &srgbEncodeLUT, lin[2])
-				case dstIsMat:
-					lin := dstProf.FromXYZD50.mul(xyz)
-					or = evalOutTRC16(&dstProf.OutLUT16[0], &dstProf.OutLUT[0], lin[0])
-					og = evalOutTRC16(&dstProf.OutLUT16[1], &dstProf.OutLUT[1], lin[1])
-					ob = evalOutTRC16(&dstProf.OutLUT16[2], &dstProf.OutLUT[2], lin[2])
-				default:
-					rgb := dstProf.xyzD50ToRGB(xyz)
-					or, og, ob = clamp01F(rgb[0]), clamp01F(rgb[1]), clamp01F(rgb[2])
-				}
+				rf, gf, bf := lut.evalU16(srow[i+0], srow[i+1], srow[i+2], srow[i+3])
 				dith := bayerRow[x&3]
-				drow[i+0] = uint8(min(max(math.Floor(or*255.0+0.5+dith), 0), 255))
-				drow[i+1] = uint8(min(max(math.Floor(og*255.0+0.5+dith), 0), 255))
-				drow[i+2] = uint8(min(max(math.Floor(ob*255.0+0.5+dith), 0), 255))
+				drow[i+0] = uint8(min(max(math.Floor(float64(rf)*toF255+0.5+dith), 0), 255))
+				drow[i+1] = uint8(min(max(math.Floor(float64(gf)*toF255+0.5+dith), 0), 255))
+				drow[i+2] = uint8(min(max(math.Floor(float64(bf)*toF255+0.5+dith), 0), 255))
 				drow[i+3] = 255
 			}
 		}
@@ -1040,28 +1477,22 @@ func ConvertCMYK16ToSRGB16(cmyk16 []uint16, w, h int, iccBytes []byte) *image.NR
 		return nil
 	}
 	p, ok := ParseICC(iccBytes)
-	if !ok || p.ColorSpace != "CMYK" || p.A2B0 == nil || p.A2B0.InCh != 4 {
+	intent := ActiveRenderIntent()
+	if !ok || p.ColorSpace != "CMYK" || !p.hasForward4ChPipeline(intent) {
 		return nil
 	}
+	lut := getOrBuildCMYKLUT17(p, nil, intent)
 	out := image.NewNRGBA64(image.Rect(0, 0, w, h))
-	const inv65535 = 1.0 / 65535.0
 	runICCRows(h, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
 			srow := cmyk16[y*w*4 : (y+1)*w*4]
 			drow := out.Pix[y*out.Stride : y*out.Stride+w*8]
 			for x := 0; x < w; x++ {
 				si := x * 4
-				pcs := p.A2B0.Eval([4]float64{
-					float64(srow[si+0]) * inv65535,
-					float64(srow[si+1]) * inv65535,
-					float64(srow[si+2]) * inv65535,
-					float64(srow[si+3]) * inv65535,
-				})
-				xyz := applyBPCXYZ(pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV2Lab16), p.BlackPointY, 0)
-				lin := xyzD50ToSRGB.mul(xyz)
-				r16 := srgbEncode16(lin[0])
-				g16 := srgbEncode16(lin[1])
-				b16 := srgbEncode16(lin[2])
+				rf, gf, bf := lut.evalU16(srow[si+0], srow[si+1], srow[si+2], srow[si+3])
+				r16 := uint16(min(max(int(rf+0.5), 0), 65535))
+				g16 := uint16(min(max(int(gf+0.5), 0), 65535))
+				b16 := uint16(min(max(int(bf+0.5), 0), 65535))
 				o := x * 8
 				drow[o+0], drow[o+1] = uint8(r16>>8), uint8(r16)
 				drow[o+2], drow[o+3] = uint8(g16>>8), uint8(g16)
@@ -1089,8 +1520,10 @@ func ConvertImageToSRGB(src image.Image, iccBytes []byte) image.Image {
 	if !ok || p.IsSRGB() {
 		return src
 	}
+	intent := ActiveRenderIntent()
 	if p.ColorSpace == "CMYK" {
-		if cm, ok := src.(*image.CMYK); ok && p.A2B0 != nil && p.A2B0.InCh == 4 {
+		if cm, ok := src.(*image.CMYK); ok && p.hasForward4ChPipeline(intent) {
+			lut := getOrBuildCMYKLUT17(p, nil, intent)
 			b := cm.Bounds()
 			w, h := b.Dx(), b.Dy()
 			baseX, baseY := b.Min.X-cm.Rect.Min.X, b.Min.Y-cm.Rect.Min.Y
@@ -1101,18 +1534,8 @@ func ConvertImageToSRGB(src image.Image, iccBytes []byte) image.Image {
 					srow = srow[:w*4]
 					drow := out.Pix[y*out.Stride : y*out.Stride+w*4]
 					for i := 0; i < w*4; i += 4 {
-						pcs := p.A2B0.Eval([4]float64{
-							float64(srow[i+0]) / 255.0,
-							float64(srow[i+1]) / 255.0,
-							float64(srow[i+2]) / 255.0,
-							float64(srow[i+3]) / 255.0,
-						})
-						xyz := applyBPCXYZ(pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV2Lab16), p.BlackPointY, 0)
-						lin := xyzD50ToSRGB.mul(xyz)
-						drow[i+0] = srgbEncodeLUT[outLUTIndex(lin[0])]
-						drow[i+1] = srgbEncodeLUT[outLUTIndex(lin[1])]
-						drow[i+2] = srgbEncodeLUT[outLUTIndex(lin[2])]
-						drow[i+3] = 255
+						r8, g8, b8 := lut.evalU8(srow[i+0], srow[i+1], srow[i+2], srow[i+3])
+						drow[i+0], drow[i+1], drow[i+2], drow[i+3] = r8, g8, b8, 255
 					}
 				}
 			})
@@ -1121,7 +1544,7 @@ func ConvertImageToSRGB(src image.Image, iccBytes []byte) image.Image {
 		return src
 	}
 
-	xf := BuildColorTransform(p, nil) // target = sRGB
+	xf := BuildColorTransformWithIntent(p, nil, intent) // target = sRGB
 	if xf.IsNoop() {
 		return src
 	}
@@ -1143,6 +1566,7 @@ func ConvertImageToSRGB(src image.Image, iccBytes []byte) image.Image {
 		out := image.NewNRGBA64(image.Rect(0, 0, w, h))
 		read := StraightSampler(src)
 		useLUT3D := xf.lut3D != nil
+		useBPC := intent == IntentRelativeBPC
 		useInHi := p.HasMatrix && p.InCoarse[0][4096] > 0
 		m := xf.mat
 		m00, m01, m02 := m[0][0], m[0][1], m[0][2]
@@ -1161,7 +1585,10 @@ func ConvertImageToSRGB(src image.Image, iccBytes []byte) image.Image {
 						rf, gf, bf := float64(r16)*inv65535, float64(g16)*inv65535, float64(b16)*inv65535
 						var dr, dg, db float64
 						if useLUT3D {
-							xyz := applyBPCXYZ(p.rgbToXYZD50(rf, gf, bf), p.BlackPointY, 0)
+							xyz := p.rgbToXYZD50WithIntent(rf, gf, bf, intent)
+							if useBPC {
+								xyz = applyBPCXYZ(xyz, p.BlackPointY, 0)
+							}
 							lin := xyzD50ToSRGB.mul(xyz)
 							dr, dg, db = lin[0], lin[1], lin[2]
 						} else if useInHi {
@@ -1256,6 +1683,125 @@ func EffectiveDisplayICCProfile() *ICCProfile {
 		return nil
 	}
 	return DisplayICCProfile()
+}
+
+type displaySlice33CacheEntry struct {
+	dstRaw []byte
+	dstPtr *ICCProfile
+	intent RenderIntent
+	rgba   []byte
+}
+
+var (
+	displaySlice33Mu    sync.RWMutex
+	displaySlice33Cache = make(map[[3]uint64]displaySlice33CacheEntry, 8)
+)
+
+// BuildDisplayICCLUT33Slice builds (or serves from cache) a 33^3 2D-slice RGBA lookup table
+// mapping sRGB -> EffectiveDisplayICCProfile() under ActiveRenderIntent() for real-time GPU
+// sampling. Layout matches grade.kage / CubeLUT3D.BuildSliceImage():
+//
+//   - gridSize = 33, w = 33*33 (1089), h = 33, len(rgba) = 143,748 bytes (A = 255)
+//   - pixel (x = b*33 + r, y = g), byte offset (y*w + x)*4 stores the 8-bit display RGB
+//     corresponding to sRGB input (r/32, g/32, b/32).
+//
+// Returns (nil, 0, 0, 0, false) when color management is disabled or the active display target
+// is nil / standard sRGB (including when FP16 scRGB swap chain is active).
+func BuildDisplayICCLUT33Slice() (rgba []byte, w, h, gridSize int, ok bool) {
+	if !ColorManagementEnabled() {
+		return nil, 0, 0, 0, false
+	}
+	dstProf := EffectiveDisplayICCProfile()
+	if dstProf == nil || dstProf.IsSRGB() {
+		return nil, 0, 0, 0, false
+	}
+	intent := ActiveRenderIntent()
+	const n = lut3DGrid // 33
+	const width = n * n // 1089
+	const height = n    // 33
+
+	dk, dRaw := profileTransformKey(dstProf)
+	key := [3]uint64{dk[0], dk[1], uint64(intent)}
+
+	displaySlice33Mu.RLock()
+	if ent, found := displaySlice33Cache[key]; found &&
+		ent.intent == intent &&
+		sameCachedProfile(dstProf, dRaw, ent.dstPtr, ent.dstRaw) {
+		cloned := bytes.Clone(ent.rgba)
+		displaySlice33Mu.RUnlock()
+		return cloned, width, height, n, true
+	}
+	displaySlice33Mu.RUnlock()
+
+	buf := make([]byte, width*height*4)
+	useBPC := intent == IntentRelativeBPC
+	dstBP := dstProf.BlackPointY
+	const inv = 1.0 / float64(n-1)
+
+	// Precompute linear sRGB samples for 0..32 to avoid redundant pow() calls.
+	var linStep [n]float64
+	for i := 0; i < n; i++ {
+		linStep[i] = Linear(float64(i) * inv)
+	}
+
+	fillBlueSlices := func(bStart, bEnd int) {
+		for bi := bStart; bi < bEnd; bi++ {
+			lb := linStep[bi]
+			xBase := bi * n
+			for gi := 0; gi < n; gi++ {
+				lg := linStep[gi]
+				rowOff := gi * width * 4
+				for ri := 0; ri < n; ri++ {
+					lr := linStep[ri]
+					xyz := srgbToXYZD50.mul([3]float64{lr, lg, lb})
+					if useBPC {
+						xyz = applyBPCXYZ(xyz, 0, dstBP)
+					}
+					out := dstProf.xyzD50ToRGBWithIntent(xyz, intent)
+					off := rowOff + (xBase+ri)*4
+					buf[off+0] = uint8(min(max(math.Round(clamp01F(out[0])*255.0), 0), 255))
+					buf[off+1] = uint8(min(max(math.Round(clamp01F(out[1])*255.0), 0), 255))
+					buf[off+2] = uint8(min(max(math.Round(clamp01F(out[2])*255.0), 0), 255))
+					buf[off+3] = 255
+				}
+			}
+		}
+	}
+
+	workers := min(runtime.GOMAXPROCS(0), n)
+	if workers <= 1 {
+		fillBlueSlices(0, n)
+	} else {
+		var wg sync.WaitGroup
+		chunk := (n + workers - 1) / workers
+		for wIdx := 0; wIdx < workers; wIdx++ {
+			bStart := wIdx * chunk
+			bEnd := min(bStart+chunk, n)
+			if bStart >= bEnd {
+				break
+			}
+			wg.Add(1)
+			go func(lo, hi int) {
+				defer wg.Done()
+				fillBlueSlices(lo, hi)
+			}(bStart, bEnd)
+		}
+		wg.Wait()
+	}
+
+	displaySlice33Mu.Lock()
+	if len(displaySlice33Cache) >= 8 {
+		clear(displaySlice33Cache)
+	}
+	displaySlice33Cache[key] = displaySlice33CacheEntry{
+		dstRaw: dRaw,
+		dstPtr: dstProf,
+		intent: intent,
+		rgba:   buf,
+	}
+	displaySlice33Mu.Unlock()
+
+	return bytes.Clone(buf), width, height, n, true
 }
 
 var bayer4x4ICC = [4][4]float64{

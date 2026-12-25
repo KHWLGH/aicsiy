@@ -114,15 +114,18 @@ func Sniff(data []byte, path string) Format {
 		return FormatJXR
 	}
 
-	// TIFF & TIFF-based camera RAWs (CR2, NEF, ARW, DNG, PEF)
-	if len(data) >= 4 && (bytes.Equal(data[:4], []byte{'I', 'I', 0x2A, 0x00}) ||
-		bytes.Equal(data[:4], []byte{'M', 'M', 0x00, 0x2A})) {
+	// Classic TIFF (0x002A), BigTIFF (0x002B), & TIFF-based camera RAWs (CR2, NEF, ARW, DNG, PEF)
+	isClassicTIFF := len(data) >= 4 && (bytes.Equal(data[:4], []byte{'I', 'I', 0x2A, 0x00}) ||
+		bytes.Equal(data[:4], []byte{'M', 'M', 0x00, 0x2A}))
+	isBigTIFFMagic := len(data) >= 8 && ((bytes.Equal(data[:4], []byte{'I', 'I', 0x2B, 0x00}) && data[4] == 8 && data[5] == 0 && data[6] == 0 && data[7] == 0) ||
+		(bytes.Equal(data[:4], []byte{'M', 'M', 0x00, 0x2B}) && data[4] == 0 && data[5] == 8 && data[6] == 0 && data[7] == 0))
+	if isClassicTIFF || isBigTIFFMagic {
 		switch ext {
 		case ".cr2", ".nef", ".arw", ".dng", ".pef", ".rw2", ".orf":
 			return FormatRAW
 		}
 		// Canon CR2 signature at bytes 8..10 ("CR")
-		if len(data) >= 10 && data[8] == 'C' && data[9] == 'R' {
+		if isClassicTIFF && len(data) >= 10 && data[8] == 'C' && data[9] == 'R' {
 			return FormatRAW
 		}
 		return FormatTIFF

@@ -14,24 +14,47 @@ import (
 	"unicode/utf16"
 )
 
-// ICCProfile represents a parsed ICC v2/v4 Matrix+TRC or 3D/4D LUT color profile.
+// RenderIntent controls ICC profile LUT selection and ISO 18619 Black Point Compensation.
+type RenderIntent int
+
+const (
+	// IntentRelativeBPC uses Relative Colorimetric (preferring A2B1/B2A1 or D2B1/B2D1,
+	// falling back to A2B0/B2A0 or D2B0/B2D0) with ISO 18619 Black Point Compensation.
+	IntentRelativeBPC RenderIntent = iota
+	// IntentPerceptual uses Perceptual intent (preferring A2B0/B2A0 or D2B0/B2D0,
+	// falling back to A2B1/B2A1 or D2B1/B2D1).
+	IntentPerceptual
+)
+
+// ICCProfile represents a parsed ICC v2/v4 Matrix+TRC, 3D/4D LUT, MPE, or CICP color profile.
 type ICCProfile struct {
-	Raw         []byte
-	Description string
-	ColorSpace  string // "RGB ", "GRAY", "CMYK"
-	PCS         string // "XYZ ", "Lab "
-	HasMatrix   bool
-	ToXYZD50    matrix             // RGB linear -> PCS XYZ (D50)
-	FromXYZD50  matrix             // PCS XYZ (D50) -> RGB linear
-	InLUT       [3][256]float64    // Encoded [0..255] -> linear [0..1]
-	InFine      [3][1025]float64   // Encoded [0..1/64] step 1/65536 for 16-bit Matrix precision
-	InCoarse    [3][4097]float64   // Encoded [0..1] step 1/4096 for 16-bit Matrix precision
-	OutLUT      [3][4097]uint8     // Linear [0..1] -> encoded [0..255]
-	OutLUT16    [3][4097]float64   // Linear [0..1] (sqrt-indexed) -> exact float64 [0..1] for 16-bit/33^3 LUT precision
-	BlackPointY float64            // Neutral black point Y in XYZ D50 (ISO 18619 BPC), 0 = ideal black
-	A2B0        *ICCLUT            // Optional Device -> PCS LUT (RGB 3D or CMYK 4D)
-	B2A0        *ICCLUT            // Optional PCS -> Device LUT (Display 3D)
-	isSRGB      bool
+	Raw           []byte
+	Description   string
+	ColorSpace    string // "RGB ", "GRAY", "CMYK", "Lab "
+	PCS           string // "XYZ ", "Lab "
+	HasMatrix     bool
+	ToXYZD50      matrix           // RGB linear -> PCS XYZ (D50)
+	FromXYZD50    matrix           // PCS XYZ (D50) -> RGB linear
+	InLUT         [3][256]float64  // Encoded [0..255] -> linear [0..1]
+	InFine        [3][1025]float64 // Encoded [0..1/64] step 1/65536 for 16-bit Matrix precision
+	InCoarse      [3][4097]float64 // Encoded [0..1] step 1/4096 for 16-bit Matrix precision
+	OutLUT        [3][4097]uint8   // Linear [0..1] -> encoded [0..255]
+	OutLUT16      [3][4097]float64 // Linear [0..1] (sqrt-indexed) -> exact float64 [0..1] for 16-bit/33^3 LUT precision
+	BlackPointY   float64          // Neutral black point Y in XYZ D50 (ISO 18619 BPC), 0 = ideal black
+	A2B0          *ICCLUT          // Optional Perceptual Device -> PCS LUT (RGB/Lab 3D or CMYK 4D)
+	B2A0          *ICCLUT          // Optional Perceptual PCS -> Device LUT (Display 3D)
+	A2B1          *ICCLUT          // Optional Relative Colorimetric Device -> PCS LUT
+	B2A1          *ICCLUT          // Optional Relative Colorimetric PCS -> Device LUT
+	D2B0          *ICCMPE          // Optional Perceptual floating-point MPE Device -> PCS pipeline
+	D2B1          *ICCMPE          // Optional Relative Colorimetric floating-point MPE Device -> PCS pipeline
+	B2D0          *ICCMPE          // Optional Perceptual floating-point MPE PCS -> Device pipeline
+	B2D1          *ICCMPE          // Optional Relative Colorimetric floating-point MPE PCS -> Device pipeline
+	HasCICP       bool             // True when an ICC v4.4 'cicp' tag is present
+	CICPPrimaries uint8            // ISO/IEC 23091-2 colour primaries code
+	CICPTransfer  uint8            // ISO/IEC 23091-2 transfer characteristics code
+	CICPMatrix    uint8            // ISO/IEC 23091-2 matrix coefficients code
+	CICPFullRange bool             // ISO/IEC 23091-2 video full range flag
+	isSRGB        bool
 }
 
 // IsSRGB reports whether this profile is effectively standard sRGB (so sRGB->sRGB is a 0ms no-op).
@@ -253,7 +276,6 @@ func ParseICC(data []byte) (*ICCProfile, bool) {
 					p.InCoarse = [3][4097]float64{rTRC.inCoarse, gTRC.inCoarse, bTRC.inCoarse}
 					p.OutLUT = [3][4097]uint8{rTRC.outLUT, gTRC.outLUT, bTRC.outLUT}
 					p.OutLUT16 = [3][4097]float64{rTRC.outLUT16, gTRC.outLUT16, bTRC.outLUT16}
-					p.isSRGB = checkIsSRGBProfile(p)
 				}
 			}
 		}
@@ -270,36 +292,63 @@ func ParseICC(data []byte) (*ICCProfile, bool) {
 			p.InCoarse = [3][4097]float64{kTRC.inCoarse, kTRC.inCoarse, kTRC.inCoarse}
 			p.OutLUT = [3][4097]uint8{kTRC.outLUT, kTRC.outLUT, kTRC.outLUT}
 			p.OutLUT16 = [3][4097]float64{kTRC.outLUT16, kTRC.outLUT16, kTRC.outLUT16}
-			p.isSRGB = checkIsSRGBProfile(p)
 		}
 	}
 
-	if a2b, ok := tags["A2B0"]; ok {
-		if lut, ok := parseICCLUT(a2b); ok {
+	if cicp, ok := tags["cicp"]; ok {
+		if prim, tr, mat, full, valid := parseICCCICP(cicp); valid {
+			p.HasCICP = true
+			p.CICPPrimaries = prim
+			p.CICPTransfer = tr
+			p.CICPMatrix = mat
+			p.CICPFullRange = full
+		}
+	}
+
+	if a2b0, ok := tags["A2B0"]; ok {
+		if lut, ok := parseICCLUT(a2b0); ok {
 			p.A2B0 = lut
 		}
 	}
-	if p.A2B0 == nil {
-		if a2b1, ok := tags["A2B1"]; ok {
-			if lut, ok := parseICCLUT(a2b1); ok {
-				p.A2B0 = lut
-			}
+	if a2b1, ok := tags["A2B1"]; ok {
+		if lut, ok := parseICCLUT(a2b1); ok {
+			p.A2B1 = lut
 		}
 	}
-	if b2a, ok := tags["B2A0"]; ok {
-		if lut, ok := parseICCLUT(b2a); ok {
+	if b2a0, ok := tags["B2A0"]; ok {
+		if lut, ok := parseICCLUT(b2a0); ok {
 			p.B2A0 = lut
 		}
 	}
-	if p.B2A0 == nil {
-		if b2a1, ok := tags["B2A1"]; ok {
-			if lut, ok := parseICCLUT(b2a1); ok {
-				p.B2A0 = lut
-			}
+	if b2a1, ok := tags["B2A1"]; ok {
+		if lut, ok := parseICCLUT(b2a1); ok {
+			p.B2A1 = lut
 		}
 	}
-	if p.A2B0 != nil || p.B2A0 != nil {
-		p.isSRGB = false
+	if d2b0, ok := tags["D2B0"]; ok {
+		if mpe, ok := parseMPE(d2b0); ok {
+			p.D2B0 = mpe
+		}
+	}
+	if d2b1, ok := tags["D2B1"]; ok {
+		if mpe, ok := parseMPE(d2b1); ok {
+			p.D2B1 = mpe
+		}
+	}
+	if b2d0, ok := tags["B2D0"]; ok {
+		if mpe, ok := parseMPE(b2d0); ok {
+			p.B2D0 = mpe
+		}
+	}
+	if b2d1, ok := tags["B2D1"]; ok {
+		if mpe, ok := parseMPE(b2d1); ok {
+			p.B2D1 = mpe
+		}
+	}
+
+	// ICC v4.4 CICP-only SDR RGB profile: synthesize Matrix+TRC when neither Matrix+TRC nor LUT/MPE tags exist.
+	if !p.HasMatrix && !p.hasAnyTable() && p.ColorSpace == "RGB " && p.HasCICP {
+		applyCICPToProfile(p)
 	}
 
 	if bkpt, ok := parseICCXYZ(tags["bkpt"]); ok && bkpt[1] > 0.0005 && bkpt[1] < 0.08 {
@@ -308,26 +357,32 @@ func ParseICC(data []byte) (*ICCProfile, bool) {
 			p.BlackPointY = bkpt[1]
 		}
 	}
-	if p.BlackPointY == 0 && p.A2B0 != nil {
-		if p.ColorSpace == "RGB " && p.A2B0.InCh == 3 {
-			pcs := p.A2B0.Eval([4]float64{0, 0, 0, 0})
-			xyz := pcsToXYZD50(p.PCS, pcs, p.A2B0.IsV2Lab16)
+	if p.BlackPointY == 0 {
+		switch {
+		case p.ColorSpace == "RGB " && p.hasForward3ChPipeline(IntentRelativeBPC):
+			xyz := p.rgbToXYZD50WithIntent(0, 0, 0, IntentRelativeBPC)
 			if xyz[1] > 0.0005 && xyz[1] < 0.08 {
 				_, a, b := xyzD50ToLab(xyz)
 				if math.Hypot(a, b) < 10.0 {
 					p.BlackPointY = xyz[1]
 				}
 			}
-		} else if p.ColorSpace == "CMYK" && p.A2B0.InCh == 4 {
-			pcs1 := p.A2B0.Eval([4]float64{1, 1, 1, 1})
-			xyz1 := pcsToXYZD50(p.PCS, pcs1, p.A2B0.IsV2Lab16)
-			pcs2 := p.A2B0.Eval([4]float64{0.75, 0.65, 0.65, 1.0})
-			xyz2 := pcsToXYZD50(p.PCS, pcs2, p.A2B0.IsV2Lab16)
+		case p.ColorSpace == "Lab " && p.hasForward3ChPipeline(IntentRelativeBPC):
+			xyz := p.rgbToXYZD50WithIntent(0, 128.0/255.0, 128.0/255.0, IntentRelativeBPC)
+			if xyz[1] > 0.0005 && xyz[1] < 0.08 {
+				_, a, b := xyzD50ToLab(xyz)
+				if math.Hypot(a, b) < 10.0 {
+					p.BlackPointY = xyz[1]
+				}
+			}
+		case p.ColorSpace == "CMYK" && p.hasForward4ChPipeline(IntentRelativeBPC):
+			xyz1, ok1 := p.cmykToXYZD50WithIntent(1, 1, 1, 1, IntentRelativeBPC)
+			xyz2, ok2 := p.cmykToXYZD50WithIntent(0.75, 0.65, 0.65, 1.0, IntentRelativeBPC)
 			best := xyz1
-			if xyz2[1] < best[1] {
+			if !ok1 || (ok2 && xyz2[1] < best[1]) {
 				best = xyz2
 			}
-			if best[1] > 0.0005 && best[1] < 0.08 {
+			if (ok1 || ok2) && best[1] > 0.0005 && best[1] < 0.08 {
 				_, a, b := xyzD50ToLab(best)
 				if math.Hypot(a, b) < 10.0 {
 					p.BlackPointY = best[1]
@@ -336,9 +391,21 @@ func ParseICC(data []byte) (*ICCProfile, bool) {
 		}
 	}
 
+	if p.hasAnyTable() || p.ColorSpace == "Lab " {
+		p.isSRGB = false
+	} else if p.HasMatrix {
+		p.isSRGB = checkIsSRGBProfile(p)
+	}
+
 	if p.Description == "" {
 		if p.isSRGB {
 			p.Description = "sRGB"
+		} else if p.HasCICP {
+			if name := cicpPrimariesName(p.CICPPrimaries); name != "" {
+				p.Description = name + " (CICP)"
+			} else {
+				p.Description = strings.TrimSpace(p.ColorSpace) + " ICC"
+			}
 		} else {
 			p.Description = strings.TrimSpace(p.ColorSpace) + " ICC"
 		}
@@ -355,7 +422,7 @@ func ParseICC(data []byte) (*ICCProfile, bool) {
 }
 
 func checkIsSRGBProfile(p *ICCProfile) bool {
-	if !p.HasMatrix || p.BlackPointY > 0.0005 || p.A2B0 != nil || p.B2A0 != nil {
+	if !p.HasMatrix || p.BlackPointY > 0.0005 || p.hasAnyTable() || (p.ColorSpace != "RGB " && p.ColorSpace != "GRAY") {
 		return false
 	}
 	// Check if ToXYZD50 * xyzD50ToSRGB is within 0.2% of the 3x3 identity matrix AND TRC matches sRGB within 0.3%.
@@ -381,17 +448,31 @@ func checkIsSRGBProfile(p *ICCProfile) bool {
 	return true
 }
 
-// BuildColorTransform creates an RGB color transform from srcICC to dstICC (nil dstICC = sRGB; nil srcICC = sRGB).
-// Supports Matrix+TRC fast paths, 33^3 16-bit tetrahedral LUT (A2B0/B2A0) profiles, and ISO 18619 BPC seamlessly.
-// Per ICC specification, A2B0/B2A0 multi-dimensional LUT tags take precedence over Matrix+TRC when both exist.
+// BuildColorTransform creates a color transform from srcICC to dstICC (nil dstICC = sRGB; nil srcICC = sRGB)
+// using the active global rendering intent (ActiveRenderIntent()).
+// Supports Matrix+TRC fast paths, 33^3 16-bit tetrahedral LUT (A2B0/A2B1/B2A0/B2A1),
+// ICC v4.3+ MPE (D2B0/D2B1/B2D0/B2D1), Lab input profiles, and ISO 18619 BPC seamlessly.
 func BuildColorTransform(srcICC, dstICC *ICCProfile) *ICCTransform {
-	srcHasLUT := srcICC != nil && srcICC.ColorSpace == "RGB " && srcICC.A2B0 != nil && srcICC.A2B0.InCh == 3
-	dstHasLUT := dstICC != nil && dstICC.ColorSpace == "RGB " && dstICC.B2A0 != nil && dstICC.B2A0.InCh == 3
+	return BuildColorTransformWithIntent(srcICC, dstICC, ActiveRenderIntent())
+}
+
+// BuildColorTransformWithIntent creates a color transform from srcICC to dstICC (nil = sRGB)
+// using an explicit RenderIntent. Per ICC specification, multi-dimensional LUT/MPE tags
+// take precedence over Matrix+TRC when both exist.
+func BuildColorTransformWithIntent(srcICC, dstICC *ICCProfile, intent RenderIntent) *ICCTransform {
+	if intent != IntentRelativeBPC && intent != IntentPerceptual {
+		intent = IntentRelativeBPC
+	}
 
 	// Same profile check (fast no-op when photo already matches monitor profile!)
 	if srcICC != nil && dstICC != nil && len(srcICC.Raw) > 0 && bytes.Equal(srcICC.Raw, dstICC.Raw) {
 		return &ICCTransform{noop: true}
 	}
+
+	srcIsLab := srcICC != nil && srcICC.ColorSpace == "Lab "
+	srcHasLUT := srcICC != nil && (srcICC.ColorSpace == "RGB " || srcICC.ColorSpace == "Lab " || srcICC.ColorSpace == "GRAY") && srcICC.hasForward3ChPipeline(intent)
+	dstHasLUT := dstICC != nil && dstICC.ColorSpace == "RGB " && dstICC.hasReverse3ChPipeline(intent)
+
 	var srcBP, dstBP float64
 	if srcICC != nil {
 		srcBP = srcICC.BlackPointY
@@ -399,8 +480,9 @@ func BuildColorTransform(srcICC, dstICC *ICCProfile) *ICCTransform {
 	if dstICC != nil {
 		dstBP = dstICC.BlackPointY
 	}
-	if srcHasLUT || dstHasLUT || math.Abs(srcBP-dstBP) > 0.0005 {
-		return buildLUT3DTransform(srcICC, dstICC)
+	needBPC := intent == IntentRelativeBPC && math.Abs(srcBP-dstBP) > 0.0005
+	if srcIsLab || srcHasLUT || dstHasLUT || needBPC {
+		return buildLUT3DTransformWithIntent(srcICC, dstICC, intent)
 	}
 
 	srcIsSRGB := srcICC == nil || !srcICC.HasMatrix || srcICC.IsSRGB()
@@ -1055,13 +1137,36 @@ func extractPSDICC(data []byte) []byte {
 	return nil
 }
 
-// Active display ICC profile, SDR white level, and color-management toggle (shared across decoder workers).
+// Active display ICC profile, SDR white level, rendering intent, and color-management toggle (shared across decoder workers).
 var (
-	colorMgmtMu      sync.RWMutex
-	colorMgmtEnabled = true
-	displayProfile   *ICCProfile
-	displaySDRWhite  = float32(203.0)
+	colorMgmtMu        sync.RWMutex
+	colorMgmtEnabled   = true
+	displayProfile     *ICCProfile
+	displaySDRWhite    = float32(203.0)
+	activeRenderIntent = IntentRelativeBPC
 )
+
+// SetRenderIntent sets the active global ICC rendering intent and reports whether it changed.
+func SetRenderIntent(intent RenderIntent) bool {
+	if intent != IntentRelativeBPC && intent != IntentPerceptual {
+		intent = IntentRelativeBPC
+	}
+	colorMgmtMu.Lock()
+	changed := activeRenderIntent != intent
+	if changed {
+		activeRenderIntent = intent
+	}
+	colorMgmtMu.Unlock()
+	return changed
+}
+
+// ActiveRenderIntent returns the active global ICC rendering intent (default IntentRelativeBPC).
+func ActiveRenderIntent() RenderIntent {
+	colorMgmtMu.RLock()
+	v := activeRenderIntent
+	colorMgmtMu.RUnlock()
+	return v
+}
 
 // SetDisplaySDRWhiteNits records the active HDR monitor's Windows SDR content brightness in nits
 // (falling back to ITU-R BT.2408 203.0 nits for out-of-range inputs).
@@ -1112,7 +1217,7 @@ func ColorManagementEnabled() bool {
 func SetDisplayICCProfile(raw []byte) bool {
 	var parsed *ICCProfile
 	if len(raw) >= 132 {
-		if p, ok := ParseICC(raw); ok && (p.HasMatrix || (p.ColorSpace == "RGB " && p.B2A0 != nil && p.B2A0.InCh == 3)) {
+		if p, ok := ParseICC(raw); ok && (p.HasMatrix || (p.ColorSpace == "RGB " && p.hasAnyReverse3ChPipeline())) {
 			parsed = p
 		}
 	}
@@ -1372,6 +1477,176 @@ func syntheticCICPProfile(primaries uint16) (*ICCProfile, string) {
 // (12 = Display P3, 9 = BT.2020), or nil if primaries is standard sRGB / unsupported.
 func SyntheticCICPProfile(primaries uint16) (*ICCProfile, string) {
 	return syntheticCICPProfile(primaries)
+}
+
+// parseICCCICP parses an ICC v4.4 'cicp' tag (12 bytes: 'cicp' + 4B reserved + primaries + transfer + matrix + fullRange).
+func parseICCCICP(b []byte) (primaries, transfer, mat uint8, fullRange bool, ok bool) {
+	if len(b) < 12 || string(b[0:4]) != "cicp" {
+		return 0, 0, 0, false, false
+	}
+	return b[8], b[9], b[10], b[11] != 0, true
+}
+
+func cicpPrimariesName(primaries uint8) string {
+	switch primaries {
+	case 1:
+		return "sRGB"
+	case 5:
+		return "BT.470BG"
+	case 6:
+		return "SMPTE 170M"
+	case 9:
+		return "BT.2020"
+	case 11:
+		return "DCI-P3"
+	case 12:
+		return "Display P3"
+	default:
+		return ""
+	}
+}
+
+func chromaticitiesToXYZD50(rx, ry, gx, gy, bx, by, wx, wy float64) (matrix, bool) {
+	if wy <= 0.01 || ry <= 0.01 || gy <= 0.01 || by <= 0.01 {
+		return matrix{}, false
+	}
+	basis := matrix{
+		{rx, gx, bx},
+		{ry, gy, by},
+		{1 - rx - ry, 1 - gx - gy, 1 - bx - by},
+	}
+	invBasis, ok := basis.inverse()
+	if !ok {
+		return matrix{}, false
+	}
+	white := [3]float64{wx / wy, 1.0, (1 - wx - wy) / wy}
+	scales := invBasis.mul(white)
+	sW := bradford.mul(white)
+	dW := bradford.mul([3]float64{0.96422, 1.0, 0.82521})
+	if math.Abs(sW[0]) < 1e-12 || math.Abs(sW[1]) < 1e-12 || math.Abs(sW[2]) < 1e-12 {
+		return matrix{}, false
+	}
+	invB, ok := bradford.inverse()
+	if !ok {
+		return matrix{}, false
+	}
+	diag := matrix{{dW[0] / sW[0], 0, 0}, {0, dW[1] / sW[1], 0}, {0, 0, dW[2] / sW[2]}}
+	adapt := matMul(invB, matMul(diag, bradford))
+	primMat := matrix{
+		{basis[0][0] * scales[0], basis[0][1] * scales[1], basis[0][2] * scales[2]},
+		{basis[1][0] * scales[0], basis[1][1] * scales[1], basis[1][2] * scales[2]},
+		{basis[2][0] * scales[0], basis[2][1] * scales[1], basis[2][2] * scales[2]},
+	}
+	return matMul(adapt, primMat), true
+}
+
+func cicpPrimariesToXYZD50(primaries uint8) (matrix, bool) {
+	switch primaries {
+	case 1: // BT.709 / sRGB (D65)
+		return srgbToXYZD50, true
+	case 12: // Display P3 (D65)
+		return matMul(srgbToXYZD50, p3ToSRGB), true
+	case 9: // BT.2020 (D65)
+		return matMul(srgbToXYZD50, bt2020ToSRGB), true
+	case 11: // DCI-P3 (SMPTE RP 431-2, DCI white)
+		return chromaticitiesToXYZD50(0.680, 0.320, 0.265, 0.690, 0.150, 0.060, 0.314, 0.351)
+	case 5: // BT.470BG / EBU (D65)
+		return chromaticitiesToXYZD50(0.640, 0.330, 0.290, 0.600, 0.150, 0.060, 0.3127, 0.3290)
+	case 6: // SMPTE 170M / BT.601 (D65)
+		return chromaticitiesToXYZD50(0.630, 0.340, 0.310, 0.595, 0.155, 0.070, 0.3127, 0.3290)
+	default:
+		return matrix{}, false
+	}
+}
+
+func cicpSDRTransferLUTs(transfer uint8) (inLUT [256]float64, inFine [1025]float64, inCoarse [4097]float64, outLUT [4097]uint8, outLUT16 [4097]float64, ok bool) {
+	if transfer == 16 || transfer == 18 {
+		// PQ / HLG are HDR transfers; do not synthesize an SDR Matrix+TRC.
+		return inLUT, inFine, inCoarse, outLUT, outLUT16, false
+	}
+	if transfer == 13 {
+		// IEC 61966-2-1 sRGB
+		return srgbDecodeLUT, srgbInFine, srgbInCoarse, srgbEncodeLUT, srgbEncode16LUT, true
+	}
+	var decode, encode func(float64) float64
+	switch transfer {
+	case 1, 6, 14, 15:
+		// ITU-R BT.709 / BT.601 / BT.2020 SDR transfer (continuous H.273 constants)
+		const (
+			alpha = 1.09929682680944
+			beta  = 0.018053968510807
+			knee  = 4.5 * beta
+		)
+		decode = func(v float64) float64 {
+			v = clamp01F(v)
+			if v < knee {
+				return v / 4.5
+			}
+			return math.Pow((v+alpha-1.0)/alpha, 1.0/0.45)
+		}
+		encode = func(l float64) float64 {
+			l = clamp01F(l)
+			if l < beta {
+				return 4.5 * l
+			}
+			return alpha*math.Pow(l, 0.45) - (alpha - 1.0)
+		}
+	case 4: // Gamma 2.2 (BT.470M)
+		decode = func(v float64) float64 { return math.Pow(clamp01F(v), 2.2) }
+		encode = func(l float64) float64 { return math.Pow(clamp01F(l), 1.0/2.2) }
+	case 5: // Gamma 2.8 (BT.470BG)
+		decode = func(v float64) float64 { return math.Pow(clamp01F(v), 2.8) }
+		encode = func(l float64) float64 { return math.Pow(clamp01F(l), 1.0/2.8) }
+	case 8: // Linear
+		decode = clamp01F
+		encode = clamp01F
+	default:
+		return inLUT, inFine, inCoarse, outLUT, outLUT16, false
+	}
+
+	for i := 0; i < 256; i++ {
+		inLUT[i] = clamp01F(decode(float64(i) / 255.0))
+	}
+	for i := 0; i <= 1024; i++ {
+		inFine[i] = clamp01F(decode(float64(i) / 65536.0))
+	}
+	for i := 0; i <= 4096; i++ {
+		u := float64(i) / 4096.0
+		inCoarse[i] = clamp01F(decode(u))
+		v := clamp01F(encode(u * u))
+		outLUT16[i] = v
+		outLUT[i] = uint8(min(max(math.Round(v*255.0), 0), 255))
+	}
+	return inLUT, inFine, inCoarse, outLUT, outLUT16, true
+}
+
+// applyCICPToProfile populates Matrix+TRC fields on an ICC v4.4 profile that carries a valid
+// SDR 'cicp' tag (matrix == 0, known SDR primaries + transfer) without Matrix+TRC or LUT tags.
+func applyCICPToProfile(p *ICCProfile) bool {
+	if p == nil || !p.HasCICP || p.CICPMatrix != 0 {
+		return false
+	}
+	toXYZ, ok := cicpPrimariesToXYZD50(p.CICPPrimaries)
+	if !ok {
+		return false
+	}
+	fromXYZ, ok := toXYZ.inverse()
+	if !ok {
+		return false
+	}
+	inLUT, inFine, inCoarse, outLUT, outLUT16, ok := cicpSDRTransferLUTs(p.CICPTransfer)
+	if !ok {
+		return false
+	}
+	p.ToXYZD50 = toXYZ
+	p.FromXYZD50 = fromXYZ
+	p.InLUT = [3][256]float64{inLUT, inLUT, inLUT}
+	p.InFine = [3][1025]float64{inFine, inFine, inFine}
+	p.InCoarse = [3][4097]float64{inCoarse, inCoarse, inCoarse}
+	p.OutLUT = [3][4097]uint8{outLUT, outLUT, outLUT}
+	p.OutLUT16 = [3][4097]float64{outLUT16, outLUT16, outLUT16}
+	p.HasMatrix = true
+	return true
 }
 
 var (

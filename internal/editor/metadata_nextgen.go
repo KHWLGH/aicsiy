@@ -534,13 +534,19 @@ func extractISOBMFFMetadataReader(r io.ReadSeeker, size int64) SourceMetadata {
 			case "idat":
 				idatOff = ch.dataOff
 			case "iprp":
-				icc, prim, tr := extractColorFromIPRP(r, ch.dataOff, ch.end)
+				icc, prim, tr, clli, mdcv := extractColorFromIPRP(r, ch.dataOff, ch.end)
 				if len(meta.ICC) == 0 && len(icc) > 0 {
 					meta.ICC = icc
 				}
 				if meta.CICPPrimaries == 0 && prim != 0 {
 					meta.CICPPrimaries = prim
 					meta.CICPTransfer = tr
+				}
+				if len(meta.CLLI) == 0 && len(clli) == 4 {
+					meta.CLLI = clli
+				}
+				if len(meta.MDCV) == 0 && len(mdcv) == 24 {
+					meta.MDCV = mdcv
 				}
 			}
 		}
@@ -578,31 +584,43 @@ func extractISOBMFFMetadataBytes(data []byte) SourceMetadata {
 	return extractISOBMFFMetadataReader(bytes.NewReader(data), int64(len(data)))
 }
 
-func extractColorFromIPRP(r io.ReadSeeker, start, end int64) (icc []byte, primaries, transfer uint16) {
+func extractColorFromIPRP(r io.ReadSeeker, start, end int64) (icc []byte, primaries, transfer uint16, clli, mdcv []byte) {
 	for _, b := range readISOBMFFBoxes(r, start, end) {
 		if b.typ != "ipco" {
 			continue
 		}
 		for _, prop := range readISOBMFFBoxes(r, b.dataOff, b.end) {
-			if prop.typ != "colr" {
-				continue
-			}
-			raw := readRangeBounded(r, prop.dataOff, prop.end-prop.dataOff, 16<<20)
-			if len(raw) < 4 {
-				continue
-			}
-			ct := string(raw[0:4])
-			if (ct == "prof" || ct == "rICC") && len(raw) >= 136 && string(raw[4+36:4+40]) == "acsp" {
-				if len(icc) == 0 {
-					icc = bytes.Clone(raw[4:])
+			switch prop.typ {
+			case "colr":
+				raw := readRangeBounded(r, prop.dataOff, prop.end-prop.dataOff, 16<<20)
+				if len(raw) < 4 {
+					continue
 				}
-			} else if ct == "nclx" && len(raw) >= 10 && primaries == 0 {
-				primaries = binary.BigEndian.Uint16(raw[4:6])
-				transfer = binary.BigEndian.Uint16(raw[6:8])
+				ct := string(raw[0:4])
+				if (ct == "prof" || ct == "rICC") && len(raw) >= 136 && string(raw[4+36:4+40]) == "acsp" {
+					if len(icc) == 0 {
+						icc = bytes.Clone(raw[4:])
+					}
+				} else if ct == "nclx" && len(raw) >= 10 && primaries == 0 {
+					primaries = binary.BigEndian.Uint16(raw[4:6])
+					transfer = binary.BigEndian.Uint16(raw[6:8])
+				}
+			case "clli":
+				if len(clli) == 0 && prop.end-prop.dataOff == 4 {
+					if raw := readRangeBounded(r, prop.dataOff, 4, 4); len(raw) == 4 {
+						clli = raw
+					}
+				}
+			case "mdcv":
+				if len(mdcv) == 0 && prop.end-prop.dataOff == 24 {
+					if raw := readRangeBounded(r, prop.dataOff, 24, 24); len(raw) == 24 {
+						mdcv = raw
+					}
+				}
 			}
 		}
 	}
-	return icc, primaries, transfer
+	return icc, primaries, transfer, clli, mdcv
 }
 
 func parseIINF(data []byte) (exifIDs, xmpIDs []uint32) {
@@ -875,7 +893,11 @@ func extractJXLMetadata(data []byte) SourceMetadata {
 // XMP (tag 700, Orientation reset), and ICC Profile (tag 34675) cleanly into an encoded TIFF buffer
 // by relocating IFD0 to the end of the file so all existing strip/data offsets stay intact.
 func injectTIFFMetadata(tiffBytes []byte, meta SourceMetadata) []byte {
-	if len(tiffBytes) < 14 || (len(meta.EXIF) == 0 && len(meta.ICC) == 0 && len(meta.XMP) == 0) {
+	xmpPayload := meta.XMP
+	if len(xmpPayload) == 0 && len(meta.ExtendedXMP) > 0 {
+		xmpPayload = meta.ExtendedXMP
+	}
+	if len(tiffBytes) < 14 || (len(meta.EXIF) == 0 && len(meta.ICC) == 0 && len(xmpPayload) == 0) {
 		return tiffBytes
 	}
 	var bo binary.ByteOrder
@@ -907,7 +929,7 @@ func injectTIFFMetadata(tiffBytes []byte, meta SourceMetadata) []byte {
 	for i := 0; i < count; i++ {
 		eOff := ifdOff + 2 + i*12
 		tag := bo.Uint16(tiffBytes[eOff : eOff+2])
-		if (tag == 700 && len(meta.XMP) > 0) || (tag == 34675 && len(meta.ICC) > 0) ||
+		if (tag == 700 && len(xmpPayload) > 0) || (tag == 34675 && len(meta.ICC) > 0) ||
 			(tag == 0x8769 && len(meta.EXIF) > 0) || (tag == 0x8825 && len(meta.EXIF) > 0) {
 			continue
 		}
@@ -1049,8 +1071,8 @@ func injectTIFFMetadata(tiffBytes []byte, meta SourceMetadata) []byte {
 		}
 	}
 
-	if len(meta.XMP) > 0 {
-		addBlobTag(700, 1, ResetXMPOrientation(meta.XMP)) // BYTE
+	if len(xmpPayload) > 0 {
+		addBlobTag(700, 1, ResetXMPOrientation(xmpPayload)) // BYTE
 	}
 	if len(meta.ICC) > 0 {
 		addBlobTag(34675, 7, meta.ICC) // UNDEFINED
@@ -1130,9 +1152,15 @@ func makeISOBMFFFullBox(typ string, version uint8, flags uint32, body []byte) []
 }
 
 // injectAVIFMetadata injects EXIF (Exif item + cdsc), XMP (mime application/rdf+xml + cdsc),
-// and ICC (colr/prof property in ipco/ipma) into an encoded AVIF file cleanly.
+// ICC (colr/prof), and HDR clli/mdcv properties in ipco/ipma into an encoded AVIF file cleanly.
 func injectAVIFMetadata(avifBytes []byte, meta SourceMetadata) []byte {
-	if len(avifBytes) < 32 || (len(meta.EXIF) == 0 && len(meta.XMP) == 0 && len(meta.ICC) == 0) {
+	xmpPayload := meta.XMP
+	if len(xmpPayload) == 0 && len(meta.ExtendedXMP) > 0 {
+		xmpPayload = meta.ExtendedXMP
+	}
+	clli4 := encodeISOBMFFCLLI(meta.CLLI)
+	hasMDCV := len(meta.MDCV) == 24
+	if len(avifBytes) < 32 || (len(meta.EXIF) == 0 && len(xmpPayload) == 0 && len(meta.ICC) == 0 && len(clli4) == 0 && !hasMDCV) {
 		return avifBytes
 	}
 	r := bytes.NewReader(avifBytes)
@@ -1253,19 +1281,29 @@ func injectAVIFMetadata(avifBytes []byte, meta SourceMetadata) []byte {
 		return avifBytes
 	}
 
-	// Clone ipco and optionally append ICC colr/prof property + associate in ipma.
+	// Clone ipco and optionally append ICC colr/prof, clli, and mdcv properties + associate in ipma.
 	newIPCO := bytes.Clone(ipcoRaw)
 	newIPMA := bytes.Clone(ipmaRaw)
-	if len(meta.ICC) >= 128 {
-		propCount := len(readISOBMFFBoxes(bytes.NewReader(ipcoRaw), 0, int64(len(ipcoRaw))))
-		if propCount < 126 {
-			colrBody := append([]byte("prof"), meta.ICC...)
-			newIPCO = append(newIPCO, makeISOBMFFBox("colr", colrBody)...)
-			newPropIdx := byte(propCount + 1) // non-essential 1-based property index
-			if updatedIPMA, ok := appendIPMAProperty(ipmaRaw, primaryID, newPropIdx); ok {
-				newIPMA = updatedIPMA
-			}
+	propCount := len(readISOBMFFBoxes(bytes.NewReader(ipcoRaw), 0, int64(len(ipcoRaw))))
+	appendIPCOProp := func(boxBytes []byte) {
+		if propCount >= 126 {
+			return
 		}
+		if updatedIPMA, ok := appendIPMAProperty(newIPMA, primaryID, byte(propCount+1)); ok {
+			newIPCO = append(newIPCO, boxBytes...)
+			newIPMA = updatedIPMA
+			propCount++
+		}
+	}
+	if len(meta.ICC) >= 128 {
+		colrBody := append([]byte("prof"), meta.ICC...)
+		appendIPCOProp(makeISOBMFFBox("colr", colrBody))
+	}
+	if len(clli4) == 4 {
+		appendIPCOProp(makeISOBMFFBox("clli", clli4))
+	}
+	if hasMDCV {
+		appendIPCOProp(makeISOBMFFBox("mdcv", meta.MDCV))
 	}
 
 	// Keep existing iref child boxes (e.g. auxl for alpha) and append cdsc references for EXIF / XMP.
@@ -1298,7 +1336,7 @@ func injectAVIFMetadata(avifBytes []byte, meta SourceMetadata) []byte {
 		})
 		addCDSC(exifID, primaryID)
 	}
-	if len(meta.XMP) > 0 {
+	if len(xmpPayload) > 0 {
 		maxID++
 		xmpID := maxID
 		var infeBody bytes.Buffer
@@ -1310,7 +1348,7 @@ func injectAVIFMetadata(avifBytes []byte, meta SourceMetadata) []byte {
 		items = append(items, avifItem{
 			id:      xmpID,
 			infeBox: makeISOBMFFFullBox("infe", 2, 0, infeBody.Bytes()),
-			payload: ResetXMPOrientation(meta.XMP),
+			payload: ResetXMPOrientation(xmpPayload),
 		})
 		addCDSC(xmpID, primaryID)
 	}
@@ -1417,10 +1455,14 @@ func appendIPMAProperty(ipmaPayload []byte, targetID uint16, propIdx byte) ([]by
 // injectJXLMetadata wraps a bare JPEG XL codestream (or updates an existing JXL container)
 // with ISO/IEC 18181-2 container boxes: JXL signature + ftyp + jxlc + optional Exif / xml / colr.
 func injectJXLMetadata(jxlBytes []byte, meta SourceMetadata, hdrNCLX bool) []byte {
+	xmpPayload := meta.XMP
+	if len(xmpPayload) == 0 && len(meta.ExtendedXMP) > 0 {
+		xmpPayload = meta.ExtendedXMP
+	}
 	if len(jxlBytes) < 2 {
 		return jxlBytes
 	}
-	if !hdrNCLX && len(meta.EXIF) == 0 && len(meta.XMP) == 0 && len(meta.ICC) == 0 {
+	if !hdrNCLX && len(meta.EXIF) == 0 && len(xmpPayload) == 0 && len(meta.ICC) == 0 {
 		return jxlBytes
 	}
 	var cs []byte
@@ -1466,8 +1508,8 @@ func injectJXLMetadata(jxlBytes []byte, meta SourceMetadata, hdrNCLX bool) []byt
 		out.Write(makeISOBMFFBox("Exif", exifBody))
 	}
 	// 6. Optional xml (XMP) box
-	if len(meta.XMP) > 0 {
-		out.Write(makeISOBMFFBox("xml ", ResetXMPOrientation(meta.XMP)))
+	if len(xmpPayload) > 0 {
+		out.Write(makeISOBMFFBox("xml ", ResetXMPOrientation(xmpPayload)))
 	}
 	return out.Bytes()
 }
