@@ -2,6 +2,7 @@ package decoder
 
 import (
 	"bytes"
+	"container/list"
 	"encoding/binary"
 	"fmt"
 	"image"
@@ -9,6 +10,8 @@ import (
 	"math"
 	"runtime"
 	"sync"
+	"sync/atomic"
+	"weak"
 
 	"aicsiy/internal/radiance"
 
@@ -17,6 +20,86 @@ import (
 
 type gpu16Setter interface {
 	SetGPU16(pixels []byte, floatTex bool)
+}
+
+type dropOnUploadEvictableBitmap interface {
+	DropOnUploadEvictable()
+}
+
+type evictedBitmap interface {
+	Evicted() bool
+}
+
+func armEvictableDropOnUpload(b *ui.Bitmap) {
+	if b == nil {
+		return
+	}
+	if bw, bh := b.Size(); bw*bh <= dropOnUploadMinPixels {
+		return
+	}
+	if fn := testOnDropOnUpload; fn != nil {
+		fn(b)
+	}
+	if d, ok := any(b).(dropOnUploadEvictableBitmap); ok {
+		d.DropOnUploadEvictable()
+		return
+	}
+	if d, ok := any(b).(dropOnUploadBitmap); ok {
+		d.DropOnUpload()
+	}
+}
+
+func isBitmapEvicted(b *ui.Bitmap) bool {
+	if b == nil {
+		return false
+	}
+	if e, ok := any(b).(evictedBitmap); ok {
+		return e.Evicted()
+	}
+	return false
+}
+
+type rasterTileBounds struct {
+	gx0, gy0, gx1, gy1 int
+}
+
+type assetTileAux struct {
+	// Guarded by a.mu:
+	rasterLRU   list.List
+	rasterElems map[[2]int]*list.Element
+	rasterMeta  map[[2]int]rasterTileBounds
+
+	// svgGen is atomic; all other svg* fields are guarded by a.svgTileMu.
+	svgGen           atomic.Uint64
+	svgLastLevel     int
+	svgHasLevel      bool
+	svgWorkerRunning bool
+	svgQueue         [][3]int
+	svgQueueGen      uint64
+	svgQueueDensity  float64
+	svgNotify        func()
+}
+
+var (
+	tileAuxMu  sync.Mutex
+	tileAuxMap = map[weak.Pointer[Asset]]*assetTileAux{}
+)
+
+func getAssetTileAux(a *Asset) *assetTileAux {
+	wk := weak.Make(a)
+	tileAuxMu.Lock()
+	aux := tileAuxMap[wk]
+	if aux == nil {
+		aux = &assetTileAux{}
+		tileAuxMap[wk] = aux
+		runtime.AddCleanup(a, func(k weak.Pointer[Asset]) {
+			tileAuxMu.Lock()
+			delete(tileAuxMap, k)
+			tileAuxMu.Unlock()
+		}, wk)
+	}
+	tileAuxMu.Unlock()
+	return aux
 }
 
 // gpu16StubPix is a 1-byte non-nil sentinel slice passed to ui.NewBitmap when native GPU16
@@ -36,7 +119,7 @@ func attachGPU16(fallback *image.RGBA, pixels []byte, floatTex bool) *ui.Bitmap 
 	bmp := ui.NewBitmap(fallback)
 	if s, ok := any(bmp).(gpu16Setter); ok {
 		s.SetGPU16(pixels, floatTex)
-		armDropOnUpload(bmp)
+		armEvictableDropOnUpload(bmp)
 	}
 	return bmp
 }
@@ -141,7 +224,7 @@ func (a *Asset) DisplayBitmap(shrink float64) *ui.Bitmap {
 	idx := target - 1
 
 	a.mu.RLock()
-	if idx < len(a.levelBitmaps) && a.levelBitmaps[idx] != nil {
+	if idx < len(a.levelBitmaps) && a.levelBitmaps[idx] != nil && !isBitmapEvicted(a.levelBitmaps[idx]) {
 		bmp := a.levelBitmaps[idx]
 		a.mu.RUnlock()
 		return bmp
@@ -621,25 +704,68 @@ func halveRGBA(src *image.RGBA) *image.RGBA {
 }
 
 const (
-	gpuSafeMaxDim    = 12288
-	gpuSafeMaxPixels = 64 << 20
+	defaultGPUSafeMaxDim = 12288
+	gpuSafeMaxDim        = defaultGPUSafeMaxDim
+	minGPUSafeMaxDim     = 4096
+	gpuSafeMaxPixels     = 64 << 20
 )
 
+var gpuMaxTextureDim atomic.Int32
+
+// GPUSafeMaxDim returns the active maximum 2D GPU texture dimension enforced for display
+// clamping, dynamically capped to the active GPU renderer's feature-level limit (e.g. 8192
+// on D3D11 FL 10_0/10_1, up to 12288 on FL 11_0+).
+func GPUSafeMaxDim() int {
+	if v := int(gpuMaxTextureDim.Load()); v >= minGPUSafeMaxDim {
+		return v
+	}
+	return defaultGPUSafeMaxDim
+}
+
+// SetGPUMaxTextureDim updates the runtime GPU maximum 2D texture dimension cap (clamped to
+// [4096, 12288]; passing <=0 resets to default 12288).
+func SetGPUMaxTextureDim(dim int) {
+	if dim <= 0 {
+		gpuMaxTextureDim.Store(defaultGPUSafeMaxDim)
+		return
+	}
+	if dim < minGPUSafeMaxDim {
+		dim = minGPUSafeMaxDim
+	} else if dim > defaultGPUSafeMaxDim {
+		dim = defaultGPUSafeMaxDim
+	}
+	gpuMaxTextureDim.Store(int32(dim))
+}
+
+// SyncGPUMaxTextureDim queries a renderer/painter/context implementing MaxTextureDim() int
+// and updates the runtime GPU texture cap accordingly.
+func SyncGPUMaxTextureDim(target any) int {
+	if target != nil {
+		if q, ok := target.(interface{ MaxTextureDim() int }); ok {
+			if dim := q.MaxTextureDim(); dim > 0 {
+				SetGPUMaxTextureDim(dim)
+			}
+		}
+	}
+	return GPUSafeMaxDim()
+}
+
 // gpuSafeDims computes GPU-safe dimensions fitting within hardware texture limits
-// (<=12288px per side and <=64MP total pixels).
+// (<=GPUSafeMaxDim() per side and <=64MP total pixels).
 func gpuSafeDims(w, h int) (dw, dh int, clamped bool) {
 	if w <= 0 || h <= 0 {
 		return w, h, false
 	}
-	if w <= gpuSafeMaxDim && h <= gpuSafeMaxDim && uint64(w)*uint64(h) <= gpuSafeMaxPixels {
+	maxDim := GPUSafeMaxDim()
+	if w <= maxDim && h <= maxDim && uint64(w)*uint64(h) <= gpuSafeMaxPixels {
 		return w, h, false
 	}
 	scale := 1.0
-	if w > gpuSafeMaxDim {
-		scale = min(scale, float64(gpuSafeMaxDim)/float64(w))
+	if w > maxDim {
+		scale = min(scale, float64(maxDim)/float64(w))
 	}
-	if h > gpuSafeMaxDim {
-		scale = min(scale, float64(gpuSafeMaxDim)/float64(h))
+	if h > maxDim {
+		scale = min(scale, float64(maxDim)/float64(h))
 	}
 	if uint64(w)*uint64(h) > gpuSafeMaxPixels {
 		scale = min(scale, math.Sqrt(float64(gpuSafeMaxPixels)/(float64(w)*float64(h))))
@@ -647,8 +773,38 @@ func gpuSafeDims(w, h int) (dw, dh int, clamped bool) {
 	return max(int(math.Round(float64(w)*scale)), 1), max(int(math.Round(float64(h)*scale)), 1), true
 }
 
+type boxAxisSpan struct {
+	i0, i1 int
+	w0, w1 float64
+}
+
+func buildBoxSpans(srcLen, dstLen int) []boxAxisSpan {
+	scale := float64(srcLen) / float64(dstLen)
+	spans := make([]boxAxisSpan, dstLen)
+	for i := range dstLen {
+		f0 := float64(i) * scale
+		f1 := float64(i+1) * scale
+		if f1 > float64(srcLen) {
+			f1 = float64(srcLen)
+		}
+		i0 := int(math.Floor(f0))
+		i1 := min(max(int(math.Ceil(f1)), i0+1), srcLen)
+		var w0, w1 float64
+		if i1-i0 == 1 {
+			w0 = f1 - f0
+			w1 = 0
+		} else {
+			w0 = float64(i0+1) - f0
+			w1 = f1 - float64(i1-1)
+		}
+		spans[i] = boxAxisSpan{i0: i0, i1: i1, w0: w0, w1: w1}
+	}
+	return spans
+}
+
 // clampDisplayTextureRGBA guarantees an RGBA image fits safely within hardware GPU texture
-// caps (<=12288px per side and <=64MP) using crisp parallel box/bilinear downsampling.
+// caps (<=GPUSafeMaxDim() per side and <=64MP) using full-support parallel area-weighted
+// box downsampling (zero strided subsampling aliasing).
 func clampDisplayTextureRGBA(src *image.RGBA) (*image.RGBA, bool) {
 	if src == nil {
 		return nil, false
@@ -659,37 +815,70 @@ func clampDisplayTextureRGBA(src *image.RGBA) (*image.RGBA, bool) {
 		return src, false
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
-	sxScale := float64(w) / float64(dw)
-	syScale := float64(h) / float64(dh)
+	xSpans := buildBoxSpans(w, dw)
+	ySpans := buildBoxSpans(h, dh)
 	runRowsRange(dh, func(y0, y1 int) {
+		acc := make([]float64, dw*4)
 		for y := y0; y < y1; y++ {
-			sy0 := int(float64(y) * syScale)
-			sy1 := min(max(int(math.Ceil(float64(y+1)*syScale)), sy0+1), h)
+			clear(acc)
+			ys := ySpans[y]
+			var yWeightSum float64
+			for sy := ys.i0; sy < ys.i1; sy++ {
+				wy := 1.0
+				if sy == ys.i0 {
+					wy = ys.w0
+				} else if sy == ys.i1-1 {
+					wy = ys.w1
+				}
+				yWeightSum += wy
+				srow := src.Pix[sy*src.Stride:]
+				for x := 0; x < dw; x++ {
+					xs := xSpans[x]
+					var r, g, b, a float64
+					// First pixel with fractional left overlap w0.
+					o0 := xs.i0 * 4
+					r += float64(srow[o0+0]) * xs.w0
+					g += float64(srow[o0+1]) * xs.w0
+					b += float64(srow[o0+2]) * xs.w0
+					a += float64(srow[o0+3]) * xs.w0
+					// Interior full-coverage pixels (weight 1.0).
+					for sx := xs.i0 + 1; sx < xs.i1-1; sx++ {
+						o := sx * 4
+						r += float64(srow[o+0])
+						g += float64(srow[o+1])
+						b += float64(srow[o+2])
+						a += float64(srow[o+3])
+					}
+					// Last pixel with fractional right overlap w1 (when span covers >=2 source pixels).
+					if xs.i1-1 > xs.i0 && xs.w1 > 0 {
+						o1 := (xs.i1 - 1) * 4
+						r += float64(srow[o1+0]) * xs.w1
+						g += float64(srow[o1+1]) * xs.w1
+						b += float64(srow[o1+2]) * xs.w1
+						a += float64(srow[o1+3]) * xs.w1
+					}
+					ao := x * 4
+					acc[ao+0] += r * wy
+					acc[ao+1] += g * wy
+					acc[ao+2] += b * wy
+					acc[ao+3] += a * wy
+				}
+			}
 			drow := dst.Pix[y*dst.Stride:]
 			for x := 0; x < dw; x++ {
-				sx0 := int(float64(x) * sxScale)
-				sx1 := min(max(int(math.Ceil(float64(x+1)*sxScale)), sx0+1), w)
-				var r, g, b, a, cnt uint32
-				stepY := max((sy1-sy0)/4, 1)
-				stepX := max((sx1-sx0)/4, 1)
-				for sy := sy0; sy < sy1; sy += stepY {
-					srow := src.Pix[sy*src.Stride:]
-					for sx := sx0; sx < sx1; sx += stepX {
-						o := sx * 4
-						r += uint32(srow[o+0])
-						g += uint32(srow[o+1])
-						b += uint32(srow[o+2])
-						a += uint32(srow[o+3])
-						cnt++
-					}
+				xs := xSpans[x]
+				xWeightSum := xs.w0 + xs.w1 + float64(max(xs.i1-xs.i0-2, 0))
+				area := xWeightSum * yWeightSum
+				if area <= 0 {
+					continue
 				}
-				if cnt > 0 {
-					do := x * 4
-					drow[do+0] = uint8((r + cnt/2) / cnt)
-					drow[do+1] = uint8((g + cnt/2) / cnt)
-					drow[do+2] = uint8((b + cnt/2) / cnt)
-					drow[do+3] = uint8((a + cnt/2) / cnt)
-				}
+				inv := 1.0 / area
+				ao := x * 4
+				do := x * 4
+				drow[do+0] = uint8(min(max(int(math.Round(acc[ao+0]*inv)), 0), 255))
+				drow[do+1] = uint8(min(max(int(math.Round(acc[ao+1]*inv)), 0), 255))
+				drow[do+2] = uint8(min(max(int(math.Round(acc[ao+2]*inv)), 0), 255))
+				drow[do+3] = uint8(min(max(int(math.Round(acc[ao+3]*inv)), 0), 255))
 			}
 		}
 	})
@@ -798,10 +987,13 @@ func stripSVGXMLProlog(data []byte) []byte {
 // DrawVectorRegion draws only visible SVG tiles at the current physical pixel density,
 // rasterizing missing tiles asynchronously off the UI thread while showing the cached fallback
 // bitmap underneath so deep SVG zoom never stalls the 120Hz frame loop.
+// A monotonic tileGen cancels stale zoom-level rasterization jobs and a single worker cap
+// prevents CPU storms during continuous pinch/wheel zooming.
 func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect, onReady ...func()) bool {
 	if len(a.svgData) == 0 || dst.W <= 0 || dst.H <= 0 {
 		return false
 	}
+	SyncGPUMaxTextureDim(p)
 	const side = 768
 	ps := p.Scale()
 	if ps <= 0 {
@@ -822,7 +1014,6 @@ func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect, onReady ..
 		notify = onReady[0]
 	}
 
-	// First pass: inspect cached tiles and check if any visible tile still needs rasterization.
 	type tileDraw struct {
 		key [3]int
 		r   ui.Rect
@@ -831,7 +1022,9 @@ func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect, onReady ..
 	var draws []tileDraw
 	var missing [][3]int
 	var evictedToDispose []*ui.Bitmap
+	var spawnWorker bool
 
+	aux := getAssetTileAux(a)
 	a.svgTileMu.Lock()
 	if len(a.svgTileEvicted) > 0 {
 		evictedToDispose = a.svgTileEvicted
@@ -843,11 +1036,27 @@ func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect, onReady ..
 	if a.svgTilePending == nil {
 		a.svgTilePending = make(map[[3]int]bool)
 	}
+	// Advance monotonic tileGen whenever the requested zoom level changes so any in-flight
+	// worker immediately cancels stale zoom-level tiles instead of wasting CPU.
+	if !aux.svgHasLevel || aux.svgLastLevel != level {
+		aux.svgHasLevel = true
+		aux.svgLastLevel = level
+		gen := aux.svgGen.Add(1)
+		clear(a.svgTilePending)
+		aux.svgQueue = aux.svgQueue[:0]
+		aux.svgQueueGen = gen
+	}
+	curGen := aux.svgGen.Load()
 	for y := int(math.Floor(float64((top - dst.Y) / th))); dst.Y+float32(y)*th < bottom; y++ {
 		for x := int(math.Floor(float64((left - dst.X) / tw))); dst.X+float32(x)*tw < right; x++ {
 			key := [3]int{level, x, y}
 			tr := ui.Rect{X: dst.X + float32(x)*tw, Y: dst.Y + float32(y)*th, W: tw, H: th}
 			bmp := a.svgTiles[key]
+			if bmp != nil && isBitmapEvicted(bmp) {
+				evictedToDispose = append(evictedToDispose, bmp)
+				delete(a.svgTiles, key)
+				bmp = nil
+			}
 			draws = append(draws, tileDraw{key: key, r: tr, bmp: bmp})
 			if bmp == nil && !a.svgTilePending[key] {
 				a.svgTilePending[key] = true
@@ -855,93 +1064,67 @@ func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect, onReady ..
 			}
 		}
 	}
+	if len(missing) > 0 && notify != nil {
+		if aux.svgQueueGen != curGen {
+			aux.svgQueue = append(aux.svgQueue[:0], missing...)
+			aux.svgQueueGen = curGen
+		} else {
+			aux.svgQueue = append(aux.svgQueue, missing...)
+		}
+		aux.svgQueueDensity = density
+		aux.svgNotify = notify
+		if !aux.svgWorkerRunning {
+			aux.svgWorkerRunning = true
+			spawnWorker = true
+		}
+	}
 	a.svgTileMu.Unlock()
 	for _, ev := range evictedToDispose {
 		disposeBitmap(ev)
 	}
 
-	if len(missing) > 0 {
+	if spawnWorker {
 		innerSVG := stripSVGXMLProlog(a.svgData)
 		aw, ah := a.Width, a.Height
-		if notify != nil {
-			// Rasterize missing SVG tiles off the UI thread to preserve 120Hz responsiveness.
-			go func(keys [][3]int) {
-				anyReady := false
-				for _, key := range keys {
-					if a.svgTileClosed.Load() {
-						return
-					}
-					var doc bytes.Buffer
-					fmt.Fprintf(&doc, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="%g %g %g %g"><svg width="%d" height="%d">`,
-						side, side, float64(key[1]*side)/density, float64(key[2]*side)/density, side/density, side/density, aw, ah)
-					doc.Write(innerSVG)
-					doc.WriteString("</svg></svg>")
-					tile, err := ui.ParseSVG(doc.Bytes())
-					var img image.Image
-					if err == nil && tile != nil {
-						img = tile.WithDark(true).Image(side, side, color.White)
-					}
-					a.svgTileMu.Lock()
-					delete(a.svgTilePending, key)
-					if !a.svgTileClosed.Load() && img != nil && a.svgTiles != nil {
-						if len(a.tileOrder) >= 64 {
-							if ev := a.svgTiles[a.tileOrder[0]]; ev != nil {
-								// Defer disposal to the UI thread so an in-flight scene frame
-								// referencing this tile never renders a blank flash.
-								a.svgTileEvicted = append(a.svgTileEvicted, ev)
-							}
-							delete(a.svgTiles, a.tileOrder[0])
-							a.tileOrder = a.tileOrder[1:]
-						}
-						bmp := ui.NewBitmap(img)
-						armDropOnUpload(bmp)
-						a.svgTiles[key] = bmp
-						a.tileOrder = append(a.tileOrder, key)
-						anyReady = true
-					}
-					a.svgTileMu.Unlock()
-				}
-				if anyReady && !a.svgTileClosed.Load() {
-					notify()
-				}
-			}(missing)
-		} else {
-			// Synchronous fallback when no async repaint callback is provided (e.g. headless tests).
-			for i := range draws {
-				if draws[i].bmp != nil {
-					continue
-				}
-				key := draws[i].key
-				var doc bytes.Buffer
-				fmt.Fprintf(&doc, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="%g %g %g %g"><svg width="%d" height="%d">`,
-					side, side, float64(key[1]*side)/density, float64(key[2]*side)/density, side/density, side/density, aw, ah)
-				doc.Write(innerSVG)
-				doc.WriteString("</svg></svg>")
-				tile, err := ui.ParseSVG(doc.Bytes())
-				if err != nil {
-					a.svgTileMu.Lock()
-					delete(a.svgTilePending, key)
-					a.svgTileMu.Unlock()
-					return false
-				}
-				bmp := ui.NewBitmap(tile.WithDark(true).Image(side, side, color.White))
-				armDropOnUpload(bmp)
-				var evicted *ui.Bitmap
+		go a.runSVGTileWorker(aux, innerSVG, aw, ah, side)
+	} else if len(missing) > 0 && notify == nil {
+		// Synchronous fallback when no async repaint callback is provided (e.g. headless tests).
+		innerSVG := stripSVGXMLProlog(a.svgData)
+		aw, ah := a.Width, a.Height
+		for i := range draws {
+			if draws[i].bmp != nil {
+				continue
+			}
+			key := draws[i].key
+			var doc bytes.Buffer
+			fmt.Fprintf(&doc, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="%g %g %g %g"><svg width="%d" height="%d">`,
+				side, side, float64(key[1]*side)/density, float64(key[2]*side)/density, side/density, side/density, aw, ah)
+			doc.Write(innerSVG)
+			doc.WriteString("</svg></svg>")
+			tile, err := ui.ParseSVG(doc.Bytes())
+			if err != nil {
 				a.svgTileMu.Lock()
 				delete(a.svgTilePending, key)
-				if a.svgTiles != nil {
-					if len(a.tileOrder) >= 64 {
-						evicted = a.svgTiles[a.tileOrder[0]]
-						delete(a.svgTiles, a.tileOrder[0])
-						a.tileOrder = a.tileOrder[1:]
-					}
-					a.svgTiles[key] = bmp
-					a.tileOrder = append(a.tileOrder, key)
-				}
 				a.svgTileMu.Unlock()
-				disposeBitmap(evicted)
-				draws[i].bmp = bmp
+				return false
 			}
+			bmp := ui.NewBitmap(tile.WithDark(true).Image(side, side, color.White))
+			armEvictableDropOnUpload(bmp)
+			var evicted *ui.Bitmap
+			a.svgTileMu.Lock()
+			delete(a.svgTilePending, key)
+			if a.svgTiles != nil {
+				if len(a.tileOrder) >= 64 {
+					evicted = a.svgTiles[a.tileOrder[0]]
+					delete(a.svgTiles, a.tileOrder[0])
+					a.tileOrder = a.tileOrder[1:]
+				}
+				a.svgTiles[key] = bmp
+				a.tileOrder = append(a.tileOrder, key)
+			}
+			a.svgTileMu.Unlock()
+			disposeBitmap(evicted)
+			draws[i].bmp = bmp
 		}
 	}
 
@@ -962,6 +1145,69 @@ func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect, onReady ..
 		}
 	}
 	return true
+}
+
+func (a *Asset) runSVGTileWorker(aux *assetTileAux, innerSVG []byte, aw, ah, side int) {
+	for {
+		a.svgTileMu.Lock()
+		if a.svgTileClosed.Load() || len(aux.svgQueue) == 0 {
+			aux.svgWorkerRunning = false
+			aux.svgQueue = nil
+			a.svgTileMu.Unlock()
+			return
+		}
+		key := aux.svgQueue[0]
+		aux.svgQueue = aux.svgQueue[1:]
+		jobGen := aux.svgQueueGen
+		density := aux.svgQueueDensity
+		notify := aux.svgNotify
+		curGen := aux.svgGen.Load()
+		a.svgTileMu.Unlock()
+
+		if jobGen != curGen {
+			continue
+		}
+
+		var doc bytes.Buffer
+		fmt.Fprintf(&doc, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="%g %g %g %g"><svg width="%d" height="%d">`,
+			side, side, float64(key[1]*side)/density, float64(key[2]*side)/density, float64(side)/density, float64(side)/density, aw, ah)
+		doc.Write(innerSVG)
+		doc.WriteString("</svg></svg>")
+		tile, err := ui.ParseSVG(doc.Bytes())
+		if a.svgTileClosed.Load() || aux.svgGen.Load() != jobGen {
+			continue
+		}
+		var img image.Image
+		if err == nil && tile != nil {
+			img = tile.WithDark(true).Image(side, side, color.White)
+		}
+		if a.svgTileClosed.Load() || aux.svgGen.Load() != jobGen {
+			continue
+		}
+
+		shouldNotify := false
+		a.svgTileMu.Lock()
+		delete(a.svgTilePending, key)
+		if !a.svgTileClosed.Load() && aux.svgGen.Load() == jobGen && img != nil && a.svgTiles != nil {
+			if len(a.tileOrder) >= 64 {
+				if ev := a.svgTiles[a.tileOrder[0]]; ev != nil {
+					a.svgTileEvicted = append(a.svgTileEvicted, ev)
+				}
+				delete(a.svgTiles, a.tileOrder[0])
+				a.tileOrder = a.tileOrder[1:]
+			}
+			bmp := ui.NewBitmap(img)
+			armEvictableDropOnUpload(bmp)
+			a.svgTiles[key] = bmp
+			a.tileOrder = append(a.tileOrder, key)
+			// Notify when the current batch drains or immediately for responsive progressive fill.
+			shouldNotify = len(aux.svgQueue) == 0 || aux.svgQueueGen != jobGen
+		}
+		a.svgTileMu.Unlock()
+		if shouldNotify && notify != nil && !a.svgTileClosed.Load() {
+			notify()
+		}
+	}
 }
 
 // HasRasterTiles reports whether this asset retains full-resolution source pixels for
@@ -997,12 +1243,14 @@ func attachTiledDisplayRGBA(rgba *image.RGBA, origW, origH int) (overview *image
 	return capped, nil, cw, ch, wasCapped || origW > cw || origH > ch
 }
 
-// DrawRasterRegionTransformed renders visible 1024x1024 full-resolution tiles with 90° rotation
-// and horizontal/vertical mirror support so long screenshots remain sharp even when rotated/flipped.
+// DrawRasterRegionTransformed renders visible 1024x1024 full-resolution tiles with 90° rotation,
+// horizontal/vertical mirror support, true O(1) LRU eviction, and a 1px sampling gutter on
+// interior tile edges so long screenshots stay razor-sharp and seamless at any zoom level.
 func (a *Asset) DrawRasterRegionTransformed(p *ui.Painter, dst, visible ui.Rect, rot90 int, flipH, flipV bool) bool {
 	if a == nil || dst.W <= 0 || dst.H <= 0 {
 		return false
 	}
+	SyncGPUMaxTextureDim(p)
 	a.mu.RLock()
 	full := a.fullRaster
 	a.mu.RUnlock()
@@ -1100,46 +1348,117 @@ func (a *Asset) DrawRasterRegionTransformed(p *ui.Painter, dst, visible ui.Rect,
 	tx1, ty1 := (sx1-1)/tileSide, (sy1-1)/tileSide
 	scaleX := dst.W / float32(fw)
 	scaleY := dst.H / float32(fh)
+	aux := getAssetTileAux(a)
 
 	for ty := ty0; ty <= ty1; ty++ {
 		py0 := ty * tileSide
 		py1 := min(py0+tileSide, fh)
-		th := py1 - py0
 		for tx := tx0; tx <= tx1; tx++ {
 			px0 := tx * tileSide
 			px1 := min(px0+tileSide, fw)
-			tw := px1 - px0
+			gx0 := max(px0-1, 0)
+			gy0 := max(py0-1, 0)
+			gx1 := min(px1+1, fw)
+			gy1 := min(py1+1, fh)
 			key := [2]int{tx, ty}
-			a.mu.RLock()
-			bmp := a.rasterTiles[key]
-			a.mu.RUnlock()
+			meta := rasterTileBounds{gx0: gx0, gy0: gy0, gx1: gx1, gy1: gy1}
+
+			var bmp *ui.Bitmap
+			var staleEvicted *ui.Bitmap
+			a.mu.Lock()
+			if a.fullRaster == nil {
+				a.mu.Unlock()
+				return false
+			}
+			if existing := a.rasterTiles[key]; existing != nil {
+				if isBitmapEvicted(existing) {
+					staleEvicted = existing
+					delete(a.rasterTiles, key)
+					if elem := aux.rasterElems[key]; elem != nil {
+						aux.rasterLRU.Remove(elem)
+						delete(aux.rasterElems, key)
+					}
+					delete(aux.rasterMeta, key)
+				} else {
+					bmp = existing
+					if elem := aux.rasterElems[key]; elem != nil {
+						aux.rasterLRU.MoveToBack(elem)
+					} else {
+						if aux.rasterElems == nil {
+							aux.rasterElems = make(map[[2]int]*list.Element, 16)
+						}
+						aux.rasterElems[key] = aux.rasterLRU.PushBack(key)
+					}
+					if m, ok := aux.rasterMeta[key]; ok {
+						meta = m
+					}
+				}
+			}
+			a.mu.Unlock()
+			disposeBitmap(staleEvicted)
+
 			if bmp == nil {
-				tileImg := image.NewRGBA(image.Rect(0, 0, tw, th))
-				for row := 0; row < th; row++ {
-					srcOff := (py0+row)*full.Stride + px0*4
+				gw, gh := gx1-gx0, gy1-gy0
+				tileImg := image.NewRGBA(image.Rect(0, 0, gw, gh))
+				for row := 0; row < gh; row++ {
+					srcOff := (gy0+row)*full.Stride + gx0*4
 					dstOff := row * tileImg.Stride
-					copy(tileImg.Pix[dstOff:dstOff+tw*4], full.Pix[srcOff:srcOff+tw*4])
+					copy(tileImg.Pix[dstOff:dstOff+gw*4], full.Pix[srcOff:srcOff+gw*4])
 				}
 				bmp = ui.NewBitmap(tileImg)
-				armDropOnUpload(bmp)
+				armEvictableDropOnUpload(bmp)
 				var evicted, discarded *ui.Bitmap
 				a.mu.Lock()
 				if a.fullRaster != nil {
 					if a.rasterTiles == nil {
 						a.rasterTiles = make(map[[2]int]*ui.Bitmap, 16)
 					}
-					if existing := a.rasterTiles[key]; existing != nil {
+					if aux.rasterElems == nil {
+						aux.rasterElems = make(map[[2]int]*list.Element, 16)
+					}
+					if aux.rasterMeta == nil {
+						aux.rasterMeta = make(map[[2]int]rasterTileBounds, 16)
+					}
+					if existing := a.rasterTiles[key]; existing != nil && !isBitmapEvicted(existing) {
 						discarded = bmp
 						bmp = existing
+						if elem := aux.rasterElems[key]; elem != nil {
+							aux.rasterLRU.MoveToBack(elem)
+						}
+						if m, ok := aux.rasterMeta[key]; ok {
+							meta = m
+						}
 					} else {
-						if len(a.rasterOrder) >= maxCachedTiles {
-							evict := a.rasterOrder[0]
-							a.rasterOrder = a.rasterOrder[1:]
-							evicted = a.rasterTiles[evict]
-							delete(a.rasterTiles, evict)
+						if existing != nil {
+							evicted = existing
+							delete(a.rasterTiles, key)
+							if elem := aux.rasterElems[key]; elem != nil {
+								aux.rasterLRU.Remove(elem)
+								delete(aux.rasterElems, key)
+							}
+						}
+						for aux.rasterLRU.Len() >= maxCachedTiles {
+							front := aux.rasterLRU.Front()
+							if front == nil {
+								break
+							}
+							evKey := front.Value.([2]int)
+							aux.rasterLRU.Remove(front)
+							delete(aux.rasterElems, evKey)
+							delete(aux.rasterMeta, evKey)
+							if evBmp := a.rasterTiles[evKey]; evBmp != nil {
+								if evicted != nil {
+									disposeBitmap(evicted)
+								}
+								evicted = evBmp
+							}
+							delete(a.rasterTiles, evKey)
 						}
 						a.rasterTiles[key] = bmp
-						a.rasterOrder = append(a.rasterOrder, key)
+						aux.rasterElems[key] = aux.rasterLRU.PushBack(key)
+						aux.rasterMeta[key] = meta
+						// Keep legacy a.rasterOrder empty/bounded; a.rasterTiles stays authoritative for Close()/EstimatedBytes().
+						a.rasterOrder = nil
 					}
 				} else {
 					discarded = bmp
@@ -1152,13 +1471,19 @@ func (a *Asset) DrawRasterRegionTransformed(p *ui.Painter, dst, visible ui.Rect,
 					return false
 				}
 			}
-			tileRect := ui.Rect{
-				X: dst.X + float32(px0)*scaleX,
-				Y: dst.Y + float32(py0)*scaleY,
-				W: float32(tw) * scaleX,
-				H: float32(th) * scaleY,
-			}
-			p.Image(bmp, tileRect, ui.FillBox)
+			x0 := dst.X + float32(px0)*scaleX
+			y0 := dst.Y + float32(py0)*scaleY
+			x1 := dst.X + float32(px1)*scaleX
+			y1 := dst.Y + float32(py1)*scaleY
+			tileRect := ui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
+			ex0 := dst.X + float32(meta.gx0)*scaleX
+			ey0 := dst.Y + float32(meta.gy0)*scaleY
+			ex1 := dst.X + float32(meta.gx1)*scaleX
+			ey1 := dst.Y + float32(meta.gy1)*scaleY
+			expandedRect := ui.Rect{X: ex0, Y: ey0, W: ex1 - ex0, H: ey1 - ey0}
+			p.Clip(tileRect, 0, func() {
+				p.Image(bmp, expandedRect, ui.FillBox)
+			})
 		}
 	}
 	return true
@@ -1590,7 +1915,7 @@ func (a *Asset) CICPBitmap(shrink float64) *ui.Bitmap {
 		shrink /= 2
 	}
 	a.mu.RLock()
-	if b := a.floatLevels[level]; b != nil {
+	if b := a.floatLevels[level]; b != nil && !isBitmapEvicted(b) {
 		a.mu.RUnlock()
 		return b
 	}
@@ -1640,7 +1965,10 @@ func (a *Asset) CICPBitmap(shrink float64) *ui.Bitmap {
 		a.floatLevels = make(map[int]*ui.Bitmap, len(built))
 	}
 	for l, bmp := range built {
-		if a.floatLevels[l] == nil {
+		if existing := a.floatLevels[l]; existing == nil || isBitmapEvicted(existing) {
+			if existing != nil {
+				discard = append(discard, existing)
+			}
 			a.floatLevels[l] = bmp
 		} else {
 			discard = append(discard, bmp)
@@ -1698,7 +2026,7 @@ func clampF32(v, lo, hi float32) float32 {
 }
 
 // downsampleLinearFloat area-averages linear premultiplied float planes from (sw, sh) to GPU-safe (dw, dh),
-// preserving valid negative scRGB chromaticities and premultiplied alpha invariants.
+// using exact full-support box weights while preserving valid negative scRGB chromaticities and premul alpha.
 func downsampleLinearFloat(sr, sg, sb, sa []float32, sw, sh, dw, dh int) (dr, dg, db, da []float32) {
 	dr = make([]float32, dw*dh)
 	dg = make([]float32, dw*dh)
@@ -1707,57 +2035,84 @@ func downsampleLinearFloat(sr, sg, sb, sa []float32, sw, sh, dw, dh int) (dr, dg
 	if hasA {
 		da = make([]float32, dw*dh)
 	}
-	sxScale := float64(sw) / float64(dw)
-	syScale := float64(sh) / float64(dh)
+	xSpans := buildBoxSpans(sw, dw)
+	ySpans := buildBoxSpans(sh, dh)
 	runRowsRange(dh, func(y0, y1 int) {
+		rAcc := make([]float64, dw)
+		gAcc := make([]float64, dw)
+		bAcc := make([]float64, dw)
+		aAcc := make([]float64, dw)
+		wAcc := make([]float64, dw)
 		for y := y0; y < y1; y++ {
-			sy0 := int(float64(y) * syScale)
-			sy1 := min(max(int(math.Ceil(float64(y+1)*syScale)), sy0+1), sh)
-			stepY := max((sy1-sy0)/4, 1)
-			dBase := y * dw
-			for x := 0; x < dw; x++ {
-				sx0 := int(float64(x) * sxScale)
-				sx1 := min(max(int(math.Ceil(float64(x+1)*sxScale)), sx0+1), sw)
-				stepX := max((sx1-sx0)/4, 1)
-				var rSum, gSum, bSum, aSum float64
-				var cnt int
-				for sy := sy0; sy < sy1; sy += stepY {
-					sBase := sy * sw
-					for sx := sx0; sx < sx1; sx += stepX {
+			clear(rAcc)
+			clear(gAcc)
+			clear(bAcc)
+			clear(aAcc)
+			clear(wAcc)
+			ys := ySpans[y]
+			for sy := ys.i0; sy < ys.i1; sy++ {
+				wy := 1.0
+				if sy == ys.i0 {
+					wy = ys.w0
+				} else if sy == ys.i1-1 {
+					wy = ys.w1
+				}
+				sBase := sy * sw
+				for x := 0; x < dw; x++ {
+					xs := xSpans[x]
+					var rSum, gSum, bSum, aSum, xwSum float64
+					for sx := xs.i0; sx < xs.i1; sx++ {
+						wx := 1.0
+						if sx == xs.i0 {
+							wx = xs.w0
+						} else if sx == xs.i1-1 {
+							wx = xs.w1
+						}
 						si := sBase + sx
 						rv, gv, bv := float64(sr[si]), float64(sg[si]), float64(sb[si])
 						if !math.IsNaN(rv) && !math.IsInf(rv, 0) {
-							rSum += rv
+							rSum += rv * wx
 						}
 						if !math.IsNaN(gv) && !math.IsInf(gv, 0) {
-							gSum += gv
+							gSum += gv * wx
 						}
 						if !math.IsNaN(bv) && !math.IsInf(bv, 0) {
-							bSum += bv
+							bSum += bv * wx
 						}
 						if hasA {
 							av := float64(sa[si])
 							if !math.IsNaN(av) && !math.IsInf(av, 0) {
-								aSum += min(max(av, 0), 1)
+								aSum += min(max(av, 0), 1) * wx
 							}
 						}
-						cnt++
+						xwSum += wx
 					}
-				}
-				if cnt > 0 {
-					inv := 1.0 / float64(cnt)
-					di := dBase + x
+					rAcc[x] += rSum * wy
+					gAcc[x] += gSum * wy
+					bAcc[x] += bSum * wy
 					if hasA {
-						a := float32(aSum * inv)
-						if a <= 1e-4 {
-							continue
-						}
-						da[di] = min(a, 1)
+						aAcc[x] += aSum * wy
 					}
-					dr[di] = float32(rSum * inv)
-					dg[di] = float32(gSum * inv)
-					db[di] = float32(bSum * inv)
+					wAcc[x] += xwSum * wy
 				}
+			}
+			dBase := y * dw
+			for x := 0; x < dw; x++ {
+				if wAcc[x] <= 0 {
+					continue
+				}
+				inv := 1.0 / wAcc[x]
+				di := dBase + x
+				if hasA {
+					a := float32(aAcc[x] * inv)
+					if a <= 1e-4 {
+						continue
+					}
+					da[di] = min(a, 1)
+				}
+				dr[di] = float32(rAcc[x] * inv)
+				dg[di] = float32(gAcc[x] * inv)
+				db[di] = float32(bAcc[x] * inv)
 			}
 		}
 	})
@@ -2050,7 +2405,7 @@ func (a *Asset) FloatBitmap(shrink float64) *ui.Bitmap {
 			shrink /= 2
 		}
 		a.mu.RLock()
-		if b := a.floatLevels[level]; b != nil {
+		if b := a.floatLevels[level]; b != nil && !isBitmapEvicted(b) {
 			a.mu.RUnlock()
 			return b
 		}
@@ -2129,7 +2484,7 @@ func (a *Asset) FloatBitmap(shrink float64) *ui.Bitmap {
 		shrink /= 2
 	}
 	a.mu.RLock()
-	if b := a.floatLevels[level]; b != nil {
+	if b := a.floatLevels[level]; b != nil && !isBitmapEvicted(b) {
 		a.mu.RUnlock()
 		return b
 	}

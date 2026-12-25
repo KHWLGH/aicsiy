@@ -59,7 +59,7 @@ func run() error {
 
 	sum := sha256.New()
 	sum.Write([]byte(mod.Version + "\n"))
-	sum.Write([]byte("d3d11-flate-v1\n"))
+	sum.Write([]byte("d3d11-flate-v2\n"))
 	sum.Write(patchBytes)
 	if selfBytes, err := os.ReadFile("scripts/patch_mygo.go"); err == nil {
 		sum.Write(selfBytes)
@@ -470,12 +470,14 @@ func compressD3D11Shaders(targetDir string) error {
 	out.WriteString("\"\n\n")
 
 	out.WriteString(`var (
-	inflatedOnce sync.Once
+	inflatedMu   sync.Mutex
 	inflatedData []byte
 )
 
 func inflatedDXBC() []byte {
-	inflatedOnce.Do(func() {
+	inflatedMu.Lock()
+	defer inflatedMu.Unlock()
+	if inflatedData == nil {
 		r := flate.NewReader(strings.NewReader(compressedShaders))
 		b, err := io.ReadAll(r)
 		_ = r.Close()
@@ -483,24 +485,60 @@ func inflatedDXBC() []byte {
 			panic("d3d11: inflate shaders: " + err.Error())
 		}
 		inflatedData = b
-	})
+	}
 	return inflatedData
 }
 
-func coreShaderCode() shaders {
-	b := inflatedDXBC()
-	s := func(i int) []byte {
-		off, n := shaderSpans[i][0], shaderSpans[i][1]
-		return b[off : off+n]
+func releaseInflatedDXBC() {
+	inflatedMu.Lock()
+	inflatedData = nil
+	inflatedMu.Unlock()
+}
+
+func shaderSpanBytes(i int) []byte {
+	inflatedMu.Lock()
+	if inflatedData == nil {
+		r := flate.NewReader(strings.NewReader(compressedShaders))
+		b, err := io.ReadAll(r)
+		_ = r.Close()
+		if err != nil {
+			inflatedMu.Unlock()
+			panic("d3d11: inflate shaders: " + err.Error())
+		}
+		inflatedData = b
 	}
-	return shaders{s(0), s(1), s(2), s(3), s(4)}
+	off, n := shaderSpans[i][0], shaderSpans[i][1]
+	cp := make([]byte, n)
+	copy(cp, inflatedData[off:off+n])
+	inflatedMu.Unlock()
+	return cp
+}
+
+func coreStartupShaderCode() shaders {
+	return shaders{
+		vs:     shaderSpanBytes(0),
+		passVS: shaderSpanBytes(2),
+		down:   shaderSpanBytes(3),
+		blur:   shaderSpanBytes(4),
+	}
+}
+
+func generalPSCode() []byte {
+	return shaderSpanBytes(1)
+}
+
+func coreShaderCode() shaders {
+	return shaders{
+		vs:     shaderSpanBytes(0),
+		ps:     shaderSpanBytes(1),
+		passVS: shaderSpanBytes(2),
+		down:   shaderSpanBytes(3),
+		blur:   shaderSpanBytes(4),
+	}
 }
 
 func classShaderCode(idx int) (vs, ps []byte) {
-	b := inflatedDXBC()
-	v := shaderSpans[5+2*idx]
-	p := shaderSpans[5+2*idx+1]
-	return b[v[0] : v[0]+v[1]], b[p[0] : p[0]+p[1]]
+	return shaderSpanBytes(5 + 2*idx), shaderSpanBytes(5 + 2*idx + 1)
 }
 `)
 

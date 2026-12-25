@@ -5,7 +5,9 @@ import (
 	"context"
 	"image"
 	"runtime"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 	"weak"
 
@@ -23,6 +25,22 @@ type disposableBitmap interface {
 	Dispose()
 }
 
+type dropOnUploadEvictableBitmap interface {
+	DropOnUploadEvictable()
+}
+
+type dropOnUploadBitmap interface {
+	DropOnUpload()
+}
+
+type evictableCheckBitmap interface {
+	Evicted() bool
+}
+
+type cpuPixelsBitmap interface {
+	CPUPixels() ([]byte, int, int)
+}
+
 func disposeBitmap(bmp *ui.Bitmap) {
 	if bmp == nil {
 		return
@@ -32,11 +50,46 @@ func disposeBitmap(bmp *ui.Bitmap) {
 	}
 }
 
+func armThumbDropOnUpload(bmp *ui.Bitmap) bool {
+	if bmp == nil {
+		return false
+	}
+	if d, ok := any(bmp).(dropOnUploadEvictableBitmap); ok {
+		d.DropOnUploadEvictable()
+		return true
+	}
+	if d, ok := any(bmp).(dropOnUploadBitmap); ok {
+		d.DropOnUpload()
+		return true
+	}
+	return false
+}
+
+func isThumbBitmapEvicted(bmp *ui.Bitmap) bool {
+	if bmp == nil {
+		return false
+	}
+	if e, ok := any(bmp).(evictableCheckBitmap); ok {
+		return e.Evicted()
+	}
+	return false
+}
+
+func thumbCPUPixels(bmp *ui.Bitmap) ([]byte, int, int) {
+	if bmp == nil {
+		return nil, 0, 0
+	}
+	if c, ok := any(bmp).(cpuPixelsBitmap); ok {
+		return c.CPUPixels()
+	}
+	return nil, 0, 0
+}
+
 type thumbEntry struct {
 	key            string
 	path           string
 	seedWeak       weak.Pointer[image.NRGBA] // Zero-pin identity ref for Seed() compatibility
-	rgba           *image.RGBA               // Shares backing Pix slice zero-copy with bmp
+	rgba           *image.RGBA               // Retained only when DropOnUpload is unsupported or RetainCPU is set
 	bmp            *ui.Bitmap
 	reqSide        int // Longest-side resolution actually decoded into bmp
 	pendingSide    int // In-flight target resolution during initial load or HiDPI upgrade
@@ -50,6 +103,8 @@ type thumbEntry struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
 	lruElem        *list.Element
+	lruTick        uint64        // Tick at which lruElem was placed in ts.lru (guarded by ts.mu)
+	lastTouchTick  atomic.Uint64 // Lazily updated on read hits under RLock (zero write locks!)
 }
 
 // ThumbStore asynchronously loads lightweight thumbnails for the bottom folder filmstrip
@@ -61,6 +116,7 @@ type ThumbStore struct {
 	entries        map[string]*thumbEntry
 	byRaw          map[string]*thumbEntry // exact path fast-path for zero-alloc hits
 	lru            list.List
+	touchClock     atomic.Uint64 // monotonic tick for lock-free RLock lazy LRU hits
 	pending        []*thumbEntry // LIFO priority queue so newly scrolled visible rows decode first
 	disposed       []*ui.Bitmap  // GPU bitmaps retired by background workers awaiting UI-thread Dispose
 	skipSem        chan struct{} // Bounds concurrent SkipBackground stat goroutines
@@ -74,6 +130,10 @@ type ThumbStore struct {
 	notifyInterval time.Duration
 	lastNotify     time.Time
 	SkipBackground func(path string) bool // Optional guard (e.g. OneDrive cloud placeholders)
+
+	// RetainCPU optionally keeps *image.RGBA pinned even when DropOnUpload is available
+	// (default false in production so GPU upload immediately frees CPU thumbnail RAM).
+	RetainCPU bool
 
 	// CloudThumbnail 是可选解耦回调：当 SkipBackground 判定为云端占位文件时，用于获取云端缩略图回退。
 	// 回调由调用方自行控制并发，不会占用本地解码信号量 sem；可为 nil 以保持旧的跳过占位逻辑。
@@ -221,6 +281,45 @@ func nrgbaToPremulRGBAAndAlpha(src *image.NRGBA) (*image.RGBA, bool) {
 	return dst, hasAlpha
 }
 
+// nrgbaToPremulRGBAInPlace premultiplies an exclusively owned contiguous *image.NRGBA
+// directly in place (zero allocation and zero writes on opaque pixels) and returns an
+// *image.RGBA sharing the same backing slice. Falls back to nrgbaToPremulRGBAAndAlpha
+// for non-contiguous sub-images.
+func nrgbaToPremulRGBAInPlace(src *image.NRGBA) (*image.RGBA, bool) {
+	if src == nil {
+		return nil, false
+	}
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return image.NewRGBA(image.Rect(0, 0, w, h)), false
+	}
+	rowBytes := w * 4
+	if b.Min.X != 0 || b.Min.Y != 0 || src.Stride != rowBytes || len(src.Pix) < h*rowBytes {
+		return nrgbaToPremulRGBAAndAlpha(src)
+	}
+	hasAlpha := false
+	pix := src.Pix[:h*rowBytes]
+	for off := 0; off < len(pix); off += 4 {
+		a := pix[off+3]
+		if a == 255 {
+			continue
+		}
+		hasAlpha = true
+		if a == 0 {
+			pix[off+0] = 0
+			pix[off+1] = 0
+			pix[off+2] = 0
+		} else {
+			a32 := uint32(a)
+			pix[off+0] = uint8((uint32(pix[off+0])*a32 + 127) / 255)
+			pix[off+1] = uint8((uint32(pix[off+1])*a32 + 127) / 255)
+			pix[off+2] = uint8((uint32(pix[off+2])*a32 + 127) / 255)
+		}
+	}
+	return &image.RGBA{Pix: pix, Stride: rowBytes, Rect: image.Rect(0, 0, w, h)}, hasAlpha
+}
+
 func premulRGBAToNRGBA(src *image.RGBA) *image.NRGBA {
 	if src == nil {
 		return nil
@@ -303,10 +402,11 @@ func (ts *ThumbStore) Seed(path string, thumb *image.NRGBA) {
 	if path == "" || thumb == nil {
 		return
 	}
-	// Zero-alloc RLock fast path for already-seeded hot entries (e.g. active stage or filmstrip).
-	// 仅在位图存在且非云端回退图时提前返回，云端缩略图需继续走升级流程。
+	// Zero-alloc RLock fast path with lock-free lazy LRU touch for already-seeded entries.
+	// 仅在位图存在、未被显存淘汰且非云端回退图时提前返回，云端缩略图需继续走升级流程。
 	ts.mu.RLock()
-	if e, ok := ts.byRaw[path]; ok && e.bmp != nil && !e.fromCloud && e.lruElem == ts.lru.Back() {
+	if e, ok := ts.byRaw[path]; ok && e.bmp != nil && !e.fromCloud && !isThumbBitmapEvicted(e.bmp) {
+		ts.touchLazy(e)
 		ts.mu.RUnlock()
 		return
 	}
@@ -314,29 +414,27 @@ func (ts *ThumbStore) Seed(path string, thumb *image.NRGBA) {
 
 	key := cachePathKey(path)
 	ts.mu.RLock()
-	if e, ok := ts.entries[key]; ok && e.bmp != nil && !e.fromCloud {
-		alreadyBack := e.lruElem == ts.lru.Back()
+	if e, ok := ts.entries[key]; ok && e.bmp != nil && !e.fromCloud && !isThumbBitmapEvicted(e.bmp) {
+		ts.touchLazy(e)
 		ts.mu.RUnlock()
-		if !alreadyBack {
-			ts.mu.Lock()
-			if cur, exists := ts.entries[key]; exists {
-				ts.touchLRULocked(cur)
-			}
-			ts.mu.Unlock()
-		}
 		return
 	}
 	ts.mu.RUnlock()
 
-	// Convert off-lock so we never hold ts.mu during pixel premultiplication or bitmap creation.
+	// Convert off-lock (non-mutating because caller still owns thumb) and arm DropOnUpload.
 	rgba, hasAlpha := nrgbaToPremulRGBAAndAlpha(thumb)
 	bmp := ui.NewBitmap(rgba)
+	dropsCPU := armThumbDropOnUpload(bmp)
+	retainedRGBA := rgba
+	if dropsCPU && !ts.RetainCPU {
+		retainedRGBA = nil
+	}
 	seedRef := weak.Make(thumb)
 
 	var evictedBmps []*ui.Bitmap
 	ts.mu.Lock()
 	if e, ok := ts.entries[key]; ok {
-		if e.bmp == nil || e.fromCloud {
+		if e.bmp == nil || e.fromCloud || isThumbBitmapEvicted(e.bmp) {
 			if e.cancel != nil {
 				e.cancel()
 				e.cancel = nil
@@ -346,7 +444,7 @@ func (ts *ThumbStore) Seed(path string, thumb *image.NRGBA) {
 				evictedBmps = append(evictedBmps, e.bmp)
 			}
 			e.bmp = bmp
-			e.rgba = rgba
+			e.rgba = retainedRGBA
 			e.seedWeak = seedRef
 			e.hasAlpha = hasAlpha
 			e.hasAlphaKnown = true
@@ -372,12 +470,12 @@ func (ts *ThumbStore) Seed(path string, thumb *image.NRGBA) {
 		key:           key,
 		path:          path,
 		seedWeak:      seedRef,
-		rgba:          rgba,
+		rgba:          retainedRGBA,
 		bmp:           bmp,
 		hasAlpha:      hasAlpha,
 		hasAlphaKnown: true,
 	}
-	ent.lruElem = ts.lru.PushBack(ent)
+	ts.pushBackLRULocked(ent)
 	ts.entries[key] = ent
 	ts.byRaw[path] = ent
 	ts.mu.Unlock()
@@ -416,23 +514,22 @@ func (ts *ThumbStore) Image(path string) *image.NRGBA {
 		ts.mu.RUnlock()
 		return nil
 	}
+	ts.touchLazy(e)
 	seedRef := e.seedWeak
 	rgba := e.rgba
-	alreadyBack := e.lruElem == ts.lru.Back()
-	key := e.key
+	bmp := e.bmp
 	ts.mu.RUnlock()
 
-	if !alreadyBack {
-		ts.mu.Lock()
-		if cur, exists := ts.entries[key]; exists {
-			ts.touchLRULocked(cur)
-		}
-		ts.mu.Unlock()
-	}
 	if orig := seedRef.Value(); orig != nil {
 		return orig
 	}
-	return premulRGBAToNRGBA(rgba)
+	if rgba != nil {
+		return premulRGBAToNRGBA(rgba)
+	}
+	if pix, w, h := thumbCPUPixels(bmp); len(pix) >= w*h*4 && w > 0 && h > 0 {
+		return premulRGBAToNRGBA(&image.RGBA{Pix: pix, Stride: w * 4, Rect: image.Rect(0, 0, w, h)})
+	}
+	return nil
 }
 
 // Failed reports whether a background thumbnail decode for path permanently failed.
@@ -455,23 +552,13 @@ func (ts *ThumbStore) PeekBitmap(path string) *ui.Bitmap {
 	}
 	ts.mu.RLock()
 	e, ok := ts.lookupLocked(path)
-	if !ok {
+	if !ok || e.bmp == nil || isThumbBitmapEvicted(e.bmp) {
 		ts.mu.RUnlock()
 		return nil
 	}
+	ts.touchLazy(e)
 	bmp := e.bmp
-	alreadyBack := e.lruElem == ts.lru.Back()
-	key := e.key
 	ts.mu.RUnlock()
-
-	if !alreadyBack {
-		ts.mu.Lock()
-		if cur, exists := ts.entries[key]; exists {
-			ts.touchLRULocked(cur)
-			bmp = cur.bmp
-		}
-		ts.mu.Unlock()
-	}
 	return bmp
 }
 
@@ -494,13 +581,14 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 	if path == "" {
 		return nil
 	}
-	// Fast RLock hit when bitmap is ready at desired resolution and already at MRU back (zero allocations, no write lock).
+	// Fast zero-alloc RLock hit with lock-free atomic lazy LRU touch (zero write locks on steady frames).
 	ts.mu.RLock()
 	wantSide := ts.targetSide
 	if wantSide <= 0 {
 		wantSide = 128
 	}
-	if e, ok := ts.byRaw[path]; ok && e.bmp != nil && e.lruElem == ts.lru.Back() && (e.fromCloud || e.reqSide == 0 || e.reqSide >= wantSide || e.loading) {
+	if e, ok := ts.byRaw[path]; ok && e.bmp != nil && !isThumbBitmapEvicted(e.bmp) && (e.fromCloud || e.reqSide == 0 || e.reqSide >= wantSide || e.loading) {
+		ts.touchLazy(e)
 		bmp := e.bmp
 		ts.mu.RUnlock()
 		return bmp
@@ -508,6 +596,20 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 	ts.mu.RUnlock()
 
 	key := cachePathKey(path)
+	// Secondary RLock hit for case/separator-variant paths without taking an exclusive write lock.
+	ts.mu.RLock()
+	wantSide = ts.targetSide
+	if wantSide <= 0 {
+		wantSide = 128
+	}
+	if e, ok := ts.entries[key]; ok && e.bmp != nil && !isThumbBitmapEvicted(e.bmp) && (e.fromCloud || e.reqSide == 0 || e.reqSide >= wantSide || e.loading) {
+		ts.touchLazy(e)
+		bmp := e.bmp
+		ts.mu.RUnlock()
+		return bmp
+	}
+	ts.mu.RUnlock()
+
 	var evictedBmps []*ui.Bitmap
 	ts.mu.Lock()
 	wantSide = ts.targetSide
@@ -516,15 +618,38 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 	}
 	e, ok := ts.entries[key]
 	if ok {
+		if e.bmp != nil && isThumbBitmapEvicted(e.bmp) {
+			evictedBmps = append(evictedBmps, e.bmp)
+			e.bmp = nil
+			e.rgba = nil
+			e.reqSide = 0
+		}
 		// Pure in-memory TTL check (zero UI-thread filesystem I/O): once cooldown expires, drop the
 		// placeholder slot so the background worker re-checks hydration asynchronously.
 		if !e.cloudSkippedAt.IsZero() && e.bmp == nil && !e.loading {
 			if time.Since(e.cloudSkippedAt) < cloudSkipRecheckInterval {
 				ts.mu.Unlock()
+				for _, b := range evictedBmps {
+					disposeBitmap(b)
+				}
 				return nil
 			}
 			e.cloudSkippedAt = time.Time{}
 			ts.removeEntryLocked(e)
+		} else if e.bmp == nil && !e.loading && !e.failed {
+			// VRAM-evicted thumbnail: re-enqueue async decode cleanly.
+			ctx, cancel := context.WithCancel(context.Background())
+			e.loading = true
+			e.ctx = ctx
+			e.cancel = cancel
+			e.pendingSide = wantSide
+			ts.touchLRULocked(e)
+			ts.enqueueLocked(e, ctx, cancel, wantSide, ts.SkipBackground, ts.CloudThumbnail)
+			ts.mu.Unlock()
+			for _, b := range evictedBmps {
+				disposeBitmap(b)
+			}
+			return nil
 		} else if e.bmp != nil && !e.fromCloud && !e.loading && e.reqSide > 0 && e.reqSide < wantSide {
 			// Lazily upgrade lower-res cached thumbnail while keeping current bitmap visible (zero flicker).
 			// Keep e.reqSide at the actually decoded resolution until completion so canceled upgrades re-trigger.
@@ -537,11 +662,17 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 			bmp := e.bmp
 			ts.enqueueLocked(e, ctx, cancel, wantSide, ts.SkipBackground, ts.CloudThumbnail)
 			ts.mu.Unlock()
+			for _, b := range evictedBmps {
+				disposeBitmap(b)
+			}
 			return bmp
 		} else {
 			ts.touchLRULocked(e)
 			bmp := e.bmp
 			ts.mu.Unlock()
+			for _, b := range evictedBmps {
+				disposeBitmap(b)
+			}
 			return bmp
 		}
 	}
@@ -551,7 +682,7 @@ func (ts *ThumbStore) Bitmap(path string) *ui.Bitmap {
 	evictedBmps = ts.evictIfNeededLocked(evictedBmps)
 	ctx, cancel := context.WithCancel(context.Background())
 	entry := &thumbEntry{key: key, path: path, pendingSide: wantSide, loading: true, ctx: ctx, cancel: cancel}
-	entry.lruElem = ts.lru.PushBack(entry)
+	ts.pushBackLRULocked(entry)
 	ts.entries[key] = entry
 	ts.byRaw[path] = entry
 	ts.enqueueLocked(entry, ctx, cancel, wantSide, skipBg, cloudFn)
@@ -683,8 +814,11 @@ func (ts *ThumbStore) decodeOneLocal(k, p string, ctx context.Context, cancel co
 	var bmp *ui.Bitmap
 	var hasAlpha bool
 	if err == nil && thumb != nil && ctx.Err() == nil {
-		rgba, hasAlpha = nrgbaToPremulRGBAAndAlpha(thumb)
+		rgba, hasAlpha = nrgbaToPremulRGBAInPlace(thumb)
 		bmp = ui.NewBitmap(rgba)
+		if armThumbDropOnUpload(bmp) && !ts.RetainCPU {
+			rgba = nil
+		}
 		thumb = nil
 	}
 	ts.mu.Lock()
@@ -738,8 +872,11 @@ func (ts *ThumbStore) runCloudFallback(k, p string, ctx context.Context, target 
 	}
 	cloudThumb, err := cloud(ctx, p, reqSide)
 	if err == nil && cloudThumb != nil && ctx.Err() == nil {
-		rgb, hasAlpha := nrgbaToPremulRGBAAndAlpha(cloudThumb)
+		rgb, hasAlpha := nrgbaToPremulRGBAInPlace(cloudThumb)
 		bmp := ui.NewBitmap(rgb)
+		if armThumbDropOnUpload(bmp) && !ts.RetainCPU {
+			rgb = nil
+		}
 		cloudThumb = nil
 		updated := false
 		ts.mu.Lock()
@@ -798,10 +935,81 @@ func (ts *ThumbStore) DrainDisposed() {
 	}
 }
 
+func (ts *ThumbStore) touchLazy(e *thumbEntry) {
+	if e != nil {
+		e.lastTouchTick.Store(ts.touchClock.Add(1))
+	}
+}
+
+func (ts *ThumbStore) pushBackLRULocked(e *thumbEntry) {
+	tick := ts.touchClock.Add(1)
+	e.lruTick = tick
+	e.lastTouchTick.Store(tick)
+	e.lruElem = ts.lru.PushBack(e)
+}
+
 func (ts *ThumbStore) touchLRULocked(e *thumbEntry) {
-	if e != nil && e.lruElem != nil && e.lruElem != ts.lru.Back() {
+	if e == nil {
+		return
+	}
+	tick := ts.touchClock.Add(1)
+	e.lruTick = tick
+	e.lastTouchTick.Store(tick)
+	if e.lruElem != nil && e.lruElem != ts.lru.Back() {
 		ts.lru.MoveToBack(e.lruElem)
 	}
+}
+
+func (ts *ThumbStore) evictOldestLocked(disposed []*ui.Bitmap) []*ui.Bitmap {
+	front := ts.lru.Front()
+	if front == nil {
+		return disposed
+	}
+	ent := front.Value.(*thumbEntry)
+	if ent.lastTouchTick.Load() > ent.lruTick {
+		type touched struct {
+			e    *thumbEntry
+			tick uint64
+		}
+		var promoted []touched
+		for elem := ts.lru.Front(); elem != nil; elem = elem.Next() {
+			cand := elem.Value.(*thumbEntry)
+			if t := cand.lastTouchTick.Load(); t > cand.lruTick {
+				promoted = append(promoted, touched{e: cand, tick: t})
+			}
+		}
+		slices.SortFunc(promoted, func(a, b touched) int {
+			if a.tick < b.tick {
+				return -1
+			}
+			if a.tick > b.tick {
+				return 1
+			}
+			return 0
+		})
+		for _, p := range promoted {
+			p.e.lruTick = p.tick
+			if p.e.lruElem != nil {
+				ts.lru.MoveToBack(p.e.lruElem)
+			}
+		}
+		front = ts.lru.Front()
+		if front == nil {
+			return disposed
+		}
+		ent = front.Value.(*thumbEntry)
+	}
+	if ent.cancel != nil {
+		ent.cancel()
+		ent.cancel = nil
+	}
+	if ent.bmp != nil {
+		disposed = append(disposed, ent.bmp)
+		ent.bmp = nil
+		ent.rgba = nil
+	}
+	ts.removeEntryLocked(ent)
+	return disposed
 }
 
 func (ts *ThumbStore) removeEntryLocked(e *thumbEntry) {
@@ -820,21 +1028,10 @@ func (ts *ThumbStore) removeEntryLocked(e *thumbEntry) {
 
 func (ts *ThumbStore) evictIfNeededLocked(disposed []*ui.Bitmap) []*ui.Bitmap {
 	for ts.lru.Len() >= ts.maxItems {
-		front := ts.lru.Front()
-		if front == nil {
+		if ts.lru.Front() == nil {
 			break
 		}
-		ent := front.Value.(*thumbEntry)
-		if ent.cancel != nil {
-			ent.cancel()
-			ent.cancel = nil
-		}
-		if ent.bmp != nil {
-			disposed = append(disposed, ent.bmp)
-			ent.bmp = nil
-			ent.rgba = nil
-		}
-		ts.removeEntryLocked(ent)
+		disposed = ts.evictOldestLocked(disposed)
 	}
 	return disposed
 }
@@ -861,26 +1058,22 @@ func (ts *ThumbStore) SetMaxItems(maxItems int) {
 		ts.maxWorkers = workers
 	}
 	for ts.lru.Len() > ts.maxItems {
-		front := ts.lru.Front()
-		if front == nil {
+		if ts.lru.Front() == nil {
 			break
 		}
-		ent := front.Value.(*thumbEntry)
-		if ent.cancel != nil {
-			ent.cancel()
-			ent.cancel = nil
-		}
-		if ent.bmp != nil {
-			disposed = append(disposed, ent.bmp)
-			ent.bmp = nil
-			ent.rgba = nil
-		}
-		ts.removeEntryLocked(ent)
+		disposed = ts.evictOldestLocked(disposed)
 	}
 	ts.mu.Unlock()
 	for _, b := range disposed {
 		disposeBitmap(b)
 	}
+}
+
+// ResetGPU clears all cached thumbnail GPU bitmaps after a GPU device reset / TDR so
+// DropOnUpload thumbnails (whose CPU pixel storage was freed after first upload) cleanly
+// re-decode onto the fresh GPU device instead of rendering blank.
+func (ts *ThumbStore) ResetGPU() {
+	ts.Clear()
 }
 
 // Invalidate removes and cancels a single cached thumbnail entry for path.

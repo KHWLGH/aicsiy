@@ -1,3 +1,1787 @@
+--- a/bridge.go
++++ b/bridge.go
+@@ -1,4 +1,4 @@
+-//go:build !js
++//go:build !js && !mygo_nowebview
+ 
+ package mygo
+ 
+--- a/channel.go
++++ b/channel.go
+@@ -1,4 +1,4 @@
+-//go:build !js
++//go:build !js && !mygo_nowebview
+ 
+ package mygo
+ 
+--- a/internal/gpu/d3d11/d3d11.go
++++ b/internal/gpu/d3d11/d3d11.go
+@@ -16,8 +16,11 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"image"
++	"math"
+ 	"os"
++	"slices"
+ 	"sync"
++	"sync/atomic"
+ 	"syscall"
+ 	"time"
+ 	"unsafe"
+@@ -51,6 +54,7 @@ type guid struct {
+ var (
+ 	iidIDXGIDevice     = guid{0x54ec77fa, 0x1377, 0x44e6, [8]byte{0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c}}
+ 	iidIDXGIDevice1    = guid{0x77db970f, 0x6276, 0x48ba, [8]byte{0xba, 0x28, 0x07, 0x01, 0x43, 0xb4, 0x39, 0x2c}}
++	iidIDXGIDevice3    = guid{0x6007896c, 0x3244, 0x4afd, [8]byte{0xbf, 0x18, 0xa6, 0xd3, 0xbe, 0xda, 0x50, 0x23}}
+ 	iidIDXGIFactory2   = guid{0x50c83a1c, 0xe072, 0x4c48, [8]byte{0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0}}
+ 	iidIDXGISwapChain2 = guid{0xa8be2ac4, 0x199f, 0x4946, [8]byte{0xb3, 0x31, 0x79, 0x59, 0x9f, 0xb9, 0x8d, 0xe7}}
+ 	iidID3D11Texture2D = guid{0x6f15aaf2, 0xd208, 0x4e89, [8]byte{0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}}
+@@ -108,6 +112,7 @@ const (
+ 	ctx1ClearView              = 132 // ID3D11DeviceContext1
+ 	dxgiDevGetAdapter          = 7
+ 	dxgiDevSetMaxLatency       = 12 // IDXGIDevice1::SetMaximumFrameLatency
++	dxgiDev3Trim               = 17 // IDXGIDevice3::Trim
+ 	dxgiGetParent              = 6
+ 	factoryMakeWindowAssoc     = 8
+ 	factoryCreateSwapChainHwnd = 15
+@@ -266,8 +271,11 @@ type texture struct {
+ 	// whose luma this is (see video.go), or nil.
+ 	chroma    *texture
+ 	w, h      int
++	format    uint32
+ 	gen, ver  uint64
+ 	lastFrame uint64
++	img       weak.Pointer[scene.Image]
++	tracked   bool
+ }
+ 
+ // canvasTexture is the texture a canvas (scene.NewCanvas) is drawn into,
+@@ -281,6 +289,7 @@ type canvasTexture struct {
+ 
+ // Renderer draws scenes into a window.
+ type Renderer struct {
++	hdr  hdrCanvas
+ 	hwnd uintptr
+ 	// dev is the device the renderers share (shared.go), whose objects
+ 	// device, ctx, ctx1, factory, the shaders, the input layout, the states
+@@ -291,8 +300,10 @@ type Renderer struct {
+ 	factory   uintptr
+ 	swapChain uintptr
+ 	rtv       uintptr
+-	w, h      int  // the size drawn, which the swap chain shows
+-	warp      bool // the device is WARP, Windows' software rasterizer
++	w, h        int  // the size drawn, which the swap chain shows
++	warp        bool // the device is WARP, Windows' software rasterizer
++	maxTexDim   int  // D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION for device feature level
++	lastMonitor uintptr
+ 
+ 	// composed tells that the swap chain shows on the window through
+ 	// DirectComposition, with its alpha, as the content of visual, the
+@@ -373,9 +384,14 @@ type Renderer struct {
+ 	instBuf        uintptr
+ 	instCap        int
+ 
+-	mask, color texture
+-	images      map[uint64]*texture
+-	video       videoState
++	mask, color    texture
++	images         map[uint64]*texture
++	disposer       *scene.ImageDisposer
++	deadBuf        []uint64
++	drainScheduled atomic.Bool
++	postAtomic     atomic.Pointer[func(func())]
++	trimNeeded     bool
++	video          videoState
+ 	frame       uint64
+ 	swept       uint64 // the frame of the last sweep
+ 	// canvases are the textures canvases are drawn into, and drawing the
+@@ -455,6 +471,8 @@ func newRenderer(hwnd uintptr, composed bool) (*Renderer, error) {
+ 		return nil, errors.New("d3d11: no window")
+ 	}
+ 	r := &Renderer{hwnd: hwnd, composed: composed, uncapped: pacing.Uncapped, images: map[uint64]*texture{}}
++	r.trimNeeded = true
++	r.disposer = scene.NewImageDisposer(r.onImageDisposed)
+ 	d, err := acquireDevice()
+ 	if err != nil {
+ 		return nil, err
+@@ -542,6 +560,10 @@ func (r *Renderer) settleDue() bool {
+ // buffers makes the swap chain n buffers of bw×bh pixels, which shows w×h
+ // of them.
+ func (r *Renderer) buffers(w, h, bw, bh, n int) error {
++	if r.hdr.enabled {
++		r.unbindBuffers()
++	}
++	r.releaseHDRTargets()
+ 	free(&r.rtv)
+ 	r.held = false
+ 	if r.uncapped {
+@@ -550,13 +572,12 @@ func (r *Renderer) buffers(w, h, bw, bh, n int) error {
+ 		n = max(n, uncappedBuffers)
+ 	}
+ 	if r.swapChain == 0 {
+-		desc := swapChainDesc1{Width: uint32(bw), Height: uint32(bh), Format: formatB8G8R8A8Unorm, SampleCount: 1,
+-			BufferUsage: 0x20, BufferCount: uint32(n), Scaling: scalingStretch, SwapEffect: 3 /* flip sequential */, Flags: r.swapChainFlags()}
+-		if r.composed {
+-			if err := r.composeSwapChain(desc); err != nil {
+-				return err
++		createSwapChain := func(format uint32) error {
++			desc := swapChainDesc1{Width: uint32(bw), Height: uint32(bh), Format: format, SampleCount: 1,
++				BufferUsage: 0x20, BufferCount: uint32(n), Scaling: scalingStretch, SwapEffect: 3 /* flip sequential */, Flags: r.swapChainFlags()}
++			if r.composed {
++				return r.composeSwapChain(desc)
+ 			}
+-		} else {
+ 			// The window's swap chain shows its frame unscaled, from the
+ 			// top left corner, and its background beyond (setBackground):
+ 			// where the window grew before the frame of its new size
+@@ -584,14 +605,32 @@ func (r *Renderer) buffers(w, h, bw, bh, n int) error {
+ 			}
+ 			const noAltEnter = 2
+ 			call(r.factory, factoryMakeWindowAssoc, r.hwnd, noAltEnter)
++			return nil
++		}
++		if r.hdr.wantEnable && !r.warp {
++			r.hdr.wantEnable = false
++			if err := createSwapChain(formatRGBA16Float); err != nil || !r.activateCreatedFloatSwapChain() {
++				for _, p := range []*uintptr{&r.visual, &r.target, &r.dcomp, &r.swapChain} {
++					free(p)
++				}
++				r.unscaled = false
++				if err := createSwapChain(formatB8G8R8A8Unorm); err != nil {
++					return err
++				}
++			}
++		} else {
++			if err := createSwapChain(formatB8G8R8A8Unorm); err != nil {
++				return err
++			}
+ 		}
+ 		call(r.swapChain, 0, uintptr(unsafe.Pointer(&iidIDXGISwapChain2)), uintptr(unsafe.Pointer(&r.swapChain2)))
+-		if r.swapChain2 != 0 && desc.Flags&swapChainWaitable != 0 {
++		if r.swapChain2 != 0 && r.swapChainFlags()&swapChainWaitable != 0 {
+ 			// One frame waits ahead of the screen, which the frame
+ 			// latency object tells room for.
+ 			call(r.swapChain2, scSetMaxLatency, 1)
+ 			r.lat.handle = call(r.swapChain2, scLatencyWaitable)
+ 		}
++		r.syncSwapChainBackground()
+ 	} else {
+ 		if r.uncapped {
+ 			r.unbindBuffers()
+@@ -625,6 +664,15 @@ func (r *Renderer) viewBuffers(w, h, bw, bh int) error {
+ 	if hr := call(r.device, devCreateRenderTargetView, back, 0, uintptr(unsafe.Pointer(&r.rtv))); failed(hr) {
+ 		return fmt.Errorf("d3d11: cannot create the render target view: %#x", uint32(hr))
+ 	}
++	if r.hdr.enabled {
++		r.hdr.back = r.rtv
++		r.rtv = 0
++		if err := r.newTarget(&r.hdr.scene, bw, bh, true); err != nil {
++			return err
++		}
++		r.rtv = r.hdr.scene.rtv
++		r.hdr.scene.rtv = 0
++	}
+ 	r.w, r.h = w, h
+ 	return nil
+ }
+@@ -647,13 +695,38 @@ func (r *Renderer) setBackground(c scene.Color) bool {
+ 		return false
+ 	}
+ 	r.bg, r.bgSet = c, true
+-	rgba := r.background()
++	rgba := r.swapChainBackground()
+ 	call(r.swapChain, scSetBackgroundColor, uintptr(unsafe.Pointer(&rgba)))
+ 	return true
+ }
+ 
++func (r *Renderer) syncSwapChainBackground() {
++	if r.composed || r.swapChain == 0 || !r.bgSet {
++		return
++	}
++	rgba := r.swapChainBackground()
++	call(r.swapChain, scSetBackgroundColor, uintptr(unsafe.Pointer(&rgba)))
++}
++
++func srgbToLinear32(x float32) float32 {
++	if x <= 0.04045 {
++		return x / 12.92
++	}
++	return float32(math.Pow(float64(x+0.055)/1.055, 2.4))
++}
++
++func (r *Renderer) swapChainBackground() [4]float32 {
++	rgba := r.background()
++	if r.hdr.enabled {
++		rgba[0] = srgbToLinear32(rgba[0])
++		rgba[1] = srgbToLinear32(rgba[1])
++		rgba[2] = srgbToLinear32(rgba[2])
++	}
++	return rgba
++}
++
+ // background is the content's background (setBackground) over black, as
+-// the window's swap chain shows it.
++// the window's swap chain shows it (in sRGB for scene render targets).
+ func (r *Renderer) background() [4]float32 {
+ 	rgba := r.bg.Premul(1)
+ 	rgba[3] = 1
+@@ -770,6 +843,22 @@ func (r *Renderer) Composed() bool { return r.composed }
+ // want of a GPU.
+ func (r *Renderer) Software() bool { return r.warp }
+ 
++// MaxTextureDim returns the guaranteed maximum 2D texture dimension for the
++// active D3D11 device feature level (16384 for FL 11_0+, 8192 for FL 10_x).
++func (r *Renderer) MaxTextureDim() int { return r.maxTexDim }
++
++// DisplayChanged refreshes monitor refresh timing and forces an immediate HDR
++// capability re-probe after monitor switches or Windows display topology changes.
++func (r *Renderer) DisplayChanged() {
++	r.lastMonitor = 0
++	r.hdr.checked.Store(0)
++	if !r.uncapped {
++		r.cost.readPeriodFor(r.hwnd)
++	} else if !r.resizing {
++		r.readPeriodAside()
++	}
++}
++
+ // settling holds the windows whose settle timer is armed; settleProc is
+ // the timers' callback, made once.
+ var (
+@@ -800,6 +889,12 @@ const releaseWait = 2 * time.Second
+ 
+ // Release frees the renderer's GPU objects.
+ func (r *Renderer) Release() {
++	r.postAtomic.Store(nil)
++	if r.disposer != nil {
++		r.disposer.Close()
++		r.disposer = nil
++	}
++	r.deadBuf = nil
+ 	if ended := r.asideEnded; ended != nil {
+ 		// The call another goroutine makes to the swap chain returns
+ 		// before the swap chain goes. DXGI may send the window a message
+@@ -819,6 +914,8 @@ func (r *Renderer) Release() {
+ 	}
+ 	r.pending, r.refreshing, r.wake, r.unpresented = false, false, nil, false
+ 	r.gaveUp = false
++	r.releaseHDRTargets()
++	free(&r.hdr.ps)
+ 	r.lat.release()
+ 	r.cost.release()
+ 	r.b.Release()
+@@ -912,9 +1009,23 @@ func (r *Renderer) syncAtlas(t *texture, a *scene.Atlas, format uint32) error {
+ 	return nil
+ }
+ 
++func uploadFormat(gpu16 uint8) (uint32, int) {
++	switch gpu16 {
++	case 1:
++		return formatRGBA16Float, 8
++	case 2:
++		return 11, 8 // DXGI_FORMAT_R16G16B16A16_UNORM
++	default:
++		return formatR8G8B8A8Unorm, 4
++	}
++}
++
+ // imageView returns the texture view of an image, uploading it when new or
+ // changed.
+ func (r *Renderer) imageView(img *scene.Image) uintptr {
++	if img == nil || img.Disposed() {
++		return 0
++	}
+ 	if img.Scene != nil {
+ 		// A canvas, drawn before the scene showing it.
+ 		if c := r.canvases[img.ID()]; c != nil {
+@@ -933,30 +1044,53 @@ func (r *Renderer) imageView(img *scene.Image) uintptr {
+ 		t = nil
+ 	}
+ 	if t == nil {
+-		pix := img.Pixels()
++		if img.Evicted() {
++			return 0
++		}
++		pix, gpu16 := img.UploadData()
+ 		if pix == nil {
+ 			return 0
+ 		}
+-		t = &texture{}
+-		if err := r.newTexture(t, img.W, img.H, formatR8G8B8A8Unorm, pix, 4); err != nil {
++		format, bpp := uploadFormat(gpu16)
++		if len(pix) < img.W*img.H*bpp {
++			return 0
++		}
++		t = &texture{img: weak.Make(img), tracked: true}
++		if err := r.newTexture(t, img.W, img.H, format, pix, bpp); err != nil {
+ 			return 0
+ 		}
++		t.format = format
+ 		t.ver = img.Version()
+ 		r.images[img.ID()] = t
++		img.TrackGPU()
+ 		img.Uploaded()
+ 	} else if t.w != img.W || t.h != img.H {
+-		if pix := img.Pixels(); pix != nil {
+-			if err := r.newTexture(t, img.W, img.H, formatR8G8B8A8Unorm, pix, 4); err != nil {
+-				return 0
++		if pix, gpu16 := img.UploadData(); pix != nil {
++			format, bpp := uploadFormat(gpu16)
++			if len(pix) >= img.W*img.H*bpp {
++				if err := r.newTexture(t, img.W, img.H, format, pix, bpp); err != nil {
++					return 0
++				}
++				t.format = format
++				t.ver = img.Version()
++				img.Uploaded()
+ 			}
+-			t.ver = img.Version()
+-			img.Uploaded()
+ 		}
+ 	} else if t.ver != img.Version() {
+-		if pix := img.Pixels(); pix != nil {
+-			call(r.ctx, ctxUpdateSubresource, t.tex, 0, 0, uintptr(unsafe.Pointer(&pix[0])), uintptr(img.W*4), 0)
+-			t.ver = img.Version()
+-			img.Uploaded()
++		if pix, gpu16 := img.UploadData(); pix != nil {
++			format, bpp := uploadFormat(gpu16)
++			if len(pix) >= img.W*img.H*bpp {
++				if t.format != format {
++					if err := r.newTexture(t, img.W, img.H, format, pix, bpp); err != nil {
++						return 0
++					}
++					t.format = format
++				} else {
++					call(r.ctx, ctxUpdateSubresource, t.tex, 0, 0, uintptr(unsafe.Pointer(&pix[0])), uintptr(img.W*bpp), 0)
++				}
++				t.ver = img.Version()
++				img.Uploaded()
++			}
+ 		}
+ 	}
+ 	t.lastFrame = r.frame
+@@ -1076,8 +1210,25 @@ func (r *Renderer) draw(s *scene.Scene) error {
+ // reports whether it drew: a frame that changed nothing draws nothing.
+ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
+ 	defer r.releaseShared()
++	if r.disposer != nil && r.disposer.HasPending() {
++		r.drainDisposed()
++	}
++	if r.hdr.wantDisable {
++		r.hdr.wantDisable = false
++		r.DisableFloatCanvas()
++	}
+ 	r.frame++
+ 	r.used = 0
++	if r.hwnd != 0 {
++		if mon, _, _ := monitorFromWindow.Call(r.hwnd, 2); mon != 0 && mon != r.lastMonitor {
++			r.lastMonitor = mon
++			if !r.uncapped {
++				r.cost.readPeriodFor(r.hwnd)
++			} else if !r.resizing {
++				r.readPeriodAside()
++			}
++		}
++	}
+ 	if err := r.resize(s.Width, s.Height); err != nil {
+ 		return false, err
+ 	}
+@@ -1128,9 +1279,15 @@ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
+ 		}
+ 	}
+ 	r.held = false
++	if q := r.cost.begin(r.ctx); q != nil {
++		defer r.cost.end(r.ctx, q)
++	}
+ 	if err := r.drawBuilt(built, &r.b, r.rtv, part); err != nil {
+ 		return false, err
+ 	}
++	if r.hdr.enabled {
++		r.resolveHDR(part)
++	}
+ 	if r.ctx1 != 0 {
+ 		r.diff.Remember(s)
+ 		r.pipelines.Remember()
+@@ -1264,11 +1421,6 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, rtv uintptr, part *
+ 	} else {
+ 		r.clearWhole(rtv, s, clear)
+ 	}
+-	if rtv == r.rtv {
+-		if q := r.cost.begin(ctx); q != nil {
+-			defer r.cost.end(ctx, q)
+-		}
+-	}
+ 	call(ctx, ctxRSSetState, r.raster)
+ 	call(ctx, ctxIASetPrimitiveTopology, topologyTriangleStrip)
+ 	r.bindState(s, 0)
+@@ -1285,9 +1437,16 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, rtv uintptr, part *
+ 		}
+ 		if bt.Backdrop != 0 {
+ 			// The effect shows what is drawn so far.
+-			r.readBackdrop(b.Backdrops[bt.Backdrop-1])
+-			r.bindState(s, r.backdrop[0].srv)
+-			bound, vs, ps, blend, mask, scissor = 0, r.vs, r.ps, r.blend, ^uintptr(0), gpu.Scissor{}
++			bk := b.Backdrops[bt.Backdrop-1]
++			if bk.Down == 1 && bk.Radius == 0 {
++				r.copyBackdropDirect(bk)
++				bd := r.backdrop[0].srv
++				call(ctx, ctxPSSetShaderResources, 3, 1, uintptr(unsafe.Pointer(&bd)))
++			} else {
++				r.readBackdrop(bk)
++				r.bindState(s, r.backdrop[0].srv)
++				bound, vs, ps, blend, mask, scissor = 0, r.vs, r.ps, r.blend, ^uintptr(0), gpu.Scissor{}
++			}
+ 		}
+ 		if wantVS != vs {
+ 			vs = wantVS
+@@ -1350,11 +1509,24 @@ type classPipe struct {
+ 	dual bool
+ }
+ 
++func (r *Renderer) ensureGeneralPS() uintptr {
++	if r.ps != 0 {
++		return r.ps
++	}
++	if r.dev != nil {
++		r.ps = r.dev.ensureGeneralPS()
++		if r.ps != 0 {
++			r.trimNeeded = true
++		}
++	}
++	return r.ps
++}
++
+ // pipeline returns the shaders and the blending batch bt draws with: its
+ // classes', the general shader's, or its effect's, whose pixel shader is 0 when
+ // it does not compile.
+ func (r *Renderer) pipeline(bt *gpu.Batch) (vs, ps, blend uintptr) {
+-	vs, ps, blend = r.vs, r.ps, r.blend
++	vs, blend = r.vs, r.blend
+ 	if bt.Hole {
+ 		blend = r.holeBlend
+ 	}
+@@ -1363,14 +1535,14 @@ func (r *Renderer) pipeline(bt *gpu.Batch) (vs, ps, blend uintptr) {
+ 	}
+ 	cl := bt.Classes()
+ 	if cl&(1<<gpu.ClassGeneral) != 0 || cl >= 1<<gpu.NumClasses {
+-		return vs, ps, blend
++		return vs, r.ensureGeneralPS(), blend
+ 	}
+ 	p := r.classes[cl]
+ 	if p == nil {
+ 		p = r.classPipeFor(cl)
+ 	}
+ 	if p.ps == 0 {
+-		return vs, ps, blend
++		return vs, r.ensureGeneralPS(), blend
+ 	}
+ 	if !p.dual {
+ 		blend = r.overBlend
+@@ -1393,14 +1565,19 @@ func (r *Renderer) classPipeFor(cl uint32) *classPipe {
+ 		p := r.classes[s.classes]
+ 		if p == nil {
+ 			p = &classPipe{dual: s.classes&(1<<gpu.ClassSubpixel) != 0}
+-			vs, ps, err := s.vs, s.ps, error(nil)
++			var vs, ps []byte
++			var err error
+ 			if r.compileClasses {
+ 				vs, ps, err = compileClass(s.classes)
++			} else {
++				vs, ps = classShaderCode(i)
+ 			}
+ 			if err == nil && (failed(call(r.device, devCreateVertexShader, uintptr(unsafe.Pointer(&vs[0])), uintptr(len(vs)), 0, uintptr(unsafe.Pointer(&p.vs)))) ||
+ 				failed(call(r.device, devCreatePixelShader, uintptr(unsafe.Pointer(&ps[0])), uintptr(len(ps)), 0, uintptr(unsafe.Pointer(&p.ps))))) {
+ 				free(&p.vs)
+ 				p.ps = 0
++			} else if err == nil {
++				r.trimNeeded = true
+ 			}
+ 			r.classes[s.classes] = p
+ 		}
+@@ -1466,12 +1643,14 @@ func (r *Renderer) effectShader(e *scene.Effect) uintptr {
+ 	}
+ 	r.effects[e] = p
+ 	code := e.HLSL.Compiled
+-	if len(code) == 0 || e.HLSL.Sum != gpu.SourceSum(EffectSource(e.HLSL.Source)) {
++	if len(code) == 0 || (!e.HLSL.Verified && e.HLSL.Sum != gpu.SourceSum(EffectSource(e.HLSL.Source))) {
+ 		code, p.err = compileEffectCode(e.HLSL.Source)
+ 	}
+ 	if p.err == nil {
+ 		if hr := call(r.device, devCreatePixelShader, uintptr(unsafe.Pointer(&code[0])), uintptr(len(code)), 0, uintptr(unsafe.Pointer(&p.ps))); failed(hr) {
+ 			p.err = fmt.Errorf("d3d11: cannot create the pixel shader of the effect %s: %#x", e.Name, uint32(hr))
++		} else {
++			r.trimNeeded = true
+ 		}
+ 	} else {
+ 		p.err = fmt.Errorf("d3d11: the effect %s: %w", e.Name, p.err)
+@@ -1496,7 +1675,9 @@ func (r *Renderer) bindState(s *scene.Scene, backdrop uintptr) {
+ 	call(ctx, ctxIASetVertexBuffers, 0, 1, uintptr(unsafe.Pointer(&r.instBuf)), uintptr(unsafe.Pointer(&stride)), uintptr(unsafe.Pointer(&offset)))
+ 	call(ctx, ctxVSSetShader, r.vs, 0, 0)
+ 	call(ctx, ctxVSSetConstantBuffers, 0, 1, uintptr(unsafe.Pointer(&r.cbuf)))
+-	call(ctx, ctxPSSetShader, r.ps, 0, 0)
++	if r.ps != 0 {
++		call(ctx, ctxPSSetShader, r.ps, 0, 0)
++	}
+ 	call(ctx, ctxPSSetSamplers, 0, 1, uintptr(unsafe.Pointer(&r.samp)))
+ 	views := [4]uintptr{r.mask.srv, r.color.srv, 0, backdrop}
+ 	call(ctx, ctxPSSetShaderResources, 0, 4, uintptr(unsafe.Pointer(&views[0])))
+@@ -1581,8 +1762,8 @@ func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
+ func (r *Renderer) readBackdrop(bk scene.Backdrop) {
+ 	ctx := r.ctx
+ 	// No texture drawn into may be bound for reading.
+-	var none [5]uintptr
+-	call(ctx, ctxPSSetShaderResources, 0, 5, uintptr(unsafe.Pointer(&none[0])))
++	var none [10]uintptr
++	call(ctx, ctxPSSetShaderResources, 0, 10, uintptr(unsafe.Pointer(&none[0])))
+ 	var back uintptr
+ 	call(r.drawing, viewGetResource, uintptr(unsafe.Pointer(&back)))
+ 	from := box{Left: uint32(bk.Area.Min.X), Top: uint32(bk.Area.Min.Y), Right: uint32(bk.Area.Max.X), Bottom: uint32(bk.Area.Max.Y), Back: 1}
+@@ -1600,6 +1781,20 @@ func (r *Renderer) readBackdrop(bk scene.Backdrop) {
+ 	}
+ }
+ 
++// copyBackdropDirect copies an unblurred 1:1 backdrop area straight from the active
++// render target into r.backdrop[0], avoiding grab copy, downPS pass, and full pipeline reset.
++func (r *Renderer) copyBackdropDirect(bk scene.Backdrop) {
++	ctx := r.ctx
++	var none uintptr
++	call(ctx, ctxPSSetShaderResources, 3, 1, uintptr(unsafe.Pointer(&none)))
++	call(ctx, ctxPSSetShaderResources, 6+gpu.BackdropImage, 1, uintptr(unsafe.Pointer(&none)))
++	var back uintptr
++	call(r.drawing, viewGetResource, uintptr(unsafe.Pointer(&back)))
++	from := box{Left: uint32(bk.Area.Min.X), Top: uint32(bk.Area.Min.Y), Right: uint32(bk.Area.Max.X), Bottom: uint32(bk.Area.Max.Y), Back: 1}
++	call(ctx, ctxCopySubresourceRegion, r.backdrop[0].tex, 0, 0, 0, 0, back, 0, uintptr(unsafe.Pointer(&from)))
++	free(&back)
++}
++
+ // pass draws ps into the w×h texels at the start of dst, reading src.
+ func (r *Renderer) pass(ps, src uintptr, dst *texture, w, h int, p gpu.Pass) {
+ 	ctx := r.ctx
+@@ -1651,6 +1846,9 @@ func (r *Renderer) newTarget(t *texture, w, h int, drawn bool) error {
+ 	*t = texture{}
+ 	desc := texture2DDesc{Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1, Format: formatB8G8R8A8Unorm, SampleCount: 1,
+ 		Usage: usageDefault, BindFlags: bindShaderResource}
++	if r.hdr.enabled {
++		desc.Format = 10
++	}
+ 	if drawn {
+ 		desc.BindFlags |= bindRenderTarget
+ 	}
+@@ -1692,9 +1890,15 @@ func (r *Renderer) Ready(wake func()) bool {
+ // Without it, frames block.
+ func (r *Renderer) SetPost(post func(func())) {
+ 	r.post = post
++	if post != nil {
++		p := post
++		r.postAtomic.Store(&p)
++	} else {
++		r.postAtomic.Store(nil)
++	}
+ 	r.presentLater = func() { post(r.presentPending) }
+ 	r.wakeLater = func() { post(r.woke) }
+-	r.cost.readPeriod()
++	r.cost.readPeriodFor(r.hwnd)
+ 	if !r.cost.makeQueries(r.device) {
+ 		// Nothing tells what frames cost: they build ahead.
+ 		r.cost.estimate = time.Hour
+@@ -1777,19 +1981,18 @@ func dwmFlushed() <-chan struct{} {
+ var dwmFlushCall = func() { procDwmFlush.Call() }
+ 
+ // waitShown has a frame of a new size wait for DWM to show it (Render):
+-// paced, on the main thread until it has; uncapped, at most two refreshes,
+-// the call made on another thread (uncapped.go).
++// when paced with a post callback, it waits off the main thread so WM_SIZE
++// never stalls on synchronous DwmFlush; otherwise bounded to two refreshes.
+ func (r *Renderer) waitShown() {
+-	if !r.uncapped {
+-		dwmFlushCall()
++	if !r.uncapped && r.post != nil {
++		r.waitComposed()
+ 		return
+ 	}
+ 	awaitRefresh(0, 2*r.cost.refreshPeriod())
+ }
+ 
+-// minRefresh and maxRefresh bound awaitRefresh's wait: a 60 Hz refresh's
+-// period, as frames that show nothing new need come no faster, and a few
+-// of them, so that an animation goes on when DWM composes nothing.
++// minRefresh and maxRefresh bound awaitRefresh's fallback wait: a 60 Hz
++// refresh's period when the display refresh rate is unknown.
+ const (
+ 	minRefresh = time.Second / 60
+ 	maxRefresh = 4 * minRefresh
+@@ -1801,7 +2004,8 @@ const (
+ // otherwise frames that change nothing, as an animation's moving less than
+ // a pixel, follow each other as fast as the main thread draws them.
+ func (r *Renderer) waitRefresh() {
+-	r.awaitDisplay(minRefresh, maxRefresh)
++	period := max(r.cost.refreshPeriod(), time.Millisecond)
++	r.awaitDisplay(max(period/2, time.Millisecond), 4*period)
+ }
+ 
+ // waitComposed has the frame following one presented with sync interval 0 wait
+@@ -1809,7 +2013,7 @@ func (r *Renderer) waitRefresh() {
+ // DWM has nothing to compose and returns at once, whatever the display's rate,
+ // and at most two, so that a composition missed never stops an animation.
+ func (r *Renderer) waitComposed() {
+-	period := r.cost.refreshPeriod()
++	period := max(r.cost.refreshPeriod(), time.Millisecond)
+ 	r.awaitDisplay(period/2, 2*period)
+ }
+ 
+@@ -1895,7 +2099,7 @@ func (r *Renderer) show(sync uintptr) error {
+ 		r.sweep()
+ 		switch {
+ 		case !r.uncapped:
+-			r.cost.readPeriod()
++			r.cost.readPeriodFor(r.hwnd)
+ 		case !r.resizing:
+ 			// Uncapped, the main thread makes no call to DWM that may
+ 			// wait (uncapped.go).
+@@ -1973,13 +2177,201 @@ func (r *Renderer) FrameInfo() string {
+ // multiples, and never sweep.
+ const sweepEvery = 120
+ 
++// Idle drains disposed or GC'd image textures, releases idle transient targets,
++// frees inflated DXBC staging memory, and asks DXGI to trim driver scratch memory
++// once the window has settled.
++func (r *Renderer) Idle() {
++	if r.ctx == 0 || r.images == nil || r.aside != "" || r.pending {
++		return
++	}
++	releaseInflatedDXBC()
++	freed := r.drainDisposed()
++	if r.releaseTransientTargets() {
++		freed = true
++	}
++	if freed || r.trimNeeded {
++		call(r.ctx, ctxClearState)
++		call(r.ctx, ctxFlush)
++		r.trimDriver()
++		r.trimNeeded = false
++	}
++}
++
++// Trim immediately releases disposed textures, transient render targets, and
++// driver-internal memory caches (for window minimize, hide, or image close).
++func (r *Renderer) Trim() {
++	r.trimNeeded = true
++	r.Idle()
++}
++
++func (r *Renderer) releaseTransientTargets() bool {
++	if r.ctx != 0 {
++		var none [12]uintptr
++		call(r.ctx, ctxPSSetShaderResources, 0, 12, uintptr(unsafe.Pointer(&none[0])))
++	}
++	freed := false
++	for _, t := range []*texture{&r.grab, &r.backdrop[0], &r.backdrop[1], &r.blurTmp[0], &r.blurTmp[1]} {
++		if t.tex != 0 || t.srv != 0 || t.rtv != 0 {
++			releaseTarget(t)
++			freed = true
++		}
++	}
++	for i := range r.blurred {
++		if r.blurred[i].tex != 0 || r.blurred[i].srv != 0 || r.blurred[i].rtv != 0 {
++			releaseTarget(&r.blurred[i])
++			freed = true
++		}
++	}
++	r.blurred = nil
++	if freed {
++		r.trimNeeded = true
++	}
++	return freed
++}
++
++func (r *Renderer) trimDriver() {
++	if r.device == 0 {
++		return
++	}
++	var dev3 uintptr
++	if failed(call(r.device, 0, uintptr(unsafe.Pointer(&iidIDXGIDevice3)), uintptr(unsafe.Pointer(&dev3)))) || dev3 == 0 {
++		return
++	}
++	call(dev3, dxgiDev3Trim)
++	free(&dev3)
++}
++
++func (r *Renderer) onImageDisposed() {
++	p := r.postAtomic.Load()
++	if p == nil || *p == nil {
++		return
++	}
++	if !r.drainScheduled.CompareAndSwap(false, true) {
++		return
++	}
++	(*p)(r.drainDisposedIdle)
++}
++
++func (r *Renderer) drainDisposedIdle() {
++	r.drainScheduled.Store(false)
++	if r.ctx == 0 || r.images == nil || r.aside != "" || r.pending {
++		return
++	}
++	if r.drainDisposed() {
++		call(r.ctx, ctxFlush)
++	}
++}
++
++func (r *Renderer) drainDisposed() bool {
++	if r.disposer == nil || r.images == nil || !r.disposer.HasPending() {
++		return false
++	}
++	r.deadBuf = r.disposer.Drain(r.deadBuf)
++	freed := false
++	for _, id := range r.deadBuf {
++		if t := r.images[id]; t != nil {
++			freeTexture(t)
++			delete(r.images, id)
++			freed = true
++		}
++	}
++	if cap(r.deadBuf) > 1024 {
++		r.deadBuf = nil
++	} else {
++		r.deadBuf = r.deadBuf[:0]
++	}
++	if freed {
++		r.trimNeeded = true
++		if r.ctx != 0 {
++			var none [12]uintptr
++			call(r.ctx, ctxPSSetShaderResources, 0, 12, uintptr(unsafe.Pointer(&none[0])))
++		}
++	}
++	return freed
++}
++
++const pinnedDropVRAMBudget uint64 = 384 << 20
++
++func texVRAMBytes(t *texture) uint64 {
++	if t == nil || t.w <= 0 || t.h <= 0 {
++		return 0
++	}
++	bpp := uint64(4)
++	if t.format == formatRGBA16Float || t.format == 11 {
++		bpp = 8
++	}
++	return uint64(t.w) * uint64(t.h) * bpp
++}
++
+ // sweep frees the textures of images no frame drew for a while, and
+ // those of canvases gone, or transient and not drawn this frame.
+ func (r *Renderer) sweep() {
++	r.drainDisposed()
++	type pinnedCand struct {
++		id        uint64
++		t         *texture
++		img       *scene.Image
++		lastFrame uint64
++		bytes     uint64
++	}
++	var pinnedBytes uint64
++	var pinnedIdle []pinnedCand
+ 	for id, t := range r.images {
++		if t.chroma == nil && t.tracked {
++			img := t.img.Value()
++			if img == nil || img.Disposed() {
++				freeTexture(t)
++				delete(r.images, id)
++				r.trimNeeded = true
++				continue
++			}
++			if img.DropsAfterUpload() {
++				if img.Evictable() {
++					if r.frame-t.lastFrame > 240 {
++						img.MarkEvicted()
++						freeTexture(t)
++						delete(r.images, id)
++						r.trimNeeded = true
++					}
++					continue
++				}
++				sz := texVRAMBytes(t)
++				pinnedBytes += sz
++				if r.frame-t.lastFrame > 240 {
++					pinnedIdle = append(pinnedIdle, pinnedCand{
++						id: id, t: t, img: img, lastFrame: t.lastFrame, bytes: sz,
++					})
++				}
++				continue
++			}
++		}
+ 		if r.frame-t.lastFrame > 240 {
+ 			freeTexture(t)
+ 			delete(r.images, id)
++			r.trimNeeded = true
++		}
++	}
++	// Safety cap: if non-evictable DropOnUpload textures accumulate past the VRAM budget,
++	// reclaim the coldest unused (>240 frames) textures first and mark them evicted so callers can recover.
++	if pinnedBytes > pinnedDropVRAMBudget && len(pinnedIdle) > 0 {
++		slices.SortFunc(pinnedIdle, func(a, b pinnedCand) int {
++			if a.lastFrame < b.lastFrame {
++				return -1
++			}
++			if a.lastFrame > b.lastFrame {
++				return 1
++			}
++			return 0
++		})
++		for _, c := range pinnedIdle {
++			if pinnedBytes <= pinnedDropVRAMBudget {
++				break
++			}
++			c.img.MarkEvicted()
++			freeTexture(c.t)
++			delete(r.images, c.id)
++			pinnedBytes -= c.bytes
++			r.trimNeeded = true
+ 		}
+ 	}
+ 	r.sweepShared(false)
+@@ -1987,6 +2379,7 @@ func (r *Renderer) sweep() {
+ 		if c := t.canvas.Value(); c == nil || c.Transient && t.lastFrame != r.frame {
+ 			freeCanvas(t)
+ 			delete(r.canvases, id)
++			r.trimNeeded = true
+ 		}
+ 	}
+ }
+--- a/internal/gpu/d3d11/device/device.go
++++ b/internal/gpu/d3d11/device/device.go
+@@ -30,45 +30,70 @@ func SystemDir() string {
+ // or, when there is none, with Windows' software rasterizer (WARP), which
+ // software reports. The caller releases the device and the context.
+ func New() (device, context uintptr, software bool, err error) {
++	device, context, _, software, err = NewWithLevel()
++	return device, context, software, err
++}
++
++// NewWithLevel is New, also returning the negotiated D3D_FEATURE_LEVEL.
++func NewWithLevel() (device, context uintptr, level uint32, software bool, err error) {
+ 	return create(0, hardware, warp)
+ }
+ 
+ // NewOnGPU is New for a device on the GPU only: it fails where New would
+ // make one with WARP.
+ func NewOnGPU() (device, context uintptr, err error) {
+-	device, context, _, err = create(0, hardware)
++	device, context, _, _, err = create(0, hardware)
+ 	return device, context, err
+ }
+ 
++// NewOnGPUWithLevel is NewOnGPU, also returning the negotiated D3D_FEATURE_LEVEL.
++func NewOnGPUWithLevel() (device, context uintptr, level uint32, err error) {
++	device, context, level, _, err = create(0, hardware)
++	return device, context, level, err
++}
++
++// MaxTextureDim returns the guaranteed maximum 2D texture dimension for a
++// Direct3D 11 feature level (D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION).
++func MaxTextureDim(level uint32) int {
++	switch {
++	case level >= 0xb000:
++		return 16384
++	case level >= 0xa000:
++		return 8192
++	default:
++		return 4096
++	}
++}
++
+ // NewForVideo is New for a device that decodes and converts video, as
+ // Media Foundation's: one that supports Direct3D's video API where the
+ // GPU has it, else as New.
+ func NewForVideo() (device, context uintptr, software bool, err error) {
+ 	const videoSupport = 0x800
+-	if d, c, sw, err := create(videoSupport, hardware, warp); err == nil {
++	if d, c, _, sw, err := create(videoSupport, hardware, warp); err == nil {
+ 		return d, c, sw, nil
+ 	}
+-	return create(0, hardware, warp)
++	d, c, _, sw, err := create(0, hardware, warp)
++	return d, c, sw, err
+ }
+ 
+ // The drivers create tries, in order.
+ const hardware, warp = 1, 5
+ 
+-func create(flags uintptr, drivers ...uintptr) (device, context uintptr, software bool, err error) {
++func create(flags uintptr, drivers ...uintptr) (device, context uintptr, level uint32, software bool, err error) {
+ 	if err := procD3D11CreateDevice.Find(); err != nil {
+-		return 0, 0, false, err
++		return 0, 0, 0, false, err
+ 	}
+ 	levels := []uint32{0xb000, 0xa100, 0xa000} // 11_0, 10_1, 10_0
+ 	const bgraSupport = 0x20
+ 	var hr uintptr
+ 	for _, driver := range drivers {
+-		var level uint32
+ 		hr, _, _ = procD3D11CreateDevice.Call(0, driver, 0, bgraSupport|flags,
+ 			uintptr(unsafe.Pointer(&levels[0])), uintptr(len(levels)), 7,
+ 			uintptr(unsafe.Pointer(&device)), uintptr(unsafe.Pointer(&level)), uintptr(unsafe.Pointer(&context)))
+ 		if int32(uint32(hr)) >= 0 {
+-			return device, context, driver == warp, nil
++			return device, context, level, driver == warp, nil
+ 		}
+ 	}
+-	return 0, 0, false, fmt.Errorf("d3d11: cannot create a device: %#x", uint32(hr))
++	return 0, 0, 0, false, fmt.Errorf("d3d11: cannot create a device: %#x", uint32(hr))
+ }
+--- a/internal/gpu/d3d11/effect.hlsl
++++ b/internal/gpu/d3d11/effect.hlsl
+@@ -57,16 +57,16 @@ PSOut effectps(VSOut i) {
+ 	e.transform1 = i.transform1;
+ 	e.transform2 = i.transform2;
+ 	float4 res;
++	float4 c = effect(i.pt.xy, e);
+ 	if (i.params.y > 0.5) {
+ 		// A mask glyph a shader fills (scene.EffectOp.Glyphs), as ps
+ 		// draws one, its paint the shader's color.
+-		float4 c = effect(i.pt.xy, e);
+ 		float glyphCov = i.transform0.w > 0.5 ? localCoverage(i.pt.xy, i.rect, float4(0, 0, 0, 0), 1, fr) : 1;
+ 		res = c * (textCoverage(sampleLocal(maskTex, i.pt.zw, i.widths, i.transform0.w).r, unpremul(c), i.inner.x,
+ 								i.inner.y, i.radii) *
+ 				   glyphCov * clipCoverage(i) * i.params.w);
+ 	} else {
+-		res = effect(i.pt.xy, e) *
++		res = c *
+ 			  (localCoverage(i.pt.xy, i.rect, i.radii, i.transform0.w, fr) * clipCoverage(i) * i.params.w);
+ 	}
+ 	PSOut o;
+--- a/internal/gpu/d3d11/effectcache.go
++++ b/internal/gpu/d3d11/effectcache.go
+@@ -38,6 +38,18 @@ func PrecompileEffect(src string) {
+ 	}()
+ }
+ 
++// EffectCompiled reports whether src's DXBC bytecode has finished compiling or
++// loading from disk cache, allowing callers to avoid blocking the UI thread.
++func EffectCompiled(src string) bool {
++	effects.mu.Lock()
++	var e *effectEntry
++	if effects.byKey != nil {
++		e = effects.byKey[src]
++	}
++	effects.mu.Unlock()
++	return e != nil && e.ready.Load()
++}
++
+ // sharedEffectCode returns the code of an effect's pixel shader from the
+ // cache, once PrecompileEffect made it, from any goroutine.
+ var sharedEffectCode atomic.Pointer[func(src string) ([]byte, error)]
+@@ -68,9 +80,10 @@ var effects effectCache
+ type effectEntry struct {
+ 	c    *effectCache
+ 	src  string
+-	once sync.Once
+-	code []byte
+-	err  error
++	once  sync.Once
++	ready atomic.Bool
++	code  []byte
++	err   error
+ }
+ 
+ // entry returns the entry of src, created the first time.
+@@ -100,6 +113,7 @@ const effectFlags = "ps_4_0 effectps O3 IEEE\n"
+ // run compiles e once, or reads its code from the disk.
+ func (e *effectEntry) run() {
+ 	e.once.Do(func() {
++		defer e.ready.Store(true)
+ 		full := EffectSource(e.src)
+ 		var path string
+ 		if e.c.dir != "" {
+@@ -128,6 +142,9 @@ func validDXBC(b []byte) bool {
+ // user, as Windows' own shader cache (D3DSCache) is, since the files'
+ // names are the SHA-256 of what they compiled from.
+ func effectCacheDir() string {
++	if dir := os.Getenv("MYGO_SHADER_CACHE_DIR"); dir != "" {
++		return dir
++	}
+ 	dir, err := os.UserCacheDir()
+ 	if err != nil {
+ 		return ""
+--- /dev/null
++++ b/internal/gpu/d3d11/hdr_capture_windows.go
+@@ -0,0 +1,51 @@
++//go:build windows && aicsiy_hdrtest
++
++package d3d11
++
++import (
++	"fmt"
++	"runtime"
++	"unsafe"
++
++	"github.com/egoist/mygo/internal/scene"
++)
++
++// CaptureFloat draws a real UI scene through the composed window swap chain and
++// returns the first scanline's scRGB FP16 texels to the integration test.
++func CaptureFloat(s *scene.Scene) ([]uint16, error) {
++	runtime.LockOSThread()
++	defer runtime.UnlockOSThread()
++	hwnd, err := newHiddenWindow(s.Width, s.Height)
++	if err != nil {
++		return nil, err
++	}
++	defer destroyWindow(hwnd)
++	r, err := NewComposed(hwnd)
++	if err != nil {
++		return nil, err
++	}
++	defer r.Release()
++	if ok, _ := r.FloatCanvas(); !ok {
++		return nil, fmt.Errorf("cannot enable FP16")
++	}
++	if err = r.draw(s); err != nil {
++		return nil, err
++	}
++	var back, staging uintptr
++	if failed(call(r.swapChain, scGetBuffer, 0, uintptr(unsafe.Pointer(&iidID3D11Texture2D)), uintptr(unsafe.Pointer(&back)))) {
++		return nil, fmt.Errorf("GetBuffer")
++	}
++	defer free(&back)
++	desc := texture2DDesc{Width: uint32(r.bw), Height: uint32(r.bh), MipLevels: 1, ArraySize: 1, Format: formatRGBA16Float, SampleCount: 1, Usage: 3, CPUAccessFlags: 0x20000}
++	if failed(call(r.device, devCreateTexture2D, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&staging)))) {
++		return nil, fmt.Errorf("create staging texture")
++	}
++	defer free(&staging)
++	call(r.ctx, 47, staging, back)
++	var m mapped
++	if failed(call(r.ctx, ctxMap, staging, 0, 1, 0, uintptr(unsafe.Pointer(&m)))) {
++		return nil, fmt.Errorf("map")
++	}
++	defer call(r.ctx, ctxUnmap, staging, 0)
++	return append([]uint16(nil), unsafe.Slice((*uint16)(ptr(m.Data)), s.Width*4)...), nil
++}
+--- /dev/null
++++ b/internal/gpu/d3d11/hdr_windows.go
+@@ -0,0 +1,457 @@
++//go:build windows
++
++package d3d11
++
++import (
++	"sync/atomic"
++	"syscall"
++	"time"
++	"unsafe"
++
++	"github.com/egoist/mygo/internal/gpu"
++	"github.com/egoist/mygo/internal/gpu/d3d11/device"
++)
++
++const (
++	formatRGBA16Float = 10
++	factory1IsCurrent = 13 // IDXGIFactory1::IsCurrent
++)
++
++var (
++	swap3ID                = guid{0x94d99bdb, 0xf1f8, 0x4ab0, [8]byte{0xb2, 0x36, 0x7d, 0xa0, 0x17, 0xe, 0xda, 0xb1}}
++	output6ID              = guid{0x068346e8, 0xaaec, 0x4b84, [8]byte{0xad, 0xd7, 0x13, 0x7f, 0x51, 0x3f, 0x77, 0xa1}}
++	iidIDXGIFactory1       = guid{0x770aae78, 0xf26f, 0x4dba, [8]byte{0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87}}
++	monitorFromWindow      = user32.NewProc("MonitorFromWindow")
++	dxgiDLL                = syscall.NewLazyDLL(device.SystemDir() + `\dxgi.dll`)
++	procCreateDXGIFactory1 = dxgiDLL.NewProc("CreateDXGIFactory1")
++)
++
++type hdrCanvas struct {
++	enabled, failed bool
++	permanentFail   bool
++	wantEnable      bool
++	wantDisable     bool
++	failBackoff     time.Duration
++	retryAt         time.Time
++	monitorHDR      atomic.Bool
++	probing         atomic.Bool
++	monitor         atomic.Uintptr
++	checked         atomic.Int64
++	back, ps        uintptr
++	scene           texture
++}
++
++// Window scenes blend in extended sRGB, retaining the conventions of UI
++// materials. Only the final pass converts to linear premultiplied scRGB.
++// Precompiled DXBC (ps_4_0, entry "main", O3 + IEEE strictness) for:
++//   Texture2D frame:register(t4);
++//   float linearChannel(float x){float v=abs(x);return sign(x)*(v<=0.04045?v/12.92:pow((v+0.055)/1.055,2.4));}
++//   float4 main(float4 pos:SV_Position):SV_Target {float4 c=frame.Load(int3(pos.xy,0)); if(c.a<=0)return 0; float3 rgb=c.rgb/c.a;return float4(float3(linearChannel(rgb.r),linearChannel(rgb.g),linearChannel(rgb.b))*c.a,c.a);}
++var hdrResolveDXBC = []byte{
++	0x44, 0x58, 0x42, 0x43, 0x7d, 0x9c, 0xd7, 0x7d, 0xa0, 0x85, 0xea, 0x29, 0xb0, 0x08, 0x54, 0xff,
++	0xe4, 0x5b, 0x55, 0x4c, 0x01, 0x00, 0x00, 0x00, 0x80, 0x04, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00,
++	0x34, 0x00, 0x00, 0x00, 0xa8, 0x00, 0x00, 0x00, 0xdc, 0x00, 0x00, 0x00, 0x10, 0x01, 0x00, 0x00,
++	0x04, 0x04, 0x00, 0x00, 0x52, 0x44, 0x45, 0x46, 0x6c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x1c, 0x00, 0x00, 0x00, 0x00, 0x04, 0xff, 0xff,
++	0x00, 0xa1, 0x00, 0x00, 0x42, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00,
++	0x05, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0x04, 0x00, 0x00, 0x00,
++	0x01, 0x00, 0x00, 0x00, 0x0d, 0x00, 0x00, 0x00, 0x66, 0x72, 0x61, 0x6d, 0x65, 0x00, 0x4d, 0x69,
++	0x63, 0x72, 0x6f, 0x73, 0x6f, 0x66, 0x74, 0x20, 0x28, 0x52, 0x29, 0x20, 0x48, 0x4c, 0x53, 0x4c,
++	0x20, 0x53, 0x68, 0x61, 0x64, 0x65, 0x72, 0x20, 0x43, 0x6f, 0x6d, 0x70, 0x69, 0x6c, 0x65, 0x72,
++	0x20, 0x31, 0x30, 0x2e, 0x31, 0x00, 0xab, 0xab, 0x49, 0x53, 0x47, 0x4e, 0x2c, 0x00, 0x00, 0x00,
++	0x01, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x01, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x03, 0x00, 0x00,
++	0x53, 0x56, 0x5f, 0x50, 0x6f, 0x73, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x00, 0x4f, 0x53, 0x47, 0x4e,
++	0x2c, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x0f, 0x00, 0x00, 0x00, 0x53, 0x56, 0x5f, 0x54, 0x61, 0x72, 0x67, 0x65, 0x74, 0x00, 0xab, 0xab,
++	0x53, 0x48, 0x44, 0x52, 0xec, 0x02, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0xbb, 0x00, 0x00, 0x00,
++	0x58, 0x18, 0x00, 0x04, 0x00, 0x70, 0x10, 0x00, 0x04, 0x00, 0x00, 0x00, 0x55, 0x55, 0x00, 0x00,
++	0x64, 0x20, 0x00, 0x04, 0x32, 0x10, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
++	0x65, 0x00, 0x00, 0x03, 0xf2, 0x20, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x68, 0x00, 0x00, 0x02,
++	0x04, 0x00, 0x00, 0x00, 0x1b, 0x00, 0x00, 0x05, 0x32, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x46, 0x10, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x36, 0x00, 0x00, 0x08, 0xc2, 0x00, 0x10, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x02, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2d, 0x00, 0x00, 0x07, 0xf2, 0x00, 0x10, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x46, 0x0e, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46, 0x7e, 0x10, 0x00,
++	0x04, 0x00, 0x00, 0x00, 0x1d, 0x00, 0x00, 0x07, 0x12, 0x00, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00,
++	0x01, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3a, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x1f, 0x00, 0x04, 0x03, 0x0a, 0x00, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00, 0x36, 0x00, 0x00, 0x08,
++	0xf2, 0x20, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3e, 0x00, 0x00, 0x01,
++	0x15, 0x00, 0x00, 0x01, 0x0e, 0x00, 0x00, 0x07, 0x72, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x46, 0x02, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf6, 0x0f, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x31, 0x00, 0x00, 0x0a, 0x72, 0x00, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0x40, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x46, 0x02, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x31, 0x00, 0x00, 0x0a, 0x72, 0x00, 0x10, 0x00,
++	0x02, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x40, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x1e, 0x00, 0x00, 0x08, 0x72, 0x00, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x80,
++	0x41, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x00, 0x02, 0x00, 0x00, 0x00,
++	0x2b, 0x00, 0x00, 0x05, 0x72, 0x00, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x00,
++	0x01, 0x00, 0x00, 0x00, 0x1d, 0x00, 0x00, 0x0b, 0x72, 0x00, 0x10, 0x00, 0x02, 0x00, 0x00, 0x00,
++	0x02, 0x40, 0x00, 0x00, 0xe6, 0xae, 0x25, 0x3d, 0xe6, 0xae, 0x25, 0x3d, 0xe6, 0xae, 0x25, 0x3d,
++	0x00, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x80, 0x81, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x0e, 0x00, 0x00, 0x0b, 0x72, 0x00, 0x10, 0x00, 0x03, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x80,
++	0x81, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x40, 0x00, 0x00, 0x52, 0xb8, 0x4e, 0x41,
++	0x52, 0xb8, 0x4e, 0x41, 0x52, 0xb8, 0x4e, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0b,
++	0x72, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x80, 0x81, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x02, 0x40, 0x00, 0x00, 0xae, 0x47, 0x61, 0x3d, 0xae, 0x47, 0x61, 0x3d,
++	0xae, 0x47, 0x61, 0x3d, 0x00, 0x00, 0x00, 0x00, 0x0e, 0x00, 0x00, 0x0a, 0x72, 0x00, 0x10, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x40, 0x00, 0x00,
++	0x3d, 0x0a, 0x87, 0x3f, 0x3d, 0x0a, 0x87, 0x3f, 0x3d, 0x0a, 0x87, 0x3f, 0x00, 0x00, 0x00, 0x00,
++	0x2f, 0x00, 0x00, 0x05, 0x72, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x38, 0x00, 0x00, 0x0a, 0x72, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x46, 0x02, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x40, 0x00, 0x00, 0x9a, 0x99, 0x19, 0x40,
++	0x9a, 0x99, 0x19, 0x40, 0x9a, 0x99, 0x19, 0x40, 0x00, 0x00, 0x00, 0x00, 0x19, 0x00, 0x00, 0x05,
++	0x72, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x37, 0x00, 0x00, 0x09, 0x72, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x00,
++	0x02, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x00, 0x03, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x38, 0x00, 0x00, 0x07, 0x72, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x46, 0x02, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00,
++	0x38, 0x00, 0x00, 0x07, 0x72, 0x20, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf6, 0x0f, 0x10, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x36, 0x00, 0x00, 0x05,
++	0x82, 0x20, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3a, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x3e, 0x00, 0x00, 0x01, 0x53, 0x54, 0x41, 0x54, 0x74, 0x00, 0x00, 0x00, 0x19, 0x00, 0x00, 0x00,
++	0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x0d, 0x00, 0x00, 0x00,
++	0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
++	0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++}
++
++func resolveCode() ([]byte, error) { return hdrResolveDXBC, nil }
++
++func (r *Renderer) ensureHDRShader() bool {
++	if r.hdr.ps != 0 {
++		return true
++	}
++	code, err := resolveCode()
++	if err != nil || failed(call(r.device, devCreatePixelShader, uintptr(unsafe.Pointer(&code[0])), uintptr(len(code)), 0, uintptr(unsafe.Pointer(&r.hdr.ps)))) {
++		return false
++	}
++	return true
++}
++
++func (r *Renderer) recordHDRFailure(permanent bool) {
++	r.hdr.failed = true
++	if permanent {
++		r.hdr.permanentFail = true
++		return
++	}
++	if r.hdr.failBackoff < 2*time.Second {
++		r.hdr.failBackoff = 2 * time.Second
++	} else {
++		r.hdr.failBackoff = min(r.hdr.failBackoff*2, 30*time.Second)
++	}
++	r.hdr.retryAt = time.Now().Add(r.hdr.failBackoff)
++}
++
++func (r *Renderer) postRepaint() {
++	hwnd := r.hwnd
++	if hwnd == 0 {
++		return
++	}
++	if p := r.postAtomic.Load(); p != nil && *p != nil {
++		(*p)(func() { askFrame(hwnd) })
++		return
++	}
++	askFrame(hwnd)
++}
++
++// activateCreatedFloatSwapChain configures scRGB color space on a freshly created
++// RGBA16F swap chain during initial buffers() creation, avoiding any 1x1 or
++// oversized resize passes on HDR cold start.
++func (r *Renderer) activateCreatedFloatSwapChain() bool {
++	if r.swapChain == 0 {
++		return false
++	}
++	var sc3 uintptr
++	if failed(call(r.swapChain, 0, uintptr(unsafe.Pointer(&swap3ID)), uintptr(unsafe.Pointer(&sc3)))) {
++		r.recordHDRFailure(true)
++		return false
++	}
++	defer free(&sc3)
++	if !r.ensureHDRShader() {
++		r.recordHDRFailure(true)
++		return false
++	}
++	var support uint32
++	if failed(call(sc3, 37, 1, uintptr(unsafe.Pointer(&support)))) || support&1 == 0 {
++		r.recordHDRFailure(true)
++		return false
++	}
++	if failed(call(sc3, 38, 1)) {
++		r.recordHDRFailure(false)
++		return false
++	}
++	r.hdr.enabled = true
++	r.hdr.failed = false
++	r.hdr.permanentFail = false
++	r.hdr.failBackoff = 0
++	r.hdr.retryAt = time.Time{}
++	r.trimNeeded = true
++	return true
++}
++
++// FloatCanvas upgrades this window's existing flip chain once, or schedules direct
++// FP16 scRGB creation on the first frame before buffers() creates the swap chain.
++func (r *Renderer) FloatCanvas() (bool, bool) {
++	r.hdr.wantDisable = false
++	if r.hdr.failed && (r.hdr.permanentFail || time.Now().Before(r.hdr.retryAt)) {
++		return r.hdr.enabled, r.hdr.monitorHDR.Load()
++	}
++	if r.warp || r.aside != "" || r.pending {
++		return r.hdr.enabled, r.hdr.monitorHDR.Load()
++	}
++	if !r.hdr.enabled {
++		if r.swapChain == 0 {
++			if !r.ensureHDRShader() {
++				r.recordHDRFailure(true)
++				return false, false
++			}
++			r.hdr.wantEnable = true
++		} else if !r.enableFloat() {
++			return false, false
++		}
++	}
++	mon, _, _ := monitorFromWindow.Call(r.hwnd, 2)
++	now := time.Now().UnixNano()
++	prevMon := r.hdr.monitor.Load()
++	if prevMon == 0 {
++		r.hdr.checked.Store(now)
++		r.hdr.monitor.Store(mon)
++		hdr := displayHDRForFactory(r.factory, mon)
++		r.hdr.monitorHDR.Store(hdr)
++		return true, hdr
++	}
++	if (mon != prevMon || now-r.hdr.checked.Load() > int64(2*time.Second)) && r.hdr.probing.CompareAndSwap(false, true) {
++		r.hdr.checked.Store(now)
++		r.hdr.monitor.Store(mon)
++		fac := r.factory
++		if fac != 0 {
++			call(fac, 1) // IUnknown::AddRef
++		}
++		go func(f, m uintptr) {
++			defer func() {
++				free(&f)
++				r.hdr.probing.Store(false)
++			}()
++			hdr := displayHDRForFactory(f, m)
++			if prev := r.hdr.monitorHDR.Swap(hdr); prev != hdr {
++				r.postRepaint()
++			}
++		}(fac, mon)
++	}
++	return true, r.hdr.monitorHDR.Load()
++}
++
++func (r *Renderer) enableFloat() bool {
++	if r.swapChain == 0 {
++		if !r.ensureHDRShader() {
++			r.recordHDRFailure(true)
++			return false
++		}
++		r.hdr.wantEnable = true
++		return true
++	}
++	var sc3 uintptr
++	if failed(call(r.swapChain, 0, uintptr(unsafe.Pointer(&swap3ID)), uintptr(unsafe.Pointer(&sc3)))) {
++		r.recordHDRFailure(true)
++		return false
++	}
++	defer free(&sc3)
++	if !r.ensureHDRShader() {
++		r.recordHDRFailure(true)
++		return false
++	}
++	var none [12]uintptr
++	call(r.ctx, ctxPSSetShaderResources, 0, 12, uintptr(unsafe.Pointer(&none[0])))
++	r.unbindBuffers()
++	free(&r.rtv)
++	r.held = false
++	flags := uintptr(r.swapChainFlags())
++	hr := call(r.swapChain, scResizeBuffers, 0, uintptr(r.bw), uintptr(r.bh), formatRGBA16Float, flags)
++	permanent := false
++	if !failed(hr) {
++		var support uint32
++		if failed(call(sc3, 37, 1, uintptr(unsafe.Pointer(&support)))) || support&1 == 0 {
++			permanent = true
++		} else {
++			r.hdr.enabled = !failed(call(sc3, 38, 1))
++		}
++	}
++	if r.hdr.enabled {
++		for _, t := range []*texture{&r.grab, &r.backdrop[0], &r.backdrop[1], &r.blurTmp[0], &r.blurTmp[1]} {
++			releaseTarget(t)
++		}
++		for i := range r.blurred {
++			releaseTarget(&r.blurred[i])
++		}
++		r.blurred = nil
++		for _, c := range r.canvases {
++			freeCanvas(c)
++		}
++		r.canvases = nil
++		if err := r.viewBuffers(r.w, r.h, r.bw, r.bh); err == nil {
++			r.hdr.failed = false
++			r.hdr.permanentFail = false
++			r.hdr.failBackoff = 0
++			r.hdr.retryAt = time.Time{}
++			r.syncSwapChainBackground()
++			r.trimNeeded = true
++			return true
++		}
++	}
++	r.hdr.enabled = false
++	r.recordHDRFailure(permanent)
++	r.releaseHDRTargets()
++	free(&r.rtv)
++	if permanent {
++		free(&r.hdr.ps)
++	}
++	if !failed(hr) {
++		call(r.swapChain, scResizeBuffers, 0, uintptr(r.bw), uintptr(r.bh), formatB8G8R8A8Unorm, flags)
++		call(sc3, 38, 0)
++	}
++	if err := r.viewBuffers(r.w, r.h, r.bw, r.bh); err != nil {
++		r.failed = err
++	}
++	r.syncSwapChainBackground()
++	return false
++}
++
++// DisableFloatCanvas reverts the window's flip chain from FP16 scRGB back to
++// 8-bit BGRA SDR and releases the FP16 offscreen scene buffer and targets.
++func (r *Renderer) DisableFloatCanvas() {
++	r.hdr.wantEnable = false
++	if !r.hdr.enabled || r.swapChain == 0 || r.bw <= 0 || r.bh <= 0 {
++		r.hdr.wantDisable = false
++		return
++	}
++	if r.aside != "" || r.pending {
++		r.hdr.wantDisable = true
++		return
++	}
++	r.hdr.wantDisable = false
++	var sc3 uintptr
++	if failed(call(r.swapChain, 0, uintptr(unsafe.Pointer(&swap3ID)), uintptr(unsafe.Pointer(&sc3)))) {
++		return
++	}
++	defer free(&sc3)
++	var none [12]uintptr
++	call(r.ctx, ctxPSSetShaderResources, 0, 12, uintptr(unsafe.Pointer(&none[0])))
++	r.unbindBuffers()
++	r.releaseHDRTargets()
++	free(&r.rtv)
++	r.held = false
++	r.hdr.enabled = false
++	for _, t := range []*texture{&r.grab, &r.backdrop[0], &r.backdrop[1], &r.blurTmp[0], &r.blurTmp[1]} {
++		releaseTarget(t)
++	}
++	for i := range r.blurred {
++		releaseTarget(&r.blurred[i])
++	}
++	r.blurred = nil
++	for _, c := range r.canvases {
++		freeCanvas(c)
++	}
++	r.canvases = nil
++	flags := uintptr(r.swapChainFlags())
++	hr := call(r.swapChain, scResizeBuffers, 0, uintptr(r.bw), uintptr(r.bh), formatB8G8R8A8Unorm, flags)
++	if !failed(hr) {
++		call(sc3, 38, 0)
++	} else {
++		r.hdr.enabled = true
++	}
++	if err := r.viewBuffers(r.w, r.h, r.bw, r.bh); err != nil {
++		r.failed = err
++	}
++	r.syncSwapChainBackground()
++	r.trimNeeded = true
++}
++
++func releaseTarget(t *texture)         { free(&t.rtv); free(&t.srv); free(&t.tex); *t = texture{} }
++func (r *Renderer) releaseHDRTargets() { free(&r.hdr.back); releaseTarget(&r.hdr.scene) }
++
++func (r *Renderer) resolveHDR(part *gpu.Part) {
++	ctx := r.ctx
++	call(ctx, ctxOMSetBlendState, 0, 0, 0xffffffff)
++	call(ctx, ctxRSSetState, r.raster)
++	call(ctx, ctxIASetInputLayout, 0)
++	call(ctx, ctxIASetPrimitiveTopology, topologyTriangleStrip)
++	call(ctx, ctxVSSetShader, r.passVS, 0, 0)
++	call(ctx, ctxOMSetRenderTargets, 1, uintptr(unsafe.Pointer(&r.hdr.back)), 0)
++	vp := viewport{W: float32(r.bw), H: float32(r.bh), MaxDepth: 1}
++	call(ctx, ctxRSSetViewports, 1, uintptr(unsafe.Pointer(&vp)))
++	call(ctx, ctxPSSetShader, r.hdr.ps, 0, 0)
++	call(ctx, ctxPSSetShaderResources, 4, 1, uintptr(unsafe.Pointer(&r.hdr.scene.srv)))
++	if part != nil && len(part.Rects) > 0 {
++		for _, sc := range part.Rects {
++			if sc.Empty() {
++				continue
++			}
++			call(ctx, ctxRSSetScissorRects, 1, uintptr(unsafe.Pointer(&sc)))
++			call(ctx, ctxDrawInstanced, 4, 1, 0, 0)
++		}
++	} else {
++		sc := gpu.Scissor{Right: int32(r.bw), Bottom: int32(r.bh)}
++		call(ctx, ctxRSSetScissorRects, 1, uintptr(unsafe.Pointer(&sc)))
++		call(ctx, ctxDrawInstanced, 4, 1, 0, 0)
++	}
++	var none uintptr
++	call(ctx, ctxPSSetShaderResources, 4, 1, uintptr(unsafe.Pointer(&none)))
++}
++
++func displayHDRForFactory(factory, monitor uintptr) bool {
++	var fresh uintptr
++	if factory == 0 || call(factory, factory1IsCurrent) == 0 {
++		if hr, _, _ := procCreateDXGIFactory1.Call(uintptr(unsafe.Pointer(&iidIDXGIFactory1)), uintptr(unsafe.Pointer(&fresh))); !failed(hr) && fresh != 0 {
++			defer free(&fresh)
++			factory = fresh
++		}
++	}
++	if factory == 0 {
++		return false
++	}
++	for a := uintptr(0); ; a++ {
++		var adapter uintptr
++		if failed(call(factory, 7, a, uintptr(unsafe.Pointer(&adapter)))) {
++			return false
++		}
++		found, hdr := adapterHDR(adapter, monitor)
++		free(&adapter)
++		if found {
++			return hdr
++		}
++	}
++}
++
++func adapterHDR(adapter, monitor uintptr) (bool, bool) {
++	for i := uintptr(0); ; i++ {
++		var output, six uintptr
++		if failed(call(adapter, 7, i, uintptr(unsafe.Pointer(&output)))) {
++			return false, false
++		}
++		hr := call(output, 0, uintptr(unsafe.Pointer(&output6ID)), uintptr(unsafe.Pointer(&six)))
++		free(&output)
++		if failed(hr) {
++			continue
++		}
++		var d struct {
++			Name               [32]uint16
++			Rect               [4]int32
++			Attached, Rotation uint32
++			Monitor            uintptr
++			Bits, Space        uint32
++			Colorimetry        [11]float32
++		}
++		hr = call(six, 27, uintptr(unsafe.Pointer(&d)))
++		free(&six)
++		if !failed(hr) && d.Monitor == monitor {
++			return true, d.Space == 12
++		}
++	}
++}
+--- a/internal/gpu/d3d11/latency.go
++++ b/internal/gpu/d3d11/latency.go
+@@ -181,11 +181,65 @@ func (c *frameCost) add(cost time.Duration) {
+ // readPeriod reads the display's refresh period from the window manager; it
+ // stays what it was when that fails.
+ func (c *frameCost) readPeriod() {
+-	if p := dwmPeriod(); p != 0 {
++	c.readPeriodFor(0)
++}
++
++// readPeriodFor reads the refresh period of the monitor hosting hwnd via
++// EnumDisplaySettingsW, falling back to DwmGetCompositionTimingInfo.
++func (c *frameCost) readPeriodFor(hwnd uintptr) {
++	if p := monitorPeriod(hwnd); p != 0 {
+ 		c.period = p
+ 	}
+ }
+ 
++var (
++	procGetMonitorInfoW      = user32.NewProc("GetMonitorInfoW")
++	procEnumDisplaySettingsW = user32.NewProc("EnumDisplaySettingsW")
++)
++
++// monitorPeriod returns the refresh period of the monitor hosting hwnd,
++// falling back to dwmPeriod when hwnd is 0 or the display query fails.
++func monitorPeriod(hwnd uintptr) time.Duration {
++	if hwnd != 0 {
++		if p := monitorRefreshPeriod(hwnd); p != 0 {
++			return p
++		}
++	}
++	return dwmPeriod()
++}
++
++func monitorRefreshPeriod(hwnd uintptr) time.Duration {
++	mon, _, _ := monitorFromWindow.Call(hwnd, 2) // MONITOR_DEFAULTTONEAREST
++	if mon == 0 {
++		return 0
++	}
++	var mi struct {
++		Size    uint32
++		Monitor [4]int32
++		Work    [4]int32
++		Flags   uint32
++		Device  [32]uint16
++	}
++	mi.Size = uint32(unsafe.Sizeof(mi))
++	ok, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi)))
++	if ok == 0 || mi.Device[0] == 0 {
++		return 0
++	}
++	// DEVMODEW is 220 bytes: dmSize at offset 68, dmDisplayFrequency at offset 184.
++	var dm [220]byte
++	*(*uint16)(unsafe.Pointer(&dm[68])) = uint16(len(dm))
++	const enumCurrentSettings = ^uintptr(0) // (DWORD)-1
++	ok, _, _ = procEnumDisplaySettingsW.Call(uintptr(unsafe.Pointer(&mi.Device[0])), enumCurrentSettings, uintptr(unsafe.Pointer(&dm[0])))
++	if ok == 0 {
++		return 0
++	}
++	freq := *(*uint32)(unsafe.Pointer(&dm[184]))
++	if freq < 24 || freq > 1000 {
++		return 0
++	}
++	return time.Second / time.Duration(freq)
++}
++
+ // dwmPeriod returns the display's refresh period as the window manager
+ // tells it, 0 when it does not; tests replace it.
+ var dwmPeriod = func() time.Duration {
+--- a/internal/gpu/d3d11/shader.go
++++ b/internal/gpu/d3d11/shader.go
+@@ -93,7 +93,7 @@ type shaders struct {
+ // with the compiler Windows has.
+ func shaderCode() (code shaders, err error) {
+ 	if sourceSum() == shaderSum && !compileShaders {
+-		return shaders{vertexShader, pixelShader, passVertexShader, downShader, blurShader}, nil
++		return coreShaderCode(), nil
+ 	}
+ 	for _, f := range []struct {
+ 		code          *[]byte
+@@ -106,6 +106,31 @@ func shaderCode() (code shaders, err error) {
+ 	return code, nil
+ }
+ 
++// startupShaderCode returns the shaders required at device init, deferring the
++// ~100 KiB fallback general pixel shader until a general batch actually runs.
++func startupShaderCode() (code shaders, err error) {
++	if sourceSum() == shaderSum && !compileShaders {
++		return coreStartupShaderCode(), nil
++	}
++	for _, f := range []struct {
++		code          *[]byte
++		entry, target string
++	}{{&code.vs, "vs", "vs_4_0"}, {&code.passVS, "passvs", "vs_4_0"}, {&code.down, "downps", "ps_4_0"}, {&code.blur, "blurps", "ps_4_0"}} {
++		if *f.code, err = compileShader(f.entry, f.target); err != nil {
++			return shaders{}, err
++		}
++	}
++	return code, nil
++}
++
++// generalPixelShaderCode returns the fallback general pixel shader bytecode on demand.
++func generalPixelShaderCode() ([]byte, error) {
++	if sourceSum() == shaderSum && !compileShaders {
++		return generalPSCode(), nil
++	}
++	return compileShader("ps", "ps_4_0")
++}
++
+ // procD3DCompile is the shader compiler of Windows 10 and later, which gen.go
+ // compiles shaders.go with too.
+ var procD3DCompile = syscall.NewLazyDLL(device.SystemDir() + `\d3dcompiler_47.dll`).NewProc("D3DCompile")
+--- a/internal/gpu/d3d11/shared.go
++++ b/internal/gpu/d3d11/shared.go
+@@ -43,10 +43,12 @@ import (
+ type sharedDevice struct {
+ 	device, ctx, ctx1, factory uintptr
+ 	warp                       bool
++	maxTexDim                  int
+ 	// refs counts the renderers holding the device.
+ 	refs int
+ 
+ 	vs, ps, layout                             uintptr
++	psMu                                       sync.Mutex
+ 	blend, holeBlend, overBlend, overHoleBlend uintptr
+ 	raster, samp                               uintptr
+ 	passVS, downPS, blurPS                     uintptr
+@@ -88,18 +90,22 @@ func acquireDevice() (*sharedDevice, error) {
+ 		devices.current, d = nil, nil
+ 	}
+ 	if d != nil && d.warp {
+-		if dev, ctx, err := newDeviceOnGPU(); err == nil {
+-			if n, err := newSharedDevice(dev, ctx, false); err == nil {
++		if dev, ctx, level, err := device.NewOnGPUWithLevel(); err == nil {
++			if n, err := newSharedDevice(dev, ctx, false, device.MaxTextureDim(level)); err == nil {
++				devices.current, d = n, n
++			}
++		} else if dev, ctx, err := newDeviceOnGPU(); err == nil {
++			if n, err := newSharedDevice(dev, ctx, false, device.MaxTextureDim(0xb000)); err == nil {
+ 				devices.current, d = n, n
+ 			}
+ 		}
+ 	}
+ 	if d == nil {
+-		dev, ctx, warp, err := device.New()
++		dev, ctx, level, warp, err := device.NewWithLevel()
+ 		if err != nil {
+ 			return nil, err
+ 		}
+-		if d, err = newSharedDevice(dev, ctx, warp); err != nil {
++		if d, err = newSharedDevice(dev, ctx, warp, device.MaxTextureDim(level)); err != nil {
+ 			return nil, err
+ 		}
+ 		devices.current = d
+@@ -130,8 +136,11 @@ func (d *sharedDevice) replaced() bool {
+ 
+ // newSharedDevice makes what renderers draw with on the device dev, whose
+ // immediate context is ctx; it releases both when it fails.
+-func newSharedDevice(dev, ctx uintptr, warp bool) (*sharedDevice, error) {
+-	d := &sharedDevice{device: dev, ctx: ctx, warp: warp}
++func newSharedDevice(dev, ctx uintptr, warp bool, maxTexDim int) (*sharedDevice, error) {
++	if maxTexDim <= 0 {
++		maxTexDim = device.MaxTextureDim(0xb000)
++	}
++	d := &sharedDevice{device: dev, ctx: ctx, warp: warp, maxTexDim: maxTexDim}
+ 	if err := d.init(); err != nil {
+ 		d.free()
+ 		return nil, err
+@@ -174,8 +183,9 @@ func (d *sharedDevice) init() error {
+ 	}
+ 
+ 	// The shaders compiled ahead of time, or from shader.hlsl when they are
+-	// older or a test asks (compileShaders), as the device is made.
+-	code, err := shaderCode()
++	// older or a test asks (compileShaders), as the device is made. The
++	// large general fallback pixel shader compiles lazily on first general batch.
++	code, err := startupShaderCode()
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -186,7 +196,7 @@ func (d *sharedDevice) init() error {
+ 		out  *uintptr
+ 		vtbl int
+ 		name string
+-	}{{code.vs, &d.vs, devCreateVertexShader, "vertex"}, {code.ps, &d.ps, devCreatePixelShader, "pixel"},
++	}{{code.vs, &d.vs, devCreateVertexShader, "vertex"},
+ 		{code.passVS, &d.passVS, devCreateVertexShader, "pass vertex"}, {code.down, &d.downPS, devCreatePixelShader, "down"},
+ 		{code.blur, &d.blurPS, devCreatePixelShader, "blur"}} {
+ 		if len(s.code) == 0 || failed(call(d.device, s.vtbl, uintptr(unsafe.Pointer(&s.code[0])), uintptr(len(s.code)), 0, uintptr(unsafe.Pointer(s.out)))) {
+@@ -258,10 +268,30 @@ func (d *sharedDevice) free() {
+ 	}
+ }
+ 
++// ensureGeneralPS lazily creates the shared fallback general pixel shader once.
++func (d *sharedDevice) ensureGeneralPS() uintptr {
++	if d == nil || d.device == 0 {
++		return 0
++	}
++	d.psMu.Lock()
++	defer d.psMu.Unlock()
++	if d.ps != 0 {
++		return d.ps
++	}
++	code, err := generalPixelShaderCode()
++	if err != nil || len(code) == 0 {
++		return 0
++	}
++	if failed(call(d.device, devCreatePixelShader, uintptr(unsafe.Pointer(&code[0])), uintptr(len(code)), 0, uintptr(unsafe.Pointer(&d.ps)))) {
++		d.ps = 0
++	}
++	return d.ps
++}
++
+ // useDevice has r draw on d, with what d holds.
+ func (r *Renderer) useDevice(d *sharedDevice) {
+ 	r.dev = d
+-	r.device, r.ctx, r.ctx1, r.factory, r.warp = d.device, d.ctx, d.ctx1, d.factory, d.warp
++	r.device, r.ctx, r.ctx1, r.factory, r.warp, r.maxTexDim = d.device, d.ctx, d.ctx1, d.factory, d.warp, d.maxTexDim
+ 	r.vs, r.ps, r.layout = d.vs, d.ps, d.layout
+ 	r.blend, r.holeBlend, r.overBlend, r.overHoleBlend = d.blend, d.holeBlend, d.overBlend, d.overHoleBlend
+ 	r.raster, r.samp = d.raster, d.samp
+--- a/internal/gpu/d3d11/uncapped.go
++++ b/internal/gpu/d3d11/uncapped.go
+@@ -375,7 +375,7 @@ func (r *Renderer) goAside(what string, fn func() uintptr, done func(hr uintptr)
+ // the main thread (post). Without post, it reads it at once.
+ func (r *Renderer) readPeriodAside() {
+ 	if r.post == nil {
+-		r.cost.readPeriod()
++		r.cost.readPeriodFor(r.hwnd)
+ 		return
+ 	}
+ 	if r.readingPeriod {
+@@ -383,8 +383,9 @@ func (r *Renderer) readPeriodAside() {
+ 	}
+ 	r.readingPeriod = true
+ 	post := r.post
++	hwnd := r.hwnd
+ 	go func() {
+-		p := dwmPeriod()
++		p := monitorPeriod(hwnd)
+ 		post(func() {
+ 			r.readingPeriod = false
+ 			if p != 0 {
+--- a/internal/platform/surface.go
++++ b/internal/platform/surface.go
+@@ -574,6 +574,9 @@ const (
+ 	// lands, and leaves one that does to the system's mouse, whose press
+ 	// moves the window (Windows).
+ 	DragRegionAt
++	// SurfaceDisplayChanged reports that the window moved to another monitor
++	// or display settings (refresh rate, HDR, topology) changed.
++	SurfaceDisplayChanged
+ )
+ 
+ // EditCommands are the menu roles of edit commands, which native UI takes as
+--- a/internal/scene/effect.go
++++ b/internal/scene/effect.go
+@@ -96,6 +96,7 @@ type EffectCode struct {
+ 	Source   string
+ 	Compiled []byte
+ 	Sum      string
++	Verified bool
+ }
+ 
+ // EffectOp is the effect of an OpEffect, with its parameters.
 --- a/internal/scene/scene.go
 +++ b/internal/scene/scene.go
 @@ -8,6 +8,8 @@ package scene
@@ -9,7 +1793,7 @@
  	"sync/atomic"
  )
  
-@@ -458,6 +460,16 @@ type Image struct {
+@@ -458,6 +460,18 @@ type Image struct {
  	// 4*W bytes.
  	W, H int
  	Pix  []byte
@@ -19,6 +1803,8 @@
 +	// mu guards GPU16/Pix drop-on-upload and disposal state transitions.
 +	mu              sync.Mutex
 +	dropAfterUpload atomic.Bool
++	evictable       atomic.Bool
++	evicted         atomic.Bool
 +	uploaded        atomic.Bool
 +	disposed        atomic.Bool
 +	tracked         bool
@@ -26,7 +1812,7 @@
  	// Scene, in a canvas (NewCanvas), is what the image shows: renderers
  	// draw it into the image's texture whenever the version changes,
  	// rather than upload Pix, which the CPU renderer draws it into, and
-@@ -555,8 +567,282 @@ func (m *Image) Pixels() []byte {
+@@ -555,8 +569,323 @@ func (m *Image) Pixels() []byte {
  // Uploaded tells that a renderer uploaded the pixels, which an owner may
  // drop again.
  func (m *Image) Uploaded() {
@@ -128,6 +1914,47 @@
 +// DropsAfterUpload reports whether m drops CPU pixel storage upon GPU upload.
 +func (m *Image) DropsAfterUpload() bool {
 +	return m != nil && m.dropAfterUpload.Load()
++}
++
++// SetEvictable marks a DropAfterUpload image whose GPU texture may be safely
++// reclaimed by VRAM sweep when idle (caller checks Evicted() to regenerate).
++func (m *Image) SetEvictable() {
++	if m != nil {
++		m.evictable.Store(true)
++	}
++}
++
++// Evictable reports whether m's GPU texture can be reclaimed by VRAM sweep.
++func (m *Image) Evictable() bool {
++	return m != nil && m.evictable.Load()
++}
++
++// MarkEvicted records that a GPU renderer evicted m's texture from VRAM.
++func (m *Image) MarkEvicted() {
++	if m != nil {
++		m.evicted.Store(true)
++	}
++}
++
++// Evicted reports whether m's GPU texture was reclaimed from VRAM after upload.
++func (m *Image) Evicted() bool {
++	return m != nil && m.evicted.Load()
++}
++
++// CPUPixels returns m's backing premultiplied RGBA8 pixels and dimensions if
++// still resident in CPU memory (nil after DropAfterUpload GPU upload or Dispose).
++func (m *Image) CPUPixels() ([]byte, int, int) {
++	if m == nil || m.disposed.Load() {
++		return nil, 0, 0
++	}
++	m.mu.Lock()
++	if m.disposed.Load() || m.Pix == nil {
++		m.mu.Unlock()
++		return nil, 0, 0
++	}
++	pix, w, h := m.Pix, m.W, m.H
++	m.mu.Unlock()
++	return pix, w, h
 +}
 +
 +// Disposed reports whether m has been disposed.
@@ -311,1436 +2138,9 @@
  	}
  }
  
---- a/ui/bitmap.go
-+++ b/ui/bitmap.go
-@@ -8,6 +8,7 @@ import (
- 	_ "image/jpeg" // DecodeBitmap
- 	_ "image/png"  // DecodeBitmap
- 	"math"
-+	"sync"
- 	"weak"
- 
- 	_ "golang.org/x/image/bmp"  // DecodeBitmap
-@@ -51,8 +52,10 @@ type Bitmap struct {
- 	// videoPix are the pixels a frame of video was converted into, for
- 	// the next (showPicture), and chroma the chroma of an I420 frame,
- 	// interleaved as NV12's (UpdateYUV).
--	videoPix []byte
--	chroma   []byte
-+	videoPix    []byte
-+	chroma      []byte
-+	mu          sync.Mutex
-+	disposeOnce sync.Once
- }
- 
- // Pixelated draws the bitmap's pixels as squares of their colors where it
-@@ -75,6 +78,72 @@ func NewBitmap(img image.Image) *Bitmap {
- 	return &Bitmap{img: s, w: s.W, h: s.H, source: weakImage(img)}
- }
- 
-+// SetGPU16 attaches an immutable 8-byte-per-pixel RGBA16 GPU payload to b
-+// (IEEE-754 binary16 float when floatTex is true, or uint16 UNORM when false).
-+func (b *Bitmap) SetGPU16(pixels []byte, floatTex bool) {
-+	if b == nil {
-+		return
-+	}
-+	b.mu.Lock()
-+	img := b.img
-+	w, h := b.w, b.h
-+	b.mu.Unlock()
-+	if img == nil || len(pixels) != w*h*8 {
-+		return
-+	}
-+	img.SetGPU16(pixels, floatTex)
-+}
-+
-+// DropOnUpload marks b so GPU renderers immediately nil CPU Pix, RGBA16F, and
-+// RGBA16U buffers after upload without promoting weak image sources into strong
-+// remake closures. Uploaded GPU textures remain pinned until Dispose or GC.
-+func (b *Bitmap) DropOnUpload() {
-+	if b == nil {
-+		return
-+	}
-+	b.mu.Lock()
-+	if b.img == nil || b.img.Scene != nil {
-+		b.mu.Unlock()
-+		return
-+	}
-+	b.source = nil
-+	b.remake = nil
-+	b.img.SetDropAfterUpload()
-+	for _, lvl := range b.levels {
-+		if lvl != nil {
-+			lvl.SetDropAfterUpload()
-+		}
-+	}
-+	b.mu.Unlock()
-+}
-+
-+// Dispose releases CPU pixel references and queues uploaded GPU textures for
-+// immediate reclamation. Safe to call multiple times or from any goroutine.
-+func (b *Bitmap) Dispose() {
-+	if b == nil {
-+		return
-+	}
-+	b.disposeOnce.Do(func() {
-+		b.mu.Lock()
-+		img := b.img
-+		levels := b.levels
-+		b.levels = nil
-+		b.remake = nil
-+		b.source = nil
-+		b.videoPix = nil
-+		b.chroma = nil
-+		b.mu.Unlock()
-+		if img != nil {
-+			img.Dispose()
-+		}
-+		for _, lvl := range levels {
-+			if lvl != nil {
-+				lvl.Dispose()
-+			}
-+		}
-+	})
-+}
-+
- // weakImage returns a function returning img while something else keeps
- // it, and nil once nothing does, for the image types of package image;
- // nil for others.
-@@ -205,7 +274,12 @@ func decodeImage(data []byte) (*scene.Image, error) {
- // to show it. UpdateYUV shows frames in Y′CbCr, as decoders give them,
- // without converting them.
- func (b *Bitmap) Update(img image.Image) {
--	if b.img.Scene != nil {
-+	if b == nil {
-+		return
-+	}
-+	b.mu.Lock()
-+	if b.img == nil || b.img.Scene != nil {
-+		b.mu.Unlock()
- 		return // a canvas's: Canvas.Draw draws it
- 	}
- 	// The picture is no longer data's, nor the image's NewBitmap
-@@ -220,15 +294,29 @@ func (b *Bitmap) Update(img image.Image) {
- 		}
- 	}
- 	s := scene.NewImage(img)
-+	var oldImg *scene.Image
-+	var oldLevels []*scene.Image
- 	if s.W == b.img.W && s.H == b.img.H && b.img.Surface == nil {
-+		b.img.ClearGPU16()
- 		b.img.Pix = s.Pix
- 		b.img.Changed()
- 	} else {
-+		oldImg = b.img
-+		oldLevels = b.levels
- 		b.img = s
- 		b.w, b.h = s.W, s.H
- 		b.levels = nil
- 	}
- 	b.fresh = 0
-+	b.mu.Unlock()
-+	if oldImg != nil {
-+		oldImg.Dispose()
-+	}
-+	for _, lvl := range oldLevels {
-+		if lvl != nil {
-+			lvl.Dispose()
-+		}
-+	}
- }
- 
- // showPicture shows a frame of video where a system's decoder left it, in
-@@ -236,6 +324,12 @@ func (b *Bitmap) Update(img image.Image) {
- // that need pixels convert it (Picture.RGBA), into a buffer the bitmap
- // keeps for the next frame.
- func (b *Bitmap) showPicture(pic media.Picture) {
-+	b.mu.Lock()
-+	defer b.mu.Unlock()
-+	b.showPictureLocked(pic)
-+}
-+
-+func (b *Bitmap) showPictureLocked(pic media.Picture) {
- 	b.remake, b.source, b.released = nil, nil, false
- 	img := b.img
- 	if img.W != pic.W || img.H != pic.H || img.Surface == nil {
-@@ -252,8 +346,11 @@ func (b *Bitmap) showPicture(pic media.Picture) {
- 		if convert == nil {
- 			return nil
- 		}
-+		b.mu.Lock()
- 		b.videoPix = convert(b.videoPix)
--		return b.videoPix
-+		pix := b.videoPix
-+		b.mu.Unlock()
-+		return pix
- 	}
- 	img.Changed()
- 	b.fresh = 0
-@@ -275,9 +372,15 @@ func (b *Bitmap) Size() (w, h int) { return b.w, b.h }
- // else to make them from and keeps them. Call it once the bitmap has
- // shown, on the main thread, as drawing does.
- func (b *Bitmap) ReleasePixels() {
--	if b.img.Scene != nil {
-+	if b == nil {
-+		return
-+	}
-+	b.mu.Lock()
-+	defer b.mu.Unlock()
-+	if b.img == nil || b.img.Scene != nil {
- 		return
- 	}
-+	b.img.ClearGPU16()
- 	if b.remake == nil {
- 		var img image.Image
- 		if b.source != nil {
-@@ -301,21 +404,30 @@ func (b *Bitmap) ReleasePixels() {
- // armBase has the base image make its pixels again, and drop them again
- // once a renderer uploaded them.
- func (b *Bitmap) armBase() {
--	b.img.Restore = func() []byte {
--		s, err := b.remake()
-+	remake := b.remake
-+	img := b.img
-+	img.Restore = func() []byte {
-+		if remake == nil {
-+			return nil
-+		}
-+		s, err := remake()
- 		if err != nil {
- 			return nil
- 		}
- 		return s.Pix
- 	}
--	b.img.Dropped = func() { b.img.Pix = nil }
-+	img.Dropped = func() { img.Pix = nil }
- }
- 
- // levelPix re-makes the pixels of levels[i], i+1 halvings of the base,
- // made again.
- func (b *Bitmap) levelPix(i int) func() []byte {
-+	remake := b.remake
- 	return func() []byte {
--		s, err := b.remake()
-+		if remake == nil {
-+			return nil
-+		}
-+		s, err := remake()
- 		if err != nil {
- 			return nil
- 		}
-@@ -338,13 +450,15 @@ func (b *Bitmap) imageSize() (float32, float32) {
- // sampling a bitmap far larger than it shows sees only some of its
- // pixels, which shimmer, where a level averages them all.
- func (b *Bitmap) smaller(shrink float32) *scene.Image {
-+	b.mu.Lock()
-+	defer b.mu.Unlock()
- 	if b.img.Scene != nil {
- 		return b.img // a canvas, whose pixels the GPU keeps
- 	}
- 	if b.img.Surface != nil {
- 		return b.img // a frame of video, where its decoder left it
- 	}
--	if shrink < 2 {
-+	if shrink < 2 || b.img.HasGPU16() {
- 		return b.img
- 	}
- 	k := int(math.Log2(float64(shrink))) // halvings that stay as large
-@@ -352,11 +466,13 @@ func (b *Bitmap) smaller(shrink float32) *scene.Image {
- 	for i := 0; i < k; i++ {
- 		switch {
- 		case i == len(b.levels):
--			if img.W < 2 && img.H < 2 {
-+			if img.W < 2 && img.H < 2 || !img.HasCPUPixels() {
- 				return img
- 			}
- 			lvl := halve(img)
--			if b.released {
-+			if b.img.DropsAfterUpload() {
-+				lvl.SetDropAfterUpload()
-+			} else if b.released {
- 				lvl.Restore, lvl.Dropped = b.levelPix(i), func() { lvl.Pix = nil }
- 				// The level was made of the previous image's pixels:
- 				// released, they go again.
-@@ -364,6 +480,9 @@ func (b *Bitmap) smaller(shrink float32) *scene.Image {
- 			}
- 			b.levels = append(b.levels, lvl)
- 		case i >= b.fresh: // made from an earlier picture
-+			if !img.HasCPUPixels() {
-+				return img
-+			}
- 			if lvl := b.levels[i]; lvl.Pix == nil {
- 				// Released before Update, with no pixels to redo in
- 				// place: a buffer of its size, which halveInto fills.
---- a/ui/yuv.go
-+++ b/ui/yuv.go
-@@ -72,12 +72,14 @@ const (
- // It panics on a picture its planes cannot hold, or of a format or a
- // matrix it does not know.
- func (b *Bitmap) UpdateYUV(img *YUVImage) {
-+	b.mu.Lock()
-+	defer b.mu.Unlock()
- 	if b.img.Scene != nil {
- 		return // a canvas's: Canvas.Draw draws it
- 	}
- 	s := img.surface(&b.chroma)
- 	w, h := img.Width, img.Height
--	b.showPicture(media.Picture{Surface: s, W: w, H: h, RGBA: func(dst []byte) []byte { return s.RGBA(dst, w, h) }})
-+	b.showPictureLocked(media.Picture{Surface: s, W: w, H: h, RGBA: func(dst []byte) []byte { return s.RGBA(dst, w, h) }})
- }
- 
- // surface returns the frame of video showing img, NV12's planes as they
---- a/ui/paint.go
-+++ b/ui/paint.go
-@@ -149,6 +149,74 @@ func (p *Painter) Accelerated() bool {
- 	return ok && a.accelerated()
- }
- 
-+// FloatCanvas enables high-precision composition for this window on demand.
-+// The second result reports whether the current monitor has HDR enabled.
-+func (p *Painter) FloatCanvas() (bool, bool) {
-+	h, ok := p.rt.host.(*windowHost)
-+	if !ok || !h.accelerated() {
-+		return false, false
-+	}
-+	r, ok := h.gpu.(interface{ FloatCanvas() (bool, bool) })
-+	if !ok {
-+		return false, false
-+	}
-+	return r.FloatCanvas()
-+}
-+
-+// DisableFloatCanvas reverts the window's swap chain from FP16 scRGB back to
-+// 8-bit BGRA SDR and releases FP16 offscreen render targets.
-+func (p *Painter) DisableFloatCanvas() {
-+	if p == nil || p.rt == nil {
-+		return
-+	}
-+	h, ok := p.rt.host.(*windowHost)
-+	if !ok || h.gpu == nil {
-+		return
-+	}
-+	if r, ok := h.gpu.(interface{ DisableFloatCanvas() }); ok {
-+		r.DisableFloatCanvas()
-+	}
-+}
-+
-+// DisableFloatCanvas reverts the window's swap chain from FP16 scRGB back to
-+// 8-bit BGRA SDR and releases FP16 offscreen render targets.
-+func (c *Context) DisableFloatCanvas() {
-+	if c == nil || c.rt == nil {
-+		return
-+	}
-+	h, ok := c.rt.host.(*windowHost)
-+	if !ok || h.gpu == nil {
-+		return
-+	}
-+	if r, ok := h.gpu.(interface{ DisableFloatCanvas() }); ok {
-+		r.DisableFloatCanvas()
-+	}
-+}
-+
-+// GPUGeneration returns a monotonically increasing generation counter that
-+// advances whenever the window's GPU renderer is created, released, or replaced.
-+func (p *Painter) GPUGeneration() uint64 {
-+	if p == nil || p.rt == nil {
-+		return 0
-+	}
-+	if h, ok := p.rt.host.(*windowHost); ok {
-+		return h.gpuGeneration()
-+	}
-+	return 0
-+}
-+
-+// GPUGeneration returns a monotonically increasing generation counter that
-+// advances whenever the window's GPU renderer is created, released, or replaced.
-+func (c *Context) GPUGeneration() uint64 {
-+	if c == nil || c.rt == nil {
-+		return 0
-+	}
-+	if h, ok := c.rt.host.(*windowHost); ok {
-+		return h.gpuGeneration()
-+	}
-+	return 0
-+}
-+
-+// TrimGPU flushes disposed GPU resources, releases transient offscreen targets,
-+// and asks the DXGI/D3D11 driver to trim its internal memory allocations.
-+func (c *Context) TrimGPU() {
-+	if c == nil || c.rt == nil {
-+		return
-+	}
-+	h, ok := c.rt.host.(*windowHost)
-+	if !ok || h.gpu == nil {
-+		return
-+	}
-+	if r, ok := h.gpu.(interface{ Trim() }); ok {
-+		r.Trim()
-+	}
-+}
-+
-+// TrimGPU flushes disposed GPU resources, releases transient offscreen targets,
-+// and asks the DXGI/D3D11 driver to trim its internal memory allocations.
-+func (p *Painter) TrimGPU() {
-+	if p == nil || p.rt == nil {
-+		return
-+	}
-+	h, ok := p.rt.host.(*windowHost)
-+	if !ok || h.gpu == nil {
-+		return
-+	}
-+	if r, ok := h.gpu.(interface{ Trim() }); ok {
-+		r.Trim()
-+	}
-+}
-+
- // AnimationFrame asks for the element to be painted again as soon as the
- // display can show it, for a drawing that moves with Now while the layout
- // stays, as a spinner's: unless something else changed meanwhile, the next
---- a/ui/window.go
-+++ b/ui/window.go
-@@ -146,6 +146,11 @@ type windowHost struct {
- 	// told is what accelerated last told the frame being painted, asked
- 	// that it did.
- 	told, asked bool
-+	// gpuGen advances whenever h.gpu is created, released, or replaced so
-+	// drop-on-upload callers can reload GPU textures after device resets.
-+	gpuGen      uint64
-+	gpuGenTold  uint64
-+	gpuGenAsked bool
- 	// path is how the last frame was drawn, for MYGO_FRAME_STATS.
- 	path string
- 	// background is the scene's Background the surface was last told
-@@ -328,6 +333,7 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
- 		if h.gpu != nil {
- 			h.gpu.Release()
- 			h.gpu = nil
-+			h.gpuGen++
- 		}
- 		h.gpuTried, h.retryAt = false, time.Time{}
- 		h.requestFrame()
-@@ -340,6 +346,7 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
- 			if h.gpu != nil {
- 				h.gpu.Release()
- 				h.gpu = nil
-+				h.gpuGen++
- 				h.gpuTried, h.retryAt = false, time.Time{}
- 			}
- 			h.requestFrame()
-@@ -498,6 +505,7 @@ func (h *windowHost) present(s *scene.Scene) {
- 		// Drawing in software since the GPU went away: is it back?
- 		h.gpu.Release()
- 		h.gpu = nil
-+		h.gpuGen++
- 		h.makeGPU()
- 	}
- 	now := time.Now()
-@@ -571,6 +579,9 @@ func (h *windowHost) idle() {
- 	}
- 	h.soft.Release()
- 	h.rt.text.ReleaseShaping()
-+	if g, ok := h.gpu.(interface{ Idle() }); ok {
-+		g.Idle()
-+	}
- 	if s, ok := h.conn.Surface.(platform.IdleSurface); ok {
- 		s.Idle()
- 	}
-@@ -614,6 +625,7 @@ func (h *windowHost) render(s *scene.Scene) bool {
- 		log.Printf("mygo: drawing without the GPU: %v", err)
- 		g.Release()
- 		h.gpu = nil
-+		h.gpuGen++
- 		if t, ok := g.(interface{ TimedOut() bool }); ok && t.TimedOut() {
- 			// A frame submitted now would wait the same timeout through,
- 			// and the window would show nothing all the while.
-@@ -672,6 +684,7 @@ func (h *windowHost) makeGPU() {
- 		h.degraded = false
- 	}
- 	h.gpu, h.gpuSince = r, time.Now()
-+	h.gpuGen++
- 	h.wide = false // the renderer draws sRGB until told otherwise
- 	if p, ok := r.(interface{ SetPost(func(func())) }); ok && h.conn.Post != nil {
- 		// Frames waiting for the display draw through the main thread.
-@@ -690,14 +703,22 @@ func (h *windowHost) accelerated() bool {
- 	return h.told
- }
- 
-+func (h *windowHost) gpuGeneration() uint64 {
-+	h.gpuGenTold, h.gpuGenAsked = h.gpuGen, true
-+	return h.gpuGen
-+}
-+
- // recheck paints the window again when the frame presented draws on a GPU
- // and accelerated told its painters otherwise, or the other way round: the
- // GPU went away or came back as it presented.
- func (h *windowHost) recheck() {
--	if h.asked && h.told != (h.gpu != nil && !software(h.gpu)) && h.conn.Invalidate != nil {
-+	changedAccel := h.asked && h.told != (h.gpu != nil && !software(h.gpu))
-+	changedGen := h.gpuGenAsked && h.gpuGenTold != 0 && h.gpuGen != h.gpuGenTold
-+	if (changedAccel || changedGen) && h.conn.Invalidate != nil {
- 		h.invalidate()
- 	}
- 	h.asked = false
-+	h.gpuGenAsked = false
- }
- 
- // software reports whether a renderer draws on the CPU, as Direct3D's WARP.
-@@ -769,6 +790,7 @@ func (h *windowHost) detach() {
- 	if h.gpu != nil {
- 		h.gpu.Release()
- 		h.gpu = nil
-+		h.gpuGen++
- 	}
- 	// The last frame, and the bitmaps it drew, go with the window (#1281).
- 	h.last = nil
---- a/internal/gpu/d3d11/d3d11.go
-+++ b/internal/gpu/d3d11/d3d11.go
-@@ -18,6 +18,7 @@ import (
- 	"image"
- 	"os"
- 	"sync"
-+	"sync/atomic"
- 	"syscall"
- 	"time"
- 	"unsafe"
-@@ -51,6 +52,7 @@ type guid struct {
- var (
- 	iidIDXGIDevice     = guid{0x54ec77fa, 0x1377, 0x44e6, [8]byte{0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c}}
- 	iidIDXGIDevice1    = guid{0x77db970f, 0x6276, 0x48ba, [8]byte{0xba, 0x28, 0x07, 0x01, 0x43, 0xb4, 0x39, 0x2c}}
-+	iidIDXGIDevice3    = guid{0x6007896c, 0x3244, 0x4afd, [8]byte{0xbf, 0x18, 0xa6, 0xd3, 0xbe, 0xda, 0x50, 0x23}}
- 	iidIDXGIFactory2   = guid{0x50c83a1c, 0xe072, 0x4c48, [8]byte{0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0}}
- 	iidIDXGISwapChain2 = guid{0xa8be2ac4, 0x199f, 0x4946, [8]byte{0xb3, 0x31, 0x79, 0x59, 0x9f, 0xb9, 0x8d, 0xe7}}
- 	iidID3D11Texture2D = guid{0x6f15aaf2, 0xd208, 0x4e89, [8]byte{0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}}
-@@ -108,6 +110,7 @@ const (
- 	ctx1ClearView              = 132 // ID3D11DeviceContext1
- 	dxgiDevGetAdapter          = 7
- 	dxgiDevSetMaxLatency       = 12 // IDXGIDevice1::SetMaximumFrameLatency
-+	dxgiDev3Trim               = 17 // IDXGIDevice3::Trim
- 	dxgiGetParent              = 6
- 	factoryMakeWindowAssoc     = 8
- 	factoryCreateSwapChainHwnd = 15
-@@ -266,8 +267,11 @@ type texture struct {
- 	// whose luma this is (see video.go), or nil.
- 	chroma    *texture
- 	w, h      int
-+	format    uint32
- 	gen, ver  uint64
- 	lastFrame uint64
-+	img       weak.Pointer[scene.Image]
-+	tracked   bool
- }
- 
- // canvasTexture is the texture a canvas (scene.NewCanvas) is drawn into,
-@@ -281,6 +285,7 @@ type canvasTexture struct {
- 
- // Renderer draws scenes into a window.
- type Renderer struct {
-+	hdr  hdrCanvas
- 	hwnd uintptr
- 	// dev is the device the renderers share (shared.go), whose objects
- 	// device, ctx, ctx1, factory, the shaders, the input layout, the states
-@@ -373,9 +378,13 @@ type Renderer struct {
- 	instBuf        uintptr
- 	instCap        int
- 
--	mask, color texture
--	images      map[uint64]*texture
--	video       videoState
-+	mask, color    texture
-+	images         map[uint64]*texture
-+	disposer       *scene.ImageDisposer
-+	deadBuf        []uint64
-+	drainScheduled atomic.Bool
-+	postAtomic     atomic.Pointer[func(func())]
-+	trimNeeded     bool
-+	video          videoState
- 	frame       uint64
- 	swept       uint64 // the frame of the last sweep
- 	// canvases are the textures canvases are drawn into, and drawing the
-@@ -455,6 +465,8 @@ func newRenderer(hwnd uintptr, composed bool) (*Renderer, error) {
- 		return nil, errors.New("d3d11: no window")
- 	}
- 	r := &Renderer{hwnd: hwnd, composed: composed, uncapped: pacing.Uncapped, images: map[uint64]*texture{}}
-+	r.trimNeeded = true
-+	r.disposer = scene.NewImageDisposer(r.onImageDisposed)
- 	d, err := acquireDevice()
- 	if err != nil {
- 		return nil, err
-@@ -542,6 +552,10 @@ func (r *Renderer) settleDue() bool {
- // buffers makes the swap chain n buffers of bw×bh pixels, which shows w×h
- // of them.
- func (r *Renderer) buffers(w, h, bw, bh, n int) error {
-+	if r.hdr.enabled {
-+		r.unbindBuffers()
-+	}
-+	r.releaseHDRTargets()
- 	free(&r.rtv)
- 	r.held = false
- 	if r.uncapped {
-@@ -625,6 +639,15 @@ func (r *Renderer) viewBuffers(w, h, bw, bh int) error {
- 	if hr := call(r.device, devCreateRenderTargetView, back, 0, uintptr(unsafe.Pointer(&r.rtv))); failed(hr) {
- 		return fmt.Errorf("d3d11: cannot create the render target view: %#x", uint32(hr))
- 	}
-+	if r.hdr.enabled {
-+		r.hdr.back = r.rtv
-+		r.rtv = 0
-+		if err := r.newTarget(&r.hdr.scene, bw, bh, true); err != nil {
-+			return err
-+		}
-+		r.rtv = r.hdr.scene.rtv
-+		r.hdr.scene.rtv = 0
-+	}
- 	r.w, r.h = w, h
- 	return nil
- }
-@@ -800,6 +823,12 @@ const releaseWait = 2 * time.Second
- 
- // Release frees the renderer's GPU objects.
- func (r *Renderer) Release() {
-+	r.postAtomic.Store(nil)
-+	if r.disposer != nil {
-+		r.disposer.Close()
-+		r.disposer = nil
-+	}
-+	r.deadBuf = nil
- 	if ended := r.asideEnded; ended != nil {
- 		// The call another goroutine makes to the swap chain returns
- 		// before the swap chain goes. DXGI may send the window a message
-@@ -819,6 +848,8 @@ func (r *Renderer) Release() {
- 	}
- 	r.pending, r.refreshing, r.wake, r.unpresented = false, false, nil, false
- 	r.gaveUp = false
-+	r.releaseHDRTargets()
-+	free(&r.hdr.ps)
- 	r.lat.release()
- 	r.cost.release()
- 	r.b.Release()
-@@ -912,9 +943,23 @@ func (r *Renderer) syncAtlas(t *texture, a *scene.Atlas, format uint32) error {
- 	return nil
- }
- 
-+func uploadFormat(gpu16 uint8) (uint32, int) {
-+	switch gpu16 {
-+	case 1:
-+		return formatRGBA16Float, 8
-+	case 2:
-+		return 11, 8 // DXGI_FORMAT_R16G16B16A16_UNORM
-+	default:
-+		return formatR8G8B8A8Unorm, 4
-+	}
-+}
-+
- // imageView returns the texture view of an image, uploading it when new or
- // changed.
- func (r *Renderer) imageView(img *scene.Image) uintptr {
-+	if img == nil || img.Disposed() {
-+		return 0
-+	}
- 	if img.Scene != nil {
- 		// A canvas, drawn before the scene showing it.
- 		if c := r.canvases[img.ID()]; c != nil {
-@@ -933,30 +978,50 @@ func (r *Renderer) imageView(img *scene.Image) uintptr {
- 		t = nil
- 	}
- 	if t == nil {
--		pix := img.Pixels()
-+		pix, gpu16 := img.UploadData()
- 		if pix == nil {
- 			return 0
- 		}
--		t = &texture{}
--		if err := r.newTexture(t, img.W, img.H, formatR8G8B8A8Unorm, pix, 4); err != nil {
-+		format, bpp := uploadFormat(gpu16)
-+		if len(pix) < img.W*img.H*bpp {
-+			return 0
-+		}
-+		t = &texture{img: weak.Make(img), tracked: true}
-+		if err := r.newTexture(t, img.W, img.H, format, pix, bpp); err != nil {
- 			return 0
- 		}
-+		t.format = format
- 		t.ver = img.Version()
- 		r.images[img.ID()] = t
-+		img.TrackGPU()
- 		img.Uploaded()
- 	} else if t.w != img.W || t.h != img.H {
--		if pix := img.Pixels(); pix != nil {
--			if err := r.newTexture(t, img.W, img.H, formatR8G8B8A8Unorm, pix, 4); err != nil {
--				return 0
-+		if pix, gpu16 := img.UploadData(); pix != nil {
-+			format, bpp := uploadFormat(gpu16)
-+			if len(pix) >= img.W*img.H*bpp {
-+				if err := r.newTexture(t, img.W, img.H, format, pix, bpp); err != nil {
-+					return 0
-+				}
-+				t.format = format
-+				t.ver = img.Version()
-+				img.Uploaded()
- 			}
--			t.ver = img.Version()
--			img.Uploaded()
- 		}
- 	} else if t.ver != img.Version() {
--		if pix := img.Pixels(); pix != nil {
--			call(r.ctx, ctxUpdateSubresource, t.tex, 0, 0, uintptr(unsafe.Pointer(&pix[0])), uintptr(img.W*4), 0)
--			t.ver = img.Version()
--			img.Uploaded()
-+		if pix, gpu16 := img.UploadData(); pix != nil {
-+			format, bpp := uploadFormat(gpu16)
-+			if len(pix) >= img.W*img.H*bpp {
-+				if t.format != format {
-+					if err := r.newTexture(t, img.W, img.H, format, pix, bpp); err != nil {
-+						return 0
-+					}
-+					t.format = format
-+				} else {
-+					call(r.ctx, ctxUpdateSubresource, t.tex, 0, 0, uintptr(unsafe.Pointer(&pix[0])), uintptr(img.W*bpp), 0)
-+				}
-+				t.ver = img.Version()
-+				img.Uploaded()
-+			}
- 		}
- 	}
- 	t.lastFrame = r.frame
-@@ -1076,6 +1141,13 @@ func (r *Renderer) draw(s *scene.Scene) error {
- // reports whether it drew: a frame that changed nothing draws nothing.
- func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
- 	defer r.releaseShared()
-+	if r.disposer != nil && r.disposer.HasPending() {
-+		r.drainDisposed()
-+	}
-+	if r.hdr.wantDisable {
-+		r.hdr.wantDisable = false
-+		r.DisableFloatCanvas()
-+	}
- 	r.frame++
- 	r.used = 0
- 	if err := r.resize(s.Width, s.Height); err != nil {
-@@ -1131,6 +1203,9 @@ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
- 	if err := r.drawBuilt(built, &r.b, r.rtv, part); err != nil {
- 		return false, err
- 	}
-+	if r.hdr.enabled {
-+		r.resolveHDR(part)
-+	}
- 	if r.ctx1 != 0 {
- 		r.diff.Remember(s)
- 		r.pipelines.Remember()
-@@ -1285,9 +1360,16 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, rtv uintptr, part *
- 		}
- 		if bt.Backdrop != 0 {
- 			// The effect shows what is drawn so far.
--			r.readBackdrop(b.Backdrops[bt.Backdrop-1])
--			r.bindState(s, r.backdrop[0].srv)
--			bound, vs, ps, blend, mask, scissor = 0, r.vs, r.ps, r.blend, ^uintptr(0), gpu.Scissor{}
-+			bk := b.Backdrops[bt.Backdrop-1]
-+			if bk.Down == 1 && bk.Radius == 0 {
-+				r.copyBackdropDirect(bk)
-+				bd := r.backdrop[0].srv
-+				call(ctx, ctxPSSetShaderResources, 3, 1, uintptr(unsafe.Pointer(&bd)))
-+			} else {
-+				r.readBackdrop(bk)
-+				r.bindState(s, r.backdrop[0].srv)
-+				bound, vs, ps, blend, mask, scissor = 0, r.vs, r.ps, r.blend, ^uintptr(0), gpu.Scissor{}
-+			}
- 		}
- 		if wantVS != vs {
- 			vs = wantVS
-@@ -1393,14 +1475,20 @@ func (r *Renderer) classPipeFor(cl uint32) *classPipe {
- 		p := r.classes[s.classes]
- 		if p == nil {
- 			p = &classPipe{dual: s.classes&(1<<gpu.ClassSubpixel) != 0}
--			vs, ps, err := s.vs, s.ps, error(nil)
-+			var vs, ps []byte
-+			var err error
- 			if r.compileClasses {
- 				vs, ps, err = compileClass(s.classes)
-+			} else {
-+				vs, ps = classShaderCode(i)
- 			}
- 			if err == nil && (failed(call(r.device, devCreateVertexShader, uintptr(unsafe.Pointer(&vs[0])), uintptr(len(vs)), 0, uintptr(unsafe.Pointer(&p.vs)))) ||
- 				failed(call(r.device, devCreatePixelShader, uintptr(unsafe.Pointer(&ps[0])), uintptr(len(ps)), 0, uintptr(unsafe.Pointer(&p.ps))))) {
- 				free(&p.vs)
- 				p.ps = 0
-+			} else if err == nil {
-+				r.trimNeeded = true
- 			}
- 			r.classes[s.classes] = p
-@@ -1472,6 +1560,8 @@ func (r *Renderer) effectShader(e *scene.Effect) uintptr {
- 	if p.err == nil {
- 		if hr := call(r.device, devCreatePixelShader, uintptr(unsafe.Pointer(&code[0])), uintptr(len(code)), 0, uintptr(unsafe.Pointer(&p.ps))); failed(hr) {
- 			p.err = fmt.Errorf("d3d11: cannot create the pixel shader of the effect %s: %#x", e.Name, uint32(hr))
-+		} else {
-+			r.trimNeeded = true
- 		}
- 	} else {
- 		p.err = fmt.Errorf("d3d11: the effect %s: %w", e.Name, p.err)
-@@ -1581,8 +1666,8 @@ func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
- func (r *Renderer) readBackdrop(bk scene.Backdrop) {
- 	ctx := r.ctx
- 	// No texture drawn into may be bound for reading.
--	var none [5]uintptr
--	call(ctx, ctxPSSetShaderResources, 0, 5, uintptr(unsafe.Pointer(&none[0])))
-+	var none [10]uintptr
-+	call(ctx, ctxPSSetShaderResources, 0, 10, uintptr(unsafe.Pointer(&none[0])))
- 	var back uintptr
- 	call(r.drawing, viewGetResource, uintptr(unsafe.Pointer(&back)))
- 	from := box{Left: uint32(bk.Area.Min.X), Top: uint32(bk.Area.Min.Y), Right: uint32(bk.Area.Max.X), Bottom: uint32(bk.Area.Max.Y), Back: 1}
-@@ -1600,6 +1685,20 @@ func (r *Renderer) readBackdrop(bk scene.Backdrop) {
- 	}
- }
- 
-+// copyBackdropDirect copies an unblurred 1:1 backdrop area straight from the active
-+// render target into r.backdrop[0], avoiding grab copy, downPS pass, and full pipeline reset.
-+func (r *Renderer) copyBackdropDirect(bk scene.Backdrop) {
-+	ctx := r.ctx
-+	var none uintptr
-+	call(ctx, ctxPSSetShaderResources, 3, 1, uintptr(unsafe.Pointer(&none)))
-+	call(ctx, ctxPSSetShaderResources, 6+gpu.BackdropImage, 1, uintptr(unsafe.Pointer(&none)))
-+	var back uintptr
-+	call(r.drawing, viewGetResource, uintptr(unsafe.Pointer(&back)))
-+	from := box{Left: uint32(bk.Area.Min.X), Top: uint32(bk.Area.Min.Y), Right: uint32(bk.Area.Max.X), Bottom: uint32(bk.Area.Max.Y), Back: 1}
-+	call(ctx, ctxCopySubresourceRegion, r.backdrop[0].tex, 0, 0, 0, 0, back, 0, uintptr(unsafe.Pointer(&from)))
-+	free(&back)
-+}
-+
- // pass draws ps into the w×h texels at the start of dst, reading src.
- func (r *Renderer) pass(ps, src uintptr, dst *texture, w, h int, p gpu.Pass) {
- 	ctx := r.ctx
-@@ -1651,6 +1750,9 @@ func (r *Renderer) newTarget(t *texture, w, h int, drawn bool) error {
- 	*t = texture{}
- 	desc := texture2DDesc{Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1, Format: formatB8G8R8A8Unorm, SampleCount: 1,
- 		Usage: usageDefault, BindFlags: bindShaderResource}
-+	if r.hdr.enabled {
-+		desc.Format = 10
-+	}
- 	if drawn {
- 		desc.BindFlags |= bindRenderTarget
- 	}
-@@ -1692,6 +1794,12 @@ func (r *Renderer) Ready(wake func()) bool {
- // Without it, frames block.
- func (r *Renderer) SetPost(post func(func())) {
- 	r.post = post
-+	if post != nil {
-+		p := post
-+		r.postAtomic.Store(&p)
-+	} else {
-+		r.postAtomic.Store(nil)
-+	}
- 	r.presentLater = func() { post(r.presentPending) }
- 	r.wakeLater = func() { post(r.woke) }
- 	r.cost.readPeriod()
-@@ -1777,19 +1885,18 @@ func dwmFlushed() <-chan struct{} {
- var dwmFlushCall = func() { procDwmFlush.Call() }
- 
- // waitShown has a frame of a new size wait for DWM to show it (Render):
--// paced, on the main thread until it has; uncapped, at most two refreshes,
--// the call made on another thread (uncapped.go).
-+// when paced with a post callback, it waits off the main thread so WM_SIZE
-+// never stalls on synchronous DwmFlush; otherwise bounded to two refreshes.
- func (r *Renderer) waitShown() {
--	if !r.uncapped {
--		dwmFlushCall()
-+	if !r.uncapped && r.post != nil {
-+		r.waitComposed()
- 		return
- 	}
- 	awaitRefresh(0, 2*r.cost.refreshPeriod())
- }
- 
--// minRefresh and maxRefresh bound awaitRefresh's wait: a 60 Hz refresh's
--// period, as frames that show nothing new need come no faster, and a few
--// of them, so that an animation goes on when DWM composes nothing.
-+// minRefresh and maxRefresh bound awaitRefresh's fallback wait: a 60 Hz
-+// refresh's period when the display refresh rate is unknown.
- const (
- 	minRefresh = time.Second / 60
- 	maxRefresh = 4 * minRefresh
-@@ -1801,7 +1908,8 @@ const (
- // otherwise frames that change nothing, as an animation's moving less than
- // a pixel, follow each other as fast as the main thread draws them.
- func (r *Renderer) waitRefresh() {
--	r.awaitDisplay(minRefresh, maxRefresh)
-+	period := max(r.cost.refreshPeriod(), time.Millisecond)
-+	r.awaitDisplay(max(period/2, time.Millisecond), 4*period)
- }
- 
- // waitComposed has the frame following one presented with sync interval 0 wait
-@@ -1809,7 +1917,7 @@ func (r *Renderer) waitRefresh() {
- // DWM has nothing to compose and returns at once, whatever the display's rate,
- // and at most two, so that a composition missed never stops an animation.
- func (r *Renderer) waitComposed() {
--	period := r.cost.refreshPeriod()
-+	period := max(r.cost.refreshPeriod(), time.Millisecond)
- 	r.awaitDisplay(period/2, 2*period)
- }
- 
-@@ -1973,10 +2081,74 @@ func (r *Renderer) FrameInfo() string {
- // multiples, and never sweep.
- const sweepEvery = 120
- 
-+// Idle drains disposed or GC'd image textures, releases idle transient targets,
-+// and asks DXGI to trim driver scratch memory once the window has settled.
-+func (r *Renderer) Idle() {
-+	if r.ctx == 0 || r.images == nil || r.aside != "" || r.pending {
-+		return
-+	}
-+	freed := r.drainDisposed()
-+	if r.releaseTransientTargets() {
-+		freed = true
-+	}
-+	if freed || r.trimNeeded {
-+		call(r.ctx, ctxClearState)
-+		call(r.ctx, ctxFlush)
-+		r.trimDriver()
-+		r.trimNeeded = false
-+	}
-+}
-+
-+// Trim immediately releases disposed textures, transient render targets, and
-+// driver-internal memory caches (for window minimize, hide, or image close).
-+func (r *Renderer) Trim() {
-+	r.trimNeeded = true
-+	r.Idle()
-+}
-+
-+func (r *Renderer) releaseTransientTargets() bool {
-+	if r.ctx != 0 {
-+		var none [12]uintptr
-+		call(r.ctx, ctxPSSetShaderResources, 0, 12, uintptr(unsafe.Pointer(&none[0])))
-+	}
-+	freed := false
-+	for _, t := range []*texture{&r.grab, &r.backdrop[0], &r.backdrop[1], &r.blurTmp[0], &r.blurTmp[1]} {
-+		if t.tex != 0 || t.srv != 0 || t.rtv != 0 {
-+			releaseTarget(t)
-+			freed = true
-+		}
-+	}
-+	for i := range r.blurred {
-+		if r.blurred[i].tex != 0 || r.blurred[i].srv != 0 || r.blurred[i].rtv != 0 {
-+			releaseTarget(&r.blurred[i])
-+			freed = true
-+		}
-+	}
-+	r.blurred = nil
-+	if freed {
-+		r.trimNeeded = true
-+	}
-+	return freed
-+}
-+
-+func (r *Renderer) trimDriver() {
-+	if r.device == 0 {
-+		return
-+	}
-+	var dev3 uintptr
-+	if failed(call(r.device, 0, uintptr(unsafe.Pointer(&iidIDXGIDevice3)), uintptr(unsafe.Pointer(&dev3)))) || dev3 == 0 {
-+		return
-+	}
-+	call(dev3, dxgiDev3Trim)
-+	free(&dev3)
-+}
-+
-+func (r *Renderer) onImageDisposed() {
-+	p := r.postAtomic.Load()
-+	if p == nil || *p == nil {
-+		return
-+	}
-+	if !r.drainScheduled.CompareAndSwap(false, true) {
-+		return
-+	}
-+	(*p)(r.drainDisposedIdle)
-+}
-+
-+func (r *Renderer) drainDisposedIdle() {
-+	r.drainScheduled.Store(false)
-+	if r.ctx == 0 || r.images == nil || r.aside != "" || r.pending {
-+		return
-+	}
-+	if r.drainDisposed() {
-+		call(r.ctx, ctxFlush)
-+	}
-+}
-+
-+func (r *Renderer) drainDisposed() bool {
-+	if r.disposer == nil || r.images == nil || !r.disposer.HasPending() {
-+		return false
-+	}
-+	r.deadBuf = r.disposer.Drain(r.deadBuf)
-+	freed := false
-+	for _, id := range r.deadBuf {
-+		if t := r.images[id]; t != nil {
-+			freeTexture(t)
-+			delete(r.images, id)
-+			freed = true
-+		}
-+	}
-+	if cap(r.deadBuf) > 1024 {
-+		r.deadBuf = nil
-+	} else {
-+		r.deadBuf = r.deadBuf[:0]
-+	}
-+	if freed {
-+		r.trimNeeded = true
-+		if r.ctx != 0 {
-+			var none [12]uintptr
-+			call(r.ctx, ctxPSSetShaderResources, 0, 12, uintptr(unsafe.Pointer(&none[0])))
-+		}
-+	}
-+	return freed
-+}
-+
- // sweep frees the textures of images no frame drew for a while, and
- // those of canvases gone, or transient and not drawn this frame.
- func (r *Renderer) sweep() {
-+	r.drainDisposed()
- 	for id, t := range r.images {
-+		if t.chroma == nil && t.tracked {
-+			img := t.img.Value()
-+			if img == nil {
-+				freeTexture(t)
-+				delete(r.images, id)
-+				r.trimNeeded = true
-+				continue
-+			}
-+			if img.DropsAfterUpload() {
-+				continue
-+			}
-+		}
- 		if r.frame-t.lastFrame > 240 {
- 			freeTexture(t)
- 			delete(r.images, id)
-+			r.trimNeeded = true
- 		}
- 	}
- 	r.sweepShared(false)
- 	for id, t := range r.canvases {
- 		if c := t.canvas.Value(); c == nil || c.Transient && t.lastFrame != r.frame {
- 			freeCanvas(t)
- 			delete(r.canvases, id)
-+			r.trimNeeded = true
- 		}
- 	}
- }
---- /dev/null
-+++ b/internal/gpu/d3d11/hdr_windows.go
-@@ -0,0 +1,263 @@
-+//go:build windows
-+
-+package d3d11
-+
-+import (
-+	"sync/atomic"
-+	"time"
-+	"unsafe"
-+
-+	"github.com/egoist/mygo/internal/gpu"
-+)
-+
-+const formatRGBA16Float = 10
-+
-+var swap3ID = guid{0x94d99bdb, 0xf1f8, 0x4ab0, [8]byte{0xb2, 0x36, 0x7d, 0xa0, 0x17, 0xe, 0xda, 0xb1}}
-+var output6ID = guid{0x068346e8, 0xaaec, 0x4b84, [8]byte{0xad, 0xd7, 0x13, 0x7f, 0x51, 0x3f, 0x77, 0xa1}}
-+var monitorFromWindow = user32.NewProc("MonitorFromWindow")
-+
-+type hdrCanvas struct {
-+	enabled, failed bool
-+	wantDisable     bool
-+	monitorHDR      atomic.Bool
-+	probing         atomic.Bool
-+	monitor         atomic.Uintptr
-+	checked         atomic.Int64
-+	back, ps        uintptr
-+	scene           texture
-+}
-+
-+// Window scenes blend in extended sRGB, retaining the conventions of UI
-+// materials. Only the final pass converts to linear premultiplied scRGB.
-+// Precompiled DXBC (ps_4_0, entry "main", O3 + IEEE strictness) for:
-+//   Texture2D frame:register(t4);
-+//   float linearChannel(float x){float v=abs(x);return sign(x)*(v<=0.04045?v/12.92:pow((v+0.055)/1.055,2.4));}
-+//   float4 main(float4 pos:SV_Position):SV_Target {float4 c=frame.Load(int3(pos.xy,0)); if(c.a<=0)return 0; float3 rgb=c.rgb/c.a;return float4(float3(linearChannel(rgb.r),linearChannel(rgb.g),linearChannel(rgb.b))*c.a,c.a);}
-+var hdrResolveDXBC = []byte{
-+	0x44, 0x58, 0x42, 0x43, 0x7d, 0x9c, 0xd7, 0x7d, 0xa0, 0x85, 0xea, 0x29, 0xb0, 0x08, 0x54, 0xff,
-+	0xe4, 0x5b, 0x55, 0x4c, 0x01, 0x00, 0x00, 0x00, 0x80, 0x04, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00,
-+	0x34, 0x00, 0x00, 0x00, 0xa8, 0x00, 0x00, 0x00, 0xdc, 0x00, 0x00, 0x00, 0x10, 0x01, 0x00, 0x00,
-+	0x04, 0x04, 0x00, 0x00, 0x52, 0x44, 0x45, 0x46, 0x6c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-+	0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x1c, 0x00, 0x00, 0x00, 0x00, 0x04, 0xff, 0xff,
-+	0x00, 0xa1, 0x00, 0x00, 0x42, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00,
-+	0x05, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0x04, 0x00, 0x00, 0x00,
-+	0x01, 0x00, 0x00, 0x00, 0x0d, 0x00, 0x00, 0x00, 0x66, 0x72, 0x61, 0x6d, 0x65, 0x00, 0x4d, 0x69,
-+	0x63, 0x72, 0x6f, 0x73, 0x6f, 0x66, 0x74, 0x20, 0x28, 0x52, 0x29, 0x20, 0x48, 0x4c, 0x53, 0x4c,
-+	0x20, 0x53, 0x68, 0x61, 0x64, 0x65, 0x72, 0x20, 0x43, 0x6f, 0x6d, 0x70, 0x69, 0x6c, 0x65, 0x72,
-+	0x20, 0x31, 0x30, 0x2e, 0x31, 0x00, 0xab, 0xab, 0x49, 0x53, 0x47, 0x4e, 0x2c, 0x00, 0x00, 0x00,
-+	0x01, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-+	0x01, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x03, 0x00, 0x00,
-+	0x53, 0x56, 0x5f, 0x50, 0x6f, 0x73, 0x69, 0x74, 0x69, 0x6f, 0x6e, 0x00, 0x4f, 0x53, 0x47, 0x4e,
-+	0x2c, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00,
-+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-+	0x0f, 0x00, 0x00, 0x00, 0x53, 0x56, 0x5f, 0x54, 0x61, 0x72, 0x67, 0x65, 0x74, 0x00, 0xab, 0xab,
-+	0x53, 0x48, 0x44, 0x52, 0xec, 0x02, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0xbb, 0x00, 0x00, 0x00,
-+	0x58, 0x18, 0x00, 0x04, 0x00, 0x70, 0x10, 0x00, 0x04, 0x00, 0x00, 0x00, 0x55, 0x55, 0x00, 0x00,
-+	0x64, 0x20, 0x00, 0x04, 0x32, 0x10, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
-+	0x65, 0x00, 0x00, 0x03, 0xf2, 0x20, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x68, 0x00, 0x00, 0x02,
-+	0x04, 0x00, 0x00, 0x00, 0x1b, 0x00, 0x00, 0x05, 0x32, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
-+	0x46, 0x10, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x36, 0x00, 0x00, 0x08, 0xc2, 0x00, 0x10, 0x00,
-+	0x00, 0x00, 0x00, 0x00, 0x02, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2d, 0x00, 0x00, 0x07, 0xf2, 0x00, 0x10, 0x00,
-+	0x00, 0x00, 0x00, 0x00, 0x46, 0x0e, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46, 0x7e, 0x10, 0x00,
-+	0x04, 0x00, 0x00, 0x00, 0x1d, 0x00, 0x00, 0x07, 0x12, 0x00, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00,
-+	0x01, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3a, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
-+	0x1f, 0x00, 0x04, 0x03, 0x0a, 0x00, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00, 0x36, 0x00, 0x00, 0x08,
-+	0xf2, 0x20, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3e, 0x00, 0x00, 0x01,
-+	0x15, 0x00, 0x00, 0x01, 0x0e, 0x00, 0x00, 0x07, 0x72, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
-+	0x46, 0x02, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf6, 0x0f, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
-+	0x31, 0x00, 0x00, 0x0a, 0x72, 0x00, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0x40, 0x00, 0x00,
-+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-+	0x46, 0x02, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x31, 0x00, 0x00, 0x0a, 0x72, 0x00, 0x10, 0x00,
-+	0x02, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x40, 0x00, 0x00,
-+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-+	0x1e, 0x00, 0x00, 0x08, 0x72, 0x00, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x80,
-+	0x41, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x00, 0x02, 0x00, 0x00, 0x00,
-+	0x2b, 0x00, 0x00, 0x05, 0x72, 0x00, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x00,
-+	0x01, 0x00, 0x00, 0x00, 0x1d, 0x00, 0x00, 0x0b, 0x72, 0x00, 0x10, 0x00, 0x02, 0x00, 0x00, 0x00,
-+	0x02, 0x40, 0x00, 0x00, 0xe6, 0xae, 0x25, 0x3d, 0xe6, 0xae, 0x25, 0x3d, 0xe6, 0xae, 0x25, 0x3d,
-+	0x00, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x80, 0x81, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-+	0x0e, 0x00, 0x00, 0x0b, 0x72, 0x00, 0x10, 0x00, 0x03, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x80,
-+	0x81, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x40, 0x00, 0x00, 0x52, 0xb8, 0x4e, 0x41,
-+	0x52, 0xb8, 0x4e, 0x41, 0x52, 0xb8, 0x4e, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0b,
-+	0x72, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x80, 0x81, 0x00, 0x00, 0x00,
-+	0x00, 0x00, 0x00, 0x00, 0x02, 0x40, 0x00, 0x00, 0xae, 0x47, 0x61, 0x3d, 0xae, 0x47, 0x61, 0x3d,
-+	0xae, 0x47, 0x61, 0x3d, 0x00, 0x00, 0x00, 0x00, 0x0e, 0x00, 0x00, 0x0a, 0x72, 0x00, 0x10, 0x00,
-+	0x00, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x40, 0x00, 0x00,
-+	0x3d, 0x0a, 0x87, 0x3f, 0x3d, 0x0a, 0x87, 0x3f, 0x3d, 0x0a, 0x87, 0x3f, 0x00, 0x00, 0x00, 0x00,
-+	0x2f, 0x00, 0x00, 0x05, 0x72, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x00,
-+	0x00, 0x00, 0x00, 0x00, 0x38, 0x00, 0x00, 0x0a, 0x72, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
-+	0x46, 0x02, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x40, 0x00, 0x00, 0x9a, 0x99, 0x19, 0x40,
-+	0x9a, 0x99, 0x19, 0x40, 0x9a, 0x99, 0x19, 0x40, 0x00, 0x00, 0x00, 0x00, 0x19, 0x00, 0x00, 0x05,
-+	0x72, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
-+	0x37, 0x00, 0x00, 0x09, 0x72, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x00,
-+	0x02, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x00, 0x03, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x00,
-+	0x00, 0x00, 0x00, 0x00, 0x38, 0x00, 0x00, 0x07, 0x72, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
-+	0x46, 0x02, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00,
-+	0x38, 0x00, 0x00, 0x07, 0x72, 0x20, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf6, 0x0f, 0x10, 0x00,
-+	0x00, 0x00, 0x00, 0x00, 0x46, 0x02, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x36, 0x00, 0x00, 0x05,
-+	0x82, 0x20, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3a, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
-+	0x3e, 0x00, 0x00, 0x01, 0x53, 0x54, 0x41, 0x54, 0x74, 0x00, 0x00, 0x00, 0x19, 0x00, 0x00, 0x00,
-+	0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x0d, 0x00, 0x00, 0x00,
-+	0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
-+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
-+	0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-+}
-+
-+func resolveCode() ([]byte, error) { return hdrResolveDXBC, nil }
-+
-+// FloatCanvas upgrades this window's existing flip chain once. Normal photos
-+// never pay for the FP16 scene buffer or its output pass before this point.
-+func (r *Renderer) FloatCanvas() (bool, bool) {
-+	r.hdr.wantDisable = false
-+	if r.hdr.failed || r.warp || r.aside != "" || r.pending {
-+		return r.hdr.enabled, r.hdr.monitorHDR.Load()
-+	}
-+	if !r.hdr.enabled {
-+		if !r.enableFloat() {
-+			return false, false
-+		}
-+	}
-+	mon, _, _ := monitorFromWindow.Call(r.hwnd, 2)
-+	now := time.Now().UnixNano()
-+	prevMon := r.hdr.monitor.Load()
-+	if prevMon == 0 {
-+		r.hdr.checked.Store(now)
-+		r.hdr.monitor.Store(mon)
-+		hdr := displayHDRForFactory(r.factory, mon)
-+		r.hdr.monitorHDR.Store(hdr)
-+		return true, hdr
-+	}
-+	if (mon != prevMon || now-r.hdr.checked.Load() > int64(2*time.Second)) && r.hdr.probing.CompareAndSwap(false, true) {
-+		r.hdr.checked.Store(now)
-+		r.hdr.monitor.Store(mon)
-+		fac := r.factory
-+		if fac != 0 {
-+			call(fac, 1) // IUnknown::AddRef
-+			go func(f, m uintptr) {
-+				defer func() {
-+					free(&f)
-+					r.hdr.probing.Store(false)
-+				}()
-+				r.hdr.monitorHDR.Store(displayHDRForFactory(f, m))
-+			}(fac, mon)
-+		} else {
-+			r.hdr.probing.Store(false)
-+		}
-+	}
-+	return true, r.hdr.monitorHDR.Load()
-+}
-+
-+func (r *Renderer) enableFloat() bool {
-+	if r.swapChain == 0 {
-+		if err := r.resize(1, 1); err != nil {
-+			return false
-+		}
-+	}
-+	var sc3 uintptr
-+	if failed(call(r.swapChain, 0, uintptr(unsafe.Pointer(&swap3ID)), uintptr(unsafe.Pointer(&sc3)))) {
-+		r.hdr.failed = true
-+		return false
-+	}
-+	defer free(&sc3)
-+	if r.hdr.ps == 0 {
-+		code, err := resolveCode()
-+		if err != nil || failed(call(r.device, devCreatePixelShader, uintptr(unsafe.Pointer(&code[0])), uintptr(len(code)), 0, uintptr(unsafe.Pointer(&r.hdr.ps)))) {
-+			r.hdr.failed = true
-+			return false
-+		}
-+	}
-+	var none [12]uintptr
-+	call(r.ctx, ctxPSSetShaderResources, 0, 12, uintptr(unsafe.Pointer(&none[0])))
-+	r.unbindBuffers()
-+	free(&r.rtv)
-+	r.held = false
-+	flags := uintptr(r.swapChainFlags())
-+	hr := call(r.swapChain, scResizeBuffers, 0, uintptr(r.bw), uintptr(r.bh), formatRGBA16Float, flags)
-+	if !failed(hr) {
-+		var support uint32
-+		r.hdr.enabled = !failed(call(sc3, 37, 1, uintptr(unsafe.Pointer(&support)))) && support&1 != 0 && !failed(call(sc3, 38, 1))
-+	}
-+	if r.hdr.enabled {
-+		for _, t := range []*texture{&r.grab, &r.backdrop[0], &r.backdrop[1], &r.blurTmp[0], &r.blurTmp[1]} {
-+			releaseTarget(t)
-+		}
-+		for i := range r.blurred {
-+			releaseTarget(&r.blurred[i])
-+		}
-+		r.blurred = nil
-+		for _, c := range r.canvases {
-+			freeCanvas(c)
-+		}
-+		r.canvases = nil
-+		if err := r.viewBuffers(r.w, r.h, r.bw, r.bh); err == nil {
-+			r.trimNeeded = true
-+			return true
-+		}
-+	}
-+	r.hdr.enabled = false
-+	r.hdr.failed = true
-+	r.releaseHDRTargets()
-+	free(&r.rtv)
-+	free(&r.hdr.ps)
-+	if !failed(hr) {
-+		call(r.swapChain, scResizeBuffers, 0, uintptr(r.bw), uintptr(r.bh), formatB8G8R8A8Unorm, flags)
-+		call(sc3, 38, 0)
-+	}
-+	if err := r.viewBuffers(r.w, r.h, r.bw, r.bh); err != nil {
-+		r.failed = err
-+	}
-+	return false
-+}
-+
-+// DisableFloatCanvas reverts the window's flip chain from FP16 scRGB back to
-+// 8-bit BGRA SDR and releases the FP16 offscreen scene buffer and targets.
-+func (r *Renderer) DisableFloatCanvas() {
-+	if !r.hdr.enabled || r.swapChain == 0 || r.bw <= 0 || r.bh <= 0 {
-+		r.hdr.wantDisable = false
-+		return
-+	}
-+	if r.aside != "" || r.pending {
-+		r.hdr.wantDisable = true
-+		return
-+	}
-+	r.hdr.wantDisable = false
-+	var sc3 uintptr
-+	if failed(call(r.swapChain, 0, uintptr(unsafe.Pointer(&swap3ID)), uintptr(unsafe.Pointer(&sc3)))) {
-+		return
-+	}
-+	defer free(&sc3)
-+	var none [12]uintptr
-+	call(r.ctx, ctxPSSetShaderResources, 0, 12, uintptr(unsafe.Pointer(&none[0])))
-+	r.unbindBuffers()
-+	r.releaseHDRTargets()
-+	free(&r.rtv)
-+	r.held = false
-+	r.hdr.enabled = false
-+	for _, t := range []*texture{&r.grab, &r.backdrop[0], &r.backdrop[1], &r.blurTmp[0], &r.blurTmp[1]} {
-+		releaseTarget(t)
-+	}
-+	for i := range r.blurred {
-+		releaseTarget(&r.blurred[i])
-+	}
-+	r.blurred = nil
-+	for _, c := range r.canvases {
-+		freeCanvas(c)
-+	}
-+	r.canvases = nil
-+	flags := uintptr(r.swapChainFlags())
-+	hr := call(r.swapChain, scResizeBuffers, 0, uintptr(r.bw), uintptr(r.bh), formatB8G8R8A8Unorm, flags)
-+	if !failed(hr) {
-+		call(sc3, 38, 0)
-+	} else {
-+		r.hdr.enabled = true
-+	}
-+	if err := r.viewBuffers(r.w, r.h, r.bw, r.bh); err != nil {
-+		r.failed = err
-+	}
-+	r.trimNeeded = true
-+}
-+
-+func releaseTarget(t *texture)         { free(&t.rtv); free(&t.srv); free(&t.tex); *t = texture{} }
-+func (r *Renderer) releaseHDRTargets() { free(&r.hdr.back); releaseTarget(&r.hdr.scene) }
-+
-+func (r *Renderer) resolveHDR(part *gpu.Part) {
-+	ctx := r.ctx
-+	call(ctx, ctxOMSetBlendState, 0, 0, 0xffffffff)
-+	call(ctx, ctxRSSetState, r.raster)
-+	call(ctx, ctxIASetInputLayout, 0)
-+	call(ctx, ctxIASetPrimitiveTopology, topologyTriangleStrip)
-+	call(ctx, ctxVSSetShader, r.passVS, 0, 0)
-+	call(ctx, ctxOMSetRenderTargets, 1, uintptr(unsafe.Pointer(&r.hdr.back)), 0)
-+	vp := viewport{W: float32(r.bw), H: float32(r.bh), MaxDepth: 1}
-+	call(ctx, ctxRSSetViewports, 1, uintptr(unsafe.Pointer(&vp)))
-+	call(ctx, ctxPSSetShader, r.hdr.ps, 0, 0)
-+	call(ctx, ctxPSSetShaderResources, 4, 1, uintptr(unsafe.Pointer(&r.hdr.scene.srv)))
-+	if part != nil && len(part.Rects) > 0 {
-+		for _, sc := range part.Rects {
-+			if sc.Empty() {
-+				continue
-+			}
-+			call(ctx, ctxRSSetScissorRects, 1, uintptr(unsafe.Pointer(&sc)))
-+			call(ctx, ctxDrawInstanced, 4, 1, 0, 0)
-+		}
-+	} else {
-+		sc := gpu.Scissor{Right: int32(r.bw), Bottom: int32(r.bh)}
-+		call(ctx, ctxRSSetScissorRects, 1, uintptr(unsafe.Pointer(&sc)))
-+		call(ctx, ctxDrawInstanced, 4, 1, 0, 0)
-+	}
-+	var none uintptr
-+	call(ctx, ctxPSSetShaderResources, 4, 1, uintptr(unsafe.Pointer(&none)))
-+}
-+
-+func displayHDRForFactory(factory, monitor uintptr) bool {
-+	if factory == 0 {
-+		return false
-+	}
-+	for a := uintptr(0); ; a++ {
-+		var adapter uintptr
-+		if failed(call(factory, 7, a, uintptr(unsafe.Pointer(&adapter)))) {
-+			return false
-+		}
-+		found, hdr := adapterHDR(adapter, monitor)
-+		free(&adapter)
-+		if found {
-+			return hdr
-+		}
-+	}
-+}
-+
-+func adapterHDR(adapter, monitor uintptr) (bool, bool) {
-+	for i := uintptr(0); ; i++ {
-+		var output, six uintptr
-+		if failed(call(adapter, 7, i, uintptr(unsafe.Pointer(&output)))) {
-+			return false, false
-+		}
-+		hr := call(output, 0, uintptr(unsafe.Pointer(&output6ID)), uintptr(unsafe.Pointer(&six)))
-+		free(&output)
-+		if failed(hr) {
-+			continue
-+		}
-+		var d struct {
-+			Name               [32]uint16
-+			Rect               [4]int32
-+			Attached, Rotation uint32
-+			Monitor            uintptr
-+			Bits, Space        uint32
-+			Colorimetry        [11]float32
-+		}
-+		hr = call(six, 27, uintptr(unsafe.Pointer(&d)))
-+		free(&six)
-+		if !failed(hr) && d.Monitor == monitor {
-+			return true, d.Space == 12
-+		}
-+	}
-+}
---- /dev/null
-+++ b/internal/gpu/d3d11/hdr_capture_windows.go
-@@ -0,0 +1,50 @@
-+//go:build windows && aicsiy_hdrtest
-+
-+package d3d11
-+
-+import (
-+	"fmt"
-+	"runtime"
-+	"unsafe"
-+
-+	"github.com/egoist/mygo/internal/scene"
-+)
-+
-+// CaptureFloat draws a real UI scene through the composed window swap chain and
-+// returns the first scanline's scRGB FP16 texels to the integration test.
-+func CaptureFloat(s *scene.Scene) ([]uint16, error) {
-+	runtime.LockOSThread()
-+	defer runtime.UnlockOSThread()
-+	hwnd, err := newHiddenWindow(s.Width, s.Height)
-+	if err != nil {
-+		return nil, err
-+	}
-+	defer destroyWindow(hwnd)
-+	r, err := NewComposed(hwnd)
-+	if err != nil {
-+		return nil, err
-+	}
-+	defer r.Release()
-+	if ok, _ := r.FloatCanvas(); !ok {
-+		return nil, fmt.Errorf("cannot enable FP16")
-+	}
-+	if err = r.draw(s); err != nil {
-+		return nil, err
-+	}
-+	var back, staging uintptr
-+	if failed(call(r.swapChain, scGetBuffer, 0, uintptr(unsafe.Pointer(&iidID3D11Texture2D)), uintptr(unsafe.Pointer(&back)))) {
-+		return nil, fmt.Errorf("GetBuffer")
-+	}
-+	defer free(&back)
-+	desc := texture2DDesc{Width: uint32(r.bw), Height: uint32(r.bh), MipLevels: 1, ArraySize: 1, Format: formatRGBA16Float, SampleCount: 1, Usage: 3, CPUAccessFlags: 0x20000}
-+	if failed(call(r.device, devCreateTexture2D, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&staging)))) {
-+		return nil, fmt.Errorf("create staging texture")
-+	}
-+	defer free(&staging)
-+	call(r.ctx, 47, staging, back)
-+	var m mapped
-+	if failed(call(r.ctx, ctxMap, staging, 0, 1, 0, uintptr(unsafe.Pointer(&m)))) {
-+		return nil, fmt.Errorf("map")
-+	}
-+	defer call(r.ctx, ctxUnmap, staging, 0)
-+	return append([]uint16(nil), unsafe.Slice((*uint16)(ptr(m.Data)), s.Width*4)...), nil
-+}
---- /dev/null
-+++ b/ui/hdr_capture_windows.go
-@@ -0,0 +1,7 @@
-+//go:build windows && aicsiy_hdrtest
-+
-+package ui
-+
-+import "github.com/egoist/mygo/internal/gpu/d3d11"
-+
-+func (t *Tester) CaptureFloat() ([]uint16, error) { return d3d11.CaptureFloat(t.h.last) }
---- a/internal/shaderir/program.go
-+++ b/internal/shaderir/program.go
-@@ -78,6 +78,7 @@ type Program struct {
- }
- 
- type Func struct {
-+	Name      string
- 	Index     int
- 	InParams  []Type
- 	OutParams []Type
 --- a/internal/shader/shader.go
 +++ b/internal/shader/shader.go
-@@ -458,6 +458,7 @@ func (cs *compileState) parse(fs *token.FileSet, block *block, name string, f *a
+@@ -458,6 +458,7 @@ func (cs *compileState) parse(f *ast.File) {
  			name: n,
  			pos:  d.Pos(),
  			ir: shaderir.Func{
@@ -1748,7 +2148,7 @@
  				Index:     len(cs.funcs),
  				InParams:  inT,
  				OutParams: outT,
-@@ -718,6 +719,7 @@ func (cs *compileState) parseDecl(block *block, d ast.Decl) ([]shaderir.Stmt, bo
+@@ -718,6 +719,7 @@ func (cs *compileState) parseDecl(b *block, fname string, d ast.Decl) ([]shaderi
  				if cs.funcs[i].pos == d.Pos() {
  					// Index is already determined by the provisional parsing.
  					f.ir.Index = cs.funcs[i].ir.Index
@@ -1756,32 +2156,9 @@
  					cs.funcs[i] = f
  					break
  				}
---- a/internal/gpu/d3d11/effect.hlsl
-+++ b/internal/gpu/d3d11/effect.hlsl
-@@ -57,17 +57,17 @@ PSOut effectps(VSOut i) {
- 	e.transform1 = i.transform1;
- 	e.transform2 = i.transform2;
- 	float4 res;
-+	float4 c = effect(i.pt.xy, e);
- 	if (i.params.y > 0.5) {
- 		// A mask glyph a shader fills (scene.EffectOp.Glyphs), as ps
- 		// draws one, its paint the shader's color.
--		float4 c = effect(i.pt.xy, e);
- 		float glyphCov = i.transform0.w > 0.5 ? localCoverage(i.pt.xy, i.rect, float4(0, 0, 0, 0), 1, fr) : 1;
- 		res = c * (textCoverage(sampleLocal(maskTex, i.pt.zw, i.widths, i.transform0.w).r, unpremul(c), i.inner.x,
- 								i.inner.y, i.radii) *
- 				   glyphCov * clipCoverage(i) * i.params.w);
- 	} else {
--		res = effect(i.pt.xy, e) *
--			  (localCoverage(i.pt.xy, i.rect, i.radii, i.transform0.w, fr) * clipCoverage(i) * i.params.w);
-+		res = c *
-+			  (localCoverage(i.pt.xy, i.rect, i.radii, i.transform0.w, fr) * clipCoverage(i) * i.params.w);
- 	}
- 	PSOut o;
- 	o.color = res;
 --- a/internal/shaderir/hlsl/fragment.go
 +++ b/internal/shaderir/hlsl/fragment.go
-@@ -65,7 +65,27 @@ func Fragment(p *shaderir.Program, name string, cbuffer, texture int, instance s
+@@ -65,9 +65,32 @@ func Fragment(p *shaderir.Program, name string, cbuffer, texture int, instance s
  	}
  	for _, f := range funcs {
  		lines = append(lines, "")
@@ -1808,11 +2185,13 @@
 +		}
  		lines = append(lines, c.function(lib, f, false)...)
  	}
-+
-+	// Keep existing entry generation unchanged below.
  
++	// Keep existing entry generation unchanged below.
++
  	var params, args []string
-@@ -94,3 +114,23 @@ func Fragment(p *shaderir.Program, name string, cbuffer, texture int, instance s
+ 	for i, t := range entry.InParams {
+ 		n := "position"
+@@ -94,3 +117,23 @@ func Fragment(p *shaderir.Program, name string, cbuffer, texture int, instance s
  	ls = regexp.MustCompile(`\n\n+`).ReplaceAllString(ls, "\n\n")
  	return strings.TrimSpace(ls) + "\n"
  }
@@ -1836,298 +2215,19 @@
 +	}
 +	return idx, sizesIdx, true
 +}
---- a/internal/gpu/d3d11/effectcache.go
-+++ b/internal/gpu/d3d11/effectcache.go
-@@ -38,6 +38,18 @@ func PrecompileEffect(src string) {
- 	}()
+--- a/internal/shaderir/program.go
++++ b/internal/shaderir/program.go
+@@ -78,6 +78,7 @@ type Program struct {
  }
  
-+// EffectCompiled reports whether src's DXBC bytecode has finished compiling or
-+// loading from disk cache, allowing callers to avoid blocking the UI thread.
-+func EffectCompiled(src string) bool {
-+	effects.mu.Lock()
-+	var e *effectEntry
-+	if effects.byKey != nil {
-+		e = effects.byKey[src]
-+	}
-+	effects.mu.Unlock()
-+	return e != nil && e.ready.Load()
-+}
-+
- // sharedEffectCode returns the code of an effect's pixel shader from the
- // cache, once PrecompileEffect made it, from any goroutine.
- var sharedEffectCode atomic.Pointer[func(src string) ([]byte, error)]
-@@ -68,10 +81,11 @@ var effects effectCache
- type effectEntry struct {
- 	c    *effectCache
- 	src  string
--	once sync.Once
--	code []byte
--	err  error
-+	once  sync.Once
-+	ready atomic.Bool
-+	code  []byte
-+	err   error
- }
- 
- // entry returns the entry of src, created the first time.
-@@ -100,6 +114,7 @@ const effectFlags = "ps_4_0 effectps O3 IEEE\n"
- // run compiles e once, or reads its code from the disk.
- func (e *effectEntry) run() {
- 	e.once.Do(func() {
-+		defer e.ready.Store(true)
- 		full := EffectSource(e.src)
- 		var path string
- 		if e.c.dir != "" {
-@@ -128,6 +143,9 @@ func validDXBC(b []byte) bool {
- // user, as Windows' own shader cache (D3DSCache) is, since the files'
- // names are the SHA-256 of what they compiled from.
- func effectCacheDir() string {
-+	if dir := os.Getenv("MYGO_SHADER_CACHE_DIR"); dir != "" {
-+		return dir
-+	}
- 	dir, err := os.UserCacheDir()
- 	if err != nil {
- 		return ""
---- a/ui/shader/code_windows.go
-+++ b/ui/shader/code_windows.go
-@@ -36,3 +36,8 @@ float4 effect(float2 p, Effect e) {
- 	d3d11.PrecompileEffect(fx.HLSL.Source)
- 	return hlsl.UniformLanes(p)
- }
-+
-+// Compiled reports whether s's GPU shader bytecode has finished compiling or loading from disk.
-+func (s *Shader) Compiled() bool {
-+	return s != nil && s.fx != nil && d3d11.EffectCompiled(s.fx.HLSL.Source)
-+}
---- a/internal/gpu/d3d11/shader.go
-+++ b/internal/gpu/d3d11/shader.go
-@@ -93,7 +93,7 @@
- // with the compiler Windows has.
- func shaderCode() (code shaders, err error) {
- 	if sourceSum() == shaderSum && !compileShaders {
--		return shaders{vertexShader, pixelShader, passVertexShader, downShader, blurShader}, nil
-+		return coreShaderCode(), nil
- 	}
- 	for _, f := range []struct {
- 		code          *[]byte
---- /dev/null
-+++ b/ui/precompiled_shader.go
-@@ -0,0 +1,112 @@
-+package ui
-+
-+import (
-+	"math"
-+
-+	"github.com/egoist/mygo/internal/scene"
-+)
-+
-+// PrecompiledShaderSpec describes a GPU fragment shader compiled ahead of time
-+// so callers can draw it via Painter.ShaderEffect without importing ui/shader.
-+type PrecompiledShaderSpec struct {
-+	Name     string
-+	HLSL     string
-+	DXBC     []byte // optional; if non-empty with matching DXBCSum, skips PrecompileEffect
-+	DXBCSum  string
-+	Lanes    []int32
-+	CBSize   int
-+	Words    int
-+	Backdrop bool
-+}
-+
-+// PrecompiledShader draws a precompiled GPU shader through Painter.ShaderEffect.
-+type PrecompiledShader struct {
-+	fx        *scene.Effect
-+	words     int
-+	backdrop  bool
-+	dxbcValid bool
-+}
-+
-+// Bridge uniform word offsets matching mygo/ui/shader.
-+const (
-+	precompiledMaxImages     = 4
-+	precompiledBackdropImage = 2
-+	precompiledScaleWord     = 2*precompiledMaxImages + 2
-+	precompiledInsetWord     = precompiledScaleWord + 1
-+	precompiledRow0Word      = precompiledInsetWord + 2
-+	precompiledRow1Word      = precompiledRow0Word + 3
-+	precompiledAreaWord      = precompiledRow1Word + 3
-+	precompiledInstanceWord  = precompiledAreaWord + 4
-+	precompiledBridgeWords   = precompiledInstanceWord + 20
-+)
-+
-+// NewPrecompiledShader constructs a PrecompiledShader from spec and triggers
-+// background HLSL compilation on Windows when precompiled DXBC is absent or stale.
-+func NewPrecompiledShader(spec PrecompiledShaderSpec) *PrecompiledShader {
-+	lanes := append([]int32(nil), spec.Lanes...)
-+	dxbc := append([]byte(nil), spec.DXBC...)
-+	fx := &scene.Effect{
-+		Name:     spec.Name,
-+		Backdrop: spec.Backdrop,
-+		HLSL: scene.EffectCode{
-+			Source:   spec.HLSL,
-+			Compiled: dxbc,
-+			Sum:      spec.DXBCSum,
-+		},
-+		Shader: &scene.ShaderLayout{
-+			Lanes: lanes,
-+			Size:  spec.CBSize,
-+		},
-+	}
-+	words := spec.Words
-+	if words < precompiledBridgeWords {
-+		words = precompiledBridgeWords
-+	}
-+	dxbcValid := precompiledDXBCValid(fx)
-+	s := &PrecompiledShader{
-+		fx:        fx,
-+		words:     words,
-+		backdrop:  spec.Backdrop,
-+		dxbcValid: dxbcValid,
-+	}
-+	if !dxbcValid {
-+		precompileShaderEffect(fx)
-+	}
-+	return s
-+}
-+
-+// Compiled reports whether s's GPU shader bytecode is ready without blocking.
-+func (s *PrecompiledShader) Compiled() bool {
-+	if s == nil {
-+		return false
-+	}
-+	if s.dxbcValid {
-+		return true
-+	}
-+	return precompiledShaderCompiled(s.fx)
-+}
-+
-+// Draw fills r with s, populating MyGo's 43 bridge words and copying user
-+// uniform words from allWords[43:].
-+func (s *PrecompiledShader) Draw(p *Painter, r Rect, radius, backdropBlur float32, allWords []uint32, images [4]*Bitmap) {
-+	if s == nil || s.fx == nil || p == nil {
-+		return
-+	}
-+	words := p.EffectWords(s.words)
-+	if len(allWords) > precompiledBridgeWords {
-+		copy(words[precompiledBridgeWords:], allWords[precompiledBridgeWords:])
-+	}
-+	for i, b := range images {
-+		if b != nil {
-+			w, h := b.Size()
-+			words[2*i], words[2*i+1] = math.Float32bits(float32(w)), math.Float32bits(float32(h))
-+		}
-+	}
-+	words[precompiledScaleWord-2], words[precompiledScaleWord-1] = math.Float32bits(r.W), math.Float32bits(r.H)
-+	words[precompiledScaleWord] = math.Float32bits(p.Scale())
-+	var blur float32
-+	if s.backdrop {
-+		blur = max(backdropBlur, 0) * p.Scale()
-+		bk := p.EffectBackdrop(r, blur, Point{})
-+		i := precompiledBackdropImage
-+		words[2*i], words[2*i+1] = math.Float32bits(float32(bk.W)), math.Float32bits(float32(bk.H))
-+		for k, x := range bk.ToFrame[0] {
-+			words[precompiledRow0Word+k] = math.Float32bits(x)
-+		}
-+		for k, x := range bk.ToFrame[1] {
-+			words[precompiledRow1Word+k] = math.Float32bits(x)
-+		}
-+		words[precompiledAreaWord], words[precompiledAreaWord+1], words[precompiledAreaWord+2] =
-+			math.Float32bits(bk.Origin[0]), math.Float32bits(bk.Origin[1]), math.Float32bits(bk.Down)
-+	}
-+	p.ShaderEffect(s.fx, r, radius, ShaderInput{Uniforms: words, Images: images, Blur: blur})
-+}
---- /dev/null
-+++ b/ui/precompiled_shader_windows.go
-@@ -0,0 +1,33 @@
-+//go:build windows
-+
-+package ui
-+
-+import (
-+	"github.com/egoist/mygo/internal/gpu"
-+	"github.com/egoist/mygo/internal/gpu/d3d11"
-+	"github.com/egoist/mygo/internal/scene"
-+)
-+
-+func precompiledDXBCValid(fx *scene.Effect) bool {
-+	if fx == nil || len(fx.HLSL.Compiled) == 0 || fx.HLSL.Sum == "" {
-+		return false
-+	}
-+	return fx.HLSL.Sum == gpu.SourceSum(d3d11.EffectSource(fx.HLSL.Source))
-+}
-+
-+func precompileShaderEffect(fx *scene.Effect) {
-+	if fx == nil || fx.HLSL.Source == "" || precompiledDXBCValid(fx) {
-+		return
-+	}
-+	d3d11.PrecompileEffect(fx.HLSL.Source)
-+}
-+
-+func precompiledShaderCompiled(fx *scene.Effect) bool {
-+	if fx == nil {
-+		return false
-+	}
-+	if precompiledDXBCValid(fx) {
-+		return true
-+	}
-+	return fx.HLSL.Source != "" && d3d11.EffectCompiled(fx.HLSL.Source)
-+}
-+
-+// CompileEffectDXBC compiles an effect HLSL fragment to D3D11 DXBC bytecode
-+// and returns the source sum validated by d3d11.Renderer.effectShader.
-+func CompileEffectDXBC(hlsl string) (dxbc []byte, sum string, err error) {
-+	dxbc, err = d3d11.CompileEffect(hlsl)
-+	if err != nil {
-+		return nil, "", err
-+	}
-+	return dxbc, gpu.SourceSum(d3d11.EffectSource(hlsl)), nil
-+}
---- /dev/null
-+++ b/ui/precompiled_shader_other.go
-@@ -0,0 +1,11 @@
-+//go:build !windows
-+
-+package ui
-+
-+import "github.com/egoist/mygo/internal/scene"
-+
-+func precompiledDXBCValid(*scene.Effect) bool { return false }
-+
-+func precompileShaderEffect(*scene.Effect) {}
-+
-+func precompiledShaderCompiled(fx *scene.Effect) bool { return fx != nil }
-+
-+func CompileEffectDXBC(string) ([]byte, string, error) { return nil, "", nil }
---- a/ui/shader/shader.go
-+++ b/ui/shader/shader.go
-@@ -637,3 +637,23 @@
- // white is the color the shapes a shader fills are painted with, whose
- // coverage it multiplies.
- var white = ui.Color{R: 255, G: 255, B: 255, A: 255}
-+
-+// ExportPrecompiled returns the compiled HLSL source, constant-buffer lane
-+// offsets, constant-buffer size, total uniform word count, backdrop flag, and
-+// non-internal uniform word offsets of s.
-+func (s *Shader) ExportPrecompiled() (hlsl string, lanes []int32, cbSize int, words int, backdrop bool, uniforms map[string]int) {
-+	if s == nil || s.fx == nil {
-+		return "", nil, 0, 0, false, nil
-+	}
-+	if s.fx.Shader != nil {
-+		lanes = append([]int32(nil), s.fx.Shader.Lanes...)
-+		cbSize = s.fx.Shader.Size
-+	}
-+	uniforms = make(map[string]int, len(s.uniforms))
-+	for name, u := range s.uniforms {
-+		if len(name) > 0 && name[0] != '_' {
-+			uniforms[name] = u.word
-+		}
-+	}
-+	return s.fx.HLSL.Source, lanes, cbSize, s.words, s.backdrop, uniforms
-+}
+ type Func struct {
++	Name      string
+ 	Index     int
+ 	InParams  []Type
+ 	OutParams []Type
 --- a/internal/text/dwrite_windows.go
 +++ b/internal/text/dwrite_windows.go
-@@ -19,7 +19,6 @@
+@@ -19,7 +19,6 @@ import (
  
  	"github.com/ebitengine/purego"
  	"github.com/egoist/mygo/internal/scene"
@@ -2135,7 +2235,7 @@
  )
  
  // DirectWrite lays out paragraphs with IDWriteTextLayout, which finds the
-@@ -1636,7 +1635,7 @@
+@@ -1636,7 +1635,7 @@ func emojiCluster(u16 []uint16) bool {
  	if utf16.IsSurrogate(r) && len(u16) > 1 {
  		r = utf16.DecodeRune(r, rune(u16[1]))
  	}
@@ -2144,7 +2244,7 @@
  }
  
  // textGlyph returns the font and glyph that draw glyph id of a run of a
-@@ -2200,3 +2199,55 @@
+@@ -2200,3 +2199,55 @@ func (e *dwrite) forgetFonts() {
  
  // releaseFonts releases the faces of the Fonts nothing refers to.
  func (e *dwrite) releaseFonts() { e.releaseDead(release) }
@@ -2200,193 +2300,84 @@
 +	}
 +	return false
 +}
---- a/bridge.go
-+++ b/bridge.go
+--- a/internal/windows/app.go
++++ b/internal/windows/app.go
+@@ -435,6 +435,11 @@ func (b *Backend) appMessage(m uint32, wp, lp uintptr) (uintptr, bool) {
+ 		}
+ 		return 0, false
+ 	case wmDisplayChange:
++		for _, w := range b.windows {
++			if w != nil && w.surface != nil {
++				w.surface.displayChanged()
++			}
++		}
+ 		b.h.DisplaysChanged()
+ 		return 0, false
+ 	case wmTimer:
+@@ -457,6 +462,7 @@ func (b *Backend) appMessage(m uint32, wp, lp uintptr) (uintptr, bool) {
+ 	case wmEndSession:
+ 		if wp != 0 {
+ 			b.h.Terminating()
++			b.Quit()
+ 		}
+ 		return 0, true
+ 	}
+--- a/internal/windows/auth.go
++++ b/internal/windows/auth.go
 @@ -1,4 +1,4 @@
--//go:build !js
-+//go:build !js && !mygo_nowebview
+-//go:build windows && (amd64 || arm64)
++//go:build windows && (amd64 || arm64) && !mygo_nowebview
  
- package mygo
+ package windows
  
---- a/ipc.go
-+++ b/ipc.go
+--- a/internal/windows/content_rules.go
++++ b/internal/windows/content_rules.go
 @@ -1,4 +1,4 @@
--//go:build !js
-+//go:build !js && !mygo_nowebview
+-//go:build windows && (amd64 || arm64)
++//go:build windows && (amd64 || arm64) && !mygo_nowebview
  
- package mygo
+ package windows
  
---- a/channel.go
-+++ b/channel.go
+--- a/internal/windows/context_menu.go
++++ b/internal/windows/context_menu.go
 @@ -1,4 +1,4 @@
--//go:build !js
-+//go:build !js && !mygo_nowebview
+-//go:build windows && (amd64 || arm64)
++//go:build windows && (amd64 || arm64) && !mygo_nowebview
  
- package mygo
+ package windows
  
---- a/protocol.go
-+++ b/protocol.go
+--- a/internal/windows/cookies.go
++++ b/internal/windows/cookies.go
 @@ -1,4 +1,4 @@
--//go:build !js
-+//go:build !js && !mygo_nowebview
+-//go:build windows && (amd64 || arm64)
++//go:build windows && (amd64 || arm64) && !mygo_nowebview
  
- package mygo
+ package windows
  
---- a/typescript.go
-+++ b/typescript.go
+--- a/internal/windows/scheme_stream.go
++++ b/internal/windows/scheme_stream.go
 @@ -1,4 +1,4 @@
--//go:build !js
-+//go:build !js && !mygo_nowebview
+-//go:build windows && (amd64 || arm64)
++//go:build windows && (amd64 || arm64) && !mygo_nowebview
  
- package mygo
+ package windows
  
---- a/updater.go
-+++ b/updater.go
-@@ -1,4 +1,4 @@
--//go:build !js
-+//go:build !js && !mygo_nowebview
+--- a/internal/windows/surface.go
++++ b/internal/windows/surface.go
+@@ -685,6 +685,10 @@ func (s *surface) placeIME() {
+ 	procImmSetCandidateWindow.Call(himc, uintptr(unsafe.Pointer(&cand)))
+ }
  
- package mygo
- 
---- /dev/null
-+++ b/nowebview.go
-@@ -0,0 +1,133 @@
-+//go:build !js && mygo_nowebview
-+
-+package mygo
-+
-+import (
-+	"context"
-+	"errors"
-+	"fmt"
-+	"io"
-+	"strings"
-+	"time"
-+
-+	"github.com/egoist/mygo/internal/platform"
-+)
-+
-+// Builds with -tags mygo_nowebview show native UI only: no webview bridge,
-+// IPC reflection/tsgen init, custom HTTP scheme handlers, or self-updater.
-+
-+// bridge stubs (bridge.go)
-+func (w *Window) bridgeScript() string                  { return "" }
-+func (w *Window) pageScripts() []platform.UserScript    { return nil }
-+func pagesLocaleChanged(string)                         {}
-+func decodeResult(raw []byte, v any) error              { return errNoPage }
-+func (w *Window) eval(context.Context, string) ([]byte, error) { return nil, errNoPage }
-+func (w *Window) sendTitleBar()                         {}
-+func (w *Window) sendActive()                           {}
-+func (w *Window) zoomChanged()                          {}
-+func (w *Window) handleMessage(string)                  {}
-+func findScript(string, FindOptions) string             { return "" }
-+func preferencesScript() string                         { return "" }
-+func sendPreferences()                                  {}
-+
-+// ipc stubs (ipc.go)
-+func Bind(services ...any)                        {}
-+func BindAs(name string, service any)             {}
-+func bind(name string, svc any, internal bool) error { return nil }
-+
-+type callerKey struct{}
-+
-+func CallerWindow(ctx context.Context) *Window {
-+	w, _ := ctx.Value(callerKey{}).(*Window)
-+	return w
++func (s *surface) displayChanged() {
++	s.send(platform.SurfaceEvent{Kind: platform.SurfaceDisplayChanged})
 +}
 +
-+type pageKey struct{}
-+
-+func CallerPage(ctx context.Context) *Page {
-+	p, _ := ctx.Value(pageKey{}).(*Page)
-+	return p
-+}
-+
-+type Event[T any] struct {
-+	name string
-+}
-+
-+func NewEvent[T any](name string) *Event[T] {
-+	if strings.HasPrefix(name, "mygo:") {
-+		panic(fmt.Sprintf("mygo: event %q: names starting with \"mygo:\" are reserved", name))
-+	}
-+	return &Event[T]{name: name}
-+}
-+
-+func (e *Event[T]) Name() string { return e.name }
-+func (e *Event[T]) Emit(w *Window, _ T) error {
-+	if w.IsDestroyed() {
-+		return errDestroyed
-+	}
-+	return nil
-+}
-+func (e *Event[T]) EmitPage(p *Page, _ T) error {
-+	if p == nil || p.w.IsDestroyed() {
-+		return errDestroyed
-+	}
-+	return nil
-+}
-+func (e *Event[T]) Broadcast(T) error { return nil }
-+
-+func encodeEvent(string, any) (message, error) { return message{}, errNoPage }
-+
-+// channel stubs (channel.go)
-+type Channel[T any] struct{}
-+
-+var ErrChannelClosed = errors.New("mygo: channel closed")
-+
-+func (ch *Channel[T]) Send(T) error { return ErrChannelClosed }
-+func (ch *Channel[T]) Close()       {}
-+
-+type channel struct{}
-+
-+// protocol stubs (protocol.go)
-+type ProtocolModule struct{}
-+
-+var Protocol = &ProtocolModule{}
-+
-+func (p *ProtocolModule) Unhandle(string)                 {}
-+func (p *ProtocolModule) IsHandled(string) bool           { return false }
-+func (p *ProtocolModule) schemes() []string               { return nil }
-+func (h *windowHandler) SchemeRequest(*platform.SchemeRequest) {}
-+func (h *windowHandler) SchemeDownload(string)            {}
-+
-+// typescript stubs (typescript.go)
-+func GenerateTypeScript() ([]byte, error) { return nil, platform.ErrUnsupported }
-+func WriteTypeScript(string) error        { return nil }
-+func writeClient(string) error            { return nil }
-+
-+// updater stubs (updater.go)
-+type UpdaterModule struct{}
-+
-+var Updater = &UpdaterModule{}
-+
-+var ErrUpdatesDisabled = errors.New("mygo: updates are not enabled for this build")
-+
-+type Update struct {
-+	Version string
-+	Notes   string
-+	Date    time.Time
-+}
-+
-+type UpdateSource interface {
-+	Manifest(ctx context.Context, prereleases bool) (io.ReadCloser, error)
-+	Open(ctx context.Context, url string) (io.ReadCloser, error)
-+}
-+
-+func (u *UpdaterModule) Enabled() bool                      { return false }
-+func (u *UpdaterModule) Check(context.Context) (*Update, error) { return nil, ErrUpdatesDisabled }
-+func (u *UpdaterModule) SetSource(UpdateSource)             {}
-+func (u *UpdaterModule) SetPrereleases(bool)                {}
-+func (u *UpdaterModule) Prereleases() bool                  { return false }
-+func (up *Update) Install(context.Context, func(downloaded, total int64)) error {
-+	return ErrUpdatesDisabled
-+}
-+func relaunchNow()          {}
-+func cleanUpdateLeftovers() {}
+ func (s *surface) send(ev platform.SurfaceEvent) bool {
+ 	if ev.Kind == platform.PointerDown || ev.Kind == platform.SurfaceBlur {
+ 		s.clientComposition.Reset()
 --- a/internal/windows/titlebar.go
 +++ b/internal/windows/titlebar.go
-@@ -9,7 +9,6 @@
+@@ -9,7 +9,6 @@ import (
  	"strings"
  	"unsafe"
  
@@ -2394,7 +2385,7 @@
  	"github.com/egoist/mygo/internal/platform"
  )
  
-@@ -164,10 +163,6 @@
+@@ -164,10 +163,6 @@ func (w *window) TitleBar() platform.TitleBar {
  	return platform.TitleBar{Height: h, Right: captionButtonWidth * len(w.shownButtons()), Bottom: h}
  }
  
@@ -2413,7 +2404,7 @@
  
  package windows
  
-@@ -21,6 +21,7 @@
+@@ -21,6 +21,7 @@ import (
  	"unsafe"
  
  	"github.com/egoist/mygo/internal/accelerator"
@@ -2421,7 +2412,7 @@
  	"github.com/egoist/mygo/internal/platform"
  	"github.com/egoist/mygo/internal/schemehost"
  	"github.com/egoist/mygo/internal/schemestream"
-@@ -1550,3 +1551,7 @@
+@@ -1550,3 +1551,7 @@ func (w *window) openScript() string {
  	};
  })();`
  }
@@ -2429,73 +2420,9 @@
 +// titleBarScript tells the first page the room of the window controls, at
 +// document start.
 +func (w *window) titleBarScript() string { return bridge.TitleBarScript(w.TitleBar(), w.opts.Zoom) }
---- a/internal/windows/webview_embed.go
-+++ b/internal/windows/webview_embed.go
-@@ -1,4 +1,4 @@
--//go:build windows && (amd64 || arm64)
-+//go:build windows && (amd64 || arm64) && !mygo_nowebview
- 
- package windows
- 
---- a/internal/windows/webview_keys.go
-+++ b/internal/windows/webview_keys.go
-@@ -1,4 +1,4 @@
--//go:build windows && (amd64 || arm64)
-+//go:build windows && (amd64 || arm64) && !mygo_nowebview
- 
- package windows
- 
---- a/internal/windows/cookies.go
-+++ b/internal/windows/cookies.go
-@@ -1,4 +1,4 @@
--//go:build windows && (amd64 || arm64)
-+//go:build windows && (amd64 || arm64) && !mygo_nowebview
- 
- package windows
- 
---- a/internal/windows/content_rules.go
-+++ b/internal/windows/content_rules.go
-@@ -1,4 +1,4 @@
--//go:build windows && (amd64 || arm64)
-+//go:build windows && (amd64 || arm64) && !mygo_nowebview
- 
- package windows
- 
---- a/internal/windows/auth.go
-+++ b/internal/windows/auth.go
-@@ -1,4 +1,4 @@
--//go:build windows && (amd64 || arm64)
-+//go:build windows && (amd64 || arm64) && !mygo_nowebview
- 
- package windows
- 
---- a/internal/windows/context_menu.go
-+++ b/internal/windows/context_menu.go
-@@ -1,4 +1,4 @@
--//go:build windows && (amd64 || arm64)
-+//go:build windows && (amd64 || arm64) && !mygo_nowebview
- 
- package windows
- 
---- a/internal/windows/scheme_stream.go
-+++ b/internal/windows/scheme_stream.go
-@@ -1,4 +1,4 @@
--//go:build windows && (amd64 || arm64)
-+//go:build windows && (amd64 || arm64) && !mygo_nowebview
- 
- package windows
- 
---- a/internal/windows/webview2_options.go
-+++ b/internal/windows/webview2_options.go
-@@ -1,4 +1,4 @@
--//go:build windows && (amd64 || arm64)
-+//go:build windows && (amd64 || arm64) && !mygo_nowebview
- 
- package windows
- 
 --- a/internal/windows/webview2_env_off.go
 +++ b/internal/windows/webview2_env_off.go
-@@ -4,21 +4,55 @@
+@@ -4,15 +4,15 @@ package windows
  
  import (
  	"errors"
@@ -2514,10 +2441,10 @@
  const webViewBuilt = false
  
  // backendName is the backend's Name.
- const backendName = "windows"
+@@ -20,6 +20,40 @@ const backendName = "windows"
  
  var errBuiltWithoutWebView = errors.New("mygo: built with the tag mygo_nowebview, the app shows native UI only (WindowOptions.Content), not web pages")
-+
+ 
 +const (
 +	timerWebView    = 2
 +	timerCookieView = 4
@@ -2551,10 +2478,11 @@
 +
 +func (r *cookieRequest) finish([]platform.Cookie, error) {}
 +func (l *webLayer) commit()                              {}
- 
++
  // startEnvironment fails: a window or web view that shows a page, and a
  // cookie call, report errBuiltWithoutWebView (NewWindow panics with it).
-@@ -28,3 +62,145 @@
+ func (b *Backend) startEnvironment(*platform.WindowOptions) error {
+@@ -28,3 +62,145 @@ func (b *Backend) startEnvironment(*platform.WindowOptions) error {
  
  // WebViewAvailable reports false: the app was built without WebView2.
  func (b *Backend) WebViewAvailable() bool { return false }
@@ -2700,397 +2628,919 @@
 +	}
 +	return b.String()
 +}
---- a/plugins/glass/group.go
-+++ b/plugins/glass/group.go
-@@ -1,3 +1,5 @@
-+//go:build !aicsiy_precompiled_shaders
-+
- package glass
+--- a/internal/windows/webview2_options.go
++++ b/internal/windows/webview2_options.go
+@@ -1,4 +1,4 @@
+-//go:build windows && (amd64 || arm64)
++//go:build windows && (amd64 || arm64) && !mygo_nowebview
  
- import (
+ package windows
+ 
+--- a/internal/windows/webview_embed.go
++++ b/internal/windows/webview_embed.go
+@@ -1,4 +1,4 @@
+-//go:build windows && (amd64 || arm64)
++//go:build windows && (amd64 || arm64) && !mygo_nowebview
+ 
+ package windows
+ 
+--- a/internal/windows/webview_keys.go
++++ b/internal/windows/webview_keys.go
+@@ -1,4 +1,4 @@
+-//go:build windows && (amd64 || arm64)
++//go:build windows && (amd64 || arm64) && !mygo_nowebview
+ 
+ package windows
+ 
+--- a/internal/windows/window.go
++++ b/internal/windows/window.go
+@@ -107,6 +107,7 @@ type window struct {
+ 	effect         uintptr
+ 	shown, focused bool
+ 	hidden         bool
++	lastMon        uintptr
+ 	cursor         uintptr
+ 	saved          struct {
+ 		style, exStyle uintptr
+@@ -528,6 +529,14 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
+ 			w.destroy()
+ 		}
+ 		return 0, true
++	case wmQueryEndSession:
++		return 1, true
++	case wmEndSession:
++		if wp != 0 {
++			w.b.h.Terminating()
++			w.b.Quit()
++		}
++		return 0, true
+ 	case wmDestroy:
+ 		w.cleanup()
+ 		w.h.Closed()
+@@ -568,6 +577,13 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
+ 				comCall(v.controller, ctlNotifyParentWindowPositionChanged)
+ 			}
+ 		}
++		if w.surface != nil {
++			mon, _, _ := procMonitorFromWindow.Call(w.hwnd, monitorDefaultToNearest)
++			if mon != 0 && mon != w.lastMon {
++				w.lastMon = mon
++				w.surface.displayChanged()
++			}
++		}
+ 		w.h.Moved()
+ 		return 0, true
+ 	case wmActivate:
+--- a/ipc.go
++++ b/ipc.go
+@@ -1,4 +1,4 @@
+-//go:build !js
++//go:build !js && !mygo_nowebview
+ 
+ package mygo
+ 
 --- /dev/null
-+++ b/plugins/glass/group_precompiled.go
-@@ -0,0 +1,380 @@
-+//go:build aicsiy_precompiled_shaders
++++ b/nowebview.go
+@@ -0,0 +1,133 @@
++//go:build !js && mygo_nowebview
 +
-+package glass
++package mygo
 +
 +import (
++	"context"
++	"errors"
 +	"fmt"
-+	"math"
++	"io"
++	"strings"
++	"time"
++
++	"github.com/egoist/mygo/internal/platform"
++)
++
++// Builds with -tags mygo_nowebview show native UI only: no webview bridge,
++// IPC reflection/tsgen init, custom HTTP scheme handlers, or self-updater.
++
++// bridge stubs (bridge.go)
++func (w *Window) bridgeScript() string                  { return "" }
++func (w *Window) pageScripts() []platform.UserScript    { return nil }
++func pagesLocaleChanged(string)                         {}
++func decodeResult(raw []byte, v any) error              { return errNoPage }
++func (w *Window) eval(context.Context, string) ([]byte, error) { return nil, errNoPage }
++func (w *Window) sendTitleBar()                         {}
++func (w *Window) sendActive()                           {}
++func (w *Window) zoomChanged()                          {}
++func (w *Window) handleMessage(string)                  {}
++func findScript(string, FindOptions) string             { return "" }
++func preferencesScript() string                         { return "" }
++func sendPreferences()                                  {}
++
++// ipc stubs (ipc.go)
++func Bind(services ...any)                        {}
++func BindAs(name string, service any)             {}
++func bind(name string, svc any, internal bool) error { return nil }
++
++type callerKey struct{}
++
++func CallerWindow(ctx context.Context) *Window {
++	w, _ := ctx.Value(callerKey{}).(*Window)
++	return w
++}
++
++type pageKey struct{}
++
++func CallerPage(ctx context.Context) *Page {
++	p, _ := ctx.Value(pageKey{}).(*Page)
++	return p
++}
++
++type Event[T any] struct {
++	name string
++}
++
++func NewEvent[T any](name string) *Event[T] {
++	if strings.HasPrefix(name, "mygo:") {
++		panic(fmt.Sprintf("mygo: event %q: names starting with \"mygo:\" are reserved", name))
++	}
++	return &Event[T]{name: name}
++}
++
++func (e *Event[T]) Name() string { return e.name }
++func (e *Event[T]) Emit(w *Window, _ T) error {
++	if w.IsDestroyed() {
++		return errDestroyed
++	}
++	return nil
++}
++func (e *Event[T]) EmitPage(p *Page, _ T) error {
++	if p == nil || p.w.IsDestroyed() {
++		return errDestroyed
++	}
++	return nil
++}
++func (e *Event[T]) Broadcast(T) error { return nil }
++
++func encodeEvent(string, any) (message, error) { return message{}, errNoPage }
++
++// channel stubs (channel.go)
++type Channel[T any] struct{}
++
++var ErrChannelClosed = errors.New("mygo: channel closed")
++
++func (ch *Channel[T]) Send(T) error { return ErrChannelClosed }
++func (ch *Channel[T]) Close()       {}
++
++type channel struct{}
++
++// protocol stubs (protocol.go)
++type ProtocolModule struct{}
++
++var Protocol = &ProtocolModule{}
++
++func (p *ProtocolModule) Unhandle(string)                 {}
++func (p *ProtocolModule) IsHandled(string) bool           { return false }
++func (p *ProtocolModule) schemes() []string               { return nil }
++func (h *windowHandler) SchemeRequest(*platform.SchemeRequest) {}
++func (h *windowHandler) SchemeDownload(string)            {}
++
++// typescript stubs (typescript.go)
++func GenerateTypeScript() ([]byte, error) { return nil, platform.ErrUnsupported }
++func WriteTypeScript(string) error        { return nil }
++func writeClient(string) error            { return nil }
++
++// updater stubs (updater.go)
++type UpdaterModule struct{}
++
++var Updater = &UpdaterModule{}
++
++var ErrUpdatesDisabled = errors.New("mygo: updates are not enabled for this build")
++
++type Update struct {
++	Version string
++	Notes   string
++	Date    time.Time
++}
++
++type UpdateSource interface {
++	Manifest(ctx context.Context, prereleases bool) (io.ReadCloser, error)
++	Open(ctx context.Context, url string) (io.ReadCloser, error)
++}
++
++func (u *UpdaterModule) Enabled() bool                      { return false }
++func (u *UpdaterModule) Check(context.Context) (*Update, error) { return nil, ErrUpdatesDisabled }
++func (u *UpdaterModule) SetSource(UpdateSource)             {}
++func (u *UpdaterModule) SetPrereleases(bool)                {}
++func (u *UpdaterModule) Prereleases() bool                  { return false }
++func (up *Update) Install(context.Context, func(downloaded, total int64)) error {
++	return ErrUpdatesDisabled
++}
++func relaunchNow()          {}
++func cleanUpdateLeftovers() {}
+--- a/plugins/render/render.go
++++ b/plugins/render/render.go
+@@ -309,6 +309,10 @@ type session struct {
+ }
+ 
+ func newSession(comp Composition) *session {
++	return newSessionWith(comp, false)
++}
++
++func newSessionWith(comp Composition, accelerated bool) *session {
+ 	s := &session{comp: comp}
+ 	s.num, s.den = comp.rate()
+ 	s.mix = newMixer(s.num, s.den)
+@@ -330,6 +334,7 @@ func newSession(comp Composition) *session {
+ 		Width: comp.Width, Height: comp.Height, Scale: comp.Scale,
+ 		Dark: comp.Dark, Preferences: comp.Preferences, Locale: comp.Locale,
+ 		FrameRate: float64(s.num) / float64(s.den),
++		Accelerated: accelerated,
+ 	})
+ 	return s
+ }
+@@ -383,13 +388,14 @@ func run(ctx context.Context, comp Composition, o Options, open func(*session, d
+ 	runtime.LockOSThread()
+ 	defer runtime.UnlockOSThread()
+ 
+-	s := newSession(comp)
+-	defer s.rec.Close()
+ 	d, err := newDrawer(o.Renderer, comp.Width, comp.Height)
+ 	if err != nil {
+ 		return err
+ 	}
+ 	defer d.release()
++	_, isCPU := d.(*cpuDrawer)
++	s := newSessionWith(comp, !isCPU)
++	defer s.rec.Close()
+ 	s.mix.start = from
+ 	out, err := open(s, d)
+ 	if err != nil {
+--- a/protocol.go
++++ b/protocol.go
+@@ -1,4 +1,4 @@
+-//go:build !js
++//go:build !js && !mygo_nowebview
+ 
+ package mygo
+ 
+--- a/typescript.go
++++ b/typescript.go
+@@ -1,4 +1,4 @@
+-//go:build !js
++//go:build !js && !mygo_nowebview
+ 
+ package mygo
+ 
+--- a/ui/bitmap.go
++++ b/ui/bitmap.go
+@@ -8,6 +8,7 @@ import (
+ 	_ "image/jpeg" // DecodeBitmap
+ 	_ "image/png"  // DecodeBitmap
+ 	"math"
 +	"sync"
-+
-+	"github.com/egoist/mygo/ui"
-+)
-+
-+// Group is a row of elements on one pane of glass, whose corners merge
-+// while they are close, as macOS's NSGlassEffectContainerView draws them.
-+type Group struct {
-+	ui.Element
-+	// Style is the group's material, as Glass's.
-+	Style Style
-+	// Tint colors the glass, as Glass's.
-+	Tint ui.Color
-+	// Clarity makes large groups clearer, as Glass's.
-+	Clarity float32
-+	// Radius is the corners of each element's pane, in DIPs.
-+	Radius float32
-+	// Merge is how smoothly panes blend into one surface, in DIPs: 24 by
-+	// default, which bridges panes up to about 12 DIPs apart; 0 keeps
-+	// them apart.
-+	Merge float32
-+	// panes are the elements whose boxes the glass covers.
-+	panes []ui.Element
-+}
-+
-+// NewGroup returns an empty Group, a row, whose Material paints the glass
-+// behind the elements its Pane adds.
-+func NewGroup(c *ui.Context) *Group {
-+	g := &Group{Element: ui.Row(c), Merge: 24}
-+	g.Element.Material(g)
-+	return g
-+}
-+
-+// Pane adds e to the group's glass, and returns it.
-+func (g *Group) Pane(e ui.Element) ui.Element {
-+	g.panes = append(g.panes, e)
-+	return e
-+}
-+
-+// PaintMaterial paints the group's glass over the union of its panes.
-+func (g *Group) PaintMaterial(p *ui.Painter, box ui.Rect, _ [4]float32) {
-+	if box.W <= 0 || box.H <= 0 || len(g.panes) == 0 {
+ 	"weak"
+ 
+ 	_ "golang.org/x/image/bmp"  // DecodeBitmap
+@@ -51,8 +52,10 @@ type Bitmap struct {
+ 	// videoPix are the pixels a frame of video was converted into, for
+ 	// the next (showPicture), and chroma the chroma of an I420 frame,
+ 	// interleaved as NV12's (UpdateYUV).
+-	videoPix []byte
+-	chroma   []byte
++	videoPix    []byte
++	chroma      []byte
++	mu          sync.Mutex
++	disposeOnce sync.Once
+ }
+ 
+ // Pixelated draws the bitmap's pixels as squares of their colors where it
+@@ -75,6 +78,122 @@ func NewBitmap(img image.Image) *Bitmap {
+ 	return &Bitmap{img: s, w: s.W, h: s.H, source: weakImage(img)}
+ }
+ 
++// SetGPU16 attaches an immutable 8-byte-per-pixel RGBA16 GPU payload to b
++// (IEEE-754 binary16 float when floatTex is true, or uint16 UNORM when false).
++func (b *Bitmap) SetGPU16(pixels []byte, floatTex bool) {
++	if b == nil {
 +		return
 +	}
-+	rects := make([]ui.Rect, 0, len(g.panes))
-+	minSide := float32(math.MaxFloat32)
-+	for i := range g.panes {
-+		b := g.panes[i].LayoutBounds()
-+		if b.W <= 0 || b.H <= 0 {
-+			continue
-+		}
-+		b = ui.Rect{X: b.X - box.X, Y: b.Y - box.Y, W: b.W, H: b.H}
-+		rects = append(rects, b)
-+		minSide = min(minSide, b.W, b.H)
-+	}
-+	if len(rects) == 0 {
++	b.mu.Lock()
++	img := b.img
++	w, h := b.w, b.h
++	b.mu.Unlock()
++	if img == nil || len(pixels) != w*h*8 {
 +		return
 +	}
-+	if p.Preferences().ReduceTransparency {
-+		c := p.Theme().Surface
-+		if g.Style == Clear {
-+			c = p.Theme().Background
-+		}
-+		if g.Tint.A > 0 {
-+			c = c.Mix(g.Tint, float32(g.Tint.A)/255*0.88)
-+		}
-+		for _, r := range rects {
-+			p.FillRadii(r, [4]float32{g.Radius, g.Radius, g.Radius, g.Radius}, c)
-+		}
++	img.SetGPU16(pixels, floatTex)
++}
++
++// DropOnUpload marks b so GPU renderers immediately nil CPU Pix, RGBA16F, and
++// RGBA16U buffers after upload without promoting weak image sources into strong
++// remake closures. Uploaded GPU textures remain pinned until Dispose or GC.
++func (b *Bitmap) DropOnUpload() {
++	if b == nil {
 +		return
 +	}
-+	mat := paneMaterial(minSide, p.Scale(), g.Clarity, g.Style == Clear, p.Theme().Dark)
-+	if p.Preferences().HighContrast {
-+		mat.rim = min(mat.rim+0.15, 1)
-+		mat.rimWidth = max(mat.rimWidth, 1.5)
++	b.mu.Lock()
++	if b.img == nil || b.img.Scene != nil {
++		b.mu.Unlock()
++		return
 +	}
-+	var tint [4]float32
-+	if g.Tint.A > 0 {
-+		tint = [4]float32{float32(g.Tint.R) / 255, float32(g.Tint.G) / 255, float32(g.Tint.B) / 255, float32(g.Tint.A) / 255 * 0.88}
-+	}
-+	var words [groupShaderWords]uint32
-+	words[43] = uint32(int32(len(rects)))
-+	for i, r := range rects {
-+		if i >= maxGroupPanes {
-+			break
++	b.source = nil
++	b.remake = nil
++	b.img.SetDropAfterUpload()
++	for _, lvl := range b.levels {
++		if lvl != nil {
++			lvl.SetDropAfterUpload()
 +		}
-+		words[44+i*4] = math.Float32bits(r.X)
-+		words[44+i*4+1] = math.Float32bits(r.Y)
-+		words[44+i*4+2] = math.Float32bits(r.W)
-+		words[44+i*4+3] = math.Float32bits(r.H)
-+		words[76+i] = math.Float32bits(g.Radius)
 +	}
-+	words[84] = math.Float32bits(g.Merge)
-+	words[85] = math.Float32bits(mat.bezel / p.Scale())
-+	words[86] = math.Float32bits(mat.refraction / p.Scale())
-+	words[87] = math.Float32bits(mat.rim)
-+	words[88] = math.Float32bits(mat.rimWidth / p.Scale())
-+	words[89] = math.Float32bits(mat.low)
-+	words[90] = math.Float32bits(mat.high)
-+	words[91] = math.Float32bits(mat.curve)
-+	words[92] = math.Float32bits(mat.saturation)
-+	words[93] = math.Float32bits(tint[0])
-+	words[94] = math.Float32bits(tint[1])
-+	words[95] = math.Float32bits(tint[2])
-+	words[96] = math.Float32bits(tint[3])
-+	words[97] = math.Float32bits(float32(math.Cos(float64(mat.light))))
-+	words[98] = math.Float32bits(float32(math.Sin(float64(mat.light))))
-+	precompiledGroupShader().Draw(p, box, 0, mat.blur/p.Scale(), words[:], [4]*ui.Bitmap{})
++	b.mu.Unlock()
 +}
 +
-+// String describes the group, as the inspector shows it.
-+func (g *Group) String() string {
-+	return fmt.Sprintf("glass group(%d)", len(g.panes))
++// DropOnUploadEvictable is DropOnUpload for regenerable caches (tiles, mip pyramids,
++// thumbnails) whose GPU textures may also be reclaimed after idle frames.
++func (b *Bitmap) DropOnUploadEvictable() {
++	if b == nil {
++		return
++	}
++	b.mu.Lock()
++	if b.img == nil || b.img.Scene != nil {
++		b.mu.Unlock()
++		return
++	}
++	b.source = nil
++	b.remake = nil
++	b.img.SetDropAfterUpload()
++	b.img.SetEvictable()
++	for _, lvl := range b.levels {
++		if lvl != nil {
++			lvl.SetDropAfterUpload()
++			lvl.SetEvictable()
++		}
++	}
++	b.mu.Unlock()
 +}
 +
-+const (
-+	maxGroupPanes    = 8
-+	groupShaderWords = 99
-+)
++// Evicted reports whether b's GPU texture was reclaimed by VRAM sweep after DropOnUpload.
++func (b *Bitmap) Evicted() bool {
++	if b == nil {
++		return false
++	}
++	b.mu.Lock()
++	img := b.img
++	b.mu.Unlock()
++	return img != nil && img.Evicted()
++}
 +
-+var (
-+	groupShaderOnce sync.Once
-+	groupShaderInst *ui.PrecompiledShader
-+)
++// CPUPixels returns b's premultiplied RGBA8 pixel buffer if still resident in CPU RAM
++// (nil after DropOnUpload GPU upload or Dispose).
++func (b *Bitmap) CPUPixels() ([]byte, int, int) {
++	if b == nil {
++		return nil, 0, 0
++	}
++	b.mu.Lock()
++	img := b.img
++	b.mu.Unlock()
++	if img == nil {
++		return nil, 0, 0
++	}
++	return img.CPUPixels()
++}
 +
-+func precompiledGroupShader() *ui.PrecompiledShader {
-+	groupShaderOnce.Do(func() {
-+		groupShaderInst = ui.NewPrecompiledShader(ui.PrecompiledShaderSpec{
-+			Name:     "glass_group",
-+			HLSL:     groupShaderHLSL,
-+			Lanes:    groupShaderLanes,
-+			CBSize:   928,
-+			Words:    groupShaderWords,
-+			Backdrop: true,
-+		})
++// Dispose releases CPU pixel references and queues uploaded GPU textures for
++// immediate reclamation. Safe to call multiple times or from any goroutine.
++func (b *Bitmap) Dispose() {
++	if b == nil {
++		return
++	}
++	b.disposeOnce.Do(func() {
++		b.mu.Lock()
++		img := b.img
++		levels := b.levels
++		b.levels = nil
++		b.remake = nil
++		b.source = nil
++		b.videoPix = nil
++		b.chroma = nil
++		b.mu.Unlock()
++		if img != nil {
++			img.Dispose()
++		}
++		for _, lvl := range levels {
++			if lvl != nil {
++				lvl.Dispose()
++			}
++		}
 +	})
-+	return groupShaderInst
 +}
 +
-+var groupShaderLanes = []int32{
-+	0, 4, 16, 20, 32, 36, 48, 52, 56, 60, 64, 68, 72, 80, 84, 88, 96, 100, 104, 112,
-+	116, 120, 124, 128, 132, 136, 140, 144, 148, 152, 156, 160, 164, 168, 172, 176,
-+	180, 184, 188, 192, 196, 200, 204, 208, 224, 240, 256, 272, 288, 304, 320, 336,
-+	352, 368, 384, 400, 416, 432, 448, 464, 480, 496, 512, 528, 544, 560, 576, 592,
-+	608, 624, 640, 656, 672, 688, 704, 720, 736, 752, 768, 784, 800, 816, 832, 848,
-+	852, 856, 860, 864, 868, 872, 876, 880, 884, 896, 900, 904, 908, 912, 916,
-+}
-+
-+const groupShaderHLSL = `// mod and modInt are macros rather than functions. Some HLSL compilers cannot
-+// resolve overloads on the vector size, as a scalar argument is implicitly convertible
-+// to any vector type (#3356).
-+
-+// mod is a floored modulo like GLSL's mod. HLSL's fmod is a truncated modulo.
-+#define mod(x, y) ((x) - (y) * floor((x) / (y)))
-+
-+// modInt is a truncated modulo like the '%' operator. fxc emits warning X3556 for signed
-+// integer % and /, and suggests uints, so the magnitude is computed with unsigned modulo
-+// and the sign of the dividend is reapplied. This matches '%' except for the minimum
-+// integer, where abs overflows.
-+#define modInt(x, y) (sign(x) * asint(asuint(abs(x)) % asuint(abs(y))))
-+
-+float2x2 float2x2FromScalar(float x) {
-+	return float2x2(x, 0, 0, x);
-+}
-+
-+float3x3 float3x3FromScalar(float x) {
-+	return float3x3(x, 0, 0, 0, x, 0, 0, 0, x);
-+}
-+
-+float4x4 float4x4FromScalar(float x) {
-+	return float4x4(x, 0, 0, 0, 0, x, 0, 0, 0, 0, x, 0, 0, 0, 0, x);
-+}
-+
-+cbuffer Uniforms : register(b2) {
-+	float2 U0[4] : packoffset(c0);
-+	float2 U1 : packoffset(c3.z);
-+	float U2 : packoffset(c4);
-+	float2 U3 : packoffset(c4.y);
-+	float3 U4 : packoffset(c5);
-+	float3 U5 : packoffset(c6);
-+	float4 U6 : packoffset(c7);
-+	int U8 : packoffset(c13);
-+	float U9[32] : packoffset(c14);
-+	float U10[8] : packoffset(c46);
-+	float U11 : packoffset(c53.y);
-+	float U12 : packoffset(c53.z);
-+	float U13 : packoffset(c53.w);
-+	float U14 : packoffset(c54);
-+	float U15 : packoffset(c54.y);
-+	float U16 : packoffset(c54.z);
-+	float U17 : packoffset(c54.w);
-+	float U18 : packoffset(c55);
-+	float U19 : packoffset(c55.y);
-+	float4 U20 : packoffset(c56);
-+	float2 U21 : packoffset(c57);
-+}
-+
-+static float4 shaderInstance[5];
-+
-+Texture2D T0 : register(t6);
-+Texture2D T1 : register(t7);
-+Texture2D T2 : register(t8);
-+Texture2D T3 : register(t9);
-+
-+float F0(in float2 l0, in int l1);
-+float F1(in float l0, in float l1, in float l2);
-+float F2(in float2 l0);
-+float2 F3(in float2 l0);
-+float F4(in float l0, in float l1);
-+float3 F5(in float3 l0);
-+float F9(void);
-+float2 F12(in float2 l0);
-+float4 F14(in float2 l0);
-+float4 F23(in float2 l0);
-+float4 F27(in float4 l0, in float2 l1);
-+
-+float F0(in float2 l0, in int l1) {
-+	float4 l2 = 0.0;
-+	float2 l3 = 0.0;
-+	float l4 = 0.0;
-+	float2 l5 = 0.0;
-+	float2 l6 = 0.0;
-+	l2 = float4((U9)[(l1) * (4)], (U9)[((l1) * (4)) + (1)], (U9)[((l1) * (4)) + (2)], (U9)[((l1) * (4)) + (3)]);
-+	l3 = ((l2).zw) / (2.0);
-+	l4 = min((U10)[l1], min((l3).x, (l3).y));
-+	l5 = (abs(((l0) - ((l2).xy)) - (l3))) - ((l3) - (float2(l4, l4)));
-+	l6 = max(l5, float2(0.0, 0.0));
-+	return ((length(l6)) + (min(max((l5).x, (l5).y), 0.0))) - (l4);
-+}
-+
-+float F1(in float l0, in float l1, in float l2) {
-+	float l3 = 0.0;
-+	if ((l2) <= (0.0)) {
-+		return min(l0, l1);
+ // weakImage returns a function returning img while something else keeps
+ // it, and nil once nothing does, for the image types of package image;
+ // nil for others.
+@@ -205,7 +324,12 @@ func decodeImage(data []byte) (*scene.Image, error) {
+ // to show it. UpdateYUV shows frames in Y′CbCr, as decoders give them,
+ // without converting them.
+ func (b *Bitmap) Update(img image.Image) {
+-	if b.img.Scene != nil {
++	if b == nil {
++		return
 +	}
-+	l3 = clamp((5.0000000000e-01) + (((5.0000000000e-01) * ((l1) - (l0))) / (l2)), 0.0, 1.0);
-+	return (lerp(l1, l0, l3)) - (((l2) * (l3)) * ((1.0) - (l3)));
-+}
-+
-+float F2(in float2 l0) {
-+	float l1 = 0.0;
-+	l1 = 1000000000.0;
-+	for (int l2 = 0; l2 < 8; l2++) {
-+		if ((l2) < (U8)) {
-+			l1 = F1(l1, F0(l0, l2), U11);
++	b.mu.Lock()
++	if b.img == nil || b.img.Scene != nil {
++		b.mu.Unlock()
+ 		return // a canvas's: Canvas.Draw draws it
+ 	}
+ 	// The picture is no longer data's, nor the image's NewBitmap
+@@ -220,15 +344,29 @@ func (b *Bitmap) Update(img image.Image) {
+ 		}
+ 	}
+ 	s := scene.NewImage(img)
++	var oldImg *scene.Image
++	var oldLevels []*scene.Image
+ 	if s.W == b.img.W && s.H == b.img.H && b.img.Surface == nil {
++		b.img.ClearGPU16()
+ 		b.img.Pix = s.Pix
+ 		b.img.Changed()
+ 	} else {
++		oldImg = b.img
++		oldLevels = b.levels
+ 		b.img = s
+ 		b.w, b.h = s.W, s.H
+ 		b.levels = nil
+ 	}
+ 	b.fresh = 0
++	b.mu.Unlock()
++	if oldImg != nil {
++		oldImg.Dispose()
++	}
++	for _, lvl := range oldLevels {
++		if lvl != nil {
++			lvl.Dispose()
 +		}
 +	}
-+	return l1;
+ }
+ 
+ // showPicture shows a frame of video where a system's decoder left it, in
+@@ -236,6 +374,12 @@ func (b *Bitmap) Update(img image.Image) {
+ // that need pixels convert it (Picture.RGBA), into a buffer the bitmap
+ // keeps for the next frame.
+ func (b *Bitmap) showPicture(pic media.Picture) {
++	b.mu.Lock()
++	defer b.mu.Unlock()
++	b.showPictureLocked(pic)
 +}
 +
-+float2 F3(in float2 l0) {
-+	float l1 = 0.0;
-+	float2 l2 = 0.0;
-+	float l3 = 0.0;
-+	l1 = (1.0) / (F9());
-+	l2 = float2((F2((l0) + (float2(l1, 0.0)))) - (F2((l0) - (float2(l1, 0.0)))), (F2((l0) + (float2(0.0, l1)))) - (F2((l0) - (float2(0.0, l1)))));
-+	l3 = length(l2);
-+	if ((l3) < (1.0000000000e-05)) {
-+		return float2(0.0, 1.0);
++func (b *Bitmap) showPictureLocked(pic media.Picture) {
+ 	b.remake, b.source, b.released = nil, nil, false
+ 	img := b.img
+ 	if img.W != pic.W || img.H != pic.H || img.Surface == nil {
+@@ -252,8 +396,11 @@ func (b *Bitmap) showPicture(pic media.Picture) {
+ 		if convert == nil {
+ 			return nil
+ 		}
++		b.mu.Lock()
+ 		b.videoPix = convert(b.videoPix)
+-		return b.videoPix
++		pix := b.videoPix
++		b.mu.Unlock()
++		return pix
+ 	}
+ 	img.Changed()
+ 	b.fresh = 0
+@@ -275,9 +422,15 @@ func (b *Bitmap) Size() (w, h int) { return b.w, b.h }
+ // else to make them from and keeps them. Call it once the bitmap has
+ // shown, on the main thread, as drawing does.
+ func (b *Bitmap) ReleasePixels() {
+-	if b.img.Scene != nil {
++	if b == nil {
++		return
 +	}
-+	return (l2) / (l3);
-+}
++	b.mu.Lock()
++	defer b.mu.Unlock()
++	if b.img == nil || b.img.Scene != nil {
+ 		return
+ 	}
++	b.img.ClearGPU16()
+ 	if b.remake == nil {
+ 		var img image.Image
+ 		if b.source != nil {
+@@ -301,21 +454,30 @@ func (b *Bitmap) ReleasePixels() {
+ // armBase has the base image make its pixels again, and drop them again
+ // once a renderer uploaded them.
+ func (b *Bitmap) armBase() {
+-	b.img.Restore = func() []byte {
+-		s, err := b.remake()
++	remake := b.remake
++	img := b.img
++	img.Restore = func() []byte {
++		if remake == nil {
++			return nil
++		}
++		s, err := remake()
+ 		if err != nil {
+ 			return nil
+ 		}
+ 		return s.Pix
+ 	}
+-	b.img.Dropped = func() { b.img.Pix = nil }
++	img.Dropped = func() { img.Pix = nil }
+ }
+ 
+ // levelPix re-makes the pixels of levels[i], i+1 halvings of the base,
+ // made again.
+ func (b *Bitmap) levelPix(i int) func() []byte {
++	remake := b.remake
+ 	return func() []byte {
+-		s, err := b.remake()
++		if remake == nil {
++			return nil
++		}
++		s, err := remake()
+ 		if err != nil {
+ 			return nil
+ 		}
+@@ -338,13 +500,15 @@ func (b *Bitmap) imageSize() (float32, float32) {
+ // sampling a bitmap far larger than it shows sees only some of its
+ // pixels, which shimmer, where a level averages them all.
+ func (b *Bitmap) smaller(shrink float32) *scene.Image {
++	b.mu.Lock()
++	defer b.mu.Unlock()
+ 	if b.img.Scene != nil {
+ 		return b.img // a canvas, whose pixels the GPU keeps
+ 	}
+ 	if b.img.Surface != nil {
+ 		return b.img // a frame of video, where its decoder left it
+ 	}
+-	if shrink < 2 {
++	if shrink < 2 || b.img.HasGPU16() {
+ 		return b.img
+ 	}
+ 	k := int(math.Log2(float64(shrink))) // halvings that stay as large
+@@ -352,11 +516,13 @@ func (b *Bitmap) smaller(shrink float32) *scene.Image {
+ 	for i := 0; i < k; i++ {
+ 		switch {
+ 		case i == len(b.levels):
+-			if img.W < 2 && img.H < 2 {
++			if img.W < 2 && img.H < 2 || !img.HasCPUPixels() {
+ 				return img
+ 			}
+ 			lvl := halve(img)
+-			if b.released {
++			if b.img.DropsAfterUpload() {
++				lvl.SetDropAfterUpload()
++			} else if b.released {
+ 				lvl.Restore, lvl.Dropped = b.levelPix(i), func() { lvl.Pix = nil }
+ 				// The level was made of the previous image's pixels:
+ 				// released, they go again.
+@@ -364,6 +530,9 @@ func (b *Bitmap) smaller(shrink float32) *scene.Image {
+ 			}
+ 			b.levels = append(b.levels, lvl)
+ 		case i >= b.fresh: // made from an earlier picture
++			if !img.HasCPUPixels() {
++				return img
++			}
+ 			if lvl := b.levels[i]; lvl.Pix == nil {
+ 				// Released before Update, with no pixels to redo in
+ 				// place: a buffer of its size, which halveInto fills.
+--- /dev/null
++++ b/ui/hdr_capture_windows.go
+@@ -0,0 +1,7 @@
++//go:build windows && aicsiy_hdrtest
 +
-+float F4(in float l0, in float l1) {
-+	float l2 = 0.0;
-+	float l3 = 0.0;
-+	float l4 = 0.0;
-+	float l5 = 0.0;
-+	float l6 = 0.0;
-+	float l7 = 0.0;
-+	float l8 = 0.0;
-+	float l9 = 0.0;
-+	float l10 = 0.0;
-+	if (((l1) <= (0.0)) || ((l0) >= (l1))) {
-+		return 0.0;
++package ui
++
++import "github.com/egoist/mygo/internal/gpu/d3d11"
++
++func (t *Tester) CaptureFloat() ([]uint16, error) { return d3d11.CaptureFloat(t.h.last) }
+--- a/ui/paint.go
++++ b/ui/paint.go
+@@ -149,6 +149,136 @@ func (p *Painter) Accelerated() bool {
+ 	return ok && a.accelerated()
+ }
+ 
++// FloatCanvas enables high-precision composition for this window on demand.
++// The second result reports whether the current monitor has HDR enabled.
++func (p *Painter) FloatCanvas() (bool, bool) {
++	h, ok := p.rt.host.(*windowHost)
++	if !ok || !h.accelerated() {
++		return false, false
 +	}
-+	l2 = (1.0) - ((max(l0, 0.0)) / (l1));
-+	l3 = (1.0) - ((((l2) * (l2)) * (l2)) * (l2));
-+	l4 = sqrt((l3) * (sqrt(l3)));
-+	l5 = ((l2) * (l2)) * (l2);
-+	l6 = sqrt(((l4) * (l4)) + ((l5) * (l5)));
-+	l7 = (l5) / (l6);
-+	l8 = (l4) / (l6);
-+	l9 = (l7) / (1.5000000000e+00);
-+	l10 = sqrt((1.0) - ((l9) * (l9)));
-+	return ((((l7) * (l10)) - ((l8) * (l9))) / (((l8) * (l10)) + ((l7) * (l9)))) / (1.1180340000e+00);
-+}
-+
-+float3 F5(in float3 l0) {
-+	float l1 = 0.0;
-+	float l2 = 0.0;
-+	float l3 = 0.0;
-+	l1 = (((2.1260000000e-01) * ((l0).x)) + ((7.1520000000e-01) * ((l0).y))) + ((7.2200000000e-02) * ((l0).z));
-+	l2 = (U16) + (((U17) - (U16)) * ((1.0) - (pow(max((1.0) - (l1), 0.0), U18))));
-+	l3 = ((U17) - (U16)) * (U19);
-+	return clamp((float3(l2, l2, l2)) + (((l0) - (float3(l1, l1, l1))) * (l3)), float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0));
-+}
-+
-+float F9(void) {
-+	return U2;
-+}
-+
-+float2 F12(in float2 l0) {
-+	float2 l1 = 0.0;
-+	l1 = float2(dot(U4, float3(l0, 1.0)), dot(U5, float3(l0, 1.0)));
-+	return ((l1) - ((U6).xy)) / ((U6).z);
-+}
-+
-+float4 F14(in float2 l0) {
-+	return F23(F12(l0));
-+}
-+
-+float4 F23(in float2 l0) {
-+	uint tw, th;
-+	T2.GetDimensions(tw, th);
-+	float2 dim = max(float2(tw, th), float2(1.0, 1.0));
-+	float2 lim = max(U0[2], float2(1.0, 1.0));
-+	float2 p = clamp(l0, float2(0.5, 0.5), max(lim - float2(0.5, 0.5), float2(0.5, 0.5)));
-+	return T2.SampleLevel(samp, p / dim, 0.0);
-+}
-+
-+float4 F27(in float4 l0, in float2 l1) {
-+	float l2 = 0.0;
-+	float l3 = 0.0;
-+	float l4 = 0.0;
-+	float2 l5 = 0.0;
-+	float2 l6 = 0.0;
-+	float3 l7 = 0.0;
-+	l2 = F2(l1);
-+	l3 = clamp((5.0000000000e-01) - ((l2) * (F9())), 0.0, 1.0);
-+	if ((l3) <= (0.0)) {
-+		return float4(0.0, 0.0, 0.0, 0.0);
++	r, ok := h.gpu.(interface{ FloatCanvas() (bool, bool) })
++	if !ok {
++		return false, false
 +	}
-+	l4 = max(-(l2), 0.0);
-+	l5 = float2(0.0, 1.0);
-+	if (((l4) < (U12)) || ((l4) < ((3.0) * (U15)))) {
-+		l5 = F3(l1);
-+	}
-+	l6 = l1;
-+	if ((l4) < (U12)) {
-+		l6 = (l6) - ((l5) * ((U13) * (F4(l4, U12))));
-+	}
-+	l7 = F5((F14(l6)).xyz);
-+	l7 = (l7) + ((((U20).xyz) - (l7)) * ((U20).w));
-+	if (((U14) > (0.0)) && ((l4) < ((3.0) * (U15)))) {
-+		float l8 = 0.0;
-+		float l9 = 0.0;
-+		float l10 = 0.0;
-+		l8 = (l4) / (U15);
-+		l9 = (U14) * (exp((-(l8)) * (l8)));
-+		l10 = abs(dot(l5, U21));
-+		l7 = (l7) + (((float3(l10, l10, l10)) - (l7)) * (l9));
-+	}
-+	return float4(((l7).x) * (l3), ((l7).y) * (l3), ((l7).z) * (l3), l3);
++	return r.FloatCanvas()
 +}
 +
-+float4 shaderFragment(float4 position, float2 v0) {
-+	return F27(position, v0);
++// DisableFloatCanvas reverts the window's swap chain from FP16 scRGB back to
++// 8-bit BGRA SDR and releases FP16 offscreen render targets.
++func (p *Painter) DisableFloatCanvas() {
++	if p == nil || p.rt == nil {
++		return
++	}
++	h, ok := p.rt.host.(*windowHost)
++	if !ok || h.gpu == nil {
++		return
++	}
++	if r, ok := h.gpu.(interface{ DisableFloatCanvas() }); ok {
++		r.DisableFloatCanvas()
++	}
 +}
 +
-+float4 effect(float2 p, Effect e) {
-+	// p4.z is 1 for a mask glyph, its positions from the box's corner in
-+	// p4.xy, and 2 for a quad of those one draw draws.
-+	bool many = e.p4.z > 1.5;
-+	float4 none = float4(0, 0, 0, 0);
-+	shaderInstance[0] = many ? e.p0 : none;
-+	shaderInstance[1] = many ? e.p1 : none;
-+	shaderInstance[2] = many ? e.p2 : none;
-+	shaderInstance[3] = many ? e.p3 : none;
-+	shaderInstance[4] = many ? float4(e.p4.w, e.p4.xy, 1) : none;
-+	return shaderFragment(float4(p, 0, 1), (p - (e.p4.z > 0.5 && !many ? e.p4.xy : e.rect.xy)) / U2);
++// DisableFloatCanvas reverts the window's swap chain from FP16 scRGB back to
++// 8-bit BGRA SDR and releases FP16 offscreen render targets.
++func (c *Context) DisableFloatCanvas() {
++	if c == nil || c.rt == nil {
++		return
++	}
++	h, ok := c.rt.host.(*windowHost)
++	if !ok || h.gpu == nil {
++		return
++	}
++	if r, ok := h.gpu.(interface{ DisableFloatCanvas() }); ok {
++		r.DisableFloatCanvas()
++	}
 +}
-+`
++
++// GPUGeneration returns a monotonically increasing generation counter that
++// advances whenever the window's GPU renderer is created, released, or replaced.
++func (p *Painter) GPUGeneration() uint64 {
++	if p == nil || p.rt == nil {
++		return 0
++	}
++	if h, ok := p.rt.host.(*windowHost); ok {
++		return h.gpuGeneration()
++	}
++	return 0
++}
++
++// GPUGeneration returns a monotonically increasing generation counter that
++// advances whenever the window's GPU renderer is created, released, or replaced.
++func (c *Context) GPUGeneration() uint64 {
++	if c == nil || c.rt == nil {
++		return 0
++	}
++	if h, ok := c.rt.host.(*windowHost); ok {
++		return h.gpuGeneration()
++	}
++	return 0
++}
++
++// TrimGPU flushes disposed GPU resources, releases transient offscreen targets,
++// and asks the DXGI/D3D11 driver to trim its internal memory allocations.
++func (c *Context) TrimGPU() {
++	if c == nil || c.rt == nil {
++		return
++	}
++	h, ok := c.rt.host.(*windowHost)
++	if !ok || h.gpu == nil {
++		return
++	}
++	if r, ok := h.gpu.(interface{ Trim() }); ok {
++		r.Trim()
++	}
++}
++
++// TrimGPU flushes disposed GPU resources, releases transient offscreen targets,
++// and asks the DXGI/D3D11 driver to trim its internal memory allocations.
++func (p *Painter) TrimGPU() {
++	if p == nil || p.rt == nil {
++		return
++	}
++	h, ok := p.rt.host.(*windowHost)
++	if !ok || h.gpu == nil {
++		return
++	}
++	if r, ok := h.gpu.(interface{ Trim() }); ok {
++		r.Trim()
++	}
++}
++
++// MaxTextureDim returns the active GPU renderer's guaranteed maximum 2D texture
++// dimension (e.g. 16384 for D3D11 FL 11_0+, 8192 for FL 10_x), or 0 when unavailable.
++func (p *Painter) MaxTextureDim() int {
++	if p == nil || p.rt == nil {
++		return 0
++	}
++	h, ok := p.rt.host.(*windowHost)
++	if !ok || h.gpu == nil {
++		return 0
++	}
++	if r, ok := h.gpu.(interface{ MaxTextureDim() int }); ok {
++		return r.MaxTextureDim()
++	}
++	return 0
++}
++
++// MaxTextureDim returns the active GPU renderer's guaranteed maximum 2D texture
++// dimension (e.g. 16384 for D3D11 FL 11_0+, 8192 for FL 10_x), or 0 when unavailable.
++func (c *Context) MaxTextureDim() int {
++	if c == nil || c.rt == nil {
++		return 0
++	}
++	h, ok := c.rt.host.(*windowHost)
++	if !ok || h.gpu == nil {
++		return 0
++	}
++	if r, ok := h.gpu.(interface{ MaxTextureDim() int }); ok {
++		return r.MaxTextureDim()
++	}
++	return 0
++}
++
+ // AnimationFrame asks for the element to be painted again as soon as the
+ // display can show it, for a drawing that moves with Now while the layout
+ // stays, as a spinner's: unless something else changed meanwhile, the next
+--- /dev/null
++++ b/ui/precompiled_shader.go
+@@ -0,0 +1,127 @@
++package ui
++
++import (
++	"math"
++
++	"github.com/egoist/mygo/internal/scene"
++)
++
++// PrecompiledShaderSpec describes a GPU fragment shader compiled ahead of time
++// so callers can draw it via Painter.ShaderEffect without importing ui/shader.
++type PrecompiledShaderSpec struct {
++	Name     string
++	HLSL     string
++	DXBC     []byte // optional; if non-empty with matching DXBCSum, skips PrecompileEffect
++	DXBCSum  string
++	Lanes    []int32
++	CBSize   int
++	Words    int
++	Backdrop bool
++}
++
++// PrecompiledShader draws a precompiled GPU shader through Painter.ShaderEffect.
++type PrecompiledShader struct {
++	fx        *scene.Effect
++	words     int
++	backdrop  bool
++	dxbcValid bool
++}
++
++// Bridge uniform word offsets matching mygo/ui/shader.
++const (
++	precompiledMaxImages     = 4
++	precompiledBackdropImage = 2
++	precompiledScaleWord     = 2*precompiledMaxImages + 2
++	precompiledInsetWord     = precompiledScaleWord + 1
++	precompiledRow0Word      = precompiledInsetWord + 2
++	precompiledRow1Word      = precompiledRow0Word + 3
++	precompiledAreaWord      = precompiledRow1Word + 3
++	precompiledInstanceWord  = precompiledAreaWord + 4
++	precompiledBridgeWords   = precompiledInstanceWord + 20
++)
++
++// NewPrecompiledShader constructs a PrecompiledShader from spec and triggers
++// background HLSL compilation on Windows when precompiled DXBC is absent or stale.
++func NewPrecompiledShader(spec PrecompiledShaderSpec) *PrecompiledShader {
++	lanes := append([]int32(nil), spec.Lanes...)
++	dxbc := append([]byte(nil), spec.DXBC...)
++	fx := &scene.Effect{
++		Name:     spec.Name,
++		Backdrop: spec.Backdrop,
++		HLSL: scene.EffectCode{
++			Source:   spec.HLSL,
++			Compiled: dxbc,
++			Sum:      spec.DXBCSum,
++		},
++		Shader: &scene.ShaderLayout{
++			Lanes: lanes,
++			Size:  spec.CBSize,
++		},
++	}
++	words := spec.Words
++	if words < precompiledBridgeWords {
++		words = precompiledBridgeWords
++	}
++	dxbcValid := precompiledDXBCValid(fx)
++	if dxbcValid {
++		fx.HLSL.Verified = true
++		fx.HLSL.Source = ""
++	}
++	s := &PrecompiledShader{
++		fx:        fx,
++		words:     words,
++		backdrop:  spec.Backdrop,
++		dxbcValid: dxbcValid,
++	}
++	if !dxbcValid {
++		precompileShaderEffect(fx)
++	}
++	return s
++}
++
++// Compiled reports whether s's GPU shader bytecode is ready without blocking.
++func (s *PrecompiledShader) Compiled() bool {
++	if s == nil {
++		return false
++	}
++	if s.dxbcValid {
++		return true
++	}
++	return precompiledShaderCompiled(s.fx)
++}
++
++// Draw fills r with s, populating MyGo's 43 bridge words and copying user
++// uniform words from allWords[43:].
++func (s *PrecompiledShader) Draw(p *Painter, r Rect, radius, backdropBlur float32, allWords []uint32, images [4]*Bitmap) {
++	if s == nil || s.fx == nil || p == nil {
++		return
++	}
++	words := p.EffectWords(s.words)
++	if len(allWords) > precompiledBridgeWords {
++		copy(words[precompiledBridgeWords:], allWords[precompiledBridgeWords:])
++	}
++	for i, b := range images {
++		if b != nil {
++			w, h := b.Size()
++			words[2*i], words[2*i+1] = math.Float32bits(float32(w)), math.Float32bits(float32(h))
++		}
++	}
++	words[precompiledScaleWord-2], words[precompiledScaleWord-1] = math.Float32bits(r.W), math.Float32bits(r.H)
++	words[precompiledScaleWord] = math.Float32bits(p.Scale())
++	var blur float32
++	if s.backdrop {
++		blur = max(backdropBlur, 0) * p.Scale()
++		bk := p.EffectBackdrop(r, blur, Point{})
++		i := precompiledBackdropImage
++		words[2*i], words[2*i+1] = math.Float32bits(float32(bk.W)), math.Float32bits(float32(bk.H))
++		for k, x := range bk.ToFrame[0] {
++			words[precompiledRow0Word+k] = math.Float32bits(x)
++		}
++		for k, x := range bk.ToFrame[1] {
++			words[precompiledRow1Word+k] = math.Float32bits(x)
++		}
++		words[precompiledAreaWord], words[precompiledAreaWord+1], words[precompiledAreaWord+2] =
++			math.Float32bits(bk.Origin[0]), math.Float32bits(bk.Origin[1]), math.Float32bits(bk.Down)
++	}
++	p.ShaderEffect(s.fx, r, radius, ShaderInput{Uniforms: words, Images: images, Blur: blur})
++}
+--- /dev/null
++++ b/ui/precompiled_shader_other.go
+@@ -0,0 +1,13 @@
++//go:build !windows
++
++package ui
++
++import "github.com/egoist/mygo/internal/scene"
++
++func precompiledDXBCValid(*scene.Effect) bool { return false }
++
++func precompileShaderEffect(*scene.Effect) {}
++
++func precompiledShaderCompiled(fx *scene.Effect) bool { return fx != nil }
++
++func CompileEffectDXBC(string) ([]byte, string, error) { return nil, "", nil }
+--- /dev/null
++++ b/ui/precompiled_shader_windows.go
+@@ -0,0 +1,43 @@
++//go:build windows
++
++package ui
++
++import (
++	"github.com/egoist/mygo/internal/gpu"
++	"github.com/egoist/mygo/internal/gpu/d3d11"
++	"github.com/egoist/mygo/internal/scene"
++)
++
++func precompiledDXBCValid(fx *scene.Effect) bool {
++	if fx == nil || len(fx.HLSL.Compiled) == 0 || fx.HLSL.Sum == "" {
++		return false
++	}
++	return fx.HLSL.Sum == gpu.SourceSum(d3d11.EffectSource(fx.HLSL.Source))
++}
++
++func precompileShaderEffect(fx *scene.Effect) {
++	if fx == nil || fx.HLSL.Source == "" || precompiledDXBCValid(fx) {
++		return
++	}
++	d3d11.PrecompileEffect(fx.HLSL.Source)
++}
++
++func precompiledShaderCompiled(fx *scene.Effect) bool {
++	if fx == nil {
++		return false
++	}
++	if precompiledDXBCValid(fx) {
++		return true
++	}
++	return fx.HLSL.Source != "" && d3d11.EffectCompiled(fx.HLSL.Source)
++}
++
++// CompileEffectDXBC compiles an effect HLSL fragment to D3D11 DXBC bytecode
++// and returns the source sum validated by d3d11.Renderer.effectShader.
++func CompileEffectDXBC(hlsl string) (dxbc []byte, sum string, err error) {
++	dxbc, err = d3d11.CompileEffect(hlsl)
++	if err != nil {
++		return nil, "", err
++	}
++	return dxbc, gpu.SourceSum(d3d11.EffectSource(hlsl)), nil
++}
 --- a/ui/recorder.go
 +++ b/ui/recorder.go
 @@ -45,13 +45,20 @@ type RecorderOptions struct {
@@ -3124,73 +3574,175 @@
  	r.rt = newRuntime(view, r.h)
  	if o.Locale != "" {
  		r.rt.text.SetLanguage(o.Locale)
---- a/plugins/render/render.go
-+++ b/plugins/render/render.go
-@@ -308,6 +308,10 @@ type session struct {
- 	acc accumulator
+--- a/ui/shader/code_windows.go
++++ b/ui/shader/code_windows.go
+@@ -36,3 +36,8 @@ float4 effect(float2 p, Effect e) {
+ 	d3d11.PrecompileEffect(fx.HLSL.Source)
+ 	return hlsl.UniformLanes(p)
+ }
++
++// Compiled reports whether s's GPU shader bytecode has finished compiling or loading from disk.
++func (s *Shader) Compiled() bool {
++	return s != nil && s.fx != nil && d3d11.EffectCompiled(s.fx.HLSL.Source)
++}
+--- a/ui/shader/shader.go
++++ b/ui/shader/shader.go
+@@ -637,3 +637,23 @@ func (s sceneImage) At(x, y int) [4]float32 {
+ // white is the color the shapes a shader fills are painted with, whose
+ // coverage it multiplies.
+ var white = ui.Color{R: 255, G: 255, B: 255, A: 255}
++
++// ExportPrecompiled returns the compiled HLSL source, constant-buffer lane
++// offsets, constant-buffer size, total uniform word count, backdrop flag, and
++// non-internal uniform word offsets of s.
++func (s *Shader) ExportPrecompiled() (hlsl string, lanes []int32, cbSize int, words int, backdrop bool, uniforms map[string]int) {
++	if s == nil || s.fx == nil {
++		return "", nil, 0, 0, false, nil
++	}
++	if s.fx.Shader != nil {
++		lanes = append([]int32(nil), s.fx.Shader.Lanes...)
++		cbSize = s.fx.Shader.Size
++	}
++	uniforms = make(map[string]int, len(s.uniforms))
++	for name, u := range s.uniforms {
++		if len(name) > 0 && name[0] != '_' {
++			uniforms[name] = u.word
++		}
++	}
++	return s.fx.HLSL.Source, lanes, cbSize, s.words, s.backdrop, uniforms
++}
+--- a/ui/window.go
++++ b/ui/window.go
+@@ -146,6 +146,11 @@ type windowHost struct {
+ 	// told is what accelerated last told the frame being painted, asked
+ 	// that it did.
+ 	told, asked bool
++	// gpuGen advances whenever h.gpu is created, released, or replaced so
++	// drop-on-upload callers can reload GPU textures after device resets.
++	gpuGen      uint64
++	gpuGenTold  uint64
++	gpuGenAsked bool
+ 	// path is how the last frame was drawn, for MYGO_FRAME_STATS.
+ 	path string
+ 	// background is the scene's Background the surface was last told
+@@ -328,6 +333,7 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
+ 		if h.gpu != nil {
+ 			h.gpu.Release()
+ 			h.gpu = nil
++			h.gpuGen++
+ 		}
+ 		h.gpuTried, h.retryAt = false, time.Time{}
+ 		h.requestFrame()
+@@ -340,6 +346,7 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
+ 			if h.gpu != nil {
+ 				h.gpu.Release()
+ 				h.gpu = nil
++				h.gpuGen++
+ 				h.gpuTried, h.retryAt = false, time.Time{}
+ 			}
+ 			h.requestFrame()
+@@ -360,6 +367,12 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
+ 		}
+ 		return false
+ 	}
++	if ev.Kind == platform.SurfaceDisplayChanged {
++		if r, ok := h.gpu.(interface{ DisplayChanged() }); ok {
++			r.DisplayChanged()
++		}
++		return false
++	}
+ 	if ev.Kind == platform.SurfaceResize {
+ 		if r, ok := h.gpu.(invalidator); ok {
+ 			r.Invalidate()
+@@ -498,6 +511,7 @@ func (h *windowHost) present(s *scene.Scene) {
+ 		// Drawing in software since the GPU went away: is it back?
+ 		h.gpu.Release()
+ 		h.gpu = nil
++		h.gpuGen++
+ 		h.makeGPU()
+ 	}
+ 	now := time.Now()
+@@ -571,6 +585,9 @@ func (h *windowHost) idle() {
+ 	}
+ 	h.soft.Release()
+ 	h.rt.text.ReleaseShaping()
++	if g, ok := h.gpu.(interface{ Idle() }); ok {
++		g.Idle()
++	}
+ 	if s, ok := h.conn.Surface.(platform.IdleSurface); ok {
+ 		s.Idle()
+ 	}
+@@ -614,6 +631,7 @@ func (h *windowHost) render(s *scene.Scene) bool {
+ 		log.Printf("mygo: drawing without the GPU: %v", err)
+ 		g.Release()
+ 		h.gpu = nil
++		h.gpuGen++
+ 		if t, ok := g.(interface{ TimedOut() bool }); ok && t.TimedOut() {
+ 			// A frame submitted now would wait the same timeout through,
+ 			// and the window would show nothing all the while.
+@@ -672,6 +690,7 @@ func (h *windowHost) makeGPU() {
+ 		h.degraded = false
+ 	}
+ 	h.gpu, h.gpuSince = r, time.Now()
++	h.gpuGen++
+ 	h.wide = false // the renderer draws sRGB until told otherwise
+ 	if p, ok := r.(interface{ SetPost(func(func())) }); ok && h.conn.Post != nil {
+ 		// Frames waiting for the display draw through the main thread.
+@@ -690,14 +709,22 @@ func (h *windowHost) accelerated() bool {
+ 	return h.told
  }
  
- func newSession(comp Composition) *session {
-+	return newSessionWith(comp, false)
++func (h *windowHost) gpuGeneration() uint64 {
++	h.gpuGenTold, h.gpuGenAsked = h.gpuGen, true
++	return h.gpuGen
 +}
 +
-+func newSessionWith(comp Composition, accelerated bool) *session {
- 	s := &session{comp: comp}
- 	s.num, s.den = comp.rate()
- 	s.mix = newMixer(s.num, s.den)
-@@ -330,7 +334,8 @@ func newSession(comp Composition) *session {
- 		Width: comp.Width, Height: comp.Height, Scale: comp.Scale,
- 		Dark: comp.Dark, Preferences: comp.Preferences, Locale: comp.Locale,
- 		FrameRate: float64(s.num) / float64(s.den),
-+		Accelerated: accelerated,
- 	})
- 	return s
+ // recheck paints the window again when the frame presented draws on a GPU
+ // and accelerated told its painters otherwise, or the other way round: the
+ // GPU went away or came back as it presented.
+ func (h *windowHost) recheck() {
+-	if h.asked && h.told != (h.gpu != nil && !software(h.gpu)) && h.conn.Invalidate != nil {
++	changedAccel := h.asked && h.told != (h.gpu != nil && !software(h.gpu))
++	changedGen := h.gpuGenAsked && h.gpuGenTold != 0 && h.gpuGen != h.gpuGenTold
++	if (changedAccel || changedGen) && h.conn.Invalidate != nil {
+ 		h.invalidate()
+ 	}
+ 	h.asked = false
++	h.gpuGenAsked = false
  }
-@@ -383,13 +388,14 @@ func run(ctx context.Context, comp Composition, o Options, open func(*session, d
- 	runtime.LockOSThread()
- 	defer runtime.UnlockOSThread()
  
--	s := newSession(comp)
--	defer s.rec.Close()
- 	d, err := newDrawer(o.Renderer, comp.Width, comp.Height)
- 	if err != nil {
- 		return err
+ // software reports whether a renderer draws on the CPU, as Direct3D's WARP.
+@@ -769,6 +796,7 @@ func (h *windowHost) detach() {
+ 	if h.gpu != nil {
+ 		h.gpu.Release()
+ 		h.gpu = nil
++		h.gpuGen++
  	}
- 	defer d.release()
-+	_, isCPU := d.(*cpuDrawer)
-+	s := newSessionWith(comp, !isCPU)
-+	defer s.rec.Close()
- 	s.mix.start = from
- 	out, err := open(s, d)
- 	if err != nil {
---- a/internal/windows/app.go
-+++ b/internal/windows/app.go
-@@ -455,8 +455,9 @@ func (b *Backend) appMessage(m uint32, wp, lp uintptr) (uintptr, bool) {
- 	case wmQueryEndSession:
- 		return 1, true
- 	case wmEndSession:
- 		if wp != 0 {
- 			b.h.Terminating()
-+			b.Quit()
- 		}
- 		return 0, true
+ 	// The last frame, and the bitmaps it drew, go with the window (#1281).
+ 	h.last = nil
+--- a/ui/yuv.go
++++ b/ui/yuv.go
+@@ -72,12 +72,14 @@ const (
+ // It panics on a picture its planes cannot hold, or of a format or a
+ // matrix it does not know.
+ func (b *Bitmap) UpdateYUV(img *YUVImage) {
++	b.mu.Lock()
++	defer b.mu.Unlock()
+ 	if b.img.Scene != nil {
+ 		return // a canvas's: Canvas.Draw draws it
  	}
---- a/internal/windows/window.go
-+++ b/internal/windows/window.go
-@@ -526,8 +526,16 @@ func (w *window) message(m uint32, wp, lp uintptr) (uintptr, bool) {
- 	case wmClose:
- 		if w.h.ShouldClose() {
- 			w.destroy()
- 		}
- 		return 0, true
-+	case wmQueryEndSession:
-+		return 1, true
-+	case wmEndSession:
-+		if wp != 0 {
-+			w.b.h.Terminating()
-+			w.b.Quit()
-+		}
-+		return 0, true
- 	case wmDestroy:
- 		w.cleanup()
- 		w.h.Closed()
+ 	s := img.surface(&b.chroma)
+ 	w, h := img.Width, img.Height
+-	b.showPicture(media.Picture{Surface: s, W: w, H: h, RGBA: func(dst []byte) []byte { return s.RGBA(dst, w, h) }})
++	b.showPictureLocked(media.Picture{Surface: s, W: w, H: h, RGBA: func(dst []byte) []byte { return s.RGBA(dst, w, h) }})
+ }
+ 
+ // surface returns the frame of video showing img, NV12's planes as they
+--- a/updater.go
++++ b/updater.go
+@@ -1,4 +1,4 @@
+-//go:build !js
++//go:build !js && !mygo_nowebview
+ 
+ package mygo
+ 

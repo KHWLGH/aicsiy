@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egoist/mygo/plugins/glass"
 	myui "github.com/egoist/mygo/ui"
 )
 
@@ -25,7 +24,7 @@ import (
 //
 // When Reduce Transparency is enabled, it falls back cleanly to Fluent's opaque FallbackColor.
 // When running without GPU shaders (software fallback or Frame-1 pre-DXBC warmup in precompiled
-// builds), it falls back to glass.Blur + tint + tiled grain so nothing ever flashes blank.
+// builds), it falls back to a translucent frosted tint + sheen + tiled grain so nothing ever flashes blank.
 type acrylicMaterial struct {
 	app         *AppUI
 	Blur        float32    // Gaussian blur standard deviation in DIPs
@@ -82,11 +81,10 @@ func (m acrylicMaterial) fallbackRimColor() myui.Color {
 	}
 }
 
-// paintFallback paints an approximate matte blur+tint+grain when running on CPU
+// paintFallback paints an approximate matte translucent tint+sheen+grain when running on CPU
 // (headless software rasterizer / ui.Tester) or during the ~1ms before DXBC finishes loading on Frame 1.
 func (m acrylicMaterial) paintFallback(p *myui.Painter, box myui.Rect, radii [4]float32, radius float32) {
-	glass.Blur{Radius: m.Blur}.PaintMaterial(p, box, radii)
-	fillA := clamp32F(0.76+m.TintOpacity*0.20, 0.78, 0.96)
+	fillA := clamp32F(0.84+m.TintOpacity*0.14, 0.84, 0.96)
 	p.FillRadii(box, radii, myui.RGBA(m.Tint.R, m.Tint.G, m.Tint.B, fillA))
 	if m.SheenAmt > 0 {
 		p.FillGradient(box, myui.LinearGradient{
