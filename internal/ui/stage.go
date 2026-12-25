@@ -333,6 +333,11 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 			ev = a.normalizeScroll(ev)
 			ctrlHeld := ev.Mods&myui.Cmd != 0 || ev.Mods&myui.Ctrl != 0
 			altHeld := ev.Mods&myui.Alt != 0
+			if a.spotHealActive() && !ctrlHeld && !altHeld {
+				if delta := dominantScroll(ev, -1); delta != 0 && a.handleSpotHealWheel(delta) {
+					return true
+				}
+			}
 			// In Fit-Width long-image reading mode, plain mouse wheel scrolls smoothly vertically down the page!
 			if !ctrlHeld && !altHeld && st.Viewport.FitWidthMode && st.Mode == app.ModeInspect {
 				dy := -ev.DY
@@ -562,6 +567,11 @@ func (a *AppUI) buildCanvasSurface(
 			ev = a.normalizeScroll(ev)
 			ctrlHeld := ev.Mods&myui.Cmd != 0 || ev.Mods&myui.Ctrl != 0
 			altHeld := ev.Mods&myui.Alt != 0
+			if a.spotHealActive() && !ctrlHeld && !altHeld {
+				if delta := dominantScroll(ev, -1); delta != 0 && a.handleSpotHealWheel(delta) {
+					return true
+				}
+			}
 			// In Fit-Width long-image reading mode, plain mouse wheel scrolls smoothly vertically down the page!
 			if !ctrlHeld && !altHeld && st.Viewport.FitWidthMode && st.Mode == app.ModeInspect {
 				dy := -ev.DY
@@ -609,7 +619,7 @@ func (a *AppUI) buildCanvasSurface(
 				st.Viewport.ToggleFitOrActual(ev.X, ev.Y, stageW, stageH, imgW, imgH, insets)
 				return true
 			}
-			if (ev.Button == 0 && pannable && (st.Mode == app.ModeInspect || spaceHeld || st.Mode == app.ModeAnnotate)) || ev.Button == 2 {
+			if (ev.Button == 0 && pannable && (st.Mode == app.ModeInspect || spaceHeld || st.Mode == app.ModeAnnotate)) || (ev.Button == 2 && !a.spotHealActive()) {
 				a.stage.panning = true
 				a.stage.lastX = ev.X
 				a.stage.lastY = ev.Y
@@ -947,7 +957,7 @@ func (a *AppUI) buildEmptyState(c *myui.Context) {
 	empty := myui.Column(c.Key("empty-darkroom")).
 		Fill().Center().Padding(topBarHeight+16, 20, 24, 20).
 		DragWindow()
-	modalOpen := st.PaletteOpen || a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0
+	modalOpen := st.PaletteOpen || a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.triageModalOpen() || a.batchModalOpen() || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0
 	empty.Children(func() {
 		if !modalOpen {
 			myui.Text(c, hint).FontSize(12).TextColor(hintCol).NoWrap()

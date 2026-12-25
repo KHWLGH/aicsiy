@@ -556,6 +556,11 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			run: a.saveAsCopyAndFinish,
 		},
 		{
+			id: "cmd-export-options", title: exportOptionsMenuLabel(st.Lang),
+			keywords: "export options format quality exif frame watermark 导出 选项 格式 品质 相框 水印 去隐私", needsImage: true,
+			run: func(_ *myui.Context) { a.openExportOptionsModal() },
+		},
+		{
 			id: "cmd-refresh", title: tr.MenuRefreshFolder, shortcut: a.scLabel(app.ShortcutRefresh),
 			keywords: "refresh reload folder rescan 刷新 重新加载", needsImage: true,
 			run: a.refreshFolderAndCurrent,
@@ -569,6 +574,22 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			id: "cmd-sort-time", title: tr.MenuSortBy + ": " + tr.SortByModTime + " (" + tr.SortDesc + ")",
 			keywords: "sort date time newest 排序 修改时间 最新", needsImage: true,
 			run: func(_ *myui.Context) { st.SetSort(app.SortByModTime, true) },
+		},
+		{
+			id: "cmd-sort-date-taken", title: tr.MenuSortBy + ": " + tr.SortByDateTaken + " (" + tr.SortDesc + ")",
+			keywords: "sort exif date taken photo shooting 排序 拍摄时间", needsImage: true,
+			run: func(_ *myui.Context) { st.SetSort(app.SortByDateTaken, true) },
+		},
+		{
+			id: "cmd-sort-shuffle", title: tr.MenuSortBy + ": " + tr.SortByShuffle,
+			keywords: "sort shuffle random order 排序 随机 乱序", needsImage: true,
+			run: func(_ *myui.Context) {
+				if st.Settings.SortMode == app.SortByShuffle {
+					st.Reshuffle()
+				} else {
+					st.SetSort(app.SortByShuffle, false)
+				}
+			},
 		},
 		{
 			id: "cmd-sort-size", title: tr.MenuSortBy + ": " + tr.SortBySize + " (" + tr.SortDesc + ")",
@@ -690,8 +711,34 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		)
 	}
 
+	if _, ast, _ := a.activeAsset(); ast != nil && ast.AnimDecoder != nil {
+		allCmds = append(allCmds,
+			paletteEntry{
+				id: "cmd-anim-speed", title: tr.AnimSpeedLabel,
+				subtitle: fmt.Sprintf("%.2g×", st.EffectiveAnimSpeed()),
+				keywords: "animation speed rate gif webp apng 动图 倍速 播放速度", needsImage: true,
+				run: func(c *myui.Context) { a.cycleAnimSpeed(c) },
+			},
+			paletteEntry{
+				id: "cmd-anim-export-frame", title: animExportCurrentFrameLabel(st.Lang),
+				keywords: "animation export current frame png gif webp 动图 导出 当前帧", needsImage: true,
+				run: func(_ *myui.Context) { a.exportCurrentAnimFrame() },
+			},
+			paletteEntry{
+				id: "cmd-anim-export-all", title: tr.CmdExportAnimFrames,
+				keywords: "animation export all frames extract png sequence gif webp 动图 拆帧 导出 全部帧", needsImage: true,
+				run: func(_ *myui.Context) { a.exportAllAnimFrames() },
+			},
+		)
+	}
+
 	if !st.Playlist.IsArchive() && !st.Compare.Active {
 		allCmds = append(allCmds,
+			paletteEntry{
+				id: "cmd-quick-triage", title: tr.CmdQuickTriage, shortcut: a.scLabel(app.ShortcutQuickTriage),
+				keywords: "triage classify move copy folder slot 快捷 归档 分类 移动 复制 目录", needsImage: true,
+				run: func(_ *myui.Context) { a.openQuickTriage() },
+			},
 			paletteEntry{
 				id: "cmd-strip-metadata", title: tr.CmdStripMetadata,
 				keywords: "strip metadata exif gps privacy clean 剥离 清除 隐私 元数据", needsImage: true,

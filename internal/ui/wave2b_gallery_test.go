@@ -20,13 +20,9 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
-// wave2bView renders the root view plus the Wave 2B modals the integrator wires into root.go.
+// wave2bView renders the root view (which wires both triage and batch modals into root.go).
 func wave2bView(a *AppUI) func(c *myui.Context) {
-	return func(c *myui.Context) {
-		a.View(c)
-		a.buildTriageModal(c)
-		a.buildBatchModal(c)
-	}
+	return a.View
 }
 
 func wave2bToasts(a *AppUI) []string {

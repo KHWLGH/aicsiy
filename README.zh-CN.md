@@ -66,7 +66,7 @@
 - **120Hz 快编、裁剪与标注**：同窗实时 GPU 调色、样条曲线、6 色域 HSL、3D 圆柱旋转校直刻度轮、3D 透视矫正、11 工具标注与原子保存防误覆盖。
 - **压缩包直览**：内置支持直接翻阅普通 ZIP/CBZ 与 TAR / TAR.GZ / TAR.BZ2；安装 7-Zip 或 NanaZip 后扩展支持 7z、RAR、TAR.XZ/ZST 与加密包，编辑结果可另存到包外（[压缩包浏览](docs/GUIDE.zh-CN.md#压缩包浏览)）。
 - **只读双图对比（`C`）**：支持左右并排与卷帘叠图（`Ctrl+点击` 胶片条缩略图、看图右键一级菜单或按 `C` 直达）、归一化 Fit 同步缩放与平移、按住 `\` 瞬切叠影、检查器 A/B 规格对照与只读防误删保护。
-- **桌面日用打磨**：Explorer 同款中文拼音排序、原生 OLE 拖出、OneDrive/iCloud 云端占位缩略图与延迟加载胶囊、可选 Windows 资源管理器缩略图扩展（`aicsiy-thumb.dll`，覆盖 PSD/EXR/DDS/TGA/QOI/KRA/SVG/JXL）、独立于系统 DPI 的**应用内自定义 UI 缩放（`75%–200%`）**、交互式多屏**桌面壁纸裁剪与构图**（`IDesktopWallpaper` COM + 任务栏参考线）、全窗六栏设置中心与灯箱图库、内置 SHA-256 校验安全更新（**设置 → 关于**，支持自定义 HTTPS GitHub 加速镜像与连接测试，自动检查默认关闭且后台失败静默）以及 **53 项可自定义快捷键**（[快捷键与手势](docs/GUIDE.zh-CN.md#快捷键与手势)）。
+- **桌面日用打磨**：Explorer 同款中文拼音排序、原生 OLE 拖出、OneDrive/iCloud 云端占位缩略图与延迟加载胶囊、可选 Windows 资源管理器缩略图扩展（`aicsiy-thumb.dll`，覆盖 PSD/EXR/DDS/TGA/QOI/KRA/SVG/JXL）、独立于系统 DPI 的**应用内自定义 UI 缩放（`75%–200%`）**、交互式多屏**桌面壁纸裁剪与构图**（`IDesktopWallpaper` COM + 任务栏参考线）、全窗六栏设置中心与灯箱图库、内置 SHA-256 校验安全更新（**设置 → 关于**，官方 GitHub Releases HTTPS 直连，自动检查默认关闭且后台失败静默）以及 **53 项可自定义快捷键**（[快捷键与手势](docs/GUIDE.zh-CN.md#快捷键与手势)）。
 - **纯 Go 单文件与性能保障**：主程序 `aicsiy.exe` 全程 `CGO_ENABLED=0` 零 C/C++ 运行时依赖（Windows x64 约 **18.07 MiB**，内嵌预编译 DXBC 着色器，运行时 0 加载 `d3dcompiler_47.dll`）；可选纯 Rust 伴随动态库（`aicsiy-raw.dll` `5.73 MiB`、`aicsiy-thumb.dll` `3.69 MiB`）仅依赖系统/UCRT 运行库。Windows / macOS / Linux 的 amd64 与 arm64 发布产物均执行 **30 MiB** 体积上限（[性能与画质复测](docs/PERFORMANCE.zh-CN.md)）。
 
 ## 下载与安装

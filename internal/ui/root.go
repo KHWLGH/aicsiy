@@ -115,7 +115,6 @@ type AppUI struct {
 	recentLoaded    bool
 	recentLoading   atomic.Bool
 	recentStorePath string
-	// TODO(integrator-w2b): add quick-triage popover, gallery batch rename/convert modal, and spot-heal UI state fields here.
 	histMu         sync.Mutex
 	histAsync struct {
 		computing    bool
@@ -1678,10 +1677,10 @@ func (a *AppUI) View(c *myui.Context) {
 	if a.pixelInsp.active && (!st.HasImage() || st.Mode != app.ModeInspect || st.Compare.Active) {
 		a.setPixelInspectorActive(nil, false)
 	}
-	// TODO(integrator-w2b): include quick-triage popover and gallery batch rename/convert modals in blockingModal.
 	blockingModal := st.SettingsOpen || st.PaletteOpen || st.GalleryOpen ||
 		a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.confirmStripMetaOpen ||
-		a.ocrQRModalOpen() || a.wallpaper.open || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0
+		a.ocrQRModalOpen() || a.wallpaper.open || a.triageModalOpen() || a.batchModalOpen() ||
+		a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0
 	if !a.isEditingMode() || st.PureCanvas || !st.HasImage() || blockingModal {
 		a.origPillPressed = false
 		a.historyPopoverOpen = false
@@ -1960,7 +1959,12 @@ func (a *AppUI) View(c *myui.Context) {
 		if a.wallpaper.open {
 			a.buildWallpaperModal(c)
 		}
-		// TODO(integrator-w2b): render quick-triage popover and gallery batch rename/convert modals here.
+		if a.triageModalOpen() {
+			a.buildTriageModal(c)
+		}
+		if a.batchModalOpen() {
+			a.buildBatchModal(c)
+		}
 		if a.savePrompt != savePromptNone {
 			a.buildSaveConfirmModal(c)
 		} else if len(a.pendingOpenPaths) > 0 {
@@ -2081,21 +2085,30 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 
 	// Global / System shortcuts (matchShortcut guards plain single keys & text-editing chords inside text inputs).
 	// When a blocking modal is open, only allow toggling that modal, Fullscreen, or Escape below.
-	// TODO(integrator-w2b): include quick-triage popover and gallery batch modals in modalOpen.
 	modalOpen := a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.confirmStripMetaOpen ||
-		a.ocrQRModalOpen() || a.wallpaper.open || a.savePrompt != savePromptNone ||
-		len(a.pendingOpenPaths) > 0 || st.SettingsOpen || st.PaletteOpen || st.GalleryOpen || a.ctxMenuOpen
+		a.ocrQRModalOpen() || a.wallpaper.open || a.triageModalOpen() || a.batchModalOpen() ||
+		a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 ||
+		st.SettingsOpen || st.PaletteOpen || st.GalleryOpen || a.ctxMenuOpen
 	if (!modalOpen || st.SettingsOpen) && a.matchShortcut(c, app.ShortcutSettings, false) {
 		a.setSettingsOpen(!st.SettingsOpen)
 		return
 	}
-	if (!modalOpen || st.GalleryOpen) && !c.FocusTakesText() && st.Playlist.Len() > 1 && a.matchShortcut(c, app.ShortcutGallery, false) {
+	if ((!modalOpen && st.Mode == app.ModeInspect) || st.GalleryOpen) && !c.FocusTakesText() && st.Playlist.Len() > 1 && a.matchShortcut(c, app.ShortcutGallery, false) {
 		if st.GalleryOpen {
 			st.GalleryOpen = false
 		} else {
 			a.ToggleGallery()
 		}
 		return
+	}
+	if st.GalleryOpen && !a.triageModalOpen() && !a.batchModalOpen() && !a.renameOpen && !a.confirmDeleteOpen && !a.archivePwdOpen && !c.FocusTakesText() {
+		if a.matchShortcut(c, app.ShortcutQuickTriage, false) {
+			a.openQuickTriage()
+			return
+		}
+		if a.matchShortcut(c, app.ShortcutUndo, false) && a.undoLastTriage() {
+			return
+		}
 	}
 	if a.matchShortcut(c, app.ShortcutFullscreen, false) {
 		if st.Host != nil {
@@ -2158,9 +2171,14 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.requestSave(c)
 			return
 		}
-		if a.isEditingMode() && a.matchShortcut(c, app.ShortcutUndo, false) {
-			a.performUndo(c)
-			return
+		if a.matchShortcut(c, app.ShortcutUndo, false) {
+			if a.isEditingMode() {
+				a.performUndo(c)
+				return
+			}
+			if a.undoLastTriage() {
+				return
+			}
 		}
 		if a.isEditingMode() && a.matchShortcut(c, app.ShortcutRedo, false) {
 			a.performRedo(c)
@@ -2192,7 +2210,10 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			if !a.wallpaper.applying.Load() {
 				a.closeWallpaperModal()
 			}
-		// TODO(integrator-w2b): handle Escape dismissal for quick-triage popover, batch rename/convert modals, and active spot-heal tool.
+		case a.triageModalOpen():
+			a.handleTriageKey(myui.KeyEscape, 0)
+		case a.batchModalOpen():
+			a.handleBatchModalKey(myui.KeyEscape, 0)
 		case len(a.pendingOpenPaths) > 0:
 			a.pendingOpenPaths = nil
 			a.openChoiceRemember = false
@@ -2221,8 +2242,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		case st.GalleryOpen:
 			st.GalleryOpen = false
 		case st.SlideshowActive:
-			st.SlideshowActive = false
-			st.SlideshowPaused = false
+			a.stopSlideshow()
 		case st.PureCanvas:
 			st.PureCanvas = false
 		case st.Host != nil && st.Host.IsFullScreen():
@@ -2234,6 +2254,8 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		case a.adjustUI.wbPickerActive:
 			a.adjustUI.wbPickerActive = false
 			a.adjustUI.wbHoverValid = false
+		case a.spotHealActive():
+			a.editExtra().spotHealActive = false
 		case a.cropUI.rulerActive:
 			a.cropUI.rulerActive = false
 			a.cropUI.rulerDragging = false
@@ -2258,7 +2280,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	}
 
 	// Never hijack stage/workspace shortcuts while typing inside a text field or browsing modal screens
-	if c.FocusTakesText() || a.annotateUI.EditingText || a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.confirmStripMetaOpen || a.ocrQRModalOpen() || a.wallpaper.open || st.GalleryOpen || st.PaletteOpen || st.SettingsOpen || a.ctxMenuOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 {
+	if c.FocusTakesText() || a.annotateUI.EditingText || a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.confirmStripMetaOpen || a.ocrQRModalOpen() || a.wallpaper.open || a.triageModalOpen() || a.batchModalOpen() || st.GalleryOpen || st.PaletteOpen || st.SettingsOpen || a.ctxMenuOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 {
 		return
 	}
 
@@ -2390,7 +2412,11 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.wakeChrome()
 			return
 		}
-		// TODO(integrator-w2b): wire app.ShortcutQuickTriage (M) to open quick-triage popover in Inspect mode.
+		if a.matchShortcut(c, app.ShortcutQuickTriage, false) {
+			a.openQuickTriage()
+			a.wakeChrome()
+			return
+		}
 	}
 	if st.Mode == app.ModeInspect && st.Compare.Active {
 		if a.matchShortcut(c, app.ShortcutCompareDiff, false) {
@@ -2456,9 +2482,34 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		}
 	}
 
-	// [ and ]: step active Brush / Eraser size by ±2 in Annotation Workspace
+	// ScopeAnnotate 12-tool shortcuts, selected annotation nudge/duplicate, and [ / ] brush size stepping
 	if st.Mode == app.ModeAnnotate {
-		// TODO(integrator-w2b): wire ScopeAnnotate 12-tool shortcuts (ShortcutAnnSelect..ShortcutAnnSpotlight) and arrow-key nudge for selected annotations here.
+		if a.annotateUI.SelectedIdx >= 0 {
+			if (c.Shortcut(myui.Cmd, myui.KeyD) || c.Shortcut(myui.Ctrl, myui.KeyD)) && !c.ShortcutRepeated() {
+				if a.handleAnnotateSelectedKey(myui.KeyD, myui.Cmd) {
+					return
+				}
+			}
+			for _, dirKey := range [4]myui.Key{myui.KeyLeft, myui.KeyRight, myui.KeyUp, myui.KeyDown} {
+				if c.Shortcut(myui.Shift, dirKey) {
+					if a.handleAnnotateSelectedKey(dirKey, myui.Shift) {
+						return
+					}
+				} else if c.Shortcut(0, dirKey) {
+					if a.handleAnnotateSelectedKey(dirKey, 0) {
+						return
+					}
+				}
+			}
+		}
+		for _, b := range annotateToolShortcutBindings {
+			if a.matchShortcut(c, b.id, false) {
+				kc, _, _ := st.Settings.ShortcutChord(b.id)
+				if a.handleAnnotateToolShortcut(kc.Key, kc.Mods) {
+					return
+				}
+			}
+		}
 		if c.Shortcut(0, myui.KeyBracketLeft) {
 			a.stepActiveAnnotateSize(-2)
 			return
@@ -2468,7 +2519,19 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			return
 		}
 	}
-	// TODO(integrator-w2b): wire QuickEdit spot-heal tool shortcut/interaction hooks here.
+	// QuickEdit Spot Heal brush radius stepping with [ and ]
+	if a.spotHealActive() {
+		if c.Shortcut(0, myui.KeyBracketLeft) {
+			if a.handleSpotHealWheel(-1) {
+				return
+			}
+		}
+		if c.Shortcut(0, myui.KeyBracketRight) {
+			if a.handleSpotHealWheel(+1) {
+				return
+			}
+		}
+	}
 
 	// Toggle bottom folder thumbnail filmstrip (in Inspect mode)
 	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutFilmstrip, false) {
@@ -2928,8 +2991,7 @@ func (a *AppUI) recordRecentAsync(target string) {
 	if storePath == "" || strings.TrimSpace(target) == "" {
 		return
 	}
-	host := a.State.Host
-	go func() {
+	write := func() {
 		items, err := platform.RecordRecentAt(storePath, target)
 		if err != nil {
 			return
@@ -2938,6 +3000,14 @@ func (a *AppUI) recordRecentAsync(target string) {
 		a.recentItems = items
 		a.recentLoaded = true
 		a.recentMu.Unlock()
+	}
+	if a.shellExtras() == nil && !a.asyncOffloadForce {
+		write()
+		return
+	}
+	host := a.State.Host
+	go func() {
+		write()
 		if host != nil {
 			host.Update(func() {})
 		}

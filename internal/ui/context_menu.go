@@ -19,6 +19,20 @@ func toolsSubmenuTitle(lang i18n.Lang) string {
 	return "工具"
 }
 
+func exportOptionsMenuLabel(lang i18n.Lang) string {
+	if lang == i18n.LangEN {
+		return "Export with Options…"
+	}
+	return "导出选项…"
+}
+
+func animExportCurrentFrameLabel(lang i18n.Lang) string {
+	if lang == i18n.LangEN {
+		return "Export Current Frame (PNG)…"
+	}
+	return "导出当前帧 (PNG)…"
+}
+
 const (
 	ctxMenuPanelRadius = RadiusContainer // 8: crisp studio menu container
 	ctxMenuPanelPad    = float32(2)
@@ -127,6 +141,9 @@ func (a *AppUI) buildStageContextMenu(
 		if ctxMenuItem(c, menu.Item(), IconSave, saveAsLbl, saveAsShortcut, false, false).Clicked() {
 			a.saveAsCopyAndFinish(c)
 		}
+		if ctxMenuItem(c, menu.Item(), IconSliders, exportOptionsMenuLabel(st.Lang), "", false, false).Clicked() {
+			a.openExportOptionsModal()
+		}
 		if a.isEditingMode() && a.hasUnsavedEdits() && !st.Playlist.IsArchive() {
 			if ctxMenuItem(c, menu.Item(), IconCheck, tr.SaveToCurrentBtn, a.scLabel(app.ShortcutSaveOverwrite), true, false).Clicked() {
 				a.openSaveChoiceModal(c)
@@ -149,6 +166,11 @@ func (a *AppUI) buildStageContextMenu(
 			}
 		}
 		if curPath != "" && !app.IsTempClipboardPath(curPath) && !st.Playlist.IsArchive() {
+			if !st.Compare.Active {
+				if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuQuickTriage, a.scLabel(app.ShortcutQuickTriage), false, false).Clicked() {
+					a.openQuickTriage()
+				}
+			}
 			if ctxMenuItem(c, menu.Item(), IconEditPen, tr.MenuRenameFile, a.scLabel(app.ShortcutRenameFile), false, false).Clicked() {
 				a.openRenameModal()
 			}
@@ -338,8 +360,10 @@ func (a *AppUI) buildSortSubmenu(c *myui.Context, menu myui.MenuParts) {
 		}{
 			{app.SortByName, tr.SortByName},
 			{app.SortByModTime, tr.SortByModTime},
+			{app.SortByDateTaken, tr.SortByDateTaken},
 			{app.SortBySize, tr.SortBySize},
 			{app.SortByType, tr.SortByType},
+			{app.SortByShuffle, tr.SortByShuffle},
 		}
 		for _, opt := range modes {
 			opt := opt
@@ -459,6 +483,15 @@ func (a *AppUI) buildToolsSubmenu(c *myui.Context, menu myui.MenuParts) {
 		}
 		if ctxMenuItem(c, menu.Item(), iconQRCode, tr.MenuScanQR, "", false, false).Clicked() {
 			a.startQRScan(c)
+		}
+		if _, ast, _ := a.activeAsset(); ast != nil && ast.AnimDecoder != nil {
+			ctxMenuSep(c)
+			if ctxMenuItem(c, menu.Item(), IconSave, animExportCurrentFrameLabel(st.Lang), "", false, false).Clicked() {
+				a.exportCurrentAnimFrame()
+			}
+			if ctxMenuItem(c, menu.Item(), IconDownload, tr.MenuExportAnimFrames, "", false, false).Clicked() {
+				a.exportAllAnimFrames()
+			}
 		}
 		if curPath != "" && !archive.IsVirtualPath(curPath) && !app.IsTempClipboardPath(curPath) && !st.Playlist.IsArchive() {
 			ctxMenuSep(c)

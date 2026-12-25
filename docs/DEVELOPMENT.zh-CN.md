@@ -50,7 +50,7 @@ aicsiy/
 │   ├── editor/                # present/hdr_present/grade Kage 着色器、11 工具标注、WYSIWYG 导出、壁纸构图合成与 VP8L
 │   ├── i18n/                  # 简体中文 / English 双语运行时词典
 │   ├── imgmeta/               # 零依赖 EXIF、GPS、IPTC/XMP 与 RAW 内嵌预览解析器
-│   ├── platform/              # 命名管道 IPC、系统打印、IDesktopWallpaper COM 多屏壁纸、打开方式、HKCU/HKLM 关联、多屏 ICC、崩溃日志与直连/自定义 HTTPS 镜像更新器（文件框/OLE 拖出/回收站由 mygo 提供）
+│   ├── platform/              # 命名管道 IPC、系统打印、IDesktopWallpaper COM 多屏壁纸、打开方式、HKCU/HKLM 关联、多屏 ICC、崩溃日志与直连 HTTPS 更新器（文件框/OLE 拖出/回收站由 mygo 提供）
 │   ├── radiance/              # CICP / PQ / HLG / OpenEXR / Gain-Map 色彩数学及多屏 Windows ICC
 │   ├── ui/                    # 暗房工作室 Fluent 2 亚克力界面、舞台、快编工作台、圆柱刻度轮、标注、壁纸裁剪弹窗与全窗设置/图库
 │   └── wincom/                # 基于 purego / syscall 的零 CGO COM 虚表封装
@@ -89,7 +89,7 @@ Windows 发行构建直接从内嵌 DEFLATE 压缩 DXBC 加载全部 D3D11 着�
 | **`OpenPathsFast`** | 单图立刻开解，同目录异步扫描与拼音排序 | 万图目录 **~0.05 ms** 抢占首帧解码 |
 | **WIC COM 线程池** | 锁定线程常驻 COM 工人 + 单遍 `≤6 MiB` 定向流式分条（融合 EXIF `2..8` 与 32×32 L1 分块转置） | 24MP 竖拍 JPEG 仅需 **~96–98 ms**（分配 **-39%**）· 缩略图 **~1 ms** |
 | **界面、直方图与压缩包 I/O** | 零鼠标移动整树重建、图库虚拟化（可视行+上下 1 行预载）、手势双线性降级 + 70ms 精渲染落定、异步合批 `FillPath` 直方图、256 KiB 头部直读 ZIP EXIF 与缓冲 `imgmeta` | 鼠标移动 CPU **-99.2%** · 图库首帧加载 **-70%** · 直方图绘制 **-97.8%** · 压缩包 EXIF **提速 34.5×** |
-| **Win32、IPC 与更新** | DWM 深浅色窗框、哈希命名管道（支持 `>64 KiB`）、`IDesktopWallpaper` COM 多屏壁纸、手动 WinHTTP（直连 + 可选自定义 HTTPS 镜像与 `releases.atom` 回退及延迟探测）、`WM_QUERYENDSESSION`/`WM_ENDSESSION` + Inno Setup `CloseApplications=force` | 全程零 CGO；支持 `portable.txt` 隔离、SHA-256 校验更新、Restart Manager `~138 ms` 优雅退出与 `updates/` 残留安装包自动清理（含 SemVer 比较与锁重试） |
+| **Win32、IPC 与更新** | DWM 深浅色窗框、哈希命名管道（支持 `>64 KiB`）、`IDesktopWallpaper` COM 多屏壁纸、手动 WinHTTP（官方 GitHub Releases HTTPS 直连、`releases.atom` 回退与 HTTP Range 断点续传）、`WM_QUERYENDSESSION`/`WM_ENDSESSION` + Inno Setup `CloseApplications=force` | 全程零 CGO；支持 `portable.txt` 隔离、强制 fail-closed SHA-256 校验更新、Restart Manager `~138 ms` 优雅退出与 `updates/` 残留安装包自动清理（含 SemVer 比较与锁重试） |
 
 ## 构建、测试与自动化流水线
 

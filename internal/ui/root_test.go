@@ -1614,14 +1614,8 @@ func TestEightUXRefinementsAcrylicZoomPopoverUndoAndReopenGuard(t *testing.T) {
 	if err := tt.Click("保存到此图片"); err != nil {
 		t.Fatalf("Click 保存到此图片 failed: %v", err)
 	}
-	// Wait for async atomic overwrite + switch callback
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if st.Playlist.Current() == img1 {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
+	// Wait for async atomic overwrite + switch callback (including post-open recent.json write)
+	uiApp.saveWG.Wait()
 	if st.Playlist.Current() != img1 || st.Mode != app.ModeInspect {
 		t.Fatalf("expected 保存到此图片 to finish saving img2 and switch to img1 in ModeInspect; cur=%s mode=%v", st.Playlist.Current(), st.Mode)
 	}
