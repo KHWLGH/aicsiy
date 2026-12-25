@@ -14,11 +14,135 @@ import (
 	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/i18n"
+	"aicsiy/internal/radiance"
 	"aicsiy/resources"
 
 	"github.com/egoist/mygo/transfer"
 	myui "github.com/egoist/mygo/ui"
 )
+
+// computeDisplayHeadroom computes the linear HDR display headroom (PeakNits / SDRWhiteNits)
+// fed to GPUGrader.DisplayHeadroom for ISO 21496-1 Gain-Map reconstruction:
+//   - On SDR displays (!hdrDisplay), returns exactly 1.0 so Gain-Map weight W=0 outputs the SDR base directly.
+//   - On HDR displays, queries painter headroom/peak luminance if exposed, otherwise derives from system peak/SDR white ratio.
+func computeDisplayHeadroom(p *myui.Painter, hdrDisplay bool) float32 {
+	if !hdrDisplay {
+		return 1.0
+	}
+	if p != nil {
+		if dh, ok := any(p).(interface{ DisplayHeadroom() float32 }); ok {
+			if h := dh.DisplayHeadroom(); h >= 1.0 && !math.IsNaN(float64(h)) && !math.IsInf(float64(h), 0) {
+				return clamp32F(h, 1.0, 16.0)
+			}
+		}
+		if pk, ok := any(p).(interface{ HDRMaxLuminance() float32 }); ok {
+			if peakNits := pk.HDRMaxLuminance(); peakNits >= 80.0 && !math.IsNaN(float64(peakNits)) && !math.IsInf(float64(peakNits), 0) {
+				sdrWhite := max(radiance.DisplaySDRWhiteNits(), 80.0)
+				return clamp32F(peakNits/sdrWhite, 1.0, 16.0)
+			}
+		}
+	}
+	sdrWhite := max(radiance.DisplaySDRWhiteNits(), 80.0)
+	// Reference BT.2408 / VESA HDR display peak (1000 nits) over system SDR content white level.
+	const defaultHDRPeakNits = float32(1000.0)
+	return clamp32F(defaultHDRPeakNits/sdrWhite, 1.0, 16.0)
+}
+
+type dualPageRenderInfo struct {
+	paired     bool
+	spread     app.DualPageSpread
+	leftPath   string
+	rightPath  string
+	leftAsset  *decoder.Asset
+	rightAsset *decoder.Asset
+	leftRatio  float32
+	rightRatio float32
+	totalW     float32
+	totalH     float32
+}
+
+const dualPageGutterRatio = float32(0.004)
+
+func (a *AppUI) resolveDualPageSpread(curAsset *decoder.Asset) dualPageRenderInfo {
+	st := a.State
+	if st == nil || st.Mode != app.ModeInspect || st.Compare.Active || st.ReadingLayout == app.ReadingSingle || st.Playlist.Len() <= 1 {
+		return dualPageRenderInfo{}
+	}
+	curIdx := st.Playlist.Index()
+	if curAsset != nil && curAsset.Width > 0 && curAsset.Height > 0 {
+		st.SetPageDims(curAsset.Path, curAsset.Width, curAsset.Height)
+	}
+	spread := st.DualPagePair(curIdx)
+	if !spread.IsPaired || spread.PartnerIdx < 0 {
+		return dualPageRenderInfo{spread: spread}
+	}
+
+	partnerPath := st.Playlist.At(spread.PartnerIdx)
+	var partnerAsset *decoder.Asset
+	if partnerPath != "" && st.Cache != nil {
+		pState, pa, _ := st.Cache.Get(partnerPath)
+		if pState == cache.StateEmpty {
+			st.RestorePrefetch()
+			_, pa, _ = st.Cache.Get(partnerPath)
+		}
+		if pa != nil && pa.Width > 0 && pa.Height > 0 {
+			partnerAsset = pa
+			st.SetPageDims(pa.Path, pa.Width, pa.Height)
+			// Re-evaluate spread now that partner dimensions are known (auto-solo if partner is wide).
+			spread = st.DualPagePair(curIdx)
+			if !spread.IsPaired || spread.PartnerIdx < 0 {
+				return dualPageRenderInfo{spread: spread}
+			}
+		}
+	}
+
+	leftPath := st.Playlist.At(spread.LeftIdx)
+	rightPath := st.Playlist.At(spread.RightIdx)
+	var leftAsset, rightAsset *decoder.Asset
+	if spread.LeftIdx == curIdx {
+		leftAsset = curAsset
+		rightAsset = partnerAsset
+	} else {
+		leftAsset = partnerAsset
+		rightAsset = curAsset
+	}
+
+	pageDims := func(ast *decoder.Asset, fallbackW, fallbackH float32) (float32, float32) {
+		if ast != nil && ast.Width > 0 && ast.Height > 0 {
+			return a.displayedBaseSize(float32(ast.Width), float32(ast.Height))
+		}
+		if fallbackW > 0 && fallbackH > 0 {
+			return fallbackW, fallbackH
+		}
+		return 0, 0
+	}
+	cw, ch := float32(0), float32(0)
+	if curAsset != nil {
+		cw, ch = a.displayedBaseSize(float32(curAsset.Width), float32(curAsset.Height))
+	}
+	lw, lh := pageDims(leftAsset, cw, ch)
+	rw, rh := pageDims(rightAsset, cw, ch)
+	if lw <= 0 || lh <= 0 || rw <= 0 || rh <= 0 {
+		return dualPageRenderInfo{spread: spread}
+	}
+	commonH := max(lh, rh)
+	scaledLW := lw * (commonH / lh)
+	scaledRW := rw * (commonH / rh)
+	gutter := max(commonH*dualPageGutterRatio, 2)
+	totalW := scaledLW + scaledRW + gutter
+	return dualPageRenderInfo{
+		paired:     true,
+		spread:     spread,
+		leftPath:   leftPath,
+		rightPath:  rightPath,
+		leftAsset:  leftAsset,
+		rightAsset: rightAsset,
+		leftRatio:  scaledLW / totalW,
+		rightRatio: scaledRW / totalW,
+		totalW:     totalW,
+		totalH:     commonH,
+	}
+}
 
 var getBrandIconBitmap = sync.OnceValue(func() *myui.Bitmap {
 	bmp, _ := myui.DecodeBitmap(resources.IconPNG)
@@ -126,13 +250,25 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 	roaming := false
 
 	entryState, asset, loadErr := st.CurrentAsset()
+	dual := a.resolveDualPageSpread(asset)
 	if asset != nil {
-		imgW, imgH = a.displayedBaseSize(float32(asset.Width), float32(asset.Height))
+		if dual.paired {
+			imgW, imgH = dual.totalW, dual.totalH
+		} else {
+			imgW, imgH = a.displayedBaseSize(float32(asset.Width), float32(asset.Height))
+		}
 		if canSeedFilmstripThumb(asset) && a.thumbStore != nil {
 			// 云端缩略图在本地资源就绪后需要升级为本地高清缩略图。
 			if a.stage.seededThumbPath != asset.Path || a.thumbStore.PeekBitmap(asset.Path) == nil || a.thumbStore.IsCloudThumb(asset.Path) {
 				a.thumbStore.Seed(asset.Path, asset.Thumb)
 				a.stage.seededThumbPath = asset.Path
+			}
+		}
+		if dual.paired && a.thumbStore != nil {
+			for _, pa := range []*decoder.Asset{dual.leftAsset, dual.rightAsset} {
+				if pa != nil && pa != asset && canSeedFilmstripThumb(pa) && (a.thumbStore.PeekBitmap(pa.Path) == nil || a.thumbStore.IsCloudThumb(pa.Path)) {
+					a.thumbStore.Seed(pa.Path, pa.Thumb)
+				}
 			}
 		}
 		roaming = st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets)
@@ -209,9 +345,9 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 			}
 			if !ev.Precise && !ctrlHeld && !altHeld && st.Settings.WheelMode == app.WheelNavigate && st.Mode == app.ModeInspect {
 				if ev.DY > 0 || ev.DX > 0 {
-					st.NextImage()
+					st.StepDualPage(+1)
 				} else if ev.DY < 0 || ev.DX < 0 {
-					st.PrevImage()
+					st.StepDualPage(-1)
 				}
 				return true
 			}
@@ -241,7 +377,7 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 
 	stage.Children(func() {
 		// 1. Canvas surface (+ corner minimap when zoomed)
-		minimapHovered := a.buildCanvasSurface(c, stageW, stageH, imgW, imgH, insets, entryState, asset, loadErr, roaming, insetsAnimating)
+		minimapHovered := a.buildCanvasSurface(c, stageW, stageH, imgW, imgH, insets, entryState, asset, dual, loadErr, roaming, insetsAnimating)
 
 		// 2. Slideshow HUD + narrow-window active tool hint (top-center below 44px top bar)
 		slideshowHovered := a.buildSlideshowHUD(c)
@@ -258,7 +394,10 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 	})
 
 	// 6. Right-click Liquid Glass Context Menu anchored anywhere on the stage
-	a.buildStageContextMenu(c, stage, stageW, stageH, imgW, imgH, insets)
+	// (when Pixel Inspector is active, right-click cycles HEX / RGB / HSL copy format instead).
+	if !a.pixelInsp.active {
+		a.buildStageContextMenu(c, stage, stageW, stageH, imgW, imgH, insets)
+	}
 
 	// After at least 1 painted frame of a static raster-only bitmap, release CPU pixel buffers cleanly on main thread.
 	// Hybrid SVG assets retain their fallback bitmap until needed for Quick Edit shader grading or >4096px zoom.
@@ -267,6 +406,13 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 			asset.MarkDisplayed()
 		}
 		a.stage.drawnFrames++
+	}
+	if dual.paired {
+		for _, pa := range []*decoder.Asset{dual.leftAsset, dual.rightAsset} {
+			if pa != nil && pa != asset && pa.Bitmap != nil && pa.SVG == nil {
+				pa.MarkDisplayed()
+			}
+		}
 	}
 
 	return imgW, imgH, insets, topHovered, chromeHovered
@@ -278,6 +424,7 @@ func (a *AppUI) buildCanvasSurface(
 	insets app.SafeInsets,
 	entryState cache.EntryState,
 	asset *decoder.Asset,
+	dual dualPageRenderInfo,
 	loadErr error,
 	roaming bool,
 	insetsAnimating bool,
@@ -428,9 +575,9 @@ func (a *AppUI) buildCanvasSurface(
 			// In QuickEdit & Annotate workspaces, mouse wheel ALWAYS zooms smoothly around cursor!
 			if !ev.Precise && !ctrlHeld && !altHeld && st.Settings.WheelMode == app.WheelNavigate && st.Mode == app.ModeInspect {
 				if ev.DY > 0 || ev.DX > 0 {
-					st.NextImage()
+					st.StepDualPage(+1)
 				} else if ev.DY < 0 || ev.DX < 0 {
-					st.PrevImage()
+					st.StepDualPage(-1)
 				}
 				return true
 			}
@@ -448,10 +595,10 @@ func (a *AppUI) buildCanvasSurface(
 			if st.Mode == app.ModeInspect && math.Abs(float64(ev.DX)) > math.Abs(float64(ev.DY))*1.4 && ev.DX != 0 {
 				steps := a.touchpad.stageSwipe.Steps(ev, ev.DX, 85)
 				for ; steps > 0; steps-- {
-					st.NextImage()
+					st.StepDualPage(+1)
 				}
 				for ; steps < 0; steps++ {
-					st.PrevImage()
+					st.StepDualPage(-1)
 				}
 			}
 			return true // touchpad two-finger scroll never zooms in Fit (pinch zooms)
@@ -563,14 +710,22 @@ func (a *AppUI) buildCanvasSurface(
 				frameRim = ColorHighContrastBorder
 			}
 
-			drawContent := func() {
-				showClip := st.Mode == app.ModeQuickEdit && a.grader != nil && a.grader.ShowClip
+			drawSingleAsset := func(pageDst myui.Rect, pageAsset *decoder.Asset, pagePath string) {
+				if pageAsset == nil {
+					if pagePath != "" && a.thumbStore != nil {
+						if thumbBmp := a.thumbStore.PeekBitmap(pagePath); thumbBmp != nil {
+							p.Image(thumbBmp, pageDst, myui.FillBox)
+						}
+					}
+					return
+				}
+				showClip := a.anyClipWarningActive()
 				// For unmodified SVGs in Inspect/Annotate within MyGo's 4096px vector atlas cap,
 				// render true resolution-independent vector geometry; otherwise grade/render via GPU Bitmap!
-				if asset.SVG != nil && !a.Recipe.IsModified() && !showClip && st.Viewport.Rotation90 == 0 && !st.Viewport.FlipH && !st.Viewport.FlipV && (dst.W*dpiScale > 4080 || dst.H*dpiScale > 4080) {
+				if pageAsset.SVG != nil && !a.Recipe.IsModified() && !showClip && st.Viewport.Rotation90 == 0 && !st.Viewport.FlipH && !st.Viewport.FlipV && (pageDst.W*dpiScale > 4080 || pageDst.H*dpiScale > 4080) {
 					used := false
-					p.Clip(dst, 0, func() {
-						used = asset.DrawVectorRegion(p, dst, clipRect, func() {
+					p.Clip(pageDst, 0, func() {
+						used = pageAsset.DrawVectorRegion(p, pageDst, clipRect, func() {
 							if st.Host != nil {
 								st.Host.Update(func() {})
 							}
@@ -579,7 +734,7 @@ func (a *AppUI) buildCanvasSurface(
 					if used {
 						a.clearGraderAssetRefs()
 						if !roaming && !st.PureCanvas {
-							p.Stroke(dst, frameRim, 0, 1)
+							p.Stroke(pageDst, frameRim, 0, 1)
 						}
 						return
 					}
@@ -588,67 +743,68 @@ func (a *AppUI) buildCanvasSurface(
 				// full-resolution tiles for the visible viewport once zoomed past the capped overview texture (including 90° rotate & flip!).
 				// Defer synchronous tile slicing during active interactive pan/zoom/resize so motion stays butter-smooth on the overview texture;
 				// crisp tiles draw immediately once the ~70ms settle timer finishes.
-				if asset.HasRasterTiles() && !a.Recipe.IsModified() && !showClip && !st.Viewport.Pixelated && asset.Bitmap != nil && !a.isContinuousGestureActive() {
-					bw, bh := asset.Bitmap.Size()
+				if pageAsset.HasRasterTiles() && !a.Recipe.IsModified() && !showClip && !st.Viewport.Pixelated && pageAsset.Bitmap != nil && !a.isContinuousGestureActive() {
+					bw, bh := pageAsset.Bitmap.Size()
 					rotSwap := st.Viewport.Rotation90 == 90 || st.Viewport.Rotation90 == 270
 					if rotSwap {
 						bw, bh = bh, bw
 					}
-					if dst.W*dpiScale > float32(bw)*1.02 || dst.H*dpiScale > float32(bh)*1.02 {
+					if pageDst.W*dpiScale > float32(bw)*1.02 || pageDst.H*dpiScale > float32(bh)*1.02 {
 						used := false
-						p.Clip(dst, 0, func() {
-							used = asset.DrawRasterRegionTransformed(p, dst, clipRect, st.Viewport.Rotation90, st.Viewport.FlipH, st.Viewport.FlipV)
+						p.Clip(pageDst, 0, func() {
+							used = pageAsset.DrawRasterRegionTransformed(p, pageDst, clipRect, st.Viewport.Rotation90, st.Viewport.FlipH, st.Viewport.FlipV)
 						})
 						if used {
 							a.clearGraderAssetRefs()
 							if !roaming && !st.PureCanvas {
-								p.Stroke(dst, frameRim, 0, 1)
+								p.Stroke(pageDst, frameRim, 0, 1)
 							}
 							return
 						}
 					}
 				}
-				preferLiveVectorSVG := asset.SVG != nil &&
+				preferLiveVectorSVG := pageAsset.SVG != nil &&
 					st.Mode != app.ModeQuickEdit &&
 					!a.Recipe.IsModified() &&
-					dst.W*dpiScale <= 4080 &&
-					dst.H*dpiScale <= 4080
+					!showClip &&
+					pageDst.W*dpiScale <= 4080 &&
+					pageDst.H*dpiScale <= 4080
 
-				if !preferLiveVectorSVG && a.drawImageHook != nil && (asset.Bitmap != nil || (asset.AnimDecoder != nil && (a.isEditingMode() || a.Recipe.IsModified()))) {
-					if asset.Bitmap == nil && asset.AnimDecoder != nil {
+				if !preferLiveVectorSVG && a.drawImageHook != nil && (pageAsset.Bitmap != nil || (pageAsset.AnimDecoder != nil && (a.isEditingMode() || a.Recipe.IsModified()))) {
+					if pageAsset.Bitmap == nil && pageAsset.AnimDecoder != nil {
 						var pos time.Duration
-						if asset.Player != nil {
-							pos = asset.Player.Position()
+						if pageAsset.Player != nil {
+							pos = pageAsset.Player.Position()
 						}
-						if snapBmp := asset.EnsureAnimStaticBitmap(pos); snapBmp != nil {
+						if snapBmp := pageAsset.EnsureAnimStaticBitmap(pos); snapBmp != nil {
 							tmpAsset := &decoder.Asset{
-								Path:     asset.Path,
-								Format:   asset.Format,
-								Width:    asset.Width,
-								Height:   asset.Height,
-								HasAlpha: asset.HasAlpha,
+								Path:     pageAsset.Path,
+								Format:   pageAsset.Format,
+								Width:    pageAsset.Width,
+								Height:   pageAsset.Height,
+								HasAlpha: pageAsset.HasAlpha,
 								Bitmap:   snapBmp,
 							}
-							a.drawImageHook(p, dst, tmpAsset)
+							a.drawImageHook(p, pageDst, tmpAsset)
 							if !roaming && !st.PureCanvas {
-								p.Stroke(dst, frameRim, 0, 1)
+								p.Stroke(pageDst, frameRim, 0, 1)
 							}
 							return
 						}
 					}
-					a.drawImageHook(p, dst, asset)
+					a.drawImageHook(p, pageDst, pageAsset)
 					if !roaming && !st.PureCanvas {
-						p.Stroke(dst, frameRim, 0, 1)
+						p.Stroke(pageDst, frameRim, 0, 1)
 					}
 					return
 				}
 
 				a.clearGraderAssetRefs()
-				cx := dst.X + dst.W/2
-				cy := dst.Y + dst.H/2
-				unrotW, unrotH := dst.W, dst.H
+				cx := pageDst.X + pageDst.W/2
+				cy := pageDst.Y + pageDst.H/2
+				unrotW, unrotH := pageDst.W, pageDst.H
 				if st.Viewport.Rotation90 == 90 || st.Viewport.Rotation90 == 270 {
-					unrotW, unrotH = dst.H, dst.W
+					unrotW, unrotH = pageDst.H, pageDst.W
 				}
 				unrotRect := myui.Rect{
 					X: cx - unrotW/2,
@@ -658,12 +814,12 @@ func (a *AppUI) buildCanvasSurface(
 				}
 
 				paintAsset := func() {
-					if asset.SVG != nil && unrotW*dpiScale <= 4080 && unrotH*dpiScale <= 4080 {
-						p.Image(asset.SVG, unrotRect, myui.FillBox)
-					} else if asset.Bitmap != nil {
-						p.Image(asset.Bitmap, unrotRect, myui.FillBox)
-					} else if asset.SVG != nil {
-						p.Image(asset.SVG, unrotRect, myui.FillBox)
+					if pageAsset.SVG != nil && unrotW*dpiScale <= 4080 && unrotH*dpiScale <= 4080 {
+						p.Image(pageAsset.SVG, unrotRect, myui.FillBox)
+					} else if pageAsset.Bitmap != nil {
+						p.Image(pageAsset.Bitmap, unrotRect, myui.FillBox)
+					} else if pageAsset.SVG != nil {
+						p.Image(pageAsset.SVG, unrotRect, myui.FillBox)
 					}
 				}
 
@@ -681,15 +837,27 @@ func (a *AppUI) buildCanvasSurface(
 					paintAsset()
 				}
 				if !roaming && !st.PureCanvas {
-					p.Stroke(dst, frameRim, 0, 1)
+					p.Stroke(pageDst, frameRim, 0, 1)
 				}
 			}
 
-			drawContent()
+			if dual.paired {
+				leftW := dst.W * dual.leftRatio
+				rightW := dst.W * dual.rightRatio
+				gutterW := max(dst.W-leftW-rightW, 0)
+				leftDst := myui.Rect{X: dst.X, Y: dst.Y, W: max(leftW, 1), H: dst.H}
+				rightDst := myui.Rect{X: dst.X + leftW + gutterW, Y: dst.Y, W: max(rightW, 1), H: dst.H}
+				drawSingleAsset(leftDst, dual.leftAsset, dual.leftPath)
+				drawSingleAsset(rightDst, dual.rightAsset, dual.rightPath)
+				spineX := dst.X + leftW + gutterW*0.5
+				p.Line(spineX, dst.Y, spineX, dst.Y+dst.H, 1, ColorHairline)
+			} else {
+				drawSingleAsset(dst, asset, st.Playlist.Current())
+			}
 		})
 	})
 
-	if asset.AnimDecoder != nil && !a.isEditingMode() && !a.Recipe.IsModified() {
+	if !dual.paired && asset.AnimDecoder != nil && !a.isEditingMode() && !a.Recipe.IsModified() {
 		a.clearGraderAssetRefs()
 		if player := asset.EnsurePlayer(); player != nil {
 			canvas.Children(func() {
@@ -725,6 +893,9 @@ func (a *AppUI) buildCanvasSurface(
 	}
 
 	a.buildQuickEditStageOverlay(c, dispRect, asset)
+	if !dual.paired {
+		a.buildPixelInspectorOverlay(c, stageW, stageH, dispRect, topClip, botClip, asset)
+	}
 
 	return a.buildZoomMinimap(c, stageW, stageH, imgW, imgH, insets, dispRect, topClip, botClip, asset)
 }

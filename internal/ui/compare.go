@@ -18,6 +18,11 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
+var (
+	iconTopBottom   = strokeIcon(`<rect x="2.6" y="1.8" width="10.8" height="5.1" rx="1.2"/><rect x="2.6" y="9.1" width="10.8" height="5.1" rx="1.2"/>`)
+	iconDiffHeatmap = strokeIcon(`<rect x="2.2" y="2.6" width="11.6" height="10.8" rx="1.6"/><path d="M5 10.6c1.1-3.2 2.2-5 3-5s1.9 1.8 3 5"/><circle cx="8" cy="6.2" r="1.1" fill="currentColor" stroke="none"/>`)
+)
+
 // CompareUIState tracks ephemeral pointer, drop, and per-item context menu state for Dual-Image Compare.
 type CompareUIState struct {
 	panning       bool
@@ -101,20 +106,41 @@ func (a *AppUI) trackCompareLoading(c *myui.Context, slot app.CompareSlot, path 
 }
 
 func comparePaneSize(layout app.CompareLayout, stageW, stageH float32) (paneW, paneH float32) {
-	if layout == app.CompareSideBySide {
+	switch layout {
+	case app.CompareSideBySide:
 		return max(float32(math.Floor(float64(stageW-1)*0.5)), 1), max(stageH, 1)
+	case app.CompareTopBottom:
+		return max(stageW, 1), max(float32(math.Floor(float64(stageH-1)*0.5)), 1)
+	default:
+		return max(stageW, 1), max(stageH, 1)
 	}
-	return max(stageW, 1), max(stageH, 1)
 }
 
 func comparePaneInsets(layout app.CompareLayout, base app.SafeInsets, pureCanvas bool) app.SafeInsets {
 	if pureCanvas {
 		return app.PureCanvasInsets()
 	}
-	if layout == app.CompareSideBySide {
+	switch layout {
+	case app.CompareSideBySide:
 		return app.SafeInsets{Top: base.Top, Bottom: base.Bottom, Left: 14, Right: 14}
+	case app.CompareTopBottom:
+		return app.SafeInsets{Top: 10, Bottom: 10, Left: base.Left, Right: base.Right}
+	default:
+		return base
 	}
-	return base
+}
+
+func comparePaneLayoutMetrics(layout app.CompareLayout, stageW, stageH float32, base app.SafeInsets, pureCanvas bool, topClip, botClip float32) (paneW, paneH float32, paneIns app.SafeInsets) {
+	if layout == app.CompareTopBottom {
+		availH := max(stageH-topClip-botClip, 2)
+		paneW = max(stageW, 1)
+		paneH = max(float32(math.Floor(float64(availH-1)*0.5)), 1)
+		paneIns = comparePaneInsets(layout, base, pureCanvas)
+		return paneW, paneH, paneIns
+	}
+	paneW, paneH = comparePaneSize(layout, stageW, stageH)
+	paneIns = comparePaneInsets(layout, base, pureCanvas)
+	return paneW, paneH, paneIns
 }
 
 func compareAssetDims(asset *decoder.Asset) (float32, float32) {
@@ -154,15 +180,14 @@ func (a *AppUI) syncComparePartner(srcSlot app.CompareSlot, paneW, paneH float32
 	)
 }
 
-func (a *AppUI) toggleCompareLayout(stageW, stageH float32, baseInsets app.SafeInsets) {
+func (a *AppUI) setCompareLayout(newLayout app.CompareLayout, stageW, stageH float32, baseInsets app.SafeInsets) {
 	st := a.State
-	if !st.Compare.Active {
+	if !st.Compare.Active || newLayout > app.CompareDiffHeatmap {
 		return
 	}
 	oldLayout := st.Compare.Layout
-	newLayout := app.CompareSplit
-	if oldLayout == app.CompareSplit {
-		newLayout = app.CompareSideBySide
+	if oldLayout == newLayout {
+		return
 	}
 	oldW, oldH := comparePaneSize(oldLayout, stageW, stageH)
 	newW, newH := comparePaneSize(newLayout, stageW, stageH)
@@ -175,12 +200,53 @@ func (a *AppUI) toggleCompareLayout(stageW, stageH float32, baseInsets app.SafeI
 	bw, bh := compareAssetDims(assetB)
 	app.TransferCompareLayout(&st.Compare.SlotA.Viewport, oldW, oldH, newW, newH, aw, ah, oldIns, newIns)
 	app.TransferCompareLayout(&st.Compare.SlotB.Viewport, oldW, oldH, newW, newH, bw, bh, oldIns, newIns)
-	st.Compare.Layout = newLayout
+	st.SetCompareLayout(newLayout)
 	if st.Compare.SplitPos < 0.05 || st.Compare.SplitPos > 0.95 {
 		st.Compare.SplitPos = 0.5
 	}
 	a.compareUI.panning = false
 	a.compareUI.draggingSplit = false
+}
+
+func (a *AppUI) toggleCompareLayout(stageW, stageH float32, baseInsets app.SafeInsets) {
+	st := a.State
+	if !st.Compare.Active {
+		return
+	}
+	var newLayout app.CompareLayout
+	switch st.Compare.Layout {
+	case app.CompareSideBySide:
+		newLayout = app.CompareSplit
+	case app.CompareSplit:
+		newLayout = app.CompareTopBottom
+	default:
+		newLayout = app.CompareSideBySide
+	}
+	a.setCompareLayout(newLayout, stageW, stageH, baseInsets)
+}
+
+func (a *AppUI) toggleCompareDiffHeatmap(c *myui.Context, stageW, stageH float32, baseInsets app.SafeInsets) {
+	st := a.State
+	if !st.Compare.Active {
+		return
+	}
+	var target app.CompareLayout
+	if st.Compare.Layout == app.CompareDiffHeatmap {
+		target = st.Compare.PrevLayout
+		if target >= app.CompareDiffHeatmap {
+			target = app.CompareSideBySide
+		}
+	} else {
+		target = app.CompareDiffHeatmap
+	}
+	a.setCompareLayout(target, stageW, stageH, baseInsets)
+	if c != nil {
+		if st.Compare.Layout == app.CompareDiffHeatmap {
+			c.Toast(a.tr().ToastCompareDiffOn)
+		} else {
+			c.Toast(a.tr().ToastCompareDiffOff)
+		}
+	}
 }
 
 func (a *AppUI) openCompareFilePicker(slot app.CompareSlot) {
@@ -417,6 +483,7 @@ func (a *AppUI) drawCompareSlotImage(
 		grader.CICPPrimaries = sel.cicpPrimaries
 		grader.CICPTransfer = sel.cicpTransfer
 		grader.GainMap = sel.gainMap
+		grader.DisplayHeadroom = computeDisplayHeadroom(p, hdrDisplay)
 		fastResample := a.interactiveFastResample && !vp.Pixelated && !(a.compareUI.panning && snapDst)
 		grader.SetFastResample(fastResample)
 		grader.DrawBitmap(p, dst, sel.bmp, asset.Width, asset.Height, rec, vp.Rotation90, vp.Pixelated, false, false)
@@ -565,11 +632,6 @@ func (a *AppUI) buildCompareStage(
 		}
 	}
 
-	paneW, paneH := comparePaneSize(st.Compare.Layout, stageW, stageH)
-	paneIns := comparePaneInsets(st.Compare.Layout, baseInsets, st.PureCanvas)
-	a.compareUI.lastPaneW = paneW
-	a.compareUI.lastPaneH = paneH
-
 	chromeAlpha := float32(1.0)
 	if !st.SidebarOpen && !st.PureCanvas {
 		chromeAlpha = a.inspectChromeAlpha()
@@ -590,6 +652,14 @@ func (a *AppUI) buildCompareStage(
 		dividerBot += 10 * chromeAlpha
 	}
 
+	tbBotClip := botClip
+	if !st.PureCanvas && filmstripVisible {
+		tbBotClip = (bottomBarHeight + filmstripBarHeight) * chromeAlpha
+	}
+	paneW, paneH, paneIns := comparePaneLayoutMetrics(st.Compare.Layout, stageW, stageH, baseInsets, st.PureCanvas, topClip, tbBotClip)
+	a.compareUI.lastPaneW = paneW
+	a.compareUI.lastPaneH = paneH
+
 	stage.HandleInput(func(ev myui.InputEvent) bool {
 		if ev.Kind == myui.InputPointerMove {
 			return a.handleStagePointerMove(ev, stageW, stageH)
@@ -598,9 +668,14 @@ func (a *AppUI) buildCompareStage(
 	})
 
 	stage.Children(func() {
-		if st.Compare.Layout == app.CompareSplit {
+		switch st.Compare.Layout {
+		case app.CompareSplit:
 			a.buildCompareSplitView(c, stageW, stageH, paneIns, topClip, botClip, dividerTop, dividerBot, chromeAlpha, insetsAnimating, stateA, assetA, stateB, assetB)
-		} else {
+		case app.CompareTopBottom:
+			a.buildCompareTopBottomView(c, stageW, stageH, paneH, paneIns, topClip, tbBotClip, chromeAlpha, insetsAnimating, stateA, assetA, stateB, assetB)
+		case app.CompareDiffHeatmap:
+			a.buildCompareDiffHeatmapView(c, stageW, stageH, paneIns, topClip, botClip, dividerBot, chromeAlpha, insetsAnimating, stateA, assetA, stateB, assetB)
+		default:
 			a.buildCompareSideBySideView(c, stageW, stageH, paneW, paneIns, topClip, botClip, dividerTop, dividerBot, chromeAlpha, insetsAnimating, stateA, assetA, stateB, assetB)
 		}
 
@@ -907,6 +982,340 @@ func (a *AppUI) buildCompareSideBySideView(
 		})
 		rightW := max(stageW-paneW-1, 1)
 		buildPane(app.CompareSlotB, "compare-pane-b", rightW, stateB, assetB, assetA, app.CompareSlotA, a.compareGrader, &a.compareUI.dragOverB)
+	})
+}
+
+func (a *AppUI) buildCompareTopBottomView(
+	c *myui.Context,
+	stageW, stageH, paneH float32,
+	insets app.SafeInsets,
+	topClip, botClip, chromeAlpha float32,
+	insetsAnimating bool,
+	stateA cache.EntryState, assetA *decoder.Asset,
+	stateB cache.EntryState, assetB *decoder.Asset,
+) {
+	st := a.State
+	tr := a.tr()
+	availH := max(stageH-topClip-botClip, 2)
+	botPaneH := max(availH-paneH-1, 1)
+
+	buildPane := func(slot app.CompareSlot, key string, height float32, entryState cache.EntryState, asset *decoder.Asset, otherAsset *decoder.Asset, otherSlot app.CompareSlot, grader *editor.GPUGrader, dragOver *bool) {
+		slotRef := st.CompareSlotRef(slot)
+		otherRef := st.CompareSlotRef(otherSlot)
+		focused := st.Compare.Focus == slot
+		imgW, imgH := compareAssetDims(asset)
+		if !slotRef.Viewport.FitMode && !a.compareUI.panning && !a.zoom.scrubbing && !a.zoom.dialDragging && imgW > 0 && imgH > 0 {
+			slotRef.Viewport.ClampPan(stageW, height, imgW, imgH, insets)
+		}
+		dispRect := slotRef.Viewport.DisplayRect(stageW, height, imgW, imgH, insets)
+		roaming := asset != nil && slotRef.Viewport.IsRoaming(stageW, height, imgW, imgH, insets)
+
+		pane := myui.Box(c.Key(key)).FillWidth().Clip()
+		if slot == app.CompareSlotA {
+			pane.Height(height).Shrink(0)
+		} else {
+			pane.Grow(1).MinHeight(1)
+		}
+
+		if files := pane.DroppedFiles(); len(files) > 0 {
+			a.handleCompareDrop(slot, files)
+		}
+		*dragOver = pane.FileDragOver()
+		if *dragOver {
+			pane.Border(2, ColorAccentCyan)
+		}
+
+		if asset != nil && (roaming || slotRef.Viewport.FitWidthMode || slotRef.Viewport.FitHeightMode) {
+			if a.compareUI.panning && a.compareUI.panSlot == slot {
+				pane.Cursor(myui.CursorGrabbing)
+			} else {
+				pane.Cursor(myui.CursorGrab)
+			}
+		}
+
+		pane.HandleInput(func(ev myui.InputEvent) bool {
+			return a.handleComparePaneInput(ev, slot, stageW, height, asset, insets)
+		})
+
+		drawAsset := asset
+		drawSlot := slot
+		drawVP := slotRef.Viewport
+		drawRect := dispRect
+		drawGrader := grader
+		drawRoam := roaming
+		flickering := a.CompareFlickerActive && focused && otherAsset != nil
+		if flickering {
+			ow, oh := compareAssetDims(otherAsset)
+			drawAsset = otherAsset
+			drawSlot = otherSlot
+			drawVP = otherRef.Viewport
+			drawRect = otherRef.Viewport.DisplayRect(stageW, height, ow, oh, insets)
+			drawRoam = otherRef.Viewport.IsRoaming(stageW, height, ow, oh, insets)
+			if otherSlot == app.CompareSlotB {
+				drawGrader = a.compareGrader
+			} else {
+				drawGrader = a.grader
+			}
+		}
+		badgePath := slotRef.Path
+		badgeSlot := slot
+		if flickering {
+			badgePath = otherRef.Path
+			badgeSlot = otherSlot
+		}
+
+		pane.Draw(func(p *myui.Painter, r myui.Rect) {
+			clipRect := r
+			if drawAsset != nil {
+				dst := myui.Rect{X: r.X + drawRect.X, Y: r.Y + drawRect.Y, W: drawRect.W, H: drawRect.H}
+				a.drawCompareSlotImage(p, dst, clipRect, drawSlot, drawAsset, drawGrader, drawVP, drawRoam, !insetsAnimating)
+			} else if slotRef.Path != "" && entryState == cache.StateLoading && a.thumbStore != nil {
+				if thumbBmp := a.thumbStore.PeekBitmap(slotRef.Path); thumbBmp != nil {
+					if tw, th := thumbBmp.Size(); tw > 0 && th > 0 {
+						tDisp := slotRef.Viewport.DisplayRect(stageW, height, float32(tw), float32(th), insets)
+						p.Clip(clipRect, 0, func() {
+							p.Image(thumbBmp, myui.Rect{X: r.X + tDisp.X, Y: r.Y + tDisp.Y, W: tDisp.W, H: tDisp.H}, myui.FillBox)
+						})
+					}
+				}
+			}
+		})
+
+		pane.Children(func() {
+			a.mountCompareAnimVideo(c, key+"-anim-clip", key+"-anim-video", 0, stageW, 0, 0, true, drawRect, drawVP, drawAsset)
+
+			if slotRef.Path == "" {
+				myui.Column(c.Key(key + "-empty")).
+					Absolute().Fill().Center().Padding(16).Gap(8).
+					Children(func() {
+						myui.Icon(c, IconCompare).Size(24, 24).TextColor(ColorTextMuted)
+						myui.Text(c, tr.CompareEmptyTitle).FontSize(13.5).FontWeight(600).TextColor(ColorTextPrimary).TextAlign(myui.Center)
+						myui.Row(c).Margin(4, 0, 0, 0).Gap(8).AlignItems(myui.Center).Children(func() {
+							pickBtn := myui.Row(c.Key("cmp-tb-pick-b")).
+								Height(30).Padding(0, 12).Gap(6).AlignItems(myui.Center).
+								Cursor(myui.CursorPointer).Label(tr.ComparePickBtn)
+							StyleSubtleBtn(pickBtn, RadiusControl, true, pickBtn.Hovered())
+							pickBtn.Children(func() {
+								myui.Icon(c, IconFolder).Size(12.5, 12.5).TextColor(ColorTextPrimary)
+								myui.Text(c, tr.ComparePickBtn).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
+							})
+							if pickBtn.Clicked() {
+								a.openCompareFilePicker(slot)
+							}
+							pasteBtn := myui.Row(c.Key("cmp-tb-paste-b")).
+								Height(30).Padding(0, 12).Gap(6).AlignItems(myui.Center).
+								Cursor(myui.CursorPointer).Label(tr.ComparePasteBtn)
+							StyleSubtleBtn(pasteBtn, RadiusControl, false, pasteBtn.Hovered())
+							pasteBtn.Children(func() {
+								myui.Icon(c, IconPaste).Size(12.5, 12.5).TextColor(ColorTextSecondary)
+								myui.Text(c, tr.ComparePasteBtn).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
+							})
+							if pasteBtn.Clicked() {
+								a.pasteIntoCompare(c)
+							}
+						})
+					})
+			} else if asset == nil && entryState == cache.StateError {
+				myui.Column(c.Key(key + "-err")).
+					Absolute().Fill().Center().Padding(16).Gap(6).
+					Children(func() {
+						myui.Text(c, tr.DecodeFailed).FontSize(13).FontWeight(600).TextColor(ColorTextPrimary)
+						myui.Text(c, filepath.Base(slotRef.Path)).FontSize(11.5).TextColor(ColorTextMuted)
+					})
+			}
+
+			isLoading := slotRef.Path != "" && asset == nil && (entryState == cache.StateLoading || entryState == cache.StateEmpty)
+			if a.trackCompareLoading(c, slot, slotRef.Path, isLoading) && !flickering {
+				a.buildLoadingStatusPill(c, key+"-loading-pill", slotRef.Path, 10, myui.Center, 0)
+			}
+
+			if !st.PureCanvas && chromeAlpha >= 0.02 && (badgePath != "" || slot == app.CompareSlotA) {
+				a.buildCompareCornerBadge(c, key+"-badge", 8, stageW-24, false, badgeSlot, badgePath, focused, flickering, chromeAlpha)
+			}
+		})
+	}
+
+	myui.Column(c.Key("compare-tb-col")).
+		Absolute().Top(topClip).Bottom(botClip).Left(0).Right(0).
+		AlignItems(myui.Stretch).
+		Children(func() {
+			buildPane(app.CompareSlotA, "compare-tb-pane-a", paneH, stateA, assetA, assetB, app.CompareSlotB, a.grader, &a.compareUI.dragOverA)
+			myui.Box(c.Key("compare-tb-divider")).FillWidth().Height(1).Padding(0, 12).Shrink(0).Children(func() {
+				myui.Box(c.Key("compare-tb-divider-line")).Fill().Background(ColorHairline)
+			})
+			buildPane(app.CompareSlotB, "compare-tb-pane-b", botPaneH, stateB, assetB, assetA, app.CompareSlotA, a.compareGrader, &a.compareUI.dragOverB)
+		})
+}
+
+func compareDiffBitmap(asset *decoder.Asset) *myui.Bitmap {
+	if asset == nil {
+		return nil
+	}
+	if asset.AnimDecoder != nil {
+		var pos time.Duration
+		if asset.Player != nil {
+			pos = asset.Player.Position()
+		}
+		if b := asset.EnsureAnimStaticBitmap(pos); b != nil {
+			return b
+		}
+	}
+	if asset.Bitmap != nil {
+		return asset.Bitmap
+	}
+	return asset.EnsurePreviewBitmap()
+}
+
+func (a *AppUI) buildCompareDiffHeatmapView(
+	c *myui.Context,
+	stageW, stageH float32,
+	insets app.SafeInsets,
+	topClip, botClip, dividerBot, chromeAlpha float32,
+	insetsAnimating bool,
+	stateA cache.EntryState, assetA *decoder.Asset,
+	stateB cache.EntryState, assetB *decoder.Asset,
+) {
+	st := a.State
+	tr := a.tr()
+
+	aw, ah := compareAssetDims(assetA)
+	bw, bh := compareAssetDims(assetB)
+	if !st.Compare.SlotA.Viewport.FitMode && !a.compareUI.panning && !a.zoom.scrubbing && !a.zoom.dialDragging && aw > 0 && ah > 0 {
+		st.Compare.SlotA.Viewport.ClampPan(stageW, stageH, aw, ah, insets)
+	}
+	if !st.Compare.SlotB.Viewport.FitMode && !a.compareUI.panning && !a.zoom.scrubbing && !a.zoom.dialDragging && bw > 0 && bh > 0 {
+		st.Compare.SlotB.Viewport.ClampPan(stageW, stageH, bw, bh, insets)
+	}
+	dispA := st.Compare.SlotA.Viewport.DisplayRect(stageW, stageH, aw, ah, insets)
+	dispB := st.Compare.SlotB.Viewport.DisplayRect(stageW, stageH, bw, bh, insets)
+
+	diffBox := myui.Box(c.Key("compare-diff-stage")).Absolute().Fill()
+	if files := diffBox.DroppedFiles(); len(files) > 0 {
+		a.handleCompareDrop(app.CompareSlotB, files)
+	}
+	if diffBox.FileDragOver() {
+		diffBox.Border(2, ColorAccentCyan)
+	}
+	diffBox.HandleInput(func(ev myui.InputEvent) bool {
+		focusSlot := st.Compare.Focus
+		focusAsset := assetA
+		if focusSlot == app.CompareSlotB {
+			focusAsset = assetB
+		}
+		return a.handleComparePaneInput(ev, focusSlot, stageW, stageH, focusAsset, insets)
+	})
+
+	diffBox.Draw(func(p *myui.Painter, r myui.Rect) {
+		clipFull := myui.Rect{X: r.X, Y: r.Y + topClip, W: r.W, H: max(r.H-topClip-botClip, 1)}
+		if a.CompareFlickerActive {
+			// Hold `\` peeks raw Slot A image cleanly without leaving heatmap mode.
+			if assetA != nil {
+				dstA := myui.Rect{X: r.X + dispA.X, Y: r.Y + dispA.Y, W: dispA.W, H: dispA.H}
+				a.drawCompareSlotImage(p, dstA, clipFull, app.CompareSlotA, assetA, a.grader, st.Compare.SlotA.Viewport, true, !insetsAnimating)
+			}
+			return
+		}
+		bmpA := compareDiffBitmap(assetA)
+		bmpB := compareDiffBitmap(assetB)
+		if bmpA == nil || bmpB == nil {
+			if assetA != nil {
+				dstA := myui.Rect{X: r.X + dispA.X, Y: r.Y + dispA.Y, W: dispA.W, H: dispA.H}
+				a.drawCompareSlotImage(p, dstA, clipFull, app.CompareSlotA, assetA, a.grader, st.Compare.SlotA.Viewport, true, !insetsAnimating)
+			}
+			return
+		}
+		dst := myui.Rect{X: r.X + dispA.X, Y: r.Y + dispA.Y, W: dispA.W, H: dispA.H}
+		if dst.W <= 1 || dst.H <= 1 {
+			dst = myui.Rect{X: r.X + dispB.X, Y: r.Y + dispB.Y, W: dispB.W, H: dispB.H}
+		}
+		vpA := st.Compare.SlotA.Viewport
+		vpB := st.Compare.SlotB.Viewport
+		p.Clip(clipFull, 0, func() {
+			DrawCompareDiff(p, dst, bmpA, bmpB, CompareDiffOptions{
+				Gain:   4.0,
+				RawRGB: false,
+				RotA:   vpA.Rotation90,
+				FlipHA: vpA.FlipH,
+				FlipVA: vpA.FlipV,
+				CropA:  editor.FullCrop(),
+				RotB:   vpB.Rotation90,
+				FlipHB: vpB.FlipH,
+				FlipVB: vpB.FlipV,
+				CropB:  editor.FullCrop(),
+			})
+			if !st.PureCanvas {
+				p.Stroke(dst, ColorPhotoRim, 0, 1)
+			}
+		})
+	})
+
+	diffBox.Children(func() {
+		if st.Compare.SlotB.Path == "" {
+			myui.Column(c.Key("compare-diff-empty-b")).
+				Absolute().Top(topClip).Bottom(botClip).Left(0).Right(0).
+				Center().Padding(24).Gap(10).
+				Children(func() {
+					myui.Icon(c, iconDiffHeatmap).Size(28, 28).TextColor(ColorTextMuted)
+					myui.Text(c, tr.CompareEmptyTitle).FontSize(14).FontWeight(600).TextColor(ColorTextPrimary)
+					pickBtn := myui.Row(c.Key("cmp-diff-pick-b")).
+						Height(32).Padding(0, 14).Gap(6).AlignItems(myui.Center).
+						Cursor(myui.CursorPointer).Label(tr.ComparePickBtn)
+					StyleSubtleBtn(pickBtn, RadiusControl, true, pickBtn.Hovered())
+					pickBtn.Children(func() {
+						myui.Icon(c, IconFolder).Size(13, 13).TextColor(ColorTextPrimary)
+						myui.Text(c, tr.ComparePickBtn).FontSize(12).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
+					})
+					if pickBtn.Clicked() {
+						a.openCompareFilePicker(app.CompareSlotB)
+					}
+				})
+		}
+
+		showA := a.trackCompareLoading(c, app.CompareSlotA, st.Compare.SlotA.Path, st.Compare.SlotA.Path != "" && assetA == nil && (stateA == cache.StateLoading || stateA == cache.StateEmpty))
+		showB := a.trackCompareLoading(c, app.CompareSlotB, st.Compare.SlotB.Path, st.Compare.SlotB.Path != "" && assetB == nil && (stateB == cache.StateLoading || stateB == cache.StateEmpty))
+		if showA || showB {
+			lp := st.Compare.SlotA.Path
+			if showB {
+				lp = st.Compare.SlotB.Path
+			}
+			a.buildLoadingStatusPill(c, "compare-diff-loading", lp, dividerBot+12, myui.Center, 0)
+		}
+
+		// Thermal difference legend badge at top-left
+		if !st.PureCanvas && chromeAlpha >= 0.02 {
+			legend := myui.Row(c.Key("compare-diff-legend")).
+				Absolute().Top(topClip+10).Left(12).Height(26).Padding(0, 10).Gap(8).
+				AlignItems(myui.Center).
+				Radius(RadiusSubControl).
+				Background(myui.RGBA(24, 24, 27, 0.86)).
+				Border(1, myui.RGBA(255, 255, 255, 0.14)).
+				IgnoreInput(true).PassThrough()
+			if chromeAlpha < 0.999 {
+				legend.Opacity(chromeAlpha)
+			}
+			legend.Children(func() {
+				myui.Text(c, "|A − B| × 4").FontSize(11).FontWeight(600).Font(FontMono).TextColor(myui.Hex("#F5F5F7")).NoWrap().Shrink(0)
+				ramp := myui.Box(c.Key("compare-diff-ramp")).Size(52, 6).Radius(3).Shrink(0)
+				ramp.Draw(func(p *myui.Painter, rr myui.Rect) {
+					cols := [5]myui.Color{
+						myui.RGB(8, 10, 15),
+						myui.RGB(38, 99, 235),
+						myui.RGB(6, 182, 212),
+						myui.RGB(250, 204, 21),
+						myui.RGB(255, 59, 48),
+					}
+					seg := rr.W / 4.0
+					for i := 0; i < 4; i++ {
+						p.FillGradient(myui.Rect{X: rr.X + float32(i)*seg, Y: rr.Y, W: seg + 0.5, H: rr.H}, myui.LinearGradient{
+							Angle: 90,
+							From:  cols[i],
+							To:    cols[i+1],
+						}, 0)
+					}
+					p.Stroke(rr, myui.RGBA(255, 255, 255, 0.25), 3, 0.75)
+				})
+			})
+		}
 	})
 }
 
@@ -1248,10 +1657,16 @@ func (a *AppUI) buildCompareBottomBar(
 			Children(func() {
 				myui.Row(c).Gap(2).AlignItems(myui.Center).Shrink(0).Children(func() {
 					if pillIconBtn(c, "cmp-layout-sbs", IconSideBySide, iconSize, st.Compare.Layout == app.CompareSideBySide, tr.CompareSideBySideTip).Clicked() && st.Compare.Layout != app.CompareSideBySide {
-						a.toggleCompareLayout(stageW, stageH, baseInsets)
+						a.setCompareLayout(app.CompareSideBySide, stageW, stageH, baseInsets)
 					}
 					if pillIconBtn(c, "cmp-layout-split", IconSplitCurtain, iconSize, st.Compare.Layout == app.CompareSplit, tr.CompareSplitTip).Clicked() && st.Compare.Layout != app.CompareSplit {
-						a.toggleCompareLayout(stageW, stageH, baseInsets)
+						a.setCompareLayout(app.CompareSplit, stageW, stageH, baseInsets)
+					}
+					if pillIconBtn(c, "cmp-layout-tb", iconTopBottom, iconSize, st.Compare.Layout == app.CompareTopBottom, tr.CompareTopBottomTip).Clicked() && st.Compare.Layout != app.CompareTopBottom {
+						a.setCompareLayout(app.CompareTopBottom, stageW, stageH, baseInsets)
+					}
+					if pillIconBtn(c, "cmp-layout-diff", iconDiffHeatmap, iconSize, st.Compare.Layout == app.CompareDiffHeatmap, a.tipSC(tr.CompareDiffHeatmapTip, app.ShortcutCompareDiff)).Clicked() {
+						a.toggleCompareDiffHeatmap(c, stageW, stageH, baseInsets)
 					}
 					lockIcon := IconUnlock
 					syncTip := tr.CompareSyncUnlockTip
@@ -1399,12 +1814,26 @@ func (a *AppUI) buildCompareContextMenu(
 		// --- Group 2: Compare controls ---
 		toggleIco := IconSplitCurtain
 		toggleLbl := tr.CompareSwitchToSplit
+		targetToggle := app.CompareSplit
 		if st.Compare.Layout == app.CompareSplit {
 			toggleIco = IconSideBySide
 			toggleLbl = tr.CompareSwitchToSideBySide
+			targetToggle = app.CompareSideBySide
 		}
 		if ctxMenuItem(c, menu.Item(), toggleIco, toggleLbl, a.scLabel(app.ShortcutCompareLayout), false, false).Clicked() {
-			a.toggleCompareLayout(stageW, stageH, baseInsets)
+			a.setCompareLayout(targetToggle, stageW, stageH, baseInsets)
+		}
+		if st.Compare.Layout != app.CompareTopBottom {
+			if ctxMenuItem(c, menu.Item(), iconTopBottom, tr.CompareSwitchToTopBottom, "", false, false).Clicked() {
+				a.setCompareLayout(app.CompareTopBottom, stageW, stageH, baseInsets)
+			}
+		} else {
+			if ctxMenuItem(c, menu.Item(), IconSideBySide, tr.CompareSwitchToSideBySide, "", false, false).Clicked() {
+				a.setCompareLayout(app.CompareSideBySide, stageW, stageH, baseInsets)
+			}
+		}
+		if ctxMenuItem(c, menu.Item(), iconDiffHeatmap, tr.CompareSwitchToDiff, a.scLabel(app.ShortcutCompareDiff), st.Compare.Layout == app.CompareDiffHeatmap, false).Clicked() {
+			a.toggleCompareDiffHeatmap(c, stageW, stageH, baseInsets)
 		}
 		if ctxMenuItem(c, menu.Item(), IconSwapAspect, tr.CompareSwapShort, a.scLabel(app.ShortcutCompareSwap), false, false).Clicked() {
 			st.SwapCompareSlots()

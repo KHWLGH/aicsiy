@@ -61,6 +61,7 @@ var (
 	swatchKeys = [...]string{
 		"sw-0", "sw-1", "sw-2", "sw-3", "sw-4", "sw-5", "sw-6", "sw-7",
 	}
+	iconPrivacyShield = strokeIcon(`<path d="M8 2.2l5 2v3.6c0 3-2.1 5.3-5 6-2.9-.7-5-3-5-6V4.2l5-2z"/><path d="M5.8 8l1.6 1.6 3-3"/>`)
 )
 
 var (
@@ -450,45 +451,79 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 					label string
 					val   string
 					mono  bool
+					isGPS bool
 				}
-				var gearBuf [8]gearRowSpec
+				var gearBuf [9]gearRowSpec
 				nGear := 0
 				if rec.Meta.Camera != "" {
-					gearBuf[nGear] = gearRowSpec{tr.CameraLabel, rec.Meta.Camera, false}
+					gearBuf[nGear] = gearRowSpec{label: tr.CameraLabel, val: rec.Meta.Camera}
 					nGear++
 				}
 				if rec.Meta.Lens != "" {
-					gearBuf[nGear] = gearRowSpec{tr.LensLabel, rec.Meta.Lens, false}
+					gearBuf[nGear] = gearRowSpec{label: tr.LensLabel, val: rec.Meta.Lens}
 					nGear++
 				}
 				if rec.Meta.FocalLength35mm != "" {
-					gearBuf[nGear] = gearRowSpec{tr.SpecFocal35, rec.Meta.FocalLength35mm, true}
+					gearBuf[nGear] = gearRowSpec{label: tr.SpecFocal35, val: rec.Meta.FocalLength35mm, mono: true}
 					nGear++
 				}
 				if rec.Meta.ExposureBias != "" {
-					gearBuf[nGear] = gearRowSpec{tr.SpecExpBias, rec.Meta.ExposureBias, true}
+					gearBuf[nGear] = gearRowSpec{label: tr.SpecExpBias, val: rec.Meta.ExposureBias, mono: true}
 					nGear++
 				}
 				if wbLabel != "" {
-					gearBuf[nGear] = gearRowSpec{tr.SpecWB, wbLabel, false}
+					gearBuf[nGear] = gearRowSpec{label: tr.SpecWB, val: wbLabel}
 					nGear++
 				}
 				if rec.Meta.MeteringMode != "" {
-					gearBuf[nGear] = gearRowSpec{tr.SpecMetering, rec.Meta.MeteringMode, false}
+					gearBuf[nGear] = gearRowSpec{label: tr.SpecMetering, val: rec.Meta.MeteringMode}
 					nGear++
 				}
 				if rec.Meta.DateTaken != "" {
-					gearBuf[nGear] = gearRowSpec{tr.CapturedLabel, rec.Meta.DateTaken, true}
+					gearBuf[nGear] = gearRowSpec{label: tr.CapturedLabel, val: rec.Meta.DateTaken, mono: true}
 					nGear++
 				}
 				if rec.Meta.GPS != "" {
-					gearBuf[nGear] = gearRowSpec{tr.SpecGPS, rec.Meta.GPS, true}
+					gearBuf[nGear] = gearRowSpec{label: tr.SpecGPS, val: rec.Meta.GPS, mono: true, isGPS: rec.Meta.HasGPS}
+					nGear++
+				}
+				if rec.Meta.HasGPSAlt {
+					gearBuf[nGear] = gearRowSpec{label: tr.SpecGPSAlt, val: fmt.Sprintf("%.1f m", rec.Meta.GPSAlt), mono: true}
 					nGear++
 				}
 				if rec.Meta.HasEXIF || hasExposure || nGear > 0 {
 					myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 					myui.Column(c.Key("insp-exif-sec")).FillWidth().Gap(7).Children(func() {
-						inspectorSectionHeading(c, tr.ExifHeading)
+						myui.Row(c.Key("insp-exif-hdr")).FillWidth().AlignItems(myui.Center).Gap(6).Children(func() {
+							inspectorSectionHeading(c, tr.ExifHeading)
+							myui.Spacer(c)
+							if curPath != "" && !archive.IsVirtualPath(curPath) && !app.IsTempClipboardPath(curPath) && !st.Playlist.IsArchive() {
+								stripBtn := myui.Row(c.Key("insp-strip-meta-btn")).
+									Height(22).Padding(0, 7).Gap(4).AlignItems(myui.Center).
+									Radius(RadiusSubControl).
+									Transition(myui.ElementTransition{Duration: 95 * time.Millisecond, Colors: true}).
+									Cursor(myui.CursorPointer).
+									Tooltip(tr.MenuStripMetadata).
+									Label(tr.MenuStripMetadata)
+								hov := stripBtn.Hovered()
+								fg := ColorTextMuted
+								if hov {
+									stripBtn.Background(ColorChromeHoverBg)
+									fg = ColorTextPrimary
+								}
+								stripBtn.Children(func() {
+									myui.Icon(c, iconPrivacyShield).Size(11.5, 11.5).TextColor(fg).Shrink(0)
+									stripLabel := "清除隐私"
+									if st.Lang == i18n.LangEN {
+										stripLabel = "Strip EXIF"
+									}
+									myui.Text(c, stripLabel).FontSize(10).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
+								})
+								if stripBtn.Clicked() {
+									a.requestStripMetadata(curPath)
+								}
+							}
+						})
 
 						if hasExposure {
 							type expTile struct {
@@ -568,7 +603,11 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 									} else {
 										rowKey = fmt.Sprintf("exif-row-%d", i)
 									}
-									infoCopyableRow(c, rowKey, pr.label, pr.val, pr.mono, tr.ClickCopyValueTip, tr.ToastCopiedFmt)
+									if pr.isGPS {
+										a.gpsCopyableRow(c, rowKey, pr.label, pr.val, rec.Meta.GPSLat, rec.Meta.GPSLon)
+									} else {
+										infoCopyableRow(c, rowKey, pr.label, pr.val, pr.mono, tr.ClickCopyValueTip, tr.ToastCopiedFmt)
+									}
 								}
 							})
 						}
@@ -778,4 +817,58 @@ func infoCopyableRow(c *myui.Context, key, label, value string, mono bool, tip, 
 		c.WriteClipboard(value)
 		c.Toast(fmt.Sprintf(copiedFmt, value))
 	}
+}
+
+func (a *AppUI) gpsCopyableRow(c *myui.Context, key, label, value string, lat, lon float64) {
+	tr := a.tr()
+	mapURL := cache.MapURL(a.State.Settings.MapProvider, lat, lon)
+	row := myui.Row(c.Key(key)).
+		FillWidth().Padding(6, 8, 6, 11).Gap(6).
+		AlignItems(myui.Center)
+	row.Children(func() {
+		copyBtn := myui.Row(c.Key(key + "-copy")).
+			Grow(1).MinWidth(0).Gap(8).AlignItems(myui.Center).
+			Radius(RadiusSubControl).Padding(1, 3).
+			Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
+			Cursor(myui.CursorPointer).
+			Tooltip(label + ": " + value + "\n" + tr.ClickCopyValueTip)
+		if copyBtn.Hovered() {
+			copyBtn.Background(colorInspectorCellHover)
+		}
+		copyBtn.Children(func() {
+			myui.Text(c, label).FontSize(11.5).FontWeight(500).LineHeight(1.35).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+			myui.Text(c, value).
+				Grow(1).Shrink(1).Basis(0).MinWidth(0).
+				FontSize(11.5).Font(FontMono).FontFeatures("tnum").LineHeight(1.35).
+				TextAlign(myui.End).
+				TextColor(ColorTextPrimary)
+		})
+		if copyBtn.Clicked() {
+			c.WriteClipboard(value)
+			c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, value))
+		}
+
+		if mapURL != "" {
+			mapBtn := myui.Box(c.Key(key+"-map")).
+				Size(22, 22).Center().Radius(RadiusSubControl).Shrink(0).
+				Transition(myui.ElementTransition{Duration: 100 * time.Millisecond, Colors: true}).
+				Cursor(myui.CursorPointer).
+				Tooltip(tr.GPSOpenMapTip).
+				Label(tr.GPSOpenMapBtn)
+			icoCol := ColorTextSecondary
+			if mapBtn.Hovered() {
+				mapBtn.Background(colorInspectorActionHover)
+				icoCol = ColorAccentBright
+			}
+			mapBtn.Children(func() {
+				myui.Icon(c, IconExternalLink).Size(12.5, 12.5).TextColor(icoCol)
+			})
+			if mapBtn.Clicked() {
+				if err := openExternalURL(mapURL); err != nil {
+					c.WriteClipboard(mapURL)
+					c.Toast(fmt.Sprintf(tr.ToastCopiedFmt, mapURL))
+				}
+			}
+		}
+	})
 }

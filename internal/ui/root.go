@@ -100,8 +100,22 @@ type AppUI struct {
 	}
 	histPathCaches [3]histPathCache
 	histStatCache  histStatStrCache
+	paradeCache    paradeCache
+	histHoverValid  bool
+	histHoverLevel  int
+	histHoverLayout histogramLayout
 	inspSpecCache  inspectorSpecCache
 	topBarIDCache  topBarIDCache
+	pixelInsp      PixelInspectorState
+	ocrQR          OCRQRModalState
+	confirmStripMetaOpen bool
+	confirmStripMetaPath string
+	recentMu        sync.RWMutex
+	recentItems     []platform.RecentItem
+	recentLoaded    bool
+	recentLoading   atomic.Bool
+	recentStorePath string
+	// TODO(integrator-w2b): add quick-triage popover, gallery batch rename/convert modal, and spot-heal UI state fields here.
 	histMu         sync.Mutex
 	histAsync struct {
 		computing    bool
@@ -887,6 +901,7 @@ func NewAppUI(state *app.State) *AppUI {
 		a.grader.CICPPrimaries = sel.cicpPrimaries
 		a.grader.CICPTransfer = sel.cicpTransfer
 		a.grader.GainMap = sel.gainMap
+		a.grader.DisplayHeadroom = computeDisplayHeadroom(p, hdrDisplay)
 		// Engage fast bilinear resampling during interactive motion, while preserving exact
 		// 1-tap crispness for Pixelated mode and snapped 1:1 physical panning.
 		fastResample := a.interactiveFastResample &&
@@ -951,9 +966,7 @@ func NewAppUI(state *app.State) *AppUI {
 	}
 	state.OnExitQuickEdit = func() {
 		a.wakeChrome()
-		if a.grader != nil {
-			a.grader.ShowClip = false
-		}
+		a.clearClipWarnings()
 		state.Viewport.Rotation90 = a.editRotation90
 		state.Viewport.FlipH = a.Recipe.FlipH
 		state.Viewport.FlipV = a.Recipe.FlipV
@@ -981,6 +994,9 @@ func NewAppUI(state *app.State) *AppUI {
 		a.stage.seededThumbPath = ""
 		a.histCache.valid = false
 		a.histCache.thumb = nil
+		a.paradeCache.valid = false
+		a.paradeCache.thumb = nil
+		a.clearPixelInspectorSource()
 		a.annotateUI.clearMosaicCache()
 	}
 	state.OnFileRenamed = func(oldPath, newPath string) {
@@ -992,6 +1008,9 @@ func NewAppUI(state *app.State) *AppUI {
 		a.stage.seededThumbPath = ""
 		a.histCache.valid = false
 		a.histCache.thumb = nil
+		a.paradeCache.valid = false
+		a.paradeCache.thumb = nil
+		a.clearPixelInspectorSource()
 		a.annotateUI.clearMosaicCache()
 	}
 
@@ -1032,8 +1051,15 @@ func NewAppUI(state *app.State) *AppUI {
 		a.annotateUI.FontPickerOpen = false
 		a.annotateUI.FontSearchQuery = ""
 		a.resetLiveEditState()
-		if a.grader != nil && (path == "" || state.Mode != app.ModeQuickEdit) {
-			a.grader.ShowClip = false
+		a.clearPixelInspectorSource()
+		a.histHoverValid = false
+		a.paradeCache.valid = false
+		a.paradeCache.thumb = nil
+		if path != "" && !app.IsTempClipboardPath(path) {
+			a.recordRecentAsync(path)
+		}
+		if path == "" || state.Mode == app.ModeAnnotate {
+			a.clearClipWarnings()
 		}
 		if a.archivePwdOpen {
 			if path == "" || !platform.EqualPath(archive.ContainerPath(path), a.archivePwdPath) {
@@ -1646,11 +1672,16 @@ func (a *AppUI) View(c *myui.Context) {
 		a.zoom.inspectOpen = false
 		a.zoom.compareOpen = false
 	}
-	if st.Mode != app.ModeQuickEdit && a.grader != nil {
-		a.grader.ShowClip = false
+	if st.Mode == app.ModeAnnotate {
+		a.clearClipWarnings()
 	}
+	if a.pixelInsp.active && (!st.HasImage() || st.Mode != app.ModeInspect || st.Compare.Active) {
+		a.setPixelInspectorActive(nil, false)
+	}
+	// TODO(integrator-w2b): include quick-triage popover and gallery batch rename/convert modals in blockingModal.
 	blockingModal := st.SettingsOpen || st.PaletteOpen || st.GalleryOpen ||
-		a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.wallpaper.open || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0
+		a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.confirmStripMetaOpen ||
+		a.ocrQRModalOpen() || a.wallpaper.open || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0
 	if !a.isEditingMode() || st.PureCanvas || !st.HasImage() || blockingModal {
 		a.origPillPressed = false
 		a.historyPopoverOpen = false
@@ -1920,9 +1951,16 @@ func (a *AppUI) View(c *myui.Context) {
 		if a.confirmDeleteOpen {
 			a.buildConfirmDeleteModal(c)
 		}
+		if a.confirmStripMetaOpen {
+			a.buildConfirmStripMetaModal(c)
+		}
+		if a.ocrQRModalOpen() {
+			a.buildOCRQRModal(c)
+		}
 		if a.wallpaper.open {
 			a.buildWallpaperModal(c)
 		}
+		// TODO(integrator-w2b): render quick-triage popover and gallery batch rename/convert modals here.
 		if a.savePrompt != savePromptNone {
 			a.buildSaveConfirmModal(c)
 		} else if len(a.pendingOpenPaths) > 0 {
@@ -2043,7 +2081,9 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 
 	// Global / System shortcuts (matchShortcut guards plain single keys & text-editing chords inside text inputs).
 	// When a blocking modal is open, only allow toggling that modal, Fullscreen, or Escape below.
-	modalOpen := a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.wallpaper.open || a.savePrompt != savePromptNone ||
+	// TODO(integrator-w2b): include quick-triage popover and gallery batch modals in modalOpen.
+	modalOpen := a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.confirmStripMetaOpen ||
+		a.ocrQRModalOpen() || a.wallpaper.open || a.savePrompt != savePromptNone ||
 		len(a.pendingOpenPaths) > 0 || st.SettingsOpen || st.PaletteOpen || st.GalleryOpen || a.ctxMenuOpen
 	if (!modalOpen || st.SettingsOpen) && a.matchShortcut(c, app.ShortcutSettings, false) {
 		a.setSettingsOpen(!st.SettingsOpen)
@@ -2143,10 +2183,16 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.confirmDeleteOpen = false
 			a.confirmPermDelete = false
 			a.confirmDeletePath = ""
+		case a.confirmStripMetaOpen:
+			a.confirmStripMetaOpen = false
+			a.confirmStripMetaPath = ""
+		case a.ocrQRModalOpen():
+			a.closeOCRQRModal()
 		case a.wallpaper.open:
 			if !a.wallpaper.applying.Load() {
 				a.closeWallpaperModal()
 			}
+		// TODO(integrator-w2b): handle Escape dismissal for quick-triage popover, batch rename/convert modals, and active spot-heal tool.
 		case len(a.pendingOpenPaths) > 0:
 			a.pendingOpenPaths = nil
 			a.openChoiceRemember = false
@@ -2183,6 +2229,8 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			st.Host.ToggleFullScreen()
 		case st.Compare.Active:
 			st.ExitCompare(true)
+		case a.pixelInsp.active:
+			a.setPixelInspectorActive(c, false)
 		case a.adjustUI.wbPickerActive:
 			a.adjustUI.wbPickerActive = false
 			a.adjustUI.wbHoverValid = false
@@ -2210,7 +2258,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	}
 
 	// Never hijack stage/workspace shortcuts while typing inside a text field or browsing modal screens
-	if c.FocusTakesText() || a.annotateUI.EditingText || a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.wallpaper.open || st.GalleryOpen || st.PaletteOpen || st.SettingsOpen || a.ctxMenuOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 {
+	if c.FocusTakesText() || a.annotateUI.EditingText || a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.confirmStripMetaOpen || a.ocrQRModalOpen() || a.wallpaper.open || st.GalleryOpen || st.PaletteOpen || st.SettingsOpen || a.ctxMenuOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 {
 		return
 	}
 
@@ -2226,9 +2274,13 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	// Clipping Zebra Warning inside Quick Edit
-	if st.Mode == app.ModeQuickEdit && a.grader != nil && a.matchShortcut(c, app.ShortcutClipWarn, false) {
-		a.grader.ShowClip = !a.grader.ShowClip
+	// Clipping Zebra Warning (available in both Quick Edit and Inspect Inspector)
+	if (st.Mode == app.ModeQuickEdit || (st.Mode == app.ModeInspect && !st.Compare.Active && st.HasImage())) && a.grader != nil && a.matchShortcut(c, app.ShortcutClipWarn, false) {
+		if a.anyClipWarningActive() {
+			a.clearClipWarnings()
+		} else {
+			a.grader.ShowClip = true
+		}
 		return
 	}
 
@@ -2322,7 +2374,30 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		a.wakeChrome()
 		return
 	}
+	if st.Mode == app.ModeInspect && !st.Compare.Active && st.HasImage() {
+		if a.matchShortcut(c, app.ShortcutPixelInspector, false) {
+			a.togglePixelInspector(c)
+			a.wakeChrome()
+			return
+		}
+		if a.matchShortcut(c, app.ShortcutToggleDualPage, false) {
+			layout := st.ToggleDualPage()
+			if layout == app.ReadingDualLTR {
+				c.Toast(a.tr().ToastDualPageLTR)
+			} else {
+				c.Toast(a.tr().ToastSinglePage)
+			}
+			a.wakeChrome()
+			return
+		}
+		// TODO(integrator-w2b): wire app.ShortcutQuickTriage (M) to open quick-triage popover in Inspect mode.
+	}
 	if st.Mode == app.ModeInspect && st.Compare.Active {
+		if a.matchShortcut(c, app.ShortcutCompareDiff, false) {
+			a.toggleCompareDiffHeatmap(c, stageW, stageH, insets)
+			a.wakeChrome()
+			return
+		}
 		if a.matchShortcut(c, app.ShortcutCompareFocus, false) {
 			nextSlot := app.CompareSlotB
 			if st.Compare.Focus == app.CompareSlotB {
@@ -2383,6 +2458,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 
 	// [ and ]: step active Brush / Eraser size by ±2 in Annotation Workspace
 	if st.Mode == app.ModeAnnotate {
+		// TODO(integrator-w2b): wire ScopeAnnotate 12-tool shortcuts (ShortcutAnnSelect..ShortcutAnnSpotlight) and arrow-key nudge for selected annotations here.
 		if c.Shortcut(0, myui.KeyBracketLeft) {
 			a.stepActiveAnnotateSize(-2)
 			return
@@ -2392,6 +2468,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			return
 		}
 	}
+	// TODO(integrator-w2b): wire QuickEdit spot-heal tool shortcut/interaction hooks here.
 
 	// Toggle bottom folder thumbnail filmstrip (in Inspect mode)
 	if st.Mode == app.ModeInspect && a.matchShortcut(c, app.ShortcutFilmstrip, false) {
@@ -2628,13 +2705,13 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 
-	// Image Navigation (Inspect mode): Prev / Next (plus Home/End)
+	// Image Navigation (Inspect mode): Prev / Next (plus Home/End), auto-stepping dual spreads when active
 	if st.Mode == app.ModeInspect {
 		if a.matchShortcut(c, app.ShortcutNextImage, true) {
 			if st.Compare.Active {
 				st.StepCompareFocused(+1)
 			} else {
-				st.NextImage()
+				st.StepDualPage(+1)
 			}
 			return
 		}
@@ -2642,7 +2719,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			if st.Compare.Active {
 				st.StepCompareFocused(-1)
 			} else {
-				st.PrevImage()
+				st.StepDualPage(-1)
 			}
 			return
 		}
@@ -2791,9 +2868,102 @@ func (a *AppUI) openFolderPicker() {
 	}
 	a.State.Host.OpenFolderDialog(func(dir string) {
 		if dir != "" {
+			a.recordRecentAsync(dir)
 			a.requestOpenTargets([]string{dir})
 		}
 	})
+}
+
+func (a *AppUI) effectiveRecentPath() string {
+	if a.recentStorePath != "" {
+		return a.recentStorePath
+	}
+	if a.State != nil && a.State.SettingsPath != "" {
+		if def := app.DefaultSettingsPath(); !platform.EqualPath(a.State.SettingsPath, def) {
+			return filepath.Join(filepath.Dir(a.State.SettingsPath), "recent.json")
+		}
+	}
+	// On real desktop hosts (ShellExtras present), use the standard persistent recent.json path;
+	// on headless unit-test hosts without an explicit path, avoid polluting real user AppData.
+	if a.shellExtras() != nil {
+		return platform.DefaultRecentPath()
+	}
+	return ""
+}
+
+func (a *AppUI) recentSnapshot() []platform.RecentItem {
+	storePath := a.effectiveRecentPath()
+	a.recentMu.RLock()
+	loaded := a.recentLoaded
+	items := append([]platform.RecentItem(nil), a.recentItems...)
+	a.recentMu.RUnlock()
+	if !loaded && storePath != "" {
+		if a.shellExtras() == nil && !a.asyncOffloadForce {
+			got := platform.LoadRecentAt(storePath)
+			a.recentMu.Lock()
+			a.recentItems = got
+			a.recentLoaded = true
+			items = append([]platform.RecentItem(nil), got...)
+			a.recentMu.Unlock()
+		} else if a.recentLoading.CompareAndSwap(false, true) {
+			host := a.State.Host
+			go func() {
+				defer a.recentLoading.Store(false)
+				got := platform.LoadRecentAt(storePath)
+				a.recentMu.Lock()
+				a.recentItems = got
+				a.recentLoaded = true
+				a.recentMu.Unlock()
+				if host != nil {
+					host.Update(func() {})
+				}
+			}()
+		}
+	}
+	return items
+}
+
+func (a *AppUI) recordRecentAsync(target string) {
+	storePath := a.effectiveRecentPath()
+	if storePath == "" || strings.TrimSpace(target) == "" {
+		return
+	}
+	host := a.State.Host
+	go func() {
+		items, err := platform.RecordRecentAt(storePath, target)
+		if err != nil {
+			return
+		}
+		a.recentMu.Lock()
+		a.recentItems = items
+		a.recentLoaded = true
+		a.recentMu.Unlock()
+		if host != nil {
+			host.Update(func() {})
+		}
+	}()
+}
+
+func (a *AppUI) clearRecentHistory(c *myui.Context) {
+	storePath := a.effectiveRecentPath()
+	a.recentMu.Lock()
+	a.recentItems = nil
+	a.recentLoaded = true
+	a.recentMu.Unlock()
+	if storePath != "" {
+		if a.shellExtras() == nil && !a.asyncOffloadForce {
+			_ = platform.ClearRecentAt(storePath)
+		} else {
+			go func() {
+				_ = platform.ClearRecentAt(storePath)
+			}()
+		}
+	}
+	if c != nil {
+		c.Toast(a.tr().ToastRecentCleared)
+	} else {
+		a.pushToast(a.tr().ToastRecentCleared)
+	}
 }
 
 func (a *AppUI) openNewWindow(c *myui.Context, paths ...string) {
@@ -3070,7 +3240,11 @@ func (a *AppUI) isErrorToast(t myui.Toast) bool {
 		return true
 	}
 	tr := a.tr()
-	for _, pfx := range []string{tr.ToastSaveFailed, tr.ToastCopyFailed, tr.ToastTrashFailed, tr.ToastAssocFailed, tr.ToastNewWinFailed} {
+	for _, pfx := range []string{
+		tr.ToastSaveFailed, tr.ToastCopyFailed, tr.ToastTrashFailed, tr.ToastAssocFailed, tr.ToastNewWinFailed,
+		tr.ToastPrintFailed, tr.ToastWallpaperFail, tr.ToastOpenWithFail, tr.ToastRenameFailed,
+		tr.ToastPermDelFail, tr.ToastMetadataStripFailed,
+	} {
 		if pfx != "" && strings.HasPrefix(t.Title, pfx) {
 			return true
 		}

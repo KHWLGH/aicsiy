@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -506,6 +507,45 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			},
 		},
 		{
+			id: "cmd-pixel-inspector", title: tr.CmdPixelInspector, shortcut: a.scLabel(app.ShortcutPixelInspector),
+			keywords: "pixel inspector loupe eyedropper color picker ruler measure 像素 取色 放大镜 标尺 测距", needsImage: true,
+			run: func(c *myui.Context) {
+				if st.Mode == app.ModeInspect && !st.Compare.Active {
+					a.togglePixelInspector(c)
+				}
+			},
+		},
+		{
+			id: "cmd-toggle-dual-page", title: tr.CmdToggleDualPage, shortcut: a.scLabel(app.ShortcutToggleDualPage),
+			keywords: "dual page manga comic spread reading layout ltr rtl 双页 漫画 阅读 排版", needsImage: true,
+			run: func(c *myui.Context) {
+				layout := st.ToggleDualPage()
+				if layout == app.ReadingDualLTR {
+					c.Toast(tr.ToastDualPageLTR)
+				} else {
+					c.Toast(tr.ToastSinglePage)
+				}
+			},
+		},
+		{
+			id: "cmd-dual-rtl", title: tr.MenuReadingLayout + ": " + tr.ReadingDualRTL,
+			keywords: "dual page manga rtl right to left 日漫 双页 右到左", needsImage: true,
+			run: func(c *myui.Context) {
+				st.SetReadingLayout(app.ReadingDualRTL)
+				c.Toast(tr.ToastDualPageRTL)
+			},
+		},
+		{
+			id: "cmd-ocr", title: tr.CmdOCR,
+			keywords: "ocr text recognize extract copy 文字 识别 提取", needsImage: true,
+			run: a.startOCR,
+		},
+		{
+			id: "cmd-scan-qr", title: tr.CmdScanQR,
+			keywords: "qr qrcode scan barcode 二维码 扫描 识别", needsImage: true,
+			run: a.startQRScan,
+		},
+		{
 			id: "cmd-slideshow", title: tr.MenuSlideshow, shortcut: a.scLabel(app.ShortcutSlideshow),
 			keywords: "slideshow autoplay present 幻灯片 放映 自动播放", needsImage: true,
 			run: a.toggleSlideshow,
@@ -605,9 +645,16 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			},
 			paletteEntry{
 				id: "cmd-compare-layout", title: tr.CmdCompareToggleLayout, shortcut: a.scLabel(app.ShortcutCompareLayout),
-				keywords: "compare layout side by side split curtain 对比 并排 卷帘", needsImage: true,
+				keywords: "compare layout side by side split curtain top bottom 对比 并排 卷帘 上下", needsImage: true,
 				run: func(_ *myui.Context) {
 					a.toggleCompareLayout(st.StageW, st.StageH, st.ActiveInsets())
+				},
+			},
+			paletteEntry{
+				id: "cmd-compare-diff", title: tr.CmdCompareDiff, shortcut: a.scLabel(app.ShortcutCompareDiff),
+				keywords: "compare diff heatmap difference thermal 对比 差异 热力图", needsImage: true,
+				run: func(c *myui.Context) {
+					a.toggleCompareDiffHeatmap(c, st.StageW, st.StageH, st.ActiveInsets())
 				},
 			},
 			paletteEntry{
@@ -645,6 +692,11 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 
 	if !st.Playlist.IsArchive() && !st.Compare.Active {
 		allCmds = append(allCmds,
+			paletteEntry{
+				id: "cmd-strip-metadata", title: tr.CmdStripMetadata,
+				keywords: "strip metadata exif gps privacy clean 剥离 清除 隐私 元数据", needsImage: true,
+				run: func(_ *myui.Context) { a.requestStripMetadata(a.activeTargetPath()) },
+			},
 			paletteEntry{
 				id: "cmd-rename", title: tr.MenuRenameFile, shortcut: a.scLabel(app.ShortcutRenameFile),
 				keywords: "rename file f2 重命名 改名", needsImage: true,
@@ -729,6 +781,42 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 	}
 
 	hasImg := st.HasImage()
+	if q == "" {
+		recent := a.recentSnapshot()
+		for i, it := range recent {
+			it := it
+			name := filepath.Base(it.Path)
+			if name == "" || name == "." {
+				name = it.Path
+			}
+			sub := tr.RecentHeading
+			if it.IsDir {
+				sub = tr.RecentHeading + " · DIR"
+			}
+			out = append(out, paletteEntry{
+				id:       fmt.Sprintf("recent-%d", i),
+				title:    name,
+				subtitle: sub,
+				isFile:   true,
+				run: func(_ *myui.Context) {
+					if !st.HasImage() {
+						a.openTargetsInCurrentWindow([]string{it.Path})
+					} else {
+						a.requestOpenTargets([]string{it.Path})
+					}
+				},
+			})
+		}
+		if len(recent) > 0 {
+			out = append(out, paletteEntry{
+				id:       "recent-clear",
+				title:    tr.RecentClearBtn,
+				subtitle: tr.RecentHeading,
+				run:      a.clearRecentHistory,
+			})
+		}
+	}
+
 	for _, cmd := range allCmds {
 		if cmd.needsImage && !hasImg {
 			continue

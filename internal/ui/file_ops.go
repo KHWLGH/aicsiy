@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"os"
@@ -14,6 +16,7 @@ import (
 	"aicsiy/internal/archive"
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
+	"aicsiy/internal/i18n"
 	"aicsiy/internal/platform"
 	"aicsiy/internal/radiance"
 
@@ -301,7 +304,10 @@ func (a *AppUI) setCurrentAsWallpaper(_ *myui.Context) {
 			return
 		}
 		wallDir := platform.AppDataDir()
-		_ = os.MkdirAll(wallDir, 0o755)
+		if err := os.MkdirAll(wallDir, 0o755); err != nil {
+			a.pushToastError(tr.ToastWallpaperFail + err.Error())
+			return
+		}
 		wallPath := filepath.Join(wallDir, "wallpaper.png")
 		if err := editor.SaveOverwriteAtomic(wallPath, pngData); err != nil {
 			a.pushToastError(tr.ToastWallpaperFail + err.Error())
@@ -341,15 +347,19 @@ func CleanupEncryptedPrintTemps() {
 	}
 }
 
-func (a *AppUI) printCurrentImage(_ *myui.Context) {
+func (a *AppUI) printCurrentImage(c *myui.Context) {
 	cur := a.activeTargetPath()
+	if cur == "" {
+		return
+	}
+	tr := a.tr()
 	ex := a.shellExtras()
-	if cur == "" || ex == nil || !a.canPrintImage() {
+	if ex == nil || !a.canPrintImage() {
+		a.toastError(c, tr.ToastPrintFailed+"print service unavailable")
 		return
 	}
 	a.commitPendingText()
 	a.commitPendingCropIfActive()
-	tr := a.tr()
 	ext := strings.ToLower(archive.InnerExt(cur))
 	_, asset, _ := a.activeAsset()
 	animFrame := captureAssetAnimFrame(asset)
@@ -378,6 +388,10 @@ func (a *AppUI) printCurrentImage(_ *myui.Context) {
 				a.pushToastError(tr.ToastPrintFailed + err.Error())
 				return
 			}
+		}
+		if src == nil {
+			a.pushToastError(tr.ToastPrintFailed + tr.DecodeFailed)
+			return
 		}
 		pngData, err := renderDisplaySafeSRGBPNG(src, cur, recipe, rot90, anns)
 		if err != nil {
@@ -642,6 +656,425 @@ func (a *AppUI) buildConfirmDeleteModal(c *myui.Context) {
 						myui.Text(c, confirmLbl).FontSize(12).FontWeight(600).TextColor(ColorDangerText).NoWrap()
 					})
 					if delBtn.Clicked() {
+						confirmExec()
+					}
+				})
+			})
+		})
+	})
+}
+
+// requestStripMetadata opens the confirmation sheet before stripping privacy metadata in-place.
+func (a *AppUI) requestStripMetadata(target string) {
+	if a.saveInFlight.Load() {
+		a.pushToast(a.tr().SaveInProgressToast)
+		return
+	}
+	if target == "" {
+		target = a.activeTargetPath()
+	}
+	if target == "" || archive.IsVirtualPath(target) || a.State.Playlist.IsArchive() {
+		a.pushToast(a.tr().ToastArchiveReadOnly)
+		return
+	}
+	a.confirmStripMetaPath = target
+	a.confirmStripMetaOpen = true
+}
+
+// stripPrivacyMetadataBytes performs zero-reencode container-level stripping of privacy metadata
+// (EXIF, GPS, XMP, IPTC, comments) for JPEG, PNG, and WebP while keeping ICC color profiles
+// and exact pixel data intact. For JPEG files with non-1 EXIF orientation, it preserves ONLY a
+// minimal 26-byte Orientation-only IFD0 so visual display orientation stays identical with zero re-encoding.
+func stripPrivacyMetadataBytes(raw []byte, ext string) ([]byte, bool) {
+	switch strings.ToLower(strings.TrimSpace(ext)) {
+	case ".jpg", ".jpeg":
+		return stripJPEGPrivacyLossless(raw)
+	case ".png":
+		return stripPNGPrivacyLossless(raw)
+	case ".webp":
+		return stripWebPPrivacyLossless(raw)
+	default:
+		return nil, false
+	}
+}
+
+func readOrientationFromTIFF(tiff []byte) uint16 {
+	if len(tiff) < 14 {
+		return 1
+	}
+	var bo binary.ByteOrder
+	switch {
+	case tiff[0] == 'I' && tiff[1] == 'I' && tiff[2] == 0x2A && tiff[3] == 0x00:
+		bo = binary.LittleEndian
+	case tiff[0] == 'M' && tiff[1] == 'M' && tiff[2] == 0x00 && tiff[3] == 0x2A:
+		bo = binary.BigEndian
+	default:
+		return 1
+	}
+	ifdOff := int(bo.Uint32(tiff[4:8]))
+	if ifdOff < 8 || ifdOff+2 > len(tiff) {
+		return 1
+	}
+	count := int(bo.Uint16(tiff[ifdOff : ifdOff+2]))
+	off := ifdOff + 2
+	for i := 0; i < count && off+12 <= len(tiff); i++ {
+		tag := bo.Uint16(tiff[off : off+2])
+		typ := bo.Uint16(tiff[off+2 : off+4])
+		cnt := bo.Uint32(tiff[off+4 : off+8])
+		if tag == 0x0112 && typ == 3 && cnt == 1 {
+			v := bo.Uint16(tiff[off+8 : off+10])
+			if v >= 1 && v <= 8 {
+				return v
+			}
+			return 1
+		}
+		off += 12
+	}
+	return 1
+}
+
+func stripJPEGPrivacyLossless(raw []byte) ([]byte, bool) {
+	if len(raw) < 4 || raw[0] != 0xFF || raw[1] != 0xD8 {
+		return nil, false
+	}
+	var out bytes.Buffer
+	out.Grow(len(raw))
+	out.Write(raw[:2]) // SOI
+
+	var savedOrient uint16 = 1
+	orientWritten := false
+	writeMinimalOrient := func() {
+		if orientWritten || savedOrient <= 1 || savedOrient > 8 {
+			return
+		}
+		orientWritten = true
+		tiff := make([]byte, 26)
+		copy(tiff[0:4], []byte{'I', 'I', 0x2A, 0x00})
+		binary.LittleEndian.PutUint32(tiff[4:8], 8)
+		binary.LittleEndian.PutUint16(tiff[8:10], 1)
+		binary.LittleEndian.PutUint16(tiff[10:12], 0x0112)
+		binary.LittleEndian.PutUint16(tiff[12:14], 3)
+		binary.LittleEndian.PutUint32(tiff[14:18], 1)
+		binary.LittleEndian.PutUint16(tiff[18:20], savedOrient)
+		segLen := uint16(2 + 6 + len(tiff))
+		out.Write([]byte{0xFF, 0xE1, byte(segLen >> 8), byte(segLen)})
+		out.WriteString("Exif\x00\x00")
+		out.Write(tiff)
+	}
+
+	pos := 2
+	for pos < len(raw) {
+		if raw[pos] != 0xFF {
+			out.Write(raw[pos:])
+			break
+		}
+		segStart := pos
+		for pos < len(raw) && raw[pos] == 0xFF {
+			pos++
+		}
+		if pos >= len(raw) {
+			out.Write(raw[segStart:])
+			break
+		}
+		marker := raw[pos]
+		pos++
+		if marker == 0xDA { // SOS: copy remaining entropy scan + EOI untouched
+			writeMinimalOrient()
+			out.Write(raw[segStart:])
+			return out.Bytes(), true
+		}
+		if marker == 0xD9 { // EOI
+			writeMinimalOrient()
+			out.Write(raw[segStart:])
+			return out.Bytes(), true
+		}
+		if marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
+			out.Write(raw[segStart:pos])
+			continue
+		}
+		if pos+2 > len(raw) {
+			return nil, false
+		}
+		segLen := int(binary.BigEndian.Uint16(raw[pos : pos+2]))
+		if segLen < 2 || pos+segLen > len(raw) {
+			return nil, false
+		}
+		payload := raw[pos+2 : pos+segLen]
+		segEnd := pos + segLen
+		pos = segEnd
+
+		switch marker {
+		case 0xE1: // APP1: drop Exif / XMP (capture orientation if Exif)
+			if len(payload) > 6 && bytes.Equal(payload[:6], []byte("Exif\x00\x00")) {
+				if savedOrient == 1 {
+					savedOrient = readOrientationFromTIFF(payload[6:])
+				}
+				continue
+			}
+			if len(payload) > 29 && bytes.Equal(payload[:29], []byte("http://ns.adobe.com/xap/1.0/\x00")) {
+				continue
+			}
+			// Drop extended XMP too
+			if bytes.HasPrefix(payload, []byte("http://ns.adobe.com/xmp/extension/\x00")) {
+				continue
+			}
+		case 0xED: // APP13: drop Photoshop / IPTC privacy data
+			continue
+		case 0xFE: // COM: drop text comment
+			continue
+		}
+		// Keep APP0 (JFIF), APP2 (ICC_PROFILE / GainMap), DQT, DHT, SOF*, DRI, etc. verbatim!
+		out.Write(raw[segStart:segEnd])
+	}
+	return out.Bytes(), true
+}
+
+func stripPNGPrivacyLossless(raw []byte) ([]byte, bool) {
+	sig := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+	if len(raw) < 33 || !bytes.Equal(raw[:8], sig) {
+		return nil, false
+	}
+	var out bytes.Buffer
+	out.Grow(len(raw))
+	out.Write(sig)
+
+	pos := 8
+	for pos+12 <= len(raw) {
+		chunkLen := int(binary.BigEndian.Uint32(raw[pos : pos+4]))
+		chunkType := string(raw[pos+4 : pos+8])
+		next := pos + 12 + chunkLen
+		if chunkLen < 0 || next > len(raw) || next <= pos {
+			return nil, false
+		}
+		switch chunkType {
+		case "eXIf", "tEXt", "zTXt", "iTXt", "tIME":
+			// Drop privacy/text metadata chunks while keeping IHDR, iCCP, cICP, sRGB, IDAT, APNG, IEND bit-exact.
+		default:
+			out.Write(raw[pos:next])
+		}
+		pos = next
+		if chunkType == "IEND" {
+			return out.Bytes(), true
+		}
+	}
+	return nil, false
+}
+
+func stripWebPPrivacyLossless(raw []byte) ([]byte, bool) {
+	if len(raw) < 16 || !bytes.Equal(raw[:4], []byte("RIFF")) || !bytes.Equal(raw[8:12], []byte("WEBP")) {
+		return nil, false
+	}
+	var body bytes.Buffer
+	body.Grow(len(raw))
+
+	pos := 12
+	for pos+8 <= len(raw) {
+		fourCC := string(raw[pos : pos+4])
+		sz := int(binary.LittleEndian.Uint32(raw[pos+4 : pos+8]))
+		payloadStart := pos + 8
+		payloadEnd := payloadStart + sz
+		if sz < 0 || payloadEnd > len(raw) {
+			return nil, false
+		}
+		next := payloadEnd
+		if sz&1 == 1 && next < len(raw) {
+			next++
+		}
+		switch fourCC {
+		case "EXIF", "XMP ":
+			// Drop EXIF and XMP metadata chunks losslessly.
+		case "VP8X":
+			chunk := bytes.Clone(raw[pos:next])
+			if len(chunk) >= 9 {
+				// Clear EXIF (bit 3) and XMP (bit 2); preserve ICCP (bit 5), Alpha (bit 4), Anim (bit 1).
+				chunk[8] &^= (1 << 3) | (1 << 2)
+			}
+			body.Write(chunk)
+		default:
+			body.Write(raw[pos:next])
+		}
+		pos = next
+	}
+
+	var out bytes.Buffer
+	out.Grow(12 + body.Len())
+	out.WriteString("RIFF")
+	var u32 [4]byte
+	binary.LittleEndian.PutUint32(u32[:], uint32(4+body.Len()))
+	out.Write(u32[:])
+	out.WriteString("WEBP")
+	out.Write(body.Bytes())
+	return out.Bytes(), true
+}
+
+func (a *AppUI) executeStripMetadata(c *myui.Context, target string) {
+	if target == "" || archive.IsVirtualPath(target) || a.State.Playlist.IsArchive() {
+		return
+	}
+	tr := a.tr()
+	st := a.State
+	host := st.Host
+	watcher := st.Watcher
+	quality := st.Settings.JPEGQuality
+
+	runStrip := func() ([]byte, error) {
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			return nil, err
+		}
+		ext := strings.ToLower(filepath.Ext(target))
+		if stripped, ok := stripPrivacyMetadataBytes(raw, ext); ok && len(stripped) > 0 {
+			return stripped, nil
+		}
+		// Safe fallback through existing metadata-stripping export pipeline (retains ICC, strips EXIF/XMP/IPTC).
+		if !editor.SupportsEncodeExt(ext) {
+			return nil, fmt.Errorf("unsupported format %s", ext)
+		}
+		src, _, err := decoder.DecodeSourcePage(context.Background(), target, 0)
+		if err != nil {
+			return nil, err
+		}
+		return editor.EncodeWithOptions(src, ext, editor.ExportOptions{
+			Quality:          quality,
+			PreserveMetadata: false,
+			StripEXIF:        true,
+			SourcePath:       target,
+		})
+	}
+
+	finishUI := func(ctx *myui.Context, err error) {
+		if err != nil {
+			msg := tr.ToastMetadataStripFailed + err.Error()
+			if ctx != nil {
+				a.toastError(ctx, msg)
+			} else {
+				a.pushToastError(msg)
+			}
+			return
+		}
+		a.metaStore.Invalidate(target)
+		a.thumbStore.Invalidate(target)
+		a.invalidateThumbAlpha(target)
+		a.inspSpecCache.valid = false
+		if platform.EqualPath(st.Playlist.Current(), target) {
+			st.ReloadCurrentFile()
+		} else {
+			st.Cache.Invalidate(target)
+			if st.OnFileReloaded != nil {
+				st.OnFileReloaded(target)
+			}
+		}
+		msg := fmt.Sprintf(tr.ToastMetadataStrippedFmt, filepath.Base(target))
+		if ctx != nil {
+			ctx.Toast(msg)
+		} else {
+			a.pushToast(msg)
+		}
+	}
+
+	// Headless / synchronous test path vs real async desktop path
+	if a.shellExtras() == nil && !a.asyncOffloadForce {
+		data, err := runStrip()
+		if err == nil {
+			if watcher != nil {
+				watcher.SuppressPath(target, 2*time.Second)
+			}
+			err = editor.SaveOverwriteAtomic(target, data)
+		}
+		finishUI(c, err)
+		return
+	}
+
+	go func() {
+		data, err := runStrip()
+		if err == nil {
+			if watcher != nil {
+				watcher.SuppressPath(target, 2*time.Second)
+			}
+			err = editor.SaveOverwriteAtomic(target, data)
+		}
+		if host != nil {
+			host.Update(func() {
+				finishUI(nil, err)
+			})
+		} else {
+			finishUI(nil, err)
+		}
+	}()
+}
+
+func (a *AppUI) buildConfirmStripMetaModal(c *myui.Context) {
+	if !a.confirmStripMetaOpen {
+		return
+	}
+	tr := a.tr()
+	winW, _ := c.Size()
+	target := a.confirmStripMetaPath
+	if target == "" {
+		target = a.activeTargetPath()
+	}
+	name := filepath.Base(target)
+
+	title := tr.MenuStripMetadata
+	desc := fmt.Sprintf("将无损剥离「%s」中的 GPS、相机 EXIF、XMP 与 IPTC 隐私信息，同时保留 ICC 色彩配置与原始像素。", name)
+	confirmBtnLabel := "确认清除"
+	if a.State.Lang == i18n.LangEN {
+		desc = fmt.Sprintf("Losslessly strip GPS, camera EXIF, XMP, and IPTC privacy metadata from \"%s\" while preserving its ICC profile and original pixels.", name)
+		confirmBtnLabel = "Strip Metadata"
+	}
+
+	confirmExec := func() {
+		p := a.confirmStripMetaPath
+		a.confirmStripMetaOpen = false
+		a.confirmStripMetaPath = ""
+		a.executeStripMetadata(c, p)
+	}
+
+	myui.Overlay(c, func() {
+		backdrop := myui.Column(c.Key("strip-meta-backdrop")).
+			Absolute().Fill().Center().Padding(24).
+			Background(ColorModalScrim).
+			Modal()
+
+		backdrop.Children(func() {
+			panel := myui.Column(c.Key("strip-meta-panel")).
+				Width(min(float32(420), max(winW-32, 280))).Clip().
+				Transition(myui.ElementTransition{
+					Duration: 120 * time.Millisecond,
+					Enter:    &myui.Motion{Y: 6},
+				}).
+				Role(myui.RoleDialog).
+				Label(title)
+			a.styleAcrylicSheet(panel, RadiusModal)
+
+			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
+				a.confirmStripMetaOpen = false
+				a.confirmStripMetaPath = ""
+				return
+			}
+			if backdrop.OverlayShortcut(0, myui.KeyEnter) {
+				confirmExec()
+				return
+			}
+
+			panel.Children(func() {
+				myui.Column(c).FillWidth().Padding(20, 22, 18, 22).Gap(7).Children(func() {
+					myui.Row(c).FillWidth().Gap(8).AlignItems(myui.Center).Children(func() {
+						myui.Icon(c, iconPrivacyShield).Size(15, 15).TextColor(ColorAccentBright).Shrink(0)
+						myui.Text(c, title).FontSize(14.5).FontWeight(600).TextColor(ColorTextPrimary)
+					})
+					myui.Text(c, desc).FontSize(12).LineHeight(1.45).TextColor(ColorTextSecondary)
+				})
+
+				myui.Box(c).FillWidth().Height(1).Background(ColorHairline).Shrink(0)
+
+				myui.Row(c).FillWidth().MinHeight(50).Padding(10, 18).Justify(myui.End).Gap(8).
+					AlignItems(myui.Center).Background(ColorSheetFooterBg).Children(func() {
+					if studioDialogBtn(c, "strip-meta-cancel", tr.CancelBtn, "Esc", dialogBtnGhost).Clicked() {
+						a.confirmStripMetaOpen = false
+						a.confirmStripMetaPath = ""
+					}
+					if studioDialogBtn(c, "strip-meta-ok", confirmBtnLabel, "Enter", dialogBtnPrimary).Clicked() {
 						confirmExec()
 					}
 				})

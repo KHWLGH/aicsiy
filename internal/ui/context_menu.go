@@ -2,13 +2,22 @@ package ui
 
 import (
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/archive"
+	"aicsiy/internal/i18n"
 
 	myui "github.com/egoist/mygo/ui"
 )
+
+func toolsSubmenuTitle(lang i18n.Lang) string {
+	if lang == i18n.LangEN {
+		return "Tools"
+	}
+	return "工具"
+}
 
 const (
 	ctxMenuPanelRadius = RadiusContainer // 8: crisp studio menu container
@@ -38,6 +47,7 @@ func (a *AppUI) buildStageContextMenu(
 			if ctxMenuItem(c, menu.Item(), IconFolder, tr.MenuOpenFolder, "", false, false).Clicked() {
 				a.openFolderPicker()
 			}
+			a.buildRecentSubmenu(c, menu)
 			if ctxMenuItem(c, menu.Item(), IconPlus, tr.MenuNewWindow, a.scLabel(app.ShortcutNewWindow), false, false).Clicked() {
 				a.openNewWindow(c)
 			}
@@ -97,6 +107,7 @@ func (a *AppUI) buildStageContextMenu(
 		}
 		a.buildTransformSubmenu(c, menu)
 		a.buildViewDarkroomSubmenu(c, menu, stageW, stageH, imgW, imgH, insets)
+		a.buildToolsSubmenu(c, menu)
 
 		ctxMenuSep(c)
 
@@ -274,6 +285,7 @@ func (a *AppUI) buildMoreSystemSubmenu(c *myui.Context, menu myui.MenuParts) {
 		if ctxMenuItem(c, menu.Item(), IconNewWindow, tr.MenuOpenInNewWin, a.scLabel(app.ShortcutOpenNewWin), false, false).Clicked() {
 			a.openFilePickerInNewWindow(c)
 		}
+		a.buildRecentSubmenu(c, menu)
 		hasOpenWith := a.canOpenWith() && !st.Playlist.IsArchive()
 		hasPrint := a.canPrintImage()
 		hasWallpaper := a.canSetWallpaper()
@@ -421,8 +433,112 @@ func (a *AppUI) buildViewDarkroomSubmenu(
 		}
 
 		ctxMenuSep(c)
+		a.buildReadingLayoutSubmenu(c, menu)
 		a.buildSortSubmenu(c, menu)
 		a.buildBackdropSubmenu(c, menu, tr.MenuBackdrop)
+	})
+}
+
+func (a *AppUI) buildToolsSubmenu(c *myui.Context, menu myui.MenuParts) {
+	st := a.State
+	tr := a.tr()
+	curPath := a.activeTargetPath()
+
+	sub := ctxSubmenuRow(c, menu, IconWand, toolsSubmenuTitle(st.Lang))
+	menu.Submenu(sub, func(subPanel myui.Element) {
+		subPanel.Width(240).Padding(ctxMenuPanelPad).Gap(1)
+		a.styleAcrylicPopover(subPanel, ctxMenuPanelRadius)
+
+		if st.Mode == app.ModeInspect && !st.Compare.Active {
+			if ctxMenuItem(c, menu.Item(), IconEyedropper, tr.MenuPixelInspector, a.scLabel(app.ShortcutPixelInspector), a.pixelInsp.active, false).Clicked() {
+				a.togglePixelInspector(c)
+			}
+		}
+		if ctxMenuItem(c, menu.Item(), iconOCRText, tr.MenuOCR, "", false, false).Clicked() {
+			a.startOCR(c)
+		}
+		if ctxMenuItem(c, menu.Item(), iconQRCode, tr.MenuScanQR, "", false, false).Clicked() {
+			a.startQRScan(c)
+		}
+		if curPath != "" && !archive.IsVirtualPath(curPath) && !app.IsTempClipboardPath(curPath) && !st.Playlist.IsArchive() {
+			ctxMenuSep(c)
+			if ctxMenuItem(c, menu.Item(), iconPrivacyShield, tr.MenuStripMetadata, "", false, false).Clicked() {
+				a.requestStripMetadata(curPath)
+			}
+		}
+	})
+}
+
+func (a *AppUI) buildReadingLayoutSubmenu(c *myui.Context, menu myui.MenuParts) {
+	st := a.State
+	tr := a.tr()
+
+	sub := ctxSubmenuRow(c, menu, IconSideBySide, tr.MenuReadingLayout)
+	menu.Submenu(sub, func(subPanel myui.Element) {
+		subPanel.Width(226).Padding(ctxMenuPanelPad).Gap(1)
+		a.styleAcrylicPopover(subPanel, ctxMenuPanelRadius)
+
+		opts := []struct {
+			layout app.ReadingLayout
+			label  string
+			sc     string
+			toast  string
+		}{
+			{app.ReadingSingle, tr.ReadingSingle, "", tr.ToastSinglePage},
+			{app.ReadingDualLTR, tr.ReadingDualLTR, a.scLabel(app.ShortcutToggleDualPage), tr.ToastDualPageLTR},
+			{app.ReadingDualRTL, tr.ReadingDualRTL, "", tr.ToastDualPageRTL},
+		}
+		for _, opt := range opts {
+			opt := opt
+			sel := st.ReadingLayout == opt.layout
+			if ctxMenuCheckItem(c, menu.RadioItem(sel), opt.label, opt.sc, sel).Clicked() {
+				st.SetReadingLayout(opt.layout)
+				c.Toast(opt.toast)
+			}
+		}
+	})
+}
+
+func (a *AppUI) buildRecentSubmenu(c *myui.Context, menu myui.MenuParts) {
+	tr := a.tr()
+	items := a.recentSnapshot()
+
+	sub := ctxSubmenuRow(c, menu, IconHistory, tr.MenuOpenRecent)
+	menu.Submenu(sub, func(subPanel myui.Element) {
+		subPanel.Width(264).Padding(ctxMenuPanelPad).Gap(1)
+		a.styleAcrylicPopover(subPanel, ctxMenuPanelRadius)
+
+		if len(items) == 0 {
+			myui.Row(c).Height(27).FillWidth().Padding(0, 10).AlignItems(myui.Center).Children(func() {
+				myui.Text(c, tr.RecentEmpty).FontSize(12).TextColor(ColorTextMuted).SingleLine()
+			})
+			return
+		}
+
+		for _, it := range items {
+			it := it
+			ico := IconImageFrame
+			if it.IsDir {
+				ico = IconFolder
+			}
+			label := filepath.Base(it.Path)
+			if label == "" || label == "." {
+				label = it.Path
+			}
+			row := ctxMenuItem(c, menu.Item(), ico, label, "", false, false)
+			row.Tooltip(it.Path)
+			if row.Clicked() {
+				if !a.State.HasImage() {
+					a.openTargetsInCurrentWindow([]string{it.Path})
+				} else {
+					a.requestOpenTargets([]string{it.Path})
+				}
+			}
+		}
+		ctxMenuSep(c)
+		if ctxMenuItem(c, menu.Item(), IconTrash, tr.RecentClearBtn, "", false, false).Clicked() {
+			a.clearRecentHistory(c)
+		}
 	})
 }
 

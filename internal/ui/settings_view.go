@@ -319,6 +319,14 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 		})
 	})
 
+	// Card 2a: Quick Triage Preset Folders (1–9 slots: browse, replace, clear)
+	myui.Column(c).FillWidth().Gap(7).Children(func() {
+		settingsSectionLabel(c, tr.TriageSettingsTitle)
+		settingsGroup(c, "set-grp-triage", incContrast, func() {
+			a.buildSettingsTriageFoldersCard(c)
+		})
+	})
+
 	// Card 2b: Archive Browsing (7-Zip / NanaZip Engine Status + Solid Spill Cache Quota)
 	myui.Column(c).FillWidth().Gap(7).Children(func() {
 		settingsSectionLabel(c, tr.SetSecArchive)
@@ -396,6 +404,8 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 					}},
 				})
 			})
+			settingsDivider(c)
+			a.buildArchiveEncodingRow(c)
 		})
 	})
 
@@ -480,7 +490,9 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 							if ex := a.shellExtras(); ex != nil {
 								defBtn := settingsNeutralBtn(c, "btn-win-defapps", nil, tr.BtnOpenDefaultApps, 32)
 								if defBtn.Clicked() {
-									_ = ex.OpenDefaultApps()
+									if err := ex.OpenDefaultApps(); err != nil {
+										a.toastError(c, err.Error())
+									}
 								}
 							}
 						}
@@ -1035,6 +1047,47 @@ func (a *AppUI) buildSettingsViewingPane(c *myui.Context, segStdW float32) {
 					st.Settings.SlideshowInterval = sec
 					st.PersistSettings()
 				}
+			})
+			settingsDivider(c)
+			settingsToggleRow(c, "set-slideshow-shuffle", tr.SetSlideshowShuffleTitle, st.Settings.SlideshowShuffle, func() {
+				st.Settings.SlideshowShuffle = !st.Settings.SlideshowShuffle
+				st.PersistSettings()
+			})
+			settingsDivider(c)
+			settingsToggleRow(c, "set-slideshow-pure", tr.SetSlideshowPureCanvasTitle, st.Settings.SlideshowPureCanvas, func() {
+				st.Settings.SlideshowPureCanvas = !st.Settings.SlideshowPureCanvas
+				st.PersistSettings()
+			})
+		})
+	})
+
+	// Card 4: GPS Map Provider (OpenStreetMap / Google Maps / AMap)
+	myui.Column(c).FillWidth().Gap(7).Children(func() {
+		settingsSectionLabel(c, tr.SetMapProviderTitle)
+		settingsGroup(c, "set-grp-map-provider", incContrast, func() {
+			curProv := strings.ToLower(strings.TrimSpace(st.Settings.MapProvider))
+			if curProv == "" {
+				curProv = "osm"
+			}
+			settingsControlRowSub(c, "set-map-provider", tr.SetMapProviderTitle, tr.SetMapProviderSub, segStdW == 0, func() {
+				mapSegW := segStdW
+				if mapSegW > 0 {
+					mapSegW = max(segStdW, 286)
+				}
+				settingsSegBar(c, mapSegW, []settingsSegOption{
+					{key: "map-opt-osm", label: tr.MapProviderOSM, active: curProv == "osm", onTap: func() {
+						st.Settings.MapProvider = "osm"
+						st.PersistSettings()
+					}},
+					{key: "map-opt-google", label: tr.MapProviderGoogle, active: curProv == "google", onTap: func() {
+						st.Settings.MapProvider = "google"
+						st.PersistSettings()
+					}},
+					{key: "map-opt-amap", label: tr.MapProviderAMap, active: curProv == "amap", onTap: func() {
+						st.Settings.MapProvider = "amap"
+						st.PersistSettings()
+					}},
+				})
 			})
 		})
 	})
@@ -1912,6 +1965,169 @@ func (a *AppUI) buildArchiveCLIRow(c *myui.Context) {
 
 			if a.archiveCLIErr != "" {
 				myui.Text(c, a.archiveCLIErr).FontSize(11.5).TextColor(ColorDangerText)
+			}
+		})
+}
+
+func (a *AppUI) buildArchiveEncodingRow(c *myui.Context) {
+	st := a.State
+	tr := a.tr()
+
+	type encOpt struct {
+		val   string
+		label string
+	}
+	opts := []encOpt{
+		{"", tr.ArchiveEncAuto},
+		{"utf-8", tr.ArchiveEncUTF8},
+		{"gb18030", tr.ArchiveEncGB18030},
+		{"shift-jis", tr.ArchiveEncShiftJIS},
+		{"big5", tr.ArchiveEncBig5},
+		{"euc-kr", tr.ArchiveEncEUCKR},
+		{"cp437", tr.ArchiveEncCP437},
+	}
+	cur := strings.ToLower(strings.TrimSpace(st.Settings.ArchiveEncoding))
+	if cur == "auto" {
+		cur = ""
+	}
+
+	myui.Column(c.Key("set-arc-encoding")).
+		FillWidth().Padding(12, settingsRowPadX).Gap(9).
+		Children(func() {
+			myui.Column(c).FillWidth().Gap(3).Children(func() {
+				myui.Text(c, tr.SetArchiveEncodingTitle).FontSize(13.5).FontWeight(500).TextColor(ColorTextPrimary)
+				myui.Text(c, tr.SetArchiveEncodingSub).FontSize(12).LineHeight(1.35).TextColor(ColorTextMuted)
+			})
+			myui.Row(c.Key("set-arc-enc-chips")).FillWidth().Wrap().Gap(6).Children(func() {
+				for _, opt := range opts {
+					opt := opt
+					active := cur == opt.val
+					chipKey := "arc-enc-" + opt.val
+					if opt.val == "" {
+						chipKey = "arc-enc-auto"
+					}
+					chip := myui.Box(c.Key(chipKey)).
+						Height(28).Padding(0, 10).Center().
+						Radius(RadiusControl).
+						Transition(myui.ElementTransition{Duration: 95 * time.Millisecond, Colors: true}).
+						Cursor(myui.CursorPointer).
+						Label(opt.label)
+					fg := ColorTextSecondary
+					weight := 500
+					if active {
+						chip.Background(ColorControlFillBg).Border(1.5, ColorAccentCyan)
+						fg = ColorTextPrimary
+						weight = 600
+					} else if chip.Hovered() {
+						chip.Background(ColorChromeHoverBg).Border(1, ColorControlBorder)
+						fg = ColorTextPrimary
+					} else {
+						chip.Background(ColorSurfaceSubtle).Border(1, ColorControlBorder)
+					}
+					chip.Children(func() {
+						myui.Text(c, opt.label).FontSize(11.5).FontWeight(weight).TextColor(fg).NoWrap().Shrink(0)
+					})
+					if chip.Clicked() {
+						st.SetArchiveEncoding(opt.val)
+					}
+				}
+			})
+		})
+}
+
+func (a *AppUI) buildSettingsTriageFoldersCard(c *myui.Context) {
+	st := a.State
+	tr := a.tr()
+
+	setTriageSlot := func(idx int, dir string) {
+		clean := strings.TrimSpace(dir)
+		if clean == "" {
+			return
+		}
+		clean = filepath.Clean(clean)
+		folders := append([]string(nil), st.Settings.TriageFolders...)
+		if idx >= 0 && idx < len(folders) {
+			folders[idx] = clean
+		} else if len(folders) < app.MaxTriageFolders {
+			folders = append(folders, clean)
+		}
+		st.Settings.TriageFolders = folders
+		st.Settings.Sanitize()
+		st.PersistSettings()
+	}
+	clearTriageSlot := func(idx int) {
+		if idx < 0 || idx >= len(st.Settings.TriageFolders) {
+			return
+		}
+		folders := append([]string(nil), st.Settings.TriageFolders[:idx]...)
+		folders = append(folders, st.Settings.TriageFolders[idx+1:]...)
+		st.Settings.TriageFolders = folders
+		st.Settings.Sanitize()
+		st.PersistSettings()
+	}
+
+	myui.Column(c.Key("set-triage-wrap")).
+		FillWidth().Padding(12, settingsRowPadX).Gap(10).
+		Children(func() {
+			myui.Row(c).FillWidth().Gap(12).AlignItems(myui.Center).Children(func() {
+				myui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+					myui.Text(c, tr.TriageSettingsTitle).FontSize(13.5).FontWeight(500).TextColor(ColorTextPrimary)
+					myui.Text(c, tr.TriageSettingsSub).FontSize(12).LineHeight(1.35).TextColor(ColorTextMuted)
+				})
+				if len(st.Settings.TriageFolders) < app.MaxTriageFolders && st.Host != nil {
+					addBtn := settingsInlineBtn(c, "triage-add-slot", IconPlus, tr.TriageAssignFolder, 28)
+					if addBtn.Clicked() {
+						st.Host.OpenFolderDialog(func(dir string) {
+							setTriageSlot(-1, dir)
+						})
+					}
+				}
+			})
+
+			if len(st.Settings.TriageFolders) > 0 {
+				myui.Column(c.Key("set-triage-list")).FillWidth().Gap(5).Children(func() {
+					for i, dir := range st.Settings.TriageFolders {
+						i, dir := i, dir
+						row := myui.Row(c.Key(fmt.Sprintf("triage-slot-%d", i))).
+							FillWidth().Height(34).Padding(0, 8, 0, 10).Gap(8).
+							AlignItems(myui.Center).Radius(RadiusControl).
+							Background(ColorSurfaceSubtle).Border(1, ColorHairline)
+						row.Children(func() {
+							myui.Box(c).Size(20, 20).Center().Radius(4).Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).Children(func() {
+								myui.Text(c, fmt.Sprintf("%d", i+1)).FontSize(10.5).Font(FontMono).FontWeight(600).TextColor(ColorAccentBright).NoWrap()
+							})
+							myui.Text(c, dir).Grow(1).MinWidth(0).FontSize(11.5).Font(FontMono).TextColor(ColorTextPrimary).SingleLine().TruncateMiddle().Tooltip(dir)
+							if st.Host != nil {
+								pickBtn := myui.Box(c.Key(fmt.Sprintf("triage-pick-%d", i))).
+									Size(24, 24).Center().Radius(RadiusSubControl).Shrink(0).
+									Cursor(myui.CursorPointer).Tooltip(tr.TriagePickFolder).Label(fmt.Sprintf("%s %d", tr.TriagePickFolder, i+1))
+								if pickBtn.Hovered() {
+									pickBtn.Background(ColorChromeHoverBg)
+								}
+								pickBtn.Children(func() {
+									myui.Icon(c, IconFolder).Size(12.5, 12.5).TextColor(ColorTextSecondary)
+								})
+								if pickBtn.Clicked() {
+									st.Host.OpenFolderDialog(func(picked string) {
+										setTriageSlot(i, picked)
+									})
+								}
+							}
+							clrBtn := myui.Box(c.Key(fmt.Sprintf("triage-clear-%d", i))).
+								Size(24, 24).Center().Radius(RadiusSubControl).Shrink(0).
+								Cursor(myui.CursorPointer).Tooltip(tr.TriageClearSlot).Label(fmt.Sprintf("%s %d", tr.TriageClearSlot, i+1))
+							if clrBtn.Hovered() {
+								clrBtn.Background(ColorChromeHoverBg)
+							}
+							clrBtn.Children(func() {
+								myui.Icon(c, IconWinClose).Size(10.5, 10.5).TextColor(ColorTextMuted)
+							})
+							if clrBtn.Clicked() {
+								clearTriageSlot(i)
+							}
+						})
+					}
+				})
 			}
 		})
 }

@@ -171,6 +171,11 @@ func (a *AppUI) buildTopBarStudioRow(c *myui.Context, winW, stageW, imgW, imgH f
 		case editing:
 			a.buildTopBarEditRightTools(c, winW, stageW, imgW, imgH, insets, tr)
 		default:
+			if st.HasImage() && !st.Compare.Active {
+				if topIconBtnWithLabel(c, "toggle-pixel-inspector", IconEyedropper, topBarBtnSize, a.pixelInsp.active, tr.PixelInspectorTitle, a.tipSC(tr.PixelInspectorTip, app.ShortcutPixelInspector)).Clicked() {
+					a.togglePixelInspector(c)
+				}
+			}
 			if st.HasImage() {
 				if topIconBtn(c, "toggle-compare", IconCompare, topBarBtnSize, st.Compare.Active, a.tipSC(tr.DualCompareTip, app.ShortcutDualCompare)).Clicked() {
 					if st.ToggleCompare() {
