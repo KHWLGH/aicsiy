@@ -47,27 +47,28 @@
 <p align="center">
   <img src="docs/screenshots/zh/quickedit.webp" alt="120Hz 轻量快编与分屏对比" width="100%" />
   <br />
-  <sub><strong>120Hz 轻量快编与分屏对比（<code>E</code>）</strong> — 实时 GPU 滑块、胶片预设、样条曲线、6 色域 HSL 与拖拽分屏卷帘对比。</sub>
+  <sub><strong>120Hz 轻量快编与分屏对比（<code>E</code>）</strong> — 16 项实时 GPU 滑块、自定义预设与 <code>.cube</code> 3D LUT、样条曲线、8 色域 HSL、瑕疵点修与拖拽分屏卷帘对比。</sub>
 </p>
 
 <p align="center">
   <img src="docs/screenshots/zh/crop.webp" alt="圆柱旋转刻度轮与构图裁剪" width="100%" />
   <br />
-  <sub><strong>圆柱旋转刻度轮与三卡片裁剪（<code>C</code>）</strong> — 无边框 3D 圆柱校直刻度轮、水平校准标尺、3D 透视矫正与输出尺寸缩放。</sub>
+  <sub><strong>圆柱旋转刻度轮与三卡片裁剪（<code>C</code>）</strong> — 无边框 3D 圆柱校直刻度轮、水平校准标尺、3D 透视矫正、智能去白边与输出尺寸缩放。</sub>
 </p>
 
-> 更多界面截图详见 **[使用手册](docs/GUIDE.zh-CN.md#工作区与快编)**：[浅色主题](docs/GUIDE.zh-CN.md#暗房看图) · [双图对比](docs/GUIDE.zh-CN.md#双图对比) · [纯画布模式](docs/GUIDE.zh-CN.md#纯画布模式) · [专业检查器与 RAW](docs/GUIDE.zh-CN.md#专业检查器) · [11 工具标注](docs/GUIDE.zh-CN.md#11-工具标注工作区) · [图库网格](docs/GUIDE.zh-CN.md#图库网格与安全保存) · [六栏设置中心](docs/GUIDE.zh-CN.md#六栏设置中心) · [压缩包浏览](docs/GUIDE.zh-CN.md#压缩包浏览)
+> 更多界面截图详见 **[使用手册](docs/GUIDE.zh-CN.md#工作区与快编)**：[浅色主题](docs/GUIDE.zh-CN.md#暗房看图) · [双图与四图对比](docs/GUIDE.zh-CN.md#双图与四图对比) · [纯画布模式](docs/GUIDE.zh-CN.md#纯画布模式) · [专业检查器与 RAW](docs/GUIDE.zh-CN.md#专业检查器) · [12 工具标注](docs/GUIDE.zh-CN.md#12-工具标注工作区) · [图库挑片与批处理](docs/GUIDE.zh-CN.md#图库挑片批处理与安全保存) · [六栏设置中心](docs/GUIDE.zh-CN.md#六栏设置中心) · [压缩包浏览](docs/GUIDE.zh-CN.md#压缩包浏览)
 
 ## 核心特性
 
 - **零遮挡 Fluent 2 桌面工作室**：支持**跟随系统 / 深色 / 浅色**原生主题与 Windows 11 DWM 圆角窗框、无眩光 GPU **Fluent 2 亚克力**弹出层、实底 WinUI 3 对话框、跟随系统/自定义强调色、极简无框空画布、零偏移底栏、静止自动隐藏工具栏（`2.2s`）与全幅无边**纯画布（`Tab`）**。
-- **37 种查看与 11 种导出格式**：涵盖高速多核相机 RAW（`aicsiy-raw.dll`，ABI v3 DNG 双光源 / Display P3 / 16 位）、AVIF/HEIC/JXL、EXR、PSD、瓦片 SVG 与 WebP/GIF/APNG 动图，支持无损 `VP8L` WebP 与 16 位 HDR PNG（[支持格式与 HDR](docs/GUIDE.zh-CN.md#支持格式与-hdr)）。
-- **原生 FP16 HDR 与精准色彩**：Windows HDR 下直走 Direct3D 11 FP16 scRGB 交换链，支持 OpenEXR、PQ/HLG 与 Gain-Map AVIF，搭配多屏实时 ICC、ISO 18619 黑点补偿与 33³ 四面体 3D LUT、PNG `gAMA`/`cHRM` 与 JPEG EXIF Adobe RGB 回退，以及线性光 Lanczos Mipmap 与 GPU 下采样。
-- **120Hz 快编、裁剪与标注**：同窗实时 GPU 调色、样条曲线、6 色域 HSL、3D 圆柱旋转校直刻度轮、3D 透视矫正、11 工具标注与原子保存防误覆盖。
-- **压缩包直览**：内置支持直接翻阅普通 ZIP/CBZ 与 TAR / TAR.GZ / TAR.BZ2；安装 7-Zip 或 NanaZip 后扩展支持 7z、RAR、TAR.XZ/ZST 与加密包，编辑结果可另存到包外（[压缩包浏览](docs/GUIDE.zh-CN.md#压缩包浏览)）。
-- **只读双图对比（`C`）**：支持左右并排与卷帘叠图（`Ctrl+点击` 胶片条缩略图、看图右键一级菜单或按 `C` 直达）、归一化 Fit 同步缩放与平移、按住 `\` 瞬切叠影、检查器 A/B 规格对照与只读防误删保护。
-- **桌面日用打磨**：Explorer 同款中文拼音排序、原生 OLE 拖出、OneDrive/iCloud 云端占位缩略图与延迟加载胶囊、可选 Windows 资源管理器缩略图扩展（`aicsiy-thumb.dll`，覆盖 PSD/EXR/DDS/TGA/QOI/KRA/SVG/JXL）、独立于系统 DPI 的**应用内自定义 UI 缩放（`75%–200%`）**、交互式多屏**桌面壁纸裁剪与构图**（`IDesktopWallpaper` COM + 任务栏参考线）、全窗六栏设置中心与灯箱图库、内置 SHA-256 校验安全更新（**设置 → 关于**，官方 GitHub Releases HTTPS 直连，自动检查默认关闭且后台失败静默）以及 **53 项可自定义快捷键**（[快捷键与手势](docs/GUIDE.zh-CN.md#快捷键与手势)）。
-- **纯 Go 单文件与性能保障**：主程序 `aicsiy.exe` 全程 `CGO_ENABLED=0` 零 C/C++ 运行时依赖（Windows x64 约 **18.07 MiB**，内嵌预编译 DXBC 着色器，运行时 0 加载 `d3dcompiler_47.dll`）；可选纯 Rust 伴随动态库（`aicsiy-raw.dll` `5.73 MiB`、`aicsiy-thumb.dll` `3.69 MiB`）仅依赖系统/UCRT 运行库。Windows / macOS / Linux 的 amd64 与 arm64 发布产物均执行 **30 MiB** 体积上限（[性能与画质复测](docs/PERFORMANCE.zh-CN.md)）。
+- **37 种查看与 11 种导出格式**：涵盖高速多核相机 RAW（`aicsiy-raw.dll`，ABI v4 RCD / X-Trans Markesteijn / DNG 双光源与 HueSatMap / Display P3 & Adobe RGB / 16 位，macOS/Linux 支持 `purego` 动态加载）、AVIF/HEIC/JXL、OpenEXR（含 PIZ/B44/DWA）、分层 PSD/PSB、BigTIFF、异步瓦片 SVG 与 WebP/GIF/APNG 动图（含 `0.25x–2.0x` 倍速与拆帧导出），支持纯 Go 有损 `VP8` / 无损 `VP8L` WebP、16 位 HDR PNG / 10 位 HDR HEIC·AVIF·JXL、真无损 JPEG 8×8 DCT 旋转与原地无损 EXIF 编辑（[支持格式与 HDR](docs/GUIDE.zh-CN.md#支持格式与-hdr)）。
+- **原生 FP16 HDR 与精准色彩**：Windows HDR 下直走 Direct3D 11 FP16 scRGB 交换链，原生支持 OpenEXR、PQ/HLG、**UltraHDR JPEG**、**Apple HDR HEIC** 与 ISO 21496-1 Gain-Map AVIF；搭配 Windows WCS / macOS CoreGraphics / Linux X11·colord 实时多屏 ICC、ICC v4 `mAB`/`mBA`/`mpet`、ISO 18619 黑点补偿、GPU 显示器 ICC 3D LUT 与线性光 Lanczos Mipmap。
+- **120Hz 快编、裁剪与 12 工具标注**：同窗 16 项 GPU 滑块（含降噪与胶片颗粒）、**自定义预设**、**`.cube` 3D LUT**、样条曲线、**8 色域 HSL**、无损瑕疵点修、3D 圆柱校直刻度轮、智能去白边、EXIF 相框与角落水印、**12 工具标注**（新增聚光灯及全工具单键切换）与原子保存防误覆盖。
+- **双图与 2×2 四图对比（`C`）**：支持左右并排、上下并排、卷帘叠图、**像素差异热力图（`Shift+D`，`compareDiff` GPU 着色器）**与 **2×2 四图网格选片对比**，配备归一化 Fit 同步缩放与平移、按住 `\` 瞬切叠影、检查器 A/B 规格对照与只读保护。
+- **图库挑片、批处理与快捷归档**：图库（`G`）支持零落盘会话挑片（**精选 `Shift+P` / 淘汰 `Shift+X` / `0–5` 星级 `Ctrl+0`–`Ctrl+5`**）、多维筛选语法（`ext:` / `type:` / `flag:` / `star>=` / `>4k`）、多选批量移动/复制/模板重命名/转码导出/删除，以及看图与图库通用的 **1–9 键快捷分类归档（`M`，支持 `Ctrl+Z` 撤回）**。
+- **阅读分析与桌面工具**：**像素取色放大镜与测距标尺（`Shift+I`）**、**双页漫画阅读（`3`，支持从左到右与日漫从右到左）**、Windows 原生 **WinRT OCR** 文字识别与纯 Go **二维码识别**、检查器 RGB 分量波与 GPS 地图跳转、最近打开记录、支持 2 层**嵌套压缩包与 CJK 多编码识别**（[压缩包浏览](docs/GUIDE.zh-CN.md#压缩包浏览)）。
+- **桌面日用打磨与安全保障**：`LCMapStringEx` 高速拼音排序、`SHChangeNotifyRegister` 零锁目录监听、原生 OLE 拖出、OneDrive/iCloud 云端占位缩略图、可选资源管理器缩略图扩展（`aicsiy-thumb.dll`，流式 Seek 覆盖 PSD/EXR/DDS BC1–BC7·BC6H/TGA/QOI/KRA/SVG/RAW 及 Win10·LTSC 条件补位 WebP/HEIC/AVIF/JXL）、应用内自定义 UI 缩放（`75%–200%`）、多屏壁纸构图、官方 GitHub Releases HTTPS 直连 fail-closed SHA-256 安全更新（**设置 → 关于**）、`System32` DLL 搜索路径加固与 **82 项快捷键**（[快捷键与手势](docs/GUIDE.zh-CN.md#快捷键与手势)）。
+- **纯 Go 单文件与体积控制**：主程序 `aicsiy.exe` 全程 `CGO_ENABLED=0` 零 C/C++ 运行时依赖（Windows x64 **`20.70 MiB`**，内嵌 **6 套** 预编译 DXBC 着色器，运行时 0 加载 `d3dcompiler_47.dll`）；可选纯 Rust 伴随动态库（`aicsiy-raw.dll` **`6.17 MiB`**、`aicsiy-thumb.dll` **`4.65 MiB`**）仅依赖系统/UCRT 运行库。各平台发行产物均执行 **30 MiB** 体积上限（[性能与画质复测](docs/PERFORMANCE.zh-CN.md)）。
 
 ## 下载与安装
 
@@ -75,8 +76,8 @@
 
 | 安装方式 | 发布包文件名 | 说明 |
 | :--- | :--- | :--- |
-| **Windows x64 便携版 ZIP** *（推荐）* | `aicsiy-v*-windows-amd64-portable.zip` | 解压即用，同目录内置 `portable.txt` 与 `aicsiy-raw.dll`，`settings.json`、临时更新目录 `updates/`（升级后自动清理）与 `logs/` 均就近存放（DXBC 着色器已内嵌主程序），零写入 `%APPDATA%` / `%LOCALAPPDATA%`。 |
-| **Windows x64 安装包** | `aicsiy-v*-windows-amd64-setup.exe` | Inno Setup 7 安装向导跟随系统深浅色，升级时通过 Restart Manager 优雅关闭运行中的旧版进程。可为当前用户或所有用户安装、注册「打开方式」/「默认应用」，并可选启用 `aicsiy-thumb.dll` 资源管理器缩略图扩展（PSD/EXR/DDS/TGA/QOI/KRA/SVG 及缺失解码器时的 JXL）。 |
+| **Windows x64 便携版 ZIP** *（推荐）* | `aicsiy-v*-windows-amd64-portable.zip` | 解压即用，同目录内置 `portable.txt` 与 `aicsiy-raw.dll`，`settings.json`、`presets/`、临时更新目录 `updates/`（升级后自动清理）与 `logs/` 均就近存放（6 套 DXBC 着色器已内嵌主程序），零写入 `%APPDATA%` / `%LOCALAPPDATA%`。 |
+| **Windows x64 安装包** | `aicsiy-v*-windows-amd64-setup.exe` | Inno Setup 7 安装向导跟随系统深浅色，升级时通过 Restart Manager 优雅关闭运行中的旧版进程。可为当前用户或所有用户安装、注册「打开方式」/「默认应用」，并可选启用 `aicsiy-thumb.dll` 资源管理器缩略图扩展（PSD/EXR/DDS/TGA/QOI/KRA/SVG/RAW 及缺失系统解码器时的 JXL/WebP/HEIC/AVIF）。 |
 | **Windows arm64 便携版 ZIP** | `aicsiy-v*-windows-arm64-portable.zip` | 面向 Windows on ARM 设备，同样包含 `portable.txt` 与完整许可声明。 |
 | **Linux / macOS 归档** *(实验性)* | `aicsiy-{linux,darwin}-{amd64,arm64}.tar.gz` | 纯 Go 单文件构建（含许可声明；macOS 为未公证二进制，首次运行需手动放行）。 |
 | **SHA-256 校验文件** | `SHA256SUMS.txt` | 各发行产物的完整性校验摘要（未签名 Windows 构建如遇 SmartScreen 提示，请先核对 SHA-256）。 |
@@ -85,21 +86,21 @@
 
 | 文档 | 内容覆盖 |
 | :--- | :--- |
-| **[使用手册与完整参考](docs/GUIDE.zh-CN.md)** | 快速上手与便携模式、全部工作区与快编功能、压缩包浏览、37+11 格式与 HDR/ICC、53 项快捷键与手势 |
-| **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)** | 完整技术栈、渲染管线架构图、5 套预编译着色器、构建测试、无头 GPU 截图与发版打包 |
+| **[使用手册与完整参考](docs/GUIDE.zh-CN.md)** | 快速上手与便携模式、全部工作区与快编/挑片/批处理/OCR/双页功能、嵌套压缩包、37+11 格式与 HDR/ICC、82 项快捷键与手势 |
+| **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)** | 完整技术栈、渲染管线架构图、6 套预编译着色器、RAW ABI v4、多平台 ICC/补丁、安全加固、构建测试与发版打包 |
 | **[性能与画质复测](docs/PERFORMANCE.zh-CN.md)** | `v1.2.0` vs `v1.1.6` RAW / 缩略图 / 调色 / CIEDE2000 显色准确度复测、历史内存与显存基线、像素等价复核与体积 |
-| **[更新日志](CHANGELOG.md)** | 中英双语版本索引 — 最新 **[1.2.1](changelog/1.2.1/zh-CN.md)** · [English](changelog/1.2.1/en-US.md) |
+| **[更新日志](CHANGELOG.md)** | 中英双语版本索引 — 最新 **[1.2.1](changelog/1.2.1/zh-CN.md)** · [English](changelog/1.2.1/en-US.md) · [未发布草稿](changelog/unreleased/zh-CN.md) |
 | **[测试样张库](testdata/samples/README.zh-CN.md)** | 28 种高分辨率 CC0 / 公共领域 / BSD-3-Clause 格式样张明细与来源溯源 |
 
 ## 从源码构建
 
-基于 **Go 1.27+**（`CGO_ENABLED=0`）、[`egoist/mygo`](https://github.com/egoist/mygo)、**Kage GPU 着色器**、**Direct3D 11 FP16 HDR** 与 **Windows DWM Fluent 2 / WIC** 构建，无需 GCC / MinGW / MSVC。完整编解码依赖、跨平台编译、着色器重建、无头 D3D11 截图与打包流程详见 **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)**。
+基于 **Go 1.27+**（`CGO_ENABLED=0`）、[`egoist/mygo`](https://github.com/egoist/mygo)、**6 套预编译 Kage GPU 着色器**、**Direct3D 11 FP16 HDR** 与 **Windows DWM Fluent 2 / WIC** 构建，无需 GCC / MinGW / MSVC。完整编解码依赖、跨平台编译、着色器重建、无头 D3D11 截图与打包流程详见 **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)**。
 
 ```powershell
-# Windows 纯 Go 发行构建（约 18.07 MiB，开启原生 FP16 HDR 与内嵌 DXBC 着色器）
+# Windows 纯 Go 发行构建（约 20.70 MiB，开启原生 FP16 HDR 与 6 套内嵌 DXBC 着色器）
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
-# 可选：构建纯 Rust 伴随 DLL（aicsiy-raw.dll 与 aicsiy-thumb.dll）
+# 可选：构建纯 Rust 伴随 DLL（aicsiy-raw.dll 6.17 MiB 与 aicsiy-thumb.dll 4.65 MiB）
 powershell -ExecutionPolicy Bypass -File scripts/build-native.ps1
 
 # 静态检查与全量测试

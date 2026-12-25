@@ -47,27 +47,28 @@
 <p align="center">
   <img src="docs/screenshots/en/quickedit.webp" alt="120Hz Quick Edit and Split Compare" width="100%" />
   <br />
-  <sub><strong>120Hz Quick Edit &amp; Split Compare (<code>E</code>)</strong> — Live GPU grading sliders, film presets, Tone Curves, 6-Band HSL, and draggable curtain compare.</sub>
+  <sub><strong>120Hz Quick Edit &amp; Split Compare (<code>E</code>)</strong> — 16 live GPU grading sliders, custom presets &amp; <code>.cube</code> 3D LUTs, Tone Curves, 8-Band HSL, Spot Heal, and draggable curtain compare.</sub>
 </p>
 
 <p align="center">
   <img src="docs/screenshots/en/crop.webp" alt="Crop and 3D Rotary Straighten Tick Wheel" width="100%" />
   <br />
-  <sub><strong>Rotary Tick Wheel &amp; 3-Card Crop (<code>C</code>)</strong> — Cylindrical rotary straighten dial, Straighten Ruler, 3D keystone correction, and Export Size resize.</sub>
+  <sub><strong>Rotary Tick Wheel &amp; 3-Card Crop (<code>C</code>)</strong> — Cylindrical rotary straighten dial, Straighten Ruler, 3D keystone correction, Smart Trim, and Export Size resize.</sub>
 </p>
 
-> More screenshots in the **[User Guide](docs/GUIDE.md#workspace-and-editing)**: [Light Theme](docs/GUIDE.md#darkroom-viewer) · [Dual-Image Compare](docs/GUIDE.md#dual-image-compare) · [Pure Canvas](docs/GUIDE.md#pure-canvas-mode) · [Pro Inspector & RAW](docs/GUIDE.md#pro-inspector) · [11-Tool Annotate](docs/GUIDE.md#11-tool-annotate-workspace) · [Gallery Grid](docs/GUIDE.md#gallery-grid-and-safe-saving) · [6-Pane Settings](docs/GUIDE.md#6-pane-settings-center) · [Archive Browsing](docs/GUIDE.md#archive-browsing)
+> More screenshots in the **[User Guide](docs/GUIDE.md#workspace-and-editing)**: [Light Theme](docs/GUIDE.md#darkroom-viewer) · [Dual & 2×2 Quad Compare](docs/GUIDE.md#dual-and-2x2-quad-compare) · [Pure Canvas](docs/GUIDE.md#pure-canvas-mode) · [Pro Inspector & RAW](docs/GUIDE.md#pro-inspector) · [12-Tool Annotate](docs/GUIDE.md#12-tool-annotate-workspace) · [Gallery Culling & Batch Ops](docs/GUIDE.md#gallery-culling-batch-ops-and-safe-saving) · [6-Pane Settings](docs/GUIDE.md#6-pane-settings-center) · [Archive Browsing](docs/GUIDE.md#archive-browsing)
 
 ## Why aicsiy
 
 - **Zero-Occlusion Fluent 2 Studio**: Native Dark / Light / Follow-System themes with Windows 11 DWM rounded frames, glare-free GPU **Fluent 2 Acrylic** popovers, solid WinUI 3 dialogs, System/Custom accent colors, chromeless empty canvas, zero-shift bottom bar, idle auto-hide (`2.2s`), and edge-to-edge **Pure Canvas (`Tab`)**.
-- **37 Viewing & 11 Export Formats**: Includes fast multi-core camera RAW (`aicsiy-raw.dll`, ABI v3 DNG dual-illuminant / Display P3 / 16-bit), AVIF/HEIC/JXL, EXR, PSD, tiled SVG, animated WebP/GIF/APNG, lossless `VP8L` WebP, and 16-bit HDR PNG ([Formats & HDR Reference](docs/GUIDE.md#formats-raw-and-hdr)).
-- **Native FP16 HDR & Color Accuracy**: Direct3D 11 FP16 scRGB output for OpenEXR, PQ/HLG, and Gain-Map AVIF, live per-monitor ICC with ISO 18619 BPC and 33³ tetrahedral 3D LUTs, PNG `gAMA`/`cHRM` & JPEG EXIF Adobe RGB fallbacks, and linear-light Lanczos mipmaps & GPU downscaling.
-- **120Hz Quick Edit, Crop & Annotate**: Same-window GPU grading, tone curves, 6-band HSL, cylindrical rotary straighten tick wheel, 3D keystone, 11 markup tools, and atomic overwrite guards.
-- **Direct Archive Browsing**: Browse ZIP/CBZ and TAR / TAR.GZ / TAR.BZ2 out of the box; install 7-Zip or NanaZip for 7z, RAR, TAR.XZ/ZST, and encrypted archives, saving edits cleanly outside the archive ([Archive Browsing](docs/GUIDE.md#archive-browsing)).
-- **Read-Only Dual-Image Compare (`C`)**: Side-by-Side & Split Curtain views (`Ctrl+Click` filmstrip thumb, Level-1 context menu, or `C`), normalized Fit-relative Sync Zoom & Pan, Hold-`\` Flicker peek, Inspector A/B specs diff, and disabled Delete/Rename safeguards.
-- **Everyday Desktop Ergonomics**: Explorer-exact Pinyin sorting, native OLE drag-out, OneDrive/iCloud cloud-placeholder thumbnails & delayed loading pill, optional Windows Explorer thumbnail extension (`aicsiy-thumb.dll` for PSD/EXR/DDS/TGA/QOI/KRA/SVG/JXL), in-app **Custom UI Scale (`75%–200%`)** independent of OS DPI, interactive per-monitor **Desktop Wallpaper Crop & Framing** (`IDesktopWallpaper` COM + taskbar guide), full-window 6-pane Settings & Light Table Gallery, SHA-256 verified built-in updates (**Settings → About**, official GitHub Releases HTTPS direct download, auto-check off by default, silent background failures), and **53 customizable shortcuts** ([Shortcuts Reference](docs/GUIDE.md#keyboard-and-mouse-shortcuts)).
-- **Pure-Go Single Binary & Performance**: Main `aicsiy.exe` is built with `CGO_ENABLED=0` and zero C/C++ runtime dependencies (~**18.07 MiB** on Windows x64 with embedded precompiled DXBC shaders and zero runtime `d3dcompiler_47.dll`); optional pure-Rust companion DLLs (`aicsiy-raw.dll` `5.73 MiB`, `aicsiy-thumb.dll` `3.69 MiB`) use OS/UCRT-only imports. Windows, macOS, and Linux amd64/arm64 releases enforce a **30 MiB** cap per executable ([Performance & Visual Verification](docs/PERFORMANCE.md)).
+- **37 Viewing & 11 Export Formats**: Includes fast multi-core camera RAW (`aicsiy-raw.dll`, ABI v4 RCD / X-Trans Markesteijn / DNG dual-illuminant & HueSatMap / Display P3 & Adobe RGB / 16-bit, plus cross-platform `purego` loading on macOS/Linux), AVIF/HEIC/JXL, OpenEXR (incl. PIZ/B44/DWA), layered PSD/PSB, BigTIFF, async tiled SVG, animated WebP/GIF/APNG (`0.25x–2.0x` speed & PNG frame extraction), pure-Go lossy `VP8` & lossless `VP8L` WebP, 16-bit HDR PNG / 10-bit HDR HEIC·AVIF·JXL, true lossless JPEG 8×8 DCT transforms, and lossless in-place EXIF editing ([Formats & HDR Reference](docs/GUIDE.md#formats-raw-and-hdr)).
+- **Native FP16 HDR & Color Accuracy**: Direct3D 11 FP16 scRGB output for OpenEXR, PQ/HLG, **UltraHDR JPEG**, **Apple HDR HEIC**, and ISO 21496-1 Gain-Map AVIF; live multi-OS display ICC (Windows WCS, macOS CoreGraphics, Linux X11/colord), full ICC v4 `mAB`/`mBA`/`mpet`, ISO 18619 BPC, GPU Display ICC 3D LUTs, and linear-light Lanczos mipmaps.
+- **120Hz Quick Edit, Crop & 12-Tool Annotate**: Same-window 16-slider GPU grading (incl. Denoise & Film Grain), **Custom Presets**, **`.cube` 3D LUTs**, Tone Curves, **8-Band HSL**, non-destructive Spot Heal, cylindrical rotary straighten tick wheel, Smart Trim, EXIF Photo Frames & Corner Watermarks, **12 markup tools** (adding Spotlight & dedicated single-key tool shortcuts), and atomic overwrite guards.
+- **Dual & 2×2 Quad Compare (`C`)**: Side-by-Side, Top-Bottom, Split Curtain, **Pixel Diff Heatmap (`Shift+D`, `compareDiff` GPU shader)**, and **2×2 Quad Compare** with normalized Fit-relative Sync Zoom & Pan, Hold-`\` Flicker peek, Inspector A/B specs diff, and read-only safeguards.
+- **Gallery Culling, Batch Ops & Quick Triage**: Zero-disk session culling (**Pick `Shift+P` / Reject `Shift+X` / `0–5` Stars `Ctrl+0`–`Ctrl+5`**), composable filter syntax (`ext:`, `type:`, `flag:`, `star>=`, `>4k`), multi-select Batch Move/Copy/Pattern Rename/Convert/Trash, and **`1–9` Quick Triage archiving (`M`)** with `Ctrl+Z` undo.
+- **Inspection, Reading & Desktop Utilities**: **Pixel Loupe & Distance Ruler (`Shift+I`)**, **Dual-Page Comic/Manga Reading (`3`, LTR & Manga RTL with auto-solo spreads)**, native Windows **WinRT OCR** & pure-Go **QR Code Scanner**, Inspector RGB Parade & GPS map jump, Recent Files, and **2-level nested archives with CJK multi-encoding detection** ([Archive Browsing](docs/GUIDE.md#archive-browsing)).
+- **Everyday Desktop Ergonomics & Security**: Fast `LCMapStringEx` logical sorting, zero-lock `SHChangeNotifyRegister` folder watching, native OLE drag-out, OneDrive/iCloud cloud-placeholder thumbnails, optional Windows Explorer thumbnail extension (`aicsiy-thumb.dll` streaming Seek for PSD/EXR/DDS BC1–BC7·BC6H/TGA/QOI/KRA/SVG/RAW & conditional Win10/LTSC WebP/HEIC/AVIF/JXL), in-app **Custom UI Scale (`75%–200%`)**, interactive multi-monitor **Desktop Wallpaper Crop & Framing**, official GitHub Releases HTTPS direct fail-closed SHA-256 updates (**Settings → About**), `System32` DLL search-path hardening, and **82 shortcuts** ([Shortcuts Reference](docs/GUIDE.md#keyboard-and-mouse-shortcuts)).
+- **Pure-Go Single Binary & Size Discipline**: Main `aicsiy.exe` is built with `CGO_ENABLED=0` and zero C/C++ runtime dependencies (**`20.70 MiB`** on Windows x64 with **6** embedded precompiled DXBC shaders and zero runtime `d3dcompiler_47.dll`); optional pure-Rust companion DLLs (`aicsiy-raw.dll` **`6.17 MiB`**, `aicsiy-thumb.dll` **`4.65 MiB`**) use OS/UCRT-only imports. All release builds enforce a **30 MiB** cap per executable ([Performance & Visual Verification](docs/PERFORMANCE.md)).
 
 ## Download
 
@@ -75,8 +76,8 @@ Get the latest builds from **[GitHub Releases](https://github.com/KHWLGH/aicsiy/
 
 | Package | Artifact | Notes |
 | :--- | :--- | :--- |
-| **Windows x64 Portable ZIP** *(Recommended)* | `aicsiy-v*-windows-amd64-portable.zip` | Includes `portable.txt` and `aicsiy-raw.dll` beside `aicsiy.exe` so `settings.json`, temporary `updates/` downloads (auto-cleaned after updates), and `logs/` stay local (DXBC shaders are embedded in the binary) with zero `%APPDATA%` / `%LOCALAPPDATA%` writes. |
-| **Windows x64 Installer** | `aicsiy-v*-windows-amd64-setup.exe` | The Inno Setup 7 wizard follows the system theme and gracefully closes running instances during upgrades via Windows Restart Manager. Install for one or all users, show aicsiy in **Open With** / **Default Apps**, and optionally enable `aicsiy-thumb.dll` Explorer thumbnails (PSD/EXR/DDS/TGA/QOI/KRA/SVG & conditional JXL). |
+| **Windows x64 Portable ZIP** *(Recommended)* | `aicsiy-v*-windows-amd64-portable.zip` | Includes `portable.txt` and `aicsiy-raw.dll` beside `aicsiy.exe` so `settings.json`, `presets/`, temporary `updates/` downloads (auto-cleaned after updates), and `logs/` stay local (all 6 DXBC shaders are embedded in the binary) with zero `%APPDATA%` / `%LOCALAPPDATA%` writes. |
+| **Windows x64 Installer** | `aicsiy-v*-windows-amd64-setup.exe` | The Inno Setup 7 wizard follows the system theme and gracefully closes running instances during upgrades via Windows Restart Manager. Install for one or all users, show aicsiy in **Open With** / **Default Apps**, and optionally enable `aicsiy-thumb.dll` Explorer thumbnails (PSD/EXR/DDS/TGA/QOI/KRA/SVG/RAW & conditional JXL/WebP/HEIC/AVIF). |
 | **Windows arm64 Portable ZIP** | `aicsiy-v*-windows-arm64-portable.zip` | Portable build for Windows on ARM with `portable.txt` and license notices. |
 | **Linux / macOS Archives** *(Experimental)* | `aicsiy-{linux,darwin}-{amd64,arm64}.tar.gz` | Pure-Go binaries with license notices (macOS binary is unsigned/unnotarized). |
 | **SHA-256 Checksums** | `SHA256SUMS.txt` | Verification hashes for all release packages (verify SHA-256 if unsigned Windows builds trigger SmartScreen). |
@@ -85,21 +86,21 @@ Get the latest builds from **[GitHub Releases](https://github.com/KHWLGH/aicsiy/
 
 | Document | What You Will Find |
 | :--- | :--- |
-| **[User Guide & Reference](docs/GUIDE.md)** | Portable/installer setup, all workspace modes, archive browsing, 37+11 formats, HDR/ICC, and all 53 shortcuts & gestures |
-| **[Architecture & Development](docs/DEVELOPMENT.md)** | Full tech stack, rendering pipeline, 5 precompiled Kage shaders, build/tests, headless GPU screenshots & release workflow |
+| **[User Guide & Reference](docs/GUIDE.md)** | Portable/installer setup, all workspace modes (Compare, Culling, Batch, Triage, OCR/QR, Dual-Page, 12-Tool Annotate), nested archives, 37+11 formats, HDR/ICC, and all 82 shortcuts & gestures |
+| **[Architecture & Development](docs/DEVELOPMENT.md)** | Full tech stack, rendering pipeline, 6 precompiled Kage shaders, RAW ABI v4, multi-OS ICC/patches, security hardening, build/tests & release workflow |
 | **[Performance & Visual Verification](docs/PERFORMANCE.md)** | `v1.2.0` vs `v1.1.6` RAW/thumbnail/grading/CIEDE2000 benchmarks plus historical memory/VRAM baselines, visual equivalence & binary sizes |
-| **[Changelog](CHANGELOG.md)** | Bilingual release index — latest **[1.2.1](changelog/1.2.1/en-US.md)** · [简体中文](changelog/1.2.1/zh-CN.md) |
+| **[Changelog](CHANGELOG.md)** | Bilingual release index — latest **[1.2.1](changelog/1.2.1/en-US.md)** · [简体中文](changelog/1.2.1/zh-CN.md) · [Unreleased](changelog/unreleased/en-US.md) |
 | **[Test Sample Corpus](testdata/samples/README.md)** | 28 high-resolution CC0 / Public Domain / BSD-3-Clause format samples with source attribution |
 
 ## Build from Source
 
-Built with **Go 1.27+** (`CGO_ENABLED=0`), [`egoist/mygo`](https://github.com/egoist/mygo), **Kage GPU Shaders**, **Direct3D 11 FP16 HDR**, and **Windows DWM Fluent 2 & WIC** — requiring zero C/C++ toolchains. See **[Architecture & Development](docs/DEVELOPMENT.md)** for the full codec breakdown, cross-platform builds, shader regeneration, headless D3D11 screenshots, and packaging.
+Built with **Go 1.27+** (`CGO_ENABLED=0`), [`egoist/mygo`](https://github.com/egoist/mygo), **6 Precompiled Kage GPU Shaders**, **Direct3D 11 FP16 HDR**, and **Windows DWM Fluent 2 & WIC** — requiring zero C/C++ toolchains. See **[Architecture & Development](docs/DEVELOPMENT.md)** for the full codec breakdown, cross-platform builds, shader regeneration, headless D3D11 screenshots, and packaging.
 
 ```powershell
-# Windows Pure-Go release build (~18.07 MiB, FP16 HDR + embedded DXBC shaders)
+# Windows Pure-Go release build (~20.70 MiB, FP16 HDR + 6 embedded DXBC shaders)
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
-# Optional pure-Rust companion DLLs (aicsiy-raw.dll + aicsiy-thumb.dll)
+# Optional pure-Rust companion DLLs (aicsiy-raw.dll 6.17 MiB + aicsiy-thumb.dll 4.65 MiB)
 powershell -ExecutionPolicy Bypass -File scripts/build-native.ps1
 
 # Static analysis and test suite

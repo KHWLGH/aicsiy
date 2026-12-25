@@ -2,9 +2,9 @@
 
 # Architecture & Development Guide
 
-[Tech Stack](#tech-stack) · [Pipeline](#rendering--decoding-pipeline) · [Repository Structure](#repository-structure) · [Precompiled Shaders](#five-precompiled-shaders--binary-slimming) · [Performance Design](#performance--zero-cgo-windows-architecture) · [Building & Testing](#building-testing--automation) · [Versioning](#versioning--changelog-workflow)
+[Tech Stack](#tech-stack) · [Pipeline](#rendering--decoding-pipeline) · [Repository Structure](#repository-structure) · [6 Precompiled Shaders](#six-precompiled-shaders--binary-slimming) · [Performance & Hardening](#performance-security--zero-cgo-multi-os-integration) · [Building & Testing](#building-testing--automation) · [Versioning](#versioning--changelog-workflow)
 
-**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is about **18.07 MiB**, with optional pure-Rust companion DLLs (`aicsiy-raw.dll` `5.73 MiB`, `aicsiy-thumb.dll` `3.69 MiB`) loaded dynamically via `syscall` / COM.
+**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is **`20.70 MiB`**, with optional pure-Rust companion DLLs (`aicsiy-raw.dll` **`6.17 MiB`**, `aicsiy-thumb.dll` **`4.65 MiB`**) loaded dynamically via `syscall` / `purego` / COM.
 
 ## Tech Stack
 
@@ -12,20 +12,20 @@
 | :--- | :--- | :--- |
 | **Core Language** | `Go 1.27+` (`CGO_ENABLED=0`) | Single executable with `GOGC=75` and `GOMEMLIMIT=384 MiB`. |
 | **UI & Windowing** | [`egoist/mygo`](https://github.com/egoist/mygo), `go-text/typesetting` | Immediate-mode native GPU UI, multi-instance windows, CJK/EN HiDPI text shaping & OS dialogs. |
-| **GPU & Shaders** | 5 precompiled `Kage` shaders, `D3D11` / `Metal` / `OpenGL` | `present`, `hdr_present`, `grade`, `fluentAcrylic`, and `alphaGrid`. |
-| **OS Integration** | `ebitengine/purego`, Win32 `DWM` / `WIC` COM | DWM Dark/Light rounded frames, single-pass oriented WIC SIMD streaming, full-sensor RAW, OLE drag-out, `StrCmpLogicalW`, Print & JumpList. |
-| **Codec Pipeline** | `gav1d`, `h265`, `jxl`, `picsetgo`, `x/image`, pure-Go, optional `aicsiy-raw.dll` / `aicsiy-thumb.dll` | 37-extension viewing + 11-extension export (incl. lossless VP8L WebP, 16-bit BT.2020/PQ HDR PNG, ABI v3 multi-core true-RAW & Explorer `IThumbnailProvider`). |
-| **Color Science** | `internal/radiance`, `internal/imgmeta` | Multi-monitor ICC, ISO 18619 BPC, 33³ tetrahedral 3D LUT, PNG `gAMA`/`cHRM` & EXIF `R03` Adobe RGB fallbacks, CICP / PQ / HLG / OpenEXR / Gain-Map, Oklab palettes & zero-dep EXIF/RAW. |
+| **GPU & Shaders** | **6 precompiled `Kage` shaders**, `D3D11` / `Metal` / `OpenGL` | `present`, `hdr_present`, `grade`, `fluentAcrylic`, `alphaGrid`, and `compareDiff`. |
+| **OS Integration** | `ebitengine/purego`, Win32 `DWM` / `WIC` / `WCS` / `WinRT` COM | DWM Dark/Light rounded frames, single-pass oriented WIC SIMD streaming, `SHChangeNotifyRegister` zero-lock watching, `LCMapStringEx` sort keys, native WinRT OCR, CoreGraphics / X11·colord multi-OS ICC, cross-platform RAW loading & `System32` DLL hardening. |
+| **Codec Pipeline** | `gav1d`, `h265`, `jxl`, `picsetgo`, `x/image`, pure-Go, optional `aicsiy-raw.dll` / `aicsiy-thumb.dll` | 37-extension viewing + 11-extension export (pure-Go lossy VP8 / lossless VP8L WebP, 16-bit HDR PNG & 10-bit HDR HEIC/AVIF/JXL, OpenEXR PIZ/B44/DWA, BigTIFF, PSD layer fallback, true lossless JPEG 8×8 DCT, ABI v4 multi-core true-RAW & streaming-Seek Explorer `IThumbnailProvider`). |
+| **Color Science** | `internal/radiance`, `internal/imgmeta` | Windows WCS / macOS / Linux live multi-monitor ICC, ICC v4 `mAB`/`mBA`/`mpet`, ISO 18619 BPC, 33³ tetrahedral 3D LUT, GPU Display ICC 3D LUT, UltraHDR JPEG / Apple HDR HEIC / Gain-Map AVIF, Oklab palettes & zero-dep lossless EXIF read/write. |
 
 ## Rendering & Decoding Pipeline
 
 ```mermaid
 flowchart LR
-    Input["37 Image Formats / RAW / HDR"] --> Decode["WIC Oriented Strip Streaming / Pure-Go Codecs"]
-    Decode --> Cache["RingCache 192 MiB (FitProxy) + ThumbStore 112/320"]
-    Cache --> Color["radiance ICC / PQ / HLG / Gain-Map"]
-    Color --> Shaders["5 Precompiled Kage Shaders (present / hdr_present / grade / Fluent Acrylic / Alpha)"]
-    Shaders --> GPU["Direct3D 11 Swap Chain (FP16 HDR or SDR)"]
+    Input["37 Image Formats / RAW (ABI v4) / HDR"] --> Decode["WIC Oriented Strips / Pure-Go Codecs / On-Demand FitProxy + Async Tiles"]
+    Decode --> Cache["RingCache 192 MiB (PrimaryFitOnDemand) + Lazy-LRU ThumbStore"]
+    Cache --> Color["radiance ICC v4 / WCS·CoreGraphics·X11 / UltraHDR·Apple·AVIF Gain-Map"]
+    Color --> Shaders["6 Precompiled Kage Shaders (present / hdr_present / grade / Fluent Acrylic / Alpha / compareDiff)"]
+    Shaders --> GPU["Direct3D 11 FP16 HDR / Metal / OpenGL Swap Chain"]
 ```
 
 ## Repository Structure
@@ -33,63 +33,65 @@ flowchart LR
 ```text
 aicsiy/
 ├── changelog/                 # Per-version & unreleased bilingual release notes (<version>/{en-US,zh-CN}.md)
-├── cmd/aicsiy/                # Entry point, window lifecycle, CLI fast-open, named-pipe IPC, JumpList & PE .syso resources
+├── cmd/aicsiy/                # Entry point, DLL search-path hardening, sensitive temp cleanup, window lifecycle, CLI fast-open, named-pipe IPC, JumpList & PE .syso resources
 ├── docs/
-│   ├── GUIDE.md               # English user manual, formats, HDR & 53 shortcuts
+│   ├── GUIDE.md               # English user manual, formats, HDR & 82 shortcuts
 │   ├── GUIDE.zh-CN.md         # Simplified Chinese user manual
-│   ├── DEVELOPMENT.md         # English architecture, shaders, performance & build guide
+│   ├── DEVELOPMENT.md         # English architecture, 6 shaders, hardening, performance & build guide
 │   ├── DEVELOPMENT.zh-CN.md   # Simplified Chinese architecture & development guide
 │   ├── PERFORMANCE.md         # English desktop performance & visual benchmark report
 │   ├── PERFORMANCE.zh-CN.md   # Simplified Chinese desktop performance & visual benchmark report
 │   └── screenshots/           # 21 headless Direct3D 11 GPU 1440×900 WebP screenshots
 ├── internal/
-│   ├── app/                   # State machine, async folder playlist (StrCmpLogicalW), Dual-Image Compare state, settings (incl. UI scale) & 53 shortcuts
-│   ├── archive/               # Read-only archive engine (built-in ZIP/TAR + 7z/NanaZip CLI + AES-256-GCM spill cache)
-│   ├── cache/                 # 192 MiB RingCache (FitProxy neighbors, pinned compare slot & single-active L0), dynamic 112/320/48 ThumbStore, Oklab & histograms
-│   ├── decoder/               # 37-extension router, single-pass oriented WIC COM pool, progressive RAW, SVG & animated codecs
-│   ├── editor/                # present/hdr_present/grade Kage shaders, 11-tool annotations, WYSIWYG export, wallpaper framing & VP8L
+│   ├── app/                   # State machine, async folder playlist (LCMapStringEx), zero-disk culling (culling.go), filter syntax, Dual/2×2 Quad Compare, dir watcher (watcher.go), settings & 82 shortcuts
+│   ├── archive/               # Read-only archive engine (built-in ZIP/TAR + 2-level nested.go + CJK encoding.go + 7z/NanaZip CLI + AES-256-GCM spill cache)
+│   ├── cache/                 # 192 MiB RingCache (PrimaryFitOnDemand, pinned compare slot & single-active L0), atomic-tick lazy-LRU ThumbStore (ICC synced), Oklab & RGB/Parade histograms
+│   ├── decoder/               # 37-extension router, WIC COM pool, RAW ABI v4 (Windows syscall + Unix purego), UltraHDR/Apple GainMap (gainmap.go), OpenEXR PIZ/B44/DWA, PSD layer fallback, BigTIFF, async raster/SVG tiles & HDR linear mipmaps
+│   ├── editor/                # present/hdr_present/grade Kage shaders (8-band HSL, .cube LUT, Spot Heal, GPU Display ICC 3D LUT), 12-tool Annotate (incl. Spotlight), custom presets, EXIF frames/watermarks, pure-Go VP8/VP8L WebP, lossless JPEG DCT & in-place EXIF editing
 │   ├── i18n/                  # Runtime Simplified Chinese / English string catalog
-│   ├── imgmeta/               # Zero-dependency EXIF, GPS, IPTC/XMP & RAW embedded preview parser
-│   ├── platform/              # Named-pipe IPC, Shell Print, IDesktopWallpaper COM multi-monitor wallpaper, Open With, HKCU/HKLM associations, ICC, crash logs & HTTPS direct updater (dialogs/OLE drag/Recycle Bin via mygo)
-│   ├── radiance/              # CICP / PQ / HLG / OpenEXR / Gain-Map math & multi-monitor Windows ICC
-│   ├── ui/                    # Studio Darkroom Fluent 2 Acrylic chrome, stage, Quick Edit, Tick Wheel, Annotate, Wallpaper Crop modal & Settings
-│   └── wincom/                # Minimal CGO-free COM vtable helpers via purego / syscall
+│   ├── imgmeta/               # Zero-dependency EXIF, GPS/altitude, IPTC/XMP & RAW embedded preview parser
+│   ├── platform/              # DLL hardening (dllhardening_windows.go), SHChangeNotifyRegister watcher (dirwatch_windows.go), LCMapStringEx sort keys, Windows WCS/macOS/Linux ICC, native WinRT OCR, pure-Go QR, Recent, Triage, sensitive temp zero-wipe, wallpaper COM & official GitHub Releases direct fail-closed updater
+│   ├── radiance/              # CICP / PQ / HLG / OpenEXR / Gain-Map, ICC v4 mAB/mBA/mpet (icc_mpe.go) & 33³ tetrahedral 3D LUT
+│   ├── ui/                    # Studio Darkroom Fluent 2 Acrylic chrome, compareDiff shader, Dual/Quad Compare, Dual-Page reading, Pixel Loupe/Ruler, Culling/Batch/Triage/EXIF/OCR·QR modals, 12-tool Annotate & 6-pane Settings
+│   └── wincom/                # Zero-CGO COM vtable helpers & absolute System32 DLL loader (wincom.DLL)
 ├── packaging/                 # Inno Setup installer (.iss) & multi-file Winget manifests
-├── patches/                   # Lean mygo-hdr.patch (FP16 scRGB + 20s revert, GPU16 textures, Dispose/DropOnUpload/GPUGeneration, IDXGIDevice3::Trim() & transient RT release, embedded DXBC, WM_QUERYENDSESSION/WM_ENDSESSION graceful shutdown, native-Hz pacing & headless GPU flag)
+├── patches/                   # mygo-hdr.patch (Windows D3D11 FP16 scRGB + 20s revert, macOS Metal & Linux OpenGL 16-bit/FP16 & HW linear sampling, SVG.ImageRegion, DropOnUploadEvictable, IDXGIDevice3::Trim(), embedded DXBC, WM_QUERYENDSESSION graceful shutdown & native-Hz pacing)
 ├── resources/                 # icon.png, icon.ico & embedded icon assets
-├── scripts/                   # patch_mygo.go, gen_shaders.go, gen_screenshots.go, genicon.go, build.ps1, build-native.ps1, package.ps1, write-notices.ps1, release-notes.ps1, test-installer.ps1
+├── scripts/                   # patch_mygo.go, gen_shaders.go, gen_screenshots.go, genicon.go, gen_compat_fixtures.go, build.ps1, build-native.ps1, package.ps1, write-notices.ps1, release-notes.ps1, test-installer.ps1
 ├── testdata/
 │   ├── compat/                # Lightweight 37/37 extension compatibility, animated, HDR, archive & malformed fixtures
 │   └── samples/               # 28 CC0 / Public Domain / BSD-3-Clause high-resolution test samples
 └── tools/
-    ├── winraw/                # Optional pure-Rust multi-core true-RAW companion DLL (aicsiy-raw.dll, ABI v3, rawler + rayon)
-    └── winthumb/              # Optional out-of-process Explorer IThumbnailProvider COM DLL (aicsiy-thumb.dll, IInitializeWithStream + IInitializeWithFile, wired via --register-shell-thumb)
+    ├── winraw/                # Optional pure-Rust multi-core true-RAW companion library (aicsiy-raw.dll / libaicsiy_raw.{dylib,so}, ABI v4, RCD + X-Trans Markesteijn + DNG GainMap/HueSatMap/ToneCurve)
+    └── winthumb/              # Optional out-of-process Explorer IThumbnailProvider COM DLL (aicsiy-thumb.dll, streaming Read+Seek, DDS BC1–BC7/BC6H, RAW previews & conditional Win10/LTSC WebP/HEIC/AVIF/JXL)
 ```
 
-## Five Precompiled Shaders & Binary Slimming
+## Six Precompiled Shaders & Binary Slimming
 
-Under `-tags aicsiy_precompiled_shaders`, [`scripts/gen_shaders.go`](../scripts/gen_shaders.go) embeds **DEFLATE-compressed precompiled D3D11 DXBC bytecode (43.7 KiB total), HLSL, and uniform offset tables** for all 5 shaders (while `patches/mygo-hdr.patch` embeds the HDR scRGB resolve DXBC):
+Under `-tags aicsiy_precompiled_shaders`, [`scripts/gen_shaders.go`](../scripts/gen_shaders.go) embeds **DEFLATE-compressed precompiled D3D11 DXBC bytecode (`55.5 KiB` / `56,806 B` total), HLSL, and uniform offset tables** for all **6** shaders (while `patches/mygo-hdr.patch` embeds the HDR scRGB resolve DXBC):
 
 | Shader | Package | Role |
 | :--- | :--- | :--- |
-| **`present`** | `internal/editor` | Ultra-lean viewer shader (9-tap perceptual Catmull-Rom up / 16-tap linear-light Lanczos down with perceptual-sRGB soft-knee anti-ringing) with zero Frame-1 stall |
-| **`hdr_present`** | `internal/editor` | Lightweight FP16 scRGB shader for linear OpenEXR, CICP PQ/HLG, and Gain-Map HDR |
-| **`grade`** | `internal/editor` | 120Hz grading shader: 14 sliders, 256×1 Curve LUT, 6-band HSL, homography, split compare & clip warnings |
+| **`present`** | `internal/editor` | Ultra-lean viewer shader (9-tap perceptual Catmull-Rom up / 16-tap linear-light Lanczos down with perceptual-sRGB soft-knee anti-ringing + optional GPU Display ICC 3D LUT) with zero Frame-1 stall |
+| **`hdr_present`** | `internal/editor` | Lightweight FP16 scRGB shader for linear OpenEXR, CICP PQ/HLG, and UltraHDR JPEG / Apple HDR HEIC / Gain-Map AVIF (with live `DisplayHeadroom` & optional Display ICC LUT) |
+| **`grade`** | `internal/editor` | 120Hz grading shader: 16 sliders (incl. Denoise & Film Grain), 256×1 Curve LUT, 8-band HSL, `.cube` 3D LUT, non-destructive Spot Heal, homography, split compare, separate shadow/highlight clip warnings & Display ICC 3D LUT |
 | **`fluentAcrylic`** | `internal/ui` | True Windows 11 Fluent 2 Acrylic pass (Gaussian blur, saturation boost, Exclusion lift, W3C Luminosity blend, 1:1 micro-grain & directional specular rim) |
 | **`alphaGrid`** | `internal/ui` | Resolution-independent Light / Dark checkerboard shader behind alpha images |
+| **`compareDiff`** | `internal/ui` | Zero-extra-VRAM GPU pixel difference heatmap shader sampling both Compare slots directly with independent rotation/flip/crop transforms to output `\|A - B\| × Gain` thermal heatmaps or raw RGB diffs |
 
-Windows release builds load all D3D11 shaders directly from embedded DEFLATE-compressed DXBC with **`0` runtime `d3dcompiler_47.dll` loads** (cold first-run readiness drops from `1,664.5 ms` to **`1.0 ms`**) and cache DXBC validation once at construction for zero-allocation per-frame checks. Each target uses standard Go inlining; the release script checks the 31,457,280-byte limit before replacing the binary. [Benchmark and pixel comparison results](PERFORMANCE.md)
+Windows release builds load all 6 D3D11 shaders directly from embedded DEFLATE-compressed DXBC with **`0` runtime `d3dcompiler_47.dll` loads** and cache DXBC validation once at construction for zero-allocation per-frame checks. Current binary sizes: Windows x64 `aicsiy.exe` is **`20.70 MiB`**, `aicsiy-raw.dll` is **`6.17 MiB`**, and `aicsiy-thumb.dll` is **`4.65 MiB`**. Release scripts enforce the `31,457,280`-byte (`30 MiB`) cap before replacing binaries. [Historical benchmark and pixel comparison results](PERFORMANCE.md)
 
-## Performance & Zero-CGO Windows Architecture
+## Performance, Security & Zero-CGO Multi-OS Integration
 
-| Subsystem | Design & Budget | Target |
+| Subsystem | Design & Implementation | Key Mechanisms |
 | :--- | :--- | :--- |
-| **Go GC Tuning** | `GOGC=75`, `GOMEMLIMIT=384 MiB` + idle `FreeOSMemory()` | Cuts 8×24MP peak Go heap by **-66%** and minimized RAM by **-68–73%** with zero decode slowdown |
-| **`RingCache` & GPU Memory** | `192 MiB` (`DefaultMaxCacheBytes`), `FitProxy` `[+1..+2, -1]` neighbors + single-active full-res `L0` (`DemoteToFitProxy`), dynamic `112/320/48` `ThumbStore`, embedded DXBC (`0` `d3dcompiler_47.dll`), prebuilt `≤256px` mipmaps | Immediate D3D11 `Dispose()` + `DropOnUpload()` + `IDXGIDevice3::Trim()` & transient RT release (**0** leaked textures on close, `GPUGeneration()` device-reset recovery) · **0 ms** Fit stepping & UI zoom-out |
-| **`OpenPathsFast`** | Instant single-file prime + async folder hydration | **~0.05 ms** open in 10k-file directories |
-| **WIC COM Pool** | Locked-thread COM workers + single-pass `≤6 MiB` oriented strip streaming (fused EXIF `2..8` with 32×32 L1-tiled transpose) | **~96–98 ms** 24MP portrait JPEG (**-39% B/op**) · **~1 ms** thumbs |
-| **UI, Histogram & Archive I/O** | Zero mouse-move `View()` rebuilds, virtualized Gallery (visible rows + 1-row overscan), dynamic bilinear gesture pass + 70ms HQ settle, async batched `FillPath` histogram, 256 KiB header-only ZIP EXIF & pooled `imgmeta` reader | **-99.2%** mouse-move CPU · **-70%** Gallery Frame-1 loads · **-97.8%** histogram ops · **34.5×** archive EXIF |
-| **Win32, IPC & Updater** | DWM Dark/Light frames, hashed named pipes (`>64 KiB`), `IDesktopWallpaper` COM multi-monitor framing, manual WinHTTP (direct official GitHub Releases HTTPS with `releases.atom` fallback & HTTP Range resume), `WM_QUERYENDSESSION`/`WM_ENDSESSION` + Inno Setup `CloseApplications=force` | Zero CGO; `portable.txt` isolation, fail-closed SHA-256 verified updates, `~138 ms` Restart Manager graceful exit & automatic `updates/` cleanup (with SemVer checks & lock backoff) |
+| **Go GC & On-Demand FitProxy** | `GOGC=75`, `GOMEMLIMIT=384 MiB` + `RingCache` (`192 MiB`, `PrimaryFitOnDemand`) | Large static SDR images (`>4.5MP` across PSD, TIFF/BigTIFF, HEIC, AVIF, JXL, and WIC) open via viewport-sized `FitProxy` in Fit view and upgrade to full-res `L0` on demand (zoom/edit/pixel loupe); paired with single-worker async raster tiling, zero-reparse SVG region tiling (`SVG.ImageRegion`), HDR linear mipmaps, and evictable GPU VRAM (`DropOnUploadEvictable`) |
+| **RAW ABI v4 & Cross-Platform `purego`** | `tools/winraw` (`aicsiy-raw.dll` / `libaicsiy_raw.{dylib,so}`) | ABI v4 provides handle reuse (half-size & full-res share unpack), atomic cancellation (`-100`), L2-tiled AVX2 **RCD** & Fujifilm **X-Trans Markesteijn** (1/3-pass) demosaicing, DNG `OpcodeList2` GainMap lens shading, `ProfileHueSatMapData1/2`, `ProfileToneCurve`, Display P3 / Adobe RGB output & optional 5×5 YCbCr chroma denoise; loaded via zero-CGO `purego` on macOS and Linux |
+| **`winthumb` Streaming & Fill-In** | `tools/winthumb` (`aicsiy-thumb.dll`, `4.65 MiB`) | `ComStreamReader` (`AgileReference<IStream>` + STA fallback) operates via on-demand `Read + Seek`, eliminating 64 MiB eager full-file buffering; adds pure-Rust DDS **BC1–BC7 / BC6H** decoders, 9-format **Camera RAW** embedded preview extraction, and conditional Win10/LTSC registration for `.webp`, `.heic`, `.avif`, and `.jxl` when OS/Store decoders are absent |
+| **Multi-OS Display ICC & GPU LUT** | `winicc_{windows,darwin,linux}.go` + `internal/radiance` | Windows **WCS** per-user/system-wide queries + `WM_DISPLAYCHANGE` watcher, macOS `purego` CoreGraphics, Linux `purego` X11 `_ICC_PROFILE` + `colord` fallback; full ICC v4 `mAB`/`mBA`/`mpet` float pipelines; guarded GPU Display ICC 3D LUT (`SetDisplayICCLUT`) synced with `ThumbStore` ICC generations |
+| **Zero-Lock Watching & Fast Sorting** | `SHChangeNotifyRegister` + `LCMapStringEx` + lazy-LRU `ThumbStore` | Zero-handle-lock Windows Shell push notifications on local fixed/RAM volumes (skipping UNC/SMB shares); `LCMapStringEx` precomputed binary sort keys turn `O(N log N)` Win32 syscalls into pure-Go `bytes.Compare`; atomic-tick lazy LRU in `ThumbStore`; isolated cloud-placeholder STA pool with per-directory circuit breaker (3 timeouts → 30s cooldown) |
+| **macOS & Linux Local Patches** | `patches/mygo-hdr.patch` | Alongside Windows D3D11 FP16 HDR, `IDXGIDevice3::Trim()`, embedded DXBC, and `WM_QUERYENDSESSION`, adds macOS Metal & Linux OpenGL 16-bit UNORM/FP16 textures, GLSL/MSL hardware linear sampling, evictable texture sweeps, `SVG.ImageRegion`, and Linux `areaRenderer.Idle()` / `Trim()` |
+| **Security Hardening & Official Updater** | `wincom.DLL` + `SetDefaultDllDirectories` + `sensitive_temp.go` + `update*.go` | All Windows system DLLs resolve via `wincom.DLL()` (absolute `System32` paths) plus startup `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` against CWE-427; updater exclusively uses direct official GitHub Releases HTTPS with mandatory fail-closed SHA-256 verification; sensitive temp files and cold-start leftovers are zero-wiped before removal |
 
 ## Building, Testing & Automation
 
@@ -98,10 +100,10 @@ Windows release builds load all D3D11 shaders directly from embedded DEFLATE-com
 Requires **Go 1.27+** (`CGO_ENABLED=0`) on Windows 10/11 x64 for Tier-1 features. *(Tip: `testdata/samples/` contains ~140 MiB of real high-resolution RAW/HDR test images; use `git clone --depth=1` for a faster checkout.)*
 
 ```powershell
-# Windows Pure-Go Release Build (with FP16 HDR & Precompiled Shaders)
+# Windows Pure-Go Release Build (~20.70 MiB, FP16 HDR & 6 Precompiled Shaders)
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
-# Optional pure-Rust companion DLLs (aicsiy-raw.dll & aicsiy-thumb.dll, OS/UCRT-only imports)
+# Optional pure-Rust companion DLLs (aicsiy-raw.dll 6.17 MiB & aicsiy-thumb.dll 4.65 MiB, OS/UCRT-only imports)
 powershell -ExecutionPolicy Bypass -File scripts/build-native.ps1
 
 # Fast development run
@@ -110,7 +112,7 @@ $env:CGO_ENABLED = "0"
 go run -modfile build/go.hdr.mod -tags aicsiy_precompiled_shaders ./cmd/aicsiy "testdata\samples\01_polar_lights_5k.jpg"
 ```
 
-Use PowerShell 7 to cross-compile from any desktop host. Linux uses system GTK 3 and OpenGL, macOS uses Metal, and Windows uses D3D11, WIC and installed RAW codecs. macOS and Linux use camera-embedded RAW previews.
+Use PowerShell 7 to cross-compile from any desktop host. Linux uses system GTK 3 and OpenGL, macOS uses Metal, and Windows uses D3D11, WIC, and installed RAW codecs. All three platforms support optional ABI v4 true-RAW development when the corresponding pure-Rust library (`aicsiy-raw.dll` / `libaicsiy_raw.dylib` / `libaicsiy_raw.so`) is placed beside the binary; otherwise macOS and Linux fall back to camera-embedded RAW previews.
 
 ```powershell
 pwsh -File scripts/build.ps1 -TargetOS darwin -TargetArch arm64
@@ -130,7 +132,7 @@ go test -modfile build/go.hdr.mod -tags aicsiy_hdrtest ./internal/editor
 ### Shaders, Icons & Headless GPU Screenshots
 
 ```powershell
-# Regenerate precompiled shader tables or Windows PE icon resources
+# Regenerate all 6 precompiled shader tables or Windows PE icon resources
 go run -modfile build/go.hdr.mod ./scripts/gen_shaders.go
 go run ./scripts/genicon.go
 ```

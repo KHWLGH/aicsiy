@@ -2,9 +2,9 @@
 
 # 技术架构与开发指南
 
-[技术栈](#技术栈) · [管线总览](#解码与渲染管线总览) · [目录结构](#仓库目录结构) · [预编译着色器](#五套预编译着色器与体积瘦身) · [性能设计](#性能设计与零-cgo-windows-集成) · [构建与测试](#构建测试与自动化流水线) · [版本与日志](#版本与更新日志流程)
+[技术栈](#技术栈) · [管线总览](#解码与渲染管线总览) · [目录结构](#仓库目录结构) · [6 套预编译着色器](#六套预编译着色器与体积瘦身) · [性能与安全加固](#性能设计安全加固与零-cgo-多平台集成) · [构建与测试](#构建测试与自动化流水线) · [版本与日志](#版本与更新日志流程)
 
-**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 主程序约 **18.07 MiB**，可独立运行；可选纯 Rust 伴随动态库（`aicsiy-raw.dll` `5.73 MiB`、`aicsiy-thumb.dll` `3.69 MiB`）通过 `syscall` / COM 动态加载。
+**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 主程序约 **`20.70 MiB`**，可独立运行；可选纯 Rust 伴随动态库（`aicsiy-raw.dll` **`6.17 MiB`**、`aicsiy-thumb.dll` **`4.65 MiB`**）通过 `syscall` / `purego` / COM 动态加载。
 
 ## 技术栈
 
@@ -12,20 +12,20 @@
 | :--- | :--- | :--- |
 | **核心语言** | `Go 1.27+`（`CGO_ENABLED=0`） | 单文件构建，GC 配置为 `GOGC=75` 和 `GOMEMLIMIT=384 MiB`。 |
 | **原生 GPU UI** | [`egoist/mygo`](https://github.com/egoist/mygo)、`go-text/typesetting` | 即时模式原生 GPU 引擎、多实例窗口、HiDPI 中英文排版与系统文件对话框。 |
-| **着色器与图形** | 5 套预编译 `Kage` 着色器、`D3D11` / `Metal` / `OpenGL` | `present`、`hdr_present`、`grade`、`fluentAcrylic` 与 `alphaGrid`。 |
-| **系统级桥接** | `ebitengine/purego`、Win32 `DWM` / `WIC` COM | DWM 深浅色圆角窗框、单遍定向 WIC SIMD 流式解码、全尺寸 RAW、OLE 拖出、`StrCmpLogicalW`、打印与 JumpList。 |
-| **编解码管线** | `gav1d`、`h265`、`jxl`、`picsetgo`、`x/image`、自研纯 Go、可选 `aicsiy-raw.dll` / `aicsiy-thumb.dll` | 37 种查看 + 11 种导出（含无损 VP8L WebP、16 位 BT.2020/PQ HDR PNG、ABI v3 多核真 RAW 与资源管理器 `IThumbnailProvider`）。 |
-| **色彩与元数据** | `internal/radiance`、`internal/imgmeta` | 多屏 ICC、ISO 18619 黑点补偿、33³ 四面体 3D LUT、PNG `gAMA`/`cHRM` 与 EXIF `R03` Adobe RGB 回退、CICP / PQ / HLG / OpenEXR / Gain-Map、Oklab 色卡与零依赖 EXIF/RAW 解析。 |
+| **着色器与图形** | **6 套预编译 `Kage` 着色器**、`D3D11` / `Metal` / `OpenGL` | `present`、`hdr_present`、`grade`、`fluentAcrylic`、`alphaGrid` 与 `compareDiff`。 |
+| **系统级桥接** | `ebitengine/purego`、Win32 `DWM` / `WIC` / `WCS` / `WinRT` COM | DWM 深浅色圆角窗框、单遍定向 WIC SIMD 流式解码、`SHChangeNotifyRegister` 零锁监听、`LCMapStringEx` 排序键、WinRT 原生 OCR、CoreGraphics / X11·colord 多平台 ICC、跨平台 RAW 加载与 `System32` DLL 安全加固。 |
+| **编解码管线** | `gav1d`、`h265`、`jxl`、`picsetgo`、`x/image`、自研纯 Go、可选 `aicsiy-raw.dll` / `aicsiy-thumb.dll` | 37 种查看 + 11 种导出（含纯 Go 有损 VP8 / 无损 VP8L WebP、16 位 HDR PNG & 10 位 HDR HEIC/AVIF/JXL、OpenEXR PIZ/B44/DWA、BigTIFF、PSD 图层回退、真无损 JPEG 8×8 DCT、ABI v4 多核真 RAW 与流式 Seek 资源管理器 `IThumbnailProvider`）。 |
+| **色彩与元数据** | `internal/radiance`、`internal/imgmeta` | Windows WCS / macOS / Linux 实时多屏 ICC、ICC v4 `mAB`/`mBA`/`mpet`、ISO 18619 黑点补偿、33³ 四面体 3D LUT、GPU 显示器 ICC 3D LUT、UltraHDR JPEG / Apple HDR HEIC / Gain-Map AVIF、Oklab 色卡与零依赖 EXIF 无损读写。 |
 
 ## 解码与渲染管线总览
 
 ```mermaid
 flowchart LR
-    Input["37 种图像格式 / RAW / HDR"] --> Decode["WIC 单遍定向分条流式解码 / 纯 Go 编解码"]
-    Decode --> Cache["RingCache 192 MiB (FitProxy) + 缩略图库 112/320"]
-    Cache --> Color["radiance ICC / PQ / HLG / Gain-Map"]
-    Color --> Shaders["5 套预编译 Kage 着色器 (present / hdr_present / grade / Fluent Acrylic / Alpha)"]
-    Shaders --> GPU["Direct3D 11 交换链 (FP16 HDR 或 SDR)"]
+    Input["37 种图像格式 / RAW (ABI v4) / HDR"] --> Decode["WIC 定向分条 / 纯 Go 编解码 / 按需 FitProxy + 异步瓦片"]
+    Decode --> Cache["RingCache 192 MiB (PrimaryFitOnDemand) + 惰性 LRU 缩略图库"]
+    Cache --> Color["radiance ICC v4 / WCS·CoreGraphics·X11 / UltraHDR·Apple·AVIF Gain-Map"]
+    Color --> Shaders["6 套预编译 Kage 着色器 (present / hdr_present / grade / Fluent Acrylic / Alpha / compareDiff)"]
+    Shaders --> GPU["Direct3D 11 FP16 HDR / Metal / OpenGL 交换链"]
 ```
 
 ## 仓库目录结构
@@ -33,63 +33,65 @@ flowchart LR
 ```text
 aicsiy/
 ├── changelog/                 # 分版本与未发布双语更新日志正文 (<version>/{zh-CN,en-US}.md)
-├── cmd/aicsiy/                # 程序入口、窗口生命周期、CLI 秒开、命名管道 IPC、JumpList 与 PE 资源 (.syso)
+├── cmd/aicsiy/                # 程序入口、DLL 搜索路径加固、敏感临时文件清理、窗口生命周期、CLI 秒开、命名管道 IPC、JumpList 与 PE 资源 (.syso)
 ├── docs/
-│   ├── GUIDE.md               # 英文使用手册、支持格式、HDR 与 53 项快捷键
+│   ├── GUIDE.md               # 英文使用手册、支持格式、HDR 与 82 项快捷键
 │   ├── GUIDE.zh-CN.md         # 简体中文使用手册
-│   ├── DEVELOPMENT.md         # 英文技术架构、着色器、性能与构建指南
+│   ├── DEVELOPMENT.md         # 英文技术架构、6 套着色器、安全加固、性能与构建指南
 │   ├── DEVELOPMENT.zh-CN.md   # 简体中文技术架构与开发指南
 │   ├── PERFORMANCE.md         # 英文桌面版性能与画质复测报告
 │   ├── PERFORMANCE.zh-CN.md   # 简体中文桌面版性能与画质复测报告
 │   └── screenshots/           # 21 张无头 Direct3D 11 GPU 1440×900 WebP 实机截图
 ├── internal/
-│   ├── app/                   # 状态机、异步目录水合 (StrCmpLogicalW)、双图对比状态、配置（含 UI 缩放）与 53 项快捷键
-│   ├── archive/               # 只读压缩包引擎 (内置 ZIP/TAR + 外部 7z/NanaZip + AES-256-GCM 固实缓存)
-│   ├── cache/                 # 192 MiB RingCache（FitProxy 邻居、对比槽位锁定 + 单活跃 L0）、动态 112/320/48 槽位 ThumbStore、Oklab 与直方图引擎
-│   ├── decoder/               # 37 扩展名路由、单遍定向 WIC COM 线程池、渐进式 RAW、SVG 瓦片与动图管线
-│   ├── editor/                # present/hdr_present/grade Kage 着色器、11 工具标注、WYSIWYG 导出、壁纸构图合成与 VP8L
+│   ├── app/                   # 状态机、异步目录水合 (LCMapStringEx)、零落盘会话挑片 (culling.go)、组合筛选语法、双图/2×2 四图对比、目录监听 (watcher.go)、配置与 82 项快捷键
+│   ├── archive/               # 只读压缩包引擎 (内置 ZIP/TAR + 2 层嵌套展开 nested.go + CJK 多编码识别 encoding.go + 外部 7z/NanaZip + AES-256-GCM 固实缓存)
+│   ├── cache/                 # 192 MiB RingCache (PrimaryFitOnDemand、对比槽位锁定 + 单活跃 L0)、原子时间戳惰性 LRU ThumbStore (ICC 同步)、Oklab 与 RGB/Parade 直方图引擎
+│   ├── decoder/               # 37 扩展名路由、WIC 线程池、RAW ABI v4 (Windows syscall + Unix purego)、UltraHDR/Apple GainMap (gainmap.go)、OpenEXR PIZ/B44/DWA、PSD 图层回退、BigTIFF、异步栅格/SVG 瓦片与 HDR 线性 Mipmap
+│   ├── editor/                # present/hdr_present/grade Kage 着色器 (8 色域 HSL、.cube LUT、点修、GPU 显示器 ICC 3D LUT)、12 工具标注 (含聚光灯)、自定义预设、EXIF 相框/水印、纯 Go VP8/VP8L WebP、真无损 JPEG DCT 与原地 EXIF 编辑
 │   ├── i18n/                  # 简体中文 / English 双语运行时词典
-│   ├── imgmeta/               # 零依赖 EXIF、GPS、IPTC/XMP 与 RAW 内嵌预览解析器
-│   ├── platform/              # 命名管道 IPC、系统打印、IDesktopWallpaper COM 多屏壁纸、打开方式、HKCU/HKLM 关联、多屏 ICC、崩溃日志与直连 HTTPS 更新器（文件框/OLE 拖出/回收站由 mygo 提供）
-│   ├── radiance/              # CICP / PQ / HLG / OpenEXR / Gain-Map 色彩数学及多屏 Windows ICC
-│   ├── ui/                    # 暗房工作室 Fluent 2 亚克力界面、舞台、快编工作台、圆柱刻度轮、标注、壁纸裁剪弹窗与全窗设置/图库
-│   └── wincom/                # 基于 purego / syscall 的零 CGO COM 虚表封装
+│   ├── imgmeta/               # 零依赖 EXIF、GPS/海拔、IPTC/XMP 与 RAW 内嵌预览解析器
+│   ├── platform/              # DLL 搜索加固 (dllhardening_windows.go)、SHChangeNotifyRegister 目录推送 (dirwatch_windows.go)、LCMapStringEx 排序键、Windows WCS/macOS/Linux 多屏 ICC、WinRT 原生 OCR、纯 Go 二维码、最近打开、快捷归档、敏感临时文件覆零清理、多屏壁纸与官方 GitHub Releases 直连 fail-closed 更新器
+│   ├── radiance/              # CICP / PQ / HLG / OpenEXR / Gain-Map、ICC v4 mAB/mBA/mpet (icc_mpe.go) 与 33³ 四面体 3D LUT
+│   ├── ui/                    # 暗房 Fluent 2 亚克力界面、compareDiff 着色器、双图/四图对比、双页阅读、像素取色标尺、挑片/批处理/快捷归档/EXIF 编辑/OCR·QR 弹窗、12 工具标注与全窗六栏设置
+│   └── wincom/                # 零 CGO COM 虚表封装与 System32 绝对路径 DLL 加载器 (wincom.DLL)
 ├── packaging/                 # Inno Setup 安装脚本 (.iss) 与多文件 Winget 清单
-├── patches/                   # 精简补丁 (mygo-hdr.patch：FP16 scRGB 与 20s 回退、GPU16 纹理、Dispose/DropOnUpload/GPUGeneration、IDXGIDevice3::Trim() 与瞬态 RT 回收、内嵌 DXBC、WM_QUERYENDSESSION/WM_ENDSESSION 优雅退出、原生高刷节拍与无头 GPU 标志)
+├── patches/                   # mygo-hdr.patch (Windows D3D11 FP16 scRGB 与 20s 回退、macOS Metal & Linux OpenGL 16-bit/FP16 与硬件线性采样、SVG.ImageRegion、DropOnUploadEvictable、IDXGIDevice3::Trim()、内嵌 DXBC、WM_QUERYENDSESSION 优雅退出与原生高刷节拍)
 ├── resources/                 # icon.png、icon.ico 与内嵌图标资源
-├── scripts/                   # patch_mygo.go、gen_shaders.go、gen_screenshots.go、genicon.go、build.ps1、build-native.ps1、package.ps1、write-notices.ps1、release-notes.ps1、test-installer.ps1
+├── scripts/                   # patch_mygo.go、gen_shaders.go、gen_screenshots.go、genicon.go、gen_compat_fixtures.go、build.ps1、build-native.ps1、package.ps1、write-notices.ps1、release-notes.ps1、test-installer.ps1
 ├── testdata/
 │   ├── compat/                # 轻量化 37/37 全扩展名、动图、HDR、压缩包与畸形负向兼容测试集
 │   └── samples/               # 28 种格式 CC0 / 公共领域 / BSD-3-Clause 高分辨率兼容性样张库
 └── tools/
-    ├── winraw/                # 可选纯 Rust 多核真 RAW 伴随库（aicsiy-raw.dll，ABI v3，rawler + rayon）
-    └── winthumb/              # 可选隔离进程资源管理器 IThumbnailProvider COM DLL（aicsiy-thumb.dll，支持 IInitializeWithStream + IInitializeWithFile，接入 --register-shell-thumb）
+    ├── winraw/                # 可选纯 Rust 多核真 RAW 伴随库 (aicsiy-raw.dll / libaicsiy_raw.{dylib,so}，ABI v4，RCD + X-Trans Markesteijn + DNG GainMap/HueSatMap/ToneCurve)
+    └── winthumb/              # 可选隔离进程资源管理器 IThumbnailProvider COM DLL (aicsiy-thumb.dll，流式 Read+Seek、DDS BC1–BC7/BC6H、RAW 预览与 Win10/LTSC WebP/HEIC/AVIF/JXL 条件补位)
 ```
 
-## 五套预编译着色器与体积瘦身
+## 六套预编译着色器与体积瘦身
 
-开启 `-tags aicsiy_precompiled_shaders` 时，[`scripts/gen_shaders.go`](../scripts/gen_shaders.go) 为全部 5 套核心着色器内嵌 **DEFLATE 压缩的预编译 D3D11 DXBC 字节码（总计 43.7 KiB）、HLSL 与统一常量偏移表**（`patches/mygo-hdr.patch` 同步内嵌 HDR 合成着色器 DXBC）：
+开启 `-tags aicsiy_precompiled_shaders` 时，[`scripts/gen_shaders.go`](../scripts/gen_shaders.go) 为全部 **6 套**核心着色器内嵌 **DEFLATE 压缩的预编译 D3D11 DXBC 字节码（总计 `55.5 KiB` / `56,806 B`）、HLSL 与统一常量偏移表**（`patches/mygo-hdr.patch` 同步内嵌 HDR 合成着色器 DXBC）：
 
 | 着色器 | 所属包 | 核心职责 |
 | :--- | :--- | :--- |
-| **`present`** | `internal/editor` | 极致轻量 SDR 看图着色器（9-tap 感知空间 Catmull-Rom 放大 / 16-tap 线性光 Lanczos 下采样 + 感知 sRGB 软膝抗振铃），零首帧阻塞 |
-| **`hdr_present`** | `internal/editor` | 面向线性 OpenEXR、CICP PQ/HLG 与 Gain-Map HDR 的轻量 FP16 scRGB 直显通道 |
-| **`grade`** | `internal/editor` | 120Hz 调色着色器：14 项滑块、256×1 曲线 LUT、6 色域 HSL、透视矩阵、卷帘对比与溢出警示 |
+| **`present`** | `internal/editor` | 极致轻量 SDR 看图着色器（9-tap 感知空间 Catmull-Rom 放大 / 16-tap 线性光 Lanczos 下采样 + 感知 sRGB 软膝抗振铃 + 可选 GPU 显示器 ICC 3D LUT），零首帧阻塞 |
+| **`hdr_present`** | `internal/editor` | 面向线性 OpenEXR、CICP PQ/HLG、UltraHDR JPEG / Apple HDR HEIC / Gain-Map AVIF 的轻量 FP16 scRGB 直显通道（支持实时 `DisplayHeadroom` 与可选显示 ICC LUT） |
+| **`grade`** | `internal/editor` | 120Hz 调色着色器：16 项滑块（含降噪与胶片颗粒）、256×1 曲线 LUT、8 色域 HSL、`.cube` 3D LUT、无损瑕疵点修、透视矩阵、卷帘对比、独立暗部/高光溢出警示与显示器 ICC 3D LUT |
 | **`fluentAcrylic`** | `internal/ui` | 真 Windows 11 Fluent 2 亚克力着色器（硬件高斯模糊、饱和度补偿、Exclusion 柔光提亮、W3C 亮度混合、1:1 物理微颗粒与顶光高光边） |
 | **`alphaGrid`** | `internal/ui` | 分辨率无关的深/浅色透明背景棋盘格着色器 |
+| **`compareDiff`** | `internal/ui` | 零额外显存 GPU 像素差异热力图着色器（直接采样双图槽位纹理，独立映射各自旋转/翻转/裁剪变换，实时渲染 `\|A - B\| × Gain` 热力图或原始 RGB 差值） |
 
-Windows 发行构建直接从内嵌 DEFLATE 压缩 DXBC 加载全部 D3D11 着色器，运行时 **`0` 次加载 `d3dcompiler_47.dll`**（冷启动首次着色器就绪由 `1,664.5 ms` 降至 **`1.0 ms`**），并在构造阶段缓存 DXBC 校验结果实现每帧零分配校验。各平台均启用 Go 的标准内联优化；发布脚本在替换目标文件前检查其大小，上限为 31,457,280 字节。[完整基准与像素对比](PERFORMANCE.zh-CN.md)
+Windows 发行构建直接从内嵌 DEFLATE 压缩 DXBC 加载全部 6 套 D3D11 着色器，运行时 **`0` 次加载 `d3dcompiler_47.dll`**，并在构造阶段缓存 DXBC 校验结果实现每帧零分配校验。当前产物体积：Windows x64 `aicsiy.exe` 为 **`20.70 MiB`**，`aicsiy-raw.dll` 为 **`6.17 MiB`**，`aicsiy-thumb.dll` 为 **`4.65 MiB`**。发布脚本在替换目标文件前检查体积上限（`31,457,280` 字节 / `30 MiB`）。[历史基准与像素对比](PERFORMANCE.zh-CN.md)
 
-## 性能设计与零 CGO Windows 集成
+## 性能设计、安全加固与零 CGO 多平台集成
 
-| 子系统 | 设计与预算 | 实测 / 目标指标 |
+| 子系统 | 设计与实现 | 关键机制 / 收益 |
 | :--- | :--- | :--- |
-| **Go GC 调优** | `GOGC=75`、`GOMEMLIMIT=384 MiB` + 空闲 `FreeOSMemory()` | 8×24MP 峰值 Go 堆降 **-66%**、最小化内存降 **-68–73%**，且零解码降速 |
-| **`RingCache` 与 GPU 显存** | `192 MiB`（`DefaultMaxCacheBytes`）、`FitProxy` `[+1..+2, -1]` 邻居预读 + 单活跃全分辨率 `L0`（`DemoteToFitProxy`）、动态 `112/320/48` `ThumbStore`、内嵌 DXBC（`0` 加载 `d3dcompiler_47.dll`）、后台预构建 `≤256px` Mipmap | 即时 D3D11 `Dispose()` + `DropOnUpload()` + `IDXGIDevice3::Trim()` 与瞬态渲染目标回收（关闭后 **0** 纹理泄漏，`GPUGeneration()` 驱动重置自动恢复）· **0 ms** Fit 翻图与主线程缩图 |
-| **`OpenPathsFast`** | 单图立刻开解，同目录异步扫描与拼音排序 | 万图目录 **~0.05 ms** 抢占首帧解码 |
-| **WIC COM 线程池** | 锁定线程常驻 COM 工人 + 单遍 `≤6 MiB` 定向流式分条（融合 EXIF `2..8` 与 32×32 L1 分块转置） | 24MP 竖拍 JPEG 仅需 **~96–98 ms**（分配 **-39%**）· 缩略图 **~1 ms** |
-| **界面、直方图与压缩包 I/O** | 零鼠标移动整树重建、图库虚拟化（可视行+上下 1 行预载）、手势双线性降级 + 70ms 精渲染落定、异步合批 `FillPath` 直方图、256 KiB 头部直读 ZIP EXIF 与缓冲 `imgmeta` | 鼠标移动 CPU **-99.2%** · 图库首帧加载 **-70%** · 直方图绘制 **-97.8%** · 压缩包 EXIF **提速 34.5×** |
-| **Win32、IPC 与更新** | DWM 深浅色窗框、哈希命名管道（支持 `>64 KiB`）、`IDesktopWallpaper` COM 多屏壁纸、手动 WinHTTP（官方 GitHub Releases HTTPS 直连、`releases.atom` 回退与 HTTP Range 断点续传）、`WM_QUERYENDSESSION`/`WM_ENDSESSION` + Inno Setup `CloseApplications=force` | 全程零 CGO；支持 `portable.txt` 隔离、强制 fail-closed SHA-256 校验更新、Restart Manager `~138 ms` 优雅退出与 `updates/` 残留安装包自动清理（含 SemVer 比较与锁重试） |
+| **Go GC 与按需 Fit 代理** | `GOGC=75`、`GOMEMLIMIT=384 MiB` + `RingCache`（`192 MiB`，`PrimaryFitOnDemand`） | 大尺寸静态 SDR（`>4.5MP`，覆及 PSD/TIFF/BigTIFF/HEIC/AVIF/JXL/WIC）在 Fit 看图时优先解码屏幕尺寸 `FitProxy`，仅在放大、快编或像素取色时按需升级全分辨率 `L0`；配合后台单工人异步栅格切块、零重复解析 SVG 区域瓦片（`SVG.ImageRegion`）、HDR 线性光 Mipmap 与可驱逐显存（`DropOnUploadEvictable`） |
+| **RAW ABI v4 与跨平台 `purego`** | `tools/winraw`（`aicsiy-raw.dll` / `libaicsiy_raw.{dylib,so}`） | ABI v4 支持句柄复用（半尺寸与全分辨率共享解包）、原子取消令牌（`-100`）、L2 分块 AVX2 **RCD** 与富士 **X-Trans Markesteijn**（1/3-pass）去马赛克、DNG `OpcodeList2` 暗角矫正、`ProfileHueSatMapData1/2`、`ProfileToneCurve`、Display P3 / Adobe RGB 直出与可选 5×5 YCbCr 色度降噪；macOS / Linux 通过 `purego` 零 CGO 加载 |
+| **`winthumb` 流式与补位** | `tools/winthumb`（`aicsiy-thumb.dll`，`4.65 MiB`） | `ComStreamReader`（`AgileReference<IStream>` + STA 回退）直接按需 `Read + Seek`，消除 64 MiB 整文件内存缓冲；内置纯 Rust DDS **BC1–BC7 / BC6H** 解码、9 种相机 **RAW** 内嵌预览，以及 Win10 / LTSC 缺失系统解码器时的 `.webp` / `.heic` / `.avif` / `.jxl` 条件自动补位 |
+| **多平台实时 ICC 与 GPU LUT** | `winicc_{windows,darwin,linux}.go` + `internal/radiance` | Windows **WCS** 按用户/系统级查询 + `WM_DISPLAYCHANGE` 实时监听、macOS `purego` CoreGraphics、Linux `purego` X11 `_ICC_PROFILE` + `colord` 回退；`radiance` 补全 ICC v4 `mAB`/`mBA`/`mpet` 浮点管线；受守卫的 GPU 显示器 ICC 3D LUT（`SetDisplayICCLUT`）并与 `ThumbStore` ICC 代际联动 |
+| **零锁目录监听与排序** | `SHChangeNotifyRegister` + `LCMapStringEx` + 惰性 LRU `ThumbStore` | 本地固定盘/内存盘走零句柄占用 Shell 推送通知（跳过 UNC/SMB 网盘）；`LCMapStringEx` 预计算排序键把 `O(N log N)` 次 Win32 调用变为纯 Go `bytes.Compare`；`ThumbStore` 原子时间戳惰性 LRU；云占位缩略图独立 STA 池加目录超时熔断器（3 次超时冷却 30s） |
+| **macOS / Linux 本地补丁** | `patches/mygo-hdr.patch` | 除 Windows D3D11 FP16 HDR / `IDXGIDevice3::Trim()` / 内嵌 DXBC / `WM_QUERYENDSESSION` 外，新增 macOS Metal 与 Linux OpenGL 的 16-bit UNORM/FP16 纹理、GLSL/MSL 硬件线性采样、可驱逐纹理回收、`SVG.ImageRegion` 及 Linux `areaRenderer.Idle()` / `Trim()` |
+| **安全加固与官方直连更新** | `wincom.DLL` + `SetDefaultDllDirectories` + `sensitive_temp.go` + `update*.go` | 所有系统 DLL 通过 `wincom.DLL()` 锁定 `System32` 绝对路径，启动即调用 `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` 防范 CWE-427；更新器严格仅走官方 GitHub Releases HTTPS 直连并强制 fail-closed SHA-256 校验；加密包临时文件与冷启动残留退出前覆零擦除 |
 
 ## 构建、测试与自动化流水线
 
@@ -98,10 +100,10 @@ Windows 发行构建直接从内嵌 DEFLATE 压缩 DXBC 加载全部 D3D11 着�
 需 **Go 1.27+**（`CGO_ENABLED=0`），Windows 10/11 x64 下提供一等完整特性支持。*（提示：`testdata/samples/` 包含约 140 MiB 高分辨率 RAW/HDR 实拍测试样张，快速拉取源码建议使用 `git clone --depth=1`。）*
 
 ```powershell
-# Windows 纯 Go 完整发行编译（启用原生 FP16 HDR 与预编译着色器）
+# Windows 纯 Go 完整发行编译（约 20.70 MiB，启用原生 FP16 HDR 与 6 套预编译着色器）
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
-# 可选：构建纯 Rust 伴随 DLL（aicsiy-raw.dll 与 aicsiy-thumb.dll，仅依赖 OS/UCRT）
+# 可选：构建纯 Rust 伴随 DLL（aicsiy-raw.dll 6.17 MiB 与 aicsiy-thumb.dll 4.65 MiB，仅依赖 OS/UCRT）
 powershell -ExecutionPolicy Bypass -File scripts/build-native.ps1
 
 # 开发模式快速运行
@@ -110,7 +112,7 @@ $env:CGO_ENABLED = "0"
 go run -modfile build/go.hdr.mod -tags aicsiy_precompiled_shaders ./cmd/aicsiy "testdata\samples\01_polar_lights_5k.jpg"
 ```
 
-在 PowerShell 7 中用同一个脚本交叉编译。Linux 使用桌面的 GTK 3 和 OpenGL，macOS 使用 Metal。Windows 使用 D3D11、WIC 和系统 RAW 编解码器。macOS 和 Linux 使用相机嵌入的 RAW 预览。
+在 PowerShell 7 中用同一个脚本交叉编译。Linux 使用桌面的 GTK 3 和 OpenGL，macOS 使用 Metal，Windows 使用 D3D11、WIC 和系统 RAW 编解码器。三个平台在同目录放置对应纯 Rust RAW 动态库（`aicsiy-raw.dll` / `libaicsiy_raw.dylib` / `libaicsiy_raw.so`）时均可启用 ABI v4 真 RAW 显影；缺失时 macOS 和 Linux 自动回退至相机嵌入的 RAW 预览。
 
 ```powershell
 pwsh -File scripts/build.ps1 -TargetOS darwin -TargetArch arm64
@@ -130,7 +132,7 @@ go test -modfile build/go.hdr.mod -tags aicsiy_hdrtest ./internal/editor
 ### 着色器、图标与无头 GPU 截图生成
 
 ```powershell
-# 更新预编译着色器表或 Windows PE .syso 图标资源
+# 更新 6 套预编译着色器表或 Windows PE .syso 图标资源
 go run -modfile build/go.hdr.mod ./scripts/gen_shaders.go
 go run ./scripts/genicon.go
 ```
