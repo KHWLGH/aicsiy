@@ -29,7 +29,13 @@ const galleryToolbarHeight = float32(36)
 const galleryFilterInTopBarMinW = float32(1100)
 
 // gallerySortTrackMinW is the window width from which every sort mode is shown as a segmented track.
-const gallerySortTrackMinW = float32(1180)
+const gallerySortTrackMinW = float32(1100)
+
+// gallerySortTopBarMinW is the window width from which the 6-item sort segmented track fits comfortably
+// inside the 40px top bar right zone without encroaching on the dead-center [Gallery | View | Edit] tabs.
+// Between gallerySortTrackMinW and gallerySortTopBarMinW (e.g. 1280x800), the full sort track docks cleanly
+// on the right end of the Light Table toolbar row below the top bar.
+const gallerySortTopBarMinW = float32(1520)
 
 // galleryDensity selects the Light Table thumbnail size.
 type galleryDensity uint8
@@ -506,12 +512,23 @@ func (a *AppUI) buildTopBarGalleryLeft(c *myui.Context, winW float32, tr *i18n.S
 	}
 }
 
-// buildTopBarGalleryRight renders compact sort controls inside the right zone of the 44px top bar.
+// buildTopBarGalleryRight renders compact sort controls inside the right zone of the 44px top bar
+// when wide enough to clear the centered workspace tabs (winW >= gallerySortTopBarMinW) or as a compact
+// cycle pill on narrow windows (winW < gallerySortTrackMinW). At mid-desktop widths (1100..1519 DIPs),
+// the full sort track docks cleanly on the right of gallery-toolbar below the top bar.
 func (a *AppUI) buildTopBarGalleryRight(c *myui.Context, winW float32, tr *i18n.Strings) {
+	if winW >= gallerySortTopBarMinW {
+		a.buildGallerySortControls(c, winW, tr, true)
+	} else if winW < gallerySortTrackMinW {
+		a.buildGallerySortControls(c, winW, tr, false)
+	}
+}
+
+func (a *AppUI) buildGallerySortControls(c *myui.Context, winW float32, tr *i18n.Strings, fullTrack bool) {
 	st := a.State
 	shuffleActive := st.Settings.SortMode == app.SortByShuffle
 
-	if winW >= gallerySortTrackMinW {
+	if fullTrack {
 		track := myui.Row(c.Key("gallery-sort-track")).
 			Height(26).Padding(2).Gap(2).Shrink(0).AlignItems(myui.Center).
 			Radius(RadiusControl).Background(ColorMatteTrackBg).Border(1, ColorControlBorder)
@@ -1207,6 +1224,9 @@ func (a *AppUI) buildGalleryToolbar(c *myui.Context, tr *i18n.Strings, winW, pad
 			}
 		}
 		myui.Spacer(c)
+		if winW >= gallerySortTrackMinW && winW < gallerySortTopBarMinW {
+			a.buildGallerySortControls(c, winW, tr, true)
+		}
 	})
 }
 

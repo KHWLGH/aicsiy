@@ -486,3 +486,35 @@ func TestWave3IntegrationEncryptedArchiveClipboardCleanup(t *testing.T) {
 		t.Fatalf("expected non-sensitive clipboard temp PNG %q to remain untouched, err=%v", normalPath, err)
 	}
 }
+
+func TestWave3IntegrationGalleryTopBarNoOverlapAt1280(t *testing.T) {
+	dir := t.TempDir()
+	p1 := filepath.Join(dir, "01_a.png")
+	p2 := filepath.Join(dir, "02_b.png")
+	writeTestPNG(t, p1, 80, 60, color.RGBA{R: 120, G: 180, B: 220, A: 255})
+	writeTestPNG(t, p2, 80, 60, color.RGBA{R: 220, G: 140, B: 90, A: 255})
+
+	_, st, uiApp := newWave2BApp(t, p1)
+	t.Cleanup(func() {
+		st.Cache.Clear()
+		uiApp.thumbStore.Clear()
+	})
+	st.Lang = i18n.LangEN
+	st.GalleryOpen = true
+
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.Frame()
+	tt.Frame()
+
+	tr := uiApp.tr()
+	editRect, okEdit := tt.Find(tr.Edit)
+	sortRect, okSort := tt.Find(tr.SortByName)
+	if !okEdit || !okSort {
+		t.Fatalf("expected both Edit tab (%v) and Name sort (%v) visible at 1280x800", okEdit, okSort)
+	}
+	overlapX := editRect.X < sortRect.X+sortRect.W && sortRect.X < editRect.X+editRect.W
+	overlapY := editRect.Y < sortRect.Y+sortRect.H && sortRect.Y < editRect.Y+editRect.H
+	if overlapX && overlapY {
+		t.Fatalf("Gallery sort track overlaps centered Edit workspace tab at 1280x800: edit=%+v sort=%+v", editRect, sortRect)
+	}
+}

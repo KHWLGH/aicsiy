@@ -139,6 +139,9 @@ func (a *AppUI) buildTopBarStudioRow(c *myui.Context, winW, stageW, imgW, imgH f
 
 	// Left edge: filename / gallery search (constrained so it never encroaches on the centered tabs)
 	maxLeftW := clamp32F(winW*0.34-24, 96, 360)
+	if inGallery && winW >= galleryFilterInTopBarMinW {
+		maxLeftW = clamp32F(winW*0.38-24, 96, 460)
+	}
 	if editing && winW < 920 {
 		maxLeftW = clamp32F(winW*0.24, 72, 200)
 	}
