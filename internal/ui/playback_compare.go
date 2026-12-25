@@ -1,17 +1,144 @@
 package ui
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"image"
 	"math"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"aicsiy/internal/app"
+	"aicsiy/internal/archive"
 	"aicsiy/internal/decoder"
+	"aicsiy/internal/editor"
 
 	myui "github.com/egoist/mygo/ui"
 )
 
 const animCollapseDebounce = 320 * time.Millisecond
+
+// slideshowIntervalMin / Max bound the inline HUD -/+ seconds stepper (matches Settings normalization).
+const (
+	slideshowIntervalMin = 2
+	slideshowIntervalMax = 30
+)
+
+// playbackW2BState holds Wave 2B slideshow / animation extras outside the AppUI struct.
+type playbackW2BState struct {
+	enteredPure    bool   // slideshow auto-entered Pure Canvas (SlideshowPureCanvas) and must restore it
+	bag            []int  // shuffle bag of remaining playlist indices (SlideshowShuffle)
+	bagGen         uint64 // playlist generation the bag was built for
+	animExportBusy bool
+}
+
+// beginSlideshowExtras applies SlideshowPureCanvas and resets the shuffle bag when a slideshow starts.
+func (a *AppUI) beginSlideshowExtras() {
+	st := a.State
+	ps := &a.w2b().play
+	ps.bag = nil
+	if st.Settings.SlideshowPureCanvas && !st.PureCanvas {
+		st.TogglePureCanvas()
+		ps.enteredPure = true
+	}
+}
+
+// endSlideshowExtras restores the chrome when the slideshow auto-entered Pure Canvas.
+func (a *AppUI) endSlideshowExtras() {
+	st := a.State
+	ps := &a.w2b().play
+	ps.bag = nil
+	if ps.enteredPure {
+		ps.enteredPure = false
+		if st.PureCanvas {
+			st.TogglePureCanvas()
+		}
+	}
+}
+
+// stopSlideshow ends the slideshow and restores Pure Canvas chrome when it was auto-entered.
+func (a *AppUI) stopSlideshow() {
+	st := a.State
+	st.SlideshowActive = false
+	st.SlideshowPaused = false
+	a.endSlideshowExtras()
+}
+
+// adjustSlideshowInterval nudges the slideshow seconds per image by delta (clamped to [2, 30]) and persists it.
+func (a *AppUI) adjustSlideshowInterval(delta int) int {
+	st := a.State
+	cur := st.Settings.SlideshowInterval
+	if cur < slideshowIntervalMin || cur > slideshowIntervalMax {
+		cur = 4
+	}
+	next := min(max(cur+delta, slideshowIntervalMin), slideshowIntervalMax)
+	if next != st.Settings.SlideshowInterval {
+		st.Settings.SlideshowInterval = next
+		st.PersistSettings()
+	}
+	return next
+}
+
+// toggleSlideshowShuffle flips Settings.SlideshowShuffle (random playback order) and persists it.
+func (a *AppUI) toggleSlideshowShuffle() bool {
+	st := a.State
+	st.Settings.SlideshowShuffle = !st.Settings.SlideshowShuffle
+	a.w2b().play.bag = nil
+	st.PersistSettings()
+	return st.Settings.SlideshowShuffle
+}
+
+// nextSlideshowShuffleIndex draws the next index from a no-repeat shuffle bag (rebuilt per cycle / playlist change).
+func (a *AppUI) nextSlideshowShuffleIndex() int {
+	st := a.State
+	ps := &a.w2b().play
+	n := st.Playlist.Len()
+	if n <= 1 {
+		return -1
+	}
+	cur := st.Playlist.Index()
+	if ps.bagGen != st.Playlist.Gen() {
+		ps.bag = nil
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		if len(ps.bag) == 0 {
+			ps.bagGen = st.Playlist.Gen()
+			perm := rand.Perm(n)
+			ps.bag = ps.bag[:0]
+			for _, i := range perm {
+				if i != cur {
+					ps.bag = append(ps.bag, i)
+				}
+			}
+		}
+		for len(ps.bag) > 0 {
+			idx := ps.bag[len(ps.bag)-1]
+			ps.bag = ps.bag[:len(ps.bag)-1]
+			if idx != cur && idx >= 0 && idx < n {
+				return idx
+			}
+		}
+	}
+	return -1
+}
+
+// advanceSlideshow moves to the next slide (random no-repeat order when SlideshowShuffle is on).
+func (a *AppUI) advanceSlideshow() bool {
+	st := a.State
+	if st.Settings.SlideshowShuffle {
+		idx := a.nextSlideshowShuffleIndex()
+		if idx < 0 {
+			return false
+		}
+		return st.JumpTo(idx)
+	}
+	return st.NextImage()
+}
 
 // AnimHUDState tracks hover-expansion and collapse debounce for the horizontal animation micro-capsule.
 type AnimHUDState struct {
@@ -135,8 +262,7 @@ func (a *AppUI) toggleSlideshow(c *myui.Context) {
 		return
 	}
 	if st.SlideshowActive {
-		st.SlideshowActive = false
-		st.SlideshowPaused = false
+		a.stopSlideshow()
 		return
 	}
 	if a.isEditingMode() {
@@ -147,6 +273,7 @@ func (a *AppUI) toggleSlideshow(c *myui.Context) {
 	st.SlideshowActive = true
 	st.SlideshowPaused = false
 	a.slideshowLastTick = time.Now()
+	a.beginSlideshowExtras()
 	if c != nil {
 		c.After(time.Duration(st.Settings.SlideshowInterval) * time.Second)
 	}
@@ -155,11 +282,15 @@ func (a *AppUI) toggleSlideshow(c *myui.Context) {
 func (a *AppUI) tickSlideshow(c *myui.Context) {
 	st := a.State
 	if !st.SlideshowActive {
+		if a.w2b().play.enteredPure {
+			a.endSlideshowExtras()
+		}
 		return
 	}
 	if !st.HasImage() || st.Playlist.Len() <= 1 || st.Mode != app.ModeInspect ||
 		st.SettingsOpen || st.PaletteOpen || st.GalleryOpen ||
 		a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.ctxMenuOpen ||
+		a.triageModalOpen() || a.batchModalOpen() ||
 		a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 {
 		// Refresh timer anchor while obscured by a modal/menu so dismissing the overlay
 		// never immediately jumps to the next image on the very first frame.
@@ -179,7 +310,7 @@ func (a *AppUI) tickSlideshow(c *myui.Context) {
 	}
 	elapsed := now.Sub(a.slideshowLastTick)
 	if elapsed >= interval {
-		if !st.NextImage() {
+		if !a.advanceSlideshow() {
 			st.SlideshowPaused = true
 			a.slideshowLastTick = now
 			c.Toast(a.tr().ToastSlideshowFinished)
@@ -221,6 +352,50 @@ func (a *AppUI) buildSlideshowHUD(c *myui.Context) bool {
 			myui.Box(c).Size(6.5, 6.5).Radius(3.25).Background(dotCol).Shrink(0)
 			myui.Text(c, lbl).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 
+			secTip := tr.SetSlideshowSecTitle
+			secStep := func(key, sym string, delta int) {
+				limit := (delta < 0 && st.Settings.SlideshowInterval <= slideshowIntervalMin) ||
+					(delta > 0 && st.Settings.SlideshowInterval >= slideshowIntervalMax)
+				b := myui.Box(c.Key(key)).Size(22, 22).Center().Shrink(0).
+					Tooltip(secTip).Label(secTip + " " + sym)
+				if limit {
+					b.Opacity(0.35)
+				} else {
+					b.Cursor(myui.CursorPointer)
+					StyleMattePill(b, RadiusControl, false, b.Hovered())
+				}
+				b.Children(func() {
+					if delta < 0 {
+						myui.Icon(c, IconMinus).Size(10, 10).TextColor(ColorTextPrimary)
+					} else {
+						myui.Icon(c, IconPlus).Size(10, 10).TextColor(ColorTextPrimary)
+					}
+				})
+				if !limit && b.Clicked() {
+					a.adjustSlideshowInterval(delta)
+					c.After(time.Duration(max(st.Settings.SlideshowInterval, slideshowIntervalMin)) * time.Second)
+				}
+			}
+			myui.Row(c.Key("ss-interval")).Gap(2).AlignItems(myui.Center).Shrink(0).Children(func() {
+				secStep("ss-interval-dec", "-", -1)
+				secStep("ss-interval-inc", "+", +1)
+			})
+
+			shuffleOn := st.Settings.SlideshowShuffle
+			shBtn := myui.Box(c.Key("ss-shuffle")).Size(24, 24).Center().Cursor(myui.CursorPointer).
+				Tooltip(tr.SetSlideshowShuffleTitle).Label(tr.SetSlideshowShuffleTitle)
+			StyleMattePill(shBtn, RadiusControl, shuffleOn, shBtn.Hovered())
+			shBtn.Children(func() {
+				col := ColorTextSecondary
+				if shuffleOn {
+					col = ColorAccentBright
+				}
+				myui.Icon(c, IconReset).Size(11, 11).TextColor(col)
+			})
+			if shBtn.Clicked() {
+				a.toggleSlideshowShuffle()
+			}
+
 			playLbl := "⏸"
 			if st.SlideshowPaused {
 				playLbl = "▶"
@@ -240,8 +415,7 @@ func (a *AppUI) buildSlideshowHUD(c *myui.Context) bool {
 				myui.Icon(c, IconWinClose).Size(9.5, 9.5).TextColor(ColorTextSecondary)
 			})
 			if stopBtn.Clicked() {
-				st.SlideshowActive = false
-				st.SlideshowPaused = false
+				a.stopSlideshow()
 			}
 		})
 	})
@@ -298,6 +472,7 @@ func (a *AppUI) buildAnimOrPageInlineControls(
 	if player == nil {
 		return false
 	}
+	syncAnimPlayerRate(player, st.EffectiveAnimSpeed())
 	playing := player.Playing()
 	ins := asset.AnimInfo()
 	hasMultiFrames := ins != nil && ins.FrameCount() > 1
@@ -391,6 +566,32 @@ func (a *AppUI) buildAnimOrPageInlineControls(
 					TextColor(ColorTextSecondary).NoWrap().Shrink(0)
 			})
 
+			if availW >= 170 {
+				speed := st.EffectiveAnimSpeed()
+				speedTxt := formatAnimSpeed(speed)
+				spBtn := myui.Box(c.Key("anim-speed")).
+					MinWidth(34).Height(iconSize).Padding(0, 6).Margin(0, 0, 0, 2).Center().Shrink(0).
+					Radius(bottomDockBtnRadius).Cursor(myui.CursorPointer).
+					Tooltip(tr.AnimSpeedTip).Label(tr.AnimSpeedLabel + " " + speedTxt)
+				spHov := spBtn.Hovered()
+				if math.Abs(speed-1) > 1e-6 {
+					spBtn.Background(ColorActiveNeutralBg).Border(1, ColorActiveNeutralBorder)
+				} else if spHov {
+					spBtn.Background(ColorPillHover)
+				}
+				spBtn.Children(func() {
+					fg := ColorTextSecondary
+					if spHov || math.Abs(speed-1) > 1e-6 {
+						fg = ColorTextPrimary
+					}
+					myui.Text(c, speedTxt).FontSize(11).Font(FontMono).FontWeight(600).FontFeatures("tnum").TextColor(fg).NoWrap()
+				})
+				if spBtn.Clicked() {
+					a.cycleAnimSpeed(c)
+					a.wakeChrome()
+				}
+			}
+
 			if expandT > 0.01 {
 				prevSlot := myui.Row(c.Key("anim-prev-slot")).
 					Width((iconSize + 2) * expandT).Height(iconSize).
@@ -427,11 +628,11 @@ func (a *AppUI) buildAnimOrPageInlineControls(
 
 			// Interactive Fluent timeline scrubber (revealed on hover/drag strictly within available left budget).
 			if canExpandScrubber && expandT > 0.01 {
-				scrubW := float32(108)
-				if availW < 280 {
-					scrubW = 92
+				scrubW := float32(96)
+				if availW < 360 {
+					scrubW = 78
 				}
-				const scrubGap = float32(10)
+				const scrubGap = float32(8)
 				const knobR = float32(4.5)
 				scrubSlot := myui.Row(c.Key("anim-scrubber-slot")).
 					Width((scrubGap + scrubW) * expandT).Height(iconSize).
@@ -499,6 +700,28 @@ func (a *AppUI) buildAnimOrPageInlineControls(
 					})
 				})
 			}
+
+			// Frame extraction: export current frame / all frames as PNG (revealed with the expanded capsule).
+			if availW >= 310 && expandT > 0.01 {
+				expSlot := myui.Row(c.Key("anim-export-slot")).
+					Width((iconSize*2 + 10) * expandT).Height(iconSize).
+					Padding(0, 0, 0, 6).Gap(2).AlignItems(myui.Center).Clip().Shrink(0)
+				if expandT < 0.999 {
+					expSlot.Opacity(expandT)
+				}
+				if expandT < 0.5 {
+					expSlot.IgnoreInput(true)
+				}
+				expSlot.Children(func() {
+					curTip := fmt.Sprintf(tr.AnimFrameFmt, curIdx+1, total) + " · " + tr.MenuSaveAs
+					if animStepBtn(c, "anim-export-cur", IconSave, iconSize, curTip).Clicked() {
+						a.exportCurrentAnimFrame()
+					}
+					if animStepBtn(c, "anim-export-all", IconDownload, iconSize, tr.AnimExportFramesTip).Clicked() {
+						a.exportAllAnimFrames()
+					}
+				})
+			}
 		}
 	})
 
@@ -520,4 +743,213 @@ func animStepBtn(c *myui.Context, key string, ico *myui.SVG, size float32, tip s
 		myui.Icon(c, ico).Size(12.5, 12.5).TextColor(fg)
 	})
 	return btn
+}
+
+// formatAnimSpeed renders a playback multiplier as a compact capsule label (0.25× / 0.5× / 1× / 1.5× / 2×).
+func formatAnimSpeed(speed float64) string {
+	return strconv.FormatFloat(speed, 'g', -1, 64) + "×"
+}
+
+// syncAnimPlayerRate keeps a player's rate in step with State.AnimSpeed so frame delays scale by the multiplier.
+func syncAnimPlayerRate(player *myui.VideoPlayer, speed float64) {
+	if player == nil || speed <= 0 {
+		return
+	}
+	if math.Abs(player.Rate()-speed) > 1e-6 {
+		player.SetRate(speed)
+	}
+}
+
+// cycleAnimSpeed advances State.AnimSpeed through 0.25× → 0.5× → 1× → 1.5× → 2× and applies it
+// to the active animation player(s), including both Compare slots.
+func (a *AppUI) cycleAnimSpeed(c *myui.Context) float64 {
+	st := a.State
+	speed := st.CycleAnimSpeed()
+	if st.Compare.Active {
+		for _, slot := range []app.CompareSlot{app.CompareSlotA, app.CompareSlotB} {
+			if _, asset, _ := st.CompareAsset(slot); asset != nil && asset.AnimDecoder != nil {
+				syncAnimPlayerRate(asset.EnsurePlayer(), speed)
+			}
+		}
+	} else if _, asset, _ := st.CurrentAsset(); asset != nil && asset.AnimDecoder != nil {
+		syncAnimPlayerRate(asset.EnsurePlayer(), speed)
+	}
+	msg := fmt.Sprintf(a.tr().ToastAnimSpeedFmt, speed)
+	if c != nil {
+		c.Toast(msg)
+	} else {
+		a.pushToast(msg)
+	}
+	return speed
+}
+
+// activeAnimAsset returns the animated asset in focus (Compare focus slot or the current image).
+func (a *AppUI) activeAnimAsset() *decoder.Asset {
+	st := a.State
+	var asset *decoder.Asset
+	if st.Compare.Active {
+		_, asset, _ = st.CompareAsset(st.Compare.Focus)
+	} else {
+		_, asset, _ = st.CurrentAsset()
+	}
+	if asset == nil || asset.AnimDecoder == nil {
+		return nil
+	}
+	return asset
+}
+
+// exportCurrentAnimFrame asks for a destination folder and exports the paused / current frame as PNG.
+func (a *AppUI) exportCurrentAnimFrame() bool {
+	return a.pickAnimExportDir(false)
+}
+
+// exportAllAnimFrames asks for a destination folder and exports every frame as a numbered PNG sequence.
+func (a *AppUI) exportAllAnimFrames() bool {
+	return a.pickAnimExportDir(true)
+}
+
+func (a *AppUI) pickAnimExportDir(all bool) bool {
+	st := a.State
+	if st.Host == nil || a.activeAnimAsset() == nil || a.w2b().play.animExportBusy {
+		return false
+	}
+	st.Host.OpenFolderDialog(func(dir string) {
+		if dir != "" {
+			a.exportAnimFramesToDir(dir, all)
+		}
+	})
+	return true
+}
+
+func animExportStem(path string) string {
+	name := sanitizeExportFileName(archive.DisplayName(path))
+	stem := strings.TrimSuffix(name, filepath.Ext(name))
+	if stem == "" {
+		stem = "frame"
+	}
+	return stem
+}
+
+func uniqueAnimExportDir(parent, base string) string {
+	cand := filepath.Join(parent, base)
+	if _, err := os.Lstat(cand); os.IsNotExist(err) {
+		return cand
+	}
+	for i := 2; i < 10000; i++ {
+		cand = filepath.Join(parent, fmt.Sprintf("%s (%d)", base, i))
+		if _, err := os.Lstat(cand); os.IsNotExist(err) {
+			return cand
+		}
+	}
+	return filepath.Join(parent, fmt.Sprintf("%s-%d", base, time.Now().UnixNano()))
+}
+
+// writeAnimFramePNG encodes img as PNG into dir/name (never overwriting existing files).
+func writeAnimFramePNG(dir, name string, img image.Image) (string, error) {
+	if img == nil {
+		return "", errors.New("empty frame")
+	}
+	data, err := editor.EncodeWithOptions(img, ".png", editor.ExportOptions{})
+	if err != nil {
+		return "", err
+	}
+	dst := uniqueBatchOutputPath(dir, name)
+	if err := editor.SaveOverwriteAtomic(dst, data); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+// exportAnimFrameSequence writes frames idxs of ins into dir as <stem>_0001.png … honoring ctx.
+func exportAnimFrameSequence(ctx context.Context, ins decoder.AnimInspector, dir, stem string, idxs []int) (int, error) {
+	if ins == nil {
+		return 0, errors.New("no animation")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return 0, err
+	}
+	width := max(len(strconv.Itoa(ins.FrameCount())), 4)
+	written := 0
+	var errs []error
+	for _, idx := range idxs {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
+		}
+		img := ins.FrameImageAt(idx)
+		name := fmt.Sprintf("%s_%0*d.png", stem, width, idx+1)
+		if _, err := writeAnimFramePNG(dir, name, img); err != nil {
+			errs = append(errs, fmt.Errorf("frame %d: %w", idx+1, err))
+			continue
+		}
+		written++
+	}
+	return written, errors.Join(errs...)
+}
+
+// exportAnimFramesToDir exports the current frame (all=false) or every frame into a "<name>_frames"
+// sub-folder (all=true) of dir, asynchronously on desktop hosts, then posts a toast.
+func (a *AppUI) exportAnimFramesToDir(dir string, all bool) bool {
+	asset := a.activeAnimAsset()
+	ps := &a.w2b().play
+	if asset == nil || dir == "" || ps.animExportBusy {
+		return false
+	}
+	ins := asset.AnimInfo()
+	if ins == nil || ins.FrameCount() <= 0 {
+		return false
+	}
+	tr := a.tr()
+	stem := animExportStem(asset.Path)
+	var job func() (int, string, error)
+	if all {
+		outDir := uniqueAnimExportDir(dir, stem+"_frames")
+		n := ins.FrameCount()
+		idxs := make([]int, n)
+		for i := range idxs {
+			idxs[i] = i
+		}
+		job = func() (int, string, error) {
+			written, err := exportAnimFrameSequence(context.Background(), ins, outDir, stem, idxs)
+			return written, outDir, err
+		}
+	} else {
+		var pos time.Duration
+		if asset.Player != nil {
+			pos = asset.Player.Position()
+		}
+		idx := ins.FrameIndexAt(pos)
+		frame := asset.CurrentAnimFrame(pos)
+		width := max(len(strconv.Itoa(ins.FrameCount())), 4)
+		name := fmt.Sprintf("%s_frame_%0*d.png", stem, width, idx+1)
+		job = func() (int, string, error) {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return 0, dir, err
+			}
+			if _, err := writeAnimFramePNG(dir, name, frame); err != nil {
+				return 0, dir, err
+			}
+			return 1, dir, nil
+		}
+	}
+	finish := func(n int, outDir string, err error) {
+		ps.animExportBusy = false
+		if n > 0 {
+			a.pushToast(fmt.Sprintf(tr.ToastAnimFramesExportedFmt, n, filepath.Base(outDir)))
+		}
+		if err != nil {
+			a.pushToastError(tr.ToastAnimFramesFailed + err.Error())
+		}
+	}
+	ps.animExportBusy = true
+	host := a.State.Host
+	if host == nil || a.shellExtras() == nil {
+		finish(job())
+		return true
+	}
+	go func() {
+		n, outDir, err := job()
+		host.Update(func() { finish(n, outDir, err) })
+	}()
+	return true
 }

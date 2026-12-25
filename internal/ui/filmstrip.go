@@ -292,14 +292,12 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 						}
 					}
 				}
-				if !st.Compare.Active && idx != curIdx {
+				if !st.Compare.Active {
 					fMenu := myui.ContextMenuBase(c, item, a.compareUI.itemCtxOpenPtr("fs:"+p))
 					fMenu.Popup(func(panel myui.Element) {
-						panel.Width(210).Padding(ctxMenuPanelPad).Gap(1)
+						panel.Width(232).Padding(ctxMenuPanelPad).Gap(1)
 						a.styleAcrylicPopover(panel, ctxMenuPanelRadius)
-						if ctxMenuItem(c, fMenu.Item(), IconCompare, a.tr().MenuCompareWithCur, "", false, false).Clicked() {
-							st.EnterCompareWith(p)
-						}
+						a.buildItemQuickMenu(c, fMenu, p, false)
 					})
 				}
 			}
