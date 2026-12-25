@@ -6,11 +6,13 @@ import (
 	"os"
 	"syscall"
 	"unsafe"
+
+	"aicsiy/internal/wincom"
 )
 
 var (
-	user32ICC                       = syscall.NewLazyDLL("user32.dll")
-	gdi32ICC                        = syscall.NewLazyDLL("gdi32.dll")
+	user32ICC                       = wincom.DLL("user32.dll")
+	gdi32ICC                        = wincom.DLL("gdi32.dll")
 	procMonitorFromWin              = user32ICC.NewProc("MonitorFromWindow")
 	procGetMonitorInfo              = user32ICC.NewProc("GetMonitorInfoW")
 	procGetDisplayConfigBufSizes    = user32ICC.NewProc("GetDisplayConfigBufferSizes")
@@ -135,63 +137,79 @@ func MonitorDisplayColorInfo(hwnd uintptr) (icc []byte, sdrWhiteNits float32, de
 			deviceInfoGetSourceName       = 1
 			deviceInfoGetAdvancedColorInf = 9
 			deviceInfoGetSDRWhite         = 11
+			errInsufficientBuffer         = 122
 		)
-		var numPaths, numModes uint32
-		if r, _, _ := procGetDisplayConfigBufSizes.Call(
-			qdcOnlyActivePaths,
-			uintptr(unsafe.Pointer(&numPaths)),
-			uintptr(unsafe.Pointer(&numModes)),
-		); r == 0 && numPaths > 0 && numPaths <= 128 {
-			paths := make([]displayConfigPathInfo, numPaths)
-			modes := make([]displayConfigModeInfo, max(numModes, 1))
-			if r, _, _ := procQueryDisplayConfig.Call(
+		var paths []displayConfigPathInfo
+		var numPaths uint32
+		// Retry up to 3 times if a display hot-plug changes topology between buffer-size query and read.
+		for attempt := 0; attempt < 3; attempt++ {
+			var numModes uint32
+			r, _, _ := procGetDisplayConfigBufSizes.Call(
 				qdcOnlyActivePaths,
 				uintptr(unsafe.Pointer(&numPaths)),
-				uintptr(unsafe.Pointer(&paths[0])),
 				uintptr(unsafe.Pointer(&numModes)),
-				uintptr(unsafe.Pointer(&modes[0])),
+			)
+			if r != 0 || numPaths == 0 || numPaths > 128 {
+				paths = nil
+				break
+			}
+			candPaths := make([]displayConfigPathInfo, numPaths)
+			candModes := make([]displayConfigModeInfo, max(numModes, 1))
+			qr, _, _ := procQueryDisplayConfig.Call(
+				qdcOnlyActivePaths,
+				uintptr(unsafe.Pointer(&numPaths)),
+				uintptr(unsafe.Pointer(&candPaths[0])),
+				uintptr(unsafe.Pointer(&numModes)),
+				uintptr(unsafe.Pointer(&candModes[0])),
 				0,
-			); r == 0 {
-				for i := uint32(0); i < numPaths; i++ {
-					p := paths[i]
-					if devName != "" {
-						var srcName displayConfigSourceDeviceName
-						srcName.Header.Type = deviceInfoGetSourceName
-						srcName.Header.Size = uint32(unsafe.Sizeof(srcName))
-						srcName.Header.AdapterID = p.SourceInfo.AdapterID
-						srcName.Header.ID = p.SourceInfo.ID
-						if rr, _, _ := procDisplayConfigGetDeviceInfo.Call(uintptr(unsafe.Pointer(&srcName))); rr != 0 {
-							continue
-						}
-						if syscall.UTF16ToString(srcName.ViewGdiDeviceName[:]) != devName {
-							continue
-						}
-					}
-					var adv displayConfigGetAdvancedColorInfo
-					adv.Header.Type = deviceInfoGetAdvancedColorInf
-					adv.Header.Size = uint32(unsafe.Sizeof(adv))
-					adv.Header.AdapterID = p.TargetInfo.AdapterID
-					adv.Header.ID = p.TargetInfo.ID
-					if rr, _, _ := procDisplayConfigGetDeviceInfo.Call(uintptr(unsafe.Pointer(&adv))); rr == 0 {
-						if adv.Value&0x2 != 0 {
-							sysCM = true
-						}
-					}
-					var sdr displayConfigSDRWhiteLevel
-					sdr.Header.Type = deviceInfoGetSDRWhite
-					sdr.Header.Size = uint32(unsafe.Sizeof(sdr))
-					sdr.Header.AdapterID = p.TargetInfo.AdapterID
-					sdr.Header.ID = p.TargetInfo.ID
-					if rr, _, _ := procDisplayConfigGetDeviceInfo.Call(uintptr(unsafe.Pointer(&sdr))); rr == 0 && sdr.SDRWhiteLevel > 0 {
-						nits := float32(sdr.SDRWhiteLevel) * 80.0 / 1000.0
-						if nits >= 80.0 && nits <= 600.0 {
-							sdrWhiteNits = nits
-						}
-					}
-					if devName != "" {
-						break
-					}
+			)
+			if qr == 0 {
+				paths = candPaths[:numPaths]
+				break
+			}
+			if qr != errInsufficientBuffer {
+				paths = nil
+				break
+			}
+		}
+		for i := range paths {
+			p := paths[i]
+			if devName != "" {
+				var srcName displayConfigSourceDeviceName
+				srcName.Header.Type = deviceInfoGetSourceName
+				srcName.Header.Size = uint32(unsafe.Sizeof(srcName))
+				srcName.Header.AdapterID = p.SourceInfo.AdapterID
+				srcName.Header.ID = p.SourceInfo.ID
+				if rr, _, _ := procDisplayConfigGetDeviceInfo.Call(uintptr(unsafe.Pointer(&srcName))); rr != 0 {
+					continue
 				}
+				if syscall.UTF16ToString(srcName.ViewGdiDeviceName[:]) != devName {
+					continue
+				}
+			}
+			var adv displayConfigGetAdvancedColorInfo
+			adv.Header.Type = deviceInfoGetAdvancedColorInf
+			adv.Header.Size = uint32(unsafe.Sizeof(adv))
+			adv.Header.AdapterID = p.TargetInfo.AdapterID
+			adv.Header.ID = p.TargetInfo.ID
+			if rr, _, _ := procDisplayConfigGetDeviceInfo.Call(uintptr(unsafe.Pointer(&adv))); rr == 0 {
+				if adv.Value&0x2 != 0 {
+					sysCM = true
+				}
+			}
+			var sdr displayConfigSDRWhiteLevel
+			sdr.Header.Type = deviceInfoGetSDRWhite
+			sdr.Header.Size = uint32(unsafe.Sizeof(sdr))
+			sdr.Header.AdapterID = p.TargetInfo.AdapterID
+			sdr.Header.ID = p.TargetInfo.ID
+			if rr, _, _ := procDisplayConfigGetDeviceInfo.Call(uintptr(unsafe.Pointer(&sdr))); rr == 0 && sdr.SDRWhiteLevel > 0 {
+				nits := float32(sdr.SDRWhiteLevel) * 80.0 / 1000.0
+				if nits >= 80.0 && nits <= 600.0 {
+					sdrWhiteNits = nits
+				}
+			}
+			if devName != "" {
+				break
 			}
 		}
 	}

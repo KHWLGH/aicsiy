@@ -29,6 +29,10 @@ func PrintImageFileWait(_ string) error {
 	return fmt.Errorf("print not supported on this OS")
 }
 
+func PrintImageFileToPrinterWait(_, _ string) error {
+	return fmt.Errorf("print not supported on this OS")
+}
+
 func ShowOpenWithDialog(_ uintptr, _ string) error {
 	return fmt.Errorf("open-with dialog not supported on this OS")
 }

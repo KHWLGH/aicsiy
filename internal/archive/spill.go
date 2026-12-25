@@ -52,7 +52,12 @@ func NewSpillCache(encrypted bool, maxBytes int64) (*SpillCache, error) {
 	if _, err := rand.Read(rnd[:]); err != nil {
 		return nil, err
 	}
-	dirName := fmt.Sprintf("%s%d-%s", tempDirPrefix, os.Getpid(), hex.EncodeToString(rnd[:]))
+	var dirName string
+	if startTok := currentProcessStartToken(); startTok > 0 {
+		dirName = fmt.Sprintf("%s%d-%d-%s", tempDirPrefix, os.Getpid(), startTok, hex.EncodeToString(rnd[:]))
+	} else {
+		dirName = fmt.Sprintf("%s%d-%s", tempDirPrefix, os.Getpid(), hex.EncodeToString(rnd[:]))
+	}
 	dir := filepath.Join(os.TempDir(), dirName)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -406,33 +411,77 @@ func (sc *SpillCache) Close() {
 	}
 }
 
+// parseSpillDirOwner extracts the PID and optional process creation timestamp token from
+// a spill directory name:
+//   - new format:    "aicsiy-arc-<pid>-<createTS>-<rnd>"
+//   - legacy format: "aicsiy-arc-<pid>-<rnd>"
+func parseSpillDirOwner(name string) (pid int, startToken int64, ok bool) {
+	if !strings.HasPrefix(name, tempDirPrefix) {
+		return 0, 0, false
+	}
+	rest := strings.TrimPrefix(name, tempDirPrefix)
+	parts := strings.Split(rest, "-")
+	switch len(parts) {
+	case 2:
+		if parts[0] == "" || parts[1] == "" {
+			return 0, 0, false
+		}
+		p, err := strconv.Atoi(parts[0])
+		if err != nil || p <= 0 {
+			return 0, 0, false
+		}
+		return p, 0, true
+	case 3:
+		if parts[0] == "" || parts[1] == "" || parts[2] == "" {
+			return 0, 0, false
+		}
+		p, err := strconv.Atoi(parts[0])
+		if err != nil || p <= 0 {
+			return 0, 0, false
+		}
+		ts, err := strconv.ParseInt(parts[1], 10, 64)
+		if err != nil || ts <= 0 {
+			return 0, 0, false
+		}
+		return p, ts, true
+	default:
+		return 0, 0, false
+	}
+}
+
 // CleanupStaleTempDirs removes leftover aicsiy-arc-* temp directories belonging to dead processes
-// so unexpected crashes never leave orphaned cache files behind while never touching live instances.
+// (or recycled PIDs whose creation timestamp no longer matches) so unexpected crashes never leave
+// orphaned cache files behind while never touching live instances.
 func CleanupStaleTempDirs() {
-	tmpRoot := os.TempDir()
+	cleanupStaleTempDirsIn(os.TempDir())
+}
+
+func cleanupStaleTempDirsIn(tmpRoot string) {
 	entries, err := os.ReadDir(tmpRoot)
 	if err != nil {
 		return
 	}
 	myPID := os.Getpid()
+	myStart := currentProcessStartToken()
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
 		}
 		name := e.Name()
-		if !strings.HasPrefix(name, tempDirPrefix) {
+		pid, startTok, ok := parseSpillDirOwner(name)
+		if !ok {
 			continue
 		}
-		rest := strings.TrimPrefix(name, tempDirPrefix)
-		dash := strings.IndexByte(rest, '-')
-		if dash <= 0 {
+		if pid == myPID {
+			// Legacy format or matching creation timestamp belongs to this running process.
+			if startTok <= 0 || myStart <= 0 || startTok == myStart {
+				continue
+			}
+			// Same PID but different creation timestamp: our process recycled a crashed instance's PID.
+			_ = os.RemoveAll(filepath.Join(tmpRoot, name))
 			continue
 		}
-		pid, err := strconv.Atoi(rest[:dash])
-		if err != nil || pid == myPID {
-			continue
-		}
-		if !isProcessAlive(pid) {
+		if !isSpillOwnerAlive(pid, startTok) {
 			_ = os.RemoveAll(filepath.Join(tmpRoot, name))
 		}
 	}

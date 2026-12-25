@@ -23,10 +23,42 @@ $build = Join-Path $repoRoot 'build'
 $binary = Join-Path $build 'aicsiy.exe'
 $version = (Get-Item -LiteralPath $binary).VersionInfo.ProductVersion
 $setup = Join-Path $build "aicsiy-v$version-windows-amd64-setup.exe"
+$portableZip = Join-Path $build "aicsiy-v$version-windows-amd64-portable.zip"
 $manifest = Get-Content -LiteralPath (Join-Path $build 'winget\aicsiy.aicsiy.installer.yaml') -Raw
 $hash = (Get-FileHash -LiteralPath $setup).Hash
 if (($manifest -split "`n" | Where-Object { $_.Trim() -eq "InstallerSha256: $hash" }).Count -ne 2) {
-    throw 'Winget installer hashes do not match the installer'
+    throw 'Winget x64 installer hashes do not match the installer'
+}
+$arm64Setup = Join-Path $build "aicsiy-v$version-windows-arm64-setup.exe"
+if (Test-Path -LiteralPath $arm64Setup -PathType Leaf) {
+    $armHash = (Get-FileHash -LiteralPath $arm64Setup).Hash
+    if (($manifest -split "`n" | Where-Object { $_.Trim() -eq "InstallerSha256: $armHash" }).Count -ne 2) {
+        throw 'Winget arm64 installer hashes do not match the arm64 installer'
+    }
+}
+$hasThumbDll = Test-Path -LiteralPath (Join-Path $build 'aicsiy-thumb.dll') -PathType Leaf
+$hasRawDll = Test-Path -LiteralPath (Join-Path $build 'aicsiy-raw.dll') -PathType Leaf
+if ((Test-Path -LiteralPath $portableZip -PathType Leaf) -and $hasThumbDll) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $z = [System.IO.Compression.ZipFile]::OpenRead($portableZip)
+    try {
+        $entryNames = @($z.Entries | ForEach-Object { $_.FullName })
+        if ($entryNames -notcontains 'aicsiy-thumb.dll') {
+            throw 'Portable ZIP is missing aicsiy-thumb.dll'
+        }
+        if ($hasRawDll -and ($entryNames -notcontains 'aicsiy-raw.dll')) {
+            throw 'Portable ZIP is missing aicsiy-raw.dll'
+        }
+    } finally {
+        $z.Dispose()
+    }
+}
+$issText = Get-Content -LiteralPath (Join-Path $repoRoot 'packaging\aicsiy.iss') -Raw
+if ($issText -match 'HasWICDecoderForExt') {
+    throw 'packaging/aicsiy.iss still contains dead function HasWICDecoderForExt'
+}
+if ($issText -notmatch 'ShellThumbScopeArg') {
+    throw 'packaging/aicsiy.iss missing /ALLUSERS ShellThumbScopeArg scope routing'
 }
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F6B2D59-4C7A-4A9E-9D1C-5E7A8F2A1C01}_is1'
 $capabilities = 'HKCU:\Software\aicsiy\Capabilities'
@@ -59,8 +91,6 @@ New-Item -ItemType Directory -Path $testDir | Out-Null
 $installDir = Join-Path $testDir 'Installed App'
 $installed = Join-Path $installDir 'aicsiy.exe'
 $uninstaller = Join-Path $installDir 'unins000.exe'
-$hasThumbDll = Test-Path -LiteralPath (Join-Path $build 'aicsiy-thumb.dll') -PathType Leaf
-$hasRawDll = Test-Path -LiteralPath (Join-Path $build 'aicsiy-raw.dll') -PathType Leaf
 $taskList = if ($hasThumbDll) { '/TASKS=registerassoc,shellthumb' } else { '/TASKS=registerassoc' }
 $options = @('/CURRENTUSER', '/NOICONS', $taskList, ('/DIR="' + $installDir + '"'))
 try {
@@ -101,6 +131,16 @@ try {
     if ($command -ne ('"' + $installed + '" "%1"') -or
         (Get-ItemPropertyValue -LiteralPath $registeredApps -Name aicsiy) -ne 'Software\aicsiy\Capabilities') {
         throw 'Invalid Windows registration or open command'
+    }
+    $printToCmd = (Get-Item -LiteralPath "$classKey\shell\printto\command").GetValue('')
+    if ($printToCmd -ne ('"' + $installed + '" --print-to "%1" "%2"')) {
+        throw "Unexpected printto command: $printToCmd"
+    }
+    foreach ($comicExt in @('.cbz', '.cbr', '.cb7')) {
+        $cw = Get-Item -LiteralPath "HKCU:\Software\Classes\$comicExt\OpenWithProgids"
+        if ($cw.GetValueNames() -notcontains 'aicsiy.ImageFile') {
+            throw "Missing OpenWithProgids registration for comic archive $comicExt"
+        }
     }
     $associations = Get-Item -LiteralPath "$capabilities\FileAssociations"
     $extensions = $associations.GetValueNames()

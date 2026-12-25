@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"syscall"
 	"unsafe"
+
+	"aicsiy/internal/wincom"
 )
 
 const createNoWindow = 0x08000000
@@ -18,8 +20,8 @@ func configureCommand(cmd *exec.Cmd) {
 }
 
 var (
-	modAdvapi32           = syscall.NewLazyDLL("advapi32.dll")
-	modKernel32           = syscall.NewLazyDLL("kernel32.dll")
+	modAdvapi32           = wincom.DLL("advapi32.dll")
+	modKernel32           = wincom.DLL("kernel32.dll")
 	procRegOpenKeyExW     = modAdvapi32.NewProc("RegOpenKeyExW")
 	procRegQueryValW      = modAdvapi32.NewProc("RegQueryValueExW")
 	procRegCloseKey       = modAdvapi32.NewProc("RegCloseKey")

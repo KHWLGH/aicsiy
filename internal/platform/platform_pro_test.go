@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -117,5 +118,24 @@ func TestCompareSemverAndUpdateCheck(t *testing.T) {
 
 	if err := OpenExternalURL("javascript:alert(1)"); err == nil {
 		t.Fatal("expected OpenExternalURL to reject non-HTTPS scheme")
+	}
+}
+
+func TestNoUnsafeNewLazyDLLInPlatformPackage(t *testing.T) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(".", e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "syscall.NewLazyDLL") {
+			t.Fatalf("%s still uses unsafe syscall.NewLazyDLL (CWE-427); must use wincom.DLL", e.Name())
+		}
 	}
 }

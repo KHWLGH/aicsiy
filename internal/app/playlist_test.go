@@ -577,3 +577,55 @@ func TestSupportedFormatGroupsAndExportExts(t *testing.T) {
 		t.Fatalf("SupportedExportExts() len = %d, want 11 (%v)", len(exportExts), exportExts)
 	}
 }
+
+func TestPlaylistAsyncOpenSortAndSymlinkHandling(t *testing.T) {
+	dir := t.TempDir()
+	p1 := filepath.Join(dir, "img10.png")
+	p2 := filepath.Join(dir, "img2.png")
+	if err := os.WriteFile(p1, make([]byte, 1200), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p2, make([]byte, 300), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pl, cur, err := OpenAsync(context.Background(), dir, SortByName, false)
+	if err != nil || cur == "" || pl == nil || pl.Len() != 2 {
+		t.Fatalf("OpenAsync(dir) = (%v, %q, %v)", pl, cur, err)
+	}
+	if filepath.Base(pl.Files()[0]) != "img2.png" || filepath.Base(pl.Files()[1]) != "img10.png" {
+		t.Fatalf("OpenAsync natural order mismatch: %v", pl.Files())
+	}
+
+	// OpenListAsync honors cancellation and sorting.
+	plList, first := OpenListAsync(context.Background(), []string{dir}, SortBySize, true)
+	if plList == nil || filepath.Base(first) != "img10.png" {
+		t.Fatalf("OpenListAsync(SortBySize, desc) = %q, want img10.png", first)
+	}
+
+	// SortSnapshotAsync re-sorts off UI thread without mutating original slice.
+	snap, ok := SortSnapshotAsync(context.Background(), pl.Files(), pl.meta, SortBySize, true)
+	if !ok || len(snap.Files) != 2 || filepath.Base(snap.Files[0]) != "img10.png" {
+		t.Fatalf("SortSnapshotAsync(SortBySize, desc) = (%v, %v)", snap.Files, ok)
+	}
+
+	// Broken symlink & valid file symlink handling (best-effort on Windows without Developer Mode).
+	linkValid := filepath.Join(dir, "z_link.png")
+	linkBroken := filepath.Join(dir, "z_broken.png")
+	if err := os.Symlink(p1, linkValid); err == nil {
+		_ = os.Symlink(filepath.Join(dir, "does_not_exist.png"), linkBroken)
+		plSym := NewPlaylist()
+		if _, err := plSym.Open(dir); err != nil {
+			t.Fatal(err)
+		}
+		if plSym.IndexOf(linkBroken) >= 0 {
+			t.Fatalf("broken symlink %s should be filtered out", linkBroken)
+		}
+		if plSym.IndexOf(linkValid) < 0 {
+			t.Fatalf("valid symlink %s should be included", linkValid)
+		}
+		if fm := plSym.meta[linkValid]; fm.size != 1200 {
+			t.Fatalf("symlink size = %d, want target size 1200", fm.size)
+		}
+	}
+}

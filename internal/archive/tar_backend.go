@@ -13,11 +13,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding"
 )
 
 const (
 	maxTarSpillEntryBytes int64 = 32 << 20 // Cap eager spill prefill per entry to 32 MiB
-	tarCursorIdleTimeout        = 2 * time.Second
+	maxTarMemPrefillBytes int64 = 32 << 20 // Cap temporary RAM buffer for non-UTF-8 tar entries awaiting joint encoding vote
+	tarCursorIdleTimeout        = 25 * time.Second
 )
 
 type tarEntryLoc struct {
@@ -26,9 +30,12 @@ type tarEntryLoc struct {
 }
 
 type tarBackend struct {
-	archivePath string
-	compression string // "none", "gzip", "bzip2", "xz", "zstd"
-	cli         CLIInfo
+	archivePath    string
+	compression    string // "none", "gzip", "bzip2", "xz", "zstd"
+	cli            CLIInfo
+	enc            encoding.Encoding
+	forceUTF8      bool
+	hasEncOverride bool
 
 	mu          sync.Mutex
 	streamMu    sync.Mutex // Serializes sequential scans and persistent forward cursor on compressed tar streams
@@ -53,6 +60,18 @@ func openTarBackend(
 	spillQuotaBytes int64,
 	filter func(string) bool,
 ) (Backend, error) {
+	return openTarBackendWithEncoding(ctx, archivePath, compression, customCLI, "", spillQuotaBytes, filter)
+}
+
+func openTarBackendWithEncoding(
+	ctx context.Context,
+	archivePath string,
+	compression string,
+	customCLI string,
+	encodingOverride string,
+	spillQuotaBytes int64,
+	filter func(string) bool,
+) (Backend, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -66,19 +85,32 @@ func openTarBackend(
 	}
 
 	if compression == "none" {
-		return openUncompressedTar(ctx, archivePath, filter)
+		return openUncompressedTarWithEncoding(ctx, archivePath, encodingOverride, filter)
 	}
-	return openCompressedTar(ctx, archivePath, compression, cli, spillQuotaBytes, filter)
+	return openCompressedTarWithEncoding(ctx, archivePath, compression, cli, encodingOverride, spillQuotaBytes, filter)
 }
 
 func openUncompressedTar(ctx context.Context, archivePath string, filter func(string) bool) (Backend, error) {
+	return openUncompressedTarWithEncoding(ctx, archivePath, "", filter)
+}
+
+func openUncompressedTarWithEncoding(ctx context.Context, archivePath, encodingOverride string, filter func(string) bool) (Backend, error) {
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return nil, err
 	}
 	tr := tar.NewReader(f)
-	var entries []Entry
-	byPath := make(map[string]tarEntryLoc)
+	type rawTarEntry struct {
+		rawName string
+		size    int64
+		modTime time.Time
+		offset  int64
+	}
+	var rawEntries []rawTarEntry
+	var nonUTF8Names []string
+	overrideEnc, _, _ := parseEncodingOverride(encodingOverride)
+	hasExplicitOverride := overrideEnc != nil
+
 	for {
 		if err := ctx.Err(); err != nil {
 			_ = f.Close()
@@ -95,7 +127,28 @@ func openUncompressedTar(ctx context.Context, archivePath string, filter func(st
 		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA && hdr.Typeflag != 0 {
 			continue
 		}
-		clean, ok := SanitizeInnerPath(hdr.Name)
+		off, serr := f.Seek(0, io.SeekCurrent)
+		if serr != nil {
+			_ = f.Close()
+			return nil, serr
+		}
+		if !hasExplicitOverride && !utf8.ValidString(hdr.Name) {
+			nonUTF8Names = append(nonUTF8Names, hdr.Name)
+		}
+		rawEntries = append(rawEntries, rawTarEntry{
+			rawName: hdr.Name,
+			size:    hdr.Size,
+			modTime: hdr.ModTime,
+			offset:  off,
+		})
+	}
+
+	enc, forceUTF8 := selectArchiveEncoding(encodingOverride, nonUTF8Names)
+	entries := make([]Entry, 0, len(rawEntries))
+	byPath := make(map[string]tarEntryLoc, len(rawEntries))
+	for _, re := range rawEntries {
+		decoded := decodeArchiveEntryName(re.rawName, false, enc, forceUTF8, hasExplicitOverride)
+		clean, ok := SanitizeInnerPath(decoded)
 		if !ok {
 			continue
 		}
@@ -105,26 +158,24 @@ func openUncompressedTar(ctx context.Context, archivePath string, filter func(st
 		if _, dup := byPath[clean]; dup {
 			continue
 		}
-		off, serr := f.Seek(0, io.SeekCurrent)
-		if serr != nil {
-			_ = f.Close()
-			return nil, serr
-		}
 		ent := Entry{
 			Path:    clean,
-			RawName: hdr.Name,
-			Size:    hdr.Size,
-			ModTime: hdr.ModTime,
+			RawName: re.rawName,
+			Size:    re.size,
+			ModTime: re.modTime,
 		}
 		entries = append(entries, ent)
-		byPath[clean] = tarEntryLoc{entry: ent, offset: off}
+		byPath[clean] = tarEntryLoc{entry: ent, offset: re.offset}
 	}
 	return &tarBackend{
-		archivePath: archivePath,
-		compression: "none",
-		file:        f,
-		entries:     entries,
-		byPath:      byPath,
+		archivePath:    archivePath,
+		compression:    "none",
+		enc:            enc,
+		forceUTF8:      forceUTF8,
+		hasEncOverride: hasExplicitOverride,
+		file:           f,
+		entries:        entries,
+		byPath:         byPath,
 	}, nil
 }
 
@@ -152,7 +203,7 @@ func openTarStream(ctx context.Context, archivePath, compression string, cli CLI
 		}
 		return bzip2.NewReader(f), f.Close, nil
 	case "xz", "zstd":
-		cmd := exec.CommandContext(ctx, cli.Path, "x", "-so", "-bd", "-y", "-p", "--", archivePath)
+		cmd := exec.CommandContext(ctx, cli.Path, "x", "-so", "-bd", "-y", "-spd", "-p", "--", safeCLIArchivePath(archivePath))
 		configureCommand(cmd)
 		cmd.Stdin = nil
 		var stderr bytes.Buffer
@@ -189,6 +240,18 @@ func openCompressedTar(
 	spillQuotaBytes int64,
 	filter func(string) bool,
 ) (Backend, error) {
+	return openCompressedTarWithEncoding(ctx, archivePath, compression, cli, "", spillQuotaBytes, filter)
+}
+
+func openCompressedTarWithEncoding(
+	ctx context.Context,
+	archivePath string,
+	compression string,
+	cli CLIInfo,
+	encodingOverride string,
+	spillQuotaBytes int64,
+	filter func(string) bool,
+) (Backend, error) {
 	r, closeStream, err := openTarStream(ctx, archivePath, compression, cli)
 	if err != nil {
 		return nil, err
@@ -197,12 +260,26 @@ func openCompressedTar(
 
 	spill, _ := NewSpillCache(false, spillQuotaBytes)
 	tr := tar.NewReader(r)
-	var entries []Entry
-	byPath := make(map[string]tarEntryLoc)
+
+	overrideEnc, _, _ := parseEncodingOverride(encodingOverride)
+	hasExplicitOverride := overrideEnc != nil
+
+	type scannedTarItem struct {
+		rawName    string
+		cleanUTF8  string // non-empty when already validated & filtered via UTF-8 fast path
+		size       int64
+		modTime    time.Time
+		pendingBuf []byte // buffered payload for non-UTF-8 entry awaiting archive-level encoding vote
+	}
+	var scanned []scannedTarItem
+	var nonUTF8Names []string
+	seenFast := make(map[string]bool)
+
 	var prefillBudget int64 = spillQuotaBytes
 	if prefillBudget <= 0 {
 		prefillBudget = DefaultSpillQuotaBytes
 	}
+	var memBuffered int64
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -224,47 +301,105 @@ func openCompressedTar(
 		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA && hdr.Typeflag != 0 {
 			continue
 		}
-		clean, ok := SanitizeInnerPath(hdr.Name)
-		if !ok {
+
+		if !hasExplicitOverride && utf8.ValidString(hdr.Name) {
+			clean, ok := SanitizeInnerPath(hdr.Name)
+			if !ok {
+				continue
+			}
+			if filter != nil && !filter(clean) {
+				continue
+			}
+			if seenFast[clean] {
+				continue
+			}
+			seenFast[clean] = true
+			// Eagerly populate SpillCache during the initial sequential scan so browsing images
+			// inside .tar.gz/.tar.bz2/.tar.xz/.tar.zst is O(1) instant without re-decompressing.
+			if spill != nil && hdr.Size > 0 && hdr.Size <= maxTarSpillEntryBytes && hdr.Size <= prefillBudget {
+				data, rerr := readBoundedExact(ctx, tr, hdr.Size, maxTarSpillEntryBytes, clean)
+				if rerr == nil && int64(len(data)) == hdr.Size {
+					if spill.Put(clean, data) == nil {
+						prefillBudget -= hdr.Size
+					}
+				}
+			}
+			scanned = append(scanned, scannedTarItem{
+				rawName:   hdr.Name,
+				cleanUTF8: clean,
+				size:      hdr.Size,
+				modTime:   hdr.ModTime,
+			})
 			continue
 		}
-		if filter != nil && !filter(clean) {
-			continue
+
+		// Non-UTF-8 filename (or explicit encoding override): defer final path decoding until
+		// we have seen all non-UTF-8 names in the archive for joint encoding voting.
+		if !hasExplicitOverride && !isPureASCII(hdr.Name) {
+			nonUTF8Names = append(nonUTF8Names, hdr.Name)
+		}
+		var pending []byte
+		if spill != nil && hdr.Size > 0 && hdr.Size <= maxTarSpillEntryBytes && hdr.Size <= prefillBudget && memBuffered+hdr.Size <= maxTarMemPrefillBytes {
+			data, rerr := readBoundedExact(ctx, tr, hdr.Size, maxTarSpillEntryBytes, hdr.Name)
+			if rerr == nil && int64(len(data)) == hdr.Size {
+				pending = data
+				memBuffered += hdr.Size
+				prefillBudget -= hdr.Size
+			}
+		}
+		scanned = append(scanned, scannedTarItem{
+			rawName:    hdr.Name,
+			size:       hdr.Size,
+			modTime:    hdr.ModTime,
+			pendingBuf: pending,
+		})
+	}
+
+	enc, forceUTF8 := selectArchiveEncoding(encodingOverride, nonUTF8Names)
+	entries := make([]Entry, 0, len(scanned))
+	byPath := make(map[string]tarEntryLoc, len(scanned))
+	for _, it := range scanned {
+		clean := it.cleanUTF8
+		if clean == "" {
+			decoded := decodeArchiveEntryName(it.rawName, false, enc, forceUTF8, hasExplicitOverride)
+			var ok bool
+			clean, ok = SanitizeInnerPath(decoded)
+			if !ok {
+				continue
+			}
+			if filter != nil && !filter(clean) {
+				continue
+			}
 		}
 		if _, dup := byPath[clean]; dup {
 			continue
 		}
+		if spill != nil && len(it.pendingBuf) > 0 {
+			_ = spill.Put(clean, it.pendingBuf)
+		}
 		ent := Entry{
 			Path:    clean,
-			RawName: hdr.Name,
-			Size:    hdr.Size,
-			ModTime: hdr.ModTime,
+			RawName: it.rawName,
+			Size:    it.size,
+			ModTime: it.modTime,
 		}
 		entries = append(entries, ent)
 		byPath[clean] = tarEntryLoc{entry: ent}
-
-		// Eagerly populate SpillCache during the initial sequential scan so browsing images
-		// inside .tar.gz/.tar.bz2/.tar.xz/.tar.zst is O(1) instant without re-decompressing.
-		if spill != nil && hdr.Size > 0 && hdr.Size <= maxTarSpillEntryBytes && hdr.Size <= prefillBudget {
-			data, rerr := readBoundedExact(ctx, tr, hdr.Size, maxTarSpillEntryBytes, clean)
-			if rerr == nil && int64(len(data)) == hdr.Size {
-				if spill.Put(clean, data) == nil {
-					prefillBudget -= hdr.Size
-				}
-			}
-		}
 	}
 
 	closeCtx, closeCancel := context.WithCancel(context.Background())
 	return &tarBackend{
-		archivePath: archivePath,
-		compression: compression,
-		cli:         cli,
-		closeCtx:    closeCtx,
-		closeCancel: closeCancel,
-		entries:     entries,
-		byPath:      byPath,
-		spill:       spill,
+		archivePath:    archivePath,
+		compression:    compression,
+		cli:            cli,
+		enc:            enc,
+		forceUTF8:      forceUTF8,
+		hasEncOverride: hasExplicitOverride,
+		closeCtx:       closeCtx,
+		closeCancel:    closeCancel,
+		entries:        entries,
+		byPath:         byPath,
+		spill:          spill,
 	}, nil
 }
 
@@ -368,7 +503,8 @@ func (t *tarBackend) ReadEntry(ctx context.Context, innerPath string, maxBytes i
 			if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA && hdr.Typeflag != 0 {
 				continue
 			}
-			clean, valid := SanitizeInnerPath(hdr.Name)
+			decoded := decodeArchiveEntryName(hdr.Name, false, t.enc, t.forceUTF8, t.hasEncOverride)
+			clean, valid := SanitizeInnerPath(decoded)
 			if !valid {
 				continue
 			}

@@ -262,7 +262,8 @@ func SetDesktopWallpaperForMonitor(monitorID, imagePath string) error {
 	if _, err := os.Stat(abs); err != nil {
 		return err
 	}
-	pathPtr, err := syscall.UTF16PtrFromString(abs)
+	shellPath := toShellCompatiblePath(abs)
+	pathPtr, err := syscall.UTF16PtrFromString(shellPath)
 	if err != nil {
 		return err
 	}

@@ -27,7 +27,6 @@ func InstallCrashOutput() func() {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return func() {}
 	}
-	promoteLeftoverRuntimeCrashes(dir)
 
 	tmpName := fmt.Sprintf("crash-runtime-%d.log", os.Getpid())
 	tmpPath := filepath.Join(dir, tmpName)
@@ -40,6 +39,8 @@ func InstallCrashOutput() func() {
 		_ = os.Remove(tmpPath)
 		return func() {}
 	}
+	// Promote/prune leftover crash files from dead prior PIDs asynchronously off the cold-start critical path.
+	go promoteLeftoverRuntimeCrashes(dir)
 	return func() {
 		_ = debug.SetCrashOutput(nil, debug.CrashOptions{})
 		info, statErr := f.Stat()

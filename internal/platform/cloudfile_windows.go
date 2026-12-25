@@ -7,11 +7,14 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"aicsiy/internal/wincom"
 )
 
 var (
-	kernel32Cloud          = syscall.NewLazyDLL("kernel32.dll")
+	kernel32Cloud          = wincom.DLL("kernel32.dll")
 	procGetFileAttributesW = kernel32Cloud.NewProc("GetFileAttributesW")
+	procGetShortPathNameW  = kernel32Cloud.NewProc("GetShortPathNameW")
 )
 
 const (
@@ -77,6 +80,72 @@ func toWin32LongPath(path string) string {
 		return `\\?\UNC\` + strings.TrimPrefix(clean, `\\`)
 	}
 	return `\\?\` + clean
+}
+
+// toShellCompatiblePath converts a path for legacy Win32 Shell APIs (SHCreateItemFromParsingName,
+// ShellExecuteExW, SystemParametersInfoW, CF_HDROP, IDesktopWallpaper) that reject \\?\ prefixes
+// and fail past MAX_PATH when LongPathsEnabled=0. For paths >= 248 chars, it attempts to resolve
+// a Windows 8.3 short path via GetShortPathNameW so existing deep paths work reliably.
+func toShellCompatiblePath(path string) string {
+	if path == "" {
+		return ""
+	}
+	p := path
+	const uncPrefix = `\\?\UNC\`
+	const longPrefix = `\\?\`
+	if len(p) >= len(uncPrefix) && strings.EqualFold(p[:len(uncPrefix)], uncPrefix) {
+		p = `\\` + p[len(uncPrefix):]
+	} else if strings.HasPrefix(p, longPrefix) {
+		p = p[len(longPrefix):]
+	}
+	p = filepath.Clean(p)
+	if !filepath.IsAbs(p) {
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+	}
+	if len(p) < 248 || procGetShortPathNameW.Find() != nil {
+		return p
+	}
+	srcPtr, err := syscall.UTF16PtrFromString(toWin32LongPath(p))
+	if err != nil {
+		return p
+	}
+	var buf [320]uint16
+	n, _, _ := procGetShortPathNameW.Call(
+		uintptr(unsafe.Pointer(srcPtr)),
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(len(buf)),
+	)
+	if n == 0 {
+		return p
+	}
+	var short string
+	if int(n) < len(buf) {
+		short = syscall.UTF16ToString(buf[:n])
+	} else if n < 32768 {
+		big := make([]uint16, n+1)
+		n2, _, _ := procGetShortPathNameW.Call(
+			uintptr(unsafe.Pointer(srcPtr)),
+			uintptr(unsafe.Pointer(&big[0])),
+			uintptr(len(big)),
+		)
+		if n2 == 0 || int(n2) >= len(big) {
+			return p
+		}
+		short = syscall.UTF16ToString(big[:n2])
+	} else {
+		return p
+	}
+	if len(short) >= len(uncPrefix) && strings.EqualFold(short[:len(uncPrefix)], uncPrefix) {
+		short = `\\` + short[len(uncPrefix):]
+	} else if strings.HasPrefix(short, longPrefix) {
+		short = short[len(longPrefix):]
+	}
+	if short != "" && len(short) < len(p) {
+		return short
+	}
+	return p
 }
 
 // IsCloudPlaceholder reports whether path is an unhydrated cloud-only placeholder file

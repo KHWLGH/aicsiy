@@ -74,6 +74,10 @@ try {
     if (Test-Path -LiteralPath $rawDll -PathType Leaf) {
         Copy-Item -LiteralPath $rawDll -Destination (Join-Path $staging "aicsiy-raw.dll")
     }
+    $thumbDll = Join-Path $repoRoot "build\aicsiy-thumb.dll"
+    if (Test-Path -LiteralPath $thumbDll -PathType Leaf) {
+        Copy-Item -LiteralPath $thumbDll -Destination (Join-Path $staging "aicsiy-thumb.dll")
+    }
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     # Include portable.txt so the portable ZIP keeps settings.json, shader cache & logs/ beside aicsiy.exe out of the box.
     [System.IO.File]::WriteAllText((Join-Path $staging "portable.txt"), "Keep this file next to aicsiy.exe to run in portable mode (stores settings.json, ShaderCache/, and logs/ in this folder).`n", $utf8NoBom)
@@ -92,14 +96,27 @@ try {
     $artifacts = @($exePath, $zipPath, (Join-Path $repoRoot 'build\THIRD-PARTY-NOTICES.txt'))
     $setupLeaf = "aicsiy-v$version-windows-amd64-setup.exe"
     $setupPath = Join-Path $repoRoot "build\$setupLeaf"
+    $arm64ExePath = Join-Path $repoRoot "build\aicsiy-windows-arm64.exe"
+    $arm64SetupLeaf = "aicsiy-v$version-windows-arm64-setup.exe"
+    $arm64SetupPath = Join-Path $repoRoot "build\$arm64SetupLeaf"
     if ($IsccPath) {
-        Write-Host "==> Compiling installer with Inno Setup $compilerVersion..."
+        Write-Host "==> Compiling amd64 installer with Inno Setup $compilerVersion..."
         if (Test-Path -LiteralPath $setupPath) { Remove-Item -LiteralPath $setupPath }
-        & $IsccPath /Q "/DAppVersion=$version" (Join-Path $repoRoot "packaging\aicsiy.iss")
+        & $IsccPath /Q "/DAppVersion=$version" "/DTargetArch=amd64" (Join-Path $repoRoot "packaging\aicsiy.iss")
         if ($LASTEXITCODE -or !(Test-Path -LiteralPath $setupPath -PathType Leaf)) {
             throw "Failed to produce $setupLeaf"
         }
         $artifacts += $setupPath
+
+        if (Test-Path -LiteralPath $arm64ExePath -PathType Leaf) {
+            Write-Host "==> Compiling arm64 installer with Inno Setup $compilerVersion..."
+            if (Test-Path -LiteralPath $arm64SetupPath) { Remove-Item -LiteralPath $arm64SetupPath }
+            & $IsccPath /Q "/DAppVersion=$version" "/DTargetArch=arm64" (Join-Path $repoRoot "packaging\aicsiy.iss")
+            if ($LASTEXITCODE -or !(Test-Path -LiteralPath $arm64SetupPath -PathType Leaf)) {
+                throw "Failed to produce $arm64SetupLeaf"
+            }
+            $artifacts += $arm64SetupPath
+        }
     } else {
         Write-Host "Note: Inno Setup (ISCC.exe) not found; skipped .exe installer compilation. Portable ZIP ready."
     }
@@ -134,12 +151,20 @@ try {
         if (Test-Path $wingetOut) { Remove-Item $wingetOut -Recurse -Force }
         New-Item -ItemType Directory -Force -Path $wingetOut | Out-Null
         $setupHash = $hashes[$setupLeaf]
+        $arm64SetupHash = $hashes[$arm64SetupLeaf]
         foreach ($mf in (Get-ChildItem -Path $wingetSrc -Filter "*.yaml")) {
             $txt = (Get-Content $mf.FullName -Raw -Encoding UTF8) -replace "`r`n", "`n"
             $txt = [regex]::Replace($txt, '(?m)^PackageVersion:\s*.+$', "PackageVersion: $version")
             $txt = [regex]::Replace($txt, '/releases/download/v[^/]+/aicsiy-v[^/\r\n]+-windows-amd64-setup\.exe', "/releases/download/v$version/$setupLeaf")
+            $txt = [regex]::Replace($txt, '/releases/download/v[^/]+/aicsiy-v[^/\r\n]+-windows-arm64-setup\.exe', "/releases/download/v$version/$arm64SetupLeaf")
             $txt = [regex]::Replace($txt, '/releases/tag/v[^\r\n]+', "/releases/tag/v$version")
-            $txt = [regex]::Replace($txt, '(?m)^(\s*InstallerSha256:\s*).+$', "`${1}$setupHash")
+            $txt = $txt.Replace('<REPLACE_WITH_SHA256_FROM_BUILD_SHA256SUMS_TXT>', $setupHash)
+            if ($arm64SetupHash) {
+                $txt = $txt.Replace('<REPLACE_WITH_ARM64_SHA256_FROM_BUILD_SHA256SUMS_TXT>', $arm64SetupHash)
+            } else {
+                # Drop arm64 installer entries cleanly when packaging amd64-only locally.
+                $txt = [regex]::Replace($txt, '(?s)\n  - Architecture: arm64.*?(?=\nManifestType:)', '')
+            }
             [System.IO.File]::WriteAllText((Join-Path $wingetOut $mf.Name), $txt, $utf8NoBom)
         }
     }

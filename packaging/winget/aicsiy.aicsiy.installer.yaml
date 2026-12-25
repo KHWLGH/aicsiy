@@ -59,5 +59,17 @@ Installers:
     InstallerSha256: <REPLACE_WITH_SHA256_FROM_BUILD_SHA256SUMS_TXT>
     InstallerSwitches:
       Custom: /ALLUSERS
+  - Architecture: arm64
+    Scope: user
+    InstallerUrl: https://github.com/KHWLGH/aicsiy/releases/download/v1.2.1/aicsiy-v1.2.1-windows-arm64-setup.exe
+    InstallerSha256: <REPLACE_WITH_ARM64_SHA256_FROM_BUILD_SHA256SUMS_TXT>
+    InstallerSwitches:
+      Custom: /CURRENTUSER
+  - Architecture: arm64
+    Scope: machine
+    InstallerUrl: https://github.com/KHWLGH/aicsiy/releases/download/v1.2.1/aicsiy-v1.2.1-windows-arm64-setup.exe
+    InstallerSha256: <REPLACE_WITH_ARM64_SHA256_FROM_BUILD_SHA256SUMS_TXT>
+    InstallerSwitches:
+      Custom: /ALLUSERS
 ManifestType: installer
 ManifestVersion: 1.6.0

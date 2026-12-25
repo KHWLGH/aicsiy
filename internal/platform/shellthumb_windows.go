@@ -52,7 +52,7 @@ const (
 	// rpcEChangedMode 对应 RPC_E_CHANGED_MODE (0x80010106)。
 	rpcEChangedMode = 0x80010106
 
-	// shellThumbWorkerCount 是 STA COM 工作协程数量。
+	// shellThumbWorkerCount 是每个独立 STA COM 工作池的协程数量。
 	shellThumbWorkerCount = 4
 	// shellThumbQueueCap 是任务队列缓冲容量（大于等于单页图库数量，避免首屏阻塞）。
 	shellThumbQueueCap = 128
@@ -67,6 +67,10 @@ const (
 	shellThumbMaxRequest = 512
 	// shellThumbMaxDim 限制 GDI 位图解码的最大宽高，防止异常位图导致巨量内存分配。
 	shellThumbMaxDim = 4096
+	// cloudBreakerThreshold 是同一目录连续云缩略图超时触发短时熔断的次数阈值。
+	cloudBreakerThreshold = 3
+	// cloudBreakerCooldown 是云目录熔断冷却时长，避免断网/卡死云盘耗尽工作线程。
+	cloudBreakerCooldown = 30 * time.Second
 )
 
 // gdiBitmap 对应 Win32 BITMAP 结构体，用于 GetObjectW 查询 HBITMAP 尺寸。
@@ -117,22 +121,121 @@ type shellThumbResult struct {
 	err error
 }
 
+// shellThumbPool 封装独立的 STA COM 工作池，使本地缓存查询与慢速云占位图拉取彼此隔离，
+// 防止断网 OneDrive/iCloud/SMB 卡死饿死快速本地缩略图缓存。
+type shellThumbPool struct {
+	once sync.Once
+	jobs chan shellThumbJob
+}
+
+func (p *shellThumbPool) ensure() chan shellThumbJob {
+	p.once.Do(func() {
+		p.jobs = make(chan shellThumbJob, shellThumbQueueCap)
+		for i := 0; i < shellThumbWorkerCount; i++ {
+			go p.worker(0)
+		}
+	})
+	return p.jobs
+}
+
+type dirCircuitEntry struct {
+	consecutiveTimeouts int
+	openUntil           time.Time
+}
+
+type dirCircuitBreaker struct {
+	mu      sync.Mutex
+	entries map[string]*dirCircuitEntry
+}
+
+func (b *dirCircuitBreaker) isOpen(dir string, now time.Time) bool {
+	if dir == "" {
+		return false
+	}
+	key := PathKey(dir)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	ent, ok := b.entries[key]
+	if !ok {
+		return false
+	}
+	if !ent.openUntil.IsZero() && now.Before(ent.openUntil) {
+		return true
+	}
+	if !ent.openUntil.IsZero() {
+		// Cooldown expired: half-open reset.
+		ent.openUntil = time.Time{}
+		ent.consecutiveTimeouts = 0
+	}
+	return false
+}
+
+func (b *dirCircuitBreaker) recordSuccess(dir string) {
+	if dir == "" {
+		return
+	}
+	key := PathKey(dir)
+	b.mu.Lock()
+	delete(b.entries, key)
+	b.mu.Unlock()
+}
+
+func (b *dirCircuitBreaker) recordTimeout(dir string, now time.Time) {
+	if dir == "" {
+		return
+	}
+	key := PathKey(dir)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.entries == nil {
+		b.entries = make(map[string]*dirCircuitEntry)
+	}
+	ent, ok := b.entries[key]
+	if !ok {
+		if len(b.entries) > 256 {
+			for k, v := range b.entries {
+				if v.openUntil.IsZero() || !now.Before(v.openUntil) {
+					delete(b.entries, k)
+				}
+			}
+		}
+		ent = &dirCircuitEntry{}
+		b.entries[key] = ent
+	}
+	ent.consecutiveTimeouts++
+	if ent.consecutiveTimeouts >= cloudBreakerThreshold {
+		ent.openUntil = now.Add(cloudBreakerCooldown)
+	}
+}
+
 var (
-	shellThumbPoolOnce sync.Once
-	shellThumbJobs     chan shellThumbJob
+	cachedThumbPool shellThumbPool
+	cloudThumbPool  shellThumbPool
+	cloudDirBreaker dirCircuitBreaker
 )
+
+// isProNonCloudNativeExt 报告扩展名是否为 OneDrive/iCloud 服务端通常不提供云缩略图的专业格式。
+// 若这类文件处于云占位状态且本机注册了自定义 IThumbnailProvider（如 aicsiy-thumb.dll），
+// 不加 SIIGBF_INCACHEONLY 会导致 Shell 打开 IStream 并反向触发整份大文件全量云端下载。
+func isProNonCloudNativeExt(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".psd", ".psb", ".exr", ".dds", ".kra", ".jxl", ".tga", ".qoi", ".svg":
+		return true
+	default:
+		return false
+	}
+}
 
 // CloudPlaceholderThumbnail 使用 Windows Shell 的 IID_IShellItemImageFactory 为云占位符
 // （OneDrive / iCloud 等按需文件）生成不超过 maxSide 的缩略图。
-// 该实现完全基于纯 Go 系统调用（零 CGO），内部维护 4 个 STA COM 工作协程，
-// 对纯离线占位符只读取本地缓存，避免触发网络下载。
+// 内部使用独立 STA COM 工作池与目录级短时熔断器，对纯离线及专业格式强制仅读本地缓存，绝不触发误下载。
 // ctx 为 nil 时使用 context.Background()；path 为空时返回 (nil, nil)；maxSide <= 0 时默认 128。
 func CloudPlaceholderThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGBA, error) {
 	return requestShellThumbnail(ctx, path, maxSide, false)
 }
 
 // CachedShellThumbnail 仅查询 Windows 资源管理器本地缩略图缓存（强制 SIIGBF_INCACHEONLY），
-// 绝不触发后台重新解码或云端文件下载；缓存未命中时返回错误。复用 CloudPlaceholderThumbnail 的 STA COM 池。
+// 绝不触发后台重新解码或云端文件下载；缓存未命中时返回错误。运行于独立快速 STA COM 池，不受云端阻塞影响。
 func CachedShellThumbnail(ctx context.Context, path string, maxSide int) (*image.NRGBA, error) {
 	return requestShellThumbnail(ctx, path, maxSide, true)
 }
@@ -151,18 +254,29 @@ func requestShellThumbnail(ctx context.Context, path string, maxSide int, forceC
 		maxSide = shellThumbDefaultMaxSide
 	}
 
+	normPath := normalizeShellPath(path)
+	dir := filepath.Dir(normPath)
+	if !forceCacheOnly && cloudDirBreaker.isOpen(dir, time.Now()) {
+		return nil, fmt.Errorf("cloud thumbnail circuit open for %s", dir)
+	}
+
 	// 将排队等待与单次 COM 执行超时分离：图库首屏并发入队时不会误触发执行超时，
 	// 而调用方取消或任一超时都会立即取消 jobCtx，让工作协程在 O(1) 内跳过已放弃任务。
 	jobCtx, cancelJob := context.WithCancel(ctx)
 	defer cancelJob()
 
-	ensureShellThumbPool()
+	var jobs chan shellThumbJob
+	if forceCacheOnly {
+		jobs = cachedThumbPool.ensure()
+	} else {
+		jobs = cloudThumbPool.ensure()
+	}
 
 	started := make(chan struct{})
 	done := make(chan shellThumbResult, 1)
 	job := shellThumbJob{
 		ctx:            jobCtx,
-		path:           normalizeShellPath(path),
+		path:           normPath,
 		maxSide:        maxSide,
 		forceCacheOnly: forceCacheOnly,
 		started:        started,
@@ -174,16 +288,22 @@ func requestShellThumbnail(ctx context.Context, path string, maxSide int, forceC
 
 	// 入队阶段检查取消信号；队列满时也能被取消或排队超时快速打断。
 	select {
-	case shellThumbJobs <- job:
+	case jobs <- job:
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-queueTimer.C:
+		if !forceCacheOnly {
+			cloudDirBreaker.recordTimeout(dir, time.Now())
+		}
 		return nil, context.DeadlineExceeded
 	}
 
 	// 阶段 1：等待工作协程取走任务（排队时间不计入 shellThumbTimeout）。
 	select {
 	case res := <-done:
+		if !forceCacheOnly && res.err == nil && res.img != nil {
+			cloudDirBreaker.recordSuccess(dir)
+		}
 		return res.img, res.err
 	case <-started:
 		if !queueTimer.Stop() {
@@ -195,6 +315,9 @@ func requestShellThumbnail(ctx context.Context, path string, maxSide int, forceC
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-queueTimer.C:
+		if !forceCacheOnly {
+			cloudDirBreaker.recordTimeout(dir, time.Now())
+		}
 		return nil, context.DeadlineExceeded
 	}
 
@@ -203,33 +326,35 @@ func requestShellThumbnail(ctx context.Context, path string, maxSide int, forceC
 	defer execTimer.Stop()
 	select {
 	case res := <-done:
+		if !forceCacheOnly && res.err == nil && res.img != nil {
+			cloudDirBreaker.recordSuccess(dir)
+		}
 		return res.img, res.err
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-execTimer.C:
+		if !forceCacheOnly {
+			cloudDirBreaker.recordTimeout(dir, time.Now())
+		}
 		return nil, context.DeadlineExceeded
 	}
 }
 
-// ensureShellThumbPool 惰性启动固定数量的 STA COM 工作协程。
-func ensureShellThumbPool() {
-	shellThumbPoolOnce.Do(func() {
-		shellThumbJobs = make(chan shellThumbJob, shellThumbQueueCap)
-		for i := 0; i < shellThumbWorkerCount; i++ {
-			go shellThumbWorker()
-		}
-	})
-}
-
-// shellThumbWorker 是常驻工作协程：锁定 OS 线程并初始化为 STA 单线程套间，
-// 以便安全调用需要 STA 的 Shell / COM 组件。
-func shellThumbWorker() {
+// worker 是常驻工作协程：锁定 OS 线程并初始化为 STA 单线程套间。
+// 若当前 OS 线程曾被初始化为 MTA（RPC_E_CHANGED_MODE），严禁在其上继续调用 STA Shell COM：
+// 直接不解锁退出该协程（由 Go 运行时销毁该被污染的 OS 线程）并按上限拉起全新干净线程。
+func (p *shellThumbPool) worker(retry int) {
 	runtime.LockOSThread()
+	initErr, changedMode := initShellThumbCOM()
+	if changedMode && retry < 3 {
+		// Deliberately exit without UnlockOSThread so Go runtime retires the MTA OS thread
+		// and spawns a pristine OS thread for true STA initialization.
+		go p.worker(retry + 1)
+		return
+	}
 	defer runtime.UnlockOSThread()
 
-	initErr := initShellThumbCOM()
-
-	for job := range shellThumbJobs {
+	for job := range p.jobs {
 		// 出队后、调用任何 COM/Shell API 之前立即检查取消信号，
 		// 让已取消的相册/文件夹批量任务在 O(1) 内被丢弃。
 		if err := job.ctx.Err(); err != nil {
@@ -246,25 +371,24 @@ func shellThumbWorker() {
 	}
 }
 
-// initShellThumbCOM 在当前工作线程上初始化 STA COM。
-// 返回 nil 表示线程已可用于 Shell 调用（含线程此前已以其他模式初始化的情况）。
-func initShellThumbCOM() error {
+// initShellThumbCOM 在当前工作线程上严格初始化 STA COM。
+// 遇到 RPC_E_CHANGED_MODE（线程已为 MTA）时拒绝放行，返回 (err, true) 交由 worker 重建干净线程。
+func initShellThumbCOM() (error, bool) {
 	if procCoInitializeExThumb.Find() != nil {
-		return nil
+		return nil, false
 	}
 	hr, _, _ := procCoInitializeExThumb.Call(0, coinitApartmentThreaded|coinitDisableOLE1DDE)
 	switch uint32(hr) {
 	case 0, 1:
-		// S_OK / S_FALSE：本线程成功初始化，后续可配对 CoUninitialize（工作协程常驻不退出）。
-		return nil
+		// S_OK / S_FALSE：本线程成功处于 STA 套间（工作协程常驻不退出）。
+		return nil, false
 	case rpcEChangedMode:
-		// RPC_E_CHANGED_MODE：线程已被初始化为其他套间模式，容忍并直接继续。
-		return nil
+		return fmt.Errorf("CoInitializeEx 返回 RPC_E_CHANGED_MODE（拒绝在 MTA 线程执行 STA Shell 调用）"), true
 	default:
 		if wincom.Failed(hr) {
-			return fmt.Errorf("CoInitializeEx 失败: 0x%08x", uint32(hr))
+			return fmt.Errorf("CoInitializeEx 失败: 0x%08x", uint32(hr)), false
 		}
-		return nil
+		return nil, false
 	}
 }
 
@@ -286,13 +410,13 @@ func shellThumbFetch(ctx context.Context, path string, maxSide int, forceCacheOn
 		return nil, err
 	}
 
-	// 读取文件属性以决定是否需要限制为仅缓存（纯离线占位符或 forceCacheOnly 绝不触发召回）。
+	// 读取文件属性以决定是否需要限制为仅缓存（纯离线占位符、非云原生专业格式占位符或 forceCacheOnly 绝不触发召回）。
 	var flags uint32
 	if forceCacheOnly {
 		flags = uint32(siigbfThumbnailOnly | siigbfBiggerSizeOK | siigbfInCacheOnly)
 	} else {
 		attrs, _ := fileAttributes(path)
-		flags = shellThumbFlagsForAttr(attrs)
+		flags = shellThumbFlagsForPathAttr(path, attrs)
 	}
 
 	var factory uintptr
@@ -341,27 +465,10 @@ func shellThumbFetch(ctx context.Context, path string, maxSide int, forceCacheOn
 	return hbitmapToNRGBA(hbm, maxSide)
 }
 
-// normalizeShellPath 去除 \\?\ 与 \\?\UNC\ 扩展长度前缀，并清理为绝对路径，
-// 因为 SHCreateItemFromParsingName 不接受 \\?\ 前缀。
+// normalizeShellPath 去除 \\?\ 与 \\?\UNC\ 扩展长度前缀并清理为绝对路径；
+// 超过 248 字符时自动尝试 8.3 短路径回退，因为 SHCreateItemFromParsingName 不接受 \\?\ 前缀。
 func normalizeShellPath(path string) string {
-	if path == "" {
-		return ""
-	}
-	p := path
-	const uncPrefix = `\\?\UNC\`
-	const longPrefix = `\\?\`
-	if len(p) >= len(uncPrefix) && strings.EqualFold(p[:len(uncPrefix)], uncPrefix) {
-		p = `\\` + p[len(uncPrefix):]
-	} else if strings.HasPrefix(p, longPrefix) {
-		p = p[len(longPrefix):]
-	}
-	p = filepath.Clean(p)
-	if !filepath.IsAbs(p) {
-		if abs, err := filepath.Abs(p); err == nil {
-			p = abs
-		}
-	}
-	return p
+	return toShellCompatiblePath(path)
 }
 
 // shellThumbFlagsForAttr 根据文件属性选择 SIIGBF 标志：
@@ -369,6 +476,17 @@ func normalizeShellPath(path string) string {
 func shellThumbFlagsForAttr(attrs uint32) uint32 {
 	flags := uint32(siigbfThumbnailOnly | siigbfBiggerSizeOK)
 	if isOfflineOnlyAttr(attrs) {
+		flags |= siigbfInCacheOnly
+	}
+	return flags
+}
+
+// shellThumbFlagsForPathAttr 在 shellThumbFlagsForAttr 基础上增加专业格式保护：
+// 对 OneDrive/iCloud 中未水化的专业格式（.psd/.exr/.dds/.kra/.jxl/.tga/.qoi/.svg）强制 SIIGBF_INCACHEONLY，
+// 防止 Shell 回落调用本地 IThumbnailProvider::IInitializeWithStream 反向触发整份大文件云端下载。
+func shellThumbFlagsForPathAttr(path string, attrs uint32) uint32 {
+	flags := shellThumbFlagsForAttr(attrs)
+	if isCloudPlaceholderAttr(attrs) && isProNonCloudNativeExt(path) {
 		flags |= siigbfInCacheOnly
 	}
 	return flags
@@ -464,9 +582,11 @@ func bgraDIBToNRGBAWithOpaque(pix []byte, w, h int, forceOpaque bool) *image.NRG
 			b, g, r, a := int(pix[o]), int(pix[o+1]), int(pix[o+2]), int(pix[o+3])
 			if a != 0 {
 				hasNonZeroAlpha = true
-				if r > a || g > a || b > a {
-					straightAlpha = true
-				}
+			}
+			// In valid premultiplied PARGB32, R/G/B can never exceed A (including A==0 pixels).
+			// Checking across all pixels catches straight-alpha DIBs that preserve RGB under A==0.
+			if r > a || g > a || b > a {
+				straightAlpha = true
 			}
 		}
 	}

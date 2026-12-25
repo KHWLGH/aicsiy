@@ -28,11 +28,12 @@ var (
 	// ShellThumbOptionalExts are registered only when no OS or third-party WIC/Shell handler exists.
 	ShellThumbOptionalExts = []string{".jxl"}
 
+	kernel32ThumbReg           = wincom.DLL("kernel32.dll")
 	procRegEnumKeyExW          = modAdvapi32.NewProc("RegEnumKeyExW")
 	procRegQueryInfoKey        = modAdvapi32.NewProc("RegQueryInfoKeyW")
 	procCLSIDFromString        = ole32Shell.NewProc("CLSIDFromString")
-	procGetSystemDirectoryW    = syscall.NewLazyDLL("kernel32.dll").NewProc("GetSystemDirectoryW")
-	procLocalFree              = syscall.NewLazyDLL("kernel32.dll").NewProc("LocalFree")
+	procGetSystemDirectoryW    = kernel32ThumbReg.NewProc("GetSystemDirectoryW")
+	procLocalFree              = kernel32ThumbReg.NewProc("LocalFree")
 	procConvertStringSidToSidW = modAdvapi32.NewProc("ConvertStringSidToSidW")
 	procGetNamedSecurityInfoW  = modAdvapi32.NewProc("GetNamedSecurityInfoW")
 	procSetEntriesInAclW       = modAdvapi32.NewProc("SetEntriesInAclW")
@@ -93,15 +94,21 @@ func IsShellThumbAvailable() bool {
 	return ShellThumbDLLPath() != ""
 }
 
-// IsShellThumbRegistered reports whether HKCU registers our CLSID pointing at the active
-// aicsiy-thumb.dll beside the executable and at least one core/optional extension points to ShellThumbCLSID.
+// IsShellThumbRegistered reports whether HKCU or HKLM (/ALLUSERS) registers our CLSID pointing at
+// the active aicsiy-thumb.dll beside the executable and at least one core/optional extension points to ShellThumbCLSID.
 func IsShellThumbRegistered() bool {
-	return isShellThumbRegisteredAt(`Software\Classes`, ShellThumbDLLPath())
+	want := ShellThumbDLLPath()
+	return isShellThumbRegisteredAtRoot(hkeyCurrentUser, `Software\Classes`, want) ||
+		isShellThumbRegisteredAtRoot(hkeyLocalMachine, `Software\Classes`, want)
 }
 
 func isShellThumbRegisteredAt(classesBase, wantDLL string) bool {
+	return isShellThumbRegisteredAtRoot(hkeyCurrentUser, classesBase, wantDLL)
+}
+
+func isShellThumbRegisteredAtRoot(root uintptr, classesBase, wantDLL string) bool {
 	srvKey := classesBase + `\CLSID\` + ShellThumbCLSID + `\InprocServer32`
-	dllPath, ok := regQueryString(hkeyCurrentUser, srvKey, "")
+	dllPath, ok := regQueryString(root, srvKey, "")
 	if !ok || strings.TrimSpace(dllPath) == "" {
 		return false
 	}
@@ -114,13 +121,13 @@ func isShellThumbRegisteredAt(classesBase, wantDLL string) bool {
 	}
 	for _, ext := range ShellThumbCoreExts {
 		exKey := classesBase + `\` + ext + `\ShellEx\` + ShellThumbHandlerIID
-		if val, ok := regQueryString(hkeyCurrentUser, exKey, ""); ok && strings.EqualFold(strings.TrimSpace(val), ShellThumbCLSID) {
+		if val, ok := regQueryString(root, exKey, ""); ok && strings.EqualFold(strings.TrimSpace(val), ShellThumbCLSID) {
 			return true
 		}
 	}
 	for _, ext := range ShellThumbOptionalExts {
 		exKey := classesBase + `\` + ext + `\ShellEx\` + ShellThumbHandlerIID
-		if val, ok := regQueryString(hkeyCurrentUser, exKey, ""); ok && strings.EqualFold(strings.TrimSpace(val), ShellThumbCLSID) {
+		if val, ok := regQueryString(root, exKey, ""); ok && strings.EqualFold(strings.TrimSpace(val), ShellThumbCLSID) {
 			return true
 		}
 	}
@@ -331,16 +338,24 @@ func hasWICDecoderForExt(ext string) bool {
 }
 
 func ensureExtPerceivedTypeImageAt(classesBase, ext string) {
+	ensureExtPerceivedTypeImageAtRoot(hkeyCurrentUser, classesBase, ext)
+}
+
+func ensureExtPerceivedTypeImageAtRoot(root uintptr, classesBase, ext string) {
 	key := classesBase + `\` + ext
-	if val, ok := regQueryString(hkeyCurrentUser, key, "PerceivedType"); ok && strings.TrimSpace(val) != "" {
+	if val, ok := regQueryString(root, key, "PerceivedType"); ok && strings.TrimSpace(val) != "" {
 		return
 	}
 	if classesBase == `Software\Classes` {
-		if val, ok := regQueryString(hkeyLocalMachine, `Software\Classes\`+ext, "PerceivedType"); ok && strings.TrimSpace(val) != "" {
+		other := hkeyLocalMachine
+		if root == hkeyLocalMachine {
+			other = hkeyCurrentUser
+		}
+		if val, ok := regQueryString(other, `Software\Classes\`+ext, "PerceivedType"); ok && strings.TrimSpace(val) != "" {
 			return
 		}
 	}
-	_ = regSetString(hkeyCurrentUser, key, "PerceivedType", "image")
+	_ = regSetString(root, key, "PerceivedType", "image")
 }
 
 func grantAppContainerReadExec(filePath string) error {
@@ -420,12 +435,22 @@ func grantAppContainerReadExec(filePath string) error {
 // to aicsiy.ImageFile ProgID and never clobbering live third-party/system handlers).
 // Process isolation via dllhost.exe is preserved (no DisableProcessIsolation value).
 func RegisterShellThumb() error {
+	return RegisterShellThumbForScope("user")
+}
+
+// RegisterShellThumbForScope registers aicsiy-thumb.dll under HKCU ("user") or HKLM ("machine",
+// used by Inno Setup /ALLUSERS installs so .jxl and AppContainer ACLs apply system-wide).
+func RegisterShellThumbForScope(scope string) error {
 	dllPath := ShellThumbDLLPath()
 	if dllPath == "" {
 		return fmt.Errorf("aicsiy-thumb.dll not found next to executable")
 	}
 	_ = grantAppContainerReadExec(dllPath)
-	err := registerShellThumbAt(`Software\Classes`, dllPath, func(ext string) bool {
+	root := hkeyCurrentUser
+	if strings.EqualFold(strings.TrimSpace(scope), "machine") {
+		root = hkeyLocalMachine
+	}
+	err := registerShellThumbAtRoot(root, `Software\Classes`, dllPath, func(ext string) bool {
 		return existingExternalThumbHandlerFor(hkeyClassesRoot, "", ext, strings.EqualFold(ext, ".jxl"))
 	}, hasSystemJXLHandler)
 	if err == nil {
@@ -458,15 +483,19 @@ func existingExternalThumbHandlerFor(root uintptr, classesPrefix, ext string, ig
 }
 
 func registerShellThumbAt(classesBase, dllPath string, hasExternal func(ext string) bool, hasSystemJXL func() bool) error {
+	return registerShellThumbAtRoot(hkeyCurrentUser, classesBase, dllPath, hasExternal, hasSystemJXL)
+}
+
+func registerShellThumbAtRoot(root uintptr, classesBase, dllPath string, hasExternal func(ext string) bool, hasSystemJXL func() bool) error {
 	clsidKey := classesBase + `\CLSID\` + ShellThumbCLSID
-	if err := regSetString(hkeyCurrentUser, clsidKey, "", "aicsiy Explorer Thumbnail Provider"); err != nil {
+	if err := regSetString(root, clsidKey, "", "aicsiy Explorer Thumbnail Provider"); err != nil {
 		return err
 	}
 	srvKey := clsidKey + `\InprocServer32`
-	if err := regSetString(hkeyCurrentUser, srvKey, "", dllPath); err != nil {
+	if err := regSetString(root, srvKey, "", dllPath); err != nil {
 		return err
 	}
-	if err := regSetString(hkeyCurrentUser, srvKey, "ThreadingModel", "Apartment"); err != nil {
+	if err := regSetString(root, srvKey, "ThreadingModel", "Apartment"); err != nil {
 		return err
 	}
 	for _, ext := range ShellThumbCoreExts {
@@ -474,10 +503,10 @@ func registerShellThumbAt(classesBase, dllPath string, hasExternal func(ext stri
 			continue
 		}
 		exKey := classesBase + `\` + ext + `\ShellEx\` + ShellThumbHandlerIID
-		if err := regSetString(hkeyCurrentUser, exKey, "", ShellThumbCLSID); err != nil {
+		if err := regSetString(root, exKey, "", ShellThumbCLSID); err != nil {
 			return err
 		}
-		ensureExtPerceivedTypeImageAt(classesBase, ext)
+		ensureExtPerceivedTypeImageAtRoot(root, classesBase, ext)
 	}
 	for _, ext := range ShellThumbOptionalExts {
 		if hasExternal != nil && hasExternal(ext) {
@@ -487,48 +516,84 @@ func registerShellThumbAt(classesBase, dllPath string, hasExternal func(ext stri
 			continue
 		}
 		exKey := classesBase + `\` + ext + `\ShellEx\` + ShellThumbHandlerIID
-		if err := regSetString(hkeyCurrentUser, exKey, "", ShellThumbCLSID); err != nil {
+		if err := regSetString(root, exKey, "", ShellThumbCLSID); err != nil {
 			return err
 		}
-		ensureExtPerceivedTypeImageAt(classesBase, ext)
+		ensureExtPerceivedTypeImageAtRoot(root, classesBase, ext)
 	}
 	return nil
 }
 
-// UnregisterShellThumb removes only Explorer thumbnail entries owned by ShellThumbCLSID.
+// UnregisterShellThumb removes Explorer thumbnail entries owned by ShellThumbCLSID across HKCU
+// and, if registered machine-wide (/ALLUSERS), HKLM as well (reporting permission error if non-elevated).
 func UnregisterShellThumb() error {
-	err := unregisterShellThumbAt(`Software\Classes`)
-	if err == nil {
-		notifyShellAssocChanged()
+	return UnregisterShellThumbForScope("auto")
+}
+
+// UnregisterShellThumbForScope removes ShellThumbCLSID entries from "user" (HKCU), "machine" (HKLM),
+// or "auto" (HKCU plus HKLM if currently registered there).
+func UnregisterShellThumbForScope(scope string) error {
+	s := strings.ToLower(strings.TrimSpace(scope))
+	var firstErr error
+	switch s {
+	case "user":
+		firstErr = unregisterShellThumbAtRoot(hkeyCurrentUser, `Software\Classes`)
+	case "machine":
+		firstErr = unregisterShellThumbAtRoot(hkeyLocalMachine, `Software\Classes`)
+	default:
+		firstErr = unregisterShellThumbAtRoot(hkeyCurrentUser, `Software\Classes`)
+		if isShellThumbRegisteredAtRoot(hkeyLocalMachine, `Software\Classes`, "") {
+			if mErr := unregisterShellThumbAtRoot(hkeyLocalMachine, `Software\Classes`); mErr != nil && firstErr == nil {
+				firstErr = mErr
+			}
+		}
 	}
-	return err
+	notifyShellAssocChanged()
+	return firstErr
 }
 
 func unregisterShellThumbAt(classesBase string) error {
+	return unregisterShellThumbAtRoot(hkeyCurrentUser, classesBase)
+}
+
+func unregisterShellThumbAtRoot(root uintptr, classesBase string) error {
+	var firstErr error
+	recordErr := func(r uintptr) {
+		if r != 0 && r != errorFileNotFound && firstErr == nil {
+			firstErr = syscall.Errno(r)
+		}
+	}
 	allExts := append(append([]string(nil), ShellThumbCoreExts...), ShellThumbOptionalExts...)
 	for _, ext := range allExts {
 		exKey := classesBase + `\` + ext + `\ShellEx\` + ShellThumbHandlerIID
-		val, ok := regQueryString(hkeyCurrentUser, exKey, "")
+		val, ok := regQueryString(root, exKey, "")
 		if ok && strings.EqualFold(strings.TrimSpace(val), ShellThumbCLSID) {
-			regDeleteEmptySubKey(hkeyCurrentUser, exKey)
+			if p, err := syscall.UTF16PtrFromString(exKey); err == nil {
+				r, _, _ := modAdvapi32.NewProc("RegDeleteKeyW").Call(root, uintptr(unsafe.Pointer(p)))
+				recordErr(r)
+			}
 			shellExKey := classesBase + `\` + ext + `\ShellEx`
-			if regKeyIsEmpty(hkeyCurrentUser, shellExKey) {
-				regDeleteEmptySubKey(hkeyCurrentUser, shellExKey)
+			if regKeyIsEmpty(root, shellExKey) {
+				regDeleteEmptySubKey(root, shellExKey)
 			}
 			// Never delete classesBase+"\\"+ext if it has any sibling values (e.g. PerceivedType/Default) or subkeys.
 			extKey := classesBase + `\` + ext
-			if regKeyIsEmpty(hkeyCurrentUser, extKey) {
-				regDeleteEmptySubKey(hkeyCurrentUser, extKey)
+			if regKeyIsEmpty(root, extKey) {
+				regDeleteEmptySubKey(root, extKey)
 			}
 		}
 	}
 	clsidKey := classesBase + `\CLSID\` + ShellThumbCLSID
 	if p, err := syscall.UTF16PtrFromString(clsidKey); err == nil {
-		procRegDeleteTreeW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(p)))
+		r, _, _ := procRegDeleteTreeW.Call(root, uintptr(unsafe.Pointer(p)))
+		recordErr(r)
 	}
 	clsidRoot := classesBase + `\CLSID`
-	if regKeyIsEmpty(hkeyCurrentUser, clsidRoot) {
-		regDeleteEmptySubKey(hkeyCurrentUser, clsidRoot)
+	if regKeyIsEmpty(root, clsidRoot) {
+		regDeleteEmptySubKey(root, clsidRoot)
 	}
-	return nil
+	if firstErr == syscall.Errno(errorAccessDenied) && root == hkeyLocalMachine {
+		return fmt.Errorf("machine-wide (/ALLUSERS) Explorer thumbnail handler requires administrator privileges to unregister: %w", firstErr)
+	}
+	return firstErr
 }

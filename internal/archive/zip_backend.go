@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"sync"
 	"unicode/utf8"
-
-	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 type zipBackend struct {
@@ -19,10 +17,36 @@ type zipBackend struct {
 }
 
 func openZipBackend(ctx context.Context, archivePath string, filter func(string) bool) (Backend, error) {
+	return openZipBackendWithEncoding(ctx, archivePath, "", filter)
+}
+
+func openZipBackendWithEncoding(ctx context.Context, archivePath, encodingOverride string, filter func(string) bool) (Backend, error) {
 	rc, err := zip.OpenReader(archivePath)
 	if err != nil {
 		return nil, err
 	}
+
+	// Pass 1: collect non-UTF-8 raw entry names so the entire archive votes jointly on one
+	// consistent legacy encoding (Shift-JIS / GB18030 / Big5 / EUC-KR / CP437).
+	overrideEnc, _, _ := parseEncodingOverride(encodingOverride)
+	hasExplicitOverride := overrideEnc != nil
+	var nonUTF8Names []string
+	if !hasExplicitOverride {
+		for _, f := range rc.File {
+			if err := ctx.Err(); err != nil {
+				_ = rc.Close()
+				return nil, err
+			}
+			if f.FileInfo().IsDir() {
+				continue
+			}
+			if f.Flags&0x800 == 0 && !utf8.ValidString(f.Name) {
+				nonUTF8Names = append(nonUTF8Names, f.Name)
+			}
+		}
+	}
+	enc, forceUTF8 := selectArchiveEncoding(encodingOverride, nonUTF8Names)
+
 	entries := make([]Entry, 0, len(rc.File))
 	byPath := make(map[string]*zip.File, len(rc.File))
 	for _, f := range rc.File {
@@ -33,7 +57,7 @@ func openZipBackend(ctx context.Context, archivePath string, filter func(string)
 		if f.FileInfo().IsDir() {
 			continue
 		}
-		name := decodeZipEntryName(f)
+		name := decodeArchiveEntryName(f.Name, f.Flags&0x800 != 0, enc, forceUTF8, hasExplicitOverride)
 		clean, ok := SanitizeInnerPath(name)
 		if !ok {
 			continue
@@ -67,18 +91,6 @@ func openZipBackend(ctx context.Context, archivePath string, filter func(string)
 		entries: entries,
 		byPath:  byPath,
 	}, nil
-}
-
-func decodeZipEntryName(f *zip.File) string {
-	// Bit 11 (0x800) indicates UTF-8 encoding per ZIP spec.
-	if f.Flags&0x800 != 0 || utf8.ValidString(f.Name) {
-		return f.Name
-	}
-	// Legacy Windows archives commonly encode Chinese filenames in GBK/GB18030.
-	if decoded, err := simplifiedchinese.GB18030.NewDecoder().String(f.Name); err == nil && utf8.ValidString(decoded) {
-		return decoded
-	}
-	return f.Name
 }
 
 func (z *zipBackend) Kind() string      { return "zip" }

@@ -12,31 +12,34 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"aicsiy/internal/wincom"
 )
 
 var (
-	user32Shell               = syscall.NewLazyDLL("user32.dll")
-	kernel32Shell             = syscall.NewLazyDLL("kernel32.dll")
-	shell32Shell              = syscall.NewLazyDLL("shell32.dll")
-	ole32Shell                = syscall.NewLazyDLL("ole32.dll")
-	winspoolShell             = syscall.NewLazyDLL("winspool.drv")
-	procOpenClipboard         = user32Shell.NewProc("OpenClipboard")
-	procCloseClipboard        = user32Shell.NewProc("CloseClipboard")
-	procEmptyClipboard        = user32Shell.NewProc("EmptyClipboard")
-	procSetClipboardData      = user32Shell.NewProc("SetClipboardData")
-	procSystemParametersInfoW   = user32Shell.NewProc("SystemParametersInfoW")
-	procAllowSetForegroundWin   = user32Shell.NewProc("AllowSetForegroundWindow")
-	procGlobalAlloc           = kernel32Shell.NewProc("GlobalAlloc")
-	procGlobalLock            = kernel32Shell.NewProc("GlobalLock")
-	procGlobalUnlock          = kernel32Shell.NewProc("GlobalUnlock")
-	procGlobalFree            = kernel32Shell.NewProc("GlobalFree")
-	procRtlMoveMemory         = kernel32Shell.NewProc("RtlMoveMemory")
-	procShellExecuteW         = shell32Shell.NewProc("ShellExecuteW")
-	procShellExecuteExW       = shell32Shell.NewProc("ShellExecuteExW")
-	procSHOpenWithDialog      = shell32Shell.NewProc("SHOpenWithDialog")
-	procCoInitializeExShell   = ole32Shell.NewProc("CoInitializeEx")
-	procCoUninitializeShell   = ole32Shell.NewProc("CoUninitialize")
-	procGetDefaultPrinterW    = winspoolShell.NewProc("GetDefaultPrinterW")
+	user32Shell                    = wincom.DLL("user32.dll")
+	kernel32Shell                  = wincom.DLL("kernel32.dll")
+	shell32Shell                   = wincom.DLL("shell32.dll")
+	ole32Shell                     = wincom.DLL("ole32.dll")
+	winspoolShell                  = wincom.DLL("winspool.drv")
+	procOpenClipboard              = user32Shell.NewProc("OpenClipboard")
+	procCloseClipboard             = user32Shell.NewProc("CloseClipboard")
+	procEmptyClipboard             = user32Shell.NewProc("EmptyClipboard")
+	procSetClipboardData           = user32Shell.NewProc("SetClipboardData")
+	procRegisterClipboardFormatW   = user32Shell.NewProc("RegisterClipboardFormatW")
+	procSystemParametersInfoW      = user32Shell.NewProc("SystemParametersInfoW")
+	procAllowSetForegroundWin      = user32Shell.NewProc("AllowSetForegroundWindow")
+	procGlobalAlloc                = kernel32Shell.NewProc("GlobalAlloc")
+	procGlobalLock                 = kernel32Shell.NewProc("GlobalLock")
+	procGlobalUnlock               = kernel32Shell.NewProc("GlobalUnlock")
+	procGlobalFree                 = kernel32Shell.NewProc("GlobalFree")
+	procRtlMoveMemory              = kernel32Shell.NewProc("RtlMoveMemory")
+	procShellExecuteW              = shell32Shell.NewProc("ShellExecuteW")
+	procShellExecuteExW            = shell32Shell.NewProc("ShellExecuteExW")
+	procSHOpenWithDialog           = shell32Shell.NewProc("SHOpenWithDialog")
+	procCoInitializeExShell        = ole32Shell.NewProc("CoInitializeEx")
+	procCoUninitializeShell        = ole32Shell.NewProc("CoUninitialize")
+	procGetDefaultPrinterW         = winspoolShell.NewProc("GetDefaultPrinterW")
 )
 
 type dropFilesHeader struct {
@@ -47,9 +50,15 @@ type dropFilesHeader struct {
 	fWide  int32
 }
 
-// CopyFilesToClipboard places file paths on the Windows clipboard as CF_HDROP so users can
-// paste the actual image files directly into Explorer, WeChat, Discord, Slack, or browsers.
+// CopyFilesToClipboard places file paths on the Windows clipboard as CF_HDROP along with
+// Preferred DropEffect (DROPEFFECT_COPY) so users can paste image files directly into
+// Explorer, WeChat, Discord, Slack, or browsers.
 func CopyFilesToClipboard(paths []string) error {
+	return CopyFilesToClipboardWithOwner(0, paths)
+}
+
+// CopyFilesToClipboardWithOwner places file paths on the Windows clipboard associated with hwnd.
+func CopyFilesToClipboardWithOwner(hwnd uintptr, paths []string) error {
 	if len(paths) == 0 {
 		return fmt.Errorf("no files to copy")
 	}
@@ -58,11 +67,8 @@ func CopyFilesToClipboard(paths []string) error {
 		if p == "" {
 			continue
 		}
-		abs, err := filepath.Abs(p)
-		if err != nil {
-			abs = p
-		}
-		u, err := syscall.UTF16FromString(abs)
+		shellPath := toShellCompatiblePath(p)
+		u, err := syscall.UTF16FromString(shellPath)
 		if err != nil {
 			return err
 		}
@@ -95,6 +101,28 @@ func CopyFilesToClipboard(paths []string) error {
 	_, _, _ = procRtlMoveMemory.Call(ptr+hdrSize, uintptr(unsafe.Pointer(&utf16Payload[0])), uintptr(len(utf16Payload))*2)
 	procGlobalUnlock.Call(hMem)
 
+	// Prepare Preferred DropEffect (DROPEFFECT_COPY = 1) so Shell/Electron targets know this is a Copy.
+	var hEffect uintptr
+	var dropEffectFmt uintptr
+	if procRegisterClipboardFormatW.Find() == nil {
+		if fmtPtr, ferr := syscall.UTF16PtrFromString("Preferred DropEffect"); ferr == nil {
+			dropEffectFmt, _, _ = procRegisterClipboardFormatW.Call(uintptr(unsafe.Pointer(fmtPtr)))
+		}
+	}
+	if dropEffectFmt != 0 {
+		hEffect, _, _ = procGlobalAlloc.Call(gmemMoveableZeroInit, 4)
+		if hEffect != 0 {
+			if ePtr, _, _ := procGlobalLock.Call(hEffect); ePtr != 0 {
+				dropEffectCopy := uint32(1)
+				_, _, _ = procRtlMoveMemory.Call(ePtr, uintptr(unsafe.Pointer(&dropEffectCopy)), 4)
+				procGlobalUnlock.Call(hEffect)
+			} else {
+				procGlobalFree.Call(hEffect)
+				hEffect = 0
+			}
+		}
+	}
+
 	var openOK uintptr
 	var openErr error
 	retryBackoffs := [...]time.Duration{
@@ -104,7 +132,7 @@ func CopyFilesToClipboard(paths []string) error {
 		12 * time.Millisecond,
 	}
 	for attempt := 0; attempt <= len(retryBackoffs); attempt++ {
-		openOK, _, openErr = procOpenClipboard.Call(0)
+		openOK, _, openErr = procOpenClipboard.Call(hwnd)
 		if openOK != 0 {
 			break
 		}
@@ -114,6 +142,9 @@ func CopyFilesToClipboard(paths []string) error {
 	}
 	if openOK == 0 {
 		procGlobalFree.Call(hMem)
+		if hEffect != 0 {
+			procGlobalFree.Call(hEffect)
+		}
 		return fmt.Errorf("OpenClipboard failed: %w", openErr)
 	}
 	defer procCloseClipboard.Call()
@@ -123,9 +154,17 @@ func CopyFilesToClipboard(paths []string) error {
 	r, _, err := procSetClipboardData.Call(cfHDrop, hMem)
 	if r == 0 {
 		procGlobalFree.Call(hMem)
+		if hEffect != 0 {
+			procGlobalFree.Call(hEffect)
+		}
 		return fmt.Errorf("SetClipboardData failed: %w", err)
 	}
-	// Ownership of hMem transfers to Windows on success.
+	if hEffect != 0 && dropEffectFmt != 0 {
+		if r2, _, _ := procSetClipboardData.Call(dropEffectFmt, hEffect); r2 == 0 {
+			procGlobalFree.Call(hEffect)
+		}
+	}
+	// Ownership of hMem (and hEffect on success) transfers to Windows.
 	return nil
 }
 
@@ -135,7 +174,7 @@ func SetDesktopWallpaper(imagePath string) error {
 	if err != nil {
 		return err
 	}
-	uPtr, err := syscall.UTF16PtrFromString(abs)
+	uPtr, err := syscall.UTF16PtrFromString(toShellCompatiblePath(abs))
 	if err != nil {
 		return err
 	}
@@ -197,6 +236,10 @@ func hasSystemImagePrintHandler() bool {
 // SEE_MASK_CLASSNAME ("SystemFileAssociations\image"), completely bypassing file extension
 // UserChoice / ProgID lookup so aicsiy being the default app for .jpg/.png can NEVER recurse!
 func execSystemImagePrintWizard(abs string) error {
+	return execSystemImagePrintWizardMode(abs, true)
+}
+
+func execSystemImagePrintWizardMode(abs string, waitComplete bool) error {
 	if procShellExecuteExW.Find() != nil {
 		return fmt.Errorf("ShellExecuteExW unavailable")
 	}
@@ -204,7 +247,7 @@ func execSystemImagePrintWizard(abs string) error {
 	if err != nil {
 		return err
 	}
-	file, err := syscall.UTF16PtrFromString(abs)
+	file, err := syscall.UTF16PtrFromString(toShellCompatiblePath(abs))
 	if err != nil {
 		return err
 	}
@@ -224,6 +267,9 @@ func execSystemImagePrintWizard(abs string) error {
 			// S_OK (0) or S_FALSE (1) require matching CoUninitialize on this STA thread.
 			if hr == 0 || hr == 1 {
 				comInited = true
+			} else if uint32(hr) == rpcEChangedMode {
+				errCh <- fmt.Errorf("COM STA unavailable for print wizard (RPC_E_CHANGED_MODE)")
+				return
 			}
 		}
 		if comInited && procCoUninitializeShell.Find() == nil {
@@ -249,15 +295,28 @@ func execSystemImagePrintWizard(abs string) error {
 		}
 		errCh <- nil
 	}()
-	return <-errCh
+	if waitComplete {
+		return <-errCh
+	}
+	// Capture immediate COM/ShellExecuteExW launch errors synchronously (typically <50ms)
+	// while not blocking GUI feedback while the user interacts with the Photo Printing Wizard.
+	select {
+	case err := <-errCh:
+		return err
+	case <-time.After(300 * time.Millisecond):
+		return nil
+	}
 }
 
-func runShimgvwPrintTo(abs string, wait bool) error {
-	printer := defaultWindowsPrinter()
+func runShimgvwPrintToPrinter(abs, printer string, wait bool) error {
+	printer = strings.TrimSpace(printer)
+	if printer == "" {
+		printer = defaultWindowsPrinter()
+	}
 	if printer == "" {
 		return fmt.Errorf("no Windows print handler or default printer available")
 	}
-	cmd := exec.Command("rundll32.exe", "shimgvw.dll,ImageView_PrintTo", abs, printer)
+	cmd := exec.Command("rundll32.exe", "shimgvw.dll,ImageView_PrintTo", toShellCompatiblePath(abs), printer)
 	if wait {
 		return cmd.Run()
 	}
@@ -268,9 +327,14 @@ func runShimgvwPrintTo(abs string, wait bool) error {
 	return nil
 }
 
+func runShimgvwPrintTo(abs string, wait bool) error {
+	return runShimgvwPrintToPrinter(abs, "", wait)
+}
+
 // PrintImageFile invokes Windows' native Photo Printing Wizard directly without recursing through
 // the file extension's shell "print" verb (preventing infinite self-invocation when aicsiy is default).
-// Non-blocking for GUI callers; runs the COM STA print wizard safely on a dedicated thread.
+// Synchronously captures launch failures (falling back to shimgvw PrintTo and surfacing errors)
+// without blocking the caller while the print dialog remains open.
 func PrintImageFile(imagePath string) error {
 	if strings.TrimSpace(imagePath) == "" {
 		return fmt.Errorf("empty image path")
@@ -283,12 +347,9 @@ func PrintImageFile(imagePath string) error {
 		return err
 	}
 	if hasSystemImagePrintHandler() {
-		go func() {
-			if err := execSystemImagePrintWizard(abs); err != nil {
-				_ = runShimgvwPrintTo(abs, false)
-			}
-		}()
-		return nil
+		if err := execSystemImagePrintWizardMode(abs, false); err == nil {
+			return nil
+		}
 	}
 	return runShimgvwPrintTo(abs, false)
 }
@@ -313,6 +374,22 @@ func PrintImageFileWait(imagePath string) error {
 		}
 	}
 	return runShimgvwPrintTo(abs, true)
+}
+
+// PrintImageFileToPrinterWait sends imagePath directly to printerName via shimgvw ImageView_PrintTo
+// and waits for completion (used by CLI --print-to after color-managed sRGB PNG conversion).
+func PrintImageFileToPrinterWait(imagePath, printerName string) error {
+	if strings.TrimSpace(imagePath) == "" {
+		return fmt.Errorf("empty image path")
+	}
+	abs, err := filepath.Abs(imagePath)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(abs); err != nil {
+		return err
+	}
+	return runShimgvwPrintToPrinter(abs, printerName, true)
 }
 
 func defaultWindowsPrinter() string {
@@ -340,7 +417,8 @@ func ShowOpenWithDialog(hwnd uintptr, imagePath string) error {
 	if err != nil {
 		return err
 	}
-	filePtr, err := syscall.UTF16PtrFromString(abs)
+	shellPath := toShellCompatiblePath(abs)
+	filePtr, err := syscall.UTF16PtrFromString(shellPath)
 	if err != nil {
 		return err
 	}
@@ -359,7 +437,7 @@ func ShowOpenWithDialog(hwnd uintptr, imagePath string) error {
 			return nil
 		}
 	}
-	cmd := exec.Command("rundll32.exe", "shell32.dll,OpenAs_RunDLL", abs)
+	cmd := exec.Command("rundll32.exe", "shell32.dll,OpenAs_RunDLL", shellPath)
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -367,15 +445,41 @@ func ShowOpenWithDialog(hwnd uintptr, imagePath string) error {
 	return nil
 }
 
-// OpenDefaultAppsSettings opens Windows Settings -> Apps -> Default apps so users can assign aicsiy in one place.
+// defaultAppsSettingsURI chooses the Win11 22H2+ app-specific Default Apps deep link when aicsiy
+// is registered in HKCU or HKLM, falling back to generic ms-settings:defaultapps on Win10.
+func defaultAppsSettingsURI(build uint32, hasUserReg, hasMachineReg bool) string {
+	if build >= 22621 {
+		if hasUserReg {
+			return "ms-settings:defaultapps?registeredAppUser=" + regAppValKey
+		}
+		if hasMachineReg {
+			return "ms-settings:defaultapps?registeredAppMachine=" + regAppValKey
+		}
+	}
+	return "ms-settings:defaultapps"
+}
+
+// OpenDefaultAppsSettings opens Windows Settings -> Apps -> Default apps, jumping directly to
+// aicsiy's registered page on Windows 11 22H2+ so users do not need to search manually.
 func OpenDefaultAppsSettings() error {
 	verb, _ := syscall.UTF16PtrFromString("open")
-	uri, _ := syscall.UTF16PtrFromString("ms-settings:defaultapps")
-	r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(uri)), 0, 0, 1)
-	if r <= 32 {
-		return fmt.Errorf("failed to open Windows Default Apps settings")
+	_, hasUser := regQueryString(hkeyCurrentUser, regAppsKey, regAppValKey)
+	_, hasMachine := regQueryString(hkeyLocalMachine, regAppsKey, regAppValKey)
+	target := defaultAppsSettingsURI(windowsBuildNumber(), hasUser, hasMachine)
+	if uri, err := syscall.UTF16PtrFromString(target); err == nil {
+		r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(uri)), 0, 0, 1)
+		if r > 32 {
+			return nil
+		}
 	}
-	return nil
+	if target != "ms-settings:defaultapps" {
+		uri, _ := syscall.UTF16PtrFromString("ms-settings:defaultapps")
+		r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(uri)), 0, 0, 1)
+		if r > 32 {
+			return nil
+		}
+	}
+	return fmt.Errorf("failed to open Windows Default Apps settings")
 }
 
 // OpenExternalURL opens a verified https:// URL in the user's default web browser.
@@ -424,7 +528,7 @@ func OpenLocalFile(path string) error {
 		return fmt.Errorf("path is a directory")
 	}
 	verb, _ := syscall.UTF16PtrFromString("open")
-	filePtr, err := syscall.UTF16PtrFromString(abs)
+	filePtr, err := syscall.UTF16PtrFromString(toShellCompatiblePath(abs))
 	if err != nil {
 		return err
 	}

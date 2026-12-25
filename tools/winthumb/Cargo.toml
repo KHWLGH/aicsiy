@@ -24,7 +24,7 @@ exr = { version = "1.73", default-features = false }
 ddsfile = "0.5"
 zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-resvg = { version = "0.45", default-features = false, features = ["raster-images"] }
+resvg = { version = "0.45", default-features = false, features = ["raster-images", "text", "system-fonts"] }
 
 [profile.release]
 opt-level = "z"

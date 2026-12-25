@@ -17,11 +17,14 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"aicsiy/internal/wincom"
 )
 
 var (
-	kernel32IPC              = syscall.NewLazyDLL("kernel32.dll")
-	user32IPC                = syscall.NewLazyDLL("user32.dll")
+	kernel32IPC              = wincom.DLL("kernel32.dll")
+	user32IPC                = wincom.DLL("user32.dll")
+	advapi32IPC              = wincom.DLL("advapi32.dll")
 	procCreateNamedPipeW     = kernel32IPC.NewProc("CreateNamedPipeW")
 	procConnectNamedPipe     = kernel32IPC.NewProc("ConnectNamedPipe")
 	procDisconnectNamedPipe  = kernel32IPC.NewProc("DisconnectNamedPipe")
@@ -39,8 +42,28 @@ var (
 	procGetExitCodeProcIPC   = kernel32IPC.NewProc("GetExitCodeProcess")
 	procGetProcessTimesIPC   = kernel32IPC.NewProc("GetProcessTimes")
 	procProcessIdToSessionId = kernel32IPC.NewProc("ProcessIdToSessionId")
+	procLocalFreeIPC         = kernel32IPC.NewProc("LocalFree")
 	procAllowSetForeground   = user32IPC.NewProc("AllowSetForegroundWindow")
+	procOpenProcessTokenIPC  = advapi32IPC.NewProc("OpenProcessToken")
+	procGetTokenInfoIPC      = advapi32IPC.NewProc("GetTokenInformation")
+	procConvertSidToStrSidW  = advapi32IPC.NewProc("ConvertSidToStringSidW")
+	procConvertStrSDToSDW    = advapi32IPC.NewProc("ConvertStringSecurityDescriptorToSecurityDescriptorW")
 )
+
+type winSecurityAttributes struct {
+	nLength              uint32
+	lpSecurityDescriptor uintptr
+	bInheritHandle       int32
+}
+
+type winSIDAndAttributes struct {
+	Sid        uintptr
+	Attributes uint32
+}
+
+type winTokenUser struct {
+	User winSIDAndAttributes
+}
 
 type ipcPayload struct {
 	Paths  []string `json:"paths,omitempty"`
@@ -65,16 +88,116 @@ func currentSessionID() uint32 {
 	return sid
 }
 
-// sanitizedIPCUser builds a collision-free ASCII namespace incorporating an FNV-64a hash of the
-// full UTF-8 Windows username (supporting CJK/Unicode accounts) AND the Windows Session ID (isolating RDP sessions).
-func sanitizedIPCUser() string {
-	user := os.Getenv("USERNAME")
-	if user == "" {
-		user = "default"
+var (
+	tokenUserSIDOnce sync.Once
+	tokenUserSIDStr  string
+)
+
+// currentUserSIDString returns the immutable Windows user SID string (e.g. "S-1-5-21-...")
+// from the current process access token, avoiding spoofable USERNAME environment variables.
+func currentUserSIDString() (string, bool) {
+	tokenUserSIDOnce.Do(func() {
+		if procOpenProcessTokenIPC.Find() != nil ||
+			procGetTokenInfoIPC.Find() != nil ||
+			procConvertSidToStrSidW.Find() != nil ||
+			procLocalFreeIPC.Find() != nil {
+			return
+		}
+		const (
+			currentProcessPseudo = ^uintptr(0)
+			tokenQuery           = 0x0008
+			tokenUserClass       = 1
+		)
+		var hToken uintptr
+		ok, _, _ := procOpenProcessTokenIPC.Call(currentProcessPseudo, tokenQuery, uintptr(unsafe.Pointer(&hToken)))
+		if ok == 0 || hToken == 0 {
+			return
+		}
+		defer syscall.CloseHandle(syscall.Handle(hToken))
+
+		var needed uint32
+		_, _, _ = procGetTokenInfoIPC.Call(hToken, tokenUserClass, 0, 0, uintptr(unsafe.Pointer(&needed)))
+		if needed == 0 || needed > 16384 {
+			return
+		}
+		buf := make([]byte, needed)
+		ok, _, _ = procGetTokenInfoIPC.Call(
+			hToken,
+			tokenUserClass,
+			uintptr(unsafe.Pointer(&buf[0])),
+			uintptr(needed),
+			uintptr(unsafe.Pointer(&needed)),
+		)
+		if ok == 0 {
+			return
+		}
+		tu := (*winTokenUser)(unsafe.Pointer(&buf[0]))
+		if tu.User.Sid == 0 {
+			return
+		}
+		var strPtr uintptr
+		ok, _, _ = procConvertSidToStrSidW.Call(tu.User.Sid, uintptr(unsafe.Pointer(&strPtr)))
+		if ok == 0 || strPtr == 0 {
+			return
+		}
+		defer procLocalFreeIPC.Call(strPtr)
+		sid := utf16PtrToString(strPtr)
+		if strings.HasPrefix(sid, "S-") {
+			tokenUserSIDStr = sid
+		}
+	})
+	return tokenUserSIDStr, tokenUserSIDStr != ""
+}
+
+func buildOwnerOnlyPipeSecurity() (*winSecurityAttributes, func()) {
+	noop := func() {}
+	sid, ok := currentUserSIDString()
+	if !ok || procConvertStrSDToSDW.Find() != nil || procLocalFreeIPC.Find() != nil {
+		return nil, noop
+	}
+	// Protected DACL granting Generic All exclusively to LocalSystem, Administrators, and current user SID.
+	sddl := fmt.Sprintf("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;%s)", sid)
+	sddlPtr, err := syscall.UTF16PtrFromString(sddl)
+	if err != nil {
+		return nil, noop
+	}
+	const sddlRevision1 = 1
+	var sd uintptr
+	r, _, _ := procConvertStrSDToSDW.Call(
+		uintptr(unsafe.Pointer(sddlPtr)),
+		sddlRevision1,
+		uintptr(unsafe.Pointer(&sd)),
+		0,
+	)
+	if r == 0 || sd == 0 {
+		return nil, noop
+	}
+	sa := &winSecurityAttributes{
+		nLength:              uint32(unsafe.Sizeof(winSecurityAttributes{})),
+		lpSecurityDescriptor: sd,
+		bInheritHandle:       0,
+	}
+	return sa, func() {
+		_, _, _ = procLocalFreeIPC.Call(sd)
+	}
+}
+
+func ipcNamespaceFor(identity string, sessionID uint32) string {
+	if identity == "" {
+		identity = "default"
 	}
 	h := fnv.New64a()
-	_, _ = h.Write([]byte(strings.ToLower(user)))
-	return fmt.Sprintf("u%016x-s%d", h.Sum64(), currentSessionID())
+	_, _ = h.Write([]byte(strings.ToLower(identity)))
+	return fmt.Sprintf("u%016x-s%d", h.Sum64(), sessionID)
+}
+
+// sanitizedIPCUser builds a collision-free ASCII namespace incorporating an FNV-64a hash of the
+// process Token User SID (falling back to USERNAME only if unavailable) AND the Windows Session ID.
+func sanitizedIPCUser() string {
+	if sid, ok := currentUserSIDString(); ok {
+		return ipcNamespaceFor(sid, currentSessionID())
+	}
+	return ipcNamespaceFor(os.Getenv("USERNAME"), currentSessionID())
 }
 
 func defaultInstanceDir() string {
@@ -158,9 +281,9 @@ func isPIDAlive(pid int) bool {
 }
 
 // BeginInstanceBootstrap serializes simultaneous cold-start launches (e.g. selecting 5 images
-// in Windows Explorer and pressing Enter) via a short-lived per-user named mutex so the first
-// process claims the window and processes #2..#5 cleanly forward their files to it instead of
-// spawning 5 concurrent GPU processes. Call release() immediately after StartInstanceListener returns.
+// in Windows Explorer and pressing Enter) via a short-lived per-user named mutex pinned to a
+// dedicated OS thread (satisfying Win32 Mutex thread affinity so ReleaseMutex never fails with
+// ERROR_NOT_OWNER after goroutine scheduling hops). Call release() after StartInstanceListener returns.
 func BeginInstanceBootstrap(tryForward bool, paths []string, action string) (forwarded bool, release func()) {
 	noop := func() {}
 	if procCreateMutexW.Find() != nil || procWaitForSingleObject.Find() != nil {
@@ -176,26 +299,49 @@ func BeginInstanceBootstrap(tryForward bool, paths []string, action string) (for
 		}
 		return false, noop
 	}
-	hMtx, _, _ := procCreateMutexW.Call(0, 0, uintptr(unsafe.Pointer(mtxName)))
-	if hMtx == 0 {
+
+	acquiredCh := make(chan bool, 1)
+	releaseCh := make(chan struct{})
+	releasedCh := make(chan struct{})
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		defer close(releasedCh)
+
+		hMtx, _, _ := procCreateMutexW.Call(0, 0, uintptr(unsafe.Pointer(mtxName)))
+		runtime.KeepAlive(mtxName)
+		if hMtx == 0 {
+			acquiredCh <- false
+			return
+		}
+		const (
+			waitObject0   = 0
+			waitAbandoned = 0x00000080
+		)
+		wr, _, _ := procWaitForSingleObject.Call(hMtx, 1500)
+		held := wr == waitObject0 || wr == waitAbandoned
+		acquiredCh <- true
+		<-releaseCh
+		if held && procReleaseMutex.Find() == nil {
+			_, _, _ = procReleaseMutex.Call(hMtx)
+		}
+		_ = syscall.CloseHandle(syscall.Handle(hMtx))
+	}()
+
+	if !<-acquiredCh {
+		close(releaseCh)
+		<-releasedCh
 		if tryForward && tryForwardToExistingInstance(paths, action) {
 			return true, noop
 		}
 		return false, noop
 	}
-	const (
-		waitObject0   = 0
-		waitAbandoned = 0x00000080
-	)
-	wr, _, _ := procWaitForSingleObject.Call(hMtx, 1500)
-	held := wr == waitObject0 || wr == waitAbandoned
+
 	var relOnce sync.Once
 	rel := func() {
 		relOnce.Do(func() {
-			if held && procReleaseMutex.Find() == nil {
-				_, _, _ = procReleaseMutex.Call(hMtx)
-			}
-			_ = syscall.CloseHandle(syscall.Handle(hMtx))
+			close(releaseCh)
+			<-releasedCh
 		})
 	}
 	if tryForward && tryForwardToExistingInstance(paths, action) {
@@ -477,36 +623,46 @@ func startInstanceListenerWithID(dir, id string, onIncoming func(paths []string,
 	}
 
 	const (
-		pipeAccessDuplex        = 0x00000003
-		fileFlagOverlapped      = 0x40000000
-		pipeTypeMessage         = 0x00000004
-		pipeReadmodeMessage     = 0x00000002
-		pipeWait                = 0x00000000
-		pipeRejectRemoteClients = 0x00000008
-		errorPipeConnected      = syscall.Errno(535)
-		errorIOPending          = syscall.Errno(997)
-		waitObject0             = 0
-		waitObject1             = 1
-		waitInfinite            = 0xFFFFFFFF
-		invalidHandleValue      = ^uintptr(0)
+		pipeAccessDuplex          = 0x00000003
+		fileFlagFirstPipeInstance = 0x00080000
+		fileFlagOverlapped        = 0x40000000
+		pipeTypeMessage           = 0x00000004
+		pipeReadmodeMessage       = 0x00000002
+		pipeWait                  = 0x00000000
+		pipeRejectRemoteClients   = 0x00000008
+		errorPipeConnected        = syscall.Errno(535)
+		errorIOPending            = syscall.Errno(997)
+		waitObject0               = 0
+		waitObject1               = 1
+		waitInfinite              = 0xFFFFFFFF
+		invalidHandleValue        = ^uintptr(0)
 	)
 
 	var stopped atomic.Bool
 	done := make(chan struct{})
 	ready := make(chan struct{})
-	writeInstanceMarker(dir, id)
+	sa, freeSA := buildOwnerOnlyPipeSecurity()
 
-	createPipeInstance := func() uintptr {
+	createPipeInstance := func(first bool) uintptr {
+		openMode := uintptr(pipeAccessDuplex | fileFlagOverlapped)
+		if first {
+			openMode |= fileFlagFirstPipeInstance
+		}
+		var saPtr uintptr
+		if sa != nil {
+			saPtr = uintptr(unsafe.Pointer(sa))
+		}
 		h, _, _ := procCreateNamedPipeW.Call(
 			uintptr(unsafe.Pointer(namePtr)),
-			pipeAccessDuplex|fileFlagOverlapped,
+			openMode,
 			pipeTypeMessage|pipeReadmodeMessage|pipeWait|pipeRejectRemoteClients,
 			8, // Allow overlapping listener instances so burst forwards never hit ERROR_FILE_NOT_FOUND!
 			4096,
 			65536,
 			0,
-			0,
+			saPtr,
 		)
+		runtime.KeepAlive(sa)
 		return h
 	}
 
@@ -514,6 +670,7 @@ func startInstanceListenerWithID(dir, id string, onIncoming func(paths []string,
 		defer close(done)
 		defer func() {
 			removeInstanceMarker(dir, id)
+			freeSA()
 			_ = syscall.CloseHandle(syscall.Handle(ioEv))
 			_ = syscall.CloseHandle(syscall.Handle(stopEv))
 		}()
@@ -526,12 +683,19 @@ func startInstanceListenerWithID(dir, id string, onIncoming func(paths []string,
 			}
 		}
 
-		nextH := createPipeInstance()
+		// Require FILE_FLAG_FIRST_PIPE_INSTANCE on the initial creation so a local attacker
+		// cannot squat on the pipe name and intercept forwarded file paths.
+		nextH := createPipeInstance(true)
+		if nextH == 0 || nextH == invalidHandleValue {
+			signalReady()
+			return
+		}
+		writeInstanceMarker(dir, id)
 		for !stopped.Load() {
 			h := nextH
 			nextH = 0
 			if h == 0 || h == invalidHandleValue {
-				h = createPipeInstance()
+				h = createPipeInstance(false)
 			}
 			if h == 0 || h == invalidHandleValue {
 				signalReady()
@@ -568,7 +732,7 @@ func startInstanceListenerWithID(dir, id string, onIncoming func(paths []string,
 			// Immediately pre-create the next listening pipe instance BEFORE reading/disconnecting
 			// so concurrent burst senders never see a zero-instance gap!
 			if !stopped.Load() {
-				nextH = createPipeInstance()
+				nextH = createPipeInstance(false)
 			}
 
 			if connected {

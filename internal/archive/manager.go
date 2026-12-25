@@ -1,15 +1,42 @@
 package archive
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 )
 
-const maxRecentPasswords = 3
+const (
+	maxRecentPasswords = 3
+	recentPasswordTTL  = 15 * time.Minute
+)
+
+type recentPasswordEntry struct {
+	secret    []byte
+	expiresAt time.Time
+}
+
+func wipeRecentPasswordEntry(e *recentPasswordEntry) {
+	if len(e.secret) > 0 {
+		clear(e.secret)
+		e.secret = nil
+	}
+	e.expiresAt = time.Time{}
+}
+
+func wipePasswordSlices(list [][]byte) {
+	for i := range list {
+		if len(list[i]) > 0 {
+			clear(list[i])
+			list[i] = nil
+		}
+	}
+}
 
 type passwordBackend interface {
 	Password() string
@@ -132,13 +159,16 @@ func (s *Session) Close() error {
 }
 
 // Manager coordinates open archive sessions, CLI detection, spill cache quota,
-// and an in-memory pool of recently successful passwords (never written to disk).
+// optional filename encoding override, and an in-memory TTL-bounded pool of recently
+// successful passwords stored as zeroable byte slices (never written to disk).
 type Manager struct {
-	mu              sync.Mutex
-	sessions        map[string]*Session
-	customCLIPath   string
-	spillQuotaBytes int64
-	recentPasswords []string
+	mu               sync.Mutex
+	sessions         map[string]*Session
+	customCLIPath    string
+	encodingOverride string
+	spillQuotaBytes  int64
+	recentPasswords  []recentPasswordEntry
+	nowFunc          func() time.Time
 }
 
 // NewManager constructs an isolated Manager (useful for unit tests).
@@ -160,11 +190,34 @@ func normArchiveKey(p string) string {
 	return c
 }
 
+func (m *Manager) now() time.Time {
+	if m.nowFunc != nil {
+		return m.nowFunc()
+	}
+	return time.Now()
+}
+
 // SetCustomCLI configures an optional user-specified path to NanaZipC.exe or 7z.exe.
 func (m *Manager) SetCustomCLI(path string) {
 	m.mu.Lock()
 	m.customCLIPath = strings.TrimSpace(path)
 	m.mu.Unlock()
+}
+
+// SetEncodingOverride configures an optional archive filename encoding or Windows codepage
+// override (e.g. "", "auto", "utf-8", "shift-jis"/"932", "gb18030"/"936", "big5"/"950",
+// "euc-kr"/"949", "cp437"/"437"). Empty or "auto" enables archive-level auto-detection.
+func (m *Manager) SetEncodingOverride(enc string) {
+	m.mu.Lock()
+	m.encodingOverride = strings.TrimSpace(enc)
+	m.mu.Unlock()
+}
+
+// EncodingOverride returns the currently configured archive filename encoding override.
+func (m *Manager) EncodingOverride() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.encodingOverride
 }
 
 // SetSpillQuotaMB sets the temporary disk spill budget for solid archives (clamped to [32, 2048] MiB).
@@ -188,28 +241,83 @@ func (m *Manager) DetectActiveCLI() (CLIInfo, bool) {
 	return DetectCLI(custom)
 }
 
+func (m *Manager) pruneExpiredPasswordsLocked(now time.Time) {
+	if len(m.recentPasswords) == 0 {
+		return
+	}
+	kept := m.recentPasswords[:0]
+	for i := range m.recentPasswords {
+		if m.recentPasswords[i].expiresAt.After(now) && len(m.recentPasswords[i].secret) > 0 {
+			kept = append(kept, m.recentPasswords[i])
+		} else {
+			wipeRecentPasswordEntry(&m.recentPasswords[i])
+		}
+	}
+	for i := len(kept); i < len(m.recentPasswords); i++ {
+		m.recentPasswords[i] = recentPasswordEntry{}
+	}
+	m.recentPasswords = kept
+}
+
 func (m *Manager) recordRecentPassword(pwd string) {
 	if pwd == "" {
 		return
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	filtered := make([]string, 0, maxRecentPasswords)
-	filtered = append(filtered, pwd)
-	for _, existing := range m.recentPasswords {
-		if existing != pwd && len(filtered) < maxRecentPasswords {
-			filtered = append(filtered, existing)
-		}
-	}
-	m.recentPasswords = filtered
+	m.recordRecentPasswordBytes([]byte(pwd))
 }
 
-func (m *Manager) snapshotRecentPasswords() []string {
+func (m *Manager) recordRecentPasswordBytes(pwd []byte) {
+	if len(pwd) == 0 {
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := make([]string, len(m.recentPasswords))
-	copy(out, m.recentPasswords)
+	now := m.now()
+	m.pruneExpiredPasswordsLocked(now)
+
+	exp := now.Add(recentPasswordTTL)
+	fresh := recentPasswordEntry{
+		secret:    cloneBytes(pwd),
+		expiresAt: exp,
+	}
+	next := make([]recentPasswordEntry, 0, maxRecentPasswords)
+	next = append(next, fresh)
+	for i := range m.recentPasswords {
+		if bytes.Equal(m.recentPasswords[i].secret, pwd) {
+			wipeRecentPasswordEntry(&m.recentPasswords[i])
+			continue
+		}
+		if len(next) < maxRecentPasswords {
+			next = append(next, m.recentPasswords[i])
+		} else {
+			wipeRecentPasswordEntry(&m.recentPasswords[i])
+		}
+	}
+	m.recentPasswords = next
+}
+
+func (m *Manager) snapshotRecentPasswords() [][]byte {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pruneExpiredPasswordsLocked(m.now())
+	if len(m.recentPasswords) == 0 {
+		return nil
+	}
+	out := make([][]byte, len(m.recentPasswords))
+	for i := range m.recentPasswords {
+		out[i] = cloneBytes(m.recentPasswords[i].secret)
+	}
 	return out
+}
+
+// ClearPasswords wipes all cached in-memory recent archive passwords immediately.
+func (m *Manager) ClearPasswords() {
+	m.mu.Lock()
+	for i := range m.recentPasswords {
+		wipeRecentPasswordEntry(&m.recentPasswords[i])
+	}
+	m.recentPasswords = nil
+	m.mu.Unlock()
 }
 
 // Open opens archivePath (closing any previous session for the same archive) and filters entries.
@@ -235,13 +343,14 @@ func (m *Manager) Prepare(ctx context.Context, archivePath, password string, fil
 	}
 	m.mu.Lock()
 	customCLI := m.customCLIPath
+	encOverride := m.encodingOverride
 	quota := m.spillQuotaBytes
 	m.mu.Unlock()
 
 	var backend Backend
 	// 1. Fast path: built-in pure Go archive/zip for unencrypted .zip / .cbz.
 	if IsZipExt(abs) && password == "" {
-		b, zerr := openZipBackend(ctx, abs, filter)
+		b, zerr := openZipBackendWithEncoding(ctx, abs, encOverride, filter)
 		if zerr == nil {
 			backend = b
 		} else if ctx.Err() != nil {
@@ -256,7 +365,7 @@ func (m *Manager) Prepare(ctx context.Context, archivePath, password string, fil
 	// 1b. Native & two-stage tar path (.tar, .tar.gz/.tgz, .tar.bz2/.tbz2, .tar.xz/.txz, .tar.zst/.tzst).
 	if backend == nil {
 		if comp, isTar := TarCompression(abs); isTar {
-			b, terr := openTarBackend(ctx, abs, comp, customCLI, quota, filter)
+			b, terr := openTarBackendWithEncoding(ctx, abs, comp, customCLI, encOverride, quota, filter)
 			if terr != nil {
 				return nil, terr
 			}
@@ -265,22 +374,26 @@ func (m *Manager) Prepare(ctx context.Context, archivePath, password string, fil
 	}
 
 	// 2. External 7-Zip / NanaZip CLI backend.
+	var matchedRecent []byte
+	defer clear(matchedRecent)
 	if backend == nil {
 		cli, ok := DetectCLI(customCLI)
 		if !ok {
 			return nil, ErrBackendNotFound
 		}
-		b, cerr := openCLIBackend(ctx, cli, abs, password, quota, filter)
+		b, cerr := openCLIBackendWithEncoding(ctx, cli, abs, password, encOverride, quota, filter)
 		if cerr != nil && password == "" && errors.Is(cerr, ErrPasswordRequired) {
 			// Silently try recent in-memory passwords before prompting the user.
-			for _, cand := range m.snapshotRecentPasswords() {
+			cands := m.snapshotRecentPasswords()
+			defer wipePasswordSlices(cands)
+			for _, cand := range cands {
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
-				if b2, err2 := openCLIBackend(ctx, cli, abs, cand, quota, filter); err2 == nil {
+				if b2, err2 := openCLIBackendWithEncoding(ctx, cli, abs, string(cand), encOverride, quota, filter); err2 == nil {
 					b = b2
 					cerr = nil
-					password = cand
+					matchedRecent = cloneBytes(cand)
 					break
 				}
 			}
@@ -298,6 +411,8 @@ func (m *Manager) Prepare(ctx context.Context, archivePath, password string, fil
 	}
 	if password != "" {
 		m.recordRecentPassword(password)
+	} else if len(matchedRecent) > 0 {
+		m.recordRecentPasswordBytes(matchedRecent)
 	}
 
 	byPath := make(map[string]Entry, len(entries))
@@ -390,13 +505,16 @@ func (m *Manager) ReadEntry(ctx context.Context, virtualPath string, maxBytes in
 				return nil, err2
 			}
 		}
-		for _, cand := range m.snapshotRecentPasswords() {
+		cands := m.snapshotRecentPasswords()
+		defer wipePasswordSlices(cands)
+		for _, cand := range cands {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			if d2, err2 := sess.readEntryWithPassword(ctx, inner, cand, maxBytes); err2 == nil {
-				sess.SetPassword(cand)
-				m.recordRecentPassword(cand)
+			candStr := string(cand)
+			if d2, err2 := sess.readEntryWithPassword(ctx, inner, candStr, maxBytes); err2 == nil {
+				sess.SetPassword(candStr)
+				m.recordRecentPasswordBytes(cand)
 				return d2, nil
 			}
 		}
@@ -450,7 +568,9 @@ func (m *Manager) CloseAll() {
 		all = append(all, s)
 		delete(m.sessions, k)
 	}
-	clear(m.recentPasswords)
+	for i := range m.recentPasswords {
+		wipeRecentPasswordEntry(&m.recentPasswords[i])
+	}
 	m.recentPasswords = nil
 	m.mu.Unlock()
 	for _, s := range all {
@@ -459,15 +579,18 @@ func (m *Manager) CloseAll() {
 }
 
 // Package-level convenience wrappers around DefaultManager.
-func SetCustomCLI(path string)              { DefaultManager.SetCustomCLI(path) }
-func SetSpillQuotaMB(mb int)                { DefaultManager.SetSpillQuotaMB(mb) }
-func DetectActiveCLI() (CLIInfo, bool)      { return DefaultManager.DetectActiveCLI() }
-func ActiveSession(p string) *Session       { return DefaultManager.ActiveSession(p) }
-func ActivePassword(p string) string        { return DefaultManager.ActivePassword(p) }
-func UpdatePassword(arc, pwd string)        { DefaultManager.UpdatePassword(arc, pwd) }
-func CloseSession(arc string)               { DefaultManager.CloseSession(arc) }
-func CloseAll()                             { DefaultManager.CloseAll() }
-func EntryInfo(vp string) (Entry, bool)     { return DefaultManager.EntryInfo(vp) }
+func SetCustomCLI(path string)          { DefaultManager.SetCustomCLI(path) }
+func SetEncodingOverride(enc string)    { DefaultManager.SetEncodingOverride(enc) }
+func EncodingOverride() string          { return DefaultManager.EncodingOverride() }
+func SetSpillQuotaMB(mb int)            { DefaultManager.SetSpillQuotaMB(mb) }
+func DetectActiveCLI() (CLIInfo, bool)  { return DefaultManager.DetectActiveCLI() }
+func ActiveSession(p string) *Session   { return DefaultManager.ActiveSession(p) }
+func ActivePassword(p string) string    { return DefaultManager.ActivePassword(p) }
+func UpdatePassword(arc, pwd string)    { DefaultManager.UpdatePassword(arc, pwd) }
+func ClearPasswords()                   { DefaultManager.ClearPasswords() }
+func CloseSession(arc string)           { DefaultManager.CloseSession(arc) }
+func CloseAll()                         { DefaultManager.CloseAll() }
+func EntryInfo(vp string) (Entry, bool) { return DefaultManager.EntryInfo(vp) }
 func ReadEntry(ctx context.Context, vp string, maxBytes int64) ([]byte, error) {
 	return DefaultManager.ReadEntry(ctx, vp, maxBytes)
 }

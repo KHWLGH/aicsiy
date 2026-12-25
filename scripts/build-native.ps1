@@ -52,6 +52,12 @@ try {
         $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER = 'rust-lld'
         $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS = '-C link-self-contained=yes -C link-arg=--gc-sections -C link-arg=--icf=all'
     } elseif ($rustTarget -eq 'aarch64-pc-windows-gnullvm') {
+        $installedComps = rustup component list --installed
+        if ($installedComps -notcontains 'rust-mingw-aarch64-pc-windows-gnullvm') {
+            Write-Host '==> Installing rust-mingw for aarch64-pc-windows-gnullvm...'
+            rustup component add rust-mingw --target aarch64-pc-windows-gnullvm
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
         $savedEnv['CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER'] = $env:CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER
         $savedEnv['CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_RUSTFLAGS'] = $env:CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_RUSTFLAGS
         $env:CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER = 'rust-lld'

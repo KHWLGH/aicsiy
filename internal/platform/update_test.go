@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -138,16 +139,13 @@ func TestCheckLatestReleaseWinHTTPAndEdgeCases(t *testing.T) {
 		}
 	})
 
-	t.Run("oversized_body_capped", func(t *testing.T) {
-		status, body, err := httpGetUpdate(context.Background(), srv.URL+"/oversized", "aicsiy/1.0.0", "application/vnd.github+json", maxReleaseResponseBytes)
-		if err != nil {
-			t.Fatalf("httpGetUpdate failed: %v", err)
+	t.Run("oversized_body_rejected_explicitly", func(t *testing.T) {
+		_, _, err := httpGetUpdate(context.Background(), srv.URL+"/oversized", "aicsiy/1.0.0", "application/vnd.github+json", maxReleaseResponseBytes)
+		if err == nil || !strings.Contains(err.Error(), "exceeds") {
+			t.Fatalf("expected explicit byte-limit error from httpGetUpdate, got %v", err)
 		}
-		if status != 200 || len(body) != maxReleaseResponseBytes {
-			t.Fatalf("status=%d len(body)=%d, want 200 and %d", status, len(body), maxReleaseResponseBytes)
-		}
-		if _, err := checkLatestReleaseAt(context.Background(), srv.URL+"/oversized", "1.0.0"); err == nil {
-			t.Fatal("expected JSON parse error for truncated oversized response")
+		if _, err := checkLatestReleaseAt(context.Background(), srv.URL+"/oversized", "1.0.0"); err == nil || !strings.Contains(err.Error(), "exceeds") {
+			t.Fatalf("expected explicit byte-limit error from checkLatestReleaseAt, got %v", err)
 		}
 	})
 
@@ -615,6 +613,8 @@ func TestCleanupUpdateDirVersionAwareAndEmptyDirRemoval(t *testing.T) {
 
 	t.Run("download_prunes_older_packages_and_records_state", func(t *testing.T) {
 		payload := makeTestPEForArch(runtime.GOARCH)
+		sum := sha256.Sum256(payload)
+		sumHex := hex.EncodeToString(sum[:])
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write(payload)
 		}))
@@ -629,11 +629,23 @@ func TestCleanupUpdateDirVersionAwareAndEmptyDirRemoval(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		// Fail-closed check: missing both AssetSHA256 and ChecksumURL must be refused.
+		if _, err := downloadReleaseAssetToDir(context.Background(), dlDir, UpdateInfo{
+			LatestVersion: "1.1.3",
+			AssetName:     "aicsiy-v1.1.3-windows-amd64-setup.exe",
+			AssetURL:      srv.URL + "/setup.exe",
+			AssetSize:     int64(len(payload)),
+		}, "1.1.2", true, nil); err == nil || !strings.Contains(err.Error(), "unverified") {
+			t.Fatalf("expected fail-closed unverified error when digest & checksum missing, got %v", err)
+		}
+
 		dst, err := downloadReleaseAssetToDir(context.Background(), dlDir, UpdateInfo{
 			LatestVersion: "1.1.3",
 			AssetName:     "aicsiy-v1.1.3-windows-amd64-setup.exe",
 			AssetURL:      srv.URL + "/setup.exe",
 			AssetSize:     int64(len(payload)),
+			AssetSHA256:   sumHex,
+			TrustedDigest: true,
 		}, "1.1.2", true, nil)
 		if err != nil {
 			t.Fatalf("downloadReleaseAssetToDir failed: %v", err)
@@ -649,4 +661,135 @@ func TestCleanupUpdateDirVersionAwareAndEmptyDirRemoval(t *testing.T) {
 			t.Fatalf("unexpected update state metadata: ok=%v st=%+v", ok, st)
 		}
 	})
+}
+
+func TestUpdaterRangeResumePortableZipSwapAndHealthRollback(t *testing.T) {
+	// 1. HTTP Range 206 resume completes interrupted download cleanly.
+	full := bytes.Repeat([]byte("AICSIY-RANGE-DATA-"), 4096) // ~72 KiB
+	split := len(full) / 2
+	var sawRange bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"v1-test-etag"`)
+		if rng := r.Header.Get("Range"); rng != "" {
+			sawRange = true
+			if rng != fmt.Sprintf("bytes=%d-", split) {
+				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
+			if r.Header.Get("If-Range") != `"v1-test-etag"` {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(full)
+				return
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", split, len(full)-1, len(full)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(full[split:])
+			return
+		}
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(full)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(full)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "resumed.bin")
+	// Seed interrupted .part + resume state at split offset.
+	if err := os.WriteFile(downloadPartPath(dst), full[:split], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeDownloadResumeState(dst, downloadResumeState{
+		URL:       srv.URL + "/asset",
+		ETag:      `"v1-test-etag"`,
+		TotalSize: int64(len(full)),
+	})
+	if err := httpDownloadFile(context.Background(), srv.URL+"/asset", "aicsiy/1.2.1", dst, int64(len(full)), 10<<20, nil); err != nil {
+		t.Fatalf("resumed httpDownloadFile failed: %v", err)
+	}
+	if !sawRange {
+		t.Fatal("expected HTTP Range header during resume")
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil || !bytes.Equal(got, full) {
+		t.Fatalf("resumed payload mismatch: err=%v len=%d want=%d", err, len(got), len(full))
+	}
+
+	// 2. Portable asset selection prefers portable ZIP on both amd64 & arm64.
+	zipAssets := []githubReleaseAsset{
+		{Name: "aicsiy.exe", Size: 16_000_000, BrowserDownloadURL: "https://example.com/aicsiy.exe"},
+		{Name: "aicsiy-v1.3.0-windows-amd64-portable.zip", Size: 18_000_000, BrowserDownloadURL: "https://example.com/amd64-portable.zip"},
+		{Name: "aicsiy-v1.3.0-windows-arm64-portable.zip", Size: 17_000_000, BrowserDownloadURL: "https://example.com/arm64-portable.zip"},
+		{Name: "aicsiy-v1.3.0-windows-amd64-setup.exe", Size: 19_000_000, BrowserDownloadURL: "https://example.com/setup.exe"},
+	}
+	if n, _, _, p := selectReleaseAssetForMode(zipAssets, "windows", "amd64", true); n != "aicsiy-v1.3.0-windows-amd64-portable.zip" || !p {
+		t.Fatalf("expected amd64 portable zip, got name=%q portable=%v", n, p)
+	}
+	if n, _, _, p := selectReleaseAssetForMode(zipAssets, "windows", "arm64", true); n != "aicsiy-v1.3.0-windows-arm64-portable.zip" || !p {
+		t.Fatalf("expected arm64 portable zip, got name=%q portable=%v", n, p)
+	}
+
+	// 3. Portable ZIP atomic swap updates aicsiy.exe + companion DLLs and rolls back all on health-check failure.
+	portDir := t.TempDir()
+	curExe := filepath.Join(portDir, "aicsiy.exe")
+	curRaw := filepath.Join(portDir, "aicsiy-raw.dll")
+	curThumb := filepath.Join(portDir, "aicsiy-thumb.dll")
+	oldExeBytes := append(makeTestPEForArch(runtime.GOARCH), []byte("OLD-EXE")...)
+	oldRawBytes := append(makeTestPEForArch(runtime.GOARCH), []byte("OLD-RAW")...)
+	oldThumbBytes := append(makeTestPEForArch(runtime.GOARCH), []byte("OLD-THUMB")...)
+	newExeBytes := append(makeTestPEForArch(runtime.GOARCH), []byte("NEW-EXE")...)
+	newRawBytes := append(makeTestPEForArch(runtime.GOARCH), []byte("NEW-RAW")...)
+	newThumbBytes := append(makeTestPEForArch(runtime.GOARCH), []byte("NEW-THUMB")...)
+
+	_ = os.WriteFile(curExe, oldExeBytes, 0o755)
+	_ = os.WriteFile(curRaw, oldRawBytes, 0o755)
+	_ = os.WriteFile(curThumb, oldThumbBytes, 0o755)
+
+	zipPath := filepath.Join(t.TempDir(), "portable.zip")
+	writeZip := func(p string) {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		for name, content := range map[string][]byte{
+			"aicsiy.exe":       newExeBytes,
+			"aicsiy-raw.dll":   newRawBytes,
+			"aicsiy-thumb.dll": newThumbBytes,
+			"portable.txt":     []byte("keep"),
+		} {
+			w, _ := zw.Create(name)
+			_, _ = w.Write(content)
+		}
+		_ = zw.Close()
+		_ = os.WriteFile(p, buf.Bytes(), 0o644)
+	}
+	writeZip(zipPath)
+
+	// Health-check failure MUST roll back exe + both DLLs to old versions!
+	if err := replacePortableZipAt(curExe, zipPath, true, func(string) error {
+		return errors.New("simulated startup crash")
+	}); err == nil || !strings.Contains(err.Error(), "rolled back") {
+		t.Fatalf("expected rollback error on failed health check, got %v", err)
+	}
+	if b, _ := os.ReadFile(curExe); !bytes.Equal(b, oldExeBytes) {
+		t.Fatal("curExe was not rolled back")
+	}
+	if b, _ := os.ReadFile(curRaw); !bytes.Equal(b, oldRawBytes) {
+		t.Fatal("aicsiy-raw.dll was not rolled back")
+	}
+	if b, _ := os.ReadFile(curThumb); !bytes.Equal(b, oldThumbBytes) {
+		t.Fatal("aicsiy-thumb.dll was not rolled back")
+	}
+
+	// Passing health check commits exe + both DLLs atomically!
+	writeZip(zipPath)
+	if err := replacePortableZipAt(curExe, zipPath, true, func(string) error { return nil }); err != nil {
+		t.Fatalf("replacePortableZipAt failed: %v", err)
+	}
+	if b, _ := os.ReadFile(curExe); !bytes.Equal(b, newExeBytes) {
+		t.Fatal("curExe was not updated")
+	}
+	if b, _ := os.ReadFile(curRaw); !bytes.Equal(b, newRawBytes) {
+		t.Fatal("aicsiy-raw.dll was not updated")
+	}
+	if b, _ := os.ReadFile(curThumb); !bytes.Equal(b, newThumbBytes) {
+		t.Fatal("aicsiy-thumb.dll was not updated")
+	}
 }

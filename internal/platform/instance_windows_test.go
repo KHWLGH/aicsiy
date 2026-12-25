@@ -100,15 +100,17 @@ func TestCloudPlaceholderAttributeDetection(t *testing.T) {
 }
 
 func TestIPCUnicodeUserIsolationLargePayloadAndLongPathPrefix(t *testing.T) {
-	// 1. CJK Windows usernames must never collide on "default".
-	origUser := os.Getenv("USERNAME")
-	t.Cleanup(func() { _ = os.Setenv("USERNAME", origUser) })
-	_ = os.Setenv("USERNAME", "张三")
-	u1 := sanitizedIPCUser()
-	_ = os.Setenv("USERNAME", "李四")
-	u2 := sanitizedIPCUser()
+	// 1. Distinct CJK/SID identities produce distinct hashed IPC namespaces, and spoofing USERNAME
+	//    cannot alter sanitizedIPCUser() because it derives from immutable TokenUser SID.
+	u1 := ipcNamespaceFor("张三", 1)
+	u2 := ipcNamespaceFor("李四", 1)
 	if u1 == u2 || u1 == "default" || u2 == "default" {
-		t.Fatalf("expected distinct hashed IPC namespaces for CJK usernames, got %q and %q", u1, u2)
+		t.Fatalf("expected distinct hashed IPC namespaces for CJK identities, got %q and %q", u1, u2)
+	}
+	baseNS := sanitizedIPCUser()
+	t.Setenv("USERNAME", "spoofed_attacker_account")
+	if got := sanitizedIPCUser(); got != baseNS {
+		t.Fatalf("sanitizedIPCUser() changed when USERNAME env was spoofed: got %q, want %q", got, baseNS)
 	}
 
 	// 2. >64 KiB multi-file IPC payload must be received intact via ERROR_MORE_DATA loop!
@@ -299,4 +301,88 @@ func TestPrintWizardABIStructAndStartupMonitorICC(t *testing.T) {
 		t.Log("MonitorDisplayColorInfo(0) returned empty devName (headless session)")
 	}
 	_ = readMonitorGDIICCForDevice(devName)
+}
+
+func TestBootstrapMutexThreadAffinityAndPipeSquatProtection(t *testing.T) {
+	// 1. Acquire bootstrap mutex, hop goroutines, release cleanly, and confirm immediate re-acquire
+	//    (if ReleaseMutex failed with ERROR_NOT_OWNER on another OS thread, a second wait would stall).
+	fwd, rel := BeginInstanceBootstrap(false, nil, "")
+	if fwd {
+		t.Fatal("tryForward=false should not forward")
+	}
+	done := make(chan struct{})
+	go func() {
+		rel()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("releaseBootstrap hung")
+	}
+	t0 := time.Now()
+	_, rel2 := BeginInstanceBootstrap(false, nil, "")
+	rel2()
+	if elapsed := time.Since(t0); elapsed > 500*time.Millisecond {
+		t.Fatalf("second BeginInstanceBootstrap stalled (%v) — mutex may not have released cleanly", elapsed)
+	}
+
+	// 2. Pre-squatted pipe MUST cause startInstanceListenerWithID to refuse binding (FILE_FLAG_FIRST_PIPE_INSTANCE).
+	dir := t.TempDir()
+	squatID := fmt.Sprintf("squat-%d", os.Getpid())
+	pipeName := instancePipeNameFor(squatID)
+	namePtr, err := syscall.UTF16PtrFromString(pipeName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		pipeAccessDuplex    = 0x00000003
+		pipeTypeMessage     = 0x00000004
+		pipeReadmodeMessage = 0x00000002
+		pipeWait            = 0x00000000
+	)
+	squatH, _, callErr := procCreateNamedPipeW.Call(
+		uintptr(unsafe.Pointer(namePtr)),
+		pipeAccessDuplex,
+		pipeTypeMessage|pipeReadmodeMessage|pipeWait,
+		8, 4096, 4096, 0, 0,
+	)
+	if squatH == 0 || squatH == ^uintptr(0) {
+		t.Fatalf("CreateNamedPipeW squat setup failed: %v", callErr)
+	}
+	defer syscall.CloseHandle(syscall.Handle(squatH))
+
+	stop := startInstanceListenerWithID(dir, squatID, func(_ []string, _ string) {})
+	defer stop()
+	// Because FILE_FLAG_FIRST_PIPE_INSTANCE failed, no .inst marker should have been written.
+	if _, err := os.Stat(dir + `\` + squatID + `.inst`); !os.IsNotExist(err) {
+		t.Fatalf("expected squatted pipe listener not to publish .inst marker, stat err=%v", err)
+	}
+}
+
+func TestWin11DefaultAppsURIEnvProxyAndLogicalSortKey(t *testing.T) {
+	if got := defaultAppsSettingsURI(22621, true, false); got != "ms-settings:defaultapps?registeredAppUser=aicsiy" {
+		t.Fatalf("Win11 user URI = %q", got)
+	}
+	if got := defaultAppsSettingsURI(22631, false, true); got != "ms-settings:defaultapps?registeredAppMachine=aicsiy" {
+		t.Fatalf("Win11 machine URI = %q", got)
+	}
+	if got := defaultAppsSettingsURI(19045, true, true); got != "ms-settings:defaultapps" {
+		t.Fatalf("Win10 URI = %q", got)
+	}
+
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:7890/")
+	t.Setenv("NO_PROXY", "localhost, .internal.local")
+	if p, ok := resolveEnvProxy(parsedHTTPURL{host: "api.github.com", secure: true}); !ok || p != "127.0.0.1:7890" {
+		t.Fatalf("resolveEnvProxy(github) = (%q, %v)", p, ok)
+	}
+	if _, ok := resolveEnvProxy(parsedHTTPURL{host: "foo.internal.local", secure: true}); ok {
+		t.Fatal("expected NO_PROXY suffix match to bypass proxy")
+	}
+
+	k2, ok2 := LogicalSortKey("img2.png")
+	k10, ok10 := LogicalSortKey("img10.png")
+	if !ok2 || !ok10 || string(k2) >= string(k10) {
+		t.Fatalf("expected LogicalSortKey(img2) < LogicalSortKey(img10), ok=(%v,%v)", ok2, ok10)
+	}
 }

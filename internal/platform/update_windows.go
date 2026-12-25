@@ -33,6 +33,7 @@ var (
 
 const (
 	winhttpAccessTypeDefaultProxy   = 0
+	winhttpAccessTypeNamedProxy     = 3
 	winhttpAccessTypeAutomaticProxy = 4
 
 	winhttpFlagSecure = 0x00800000
@@ -41,9 +42,158 @@ const (
 	winhttpAddReqFlagReplace = 0x80000000
 
 	winhttpQueryContentLength = 5
+	winhttpQueryLastModified  = 11
 	winhttpQueryStatusCode    = 19
+	winhttpQueryContentRange  = 53
+	winhttpQueryETag          = 54
 	winhttpQueryFlagNumber    = 0x20000000
 )
+
+// resolveEnvProxy inspects HTTPS_PROXY/HTTP_PROXY (and NO_PROXY) environment variables so users
+// running behind corporate/dev CLI proxies work seamlessly alongside Windows system proxy.
+func resolveEnvProxy(parsed parsedHTTPURL) (proxyHostPort string, ok bool) {
+	if envProxyBypassed(parsed.host) {
+		return "", false
+	}
+	var raw string
+	if parsed.secure {
+		raw = firstNonEmptyEnv("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
+	} else {
+		raw = firstNonEmptyEnv("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", false
+	}
+	// Strip optional http:// or https:// scheme; WinHTTP named proxy accepts "host:port".
+	low := strings.ToLower(raw)
+	switch {
+	case strings.HasPrefix(low, "http://"):
+		raw = raw[7:]
+	case strings.HasPrefix(low, "https://"):
+		raw = raw[8:]
+	case strings.Contains(raw, "://"):
+		// Unsupported proxy scheme for WinHTTP (e.g. socks5://) -> fall back to OS proxy.
+		return "", false
+	}
+	if slash := strings.IndexAny(raw, "/?#"); slash >= 0 {
+		raw = raw[:slash]
+	}
+	// Reject embedded credentials or whitespace.
+	if raw == "" || strings.ContainsAny(raw, "@ \t\r\n") {
+		return "", false
+	}
+	return raw, true
+}
+
+func firstNonEmptyEnv(names ...string) string {
+	for _, n := range names {
+		if v := strings.TrimSpace(os.Getenv(n)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func envProxyBypassed(host string) bool {
+	noProxy := strings.TrimSpace(firstNonEmptyEnv("NO_PROXY", "no_proxy"))
+	if noProxy == "" {
+		return false
+	}
+	h := strings.ToLower(strings.Trim(host, "[]"))
+	for _, tok := range strings.Split(noProxy, ",") {
+		p := strings.ToLower(strings.TrimSpace(tok))
+		if p == "" {
+			continue
+		}
+		if p == "*" {
+			return true
+		}
+		if colon := strings.LastIndexByte(p, ':'); colon > 0 && !strings.Contains(p[:colon], ":") {
+			p = p[:colon]
+		}
+		p = strings.Trim(p, "[]")
+		if p == h {
+			return true
+		}
+		trimmed := strings.TrimPrefix(p, ".")
+		if trimmed != "" && (h == trimmed || strings.HasSuffix(h, "."+trimmed)) {
+			return true
+		}
+	}
+	return false
+}
+
+func openWinHTTPSession(uaPtr *uint16, parsed parsedHTTPURL) (uintptr, error) {
+	if proxy, ok := resolveEnvProxy(parsed); ok {
+		if proxyPtr, err := syscall.UTF16PtrFromString(proxy); err == nil {
+			bypassPtr, _ := syscall.UTF16PtrFromString("<local>")
+			hSess, _, _ := procWinHttpOpen.Call(
+				uintptr(unsafe.Pointer(uaPtr)),
+				winhttpAccessTypeNamedProxy,
+				uintptr(unsafe.Pointer(proxyPtr)),
+				uintptr(unsafe.Pointer(bypassPtr)),
+				0,
+			)
+			if hSess != 0 {
+				return hSess, nil
+			}
+		}
+	}
+	hSess, _, lastErr := procWinHttpOpen.Call(
+		uintptr(unsafe.Pointer(uaPtr)),
+		winhttpAccessTypeAutomaticProxy,
+		0, 0, 0,
+	)
+	if hSess == 0 {
+		hSess, _, lastErr = procWinHttpOpen.Call(
+			uintptr(unsafe.Pointer(uaPtr)),
+			winhttpAccessTypeDefaultProxy,
+			0, 0, 0,
+		)
+	}
+	if hSess == 0 {
+		return 0, fmt.Errorf("WinHttpOpen: %w", lastErr)
+	}
+	return hSess, nil
+}
+
+func winhttpQueryStringHeader(hReq uintptr, infoLevel uint32) string {
+	var buf [256]uint16
+	cb := uint32(len(buf) * 2)
+	ok, _, _ := procWinHttpQueryHeaders.Call(
+		hReq,
+		uintptr(infoLevel),
+		0,
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(unsafe.Pointer(&cb)),
+		0,
+	)
+	if ok == 0 || cb < 2 {
+		return ""
+	}
+	return strings.TrimSpace(syscall.UTF16ToString(buf[:cb/2]))
+}
+
+func winhttpAddHeaderLine(hReq uintptr, line string) error {
+	hdrUTF16, err := syscall.UTF16FromString(line + "\r\n")
+	if err != nil {
+		return err
+	}
+	if len(hdrUTF16) <= 1 {
+		return nil
+	}
+	ok, _, lastErr := procWinHttpAddHeaders.Call(
+		hReq,
+		uintptr(unsafe.Pointer(&hdrUTF16[0])),
+		uintptr(len(hdrUTF16)-1),
+		winhttpAddReqFlagAdd|winhttpAddReqFlagReplace,
+	)
+	if ok == 0 {
+		return fmt.Errorf("WinHttpAddRequestHeaders: %w", lastErr)
+	}
+	return nil
+}
 
 type parsedHTTPURL struct {
 	host         string
@@ -225,20 +375,9 @@ func winhttpGetSync(ctx context.Context, parsed parsedHTTPURL, userAgent, accept
 		return 0, nil, err
 	}
 
-	hSess, _, lastErr := procWinHttpOpen.Call(
-		uintptr(unsafe.Pointer(uaPtr)),
-		winhttpAccessTypeAutomaticProxy,
-		0, 0, 0,
-	)
-	if hSess == 0 {
-		hSess, _, lastErr = procWinHttpOpen.Call(
-			uintptr(unsafe.Pointer(uaPtr)),
-			winhttpAccessTypeDefaultProxy,
-			0, 0, 0,
-		)
-	}
-	if hSess == 0 {
-		return 0, nil, fmt.Errorf("WinHttpOpen: %w", lastErr)
+	hSess, err := openWinHTTPSession(uaPtr, parsed)
+	if err != nil {
+		return 0, nil, err
 	}
 	defer procWinHttpCloseHandle.Call(hSess)
 
@@ -334,11 +473,14 @@ func winhttpGetSync(ctx context.Context, parsed parsedHTTPURL, userAgent, accept
 	}
 	var body []byte
 	var chunk [8192]byte
-	for int64(len(body)) < maxBytes {
+	// Read up to maxBytes+1 so responses exceeding maxBytes return an explicit error
+	// instead of silently truncating.
+	limit := maxBytes + 1
+	for int64(len(body)) < limit {
 		if cerr := ctx.Err(); cerr != nil {
 			return int(statusCode), nil, cerr
 		}
-		rem := maxBytes - int64(len(body))
+		rem := limit - int64(len(body))
 		toRead := len(chunk)
 		if rem < int64(toRead) {
 			toRead = int(rem)
@@ -358,6 +500,9 @@ func winhttpGetSync(ctx context.Context, parsed parsedHTTPURL, userAgent, accept
 		}
 		body = append(body, chunk[:nRead]...)
 	}
+	if int64(len(body)) > maxBytes {
+		return int(statusCode), nil, fmt.Errorf("response body exceeds %d byte limit", maxBytes)
+	}
 
 	return int(statusCode), body, nil
 }
@@ -372,24 +517,34 @@ func httpDownloadFile(ctx context.Context, endpoint, userAgent, destPath string,
 	}
 	userAgent = strings.NewReplacer("\r", "", "\n", "").Replace(userAgent)
 
-	// Use a unique temporary file per attempt so a canceled WinHTTP goroutine still draining
-	// WinHttpReadData can never collide with an immediate retry on Windows.
-	tmp, err := os.CreateTemp(filepath.Dir(destPath), ".aicsiy-dl-*.part")
-	if err != nil {
-		return err
+	// Prefer deterministic .part file so HTTP Range resume works across retries; if an earlier
+	// canceled WinHTTP goroutine still holds the file handle on Windows, fall back cleanly to
+	// a unique temp .part file from byte 0.
+	partPath := downloadPartPath(destPath)
+	resumable := true
+	if f, oerr := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY, 0o644); oerr != nil {
+		tmp, terr := os.CreateTemp(filepath.Dir(destPath), ".aicsiy-dl-*.part")
+		if terr != nil {
+			return terr
+		}
+		partPath = tmp.Name()
+		_ = tmp.Close()
+		resumable = false
+	} else {
+		_ = f.Close()
 	}
-	partPath := tmp.Name()
-	_ = tmp.Close()
 
 	var mu sync.Mutex
 	abandoned := false
 	errCh := make(chan error, 1)
 	go func() {
-		dlErr := winhttpDownloadSync(ctx, parsed, userAgent, partPath, expectedSize, maxBytes, onProgress)
+		dlErr := winhttpDownloadSync(ctx, endpoint, parsed, userAgent, destPath, partPath, resumable, expectedSize, maxBytes, onProgress)
 		mu.Lock()
 		if abandoned || dlErr != nil || ctx.Err() != nil {
 			mu.Unlock()
-			_ = os.Remove(partPath)
+			if !resumable {
+				_ = os.Remove(partPath)
+			}
 			if dlErr == nil {
 				dlErr = ctx.Err()
 			}
@@ -399,7 +554,11 @@ func httpDownloadFile(ctx context.Context, endpoint, userAgent, destPath string,
 		_ = os.Remove(destPath)
 		renErr := os.Rename(partPath, destPath)
 		if renErr != nil {
-			_ = os.Remove(partPath)
+			if !resumable {
+				_ = os.Remove(partPath)
+			}
+		} else if resumable {
+			_ = os.Remove(downloadResumeMetaPath(destPath))
 		}
 		mu.Unlock()
 		errCh <- renErr
@@ -422,7 +581,7 @@ func httpDownloadFile(ctx context.Context, endpoint, userAgent, destPath string,
 	}
 }
 
-func winhttpDownloadSync(ctx context.Context, parsed parsedHTTPURL, userAgent, partPath string, expectedSize, maxBytes int64, onProgress func(downloaded, total int64)) error {
+func winhttpDownloadSync(ctx context.Context, endpoint string, parsed parsedHTTPURL, userAgent, destPath, partPath string, resumable bool, expectedSize, maxBytes int64, onProgress func(downloaded, total int64)) error {
 	uaPtr, err := syscall.UTF16PtrFromString(userAgent)
 	if err != nil {
 		return err
@@ -440,20 +599,9 @@ func winhttpDownloadSync(ctx context.Context, parsed parsedHTTPURL, userAgent, p
 		return err
 	}
 
-	hSess, _, lastErr := procWinHttpOpen.Call(
-		uintptr(unsafe.Pointer(uaPtr)),
-		winhttpAccessTypeAutomaticProxy,
-		0, 0, 0,
-	)
-	if hSess == 0 {
-		hSess, _, lastErr = procWinHttpOpen.Call(
-			uintptr(unsafe.Pointer(uaPtr)),
-			winhttpAccessTypeDefaultProxy,
-			0, 0, 0,
-		)
-	}
-	if hSess == 0 {
-		return fmt.Errorf("WinHttpOpen: %w", lastErr)
+	hSess, err := openWinHTTPSession(uaPtr, parsed)
+	if err != nil {
+		return err
 	}
 	defer procWinHttpCloseHandle.Call(hSess)
 
@@ -471,135 +619,220 @@ func winhttpDownloadSync(ctx context.Context, parsed parsedHTTPURL, userAgent, p
 	}
 	defer procWinHttpCloseHandle.Call(hConn)
 
-	var reqFlags uintptr
-	if parsed.secure {
-		reqFlags = winhttpFlagSecure
-	}
-	hReq, _, lastErr := procWinHttpOpenRequest.Call(
-		hConn,
-		uintptr(unsafe.Pointer(verbPtr)),
-		uintptr(unsafe.Pointer(pathPtr)),
-		0, 0, 0,
-		reqFlags,
-	)
-	if hReq == 0 {
-		return fmt.Errorf("WinHttpOpenRequest: %w", lastErr)
-	}
-	defer procWinHttpCloseHandle.Call(hReq)
-
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	ok, _, lastErr := procWinHttpSendRequest.Call(hReq, 0, 0, 0, 0, 0, 0)
-	if ok == 0 {
-		return fmt.Errorf("WinHttpSendRequest: %w", lastErr)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	ok, _, lastErr = procWinHttpRecvResponse.Call(hReq, 0)
-	if ok == 0 {
-		return fmt.Errorf("WinHttpReceiveResponse: %w", lastErr)
-	}
-
-	var statusCode uint32
-	statusSize := uint32(unsafe.Sizeof(statusCode))
-	ok, _, lastErr = procWinHttpQueryHeaders.Call(
-		hReq,
-		winhttpQueryStatusCode|winhttpQueryFlagNumber,
-		0,
-		uintptr(unsafe.Pointer(&statusCode)),
-		uintptr(unsafe.Pointer(&statusSize)),
-		0,
-	)
-	if ok == 0 {
-		return fmt.Errorf("WinHttpQueryHeaders: %w", lastErr)
-	}
-	if statusCode != 200 {
-		return fmt.Errorf("HTTP %d", statusCode)
-	}
-
-	total := expectedSize
-	var clBuf [32]uint16
-	clBytes := uint32(len(clBuf) * 2)
-	ok, _, _ = procWinHttpQueryHeaders.Call(
-		hReq,
-		winhttpQueryContentLength,
-		0,
-		uintptr(unsafe.Pointer(&clBuf[0])),
-		uintptr(unsafe.Pointer(&clBytes)),
-		0,
-	)
-	if ok != 0 && clBytes > 0 {
-		if parsedLen, perr := strconv.ParseInt(strings.TrimSpace(syscall.UTF16ToString(clBuf[:])), 10, 64); perr == nil && parsedLen > 0 {
-			total = parsedLen
+	// Determine whether we can send an HTTP Range resume request for an existing .part file.
+	var resumeOffset int64
+	var resumeIfRange string
+	if resumable {
+		if st, ok := readDownloadResumeState(destPath); ok && st.URL == endpoint {
+			if fi, serr := os.Stat(partPath); serr == nil && fi.Size() > 0 && fi.Size() < maxBytes {
+				if expectedSize <= 0 || fi.Size() < expectedSize {
+					resumeOffset = fi.Size()
+					if st.ETag != "" {
+						resumeIfRange = st.ETag
+					} else if st.LastModified != "" {
+						resumeIfRange = st.LastModified
+					}
+				}
+			}
 		}
 	}
-	if total > maxBytes {
-		return fmt.Errorf("release asset exceeds %d MiB limit", maxBytes/(1024*1024))
-	}
 
-	out, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	closed := false
-	defer func() {
-		if !closed {
-			_ = out.Close()
+	for attempt := 0; attempt < 2; attempt++ {
+		var reqFlags uintptr
+		if parsed.secure {
+			reqFlags = winhttpFlagSecure
 		}
-	}()
-
-	var downloaded int64
-	var buf [32768]byte
-	var lastNotify time.Time
-	for {
-		if cerr := ctx.Err(); cerr != nil {
-			return cerr
-		}
-		var nRead uint32
-		ok, _, lastErr = procWinHttpReadData.Call(
-			hReq,
-			uintptr(unsafe.Pointer(&buf[0])),
-			uintptr(len(buf)),
-			uintptr(unsafe.Pointer(&nRead)),
+		hReq, _, lastErr := procWinHttpOpenRequest.Call(
+			hConn,
+			uintptr(unsafe.Pointer(verbPtr)),
+			uintptr(unsafe.Pointer(pathPtr)),
+			0, 0, 0,
+			reqFlags,
 		)
-		if ok == 0 {
-			return fmt.Errorf("WinHttpReadData: %w", lastErr)
+		if hReq == 0 {
+			return fmt.Errorf("WinHttpOpenRequest: %w", lastErr)
 		}
-		if nRead == 0 {
-			break
+
+		if resumeOffset > 0 {
+			if err := winhttpAddHeaderLine(hReq, fmt.Sprintf("Range: bytes=%d-", resumeOffset)); err != nil {
+				procWinHttpCloseHandle.Call(hReq)
+				return err
+			}
+			if resumeIfRange != "" {
+				_ = winhttpAddHeaderLine(hReq, "If-Range: "+resumeIfRange)
+			}
 		}
-		downloaded += int64(nRead)
-		if downloaded > maxBytes {
-			return fmt.Errorf("release asset exceeds %d MiB limit", maxBytes/(1024*1024))
-		}
-		if _, err := out.Write(buf[:nRead]); err != nil {
+
+		if err := ctx.Err(); err != nil {
+			procWinHttpCloseHandle.Call(hReq)
 			return err
 		}
-		if onProgress != nil && time.Since(lastNotify) >= 60*time.Millisecond {
-			lastNotify = time.Now()
+		ok, _, lastErr := procWinHttpSendRequest.Call(hReq, 0, 0, 0, 0, 0, 0)
+		if ok == 0 {
+			procWinHttpCloseHandle.Call(hReq)
+			return fmt.Errorf("WinHttpSendRequest: %w", lastErr)
+		}
+		if err := ctx.Err(); err != nil {
+			procWinHttpCloseHandle.Call(hReq)
+			return err
+		}
+		ok, _, lastErr = procWinHttpRecvResponse.Call(hReq, 0)
+		if ok == 0 {
+			procWinHttpCloseHandle.Call(hReq)
+			return fmt.Errorf("WinHttpReceiveResponse: %w", lastErr)
+		}
+
+		var statusCode uint32
+		statusSize := uint32(unsafe.Sizeof(statusCode))
+		ok, _, lastErr = procWinHttpQueryHeaders.Call(
+			hReq,
+			winhttpQueryStatusCode|winhttpQueryFlagNumber,
+			0,
+			uintptr(unsafe.Pointer(&statusCode)),
+			uintptr(unsafe.Pointer(&statusSize)),
+			0,
+		)
+		if ok == 0 {
+			procWinHttpCloseHandle.Call(hReq)
+			return fmt.Errorf("WinHttpQueryHeaders: %w", lastErr)
+		}
+
+		if statusCode == 416 && resumeOffset > 0 && attempt == 0 {
+			// Stale/oversized .part -> discard and retry from byte 0.
+			procWinHttpCloseHandle.Call(hReq)
+			resumeOffset = 0
+			resumeIfRange = ""
+			clearDownloadResumeArtifacts(destPath)
+			continue
+		}
+
+		resuming := false
+		total := expectedSize
+		var downloaded int64
+		if statusCode == 206 && resumeOffset > 0 {
+			cr := winhttpQueryStringHeader(hReq, winhttpQueryContentRange)
+			start, _, rangeTotal, crOK := parseContentRangeHeader(cr)
+			if !crOK || start != resumeOffset {
+				procWinHttpCloseHandle.Call(hReq)
+				resumeOffset = 0
+				resumeIfRange = ""
+				clearDownloadResumeArtifacts(destPath)
+				continue
+			}
+			resuming = true
+			downloaded = resumeOffset
+			if rangeTotal > 0 {
+				total = rangeTotal
+			}
+		} else if statusCode != 200 {
+			procWinHttpCloseHandle.Call(hReq)
+			return fmt.Errorf("HTTP %d", statusCode)
+		}
+
+		if !resuming {
+			if clStr := winhttpQueryStringHeader(hReq, winhttpQueryContentLength); clStr != "" {
+				if parsedLen, perr := strconv.ParseInt(clStr, 10, 64); perr == nil && parsedLen > 0 {
+					total = parsedLen
+				}
+			}
+		}
+		if total > maxBytes {
+			procWinHttpCloseHandle.Call(hReq)
+			clearDownloadResumeArtifacts(destPath)
+			return fmt.Errorf("release asset exceeds %d MiB limit", maxBytes/(1024*1024))
+		}
+
+		if resumable {
+			etag := winhttpQueryStringHeader(hReq, winhttpQueryETag)
+			lastMod := winhttpQueryStringHeader(hReq, winhttpQueryLastModified)
+			if resuming && etag == "" && lastMod == "" {
+				if prev, ok := readDownloadResumeState(destPath); ok {
+					etag = prev.ETag
+					lastMod = prev.LastModified
+				}
+			}
+			writeDownloadResumeState(destPath, downloadResumeState{
+				URL:          endpoint,
+				ETag:         etag,
+				LastModified: lastMod,
+				TotalSize:    total,
+			})
+		}
+
+		openFlags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+		if resuming {
+			openFlags = os.O_CREATE | os.O_WRONLY | os.O_APPEND
+		}
+		out, err := os.OpenFile(partPath, openFlags, 0o644)
+		if err != nil {
+			procWinHttpCloseHandle.Call(hReq)
+			return err
+		}
+		if resuming && onProgress != nil {
 			onProgress(downloaded, total)
 		}
-	}
-	if err := out.Close(); err != nil {
-		return err
-	}
-	closed = true
-	if downloaded <= 0 {
-		return fmt.Errorf("downloaded file is empty")
-	}
-	if total > 0 && downloaded != total {
-		return fmt.Errorf("incomplete download: received %d of %d bytes", downloaded, total)
-	}
-	if expectedSize > 0 && downloaded != expectedSize {
-		return fmt.Errorf("download size mismatch: received %d bytes, expected %d", downloaded, expectedSize)
-	}
-	if onProgress != nil {
-		if total <= 0 {
-			total = downloaded
+
+		var buf [32768]byte
+		var lastNotify time.Time
+		var loopErr error
+		for {
+			if cerr := ctx.Err(); cerr != nil {
+				loopErr = cerr
+				break
+			}
+			var nRead uint32
+			ok, _, lastErr = procWinHttpReadData.Call(
+				hReq,
+				uintptr(unsafe.Pointer(&buf[0])),
+				uintptr(len(buf)),
+				uintptr(unsafe.Pointer(&nRead)),
+			)
+			if ok == 0 {
+				loopErr = fmt.Errorf("WinHttpReadData: %w", lastErr)
+				break
+			}
+			if nRead == 0 {
+				break
+			}
+			downloaded += int64(nRead)
+			if downloaded > maxBytes {
+				loopErr = fmt.Errorf("release asset exceeds %d MiB limit", maxBytes/(1024*1024))
+				clearDownloadResumeArtifacts(destPath)
+				break
+			}
+			if _, err := out.Write(buf[:nRead]); err != nil {
+				loopErr = err
+				break
+			}
+			if onProgress != nil && time.Since(lastNotify) >= 60*time.Millisecond {
+				lastNotify = time.Now()
+				onProgress(downloaded, total)
+			}
 		}
-		onProgress(downloaded, total)
+		closeErr := out.Close()
+		procWinHttpCloseHandle.Call(hReq)
+		if loopErr != nil {
+			return loopErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if downloaded <= 0 {
+			return fmt.Errorf("downloaded file is empty")
+		}
+		if total > 0 && downloaded != total {
+			return fmt.Errorf("incomplete download: received %d of %d bytes", downloaded, total)
+		}
+		if expectedSize > 0 && downloaded != expectedSize {
+			return fmt.Errorf("download size mismatch: received %d bytes, expected %d", downloaded, expectedSize)
+		}
+		if onProgress != nil {
+			if total <= 0 {
+				total = downloaded
+			}
+			onProgress(downloaded, total)
+		}
+		return nil
 	}
-	return nil
+	return fmt.Errorf("failed to resume download")
 }

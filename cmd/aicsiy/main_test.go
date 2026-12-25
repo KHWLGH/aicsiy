@@ -262,3 +262,41 @@ func TestRelaunchProcessNoopOnEmptyPath(t *testing.T) {
 		t.Fatalf("expected whitespace relaunch path to be a no-op, got %v", err)
 	}
 }
+
+func TestParseCLIArgsFullScopePrintToHealthAndCascade(t *testing.T) {
+	dir := t.TempDir()
+	img := filepath.Join(dir, "sample.png")
+	if err := os.WriteFile(img, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pHealth := parseCLIArgsFull([]string{"--health-check"}, dir)
+	if pHealth.action != "health-check" {
+		t.Fatalf("expected health-check action, got %+v", pHealth)
+	}
+
+	pReg := parseCLIArgsFull([]string{"--register-shell-thumb", "--scope=machine"}, dir)
+	if pReg.action != "register-shell-thumb" || pReg.scope != "machine" {
+		t.Fatalf("unexpected register-shell-thumb parse: %+v", pReg)
+	}
+
+	pPrintTo := parseCLIArgsFull([]string{"--print-to", img, "Microsoft Print to PDF"}, dir)
+	if pPrintTo.action != "print-to" || len(pPrintTo.paths) != 1 || pPrintTo.printerName != "Microsoft Print to PDF" {
+		t.Fatalf("unexpected print-to parse: %+v", pPrintTo)
+	}
+
+	pWin := parseCLIArgsFull([]string{"--new-window", "--window-origin=128,156,1280,820", img}, dir)
+	if !pWin.forceNewWin || !pWin.hasWinOrigin || pWin.winX != 128 || pWin.winY != 156 || pWin.winW != 1280 || pWin.winH != 820 {
+		t.Fatalf("unexpected window-origin parse: %+v", pWin)
+	}
+
+	// Fallback cascade from saved window-state.json applies (+28, +28).
+	stateDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(stateDir, "window-state.json"), []byte(`{"aicsiy-main":{"x":100,"y":200,"width":1100,"height":700}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cx, cy, cw, ch, ok := resolveCascadedWindowOrigin(parsedCLI{forceNewWin: true}, stateDir)
+	if !ok || cx != 128 || cy != 228 || cw != 1100 || ch != 700 {
+		t.Fatalf("resolveCascadedWindowOrigin = (%d,%d,%d,%d,%v), want (128,228,1100,700,true)", cx, cy, cw, ch, ok)
+	}
+}

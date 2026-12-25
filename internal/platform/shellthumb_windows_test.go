@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // TestBGRA_DIBToNRGBAOpaqueZeroAlpha 验证全零 alpha 的不透明 DIB 被强制设为 A=255。
@@ -58,6 +59,15 @@ func TestBGRA_DIBToNRGBA_StraightAlpha(t *testing.T) {
 	img := bgraDIBToNRGBA(pix, 1, 1)
 	if got := img.NRGBAAt(0, 0); got != (color.NRGBA{R: 20, G: 50, B: 200, A: 64}) {
 		t.Fatalf("直通像素 = %+v", got)
+	}
+	// 含透明区域保留非零 RGB + 暗色半透明像素：a==0 处 RGB>0 仍应判定为直通 alpha 而非误当 PARGB32 反预乘
+	pix2 := []byte{
+		10, 20, 30, 0,
+		20, 30, 40, 128,
+	}
+	img2 := bgraDIBToNRGBA(pix2, 2, 1)
+	if got := img2.NRGBAAt(1, 0); got != (color.NRGBA{R: 40, G: 30, B: 20, A: 128}) {
+		t.Fatalf("混合直通像素不应反预乘提亮: got %+v", got)
 	}
 }
 
@@ -142,6 +152,39 @@ func TestShellThumbFlagsForAttr(t *testing.T) {
 	// 无效属性退化为基础标志
 	if got := shellThumbFlagsForAttr(invalidFileAttributes); got != wantBase {
 		t.Fatalf("INVALID flags = 0x%x, 期望 0x%x", got, wantBase)
+	}
+	// 云占位状态下的非云原生专业格式（.psd/.exr/.dds/.kra/.jxl/.tga/.qoi/.svg）必须强制 INCACHEONLY，
+	// 防止 Shell 回落调用本地 IThumbnailProvider::IInitializeWithStream 反向触发 OneDrive 全量下载！
+	for _, p := range []string{`C:\OneDrive\a.psd`, `C:\OneDrive\b.exr`, `C:\OneDrive\c.dds`, `C:\OneDrive\d.kra`, `C:\OneDrive\e.jxl`, `C:\OneDrive\f.svg`} {
+		if got := shellThumbFlagsForPathAttr(p, fileAttrRecallOnDataAccess); got&siigbfInCacheOnly == 0 {
+			t.Fatalf("%s on cloud placeholder must set SIIGBF_INCACHEONLY, got 0x%x", p, got)
+		}
+	}
+	// 普通云原生格式（.jpg/.png）在 RECALL_ON_DATA_ACCESS 下仍允许拉取 OneDrive 服务端缩略图
+	if got := shellThumbFlagsForPathAttr(`C:\OneDrive\photo.jpg`, fileAttrRecallOnDataAccess); got&siigbfInCacheOnly != 0 {
+		t.Fatalf("photo.jpg on cloud placeholder should allow cloud thumbnail fetch, got 0x%x", got)
+	}
+
+	// 目录级熔断器：连续 3 次超时后打开熔断，成功后清除
+	var br dirCircuitBreaker
+	now := time.Now()
+	d := `C:\OneDrive\StalledFolder`
+	br.recordTimeout(d, now)
+	br.recordTimeout(d, now)
+	if br.isOpen(d, now) {
+		t.Fatal("breaker should not open before threshold")
+	}
+	br.recordTimeout(d, now)
+	if !br.isOpen(d, now.Add(5*time.Second)) {
+		t.Fatal("breaker should be open after 3 consecutive timeouts")
+	}
+	if br.isOpen(d, now.Add(cloudBreakerCooldown+time.Second)) {
+		t.Fatal("breaker should close after cooldown")
+	}
+	br.recordTimeout(d, now)
+	br.recordSuccess(d)
+	if br.isOpen(d, now) {
+		t.Fatal("breaker should reset on success")
 	}
 }
 

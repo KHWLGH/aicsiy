@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -151,6 +152,8 @@ type fileSortEntry struct {
 	ext     string
 	modUnix int64
 	size    int64
+	sortKey []byte
+	hasKey  bool
 }
 
 // SupportedOpenExtensions returns all supported image extensions plus archive container extensions
@@ -298,6 +301,28 @@ func (p *Playlist) SetSort(mode SortMode, desc bool) {
 }
 
 func sortPlaylistEntries(items []fileSortEntry, mode SortMode, desc bool) {
+	// Precompute Windows LCMapStringEx(LCMAP_SORTKEY | SORT_DIGITSASNUMBERS) binary sort keys
+	// once per item in O(N) instead of O(N log N) Win32 StrCmpLogicalW syscalls during sort.Slice.
+	if len(items) > 1 {
+		for i := range items {
+			if strings.IndexByte(items[i].base, '/') < 0 {
+				if key, ok := platform.LogicalSortKey(items[i].base); ok {
+					items[i].sortKey = key
+					items[i].hasKey = true
+				}
+			}
+		}
+	}
+	compareBase := func(a, b *fileSortEntry) bool {
+		if a.hasKey && b.hasKey {
+			if c := bytes.Compare(a.sortKey, b.sortKey); c != 0 {
+				return c < 0
+			}
+			// Tie-break equal collation keys (e.g. "001" vs "1" or case differences) via NaturalLess.
+			return NaturalLess(a.base, b.base)
+		}
+		return naturalLessPath(a.base, b.base)
+	}
 	sort.Slice(items, func(i, j int) bool {
 		switch mode {
 		case SortByModTime:
@@ -324,9 +349,9 @@ func sortPlaylistEntries(items []fileSortEntry, mode SortMode, desc bool) {
 		}
 		if items[i].base != items[j].base {
 			if desc {
-				return naturalLessPath(items[j].base, items[i].base)
+				return compareBase(&items[j], &items[i])
 			}
-			return naturalLessPath(items[i].base, items[j].base)
+			return compareBase(&items[i], &items[j])
 		}
 		if desc {
 			return naturalLessPath(items[j].full, items[i].full)
@@ -433,11 +458,39 @@ func (p *Playlist) prepareArchive(ctx context.Context, abs, password string) (*a
 	return sess, nil
 }
 
+// resolveDirEntryFileInfo returns target os.FileInfo for a directory entry.
+// For regular files it uses e.Info() (zero extra syscalls on Windows via WIN32_FIND_DATA).
+// For symbolic links it resolves the target via os.Stat so symlinked images sort by true
+// target size/mtime and broken symlinks or directory junctions are filtered out cleanly.
+func resolveDirEntryFileInfo(e os.DirEntry, fullPath string) (os.FileInfo, bool) {
+	if e.IsDir() {
+		return nil, false
+	}
+	if e.Type()&os.ModeSymlink != 0 {
+		fi, err := os.Stat(fullPath)
+		if err != nil || fi.IsDir() {
+			return nil, false
+		}
+		return fi, true
+	}
+	fi, err := e.Info()
+	if err != nil {
+		return nil, true
+	}
+	return fi, true
+}
 // Open loads either a single image file (scanning its parent directory), an archive container, or a directory.
 // Returns the resolved active file path, or empty string if no images were found.
 func (p *Playlist) Open(target string) (string, error) {
+	return p.openWithContext(context.Background(), target)
+}
+
+func (p *Playlist) openWithContext(ctx context.Context, target string) (string, error) {
 	if target == "" {
 		return "", nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	abs, err := filepath.Abs(target)
 	if err != nil {
@@ -463,11 +516,14 @@ func (p *Playlist) Open(target string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 
 	items := make([]fileSortEntry, 0, len(entries))
 	// Always populate fileMeta from e.Info() (zero extra syscalls on Windows since os.ReadDir
-	// reads WIN32_FIND_DATA directly), so later SetSort(SortByModTime/SortBySize) on the UI thread
-	// never triggers N synchronous os.Stat calls.
+	// reads WIN32_FIND_DATA directly), resolving symlink targets via os.Stat so later
+	// SetSort(SortByModTime/SortBySize) on the UI thread never triggers N synchronous os.Stat calls.
 	meta := make(map[string]fileMeta, len(entries))
 	selectedBase := filepath.Base(selected)
 	selectedFound := false
@@ -476,7 +532,12 @@ func (p *Playlist) Open(target string) (string, error) {
 		dirPrefix += string(os.PathSeparator)
 	}
 
-	for _, e := range entries {
+	for idx, e := range entries {
+		if idx&0x3FF == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
 		if e.IsDir() {
 			continue
 		}
@@ -487,12 +548,16 @@ func (p *Playlist) Open(target string) (string, error) {
 			if isSelected && !platform.EqualPath(full, selected) {
 				isSelected = false
 			}
+			fi, valid := resolveDirEntryFileInfo(e, full)
+			if !valid {
+				continue
+			}
 			it := fileSortEntry{
 				full: full,
 				base: name,
 				ext:  strings.ToLower(filepath.Ext(name)),
 			}
-			if fi, err := e.Info(); err == nil {
+			if fi != nil {
 				it.modUnix = fi.ModTime().UnixNano()
 				it.size = fi.Size()
 				meta[full] = fileMeta{modUnix: it.modUnix, size: it.size}
@@ -625,12 +690,16 @@ func ScanDirectorySnapshot(cfg PlaylistScanConfig) (PlaylistSnapshot, bool) {
 			continue
 		}
 		full := dirPrefix + name
+		fi, valid := resolveDirEntryFileInfo(e, full)
+		if !valid {
+			continue
+		}
 		it := fileSortEntry{
 			full: full,
 			base: name,
 			ext:  strings.ToLower(filepath.Ext(name)),
 		}
-		if fi, err := e.Info(); err == nil {
+		if fi != nil {
 			it.modUnix = fi.ModTime().UnixNano()
 			it.size = fi.Size()
 			meta[full] = fileMeta{modUnix: it.modUnix, size: it.size}
@@ -784,8 +853,12 @@ func (p *Playlist) OpenList(paths []string) string {
 				if e.IsDir() || !IsSupportedExt(e.Name()) {
 					continue
 				}
-				fi, _ := e.Info()
-				addEntry(dirPrefix+e.Name(), fi)
+				full := dirPrefix + e.Name()
+				fi, valid := resolveDirEntryFileInfo(e, full)
+				if !valid {
+					continue
+				}
+				addEntry(full, fi)
 			}
 			continue
 		}
@@ -817,6 +890,101 @@ func (p *Playlist) OpenList(paths []string) string {
 	p.explicitList = true
 	p.gen++
 	return p.files[0]
+}
+
+// OpenAsync scans a directory or single target file completely off the UI thread and returns
+// a ready-to-Adopt Playlist so large folders (10k–100k files) and SMB/NAS shares never stall UI frames.
+func OpenAsync(ctx context.Context, target string, mode SortMode, desc bool) (*Playlist, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	pl := NewPlaylist()
+	pl.sortMode = mode
+	pl.sortDesc = desc
+	cur, err := pl.openWithContext(ctx, target)
+	if err != nil {
+		return nil, "", err
+	}
+	return pl, cur, nil
+}
+
+// OpenListAsync builds an explicit multi-file/dropped-folder Playlist off the UI thread,
+// checking ctx cancellation between dropped targets so callers can discard stale scans.
+func OpenListAsync(ctx context.Context, paths []string, mode SortMode, desc bool) (*Playlist, string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return nil, ""
+	}
+	pl := NewPlaylist()
+	pl.sortMode = mode
+	pl.sortDesc = desc
+	cur := pl.OpenList(paths)
+	if ctx.Err() != nil {
+		return nil, ""
+	}
+	return pl, cur
+}
+
+// SortSnapshotAsync re-sorts an existing file list off the UI thread (using cached metadata when
+// available), returning a pre-sorted PlaylistSnapshot ready for ApplySnapshot without blocking 120Hz frames.
+func SortSnapshotAsync(ctx context.Context, files []string, cachedMeta map[string]fileMeta, mode SortMode, desc bool) (PlaylistSnapshot, bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return PlaylistSnapshot{}, false
+	}
+	if mode > SortByType {
+		mode = SortByName
+	}
+	n := len(files)
+	if n == 0 {
+		return PlaylistSnapshot{}, true
+	}
+	items := make([]fileSortEntry, n)
+	meta := make(map[string]fileMeta, len(cachedMeta))
+	for k, v := range cachedMeta {
+		meta[k] = v
+	}
+	needStat := mode == SortByModTime || mode == SortBySize
+	for i, full := range files {
+		if i&0x3FF == 0 && ctx.Err() != nil {
+			return PlaylistSnapshot{}, false
+		}
+		base := archive.DisplayName(full)
+		if _, inner, ok := archive.SplitVirtualPath(full); ok {
+			base = inner
+		}
+		it := fileSortEntry{
+			full: full,
+			base: base,
+			ext:  strings.ToLower(archive.InnerExt(full)),
+		}
+		if needStat {
+			if fm, ok := meta[full]; ok {
+				it.modUnix = fm.modUnix
+				it.size = fm.size
+			} else if !archive.IsVirtualPath(full) {
+				if info, err := os.Stat(full); err == nil {
+					it.modUnix = info.ModTime().UnixNano()
+					it.size = info.Size()
+					meta[full] = fileMeta{modUnix: it.modUnix, size: it.size}
+				}
+			}
+		}
+		items[i] = it
+	}
+	if ctx.Err() != nil {
+		return PlaylistSnapshot{}, false
+	}
+	sortPlaylistEntries(items, mode, desc)
+	out := make([]string, n)
+	for i, it := range items {
+		out[i] = it.full
+	}
+	return PlaylistSnapshot{Files: out, Meta: meta}, true
 }
 
 // Dir returns the directory of the current playlist.

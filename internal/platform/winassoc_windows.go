@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"aicsiy/internal/wincom"
 )
 
 const (
@@ -17,6 +19,7 @@ const (
 	keyRead           = 0x20019
 	keySetValue       = 0x0002
 	errorFileNotFound = 2
+	errorAccessDenied = 5
 	regSz             = 1
 	regExpandSz       = 2
 	regNone           = 0
@@ -25,24 +28,33 @@ const (
 )
 
 var (
-	modAdvapi32                  = syscall.NewLazyDLL("advapi32.dll")
-	modShell32                   = syscall.NewLazyDLL("shell32.dll")
-	procExpandEnvironmentStrings = syscall.NewLazyDLL("kernel32.dll").NewProc("ExpandEnvironmentStringsW")
-	procRegCreateKeyExW   = modAdvapi32.NewProc("RegCreateKeyExW")
-	procRegOpenKeyExW     = modAdvapi32.NewProc("RegOpenKeyExW")
-	procRegQueryValueExW  = modAdvapi32.NewProc("RegQueryValueExW")
-	procRegSetValueExW    = modAdvapi32.NewProc("RegSetValueExW")
-	procRegDeleteValueW   = modAdvapi32.NewProc("RegDeleteValueW")
-	procRegDeleteTreeW    = modAdvapi32.NewProc("RegDeleteTreeW")
-	procRegCloseKey       = modAdvapi32.NewProc("RegCloseKey")
-	procSHChangeNotify    = modShell32.NewProc("SHChangeNotify")
-	supportedImageExtsWin = []string{
+	modAdvapi32                  = wincom.DLL("advapi32.dll")
+	modShell32                   = wincom.DLL("shell32.dll")
+	procExpandEnvironmentStrings = wincom.DLL("kernel32.dll").NewProc("ExpandEnvironmentStringsW")
+	procRegCreateKeyExW          = modAdvapi32.NewProc("RegCreateKeyExW")
+	procRegOpenKeyExW            = modAdvapi32.NewProc("RegOpenKeyExW")
+	procRegQueryValueExW         = modAdvapi32.NewProc("RegQueryValueExW")
+	procRegSetValueExW           = modAdvapi32.NewProc("RegSetValueExW")
+	procRegDeleteValueW          = modAdvapi32.NewProc("RegDeleteValueW")
+	procRegDeleteTreeW           = modAdvapi32.NewProc("RegDeleteTreeW")
+	procRegCloseKey              = modAdvapi32.NewProc("RegCloseKey")
+	procSHChangeNotify           = modShell32.NewProc("SHChangeNotify")
+	supportedImageExtsWin        = []string{
 		".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".webp", ".bmp", ".dib", ".tif", ".tiff", ".gif", ".apng", ".svg",
 		".avif", ".heic", ".heif", ".jxl",
 		".exr", ".psd", ".dds", ".tga", ".ico", ".cur", ".qoi", ".kra", ".jxr", ".wdp", ".hdp",
 		".cr2", ".cr3", ".nef", ".arw", ".dng", ".raf", ".orf", ".rw2", ".pef",
 	}
+	// Comic book archive formats registered in OpenWithProgids so users can open CBZ/CBR/CB7 from Explorer "Open With".
+	supportedComicArchiveExtsWin = []string{".cbz", ".cbr", ".cb7"}
 )
+
+// SupportedImageExtensionsWindows returns a copy of the 37 image extensions registered on Windows.
+func SupportedImageExtensionsWindows() []string {
+	out := make([]string, len(supportedImageExtsWin))
+	copy(out, supportedImageExtsWin)
+	return out
+}
 
 const (
 	progID                = "aicsiy.ImageFile"
@@ -320,8 +332,9 @@ func RegisterFileAssociations() error {
 		return err
 	}
 	printCmd := fmt.Sprintf(`"%s" --print "%%1"`, exePath)
+	printToCmd := fmt.Sprintf(`"%s" --print-to "%%1" "%%2"`, exePath)
 	_ = regSetString(hkeyCurrentUser, `Software\Classes\`+progID+`\shell\print\command`, "", printCmd)
-	_ = regSetString(hkeyCurrentUser, `Software\Classes\`+progID+`\shell\printto\command`, "", `rundll32.exe shimgvw.dll,ImageView_PrintTo "%1" "%2"`)
+	_ = regSetString(hkeyCurrentUser, `Software\Classes\`+progID+`\shell\printto\command`, "", printToCmd)
 
 	// 2. Register Applications\<exeName> entry
 	exeName := filepath.Base(exePath)
@@ -366,6 +379,10 @@ func RegisterFileAssociations() error {
 			return err
 		}
 	}
+	// Register comic archive formats (.cbz/.cbr/.cb7) in OpenWithProgids so Explorer "Open With" lists aicsiy.
+	for _, ext := range supportedComicArchiveExtsWin {
+		_ = regSetEmptyNone(hkeyCurrentUser, `Software\Classes\`+ext+`\OpenWithProgids`, progID)
+	}
 
 	// Enable Windows built-in PhotoThumbnailProvider for .apng (first frame) and .dib when unset.
 	for _, ext := range builtinPhotoThumbExts {
@@ -381,8 +398,33 @@ func RegisterFileAssociations() error {
 	return nil
 }
 
-// UnregisterFileAssociations cleanly removes aicsiy's HKCU "Open With" and Default Apps registration.
+// UnregisterFileAssociations cleanly removes aicsiy's "Open With" and Default Apps registration.
+// Handles both HKCU per-user registrations and HKLM (/ALLUSERS) machine-wide registrations cleanly
+// (returning an explicit permission error if HKLM removal requires elevation).
 func UnregisterFileAssociations() error {
+	wantCmd := ""
+	if exePath, err := os.Executable(); err == nil {
+		if abs, err := filepath.Abs(exePath); err == nil {
+			wantCmd = fmt.Sprintf(`"%s" "%%1"`, abs)
+		}
+	}
+	hasHKLM := isFileAssociatedInRoot(hkeyLocalMachine, wantCmd)
+	errUser := unregisterFileAssociationsInRoot(hkeyCurrentUser)
+	var errMachine error
+	if hasHKLM {
+		errMachine = unregisterFileAssociationsInRoot(hkeyLocalMachine)
+	}
+	notifyShellAssocChanged()
+	if errMachine != nil {
+		if errMachine == syscall.Errno(errorAccessDenied) {
+			return fmt.Errorf("machine-wide (/ALLUSERS) file associations require administrator privileges to remove: %w", errMachine)
+		}
+		return errMachine
+	}
+	return errUser
+}
+
+func unregisterFileAssociationsInRoot(root uintptr) error {
 	var firstErr error
 	recordErr := func(r uintptr) {
 		if r != 0 && r != errorFileNotFound && firstErr == nil {
@@ -392,13 +434,14 @@ func UnregisterFileAssociations() error {
 
 	valPtr, _ := syscall.UTF16PtrFromString(progID)
 	legacyValPtr, _ := syscall.UTF16PtrFromString(legacyProgID)
-	for _, ext := range supportedImageExtsWin {
+	allOpenWith := append(append([]string(nil), supportedImageExtsWin...), supportedComicArchiveExtsWin...)
+	for _, ext := range allOpenWith {
 		subPtr, err := syscall.UTF16PtrFromString(`Software\Classes\` + ext + `\OpenWithProgids`)
 		if err != nil {
 			continue
 		}
 		var hKey uintptr
-		r0, _, _ := procRegOpenKeyExW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(subPtr)), 0, keySetValue, uintptr(unsafe.Pointer(&hKey)))
+		r0, _, _ := procRegOpenKeyExW.Call(root, uintptr(unsafe.Pointer(subPtr)), 0, keySetValue, uintptr(unsafe.Pointer(&hKey)))
 		if r0 == 0 {
 			r1, _, _ := procRegDeleteValueW.Call(hKey, uintptr(unsafe.Pointer(valPtr)))
 			recordErr(r1)
@@ -411,19 +454,23 @@ func UnregisterFileAssociations() error {
 		}
 	}
 
-	for _, ext := range builtinPhotoThumbExts {
-		unregisterBuiltinPhotoThumb(ext)
+	if root == hkeyCurrentUser {
+		for _, ext := range builtinPhotoThumbExts {
+			unregisterBuiltinPhotoThumb(ext)
+		}
 	}
 
 	// Remove RegisteredApplications\aicsiy value
 	if regAppsPtr, err := syscall.UTF16PtrFromString(regAppsKey); err == nil {
 		var hKey uintptr
-		if r0, _, _ := procRegOpenKeyExW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(regAppsPtr)), 0, keySetValue, uintptr(unsafe.Pointer(&hKey))); r0 == 0 {
+		if r0, _, _ := procRegOpenKeyExW.Call(root, uintptr(unsafe.Pointer(regAppsPtr)), 0, keySetValue, uintptr(unsafe.Pointer(&hKey))); r0 == 0 {
 			if namePtr, err := syscall.UTF16PtrFromString(regAppValKey); err == nil {
 				r1, _, _ := procRegDeleteValueW.Call(hKey, uintptr(unsafe.Pointer(namePtr)))
 				recordErr(r1)
 			}
 			procRegCloseKey.Call(hKey)
+		} else {
+			recordErr(r0)
 		}
 	}
 
@@ -441,10 +488,9 @@ func UnregisterFileAssociations() error {
 
 	for _, key := range keys {
 		if kPtr, err := syscall.UTF16PtrFromString(key); err == nil {
-			r2, _, _ := procRegDeleteTreeW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(kPtr)))
+			r2, _, _ := procRegDeleteTreeW.Call(root, uintptr(unsafe.Pointer(kPtr)))
 			recordErr(r2)
 		}
 	}
-	notifyShellAssocChanged()
 	return firstErr
 }

@@ -17,5 +17,11 @@ func IsShellThumbRegistered() bool { return false }
 // RegisterShellThumb is a no-op on non-Windows platforms.
 func RegisterShellThumb() error { return nil }
 
+// RegisterShellThumbForScope is a no-op on non-Windows platforms.
+func RegisterShellThumbForScope(_ string) error { return nil }
+
 // UnregisterShellThumb is a no-op on non-Windows platforms.
 func UnregisterShellThumb() error { return nil }
+
+// UnregisterShellThumbForScope is a no-op on non-Windows platforms.
+func UnregisterShellThumbForScope(_ string) error { return nil }

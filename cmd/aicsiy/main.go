@@ -1,13 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -244,6 +250,11 @@ func (h *mygoHost) ReadClipboardImageOrFiles() ([]byte, []string) {
 		for _, f := range files {
 			if app.IsSupportedExt(f) || archive.IsArchiveExt(f) {
 				valid = append(valid, f)
+				continue
+			}
+			// Also allow pasting copied folders directly from Explorer/Finder/file manager.
+			if info, err := os.Stat(f); err == nil && info.IsDir() {
+				valid = append(valid, f)
 			}
 		}
 		if len(valid) > 0 {
@@ -314,6 +325,17 @@ func applyHostTheme(w *mygo.Window, mode app.ThemeMode, dark bool) {
 	} else {
 		_ = w.SetBackgroundColor("#F3F3F5")
 	}
+	platform.ApplyWindowTheme(w.NativeHandle(), dark)
+}
+
+// applyInitialHostTheme finishes OS-level DWM frame theming right after NewWindow without
+// redundantly re-setting Vibrancy or BackgroundColor already applied in WindowOptions.
+func applyInitialHostTheme(w *mygo.Window, mode app.ThemeMode, dark bool) {
+	src := themeSourceForMode(mode)
+	if src != mygo.ThemeSystem {
+		mygo.Theme.SetSource(src)
+	}
+	w.SetWindowButtonsTheme(src)
 	platform.ApplyWindowTheme(w.NativeHandle(), dark)
 }
 
@@ -527,8 +549,15 @@ func (h *mygoHost) SpawnNewWindow(paths ...string) error {
 	if err != nil {
 		return err
 	}
-	args := make([]string, 0, len(paths)+1)
+	args := make([]string, 0, len(paths)+2)
 	args = append(args, "--new-window")
+	if w := h.window(); w != nil {
+		x, y := w.Position()
+		ww, wh := w.Size()
+		if ww > 0 && wh > 0 {
+			args = append(args, fmt.Sprintf("--window-origin=%d,%d,%d,%d", x+28, y+28, ww, wh))
+		}
+	}
 	for _, p := range paths {
 		if p != "" {
 			args = append(args, p)
@@ -542,53 +571,152 @@ func (h *mygoHost) SpawnNewWindow(paths ...string) error {
 	return nil
 }
 
-func parseCLIImageArgs(args []string, workingDir string) (paths []string, action string, forceNewWin bool) {
+type parsedCLI struct {
+	paths         []string
+	action        string
+	forceNewWin   bool
+	scope         string
+	printerName   string
+	hasWinOrigin  bool
+	winX, winY    int
+	winW, winH    int
+}
+
+func parseCLIArgsFull(args []string, workingDir string) parsedCLI {
+	var out parsedCLI
 	endOfFlags := false
-	for _, a := range args {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		if a == "" {
 			continue
 		}
 		if !endOfFlags {
-			switch a {
-			case "--":
+			switch {
+			case a == "--":
 				endOfFlags = true
 				continue
-			case "--open":
-				if len(paths) == 0 {
-					action = "open"
+			case a == "--open":
+				if len(out.paths) == 0 {
+					out.action = "open"
 				}
 				continue
-			case "--open-folder":
-				if len(paths) == 0 {
-					action = "open-folder"
+			case a == "--open-folder":
+				if len(out.paths) == 0 {
+					out.action = "open-folder"
 				}
 				continue
-			case "--new-window":
-				forceNewWin = true
+			case a == "--new-window":
+				out.forceNewWin = true
 				continue
-			case "--print":
-				action = "print"
+			case a == "--health-check":
+				out.action = "health-check"
 				continue
-			case "--register-shell-thumb":
-				action = "register-shell-thumb"
+			case a == "--print":
+				out.action = "print"
 				continue
-			case "--unregister-shell-thumb":
-				action = "unregister-shell-thumb"
+			case a == "--print-to":
+				out.action = "print-to"
+				continue
+			case a == "--register-shell-thumb":
+				out.action = "register-shell-thumb"
+				continue
+			case a == "--unregister-shell-thumb":
+				out.action = "unregister-shell-thumb"
+				continue
+			case strings.HasPrefix(a, "--scope="):
+				out.scope = strings.TrimSpace(strings.TrimPrefix(a, "--scope="))
+				continue
+			case a == "--scope" && i+1 < len(args):
+				i++
+				out.scope = strings.TrimSpace(args[i])
+				continue
+			case strings.HasPrefix(a, "--window-origin="):
+				raw := strings.TrimPrefix(a, "--window-origin=")
+				parts := strings.Split(raw, ",")
+				if len(parts) == 4 {
+					x, e1 := strconv.Atoi(parts[0])
+					y, e2 := strconv.Atoi(parts[1])
+					w, e3 := strconv.Atoi(parts[2])
+					h, e4 := strconv.Atoi(parts[3])
+					if e1 == nil && e2 == nil && e3 == nil && e4 == nil && w >= 640 && h >= 460 {
+						out.hasWinOrigin = true
+						out.winX, out.winY, out.winW, out.winH = x, y, w, h
+					}
+				}
 				continue
 			}
+		}
+		if out.action == "print-to" && len(out.paths) >= 1 && out.printerName == "" {
+			out.printerName = a
+			continue
 		}
 		p := a
 		if !filepath.IsAbs(p) && workingDir != "" {
 			p = filepath.Join(workingDir, p)
 		}
 		if _, err := os.Stat(p); err == nil {
-			paths = append(paths, p)
+			out.paths = append(out.paths, p)
 		}
 	}
-	if len(paths) > 0 && action != "print" && action != "register-shell-thumb" && action != "unregister-shell-thumb" {
-		action = ""
+	if len(out.paths) > 0 && out.action != "print" && out.action != "print-to" &&
+		out.action != "register-shell-thumb" && out.action != "unregister-shell-thumb" &&
+		out.action != "health-check" {
+		out.action = ""
 	}
-	return paths, action, forceNewWin
+	return out
+}
+
+func parseCLIImageArgs(args []string, workingDir string) (paths []string, action string, forceNewWin bool) {
+	parsed := parseCLIArgsFull(args, workingDir)
+	return parsed.paths, parsed.action, parsed.forceNewWin
+}
+
+// readImageHeaderForPrint streams only the header/metadata prefix of path instead of reading a
+// 200 MiB PNG/TIFF completely into memory just to inspect ICC / PNG cICP chunks.
+func readImageHeaderForPrint(path, ext string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	if ext == ".png" {
+		var sig [8]byte
+		if _, err := io.ReadFull(f, sig[:]); err != nil {
+			return nil, err
+		}
+		const maxPNGMetaBytes = 2 << 20
+		var out bytes.Buffer
+		out.Write(sig[:])
+		var hdr [8]byte
+		for out.Len() < maxPNGMetaBytes {
+			if _, err := io.ReadFull(f, hdr[:]); err != nil {
+				break
+			}
+			chunkLen := binary.BigEndian.Uint32(hdr[0:4])
+			chunkType := string(hdr[4:8])
+			if chunkType == "IDAT" || chunkType == "IEND" {
+				// All PNG color metadata chunks (iCCP, cICP, sRGB, gAMA, cHRM) precede IDAT.
+				break
+			}
+			if int64(chunkLen) > maxPNGMetaBytes-int64(out.Len()) {
+				// Skip oversized non-color ancillary chunk without loading it into RAM.
+				if _, err := f.Seek(int64(chunkLen)+4, io.SeekCurrent); err != nil {
+					break
+				}
+				continue
+			}
+			out.Write(hdr[:])
+			if _, err := io.CopyN(&out, f, int64(chunkLen)+4); err != nil {
+				break
+			}
+		}
+		return out.Bytes(), nil
+	}
+
+	// For JPEG/TIFF/BMP, ICC profiles live inside the leading metadata block (cap at 1 MiB).
+	const maxHeaderBytes = 1 << 20
+	return io.ReadAll(io.LimitReader(f, maxHeaderBytes))
 }
 
 func preparePrintFile(path string) (printPath string, isTemp bool, err error) {
@@ -598,9 +726,13 @@ func preparePrintFile(path string) (printPath string, isTemp bool, err error) {
 	var icc []byte
 	var pngPrim, pngTr uint16
 	if nativePrint {
-		if b, rerr := os.ReadFile(path); rerr == nil {
+		if b, rerr := readImageHeaderForPrint(path, ext); rerr == nil {
 			raw = b
 			icc = radiance.ExtractICC(raw)
+			if len(icc) == 0 && (ext == ".tif" || ext == ".tiff") {
+				// TIFF IFDs can sit at the end of the file; use targeted metadata extraction without full ReadFile.
+				icc = editor.ExtractMetadataFile(path).ICC
+			}
 			needsColorConvert := false
 			if len(icc) >= 132 {
 				if p, ok := radiance.ParseICC(icc); ok && !p.IsSRGB() {
@@ -636,7 +768,7 @@ func preparePrintFile(path string) (printPath string, isTemp bool, err error) {
 			src = radiance.ConvertImageToSRGB(src, icc)
 		} else if ext == ".png" {
 			if pngPrim == 0 && pngTr == 0 && len(raw) == 0 {
-				if b, rerr := os.ReadFile(path); rerr == nil {
+				if b, rerr := readImageHeaderForPrint(path, ext); rerr == nil {
 					pngPrim, pngTr = radiance.PNGColor(b)
 				}
 			}
@@ -688,6 +820,54 @@ func runShellPrintCommand(path string) {
 	if isTemp {
 		_ = os.Remove(printPath)
 	}
+}
+
+func runShellPrintToCommand(path, printerName string) {
+	if os.Getenv("AICSIY_PRINT_ACTIVE") == "1" {
+		return
+	}
+	_ = os.Setenv("AICSIY_PRINT_ACTIVE", "1")
+
+	printPath, isTemp, err := preparePrintFile(path)
+	if err != nil {
+		if printPath != "" {
+			_ = platform.PrintImageFileToPrinterWait(printPath, printerName)
+		}
+		return
+	}
+	_ = platform.PrintImageFileToPrinterWait(printPath, printerName)
+	if isTemp {
+		_ = os.Remove(printPath)
+	}
+}
+
+// resolveCascadedWindowOrigin computes a cascaded (+28,+28) position for --new-window instances
+// either from explicit --window-origin args or by reading the saved primary window-state.json.
+func resolveCascadedWindowOrigin(parsed parsedCLI, userDataDir string) (x, y, w, h int, ok bool) {
+	if parsed.hasWinOrigin {
+		return parsed.winX, parsed.winY, parsed.winW, parsed.winH, true
+	}
+	if userDataDir == "" {
+		return 0, 0, 0, 0, false
+	}
+	raw, err := os.ReadFile(filepath.Join(userDataDir, "window-state.json"))
+	if err != nil || len(raw) == 0 {
+		return 0, 0, 0, 0, false
+	}
+	var all map[string]struct {
+		X      int `json:"x"`
+		Y      int `json:"y"`
+		Width  int `json:"width"`
+		Height int `json:"height"`
+	}
+	if err := json.Unmarshal(raw, &all); err != nil {
+		return 0, 0, 0, 0, false
+	}
+	st, exists := all["aicsiy-main"]
+	if !exists || st.Width < 640 || st.Height < 460 {
+		return 0, 0, 0, 0, false
+	}
+	return st.X + 28, st.Y + 28, st.Width, st.Height, true
 }
 
 // mergeStartupPaths merges paths already opened via OpenPathsFast (earlyPaths, when earlyOpened is true)
@@ -754,6 +934,21 @@ func configureWindowsJumpList(zh bool) {
 }
 
 func main() {
+	// Restrict unqualified Win32 DLL lookups to System32 immediately (CWE-427 defense-in-depth
+	// before any Win32/COM/graphics call; absolute-path companion DLLs are unaffected).
+	platform.HardenDLLSearchPath()
+
+	// Fast post-update health-check probe: exits 0 immediately so ReplaceSelfExecutable can verify
+	// a newly installed binary starts cleanly before retiring the old process.
+	for _, a := range os.Args[1:] {
+		if a == "--health-check" {
+			return
+		}
+		if a == "--" {
+			break
+		}
+	}
+
 	// Capture unhandled crashes across ALL goroutines (not just main) cleanly under -H=windowsgui.
 	cleanupCrashLog := platform.InstallCrashOutput()
 	go archive.CleanupStaleTempDirs()
@@ -839,24 +1034,43 @@ func main() {
 	state.LoadUserSettings(app.DefaultSettingsPath(), nil)
 	state.SyncDeviceScale(platform.WindowScale(0) * state.Settings.EffectiveUIScale())
 
+	var parsedCLIArgs parsedCLI
 	var cliPaths []string
 	var cliAction string
 	var forceNewWin bool
 	if len(os.Args) > 1 {
 		wd, _ := os.Getwd()
-		cliPaths, cliAction, forceNewWin = parseCLIImageArgs(os.Args[1:], wd)
+		parsedCLIArgs = parseCLIArgsFull(os.Args[1:], wd)
+		cliPaths, cliAction, forceNewWin = parsedCLIArgs.paths, parsedCLIArgs.action, parsedCLIArgs.forceNewWin
+		if cliAction == "health-check" {
+			return
+		}
 		if cliAction == "print" {
 			if len(cliPaths) > 0 {
 				runShellPrintCommand(cliPaths[0])
 			}
 			return
 		}
+		if cliAction == "print-to" {
+			if len(cliPaths) > 0 {
+				runShellPrintToCommand(cliPaths[0], parsedCLIArgs.printerName)
+			}
+			return
+		}
 		if cliAction == "register-shell-thumb" {
-			_ = platform.RegisterShellThumb()
+			scope := parsedCLIArgs.scope
+			if scope == "" {
+				scope = "user"
+			}
+			_ = platform.RegisterShellThumbForScope(scope)
 			return
 		}
 		if cliAction == "unregister-shell-thumb" {
-			_ = platform.UnregisterShellThumb()
+			scope := parsedCLIArgs.scope
+			if scope == "" {
+				scope = "auto"
+			}
+			_ = platform.UnregisterShellThumbForScope(scope)
 			return
 		}
 	}
@@ -1124,6 +1338,18 @@ func main() {
 			Vibrancy:          mygo.VibrancyNone,
 			Content:           ui.View(rootUI.View),
 		}
+		if forceNewWin {
+			// Secondary --new-window instances never overwrite the primary window's persisted geometry
+			// and cascade by (+28px, +28px) so multiple side-by-side windows do not stack identically.
+			winOpts.StateKey = ""
+			userDataDir, _ := mygo.App.Path(mygo.PathUserData)
+			if cx, cy, cw, ch, ok := resolveCascadedWindowOrigin(parsedCLIArgs, userDataDir); ok {
+				winOpts.X = cx
+				winOpts.Y = cy
+				winOpts.Width = cw
+				winOpts.Height = ch
+			}
+		}
 		switch runtime.GOOS {
 		case "darwin":
 			winOpts.TitleBarStyle = mygo.TitleBarHiddenInset
@@ -1265,7 +1491,7 @@ func main() {
 		host.lastThemeMode = themeMode
 		host.lastDark = effDark
 		host.mu.Unlock()
-		applyHostTheme(win, themeMode, effDark)
+		applyInitialHostTheme(win, themeMode, effDark)
 		mygo.Theme.OnUpdated(func() {
 			if state.ThemeMode != app.ThemeSystem {
 				return

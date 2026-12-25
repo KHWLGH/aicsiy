@@ -1,5 +1,19 @@
+#ifndef TargetArch
+  #define TargetArch "amd64"
+#endif
+#if TargetArch == "arm64"
+  #define SrcExePath "..\build\aicsiy-windows-arm64.exe"
+  #define SrcRawDllPath "..\build\aicsiy-raw-arm64.dll"
+  #define SrcThumbDllPath "..\build\aicsiy-thumb-arm64.dll"
+  #define SetupArch "arm64"
+#else
+  #define SrcExePath "..\build\aicsiy.exe"
+  #define SrcRawDllPath "..\build\aicsiy-raw.dll"
+  #define SrcThumbDllPath "..\build\aicsiy-thumb.dll"
+  #define SetupArch "x64"
+#endif
 #ifndef AppVersion
-  #define AppVersion GetStringFileInfo("..\build\aicsiy.exe", "ProductVersion")
+  #define AppVersion GetStringFileInfo(SrcExePath, "ProductVersion")
 #endif
 #define AppName "aicsiy"
 #define AppExeName "aicsiy.exe"
@@ -7,12 +21,12 @@
 #define ProgID "aicsiy.ImageFile"
 
 [Setup]
-SetupArchitecture=x64
+SetupArchitecture={#SetupArch}
 AppId={{8F6B2D59-4C7A-4A9E-9D1C-5E7A8F2A1C01}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
-VersionInfoVersion={#GetVersionNumbersString("..\build\aicsiy.exe")}
+VersionInfoVersion={#GetVersionNumbersString(SrcExePath)}
 VersionInfoProductTextVersion={#AppVersion}
 AppPublisher={#AppName}
 AppPublisherURL={#AppURL}
@@ -26,7 +40,7 @@ ShowLanguageDialog=no
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\build
-OutputBaseFilename=aicsiy-v{#AppVersion}-windows-amd64-setup
+OutputBaseFilename=aicsiy-v{#AppVersion}-windows-{#TargetArch}-setup
 SetupIconFile=..\resources\icon.ico
 UninstallDisplayIcon={app}\{#AppExeName}
 Compression=lzma2/ultra64
@@ -62,9 +76,9 @@ Name: "registerassoc"; Description: "{cm:RegisterAssocTask}"; GroupDescription: 
 Name: "shellthumb"; Description: "{cm:ShellThumbTask}"; GroupDescription: "{cm:WinIntegrationGroup}"
 
 [Files]
-Source: "..\build\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\build\aicsiy-raw.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete skipifsourcedoesntexist
-Source: "..\build\aicsiy-thumb.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete skipifsourcedoesntexist
+Source: "{#SrcExePath}"; DestDir: "{app}"; DestName: "{#AppExeName}"; Flags: ignoreversion
+Source: "{#SrcRawDllPath}"; DestDir: "{app}"; DestName: "aicsiy-raw.dll"; Flags: ignoreversion restartreplace uninsrestartdelete skipifsourcedoesntexist
+Source: "{#SrcThumbDllPath}"; DestDir: "{app}"; DestName: "aicsiy-thumb.dll"; Flags: ignoreversion restartreplace uninsrestartdelete skipifsourcedoesntexist
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\build\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
@@ -82,7 +96,7 @@ Root: HKA; Subkey: "Software\Classes\{#ProgID}\DefaultIcon"; ValueType: string; 
 Root: HKA; Subkey: "Software\Classes\{#ProgID}\shell\open"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "aicsiy"; Tasks: registerassoc
 Root: HKA; Subkey: "Software\Classes\{#ProgID}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""; Tasks: registerassoc
 Root: HKA; Subkey: "Software\Classes\{#ProgID}\shell\print\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" --print ""%1"""; Tasks: registerassoc
-Root: HKA; Subkey: "Software\Classes\{#ProgID}\shell\printto\command"; ValueType: string; ValueName: ""; ValueData: "rundll32.exe shimgvw.dll,ImageView_PrintTo ""%1"" ""%2"""; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\{#ProgID}\shell\printto\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" --print-to ""%1"" ""%2"""; Tasks: registerassoc
 
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "aicsiy — All I Can See Is You"; Flags: uninsdeletekey; Tasks: registerassoc
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"",0"; Tasks: registerassoc
@@ -104,6 +118,10 @@ Root: HKA; Subkey: "Software\aicsiy\Capabilities\FileAssociations"; ValueType: s
 Root: HKA; Subkey: "Software\Classes\.{#Extension}\OpenWithProgids"; ValueType: string; ValueName: "{#ProgID}"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: registerassoc
 #endsub
 #for {Remaining = Extensions + " "; Len(Remaining) > 0; Remaining = Copy(Remaining, Pos(" ", Remaining) + 1, Len(Remaining))} RegisterExtension
+
+Root: HKA; Subkey: "Software\Classes\.cbz\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.cbr\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: registerassoc
+Root: HKA; Subkey: "Software\Classes\.cb7\OpenWithProgids"; ValueType: none; ValueName: "{#ProgID}"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: registerassoc
 
 Root: HKA; Subkey: "Software\Classes\.apng"; ValueType: string; ValueName: "PerceivedType"; ValueData: "image"; Tasks: registerassoc; Check: ShouldSetPerceivedTypeImage('.apng')
 Root: HKA; Subkey: "Software\Classes\.apng\ShellEx\{{E357FCCD-A995-4576-B01F-234630154E96}"; ValueType: string; ValueName: ""; ValueData: "{{C7657C4A-9F68-40fa-A4DF-96BC08EB3551}"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: registerassoc; Check: ShouldRegisterPhotoThumb('.apng')
@@ -194,30 +212,12 @@ begin
   end;
 end;
 
-function HasWICDecoderForExt(Ext: String): Boolean;
-var
-  Names: TArrayOfString;
-  I: Integer;
-  CLSID, Exts: String;
+function ShellThumbScopeArg(Param: String): String;
 begin
-  Result := False;
-  if RegGetSubkeyNames(HKCR, WICDecodersKey, Names) then
-  begin
-    for I := 0 to GetArrayLength(Names) - 1 do
-    begin
-      if RegQueryStringValue(HKCR, WICDecodersKey + '\' + Names[I], 'CLSID', CLSID) then
-      begin
-        if RegQueryStringValue(HKCR, 'CLSID\' + Trim(CLSID), 'FileExtensions', Exts) then
-        begin
-          if Pos(LowerCase(Ext), LowerCase(Exts)) > 0 then
-          begin
-            Result := True;
-            Exit;
-          end;
-        end;
-      end;
-    end;
-  end;
+  if IsAdminInstallMode then
+    Result := '--scope=machine'
+  else
+    Result := '--scope=user';
 end;
 
 function ShouldRegisterShellThumb(Ext: String): Boolean;
@@ -254,8 +254,8 @@ begin
 end;
 
 [Run]
-Filename: "{app}\{#AppExeName}"; Parameters: "--register-shell-thumb"; Flags: runhidden waituntilterminated; Tasks: shellthumb; Check: HasShellThumbDLL
+Filename: "{app}\{#AppExeName}"; Parameters: "--register-shell-thumb {code:ShellThumbScopeArg}"; Flags: runhidden waituntilterminated; Tasks: shellthumb; Check: HasShellThumbDLL
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
-Filename: "{app}\{#AppExeName}"; Parameters: "--unregister-shell-thumb"; Flags: runhidden waituntilterminated; RunOnceId: "UnregShellThumb"
+Filename: "{app}\{#AppExeName}"; Parameters: "--unregister-shell-thumb {code:ShellThumbScopeArg}"; Flags: runhidden waituntilterminated; RunOnceId: "UnregShellThumb"

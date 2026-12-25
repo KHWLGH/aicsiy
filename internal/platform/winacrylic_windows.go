@@ -6,12 +6,14 @@ import (
 	"sync"
 	"syscall"
 	"unsafe"
+
+	"aicsiy/internal/wincom"
 )
 
 var (
-	user32Acrylic                = syscall.NewLazyDLL("user32.dll")
-	dwmapiAcrylic                = syscall.NewLazyDLL("dwmapi.dll")
-	ntdllAcrylic                 = syscall.NewLazyDLL("ntdll.dll")
+	user32Acrylic                = wincom.DLL("user32.dll")
+	dwmapiAcrylic                = wincom.DLL("dwmapi.dll")
+	ntdllAcrylic                 = wincom.DLL("ntdll.dll")
 	procGetDpiForWindowAcr       = user32Acrylic.NewProc("GetDpiForWindow")
 	procGetDpiForSystemAcr       = user32Acrylic.NewProc("GetDpiForSystem")
 	procDwmSetWindowAttributeAcr = dwmapiAcrylic.NewProc("DwmSetWindowAttribute")

@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"archive/zip"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -32,7 +34,7 @@ const (
 	maxDownloadAssetBytes    = 128 * 1024 * 1024
 )
 
-// UpdateInfo describes the result of a release check against GitHub Releases.
+// UpdateInfo describes the result of a release check against official GitHub Releases.
 type UpdateInfo struct {
 	CurrentVersion    string
 	LatestVersion     string
@@ -46,7 +48,7 @@ type UpdateInfo struct {
 	AssetName         string
 	AssetURL          string
 	AssetSize         int64
-	AssetIsPortable   bool   // true when the matched asset is a direct portable executable replacement
+	AssetIsPortable   bool   // true when the matched asset supports in-place portable update (.zip or standalone .exe)
 	AssetSHA256       string // optional 64-hex SHA-256 digest directly from GitHub Release asset metadata
 	TrustedDigest     bool   // true when AssetSHA256 came directly from official api.github.com
 	ChecksumAssetName string // matched SHA256SUMS.txt or <asset>.sha256 filename
@@ -204,6 +206,7 @@ func buildUpdateInfoFromPayload(payload githubReleasePayload, currentVersion, go
 		AssetSize:         assetSize,
 		AssetIsPortable:   isPortable,
 		AssetSHA256:       assetSHA256,
+		TrustedDigest:     assetSHA256 != "",
 		ChecksumAssetName: checksumName,
 		ChecksumURL:       checksumURL,
 	}, nil
@@ -277,14 +280,17 @@ func selectReleaseAssetForMode(assets []githubReleaseAsset, goos, goarch string,
 			isWinZip := strings.HasSuffix(low, ".zip") && (strings.Contains(low, "win") || isAmd || isArm)
 			if portableMode {
 				switch {
+				case isWinZip:
+					// Prefer portable ZIP so aicsiy.exe and companion DLLs (aicsiy-raw.dll, aicsiy-thumb.dll)
+					// update atomically together on both Windows amd64 and arm64.
+					score = 130
+					portable = true
 				case isStandaloneExe:
 					score = 100
 					if isAmd || isArm || low == "aicsiy.exe" {
 						score = 120
 					}
 					portable = true
-				case isWinZip:
-					score = 90
 				case isInstaller:
 					score = 60
 				}
@@ -343,6 +349,17 @@ func selectReleaseAssetForMode(assets []githubReleaseAsset, goos, goarch string,
 	return name, url, size, isPortable
 }
 
+func parseGitHubAssetDigest(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) > 7 && strings.EqualFold(s[:7], "sha256:") {
+		h := strings.TrimSpace(s[7:])
+		if isValidSHA256Hex(h) {
+			return strings.ToLower(h)
+		}
+	}
+	return ""
+}
+
 func selectAssetDigest(assets []githubReleaseAsset, assetName string) string {
 	want := strings.TrimSpace(assetName)
 	if want == "" {
@@ -384,35 +401,95 @@ func selectChecksumAsset(assets []githubReleaseAsset, assetName string) (name, u
 	return fallbackName, fallbackURL
 }
 
+type downloadResumeState struct {
+	URL          string `json:"url"`
+	ETag         string `json:"etag,omitempty"`
+	LastModified string `json:"last_modified,omitempty"`
+	TotalSize    int64  `json:"total_size,omitempty"`
+}
+
+func downloadPartPath(destPath string) string {
+	return destPath + ".part"
+}
+
+func downloadResumeMetaPath(destPath string) string {
+	return destPath + ".resume.json"
+}
+
+func readDownloadResumeState(destPath string) (downloadResumeState, bool) {
+	raw, err := os.ReadFile(downloadResumeMetaPath(destPath))
+	if err != nil || len(raw) == 0 {
+		return downloadResumeState{}, false
+	}
+	var st downloadResumeState
+	if err := json.Unmarshal(raw, &st); err != nil || st.URL == "" {
+		return downloadResumeState{}, false
+	}
+	return st, true
+}
+
+func writeDownloadResumeState(destPath string, st downloadResumeState) {
+	if st.URL == "" {
+		return
+	}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(downloadResumeMetaPath(destPath), raw, 0o600)
+}
+
+func clearDownloadResumeArtifacts(destPath string) {
+	_ = os.Remove(downloadPartPath(destPath))
+	_ = os.Remove(downloadResumeMetaPath(destPath))
+}
+
+func parseContentRangeHeader(hdr string) (start, end, total int64, ok bool) {
+	// Expected format: "bytes <start>-<end>/<total>" (or "bytes <start>-<end>/*")
+	s := strings.TrimSpace(hdr)
+	if len(s) < 6 || !strings.EqualFold(s[:6], "bytes ") {
+		return 0, 0, 0, false
+	}
+	rest := strings.TrimSpace(s[6:])
+	rangePart, totalPart, found := strings.Cut(rest, "/")
+	if !found {
+		return 0, 0, 0, false
+	}
+	startStr, endStr, found := strings.Cut(strings.TrimSpace(rangePart), "-")
+	if !found {
+		return 0, 0, 0, false
+	}
+	st, err1 := strconv.ParseInt(strings.TrimSpace(startStr), 10, 64)
+	en, err2 := strconv.ParseInt(strings.TrimSpace(endStr), 10, 64)
+	if err1 != nil || err2 != nil || st < 0 || en < st {
+		return 0, 0, 0, false
+	}
+	totalPart = strings.TrimSpace(totalPart)
+	if totalPart == "*" {
+		return st, en, 0, true
+	}
+	tot, err3 := strconv.ParseInt(totalPart, 10, 64)
+	if err3 != nil || tot <= en {
+		return 0, 0, 0, false
+	}
+	return st, en, tot, true
+}
+
 // UpdateDownloadDir returns the local directory used to store downloaded release assets.
 func UpdateDownloadDir() string {
 	return filepath.Join(AppDataDir(), "updates")
 }
 
-// DownloadReleaseAsset streams the matched release asset to UpdateDownloadDir() with live progress callbacks,
-// enforcing HTTPS, download completeness, and SHA-256 verification against SHA256SUMS.txt / *.sha256 when published.
+// DownloadReleaseAsset streams the matched release asset directly from official GitHub Releases
+// over HTTPS into UpdateDownloadDir() with live progress callbacks, HTTP Range resume, and
+// mandatory fail-closed SHA-256 verification against the official API digest or SHA256SUMS.txt.
 func DownloadReleaseAsset(ctx context.Context, info UpdateInfo, currentVersion string, onProgress func(downloaded, total int64)) (string, error) {
-	return DownloadReleaseAssetWithMirror(ctx, info, currentVersion, "", onProgress)
-}
-
-// DownloadReleaseAssetWithMirror streams the release asset using an optional custom HTTPS GitHub
-// acceleration mirror (automatically falling back to direct GitHub if the mirror fails), while
-// strictly verifying SHA-256 against the official API asset digest or SHA256SUMS.txt.
-func DownloadReleaseAssetWithMirror(ctx context.Context, info UpdateInfo, currentVersion, mirrorURL string, onProgress func(downloaded, total int64)) (string, error) {
-	return downloadReleaseAssetToDirWithMirror(ctx, UpdateDownloadDir(), info, currentVersion, mirrorURL, false, onProgress)
+	return downloadReleaseAssetToDir(ctx, UpdateDownloadDir(), info, currentVersion, false, onProgress)
 }
 
 func downloadReleaseAssetToDir(ctx context.Context, dir string, info UpdateInfo, currentVersion string, allowInsecureTestHTTP bool, onProgress func(downloaded, total int64)) (string, error) {
-	return downloadReleaseAssetToDirWithMirror(ctx, dir, info, currentVersion, "", allowInsecureTestHTTP, onProgress)
-}
-
-func downloadReleaseAssetToDirWithMirror(ctx context.Context, dir string, info UpdateInfo, currentVersion, mirrorURL string, allowInsecureTestHTTP bool, onProgress func(downloaded, total int64)) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
-	}
-	normMirror, merr := normalizeGitHubMirrorURL(mirrorURL, allowInsecureTestHTTP)
-	if merr != nil {
-		return "", merr
 	}
 	assetURL := strings.TrimSpace(info.AssetURL)
 	if assetURL == "" {
@@ -425,6 +502,12 @@ func downloadReleaseAssetToDirWithMirror(ctx context.Context, dir string, info U
 	if checksumURL != "" && !allowInsecureTestHTTP && !strings.HasPrefix(checksumURL, "https://") {
 		return "", fmt.Errorf("refusing non-HTTPS checksum URL")
 	}
+	expectedHex := strings.TrimSpace(info.AssetSHA256)
+	// Hard fail-closed integrity gate: refuse to download/stage if no SHA-256 source exists.
+	if !isValidSHA256Hex(expectedHex) && checksumURL == "" {
+		return "", fmt.Errorf("refusing unverified update: release provides neither SHA-256 digest nor checksums file")
+	}
+
 	baseName := sanitizeDownloadFilename(info.AssetName)
 	if baseName == "" {
 		baseName = "aicsiy-update"
@@ -436,102 +519,54 @@ func downloadReleaseAssetToDirWithMirror(ctx context.Context, dir string, info U
 		return "", err
 	}
 	destPath := filepath.Join(dir, baseName)
-	stageFile, err := os.CreateTemp(dir, ".aicsiy-stage-*")
-	if err != nil {
-		return "", err
-	}
-	stagePath := stageFile.Name()
-	_ = stageFile.Close()
+	// Deterministic stage path enables HTTP Range resume across retries while keeping final
+	// destPath untouched until SHA-256 verification succeeds.
+	stagePath := filepath.Join(dir, ".aicsiy-stage-"+baseName)
 	defer func() { _ = os.Remove(stagePath) }()
 
 	dlCtx, cancel := context.WithTimeout(ctx, assetDownloadTimeout)
 	defer cancel()
 
 	ua := "aicsiy/" + strings.TrimPrefix(strings.TrimSpace(currentVersion), "v")
-	if normMirror != "" {
-		mirroredAssetURL := applyGitHubMirror(normMirror, assetURL, allowInsecureTestHTTP)
-		if err := httpDownloadFile(dlCtx, mirroredAssetURL, ua, stagePath, info.AssetSize, maxDownloadAssetBytes, onProgress); err != nil {
-			if dlCtx.Err() != nil {
-				return "", err
-			}
-			// Mirror failed or returned an error -> reset progress cleanly and fall back to direct GitHub.
-			if onProgress != nil {
-				onProgress(0, info.AssetSize)
-			}
-			if directErr := httpDownloadFile(dlCtx, assetURL, ua, stagePath, info.AssetSize, maxDownloadAssetBytes, onProgress); directErr != nil {
-				return "", fmt.Errorf("mirror (%v) and direct (%w) download failed", err, directErr)
-			}
-		}
-	} else {
-		if err := httpDownloadFile(dlCtx, assetURL, ua, stagePath, info.AssetSize, maxDownloadAssetBytes, onProgress); err != nil {
-			return "", err
-		}
+	if err := httpDownloadFile(dlCtx, assetURL, ua, stagePath, info.AssetSize, maxDownloadAssetBytes, onProgress); err != nil {
+		return "", err
 	}
 
-	// Cryptographic integrity verification:
-	// 1. Prefer trusted official SHA-256 digest returned directly by api.github.com (immune to mirror tampering).
-	// 2. Otherwise fetch SHA256SUMS.txt directly from GitHub first, falling back to mirror only if direct fails.
-	// 3. Fall back to embedded AssetSHA256 from Atom+SHA256SUMS when ChecksumURL is unreachable.
-	expectedHex := strings.TrimSpace(info.AssetSHA256)
-	if expectedHex != "" && info.TrustedDigest && isValidSHA256Hex(expectedHex) {
+	// Mandatory fail-closed SHA-256 verification directly from official GitHub Releases:
+	// prefer official api.github.com asset digest, otherwise fetch official SHA256SUMS.txt.
+	if isValidSHA256Hex(expectedHex) {
 		if err := verifyFileSHA256(stagePath, expectedHex); err != nil {
+			clearDownloadResumeArtifacts(stagePath)
 			return "", err
 		}
 	} else if checksumURL != "" {
-		fetchSum := func(targetURL string) (string, error) {
-			sumCtx, sumCancel := context.WithTimeout(dlCtx, releaseCheckTimeout)
-			status, sumBody, sumErr := httpGetUpdate(sumCtx, targetURL, ua, "text/plain", maxChecksumResponseBytes)
-			sumCancel()
-			if sumErr != nil {
-				return "", fmt.Errorf("fetch SHA-256 checksums: %w", sumErr)
-			}
-			if status != 200 {
-				return "", fmt.Errorf("fetch SHA-256 checksums: HTTP %d", status)
-			}
-			h, ok := parseSHA256Checksum(sumBody, info.AssetName)
-			if !ok {
-				return "", fmt.Errorf("SHA-256 checksum entry missing for %s", info.AssetName)
-			}
-			return h, nil
+		sumCtx, sumCancel := context.WithTimeout(dlCtx, releaseCheckTimeout)
+		status, sumBody, err := httpGetUpdate(sumCtx, checksumURL, ua, "text/plain", maxChecksumResponseBytes)
+		sumCancel()
+		if err != nil {
+			return "", fmt.Errorf("fetch SHA-256 checksums: %w", err)
 		}
-
-		var gotHex string
-		var sumErr error
-		if normMirror != "" {
-			directSumCtx, directSumCancel := context.WithTimeout(dlCtx, directAPIProbeTimeout)
-			status, sumBody, derr := httpGetUpdate(directSumCtx, checksumURL, ua, "text/plain", maxChecksumResponseBytes)
-			directSumCancel()
-			if derr == nil && status == 200 {
-				if h, ok := parseSHA256Checksum(sumBody, info.AssetName); ok {
-					gotHex = h
-				}
-			}
-			if gotHex == "" {
-				if isValidSHA256Hex(expectedHex) {
-					gotHex = expectedHex
-				} else {
-					gotHex, sumErr = fetchSum(applyGitHubMirror(normMirror, checksumURL, allowInsecureTestHTTP))
-				}
-			}
-		} else {
-			gotHex, sumErr = fetchSum(checksumURL)
+		if status != 200 {
+			return "", fmt.Errorf("fetch SHA-256 checksums: HTTP %d", status)
 		}
-		if sumErr != nil {
-			return "", sumErr
+		gotHex, ok := parseSHA256Checksum(sumBody, info.AssetName)
+		if !ok {
+			return "", fmt.Errorf("SHA-256 checksum entry missing for %s", info.AssetName)
 		}
 		if err := verifyFileSHA256(stagePath, gotHex); err != nil {
+			clearDownloadResumeArtifacts(stagePath)
 			return "", err
 		}
-	} else if isValidSHA256Hex(expectedHex) {
-		if err := verifyFileSHA256(stagePath, expectedHex); err != nil {
-			return "", err
-		}
+	} else {
+		clearDownloadResumeArtifacts(stagePath)
+		return "", fmt.Errorf("refusing unverified update: no valid SHA-256 checksum available")
 	}
 
 	_ = os.Remove(destPath)
 	if err := os.Rename(stagePath, destPath); err != nil {
 		return "", err
 	}
+	clearDownloadResumeArtifacts(stagePath)
 	pruneOtherUpdatePackages(dir, baseName)
 	writeUpdateDownloadState(dir, updateDownloadState{
 		FileName:      baseName,
@@ -644,9 +679,10 @@ func isDirWritable(dir string) bool {
 	return true
 }
 
-// ReplaceSelfExecutable atomically swaps the running Windows portable executable with downloadedExePath
-// after verifying the PE header & CPU architecture, rolling back cleanly if any step fails.
-func ReplaceSelfExecutable(downloadedExePath string) error {
+// ReplaceSelfExecutable atomically swaps the running Windows portable executable (and companion
+// DLLs when downloadedPath is a portable .zip) after verifying PE headers & CPU architecture,
+// then runs a post-update --health-check probe and automatically rolls back on failure.
+func ReplaceSelfExecutable(downloadedPath string) error {
 	if runtime.GOOS != "windows" {
 		return fmt.Errorf("in-place portable replacement is only supported on Windows")
 	}
@@ -660,14 +696,35 @@ func ReplaceSelfExecutable(downloadedExePath string) error {
 	if hasInnoUninstaller(filepath.Dir(curExe)) {
 		return fmt.Errorf("cannot replace an Inno Setup installation in place; run the installer instead")
 	}
-	if err := replaceExecutableAt(curExe, downloadedExePath, true); err != nil {
-		return err
+	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(downloadedPath)), ".zip") {
+		if err := replacePortableZipAt(curExe, downloadedPath, true, defaultHealthCheck); err != nil {
+			return err
+		}
+	} else {
+		if err := replaceExecutableWithHealthAt(curExe, downloadedPath, true, defaultHealthCheck); err != nil {
+			return err
+		}
 	}
-	cleanupAfterPortableReplace(downloadedExePath)
+	cleanupAfterPortableReplace(downloadedPath)
+	return nil
+}
+
+func defaultHealthCheck(exePath string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exePath, "--health-check")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("post-update health check failed: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
 	return nil
 }
 
 func replaceExecutableAt(curExe, newExe string, verifyPE bool) error {
+	return replaceExecutableWithHealthAt(curExe, newExe, verifyPE, nil)
+}
+
+func replaceExecutableWithHealthAt(curExe, newExe string, verifyPE bool, healthCheck func(exePath string) error) error {
 	if verifyPE {
 		if err := verifyWindowsPEHeaderForArch(newExe, runtime.GOARCH); err != nil {
 			return err
@@ -683,6 +740,160 @@ func replaceExecutableAt(curExe, newExe string, verifyPE bool) error {
 		_ = os.Rename(oldPath, curExe)
 		return fmt.Errorf("install new executable: %w", err)
 	}
+	if healthCheck != nil {
+		if herr := healthCheck(curExe); herr != nil {
+			// Automatic rollback: remove unhealthy binary and restore backed-up executable.
+			_ = os.Remove(curExe)
+			_ = os.Rename(oldPath, curExe)
+			return fmt.Errorf("rolled back portable update: %w", herr)
+		}
+	}
+	return nil
+}
+
+var portableCompanionDLLNames = []string{"aicsiy-raw.dll", "aicsiy-thumb.dll"}
+
+// replacePortableZipAt extracts aicsiy.exe and any companion DLLs (aicsiy-raw.dll, aicsiy-thumb.dll)
+// from zipPath, verifies every PE binary's architecture, atomically swaps all files with *.old backups,
+// and rolls back the entire set if installation or the optional healthCheck fails.
+func replacePortableZipAt(curExe, zipPath string, verifyPE bool, healthCheck func(exePath string) error) error {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return fmt.Errorf("open portable update zip: %w", err)
+	}
+	defer zr.Close()
+
+	exeDir := filepath.Dir(curExe)
+	stageDir, err := os.MkdirTemp(exeDir, ".aicsiy-zip-stage-*")
+	if err != nil {
+		return fmt.Errorf("create staging dir: %w", err)
+	}
+	defer os.RemoveAll(stageDir)
+
+	type stagedPair struct {
+		staged string
+		target string
+	}
+	allowedDLL := make(map[string]string, len(portableCompanionDLLNames))
+	for _, dll := range portableCompanionDLLNames {
+		allowedDLL[strings.ToLower(dll)] = dll
+	}
+	var pairs []stagedPair
+	hasExe := false
+
+	extractFile := func(zf *zip.File, dst string, maxBytes int64) error {
+		if zf.UncompressedSize64 > uint64(maxBytes) {
+			return fmt.Errorf("zip entry %s exceeds limit", zf.Name)
+		}
+		rc, err := zf.Open()
+		if err != nil {
+			return err
+		}
+		defer rc.Close()
+		out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+		if err != nil {
+			return err
+		}
+		n, cerr := io.Copy(out, io.LimitReader(rc, maxBytes+1))
+		closeErr := out.Close()
+		if cerr != nil {
+			_ = os.Remove(dst)
+			return cerr
+		}
+		if closeErr != nil {
+			_ = os.Remove(dst)
+			return closeErr
+		}
+		if n > maxBytes {
+			_ = os.Remove(dst)
+			return fmt.Errorf("zip entry %s exceeds limit", zf.Name)
+		}
+		return nil
+	}
+
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		clean := strings.ReplaceAll(f.Name, "\\", "/")
+		if strings.Contains(clean, "..") || strings.HasPrefix(clean, "/") {
+			continue
+		}
+		base := strings.ToLower(filepath.Base(clean))
+		if base == "aicsiy.exe" && !hasExe {
+			staged := filepath.Join(stageDir, "aicsiy.exe")
+			if err := extractFile(f, staged, maxDownloadAssetBytes); err != nil {
+				return err
+			}
+			if verifyPE {
+				if err := verifyWindowsPEHeaderForArch(staged, runtime.GOARCH); err != nil {
+					return fmt.Errorf("verify aicsiy.exe: %w", err)
+				}
+			}
+			pairs = append(pairs, stagedPair{staged: staged, target: curExe})
+			hasExe = true
+		} else if canonDLL, ok := allowedDLL[base]; ok {
+			delete(allowedDLL, base)
+			staged := filepath.Join(stageDir, canonDLL)
+			if err := extractFile(f, staged, 32<<20); err != nil {
+				return err
+			}
+			if verifyPE {
+				if err := verifyWindowsPEHeaderForArch(staged, runtime.GOARCH); err != nil {
+					return fmt.Errorf("verify %s: %w", canonDLL, err)
+				}
+			}
+			pairs = append(pairs, stagedPair{staged: staged, target: filepath.Join(exeDir, canonDLL)})
+		}
+	}
+	if !hasExe {
+		return fmt.Errorf("portable update zip does not contain aicsiy.exe")
+	}
+
+	type swappedItem struct {
+		target    string
+		backup    string
+		hadBackup bool
+	}
+	var swapped []swappedItem
+	rollbackAll := func() {
+		for i := len(swapped) - 1; i >= 0; i-- {
+			it := swapped[i]
+			_ = os.Remove(it.target)
+			if it.hadBackup {
+				_ = os.Rename(it.backup, it.target)
+			}
+		}
+	}
+
+	for _, p := range pairs {
+		backup := p.target + ".old"
+		_ = os.Remove(backup)
+		hadBackup := false
+		if _, err := os.Stat(p.target); err == nil {
+			if err := os.Rename(p.target, backup); err != nil {
+				rollbackAll()
+				return fmt.Errorf("backup %s: %w", filepath.Base(p.target), err)
+			}
+			hadBackup = true
+		}
+		if err := moveOrCopyFile(p.staged, p.target); err != nil {
+			if hadBackup {
+				_ = os.Rename(backup, p.target)
+			}
+			rollbackAll()
+			return fmt.Errorf("install %s: %w", filepath.Base(p.target), err)
+		}
+		swapped = append(swapped, swappedItem{target: p.target, backup: backup, hadBackup: hadBackup})
+	}
+
+	if healthCheck != nil {
+		if herr := healthCheck(curExe); herr != nil {
+			rollbackAll()
+			return fmt.Errorf("rolled back portable zip update: %w", herr)
+		}
+	}
+	_ = os.Remove(zipPath)
 	return nil
 }
 
@@ -761,8 +972,8 @@ func moveOrCopyFile(src, dst string) error {
 	return nil
 }
 
-// CleanupStaleOldExecutable removes any leftover *.exe.old backup left from a prior portable self-update,
-// retrying briefly in case the exiting previous process has not yet released its image handle.
+// CleanupStaleOldExecutable removes any leftover *.exe.old and companion *.dll.old backups left
+// from a prior portable self-update, retrying briefly while the exiting previous process releases handles.
 func CleanupStaleOldExecutable() {
 	if runtime.GOOS != "windows" {
 		return
@@ -774,7 +985,7 @@ func CleanupStaleOldExecutable() {
 	if resolved, rerr := filepath.EvalSymlinks(curExe); rerr == nil && resolved != "" {
 		curExe = resolved
 	}
-	cleanupStaleFileWithRetry(curExe+".old", []time.Duration{
+	delays := []time.Duration{
 		0,
 		150 * time.Millisecond,
 		250 * time.Millisecond,
@@ -783,7 +994,12 @@ func CleanupStaleOldExecutable() {
 		800 * time.Millisecond,
 		1 * time.Second,
 		1 * time.Second,
-	})
+	}
+	cleanupStaleFileWithRetry(curExe+".old", delays)
+	dir := filepath.Dir(curExe)
+	for _, dll := range portableCompanionDLLNames {
+		cleanupStaleFileWithRetry(filepath.Join(dir, dll+".old"), delays)
+	}
 }
 
 func cleanupStaleFileWithRetry(path string, delays []time.Duration) bool {
@@ -899,7 +1115,10 @@ func writeUpdateDownloadState(dir string, st updateDownloadState) {
 }
 
 func isUpdateTempName(name string) bool {
-	return strings.HasPrefix(name, ".aicsiy-dl-") || strings.HasPrefix(name, ".aicsiy-stage-") || strings.HasSuffix(name, ".part")
+	return strings.HasPrefix(name, ".aicsiy-dl-") ||
+		strings.HasPrefix(name, ".aicsiy-stage-") ||
+		strings.HasSuffix(name, ".part") ||
+		strings.HasSuffix(name, ".resume.json")
 }
 
 func pruneOtherUpdatePackages(dir, keepName string) {
