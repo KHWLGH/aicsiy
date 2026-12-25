@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,238 @@ import (
 	myui "github.com/egoist/mygo/ui"
 )
 
+type saveModalExtraState struct {
+	formatOverride         string // "auto", ".png", ".jpg", ".webp", ".avif", ".jxl", ".tif", ".bmp"
+	qualityOverride        int    // 60..100
+	frameWatermarkExpanded bool
+	frameStyle             editor.PhotoFrameStyle
+	frameShowEXIF          bool
+	watermarkEnabled       bool
+	watermarkText          string
+	watermarkCorner        editor.WatermarkCorner
+	watermarkOpacity       float64 // [0.10..1.0]
+	exportOptionsOnly      bool
+
+	estMu      sync.Mutex
+	estKey     string
+	estBytes   int64
+	estRunning bool
+	estGen     uint64
+}
+
+var saveModalExtraMap sync.Map // map[*AppUI]*saveModalExtraState
+
+func (a *AppUI) saveExtra() *saveModalExtraState {
+	if v, ok := saveModalExtraMap.Load(a); ok {
+		return v.(*saveModalExtraState)
+	}
+	st := &saveModalExtraState{
+		formatOverride:   "auto",
+		qualityOverride:  92,
+		frameShowEXIF:    true,
+		watermarkCorner:  editor.WatermarkBottomRight,
+		watermarkOpacity: 0.55,
+	}
+	actual, _ := saveModalExtraMap.LoadOrStore(a, st)
+	return actual.(*saveModalExtraState)
+}
+
+func isLossyExportExt(ext string) bool {
+	switch strings.ToLower(strings.TrimSpace(ext)) {
+	case ".jpg", ".jpeg", ".avif", ".jxl", ".heic", ".heif":
+		return true
+	default:
+		return false
+	}
+}
+
+func formatEstimateBytes(n int64) string {
+	if n <= 0 {
+		return "—"
+	}
+	switch {
+	case n >= 1024*1024:
+		return fmt.Sprintf("≈ %.2f MB", float64(n)/(1024.0*1024.0))
+	case n >= 1024:
+		return fmt.Sprintf("≈ %.0f KB", math.Round(float64(n)/1024.0))
+	default:
+		return fmt.Sprintf("≈ %d B", n)
+	}
+}
+
+func (a *AppUI) effectiveSaveTargetExt(source string) string {
+	sx := a.saveExtra()
+	fmtPref := strings.TrimSpace(sx.formatOverride)
+	if fmtPref == "" || fmtPref == "auto" {
+		ext := strings.ToLower(archive.InnerExt(source))
+		if ext == "" || !editor.SupportsEncodeExt(ext) || a.needsHDRCopy(ext) {
+			return ".png"
+		}
+		return ext
+	}
+	return strings.ToLower(fmtPref)
+}
+
+func (a *AppUI) buildExportOptionsForSave(source string, asset *decoder.Asset, rec editor.Recipe, rot90 int, anns []editor.Annotation, strip, useModalOverrides bool) editor.ExportOptions {
+	st := a.State
+	qual := st.Settings.JPEGQuality
+	if qual < 60 || qual > 100 {
+		qual = 92
+	}
+	opts := editor.ExportOptions{
+		Quality:          qual,
+		PreserveMetadata: !strip,
+		StripEXIF:        strip,
+		SourcePath:       source,
+		StripThumbnail:   rec.HasColorEdits() || rec.HasGeometryEdits() || rec.HasResizeEdits() || len(anns) > 0 || rot90 != 0,
+	}
+	if !useModalOverrides {
+		return opts
+	}
+	sx := a.saveExtra()
+	if sx.qualityOverride >= 60 && sx.qualityOverride <= 100 {
+		opts.Quality = sx.qualityOverride
+	}
+	if sx.frameStyle != editor.FrameNone {
+		fr := editor.FrameOptions{
+			Style:    sx.frameStyle,
+			ShowEXIF: sx.frameShowEXIF,
+		}
+		if sx.frameShowEXIF && a.metaStore != nil && source != "" {
+			var thumb *image.NRGBA
+			if asset != nil {
+				thumb = asset.Thumb
+			}
+			meta := a.metaStore.Get(source, thumb).Meta
+			fr.Camera = meta.Camera
+			fr.Lens = meta.Lens
+			fr.FocalLength = meta.FocalLength
+			fr.Aperture = meta.Aperture
+			fr.Shutter = meta.Shutter
+			fr.ISO = meta.ISO
+			fr.DateTaken = meta.DateTaken
+		}
+		opts.Frame = fr
+	}
+	if sx.watermarkEnabled && strings.TrimSpace(sx.watermarkText) != "" {
+		op := sx.watermarkOpacity
+		if op <= 0 {
+			op = 0.55
+		}
+		opts.Watermark = editor.WatermarkOptions{
+			Enabled: true,
+			Text:    strings.TrimSpace(sx.watermarkText),
+			Corner:  sx.watermarkCorner,
+			Opacity: clampF64(op, 0.10, 1.0),
+		}
+	}
+	return opts
+}
+
+func (a *AppUI) requestSaveSizeEstimate(source string, asset *decoder.Asset) (int64, bool) {
+	if asset == nil {
+		return 0, false
+	}
+	sx := a.saveExtra()
+	ext := a.effectiveSaveTargetExt(source)
+	rec, rot90, anns := a.effectiveExportState()
+	key := fmt.Sprintf("%s|%s|%d|%v|%d|%v|%v|%s|%d|%.2f|%dx%d|%.3f,%.3f,%.3f,%.3f|%d|%v",
+		source, ext, sx.qualityOverride, a.saveStripEXIF,
+		sx.frameStyle, sx.frameShowEXIF, sx.watermarkEnabled, strings.TrimSpace(sx.watermarkText),
+		sx.watermarkCorner, sx.watermarkOpacity,
+		rec.ResizeW, rec.ResizeH, rec.Crop.Left, rec.Crop.Top, rec.Crop.Right, rec.Crop.Bottom,
+		len(anns), rec.HasColorEdits())
+
+	sx.estMu.Lock()
+	if sx.estKey == key {
+		b, run := sx.estBytes, sx.estRunning
+		sx.estMu.Unlock()
+		return b, run
+	}
+	sx.estKey = key
+	sx.estRunning = true
+	sx.estGen++
+	gen := sx.estGen
+	sx.estMu.Unlock()
+
+	proxy := asset.Preview
+	if proxy == nil {
+		proxy = asset.Thumb
+	}
+	if proxy == nil {
+		sx.estMu.Lock()
+		if sx.estGen == gen {
+			sx.estRunning = false
+			sx.estBytes = asset.FileSize
+		}
+		b := sx.estBytes
+		sx.estMu.Unlock()
+		return b, false
+	}
+
+	opts := a.buildExportOptionsForSave(source, asset, rec, rot90, anns, a.saveStripEXIF, true)
+	opts.SourcePath = "" // avoid disk metadata re-read during fast background size estimate
+	srcW, srcH := asset.SourceDimensions()
+	if srcW <= 0 || srcH <= 0 {
+		srcW, srcH = proxy.Bounds().Dx(), proxy.Bounds().Dy()
+	}
+	outW := max(int(math.Round(float64(srcW)*rec.Crop.Width())), 1)
+	outH := max(int(math.Round(float64(srcH)*rec.Crop.Height())), 1)
+	if rot90 == 90 || rot90 == 270 {
+		outW, outH = outH, outW
+	}
+	outW, outH = rec.EffectiveOutputSize(outW, outH)
+	host := a.State.Host
+
+	go func() {
+		// Scale proxy down to <= 360px long edge so estimation finishes in a few milliseconds.
+		pb := proxy.Bounds()
+		pw, ph := pb.Dx(), pb.Dy()
+		sampleImg := proxy
+		if max(pw, ph) > 360 {
+			scale := 360.0 / float64(max(pw, ph))
+			tw := max(int(math.Round(float64(pw)*scale)), 1)
+			th := max(int(math.Round(float64(ph)*scale)), 1)
+			sampleImg = resampleCoverNRGBA(proxy, tw, th)
+		}
+		if sampleImg == nil {
+			sampleImg = proxy
+		}
+		// Render color edits & optional frame/watermark onto compact sample for realistic compressibility.
+		sampleRec := rec.Clone()
+		sampleRec.ResizeW = 0
+		sampleRec.ResizeH = 0
+		rendered := editor.RenderOutput(sampleImg, sampleRec, rot90, anns)
+		data, err := editor.EncodeWithOptions(rendered, ext, opts)
+		var est int64
+		if err == nil && len(data) > 0 {
+			rb := rendered.Bounds()
+			sampleArea := max(float64(rb.Dx()*rb.Dy()), 1.0)
+			targetArea := max(float64(outW*outH), 1.0)
+			if opts.Frame.Style != editor.FrameNone {
+				targetArea *= 1.24
+			}
+			ratio := targetArea / sampleArea
+			if ratio < 1.0 {
+				ratio = 1.0
+			}
+			// Compressed photo size scales slightly sub-linearly with pixel area (~0.88 exponent for lossy/PNG).
+			est = int64(math.Round(float64(len(data)) * math.Pow(ratio, 0.88)))
+		}
+		sx.estMu.Lock()
+		if sx.estGen == gen {
+			sx.estBytes = est
+			sx.estRunning = false
+		}
+		sx.estMu.Unlock()
+		if host != nil {
+			host.Update(func() {})
+		}
+	}()
+
+	return 0, true
+}
+
 type savePromptMode uint8
 
 const (
@@ -33,6 +266,7 @@ const (
 func (a *AppUI) clearSavePrompt() {
 	a.savePrompt = savePromptNone
 	a.pendingSwitchAction = nil
+	a.saveExtra().exportOptionsOnly = false
 }
 
 func (a *AppUI) dismissSavePrompt() {
@@ -42,6 +276,38 @@ func (a *AppUI) dismissSavePrompt() {
 
 func (a *AppUI) initSaveModalOpts() {
 	a.saveStripEXIF = !a.State.Settings.PreserveMetadata
+	sx := a.saveExtra()
+	fmtPref := strings.TrimSpace(a.State.Settings.ExportFormat)
+	if fmtPref == "" {
+		fmtPref = "auto"
+	}
+	sx.formatOverride = fmtPref
+	qual := a.State.Settings.JPEGQuality
+	if qual < 60 || qual > 100 {
+		qual = 92
+	}
+	sx.qualityOverride = qual
+	sx.frameWatermarkExpanded = false
+	sx.frameStyle = editor.FrameNone
+	sx.frameShowEXIF = true
+	sx.watermarkEnabled = false
+	sx.exportOptionsOnly = false
+	sx.estMu.Lock()
+	sx.estKey = ""
+	sx.estBytes = 0
+	sx.estRunning = false
+	sx.estMu.Unlock()
+}
+
+// openExportOptionsModal opens the unified export confirmation dialog directly (e.g. from Inspect
+// context menu or Command Palette) with per-export format, quality, strip-EXIF, and frame/watermark controls.
+func (a *AppUI) openExportOptionsModal() {
+	if a == nil || a.State == nil || a.saveInFlight.Load() || !a.State.HasImage() {
+		return
+	}
+	a.initSaveModalOpts()
+	a.saveExtra().exportOptionsOnly = true
+	a.savePrompt = savePromptSidebar
 }
 
 // canOverwriteCurrent reports whether the active asset can safely be overwritten in place without
@@ -214,7 +480,8 @@ func (job imageExport) encode(destination string, overwrite bool, hdrWarning str
 		ext := filepath.Ext(path)
 		return strings.EqualFold(ext, ".jpg") || strings.EqualFold(ext, ".jpeg")
 	}
-	if !job.options.StripEXIF && job.frame == nil && job.page == 0 && isJPEG(job.source) && isJPEG(destination) && job.recipe.CanLosslessRotateFlip(job.rotation90, len(job.annotations.Items)) {
+	if !job.options.StripEXIF && job.options.Frame.Style == editor.FrameNone && !job.options.Watermark.Enabled &&
+		job.frame == nil && job.page == 0 && isJPEG(job.source) && isJPEG(destination) && job.recipe.CanLosslessRotateFlip(job.rotation90, len(job.annotations.Items)) {
 		var raw []byte
 		var readErr error
 		if archive.IsVirtualPath(job.source) {
@@ -271,22 +538,27 @@ func (a *AppUI) startSave(overwrite bool) {
 	a.commitPendingCropIfActive()
 	prompt, next := a.savePrompt, a.pendingSwitchAction
 	strip := a.saveStripEXIF
-	if prompt == savePromptNone {
+	useModalOverrides := prompt != savePromptNone
+	if !useModalOverrides {
 		strip = !state.Settings.PreserveMetadata
 	}
 	rec, rot90, anns := a.effectiveExportState()
 	snap := editSnapshot{
-		recipe:      rec,
+		recipe:      rec.Clone(),
 		rotation90:  rot90,
 		annotations: editor.AnnotationStack{Items: anns},
 	}
+	fmtPref := state.Settings.ExportFormat
+	if useModalOverrides {
+		if f := strings.TrimSpace(a.saveExtra().formatOverride); f != "" {
+			fmtPref = f
+		}
+	}
+	exportOpts := a.buildExportOptionsForSave(source, asset, rec, rot90, anns, strip, useModalOverrides)
 	job := imageExport{
 		editSnapshot: snap, source: source, page: asset.PageIndex, frame: captureAssetAnimFrame(asset),
 		size: asset.FileSize, modified: asset.SourceModified,
-		options: editor.ExportOptions{
-			Quality: state.Settings.JPEGQuality, PreserveMetadata: !strip, StripEXIF: strip, SourcePath: source,
-			StripThumbnail: rec.HasColorEdits() || rec.HasGeometryEdits() || rec.HasResizeEdits() || len(anns) > 0 || rot90 != 0,
-		},
+		options: exportOpts,
 	}
 	a.clearSavePrompt()
 	watcher := state.Watcher
@@ -378,7 +650,7 @@ func (a *AppUI) startSave(overwrite bool) {
 	if overwrite {
 		write(source)
 	} else {
-		host.SaveFileDialog(a.suggestCopyPath(source), write)
+		host.SaveFileDialog(a.suggestCopyPathWithPref(source, fmtPref), write)
 	}
 }
 
@@ -455,12 +727,18 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 	if a.savePrompt == savePromptNone {
 		return
 	}
-	st := a.State
 	tr := a.tr()
+	sx := a.saveExtra()
 	winW, _ := c.Size()
-	fileName := archive.DisplayName(st.Playlist.Current())
+	curPath := a.activeTargetPath()
+	fileName := archive.DisplayName(curPath)
+	_, curAsset, _ := a.activeAsset()
 	dirty := a.hasUnsavedEdits()
 	canOverwrite, overwriteReason := a.canOverwriteCurrent()
+	targetExt := a.effectiveSaveTargetExt(curPath)
+	if sx.formatOverride != "" && sx.formatOverride != "auto" && !strings.EqualFold(sx.formatOverride, filepath.Ext(curPath)) {
+		canOverwrite = false
+	}
 
 	title := tr.SavePromptExitTitle
 	if a.savePrompt == savePromptSidebar {
@@ -469,6 +747,12 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 	desc := fmt.Sprintf(tr.SavePromptDirtyDescFmt, fileName)
 	if !dirty {
 		desc = fmt.Sprintf(tr.SavePromptCleanDescFmt, fileName)
+	}
+	showExportOpts := dirty || a.savePrompt == savePromptSidebar
+	var estBytes int64
+	var estRunning bool
+	if showExportOpts {
+		estBytes, estRunning = a.requestSaveSizeEstimate(curPath, curAsset)
 	}
 
 	myui.Overlay(c, func() {
@@ -495,27 +779,110 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 				a.dismissSavePrompt()
 				return
 			}
-			allowOverwriteBtn := canOverwrite && (dirty || a.saveStripEXIF)
+			allowOverwriteBtn := canOverwrite && !sx.exportOptionsOnly && (dirty || a.saveStripEXIF || sx.frameStyle != editor.FrameNone || sx.watermarkEnabled)
 			if allowOverwriteBtn && a.matchOverlayShortcut(backdrop, app.ShortcutSaveOverwrite) {
 				a.saveOverwriteAndFinish(c)
 				return
 			}
-			if (dirty || a.savePrompt == savePromptSidebar) && backdrop.OverlayShortcut(0, myui.KeyEnter) {
+			if showExportOpts && !c.FocusTakesText() && backdrop.OverlayShortcut(0, myui.KeyEnter) {
 				a.saveAsCopyAndFinish(c)
 				return
 			}
 
 			panel.Children(func() {
-				// 1. Clean Dialog Body (Header + description + inline privacy option — zero nested card boxes)
-				myui.Column(c).FillWidth().Padding(20, 22, 18, 22).Gap(12).Children(func() {
+				// 1. Clean Dialog Body (Header + description + inline export overrides + collapsible Frame/Watermark)
+				myui.Column(c).FillWidth().Shrink(0).Padding(20, 22, 16, 22).Gap(10).Children(func() {
 					myui.Column(c).FillWidth().Gap(5).Children(func() {
 						myui.Text(c, title).FontSize(14.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap()
 						myui.Text(c, desc).FontSize(12).LineHeight(1.4).TextColor(ColorTextSecondary)
 					})
 
-					if dirty || a.savePrompt == savePromptSidebar {
+					if showExportOpts {
+						// Compact single-row format selector + background output size estimate
+						myui.Column(c.Key("save-opt-format-sec")).FillWidth().Gap(7).Children(func() {
+							myui.Row(c.Key("save-opt-format-hdr")).FillWidth().AlignItems(myui.Center).Gap(6).Children(func() {
+								myui.Text(c, tr.BatchConvertFormatLbl).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+								myui.Spacer(c)
+								estTxt := formatEstimateBytes(estBytes)
+								if estRunning && estBytes == 0 {
+									estTxt = "≈ …"
+								}
+								myui.Box(c.Key("save-opt-est-badge")).
+									Padding(1, 7).Radius(RadiusSubControl).
+									Background(ColorKeyCapBg).Border(1, ColorKeyCapBorder).Shrink(0).
+									Children(func() {
+										myui.Text(c, estTxt).FontSize(10.5).Font(FontMono).FontFeatures("tnum").TextColor(ColorAccentBright).NoWrap()
+									})
+							})
+
+							fmtOpts := []struct {
+								ext   string
+								label string
+							}{
+								{"auto", tr.ExportFmtAuto},
+								{".png", "PNG"},
+								{".jpg", "JPG"},
+								{".webp", "WebP"},
+								{".avif", "AVIF"},
+								{".jxl", "JXL"},
+								{".tif", "TIFF"},
+								{".bmp", "BMP"},
+							}
+							myui.Row(c.Key("save-opt-fmt-row")).FillWidth().Gap(4).Wrap().Children(func() {
+								for _, fo := range fmtOpts {
+									fo := fo
+									act := strings.EqualFold(sx.formatOverride, fo.ext)
+									chip := myui.Box(c.Key("save-fmt-" + fo.ext)).
+										Height(24).Padding(0, 8).Center().Shrink(0).
+										Radius(RadiusSubControl).
+										Cursor(myui.CursorPointer).
+										Label("Export Format " + fo.label)
+									StyleMattePill(chip, RadiusSubControl, act, chip.Hovered())
+									fg := ColorTextSecondary
+									weight := 500
+									if act {
+										fg = ColorTextPrimary
+										weight = 600
+									}
+									chip.Children(func() {
+										myui.Text(c, fo.label).FontSize(10.5).FontWeight(weight).TextColor(fg).NoWrap()
+									})
+									if chip.Clicked() {
+										sx.formatOverride = fo.ext
+									}
+								}
+							})
+
+							// Lossy quality slider (active for JPEG, AVIF, JXL, HEIC)
+							if isLossyExportExt(targetExt) {
+								qf := float64(sx.qualityOverride)
+								myui.Row(c.Key("save-opt-qual-row")).FillWidth().Height(24).Gap(8).AlignItems(myui.Center).Children(func() {
+									myui.Text(c, tr.BatchConvertQualityLbl).FontSize(11).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+									sl := myui.SliderBase(c.Key("save-opt-qual-slider"), &qf, 60, 100).
+										Grow(1).Height(18).Padding(0, 6).Cursor(myui.CursorPointer).Label(tr.BatchConvertQualityLbl)
+									hot := sl.Hovered() || sl.Pressed()
+									sl.Draw(func(p *myui.Painter, r myui.Rect) {
+										midY := r.Y + r.H/2
+										pad := float32(6)
+										tw := max(r.W-2*pad, 1)
+										tx := r.X + pad
+										p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: tw, H: 3.0}, ColorSliderTrack, 1.5)
+										t := clamp01F32(float32((qf - 60.0) / 40.0))
+										kx := tx + t*tw
+										p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: kx - tx, H: 3.0}, ColorAccentCyan, 1.5)
+										drawFluentSliderThumb(p, kx, midY, 5.4, hot, sl.Pressed())
+									})
+									nq := int(math.Round(clampF64(qf, 60, 100)))
+									if nq != sx.qualityOverride {
+										sx.qualityOverride = nq
+									}
+									myui.Text(c, fmt.Sprintf("%d%%", sx.qualityOverride)).FontSize(10.5).Font(FontMono).FontFeatures("tnum").TextColor(ColorAccentBright).NoWrap().Shrink(0)
+								})
+							}
+						})
+
 						stripRow := myui.Row(c.Key("save-opt-strip-exif")).
-							FillWidth().Padding(4, 0).Gap(10).AlignItems(myui.Center).
+							FillWidth().Padding(2, 0).Gap(10).AlignItems(myui.Center).
 							Cursor(myui.CursorPointer).
 							Label(tr.SaveStripEXIFLabel)
 						stripRow.Children(func() {
@@ -539,7 +906,185 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 							a.saveStripEXIF = !a.saveStripEXIF
 						}
 
-						if !canOverwrite && overwriteReason != "" {
+						// Collapsible lightweight Frame & Watermark section
+						myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
+						fwMod := sx.frameStyle != editor.FrameNone || (sx.watermarkEnabled && strings.TrimSpace(sx.watermarkText) != "")
+						fwHdr := myui.Row(c.Key("save-fw-toggle")).
+							FillWidth().Height(24).Padding(0, 2).Gap(6).AlignItems(myui.Center).
+							Radius(RadiusSubControl).
+							Cursor(myui.CursorPointer).
+							Label(tr.FrameWatermarkHeading)
+						if fwHdr.Hovered() {
+							fwHdr.Background(ColorChromeHoverBg)
+						}
+						fwHdr.Children(func() {
+							chev := IconChevronRight
+							if sx.frameWatermarkExpanded {
+								chev = IconChevronDown
+							}
+							myui.Icon(c, chev).Size(10.5, 10.5).TextColor(ColorTextMuted).Shrink(0)
+							myui.Text(c, tr.FrameWatermarkHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+							if fwMod {
+								myui.Box(c).Size(5, 5).Radius(2.5).Background(ColorAccentCyan).Shrink(0)
+							}
+							myui.Spacer(c)
+						})
+						if fwHdr.Clicked() {
+							sx.frameWatermarkExpanded = !sx.frameWatermarkExpanded
+						}
+
+						if sx.frameWatermarkExpanded {
+							myui.Column(c.Key("save-fw-body")).FillWidth().Shrink(0).Padding(4, 2, 2, 2).Gap(8).Children(func() {
+								// Photo frame style pills
+								frameOpts := []struct {
+									style editor.PhotoFrameStyle
+									key   string
+									label string
+								}{
+									{editor.FrameNone, "none", tr.GridNone},
+									{editor.FrameWhite, "white", tr.FrameStyleWhite},
+									{editor.FrameDarkroom, "darkroom", tr.FrameStyleDarkroom},
+									{editor.FramePolaroid, "polaroid", tr.FrameStyleMinimal},
+								}
+								fTrack := myui.Row(c.Key("save-frame-style-bar")).FillWidth().Shrink(0).Padding(2).Gap(2)
+								StyleSegmentedTrack(fTrack, RadiusControl)
+								fTrack.Children(func() {
+									for _, opt := range frameOpts {
+										opt := opt
+										act := sx.frameStyle == opt.style
+										b := myui.Box(c.Key("save-frame-" + opt.key)).Grow(1).Height(24).Center().
+											Cursor(myui.CursorPointer).Label("Frame " + opt.label)
+										StyleMattePill(b, RadiusSubControl, act, b.Hovered())
+										fg := ColorTextSecondary
+										if act {
+											fg = ColorTextPrimary
+										}
+										b.Children(func() {
+											myui.Text(c, opt.label).FontSize(10.5).FontWeight(500).TextColor(fg).NoWrap()
+										})
+										if b.Clicked() {
+											sx.frameStyle = opt.style
+										}
+									}
+								})
+
+								if sx.frameStyle != editor.FrameNone {
+									exifRow := myui.Row(c.Key("save-frame-exif-toggle")).
+										FillWidth().Height(24).Shrink(0).Gap(8).AlignItems(myui.Center).
+										Cursor(myui.CursorPointer).Label(tr.FrameExifToggle)
+									exifRow.Children(func() {
+										cb := myui.Box(c).Size(14, 14).Center().Radius(3.5).Shrink(0)
+										if sx.frameShowEXIF {
+											cb.Background(ColorAccentCyan)
+										} else {
+											cb.Background(ColorCheckboxOffBg).Border(1, ColorCheckboxOffBorder)
+										}
+										cb.Children(func() {
+											if sx.frameShowEXIF {
+												myui.Icon(c, IconCheck).Size(9.5, 9.5).TextColor(ColorAccentText)
+											}
+										})
+										myui.Text(c, tr.FrameExifToggle).FontSize(11).TextColor(ColorTextSecondary).NoWrap()
+									})
+									if exifRow.Clicked() {
+										sx.frameShowEXIF = !sx.frameShowEXIF
+									}
+								}
+
+								// Corner text watermark toggle + controls
+								wmRow := myui.Row(c.Key("save-wm-toggle")).
+									FillWidth().Height(24).Shrink(0).Gap(8).AlignItems(myui.Center).
+									Cursor(myui.CursorPointer).Label(tr.WatermarkToggle)
+								wmRow.Children(func() {
+									cb := myui.Box(c).Size(14, 14).Center().Radius(3.5).Shrink(0)
+									if sx.watermarkEnabled {
+										cb.Background(ColorAccentCyan)
+									} else {
+										cb.Background(ColorCheckboxOffBg).Border(1, ColorCheckboxOffBorder)
+									}
+									cb.Children(func() {
+										if sx.watermarkEnabled {
+											myui.Icon(c, IconCheck).Size(9.5, 9.5).TextColor(ColorAccentText)
+										}
+									})
+									myui.Text(c, tr.WatermarkToggle).FontSize(11.5).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
+								})
+								if wmRow.Clicked() {
+									sx.watermarkEnabled = !sx.watermarkEnabled
+								}
+
+								if sx.watermarkEnabled {
+									inpWrap := myui.Row(c.Key("save-wm-text-wrap")).
+										FillWidth().Height(28).Padding(0, 8).AlignItems(myui.Center).
+										Radius(RadiusSubControl).Background(ColorMatteTrackBg).Border(1, ColorMatteBorder)
+									inpWrap.Children(func() {
+										inp := myui.TextInputBase(c.Key("save-wm-text-input"), &sx.watermarkText).
+											Grow(1).MinWidth(0).Padding(0).FontSize(11.5).
+											Background(myui.Transparent).Border(0, myui.Transparent).
+											FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
+											Placeholder(tr.WatermarkPlaceholder).
+											Label(tr.WatermarkPlaceholder)
+										if inp.Focused() {
+											inpWrap.Border(1, ColorAccentBorder)
+										}
+									})
+
+									corners := []struct {
+										pos   editor.WatermarkCorner
+										key   string
+										label string
+									}{
+										{editor.WatermarkBottomRight, "br", tr.WatermarkPosBR},
+										{editor.WatermarkBottomLeft, "bl", tr.WatermarkPosBL},
+										{editor.WatermarkTopRight, "tr", tr.WatermarkPosTR},
+										{editor.WatermarkTopLeft, "tl", tr.WatermarkPosTL},
+									}
+									myui.Row(c.Key("save-wm-corner-row")).FillWidth().Gap(4).AlignItems(myui.Center).Children(func() {
+										myui.Text(c, tr.WatermarkPosition).FontSize(10.5).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+										for _, co := range corners {
+											co := co
+											act := sx.watermarkCorner == co.pos
+											cb := myui.Box(c.Key("save-wm-pos-" + co.key)).
+												Grow(1).Height(22).Center().Cursor(myui.CursorPointer).Label(co.label)
+											StyleMattePill(cb, RadiusSubControl, act, cb.Hovered())
+											fg := ColorTextSecondary
+											if act {
+												fg = ColorTextPrimary
+											}
+											cb.Children(func() {
+												myui.Text(c, co.label).FontSize(10).TextColor(fg).NoWrap()
+											})
+											if cb.Clicked() {
+												sx.watermarkCorner = co.pos
+											}
+										}
+									})
+
+									opPct := clampF64(sx.watermarkOpacity*100.0, 10, 100)
+									myui.Row(c.Key("save-wm-op-row")).FillWidth().Height(22).Gap(8).AlignItems(myui.Center).Children(func() {
+										myui.Text(c, tr.WatermarkOpacity).FontSize(10.5).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+										sl := myui.SliderBase(c.Key("save-wm-op-sl"), &opPct, 10, 100).
+											Grow(1).Height(16).Padding(0, 5).Cursor(myui.CursorPointer).Label(tr.WatermarkOpacity)
+										hot := sl.Hovered() || sl.Pressed()
+										sl.Draw(func(p *myui.Painter, r myui.Rect) {
+											midY := r.Y + r.H/2
+											pad := float32(5)
+											tw := max(r.W-2*pad, 1)
+											tx := r.X + pad
+											p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: tw, H: 3.0}, ColorSliderTrack, 1.5)
+											t := clamp01F32(float32((opPct - 10.0) / 90.0))
+											kx := tx + t*tw
+											p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: kx - tx, H: 3.0}, ColorAccentCyan, 1.5)
+											drawFluentSliderThumb(p, kx, midY, 5.0, hot, sl.Pressed())
+										})
+										sx.watermarkOpacity = clampF64(opPct/100.0, 0.10, 1.0)
+										myui.Text(c, fmt.Sprintf("%d%%", int(math.Round(opPct)))).FontSize(10.5).Font(FontMono).FontFeatures("tnum").TextColor(ColorAccentBright).NoWrap().Shrink(0)
+									})
+								}
+							})
+						}
+
+						if !canOverwrite && !sx.exportOptionsOnly && overwriteReason != "" {
 							myui.Text(c.Key("save-no-overwrite-hint"), overwriteReason).
 								FontSize(11).LineHeight(1.35).TextColor(ColorTextMuted)
 						}

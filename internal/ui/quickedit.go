@@ -2,9 +2,12 @@ package ui
 
 import (
 	"fmt"
+	"image"
 	"math"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"aicsiy/internal/app"
@@ -14,6 +17,565 @@ import (
 
 	myui "github.com/egoist/mygo/ui"
 )
+
+var (
+	iconSpotHeal   = strokeIcon(`<circle cx="8" cy="8" r="5.2" stroke-dasharray="2.2 1.6"/><circle cx="8" cy="8" r="1.8" fill="currentColor" stroke="none"/>`)
+	iconSmartTrim  = strokeIcon(`<path d="M2.2 5.5V2.2h3.3M13.8 5.5V2.2h-3.3M2.2 10.5v3.3h3.3M13.8 10.5v3.3h-3.3"/><rect x="5" y="5" width="6" height="6" rx="1"/>`)
+	iconImportFile = strokeIcon(`<path d="M8 2.5v7.5M5.2 7.2L8 10l2.8-2.8"/><path d="M3 11.5v1.8A1 1 0 0 0 4 14.3h8a1 1 0 0 0 1-1v-1.8"/>`)
+	iconExportFile = strokeIcon(`<path d="M8 10V2.5M5.2 5.3L8 2.5l2.8 2.8"/><path d="M3 11.5v1.8A1 1 0 0 0 4 14.3h8a1 1 0 0 0 1-1v-1.8"/>`)
+	iconLUTCube    = strokeIcon(`<path d="M8 2.2L13.2 5.2v5.6L8 13.8 2.8 10.8V5.2L8 2.2z"/><path d="M8 8v5.8M8 8l5.2-2.8M8 8L2.8 5.2"/>`)
+)
+
+// editExtraState holds Wave 2B Quick Edit state isolated per *AppUI via sync.Map (zero root.go churn).
+type editExtraState struct {
+	// Custom presets management & cached 96x64 live preview bitmaps
+	presetsLoaded         bool
+	presetsDir            string // Optional test override; empty = editor.UserPresetsDir()
+	customPresets         []editor.CustomPreset
+	activeCustomPresetID  string
+	customPresetBmps      map[string]*myui.Bitmap
+	customPresetStamp     map[string]string
+	customPresetThumbPath string
+	customPresetThumbSrc  *image.NRGBA
+	savePresetOpen        bool
+	savePresetName        string
+	savePresetHandle      myui.Handle
+	renamingPresetID      string
+	renamePresetDraft     string
+	renamePresetHandle    myui.Handle
+
+	// Spot Heal non-destructive blemish removal tool state
+	spotHealActive bool
+	spotHealRadius float64 // Normalized radius relative to min(W, H), default 0.025
+
+	// Inline numeric slider click-to-type editor state
+	editingSliderKey        string
+	editingSliderDraft      string
+	editingSliderOrig       float64
+	editingSliderHandle     myui.Handle
+	editingSliderJustOpened bool
+
+	// Crop grid & custom aspect ratio persistence sync
+	cropSettingsLoaded bool
+
+	// Optional clipboard text hooks for deterministic cross-window unit tests
+	recipeClipWrite func(string)
+	recipeClipRead  func() string
+}
+
+var editExtraMap sync.Map // map[*AppUI]*editExtraState
+
+func (a *AppUI) editExtra() *editExtraState {
+	if v, ok := editExtraMap.Load(a); ok {
+		return v.(*editExtraState)
+	}
+	st := &editExtraState{
+		spotHealRadius:    0.025,
+		customPresetBmps:  make(map[string]*myui.Bitmap),
+		customPresetStamp: make(map[string]string),
+	}
+	actual, _ := editExtraMap.LoadOrStore(a, st)
+	return actual.(*editExtraState)
+}
+
+func (a *AppUI) spotHealRadius() float64 {
+	ex := a.editExtra()
+	if ex.spotHealRadius <= 0 {
+		ex.spotHealRadius = 0.025
+	}
+	return clampF64(ex.spotHealRadius, 0.005, 0.12)
+}
+
+// spotHealActive reports whether the Quick Edit Spot Heal tool is actively capturing canvas clicks.
+func (a *AppUI) spotHealActive() bool {
+	if a == nil || a.State == nil {
+		return false
+	}
+	return a.State.Mode == app.ModeQuickEdit && !a.State.CropActive && a.editExtra().spotHealActive
+}
+
+// handleSpotHealCanvasClick appends a non-destructive spot heal dab at normalized [0..1] oriented image coordinates.
+func (a *AppUI) handleSpotHealCanvasClick(normX, normY float64) {
+	if a == nil || a.State == nil || !a.State.HasImage() {
+		return
+	}
+	a.commitPendingText()
+	a.recordEditSnapshot()
+	dab := editor.SpotHeal{
+		X:       clampF64(normX, 0, 1),
+		Y:       clampF64(normY, 0, 1),
+		Radius:  a.spotHealRadius(),
+		Feather: 0.5,
+		Opacity: 1.0,
+		Mode:    editor.SpotHealPatch,
+	}
+	// Allocate a fresh backing slice so any shallow snapshot copy of Recipe stays strictly immutable.
+	next := make([]editor.SpotHeal, len(a.Recipe.SpotHeals)+1)
+	copy(next, a.Recipe.SpotHeals)
+	next[len(next)-1] = dab
+	a.Recipe.SpotHeals = next
+	a.histCache.valid = false
+}
+
+// handleSpotHealWheel adjusts the active Spot Heal brush radius smoothly on scroll wheel input.
+func (a *AppUI) handleSpotHealWheel(delta float32) bool {
+	if !a.spotHealActive() || delta == 0 {
+		return false
+	}
+	ex := a.editExtra()
+	r := a.spotHealRadius()
+	step := 0.004
+	if delta < 0 {
+		r -= step
+	} else {
+		r += step
+	}
+	ex.spotHealRadius = clampF64(r, 0.005, 0.12)
+	return true
+}
+
+func (a *AppUI) clearSpotHeals(c *myui.Context) {
+	if len(a.Recipe.SpotHeals) == 0 {
+		return
+	}
+	a.commitPendingText()
+	a.recordEditSnapshot()
+	a.Recipe.SpotHeals = nil
+	a.histCache.valid = false
+	if c != nil {
+		c.Toast(a.tr().SpotHealClear)
+	}
+}
+
+func (a *AppUI) presetDir() string {
+	ex := a.editExtra()
+	if strings.TrimSpace(ex.presetsDir) != "" {
+		return ex.presetsDir
+	}
+	return editor.UserPresetsDir()
+}
+
+func (a *AppUI) reloadCustomPresets() {
+	ex := a.editExtra()
+	list, err := editor.ListPresetsInDir(a.presetDir())
+	if err == nil {
+		ex.customPresets = list
+	} else {
+		ex.customPresets = nil
+	}
+	ex.presetsLoaded = true
+}
+
+func (a *AppUI) ensureCustomPresetsLoaded() {
+	ex := a.editExtra()
+	if !ex.presetsLoaded {
+		a.reloadCustomPresets()
+	}
+}
+
+func (a *AppUI) findActiveCustomPreset() *editor.CustomPreset {
+	ex := a.editExtra()
+	if ex.activeCustomPresetID == "" {
+		return nil
+	}
+	for i := range ex.customPresets {
+		if ex.customPresets[i].ID == ex.activeCustomPresetID {
+			return &ex.customPresets[i]
+		}
+	}
+	ex.activeCustomPresetID = ""
+	return nil
+}
+
+func (a *AppUI) ensureCustomPresetThumb(path string, thumb *image.NRGBA, cp editor.CustomPreset) *myui.Bitmap {
+	if thumb == nil || cp.ID == "" {
+		return nil
+	}
+	ex := a.editExtra()
+	if ex.customPresetThumbPath != path || ex.customPresetThumbSrc != thumb {
+		ex.customPresetThumbPath = path
+		ex.customPresetThumbSrc = thumb
+		clear(ex.customPresetStamp)
+	}
+	stamp := fmt.Sprintf("%s|%d", cp.FilePath, cp.UpdatedAt.UnixNano())
+	if ex.customPresetStamp[cp.ID] == stamp && ex.customPresetBmps[cp.ID] != nil {
+		return ex.customPresetBmps[cp.ID]
+	}
+	base := resampleCoverNRGBA(thumb, presetPreviewW, presetPreviewH)
+	if base == nil {
+		return nil
+	}
+	graded := renderPresetPreviewNRGBA(base, cp.Recipe)
+	if graded == nil {
+		return nil
+	}
+	if bmp := ex.customPresetBmps[cp.ID]; bmp != nil {
+		bmp.Update(graded)
+	} else {
+		ex.customPresetBmps[cp.ID] = myui.NewBitmap(graded)
+	}
+	ex.customPresetStamp[cp.ID] = stamp
+	return ex.customPresetBmps[cp.ID]
+}
+
+func (a *AppUI) saveCurrentAsCustomPreset(c *myui.Context, name string) (editor.CustomPreset, error) {
+	tr := a.tr()
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return editor.CustomPreset{}, fmt.Errorf("empty preset name")
+	}
+	saved, err := editor.SavePresetInDir(a.presetDir(), name, a.Recipe)
+	if err != nil {
+		if c != nil {
+			a.toastError(c, tr.ToastPresetFailed+": "+err.Error())
+		}
+		return editor.CustomPreset{}, err
+	}
+	ex := a.editExtra()
+	ex.savePresetOpen = false
+	ex.savePresetName = ""
+	ex.activeCustomPresetID = saved.ID
+	a.reloadCustomPresets()
+	if c != nil {
+		c.Toast(fmt.Sprintf(tr.ToastPresetSavedFmt, saved.Name))
+	}
+	return saved, nil
+}
+
+func (a *AppUI) applyCustomPreset(cp editor.CustomPreset, amount float64) {
+	a.commitPendingText()
+	a.recordEditSnapshot()
+	a.adjustUI.autoActive = false
+	a.Recipe.ApplyCustomPreset(cp, amount)
+	a.editExtra().activeCustomPresetID = cp.ID
+	a.histCache.valid = false
+}
+
+func (a *AppUI) renameCustomPreset(c *myui.Context, idOrPath, newName string) (editor.CustomPreset, error) {
+	tr := a.tr()
+	renamed, err := editor.RenamePresetInDir(a.presetDir(), idOrPath, newName)
+	if err != nil {
+		if c != nil {
+			a.toastError(c, tr.ToastPresetFailed+": "+err.Error())
+		}
+		return editor.CustomPreset{}, err
+	}
+	ex := a.editExtra()
+	ex.renamingPresetID = ""
+	ex.renamePresetDraft = ""
+	ex.activeCustomPresetID = renamed.ID
+	a.reloadCustomPresets()
+	return renamed, nil
+}
+
+func (a *AppUI) deleteCustomPreset(c *myui.Context, cp editor.CustomPreset) error {
+	tr := a.tr()
+	idOrPath := cp.ID
+	if idOrPath == "" {
+		idOrPath = cp.FilePath
+	}
+	if err := editor.DeletePresetInDir(a.presetDir(), idOrPath); err != nil {
+		if c != nil {
+			a.toastError(c, tr.ToastPresetFailed+": "+err.Error())
+		}
+		return err
+	}
+	ex := a.editExtra()
+	if ex.activeCustomPresetID == cp.ID {
+		ex.activeCustomPresetID = ""
+	}
+	if bmp := ex.customPresetBmps[cp.ID]; bmp != nil {
+		a.deferDisposeBitmaps(bmp)
+		delete(ex.customPresetBmps, cp.ID)
+	}
+	delete(ex.customPresetStamp, cp.ID)
+	a.reloadCustomPresets()
+	if c != nil {
+		c.Toast(fmt.Sprintf(tr.ToastPresetDeletedFmt, cp.Name))
+	}
+	return nil
+}
+
+func (a *AppUI) importCustomPresetFromPath(c *myui.Context, srcPath string) (editor.CustomPreset, error) {
+	tr := a.tr()
+	imported, err := editor.ImportPresetFileToDir(a.presetDir(), srcPath)
+	if err != nil {
+		if c != nil {
+			a.toastError(c, tr.ToastPresetFailed+": "+err.Error())
+		}
+		return editor.CustomPreset{}, err
+	}
+	a.reloadCustomPresets()
+	if c != nil {
+		c.Toast(tr.ToastPresetImported)
+	}
+	return imported, nil
+}
+
+func (a *AppUI) exportCustomPresetToPath(c *myui.Context, cp editor.CustomPreset, dstPath string) error {
+	tr := a.tr()
+	if err := editor.ExportPresetFile(cp, dstPath); err != nil {
+		if c != nil {
+			a.toastError(c, tr.ToastPresetFailed+": "+err.Error())
+		}
+		return err
+	}
+	if c != nil {
+		c.Toast(tr.ToastPresetExported)
+	}
+	return nil
+}
+
+func (a *AppUI) loadCubeLUTFromPath(c *myui.Context, path string) error {
+	tr := a.tr()
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil
+	}
+	lut, err := editor.LoadCubeLUTCached(path)
+	if err != nil {
+		if c != nil {
+			a.toastError(c, tr.ToastLUTFailed+": "+err.Error())
+		}
+		return err
+	}
+	a.commitPendingText()
+	a.recordEditSnapshot()
+	a.Recipe.LUTPath = path
+	if a.Recipe.LUTIntensity <= 0.05 {
+		a.Recipe.LUTIntensity = 100
+	}
+	a.Recipe.ActivePreset = editor.FilmOriginal
+	a.editExtra().activeCustomPresetID = ""
+	a.adjustUI.autoActive = false
+	a.histCache.valid = false
+	name := strings.TrimSpace(lut.Title)
+	if name == "" {
+		name = filepath.Base(path)
+	}
+	if c != nil {
+		c.Toast(fmt.Sprintf(tr.ToastLUTLoadedFmt, name))
+	}
+	return nil
+}
+
+func (a *AppUI) clearCubeLUT() {
+	if a.Recipe.LUTPath == "" {
+		return
+	}
+	a.commitPendingText()
+	a.recordEditSnapshot()
+	a.Recipe.LUTPath = ""
+	a.Recipe.LUTIntensity = 100
+	if a.grader != nil {
+		a.grader.ClearLUTCache()
+	}
+	a.histCache.valid = false
+}
+
+func cropGridModeToSetting(m uint8) string {
+	switch m {
+	case 1:
+		return "golden"
+	case 2:
+		return "spiral"
+	case 3:
+		return "diag"
+	case 4:
+		return "center"
+	case 5:
+		return "none"
+	default:
+		return "thirds"
+	}
+}
+
+func settingToCropGridMode(s string) uint8 {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "golden":
+		return 1
+	case "spiral":
+		return 2
+	case "diag":
+		return 3
+	case "center":
+		return 4
+	case "none":
+		return 5
+	default:
+		return 0
+	}
+}
+
+func parseCustomRatioSetting(s string) (wStr, hStr string, ratio float64, ok bool) {
+	parts := strings.Split(strings.TrimSpace(s), ":")
+	if len(parts) != 2 {
+		return "", "", 0, false
+	}
+	ws := strings.TrimSpace(parts[0])
+	hs := strings.TrimSpace(parts[1])
+	rw, e1 := strconv.ParseFloat(ws, 64)
+	rh, e2 := strconv.ParseFloat(hs, 64)
+	if e1 != nil || e2 != nil || rw <= 0.01 || rh <= 0.01 {
+		return "", "", 0, false
+	}
+	return ws, hs, clampF64(rw/rh, 0.05, 20.0), true
+}
+
+func (a *AppUI) ensureCropSettingsLoaded() {
+	if a == nil || a.State == nil {
+		return
+	}
+	ex := a.editExtra()
+	if ex.cropSettingsLoaded {
+		return
+	}
+	ex.cropSettingsLoaded = true
+	if strings.TrimSpace(a.State.Settings.CropGrid) != "" {
+		a.cropUI.gridMode = settingToCropGridMode(a.State.Settings.CropGrid)
+	}
+	if ws, hs, ratio, ok := parseCustomRatioSetting(a.State.Settings.CustomCropRatio); ok {
+		if a.cropUI.customWDraft == "" && a.cropUI.customHDraft == "" {
+			a.cropUI.customWDraft = ws
+			a.cropUI.customHDraft = hs
+		}
+		if a.Recipe.CustomAspect <= 0 {
+			a.Recipe.CustomAspect = ratio
+		}
+	}
+}
+
+func (a *AppUI) persistCropGridMode(m uint8) {
+	if a == nil || a.State == nil {
+		return
+	}
+	a.cropUI.gridMode = m % 6
+	a.State.Settings.CropGrid = cropGridModeToSetting(a.cropUI.gridMode)
+	a.State.PersistSettings()
+}
+
+func (a *AppUI) persistCustomCropRatio(wStr, hStr string) {
+	if a == nil || a.State == nil {
+		return
+	}
+	ws := strings.TrimSpace(wStr)
+	hs := strings.TrimSpace(hStr)
+	if ws == "" || hs == "" {
+		return
+	}
+	a.State.Settings.CustomCropRatio = ws + ":" + hs
+	a.State.PersistSettings()
+}
+
+func orientNRGBAForTrim(src *image.NRGBA, rot90 int, flipH, flipV bool) *image.NRGBA {
+	if src == nil {
+		return nil
+	}
+	rot := ((rot90 % 360) + 360) % 360
+	if rot == 0 && !flipH && !flipV {
+		return src
+	}
+	b := src.Bounds()
+	sw, sh := b.Dx(), b.Dy()
+	ow, oh := sw, sh
+	if rot == 90 || rot == 270 {
+		ow, oh = sh, sw
+	}
+	out := image.NewNRGBA(image.Rect(0, 0, ow, oh))
+	for y := 0; y < oh; y++ {
+		for x := 0; x < ow; x++ {
+			ox, oy := x, y
+			if flipH {
+				ox = ow - 1 - ox
+			}
+			if flipV {
+				oy = oh - 1 - oy
+			}
+			var sx, sy int
+			switch rot {
+			case 90:
+				sx, sy = oy, sh-1-ox
+			case 180:
+				sx, sy = sw-1-ox, sh-1-oy
+			case 270:
+				sx, sy = sw-1-oy, ox
+			default:
+				sx, sy = ox, oy
+			}
+			sOff := (b.Min.Y+sy-b.Min.Y)*src.Stride + (b.Min.X+sx-b.Min.X)*4
+			dOff := y*out.Stride + x*4
+			copy(out.Pix[dOff:dOff+4], src.Pix[sOff:sOff+4])
+		}
+	}
+	return out
+}
+
+func (a *AppUI) applySmartTrim(c *myui.Context) bool {
+	if a == nil || a.State == nil {
+		return false
+	}
+	tr := a.tr()
+	_, asset, _ := a.State.CurrentAsset()
+	if asset == nil {
+		if c != nil {
+			c.Toast(tr.ToastSmartTrimNone)
+		}
+		return false
+	}
+	src := asset.Preview
+	if src == nil {
+		src = asset.Thumb
+	}
+	if src == nil {
+		if c != nil {
+			c.Toast(tr.ToastSmartTrimNone)
+		}
+		return false
+	}
+	oriented := orientNRGBAForTrim(src, a.State.Viewport.Rotation90, a.Recipe.FlipH, a.Recipe.FlipV)
+	trimmed, ok := editor.SmartTrimCropRect(oriented, 18)
+	if !ok || trimmed.IsFull() {
+		if c != nil {
+			c.Toast(tr.ToastSmartTrimNone)
+		}
+		return false
+	}
+	a.commitPendingText()
+	a.Recipe.Aspect = editor.AspectFree
+	a.Recipe.CustomAspect = 0
+	a.Recipe.CropBase = editor.FullCrop()
+	a.setDraftCrop(trimmed)
+	a.cropUI.resetDrafts()
+	a.State.Viewport.Fit()
+	if c != nil {
+		c.Toast(tr.ToastSmartTrimmed)
+	}
+	return true
+}
+
+func (a *AppUI) saveAndNextInQuickEdit(c *myui.Context) {
+	if a == nil || a.State == nil || a.State.Playlist.Len() <= 1 || a.saveInFlight.Load() {
+		return
+	}
+	a.commitPendingText()
+	prevTab := a.State.EditTab
+	restoreQuickEdit := func() {
+		a.State.SetEditTab(prevTab)
+	}
+	if !a.hasUnsavedEdits() {
+		a.State.ExitQuickEdit()
+		_ = a.State.NextImage()
+		restoreQuickEdit()
+		return
+	}
+	a.pendingSwitchAction = func() {
+		if a.State.NextImage() {
+			restoreQuickEdit()
+		}
+	}
+	a.initSaveModalOpts()
+	a.savePrompt = savePromptSwitch
+}
 
 // CropUIState stores transient Crop sidebar, straighten ruler & pending crop box state.
 type CropUIState struct {
@@ -99,20 +661,26 @@ var (
 	slSaturationKeys = makeSliderKeys("sl-saturation")
 	slClarityKeys    = makeSliderKeys("sl-clarity")
 	slDehazeKeys     = makeSliderKeys("sl-dehaze")
-	slSharpnessKeys  = makeSliderKeys("sl-sharpness")
-	slVignetteKeys   = makeSliderKeys("sl-vignette")
+	slSharpnessKeys    = makeSliderKeys("sl-sharpness")
+	slVignetteKeys     = makeSliderKeys("sl-vignette")
+	slDenoiseKeys      = makeSliderKeys("sl-denoise")
+	slGrainKeys        = makeSliderKeys("sl-grain")
+	slLUTIntensityKeys = makeSliderKeys("sl-lut-intensity")
 
-	hslHueSliderKeys = [6]sliderKeySet{
+	hslHueSliderKeys = [editor.HSLBandCount]sliderKeySet{
 		makeSliderKeys("sl-hsl-hue-0"), makeSliderKeys("sl-hsl-hue-1"), makeSliderKeys("sl-hsl-hue-2"),
 		makeSliderKeys("sl-hsl-hue-3"), makeSliderKeys("sl-hsl-hue-4"), makeSliderKeys("sl-hsl-hue-5"),
+		makeSliderKeys("sl-hsl-hue-6"), makeSliderKeys("sl-hsl-hue-7"),
 	}
-	hslSatSliderKeys = [6]sliderKeySet{
+	hslSatSliderKeys = [editor.HSLBandCount]sliderKeySet{
 		makeSliderKeys("sl-hsl-sat-0"), makeSliderKeys("sl-hsl-sat-1"), makeSliderKeys("sl-hsl-sat-2"),
 		makeSliderKeys("sl-hsl-sat-3"), makeSliderKeys("sl-hsl-sat-4"), makeSliderKeys("sl-hsl-sat-5"),
+		makeSliderKeys("sl-hsl-sat-6"), makeSliderKeys("sl-hsl-sat-7"),
 	}
-	hslLumSliderKeys = [6]sliderKeySet{
+	hslLumSliderKeys = [editor.HSLBandCount]sliderKeySet{
 		makeSliderKeys("sl-hsl-lum-0"), makeSliderKeys("sl-hsl-lum-1"), makeSliderKeys("sl-hsl-lum-2"),
 		makeSliderKeys("sl-hsl-lum-3"), makeSliderKeys("sl-hsl-lum-4"), makeSliderKeys("sl-hsl-lum-5"),
+		makeSliderKeys("sl-hsl-lum-6"), makeSliderKeys("sl-hsl-lum-7"),
 	}
 
 	filmPresetBarKeys = [2]string{"film-preset-bar-0", "film-preset-bar-1"}
@@ -233,28 +801,77 @@ func (a *AppUI) toggleAutoEnhance(c *myui.Context) {
 	}
 }
 
+func (a *AppUI) writeRecipeClipboardText(c *myui.Context, text string) {
+	ex := a.editExtra()
+	if ex.recipeClipWrite != nil {
+		ex.recipeClipWrite(text)
+		return
+	}
+	if c != nil {
+		c.WriteClipboard(text)
+	}
+}
+
+func (a *AppUI) readRecipeClipboardText(c *myui.Context) string {
+	ex := a.editExtra()
+	if ex.recipeClipRead != nil {
+		return ex.recipeClipRead()
+	}
+	if c != nil {
+		return c.ReadClipboard()
+	}
+	return ""
+}
+
+func (a *AppUI) copyEditRecipe(c *myui.Context) {
+	a.copyColorRecipe(c)
+}
+
+func (a *AppUI) pasteEditRecipe(c *myui.Context) {
+	a.pasteColorRecipe(c)
+}
+
 func (a *AppUI) copyColorRecipe(c *myui.Context) {
 	if !a.State.HasImage() {
 		return
 	}
 	a.commitPendingText()
-	a.copiedRecipe = a.Recipe
+	a.copiedRecipe = a.Recipe.Clone()
 	a.hasCopiedRecipe = true
+	if encoded, err := editor.EncodeRecipeClipboard(a.Recipe); err == nil {
+		a.writeRecipeClipboardText(c, encoded)
+	}
 	if c != nil {
 		c.Toast(a.tr().ToastCopiedRecipe)
 	}
 }
 
 func (a *AppUI) pasteColorRecipe(c *myui.Context) {
-	if !a.hasCopiedRecipe || !a.State.HasImage() {
+	if !a.State.HasImage() {
+		return
+	}
+	var src editor.Recipe
+	var ok bool
+	if clip := a.readRecipeClipboardText(c); clip != "" {
+		if decoded, valid := editor.DecodeRecipeClipboard(clip); valid {
+			src = decoded
+			ok = true
+		}
+	}
+	if !ok && a.hasCopiedRecipe {
+		src = a.copiedRecipe.Clone()
+		ok = true
+	}
+	if !ok {
 		return
 	}
 	a.commitPendingText()
-	if !a.Recipe.ColorEqualApprox(a.copiedRecipe) {
+	if !a.Recipe.ColorEqualApprox(src) {
 		a.recordEditSnapshot()
-		a.Recipe.CopyColorGradeFrom(a.copiedRecipe)
+		a.Recipe.CopyColorGradeFrom(src)
 		a.adjustUI.autoActive = false
 		a.adjustUI.wbPickerActive = false
+		a.editExtra().activeCustomPresetID = ""
 		a.histCache.valid = false
 	}
 	if c != nil {
@@ -286,6 +903,7 @@ func (a *AppUI) swapCropAspectOrientation() {
 	if a.Recipe.Aspect == editor.AspectCustom && a.Recipe.CustomAspect > 0 {
 		a.Recipe.CustomAspect = 1.0 / a.Recipe.CustomAspect
 		a.cropUI.customWDraft, a.cropUI.customHDraft = a.cropUI.customHDraft, a.cropUI.customWDraft
+		a.persistCustomCropRatio(a.cropUI.customWDraft, a.cropUI.customHDraft)
 		fitted := editor.FitCropToAspect(baseW, baseH, a.Recipe.CustomAspect)
 		a.setDraftCrop(base.SubCrop(fitted))
 	} else {
@@ -312,15 +930,16 @@ func (a *AppUI) swapCropAspectOrientation() {
 }
 
 func (a *AppUI) cycleCropGridOverlay(flipSpiral bool) {
+	a.ensureCropSettingsLoaded()
 	if flipSpiral {
 		if a.cropUI.gridMode != 2 {
-			a.cropUI.gridMode = 2
+			a.persistCropGridMode(2)
 		} else {
 			a.cropUI.spiralFlip = (a.cropUI.spiralFlip + 1) % 4
 		}
 		return
 	}
-	a.cropUI.gridMode = (a.cropUI.gridMode + 1) % 6
+	a.persistCropGridMode((a.cropUI.gridMode + 1) % 6)
 }
 
 func (a *AppUI) nudgeDraftCrop(dxNorm, dyNorm float64) bool {
@@ -423,6 +1042,7 @@ func (a *AppUI) buildEditSidebarTabs(c *myui.Context, drawerW float32) {
 					if btn.Clicked() && !act {
 						a.commitPendingText()
 						a.adjustUI.wbPickerActive = false
+						a.editExtra().spotHealActive = false
 						a.cropUI.rulerActive = false
 						a.cropUI.rulerDragging = false
 						if curTab == app.EditTabCrop && item.tab != app.EditTabCrop {
@@ -483,6 +1103,13 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context, drawerW float32) {
 			a.Recipe.Reset()
 			a.adjustUI.autoActive = false
 			a.adjustUI.resetTransient()
+			ex := a.editExtra()
+			ex.spotHealActive = false
+			ex.activeCustomPresetID = ""
+			ex.editingSliderKey = ""
+			if a.grader != nil {
+				a.grader.ClearLUTCache()
+			}
 			a.cropUI.rulerActive = false
 			a.cropUI.rulerDragging = false
 			a.dial.mode = DialModeStraighten
@@ -560,6 +1187,35 @@ func (a *AppUI) buildEditSidebarFooter(c *myui.Context, drawerW float32) {
 		if saveBtn.Clicked() {
 			a.openSaveChoiceModal(c)
 		}
+
+		// Convenient Save & Next (or instant Next when unmodified) for rapid multi-photo grading flow
+		if st.Playlist.Len() > 1 {
+			nextTip := tr.NextImageTip
+			if modified {
+				nextTip = tr.SaveActionBtn + " → " + stripTrailingShortcutSuffix(tr.NextImageTip)
+			}
+			nextBtn := myui.Box(c.Key("qe-save-next")).
+				Size(footerBtnH, footerBtnH).Center().Shrink(0).Radius(footerBtnR).
+				Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true}).
+				Cursor(myui.CursorPointer).
+				Tooltip(nextTip).
+				Label("Save and Next")
+			if nextBtn.Hovered() {
+				nextBtn.Background(ColorControlHoverBg).Border(1, ColorControlHoverBorder)
+			} else {
+				nextBtn.Background(ColorControlFillBg).Border(1, ColorControlBorder)
+			}
+			nextIcoCol := ColorTextPrimary
+			if !modified {
+				nextIcoCol = ColorTextSecondary
+			}
+			nextBtn.Children(func() {
+				myui.Icon(c, IconChevronRight).Size(14, 14).TextColor(nextIcoCol)
+			})
+			if nextBtn.Clicked() {
+				a.saveAndNextInQuickEdit(c)
+			}
+		}
 	})
 }
 
@@ -598,6 +1254,17 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW float32) {
 					a.commitPendingText()
 					a.adjustUI.wbPickerActive = !a.adjustUI.wbPickerActive
 					if a.adjustUI.wbPickerActive {
+						a.editExtra().spotHealActive = false
+						a.Recipe.SplitCompare = false
+					}
+				}
+				if qeDockPillSubBtn(c, "qe-btn-spot-heal", iconSpotHeal, iconSize, tr.SpotHealBtn, tr.SpotHealTip, a.spotHealActive()).Clicked() {
+					a.commitPendingText()
+					ex := a.editExtra()
+					ex.spotHealActive = !ex.spotHealActive
+					if ex.spotHealActive {
+						a.adjustUI.wbPickerActive = false
+						a.adjustUI.wbHoverValid = false
 						a.Recipe.SplitCompare = false
 					}
 				}
@@ -619,6 +1286,7 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW float32) {
 				if qeDockLabeledBtn(c, "qe-btn-compare", IconCompare, iconSize, compact, tr.CompareTool, tr.CompareToolTip, a.Recipe.SplitCompare).Clicked() {
 					a.commitPendingText()
 					a.adjustUI.wbPickerActive = false
+					a.editExtra().spotHealActive = false
 					a.Recipe.SplitCompare = !a.Recipe.SplitCompare
 					if a.Recipe.SplitCompare && (a.Recipe.SplitPos < 0.05 || a.Recipe.SplitPos > 0.95) {
 						a.Recipe.SplitPos = 0.5
@@ -629,8 +1297,7 @@ func (a *AppUI) buildQuickEditDockView(c *myui.Context, stageW float32) {
 				if qeDockPillSubBtn(c, "qe-btn-copy-recipe", IconCopy, iconSize, tr.CopyRecipeBtn, a.tipSC(tr.CopyRecipeTip, app.ShortcutCopyRecipe), false).Clicked() {
 					a.copyColorRecipe(c)
 				}
-				pasteBtn := qeDockPillSubBtnDisabled(c, "qe-btn-paste-recipe", IconPasteGrade, iconSize, tr.PasteRecipeBtn, a.tipSC(tr.PasteRecipeTip, app.ShortcutPasteRecipe), false, !a.hasCopiedRecipe)
-				if a.hasCopiedRecipe && pasteBtn.Clicked() {
+				if qeDockPillSubBtn(c, "qe-btn-paste-recipe", IconPasteGrade, iconSize, tr.PasteRecipeBtn, a.tipSC(tr.PasteRecipeTip, app.ShortcutPasteRecipe), false).Clicked() {
 					a.pasteColorRecipe(c)
 				}
 			})
@@ -948,6 +1615,7 @@ func (a *AppUI) buildQuickEditDrawerView(c *myui.Context, drawerW float32) {
 }
 
 func (a *AppUI) buildCropDrawerBody(c *myui.Context, drawerW float32, fullOrientedW, fullOrientedH float64) {
+	a.ensureCropSettingsLoaded()
 	a.buildAspectSection(c, fullOrientedW, fullOrientedH)
 	myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 	a.buildCropDimensionsCard(c, fullOrientedW, fullOrientedH)
@@ -1282,6 +1950,7 @@ func (a *AppUI) buildAspectSection(c *myui.Context, imgW, imgH float64) {
 					if e1 == nil && e2 == nil && rw > 0.01 && rh > 0.01 {
 						a.Recipe.Aspect = editor.AspectCustom
 						a.Recipe.CustomAspect = clampF64(rw/rh, 0.05, 20.0)
+						a.persistCustomCropRatio(a.cropUI.customWDraft, a.cropUI.customHDraft)
 						fitted := editor.FitCropToAspect(baseW, baseH, a.Recipe.CustomAspect)
 						a.setDraftCrop(base.SubCrop(fitted))
 						a.cropUI.resetDrafts()
@@ -1569,6 +2238,35 @@ func (a *AppUI) buildCropDimensionsCard(c *myui.Context, imgW, imgH float64) {
 						}
 					}
 				})
+
+				// Pixel-art crisp nearest-neighbor scaling toggle
+				nnRow := myui.Row(c.Key("qe-resize-nearest")).
+					FillWidth().Height(26).Padding(0, 4).Gap(8).AlignItems(myui.Center).
+					Radius(RadiusSubControl).
+					Cursor(myui.CursorPointer).
+					Tooltip(tr.ResizeNearestTip).
+					Label(tr.ResizeNearestLabel)
+				if nnRow.Hovered() {
+					nnRow.Background(ColorChromeHoverBg)
+				}
+				nnRow.Children(func() {
+					cb := myui.Box(c).Size(14, 14).Center().Radius(3.5).Shrink(0)
+					if a.Recipe.ResizeNearest {
+						cb.Background(ColorAccentCyan)
+					} else {
+						cb.Background(ColorCheckboxOffBg).Border(1, ColorCheckboxOffBorder)
+					}
+					cb.Children(func() {
+						if a.Recipe.ResizeNearest {
+							myui.Icon(c, IconCheck).Size(9.5, 9.5).TextColor(ColorAccentText)
+						}
+					})
+					myui.Text(c, tr.ResizeNearestLabel).FontSize(11).FontWeight(500).TextColor(ColorTextSecondary).SingleLine().Grow(1)
+				})
+				if nnRow.Clicked() {
+					a.recordEditSnapshot()
+					a.Recipe.ResizeNearest = !a.Recipe.ResizeNearest
+				}
 			}
 		})
 	})
@@ -1672,7 +2370,7 @@ func (a *AppUI) buildCropComposeCard(c *myui.Context, drawerW float32) {
 								if a.cropUI.gridMode == 2 && g.m == 2 {
 									a.cropUI.spiralFlip = (a.cropUI.spiralFlip + 1) % 4
 								}
-								a.cropUI.gridMode = g.m
+								a.persistCropGridMode(g.m)
 							}
 						}
 					})
@@ -1746,6 +2444,9 @@ func (a *AppUI) buildCropComposeCard(c *myui.Context, drawerW float32) {
 					st.Viewport.Fit()
 				}
 			})
+			if cropActionBtn("qe-smart-trim", iconSmartTrim, tr.SmartTrimBtn, tr.SmartTrimTip, st.HasImage()) {
+				a.applySmartTrim(c)
+			}
 		})
 	})
 }
@@ -1765,24 +2466,142 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 		presetBmps = a.ensurePresetThumbs(a.State.Playlist.Current(), asset.Thumb)
 	}
 
+	a.ensureCustomPresetsLoaded()
+	ex := a.editExtra()
+	activeCustom := a.findActiveCustomPreset()
+
 	// 4 semantic Windows 11 Fluent 2 module cards:
-	//   1. Filters (2×4 live graded thumbnail preview tiles + contextual Strength slider)
+	//   1. Filters (2×4 live graded presets + User Custom Presets + .cube 3D LUT + contextual Strength slider)
 	//   2. Light   (inline [ Sliders | Curve ] switch fusing Exposure..Blacks + RGB Tone Curve)
-	//   3. Color   (inline [ Global  | HSL   ] switch fusing WB/Sat + 6-Band HSL Color Mixer)
-	//   4. Detail  (Clarity / Dehaze / Sharpness / Vignette)
+	//   3. Color   (inline [ Global  | HSL   ] switch fusing WB/Sat + 8-Band HSL Color Mixer)
+	//   4. Detail  (Clarity / Dehaze / Sharpness / Vignette / Denoise / Grain + Spot Heal)
 	myui.Column(c.Key("qe-adjust-sec")).FillWidth().Gap(9).Children(func() {
-		// Card 1: Live Thumbnail Filter Presets
+		// Card 1: Live Thumbnail Filter Presets + Custom Presets + .cube 3D LUT
+		presetCardMod := a.Recipe.ActivePreset != editor.FilmOriginal || activeCustom != nil || a.Recipe.HasLUTEdits()
 		a.buildSemanticAdjustCardKeys(c, cardPresetsKeys, tr.PresetsHeading,
 			!a.adjustUI.collapsePresets,
-			a.Recipe.ActivePreset != editor.FilmOriginal,
+			presetCardMod,
 			func() { a.adjustUI.collapsePresets = !a.adjustUI.collapsePresets },
 			func() {
 				a.recordEditSnapshot()
 				a.adjustUI.autoActive = false
+				ex.activeCustomPresetID = ""
 				a.Recipe.ApplyPreset(editor.FilmOriginal)
+				if a.grader != nil {
+					a.grader.ClearLUTCache()
+				}
 			},
-			nil,
 			func() {
+				myui.Row(c.Key("qe-presets-hdr-actions")).Gap(3).AlignItems(myui.Center).Shrink(0).Children(func() {
+					addBtn := myui.Box(c.Key("qe-preset-save-btn")).
+						Size(20, 20).Radius(RadiusSubControl).Center().Shrink(0).
+						Cursor(myui.CursorPointer).
+						Tooltip(tr.PresetSaveBtn).
+						Label(tr.PresetSaveBtn)
+					if ex.savePresetOpen {
+						addBtn.Background(ColorActiveNeutralBg)
+					} else if addBtn.Hovered() {
+						addBtn.Background(ColorChromeHoverBg)
+					}
+					addCol := ColorTextSecondary
+					if ex.savePresetOpen {
+						addCol = ColorAccentBright
+					} else if addBtn.Hovered() {
+						addCol = ColorTextPrimary
+					}
+					addBtn.Children(func() {
+						myui.Icon(c, IconPlus).Size(11, 11).TextColor(addCol)
+					})
+					if addBtn.Clicked() {
+						ex.savePresetOpen = !ex.savePresetOpen
+						if ex.savePresetOpen {
+							a.adjustUI.collapsePresets = false
+							ex.savePresetName = ""
+						}
+					}
+
+					impBtn := myui.Box(c.Key("qe-preset-import-btn")).
+						Size(20, 20).Radius(RadiusSubControl).Center().Shrink(0).
+						Cursor(myui.CursorPointer).
+						Tooltip(tr.PresetImportBtn).
+						Label(tr.PresetImportBtn)
+					if impBtn.Hovered() {
+						impBtn.Background(ColorChromeHoverBg)
+					}
+					impCol := ColorTextSecondary
+					if impBtn.Hovered() {
+						impCol = ColorTextPrimary
+					}
+					impBtn.Children(func() {
+						myui.Icon(c, iconImportFile).Size(11, 11).TextColor(impCol)
+					})
+					if impBtn.Clicked() && a.State.Host != nil {
+						a.State.Host.OpenFileDialog(func(paths []string) {
+							if len(paths) > 0 && strings.TrimSpace(paths[0]) != "" {
+								_, _ = a.importCustomPresetFromPath(c, paths[0])
+							}
+						})
+					}
+				})
+			},
+			func() {
+				// Inline Save Preset Naming Row (toggled by '+' button in header)
+				if ex.savePresetOpen {
+					myui.Row(c.Key("qe-preset-save-row")).FillWidth().Height(28).Gap(5).AlignItems(myui.Center).Children(func() {
+						inpWrap := myui.Row(c.Key("qe-preset-save-wrap")).
+							Grow(1).MinWidth(0).FillHeight().Padding(0, 7).AlignItems(myui.Center).
+							Radius(RadiusSubControl).Background(ColorMatteTrackBg).Border(1, ColorAccentBorder)
+						var submitted bool
+						inpWrap.Children(func() {
+							inp := myui.TextInputBase(c.Key("qe-preset-save-input"), &ex.savePresetName).
+								Bind(&ex.savePresetHandle).
+								Grow(1).MinWidth(0).AutoFocus().Padding(0).FontSize(11).
+								Background(myui.Transparent).Border(0, myui.Transparent).
+								FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
+								Placeholder(tr.PresetNamePlaceholder).
+								Label(tr.PresetSaveTitle).
+								OnTextKey(func(k myui.TextKey) bool {
+									if k.Key == myui.KeyEscape {
+										ex.savePresetOpen = false
+										ex.savePresetName = ""
+										ex.savePresetHandle.CancelFocus(c)
+										return true
+									}
+									return false
+								})
+							submitted = inp.Submitted()
+						})
+						okBtn := myui.Box(c.Key("qe-preset-save-confirm")).
+							Size(26, 26).Radius(RadiusSubControl).Center().Shrink(0).
+							Cursor(myui.CursorPointer).Tooltip(tr.PresetSaveBtn).Label(tr.PresetSaveTitle + " Confirm")
+						if okBtn.Hovered() {
+							okBtn.Background(ColorAccentHover)
+						} else {
+							okBtn.Background(ColorAccentSoft).Border(1, ColorAccentBorder)
+						}
+						okBtn.Children(func() {
+							myui.Icon(c, IconCheck).Size(12, 12).TextColor(ColorAccentBright)
+						})
+						cancelBtn := myui.Box(c.Key("qe-preset-save-cancel")).
+							Size(24, 24).Radius(RadiusSubControl).Center().Shrink(0).
+							Cursor(myui.CursorPointer).Tooltip(tr.CancelBtn).Label(tr.CancelBtn)
+						if cancelBtn.Hovered() {
+							cancelBtn.Background(ColorChromeHoverBg)
+						}
+						cancelBtn.Children(func() {
+							myui.Icon(c, IconWinClose).Size(10, 10).TextColor(ColorTextMuted)
+						})
+						if submitted || okBtn.Clicked() {
+							if strings.TrimSpace(ex.savePresetName) != "" {
+								_, _ = a.saveCurrentAsCustomPreset(c, ex.savePresetName)
+							}
+						} else if cancelBtn.Clicked() {
+							ex.savePresetOpen = false
+							ex.savePresetName = ""
+						}
+					})
+				}
+
 				type filmItem struct {
 					p       editor.FilmPreset
 					tileKey string
@@ -1811,7 +2630,7 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 						myui.Row(c.Key(filmPresetBarKeys[ri])).FillWidth().Gap(6).Children(func() {
 							for _, fp := range rowItems {
 								fp := fp
-								active := a.isPresetActive(fp.p)
+								active := activeCustom == nil && a.isPresetActive(fp.p)
 								var thumbBmp *myui.Bitmap
 								if presetBmps != nil && int(fp.p) < len(presetBmps) {
 									thumbBmp = presetBmps[fp.p]
@@ -1862,6 +2681,7 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 								if tile.Clicked() {
 									a.recordEditSnapshot()
 									a.adjustUI.autoActive = false
+									ex.activeCustomPresetID = ""
 									a.Recipe.ApplyPreset(fp.p)
 								}
 							}
@@ -1869,12 +2689,167 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 					}
 				})
 
-				if a.Recipe.ActivePreset != editor.FilmOriginal {
+				// User Custom Presets Section (96x64 live graded preview tiles + Rename / Export / Delete)
+				if len(ex.customPresets) > 0 {
+					myui.Box(c).FillWidth().Height(1).Margin(2, 0, 0, 0).Background(ColorHairline)
+					myui.Row(c.Key("qe-custom-presets-hdr")).FillWidth().AlignItems(myui.Center).Gap(6).Children(func() {
+						myui.Text(c, tr.PresetCustomHeading).FontSize(10.5).FontWeight(600).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+						myui.Spacer(c)
+						if activeCustom != nil {
+							cpAct := *activeCustom
+							cpActionBtn := func(key string, ico *myui.SVG, tip string, danger bool) bool {
+								b := myui.Box(c.Key(key)).Size(19, 19).Radius(4).Center().Shrink(0).
+									Cursor(myui.CursorPointer).Tooltip(tip).Label(tip)
+								col := ColorTextSecondary
+								if b.Hovered() {
+									if danger {
+										b.Background(ColorDangerSoft)
+										col = ColorDangerText
+									} else {
+										b.Background(ColorChromeHoverBg)
+										col = ColorTextPrimary
+									}
+								}
+								b.Children(func() {
+									myui.Icon(c, ico).Size(10.5, 10.5).TextColor(col)
+								})
+								return b.Clicked()
+							}
+							if cpActionBtn("qe-cp-rename", IconEditPen, tr.PresetRenameBtn, false) {
+								if ex.renamingPresetID == cpAct.ID {
+									ex.renamingPresetID = ""
+								} else {
+									ex.renamingPresetID = cpAct.ID
+									ex.renamePresetDraft = cpAct.Name
+								}
+							}
+							if cpActionBtn("qe-cp-export", iconExportFile, tr.PresetExportBtn, false) && a.State.Host != nil {
+								defName := cpAct.Name + ".json"
+								a.State.Host.SaveFileDialog(defName, func(dst string) {
+									if strings.TrimSpace(dst) != "" {
+										_ = a.exportCustomPresetToPath(c, cpAct, dst)
+									}
+								})
+							}
+							if cpActionBtn("qe-cp-delete", IconTrash, tr.PresetDeleteBtn, true) {
+								_ = a.deleteCustomPreset(c, cpAct)
+							}
+						}
+					})
+
+					if activeCustom != nil && ex.renamingPresetID == activeCustom.ID {
+						cpTarget := *activeCustom
+						myui.Row(c.Key("qe-cp-rename-row")).FillWidth().Height(26).Gap(4).AlignItems(myui.Center).Children(func() {
+							wrap := myui.Row(c).Grow(1).MinWidth(0).FillHeight().Padding(0, 6).AlignItems(myui.Center).
+								Radius(RadiusSubControl).Background(ColorMatteTrackBg).Border(1, ColorAccentBorder)
+							var sub bool
+							wrap.Children(func() {
+								inp := myui.TextInputBase(c.Key("qe-cp-rename-inp"), &ex.renamePresetDraft).
+									Bind(&ex.renamePresetHandle).
+									Grow(1).MinWidth(0).AutoFocus().Padding(0).FontSize(11).
+									Background(myui.Transparent).Border(0, myui.Transparent).
+									FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
+									Label(tr.PresetRenameBtn).
+									OnTextKey(func(k myui.TextKey) bool {
+										if k.Key == myui.KeyEscape {
+											ex.renamingPresetID = ""
+											ex.renamePresetHandle.CancelFocus(c)
+											return true
+										}
+										return false
+									})
+								sub = inp.Submitted()
+							})
+							okB := myui.Box(c.Key("qe-cp-rename-ok")).Size(24, 24).Radius(4).Center().Shrink(0).
+								Cursor(myui.CursorPointer).Label(tr.PresetRenameBtn + " OK")
+							if okB.Hovered() {
+								okB.Background(ColorAccentHover)
+							} else {
+								okB.Background(ColorAccentSoft)
+							}
+							okB.Children(func() { myui.Icon(c, IconCheck).Size(11, 11).TextColor(ColorAccentBright) })
+							if sub || okB.Clicked() {
+								if strings.TrimSpace(ex.renamePresetDraft) != "" {
+									_, _ = a.renameCustomPreset(c, cpTarget.ID, ex.renamePresetDraft)
+								}
+							}
+						})
+					}
+
+					const cols = 4
+					curPath := a.State.Playlist.Current()
+					var curThumb *image.NRGBA
+					if asset != nil {
+						curThumb = asset.Thumb
+					}
+					myui.Column(c.Key("qe-custom-preset-grid")).FillWidth().Gap(6).Children(func() {
+						for start := 0; start < len(ex.customPresets); start += cols {
+							end := min(start+cols, len(ex.customPresets))
+							rowSlice := ex.customPresets[start:end]
+							myui.Row(c.Key(fmt.Sprintf("qe-cp-row-%d", start))).FillWidth().Gap(6).Children(func() {
+								for _, cp := range rowSlice {
+									cp := cp
+									act := ex.activeCustomPresetID == cp.ID
+									thumbBmp := a.ensureCustomPresetThumb(curPath, curThumb, cp)
+									tile := myui.Column(c.Key("cp-tile-" + cp.ID)).
+										Grow(1).Basis(0).MinWidth(0).Gap(3).
+										AlignItems(myui.Center).
+										Cursor(myui.CursorPointer).
+										Tooltip(cp.Name).
+										Label(cp.Name)
+									hov := tile.Hovered()
+									fg, weight := ColorTextSecondary, 500
+									if act {
+										fg, weight = ColorTextPrimary, 600
+									} else if hov {
+										fg = ColorTextPrimary
+									}
+									tile.Children(func() {
+										preview := myui.Box(c.Key("cp-prev-" + cp.ID)).FillWidth().Height(36).Radius(5).Clip()
+										preview.Draw(func(p *myui.Painter, r myui.Rect) {
+											if thumbBmp != nil {
+												p.Clip(r, 5, func() { p.Image(thumbBmp, r, myui.Cover) })
+											} else {
+												p.FillGradient(r, myui.LinearGradient{
+													Angle: 135, From: myui.Hex("#38BDF8"), To: myui.Hex("#6366F1"),
+												}, 5)
+											}
+											if act {
+												in := myui.Rect{X: r.X + 0.75, Y: r.Y + 0.75, W: max(r.W-1.5, 1), H: max(r.H-1.5, 1)}
+												p.Stroke(in, ColorAccentCyan, 4.25, 1.8)
+											} else if hov {
+												in := myui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: max(r.W-1, 1), H: max(r.H-1, 1)}
+												p.Stroke(in, ColorControlHoverBorder, 4.5, 1.0)
+											} else {
+												in := myui.Rect{X: r.X + 0.5, Y: r.Y + 0.5, W: max(r.W-1, 1), H: max(r.H-1, 1)}
+												p.Stroke(in, ColorPhotoRim, 4.5, 1.0)
+											}
+										})
+										myui.Text(c, cp.Name).FontSize(10).FontWeight(weight).TextColor(fg).SingleLine().TruncateMiddle()
+									})
+									if tile.Clicked() {
+										a.applyCustomPreset(cp, 100)
+									}
+								}
+								for pad := len(rowSlice); pad < cols; pad++ {
+									myui.Box(c).Grow(1).Basis(0).MinWidth(0)
+								}
+							})
+						}
+					})
+				}
+
+				if a.Recipe.ActivePreset != editor.FilmOriginal || activeCustom != nil {
 					myui.Box(c).FillWidth().Height(1).Margin(2, 0, 0, 0).Background(ColorHairline)
 					prevAmt := a.Recipe.PresetAmount
 					a.presetStrengthSlider(c, "sl-preset-amt", tr.PresetStrength, &a.Recipe.PresetAmount)
 					if math.Abs(a.Recipe.PresetAmount-prevAmt) > 0.05 {
-						a.Recipe.ApplyPresetWithAmount(a.Recipe.ActivePreset, a.Recipe.PresetAmount)
+						if activeCustom != nil {
+							a.Recipe.ApplyCustomPreset(*activeCustom, a.Recipe.PresetAmount)
+							a.histCache.valid = false
+						} else {
+							a.Recipe.ApplyPresetWithAmount(a.Recipe.ActivePreset, a.Recipe.PresetAmount)
+						}
 					}
 				}
 			},
@@ -1982,17 +2957,83 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 					myui.RGBA(52, 211, 153, 0.28), myui.RGBA(232, 121, 249, 0.28))
 				a.darkroomSliderKeys(c, slVibranceKeys, tr.Vibrance, tr.SliderResetTip, &a.Recipe.Vibrance, -50, 50, formatSignedInt)
 				a.darkroomSliderKeys(c, slSaturationKeys, tr.Saturation, tr.SliderResetTip, &a.Recipe.Saturation, -50, 50, formatSignedInt)
+
+				// Compact .cube 3D LUT Loader + Live Intensity Row (lives inside Color card keeping Presets->Light compact)
+				myui.Box(c).FillWidth().Height(1).Margin(2, 0, 0, 0).Background(ColorHairline)
+				myui.Column(c.Key("qe-lut-sec")).FillWidth().Gap(5).Children(func() {
+					lutName := tr.LUTNone
+					hasLUT := a.Recipe.LUTPath != ""
+					if hasLUT {
+						lutName = filepath.Base(a.Recipe.LUTPath)
+						if lut, err := editor.LoadCubeLUTCached(a.Recipe.LUTPath); err == nil && lut != nil && strings.TrimSpace(lut.Title) != "" {
+							lutName = strings.TrimSpace(lut.Title)
+						}
+					}
+					myui.Row(c.Key("qe-lut-row")).FillWidth().Height(24).Gap(5).AlignItems(myui.Center).Children(func() {
+						myui.Icon(c, iconLUTCube).Size(12, 12).TextColor(ColorTextSecondary).Shrink(0)
+						myui.Text(c, tr.LUTHeading).FontSize(11).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+						nameCol := ColorTextMuted
+						if hasLUT {
+							nameCol = ColorAccentBright
+						}
+						myui.Text(c, lutName).FontSize(10.5).TextColor(nameCol).SingleLine().TruncateMiddle().Grow(1).MinWidth(0)
+
+						loadBtn := myui.Box(c.Key("qe-lut-load")).
+							Height(22).Padding(0, 7).Radius(RadiusSubControl).Center().Shrink(0).
+							Cursor(myui.CursorPointer).Label(tr.LUTLoadBtn)
+						if loadBtn.Hovered() {
+							loadBtn.Background(ColorControlHoverBg).Border(1, ColorControlHoverBorder)
+						} else {
+							loadBtn.Background(ColorControlFillBg).Border(1, ColorControlBorder)
+						}
+						loadBtn.Children(func() {
+							myui.Text(c, tr.LUTLoadBtn).FontSize(10).FontWeight(500).TextColor(ColorTextPrimary).NoWrap()
+						})
+						if loadBtn.Clicked() && a.State.Host != nil {
+							a.State.Host.OpenFileDialog(func(paths []string) {
+								if len(paths) > 0 && strings.TrimSpace(paths[0]) != "" {
+									_ = a.loadCubeLUTFromPath(c, paths[0])
+								}
+							})
+						}
+
+						if hasLUT {
+							clrBtn := myui.Box(c.Key("qe-lut-clear")).
+								Size(22, 22).Radius(RadiusSubControl).Center().Shrink(0).
+								Cursor(myui.CursorPointer).Tooltip(tr.LUTClearBtn).Label(tr.LUTClearBtn)
+							clrCol := ColorTextSecondary
+							if clrBtn.Hovered() {
+								clrBtn.Background(ColorDangerSoft)
+								clrCol = ColorDangerText
+							}
+							clrBtn.Children(func() {
+								myui.Icon(c, IconWinClose).Size(9.5, 9.5).TextColor(clrCol)
+							})
+							if clrBtn.Clicked() {
+								a.clearCubeLUT()
+							}
+						}
+					})
+					if hasLUT {
+						prevLUT := a.Recipe.LUTIntensity
+						a.presetStrengthSlider(c, slLUTIntensityKeys.root, tr.LUTIntensity, &a.Recipe.LUTIntensity)
+						if math.Abs(a.Recipe.LUTIntensity-prevLUT) > 0.05 {
+							a.histCache.valid = false
+						}
+					}
+				})
 			},
 		)
 
-		// Card 4: Detail & Optics
+		// Card 4: Detail & Optics (+ Denoise, Grain & Spot Heal)
 		a.buildSemanticAdjustCardKeys(c, cardOpticsKeys, tr.OpticsGroupHeading,
 			!a.adjustUI.collapseDetail,
-			a.Recipe.HasDetailEdits(),
+			a.Recipe.HasDetailEdits() || a.Recipe.HasSpotHeals(),
 			func() { a.adjustUI.collapseDetail = !a.adjustUI.collapseDetail },
 			func() {
 				a.recordEditSnapshot()
 				a.Recipe.ResetDetailOptics()
+				a.Recipe.ResetSpotHeals()
 				a.adjustUI.autoActive = false
 			},
 			nil,
@@ -2001,6 +3042,89 @@ func (a *AppUI) buildAdjustmentsSection(c *myui.Context, asset *decoder.Asset, d
 				a.darkroomSliderKeys(c, slDehazeKeys, tr.Dehaze, tr.SliderResetTip, &a.Recipe.Dehaze, -50, 50, formatSignedInt)
 				a.darkroomSliderKeys(c, slSharpnessKeys, tr.Sharpness, tr.SliderResetTip, &a.Recipe.Sharpness, 0, 100, formatPctInt)
 				a.darkroomSliderKeys(c, slVignetteKeys, tr.Vignette, tr.SliderResetTip, &a.Recipe.Vignette, -50, 50, formatSignedInt)
+				a.darkroomSliderKeys(c, slDenoiseKeys, tr.Denoise, tr.SliderResetTip, &a.Recipe.Denoise, 0, 100, formatPctInt)
+				a.darkroomSliderKeys(c, slGrainKeys, tr.Grain, tr.SliderResetTip, &a.Recipe.Grain, 0, 100, formatPctInt)
+
+				// Compact Spot Heal toggle & dab management strip
+				myui.Box(c).FillWidth().Height(1).Margin(2, 0, 0, 0).Background(ColorHairline)
+				myui.Column(c.Key("qe-spot-heal-sec")).FillWidth().Gap(5).Children(func() {
+					shActive := a.spotHealActive()
+					dabCount := len(a.Recipe.SpotHeals)
+					myui.Row(c.Key("qe-spot-heal-row")).FillWidth().Height(26).Gap(6).AlignItems(myui.Center).Children(func() {
+						shBtn := myui.Row(c.Key("qe-sidebar-spot-heal")).
+							Grow(1).FillHeight().Padding(0, 8).Gap(5).
+							AlignItems(myui.Center).Justify(myui.Center).
+							Radius(RadiusSubControl).
+							Cursor(myui.CursorPointer).
+							Tooltip(tr.SpotHealTip).
+							Label(tr.SpotHealBtn + " Toggle")
+						StyleMattePill(shBtn, RadiusSubControl, shActive, shBtn.Hovered())
+						fg := ColorTextSecondary
+						if shActive {
+							fg = ColorAccentBright
+						} else if shBtn.Hovered() {
+							fg = ColorTextPrimary
+						}
+						shBtn.Children(func() {
+							myui.Icon(c, iconSpotHeal).Size(12, 12).TextColor(fg).Shrink(0)
+							myui.Text(c, tr.SpotHealBtn).FontSize(11).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
+							if dabCount > 0 {
+								myui.Text(c, fmt.Sprintf("(%d)", dabCount)).FontSize(10).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap().Shrink(0)
+							}
+						})
+						if shBtn.Clicked() {
+							a.commitPendingText()
+							ex.spotHealActive = !ex.spotHealActive
+							if ex.spotHealActive {
+								a.adjustUI.wbPickerActive = false
+								a.adjustUI.wbHoverValid = false
+								a.Recipe.SplitCompare = false
+							}
+						}
+
+						if dabCount > 0 {
+							clr := myui.Box(c.Key("qe-spot-heal-clear")).
+								Height(26).Padding(0, 8).Radius(RadiusSubControl).Center().Shrink(0).
+								Cursor(myui.CursorPointer).Label(tr.SpotHealClear)
+							if clr.Hovered() {
+								clr.Background(ColorDangerSoft)
+							} else {
+								clr.Background(ColorControlFillBg).Border(1, ColorControlBorder)
+							}
+							clr.Children(func() {
+								myui.Text(c, tr.SpotHealClear).FontSize(10.5).FontWeight(500).TextColor(ColorDangerText).NoWrap()
+							})
+							if clr.Clicked() {
+								a.clearSpotHeals(c)
+							}
+						}
+					})
+					if shActive {
+						radPct := a.spotHealRadius() * 1000.0
+						prevR := radPct
+						myui.Row(c.Key("qe-spot-heal-size-row")).FillWidth().AlignItems(myui.Center).Gap(6).Children(func() {
+							myui.Text(c, tr.SpotHealSize).FontSize(10.5).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+							sl := myui.SliderBase(c.Key("qe-spot-heal-size-sl"), &radPct, 5, 120).
+								Grow(1).Height(16).Padding(0, 4).Cursor(myui.CursorPointer).Label(tr.SpotHealSize)
+							hot := sl.Hovered() || sl.Pressed()
+							sl.Draw(func(p *myui.Painter, r myui.Rect) {
+								midY := r.Y + r.H/2
+								pad := float32(4)
+								tw := max(r.W-2*pad, 1)
+								tx := r.X + pad
+								p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: tw, H: 3.0}, ColorSliderTrack, 1.5)
+								t := clamp01F32(float32((radPct - 5.0) / 115.0))
+								kx := tx + t*tw
+								p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: kx - tx, H: 3.0}, ColorAccentCyan, 1.5)
+								drawFluentSliderThumb(p, kx, midY, 5.2, hot, sl.Pressed())
+							})
+							if math.Abs(radPct-prevR) > 0.1 {
+								ex.spotHealRadius = clampF64(radPct/1000.0, 0.005, 0.12)
+							}
+							myui.Text(c, fmt.Sprintf("%d", int(math.Round(radPct)))).FontSize(10).Font(FontMono).FontFeatures("tnum").TextColor(ColorAccentBright).NoWrap().Shrink(0)
+						})
+					}
+				})
 			},
 		)
 	})
@@ -2108,14 +3232,116 @@ func (a *AppUI) isPresetActive(p editor.FilmPreset) bool {
 	return a.Recipe.ColorEqualApprox(ref)
 }
 
+func (a *AppUI) buildInlineSliderReadout(
+	c *myui.Context,
+	key, label string,
+	value *float64,
+	lo, hi float64,
+	displayText string,
+	valColor myui.Color,
+	onCommit func(float64),
+) {
+	ex := a.editExtra()
+	if ex.editingSliderKey == key {
+		wrap := myui.Row(c.Key(key+"-val-wrap")).
+			Width(52).Height(18).Padding(0, 4).
+			AlignItems(myui.Center).Shrink(0).
+			Radius(4).Background(ColorMatteTrackBg).Border(1, ColorAccentBorder)
+		commit := func() {
+			raw := strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(ex.editingSliderDraft, "%"), "°"))
+			if v, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
+				clamped := clampF64(v, lo, hi)
+				if math.Abs(clamped-*value) > 1e-6 {
+					a.recordEditSnapshot()
+					*value = clamped
+					if onCommit != nil {
+						onCommit(clamped)
+					}
+				}
+			}
+			ex.editingSliderKey = ""
+			ex.editingSliderDraft = ""
+		}
+		cancel := func() {
+			ex.editingSliderKey = ""
+			ex.editingSliderDraft = ""
+			ex.editingSliderHandle.CancelFocus(c)
+		}
+		cancelled := false
+		ex.editingSliderHandle.OnShortcut(c, 0, myui.KeyEscape, func() {
+			cancelled = true
+			cancel()
+		})
+		if !cancelled && c.Shortcut(0, myui.KeyEscape) {
+			cancelled = true
+			cancel()
+		}
+		wrap.Children(func() {
+			inp := myui.TextInputBase(c.Key(key+"-val-inp"), &ex.editingSliderDraft).
+				Bind(&ex.editingSliderHandle).
+				Grow(1).MinWidth(0).AutoFocus().Padding(0).
+				FontSize(10.5).Font(FontMono).FontFeatures("tnum").
+				Background(myui.Transparent).Border(0, myui.Transparent).
+				FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
+				Label(label + " Input").
+				OnTextKey(func(k myui.TextKey) bool {
+					if k.Key == myui.KeyEscape {
+						cancelled = true
+						cancel()
+						return true
+					}
+					return false
+				})
+			if cancelled {
+				return
+			}
+			if inp.Submitted() {
+				commit()
+				ex.editingSliderHandle.CancelFocus(c)
+			} else if ex.editingSliderJustOpened {
+				ex.editingSliderJustOpened = false
+			} else if !inp.Focused() {
+				commit()
+			}
+		})
+		return
+	}
+
+	pill := myui.Box(c.Key(key+"-val-btn")).
+		Padding(0, 3).Radius(3).Center().Shrink(0).
+		Cursor(myui.CursorText).
+		Label(label + " Value")
+	if pill.Hovered() {
+		pill.Background(ColorChromeHoverBg)
+	}
+	pill.Children(func() {
+		myui.Text(c, displayText).FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(valColor).NoWrap().Shrink(0)
+	})
+	if pill.Clicked() {
+		ex.editingSliderKey = key
+		ex.editingSliderOrig = *value
+		if hi-lo <= 10 {
+			ex.editingSliderDraft = fmt.Sprintf("%.2f", *value)
+		} else {
+			ex.editingSliderDraft = fmt.Sprintf("%d", int(math.Round(*value)))
+		}
+		ex.editingSliderJustOpened = true
+	}
+}
+
 func (a *AppUI) presetStrengthSlider(c *myui.Context, key, label string, value *float64) {
 	col := myui.Column(c.Key(key)).FillWidth().Gap(1)
 	col.Children(func() {
-		var labelText, readout myui.Element
+		var labelText myui.Element
+		nonZero := math.Abs(*value) >= 0.5
+		valueColor := ColorTextMuted
+		if nonZero {
+			valueColor = ColorAccentBright
+		}
 		myui.Row(c.Key(key + "-hdr")).FillWidth().AlignItems(myui.Center).Children(func() {
 			labelText = myui.Text(c, label).FontSize(11.5).NoWrap().Shrink(0)
 			myui.Spacer(c)
-			readout = myui.Text(c, fmt.Sprintf("%d%%", int(math.Round(*value)))).FontSize(11).Font(FontMono).FontFeatures("tnum").NoWrap().Shrink(0)
+			a.buildInlineSliderReadout(c, key, label, value, 0, 100, fmt.Sprintf("%d%%", int(math.Round(*value))), valueColor, nil)
 		})
 		prevVal := *value
 		sl := myui.SliderBase(c.Key(key+"-base"), value, 0, 100).
@@ -2139,16 +3365,11 @@ func (a *AppUI) presetStrengthSlider(c *myui.Context, key, label string, value *
 			*value = 100
 		}
 		hot := sl.Hovered() || sl.Pressed()
-		nonZero := math.Abs(*value) >= 0.5
-		labelColor, valueColor := ColorTextSecondary, ColorTextMuted
+		labelColor := ColorTextSecondary
 		if nonZero || hot || col.Hovered() {
 			labelColor = ColorTextPrimary
 		}
-		if nonZero {
-			valueColor = ColorAccentBright
-		}
 		labelText.TextColor(labelColor)
-		readout.TextColor(valueColor)
 		sl.Draw(func(p *myui.Painter, r myui.Rect) {
 			midY := r.Y + r.H/2
 			trackH := float32(3.0)
@@ -2230,7 +3451,12 @@ func (a *AppUI) darkroomSliderTintedKeys(
 			if nonZero {
 				valColor = ColorAccentBright
 			}
-			myui.Text(c, format(*value)).FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(valColor).NoWrap().Shrink(0)
+			a.buildInlineSliderReadout(c, key, label, value, lo, hi, format(*value), valColor, func(float64) {
+				a.Recipe.ActivePreset = editor.FilmOriginal
+				a.editExtra().activeCustomPresetID = ""
+				a.adjustUI.autoActive = false
+				a.histCache.valid = false
+			})
 		})
 		if hdr.DoubleClicked() && nonZero {
 			a.recordEditSnapshot()
@@ -2254,6 +3480,7 @@ func (a *AppUI) darkroomSliderTintedKeys(
 			}
 			if math.Abs(*value-prevVal) > 1e-6 {
 				a.Recipe.ActivePreset = editor.FilmOriginal
+				a.editExtra().activeCustomPresetID = ""
 				a.adjustUI.autoActive = false
 			}
 		} else if a.activeSliderDrag == key {
@@ -2379,6 +3606,8 @@ func (a *AppUI) buildQuickEditStageOverlay(c *myui.Context, dst myui.Rect, asset
 		}
 	} else if !a.State.CropActive && a.adjustUI.wbPickerActive && !a.CompareHoldActive {
 		a.buildWBEyedropperOverlay(c, dst, asset)
+	} else if !a.State.CropActive && a.spotHealActive() && !a.CompareHoldActive {
+		a.buildSpotHealOverlay(c, dst, asset)
 	}
 
 	a.buildAnnotateStageView(c, dst, asset)
@@ -2566,6 +3795,73 @@ func (a *AppUI) buildWBEyedropperOverlay(c *myui.Context, dst myui.Rect, asset *
 			hy := r.Y + ptrY
 			swCol := myui.RGB(a.adjustUI.wbHoverR, a.adjustUI.wbHoverG, a.adjustUI.wbHoverB)
 			drawOpticalSamplerLoupe(p, hx, hy, swCol)
+		}
+	})
+}
+
+func (a *AppUI) buildSpotHealOverlay(c *myui.Context, dst myui.Rect, asset *decoder.Asset) {
+	tr := a.tr()
+	layer := myui.Box(c.Key("spot-heal-overlay")).
+		Absolute().Fill().
+		Label("Spot Heal Overlay")
+
+	visCrop := a.stageDisplayCrop()
+	visCrop.Clamp()
+	base := float32(math.Min(float64(dst.W)/visCrop.Width(), float64(dst.H)/visCrop.Height()))
+	radScr := max(float32(a.spotHealRadius())*base, 5.0)
+
+	ptrX, ptrY, overLayer := layer.PointerPosition()
+	overImage := overLayer && ptrX >= dst.X && ptrX <= dst.X+dst.W && ptrY >= dst.Y && ptrY <= dst.Y+dst.H
+	if overImage {
+		layer.Cursor(myui.CursorNone)
+	} else {
+		layer.Cursor(myui.CursorDefault)
+	}
+
+	layer.HitTest(func(x, y float32, r myui.Rect) bool {
+		return x >= r.X+dst.X && x <= r.X+dst.X+dst.W && y >= r.Y+dst.Y && y <= r.Y+dst.Y+dst.H
+	})
+
+	layer.HandleInput(func(ev myui.InputEvent) bool {
+		switch ev.Kind {
+		case myui.InputPointerDown:
+			if ev.Button == 0 {
+				tx := clampF64(float64((ev.X-dst.X)/max(dst.W, 1)), 0, 1)
+				ty := clampF64(float64((ev.Y-dst.Y)/max(dst.H, 1)), 0, 1)
+				nx := visCrop.Left + tx*visCrop.Width()
+				ny := visCrop.Top + ty*visCrop.Height()
+				a.handleSpotHealCanvasClick(nx, ny)
+				c.Toast(tr.ToastSpotHealApplied)
+				return true
+			}
+			if ev.Button == 2 {
+				a.editExtra().spotHealActive = false
+				return true
+			}
+		case myui.InputScroll:
+			ev = a.normalizeScroll(ev)
+			delta := dominantScroll(ev, -1)
+			if delta != 0 {
+				return a.handleSpotHealWheel(delta)
+			}
+		}
+		return false
+	})
+
+	layer.Draw(func(p *myui.Painter, r myui.Rect) {
+		cw, ch := visCrop.Width(), visCrop.Height()
+		for _, dab := range a.Recipe.SpotHeals {
+			sx := r.X + dst.X + float32((dab.X-visCrop.Left)/cw)*dst.W
+			sy := r.Y + dst.Y + float32((dab.Y-visCrop.Top)/ch)*dst.H
+			sr := max(float32(dab.Radius)*base, 4.0)
+			ring := myui.Rect{X: sx - sr, Y: sy - sr, W: sr * 2, H: sr * 2}
+			p.Stroke(ring, myui.RGBA(255, 255, 255, 0.38), sr, 1.0)
+		}
+		if overImage {
+			hx, hy := r.X+ptrX, r.Y+ptrY
+			p.Stroke(myui.Rect{X: hx - radScr - 1, Y: hy - radScr - 1, W: (radScr + 1) * 2, H: (radScr + 1) * 2}, myui.RGBA(0, 0, 0, 0.50), radScr+1, 1.1)
+			p.Stroke(myui.Rect{X: hx - radScr, Y: hy - radScr, W: radScr * 2, H: radScr * 2}, ColorAccentCyan.Alpha(0.92), radScr, 1.4)
+			p.Fill(myui.Rect{X: hx - 1.5, Y: hy - 1.5, W: 3, H: 3}, myui.RGBA(255, 255, 255, 0.85), 1.5)
 		}
 	})
 }

@@ -13,7 +13,7 @@ import (
 
 func (a *AppUI) currentEditSnapshot() editSnapshot {
 	return editSnapshot{
-		recipe:      a.Recipe,
+		recipe:      a.Recipe.Clone(),
 		rotation90:  a.editRotation90,
 		annotations: a.Annotations.Clone(),
 	}
@@ -30,6 +30,7 @@ func (a *AppUI) snapshotsEqual(x, y editSnapshot) bool {
 		x.recipe.EffectiveCropBase().EqualApprox(y.recipe.EffectiveCropBase()) &&
 		x.recipe.ResizeW == y.recipe.ResizeW &&
 		x.recipe.ResizeH == y.recipe.ResizeH &&
+		x.recipe.ResizeNearest == y.recipe.ResizeNearest &&
 		x.rotation90 == y.rotation90 &&
 		editor.AnnotationsEqual(x.annotations.Items, y.annotations.Items)
 }
@@ -50,7 +51,7 @@ func (a *AppUI) applyEditSnapshot(snap editSnapshot) {
 	prevCrop := a.Recipe.Crop
 	prevBase := a.Recipe.EffectiveCropBase()
 
-	rec := snap.recipe
+	rec := snap.recipe.Clone()
 	rec.CropActive = a.State.CropActive
 	if a.State.Mode == app.ModeAnnotate || a.State.CropActive {
 		rec.SplitCompare = false
@@ -172,6 +173,8 @@ func annotationKindTitle(tr *i18n.Strings, k editor.AnnotateKind) string {
 		return tr.ToolText
 	case editor.AnnotateMosaic:
 		return tr.ToolMosaic
+	case editor.AnnotateSpotlight:
+		return tr.ToolSpotlight
 	default:
 		return tr.AnnLayersHeading
 	}
@@ -310,9 +313,26 @@ func describeHistoryStep(tr *i18n.Strings, prev, cur editSnapshot, rawW, rawH in
 		return tr.HistoryCropFmt, ""
 	}
 
-	if prev.recipe.ResizeW != cur.recipe.ResizeW || prev.recipe.ResizeH != cur.recipe.ResizeH {
+	if !editor.SpotHealsEqual(prev.recipe.SpotHeals, cur.recipe.SpotHeals) {
+		if len(cur.recipe.SpotHeals) == 0 {
+			return tr.SpotHealClear, ""
+		}
+		return tr.HistorySpotHeal, fmt.Sprintf("%d", len(cur.recipe.SpotHeals))
+	}
+
+	if prev.recipe.LUTPath != cur.recipe.LUTPath || math.Abs(prev.recipe.LUTIntensity-cur.recipe.LUTIntensity) > 0.5 {
+		if cur.recipe.LUTPath == "" {
+			return tr.LUTHeading, tr.LUTNone
+		}
+		return tr.LUTHeading, fmt.Sprintf("%d%%", int(math.Round(cur.recipe.LUTIntensity)))
+	}
+
+	if prev.recipe.ResizeW != cur.recipe.ResizeW || prev.recipe.ResizeH != cur.recipe.ResizeH || prev.recipe.ResizeNearest != cur.recipe.ResizeNearest {
 		if cur.recipe.ResizeW > 0 && cur.recipe.ResizeH > 0 {
 			return tr.ResizeHeading, fmt.Sprintf("%d×%d", cur.recipe.ResizeW, cur.recipe.ResizeH)
+		}
+		if prev.recipe.ResizeNearest != cur.recipe.ResizeNearest {
+			return tr.ResizeNearestLabel, ""
 		}
 		return tr.ResizeHeading, tr.ResizeResetBtn
 	}
@@ -364,6 +384,8 @@ func describeHistoryStep(tr *i18n.Strings, prev, cur editSnapshot, rawW, rawH in
 		{tr.Dehaze, prev.recipe.Dehaze, cur.recipe.Dehaze, 0},
 		{tr.Sharpness, prev.recipe.Sharpness, cur.recipe.Sharpness, 0},
 		{tr.Vignette, prev.recipe.Vignette, cur.recipe.Vignette, 0},
+		{tr.Denoise, prev.recipe.Denoise, cur.recipe.Denoise, 0},
+		{tr.Grain, prev.recipe.Grain, cur.recipe.Grain, 0},
 	}
 	for _, sl := range sliders {
 		if math.Abs(sl.oldV-sl.newV) > 0.005 {

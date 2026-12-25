@@ -3,6 +3,8 @@ package ui
 import (
 	"fmt"
 	"math"
+	"strconv"
+	"strings"
 	"time"
 
 	"aicsiy/internal/editor"
@@ -87,6 +89,10 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 		Tooltip(a.tr().StraightenDialTip).
 		Label("Straighten Dial")
 
+	dialKey := fmt.Sprintf("dial-input-%d", dMode)
+	ex := a.editExtra()
+	editingDial := ex.editingSliderKey == dialKey
+
 	animDur := 130 * time.Millisecond
 	if a.dial.dragging {
 		animDur = 0
@@ -96,6 +102,86 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 	if a.dial.dragging {
 		visVal = targetVal
 	}
+
+	dial.Children(func() {
+		// Top-center clickable readout chip allowing direct click-to-type numeric entry for angle/perspective
+		if editingDial {
+			wrap := myui.Row(c.Key("straighten-dial-inp-wrap")).
+				Absolute().Top(0).Left((wheelW-58)*0.5).Width(58).Height(17).Padding(0, 4).
+				AlignItems(myui.Center).Justify(myui.Center).
+				Radius(4).Background(ColorMatteTrackBg).Border(1, ColorAccentBorder)
+			wrap.Children(func() {
+				commitDial := func() {
+					raw := strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(ex.editingSliderDraft, "°"), "%"))
+					if v, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
+						lim := float64(maxTick)
+						clamped := clampF64(v, -lim, lim)
+						if math.Abs(clamped-a.activeDialValue()) > 0.001 {
+							a.recordEditSnapshot()
+							a.setActiveDialValue(clamped)
+						}
+					}
+					ex.editingSliderKey = ""
+					ex.editingSliderDraft = ""
+				}
+				cancelDial := func() {
+					ex.editingSliderKey = ""
+					ex.editingSliderDraft = ""
+					ex.editingSliderHandle.CancelFocus(c)
+				}
+				cancelled := false
+				ex.editingSliderHandle.OnShortcut(c, 0, myui.KeyEscape, func() {
+					cancelled = true
+					cancelDial()
+				})
+				if !cancelled && c.Shortcut(0, myui.KeyEscape) {
+					cancelled = true
+					cancelDial()
+				}
+				inp := myui.TextInputBase(c.Key("straighten-dial-inp"), &ex.editingSliderDraft).
+					Bind(&ex.editingSliderHandle).
+					Grow(1).MinWidth(0).AutoFocus().Padding(0).
+					FontSize(10).Font(FontMono).FontFeatures("tnum").
+					Background(myui.Transparent).Border(0, myui.Transparent).
+					FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
+					Label("Dial Value Input").
+					OnTextKey(func(k myui.TextKey) bool {
+						if k.Key == myui.KeyEscape {
+							cancelled = true
+							cancelDial()
+							return true
+						}
+						return false
+					})
+				if cancelled {
+					return
+				}
+				if inp.Submitted() {
+					commitDial()
+					ex.editingSliderHandle.CancelFocus(c)
+				} else if ex.editingSliderJustOpened {
+					ex.editingSliderJustOpened = false
+				} else if !inp.Focused() {
+					commitDial()
+				}
+			})
+		} else {
+			hit := myui.Box(c.Key("straighten-dial-readout-hit")).
+				Absolute().Top(0).Left((wheelW-48)*0.5).Width(48).Height(16).
+				Cursor(myui.CursorText).
+				Label("Dial Readout")
+			if hit.Clicked() {
+				ex.editingSliderKey = dialKey
+				if dMode == DialModeStraighten {
+					ex.editingSliderDraft = fmt.Sprintf("%.1f", targetVal)
+				} else {
+					ex.editingSliderDraft = fmt.Sprintf("%.0f", targetVal)
+				}
+				ex.editingSliderOrig = targetVal
+				ex.editingSliderJustOpened = true
+			}
+		}
+	})
 
 	dial.HandleInput(func(ev myui.InputEvent) bool {
 		switch ev.Kind {
@@ -153,35 +239,37 @@ func (a *AppUI) buildStraightenDial(c *myui.Context, stageW float32) {
 		cx := r.X + r.W*0.5
 		active := math.Abs(targetVal) > 0.05 || a.dial.dragging
 
-		// 1. Live tabular numeric readout centered cleanly at top of wheel
-		valText := fmt.Sprintf("%+.1f°", targetVal)
-		if dMode == DialModeStraighten {
-			if math.Abs(targetVal) < 0.05 {
-				valText = "0.0°"
-			}
-		} else {
-			if math.Abs(targetVal) < 0.05 {
-				valText = "0"
+		// 1. Live tabular numeric readout centered cleanly at top of wheel (hidden while inline input is active)
+		if !editingDial {
+			valText := fmt.Sprintf("%+.1f°", targetVal)
+			if dMode == DialModeStraighten {
+				if math.Abs(targetVal) < 0.05 {
+					valText = "0.0°"
+				}
 			} else {
-				valText = fmt.Sprintf("%+.0f", targetVal)
+				if math.Abs(targetVal) < 0.05 {
+					valText = "0"
+				} else {
+					valText = fmt.Sprintf("%+.0f", targetVal)
+				}
 			}
+			readoutCol := ColorTextSecondary
+			if active {
+				readoutCol = ColorAccentBright
+			} else if hovered {
+				readoutCol = ColorTextPrimary
+			}
+			readoutSpan := myui.Span{
+				Text:     valText,
+				Size:     10.0,
+				Weight:   600,
+				Font:     FontMono,
+				Features: "tnum",
+				Color:    readoutCol,
+			}
+			rw, _ := p.MeasureText(0, readoutSpan)
+			p.RichText(cx-rw*0.5, r.Y+1.0, 0, readoutSpan)
 		}
-		readoutCol := ColorTextSecondary
-		if active {
-			readoutCol = ColorAccentBright
-		} else if hovered {
-			readoutCol = ColorTextPrimary
-		}
-		readoutSpan := myui.Span{
-			Text:     valText,
-			Size:     10.0,
-			Weight:   600,
-			Font:     FontMono,
-			Features: "tnum",
-			Color:    readoutCol,
-		}
-		rw, _ := p.MeasureText(0, readoutSpan)
-		p.RichText(cx-rw*0.5, r.Y+1.0, 0, readoutSpan)
 
 		// 2. Subtle borderless cylindrical drum horizon (clean air gap below readout & above bottom edge)
 		drumTop := r.Y + 21.0

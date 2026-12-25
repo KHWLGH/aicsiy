@@ -30,6 +30,190 @@ var annotateSwatches = []color.NRGBA{
 	{R: 0x11, G: 0x13, B: 0x18, A: 255}, // Black
 }
 
+var iconToolSpotlight = strokeIcon(`<rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2" stroke-opacity="0.45"/><circle cx="8" cy="8" r="2.8"/><path d="M8 2.8v1.2M8 12v1.2M2.2 8h1.2M12.6 8h1.2"/>`)
+
+// annotateExtraState isolates Wave 2B Annotation UI state per *AppUI via sync.Map (zero root.go conflict).
+type annotateExtraState struct {
+	textAlign      editor.TextAlign
+	spotlightShape editor.SpotlightShape
+	spotlightDim   float64 // [0.15..0.92], default 0.58
+	sideTextHandle myui.Handle
+}
+
+var annotateExtraMap sync.Map // map[*AppUI]*annotateExtraState
+
+func (a *AppUI) annExtra() *annotateExtraState {
+	if v, ok := annotateExtraMap.Load(a); ok {
+		return v.(*annotateExtraState)
+	}
+	st := &annotateExtraState{
+		textAlign:      editor.TextAlignLeft,
+		spotlightShape: editor.SpotlightShapeRect,
+		spotlightDim:   0.58,
+	}
+	actual, _ := annotateExtraMap.LoadOrStore(a, st)
+	return actual.(*annotateExtraState)
+}
+
+func (s *annotateExtraState) effectiveSpotlightDim() float64 {
+	if s.spotlightDim <= 0.05 {
+		return 0.58
+	}
+	return clampF64(s.spotlightDim, 0.15, 0.92)
+}
+
+// snapLine15 snaps (x1, y1) relative to (x0, y0) to the nearest 15° increment in screen space
+// (unified across new Line/Arrow creation and endpoint handle dragging).
+func snapLine15(x0, y0, x1, y1 float32) (float32, float32) {
+	dx := float64(x1 - x0)
+	dy := float64(y1 - y0)
+	dist := math.Hypot(dx, dy)
+	if dist < 1e-3 {
+		return x1, y1
+	}
+	const step = math.Pi / 12.0 // 15°
+	snapped := math.Round(math.Atan2(dy, dx)/step) * step
+	return x0 + float32(dist*math.Cos(snapped)), y0 + float32(dist*math.Sin(snapped))
+}
+
+func (a *AppUI) selectAnnotateTool(kind editor.AnnotateKind) {
+	a.commitPendingText()
+	a.annotateUI.Tool = kind
+	if kind == editor.AnnotatePen || kind == editor.AnnotateHighlighter {
+		a.annotateUI.SelectedIdx = -1
+	}
+	if kind == editor.AnnotateEraser {
+		a.annotateUI.SelectedIdx = -1
+		if !a.annotateUI.EraserModeCustomized {
+			hasPartialTarget := false
+			for _, it := range a.Annotations.Items {
+				if it.Kind == editor.AnnotatePen || it.Kind == editor.AnnotateHighlighter || it.Kind == editor.AnnotateMosaic {
+					hasPartialTarget = true
+					break
+				}
+			}
+			a.annotateUI.EraserObjectMode = len(a.Annotations.Items) > 0 && !hasPartialTarget
+		}
+	}
+}
+
+func (a *AppUI) syncAnnotateFromItem(it editor.Annotation) {
+	a.annotateUI.syncFromItem(it)
+	ex := a.annExtra()
+	if it.Kind == editor.AnnotateText {
+		ex.textAlign = it.TextAlign
+	}
+	if it.Kind == editor.AnnotateSpotlight {
+		ex.spotlightShape = it.SpotlightShape
+		ex.spotlightDim = float64(it.EffectiveSpotlightDim())
+	}
+}
+
+type annToolShortcutBinding struct {
+	id   app.ShortcutID
+	kind editor.AnnotateKind
+}
+
+var annotateToolShortcutBindings = []annToolShortcutBinding{
+	{app.ShortcutAnnSelect, editor.AnnotateSelect},
+	{app.ShortcutAnnArrow, editor.AnnotateArrow},
+	{app.ShortcutAnnLine, editor.AnnotateLine},
+	{app.ShortcutAnnRect, editor.AnnotateRect},
+	{app.ShortcutAnnEllipse, editor.AnnotateEllipse},
+	{app.ShortcutAnnPen, editor.AnnotatePen},
+	{app.ShortcutAnnMarker, editor.AnnotateHighlighter},
+	{app.ShortcutAnnStep, editor.AnnotateStep},
+	{app.ShortcutAnnText, editor.AnnotateText},
+	{app.ShortcutAnnMosaic, editor.AnnotateMosaic},
+	{app.ShortcutAnnEraser, editor.AnnotateEraser},
+	{app.ShortcutAnnSpotlight, editor.AnnotateSpotlight},
+}
+
+// handleAnnotateToolShortcut dispatches ScopeAnnotate 12-tool keyboard shortcuts cleanly.
+// Intended to be wired from root.go when State.Mode == app.ModeAnnotate and no text field is focused.
+func (a *AppUI) handleAnnotateToolShortcut(key myui.Key, mod myui.Modifiers) bool {
+	if a == nil || a.State == nil || a.State.Mode != app.ModeAnnotate {
+		return false
+	}
+	if a.annotateUI.EditingText || a.annotateUI.FontPickerOpen || a.annotateUI.sideTextFocused {
+		return false
+	}
+	for _, b := range annotateToolShortcutBindings {
+		kc, unbound, _ := a.State.Settings.ShortcutChord(b.id)
+		if unbound || kc.IsEmpty() {
+			continue
+		}
+		if kc.Key == key && kc.Mods == mod {
+			a.selectAnnotateTool(b.kind)
+			return true
+		}
+	}
+	return false
+}
+
+// handleAnnotateSelectedKey handles precision keyboard actions on the currently selected annotation:
+//   - Arrow keys: 1px nudge (Shift+Arrow: 5px nudge)
+//   - Ctrl+D / Cmd+D: duplicate selected annotation
+func (a *AppUI) handleAnnotateSelectedKey(key myui.Key, mod myui.Modifiers) bool {
+	if a == nil || a.State == nil || a.State.Mode != app.ModeAnnotate {
+		return false
+	}
+	if a.annotateUI.EditingText || a.annotateUI.FontPickerOpen || a.annotateUI.sideTextFocused {
+		return false
+	}
+	idx := a.annotateUI.SelectedIdx
+	if idx < 0 || idx >= len(a.Annotations.Items) {
+		return false
+	}
+
+	// Ctrl+D / Cmd+D duplicates the selected annotation
+	if key == myui.KeyD && (mod == myui.Cmd || mod == myui.Ctrl) {
+		if ni := a.Annotations.DuplicateAt(idx); ni >= 0 {
+			a.annotateUI.SelectedIdx = ni
+			a.syncAnnotateFromItem(a.Annotations.Items[ni])
+			return true
+		}
+		return false
+	}
+
+	// Arrow keys: 1px nudge, Shift+Arrow: 5px nudge
+	if mod != 0 && mod != myui.Shift {
+		return false
+	}
+	var pxDX, pxDY float64
+	stepPx := 1.0
+	if mod == myui.Shift {
+		stepPx = 5.0
+	}
+	switch key {
+	case myui.KeyLeft:
+		pxDX = -stepPx
+	case myui.KeyRight:
+		pxDX = stepPx
+	case myui.KeyUp:
+		pxDY = -stepPx
+	case myui.KeyDown:
+		pxDY = stepPx
+	default:
+		return false
+	}
+
+	imgW, imgH := 1000.0, 1000.0
+	if _, asset, _ := a.State.CurrentAsset(); asset != nil {
+		sw, sh := asset.SourceDimensions()
+		ew, eh := a.State.Viewport.EffectiveSize(float32(sw), float32(sh))
+		if ew > 0 && eh > 0 {
+			imgW, imgH = float64(ew), float64(eh)
+		}
+	}
+	dxNorm := pxDX / imgW
+	dyNorm := pxDY / imgH
+
+	a.Annotations.RecordSnapshot()
+	a.Annotations.Items[idx].MoveBy(dxNorm, dyNorm)
+	return true
+}
+
 type layerDragIdx int
 
 type mosaicThumbKey struct {
@@ -440,8 +624,13 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 	}
 
 	toolSize := float32(30)
-	if st.StageW < 440 {
-		toolSize = 26
+	gap := float32(3)
+	padX := float32(10)
+	divM := float32(3)
+	if st.StageW < 420 {
+		toolSize, gap, padX, divM = 24, 2, 6, 2
+	} else if st.StageW < 480 {
+		toolSize, gap, padX, divM = 26, 2, 8, 2
 	}
 	wrap := myui.Row(c.Key("ann-bottom-wrap")).
 		Absolute().Bottom(0).Left(0).Right(0).
@@ -449,7 +638,7 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 		Justify(myui.Center).AlignItems(myui.Center).PassThrough()
 	wrap.Children(func() {
 		bar := myui.Row(c.Key("ann-bottom-dock")).
-			Height(editBottomBarHeight).Padding(0, 10).Gap(3).
+			Height(editBottomBarHeight).Padding(0, padX).Gap(gap).
 			Justify(myui.Center).AlignItems(myui.Center)
 
 		tools := []struct {
@@ -457,32 +646,34 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 			key   string
 			ico   *myui.SVG
 			label string
+			scID  app.ShortcutID
 		}{
-			{editor.AnnotateSelect, "select", IconToolSelect, tr.ToolSelect},
-			{editor.AnnotateArrow, "arrow", IconToolArrow, tr.ToolArrow},
-			{editor.AnnotateLine, "line", IconToolLine, tr.ToolLine},
-			{editor.AnnotateRect, "box", IconToolRect, tr.ToolBox},
-			{editor.AnnotateEllipse, "ellipse", IconToolEllipse, tr.ToolEllipse},
-			{editor.AnnotatePen, "pen", IconToolPen, tr.ToolPen},
-			{editor.AnnotateHighlighter, "marker", IconToolMarker, tr.ToolMarker},
-			{editor.AnnotateStep, "step", IconToolStep, tr.ToolStep},
-			{editor.AnnotateText, "text", IconToolText, tr.ToolText},
-			{editor.AnnotateMosaic, "mosaic", IconToolMosaic, tr.ToolMosaic},
-			{editor.AnnotateEraser, "eraser", IconToolEraser, tr.ToolEraser},
+			{editor.AnnotateSelect, "select", IconToolSelect, tr.ToolSelect, app.ShortcutAnnSelect},
+			{editor.AnnotateArrow, "arrow", IconToolArrow, tr.ToolArrow, app.ShortcutAnnArrow},
+			{editor.AnnotateLine, "line", IconToolLine, tr.ToolLine, app.ShortcutAnnLine},
+			{editor.AnnotateRect, "box", IconToolRect, tr.ToolBox, app.ShortcutAnnRect},
+			{editor.AnnotateEllipse, "ellipse", IconToolEllipse, tr.ToolEllipse, app.ShortcutAnnEllipse},
+			{editor.AnnotatePen, "pen", IconToolPen, tr.ToolPen, app.ShortcutAnnPen},
+			{editor.AnnotateHighlighter, "marker", IconToolMarker, tr.ToolMarker, app.ShortcutAnnMarker},
+			{editor.AnnotateStep, "step", IconToolStep, tr.ToolStep, app.ShortcutAnnStep},
+			{editor.AnnotateText, "text", IconToolText, tr.ToolText, app.ShortcutAnnText},
+			{editor.AnnotateMosaic, "mosaic", IconToolMosaic, tr.ToolMosaic, app.ShortcutAnnMosaic},
+			{editor.AnnotateSpotlight, "spotlight", iconToolSpotlight, tr.ToolSpotlight, app.ShortcutAnnSpotlight},
+			{editor.AnnotateEraser, "eraser", IconToolEraser, tr.ToolEraser, app.ShortcutAnnEraser},
 		}
 
 		bar.Children(func() {
 			for idx, item := range tools {
 				item := item
-				// Logical Fluent toolbar clusters: [Select] | [Arrow Line Box Ellipse] | [Pen Marker] | [Step Text] | [Mosaic Eraser]
+				// Logical Fluent toolbar clusters: [Select] | [Arrow Line Box Ellipse] | [Pen Marker] | [Step Text] | [Mosaic Spotlight Eraser]
 				if idx == 1 || idx == 5 || idx == 7 || idx == 9 {
-					pillDivider(c, 3)
+					pillDivider(c, divM)
 				}
 				active := a.annotateUI.Tool == item.kind
 				btn := myui.Box(c.Key("anntool-" + item.key)).
 					Size(toolSize, toolSize).Center().
 					Cursor(myui.CursorPointer).
-					Tooltip(item.label).
+					Tooltip(a.tipSC(item.label, item.scID)).
 					Label(item.label)
 				btn.Radius(bottomDockBtnRadius).Transition(myui.ElementTransition{Duration: 110 * time.Millisecond, Colors: true})
 				if active {
@@ -496,28 +687,15 @@ func (a *AppUI) buildAnnotatePanelView(c *myui.Context) {
 				} else if btn.Hovered() {
 					fg = ColorTextPrimary
 				}
+				icoSz := float32(16)
+				if toolSize < 26 {
+					icoSz = 14
+				}
 				btn.Children(func() {
-					myui.Icon(c, item.ico).Size(16, 16).TextColor(fg)
+					myui.Icon(c, item.ico).Size(icoSz, icoSz).TextColor(fg)
 				})
 				if btn.Clicked() {
-					a.commitPendingText()
-					a.annotateUI.Tool = item.kind
-					if item.kind == editor.AnnotatePen || item.kind == editor.AnnotateHighlighter {
-						a.annotateUI.SelectedIdx = -1
-					}
-					if item.kind == editor.AnnotateEraser {
-						a.annotateUI.SelectedIdx = -1
-						if !a.annotateUI.EraserModeCustomized {
-							hasPartialTarget := false
-							for _, it := range a.Annotations.Items {
-								if it.Kind == editor.AnnotatePen || it.Kind == editor.AnnotateHighlighter || it.Kind == editor.AnnotateMosaic {
-									hasPartialTarget = true
-									break
-								}
-							}
-							a.annotateUI.EraserObjectMode = len(a.Annotations.Items) > 0 && !hasPartialTarget
-						}
-					}
+					a.selectAnnotateTool(item.kind)
 				}
 			}
 		})
@@ -557,7 +735,9 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context, drawerW float32) {
 	showTextInspector := !isEraser && (activeKind == editor.AnnotateText || a.annotateUI.EditingText)
 	showFillInspector := !isEraser && (activeKind == editor.AnnotateRect || activeKind == editor.AnnotateEllipse)
 	showMosaicInspector := !isEraser && activeKind == editor.AnnotateMosaic
-	showOpacity := !isEraser && activeKind != editor.AnnotateMosaic && (activeKind != editor.AnnotateSelect || a.annotateUI.EditingText)
+	showSpotlightInspector := !isEraser && activeKind == editor.AnnotateSpotlight
+	showStepInspector := !isEraser && activeKind == editor.AnnotateStep
+	showOpacity := !isEraser && activeKind != editor.AnnotateMosaic && !showSpotlightInspector && (activeKind != editor.AnnotateSelect || a.annotateUI.EditingText)
 
 	myui.Column(c.Key("ann-drawer-root")).
 		Grow(1).Shrink(1).MinHeight(0).FillWidth().
@@ -1121,7 +1301,134 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context, drawerW float32) {
 						})
 					}
 
-					// 4c. Contextual Dual-Mode Eraser Controls (Partial stroke/mosaic vs Object sweep)
+					// 4c. Contextual Spotlight Focus Cutout Shape & Dimming Controls
+					if showSpotlightInspector {
+						ex := a.annExtra()
+						curSpShape := ex.spotlightShape
+						curSpDim := ex.effectiveSpotlightDim() * 100.0
+						if selItem != nil && selItem.Kind == editor.AnnotateSpotlight {
+							curSpShape = selItem.SpotlightShape
+							curSpDim = float64(selItem.EffectiveSpotlightDim()) * 100.0
+						}
+						myui.Column(c.Key("ann-sec-spotlight")).FillWidth().Gap(9).Children(func() {
+							myui.Column(c).FillWidth().Gap(6).Children(func() {
+								myui.Text(c, tr.ToolSpotlight).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+								spTrack := myui.Row(c.Key("ann-spotlight-shape-bar")).FillWidth().Padding(2).Gap(2)
+								StyleSegmentedTrack(spTrack, RadiusControl)
+								spShapes := []struct {
+									sh    editor.SpotlightShape
+									key   string
+									label string
+								}{
+									{editor.SpotlightShapeRect, "rect", tr.SpotlightShapeRect},
+									{editor.SpotlightShapeEllipse, "ellipse", tr.SpotlightShapeEllipse},
+								}
+								spTrack.Children(func() {
+									for _, opt := range spShapes {
+										opt := opt
+										act := curSpShape == opt.sh
+										b := myui.Box(c.Key("ann-spshape-" + opt.key)).Grow(1).Height(26).Center().Cursor(myui.CursorPointer).Label(opt.label)
+										StyleMattePill(b, RadiusSubControl, act, b.Hovered())
+										fg := ColorTextSecondary
+										if act {
+											fg = ColorTextPrimary
+										}
+										b.Children(func() {
+											myui.Text(c, opt.label).FontSize(11).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
+										})
+										if b.Clicked() {
+											ex.spotlightShape = opt.sh
+											if selItem != nil && selItem.Kind == editor.AnnotateSpotlight {
+												a.Annotations.RecordSnapshot()
+												a.Annotations.Items[selIdx].SpotlightShape = opt.sh
+											}
+										}
+									}
+								})
+							})
+
+							prevDim := curSpDim
+							myui.Column(c.Key("ann-spotlight-dim-sec")).FillWidth().Gap(4).Children(func() {
+								myui.Row(c).FillWidth().AlignItems(myui.Center).Children(func() {
+									myui.Text(c, tr.SpotlightDimLabel).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary)
+									myui.Spacer(c)
+									myui.Text(c, fmt.Sprintf("%d%%", int(math.Round(curSpDim)))).
+										FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorAccentBright)
+								})
+								sl := myui.SliderBase(c.Key("ann-spotlight-dim-slider"), &curSpDim, 15, 92).
+									FillWidth().Height(20).Padding(0, 6).Cursor(myui.CursorPointer).Label(tr.SpotlightDimLabel)
+								if !sl.Pressed() && a.activeSliderDrag == "ann-spotlight-dim-slider" {
+									a.activeSliderDrag = ""
+								}
+								hot := sl.Hovered() || sl.Pressed()
+								sl.Draw(func(p *myui.Painter, r myui.Rect) {
+									midY := r.Y + r.H/2
+									pad := float32(6)
+									tw := max(r.W-2*pad, 1)
+									tx := r.X + pad
+									p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: tw, H: 3.0}, ColorSliderTrack, 1.5)
+									t := clamp01F32(float32((curSpDim - 15.0) / 77.0))
+									kx := tx + t*tw
+									p.Fill(myui.Rect{X: tx, Y: midY - 1.5, W: kx - tx, H: 3.0}, ColorAccentCyan, 1.5)
+									drawFluentSliderThumb(p, kx, midY, 6.2, hot, sl.Pressed())
+								})
+								if math.Abs(curSpDim-prevDim) > 0.2 {
+									ex.spotlightDim = clampF64(curSpDim/100.0, 0.15, 0.92)
+									canMutate := hasSel && selItem != nil && selItem.Kind == editor.AnnotateSpotlight
+									a.recordAnnotateSliderSnapshot("ann-spotlight-dim-slider", sl.Pressed(), canMutate)
+									if canMutate {
+										a.Annotations.Items[selIdx].Opacity = ex.spotlightDim
+									}
+								}
+							})
+						})
+					}
+
+					// 4d. Contextual Step Badge Start Number Stepper
+					if showStepInspector {
+						stepStart := a.Annotations.EffectiveStepStart()
+						myui.Row(c.Key("ann-sec-step-start")).FillWidth().Height(28).Gap(8).AlignItems(myui.Center).Children(func() {
+							myui.Text(c, tr.StepStartLabel).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
+							myui.Spacer(c)
+							stepCtrl := myui.Row(c.Key("ann-step-start-ctrl")).Height(26).Padding(2).Gap(4).AlignItems(myui.Center)
+							StyleSegmentedTrack(stepCtrl, RadiusControl)
+							stepCtrl.Children(func() {
+								decBtn := myui.Box(c.Key("ann-step-start-dec")).Size(22, 22).Center().Radius(RadiusSubControl).
+									Cursor(myui.CursorPointer).Label(tr.StepStartLabel + " -")
+								if stepStart > 1 && decBtn.Hovered() {
+									decBtn.Background(ColorChromeHoverBg)
+								}
+								decCol := ColorTextMuted
+								if stepStart > 1 {
+									decCol = ColorTextPrimary
+								}
+								decBtn.Children(func() { myui.Icon(c, IconMinus).Size(10, 10).TextColor(decCol) })
+								if stepStart > 1 && decBtn.Clicked() {
+									a.Annotations.RenumberSteps(stepStart - 1)
+								}
+
+								myui.Text(c, fmt.Sprintf("%d", stepStart)).
+									MinWidth(22).FontSize(11).Font(FontMono).FontWeight(600).FontFeatures("tnum").
+									TextColor(ColorAccentBright).NoWrap()
+
+								incBtn := myui.Box(c.Key("ann-step-start-inc")).Size(22, 22).Center().Radius(RadiusSubControl).
+									Cursor(myui.CursorPointer).Label(tr.StepStartLabel + " +")
+								if stepStart < 99 && incBtn.Hovered() {
+									incBtn.Background(ColorChromeHoverBg)
+								}
+								incCol := ColorTextMuted
+								if stepStart < 99 {
+									incCol = ColorTextPrimary
+								}
+								incBtn.Children(func() { myui.Icon(c, IconPlus).Size(10, 10).TextColor(incCol) })
+								if stepStart < 99 && incBtn.Clicked() {
+									a.Annotations.RenumberSteps(stepStart + 1)
+								}
+							})
+						})
+					}
+
+					// 4e. Contextual Dual-Mode Eraser Controls (Partial stroke/mosaic vs Object sweep)
 					if isEraser {
 						myui.Column(c.Key("ann-sec-eraser")).FillWidth().Gap(7).Children(func() {
 							myui.Text(c, tr.EraserModeHeading).FontSize(11.5).FontWeight(600).TextColor(ColorTextSecondary).NoWrap().Shrink(0)
@@ -1157,8 +1464,8 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context, drawerW float32) {
 						})
 					}
 
-					// 5. Continuous Stroke / Mosaic / Eraser Size Slider (Mosaic omits ink color dot!)
-					if !showTextInspector {
+					// 5. Continuous Stroke / Mosaic / Eraser Size Slider (Mosaic omits ink color dot; Spotlight omits stroke size)
+					if !showTextInspector && !showSpotlightInspector {
 						isMosaic := !isEraser && activeKind == editor.AnnotateMosaic
 						sizeHeading := tr.AnnSizeHeading
 						minSz, maxSz := 2.0, 64.0
@@ -1476,7 +1783,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context, drawerW float32) {
 										a.commitPendingText()
 										if idx >= 0 && idx < len(a.Annotations.Items) {
 											a.annotateUI.SelectedIdx = idx
-											a.annotateUI.syncFromItem(a.Annotations.Items[idx])
+											a.syncAnnotateFromItem(a.Annotations.Items[idx])
 										}
 									}
 
@@ -1527,7 +1834,7 @@ func (a *AppUI) buildAnnotateDrawerView(c *myui.Context, drawerW float32) {
 													}
 													curIt := a.Annotations.Items[cur]
 													a.annotateUI.SelectedIdx = cur
-													a.annotateUI.syncFromItem(curIt)
+													a.syncAnnotateFromItem(curIt)
 													a.annotateUI.EditingText = true
 													a.annotateUI.EditingIdx = cur
 													a.annotateUI.TextAnchorX = curIt.X0
@@ -1730,6 +2037,7 @@ func matchesFontOption(opt fontOption, q string) bool {
 
 func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor.Annotation) {
 	tr := a.tr()
+	ex := a.annExtra()
 	isZH := a.State.Lang == i18n.LangZH
 	selIdx := a.annotateUI.SelectedIdx
 	isSelText := selItem != nil && selItem.Kind == editor.AnnotateText
@@ -1740,6 +2048,7 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 	curBold := a.annotateUI.TextBold
 	curItalic := a.annotateUI.TextItalic
 	curUnderline := a.annotateUI.TextUnderline
+	curAlign := ex.textAlign
 	if isSelText {
 		curStyle = selItem.TextStyle
 		curFontFamily = selItem.TextFontFamily()
@@ -1747,6 +2056,7 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 		curBold = selItem.Bold
 		curItalic = selItem.Italic
 		curUnderline = selItem.Underline
+		curAlign = selItem.TextAlign
 	}
 
 	myui.Column(c.Key("ann-sec-text-style")).FillWidth().Gap(9).Children(func() {
@@ -1765,6 +2075,7 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 			var inp myui.Element
 			box.Children(func() {
 				inp = myui.TextAreaBase(c.Key("ann-side-text-input"), &a.annotateUI.sideTextDraft).
+					Bind(&ex.sideTextHandle).
 					Grow(1).MinHeight(20).MaxHeight(78).Padding(0).
 					Background(myui.Transparent).
 					Border(0, myui.Transparent).
@@ -1775,7 +2086,22 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 					Label(tr.ToolText).
 					OnTextKey(func(k myui.TextKey) bool {
 						if k.Key == myui.KeyEnter && k.Mods&myui.Shift == 0 {
-							return true // Enter commits on blur; Shift+Enter inserts newline
+							committed := strings.TrimSpace(k.Text())
+							if committed != "" {
+								if committed != a.Annotations.Items[selIdx].Text {
+									if !a.annotateUI.sideTextSnapInit {
+										a.Annotations.RecordSnapshot()
+									}
+									a.Annotations.Items[selIdx].Text = committed
+								}
+								a.annotateUI.sideTextDraft = committed
+							} else {
+								a.annotateUI.sideTextDraft = a.Annotations.Items[selIdx].Text
+							}
+							a.annotateUI.sideTextSnapInit = false
+							a.annotateUI.sideTextFocused = false
+							ex.sideTextHandle.CancelFocus(c)
+							return true
 						}
 						return false
 					})
@@ -2046,6 +2372,45 @@ func (a *AppUI) buildAnnotateTextSidebarSection(c *myui.Context, selItem *editor
 			})
 		})
 
+		// 2b. Multi-line Text Alignment [Left | Center | Right]
+		myui.Row(c.Key("ann-text-align-row")).FillWidth().AlignItems(myui.Center).Gap(8).Children(func() {
+			myui.Text(c, tr.TextAlignHeading).FontSize(11).TextColor(ColorTextMuted).NoWrap().Shrink(0)
+			alTrack := myui.Row(c.Key("ann-text-align-bar")).Grow(1).Padding(2).Gap(2)
+			StyleSegmentedTrack(alTrack, RadiusControl)
+			aligns := []struct {
+				al    editor.TextAlign
+				key   string
+				label string
+			}{
+				{editor.TextAlignLeft, "left", tr.TextAlignLeft},
+				{editor.TextAlignCenter, "center", tr.TextAlignCenter},
+				{editor.TextAlignRight, "right", tr.TextAlignRight},
+			}
+			alTrack.Children(func() {
+				for _, opt := range aligns {
+					opt := opt
+					act := curAlign == opt.al
+					b := myui.Box(c.Key("ann-talign-" + opt.key)).Grow(1).Height(22).Center().
+						Cursor(myui.CursorPointer).Label(opt.label)
+					StyleMattePill(b, RadiusSubControl, act, b.Hovered())
+					fg := ColorTextSecondary
+					if act {
+						fg = ColorTextPrimary
+					}
+					b.Children(func() {
+						myui.Text(c, opt.label).FontSize(10.5).FontWeight(500).TextColor(fg).NoWrap().Shrink(0)
+					})
+					if b.Clicked() {
+						ex.textAlign = opt.al
+						if isSelText {
+							a.Annotations.RecordSnapshot()
+							a.Annotations.Items[selIdx].TextAlign = opt.al
+						}
+					}
+				}
+			})
+		})
+
 		// 3. Continuous Font Size Slider (16..95 scaled to image base so zoom & export stay 100% locked!)
 		szVal := curScale * 1000.0
 		prevSz := szVal
@@ -2121,6 +2486,12 @@ func (a *AppUI) annotationItemParts(idx int, it editor.Annotation) (badge, detai
 			modeName = tr.MosaicModeCrystal
 		}
 		return tr.ToolMosaic, fmt.Sprintf("%s · %s", shapeName, modeName)
+	case editor.AnnotateSpotlight:
+		shapeName := tr.SpotlightShapeRect
+		if it.SpotlightShape == editor.SpotlightShapeEllipse {
+			shapeName = tr.SpotlightShapeEllipse
+		}
+		return tr.ToolSpotlight, fmt.Sprintf("%s · %s", num, shapeName)
 	default:
 		return tr.AnnotateHeading, num
 	}
@@ -2130,6 +2501,7 @@ func (a *AppUI) commitPendingText() {
 	if !a.annotateUI.EditingText {
 		return
 	}
+	ex := a.annExtra()
 	txt := strings.TrimSpace(a.annotateUI.TextDraft)
 	if txt != "" {
 		if a.annotateUI.EditingIdx >= 0 && a.annotateUI.EditingIdx < len(a.Annotations.Items) {
@@ -2139,6 +2511,7 @@ func (a *AppUI) commitPendingText() {
 			it.Color = a.annotateUI.currentColor()
 			it.TextStyle = a.annotateUI.TextStyle
 			it.TextFont = a.annotateUI.TextFont
+			it.TextAlign = ex.textAlign
 			it.FontFamily = a.annotateUI.TextFontFamily
 			it.TextScale = a.annotateUI.effectiveTextScale()
 			it.Bold = a.annotateUI.TextBold
@@ -2158,6 +2531,7 @@ func (a *AppUI) commitPendingText() {
 				Text:       txt,
 				TextStyle:  a.annotateUI.TextStyle,
 				TextFont:   a.annotateUI.TextFont,
+				TextAlign:  ex.textAlign,
 				FontFamily: a.annotateUI.TextFontFamily,
 				TextScale:  a.annotateUI.effectiveTextScale(),
 				Bold:       a.annotateUI.TextBold,
@@ -2186,10 +2560,35 @@ func measureTextBoxScr(c *myui.Context, box myui.Rect, visCrop editor.CropRect, 
 	base := float32(math.Min(float64(box.W)/cw, float64(box.H)/ch))
 	fontSize := max(float32(ann.EffectiveTextScale())*base, 2.0)
 	sp := editor.BuildAnnotationTextSpan(ann, fontSize)
-	if sp.Text == "" {
-		sp.Text = "A"
+	var tw, th float32
+	if !strings.ContainsRune(ann.Text, '\n') {
+		if sp.Text == "" {
+			sp.Text = "A"
+		}
+		tw, th = c.MeasureText(0, sp)
+	} else {
+		lines := strings.Split(ann.Text, "\n")
+		lineGap := fontSize * 0.16
+		for i, line := range lines {
+			lsp := sp
+			if line == "" {
+				lsp.Text = " "
+			} else {
+				lsp.Text = line
+			}
+			lw, lh := c.MeasureText(0, lsp)
+			if line == "" {
+				lw = 0
+			}
+			if lw > tw {
+				tw = lw
+			}
+			th += lh
+			if i > 0 {
+				th += lineGap
+			}
+		}
 	}
-	tw, th := c.MeasureText(0, sp)
 	bgRect, _, _, _ := editor.AnnotationTextMetrics(tw, th, tx, ty, fontSize, ann.TextStyle)
 	return bgRect
 }
@@ -2249,7 +2648,7 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				if segDist(lx, ly, x0, y0, x1, y1) <= 10+extra {
 					return i
 				}
-			case editor.AnnotateRect, editor.AnnotateEllipse:
+			case editor.AnnotateRect, editor.AnnotateEllipse, editor.AnnotateSpotlight:
 				if lx >= minX-8-extra && lx <= maxX+8+extra && ly >= minY-8-extra && ly <= maxY+8+extra {
 					inInterior := lx > minX+8+extra && lx < maxX-8-extra && ly > minY+8+extra && ly < maxY-8-extra
 					if !inInterior || it.FillMode != editor.ShapeFillNone || a.annotateUI.Tool == editor.AnnotateSelect || extra > 0 {
@@ -2395,7 +2794,7 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 			if dist2D(lx, ly, p1x, p1y) <= 11 {
 				return "p1", myui.CursorMove
 			}
-		case editor.AnnotateRect, editor.AnnotateEllipse, editor.AnnotateMosaic:
+		case editor.AnnotateRect, editor.AnnotateEllipse, editor.AnnotateMosaic, editor.AnnotateSpotlight:
 			if sel.Kind == editor.AnnotateMosaic && sel.MosaicShape == editor.MosaicShapeBrush {
 				return "", myui.CursorDefault
 			}
@@ -2613,7 +3012,7 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 					it := a.Annotations.Items[hitIdx]
 					if ev.Clicks >= 2 && it.Kind == editor.AnnotateText && (allowPickExisting || a.annotateUI.Tool == editor.AnnotateText) {
 						a.annotateUI.SelectedIdx = hitIdx
-						a.annotateUI.syncFromItem(it)
+						a.syncAnnotateFromItem(it)
 						a.annotateUI.EditingText = true
 						a.annotateUI.EditingIdx = hitIdx
 						a.annotateUI.TextAnchorX = it.X0
@@ -2623,7 +3022,7 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 					}
 					if allowPickExisting {
 						a.annotateUI.SelectedIdx = hitIdx
-						a.annotateUI.syncFromItem(it)
+						a.syncAnnotateFromItem(it)
 						a.annotateUI.moving = true
 						a.annotateUI.moveRecorded = false
 						a.annotateUI.moveLastNX = nx
@@ -2697,21 +3096,27 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 					return true
 				}
 
-				// Drag-to-draw geometric shape / pen / highlighter / mosaic
+				// Drag-to-draw geometric shape / pen / highlighter / mosaic / spotlight
 				a.annotateUI.SelectedIdx = -1
 				a.annotateUI.drawing = true
+				ex := a.annExtra()
+				draftOpacity := a.annotateUI.effectiveOpacity()
+				if a.annotateUI.Tool == editor.AnnotateSpotlight {
+					draftOpacity = ex.effectiveSpotlightDim()
+				}
 				a.annotateUI.draft = editor.Annotation{
-					Kind:        a.annotateUI.Tool,
-					X0:          nx,
-					Y0:          ny,
-					X1:          nx,
-					Y1:          ny,
-					Color:       a.annotateUI.currentColor(),
-					Width:       a.annotateUI.strokeWidthNorm(),
-					FillMode:    a.annotateUI.FillMode,
-					MosaicShape: a.annotateUI.MosaicShape,
-					MosaicMode:  a.annotateUI.MosaicMode,
-					Opacity:     a.annotateUI.effectiveOpacity(),
+					Kind:           a.annotateUI.Tool,
+					X0:             nx,
+					Y0:             ny,
+					X1:             nx,
+					Y1:             ny,
+					Color:          a.annotateUI.currentColor(),
+					Width:          a.annotateUI.strokeWidthNorm(),
+					FillMode:       a.annotateUI.FillMode,
+					MosaicShape:    a.annotateUI.MosaicShape,
+					MosaicMode:     a.annotateUI.MosaicMode,
+					SpotlightShape: ex.spotlightShape,
+					Opacity:        draftOpacity,
 				}
 				if a.annotateUI.Tool == editor.AnnotateHighlighter || a.annotateUI.Tool == editor.AnnotatePen ||
 					(a.annotateUI.Tool == editor.AnnotateMosaic && a.annotateUI.MosaicShape == editor.MosaicShapeBrush) {
@@ -2873,8 +3278,8 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 					sx0, sy0 := toLocalScr(a.annotateUI.draft.X0, a.annotateUI.draft.Y0)
 					switch a.annotateUI.draft.Kind {
 					case editor.AnnotateLine, editor.AnnotateArrow:
-						sx1, sy1 = editor.SnapLine45(sx0, sy0, sx1, sy1)
-					case editor.AnnotateRect, editor.AnnotateEllipse:
+						sx1, sy1 = snapLine15(sx0, sy0, sx1, sy1)
+					case editor.AnnotateRect, editor.AnnotateEllipse, editor.AnnotateSpotlight:
 						sx1, sy1 = editor.SnapSquareBox(sx0, sy0, sx1, sy1)
 					case editor.AnnotateMosaic:
 						if a.annotateUI.draft.MosaicShape != editor.MosaicShapeBrush {
@@ -3112,12 +3517,32 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 			return
 		}
 		p.Clip(clipBox, 0, func() {
+			// Group all Spotlight cutouts into one EvenOdd dimming pass so multiple focus zones combine cleanly.
+			var spotlights []editor.Annotation
+			for _, item := range a.Annotations.Items {
+				if item.Kind == editor.AnnotateSpotlight {
+					spotlights = append(spotlights, item)
+				}
+			}
+			if interactive && a.annotateUI.drawing && a.annotateUI.draft.Kind == editor.AnnotateSpotlight {
+				spotlights = append(spotlights, a.annotateUI.draft)
+			}
+			if len(spotlights) > 0 {
+				editor.PaintSpotlightGroup(p, fullBox, visCrop, spotlights)
+			}
+
 			mosaicSlot := 0
 			for i, item := range a.Annotations.Items {
 				if interactive && a.annotateUI.EditingText && i == a.annotateUI.EditingIdx {
 					continue
 				}
 				selected := interactive && i == a.annotateUI.SelectedIdx
+				if item.Kind == editor.AnnotateSpotlight {
+					if selected {
+						paintAnnotationLive(p, fullBox, visCrop, item, nil, true, false, myui.Rect{})
+					}
+					continue
+				}
 				var exactTextRect myui.Rect
 				if item.Kind == editor.AnnotateText {
 					tr := textRects[i]
@@ -3141,7 +3566,7 @@ func (a *AppUI) buildAnnotateStageView(c *myui.Context, dst myui.Rect, asset *de
 				a.annotateUI.mosaicPatches = a.annotateUI.mosaicPatches[:mosaicSlot]
 				a.deferDisposeBitmaps(retired...)
 			}
-			if interactive && a.annotateUI.drawing {
+			if interactive && a.annotateUI.drawing && a.annotateUI.draft.Kind != editor.AnnotateSpotlight {
 				var draftPatch *cachedMosaicPatch
 				if a.annotateUI.draft.Kind == editor.AnnotateMosaic {
 					draftPatch = a.getCachedMosaicPatch(-1, a.annotateUI.draft, true, gradedThumb)
@@ -3221,6 +3646,12 @@ func recipeGradeHash(rec editor.Recipe) uint64 {
 	mix(math.Float64bits(rec.Dehaze))
 	mix(math.Float64bits(rec.Sharpness))
 	mix(math.Float64bits(rec.Vignette))
+	mix(math.Float64bits(rec.Denoise))
+	mix(math.Float64bits(rec.Grain))
+	mix(math.Float64bits(rec.LUTIntensity))
+	for i := 0; i < len(rec.LUTPath); i++ {
+		mix(uint64(rec.LUTPath[i]))
+	}
 	mixCurve := func(ch editor.CurveChannel) {
 		knots := ch.NormalizedKnots()
 		mix(uint64(len(knots)))
@@ -3682,7 +4113,7 @@ func paintAnnotationLive(
 				p.Stroke(rect, myui.RGBA(255, 255, 255, 0.24), 4, 1)
 			}
 		}
-	} else {
+	} else if ann.Kind != editor.AnnotateSpotlight {
 		editor.PaintVectorAnnotation(p, box, visCrop, ann)
 	}
 
@@ -3717,7 +4148,7 @@ func paintAnnotationLive(
 			p.Stroke(selRect, ColorAccentCyan, 2, 1.2)
 			drawHandleDot(selRect.X+selRect.W, selRect.Y+selRect.H)
 		}
-	case editor.AnnotateRect, editor.AnnotateEllipse:
+	case editor.AnnotateRect, editor.AnnotateEllipse, editor.AnnotateSpotlight:
 		sx0, sy0 := toScr(math.Min(ann.X0, ann.X1), math.Min(ann.Y0, ann.Y1))
 		sx1, sy1 := toScr(math.Max(ann.X0, ann.X1), math.Max(ann.Y0, ann.Y1))
 		selRect := myui.Rect{X: sx0, Y: sy0, W: max(sx1-sx0, 2), H: max(sy1-sy0, 2)}

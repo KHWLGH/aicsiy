@@ -36,7 +36,7 @@ type AdjustUIState struct {
 	collapseDetail  bool
 
 	lightMode uint8 // 0 = Sliders, 1 = Tone Curve
-	colorMode uint8 // 0 = Global sliders, 1 = 6-Band HSL Mixer
+	colorMode uint8 // 0 = Global sliders, 1 = 8-Band HSL Mixer
 
 	autoActive    bool
 	preAutoRecipe editor.Recipe
@@ -49,7 +49,7 @@ type AdjustUIState struct {
 
 	curveChan     uint8 // 0 = Master RGB, 1 = Red, 2 = Green, 3 = Blue
 	curveDragKnot int   // -1 when idle
-	hslBand       int   // 0..5 (Red, Orange, Yellow, Green, Aqua, Blue)
+	hslBand       int   // 0..7 (Red, Orange, Yellow, Green, Aqua, Blue, Purple, Magenta)
 
 	presetCache presetThumbCache
 }
@@ -122,6 +122,57 @@ func (a *AppUI) ensurePresetThumbs(path string, thumb *image.NRGBA) *[presetCoun
 	pc.thumb = thumb
 	pc.valid = true
 	return &pc.bmps
+}
+
+// renderPresetPreviewNRGBA renders a crisp 96x64 live graded thumbnail for any Recipe (built-in or custom, including curves/HSL/LUT).
+func renderPresetPreviewNRGBA(base *image.NRGBA, rec editor.Recipe) *image.NRGBA {
+	if base == nil {
+		return nil
+	}
+	b := base.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	var curveLUT *editor.CurveLUT256
+	if rec.HasCurveEdits() {
+		built := editor.BuildCurveLUT256(rec)
+		curveLUT = &built
+	}
+	eval := editor.NewGradeEvaluator(rec, curveLUT)
+	if rec.HasLUTEdits() {
+		if lut, err := editor.LoadCubeLUTCached(rec.LUTPath); err == nil && lut != nil {
+			eval.WithLUT3D(lut, rec.LUTIntensity)
+		}
+	}
+	hasVig := math.Abs(rec.Vignette) > 0.05
+	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+	invW := 1.0 / float64(w)
+	invH := 1.0 / float64(h)
+	for y := 0; y < h; y++ {
+		v := (float64(y) + 0.5) * invH
+		rowOff := y * base.Stride
+		dstRow := y * dst.Stride
+		for x := 0; x < w; x++ {
+			off := rowOff + x*4
+			r := float64(base.Pix[off]) * (1.0 / 255.0)
+			g := float64(base.Pix[off+1]) * (1.0 / 255.0)
+			bVal := float64(base.Pix[off+2]) * (1.0 / 255.0)
+			aVal := base.Pix[off+3]
+
+			r, g, bVal = eval.Eval(r, g, bVal)
+			if hasVig {
+				u := (float64(x) + 0.5) * invW
+				r, g, bVal = editor.ApplyVignetteSRGB(r, g, bVal, u, v, rec.Vignette)
+			}
+			dOff := dstRow + x*4
+			dst.Pix[dOff] = uint8(clamp01F64(r)*255.0 + 0.5)
+			dst.Pix[dOff+1] = uint8(clamp01F64(g)*255.0 + 0.5)
+			dst.Pix[dOff+2] = uint8(clamp01F64(bVal)*255.0 + 0.5)
+			dst.Pix[dOff+3] = aVal
+		}
+	}
+	return dst
 }
 
 func clamp01F64(v float64) float64 {
@@ -558,7 +609,7 @@ func (a *AppUI) buildToneCurveEditor(c *myui.Context, hist cache.Histogram, draw
 func (a *AppUI) buildHSLMixerEditor(c *myui.Context) {
 	tr := a.tr()
 
-	bands := []struct {
+	bands := [editor.HSLBandCount]struct {
 		idx   int
 		label string
 		col   myui.Color
@@ -569,32 +620,34 @@ func (a *AppUI) buildHSLMixerEditor(c *myui.Context) {
 		{editor.HSLGreen, tr.ColorGreen, myui.Hex("#22C55E")},
 		{editor.HSLAqua, tr.ColorAqua, myui.Hex("#06B6D4")},
 		{editor.HSLBlue, tr.ColorBlue, myui.Hex("#3B82F6")},
+		{editor.HSLPurple, tr.ColorPurple, myui.Hex("#A855F7")},
+		{editor.HSLMagenta, tr.ColorMagenta, myui.Hex("#EC4899")},
 	}
 
 	sel := clampIntUI(a.adjustUI.hslBand, 0, editor.HSLBandCount-1)
 	a.adjustUI.hslBand = sel
 
-	// Clean Lightroom / Apple Photos row of 6 circular color swatches with concentric ring selection (zero square boxes)
-	myui.Row(c.Key("qe-hsl-swatches")).FillWidth().Justify(myui.SpaceBetween).AlignItems(myui.Center).Padding(2, 2).Children(func() {
+	// Clean Lightroom / Apple Photos row of 8 circular color swatches with concentric ring selection (zero square boxes)
+	myui.Row(c.Key("qe-hsl-swatches")).FillWidth().Justify(myui.SpaceBetween).AlignItems(myui.Center).Padding(2, 0).Children(func() {
 		for _, b := range bands {
 			b := b
 			act := sel == b.idx
 			mod := !a.Recipe.HSL[b.idx].IsZero()
 			sw := myui.Column(c.Key(fmt.Sprintf("qe-hsl-band-%d", b.idx))).
-				Width(32).Height(34).Gap(3).AlignItems(myui.Center).Justify(myui.Center).
+				Grow(1).Basis(0).MinWidth(0).Height(32).Gap(3).AlignItems(myui.Center).Justify(myui.Center).
 				Cursor(myui.CursorPointer).
 				Tooltip(b.label).
 				Label("HSL " + b.label)
 			hov := sw.Hovered()
 			sw.Children(func() {
-				ring := myui.Box(c).Size(24, 24).Radius(12).Center()
+				ring := myui.Box(c).Size(21, 21).Radius(10.5).Center()
 				if act {
 					ring.Border(1.75, ColorTextPrimary)
 				} else if hov {
 					ring.Border(1.25, ColorSwatchHoverRing)
 				}
 				ring.Children(func() {
-					dot := myui.Box(c).Size(15, 15).Radius(7.5).Background(b.col)
+					dot := myui.Box(c).Size(13, 13).Radius(6.5).Background(b.col)
 					if !act {
 						dot.Border(1, ColorSwatchRim)
 					}
