@@ -297,6 +297,11 @@ func (a *AppUI) buildTopBarFileIdentity(c *myui.Context, winW, maxW float32, tr 
 			myui.Text(c, counterStr).
 				FontSize(11).Font(FontMono).FontFeatures("tnum").TextColor(ColorTextMuted).NoWrap().Shrink(0)
 		}
+		if !a.isEditingMode() && curPath != "" && winW >= 680 {
+			if cm := st.CullingMark(curPath); !cm.IsZero() {
+				a.buildInlineCullingBadge(c, "topbar-cull-badge", cm)
+			}
+		}
 		if isArc && winW >= 860 {
 			badge := tr.ArchiveReadOnlyBadge
 			if st.Playlist.IsArchiveEncrypted() {

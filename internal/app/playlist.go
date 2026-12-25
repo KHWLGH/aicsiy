@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -156,6 +157,8 @@ const (
 	FilterRAW                        // Camera RAW formats (.cr2/.cr3/.nef/.arw/.dng/.raf/.orf/.rw2/.pef)
 	FilterAnimated                   // Animated formats (.gif/.apng, plus decoded multi-frame .webp/.avif)
 	FilterStatic                     // Static non-RAW images
+	FilterPicked                     // Session-flagged Pick images
+	FilterRated                      // Session-rated (>= 1 star) images
 )
 
 var rawExts = map[string]bool{
@@ -281,7 +284,14 @@ type Playlist struct {
 
 	filterKind      FilterKind
 	animatedPaths   map[string]bool
+	dims            map[string][2]int
+	dimsGen         uint64
+	DimsLookup      func(path string) (w, h int, ok bool)
+	CullingLookup   func(path string) CullingMark
+	CullingGen      func() uint64
 	filterGen       uint64
+	filterDimsGen   uint64
+	filterCullGen   uint64
 	filterCacheKind FilterKind
 	filterQuery     string
 	filterCache     []FilterMatch
@@ -1092,6 +1102,14 @@ func (p *Playlist) RenamePath(oldPath, newPath string) bool {
 					p.meta[newPath] = fm
 				}
 			}
+			if p.dims != nil {
+				oldKey := platform.PathKey(f)
+				if d, ok := p.dims[oldKey]; ok {
+					delete(p.dims, oldKey)
+					p.dims[platform.PathKey(newPath)] = d
+					p.dimsGen++
+				}
+			}
 			found = true
 			break
 		}
@@ -1577,7 +1595,7 @@ func (p *Playlist) FilterKind() FilterKind { return p.filterKind }
 
 // SetFilterKind updates the active media type filter and invalidates the cached filter slice.
 func (p *Playlist) SetFilterKind(kind FilterKind) {
-	if kind > FilterStatic {
+	if kind > FilterRated {
 		kind = FilterAll
 	}
 	if p.filterKind == kind {
@@ -1585,6 +1603,56 @@ func (p *Playlist) SetFilterKind(kind FilterKind) {
 	}
 	p.filterKind = kind
 	p.filterCache = nil
+}
+
+// SetDimensions records cached natural pixel dimensions (w, h) for path so resolution queries
+// (>4k, >2k, <1080p, w>2000, h>1000) evaluate in-memory with zero disk blocking.
+func (p *Playlist) SetDimensions(path string, w, h int) {
+	if p == nil || path == "" || w <= 0 || h <= 0 {
+		return
+	}
+	key := platform.PathKey(path)
+	if p.dims == nil {
+		p.dims = make(map[string][2]int)
+	}
+	want := [2]int{w, h}
+	if prev, ok := p.dims[key]; ok && prev == want {
+		return
+	}
+	p.dims[key] = want
+	p.dimsGen++
+	p.filterCache = nil
+}
+
+func (p *Playlist) lookupDimensions(path string) (w, h int, ok bool) {
+	if p == nil || path == "" {
+		return 0, 0, false
+	}
+	if p.DimsLookup != nil {
+		if lw, lh, lok := p.DimsLookup(path); lok && lw > 0 && lh > 0 {
+			return lw, lh, true
+		}
+	}
+	if len(p.dims) > 0 {
+		if d, found := p.dims[platform.PathKey(path)]; found && d[0] > 0 && d[1] > 0 {
+			return d[0], d[1], true
+		}
+	}
+	return 0, 0, false
+}
+
+func (p *Playlist) lookupCulling(path string) CullingMark {
+	if p == nil || p.CullingLookup == nil || path == "" {
+		return CullingMark{}
+	}
+	return p.CullingLookup(path)
+}
+
+func (p *Playlist) cullingGenNow() uint64 {
+	if p == nil || p.CullingGen == nil {
+		return 0
+	}
+	return p.CullingGen()
 }
 
 // SetAnimated records runtime-decoded animation status for container formats such as .webp / .avif
@@ -1611,6 +1679,12 @@ func (p *Playlist) matchesKind(path string, kind FilterKind) bool {
 	if kind == FilterAll {
 		return true
 	}
+	switch kind {
+	case FilterPicked:
+		return p.lookupCulling(path).Flag == MarkPick
+	case FilterRated:
+		return p.lookupCulling(path).Rating > 0
+	}
 	isRaw := IsRAWExt(path)
 	isAnim := IsAnimatedExt(path)
 	if len(p.animatedPaths) > 0 {
@@ -1630,12 +1704,237 @@ func (p *Playlist) matchesKind(path string, kind FilterKind) bool {
 	}
 }
 
+type cmpOp uint8
+
+const (
+	cmpNone cmpOp = iota
+	cmpGT
+	cmpGTE
+	cmpLT
+	cmpLTE
+	cmpEQ
+)
+
+func evalCmpInt(lhs int, op cmpOp, rhs int) bool {
+	switch op {
+	case cmpGT:
+		return lhs > rhs
+	case cmpGTE:
+		return lhs >= rhs
+	case cmpLT:
+		return lhs < rhs
+	case cmpLTE:
+		return lhs <= rhs
+	case cmpEQ:
+		return lhs == rhs
+	default:
+		return true
+	}
+}
+
+func evalCmpFloat(lhs float64, op cmpOp, rhs float64) bool {
+	switch op {
+	case cmpGT:
+		return lhs > rhs
+	case cmpGTE:
+		return lhs >= rhs
+	case cmpLT:
+		return lhs < rhs
+	case cmpLTE:
+		return lhs <= rhs
+	case cmpEQ:
+		return lhs == rhs
+	default:
+		return true
+	}
+}
+
+type resPreset uint8
+
+const (
+	resPresetNone resPreset = iota
+	resPreset720p
+	resPreset1080p
+	resPreset2K
+	resPreset4K
+	resPreset8K
+)
+
+type dimPred struct {
+	field  uint8 // 0=preset, 1=width, 2=height, 3=mp
+	op     cmpOp
+	preset resPreset
+	val    int
+	fval   float64
+}
+
+func (dp dimPred) matches(w, h int) bool {
+	if w <= 0 || h <= 0 {
+		return false
+	}
+	switch dp.field {
+	case 1:
+		return evalCmpInt(w, dp.op, dp.val)
+	case 2:
+		return evalCmpInt(h, dp.op, dp.val)
+	case 3:
+		mp := float64(int64(w)*int64(h)) / 1e6
+		return evalCmpFloat(mp, dp.op, dp.fval)
+	default:
+		longSide := max(w, h)
+		pixels := int64(w) * int64(h)
+		var minLong int
+		var minPixels int64
+		switch dp.preset {
+		case resPreset720p:
+			minLong, minPixels = 1280, 900_000
+		case resPreset1080p:
+			minLong, minPixels = 1920, 2_000_000
+		case resPreset2K:
+			minLong, minPixels = 2560, 3_500_000
+		case resPreset4K:
+			minLong, minPixels = 3840, 8_000_000
+		case resPreset8K:
+			minLong, minPixels = 7680, 32_000_000
+		default:
+			return false
+		}
+		meets := longSide >= minLong || pixels >= minPixels
+		switch dp.op {
+		case cmpGT, cmpGTE, cmpEQ:
+			return meets
+		case cmpLT, cmpLTE:
+			return !meets
+		default:
+			return false
+		}
+	}
+}
+
+type starPred struct {
+	op  cmpOp
+	val int
+}
+
+type flagFilter uint8
+
+const (
+	flagFilterAnyNone flagFilter = iota
+	flagFilterPick
+	flagFilterReject
+	flagFilterUnflagged
+	flagFilterAnyFlagged
+)
+
 type parsedFilterQuery struct {
 	includeExts map[string]struct{}
 	excludeExts map[string]struct{}
 	kind        FilterKind
 	hasKind     bool
+	dimPreds    []dimPred
+	starPreds   []starPred
+	flagFilter  flagFilter
 	terms       [][]rune
+}
+
+func parseLeadingCmpOp(s string) (cmpOp, string) {
+	switch {
+	case strings.HasPrefix(s, ">="):
+		return cmpGTE, s[2:]
+	case strings.HasPrefix(s, "<="):
+		return cmpLTE, s[2:]
+	case strings.HasPrefix(s, ">"):
+		return cmpGT, s[1:]
+	case strings.HasPrefix(s, "<"):
+		return cmpLT, s[1:]
+	case strings.HasPrefix(s, "="):
+		return cmpEQ, s[1:]
+	case strings.HasPrefix(s, ":"):
+		return cmpEQ, s[1:]
+	default:
+		return cmpNone, s
+	}
+}
+
+func parseResPresetToken(tok string) (dimPred, bool) {
+	op, rest := parseLeadingCmpOp(tok)
+	if op == cmpNone || rest == "" {
+		return dimPred{}, false
+	}
+	var pr resPreset
+	switch rest {
+	case "720p", "hd":
+		pr = resPreset720p
+	case "1080p", "fhd":
+		pr = resPreset1080p
+	case "2k", "qhd", "1440p":
+		pr = resPreset2K
+	case "4k", "uhd", "2160p":
+		pr = resPreset4K
+	case "8k", "4320p":
+		pr = resPreset8K
+	default:
+		return dimPred{}, false
+	}
+	return dimPred{field: 0, op: op, preset: pr}, true
+}
+
+func parseDimCompareToken(tok string) (dimPred, bool) {
+	var field uint8
+	var rest string
+	switch {
+	case strings.HasPrefix(tok, "width"):
+		field, rest = 1, tok[5:]
+	case strings.HasPrefix(tok, "height"):
+		field, rest = 2, tok[6:]
+	case strings.HasPrefix(tok, "w") && len(tok) > 1 && (tok[1] == '>' || tok[1] == '<' || tok[1] == '=' || tok[1] == ':'):
+		field, rest = 1, tok[1:]
+	case strings.HasPrefix(tok, "h") && len(tok) > 1 && (tok[1] == '>' || tok[1] == '<' || tok[1] == '=' || tok[1] == ':'):
+		field, rest = 2, tok[1:]
+	case strings.HasPrefix(tok, "mp") && len(tok) > 2 && (tok[2] == '>' || tok[2] == '<' || tok[2] == '=' || tok[2] == ':'):
+		field, rest = 3, tok[2:]
+	default:
+		return dimPred{}, false
+	}
+	op, numStr := parseLeadingCmpOp(rest)
+	if op == cmpNone || numStr == "" {
+		return dimPred{}, false
+	}
+	if field == 3 {
+		fv, err := strconv.ParseFloat(numStr, 64)
+		if err != nil || fv < 0 {
+			return dimPred{}, false
+		}
+		return dimPred{field: 3, op: op, fval: fv}, true
+	}
+	v, err := strconv.Atoi(numStr)
+	if err != nil || v < 0 {
+		return dimPred{}, false
+	}
+	return dimPred{field: field, op: op, val: v}, true
+}
+
+func parseStarToken(tok string) (starPred, bool) {
+	var rest string
+	switch {
+	case strings.HasPrefix(tok, "stars"):
+		rest = tok[5:]
+	case strings.HasPrefix(tok, "star"):
+		rest = tok[4:]
+	case strings.HasPrefix(tok, "rating"):
+		rest = tok[6:]
+	default:
+		return starPred{}, false
+	}
+	op, numStr := parseLeadingCmpOp(rest)
+	if op == cmpNone || numStr == "" {
+		return starPred{}, false
+	}
+	v, err := strconv.Atoi(numStr)
+	if err != nil || v < 0 || v > 5 {
+		return starPred{}, false
+	}
+	return starPred{op: op, val: v}, true
 }
 
 func parseFilterQuery(q string) parsedFilterQuery {
@@ -1662,6 +1961,17 @@ func parseFilterQuery(q string) parsedFilterQuery {
 					pq.excludeExts["."+e] = struct{}{}
 				}
 			}
+		case strings.HasPrefix(tok, "flag:") && len(tok) > 5:
+			switch tok[5:] {
+			case "pick", "picked", "p":
+				pq.flagFilter = flagFilterPick
+			case "reject", "rejected", "x":
+				pq.flagFilter = flagFilterReject
+			case "none", "unflagged", "u":
+				pq.flagFilter = flagFilterUnflagged
+			case "any":
+				pq.flagFilter = flagFilterAnyFlagged
+			}
 		case strings.HasPrefix(tok, "type:") || strings.HasPrefix(tok, "is:"):
 			val := tok[strings.IndexByte(tok, ':')+1:]
 			switch val {
@@ -1671,10 +1981,28 @@ func parseFilterQuery(q string) parsedFilterQuery {
 				pq.kind, pq.hasKind = FilterAnimated, true
 			case "static":
 				pq.kind, pq.hasKind = FilterStatic, true
+			case "pick", "picked":
+				pq.kind, pq.hasKind = FilterPicked, true
+			case "rated", "starred":
+				pq.kind, pq.hasKind = FilterRated, true
+			case "reject", "rejected":
+				pq.flagFilter = flagFilterReject
 			case "all":
 				pq.kind, pq.hasKind = FilterAll, true
 			}
 		default:
+			if dp, ok := parseResPresetToken(tok); ok {
+				pq.dimPreds = append(pq.dimPreds, dp)
+				continue
+			}
+			if dp, ok := parseDimCompareToken(tok); ok {
+				pq.dimPreds = append(pq.dimPreds, dp)
+				continue
+			}
+			if sp, ok := parseStarToken(tok); ok {
+				pq.starPreds = append(pq.starPreds, sp)
+				continue
+			}
 			pq.terms = append(pq.terms, []rune(tok))
 		}
 	}
@@ -1683,19 +2011,27 @@ func parseFilterQuery(q string) parsedFilterQuery {
 
 // Filter returns playlist items matching the active FilterKind and query.
 // Supports lightweight filter syntax such as "ext:cr3", "ext:jpg,png", "-ext:gif",
-// "type:raw", "type:animated", "type:static" alongside case-insensitive fuzzy filename matching.
-// Results are cached by (playlist generation, filter kind, query) so 10k-file folders do zero work per frame.
+// "type:raw", "type:animated", "type:static", ">4k", ">2k", "<1080p", "w>2000", "h>1000",
+// "star>=3", "flag:pick", "flag:reject" alongside case-insensitive fuzzy filename matching.
+// Results are cached by (playlist generation, dims gen, culling gen, filter kind, query) so
+// 10k-file folders do zero work per frame and zero disk blocking.
 func (p *Playlist) Filter(query string) []FilterMatch {
 	return p.FilterWithKind(query, p.filterKind)
 }
 
-// FilterWithKind filters playlist items by an explicit FilterKind and query (supporting "ext:cr3" light syntax).
+// FilterWithKind filters playlist items by an explicit FilterKind and query.
 func (p *Playlist) FilterWithKind(query string, kind FilterKind) []FilterMatch {
-	if kind > FilterStatic {
+	if kind > FilterRated {
 		kind = FilterAll
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
-	if p.filterCache != nil && p.filterGen == p.gen && p.filterCacheKind == kind && p.filterQuery == q {
+	cullGen := p.cullingGenNow()
+	if p.filterCache != nil &&
+		p.filterGen == p.gen &&
+		p.filterDimsGen == p.dimsGen &&
+		p.filterCullGen == cullGen &&
+		p.filterCacheKind == kind &&
+		p.filterQuery == q {
 		return p.filterCache
 	}
 	capacity := min(len(p.files), 64)
@@ -1704,7 +2040,7 @@ func (p *Playlist) FilterWithKind(query string, kind FilterKind) []FilterMatch {
 	}
 	out := make([]FilterMatch, 0, capacity)
 
-	if !strings.ContainsAny(q, ": \t") {
+	if !strings.ContainsAny(q, ": \t><=") {
 		pattern := []rune(q)
 		for i, path := range p.files {
 			if kind != FilterAll && !p.matchesKind(path, kind) {
@@ -1738,6 +2074,53 @@ func (p *Playlist) FilterWithKind(query string, kind FilterKind) []FilterMatch {
 					}
 				}
 			}
+			if pq.flagFilter != flagFilterAnyNone || len(pq.starPreds) > 0 {
+				mark := p.lookupCulling(path)
+				switch pq.flagFilter {
+				case flagFilterPick:
+					if mark.Flag != MarkPick {
+						continue
+					}
+				case flagFilterReject:
+					if mark.Flag != MarkReject {
+						continue
+					}
+				case flagFilterUnflagged:
+					if mark.Flag != MarkNone {
+						continue
+					}
+				case flagFilterAnyFlagged:
+					if mark.Flag == MarkNone {
+						continue
+					}
+				}
+				starsOK := true
+				for _, sp := range pq.starPreds {
+					if !evalCmpInt(int(mark.Rating), sp.op, sp.val) {
+						starsOK = false
+						break
+					}
+				}
+				if !starsOK {
+					continue
+				}
+			}
+			if len(pq.dimPreds) > 0 {
+				w, h, ok := p.lookupDimensions(path)
+				if !ok {
+					continue
+				}
+				dimsOK := true
+				for _, dp := range pq.dimPreds {
+					if !dp.matches(w, h) {
+						dimsOK = false
+						break
+					}
+				}
+				if !dimsOK {
+					continue
+				}
+			}
 			name := archive.DisplayName(path)
 			matched := true
 			for _, term := range pq.terms {
@@ -1752,6 +2135,8 @@ func (p *Playlist) FilterWithKind(query string, kind FilterKind) []FilterMatch {
 		}
 	}
 	p.filterGen = p.gen
+	p.filterDimsGen = p.dimsGen
+	p.filterCullGen = cullGen
 	p.filterCacheKind = kind
 	p.filterQuery = q
 	p.filterCache = out

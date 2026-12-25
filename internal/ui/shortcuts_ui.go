@@ -160,6 +160,32 @@ func (a *AppUI) shortcutActionTitle(id app.ShortcutID) string {
 		return tr.ScPrevFrame
 	case app.ShortcutNextFrame:
 		return tr.ScNextFrame
+	case app.ShortcutPixelInspector:
+		return tr.ScPixelInspector
+	case app.ShortcutQuickTriage:
+		return tr.ScQuickTriage
+	case app.ShortcutToggleDualPage:
+		return tr.ScToggleDualPage
+	case app.ShortcutCompareDiff:
+		return tr.ScCompareDiff
+	case app.ShortcutCullPick:
+		return tr.ScCullPick
+	case app.ShortcutCullReject:
+		return tr.ScCullReject
+	case app.ShortcutCullClear:
+		return tr.ScCullClear
+	case app.ShortcutCullRate0:
+		return tr.CullRateClear
+	case app.ShortcutCullRate1:
+		return fmt.Sprintf(tr.ScCullRateFmt, 1)
+	case app.ShortcutCullRate2:
+		return fmt.Sprintf(tr.ScCullRateFmt, 2)
+	case app.ShortcutCullRate3:
+		return fmt.Sprintf(tr.ScCullRateFmt, 3)
+	case app.ShortcutCullRate4:
+		return fmt.Sprintf(tr.ScCullRateFmt, 4)
+	case app.ShortcutCullRate5:
+		return fmt.Sprintf(tr.ScCullRateFmt, 5)
 	case app.ShortcutQuickEdit:
 		return tr.HintQuickEdit
 	case app.ShortcutCropTab:
@@ -438,12 +464,25 @@ func (a *AppUI) buildSettingsShortcutsPane(c *myui.Context, bodyW float32) {
 		app.ShortcutRefresh,
 		app.ShortcutTrashFile,
 		app.ShortcutPermDelete,
+		app.ShortcutPixelInspector,
+		app.ShortcutQuickTriage,
+		app.ShortcutToggleDualPage,
+		app.ShortcutCullPick,
+		app.ShortcutCullReject,
+		app.ShortcutCullClear,
+		app.ShortcutCullRate0,
+		app.ShortcutCullRate1,
+		app.ShortcutCullRate2,
+		app.ShortcutCullRate3,
+		app.ShortcutCullRate4,
+		app.ShortcutCullRate5,
 	}
 	compareGroup := []app.ShortcutID{
 		app.ShortcutCompareFocus,
 		app.ShortcutCompareSwap,
 		app.ShortcutCompareLayout,
 		app.ShortcutCompareSync,
+		app.ShortcutCompareDiff,
 	}
 	editGroup := []app.ShortcutID{
 		app.ShortcutQuickEdit,

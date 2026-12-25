@@ -132,9 +132,13 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 
 		var primaryLoading bool
 		if st.Compare.Active {
-			sA, aA, _ := st.CompareAsset(app.CompareSlotA)
-			sB, aB, _ := st.CompareAsset(app.CompareSlotB)
-			primaryLoading = (sA == cache.StateLoading && aA == nil) || (sB == cache.StateLoading && aB == nil)
+			for _, sl := range st.CompareActiveSlots() {
+				sSl, aSl, _ := st.CompareAsset(sl)
+				if sSl == cache.StateLoading && aSl == nil {
+					primaryLoading = true
+					break
+				}
+			}
 		} else {
 			curState, curAsset, _ := st.CurrentAsset()
 			primaryLoading = curState == cache.StateLoading && curAsset == nil
@@ -145,14 +149,25 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 			for idx := startIdx; idx <= lastIdx; idx++ {
 				idx := idx
 				p := st.Playlist.At(idx)
-				isCmpA := st.Compare.Active && st.Compare.SlotA.Path != "" && platform.EqualPath(p, st.Compare.SlotA.Path)
-				isCmpB := st.Compare.Active && st.Compare.SlotB.Path != "" && platform.EqualPath(p, st.Compare.SlotB.Path)
-				isCmpSlot := isCmpA || isCmpB
+				var cmpBadges []string
+				isCmpFocused := false
+				if st.Compare.Active {
+					for _, sl := range st.CompareActiveSlots() {
+						if sp := st.CompareSlotRef(sl).Path; sp != "" && platform.EqualPath(p, sp) {
+							cmpBadges = append(cmpBadges, compareSlotTag(sl))
+							if st.Compare.Focus == sl {
+								isCmpFocused = true
+							}
+						}
+					}
+				}
+				isCmpSlot := len(cmpBadges) > 0
 				active := idx == curIdx
 				if st.Compare.Active {
-					active = (st.Compare.Focus == app.CompareSlotA && isCmpA) || (st.Compare.Focus == app.CompareSlotB && isCmpB)
+					active = isCmpFocused
 				}
 				isCmpPartner := st.Compare.Active && isCmpSlot && !active
+				cullMark := st.CullingMark(p)
 				name := archive.DisplayName(p)
 
 				var bmp *myui.Bitmap
@@ -244,38 +259,58 @@ func (a *AppUI) buildDockedFilmstripBand(c *myui.Context, stageW float32, roamin
 					}
 				})
 
-				if isCmpSlot {
-					badge := "A"
-					badgeW := float32(16)
-					if isCmpA && isCmpB {
-						badge = "A·B"
-						badgeW = 26
-					} else if isCmpB {
-						badge = "B"
-					}
-					var bg, fg, bdr myui.Color
-					switch {
-					case active:
-						bg = ColorAccentCyan
-						fg = ColorAccentText
-						bdr = myui.RGBA(255, 255, 255, 0.28)
-					case !IsDarkTheme:
-						bg = myui.RGBA(24, 24, 27, 0.90)
-						fg = myui.Hex("#FFFFFF")
-						bdr = myui.RGBA(255, 255, 255, 0.22)
-					default:
-						bg = myui.RGBA(244, 244, 246, 0.92)
-						fg = myui.Hex("#18181B")
-						bdr = myui.RGBA(0, 0, 0, 0.16)
-					}
+				if isCmpSlot || !cullMark.IsZero() {
 					item.Children(func() {
-						myui.Box(c.Key("fs-cmp-badge-"+strconv.Itoa(idx))).
-							Absolute().Top(2).Left(2).Size(badgeW, 15).
-							Radius(4).Background(bg).Border(1, bdr).
-							Center().PassThrough().
-							Children(func() {
-								myui.Text(c, badge).Font(FontMono).FontSize(9.5).FontWeight(700).TextColor(fg).NoWrap()
-							})
+						if isCmpSlot {
+							badge := cmpBadges[0]
+							badgeW := float32(16)
+							if len(cmpBadges) >= 2 {
+								badge = cmpBadges[0] + "·" + cmpBadges[1]
+								badgeW = 26
+							}
+							var bg, fg, bdr myui.Color
+							switch {
+							case active:
+								bg = ColorAccentCyan
+								fg = ColorAccentText
+								bdr = myui.RGBA(255, 255, 255, 0.28)
+							case !IsDarkTheme:
+								bg = myui.RGBA(24, 24, 27, 0.90)
+								fg = myui.Hex("#FFFFFF")
+								bdr = myui.RGBA(255, 255, 255, 0.22)
+							default:
+								bg = myui.RGBA(244, 244, 246, 0.92)
+								fg = myui.Hex("#18181B")
+								bdr = myui.RGBA(0, 0, 0, 0.16)
+							}
+							myui.Box(c.Key("fs-cmp-badge-"+strconv.Itoa(idx))).
+								Absolute().Top(2).Left(2).Size(badgeW, 15).
+								Radius(4).Background(bg).Border(1, bdr).
+								Center().PassThrough().
+								Children(func() {
+									myui.Text(c, badge).Font(FontMono).FontSize(9.5).FontWeight(700).TextColor(fg).NoWrap()
+								})
+						}
+						if cullMark.Flag == app.MarkPick {
+							myui.Box(c.Key("fs-cull-flag-"+strconv.Itoa(idx))).
+								Absolute().Top(2).Right(2).Size(7, 7).Radius(3.5).
+								Background(colorCullPickDot).Border(1, myui.RGBA(0, 0, 0, 0.55)).
+								PassThrough()
+						} else if cullMark.Flag == app.MarkReject {
+							myui.Box(c.Key("fs-cull-flag-"+strconv.Itoa(idx))).
+								Absolute().Top(2).Right(2).Size(7, 7).Radius(3.5).
+								Background(colorCullRejectDot).Border(1, myui.RGBA(0, 0, 0, 0.55)).
+								PassThrough()
+						}
+						if cullMark.Rating > 0 {
+							myui.Box(c.Key("fs-cull-star-"+strconv.Itoa(idx))).
+								Absolute().Bottom(2).Right(2).Height(12).Padding(0, 3).
+								Radius(3).Background(colorCullPillBg).Center().PassThrough().
+								Children(func() {
+									myui.Text(c, "★"+strconv.Itoa(int(cullMark.Rating))).
+										Font(FontMono).FontSize(8).FontWeight(700).TextColor(colorCullStarFg).NoWrap()
+								})
+						}
 					})
 				}
 

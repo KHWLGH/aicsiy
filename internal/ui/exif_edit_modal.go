@@ -1,0 +1,583 @@
+package ui
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"aicsiy/internal/app"
+	"aicsiy/internal/archive"
+	"aicsiy/internal/imgmeta"
+	"aicsiy/internal/platform"
+
+	myui "github.com/egoist/mygo/ui"
+)
+
+var errEXIFEditUnavailable = errors.New("exif edit writer unavailable")
+
+// updateEditableEXIFFn persists edited basic EXIF metadata (DateTimeOriginal, Description, Artist, Copyright)
+// atomically to path without re-encoding pixels. Wired by integrator to editor.UpdateEditableEXIF.
+var updateEditableEXIFFn func(path, dateTime, desc, artist, copyright string) error = defaultUpdateEditableEXIF
+
+func defaultUpdateEditableEXIF(path, dateTime, desc, artist, copyright string) error {
+	return errEXIFEditUnavailable
+}
+
+type editableEXIFValues struct {
+	DateTimeOriginal string
+	Description      string
+	Artist           string
+	Copyright        string
+}
+
+type exifEditModalState struct {
+	open       bool
+	targetPath string
+	dateTime   string
+	desc       string
+	artist     string
+	copyright  string
+	errMsg     string
+	saving     bool
+}
+
+func (a *AppUI) exifEditModalOpen() bool {
+	return a.exifEdit.open
+}
+
+func (a *AppUI) closeEXIFEditModal() {
+	if a.exifEdit.saving {
+		return
+	}
+	a.exifEdit = exifEditModalState{}
+}
+
+func (a *AppUI) exifExtraForPath(path string) (editableEXIFValues, bool) {
+	if path == "" || len(a.exifExtraCache) == 0 {
+		return editableEXIFValues{}, false
+	}
+	v, ok := a.exifExtraCache[platform.PathKey(path)]
+	return v, ok
+}
+
+func (a *AppUI) setEXIFExtraForPath(path string, v editableEXIFValues) {
+	if path == "" {
+		return
+	}
+	if a.exifExtraCache == nil {
+		a.exifExtraCache = make(map[string]editableEXIFValues)
+	}
+	if len(a.exifExtraCache) >= 128 {
+		clear(a.exifExtraCache)
+	}
+	a.exifExtraCache[platform.PathKey(path)] = v
+}
+
+func (a *AppUI) invalidateEXIFExtra(path string) {
+	if path == "" || len(a.exifExtraCache) == 0 {
+		return
+	}
+	delete(a.exifExtraCache, platform.PathKey(path))
+}
+
+// openEXIFEditModal opens the compact Fluent 2 basic EXIF editor pre-filled from path.
+func (a *AppUI) openEXIFEditModal(target string) bool {
+	if a.saveInFlight.Load() {
+		a.pushToast(a.tr().SaveInProgressToast)
+		return false
+	}
+	if target == "" {
+		target = a.activeTargetPath()
+	}
+	if target == "" || archive.IsVirtualPath(target) || app.IsTempClipboardPath(target) || a.State.Playlist.IsArchive() {
+		a.pushToast(a.tr().ToastArchiveReadOnly)
+		return false
+	}
+	vals := readEditableEXIFFromFile(target)
+	if cached, ok := a.exifExtraForPath(target); ok {
+		if vals.DateTimeOriginal == "" {
+			vals.DateTimeOriginal = cached.DateTimeOriginal
+		}
+		if vals.Description == "" {
+			vals.Description = cached.Description
+		}
+		if vals.Artist == "" {
+			vals.Artist = cached.Artist
+		}
+		if vals.Copyright == "" {
+			vals.Copyright = cached.Copyright
+		}
+	}
+	a.dismissTransientPopovers()
+	a.exifEdit = exifEditModalState{
+		open:       true,
+		targetPath: target,
+		dateTime:   vals.DateTimeOriginal,
+		desc:       vals.Description,
+		artist:     vals.Artist,
+		copyright:  vals.Copyright,
+	}
+	return true
+}
+
+func (a *AppUI) submitEXIFEdit(c *myui.Context) {
+	s := &a.exifEdit
+	if !s.open || s.saving {
+		return
+	}
+	tr := a.tr()
+	st := a.State
+	target := s.targetPath
+	if target == "" || archive.IsVirtualPath(target) || st.Playlist.IsArchive() {
+		a.closeEXIFEditModal()
+		return
+	}
+	fn := updateEditableEXIFFn
+	if fn == nil {
+		s.errMsg = tr.ExifEditUnavailable
+		a.toastError(c, tr.ExifEditUnavailable)
+		return
+	}
+	dt := strings.TrimSpace(s.dateTime)
+	desc := strings.TrimSpace(s.desc)
+	artist := strings.TrimSpace(s.artist)
+	copyright := strings.TrimSpace(s.copyright)
+
+	finishUI := func(ctx *myui.Context, err error) {
+		a.exifEdit.saving = false
+		if err != nil {
+			msg := err.Error()
+			toastMsg := tr.ToastExifSaveFailed + msg
+			if errors.Is(err, errEXIFEditUnavailable) {
+				msg = tr.ExifEditUnavailable
+				toastMsg = tr.ExifEditUnavailable
+			}
+			a.exifEdit.errMsg = msg
+			if ctx != nil {
+				a.toastError(ctx, toastMsg)
+			} else {
+				a.pushToastError(toastMsg)
+			}
+			return
+		}
+		a.exifEdit = exifEditModalState{}
+		a.metaStore.Invalidate(target)
+		a.thumbStore.Invalidate(target)
+		a.invalidateThumbAlpha(target)
+		a.inspSpecCache.valid = false
+		if platform.EqualPath(st.Playlist.Current(), target) {
+			st.ReloadCurrentFile()
+		} else {
+			if st.Cache != nil {
+				st.Cache.Invalidate(target)
+			}
+			if st.OnFileReloaded != nil {
+				st.OnFileReloaded(target)
+			}
+		}
+		a.setEXIFExtraForPath(target, editableEXIFValues{
+			DateTimeOriginal: dt,
+			Description:      desc,
+			Artist:           artist,
+			Copyright:        copyright,
+		})
+		msg := fmt.Sprintf(tr.ToastExifSavedFmt, filepath.Base(target))
+		if ctx != nil {
+			ctx.Toast(msg)
+		} else {
+			a.pushToast(msg)
+		}
+	}
+
+	if st.Watcher != nil {
+		st.Watcher.SuppressPath(target, 2*time.Second)
+	}
+	if a.shellExtras() == nil && !a.asyncOffloadForce {
+		err := fn(target, dt, desc, artist, copyright)
+		finishUI(c, err)
+		return
+	}
+
+	s.saving = true
+	s.errMsg = ""
+	host := st.Host
+	go func() {
+		err := fn(target, dt, desc, artist, copyright)
+		if host != nil {
+			host.Update(func() {
+				finishUI(nil, err)
+			})
+		} else {
+			finishUI(nil, err)
+		}
+	}()
+}
+
+func (a *AppUI) buildEXIFEditModal(c *myui.Context) {
+	if !a.exifEdit.open {
+		return
+	}
+	tr := a.tr()
+	s := &a.exifEdit
+	winW, _ := c.Size()
+	name := filepath.Base(s.targetPath)
+
+	myui.Overlay(c, func() {
+		backdrop := myui.Column(c.Key("exif-edit-backdrop")).
+			Absolute().Fill().Center().Padding(24).
+			Background(ColorModalScrim).
+			Modal()
+
+		backdrop.Children(func() {
+			panel := myui.Column(c.Key("exif-edit-panel")).
+				Width(min(float32(448), max(winW-32, 300))).Clip().
+				Transition(myui.ElementTransition{
+					Duration: 120 * time.Millisecond,
+					Enter:    &myui.Motion{Y: 6},
+				}).
+				Role(myui.RoleDialog).
+				Label(tr.ExifEditTitle)
+			a.styleAcrylicSheet(panel, RadiusModal)
+
+			if !s.saving && (backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside()) {
+				a.closeEXIFEditModal()
+				return
+			}
+
+			panel.Children(func() {
+				myui.Column(c).FillWidth().Padding(18, 20, 14, 20).Gap(11).Children(func() {
+					myui.Row(c).FillWidth().Gap(8).AlignItems(myui.Center).Children(func() {
+						myui.Icon(c, IconEditPen).Size(14.5, 14.5).TextColor(ColorAccentBright).Shrink(0)
+						myui.Text(c, tr.ExifEditTitle).FontSize(14.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap()
+						myui.Text(c, name).Grow(1).MinWidth(0).FontSize(11.5).TextColor(ColorTextMuted).SingleLine().TruncateMiddle()
+					})
+
+					buildField := func(key, label, hint string, val *string, mono, autoFocus bool) {
+						myui.Column(c.Key("exif-field-" + key)).FillWidth().Gap(4).Children(func() {
+							myui.Text(c, label).FontSize(11.5).FontWeight(500).TextColor(ColorTextSecondary)
+							wrap := myui.Row(c.Key("exif-wrap-"+key)).
+								FillWidth().Height(34).Padding(0, 10).AlignItems(myui.Center).
+								Radius(RadiusInput).Background(ColorMatteTrackBg).Border(1, ColorControlBorder)
+							focused := false
+							wrap.Children(func() {
+								inp := myui.TextInputBase(c.Key("exif-inp-"+key), val).
+									Grow(1).MinWidth(0).FontSize(12.5).Padding(0).
+									Background(myui.Transparent).Border(0, myui.Transparent).
+									FocusRingColor(myui.Transparent).TextColor(ColorTextPrimary).
+									Placeholder(hint).Label(label)
+								if mono {
+									inp.Font(FontMono)
+								}
+								if autoFocus {
+									inp.AutoFocus()
+								}
+								focused = inp.Focused()
+								if inp.Submitted() {
+									a.submitEXIFEdit(c)
+								}
+							})
+							if focused {
+								wrap.Border(1, ColorAccentBorder)
+							}
+						})
+					}
+
+					buildField("dt", tr.ExifEditDateTimeLabel, tr.ExifEditDateTimeHint, &s.dateTime, true, true)
+					buildField("desc", tr.ExifEditDescLabel, tr.ExifEditDescHint, &s.desc, false, false)
+					buildField("artist", tr.ExifEditArtistLabel, tr.ExifEditArtistHint, &s.artist, false, false)
+					buildField("copyright", tr.ExifEditCopyrightLabel, tr.ExifEditCopyrightHint, &s.copyright, false, false)
+
+					if s.errMsg != "" {
+						myui.Text(c.Key("exif-edit-err"), s.errMsg).FontSize(11.5).LineHeight(1.35).TextColor(ColorDangerText)
+					}
+				})
+
+				myui.Box(c).FillWidth().Height(1).Background(ColorHairline).Shrink(0)
+
+				myui.Row(c.Key("exif-edit-footer")).FillWidth().MinHeight(50).Padding(10, 18).Justify(myui.End).Gap(8).
+					AlignItems(myui.Center).Background(ColorSheetFooterBg).Children(func() {
+					if studioDialogBtn(c, "exif-edit-cancel", tr.CancelBtn, "Esc", dialogBtnGhost).Clicked() {
+						a.closeEXIFEditModal()
+					}
+					saveBtn := studioDialogBtn(c, "exif-edit-save", tr.ExifEditSaveBtn, "Enter", dialogBtnPrimary)
+					if s.saving {
+						saveBtn.Opacity(0.55)
+					}
+					if !s.saving && saveBtn.Clicked() {
+						a.submitEXIFEdit(c)
+					}
+				})
+			})
+		})
+	})
+}
+
+// readEditableEXIFFromFile reads DateTimeOriginal, Description, Artist, and Copyright
+// from a local image file header (bounded read, zero pixel decode).
+func readEditableEXIFFromFile(path string) editableEXIFValues {
+	var out editableEXIFValues
+	f, err := os.Open(path)
+	if err != nil {
+		return out
+	}
+	defer f.Close()
+	var sz int64
+	if info, err := f.Stat(); err == nil {
+		sz = info.Size()
+	}
+	if fields, ok := imgmeta.Read(f, sz); ok {
+		if !fields.DateTime.IsZero() {
+			out.DateTimeOriginal = fields.DateTime.Format("2006-01-02 15:04:05")
+		}
+		out.Artist = strings.TrimSpace(fields.Artist)
+		out.Copyright = strings.TrimSpace(fields.Copyright)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return out
+	}
+	hdr, err := io.ReadAll(io.LimitReader(f, 512<<10))
+	if err != nil || len(hdr) < 12 {
+		return out
+	}
+	if desc, art, copyrt, dt := readDescriptionAndTextMeta(hdr); desc != "" || art != "" || copyrt != "" || dt != "" {
+		if out.Description == "" {
+			out.Description = desc
+		}
+		if out.Artist == "" {
+			out.Artist = art
+		}
+		if out.Copyright == "" {
+			out.Copyright = copyrt
+		}
+		if out.DateTimeOriginal == "" {
+			out.DateTimeOriginal = dt
+		}
+	}
+	return out
+}
+
+func readDescriptionAndTextMeta(raw []byte) (desc, artist, copyright, dt string) {
+	switch {
+	case len(raw) >= 4 && raw[0] == 0xFF && raw[1] == 0xD8:
+		if tiff := extractJPEGExifTIFF(raw); len(tiff) > 0 {
+			desc, artist, copyright = readTIFFEditableStrings(tiff)
+		}
+	case len(raw) >= 12 && bytes.Equal(raw[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}):
+		desc, artist, copyright, dt = readPNGTextAndExifStrings(raw)
+	case len(raw) >= 16 && bytes.Equal(raw[:4], []byte("RIFF")) && bytes.Equal(raw[8:12], []byte("WEBP")):
+		if tiff := extractWebPExifTIFF(raw); len(tiff) > 0 {
+			desc, artist, copyright = readTIFFEditableStrings(tiff)
+		}
+	case len(raw) >= 8 && ((raw[0] == 'I' && raw[1] == 'I') || (raw[0] == 'M' && raw[1] == 'M')):
+		desc, artist, copyright = readTIFFEditableStrings(raw)
+	}
+	return
+}
+
+func extractJPEGExifTIFF(raw []byte) []byte {
+	pos := 2
+	for pos+4 <= len(raw) {
+		if raw[pos] != 0xFF {
+			return nil
+		}
+		for pos < len(raw) && raw[pos] == 0xFF {
+			pos++
+		}
+		if pos >= len(raw) {
+			return nil
+		}
+		marker := raw[pos]
+		pos++
+		if marker == 0xDA || marker == 0xD9 {
+			return nil
+		}
+		if marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
+			continue
+		}
+		if pos+2 > len(raw) {
+			return nil
+		}
+		segLen := int(binary.BigEndian.Uint16(raw[pos : pos+2]))
+		if segLen < 2 || pos+segLen > len(raw) {
+			return nil
+		}
+		payload := raw[pos+2 : pos+segLen]
+		pos += segLen
+		if marker == 0xE1 && len(payload) > 6 && bytes.Equal(payload[:6], []byte("Exif\x00\x00")) {
+			return payload[6:]
+		}
+	}
+	return nil
+}
+
+func extractWebPExifTIFF(raw []byte) []byte {
+	pos := 12
+	for pos+8 <= len(raw) {
+		fourCC := string(raw[pos : pos+4])
+		sz := int(binary.LittleEndian.Uint32(raw[pos+4 : pos+8]))
+		end := pos + 8 + sz
+		if sz < 0 || end > len(raw) {
+			return nil
+		}
+		if fourCC == "EXIF" {
+			data := raw[pos+8 : end]
+			if len(data) > 6 && bytes.Equal(data[:6], []byte("Exif\x00\x00")) {
+				return data[6:]
+			}
+			return data
+		}
+		pos = end
+		if sz&1 == 1 {
+			pos++
+		}
+	}
+	return nil
+}
+
+func readPNGTextAndExifStrings(raw []byte) (desc, artist, copyright, dt string) {
+	pos := 8
+	for pos+12 <= len(raw) {
+		n := int(binary.BigEndian.Uint32(raw[pos : pos+4]))
+		typ := string(raw[pos+4 : pos+8])
+		next := pos + 12 + n
+		if n < 0 || next > len(raw) || next <= pos {
+			break
+		}
+		data := raw[pos+8 : pos+8+n]
+		switch typ {
+		case "eXIf":
+			d, a, cp := readTIFFEditableStrings(data)
+			if desc == "" {
+				desc = d
+			}
+			if artist == "" {
+				artist = a
+			}
+			if copyright == "" {
+				copyright = cp
+			}
+		case "tEXt":
+			if nul := bytes.IndexByte(data, 0); nul > 0 && nul+1 <= len(data) {
+				k := strings.ToLower(string(data[:nul]))
+				v := strings.TrimSpace(string(data[nul+1:]))
+				switch k {
+				case "description", "comment":
+					if desc == "" {
+						desc = v
+					}
+				case "author", "artist":
+					if artist == "" {
+						artist = v
+					}
+				case "copyright":
+					if copyright == "" {
+						copyright = v
+					}
+				case "creation time":
+					if dt == "" {
+						dt = v
+					}
+				}
+			}
+		case "iTXt":
+			if nul := bytes.IndexByte(data, 0); nul > 0 && nul+3 < len(data) {
+				k := strings.ToLower(string(data[:nul]))
+				compFlag := data[nul+1]
+				if compFlag == 0 {
+					rest := data[nul+3:]
+					if langEnd := bytes.IndexByte(rest, 0); langEnd >= 0 {
+						rest = rest[langEnd+1:]
+						if transEnd := bytes.IndexByte(rest, 0); transEnd >= 0 {
+							v := strings.TrimSpace(string(rest[transEnd+1:]))
+							switch k {
+							case "description", "comment":
+								if desc == "" {
+									desc = v
+								}
+							case "author", "artist":
+								if artist == "" {
+									artist = v
+								}
+							case "copyright":
+								if copyright == "" {
+									copyright = v
+								}
+							case "creation time":
+								if dt == "" {
+									dt = v
+								}
+							}
+						}
+					}
+				}
+			}
+		case "IEND":
+			return
+		}
+		pos = next
+	}
+	return
+}
+
+func readTIFFEditableStrings(tiff []byte) (desc, artist, copyright string) {
+	if len(tiff) < 14 {
+		return "", "", ""
+	}
+	var bo binary.ByteOrder
+	switch {
+	case tiff[0] == 'I' && tiff[1] == 'I' && tiff[2] == 0x2A && tiff[3] == 0x00:
+		bo = binary.LittleEndian
+	case tiff[0] == 'M' && tiff[1] == 'M' && tiff[2] == 0x00 && tiff[3] == 0x2A:
+		bo = binary.BigEndian
+	default:
+		return "", "", ""
+	}
+	ifdOff := int(bo.Uint32(tiff[4:8]))
+	if ifdOff < 8 || ifdOff+2 > len(tiff) {
+		return "", "", ""
+	}
+	count := int(bo.Uint16(tiff[ifdOff : ifdOff+2]))
+	off := ifdOff + 2
+	readASCII := func(cnt, valOff uint32, rawVal []byte) string {
+		if cnt == 0 || cnt > 65536 {
+			return ""
+		}
+		var b []byte
+		if cnt <= 4 {
+			b = rawVal[:cnt]
+		} else {
+			start := int(valOff)
+			end := start + int(cnt)
+			if start < 0 || end > len(tiff) {
+				return ""
+			}
+			b = tiff[start:end]
+		}
+		b = bytes.TrimRight(b, "\x00")
+		return strings.TrimSpace(string(b))
+	}
+	for i := 0; i < count && off+12 <= len(tiff); i++ {
+		tag := bo.Uint16(tiff[off : off+2])
+		typ := bo.Uint16(tiff[off+2 : off+4])
+		cnt := bo.Uint32(tiff[off+4 : off+8])
+		valOff := bo.Uint32(tiff[off+8 : off+12])
+		if typ == 2 { // ASCII
+			switch tag {
+			case 0x010E: // ImageDescription
+				desc = readASCII(cnt, valOff, tiff[off+8:off+12])
+			case 0x013B: // Artist
+				artist = readASCII(cnt, valOff, tiff[off+8:off+12])
+			case 0x8298: // Copyright
+				copyright = readASCII(cnt, valOff, tiff[off+8:off+12])
+			}
+		}
+		off += 12
+	}
+	return desc, artist, copyright
+}

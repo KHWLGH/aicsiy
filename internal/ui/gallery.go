@@ -200,6 +200,26 @@ func (a *AppUI) gallerySelectAll(matches []app.FilterMatch) {
 	a.gallerySelectRange(matches, 0, len(matches)-1, false)
 }
 
+// gallerySelectPaths replaces the multi-select set with the given paths.
+func (a *AppUI) gallerySelectPaths(paths []string) {
+	a.galleryClearSelection()
+	for _, p := range paths {
+		a.gallerySetSelected(p, true)
+	}
+}
+
+// galleryCullingTargets returns the multi-selected paths when >=1 is selected,
+// otherwise the currently focused match path.
+func (a *AppUI) galleryCullingTargets(matches []app.FilterMatch) []string {
+	if sel := a.gallerySelectionPaths(); len(sel) > 0 {
+		return sel
+	}
+	if a.gallerySelected >= 0 && a.gallerySelected < len(matches) {
+		return []string{matches[a.gallerySelected].Path}
+	}
+	return nil
+}
+
 // gallerySelectionPaths returns the multi-selected paths in playlist order.
 func (a *AppUI) gallerySelectionPaths() []string {
 	s := a.w2b()
@@ -656,12 +676,72 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 		}
 	}
 
-	galleryModalBlocked := a.confirmDeleteOpen || a.renameOpen || a.archivePwdOpen ||
-		a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 ||
-		st.SettingsOpen || st.PaletteOpen || a.triageModalOpen() || a.batchModalOpen()
+	extend := func(next int, shift bool) {
+		next = min(max(next, 0), len(matches)-1)
+		if shift {
+			anchor := ws.sel.anchor
+			if anchor < 0 || anchor >= len(matches) {
+				anchor = a.gallerySelected
+				ws.sel.anchor = anchor
+			}
+			a.gallerySelectRange(matches, anchor, next, false)
+		}
+		selectItem(next)
+	}
+
+	galleryModalBlocked := a.confirmDeleteOpen || a.confirmStripMetaOpen || a.renameOpen || a.archivePwdOpen ||
+		a.exifEditModalOpen() || a.ocrQRModalOpen() || a.wallpaper.open || a.savePrompt != savePromptNone ||
+		len(a.pendingOpenPaths) > 0 || st.SettingsOpen || st.PaletteOpen || a.triageModalOpen() || a.batchModalOpen()
 	if !galleryModalBlocked && !c.FocusTakesText() && len(matches) > 0 {
 		if c.Shortcut(myui.Cmd, myui.KeyA) || (myui.Cmd != myui.Ctrl && c.Shortcut(myui.Ctrl, myui.KeyA)) {
 			a.gallerySelectAll(matches)
+		}
+		switch {
+		case c.Shortcut(myui.Shift, myui.KeyRight):
+			extend(a.gallerySelected+1, true)
+		case c.Shortcut(0, myui.KeyRight):
+			extend(a.gallerySelected+1, false)
+		case c.Shortcut(myui.Shift, myui.KeyLeft):
+			extend(a.gallerySelected-1, true)
+		case c.Shortcut(0, myui.KeyLeft):
+			extend(a.gallerySelected-1, false)
+		case c.Shortcut(myui.Shift, myui.KeyDown):
+			extend(a.gallerySelected+cols, true)
+		case c.Shortcut(0, myui.KeyDown):
+			extend(a.gallerySelected+cols, false)
+		case c.Shortcut(myui.Shift, myui.KeyUp):
+			extend(a.gallerySelected-cols, true)
+		case c.Shortcut(0, myui.KeyUp):
+			extend(a.gallerySelected-cols, false)
+		case c.Shortcut(myui.Shift, myui.KeyHome):
+			extend(0, true)
+		case c.Shortcut(0, myui.KeyHome):
+			extend(0, false)
+		case c.Shortcut(myui.Shift, myui.KeyEnd):
+			extend(len(matches)-1, true)
+		case c.Shortcut(0, myui.KeyEnd):
+			extend(len(matches)-1, false)
+		case c.Shortcut(0, myui.KeyPageDown):
+			setPage(a.galleryPage + 1)
+		case c.Shortcut(0, myui.KeyPageUp):
+			setPage(a.galleryPage - 1)
+		}
+		if !c.ShortcutRepeated() {
+			for rating := 0; rating <= 5; rating++ {
+				k := myui.Key0 + myui.Key(rating)
+				if c.Shortcut(0, k) || c.Shortcut(myui.Cmd, k) || (myui.Cmd != myui.Ctrl && c.Shortcut(myui.Ctrl, k)) {
+					a.applyCullingRating(c, a.galleryCullingTargets(matches), rating)
+					break
+				}
+			}
+			switch {
+			case c.Shortcut(0, myui.KeyP) || a.matchShortcut(c, app.ShortcutCullPick, false):
+				a.applyCullingFlag(c, a.galleryCullingTargets(matches), app.MarkPick)
+			case c.Shortcut(0, myui.KeyX) || a.matchShortcut(c, app.ShortcutCullReject, false):
+				a.applyCullingFlag(c, a.galleryCullingTargets(matches), app.MarkReject)
+			case c.Shortcut(0, myui.KeyU) || a.matchShortcut(c, app.ShortcutCullClear, false):
+				a.clearCullingOnPaths(c, a.galleryCullingTargets(matches))
+			}
 		}
 	}
 
@@ -669,47 +749,11 @@ func (a *AppUI) buildGalleryOverlay(c *myui.Context) {
 		Fill().Padding(topBarHeight, 0, 0, 0).
 		Label(tr.GalleryTitle).
 		ObserveInput(func(ev myui.InputEvent) {
-			if a.confirmDeleteOpen || a.renameOpen || a.archivePwdOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 || st.SettingsOpen || st.PaletteOpen {
-				return
-			}
-			if a.triageModalOpen() || a.batchModalOpen() {
+			if galleryModalBlocked {
 				return
 			}
 			if ev.Kind == myui.InputKeyDown && len(matches) > 0 && !c.FocusTakesText() {
-				shift := ev.Mods&myui.Shift != 0
-				extend := func(next int) {
-					next = min(max(next, 0), len(matches)-1)
-					if shift {
-						anchor := ws.sel.anchor
-						if anchor < 0 || anchor >= len(matches) {
-							anchor = a.gallerySelected
-							ws.sel.anchor = anchor
-						}
-						a.gallerySelectRange(matches, anchor, next, false)
-					}
-					selectItem(next)
-				}
 				switch ev.Key {
-				case myui.KeyRight:
-					extend(a.gallerySelected + 1)
-				case myui.KeyLeft:
-					extend(a.gallerySelected - 1)
-				case myui.KeyDown:
-					extend(a.gallerySelected + cols)
-				case myui.KeyUp:
-					extend(a.gallerySelected - cols)
-				case myui.KeyPageDown:
-					setPage(a.galleryPage + 1)
-				case myui.KeyPageUp:
-					setPage(a.galleryPage - 1)
-				case myui.KeyHome:
-					extend(0)
-				case myui.KeyEnd:
-					extend(len(matches) - 1)
-				case myui.KeyA:
-					if ev.Mods&(myui.Ctrl|myui.Cmd|myui.Super) != 0 {
-						a.gallerySelectAll(matches)
-					}
 				case myui.KeyEnter:
 					a.openGalleryItem(matches[a.gallerySelected].Index)
 				case myui.KeyDelete:
@@ -955,6 +999,7 @@ func (a *AppUI) buildGalleryCard(
 	isCurrent := platform.EqualPath(m.Path, curPath)
 	isFocus := absPos == a.gallerySelected
 	isMulti := a.galleryIsSelected(m.Path)
+	cullMark := st.CullingMark(m.Path)
 
 	card := myui.Column(c.Key("gtile-" + strconv.Itoa(m.Index))).
 		Grow(1).Basis(0).MinWidth(0).Height(cardH).Padding(cardPad).Gap(cardGap).
@@ -971,6 +1016,9 @@ func (a *AppUI) buildGalleryCard(
 		card.Background(ColorSurfaceCardHover).Border(1, ColorControlHoverBorder)
 	default:
 		card.Background(ColorSettingsCardBg).Border(1, ColorSettingsCardBorder)
+	}
+	if cullMark.Flag == app.MarkReject && !isMulti && !isFocus && !hov {
+		card.Opacity(0.62)
 	}
 
 	if isFocus && a.galleryScrollNeed {
@@ -1010,6 +1058,34 @@ func (a *AppUI) buildGalleryCard(
 				Grow(1).MinWidth(0).FontSize(11).TextColor(ColorTextPrimary).
 				SingleLine().TruncateMiddle()
 		})
+		if cullMark.Flag == app.MarkPick {
+			myui.Box(c.Key("gcull-flag-"+strconv.Itoa(m.Index))).
+				Absolute().Top(cardPad+5).Left(cardPad+5).Size(17, 17).
+				Radius(5).Background(colorCullPickBg).Border(1, myui.RGBA(255, 255, 255, 0.35)).
+				Center().PassThrough().
+				Children(func() {
+					myui.Icon(c, IconCheck).Size(10, 10).TextColor(myui.Hex("#FFFFFF"))
+				})
+		} else if cullMark.Flag == app.MarkReject {
+			myui.Box(c.Key("gcull-flag-"+strconv.Itoa(m.Index))).
+				Absolute().Top(cardPad+5).Left(cardPad+5).Size(17, 17).
+				Radius(5).Background(colorCullRejectBg).Border(1, myui.RGBA(255, 255, 255, 0.35)).
+				Center().PassThrough().
+				Children(func() {
+					myui.Icon(c, IconWinClose).Size(9, 9).TextColor(myui.Hex("#FFFFFF"))
+				})
+		}
+		if cullMark.Rating > 0 {
+			myui.Box(c.Key("gcull-star-"+strconv.Itoa(m.Index))).
+				Absolute().Bottom(cardPad+cardLabelH+cardGap+4).Left(cardPad+5).
+				Height(16).Padding(0, 5).Radius(4).
+				Background(colorCullPillBg).Border(1, myui.RGBA(255, 255, 255, 0.14)).
+				Center().PassThrough().
+				Children(func() {
+					myui.Text(c, "★"+strconv.Itoa(int(cullMark.Rating))).
+						FontSize(9.5).Font(FontMono).FontWeight(700).TextColor(colorCullStarFg).NoWrap()
+				})
+		}
 		if isMulti {
 			myui.Box(c.Key("gsel-badge-"+strconv.Itoa(m.Index))).
 				Absolute().Top(cardPad+5).Right(cardPad+5).Size(18, 18).
@@ -1034,11 +1110,69 @@ func (a *AppUI) buildGalleryCard(
 	})
 }
 
+func (a *AppUI) buildGalleryCullingFilterSegment(c *myui.Context, tr *i18n.Strings, picks, rated int) {
+	st := a.State
+	curKind := st.Playlist.FilterKind()
+	track := myui.Row(c.Key("gtool-cull-filter-track")).
+		Height(26).Padding(2).Gap(2).Shrink(0).AlignItems(myui.Center).
+		Radius(RadiusControl).Background(ColorMatteTrackBg).Border(1, ColorControlBorder)
+	track.Children(func() {
+		opts := []struct {
+			kind  app.FilterKind
+			key   string
+			label string
+			count int
+			dot   myui.Color
+		}{
+			{app.FilterPicked, "gtool-filter-picked", tr.FilterPicked, picks, colorCullPickDot},
+			{app.FilterRated, "gtool-filter-rated", tr.FilterRated, rated, colorCullStarFg},
+		}
+		for _, o := range opts {
+			o := o
+			act := curKind == o.kind
+			btn := myui.Row(c.Key(o.key)).
+				Height(20).Padding(0, 8).Gap(4).AlignItems(myui.Center).Justify(myui.Center).
+				Cursor(myui.CursorPointer).Radius(RadiusSubControl).Label(o.label)
+			if act {
+				btn.Background(ColorSegmentedThumbBg)
+			} else if btn.Hovered() {
+				btn.Background(ColorChromeHoverBg)
+			}
+			fg := ColorTextMuted
+			weight := 500
+			if act || btn.Hovered() {
+				fg = ColorTextPrimary
+			}
+			if act {
+				weight = 600
+			}
+			btn.Children(func() {
+				myui.Box(c).Size(5.5, 5.5).Radius(3).Background(o.dot).Shrink(0)
+				txt := o.label
+				if o.count > 0 {
+					txt = fmt.Sprintf("%s %d", o.label, o.count)
+				}
+				myui.Text(c, txt).FontSize(11).FontWeight(weight).TextColor(fg).NoWrap()
+			})
+			if btn.Clicked() {
+				if act {
+					a.setGalleryFilterKind(app.FilterAll)
+				} else {
+					a.setGalleryFilterKind(o.kind)
+				}
+			}
+		}
+	})
+}
+
 // buildGalleryToolbar renders the slim Light Table toolbar: filter capsule (narrow windows),
+// culling filter capsules (Picked / Rated), one-click Picked -> Triage/Batch actions,
 // compact · standard · large density segmented control, and selection summary / select-all
 // (kept left-aligned so upper-right HUD toasts never occlude interactive controls).
 func (a *AppUI) buildGalleryToolbar(c *myui.Context, tr *i18n.Strings, winW, padX float32, matches []app.FilterMatch) {
+	st := a.State
 	selCount := a.gallerySelectedCount()
+	picks, _, rated := st.CullingCounts()
 	bar := myui.Row(c.Key("gallery-toolbar")).
 		FillWidth().Height(galleryToolbarHeight).Padding(6, padX, 4, padX).Gap(8).
 		AlignItems(myui.Center).Shrink(0)
@@ -1046,7 +1180,18 @@ func (a *AppUI) buildGalleryToolbar(c *myui.Context, tr *i18n.Strings, winW, pad
 		if winW < galleryFilterInTopBarMinW {
 			a.buildGalleryFilterSegment(c, tr, "gtool")
 		}
+		a.buildGalleryCullingFilterSegment(c, tr, picks, rated)
 		a.buildGalleryDensitySegment(c)
+		if picks > 0 {
+			if !st.Playlist.IsArchive() {
+				if galleryToolbarBtn(c, "gallery-triage-picks", fmt.Sprintf("%s (%d)", tr.GalleryTriagePicksBtn, picks), "M").Clicked() {
+					a.openTriageModalForPaths(st.PickedPaths())
+				}
+			}
+			if galleryToolbarBtn(c, "gallery-select-picks", tr.GallerySelectPicksBtn, "").Clicked() {
+				a.gallerySelectPaths(st.PickedPaths())
+			}
+		}
 		if selCount > 0 {
 			myui.Text(c.Key("gallery-sel-count"), fmt.Sprintf(tr.GallerySelectedFmt, selCount)).
 				FontSize(11.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
@@ -1302,6 +1447,13 @@ func (a *AppUI) buildGalleryBatchBar(c *myui.Context, tr *i18n.Strings, winW, bo
 					a.compareGallerySelection(paths)
 					return
 				}
+			} else if len(paths) >= 3 && len(paths) <= 4 {
+				if galleryBatchBtn(c, "gbatch-compare-quad", iconQuadGrid, tr.GalleryBatchCompareQuad, showLabels, false).Clicked() {
+					if a.compareGalleryQuad(paths) {
+						c.Toast(tr.ToastCompareQuadEntered)
+					}
+					return
+				}
 			}
 			if !readOnly {
 				if galleryBatchBtn(c, "gbatch-triage", IconFolder, tr.TriageTitle, showLabels, false).Clicked() {
@@ -1372,6 +1524,21 @@ func (a *AppUI) compareGallerySelection(paths []string) bool {
 	return st.EnterCompareWith(paths[1])
 }
 
+// compareGalleryQuad opens 3 or 4 selected images directly in 2×2 Quad Compare mode.
+func (a *AppUI) compareGalleryQuad(paths []string) bool {
+	st := a.State
+	if len(paths) < 3 || len(paths) > 4 {
+		return false
+	}
+	idx := st.Playlist.IndexOf(paths[0])
+	if idx >= 0 {
+		st.JumpTo(idx)
+	}
+	a.galleryClearSelection()
+	st.GalleryOpen = false
+	return st.EnterCompareQuad(paths)
+}
+
 // ---------------------------------------------------------------------------
 // Per-item quick context menu (gallery tiles & filmstrip thumbnails)
 // ---------------------------------------------------------------------------
@@ -1409,6 +1576,7 @@ func (a *AppUI) buildItemQuickMenu(c *myui.Context, menu myui.MenuParts, path st
 			}
 		}
 	}
+	a.buildCullingSubmenu(c, menu, a.itemQuickTargets(path))
 	ctxMenuSep(c)
 	if !virtual {
 		if ctxMenuItem(c, menu.Item(), IconCopy, tr.MenuCopyFile, "", false, false).Clicked() {

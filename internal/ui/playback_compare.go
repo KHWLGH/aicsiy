@@ -176,14 +176,15 @@ func (a *AppUI) togglePlayPause() bool {
 		return true
 	}
 	if st.Compare.Active {
+		slots := st.CompareActiveSlots()
 		_, primary, _ := st.CompareAsset(st.Compare.Focus)
-		otherSlot := app.CompareSlotB
-		if st.Compare.Focus == app.CompareSlotB {
-			otherSlot = app.CompareSlotA
-		}
-		_, other, _ := st.CompareAsset(otherSlot)
 		if primary == nil || primary.AnimDecoder == nil {
-			primary, other = other, primary
+			for _, sl := range slots {
+				if _, aSl, _ := st.CompareAsset(sl); aSl != nil && aSl.AnimDecoder != nil {
+					primary = aSl
+					break
+				}
+			}
 		}
 		if primary == nil || primary.AnimDecoder == nil {
 			return false
@@ -198,12 +199,16 @@ func (a *AppUI) togglePlayPause() bool {
 		} else {
 			player.Pause()
 		}
-		if st.Compare.SyncLock && other != nil && other.AnimDecoder != nil {
-			if op := other.EnsurePlayer(); op != nil {
-				if shouldPlay {
-					op.Play()
-				} else {
-					op.Pause()
+		if st.Compare.SyncLock {
+			for _, sl := range slots {
+				if _, other, _ := st.CompareAsset(sl); other != nil && other != primary && other.AnimDecoder != nil {
+					if op := other.EnsurePlayer(); op != nil {
+						if shouldPlay {
+							op.Play()
+						} else {
+							op.Pause()
+						}
+					}
 				}
 			}
 		}
@@ -230,18 +235,23 @@ func (a *AppUI) stepAnimOrPage(delta int) bool {
 		return false
 	}
 	if st.Compare.Active {
+		slots := st.CompareActiveSlots()
 		_, primary, _ := st.CompareAsset(st.Compare.Focus)
-		otherSlot := app.CompareSlotB
-		if st.Compare.Focus == app.CompareSlotB {
-			otherSlot = app.CompareSlotA
-		}
-		_, other, _ := st.CompareAsset(otherSlot)
 		if primary == nil || primary.AnimDecoder == nil {
-			primary, other = other, primary
+			for _, sl := range slots {
+				if _, aSl, _ := st.CompareAsset(sl); aSl != nil && aSl.AnimDecoder != nil {
+					primary = aSl
+					break
+				}
+			}
 		}
 		stepped := stepAnimAsset(primary, delta)
-		if stepped && st.Compare.SyncLock && other != nil && other.AnimDecoder != nil {
-			stepAnimAsset(other, delta)
+		if stepped && st.Compare.SyncLock {
+			for _, sl := range slots {
+				if _, other, _ := st.CompareAsset(sl); other != nil && other != primary && other.AnimDecoder != nil {
+					stepAnimAsset(other, delta)
+				}
+			}
 		}
 		return stepped
 	}
@@ -766,7 +776,7 @@ func (a *AppUI) cycleAnimSpeed(c *myui.Context) float64 {
 	st := a.State
 	speed := st.CycleAnimSpeed()
 	if st.Compare.Active {
-		for _, slot := range []app.CompareSlot{app.CompareSlotA, app.CompareSlotB} {
+		for _, slot := range st.CompareActiveSlots() {
 			if _, asset, _ := st.CompareAsset(slot); asset != nil && asset.AnimDecoder != nil {
 				syncAnimPlayerRate(asset.EnsurePlayer(), speed)
 			}

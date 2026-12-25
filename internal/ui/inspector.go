@@ -57,6 +57,7 @@ var (
 	exifRowKeys = [...]string{
 		"exif-row-0", "exif-row-1", "exif-row-2", "exif-row-3", "exif-row-4",
 		"exif-row-5", "exif-row-6", "exif-row-7", "exif-row-8", "exif-row-9",
+		"exif-row-10", "exif-row-11",
 	}
 	swatchKeys = [...]string{
 		"sw-0", "sw-1", "sw-2", "sw-3", "sw-4", "sw-5", "sw-6", "sw-7",
@@ -410,8 +411,13 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 						techBuf[nTech] = infoRowSpec{tr.SpecSoftware, rec.Meta.Software, false}
 						nTech++
 					}
-					if rec.Meta.Artist != "" {
-						techBuf[nTech] = infoRowSpec{tr.SpecArtist, rec.Meta.Artist, false}
+					exifExtra, hasExifExtra := a.exifExtraForPath(curPath)
+					artistVal := rec.Meta.Artist
+					if artistVal == "" && hasExifExtra {
+						artistVal = exifExtra.Artist
+					}
+					if artistVal != "" {
+						techBuf[nTech] = infoRowSpec{tr.SpecArtist, artistVal, false}
 						nTech++
 					}
 					if rec.Meta.ModTime != "" {
@@ -453,7 +459,7 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 					mono  bool
 					isGPS bool
 				}
-				var gearBuf [9]gearRowSpec
+				var gearBuf [12]gearRowSpec
 				nGear := 0
 				if rec.Meta.Camera != "" {
 					gearBuf[nGear] = gearRowSpec{label: tr.CameraLabel, val: rec.Meta.Camera}
@@ -479,8 +485,21 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 					gearBuf[nGear] = gearRowSpec{label: tr.SpecMetering, val: rec.Meta.MeteringMode}
 					nGear++
 				}
-				if rec.Meta.DateTaken != "" {
-					gearBuf[nGear] = gearRowSpec{label: tr.CapturedLabel, val: rec.Meta.DateTaken, mono: true}
+				exifExtra, hasExifExtra := a.exifExtraForPath(curPath)
+				dateTakenVal := rec.Meta.DateTaken
+				if dateTakenVal == "" && hasExifExtra {
+					dateTakenVal = exifExtra.DateTimeOriginal
+				}
+				if dateTakenVal != "" {
+					gearBuf[nGear] = gearRowSpec{label: tr.CapturedLabel, val: dateTakenVal, mono: true}
+					nGear++
+				}
+				if hasExifExtra && exifExtra.Description != "" {
+					gearBuf[nGear] = gearRowSpec{label: tr.SpecDescription, val: exifExtra.Description}
+					nGear++
+				}
+				if hasExifExtra && exifExtra.Copyright != "" && exifExtra.Copyright != rec.Meta.Artist {
+					gearBuf[nGear] = gearRowSpec{label: tr.SpecCopyright, val: exifExtra.Copyright}
 					nGear++
 				}
 				if rec.Meta.GPS != "" {
@@ -491,13 +510,36 @@ func (a *AppUI) buildInspectDrawer(c *myui.Context, drawerW float32) {
 					gearBuf[nGear] = gearRowSpec{label: tr.SpecGPSAlt, val: fmt.Sprintf("%.1f m", rec.Meta.GPSAlt), mono: true}
 					nGear++
 				}
-				if rec.Meta.HasEXIF || hasExposure || nGear > 0 {
+				canMutateEXIF := curPath != "" && !archive.IsVirtualPath(curPath) && !app.IsTempClipboardPath(curPath) && !st.Playlist.IsArchive()
+				hasEXIFBody := rec.Meta.HasEXIF || hasExposure || nGear > 0
+				if hasEXIFBody || canMutateEXIF {
 					myui.Box(c).FillWidth().Height(1).Background(ColorHairline)
 					myui.Column(c.Key("insp-exif-sec")).FillWidth().Gap(7).Children(func() {
-						myui.Row(c.Key("insp-exif-hdr")).FillWidth().AlignItems(myui.Center).Gap(6).Children(func() {
+						myui.Row(c.Key("insp-exif-hdr")).FillWidth().AlignItems(myui.Center).Gap(4).Children(func() {
 							inspectorSectionHeading(c, tr.ExifHeading)
 							myui.Spacer(c)
-							if curPath != "" && !archive.IsVirtualPath(curPath) && !app.IsTempClipboardPath(curPath) && !st.Playlist.IsArchive() {
+							if canMutateEXIF {
+								editBtn := myui.Box(c.Key("insp-edit-exif-btn")).
+									Size(22, 22).Center().
+									Radius(RadiusSubControl).
+									Transition(myui.ElementTransition{Duration: 95 * time.Millisecond, Colors: true}).
+									Cursor(myui.CursorPointer).
+									Tooltip(tr.ExifEditTip).
+									Label(tr.ExifEditTitle)
+								ehov := editBtn.Hovered()
+								efg := ColorTextMuted
+								if ehov {
+									editBtn.Background(ColorChromeHoverBg)
+									efg = ColorTextPrimary
+								}
+								editBtn.Children(func() {
+									myui.Icon(c, IconEditPen).Size(11.5, 11.5).TextColor(efg)
+								})
+								if editBtn.Clicked() {
+									a.openEXIFEditModal(curPath)
+								}
+							}
+							if canMutateEXIF && hasEXIFBody {
 								stripBtn := myui.Row(c.Key("insp-strip-meta-btn")).
 									Height(22).Padding(0, 7).Gap(4).AlignItems(myui.Center).
 									Radius(RadiusSubControl).

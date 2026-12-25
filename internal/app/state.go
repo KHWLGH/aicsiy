@@ -184,15 +184,17 @@ type State struct {
 	SettingsPath       string
 	OSLangTags         []string
 
-	// Daily-driver browsing modes: Slideshow, Reading Layout, Animation Speed, Triage Undo & Live Directory Watcher
-	SlideshowActive bool
-	SlideshowPaused bool
-	ReadingLayout   ReadingLayout
-	AnimSpeed       float64
-	TriageUndo      *platform.TriageUndoStack
-	Watcher         *DirWatcher
-	OnFileReloaded  func(path string)
-	OnFileRenamed   func(oldPath, newPath string)
+	// Daily-driver browsing modes: Slideshow, Reading Layout, Animation Speed, Triage Undo, Session Culling & Live Directory Watcher
+	SlideshowActive       bool
+	SlideshowPaused       bool
+	ReadingLayout         ReadingLayout
+	AnimSpeed             float64
+	TriageUndo            *platform.TriageUndoStack
+	CullingMarks          *CullingMarks
+	Watcher               *DirWatcher
+	OnFileReloaded        func(path string)
+	OnFileRenamed         func(oldPath, newPath string)
+	OnColorProfileChanged func()
 
 	// Last stage dimensions (DIPs) captured during render for keyboard-triggered zooms.
 	StageW float32
@@ -227,12 +229,15 @@ type State struct {
 	navDir              int // +1 forward / -1 backward browsing momentum for asymmetric prefetch
 	openGen             atomic.Uint64
 	pageGen             atomic.Uint64
+	colorProfileGen     atomic.Uint64
 	refreshBusy         atomic.Bool
 	openHydrating       atomic.Bool
 	hasPendingHydrate   atomic.Bool
 	showFilmstripMirror atomic.Bool
 	activePathKey       atomic.Pointer[string]
 	compareOtherPathKey atomic.Pointer[string]
+	compareSlotCPathKey atomic.Pointer[string]
+	compareSlotDPathKey atomic.Pointer[string]
 	fitMaxSide          atomic.Int32
 	fullNeighbor        atomic.Bool
 	hydrateMu           sync.Mutex
@@ -247,19 +252,29 @@ func (s *State) syncNotifyMirrors() {
 	if s.Compare.Active {
 		k1 := platform.PathKey(s.CompareFocusedPath())
 		k2 := platform.PathKey(s.CompareOtherPath())
+		k3 := ""
+		k4 := ""
+		full := s.Settings.DefaultActual || !s.Compare.SlotA.Viewport.FitMode || !s.Compare.SlotB.Viewport.FitMode
+		if s.Compare.Layout == CompareQuad {
+			k1 = platform.PathKey(s.Compare.SlotA.Path)
+			k2 = platform.PathKey(s.Compare.SlotB.Path)
+			k3 = platform.PathKey(s.Compare.SlotC.Path)
+			k4 = platform.PathKey(s.Compare.SlotD.Path)
+			full = full || !s.Compare.SlotC.Viewport.FitMode || !s.Compare.SlotD.Viewport.FitMode
+		}
 		s.activePathKey.Store(&k1)
 		s.compareOtherPathKey.Store(&k2)
-		s.fullNeighbor.Store(s.Settings.DefaultActual || !s.Compare.SlotA.Viewport.FitMode || !s.Compare.SlotB.Viewport.FitMode)
+		s.compareSlotCPathKey.Store(&k3)
+		s.compareSlotDPathKey.Store(&k4)
+		s.fullNeighbor.Store(full)
 		return
 	}
 	k := platform.PathKey(s.Playlist.Current())
 	empty := ""
 	s.activePathKey.Store(&k)
 	s.compareOtherPathKey.Store(&empty)
-	if s.Compare.Active {
-		s.fullNeighbor.Store(s.Settings.DefaultActual || !s.Compare.SlotA.Viewport.FitMode || !s.Compare.SlotB.Viewport.FitMode)
-		return
-	}
+	s.compareSlotCPathKey.Store(&empty)
+	s.compareSlotDPathKey.Store(&empty)
 	s.fullNeighbor.Store(s.Settings.DefaultActual || (s.Settings.LockZoom && !s.Viewport.FitMode && !s.Viewport.FitWidthMode))
 }
 
@@ -278,7 +293,11 @@ func (s *State) SyncFitProxyHint(stageW, stageH float32, dpi float64) {
 		s.fitMaxSide.Store(int32(phys))
 	}
 	if s.Compare.Active {
-		s.fullNeighbor.Store(s.Settings.DefaultActual || !s.Compare.SlotA.Viewport.FitMode || !s.Compare.SlotB.Viewport.FitMode)
+		full := s.Settings.DefaultActual || !s.Compare.SlotA.Viewport.FitMode || !s.Compare.SlotB.Viewport.FitMode
+		if s.Compare.Layout == CompareQuad {
+			full = full || !s.Compare.SlotC.Viewport.FitMode || !s.Compare.SlotD.Viewport.FitMode
+		}
+		s.fullNeighbor.Store(full)
 		return
 	}
 	s.fullNeighbor.Store(s.Settings.DefaultActual || (s.Settings.LockZoom && !s.Viewport.FitMode && !s.Viewport.FitWidthMode))
@@ -304,28 +323,54 @@ func (s *State) shouldNotifyAssetReady(path string) bool {
 		if o := s.compareOtherPathKey.Load(); o != nil && *o != "" && *o == pk {
 			return true
 		}
+		if c := s.compareSlotCPathKey.Load(); c != nil && *c != "" && *c == pk {
+			return true
+		}
+		if d := s.compareSlotDPathKey.Load(); d != nil && *d != "" && *d == pk {
+			return true
+		}
 		return false
 	}
 	return true
+}
+
+func (s *State) bindPlaylistHooks() {
+	if s == nil || s.Playlist == nil {
+		return
+	}
+	s.Playlist.DimsLookup = func(path string) (int, int, bool) {
+		return s.lookupPathDims(path)
+	}
+	s.Playlist.CullingLookup = func(path string) CullingMark {
+		return s.CullingMark(path)
+	}
+	s.Playlist.CullingGen = func() uint64 {
+		if s.CullingMarks == nil {
+			return 0
+		}
+		return s.CullingMarks.Gen()
+	}
 }
 
 // NewState initializes a new State with a directional momentum prefetch pool (2 ahead, 1 behind).
 func NewState(host WindowHost) *State {
 	defCfg := DefaultSettings()
 	s := &State{
-		Host:       host,
-		Playlist:   NewPlaylist(),
-		Viewport:   NewViewport(),
-		Mode:       ModeInspect,
-		EditTab:    EditTabAdjust,
-		CropActive: false,
-		ThemeMode:  defCfg.ThemeMode,
-		SystemDark: true,
-		Settings:   defCfg,
-		AnimSpeed:  1.0,
-		TriageUndo: platform.NewTriageUndoStack(32),
-		navDir:     1,
+		Host:         host,
+		Playlist:     NewPlaylist(),
+		Viewport:     NewViewport(),
+		Mode:         ModeInspect,
+		EditTab:      EditTabAdjust,
+		CropActive:   false,
+		ThemeMode:    defCfg.ThemeMode,
+		SystemDark:   true,
+		Settings:     defCfg,
+		AnimSpeed:    1.0,
+		TriageUndo:   platform.NewTriageUndoStack(32),
+		CullingMarks: NewCullingMarks(),
+		navDir:       1,
 	}
+	s.bindPlaylistHooks()
 	s.showFilmstripMirror.Store(defCfg.ShowFilmstrip)
 	workers := min(max(runtime.GOMAXPROCS(0)/4, 1), 2)
 	rawPreview := func(ctx context.Context, path string) (*decoder.Asset, error) {
@@ -336,6 +381,11 @@ func NewState(host WindowHost) *State {
 		return decoder.OpenRAWPreview(ctx, path)
 	}
 	s.Cache = cache.NewRingCache(2, workers, decoder.Decode, func(path string) {
+		if st, asset, _ := s.Cache.Get(path); st == cache.StateReady && asset != nil {
+			if sw, sh := asset.SourceDimensions(); sw > 0 && sh > 0 {
+				s.SetPageDims(path, sw, sh)
+			}
+		}
 		if s.OnAssetReady != nil {
 			s.OnAssetReady(path)
 		}
@@ -380,6 +430,10 @@ func (s *State) ApplySettings() {
 	s.Compare.SlotA.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
 	s.Compare.SlotB.Viewport.Pixelated = s.Settings.Pixelated
 	s.Compare.SlotB.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
+	s.Compare.SlotC.Viewport.Pixelated = s.Settings.Pixelated
+	s.Compare.SlotC.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
+	s.Compare.SlotD.Viewport.Pixelated = s.Settings.Pixelated
+	s.Compare.SlotD.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
 	radiance.SetColorManagementEnabled(s.Settings.ColorManagement)
 	archive.SetCustomCLI(s.Settings.ArchiveCLIPath)
 	archive.SetEncodingOverride(s.Settings.ArchiveEncoding)
@@ -682,7 +736,7 @@ func (s *State) ToggleDualPage() ReadingLayout {
 	return s.ReadingLayout
 }
 
-// SetPageDims records known natural pixel dimensions for path (optional fast hint for DualPagePair spread checks).
+// SetPageDims records known natural pixel dimensions for path (optional fast hint for DualPagePair & resolution filters).
 func (s *State) SetPageDims(path string, w, h int) {
 	if path == "" || w <= 0 || h <= 0 {
 		return
@@ -694,17 +748,14 @@ func (s *State) SetPageDims(path string, w, h int) {
 	}
 	s.pageDims[key] = [2]int{w, h}
 	s.pageDimsMu.Unlock()
+	if s.Playlist != nil {
+		s.Playlist.SetDimensions(path, w, h)
+	}
 }
 
-func (s *State) lookupPageDims(index int) (w, h int, ok bool) {
-	p := s.Playlist.At(index)
+func (s *State) lookupPathDims(p string) (w, h int, ok bool) {
 	if p == "" {
 		return 0, 0, false
-	}
-	if s.Cache != nil {
-		if st, asset, _ := s.Cache.Get(p); st == cache.StateReady && asset != nil && asset.Width > 0 && asset.Height > 0 {
-			return asset.Width, asset.Height, true
-		}
 	}
 	s.pageDimsMu.RLock()
 	dims, found := s.pageDims[platform.PathKey(p)]
@@ -712,7 +763,21 @@ func (s *State) lookupPageDims(index int) (w, h int, ok bool) {
 	if found && dims[0] > 0 && dims[1] > 0 {
 		return dims[0], dims[1], true
 	}
+	if s.Cache != nil {
+		if st, asset, _ := s.Cache.Get(p); st == cache.StateReady && asset != nil {
+			if sw, sh := asset.SourceDimensions(); sw > 0 && sh > 0 {
+				return sw, sh, true
+			}
+			if asset.Width > 0 && asset.Height > 0 {
+				return asset.Width, asset.Height, true
+			}
+		}
+	}
 	return 0, 0, false
+}
+
+func (s *State) lookupPageDims(index int) (w, h int, ok bool) {
+	return s.lookupPathDims(s.Playlist.At(index))
 }
 
 // DualPagePair computes the left/right playlist indices to render for playlist index in dual-page mode.
@@ -900,6 +965,13 @@ func (s *State) reconcileCompareSlotsAfterPlaylistChange() {
 		s.Compare.SlotB.Path = alt
 		s.Compare.SlotB.Viewport = newCompareViewport(s.Viewport)
 	}
+	for _, sl := range []CompareSlot{CompareSlotC, CompareSlotD} {
+		ref := s.CompareSlotRef(sl)
+		if ref.Path != "" && s.Playlist.IndexOf(ref.Path) < 0 {
+			ref.Path = ""
+			ref.Viewport = newCompareViewport(s.Viewport)
+		}
+	}
 }
 
 func (s *State) finishRefresh(changed, activeRemoved bool) bool {
@@ -930,12 +1002,24 @@ func (s *State) reloadWatchedFile() {
 	}
 }
 
+// ColorProfileGen returns a monotonically increasing generation bumped whenever display ICC / color management reloads.
+func (s *State) ColorProfileGen() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.colorProfileGen.Load()
+}
+
 func (s *State) ReloadColorManagedImages() {
 	if s.Mode != ModeInspect {
 		s.pendingColorReload = true
 		return
 	}
+	s.colorProfileGen.Add(1)
 	s.Cache.Clear()
+	if s.OnColorProfileChanged != nil {
+		s.OnColorProfileChanged()
+	}
 	s.ReloadCurrentFile()
 }
 
@@ -946,11 +1030,10 @@ func (s *State) ReloadCurrentFile() {
 	}
 	s.pageGen.Add(1)
 	if s.Compare.Active {
-		if s.Compare.SlotA.Path != "" {
-			s.Cache.Invalidate(s.Compare.SlotA.Path)
-		}
-		if s.Compare.SlotB.Path != "" {
-			s.Cache.Invalidate(s.Compare.SlotB.Path)
+		for _, sl := range s.CompareActiveSlots() {
+			if p := s.CompareSlotRef(sl).Path; p != "" {
+				s.Cache.Invalidate(p)
+			}
 		}
 	}
 	if cur != "" {
@@ -972,8 +1055,12 @@ func (s *State) RestorePrefetch() {
 
 // ReloadSDRCache evicts SDR entries while preserving HDR entries, then restores active/compare prefetch slots.
 func (s *State) ReloadSDRCache() {
+	s.colorProfileGen.Add(1)
 	if s.Cache != nil {
 		s.Cache.InvalidateSDR()
+	}
+	if s.OnColorProfileChanged != nil {
+		s.OnColorProfileChanged()
 	}
 	s.syncPrefetch()
 }
@@ -1096,6 +1183,9 @@ func (s *State) RenameCurrent(newBaseName string) (string, error) {
 	s.clearPendingHydration()
 	s.Cache.RenameReady(cur, dst)
 	s.Playlist.RenamePath(cur, dst)
+	if s.CullingMarks != nil {
+		s.CullingMarks.Rename(cur, dst)
+	}
 	if s.OnFileRenamed != nil {
 		s.OnFileRenamed(cur, dst)
 	}
@@ -2004,12 +2094,25 @@ func (s *State) syncPrefetch() {
 		focusedPath := s.CompareFocusedPath()
 		otherPath := s.CompareOtherPath()
 		s.Cache.SetPinnedPath(otherPath)
-		paths := make([]string, 0, 6)
-		if focusedPath != "" {
-			paths = append(paths, focusedPath)
+		paths := make([]string, 0, 8)
+		addUnique := func(p string) {
+			if p == "" {
+				return
+			}
+			for _, ex := range paths {
+				if platform.EqualPath(ex, p) {
+					return
+				}
+			}
+			paths = append(paths, p)
 		}
-		if otherPath != "" && !platform.EqualPath(otherPath, focusedPath) {
-			paths = append(paths, otherPath)
+		addUnique(focusedPath)
+		if s.Compare.Layout == CompareQuad {
+			for _, sl := range []CompareSlot{CompareSlotA, CompareSlotB, CompareSlotC, CompareSlotD} {
+				addUnique(s.CompareSlotRef(sl).Path)
+			}
+		} else {
+			addUnique(otherPath)
 		}
 		anchorIdx := s.Playlist.IndexOf(focusedPath)
 		if anchorIdx < 0 {
@@ -2023,7 +2126,7 @@ func (s *State) syncPrefetch() {
 					idx = ((idx % n) + n) % n
 				}
 				if p := s.Playlist.At(idx); p != "" {
-					paths = append(paths, p)
+					addUnique(p)
 				}
 			}
 		}
@@ -2220,6 +2323,10 @@ func (s *State) CloseImage() {
 	s.SlideshowActive = false
 	s.SlideshowPaused = false
 	s.Playlist = NewPlaylist()
+	s.bindPlaylistHooks()
+	if s.CullingMarks != nil {
+		s.CullingMarks.ClearAll()
+	}
 	s.Playlist.SetSort(s.Settings.SortMode, s.Settings.SortDesc)
 	s.syncNotifyMirrors()
 	s.syncWatcher()
@@ -2230,6 +2337,10 @@ func (s *State) CloseImage() {
 	s.Compare.SlotA.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
 	s.Compare.SlotB.Viewport.Pixelated = s.Settings.Pixelated
 	s.Compare.SlotB.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
+	s.Compare.SlotC.Viewport.Pixelated = s.Settings.Pixelated
+	s.Compare.SlotC.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
+	s.Compare.SlotD.Viewport.Pixelated = s.Settings.Pixelated
+	s.Compare.SlotD.Viewport.NoUpscaleFit = s.Settings.FitNoUpscale
 	s.Cache.Clear()
 	if s.Host != nil {
 		s.Host.SetTitle("aicsiy — All I Can See Is You")
@@ -2282,6 +2393,9 @@ func (s *State) ToggleLang() {
 func (s *State) RemovePathFromPlaylist(path string) {
 	if s.Watcher != nil {
 		s.Watcher.MarkDirSynced(2 * time.Second)
+	}
+	if s.CullingMarks != nil {
+		s.CullingMarks.Clear(path)
 	}
 	_, hasMore, activeRemoved := s.Playlist.RemovePath(path)
 	if !hasMore {

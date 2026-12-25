@@ -507,6 +507,52 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			},
 		},
 		{
+			id: "cmd-compare-quad", title: tr.CompareQuadTip,
+			keywords: "compare quad 2x2 four grid select 对比 四图 网格 选片", needsImage: true,
+			run: func(c *myui.Context) {
+				if st.Compare.Active {
+					a.setCompareLayout(app.CompareQuad, st.StageW, st.StageH, st.ActiveInsets())
+					c.Toast(tr.ToastCompareQuadEntered)
+				} else if st.EnterCompareQuad(nil) {
+					c.Toast(tr.ToastCompareQuadEntered)
+				}
+			},
+		},
+		{
+			id: "cmd-cull-pick", title: tr.CmdCullPick, shortcut: a.scLabel(app.ShortcutCullPick),
+			keywords: "cull pick flag select star 挑片 精选 旗标 标记", needsImage: true,
+			run: func(c *myui.Context) {
+				if p := a.activeTargetPath(); p != "" {
+					a.applyCullingFlag(c, []string{p}, app.MarkPick)
+				}
+			},
+		},
+		{
+			id: "cmd-cull-reject", title: tr.CmdCullReject, shortcut: a.scLabel(app.ShortcutCullReject),
+			keywords: "cull reject flag discard 挑片 淘汰 旗标 标记", needsImage: true,
+			run: func(c *myui.Context) {
+				if p := a.activeTargetPath(); p != "" {
+					a.applyCullingFlag(c, []string{p}, app.MarkReject)
+				}
+			},
+		},
+		{
+			id: "cmd-cull-clear", title: tr.CmdCullClear, shortcut: a.scLabel(app.ShortcutCullClear),
+			keywords: "cull clear unflag mark 挑片 清除 取消 旗标 标记", needsImage: true,
+			run: func(c *myui.Context) {
+				if p := a.activeTargetPath(); p != "" {
+					a.clearCullingOnPaths(c, []string{p})
+				}
+			},
+		},
+		{
+			id: "cmd-edit-exif", title: tr.CmdEditExif,
+			keywords: "exif edit metadata datetime description artist copyright 编辑 元数据 拍摄时间 描述 作者 版权", needsImage: true,
+			run: func(_ *myui.Context) {
+				a.openEXIFEditModal(a.activeTargetPath())
+			},
+		},
+		{
 			id: "cmd-pixel-inspector", title: tr.CmdPixelInspector, shortcut: a.scLabel(app.ShortcutPixelInspector),
 			keywords: "pixel inspector loupe eyedropper color picker ruler measure 像素 取色 放大镜 标尺 测距", needsImage: true,
 			run: func(c *myui.Context) {
@@ -654,19 +700,15 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		allCmds = append(allCmds,
 			paletteEntry{
 				id: "cmd-compare-focus", title: tr.CmdCompareSwitchFocus, shortcut: a.scLabel(app.ShortcutCompareFocus),
-				keywords: "compare focus slot a b switch 对比 焦点 切换 槽位", needsImage: true,
+				keywords: "compare focus slot a b c d switch 对比 焦点 切换 槽位", needsImage: true,
 				run: func(c *myui.Context) {
-					nextSlot := app.CompareSlotB
-					if st.Compare.Focus == app.CompareSlotB {
-						nextSlot = app.CompareSlotA
-					}
-					st.SetCompareFocus(nextSlot)
+					nextSlot := st.CycleCompareFocus()
 					c.Toast(fmt.Sprintf(tr.ToastCompareFocusFmt, compareSlotTag(nextSlot)))
 				},
 			},
 			paletteEntry{
 				id: "cmd-compare-layout", title: tr.CmdCompareToggleLayout, shortcut: a.scLabel(app.ShortcutCompareLayout),
-				keywords: "compare layout side by side split curtain top bottom 对比 并排 卷帘 上下", needsImage: true,
+				keywords: "compare layout side by side split curtain top bottom quad 2x2 对比 并排 卷帘 上下 四图", needsImage: true,
 				run: func(_ *myui.Context) {
 					a.toggleCompareLayout(st.StageW, st.StageH, st.ActiveInsets())
 				},

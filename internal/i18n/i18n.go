@@ -1073,6 +1073,60 @@ type Strings struct {
 	ArchiveEncBig5              string
 	ArchiveEncEUCKR             string
 	ArchiveEncCP437             string
+
+	// Wave 3A: Session Culling (Pick/Reject/Stars), Filter Capsules & Syntax
+	FilterPicked              string
+	FilterRated               string
+	CullingSubmenu            string
+	CullPick                  string
+	CullReject                string
+	CullClear                 string
+	CullRateClear             string
+	CullRateStarsFmt          string
+	GalleryTriagePicksBtn     string
+	GallerySelectPicksBtn     string
+	ToastCullPicked           string
+	ToastCullRejected         string
+	ToastCullCleared          string
+	ToastCullRatedFmt         string
+	ToastCullRatingCleared    string
+	ScCullPick                string
+	ScCullReject              string
+	ScCullClear               string
+	ScCullRateFmt             string
+	CmdCullPick               string
+	CmdCullReject             string
+	CmdCullClear              string
+
+	// Wave 3A: Quad 2x2 Compare Mode
+	CompareQuadTip            string
+	CompareSwitchToQuad       string
+	GalleryBatchCompareQuad   string
+	CompareReplaceSlotFmt     string
+	CompareRemoveSlotFmt      string
+	CompareInspectSlot        string
+	ToastCompareQuadEntered   string
+	ToastCompareSlotRemoved   string
+
+	// Wave 3A: Basic EXIF Editor Modal
+	ExifEditBtn               string
+	ExifEditTip               string
+	ExifEditTitle             string
+	ExifEditDateTimeLabel     string
+	ExifEditDateTimeHint      string
+	ExifEditDescLabel         string
+	ExifEditDescHint          string
+	ExifEditArtistLabel       string
+	ExifEditArtistHint        string
+	ExifEditCopyrightLabel    string
+	ExifEditCopyrightHint     string
+	ExifEditSaveBtn           string
+	ExifEditUnavailable       string
+	ToastExifSavedFmt         string
+	ToastExifSaveFailed       string
+	CmdEditExif               string
+	SpecDescription           string
+	SpecCopyright             string
 }
 
 var zhStrings = Strings{
@@ -2074,6 +2128,60 @@ var zhStrings = Strings{
 	ArchiveEncBig5:              "繁体中文 (Big5)",
 	ArchiveEncEUCKR:             "韩文 (EUC-KR)",
 	ArchiveEncCP437:             "西文 DOS (CP437)",
+
+	// Wave 3A: Session Culling (Pick/Reject/Stars), Filter Capsules & Syntax
+	FilterPicked:              "已选精选",
+	FilterRated:               "已打星",
+	CullingSubmenu:            "挑片标记",
+	CullPick:                  "标为精选 (Pick)",
+	CullReject:                "标为淘汰 (Reject)",
+	CullClear:                 "清除标记",
+	CullRateClear:             "清除星级 (0)",
+	CullRateStarsFmt:          "%d 星",
+	GalleryTriagePicksBtn:     "精选归档",
+	GallerySelectPicksBtn:     "选中精选",
+	ToastCullPicked:           "已标为精选 (Pick)",
+	ToastCullRejected:         "已标为淘汰 (Reject)",
+	ToastCullCleared:          "已清除挑片标记",
+	ToastCullRatedFmt:         "已评为 %d 星",
+	ToastCullRatingCleared:    "已清除星级评分",
+	ScCullPick:                "挑片：标为精选",
+	ScCullReject:              "挑片：标为淘汰",
+	ScCullClear:               "挑片：清除标记",
+	ScCullRateFmt:             "挑片：评为 %d 星",
+	CmdCullPick:               "挑片：标为精选 (Pick)",
+	CmdCullReject:             "挑片：标为淘汰 (Reject)",
+	CmdCullClear:              "挑片：清除当前标记",
+
+	// Wave 3A: Quad 2x2 Compare Mode
+	CompareQuadTip:            "四图 2×2 网格对比",
+	CompareSwitchToQuad:       "切换为四图 2×2 对比",
+	GalleryBatchCompareQuad:   "四图对比",
+	CompareReplaceSlotFmt:     "替换 %s 图...",
+	CompareRemoveSlotFmt:      "移除 %s 图",
+	CompareInspectSlot:        "在检查器中查看",
+	ToastCompareQuadEntered:   "已进入四图 2×2 选片对比（Q 切焦点，Esc 退出）",
+	ToastCompareSlotRemoved:   "已移除槽位 %s",
+
+	// Wave 3A: Basic EXIF Editor Modal
+	ExifEditBtn:               "编辑",
+	ExifEditTip:               "编辑基础 EXIF 信息（拍摄时间、描述、作者、版权）",
+	ExifEditTitle:             "编辑 EXIF 元数据",
+	ExifEditDateTimeLabel:     "拍摄时间",
+	ExifEditDateTimeHint:      "YYYY-MM-DD HH:MM:SS（留空保持或清空）",
+	ExifEditDescLabel:         "描述 / 备注",
+	ExifEditDescHint:          "输入图像说明或拍摄备注...",
+	ExifEditArtistLabel:       "作者",
+	ExifEditArtistHint:        "输入摄影师或创作者名称...",
+	ExifEditCopyrightLabel:    "版权",
+	ExifEditCopyrightHint:     "例如 © 2026 Author Name",
+	ExifEditSaveBtn:           "保存修改",
+	ExifEditUnavailable:       "当前构建尚未接入 EXIF 无损写回模块",
+	ToastExifSavedFmt:         "已更新 EXIF 信息：%s",
+	ToastExifSaveFailed:       "更新 EXIF 失败：",
+	CmdEditExif:               "编辑当前图片基础 EXIF 信息...",
+	SpecDescription:           "图像描述",
+	SpecCopyright:             "版权声明",
 }
 
 var enStrings = Strings{
@@ -3075,6 +3183,60 @@ var enStrings = Strings{
 	ArchiveEncBig5:              "Chinese Traditional (Big5)",
 	ArchiveEncEUCKR:             "Korean (EUC-KR)",
 	ArchiveEncCP437:             "Western DOS (CP437)",
+
+	// Wave 3A: Session Culling (Pick/Reject/Stars), Filter Capsules & Syntax
+	FilterPicked:              "Picked",
+	FilterRated:               "Rated",
+	CullingSubmenu:            "Culling Mark",
+	CullPick:                  "Flag as Pick",
+	CullReject:                "Flag as Reject",
+	CullClear:                 "Clear Mark",
+	CullRateClear:             "Clear Rating (0)",
+	CullRateStarsFmt:          "%d Stars",
+	GalleryTriagePicksBtn:     "Triage Picks",
+	GallerySelectPicksBtn:     "Select Picks",
+	ToastCullPicked:           "Flagged as Pick",
+	ToastCullRejected:         "Flagged as Reject",
+	ToastCullCleared:          "Cleared culling mark",
+	ToastCullRatedFmt:         "Rated %d stars",
+	ToastCullRatingCleared:    "Cleared star rating",
+	ScCullPick:                "Culling: Flag as Pick",
+	ScCullReject:              "Culling: Flag as Reject",
+	ScCullClear:               "Culling: Clear Mark",
+	ScCullRateFmt:             "Culling: Rate %d Stars",
+	CmdCullPick:               "Culling: Flag Current Image as Pick",
+	CmdCullReject:             "Culling: Flag Current Image as Reject",
+	CmdCullClear:              "Culling: Clear Current Mark",
+
+	// Wave 3A: Quad 2x2 Compare Mode
+	CompareQuadTip:            "2×2 Quad Compare",
+	CompareSwitchToQuad:       "Switch to 2×2 Quad",
+	GalleryBatchCompareQuad:   "Quad Compare",
+	CompareReplaceSlotFmt:     "Replace Image %s...",
+	CompareRemoveSlotFmt:      "Remove Image %s",
+	CompareInspectSlot:        "View in Inspector",
+	ToastCompareQuadEntered:   "Entered 2×2 Quad Compare (Q to switch focus, Esc to exit)",
+	ToastCompareSlotRemoved:   "Removed slot %s",
+
+	// Wave 3A: Basic EXIF Editor Modal
+	ExifEditBtn:               "Edit",
+	ExifEditTip:               "Edit basic EXIF metadata (Date Taken, Description, Artist, Copyright)",
+	ExifEditTitle:             "Edit EXIF Metadata",
+	ExifEditDateTimeLabel:     "Date Taken",
+	ExifEditDateTimeHint:      "YYYY-MM-DD HH:MM:SS",
+	ExifEditDescLabel:         "Description",
+	ExifEditDescHint:          "Add image description or notes...",
+	ExifEditArtistLabel:       "Artist",
+	ExifEditArtistHint:        "Photographer or creator name...",
+	ExifEditCopyrightLabel:    "Copyright",
+	ExifEditCopyrightHint:     "e.g. © 2026 Author Name",
+	ExifEditSaveBtn:           "Save EXIF",
+	ExifEditUnavailable:       "Lossless EXIF writer is not connected in this build",
+	ToastExifSavedFmt:         "Updated EXIF metadata: %s",
+	ToastExifSaveFailed:       "Failed to update EXIF: ",
+	CmdEditExif:               "Edit Basic EXIF Metadata...",
+	SpecDescription:           "Description",
+	SpecCopyright:             "Copyright",
 }
 
 // Get returns the full localized string table for lang.

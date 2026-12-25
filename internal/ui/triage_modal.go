@@ -76,12 +76,19 @@ func (a *AppUI) openTriageModalForPaths(paths []string) {
 	a.openTriageModal(paths)
 }
 
-// openQuickTriage is the M-shortcut entry point: gallery multi-selection when present, else the current image.
+// openQuickTriage is the M-shortcut entry point: gallery multi-selection when present,
+// all picked images when viewing the Picked filter in Gallery, else the current image.
 func (a *AppUI) openQuickTriage() {
 	if a.State.GalleryOpen {
 		if sel := a.gallerySelectionPaths(); len(sel) > 0 {
 			a.openTriageModal(sel)
 			return
+		}
+		if a.State.Playlist.FilterKind() == app.FilterPicked {
+			if picks := a.State.PickedPaths(); len(picks) > 0 {
+				a.openTriageModal(picks)
+				return
+			}
 		}
 	}
 	a.openTriageModal(nil)

@@ -110,6 +110,9 @@ type AppUI struct {
 	ocrQR          OCRQRModalState
 	confirmStripMetaOpen bool
 	confirmStripMetaPath string
+	exifEdit             exifEditModalState
+	exifExtraCache       map[string]editableEXIFValues
+	lastColorProfileGen  uint64
 	recentMu        sync.RWMutex
 	recentItems     []platform.RecentItem
 	recentLoaded    bool
@@ -467,20 +470,23 @@ func (a *AppUI) handleGPUGeneration(gen uint64) bool {
 			a.State.Cache.DrainEvicted()
 		}
 		if a.State.Compare.Active {
-			if a.State.Compare.SlotA.Path != "" {
-				a.State.Cache.Invalidate(a.State.Compare.SlotA.Path)
-			}
-			if a.State.Compare.SlotB.Path != "" {
-				a.State.Cache.Invalidate(a.State.Compare.SlotB.Path)
+			for _, sl := range a.State.CompareActiveSlots() {
+				if p := a.State.CompareSlotRef(sl).Path; p != "" {
+					a.State.Cache.Invalidate(p)
+				}
 			}
 			a.State.ReloadCurrentFile()
 			a.State.RestorePrefetch()
 			if a.State.OnFileReloaded != nil {
-				if p := a.State.Compare.SlotA.Path; p != "" {
-					a.State.OnFileReloaded(p)
-				}
-				if p := a.State.Compare.SlotB.Path; p != "" && !platform.EqualPath(p, a.State.Compare.SlotA.Path) {
-					a.State.OnFileReloaded(p)
+				seen := make(map[string]bool, 4)
+				for _, sl := range a.State.CompareActiveSlots() {
+					if p := a.State.CompareSlotRef(sl).Path; p != "" {
+						k := platform.PathKey(p)
+						if !seen[k] {
+							seen[k] = true
+							a.State.OnFileReloaded(p)
+						}
+					}
 				}
 			}
 		} else {
@@ -517,6 +523,11 @@ func (a *AppUI) clearGraderAssetRefs() {
 	}
 	if a.compareGrader != nil {
 		a.compareGrader.ClearAssetRefs()
+	}
+	for _, g := range a.compareUI.quadGraders {
+		if g != nil {
+			g.ClearAssetRefs()
+		}
 	}
 }
 
@@ -627,7 +638,7 @@ func (a *AppUI) trimCacheToActive(c *myui.Context, shrinkThumbs bool) {
 			}
 			if shrinkThumbs && !a.isEditingMode() {
 				maxSide := a.State.FitProxyMaxSide()
-				for _, slot := range []app.CompareSlot{app.CompareSlotA, app.CompareSlotB} {
+				for _, slot := range a.State.CompareActiveSlots() {
 					if a.State.CompareSlotRef(slot).Viewport.FitMode {
 						if _, asset, _ := a.State.CompareAsset(slot); asset != nil && !asset.IsFitProxy() {
 							asset.DemoteToFitProxy(maxSide)
@@ -776,12 +787,75 @@ func (a *AppUI) effectiveLayoutStageW(stageW float32) float32 {
 	return stageW
 }
 
-// PrecompileStartupShaders kicks off concurrent Kage->HLSL + DXBC disk-cache/D3DCompile
-// precompilation for the two lightweight Frame-1 shaders (Fluent 2 acrylic & viewer presentation)
-// on background goroutines so Win32/D3D11 window creation overlaps warmup with zero Frame-1 stall.
+var (
+	startupShadersOnce     sync.Once
+	startupShadersDone     = make(chan struct{})
+	acrylicCompiledCheckFn = acrylicShaderCompiled
+)
+
+// PrecompileStartupShaders kicks off concurrent shader initialization for the two lightweight
+// Frame-1 shaders (Fluent 2 acrylic & viewer presentation) on background goroutines and closes
+// startupShadersDone immediately when done (zero polling on precompiled DXBC hits).
 func PrecompileStartupShaders() {
-	go ensureAcrylicShader()
-	go editor.PrecompilePresentShader()
+	startupShadersOnce.Do(func() {
+		go func() {
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				ensureAcrylicShader()
+			}()
+			go func() {
+				defer wg.Done()
+				editor.PrecompilePresentShader()
+			}()
+			wg.Wait()
+			close(startupShadersDone)
+		}()
+	})
+}
+
+// waitForStartupShaders waits on startupShadersDone without fixed 10ms polling loops;
+// returns immediately when precompiled DXBC or Kage shaders are already compiled.
+func waitForStartupShaders(timeout time.Duration) bool {
+	PrecompileStartupShaders()
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	select {
+	case <-startupShadersDone:
+	default:
+		timer := time.NewTimer(timeout)
+		select {
+		case <-startupShadersDone:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		case <-timer.C:
+			return acrylicCompiledCheckFn()
+		}
+	}
+	if acrylicCompiledCheckFn() {
+		return true
+	}
+	// Rare fallback when precompiled DXBC missed and an async HLSL compiler is still finishing.
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	tick := time.NewTicker(4 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-timer.C:
+			return acrylicCompiledCheckFn()
+		case <-tick.C:
+			if acrylicCompiledCheckFn() {
+				return true
+			}
+		}
+	}
 }
 
 // NewAppUI creates a new root UI controller bound to state.
@@ -990,6 +1064,7 @@ func NewAppUI(state *app.State) *AppUI {
 		a.metaStore.Invalidate(path)
 		a.thumbStore.Invalidate(path)
 		a.invalidateThumbAlpha(path)
+		a.invalidateEXIFExtra(path)
 		a.stage.seededThumbPath = ""
 		a.histCache.valid = false
 		a.histCache.thumb = nil
@@ -998,12 +1073,33 @@ func NewAppUI(state *app.State) *AppUI {
 		a.clearPixelInspectorSource()
 		a.annotateUI.clearMosaicCache()
 	}
+	prevColorChanged := state.OnColorProfileChanged
+	state.OnColorProfileChanged = func() {
+		a.lastColorProfileGen = state.ColorProfileGen()
+		if a.thumbStore != nil {
+			a.thumbStore.Clear()
+		}
+		clear(a.thumbAlphaCache)
+		a.stage.seededThumbPath = ""
+		a.inspSpecCache.valid = false
+		a.histCache.valid = false
+		a.histCache.thumb = nil
+		a.paradeCache.valid = false
+		a.paradeCache.thumb = nil
+		a.clearGraderAssetRefs()
+		a.clearStageAsyncCaches()
+		a.clearPixelInspectorSource()
+		if prevColorChanged != nil {
+			prevColorChanged()
+		}
+	}
 	state.OnFileRenamed = func(oldPath, newPath string) {
 		a.commitPendingCropIfActive()
 		a.renamedActivePath = newPath
 		a.metaStore.Invalidate(oldPath)
 		a.thumbStore.Invalidate(oldPath)
 		a.invalidateThumbAlpha(oldPath)
+		a.invalidateEXIFExtra(oldPath)
 		a.stage.seededThumbPath = ""
 		a.histCache.valid = false
 		a.histCache.thumb = nil
@@ -1080,6 +1176,7 @@ func NewAppUI(state *app.State) *AppUI {
 			a.thumbStore.Clear()
 			a.metaStore.Clear()
 			clear(a.thumbAlphaCache)
+			clear(a.exifExtraCache)
 		}
 		a.wasCropActive = state.Mode == app.ModeQuickEdit && state.CropActive
 		a.archivePwdLastErr = ""
@@ -1729,17 +1826,32 @@ func (a *AppUI) View(c *myui.Context) {
 
 	curState, curAsset, _ := st.CurrentAsset()
 	if st.Compare.Active {
+		var hdrAsset *decoder.Asset
+		var hdrState cache.EntryState
+		anyLoading := false
+		for _, sl := range st.CompareActiveSlots() {
+			sSl, aSl, _ := st.CompareAsset(sl)
+			if aSl != nil && aSl.IsHDR() {
+				hdrState, hdrAsset = sSl, aSl
+			}
+			if st.CompareSlotRef(sl).Path != "" && sSl == cache.StateLoading {
+				anyLoading = true
+			}
+		}
 		sA, aA, _ := st.CompareAsset(app.CompareSlotA)
-		sB, aB, _ := st.CompareAsset(app.CompareSlotB)
 		switch {
-		case aB != nil && aB.IsHDR():
-			curState, curAsset = sB, aB
-		case aA != nil && aA.IsHDR():
-			curState, curAsset = sA, aA
-		case (st.Compare.SlotA.Path != "" && sA == cache.StateLoading) || (st.Compare.SlotB.Path != "" && sB == cache.StateLoading):
+		case hdrAsset != nil:
+			curState, curAsset = hdrState, hdrAsset
+		case anyLoading:
 			curState, curAsset = cache.StateLoading, nil
 		default:
 			curState, curAsset = sA, aA
+		}
+	}
+	if gen := st.ColorProfileGen(); gen != a.lastColorProfileGen {
+		a.lastColorProfileGen = gen
+		if a.thumbStore != nil {
+			a.thumbStore.Clear()
 		}
 	}
 	a.updateHDRFloatCooldown(c, curState, curAsset)
@@ -1768,23 +1880,29 @@ func (a *AppUI) View(c *myui.Context) {
 
 	a.viewFrames++
 	if a.viewFrames == 1 && a.gpuWarmState.CompareAndSwap(0, 1) {
-		go func() {
-			// Wait for the lightweight Frame-1 shaders (started before window creation) to finish.
-			// If Frame 1 rendered with the bilinear/acrylic fallback while shaders were compiling,
-			// immediately request one sharp repaint so the opened photo & chrome never stay in fallback!
-			ensureAcrylicShader()
-			editor.PrecompilePresentShader()
-			deadline := time.Now().Add(2 * time.Second)
-			for !acrylicShaderCompiled() && time.Now().Before(deadline) {
-				time.Sleep(10 * time.Millisecond)
-			}
+		PrecompileStartupShaders()
+		readyNow := false
+		select {
+		case <-startupShadersDone:
+			readyNow = acrylicCompiledCheckFn()
+		default:
+		}
+		if readyNow {
+			a.gpuWarmState.Store(2)
 			if (a.grader.ConsumeBilinearFallback() || a.acrylicFallback.Swap(false)) && st.Host != nil {
 				st.Host.Update(func() {})
 			}
-			// alphaGrid, HDR present, and Quick Edit grading shaders carry precompiled DXBC
-			// and initialize lazily on first transparent/HDR/editing frame (<0.1ms).
-			a.gpuWarmState.Store(2)
-		}()
+		} else {
+			go func() {
+				// Wake immediately via channel once Frame-1 startup shaders finish initializing
+				// (zero 10ms polling on precompiled DXBC hit), then advance gpuWarmState so GPU warmup runs cleanly.
+				waitForStartupShaders(2 * time.Second)
+				a.gpuWarmState.Store(2)
+				if (a.grader.ConsumeBilinearFallback() || a.acrylicFallback.Swap(false)) && st.Host != nil {
+					st.Host.Update(func() {})
+				}
+			}()
+		}
 	}
 	// Paint clean solid neutral theme floor (Dark or Light; Pure Canvas follows active theme).
 	root.Draw(func(p *myui.Painter, r myui.Rect) {
@@ -1953,6 +2071,9 @@ func (a *AppUI) View(c *myui.Context) {
 		if a.confirmStripMetaOpen {
 			a.buildConfirmStripMetaModal(c)
 		}
+		if a.exifEditModalOpen() {
+			a.buildEXIFEditModal(c)
+		}
 		if a.ocrQRModalOpen() {
 			a.buildOCRQRModal(c)
 		}
@@ -2086,9 +2207,9 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	// Global / System shortcuts (matchShortcut guards plain single keys & text-editing chords inside text inputs).
 	// When a blocking modal is open, only allow toggling that modal, Fullscreen, or Escape below.
 	modalOpen := a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.confirmStripMetaOpen ||
-		a.ocrQRModalOpen() || a.wallpaper.open || a.triageModalOpen() || a.batchModalOpen() ||
+		a.exifEditModalOpen() || a.ocrQRModalOpen() || a.wallpaper.open || a.triageModalOpen() || a.batchModalOpen() ||
 		a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 ||
-		st.SettingsOpen || st.PaletteOpen || st.GalleryOpen || a.ctxMenuOpen
+		st.SettingsOpen || st.PaletteOpen || st.GalleryOpen || a.ctxMenuOpen || a.compareUI.anyCtxOpen()
 	if (!modalOpen || st.SettingsOpen) && a.matchShortcut(c, app.ShortcutSettings, false) {
 		a.setSettingsOpen(!st.SettingsOpen)
 		return
@@ -2101,7 +2222,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		}
 		return
 	}
-	if st.GalleryOpen && !a.triageModalOpen() && !a.batchModalOpen() && !a.renameOpen && !a.confirmDeleteOpen && !a.archivePwdOpen && !c.FocusTakesText() {
+	if st.GalleryOpen && !a.triageModalOpen() && !a.batchModalOpen() && !a.renameOpen && !a.confirmDeleteOpen && !a.archivePwdOpen && !a.exifEditModalOpen() && !st.SettingsOpen && !st.PaletteOpen && !c.FocusTakesText() {
 		if a.matchShortcut(c, app.ShortcutQuickTriage, false) {
 			a.openQuickTriage()
 			return
@@ -2204,6 +2325,8 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		case a.confirmStripMetaOpen:
 			a.confirmStripMetaOpen = false
 			a.confirmStripMetaPath = ""
+		case a.exifEditModalOpen():
+			a.closeEXIFEditModal()
 		case a.ocrQRModalOpen():
 			a.closeOCRQRModal()
 		case a.wallpaper.open:
@@ -2225,6 +2348,8 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.historyPopoverOpen = false
 		case a.ctxMenuOpen:
 			a.ctxMenuOpen = false
+		case a.compareUI.anyCtxOpen():
+			a.compareUI.closeAllCtxMenus()
 		case a.annotateUI.FontPickerOpen:
 			a.annotateUI.FontPickerOpen = false
 			a.annotateUI.FontSearchQuery = ""
@@ -2280,7 +2405,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	}
 
 	// Never hijack stage/workspace shortcuts while typing inside a text field or browsing modal screens
-	if c.FocusTakesText() || a.annotateUI.EditingText || a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.confirmStripMetaOpen || a.ocrQRModalOpen() || a.wallpaper.open || a.triageModalOpen() || a.batchModalOpen() || st.GalleryOpen || st.PaletteOpen || st.SettingsOpen || a.ctxMenuOpen || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 {
+	if c.FocusTakesText() || a.annotateUI.EditingText || a.renameOpen || a.archivePwdOpen || a.confirmDeleteOpen || a.confirmStripMetaOpen || a.exifEditModalOpen() || a.ocrQRModalOpen() || a.wallpaper.open || a.triageModalOpen() || a.batchModalOpen() || st.GalleryOpen || st.PaletteOpen || st.SettingsOpen || a.ctxMenuOpen || a.compareUI.anyCtxOpen() || a.savePrompt != savePromptNone || len(a.pendingOpenPaths) > 0 {
 		return
 	}
 
@@ -2418,6 +2543,40 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			return
 		}
 	}
+	if st.Mode == app.ModeInspect && st.HasImage() {
+		if targetPath := a.activeTargetPath(); targetPath != "" {
+			if a.matchShortcut(c, app.ShortcutCullPick, false) {
+				a.applyCullingFlag(c, []string{targetPath}, app.MarkPick)
+				a.wakeChrome()
+				return
+			}
+			if a.matchShortcut(c, app.ShortcutCullReject, false) {
+				a.applyCullingFlag(c, []string{targetPath}, app.MarkReject)
+				a.wakeChrome()
+				return
+			}
+			if a.matchShortcut(c, app.ShortcutCullClear, false) {
+				a.clearCullingOnPaths(c, []string{targetPath})
+				a.wakeChrome()
+				return
+			}
+			cullRateIDs := [6]app.ShortcutID{
+				app.ShortcutCullRate0,
+				app.ShortcutCullRate1,
+				app.ShortcutCullRate2,
+				app.ShortcutCullRate3,
+				app.ShortcutCullRate4,
+				app.ShortcutCullRate5,
+			}
+			for rating, scID := range cullRateIDs {
+				if a.matchShortcut(c, scID, false) {
+					a.applyCullingRating(c, []string{targetPath}, rating)
+					a.wakeChrome()
+					return
+				}
+			}
+		}
+	}
 	if st.Mode == app.ModeInspect && st.Compare.Active {
 		if a.matchShortcut(c, app.ShortcutCompareDiff, false) {
 			a.toggleCompareDiffHeatmap(c, stageW, stageH, insets)
@@ -2425,11 +2584,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			return
 		}
 		if a.matchShortcut(c, app.ShortcutCompareFocus, false) {
-			nextSlot := app.CompareSlotB
-			if st.Compare.Focus == app.CompareSlotB {
-				nextSlot = app.CompareSlotA
-			}
-			st.SetCompareFocus(nextSlot)
+			nextSlot := st.CycleCompareFocus()
 			c.Toast(fmt.Sprintf(a.tr().ToastCompareFocusFmt, compareSlotTag(nextSlot)))
 			a.wakeChrome()
 			return
@@ -2448,8 +2603,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		if a.matchShortcut(c, app.ShortcutCompareSync, false) {
 			st.Compare.SyncLock = !st.Compare.SyncLock
 			if st.Compare.SyncLock {
-				pW, pH := comparePaneSize(st.Compare.Layout, stageW, stageH)
-				pIns := comparePaneInsets(st.Compare.Layout, insets, st.PureCanvas)
+				pW, pH, pIns := a.currentComparePaneMetrics(stageW, stageH, insets)
 				a.syncComparePartner(st.Compare.Focus, pW, pH, pIns)
 				c.Toast(a.tr().ToastCompareSyncOn)
 			} else {
@@ -2605,6 +2759,8 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		st.Settings.Pixelated = st.Viewport.Pixelated
 		st.Compare.SlotA.Viewport.Pixelated = st.Settings.Pixelated
 		st.Compare.SlotB.Viewport.Pixelated = st.Settings.Pixelated
+		st.Compare.SlotC.Viewport.Pixelated = st.Settings.Pixelated
+		st.Compare.SlotD.Viewport.Pixelated = st.Settings.Pixelated
 		st.PersistSettings()
 		if st.Viewport.Pixelated {
 			c.Toast(a.tr().ToastPixelOn)
@@ -2663,8 +2819,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 	// Fit / 1:1 Actual Size / Fit Width / Lock Zoom / Alpha Grid Light / Zoom In / Zoom Out
 	if a.matchShortcut(c, app.ShortcutFitStage, false) {
 		if st.Compare.Active {
-			pW, pH := comparePaneSize(st.Compare.Layout, stageW, stageH)
-			pIns := comparePaneInsets(st.Compare.Layout, insets, st.PureCanvas)
+			pW, pH, pIns := a.currentComparePaneMetrics(stageW, stageH, insets)
 			st.CompareFocusedSlot().Viewport.Fit()
 			a.syncComparePartner(st.Compare.Focus, pW, pH, pIns)
 		} else {
@@ -2674,8 +2829,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 	if st.Compare.Active && a.matchShortcut(c, app.ShortcutActualSize, false) {
-		pW, pH := comparePaneSize(st.Compare.Layout, stageW, stageH)
-		pIns := comparePaneInsets(st.Compare.Layout, insets, st.PureCanvas)
+		pW, pH, pIns := a.currentComparePaneMetrics(stageW, stageH, insets)
 		_, fAsset, _ := st.CompareAsset(st.Compare.Focus)
 		if fw, fh := compareAssetDims(fAsset); fw > 0 && fh > 0 {
 			st.CompareFocusedSlot().Viewport.SetActualSize(-1, -1, pW, pH, fw, fh, pIns)
@@ -2690,8 +2844,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 	if st.Compare.Active && a.matchShortcut(c, app.ShortcutFitWidth, false) {
-		pW, pH := comparePaneSize(st.Compare.Layout, stageW, stageH)
-		pIns := comparePaneInsets(st.Compare.Layout, insets, st.PureCanvas)
+		pW, pH, pIns := a.currentComparePaneMetrics(stageW, stageH, insets)
 		_, fAsset, _ := st.CompareAsset(st.Compare.Focus)
 		if fw, fh := compareAssetDims(fAsset); fw > 0 && fh > 0 {
 			st.CompareFocusedSlot().Viewport.FitWidth(pW, pH, fw, fh, pIns)
@@ -2732,8 +2885,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 	if st.Compare.Active && a.matchShortcut(c, app.ShortcutZoomIn, true) {
-		pW, pH := comparePaneSize(st.Compare.Layout, stageW, stageH)
-		pIns := comparePaneInsets(st.Compare.Layout, insets, st.PureCanvas)
+		pW, pH, pIns := a.currentComparePaneMetrics(stageW, stageH, insets)
 		_, fAsset, _ := st.CompareAsset(st.Compare.Focus)
 		if fw, fh := compareAssetDims(fAsset); fw > 0 && fh > 0 {
 			cx, cy := app.AnchorCenter(pW, pH, pIns)
@@ -2750,8 +2902,7 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 		return
 	}
 	if st.Compare.Active && a.matchShortcut(c, app.ShortcutZoomOut, true) {
-		pW, pH := comparePaneSize(st.Compare.Layout, stageW, stageH)
-		pIns := comparePaneInsets(st.Compare.Layout, insets, st.PureCanvas)
+		pW, pH, pIns := a.currentComparePaneMetrics(stageW, stageH, insets)
 		_, fAsset, _ := st.CompareAsset(st.Compare.Focus)
 		if fw, fh := compareAssetDims(fAsset); fw > 0 && fh > 0 {
 			cx, cy := app.AnchorCenter(pW, pH, pIns)
@@ -3313,7 +3464,7 @@ func (a *AppUI) isErrorToast(t myui.Toast) bool {
 	for _, pfx := range []string{
 		tr.ToastSaveFailed, tr.ToastCopyFailed, tr.ToastTrashFailed, tr.ToastAssocFailed, tr.ToastNewWinFailed,
 		tr.ToastPrintFailed, tr.ToastWallpaperFail, tr.ToastOpenWithFail, tr.ToastRenameFailed,
-		tr.ToastPermDelFail, tr.ToastMetadataStripFailed,
+		tr.ToastPermDelFail, tr.ToastMetadataStripFailed, tr.ToastExifSaveFailed,
 	} {
 		if pfx != "" && strings.HasPrefix(t.Title, pfx) {
 			return true

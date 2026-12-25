@@ -122,6 +122,11 @@ func (a *AppUI) buildStageContextMenu(
 		a.buildTransformSubmenu(c, menu)
 		a.buildViewDarkroomSubmenu(c, menu, stageW, stageH, imgW, imgH, insets)
 		a.buildToolsSubmenu(c, menu)
+		if st.Mode == app.ModeInspect && !st.Compare.Active {
+			if curP := a.activeTargetPath(); curP != "" {
+				a.buildCullingSubmenu(c, menu, []string{curP})
+			}
+		}
 
 		ctxMenuSep(c)
 
