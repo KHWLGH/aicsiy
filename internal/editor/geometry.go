@@ -1,6 +1,10 @@
 package editor
 
-import "math"
+import (
+	"image"
+	"image/color"
+	"math"
+)
 
 const (
 	MaxStraightenDeg    = 45.0
@@ -402,4 +406,166 @@ func ConstrainCropResizeSymmetric(c, start CropRect, handle string, imgW, imgH, 
 	}
 	c.Clamp()
 	return c
+}
+
+// ComputeSmartTrimBounds detects uniform solid-color or transparent borders on any edge of img
+// within per-channel tolerance [0..255] and returns the tight inner content rectangle.
+// If the entire image is uniform (or empty/1px), it returns img.Bounds() unchanged so callers
+// never receive an empty crop rectangle.
+func ComputeSmartTrimBounds(img image.Image, tolerance uint8) image.Rectangle {
+	if img == nil {
+		return image.Rectangle{}
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 1 || h <= 1 {
+		return b
+	}
+
+	tol := int(tolerance)
+	pixAt := func(x, y int) color.NRGBA {
+		return color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+	}
+	if nrgba, ok := img.(*image.NRGBA); ok {
+		pixAt = func(x, y int) color.NRGBA { return nrgba.NRGBAAt(x, y) }
+	} else if rgba, ok := img.(*image.RGBA); ok {
+		pixAt = func(x, y int) color.NRGBA {
+			c := rgba.RGBAAt(x, y)
+			if c.A == 255 || c.A == 0 {
+				return color.NRGBA{R: c.R, G: c.G, B: c.B, A: c.A}
+			}
+			a := uint32(c.A)
+			return color.NRGBA{
+				R: uint8(min((uint32(c.R)*255+a/2)/a, 255)),
+				G: uint8(min((uint32(c.G)*255+a/2)/a, 255)),
+				B: uint8(min((uint32(c.B)*255+a/2)/a, 255)),
+				A: c.A,
+			}
+		}
+	}
+
+	absDiff := func(a, b uint8) int {
+		d := int(a) - int(b)
+		if d < 0 {
+			return -d
+		}
+		return d
+	}
+	matchRef := func(px, ref color.NRGBA) bool {
+		if int(ref.A) <= tol {
+			return int(px.A) <= tol
+		}
+		return absDiff(px.A, ref.A) <= tol &&
+			absDiff(px.R, ref.R) <= tol &&
+			absDiff(px.G, ref.G) <= tol &&
+			absDiff(px.B, ref.B) <= tol
+	}
+
+	minX, minY, maxX, maxY := b.Min.X, b.Min.Y, b.Max.X, b.Max.Y
+
+	// 1. Trim top uniform/transparent border if top-left & top-right corners agree.
+	if tl, tr := pixAt(minX, minY), pixAt(maxX-1, minY); matchRef(tr, tl) {
+		for minY < maxY {
+			allMatch := true
+			for x := minX; x < maxX; x++ {
+				if !matchRef(pixAt(x, minY), tl) {
+					allMatch = false
+					break
+				}
+			}
+			if !allMatch {
+				break
+			}
+			minY++
+		}
+	}
+	if minY >= maxY {
+		return b
+	}
+
+	// 2. Trim bottom uniform/transparent border if bottom-left & bottom-right corners agree.
+	if bl, br := pixAt(minX, maxY-1), pixAt(maxX-1, maxY-1); matchRef(br, bl) {
+		for maxY > minY {
+			allMatch := true
+			for x := minX; x < maxX; x++ {
+				if !matchRef(pixAt(x, maxY-1), bl) {
+					allMatch = false
+					break
+				}
+			}
+			if !allMatch {
+				break
+			}
+			maxY--
+		}
+	}
+	if minY >= maxY {
+		return b
+	}
+
+	// 3. Trim left uniform/transparent border along remaining [minY, maxY).
+	if tl, bl := pixAt(minX, minY), pixAt(minX, maxY-1); matchRef(bl, tl) {
+		for minX < maxX {
+			allMatch := true
+			for y := minY; y < maxY; y++ {
+				if !matchRef(pixAt(minX, y), tl) {
+					allMatch = false
+					break
+				}
+			}
+			if !allMatch {
+				break
+			}
+			minX++
+		}
+	}
+	if minX >= maxX {
+		return b
+	}
+
+	// 4. Trim right uniform/transparent border along remaining [minY, maxY).
+	if tr, br := pixAt(maxX-1, minY), pixAt(maxX-1, maxY-1); matchRef(br, tr) {
+		for maxX > minX {
+			allMatch := true
+			for y := minY; y < maxY; y++ {
+				if !matchRef(pixAt(maxX-1, y), tr) {
+					allMatch = false
+					break
+				}
+			}
+			if !allMatch {
+				break
+			}
+			maxX--
+		}
+	}
+	if minX >= maxX || minY >= maxY {
+		return b
+	}
+	return image.Rect(minX, minY, maxX, maxY)
+}
+
+// SmartTrimCropRect converts ComputeSmartTrimBounds(img, tolerance) into a normalized CropRect,
+// reporting trimmed=true when at least one border pixel was removed.
+func SmartTrimCropRect(img image.Image, tolerance uint8) (CropRect, bool) {
+	if img == nil {
+		return FullCrop(), false
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 1 || h <= 1 {
+		return FullCrop(), false
+	}
+	trimmed := ComputeSmartTrimBounds(img, tolerance)
+	if trimmed == b || trimmed.Empty() {
+		return FullCrop(), false
+	}
+	cr := CropRect{
+		Left:   float64(trimmed.Min.X-b.Min.X) / float64(w),
+		Top:    float64(trimmed.Min.Y-b.Min.Y) / float64(h),
+		Right:  float64(trimmed.Max.X-b.Min.X) / float64(w),
+		Bottom: float64(trimmed.Max.Y-b.Min.Y) / float64(h),
+	}
+	cr.Clamp()
+	return cr, !cr.IsFull()
 }

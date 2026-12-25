@@ -14,9 +14,9 @@ import (
 )
 
 // Test-only Kage bridge so CPU-interpreter parity tests in export_test.go,
-// precision_test.go, regression_test.go, and hdr_windows_test.go still compile
-// and pass under `go test -tags aicsiy_precompiled_shaders ./...` without adding
-// mygo/ui/shader to the production binary.
+// precision_test.go, regression_test.go, wave2a_test.go, and hdr_windows_test.go
+// still compile and pass under `go test -tags aicsiy_precompiled_shaders ./...`
+// without adding mygo/ui/shader to the production binary.
 
 //go:embed present.kage
 var testPresentShaderSrc string
@@ -37,28 +37,36 @@ var (
 	testUPresCropS   shader.Uniform
 	testUPresPix     shader.Uniform
 	testUPresHQ      shader.Uniform
+	testUPresStepX   shader.Uniform
+	testUPresStepY   shader.Uniform
 
-	testHPOnce      sync.Once
-	testHPShader    *shader.Shader
-	testUHP_HDR     shader.Uniform
-	testUHP_Prim    shader.Uniform
-	testUHP_Trans   shader.Uniform
-	testUHP_HasGM   shader.Uniform
-	testUHP_GMBaseP shader.Uniform
-	testUHP_GMP     shader.Uniform
-	testUHP_GMMin   shader.Uniform
-	testUHP_GMMax   shader.Uniform
-	testUHP_GMGam   shader.Uniform
-	testUHP_GMBO    shader.Uniform
-	testUHP_GMAO    shader.Uniform
-	testUHP_Rot     shader.Uniform
-	testUHP_FlipH   shader.Uniform
-	testUHP_FlipV   shader.Uniform
-	testUHP_CropO   shader.Uniform
-	testUHP_CropS   shader.Uniform
-	testUHP_Pix     shader.Uniform
-	testUHP_HQ      shader.Uniform
-	testUHP_SDR     shader.Uniform
+	testHPOnce        sync.Once
+	testHPShader      *shader.Shader
+	testUHP_HDR       shader.Uniform
+	testUHP_Prim      shader.Uniform
+	testUHP_Trans     shader.Uniform
+	testUHP_HasGM     shader.Uniform
+	testUHP_GMBaseP   shader.Uniform
+	testUHP_GMP       shader.Uniform
+	testUHP_GMMin     shader.Uniform
+	testUHP_GMMax     shader.Uniform
+	testUHP_GMGam     shader.Uniform
+	testUHP_GMBO      shader.Uniform
+	testUHP_GMAO      shader.Uniform
+	testUHP_GMBaseH   shader.Uniform
+	testUHP_GMAltH    shader.Uniform
+	testUHP_GMBaseHDR shader.Uniform
+	testUHP_DispH     shader.Uniform
+	testUHP_Rot       shader.Uniform
+	testUHP_FlipH     shader.Uniform
+	testUHP_FlipV     shader.Uniform
+	testUHP_CropO     shader.Uniform
+	testUHP_CropS     shader.Uniform
+	testUHP_Pix       shader.Uniform
+	testUHP_HQ        shader.Uniform
+	testUHP_SDR       shader.Uniform
+	testUHP_StepX     shader.Uniform
+	testUHP_StepY     shader.Uniform
 
 	testGradeOnce      sync.Once
 	testGradeShader    *shader.Shader
@@ -73,6 +81,10 @@ var (
 	testUG_GMGam       shader.Uniform
 	testUG_GMBO        shader.Uniform
 	testUG_GMAO        shader.Uniform
+	testUG_GMBaseH     shader.Uniform
+	testUG_GMAltH      shader.Uniform
+	testUG_GMBaseHDR   shader.Uniform
+	testUG_DispH       shader.Uniform
 	testUG_Exp         shader.Uniform
 	testUG_Con         shader.Uniform
 	testUG_Hi          shader.Uniform
@@ -87,9 +99,20 @@ var (
 	testUG_Deh         shader.Uniform
 	testUG_Shp         shader.Uniform
 	testUG_Vig         shader.Uniform
+	testUG_Denoise     shader.Uniform
+	testUG_Grain       shader.Uniform
 	testUG_HasC        shader.Uniform
 	testUG_HasHSL      shader.Uniform
-	testUG_HSL         [6]shader.Uniform
+	testUG_HSL         [HSLBandCount]shader.Uniform
+	testUG_HasLUT      shader.Uniform
+	testUG_LUTSize     shader.Uniform
+	testUG_LUTInt      shader.Uniform
+	testUG_LUTMin      shader.Uniform
+	testUG_LUTMax      shader.Uniform
+	testUG_SpotCnt     shader.Uniform
+	testUG_Aspect      shader.Uniform
+	testUG_SpotDst     shader.Uniform
+	testUG_SpotSrc     shader.Uniform
 	testUG_SkipGrade   shader.Uniform
 	testUG_HasHomog    shader.Uniform
 	testUG_Homog0      shader.Uniform
@@ -106,8 +129,12 @@ var (
 	testUG_SplitCmp    shader.Uniform
 	testUG_SplitPos    shader.Uniform
 	testUG_ShowClip    shader.Uniform
+	testUG_ShowShClip  shader.Uniform
+	testUG_ShowHiClip  shader.Uniform
 	testUG_SDR         shader.Uniform
 	testUG_SrcScale    shader.Uniform
+	testUG_StepX       shader.Uniform
+	testUG_StepY       shader.Uniform
 )
 
 func ensureTestPresentKage() {
@@ -120,6 +147,8 @@ func ensureTestPresentKage() {
 		testUPresCropS = testPresShader.Uniform("CropSize")
 		testUPresPix = testPresShader.Uniform("Pixelated")
 		testUPresHQ = testPresShader.Uniform("HQResample")
+		testUPresStepX = testPresShader.Uniform("SrcStepX")
+		testUPresStepY = testPresShader.Uniform("SrcStepY")
 	})
 }
 
@@ -137,6 +166,10 @@ func ensureTestHDRPresentKage() {
 		testUHP_GMGam = testHPShader.Uniform("GMGammaInv")
 		testUHP_GMBO = testHPShader.Uniform("GMBaseOff")
 		testUHP_GMAO = testHPShader.Uniform("GMAltOff")
+		testUHP_GMBaseH = testHPShader.Uniform("GMBaseHeadroom")
+		testUHP_GMAltH = testHPShader.Uniform("GMAltHeadroom")
+		testUHP_GMBaseHDR = testHPShader.Uniform("GMBaseIsHDR")
+		testUHP_DispH = testHPShader.Uniform("DisplayHeadroom")
 		testUHP_Rot = testHPShader.Uniform("RotSteps")
 		testUHP_FlipH = testHPShader.Uniform("FlipH")
 		testUHP_FlipV = testHPShader.Uniform("FlipV")
@@ -145,6 +178,8 @@ func ensureTestHDRPresentKage() {
 		testUHP_Pix = testHPShader.Uniform("Pixelated")
 		testUHP_HQ = testHPShader.Uniform("HQResample")
 		testUHP_SDR = testHPShader.Uniform("SDRWhiteNits")
+		testUHP_StepX = testHPShader.Uniform("SrcStepX")
+		testUHP_StepY = testHPShader.Uniform("SrcStepY")
 	})
 }
 
@@ -162,6 +197,10 @@ func ensureTestGradeKage() {
 		testUG_GMGam = testGradeShader.Uniform("GMGammaInv")
 		testUG_GMBO = testGradeShader.Uniform("GMBaseOff")
 		testUG_GMAO = testGradeShader.Uniform("GMAltOff")
+		testUG_GMBaseH = testGradeShader.Uniform("GMBaseHeadroom")
+		testUG_GMAltH = testGradeShader.Uniform("GMAltHeadroom")
+		testUG_GMBaseHDR = testGradeShader.Uniform("GMBaseIsHDR")
+		testUG_DispH = testGradeShader.Uniform("DisplayHeadroom")
 		testUG_Exp = testGradeShader.Uniform("Exposure")
 		testUG_Con = testGradeShader.Uniform("Contrast")
 		testUG_Hi = testGradeShader.Uniform("Highlights")
@@ -176,6 +215,8 @@ func ensureTestGradeKage() {
 		testUG_Deh = testGradeShader.Uniform("Dehaze")
 		testUG_Shp = testGradeShader.Uniform("Sharpness")
 		testUG_Vig = testGradeShader.Uniform("Vignette")
+		testUG_Denoise = testGradeShader.Uniform("Denoise")
+		testUG_Grain = testGradeShader.Uniform("Grain")
 		testUG_HasC = testGradeShader.Uniform("HasCurve")
 		testUG_HasHSL = testGradeShader.Uniform("HasHSL")
 		testUG_HSL[0] = testGradeShader.Uniform("HSL0")
@@ -184,6 +225,17 @@ func ensureTestGradeKage() {
 		testUG_HSL[3] = testGradeShader.Uniform("HSL3")
 		testUG_HSL[4] = testGradeShader.Uniform("HSL4")
 		testUG_HSL[5] = testGradeShader.Uniform("HSL5")
+		testUG_HSL[6] = testGradeShader.Uniform("HSL6")
+		testUG_HSL[7] = testGradeShader.Uniform("HSL7")
+		testUG_HasLUT = testGradeShader.Uniform("HasLUT")
+		testUG_LUTSize = testGradeShader.Uniform("LUTSize")
+		testUG_LUTInt = testGradeShader.Uniform("LUTIntensity")
+		testUG_LUTMin = testGradeShader.Uniform("LUTDomainMin")
+		testUG_LUTMax = testGradeShader.Uniform("LUTDomainMax")
+		testUG_SpotCnt = testGradeShader.Uniform("SpotHealCount")
+		testUG_Aspect = testGradeShader.Uniform("OrientedAspect")
+		testUG_SpotDst = testGradeShader.Uniform("SpotDst")
+		testUG_SpotSrc = testGradeShader.Uniform("SpotSrc")
 		testUG_SkipGrade = testGradeShader.Uniform("SkipColorGrade")
 		testUG_HasHomog = testGradeShader.Uniform("HasHomog")
 		testUG_Homog0 = testGradeShader.Uniform("Homog0")
@@ -200,8 +252,12 @@ func ensureTestGradeKage() {
 		testUG_SplitCmp = testGradeShader.Uniform("SplitCompare")
 		testUG_SplitPos = testGradeShader.Uniform("SplitPos")
 		testUG_ShowClip = testGradeShader.Uniform("ShowClipping")
+		testUG_ShowShClip = testGradeShader.Uniform("ShowShadowClip")
+		testUG_ShowHiClip = testGradeShader.Uniform("ShowHighlightClip")
 		testUG_SDR = testGradeShader.Uniform("SDRWhiteNits")
 		testUG_SrcScale = testGradeShader.Uniform("SrcScale")
+		testUG_StepX = testGradeShader.Uniform("SrcStepX")
+		testUG_StepY = testGradeShader.Uniform("SrcStepY")
 	})
 }
 
@@ -222,7 +278,9 @@ func (g *GPUGrader) PopulatePresentInputs(
 		Vec2(testUPresCropO, u.cropOrigin[0], u.cropOrigin[1]).
 		Vec2(testUPresCropS, u.cropSize[0], u.cropSize[1]).
 		Float(testUPresPix, u.pixelated).
-		Float(testUPresHQ, u.hqResample)
+		Float(testUPresHQ, u.hqResample).
+		Vec2(testUPresStepX, u.srcStepX[0], u.srcStepX[1]).
+		Vec2(testUPresStepY, u.srcStepY[0], u.srcStepY[1])
 	return testPresShader, vals, imgs
 }
 
@@ -248,6 +306,10 @@ func (g *GPUGrader) PopulateHDRPresentInputs(
 		Vec3(testUHP_GMGam, u.gmGammaInv[0], u.gmGammaInv[1], u.gmGammaInv[2]).
 		Vec3(testUHP_GMBO, u.gmBaseOff[0], u.gmBaseOff[1], u.gmBaseOff[2]).
 		Vec3(testUHP_GMAO, u.gmAltOff[0], u.gmAltOff[1], u.gmAltOff[2]).
+		Float(testUHP_GMBaseH, u.gmBaseHeadroom).
+		Float(testUHP_GMAltH, u.gmAltHeadroom).
+		Float(testUHP_GMBaseHDR, u.gmBaseIsHDR).
+		Float(testUHP_DispH, u.displayHeadroom).
 		Float(testUHP_Rot, u.rotSteps).
 		Float(testUHP_FlipH, u.flipH).
 		Float(testUHP_FlipV, u.flipV).
@@ -255,7 +317,9 @@ func (g *GPUGrader) PopulateHDRPresentInputs(
 		Vec2(testUHP_CropS, u.cropSize[0], u.cropSize[1]).
 		Float(testUHP_Pix, u.pixelated).
 		Float(testUHP_HQ, u.hqResample).
-		Float(testUHP_SDR, u.sdrWhiteNits)
+		Float(testUHP_SDR, u.sdrWhiteNits).
+		Vec2(testUHP_StepX, u.srcStepX[0], u.srcStepX[1]).
+		Vec2(testUHP_StepY, u.srcStepY[0], u.srcStepY[1])
 	return testHPShader, vals, imgs
 }
 
@@ -282,6 +346,10 @@ func (g *GPUGrader) PopulateShaderInputs(
 		Vec3(testUG_GMGam, u.gmGammaInv[0], u.gmGammaInv[1], u.gmGammaInv[2]).
 		Vec3(testUG_GMBO, u.gmBaseOff[0], u.gmBaseOff[1], u.gmBaseOff[2]).
 		Vec3(testUG_GMAO, u.gmAltOff[0], u.gmAltOff[1], u.gmAltOff[2]).
+		Float(testUG_GMBaseH, u.gmBaseHeadroom).
+		Float(testUG_GMAltH, u.gmAltHeadroom).
+		Float(testUG_GMBaseHDR, u.gmBaseIsHDR).
+		Float(testUG_DispH, u.displayHeadroom).
 		Float(testUG_Exp, u.exposure).
 		Float(testUG_Con, u.contrast).
 		Float(testUG_Hi, u.highlights).
@@ -296,6 +364,8 @@ func (g *GPUGrader) PopulateShaderInputs(
 		Float(testUG_Deh, u.dehaze).
 		Float(testUG_Shp, u.sharpness).
 		Float(testUG_Vig, u.vignette).
+		Float(testUG_Denoise, u.denoise).
+		Float(testUG_Grain, u.grain).
 		Float(testUG_HasC, u.hasCurve).
 		Float(testUG_HasHSL, u.hasHSL).
 		Vec3(testUG_HSL[0], u.hsl[0][0], u.hsl[0][1], u.hsl[0][2]).
@@ -304,6 +374,17 @@ func (g *GPUGrader) PopulateShaderInputs(
 		Vec3(testUG_HSL[3], u.hsl[3][0], u.hsl[3][1], u.hsl[3][2]).
 		Vec3(testUG_HSL[4], u.hsl[4][0], u.hsl[4][1], u.hsl[4][2]).
 		Vec3(testUG_HSL[5], u.hsl[5][0], u.hsl[5][1], u.hsl[5][2]).
+		Vec3(testUG_HSL[6], u.hsl[6][0], u.hsl[6][1], u.hsl[6][2]).
+		Vec3(testUG_HSL[7], u.hsl[7][0], u.hsl[7][1], u.hsl[7][2]).
+		Float(testUG_HasLUT, u.hasLUT).
+		Float(testUG_LUTSize, u.lutSize).
+		Float(testUG_LUTInt, u.lutIntensity).
+		Vec3(testUG_LUTMin, u.lutDomainMin[0], u.lutDomainMin[1], u.lutDomainMin[2]).
+		Vec3(testUG_LUTMax, u.lutDomainMax[0], u.lutDomainMax[1], u.lutDomainMax[2]).
+		Float(testUG_SpotCnt, u.spotHealCount).
+		Float(testUG_Aspect, u.orientedAspect).
+		Floats(testUG_SpotDst, u.spotDst[:]...).
+		Floats(testUG_SpotSrc, u.spotSrc[:]...).
 		Float(testUG_SkipGrade, u.skipColorGrade).
 		Float(testUG_HasHomog, u.hasHomog).
 		Vec3(testUG_Homog0, u.homog0[0], u.homog0[1], u.homog0[2]).
@@ -320,8 +401,12 @@ func (g *GPUGrader) PopulateShaderInputs(
 		Float(testUG_SplitCmp, u.splitCompare).
 		Float(testUG_SplitPos, u.splitPos).
 		Float(testUG_ShowClip, u.showClipping).
+		Float(testUG_ShowShClip, u.showShadowClip).
+		Float(testUG_ShowHiClip, u.showHighlightClip).
 		Float(testUG_SDR, u.sdrWhiteNits).
-		Float(testUG_SrcScale, u.srcScale)
+		Float(testUG_SrcScale, u.srcScale).
+		Vec2(testUG_StepX, u.srcStepX[0], u.srcStepX[1]).
+		Vec2(testUG_StepY, u.srcStepY[0], u.srcStepY[1])
 	return testGradeShader, vals, imgs
 }
 

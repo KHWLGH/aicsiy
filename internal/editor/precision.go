@@ -9,6 +9,14 @@ import (
 
 type pixelReader func(int) (float64, float64, float64, float64)
 
+func wideNearestSampler(w, h int, read pixelReader) func(float64, float64) (float64, float64, float64, float64) {
+	return func(x, y float64) (r, g, b, a float64) {
+		ix := clampInt(int(math.Floor(x+0.5)), 0, w-1)
+		iy := clampInt(int(math.Floor(y+0.5)), 0, h-1)
+		return read(iy*w + ix)
+	}
+}
+
 func wideSampler(w, h int, read pixelReader) func(float64, float64) (float64, float64, float64, float64) {
 	return func(x, y float64) (r, g, b, a float64) {
 		x = max(0, min(x, float64(w-1)))

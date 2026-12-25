@@ -1,6 +1,9 @@
 package editor
 
-import "math"
+import (
+	"encoding/json"
+	"math"
+)
 
 // AspectPreset selects a crop aspect ratio constraint in Quick Edit mode.
 type AspectPreset int
@@ -194,8 +197,9 @@ func (cc CurveChannel) NormalizedKnots() []CurveKnot {
 	return out
 }
 
-// HSLBandCount is the number of targeted photographic color bands (Red, Orange, Yellow, Green, Aqua, Blue).
-const HSLBandCount = 6
+// HSLBandCount is the number of targeted photographic color bands
+// (Red, Orange, Yellow, Green, Aqua, Blue, Purple, Magenta).
+const HSLBandCount = 8
 
 const (
 	HSLRed = iota
@@ -204,6 +208,8 @@ const (
 	HSLGreen
 	HSLAqua
 	HSLBlue
+	HSLPurple
+	HSLMagenta
 )
 
 // HSLShift stores targeted adjustments for a single hue band.
@@ -299,6 +305,8 @@ func (r *Recipe) ApplyPresetWithAmount(p FilmPreset, amount float64) {
 	r.Dehaze = base.Dehaze * t
 	r.Sharpness = base.Sharpness * t
 	r.Vignette = base.Vignette * t
+	r.Denoise = base.Denoise * t
+	r.Grain = base.Grain * t
 	for i := 0; i < HSLBandCount; i++ {
 		r.HSL[i] = HSLShift{
 			Hue: base.HSL[i].Hue * t,
@@ -306,6 +314,78 @@ func (r *Recipe) ApplyPresetWithAmount(p FilmPreset, amount float64) {
 			Lum: base.HSL[i].Lum * t,
 		}
 	}
+}
+
+// SpotHealMode selects how a non-destructive spot-heal dab reconstructs covered pixels.
+type SpotHealMode uint8
+
+const (
+	SpotHealPatch SpotHealMode = iota // Tone-matched seamless heal from source or surrounding peripheral ring
+	SpotHealClone                     // Direct feathered clone stamp from source coordinates
+)
+
+// SpotHeal describes one non-destructive blemish/dust removal dab in normalized [0..1] oriented image coordinates.
+type SpotHeal struct {
+	X         float64      `json:"x"`
+	Y         float64      `json:"y"`
+	Radius    float64      `json:"radius"`              // Normalized radius relative to min(imgW, imgH)
+	SrcX      float64      `json:"src_x,omitempty"`     // Clone/heal donor center X in [0..1]
+	SrcY      float64      `json:"src_y,omitempty"`     // Clone/heal donor center Y in [0..1]
+	HasSource bool         `json:"has_source,omitempty"`
+	Feather   float64      `json:"feather,omitempty"`   // Soft edge ratio [0..1]; 0 defaults to 0.5
+	Opacity   float64      `json:"opacity,omitempty"`   // Blend strength [0..1]; 0 defaults to 1.0
+	Mode      SpotHealMode `json:"mode,omitempty"`
+}
+
+// EffectiveFeather returns the active soft-edge ratio in [0.05..1.0].
+func (s SpotHeal) EffectiveFeather() float64 {
+	if s.Feather <= 0 {
+		return 0.5
+	}
+	return clampF(s.Feather, 0.05, 1.0)
+}
+
+// EffectiveOpacity returns the active opacity multiplier in [0.05..1.0].
+func (s SpotHeal) EffectiveOpacity() float64 {
+	if s.Opacity <= 0 {
+		return 1.0
+	}
+	return clampF(s.Opacity, 0.05, 1.0)
+}
+
+func (s *SpotHeal) transformPoints(fn func(x, y float64) (float64, float64)) {
+	s.X, s.Y = fn(s.X, s.Y)
+	if s.HasSource {
+		s.SrcX, s.SrcY = fn(s.SrcX, s.SrcY)
+	}
+}
+
+// SpotHealsEqual reports whether two SpotHeal slices match within epsilon.
+func SpotHealsEqual(a, b []SpotHeal) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		x, y := a[i], b[i]
+		if math.Abs(x.X-y.X) > 1e-5 || math.Abs(x.Y-y.Y) > 1e-5 ||
+			math.Abs(x.Radius-y.Radius) > 1e-5 ||
+			x.HasSource != y.HasSource ||
+			math.Abs(x.SrcX-y.SrcX) > 1e-5 || math.Abs(x.SrcY-y.SrcY) > 1e-5 ||
+			math.Abs(x.Feather-y.Feather) > 1e-4 || math.Abs(x.Opacity-y.Opacity) > 1e-4 ||
+			x.Mode != y.Mode {
+			return false
+		}
+	}
+	return true
+}
+
+func cloneSpotHeals(src []SpotHeal) []SpotHeal {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]SpotHeal, len(src))
+	copy(out, src)
+	return out
 }
 
 // CropRect holds normalized [0..1] crop coordinates in the oriented display space.
@@ -448,22 +528,29 @@ type Recipe struct {
 	Vibrance   float64 // [-50, +50] Skin-safe smart saturation
 	Saturation float64 // [-50, +50] (-50 == monochrome 0.0, +50 == 2.0x)
 
-	// Detail & Optics (4 channels)
+	// Detail & Optics (6 channels)
 	Clarity   float64 // [-50, +50] Local midtone structure / definition
 	Dehaze    float64 // [-50, +50] Atmospheric veil removal / bloom
 	Sharpness float64 // [0, +100] Edge-adaptive crispness
 	Vignette  float64 // [-50, +50] Edge darkening (-) / brightening (+)
+	Denoise   float64 // [0, +100] Mild edge-preserving bilateral / chroma noise reduction
+	Grain     float64 // [0, +100] Fine photographic film grain
 
-	// Active Film Preset & Blend Strength
+	// Active Film Preset, Custom Preset Strength & 3D LUT (.cube)
 	ActivePreset FilmPreset
 	PresetAmount float64 // [0..100]%
+	LUTPath      string  // Optional .cube 3D LUT file path
+	LUTIntensity float64 // [0..100]% 3D LUT blend strength (default 100)
 
-	// Tone Curves & 6-Band HSL Color Mixer
+	// Tone Curves & 8-Band HSL Color Mixer
 	CurveMaster CurveChannel
 	CurveR      CurveChannel
 	CurveG      CurveChannel
 	CurveB      CurveChannel
 	HSL         [HSLBandCount]HSLShift
+
+	// Non-destructive blemish/dust removal spot heals
+	SpotHeals []SpotHeal
 
 	// Geometry, Perspective, Crop & Output Resize
 	StraightenDeg float64 // [-45.0, +45.0] degrees
@@ -475,8 +562,9 @@ type Recipe struct {
 	CustomAspect  float64  // Positive W/H ratio when Aspect == AspectCustom
 	CropBase      CropRect // Active frame displayed in the Crop stage for iterative multi-pass cropping
 	Crop          CropRect
-	ResizeW       int // Target export width in pixels (0 = native cropped width)
-	ResizeH       int // Target export height in pixels (0 = native cropped height)
+	ResizeW       int  // Target export width in pixels (0 = native cropped width)
+	ResizeH       int  // Target export height in pixels (0 = native cropped height)
+	ResizeNearest bool // Pixel-art crisp nearest-neighbor scaling instead of smooth Lanczos/Catmull-Rom
 
 	// Interactive UI flags
 	CropActive   bool
@@ -488,11 +576,49 @@ type Recipe struct {
 func NewRecipe() Recipe {
 	return Recipe{
 		PresetAmount: 100,
+		LUTIntensity: 100,
 		CropBase:     FullCrop(),
 		Crop:         FullCrop(),
 		CropActive:   true,
 		SplitPos:     0.5,
 	}
+}
+
+// Clone returns an independent deep copy of the recipe (cloning slice fields such as SpotHeals).
+func (r Recipe) Clone() Recipe {
+	out := r
+	out.SpotHeals = cloneSpotHeals(r.SpotHeals)
+	return out
+}
+
+// UnmarshalJSON decodes a Recipe JSON payload while smoothly upgrading legacy 6-band HSL arrays
+// into the 8-band HSL layout and applying safe defaults for omitted Crop / LUTIntensity fields.
+func (r *Recipe) UnmarshalJSON(data []byte) error {
+	type rawRecipe Recipe
+	base := rawRecipe(NewRecipe())
+	if err := json.Unmarshal(data, &base); err != nil {
+		return err
+	}
+	res := Recipe(base)
+	if !res.Crop.IsValid() {
+		res.Crop = FullCrop()
+	} else {
+		res.Crop.Clamp()
+	}
+	if !res.CropBase.IsValid() {
+		res.CropBase = FullCrop()
+	} else {
+		res.CropBase.Clamp()
+	}
+	if res.SplitPos < 0.05 || res.SplitPos > 0.95 {
+		res.SplitPos = 0.5
+	}
+	res.PresetAmount = clampF(res.PresetAmount, 0, 100)
+	res.LUTIntensity = clampF(res.LUTIntensity, 0, 100)
+	res.Denoise = clampF(res.Denoise, 0, 100)
+	res.Grain = clampF(res.Grain, 0, 100)
+	*r = res
+	return nil
 }
 
 // ResetLight restores the 6 Light sliders to zero.
@@ -515,16 +641,18 @@ func (r *Recipe) ResetColorGroup() {
 	r.ActivePreset = FilmOriginal
 }
 
-// ResetDetailOptics restores Clarity, Dehaze, Sharpness, and Vignette to zero.
+// ResetDetailOptics restores Clarity, Dehaze, Sharpness, Vignette, Denoise, and Grain to zero.
 func (r *Recipe) ResetDetailOptics() {
 	r.Clarity = 0
 	r.Dehaze = 0
 	r.Sharpness = 0
 	r.Vignette = 0
+	r.Denoise = 0
+	r.Grain = 0
 	r.ActivePreset = FilmOriginal
 }
 
-// ResetCurvesAndHSL restores all 4 tone curves and all 6 HSL bands to identity.
+// ResetCurvesAndHSL restores all 4 tone curves and all 8 HSL bands to identity.
 func (r *Recipe) ResetCurvesAndHSL() {
 	r.CurveMaster.Reset()
 	r.CurveR.Reset()
@@ -533,7 +661,12 @@ func (r *Recipe) ResetCurvesAndHSL() {
 	r.HSL = [HSLBandCount]HSLShift{}
 }
 
-// ResetColor restores all light, color, detail, vignette, preset, curve, and HSL parameters to identity.
+// ResetSpotHeals removes all non-destructive spot heal dabs.
+func (r *Recipe) ResetSpotHeals() {
+	r.SpotHeals = nil
+}
+
+// ResetColor restores all light, color, detail, vignette, preset, LUT, curve, and HSL parameters to identity.
 func (r *Recipe) ResetColor() {
 	r.ResetLight()
 	r.ResetColorGroup()
@@ -541,9 +674,11 @@ func (r *Recipe) ResetColor() {
 	r.ResetCurvesAndHSL()
 	r.ActivePreset = FilmOriginal
 	r.PresetAmount = 100
+	r.LUTPath = ""
+	r.LUTIntensity = 100
 }
 
-// CopyColorGradeFrom copies all non-geometric color/tone/detail/curve/HSL/preset adjustments from src.
+// CopyColorGradeFrom copies all non-geometric color/tone/detail/curve/HSL/LUT/preset adjustments from src.
 func (r *Recipe) CopyColorGradeFrom(src Recipe) {
 	r.Exposure = src.Exposure
 	r.Contrast = src.Contrast
@@ -559,8 +694,12 @@ func (r *Recipe) CopyColorGradeFrom(src Recipe) {
 	r.Dehaze = src.Dehaze
 	r.Sharpness = src.Sharpness
 	r.Vignette = src.Vignette
+	r.Denoise = src.Denoise
+	r.Grain = src.Grain
 	r.ActivePreset = src.ActivePreset
 	r.PresetAmount = src.PresetAmount
+	r.LUTPath = src.LUTPath
+	r.LUTIntensity = src.LUTIntensity
 	r.CurveMaster = src.CurveMaster
 	r.CurveR = src.CurveR
 	r.CurveG = src.CurveG
@@ -581,6 +720,7 @@ func (r *Recipe) ResetGeometry() {
 	r.Crop = FullCrop()
 	r.ResizeW = 0
 	r.ResizeH = 0
+	r.ResizeNearest = false
 }
 
 // HasResizeEdits reports whether an explicit output export resolution is active.
@@ -647,40 +787,52 @@ func negNonZero(v float64) float64 {
 	return -v
 }
 
-// RotateCW90 rotates both CropBase and Crop 90 degrees clockwise, maintaining the
+// RotateCW90 rotates both CropBase, Crop, and SpotHeals 90 degrees clockwise, maintaining the
 // D4 identity R_{+90} ∘ F_{H,V} = F_{V,H} ∘ R_{+90} and rotating perspective axes.
 func (r *Recipe) RotateCW90() {
 	r.FlipH, r.FlipV = r.FlipV, r.FlipH
 	r.PerspectiveV, r.PerspectiveH = r.PerspectiveH, negNonZero(r.PerspectiveV)
 	r.CropBase = r.EffectiveCropBase().RotateCW()
 	r.Crop = r.Crop.RotateCW()
+	for i := range r.SpotHeals {
+		r.SpotHeals[i].transformPoints(func(x, y float64) (float64, float64) { return 1.0 - y, x })
+	}
 }
 
-// RotateCCW90 rotates both CropBase and Crop 90 degrees counter-clockwise, maintaining
+// RotateCCW90 rotates both CropBase, Crop, and SpotHeals 90 degrees counter-clockwise, maintaining
 // R_{-90} ∘ F_{H,V} = F_{V,H} ∘ R_{-90} and rotating perspective axes.
 func (r *Recipe) RotateCCW90() {
 	r.FlipH, r.FlipV = r.FlipV, r.FlipH
 	r.PerspectiveV, r.PerspectiveH = negNonZero(r.PerspectiveH), r.PerspectiveV
 	r.CropBase = r.EffectiveCropBase().RotateCCW()
 	r.Crop = r.Crop.RotateCCW()
+	for i := range r.SpotHeals {
+		r.SpotHeals[i].transformPoints(func(x, y float64) (float64, float64) { return y, 1.0 - x })
+	}
 }
 
-// ToggleFlipH mirrors horizontally and synchronizes CropBase, Crop, StraightenDeg, and PerspectiveH.
+// ToggleFlipH mirrors horizontally and synchronizes CropBase, Crop, SpotHeals, StraightenDeg, and PerspectiveH.
 func (r *Recipe) ToggleFlipH() {
 	r.FlipH = !r.FlipH
 	r.StraightenDeg = negNonZero(r.StraightenDeg)
 	r.PerspectiveH = negNonZero(r.PerspectiveH)
 	r.CropBase = r.EffectiveCropBase().FlipHoriz()
 	r.Crop = r.Crop.FlipHoriz()
+	for i := range r.SpotHeals {
+		r.SpotHeals[i].transformPoints(func(x, y float64) (float64, float64) { return 1.0 - x, y })
+	}
 }
 
-// ToggleFlipV mirrors vertically and synchronizes CropBase, Crop, StraightenDeg, and PerspectiveV.
+// ToggleFlipV mirrors vertically and synchronizes CropBase, Crop, SpotHeals, StraightenDeg, and PerspectiveV.
 func (r *Recipe) ToggleFlipV() {
 	r.FlipV = !r.FlipV
 	r.StraightenDeg = negNonZero(r.StraightenDeg)
 	r.PerspectiveV = negNonZero(r.PerspectiveV)
 	r.CropBase = r.EffectiveCropBase().FlipVert()
 	r.Crop = r.Crop.FlipVert()
+	for i := range r.SpotHeals {
+		r.SpotHeals[i].transformPoints(func(x, y float64) (float64, float64) { return x, 1.0 - y })
+	}
 }
 
 // CommitCropPass locks the current Crop as the new CropBase so subsequent Crop opens allow iterative sub-cropping.
@@ -704,9 +856,10 @@ func (r *Recipe) ExpandCropBaseToFull() bool {
 	return true
 }
 
-// Reset restores all grading, straighten, perspective, flip, and crop parameters to identity.
+// Reset restores all grading, spot heals, straighten, perspective, flip, and crop parameters to identity.
 func (r *Recipe) Reset() {
 	r.ResetColor()
+	r.ResetSpotHeals()
 	r.ResetGeometry()
 	r.SplitCompare = false
 	r.SplitPos = 0.5
@@ -730,17 +883,29 @@ func (r Recipe) HasColorGroupEdits() bool {
 		math.Abs(r.Saturation) > 0.05
 }
 
-// HasSpatialDetailEdits reports whether neighborhood-sampling Clarity or Sharpness is active.
+// HasSpatialDetailEdits reports whether neighborhood-sampling Clarity, Sharpness, or Denoise is active.
 func (r Recipe) HasSpatialDetailEdits() bool {
-	return math.Abs(r.Clarity) > 0.05 || r.Sharpness > 0.05
+	return math.Abs(r.Clarity) > 0.05 || r.Sharpness > 0.05 || r.Denoise > 0.05
 }
 
-// HasDetailEdits reports whether Clarity, Dehaze, Sharpness, or Vignette is non-zero.
+// HasDetailEdits reports whether Clarity, Dehaze, Sharpness, Vignette, Denoise, or Grain is non-zero.
 func (r Recipe) HasDetailEdits() bool {
 	return math.Abs(r.Clarity) > 0.05 ||
 		math.Abs(r.Dehaze) > 0.05 ||
 		r.Sharpness > 0.05 ||
-		math.Abs(r.Vignette) > 0.05
+		math.Abs(r.Vignette) > 0.05 ||
+		r.Denoise > 0.05 ||
+		r.Grain > 0.05
+}
+
+// HasLUTEdits reports whether a .cube 3D LUT is actively applied with non-zero intensity.
+func (r Recipe) HasLUTEdits() bool {
+	return r.LUTPath != "" && r.LUTIntensity > 0.05
+}
+
+// HasSpotHeals reports whether any non-destructive spot heal dabs exist on the recipe.
+func (r Recipe) HasSpotHeals() bool {
+	return len(r.SpotHeals) > 0
 }
 
 // HasCurveEdits reports whether any of the 4 tone curve channels deviates from the linear diagonal.
@@ -751,7 +916,7 @@ func (r Recipe) HasCurveEdits() bool {
 		!r.CurveB.IsIdentity()
 }
 
-// HasHSLEdits reports whether any of the 6 HSL color bands is non-zero.
+// HasHSLEdits reports whether any of the 8 HSL color bands is non-zero.
 func (r Recipe) HasHSLEdits() bool {
 	for i := 0; i < HSLBandCount; i++ {
 		if !r.HSL[i].IsZero() {
@@ -761,9 +926,9 @@ func (r Recipe) HasHSLEdits() bool {
 	return false
 }
 
-// HasColorEdits reports whether any tone, color, detail, curve, HSL, or vignette parameter is active.
+// HasColorEdits reports whether any tone, color, detail, curve, HSL, LUT, or vignette parameter is active.
 func (r Recipe) HasColorEdits() bool {
-	return r.HasLightEdits() || r.HasColorGroupEdits() || r.HasDetailEdits() || r.HasCurveEdits() || r.HasHSLEdits()
+	return r.HasLightEdits() || r.HasColorGroupEdits() || r.HasDetailEdits() || r.HasCurveEdits() || r.HasHSLEdits() || r.HasLUTEdits()
 }
 
 // HasPerspectiveEdits reports whether vertical or horizontal perspective correction is active.
@@ -777,9 +942,9 @@ func (r Recipe) HasGeometryEdits() bool {
 }
 
 // CanLosslessRotateFlip reports whether the recipe + annotations consist solely of
-// discrete 90-degree rotation / mirror flip with zero color, crop, warp, resize, or annotation edits.
+// discrete 90-degree rotation / mirror flip with zero color, spot heal, crop, warp, resize, or annotation edits.
 func (r Recipe) CanLosslessRotateFlip(rotation90 int, annCount int) bool {
-	if annCount > 0 || r.HasColorEdits() || math.Abs(r.StraightenDeg) > 0.01 ||
+	if annCount > 0 || r.HasColorEdits() || r.HasSpotHeals() || math.Abs(r.StraightenDeg) > 0.01 ||
 		r.HasPerspectiveEdits() || !r.Crop.IsFull() || r.HasResizeEdits() {
 		return false
 	}
@@ -788,7 +953,7 @@ func (r Recipe) CanLosslessRotateFlip(rotation90 int, annCount int) bool {
 
 // IsModified reports whether any non-destructive edit differs from the original.
 func (r Recipe) IsModified() bool {
-	return r.HasColorEdits() || r.HasGeometryEdits()
+	return r.HasColorEdits() || r.HasSpotHeals() || r.HasGeometryEdits()
 }
 
 // ColorEqualApprox reports whether all grading parameters of two recipes match within epsilon.
@@ -806,7 +971,11 @@ func (r Recipe) ColorEqualApprox(o Recipe) bool {
 		math.Abs(r.Clarity-o.Clarity) > 1e-4 ||
 		math.Abs(r.Dehaze-o.Dehaze) > 1e-4 ||
 		math.Abs(r.Sharpness-o.Sharpness) > 1e-4 ||
-		math.Abs(r.Vignette-o.Vignette) > 1e-4 {
+		math.Abs(r.Vignette-o.Vignette) > 1e-4 ||
+		math.Abs(r.Denoise-o.Denoise) > 1e-4 ||
+		math.Abs(r.Grain-o.Grain) > 1e-4 ||
+		r.LUTPath != o.LUTPath ||
+		math.Abs(r.LUTIntensity-o.LUTIntensity) > 1e-4 {
 		return false
 	}
 	if !r.CurveMaster.EqualApprox(o.CurveMaster) ||
@@ -819,6 +988,9 @@ func (r Recipe) ColorEqualApprox(o Recipe) bool {
 		if !r.HSL[i].EqualApprox(o.HSL[i]) {
 			return false
 		}
+	}
+	if !SpotHealsEqual(r.SpotHeals, o.SpotHeals) {
+		return false
 	}
 	return true
 }

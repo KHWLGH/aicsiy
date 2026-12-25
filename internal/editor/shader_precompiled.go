@@ -30,6 +30,12 @@ func (v *shaderVals) setVec3(off int, x, y, z float32) {
 	v.words[off+2] = math.Float32bits(z)
 }
 
+func (v *shaderVals) setFloats(off int, xs []float32) {
+	for i, x := range xs {
+		v.words[off+i] = math.Float32bits(x)
+	}
+}
+
 var (
 	presentPreShader    *ui.PrecompiledShader
 	hdrPresentPreShader *ui.PrecompiledShader
@@ -120,6 +126,8 @@ func (g *GPUGrader) drawPresentRaw(p *ui.Painter, dst ui.Rect, u presentUniforms
 	v.setVec2(prePresent_CropSize, u.cropSize[0], u.cropSize[1])
 	v.setFloat(prePresent_Pixelated, u.pixelated)
 	v.setFloat(prePresent_HQResample, u.hqResample)
+	v.setVec2(prePresent_SrcStepX, u.srcStepX[0], u.srcStepX[1])
+	v.setVec2(prePresent_SrcStepY, u.srcStepY[0], u.srcStepY[1])
 	presentPreShader.Draw(p, dst, 0, 0, v.words, imgs)
 }
 
@@ -136,6 +144,10 @@ func (g *GPUGrader) drawHDRPresentRaw(p *ui.Painter, dst ui.Rect, u hdrPresentUn
 	v.setVec3(preHDRPresent_GMGammaInv, u.gmGammaInv[0], u.gmGammaInv[1], u.gmGammaInv[2])
 	v.setVec3(preHDRPresent_GMBaseOff, u.gmBaseOff[0], u.gmBaseOff[1], u.gmBaseOff[2])
 	v.setVec3(preHDRPresent_GMAltOff, u.gmAltOff[0], u.gmAltOff[1], u.gmAltOff[2])
+	v.setFloat(preHDRPresent_GMBaseHeadroom, u.gmBaseHeadroom)
+	v.setFloat(preHDRPresent_GMAltHeadroom, u.gmAltHeadroom)
+	v.setFloat(preHDRPresent_GMBaseIsHDR, u.gmBaseIsHDR)
+	v.setFloat(preHDRPresent_DisplayHeadroom, u.displayHeadroom)
 	v.setFloat(preHDRPresent_RotSteps, u.rotSteps)
 	v.setFloat(preHDRPresent_FlipH, u.flipH)
 	v.setFloat(preHDRPresent_FlipV, u.flipV)
@@ -144,6 +156,8 @@ func (g *GPUGrader) drawHDRPresentRaw(p *ui.Painter, dst ui.Rect, u hdrPresentUn
 	v.setFloat(preHDRPresent_Pixelated, u.pixelated)
 	v.setFloat(preHDRPresent_HQResample, u.hqResample)
 	v.setFloat(preHDRPresent_SDRWhiteNits, u.sdrWhiteNits)
+	v.setVec2(preHDRPresent_SrcStepX, u.srcStepX[0], u.srcStepX[1])
+	v.setVec2(preHDRPresent_SrcStepY, u.srcStepY[0], u.srcStepY[1])
 	hdrPresentPreShader.Draw(p, dst, 0, 0, v.words, imgs)
 }
 
@@ -160,6 +174,10 @@ func (g *GPUGrader) drawGradeRaw(p *ui.Painter, dst ui.Rect, u gradeUniforms, im
 	v.setVec3(preGrade_GMGammaInv, u.gmGammaInv[0], u.gmGammaInv[1], u.gmGammaInv[2])
 	v.setVec3(preGrade_GMBaseOff, u.gmBaseOff[0], u.gmBaseOff[1], u.gmBaseOff[2])
 	v.setVec3(preGrade_GMAltOff, u.gmAltOff[0], u.gmAltOff[1], u.gmAltOff[2])
+	v.setFloat(preGrade_GMBaseHeadroom, u.gmBaseHeadroom)
+	v.setFloat(preGrade_GMAltHeadroom, u.gmAltHeadroom)
+	v.setFloat(preGrade_GMBaseIsHDR, u.gmBaseIsHDR)
+	v.setFloat(preGrade_DisplayHeadroom, u.displayHeadroom)
 	v.setFloat(preGrade_Exposure, u.exposure)
 	v.setFloat(preGrade_Contrast, u.contrast)
 	v.setFloat(preGrade_Highlights, u.highlights)
@@ -174,6 +192,8 @@ func (g *GPUGrader) drawGradeRaw(p *ui.Painter, dst ui.Rect, u gradeUniforms, im
 	v.setFloat(preGrade_Dehaze, u.dehaze)
 	v.setFloat(preGrade_Sharpness, u.sharpness)
 	v.setFloat(preGrade_Vignette, u.vignette)
+	v.setFloat(preGrade_Denoise, u.denoise)
+	v.setFloat(preGrade_Grain, u.grain)
 	v.setFloat(preGrade_HasCurve, u.hasCurve)
 	v.setFloat(preGrade_HasHSL, u.hasHSL)
 	v.setVec3(preGrade_HSL0, u.hsl[0][0], u.hsl[0][1], u.hsl[0][2])
@@ -182,6 +202,17 @@ func (g *GPUGrader) drawGradeRaw(p *ui.Painter, dst ui.Rect, u gradeUniforms, im
 	v.setVec3(preGrade_HSL3, u.hsl[3][0], u.hsl[3][1], u.hsl[3][2])
 	v.setVec3(preGrade_HSL4, u.hsl[4][0], u.hsl[4][1], u.hsl[4][2])
 	v.setVec3(preGrade_HSL5, u.hsl[5][0], u.hsl[5][1], u.hsl[5][2])
+	v.setVec3(preGrade_HSL6, u.hsl[6][0], u.hsl[6][1], u.hsl[6][2])
+	v.setVec3(preGrade_HSL7, u.hsl[7][0], u.hsl[7][1], u.hsl[7][2])
+	v.setFloat(preGrade_HasLUT, u.hasLUT)
+	v.setFloat(preGrade_LUTSize, u.lutSize)
+	v.setFloat(preGrade_LUTIntensity, u.lutIntensity)
+	v.setVec3(preGrade_LUTDomainMin, u.lutDomainMin[0], u.lutDomainMin[1], u.lutDomainMin[2])
+	v.setVec3(preGrade_LUTDomainMax, u.lutDomainMax[0], u.lutDomainMax[1], u.lutDomainMax[2])
+	v.setFloat(preGrade_SpotHealCount, u.spotHealCount)
+	v.setFloat(preGrade_OrientedAspect, u.orientedAspect)
+	v.setFloats(preGrade_SpotDst, u.spotDst[:])
+	v.setFloats(preGrade_SpotSrc, u.spotSrc[:])
 	v.setFloat(preGrade_SkipColorGrade, u.skipColorGrade)
 	v.setFloat(preGrade_HasHomog, u.hasHomog)
 	v.setVec3(preGrade_Homog0, u.homog0[0], u.homog0[1], u.homog0[2])
@@ -198,7 +229,11 @@ func (g *GPUGrader) drawGradeRaw(p *ui.Painter, dst ui.Rect, u gradeUniforms, im
 	v.setFloat(preGrade_SplitCompare, u.splitCompare)
 	v.setFloat(preGrade_SplitPos, u.splitPos)
 	v.setFloat(preGrade_ShowClipping, u.showClipping)
+	v.setFloat(preGrade_ShowShadowClip, u.showShadowClip)
+	v.setFloat(preGrade_ShowHighlightClip, u.showHighlightClip)
 	v.setFloat(preGrade_SDRWhiteNits, u.sdrWhiteNits)
 	v.setFloat(preGrade_SrcScale, u.srcScale)
+	v.setVec2(preGrade_SrcStepX, u.srcStepX[0], u.srcStepX[1])
+	v.setVec2(preGrade_SrcStepY, u.srcStepY[0], u.srcStepY[1])
 	gradePreShader.Draw(p, dst, 0, 0, v.words, imgs)
 }

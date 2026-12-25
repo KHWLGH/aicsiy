@@ -29,6 +29,8 @@ var (
 	uPresCropSize   shader.Uniform
 	uPresPixelated  shader.Uniform
 	uPresHQResample shader.Uniform
+	uPresSrcStepX   shader.Uniform
+	uPresSrcStepY   shader.Uniform
 
 	hdrPresentShader    *shader.Shader
 	uHP_HDRInput        shader.Uniform
@@ -42,6 +44,10 @@ var (
 	uHP_GMGammaInv      shader.Uniform
 	uHP_GMBaseOff       shader.Uniform
 	uHP_GMAltOff        shader.Uniform
+	uHP_GMBaseHeadroom  shader.Uniform
+	uHP_GMAltHeadroom   shader.Uniform
+	uHP_GMBaseIsHDR     shader.Uniform
+	uHP_DisplayHeadroom shader.Uniform
 	uHP_RotSteps        shader.Uniform
 	uHP_FlipH           shader.Uniform
 	uHP_FlipV           shader.Uniform
@@ -50,59 +56,82 @@ var (
 	uHP_Pixelated       shader.Uniform
 	uHP_HQResample      shader.Uniform
 	uHP_SDRWhiteNits    shader.Uniform
+	uHP_SrcStepX        shader.Uniform
+	uHP_SrcStepY        shader.Uniform
 
-	gradeShader      *shader.Shader
-	uHDRInput        shader.Uniform
-	uCICPPrimaries   shader.Uniform
-	uCICPTransfer    shader.Uniform
-	uHasGainMap      shader.Uniform
-	uGMBasePrimaries shader.Uniform
-	uGMPrimaries     shader.Uniform
-	uGMMin           shader.Uniform
-	uGMMax           shader.Uniform
-	uGMGammaInv      shader.Uniform
-	uGMBaseOff       shader.Uniform
-	uGMAltOff        shader.Uniform
-	uExposure        shader.Uniform
-	uContrast        shader.Uniform
-	uHighlights      shader.Uniform
-	uShadows         shader.Uniform
-	uWhites          shader.Uniform
-	uBlacks          shader.Uniform
-	uWarmth          shader.Uniform
-	uTint            shader.Uniform
-	uVibrance        shader.Uniform
-	uSaturation      shader.Uniform
-	uClarity         shader.Uniform
-	uDehaze          shader.Uniform
-	uSharpness       shader.Uniform
-	uVignette        shader.Uniform
-	uHasCurve        shader.Uniform
-	uHasHSL          shader.Uniform
-	uHSL0            shader.Uniform
-	uHSL1            shader.Uniform
-	uHSL2            shader.Uniform
-	uHSL3            shader.Uniform
-	uHSL4            shader.Uniform
-	uHSL5            shader.Uniform
-	uSkipColorGrade  shader.Uniform
-	uHasHomog        shader.Uniform
-	uHomog0          shader.Uniform
-	uHomog1          shader.Uniform
-	uHomog2          shader.Uniform
-	uRotSteps        shader.Uniform
-	uFlipH           shader.Uniform
-	uFlipV           shader.Uniform
-	uCropOrigin      shader.Uniform
-	uCropSize        shader.Uniform
-	uPixelated       shader.Uniform
-	uHQResample      shader.Uniform
-	uShowOriginal    shader.Uniform
-	uSplitCompare    shader.Uniform
-	uSplitPos        shader.Uniform
-	uShowClipping    shader.Uniform
-	uSDRWhiteNits    shader.Uniform
-	uSrcScale        shader.Uniform
+	gradeShader        *shader.Shader
+	uHDRInput          shader.Uniform
+	uCICPPrimaries     shader.Uniform
+	uCICPTransfer      shader.Uniform
+	uHasGainMap        shader.Uniform
+	uGMBasePrimaries   shader.Uniform
+	uGMPrimaries       shader.Uniform
+	uGMMin             shader.Uniform
+	uGMMax             shader.Uniform
+	uGMGammaInv        shader.Uniform
+	uGMBaseOff         shader.Uniform
+	uGMAltOff          shader.Uniform
+	uGMBaseHeadroom    shader.Uniform
+	uGMAltHeadroom     shader.Uniform
+	uGMBaseIsHDR       shader.Uniform
+	uDisplayHeadroom   shader.Uniform
+	uExposure          shader.Uniform
+	uContrast          shader.Uniform
+	uHighlights        shader.Uniform
+	uShadows           shader.Uniform
+	uWhites            shader.Uniform
+	uBlacks            shader.Uniform
+	uWarmth            shader.Uniform
+	uTint              shader.Uniform
+	uVibrance          shader.Uniform
+	uSaturation        shader.Uniform
+	uClarity           shader.Uniform
+	uDehaze            shader.Uniform
+	uSharpness         shader.Uniform
+	uVignette          shader.Uniform
+	uDenoise           shader.Uniform
+	uGrain             shader.Uniform
+	uHasCurve          shader.Uniform
+	uHasHSL            shader.Uniform
+	uHSL0              shader.Uniform
+	uHSL1              shader.Uniform
+	uHSL2              shader.Uniform
+	uHSL3              shader.Uniform
+	uHSL4              shader.Uniform
+	uHSL5              shader.Uniform
+	uHSL6              shader.Uniform
+	uHSL7              shader.Uniform
+	uHasLUT            shader.Uniform
+	uLUTSize           shader.Uniform
+	uLUTIntensity      shader.Uniform
+	uLUTDomainMin      shader.Uniform
+	uLUTDomainMax      shader.Uniform
+	uSpotHealCount     shader.Uniform
+	uOrientedAspect    shader.Uniform
+	uSpotDst           shader.Uniform
+	uSpotSrc           shader.Uniform
+	uSkipColorGrade    shader.Uniform
+	uHasHomog          shader.Uniform
+	uHomog0            shader.Uniform
+	uHomog1            shader.Uniform
+	uHomog2            shader.Uniform
+	uRotSteps          shader.Uniform
+	uFlipH             shader.Uniform
+	uFlipV             shader.Uniform
+	uCropOrigin        shader.Uniform
+	uCropSize          shader.Uniform
+	uPixelated         shader.Uniform
+	uHQResample        shader.Uniform
+	uShowOriginal      shader.Uniform
+	uSplitCompare      shader.Uniform
+	uSplitPos          shader.Uniform
+	uShowClipping      shader.Uniform
+	uShowShadowClip    shader.Uniform
+	uShowHighlightClip shader.Uniform
+	uSDRWhiteNits      shader.Uniform
+	uSrcScale          shader.Uniform
+	uSrcStepX          shader.Uniform
+	uSrcStepY          shader.Uniform
 )
 
 func ensurePresentShader() {
@@ -115,6 +144,8 @@ func ensurePresentShader() {
 		uPresCropSize = presentShader.Uniform("CropSize")
 		uPresPixelated = presentShader.Uniform("Pixelated")
 		uPresHQResample = presentShader.Uniform("HQResample")
+		uPresSrcStepX = presentShader.Uniform("SrcStepX")
+		uPresSrcStepY = presentShader.Uniform("SrcStepY")
 		presentShaderReady.Store(true)
 	})
 }
@@ -133,6 +164,10 @@ func ensureHDRPresentShader() {
 		uHP_GMGammaInv = hdrPresentShader.Uniform("GMGammaInv")
 		uHP_GMBaseOff = hdrPresentShader.Uniform("GMBaseOff")
 		uHP_GMAltOff = hdrPresentShader.Uniform("GMAltOff")
+		uHP_GMBaseHeadroom = hdrPresentShader.Uniform("GMBaseHeadroom")
+		uHP_GMAltHeadroom = hdrPresentShader.Uniform("GMAltHeadroom")
+		uHP_GMBaseIsHDR = hdrPresentShader.Uniform("GMBaseIsHDR")
+		uHP_DisplayHeadroom = hdrPresentShader.Uniform("DisplayHeadroom")
 		uHP_RotSteps = hdrPresentShader.Uniform("RotSteps")
 		uHP_FlipH = hdrPresentShader.Uniform("FlipH")
 		uHP_FlipV = hdrPresentShader.Uniform("FlipV")
@@ -141,6 +176,8 @@ func ensureHDRPresentShader() {
 		uHP_Pixelated = hdrPresentShader.Uniform("Pixelated")
 		uHP_HQResample = hdrPresentShader.Uniform("HQResample")
 		uHP_SDRWhiteNits = hdrPresentShader.Uniform("SDRWhiteNits")
+		uHP_SrcStepX = hdrPresentShader.Uniform("SrcStepX")
+		uHP_SrcStepY = hdrPresentShader.Uniform("SrcStepY")
 		hdrPresentShaderReady.Store(true)
 	})
 }
@@ -159,6 +196,10 @@ func ensureGradeShader() {
 		uGMGammaInv = gradeShader.Uniform("GMGammaInv")
 		uGMBaseOff = gradeShader.Uniform("GMBaseOff")
 		uGMAltOff = gradeShader.Uniform("GMAltOff")
+		uGMBaseHeadroom = gradeShader.Uniform("GMBaseHeadroom")
+		uGMAltHeadroom = gradeShader.Uniform("GMAltHeadroom")
+		uGMBaseIsHDR = gradeShader.Uniform("GMBaseIsHDR")
+		uDisplayHeadroom = gradeShader.Uniform("DisplayHeadroom")
 		uExposure = gradeShader.Uniform("Exposure")
 		uContrast = gradeShader.Uniform("Contrast")
 		uHighlights = gradeShader.Uniform("Highlights")
@@ -173,6 +214,8 @@ func ensureGradeShader() {
 		uDehaze = gradeShader.Uniform("Dehaze")
 		uSharpness = gradeShader.Uniform("Sharpness")
 		uVignette = gradeShader.Uniform("Vignette")
+		uDenoise = gradeShader.Uniform("Denoise")
+		uGrain = gradeShader.Uniform("Grain")
 		uHasCurve = gradeShader.Uniform("HasCurve")
 		uHasHSL = gradeShader.Uniform("HasHSL")
 		uHSL0 = gradeShader.Uniform("HSL0")
@@ -181,6 +224,17 @@ func ensureGradeShader() {
 		uHSL3 = gradeShader.Uniform("HSL3")
 		uHSL4 = gradeShader.Uniform("HSL4")
 		uHSL5 = gradeShader.Uniform("HSL5")
+		uHSL6 = gradeShader.Uniform("HSL6")
+		uHSL7 = gradeShader.Uniform("HSL7")
+		uHasLUT = gradeShader.Uniform("HasLUT")
+		uLUTSize = gradeShader.Uniform("LUTSize")
+		uLUTIntensity = gradeShader.Uniform("LUTIntensity")
+		uLUTDomainMin = gradeShader.Uniform("LUTDomainMin")
+		uLUTDomainMax = gradeShader.Uniform("LUTDomainMax")
+		uSpotHealCount = gradeShader.Uniform("SpotHealCount")
+		uOrientedAspect = gradeShader.Uniform("OrientedAspect")
+		uSpotDst = gradeShader.Uniform("SpotDst")
+		uSpotSrc = gradeShader.Uniform("SpotSrc")
 		uSkipColorGrade = gradeShader.Uniform("SkipColorGrade")
 		uHasHomog = gradeShader.Uniform("HasHomog")
 		uHomog0 = gradeShader.Uniform("Homog0")
@@ -197,8 +251,12 @@ func ensureGradeShader() {
 		uSplitCompare = gradeShader.Uniform("SplitCompare")
 		uSplitPos = gradeShader.Uniform("SplitPos")
 		uShowClipping = gradeShader.Uniform("ShowClipping")
+		uShowShadowClip = gradeShader.Uniform("ShowShadowClip")
+		uShowHighlightClip = gradeShader.Uniform("ShowHighlightClip")
 		uSDRWhiteNits = gradeShader.Uniform("SDRWhiteNits")
 		uSrcScale = gradeShader.Uniform("SrcScale")
+		uSrcStepX = gradeShader.Uniform("SrcStepX")
+		uSrcStepY = gradeShader.Uniform("SrcStepY")
 		gradeShaderReady.Store(true)
 	})
 }
@@ -251,7 +309,9 @@ func fillPresentKageVals(vals *shader.Values, u presentUniforms) {
 		Vec2(uPresCropOrigin, u.cropOrigin[0], u.cropOrigin[1]).
 		Vec2(uPresCropSize, u.cropSize[0], u.cropSize[1]).
 		Float(uPresPixelated, u.pixelated).
-		Float(uPresHQResample, u.hqResample)
+		Float(uPresHQResample, u.hqResample).
+		Vec2(uPresSrcStepX, u.srcStepX[0], u.srcStepX[1]).
+		Vec2(uPresSrcStepY, u.srcStepY[0], u.srcStepY[1])
 }
 
 func fillHDRPresentKageVals(vals *shader.Values, u hdrPresentUniforms) {
@@ -267,6 +327,10 @@ func fillHDRPresentKageVals(vals *shader.Values, u hdrPresentUniforms) {
 		Vec3(uHP_GMGammaInv, u.gmGammaInv[0], u.gmGammaInv[1], u.gmGammaInv[2]).
 		Vec3(uHP_GMBaseOff, u.gmBaseOff[0], u.gmBaseOff[1], u.gmBaseOff[2]).
 		Vec3(uHP_GMAltOff, u.gmAltOff[0], u.gmAltOff[1], u.gmAltOff[2]).
+		Float(uHP_GMBaseHeadroom, u.gmBaseHeadroom).
+		Float(uHP_GMAltHeadroom, u.gmAltHeadroom).
+		Float(uHP_GMBaseIsHDR, u.gmBaseIsHDR).
+		Float(uHP_DisplayHeadroom, u.displayHeadroom).
 		Float(uHP_RotSteps, u.rotSteps).
 		Float(uHP_FlipH, u.flipH).
 		Float(uHP_FlipV, u.flipV).
@@ -274,7 +338,9 @@ func fillHDRPresentKageVals(vals *shader.Values, u hdrPresentUniforms) {
 		Vec2(uHP_CropSize, u.cropSize[0], u.cropSize[1]).
 		Float(uHP_Pixelated, u.pixelated).
 		Float(uHP_HQResample, u.hqResample).
-		Float(uHP_SDRWhiteNits, u.sdrWhiteNits)
+		Float(uHP_SDRWhiteNits, u.sdrWhiteNits).
+		Vec2(uHP_SrcStepX, u.srcStepX[0], u.srcStepX[1]).
+		Vec2(uHP_SrcStepY, u.srcStepY[0], u.srcStepY[1])
 }
 
 func fillGradeKageVals(vals *shader.Values, u gradeUniforms) {
@@ -290,6 +356,10 @@ func fillGradeKageVals(vals *shader.Values, u gradeUniforms) {
 		Vec3(uGMGammaInv, u.gmGammaInv[0], u.gmGammaInv[1], u.gmGammaInv[2]).
 		Vec3(uGMBaseOff, u.gmBaseOff[0], u.gmBaseOff[1], u.gmBaseOff[2]).
 		Vec3(uGMAltOff, u.gmAltOff[0], u.gmAltOff[1], u.gmAltOff[2]).
+		Float(uGMBaseHeadroom, u.gmBaseHeadroom).
+		Float(uGMAltHeadroom, u.gmAltHeadroom).
+		Float(uGMBaseIsHDR, u.gmBaseIsHDR).
+		Float(uDisplayHeadroom, u.displayHeadroom).
 		Float(uExposure, u.exposure).
 		Float(uContrast, u.contrast).
 		Float(uHighlights, u.highlights).
@@ -304,6 +374,8 @@ func fillGradeKageVals(vals *shader.Values, u gradeUniforms) {
 		Float(uDehaze, u.dehaze).
 		Float(uSharpness, u.sharpness).
 		Float(uVignette, u.vignette).
+		Float(uDenoise, u.denoise).
+		Float(uGrain, u.grain).
 		Float(uHasCurve, u.hasCurve).
 		Float(uHasHSL, u.hasHSL).
 		Vec3(uHSL0, u.hsl[0][0], u.hsl[0][1], u.hsl[0][2]).
@@ -312,6 +384,17 @@ func fillGradeKageVals(vals *shader.Values, u gradeUniforms) {
 		Vec3(uHSL3, u.hsl[3][0], u.hsl[3][1], u.hsl[3][2]).
 		Vec3(uHSL4, u.hsl[4][0], u.hsl[4][1], u.hsl[4][2]).
 		Vec3(uHSL5, u.hsl[5][0], u.hsl[5][1], u.hsl[5][2]).
+		Vec3(uHSL6, u.hsl[6][0], u.hsl[6][1], u.hsl[6][2]).
+		Vec3(uHSL7, u.hsl[7][0], u.hsl[7][1], u.hsl[7][2]).
+		Float(uHasLUT, u.hasLUT).
+		Float(uLUTSize, u.lutSize).
+		Float(uLUTIntensity, u.lutIntensity).
+		Vec3(uLUTDomainMin, u.lutDomainMin[0], u.lutDomainMin[1], u.lutDomainMin[2]).
+		Vec3(uLUTDomainMax, u.lutDomainMax[0], u.lutDomainMax[1], u.lutDomainMax[2]).
+		Float(uSpotHealCount, u.spotHealCount).
+		Float(uOrientedAspect, u.orientedAspect).
+		Floats(uSpotDst, u.spotDst[:]...).
+		Floats(uSpotSrc, u.spotSrc[:]...).
 		Float(uSkipColorGrade, u.skipColorGrade).
 		Float(uHasHomog, u.hasHomog).
 		Vec3(uHomog0, u.homog0[0], u.homog0[1], u.homog0[2]).
@@ -328,8 +411,12 @@ func fillGradeKageVals(vals *shader.Values, u gradeUniforms) {
 		Float(uSplitCompare, u.splitCompare).
 		Float(uSplitPos, u.splitPos).
 		Float(uShowClipping, u.showClipping).
+		Float(uShowShadowClip, u.showShadowClip).
+		Float(uShowHighlightClip, u.showHighlightClip).
 		Float(uSDRWhiteNits, u.sdrWhiteNits).
-		Float(uSrcScale, u.srcScale)
+		Float(uSrcScale, u.srcScale).
+		Vec2(uSrcStepX, u.srcStepX[0], u.srcStepX[1]).
+		Vec2(uSrcStepY, u.srcStepY[0], u.srcStepY[1])
 }
 
 // PopulateHDRPresentInputs configures the lightweight HDR viewer presentation shader
@@ -349,7 +436,7 @@ func (g *GPUGrader) PopulateHDRPresentInputs(
 }
 
 // PopulatePresentInputs configures the lightweight viewer presentation shader (9-tap Catmull-Rom +
-// 16-tap anisotropic Lanczos-2 downscaler) for unedited SDR viewing and sharpness unit tests.
+// 16-tap anisotropic Lanczos-3 downscaler) for unedited SDR viewing and sharpness unit tests.
 func (g *GPUGrader) PopulatePresentInputs(
 	bmp *ui.Bitmap,
 	rotation90 int,
@@ -364,7 +451,7 @@ func (g *GPUGrader) PopulatePresentInputs(
 	return presentShader, vals, imgs
 }
 
-// PopulateShaderInputs configures uniform Values and optional Curve/GainMap textures identically for runtime & parity tests.
+// PopulateShaderInputs configures uniform Values and optional Curve/GainMap/LUT textures identically for runtime & parity tests.
 func (g *GPUGrader) PopulateShaderInputs(
 	bmp *ui.Bitmap,
 	rawW, rawH int,

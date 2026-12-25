@@ -1,6 +1,11 @@
 package editor
 
-import "math"
+import (
+	"image"
+	"math"
+
+	"aicsiy/internal/radiance"
+)
 
 var (
 	srgbToLinLUT     [257]float64
@@ -197,6 +202,8 @@ type GradeEvaluator struct {
 	vibScale      float64
 	hasSaturation bool
 	satScale      float64
+	lut3D         *CubeLUT3D
+	lutStrength   float64
 }
 
 // NewGradeEvaluator precomputes all per-recipe grading constants once outside pixel loops.
@@ -236,6 +243,12 @@ func NewGradeEvaluator(rec Recipe, curveLUT *CurveLUT256) GradeEvaluator {
 	}
 	if curveLUT != nil && curveLUT.Active {
 		ev.curveLUT = curveLUT
+	}
+	if rec.HasLUTEdits() {
+		if lut, err := LoadCubeLUTCached(rec.LUTPath); err == nil && lut != nil {
+			ev.lut3D = lut
+			ev.lutStrength = clamp01(rec.LUTIntensity / 100.0)
+		}
 	}
 	if exposure != 0 || warmth != 0 || tint != 0 {
 		ev.needLinear = true
@@ -278,6 +291,17 @@ func NewGradeEvaluator(rec Recipe, curveLUT *CurveLUT256) GradeEvaluator {
 		}
 	}
 	return ev
+}
+
+// WithLUT3D attaches an explicit in-memory 3D LUT and blend intensity [0..100]% to ev.
+func (ev *GradeEvaluator) WithLUT3D(lut *CubeLUT3D, intensity float64) {
+	if lut == nil || intensity <= 0.05 {
+		ev.lut3D = nil
+		ev.lutStrength = 0
+		return
+	}
+	ev.lut3D = lut
+	ev.lutStrength = clamp01(intensity / 100.0)
 }
 
 // NewGradeEvaluator16 constructs a GradeEvaluator using an unquantized 4097-entry CurveLUT16
@@ -392,9 +416,9 @@ func (ev *GradeEvaluator) Eval(r, g, b float64) (float64, float64, float64) {
 		sr, sg, sb = ev.curveLUT.Sample(sr, sg, sb)
 	}
 
-	// 9. 6-Band HSL Color Mixer
+	// 9. 8-Band HSL Color Mixer
 	if ev.hasHSL {
-		sr, sg, sb = EvalHSL6SRGB(sr, sg, sb, ev.hsl)
+		sr, sg, sb = EvalHSL8SRGB(sr, sg, sb, ev.hsl)
 	}
 
 	// 10. Smart Vibrance
@@ -427,6 +451,15 @@ func (ev *GradeEvaluator) Eval(r, g, b float64) (float64, float64, float64) {
 		sr = clamp01(lum2 + (sr-lum2)*ev.satScale)
 		sg = clamp01(lum2 + (sg-lum2)*ev.satScale)
 		sb = clamp01(lum2 + (sb-lum2)*ev.satScale)
+	}
+
+	// 12. Creative 3D LUT (.cube) trilinear lookup + intensity blend
+	if ev.lut3D != nil && ev.lutStrength > 0.0005 {
+		lr, lg, lb := ev.lut3D.Eval(sr, sg, sb)
+		t := ev.lutStrength
+		sr = clamp01(sr + (lr-sr)*t)
+		sg = clamp01(sg + (lg-sg)*t)
+		sb = clamp01(sb + (lb-sb)*t)
 	}
 
 	return sr, sg, sb
@@ -520,4 +553,274 @@ func clamp01(v float64) float64 {
 		return 1
 	}
 	return v
+}
+
+// ApplyDenoiseBilateralSRGB applies a mild edge-preserving 9-tap bilateral luma + chroma
+// noise reduction filter matching grade.kage bit-for-bit.
+// neighbors holds the 8 surrounding RGB samples: [L, R, T, B, TL, TR, BL, BR] in sRGB [0..1].
+func ApplyDenoiseBilateralSRGB(r, g, b float64, neighbors [8][3]float64, denoise float64) (float64, float64, float64) {
+	if denoise <= 0.05 {
+		return r, g, b
+	}
+	dn := clamp01(denoise / 100.0)
+	y0 := 0.2126*r + 0.7152*g + 0.0722*b
+	cb0 := b - y0
+	cr0 := r - y0
+
+	sigY := 0.03 + 0.09*dn
+	sigC := 0.08 + 0.22*dn
+	inv2SigY2 := 1.0 / (2.0 * sigY * sigY)
+	inv2SigYc2 := 1.0 / (2.0 * (sigY * 1.6) * (sigY * 1.6))
+	inv2SigC2 := 1.0 / (2.0 * sigC * sigC)
+
+	const centerW = 1.5
+	sumY := y0 * centerW
+	wSumY := centerW
+	sumCb := cb0 * centerW
+	sumCr := cr0 * centerW
+	wSumC := centerW
+
+	for i := 0; i < 8; i++ {
+		spW := 1.0
+		if i >= 4 {
+			spW = 0.70710678
+		}
+		nr, ng, nb := neighbors[i][0], neighbors[i][1], neighbors[i][2]
+		yi := 0.2126*nr + 0.7152*ng + 0.0722*nb
+		cbi := nb - yi
+		cri := nr - yi
+		dy := yi - y0
+		dy2 := dy * dy
+		dc2 := (cbi-cb0)*(cbi-cb0) + (cri-cr0)*(cri-cr0)
+		wY := spW * math.Exp(-dy2*inv2SigY2)
+		wC := spW * math.Exp(-dy2*inv2SigYc2-dc2*inv2SigC2)
+		sumY += yi * wY
+		wSumY += wY
+		sumCb += cbi * wC
+		sumCr += cri * wC
+		wSumC += wC
+	}
+
+	yF := y0 + (sumY/wSumY-y0)*(dn*0.55)
+	cbF := cb0 + (sumCb/wSumC-cb0)*(dn*0.90)
+	crF := cr0 + (sumCr/wSumC-cr0)*(dn*0.90)
+
+	rF := yF + crF
+	bF := yF + cbF
+	gF := (yF - 0.2126*rF - 0.0722*bF) / 0.7152
+	return clamp01(rF), clamp01(gF), clamp01(bF)
+}
+
+func grainHashExact(px, py float64) float64 {
+	ix := math.Mod(math.Abs(math.Floor(px)), 1021.0)
+	iy := math.Mod(math.Abs(math.Floor(py)), 1021.0)
+	h := math.Mod(ix*127.0+iy*311.0+math.Mod(ix*iy, 1019.0)*53.0+17.0, 1021.0)
+	h = math.Mod(h*h+h*37.0+131.0, 1021.0)
+	return h / 1020.0
+}
+
+// ApplyGrainSRGB adds deterministic fine photographic film grain (triangular PDF, midtone-weighted)
+// matching grade.kage bit-for-bit across GPU preview and CPU export.
+func ApplyGrainSRGB(r, g, b, px, py, grain float64) (float64, float64, float64) {
+	if grain <= 0.05 {
+		return r, g, b
+	}
+	fx := math.Floor(px)
+	fy := math.Floor(py)
+	n := grainHashExact(fx, fy) + grainHashExact(fx+37.0, fy+17.0) - 1.0
+	lum := 0.2126*r + 0.7152*g + 0.0722*b
+	midWeight := 0.35 + 0.65*(4.0*lum*(1.0-lum))
+	delta := n * (clamp01(grain/100.0) * 0.14 * midWeight)
+	return clamp01(r + delta), clamp01(g + delta), clamp01(b + delta)
+}
+
+// evalSpotHealsOriented evaluates all non-destructive spot heals at oriented normalized coordinates (su, sv),
+// using sampleOriented(u, v) to fetch source colors in [0..1] oriented image space.
+// Matches grade.kage bit-for-bit for both explicit-source (patch/clone) and peripheral ring healing.
+func evalSpotHealsOriented(
+	su, sv, aspect float64,
+	r, g, b, a float64,
+	heals []SpotHeal,
+	sampleOriented func(u, v float64) (float64, float64, float64, float64),
+	isHDR bool,
+) (float64, float64, float64, float64) {
+	if len(heals) == 0 {
+		return r, g, b, a
+	}
+	if aspect <= 0.01 || math.IsNaN(aspect) {
+		aspect = 1.0
+	}
+	sx, sy := 1.0, 1.0
+	if aspect >= 1.0 {
+		sx = aspect
+	} else {
+		sy = 1.0 / aspect
+	}
+	invSX := 1.0 / sx
+	invSY := 1.0 / sy
+
+	curR, curG, curB, curA := r, g, b, a
+	for _, h := range heals {
+		if h.Radius <= 1e-5 {
+			continue
+		}
+		du := su - h.X
+		dv := sv - h.Y
+		d := math.Hypot(du*sx, dv*sy)
+		if d >= h.Radius {
+			continue
+		}
+		fe := h.EffectiveFeather()
+		rIn := h.Radius * (1.0 - fe)
+		mask := (1.0 - smoothstepF(rIn, h.Radius, d)) * h.EffectiveOpacity()
+		if mask <= 1e-5 {
+			continue
+		}
+
+		var repR, repG, repB, repA float64
+		if h.HasSource {
+			sU := clamp01(h.SrcX + du)
+			sV := clamp01(h.SrcY + dv)
+			repR, repG, repB, repA = sampleOriented(sU, sV)
+			if h.Mode == SpotHealPatch {
+				// Seamless illumination tone match using 4-way annular rings around destination & source.
+				ringR := h.Radius * 1.15
+				offU := ringR * invSX
+				offV := ringR * invSY
+				var dstSumR, dstSumG, dstSumB, srcSumR, srcSumG, srcSumB float64
+				ringPts := [4][2]float64{{offU, 0}, {-offU, 0}, {0, offV}, {0, -offV}}
+				for _, rp := range ringPts {
+					dr, dg, db, _ := sampleOriented(clamp01(h.X+rp[0]), clamp01(h.Y+rp[1]))
+					sr, sg, sb, _ := sampleOriented(clamp01(h.SrcX+rp[0]), clamp01(h.SrcY+rp[1]))
+					dstSumR += dr
+					dstSumG += dg
+					dstSumB += db
+					srcSumR += sr
+					srcSumG += sg
+					srcSumB += sb
+				}
+				repR += 0.25 * (dstSumR - srcSumR)
+				repG += 0.25 * (dstSumG - srcSumG)
+				repB += 0.25 * (dstSumB - srcSumB)
+				if isHDR {
+					repR = max(0, repR)
+					repG = max(0, repG)
+					repB = max(0, repB)
+				} else {
+					repR = clamp01(repR)
+					repG = clamp01(repG)
+					repB = clamp01(repB)
+				}
+			}
+		} else {
+			// Peripheral harmonic inverse-distance ring blend around the blemish perimeter (8 radial taps).
+			ringR := h.Radius * 1.22
+			const diag = 0.70710678
+			dirs := [8][2]float64{
+				{1, 0}, {-1, 0}, {0, 1}, {0, -1},
+				{diag, diag}, {-diag, diag}, {diag, -diag}, {-diag, -diag},
+			}
+			var wSum, sumR, sumG, sumB, sumA float64
+			for _, dir := range dirs {
+				ru := clamp01(h.X + dir[0]*ringR*invSX)
+				rv := clamp01(h.Y + dir[1]*ringR*invSY)
+				ddx := (su - ru) * sx
+				ddy := (sv - rv) * sy
+				w := 1.0 / (ddx*ddx + ddy*ddy + (h.Radius*h.Radius)*0.25)
+				pr, pg, pb, pa := sampleOriented(ru, rv)
+				sumR += pr * w
+				sumG += pg * w
+				sumB += pb * w
+				sumA += pa * w
+				wSum += w
+			}
+			if wSum > 0 {
+				invW := 1.0 / wSum
+				repR, repG, repB, repA = sumR*invW, sumG*invW, sumB*invW, sumA*invW
+			} else {
+				repR, repG, repB, repA = curR, curG, curB, curA
+			}
+		}
+		invM := 1.0 - mask
+		curR = curR*invM + repR*mask
+		curG = curG*invM + repG*mask
+		curB = curB*invM + repB*mask
+		curA = curA*invM + repA*mask
+	}
+	return curR, curG, curB, curA
+}
+
+// ApplySpotHeals applies all non-destructive spot heals in-place to an oriented *image.NRGBA image.
+func ApplySpotHeals(img *image.NRGBA, heals []SpotHeal) {
+	if img == nil || len(heals) == 0 {
+		return
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return
+	}
+	src := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		copy(src.Pix[y*src.Stride:y*src.Stride+w*4], img.Pix[(b.Min.Y+y-img.Rect.Min.Y)*img.Stride+(b.Min.X-img.Rect.Min.X)*4:])
+	}
+	aspect := float64(w) / float64(h)
+	sample := func(u, v float64) (float64, float64, float64, float64) {
+		return sampleBilinearNRGBA(src, u*float64(w)-0.5, v*float64(h)-0.5)
+	}
+	parallelExportRows(w, h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			sv := (float64(y) + 0.5) / float64(h)
+			sRow := y * src.Stride
+			dRow := (b.Min.Y + y - img.Rect.Min.Y) * img.Stride
+			for x := 0; x < w; x++ {
+				su := (float64(x) + 0.5) / float64(w)
+				so := sRow + x*4
+				r := exportU8ToF64[src.Pix[so+0]]
+				g := exportU8ToF64[src.Pix[so+1]]
+				bl := exportU8ToF64[src.Pix[so+2]]
+				a := exportU8ToF64[src.Pix[so+3]]
+				nr, ng, nb, na := evalSpotHealsOriented(su, sv, aspect, r, g, bl, a, heals, sample, false)
+				do := dRow + (b.Min.X+x-img.Rect.Min.X)*4
+				img.Pix[do+0] = uint8(clamp01(nr)*255.0 + 0.5)
+				img.Pix[do+1] = uint8(clamp01(ng)*255.0 + 0.5)
+				img.Pix[do+2] = uint8(clamp01(nb)*255.0 + 0.5)
+				img.Pix[do+3] = uint8(clamp01(na)*255.0 + 0.5)
+			}
+		}
+	})
+}
+
+// ApplySpotHealsToImage returns a new image with all non-destructive spot heals applied,
+// preserving *radiance.Image HDR float32 or *image.NRGBA64 16-bit precision when applicable.
+func ApplySpotHealsToImage(src image.Image, heals []SpotHeal) image.Image {
+	if src == nil || len(heals) == 0 {
+		return src
+	}
+	if rad, ok := src.(*radiance.Image); ok {
+		w, h := rad.W, rad.H
+		out := radiance.New(w, h)
+		aspect := float64(w) / float64(max(h, 1))
+		sBilin := wideSampler(w, h, rad.Straight)
+		sample := func(u, v float64) (float64, float64, float64, float64) {
+			return sBilin(u*float64(w)-0.5, v*float64(h)-0.5)
+		}
+		parallelExportRows(w, h, func(y0, y1 int) {
+			for y := y0; y < y1; y++ {
+				sv := (float64(y) + 0.5) / float64(h)
+				for x := 0; x < w; x++ {
+					su := (float64(x) + 0.5) / float64(w)
+					r, g, b, a := rad.Straight(y*w + x)
+					nr, ng, nb, na := evalSpotHealsOriented(su, sv, aspect, r, g, b, a, heals, sample, true)
+					out.Set(y*w+x, nr, ng, nb, na)
+				}
+			}
+		})
+		return out
+	}
+	cp := toNRGBA(src)
+	out := image.NewNRGBA(image.Rect(0, 0, cp.Rect.Dx(), cp.Rect.Dy()))
+	copy(out.Pix, cp.Pix)
+	ApplySpotHeals(out, heals)
+	return out
 }

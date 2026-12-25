@@ -59,6 +59,10 @@ func PrecompileShaders() {
 	ensureGradeShader()
 }
 
+// MaxGPUSpotHeals is the maximum number of live SpotHeal dabs evaluated directly on the GPU in grade.kage.
+// CPU export (RenderOutput) and software preview always apply an unlimited number of SpotHeals.
+const MaxGPUSpotHeals = 8
+
 type presentUniforms struct {
 	rotSteps   float32
 	flipH      float32
@@ -67,6 +71,8 @@ type presentUniforms struct {
 	cropSize   [2]float32
 	pixelated  float32
 	hqResample float32
+	srcStepX   [2]float32
+	srcStepY   [2]float32
 }
 
 type hdrPresentUniforms struct {
@@ -81,6 +87,10 @@ type hdrPresentUniforms struct {
 	gmGammaInv      [3]float32
 	gmBaseOff       [3]float32
 	gmAltOff        [3]float32
+	gmBaseHeadroom  float32
+	gmAltHeadroom   float32
+	gmBaseIsHDR     float32
+	displayHeadroom float32
 	rotSteps        float32
 	flipH           float32
 	flipV           float32
@@ -89,70 +99,95 @@ type hdrPresentUniforms struct {
 	pixelated       float32
 	hqResample      float32
 	sdrWhiteNits    float32
+	srcStepX        [2]float32
+	srcStepY        [2]float32
 }
 
 type gradeUniforms struct {
-	hdrInput        float32
-	cicpPrimaries   float32
-	cicpTransfer    float32
-	hasGainMap      float32
-	gmBasePrimaries float32
-	gmPrimaries     float32
-	gmMin           [3]float32
-	gmMax           [3]float32
-	gmGammaInv      [3]float32
-	gmBaseOff       [3]float32
-	gmAltOff        [3]float32
-	exposure        float32
-	contrast        float32
-	highlights      float32
-	shadows         float32
-	whites          float32
-	blacks          float32
-	warmth          float32
-	tint            float32
-	vibrance        float32
-	saturation      float32
-	clarity         float32
-	dehaze          float32
-	sharpness       float32
-	vignette        float32
-	hasCurve        float32
-	hasHSL          float32
-	hsl             [6][3]float32
-	skipColorGrade  float32
-	hasHomog        float32
-	homog0          [3]float32
-	homog1          [3]float32
-	homog2          [3]float32
-	rotSteps        float32
-	flipH           float32
-	flipV           float32
-	cropOrigin      [2]float32
-	cropSize        [2]float32
-	pixelated       float32
-	hqResample      float32
-	showOriginal    float32
-	splitCompare    float32
-	splitPos        float32
-	showClipping    float32
-	sdrWhiteNits    float32
-	srcScale        float32
+	hdrInput          float32
+	cicpPrimaries     float32
+	cicpTransfer      float32
+	hasGainMap        float32
+	gmBasePrimaries   float32
+	gmPrimaries       float32
+	gmMin             [3]float32
+	gmMax             [3]float32
+	gmGammaInv        [3]float32
+	gmBaseOff         [3]float32
+	gmAltOff          [3]float32
+	gmBaseHeadroom    float32
+	gmAltHeadroom     float32
+	gmBaseIsHDR       float32
+	displayHeadroom   float32
+	exposure          float32
+	contrast          float32
+	highlights        float32
+	shadows           float32
+	whites            float32
+	blacks            float32
+	warmth            float32
+	tint              float32
+	vibrance          float32
+	saturation        float32
+	clarity           float32
+	dehaze            float32
+	sharpness         float32
+	vignette          float32
+	denoise           float32
+	grain             float32
+	hasCurve          float32
+	hasHSL            float32
+	hsl               [HSLBandCount][3]float32
+	hasLUT            float32
+	lutSize           float32
+	lutIntensity      float32
+	lutDomainMin      [3]float32
+	lutDomainMax      [3]float32
+	spotHealCount     float32
+	orientedAspect    float32
+	spotDst           [MaxGPUSpotHeals * 4]float32
+	spotSrc           [MaxGPUSpotHeals * 4]float32
+	skipColorGrade    float32
+	hasHomog          float32
+	homog0            [3]float32
+	homog1            [3]float32
+	homog2            [3]float32
+	rotSteps          float32
+	flipH             float32
+	flipV             float32
+	cropOrigin        [2]float32
+	cropSize          [2]float32
+	pixelated         float32
+	hqResample        float32
+	showOriginal      float32
+	splitCompare      float32
+	splitPos          float32
+	showClipping      float32
+	showShadowClip    float32
+	showHighlightClip float32
+	sdrWhiteNits      float32
+	srcScale          float32
+	srcStepX          [2]float32
+	srcStepY          [2]float32
 }
 
-// GPUGrader holds pre-allocated zero-allocation uniform Values and a cached 256x1 Curve LUT texture.
+// GPUGrader holds pre-allocated zero-allocation uniform Values and cached Curve / 3D LUT textures.
 type GPUGrader struct {
 	FloatMode          int
 	HDRInput           bool
 	CICPPrimaries      uint16
 	CICPTransfer       uint16
 	GainMap            *decoder.GainMapSpec
+	DisplayHeadroom    float32      // Linear display HDR headroom PeakNits/SDRWhiteNits (1.0=SDR, >1.0=HDR, 0=auto)
+	LUTOverride        *CubeLUT3D   // Optional in-memory 3D LUT overriding Recipe.LUTPath for preview/tests
 	SDRFallbackBmp     *ui.Bitmap   // Optional tone-mapped SDR bitmap used for zero-freeze Frame-1 display while HDR shader compiles
 	SoftwarePreviewSrc *image.NRGBA // Optional small preview for non-accelerated (WARP/RDP/VM) CPU grading fallback
 	presentVals        *shaderVals
 	hdrPresentVals     *shaderVals
 	vals               *shaderVals
-	ShowClip           bool // Toggled via J shortcut or Histogram clipping indicators
+	ShowClip           bool // Legacy combined toggle (J shortcut): enables both shadow & highlight clipping
+	ShowShadowClip     bool // Independent shadow clipping warning toggle (blue zebra)
+	ShowHighlightClip  bool // Independent highlight clipping warning toggle (red zebra)
 	FastResample       bool // When true (and not pixelated), uses 1-tap hardware bilinear for interactive gestures
 	curveBmp           *ui.Bitmap
 	curveValid         bool
@@ -160,6 +195,10 @@ type GPUGrader struct {
 	lastR              CurveChannel
 	lastG              CurveChannel
 	lastB              CurveChannel
+	lutCachePath       string
+	lutCacheObj        *CubeLUT3D
+	lutCacheBmp        *ui.Bitmap
+	lutCacheN          int
 	swCacheSrc         *image.NRGBA
 	swCacheRecipe      Recipe
 	swCacheCrop        CropRect
@@ -223,6 +262,48 @@ func (g *GPUGrader) ClearAssetRefs() {
 	}
 }
 
+// ClearLUTCache releases any cached 3D LUT slice texture held by g.
+func (g *GPUGrader) ClearLUTCache() {
+	if g == nil {
+		return
+	}
+	g.lutCachePath = ""
+	g.lutCacheObj = nil
+	g.lutCacheN = 0
+	if g.lutCacheBmp != nil {
+		if d, ok := any(g.lutCacheBmp).(disposableBitmap); ok {
+			d.Dispose()
+		}
+		g.lutCacheBmp = nil
+	}
+}
+
+func computeAffineSrcSteps(dst ui.Rect, dpiScale, texW, texH float64, crop CropRect, rotSteps int, flipH, flipV bool) ([2]float32, [2]float32) {
+	physW := float64(dst.W) * dpiScale
+	physH := float64(dst.H) * dpiScale
+	if physW <= 0 || physH <= 0 || texW <= 0 || texH <= 0 {
+		return [2]float32{}, [2]float32{}
+	}
+	dsu := crop.Width() / physW
+	dsv := crop.Height() / physH
+	if flipH {
+		dsu = -dsu
+	}
+	if flipV {
+		dsv = -dsv
+	}
+	switch rotSteps % 4 {
+	case 1:
+		return [2]float32{0, float32(-dsu * texH)}, [2]float32{float32(dsv * texW), 0}
+	case 2:
+		return [2]float32{float32(-dsu * texW), 0}, [2]float32{0, float32(-dsv * texH)}
+	case 3:
+		return [2]float32{0, float32(dsu * texH)}, [2]float32{float32(-dsv * texW), 0}
+	default:
+		return [2]float32{float32(dsu * texW), 0}, [2]float32{0, float32(dsv * texH)}
+	}
+}
+
 func (g *GPUGrader) computePresentUniforms(
 	bmp *ui.Bitmap,
 	rotation90 int,
@@ -268,13 +349,14 @@ func (g *GPUGrader) computeHDRPresentUniforms(
 		hdrFlag = 1
 	}
 	u := hdrPresentUniforms{
-		hdrInput:      max(hdrFlag, float32(g.FloatMode)),
-		cicpPrimaries: float32(g.CICPPrimaries),
-		cicpTransfer:  float32(g.CICPTransfer),
-		rotSteps:      float32((rot / 90) % 4),
-		cropOrigin:    [2]float32{float32(crop.Left), float32(crop.Top)},
-		cropSize:      [2]float32{float32(crop.Width()), float32(crop.Height())},
-		sdrWhiteNits:  radiance.DisplaySDRWhiteNits(),
+		hdrInput:        max(hdrFlag, float32(g.FloatMode)),
+		cicpPrimaries:   float32(g.CICPPrimaries),
+		cicpTransfer:    float32(g.CICPTransfer),
+		displayHeadroom: g.DisplayHeadroom,
+		rotSteps:        float32((rot / 90) % 4),
+		cropOrigin:      [2]float32{float32(crop.Left), float32(crop.Top)},
+		cropSize:        [2]float32{float32(crop.Width()), float32(crop.Height())},
+		sdrWhiteNits:    radiance.DisplaySDRWhiteNits(),
 	}
 	if flipH {
 		u.flipH = 1
@@ -299,6 +381,11 @@ func (g *GPUGrader) computeHDRPresentUniforms(
 		u.gmGammaInv = g.GainMap.GammaInv
 		u.gmBaseOff = g.GainMap.BaseOffset
 		u.gmAltOff = g.GainMap.AltOffset
+		u.gmBaseHeadroom = g.GainMap.BaseHeadroom
+		u.gmAltHeadroom = g.GainMap.AltHeadroom
+		if g.GainMap.BaseIsHDR {
+			u.gmBaseIsHDR = 1
+		}
 	}
 	return u, [4]*ui.Bitmap{bmp, gainBmp}
 }
@@ -321,7 +408,7 @@ func (g *GPUGrader) computeGradeUniforms(
 	fullAspect := ow / oh
 	crop.Clamp()
 
-	hasColor := !showOriginal && recipe.HasColorEdits()
+	hasColor := !showOriginal && (recipe.HasColorEdits() || (g.LUTOverride != nil && recipe.LUTIntensity > 0.05))
 	hasWarp := !(showOriginal && crop.IsFull()) &&
 		(math.Abs(recipe.StraightenDeg) > 0.005 || recipe.HasPerspectiveEdits())
 
@@ -343,38 +430,43 @@ func (g *GPUGrader) computeGradeUniforms(
 	}
 
 	u := gradeUniforms{
-		hdrInput:      max(hdrFlag, float32(g.FloatMode)),
-		cicpPrimaries: float32(g.CICPPrimaries),
-		cicpTransfer:  float32(g.CICPTransfer),
-		exposure:      float32(recipe.Exposure),
-		contrast:      float32(recipe.Contrast),
-		highlights:    float32(recipe.Highlights),
-		shadows:       float32(recipe.Shadows),
-		whites:        float32(recipe.Whites),
-		blacks:        float32(recipe.Blacks),
-		warmth:        float32(recipe.Warmth),
-		tint:          float32(recipe.Tint),
-		vibrance:      float32(recipe.Vibrance),
-		saturation:    float32(recipe.Saturation),
-		clarity:       float32(recipe.Clarity),
-		dehaze:        float32(recipe.Dehaze),
-		sharpness:     float32(recipe.Sharpness),
-		vignette:      float32(recipe.Vignette),
-		homog0:        [3]float32{float32(h0[0]), float32(h0[1]), float32(h0[2])},
-		homog1:        [3]float32{float32(h1[0]), float32(h1[1]), float32(h1[2])},
-		homog2:        [3]float32{float32(h2[0]), float32(h2[1]), float32(h2[2])},
-		rotSteps:      float32(rot / 90),
-		cropOrigin:    [2]float32{float32(crop.Left), float32(crop.Top)},
-		cropSize:      [2]float32{float32(crop.Width()), float32(crop.Height())},
-		hqResample:    hqResample,
-		splitPos:      float32(recipe.SplitPos),
-		sdrWhiteNits:  radiance.DisplaySDRWhiteNits(),
-		srcScale:      srcScale,
+		hdrInput:        max(hdrFlag, float32(g.FloatMode)),
+		cicpPrimaries:   float32(g.CICPPrimaries),
+		cicpTransfer:    float32(g.CICPTransfer),
+		displayHeadroom: g.DisplayHeadroom,
+		exposure:        float32(recipe.Exposure),
+		contrast:        float32(recipe.Contrast),
+		highlights:      float32(recipe.Highlights),
+		shadows:         float32(recipe.Shadows),
+		whites:          float32(recipe.Whites),
+		blacks:          float32(recipe.Blacks),
+		warmth:          float32(recipe.Warmth),
+		tint:            float32(recipe.Tint),
+		vibrance:        float32(recipe.Vibrance),
+		saturation:      float32(recipe.Saturation),
+		clarity:         float32(recipe.Clarity),
+		dehaze:          float32(recipe.Dehaze),
+		sharpness:       float32(recipe.Sharpness),
+		vignette:        float32(recipe.Vignette),
+		denoise:         float32(recipe.Denoise),
+		grain:           float32(recipe.Grain),
+		orientedAspect:  float32(fullAspect),
+		lutDomainMax:    [3]float32{1, 1, 1},
+		homog0:          [3]float32{float32(h0[0]), float32(h0[1]), float32(h0[2])},
+		homog1:          [3]float32{float32(h1[0]), float32(h1[1]), float32(h1[2])},
+		homog2:          [3]float32{float32(h2[0]), float32(h2[1]), float32(h2[2])},
+		rotSteps:        float32(rot / 90),
+		cropOrigin:      [2]float32{float32(crop.Left), float32(crop.Top)},
+		cropSize:        [2]float32{float32(crop.Width()), float32(crop.Height())},
+		hqResample:      hqResample,
+		splitPos:        float32(recipe.SplitPos),
+		sdrWhiteNits:    radiance.DisplaySDRWhiteNits(),
+		srcScale:        srcScale,
 	}
-	for i := range 6 {
+	for i := range HSLBandCount {
 		u.hsl[i] = [3]float32{float32(recipe.HSL[i].Hue), float32(recipe.HSL[i].Sat), float32(recipe.HSL[i].Lum)}
 	}
-	if !hasColor || !gradeRecipe.HasColorEdits() {
+	if !hasColor || (!gradeRecipe.HasColorEdits() && (g.LUTOverride == nil || recipe.LUTIntensity <= 0.05)) {
 		u.skipColorGrade = 1
 	}
 	if hasWarp {
@@ -389,6 +481,39 @@ func (g *GPUGrader) computeGradeUniforms(
 	}
 	if hasColor && recipe.HasHSLEdits() {
 		u.hasHSL = 1
+	}
+	var lutBmp *ui.Bitmap
+	if hasColor && (recipe.HasLUTEdits() || (g.LUTOverride != nil && recipe.LUTIntensity > 0.05)) {
+		if b, n, dmin, dmax := g.ensureLUTBitmap(recipe); b != nil && n >= 2 {
+			lutBmp = b
+			u.hasLUT = 1
+			u.lutSize = float32(n)
+			u.lutIntensity = float32(clamp01(recipe.LUTIntensity / 100.0))
+			u.lutDomainMin = dmin
+			u.lutDomainMax = dmax
+		}
+	}
+	if !showOriginal && len(recipe.SpotHeals) > 0 {
+		n := min(len(recipe.SpotHeals), MaxGPUSpotHeals)
+		u.spotHealCount = float32(n)
+		for i := 0; i < n; i++ {
+			sh := recipe.SpotHeals[i]
+			base := i * 4
+			u.spotDst[base+0] = float32(sh.X)
+			u.spotDst[base+1] = float32(sh.Y)
+			u.spotDst[base+2] = float32(sh.Radius)
+			u.spotDst[base+3] = float32(sh.EffectiveFeather())
+			u.spotSrc[base+0] = float32(sh.SrcX)
+			u.spotSrc[base+1] = float32(sh.SrcY)
+			u.spotSrc[base+2] = float32(sh.EffectiveOpacity())
+			if sh.HasSource {
+				if sh.Mode == SpotHealPatch {
+					u.spotSrc[base+3] = 2
+				} else {
+					u.spotSrc[base+3] = 1
+				}
+			}
+		}
 	}
 	if pixelated {
 		u.pixelated = 1
@@ -405,8 +530,16 @@ func (g *GPUGrader) computeGradeUniforms(
 	if recipe.FlipV {
 		u.flipV = 1
 	}
-	if g.ShowClip && !showOriginal {
-		u.showClipping = 1
+	if !showOriginal {
+		if g.ShowClip {
+			u.showClipping = 1
+		}
+		if g.ShowShadowClip {
+			u.showShadowClip = 1
+		}
+		if g.ShowHighlightClip {
+			u.showHighlightClip = 1
+		}
 	}
 	var gainBmp *ui.Bitmap
 	if g.GainMap != nil && g.GainMap.Bitmap != nil {
@@ -419,8 +552,52 @@ func (g *GPUGrader) computeGradeUniforms(
 		u.gmGammaInv = g.GainMap.GammaInv
 		u.gmBaseOff = g.GainMap.BaseOffset
 		u.gmAltOff = g.GainMap.AltOffset
+		u.gmBaseHeadroom = g.GainMap.BaseHeadroom
+		u.gmAltHeadroom = g.GainMap.AltHeadroom
+		if g.GainMap.BaseIsHDR {
+			u.gmBaseIsHDR = 1
+		}
 	}
-	return u, [4]*ui.Bitmap{bmp, curveBmp, gainBmp}
+	return u, [4]*ui.Bitmap{bmp, curveBmp, gainBmp, lutBmp}
+}
+
+func (g *GPUGrader) ensureLUTBitmap(rec Recipe) (*ui.Bitmap, int, [3]float32, [3]float32) {
+	var lut *CubeLUT3D
+	if g.LUTOverride != nil {
+		lut = g.LUTOverride
+	} else if rec.LUTPath != "" {
+		var err error
+		lut, err = LoadCubeLUTCached(rec.LUTPath)
+		if err != nil {
+			return nil, 0, [3]float32{}, [3]float32{1, 1, 1}
+		}
+	}
+	if lut == nil || lut.Size < 2 {
+		return nil, 0, [3]float32{}, [3]float32{1, 1, 1}
+	}
+	if g.lutCacheBmp != nil && g.lutCacheObj == lut && g.lutCachePath == rec.LUTPath && g.lutCacheN >= 2 {
+		return g.lutCacheBmp, g.lutCacheN, lut.DomainMin, lut.DomainMax
+	}
+	sliceImg, n := lut.BuildSliceImage()
+	if sliceImg == nil || n < 2 {
+		return nil, 0, [3]float32{}, [3]float32{1, 1, 1}
+	}
+	if g.lutCacheBmp != nil {
+		if bw, bh := g.lutCacheBmp.Size(); bw == sliceImg.Rect.Dx() && bh == sliceImg.Rect.Dy() {
+			g.lutCacheBmp.Update(sliceImg)
+		} else {
+			if d, ok := any(g.lutCacheBmp).(disposableBitmap); ok {
+				d.Dispose()
+			}
+			g.lutCacheBmp = ui.NewBitmap(sliceImg)
+		}
+	} else {
+		g.lutCacheBmp = ui.NewBitmap(sliceImg)
+	}
+	g.lutCachePath = rec.LUTPath
+	g.lutCacheObj = lut
+	g.lutCacheN = n
+	return g.lutCacheBmp, n, lut.DomainMin, lut.DomainMax
 }
 
 func (g *GPUGrader) ensureCurveBitmap(rec Recipe) *ui.Bitmap {
@@ -493,10 +670,11 @@ func (g *GPUGrader) DrawBitmap(
 	}
 	crop.Clamp()
 
-	hasColor := !showOriginal && recipe.HasColorEdits()
+	hasColor := !showOriginal && (recipe.HasColorEdits() || (g.LUTOverride != nil && recipe.LUTIntensity > 0.05))
+	hasSpotHeals := !showOriginal && recipe.HasSpotHeals()
 	hasWarp := !(showOriginal && crop.IsFull()) &&
 		(math.Abs(recipe.StraightenDeg) > 0.005 || recipe.HasPerspectiveEdits())
-	showClip := g.ShowClip && !showOriginal
+	showClip := (g.ShowClip || g.ShowShadowClip || g.ShowHighlightClip) && !showOriginal
 
 	ps := p.Scale()
 	if ps <= 0 {
@@ -505,17 +683,19 @@ func (g *GPUGrader) DrawBitmap(
 	dpiScale := float64(max(ps, 0.25))
 	physW := max(float64(dst.W)*dpiScale, 1.0)
 	physH := max(float64(dst.H)*dpiScale, 1.0)
-	texW, texH := float64(max(rawW, 1)), float64(max(rawH, 1))
+	rawTexW, rawTexH := float64(max(rawW, 1)), float64(max(rawH, 1))
 	if bw, bh := bmp.Size(); bw > 0 && bh > 0 {
-		texW, texH = float64(bw), float64(bh)
+		rawTexW, rawTexH = float64(bw), float64(bh)
 	}
+	texW, texH := rawTexW, rawTexH
 	if rot == 90 || rot == 270 {
 		texW, texH = texH, texW
 	}
 	shrink := max((texW*crop.Width())/physW, (texH*crop.Height())/physH)
+	affineStepX, affineStepY := computeAffineSrcSteps(dst, dpiScale, rawTexW, rawTexH, crop, rot/90, recipe.FlipH, recipe.FlipV)
 
-	usePresentOnly := g.FloatMode == 0 && !g.HDRInput && !hasColor && !hasWarp && !showClip
-	useHDRPresent := !usePresentOnly && !hasColor && !hasWarp && !showClip && !(recipe.SplitCompare && !showOriginal) && (g.FloatMode != 0 || g.HDRInput)
+	usePresentOnly := g.FloatMode == 0 && !g.HDRInput && !hasColor && !hasSpotHeals && !hasWarp && !showClip
+	useHDRPresent := !usePresentOnly && !hasColor && !hasSpotHeals && !hasWarp && !showClip && !(recipe.SplitCompare && !showOriginal) && (g.FloatMode != 0 || g.HDRInput)
 
 	presentReady := presentShaderReady.Load() && presentShaderDXBCReady()
 	if p.Accelerated() && usePresentOnly && !presentShaderReady.Load() {
@@ -528,7 +708,7 @@ func (g *GPUGrader) DrawBitmap(
 		}
 		if !p.Accelerated() {
 			drawBmp := bmp
-			if hasColor && g.SoftwarePreviewSrc != nil {
+			if (hasColor || hasSpotHeals) && g.SoftwarePreviewSrc != nil {
 				if sw := g.ensureSoftwareGradedBitmap(recipe, crop, rot); sw != nil {
 					drawBmp = sw
 				}
@@ -599,6 +779,8 @@ func (g *GPUGrader) DrawBitmap(
 
 	if usePresentOnly {
 		u, imgs := g.computePresentUniforms(bmp, rotation90, recipe.FlipH, recipe.FlipV, pixelated, hq, crop)
+		u.srcStepX = affineStepX
+		u.srcStepY = affineStepY
 		g.drewFallback.Store(false)
 		g.shaderWarmed.Store(true)
 		g.drawPresentRaw(p, dst, u, imgs)
@@ -625,6 +807,11 @@ func (g *GPUGrader) DrawBitmap(
 			}
 			if presentShaderReady.Load() && presentShaderDXBCReady() {
 				u, imgs := g.computePresentUniforms(fallback, rotation90, recipe.FlipH, recipe.FlipV, pixelated, hq, crop)
+				fbW, fbH := rawTexW, rawTexH
+				if bw, bh := fallback.Size(); bw > 0 && bh > 0 {
+					fbW, fbH = float64(bw), float64(bh)
+				}
+				u.srcStepX, u.srcStepY = computeAffineSrcSteps(dst, dpiScale, fbW, fbH, crop, rot/90, recipe.FlipH, recipe.FlipV)
 				g.drawPresentRaw(p, dst, u, imgs)
 				return
 			}
@@ -632,6 +819,8 @@ func (g *GPUGrader) DrawBitmap(
 			return
 		}
 		u, imgs := g.computeHDRPresentUniforms(bmp, rotation90, recipe.FlipH, recipe.FlipV, pixelated, hq, crop)
+		u.srcStepX = affineStepX
+		u.srcStepY = affineStepY
 		g.drewFallback.Store(false)
 		g.shaderWarmed.Store(true)
 		g.drawHDRPresentRaw(p, dst, u, imgs)
@@ -650,6 +839,11 @@ func (g *GPUGrader) DrawBitmap(
 		p.After(24 * time.Millisecond)
 		if presentShaderReady.Load() && presentShaderDXBCReady() {
 			u, imgs := g.computePresentUniforms(fallback, rotation90, recipe.FlipH, recipe.FlipV, pixelated, hq, crop)
+			fbW, fbH := rawTexW, rawTexH
+			if bw, bh := fallback.Size(); bw > 0 && bh > 0 {
+				fbW, fbH = float64(bw), float64(bh)
+			}
+			u.srcStepX, u.srcStepY = computeAffineSrcSteps(dst, dpiScale, fbW, fbH, crop, rot/90, recipe.FlipH, recipe.FlipV)
 			g.drawPresentRaw(p, dst, u, imgs)
 			return
 		}
@@ -658,6 +852,10 @@ func (g *GPUGrader) DrawBitmap(
 	}
 
 	u, imgs := g.computeGradeUniforms(bmp, rawW, rawH, recipe, rotation90, pixelated, showOriginal, crop, hqF)
+	if !hasWarp {
+		u.srcStepX = affineStepX
+		u.srcStepY = affineStepY
+	}
 	g.drewFallback.Store(false)
 	g.shaderWarmed.Store(true)
 	g.drawGradeRaw(p, dst, u, imgs)
@@ -690,15 +888,51 @@ func (g *GPUGrader) ensureSoftwareGradedBitmap(recipe Recipe, crop CropRect, rot
 		curveLUT = &lut
 	}
 	eval := NewGradeEvaluator(recipe, curveLUT)
-	hasSpatial := recipe.HasSpatialDetailEdits()
+	if g.LUTOverride != nil && recipe.LUTIntensity > 0.05 {
+		eval.WithLUT3D(g.LUTOverride, recipe.LUTIntensity)
+	}
+	hasDenoise := recipe.Denoise > 0.05
+	hasGrain := recipe.Grain > 0.05
 	hasSharpness := recipe.Sharpness > 0.05
 	hasClarity := math.Abs(recipe.Clarity) > 0.05
+	hasSpotHeals := recipe.HasSpotHeals()
 	rClar := clampF(math.Min(float64(w), float64(h))*0.006, 1.5, 10.0)
 	out := image.NewRGBA(image.Rect(0, 0, w, h))
 	invW := 1.0 / float64(max(w, 1))
 	invH := 1.0 / float64(max(h, 1))
 	invCropW := 1.0 / crop.Width()
 	invCropH := 1.0 / crop.Height()
+	owF, ohF := float64(w), float64(h)
+	if rotSteps == 1 || rotSteps == 3 {
+		owF, ohF = ohF, owF
+	}
+	fullAspect := owF / math.Max(ohF, 1.0)
+	sampleOrientedSW := func(ou, ov float64) (float64, float64, float64, float64) {
+		if recipe.FlipH {
+			ou = 1.0 - ou
+		}
+		if recipe.FlipV {
+			ov = 1.0 - ov
+		}
+		var srcU, srcV float64
+		switch rotSteps {
+		case 1:
+			srcU, srcV = ov, 1.0-ou
+		case 2:
+			srcU, srcV = 1.0-ou, 1.0-ov
+		case 3:
+			srcU, srcV = 1.0-ov, ou
+		default:
+			srcU, srcV = ou, ov
+		}
+		return sampleBilinearNRGBA(src, srcU*float64(w)-0.5, srcV*float64(h)-0.5)
+	}
+	readSW := func(px, py int) [3]float64 {
+		px = clampInt(px, 0, w-1)
+		py = clampInt(py, 0, h-1)
+		o := py*src.Stride + px*4
+		return [3]float64{exportU8ToF64[src.Pix[o+0]], exportU8ToF64[src.Pix[o+1]], exportU8ToF64[src.Pix[o+2]]}
+	}
 	runRows := func(fn func(y0, y1 int)) {
 		workers := min(runtime.GOMAXPROCS(0), max(1, h/32))
 		if workers <= 1 || w*h < 65536 {
@@ -731,20 +965,10 @@ func (g *GPUGrader) ensureSoftwareGradedBitmap(recipe Recipe, crop CropRect, rot
 				r := exportU8ToF64[srow[o+0]]
 				gv := exportU8ToF64[srow[o+1]]
 				bv := exportU8ToF64[srow[o+2]]
-				if hasSpatial {
-					var lumCross, lumDiag float64
-					if hasSharpness {
-						lumCross = 0.25 * (alignedExportLuma(src, max(x-1, 0), y) + alignedExportLuma(src, min(x+1, w-1), y) + alignedExportLuma(src, x, max(y-1, 0)) + alignedExportLuma(src, x, min(y+1, h-1)))
-					}
-					if hasClarity {
-						lumDiag = sampleExportClarity(src, float64(x), float64(y), rClar)
-					}
-					r, gv, bv = ApplySpatialDetailSRGB(r, gv, bv, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
-				}
-				r, gv, bv = eval.Eval(r, gv, bv)
-				if hasVig {
+				a := exportU8ToF64[a8]
+				var su, sv float64
+				if hasVig || hasSpotHeals {
 					srcU := (float64(x) + 0.5) * invW
-					var su, sv float64
 					switch rotSteps {
 					case 1:
 						su, sv = 1.0-srcV, srcU
@@ -761,20 +985,45 @@ func (g *GPUGrader) ensureSoftwareGradedBitmap(recipe Recipe, crop CropRect, rot
 					if recipe.FlipV {
 						sv = 1.0 - sv
 					}
+				}
+				if hasSpotHeals {
+					r, gv, bv, a = evalSpotHealsOriented(su, sv, fullAspect, r, gv, bv, a, recipe.SpotHeals, sampleOrientedSW, false)
+				}
+				if hasDenoise {
+					nb := [8][3]float64{
+						readSW(x-1, y), readSW(x+1, y), readSW(x, y-1), readSW(x, y+1),
+						readSW(x-1, y-1), readSW(x+1, y-1), readSW(x-1, y+1), readSW(x+1, y+1),
+					}
+					r, gv, bv = ApplyDenoiseBilateralSRGB(r, gv, bv, nb, recipe.Denoise)
+				}
+				if hasSharpness || hasClarity {
+					var lumCross, lumDiag float64
+					if hasSharpness {
+						lumCross = 0.25 * (alignedExportLuma(src, max(x-1, 0), y) + alignedExportLuma(src, min(x+1, w-1), y) + alignedExportLuma(src, x, max(y-1, 0)) + alignedExportLuma(src, x, min(y+1, h-1)))
+					}
+					if hasClarity {
+						lumDiag = sampleExportClarity(src, float64(x), float64(y), rClar)
+					}
+					r, gv, bv = ApplySpatialDetailSRGB(r, gv, bv, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
+				}
+				r, gv, bv = eval.Eval(r, gv, bv)
+				if hasVig {
 					outU := (su - crop.Left) * invCropW
 					outV := (sv - crop.Top) * invCropH
 					r, gv, bv = ApplyVignetteSRGB(r, gv, bv, outU, outV, recipe.Vignette)
 				}
-				a := exportU8ToF64[a8]
+				if hasGrain {
+					r, gv, bv = ApplyGrainSRGB(r, gv, bv, float64(x)+0.5, float64(y)+0.5, recipe.Grain)
+				}
 				drow[o+0] = uint8(math.Round(clamp01(r) * a * 255.0))
 				drow[o+1] = uint8(math.Round(clamp01(gv) * a * 255.0))
 				drow[o+2] = uint8(math.Round(clamp01(bv) * a * 255.0))
-				drow[o+3] = a8
+				drow[o+3] = uint8(math.Round(clamp01(a) * 255.0))
 			}
 		}
 	})
 	g.swCacheSrc = src
-	g.swCacheRecipe = recipe
+	g.swCacheRecipe = recipe.Clone()
 	g.swCacheCrop = crop
 	g.swCacheRot = rot
 	g.swCacheFlipH = recipe.FlipH

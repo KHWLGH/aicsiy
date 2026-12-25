@@ -1,6 +1,6 @@
 //go:build ignore
 
-// gen_shaders compiles all 5 static Kage shaders in aicsiy via patched mygo's
+// gen_shaders compiles all 6 static Kage shaders in aicsiy via patched mygo's
 // Kage->HLSL compiler and writes DEFLATE-compressed HLSL + constant-buffer
 // layout tables into internal/editor/shaders_precompiled_gen.go and
 // internal/ui/shaders_precompiled_gen.go for `-tags aicsiy_precompiled_shaders`.
@@ -291,6 +291,12 @@ func main() {
 			constPrefix: "preAcrylic",
 			shaderName:  "fluentAcrylic",
 			kageSrc:     uiConsts["fluentAcrylicShaderSrc"],
+		},
+		{
+			specVar:     "preCompareDiffSpec",
+			constPrefix: "preCompareDiff",
+			shaderName:  "compareDiff",
+			kageSrc:     uiConsts["compareDiffShaderSrc"],
 		},
 	}
 

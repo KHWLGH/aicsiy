@@ -328,11 +328,16 @@ func (lut *CurveLUT16) sampleCh(ch int, v float64) float64 {
 	return lut.Table[i][ch] + (lut.Table[i+1][ch]-lut.Table[i][ch])*f
 }
 
-var hslBandCenters = [HSLBandCount]float64{0.0, 28.0, 58.0, 120.0, 184.0, 238.0}
-var hslBandWidths = [HSLBandCount]float64{42.0, 34.0, 36.0, 62.0, 52.0, 68.0}
+var hslBandCenters = [HSLBandCount]float64{0.0, 28.0, 58.0, 120.0, 184.0, 230.0, 278.0, 320.0}
+var hslBandWidths = [HSLBandCount]float64{34.0, 32.0, 34.0, 56.0, 48.0, 56.0, 42.0, 42.0}
 
-// EvalHSL6SRGB evaluates the 6-band smooth cosine-windowed HSL Color Mixer identically to gradeShaderSrc.
+// EvalHSL6SRGB is a backward-compatible alias for EvalHSL8SRGB.
 func EvalHSL6SRGB(r, g, b float64, hsl [HSLBandCount]HSLShift) (float64, float64, float64) {
+	return EvalHSL8SRGB(r, g, b, hsl)
+}
+
+// EvalHSL8SRGB evaluates the 8-band smooth cosine-windowed HSL Color Mixer identically to grade.kage.
+func EvalHSL8SRGB(r, g, b float64, hsl [HSLBandCount]HSLShift) (float64, float64, float64) {
 	maxC := math.Max(r, math.Max(g, b))
 	minC := math.Min(r, math.Min(g, b))
 	delta := maxC - minC

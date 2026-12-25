@@ -38,10 +38,11 @@ func verifyCrossModuleGPUShader(
 func TestPrecompiledUIShadersInitAndFallbacks(t *testing.T) {
 	ensureAlphaGridShader()
 	ensureAcrylicShader()
-	if alphaGridPreShdr == nil || acrylicPreShader == nil {
+	ensureCompareDiffShader()
+	if alphaGridPreShdr == nil || acrylicPreShader == nil || compareDiffPreShdr == nil {
 		t.Fatalf("expected all precompiled UI shaders to initialize")
 	}
-	if !alphaGridPreShdr.Compiled() || !acrylicPreShader.Compiled() {
+	if !alphaGridPreShdr.Compiled() || !acrylicPreShader.Compiled() || !compareDiffPreShdr.Compiled() {
 		t.Fatalf("expected embedded UI DXBC checksums to validate immediately without D3DCompile")
 	}
 

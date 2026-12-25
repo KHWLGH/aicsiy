@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"image"
+	"image/color"
 	"io"
 	"slices"
 	"testing"
@@ -55,6 +56,7 @@ type precompiledUIShaderExporter interface {
 func TestPrecompiledUIShadersMatchLiveKage(t *testing.T) {
 	ensureAlphaGridShader()
 	ensureAcrylicShader()
+	ensureCompareDiffShader()
 
 	cases := []struct {
 		name     string
@@ -105,6 +107,28 @@ func TestPrecompiledUIShadersMatchLiveKage(t *testing.T) {
 				{"AccentB", preAcrylic_AccentB},
 			},
 		},
+		{
+			name: "compareDiff",
+			live: compareDiffShader,
+			blob: preCompareDiffSpec,
+			uniforms: []struct {
+				name string
+				word int
+			}{
+				{"Gain", preCompareDiff_Gain},
+				{"RawRGB", preCompareDiff_RawRGB},
+				{"RotA", preCompareDiff_RotA},
+				{"FlipHA", preCompareDiff_FlipHA},
+				{"FlipVA", preCompareDiff_FlipVA},
+				{"CropOriginA", preCompareDiff_CropOriginA},
+				{"CropSizeA", preCompareDiff_CropSizeA},
+				{"RotB", preCompareDiff_RotB},
+				{"FlipHB", preCompareDiff_FlipHB},
+				{"FlipVB", preCompareDiff_FlipVB},
+				{"CropOriginB", preCompareDiff_CropOriginB},
+				{"CropSizeB", preCompareDiff_CropSizeB},
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -152,5 +176,49 @@ func TestPrecompiledUIShadersMatchLiveKage(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCompareDiffShaderHeatmapAndRawRGB(t *testing.T) {
+	mkSolid := func(r, g, b uint8) *myui.Bitmap {
+		img := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+		for y := 0; y < 16; y++ {
+			for x := 0; x < 16; x++ {
+				img.SetNRGBA(x, y, color.NRGBA{R: r, G: g, B: b, A: 255})
+			}
+		}
+		return myui.NewBitmap(img)
+	}
+	bmpA := mkSolid(100, 120, 140)
+	bmpSame := mkSolid(100, 120, 140)
+	bmpDiff := mkSolid(125, 120, 140) // dR = 25/255 -> *4.0 = 100/255
+
+	render := func(a, b *myui.Bitmap, opts CompareDiffOptions) color.RGBA {
+		tt := myui.NewTester(func(c *myui.Context) {
+			myui.Box(c).Fill().Draw(func(p *myui.Painter, r myui.Rect) {
+				if !DrawCompareDiff(p, r, a, b, opts) {
+					t.Errorf("DrawCompareDiff returned false")
+				}
+			})
+		}, 16, 16)
+		return tt.Image().RGBAAt(8, 8)
+	}
+
+	// 1. Identical images -> calm obsidian dark (c0 = 0.03, 0.04, 0.06 ~ (8, 10, 15))
+	samePx := render(bmpA, bmpSame, CompareDiffOptions{Gain: 4.0})
+	if samePx.R > 16 || samePx.G > 18 || samePx.B > 24 || samePx.A != 255 {
+		t.Fatalf("expected identical images heatmap to stay calm dark, got %+v", samePx)
+	}
+
+	// 2. Differing images -> amplified heatmap glows brightly (clearly above dark baseline)
+	diffPx := render(bmpA, bmpDiff, CompareDiffOptions{Gain: 4.0})
+	if int(diffPx.R)+int(diffPx.G)+int(diffPx.B) < 160 {
+		t.Fatalf("expected differing images heatmap to glow brightly, got %+v", diffPx)
+	}
+
+	// 3. RawRGB mode -> exact |A - B| * 4.0 amplification (~100, 0, 0)
+	rawPx := render(bmpA, bmpDiff, CompareDiffOptions{Gain: 4.0, RawRGB: true})
+	if rawPx.R < 94 || rawPx.R > 106 || rawPx.G > 4 || rawPx.B > 4 {
+		t.Fatalf("expected RawRGB |A-B|*4 ~ (100,0,0), got %+v", rawPx)
 	}
 }

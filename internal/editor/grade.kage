@@ -11,6 +11,10 @@ var GMMax vec3
 var GMGammaInv vec3
 var GMBaseOff vec3
 var GMAltOff vec3
+var GMBaseHeadroom float
+var GMAltHeadroom float
+var GMBaseIsHDR float
+var DisplayHeadroom float
 var Exposure float
 var Contrast float
 var Highlights float
@@ -25,6 +29,8 @@ var Clarity float
 var Dehaze float
 var Sharpness float
 var Vignette float
+var Denoise float
+var Grain float
 var HasCurve float
 var HasHSL float
 var HSL0 vec3
@@ -33,6 +39,17 @@ var HSL2 vec3
 var HSL3 vec3
 var HSL4 vec3
 var HSL5 vec3
+var HSL6 vec3
+var HSL7 vec3
+var HasLUT float
+var LUTSize float
+var LUTIntensity float
+var LUTDomainMin vec3
+var LUTDomainMax vec3
+var SpotHealCount float
+var OrientedAspect float
+var SpotDst [8]vec4
+var SpotSrc [8]vec4
 var SkipColorGrade float
 var HasHomog float
 var Homog0 vec3
@@ -49,8 +66,12 @@ var ShowOriginal float
 var SplitCompare float
 var SplitPos float
 var ShowClipping float
+var ShowShadowClip float
+var ShowHighlightClip float
 var SDRWhiteNits float
 var SrcScale float
+var SrcStepX vec2
+var SrcStepY vec2
 
 func clamp01(v float) float {
 	return clamp(v, 0.0, 1.0)
@@ -73,7 +94,7 @@ func hslBandWeight(hDeg float, center float, hw float) float {
 	return 0.5 * (1.0 + cos(3.14159265*(diff/hw)))
 }
 
-func evalHSL6(rgb vec3) vec3 {
+func evalHSL8(rgb vec3) vec3 {
 	maxC := max(rgb.r, max(rgb.g, rgb.b))
 	minC := min(rgb.r, min(rgb.g, rgb.b))
 	delta := maxC - minC
@@ -101,32 +122,40 @@ func evalHSL6(rgb vec3) vec3 {
 
 	w0 := 0.0
 	if abs(HSL0.x) > 0.01 || abs(HSL0.y) > 0.01 || abs(HSL0.z) > 0.01 {
-		w0 = hslBandWeight(hDeg, 0.0, 42.0)
+		w0 = hslBandWeight(hDeg, 0.0, 34.0)
 	}
 	w1 := 0.0
 	if abs(HSL1.x) > 0.01 || abs(HSL1.y) > 0.01 || abs(HSL1.z) > 0.01 {
-		w1 = hslBandWeight(hDeg, 28.0, 34.0)
+		w1 = hslBandWeight(hDeg, 28.0, 32.0)
 	}
 	w2 := 0.0
 	if abs(HSL2.x) > 0.01 || abs(HSL2.y) > 0.01 || abs(HSL2.z) > 0.01 {
-		w2 = hslBandWeight(hDeg, 58.0, 36.0)
+		w2 = hslBandWeight(hDeg, 58.0, 34.0)
 	}
 	w3 := 0.0
 	if abs(HSL3.x) > 0.01 || abs(HSL3.y) > 0.01 || abs(HSL3.z) > 0.01 {
-		w3 = hslBandWeight(hDeg, 120.0, 62.0)
+		w3 = hslBandWeight(hDeg, 120.0, 56.0)
 	}
 	w4 := 0.0
 	if abs(HSL4.x) > 0.01 || abs(HSL4.y) > 0.01 || abs(HSL4.z) > 0.01 {
-		w4 = hslBandWeight(hDeg, 184.0, 52.0)
+		w4 = hslBandWeight(hDeg, 184.0, 48.0)
 	}
 	w5 := 0.0
 	if abs(HSL5.x) > 0.01 || abs(HSL5.y) > 0.01 || abs(HSL5.z) > 0.01 {
-		w5 = hslBandWeight(hDeg, 238.0, 68.0)
+		w5 = hslBandWeight(hDeg, 230.0, 56.0)
+	}
+	w6 := 0.0
+	if abs(HSL6.x) > 0.01 || abs(HSL6.y) > 0.01 || abs(HSL6.z) > 0.01 {
+		w6 = hslBandWeight(hDeg, 278.0, 42.0)
+	}
+	w7 := 0.0
+	if abs(HSL7.x) > 0.01 || abs(HSL7.y) > 0.01 || abs(HSL7.z) > 0.01 {
+		w7 = hslBandWeight(hDeg, 320.0, 42.0)
 	}
 
-	dHue := (w0*HSL0.x + w1*HSL1.x + w2*HSL2.x + w3*HSL3.x + w4*HSL4.x + w5*HSL5.x) * (28.0 / 50.0)
-	dSat := (w0*HSL0.y + w1*HSL1.y + w2*HSL2.y + w3*HSL3.y + w4*HSL4.y + w5*HSL5.y) / 50.0
-	dLum := (w0*HSL0.z + w1*HSL1.z + w2*HSL2.z + w3*HSL3.z + w4*HSL4.z + w5*HSL5.z) / 50.0
+	dHue := (w0*HSL0.x + w1*HSL1.x + w2*HSL2.x + w3*HSL3.x + w4*HSL4.x + w5*HSL5.x + w6*HSL6.x + w7*HSL7.x) * (28.0 / 50.0)
+	dSat := (w0*HSL0.y + w1*HSL1.y + w2*HSL2.y + w3*HSL3.y + w4*HSL4.y + w5*HSL5.y + w6*HSL6.y + w7*HSL7.y) / 50.0
+	dLum := (w0*HSL0.z + w1*HSL1.z + w2*HSL2.z + w3*HSL3.z + w4*HSL4.z + w5*HSL5.z + w6*HSL6.z + w7*HSL7.z) / 50.0
 
 	if abs(dHue) < 0.0001 && abs(dSat) < 0.0001 && abs(dLum) < 0.0001 {
 		return rgb
@@ -158,6 +187,22 @@ func evalHSL6(rgb vec3) vec3 {
 	return clamp(r1+vec3(m), vec3(0.0), vec3(1.0))
 }
 
+func evalLUT3D(rgb vec3) vec3 {
+	n := LUTSize
+	if n < 2.0 {
+		return rgb
+	}
+	u := clamp((rgb-LUTDomainMin)/max(LUTDomainMax-LUTDomainMin, vec3(0.0001)), vec3(0.0), vec3(1.0))
+	scaled := u * (n - 1.0)
+	b0 := floor(scaled.b)
+	b1 := min(b0+1.0, n-1.0)
+	bf := scaled.b - b0
+	y := scaled.g + 0.5
+	c0 := image3Sample(vec2(b0*n+scaled.r+0.5, y)).rgb
+	c1 := image3Sample(vec2(b1*n+scaled.r+0.5, y)).rgb
+	return clamp(mix(c0, c1, bf), vec3(0.0), vec3(1.0))
+}
+
 func primariesToSRGB(c vec3, prim float) vec3 {
 	if prim > 8.5 && prim < 9.5 { // BT.2020 -> sRGB
 		return vec3(
@@ -166,11 +211,11 @@ func primariesToSRGB(c vec3, prim float) vec3 {
 			dot(c, vec3(-0.018151, -0.100579, 1.118730)),
 		)
 	}
-	if prim > 11.5 && prim < 12.5 { // Display P3 -> sRGB
+	if prim > 11.5 && prim < 12.5 { // Exact D65 Display P3 -> sRGB (row sums == 1.0)
 		return vec3(
-			dot(c, vec3(1.224745, -0.224904, 0.0)),
-			dot(c, vec3(-0.042058, 1.042081, 0.0)),
-			dot(c, vec3(-0.019642, -0.078655, 1.098537)),
+			dot(c, vec3(1.22494018, -0.22494018, 0.0)),
+			dot(c, vec3(-0.04205695, 1.04205695, 0.0)),
+			dot(c, vec3(-0.01963755, -0.07863605, 1.09827360)),
 		)
 	}
 	return c
@@ -184,11 +229,11 @@ func srgbToPrimaries(c vec3, prim float) vec3 {
 			dot(c, vec3(0.016391, 0.088013, 0.895595)),
 		)
 	}
-	if prim > 11.5 && prim < 12.5 { // sRGB -> Display P3
+	if prim > 11.5 && prim < 12.5 { // Exact D65 sRGB -> Display P3 (row sums == 1.0)
 		return vec3(
-			dot(c, vec3(0.822462, 0.177538, 0.0)),
-			dot(c, vec3(0.033194, 0.966806, 0.0)),
-			dot(c, vec3(0.017083, 0.072397, 0.910520)),
+			dot(c, vec3(0.82246197, 0.17753803, 0.0)),
+			dot(c, vec3(0.03319420, 0.96680580, 0.0)),
+			dot(c, vec3(0.01708263, 0.07239744, 0.91051993)),
 		)
 	}
 	return c
@@ -225,10 +270,31 @@ func proof(light vec3) vec3 {
 	return clamp(encodeSRGB(light/(1.0+max(dot(light, vec3(0.2126, 0.7152, 0.0722)), 0.0))), vec3(0.0), vec3(1.0))
 }
 
+func gainMapWeight() float {
+	span := GMAltHeadroom - GMBaseHeadroom
+	if abs(span) < 0.0001 {
+		if DisplayHeadroom > 0.0 && DisplayHeadroom <= 1.001 && GMBaseIsHDR < 0.5 {
+			return 0.0
+		}
+		return 1.0
+	}
+	h := DisplayHeadroom
+	if h <= 0.0 {
+		h = exp2(max(GMBaseHeadroom, GMAltHeadroom))
+	}
+	h = max(h, 1.0)
+	log2H := log(h) * 1.44269504
+	return clamp((log2H-GMBaseHeadroom)/span, 0.0, 1.0)
+}
+
 // HDRInput modes: 1 SDR proof, 2 native HDR scRGB output, 3 float-canvas SDR proof.
 func inputLightAt(rgb vec3, px vec2, sz vec2) vec3 {
 	if HasGainMap > 0.5 {
+		w := gainMapWeight()
 		lin := decodeSRGB(rgb)
+		if w <= 0.0001 {
+			return primariesToSRGB(lin, GMBasePrimaries)
+		}
 		if abs(GMBasePrimaries-GMPrimaries) > 0.5 {
 			lin = srgbToPrimaries(primariesToSRGB(lin, GMBasePrimaries), GMPrimaries)
 		}
@@ -240,7 +306,7 @@ func inputLightAt(rgb vec3, px vec2, sz vec2) vec3 {
 			gm = gs.rgb / gs.a
 		}
 		log2Gain := GMMin + (GMMax-GMMin)*pow(max(gm, vec3(0.0)), GMGammaInv)
-		lin = max((lin+GMBaseOff)*exp2(log2Gain)-GMAltOff, vec3(0.0))
+		lin = max((lin+GMBaseOff)*exp2(log2Gain*w)-GMAltOff, vec3(0.0))
 		return primariesToSRGB(lin, GMPrimaries)
 	}
 	if CICPTransfer > 15.5 && CICPTransfer < 16.5 {
@@ -264,21 +330,114 @@ func displayLight(light vec3) vec3 {
 		v := light * (nits / 80.0)
 		return sign(v) * encodeSRGB(abs(v))
 	}
+	if HasGainMap > 0.5 && DisplayHeadroom > 0.0 && DisplayHeadroom <= 1.001 {
+		return clamp(encodeSRGB(light), vec3(0.0), vec3(1.0))
+	}
 	return proof(light)
 }
 
-func sampleUnpremulLuma(uvPx vec2, sz vec2, headroom float) float {
+func sampleUnpremulRGB(uvPx vec2, sz vec2, headroom float) vec3 {
 	clamped := clamp(uvPx, vec2(0.5), max(sz-vec2(0.5), vec2(0.5)))
 	s := image0Sample(clamped)
 	if s.a <= 0.0001 {
-		return 0.0
+		return vec3(0.0)
 	}
 	rgb := s.rgb / s.a
 	if HDRInput > 0.5 && HDRInput < 3.5 {
 		light := srgbToPrimaries(inputLightAt(rgb, clamped, sz)*exp2(Exposure), 9.0)
 		rgb = encodeSRGB(light / headroom)
 	}
+	return rgb
+}
+
+func sampleUnpremulLuma(uvPx vec2, sz vec2, headroom float) float {
+	rgb := sampleUnpremulRGB(uvPx, sz, headroom)
 	return dot(rgb, vec3(0.2126, 0.7152, 0.0722))
+}
+
+func applyDenoiseBilateral(rgb vec3, px vec2, sz vec2, headroom float, srcScale float) vec3 {
+	dn := clamp01(Denoise / 100.0)
+	rDn := clamp(1.0/srcScale, 0.5, 1.0)
+	y0 := dot(rgb, vec3(0.2126, 0.7152, 0.0722))
+	cb0 := rgb.b - y0
+	cr0 := rgb.r - y0
+
+	sigY := 0.03 + 0.09*dn
+	sigC := 0.08 + 0.22*dn
+	inv2SigY2 := 1.0 / (2.0 * sigY * sigY)
+	inv2SigYc2 := 1.0 / (2.0 * (sigY * 1.6) * (sigY * 1.6))
+	inv2SigC2 := 1.0 / (2.0 * sigC * sigC)
+
+	sumY := y0 * 1.5
+	wSumY := 1.5
+	sumCb := cb0 * 1.5
+	sumCr := cr0 * 1.5
+	wSumC := 1.5
+
+	for i := 0; i < 8; i++ {
+		var off vec2
+		spW := 1.0
+		if i == 0 {
+			off = vec2(-rDn, 0.0)
+		} else if i == 1 {
+			off = vec2(rDn, 0.0)
+		} else if i == 2 {
+			off = vec2(0.0, -rDn)
+		} else if i == 3 {
+			off = vec2(0.0, rDn)
+		} else if i == 4 {
+			off = vec2(-rDn, -rDn)
+			spW = 0.70710678
+		} else if i == 5 {
+			off = vec2(rDn, -rDn)
+			spW = 0.70710678
+		} else if i == 6 {
+			off = vec2(-rDn, rDn)
+			spW = 0.70710678
+		} else {
+			off = vec2(rDn, rDn)
+			spW = 0.70710678
+		}
+		nb := sampleUnpremulRGB(px+off, sz, headroom)
+		yi := dot(nb, vec3(0.2126, 0.7152, 0.0722))
+		cbi := nb.b - yi
+		cri := nb.r - yi
+		dy := yi - y0
+		dy2 := dy * dy
+		dc2 := (cbi-cb0)*(cbi-cb0) + (cri-cr0)*(cri-cr0)
+		wY := spW * exp(-dy2*inv2SigY2)
+		wC := spW * exp(-dy2*inv2SigYc2-dc2*inv2SigC2)
+		sumY = sumY + yi*wY
+		wSumY = wSumY + wY
+		sumCb = sumCb + cbi*wC
+		sumCr = sumCr + cri*wC
+		wSumC = wSumC + wC
+	}
+
+	yF := mix(y0, sumY/wSumY, dn*0.55)
+	cbF := mix(cb0, sumCb/wSumC, dn*0.90)
+	crF := mix(cr0, sumCr/wSumC, dn*0.90)
+	rF := yF + crF
+	bF := yF + cbF
+	gF := (yF - 0.2126*rF - 0.0722*bF) / 0.7152
+	return clamp(vec3(rF, gF, bF), vec3(0.0), vec3(1.0))
+}
+
+func grainHash(p vec2) float {
+	ix := mod(abs(floor(p.x)), 1021.0)
+	iy := mod(abs(floor(p.y)), 1021.0)
+	h := mod(ix*127.0+iy*311.0+mod(ix*iy, 1019.0)*53.0+17.0, 1021.0)
+	h = mod(h*h+h*37.0+131.0, 1021.0)
+	return h * (1.0 / 1020.0)
+}
+
+func applyGrain(rgb vec3, px vec2) vec3 {
+	fp := floor(px)
+	n := grainHash(fp) + grainHash(fp+vec2(37.0, 17.0)) - 1.0
+	lum := dot(rgb, vec3(0.2126, 0.7152, 0.0722))
+	midWeight := 0.35 + 0.65*(4.0*lum*(1.0-lum))
+	delta := n * (clamp01(Grain/100.0) * 0.14 * midWeight)
+	return clamp(rgb+vec3(delta), vec3(0.0), vec3(1.0))
 }
 
 func gradeColor(rgb vec3) vec3 {
@@ -388,9 +547,9 @@ func gradeColor(rgb vec3) vec3 {
 		sb = image1Sample(vec2(sb*255.0+0.5, 0.5)).b
 	}
 
-	// 9. 6-Band HSL Color Mixer
+	// 9. 8-Band HSL Color Mixer
 	if HasHSL > 0.5 {
-		mixed := evalHSL6(vec3(sr, sg, sb))
+		mixed := evalHSL8(vec3(sr, sg, sb))
 		sr = mixed.r
 		sg = mixed.g
 		sb = mixed.b
@@ -415,6 +574,16 @@ func gradeColor(rgb vec3) vec3 {
 		sg = clamp01(lum2 + (sg-lum2)*sat)
 		sb = clamp01(lum2 + (sb-lum2)*sat)
 	}
+
+	// 12. Creative 3D LUT (.cube 2D slice texture in image3) + intensity blend
+	if HasLUT > 0.5 && LUTIntensity > 0.0005 {
+		lutCol := evalLUT3D(vec3(sr, sg, sb))
+		t := clamp01(LUTIntensity)
+		res := mix(vec3(sr, sg, sb), lutCol, t)
+		sr = res.r
+		sg = res.g
+		sb = res.b
+	}
 	return vec3(sr, sg, sb)
 }
 
@@ -422,7 +591,31 @@ func rgbMin(r float, g float, b float) float {
 	return min(r, min(g, b))
 }
 
-func mapPosToSrcPx(pDIP vec2, rs vec2, sz vec2) vec3 {
+func mapOrientedUVToSrcPx(ou float, ov float, sz vec2) vec2 {
+	su := ou
+	sv := ov
+	if FlipH > 0.5 {
+		su = 1.0 - su
+	}
+	if FlipV > 0.5 {
+		sv = 1.0 - sv
+	}
+	srcU := su
+	srcV := sv
+	if RotSteps > 0.5 && RotSteps < 1.5 {
+		srcU = sv
+		srcV = 1.0 - su
+	} else if RotSteps >= 1.5 && RotSteps < 2.5 {
+		srcU = 1.0 - su
+		srcV = 1.0 - sv
+	} else if RotSteps >= 2.5 {
+		srcU = 1.0 - sv
+		srcV = su
+	}
+	return vec2(srcU*sz.x, srcV*sz.y)
+}
+
+func mapPosToOrientedUV(pDIP vec2, rs vec2) vec3 {
 	uv := pDIP / rs
 	su := CropOrigin.x + uv.x*CropSize.x
 	sv := CropOrigin.y + uv.y*CropSize.y
@@ -438,35 +631,130 @@ func mapPosToSrcPx(pDIP vec2, rs vec2, sz vec2) vec3 {
 	if su < 0.0 || su > 1.0 || sv < 0.0 || sv > 1.0 {
 		valid = 0.0
 	}
+	return vec3(su, sv, valid)
+}
 
-	if FlipH > 0.5 {
-		su = 1.0 - su
-	}
-	if FlipV > 0.5 {
-		sv = 1.0 - sv
-	}
+func mapPosToSrcPx(pDIP vec2, rs vec2, sz vec2) vec3 {
+	o := mapPosToOrientedUV(pDIP, rs)
+	px := mapOrientedUVToSrcPx(o.x, o.y, sz)
+	return vec3(px.x, px.y, o.z)
+}
 
-	srcU := su
-	srcV := sv
-	if RotSteps > 0.5 && RotSteps < 1.5 {
-		srcU = sv
-		srcV = 1.0 - su
-	} else if RotSteps >= 1.5 && RotSteps < 2.5 {
-		srcU = 1.0 - su
-		srcV = 1.0 - sv
-	} else if RotSteps >= 2.5 {
-		srcU = 1.0 - sv
-		srcV = su
-	}
+func sampleOrientedPremul(ou float, ov float, sz vec2) vec4 {
+	px := mapOrientedUVToSrcPx(clamp01(ou), clamp01(ov), sz)
+	return image0Sample(clamp(px, vec2(0.5), max(sz-vec2(0.5), vec2(0.5))))
+}
 
-	return vec3(srcU*sz.x, srcV*sz.y, valid)
+func applySpotHealsGPU(c vec4, ou float, ov float, sz vec2) vec4 {
+	aspect := OrientedAspect
+	if aspect < 0.01 {
+		aspect = 1.0
+	}
+	sx := 1.0
+	sy := 1.0
+	if aspect >= 1.0 {
+		sx = aspect
+	} else {
+		sy = 1.0 / aspect
+	}
+	invSX := 1.0 / sx
+	invSY := 1.0 / sy
+
+	cur := c
+	for i := 0; i < 8; i++ {
+		if float(i) >= SpotHealCount {
+			break
+		}
+		dstInfo := SpotDst[i]
+		srcInfo := SpotSrc[i]
+		rad := dstInfo.z
+		if rad <= 0.00001 {
+			continue
+		}
+		du := ou - dstInfo.x
+		dv := ov - dstInfo.y
+		d := length(vec2(du*sx, dv*sy))
+		if d >= rad {
+			continue
+		}
+		fe := clamp(dstInfo.w, 0.05, 1.0)
+		rIn := rad * (1.0 - fe)
+		mask := (1.0 - smoothstep(rIn, rad, d)) * clamp(srcInfo.z, 0.05, 1.0)
+		if mask <= 0.00001 {
+			continue
+		}
+
+		var rep vec4
+		if srcInfo.w > 0.5 {
+			rep = sampleOrientedPremul(srcInfo.x+du, srcInfo.y+dv, sz)
+			if srcInfo.w > 1.5 {
+				// SpotHealPatch tone matching via 4-way annular ring average.
+				ringR := rad * 1.15
+				offU := ringR * invSX
+				offV := ringR * invSY
+				dRing := 0.25 * (sampleOrientedPremul(dstInfo.x+offU, dstInfo.y, sz) +
+					sampleOrientedPremul(dstInfo.x-offU, dstInfo.y, sz) +
+					sampleOrientedPremul(dstInfo.x, dstInfo.y+offV, sz) +
+					sampleOrientedPremul(dstInfo.x, dstInfo.y-offV, sz))
+				sRing := 0.25 * (sampleOrientedPremul(srcInfo.x+offU, srcInfo.y, sz) +
+					sampleOrientedPremul(srcInfo.x-offU, srcInfo.y, sz) +
+					sampleOrientedPremul(srcInfo.x, srcInfo.y+offV, sz) +
+					sampleOrientedPremul(srcInfo.x, srcInfo.y-offV, sz))
+				rep.rgb = rep.rgb + (dRing.rgb - sRing.rgb)
+				if HDRInput < 0.5 {
+					rep.rgb = clamp(rep.rgb, vec3(0.0), vec3(rep.a))
+				} else {
+					rep.rgb = max(rep.rgb, vec3(0.0))
+				}
+			}
+		} else {
+			// Auto peripheral harmonic inverse-distance blend (8 radial taps on surrounding ring).
+			ringR := rad * 1.22
+			rad2 := rad * rad * 0.25
+			sumC := vec4(0.0)
+			wSum := 0.0
+			for k := 0; k < 8; k++ {
+				var dx float
+				var dy float
+				if k == 0 {
+					dx, dy = 1.0, 0.0
+				} else if k == 1 {
+					dx, dy = -1.0, 0.0
+				} else if k == 2 {
+					dx, dy = 0.0, 1.0
+				} else if k == 3 {
+					dx, dy = 0.0, -1.0
+				} else if k == 4 {
+					dx, dy = 0.70710678, 0.70710678
+				} else if k == 5 {
+					dx, dy = -0.70710678, 0.70710678
+				} else if k == 6 {
+					dx, dy = 0.70710678, -0.70710678
+				} else {
+					dx, dy = -0.70710678, -0.70710678
+				}
+				ru := clamp01(dstInfo.x + dx*ringR*invSX)
+				rv := clamp01(dstInfo.y + dy*ringR*invSY)
+				ddx := (ou - ru) * sx
+				ddy := (ov - rv) * sy
+				w := 1.0 / (ddx*ddx + ddy*ddy + rad2)
+				sumC = sumC + sampleOrientedPremul(ru, rv, sz)*w
+				wSum = wSum + w
+			}
+			if wSum > 0.0 {
+				rep = sumC / wSum
+			} else {
+				rep = cur
+			}
+		}
+		cur = mix(cur, rep, mask)
+	}
+	return cur
 }
 
 func srgbToLinCh(v float) float {
-	if v <= 0.04045 {
-		return v / 12.92
-	}
-	return pow((v+0.055)/1.055, 2.4)
+	x := clamp(v, 0.0, 1.0)
+	return x * (x*(0.305306*x+0.682171) + 0.012523)
 }
 
 func linToSrgbCh(v float) float {
@@ -481,8 +769,9 @@ func srgbToLinPremul(c vec4) vec4 {
 		return vec4(0.0)
 	}
 	a := clamp(c.a, 0.0, 1.0)
-	s := clamp(c.rgb/a, vec3(0.0), vec3(1.0))
-	return vec4(srgbToLinCh(s.r)*a, srgbToLinCh(s.g)*a, srgbToLinCh(s.b)*a, a)
+	x := clamp(c.rgb/a, vec3(0.0), vec3(1.0))
+	lin := x * (x*(0.305306*x+vec3(0.682171)) + vec3(0.012523))
+	return vec4(lin*a, a)
 }
 
 func linToSrgbPremul(c vec4) vec4 {
@@ -592,17 +881,14 @@ func sampleDownscaleLanczos16(px vec2, dxPx vec2, dyPx vec2, sz vec2) vec4 {
 	hi4 := max(max(c11, c21), max(c12, c22))
 
 	clamped := clamp(acc, lo4, hi4)
-	if HDRInput < 0.5 {
-		clamped.a = clamp(clamped.a, 0.0, 1.0)
-		clamped.rgb = clamp(clamped.rgb, vec3(0.0), vec3(clamped.a))
-		over := acc - clamped
-		sClamped := linToSrgbPremul(clamped)
-		res := sClamped + over/(vec4(1.0)+abs(over)*16.0)
-		res.a = clamp(res.a, 0.0, 1.0)
-		res.rgb = clamp(res.rgb, vec3(0.0), vec3(res.a))
-		return res
-	}
 	over := acc - clamped
+	if HDRInput < 0.5 {
+		linRes := clamped + over/(vec4(1.0)+abs(over)*16.0)
+		linRes = max(linRes, lo4*0.68)
+		linRes.a = clamp(linRes.a, 0.0, 1.0)
+		linRes.rgb = clamp(linRes.rgb, vec3(0.0), vec3(linRes.a))
+		return linToSrgbPremul(linRes)
+	}
 	if CICPTransfer < 0.5 && HasGainMap < 0.5 && HDRInput > 1.5 && HDRInput < 3.5 {
 		res := clamped + over/(vec4(1.0)+abs(over)*16.0)
 		res.rgb = max(res.rgb, min(lo4.rgb, vec3(0.0)))
@@ -632,19 +918,30 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	isOrig := ShowOriginal > 0.5 || (SplitCompare > 0.5 && uv.x < SplitPos)
 
 	sz := image0Size()
-	m0 := mapPosToSrcPx(pos, rs, sz)
-	if m0.z < 0.5 {
+	o0 := mapPosToOrientedUV(pos, rs)
+	if o0.z < 0.5 {
 		return vec4(0.0)
 	}
-	px := m0.xy
+	px := mapOrientedUVToSrcPx(o0.x, o0.y, sz)
 
 	var c vec4
 	if HQResample > 0.5 {
-		stepDIP := 1.0 / max(pixelScale(), 0.25)
-		dxPx := mapPosToSrcPx(pos+vec2(stepDIP, 0.0), rs, sz).xy - px
-		dyPx := mapPosToSrcPx(pos+vec2(0.0, stepDIP), rs, sz).xy - px
-		lenX := length(dxPx)
-		lenY := length(dyPx)
+		var dxPx vec2
+		var dyPx vec2
+		var lenX float
+		var lenY float
+		if HasHomog < 0.5 && abs(SrcStepX.x)+abs(SrcStepX.y) > 0.00001 {
+			dxPx = SrcStepX
+			dyPx = SrcStepY
+			lenX = abs(dxPx.x) + abs(dxPx.y)
+			lenY = abs(dyPx.x) + abs(dyPx.y)
+		} else {
+			stepDIP := 1.0 / max(pixelScale(), 0.25)
+			dxPx = mapPosToSrcPx(pos+vec2(stepDIP, 0.0), rs, sz).xy - px
+			dyPx = mapPosToSrcPx(pos+vec2(0.0, stepDIP), rs, sz).xy - px
+			lenX = length(dxPx)
+			lenY = length(dyPx)
+		}
 		maxFoot := max(lenX, lenY)
 		fracPx := px - floor(px)
 
@@ -678,23 +975,39 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		return c
 	}
 
-	rgb := c.rgb / c.a
+	if SpotHealCount > 0.5 {
+		c = applySpotHealsGPU(c, o0.x, o0.y, sz)
+		if c.a <= 0.0001 {
+			return vec4(0.0)
+		}
+	}
 
-	if HDRInput > 0.5 && HDRInput < 3.5 && SkipColorGrade > 0.5 && ShowClipping < 0.5 {
+	rgb := c.rgb / c.a
+	wantHiClip := ShowClipping > 0.5 || ShowHighlightClip > 0.5
+	wantLoClip := ShowClipping > 0.5 || ShowShadowClip > 0.5
+	anyClip := wantHiClip || wantLoClip
+	isHDR := HDRInput > 0.5 && HDRInput < 3.5
+
+	if isHDR && SkipColorGrade > 0.5 && !anyClip {
 		return vec4(displayLight(inputLightAt(rgb, px, sz)*exp2(Exposure))*c.a, c.a)
 	}
+
+	var hdrLight vec3
 	if SkipColorGrade < 0.5 {
 		headroom := 1.0
-		if HDRInput > 0.5 && HDRInput < 3.5 {
+		if isHDR {
 			light := srgbToPrimaries(inputLightAt(rgb, px, sz)*exp2(Exposure), 9.0)
 			headroom = max(1.0, max(light.r, max(light.g, light.b)))
 			rgb = encodeSRGB(light / headroom)
 		}
+		srcScale := max(SrcScale, 1.0)
+		if Denoise > 0.05 {
+			rgb = applyDenoiseBilateral(rgb, px, sz, headroom, srcScale)
+		}
 		if Sharpness > 0.05 || abs(Clarity) > 0.05 {
-			srcScale := max(SrcScale, 1.0)
 			lum0 := dot(rgb, vec3(0.2126, 0.7152, 0.0722))
 			lumCenter := lum0
-			if HQResample > 0.5 {
+			if HQResample > 0.5 && Denoise <= 0.05 {
 				lumCenter = sampleUnpremulLuma(px, sz, headroom)
 			}
 			detDelta := 0.0
@@ -734,23 +1047,67 @@ func Fragment(dst vec4, pos vec2) vec4 {
 				rgb = clamp(rgb+(vec3(1.0)-rgb)*(amount*0.75), vec3(0.0), vec3(1.0))
 			}
 		}
-		if HDRInput > 0.5 && HDRInput < 3.5 {
-			rgb = displayLight(primariesToSRGB(decodeSRGB(rgb)*headroom, 9.0))
+		if Grain > 0.05 {
+			rgb = applyGrain(rgb, px)
 		}
-	} else if HDRInput > 0.5 && HDRInput < 3.5 {
-		rgb = displayLight(inputLightAt(rgb, px, sz) * exp2(Exposure))
+		if isHDR {
+			hdrLight = primariesToSRGB(decodeSRGB(rgb)*headroom, 9.0)
+		}
+	} else if isHDR {
+		hdrLight = inputLightAt(rgb, px, sz) * exp2(Exposure)
 	}
-	if ShowClipping > 0.5 {
+
+	// Evaluate shadow/highlight clipping BEFORE displayLight() on dynamic-range-normalized values
+	// so HDR scRGB scaling never triggers false full-screen red warnings.
+	isHiClip := false
+	isLoClip := false
+	if isHDR {
+		if anyClip {
+			var drPeak float
+			if HDRInput > 1.5 && HDRInput < 2.5 {
+				if DisplayHeadroom > 0.0 {
+					drPeak = max(DisplayHeadroom, 1.0)
+				} else {
+					nits := SDRWhiteNits
+					if nits < 80.0 {
+						nits = 203.0
+					}
+					drPeak = max(1000.0/nits, 1.0)
+				}
+			} else if HasGainMap > 0.5 && DisplayHeadroom > 0.0 && DisplayHeadroom <= 1.001 {
+				drPeak = 1.0
+			} else if DisplayHeadroom > 1.001 {
+				drPeak = DisplayHeadroom
+			} else {
+				drPeak = 4.0
+			}
+			normRGB := encodeSRGB(clamp(hdrLight/drPeak, vec3(0.0), vec3(1.0)))
+			lumNorm := dot(normRGB, vec3(0.2126, 0.7152, 0.0722))
+			maxNorm := max(normRGB.r, max(normRGB.g, normRGB.b))
+			rawMax := max(hdrLight.r, max(hdrLight.g, hdrLight.b))
+			isHiClip = wantHiClip && (lumNorm >= 0.988 || maxNorm >= 0.996 || rawMax >= drPeak*0.992)
+			isLoClip = wantLoClip && lumNorm <= 0.012
+		}
+		rgb = displayLight(hdrLight)
+	} else if anyClip {
 		lumFinal := dot(rgb, vec3(0.2126, 0.7152, 0.0722))
 		maxCh := max(rgb.r, max(rgb.g, rgb.b))
+		isHiClip = wantHiClip && (lumFinal >= 0.988 || maxCh >= 0.996)
+		isLoClip = wantLoClip && lumFinal <= 0.012
+	}
+
+	if isHiClip || isLoClip {
 		stripe := step(0.5, mod(floor((pos.x+pos.y)*0.25), 2.0))
-		if lumFinal >= 0.988 || maxCh >= 0.996 {
-			warnHi := mix(vec3(0.98, 0.28, 0.28), vec3(1.0, 0.52, 0.45), stripe)
-			rgb = mix(rgb, warnHi, 0.82)
-		} else if lumFinal <= 0.012 {
-			warnLo := mix(vec3(0.18, 0.56, 0.98), vec3(0.42, 0.76, 1.0), stripe)
-			rgb = mix(rgb, warnLo, 0.82)
+		var warn vec3
+		if isHiClip {
+			warn = mix(vec3(0.98, 0.28, 0.28), vec3(1.0, 0.52, 0.45), stripe)
+		} else {
+			warn = mix(vec3(0.18, 0.56, 0.98), vec3(0.42, 0.76, 1.0), stripe)
 		}
+		if HDRInput > 1.5 && HDRInput < 2.5 {
+			warn = displayLight(decodeSRGB(warn))
+		}
+		rgb = mix(rgb, warn, 0.82)
 	}
 
 	return vec4(rgb*c.a, c.a)

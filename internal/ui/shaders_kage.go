@@ -5,6 +5,8 @@ package ui
 import (
 	"sync"
 
+	"aicsiy/internal/editor"
+
 	myui "github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 )
@@ -198,6 +200,130 @@ func Fragment(dst vec4, pos vec2) vec4 {
 }
 `
 
+// compareDiffShaderSrc renders a real-time GPU difference heatmap (|A - B| * Gain, default 4.0)
+// directly from two existing slot bitmaps with zero extra VRAM allocation.
+const compareDiffShaderSrc = `package main
+
+var Gain float
+var RawRGB float
+var RotA float
+var FlipHA float
+var FlipVA float
+var CropOriginA vec2
+var CropSizeA vec2
+var RotB float
+var FlipHB float
+var FlipVB float
+var CropOriginB vec2
+var CropSizeB vec2
+
+func mapSlotUV(uv vec2, origin vec2, size vec2, rot float, flipH float, flipV float) vec3 {
+	su := origin.x + uv.x*size.x
+	sv := origin.y + uv.y*size.y
+	valid := 1.0
+	if su < 0.0 || su > 1.0 || sv < 0.0 || sv > 1.0 {
+		valid = 0.0
+	}
+	if flipH > 0.5 {
+		su = 1.0 - su
+	}
+	if flipV > 0.5 {
+		sv = 1.0 - sv
+	}
+	srcU := su
+	srcV := sv
+	if rot > 0.5 && rot < 1.5 {
+		srcU = sv
+		srcV = 1.0 - su
+	} else if rot >= 1.5 && rot < 2.5 {
+		srcU = 1.0 - su
+		srcV = 1.0 - sv
+	} else if rot >= 2.5 {
+		srcU = 1.0 - sv
+		srcV = su
+	}
+	return vec3(srcU, srcV, valid)
+}
+
+func heatmapColor(t float) vec3 {
+	x := clamp(t, 0.0, 1.0)
+	c0 := vec3(0.03, 0.04, 0.06)
+	c1 := vec3(0.15, 0.39, 0.92)
+	c2 := vec3(0.02, 0.71, 0.83)
+	c3 := vec3(0.98, 0.80, 0.08)
+	c4 := vec3(1.00, 0.23, 0.19)
+	if x < 0.25 {
+		return mix(c0, c1, x*4.0)
+	}
+	if x < 0.50 {
+		return mix(c1, c2, (x-0.25)*4.0)
+	}
+	if x < 0.75 {
+		return mix(c2, c3, (x-0.50)*4.0)
+	}
+	return mix(c3, c4, (x-0.75)*4.0)
+}
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	rs := rectSize()
+	if rs.x <= 0.0 || rs.y <= 0.0 {
+		return vec4(0.0)
+	}
+	uv := pos / rs
+	mA := mapSlotUV(uv, CropOriginA, CropSizeA, RotA, FlipHA, FlipVA)
+	mB := mapSlotUV(uv, CropOriginB, CropSizeB, RotB, FlipHB, FlipVB)
+	if mA.z < 0.5 && mB.z < 0.5 {
+		return vec4(0.0)
+	}
+	szA := image0Size()
+	szB := image1Size()
+	var rgbA vec3
+	var aA float
+	if mA.z > 0.5 {
+		sA := image0Sample(clamp(mA.xy*szA, vec2(0.5), max(szA-vec2(0.5), vec2(0.5))))
+		aA = sA.a
+		if sA.a > 0.0001 {
+			rgbA = sA.rgb / sA.a
+		}
+	}
+	var rgbB vec3
+	var aB float
+	if mB.z > 0.5 {
+		sB := image1Sample(clamp(mB.xy*szB, vec2(0.5), max(szB-vec2(0.5), vec2(0.5))))
+		aB = sB.a
+		if sB.a > 0.0001 {
+			rgbB = sB.rgb / sB.a
+		}
+	}
+	gain := Gain
+	if gain <= 0.01 {
+		gain = 4.0
+	}
+	diffRGB := abs(rgbA-rgbB) * gain
+	diffA := abs(aA-aB) * gain
+	if RawRGB > 0.5 {
+		out := clamp(diffRGB, vec3(0.0), vec3(1.0))
+		return vec4(out, 1.0)
+	}
+	mag := clamp(max(dot(diffRGB, vec3(0.299, 0.587, 0.114)), max(max(diffRGB.r, max(diffRGB.g, diffRGB.b)), diffA)), 0.0, 1.0)
+	return vec4(heatmapColor(mag), 1.0)
+}
+`
+
+// CompareDiffOptions configures the GPU comparison difference heatmap shader (|A - B| * Gain).
+type CompareDiffOptions struct {
+	Gain   float32         // Amplification factor (<= 0 defaults to 4.0)
+	RawRGB bool            // When true, outputs direct RGB |A - B| * Gain instead of thermal heatmap
+	RotA   int             // Slot A clockwise 90-degree rotation
+	FlipHA bool            // Slot A horizontal mirror
+	FlipVA bool            // Slot A vertical mirror
+	CropA  editor.CropRect // Slot A normalized visible sub-rect (zero defaults to FullCrop)
+	RotB   int             // Slot B clockwise 90-degree rotation
+	FlipHB bool            // Slot B horizontal mirror
+	FlipVB bool            // Slot B vertical mirror
+	CropB  editor.CropRect // Slot B normalized visible sub-rect (zero defaults to FullCrop)
+}
+
 var (
 	alphaGridOnce   sync.Once
 	alphaGridShader *shader.Shader
@@ -224,6 +350,22 @@ var (
 	uAcrAccentR         shader.Uniform
 	uAcrAccentG         shader.Uniform
 	uAcrAccentB         shader.Uniform
+
+	compareDiffOnce     sync.Once
+	compareDiffShader   *shader.Shader
+	compareDiffValsPool sync.Pool
+	uCmpGain            shader.Uniform
+	uCmpRawRGB          shader.Uniform
+	uCmpRotA            shader.Uniform
+	uCmpFlipHA          shader.Uniform
+	uCmpFlipVA          shader.Uniform
+	uCmpCropOriginA     shader.Uniform
+	uCmpCropSizeA       shader.Uniform
+	uCmpRotB            shader.Uniform
+	uCmpFlipHB          shader.Uniform
+	uCmpFlipVB          shader.Uniform
+	uCmpCropOriginB     shader.Uniform
+	uCmpCropSizeB       shader.Uniform
 )
 
 func ensureAlphaGridShader() {
@@ -256,6 +398,101 @@ func ensureAcrylicShader() {
 		uAcrAccentG = fluentAcrylicShader.Uniform("AccentG")
 		uAcrAccentB = fluentAcrylicShader.Uniform("AccentB")
 	})
+}
+
+func ensureCompareDiffShader() {
+	compareDiffOnce.Do(func() {
+		compareDiffShader = shader.MustCompile(compareDiffShaderSrc)
+		uCmpGain = compareDiffShader.Uniform("Gain")
+		uCmpRawRGB = compareDiffShader.Uniform("RawRGB")
+		uCmpRotA = compareDiffShader.Uniform("RotA")
+		uCmpFlipHA = compareDiffShader.Uniform("FlipHA")
+		uCmpFlipVA = compareDiffShader.Uniform("FlipVA")
+		uCmpCropOriginA = compareDiffShader.Uniform("CropOriginA")
+		uCmpCropSizeA = compareDiffShader.Uniform("CropSizeA")
+		uCmpRotB = compareDiffShader.Uniform("RotB")
+		uCmpFlipHB = compareDiffShader.Uniform("FlipHB")
+		uCmpFlipVB = compareDiffShader.Uniform("FlipVB")
+		uCmpCropOriginB = compareDiffShader.Uniform("CropOriginB")
+		uCmpCropSizeB = compareDiffShader.Uniform("CropSizeB")
+	})
+}
+
+// PrecompileCompareDiffShader compiles the compareDiff GPU shader off the critical render path.
+func PrecompileCompareDiffShader() {
+	ensureCompareDiffShader()
+}
+
+// CompareDiffShaderReady reports whether the compareDiff GPU shader is ready on painter p.
+func CompareDiffShaderReady(p *myui.Painter) bool {
+	return p != nil && p.Accelerated()
+}
+
+// DrawCompareDiff renders the real-time |A - B| * Gain difference heatmap directly from bmpA and bmpB
+// into dst with zero extra GPU texture allocation. Returns true if drawn.
+func DrawCompareDiff(p *myui.Painter, dst myui.Rect, bmpA, bmpB *myui.Bitmap, opts CompareDiffOptions) bool {
+	if p == nil || bmpA == nil || bmpB == nil || dst.W <= 0 || dst.H <= 0 {
+		return false
+	}
+	ensureCompareDiffShader()
+	var vals *shader.Values
+	if v := compareDiffValsPool.Get(); v != nil {
+		vals = v.(*shader.Values)
+	} else {
+		vals = compareDiffShader.NewValues()
+	}
+	defer compareDiffValsPool.Put(vals)
+
+	gain := opts.Gain
+	if gain <= 0.01 {
+		gain = 4.0
+	}
+	rawF := float32(0)
+	if opts.RawRGB {
+		rawF = 1
+	}
+	rotA := float32((((opts.RotA % 360) + 360) % 360) / 90)
+	rotB := float32((((opts.RotB % 360) + 360) % 360) / 90)
+	var fHA, fVA, fHB, fVB float32
+	if opts.FlipHA {
+		fHA = 1
+	}
+	if opts.FlipVA {
+		fVA = 1
+	}
+	if opts.FlipHB {
+		fHB = 1
+	}
+	if opts.FlipVB {
+		fVB = 1
+	}
+	cropA := opts.CropA
+	if !cropA.IsValid() {
+		cropA = editor.FullCrop()
+	}
+	cropB := opts.CropB
+	if !cropB.IsValid() {
+		cropB = editor.FullCrop()
+	}
+
+	vals.
+		Float(uCmpGain, gain).
+		Float(uCmpRawRGB, rawF).
+		Float(uCmpRotA, rotA).
+		Float(uCmpFlipHA, fHA).
+		Float(uCmpFlipVA, fVA).
+		Vec2(uCmpCropOriginA, float32(cropA.Left), float32(cropA.Top)).
+		Vec2(uCmpCropSizeA, float32(cropA.Width()), float32(cropA.Height())).
+		Float(uCmpRotB, rotB).
+		Float(uCmpFlipHB, fHB).
+		Float(uCmpFlipVB, fVB).
+		Vec2(uCmpCropOriginB, float32(cropB.Left), float32(cropB.Top)).
+		Vec2(uCmpCropSizeB, float32(cropB.Width()), float32(cropB.Height()))
+	compareDiffShader.Draw(p, dst, shader.Options{
+		Values: vals,
+		Images: [4]*myui.Bitmap{bmpA, bmpB},
+	})
+	return true
 }
 
 const precompiledAcrylicBuild = false

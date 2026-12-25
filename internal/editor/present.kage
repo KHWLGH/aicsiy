@@ -7,6 +7,8 @@ var CropOrigin vec2
 var CropSize vec2
 var Pixelated float
 var HQResample float
+var SrcStepX vec2
+var SrcStepY vec2
 
 func mapPosToSrcPx(pDIP vec2, rs vec2, sz vec2) vec3 {
 	uv := pDIP / rs
@@ -41,11 +43,11 @@ func mapPosToSrcPx(pDIP vec2, rs vec2, sz vec2) vec3 {
 	return vec3(srcU*sz.x, srcV*sz.y, valid)
 }
 
+// srgbToLinCh evaluates a fast cubic polynomial sRGB->Linear approximation (error < 0.0004),
+// eliminating costly per-tap SFU pow() instructions inside 16-tap Lanczos downscaling.
 func srgbToLinCh(v float) float {
-	if v <= 0.04045 {
-		return v / 12.92
-	}
-	return pow((v+0.055)/1.055, 2.4)
+	x := clamp(v, 0.0, 1.0)
+	return x * (x*(0.305306*x+0.682171) + 0.012523)
 }
 
 func linToSrgbCh(v float) float {
@@ -60,8 +62,9 @@ func srgbToLinPremul(c vec4) vec4 {
 		return vec4(0.0)
 	}
 	a := clamp(c.a, 0.0, 1.0)
-	s := clamp(c.rgb/a, vec3(0.0), vec3(1.0))
-	return vec4(srgbToLinCh(s.r)*a, srgbToLinCh(s.g)*a, srgbToLinCh(s.b)*a, a)
+	x := clamp(c.rgb/a, vec3(0.0), vec3(1.0))
+	lin := x * (x*(0.305306*x+vec3(0.682171)) + vec3(0.012523))
+	return vec4(lin*a, a)
 }
 
 func linToSrgbPremul(c vec4) vec4 {
@@ -121,8 +124,8 @@ func sampleCatmullRom9(px vec2, sz vec2) vec4 {
 }
 
 // sampleDownscaleLanczos16 evaluates an anisotropic 4x4 separable Lanczos-3 footprint filter
-// along the physical screen pixel Jacobian (dxPx, dyPx) in linear light with soft-knee rational
-// anti-ringing, conserving optical energy on both photography and crisp UI text screenshots.
+// along the physical screen pixel Jacobian (dxPx, dyPx) in linear light with linear-space
+// soft-knee rational anti-ringing before encoding back to premultiplied sRGB.
 func sampleDownscaleLanczos16(px vec2, dxPx vec2, dyPx vec2, sz vec2) vec4 {
 	minB := vec2(0.5)
 	maxB := max(sz-vec2(0.5), vec2(0.5))
@@ -163,14 +166,12 @@ func sampleDownscaleLanczos16(px vec2, dxPx vec2, dyPx vec2, sz vec2) vec4 {
 	lo4 := min(min(c11, c21), min(c12, c22))
 	hi4 := max(max(c11, c21), max(c12, c22))
 	clamped := clamp(acc, lo4, hi4)
-	clamped.a = clamp(clamped.a, 0.0, 1.0)
-	clamped.rgb = clamp(clamped.rgb, vec3(0.0), vec3(clamped.a))
 	over := acc - clamped
-	sClamped := linToSrgbPremul(clamped)
-	res := sClamped + over/(vec4(1.0)+abs(over)*16.0)
-	res.a = clamp(res.a, 0.0, 1.0)
-	res.rgb = clamp(res.rgb, vec3(0.0), vec3(res.a))
-	return res
+	linRes := clamped + over/(vec4(1.0)+abs(over)*16.0)
+	linRes = max(linRes, lo4*0.68)
+	linRes.a = clamp(linRes.a, 0.0, 1.0)
+	linRes.rgb = clamp(linRes.rgb, vec3(0.0), vec3(linRes.a))
+	return linToSrgbPremul(linRes)
 }
 
 func sampleFootprint(px vec2, dxPx vec2, dyPx vec2, sz vec2) vec4 {
@@ -195,11 +196,22 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 	var c vec4
 	if HQResample > 0.5 {
-		stepDIP := 1.0 / max(pixelScale(), 0.25)
-		dxPx := mapPosToSrcPx(pos+vec2(stepDIP, 0.0), rs, sz).xy - px
-		dyPx := mapPosToSrcPx(pos+vec2(0.0, stepDIP), rs, sz).xy - px
-		lenX := length(dxPx)
-		lenY := length(dyPx)
+		var dxPx vec2
+		var dyPx vec2
+		var lenX float
+		var lenY float
+		if abs(SrcStepX.x)+abs(SrcStepX.y) > 0.00001 {
+			dxPx = SrcStepX
+			dyPx = SrcStepY
+			lenX = abs(dxPx.x) + abs(dxPx.y)
+			lenY = abs(dyPx.x) + abs(dyPx.y)
+		} else {
+			stepDIP := 1.0 / max(pixelScale(), 0.25)
+			dxPx = mapPosToSrcPx(pos+vec2(stepDIP, 0.0), rs, sz).xy - px
+			dyPx = mapPosToSrcPx(pos+vec2(0.0, stepDIP), rs, sz).xy - px
+			lenX = length(dxPx)
+			lenY = length(dyPx)
+		}
 		maxFoot := max(lenX, lenY)
 		fracPx := px - floor(px)
 

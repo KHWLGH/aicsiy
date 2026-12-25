@@ -176,8 +176,9 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 	}
 	aspect := float64(ow) / float64(oh)
 	hasWarp := math.Abs(recipe.StraightenDeg) > 0.005 || recipe.HasPerspectiveEdits()
-	downscale := scaleX > 1.05 || scaleY > 1.05
-	useCatmullRom := !downscale && (recipe.HasResizeEdits() || hasWarp)
+	useNearest := recipe.ResizeNearest && (recipe.HasResizeEdits() || !crop.IsFull() || hasWarp)
+	downscale := !useNearest && (scaleX > 1.05 || scaleY > 1.05)
+	useCatmullRom := !useNearest && !downscale && (recipe.HasResizeEdits() || hasWarp)
 
 	bounds := image.Rect(0, 0, outW, outH)
 	var dst image.Image
@@ -192,6 +193,8 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 		dst = out
 		sampleBilin = wideSampler(sw, sh, linear.Straight)
 		switch {
+		case useNearest:
+			sample = wideNearestSampler(sw, sh, linear.Straight)
 		case downscale:
 			sample = wideDownscaleSampler(sw, sh, linear.Straight, scaleX, scaleY, true)
 		case useCatmullRom:
@@ -210,6 +213,8 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 		}
 		sampleBilin = wideSampler(sw, sh, readPix)
 		switch {
+		case useNearest:
+			sample = wideNearestSampler(sw, sh, readPix)
 		case downscale:
 			sample = wideDownscaleSampler(sw, sh, readPix, scaleX, scaleY, false)
 		case useCatmullRom:
@@ -241,12 +246,15 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 	h0, h1, h2, _ := BuildUVHomography(recipe.StraightenDeg, recipe.PerspectiveV, recipe.PerspectiveH, aspect)
 
 	hasGrade := recipe.HasColorEdits()
+	hasSpotHeals := recipe.HasSpotHeals()
+	hasDenoise := recipe.Denoise > 0.05
+	hasGrain := recipe.Grain > 0.05
 	hasSpatial := recipe.HasSpatialDetailEdits()
 	hasSharpness := recipe.Sharpness > 0.05
 	hasClarity := math.Abs(recipe.Clarity) > 0.05
 	rClar := clampF(math.Min(float64(sw), float64(sh))*0.006, 1.5, 10.0)
 	// IsFull also accepts small insets, which still require resampling.
-	aligned := out8 != nil && !hasWarp && !recipe.HasResizeEdits() && crop == FullCrop() && outW == ow && outH == oh
+	aligned := out8 != nil && !hasWarp && !hasSpotHeals && !hasDenoise && !hasGrain && !recipe.HasResizeEdits() && crop == FullCrop() && outW == ow && outH == oh
 
 	var gradeEval GradeEvaluator
 	if hasGrade {
@@ -267,6 +275,49 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 		}
 	}
 
+	mapOrientedToSrc := func(ou, ov float64) (float64, float64) {
+		if recipe.FlipH {
+			ou = 1.0 - ou
+		}
+		if recipe.FlipV {
+			ov = 1.0 - ov
+		}
+		var srcU, srcV float64
+		switch rotSteps {
+		case 1:
+			srcU, srcV = ov, 1.0-ou
+		case 2:
+			srcU, srcV = 1.0-ou, 1.0-ov
+		case 3:
+			srcU, srcV = 1.0-ov, ou
+		default:
+			srcU, srcV = ou, ov
+		}
+		return srcU*float64(sw) - 0.5, srcV*float64(sh) - 0.5
+	}
+	sampleOriented := func(ou, ov float64) (float64, float64, float64, float64) {
+		sx, sy := mapOrientedToSrc(ou, ov)
+		if out8 != nil {
+			return sampleBilinearNRGBA(input, sx, sy)
+		}
+		return sampleBilin(sx, sy)
+	}
+	sampleRGBForDenoise := func(x, y, headroom float64) [3]float64 {
+		var nr, ng, nb, na float64
+		if out8 != nil {
+			nr, ng, nb, na = sampleBilinearNRGBA(input, x, y)
+		} else {
+			nr, ng, nb, na = sampleBilin(x, y)
+		}
+		if na <= 0.0001 {
+			return [3]float64{}
+		}
+		if isHDR {
+			nr, ng, nb = srgbToBT2020F64(nr*exposure, ng*exposure, nb*exposure)
+			nr, ng, nb = radiance.SRGB(max(0, nr/headroom)), radiance.SRGB(max(0, ng/headroom)), radiance.SRGB(max(0, nb/headroom))
+		}
+		return [3]float64{nr, ng, nb}
+	}
 	sampleLumaAt := func(x, y, headroom float64) float64 {
 		nr, ng, nb, na := sampleBilin(x, y)
 		if na <= 0.0001 {
@@ -315,33 +366,19 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 						if su < 0 || su > 1 || sv < 0 || sv > 1 {
 							continue
 						}
-						if recipe.FlipH {
-							su = 1.0 - su
-						}
-						if recipe.FlipV {
-							sv = 1.0 - sv
-						}
-						var srcU, srcV float64
-						switch rotSteps {
-						case 1:
-							srcU, srcV = sv, 1.0-su
-						case 2:
-							srcU, srcV = 1.0-su, 1.0-sv
-						case 3:
-							srcU, srcV = 1.0-sv, su
-						default:
-							srcU, srcV = su, sv
-						}
-						sx := srcU*float64(sw) - 0.5
-						sy := srcV*float64(sh) - 0.5
+						origSU, origSV := su, sv
+						sx, sy := mapOrientedToSrc(origSU, origSV)
 						var r, g, b, a float64
 						if out8 != nil {
 							r, g, b, a = sampleAreaNRGBA(input, sx, sy, scaleX, scaleY)
 						} else {
 							r, g, b, a = sample(sx, sy)
-							if isHDR {
-								r, g, b = srgbToBT2020F64(r*exposure, g*exposure, b*exposure)
-							}
+						}
+						if hasSpotHeals {
+							r, g, b, a = evalSpotHealsOriented(origSU, origSV, aspect, r, g, b, a, recipe.SpotHeals, sampleOriented, isHDR)
+						}
+						if isHDR {
+							r, g, b = srgbToBT2020F64(r*exposure, g*exposure, b*exposure)
 						}
 						o := (oy*outW + ox) * 4
 						downBuf[o+0], downBuf[o+1], downBuf[o+2], downBuf[o+3] = float32(r), float32(g), float32(b), float32(a)
@@ -424,6 +461,28 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 							}
 							var lumCross, lumDiag float64
 							fx, fy := float64(ox), float64(oy)
+							if hasDenoise {
+								readDownRGB := func(px, py int) [3]float64 {
+									px = clampInt(px, 0, outW-1)
+									py = clampInt(py, 0, outH-1)
+									idx := (py*outW + px) * 4
+									dr, dg, db, da := float64(downBuf[idx]), float64(downBuf[idx+1]), float64(downBuf[idx+2]), float64(downBuf[idx+3])
+									if da <= 0.0001 {
+										return [3]float64{}
+									}
+									if isHDR {
+										return [3]float64{radiance.SRGB(max(0, dr/headroom)), radiance.SRGB(max(0, dg/headroom)), radiance.SRGB(max(0, db/headroom))}
+									}
+									return [3]float64{dr, dg, db}
+								}
+								nb := [8][3]float64{
+									readDownRGB(ox-1, oy), readDownRGB(ox+1, oy),
+									readDownRGB(ox, oy-1), readDownRGB(ox, oy+1),
+									readDownRGB(ox-1, oy-1), readDownRGB(ox+1, oy-1),
+									readDownRGB(ox-1, oy+1), readDownRGB(ox+1, oy+1),
+								}
+								r, g, b = ApplyDenoiseBilateralSRGB(r, g, b, nb, recipe.Denoise)
+							}
 							if hasSharpness {
 								lumCross = 0.25 * (downLumaAt(fx-1, fy, headroom) + downLumaAt(fx+1, fy, headroom) + downLumaAt(fx, fy-1, headroom) + downLumaAt(fx, fy+1, headroom))
 							}
@@ -433,6 +492,9 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 							r, g, b = ApplySpatialDetailSRGB(r, g, b, lumCross, lumDiag, recipe.Clarity, recipe.Sharpness)
 							r, g, b = gradeEval.Eval(r, g, b)
 							r, g, b = ApplyVignetteSRGB(r, g, b, (float64(ox)+0.5)/float64(outW), outV, recipe.Vignette)
+							if hasGrain {
+								r, g, b = ApplyGrainSRGB(r, g, b, fx, fy, recipe.Grain)
+							}
 							if isHDR {
 								r, g, b = bt2020ToSRGBF64(radiance.Linear(r)*headroom, radiance.Linear(g)*headroom, radiance.Linear(b)*headroom)
 							}
@@ -532,39 +594,33 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 					if su < 0 || su > 1 || sv < 0 || sv > 1 {
 						continue
 					}
-
-					if recipe.FlipH {
-						su = 1.0 - su
-					}
-					if recipe.FlipV {
-						sv = 1.0 - sv
-					}
-
-					var srcU, srcV float64
-					switch rotSteps {
-					case 1:
-						srcU, srcV = sv, 1.0-su
-					case 2:
-						srcU, srcV = 1.0-su, 1.0-sv
-					case 3:
-						srcU, srcV = 1.0-sv, su
-					default:
-						srcU, srcV = su, sv
-					}
-
-					sx := srcU*float64(sw) - 0.5
-					sy := srcV*float64(sh) - 0.5
+					origSU, origSV := su, sv
+					sx, sy := mapOrientedToSrc(origSU, origSV)
 					if out8 != nil {
 						var r, g, b, a float64
-						if downscale {
+						if useNearest {
+							r, g, b, a = sampleNearestNRGBA(input, sx, sy)
+						} else if downscale {
 							r, g, b, a = sampleAreaNRGBA(input, sx, sy, scaleX, scaleY)
 						} else if useCatmullRom {
 							r, g, b, a = sampleCatmullRomNRGBA(input, sx, sy)
 						} else {
 							r, g, b, a = sampleBilinearNRGBA(input, sx, sy)
 						}
+						if hasSpotHeals {
+							r, g, b, a = evalSpotHealsOriented(origSU, origSV, aspect, r, g, b, a, recipe.SpotHeals, sampleOriented, false)
+						}
 						if a > 0.0001 && hasGrade {
-							if hasSpatial {
+							if hasDenoise {
+								nb := [8][3]float64{
+									sampleRGBForDenoise(sx-1, sy, 1), sampleRGBForDenoise(sx+1, sy, 1),
+									sampleRGBForDenoise(sx, sy-1, 1), sampleRGBForDenoise(sx, sy+1, 1),
+									sampleRGBForDenoise(sx-1, sy-1, 1), sampleRGBForDenoise(sx+1, sy-1, 1),
+									sampleRGBForDenoise(sx-1, sy+1, 1), sampleRGBForDenoise(sx+1, sy+1, 1),
+								}
+								r, g, b = ApplyDenoiseBilateralSRGB(r, g, b, nb, recipe.Denoise)
+							}
+							if hasSharpness || hasClarity {
 								var lumCross, lumDiag float64
 								if hasSharpness {
 									lumCross = 0.25 * (sampleExportLuma(input, sx-1, sy) + sampleExportLuma(input, sx+1, sy) + sampleExportLuma(input, sx, sy-1) + sampleExportLuma(input, sx, sy+1))
@@ -582,6 +638,9 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 							}
 							r, g, b = gradeEval.Eval(r, g, b)
 							r, g, b = ApplyVignetteSRGB(r, g, b, outU, outV, recipe.Vignette)
+							if hasGrain {
+								r, g, b = ApplyGrainSRGB(r, g, b, sx+0.5, sy+0.5, recipe.Grain)
+							}
 						}
 						p := row[ox*4:][:4]
 						p[0] = uint8(clamp01(r)*255 + .5)
@@ -591,6 +650,9 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 						continue
 					}
 					r, g, b, a := sample(sx, sy)
+					if hasSpotHeals {
+						r, g, b, a = evalSpotHealsOriented(origSU, origSV, aspect, r, g, b, a, recipe.SpotHeals, sampleOriented, isHDR)
+					}
 					if isHDR {
 						r, g, b = r*exposure, g*exposure, b*exposure
 					}
@@ -601,7 +663,16 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 							headroom = max(1, r, g, b)
 							r, g, b = radiance.SRGB(max(0, r/headroom)), radiance.SRGB(max(0, g/headroom)), radiance.SRGB(max(0, b/headroom))
 						}
-						if hasSpatial {
+						if hasDenoise {
+							nb := [8][3]float64{
+								sampleRGBForDenoise(sx-1, sy, headroom), sampleRGBForDenoise(sx+1, sy, headroom),
+								sampleRGBForDenoise(sx, sy-1, headroom), sampleRGBForDenoise(sx, sy+1, headroom),
+								sampleRGBForDenoise(sx-1, sy-1, headroom), sampleRGBForDenoise(sx+1, sy-1, headroom),
+								sampleRGBForDenoise(sx-1, sy+1, headroom), sampleRGBForDenoise(sx+1, sy+1, headroom),
+							}
+							r, g, b = ApplyDenoiseBilateralSRGB(r, g, b, nb, recipe.Denoise)
+						}
+						if hasSharpness || hasClarity {
 							var lumCross, lumDiag float64
 							if hasSharpness {
 								lumCross = 0.25 * (sampleLumaAt(sx-1, sy, headroom) + sampleLumaAt(sx+1, sy, headroom) + sampleLumaAt(sx, sy-1, headroom) + sampleLumaAt(sx, sy+1, headroom))
@@ -619,6 +690,9 @@ func RenderOutput(src image.Image, recipe Recipe, rotation90 int, annotations []
 						}
 						r, g, b = gradeEval.Eval(r, g, b)
 						r, g, b = ApplyVignetteSRGB(r, g, b, outU, outV, recipe.Vignette)
+						if hasGrain {
+							r, g, b = ApplyGrainSRGB(r, g, b, sx+0.5, sy+0.5, recipe.Grain)
+						}
 						if isHDR {
 							r, g, b = bt2020ToSRGBF64(radiance.Linear(r)*headroom, radiance.Linear(g)*headroom, radiance.Linear(b)*headroom)
 						}
@@ -904,14 +978,16 @@ func sampleExportClarity(input *image.NRGBA, x, y, radius float64) float64 {
 
 // ExportOptions configures fidelity-preserving image export.
 type ExportOptions struct {
-	Quality             int            // 60..100 for lossy codecs (JPEG, AVIF, JXL, HEIC)
-	PreserveMetadata    bool           // Keep EXIF (Orientation=1), XMP, IPTC, and ICC profiles
-	StripEXIF           bool           // Strip privacy metadata (EXIF, XMP, IPTC) while keeping ICC color profile
-	StripThumbnail      bool           // Scrub embedded EXIF IFD1 thumbnail when pixels were edited (crop/mosaic/grade)
-	AlphaMatte          *color.RGBA    // Background matte color when flattening alpha to JPEG/BMP (nil = pure white #FFFFFF)
-	Metadata            SourceMetadata // Pre-extracted metadata (if empty and SourcePath != "", extracted automatically)
-	SourcePath          string         // Optional source path for metadata extraction
-	SourceCICPPrimaries uint16         // Optional CICP primaries override (e.g. 12 = Display P3 SDR) when source lacks ICC
+	Quality             int              // 60..100 for lossy codecs (JPEG, AVIF, JXL, HEIC)
+	PreserveMetadata    bool             // Keep EXIF (Orientation=1), XMP, IPTC, and ICC profiles
+	StripEXIF           bool             // Strip privacy metadata (EXIF, XMP, IPTC) while keeping ICC color profile
+	StripThumbnail      bool             // Scrub embedded EXIF IFD1 thumbnail when pixels were edited (crop/mosaic/grade)
+	AlphaMatte          *color.RGBA      // Background matte color when flattening alpha to JPEG/BMP (nil = pure white #FFFFFF)
+	Metadata            SourceMetadata   // Pre-extracted metadata (if empty and SourcePath != "", extracted automatically)
+	SourcePath          string           // Optional source path for metadata extraction
+	SourceCICPPrimaries uint16           // Optional CICP primaries override (e.g. 12 = Display P3 SDR) when source lacks ICC
+	Frame               FrameOptions     // Optional minimalist gallery/darkroom EXIF photo border (zero overhead when Style == FrameNone)
+	Watermark           WatermarkOptions // Optional corner plain-text watermark (zero overhead when !Enabled)
 }
 
 // SupportsEncodeExt reports whether ext can be encoded cleanly by EncodeBytesWithQuality.
@@ -947,13 +1023,19 @@ func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte,
 	ext = strings.ToLower(strings.TrimSpace(ext))
 	pngOut := ext == "" || ext == ".png"
 
-	// Resolve source metadata up front so HEIC native options & wide-gamut sRGB safety can use it.
+	// Resolve source metadata up front so HEIC native options, EXIF photo frame, & wide-gamut sRGB safety can use it.
 	var meta SourceMetadata
+	needFrameOrWM := opts.Frame.Style != FrameNone || (opts.Watermark.Enabled && strings.TrimSpace(opts.Watermark.Text) != "")
 	if opts.PreserveMetadata || opts.StripEXIF || opts.SourcePath != "" || !opts.Metadata.IsEmpty() || opts.Metadata.CICPPrimaries != 0 {
 		meta = opts.Metadata
 		if meta.IsEmpty() && meta.CICPPrimaries == 0 && opts.SourcePath != "" {
 			meta = ExtractMetadataFile(opts.SourcePath)
 		}
+	}
+	rawEXIFForFrame := meta.EXIF
+	if needFrameOrWM {
+		img = ApplyFrameAndWatermark(img, opts.Frame, opts.Watermark, rawEXIFForFrame)
+		hdr, wide = img.(*radiance.Image)
 	}
 	srcICC := meta.ICC
 	cicpPrim := opts.SourceCICPPrimaries
@@ -2342,6 +2424,17 @@ func parallelExportRows(w, h int, run func(y0, y1 int)) {
 		wg.Go(func() { run(y0, y1) })
 	}
 	wg.Wait()
+}
+
+func sampleNearestNRGBA(img *image.NRGBA, x, y float64) (r, g, b, a float64) {
+	w := img.Bounds().Dx()
+	h := img.Bounds().Dy()
+	ix := clampInt(int(math.Floor(x+0.5)), 0, w-1)
+	iy := clampInt(int(math.Floor(y+0.5)), 0, h-1)
+	p := img.PixOffset(ix, iy)
+	c := img.Pix[p : p+4]
+	const inv255 = 1.0 / 255.0
+	return float64(c[0]) * inv255, float64(c[1]) * inv255, float64(c[2]) * inv255, float64(c[3]) * inv255
 }
 
 func sampleBilinearNRGBA(img *image.NRGBA, x, y float64) (r, g, b, a float64) {
