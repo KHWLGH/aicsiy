@@ -72,6 +72,9 @@ var SDRWhiteNits float
 var SrcScale float
 var SrcStepX vec2
 var SrcStepY vec2
+var HasDisplayLUT float
+var DisplayLUTSize float
+var DisplayLUTRowOff float
 
 func clamp01(v float) float {
 	return clamp(v, 0.0, 1.0)
@@ -203,6 +206,22 @@ func evalLUT3D(rgb vec3) vec3 {
 	return clamp(mix(c0, c1, bf), vec3(0.0), vec3(1.0))
 }
 
+func evalDisplayLUT3D(rgb vec3) vec3 {
+	n := DisplayLUTSize
+	if n < 2.0 {
+		return rgb
+	}
+	u := clamp(rgb, vec3(0.0), vec3(1.0))
+	scaled := u * (n - 1.0)
+	b0 := floor(scaled.b)
+	b1 := min(b0+1.0, n-1.0)
+	bf := scaled.b - b0
+	y := DisplayLUTRowOff + scaled.g + 0.5
+	c0 := image3Sample(vec2(b0*n+scaled.r+0.5, y)).rgb
+	c1 := image3Sample(vec2(b1*n+scaled.r+0.5, y)).rgb
+	return clamp(mix(c0, c1, bf), vec3(0.0), vec3(1.0))
+}
+
 func primariesToSRGB(c vec3, prim float) vec3 {
 	if prim > 8.5 && prim < 9.5 { // BT.2020 -> sRGB
 		return vec3(
@@ -287,8 +306,64 @@ func gainMapWeight() float {
 	return clamp((log2H-GMBaseHeadroom)/span, 0.0, 1.0)
 }
 
+func sampleGainMapAt(gmCoord vec2) vec3 {
+	gs := image2Sample(gmCoord)
+	if gs.a > 0.0001 {
+		return gs.rgb / gs.a
+	}
+	return gs.rgb
+}
+
+// sampleGainMap4 evaluates a 4-tap footprint-filtered gain-map lookup matching the
+// main image Jacobian (dxPx, dyPx) so downscaled HDR edges stay free of gain-map halos.
+func sampleGainMap4(px vec2, dxPx vec2, dyPx vec2, sz vec2) vec3 {
+	gmSz := image2Size()
+	scale := gmSz / max(sz, vec2(1.0))
+	lo := vec2(0.5)
+	hi := max(gmSz-lo, lo)
+	c := px * scale
+	dx := dxPx * scale * 0.25
+	dy := dyPx * scale * 0.25
+	if abs(dx.x)+abs(dx.y)+abs(dy.x)+abs(dy.y) < 0.0001 {
+		dx = vec2(0.25, 0.0)
+		dy = vec2(0.0, 0.25)
+	}
+	g0 := sampleGainMapAt(clamp(c-dx-dy, lo, hi))
+	g1 := sampleGainMapAt(clamp(c+dx-dy, lo, hi))
+	g2 := sampleGainMapAt(clamp(c-dx+dy, lo, hi))
+	g3 := sampleGainMapAt(clamp(c+dx+dy, lo, hi))
+	return 0.25 * (g0 + g1 + g2 + g3)
+}
+
 // HDRInput modes: 1 SDR proof, 2 native HDR scRGB output, 3 float-canvas SDR proof.
-func inputLightAt(rgb vec3, px vec2, sz vec2) vec3 {
+func inputLightAt(rgb vec3, px vec2, dxPx vec2, dyPx vec2, sz vec2) vec3 {
+	if HasGainMap > 0.5 {
+		w := gainMapWeight()
+		lin := decodeSRGB(rgb)
+		if w <= 0.0001 {
+			return primariesToSRGB(lin, GMBasePrimaries)
+		}
+		if abs(GMBasePrimaries-GMPrimaries) > 0.5 {
+			lin = srgbToPrimaries(primariesToSRGB(lin, GMBasePrimaries), GMPrimaries)
+		}
+		gm := sampleGainMap4(px, dxPx, dyPx, sz)
+		log2Gain := GMMin + (GMMax-GMMin)*pow(max(gm, vec3(0.0)), GMGammaInv)
+		lin = max((lin+GMBaseOff)*exp2(log2Gain*w)-GMAltOff, vec3(0.0))
+		return primariesToSRGB(lin, GMPrimaries)
+	}
+	if CICPTransfer > 15.5 && CICPTransfer < 16.5 {
+		return primariesToSRGB(pqDecode(rgb), CICPPrimaries)
+	}
+	if CICPTransfer > 17.5 && CICPTransfer < 18.5 {
+		return hlgDecode(rgb, CICPPrimaries)
+	}
+	if HDRInput > 1.5 {
+		return rgb
+	}
+	return primariesToSRGB(pqDecode(rgb), 9.0)
+}
+
+func inputLightAtFast(rgb vec3, px vec2, sz vec2) vec3 {
 	if HasGainMap > 0.5 {
 		w := gainMapWeight()
 		lin := decodeSRGB(rgb)
@@ -300,11 +375,7 @@ func inputLightAt(rgb vec3, px vec2, sz vec2) vec3 {
 		}
 		gmSz := image2Size()
 		gmCoord := clamp((px/max(sz, vec2(1.0)))*gmSz, vec2(0.5), max(gmSz-vec2(0.5), vec2(0.5)))
-		gs := image2Sample(gmCoord)
-		gm := gs.rgb
-		if gs.a > 0.0001 {
-			gm = gs.rgb / gs.a
-		}
+		gm := sampleGainMapAt(gmCoord)
 		log2Gain := GMMin + (GMMax-GMMin)*pow(max(gm, vec3(0.0)), GMGammaInv)
 		lin = max((lin+GMBaseOff)*exp2(log2Gain*w)-GMAltOff, vec3(0.0))
 		return primariesToSRGB(lin, GMPrimaries)
@@ -344,7 +415,7 @@ func sampleUnpremulRGB(uvPx vec2, sz vec2, headroom float) vec3 {
 	}
 	rgb := s.rgb / s.a
 	if HDRInput > 0.5 && HDRInput < 3.5 {
-		light := srgbToPrimaries(inputLightAt(rgb, clamped, sz)*exp2(Exposure), 9.0)
+		light := srgbToPrimaries(inputLightAtFast(rgb, clamped, sz)*exp2(Exposure), 9.0)
 		rgb = encodeSRGB(light / headroom)
 	}
 	return rgb
@@ -925,9 +996,9 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	px := mapOrientedUVToSrcPx(o0.x, o0.y, sz)
 
 	var c vec4
+	dxPx := SrcStepX
+	dyPx := SrcStepY
 	if HQResample > 0.5 {
-		var dxPx vec2
-		var dyPx vec2
 		var lenX float
 		var lenY float
 		if HasHomog < 0.5 && abs(SrcStepX.x)+abs(SrcStepX.y) > 0.00001 {
@@ -970,7 +1041,15 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 	if isOrig {
 		if HDRInput > 0.5 && HDRInput < 3.5 {
-			return vec4(displayLight(inputLightAt(c.rgb/c.a, px, sz))*c.a, c.a)
+			outRGB := displayLight(inputLightAt(c.rgb/c.a, px, dxPx, dyPx, sz))
+			if HasDisplayLUT > 0.5 && !(HDRInput > 1.5 && HDRInput < 2.5) {
+				outRGB = evalDisplayLUT3D(outRGB)
+			}
+			return vec4(outRGB*c.a, c.a)
+		}
+		if HasDisplayLUT > 0.5 {
+			outRGB := evalDisplayLUT3D(c.rgb / c.a)
+			return vec4(outRGB*c.a, c.a)
 		}
 		return c
 	}
@@ -989,14 +1068,18 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	isHDR := HDRInput > 0.5 && HDRInput < 3.5
 
 	if isHDR && SkipColorGrade > 0.5 && !anyClip {
-		return vec4(displayLight(inputLightAt(rgb, px, sz)*exp2(Exposure))*c.a, c.a)
+		outRGB := displayLight(inputLightAt(rgb, px, dxPx, dyPx, sz) * exp2(Exposure))
+		if HasDisplayLUT > 0.5 && !(HDRInput > 1.5 && HDRInput < 2.5) {
+			outRGB = evalDisplayLUT3D(outRGB)
+		}
+		return vec4(outRGB*c.a, c.a)
 	}
 
 	var hdrLight vec3
 	if SkipColorGrade < 0.5 {
 		headroom := 1.0
 		if isHDR {
-			light := srgbToPrimaries(inputLightAt(rgb, px, sz)*exp2(Exposure), 9.0)
+			light := srgbToPrimaries(inputLightAt(rgb, px, dxPx, dyPx, sz)*exp2(Exposure), 9.0)
 			headroom = max(1.0, max(light.r, max(light.g, light.b)))
 			rgb = encodeSRGB(light / headroom)
 		}
@@ -1004,33 +1087,47 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		if Denoise > 0.05 {
 			rgb = applyDenoiseBilateral(rgb, px, sz, headroom, srcScale)
 		}
+		// Shared 4-neighborhood Luma sampling for Sharpness & Clarity:
+		// uses a single 4-tap rotationally symmetric pattern instead of 8 separate fetches,
+		// halving HDR EOTF/OETF + GainMap neighbor transcodes when both sliders are active.
 		if Sharpness > 0.05 || abs(Clarity) > 0.05 {
 			lum0 := dot(rgb, vec3(0.2126, 0.7152, 0.0722))
 			lumCenter := lum0
 			if HQResample > 0.5 && Denoise <= 0.05 {
 				lumCenter = sampleUnpremulLuma(px, sz, headroom)
 			}
+			hasSh := Sharpness > 0.05
+			hasCl := abs(Clarity) > 0.05
+			rSharp := clamp(1.0/srcScale, 0.35, 1.0)
+			rClar := max(clamp(min(sz.x, sz.y)*srcScale*0.006, 1.5, 10.0)/srcScale, 1.0)
+			var oA float
+			var oB float
+			if hasSh && hasCl {
+				rShared := mix(rSharp, rClar, 0.35)
+				oA = rShared
+				oB = rShared * 0.35
+			} else if hasSh {
+				oA = rSharp
+				oB = 0.0
+			} else {
+				oA = rClar
+				oB = rClar
+			}
+			l0 := sampleUnpremulLuma(px+vec2(-oA, -oB), sz, headroom)
+			l1 := sampleUnpremulLuma(px+vec2(oB, -oA), sz, headroom)
+			l2 := sampleUnpremulLuma(px+vec2(oA, oB), sz, headroom)
+			l3 := sampleUnpremulLuma(px+vec2(-oB, oA), sz, headroom)
+			lumNb := 0.25 * (l0 + l1 + l2 + l3)
+			hp := lumCenter - lumNb
 			detDelta := 0.0
-			if Sharpness > 0.05 {
-				rSharp := clamp(1.0/srcScale, 0.35, 1.0)
-				lL := sampleUnpremulLuma(px+vec2(-rSharp, 0.0), sz, headroom)
-				lR := sampleUnpremulLuma(px+vec2(rSharp, 0.0), sz, headroom)
-				lT := sampleUnpremulLuma(px+vec2(0.0, -rSharp), sz, headroom)
-				lB := sampleUnpremulLuma(px+vec2(0.0, rSharp), sz, headroom)
-				hp := lumCenter - 0.25*(lL+lR+lT+lB)
+			if hasSh {
 				core := smoothstep(0.006, 0.032, abs(hp))
 				haloGuard := 1.0 - 0.55*smoothstep(0.85, 1.0, lum0)
 				detDelta = detDelta + hp*(Sharpness/100.0)*1.35*core*haloGuard
 			}
-			if abs(Clarity) > 0.05 {
-				rClar := max(clamp(min(sz.x, sz.y)*srcScale*0.006, 1.5, 10.0)/srcScale, 1.0)
-				lTL := sampleUnpremulLuma(px+vec2(-rClar, -rClar), sz, headroom)
-				lTR := sampleUnpremulLuma(px+vec2(rClar, -rClar), sz, headroom)
-				lBL := sampleUnpremulLuma(px+vec2(-rClar, rClar), sz, headroom)
-				lBR := sampleUnpremulLuma(px+vec2(rClar, rClar), sz, headroom)
-				lumDiag := 0.25 * (lTL + lTR + lBL + lBR)
+			if hasCl {
 				midMask := 4.0 * lum0 * (1.0 - lum0)
-				detDelta = detDelta + (lumCenter-lumDiag)*(Clarity/50.0)*0.72*midMask
+				detDelta = detDelta + hp*(Clarity/50.0)*0.72*midMask
 			}
 			rgb = clamp(rgb+vec3(detDelta), vec3(0.0), vec3(1.0))
 		}
@@ -1054,7 +1151,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 			hdrLight = primariesToSRGB(decodeSRGB(rgb)*headroom, 9.0)
 		}
 	} else if isHDR {
-		hdrLight = inputLightAt(rgb, px, sz) * exp2(Exposure)
+		hdrLight = inputLightAt(rgb, px, dxPx, dyPx, sz) * exp2(Exposure)
 	}
 
 	// Evaluate shadow/highlight clipping BEFORE displayLight() on dynamic-range-normalized values
@@ -1094,6 +1191,10 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		maxCh := max(rgb.r, max(rgb.g, rgb.b))
 		isHiClip = wantHiClip && (lumFinal >= 0.988 || maxCh >= 0.996)
 		isLoClip = wantLoClip && lumFinal <= 0.012
+	}
+
+	if HasDisplayLUT > 0.5 && !(HDRInput > 1.5 && HDRInput < 2.5) {
+		rgb = evalDisplayLUT3D(rgb)
 	}
 
 	if isHiClip || isLoClip {

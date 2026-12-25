@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"time"
 	"weak"
 
 	"aicsiy/internal/radiance"
@@ -63,11 +64,67 @@ type rasterTileBounds struct {
 	gx0, gy0, gx1, gy1 int
 }
 
+type rasterTileJob struct {
+	key  [2]int
+	meta rasterTileBounds
+}
+
+// TileDrawFunc draws a single tile (or overview fallback) bitmap into expandedRect.
+// The caller clips p to tileRect and applies any active rotation/flip transform before invoking it.
+type TileDrawFunc func(p *ui.Painter, bmp *ui.Bitmap, tileRect, expandedRect ui.Rect)
+
+// RasterRegionOptions configures background async tile slicing and optional shader rendering
+// for oversized raster (DrawRasterRegionTransformed) and deep vector (DrawVectorRegionWith) tiles.
+type RasterRegionOptions struct {
+	// OnReady is invoked from the background single worker once pending tiles finish slicing/rasterizing.
+	// When nil on non-accelerated painters, missing tiles execute synchronously for deterministic tests.
+	OnReady func()
+	// DrawTile optionally replaces default p.Image(bmp, expandedRect, ui.FillBox) so tiles
+	// render through GPUGrader (present/grade shaders, Display ICC 3D LUT, live edits).
+	DrawTile TileDrawFunc
+}
+
+type regionSVGRenderer interface {
+	ImageRegion(w, h int, vx, vy, vw, vh, docW, docH float64, current color.Color) *image.RGBA
+}
+
+var (
+	deferFitProxySubMips       atomic.Bool
+	testOnSVGTileFallbackParse func()
+)
+
+func init() {
+	deferFitProxySubMips.Store(true)
+}
+
+// SetDeferFitProxySubMips controls whether neighbor FitProxy assets defer building
+// sub-mips (shrink >= 2) until promoted or first drawn with shrink >= 2. Enabled by default.
+func SetDeferFitProxySubMips(deferMips bool) {
+	deferFitProxySubMips.Store(deferMips)
+}
+
+// DeferFitProxySubMips reports whether FitProxy assets defer building sub-mips by default.
+func DeferFitProxySubMips() bool {
+	return deferFitProxySubMips.Load()
+}
+
 type assetTileAux struct {
+	// Sub-mip deferral controls (atomic; safe without a.mu):
+	// deferSubMips: 0 = auto (defer when FitProxy && DeferFitProxySubMips), 1 = force defer, -1 = force eager.
+	deferSubMips    atomic.Int32
+	subMipsDeferred atomic.Bool
+
 	// Guarded by a.mu:
-	rasterLRU   list.List
-	rasterElems map[[2]int]*list.Element
-	rasterMeta  map[[2]int]rasterTileBounds
+	rasterLRU           list.List
+	rasterElems         map[[2]int]*list.Element
+	rasterMeta          map[[2]int]rasterTileBounds
+	rasterQueue         []rasterTileJob
+	rasterQueuedKeys    map[[2]int]bool
+	rasterActiveKey     [2]int
+	rasterHasActive     bool
+	rasterWorkerRunning bool
+	rasterNotify        func()
+	rasterEvicted       []*ui.Bitmap
 
 	// svgGen is atomic; all other svg* fields are guarded by a.svgTileMu.
 	svgGen           atomic.Uint64
@@ -78,6 +135,10 @@ type assetTileAux struct {
 	svgQueueGen      uint64
 	svgQueueDensity  float64
 	svgNotify        func()
+	svgCachedDoc     *ui.SVG
+	svgCachedLen     int
+	svgCachedHash    uint64
+	svgCachedInner   []byte
 }
 
 var (
@@ -134,10 +195,53 @@ func hasNativeGPU16(bmp *ui.Bitmap) bool {
 
 const prebuiltMipMaxSide = 256
 
+// SetDeferSubMips overrides whether a defers building sub-mips (shrink >= 2) during PrepareDisplayLevels.
+// Call SetDeferSubMips(false) before PrepareDisplayLevels() to force eager sub-mip generation.
+func (a *Asset) SetDeferSubMips(deferMips bool) {
+	if a == nil {
+		return
+	}
+	aux := getAssetTileAux(a)
+	if deferMips {
+		aux.deferSubMips.Store(1)
+	} else {
+		aux.deferSubMips.Store(-1)
+	}
+}
+
+// HasDeferredSubMips reports whether a deferred building sub-mips and still has unbuilt sub-levels.
+func (a *Asset) HasDeferredSubMips() bool {
+	if a == nil {
+		return false
+	}
+	aux := getAssetTileAux(a)
+	if !aux.subMipsDeferred.Load() {
+		return false
+	}
+	a.mu.RLock()
+	deferred := len(a.levelBitmaps) == 0 && a.base != nil
+	a.mu.RUnlock()
+	return deferred
+}
+
+func (a *Asset) shouldDeferSubMips() bool {
+	aux := getAssetTileAux(a)
+	switch aux.deferSubMips.Load() {
+	case 1:
+		return true
+	case -1:
+		return false
+	default:
+		return a.IsFitProxy() && deferFitProxySubMips.Load()
+	}
+}
+
 // PrepareDisplayLevels pre-computes display mip levels down to <=256px on the background decode
 // worker so DisplayBitmap(shrink) on the main UI thread never blocks running CPU downsampling.
 // Intermediate CPU RGBA slices are dropped after wrapping in levelBitmaps (which release CPU
 // pixels upon D3D11 upload via DropOnUpload), keeping only the tiny <=256px tail for deeper zoom-out.
+// For FitProxy neighbors with deferred sub-mips enabled, sub-level construction is deferred until
+// first draw requiring shrink >= 2 or explicit SetDeferSubMips(false)+PrepareDisplayLevels().
 // Returns the smallest pre-built level whose longest side is still >= PreviewMaxSide so MakePreview
 // scans 4x-16x fewer pixels.
 func (a *Asset) PrepareDisplayLevels() *image.RGBA {
@@ -152,6 +256,12 @@ func (a *Asset) PrepareDisplayLevels() *image.RGBA {
 		return nil
 	}
 	armDropOnUpload(baseBmp)
+
+	aux := getAssetTileAux(a)
+	if a.shouldDeferSubMips() {
+		aux.subMipsDeferred.Store(true)
+		return src
+	}
 
 	previewSrc := src
 	opaque := !a.HasAlpha
@@ -179,6 +289,9 @@ func (a *Asset) PrepareDisplayLevels() *image.RGBA {
 		if !a.closed.Load() && a.base != nil && len(a.levels) == 0 && len(a.levelBitmaps) == 0 {
 			a.levels = built
 			a.levelBitmaps = builtBmps
+			if a.pixelsReleased.Load() && supportsDropOnUpload(baseBmp) {
+				a.base = nil
+			}
 		} else {
 			discard = builtBmps
 		}
@@ -187,6 +300,7 @@ func (a *Asset) PrepareDisplayLevels() *image.RGBA {
 			disposeBitmap(bmp)
 		}
 	}
+	aux.subMipsDeferred.Store(false)
 	return previewSrc
 }
 
@@ -204,6 +318,10 @@ func (a *Asset) DisplayBitmap(shrink float64) *ui.Bitmap {
 	a.mu.RUnlock()
 	if shrink < 2 || baseBmp == nil {
 		return baseBmp
+	}
+	if a.HasDeferredSubMips() {
+		a.SetDeferSubMips(false)
+		a.PrepareDisplayLevels()
 	}
 	bw, bh := baseBmp.Size()
 	if bw <= 1 && bh <= 1 {
@@ -984,12 +1102,101 @@ func stripSVGXMLProlog(data []byte) []byte {
 	}
 }
 
+func hashSVGData(data []byte) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	h := uint64(offset64)
+	for _, b := range data {
+		h ^= uint64(b)
+		h *= prime64
+	}
+	return h
+}
+
+// cachedSVGDoc returns the cached parsed *ui.SVG document (dark scheme) for a.svgData so
+// 768x768 deep-zoom SVG tiles never re-parse XML/CSS from scratch per tile.
+func (a *Asset) cachedSVGDoc(aux *assetTileAux) (*ui.SVG, []byte, error) {
+	data := a.svgData
+	if len(data) == 0 {
+		return a.SVG, nil, nil
+	}
+	h := hashSVGData(data)
+	n := len(data)
+
+	a.svgTileMu.Lock()
+	if aux.svgCachedDoc != nil && aux.svgCachedLen == n && aux.svgCachedHash == h {
+		doc, inner := aux.svgCachedDoc, aux.svgCachedInner
+		a.svgTileMu.Unlock()
+		return doc, inner, nil
+	}
+	hadCached := aux.svgCachedDoc != nil
+	a.svgTileMu.Unlock()
+
+	var doc *ui.SVG
+	if a.SVG != nil && !hadCached {
+		// Reuse the already-parsed SVG DOM produced by decodeSVG(data).
+		doc = a.SVG.WithDark(true)
+	} else {
+		parsed, err := ui.ParseSVG(data)
+		if err != nil {
+			return nil, nil, err
+		}
+		doc = parsed.WithDark(true)
+	}
+
+	var inner []byte
+	if _, ok := any(doc).(regionSVGRenderer); !ok {
+		inner = stripSVGXMLProlog(data)
+	}
+
+	a.svgTileMu.Lock()
+	aux.svgCachedDoc = doc
+	aux.svgCachedLen = n
+	aux.svgCachedHash = h
+	aux.svgCachedInner = inner
+	a.svgTileMu.Unlock()
+	return doc, inner, nil
+}
+
+func renderSVGTile(doc *ui.SVG, innerSVG []byte, aw, ah, side int, key [3]int, density float64) (image.Image, error) {
+	vx := float64(key[1]*side) / density
+	vy := float64(key[2]*side) / density
+	vw := float64(side) / density
+	if rr, ok := any(doc).(regionSVGRenderer); ok && doc != nil {
+		return rr.ImageRegion(side, side, vx, vy, vw, vw, float64(aw), float64(ah), color.White), nil
+	}
+	if fn := testOnSVGTileFallbackParse; fn != nil {
+		fn()
+	}
+	var buf bytes.Buffer
+	fmt.Fprintf(&buf, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="%g %g %g %g"><svg width="%d" height="%d">`,
+		side, side, vx, vy, vw, vw, aw, ah)
+	buf.Write(innerSVG)
+	buf.WriteString("</svg></svg>")
+	tile, err := ui.ParseSVG(buf.Bytes())
+	if err != nil {
+		return nil, err
+	}
+	return tile.WithDark(true).Image(side, side, color.White), nil
+}
+
 // DrawVectorRegion draws only visible SVG tiles at the current physical pixel density,
 // rasterizing missing tiles asynchronously off the UI thread while showing the cached fallback
 // bitmap underneath so deep SVG zoom never stalls the 120Hz frame loop.
 // A monotonic tileGen cancels stale zoom-level rasterization jobs and a single worker cap
 // prevents CPU storms during continuous pinch/wheel zooming.
 func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect, onReady ...func()) bool {
+	var opt RasterRegionOptions
+	if len(onReady) > 0 {
+		opt.OnReady = onReady[0]
+	}
+	return a.DrawVectorRegionWith(p, dst, visible, opt)
+}
+
+// DrawVectorRegionWith is DrawVectorRegion with optional custom shader tile drawing (DrawTile).
+func (a *Asset) DrawVectorRegionWith(p *ui.Painter, dst, visible ui.Rect, opt RasterRegionOptions) bool {
 	if len(a.svgData) == 0 || dst.W <= 0 || dst.H <= 0 {
 		return false
 	}
@@ -1009,10 +1216,7 @@ func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect, onReady ..
 		return true
 	}
 
-	var notify func()
-	if len(onReady) > 0 {
-		notify = onReady[0]
-	}
+	notify := opt.OnReady
 
 	type tileDraw struct {
 		key [3]int
@@ -1084,31 +1288,42 @@ func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect, onReady ..
 	}
 
 	if spawnWorker {
-		innerSVG := stripSVGXMLProlog(a.svgData)
+		doc, innerSVG, err := a.cachedSVGDoc(aux)
+		if err != nil {
+			a.svgTileMu.Lock()
+			aux.svgWorkerRunning = false
+			aux.svgQueue = nil
+			clear(a.svgTilePending)
+			a.svgTileMu.Unlock()
+			return false
+		}
 		aw, ah := a.Width, a.Height
-		go a.runSVGTileWorker(aux, innerSVG, aw, ah, side)
+		go a.runSVGTileWorker(aux, doc, innerSVG, aw, ah, side)
 	} else if len(missing) > 0 && notify == nil {
 		// Synchronous fallback when no async repaint callback is provided (e.g. headless tests).
-		innerSVG := stripSVGXMLProlog(a.svgData)
+		doc, innerSVG, err := a.cachedSVGDoc(aux)
+		if err != nil {
+			a.svgTileMu.Lock()
+			for _, k := range missing {
+				delete(a.svgTilePending, k)
+			}
+			a.svgTileMu.Unlock()
+			return false
+		}
 		aw, ah := a.Width, a.Height
 		for i := range draws {
 			if draws[i].bmp != nil {
 				continue
 			}
 			key := draws[i].key
-			var doc bytes.Buffer
-			fmt.Fprintf(&doc, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="%g %g %g %g"><svg width="%d" height="%d">`,
-				side, side, float64(key[1]*side)/density, float64(key[2]*side)/density, side/density, side/density, aw, ah)
-			doc.Write(innerSVG)
-			doc.WriteString("</svg></svg>")
-			tile, err := ui.ParseSVG(doc.Bytes())
-			if err != nil {
+			img, err := renderSVGTile(doc, innerSVG, aw, ah, side, key, density)
+			if err != nil || img == nil {
 				a.svgTileMu.Lock()
 				delete(a.svgTilePending, key)
 				a.svgTileMu.Unlock()
 				return false
 			}
-			bmp := ui.NewBitmap(tile.WithDark(true).Image(side, side, color.White))
+			bmp := ui.NewBitmap(img)
 			armEvictableDropOnUpload(bmp)
 			var evicted *ui.Bitmap
 			a.svgTileMu.Lock()
@@ -1128,6 +1343,14 @@ func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect, onReady ..
 		}
 	}
 
+	drawTile := func(bmp *ui.Bitmap, tileRect, expandedRect ui.Rect) {
+		if opt.DrawTile != nil {
+			opt.DrawTile(p, bmp, tileRect, expandedRect)
+			return
+		}
+		p.Image(bmp, expandedRect, ui.FillBox)
+	}
+
 	// Paint fallback base bitmap underneath if any tile is still pending async rasterization.
 	anyMissing := false
 	for _, d := range draws {
@@ -1137,17 +1360,17 @@ func (a *Asset) DrawVectorRegion(p *ui.Painter, dst, visible ui.Rect, onReady ..
 		}
 	}
 	if anyMissing && a.Bitmap != nil {
-		p.Image(a.Bitmap, dst, ui.FillBox)
+		drawTile(a.Bitmap, dst, dst)
 	}
 	for _, d := range draws {
 		if d.bmp != nil {
-			p.Image(d.bmp, d.r, ui.FillBox)
+			drawTile(d.bmp, d.r, d.r)
 		}
 	}
 	return true
 }
 
-func (a *Asset) runSVGTileWorker(aux *assetTileAux, innerSVG []byte, aw, ah, side int) {
+func (a *Asset) runSVGTileWorker(aux *assetTileAux, doc *ui.SVG, innerSVG []byte, aw, ah, side int) {
 	for {
 		a.svgTileMu.Lock()
 		if a.svgTileClosed.Load() || len(aux.svgQueue) == 0 {
@@ -1168,21 +1391,12 @@ func (a *Asset) runSVGTileWorker(aux *assetTileAux, innerSVG []byte, aw, ah, sid
 			continue
 		}
 
-		var doc bytes.Buffer
-		fmt.Fprintf(&doc, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="%g %g %g %g"><svg width="%d" height="%d">`,
-			side, side, float64(key[1]*side)/density, float64(key[2]*side)/density, float64(side)/density, float64(side)/density, aw, ah)
-		doc.Write(innerSVG)
-		doc.WriteString("</svg></svg>")
-		tile, err := ui.ParseSVG(doc.Bytes())
+		img, err := renderSVGTile(doc, innerSVG, aw, ah, side, key, density)
 		if a.svgTileClosed.Load() || aux.svgGen.Load() != jobGen {
 			continue
 		}
-		var img image.Image
-		if err == nil && tile != nil {
-			img = tile.WithDark(true).Image(side, side, color.White)
-		}
-		if a.svgTileClosed.Load() || aux.svgGen.Load() != jobGen {
-			continue
+		if err != nil {
+			img = nil
 		}
 
 		shouldNotify := false
@@ -1243,16 +1457,135 @@ func attachTiledDisplayRGBA(rgba *image.RGBA, origW, origH int) (overview *image
 	return capped, nil, cw, ch, wasCapped || origW > cw || origH > ch
 }
 
+func sliceRasterTileBitmap(full *image.RGBA, meta rasterTileBounds) *ui.Bitmap {
+	gw, gh := meta.gx1-meta.gx0, meta.gy1-meta.gy0
+	tileImg := image.NewRGBA(image.Rect(0, 0, gw, gh))
+	for row := 0; row < gh; row++ {
+		srcOff := (meta.gy0+row)*full.Stride + meta.gx0*4
+		dstOff := row * tileImg.Stride
+		copy(tileImg.Pix[dstOff:dstOff+gw*4], full.Pix[srcOff:srcOff+gw*4])
+	}
+	bmp := ui.NewBitmap(tileImg)
+	armEvictableDropOnUpload(bmp)
+	return bmp
+}
+
+func (a *Asset) insertRasterTileLocked(aux *assetTileAux, key [2]int, meta rasterTileBounds, bmp *ui.Bitmap, maxCachedTiles int) (stored *ui.Bitmap, toDispose []*ui.Bitmap) {
+	if a.fullRaster == nil || a.closed.Load() {
+		return nil, append(toDispose, bmp)
+	}
+	if a.rasterTiles == nil {
+		a.rasterTiles = make(map[[2]int]*ui.Bitmap, 16)
+	}
+	if aux.rasterElems == nil {
+		aux.rasterElems = make(map[[2]int]*list.Element, 16)
+	}
+	if aux.rasterMeta == nil {
+		aux.rasterMeta = make(map[[2]int]rasterTileBounds, 16)
+	}
+	if existing := a.rasterTiles[key]; existing != nil && !isBitmapEvicted(existing) {
+		if elem := aux.rasterElems[key]; elem != nil {
+			aux.rasterLRU.MoveToBack(elem)
+		}
+		return existing, append(toDispose, bmp)
+	} else if existing != nil {
+		toDispose = append(toDispose, existing)
+		delete(a.rasterTiles, key)
+		if elem := aux.rasterElems[key]; elem != nil {
+			aux.rasterLRU.Remove(elem)
+			delete(aux.rasterElems, key)
+		}
+	}
+	for aux.rasterLRU.Len() >= maxCachedTiles {
+		front := aux.rasterLRU.Front()
+		if front == nil {
+			break
+		}
+		evKey := front.Value.([2]int)
+		aux.rasterLRU.Remove(front)
+		delete(aux.rasterElems, evKey)
+		delete(aux.rasterMeta, evKey)
+		if evBmp := a.rasterTiles[evKey]; evBmp != nil {
+			toDispose = append(toDispose, evBmp)
+		}
+		delete(a.rasterTiles, evKey)
+	}
+	a.rasterTiles[key] = bmp
+	aux.rasterElems[key] = aux.rasterLRU.PushBack(key)
+	aux.rasterMeta[key] = meta
+	// Keep legacy a.rasterOrder empty/bounded; a.rasterTiles stays authoritative for Close()/EstimatedBytes().
+	a.rasterOrder = nil
+	return bmp, toDispose
+}
+
+func (a *Asset) runRasterTileWorker(aux *assetTileAux, full *image.RGBA, maxCachedTiles int) {
+	processedSinceNotify := 0
+	for {
+		a.mu.Lock()
+		if a.closed.Load() || a.fullRaster == nil || len(aux.rasterQueue) == 0 {
+			aux.rasterWorkerRunning = false
+			aux.rasterHasActive = false
+			aux.rasterQueue = nil
+			clear(aux.rasterQueuedKeys)
+			a.mu.Unlock()
+			return
+		}
+		job := aux.rasterQueue[0]
+		aux.rasterQueue = aux.rasterQueue[1:]
+		delete(aux.rasterQueuedKeys, job.key)
+		// Skip if already resident and non-evicted.
+		if existing := a.rasterTiles[job.key]; existing != nil && !isBitmapEvicted(existing) {
+			a.mu.Unlock()
+			continue
+		}
+		aux.rasterActiveKey = job.key
+		aux.rasterHasActive = true
+		notify := aux.rasterNotify
+		a.mu.Unlock()
+
+		bmp := sliceRasterTileBitmap(full, job.meta)
+
+		var toDispose []*ui.Bitmap
+		shouldNotify := false
+		a.mu.Lock()
+		aux.rasterHasActive = false
+		if a.closed.Load() || a.fullRaster == nil {
+			toDispose = append(toDispose, bmp)
+		} else {
+			_, toDispose = a.insertRasterTileLocked(aux, job.key, job.meta, bmp, maxCachedTiles)
+			processedSinceNotify++
+			if len(aux.rasterQueue) == 0 || processedSinceNotify >= 4 {
+				shouldNotify = true
+				processedSinceNotify = 0
+			}
+		}
+		a.mu.Unlock()
+
+		for _, ev := range toDispose {
+			disposeBitmap(ev)
+		}
+		if shouldNotify && notify != nil && !a.closed.Load() {
+			notify()
+		}
+	}
+}
+
 // DrawRasterRegionTransformed renders visible 1024x1024 full-resolution tiles with 90° rotation,
-// horizontal/vertical mirror support, true O(1) LRU eviction, and a 1px sampling gutter on
-// interior tile edges so long screenshots stay razor-sharp and seamless at any zoom level.
-func (a *Asset) DrawRasterRegionTransformed(p *ui.Painter, dst, visible ui.Rect, rot90 int, flipH, flipV bool) bool {
+// horizontal/vertical mirror support, true O(1) LRU eviction, a 1px sampling gutter on
+// interior tile edges, and single-worker background slicing so scrolling long screenshots stays
+// butter-smooth without blocking the UI thread (missing tiles smoothly fall back to the overview).
+func (a *Asset) DrawRasterRegionTransformed(p *ui.Painter, dst, visible ui.Rect, rot90 int, flipH, flipV bool, opts ...RasterRegionOptions) bool {
 	if a == nil || dst.W <= 0 || dst.H <= 0 {
 		return false
+	}
+	var opt RasterRegionOptions
+	if len(opts) > 0 {
+		opt = opts[0]
 	}
 	SyncGPUMaxTextureDim(p)
 	a.mu.RLock()
 	full := a.fullRaster
+	overview := a.Bitmap
 	a.mu.RUnlock()
 	if full == nil {
 		return false
@@ -1321,7 +1654,7 @@ func (a *Asset) DrawRasterRegionTransformed(p *ui.Painter, dst, visible ui.Rect,
 		xform := ui.Rotation(float32(rot)).Then(ui.Scaling(sx, sy))
 		ok := false
 		p.Transform(xform, cx, cy, func() {
-			ok = a.DrawRasterRegionTransformed(p, unrotDst, unrotVis, 0, false, false)
+			ok = a.DrawRasterRegionTransformed(p, unrotDst, unrotVis, 0, false, false, opts...)
 		})
 		return ok
 	}
@@ -1350,6 +1683,29 @@ func (a *Asset) DrawRasterRegionTransformed(p *ui.Painter, dst, visible ui.Rect,
 	scaleY := dst.H / float32(fh)
 	aux := getAssetTileAux(a)
 
+	type rasterTileDraw struct {
+		key          [2]int
+		meta         rasterTileBounds
+		tileRect     ui.Rect
+		expandedRect ui.Rect
+		bmp          *ui.Bitmap
+	}
+
+	async := opt.OnReady != nil || (p != nil && p.Accelerated())
+	draws := make([]rasterTileDraw, 0, (ty1-ty0+1)*(tx1-tx0+1))
+	var missing []rasterTileJob
+	var toDispose []*ui.Bitmap
+	var spawnWorker bool
+
+	a.mu.Lock()
+	if a.fullRaster == nil || a.closed.Load() {
+		a.mu.Unlock()
+		return false
+	}
+	if len(aux.rasterEvicted) > 0 {
+		toDispose = append(toDispose, aux.rasterEvicted...)
+		aux.rasterEvicted = nil
+	}
 	for ty := ty0; ty <= ty1; ty++ {
 		py0 := ty * tileSide
 		py1 := min(py0+tileSide, fh)
@@ -1364,15 +1720,9 @@ func (a *Asset) DrawRasterRegionTransformed(p *ui.Painter, dst, visible ui.Rect,
 			meta := rasterTileBounds{gx0: gx0, gy0: gy0, gx1: gx1, gy1: gy1}
 
 			var bmp *ui.Bitmap
-			var staleEvicted *ui.Bitmap
-			a.mu.Lock()
-			if a.fullRaster == nil {
-				a.mu.Unlock()
-				return false
-			}
 			if existing := a.rasterTiles[key]; existing != nil {
 				if isBitmapEvicted(existing) {
-					staleEvicted = existing
+					toDispose = append(toDispose, existing)
 					delete(a.rasterTiles, key)
 					if elem := aux.rasterElems[key]; elem != nil {
 						aux.rasterLRU.Remove(elem)
@@ -1394,97 +1744,113 @@ func (a *Asset) DrawRasterRegionTransformed(p *ui.Painter, dst, visible ui.Rect,
 					}
 				}
 			}
-			a.mu.Unlock()
-			disposeBitmap(staleEvicted)
 
-			if bmp == nil {
-				gw, gh := gx1-gx0, gy1-gy0
-				tileImg := image.NewRGBA(image.Rect(0, 0, gw, gh))
-				for row := 0; row < gh; row++ {
-					srcOff := (gy0+row)*full.Stride + gx0*4
-					dstOff := row * tileImg.Stride
-					copy(tileImg.Pix[dstOff:dstOff+gw*4], full.Pix[srcOff:srcOff+gw*4])
-				}
-				bmp = ui.NewBitmap(tileImg)
-				armEvictableDropOnUpload(bmp)
-				var evicted, discarded *ui.Bitmap
-				a.mu.Lock()
-				if a.fullRaster != nil {
-					if a.rasterTiles == nil {
-						a.rasterTiles = make(map[[2]int]*ui.Bitmap, 16)
-					}
-					if aux.rasterElems == nil {
-						aux.rasterElems = make(map[[2]int]*list.Element, 16)
-					}
-					if aux.rasterMeta == nil {
-						aux.rasterMeta = make(map[[2]int]rasterTileBounds, 16)
-					}
-					if existing := a.rasterTiles[key]; existing != nil && !isBitmapEvicted(existing) {
-						discarded = bmp
-						bmp = existing
-						if elem := aux.rasterElems[key]; elem != nil {
-							aux.rasterLRU.MoveToBack(elem)
-						}
-						if m, ok := aux.rasterMeta[key]; ok {
-							meta = m
-						}
-					} else {
-						if existing != nil {
-							evicted = existing
-							delete(a.rasterTiles, key)
-							if elem := aux.rasterElems[key]; elem != nil {
-								aux.rasterLRU.Remove(elem)
-								delete(aux.rasterElems, key)
-							}
-						}
-						for aux.rasterLRU.Len() >= maxCachedTiles {
-							front := aux.rasterLRU.Front()
-							if front == nil {
-								break
-							}
-							evKey := front.Value.([2]int)
-							aux.rasterLRU.Remove(front)
-							delete(aux.rasterElems, evKey)
-							delete(aux.rasterMeta, evKey)
-							if evBmp := a.rasterTiles[evKey]; evBmp != nil {
-								if evicted != nil {
-									disposeBitmap(evicted)
-								}
-								evicted = evBmp
-							}
-							delete(a.rasterTiles, evKey)
-						}
-						a.rasterTiles[key] = bmp
-						aux.rasterElems[key] = aux.rasterLRU.PushBack(key)
-						aux.rasterMeta[key] = meta
-						// Keep legacy a.rasterOrder empty/bounded; a.rasterTiles stays authoritative for Close()/EstimatedBytes().
-						a.rasterOrder = nil
-					}
-				} else {
-					discarded = bmp
-					bmp = nil
-				}
-				a.mu.Unlock()
-				disposeBitmap(evicted)
-				disposeBitmap(discarded)
-				if bmp == nil {
-					return false
-				}
+			tileRect := ui.Rect{
+				X: dst.X + float32(px0)*scaleX,
+				Y: dst.Y + float32(py0)*scaleY,
+				W: float32(px1-px0) * scaleX,
+				H: float32(py1-py0) * scaleY,
 			}
-			x0 := dst.X + float32(px0)*scaleX
-			y0 := dst.Y + float32(py0)*scaleY
-			x1 := dst.X + float32(px1)*scaleX
-			y1 := dst.Y + float32(py1)*scaleY
-			tileRect := ui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
-			ex0 := dst.X + float32(meta.gx0)*scaleX
-			ey0 := dst.Y + float32(meta.gy0)*scaleY
-			ex1 := dst.X + float32(meta.gx1)*scaleX
-			ey1 := dst.Y + float32(meta.gy1)*scaleY
-			expandedRect := ui.Rect{X: ex0, Y: ey0, W: ex1 - ex0, H: ey1 - ey0}
-			p.Clip(tileRect, 0, func() {
-				p.Image(bmp, expandedRect, ui.FillBox)
+			expandedRect := ui.Rect{
+				X: dst.X + float32(meta.gx0)*scaleX,
+				Y: dst.Y + float32(meta.gy0)*scaleY,
+				W: float32(meta.gx1-meta.gx0) * scaleX,
+				H: float32(meta.gy1-meta.gy0) * scaleY,
+			}
+			draws = append(draws, rasterTileDraw{
+				key:          key,
+				meta:         meta,
+				tileRect:     tileRect,
+				expandedRect: expandedRect,
+				bmp:          bmp,
 			})
+			if bmp == nil {
+				missing = append(missing, rasterTileJob{key: key, meta: meta})
+			}
 		}
+	}
+	if async && len(missing) > 0 {
+		// Prioritize only currently visible missing tiles so rapid scrolling never builds a stale backlog.
+		aux.rasterQueue = aux.rasterQueue[:0]
+		if aux.rasterQueuedKeys == nil {
+			aux.rasterQueuedKeys = make(map[[2]int]bool, len(missing))
+		} else {
+			clear(aux.rasterQueuedKeys)
+		}
+		for _, job := range missing {
+			if aux.rasterHasActive && aux.rasterActiveKey == job.key {
+				continue
+			}
+			if !aux.rasterQueuedKeys[job.key] {
+				aux.rasterQueuedKeys[job.key] = true
+				aux.rasterQueue = append(aux.rasterQueue, job)
+			}
+		}
+		aux.rasterNotify = opt.OnReady
+		if len(aux.rasterQueue) > 0 && !aux.rasterWorkerRunning {
+			aux.rasterWorkerRunning = true
+			spawnWorker = true
+		}
+	}
+	a.mu.Unlock()
+	for _, ev := range toDispose {
+		disposeBitmap(ev)
+	}
+
+	if spawnWorker {
+		go a.runRasterTileWorker(aux, full, maxCachedTiles)
+	} else if !async && len(missing) > 0 {
+		// Synchronous slicing for headless/non-accelerated callers without an async OnReady callback.
+		for i := range draws {
+			if draws[i].bmp != nil {
+				continue
+			}
+			bmp := sliceRasterTileBitmap(full, draws[i].meta)
+			var disp []*ui.Bitmap
+			a.mu.Lock()
+			bmp, disp = a.insertRasterTileLocked(aux, draws[i].key, draws[i].meta, bmp, maxCachedTiles)
+			a.mu.Unlock()
+			for _, ev := range disp {
+				disposeBitmap(ev)
+			}
+			if bmp == nil {
+				return false
+			}
+			draws[i].bmp = bmp
+		}
+	}
+
+	drawTile := func(bmp *ui.Bitmap, tileRect, expandedRect ui.Rect) {
+		if opt.DrawTile != nil {
+			opt.DrawTile(p, bmp, tileRect, expandedRect)
+			return
+		}
+		p.Image(bmp, expandedRect, ui.FillBox)
+	}
+
+	anyMissing := false
+	for _, d := range draws {
+		if d.bmp == nil {
+			anyMissing = true
+			break
+		}
+	}
+	if anyMissing {
+		if overview != nil {
+			drawTile(overview, dst, dst)
+		}
+		if opt.OnReady == nil && p != nil && p.Accelerated() {
+			p.After(16 * time.Millisecond)
+		}
+	}
+	for _, d := range draws {
+		if d.bmp == nil {
+			continue
+		}
+		d := d
+		p.Clip(d.tileRect, 0, func() {
+			drawTile(d.bmp, d.tileRect, d.expandedRect)
+		})
 	}
 	return true
 }
@@ -1722,14 +2088,249 @@ func packCICP16Level0(src image.Image, w, h int) []byte {
 	return buf
 }
 
+func hlgInvOETF01(v float64) float64 {
+	if v <= 0 {
+		return 0
+	}
+	if v <= 0.5 {
+		return v * v / 3.0
+	}
+	return (math.Exp((v-0.55991073)/0.17883277) + 0.28466892) / 12.0
+}
+
+func hlgOETF01(lin float64) float64 {
+	if lin <= 0 {
+		return 0
+	}
+	if lin >= 1 {
+		return 1
+	}
+	if lin <= 1.0/12.0 {
+		return math.Sqrt(3.0 * lin)
+	}
+	return 0.17883277*math.Log(12.0*lin-0.28466892) + 0.55991073
+}
+
+const hdrOETFLUTSteps = 16384
+
+var (
+	pq16ToLin01LUT = sync.OnceValue(func() *[65536]float32 {
+		var tbl [65536]float32
+		const scale = radiance.White / 10000.0
+		for i := range tbl {
+			tbl[i] = float32(radiance.PQToLinear(float64(i)/65535.0) * scale)
+		}
+		return &tbl
+	})
+
+	hlg16ToLin01LUT = sync.OnceValue(func() *[65536]float32 {
+		var tbl [65536]float32
+		for i := range tbl {
+			tbl[i] = float32(hlgInvOETF01(float64(i) / 65535.0))
+		}
+		return &tbl
+	})
+
+	// Indexed by v^(1/8) = sqrt(sqrt(sqrt(v))) so shadows down to 0.0001 nits achieve <=1 LSB precision.
+	pqOETFRoot8LUT = sync.OnceValue(func() *[hdrOETFLUTSteps + 1]float32 {
+		var tbl [hdrOETFLUTSteps + 1]float32
+		const invScale = 10000.0 / radiance.White
+		for i := range tbl {
+			t := float64(i) / hdrOETFLUTSteps
+			t2 := t * t
+			t4 := t2 * t2
+			lin01 := t4 * t4
+			tbl[i] = float32(radiance.ToPQ(lin01*invScale) * 65535.0)
+		}
+		return &tbl
+	})
+
+	// Indexed by sqrt(v) (exact linear domain for HLG v <= 1/12, ultra-smooth above).
+	hlgOETFRoot2LUT = sync.OnceValue(func() *[hdrOETFLUTSteps + 1]float32 {
+		var tbl [hdrOETFLUTSteps + 1]float32
+		for i := range tbl {
+			t := float64(i) / hdrOETFLUTSteps
+			tbl[i] = float32(hlgOETF01(t*t) * 65535.0)
+		}
+		return &tbl
+	})
+)
+
+func lin01ToPQ16(v float32, lut *[hdrOETFLUTSteps + 1]float32) uint16 {
+	if !(v > 0) {
+		return 0
+	}
+	if v >= 1 {
+		return 65535
+	}
+	t := math.Sqrt(math.Sqrt(math.Sqrt(float64(v))))
+	pos := t * hdrOETFLUTSteps
+	lo := int(pos)
+	if lo >= hdrOETFLUTSteps {
+		return 65535
+	}
+	frac := float32(pos - float64(lo))
+	code := lut[lo]*(1-frac) + lut[lo+1]*frac
+	if code <= 0 {
+		return 0
+	}
+	if code >= 65535 {
+		return 65535
+	}
+	return uint16(code + 0.5)
+}
+
+func lin01ToHLG16(v float32, lut *[hdrOETFLUTSteps + 1]float32) uint16 {
+	if !(v > 0) {
+		return 0
+	}
+	if v >= 1 {
+		return 65535
+	}
+	t := math.Sqrt(float64(v))
+	pos := t * hdrOETFLUTSteps
+	lo := int(pos)
+	if lo >= hdrOETFLUTSteps {
+		return 65535
+	}
+	frac := float32(pos - float64(lo))
+	code := lut[lo]*(1-frac) + lut[lo+1]*frac
+	if code <= 0 {
+		return 0
+	}
+	if code >= 65535 {
+		return 65535
+	}
+	return uint16(code + 0.5)
+}
+
 // halveRGBA16U downsamples a premultiplied LE RGBA16_UNORM buffer by 2x using separable
 // 4-tap Lanczos-2/Catmull-Rom ([-1, 9, 9, -1] / 16) in parallel L2-hot 4-row ring buffers.
+// Pass cicpTransfer via halveRGBA16UWithTransfer for linear-light PQ (16) or HLG (18) filtering.
 func halveRGBA16U(src []byte, w, h int) ([]byte, int, int) {
+	return halveRGBA16UWithTransfer(src, w, h, 0)
+}
+
+// halveRGBA16UWithTransfer downsamples a premultiplied LE RGBA16_UNORM buffer by 2x.
+// When cicpTransfer is 16 (PQ) or 18 (HLG), pixels are linearized via EOTF LUTs, filtered in
+// optical linear light with separable 4-tap Catmull-Rom ([-1, 9, 9, -1] / 16), and encoded
+// back to uint16 via fast OETF LUTs, preserving optical energy without HDR highlight darkening.
+func halveRGBA16UWithTransfer(src []byte, w, h int, cicpTransfer uint16) ([]byte, int, int) {
 	dw, dh := (w+1)/2, (h+1)/2
 	dst := make([]byte, dw*dh*8)
 	if w <= 0 || h <= 0 {
 		return dst, dw, dh
 	}
+	if cicpTransfer == 16 || cicpTransfer == 18 {
+		isPQ := cicpTransfer == 16
+		var inLUT *[65536]float32
+		var outLUT *[hdrOETFLUTSteps + 1]float32
+		if isPQ {
+			inLUT = pq16ToLin01LUT()
+			outLUT = pqOETFRoot8LUT()
+		} else {
+			inLUT = hlg16ToLin01LUT()
+			outLUT = hlgOETFRoot2LUT()
+		}
+		const inv65535 = float32(1.0 / 65535.0)
+		const inv16 = float32(1.0 / 16.0)
+		filterRowLin := func(sy int, out []float32) {
+			if sy < 0 {
+				sy = 0
+			} else if sy >= h {
+				sy = h - 1
+			}
+			srow := src[sy*w*8 : (sy+1)*w*8]
+			readLin := func(px int) (float32, float32, float32, float32) {
+				o := px * 8
+				a16 := binary.LittleEndian.Uint16(srow[o+6:])
+				if a16 == 0 {
+					return 0, 0, 0, 0
+				}
+				r16 := binary.LittleEndian.Uint16(srow[o:])
+				g16 := binary.LittleEndian.Uint16(srow[o+2:])
+				b16 := binary.LittleEndian.Uint16(srow[o+4:])
+				if a16 == 65535 {
+					return inLUT[r16], inLUT[g16], inLUT[b16], 1.0
+				}
+				ai := uint32(a16)
+				sr := min((uint32(min(r16, a16))*65535+ai/2)/ai, 65535)
+				sg := min((uint32(min(g16, a16))*65535+ai/2)/ai, 65535)
+				sb := min((uint32(min(b16, a16))*65535+ai/2)/ai, 65535)
+				af := float32(a16) * inv65535
+				return inLUT[sr] * af, inLUT[sg] * af, inLUT[sb] * af, af
+			}
+			for x := 0; x < dw; x++ {
+				r0, g0, b0, a0 := readLin(max(2*x-1, 0))
+				r1, g1, b1, a1 := readLin(min(2*x, w-1))
+				r2, g2, b2, a2 := readLin(min(2*x+1, w-1))
+				r3, g3, b3, a3 := readLin(min(2*x+2, w-1))
+				d := x * 4
+				out[d+0] = (-r0 + 9*(r1+r2) - r3) * inv16
+				out[d+1] = (-g0 + 9*(g1+g2) - g3) * inv16
+				out[d+2] = (-b0 + 9*(b1+b2) - b3) * inv16
+				out[d+3] = (-a0 + 9*(a1+a2) - a3) * inv16
+			}
+		}
+		runRowsRange(dh, func(y0, y1 int) {
+			if y0 >= y1 {
+				return
+			}
+			stride := dw * 4
+			slab := make([]float32, stride*4)
+			r0, r1, r2, r3 := slab[0:stride], slab[stride:2*stride], slab[2*stride:3*stride], slab[3*stride:4*stride]
+			filterRowLin(2*y0-1, r0)
+			filterRowLin(2*y0, r1)
+			filterRowLin(2*y0+1, r2)
+			filterRowLin(2*y0+2, r3)
+			for y := y0; y < y1; y++ {
+				if y > y0 {
+					r0, r1, r2, r3 = r2, r3, r0, r1
+					filterRowLin(2*y+1, r2)
+					filterRowLin(2*y+2, r3)
+				}
+				drow := dst[y*dw*8 : (y+1)*dw*8]
+				for x := 0; x < dw; x++ {
+					d := x * 4
+					a := (-r0[d+3] + 9*(r1[d+3]+r2[d+3]) - r3[d+3]) * inv16
+					if !(a > 1e-6) {
+						continue
+					}
+					if a > 1 {
+						a = 1
+					}
+					invA := float32(1.0) / a
+					lr := (-r0[d+0] + 9*(r1[d+0]+r2[d+0]) - r3[d+0]) * inv16 * invA
+					lg := (-r0[d+1] + 9*(r1[d+1]+r2[d+1]) - r3[d+1]) * inv16 * invA
+					lb := (-r0[d+2] + 9*(r1[d+2]+r2[d+2]) - r3[d+2]) * inv16 * invA
+					var r16, g16, b16 uint16
+					if isPQ {
+						r16 = lin01ToPQ16(lr, outLUT)
+						g16 = lin01ToPQ16(lg, outLUT)
+						b16 = lin01ToPQ16(lb, outLUT)
+					} else {
+						r16 = lin01ToHLG16(lr, outLUT)
+						g16 = lin01ToHLG16(lg, outLUT)
+						b16 = lin01ToHLG16(lb, outLUT)
+					}
+					a16 := uint16(min(max(int(a*65535.0+0.5), 0), 65535))
+					if a16 < 65535 {
+						ai := uint32(a16)
+						r16 = uint16(min((uint32(r16)*ai+32767)/65535, ai))
+						g16 = uint16(min((uint32(g16)*ai+32767)/65535, ai))
+						b16 = uint16(min((uint32(b16)*ai+32767)/65535, ai))
+					}
+					o := x * 8
+					binary.LittleEndian.PutUint16(drow[o:], r16)
+					binary.LittleEndian.PutUint16(drow[o+2:], g16)
+					binary.LittleEndian.PutUint16(drow[o+4:], b16)
+					binary.LittleEndian.PutUint16(drow[o+6:], a16)
+				}
+			}
+		})
+		return dst, dw, dh
+	}
+
 	filterRow := func(sy int, out []int32) {
 		if sy < 0 {
 			sy = 0
@@ -1837,7 +2438,7 @@ func (a *Asset) PrepareCICPBitmaps() {
 	pw, ph := w, h
 	tailLevel := 0
 	for level := 1; max(pw, ph) > prebuiltMipMaxSide && (pw > 1 || ph > 1); level++ {
-		buf, pw, ph = halveRGBA16U(buf, pw, ph)
+		buf, pw, ph = halveRGBA16UWithTransfer(buf, pw, ph, a.CICPTransfer)
 		a.mu.RLock()
 		fallback := a.gpu16FallbackForLevelLocked(level, pw, ph)
 		a.mu.RUnlock()
@@ -1940,7 +2541,7 @@ func (a *Asset) CICPBitmap(shrink float64) *ui.Bitmap {
 		}
 	}
 	for l := startLevel + 1; l <= level; l++ {
-		buf, pw, ph = halveRGBA16U(buf, pw, ph)
+		buf, pw, ph = halveRGBA16UWithTransfer(buf, pw, ph, a.CICPTransfer)
 		a.mu.RLock()
 		need := a.floatLevels[l] == nil
 		fb := a.gpu16FallbackForLevelLocked(l, pw, ph)

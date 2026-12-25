@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"image"
 	"image/color"
+	"runtime"
 	"sync"
 	"testing"
 
@@ -39,6 +40,8 @@ var (
 	testUPresHQ      shader.Uniform
 	testUPresStepX   shader.Uniform
 	testUPresStepY   shader.Uniform
+	testUPresHasDLUT shader.Uniform
+	testUPresDLUTSz  shader.Uniform
 
 	testHPOnce        sync.Once
 	testHPShader      *shader.Shader
@@ -67,6 +70,8 @@ var (
 	testUHP_SDR       shader.Uniform
 	testUHP_StepX     shader.Uniform
 	testUHP_StepY     shader.Uniform
+	testUHP_HasDLUT   shader.Uniform
+	testUHP_DLUTSz    shader.Uniform
 
 	testGradeOnce      sync.Once
 	testGradeShader    *shader.Shader
@@ -135,6 +140,9 @@ var (
 	testUG_SrcScale    shader.Uniform
 	testUG_StepX       shader.Uniform
 	testUG_StepY       shader.Uniform
+	testUG_HasDLUT     shader.Uniform
+	testUG_DLUTSz      shader.Uniform
+	testUG_DLUTOff     shader.Uniform
 )
 
 func ensureTestPresentKage() {
@@ -149,6 +157,8 @@ func ensureTestPresentKage() {
 		testUPresHQ = testPresShader.Uniform("HQResample")
 		testUPresStepX = testPresShader.Uniform("SrcStepX")
 		testUPresStepY = testPresShader.Uniform("SrcStepY")
+		testUPresHasDLUT = testPresShader.Uniform("HasDisplayLUT")
+		testUPresDLUTSz = testPresShader.Uniform("DisplayLUTSize")
 	})
 }
 
@@ -180,6 +190,8 @@ func ensureTestHDRPresentKage() {
 		testUHP_SDR = testHPShader.Uniform("SDRWhiteNits")
 		testUHP_StepX = testHPShader.Uniform("SrcStepX")
 		testUHP_StepY = testHPShader.Uniform("SrcStepY")
+		testUHP_HasDLUT = testHPShader.Uniform("HasDisplayLUT")
+		testUHP_DLUTSz = testHPShader.Uniform("DisplayLUTSize")
 	})
 }
 
@@ -258,6 +270,9 @@ func ensureTestGradeKage() {
 		testUG_SrcScale = testGradeShader.Uniform("SrcScale")
 		testUG_StepX = testGradeShader.Uniform("SrcStepX")
 		testUG_StepY = testGradeShader.Uniform("SrcStepY")
+		testUG_HasDLUT = testGradeShader.Uniform("HasDisplayLUT")
+		testUG_DLUTSz = testGradeShader.Uniform("DisplayLUTSize")
+		testUG_DLUTOff = testGradeShader.Uniform("DisplayLUTRowOff")
 	})
 }
 
@@ -280,7 +295,9 @@ func (g *GPUGrader) PopulatePresentInputs(
 		Float(testUPresPix, u.pixelated).
 		Float(testUPresHQ, u.hqResample).
 		Vec2(testUPresStepX, u.srcStepX[0], u.srcStepX[1]).
-		Vec2(testUPresStepY, u.srcStepY[0], u.srcStepY[1])
+		Vec2(testUPresStepY, u.srcStepY[0], u.srcStepY[1]).
+		Float(testUPresHasDLUT, u.hasDisplayLUT).
+		Float(testUPresDLUTSz, u.displayLUTSize)
 	return testPresShader, vals, imgs
 }
 
@@ -319,7 +336,9 @@ func (g *GPUGrader) PopulateHDRPresentInputs(
 		Float(testUHP_HQ, u.hqResample).
 		Float(testUHP_SDR, u.sdrWhiteNits).
 		Vec2(testUHP_StepX, u.srcStepX[0], u.srcStepX[1]).
-		Vec2(testUHP_StepY, u.srcStepY[0], u.srcStepY[1])
+		Vec2(testUHP_StepY, u.srcStepY[0], u.srcStepY[1]).
+		Float(testUHP_HasDLUT, u.hasDisplayLUT).
+		Float(testUHP_DLUTSz, u.displayLUTSize)
 	return testHPShader, vals, imgs
 }
 
@@ -406,7 +425,10 @@ func (g *GPUGrader) PopulateShaderInputs(
 		Float(testUG_SDR, u.sdrWhiteNits).
 		Float(testUG_SrcScale, u.srcScale).
 		Vec2(testUG_StepX, u.srcStepX[0], u.srcStepX[1]).
-		Vec2(testUG_StepY, u.srcStepY[0], u.srcStepY[1])
+		Vec2(testUG_StepY, u.srcStepY[0], u.srcStepY[1]).
+		Float(testUG_HasDLUT, u.hasDisplayLUT).
+		Float(testUG_DLUTSz, u.displayLUTSize).
+		Float(testUG_DLUTOff, u.displayLUTRowOff)
 	return testGradeShader, vals, imgs
 }
 
@@ -455,5 +477,14 @@ func TestPrecompiledEditorShadersInitAndFallback(t *testing.T) {
 	got := tt.Image().RGBAAt(8, 8)
 	if got.R <= 120 || got.A != 255 {
 		t.Fatalf("expected non-accelerated software fallback to brighten pixel, got %+v", got)
+	}
+}
+
+func TestVerifyHDRResolveDXBC(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("hdrResolveDXBC verification runs on Windows")
+	}
+	if err := ui.VerifyHDRResolveDXBC(); err != nil {
+		t.Fatalf("VerifyHDRResolveDXBC failed: %v", err)
 	}
 }

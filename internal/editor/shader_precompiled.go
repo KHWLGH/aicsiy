@@ -128,6 +128,8 @@ func (g *GPUGrader) drawPresentRaw(p *ui.Painter, dst ui.Rect, u presentUniforms
 	v.setFloat(prePresent_HQResample, u.hqResample)
 	v.setVec2(prePresent_SrcStepX, u.srcStepX[0], u.srcStepX[1])
 	v.setVec2(prePresent_SrcStepY, u.srcStepY[0], u.srcStepY[1])
+	v.setFloat(prePresent_HasDisplayLUT, u.hasDisplayLUT)
+	v.setFloat(prePresent_DisplayLUTSize, u.displayLUTSize)
 	presentPreShader.Draw(p, dst, 0, 0, v.words, imgs)
 }
 
@@ -158,6 +160,8 @@ func (g *GPUGrader) drawHDRPresentRaw(p *ui.Painter, dst ui.Rect, u hdrPresentUn
 	v.setFloat(preHDRPresent_SDRWhiteNits, u.sdrWhiteNits)
 	v.setVec2(preHDRPresent_SrcStepX, u.srcStepX[0], u.srcStepX[1])
 	v.setVec2(preHDRPresent_SrcStepY, u.srcStepY[0], u.srcStepY[1])
+	v.setFloat(preHDRPresent_HasDisplayLUT, u.hasDisplayLUT)
+	v.setFloat(preHDRPresent_DisplayLUTSize, u.displayLUTSize)
 	hdrPresentPreShader.Draw(p, dst, 0, 0, v.words, imgs)
 }
 
@@ -235,5 +239,8 @@ func (g *GPUGrader) drawGradeRaw(p *ui.Painter, dst ui.Rect, u gradeUniforms, im
 	v.setFloat(preGrade_SrcScale, u.srcScale)
 	v.setVec2(preGrade_SrcStepX, u.srcStepX[0], u.srcStepX[1])
 	v.setVec2(preGrade_SrcStepY, u.srcStepY[0], u.srcStepY[1])
+	v.setFloat(preGrade_HasDisplayLUT, u.hasDisplayLUT)
+	v.setFloat(preGrade_DisplayLUTSize, u.displayLUTSize)
+	v.setFloat(preGrade_DisplayLUTRowOff, u.displayLUTRowOff)
 	gradePreShader.Draw(p, dst, 0, 0, v.words, imgs)
 }

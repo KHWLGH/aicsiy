@@ -47,6 +47,7 @@ type Entry struct {
 	upgradeCancel       context.CancelFunc
 	upgradeUrgent       chan struct{}
 	upgradeUrgentClosed bool
+	fullResRequested    bool
 }
 
 func (e *Entry) markPromotedLocked() {
@@ -127,11 +128,12 @@ type RingCache struct {
 	entries        map[string]*Entry
 	byRaw          map[string]*Entry // exact path fast-path for zero-alloc Get() hits
 	evicted           []*decoder.Asset
-	SkipBackground    func(path string) bool // Optional guard (e.g. OneDrive cloud placeholders) to skip neighbor prefetch
-	PrimaryFitDecode  FitDecodeFunc          // Optional fast same-source FitProxy decode for cold primary opens (e.g. true-RAW half-size)
-	NeighborFitDecode FitDecodeFunc          // Optional scaled FitProxy decode for neighbor slots
-	FitProxyMaxSide   func() int             // Optional physical viewport longest side for FitProxy scaling/demotion
-	FullNeighborMode  func() bool            // Optional predicate; when true (1:1 / locked zoom), neighbors decode full-res
+	SkipBackground     func(path string) bool // Optional guard (e.g. OneDrive cloud placeholders) to skip neighbor prefetch
+	PrimaryFitDecode   FitDecodeFunc          // Optional fast same-source FitProxy decode for cold primary opens (e.g. true-RAW half-size)
+	NeighborFitDecode  FitDecodeFunc          // Optional scaled FitProxy decode for neighbor slots
+	FitProxyMaxSide    func() int             // Optional physical viewport longest side for FitProxy scaling/demotion
+	FullNeighborMode   func() bool            // Optional predicate; when true (1:1 / locked zoom), neighbors decode full-res
+	PrimaryFitOnDemand bool                   // When true, default Fit primary opens >4.5MP SDR via FitProxy and only upgrades L0 on RequestFullRes
 }
 
 func (rc *RingCache) fitProxyMaxSide() int {
@@ -489,6 +491,7 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 			continue
 		}
 		entry.cancelUpgradeLocked()
+		entry.fullResRequested = false
 		if !fullNeighbors && fitMax > 0 && entry.State == StateReady && entry.Asset != nil && !entry.Asset.IsFitProxy() {
 			postDemote = append(postDemote, entry.Asset)
 		}
@@ -504,23 +507,26 @@ func (rc *RingCache) SyncWindow(targetPaths []string) {
 				}
 				existing.markPromotedLocked()
 			} else if existing.State == StateReady && existing.Asset != nil && existing.Asset.IsFitProxy() {
-				if !existing.upgrading {
-					upCtx, upCancel := context.WithCancel(context.Background())
-					urg := make(chan struct{})
-					existing.upgradeGen++
-					existing.upgrading = true
-					existing.upgradeCancel = upCancel
-					existing.upgradeUrgent = urg
-					existing.upgradeUrgentClosed = false
-					if fullNeighbors {
+				autoUpgrade := !rc.PrimaryFitOnDemand || fullNeighbors || existing.fullResRequested
+				if autoUpgrade {
+					if !existing.upgrading {
+						upCtx, upCancel := context.WithCancel(context.Background())
+						urg := make(chan struct{})
+						existing.upgradeGen++
+						existing.upgrading = true
+						existing.upgradeCancel = upCancel
+						existing.upgradeUrgent = urg
+						existing.upgradeUrgentClosed = false
+						if fullNeighbors || existing.fullResRequested {
+							existing.markUpgradeUrgentLocked()
+						}
+						upgradeEntry = existing
+						upgradeCtx = upCtx
+						upgradeUrgent = urg
+						upgradeGen = existing.upgradeGen
+					} else if fullNeighbors || existing.fullResRequested {
 						existing.markUpgradeUrgentLocked()
 					}
-					upgradeEntry = existing
-					upgradeCtx = upCtx
-					upgradeUrgent = urg
-					upgradeGen = existing.upgradeGen
-				} else if fullNeighbors {
-					existing.markUpgradeUrgentLocked()
 				}
 			}
 		} else {
@@ -868,6 +874,7 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, skipBg func(s
 		break
 	}
 
+	var fullResReq bool
 	if isPrimary {
 		rc.mu.Unlock()
 		// Bounded primary fast-lane (2 slots): rapid scrubbing stays fast for the latest image
@@ -883,7 +890,13 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, skipBg func(s
 			rc.mu.Unlock()
 			return
 		}
+		fullResReq = target.fullResRequested
 		est := rc.estimateNextLocked()
+		if rc.PrimaryFitOnDemand && !rc.isFullNeighborMode() && !fullResReq && (rc.NeighborFitDecode != nil || rc.PrimaryFitDecode != nil) {
+			if fitEst := fitProxyEstBytes(rc.fitProxyMaxSide()); fitEst > 0 && (est <= 0 || est > fitEst) {
+				est = fitEst
+			}
+		}
 		reserved = est
 		rc.inflightBytes += reserved
 		target.decoding = true
@@ -900,18 +913,30 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, skipBg func(s
 		err   error
 	)
 	fitMax := 0
-	usePrimaryFit := isPrimary && rc.PrimaryFitDecode != nil && !rc.isFullNeighborMode()
+	fullMode := rc.isFullNeighborMode()
+	usePrimaryOnDemand := isPrimary && rc.PrimaryFitOnDemand && !fullMode && !fullResReq
+	usePrimaryFit := isPrimary && !fullMode && (rc.PrimaryFitDecode != nil || (usePrimaryOnDemand && rc.NeighborFitDecode != nil))
 	if usePrimaryFit {
 		fitMax = rc.fitProxyMaxSide()
 		usePrimaryFit = fitMax > 0
 	}
-	useFit := !isPrimary && rc.NeighborFitDecode != nil && !rc.isFullNeighborMode()
+	useFit := !isPrimary && rc.NeighborFitDecode != nil && !fullMode
 	if useFit {
 		fitMax = rc.fitProxyMaxSide()
 		useFit = fitMax > 0
 	}
 	if usePrimaryFit {
-		asset, err = rc.PrimaryFitDecode(ctx, target.Path, fitMax)
+		if rc.PrimaryFitDecode != nil {
+			asset, err = rc.PrimaryFitDecode(ctx, target.Path, fitMax)
+		}
+		if err == nil && asset == nil && ctx.Err() == nil && usePrimaryOnDemand && rc.NeighborFitDecode != nil {
+			rc.mu.RLock()
+			wantFull := target.fullResRequested
+			rc.mu.RUnlock()
+			if !wantFull {
+				asset, err = rc.NeighborFitDecode(ctx, target.Path, fitMax)
+			}
+		}
 		if err == nil && asset == nil && ctx.Err() == nil {
 			asset, err = rc.decode(ctx, target.Path)
 		}
@@ -984,7 +1009,8 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, skipBg func(s
 			rc.recordDecodedSizeLocked(asset.EstimatedBytes())
 		}
 		evictedFresh, offLockEvicted = rc.enforceByteBudgetLocked(asset, offLockEvicted)
-		if !evictedFresh && isCurrentPrimary && asset != nil && asset.IsFitProxy() && !entry.upgrading {
+		autoUpgrade := !rc.PrimaryFitOnDemand || fullNeighbors || entry.fullResRequested
+		if !evictedFresh && isCurrentPrimary && asset != nil && asset.IsFitProxy() && !entry.upgrading && autoUpgrade {
 			upCtx, upCancel := context.WithCancel(context.Background())
 			urg := make(chan struct{})
 			entry.upgradeGen++
@@ -992,7 +1018,7 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, skipBg func(s
 			entry.upgradeCancel = upCancel
 			entry.upgradeUrgent = urg
 			entry.upgradeUrgentClosed = false
-			if fullNeighbors {
+			if fullNeighbors || entry.fullResRequested {
 				entry.markUpgradeUrgentLocked()
 			}
 			upgradeCtx = upCtx
@@ -1018,9 +1044,11 @@ func (rc *RingCache) loadAsync(ctx context.Context, target *Entry, skipBg func(s
 	}
 }
 
-// EnsureFullRes immediately promotes a cached FitProxy entry for path to full resolution
-// without waiting for the settle debounce (used when zooming in, viewing 1:1, or editing).
-func (rc *RingCache) EnsureFullRes(path string) {
+// RequestFullRes requests a smooth, flicker-free background upgrade from a FitProxy
+// to full-resolution L0 for path (or marks an in-flight load to decode/upgrade to L0).
+// Call when zooming past FitProxy resolution, switching to 1:1, or entering Quick Edit /
+// Annotate / Pixel Inspector while PrimaryFitOnDemand is enabled.
+func (rc *RingCache) RequestFullRes(path string) {
 	if path == "" {
 		return
 	}
@@ -1030,28 +1058,37 @@ func (rc *RingCache) EnsureFullRes(path string) {
 	var upUrgent <-chan struct{}
 	var upGen uint64
 	rc.mu.Lock()
-	if ent, ok := rc.entries[key]; ok && ent.State == StateReady && ent.Asset != nil && ent.Asset.IsFitProxy() {
-		if ent.upgrading {
-			ent.markUpgradeUrgentLocked()
-		} else {
-			ctx, cancel := context.WithCancel(context.Background())
-			urg := make(chan struct{})
-			ent.upgradeGen++
-			ent.upgrading = true
-			ent.upgradeCancel = cancel
-			ent.upgradeUrgent = urg
-			ent.upgradeUrgentClosed = false
-			ent.markUpgradeUrgentLocked()
-			upEntry = ent
-			upCtx = ctx
-			upUrgent = urg
-			upGen = ent.upgradeGen
+	if ent, ok := rc.entries[key]; ok {
+		ent.fullResRequested = true
+		if ent.State == StateReady && ent.Asset != nil && ent.Asset.IsFitProxy() {
+			if ent.upgrading {
+				ent.markUpgradeUrgentLocked()
+			} else {
+				ctx, cancel := context.WithCancel(context.Background())
+				urg := make(chan struct{})
+				ent.upgradeGen++
+				ent.upgrading = true
+				ent.upgradeCancel = cancel
+				ent.upgradeUrgent = urg
+				ent.upgradeUrgentClosed = false
+				ent.markUpgradeUrgentLocked()
+				upEntry = ent
+				upCtx = ctx
+				upUrgent = urg
+				upGen = ent.upgradeGen
+			}
 		}
 	}
 	rc.mu.Unlock()
 	if upEntry != nil {
 		go rc.upgradeFitProxy(upCtx, upEntry, upUrgent, upGen)
 	}
+}
+
+// EnsureFullRes immediately promotes a cached FitProxy entry for path to full resolution
+// without waiting for the settle debounce (used when zooming in, viewing 1:1, or editing).
+func (rc *RingCache) EnsureFullRes(path string) {
+	rc.RequestFullRes(path)
 }
 
 func (rc *RingCache) upgradeFitProxy(ctx context.Context, target *Entry, urgent <-chan struct{}, gen uint64) {
@@ -1136,6 +1173,7 @@ func (rc *RingCache) upgradeFitProxy(ctx context.Context, target *Entry, urgent 
 			target.upgradeCancel = nil
 			target.upgradeUrgent = nil
 			target.upgradeUrgentClosed = false
+			target.fullResRequested = false
 		}
 		rc.cond.Broadcast()
 		rc.mu.Unlock()

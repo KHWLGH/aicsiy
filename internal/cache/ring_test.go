@@ -1318,3 +1318,175 @@ func TestRingCachePinnedCompareSlotSurvivesBudgetAndUpgrades(t *testing.T) {
 	}
 	rc.DrainEvicted()
 }
+
+func TestRingCachePrimaryFitOnDemandAndRequestFullRes(t *testing.T) {
+	dir := t.TempDir()
+	writeJPG := func(name string, w, h int, r uint8) string {
+		img := image.NewRGBA(image.Rect(0, 0, w, h))
+		for y := 0; y < h; y++ {
+			row := img.Pix[y*img.Stride : y*img.Stride+w*4]
+			for x := 0; x < w; x++ {
+				o := x * 4
+				row[o+0], row[o+1], row[o+2], row[o+3] = r, uint8(x&255), uint8(y&255), 255
+			}
+		}
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	p0 := writeJPG("big0.jpg", 3200, 2400, 200)   // 7.68MP > 4.5MP
+	p1 := writeJPG("big1.jpg", 3200, 2400, 120)   // 7.68MP > 4.5MP
+	small := writeJPG("small.jpg", 1024, 768, 90) // 0.78MP <= 4.5MP
+
+	var fullCount, fitCount atomic.Int32
+	fitGate := make(chan struct{})
+	var gateFit atomic.Bool
+	var fullMode atomic.Bool
+
+	rc := NewRingCache(2, 2, func(ctx context.Context, path string) (*decoder.Asset, error) {
+		fullCount.Add(1)
+		return decoder.Decode(ctx, path)
+	}, nil)
+	rc.PrimaryFitOnDemand = true
+	rc.FullNeighborMode = func() bool { return fullMode.Load() }
+	rc.NeighborFitDecode = func(ctx context.Context, path string, maxSide int) (*decoder.Asset, error) {
+		fitCount.Add(1)
+		if gateFit.Load() {
+			select {
+			case <-fitGate:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return decoder.DecodeFitProxy(ctx, path, maxSide)
+	}
+	rc.FitProxyMaxSide = func() int { return 1600 }
+	defer rc.Clear()
+
+	// 1. Cold primary open of >4.5MP image uses FitProxy (NeighborFitDecode) and does NOT decode 91.5 MiB L0.
+	rc.SyncWindow([]string{p0, p1})
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		s0, a0, _ := rc.Get(p0)
+		s1, a1, _ := rc.Get(p1)
+		if s0 == StateReady && a0 != nil && s1 == StateReady && a1 != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	s0, a0, _ := rc.Get(p0)
+	s1, a1, _ := rc.Get(p1)
+	if s0 != StateReady || a0 == nil || !a0.IsFitProxy() {
+		t.Fatalf("PrimaryFitOnDemand primary p0 should open as FitProxy, got state=%v proxy=%v", s0, a0 != nil && a0.IsFitProxy())
+	}
+	if s1 != StateReady || a1 == nil || !a1.IsFitProxy() {
+		t.Fatalf("neighbor p1 should be FitProxy, got state=%v proxy=%v", s1, a1 != nil && a1.IsFitProxy())
+	}
+	if got := fullCount.Load(); got != 0 {
+		t.Fatalf("expected 0 full-res L0 decodes in default Fit view, got %d", got)
+	}
+
+	// 2. Stepping to neighbor p1 keeps it StateReady AND FitProxy without auto-upgrading L0.
+	rc.SyncWindow([]string{p1, p0})
+	time.Sleep(80 * time.Millisecond)
+	if st, ast, _ := rc.Get(p1); st != StateReady || ast == nil || !ast.IsFitProxy() {
+		t.Fatalf("stepping to p1 under PrimaryFitOnDemand should stay Ready FitProxy, got state=%v proxy=%v", st, ast != nil && ast.IsFitProxy())
+	}
+	if got := fullCount.Load(); got != 0 {
+		t.Fatalf("stepping in Fit view unexpectedly triggered %d full-res decodes", got)
+	}
+
+	// 3. RequestFullRes(p1) upgrades smoothly in background while p1 stays StateReady throughout.
+	rc.RequestFullRes(p1)
+	if st, _, _ := rc.Get(p1); st != StateReady {
+		t.Fatalf("p1 must remain StateReady during RequestFullRes upgrade, got %v", st)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, ast, _ := rc.Get(p1); ast != nil && !ast.IsFitProxy() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, ast, _ := rc.Get(p1); ast == nil || ast.IsFitProxy() {
+		t.Fatal("RequestFullRes(p1) failed to upgrade FitProxy to full resolution")
+	} else if bw, bh := ast.Bitmap.Size(); bw != 3200 || bh != 2400 {
+		t.Fatalf("upgraded p1 bitmap size = %dx%d, want 3200x2400", bw, bh)
+	}
+	if got := fullCount.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 full-res decode after RequestFullRes, got %d", got)
+	}
+
+	// 4. Demoting p1 back to neighbor resets fullResRequested so returning to p1 stays FitProxy.
+	rc.SyncWindow([]string{p0, p1})
+	if _, ast1, _ := rc.Get(p1); ast1 == nil || !ast1.IsFitProxy() {
+		t.Fatal("expected former primary p1 demoted back to FitProxy")
+	}
+	rc.SyncWindow([]string{p1, p0})
+	time.Sleep(80 * time.Millisecond)
+	if got := fullCount.Load(); got != 1 {
+		t.Fatalf("returning to demoted p1 should not auto-upgrade without RequestFullRes, got fullCount=%d", got)
+	}
+
+	// 5. Small image (<=4.5MP) decodes at full native resolution directly.
+	rc.SyncWindow([]string{small})
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if st, ast, _ := rc.Get(small); st == StateReady && ast != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if st, ast, _ := rc.Get(small); st != StateReady || ast == nil || ast.IsFitProxy() {
+		t.Fatalf("small <=4.5MP image should not be FitProxy, got state=%v proxy=%v", st, ast != nil && ast.IsFitProxy())
+	}
+
+	// 6. Calling RequestFullRes while entry is still StateLoading in FitProxy queues upgrade seamlessly.
+	p2 := writeJPG("big2.jpg", 3200, 2400, 60)
+	gateFit.Store(true)
+	rc.SyncWindow([]string{p2})
+	time.Sleep(25 * time.Millisecond)
+	rc.RequestFullRes(p2)
+	gateFit.Store(false)
+	close(fitGate)
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if st, ast, _ := rc.Get(p2); st == StateReady && ast != nil && !ast.IsFitProxy() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if st, ast, _ := rc.Get(p2); st != StateReady || ast == nil || ast.IsFitProxy() {
+		t.Fatalf("RequestFullRes during FitProxy StateLoading failed to upgrade p2: state=%v proxy=%v", st, ast != nil && ast.IsFitProxy())
+	}
+
+	// 7. FullNeighborMode() == true overrides PrimaryFitOnDemand and auto-upgrades active primary.
+	rc.SyncWindow([]string{p0})
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if st, ast, _ := rc.Get(p0); st == StateReady && ast != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	fullMode.Store(true)
+	rc.SyncWindow([]string{p0})
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, ast, _ := rc.Get(p0); ast != nil && !ast.IsFitProxy() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, ast, _ := rc.Get(p0); ast == nil || ast.IsFitProxy() {
+		t.Fatal("FullNeighborMode(true) should auto-upgrade primary p0 to full resolution")
+	}
+	rc.DrainEvicted()
+}

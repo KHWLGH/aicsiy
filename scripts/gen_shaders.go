@@ -14,6 +14,7 @@ package main
 import (
 	"bytes"
 	"compress/flate"
+	"flag"
 	"fmt"
 	"go/ast"
 	"go/format"
@@ -257,6 +258,25 @@ func readFileMust(rel string) string {
 }
 
 func main() {
+	printHDRResolve := flag.Bool("print-hdr-resolve", false, "print compiled hdrResolveDXBC byte literal for patches/mygo-hdr.patch")
+	flag.Parse()
+
+	if *printHDRResolve {
+		code, err := ui.CompileHDRResolveDXBC()
+		if err != nil {
+			log.Fatalf("compile hdrResolveDXBC: %v", err)
+		}
+		fmt.Printf("// hdrResolveDXBC (%d bytes)\nvar hdrResolveDXBC = %s\n", len(code), formatByteSlice(code))
+		return
+	}
+
+	if err := ui.VerifyHDRResolveDXBC(); err != nil {
+		log.Fatalf("verify hdrResolveDXBC failed (run with -print-hdr-resolve to regenerate): %v", err)
+	}
+	if code, err := ui.CompileHDRResolveDXBC(); err == nil && len(code) > 0 {
+		log.Printf("d3d11/hdrResolveDXBC verified (%d B, matches hdrResolveHLSL byte-for-byte)", len(code))
+	}
+
 	editorTargets := []shaderTarget{
 		{
 			specVar:     "prePresentSpec",

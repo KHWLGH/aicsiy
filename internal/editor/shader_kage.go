@@ -29,8 +29,10 @@ var (
 	uPresCropSize   shader.Uniform
 	uPresPixelated  shader.Uniform
 	uPresHQResample shader.Uniform
-	uPresSrcStepX   shader.Uniform
-	uPresSrcStepY   shader.Uniform
+	uPresSrcStepX       shader.Uniform
+	uPresSrcStepY       shader.Uniform
+	uPresHasDisplayLUT  shader.Uniform
+	uPresDisplayLUTSize shader.Uniform
 
 	hdrPresentShader    *shader.Shader
 	uHP_HDRInput        shader.Uniform
@@ -56,8 +58,10 @@ var (
 	uHP_Pixelated       shader.Uniform
 	uHP_HQResample      shader.Uniform
 	uHP_SDRWhiteNits    shader.Uniform
-	uHP_SrcStepX        shader.Uniform
-	uHP_SrcStepY        shader.Uniform
+	uHP_SrcStepX       shader.Uniform
+	uHP_SrcStepY       shader.Uniform
+	uHP_HasDisplayLUT  shader.Uniform
+	uHP_DisplayLUTSize shader.Uniform
 
 	gradeShader        *shader.Shader
 	uHDRInput          shader.Uniform
@@ -132,6 +136,9 @@ var (
 	uSrcScale          shader.Uniform
 	uSrcStepX          shader.Uniform
 	uSrcStepY          shader.Uniform
+	uHasDisplayLUT     shader.Uniform
+	uDisplayLUTSize    shader.Uniform
+	uDisplayLUTRowOff  shader.Uniform
 )
 
 func ensurePresentShader() {
@@ -146,6 +153,8 @@ func ensurePresentShader() {
 		uPresHQResample = presentShader.Uniform("HQResample")
 		uPresSrcStepX = presentShader.Uniform("SrcStepX")
 		uPresSrcStepY = presentShader.Uniform("SrcStepY")
+		uPresHasDisplayLUT = presentShader.Uniform("HasDisplayLUT")
+		uPresDisplayLUTSize = presentShader.Uniform("DisplayLUTSize")
 		presentShaderReady.Store(true)
 	})
 }
@@ -178,6 +187,8 @@ func ensureHDRPresentShader() {
 		uHP_SDRWhiteNits = hdrPresentShader.Uniform("SDRWhiteNits")
 		uHP_SrcStepX = hdrPresentShader.Uniform("SrcStepX")
 		uHP_SrcStepY = hdrPresentShader.Uniform("SrcStepY")
+		uHP_HasDisplayLUT = hdrPresentShader.Uniform("HasDisplayLUT")
+		uHP_DisplayLUTSize = hdrPresentShader.Uniform("DisplayLUTSize")
 		hdrPresentShaderReady.Store(true)
 	})
 }
@@ -257,6 +268,9 @@ func ensureGradeShader() {
 		uSrcScale = gradeShader.Uniform("SrcScale")
 		uSrcStepX = gradeShader.Uniform("SrcStepX")
 		uSrcStepY = gradeShader.Uniform("SrcStepY")
+		uHasDisplayLUT = gradeShader.Uniform("HasDisplayLUT")
+		uDisplayLUTSize = gradeShader.Uniform("DisplayLUTSize")
+		uDisplayLUTRowOff = gradeShader.Uniform("DisplayLUTRowOff")
 		gradeShaderReady.Store(true)
 	})
 }
@@ -311,7 +325,9 @@ func fillPresentKageVals(vals *shader.Values, u presentUniforms) {
 		Float(uPresPixelated, u.pixelated).
 		Float(uPresHQResample, u.hqResample).
 		Vec2(uPresSrcStepX, u.srcStepX[0], u.srcStepX[1]).
-		Vec2(uPresSrcStepY, u.srcStepY[0], u.srcStepY[1])
+		Vec2(uPresSrcStepY, u.srcStepY[0], u.srcStepY[1]).
+		Float(uPresHasDisplayLUT, u.hasDisplayLUT).
+		Float(uPresDisplayLUTSize, u.displayLUTSize)
 }
 
 func fillHDRPresentKageVals(vals *shader.Values, u hdrPresentUniforms) {
@@ -340,7 +356,9 @@ func fillHDRPresentKageVals(vals *shader.Values, u hdrPresentUniforms) {
 		Float(uHP_HQResample, u.hqResample).
 		Float(uHP_SDRWhiteNits, u.sdrWhiteNits).
 		Vec2(uHP_SrcStepX, u.srcStepX[0], u.srcStepX[1]).
-		Vec2(uHP_SrcStepY, u.srcStepY[0], u.srcStepY[1])
+		Vec2(uHP_SrcStepY, u.srcStepY[0], u.srcStepY[1]).
+		Float(uHP_HasDisplayLUT, u.hasDisplayLUT).
+		Float(uHP_DisplayLUTSize, u.displayLUTSize)
 }
 
 func fillGradeKageVals(vals *shader.Values, u gradeUniforms) {
@@ -416,7 +434,10 @@ func fillGradeKageVals(vals *shader.Values, u gradeUniforms) {
 		Float(uSDRWhiteNits, u.sdrWhiteNits).
 		Float(uSrcScale, u.srcScale).
 		Vec2(uSrcStepX, u.srcStepX[0], u.srcStepX[1]).
-		Vec2(uSrcStepY, u.srcStepY[0], u.srcStepY[1])
+		Vec2(uSrcStepY, u.srcStepY[0], u.srcStepY[1]).
+		Float(uHasDisplayLUT, u.hasDisplayLUT).
+		Float(uDisplayLUTSize, u.displayLUTSize).
+		Float(uDisplayLUTRowOff, u.displayLUTRowOff)
 }
 
 // PopulateHDRPresentInputs configures the lightweight HDR viewer presentation shader

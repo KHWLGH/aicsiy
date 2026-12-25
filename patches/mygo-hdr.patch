@@ -1059,12 +1059,14 @@
 +}
 --- /dev/null
 +++ b/internal/gpu/d3d11/hdr_windows.go
-@@ -0,0 +1,457 @@
+@@ -0,0 +1,488 @@
 +//go:build windows
 +
 +package d3d11
 +
 +import (
++	"bytes"
++	"fmt"
 +	"sync/atomic"
 +	"syscall"
 +	"time"
@@ -1105,10 +1107,11 @@
 +
 +// Window scenes blend in extended sRGB, retaining the conventions of UI
 +// materials. Only the final pass converts to linear premultiplied scRGB.
-+// Precompiled DXBC (ps_4_0, entry "main", O3 + IEEE strictness) for:
-+//   Texture2D frame:register(t4);
-+//   float linearChannel(float x){float v=abs(x);return sign(x)*(v<=0.04045?v/12.92:pow((v+0.055)/1.055,2.4));}
-+//   float4 main(float4 pos:SV_Position):SV_Target {float4 c=frame.Load(int3(pos.xy,0)); if(c.a<=0)return 0; float3 rgb=c.rgb/c.a;return float4(float3(linearChannel(rgb.r),linearChannel(rgb.g),linearChannel(rgb.b))*c.a,c.a);}
++// Precompiled DXBC (ps_4_0, entry "main", O3 + IEEE strictness) generated from hdrResolveHLSL.
++const hdrResolveHLSL = `Texture2D frame:register(t4);
++float linearChannel(float x){float v=abs(x);return sign(x)*(v<=0.04045?v/12.92:pow((v+0.055)/1.055,2.4));}
++float4 main(float4 pos:SV_Position):SV_Target {float4 c=frame.Load(int3(pos.xy,0)); if(c.a<=0)return 0; float3 rgb=c.rgb/c.a;return float4(float3(linearChannel(rgb.r),linearChannel(rgb.g),linearChannel(rgb.b))*c.a,c.a);}`
++
 +var hdrResolveDXBC = []byte{
 +	0x44, 0x58, 0x42, 0x43, 0x7d, 0x9c, 0xd7, 0x7d, 0xa0, 0x85, 0xea, 0x29, 0xb0, 0x08, 0x54, 0xff,
 +	0xe4, 0x5b, 0x55, 0x4c, 0x01, 0x00, 0x00, 0x00, 0x80, 0x04, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00,
@@ -1185,6 +1188,30 @@
 +}
 +
 +func resolveCode() ([]byte, error) { return hdrResolveDXBC, nil }
++
++// CompileHDRResolveDXBC compiles hdrResolveHLSL with d3dcompiler_47.dll (ps_4_0,
++// entry "main", O3 + IEEE strictness) for build-time verification and regeneration.
++func CompileHDRResolveDXBC() ([]byte, error) {
++	return compile(hdrResolveHLSL, "main", "ps_4_0")
++}
++
++// EmbeddedHDRResolveDXBC returns a copy of the embedded hdrResolveDXBC bytecode.
++func EmbeddedHDRResolveDXBC() []byte {
++	return append([]byte(nil), hdrResolveDXBC...)
++}
++
++// VerifyHDRResolveDXBC compiles hdrResolveHLSL and verifies that the embedded
++// hdrResolveDXBC matches the compiler output byte-for-byte.
++func VerifyHDRResolveDXBC() error {
++	got, err := CompileHDRResolveDXBC()
++	if err != nil {
++		return err
++	}
++	if !bytes.Equal(got, hdrResolveDXBC) {
++		return fmt.Errorf("d3d11: embedded hdrResolveDXBC (%d B) does not match compiled hdrResolveHLSL (%d B)", len(hdrResolveDXBC), len(got))
++	}
++	return nil
++}
 +
 +func (r *Renderer) ensureHDRShader() bool {
 +	if r.hdr.ps != 0 {
@@ -3481,7 +3508,7 @@
 +}
 --- /dev/null
 +++ b/ui/precompiled_shader_other.go
-@@ -0,0 +1,13 @@
+@@ -0,0 +1,17 @@
 +//go:build !windows
 +
 +package ui
@@ -3495,9 +3522,13 @@
 +func precompiledShaderCompiled(fx *scene.Effect) bool { return fx != nil }
 +
 +func CompileEffectDXBC(string) ([]byte, string, error) { return nil, "", nil }
++
++func CompileHDRResolveDXBC() ([]byte, error) { return nil, nil }
++
++func VerifyHDRResolveDXBC() error { return nil }
 --- /dev/null
 +++ b/ui/precompiled_shader_windows.go
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,53 @@
 +//go:build windows
 +
 +package ui
@@ -3540,6 +3571,16 @@
 +		return nil, "", err
 +	}
 +	return dxbc, gpu.SourceSum(d3d11.EffectSource(hlsl)), nil
++}
++
++// CompileHDRResolveDXBC compiles the D3D11 HDR resolve pixel shader HLSL into DXBC.
++func CompileHDRResolveDXBC() ([]byte, error) {
++	return d3d11.CompileHDRResolveDXBC()
++}
++
++// VerifyHDRResolveDXBC verifies that d3d11's embedded hdrResolveDXBC matches its HLSL source.
++func VerifyHDRResolveDXBC() error {
++	return d3d11.VerifyHDRResolveDXBC()
 +}
 --- a/ui/recorder.go
 +++ b/ui/recorder.go
@@ -3746,3 +3787,1224 @@
  
  package mygo
  
+--- a/internal/gpu/gl/gl.go
++++ b/internal/gpu/gl/gl.go
+@@ -17,6 +17,7 @@ import (
+ 	"fmt"
+ 	"image"
+ 	"os"
++	"slices"
+ 	"strings"
+ 	"unsafe"
+ 	"weak"
+@@ -59,6 +60,10 @@ const (
+ 	glInvalidIndex       = 0xFFFFFFFF
+ 	glStreamDraw         = 0x88E0
+ 	glFloat              = 0x1406
++	glHalfFloat          = 0x140B
++	glUnsignedShort      = 0x1403
++	glRGBA16F            = 0x881A
++	glRGBA16             = 0x805B
+ 	glRGBA32F            = 0x8814
+ 	glUnsignedByte       = 0x1401
+ 	glTexture2D          = 0x0DE1
+@@ -102,8 +107,11 @@ type texture struct {
+ 	// whose luma tex is (scene.SurfaceNV12), or 0.
+ 	chroma    uint32
+ 	w, h      int
++	internal  int32
+ 	gen, ver  uint64
+ 	lastFrame uint64
++	img       weak.Pointer[scene.Image]
++	tracked   bool
+ }
+ 
+ // canvasTexture is the texture a canvas (scene.NewCanvas) is drawn into,
+@@ -135,6 +143,8 @@ type Renderer struct {
+ 	color    texture
+ 	empty    uint32 // a texture to bind where there is none
+ 	images   map[uint64]*texture
++	disposer *scene.ImageDisposer
++	deadBuf  []uint64
+ 	frame    uint64
+ 	// canvases are the textures canvases are drawn into, and canvasTex
+ 	// the names of those textures.
+@@ -224,7 +234,7 @@ func New() (*Renderer, error) {
+ 	if err := load(); err != nil {
+ 		return nil, err
+ 	}
+-	r := &Renderer{images: map[uint64]*texture{}, context: currentContext()}
++	r := &Renderer{images: map[uint64]*texture{}, context: currentContext(), disposer: scene.NewImageDisposer(nil)}
+ 	// Quads reach a pixel out of their shapes, glyphs half a pixel more, as
+ 	// they draw at whole pixels.
+ 	r.diff.Reach = 2
+@@ -235,6 +245,9 @@ func New() (*Renderer, error) {
+ 	return r, nil
+ }
+ 
++// MaxTextureDim returns the active OpenGL context's GL_MAX_TEXTURE_SIZE.
++func (r *Renderer) MaxTextureDim() int { return r.maxSize }
++
+ // init creates the program, buffers and textures in the current context.
+ func (r *Renderer) init() error {
+ 	if !hasContext() {
+@@ -469,6 +482,10 @@ func compile(kind uint32, src string) (uint32, error) {
+ }
+ 
+ func newTexture(internal int32, format uint32, w, h int, pix []byte, stride int) uint32 {
++	return newTextureTyped(internal, format, glUnsignedByte, w, h, pix, stride)
++}
++
++func newTextureTyped(internal int32, format, typ uint32, w, h int, pix []byte, stride int) uint32 {
+ 	var tex uint32
+ 	glGenTextures(1, &tex)
+ 	glBindTexture(glTexture2D, tex)
+@@ -481,7 +498,7 @@ func newTexture(internal int32, format uint32, w, h int, pix []byte, stride int)
+ 		data = unsafe.Pointer(&pix[0])
+ 		unpack(stride, internal)
+ 	}
+-	glTexImage2D(glTexture2D, 0, internal, int32(w), int32(h), 0, format, glUnsignedByte, data)
++	glTexImage2D(glTexture2D, 0, internal, int32(w), int32(h), 0, format, typ, data)
+ 	unpackReset()
+ 	return tex
+ }
+@@ -494,6 +511,10 @@ func unpack(stride int, internal int32) {
+ 		bpp = 1
+ 	case glRG8:
+ 		bpp = 2
++	case glRGBA16F, glRGBA16:
++		bpp = 8
++	case glRGBA32F:
++		bpp = 16
+ 	}
+ 	glPixelStorei(glUnpackAlignment, 1)
+ 	glPixelStorei(glUnpackRowLength, int32(stride/bpp))
+@@ -536,8 +557,39 @@ func (r *Renderer) syncAtlas(t *texture, a *scene.Atlas, internal int32, format
+ 	return nil
+ }
+ 
++func glUploadFormat(gpu16 uint8, es bool) (internal int32, format, typ uint32, bpp int, ok bool) {
++	switch gpu16 {
++	case 1:
++		if es {
++			return 0, 0, 0, 0, false
++		}
++		return glRGBA16F, glRGBA, glHalfFloat, 8, true
++	case 2:
++		if es {
++			return 0, 0, 0, 0, false
++		}
++		return glRGBA16, glRGBA, glUnsignedShort, 8, true
++	default:
++		return glRGBA8, glRGBA, glUnsignedByte, 4, true
++	}
++}
++
++func (r *Renderer) uploadSpec(img *scene.Image) (pix []byte, internal int32, format, typ uint32, bpp int) {
++	pix, gpu16 := img.UploadData()
++	var ok bool
++	internal, format, typ, bpp, ok = glUploadFormat(gpu16, r.es)
++	if !ok {
++		pix = img.Pixels()
++		internal, format, typ, bpp = glRGBA8, glRGBA, glUnsignedByte, 4
++	}
++	if len(pix) < img.W*img.H*bpp {
++		return nil, 0, 0, 0, 0
++	}
++	return pix, internal, format, typ, bpp
++}
++
+ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
+-	if img.W > r.maxSize || img.H > r.maxSize {
++	if img == nil || img.Disposed() || img.W > r.maxSize || img.H > r.maxSize {
+ 		return 0
+ 	}
+ 	if img.Scene != nil {
+@@ -561,26 +613,46 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
+ 		t = nil
+ 	}
+ 	if t == nil {
+-		pix := img.Pixels()
++		if img.Evicted() {
++			return 0
++		}
++		pix, internal, format, typ, bpp := r.uploadSpec(img)
+ 		if pix == nil {
+ 			return 0
+ 		}
+-		t = &texture{tex: newTexture(glRGBA8, glRGBA, img.W, img.H, pix, img.W*4), w: img.W, h: img.H, ver: img.Version()}
++		t = &texture{
++			tex:      newTextureTyped(internal, format, typ, img.W, img.H, pix, img.W*bpp),
++			w:        img.W,
++			h:        img.H,
++			internal: internal,
++			ver:      img.Version(),
++			img:      weak.Make(img),
++			tracked:  true,
++		}
+ 		r.images[img.ID()] = t
++		img.TrackGPU()
+ 		img.Uploaded()
+ 	} else if t.w != img.W || t.h != img.H {
+-		if pix := img.Pixels(); pix != nil {
++		if pix, internal, format, typ, bpp := r.uploadSpec(img); pix != nil {
+ 			glDeleteTextures(1, &t.tex)
+-			t.tex = newTexture(glRGBA8, glRGBA, img.W, img.H, pix, img.W*4)
+-			t.w, t.h, t.ver = img.W, img.H, img.Version()
++			t.tex = newTextureTyped(internal, format, typ, img.W, img.H, pix, img.W*bpp)
++			t.w, t.h, t.internal, t.ver = img.W, img.H, internal, img.Version()
++			t.img, t.tracked = weak.Make(img), true
++			img.TrackGPU()
+ 			img.Uploaded()
+ 		}
+ 	} else if t.ver != img.Version() {
+-		if pix := img.Pixels(); pix != nil {
+-			glBindTexture(glTexture2D, t.tex)
+-			unpack(img.W*4, glRGBA8)
+-			glTexSubImage2D(glTexture2D, 0, 0, 0, int32(img.W), int32(img.H), glRGBA, glUnsignedByte, unsafe.Pointer(&pix[0]))
+-			unpackReset()
++		if pix, internal, format, typ, bpp := r.uploadSpec(img); pix != nil {
++			if t.internal != internal {
++				glDeleteTextures(1, &t.tex)
++				t.tex = newTextureTyped(internal, format, typ, img.W, img.H, pix, img.W*bpp)
++				t.internal = internal
++			} else {
++				glBindTexture(glTexture2D, t.tex)
++				unpack(img.W*bpp, internal)
++				glTexSubImage2D(glTexture2D, 0, 0, 0, int32(img.W), int32(img.H), format, typ, unsafe.Pointer(&pix[0]))
++				unpackReset()
++			}
+ 			t.ver = img.Version()
+ 			img.Uploaded()
+ 		}
+@@ -683,6 +755,9 @@ func (r *Renderer) Render(s *scene.Scene) error {
+ }
+ 
+ func (r *Renderer) draw(s *scene.Scene) error {
++	if r.disposer != nil && r.disposer.HasPending() {
++		r.drainDisposed()
++	}
+ 	r.frame++
+ 	r.used = 0
+ 	glActiveTexture(glTexture0)
+@@ -1292,6 +1367,11 @@ func softwareRenderer(name string) bool {
+ // Release deletes the renderer's objects when its context is current, and
+ // otherwise leaves them to the context, which deletes them with itself.
+ func (r *Renderer) Release() {
++	if r.disposer != nil {
++		r.disposer.Close()
++		r.disposer = nil
++	}
++	r.deadBuf = nil
+ 	r.b.Release()
+ 	if errLoad != nil || currentContext() != r.context {
+ 		r.forget()
+@@ -1362,11 +1442,124 @@ func (r *Renderer) FrameInfo() string {
+ 	return r.b.Summary()
+ }
+ 
++// Idle drains disposed or GC'd image textures and releases transient blur and
++// backdrop render targets when the renderer's GL context is current.
++func (r *Renderer) Idle() {
++	if errLoad != nil || currentContext() != r.context || !hasContext() {
++		return
++	}
++	r.drainDisposed()
++	r.releaseTransientTargets()
++}
++
++// Trim immediately drains disposed textures and frees transient render targets.
++func (r *Renderer) Trim() { r.Idle() }
++
++func (r *Renderer) releaseTransientTargets() {
++	if r.grab.tex != 0 {
++		glDeleteTextures(1, &r.grab.tex)
++		r.grab = texture{}
++	}
++	for i := range r.backdrop {
++		if r.backdrop[i].tex != 0 {
++			glDeleteTextures(1, &r.backdrop[i].tex)
++			r.backdrop[i] = texture{}
++		}
++		if r.backdropFB[i] != 0 {
++			glDeleteFramebuffers(1, &r.backdropFB[i])
++			r.backdropFB[i] = 0
++		}
++	}
++	for i := range r.blurred {
++		r.blurred[i].release()
++	}
++	for i := range r.blurTmp {
++		r.blurTmp[i].release()
++	}
++	r.blurred, r.used = nil, 0
++}
++
++func (r *Renderer) drainDisposed() bool {
++	if r.disposer == nil || r.images == nil || !r.disposer.HasPending() {
++		return false
++	}
++	if errLoad != nil || currentContext() != r.context || !hasContext() {
++		return false
++	}
++	r.deadBuf = r.disposer.Drain(r.deadBuf)
++	freed := false
++	for _, key := range r.deadBuf {
++		if t := r.images[key]; t != nil {
++			glDeleteTextures(1, &t.tex)
++			if t.chroma != 0 {
++				glDeleteTextures(1, &t.chroma)
++			}
++			delete(r.images, key)
++			freed = true
++		}
++	}
++	if cap(r.deadBuf) > 1024 {
++		r.deadBuf = nil
++	} else {
++		r.deadBuf = r.deadBuf[:0]
++	}
++	return freed
++}
++
++const pinnedDropVRAMBudget uint64 = 384 << 20
++
++func glTexVRAMBytes(t *texture) uint64 {
++	if t == nil || t.w <= 0 || t.h <= 0 {
++		return 0
++	}
++	bpp := uint64(4)
++	if t.internal == glRGBA16F || t.internal == glRGBA16 {
++		bpp = 8
++	}
++	return uint64(t.w) * uint64(t.h) * bpp
++}
++
+ // sweep frees the textures of images no frame drew for a while, and
+ // those of canvases gone, or transient and not drawn this frame: render
+ // calls it every 120 frames.
+ func (r *Renderer) sweep() {
++	r.drainDisposed()
++	type pinnedCand struct {
++		key       uint64
++		t         *texture
++		img       *scene.Image
++		lastFrame uint64
++		bytes     uint64
++	}
++	var pinnedBytes uint64
++	var pinnedIdle []pinnedCand
+ 	for key, t := range r.images {
++		if t.chroma == 0 && t.tracked {
++			img := t.img.Value()
++			if img == nil || img.Disposed() {
++				glDeleteTextures(1, &t.tex)
++				delete(r.images, key)
++				continue
++			}
++			if img.DropsAfterUpload() {
++				if img.Evictable() {
++					if r.frame-t.lastFrame > 240 {
++						img.MarkEvicted()
++						glDeleteTextures(1, &t.tex)
++						delete(r.images, key)
++					}
++					continue
++				}
++				sz := glTexVRAMBytes(t)
++				pinnedBytes += sz
++				if r.frame-t.lastFrame > 240 {
++					pinnedIdle = append(pinnedIdle, pinnedCand{
++						key: key, t: t, img: img, lastFrame: t.lastFrame, bytes: sz,
++					})
++				}
++				continue
++			}
++		}
+ 		if r.frame-t.lastFrame > 240 {
+ 			glDeleteTextures(1, &t.tex)
+ 			if t.chroma != 0 {
+@@ -1375,6 +1568,26 @@ func (r *Renderer) sweep() {
+ 			delete(r.images, key)
+ 		}
+ 	}
++	if pinnedBytes > pinnedDropVRAMBudget && len(pinnedIdle) > 0 {
++		slices.SortFunc(pinnedIdle, func(a, b pinnedCand) int {
++			if a.lastFrame < b.lastFrame {
++				return -1
++			}
++			if a.lastFrame > b.lastFrame {
++				return 1
++			}
++			return 0
++		})
++		for _, c := range pinnedIdle {
++			if pinnedBytes <= pinnedDropVRAMBudget {
++				break
++			}
++			c.img.MarkEvicted()
++			glDeleteTextures(1, &c.t.tex)
++			delete(r.images, c.key)
++			pinnedBytes -= c.bytes
++		}
++	}
+ 	for key, t := range r.canvases {
+ 		if c := t.canvas.Value(); c == nil || c.Transient && t.lastFrame != r.frame {
+ 			r.deleteCanvas(t)
+--- a/internal/gpu/metal/metal.go
++++ b/internal/gpu/metal/metal.go
+@@ -17,8 +17,10 @@ import (
+ 	"image"
+ 	"os"
+ 	"runtime"
++	"slices"
+ 	"strings"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 	"unsafe"
+ 	"weak"
+@@ -80,13 +82,16 @@ const (
+ 	pixelFormatR8Unorm    = 10
+ 	pixelFormatRGBA8Unorm = 70
+ 	pixelFormatBGRA8Unorm = 80
++	// pixelFormatRGBA16Unorm holds 16-bit UNORM HDR textures (PQ/HLG).
++	pixelFormatRGBA16Unorm = 110
+ 	// pixelFormatRGBA16Float holds the components of wide colors, which
+ 	// leave 0 to 1.
+ 	pixelFormatRGBA16Float = 115
+ 	pixelFormatRGBA32Float = 125
+ 
+-	// gpuFamilyMac2 is MTLGPUFamilyMac2.
+-	gpuFamilyMac2 = 2002
++	// gpuFamilyApple3 and gpuFamilyMac2 are MTLGPUFamilyApple3 / MTLGPUFamilyMac2.
++	gpuFamilyApple3 = 1003
++	gpuFamilyMac2   = 2002
+ 
+ 	usageShaderRead   = 1
+ 	usageRenderTarget = 4
+@@ -126,6 +131,7 @@ var (
+ 	msgSetSize        func(obj id, sel objc.SEL, s cgSize)
+ 	msgSetRect        func(obj id, sel objc.SEL, r cgRect)
+ 	msgRect           func(obj id, sel objc.SEL) cgRect
++	msgFloat          func(obj id, sel objc.SEL) float64
+ 	msgSetFloat       func(obj id, sel objc.SEL, v float64)
+ 	selMu             sync.Mutex
+ 	selectors         = map[string]objc.SEL{}
+@@ -203,11 +209,13 @@ func load() error {
+ 		cfRunLoopTimerInvalidate = sym(cf, "CFRunLoopTimerInvalidate")
+ 		cfRelease = sym(cf, "CFRelease")
+ 		modes := sym(cf, "kCFRunLoopCommonModes")
+-		// Methods returning structs larger than 16 bytes use another entry
+-		// point on amd64.
++		// Methods returning structs larger than 16 bytes or floating-point
++		// values use other entry points on amd64.
+ 		stret := msgSend
++		fpret := msgSend
+ 		if runtime.GOARCH == "amd64" {
+ 			stret = sym(objcLib, "objc_msgSend_stret")
++			fpret = sym(objcLib, "objc_msgSend_fpret")
+ 		}
+ 		if errLoad != nil {
+ 			return
+@@ -228,6 +236,7 @@ func load() error {
+ 		purego.RegisterFunc(&msgSetSize, msgSend)
+ 		purego.RegisterFunc(&msgSetRect, msgSend)
+ 		purego.RegisterFunc(&msgSetFloat, msgSend)
++		purego.RegisterFunc(&msgFloat, fpret)
+ 		purego.RegisterFunc(&msgRect, stret)
+ 		renderPass = class("MTLRenderPassDescriptor")
+ 		selSetPipeline = sel("setRenderPipelineState:")
+@@ -356,11 +365,14 @@ type texture struct {
+ 	chroma    id
+ 	cv        [2]uintptr
+ 	w, h      int
++	format    uint
+ 	gen, ver  uint64
+ 	lastFrame uint64
+ 	// gpu marks an image's texture that its GPUSource gave, which shows
+ 	// memory of its own (an IOSurface): never one to upload pixels into.
+-	gpu bool
++	gpu     bool
++	img     weak.Pointer[scene.Image]
++	tracked bool
+ }
+ 
+ // drawState is what drawing scenes into a target keeps from frame to
+@@ -443,9 +455,12 @@ type Renderer struct {
+ 	cur     *formatState
+ 	// wide tells that frames show the colors of scenes outside the sRGB
+ 	// gamut, and layerWide that the layer's drawables hold them; wideErr
+-	// is why they cannot.
++	// is why they cannot. edrForced keeps wide/EDR enabled across frames
++	// after FloatCanvas until DisableFloatCanvas.
+ 	wide, layerWide bool
++	edrForced       bool
+ 	wideErr         error
++	maxTexDim       int
+ 	// layer is the CAMetalLayer in superlayer, the view's.
+ 	layer, superlayer id
+ 	w, h              int
+@@ -466,11 +481,15 @@ type Renderer struct {
+ 	fetched func()
+ 	wake    func()
+ 
+-	mask   texture
+-	color  texture
+-	empty  id // a texture to bind where there is none
+-	images map[uint64]*texture
+-	video  videoState
++	mask           texture
++	color          texture
++	empty          id // a texture to bind where there is none
++	images         map[uint64]*texture
++	disposer       *scene.ImageDisposer
++	deadBuf        []uint64
++	drainScheduled atomic.Bool
++	postAtomic     atomic.Pointer[func(func())]
++	video          videoState
+ 	// canvases are the textures canvases are drawn into.
+ 	canvases map[uint64]*canvasTexture
+ 	// blurred are the textures of the images the frame draws blurred
+@@ -596,6 +615,7 @@ func newRenderer() (r *Renderer, err error) {
+ 		return nil, err
+ 	}
+ 	r = &Renderer{images: map[uint64]*texture{}}
++	r.disposer = scene.NewImageDisposer(r.onImageDisposed)
+ 	// The GPU's quads reach a pixel out of their shapes, glyphs half a
+ 	// pixel more, as they draw at whole pixels.
+ 	r.diff.Reach = 2
+@@ -624,9 +644,22 @@ func (r *Renderer) init() (err error) {
+ 	// a frame drawn while two of them compiled (#1566). GPUs older than
+ 	// the Mac2 family keep to the general pipeline, from the first frame.
+ 	r.canSpecialize = respondsTo(r.device, "supportsFamily:") && byte(send(r.device, "supportsFamily:", gpuFamilyMac2)) != 0
++	r.maxTexDim = 8192
++	if r.canSpecialize || (respondsTo(r.device, "supportsFamily:") && byte(send(r.device, "supportsFamily:", gpuFamilyApple3)) != 0) {
++		r.maxTexDim = 16384
++	}
+ 	return nil
+ }
+ 
++// MaxTextureDim returns the guaranteed maximum 2D texture dimension for the
++// active Metal GPU family (16384 on Mac2/Apple3+, 8192 on older GPUs).
++func (r *Renderer) MaxTextureDim() int {
++	if r.maxTexDim > 0 {
++		return r.maxTexDim
++	}
++	return 8192
++}
++
+ // initGPU makes what only drawing on the GPU needs. A window presenting
+ // CPU frames needs the device and layer alone: neither a command queue
+ // nor shaders, samplers and textures.
+@@ -717,6 +750,9 @@ func (r *Renderer) makePipelines(f *formatState) (err error) {
+ // colors, into drawables of BGRA8, as without; and reports whether they
+ // do. The pipelines drawing the wide colors are made the first time.
+ func (r *Renderer) SetWide(on bool) bool {
++	if r.edrForced {
++		on = true
++	}
+ 	f := &r.formats[1]
+ 	if on && f.pipeline == 0 && r.wideErr == nil {
+ 		r.wideErr = errors.New("metal: no extended sRGB color space")
+@@ -731,6 +767,48 @@ func (r *Renderer) SetWide(on bool) bool {
+ 	return r.wide
+ }
+ 
++// FloatCanvas enables Metal's RGBA16Float + extendedSRGB EDR drawable pipeline
++// and reports (floatEnabled, displaySupportsEDR).
++func (r *Renderer) FloatCanvas() (bool, bool) {
++	r.edrForced = true
++	if !r.SetWide(true) {
++		r.edrForced = false
++		return false, false
++	}
++	return true, r.displayEDR()
++}
++
++// DisableFloatCanvas releases the forced RGBA16Float EDR override so normal
++// scenes return to BGRA8 drawables on the next frame.
++func (r *Renderer) DisableFloatCanvas() {
++	if !r.edrForced {
++		return
++	}
++	r.edrForced = false
++	r.SetWide(false)
++}
++
++func (r *Renderer) displayEDR() bool {
++	if runtime.GOOS == "ios" {
++		return false
++	}
++	var edr bool
++	pool(func() {
++		nsScreen := class("NSScreen")
++		if nsScreen == 0 {
++			return
++		}
++		scr := send(nsScreen, "mainScreen")
++		if scr == 0 {
++			return
++		}
++		if respondsTo(scr, "maximumExtendedDynamicRangeColorComponentValue") {
++			edr = msgFloat(scr, sel("maximumExtendedDynamicRangeColorComponentValue")) > 1.001
++		}
++	})
++	return edr
++}
++
+ // setLayerWide has the layer's drawables hold the colors outside the sRGB
+ // gamut, or not, and reports whether that changed: the system makes
+ // others, which hold no frame drawn in memory.
+@@ -747,6 +825,13 @@ func (r *Renderer) setLayerWide(on bool) (changed bool) {
+ 	send(tx, "setDisableActions:", 1)
+ 	send(r.layer, "setPixelFormat:", format)
+ 	send(r.layer, "setColorspace:", space)
++	if runtime.GOOS != "ios" && respondsTo(r.layer, "setWantsExtendedDynamicRangeContent:") {
++		edr := uintptr(0)
++		if on {
++			edr = 1
++		}
++		send(r.layer, "setWantsExtendedDynamicRangeContent:", edr)
++	}
+ 	send(tx, "commit")
+ 	r.layerWide = on
+ 	return true
+@@ -1040,9 +1125,23 @@ func (r *Renderer) syncAtlas(t *texture, a *scene.Atlas, format uint) error {
+ 	return nil
+ }
+ 
++func metalUploadFormat(gpu16 uint8) (uint, int) {
++	switch gpu16 {
++	case 1:
++		return pixelFormatRGBA16Float, 8
++	case 2:
++		return pixelFormatRGBA16Unorm, 8
++	default:
++		return pixelFormatRGBA8Unorm, 4
++	}
++}
++
+ // imageTexture returns the texture of an image, uploading it when new or
+ // changed.
+ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
++	if img == nil || img.Disposed() {
++		return 0
++	}
+ 	if img.Scene != nil {
+ 		// A canvas, drawn before the scene showing it.
+ 		if c := r.canvases[img.ID()]; c != nil {
+@@ -1068,33 +1167,58 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
+ 		t = nil
+ 	}
+ 	if t == nil {
+-		pix := img.Pixels()
++		if img.Evicted() {
++			return 0
++		}
++		pix, gpu16 := img.UploadData()
+ 		if pix == nil {
+ 			return 0
+ 		}
+-		tex := r.newTexture(img.W, img.H, pixelFormatRGBA8Unorm, usageShaderRead, pix, img.W*4)
++		format, bpp := metalUploadFormat(gpu16)
++		if len(pix) < img.W*img.H*bpp {
++			return 0
++		}
++		tex := r.newTexture(img.W, img.H, format, usageShaderRead, pix, img.W*bpp)
+ 		if tex == 0 {
+ 			return 0
+ 		}
+-		t = &texture{tex: tex, w: img.W, h: img.H, ver: img.Version()}
++		t = &texture{tex: tex, w: img.W, h: img.H, format: format, ver: img.Version(), img: weak.Make(img), tracked: true}
+ 		r.images[img.ID()] = t
++		img.TrackGPU()
+ 		img.Uploaded()
+ 	} else if t.w != img.W || t.h != img.H {
+-		if pix := img.Pixels(); pix != nil {
+-			tex := r.newTexture(img.W, img.H, pixelFormatRGBA8Unorm, usageShaderRead, pix, img.W*4)
+-			if tex == 0 {
+-				return 0
++		if pix, gpu16 := img.UploadData(); pix != nil {
++			format, bpp := metalUploadFormat(gpu16)
++			if len(pix) >= img.W*img.H*bpp {
++				tex := r.newTexture(img.W, img.H, format, usageShaderRead, pix, img.W*bpp)
++				if tex == 0 {
++					return 0
++				}
++				release(&t.tex)
++				t.tex, t.w, t.h, t.format, t.ver = tex, img.W, img.H, format, img.Version()
++				t.img, t.tracked = weak.Make(img), true
++				img.TrackGPU()
++				img.Uploaded()
+ 			}
+-			release(&t.tex)
+-			t.tex, t.w, t.h, t.ver = tex, img.W, img.H, img.Version()
+-			img.Uploaded()
+ 		}
+ 	} else if t.ver != img.Version() {
+-		if pix := img.Pixels(); pix != nil {
+-			r.waitLast() // frames in flight read this texture
+-			msgReplaceRegion(t.tex, sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), mtlRegion{W: uint(img.W), H: uint(img.H), D: 1}, 0, unsafe.Pointer(&pix[0]), uint(img.W*4))
+-			t.ver = img.Version()
+-			img.Uploaded()
++		if pix, gpu16 := img.UploadData(); pix != nil {
++			format, bpp := metalUploadFormat(gpu16)
++			if len(pix) >= img.W*img.H*bpp {
++				if t.format != format {
++					tex := r.newTexture(img.W, img.H, format, usageShaderRead, pix, img.W*bpp)
++					if tex == 0 {
++						return 0
++					}
++					release(&t.tex)
++					t.tex, t.format = tex, format
++				} else {
++					r.waitLast() // frames in flight read this texture
++					msgReplaceRegion(t.tex, sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), mtlRegion{W: uint(img.W), H: uint(img.H), D: 1}, 0, unsafe.Pointer(&pix[0]), uint(img.W*bpp))
++				}
++				t.ver = img.Version()
++				img.Uploaded()
++			}
+ 		}
+ 	}
+ 	t.lastFrame = r.frame
+@@ -1195,6 +1319,9 @@ func (r *Renderer) prepare(s *scene.Scene) (cb id, built *scene.Scene, err error
+ 	if r.err != nil {
+ 		return 0, nil, r.err
+ 	}
++	if r.disposer != nil && r.disposer.HasPending() {
++		r.drainDisposed()
++	}
+ 	r.frame++
+ 	if err := r.syncAtlas(&r.mask, s.MaskAtlas, pixelFormatR8Unorm); err != nil {
+ 		return 0, nil, err
+@@ -1976,12 +2103,42 @@ func (r *Renderer) fit(w, h int, scale float64) (changed bool) {
+ 	return true
+ }
+ 
++func (r *Renderer) releaseScratchTargets() {
++	for i := range r.blurred {
++		release(&r.blurred[i].tex)
++	}
++	r.blurred, r.used = nil, 0
++	for i := range r.blurTmp {
++		release(&r.blurTmp[i].tex)
++		r.blurTmp[i] = texture{}
++	}
++	for i := range r.formats {
++		for j := range r.formats[i].backdrop {
++			release(&r.formats[i].backdrop[j].tex)
++			r.formats[i].backdrop[j] = texture{}
++		}
++	}
++}
++
+ // releaseTextures frees what the GPU's frames use, once the window is
+-// idle. The next frame makes them again, uploading the atlases whole.
++// idle, while preserving active non-evictable DropOnUpload photo textures
++// whose CPU pixels were already released after upload.
+ func (r *Renderer) releaseTextures() {
++	r.drainDisposed()
+ 	release(&r.mask.tex)
+ 	release(&r.color.tex)
+ 	for key, t := range r.images {
++		if t.tracked && t.chroma == 0 && t.cv == [2]uintptr{} && !t.gpu {
++			img := t.img.Value()
++			if img != nil && !img.Disposed() && img.DropsAfterUpload() {
++				if img.Evictable() {
++					img.MarkEvicted()
++					r.dropTexture(t)
++					delete(r.images, key)
++				}
++				continue
++			}
++		}
+ 		r.dropTexture(t)
+ 		delete(r.images, key)
+ 	}
+@@ -1991,23 +2148,98 @@ func (r *Renderer) releaseTextures() {
+ 		delete(r.canvases, key)
+ 	}
+ 	r.drawState.release()
+-	for i := range r.blurred {
+-		release(&r.blurred[i].tex)
+-	}
+-	r.blurred, r.used = nil, 0
+-	for i := range r.blurTmp {
+-		release(&r.blurTmp[i].tex)
+-		r.blurTmp[i] = texture{}
++	r.releaseScratchTargets()
++	r.b.Release()
++	r.b.Classes = r.canSpecialize
++	r.b.Opaque = true // Release empties the builder
++}
++
++// releaseAllTextures releases every texture owned by the renderer on shutdown.
++func (r *Renderer) releaseAllTextures() {
++	release(&r.mask.tex)
++	release(&r.color.tex)
++	for key, t := range r.images {
++		r.dropTexture(t)
++		delete(r.images, key)
+ 	}
+-	for i := range r.formats {
+-		for j := range r.formats[i].backdrop {
+-			release(&r.formats[i].backdrop[j].tex)
+-			r.formats[i].backdrop[j] = texture{}
+-		}
++	for key, t := range r.canvases {
++		release(&t.tex)
++		t.drawState.release()
++		delete(r.canvases, key)
+ 	}
++	r.drawState.release()
++	r.releaseScratchTargets()
+ 	r.b.Release()
+ 	r.b.Classes = r.canSpecialize
+-	r.b.Opaque = true // Release empties the builder
++	r.b.Opaque = true
++}
++
++// Idle drains disposed or GC'd image textures and releases idle transient
++// scratch targets without disturbing active DropOnUpload photo textures.
++func (r *Renderer) Idle() {
++	if r.device == 0 || r.images == nil {
++		return
++	}
++	pool(func() {
++		r.drainDisposed()
++		if r.pending.cb == 0 {
++			r.releaseScratchTargets()
++		}
++	})
++}
++
++// Trim immediately drains disposed textures and trims Metal drawables and
++// idle scratch targets while keeping pinned DropOnUpload textures resident.
++func (r *Renderer) Trim() {
++	if r.device == 0 {
++		return
++	}
++	pool(func() {
++		r.drainDisposed()
++	})
++	r.trim()
++}
++
++func (r *Renderer) onImageDisposed() {
++	p := r.postAtomic.Load()
++	if p == nil || *p == nil {
++		return
++	}
++	if !r.drainScheduled.CompareAndSwap(false, true) {
++		return
++	}
++	(*p)(r.drainDisposedIdle)
++}
++
++func (r *Renderer) drainDisposedIdle() {
++	r.drainScheduled.Store(false)
++	if r.device == 0 || r.images == nil {
++		return
++	}
++	pool(func() {
++		r.drainDisposed()
++	})
++}
++
++func (r *Renderer) drainDisposed() bool {
++	if r.disposer == nil || r.images == nil || !r.disposer.HasPending() {
++		return false
++	}
++	r.deadBuf = r.disposer.Drain(r.deadBuf)
++	freed := false
++	for _, key := range r.deadBuf {
++		if t := r.images[key]; t != nil {
++			r.dropTexture(t)
++			delete(r.images, key)
++			freed = true
++		}
++	}
++	if cap(r.deadBuf) > 1024 {
++		r.deadBuf = nil
++	} else {
++		r.deadBuf = r.deadBuf[:0]
++	}
++	return freed
+ }
+ 
+ // trimAfter is how long a window draws nothing before its spare drawables
+@@ -2111,6 +2343,12 @@ func (r *Renderer) renderOffscreen(s *scene.Scene) (pix []byte, err error) {
+ 
+ // Release frees the renderer's GPU objects and takes its layer out.
+ func (r *Renderer) Release() {
++	r.postAtomic.Store(nil)
++	if r.disposer != nil {
++		r.disposer.Close()
++		r.disposer = nil
++	}
++	r.deadBuf = nil
+ 	pool(r.dropPending)
+ 	r.pre.stop()
+ 	r.b.Release()
+@@ -2131,7 +2369,7 @@ func (r *Renderer) Release() {
+ 			send(tx, "commit")
+ 			release(&r.layer)
+ 		}
+-		r.releaseTextures()
++		r.releaseAllTextures()
+ 		r.releaseVideo()
+ 		r.ages.Reset()
+ 		release(&r.empty)
+@@ -2184,15 +2422,84 @@ func (r *Renderer) sweepIfDue() {
+ 	}
+ }
+ 
++const pinnedDropVRAMBudget uint64 = 384 << 20
++
++func metalTexVRAMBytes(t *texture) uint64 {
++	if t == nil || t.w <= 0 || t.h <= 0 {
++		return 0
++	}
++	bpp := uint64(4)
++	if t.format == pixelFormatRGBA16Float || t.format == pixelFormatRGBA16Unorm {
++		bpp = 8
++	}
++	return uint64(t.w) * uint64(t.h) * bpp
++}
++
+ // sweep frees the textures of images no frame drew for a while, and
+ // those of canvases gone, or transient and not drawn this frame.
+ func (r *Renderer) sweep() {
++	r.drainDisposed()
++	type pinnedCand struct {
++		key       uint64
++		t         *texture
++		img       *scene.Image
++		lastFrame uint64
++		bytes     uint64
++	}
++	var pinnedBytes uint64
++	var pinnedIdle []pinnedCand
+ 	for key, t := range r.images {
++		if t.tracked && t.chroma == 0 && t.cv == [2]uintptr{} && !t.gpu {
++			img := t.img.Value()
++			if img == nil || img.Disposed() {
++				r.dropTexture(t)
++				delete(r.images, key)
++				continue
++			}
++			if img.DropsAfterUpload() {
++				if img.Evictable() {
++					if r.frame-t.lastFrame > 240 {
++						img.MarkEvicted()
++						r.dropTexture(t)
++						delete(r.images, key)
++					}
++					continue
++				}
++				sz := metalTexVRAMBytes(t)
++				pinnedBytes += sz
++				if r.frame-t.lastFrame > 240 {
++					pinnedIdle = append(pinnedIdle, pinnedCand{
++						key: key, t: t, img: img, lastFrame: t.lastFrame, bytes: sz,
++					})
++				}
++				continue
++			}
++		}
+ 		if r.frame-t.lastFrame > 240 {
+ 			r.dropTexture(t)
+ 			delete(r.images, key)
+ 		}
+ 	}
++	if pinnedBytes > pinnedDropVRAMBudget && len(pinnedIdle) > 0 {
++		slices.SortFunc(pinnedIdle, func(a, b pinnedCand) int {
++			if a.lastFrame < b.lastFrame {
++				return -1
++			}
++			if a.lastFrame > b.lastFrame {
++				return 1
++			}
++			return 0
++		})
++		for _, c := range pinnedIdle {
++			if pinnedBytes <= pinnedDropVRAMBudget {
++				break
++			}
++			c.img.MarkEvicted()
++			r.dropTexture(c.t)
++			delete(r.images, c.key)
++			pinnedBytes -= c.bytes
++		}
++	}
+ 	for key, t := range r.canvases {
+ 		if c := t.canvas.Value(); c == nil || c.Transient && t.lastFrame != r.frame {
+ 			release(&t.tex)
+--- a/internal/gpu/metal/present.go
++++ b/internal/gpu/metal/present.go
+@@ -175,6 +175,14 @@ type pendingFrame struct {
+ // post. Without it, frames wait for their drawable.
+ func (r *Renderer) SetPost(post func(func())) {
+ 	r.post = post
++	if post != nil {
++		p := post
++		r.postAtomic.Store(&p)
++	} else {
++		r.postAtomic.Store(nil)
++		r.fetched = nil
++		return
++	}
+ 	finish := func() {
+ 		pool(func() {
+ 			// A frame not paced may have drawn the frame pending this was
+--- a/internal/shaderir/glsl/fragment.go
++++ b/internal/shaderir/glsl/fragment.go
+@@ -86,6 +86,51 @@ func Fragment(p *shaderir.Program, name string, o Options) string {
+ 	}
+ 	for _, f := range funcs {
+ 		lines = append(lines, "")
++		if texIdx, sizesIdx, ok := hwImageSampleIndex(lib, f); ok {
++			sig := strings.TrimSuffix(c.function(lib, f, true)[0], ";")
++			const swizzle = "xyzw"
++			flipComp := ""
++			if o.FlipRows != "" {
++				flipComp = fmt.Sprintf("%s.%c", o.FlipRows, swizzle[texIdx])
++			}
++			if texIdx < 2 {
++				lines = append(lines,
++					sig+" {",
++					fmt.Sprintf("\tvec2 lim = max(U%d[%d], vec2(1.0, 1.0));", sizesIdx, texIdx),
++					"\tvec2 p = l0;",
++				)
++				if flipComp != "" {
++					lines = append(lines,
++						fmt.Sprintf("\tif (%s > 0) {", flipComp),
++						fmt.Sprintf("\t\tp.y = float(%s) - p.y;", flipComp),
++						"\t}",
++					)
++				}
++				lines = append(lines,
++					fmt.Sprintf("\treturn textureLod(T%d, p / lim, 0.0);", texIdx),
++					"}",
++				)
++			} else {
++				lines = append(lines,
++					sig+" {",
++					fmt.Sprintf("\tvec2 dim = max(vec2(textureSize(T%d, 0)), vec2(1.0, 1.0));", texIdx),
++					fmt.Sprintf("\tvec2 lim = max(U%d[%d], vec2(1.0, 1.0));", sizesIdx, texIdx),
++					"\tvec2 p = clamp(l0, vec2(0.5, 0.5), max(lim - vec2(0.5, 0.5), vec2(0.5, 0.5)));",
++				)
++				if flipComp != "" {
++					lines = append(lines,
++						fmt.Sprintf("\tif (%s > 0) {", flipComp),
++						fmt.Sprintf("\t\tp.y = float(%s) - p.y;", flipComp),
++						"\t}",
++					)
++				}
++				lines = append(lines,
++					fmt.Sprintf("\treturn textureLod(T%d, p / dim, 0.0);", texIdx),
++					"}",
++				)
++			}
++			continue
++		}
+ 		lines = append(lines, c.function(lib, f, false)...)
+ 	}
+ 
+@@ -115,3 +160,23 @@ func Fragment(p *shaderir.Program, name string, o Options) string {
+ 	ls = regexp.MustCompile(`\n\n+`).ReplaceAllString(ls, "\n\n")
+ 	return strings.TrimSpace(ls) + "\n"
+ }
++
++// hwImageSampleIndex detects MyGo's bridge image0Sample..image3Sample helpers so OpenGL
++// executes a single hardware TMU textureLod instead of 4 manual texelFetch calls.
++func hwImageSampleIndex(lib *shaderir.Program, f *shaderir.Func) (int, int, bool) {
++	if len(f.Name) != len("image0Sample") || !strings.HasPrefix(f.Name, "image") || !strings.HasSuffix(f.Name, "Sample") {
++		return 0, 0, false
++	}
++	idx := int(f.Name[5] - '0')
++	if idx < 0 || idx >= lib.TextureCount || idx > 3 {
++		return 0, 0, false
++	}
++	if len(f.InParams) != 1 || f.InParams[0].Main != shaderir.Vec2 || len(f.OutParams) != 0 || f.Return.Main != shaderir.Vec4 {
++		return 0, 0, false
++	}
++	sizesIdx := slices.Index(lib.UniformNames, "__imageSizes")
++	if sizesIdx < 0 {
++		return 0, 0, false
++	}
++	return idx, sizesIdx, true
++}
+--- a/internal/shaderir/msl/fragment.go
++++ b/internal/shaderir/msl/fragment.go
+@@ -44,6 +44,7 @@ func Fragment(p *shaderir.Program, name string, instance string) string {
+ 
+ 	var lines []string
+ 	lines = append(lines, strings.Split(Prelude(), "\n")...)
++	lines = append(lines, "", "constexpr sampler __hwLinearSampler(coord::normalized, filter::linear, address::clamp_to_edge);")
+ 	lines = append(lines, "", "{{.Structs}}")
+ 	if len(lib.Uniforms) > 0 {
+ 		lines = append(lines, "", "struct Uniforms {")
+@@ -58,6 +59,26 @@ func Fragment(p *shaderir.Program, name string, instance string) string {
+ 	}
+ 	for _, f := range funcs {
+ 		lines = append(lines, "")
++		if texIdx, sizesIdx, ok := hwImageSampleIndex(lib, f); ok {
++			sig := strings.TrimSuffix(c.function(lib, f, true)[0], ";")
++			if texIdx < 2 {
++				lines = append(lines,
++					sig+" {",
++					fmt.Sprintf("\treturn T%d.sample(__hwLinearSampler, l0 / max(uniforms.U%d[%d], float2(1.0f, 1.0f)), level(0.0f));", texIdx, sizesIdx, texIdx),
++					"}",
++				)
++			} else {
++				lines = append(lines,
++					sig+" {",
++					fmt.Sprintf("\tfloat2 dim = max(float2(float(T%d.get_width()), float(T%d.get_height())), float2(1.0f, 1.0f));", texIdx, texIdx),
++					fmt.Sprintf("\tfloat2 lim = max(uniforms.U%d[%d], float2(1.0f, 1.0f));", sizesIdx, texIdx),
++					"\tfloat2 p = clamp(l0, float2(0.5f, 0.5f), max(lim - float2(0.5f, 0.5f), float2(0.5f, 0.5f)));",
++					fmt.Sprintf("\treturn T%d.sample(__hwLinearSampler, p / dim, level(0.0f));", texIdx),
++					"}",
++				)
++			}
++			continue
++		}
+ 		lines = append(lines, c.function(lib, f, false)...)
+ 	}
+ 
+@@ -97,3 +118,23 @@ func Fragment(p *shaderir.Program, name string, instance string) string {
+ 	ls = regexp.MustCompile(`\n\n+`).ReplaceAllString(ls, "\n\n")
+ 	return strings.TrimSpace(ls) + "\n"
+ }
++
++// hwImageSampleIndex detects MyGo's bridge image0Sample..image3Sample helpers so Metal
++// executes a single hardware TMU texture2d::sample instead of 4 manual texel reads.
++func hwImageSampleIndex(lib *shaderir.Program, f *shaderir.Func) (int, int, bool) {
++	if len(f.Name) != len("image0Sample") || !strings.HasPrefix(f.Name, "image") || !strings.HasSuffix(f.Name, "Sample") {
++		return 0, 0, false
++	}
++	idx := int(f.Name[5] - '0')
++	if idx < 0 || idx >= lib.TextureCount || idx > 3 {
++		return 0, 0, false
++	}
++	if len(f.InParams) != 1 || f.InParams[0].Main != shaderir.Vec2 || len(f.OutParams) != 0 || f.Return.Main != shaderir.Vec4 {
++		return 0, 0, false
++	}
++	sizesIdx := slices.Index(lib.UniformNames, "__imageSizes")
++	if sizesIdx < 0 {
++		return 0, 0, false
++	}
++	return idx, sizesIdx, true
++}
+--- a/internal/svg/svg.go
++++ b/internal/svg/svg.go
+@@ -16,6 +16,7 @@ package svg
+ import (
+ 	"image"
+ 	"image/color"
++	"math"
+ 	"slices"
+ 	"strings"
+ 	"sync"
+@@ -157,14 +158,47 @@ func (d *Doc) DrawRotated(dst *image.RGBA, o Options, w, h, degrees float64) {
+ 	d.draw(dst, &o, m.mul(viewBoxTransform(d.view, d.par, w, h)))
+ }
+ 
++// DrawRegion draws the sub-rectangle [vx, vx+vw]×[vy, vy+vh] of the document
++// laid out in a docW×docH viewport into dst, without re-parsing the SVG.
++func (d *Doc) DrawRegion(dst *image.RGBA, o Options, vx, vy, vw, vh, docW, docH float64) {
++	b := dst.Bounds()
++	w, h := b.Dx(), b.Dy()
++	if w <= 0 || h <= 0 || vw <= 0 || vh <= 0 || docW <= 0 || docH <= 0 {
++		return
++	}
++	a := d.par
++	if o.Stretch {
++		a = aspect{none: true}
++	}
++	sx := float64(w) / vw
++	sy := float64(h) / vh
++	outer := scaling(sx, sy).mul(translate(-vx, -vy))
++	inner := viewBoxTransform(d.view, a, docW, docH)
++	clip := image.Rect(
++		int(math.Floor((0-vx)*sx)),
++		int(math.Floor((0-vy)*sy)),
++		int(math.Ceil((docW-vx)*sx)),
++		int(math.Ceil((docH-vy)*sy)),
++	).Intersect(image.Rect(0, 0, w, h))
++	if clip.Empty() {
++		return
++	}
++	d.drawClipped(dst, &o, outer.mul(inner), clip)
++}
++
+ func (d *Doc) draw(dst *image.RGBA, o *Options, m matrix) {
++	b := dst.Bounds()
++	d.drawClipped(dst, o, m, image.Rect(0, 0, b.Dx(), b.Dy()))
++}
++
++func (d *Doc) drawClipped(dst *image.RGBA, o *Options, m matrix, clip image.Rectangle) {
+ 	b := dst.Bounds()
+ 	w, h := b.Dx(), b.Dy()
+ 	root := d.root
+ 	if o.Dark && d.dark != nil {
+ 		root = d.dark
+ 	}
+-	if w <= 0 || h <= 0 || root == nil {
++	if w <= 0 || h <= 0 || root == nil || clip.Empty() {
+ 		return
+ 	}
+ 	r := renderers.Get().(*renderer)
+@@ -179,7 +213,7 @@ func (d *Doc) draw(dst *image.RGBA, o *Options, m matrix) {
+ 	l := r.layer()
+ 	defer r.release(l)
+ 	r.node(root, m, l, 1)
+-	dr := l.dirty
++	dr := l.dirty.Intersect(clip)
+ 	for y := dr.Min.Y; y < dr.Max.Y; y++ {
+ 		src := l.pix[(y*w+dr.Min.X)*4 : (y*w+dr.Max.X)*4]
+ 		out := dst.Pix[dst.PixOffset(b.Min.X+dr.Min.X, b.Min.Y+y):]
+--- a/ui/gpu_linux.go
++++ b/ui/gpu_linux.go
+@@ -39,3 +39,15 @@ func (r *areaRenderer) Render(s *scene.Scene) error {
+ 	gl.MakeAreaCurrent(r.area)
+ 	return r.Renderer.Render(s)
+ }
++
++func (r *areaRenderer) Idle() {
++	if gl.MakeAreaCurrent(r.area) {
++		r.Renderer.Idle()
++	}
++}
++
++func (r *areaRenderer) Trim() {
++	if gl.MakeAreaCurrent(r.area) {
++		r.Renderer.Trim()
++	}
++}
+--- a/ui/svg.go
++++ b/ui/svg.go
+@@ -287,6 +287,22 @@ func (s *SVG) Image(w, h int, current color.Color) *image.RGBA {
+ 	return img
+ }
+ 
++// ImageRegion draws the sub-rectangle [vx, vx+vw]×[vy, vy+vh] of the SVG
++// laid out in a docW×docH viewport into a w×h RGBA image, reusing s's
++// already-parsed document without re-parsing XML or CSS.
++func (s *SVG) ImageRegion(w, h int, vx, vy, vw, vh, docW, docH float64, current color.Color) *image.RGBA {
++	img := image.NewRGBA(image.Rect(0, 0, max(w, 0), max(h, 0)))
++	if s == nil || w <= 0 || h <= 0 || vw <= 0 || vh <= 0 || docW <= 0 || docH <= 0 {
++		return img
++	}
++	cur := color.NRGBA{A: 255}
++	if current != nil {
++		cur = color.NRGBAModel.Convert(current).(color.NRGBA)
++	}
++	s.doc.DrawRegion(img, s.options(cur, s.darkIn(false), text.Shared()), vx, vy, vw, vh, docW, docH)
++	return img
++}
++
+ func (s *SVG) imageSize() (float32, float32) {
+ 	if s == nil {
+ 		return 0, 0

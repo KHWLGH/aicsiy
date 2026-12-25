@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"hash/fnv"
 	"image"
 	"math"
 	"runtime"
@@ -13,6 +14,14 @@ import (
 
 	"github.com/egoist/mygo/ui"
 )
+
+func displaySDRWhiteNits() float32 {
+	if runtime.GOOS == "darwin" {
+		// Metal extendedSRGB defines 1.0 == SDR white (unlike Windows scRGB where 1.0 == 80 nits).
+		return 80.0
+	}
+	return radiance.DisplaySDRWhiteNits()
+}
 
 var (
 	presentShaderOnce     sync.Once
@@ -64,15 +73,17 @@ func PrecompileShaders() {
 const MaxGPUSpotHeals = 8
 
 type presentUniforms struct {
-	rotSteps   float32
-	flipH      float32
-	flipV      float32
-	cropOrigin [2]float32
-	cropSize   [2]float32
-	pixelated  float32
-	hqResample float32
-	srcStepX   [2]float32
-	srcStepY   [2]float32
+	rotSteps       float32
+	flipH          float32
+	flipV          float32
+	cropOrigin     [2]float32
+	cropSize       [2]float32
+	pixelated      float32
+	hqResample     float32
+	srcStepX       [2]float32
+	srcStepY       [2]float32
+	hasDisplayLUT  float32
+	displayLUTSize float32
 }
 
 type hdrPresentUniforms struct {
@@ -101,6 +112,8 @@ type hdrPresentUniforms struct {
 	sdrWhiteNits    float32
 	srcStepX        [2]float32
 	srcStepY        [2]float32
+	hasDisplayLUT   float32
+	displayLUTSize  float32
 }
 
 type gradeUniforms struct {
@@ -169,6 +182,19 @@ type gradeUniforms struct {
 	srcScale          float32
 	srcStepX          [2]float32
 	srcStepY          [2]float32
+	hasDisplayLUT     float32
+	displayLUTSize    float32
+	displayLUTRowOff  float32
+}
+
+type combinedLUTKey struct {
+	lutPath  string
+	lutObj   *CubeLUT3D
+	lutN     int
+	dispHash uint64
+	dispW    int
+	dispH    int
+	dispGrid int
 }
 
 // GPUGrader holds pre-allocated zero-allocation uniform Values and cached Curve / 3D LUT textures.
@@ -198,7 +224,16 @@ type GPUGrader struct {
 	lutCachePath       string
 	lutCacheObj        *CubeLUT3D
 	lutCacheBmp        *ui.Bitmap
+	lutSliceImg        *image.NRGBA
 	lutCacheN          int
+	dispLUTBmp         *ui.Bitmap
+	dispLUTPix         []byte
+	dispLUTW           int
+	dispLUTH           int
+	dispLUTGrid        int
+	dispLUTHash        uint64
+	combinedLUTBmp     *ui.Bitmap
+	combinedLUTKey     combinedLUTKey
 	swCacheSrc         *image.NRGBA
 	swCacheRecipe      Recipe
 	swCacheCrop        CropRect
@@ -262,13 +297,14 @@ func (g *GPUGrader) ClearAssetRefs() {
 	}
 }
 
-// ClearLUTCache releases any cached 3D LUT slice texture held by g.
+// ClearLUTCache releases any cached creative 3D LUT slice texture held by g.
 func (g *GPUGrader) ClearLUTCache() {
 	if g == nil {
 		return
 	}
 	g.lutCachePath = ""
 	g.lutCacheObj = nil
+	g.lutSliceImg = nil
 	g.lutCacheN = 0
 	if g.lutCacheBmp != nil {
 		if d, ok := any(g.lutCacheBmp).(disposableBitmap); ok {
@@ -276,6 +312,142 @@ func (g *GPUGrader) ClearLUTCache() {
 		}
 		g.lutCacheBmp = nil
 	}
+	g.clearCombinedLUT()
+}
+
+func (g *GPUGrader) clearCombinedLUT() {
+	g.combinedLUTKey = combinedLUTKey{}
+	if g.combinedLUTBmp != nil {
+		if d, ok := any(g.combinedLUTBmp).(disposableBitmap); ok {
+			d.Dispose()
+		}
+		g.combinedLUTBmp = nil
+	}
+}
+
+// SetDisplayICCLUT uploads a 2D horizontal-strip 3D LUT texture (e.g. 33^3 packed as 1089x33 RGBA
+// where texel (b*gridSize + r, g) holds output RGB) for real-time GPU monitor ICC proofing in
+// present.kage, hdr_present.kage (SDR proof), and grade.kage. Passing invalid/empty data clears it.
+func (g *GPUGrader) SetDisplayICCLUT(rgba []byte, w, h, gridSize int) {
+	if g == nil {
+		return
+	}
+	need := w * h * 4
+	if w <= 0 || h <= 0 || gridSize < 2 || w < gridSize*gridSize || h < gridSize || len(rgba) < need {
+		g.ClearDisplayICCLUT()
+		return
+	}
+	src := rgba[:need]
+	hf := fnv.New64a()
+	_, _ = hf.Write(src)
+	sum := hf.Sum64()
+	if g.dispLUTBmp != nil && g.dispLUTW == w && g.dispLUTH == h && g.dispLUTGrid == gridSize && g.dispLUTHash == sum && dispLUTRGBMatches(g.dispLUTPix, src) {
+		return
+	}
+	norm := make([]byte, need)
+	copy(norm, src)
+	for i := 3; i < need; i += 4 {
+		norm[i] = 255
+	}
+	texPix := append([]byte(nil), norm...)
+	img := &image.RGBA{Pix: texPix, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
+	if g.dispLUTBmp != nil {
+		if bw, bh := g.dispLUTBmp.Size(); bw == w && bh == h {
+			g.dispLUTBmp.Update(img)
+		} else {
+			if d, ok := any(g.dispLUTBmp).(disposableBitmap); ok {
+				d.Dispose()
+			}
+			g.dispLUTBmp = ui.NewBitmap(img)
+		}
+	} else {
+		g.dispLUTBmp = ui.NewBitmap(img)
+	}
+	g.dispLUTPix = norm
+	g.dispLUTW = w
+	g.dispLUTH = h
+	g.dispLUTGrid = gridSize
+	g.dispLUTHash = sum
+	g.clearCombinedLUT()
+}
+
+// ClearDisplayICCLUT disables real-time GPU monitor ICC LUT lookup and releases its texture.
+func (g *GPUGrader) ClearDisplayICCLUT() {
+	if g == nil {
+		return
+	}
+	g.dispLUTPix = nil
+	g.dispLUTW = 0
+	g.dispLUTH = 0
+	g.dispLUTGrid = 0
+	g.dispLUTHash = 0
+	if g.dispLUTBmp != nil {
+		if d, ok := any(g.dispLUTBmp).(disposableBitmap); ok {
+			d.Dispose()
+		}
+		g.dispLUTBmp = nil
+	}
+	g.clearCombinedLUT()
+}
+
+// HasDisplayICCLUT reports whether a valid GPU monitor ICC 3D LUT texture is currently active.
+func (g *GPUGrader) HasDisplayICCLUT() bool {
+	return g != nil && g.dispLUTBmp != nil && g.dispLUTGrid >= 2
+}
+
+func dispLUTRGBMatches(stored, incoming []byte) bool {
+	if len(stored) != len(incoming) {
+		return false
+	}
+	for i := 0; i < len(stored); i += 4 {
+		if stored[i] != incoming[i] || stored[i+1] != incoming[i+1] || stored[i+2] != incoming[i+2] {
+			return false
+		}
+	}
+	return true
+}
+
+func (g *GPUGrader) ensureCombinedLUTBitmap(creativeImg *image.NRGBA, creativeN int) (*ui.Bitmap, int) {
+	if creativeImg == nil || creativeN < 2 || !g.HasDisplayICCLUT() || len(g.dispLUTPix) < g.dispLUTW*g.dispLUTH*4 {
+		return nil, 0
+	}
+	key := combinedLUTKey{
+		lutPath:  g.lutCachePath,
+		lutObj:   g.lutCacheObj,
+		lutN:     creativeN,
+		dispHash: g.dispLUTHash,
+		dispW:    g.dispLUTW,
+		dispH:    g.dispLUTH,
+		dispGrid: g.dispLUTGrid,
+	}
+	if g.combinedLUTBmp != nil && g.combinedLUTKey == key {
+		return g.combinedLUTBmp, creativeImg.Rect.Dy()
+	}
+	w1, h1 := creativeImg.Rect.Dx(), creativeImg.Rect.Dy()
+	w2, h2 := g.dispLUTW, g.dispLUTH
+	aw, ah := max(w1, w2), h1+h2
+	atlas := image.NewRGBA(image.Rect(0, 0, aw, ah))
+	for y := 0; y < h1; y++ {
+		copy(atlas.Pix[y*atlas.Stride:y*atlas.Stride+w1*4], creativeImg.Pix[y*creativeImg.Stride:y*creativeImg.Stride+w1*4])
+	}
+	for y := 0; y < h2; y++ {
+		dstY := h1 + y
+		copy(atlas.Pix[dstY*atlas.Stride:dstY*atlas.Stride+w2*4], g.dispLUTPix[y*w2*4:(y+1)*w2*4])
+	}
+	if g.combinedLUTBmp != nil {
+		if bw, bh := g.combinedLUTBmp.Size(); bw == aw && bh == ah {
+			g.combinedLUTBmp.Update(atlas)
+		} else {
+			if d, ok := any(g.combinedLUTBmp).(disposableBitmap); ok {
+				d.Dispose()
+			}
+			g.combinedLUTBmp = ui.NewBitmap(atlas)
+		}
+	} else {
+		g.combinedLUTBmp = ui.NewBitmap(atlas)
+	}
+	g.combinedLUTKey = key
+	return g.combinedLUTBmp, h1
 }
 
 func computeAffineSrcSteps(dst ui.Rect, dpiScale, texW, texH float64, crop CropRect, rotSteps int, flipH, flipV bool) ([2]float32, [2]float32) {
@@ -331,7 +503,13 @@ func (g *GPUGrader) computePresentUniforms(
 	if hqResample {
 		u.hqResample = 1
 	}
-	return u, [4]*ui.Bitmap{bmp}
+	var dispBmp *ui.Bitmap
+	if g.HasDisplayICCLUT() {
+		u.hasDisplayLUT = 1
+		u.displayLUTSize = float32(g.dispLUTGrid)
+		dispBmp = g.dispLUTBmp
+	}
+	return u, [4]*ui.Bitmap{bmp, dispBmp}
 }
 
 func (g *GPUGrader) computeHDRPresentUniforms(
@@ -356,7 +534,7 @@ func (g *GPUGrader) computeHDRPresentUniforms(
 		rotSteps:        float32((rot / 90) % 4),
 		cropOrigin:      [2]float32{float32(crop.Left), float32(crop.Top)},
 		cropSize:        [2]float32{float32(crop.Width()), float32(crop.Height())},
-		sdrWhiteNits:    radiance.DisplaySDRWhiteNits(),
+		sdrWhiteNits:    displaySDRWhiteNits(),
 	}
 	if flipH {
 		u.flipH = 1
@@ -387,7 +565,13 @@ func (g *GPUGrader) computeHDRPresentUniforms(
 			u.gmBaseIsHDR = 1
 		}
 	}
-	return u, [4]*ui.Bitmap{bmp, gainBmp}
+	var dispBmp *ui.Bitmap
+	if g.HasDisplayICCLUT() {
+		u.hasDisplayLUT = 1
+		u.displayLUTSize = float32(g.dispLUTGrid)
+		dispBmp = g.dispLUTBmp
+	}
+	return u, [4]*ui.Bitmap{bmp, gainBmp, dispBmp}
 }
 
 func (g *GPUGrader) computeGradeUniforms(
@@ -460,7 +644,7 @@ func (g *GPUGrader) computeGradeUniforms(
 		cropSize:        [2]float32{float32(crop.Width()), float32(crop.Height())},
 		hqResample:      hqResample,
 		splitPos:        float32(recipe.SplitPos),
-		sdrWhiteNits:    radiance.DisplaySDRWhiteNits(),
+		sdrWhiteNits:    displaySDRWhiteNits(),
 		srcScale:        srcScale,
 	}
 	for i := range HSLBandCount {
@@ -483,14 +667,29 @@ func (g *GPUGrader) computeGradeUniforms(
 		u.hasHSL = 1
 	}
 	var lutBmp *ui.Bitmap
+	var lutN int
 	if hasColor && (recipe.HasLUTEdits() || (g.LUTOverride != nil && recipe.LUTIntensity > 0.05)) {
 		if b, n, dmin, dmax := g.ensureLUTBitmap(recipe); b != nil && n >= 2 {
 			lutBmp = b
+			lutN = n
 			u.hasLUT = 1
 			u.lutSize = float32(n)
 			u.lutIntensity = float32(clamp01(recipe.LUTIntensity / 100.0))
 			u.lutDomainMin = dmin
 			u.lutDomainMax = dmax
+		}
+	}
+	if g.HasDisplayICCLUT() {
+		u.hasDisplayLUT = 1
+		u.displayLUTSize = float32(g.dispLUTGrid)
+		if lutBmp != nil {
+			if combined, rowOff := g.ensureCombinedLUTBitmap(g.lutSliceImg, lutN); combined != nil {
+				lutBmp = combined
+				u.displayLUTRowOff = float32(rowOff)
+			}
+		} else {
+			lutBmp = g.dispLUTBmp
+			u.displayLUTRowOff = 0
 		}
 	}
 	if !showOriginal && len(recipe.SpotHeals) > 0 {
@@ -596,7 +795,9 @@ func (g *GPUGrader) ensureLUTBitmap(rec Recipe) (*ui.Bitmap, int, [3]float32, [3
 	}
 	g.lutCachePath = rec.LUTPath
 	g.lutCacheObj = lut
+	g.lutSliceImg = sliceImg
 	g.lutCacheN = n
+	g.clearCombinedLUT()
 	return g.lutCacheBmp, n, lut.DomainMin, lut.DomainMax
 }
 
@@ -701,7 +902,7 @@ func (g *GPUGrader) DrawBitmap(
 	if p.Accelerated() && usePresentOnly && !presentShaderReady.Load() {
 		go ensurePresentShader()
 	}
-	if !p.Accelerated() || (usePresentOnly && !pixelated && crop.IsFull() && (shrink > 16.0 || !presentReady)) {
+	if !p.Accelerated() || (usePresentOnly && !pixelated && crop.IsFull() && ((shrink > 16.0 && !g.HasDisplayICCLUT()) || !presentReady)) {
 		if p.Accelerated() && !presentReady {
 			g.drewFallback.Store(true)
 			p.After(24 * time.Millisecond)

@@ -12,14 +12,13 @@ try {
     New-Item -ItemType Directory -Force -Path build | Out-Null
     $tags = 'mygo_nowebview,mygo_noinspector,mygo_nodownload'
     $link = '-s -w -buildid= -X github.com/egoist/mygo.production=1'
-    $modArgs = @()
+    $env:GOOS = go env GOHOSTOS
+    $env:GOARCH = go env GOHOSTARCH
+    $modFile = go run ./scripts/patch_mygo.go
+    if ($LASTEXITCODE -ne 0 -or !$modFile) { throw "Unable to prepare patched renderer for $TargetOS/$TargetArch" }
+    $modArgs = @('-modfile', $modFile.Trim())
     $name = "aicsiy-$TargetOS-$TargetArch"
     if ($TargetOS -eq 'windows') {
-        $env:GOOS = go env GOHOSTOS
-        $env:GOARCH = go env GOHOSTARCH
-        $modFile = go run ./scripts/patch_mygo.go
-        if ($LASTEXITCODE -ne 0 -or !$modFile) { throw 'Unable to prepare Windows renderer' }
-        $modArgs = @('-modfile', $modFile.Trim())
         $tags += ',aicsiy_precompiled_shaders'
         $link += ' -H=windowsgui'
         $name += '.exe'
