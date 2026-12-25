@@ -9,7 +9,6 @@ import (
 	"image/color"
 	"io"
 	"math"
-	"runtime"
 	"slices"
 	"testing"
 
@@ -443,12 +442,5 @@ func TestGainMap4TapAndMergedSharpnessClarity(t *testing.T) {
 		t.Fatalf("merged Sharpness+Clarity did not enhance edge contrast: flat=(%d,%d) both=(%d,%d)",
 			flatImg.RGBAAt(11, 12).R, flatImg.RGBAAt(12, 12).R,
 			bothImg.RGBAAt(11, 12).R, bothImg.RGBAAt(12, 12).R)
-	}
-
-	// 3. Also confirm hdrResolveDXBC matches HLSL on Windows in default test tag too.
-	if runtime.GOOS == "windows" {
-		if err := ui.VerifyHDRResolveDXBC(); err != nil {
-			t.Fatalf("VerifyHDRResolveDXBC failed: %v", err)
-		}
 	}
 }

@@ -1355,9 +1355,9 @@ func main() {
 		moveMu.Unlock()
 		stopDisplayMonitoring()
 		state.CancelArchiveOpen()
+		platform.CleanupSensitiveTempFiles()
 		appUI.CleanupEncryptedPrintTemps()
 		appUI.PruneOldPrintTemps(30 * time.Minute)
-		platform.CleanupSensitiveTempFiles()
 		if stopIPC != nil {
 			stopIPC()
 		}

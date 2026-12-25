@@ -34,6 +34,8 @@ jobs:
           sudo apt-get install -y libgtk-3-0t64 libgl1-mesa-dri fonts-dejavu-core fonts-noto-cjk xvfb xauth
           go vet ./...
           xvfb-run -a go test -count=1 ./...
+          go run ./scripts/patch_mygo.go >/dev/null
+          go vet -modfile build/go.hdr.mod ./...
       - name: Go vet & test (macOS)
         if: runner.os == 'macOS'
         env:
@@ -42,6 +44,8 @@ jobs:
         run: |
           go vet ./...
           go test -count=1 ./...
+          go run ./scripts/patch_mygo.go >/dev/null
+          go vet -modfile build/go.hdr.mod ./...
       - name: Build & package desktop archives (macOS .app/.dmg + Linux .desktop/.AppImage + tar.gz)
         shell: pwsh
         run: |
@@ -209,9 +213,11 @@ jobs:
           }
           ./scripts/release-notes.ps1 -Version $tagVer -Repository $env:GITHUB_REPOSITORY -OutPath build/release-notes.md
 
-      - name: Run full vet & test suite (default, precompiled shaders & HDR)
+      - name: Run full vet & test suite (unpatched default, patched HDR, precompiled shaders & HDR)
         shell: pwsh
         run: |
+          go vet ./...
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go run ./scripts/patch_mygo.go | Out-Null
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go vet -modfile build/go.hdr.mod ./...

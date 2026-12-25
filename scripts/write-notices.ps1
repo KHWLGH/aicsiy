@@ -10,6 +10,8 @@ try {
     if ($TargetOS -eq 'windows') {
         $tags += ',aicsiy_precompiled_shaders'
         $modArgs = @('-modfile', 'build/go.hdr.mod')
+    } elseif (Test-Path -LiteralPath 'build/go.hdr.mod' -PathType Leaf) {
+        $modArgs = @('-modfile', 'build/go.hdr.mod')
     }
     $template = '{{if and .Module (not .Module.Main)}}{{.Module.Path}}|{{.Module.Version}}|{{.Module.Dir}}|{{.Dir}}{{end}}'
     $packages = go list @modArgs -tags $tags -deps -f $template ./cmd/aicsiy

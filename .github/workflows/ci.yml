@@ -50,9 +50,11 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or -not $modFile) { exit 1 }
           echo "Using modfile: $modFile"
 
-      - name: Go vet (default & precompiled shaders)
+      - name: Go vet (unpatched default, patched HDR & precompiled shaders)
         shell: pwsh
         run: |
+          go vet ./...
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go vet -modfile build/go.hdr.mod ./...
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go vet -modfile build/go.hdr.mod -tags 'mygo_nowebview,mygo_noinspector,mygo_nodownload,aicsiy_precompiled_shaders' ./...
@@ -116,6 +118,9 @@ jobs:
         run: |
           ./scripts/build.ps1 -TargetArch amd64
           ./scripts/build.ps1 -TargetArch arm64
+
+      - name: Go vet (patched HDR/EDR renderer)
+        run: go vet -modfile build/go.hdr.mod ./...
 
       - name: Open sample in the Linux release window
         if: runner.os == 'Linux'
