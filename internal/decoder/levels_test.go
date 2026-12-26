@@ -401,6 +401,30 @@ func TestFitProxyDeferredSubMipsBuildOnDemand(t *testing.T) {
 	if builtLevels == 0 {
 		t.Fatal("expected sub-mip bitmaps built when SetDeferSubMips(false)")
 	}
+
+	// Verify MarkDisplayed releases deferred FitProxy a.base when DropOnUpload is supported,
+	// preventing ~11-17 MiB CPU RGBA pinning on displayed/minimized FitProxy assets while
+	// still serving PreviewBitmap on deep zoom-out.
+	a3, err := DecodeFitProxy(context.Background(), p, 1600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a3.Close()
+	a3.MarkDisplayed()
+	if supportsDropOnUpload(a3.Bitmap) {
+		a3.mu.RLock()
+		baseAfter := a3.base
+		a3.mu.RUnlock()
+		if baseAfter != nil {
+			t.Fatal("expected MarkDisplayed on DropOnUpload FitProxy to release a.base")
+		}
+		if a3.HasDeferredSubMips() {
+			t.Fatal("expected HasDeferredSubMips() == false after MarkDisplayed releases a.base")
+		}
+		if deep := a3.DisplayBitmap(8.0); deep == nil {
+			t.Fatal("expected DisplayBitmap(8.0) to return non-nil bitmap after a.base release")
+		}
+	}
 }
 
 func TestRasterTilesAsyncWorkerAndShaderHook(t *testing.T) {

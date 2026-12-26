@@ -532,7 +532,7 @@ func (a *AppUI) drawCompareSlotImage(
 		dpi := float64(dpiScale)
 		logicalMipShrink := computeLogicalMipShrink(asset.Width, asset.Height, dst, dpi, crop, vp.Rotation90)
 		displayMipShrink := computeDisplayMipShrink(asset, dst, dpi, crop, vp.Rotation90)
-		if asset.IsFitProxy() && (displayMipShrink < 1.05 || (!vp.FitMode && !vp.FitWidthMode && !vp.FitHeightMode && vp.Scale >= vp.ActualScale()*0.98)) && st.Cache != nil {
+		if fitProxyNeedsFullRes(asset, vp, dst, dpi, crop, false, false) && st.Cache != nil {
 			st.Cache.RequestFullRes(asset.Path)
 		}
 

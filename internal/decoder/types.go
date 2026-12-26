@@ -198,6 +198,11 @@ func supportsDropOnUpload(b *ui.Bitmap) bool {
 	return ok
 }
 
+// SupportsDropOnUpload reports whether b supports releasing CPU pixels automatically after GPU upload.
+func SupportsDropOnUpload(b *ui.Bitmap) bool {
+	return supportsDropOnUpload(b)
+}
+
 // SourceDimensions returns the original full-resolution pixel dimensions (even if GPU display was safely capped).
 func (a *Asset) SourceDimensions() (int, int) {
 	if a == nil {
@@ -500,12 +505,14 @@ func (a *Asset) MarkDisplayed() {
 		a.mu.Lock()
 		bmp := a.Bitmap
 		hasBase := a.base != nil
-		// When mygo supports DropOnUpload and SDR mips are prebuilt down to <=256px,
-		// DisplayBitmap no longer needs a.base: clearing a.base lets Go GC reclaim the
-		// full-res L0 buffer as soon as D3D11 uploads a.Bitmap (while keeping a.Bitmap's
-		// CPU pixels intact if L0 hasn't uploaded yet or on a CPU software renderer).
-		if bmp != nil && supportsDropOnUpload(bmp) && len(a.levelBitmaps) > 0 {
+		// When mygo supports DropOnUpload, clear a.base once either SDR mips are prebuilt
+		// down to <=256px OR this is a FitProxy whose GPU texture is already uploaded
+		// (reclaiming the redundant CPU RGBA buffer immediately while Preview handles deep zoom-out).
+		if bmp != nil && supportsDropOnUpload(bmp) && (len(a.levelBitmaps) > 0 || a.IsFitProxy()) {
 			a.base = nil
+			if a.IsFitProxy() {
+				getAssetTileAux(a).subMipsDeferred.Store(false)
+			}
 		}
 		var floatBmps []*ui.Bitmap
 		for _, fb := range a.floatLevels {

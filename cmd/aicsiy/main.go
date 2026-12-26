@@ -1119,6 +1119,11 @@ func main() {
 	// Direct CLI launch without forwarding: kick off OpenPathsFast BEFORE installing runtime
 	// crash-log files, old log directory cleanup, or display/IPC background probes so primary
 	// image decoding starts immediately on Frame 0!
+	if runtime.GOOS == "windows" {
+		if initScale := float64(platform.WindowScale(0)); initScale > 0 {
+			state.SyncFitProxyHint(1280, 820, initScale)
+		}
+	}
 	var earlyOpened bool
 	if len(cliPaths) > 0 {
 		if len(cliPaths) != 1 || !archive.IsArchiveExt(cliPaths[0]) {

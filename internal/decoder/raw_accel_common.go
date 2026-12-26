@@ -139,8 +139,9 @@ func RAWBackendName() string {
 }
 
 // IsRAWFastProxyCandidate reports whether path should use fast half-size true-RAW first-paint.
+// Checks extension before HasFastRAWBackend so non-RAW folders never eagerly load aicsiy-raw.dll.
 func IsRAWFastProxyCandidate(path string) bool {
-	return path != "" && HasFastRAWBackend() && !archive.IsVirtualPath(path) && isRAWCandidateExt(path)
+	return path != "" && !archive.IsVirtualPath(path) && isRAWCandidateExt(path) && HasFastRAWBackend()
 }
 
 // rawDisplayGamut selects Adobe RGB (2) when the active monitor ICC matches Adobe RGB,
@@ -306,6 +307,12 @@ func (c *rawPreparedSlot) clear() {
 	if evict != 0 && evictClose != nil {
 		evictClose(evict)
 	}
+}
+
+// ClearPreparedRAWCache immediately closes any idle-cached ABI v4 PreparedRaw native handle
+// and OS file mapping (e.g. on window minimize or image close) instead of waiting for TTL expiry.
+func ClearPreparedRAWCache() {
+	rawHandleCache.clear()
 }
 
 func bindRAWCancel(ctx context.Context) (*uint32, func()) {

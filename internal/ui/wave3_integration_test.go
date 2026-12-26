@@ -10,6 +10,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/metrics"
 	"testing"
 	"time"
 
@@ -278,7 +280,11 @@ func TestWave3IntegrationFitOnDemandAndAsyncRasterTiles(t *testing.T) {
 	tt := myui.NewTester(uiApp.View, 1440, 900)
 	tt.Frame()
 
-	// 1. In Fit mode, primary 5.2MP image stays on FitProxy (no eager background L0 allocation).
+	// 1. In Fit mode (including Pure Canvas where dst.W*dpi matches FitProxy bw and
+	//    computeDisplayMipShrink == 1/mipOversampleBias ≈ 0.98 < 1.05), primary 5.2MP image
+	//    must NEVER false-trigger RequestFullRes and must stay on FitProxy.
+	st.PureCanvas = true
+	tt.Frame()
 	time.Sleep(180 * time.Millisecond)
 	_, asset, _ := st.CurrentAsset()
 	if asset == nil {
@@ -286,6 +292,63 @@ func TestWave3IntegrationFitOnDemandAndAsyncRasterTiles(t *testing.T) {
 	}
 	if !asset.IsFitProxy() {
 		t.Fatal("expected 5.2MP SDR JPEG opened in Fit mode under PrimaryFitOnDemand to remain FitProxy")
+	}
+	bw, bh := asset.Bitmap.Size()
+	exactFitDst := myui.Rect{W: float32(bw), H: float32(bh)}
+	if dispShrink := computeDisplayMipShrink(asset, exactFitDst, 1.0, editor.FullCrop(), 0); dispShrink >= 1.05 {
+		t.Fatalf("precondition failed: expected exact-fit displayMipShrink < 1.05 due to mipOversampleBias=%.2f, got %.3f", mipOversampleBias, dispShrink)
+	}
+	if fitProxyNeedsFullRes(asset, st.Viewport, exactFitDst, 1.0, editor.FullCrop(), false, false) {
+		t.Fatal("default Fit mode with mipOversampleBias=1.02 must NEVER trigger RequestFullRes")
+	}
+
+	// 1b. Leaving Fit mode with zoom <= 1.05x FitProxy stays on FitProxy, while zooming to >1.1x
+	//     FitProxy accurately triggers RequestFullRes and promotes to full-resolution L0.
+	zoomedVP := st.Viewport
+	zoomedVP.FitMode = false
+	zoomedVP.Scale = zoomedVP.ActualScale() * 0.55
+	mildDst := myui.Rect{W: float32(bw) * 1.04, H: float32(bh) * 1.04}
+	if fitProxyNeedsFullRes(asset, zoomedVP, mildDst, 1.0, editor.FullCrop(), false, false) {
+		t.Fatal("zooming within <=1.08x FitProxy bitmap size should remain on FitProxy")
+	}
+	overDst := myui.Rect{W: float32(bw) * 1.12, H: float32(bh) * 1.12}
+	if !fitProxyNeedsFullRes(asset, zoomedVP, overDst, 1.0, editor.FullCrop(), false, false) {
+		t.Fatal("zooming past >1.1x FitProxy bitmap size must trigger RequestFullRes")
+	}
+	rotVP := zoomedVP
+	rotVP.Rotation90 = 90
+	rotOverDst := myui.Rect{W: float32(bh) * 1.12, H: float32(bw) * 1.12}
+	if !fitProxyNeedsFullRes(asset, rotVP, rotOverDst, 1.0, editor.FullCrop(), false, false) {
+		t.Fatal("rotated 90deg zoom past >1.1x FitProxy bitmap size must trigger RequestFullRes")
+	}
+	st.PureCanvas = false
+
+	// Drive real stage render zoomed to 1.15x FitProxy width -> promotes FitProxy to full-res L0.
+	st.Viewport.FitMode = false
+	st.Viewport.Scale = float32(float64(bw)*1.15) / float32(asset.Width)
+	tt.Frame()
+	zoomDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(zoomDeadline) {
+		if status, cur, _ := st.CurrentAsset(); status == cache.StateReady && cur != nil && !cur.IsFitProxy() {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	_, zoomedUpgraded, _ := st.CurrentAsset()
+	if zoomedUpgraded == nil || zoomedUpgraded.IsFitProxy() {
+		t.Fatal("expected >1.1x FitProxy zoom render to promote FitProxy to full-resolution L0")
+	}
+
+	// Demote back to FitProxy in Fit mode (2600x2000 L1 = 1300x1000 >= 1200), then verify
+	// Pixel Inspector also promotes cleanly.
+	st.Viewport.FitMode = true
+	if !zoomedUpgraded.DemoteToFitProxy(1200) {
+		t.Fatal("expected DemoteToFitProxy(1200) to succeed on 2600x2000 JPEG")
+	}
+	tt.Frame()
+	time.Sleep(120 * time.Millisecond)
+	if _, cur, _ := st.CurrentAsset(); cur == nil || !cur.IsFitProxy() {
+		t.Fatal("expected demoted FitProxy to remain FitProxy in Fit mode")
 	}
 
 	// 2. Activating Pixel Inspector requests full-res L0 upgrade smoothly in background.
@@ -516,5 +579,65 @@ func TestWave3IntegrationGalleryTopBarNoOverlapAt1280(t *testing.T) {
 	overlapY := editRect.Y < sortRect.Y+sortRect.H && sortRect.Y < editRect.Y+editRect.H
 	if overlapX && overlapY {
 		t.Fatalf("Gallery sort track overlaps centered Edit workspace tab at 1280x800: edit=%+v sort=%+v", editRect, sortRect)
+	}
+}
+
+func TestIdleMemoryZeroSTWMetricSumAndTrim(t *testing.T) {
+	// 1. Verify runtime/metrics live zero-STW sum matches (HeapSys - HeapReleased) semantics
+	//    and includes objects + unused + free (not just free alone).
+	samples := [3]metrics.Sample{
+		{Name: "/memory/classes/heap/objects:bytes"},
+		{Name: "/memory/classes/heap/unused:bytes"},
+		{Name: "/memory/classes/heap/free:bytes"},
+	}
+	metrics.Read(samples[:])
+	sum, ok := committedHeapBytesFromSamples(samples[:])
+	if !ok || sum == 0 {
+		t.Fatalf("expected non-zero zero-STW committed heap sum, got ok=%v sum=%d", ok, sum)
+	}
+	wantManual := samples[0].Value.Uint64() + samples[1].Value.Uint64() + samples[2].Value.Uint64()
+	if sum != wantManual {
+		t.Fatalf("committedHeapBytesFromSamples = %d, want %d", sum, wantManual)
+	}
+	// Allocate a transient 4 MiB dead slice without running GC to confirm objects+unused+free
+	// sees the committed heap even when heap/free alone is small.
+	scratch := make([]byte, 4<<20)
+	scratch[0] = 1
+	runtime.KeepAlive(scratch)
+	liveCommitted, liveOK := readCommittedHeapBytes()
+	if !liveOK || liveCommitted < 4<<20 {
+		t.Fatalf("readCommittedHeapBytes() = (%d, %v), want >= 4 MiB", liveCommitted, liveOK)
+	}
+
+	// Verify empty/bad-kind samples safely return valid=false.
+	if badSum, badOK := committedHeapBytesFromSamples([]metrics.Sample{{Name: "/nonexistent"}}); badOK || badSum != 0 {
+		t.Fatalf("expected invalid sample to return (0, false), got (%d, %v)", badSum, badOK)
+	}
+
+	// 2. Verify trimCacheToActive(nil, true) releases grader refs, trims thumbs, and stops idle timer.
+	dir := t.TempDir()
+	p := filepath.Join(dir, "trim_test.png")
+	writeTestPNG(t, p, 320, 240, color.RGBA{R: 100, G: 140, B: 180, A: 255})
+	host := &fakeHost{}
+	st := app.NewState(host)
+	uiApp := NewAppUI(st)
+	t.Cleanup(func() {
+		st.Cache.Clear()
+		uiApp.thumbStore.Clear()
+	})
+	st.OpenPaths([]string{p})
+	waitReady(t, st)
+	_, asset, _ := st.CurrentAsset()
+	if asset == nil {
+		t.Fatal("expected ready asset")
+	}
+	uiApp.grader.SDRFallbackBmp = asset.Bitmap
+	uiApp.armIdleMemorySettle()
+	uiApp.trimCacheToActive(nil, true)
+	if uiApp.grader.SDRFallbackBmp != nil {
+		t.Fatal("expected trimCacheToActive to clear grader SDRFallbackBmp reference")
+	}
+	if uiApp.lastThumbCap != thumbCapHidden {
+		t.Fatalf("expected lastThumbCap=%d after shrinkThumbs trim, got %d", thumbCapHidden, uiApp.lastThumbCap)
 	}
 }

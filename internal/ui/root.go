@@ -312,17 +312,18 @@ type AppUI struct {
 }
 
 const (
-	stageTransitionDuration = 180 * time.Millisecond
-	interactiveSettleDelay  = 70 * time.Millisecond
-	hdrFloatCooldown        = 20 * time.Second
-	mipOversampleBias       = 1.02
-	thumbCapDefault         = 112
-	thumbCapGallery         = 320
-	thumbCapHidden          = 48
-	idleMemorySettleDelay    = 8 * time.Second
-	idleOSFreeMinInterval    = 3 * time.Second
-	idleOSFreeMinDeadBytes   = 24 << 20
-	scrollUndoCoalesceWindow = 400 * time.Millisecond
+	stageTransitionDuration     = 180 * time.Millisecond
+	interactiveSettleDelay      = 70 * time.Millisecond
+	hdrFloatCooldown            = 20 * time.Second
+	mipOversampleBias           = 1.02
+	fitProxyUpscalePromoteRatio = 1.08
+	thumbCapDefault             = 112
+	thumbCapGallery             = 320
+	thumbCapHidden              = 48
+	idleMemorySettleDelay       = 3500 * time.Millisecond
+	idleOSFreeMinInterval       = 3 * time.Second
+	idleOSFreeMinDeadBytes      = 24 << 20
+	scrollUndoCoalesceWindow    = 400 * time.Millisecond
 )
 
 func (a *AppUI) eventNow(evTime time.Time) time.Time {
@@ -587,6 +588,34 @@ func tryTrimGPU(target any) {
 	}
 }
 
+// committedHeapBytesFromSamples sums the zero-STW runtime/metrics heap classes that
+// match (runtime.MemStats.HeapSys - runtime.MemStats.HeapReleased) 1:1 without a STW pause:
+//   - /memory/classes/heap/objects:bytes  (live + not-yet-GC'd dead heap objects)
+//   - /memory/classes/heap/unused:bytes   (span fragmentation / unused heap memory)
+//   - /memory/classes/heap/free:bytes     (free spans not yet scavenged back to the OS)
+func committedHeapBytesFromSamples(samples []metrics.Sample) (uint64, bool) {
+	var total uint64
+	valid := false
+	for _, s := range samples {
+		if s.Value.Kind() != metrics.KindUint64 {
+			continue
+		}
+		total += s.Value.Uint64()
+		valid = true
+	}
+	return total, valid
+}
+
+func readCommittedHeapBytes() (uint64, bool) {
+	samples := [3]metrics.Sample{
+		{Name: "/memory/classes/heap/objects:bytes"},
+		{Name: "/memory/classes/heap/unused:bytes"},
+		{Name: "/memory/classes/heap/free:bytes"},
+	}
+	metrics.Read(samples[:])
+	return committedHeapBytesFromSamples(samples[:])
+}
+
 func (a *AppUI) triggerIdleMemoryReturn(force bool) {
 	now := time.Now().UnixNano()
 	prev := a.lastOSFreeNano.Load()
@@ -598,15 +627,10 @@ func (a *AppUI) triggerIdleMemoryReturn(force bool) {
 	}
 	go func() {
 		if !force {
-			// Zero-STW heap query via runtime/metrics (avoids runtime.ReadMemStats stop-the-world pause).
-			samples := [1]metrics.Sample{
-				{Name: "/memory/classes/heap/free:bytes"},
-			}
-			metrics.Read(samples[:])
-			if samples[0].Value.Kind() == metrics.KindUint64 {
-				if samples[0].Value.Uint64() <= idleOSFreeMinDeadBytes*2 {
-					return
-				}
+			// Zero-STW heap query via runtime/metrics (1:1 equivalent to
+			// runtime.MemStats.HeapSys - runtime.MemStats.HeapReleased without STW pause).
+			if committed, ok := readCommittedHeapBytes(); ok && committed <= idleOSFreeMinDeadBytes*2 {
+				return
 			}
 		}
 		debug.FreeOSMemory()
@@ -628,6 +652,17 @@ func (a *AppUI) armIdleMemorySettle() {
 	a.idleMemMu.Unlock()
 }
 
+func (a *AppUI) stopIdleMemorySettle() {
+	if a == nil {
+		return
+	}
+	a.idleMemMu.Lock()
+	if a.idleMemTimer != nil {
+		a.idleMemTimer.Stop()
+	}
+	a.idleMemMu.Unlock()
+}
+
 func (a *AppUI) trimCacheToActive(c *myui.Context, shrinkThumbs bool) {
 	if a.State != nil && a.State.Cache != nil {
 		if a.State.Compare.Active {
@@ -641,8 +676,12 @@ func (a *AppUI) trimCacheToActive(c *myui.Context, shrinkThumbs bool) {
 				maxSide := a.State.FitProxyMaxSide()
 				for _, slot := range a.State.CompareActiveSlots() {
 					if a.State.CompareSlotRef(slot).Viewport.FitMode {
-						if _, asset, _ := a.State.CompareAsset(slot); asset != nil && !asset.IsFitProxy() {
-							asset.DemoteToFitProxy(maxSide)
+						if _, asset, _ := a.State.CompareAsset(slot); asset != nil {
+							if !asset.IsFitProxy() {
+								asset.DemoteToFitProxy(maxSide)
+							} else if asset.Bitmap != nil && asset.SVG == nil {
+								asset.MarkDisplayed()
+							}
 						}
 					}
 				}
@@ -653,19 +692,33 @@ func (a *AppUI) trimCacheToActive(c *myui.Context, shrinkThumbs bool) {
 			a.clearGraderAssetRefs()
 		} else {
 			if shrinkThumbs && !a.isEditingMode() && a.State.Viewport.FitMode {
-				if _, curAsset, _ := a.State.CurrentAsset(); curAsset != nil && !curAsset.IsFitProxy() {
-					curAsset.DemoteToFitProxy(a.State.FitProxyMaxSide())
+				if _, curAsset, _ := a.State.CurrentAsset(); curAsset != nil {
+					if !curAsset.IsFitProxy() {
+						curAsset.DemoteToFitProxy(a.State.FitProxyMaxSide())
+					} else if curAsset.Bitmap != nil && curAsset.SVG == nil {
+						curAsset.MarkDisplayed()
+					}
 				}
 			}
 			a.State.Cache.TrimTo(a.State.Playlist.Current())
 			a.State.Cache.DrainEvicted()
+			a.clearGraderAssetRefs()
 		}
 	}
-	if shrinkThumbs && a.thumbStore != nil && a.lastThumbCap != thumbCapHidden {
-		a.thumbStore.SetMaxItems(thumbCapHidden)
-		a.lastThumbCap = thumbCapHidden
+	if shrinkThumbs {
+		decoder.ClearPreparedRAWCache()
+		a.clearStageAsyncCaches()
+		a.drainDeferredDisposals()
+		if a.thumbStore != nil {
+			if a.lastThumbCap != thumbCapHidden {
+				a.thumbStore.SetMaxItems(thumbCapHidden)
+				a.lastThumbCap = thumbCapHidden
+			}
+			a.thumbStore.DrainDisposed()
+		}
 	}
 	tryTrimGPU(c)
+	a.stopIdleMemorySettle()
 	a.triggerIdleMemoryReturn(true)
 }
 
@@ -918,7 +971,7 @@ func NewAppUI(state *app.State) *AppUI {
 		dpi := float64(safePixelScale(p.Scale()))
 		logicalMipShrink := computeLogicalMipShrink(asset.Width, asset.Height, dst, dpi, crop, a.State.Viewport.Rotation90)
 		displayMipShrink := computeDisplayMipShrink(asset, dst, dpi, crop, a.State.Viewport.Rotation90)
-		if asset.IsFitProxy() && (displayMipShrink < 1.05 || a.isEditingMode() || a.pixelInsp.active || (!a.State.Viewport.FitMode && !a.State.Viewport.FitWidthMode && !a.State.Viewport.FitHeightMode && a.State.Viewport.Scale >= a.State.Viewport.ActualScale()*0.98)) && a.State != nil && a.State.Cache != nil {
+		if fitProxyNeedsFullRes(asset, a.State.Viewport, dst, dpi, crop, a.isEditingMode(), a.pixelInsp.active) && a.State != nil && a.State.Cache != nil {
 			a.State.Cache.RequestFullRes(asset.Path)
 		}
 		a.grader.FloatMode = 0
@@ -996,6 +1049,9 @@ func NewAppUI(state *app.State) *AppUI {
 			a.CompareHoldActive,
 			a.isCropAppliedOnStage(),
 		)
+		if asset.SVG == nil && p.Accelerated() && decoder.SupportsDropOnUpload(asset.Bitmap) {
+			asset.MarkDisplayed()
+		}
 		if a.lastGPUGen == 0 {
 			decoder.SyncGPUMaxTextureDim(p)
 			if gen := gpuGenerationOf(p); gen != 0 {
@@ -3683,6 +3739,54 @@ func (a *AppUI) syncGraderDisplayICCLUT(grader *editor.GPUGrader, asset *decoder
 	}
 }
 
+// fitProxyNeedsFullRes reports whether a FitProxy asset should upgrade to full-resolution L0
+// for the current draw call. Default Fit view stays strictly on FitProxy (never false-triggering
+// from mipOversampleBias=1.02 rounding near 1.0x). Promotion triggers only on editing/Pixel Inspector,
+// explicit >=1:1 scale, or after leaving FitMode when the rendered physical destination exceeds
+// the FitProxy bitmap resolution by >8% (dstPhysW > availW*1.08 || dstPhysH > availH*1.08).
+func fitProxyNeedsFullRes(
+	asset *decoder.Asset,
+	vp app.Viewport,
+	dst myui.Rect,
+	dpi float64,
+	crop editor.CropRect,
+	editing bool,
+	pixelInspect bool,
+) bool {
+	if asset == nil || !asset.IsFitProxy() {
+		return false
+	}
+	if editing || pixelInspect {
+		return true
+	}
+	if vp.FitMode {
+		return false
+	}
+	if !vp.FitWidthMode && !vp.FitHeightMode && vp.Scale >= vp.ActualScale()*0.98 {
+		return true
+	}
+	if asset.SVG != nil || asset.Bitmap == nil {
+		return false
+	}
+	bw, bh := asset.Bitmap.Size()
+	if bw <= 0 || bh <= 0 {
+		return false
+	}
+	if dpi <= 0 {
+		dpi = 1
+	}
+	visW, visH := float64(bw), float64(bh)
+	if vp.Rotation90%180 != 0 {
+		visW, visH = visH, visW
+	}
+	availW := visW * crop.Width()
+	availH := visH * crop.Height()
+	dstPhysW := float64(dst.W) * dpi
+	dstPhysH := float64(dst.H) * dpi
+	return (availW > 0 && dstPhysW > availW*fitProxyUpscalePromoteRatio) ||
+		(availH > 0 && dstPhysH > availH*fitProxyUpscalePromoteRatio)
+}
+
 // requestFullResIfNeeded promotes a cached FitProxy asset to full-resolution L0 whenever
 // the user switches to 1:1, zooms past the FitProxy bitmap resolution, or enters Quick Edit,
 // Annotate, or Pixel Inspector.
@@ -3705,8 +3809,8 @@ func (a *AppUI) requestFullResIfNeeded(path string, vp app.Viewport, force bool)
 	if asset.Bitmap != nil && asset.Width > 0 && asset.Height > 0 {
 		bw, bh := asset.Bitmap.Size()
 		dpi := float64(vp.DeviceRatio())
-		if float64(vp.Scale)*dpi*float64(asset.Width) > float64(bw)*0.95 ||
-			float64(vp.Scale)*dpi*float64(asset.Height) > float64(bh)*0.95 {
+		if float64(vp.Scale)*dpi*float64(asset.Width) > float64(bw)*fitProxyUpscalePromoteRatio ||
+			float64(vp.Scale)*dpi*float64(asset.Height) > float64(bh)*fitProxyUpscalePromoteRatio {
 			a.State.Cache.RequestFullRes(path)
 		}
 	}

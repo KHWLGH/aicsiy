@@ -378,8 +378,9 @@ func NewState(host WindowHost) *State {
 	s.showFilmstripMirror.Store(defCfg.ShowFilmstrip)
 	workers := min(max(runtime.GOMAXPROCS(0)/4, 1), 2)
 	rawPreview := func(ctx context.Context, path string) (*decoder.Asset, error) {
-		if decoder.HasFastRAWBackend() {
+		if decoder.IsRAWFastProxyCandidate(path) {
 			// Skip color-mismatched embedded JPEG preview when fast same-source true-RAW backend is active.
+			// Uses IsRAWFastProxyCandidate so non-RAW opens never eagerly load aicsiy-raw.dll.
 			return nil, nil
 		}
 		return decoder.OpenRAWPreview(ctx, path)

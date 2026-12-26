@@ -480,9 +480,10 @@ func TestWave1EdgeGlitchesAllCleared(t *testing.T) {
 	st.OpenPaths([]string{p1, p2})
 	waitReady(t, st)
 
-	// 1. Idle memory settle delay bumped to 8s.
-	if idleMemorySettleDelay != 8*time.Second {
-		t.Fatalf("expected idleMemorySettleDelay=8s, got %v", idleMemorySettleDelay)
+	// 1. Idle memory settle delay balanced at 3.5s (avoids firing mid-browsing while returning
+	// transient decode heap to OS before 5-6s steady state).
+	if idleMemorySettleDelay != 3500*time.Millisecond {
+		t.Fatalf("expected idleMemorySettleDelay=3.5s, got %v", idleMemorySettleDelay)
 	}
 
 	// 2. Slideshow stops timer & auto-pauses at last image when LoopNavigation=false.

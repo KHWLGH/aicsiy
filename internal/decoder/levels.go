@@ -369,6 +369,11 @@ func (a *Asset) DisplayBitmap(shrink float64) *ui.Bitmap {
 	}
 	a.mu.RUnlock()
 	if tailSrc == nil {
+		if a.Preview != nil && float64(max(bw, bh))/shrink <= float64(PreviewMaxSide)*1.05 {
+			if pb := a.EnsurePreviewBitmap(); pb != nil {
+				return pb
+			}
+		}
 		return baseBmp
 	}
 

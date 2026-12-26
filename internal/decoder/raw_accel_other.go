@@ -16,6 +16,9 @@ func RAWBackendName() string { return "Embedded Preview" }
 // IsRAWFastProxyCandidate reports whether path should use fast half-size true-RAW first-paint.
 func IsRAWFastProxyCandidate(string) bool { return false }
 
+// ClearPreparedRAWCache is a no-op on targets without the native Rust RAW backend.
+func ClearPreparedRAWCache() {}
+
 const (
 	RAWFlagDisableAutoExposure uint32 = 1 << 8
 	RAWFlagChromaDenoise       uint32 = 1 << 9

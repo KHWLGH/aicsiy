@@ -496,4 +496,22 @@ func TestRAWV4HandleReuseAdobeRGBAndCancel(t *testing.T) {
 	if rgba, _, _, _, ok := decodeFastRAWFile(cctx, p, false); ok || rgba != nil {
 		t.Fatalf("expected cancelled decodeFastRAWFile to abort cleanly")
 	}
+
+	// 4. ClearPreparedRAWCache immediately drops cached ABI v4 handle, and non-RAW extensions
+	//    short-circuit IsRAWFastProxyCandidate without requiring RAW decode.
+	if IsRAWFastProxyCandidate("sample.jpg") {
+		t.Fatal("expected IsRAWFastProxyCandidate to return false for non-RAW JPEG")
+	}
+	fit2, err := DecodeRAWFitProxy(ctx, p)
+	if err != nil || fit2 == nil {
+		t.Fatalf("DecodeRAWFitProxy(2) failed: %v", err)
+	}
+	fit2.Close()
+	ClearPreparedRAWCache()
+	if key, ok := statRAWHandleKey(p); ok {
+		if h := rawHandleCache.checkout(key); h != 0 {
+			loadFastRAWBackend().closeHandle(h)
+			t.Fatal("expected ClearPreparedRAWCache to evict cached PreparedRaw handle")
+		}
+	}
 }
