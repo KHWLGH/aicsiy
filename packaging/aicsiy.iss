@@ -5,12 +5,20 @@
   #define SrcExePath "..\build\aicsiy-windows-arm64.exe"
   #define SrcRawDllPath "..\build\aicsiy-raw-arm64.dll"
   #define SrcThumbDllPath "..\build\aicsiy-thumb-arm64.dll"
-  #define SetupArch "arm64"
+  ; Inno Setup 7.1.1 SetupArchitecture only accepts "x86" or "x64".
+  ; "x64" uses Inno Setup 7's 64-bit loader with native ARM64EC islzma-Arm64EC.dll on Windows 11 ARM64.
+  #define SetupArch "x64"
+  #define ArchAllowed "arm64"
+  #define ArchInstall64 "arm64"
+  #define MinWinVersion "10.0.22000"
 #else
   #define SrcExePath "..\build\aicsiy.exe"
   #define SrcRawDllPath "..\build\aicsiy-raw.dll"
   #define SrcThumbDllPath "..\build\aicsiy-thumb.dll"
   #define SetupArch "x64"
+  #define ArchAllowed "x64compatible"
+  #define ArchInstall64 "x64compatible"
+  #define MinWinVersion "10.0.17763"
 #endif
 #ifndef AppVersion
   #define AppVersion GetStringFileInfo(SrcExePath, "ProductVersion")
@@ -22,6 +30,9 @@
 
 [Setup]
 SetupArchitecture={#SetupArch}
+ArchitecturesAllowed={#ArchAllowed}
+ArchitecturesInstallIn64BitMode={#ArchInstall64}
+MinVersion={#MinWinVersion}
 AppId={{8F6B2D59-4C7A-4A9E-9D1C-5E7A8F2A1C01}
 AppName={#AppName}
 AppVersion={#AppVersion}
@@ -31,8 +42,11 @@ VersionInfoProductTextVersion={#AppVersion}
 AppPublisher={#AppName}
 AppPublisherURL={#AppURL}
 AppSupportURL={#AppURL}/issues
+AppUpdatesURL={#AppURL}/releases
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
+UsePreviousAppDir=yes
+UsePreviousPrivileges=yes
 AllowNoIcons=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
@@ -65,10 +79,10 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.i
 [CustomMessages]
 english.WinIntegrationGroup=Windows Integration:
 english.RegisterAssocTask=Show aicsiy in Open With and Default Apps
-english.ShellThumbTask=Enable Explorer thumbnails for PSD, EXR, DDS, TGA, QOI, KRA, SVG (and JXL if missing)
+english.ShellThumbTask=Enable Explorer thumbnails for PSD, EXR, DDS, TGA, QOI, KRA, SVG (and JXL, WebP, HEIC, AVIF if system codecs are missing)
 chinesesimplified.WinIntegrationGroup=Windows 系统集成：
 chinesesimplified.RegisterAssocTask=在「打开方式」和「默认应用」中显示 aicsiy
-chinesesimplified.ShellThumbTask=为 PSD、EXR、DDS、TGA、QOI、KRA、SVG（及缺失系统解码器时的 JXL）启用资源管理器缩略图
+chinesesimplified.ShellThumbTask=为 PSD、EXR、DDS、TGA、QOI、KRA、SVG（及缺失系统解码器时的 JXL、WebP、HEIC、AVIF）启用资源管理器缩略图
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -132,7 +146,7 @@ Root: HKA; Subkey: "Software\Classes\CLSID\{{7C4A9D21-6E3B-4A8F-9B12-A1C51700000
 Root: HKA; Subkey: "Software\Classes\CLSID\{{7C4A9D21-6E3B-4A8F-9B12-A1C517000001}\InprocServer32"; ValueType: string; ValueName: ""; ValueData: "{app}\aicsiy-thumb.dll"; Tasks: shellthumb; Check: HasShellThumbDLL
 Root: HKA; Subkey: "Software\Classes\CLSID\{{7C4A9D21-6E3B-4A8F-9B12-A1C517000001}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; Tasks: shellthumb; Check: HasShellThumbDLL
 
-#define ThumbExtensions "psd exr dds tga qoi kra svg jxl"
+#define ThumbExtensions "psd exr dds tga qoi kra svg jxl webp heic avif"
 #define ThumbRemaining
 #sub RegisterShellThumbExt
   #define ThumbExt Copy(ThumbRemaining, 1, Pos(" ", ThumbRemaining) - 1)
@@ -168,7 +182,12 @@ begin
       DllPath := Copy(DllPath, 2, Length(DllPath) - 2);
     StringChangeEx(DllPath, '%SystemRoot%', ExpandConstant('{win}'), True);
     StringChangeEx(DllPath, '%WINDIR%', ExpandConstant('{win}'), True);
+    StringChangeEx(DllPath, '%SystemDrive%', ExpandConstant('{sd}'), True);
+    StringChangeEx(DllPath, '%ProgramW6432%', ExpandConstant('{commonpf64}'), True);
     StringChangeEx(DllPath, '%ProgramFiles%', ExpandConstant('{commonpf}'), True);
+    StringChangeEx(DllPath, '%CommonProgramFiles%', ExpandConstant('{commoncf}'), True);
+    StringChangeEx(DllPath, '%LOCALAPPDATA%', ExpandConstant('{localappdata}'), True);
+    StringChangeEx(DllPath, '%APPDATA%', ExpandConstant('{userappdata}'), True);
     if DllPath <> '' then
     begin
       if FileExists(DllPath) then
@@ -220,21 +239,31 @@ begin
     Result := '--scope=user';
 end;
 
+function IsShellThumbOptionalExt(Ext: String): Boolean;
+begin
+  Result := (CompareText(Ext, '.jxl') = 0) or
+            (CompareText(Ext, '.webp') = 0) or
+            (CompareText(Ext, '.heic') = 0) or
+            (CompareText(Ext, '.avif') = 0);
+end;
+
 function ShouldRegisterShellThumb(Ext: String): Boolean;
 var
   Existing: String;
+  IsOptional: Boolean;
 begin
   if not HasShellThumbDLL then
   begin
     Result := False;
     Exit;
   end;
+  IsOptional := IsShellThumbOptionalExt(Ext);
   if RegQueryStringValue(HKCR, Ext + '\ShellEx\' + ThumbHandlerIID, '', Existing) then
   begin
     Existing := Trim(Existing);
     if (Existing <> '') and (CompareText(Existing, ShellThumbCLSID) <> 0) then
     begin
-      if (CompareText(Ext, '.jxl') <> 0) or (CompareText(Existing, PhotoThumbCLSID) <> 0) then
+      if (not IsOptional) or (CompareText(Existing, PhotoThumbCLSID) <> 0) then
       begin
         if IsCOMCLSIDLive(Existing) then
         begin
@@ -244,9 +273,10 @@ begin
       end;
     end;
   end;
-  if CompareText(Ext, '.jxl') = 0 then
+  if IsOptional then
   begin
-    // Always defer .jxl final decision to `--register-shell-thumb`, which probes CoCreateInstance on WIC decoders.
+    // Always defer optional extensions (.jxl/.webp/.heic/.avif) to `--register-shell-thumb`,
+    // which probes CoCreateInstance on installed/Store WIC decoders in a single pass.
     Result := False;
     Exit;
   end;

@@ -307,28 +307,44 @@ func selectReleaseAssetForMode(assets []githubReleaseAsset, goos, goarch string,
 				}
 			}
 		case "darwin":
+			if strings.Contains(low, "windows") || strings.Contains(low, "linux") {
+				continue
+			}
 			if !strings.Contains(low, "darwin") && !strings.Contains(low, "mac") && !strings.HasSuffix(low, ".dmg") {
 				continue
 			}
-			if goarch == "arm64" && (strings.Contains(low, "amd64") || strings.Contains(low, "x64")) && !strings.Contains(low, "universal") {
+			isUni := strings.Contains(low, "universal")
+			isArm := strings.Contains(low, "arm64") || strings.Contains(low, "aarch64")
+			isAmd := strings.Contains(low, "amd64") || strings.Contains(low, "x64") || strings.Contains(low, "x86_64")
+			if goarch == "arm64" && isAmd && !isUni {
 				continue
 			}
-			if goarch == "amd64" && strings.Contains(low, "arm64") && !strings.Contains(low, "universal") {
+			if goarch == "amd64" && isArm && !isUni {
 				continue
 			}
 			if strings.HasSuffix(low, ".dmg") {
 				score = 100
-			} else if strings.HasSuffix(low, ".zip") || strings.HasSuffix(low, ".tar.gz") {
+				if (goarch == "arm64" && isArm) || (goarch == "amd64" && isAmd) {
+					score = 110
+				}
+			} else if strings.HasSuffix(low, ".tar.gz") || strings.HasSuffix(low, ".zip") {
 				score = 80
+				if (goarch == "arm64" && isArm) || (goarch == "amd64" && isAmd) {
+					score = 90
+				}
 			}
 		default:
+			if strings.Contains(low, "windows") || strings.Contains(low, "darwin") || strings.Contains(low, "macos") {
+				continue
+			}
 			if !strings.Contains(low, "linux") && !strings.HasSuffix(low, ".appimage") {
 				continue
 			}
-			if goarch == "arm64" && !strings.Contains(low, "arm64") && !strings.Contains(low, "aarch64") {
+			isArm := strings.Contains(low, "arm64") || strings.Contains(low, "aarch64")
+			if goarch == "arm64" && !isArm {
 				continue
 			}
-			if goarch == "amd64" && (strings.Contains(low, "arm64") || strings.Contains(low, "aarch64")) {
+			if goarch == "amd64" && isArm {
 				continue
 			}
 			if strings.HasSuffix(low, ".appimage") {

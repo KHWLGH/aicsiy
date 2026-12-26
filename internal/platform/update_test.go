@@ -714,18 +714,78 @@ func TestUpdaterRangeResumePortableZipSwapAndHealthRollback(t *testing.T) {
 		t.Fatalf("resumed payload mismatch: err=%v len=%d want=%d", err, len(got), len(full))
 	}
 
-	// 2. Portable asset selection prefers portable ZIP on both amd64 & arm64.
+	// 2. Portable and installed asset selection across Windows (amd64/arm64), macOS, and Linux.
 	zipAssets := []githubReleaseAsset{
 		{Name: "aicsiy.exe", Size: 16_000_000, BrowserDownloadURL: "https://example.com/aicsiy.exe"},
 		{Name: "aicsiy-v1.3.0-windows-amd64-portable.zip", Size: 18_000_000, BrowserDownloadURL: "https://example.com/amd64-portable.zip"},
 		{Name: "aicsiy-v1.3.0-windows-arm64-portable.zip", Size: 17_000_000, BrowserDownloadURL: "https://example.com/arm64-portable.zip"},
-		{Name: "aicsiy-v1.3.0-windows-amd64-setup.exe", Size: 19_000_000, BrowserDownloadURL: "https://example.com/setup.exe"},
+		{Name: "aicsiy-v1.3.0-windows-amd64-setup.exe", Size: 19_000_000, BrowserDownloadURL: "https://example.com/amd64-setup.exe"},
+		{Name: "aicsiy-v1.3.0-windows-arm64-setup.exe", Size: 18_500_000, BrowserDownloadURL: "https://example.com/arm64-setup.exe"},
+		{Name: "aicsiy-v1.3.0-darwin-universal.dmg", Size: 20_000_000, BrowserDownloadURL: "https://example.com/darwin-universal.dmg"},
+		{Name: "aicsiy-v1.3.0-darwin-arm64.dmg", Size: 15_000_000, BrowserDownloadURL: "https://example.com/darwin-arm64.dmg"},
+		{Name: "aicsiy-darwin-arm64.tar.gz", Size: 14_500_000, BrowserDownloadURL: "https://example.com/darwin-arm64.tar.gz"},
+		{Name: "aicsiy-v1.3.0-darwin-x86_64.dmg", Size: 15_500_000, BrowserDownloadURL: "https://example.com/darwin-x86_64.dmg"},
+		{Name: "aicsiy-v1.3.0-linux-amd64.AppImage", Size: 18_000_000, BrowserDownloadURL: "https://example.com/linux-amd64.AppImage"},
+		{Name: "aicsiy-linux-amd64.tar.gz", Size: 15_000_000, BrowserDownloadURL: "https://example.com/linux-amd64.tar.gz"},
+		{Name: "aicsiy-linux-arm64.tar.gz", Size: 14_800_000, BrowserDownloadURL: "https://example.com/linux-arm64.tar.gz"},
 	}
 	if n, _, _, p := selectReleaseAssetForMode(zipAssets, "windows", "amd64", true); n != "aicsiy-v1.3.0-windows-amd64-portable.zip" || !p {
 		t.Fatalf("expected amd64 portable zip, got name=%q portable=%v", n, p)
 	}
 	if n, _, _, p := selectReleaseAssetForMode(zipAssets, "windows", "arm64", true); n != "aicsiy-v1.3.0-windows-arm64-portable.zip" || !p {
 		t.Fatalf("expected arm64 portable zip, got name=%q portable=%v", n, p)
+	}
+	if n, _, _, p := selectReleaseAssetForMode(zipAssets, "windows", "amd64", false); n != "aicsiy-v1.3.0-windows-amd64-setup.exe" || p {
+		t.Fatalf("expected amd64 installer, got name=%q portable=%v", n, p)
+	}
+	if n, _, _, p := selectReleaseAssetForMode(zipAssets, "windows", "arm64", false); n != "aicsiy-v1.3.0-windows-arm64-setup.exe" || p {
+		t.Fatalf("expected arm64 installer, got name=%q portable=%v", n, p)
+	}
+	if n, _, _, _ := selectReleaseAssetForMode(zipAssets, "darwin", "arm64", false); n != "aicsiy-v1.3.0-darwin-arm64.dmg" {
+		t.Fatalf("expected darwin arm64 dmg, got %q", n)
+	}
+	if n, _, _, _ := selectReleaseAssetForMode(zipAssets, "darwin", "amd64", false); n != "aicsiy-v1.3.0-darwin-x86_64.dmg" {
+		t.Fatalf("expected darwin amd64 dmg, got %q", n)
+	}
+	if n, _, _, _ := selectReleaseAssetForMode(zipAssets, "linux", "amd64", false); n != "aicsiy-v1.3.0-linux-amd64.AppImage" {
+		t.Fatalf("expected linux amd64 AppImage, got %q", n)
+	}
+	if n, _, _, _ := selectReleaseAssetForMode(zipAssets, "linux", "arm64", false); n != "aicsiy-linux-arm64.tar.gz" {
+		t.Fatalf("expected linux arm64 tar.gz, got %q", n)
+	}
+	if n, _, _, _ := selectReleaseAssetForMode([]githubReleaseAsset{
+		{Name: "aicsiy-v1.3.0-darwin-universal.dmg", Size: 20_000_000, BrowserDownloadURL: "https://example.com/uni.dmg"},
+	}, "darwin", "arm64", false); n != "aicsiy-v1.3.0-darwin-universal.dmg" {
+		t.Fatalf("expected darwin universal dmg fallback, got %q", n)
+	}
+
+	if runtime.GOOS == "windows" {
+		// Verify Inno Setup scope preservation & path gating.
+		updDir := filepath.Join(t.TempDir(), "updates")
+		if !isAicsiyUpdateInstallerPath(filepath.Join(updDir, "aicsiy-v1.3.0-windows-arm64-setup.exe"), updDir) {
+			t.Fatal("expected aicsiy arm64 setup in updateDir to match")
+		}
+		if isAicsiyUpdateInstallerPath(filepath.Join(t.TempDir(), "aicsiy-v1.3.0-windows-arm64-setup.exe"), updDir) {
+			t.Fatal("expected installer outside updateDir to be rejected")
+		}
+		if isAicsiyUpdateInstallerPath(filepath.Join(updDir, "other-setup.exe"), updDir) {
+			t.Fatal("expected unrelated setup.exe to be rejected")
+		}
+		if got := resolveInnoScopeFromState(`C:\Program Files\aicsiy`, true, `C:\Program Files\aicsiy\`, true, `C:\Users\me\AppData\Local\Programs\aicsiy`); got != "/ALLUSERS" {
+			t.Fatalf("expected /ALLUSERS when running from machine install dir, got %q", got)
+		}
+		if got := resolveInnoScopeFromState(`C:\Users\me\AppData\Local\Programs\aicsiy`, true, `C:\Program Files\aicsiy`, true, `C:\Users\me\AppData\Local\Programs\aicsiy\`); got != "/CURRENTUSER" {
+			t.Fatalf("expected /CURRENTUSER when running from user install dir, got %q", got)
+		}
+		if got := resolveInnoScopeFromState(`D:\Other`, true, `C:\Program Files\aicsiy`, false, ""); got != "/ALLUSERS" {
+			t.Fatalf("expected /ALLUSERS fallback for sole HKLM entry, got %q", got)
+		}
+		if got := resolveInnoScopeFromState(`D:\Other`, false, "", true, `C:\Users\me\AppData\Local\Programs\aicsiy`); got != "/CURRENTUSER" {
+			t.Fatalf("expected /CURRENTUSER fallback for sole HKCU entry, got %q", got)
+		}
+		if got := resolveInnoScopeFromState(`D:\Other`, false, "", false, ""); got != "" {
+			t.Fatalf("expected empty scope when uninstalled, got %q", got)
+		}
 	}
 
 	// 3. Portable ZIP atomic swap updates aicsiy.exe + companion DLLs and rolls back all on health-check failure.

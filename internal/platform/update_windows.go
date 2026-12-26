@@ -20,6 +20,7 @@ import (
 var (
 	winhttpDLL              = wincom.DLL("winhttp.dll")
 	procWinHttpOpen         = winhttpDLL.NewProc("WinHttpOpen")
+	procWinHttpSetOption    = winhttpDLL.NewProc("WinHttpSetOption")
 	procWinHttpSetTimeouts  = winhttpDLL.NewProc("WinHttpSetTimeouts")
 	procWinHttpConnect      = winhttpDLL.NewProc("WinHttpConnect")
 	procWinHttpOpenRequest  = winhttpDLL.NewProc("WinHttpOpenRequest")
@@ -47,7 +48,84 @@ const (
 	winhttpQueryContentRange  = 53
 	winhttpQueryETag          = 54
 	winhttpQueryFlagNumber    = 0x20000000
+
+	winhttpOptionRedirectPolicy                = 88
+	winhttpRedirectPolicyDisallowHTTPSToHTTP   = 1
+
+	aicsiyUninstallSubKey = `Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F6B2D59-4C7A-4A9E-9D1C-5E7A8F2A1C01}_is1`
 )
+
+func setWinHTTPRedirectPolicy(hSess uintptr) {
+	if hSess == 0 || procWinHttpSetOption.Find() != nil {
+		return
+	}
+	policy := uint32(winhttpRedirectPolicyDisallowHTTPSToHTTP)
+	_, _, _ = procWinHttpSetOption.Call(
+		hSess,
+		winhttpOptionRedirectPolicy,
+		uintptr(unsafe.Pointer(&policy)),
+		uintptr(unsafe.Sizeof(policy)),
+	)
+}
+
+func resolveInnoScopeFromState(exeDir string, hasMachine bool, machineLoc string, hasUser bool, userLoc string) string {
+	cleanExe := filepath.Clean(strings.TrimSpace(exeDir))
+	normLoc := func(s string) string {
+		s = strings.Trim(strings.TrimSpace(s), `"`)
+		if s == "" {
+			return ""
+		}
+		return filepath.Clean(s)
+	}
+	if cleanExe != "" && cleanExe != "." {
+		if hasMachine {
+			if loc := normLoc(machineLoc); loc != "" && strings.EqualFold(loc, cleanExe) {
+				return "/ALLUSERS"
+			}
+		}
+		if hasUser {
+			if loc := normLoc(userLoc); loc != "" && strings.EqualFold(loc, cleanExe) {
+				return "/CURRENTUSER"
+			}
+		}
+	}
+	if hasMachine && !hasUser {
+		return "/ALLUSERS"
+	}
+	if hasUser && !hasMachine {
+		return "/CURRENTUSER"
+	}
+	return ""
+}
+
+func isAicsiyUpdateInstallerPath(absPath, updateDir string) bool {
+	if absPath == "" || updateDir == "" {
+		return false
+	}
+	if !sameCleanPath(filepath.Dir(absPath), updateDir) {
+		return false
+	}
+	low := strings.ToLower(filepath.Base(absPath))
+	return strings.HasPrefix(low, "aicsiy-") && strings.HasSuffix(low, "-setup.exe")
+}
+
+// innoInstallerScopeArgsForFile preserves the active Inno Setup install scope (/ALLUSERS vs
+// /CURRENTUSER) when relaunching a downloaded aicsiy setup package from UpdateDownloadDir(),
+// including in-place upgrades from an emulated x64 install to a native ARM64 install.
+func innoInstallerScopeArgsForFile(absPath string) string {
+	if !isAicsiyUpdateInstallerPath(absPath, UpdateDownloadDir()) {
+		return ""
+	}
+	var exeDir string
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		exeDir = filepath.Dir(exe)
+	}
+	hasMachine := regKeyExists(hkeyLocalMachine, aicsiyUninstallSubKey)
+	machineLoc, _ := regQueryString(hkeyLocalMachine, aicsiyUninstallSubKey, "InstallLocation")
+	hasUser := regKeyExists(hkeyCurrentUser, aicsiyUninstallSubKey)
+	userLoc, _ := regQueryString(hkeyCurrentUser, aicsiyUninstallSubKey, "InstallLocation")
+	return resolveInnoScopeFromState(exeDir, hasMachine, machineLoc, hasUser, userLoc)
+}
 
 // resolveEnvProxy inspects HTTPS_PROXY/HTTP_PROXY (and NO_PROXY) environment variables so users
 // running behind corporate/dev CLI proxies work seamlessly alongside Windows system proxy.
@@ -381,6 +459,7 @@ func winhttpGetSync(ctx context.Context, parsed parsedHTTPURL, userAgent, accept
 	}
 	defer procWinHttpCloseHandle.Call(hSess)
 
+	setWinHTTPRedirectPolicy(hSess)
 	t := uintptr(timeoutMs)
 	_, _, _ = procWinHttpSetTimeouts.Call(hSess, t, t, t, t)
 
@@ -605,6 +684,7 @@ func winhttpDownloadSync(ctx context.Context, endpoint string, parsed parsedHTTP
 	}
 	defer procWinHttpCloseHandle.Call(hSess)
 
+	setWinHTTPRedirectPolicy(hSess)
 	// Connect/resolve/send timeout 15s, per-read timeout 30s so large downloads stay responsive and cancellable.
 	_, _, _ = procWinHttpSetTimeouts.Call(hSess, 15000, 15000, 15000, 30000)
 

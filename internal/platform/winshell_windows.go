@@ -532,7 +532,13 @@ func OpenLocalFile(path string) error {
 	if err != nil {
 		return err
 	}
-	r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(filePtr)), 0, 0, 1)
+	var paramsPtr uintptr
+	if scopeArg := innoInstallerScopeArgsForFile(abs); scopeArg != "" {
+		if p, perr := syscall.UTF16PtrFromString(scopeArg); perr == nil {
+			paramsPtr = uintptr(unsafe.Pointer(p))
+		}
+	}
+	r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(filePtr)), paramsPtr, 0, 1)
 	if r <= 32 {
 		return fmt.Errorf("failed to open local file (code %d)", r)
 	}
