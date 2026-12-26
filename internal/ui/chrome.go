@@ -198,6 +198,7 @@ func (a *AppUI) updateIdleChrome(c *myui.Context, root myui.Element) float32 {
 
 	blocked := st.SidebarOpen ||
 		cs.prevChromeHovered ||
+		a.pixelInsp.active ||
 		a.stage.panning ||
 		a.zoom.scrubbing ||
 		a.zoom.dialDragging ||

@@ -109,8 +109,9 @@ type AppUI struct {
 	topBarIDCache        topBarIDCache
 	pixelInsp            PixelInspectorState
 	ocrQR                OCRQRModalState
-	confirmStripMetaOpen bool
-	confirmStripMetaPath string
+	confirmStripMetaOpen   bool
+	confirmStripMetaPath   string
+	confirmStripMetaSaving bool
 	exifEdit             exifEditModalState
 	exifExtraCache       map[string]editableEXIFValues
 	lastColorProfileGen  uint64
@@ -356,8 +357,12 @@ func (a *AppUI) isNonPanDragActive() bool {
 		a.wallpaper.dragging
 }
 
+func (a *AppUI) isStagePanning() bool {
+	return a.stage.panning || a.pixelInsp.panning
+}
+
 func (a *AppUI) isContinuousDragActive() bool {
-	return a.stage.panning || a.isNonPanDragActive()
+	return a.isStagePanning() || a.isNonPanDragActive()
 }
 
 func (a *AppUI) isContinuousGestureActive() bool {
@@ -2141,6 +2146,9 @@ func (a *AppUI) View(c *myui.Context) {
 				if st.Playlist.Len() > 1 && st.Settings.ShowFilmstrip && !st.Compare.Active && a.inspectChromeAlpha() > 0.05 {
 					bottomPad += filmstripBarHeight
 				}
+				if a.pixelInsp.active && !st.Compare.Active {
+					bottomPad += 40
+				}
 			}
 			tr := a.tr()
 			viewport.Padding(16, rightPad, bottomPad, 16).
@@ -2337,8 +2345,10 @@ func (a *AppUI) handleShortcuts(c *myui.Context, stageW, stageH, imgW, imgH floa
 			a.confirmPermDelete = false
 			a.confirmDeletePath = ""
 		case a.confirmStripMetaOpen:
-			a.confirmStripMetaOpen = false
-			a.confirmStripMetaPath = ""
+			if !a.confirmStripMetaSaving {
+				a.confirmStripMetaOpen = false
+				a.confirmStripMetaPath = ""
+			}
 		case a.exifEditModalOpen():
 			a.closeEXIFEditModal()
 		case a.ocrQRModalOpen():

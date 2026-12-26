@@ -454,7 +454,7 @@ func (a *AppUI) buildToolsSubmenu(c *myui.Context, menu myui.MenuParts) {
 				a.exportAllAnimFrames()
 			}
 		}
-		if curPath != "" && !archive.IsVirtualPath(curPath) && !app.IsTempClipboardPath(curPath) && !st.Playlist.IsArchive() {
+		if a.canStripMetadataPath(curPath) {
 			ctxMenuSep(c)
 			if ctxMenuItem(c, menu.Item(), iconPrivacyShield, tr.MenuStripMetadata, "", false, false).Clicked() {
 				a.requestStripMetadata(curPath)

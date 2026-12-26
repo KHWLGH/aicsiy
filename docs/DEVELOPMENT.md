@@ -4,7 +4,7 @@
 
 [Tech Stack](#tech-stack) · [Pipeline](#rendering--decoding-pipeline) · [Repository Structure](#repository-structure) · [6 Precompiled Shaders](#six-precompiled-shaders--binary-slimming) · [Performance & Hardening](#performance-security--zero-cgo-multi-os-integration) · [Building & Testing](#building-testing--automation) · [Versioning](#versioning--changelog-workflow)
 
-**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is **`20.77 MiB`**, with optional pure-Rust native libraries (`aicsiy-raw.dll` **`6.17 MiB`**, `aicsiy-thumb.dll` **`4.65 MiB`**) loaded dynamically via `syscall` / `purego` / COM.
+**aicsiy** builds in **pure Go (`CGO_ENABLED=0`)**. The standalone Windows x64 executable is **`20.81 MiB`**, with optional pure-Rust native libraries (`aicsiy-raw.dll` **`6.17 MiB`**, `aicsiy-thumb.dll` **`4.65 MiB`**) loaded dynamically via `syscall` / `purego` / COM.
 
 ## Tech Stack
 

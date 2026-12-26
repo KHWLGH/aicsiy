@@ -1037,6 +1037,7 @@ func (a *AppUI) buildPixelInspectorOverlay(
 	insets app.SafeInsets,
 	dispRect myui.Rect,
 	topClip, botClip float32,
+	roaming bool,
 	asset *decoder.Asset,
 ) {
 	st := a.State
@@ -1045,6 +1046,14 @@ func (a *AppUI) buildPixelInspectorOverlay(
 	}
 	tr := a.tr()
 	pi := &a.pixelInsp
+	ovTop := topClip
+	if !st.PureCanvas && ovTop < topBarHeight {
+		ovTop = topBarHeight
+	}
+	barBottom := botClip + 10
+	if st.Playlist.Len() > 1 && st.Settings.ShowFilmstrip && !roaming && a.inspectChromeAlpha() >= 0.01 {
+		barBottom += filmstripBarHeight + 2
+	}
 
 	// Flush click-to-copy requests queued inside HandleInput during the live View build pass.
 	if pi.pendingCopyText != "" {
@@ -1068,18 +1077,19 @@ func (a *AppUI) buildPixelInspectorOverlay(
 	}
 
 	spaceHeld := c.KeyDown(myui.KeySpace) && !c.FocusTakesText()
+	pannable := st.Viewport.IsRoaming(stageW, stageH, imgW, imgH, insets) || st.Viewport.FitWidthMode || st.Viewport.FitHeightMode
 	cursor := myui.CursorCrosshair
 	switch {
 	case pi.panning:
 		cursor = myui.CursorGrabbing
-	case spaceHeld:
+	case spaceHeld && pannable:
 		cursor = myui.CursorGrab
 	case pi.tool == PixelToolRuler && pi.rulerHoverHandle > 0:
 		cursor = myui.CursorPointer
 	}
 
 	ov := myui.Box(c.Key("pixel-inspector-overlay")).
-		Absolute().Top(topClip).Bottom(botClip).Left(0).Right(0).
+		Absolute().Top(ovTop).Bottom(botClip).Left(0).Right(0).
 		Clip().
 		Cursor(cursor)
 	ovHovered := ov.Hovered()
@@ -1087,7 +1097,7 @@ func (a *AppUI) buildPixelInspectorOverlay(
 	ov.HandleInput(func(ev myui.InputEvent) bool {
 		// Convert overlay-local coordinates back to stage-local coordinates.
 		stageX := ev.X
-		stageY := ev.Y + topClip
+		stageY := ev.Y + ovTop
 
 		switch ev.Kind {
 		case myui.InputZoom:
@@ -1096,6 +1106,10 @@ func (a *AppUI) buildPixelInspectorOverlay(
 			if ev.Scale > 0 && imgW > 0 && imgH > 0 {
 				st.Viewport.ZoomAt(stageX, stageY, stageW, stageH, imgW, imgH, ev.Scale, insets)
 				a.requestFullResIfNeeded(st.Playlist.Current(), st.Viewport, false)
+				if pi.tool == PixelToolEyedropper {
+					pi.cursorX, pi.cursorY = stageX, stageY
+					a.setPixelSampleValid(false)
+				}
 			}
 			return true
 
@@ -1108,11 +1122,19 @@ func (a *AppUI) buildPixelInspectorOverlay(
 			altHeld := evNorm.Mods&myui.Alt != 0
 			if !evNorm.Precise || ctrlHeld || altHeld {
 				a.handleCanvasWheelZoom(evNorm, stageW, stageH, imgW, imgH, insets)
+				if pi.tool == PixelToolEyedropper {
+					pi.cursorX, pi.cursorY = stageX, stageY
+					a.setPixelSampleValid(false)
+				}
 				return true
 			}
 			if !st.Viewport.FitMode && imgW > 0 && imgH > 0 {
 				a.noteInteractiveGesture(ev.Time)
 				st.Viewport.Pan(-evNorm.DX, -evNorm.DY, stageW, stageH, imgW, imgH, insets)
+				if pi.tool == PixelToolEyedropper {
+					pi.cursorX, pi.cursorY = stageX, stageY
+					a.setPixelSampleValid(false)
+				}
 			}
 			return true
 
@@ -1121,6 +1143,9 @@ func (a *AppUI) buildPixelInspectorOverlay(
 			if pi.panning {
 				if ev.Button < 0 {
 					pi.panning = false
+					if pi.tool == PixelToolEyedropper {
+						a.sampleFullResPixel(asset, st.Viewport.DisplayRect(stageW, stageH, imgW, imgH, insets), stageX, stageY)
+					}
 					return false
 				}
 				dx := stageX - pi.panLastX
@@ -1191,7 +1216,7 @@ func (a *AppUI) buildPixelInspectorOverlay(
 				if pointInRect(ev.X, ev.Y, pi.rulerPillRect) {
 					pi.rulerHoverHandle = 3
 				} else {
-					sx, sy, ex, ey := a.rulerEndpointsOverlay(dispRect, topClip)
+					sx, sy, ex, ey := a.rulerEndpointsOverlay(dispRect, ovTop)
 					if math.Hypot(float64(ev.X-sx), float64(ev.Y-sy)) <= 11.0 {
 						pi.rulerHoverHandle = 1
 					} else if math.Hypot(float64(ev.X-ex), float64(ev.Y-ey)) <= 11.0 {
@@ -1209,9 +1234,13 @@ func (a *AppUI) buildPixelInspectorOverlay(
 				return true
 			}
 			if ev.Button == 2 || (ev.Button == 0 && spaceHeld) {
+				if !pannable {
+					return true
+				}
 				pi.panning = true
 				pi.panLastX = stageX
 				pi.panLastY = stageY
+				a.noteInteractiveGesture(ev.Time)
 				return true
 			}
 			if ev.Button == 0 {
@@ -1233,7 +1262,7 @@ func (a *AppUI) buildPixelInspectorOverlay(
 					return true
 				}
 				if pi.rulerActive && pi.dispPxW > 0 && pi.dispPxH > 0 {
-					sx, sy, ex, ey := a.rulerEndpointsOverlay(dispRect, topClip)
+					sx, sy, ex, ey := a.rulerEndpointsOverlay(dispRect, ovTop)
 					if math.Hypot(float64(ev.X-sx), float64(ev.Y-sy)) <= 11.0 {
 						pi.pointerDown = true
 						pi.dragging = true
@@ -1271,6 +1300,10 @@ func (a *AppUI) buildPixelInspectorOverlay(
 		case myui.InputPointerUp:
 			if pi.panning {
 				pi.panning = false
+				a.noteInteractiveGesture(ev.Time)
+				if pi.tool == PixelToolEyedropper {
+					a.sampleFullResPixel(asset, st.Viewport.DisplayRect(stageW, stageH, imgW, imgH, insets), stageX, stageY)
+				}
 				return true
 			}
 			if ev.Button == 0 && pi.pointerDown {
@@ -1291,7 +1324,7 @@ func (a *AppUI) buildPixelInspectorOverlay(
 			if !pi.rulerActive || pi.dispPxW <= 0 || pi.dispPxH <= 0 {
 				return
 			}
-			osX, osY, oeX, oeY := a.rulerEndpointsOverlay(dispRect, topClip)
+			osX, osY, oeX, oeY := a.rulerEndpointsOverlay(dispRect, ovTop)
 			sx, sy := r.X+osX, r.Y+osY
 			ex, ey := r.X+oeX, r.Y+oeY
 
@@ -1333,11 +1366,15 @@ func (a *AppUI) buildPixelInspectorOverlay(
 			pillH := max(th+10, 26)
 			mx := (sx+ex)*0.5 - pillW*0.5
 			my := (sy+ey)*0.5 - pillH - 12
-			if my < r.Y+46 {
+			if my < r.Y+8 {
 				my = (sy+ey)*0.5 + 14
 			}
+			bottomReserve := float32(8)
+			if !pi.dragging {
+				bottomReserve = max(bottomReserve, (barBottom-botClip)+32+8)
+			}
 			mx = clamp32F(mx, r.X+8, max(r.X+r.W-pillW-8, r.X+8))
-			my = clamp32F(my, r.Y+8, max(r.Y+r.H-pillH-8, r.Y+8))
+			my = clamp32F(my, r.Y+8, max(r.Y+r.H-pillH-bottomReserve, r.Y+8))
 			pillRect := myui.Rect{X: mx, Y: my, W: pillW, H: pillH}
 			pi.rulerPillRect = myui.Rect{X: mx - r.X, Y: my - r.Y, W: pillW, H: pillH}
 
@@ -1353,7 +1390,7 @@ func (a *AppUI) buildPixelInspectorOverlay(
 		}
 
 		// 2. Eyedropper mode: reusable 176x176 circular-masked texture (zero p.Clip!) + clean 2-line color card.
-		if !pi.hoverValid || !pi.patchValid || pi.barHovered || (!ovHovered && !pi.keyNudgeActive) || pi.loupeBmp == nil {
+		if !pi.hoverValid || !pi.patchValid || pi.barHovered || pi.panning || (!ovHovered && !pi.keyNudgeActive) || pi.loupeBmp == nil {
 			return
 		}
 		const (
@@ -1366,7 +1403,7 @@ func (a *AppUI) buildPixelInspectorOverlay(
 		)
 
 		cx := r.X + pi.cursorX
-		cy := r.Y + (pi.cursorY - topClip)
+		cy := r.Y + (pi.cursorY - ovTop)
 
 		primaryVal := formatPixelCopyValue(pi.copyFormat, pi.r8, pi.g8, pi.b8, pi.a8, pi.hasAlpha)
 		metaLine := fmt.Sprintf("(%d, %d)", pi.imgX, pi.imgY)
@@ -1452,18 +1489,23 @@ func (a *AppUI) buildPixelInspectorOverlay(
 		p.RichText(textX, ty+valH+1, 0, metaSpan)
 	})
 
-	// Compact top-center split toolbar ([Eyedropper | Ruler] · format/clear · Esc) rendered
-	// as a sibling above the canvas overlay so hovering or clicking it never triggers sampling/drag.
-	if !pi.dragging && !pi.panning {
+	// Compact bottom-center split toolbar ([Eyedropper | Ruler] · format/clear · Esc) rendered
+	// cleanly above the bottom dock and optional filmstrip so the top bar always stays unobstructed.
+	if !pi.dragging {
 		myui.Row(c.Key("pixel-insp-bar-wrap")).
-			Absolute().Top(topClip+8).Left(12).Right(12).
+			Absolute().Bottom(barBottom).Left(12).Right(12).
 			Justify(myui.Center).PassThrough().
 			Children(func() {
 				bar := myui.Row(c.Key("pixel-insp-bar")).
 					Height(32).Padding(3, 5).Gap(5).
 					AlignItems(myui.Center)
 				a.styleAcrylicPopover(bar, RadiusContainer)
-				pi.barHovered = bar.Hovered()
+				if pi.panning {
+					bar.IgnoreInput(true)
+					pi.barHovered = false
+				} else {
+					pi.barHovered = bar.Hovered()
+				}
 				bar.Children(func() {
 					// Split tool switcher
 					track := myui.Row(c.Key("pixel-tool-switch")).

@@ -48,6 +48,7 @@ type fakeHost struct {
 	lastSpawnedPath  string
 	spawnedArgs      [][]string
 	saveDialogCalls  int
+	cancelSaveDialog bool
 }
 
 func (f *fakeHost) Minimize()                              { f.minimized++ }
@@ -66,6 +67,10 @@ func (f *fakeHost) OpenFileDialog(onPicked func([]string)) {
 func (f *fakeHost) OpenFolderDialog(onPicked func(string)) { f.openFolderCalled++ }
 func (f *fakeHost) SaveFileDialog(def string, onPicked func(string)) {
 	f.saveDialogCalls++
+	if f.cancelSaveDialog {
+		onPicked("")
+		return
+	}
 	dst := f.saveDst
 	if dst == "" {
 		dst = def

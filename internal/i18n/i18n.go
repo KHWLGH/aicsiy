@@ -702,6 +702,8 @@ type Strings struct {
 	SaveNoOverwriteMultiPage string
 	SaveNoOverwriteHDR       string
 	SaveNoOverwriteFmt       string
+	SaveNoOverwriteReadOnly  string
+	ToastUnsupportedExportFmt string
 	SaveInProgressToast      string
 	ScGallery                string
 	ScSlideshow              string
@@ -969,10 +971,14 @@ type Strings struct {
 	MapProviderOSM           string
 	MapProviderGoogle        string
 	MapProviderAMap          string
-	MenuStripMetadata        string
-	CmdStripMetadata         string
-	ToastMetadataStrippedFmt string
-	ToastMetadataStripFailed string
+	MenuStripMetadata            string
+	CmdStripMetadata             string
+	StripMetaModalTitle           string
+	StripMetaModalDescFmt         string
+	StripMetaModalCopyOnlyDescFmt string
+	ToastMetadataStrippedFmt     string
+	ToastMetadataStrippedOrigFmt string
+	ToastMetadataStripFailed     string
 	HistHoverFmt             string
 	HistModeRGB              string
 	HistModeParade           string
@@ -1089,7 +1095,9 @@ type Strings struct {
 	ExifEditCopyrightHint  string
 	ExifEditSaveBtn        string
 	ExifEditUnavailable    string
+	ExifEditUnsupportedFmt string
 	ToastExifSavedFmt      string
+	ToastExifSavedCopyFmt  string
 	ToastExifSaveFailed    string
 	CmdEditExif            string
 	SpecDescription        string
@@ -1732,8 +1740,10 @@ var zhStrings = Strings{
 	SaveNoOverwriteTemp:      "剪贴板临时图像无原路径，请使用「另存为」导出",
 	SaveNoOverwriteAnim:      "动图无法原地覆盖（会丢失动画帧），请使用「另存为」导出当前帧",
 	SaveNoOverwriteMultiPage: "多页图像无法原地覆盖（会丢失其余页），请使用「另存为」导出当前页",
-	SaveNoOverwriteHDR:       "HDR 图像无法原地覆盖，请使用「另存为」导出 HDR 格式（PNG / AVIF / JXL / HEIC）以保留高动态范围",
-	SaveNoOverwriteFmt:       "%s 格式为只读或不支持原地覆盖，请使用「另存为」导出副本",
+	SaveNoOverwriteHDR:        "HDR 图像无法原地覆盖，请使用「另存为」导出 HDR 格式（PNG / AVIF / JXL / HEIC）以保留高动态范围",
+	SaveNoOverwriteFmt:        "%s 格式为只读或不支持原地覆盖，请使用「另存为」导出副本",
+	SaveNoOverwriteReadOnly:   "文件为只读状态，无法原地覆盖，请使用「另存为」导出副本",
+	ToastUnsupportedExportFmt: "不支持导出为 %s 格式（请选择 PNG / JPG / WebP / AVIF / JXL / HEIC / TIFF / BMP）",
 	SaveInProgressToast:      "正在保存图片，请稍候…",
 	ScGallery:                "切换缩略图网格",
 	ScSlideshow:              "开始 / 停止幻灯片",
@@ -1998,10 +2008,14 @@ var zhStrings = Strings{
 	MapProviderOSM:           "OpenStreetMap",
 	MapProviderGoogle:        "Google Maps",
 	MapProviderAMap:          "高德地图",
-	MenuStripMetadata:        "剥离隐私元数据另存为…",
-	CmdStripMetadata:         "剥离 EXIF / GPS 隐私元数据并另存为…",
-	ToastMetadataStrippedFmt: "已剥离隐私元数据并保存：%s",
-	ToastMetadataStripFailed: "剥离元数据失败：",
+	MenuStripMetadata:            "清除隐私元数据…",
+	CmdStripMetadata:             "无损清除 EXIF / GPS 隐私元数据…",
+	StripMetaModalTitle:           "清除隐私元数据",
+	StripMetaModalDescFmt:         "将剥离「%s」中的 GPS、相机 EXIF、XMP 与 IPTC 隐私信息，同时保留 ICC 色彩配置（JPEG / PNG / WebP 无损零重编码）。可选择另存为副本，或直接保存到原文件。",
+	StripMetaModalCopyOnlyDescFmt: "将剥离「%s」中的 GPS、相机 EXIF、XMP 与 IPTC 隐私信息，同时保留 ICC 色彩配置，并另存为新副本。",
+	ToastMetadataStrippedFmt:     "已另存无隐私元数据副本：%s",
+	ToastMetadataStrippedOrigFmt: "已原地清除隐私元数据：%s",
+	ToastMetadataStripFailed:     "剥离元数据失败：",
 	HistHoverFmt:             "灰阶 %d · 占比 %.2f%%",
 	HistModeRGB:              "RGB 直方图",
 	HistModeParade:           "RGB 分量波",
@@ -2118,7 +2132,9 @@ var zhStrings = Strings{
 	ExifEditCopyrightHint:  "例如 © 2026 Author Name",
 	ExifEditSaveBtn:        "保存修改",
 	ExifEditUnavailable:    "当前构建尚未接入 EXIF 无损写回模块",
+	ExifEditUnsupportedFmt: "%s 格式不支持无损编辑 EXIF（仅支持 JPEG / PNG / WebP / TIFF）",
 	ToastExifSavedFmt:      "已更新 EXIF 信息：%s",
+	ToastExifSavedCopyFmt:  "已另存 EXIF 修改副本：%s",
 	ToastExifSaveFailed:    "更新 EXIF 失败：",
 	CmdEditExif:            "编辑当前图片基础 EXIF 信息...",
 	SpecDescription:        "图像描述",
@@ -2761,8 +2777,10 @@ var enStrings = Strings{
 	SaveNoOverwriteTemp:      "Clipboard images have no source file — use Save As to export",
 	SaveNoOverwriteAnim:      "Animated images cannot be overwritten in place — use Save As for this frame",
 	SaveNoOverwriteMultiPage: "Multi-page images cannot be overwritten in place — use Save As for this page",
-	SaveNoOverwriteHDR:       "HDR images cannot be overwritten in place; use Save As to export an HDR format (PNG / AVIF / JXL / HEIC)",
-	SaveNoOverwriteFmt:       "%s cannot be overwritten in place — use Save As to export a copy",
+	SaveNoOverwriteHDR:        "HDR images cannot be overwritten in place; use Save As to export an HDR format (PNG / AVIF / JXL / HEIC)",
+	SaveNoOverwriteFmt:        "%s cannot be overwritten in place — use Save As to export a copy",
+	SaveNoOverwriteReadOnly:   "This file is read-only and cannot be overwritten in place — use Save As to export a copy",
+	ToastUnsupportedExportFmt: "Cannot export as %s (choose PNG / JPG / WebP / AVIF / JXL / HEIC / TIFF / BMP)",
 	SaveInProgressToast:      "Saving image. Please wait…",
 	ScGallery:                "Toggle Gallery Grid",
 	ScSlideshow:              "Start / Stop Slideshow",
@@ -3027,10 +3045,14 @@ var enStrings = Strings{
 	MapProviderOSM:           "OpenStreetMap",
 	MapProviderGoogle:        "Google Maps",
 	MapProviderAMap:          "AMap (Gaode)",
-	MenuStripMetadata:        "Export Without EXIF / GPS…",
-	CmdStripMetadata:         "Strip Privacy Metadata (EXIF / GPS) & Save As…",
-	ToastMetadataStrippedFmt: "Saved privacy-stripped copy: %s",
-	ToastMetadataStripFailed: "Failed to strip metadata: ",
+	MenuStripMetadata:            "Strip Privacy Metadata…",
+	CmdStripMetadata:             "Strip Privacy Metadata (EXIF / GPS)…",
+	StripMetaModalTitle:           "Strip Privacy Metadata",
+	StripMetaModalDescFmt:         "Strip GPS, camera EXIF, XMP, and IPTC privacy metadata from \"%s\" while preserving its ICC profile (lossless zero re-encode for JPEG/PNG/WebP). Save as a copy or overwrite this image.",
+	StripMetaModalCopyOnlyDescFmt: "Strip GPS, camera EXIF, XMP, and IPTC privacy metadata from \"%s\" while preserving its ICC profile, and save as a new copy.",
+	ToastMetadataStrippedFmt:     "Saved privacy-stripped copy: %s",
+	ToastMetadataStrippedOrigFmt: "Stripped privacy metadata in place: %s",
+	ToastMetadataStripFailed:     "Failed to strip metadata: ",
 	HistHoverFmt:             "Level %d · %.2f%%",
 	HistModeRGB:              "RGB Histogram",
 	HistModeParade:           "RGB Parade",
@@ -3147,7 +3169,9 @@ var enStrings = Strings{
 	ExifEditCopyrightHint:  "e.g. © 2026 Author Name",
 	ExifEditSaveBtn:        "Save EXIF",
 	ExifEditUnavailable:    "Lossless EXIF writer is not connected in this build",
+	ExifEditUnsupportedFmt: "%s does not support lossless EXIF editing (JPEG / PNG / WebP / TIFF only)",
 	ToastExifSavedFmt:      "Updated EXIF metadata: %s",
+	ToastExifSavedCopyFmt:  "Saved EXIF copy: %s",
 	ToastExifSaveFailed:    "Failed to update EXIF: ",
 	CmdEditExif:            "Edit Basic EXIF Metadata...",
 	SpecDescription:        "Description",

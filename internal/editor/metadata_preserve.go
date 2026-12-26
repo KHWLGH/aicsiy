@@ -861,7 +861,7 @@ func InjectMetadata(encoded []byte, ext string, meta SourceMetadata) []byte {
 		return encoded
 	}
 	switch strings.ToLower(strings.TrimSpace(ext)) {
-	case ".jpg", ".jpeg":
+	case ".jpg", ".jpeg", ".jpe", ".jfif":
 		return injectJPEGMetadata(encoded, meta)
 	case "", ".png":
 		return injectPNGMetadata(encoded, meta)
@@ -2764,7 +2764,81 @@ func UpdateEditableEXIF(path string, edit EditableEXIF) error {
 	return SaveOverwriteAtomic(path, updated)
 }
 
-// UpdateEditableEXIFBytes losslessly updates editable EXIF fields on in-memory JPEG, PNG,
+// UpdateEditableEXIFCopy losslessly writes editable EXIF field updates to dstPath via
+// SaveCopyAtomic while leaving srcPath completely untouched. Because no pixel re-encoding is
+// performed, dstPath must keep the same container format family as srcPath.
+func UpdateEditableEXIFCopy(srcPath, dstPath string, edit EditableEXIF) (string, error) {
+	if strings.TrimSpace(srcPath) == "" {
+		return "", fmt.Errorf("exif edit: empty source path")
+	}
+	if strings.TrimSpace(dstPath) == "" {
+		return "", fmt.Errorf("exif edit: empty destination path")
+	}
+	srcExt := filepath.Ext(srcPath)
+	dstExt := filepath.Ext(dstPath)
+	if dstExt == "" && srcExt != "" {
+		dstPath += srcExt
+		dstExt = srcExt
+	}
+	if srcExt != "" && !SameFormatFamily(srcExt, dstExt) {
+		return "", fmt.Errorf("exif edit: lossless save requires keeping the original format (%s), got %s", srcExt, dstExt)
+	}
+	data, err := os.ReadFile(srcPath)
+	if err != nil {
+		return "", err
+	}
+	updated, err := UpdateEditableEXIFBytes(data, srcExt, edit)
+	if err != nil {
+		return "", err
+	}
+	return SaveCopyAtomic(srcPath, dstPath, updated)
+}
+
+// SupportsEditableEXIFExt reports whether ext names a container format supported by
+// lossless EXIF editing (JPEG, PNG/APNG, WebP, and classic TIFF).
+func SupportsEditableEXIFExt(ext string) bool {
+	switch strings.ToLower(strings.TrimSpace(ext)) {
+	case ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".apng", ".webp", ".tif", ".tiff":
+		return true
+	default:
+		return false
+	}
+}
+
+// SupportsEditableEXIFFile verifies both that path has an editable EXIF extension
+// (excluding TIFF-derived RAW extensions such as .cr2/.nef/.arw/.dng/.pef) and that
+// its leading magic header matches that container format (excluding BigTIFF and misnamed files).
+func SupportsEditableEXIFFile(path string) (bool, error) {
+	ext := strings.ToLower(strings.TrimSpace(filepath.Ext(path)))
+	if !SupportsEditableEXIFExt(ext) {
+		return false, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	var hdr [16]byte
+	n, err := io.ReadFull(f, hdr[:])
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return false, err
+	}
+	switch ext {
+	case ".jpg", ".jpeg", ".jpe", ".jfif":
+		return n >= 2 && hdr[0] == 0xFF && hdr[1] == 0xD8, nil
+	case ".png", ".apng":
+		return n >= 8 && bytes.Equal(hdr[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}), nil
+	case ".webp":
+		return n >= 12 && bytes.Equal(hdr[:4], []byte("RIFF")) && bytes.Equal(hdr[8:12], []byte("WEBP")), nil
+	case ".tif", ".tiff":
+		return n >= 4 && ((hdr[0] == 'I' && hdr[1] == 'I' && hdr[2] == 0x2A && hdr[3] == 0x00) ||
+			(hdr[0] == 'M' && hdr[1] == 'M' && hdr[2] == 0x00 && hdr[3] == 0x2A)), nil
+	default:
+		return false, nil
+	}
+}
+
+// UpdateEditableEXIFBytes losslessly updates editable EXIF fields on in-memory JPEG, PNG/APNG,
 // WebP, or TIFF bytes without re-encoding pixels. If ext is empty, the format is detected
 // from the magic header.
 func UpdateEditableEXIFBytes(data []byte, ext string, edit EditableEXIF) ([]byte, error) {
@@ -2786,9 +2860,9 @@ func UpdateEditableEXIFBytes(data []byte, ext string, edit EditableEXIF) ([]byte
 		}
 	}
 	switch normExt {
-	case ".jpg", ".jpeg":
+	case ".jpg", ".jpeg", ".jpe", ".jfif":
 		return updateJPEGEditableEXIF(data, edit)
-	case ".png":
+	case ".png", ".apng":
 		return updatePNGEditableEXIF(data, edit)
 	case ".webp":
 		return updateWebPEditableEXIF(data, edit)

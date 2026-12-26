@@ -135,7 +135,7 @@ func TestNarrowWindowZeroOverlapAndZeroOverflow(t *testing.T) {
 					if infoBtn.X < editBtn.X+editBtn.W-0.5 {
 						t.Fatalf("expected toggle-info after mode switcher in unified top bar: edit=%+v info=%+v", editBtn, infoBtn)
 					}
-					assertNarrowDistinct(t, win, title, gal, editBtn, infoBtn, setBtn, windowControls())
+					assertNarrowDistinct(t, win, title, gal, editBtn, find(tr.PixelInspectorTitle), infoBtn, setBtn, windowControls())
 					prevNav := find(uiApp.tipSC(tr.PrevImageTip, app.ShortcutPrevImage))
 					filmBtn := find(uiApp.tipSC(tr.FilmstripTip, app.ShortcutFilmstrip))
 					// When zoomed (roaming), filmstrip auto-collapses smoothly to return the full stage to the photo,

@@ -4,7 +4,7 @@
 
 [技术栈](#技术栈) · [管线总览](#解码与渲染管线总览) · [目录结构](#仓库目录结构) · [6 套预编译着色器](#六套预编译着色器与体积瘦身) · [性能与安全加固](#性能设计安全加固与零-cgo-多平台集成) · [构建与测试](#构建测试与自动化流水线) · [版本与日志](#版本与更新日志流程)
 
-**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 主程序约 **`20.77 MiB`**，可独立运行；可选纯 Rust 扩展库（`aicsiy-raw.dll` **`6.17 MiB`**、`aicsiy-thumb.dll` **`4.65 MiB`**）通过 `syscall` / `purego` / COM 动态加载。
+**aicsiy** 采用 **纯 Go（`CGO_ENABLED=0`）** 构建。Windows x64 主程序约 **`20.81 MiB`**，可独立运行；可选纯 Rust 扩展库（`aicsiy-raw.dll` **`6.17 MiB`**、`aicsiy-thumb.dll` **`4.65 MiB`**）通过 `syscall` / `purego` / COM 动态加载。
 
 ## 技术栈
 

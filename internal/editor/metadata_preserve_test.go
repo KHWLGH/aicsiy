@@ -1070,3 +1070,248 @@ func TestTIFFMetadataOffsetOverflowSafety(t *testing.T) {
 		t.Fatalf("StripEXIFThumbnail changed length unexpectedly: %d != %d", len(got), tiff.Len())
 	}
 }
+
+func TestSameFormatFamilyAndSuggestCopyPathWithSuffix(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{".jpg", ".jpeg", true},
+		{".JPG", ".JPEG", true},
+		{".tif", ".tiff", true},
+		{".png", ".png", true},
+		{".jpg", ".png", false},
+		{".webp", ".jpg", false},
+	}
+	for _, tc := range cases {
+		if got := SameFormatFamily(tc.a, tc.b); got != tc.want {
+			t.Fatalf("SameFormatFamily(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
+
+	dir := t.TempDir()
+	src := filepath.Join(dir, "photo.jpg")
+	if err := os.WriteFile(src, []byte("src"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := SuggestCopyPathWithFormat(src, ""); filepath.Base(got) != "photo_edited.jpg" {
+		t.Fatalf("SuggestCopyPathWithFormat got %q, want photo_edited.jpg", filepath.Base(got))
+	}
+	clean1 := SuggestCopyPathWithSuffix(src, "_clean", ".jpg")
+	if filepath.Base(clean1) != "photo_clean.jpg" {
+		t.Fatalf("SuggestCopyPathWithSuffix got %q, want photo_clean.jpg", filepath.Base(clean1))
+	}
+	if err := os.WriteFile(clean1, []byte("exists"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	clean2 := SuggestCopyPathWithSuffix(src, "_clean", ".jpg")
+	if filepath.Base(clean2) != "photo_clean_2.jpg" {
+		t.Fatalf("SuggestCopyPathWithSuffix collision got %q, want photo_clean_2.jpg", filepath.Base(clean2))
+	}
+	if got := SuggestCopyPathWithSuffix(src, "", ".png"); filepath.Base(got) != "photo_edited.png" {
+		t.Fatalf("SuggestCopyPathWithSuffix empty suffix got %q, want photo_edited.png", filepath.Base(got))
+	}
+}
+
+func TestUpdateEditableEXIFCopy(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "orig.jpg")
+	var buf bytes.Buffer
+	img := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatal(err)
+	}
+	origBytes := buf.Bytes()
+	if err := os.WriteFile(src, origBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	edit := EditableEXIF{
+		DateTimeOriginal: "2026:08:01 10:20:30",
+		Description:      "Copy description",
+		Artist:           "Copy Artist",
+		Copyright:        "Copyright 2026",
+	}
+
+	// 1. Refuse format mismatch (e.g. .jpg -> .png).
+	if _, err := UpdateEditableEXIFCopy(src, filepath.Join(dir, "wrong.png"), edit); err == nil {
+		t.Fatal("expected format mismatch error for .jpg -> .png")
+	}
+
+	// 2. Allow same format family (.jpg -> .jpeg) and leave original untouched.
+	dst := filepath.Join(dir, "copy.jpeg")
+	saved, err := UpdateEditableEXIFCopy(src, dst, edit)
+	if err != nil {
+		t.Fatalf("UpdateEditableEXIFCopy(.jpeg) failed: %v", err)
+	}
+	if saved != dst {
+		t.Fatalf("saved path = %q, want %q", saved, dst)
+	}
+	afterSrc, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(afterSrc, origBytes) {
+		t.Fatal("expected source file bytes to stay 100% untouched after UpdateEditableEXIFCopy")
+	}
+	copyBytes, err := os.ReadFile(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadEditableEXIF(copyBytes); got != edit {
+		t.Fatalf("ReadEditableEXIF(copy) = %+v, want %+v", got, edit)
+	}
+
+	// 3. Protect against overwriting source when dst == src (auto-saves sibling copy).
+	sibling, err := UpdateEditableEXIFCopy(src, src, edit)
+	if err != nil {
+		t.Fatalf("UpdateEditableEXIFCopy(same path) failed: %v", err)
+	}
+	if sibling == src {
+		t.Fatalf("expected sibling copy path different from source %q", src)
+	}
+	afterSrc2, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(afterSrc2, origBytes) {
+		t.Fatal("expected source file bytes untouched when dst == src")
+	}
+	sibBytes, err := os.ReadFile(sibling)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadEditableEXIF(sibBytes); got != edit {
+		t.Fatalf("ReadEditableEXIF(sibling) = %+v, want %+v", got, edit)
+	}
+}
+
+func TestSupportsEditableEXIFAndFormatAliases(t *testing.T) {
+	// Format family & encode extension checks for .jpe, .jfif, .apng
+	for _, ext := range []string{".jpg", ".jpeg", ".jpe", ".jfif"} {
+		wantEncode := ext == ".jpg" || ext == ".jpeg"
+		if SupportsEncodeExt(ext) != wantEncode {
+			t.Fatalf("expected SupportsEncodeExt(%q) = %v", ext, wantEncode)
+		}
+		if !SameFormatFamily(ext, ".jpg") {
+			t.Fatalf("expected SameFormatFamily(%q, .jpg) = true", ext)
+		}
+		if !SupportsEditableEXIFExt(ext) {
+			t.Fatalf("expected SupportsEditableEXIFExt(%q) = true", ext)
+		}
+	}
+	if SupportsEncodeExt(".apng") {
+		t.Fatal("expected SupportsEncodeExt(.apng) = false so static re-encode never clobbers APNG")
+	}
+	if !SameFormatFamily(".apng", ".png") {
+		t.Fatal("expected SameFormatFamily(.apng, .png) = true")
+	}
+	if !SupportsEditableEXIFExt(".apng") {
+		t.Fatal("expected SupportsEditableEXIFExt(.apng) = true")
+	}
+	for _, unsupported := range []string{".cr2", ".nef", ".arw", ".dng", ".pef", ".heic", ".avif", ".svg", ".gif", ".bmp", ".exr"} {
+		if SupportsEditableEXIFExt(unsupported) {
+			t.Fatalf("expected SupportsEditableEXIFExt(%q) = false", unsupported)
+		}
+	}
+
+	dir := t.TempDir()
+	var jpgBuf bytes.Buffer
+	img := image.NewNRGBA(image.Rect(0, 0, 12, 12))
+	if err := jpeg.Encode(&jpgBuf, img, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatal(err)
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	webpHeader := append([]byte("RIFF\x20\x00\x00\x00WEBP"), make([]byte, 16)...)
+	tiffHeader := append([]byte{'I', 'I', 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00}, make([]byte, 8)...)
+	bigTIFFHeader := append([]byte{'I', 'I', 0x2B, 0x00, 0x08, 0x00, 0x00, 0x00}, make([]byte, 8)...)
+
+	writeFile := func(name string, data []byte) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	validFiles := []struct {
+		name string
+		data []byte
+	}{
+		{"a.jpg", jpgBuf.Bytes()},
+		{"b.jpeg", jpgBuf.Bytes()},
+		{"c.jpe", jpgBuf.Bytes()},
+		{"d.jfif", jpgBuf.Bytes()},
+		{"e.png", pngBuf.Bytes()},
+		{"f.apng", pngBuf.Bytes()},
+		{"g.webp", webpHeader},
+		{"h.tif", tiffHeader},
+	}
+	for _, tc := range validFiles {
+		p := writeFile(tc.name, tc.data)
+		ok, err := SupportsEditableEXIFFile(p)
+		if err != nil || !ok {
+			t.Fatalf("SupportsEditableEXIFFile(%s) = (%v, %v), want (true, nil)", tc.name, ok, err)
+		}
+	}
+
+	invalidFiles := []struct {
+		name string
+		data []byte
+	}{
+		{"raw.cr2", tiffHeader},        // RAW with classic TIFF magic must be rejected!
+		{"big.tif", bigTIFFHeader},     // BigTIFF must be rejected!
+		{"misnamed.jpg", pngBuf.Bytes()}, // PNG bytes renamed to .jpg must be rejected!
+		{"vec.svg", []byte("<svg></svg>")},
+		{"anim.gif", []byte("GIF89a......")},
+		{"h.heic", make([]byte, 16)},
+		{"b.bmp", []byte("BM00000000000000")},
+	}
+	for _, tc := range invalidFiles {
+		p := writeFile(tc.name, tc.data)
+		ok, err := SupportsEditableEXIFFile(p)
+		if err != nil || ok {
+			t.Fatalf("SupportsEditableEXIFFile(%s) = (%v, %v), want (false, nil)", tc.name, ok, err)
+		}
+	}
+
+	// Verify UpdateEditableEXIFBytes & UpdateEditableEXIFCopy work on .jpe, .jfif, .apng
+	edit := EditableEXIF{
+		DateTimeOriginal: "2026:09:10 11:12:13",
+		Description:      "Alias test",
+		Artist:           "Tester",
+		Copyright:        "2026",
+	}
+	for _, tc := range []struct {
+		src, dst string
+		data     []byte
+	}{
+		{"s1.jpe", "d1.jpe", jpgBuf.Bytes()},
+		{"s2.jfif", "d2.jfif", jpgBuf.Bytes()},
+		{"s3.apng", "d3.apng", pngBuf.Bytes()},
+	} {
+		srcPath := writeFile(tc.src, tc.data)
+		dstPath := filepath.Join(dir, tc.dst)
+		updBytes, err := UpdateEditableEXIFBytes(tc.data, filepath.Ext(tc.src), edit)
+		if err != nil {
+			t.Fatalf("UpdateEditableEXIFBytes(%s) failed: %v", tc.src, err)
+		}
+		if got := ReadEditableEXIF(updBytes); got != edit {
+			t.Fatalf("ReadEditableEXIF(%s) = %+v, want %+v", tc.src, got, edit)
+		}
+		saved, err := UpdateEditableEXIFCopy(srcPath, dstPath, edit)
+		if err != nil {
+			t.Fatalf("UpdateEditableEXIFCopy(%s -> %s) failed: %v", tc.src, tc.dst, err)
+		}
+		copyData, err := os.ReadFile(saved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ReadEditableEXIF(copyData); got != edit {
+			t.Fatalf("ReadEditableEXIF(%s copy) = %+v, want %+v", tc.dst, got, edit)
+		}
+	}
+}

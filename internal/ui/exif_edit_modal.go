@@ -13,6 +13,8 @@ import (
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/archive"
+	"aicsiy/internal/cache"
+	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
 	"aicsiy/internal/imgmeta"
 	"aicsiy/internal/platform"
@@ -23,9 +25,19 @@ import (
 var errEXIFEditUnavailable = errors.New("exif edit writer unavailable")
 
 // updateEditableEXIFFn persists edited basic EXIF metadata (DateTimeOriginal, Description, Artist, Copyright)
-// atomically to path without re-encoding pixels.
+// atomically in place to path without re-encoding pixels.
 var updateEditableEXIFFn func(path, dateTime, desc, artist, copyright string) error = func(path, dateTime, desc, artist, copyright string) error {
 	return editor.UpdateEditableEXIF(path, editor.EditableEXIF{
+		DateTimeOriginal: dateTime,
+		Description:      desc,
+		Artist:           artist,
+		Copyright:        copyright,
+	})
+}
+
+// updateEditableEXIFCopyFn persists edited basic EXIF metadata to dstPath without touching srcPath or re-encoding pixels.
+var updateEditableEXIFCopyFn func(srcPath, dstPath, dateTime, desc, artist, copyright string) (string, error) = func(srcPath, dstPath, dateTime, desc, artist, copyright string) (string, error) {
+	return editor.UpdateEditableEXIFCopy(srcPath, dstPath, editor.EditableEXIF{
 		DateTimeOriginal: dateTime,
 		Description:      desc,
 		Artist:           artist,
@@ -94,17 +106,70 @@ func (a *AppUI) invalidateEXIFExtra(path string) {
 	delete(a.exifExtraCache, platform.PathKey(path))
 }
 
+func (a *AppUI) canEditEXIFUI(target string, asset *decoder.Asset) bool {
+	if target == "" || archive.IsVirtualPath(target) || app.IsTempClipboardPath(target) || a.State.Playlist.IsArchive() {
+		return false
+	}
+	ext := filepath.Ext(target)
+	if !editor.SupportsEditableEXIFExt(ext) {
+		return false
+	}
+	if status, trackedAsset, tracked := a.targetAssetStatus(target); tracked {
+		if status != cache.StateReady || trackedAsset == nil || !assetFormatMatchesExt(trackedAsset.Format, ext) {
+			return false
+		}
+	} else if asset != nil && platform.EqualPath(asset.Path, target) && !assetFormatMatchesExt(asset.Format, ext) {
+		return false
+	}
+	return true
+}
+
+func (a *AppUI) canEditEXIFPath(target string) bool {
+	return a.canEditEXIFUI(target, nil)
+}
+
+func (a *AppUI) canOverwriteEXIFEdit(target string) (bool, string) {
+	if a.State.Compare.Active {
+		return false, ""
+	}
+	if isFileReadOnlyOnDisk(target) {
+		return false, a.tr().SaveNoOverwriteReadOnly
+	}
+	return true, ""
+}
+
 // openEXIFEditModal opens the compact Fluent 2 basic EXIF editor pre-filled from path.
 func (a *AppUI) openEXIFEditModal(target string) bool {
+	tr := a.tr()
 	if a.saveInFlight.Load() {
-		a.pushToast(a.tr().SaveInProgressToast)
+		a.pushToast(tr.SaveInProgressToast)
 		return false
 	}
 	if target == "" {
 		target = a.activeTargetPath()
 	}
-	if target == "" || archive.IsVirtualPath(target) || app.IsTempClipboardPath(target) || a.State.Playlist.IsArchive() {
-		a.pushToast(a.tr().ToastArchiveReadOnly)
+	if target == "" {
+		return false
+	}
+	if archive.IsVirtualPath(target) || a.State.Playlist.IsArchive() {
+		a.pushToast(tr.ToastArchiveReadOnly)
+		return false
+	}
+	if app.IsTempClipboardPath(target) {
+		a.pushToast(tr.SaveNoOverwriteTemp)
+		return false
+	}
+	if status, asset, tracked := a.targetAssetStatus(target); tracked && (status != cache.StateReady || asset == nil) {
+		a.pushToast(tr.SaveNotReady)
+		return false
+	}
+	ok, err := editor.SupportsEditableEXIFFile(target)
+	if err != nil {
+		a.pushToastError(tr.ToastExifSaveFailed + err.Error())
+		return false
+	}
+	if !ok {
+		a.pushToast(fmt.Sprintf(tr.ExifEditUnsupportedFmt, extDisplayLabel(filepath.Ext(target))))
 		return false
 	}
 	vals := readEditableEXIFFromFile(target)
@@ -134,7 +199,7 @@ func (a *AppUI) openEXIFEditModal(target string) bool {
 	return true
 }
 
-func (a *AppUI) submitEXIFEdit(c *myui.Context) {
+func (a *AppUI) submitEXIFEdit(c *myui.Context, overwrite bool) {
 	s := &a.exifEdit
 	if !s.open || s.saving {
 		return
@@ -146,18 +211,12 @@ func (a *AppUI) submitEXIFEdit(c *myui.Context) {
 		a.closeEXIFEditModal()
 		return
 	}
-	fn := updateEditableEXIFFn
-	if fn == nil {
-		s.errMsg = tr.ExifEditUnavailable
-		a.toastError(c, tr.ExifEditUnavailable)
-		return
-	}
 	dt := strings.TrimSpace(s.dateTime)
 	desc := strings.TrimSpace(s.desc)
 	artist := strings.TrimSpace(s.artist)
 	copyright := strings.TrimSpace(s.copyright)
 
-	finishUI := func(ctx *myui.Context, err error) {
+	finishUI := func(ctx *myui.Context, savedPath string, isOverwrite bool, err error) {
 		a.exifEdit.saving = false
 		if err != nil {
 			msg := err.Error()
@@ -175,27 +234,31 @@ func (a *AppUI) submitEXIFEdit(c *myui.Context) {
 			return
 		}
 		a.exifEdit = exifEditModalState{}
-		a.metaStore.Invalidate(target)
-		a.thumbStore.Invalidate(target)
-		a.invalidateThumbAlpha(target)
-		a.inspSpecCache.valid = false
-		if platform.EqualPath(st.Playlist.Current(), target) {
+		a.metaStore.Invalidate(savedPath)
+		a.thumbStore.Invalidate(savedPath)
+		a.invalidateThumbAlpha(savedPath)
+		if platform.EqualPath(st.Playlist.Current(), savedPath) {
+			a.inspSpecCache.valid = false
 			st.ReloadCurrentFile()
 		} else {
 			if st.Cache != nil {
-				st.Cache.Invalidate(target)
+				st.Cache.Invalidate(savedPath)
 			}
 			if st.OnFileReloaded != nil {
-				st.OnFileReloaded(target)
+				st.OnFileReloaded(savedPath)
 			}
 		}
-		a.setEXIFExtraForPath(target, editableEXIFValues{
+		a.setEXIFExtraForPath(savedPath, editableEXIFValues{
 			DateTimeOriginal: dt,
 			Description:      desc,
 			Artist:           artist,
 			Copyright:        copyright,
 		})
-		msg := fmt.Sprintf(tr.ToastExifSavedFmt, filepath.Base(target))
+		fmtStr := tr.ToastExifSavedCopyFmt
+		if isOverwrite {
+			fmtStr = tr.ToastExifSavedFmt
+		}
+		msg := fmt.Sprintf(fmtStr, filepath.Base(savedPath))
 		if ctx != nil {
 			a.notify(ctx, msg)
 		} else {
@@ -203,24 +266,76 @@ func (a *AppUI) submitEXIFEdit(c *myui.Context) {
 		}
 	}
 
-	if st.Watcher != nil {
-		st.Watcher.SuppressPath(target, 2*time.Second)
-	}
 	host := st.Host
-	if (a.shellExtras() == nil && !a.asyncOffloadForce) || host == nil {
-		err := fn(target, dt, desc, artist, copyright)
-		finishUI(c, err)
+	if overwrite {
+		if canOW, reason := a.canOverwriteEXIFEdit(target); !canOW {
+			if reason == "" {
+				reason = tr.SaveNoOverwriteReadOnly
+			}
+			s.errMsg = reason
+			a.toastError(c, reason)
+			return
+		}
+		fn := updateEditableEXIFFn
+		if fn == nil {
+			s.errMsg = tr.ExifEditUnavailable
+			a.toastError(c, tr.ExifEditUnavailable)
+			return
+		}
+		if st.Watcher != nil {
+			st.Watcher.SuppressPath(target, 2*time.Second)
+		}
+		if (a.shellExtras() == nil && !a.asyncOffloadForce) || host == nil {
+			err := fn(target, dt, desc, artist, copyright)
+			finishUI(c, target, true, err)
+			return
+		}
+		s.saving = true
+		s.errMsg = ""
+		a.saveWG.Add(1)
+		go func() {
+			defer a.saveWG.Done()
+			err := fn(target, dt, desc, artist, copyright)
+			host.Update(func() {
+				finishUI(nil, target, true, err)
+			})
+		}()
 		return
 	}
 
+	copyFn := updateEditableEXIFCopyFn
+	if copyFn == nil {
+		s.errMsg = tr.ExifEditUnavailable
+		a.toastError(c, tr.ExifEditUnavailable)
+		return
+	}
+	if host == nil {
+		s.errMsg = tr.ToastExifSaveFailed + "save dialog unavailable"
+		a.toastError(c, s.errMsg)
+		return
+	}
 	s.saving = true
 	s.errMsg = ""
-	go func() {
-		err := fn(target, dt, desc, artist, copyright)
-		host.Update(func() {
-			finishUI(nil, err)
-		})
-	}()
+	suggested := editor.SuggestCopyPathWithSuffix(target, "_exif", filepath.Ext(target))
+	host.SaveFileDialog(suggested, func(dst string) {
+		if strings.TrimSpace(dst) == "" {
+			a.exifEdit.saving = false
+			return
+		}
+		if a.shellExtras() == nil && !a.asyncOffloadForce {
+			savedPath, err := copyFn(target, dst, dt, desc, artist, copyright)
+			finishUI(c, savedPath, false, err)
+			return
+		}
+		a.saveWG.Add(1)
+		go func() {
+			defer a.saveWG.Done()
+			savedPath, err := copyFn(target, dst, dt, desc, artist, copyright)
+			host.Update(func() {
+				finishUI(nil, savedPath, false, err)
+			})
+		}()
+	})
 }
 
 func (a *AppUI) buildEXIFEditModal(c *myui.Context) {
@@ -231,6 +346,7 @@ func (a *AppUI) buildEXIFEditModal(c *myui.Context) {
 	s := &a.exifEdit
 	winW, _ := c.Size()
 	name := filepath.Base(s.targetPath)
+	canOverwrite, overwriteReason := a.canOverwriteEXIFEdit(s.targetPath)
 
 	myui.Overlay(c, func() {
 		backdrop := myui.Column(c.Key("exif-edit-backdrop")).
@@ -240,7 +356,7 @@ func (a *AppUI) buildEXIFEditModal(c *myui.Context) {
 
 		backdrop.Children(func() {
 			panel := myui.Column(c.Key("exif-edit-panel")).
-				Width(min(float32(448), max(winW-32, 300))).Clip().
+				Width(min(float32(468), max(winW-32, 300))).Clip().
 				Transition(myui.ElementTransition{
 					Duration: 120 * time.Millisecond,
 					Enter:    &myui.Motion{Y: 6},
@@ -251,6 +367,10 @@ func (a *AppUI) buildEXIFEditModal(c *myui.Context) {
 
 			if !s.saving && (backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside()) {
 				a.closeEXIFEditModal()
+				return
+			}
+			if !s.saving && canOverwrite && a.matchOverlayShortcut(backdrop, app.ShortcutSaveOverwrite) {
+				a.submitEXIFEdit(c, true)
 				return
 			}
 
@@ -283,7 +403,7 @@ func (a *AppUI) buildEXIFEditModal(c *myui.Context) {
 								}
 								focused = inp.Focused()
 								if inp.Submitted() {
-									a.submitEXIFEdit(c)
+									a.submitEXIFEdit(c, false)
 								}
 							})
 							if focused {
@@ -297,6 +417,10 @@ func (a *AppUI) buildEXIFEditModal(c *myui.Context) {
 					buildField("artist", tr.ExifEditArtistLabel, tr.ExifEditArtistHint, &s.artist, false, false)
 					buildField("copyright", tr.ExifEditCopyrightLabel, tr.ExifEditCopyrightHint, &s.copyright, false, false)
 
+					if !canOverwrite && overwriteReason != "" {
+						myui.Text(c.Key("exif-edit-no-overwrite-hint"), overwriteReason).
+							FontSize(11).LineHeight(1.35).TextColor(ColorTextMuted)
+					}
 					if s.errMsg != "" {
 						myui.Text(c.Key("exif-edit-err"), s.errMsg).FontSize(11.5).LineHeight(1.35).TextColor(ColorDangerText)
 					}
@@ -306,15 +430,28 @@ func (a *AppUI) buildEXIFEditModal(c *myui.Context) {
 
 				myui.Row(c.Key("exif-edit-footer")).FillWidth().MinHeight(50).Padding(10, 18).Justify(myui.End).Gap(8).
 					AlignItems(myui.Center).Background(ColorSheetFooterBg).Children(func() {
-					if studioDialogBtn(c, "exif-edit-cancel", tr.CancelBtn, "Esc", dialogBtnGhost).Clicked() {
+					cancelBtn := studioDialogBtn(c, "exif-edit-cancel", tr.CancelBtn, "Esc", dialogBtnGhost)
+					if s.saving {
+						cancelBtn.Opacity(0.55)
+					}
+					if !s.saving && cancelBtn.Clicked() {
 						a.closeEXIFEditModal()
 					}
-					saveBtn := studioDialogBtn(c, "exif-edit-save", tr.ExifEditSaveBtn, "Enter", dialogBtnPrimary)
-					if s.saving {
-						saveBtn.Opacity(0.55)
+					if canOverwrite {
+						overwriteBtn := studioDialogBtn(c, "exif-edit-overwrite", tr.SaveToCurrentBtn, a.scLabel(app.ShortcutSaveOverwrite), dialogBtnSecondary)
+						if s.saving {
+							overwriteBtn.Opacity(0.55)
+						}
+						if !s.saving && overwriteBtn.Clicked() {
+							a.submitEXIFEdit(c, true)
+						}
 					}
-					if !s.saving && saveBtn.Clicked() {
-						a.submitEXIFEdit(c)
+					saveAsBtn := studioDialogBtn(c, "exif-edit-save-as", tr.SaveAsNewBtn, "Enter", dialogBtnPrimary)
+					if s.saving {
+						saveAsBtn.Opacity(0.55)
+					}
+					if !s.saving && saveAsBtn.Clicked() {
+						a.submitEXIFEdit(c, false)
 					}
 				})
 			})

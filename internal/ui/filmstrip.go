@@ -387,7 +387,7 @@ func (a *AppUI) buildZoomMinimap(
 	a.minimap.lastScale = curScale
 	a.minimap.lastOffX = st.Viewport.OffsetX
 	a.minimap.lastOffY = st.Viewport.OffsetY
-	if viewportMoved || a.stage.panning || a.zoom.scrubbing || a.zoom.dialDragging || a.minimap.dragging || hovered || a.minimap.lastActiveAt.IsZero() {
+	if viewportMoved || a.isStagePanning() || a.zoom.scrubbing || a.zoom.dialDragging || a.minimap.dragging || hovered || a.minimap.lastActiveAt.IsZero() {
 		a.minimap.lastActiveAt = now
 	}
 	elapsed := now.Sub(a.minimap.lastActiveAt)
@@ -400,7 +400,7 @@ func (a *AppUI) buildZoomMinimap(
 			targetAlpha = 0.88
 		}
 		dur = 130 * time.Millisecond
-		if !hovered && !a.minimap.dragging && !a.stage.panning && !a.zoom.scrubbing && !a.zoom.dialDragging {
+		if !hovered && !a.minimap.dragging && !a.isStagePanning() && !a.zoom.scrubbing && !a.zoom.dialDragging {
 			c.After(minimapIdleFadeTime - elapsed)
 		}
 	}

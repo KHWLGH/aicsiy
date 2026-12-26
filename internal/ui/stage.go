@@ -396,7 +396,7 @@ func (a *AppUI) buildStage(c *myui.Context, stageW, stageH float32) (imgW, imgH 
 			topHovered = a.chrome.pureTopHot
 		}
 		dockHovered := a.buildBottomDock(c, stageW, stageH, imgW, imgH, insets, asset, pureBottomHot)
-		chromeHovered = slideshowHovered || dockHovered || minimapHovered
+		chromeHovered = slideshowHovered || dockHovered || minimapHovered || a.pixelInsp.barHovered
 	})
 
 	// 6. Right-click Liquid Glass Context Menu anchored anywhere on the stage
@@ -535,7 +535,7 @@ func (a *AppUI) buildCanvasSurface(
 		return false
 	}
 
-	if !st.Viewport.FitMode && !a.stage.panning && !a.zoom.scrubbing && !a.zoom.dialDragging && stageW > 0 && stageH > 0 && imgW > 0 && imgH > 0 {
+	if !st.Viewport.FitMode && !a.isStagePanning() && !a.zoom.scrubbing && !a.zoom.dialDragging && stageW > 0 && stageH > 0 && imgW > 0 && imgH > 0 {
 		st.Viewport.ClampPan(stageW, stageH, imgW, imgH, insets)
 	}
 	dispRect := st.Viewport.DisplayRect(stageW, stageH, imgW, imgH, insets)
@@ -690,7 +690,7 @@ func (a *AppUI) buildCanvasSurface(
 		// so screenshots stay razor sharp.
 		// Disable per-frame pixel quantization while the sidebar or insets are animating so the photo
 		// glides smoothly without 1px edge breathing jitter, then re-snap cleanly the instant it settles.
-		snapDst := !a.drawerAnimating && !insetsAnimating && shouldSnapStageDst(a.stage.panning, a.zoom.scrubbing, a.zoom.dialDragging, dst, dpiScale, st.Viewport, imgW, imgH)
+		snapDst := !a.drawerAnimating && !insetsAnimating && shouldSnapStageDst(a.isStagePanning(), a.zoom.scrubbing, a.zoom.dialDragging, dst, dpiScale, st.Viewport, imgW, imgH)
 		a.stage.snapDst = snapDst
 		if snapDst {
 			px0 := float32(math.Round(float64(dst.X * dpiScale)))
@@ -914,7 +914,7 @@ func (a *AppUI) buildCanvasSurface(
 
 	a.buildQuickEditStageOverlay(c, dispRect, asset)
 	if !dual.paired {
-		a.buildPixelInspectorOverlay(c, stageW, stageH, imgW, imgH, insets, dispRect, topClip, botClip, asset)
+		a.buildPixelInspectorOverlay(c, stageW, stageH, imgW, imgH, insets, dispRect, topClip, botClip, roaming, asset)
 	}
 
 	return a.buildZoomMinimap(c, stageW, stageH, imgW, imgH, insets, dispRect, topClip, botClip, asset)

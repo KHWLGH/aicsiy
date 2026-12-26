@@ -342,12 +342,11 @@ func (a *AppUI) canOverwriteCurrent() (bool, string) {
 	if a.needsHDRCopy(ext) {
 		return false, tr.SaveNoOverwriteHDR
 	}
-	if !editor.SupportsEncodeExt(ext) {
-		label := strings.ToUpper(strings.TrimPrefix(ext, "."))
-		if label == "" {
-			label = "FILE"
-		}
-		return false, fmt.Sprintf(tr.SaveNoOverwriteFmt, label)
+	if !editor.SupportsEncodeExt(ext) || !assetFormatMatchesExt(asset.Format, ext) {
+		return false, fmt.Sprintf(tr.SaveNoOverwriteFmt, extDisplayLabel(ext))
+	}
+	if isFileReadOnlyOnDisk(curPath) {
+		return false, tr.SaveNoOverwriteReadOnly
 	}
 	return true, ""
 }

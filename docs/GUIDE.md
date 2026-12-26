@@ -39,7 +39,7 @@
 - **Auto-Hide Toolbars & Slideshow**: Enabled by default under **Settings → Viewing** (fades out after `2.2s` idle or `0.6s` pointer exit without changing image scale). Press `S` to start a slideshow (`2s–30s` interval, **Shuffle order**, and **Auto Pure Canvas** options in Settings).
 - **Reading & Measurement Tools**:
   - **Dual-Page Reading (`3`)**: Cycles `Single Page`, `Dual Page (L → R)`, and `Dual Page (Manga R → L)`, automatically showing wide double-page spreads solo.
-  - **Eyedropper & Pixel Ruler (`Shift+I`)**: Switch cleanly between **Eyedropper** (`11×11` magnifier, 2-line color readout, clickable `HEX | RGB | HSL`, 1px/10px arrow-key nudge, `Enter`/click copy) and **Pixel Ruler** (unobstructed canvas with no loupe, `Shift` 0°/45°/90° snap, draggable endpoints, click-to-copy distance badge, `Clear`/`Backspace`/`Delete`). Both support Space/middle-drag pan, scroll zoom, and right-click exit.
+  - **Eyedropper & Pixel Ruler (`Shift+I`)**: Switch cleanly from a **bottom-center** floating toolbar (keeping the top bar unobstructed and visible above the bottom dock and filmstrip) between **Eyedropper** (`11×11` magnifier, 2-line color readout, clickable `HEX | RGB | HSL`, 1px/10px arrow-key nudge, `Enter`/click copy) and **Pixel Ruler** (unobstructed canvas with no loupe, `Shift` 0°/45°/90° snap, draggable endpoints, click-to-copy distance badge, `Clear`/`Backspace`/`Delete`). Both support smooth Space/middle-drag pan, scroll zoom, and right-click exit.
   - **System OCR & QR Scanner**: Run **Recognize Text (OCR)** (native Windows OCR, macOS Apple Vision with `tesseract` fallback, and Linux `tesseract` preferring Chinese/English, with Copy All) or **Scan QR Code** (built-in decoder for Versions 1–10 with rotation, perspective, and inverted-code support, Copy, and Open Link) via Context Menu or Command Palette (`Ctrl+K`).
   - **Viewing Aids**: **Fit Width (`2`)** for long vertical images with wheel scroll, **Lock Zoom & Pan (`L`)** across image switches, **Pixelated Crisp Zoom (`Z`)**, and **Light/Dark Transparency Grid (`Shift+G`)**.
 
@@ -81,8 +81,8 @@ Press **`Tab`** to hide the top/bottom bars, filmstrip, slideshow controls, and 
 - **Oklab 5-Swatch Palette**: Extracts 5 representative colors; click any swatch to copy its Hex value.
 - **Specs, GPS Map Jump & Basic EXIF Editor**: Click any spec or EXIF field to copy (`Dimensions`, `Megapixels`, `Format`, `Color Space`, `File Size`, `VRAM / RAM`, `Aspect Ratio`, `Alpha Channel`, `Density`, `Modified`, `Altitude`, `Description`, `Copyright`, and `GPS Coords`).
   - Click **View on Map** next to GPS coordinates to open the location in OpenStreetMap, Google Maps, or AMap (configurable under **Settings → Viewing**).
-  - Click **Edit** in Camera EXIF (or via Command Palette) to edit `Date Taken`, `Description`, `Artist`, and `Copyright` in place on JPEG / PNG / WebP / TIFF without re-encoding pixels.
-  - Run **Export Without EXIF / GPS…** from Context Menu or Command Palette for a privacy-stripped copy while keeping ICC color calibration.
+  - Click **Edit** in Camera EXIF (or via Command Palette) to edit `Date Taken`, `Description`, `Artist`, and `Copyright` on JPEG / PNG / APNG / WebP / TIFF without re-encoding pixels. Saves default to **Save As…** (`*_exif.<ext>`) with an explicit **Save to This Image** choice when the file is safely overwritable (drafts stay open on cancel or error).
+  - Run **Strip Privacy Metadata…** from Context Menu or Command Palette to choose **Save As…** (`*_clean.<ext>`, default) or **Save to This Image** while keeping ICC color calibration; non-overwritable or non-encodable files automatically switch to copy-only mode.
 
 ### Quick Edit
 
@@ -200,8 +200,8 @@ Supported export formats: `.png`, `.jpg`, `.jpeg`, `.webp`, `.avif`, `.jxl`, `.h
 - **Dual-Mode WebP Encoding**: Built-in pure-Go encoder writes lossy **VP8** (with alpha) below `100%` quality and lossless **VP8L** at `100%` or lossless mode.
 - **HDR Export & 16→8 Dithering**: Exports OpenEXR, PQ/HLG, UltraHDR, and Apple HDR images as **16-bit BT.2020/PQ PNG**, **BT.2020/PQ HDR AVIF**, **lossless BT.2100/PQ JXL**, or **10-bit HDR HEIC** with standard luminance metadata; 16-bit down-exports use ordered dithering to reduce banding.
 - **Lossless JPEG Rotation & Flip**: MCU-aligned Baseline JPEGs rotate/flip losslessly without re-encoding and reset Orientation to `1`; non-MCU or progressive JPEGs fall back safely to EXIF Orientation tags.
-- **In-Place EXIF Editing & Safe Saving**: Edit core EXIF fields on JPEG / PNG / WebP / TIFF without re-encoding pixels. All writes replace via a temporary file, strip stale unedited embedded thumbnails from edited exports, and prevent accidental overwrite on read-only, animated, multi-page, HDR, and clipboard images.
-- **Privacy Toggle**: Keeps EXIF/XMP/IPTC/ICC by default (**Settings → Export**), with per-save **Strip EXIF / GPS privacy metadata** and one-click **Export Without EXIF / GPS…** (always retaining ICC for accurate color).
+- **Safe EXIF Editing & Metadata Guards**: Edit core EXIF fields on JPEG (`.jpg/.jpeg/.jpe/.jfif`) / PNG / APNG / WebP / TIFF without re-encoding pixels, choosing **Save As…** (default `*_exif.<ext>`) or **Save to This Image**. All writes replace via a temporary file, validate extensions and file headers (excluding TIFF-derived RAWs, BigTIFF, misnamed, read-only, archive, temp, and non-ready files), strip stale unedited embedded thumbnails from edited exports, and keep `.apng` out of static re-encoding.
+- **Privacy Toggle**: Keeps EXIF/XMP/IPTC/ICC by default (**Settings → Export**), with per-save **Strip EXIF / GPS privacy metadata** and **Strip Privacy Metadata…** (default **Save As…** `*_clean.<ext>`, or **Save to This Image** when safely overwritable; always retaining ICC for accurate color).
 
 ### HDR & Multi-Monitor Color Management
 

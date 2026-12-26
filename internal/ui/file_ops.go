@@ -6,17 +6,19 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"aicsiy/internal/app"
 	"aicsiy/internal/archive"
+	"aicsiy/internal/cache"
 	"aicsiy/internal/decoder"
 	"aicsiy/internal/editor"
-	"aicsiy/internal/i18n"
 	"aicsiy/internal/platform"
 	"aicsiy/internal/radiance"
 
@@ -666,32 +668,223 @@ func (a *AppUI) buildConfirmDeleteModal(c *myui.Context) {
 	})
 }
 
-// requestStripMetadata opens the confirmation sheet before stripping privacy metadata in-place.
+func extDisplayLabel(ext string) string {
+	label := strings.ToUpper(strings.TrimPrefix(strings.TrimSpace(ext), "."))
+	if label == "" {
+		return "FILE"
+	}
+	return label
+}
+
+func isFileReadOnlyOnDisk(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return true
+	}
+	if info.Mode()&0o200 == 0 {
+		return true
+	}
+	if runtime.GOOS != "windows" {
+		if dirInfo, err := os.Stat(filepath.Dir(path)); err == nil && dirInfo.Mode()&0o222 == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func assetFormatMatchesExt(format decoder.Format, ext string) bool {
+	switch strings.ToLower(strings.TrimSpace(ext)) {
+	case ".jpg", ".jpeg", ".jpe", ".jfif":
+		return format == decoder.FormatJPEG
+	case ".png", ".apng":
+		return format == decoder.FormatPNG || format == decoder.FormatAPNG
+	case ".webp":
+		return format == decoder.FormatWebP || format == decoder.FormatWebPAnimated
+	case ".tif", ".tiff":
+		return format == decoder.FormatTIFF
+	case ".bmp", ".dib":
+		return format == decoder.FormatBMP
+	case ".avif":
+		return format == decoder.FormatAVIF
+	case ".heic", ".heif":
+		return format == decoder.FormatHEIC
+	case ".jxl":
+		return format == decoder.FormatJXL
+	default:
+		return false
+	}
+}
+
+func sniffLosslessStripHeader(path, ext string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var hdr [16]byte
+	n, err := io.ReadFull(f, hdr[:])
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(ext)) {
+	case ".jpg", ".jpeg", ".jpe", ".jfif":
+		return n >= 2 && hdr[0] == 0xFF && hdr[1] == 0xD8
+	case ".png", ".apng":
+		return n >= 8 && bytes.Equal(hdr[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	case ".webp":
+		return n >= 12 && bytes.Equal(hdr[:4], []byte("RIFF")) && bytes.Equal(hdr[8:12], []byte("WEBP"))
+	default:
+		return false
+	}
+}
+
+func (a *AppUI) isLosslessStripContainer(path string, asset *decoder.Asset) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".apng", ".webp":
+	default:
+		return false
+	}
+	if asset != nil && platform.EqualPath(asset.Path, path) {
+		return assetFormatMatchesExt(asset.Format, ext)
+	}
+	return sniffLosslessStripHeader(path, ext)
+}
+
+func (a *AppUI) targetAssetStatus(target string) (cache.EntryState, *decoder.Asset, bool) {
+	if target == "" || a == nil || a.State == nil {
+		return cache.StateEmpty, nil, false
+	}
+	if cur := a.activeTargetPath(); cur != "" && platform.EqualPath(cur, target) {
+		status, asset, _ := a.activeAsset()
+		return status, asset, true
+	}
+	if cur := a.State.Playlist.Current(); cur != "" && platform.EqualPath(cur, target) {
+		status, asset, _ := a.State.CurrentAsset()
+		return status, asset, true
+	}
+	return cache.StateEmpty, nil, false
+}
+
+func (a *AppUI) canStripMetadataUI(target string, asset *decoder.Asset) bool {
+	if target == "" || archive.IsVirtualPath(target) || app.IsTempClipboardPath(target) ||
+		a.State.Playlist.IsArchive() || a.State.Compare.Active {
+		return false
+	}
+	if status, trackedAsset, tracked := a.targetAssetStatus(target); tracked {
+		if status != cache.StateReady || trackedAsset == nil {
+			return false
+		}
+		if asset == nil {
+			asset = trackedAsset
+		}
+	}
+	if asset != nil && platform.EqualPath(a.activeTargetPath(), target) && !platform.EqualPath(asset.Path, target) {
+		return false
+	}
+	return true
+}
+
+func (a *AppUI) canStripMetadataPath(target string) bool {
+	return a.canStripMetadataUI(target, nil)
+}
+
+// requestStripMetadata opens the confirmation sheet to strip privacy metadata (Save As or overwrite in place).
 func (a *AppUI) requestStripMetadata(target string) {
+	tr := a.tr()
 	if a.saveInFlight.Load() {
-		a.pushToast(a.tr().SaveInProgressToast)
+		a.pushToast(tr.SaveInProgressToast)
 		return
 	}
 	if target == "" {
 		target = a.activeTargetPath()
 	}
-	if target == "" || archive.IsVirtualPath(target) || a.State.Playlist.IsArchive() {
-		a.pushToast(a.tr().ToastArchiveReadOnly)
+	if target == "" {
+		return
+	}
+	if archive.IsVirtualPath(target) || a.State.Playlist.IsArchive() {
+		a.pushToast(tr.ToastArchiveReadOnly)
+		return
+	}
+	if app.IsTempClipboardPath(target) {
+		a.pushToast(tr.SaveNoOverwriteTemp)
+		return
+	}
+	if status, asset, tracked := a.targetAssetStatus(target); tracked && (status != cache.StateReady || asset == nil) {
+		a.pushToast(tr.SaveNotReady)
+		return
+	}
+	if info, err := os.Stat(target); err != nil || info.IsDir() {
+		a.pushToast(tr.SaveNotReady)
 		return
 	}
 	a.confirmStripMetaPath = target
+	a.confirmStripMetaSaving = false
 	a.confirmStripMetaOpen = true
 }
 
+func (a *AppUI) canOverwriteStripMetadata(target string) (bool, string) {
+	tr := a.tr()
+	if a.State.Compare.Active {
+		return false, ""
+	}
+	if target == "" || app.IsTempClipboardPath(target) {
+		return false, tr.SaveNoOverwriteTemp
+	}
+	if a.State.Playlist.IsArchive() || archive.IsVirtualPath(target) {
+		return false, tr.SaveNoOverwriteArchive
+	}
+	status, asset, tracked := a.targetAssetStatus(target)
+	if tracked && (status != cache.StateReady || asset == nil) {
+		return false, tr.SaveNotReady
+	}
+	if isFileReadOnlyOnDisk(target) {
+		return false, tr.SaveNoOverwriteReadOnly
+	}
+	ext := strings.ToLower(filepath.Ext(target))
+	if a.isLosslessStripContainer(target, asset) {
+		return true, ""
+	}
+	if !editor.SupportsEncodeExt(ext) || (asset != nil && !assetFormatMatchesExt(asset.Format, ext)) {
+		return false, fmt.Sprintf(tr.SaveNoOverwriteFmt, extDisplayLabel(ext))
+	}
+	if asset != nil {
+		if asset.AnimDecoder != nil {
+			return false, tr.SaveNoOverwriteAnim
+		}
+		if asset.PageCount > 1 {
+			return false, tr.SaveNoOverwriteMultiPage
+		}
+		if asset.IsHDR() && !strings.EqualFold(ext, ".png") {
+			return false, tr.SaveNoOverwriteHDR
+		}
+	}
+	return true, ""
+}
+
+func (a *AppUI) suggestStripCopyPath(target string) string {
+	ext := strings.ToLower(filepath.Ext(target))
+	_, asset, _ := a.targetAssetStatus(target)
+	if a.isLosslessStripContainer(target, asset) {
+		return editor.SuggestCopyPathWithSuffix(target, "_clean", ext)
+	}
+	if editor.SupportsEncodeExt(ext) &&
+		(asset == nil || assetFormatMatchesExt(asset.Format, ext)) &&
+		(asset == nil || !asset.IsHDR() || strings.EqualFold(ext, ".png")) {
+		return editor.SuggestCopyPathWithSuffix(target, "_clean", ext)
+	}
+	return editor.SuggestCopyPathWithSuffix(target, "_clean", ".png")
+}
+
 // stripPrivacyMetadataBytes performs zero-reencode container-level stripping of privacy metadata
-// (EXIF, GPS, XMP, IPTC, comments) for JPEG, PNG, and WebP while keeping ICC color profiles
+// (EXIF, GPS, XMP, IPTC, comments) for JPEG, PNG/APNG, and WebP while keeping ICC color profiles
 // and exact pixel data intact. For JPEG files with non-1 EXIF orientation, it preserves ONLY a
 // minimal 26-byte Orientation-only IFD0 so visual display orientation stays identical with zero re-encoding.
 func stripPrivacyMetadataBytes(raw []byte, ext string) ([]byte, bool) {
 	switch strings.ToLower(strings.TrimSpace(ext)) {
-	case ".jpg", ".jpeg":
+	case ".jpg", ".jpeg", ".jpe", ".jfif":
 		return stripJPEGPrivacyLossless(raw)
-	case ".png":
+	case ".png", ".apng":
 		return stripPNGPrivacyLossless(raw)
 	case ".webp":
 		return stripWebPPrivacyLossless(raw)
@@ -909,34 +1102,54 @@ func stripWebPPrivacyLossless(raw []byte) ([]byte, bool) {
 	return out.Bytes(), true
 }
 
-func (a *AppUI) executeStripMetadata(c *myui.Context, target string) {
-	if target == "" || archive.IsVirtualPath(target) || a.State.Playlist.IsArchive() {
+func (a *AppUI) executeStripMetadata(c *myui.Context, target string, overwrite bool) {
+	if target == "" || archive.IsVirtualPath(target) || app.IsTempClipboardPath(target) || a.State.Playlist.IsArchive() || a.confirmStripMetaSaving {
 		return
 	}
 	tr := a.tr()
+	if overwrite {
+		if ok, reason := a.canOverwriteStripMetadata(target); !ok {
+			if c != nil {
+				a.toastError(c, reason)
+			} else {
+				a.pushToastError(reason)
+			}
+			return
+		}
+	}
 	st := a.State
 	host := st.Host
 	watcher := st.Watcher
 	quality := st.Settings.JPEGQuality
 
-	runStrip := func() ([]byte, error) {
+	_, activeAst, _ := a.targetAssetStatus(target)
+	runStrip := func(dstPath string) ([]byte, error) {
 		raw, err := os.ReadFile(target)
 		if err != nil {
 			return nil, err
 		}
-		ext := strings.ToLower(filepath.Ext(target))
-		if stripped, ok := stripPrivacyMetadataBytes(raw, ext); ok && len(stripped) > 0 {
-			return stripped, nil
+		srcExt := strings.ToLower(filepath.Ext(target))
+		dstExt := strings.ToLower(filepath.Ext(dstPath))
+		if dstExt == "" {
+			dstExt = srcExt
+		}
+		if editor.SameFormatFamily(srcExt, dstExt) {
+			if stripped, ok := stripPrivacyMetadataBytes(raw, srcExt); ok && len(stripped) > 0 {
+				return stripped, nil
+			}
+		}
+		if overwrite && (srcExt == ".apng" || (activeAst != nil && activeAst.AnimDecoder != nil)) {
+			return nil, fmt.Errorf("%s", tr.SaveNoOverwriteAnim)
 		}
 		// Safe fallback through existing metadata-stripping export pipeline (retains ICC, strips EXIF/XMP/IPTC).
-		if !editor.SupportsEncodeExt(ext) {
-			return nil, fmt.Errorf("unsupported format %s", ext)
+		if !editor.SupportsEncodeExt(dstExt) {
+			return nil, fmt.Errorf(tr.ToastUnsupportedExportFmt, extDisplayLabel(dstExt))
 		}
 		src, _, err := decoder.DecodeSourcePage(context.Background(), target, 0)
 		if err != nil {
 			return nil, err
 		}
-		return editor.EncodeWithOptions(src, ext, editor.ExportOptions{
+		return editor.EncodeWithOptions(src, dstExt, editor.ExportOptions{
 			Quality:          quality,
 			PreserveMetadata: false,
 			StripEXIF:        true,
@@ -944,7 +1157,8 @@ func (a *AppUI) executeStripMetadata(c *myui.Context, target string) {
 		})
 	}
 
-	finishUI := func(ctx *myui.Context, err error) {
+	finishUI := func(ctx *myui.Context, savedPath string, isOverwrite bool, err error) {
+		a.confirmStripMetaSaving = false
 		if err != nil {
 			msg := tr.ToastMetadataStripFailed + err.Error()
 			if ctx != nil {
@@ -954,19 +1168,28 @@ func (a *AppUI) executeStripMetadata(c *myui.Context, target string) {
 			}
 			return
 		}
-		a.metaStore.Invalidate(target)
-		a.thumbStore.Invalidate(target)
-		a.invalidateThumbAlpha(target)
-		a.inspSpecCache.valid = false
-		if platform.EqualPath(st.Playlist.Current(), target) {
+		a.confirmStripMetaOpen = false
+		a.confirmStripMetaPath = ""
+		a.metaStore.Invalidate(savedPath)
+		a.thumbStore.Invalidate(savedPath)
+		a.invalidateThumbAlpha(savedPath)
+		a.invalidateEXIFExtra(savedPath)
+		if platform.EqualPath(st.Playlist.Current(), savedPath) {
+			a.inspSpecCache.valid = false
 			st.ReloadCurrentFile()
 		} else {
-			st.Cache.Invalidate(target)
+			if st.Cache != nil {
+				st.Cache.Invalidate(savedPath)
+			}
 			if st.OnFileReloaded != nil {
-				st.OnFileReloaded(target)
+				st.OnFileReloaded(savedPath)
 			}
 		}
-		msg := fmt.Sprintf(tr.ToastMetadataStrippedFmt, filepath.Base(target))
+		fmtStr := tr.ToastMetadataStrippedFmt
+		if isOverwrite {
+			fmtStr = tr.ToastMetadataStrippedOrigFmt
+		}
+		msg := fmt.Sprintf(fmtStr, filepath.Base(savedPath))
 		if ctx != nil {
 			a.notify(ctx, msg)
 		} else {
@@ -974,35 +1197,63 @@ func (a *AppUI) executeStripMetadata(c *myui.Context, target string) {
 		}
 	}
 
-	// Headless / synchronous test path vs real async desktop path
-	if a.shellExtras() == nil && !a.asyncOffloadForce {
-		data, err := runStrip()
-		if err == nil {
-			if watcher != nil {
-				watcher.SuppressPath(target, 2*time.Second)
-			}
-			err = editor.SaveOverwriteAtomic(target, data)
+	writeTo := func(dstPath string) {
+		if strings.TrimSpace(dstPath) == "" {
+			a.confirmStripMetaSaving = false
+			return
 		}
-		finishUI(c, err)
-		return
+		if !overwrite && filepath.Ext(dstPath) == "" {
+			dstPath += filepath.Ext(a.suggestStripCopyPath(target))
+		}
+		doSave := func() (string, error) {
+			data, err := runStrip(dstPath)
+			if err != nil {
+				return "", err
+			}
+			if overwrite {
+				if watcher != nil {
+					watcher.SuppressPath(target, 2*time.Second)
+				}
+				return target, editor.SaveOverwriteAtomic(target, data)
+			}
+			return editor.SaveCopyAtomic(target, dstPath, data)
+		}
+		// Headless / synchronous test path vs real async desktop path
+		if a.shellExtras() == nil && !a.asyncOffloadForce {
+			saved, err := doSave()
+			finishUI(c, saved, overwrite, err)
+			return
+		}
+		a.saveWG.Add(1)
+		go func() {
+			defer a.saveWG.Done()
+			saved, err := doSave()
+			if host != nil {
+				host.Update(func() {
+					finishUI(nil, saved, overwrite, err)
+				})
+			} else {
+				finishUI(nil, saved, overwrite, err)
+			}
+		}()
 	}
 
-	go func() {
-		data, err := runStrip()
-		if err == nil {
-			if watcher != nil {
-				watcher.SuppressPath(target, 2*time.Second)
-			}
-			err = editor.SaveOverwriteAtomic(target, data)
-		}
-		if host != nil {
-			host.Update(func() {
-				finishUI(nil, err)
-			})
+	if overwrite {
+		a.confirmStripMetaSaving = true
+		writeTo(target)
+		return
+	}
+	if host == nil {
+		msg := tr.ToastMetadataStripFailed + "save dialog unavailable"
+		if c != nil {
+			a.toastError(c, msg)
 		} else {
-			finishUI(nil, err)
+			a.pushToastError(msg)
 		}
-	}()
+		return
+	}
+	a.confirmStripMetaSaving = true
+	host.SaveFileDialog(a.suggestStripCopyPath(target), writeTo)
 }
 
 func (a *AppUI) buildConfirmStripMetaModal(c *myui.Context) {
@@ -1016,20 +1267,13 @@ func (a *AppUI) buildConfirmStripMetaModal(c *myui.Context) {
 		target = a.activeTargetPath()
 	}
 	name := filepath.Base(target)
+	canOverwrite, overwriteReason := a.canOverwriteStripMetadata(target)
+	saving := a.confirmStripMetaSaving
 
-	title := tr.MenuStripMetadata
-	desc := fmt.Sprintf("将无损剥离「%s」中的 GPS、相机 EXIF、XMP 与 IPTC 隐私信息，同时保留 ICC 色彩配置与原始像素。", name)
-	confirmBtnLabel := "确认清除"
-	if a.State.Lang == i18n.LangEN {
-		desc = fmt.Sprintf("Losslessly strip GPS, camera EXIF, XMP, and IPTC privacy metadata from \"%s\" while preserving its ICC profile and original pixels.", name)
-		confirmBtnLabel = "Strip Metadata"
-	}
-
-	confirmExec := func() {
-		p := a.confirmStripMetaPath
-		a.confirmStripMetaOpen = false
-		a.confirmStripMetaPath = ""
-		a.executeStripMetadata(c, p)
+	title := tr.StripMetaModalTitle
+	desc := fmt.Sprintf(tr.StripMetaModalDescFmt, name)
+	if !canOverwrite {
+		desc = fmt.Sprintf(tr.StripMetaModalCopyOnlyDescFmt, name)
 	}
 
 	myui.Overlay(c, func() {
@@ -1040,7 +1284,7 @@ func (a *AppUI) buildConfirmStripMetaModal(c *myui.Context) {
 
 		backdrop.Children(func() {
 			panel := myui.Column(c.Key("strip-meta-panel")).
-				Width(min(float32(420), max(winW-32, 280))).Clip().
+				Width(min(float32(460), max(winW-32, 300))).Clip().
 				Transition(myui.ElementTransition{
 					Duration: 120 * time.Millisecond,
 					Enter:    &myui.Motion{Y: 6},
@@ -1049,13 +1293,17 @@ func (a *AppUI) buildConfirmStripMetaModal(c *myui.Context) {
 				Label(title)
 			a.styleAcrylicSheet(panel, RadiusModal)
 
-			if backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside() {
+			if !saving && (backdrop.OverlayShortcut(0, myui.KeyEscape) || panel.PressedOutside()) {
 				a.confirmStripMetaOpen = false
 				a.confirmStripMetaPath = ""
 				return
 			}
-			if backdrop.OverlayShortcut(0, myui.KeyEnter) {
-				confirmExec()
+			if !saving && backdrop.OverlayShortcut(0, myui.KeyEnter) {
+				a.executeStripMetadata(c, target, false)
+				return
+			}
+			if !saving && canOverwrite && a.matchOverlayShortcut(backdrop, app.ShortcutSaveOverwrite) {
+				a.executeStripMetadata(c, target, true)
 				return
 			}
 
@@ -1066,18 +1314,39 @@ func (a *AppUI) buildConfirmStripMetaModal(c *myui.Context) {
 						myui.Text(c, title).FontSize(14.5).FontWeight(600).TextColor(ColorTextPrimary)
 					})
 					myui.Text(c, desc).FontSize(12).LineHeight(1.45).TextColor(ColorTextSecondary)
+					if !canOverwrite && overwriteReason != "" {
+						myui.Text(c.Key("strip-meta-no-overwrite-hint"), overwriteReason).
+							FontSize(11).LineHeight(1.35).TextColor(ColorTextMuted)
+					}
 				})
 
 				myui.Box(c).FillWidth().Height(1).Background(ColorHairline).Shrink(0)
 
 				myui.Row(c).FillWidth().MinHeight(50).Padding(10, 18).Justify(myui.End).Gap(8).
 					AlignItems(myui.Center).Background(ColorSheetFooterBg).Children(func() {
-					if studioDialogBtn(c, "strip-meta-cancel", tr.CancelBtn, "Esc", dialogBtnGhost).Clicked() {
+					cancelBtn := studioDialogBtn(c, "strip-meta-cancel", tr.CancelBtn, "Esc", dialogBtnGhost)
+					if saving {
+						cancelBtn.Opacity(0.55)
+					}
+					if !saving && cancelBtn.Clicked() {
 						a.confirmStripMetaOpen = false
 						a.confirmStripMetaPath = ""
 					}
-					if studioDialogBtn(c, "strip-meta-ok", confirmBtnLabel, "Enter", dialogBtnPrimary).Clicked() {
-						confirmExec()
+					if canOverwrite {
+						overwriteBtn := studioDialogBtn(c, "strip-meta-overwrite", tr.SaveToCurrentBtn, a.scLabel(app.ShortcutSaveOverwrite), dialogBtnSecondary)
+						if saving {
+							overwriteBtn.Opacity(0.55)
+						}
+						if !saving && overwriteBtn.Clicked() {
+							a.executeStripMetadata(c, target, true)
+						}
+					}
+					saveAsBtn := studioDialogBtn(c, "strip-meta-save-as", tr.SaveAsNewBtn, "Enter", dialogBtnPrimary)
+					if saving {
+						saveAsBtn.Opacity(0.55)
+					}
+					if !saving && saveAsBtn.Clicked() {
+						a.executeStripMetadata(c, target, false)
 					}
 				})
 			})

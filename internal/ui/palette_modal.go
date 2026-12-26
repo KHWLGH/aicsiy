@@ -479,13 +479,6 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 			},
 		},
 		{
-			id: "cmd-edit-exif", title: tr.CmdEditExif,
-			keywords: "exif edit metadata datetime description artist copyright 编辑 元数据 拍摄时间 描述 作者 版权", needsImage: true,
-			run: func(_ *myui.Context) {
-				a.openEXIFEditModal(a.activeTargetPath())
-			},
-		},
-		{
 			id: "cmd-pixel-inspector", title: tr.CmdPixelInspector, shortcut: a.scLabel(app.ShortcutPixelInspector),
 			keywords: "pixel inspector loupe eyedropper color picker ruler measure 像素 取色 放大镜 标尺 测距", needsImage: true,
 			run: func(c *myui.Context) {
@@ -695,13 +688,25 @@ func (a *AppUI) buildPaletteEntries() []paletteEntry {
 		)
 	}
 
+	if a.canEditEXIFPath(a.activeTargetPath()) {
+		allCmds = append(allCmds, paletteEntry{
+			id: "cmd-edit-exif", title: tr.CmdEditExif,
+			keywords: "exif edit metadata datetime description artist copyright 编辑 元数据 拍摄时间 描述 作者 版权", needsImage: true,
+			run: func(_ *myui.Context) {
+				a.openEXIFEditModal(a.activeTargetPath())
+			},
+		})
+	}
+
 	if !st.Playlist.IsArchive() && !st.Compare.Active {
-		allCmds = append(allCmds,
-			paletteEntry{
+		if a.canStripMetadataPath(a.activeTargetPath()) {
+			allCmds = append(allCmds, paletteEntry{
 				id: "cmd-strip-metadata", title: tr.CmdStripMetadata,
 				keywords: "strip metadata exif gps privacy clean 剥离 清除 隐私 元数据", needsImage: true,
 				run: func(_ *myui.Context) { a.requestStripMetadata(a.activeTargetPath()) },
-			},
+			})
+		}
+		allCmds = append(allCmds,
 			paletteEntry{
 				id: "cmd-rename", title: tr.MenuRenameFile, shortcut: a.scLabel(app.ShortcutRenameFile),
 				keywords: "rename file f2 重命名 改名", needsImage: true,

@@ -199,6 +199,14 @@ func TestWave2BPixelInspectorLoupeCopyAndRuler(t *testing.T) {
 	if !uiApp.pixelInsp.active {
 		t.Fatal("expected Shift+I to activate Pixel Inspector")
 	}
+	eyeBtnRect, okEye := tt.Find(uiApp.tr().PixelToolEyedropper)
+	rulerBtnRect, okRuler := tt.Find(uiApp.tr().PixelToolRuler)
+	if !okEye || !okRuler {
+		t.Fatalf("expected Eyedropper & Ruler toolbar buttons visible: eye=%v ruler=%v texts=%v", okEye, okRuler, tt.Texts())
+	}
+	if eyeBtnRect.Y <= 400 || rulerBtnRect.Y <= 400 || eyeBtnRect.Y+eyeBtnRect.H >= 800-bottomBarHeight || rulerBtnRect.Y+rulerBtnRect.H >= 800-bottomBarHeight {
+		t.Fatalf("expected Eyedropper/Ruler toolbar anchored bottom-center above bottom dock: eye=%+v ruler=%+v", eyeBtnRect, rulerBtnRect)
+	}
 
 	_, asset, _ := st.CurrentAsset()
 	iw, ih := uiApp.displayedBaseSize(float32(asset.Width), float32(asset.Height))
@@ -678,7 +686,8 @@ func TestWave2BInspectorGPSMapAndLosslessPrivacyStrip(t *testing.T) {
 	}
 	t.Cleanup(func() { openExternalURL = prevOpenURL })
 
-	st := app.NewState(&fakeHost{})
+	host := &fakeHost{}
+	st := app.NewState(host)
 	st.Lang = i18n.LangEN
 	st.Settings.MapProvider = "amap"
 	uiApp := NewAppUI(st)
@@ -730,7 +739,7 @@ func TestWave2BInspectorGPSMapAndLosslessPrivacyStrip(t *testing.T) {
 		t.Fatalf("expected Google Maps URL, got %v", openedURLs)
 	}
 
-	// 2. Click EXIF header "Strip EXIF" button -> opens confirmation modal -> confirm lossless strip
+	// 2. Click EXIF header "Strip EXIF" button -> opens modal with both Save As... and Save to This Image
 	if err := tt.Click(tr.MenuStripMetadata); err != nil {
 		t.Fatalf("click Strip Metadata button failed: %v", err)
 	}
@@ -738,10 +747,68 @@ func TestWave2BInspectorGPSMapAndLosslessPrivacyStrip(t *testing.T) {
 	if !uiApp.confirmStripMetaOpen {
 		t.Fatal("expected Strip Privacy Metadata confirmation modal to open")
 	}
+	if !tt.HasText(tr.SaveAsNewBtn) || !tt.HasText(tr.SaveToCurrentBtn) {
+		t.Fatalf("expected both Save As and Save to This Image buttons in Strip Metadata modal, texts=%v", tt.Texts())
+	}
+
+	// 2a. Canceling SaveFileDialog keeps modal open and clears saving flag.
+	host.cancelSaveDialog = true
+	tt.Key(0, myui.KeyEnter)
+	tt.Frame()
+	if !uiApp.confirmStripMetaOpen || uiApp.confirmStripMetaSaving {
+		t.Fatalf("expected canceled SaveFileDialog to leave modal open and saving=false (open=%v saving=%v)",
+			uiApp.confirmStripMetaOpen, uiApp.confirmStripMetaSaving)
+	}
+	host.cancelSaveDialog = false
+
+	// 2b. Confirming with Enter triggers Save As... (leaves original untouched, creates *_clean.jpg copy!).
+	cleanPath := filepath.Join(dir, "gps_photo_clean.jpg")
 	tt.Key(0, myui.KeyEnter)
 	tt.Frame()
 	if uiApp.confirmStripMetaOpen {
-		t.Fatal("expected Enter to confirm and close Strip Privacy Metadata modal")
+		t.Fatal("expected Enter to save privacy-stripped copy and close Strip Privacy Metadata modal")
+	}
+	origMetaAfterCopy := cache.ReadEXIF(jpgPath)
+	if !origMetaAfterCopy.HasEXIF || !origMetaAfterCopy.HasGPS {
+		t.Fatalf("expected original file untouched after Save As strip, got %+v", origMetaAfterCopy)
+	}
+	origAfterCopyRaw, err := os.ReadFile(jpgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(origAfterCopyRaw, jpgBytes) {
+		t.Fatal("expected original file bytes 100% identical after Save As privacy strip")
+	}
+	copyMeta := cache.ReadEXIF(cleanPath)
+	if copyMeta.HasEXIF || copyMeta.HasGPS || copyMeta.Camera != "" {
+		t.Fatalf("expected EXIF & GPS stripped cleanly in copy, got %+v", copyMeta)
+	}
+	copySrcMeta := editor.ExtractMetadataFile(cleanPath)
+	if len(copySrcMeta.ICC) < 128 {
+		t.Fatalf("expected ICC profile preserved in privacy-stripped copy, got len=%d", len(copySrcMeta.ICC))
+	}
+	copyRaw, err := os.ReadFile(cleanPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasSuffix(copyRaw, origScanRest) {
+		t.Fatal("expected JPEG scan stream preserved bit-exact in privacy-stripped copy")
+	}
+
+	// 2c. Re-open Strip Metadata modal and click Save to This Image -> strips original in place.
+	if err := tt.Click(tr.MenuStripMetadata); err != nil {
+		t.Fatalf("re-open Strip Metadata modal failed: %v", err)
+	}
+	tt.Frame()
+	if !uiApp.confirmStripMetaOpen {
+		t.Fatal("expected Strip Privacy Metadata modal to re-open")
+	}
+	if err := tt.Click(tr.SaveToCurrentBtn); err != nil {
+		t.Fatalf("click Save to This Image failed: %v", err)
+	}
+	tt.Frame()
+	if uiApp.confirmStripMetaOpen {
+		t.Fatal("expected Save to This Image to close Strip Privacy Metadata modal")
 	}
 
 	// Verify file on disk: zero EXIF/GPS, preserved ICC profile, bit-exact untouched scan stream!
@@ -1263,5 +1330,367 @@ func TestWave2BSettingsAdditionsPersistence(t *testing.T) {
 	}
 	if loaded.ArchiveEncoding != "shift-jis" {
 		t.Fatalf("ArchiveEncoding did not persist: got %q", loaded.ArchiveEncoding)
+	}
+}
+
+func TestNonSavableFileRecognitionAcrossMetadataAndSave(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. SVG (viewable, non-encodable, non-EXIF-editable)
+	svgPath := filepath.Join(dir, "vector.svg")
+	svgBytes := []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#336699"/></svg>`)
+	if err := os.WriteFile(svgPath, svgBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	host, st, uiApp := newWave2BApp(t, svgPath)
+	st.SidebarOpen = true
+	tt := myui.NewTester(uiApp.View, 1280, 900)
+	for range 3 {
+		tt.Frame()
+	}
+	tr := uiApp.tr()
+
+	if uiApp.canEditEXIFPath(svgPath) {
+		t.Fatal("expected SVG canEditEXIFPath = false")
+	}
+	if tt.HasText(tr.ExifEditTitle) {
+		t.Fatal("expected Inspector to hide Edit EXIF button on SVG")
+	}
+	if uiApp.openEXIFEditModal(svgPath) || uiApp.exifEditModalOpen() {
+		t.Fatal("expected openEXIFEditModal to refuse SVG cleanly")
+	}
+	wantSVGExifErr := fmt.Sprintf(tr.ExifEditUnsupportedFmt, "SVG")
+	tt.Frame()
+	if !tt.HasText(wantSVGExifErr) {
+		t.Fatalf("expected SVG EXIF refusal toast %q, texts=%v", wantSVGExifErr, tt.Texts())
+	}
+
+	if ok, reason := uiApp.canOverwriteStripMetadata(svgPath); ok || reason == "" {
+		t.Fatalf("expected SVG canOverwriteStripMetadata = (false, reason), got (%v, %q)", ok, reason)
+	}
+	if got := filepath.Base(uiApp.suggestStripCopyPath(svgPath)); got != "vector_clean.png" {
+		t.Fatalf("suggestStripCopyPath(svg) = %q, want vector_clean.png", got)
+	}
+	uiApp.requestStripMetadata(svgPath)
+	tt.Frame()
+	if !uiApp.confirmStripMetaOpen {
+		t.Fatal("expected Strip Metadata modal to open in copy-only mode for SVG")
+	}
+	if tt.HasText(tr.SaveToCurrentBtn) {
+		t.Fatal("expected Strip Metadata modal to hide Save to This Image for SVG")
+	}
+	wantCopyDesc := fmt.Sprintf(tr.StripMetaModalCopyOnlyDescFmt, "vector.svg")
+	if !tt.HasText(wantCopyDesc) {
+		t.Fatalf("expected copy-only desc %q, texts=%v", wantCopyDesc, tt.Texts())
+	}
+
+	// Forcing Save As to an unsupported .svg destination must fail with localized ToastUnsupportedExportFmt.
+	host.saveDst = filepath.Join(dir, "bad_out.svg")
+	tt.Key(0, myui.KeyEnter)
+	tt.Frame()
+	if !uiApp.confirmStripMetaOpen {
+		t.Fatal("expected Strip Metadata modal to stay open on unsupported export extension")
+	}
+	wantUnsup := fmt.Sprintf(tr.ToastUnsupportedExportFmt, "SVG")
+	if !tt.HasText(wantUnsup) {
+		t.Fatalf("expected unsupported export error %q, texts=%v", wantUnsup, tt.Texts())
+	}
+
+	// Default Save As (.png) succeeds cleanly without error.
+	host.saveDst = ""
+	tt.Key(0, myui.KeyEnter)
+	tt.Frame()
+	if uiApp.confirmStripMetaOpen {
+		t.Fatal("expected Strip Metadata modal to close after saving SVG copy as PNG")
+	}
+	svgCleanPath := filepath.Join(dir, "vector_clean.png")
+	cleanData, err := os.ReadFile(svgCleanPath)
+	if err != nil || len(cleanData) == 0 {
+		t.Fatalf("expected clean PNG copy at %q, err=%v", svgCleanPath, err)
+	}
+
+	// 2. Read-only JPEG on disk (0o444)
+	roPath := filepath.Join(dir, "readonly.jpg")
+	roBytes, _ := buildTestJPEGWithEXIFGPSAndICC(t, 64, 48, 35.6895, 139.6917, 10.0)
+	if err := os.WriteFile(roPath, roBytes, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(roPath, 0o644) })
+	if err := st.OpenPath(roPath); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+	if isFileReadOnlyOnDisk(roPath) {
+		if ok, reason := uiApp.canOverwriteCurrent(); ok || reason != tr.SaveNoOverwriteReadOnly {
+			t.Fatalf("canOverwriteCurrent(read-only) = (%v, %q), want (false, %q)", ok, reason, tr.SaveNoOverwriteReadOnly)
+		}
+		if ok, reason := uiApp.canOverwriteStripMetadata(roPath); ok || reason != tr.SaveNoOverwriteReadOnly {
+			t.Fatalf("canOverwriteStripMetadata(read-only) = (%v, %q), want (false, %q)", ok, reason, tr.SaveNoOverwriteReadOnly)
+		}
+		if ok, reason := uiApp.canOverwriteEXIFEdit(roPath); ok || reason != tr.SaveNoOverwriteReadOnly {
+			t.Fatalf("canOverwriteEXIFEdit(read-only) = (%v, %q), want (false, %q)", ok, reason, tr.SaveNoOverwriteReadOnly)
+		}
+
+		// Strip Metadata modal hides Save to This Image and Save As succeeds cleanly.
+		uiApp.requestStripMetadata(roPath)
+		tt.Frame()
+		if tt.HasText(tr.SaveToCurrentBtn) || !tt.HasText(tr.SaveNoOverwriteReadOnly) {
+			t.Fatalf("expected read-only Strip modal to hide overwrite & show reason, texts=%v", tt.Texts())
+		}
+		tt.Key(0, myui.KeyEnter)
+		tt.Frame()
+		if uiApp.confirmStripMetaOpen {
+			t.Fatal("expected Save As strip to succeed on read-only JPEG")
+		}
+		if _, err := os.Stat(filepath.Join(dir, "readonly_clean.jpg")); err != nil {
+			t.Fatalf("expected readonly_clean.jpg created: %v", err)
+		}
+
+		// EXIF Edit modal hides Save to This Image and Save As succeeds cleanly.
+		if !uiApp.openEXIFEditModal(roPath) {
+			t.Fatal("expected openEXIFEditModal to allow Save As on read-only JPEG")
+		}
+		tt.Frame()
+		if tt.HasText(tr.SaveToCurrentBtn) || !tt.HasText(tr.SaveNoOverwriteReadOnly) {
+			t.Fatalf("expected read-only EXIF modal to hide overwrite & show reason, texts=%v", tt.Texts())
+		}
+		uiApp.exifEdit.artist = "ReadOnly Copy Author"
+		if err := tt.Click(tr.SaveAsNewBtn); err != nil {
+			t.Fatalf("click Save As on read-only EXIF modal: %v", err)
+		}
+		tt.Frame()
+		if uiApp.exifEditModalOpen() {
+			t.Fatalf("expected Save As EXIF edit to close on read-only JPEG, err=%q", uiApp.exifEdit.errMsg)
+		}
+		roAfter, _ := os.ReadFile(roPath)
+		if !bytes.Equal(roAfter, roBytes) {
+			t.Fatal("read-only original file must remain untouched")
+		}
+	}
+
+	// 3. Misnamed file (PNG bytes saved as .jpg)
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, image.NewNRGBA(image.Rect(0, 0, 16, 16))); err != nil {
+		t.Fatal(err)
+	}
+	misPath := filepath.Join(dir, "actually_png.jpg")
+	if err := os.WriteFile(misPath, pngBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.OpenPath(misPath); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+	if uiApp.isLosslessStripContainer(misPath, nil) {
+		t.Fatal("expected isLosslessStripContainer = false for PNG bytes named .jpg")
+	}
+	if ok, _ := uiApp.canOverwriteStripMetadata(misPath); ok {
+		t.Fatal("expected canOverwriteStripMetadata = false for misnamed PNG-as-JPG")
+	}
+	if uiApp.openEXIFEditModal(misPath) || uiApp.exifEditModalOpen() {
+		t.Fatal("expected openEXIFEditModal to reject misnamed PNG-as-JPG")
+	}
+
+	// 4. Non-ready / corrupt file (StateError)
+	badPath := filepath.Join(dir, "corrupt.jpg")
+	if err := os.WriteFile(badPath, []byte("not-a-valid-image"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.OpenPath(badPath); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		status, _, _ := st.CurrentAsset()
+		if status == cache.StateError {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if uiApp.canStripMetadataPath(badPath) {
+		t.Fatal("expected canStripMetadataPath = false for StateError asset")
+	}
+	if uiApp.canEditEXIFPath(badPath) {
+		t.Fatal("expected canEditEXIFPath = false for StateError asset")
+	}
+	uiApp.requestStripMetadata(badPath)
+	if uiApp.confirmStripMetaOpen {
+		t.Fatal("expected requestStripMetadata to refuse StateError asset")
+	}
+	if uiApp.openEXIFEditModal(badPath) {
+		t.Fatal("expected openEXIFEditModal to refuse StateError asset")
+	}
+
+	// 5. Lossless aliases (.jpe, .jfif, .apng)
+	jpgBytes, _ := buildTestJPEGWithEXIFGPSAndICC(t, 32, 24, 35.6895, 139.6917, 1.0)
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"alias.jpe", jpgBytes},
+		{"alias.jfif", jpgBytes},
+		{"alias.apng", pngBuf.Bytes()},
+	} {
+		p := filepath.Join(dir, tc.name)
+		if err := os.WriteFile(p, tc.data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := stripPrivacyMetadataBytes(tc.data, filepath.Ext(p)); !ok {
+			t.Fatalf("expected stripPrivacyMetadataBytes(%s) = ok", tc.name)
+		}
+		if ok, reason := uiApp.canOverwriteStripMetadata(p); !ok {
+			t.Fatalf("expected canOverwriteStripMetadata(%s) = true, got false (%q)", tc.name, reason)
+		}
+	}
+}
+
+func TestPixelInspectorBottomPlacementKeepsTopBarOperable(t *testing.T) {
+	dir := t.TempDir()
+	p1 := filepath.Join(dir, "01_first.png")
+	p2 := filepath.Join(dir, "02_second.png")
+	writeTestPNG(t, p1, 640, 480, color.RGBA{R: 60, G: 120, B: 180, A: 255})
+	writeTestPNG(t, p2, 640, 480, color.RGBA{R: 180, G: 90, B: 60, A: 255})
+
+	st := app.NewState(&fakeHost{})
+	st.Lang = i18n.LangEN
+	st.Settings.AutoHideChrome = true
+	st.Settings.ShowFilmstrip = true
+	uiApp := NewAppUI(st)
+	t.Cleanup(func() {
+		st.Cache.Clear()
+		uiApp.thumbStore.Clear()
+	})
+	if !st.OpenPaths([]string{p1, p2}) {
+		t.Fatal("OpenPaths failed")
+	}
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.SetDark(true)
+	tt.Frame()
+	tt.Advance(240 * time.Millisecond)
+	tt.Frame()
+	tr := uiApp.tr()
+
+	// Activate Pixel Inspector (Shift+I) and advance well past chromeIdleTimeout.
+	tt.Key(myui.Shift, myui.KeyI)
+	tt.Frame()
+	if !uiApp.pixelInsp.active {
+		t.Fatal("expected Shift+I to activate Pixel Inspector")
+	}
+	tt.Advance(4 * time.Second)
+	tt.Frame()
+
+	// 1. AutoHideChrome must stay suppressed so top bar remains visible and operable.
+	if uiApp.chrome.idleHidden || uiApp.inspectChromeAlpha() < 0.99 {
+		t.Fatalf("expected top bar visible while Pixel Inspector is active: hidden=%v alpha=%.3f",
+			uiApp.chrome.idleHidden, uiApp.inspectChromeAlpha())
+	}
+
+	// 2. Eyedropper/Ruler toolbar sits strictly away from top bar and cleanly above the filmstrip.
+	barRect, okBar := tt.Find(tr.PixelToolEyedropper)
+	thumbRect, okThumb := tt.Find("Thumb 1")
+	if !okBar || !okThumb {
+		t.Fatalf("missing expected toolbar or filmstrip thumb: bar=%v thumb=%v texts=%v", okBar, okThumb, tt.Texts())
+	}
+	if barRect.Y <= topBarHeight+100 {
+		t.Fatalf("expected Pixel Inspector toolbar away from top bar (Y > %.1f), got %+v", topBarHeight+100, barRect)
+	}
+	if barRect.Y+barRect.H > thumbRect.Y+0.5 {
+		t.Fatalf("expected Pixel Inspector toolbar above filmstrip thumb: bar=%+v thumb=%+v", barRect, thumbRect)
+	}
+
+	// 3. Top-bar controls remain immediately clickable while Pixel Inspector is active.
+	if err := tt.Click(tr.ModeGallery); err != nil {
+		t.Fatalf("click top-bar Gallery tab while Pixel Inspector active: %v", err)
+	}
+	tt.Frame()
+	if !st.GalleryOpen {
+		t.Fatal("expected clicking Gallery tab in top bar to open Gallery while Pixel Inspector was active")
+	}
+}
+
+func TestPixelInspectorMiddleClickPanSmoothNoFlicker(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "pan_test.png")
+	writeTestPNG(t, imgPath, 800, 600, color.RGBA{R: 60, G: 140, B: 200, A: 255})
+
+	st := app.NewState(&fakeHost{})
+	st.Lang = i18n.LangEN
+	uiApp := NewAppUI(st)
+	t.Cleanup(func() {
+		st.Cache.Clear()
+		uiApp.thumbStore.Clear()
+	})
+	if err := st.OpenPath(imgPath); err != nil {
+		t.Fatal(err)
+	}
+	waitReady(t, st)
+
+	tt := myui.NewTester(uiApp.View, 1280, 800)
+	tt.SetDark(true)
+	tt.Frame()
+	tr := uiApp.tr()
+
+	// Activate Eyedropper (Shift+I).
+	tt.Key(myui.Shift, myui.KeyI)
+	tt.Frame()
+	if !uiApp.pixelInsp.active {
+		t.Fatal("expected Shift+I to activate Pixel Inspector")
+	}
+
+	// 1. In Fit mode (unpannable), middle-click must not enter panning state.
+	_, asset, _ := st.CurrentAsset()
+	iw, ih := uiApp.displayedBaseSize(float32(asset.Width), float32(asset.Height))
+	fitDisp := st.Viewport.DisplayRect(st.StageW, st.StageH, iw, ih, st.ActiveInsets())
+	cx, cy := fitDisp.X+fitDisp.W*0.5, fitDisp.Y+fitDisp.H*0.5
+	tt.PressButton(2, cx, cy)
+	tt.Frame()
+	if uiApp.pixelInsp.panning {
+		t.Fatal("expected middle-click in unpannable Fit mode not to start panning")
+	}
+	tt.ReleaseButton(2, cx, cy)
+	tt.Frame()
+
+	// 2. Zoom to 2.5x (2000x1500 > 1280x800, non-1:1, pannable).
+	st.Viewport.FitMode = false
+	st.Viewport.Scale = 2.5
+	tt.Frame()
+	tt.Move(cx, cy)
+	tt.Frame()
+	if !uiApp.pixelInsp.hoverValid {
+		t.Fatal("expected Eyedropper hoverValid over zoomed image")
+	}
+
+	// Start middle-click drag.
+	tt.PressButton(2, cx, cy)
+	tt.Move(cx+60, cy+40)
+	tt.Frame()
+	if !uiApp.pixelInsp.panning {
+		t.Fatal("expected middle-click drag to set pixelInsp.panning=true")
+	}
+	if !uiApp.isContinuousDragActive() {
+		t.Fatal("expected isContinuousDragActive=true during pixelInsp middle-click pan")
+	}
+	if uiApp.stage.snapDst {
+		t.Fatal("expected stage.snapDst=false during non-1:1 pixelInsp middle-click pan")
+	}
+	if !tt.HasText(tr.PixelToolEyedropper) {
+		t.Fatal("expected bottom Pixel Inspector toolbar to remain mounted during pan (zero unmount/remount flash)")
+	}
+	if st.Viewport.OffsetX == 0 || st.Viewport.OffsetY == 0 {
+		t.Fatalf("expected viewport offset to move during middle-click drag, got (%.1f, %.1f)",
+			st.Viewport.OffsetX, st.Viewport.OffsetY)
+	}
+
+	// Release middle-click drag at (cx+60, cy+40) -> loupe cursor immediately reflects release point.
+	tt.ReleaseButton(2, cx+60, cy+40)
+	tt.Frame()
+	if uiApp.pixelInsp.panning {
+		t.Fatal("expected pixelInsp.panning=false after release")
+	}
+	if math.Abs(float64(uiApp.pixelInsp.cursorX-(cx+60))) > 0.5 || math.Abs(float64(uiApp.pixelInsp.cursorY-(cy+40))) > 0.5 {
+		t.Fatalf("expected cursor updated to release point (%.1f, %.1f), got (%.1f, %.1f)",
+			cx+60, cy+40, uiApp.pixelInsp.cursorX, uiApp.pixelInsp.cursorY)
 	}
 }

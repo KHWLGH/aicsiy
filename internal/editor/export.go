@@ -1102,7 +1102,7 @@ func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte,
 		meta.ICC = nil
 	}
 
-	canEmbedICC := ext == "" || ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" ||
+	canEmbedICC := ext == "" || ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".jpe" || ext == ".jfif" || ext == ".webp" ||
 		ext == ".tif" || ext == ".tiff" || ext == ".heic" || ext == ".heif" || ext == ".avif" || ext == ".jxl"
 	if !wide && len(srcICC) > 0 && (!canEmbedICC || len(meta.ICC) == 0) {
 		// Target container won't carry the source wide-gamut ICC -> convert pixels cleanly into sRGB.
@@ -1120,7 +1120,7 @@ func EncodeWithOptions(img image.Image, ext string, opts ExportOptions) ([]byte,
 	}
 	metaInjected := false
 	switch ext {
-	case ".jpg", ".jpeg":
+	case ".jpg", ".jpeg", ".jpe", ".jfif":
 		if err := jpeg.Encode(&buf, flattenForJPEG(img, matte), &jpeg.Options{Quality: quality}); err != nil {
 			return nil, err
 		}
@@ -2240,10 +2240,38 @@ func writeAtomic(absDst string, data []byte) error {
 	return renameErr
 }
 
+// SameFormatFamily reports whether two file extensions denote the same image container format
+// (treating .jpg/.jpeg/.jpe/.jfif, .png/.apng, and .tif/.tiff as equivalent).
+func SameFormatFamily(extA, extB string) bool {
+	norm := func(ext string) string {
+		e := strings.ToLower(strings.TrimSpace(ext))
+		switch e {
+		case ".jpeg", ".jpe", ".jfif":
+			return ".jpg"
+		case ".apng":
+			return ".png"
+		case ".tiff":
+			return ".tif"
+		default:
+			return e
+		}
+	}
+	return norm(extA) == norm(extB)
+}
+
 // SuggestCopyPathWithFormat returns a non-colliding sibling path using preferredExt ("auto" or "" follows source).
 func SuggestCopyPathWithFormat(srcPath, preferredExt string) string {
+	return SuggestCopyPathWithSuffix(srcPath, "_edited", preferredExt)
+}
+
+// SuggestCopyPathWithSuffix returns a non-colliding sibling path using the provided filename suffix
+// (defaulting to "_edited" when empty) and preferredExt ("auto" or "" follows source).
+func SuggestCopyPathWithSuffix(srcPath, suffix, preferredExt string) string {
+	if suffix == "" {
+		suffix = "_edited"
+	}
 	if srcPath == "" {
-		return "aicsiy_edited.png"
+		return "aicsiy" + suffix + ".png"
 	}
 	dir := filepath.Dir(srcPath)
 	ext := strings.ToLower(filepath.Ext(srcPath))
@@ -2252,13 +2280,13 @@ func SuggestCopyPathWithFormat(srcPath, preferredExt string) string {
 	preferredExt = strings.ToLower(strings.TrimSpace(preferredExt))
 	outExt := ".png"
 	switch preferredExt {
-	case ".png", ".jpg", ".webp", ".tif", ".tiff", ".bmp", ".avif", ".jxl", ".heic", ".heif":
+	case ".png", ".apng", ".jpg", ".webp", ".tif", ".tiff", ".bmp", ".avif", ".jxl", ".heic", ".heif":
 		outExt = preferredExt
-	case ".jpeg":
+	case ".jpeg", ".jpe", ".jfif":
 		outExt = ".jpg"
 	default:
 		switch ext {
-		case ".jpg", ".jpeg":
+		case ".jpg", ".jpeg", ".jpe", ".jfif":
 			outExt = ".jpg"
 		case ".webp":
 			outExt = ".webp"
@@ -2275,17 +2303,17 @@ func SuggestCopyPathWithFormat(srcPath, preferredExt string) string {
 		}
 	}
 
-	cand := filepath.Join(dir, stem+"_edited"+outExt)
+	cand := filepath.Join(dir, stem+suffix+outExt)
 	if _, err := os.Stat(cand); os.IsNotExist(err) {
 		return cand
 	}
 	for n := 2; n < 1000; n++ {
-		cand = filepath.Join(dir, fmt.Sprintf("%s_edited_%d%s", stem, n, outExt))
+		cand = filepath.Join(dir, fmt.Sprintf("%s%s_%d%s", stem, suffix, n, outExt))
 		if _, err := os.Stat(cand); os.IsNotExist(err) {
 			return cand
 		}
 	}
-	return filepath.Join(dir, stem+"_edited_copy"+outExt)
+	return filepath.Join(dir, stem+suffix+"_copy"+outExt)
 }
 
 var exportBayer4x4 = [4][4]uint32{

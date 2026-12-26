@@ -89,7 +89,7 @@
 | **[使用手册与完整参考](docs/GUIDE.zh-CN.md)** | 安装与便携模式、全部工作功能、压缩包浏览、37 种查看与 11 种导出格式、HDR 与色彩管理、72 项快捷键与手势 |
 | **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)** | 技术栈、解码与渲染管线、6 套预编译着色器、RAW 接口、安全加固、构建测试与打包发布 |
 | **[性能与画质复测](docs/PERFORMANCE.zh-CN.md)** | 实机内存、RAW 解码、缩略图、调色导出、色差准确度与各平台体积基准 |
-| **[更新日志](CHANGELOG.md)** | 中英双语版本索引 — 最新 **[1.3.0](changelog/1.3.0/zh-CN.md)** · [English](changelog/1.3.0/en-US.md) · [未发布草稿](changelog/unreleased/zh-CN.md) |
+| **[更新日志](CHANGELOG.md)** | 中英双语版本索引 — 最新 **[1.3.1](changelog/1.3.1/zh-CN.md)** · [English](changelog/1.3.1/en-US.md) · [未发布草稿](changelog/unreleased/zh-CN.md) |
 | **[测试样张库](testdata/samples/README.zh-CN.md)** | 28 种高分辨率 CC0 / 公共领域 / BSD-3-Clause 格式样张与来源说明 |
 
 ## 从源码构建
@@ -97,7 +97,7 @@
 基于 **Go 1.27+**（`CGO_ENABLED=0`）与 [`egoist/mygo`](https://github.com/egoist/mygo) 构建，无需 GCC / MinGW / MSVC。跨平台编译、着色器生成、截图脚本与打包步骤见**[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)**。
 
 ```powershell
-# Windows 纯 Go 发行构建（约 20.77 MiB）
+# Windows 纯 Go 发行构建（约 20.81 MiB）
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 # 可选：构建纯 Rust 扩展 DLL（aicsiy-raw.dll 6.17 MiB 与 aicsiy-thumb.dll 4.65 MiB）

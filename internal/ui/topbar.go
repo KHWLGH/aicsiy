@@ -331,8 +331,8 @@ func (a *AppUI) buildWorkspaceModeTabs(c *myui.Context, winW float32, inline boo
 	inGallery := st.GalleryOpen
 	inInspect := !inGallery && !editing
 
-	// Collapse to clean icon-only tabs on compact widths where Edit/Gallery tools approach winW/2
-	compact := inline || winW < 760 || (editing && winW < 960) || (inGallery && winW < 920)
+	// Collapse to clean icon-only tabs on compact widths where Edit/Gallery/Inspect tools approach winW/2
+	compact := inline || winW < 820 || (editing && winW < 960) || (inGallery && winW < 920)
 
 	renderTabs := func() {
 		tabsRow := myui.Row(c.Key("workspace-mode-switcher")).

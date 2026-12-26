@@ -355,7 +355,7 @@ func TestWave3EXIFEditModalHookFallbackAndCacheRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, st, uiApp := newWave2BApp(t, imgPath)
+	host, st, uiApp := newWave2BApp(t, imgPath)
 	t.Cleanup(func() {
 		st.Cache.Clear()
 		uiApp.thumbStore.Clear()
@@ -399,11 +399,15 @@ func TestWave3EXIFEditModalHookFallbackAndCacheRefresh(t *testing.T) {
 
 	// 3. Default package hook (before integrator wiring) returns graceful fallback message without closing modal.
 	origFn := updateEditableEXIFFn
-	t.Cleanup(func() { updateEditableEXIFFn = origFn })
+	origCopyFn := updateEditableEXIFCopyFn
+	t.Cleanup(func() {
+		updateEditableEXIFFn = origFn
+		updateEditableEXIFCopyFn = origCopyFn
+	})
 	updateEditableEXIFFn = defaultUpdateEditableEXIF
 
-	if err := tt.Click(tr.ExifEditSaveBtn); err != nil {
-		t.Fatalf("click Save with default fallback hook: %v", err)
+	if err := tt.Click(tr.SaveToCurrentBtn); err != nil {
+		t.Fatalf("click Save to This Image with default fallback hook: %v", err)
 	}
 	tt.Frame()
 	if !uiApp.exifEditModalOpen() {
@@ -413,21 +417,25 @@ func TestWave3EXIFEditModalHookFallbackAndCacheRefresh(t *testing.T) {
 		t.Fatalf("expected fallback notice %q, texts=%v", tr.ExifEditUnavailable, tt.Texts())
 	}
 
-	// 4. Wire custom hook, edit all 4 fields, save -> hook invoked, caches invalidated, Inspector refreshed.
-	var gotPath, gotDT, gotDesc, gotArtist, gotCopy string
+	// 4. Test Save As... cancellation preserves draft fields and leaves modal open.
+	var copySrc, copyDst, copyDT, copyDesc, copyArtist, copyCopy string
+	copyReloaded := false
 	reloaded := false
 	prevReload := st.OnFileReloaded
 	st.OnFileReloaded = func(p string) {
 		if platform.EqualPath(p, imgPath) {
 			reloaded = true
 		}
+		if strings.HasSuffix(strings.ToLower(p), "_exif.jpg") {
+			copyReloaded = true
+		}
 		if prevReload != nil {
 			prevReload(p)
 		}
 	}
-	updateEditableEXIFFn = func(path, dateTime, desc, artist, copyright string) error {
-		gotPath, gotDT, gotDesc, gotArtist, gotCopy = path, dateTime, desc, artist, copyright
-		return nil
+	updateEditableEXIFCopyFn = func(srcPath, dstPath, dateTime, desc, artist, copyright string) (string, error) {
+		copySrc, copyDst, copyDT, copyDesc, copyArtist, copyCopy = srcPath, dstPath, dateTime, desc, artist, copyright
+		return dstPath, nil
 	}
 
 	uiApp.exifEdit.dateTime = "2026-06-18 09:45:00"
@@ -436,8 +444,62 @@ func TestWave3EXIFEditModalHookFallbackAndCacheRefresh(t *testing.T) {
 	uiApp.exifEdit.copyright = "© 2026 Ada Studio"
 	tt.Frame()
 
-	if err := tt.Click(tr.ExifEditSaveBtn); err != nil {
-		t.Fatalf("click Save with wired hook: %v", err)
+	host.cancelSaveDialog = true
+	if err := tt.Click(tr.SaveAsNewBtn); err != nil {
+		t.Fatalf("click Save As with canceled dialog: %v", err)
+	}
+	tt.Frame()
+	if !uiApp.exifEditModalOpen() || uiApp.exifEdit.saving {
+		t.Fatalf("expected EXIF modal open and saving=false after canceling Save dialog (open=%v saving=%v)",
+			uiApp.exifEditModalOpen(), uiApp.exifEdit.saving)
+	}
+	if uiApp.exifEdit.desc != "Golden hour skyline" || uiApp.exifEdit.artist != "Ada Lovelace" {
+		t.Fatalf("expected draft fields preserved after cancel, got %+v", uiApp.exifEdit)
+	}
+	if copySrc != "" {
+		t.Fatalf("copy hook must not run when Save dialog is canceled, got %q", copySrc)
+	}
+
+	// 5. Confirm Save As... -> copy hook invoked with suggested *_exif.jpg path, modal closes.
+	host.cancelSaveDialog = false
+	if err := tt.Click(tr.SaveAsNewBtn); err != nil {
+		t.Fatalf("click Save As with wired copy hook: %v", err)
+	}
+	tt.Frame()
+	if uiApp.exifEditModalOpen() {
+		t.Fatalf("expected EXIF edit modal to close after Save As, err=%q", uiApp.exifEdit.errMsg)
+	}
+	wantCopyDst := filepath.Join(dir, "exif_target_exif.jpg")
+	if !platform.EqualPath(copySrc, imgPath) ||
+		!platform.EqualPath(copyDst, wantCopyDst) ||
+		copyDT != "2026-06-18 09:45:00" ||
+		copyDesc != "Golden hour skyline" ||
+		copyArtist != "Ada Lovelace" ||
+		copyCopy != "© 2026 Ada Studio" {
+		t.Fatalf("updateEditableEXIFCopyFn args mismatch: src=%q dst=%q dt=%q desc=%q artist=%q copy=%q",
+			copySrc, copyDst, copyDT, copyDesc, copyArtist, copyCopy)
+	}
+	if !copyReloaded {
+		t.Fatal("expected Save As EXIF edit to notify OnFileReloaded for copy path")
+	}
+
+	// 6. Re-open and test Save to This Image -> overwrite hook invoked, caches invalidated, Inspector refreshed.
+	var gotPath, gotDT, gotDesc, gotArtist, gotCopy string
+	updateEditableEXIFFn = func(path, dateTime, desc, artist, copyright string) error {
+		gotPath, gotDT, gotDesc, gotArtist, gotCopy = path, dateTime, desc, artist, copyright
+		return nil
+	}
+	if !uiApp.openEXIFEditModal(imgPath) {
+		t.Fatal("expected openEXIFEditModal to re-open")
+	}
+	uiApp.exifEdit.dateTime = "2026-06-18 09:45:00"
+	uiApp.exifEdit.desc = "Golden hour skyline"
+	uiApp.exifEdit.artist = "Ada Lovelace"
+	uiApp.exifEdit.copyright = "© 2026 Ada Studio"
+	tt.Frame()
+
+	if err := tt.Click(tr.SaveToCurrentBtn); err != nil {
+		t.Fatalf("click Save to This Image with wired hook: %v", err)
 	}
 	tt.Frame()
 

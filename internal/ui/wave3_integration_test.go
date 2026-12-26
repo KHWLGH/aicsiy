@@ -131,8 +131,51 @@ func TestWave3IntegrationEXIFEditModalRealWrite(t *testing.T) {
 	tt.Frame()
 
 	tr := uiApp.tr()
-	if err := tt.Click(tr.ExifEditSaveBtn); err != nil {
-		t.Fatalf("click Save EXIF: %v", err)
+	// 1. Save As... writes a new *_exif.jpg copy while leaving the original untouched.
+	if err := tt.Click(tr.SaveAsNewBtn); err != nil {
+		t.Fatalf("click Save As: %v", err)
+	}
+	tt.Frame()
+
+	if uiApp.exifEditModalOpen() {
+		t.Fatalf("expected EXIF edit modal to close after Save As; err=%q", uiApp.exifEdit.errMsg)
+	}
+	origAfterCopy, err := os.ReadFile(imgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(origAfterCopy, jpgBytes) {
+		t.Fatal("expected original file bytes 100% untouched after Save As EXIF edit")
+	}
+	copyPath := filepath.Join(dir, "real_exif_exif.jpg")
+	copyBytes, err := os.ReadFile(copyPath)
+	if err != nil {
+		t.Fatalf("expected EXIF copy at %q: %v", copyPath, err)
+	}
+	gotCopy := editor.ReadEditableEXIF(copyBytes)
+	if gotCopy.DateTimeOriginal != "2026:07:19 14:22:33" ||
+		gotCopy.Description != "Wave 3 Integrated EXIF" ||
+		gotCopy.Artist != "Integration Tester" ||
+		gotCopy.Copyright != "Copyright 2026 aicsiy" {
+		t.Fatalf("persisted copy EXIF mismatch: got %+v", gotCopy)
+	}
+	cfgCopy, _, err := image.DecodeConfig(bytes.NewReader(copyBytes))
+	if err != nil || cfgCopy.Width != 128 || cfgCopy.Height != 96 {
+		t.Fatalf("expected copy pixels unchanged 128x96, got %dx%d err=%v", cfgCopy.Width, cfgCopy.Height, err)
+	}
+
+	// 2. Re-open and Save to This Image updates the original file in place.
+	if !uiApp.openEXIFEditModal(imgPath) {
+		t.Fatal("expected openEXIFEditModal to re-open")
+	}
+	uiApp.exifEdit.dateTime = "2026:07:19 14:22:33"
+	uiApp.exifEdit.desc = "Wave 3 Integrated EXIF"
+	uiApp.exifEdit.artist = "Integration Tester"
+	uiApp.exifEdit.copyright = "Copyright 2026 aicsiy"
+	tt.Frame()
+
+	if err := tt.Click(tr.SaveToCurrentBtn); err != nil {
+		t.Fatalf("click Save to This Image: %v", err)
 	}
 	tt.Frame()
 
