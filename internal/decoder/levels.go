@@ -1024,8 +1024,12 @@ func (a *Asset) vectorBitmap(shrink float64) *ui.Bitmap {
 	scale := math.Exp2(math.Ceil(math.Log2(target/float64(side))*2) / 2)
 	scale = min(scale, 8192/float64(side), math.Sqrt((24<<20)/(float64(a.Width)*float64(a.Height))))
 	w, h := max(1, int(math.Ceil(float64(a.Width)*scale))), max(1, int(math.Ceil(float64(a.Height)*scale)))
-	if a.svgLevelSide != max(w, h) {
-		sideKey := max(w, h)
+	sideKey := max(w, h)
+	a.mu.RLock()
+	curSide := a.svgLevelSide
+	curLvl := a.svgLevel
+	a.mu.RUnlock()
+	if curSide != sideKey || curLvl == nil {
 		bmp := ui.NewBitmap(a.SVG.Image(w, h, color.White))
 		armDropOnUpload(bmp)
 		var discard *ui.Bitmap
@@ -1033,7 +1037,7 @@ func (a *Asset) vectorBitmap(shrink float64) *ui.Bitmap {
 		if a.closed.Load() {
 			discard = bmp
 			bmp = nil
-		} else if a.svgLevelSide != sideKey {
+		} else if a.svgLevelSide != sideKey || a.svgLevel == nil {
 			discard = a.svgLevel
 			a.svgLevel = bmp
 			a.svgLevelSide = sideKey
@@ -1045,10 +1049,7 @@ func (a *Asset) vectorBitmap(shrink float64) *ui.Bitmap {
 		disposeBitmap(discard)
 		return bmp
 	}
-	a.mu.RLock()
-	lvl := a.svgLevel
-	a.mu.RUnlock()
-	return lvl
+	return curLvl
 }
 
 // stripSVGXMLProlog removes leading UTF-8 BOM, <?xml ...?> processing instructions, <!DOCTYPE ...>,
@@ -1364,8 +1365,13 @@ func (a *Asset) DrawVectorRegionWith(p *ui.Painter, dst, visible ui.Rect, opt Ra
 			break
 		}
 	}
-	if anyMissing && a.Bitmap != nil {
-		drawTile(a.Bitmap, dst, dst)
+	if anyMissing {
+		a.mu.RLock()
+		fallbackBmp := a.Bitmap
+		a.mu.RUnlock()
+		if fallbackBmp != nil {
+			drawTile(fallbackBmp, dst, dst)
+		}
 	}
 	for _, d := range draws {
 		if d.bmp != nil {

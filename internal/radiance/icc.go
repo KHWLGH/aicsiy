@@ -817,16 +817,16 @@ func parseICCTRCWithMode(b []byte, needOutLUT bool) (iccTRC, bool) {
 		return t, false
 	}
 	for i := 0; i < 256; i++ {
-		t.inLUT[i] = max(0, min(1, eval(float64(i)/255.0)))
+		t.inLUT[i] = clamp01F(eval(float64(i) / 255.0))
 	}
 	if !needOutLUT {
 		return t, true
 	}
 	for i := 0; i <= 1024; i++ {
-		t.inFine[i] = max(0, min(1, eval(float64(i)/65536.0)))
+		t.inFine[i] = clamp01F(eval(float64(i) / 65536.0))
 	}
 	for i := 0; i <= 4096; i++ {
-		t.inCoarse[i] = max(0, min(1, eval(float64(i)/4096.0)))
+		t.inCoarse[i] = clamp01F(eval(float64(i) / 4096.0))
 	}
 	if pureGamma > 0 {
 		invG := 1.0 / pureGamma

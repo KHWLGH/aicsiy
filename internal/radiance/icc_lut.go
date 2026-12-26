@@ -217,10 +217,10 @@ func evalCurveTable(tbl []float64, x float64) float64 {
 }
 
 func clamp01F(v float64) float64 {
-	if v < 0 {
+	if !(v > 0) {
 		return 0
 	}
-	if v > 1 {
+	if v >= 1 {
 		return 1
 	}
 	return v

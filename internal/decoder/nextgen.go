@@ -946,7 +946,7 @@ func isSupportedYCbCrMatrix(m uint16) bool {
 }
 
 func clamp01F32(v float32) float32 {
-	if v <= 0 {
+	if !(v > 0) {
 		return 0
 	}
 	if v >= 1 {

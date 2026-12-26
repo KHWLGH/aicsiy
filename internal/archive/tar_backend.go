@@ -753,10 +753,10 @@ func listTarBytesWithEncoding(ctx context.Context, data []byte, compression, enc
 		if hdr.Size < 0 {
 			continue
 		}
-		totalDecompressed += hdr.Size
-		if maxExpandedBytes > 0 && totalDecompressed > maxExpandedBytes {
+		if maxExpandedBytes > 0 && (hdr.Size > maxExpandedBytes || totalDecompressed > maxExpandedBytes-hdr.Size) {
 			return nil, fmt.Errorf("%w: nested tar exceeds %d bytes", ErrEntryTooLarge, maxExpandedBytes)
 		}
+		totalDecompressed += hdr.Size
 		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA && hdr.Typeflag != 0 {
 			continue
 		}

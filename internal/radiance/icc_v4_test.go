@@ -1323,3 +1323,47 @@ func TestBuildDisplayICCLUT33SliceLayoutAndRefresh(t *testing.T) {
 			sliceMPE[blueNodeOff+0], sliceMPE[blueNodeOff+1], sliceMPE[blueNodeOff+2])
 	}
 }
+
+func TestClamp01FAndParaTRCNaNSafety(t *testing.T) {
+	if got := clamp01F(math.NaN()); got != 0 {
+		t.Fatalf("clamp01F(NaN) = %v, want 0", got)
+	}
+	if got := clamp01F(math.Inf(-1)); got != 0 {
+		t.Fatalf("clamp01F(-Inf) = %v, want 0", got)
+	}
+	if got := clamp01F(math.Inf(1)); got != 1 {
+		t.Fatalf("clamp01F(+Inf) = %v, want 1", got)
+	}
+	tbl := []float64{0, 0.5, 1}
+	if got := evalCurveTable(tbl, math.NaN()); got != 0 {
+		t.Fatalf("evalCurveTable(NaN) = %v, want 0", got)
+	}
+	// Crafted ICC v4 para curve (fnType=1, g=-1.0, a=1.0, b=0.0) returns +Inf at x=0; must not yield NaN/Inf in LUTs.
+	para := make([]byte, 24)
+	copy(para[0:4], "para")
+	binary.BigEndian.PutUint16(para[8:10], 1)
+	negOne := int32(-65536)
+	binary.BigEndian.PutUint32(para[12:16], uint32(negOne)) // g = -1.0
+	binary.BigEndian.PutUint32(para[16:20], uint32(int32(65536)))  // a = 1.0
+	binary.BigEndian.PutUint32(para[20:24], 0)                     // b = 0.0
+	trc, ok := parseICCTRCWithMode(para, true)
+	if !ok {
+		t.Fatal("parseICCTRCWithMode returned false on para curve")
+	}
+	for i, v := range trc.inLUT {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
+			t.Fatalf("inLUT[%d] = %v out of [0,1]", i, v)
+		}
+	}
+	for i, v := range trc.outLUT16 {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
+			t.Fatalf("outLUT16[%d] = %v out of [0,1]", i, v)
+		}
+	}
+	// Ensure 3D/4D CLUT evaluation with NaN inputs does not panic.
+	lut3 := &ICCLUT{
+		InCh: 3, OutCh: 3, GridPts: [4]int{2, 2, 2, 1},
+		CLUT: make([]float64, 2*2*2*3),
+	}
+	_ = lut3.evalCLUT([4]float64{math.NaN(), math.Inf(1), math.Inf(-1), 0})
+}

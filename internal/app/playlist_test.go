@@ -629,3 +629,74 @@ func TestPlaylistAsyncOpenSortAndSymlinkHandling(t *testing.T) {
 		}
 	}
 }
+
+func TestPlaylistRenameRemoveAnimAndDimsAndMalformedSettings(t *testing.T) {
+	dir := t.TempDir()
+	p1 := filepath.Join(dir, "a.webp")
+	p2 := filepath.Join(dir, "b.webp")
+	if err := os.WriteFile(p1, []byte("RIFF"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p2, []byte("RIFF"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st := NewState(nil)
+	defer st.Cache.Clear()
+	if err := st.OpenPath(p1); err != nil {
+		t.Fatal(err)
+	}
+	st.Playlist.SetAnimated(p1, true)
+	st.Playlist.SetDimensions(p1, 4000, 2000)
+	st.SetPageDims(p1, 4000, 2000)
+	if len(st.Playlist.FilterWithKind("", FilterAnimated)) != 1 {
+		t.Fatalf("expected 1 animated item before rename")
+	}
+
+	dst, err := st.RenameCurrent("renamed.webp")
+	if err != nil {
+		t.Fatalf("RenameCurrent failed: %v", err)
+	}
+	if len(st.Playlist.FilterWithKind("", FilterAnimated)) != 1 {
+		t.Fatalf("expected animated flag to survive RenameCurrent to %s", dst)
+	}
+	if _, _, ok := st.Playlist.lookupDimensions(p1); ok {
+		t.Fatalf("expected old dims key removed after RenamePath")
+	}
+	if w, h, ok := st.Playlist.lookupDimensions(dst); !ok || w != 4000 || h != 2000 {
+		t.Fatalf("expected dims migrated after RenamePath, got (%d,%d,%v)", w, h, ok)
+	}
+	st.pageDimsMu.RLock()
+	_, oldPageOk := st.pageDims[platform.PathKey(p1)]
+	newPageDims, newPageOk := st.pageDims[platform.PathKey(dst)]
+	st.pageDimsMu.RUnlock()
+	if oldPageOk || !newPageOk || newPageDims != [2]int{4000, 2000} {
+		t.Fatalf("expected pageDims migrated on RenameCurrent: oldOk=%v newOk=%v dims=%v", oldPageOk, newPageOk, newPageDims)
+	}
+
+	st.RemovePathFromPlaylist(dst)
+	if len(st.Playlist.dims) != 0 {
+		t.Fatalf("expected Playlist.dims cleaned on RemovePath, got %v", st.Playlist.dims)
+	}
+	if _, _, ok := st.Playlist.lookupDimensions(dst); ok {
+		t.Fatalf("expected dims cleaned on RemovePathFromPlaylist")
+	}
+	if len(st.Playlist.animatedPaths) != 0 {
+		t.Fatalf("expected animatedPaths cleaned on RemovePath, got %v", st.Playlist.animatedPaths)
+	}
+	st.pageDimsMu.RLock()
+	_, stillHasPageDims := st.pageDims[platform.PathKey(dst)]
+	st.pageDimsMu.RUnlock()
+	if stillHasPageDims {
+		t.Fatalf("expected pageDims cleaned on RemovePathFromPlaylist")
+	}
+
+	badCfg := filepath.Join(dir, "bad_settings.json")
+	if err := os.WriteFile(badCfg, []byte(`{"jpeg_quality": 77, "broken`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := LoadSettings(badCfg)
+	if got.JPEGQuality != DefaultSettings().JPEGQuality {
+		t.Fatalf("malformed settings JSON leaked partial JPEGQuality=%d, want default %d", got.JPEGQuality, DefaultSettings().JPEGQuality)
+	}
+}

@@ -350,3 +350,38 @@ func TestAppleHDRHEICGainMapDecode(t *testing.T) {
 		t.Fatalf("expected Apple HDR headroom 2.0 stops (from 4.0 linear), got %+v", asset.GainMap)
 	}
 }
+
+func TestReadHEICItemBytesOffsetWraparoundAndClamp01F32NaN(t *testing.T) {
+	// iloc v0, offSize=8, lenSize=4, baseOffSize=8, itemCount=1, id=1, dataRefIdx=0,
+	// baseOff=math.MaxUint64, extCount=1, extOff=1, extLen=8.
+	// Without overflow guard, baseOff+extOff wraps to 0 and leaks fullData[0:8].
+	var iloc bytes.Buffer
+	iloc.Write([]byte{0, 0, 0, 0}) // version + flags
+	iloc.WriteByte(0x84)           // offSize=8, lenSize=4
+	iloc.WriteByte(0x80)           // baseOffSize=8, reserved=0
+	_ = binary.Write(&iloc, binary.BigEndian, uint16(1))
+	_ = binary.Write(&iloc, binary.BigEndian, uint16(1))
+	_ = binary.Write(&iloc, binary.BigEndian, uint16(0))
+	_ = binary.Write(&iloc, binary.BigEndian, uint64(math.MaxUint64))
+	_ = binary.Write(&iloc, binary.BigEndian, uint16(1))
+	_ = binary.Write(&iloc, binary.BigEndian, uint64(1))
+	_ = binary.Write(&iloc, binary.BigEndian, uint32(8))
+
+	fullData := []byte("SECRET_DATA_DO_NOT_LEAK")
+	if got := readHEICItemBytes(fullData, iloc.Bytes(), 1); len(got) != 0 {
+		t.Fatalf("readHEICItemBytes(wraparound) = %q, want empty", string(got))
+	}
+
+	if got := clamp01F32(float32(math.NaN())); got != 0 {
+		t.Fatalf("clamp01F32(NaN) = %v, want 0", got)
+	}
+	nanSamples := []float32{float32(math.NaN()), 0.5, 0.5, 1.0}
+	out := downsampleJXLFloatToNRGBA(nanSamples, 1, 1, 4, 8)
+	if out == nil {
+		t.Fatal("downsampleJXLFloatToNRGBA returned nil")
+	}
+	c := out.NRGBAAt(0, 0)
+	if c.R != 0 || c.G != 128 || c.B != 128 || c.A != 255 {
+		t.Fatalf("downsampleJXLFloatToNRGBA(NaN R) = %+v, want {0,128,128,255}", c)
+	}
+}

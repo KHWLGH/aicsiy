@@ -1003,9 +1003,12 @@ func readHEICItemBytes(fullData, iloc []byte, targetID uint32) []byte {
 				return nil
 			}
 			if uint32(id) == targetID && method == 0 && extLen > 0 && extLen <= 4<<20 {
-				absOff := baseOff + extOff
-				if absOff <= uint64(len(fullData)) && extLen <= uint64(len(fullData))-absOff {
-					out = append(out, fullData[absOff:absOff+extLen]...)
+				limit := uint64(len(fullData))
+				if baseOff <= limit && extOff <= limit-baseOff {
+					absOff := baseOff + extOff
+					if extLen <= limit-absOff {
+						out = append(out, fullData[absOff:absOff+extLen]...)
+					}
 				}
 			}
 		}

@@ -1110,6 +1110,14 @@ func (p *Playlist) RenamePath(oldPath, newPath string) bool {
 					p.dimsGen++
 				}
 			}
+			if p.animatedPaths != nil {
+				oldKey := platform.PathKey(f)
+				if anim, ok := p.animatedPaths[oldKey]; ok {
+					delete(p.animatedPaths, oldKey)
+					p.animatedPaths[platform.PathKey(newPath)] = anim
+				}
+			}
+			p.filterCache = nil
 			found = true
 			break
 		}
@@ -1368,7 +1376,19 @@ func (p *Playlist) RemovePath(target string) (cur string, hasMore bool, activeRe
 	if idx < 0 {
 		return p.Current(), len(p.files) > 0, false
 	}
-	delete(p.meta, p.files[idx])
+	removed := p.files[idx]
+	removedKey := platform.PathKey(removed)
+	delete(p.meta, removed)
+	if p.dims != nil {
+		if _, ok := p.dims[removedKey]; ok {
+			delete(p.dims, removedKey)
+			p.dimsGen++
+		}
+	}
+	if p.animatedPaths != nil {
+		delete(p.animatedPaths, removedKey)
+	}
+	p.filterCache = nil
 	copy(p.files[idx:], p.files[idx+1:])
 	p.files[len(p.files)-1] = ""
 	p.files = p.files[:len(p.files)-1]

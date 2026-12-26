@@ -1085,3 +1085,50 @@ func TestSafeCLIArchivePath(t *testing.T) {
 		t.Fatalf("safeCLIArchivePath(abs) = %q, want %q", got, abs)
 	}
 }
+
+func TestListTarBytesSizeOverflowCap(t *testing.T) {
+	var raw bytes.Buffer
+	tw := tar.NewWriter(&raw)
+	if err := tw.WriteHeader(&tar.Header{Name: "a.png", Mode: 0o644, Size: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(make([]byte, 100)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: "b.png", Mode: 0o644, Size: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(make([]byte, 100)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := listTarBytesWithEncoding(context.Background(), raw.Bytes(), "", "", 150, nil); err == nil {
+		t.Fatal("expected ErrEntryTooLarge when cumulative tar entry sizes exceed cap")
+	}
+	// Crafted single huge tar header (Size = 1<<62) must trip pre-addition cap cleanly.
+	var hugeTar bytes.Buffer
+	var hdr [512]byte
+	copy(hdr[0:], "bomb.png")
+	copy(hdr[100:], "0000644\x00")
+	copy(hdr[108:], "0000000\x00")
+	copy(hdr[116:], "0000000\x00")
+	// Base-256 encoding for 1<<62 in tar size field (12 bytes starting at 124).
+	hdr[124] = 0x80
+	hdr[128] = 0x40
+	copy(hdr[136:], "00000000000\x00")
+	copy(hdr[148:], "        ")
+	hdr[156] = '0'
+	copy(hdr[257:], "ustar\x0000")
+	var sum int
+	for _, b := range hdr {
+		sum += int(b)
+	}
+	copy(hdr[148:], fmt.Sprintf("%06o\x00 ", sum))
+	hugeTar.Write(hdr[:])
+	hugeTar.Write(make([]byte, 1024))
+	if _, err := listTarBytesWithEncoding(context.Background(), hugeTar.Bytes(), "", "", 1<<20, nil); err == nil {
+		t.Fatal("expected ErrEntryTooLarge for crafted huge tar header")
+	}
+}

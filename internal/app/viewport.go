@@ -125,7 +125,7 @@ func (v *Viewport) Fit() {
 // FitWidth scales the image to fill the safe stage width and aligns the top of tall images to the top safe margin.
 func (v *Viewport) FitWidth(stageW, stageH, imgW, imgH float32, insets SafeInsets) {
 	ew, eh := v.EffectiveSize(imgW, imgH)
-	if ew <= 0 || eh <= 0 || stageW <= 0 || stageH <= 0 {
+	if !isFinitePos32(ew) || !isFinitePos32(eh) || !isFinitePos32(stageW) || !isFinitePos32(stageH) {
 		return
 	}
 	safe := SafeRect(stageW, stageH, insets)
@@ -151,7 +151,7 @@ func (v *Viewport) FitWidth(stageW, stageH, imgW, imgH float32, insets SafeInset
 // FitHeight scales the image to fill the safe stage height and aligns the left edge of wide panoramas to the left safe margin.
 func (v *Viewport) FitHeight(stageW, stageH, imgW, imgH float32, insets SafeInsets) {
 	ew, eh := v.EffectiveSize(imgW, imgH)
-	if ew <= 0 || eh <= 0 || stageW <= 0 || stageH <= 0 {
+	if !isFinitePos32(ew) || !isFinitePos32(eh) || !isFinitePos32(stageW) || !isFinitePos32(stageH) {
 		return
 	}
 	safe := SafeRect(stageW, stageH, insets)
@@ -177,7 +177,7 @@ func (v *Viewport) applyPendingFitWidthAlign(stageW, stageH, imgW, imgH float32,
 		return
 	}
 	ew, eh := v.EffectiveSize(imgW, imgH)
-	if ew <= 0 || eh <= 0 || stageW <= 0 || stageH <= 0 {
+	if !isFinitePos32(ew) || !isFinitePos32(eh) || !isFinitePos32(stageW) || !isFinitePos32(stageH) {
 		return
 	}
 	safe := SafeRect(stageW, stageH, insets)
@@ -253,14 +253,14 @@ func SafeRect(stageW, stageH float32, insets SafeInsets) ui.Rect {
 // FitScale computes the scale that fits the image inside the Safe Stage Inset.
 func (v *Viewport) FitScale(stageW, stageH, imgW, imgH float32, insets SafeInsets) float32 {
 	ew, eh := v.EffectiveSize(imgW, imgH)
-	if ew <= 0 || eh <= 0 {
+	if !isFinitePos32(ew) || !isFinitePos32(eh) || !isFinitePos32(stageW) || !isFinitePos32(stageH) {
 		return 1.0
 	}
 	safe := SafeRect(stageW, stageH, insets)
 	sx := safe.W / ew
 	sy := safe.H / eh
 	s := min(sx, sy)
-	if s <= 0 {
+	if !isFinitePos32(s) {
 		return 1.0
 	}
 	if v.NoUpscaleFit {
@@ -342,17 +342,19 @@ func AnchorCenter(stageW, stageH float32, insets SafeInsets) (float32, float32) 
 // oriented image should be painted.
 func (v *Viewport) DisplayRect(stageW, stageH, imgW, imgH float32, insets SafeInsets) ui.Rect {
 	ew, eh := v.EffectiveSize(imgW, imgH)
-	if ew <= 0 || eh <= 0 {
+	if !isFinitePos32(ew) || !isFinitePos32(eh) || !isFinitePos32(stageW) || !isFinitePos32(stageH) {
 		return ui.Rect{}
 	}
 	v.applyPendingFitWidthAlign(stageW, stageH, imgW, imgH, insets)
 	scale := v.EffectiveScale(stageW, stageH, imgW, imgH, insets)
 	cx, cy := AnchorCenter(stageW, stageH, insets)
+	offX := finiteOrZero32(v.OffsetX)
+	offY := finiteOrZero32(v.OffsetY)
 	w := ew * scale
 	h := eh * scale
 	return ui.Rect{
-		X: cx + v.OffsetX - w/2,
-		Y: cy + v.OffsetY - h/2,
+		X: cx + offX - w/2,
+		Y: cy + offY - h/2,
 		W: w,
 		H: h,
 	}
@@ -361,7 +363,7 @@ func (v *Viewport) DisplayRect(stageW, stageH, imgW, imgH float32, insets SafeIn
 // ZoomAt performs Figma-style cursor-anchored zooming, keeping the exact pixel under
 // (cursorX, cursorY) locked beneath the pointer.
 func (v *Viewport) ZoomAt(cursorX, cursorY, stageW, stageH, imgW, imgH, factor float32, insets SafeInsets) {
-	if factor <= 0 || math.IsNaN(float64(factor)) || math.IsInf(float64(factor), 0) {
+	if !isFinitePos32(factor) || !isFinitePos32(stageW) || !isFinitePos32(stageH) || !isFinitePos32(imgW) || !isFinitePos32(imgH) {
 		return
 	}
 	lo, hi := v.scaleBounds(stageW, stageH, imgW, imgH, insets)
@@ -370,9 +372,11 @@ func (v *Viewport) ZoomAt(cursorX, cursorY, stageW, stageH, imgW, imgH, factor f
 	if math.Abs(float64(newScale-oldScale)) < 1e-6 {
 		return
 	}
-	if cursorX < 0 || cursorY < 0 {
+	if !isFinite32(cursorX) || !isFinite32(cursorY) || cursorX < 0 || cursorY < 0 {
 		cursorX, cursorY = AnchorCenter(stageW, stageH, insets)
 	}
+	v.OffsetX = finiteOrZero32(v.OffsetX)
+	v.OffsetY = finiteOrZero32(v.OffsetY)
 
 	oldRect := v.DisplayRect(stageW, stageH, imgW, imgH, insets)
 	anchorX := cursorX
@@ -417,19 +421,21 @@ func (v *Viewport) ZoomAt(cursorX, cursorY, stageW, stageH, imgW, imgH, factor f
 // negative — for stepless logarithmic zoom sliders, scrubbing, exact % entry, and 1% fine wheel zooming.
 // When gentleFitSnap is false, zero Fit detent is applied so every 1% increment can be held cleanly.
 func (v *Viewport) SetScaleContinuous(cursorX, cursorY, stageW, stageH, imgW, imgH, targetScale float32, gentleFitSnap bool, insets SafeInsets) {
-	if targetScale <= 0 || math.IsNaN(float64(targetScale)) || math.IsInf(float64(targetScale), 0) {
+	if !isFinitePos32(targetScale) || !isFinitePos32(stageW) || !isFinitePos32(stageH) || !isFinitePos32(imgW) || !isFinitePos32(imgH) {
 		return
 	}
 	lo, hi := v.scaleBounds(stageW, stageH, imgW, imgH, insets)
 	oldScale := v.EffectiveScale(stageW, stageH, imgW, imgH, insets)
 	newScale := clamp32(targetScale, lo, hi)
-	if oldScale <= 0 {
+	if !isFinitePos32(oldScale) {
 		oldScale = 1.0
 	}
 	cx, cy := AnchorCenter(stageW, stageH, insets)
-	if cursorX < 0 || cursorY < 0 {
+	if !isFinite32(cursorX) || !isFinite32(cursorY) || cursorX < 0 || cursorY < 0 {
 		cursorX, cursorY = cx, cy
 	}
+	v.OffsetX = finiteOrZero32(v.OffsetX)
+	v.OffsetY = finiteOrZero32(v.OffsetY)
 
 	if gentleFitSnap {
 		fit := v.FitScale(stageW, stageH, imgW, imgH, insets)
@@ -513,7 +519,7 @@ func (v *Viewport) Pan(dx, dy, stageW, stageH, imgW, imgH float32, insets SafeIn
 	}
 	v.applyPendingFitWidthAlign(stageW, stageH, imgW, imgH, insets)
 	ew, eh := v.EffectiveSize(imgW, imgH)
-	if ew <= 0 || eh <= 0 {
+	if !isFinitePos32(ew) || !isFinitePos32(eh) || !isFinitePos32(stageW) || !isFinitePos32(stageH) {
 		return
 	}
 	safe := SafeRect(stageW, stageH, insets)
@@ -522,13 +528,13 @@ func (v *Viewport) Pan(dx, dy, stageW, stageH, imgW, imgH float32, insets SafeIn
 
 	if dispW > safe.W {
 		maxX := (dispW - safe.W) * 0.5
-		v.OffsetX = clamp32(v.OffsetX+dx, -maxX, maxX)
+		v.OffsetX = clamp32(finiteOrZero32(v.OffsetX)+finiteOrZero32(dx), -maxX, maxX)
 	} else {
 		v.OffsetX = 0
 	}
 	if dispH > safe.H {
 		maxY := (dispH - safe.H) * 0.5
-		v.OffsetY = clamp32(v.OffsetY+dy, -maxY, maxY)
+		v.OffsetY = clamp32(finiteOrZero32(v.OffsetY)+finiteOrZero32(dy), -maxY, maxY)
 	} else {
 		v.OffsetY = 0
 	}
@@ -545,7 +551,7 @@ func (v *Viewport) ClampPan(stageW, stageH, imgW, imgH float32, insets SafeInset
 	if v.FitWidthMode {
 		v.applyPendingFitWidthAlign(stageW, stageH, imgW, imgH, insets)
 		ew, eh := v.EffectiveSize(imgW, imgH)
-		if ew <= 0 || eh <= 0 {
+		if !isFinitePos32(ew) || !isFinitePos32(eh) || !isFinitePos32(stageW) || !isFinitePos32(stageH) {
 			return
 		}
 		safe := SafeRect(stageW, stageH, insets)
@@ -554,7 +560,7 @@ func (v *Viewport) ClampPan(stageW, stageH, imgW, imgH float32, insets SafeInset
 		v.OffsetX = 0
 		if dispH > safe.H {
 			maxY := (dispH - safe.H) * 0.5
-			v.OffsetY = clamp32(v.OffsetY, -maxY, maxY)
+			v.OffsetY = clamp32(finiteOrZero32(v.OffsetY), -maxY, maxY)
 		} else {
 			v.OffsetY = 0
 		}
@@ -562,7 +568,7 @@ func (v *Viewport) ClampPan(stageW, stageH, imgW, imgH float32, insets SafeInset
 	}
 	if v.FitHeightMode {
 		ew, eh := v.EffectiveSize(imgW, imgH)
-		if ew <= 0 || eh <= 0 {
+		if !isFinitePos32(ew) || !isFinitePos32(eh) || !isFinitePos32(stageW) || !isFinitePos32(stageH) {
 			return
 		}
 		safe := SafeRect(stageW, stageH, insets)
@@ -571,14 +577,14 @@ func (v *Viewport) ClampPan(stageW, stageH, imgW, imgH float32, insets SafeInset
 		v.OffsetY = 0
 		if dispW > safe.W {
 			maxX := (dispW - safe.W) * 0.5
-			v.OffsetX = clamp32(v.OffsetX, -maxX, maxX)
+			v.OffsetX = clamp32(finiteOrZero32(v.OffsetX), -maxX, maxX)
 		} else {
 			v.OffsetX = 0
 		}
 		return
 	}
 	ew, eh := v.EffectiveSize(imgW, imgH)
-	if ew <= 0 || eh <= 0 {
+	if !isFinitePos32(ew) || !isFinitePos32(eh) || !isFinitePos32(stageW) || !isFinitePos32(stageH) {
 		return
 	}
 	if !v.IsRoaming(stageW, stageH, imgW, imgH, insets) {
@@ -594,8 +600,8 @@ func (v *Viewport) ClampPan(stageW, stageH, imgW, imgH float32, insets SafeInset
 
 	halfOverX := max((dispW-fitW)*0.5, 0)
 	halfOverY := max((dispH-fitH)*0.5, 0)
-	v.OffsetX = clamp32(v.OffsetX, -halfOverX, halfOverX)
-	v.OffsetY = clamp32(v.OffsetY, -halfOverY, halfOverY)
+	v.OffsetX = clamp32(finiteOrZero32(v.OffsetX), -halfOverX, halfOverX)
+	v.OffsetY = clamp32(finiteOrZero32(v.OffsetY), -halfOverY, halfOverY)
 }
 
 // Percent returns the physical zoom percentage rounded to nearest integer (e.g., 100 for 1:1 physical pixel).
@@ -608,8 +614,23 @@ func (v *Viewport) Percent(stageW, stageH, imgW, imgH float32, insets SafeInsets
 	return p
 }
 
+func isFinite32(v float32) bool {
+	return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0)
+}
+
+func isFinitePos32(v float32) bool {
+	return v > 0 && !math.IsInf(float64(v), 0)
+}
+
+func finiteOrZero32(v float32) float32 {
+	if !isFinite32(v) {
+		return 0
+	}
+	return v
+}
+
 func clamp32(v, lo, hi float32) float32 {
-	if v < lo {
+	if !(v >= lo) {
 		return lo
 	}
 	if v > hi {

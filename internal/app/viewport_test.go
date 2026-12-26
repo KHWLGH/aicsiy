@@ -588,3 +588,43 @@ func TestFitHeightPanoramaAndLockZoomFitWidthAlignment(t *testing.T) {
 		t.Fatalf("expected DefaultFitWidth to align new image to top: r.Y=%.1f safe.Y=%.1f", rDef.Y, safe.Y)
 	}
 }
+
+func TestViewportNaNAndInfGuards(t *testing.T) {
+	nan := float32(math.NaN())
+	inf := float32(math.Inf(1))
+	ins := DefaultInspectInsets()
+
+	vp := NewViewport()
+	if got := vp.FitScale(1000, 700, nan, 500, ins); !isFinitePos32(got) {
+		t.Fatalf("FitScale(NaN) = %v, want finite > 0", got)
+	}
+	if got := vp.FitScale(1000, 700, inf, 500, ins); !isFinitePos32(got) {
+		t.Fatalf("FitScale(Inf) = %v, want finite > 0", got)
+	}
+	if r := vp.DisplayRect(1000, 700, nan, 500, ins); r.W != 0 || r.H != 0 {
+		t.Fatalf("DisplayRect(NaN) = %+v, want zero rect", r)
+	}
+	vp.FitWidth(1000, 700, nan, 500, ins)
+	vp.FitHeight(1000, 700, inf, 500, ins)
+	vp.ZoomAt(nan, nan, 1000, 700, 1000, 1000, 2.0, ins)
+	vp.ZoomAt(500, 350, 1000, 700, 1000, 1000, nan, ins)
+	vp.SetScaleContinuous(nan, inf, 1000, 700, 1000, 1000, 2.0, false, ins)
+	vp.SetScaleContinuous(500, 350, 1000, 700, 1000, 1000, nan, false, ins)
+	vp.OffsetX, vp.OffsetY = nan, inf
+	vp.Pan(nan, inf, 1000, 700, 1000, 1000, ins)
+	vp.ClampPan(1000, 700, 1000, 1000, ins)
+	if !isFinitePos32(vp.Scale) || !isFinite32(vp.OffsetX) || !isFinite32(vp.OffsetY) {
+		t.Fatalf("viewport poisoned: scale=%v off=(%v,%v)", vp.Scale, vp.OffsetX, vp.OffsetY)
+	}
+	vp.Scale = nan
+	if eff := vp.EffectiveScale(1000, 700, 1000, 1000, ins); !isFinitePos32(eff) {
+		t.Fatalf("EffectiveScale with NaN Scale = %v, want finite > 0", eff)
+	}
+	dst := NewViewport()
+	dst.Scale = 1.0
+	SyncCompareViewport(&vp, 500, 700, nan, 500, &dst, 500, 700, 500, 500, ins)
+	TransferCompareLayout(&dst, 500, 700, 800, 700, nan, 500, ins, ins)
+	if !isFinitePos32(dst.Scale) || !isFinite32(dst.OffsetX) || !isFinite32(dst.OffsetY) {
+		t.Fatalf("compare viewport poisoned: scale=%v off=(%v,%v)", dst.Scale, dst.OffsetX, dst.OffsetY)
+	}
+}
