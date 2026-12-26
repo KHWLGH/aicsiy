@@ -409,8 +409,8 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 		})
 	})
 
-	// Card 3: Windows System Integration (File Associations + Default Apps)
-	if runtime.GOOS == "windows" && st.Host != nil {
+	// Card 3: OS System Integration (File Associations, Default Apps, Windows Shell Thumbnails, RAW Engine)
+	if st.Host != nil && (runtime.GOOS == "windows" || runtime.GOOS == "linux" || runtime.GOOS == "darwin") {
 		if !a.fileAssocValid {
 			if a.shellExtras() == nil {
 				a.fileAssocCached = st.Host.IsFileAssociated()
@@ -433,57 +433,78 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 			settingsGroup(c, "set-grp-win", incContrast, func() {
 				settingsControlRow(c, "set-win-assoc", tr.SetWinAssocTitle, segStdW == 0, func() {
 					myui.Row(c).Gap(6).AlignItems(myui.Center).Children(func() {
-						btnLbl := tr.BtnRegisterAssoc
-						if assoc {
-							btnLbl = tr.BtnUnregisterAssoc
-						}
-						busy := a.fileAssocBusy.Load()
-						btn := settingsNeutralBtn(c, "btn-win-assoc", nil, btnLbl, 32)
-						if busy {
-							btn.Opacity(0.55)
-						}
-						if btn.Clicked() && !busy {
-							if a.shellExtras() == nil {
-								// Keep headless unit-test hosts deterministic & synchronous.
+						if runtime.GOOS == "darwin" {
+							statusLbl := "Run from .app bundle"
+							dotCol := ColorTextMuted
+							if assoc {
+								statusLbl = "Managed by .app bundle"
+								dotCol = ColorSuccessDot
+							}
+							if st.Lang == i18n.LangZH {
 								if assoc {
-									if err := st.Host.UnregisterFileAssociations(); err != nil {
-										a.toastError(c, tr.ToastAssocFailed+err.Error())
-									} else {
-										c.Toast(tr.ToastAssocRemoved)
-									}
+									statusLbl = "已通过 .app 应用包注册"
 								} else {
-									if err := st.Host.RegisterFileAssociations(); err != nil {
-										a.toastError(c, tr.ToastAssocFailed+err.Error())
-									} else {
-										c.Toast(tr.ToastAssocDone)
-									}
+									statusLbl = "需从 .app 应用包运行"
 								}
-								a.fileAssocCached = st.Host.IsFileAssociated()
-								a.fileAssocValid = true
-							} else if a.fileAssocBusy.CompareAndSwap(false, true) {
-								wantUnreg := assoc
-								host := st.Host
-								go func() {
-									defer a.fileAssocBusy.Store(false)
-									var err error
-									if wantUnreg {
-										err = host.UnregisterFileAssociations()
-									} else {
-										err = host.RegisterFileAssociations()
-									}
-									newAssoc := host.IsFileAssociated()
-									host.Update(func() {
-										a.fileAssocCached = newAssoc
-										a.fileAssocValid = true
-										if err != nil {
-											a.pushToastError(tr.ToastAssocFailed + err.Error())
-										} else if wantUnreg {
-											a.pushToast(tr.ToastAssocRemoved)
+							}
+							myui.Row(c).Height(28).Padding(0, 10).Gap(7).AlignItems(myui.Center).
+								Radius(RadiusControl).Background(ColorControlFillBg).Border(1, ColorControlBorder).Shrink(0).Children(func() {
+								myui.Box(c).Size(6, 6).Radius(3).Background(dotCol).Shrink(0)
+								myui.Text(c, statusLbl).FontSize(11.5).TextColor(ColorTextSecondary).NoWrap()
+							})
+						} else {
+							btnLbl := tr.BtnRegisterAssoc
+							if assoc {
+								btnLbl = tr.BtnUnregisterAssoc
+							}
+							busy := a.fileAssocBusy.Load()
+							btn := settingsNeutralBtn(c, "btn-win-assoc", nil, btnLbl, 32)
+							if busy {
+								btn.Opacity(0.55)
+							}
+							if btn.Clicked() && !busy {
+								if a.shellExtras() == nil {
+									// Keep headless unit-test hosts deterministic & synchronous.
+									if assoc {
+										if err := st.Host.UnregisterFileAssociations(); err != nil {
+											a.toastError(c, tr.ToastAssocFailed+err.Error())
 										} else {
-											a.pushToast(tr.ToastAssocDone)
+											c.Toast(tr.ToastAssocRemoved)
 										}
-									})
-								}()
+									} else {
+										if err := st.Host.RegisterFileAssociations(); err != nil {
+											a.toastError(c, tr.ToastAssocFailed+err.Error())
+										} else {
+											c.Toast(tr.ToastAssocDone)
+										}
+									}
+									a.fileAssocCached = st.Host.IsFileAssociated()
+									a.fileAssocValid = true
+								} else if a.fileAssocBusy.CompareAndSwap(false, true) {
+									wantUnreg := assoc
+									host := st.Host
+									go func() {
+										defer a.fileAssocBusy.Store(false)
+										var err error
+										if wantUnreg {
+											err = host.UnregisterFileAssociations()
+										} else {
+											err = host.RegisterFileAssociations()
+										}
+										newAssoc := host.IsFileAssociated()
+										host.Update(func() {
+											a.fileAssocCached = newAssoc
+											a.fileAssocValid = true
+											if err != nil {
+												a.pushToastError(tr.ToastAssocFailed + err.Error())
+											} else if wantUnreg {
+												a.pushToast(tr.ToastAssocRemoved)
+											} else {
+												a.pushToast(tr.ToastAssocDone)
+											}
+										})
+									}()
+								}
 							}
 						}
 						if a.canOpenDefaultApps() {
@@ -498,95 +519,97 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 						}
 					})
 				})
-				if thHost, ok := st.Host.(app.ShellThumbHost); ok {
-					if !a.shellThumbValid {
-						if a.shellExtras() == nil {
-							a.shellThumbAvail = thHost.IsShellThumbAvailable()
-							if a.shellThumbAvail {
-								a.shellThumbCached = thHost.IsShellThumbRegistered()
-							}
-							a.shellThumbValid = true
-						} else if a.shellThumbBusy.CompareAndSwap(false, true) {
-							host := st.Host
-							go func() {
-								defer a.shellThumbBusy.Store(false)
-								avail := thHost.IsShellThumbAvailable()
-								reg := false
-								if avail {
-									reg = thHost.IsShellThumbRegistered()
-								}
-								host.Update(func() {
-									a.shellThumbAvail = avail
-									a.shellThumbCached = reg
-									a.shellThumbValid = true
-								})
-							}()
-						}
-					}
-					if a.shellThumbAvail {
-						settingsDivider(c)
-						thumbReg := a.shellThumbCached
-						settingsControlRowSub(c, "set-win-shellthumb", tr.SetShellThumbTitle, tr.SetShellThumbSub, segStdW == 0, func() {
-							btnLbl := tr.BtnEnableShellThumb
-							if thumbReg {
-								btnLbl = tr.BtnDisableShellThumb
-							}
-							busy := a.shellThumbBusy.Load()
-							btn := settingsNeutralBtn(c, "btn-win-shellthumb", nil, btnLbl, 32)
-							if busy {
-								btn.Opacity(0.55)
-							}
-							if btn.Clicked() && !busy {
-								if a.shellExtras() == nil {
-									if thumbReg {
-										if err := thHost.UnregisterShellThumb(); err != nil {
-											a.toastError(c, tr.ToastShellThumbFailed+err.Error())
-										} else {
-											c.Toast(tr.ToastShellThumbDisabled)
-										}
-									} else {
-										if err := thHost.RegisterShellThumb(); err != nil {
-											a.toastError(c, tr.ToastShellThumbFailed+err.Error())
-										} else {
-											c.Toast(tr.ToastShellThumbEnabled)
-										}
-									}
+				if runtime.GOOS == "windows" {
+					if thHost, ok := st.Host.(app.ShellThumbHost); ok {
+						if !a.shellThumbValid {
+							if a.shellExtras() == nil {
+								a.shellThumbAvail = thHost.IsShellThumbAvailable()
+								if a.shellThumbAvail {
 									a.shellThumbCached = thHost.IsShellThumbRegistered()
-									a.shellThumbValid = true
-								} else if a.shellThumbBusy.CompareAndSwap(false, true) {
-									wantUnreg := thumbReg
-									host := st.Host
-									go func() {
-										defer a.shellThumbBusy.Store(false)
-										var err error
-										if wantUnreg {
-											err = thHost.UnregisterShellThumb()
-										} else {
-											err = thHost.RegisterShellThumb()
-										}
-										newReg := thHost.IsShellThumbRegistered()
-										host.Update(func() {
-											a.shellThumbCached = newReg
-											a.shellThumbValid = true
-											if err != nil {
-												a.pushToastError(tr.ToastShellThumbFailed + err.Error())
-											} else if wantUnreg {
-												a.pushToast(tr.ToastShellThumbDisabled)
-											} else {
-												a.pushToast(tr.ToastShellThumbEnabled)
-											}
-										})
-									}()
 								}
+								a.shellThumbValid = true
+							} else if a.shellThumbBusy.CompareAndSwap(false, true) {
+								host := st.Host
+								go func() {
+									defer a.shellThumbBusy.Store(false)
+									avail := thHost.IsShellThumbAvailable()
+									reg := false
+									if avail {
+										reg = thHost.IsShellThumbRegistered()
+									}
+									host.Update(func() {
+										a.shellThumbAvail = avail
+										a.shellThumbCached = reg
+										a.shellThumbValid = true
+									})
+								}()
 							}
-						})
+						}
+						if a.shellThumbAvail {
+							settingsDivider(c)
+							thumbReg := a.shellThumbCached
+							settingsControlRowSub(c, "set-win-shellthumb", tr.SetShellThumbTitle, tr.SetShellThumbSub, segStdW == 0, func() {
+								btnLbl := tr.BtnEnableShellThumb
+								if thumbReg {
+									btnLbl = tr.BtnDisableShellThumb
+								}
+								busy := a.shellThumbBusy.Load()
+								btn := settingsNeutralBtn(c, "btn-win-shellthumb", nil, btnLbl, 32)
+								if busy {
+									btn.Opacity(0.55)
+								}
+								if btn.Clicked() && !busy {
+									if a.shellExtras() == nil {
+										if thumbReg {
+											if err := thHost.UnregisterShellThumb(); err != nil {
+												a.toastError(c, tr.ToastShellThumbFailed+err.Error())
+											} else {
+												c.Toast(tr.ToastShellThumbDisabled)
+											}
+										} else {
+											if err := thHost.RegisterShellThumb(); err != nil {
+												a.toastError(c, tr.ToastShellThumbFailed+err.Error())
+											} else {
+												c.Toast(tr.ToastShellThumbEnabled)
+											}
+										}
+										a.shellThumbCached = thHost.IsShellThumbRegistered()
+										a.shellThumbValid = true
+									} else if a.shellThumbBusy.CompareAndSwap(false, true) {
+										wantUnreg := thumbReg
+										host := st.Host
+										go func() {
+											defer a.shellThumbBusy.Store(false)
+											var err error
+											if wantUnreg {
+												err = thHost.UnregisterShellThumb()
+											} else {
+												err = thHost.RegisterShellThumb()
+											}
+											newReg := thHost.IsShellThumbRegistered()
+											host.Update(func() {
+												a.shellThumbCached = newReg
+												a.shellThumbValid = true
+												if err != nil {
+													a.pushToastError(tr.ToastShellThumbFailed + err.Error())
+												} else if wantUnreg {
+													a.pushToast(tr.ToastShellThumbDisabled)
+												} else {
+													a.pushToast(tr.ToastShellThumbEnabled)
+												}
+											})
+										}()
+									}
+								}
+							})
+						}
 					}
 				}
 				settingsDivider(c)
 				settingsControlRow(c, "set-win-rawengine", tr.SetRAWEngineTitle, segStdW == 0, func() {
 					fastRAW := decoder.HasFastRAWBackend()
 					dotCol := ColorTextMuted
-					engineName := "Windows WIC"
+					engineName := rawFallbackEngineName(runtime.GOOS)
 					if fastRAW {
 						dotCol = ColorSuccessDot
 						engineName = "Rust Multi-Core RAW"
@@ -600,6 +623,13 @@ func (a *AppUI) buildSettingsGeneralPane(c *myui.Context, segStdW float32) {
 			})
 		})
 	}
+}
+
+func rawFallbackEngineName(goos string) string {
+	if goos == "windows" {
+		return "Windows WIC"
+	}
+	return "Built-in Fallback"
 }
 
 func (a *AppUI) buildSettingsAppearancePane(c *myui.Context, segStdW, bodyInnerW float32) {

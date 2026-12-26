@@ -157,12 +157,16 @@ func (a *AppUI) requestSaveSizeEstimate(source string, asset *decoder.Asset) (in
 	sx := a.saveExtra()
 	ext := a.effectiveSaveTargetExt(source)
 	rec, rot90, anns := a.effectiveExportState()
-	key := fmt.Sprintf("%s|%s|%d|%v|%d|%v|%v|%s|%d|%.2f|%dx%d|%.3f,%.3f,%.3f,%.3f|%d|%v",
+	key := fmt.Sprintf("%s|%s|%d|%v|%d|%v|%v|%s|%d|%.2f|%dx%d|%.3f,%.3f,%.3f,%.3f|%d|%v|%d|%v|%v|%.2f,%.2f,%.2f|%.2f,%.2f,%.2f|%d",
 		source, ext, sx.qualityOverride, a.saveStripEXIF,
 		sx.frameStyle, sx.frameShowEXIF, sx.watermarkEnabled, strings.TrimSpace(sx.watermarkText),
 		sx.watermarkCorner, sx.watermarkOpacity,
 		rec.ResizeW, rec.ResizeH, rec.Crop.Left, rec.Crop.Top, rec.Crop.Right, rec.Crop.Bottom,
-		len(anns), rec.HasColorEdits())
+		len(anns), rec.HasColorEdits(),
+		rot90, rec.FlipH, rec.FlipV,
+		rec.StraightenDeg, rec.PerspectiveV, rec.PerspectiveH,
+		rec.Exposure, rec.Contrast, rec.Saturation,
+		rec.ActivePreset)
 
 	sx.estMu.Lock()
 	if sx.estKey == key {
@@ -836,7 +840,7 @@ func (a *AppUI) buildSaveConfirmModal(c *myui.Context) {
 								for _, fo := range fmtOpts {
 									fo := fo
 									act := strings.EqualFold(sx.formatOverride, fo.ext)
-									chip := myui.Box(c.Key("save-fmt-" + fo.ext)).
+									chip := myui.Box(c.Key("save-fmt-"+fo.ext)).
 										Height(24).Padding(0, 8).Center().Shrink(0).
 										Radius(RadiusSubControl).
 										Cursor(myui.CursorPointer).

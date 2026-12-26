@@ -15,7 +15,7 @@ func (a *AppUI) scLabel(id app.ShortcutID) string {
 	if a == nil || a.State == nil {
 		return ""
 	}
-	return a.State.Settings.ShortcutLabel(id)
+	return formatPlatformShortcutText(a.State.Settings.ShortcutLabel(id))
 }
 
 // stripTrailingShortcutSuffix removes a trailing " (...)" parenthetical from a localized tooltip

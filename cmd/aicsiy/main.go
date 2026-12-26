@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"aicsiy/internal/app"
@@ -540,16 +542,32 @@ func (h *mygoHost) OpenDefaultApps() error {
 	return platform.OpenDefaultAppsSettings()
 }
 
-func (h *mygoHost) SupportsOpenWith() bool    { return runtime.GOOS == "windows" }
-func (h *mygoHost) SupportsPrint() bool       { return runtime.GOOS == "windows" }
-func (h *mygoHost) SupportsWallpaper() bool   { return runtime.GOOS == "windows" }
-func (h *mygoHost) SupportsDefaultApps() bool { return runtime.GOOS == "windows" }
+func supportsDesktopShell(goos string) bool {
+	return goos == "windows" || goos == "darwin" || goos == "linux"
+}
+
+func (h *mygoHost) SupportsOpenWith() bool    { return supportsDesktopShell(runtime.GOOS) }
+func (h *mygoHost) SupportsPrint() bool       { return supportsDesktopShell(runtime.GOOS) }
+func (h *mygoHost) SupportsWallpaper() bool   { return supportsDesktopShell(runtime.GOOS) }
+func (h *mygoHost) SupportsDefaultApps() bool { return supportsDesktopShell(runtime.GOOS) }
+
+func resolveRelaunchExecutable(goos, exePath, appImageEnv string) string {
+	if goos == "linux" {
+		if ai := strings.TrimSpace(appImageEnv); ai != "" {
+			if info, err := os.Stat(ai); err == nil && !info.IsDir() {
+				return ai
+			}
+		}
+	}
+	return strings.TrimSpace(exePath)
+}
 
 func (h *mygoHost) SpawnNewWindow(paths ...string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
+	exe = resolveRelaunchExecutable(runtime.GOOS, exe, os.Getenv("APPIMAGE"))
 	args := make([]string, 0, len(paths)+2)
 	args = append(args, "--new-window")
 	if w := h.window(); w != nil {
@@ -573,14 +591,14 @@ func (h *mygoHost) SpawnNewWindow(paths ...string) error {
 }
 
 type parsedCLI struct {
-	paths         []string
-	action        string
-	forceNewWin   bool
-	scope         string
-	printerName   string
-	hasWinOrigin  bool
-	winX, winY    int
-	winW, winH    int
+	paths        []string
+	action       string
+	forceNewWin  bool
+	scope        string
+	printerName  string
+	hasWinOrigin bool
+	winX, winY   int
+	winW, winH   int
 }
 
 func parseCLIArgsFull(args []string, workingDir string) parsedCLI {
@@ -919,6 +937,9 @@ func mergeStartupPaths(earlyOpened bool, earlyPaths, forwarded []string) ([]stri
 }
 
 func configureWindowsJumpList(zh bool) {
+	if runtime.GOOS != "windows" {
+		return
+	}
 	newWinTitle, newWinDesc := "New Window", "Open an independent aicsiy viewer window"
 	openTitle, openDesc := "Open Image...", "Choose image files to inspect"
 	dirTitle, dirDesc := "Open Folder...", "Open an entire image folder"
@@ -1011,6 +1032,7 @@ func main() {
 	if resolved, err := filepath.EvalSymlinks(startExe); err == nil && resolved != "" {
 		startExe = resolved
 	}
+	startExe = resolveRelaunchExecutable(runtime.GOOS, startExe, os.Getenv("APPIMAGE"))
 	startDir, _ := os.Getwd()
 	host := &mygoHost{
 		startExe: startExe,
@@ -1622,12 +1644,38 @@ func main() {
 		go func() {
 			go platform.CleanupStaleOldExecutable()
 			go platform.CleanupUpdateDownloads(app.Version, 7*24*time.Hour)
-			time.Sleep(250 * time.Millisecond)
-			configureWindowsJumpList(isZH)
-			time.Sleep(250 * time.Millisecond)
+			if runtime.GOOS == "windows" {
+				time.Sleep(250 * time.Millisecond)
+				configureWindowsJumpList(isZH)
+				time.Sleep(250 * time.Millisecond)
+			} else {
+				time.Sleep(500 * time.Millisecond)
+			}
 			rootUI.MaybeScheduleOptInAutoUpdateCheck()
 		}()
 	})
+
+	if runtime.GOOS != "windows" {
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+		defer signal.Stop(sigCh)
+		go func() {
+			sig, ok := <-sigCh
+			if !ok {
+				return
+			}
+			archive.CloseAll()
+			platform.CleanupSensitiveTempFiles()
+			appUI.CleanupEncryptedPrintTemps()
+			app.FlushPendingSettings()
+			runCrashCleanup()
+			code := 143
+			if sig == os.Interrupt {
+				code = 130
+			}
+			os.Exit(code)
+		}()
+	}
 
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

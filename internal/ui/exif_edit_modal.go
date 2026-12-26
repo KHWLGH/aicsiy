@@ -560,12 +560,10 @@ func readTIFFEditableStrings(tiff []byte) (desc, artist, copyright string) {
 		if cnt <= 4 {
 			b = rawVal[:cnt]
 		} else {
-			start := int(valOff)
-			end := start + int(cnt)
-			if start < 0 || end > len(tiff) {
+			if valOff > uint32(len(tiff)) || cnt > uint32(len(tiff))-valOff {
 				return ""
 			}
-			b = tiff[start:end]
+			b = tiff[int(valOff) : int(valOff)+int(cnt)]
 		}
 		b = bytes.TrimRight(b, "\x00")
 		return strings.TrimSpace(string(b))

@@ -28,7 +28,7 @@ func (a *AppUI) showsCustomWindowControls(c *myui.Context) bool {
 	if CurrentLookProfile().NativeWindowChrome {
 		return false
 	}
-	if tb := c.TitleBar(); tb.Right > 0 {
+	if tb := c.TitleBar(); tb.Right > 0 || tb.Left > 0 {
 		return false
 	}
 	return true
@@ -212,6 +212,12 @@ func (a *AppUI) updateIdleChrome(c *myui.Context, root myui.Element) float32 {
 		a.renameOpen ||
 		a.archivePwdOpen ||
 		a.confirmDeleteOpen ||
+		a.confirmStripMetaOpen ||
+		a.exifEditModalOpen() ||
+		a.ocrQRModalOpen() ||
+		a.wallpaper.open ||
+		a.triageModalOpen() ||
+		a.batchModalOpen() ||
 		a.savePrompt != savePromptNone ||
 		len(a.pendingOpenPaths) > 0
 

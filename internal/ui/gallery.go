@@ -422,7 +422,7 @@ func (a *AppUI) buildGalleryFilterSegment(c *myui.Context, tr *i18n.Strings, key
 		for _, o := range opts {
 			o := o
 			act := st.Playlist.FilterKind() == o.kind
-			btn := myui.Box(c.Key(keyPrefix + "-filter-" + strconv.Itoa(int(o.kind)))).
+			btn := myui.Box(c.Key(keyPrefix+"-filter-"+strconv.Itoa(int(o.kind)))).
 				Height(20).Padding(0, 8).Center().Cursor(myui.CursorPointer).
 				Radius(RadiusSubControl).Label(o.label)
 			if act {
@@ -1214,7 +1214,7 @@ func (a *AppUI) buildGalleryToolbar(c *myui.Context, tr *i18n.Strings, winW, pad
 				FontSize(11.5).FontWeight(600).TextColor(ColorTextPrimary).NoWrap().Shrink(0)
 		}
 		if len(matches) > 0 && selCount < len(matches) {
-			if galleryToolbarBtn(c, "gallery-select-all", tr.GallerySelectAll, "Ctrl+A").Clicked() {
+			if galleryToolbarBtn(c, "gallery-select-all", tr.GallerySelectAll, cmdKeySymbol()+"A").Clicked() {
 				a.gallerySelectAll(matches)
 			}
 		}
@@ -1251,10 +1251,14 @@ func galleryToolbarBtn(c *myui.Context, key, label, tip string) myui.Element {
 // buildGalleryDensitySegment renders three glyph buttons (dense grid / standard / large tiles).
 func (a *AppUI) buildGalleryDensitySegment(c *myui.Context) {
 	cur := a.w2b().density
+	densityTip := "Ctrl + Wheel"
+	if ActiveLook() == LookMacOS {
+		densityTip = "⌘ + Scroll"
+	}
 	track := myui.Row(c.Key("gallery-density-track")).
 		Height(26).Padding(2).Gap(2).Shrink(0).AlignItems(myui.Center).
 		Radius(RadiusControl).Background(ColorMatteTrackBg).Border(1, ColorControlBorder).
-		Tooltip("Ctrl + Wheel")
+		Tooltip(densityTip)
 	track.Children(func() {
 		for d := galleryDensityCompact; d <= galleryDensityLarge; d++ {
 			d := d
@@ -1418,6 +1422,7 @@ func (a *AppUI) galleryContentInput(ev myui.InputEvent, g galleryGeom, contentW 
 		}
 		if ev.Button < 0 {
 			s.marquee.active = false
+			s.marquee.base = nil
 			return false
 		}
 		s.marquee.x1, s.marquee.y1 = ev.X, ev.Y
@@ -1605,6 +1610,7 @@ func (a *AppUI) buildItemQuickMenu(c *myui.Context, menu myui.MenuParts, path st
 				if err := ex.CopyFilesToClipboard(targets); err != nil {
 					a.toastError(c, tr.ToastCopyFailed+err.Error())
 				} else {
+					st.MarkClipboardNonSensitive()
 					c.Toast(tr.ToastCopyFileClip)
 				}
 			} else {

@@ -272,7 +272,7 @@ func (a *AppUI) applyTriageResult(rec platform.TriageBatchRecord, err error, cop
 		if copyMode {
 			a.pushToast(fmt.Sprintf(tr.ToastTriageCopiedFmt, n, name))
 		} else {
-			a.pushToast(fmt.Sprintf(tr.ToastTriageMovedFmt, n, name))
+			a.pushToast(formatPlatformShortcutText(fmt.Sprintf(tr.ToastTriageMovedFmt, n, name)))
 		}
 	}
 	if err != nil {
@@ -414,7 +414,7 @@ func (a *AppUI) buildTriageModal(c *myui.Context) {
 							Grow(1).MinWidth(0).FontSize(11.5).TextColor(ColorTextMuted).SingleLine().TruncateMiddle()
 						a.buildTriageModeSegment(c)
 					})
-					myui.Text(c, tr.TriageHint).FontSize(11.5).LineHeight(1.35).TextColor(ColorTextSecondary)
+					myui.Text(c, formatPlatformShortcutText(tr.TriageHint)).FontSize(11.5).LineHeight(1.35).TextColor(ColorTextSecondary)
 				})
 
 				myui.Column(c.Key("triage-grid")).FillWidth().Padding(2, 20, 16, 20).Gap(8).Children(func() {
@@ -431,7 +431,7 @@ func (a *AppUI) buildTriageModal(c *myui.Context) {
 
 				myui.Row(c.Key("triage-footer")).FillWidth().MinHeight(50).Padding(10, 18).Gap(8).
 					AlignItems(myui.Center).Background(ColorSheetFooterBg).Children(func() {
-					undoBtn := studioDialogBtn(c, "triage-undo", tr.TriageUndoBtn, "", dialogBtnSecondary)
+					undoBtn := studioDialogBtn(c, "triage-undo", formatPlatformShortcutText(tr.TriageUndoBtn), "", dialogBtnSecondary)
 					if !undoAvail {
 						undoBtn.Opacity(0.45)
 					}
