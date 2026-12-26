@@ -50,7 +50,7 @@ aicsiy/
 │   ├── editor/                # present/hdr_present/grade Kage 着色器 (8 色域 HSL、.cube LUT、点修、GPU 显示器 ICC 3D LUT)、12 工具标注 (含聚光灯)、自定义预设、EXIF 相框/水印、纯 Go VP8/VP8L WebP、真无损 JPEG DCT 与原地 EXIF 编辑
 │   ├── i18n/                  # 简体中文 / English 双语运行时词典
 │   ├── imgmeta/               # 零依赖 EXIF、GPS/海拔、IPTC/XMP 与 RAW 内嵌预览解析器
-│   ├── platform/              # DLL 搜索加固 (dllhardening_windows.go)、SHChangeNotifyRegister 目录推送 (dirwatch_windows.go)、LCMapStringEx 排序键、Windows WCS/macOS/Linux 多屏 ICC、WinRT 原生 OCR、纯 Go 二维码、最近打开、快捷归档、敏感临时文件覆零清理、多屏壁纸与官方 GitHub Releases 直连 fail-closed 更新器
+│   ├── platform/              # DLL 加固、SHChangeNotifyRegister (Windows) / kqueue (macOS) / inotify+epoll (Linux) 目录监听、LCMapStringEx 排序键、WCS/CoreGraphics/X11·colord ICC、WinRT/Vision/tesseract OCR、CUPS/多桌面壁纸、Unix 套接字单实例、纯 Go 二维码、最近打开、快捷归档、敏感临时文件覆零清理与官方直连更新器
 │   ├── radiance/              # CICP / PQ / HLG / OpenEXR / Gain-Map、ICC v4 mAB/mBA/mpet (icc_mpe.go) 与 33³ 四面体 3D LUT
 │   ├── ui/                    # 暗房 Fluent 2 亚克力界面、compareDiff 着色器、双图/四图对比、双页阅读、像素取色标尺、挑片/批处理/快捷归档/EXIF 编辑/OCR·QR 弹窗、12 工具标注与全窗六栏设置
 │   └── wincom/                # 零 CGO COM 虚表封装与 System32 绝对路径 DLL 加载器 (wincom.DLL)
@@ -104,7 +104,15 @@ Windows 发行构建直接从内嵌 DEFLATE 压缩 DXBC 加载全部 6 套 D3D11
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 # 可选：构建纯 Rust 伴随 DLL（aicsiy-raw.dll 6.17 MiB 与 aicsiy-thumb.dll 4.65 MiB，仅依赖 OS/UCRT）
-powershell -ExecutionPolicy Bypass -File scripts/build-native.ps1
+powershell -ExecutionPolicy Bypass -File scripts/build-native.ps1 -TargetOS windows -TargetArch amd64
+
+# Windows ARM64 主程序与可选 ARM64 伴随 DLL（自包含 gnullvm 或 MSVC）
+powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -TargetArch arm64
+powershell -ExecutionPolicy Bypass -File scripts/build-native.ps1 -TargetOS windows -TargetArch arm64 -RustTarget aarch64-pc-windows-gnullvm -SkipTests
+
+# 可选：构建 Unix 纯 Rust RAW 动态库（libaicsiy_raw.dylib / libaicsiy_raw.so）
+pwsh -File scripts/build-native.ps1 -TargetOS darwin -TargetArch arm64 -SkipTests
+pwsh -File scripts/build-native.ps1 -TargetOS linux -TargetArch amd64 -SkipTests
 
 # 开发模式快速运行
 go run ./scripts/patch_mygo.go | Out-Null
@@ -161,15 +169,17 @@ for rel in ['pure-canvas'] + [f'{l}/{n}' for l in ('en','zh') for n in ('viewer'
 
 ```powershell
 $env:ISCC_PATH = 'C:\Program Files\Inno Setup 7\ISCC.exe'
-./scripts/package.ps1 -RequireInstaller
+./scripts/package.ps1 -RequireInstaller -RequireArm64
 ./scripts/test-installer.ps1
+# 无需 ISCC.exe 的静态校验（检查 .iss 指令、Winget 一致性、.syso COFF 与 PE 头）
+./scripts/test-installer.ps1 -StaticOnly
 ```
 
-在 Windows x64 的 PowerShell 中将 `ISCC_PATH` 指向实际的 Inno Setup 7 编译器，或给两个脚本传入 `-IsccPath`。打包脚本会在 `build/` 生成便携 ZIP、安装包、第三方许可和 SHA-256 校验文件，并将版本和安装包哈希写入 `build/winget/`。省略 `-RequireInstaller` 后，缺少编译器时仍可生成便携包。
+在 Windows x64 的 PowerShell 中将 `ISCC_PATH` 指向实际的 Inno Setup 7 编译器，或给两个脚本传入 `-IsccPath`。打包脚本会在 `build/` 生成 amd64 与 arm64 安装包、便携 ZIP、第三方许可与 `build/SHA256SUMS.txt`（**安装包排在最前**），校验 PE 架构头（`0x8664` / `0xAA64`）、`ProductVersion` 与 30 MiB 体积上限，并将版本和哈希同步写入 `build/winget/`（拦截任何未替换占位符）。Inno Setup 7.1.1 使用 `SetupArchitecture=x64`（在 Windows 11 ARM64 上自动加载原生 ARM64EC `islzma-Arm64EC.dll`），其中 ARM64 安装包配置 `ArchitecturesAllowed=arm64` / `ArchitecturesInstallIn64BitMode=arm64`（`MinVersion=10.0.22000`），x64 安装包配置 `x64compatible`（`MinVersion=10.0.17763`）。本地仅打便携包或仅打 x64 包时可省略 `-RequireInstaller` / `-RequireArm64`。
 
-在尚未安装或注册 aicsiy 的 Windows 用户账户下运行安装测试。脚本用当前程序和 `0.0.0` 版本号模拟旧安装，静默升级后检查程序、许可文件、37 种文件关联和卸载清理。
+在尚未安装或注册 aicsiy 的 Windows 用户账户下运行 `./scripts/test-installer.ps1`。脚本用当前程序和 `0.0.0` 版本号模拟旧安装，静默升级后检查主程序、伴随 DLL、许可文件、37 种文件关联和卸载清理。
 
-在 GitHub 的 **Actions → Release → Run workflow** 手动运行时，工作流会下载并校验 Inno Setup 7.1.1 x64，完成 Windows x64 测试和打包，上传 `aicsiy-windows-amd64` 构建产物。推送与程序版本一致的 `v*` 标签还会构建其他平台，通过 [`scripts/release-notes.ps1`](../scripts/release-notes.ps1) 生成双语发布正文并创建 GitHub Release。
+在 GitHub 的 **Actions → Release → Run workflow** 手动运行时，工作流会下载并校验 Inno Setup 7.1.1 x64，交叉编译 Windows amd64 与 ARM64 伴随 DLL（`aarch64-pc-windows-gnullvm`），完成测试并打包双架构安装包与便携 ZIP，上传 `aicsiy-windows` 构建产物。推送与程序版本一致的 `v*` 标签还会构建 macOS（`arm64`/`amd64` `.dmg` 与 `.tar.gz`，内含 `libaicsiy_raw.dylib`）与 Linux（`ubuntu-latest` `amd64` 与 `ubuntu-24.04-arm` `arm64`，经 SHA-256 校验的 `appimagetool` 1.9.1 `.AppImage` 与 `.tar.gz`，内含 `libaicsiy_raw.so`），将全部桌面归档哈希追加至 `SHA256SUMS.txt`，通过 [`scripts/release-notes.ps1`](../scripts/release-notes.ps1) 生成双语发布正文并发布 GitHub Release（安装包排在最前）。
 
 ### 版本与更新日志流程
 

@@ -10,8 +10,9 @@
 
 | 使用方式 | 说明与路径行为 |
 | :--- | :--- |
-| **便携模式** | 解压 `aicsiy-v*-windows-amd64-portable.zip` 并保留程序旁的 `portable.txt`（及可选 `aicsiy-raw.dll`）。程序将 `settings.json`、`presets/`（自定义调色预设）、临时更新目录 `updates/`（升级后自动清理）和 `logs/` 全部存在该目录（6 套 DXBC 着色器已直接内嵌主程序，发行构建无需磁盘着色器缓存），零写入 `%APPDATA%` / `%LOCALAPPDATA%`。 |
-| **安装版** | 运行 `aicsiy-v*-windows-amd64-setup.exe`，选择为当前用户或所有用户安装；升级覆盖安装时会自动通过 Windows Restart Manager 优雅关闭运行中的 `aicsiy.exe`。可勾选在「打开方式」和「默认应用」中显示 aicsiy，并可选启用 `aicsiy-thumb.dll` 资源管理器缩略图扩展（PSD/EXR/DDS/TGA/QOI/KRA/SVG/RAW 及缺失系统解码器时的 JXL/WebP/HEIC/AVIF）。要设置默认看图程序，请前往 Windows「默认应用」。 |
+| **安装版** *（推荐）* | 运行 `aicsiy-v*-windows-amd64-setup.exe`（Windows 10 1809+ / 11 x64）或 `aicsiy-v*-windows-arm64-setup.exe`（Windows 11 on ARM 原生，`10.0.22000+`，可从模拟 x64 版无缝原地迁移），选择为当前用户或所有用户安装；升级覆盖安装时会自动通过 Windows Restart Manager 优雅关闭运行中的 `aicsiy.exe`，应用内更新自动保留原有安装范围（`/CURRENTUSER` 或 `/ALLUSERS`）。可勾选在「打开方式」和「默认应用」中显示 aicsiy，并可选启用 `aicsiy-thumb.dll` 资源管理器缩略图扩展（PSD/EXR/DDS/TGA/QOI/KRA/SVG/RAW 及缺失系统解码器时的 WebP/HEIC/AVIF/JXL）。要设置默认看图程序，请前往 Windows「默认应用」。 |
+| **便携模式** | 免安装备选：解压 `aicsiy-v*-windows-amd64-portable.zip`（或 `windows-arm64-portable.zip`）并保留程序旁的 `portable.txt`（及可选伴随 DLL）。程序将 `settings.json`、`presets/`（自定义调色预设）、临时更新目录 `updates/`（升级后自动清理）和 `logs/` 全部存在该目录（6 套 DXBC 着色器已直接内嵌主程序，发行构建无需磁盘着色器缓存），零写入 `%APPDATA%` / `%LOCALAPPDATA%`。 |
+| **macOS / Linux** | macOS 打开 `aicsiy-v*-darwin-{arm64,amd64}.dmg` 并将 `aicsiy.app` 拖入「应用程序」（临时签名/未公证）。Linux 赋予 `aicsiy-v*-linux-{amd64,arm64}.AppImage` 可执行权限后直接运行，或解压 `.tar.gz` 归档使用。 |
 | **命令行启动** | `aicsiy.exe "D:\Photos\IMG_001.CR3"` 会优先加载指定照片并在后台扫描同目录，也可以传入文件夹、压缩包或多张照片路径。 |
 
 ## 工作区与快编
@@ -39,7 +40,7 @@
 - **双页漫画阅读与专项阅读辅助**：
   - **双页漫画阅读（`3`）**：循环切换 `单页模式`、`双页（从左到右）` 与 `双页（日漫从右到左）`，跨页宽图自动智能单页居中展示。
   - **像素取色放大镜与测距标尺（`Shift+I`）**：按需启用 9×9 高清放大镜，实时读出像素坐标、`RGB`、`HEX`、`HSL`（HDR 画面同步显示亮度）；**左键单击**复制色值（点击格式芯片可在 `HEX` / `RGB` / `HSL` 间循环），**按住拖拽两点**即可在画布上测量像素距离 `px`、`Δ(x, y)` 与夹角 `°`。
-  - **原生 WinRT OCR 与二维码识别**：通过右键菜单或命令面板（`Ctrl+K`）一键调用 **识别图中文字（OCR）**（Windows 10/11 零 CGO 原生 `Windows.Media.Ocr` 引擎，支持复制全部文本）或 **识别二维码**（纯 Go 内置解码器，支持 Version 1–10、旋转/透视畸变与反色二维码，自动识别网址并提供一键打开链接与复制内容）。
+  - **系统 OCR 与二维码识别**：通过右键菜单或命令面板（`Ctrl+K`）一键调用 **识别图中文字（OCR）**（Windows 10/11 零 CGO 原生 `Windows.Media.Ocr`、macOS 原生 Apple Vision `VNRecognizeTextRequest` 及 `tesseract` 回退、Linux `tesseract` CLI 并优先匹配 `chi_sim+eng` / `chi_tra+eng` / `eng`，支持复制全部文本）或 **识别二维码**（纯 Go 内置解码器，支持 Version 1–10、旋转/透视畸变与反色二维码，自动识别网址并提供一键打开链接与复制内容）。
   - **常规浏览辅助**：**适应宽度 `2`**（长图滚轮平滑阅读）、**切图锁定缩放 `L`**、**像素锐利放大 `Z`** 与**深/浅透明棋盘格 `Shift+G`**。
 
 ### 双图与四图对比
@@ -146,7 +147,7 @@
 - **多选模式与批处理**：点击图库「多选」（或使用 `Ctrl+点击` / `Shift+点击` 连续框选 / 全选），可执行 **批量移动**、**批量复制**、**批量重命名**（支持 `{name}` 原名、`{n}` / `{n:03}` 序号、`{date}` 日期模板、起始序号与逐条实时预览）、**批量转码导出**（格式、品质、目标目录与剥离 EXIF/GPS）、**批量移至回收站**，以及直接将选中 2 张或 3–4 张送入 **双图 / 2×2 四图对比**。
 - **快捷分类归档（`M`）**：在弹窗或**设置 → 通用**中配置最多 9 个常用归档目录（槽位 `1–9`），切换`移动`或`复制`模式，在看图或图库按 `M` 后直接按数字键 **`1–9`** 一键归档；误移后按 **`Ctrl+Z`** 立即撤回上次移动。
 - **单张快编与安全保存**：调色、裁剪和标注锁定当前图片与页码；按 `Ctrl+S` 唤出保存弹窗，支持**实时输出文件体积预估**、单次切换导出格式与品质、勾选**去除 EXIF / GPS 隐私元数据**（并自动清除已编辑图的旧 EXIF `IFD1` 缩略图），以及展开 **相框与水印**（3 种 EXIF 相框：`暗房黑边` / `画廊白边` / `极简底栏`，搭配四角可调透明度文字水印）。对只读格式、动图、多页图、HDR 与剪贴板临时图主动拦截原地覆盖并引导「另存为…」。
-- **Windows 日用细节与壁纸构图**：顶栏文件名原生 **OLE 拖出**、`F2` 重命名、回收站/永久删除确认、`Ctrl+V` 粘贴、`Ctrl+P` 系统打印、OneDrive/iCloud 云端占位符安全保护，以及从右键菜单或命令面板（`Ctrl+K`）呼出的**「设为桌面壁纸」交互式裁剪弹窗**（`IDesktopWallpaper` COM 多屏定向、任务栏安全区参考线、填充/适应/居中/拉伸、滚轮缩放与拖拽构图、自动/自定义 Hex 补边与所见即所得烘焙）。
+- **桌面工作流与壁纸构图**：Windows 支持顶栏文件名原生 **OLE 拖出**、`F2` 重命名、回收站/永久删除确认、`Ctrl+V` 粘贴、`Ctrl+P` 系统打印与 OneDrive 云端安全保护；macOS / Linux 支持访达/文件管理器集成、CUPS `lp` 打印、AppleScript 打开方式选择器（macOS）/ `gio`·`xdg-open`（Linux）及 `.icloud` 占位文件检测。从右键菜单或命令面板（`Ctrl+K`）呼出的**「设为桌面壁纸」交互式裁剪弹窗**支持多屏定向（Windows `IDesktopWallpaper` COM、macOS CoreGraphics + `osascript`、Linux `xrandr` + GNOME/Cinnamon/MATE/KDE/XFCE/Hyprland/Sway/`feh`/`nitrogen`）、任务栏/程序坞安全区参考线、填充/适应/居中/拉伸、滚轮缩放与拖拽构图、自动/自定义 Hex 补边与所见即所得烘焙。
 
 ### 六栏设置中心
 
@@ -158,7 +159,7 @@
 
 | 分栏 | 核心配置项 |
 | :--- | :--- |
-| **通用** | `界面语言`（跟随系统 / 简体中文 / English）、`打开新图片`（每次询问 / 替换当前 / 新建窗口）、`窗口始终置顶`、`删除前二次确认`、**快捷归档目录**（配置 1–9 槽位）、**压缩包浏览**（7-Zip/NanaZip 引擎状态、**自定义解压程序路径**、固实缓存上限 `128M–1G`、**压缩包文件名编码**）、**RAW 解码引擎**（`Rust Multi-Core RAW` ABI v4 / `Windows WIC` 状态）、**资源管理器缩略图扩展**（按扩展名安全启停 HKCU 缩略图注册，涵盖核心 7 格式 PSD/EXR/DDS/TGA/QOI/KRA/SVG、RAW 预览及 Win10/LTSC 条件补位 JXL/WebP/HEIC/AVIF；含真实 COM/WIC 空壳探测、死 CLSID 覆盖、`IInitializeWithFile` 与 AppContainer `(RX)` ACL）、`默认打开方式`、`系统默认应用` |
+| **通用** | `界面语言`（跟随系统 / 简体中文 / English）、`打开新图片`（每次询问 / 替换当前 / 新建窗口）、`窗口始终置顶`、`删除前二次确认`、**快捷归档目录**（配置 1–9 槽位）、**压缩包浏览**（7-Zip/NanaZip 引擎状态、**自定义解压程序路径**、固实缓存上限 `128M–1G`、**压缩包文件名编码**）、**RAW 解码引擎**（`Rust Multi-Core RAW` ABI v4 / `Windows WIC` 或内置回退状态）、**资源管理器缩略图扩展**（仅 Windows，按扩展名安全启停 HKCU 缩略图注册，涵盖核心 7 格式 PSD/EXR/DDS/TGA/QOI/KRA/SVG、RAW 预览及 Win10/LTSC 条件补位 JXL/WebP/HEIC/AVIF；含真实 COM/WIC 空壳探测、死 CLSID 覆盖、`IInitializeWithFile` 与 AppContainer `(RX)` ACL）、**打开方式 / `.desktop` 集成**（Windows 默认打开方式、Linux `~/.local/share/applications/aicsiy.desktop`、macOS `.app` 应用包状态）、`系统默认应用` |
 | **外观** | `主题外观`（`跟随系统`、`深色`、`浅色`可视化窗口预览卡片）、**界面缩放**（`90/100/110/125/150%` 预设与 `75%–200%` 自定义输入，独立于系统 DPI 且主画布物理像素缩放比例不变）、**强调色**（`跟随系统` / `自定义` 色卡与 Hex）、`透明区域棋盘格`（`深色` / `浅色`）、`减弱透明度`、`增强对比度` |
 | **看图** | `打开模式`、`静止自动隐藏工具栏`、`底部胶片栏`、`缩放漫游小地图`、`打开初始缩放`（`适应窗口` / **`适应宽度`** / `原始 1:1`）、`小图禁止放大`、`切图锁定缩放`、`像素锐利放大`、`ICC 色彩管理`、`滚轮默认动作`、`循环浏览文件夹`、`幻灯片间隔`（`2s–30s`）、**`幻灯片随机播放`**、**`放映时自动进入纯画布`**、**`GPS 地图服务`**（OpenStreetMap / Google Maps / 高德地图） |
 | **导出** | `默认另存格式`（跟随原图 / PNG / JPEG / WebP / AVIF / JXL / HEIC）、`有损导出品质`（`60%–100%`；WebP 品质 `<100%` 走纯 Go 有损 VP8，`100%` 或无损模式走 VP8L）、`默认保留 EXIF 元数据` |
@@ -179,7 +180,7 @@
 
 - **内置免依赖与嵌套压缩包**：普通 ZIP/CBZ（未加密 Store / Deflate）与 TAR / TAR.GZ (`.tgz`) / TAR.BZ2 (`.tbz2`) 均支持内置零依赖读取；**支持透明展开压缩包内嵌的子压缩包（最深 2 层，如 `合集.zip|第1卷.cbz|01.jpg`）**，并内置严格防压缩炸弹配额（单子包 `64 MiB`、总子包 `256 MiB`、总条目 `10,000`、最多 `64` 个子包），多子目录按章节与文件名自然排序。
 - **CJK 多编码自动识别与手动覆盖**：针对非 UTF-8 传统 ZIP/RAR 归档内置跨条目联合投票编码识别（精准区分简体中文、繁体中文与日文漫画包），如遇极少数冷门编码乱码可在 **设置 → 通用 → 压缩包文件名编码** 手动切换 `UTF-8`、`GB18030`、`Shift-JIS`、`Big5`、`EUC-KR` 或 `CP437`。
-- **外部 7-Zip / NanaZip 与自定义路径**：7z/CB7、RAR/CBR、TAR.XZ (`.txz`) / TAR.ZST (`.tzst`)、加密包和使用其他压缩算法的 ZIP 需要 7-Zip 或 NanaZip 命令行工具（RAR / Zstd 支持取决于工具版本）。可在 **设置 → 通用 → 压缩包浏览** 查看检测结果或手动指定 `7z.exe` / `NanaZipC.exe` 完整路径。
+- **外部 7-Zip / NanaZip 与自定义路径**：7z/CB7、RAR/CBR、TAR.XZ (`.txz`) / TAR.ZST (`.tzst`)、加密包和使用其他压缩算法的 ZIP 需要 7-Zip 或 NanaZip 命令行工具（`7zz`/`7zzs`/`7z`/`7za`，macOS 自动扫描 `/opt/homebrew/bin`、`/usr/local/bin` 与 `/opt/local/bin`，Linux 扫描标准路径；RAR / Zstd 支持取决于工具版本）。可在 **设置 → 通用 → 压缩包浏览** 查看检测结果或手动指定 `7z.exe` / `NanaZipC.exe` / `7zz` 完整路径。
 - **加密固实缓存与安全边界**：同一位置可设置固实压缩包的临时磁盘缓存上限（`128` / `256`（默认）/ `512` / `1024 MiB`）。加密固实包与加密嵌套子包的临时缓存全程采用 **AES-256-GCM 密文落盘**，切换或关闭即清理。（注：调用外部 7-Zip / NanaZip CLI 解密加密包时需通过子进程参数传递密码，这是外部 7z CLI 的固有机制。）
 
 ## 支持格式与 HDR
@@ -227,7 +228,7 @@ go test -modfile build/go.hdr.mod -v ./internal/decoder -run TestRepositoryHighR
 **aicsiy** 在 [`internal/app/shortcuts.go`](../internal/app/shortcuts.go) 中共注册了 **82 项操作快捷键**，涵盖 `全局`、`看图`、`对比`、`编辑`、`裁剪`、`标注` 六大作用域。其中看图、对比、快编与文件/系统共 **70 项** 可在 **「设置 → 快捷键」（`Ctrl+,`）** 中直接搜索、录制重绑、解绑或恢复默认（同页面底部可开关内置**常用副键**）；**12 项** 独立标注工具快捷键（`ScopeAnnotate`）在标注模式下生效且支持通过 `settings.json`（`ann_tool_*`）自定义。绑定新快捷键若与重叠作用域冲突，系统会自动解除原绑定并给出轻提示。
 
 > [!NOTE]
-> 在 macOS 构建环境下（`GOOS=darwin`），`Mod+...` 中的 `Ctrl` 会自动映射为 `⌘ Command`。
+> 在 macOS 构建环境下（`GOOS=darwin`），`Mod+...` 中的 `Ctrl` 会自动映射为 `⌘ Command`，界面与提示统一显示 `⌘`。缩放同时支持 `Mod+=` / `Mod+-` 与单键 `+` / `-`。
 
 ### 看图、阅读与挑片（38 项）
 
@@ -330,7 +331,7 @@ go test -modfile build/go.hdr.mod -v ./internal/decoder -run TestRepositoryHighR
 | 复制图片 | `Ctrl+C` | — | 全局 |
 | 复制原文件 | `Ctrl+Alt+C` | Windows 资源管理器文件对象 | 全局 |
 | 粘贴 | `Ctrl+V` | 打开剪贴板图像或文件路径 | 全局 |
-| 打印图片 | `Ctrl+P` | 调用 Windows 系统打印 | 全局 |
+| 打印图片 | `Ctrl+P` | Windows 系统打印 / macOS 与 Linux CUPS `lp` | 全局 |
 | 撤销 | `Ctrl+Z` | 编辑撤销 / 撤回上次快捷归档移动 | 编辑 |
 | 重做 | `Ctrl+Y` | `Ctrl+Shift+Z` | 编辑 |
 | 命令面板 | `Ctrl+K` | — | 全局 |

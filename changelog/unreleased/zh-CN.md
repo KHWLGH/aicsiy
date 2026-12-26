@@ -29,9 +29,12 @@
   - **真无损 JPEG 8×8 DCT 旋转与翻转**：对 MCU 对齐的 Baseline JPEG 直接执行无损 8×8 DCT 系数转置与符号翻转（归零 EXIF Orientation 为 `1` 并支持同步剥离 EXIF），非对齐/渐进式 JPEG 自动安全回退至 EXIF 方向标签改写。
   - **嵌套压缩包与多编码识别**：支持透明展开压缩包内嵌的子压缩包（最深 2 层，带严格防炸弹配额与加密包 AES-256-GCM 密文溢出缓存）；新增 CJK 联合投票文件名编码自动识别与设置项手动覆盖（`自动` / `UTF-8` / `GB18030` / `Shift-JIS` / `Big5` / `EUC-KR` / `CP437`），并支持在设置中自定义 7-Zip / NanaZip CLI 路径。
   - **多平台实时 ICC 与 ICC v4.3/v4.4 完整管线**：新增 macOS（零 CGO `purego` CoreGraphics）与 Linux（`purego` X11 `_ICC_PROFILE` + `colord` 回退）显示器 ICC 读取，Windows 升级至 **WCS** 按用户/系统级配置查询与 `WM_DISPLAYCHANGE` 实时监听；`internal/radiance` 补全 ICC v4 `mAB`/`mBA` 与浮点 `mpet`（`multiProcessElementsType`）管线，并新增受守卫的 **GPU 显示器 ICC 3D LUT** 着色器直出通道。
+  - **Windows on ARM64 原生安装包与运行时**：补齐 `windows/arm64` 一等打包（`aicsiy-v*-windows-arm64-setup.exe` 与便携 ZIP），随附原生 ARM64 `aicsiy.exe`、`aicsiy-raw.dll` 与 `aicsiy-thumb.dll`（CI 采用自包含 `aarch64-pc-windows-gnullvm` 交叉构建）；修复 Inno Setup 7.1.1 为 `SetupArchitecture=x64` + `ArchitecturesAllowed=arm64` / `ArchitecturesInstallIn64BitMode=arm64`（`MinVersion=10.0.22000`），支持从模拟 x64 版无缝原地迁移，Winget `arm64` 声明 `MinimumOSVersion: 10.0.22000.0`，补齐 `KEY_WOW64_64KEY`、`WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP` 与 `test-installer.ps1 -StaticOnly`。
+  - **macOS / Linux 零 CGO 原生桌面适配**：新增 Apple Vision（`purego/objc`）/ `tesseract` OCR、多屏壁纸（`CoreGraphics` + `osascript` / `xrandr` + GNOME/Cinnamon/MATE/KDE/XFCE/Hyprland/Sway/`feh`/`nitrogen`）、CUPS `lp` 打印、AppleScript 打开方式选择器 / `gio`·`xdg-open`、`kqueue` 与 `inotify+epoll` 目录推送监听、`0600` 权限 Unix 套接字单实例 IPC、`.icloud` 占位检测、Linux `.desktop`（适配 `$APPIMAGE`）/ macOS `.app` 集成、系统深色模式探测（`AppleInterfaceStyle` / XDG Portal·`gsettings`·`GTK_THEME`）、macOS `⌘ Command` 快捷键别名与符号、按平台适配界面文案与设置项（含 GNOME 左侧窗控去重）、`$APPIMAGE` 自重启路径、`SIGTERM` 优雅清理，并在发行流水线打包 `libaicsiy_raw.{dylib,so}`（附第三方许可声明）及经 SHA-256 校验的 `appimagetool` 1.9.1 `.AppImage`（`amd64` 与 `arm64`）。
 
 ## 变更
 
+- **安装包调整为首选推荐**：在双语 README、使用手册、开发指南、GitHub Release 正文（`scripts/release-notes.ps1`）、Release 附件顺序与 `SHA256SUMS.txt` 中将 **Windows x64 安装包**（`aicsiy-v*-windows-amd64-setup.exe`）与 **Windows ARM64 安装包**（`aicsiy-v*-windows-arm64-setup.exe`）置于首位并标为推荐，便携版 ZIP 调整为免安装备选。
 - **收口为官方 GitHub Releases HTTPS 直连更新**：移除第三方镜像下载渠道与相关设置界面，统一仅从官方 GitHub Releases HTTPS 直连检查与下载，强制执行 fail-closed SHA-256 完整性校验（支持 `api.github.com` 官方摘要与 `SHA256SUMS.txt`）。
 - **Windows 安全加固与敏感临时文件清理**：所有 Windows 系统 DLL 加载统一经 `wincom.DLL()` 锁定 `System32` 绝对路径，并在启动阶段调用 `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` 防范 CWE-427 DLL 搜索路径劫持；新增敏感临时文件注册与退出前覆零擦除清理机制（覆盖加密压缩包临时打印/剪贴板 PNG 与冷启动残留清理）。
 - **`aicsiy-thumb.dll` 流式重构与 Win10 / LTSC 补位**：改为按需 `Read + Seek` 流式读取（`ComStreamReader` + `AgileReference<IStream>`），消除 64 MiB 全文件预缓冲，支持超大 PSD/EXR/DDS/KRA/RAW；新增纯 Rust DDS **BC1–BC7 / BC6H** 块解码、9 种相机 **RAW** 嵌入式预览提取，以及 Win10 / LTSC 缺失系统解码器时的 `.webp` / `.heic` / `.avif` / `.jxl` 条件自动补位。
@@ -43,6 +46,7 @@
 - **RAW 加载活锁与资源回收**：修复快速翻阅 RAW 时的 `RingCache` 活锁与取消竞态、D3D11 HDR/补丁技术债与跨平台纹理释放边缘问题。
 - **对比与界面交互修复**：修复双图对比路由、焦点槽位同步、滚轮缩放弹出层焦点与触控板惯性边界、文件重命名/删除同步以及幻灯片末张提示。
 - **图库与缩略图一致性**：修复切换显示器 ICC 配置时 `ThumbStore` 缩略图未同步刷新的问题，并隔离云端占位缩略图与本地缓存 STA 线程池（新增同目录连续超时熔断器，避免断网云盘/SMB 饿死本地缩略图）。
+- **核心与界面稳定性审计修复**：修复 ICC/LUT/JXL 钳位 `NaN` 传播 panic（`clamp01F`、`parseICCTRCWithMode`、`clamp01F32`）与视口/对比 `NaN`/`Inf` 防护；修复 tar 总量、HEIC/AVIF `iloc`、`IFD1` 与 TIFF EXIF 整数溢出越界风险；修复 SVG `vectorBitmap`/`DrawVectorRegionWith` 与 `pixelInsp.active` 数据竞态；修复重命名/删除残留 `pageDims`/`animatedPaths`/`filterCache` 及损坏 `settings.json` 部分字段泄漏；修复顶底栏自动隐藏与图库快捷键缺失弹窗守卫、框选取消泄漏、对比/壁纸空指针防护、加密压缩包剪贴板敏感标记与保存体积预估缓存键缺失问题。
 
 ## 性能与维护
 

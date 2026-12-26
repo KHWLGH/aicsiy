@@ -306,7 +306,7 @@
 
 Windows x64 从 `v1.1.6`（`17.67 MiB`）到 `v1.2.0`（`18.07 MiB`，新增 ABI v3 广色域/16 位 RAW 接入、云端占位缩略图、资源管理器缩略图管理、ISO 18619 黑点补偿 / 33³ 四面体 ICC 以及线性光 Mipmap / GPU 下采样）增加 **+419,840 字节（+2.27%）**。两枚可选纯 Rust 伴随动态库均远低于 8 MiB 上限：**`aicsiy-raw.dll` 为 6,004,736 字节（5.73 MiB，ABI v3，低于峰值 6.24 MiB）**，**`aicsiy-thumb.dll` 为 3,869,184 字节（3.69 MiB，较峰值 4.47 MiB 减重 -17.4%）**，PE 导入表均仅依赖系统 / UCRT 运行库。构建脚本对每个可执行文件执行 **31,457,280 字节（30 MiB）**上限检查，打包流程也检查归档和安装包。
 
-六个构建目标均已在 Windows 主机上验证，macOS arm64 和 Linux amd64 的测试程序也已交叉编译。仓库 CI 配置了 macOS、Linux 原生测试和 Linux 开窗检查，本机的像素对比覆盖 Windows。macOS/Linux 支持核心看图、编辑及导出，文件复制走系统剪贴板。D3D11 FP16 显示、WIC 全传感器 RAW 开发及部分桌面集成（打印、壁纸、系统文件关联等）目前由 Windows 提供。
+六个构建目标均已在 Windows 主机上验证，macOS arm64 和 Linux amd64 的测试程序也已交叉编译。仓库 CI 配置了 macOS、Linux 原生测试和 Linux 开窗检查，本机的像素对比覆盖 Windows。macOS/Linux 现已补齐零 CGO 桌面集成（多屏显示 ICC、壁纸枚举与设置、CUPS `lp` 打印、Apple Vision / `tesseract` OCR、`kqueue` / `inotify` 目录监听、Unix 套接字单实例、`.desktop` / `.app` 集成与可选 `libaicsiy_raw.{dylib,so}`）；D3D11 FP16 HDR 输出、WIC 解码与 `aicsiy-thumb.dll` 资源管理器缩略图扩展仍由 Windows 专属提供。
 
 ## 复测
 
