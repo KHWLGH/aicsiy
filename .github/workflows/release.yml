@@ -80,14 +80,14 @@ jobs:
           foreach ($arch in $arches) {
             ./scripts/build.ps1 -TargetOS ${{ matrix.target }} -TargetArch $arch
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            $rustArgs = @('-TargetOS', '${{ matrix.target }}', '-TargetArch', $arch, '-SkipTests')
-            if ('${{ matrix.target }}' -eq 'linux' -and '${{ matrix.rust_target }}') {
-              $rustArgs += @('-RustTarget', '${{ matrix.rust_target }}')
+            $rustTarget = if ('${{ matrix.target }}' -eq 'linux' -and '${{ matrix.rust_target }}') {
+              '${{ matrix.rust_target }}'
+            } elseif ($arch -eq 'arm64') {
+              'aarch64-apple-darwin'
             } else {
-              $rustTarget = if ($arch -eq 'arm64') { 'aarch64-apple-darwin' } else { 'x86_64-apple-darwin' }
-              $rustArgs += @('-RustTarget', $rustTarget)
+              'x86_64-apple-darwin'
             }
-            ./scripts/build-native.ps1 @rustArgs
+            ./scripts/build-native.ps1 -TargetOS ${{ matrix.target }} -TargetArch $arch -RustTarget $rustTarget -SkipTests
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             ./scripts/write-notices.ps1 -TargetOS ${{ matrix.target }} -TargetArch $arch
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
