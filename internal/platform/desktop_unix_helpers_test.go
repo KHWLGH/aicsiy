@@ -1,6 +1,8 @@
 package platform
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -193,5 +195,29 @@ func TestLinuxDesktopEntryRoundTrip(t *testing.T) {
 		if parsed != exe {
 			t.Fatalf("round-trip Exec mismatch: got %q, want %q\nentry:\n%s", parsed, exe, entry)
 		}
+	}
+}
+
+func TestResolveLinuxExecutablePath(t *testing.T) {
+	dir := t.TempDir()
+	appImg := filepath.Join(dir, "aicsiy.AppImage")
+	if err := os.WriteFile(appImg, []byte("stub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const fallbackExe = "/tmp/.mount_abc/usr/bin/aicsiy"
+	if got := resolveLinuxExecutablePath(appImg, fallbackExe); got != appImg {
+		t.Fatalf("expected AppImage path %q, got %q", appImg, got)
+	}
+	if got := resolveLinuxExecutablePath(dir, fallbackExe); got != fallbackExe {
+		t.Fatalf("directory $APPIMAGE must fall back to exe, got %q", got)
+	}
+	if got := resolveLinuxExecutablePath("relative.AppImage", fallbackExe); got != fallbackExe {
+		t.Fatalf("relative $APPIMAGE must fall back to exe, got %q", got)
+	}
+	if got := resolveLinuxExecutablePath(filepath.Join(dir, "missing.AppImage"), fallbackExe); got != fallbackExe {
+		t.Fatalf("missing $APPIMAGE must fall back to exe, got %q", got)
+	}
+	if got := resolveLinuxExecutablePath("", fallbackExe); got != fallbackExe {
+		t.Fatalf("empty $APPIMAGE must fall back to exe, got %q", got)
 	}
 }

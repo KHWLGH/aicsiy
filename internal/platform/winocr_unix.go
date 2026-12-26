@@ -140,11 +140,12 @@ func resolveTesseractLang(ctx context.Context, bin string) string {
 
 	lctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	out, err := exec.CommandContext(lctx, bin, "--list-langs").CombinedOutput()
+	lerr := lctx.Err()
 	cancel()
-	lang := ""
-	if err == nil && len(out) > 0 {
-		lang = pickTesseractLangs(string(out))
+	if err != nil || lerr != nil {
+		return ""
 	}
+	lang := pickTesseractLangs(string(out))
 
 	tessLangMu.Lock()
 	tessLangPath = bin
@@ -160,8 +161,10 @@ func recognizeImageTesseract(ctx context.Context, img image.Image) (OCRResult, e
 		return OCRResult{}, ErrOCRUnsupported
 	}
 	lang := resolveTesseractLang(ctx, bin)
+	if err := ctx.Err(); err != nil {
+		return OCRResult{}, err
+	}
 	if lang == "" {
-		// Fall back to explicit check if no language packs are installed.
 		return OCRResult{}, ErrOCRNoLanguage
 	}
 	pngData, err := encodeOpaquePNG(img)

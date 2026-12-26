@@ -3,6 +3,7 @@ package platform
 import (
 	"fmt"
 	"net/url"
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -378,6 +379,17 @@ func findMacAppBundle(exePath string) (string, bool) {
 		return "", false
 	}
 	return filepath.FromSlash(appDir), true
+}
+
+// resolveLinuxExecutablePath prefers a valid absolute non-directory $APPIMAGE path over os.Executable()
+// so Linux AppImage .desktop registrations do not point at ephemeral /tmp/.mount_XXX FUSE mounts.
+func resolveLinuxExecutablePath(appImageEnv, exePath string) string {
+	if ai := strings.TrimSpace(appImageEnv); ai != "" && filepath.IsAbs(ai) {
+		if fi, err := os.Stat(ai); err == nil && !fi.IsDir() {
+			return ai
+		}
+	}
+	return strings.TrimSpace(exePath)
 }
 
 // quoteDesktopExecArg quotes an executable path per the FreeDesktop Desktop Entry Specification.

@@ -38,7 +38,23 @@ func linuxDesktopIconPath() string {
 	return filepath.Join(data, "icons", "hicolor", "256x256", "apps", "aicsiy.png")
 }
 
-// IsFileAssociated reports whether aicsiy.desktop exists in XDG applications and points to the current executable.
+func linuxCurrentExecutable() (string, error) {
+	exePath, err := os.Executable()
+	if err != nil {
+		exePath = ""
+	}
+	resolved := resolveLinuxExecutablePath(os.Getenv("APPIMAGE"), exePath)
+	if resolved == "" {
+		if err != nil {
+			return "", err
+		}
+		return "", fmt.Errorf("cannot determine executable path for desktop integration")
+	}
+	return filepath.Abs(resolved)
+}
+
+// IsFileAssociated reports whether aicsiy.desktop exists in XDG applications and points to the current executable
+// (preferring $APPIMAGE when running inside an AppImage).
 func IsFileAssociated() bool {
 	desktopPath := linuxDesktopEntryPath()
 	if desktopPath == "" {
@@ -52,7 +68,7 @@ func IsFileAssociated() bool {
 	if execPath == "" {
 		return false
 	}
-	curExe, err := os.Executable()
+	curExe, err := linuxCurrentExecutable()
 	if err != nil {
 		return true
 	}
@@ -64,11 +80,7 @@ func IsFileAssociated() bool {
 // RegisterFileAssociations installs aicsiy.desktop and the 256x256 icon into $XDG_DATA_HOME
 // and refreshes the desktop database when `update-desktop-database` is available.
 func RegisterFileAssociations() error {
-	exePath, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	exePath, err = filepath.Abs(exePath)
+	exePath, err := linuxCurrentExecutable()
 	if err != nil {
 		return err
 	}
