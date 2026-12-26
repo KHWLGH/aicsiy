@@ -5,11 +5,13 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $oldOS, $oldArch, $oldCGO = $env:GOOS, $env:GOARCH, $env:CGO_ENABLED
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$buildDir = Join-Path $repoRoot 'build'
 $stage = $null
-Push-Location (Split-Path -Parent $PSScriptRoot)
+Push-Location $repoRoot
 try {
     $env:CGO_ENABLED = '0'
-    New-Item -ItemType Directory -Force -Path build | Out-Null
+    New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
     $tags = 'mygo_nowebview,mygo_noinspector,mygo_nodownload'
     $link = '-s -w -buildid= -X github.com/egoist/mygo.production=1'
     $env:GOOS = go env GOHOSTOS
@@ -25,7 +27,7 @@ try {
         if ($TargetArch -eq 'amd64') { $name = 'aicsiy.exe' }
     }
     $env:GOOS, $env:GOARCH = $TargetOS, $TargetArch
-    $stage = Join-Path 'build' ("{0}-$name" -f [guid]::NewGuid())
+    $stage = Join-Path $buildDir ("{0}-$name" -f [guid]::NewGuid())
     go build @modArgs -trimpath -buildvcs=false -tags $tags -ldflags $link -o $stage ./cmd/aicsiy
     if ($LASTEXITCODE -ne 0) { throw "Build failed for $TargetOS/$TargetArch" }
     $size = (Get-Item -LiteralPath $stage).Length
@@ -44,7 +46,7 @@ try {
             throw ("{0} PE machine mismatch: got 0x{1:X4}, want 0x{2:X4} for windows/{3}" -f $name, $machine, $wantMachine, $TargetArch)
         }
     }
-    Move-Item -LiteralPath $stage -Destination (Join-Path 'build' $name) -Force
+    Move-Item -LiteralPath $stage -Destination (Join-Path $buildDir $name) -Force
     Write-Host ('{0}  {1} bytes  {2:N2} MiB' -f $name, $size, ($size / 1MB))
 } finally {
     if ($stage -and (Test-Path -LiteralPath $stage)) { Remove-Item -LiteralPath $stage }
