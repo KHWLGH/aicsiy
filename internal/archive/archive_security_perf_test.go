@@ -915,7 +915,7 @@ func TestRealCLIAtPrefixAndSolidBatchIntegration(t *testing.T) {
 
 	// Also verify UTF-8 listfile helper path directly against real 7z/NanaZipC!
 	args := cb.baseExtractArgs()
-	args, cleanLF, err := appendCLIIncludeArgs(args, []string{`@artist\01.jpg`, `@cover.png`}, true)
+	args, cleanLF, err := appendCLIIncludeArgs(args, []string{filepath.Join("@artist", "01.jpg"), "@cover.png"}, true)
 	if err != nil {
 		t.Fatalf("appendCLIIncludeArgs(forceListFile): %v", err)
 	}

@@ -242,6 +242,7 @@ type State struct {
 	pendingHydrateGen   uint64
 	pageDimsMu           sync.RWMutex
 	pageDims             map[string][2]int
+	pageDimsGen          atomic.Uint64
 	sensitiveClipMu      sync.Mutex
 	sensitiveClipActive  bool
 	sensitiveClipDigests map[[32]byte]struct{}
@@ -318,6 +319,9 @@ func (s *State) bindPlaylistHooks() {
 	}
 	s.Playlist.DimsLookup = func(path string) (int, int, bool) {
 		return s.lookupPathDims(path)
+	}
+	s.Playlist.DimsGen = func() uint64 {
+		return s.pageDimsGen.Load()
 	}
 }
 
@@ -707,15 +711,16 @@ func (s *State) SetPageDims(path string, w, h int) {
 		return
 	}
 	key := platform.PathKey(path)
+	want := [2]int{w, h}
 	s.pageDimsMu.Lock()
 	if s.pageDims == nil {
 		s.pageDims = make(map[string][2]int)
 	}
-	s.pageDims[key] = [2]int{w, h}
-	s.pageDimsMu.Unlock()
-	if s.Playlist != nil {
-		s.Playlist.SetDimensions(path, w, h)
+	if prev, ok := s.pageDims[key]; !ok || prev != want {
+		s.pageDims[key] = want
+		s.pageDimsGen.Add(1)
 	}
+	s.pageDimsMu.Unlock()
 }
 
 func (s *State) lookupPathDims(p string) (w, h int, ok bool) {
@@ -1147,6 +1152,7 @@ func (s *State) RenameCurrent(newBaseName string) (string, error) {
 		if d, ok := s.pageDims[oldKey]; ok {
 			delete(s.pageDims, oldKey)
 			s.pageDims[platform.PathKey(dst)] = d
+			s.pageDimsGen.Add(1)
 		}
 	}
 	s.pageDimsMu.Unlock()
@@ -2318,6 +2324,7 @@ func (s *State) CloseImage() {
 	s.clearCompareState()
 	s.pageDimsMu.Lock()
 	s.pageDims = nil
+	s.pageDimsGen.Add(1)
 	s.pageDimsMu.Unlock()
 	s.Cache.Clear()
 	if s.OnArchiveReloaded != nil {
@@ -2402,7 +2409,11 @@ func (s *State) RemovePathFromPlaylist(path string) {
 	}
 	s.pageDimsMu.Lock()
 	if s.pageDims != nil {
-		delete(s.pageDims, platform.PathKey(path))
+		key := platform.PathKey(path)
+		if _, ok := s.pageDims[key]; ok {
+			delete(s.pageDims, key)
+			s.pageDimsGen.Add(1)
+		}
 	}
 	s.pageDimsMu.Unlock()
 	_, hasMore, activeRemoved := s.Playlist.RemovePath(path)

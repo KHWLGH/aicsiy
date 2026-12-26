@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
@@ -282,11 +283,14 @@ type Playlist struct {
 
 	filterKind      FilterKind
 	animatedPaths   map[string]bool
+	dimsMu          sync.RWMutex
 	dims            map[string][2]int
-	dimsGen         uint64
+	dimsGen         atomic.Uint64
 	DimsLookup      func(path string) (w, h int, ok bool)
+	DimsGen         func() uint64
 	filterGen       uint64
 	filterDimsGen   uint64
+	filterExtDimsGen uint64
 	filterCacheKind FilterKind
 	filterQuery     string
 	filterCache     []FilterMatch
@@ -1097,14 +1101,16 @@ func (p *Playlist) RenamePath(oldPath, newPath string) bool {
 					p.meta[newPath] = fm
 				}
 			}
+			p.dimsMu.Lock()
 			if p.dims != nil {
 				oldKey := platform.PathKey(f)
 				if d, ok := p.dims[oldKey]; ok {
 					delete(p.dims, oldKey)
 					p.dims[platform.PathKey(newPath)] = d
-					p.dimsGen++
+					p.dimsGen.Add(1)
 				}
 			}
+			p.dimsMu.Unlock()
 			if p.animatedPaths != nil {
 				oldKey := platform.PathKey(f)
 				if anim, ok := p.animatedPaths[oldKey]; ok {
@@ -1374,12 +1380,14 @@ func (p *Playlist) RemovePath(target string) (cur string, hasMore bool, activeRe
 	removed := p.files[idx]
 	removedKey := platform.PathKey(removed)
 	delete(p.meta, removed)
+	p.dimsMu.Lock()
 	if p.dims != nil {
 		if _, ok := p.dims[removedKey]; ok {
 			delete(p.dims, removedKey)
-			p.dimsGen++
+			p.dimsGen.Add(1)
 		}
 	}
+	p.dimsMu.Unlock()
 	if p.animatedPaths != nil {
 		delete(p.animatedPaths, removedKey)
 	}
@@ -1627,16 +1635,16 @@ func (p *Playlist) SetDimensions(path string, w, h int) {
 		return
 	}
 	key := platform.PathKey(path)
+	want := [2]int{w, h}
+	p.dimsMu.Lock()
 	if p.dims == nil {
 		p.dims = make(map[string][2]int)
 	}
-	want := [2]int{w, h}
-	if prev, ok := p.dims[key]; ok && prev == want {
-		return
+	if prev, ok := p.dims[key]; !ok || prev != want {
+		p.dims[key] = want
+		p.dimsGen.Add(1)
 	}
-	p.dims[key] = want
-	p.dimsGen++
-	p.filterCache = nil
+	p.dimsMu.Unlock()
 }
 
 func (p *Playlist) lookupDimensions(path string) (w, h int, ok bool) {
@@ -1648,10 +1656,11 @@ func (p *Playlist) lookupDimensions(path string) (w, h int, ok bool) {
 			return lw, lh, true
 		}
 	}
-	if len(p.dims) > 0 {
-		if d, found := p.dims[platform.PathKey(path)]; found && d[0] > 0 && d[1] > 0 {
-			return d[0], d[1], true
-		}
+	p.dimsMu.RLock()
+	d, found := p.dims[platform.PathKey(path)]
+	p.dimsMu.RUnlock()
+	if found && d[0] > 0 && d[1] > 0 {
+		return d[0], d[1], true
 	}
 	return 0, 0, false
 }
@@ -1959,9 +1968,15 @@ func (p *Playlist) FilterWithKind(query string, kind FilterKind) []FilterMatch {
 		kind = FilterAll
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
+	curDimsGen := p.dimsGen.Load()
+	var curExtDimsGen uint64
+	if p.DimsGen != nil {
+		curExtDimsGen = p.DimsGen()
+	}
 	if p.filterCache != nil &&
 		p.filterGen == p.gen &&
-		p.filterDimsGen == p.dimsGen &&
+		p.filterDimsGen == curDimsGen &&
+		p.filterExtDimsGen == curExtDimsGen &&
 		p.filterCacheKind == kind &&
 		p.filterQuery == q {
 		return p.filterCache
@@ -2036,7 +2051,8 @@ func (p *Playlist) FilterWithKind(query string, kind FilterKind) []FilterMatch {
 		}
 	}
 	p.filterGen = p.gen
-	p.filterDimsGen = p.dimsGen
+	p.filterDimsGen = curDimsGen
+	p.filterExtDimsGen = curExtDimsGen
 	p.filterCacheKind = kind
 	p.filterQuery = q
 	p.filterCache = out

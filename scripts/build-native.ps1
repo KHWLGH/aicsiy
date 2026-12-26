@@ -147,8 +147,12 @@ try {
 
     $savedEnv = @{}
     if ($rustTarget -eq 'x86_64-pc-windows-gnullvm') {
+        $allComps = rustup component list
         $installedComps = rustup component list --installed
         if ($installedComps -notcontains 'rust-mingw-x86_64-pc-windows-gnullvm') {
+            if ($allComps -notcontains 'rust-mingw-x86_64-pc-windows-gnullvm') {
+                throw "Component 'rust-mingw' for 'x86_64-pc-windows-gnullvm' is unavailable on host toolchain '$hostTriple'. Use 'x86_64-pc-windows-msvc' on MSVC hosts or switch to a '*-pc-windows-gnu' toolchain."
+            }
             Write-Host '==> Installing rust-mingw for x86_64-pc-windows-gnullvm...'
             rustup component add rust-mingw --target x86_64-pc-windows-gnullvm
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -158,8 +162,12 @@ try {
         $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER = 'rust-lld'
         $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS = '-C link-self-contained=yes -C link-arg=--gc-sections -C link-arg=--icf=all'
     } elseif ($rustTarget -eq 'aarch64-pc-windows-gnullvm') {
+        $allComps = rustup component list
         $installedComps = rustup component list --installed
         if ($installedComps -notcontains 'rust-mingw-aarch64-pc-windows-gnullvm') {
+            if ($allComps -notcontains 'rust-mingw-aarch64-pc-windows-gnullvm') {
+                throw "Component 'rust-mingw' for 'aarch64-pc-windows-gnullvm' is unavailable on host toolchain '$hostTriple'. Use 'aarch64-pc-windows-msvc' on MSVC hosts or switch to a '*-pc-windows-gnu' toolchain."
+            }
             Write-Host '==> Installing rust-mingw for aarch64-pc-windows-gnullvm...'
             rustup component add rust-mingw --target aarch64-pc-windows-gnullvm
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

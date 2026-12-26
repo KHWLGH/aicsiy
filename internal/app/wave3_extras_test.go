@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -132,5 +133,50 @@ func TestColorProfileChangedCallbackAndDeferredReload(t *testing.T) {
 	if calls != 2 || st.ColorProfileGen() != gen0+2 {
 		t.Fatalf("expected deferred OnColorProfileChanged on ExitQuickEdit: calls=%d gen=%d", calls, st.ColorProfileGen())
 	}
+}
+
+func TestSetPageDimsConcurrentWithFilterAndClose(t *testing.T) {
+	dir := t.TempDir()
+	p1 := filepath.Join(dir, "01.png")
+	p2 := filepath.Join(dir, "02.png")
+	for _, p := range []string{p1, p2} {
+		if err := os.WriteFile(p, []byte{0x89, 'P', 'N', 'G'}, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	st := NewState(nil)
+	defer st.CloseImage()
+	if !st.OpenPaths([]string{p1, p2}) {
+		t.Fatal("OpenPaths failed")
+	}
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				dim := 1000 + ((i + id) % 4000)
+				st.SetPageDims(p1, dim, dim)
+				st.SetPageDims(p2, dim, dim/2)
+			}
+		}(w)
+	}
+
+	for i := 0; i < 100; i++ {
+		_ = st.Playlist.Filter(">4k")
+		st.CloseImage()
+		_ = st.OpenPaths([]string{p1, p2})
+		_ = st.Playlist.Filter(">4k")
+	}
+	close(stop)
+	wg.Wait()
 }
 

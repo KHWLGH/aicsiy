@@ -34,14 +34,14 @@ jobs:
       - name: Set up Rust toolchain for companion DLLs (amd64 & arm64)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-pc-windows-gnullvm
+          targets: aarch64-pc-windows-msvc
 
       - name: Build & test pure-Rust companion DLLs (winraw, winthumb — amd64 & arm64)
         shell: pwsh
         run: |
           ./scripts/build-native.ps1 -TargetOS windows -TargetArch amd64
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./scripts/build-native.ps1 -TargetOS windows -TargetArch arm64 -RustTarget aarch64-pc-windows-gnullvm -SkipTests
+          ./scripts/build-native.ps1 -TargetOS windows -TargetArch arm64 -RustTarget aarch64-pc-windows-msvc -SkipTests
 
       - name: Apply HDR patch & generate build/go.hdr.mod
         shell: pwsh

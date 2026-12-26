@@ -15,17 +15,21 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 func TestCheckLatestReleaseWinHTTPAndEdgeCases(t *testing.T) {
+	var headerMu sync.Mutex
 	var gotUA, gotAccept string
 	blockCh := make(chan struct{})
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headerMu.Lock()
 		gotUA = r.Header.Get("User-Agent")
 		gotAccept = r.Header.Get("Accept")
+		headerMu.Unlock()
 		switch r.URL.Path {
 		case "/ok":
 			w.Header().Set("Content-Type", "application/json")
@@ -77,11 +81,14 @@ func TestCheckLatestReleaseWinHTTPAndEdgeCases(t *testing.T) {
 		if info.ReleaseURL != "https://github.com/KHWLGH/aicsiy/releases/tag/v2.1.0" {
 			t.Fatalf("unexpected ReleaseURL: %q", info.ReleaseURL)
 		}
-		if gotUA != "aicsiy/1.0.0" {
-			t.Fatalf("User-Agent = %q, want %q", gotUA, "aicsiy/1.0.0")
+		headerMu.Lock()
+		ua, accept := gotUA, gotAccept
+		headerMu.Unlock()
+		if ua != "aicsiy/1.0.0" {
+			t.Fatalf("User-Agent = %q, want %q", ua, "aicsiy/1.0.0")
 		}
-		if gotAccept != "application/vnd.github+json" {
-			t.Fatalf("Accept = %q, want %q", gotAccept, "application/vnd.github+json")
+		if accept != "application/vnd.github+json" {
+			t.Fatalf("Accept = %q, want %q", accept, "application/vnd.github+json")
 		}
 	})
 
