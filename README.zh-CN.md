@@ -66,27 +66,29 @@
 - **120Hz 快编、裁剪与 12 工具标注**：同窗 16 项 GPU 滑块（含降噪与胶片颗粒）、**自定义预设**、**`.cube` 3D LUT**、样条曲线、**8 色域 HSL**、无损瑕疵点修、3D 圆柱校直刻度轮、智能去白边、EXIF 相框与角落水印、**12 工具标注**（新增聚光灯及全工具单键切换）与原子保存防误覆盖。
 - **双图与 2×2 四图对比（`C`）**：支持左右并排、上下并排、卷帘叠图、**像素差异热力图（`Shift+D`，`compareDiff` GPU 着色器）**与 **2×2 四图网格选片对比**，配备归一化 Fit 同步缩放与平移、按住 `\` 瞬切叠影、检查器 A/B 规格对照与只读保护。
 - **图库挑片、批处理与快捷归档**：图库（`G`）支持零落盘会话挑片（**精选 `Shift+P` / 淘汰 `Shift+X` / `0–5` 星级 `Ctrl+0`–`Ctrl+5`**）、多维筛选语法（`ext:` / `type:` / `flag:` / `star>=` / `>4k`）、多选批量移动/复制/模板重命名/转码导出/删除，以及看图与图库通用的 **1–9 键快捷分类归档（`M`，支持 `Ctrl+Z` 撤回）**。
-- **阅读分析与桌面工具**：**像素取色放大镜与测距标尺（`Shift+I`）**、**双页漫画阅读（`3`，支持从左到右与日漫从右到左）**、Windows 原生 **WinRT OCR** 文字识别与纯 Go **二维码识别**、检查器 RGB 分量波与 GPS 地图跳转、最近打开记录、支持 2 层**嵌套压缩包与 CJK 多编码识别**（[压缩包浏览](docs/GUIDE.zh-CN.md#压缩包浏览)）。
-- **桌面日用打磨与安全保障**：`LCMapStringEx` 高速拼音排序、`SHChangeNotifyRegister` 零锁目录监听、原生 OLE 拖出、OneDrive/iCloud 云端占位缩略图、可选资源管理器缩略图扩展（`aicsiy-thumb.dll`，流式 Seek 覆盖 PSD/EXR/DDS BC1–BC7·BC6H/TGA/QOI/KRA/SVG/RAW 及 Win10·LTSC 条件补位 WebP/HEIC/AVIF/JXL）、应用内自定义 UI 缩放（`75%–200%`）、多屏壁纸构图、官方 GitHub Releases HTTPS 直连 fail-closed SHA-256 安全更新（**设置 → 关于**）、`System32` DLL 搜索路径加固与 **82 项快捷键**（[快捷键与手势](docs/GUIDE.zh-CN.md#快捷键与手势)）。
+- **阅读分析与桌面工具**：**像素取色放大镜与测距标尺（`Shift+I`）**、**双页漫画阅读（`3`，支持从左到右与日漫从右到左）**、原生**系统 OCR**（Windows WinRT、macOS Apple Vision、Linux `tesseract`）文字识别与纯 Go **二维码识别**、检查器 RGB 分量波与 GPS 地图跳转、最近打开记录、支持 2 层**嵌套压缩包与 CJK 多编码识别**（[压缩包浏览](docs/GUIDE.zh-CN.md#压缩包浏览)）。
+- **桌面日用打磨与安全保障**：`LCMapStringEx` 高速拼音排序（Unix 纯 Go 回退）、零锁目录监听（`SHChangeNotifyRegister` / `kqueue` / `inotify`）、原生 OLE 拖出、OneDrive/iCloud 云端占位检测、可选 Windows 资源管理器缩略图扩展（`aicsiy-thumb.dll`，流式 Seek 覆盖 PSD/EXR/DDS BC1–BC7·BC6H/TGA/QOI/KRA/SVG/RAW 及 Win10·LTSC 条件补位 WebP/HEIC/AVIF/JXL）、Linux `.desktop` 桌面集成、应用内自定义 UI 缩放（`75%–200%`）、多屏壁纸构图（Windows COM / macOS CoreGraphics + `osascript` / Linux `xrandr` + 桌面环境自动识别）、macOS/Linux CUPS 打印、官方 GitHub Releases HTTPS 直连 fail-closed SHA-256 安全更新（**设置 → 关于**）、`System32` DLL 搜索路径加固与 **82 项快捷键**（[快捷键与手势](docs/GUIDE.zh-CN.md#快捷键与手势)）。
 - **纯 Go 单文件与体积控制**：主程序 `aicsiy.exe` 全程 `CGO_ENABLED=0` 零 C/C++ 运行时依赖（Windows x64 **`20.70 MiB`**，内嵌 **6 套** 预编译 DXBC 着色器，运行时 0 加载 `d3dcompiler_47.dll`）；可选纯 Rust 伴随动态库（`aicsiy-raw.dll` **`6.17 MiB`**、`aicsiy-thumb.dll` **`4.65 MiB`**）仅依赖系统/UCRT 运行库。各平台发行产物均执行 **30 MiB** 体积上限（[性能与画质复测](docs/PERFORMANCE.zh-CN.md)）。
 
 ## 下载与安装
 
-前往 **[GitHub Releases](https://github.com/KHWLGH/aicsiy/releases/latest)** 下载最新版本（主推 Windows 10/11 x64，同时提供 Windows arm64 与实验性 Linux / macOS 构建；自行编译说明见[开发指南](docs/DEVELOPMENT.zh-CN.md#环境要求与编译命令)）。
+前往 **[GitHub Releases](https://github.com/KHWLGH/aicsiy/releases/latest)** 下载最新版本（首选 **Windows 10/11 安装包**，覆盖 x64 与原生 ARM64，同时提供便携版 ZIP 及 macOS / Linux 构建；自行编译说明见[开发指南](docs/DEVELOPMENT.zh-CN.md#环境要求与编译命令)）。
 
 | 安装方式 | 发布包文件名 | 说明 |
 | :--- | :--- | :--- |
-| **Windows x64 便携版 ZIP** *（推荐）* | `aicsiy-v*-windows-amd64-portable.zip` | 解压即用，同目录内置 `portable.txt` 与 `aicsiy-raw.dll`，`settings.json`、`presets/`、临时更新目录 `updates/`（升级后自动清理）与 `logs/` 均就近存放（6 套 DXBC 着色器已内嵌主程序），零写入 `%APPDATA%` / `%LOCALAPPDATA%`。 |
-| **Windows x64 安装包** | `aicsiy-v*-windows-amd64-setup.exe` | Inno Setup 7 安装向导跟随系统深浅色，升级时通过 Restart Manager 优雅关闭运行中的旧版进程。可为当前用户或所有用户安装、注册「打开方式」/「默认应用」，并可选启用 `aicsiy-thumb.dll` 资源管理器缩略图扩展（PSD/EXR/DDS/TGA/QOI/KRA/SVG/RAW 及缺失系统解码器时的 JXL/WebP/HEIC/AVIF）。 |
-| **Windows arm64 便携版 ZIP** | `aicsiy-v*-windows-arm64-portable.zip` | 面向 Windows on ARM 设备，同样包含 `portable.txt` 与完整许可声明。 |
-| **Linux / macOS 归档** *(实验性)* | `aicsiy-{linux,darwin}-{amd64,arm64}.tar.gz` | 纯 Go 单文件构建（含许可声明；macOS 为未公证二进制，首次运行需手动放行）。 |
+| **Windows x64 安装包** *（推荐）* | `aicsiy-v*-windows-amd64-setup.exe` | 大多数 Windows 电脑首选。Inno Setup 7 向导跟随系统深浅色，升级时通过 Restart Manager 优雅关闭运行中的旧版进程，支持当前用户或所有用户安装、注册「打开方式」/「默认应用」、应用内直连升级，并可选启用 `aicsiy-thumb.dll` 资源管理器缩略图扩展（PSD/EXR/DDS/TGA/QOI/KRA/SVG/RAW 及 Win10/LTSC 缺失系统解码器时的 WebP/HEIC/AVIF/JXL）。 |
+| **Windows ARM64 安装包** *（ARM 推荐）* | `aicsiy-v*-windows-arm64-setup.exe` | 面向 Windows 11 on ARM（`10.0.22000+`）的原生 ARM64 Inno Setup 7 安装包——原生安装至 64 位 `Program Files` 与原生注册表视图，随附原生 ARM64 `aicsiy.exe`、`aicsiy-raw.dll` 与 `aicsiy-thumb.dll`，支持从模拟 x64 版无缝原地迁移、Restart Manager 升级、「打开方式」/「默认应用」及资源管理器缩略图。 |
+| **Windows x64 便携版 ZIP** | `aicsiy-v*-windows-amd64-portable.zip` | 免安装便携备选。解压即用，同目录内置 `portable.txt` 与 `aicsiy-raw.dll`，`settings.json`、`presets/`、临时更新目录 `updates/`（升级后自动清理）与 `logs/` 均就近存放（6 套 DXBC 着色器已内嵌主程序），零写入 `%APPDATA%` / `%LOCALAPPDATA%`。 |
+| **Windows ARM64 便携版 ZIP** | `aicsiy-v*-windows-arm64-portable.zip` | 面向 Windows on ARM 设备的免安装便携备选，包含 `portable.txt`、可选 ARM64 伴随动态库与完整许可声明。 |
+| **macOS 安装包 / 归档** | `aicsiy-v*-darwin-{arm64,amd64}.dmg` / `.tar.gz` | 纯 Go `.app` 应用包（临时签名/未公证，首次运行请在「隐私与安全性」放行或执行 `xattr -dr com.apple.quarantine`），支持 `⌘ Command` 快捷键、Apple Vision OCR、CoreGraphics 多屏 ICC 与壁纸、`kqueue` 监听、Unix 套接字单实例、`.icloud` 检测与 CUPS 打印。 |
+| **Linux 安装包 / 归档** | `aicsiy-v*-linux-{amd64,arm64}.AppImage` / `.tar.gz` | 纯 Go 桌面构建，含 `.desktop` 桌面集成、`inotify`+`epoll` 目录监听、Unix 套接字单实例、X11/`colord` ICC、可选 `tesseract` OCR / CUPS `lp` / `xrandr` 壁纸与 GTK 3 / OpenGL 渲染。 |
 | **SHA-256 校验文件** | `SHA256SUMS.txt` | 各发行产物的完整性校验摘要（未签名 Windows 构建如遇 SmartScreen 提示，请先核对 SHA-256）。 |
 
 ## 文档导航
 
 | 文档 | 内容覆盖 |
 | :--- | :--- |
-| **[使用手册与完整参考](docs/GUIDE.zh-CN.md)** | 快速上手与便携模式、全部工作区与快编/挑片/批处理/OCR/双页功能、嵌套压缩包、37+11 格式与 HDR/ICC、82 项快捷键与手势 |
+| **[使用手册与完整参考](docs/GUIDE.zh-CN.md)** | 安装版与便携模式上手、全部工作区与快编/挑片/批处理/OCR/双页功能、嵌套压缩包、37+11 格式与 HDR/ICC、82 项快捷键与手势 |
 | **[技术架构与开发指南](docs/DEVELOPMENT.zh-CN.md)** | 完整技术栈、渲染管线架构图、6 套预编译着色器、RAW ABI v4、多平台 ICC/补丁、安全加固、构建测试与发版打包 |
 | **[性能与画质复测](docs/PERFORMANCE.zh-CN.md)** | `v1.2.0` vs `v1.1.6` RAW / 缩略图 / 调色 / CIEDE2000 显色准确度复测、历史内存与显存基线、像素等价复核与体积 |
 | **[更新日志](CHANGELOG.md)** | 中英双语版本索引 — 最新 **[1.2.1](changelog/1.2.1/zh-CN.md)** · [English](changelog/1.2.1/en-US.md) · [未发布草稿](changelog/unreleased/zh-CN.md) |

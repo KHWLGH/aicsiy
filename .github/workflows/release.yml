@@ -13,10 +13,12 @@ jobs:
   desktop-archives:
     if: github.event_name == 'push'
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-latest, target: linux }
-          - { runner: macos-latest, target: darwin }
+          - { runner: ubuntu-latest, target: linux, arch: amd64, appimage_arch: x86_64, rust_target: x86_64-unknown-linux-gnu, appimagetool_sha256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 }
+          - { runner: ubuntu-24.04-arm, target: linux, arch: arm64, appimage_arch: aarch64, rust_target: aarch64-unknown-linux-gnu, appimagetool_sha256: f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158 }
+          - { runner: macos-latest, target: darwin, arch: both, appimage_arch: '', rust_target: '' }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
@@ -24,6 +26,16 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Set up Rust toolchain (Linux)
+        if: runner.os == 'Linux'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - name: Set up Rust toolchain (macOS arm64 & amd64)
+        if: runner.os == 'macOS'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
       - name: Go vet & test (Linux)
         if: runner.os == 'Linux'
         env:
@@ -31,7 +43,7 @@ jobs:
           GOFLAGS: "-tags=mygo_nowebview,mygo_noinspector,mygo_nodownload"
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-0t64 libgl1-mesa-dri fonts-dejavu-core fonts-noto-cjk xvfb xauth
+          sudo apt-get install -y libgtk-3-0t64 libgl1-mesa-dri fonts-dejavu-core fonts-noto-cjk xvfb xauth squashfs-tools file
           go vet ./...
           xvfb-run -a go test -count=1 ./...
           go run ./scripts/patch_mygo.go >/dev/null
@@ -46,20 +58,52 @@ jobs:
           go test -count=1 ./...
           go run ./scripts/patch_mygo.go >/dev/null
           go vet -modfile build/go.hdr.mod ./...
+      - name: Prepare appimagetool 1.9.1 (Linux)
+        if: runner.os == 'Linux'
+        shell: pwsh
+        run: |
+          $arch = '${{ matrix.appimage_arch }}'
+          $expected = '${{ matrix.appimagetool_sha256 }}'
+          $tool = Join-Path $env:RUNNER_TEMP "appimagetool-$arch.AppImage"
+          Invoke-WebRequest "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-$arch.AppImage" -OutFile $tool
+          $actual = (Get-FileHash -LiteralPath $tool -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) {
+            throw "appimagetool SHA-256 mismatch: expected $expected, got $actual"
+          }
+          chmod +x $tool
+          "APPIMAGETOOL_PATH=$tool" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Build & package desktop archives (macOS .app/.dmg + Linux .desktop/.AppImage + tar.gz)
         shell: pwsh
         run: |
           $ver = $env:GITHUB_REF_NAME.TrimStart('v')
-          foreach ($arch in 'amd64','arm64') {
+          $arches = if ('${{ matrix.arch }}' -eq 'both') { @('arm64', 'amd64') } else { @('${{ matrix.arch }}') }
+          foreach ($arch in $arches) {
             ./scripts/build.ps1 -TargetOS ${{ matrix.target }} -TargetArch $arch
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $rustArgs = @('-TargetOS', '${{ matrix.target }}', '-TargetArch', $arch, '-SkipTests')
+            if ('${{ matrix.target }}' -eq 'linux' -and '${{ matrix.rust_target }}') {
+              $rustArgs += @('-RustTarget', '${{ matrix.rust_target }}')
+            } else {
+              $rustTarget = if ($arch -eq 'arm64') { 'aarch64-apple-darwin' } else { 'x86_64-apple-darwin' }
+              $rustArgs += @('-RustTarget', $rustTarget)
+            }
+            ./scripts/build-native.ps1 @rustArgs
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
             ./scripts/write-notices.ps1 -TargetOS ${{ matrix.target }} -TargetArch $arch
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
             $name = "aicsiy-${{ matrix.target }}-$arch"
             if ('${{ matrix.target }}' -eq 'darwin') {
-              $appDir = "build/staging-darwin-$arch/aicsiy.app"
-              New-Item -ItemType Directory -Force -Path "$appDir/Contents/MacOS", "$appDir/Contents/Resources" | Out-Null
+              $stage = "build/staging-darwin-$arch"
+              $appDir = "$stage/aicsiy.app"
+              New-Item -ItemType Directory -Force -Path "$appDir/Contents/MacOS", "$appDir/Contents/Resources", "$appDir/Contents/Frameworks" | Out-Null
               Copy-Item "build/$name" "$appDir/Contents/MacOS/aicsiy"
               chmod +x "$appDir/Contents/MacOS/aicsiy"
-              $iconset = "build/staging-darwin-$arch/aicsiy.iconset"
+              if (Test-Path -LiteralPath 'build/libaicsiy_raw.dylib' -PathType Leaf) {
+                Copy-Item 'build/libaicsiy_raw.dylib' "$appDir/Contents/Frameworks/libaicsiy_raw.dylib"
+                codesign --force --sign - "$appDir/Contents/Frameworks/libaicsiy_raw.dylib"
+                if ($LASTEXITCODE) { exit $LASTEXITCODE }
+              }
+              $iconset = "$stage/aicsiy.iconset"
               New-Item -ItemType Directory -Force -Path $iconset | Out-Null
               foreach ($sz in 16,32,128,256) {
                 sips -z $sz $sz resources/icon.png --out "$iconset/icon_${sz}x${sz}.png" | Out-Null
@@ -68,6 +112,8 @@ jobs:
               sips -z 64 64 resources/icon.png --out "$iconset/icon_32x32@2x.png" | Out-Null
               sips -z 256 256 resources/icon.png --out "$iconset/icon_128x128@2x.png" | Out-Null
               iconutil -c icns $iconset -o "$appDir/Contents/Resources/aicsiy.icns"
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+              Remove-Item $iconset -Recurse -Force
               @"
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -96,17 +142,24 @@ jobs:
           </plist>
           "@ | Set-Content -Path "$appDir/Contents/Info.plist" -Encoding UTF8
               codesign --force --deep --sign - $appDir
-              Copy-Item LICENSE, build/THIRD-PARTY-NOTICES.txt "build/staging-darwin-$arch/"
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+              codesign --verify --deep --strict $appDir
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+              Copy-Item LICENSE, build/THIRD-PARTY-NOTICES.txt "$stage/"
               $dmg = "build/aicsiy-v$ver-darwin-$arch.dmg"
-              hdiutil create -volname "aicsiy $ver" -srcfolder "build/staging-darwin-$arch" -ov -format UDZO $dmg
-              if ($LASTEXITCODE -ne 0 -or (Get-Item $dmg).Length -gt 30MB) { throw "Packaging $dmg failed" }
-              tar -czf "build/$name.tar.gz" -C "build/staging-darwin-$arch" aicsiy.app LICENSE THIRD-PARTY-NOTICES.txt
-              if ($LASTEXITCODE -ne 0 -or (Get-Item "build/$name.tar.gz").Length -gt 30MB) { throw "Packaging $name failed" }
+              hdiutil create -volname "aicsiy $ver" -srcfolder $stage -ov -format UDZO $dmg
+              if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $dmg).Length -gt 30MB) { throw "Packaging $dmg failed or exceeded 30 MiB" }
+              tar -czf "build/$name.tar.gz" -C $stage aicsiy.app LICENSE THIRD-PARTY-NOTICES.txt
+              if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath "build/$name.tar.gz").Length -gt 30MB) { throw "Packaging $name.tar.gz failed or exceeded 30 MiB" }
             } else {
               $stage = "build/staging-linux-$arch"
-              New-Item -ItemType Directory -Force -Path "$stage/usr/bin", "$stage/usr/share/applications", "$stage/usr/share/icons/hicolor/256x256/apps" | Out-Null
+              New-Item -ItemType Directory -Force -Path "$stage/usr/bin", "$stage/usr/lib", "$stage/usr/share/applications", "$stage/usr/share/icons/hicolor/256x256/apps" | Out-Null
               Copy-Item "build/$name" "$stage/usr/bin/aicsiy"
               chmod +x "$stage/usr/bin/aicsiy"
+              $hasRawSo = Test-Path -LiteralPath 'build/libaicsiy_raw.so' -PathType Leaf
+              if ($hasRawSo) {
+                Copy-Item 'build/libaicsiy_raw.so' "$stage/usr/lib/libaicsiy_raw.so"
+              }
               Copy-Item resources/icon.png "$stage/aicsiy.png"
               Copy-Item resources/icon.png "$stage/usr/share/icons/hicolor/256x256/apps/aicsiy.png"
               @"
@@ -122,23 +175,29 @@ jobs:
           "@ | Set-Content -Path "$stage/aicsiy.desktop" -Encoding UTF8
               Copy-Item "$stage/aicsiy.desktop" "$stage/usr/share/applications/aicsiy.desktop"
               Copy-Item LICENSE, build/THIRD-PARTY-NOTICES.txt "$stage/"
-              tar -czf "build/$name.tar.gz" LICENSE -C build $name THIRD-PARTY-NOTICES.txt -C "../$stage" aicsiy.desktop aicsiy.png
-              if ($LASTEXITCODE -ne 0 -or (Get-Item "build/$name.tar.gz").Length -gt 30MB) { throw "Packaging $name failed" }
+              $tarArgs = @('-czf', "build/$name.tar.gz", '-C', $stage, 'aicsiy.desktop', 'aicsiy.png', 'LICENSE', 'THIRD-PARTY-NOTICES.txt', '-C', "$stage/usr/bin", 'aicsiy')
+              if ($hasRawSo) {
+                $tarArgs += @('-C', "$stage/usr/lib", 'libaicsiy_raw.so')
+              }
+              tar @tarArgs
+              if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath "build/$name.tar.gz").Length -gt 30MB) { throw "Packaging $name.tar.gz failed or exceeded 30 MiB" }
               @"
           #!/bin/sh
           HERE=`$(dirname "`$(readlink -f "`$0")")
           exec "`$HERE/usr/bin/aicsiy" "`$@"
           "@ | Set-Content -Path "$stage/AppRun" -Encoding ascii
               chmod +x "$stage/AppRun"
-              if ($arch -eq 'amd64' -and (Get-Command appimagetool -ErrorAction SilentlyContinue)) {
-                $env:ARCH = 'x86_64'
-                appimagetool $stage "build/aicsiy-v$ver-linux-amd64.AppImage"
-              }
+              $appImage = "build/aicsiy-v$ver-linux-$arch.AppImage"
+              $env:ARCH = '${{ matrix.appimage_arch }}'
+              $env:APPIMAGE_EXTRACT_AND_RUN = '1'
+              & $env:APPIMAGETOOL_PATH $stage $appImage
+              if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $appImage -PathType Leaf)) { throw "Packaging $appImage failed" }
+              if ((Get-Item -LiteralPath $appImage).Length -gt 30MB) { throw "Release artifact exceeds 30 MiB: $appImage" }
             }
           }
       - uses: actions/upload-artifact@v7
         with:
-          name: desktop-${{ matrix.target }}
+          name: desktop-${{ matrix.target }}-${{ matrix.arch }}
           path: |
             build/*.tar.gz
             build/*.dmg
@@ -166,14 +225,14 @@ jobs:
       - name: Set up Rust toolchain for companion DLLs (amd64 & arm64)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-pc-windows-msvc
+          targets: aarch64-pc-windows-gnullvm
 
       - name: Build & test pure-Rust companion DLLs (winraw, winthumb — amd64 & arm64)
         shell: pwsh
         run: |
-          ./scripts/build-native.ps1 -TargetArch amd64
+          ./scripts/build-native.ps1 -TargetOS windows -TargetArch amd64
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./scripts/build-native.ps1 -TargetArch arm64 -SkipTests
+          ./scripts/build-native.ps1 -TargetOS windows -TargetArch arm64 -RustTarget aarch64-pc-windows-gnullvm -SkipTests
 
       - name: Prepare Inno Setup 7.1.1 x64
         shell: pwsh
@@ -234,14 +293,14 @@ jobs:
         shell: pwsh
         run: go run ./scripts/genicon.go
 
-      - name: Build & Package (Windows amd64 & arm64 binaries, Portable ZIP + Inno Setup + SHA256SUMS + Winget)
+      - name: Build & Package (Windows amd64 & arm64 installers, Portable ZIPs, SHA256SUMS & Winget)
         shell: pwsh
         run: |
           powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -TargetArch amd64
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -TargetArch arm64
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./scripts/package.ps1 -SkipBuild -RequireInstaller
+          ./scripts/package.ps1 -SkipBuild -RequireInstaller -RequireArm64
 
       - name: Test unattended install, upgrade, file associations and uninstall
         shell: pwsh
@@ -249,18 +308,20 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: aicsiy-windows-amd64
+          name: aicsiy-windows
           if-no-files-found: error
           path: |
+            build/aicsiy-*-windows-amd64-setup.exe
+            build/aicsiy-*-windows-arm64-setup.exe
+            build/aicsiy-*-windows-amd64-portable.zip
+            build/aicsiy-*-windows-arm64-portable.zip
             build/aicsiy.exe
+            build/aicsiy-windows-arm64.exe
             build/aicsiy-raw.dll
             build/aicsiy-thumb.dll
             build/aicsiy-raw-arm64.dll
             build/aicsiy-thumb-arm64.dll
             build/THIRD-PARTY-NOTICES.txt
-            build/aicsiy-*-windows-amd64-portable.zip
-            build/aicsiy-*-windows-amd64-setup.exe
-            build/aicsiy-*-windows-arm64-setup.exe
             build/SHA256SUMS.txt
             build/winget/*.yaml
 
@@ -271,34 +332,18 @@ jobs:
           merge-multiple: true
           path: build
 
-      - name: Build Windows arm64 portable ZIP and finalize SHA256SUMS
+      - name: Append desktop archive hashes to SHA256SUMS
         if: github.event_name == 'push'
         shell: pwsh
         run: |
-          $ver = $env:GITHUB_REF_NAME.Substring(1)
-          $armZip = "build/aicsiy-v$ver-windows-arm64-portable.zip"
-          $armStage = 'build/_staging_arm64'
-          if (Test-Path $armStage) { Remove-Item $armStage -Recurse -Force }
-          New-Item -ItemType Directory -Force -Path $armStage | Out-Null
-          Copy-Item 'build/aicsiy-windows-arm64.exe' (Join-Path $armStage 'aicsiy.exe')
-          if (Test-Path -LiteralPath 'build/aicsiy-raw-arm64.dll' -PathType Leaf) {
-            Copy-Item 'build/aicsiy-raw-arm64.dll' (Join-Path $armStage 'aicsiy-raw.dll')
-          }
-          if (Test-Path -LiteralPath 'build/aicsiy-thumb-arm64.dll' -PathType Leaf) {
-            Copy-Item 'build/aicsiy-thumb-arm64.dll' (Join-Path $armStage 'aicsiy-thumb.dll')
-          }
-          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-          [System.IO.File]::WriteAllText((Join-Path $armStage 'portable.txt'), "Keep this file next to aicsiy.exe to run in portable mode (stores settings.json, ShaderCache/, and logs/ in this folder).`n", $utf8NoBom)
-          Copy-Item -LiteralPath 'README.md','README.zh-CN.md','LICENSE','build/THIRD-PARTY-NOTICES.txt' -Destination $armStage
-          Compress-Archive -Path (Join-Path $armStage '*') -DestinationPath $armZip -CompressionLevel Optimal
-          Remove-Item $armStage -Recurse -Force
-          if ((Get-Item -LiteralPath $armZip).Length -gt 30MB) { throw "Release artifact exceeds 30 MiB: $armZip" }
-          Get-ChildItem -Path build -Include '*.tar.gz','*.dmg','*.AppImage' -File | ForEach-Object {
-            $hash = (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant()
-            Add-Content build/SHA256SUMS.txt "$hash  $($_.Name)" -Encoding ascii
-          }
-          $armZipHash = (Get-FileHash -LiteralPath $armZip).Hash.ToLowerInvariant()
-          Add-Content build/SHA256SUMS.txt "$armZipHash  $(Split-Path -Leaf $armZip)" -Encoding ascii
+          Get-ChildItem -LiteralPath build -File |
+            Where-Object { $_.Name -match '\.(dmg|AppImage|tar\.gz)$' } |
+            Sort-Object Name |
+            ForEach-Object {
+              if ($_.Length -gt 30MB) { throw "Release artifact exceeds 30 MiB: $($_.FullName)" }
+              $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              Add-Content -LiteralPath build/SHA256SUMS.txt -Value "$hash  $($_.Name)" -Encoding ascii
+            }
 
       - name: Publish GitHub Release
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -307,13 +352,13 @@ jobs:
           body_path: build/release-notes.md
           fail_on_unmatched_files: false
           files: |
-            build/aicsiy.exe
-            build/THIRD-PARTY-NOTICES.txt
-            build/aicsiy-*-windows-amd64-portable.zip
             build/aicsiy-*-windows-amd64-setup.exe
-            build/aicsiy-*-windows-arm64-portable.zip
             build/aicsiy-*-windows-arm64-setup.exe
-            build/*.tar.gz
+            build/aicsiy-*-windows-amd64-portable.zip
+            build/aicsiy-*-windows-arm64-portable.zip
             build/*.dmg
             build/*.AppImage
+            build/*.tar.gz
+            build/aicsiy.exe
+            build/THIRD-PARTY-NOTICES.txt
             build/SHA256SUMS.txt
