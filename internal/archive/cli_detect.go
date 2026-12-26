@@ -60,20 +60,28 @@ func DetectCLI(customPath string) (CLIInfo, bool) {
 		return CLIInfo{}, false
 	}
 
-	// macOS / Linux: 7zz (official 7-Zip) or 7z (p7zip)
-	for _, name := range []string{"7zz", "7z", "7za"} {
+	// macOS / Linux: 7zz / 7zzs (official 7-Zip) or 7z / 7za (p7zip)
+	binNames := []string{"7zz", "7zzs", "7z", "7za"}
+	for _, name := range binNames {
 		if p, err := exec.LookPath(name); err == nil && isExecutableFile(p) {
 			return CLIInfo{Path: p, Kind: "7zip"}, true
 		}
 	}
+	var fallbackDirs []string
 	if runtime.GOOS == "darwin" {
-		// GUI apps launched from Finder/Dock do not inherit Homebrew's PATH.
-		for _, dir := range []string{"/opt/homebrew/bin", "/usr/local/bin"} {
-			for _, name := range []string{"7zz", "7z", "7za"} {
-				cand := filepath.Join(dir, name)
-				if isExecutableFile(cand) {
-					return CLIInfo{Path: cand, Kind: "7zip"}, true
-				}
+		// GUI apps launched from Finder/Dock do not inherit Homebrew or MacPorts PATH.
+		fallbackDirs = []string{"/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"}
+	} else {
+		fallbackDirs = []string{"/usr/bin", "/usr/local/bin", "/snap/bin"}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			fallbackDirs = append(fallbackDirs, filepath.Join(home, ".local", "bin"))
+		}
+	}
+	for _, dir := range fallbackDirs {
+		for _, name := range binNames {
+			cand := filepath.Join(dir, name)
+			if isExecutableFile(cand) {
+				return CLIInfo{Path: cand, Kind: "7zip"}, true
 			}
 		}
 	}

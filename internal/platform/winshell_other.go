@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !darwin && !linux
 
 package platform
 
@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -41,17 +40,12 @@ func OpenDefaultAppsSettings() error {
 	return fmt.Errorf("default apps settings shortcut not supported on this OS")
 }
 
-// OpenExternalURL opens a verified https:// URL in the user's default web browser.
 func OpenExternalURL(rawURL string) error {
-	rawURL = strings.TrimSpace(rawURL)
-	if !strings.HasPrefix(rawURL, "https://") {
-		return fmt.Errorf("refusing to open non-HTTPS URL")
+	clean, err := validateExternalHTTPSURL(rawURL)
+	if err != nil {
+		return err
 	}
-	bin := "xdg-open"
-	if runtime.GOOS == "darwin" {
-		bin = "open"
-	}
-	cmd := exec.Command(bin, rawURL)
+	cmd := exec.Command("xdg-open", clean)
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -59,11 +53,8 @@ func OpenExternalURL(rawURL string) error {
 	return nil
 }
 
-// AllowForegroundRelaunch is a Windows-specific foreground permission hint (no-op on macOS/Linux).
 func AllowForegroundRelaunch() {}
 
-// OpenLocalFile opens an existing local file (e.g. a downloaded release archive or DMG)
-// using the OS default handler.
 func OpenLocalFile(path string) error {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -80,11 +71,7 @@ func OpenLocalFile(path string) error {
 	if info.IsDir() {
 		return fmt.Errorf("path is a directory")
 	}
-	bin := "xdg-open"
-	if runtime.GOOS == "darwin" {
-		bin = "open"
-	}
-	cmd := exec.Command(bin, abs)
+	cmd := exec.Command("xdg-open", abs)
 	if err := cmd.Start(); err != nil {
 		return err
 	}

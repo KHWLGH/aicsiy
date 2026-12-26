@@ -42,7 +42,16 @@ func findFastRAWUnixLib() string {
 		searchDirs := []string{
 			exeDir,
 			filepath.Join(exeDir, "..", "lib"),
+			filepath.Join(exeDir, "..", "lib", "aicsiy"),
 			filepath.Join(exeDir, "..", "Frameworks"),
+		}
+		if runtime.GOOS == "linux" {
+			if appDir := strings.TrimSpace(os.Getenv("APPDIR")); appDir != "" && filepath.IsAbs(appDir) {
+				searchDirs = append(searchDirs,
+					filepath.Join(appDir, "usr", "lib"),
+					filepath.Join(appDir, "usr", "lib", "aicsiy"),
+				)
+			}
 		}
 		for _, dir := range searchDirs {
 			for _, name := range names {
@@ -102,9 +111,20 @@ func platformLoadFastRAWBackend() fastRAWBackend {
 	purego.RegisterFunc(&fnFree, symFree)
 
 	var fnMemcpy func(dst, src, n uintptr) uintptr
-	if symMemcpy, errM := purego.Dlsym(purego.RTLD_DEFAULT, "memcpy"); errM == nil {
-		purego.RegisterFunc(&fnMemcpy, symMemcpy)
+	symMemcpy, errM := purego.Dlsym(purego.RTLD_DEFAULT, "memcpy")
+	if errM != nil || symMemcpy == 0 {
+		libcName := "libc.so.6"
+		if runtime.GOOS == "darwin" {
+			libcName = "/usr/lib/libSystem.B.dylib"
+		}
+		if libc, lerr := purego.Dlopen(libcName, purego.RTLD_LAZY); lerr == nil && libc != 0 {
+			symMemcpy, errM = purego.Dlsym(libc, "memcpy")
+		}
 	}
+	if errM != nil || symMemcpy == 0 {
+		return fastRAWBackend{}
+	}
+	purego.RegisterFunc(&fnMemcpy, symMemcpy)
 
 	ver := fnVer()
 	be := fastRAWBackend{
@@ -112,9 +132,10 @@ func platformLoadFastRAWBackend() fastRAWBackend {
 		decodeV1: fnDecode,
 		freeV1:   fnFree,
 		copyNativeBytes: func(dst []byte, src uintptr, n int) {
-			if fnMemcpy != nil && n > 0 && len(dst) >= n && src != 0 {
-				fnMemcpy(uintptr(unsafe.Pointer(&dst[0])), src, uintptr(n))
+			if n <= 0 || len(dst) < n || src == 0 {
+				return
 			}
+			fnMemcpy(uintptr(unsafe.Pointer(&dst[0])), src, uintptr(n))
 		},
 	}
 
